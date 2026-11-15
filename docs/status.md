@@ -1,0 +1,89 @@
+# 现状与路线图
+
+## 现在能做什么
+
+| 能力 | 状态 |
+| --- | --- |
+| 进程：`fork`、`execve`、`wait4`、进程组/会话、`#!` 脚本 | ✅ |
+| 线程：`pthread` 所需的线程创建 + futex | ✅ |
+| 信号：handler、屏蔽字、默认动作、`EINTR`/`SA_RESTART`、`SIGCHLD`、`SIGPIPE`、定时器 | ✅ |
+| `setjmp`/`longjmp`（包括跨 `fork`） | ✅ |
+| 文件系统：内存 FS、`/dev`、`/proc`、软/硬链接、权限、挂载点、`mmap` | ✅ |
+| 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
+| 网络：box 内的 TCP / UNIX 套接字、`poll`/`select` | ✅ |
+| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe） | ✅（同源） |
+| 持久化：`/root`、`/home` 跨刷新保留（IndexedDB） | ✅ |
+| JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
+| 出站网络（访问互联网）、Node.js 引擎、`epoll`、pty | ❌ 见[路线图](#路线图) |
+
+已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
+
+## 与 BrowserPod 的对照
+
+BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
+
+| | BrowserPod | h5box（本仓库） |
+| --- | --- | --- |
+| 内核 | Wasm 写的内核（CheerpOS），加载进每个 Worker，系统调用是直接函数调用 | TypeScript 内核，独立 Worker，共享内存通道 |
+| 用户态 ABI | 自有编译目标 `wasm32-browserpod-linux(-musl)` | WALI 开放规范，上游 LLVM / Rust 工具链 |
+| 进程与线程 | 每个进程/线程一个 Worker | 相同 |
+| fork | 编译器插桩 + 异常展开 + 内嵌 Wasm 解释器 | Binaryen Asyncify（预处理步骤） |
+| 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按文件懒加载 + IndexedDB 持久化 |
+| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | **未实现**，只有 box 内 loopback |
+| Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker；公网分享需要中继服务，**未实现** |
+| Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | **未实现** |
+| Shell 与工具 | bash、git、BusyBox、curl 等 | 自带简易 shell 和工具；Lua / SQLite / Vim 已验证 |
+| Python / Rust / Go | Rust 已支持，Python 预览，Go 计划中 | **未实现** |
+| 源码 | 闭源 | 全部在本仓库 |
+
+## 性能与已知限制
+
+在无头 Chromium 里测得的数量级（`/opt/tests/bench`，仅供参考，机器不同会有差异）：
+
+| 项目 | 数值 |
+| --- | --- |
+| 启动到 shell 就绪 | 约 60–110 ms |
+| 一次系统调用往返 | 约 3 µs |
+| tmpfs 文件读写 | 约 400 MiB/s |
+| 进程间管道 | 约 280 MiB/s |
+| `fork` + `exit` + `wait` | 约 10 ms |
+
+下载体积（构建产物已压缩，括号里是 gzip 后的传输大小）：
+
+| 内容 | 体积 |
+| --- | --- |
+| 运行时的三个脚本 | 149 KiB（52 KiB） |
+| 启动到 shell 就绪：再加文件清单和 `toolbox` | 206 KiB（71 KiB） |
+
+根文件系统里的其他文件在第一次打开时才下载。
+
+已知限制：
+
+- **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 返回 `ENOMEM`，已有进程不受影响。
+- **连续快速启动上百个进程会短暂失败。** 已退出进程的内存要等浏览器垃圾回收后才释放，所以进程即使是一个接一个运行的，也会累计到上面的上限：shell 里每条外部命令占两个内存（`fork` 一个，`execve` 一个），一口气执行 60 条以上就可能遇到 `ENOMEM`，约 1 秒后恢复。
+- **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
+- **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
+- **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
+- **尚未实现**：`epoll`、`eventfd`、`timerfd`、pty（`/dev/ptmx`）、`inotify`、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
+- 只在 Chromium 里验证过，Firefox / Safari 未测试。
+- 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的。
+
+## 路线图
+
+目标是功能与 BrowserPod 对等。把 2026-11-16 之前完成的全部工作记作 1 份，剩余工作量粗估 8–11 份。
+当前方向：先做成能跑真实命令行程序的沙箱，Node.js 放到之后再决定。
+
+| 模块 | 进度 | 工作量 |
+| --- | --- | --- |
+| 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 第一波进行中 | 0.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 第一波先做工具链和 BusyBox | 1–1.5 份 |
+| 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 未开始 | 0.5–1 份 |
+| 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
+| Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |
+| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 未开始，先调研可复用的开源实现 | 3–5 份 |
+| Python | 未开始 | 约 0.5 份 |
+| Firefox / Safari 验证、打包发布 | 未开始 | 0.5 份 |
+
+- 不做 Rust 工具链：要把整个编译器搬进浏览器。
+- 公网 Portal 和 TCP 网关需要一台服务器或 Cloudflare 账号。

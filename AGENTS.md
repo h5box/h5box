@@ -77,7 +77,9 @@ flowchart TB
 ```
 
 ## 项目文档
-- `README.md`：功能现状、用法、架构说明、与 BrowserPod 对照、性能与已知限制、路线图、测试方法。
+- `docs/status.md`：功能现状、与 BrowserPod 对照、性能与已知限制、路线图；功能变化时改这里。
+- `docs/architecture.md`：架构说明、能运行什么程序、开发与测试方法、参考资料。
+- `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。
 - `CLAUDE.md`：工作流约定（本文件的维护规则、提交格式、开发准则）。
 - `docs/demo.png`：演示页截图，README 引用。
 
@@ -95,7 +97,8 @@ flowchart TB
 - 不使用 BrowserPod 的任何代码或资源（其许可禁止再分发与逆向），只依据公开资料独立实现。
 - 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
-- 推送到工作分支；合入 `main` 需用户同意。
+- 子代理不改 AGENTS.md、README.md、docs/status.md；文档由主会话在合并时统一更新。
+- 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
 
 ## 项目记忆
 - 11-16 03:45 用户决定：项目改名 h5box（原名与 Docker LinuxKit 重名）；实例叫 box，自带程序叫
@@ -104,6 +107,10 @@ flowchart TB
 - 11-16 04:12 架构变动：进程 Worker 脚本启动时只取一次，经 blob URL 复用；不允许 blob worker
   的站点传 `cacheWorkerScript: false`。
 - 11-16 04:25 用户决定：token 预算有限，先估算再动手；实现交给子代理并行，主会话规划与合并。
+- 11-16 04:45 用户决定：先做能跑真实命令行程序的沙箱，Node.js 后置；每波验证后直接合 `main`；
+  README 精简且不常改，日常只维护本文件。
+- 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链在它的 Docker
+  里构建，不改动宿主系统。
 - 踩坑：LLVM 20 的 wasm32 目标 long 是 32 位，编不了 wali-musl；完整 libc 需 LLVM ≥ 21 的
   `wasm32-unknown-linux-muslwali`。云端会话容器装不了它，要在用户的工作站上构建。
 - 踩坑：Chromium 每页约 123 个 WebAssembly 内存，退出进程的内存要等 GC 才释放；连续启动上百
