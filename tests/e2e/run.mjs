@@ -33,6 +33,9 @@ page.on('console', (msg) => {
   if (process.env.VERBOSE) console.log(`[browser ${msg.type()}] ${msg.text()}`);
 });
 page.on('pageerror', (err) => consoleErrors.push(String(err)));
+// Every load of the page (the first visit and each reload) boots a box.
+let pageLoads = 0;
+page.on('load', () => pageLoads++);
 
 const results = [];
 let failed = false;
@@ -344,8 +347,9 @@ try {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
     await page.evaluate(() => window.h5box.writeFile('/tmp/volatile.txt', 'not persisted'));
-    const synced = await page.evaluate(() => window.h5box.sync());
-    assert.ok(synced.written >= 4, `expected the new files to be written, got ${JSON.stringify(synced)}`);
+    // The periodic background sync may already have saved some of these, so the
+    // count returned here says little: what matters is what the reload finds.
+    await page.evaluate(() => window.h5box.sync());
 
     await page.reload();
     await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
@@ -372,14 +376,23 @@ try {
     await page.click('#terminal');
     await type('rm -r /root/notes /root/link /root/keep.txt; echo files-removed\n');
     await expectOutput(/\nfiles-removed\n/);
-    const removed = await page.evaluate(() => window.h5box.sync());
-    assert.ok(removed.removed >= 4, `expected removals to be recorded, got ${JSON.stringify(removed)}`);
+    await page.evaluate(() => window.h5box.sync());
+    await page.reload();
+    await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    mark = 0;
+    await expectOutput(/root@h5box.*# /);
+    const gone = await page.evaluate(async () => {
+      const box = window.h5box;
+      return [await box.exists('/root/keep.txt'), await box.exists('/root/notes'), await box.exists('/root/link')];
+    });
+    assert.deepEqual(gone, [false, false, false]);
   });
 
   await step('the process worker script is downloaded once per boot, not once per process', async () => {
-    // The page has booted twice (the reload above) and started dozens of processes,
-    // from a server that forbids caching.
-    assert.equal(downloads('/process.worker.js'), 2);
+    // Every page load boots once; dozens of processes have run since, from a
+    // server that forbids caching.
+    assert.ok(pageLoads >= 1);
+    assert.equal(downloads('/process.worker.js'), pageLoads);
   });
 
   await step('boot option cacheWorkerScript: false starts workers from the script URL', async () => {

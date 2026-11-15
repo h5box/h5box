@@ -13,6 +13,9 @@ export interface Sleeper {
   hasInterruptingSignal(): boolean;
 }
 
+/** The longest delay a host timer takes; anything above it fires immediately. */
+const MAX_TIMER_MS = 0x7fffffff;
+
 export class Waiter {
   private queues: WaitQueue[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -29,10 +32,17 @@ export class Waiter {
       q.add(this);
       this.queues.push(q);
     }
-    if (timeoutMs !== undefined && timeoutMs >= 0 && Number.isFinite(timeoutMs)) {
-      this.timer = setTimeout(() => this.finish(true), timeoutMs);
-    }
+    if (timeoutMs !== undefined && timeoutMs >= 0 && Number.isFinite(timeoutMs)) this.arm(timeoutMs);
     if (owner) owner.waiter = this;
+  }
+
+  /** Arms the timeout in stages, since one host timer cannot cover more than MAX_TIMER_MS. */
+  private arm(remainingMs: number): void {
+    const stage = Math.min(remainingMs, MAX_TIMER_MS);
+    this.timer = setTimeout(() => {
+      if (remainingMs > stage) this.arm(remainingMs - stage);
+      else this.finish(true);
+    }, stage);
   }
 
   private finish(timedOut: boolean, err?: Error): void {

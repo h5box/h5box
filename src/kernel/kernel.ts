@@ -259,8 +259,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (major(rdev) === PTS_MAJOR) {
       const tty = this.ttys[minor(rdev)];
       if (!tty) throw new KError(E.NXIO);
+      const file = new TtyFile(tty, flags); // fails for a pty slave that is still locked
       if (task && !(flags & A.O_NOCTTY)) this.maybeAcquireCtty(task.proc, tty);
-      return new TtyFile(tty, flags);
+      return file;
     }
     throw new KError(E.NXIO);
   }
