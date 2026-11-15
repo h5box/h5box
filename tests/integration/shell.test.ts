@@ -86,6 +86,13 @@ describe('shell and utilities', () => {
     assert.match(r.out, /\d+\s+\d+\s+R\s+ps/);
   });
 
+  it('names open files that have no path in /proc/<pid>/fd', async () => {
+    // Standard output is captured by the host here, so it is not a file with a path.
+    const r = await sh('ls -l /proc/self/fd');
+    assert.match(r.out, / 1 -> anon_inode:\[host-sink\]\n/);
+    assert.match(r.out, / 0 -> pipe:\[\d+\]\n/);
+  });
+
   it('runs background jobs and kills them', async () => {
     const r = await sh('sleep 30 & echo started; ps; echo ---; kill $!; sleep 0.1; ps');
     assert.match(r.out, /^\[\d+\]\nstarted\n/);

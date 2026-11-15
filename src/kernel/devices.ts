@@ -103,4 +103,8 @@ export class HostSinkFile extends File {
   poll(): number {
     return POLLOUT;
   }
+
+  protected anonName(): string {
+    return 'host-sink';
+  }
 }

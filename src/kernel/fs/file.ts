@@ -139,7 +139,11 @@ export abstract class File {
 
   /** What /proc/<pid>/fd/<n> shows for files without a path. */
   describe(): string {
-    return this.path ? pathToString(this.path) : `anon_inode:[${this.constructor.name}]`;
+    return this.path ? pathToString(this.path) : `anon_inode:[${this.anonName()}]`;
+  }
+  /** Names a file that has no path. Spelled out, because class names do not survive minification. */
+  protected anonName(): string {
+    return 'file';
   }
 }
 

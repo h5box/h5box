@@ -6,6 +6,7 @@
 //   demo/rootfs/         the demo's root filesystem (manifest + files)
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
+//        --no-minify (readable output, for debugging without source maps)
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,6 +21,7 @@ const watch = args.has('--watch');
 
 const common = {
   bundle: true,
+  minify: !args.has('--no-minify'),
   target: 'es2022',
   sourcemap: true,
   logLevel: 'info',

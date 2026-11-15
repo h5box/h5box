@@ -34,6 +34,27 @@ class WebProcessWorker implements WorkerLike {
   }
 }
 
+/**
+ * Where process workers load their script from. When the page supplied the
+ * script's text, that is a blob: URL of it: starting a worker then never goes
+ * back to the network, whatever the server's caching headers say. The copy
+ * keeps the script's real name and an absolute source map reference, so that
+ * debugging works as it does for the original.
+ */
+function processScriptUrl(url: string, source: string | undefined): string {
+  if (source === undefined) return url;
+  try {
+    const text =
+      source.replace(
+        /^\/\/# sourceMappingURL=(?!data:)(\S+)[ \t]*$/m,
+        (_line, ref: string) => `//# sourceMappingURL=${new URL(ref, url).href}`,
+      ) + `\n//# sourceURL=${url}\n`;
+    return URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+  } catch {
+    return url;
+  }
+}
+
 function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Platform {
   // A MessageChannel round trip is the fastest way to reach a new macrotask.
   const channel = new MessageChannel();
@@ -67,7 +88,7 @@ self.onmessage = (ev: MessageEvent) => {
         post({ type: 'event', event: { type: 'log', level, message } });
       };
       const kernel = new Kernel({
-        platform: createWebPlatform(msg.processWorkerUrl, log),
+        platform: createWebPlatform(processScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log),
         hostname: msg.hostname,
         trace: msg.trace,
       });

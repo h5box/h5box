@@ -6,7 +6,7 @@
 //   await box.run('/bin/sh', [], { terminal: term });
 
 import { H5Box } from './api/h5box.ts';
-import { H5BoxError, WorkerLink } from './api/link.ts';
+import { H5BoxError, WorkerLink, type BootMessage } from './api/link.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -30,6 +30,14 @@ export interface BootOptions {
    * served from. Defaults to the directory this module was loaded from.
    */
   baseUrl?: string | URL;
+  /**
+   * Download process.worker.js once and start every process from that copy
+   * (a blob: URL), so that starting a process never waits on the network.
+   * Default: true. Turn it off if the Content-Security-Policy served with
+   * kernel.worker.js does not allow blob: workers; the script is then
+   * requested for every new process and should be served cacheable.
+   */
+  cacheWorkerScript?: boolean;
   /** URL of a root filesystem manifest produced by tools/mkrootfs.mjs. */
   rootfs?: string | URL;
   /**
@@ -66,12 +74,7 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
   const kernelUrl = new URL('kernel.worker.js', base);
   const processUrl = new URL('process.worker.js', base);
   const worker = new Worker(kernelUrl, { name: 'h5box-kernel' });
-  const link = new WorkerLink(worker, {
-    type: 'boot',
-    processWorkerUrl: processUrl.href,
-    hostname: options.hostname,
-    trace: options.trace,
-  });
+  const link = new WorkerLink(worker, bootMessage(processUrl, options));
   await link.ready;
   const box = new H5Box(link);
   try {
@@ -83,6 +86,27 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
     throw err;
   }
   return box;
+}
+
+/** Built while the kernel worker loads, so that fetching the process script costs no extra round trip. */
+async function bootMessage(processUrl: URL, options: BootOptions): Promise<BootMessage> {
+  return {
+    type: 'boot',
+    processWorkerUrl: processUrl.href,
+    processWorkerSource: options.cacheWorkerScript === false ? undefined : await fetchScript(processUrl),
+    hostname: options.hostname,
+    trace: options.trace,
+  };
+}
+
+/** The text of a script, or undefined if it cannot be downloaded (the kernel then uses the URL itself). */
+async function fetchScript(url: URL): Promise<string | undefined> {
+  try {
+    const res = await fetch(url);
+    return res.ok ? await res.text() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Populates the box's filesystem from a manifest; file contents load lazily. */

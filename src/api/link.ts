@@ -75,6 +75,12 @@ export class LocalLink implements KernelLink {
 export interface BootMessage {
   type: 'boot';
   processWorkerUrl: string;
+  /**
+   * The text of that script, if the page has already downloaded it. The kernel
+   * then starts every process worker from this copy instead of requesting the
+   * URL again for each one.
+   */
+  processWorkerSource?: string;
   hostname?: string;
   trace?: boolean;
 }
@@ -102,9 +108,12 @@ export class WorkerLink implements KernelLink {
   private listeners: ((event: ServiceEvent) => void)[] = [];
   readonly ready: Promise<void>;
 
-  constructor(worker: Worker, boot: BootMessage) {
+  /** `boot` may still be on its way (see boot()); the worker's handlers are attached right away. */
+  constructor(worker: Worker, boot: BootMessage | Promise<BootMessage>) {
     this.worker = worker;
+    let failed!: (err: Error) => void;
     this.ready = new Promise<void>((resolve, reject) => {
+      failed = reject;
       worker.onmessage = (ev: MessageEvent) => {
         const msg = ev.data as FromKernelWorker;
         switch (msg.type) {
@@ -134,7 +143,7 @@ export class WorkerLink implements KernelLink {
         this.pending.clear();
       };
     });
-    worker.postMessage(boot);
+    Promise.resolve(boot).then((message) => worker.postMessage(message), failed);
   }
 
   call<T>(method: string, ...args: unknown[]): Promise<T> {

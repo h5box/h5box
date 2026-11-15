@@ -89,6 +89,8 @@ Cross-Origin-Embedder-Policy: require-corp
 
 `dist/` 里的 `h5box.js`、`kernel.worker.js`、`process.worker.js` 要放在同一目录下；`portal.sw.js` 要放在站点根路径（Service Worker 的作用域由它的 URL 决定）。
 
+`process.worker.js` 只会下载一次：每个进程都从它的内存副本（`blob:` URL）启动，所以启动进程不需要再访问网络，也不依赖服务器的缓存配置。如果站点的 Content-Security-Policy 不允许 `blob:` worker，需要在 `worker-src` 里加上 `blob:`，或者给 `boot()` 传 `cacheWorkerScript: false`；后一种情况下每启动一个进程都会请求一次该脚本，应让服务器允许缓存它。
+
 ```ts
 import { boot } from './dist/h5box.js';
 
@@ -213,9 +215,19 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 进程间管道 | 约 280 MiB/s |
 | `fork` + `exit` + `wait` | 约 10 ms |
 
+下载体积（构建产物已压缩，括号里是 gzip 后的传输大小）：
+
+| 内容 | 体积 |
+| --- | --- |
+| 运行时的三个脚本 | 149 KiB（52 KiB） |
+| 启动到 shell 就绪：再加文件清单和 `toolbox` | 206 KiB（71 KiB） |
+
+根文件系统里的其他文件在第一次打开时才下载。
+
 已知限制：
 
 - **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 返回 `ENOMEM`，已有进程不受影响。
+- **连续快速启动上百个进程会短暂失败。** 已退出进程的内存要等浏览器垃圾回收后才释放，所以进程即使是一个接一个运行的，也会累计到上面的上限：shell 里每条外部命令占两个内存（`fork` 一个，`execve` 一个），一口气执行 60 条以上就可能遇到 `ENOMEM`，约 1 秒后恢复。
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
 - **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
@@ -251,10 +263,11 @@ npm test
 npm run test:e2e
 ```
 
-- `npm test`：33 个单元测试 + 35 个集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
-- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）和跨刷新的持久化。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。
+- `npm test`：33 个单元测试 + 36 个集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
+- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。
+- 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
 
 ## 目录结构
 

@@ -20,6 +20,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const server = createServer(path.join(root, 'demo'));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
+// Every request the server sees, to check how often the page downloads a file.
+const requested = [];
+server.on('request', (req) => requested.push(req.url));
+const downloads = (name) => requested.filter((u) => u.endsWith(name)).length;
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -139,9 +143,16 @@ try {
       const code = await window.h5box.run('/bin/sh', ['-c', 'echo from api; echo err >&2; exit 3'], {
         onStdout: (d) => chunks.push(new TextDecoder().decode(d)),
       });
-      return { code, out: chunks.join('') };
+      // The bundles are minified; names shown inside the box must not come from class names.
+      const fds = [];
+      await window.h5box.run('/bin/ls', ['-l', '/proc/self/fd'], {
+        onStdout: (d) => fds.push(new TextDecoder().decode(d)),
+      });
+      return { code, out: chunks.join(''), fds: fds.join('') };
     });
-    assert.deepEqual(r, { code: 3, out: 'from api\n' });
+    assert.equal(r.code, 3);
+    assert.equal(r.out, 'from api\n');
+    assert.match(r.fds, / 1 -> anon_inode:\[host-sink\]\n/);
   });
 
   await step('API: files and directories', async () => {
@@ -360,6 +371,30 @@ try {
     await expectOutput(/\nfiles-removed\n/);
     const removed = await page.evaluate(() => window.h5box.sync());
     assert.ok(removed.removed >= 4, `expected removals to be recorded, got ${JSON.stringify(removed)}`);
+  });
+
+  await step('the process worker script is downloaded once per boot, not once per process', async () => {
+    // The page has booted twice (the reload above) and started dozens of processes,
+    // from a server that forbids caching.
+    assert.equal(downloads('/process.worker.js'), 2);
+  });
+
+  await step('boot option cacheWorkerScript: false starts workers from the script URL', async () => {
+    const before = downloads('/process.worker.js');
+    const r = await page.evaluate(async () => {
+      const box = await window.boot({ rootfs: 'rootfs/manifest.json', cacheWorkerScript: false });
+      const chunks = [];
+      const codes = [];
+      for (let i = 0; i < 3; i++) {
+        codes.push(
+          await box.run('/bin/echo', ['plain', String(i)], { onStdout: (d) => chunks.push(new TextDecoder().decode(d)) }),
+        );
+      }
+      box.shutdown();
+      return { codes, out: chunks.join('') };
+    });
+    assert.deepEqual(r, { codes: [0, 0, 0], out: 'plain 0\nplain 1\nplain 2\n' });
+    assert.ok(downloads('/process.worker.js') - before >= 3, 'expected one download per worker');
   });
 
   await step('no errors were logged to the browser console', async () => {

@@ -144,7 +144,7 @@ async function main(): Promise<void> {
   void refresh();
 
   // Handy for poking at the box from the browser console (and for tests).
-  Object.assign(window, { h5box: box, xterm, terminal: term });
+  Object.assign(window, { h5box: box, boot, xterm, terminal: term });
   xterm.focus();
   await shellLoop(box, term);
 }
