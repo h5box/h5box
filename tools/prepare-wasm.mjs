@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Ahead-of-time preparation of a Linux/WALI WebAssembly binary for linuxkit.
+// Ahead-of-time preparation of a Linux/WALI WebAssembly binary for h5box.
 //
 // WebAssembly cannot clone a call stack or resume a function in the middle,
 // so fork(), vfork() and setjmp()/longjmp() need help from the toolchain.
 // This tool runs Binaryen's Asyncify pass over the binary so that the
-// linuxkit runtime can unwind and rewind the call stack around exactly
+// h5box runtime can unwind and rewind the call stack around exactly
 // those imports. Binaries that never fork or setjmp do not need it.
 //
 // Usage: node tools/prepare-wasm.mjs <in.wasm> <out.wasm> [--force] [-O]
@@ -38,7 +38,7 @@ export function prepareWasm(bytes, opts = {}) {
   const mod = binaryen.readBinary(bytes);
   try {
     // Keep the feature set the binary declares (plus the threads baseline that
-    // every linuxkit program uses). Turning everything on would let Binaryen
+    // every h5box program uses). Turning everything on would let Binaryen
     // emit encodings from proposals that engines do not ship yet.
     const F = binaryen.Features;
     mod.setFeatures(

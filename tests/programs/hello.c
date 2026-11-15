@@ -2,7 +2,7 @@
 #include "wali.h"
 
 int app_main(int argc, char **argv) {
-  print("hello from linuxkit\n");
+  print("hello from h5box\n");
   print("argc=%d\n", argc);
   for (int i = 0; i < argc; i++) print("argv[%d]=%s\n", i, argv[i]);
   print("HOME=%s\n", getenv("HOME"));

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Runs a program in a linuxkit pod under Node.js, with this terminal attached.
+// Runs a program in a box under Node.js, with this terminal attached.
 //
-//   linuxkit                      an interactive shell
-//   linuxkit ls -l /bin           one command
-//   linuxkit --add ./prog.wasm prog arg...   install a program, then run it
-//   linuxkit --mount ./dir:/work sh          copy a host directory into the pod
+//   h5box                      an interactive shell
+//   h5box ls -l /bin           one command
+//   h5box --add ./prog.wasm prog arg...   install a program, then run it
+//   h5box --mount ./dir:/work sh          copy a host directory into the box
 //
-// Needs Node 22.18+ (it runs linuxkit's TypeScript sources directly).
+// Needs Node 22.18+ (it runs h5box's TypeScript sources directly).
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ while (argv.length && argv[0].startsWith('--')) {
   else if (flag === '--mount') mounts.push(argv.shift());
   else if (flag === '--trace') trace = true;
   else if (flag === '--help') {
-    console.log('usage: linuxkit [--add file.wasm]... [--mount hostdir:/path]... [--trace] [command [args...]]');
+    console.log('usage: h5box [--add file.wasm]... [--mount hostdir:/path]... [--trace] [command [args...]]');
     process.exit(0);
   } else {
     console.error(`unknown option ${flag}`);
@@ -34,8 +34,8 @@ while (argv.length && argv[0].startsWith('--')) {
 }
 
 const kernel = createKernel({ trace, log: (level, message) => (trace || level !== 'debug') && level !== 'info' && console.error(`[${level}] ${message}`) });
-installFile(kernel, path.join(root, 'userland/bin/box.wasm'), '/bin/box');
-for (const name of JSON.parse(readFileSync(path.join(root, 'userland/applets.json'), 'utf8'))) kernel.symlink('box', `/bin/${name}`);
+installFile(kernel, path.join(root, 'userland/bin/toolbox.wasm'), '/bin/toolbox');
+for (const name of JSON.parse(readFileSync(path.join(root, 'userland/applets.json'), 'utf8'))) kernel.symlink('toolbox', `/bin/${name}`);
 for (const file of adds) installFile(kernel, path.resolve(file), `/usr/bin/${path.basename(file).replace(/\.wasm$/, '')}`);
 for (const spec of mounts) {
   const [hostDir, guest] = spec.split(':');
@@ -66,7 +66,7 @@ if (!resolved) {
   }
 }
 if (!resolved) {
-  console.error(`linuxkit: ${command[0]}: command not found`);
+  console.error(`h5box: ${command[0]}: command not found`);
   process.exit(127);
 }
 
@@ -84,7 +84,7 @@ try {
   process.exit((status & 0x7f) === 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f));
 } catch (err) {
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
-  console.error(`linuxkit: ${err.message}`);
+  console.error(`h5box: ${err.message}`);
   kernel.stop();
   process.exit(126);
 }

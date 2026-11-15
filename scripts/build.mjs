@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Builds linuxkit.
+// Builds h5box.
 //
-//   dist/                the library: linuxkit.js + kernel.worker.js + process.worker.js
+//   dist/                the library: h5box.js + kernel.worker.js + process.worker.js
 //   demo/dist/           the demo app bundle (with its own copies of the workers)
 //   demo/rootfs/         the demo's root filesystem (manifest + files)
 //
@@ -43,7 +43,7 @@ function targets(outdir, entry) {
 }
 
 const builds = [
-  ...targets('dist', { linuxkit: 'src/index.ts' }),
+  ...targets('dist', { h5box: 'src/index.ts' }),
   ...targets('demo/dist', { main: 'demo/main.ts' }),
   // The portal service worker. Its URL determines its scope, so the demo
   // serves it from the site root.

@@ -1,5 +1,5 @@
 // The kernel's host-facing service: a plain-data, promise-based interface the
-// embedder uses to drive a pod (start processes, feed terminals, touch files).
+// embedder uses to drive a box (start processes, feed terminals, touch files).
 //
 // In a browser the kernel lives in a dedicated worker and this interface is
 // reached through postMessage; in Node it can be called directly.
@@ -143,7 +143,7 @@ export class KernelService {
 
   /**
    * Restores the trees saved under `storageKey` and keeps them saved from now
-   * on. Returns the number of restored entries. A key can be used by one pod
+   * on. Returns the number of restored entries. A key can be used by one box
    * at a time.
    */
   async enablePersistence(storageKey: string, roots: string[] = DEFAULT_PERSIST_ROOTS): Promise<number> {
@@ -151,14 +151,14 @@ export class KernelService {
     const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
     if (locks) {
       // Wait a moment rather than failing at once: after a reload, the
-      // previous page's pod may not have been torn down yet.
+      // previous page's box may not have been torn down yet.
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), 3000);
       const acquired = await new Promise<boolean>((resolve) => {
         locks
-          .request(`linuxkit:${storageKey}`, { signal: abort.signal }, () => {
+          .request(`h5box:${storageKey}`, { signal: abort.signal }, () => {
             resolve(true);
-            // Hold the lock for as long as this pod lives.
+            // Hold the lock for as long as this box lives.
             return new Promise<void>(() => {});
           })
           .catch(() => resolve(false));
@@ -181,14 +181,14 @@ export class KernelService {
 
   // --- portals -------------------------------------------------------------------------
 
-  /** TCP ports that currently have a listener inside the pod. */
+  /** TCP ports that currently have a listener inside the box. */
   listeningPorts(): number[] {
     const ports: number[] = [];
     for (const [port, sock] of this.kernel.net.tcp) if (sock.state === 'listening') ports.push(port);
     return ports.sort((a, b) => a - b);
   }
 
-  /** Performs one HTTP request against a server listening inside the pod. */
+  /** Performs one HTTP request against a server listening inside the box. */
   async httpRequest(port: number, req: HttpRequest): Promise<HttpResponse> {
     const conn = this.kernel.net.connectFromHost(port);
     if (!conn) throw new KError(E.CONNREFUSED, `nothing is listening on port ${port}`);

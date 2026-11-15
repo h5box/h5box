@@ -15,8 +15,8 @@ describe('networking', () => {
     assert.equal(r.stdout, 'socketpair ok\ntcp ok\nbulk ok\nnet ok\n');
   });
 
-  it('an HTTP server and client talk inside the pod', async () => {
-    t.kernel.writeFile('/srv/www/index.html', '<h1>hello from the pod</h1>\n');
+  it('an HTTP server and client talk inside the box', async () => {
+    t.kernel.writeFile('/srv/www/index.html', '<h1>hello from the box</h1>\n');
     t.kernel.writeFile('/srv/www/data.json', '{"ok":true}\n');
     const r = await t.exec([
       'sh',
@@ -24,7 +24,7 @@ describe('networking', () => {
       'httpd -p 8080 /srv/www > /tmp/httpd.log & sleep 0.2; curl http://localhost:8080/; curl -i http://127.0.0.1:8080/data.json; ' +
         'curl http://localhost:8080/missing; echo "status=$?"; curl http://localhost:9/ ; echo "refused=$?"; kill -TERM $!',
     ]);
-    assert.match(r.stdout, /<h1>hello from the pod<\/h1>/);
+    assert.match(r.stdout, /<h1>hello from the box<\/h1>/);
     assert.match(r.stdout, /HTTP\/1\.1 200 OK\r\nContent-Type: application\/json\r\nContent-Length: 12/);
     assert.match(r.stdout, /\{"ok":true\}/);
     assert.match(r.stdout, /not found\nstatus=22\n/);
@@ -42,10 +42,10 @@ describe('networking', () => {
     await s.waitFor(/serving \/srv\/site on port 3000/);
     assert.deepEqual(events, [[3000, true]]);
 
-    // The embedder connects to the pod's port, as a portal would.
+    // The embedder connects to the box's port, as a portal would.
     const conn = t.kernel.net.connectFromHost(3000);
     assert.ok(conn, 'expected a listener on port 3000');
-    await conn.send(null, new TextEncoder().encode('GET / HTTP/1.1\r\nHost: pod\r\n\r\n'), 0, null);
+    await conn.send(null, new TextEncoder().encode('GET / HTTP/1.1\r\nHost: box\r\n\r\n'), 0, null);
     let response = '';
     for (;;) {
       const { data } = await conn.recv(null, 65536, 0);

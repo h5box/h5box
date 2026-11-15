@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds the C programs that ship with linuxkit:
+// Builds the C programs that ship with h5box:
 //
 //   userland/*.c        -> userland/bin/*.wasm        (the default shell and utilities)
 //   tests/programs/*.c  -> tests/programs/bin/*.wasm  (syscall test programs)

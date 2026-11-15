@@ -17,7 +17,7 @@ class WebProcessWorker implements WorkerLike {
   private readonly worker: Worker;
 
   constructor(url: string) {
-    this.worker = new Worker(url, { name: 'linuxkit-process' });
+    this.worker = new Worker(url, { name: 'h5box-process' });
     this.worker.onmessage = (ev: MessageEvent) => this.onmessage?.(ev.data);
     this.worker.onerror = (ev: ErrorEvent) => {
       ev.preventDefault?.();
@@ -63,7 +63,7 @@ self.onmessage = (ev: MessageEvent) => {
         throw new Error('SharedArrayBuffer is unavailable: the page must be cross-origin isolated (COOP/COEP headers)');
       }
       const log: Platform['log'] = (level, message) => {
-        if (level === 'error' || level === 'warn') console[level](`[linuxkit] ${message}`);
+        if (level === 'error' || level === 'warn') console[level](`[h5box] ${message}`);
         post({ type: 'event', event: { type: 'log', level, message } });
       };
       const kernel = new Kernel({

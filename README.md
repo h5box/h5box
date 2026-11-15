@@ -1,10 +1,12 @@
-# linuxkit
+# h5box
 
 **在浏览器标签页里运行的 Linux 兼容内核。** 未经修改的 Linux 程序编译成 WebAssembly 后，可以作为真正的进程在页面里运行：有 `fork`/`execve`、管道、信号、线程、POSIX 文件系统、终端和 TCP 套接字，全部在用户的浏览器里完成，不需要任何服务器端沙箱。
 
 目标是做一个与 [BrowserPod](https://browserpod.io) 功能对等、但完全开源的实现。
 
-![演示页面：shell、管道、pod 内的 HTTP 服务器以及它的 Portal 预览](docs/demo.png)
+一个 **box** 就是一个内核实例，连同它的文件系统、进程和终端；一个页面里可以启动多个。
+
+![演示页面：shell、管道、box 内的 HTTP 服务器以及它的 Portal 预览](docs/demo.png)
 
 ## 现在能做什么
 
@@ -16,8 +18,8 @@
 | `setjmp`/`longjmp`（包括跨 `fork`） | ✅ |
 | 文件系统：内存 FS、`/dev`、`/proc`、软/硬链接、权限、挂载点、`mmap` | ✅ |
 | 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
-| 网络：pod 内的 TCP / UNIX 套接字、`poll`/`select` | ✅ |
-| Portal：把 pod 里监听的端口暴露成页面可访问的 URL（可放进 iframe） | ✅（同源） |
+| 网络：box 内的 TCP / UNIX 套接字、`poll`/`select` | ✅ |
+| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe） | ✅（同源） |
 | 持久化：`/root`、`/home` 跨刷新保留（IndexedDB） | ✅ |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
 | 出站网络（访问互联网）、Node.js 引擎、`epoll`、pty | ❌ 见[路线图](#路线图) |
@@ -54,7 +56,7 @@ seq 1 20 | grep 1 | sort -r | head -n 3
 httpd /srv/www &
 ```
 
-最后一条命令会在 pod 里启动一个 HTTP 服务器，右侧 “Portals” 面板里会出现它的地址和实时预览。
+最后一条命令会在 box 里启动一个 HTTP 服务器，右侧 “Portals” 面板里会出现它的地址和实时预览。
 
 想试真实世界的程序，可以拉取 WALI 项目预编译好的 Lua、SQLite、Vim、Bash（下载后会自动做 asyncify 预处理，放进 `demo/apps/`，不进版本库）：
 
@@ -68,10 +70,10 @@ npm run build
 
 之后在 shell 里就能直接运行 `lua`、`sqlite3 /root/test.db`、`vim /root/a.txt`。
 
-也可以不用浏览器，直接在本机终端里进入 pod：
+也可以不用浏览器，直接在本机终端里进入 box：
 
 ```bash
-node bin/linuxkit.mjs
+node bin/h5box.mjs
 ```
 
 ## 用法
@@ -85,39 +87,39 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-`dist/` 里的 `linuxkit.js`、`kernel.worker.js`、`process.worker.js` 要放在同一目录下；`portal.sw.js` 要放在站点根路径（Service Worker 的作用域由它的 URL 决定）。
+`dist/` 里的 `h5box.js`、`kernel.worker.js`、`process.worker.js` 要放在同一目录下；`portal.sw.js` 要放在站点根路径（Service Worker 的作用域由它的 URL 决定）。
 
 ```ts
-import { boot } from './dist/linuxkit.js';
+import { boot } from './dist/h5box.js';
 
-const kit = await boot({
+const box = await boot({
   rootfs: '/rootfs/manifest.json', // 根文件系统清单，文件内容按需懒加载
   storageKey: 'my-app',            // 可选：/root 和 /home 跨刷新保留
 });
 
 // 终端：接上一个 xterm.js 实例，然后启动 shell
-const term = await kit.createTerminal(xterm);
-const exitCode = await kit.run('/bin/sh', [], { terminal: term, cwd: '/root' });
+const term = await box.createTerminal(xterm);
+const exitCode = await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 
 // 不带终端：采集输出
 let out = '';
-const proc = kit.run('/bin/sh', ['-c', 'ls /bin | wc -l'], {
+const proc = box.run('/bin/sh', ['-c', 'ls /bin | wc -l'], {
   onStdout: (data) => (out += new TextDecoder().decode(data)),
 });
 await proc;          // 退出码（被信号杀死时为 128 + 信号号）
 await proc.kill();   // 默认 SIGTERM
 
 // 文件
-await kit.createDirectory('/home/user/project', { recursive: true });
-const file = await kit.createFile('/home/user/project/main.txt', 'utf-8');
+await box.createDirectory('/home/user/project', { recursive: true });
+const file = await box.createFile('/home/user/project/main.txt', 'utf-8');
 await file.write('hello\n');
 await file.close();
-const text = await kit.readFile('/home/user/project/main.txt', 'utf-8');
+const text = await box.readFile('/home/user/project/main.txt', 'utf-8');
 
-// Portal：pod 里的服务器 → 页面可以访问的 URL
-await kit.enablePortals({ serviceWorkerUrl: '/portal.sw.js' }); // 该脚本需放在站点根路径
-kit.onPortal(({ port, url }) => { iframe.src = url; });
-const res = await kit.fetch(8080, { path: '/' }); // 也可以不经 Service Worker 直接请求
+// Portal：box 里的服务器 → 页面可以访问的 URL
+await box.enablePortals({ serviceWorkerUrl: '/portal.sw.js' }); // 该脚本需放在站点根路径
+box.onPortal(({ port, url }) => { iframe.src = url; });
+const res = await box.fetch(8080, { path: '/' }); // 也可以不经 Service Worker 直接请求
 ```
 
 完整示例见 [`demo/main.ts`](demo/main.ts)。
@@ -127,12 +129,12 @@ const res = await kit.fetch(8080, { path: '/' }); // 也可以不经 Service Wor
 同一套 API 也能在 Node 里用（进程跑在 `worker_threads` 里），测试套件就是这么跑的：
 
 ```ts
-import { bootLinuxKit, installFile } from './src/node/index.ts';
+import { bootH5Box, installFile } from './src/node/index.ts';
 
-const { kit, kernel } = bootLinuxKit();
-installFile(kernel, 'userland/bin/box.wasm', '/bin/box');
-kernel.symlink('box', '/bin/sh');
-const code = await kit.run('/bin/sh', ['-c', 'echo hi > /tmp/x; cat /tmp/x']);
+const { box, kernel } = bootH5Box();
+installFile(kernel, 'userland/bin/toolbox.wasm', '/bin/toolbox');
+kernel.symlink('toolbox', '/bin/sh');
+const code = await box.run('/bin/sh', ['-c', 'echo hi > /tmp/x; cat /tmp/x']);
 ```
 
 ## 能运行什么程序
@@ -162,7 +164,7 @@ const code = await kit.run('/bin/sh', ['-c', 'echo hi > /tmp/x; cat /tmp/x']);
 ```
  页面主线程                    内核 Worker                         进程 Worker × N
 ┌───────────────┐ postMessage ┌───────────────────────┐ 系统调用通道  ┌────────────────────┐
-│ LinuxKit API  │◄───────────►│ KernelService          │◄────────────►│ ProcessRuntime      │
+│ H5Box API     │◄───────────►│ KernelService          │◄────────────►│ ProcessRuntime      │
 │ xterm.js      │             │ └ Kernel               │ (SAB+Atomics) │ ├ WALI 适配层       │
 │ Service Worker│             │   VFS · tty · pipe     │               │ └ Wasm 实例         │
 │ (Portal)      │             │   net · signal · mm    │◄─ 共享线性内存 ┤   一个进程或线程    │
@@ -178,21 +180,21 @@ const code = await kit.run('/bin/sh', ['-c', 'echo hi > /tmp/x; cat /tmp/x']);
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **信号**在系统调用边界递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统由清单描述，文件内容第一次打开时才下载。
-- **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<pod>/<端口>/…`，转给拥有该 pod 的页面，页面再对 pod 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
+- **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
 
 ## 与 BrowserPod 的对照
 
 BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
 
-| | BrowserPod | linuxkit（本仓库） |
+| | BrowserPod | h5box（本仓库） |
 | --- | --- | --- |
 | 内核 | Wasm 写的内核（CheerpOS），加载进每个 Worker，系统调用是直接函数调用 | TypeScript 内核，独立 Worker，共享内存通道 |
 | 用户态 ABI | 自有编译目标 `wasm32-browserpod-linux(-musl)` | WALI 开放规范，上游 LLVM / Rust 工具链 |
 | 进程与线程 | 每个进程/线程一个 Worker | 相同 |
 | fork | 编译器插桩 + 异常展开 + 内嵌 Wasm 解释器 | Binaryen Asyncify（预处理步骤） |
 | 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按文件懒加载 + IndexedDB 持久化 |
-| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | **未实现**，只有 pod 内 loopback |
+| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | **未实现**，只有 box 内 loopback |
 | Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker；公网分享需要中继服务，**未实现** |
 | Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | **未实现** |
 | Shell 与工具 | bash、git、BusyBox、curl 等 | 自带简易 shell 和工具；Lua / SQLite / Vim 已验证 |
@@ -216,7 +218,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 返回 `ENOMEM`，已有进程不受影响。
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
-- **没有出站网络。** `connect()` 到 pod 之外的地址返回 `ENETUNREACH`，也没有 DNS。
+- **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
 - **尚未实现**：`epoll`、`eventfd`、`timerfd`、pty（`/dev/ptmx`）、`inotify`、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
 - Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
 - 只在 Chromium 里验证过，Firefox / Safari 未测试。
@@ -262,7 +264,7 @@ src/
   runtime/     进程 Worker：Wasm 实例化、WALI 适配层、fork/setjmp/exec 的控制流
   shared/      内核与进程共用：系统调用通道、编解码、ABI 常量、errno
   wasm/        Wasm 二进制解析与改写
-  api/         对外 API（LinuxKit、Terminal、Process、文件句柄）
+  api/         对外 API（H5Box、Terminal、Process、文件句柄）
   portal/      Portal 的 Service Worker
   node/        Node 宿主
 userland/      自带的 shell 和核心工具（C），以及无 libc 运行时头文件
@@ -276,4 +278,3 @@ demo/          演示页面
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库尚未选择开源许可证。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
-- 项目名与 Docker 的 [LinuxKit](https://github.com/linuxkit/linuxkit) 重名，发布到 npm 之前建议考虑换一个包名。

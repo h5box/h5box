@@ -1,5 +1,5 @@
 // A minimal HTTP/1.1 client used by portals: it sends one request over a
-// connection into the pod and reads the response.
+// connection into the box and reads the response.
 
 import { E, KError } from '../../shared/errno.ts';
 import type { Socket } from './socket.ts';

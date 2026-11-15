@@ -1,10 +1,10 @@
-// The public API: boot a pod, run programs in it, attach terminals, and read
+// The public API: boot a box, run programs in it, attach terminals, and read
 // or write its filesystem.
 
 import * as A from '../shared/abi.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
-import { LinuxKitError, type KernelLink } from './link.ts';
+import { H5BoxError, type KernelLink } from './link.ts';
 
 const encoder = new TextEncoder();
 
@@ -28,11 +28,11 @@ export interface XtermLike {
 export interface TerminalOptions {
   cols?: number;
   rows?: number;
-  /** Receives everything the pod writes to the terminal. */
+  /** Receives everything the box writes to the terminal. */
   onOutput: (data: Uint8Array) => void;
 }
 
-/** A terminal device inside the pod; the embedder is its keyboard and screen. */
+/** A terminal device inside the box; the embedder is its keyboard and screen. */
 export class Terminal {
   readonly id: number;
   private readonly link: KernelLink;
@@ -105,7 +105,7 @@ export class Process implements PromiseLike<number> {
     try {
       await this.link.call('kill', pid, signal);
     } catch (err) {
-      if (!(err instanceof LinuxKitError) || err.code !== 'ESRCH') throw err;
+      if (!(err instanceof H5BoxError) || err.code !== 'ESRCH') throw err;
     }
   }
 
@@ -229,7 +229,7 @@ export interface PortalResponse {
 
 export interface PortalOptions {
   /**
-   * URL of linuxkit's portal service worker script (portal.sw.js). It must be
+   * URL of h5box's portal service worker script (portal.sw.js). It must be
    * served from a path whose scope covers `prefix` (normally the site root).
    */
   serviceWorkerUrl: string | URL;
@@ -258,12 +258,12 @@ const DEFAULT_ENV: Record<string, string> = {
 };
 
 /**
- * A pod: one kernel with its filesystem, processes and terminals.
+ * A box: one kernel with its filesystem, processes and terminals.
  *
  * Create one with the platform-specific `boot()` function; this class only
  * depends on a KernelLink, so it works the same in a browser and in Node.
  */
-export class LinuxKit {
+export class H5Box {
   private readonly link: KernelLink;
   private readonly terminals = new Map<number, Terminal>();
   private readonly waiters = new Map<number, (status: number) => void>();
@@ -271,7 +271,7 @@ export class LinuxKit {
   private readonly earlyExit = new Map<number, number>();
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
-  /** Identifies this pod to the portal service worker. */
+  /** Identifies this box to the portal service worker. */
   readonly id: string = Math.random().toString(36).slice(2, 10);
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
@@ -377,7 +377,7 @@ export class LinuxKit {
     return new Process(this.link, started, exited);
   }
 
-  /** Lists the processes currently in the pod. */
+  /** Lists the processes currently in the box. */
   processes(): Promise<ProcessInfo[]> {
     return this.link.call<ProcessInfo[]>('ps');
   }
@@ -473,7 +473,7 @@ export class LinuxKit {
 
   // --- portals -----------------------------------------------------------------------------
 
-  /** Sends one HTTP request to a server listening on `port` inside the pod. */
+  /** Sends one HTTP request to a server listening on `port` inside the box. */
   fetch(port: number, request: PortalRequest): Promise<PortalResponse> {
     const headers = Array.isArray(request.headers) ? request.headers : Object.entries(request.headers ?? {});
     const body = typeof request.body === 'string' ? encoder.encode(request.body) : (request.body ?? null);
@@ -486,19 +486,19 @@ export class LinuxKit {
   }
 
   /**
-   * Gives every server in the pod a URL on this origin, served by a service
-   * worker that forwards requests into the pod. Once enabled, onPortal()
+   * Gives every server in the box a URL on this origin, served by a service
+   * worker that forwards requests into the box. Once enabled, onPortal()
    * listeners receive a URL that can be opened in an iframe or fetched.
    */
   async enablePortals(options: PortalOptions): Promise<void> {
     const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
-    if (!sw) throw new LinuxKitError('portals need Service Workers, which this context does not provide');
+    if (!sw) throw new H5BoxError('portals need Service Workers, which this context does not provide');
     const prefix = options.prefix ?? '/__portal__/';
     await sw.register(String(options.serviceWorkerUrl), { scope: '/' });
     await sw.ready;
     sw.addEventListener('message', (event: MessageEvent) => {
-      const msg = event.data as { type?: string; pod?: string; port: number; request: PortalRequest } | null;
-      if (!msg || msg.type !== 'linuxkit-portal-request' || msg.pod !== this.id) return;
+      const msg = event.data as { type?: string; box?: string; port: number; request: PortalRequest } | null;
+      if (!msg || msg.type !== 'h5box-portal-request' || msg.box !== this.id) return;
       const reply = event.ports[0];
       this.fetch(msg.port, msg.request).then(
         (response) => reply.postMessage({ response }),
@@ -515,7 +515,7 @@ export class LinuxKit {
 
   // --- events ----------------------------------------------------------------------------
 
-  /** Called when a program in the pod starts listening on a TCP port. */
+  /** Called when a program in the box starts listening on a TCP port. */
   onPortal(listener: (portal: PortalInfo) => void): void {
     this.portalListeners.push(listener);
   }
@@ -530,7 +530,7 @@ export class LinuxKit {
     this.logListeners.push(listener);
   }
 
-  /** Stops every process and releases the pod. */
+  /** Stops every process and releases the box. */
   shutdown(): void {
     this.link.close();
   }

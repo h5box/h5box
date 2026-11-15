@@ -1,11 +1,11 @@
-// box: a small multi-call binary with a shell and the usual core utilities.
+// toolbox: a small multi-call binary with a shell and the usual core utilities.
 //
-// It exists so that a pod is usable out of the box, before any real
+// It exists so that a box is usable as soon as it boots, before any real
 // distribution (busybox, bash, coreutils built against a full libc) is
 // installed. Every applet talks to the kernel through plain Linux syscalls.
 //
 // Applets are selected by the name the program is invoked as (argv[0]), so
-// /bin/ls, /bin/cat, ... are all symlinks to /bin/box.
+// /bin/ls, /bin/cat, ... are all symlinks to /bin/toolbox.
 
 #include "wali.h"
 
@@ -31,7 +31,7 @@ static const char *errstr(i64 err) {
   }
 }
 
-static const char *prog = "box";
+static const char *prog = "toolbox";
 
 static int fail(const char *what, i64 err) {
   eprint("%s: %s: %s\n", prog, what, errstr(err));
@@ -1008,7 +1008,7 @@ static int cmd_httpd(int argc, char **argv) {
   }
 }
 
-// curl URL: fetches http://host[:port]/path from inside the pod.
+// curl URL: fetches http://host[:port]/path from inside the box.
 static int cmd_curl(int argc, char **argv) {
   const char *url = NULL;
   int include_headers = 0;
@@ -1036,7 +1036,7 @@ static int cmd_curl(int argc, char **argv) {
   addr.port = htons((u16)port);
   if (!strcmp(host, "localhost")) addr.addr[0] = 127, addr.addr[3] = 1;
   else {
-    // Dotted-quad only: there is no resolver in the pod yet.
+    // Dotted-quad only: there is no resolver in the box yet.
     const char *p = host;
     for (int i = 0; i < 4; i++) {
       addr.addr[i] = (u8)parse_int(p);
@@ -1053,7 +1053,7 @@ static int cmd_curl(int argc, char **argv) {
     return 7;
   }
   out_fd = s;
-  print("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: linuxkit-curl\r\nConnection: close\r\n\r\n", path, host);
+  print("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: h5box-curl\r\nConnection: close\r\n\r\n", path, host);
   out_fd = 1;
   usize len;
   char *resp = slurp(s, &len);
@@ -1325,7 +1325,7 @@ static int run_builtin(struct command *c) {
     eprint("exec: %s: not found\n", argv[1]);
     return 127;
   }
-  print("linuxkit shell. Built-ins: cd exit export unset exec help\n"
+  print("h5box shell. Built-ins: cd exit export unset exec help\n"
         "Syntax: pipes (a | b), redirection (< > >> 2> 2>&1), lists (; && ||),\n"
         "background jobs (&), quoting ('..' \"..\"), $VAR, ~ and * ? wildcards.\n"
         "Programs: ");
@@ -1578,7 +1578,7 @@ static void prompt(void) {
     memcpy(tilde + 1, cwd + hl, strlen(cwd + hl) + 1);
     shown = tilde;
   }
-  print("\033[1;32mroot@linuxkit\033[0m:\033[1;34m%s\033[0m# ", shown);
+  print("\033[1;32mroot@h5box\033[0m:\033[1;34m%s\033[0m# ", shown);
 }
 
 static int run_script(int fd) {
@@ -1692,14 +1692,14 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "clear")) return print("\033[H\033[2J\033[3J"), 0;
   if (!strcmp(name, "true")) return 0;
   if (!strcmp(name, "false")) return 1;
-  if (!strcmp(name, "box")) {
+  if (!strcmp(name, "toolbox")) {
     if (argc > 1) return run_applet(argc - 1, argv + 1);
-    print("box: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"
+    print("toolbox: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"
           "  tee seq yes env printenv uname hostname sleep kill ps date which whoami id clear true false\n"
           "  httpd curl\n");
     return 0;
   }
-  eprint("box: unknown applet '%s'\n", name);
+  eprint("toolbox: unknown applet '%s'\n", name);
   return 127;
 }
 

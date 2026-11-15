@@ -3,14 +3,14 @@
 import { KError, errnoName } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
 
-export class LinuxKitError extends Error {
+export class H5BoxError extends Error {
   /** Symbolic errno, e.g. "ENOENT" (or "EIO" for non-kernel failures). */
   readonly code: string;
   readonly errno: number;
 
   constructor(message: string, errno = 5) {
     super(message);
-    this.name = 'LinuxKitError';
+    this.name = 'H5BoxError';
     this.errno = errno;
     this.code = errnoName(errno);
   }
@@ -32,8 +32,8 @@ export function serializeError(err: unknown): SerializedError {
   return { message: String((err as Error)?.message ?? err) };
 }
 
-export function deserializeError(e: SerializedError): LinuxKitError {
-  return new LinuxKitError(e.message, e.errno);
+export function deserializeError(e: SerializedError): H5BoxError {
+  return new H5BoxError(e.message, e.errno);
 }
 
 /** Calls a kernel service living in the same thread. */
@@ -52,7 +52,7 @@ export class LocalLink implements KernelLink {
 
   async call<T>(method: string, ...args: unknown[]): Promise<T> {
     const service = this.service as unknown as Record<string, (...a: unknown[]) => unknown>;
-    if (!service || typeof service[method] !== 'function') throw new LinuxKitError(`unknown kernel method ${method}`);
+    if (!service || typeof service[method] !== 'function') throw new H5BoxError(`unknown kernel method ${method}`);
     try {
       return (await service[method](...args)) as T;
     } catch (err) {
@@ -128,7 +128,7 @@ export class WorkerLink implements KernelLink {
         }
       };
       worker.onerror = (ev: ErrorEvent) => {
-        const err = new LinuxKitError(`kernel worker failed: ${ev.message || 'could not load'}`);
+        const err = new H5BoxError(`kernel worker failed: ${ev.message || 'could not load'}`);
         reject(err);
         for (const p of this.pending.values()) p.reject(err);
         this.pending.clear();
@@ -152,7 +152,7 @@ export class WorkerLink implements KernelLink {
 
   close(): void {
     this.worker.terminate();
-    const err = new LinuxKitError('the pod was shut down');
+    const err = new H5BoxError('the box was shut down');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
   }

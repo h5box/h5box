@@ -1,9 +1,9 @@
-// Sockets on the pod's virtual network.
+// Sockets on the box's virtual network.
 //
-// Inside a pod there is one host: every TCP connection is a loopback
+// Inside a box there is one host: every TCP connection is a loopback
 // connection between two sockets in the kernel, and UNIX-domain sockets work
 // the same way. A listening TCP port can additionally be reached from
-// outside the pod by the embedder (that is what a "portal" is).
+// outside the box by the embedder (that is what a "portal" is).
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
@@ -22,12 +22,12 @@ export interface SockAddr {
 
 const RX_CAPACITY = 256 * 1024;
 const EMPTY = new Uint8Array(0);
-export const POD_ADDRESS = '10.0.2.15';
+export const BOX_ADDRESS = '10.0.2.15';
 
 function isLocalAddress(a: SockAddr): boolean {
   if (a.family === A.AF_INET) {
     const addr = a.addr ?? '';
-    return addr.startsWith('127.') || addr === '0.0.0.0' || addr === POD_ADDRESS;
+    return addr.startsWith('127.') || addr === '0.0.0.0' || addr === BOX_ADDRESS;
   }
   if (a.family === A.AF_INET6) {
     const addr = a.addr ?? '';
@@ -46,7 +46,7 @@ export interface NetHost {
   lookupUnixPath(task: Task, path: string): Socket | null;
 }
 
-/** The pod's network: listeners and port allocation. */
+/** The box's network: listeners and port allocation. */
 export class NetStack {
   readonly host: NetHost;
   readonly tcp = new Map<number, Socket>();
@@ -68,7 +68,7 @@ export class NetStack {
   }
 
   /**
-   * Opens a connection from outside the pod to a listening TCP port.
+   * Opens a connection from outside the box to a listening TCP port.
    * Returns the caller's end of the connection, or null if nothing listens.
    */
   connectFromHost(port: number): Socket | null {
@@ -219,7 +219,7 @@ export class Socket extends File {
       listener = path.startsWith('\0') ? this.net.abstractUnix.get(path) : this.net.host.lookupUnixPath(task, path);
     } else {
       if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
-      // Only the pod itself is reachable: there is no route to other hosts.
+      // Only the box itself is reachable: there is no route to other hosts.
       if (!isLocalAddress(addr)) throw new KError(E.NETUNREACH);
       listener = this.net.tcp.get(addr.port ?? 0);
       if (!this.local) {

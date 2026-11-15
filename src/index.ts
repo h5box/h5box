@@ -1,14 +1,14 @@
-// linuxkit: a Linux-compatible kernel in a browser tab.
+// h5box: a Linux-compatible kernel in a browser tab.
 //
-//   import { boot } from '@h5box/linuxkit';
-//   const kit = await boot({ rootfs: '/rootfs/manifest.json' });
-//   const term = await kit.createTerminal(xterm);
-//   await kit.run('/bin/sh', [], { terminal: term });
+//   import { boot } from 'h5box';
+//   const box = await boot({ rootfs: '/rootfs/manifest.json' });
+//   const term = await box.createTerminal(xterm);
+//   await box.run('/bin/sh', [], { terminal: term });
 
-import { LinuxKit } from './api/linuxkit.ts';
-import { LinuxKitError, WorkerLink } from './api/link.ts';
+import { H5Box } from './api/h5box.ts';
+import { H5BoxError, WorkerLink } from './api/link.ts';
 
-export { LinuxKit, Terminal, Process, BinaryFile, TextFile } from './api/linuxkit.ts';
+export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
   ExitStatus,
   FileEntry,
@@ -20,13 +20,13 @@ export type {
   RunOptions,
   TerminalOptions,
   XtermLike,
-} from './api/linuxkit.ts';
-export { LinuxKitError } from './api/link.ts';
+} from './api/h5box.ts';
+export { H5BoxError } from './api/link.ts';
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 
 export interface BootOptions {
   /**
-   * Where linuxkit's worker scripts (kernel.worker.js, process.worker.js) are
+   * Where h5box's worker scripts (kernel.worker.js, process.worker.js) are
    * served from. Defaults to the directory this module was loaded from.
    */
   baseUrl?: string | URL;
@@ -51,21 +51,21 @@ export interface RootfsManifest {
   symlinks?: { path: string; target: string }[];
 }
 
-/** Boots a pod in the current page. Requires cross-origin isolation. */
-export async function boot(options: BootOptions = {}): Promise<LinuxKit> {
+/** Boots a box in the current page. Requires cross-origin isolation. */
+export async function boot(options: BootOptions = {}): Promise<H5Box> {
   if (typeof Worker === 'undefined') {
-    throw new LinuxKitError('boot() needs Web Workers; use @h5box/linuxkit/node under Node.js');
+    throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
   }
   if (!(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) {
-    throw new LinuxKitError(
-      'linuxkit needs a cross-origin isolated page. Serve it with the headers ' +
+    throw new H5BoxError(
+      'h5box needs a cross-origin isolated page. Serve it with the headers ' +
         '"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".',
     );
   }
   const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
   const kernelUrl = new URL('kernel.worker.js', base);
   const processUrl = new URL('process.worker.js', base);
-  const worker = new Worker(kernelUrl, { name: 'linuxkit-kernel' });
+  const worker = new Worker(kernelUrl, { name: 'h5box-kernel' });
   const link = new WorkerLink(worker, {
     type: 'boot',
     processWorkerUrl: processUrl.href,
@@ -73,25 +73,25 @@ export async function boot(options: BootOptions = {}): Promise<LinuxKit> {
     trace: options.trace,
   });
   await link.ready;
-  const kit = new LinuxKit(link);
+  const box = new H5Box(link);
   try {
-    if (options.rootfs) await installRootfs(kit, new URL(String(options.rootfs), location.href));
+    if (options.rootfs) await installRootfs(box, new URL(String(options.rootfs), location.href));
     // Saved user files are restored on top of the system image.
-    if (options.storageKey) await kit.enablePersistence(options.storageKey, options.persist);
+    if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
   } catch (err) {
-    kit.shutdown();
+    box.shutdown();
     throw err;
   }
-  return kit;
+  return box;
 }
 
-/** Populates the pod's filesystem from a manifest; file contents load lazily. */
-export async function installRootfs(kit: LinuxKit, manifestUrl: URL): Promise<void> {
+/** Populates the box's filesystem from a manifest; file contents load lazily. */
+export async function installRootfs(box: H5Box, manifestUrl: URL): Promise<void> {
   const res = await fetch(manifestUrl);
-  if (!res.ok) throw new LinuxKitError(`cannot load rootfs manifest ${manifestUrl}: HTTP ${res.status}`);
+  if (!res.ok) throw new H5BoxError(`cannot load rootfs manifest ${manifestUrl}: HTTP ${res.status}`);
   const manifest = (await res.json()) as RootfsManifest;
-  for (const d of manifest.dirs ?? []) await kit.createDirectory(d.path, { recursive: true, mode: d.mode });
-  await kit.installFiles(
+  for (const d of manifest.dirs ?? []) await box.createDirectory(d.path, { recursive: true, mode: d.mode });
+  await box.installFiles(
     (manifest.files ?? []).map((f) => ({
       path: f.path,
       url: new URL(f.src, manifestUrl).href,
@@ -99,5 +99,5 @@ export async function installRootfs(kit: LinuxKit, manifestUrl: URL): Promise<vo
       mode: f.mode,
     })),
   );
-  for (const l of manifest.symlinks ?? []) await kit.symlink(l.target, l.path);
+  for (const l of manifest.symlinks ?? []) await box.symlink(l.target, l.path);
 }

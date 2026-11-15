@@ -77,8 +77,8 @@ try {
     await page.goto(url);
     assert.equal(await page.evaluate(() => crossOriginIsolated), true);
     await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
-    await expectOutput(/Welcome to linuxkit/);
-    await expectOutput(/root@linuxkit.*# /);
+    await expectOutput(/Welcome to h5box/);
+    await expectOutput(/root@h5box.*# /);
   });
 
   await step('typing a command runs a process and shows its output', async () => {
@@ -136,7 +136,7 @@ try {
   await step('API: run a program with captured output', async () => {
     const r = await page.evaluate(async () => {
       const chunks = [];
-      const code = await window.linuxkit.run('/bin/sh', ['-c', 'echo from api; echo err >&2; exit 3'], {
+      const code = await window.h5box.run('/bin/sh', ['-c', 'echo from api; echo err >&2; exit 3'], {
         onStdout: (d) => chunks.push(new TextDecoder().decode(d)),
       });
       return { code, out: chunks.join('') };
@@ -146,29 +146,29 @@ try {
 
   await step('API: files and directories', async () => {
     const r = await page.evaluate(async () => {
-      const kit = window.linuxkit;
-      await kit.createDirectory('/home/user/project/src', { recursive: true });
-      const f = await kit.createFile('/home/user/project/src/main.txt', 'utf-8');
+      const box = window.h5box;
+      await box.createDirectory('/home/user/project/src', { recursive: true });
+      const f = await box.createFile('/home/user/project/src/main.txt', 'utf-8');
       await f.write('line one\n');
       await f.write('line two\n');
       const size = await f.getSize();
       await f.close();
-      const again = await kit.openFile('/home/user/project/src/main.txt', 'utf-8');
+      const again = await box.openFile('/home/user/project/src/main.txt', 'utf-8');
       const text = await again.read();
       await again.close();
-      await kit.writeFile('/home/user/project/data.bin', new Uint8Array([1, 2, 3, 4]));
-      const bin = await kit.readFile('/home/user/project/data.bin');
-      const entries = await kit.readDirectory('/home/user/project');
-      const st = await kit.stat('/home/user/project/src/main.txt');
+      await box.writeFile('/home/user/project/data.bin', new Uint8Array([1, 2, 3, 4]));
+      const bin = await box.readFile('/home/user/project/data.bin');
+      const entries = await box.readDirectory('/home/user/project');
+      const st = await box.stat('/home/user/project/src/main.txt');
       let missing = null;
       try {
-        await kit.readFile('/nope');
+        await box.readFile('/nope');
       } catch (err) {
         missing = err.code;
       }
       // A process sees what the API wrote.
       const out = [];
-      await kit.run('/bin/cat', ['/home/user/project/src/main.txt'], { onStdout: (d) => out.push(new TextDecoder().decode(d)) });
+      await box.run('/bin/cat', ['/home/user/project/src/main.txt'], { onStdout: (d) => out.push(new TextDecoder().decode(d)) });
       return { size, text, bin: [...bin], entries, st, missing, cat: out.join('') };
     });
     assert.equal(r.size, 18);
@@ -189,7 +189,7 @@ try {
 
   await step('API: kill a running process', async () => {
     const r = await page.evaluate(async () => {
-      const p = window.linuxkit.run('/bin/sleep', ['100']);
+      const p = window.h5box.run('/bin/sleep', ['100']);
       await p.started;
       await p.kill();
       return p.exited;
@@ -197,14 +197,14 @@ try {
     assert.deepEqual(r, { code: null, signal: 15 });
   });
 
-  await step('portal: a server in the pod is reachable from the page and in an iframe', async () => {
+  await step('portal: a server in the box is reachable from the page and in an iframe', async () => {
     await type('httpd -p 8080 /srv/www &\n');
     await expectOutput(/serving \/srv\/www on port 8080/);
     await page.waitForSelector('#portals a[data-port="8080"]', { timeout: 10000 });
     const href = await page.getAttribute('#portals a[data-port="8080"]', 'href');
     assert.match(href, /\/__portal__\/[a-z0-9]+\/8080\/$/);
 
-    // fetch() from the page goes through the service worker into the pod.
+    // fetch() from the page goes through the service worker into the box.
     const fetched = await page.evaluate(async (url) => {
       const res = await fetch(url);
       const css = await fetch(new URL('style.css', url));
@@ -219,7 +219,7 @@ try {
     }, href);
     assert.equal(fetched.status, 200);
     assert.match(fetched.type, /text\/html/);
-    assert.match(fetched.text, /Hello from inside the pod/);
+    assert.match(fetched.text, /Hello from inside the box/);
     assert.match(fetched.cssType, /text\/css/);
     assert.equal(fetched.missing, 404);
 
@@ -227,17 +227,17 @@ try {
     // stylesheet referenced by absolute path.
     const frame = page.frameLocator('#preview');
     await frame.locator('h1').waitFor({ timeout: 10000 });
-    assert.equal(await frame.locator('h1').textContent(), 'Hello from inside the pod');
+    assert.equal(await frame.locator('h1').textContent(), 'Hello from inside the box');
     await frame.locator('#clock:not(:empty)').waitFor({ timeout: 10000 });
     const fontSize = await frame.locator('h1').evaluate((el) => getComputedStyle(el).fontSize);
     assert.equal(fontSize, '20px', 'the stylesheet at /style.css must be served by the portal');
 
-    // The server logged the requests it handled, in the pod's terminal.
+    // The server logged the requests it handled, in the box's terminal.
     await expectOutput(/GET \/style\.css/);
 
     // API: a direct request without the service worker.
     const direct = await page.evaluate(async () => {
-      const r = await window.linuxkit.fetch(8080, { path: '/app.js' });
+      const r = await window.h5box.fetch(8080, { path: '/app.js' });
       return { status: r.status, body: new TextDecoder().decode(r.body) };
     });
     assert.equal(direct.status, 200);
@@ -249,12 +249,12 @@ try {
   });
 
   // Optional: real-world programs fetched with `npm run fetch:apps`.
-  const has = (file) => page.evaluate((f) => window.linuxkit.exists(f), file);
+  const has = (file) => page.evaluate((f) => window.h5box.exists(f), file);
   const capture = (cmd, args, stdin) =>
     page.evaluate(
       async ([cmd, args, stdin]) => {
         let out = '';
-        const code = await window.linuxkit.run(cmd, args, {
+        const code = await window.h5box.run(cmd, args, {
           stdin,
           cwd: '/root',
           onStdout: (d) => (out += new TextDecoder().decode(d)),
@@ -279,7 +279,7 @@ try {
   }
 
   if (await has('/usr/bin/sqlite3')) {
-    await step('real program: SQLite (database file on the pod filesystem)', async () => {
+    await step('real program: SQLite (database file on the box filesystem)', async () => {
       const sql =
         "create table t(x, y); insert into t values (1, 'a'), (2, 'b'), (3, 'c'); " +
         'select count(*), sum(x), group_concat(y) from t;';
@@ -294,7 +294,7 @@ try {
   if (await has('/usr/bin/vim')) {
     await step('real program: Vim (full-screen terminal application)', async () => {
       // With a vimrc present, Vim does not look for its (absent) runtime defaults.
-      await page.evaluate(() => window.linuxkit.writeFile('/root/.vimrc', 'set nocompatible\n'));
+      await page.evaluate(() => window.h5box.writeFile('/root/.vimrc', 'set nocompatible\n'));
       await page.click('#terminal');
       await type('vim /tmp/edited.txt\n');
       await page.waitForFunction(
@@ -329,22 +329,22 @@ try {
   await step('persistence: files under /root survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
-    await page.evaluate(() => window.linuxkit.writeFile('/tmp/volatile.txt', 'not persisted'));
-    const synced = await page.evaluate(() => window.linuxkit.sync());
+    await page.evaluate(() => window.h5box.writeFile('/tmp/volatile.txt', 'not persisted'));
+    const synced = await page.evaluate(() => window.h5box.sync());
     assert.ok(synced.written >= 4, `expected the new files to be written, got ${JSON.stringify(synced)}`);
 
     await page.reload();
     await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
     mark = 0;
-    await expectOutput(/root@linuxkit.*# /);
+    await expectOutput(/root@h5box.*# /);
     const after = await page.evaluate(async () => {
-      const kit = window.linuxkit;
+      const box = window.h5box;
       return {
-        keep: await kit.readFile('/root/keep.txt', 'utf-8'),
-        nested: await kit.readFile('/root/notes/one.txt', 'utf-8'),
-        link: await kit.readFile('/root/link', 'utf-8'),
-        volatile: await kit.exists('/tmp/volatile.txt'),
-        system: await kit.exists('/bin/box'),
+        keep: await box.readFile('/root/keep.txt', 'utf-8'),
+        nested: await box.readFile('/root/notes/one.txt', 'utf-8'),
+        link: await box.readFile('/root/link', 'utf-8'),
+        volatile: await box.exists('/tmp/volatile.txt'),
+        system: await box.exists('/bin/toolbox'),
       };
     });
     assert.deepEqual(after, {
@@ -358,7 +358,7 @@ try {
     await page.click('#terminal');
     await type('rm -r /root/notes /root/link /root/keep.txt; echo files-removed\n');
     await expectOutput(/\nfiles-removed\n/);
-    const removed = await page.evaluate(() => window.linuxkit.sync());
+    const removed = await page.evaluate(() => window.h5box.sync());
     assert.ok(removed.removed >= 4, `expected removals to be recorded, got ${JSON.stringify(removed)}`);
   });
 

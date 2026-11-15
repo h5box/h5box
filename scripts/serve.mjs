@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Static server for the demo.
 //
-// linuxkit needs SharedArrayBuffer, which browsers only expose to
+// h5box needs SharedArrayBuffer, which browsers only expose to
 // cross-origin isolated pages. That means two response headers on the page
 // (and its workers):
 //
@@ -76,6 +76,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(opt('--port', process.env.PORT ?? 8080));
   const rootDir = path.resolve(repo, opt('--root', 'demo'));
   createServer(rootDir).listen(port, () => {
-    console.log(`linuxkit demo: http://localhost:${port}/  (serving ${path.relative(repo, rootDir) || '.'})`);
+    console.log(`h5box demo: http://localhost:${port}/  (serving ${path.relative(repo, rootDir) || '.'})`);
   });
 }

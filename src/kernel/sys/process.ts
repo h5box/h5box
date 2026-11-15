@@ -192,8 +192,8 @@ export function installProcessSyscalls(k: Kernel): void {
   h[K.uname] = () => ({
     sysname: 'Linux',
     nodename: k.hostname,
-    release: '6.6.0-linuxkit',
-    version: '#1 SMP linuxkit (WebAssembly)',
+    release: '6.6.0-h5box',
+    version: '#1 SMP h5box (WebAssembly)',
     machine: 'wasm32',
     domainname: '(none)',
   });

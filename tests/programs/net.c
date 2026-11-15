@@ -1,4 +1,4 @@
-// Sockets: TCP over the pod's loopback, UNIX socket pairs, poll, shutdown.
+// Sockets: TCP over the box's loopback, UNIX socket pairs, poll, shutdown.
 #include "wali.h"
 
 static void fill_addr(struct ksockaddr_in *a, int port) {
@@ -34,7 +34,7 @@ int app_main(int argc, char **argv) {
   CHECK(sys_connect(c, &addr, sizeof addr) == -ECONNREFUSED);
   sys_close(c);
 
-  // There is no route out of the pod.
+  // There is no route out of the box.
   struct ksockaddr_in far;
   fill_addr(&far, 80);
   far.addr[0] = 93, far.addr[1] = 184, far.addr[2] = 216, far.addr[3] = 34;

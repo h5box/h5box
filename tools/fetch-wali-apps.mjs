@@ -3,7 +3,7 @@
 //
 // The WALI project (https://github.com/arjunr2/WALI) publishes a few
 // applications compiled, unmodified, against the Linux syscall interface for
-// WebAssembly: bash, lua, sqlite3 and vim. linuxkit runs such binaries as
+// WebAssembly: bash, lua, sqlite3 and vim. h5box runs such binaries as
 // they are; this tool downloads them and applies the asyncify preparation
 // step (needed for fork and setjmp) so that they are ready to use.
 //

@@ -3,14 +3,14 @@
 import { readFileSync, readdirSync, statSync, lstatSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { LocalLink } from '../api/link.ts';
-import { LinuxKit } from '../api/linuxkit.ts';
+import { H5Box } from '../api/h5box.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService } from '../kernel/service.ts';
 import { createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
-export { LinuxKit } from '../api/linuxkit.ts';
-export { LinuxKitError } from '../api/link.ts';
+export { H5Box } from '../api/h5box.ts';
+export { H5BoxError } from '../api/link.ts';
 export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
@@ -32,17 +32,17 @@ export interface NodeBootOptions extends NodeKernelOptions {
 }
 
 /**
- * Boots a pod under Node and returns the same API object a browser gets
+ * Boots a box under Node and returns the same API object a browser gets
  * from boot(), plus the kernel for direct access.
  */
-export function bootLinuxKit(opts: NodeBootOptions = {}): { kit: LinuxKit; kernel: Kernel } {
+export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Kernel } {
   const kernel = createKernel(opts);
   const link = new LocalLink();
   const service = new KernelService(kernel, link.emit);
   const store = opts.persistStore ?? new MemoryPersistStore();
   service.createPersistStore = () => store;
   link.attach(service);
-  return { kit: new LinuxKit(link), kernel };
+  return { box: new H5Box(link), kernel };
 }
 
 export interface RunResult {

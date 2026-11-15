@@ -172,7 +172,7 @@ export class ProcFs extends SuperBlock {
       const who = t ?? task;
       return who ? `${who.proc.pid}/task/${who.tid}` : '1';
     }));
-    m.set('version', this.file(() => 'Linux version 6.6.0-linuxkit (linuxkit) #1 SMP WebAssembly\n'));
+    m.set('version', this.file(() => 'Linux version 6.6.0-h5box (h5box) #1 SMP WebAssembly\n'));
     m.set('uptime', this.file(() => {
       const up = (Date.now() - k.bootTime) / 1000;
       return `${up.toFixed(2)} ${up.toFixed(2)}\n`;
@@ -209,7 +209,7 @@ export class ProcFs extends SuperBlock {
         const kn = new Map<string, () => Inode>();
         kn.set('hostname', this.file(() => k.hostname + '\n'));
         kn.set('ostype', this.file(() => 'Linux\n'));
-        kn.set('osrelease', this.file(() => '6.6.0-linuxkit\n'));
+        kn.set('osrelease', this.file(() => '6.6.0-h5box\n'));
         kn.set('pid_max', this.file(() => '4194304\n'));
         return kn;
       }));

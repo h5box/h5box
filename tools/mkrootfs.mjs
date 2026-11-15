@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Assembles a root filesystem for a pod: a directory of files plus a
+// Assembles a root filesystem for a box: a directory of files plus a
 // manifest.json that boot({ rootfs }) reads. File contents are fetched lazily,
 // one request per file, the first time each file is opened.
 //
@@ -29,9 +29,9 @@ export function buildRootfs(outDir, { appsDir } = {}) {
   const addHostFile = (guestPath, hostPath, mode) => addFile(guestPath, fs.readFileSync(hostPath), mode);
 
   // The default userland: one binary, many names.
-  addHostFile('/bin/box', path.join(root, 'userland/bin/box.wasm'), 0o755);
+  addHostFile('/bin/toolbox', path.join(root, 'userland/bin/toolbox.wasm'), 0o755);
   const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
-  for (const name of applets) manifest.symlinks.push({ path: `/bin/${name}`, target: 'box' });
+  for (const name of applets) manifest.symlinks.push({ path: `/bin/${name}`, target: 'toolbox' });
 
   // The kernel test programs double as demos.
   const testsDir = path.join(root, 'tests/programs/bin');
@@ -53,20 +53,20 @@ export function buildRootfs(outDir, { appsDir } = {}) {
   }
 
   manifest.dirs.push({ path: '/root' }, { path: '/home/user' }, { path: '/tmp', mode: 0o1777 });
-  // Vim looks for runtime defaults unless a vimrc exists; the pod has no runtime files.
+  // Vim looks for runtime defaults unless a vimrc exists; the box has no runtime files.
   if (extra.includes('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
   addFile(
     '/etc/motd',
     [
-      'Welcome to linuxkit: a Linux-compatible kernel running in this browser tab.',
+      'Welcome to h5box: a Linux-compatible kernel running in this browser tab.',
       '',
       'Every command you run is a real process: a WebAssembly program in its own',
       'worker, talking to the kernel through Linux system calls.',
       '',
       '  help                 shell syntax and available programs',
       '  ls -l /bin /proc     look around',
-      '  ps                   processes in this pod',
+      '  ps                   processes in this box',
       '  /opt/tests/procs     run a kernel test (fork, exec, pipes)',
       '  httpd /srv/www &     start a web server; it appears under "Portals"',
       extra.length ? `  ${extra.join(', ')}`.padEnd(23) + 'extra programs in /usr/bin' : null,
@@ -105,9 +105,9 @@ export function buildRootfs(outDir, { appsDir } = {}) {
     [
       '<!doctype html>',
       '<meta charset="utf-8">',
-      '<title>Served from a pod</title>',
+      '<title>Served from a box</title>',
       '<link rel="stylesheet" href="/style.css">',
-      '<h1>Hello from inside the pod</h1>',
+      '<h1>Hello from inside the box</h1>',
       '<p>This page was served by <code>httpd</code>, a WebAssembly process listening on a TCP port',
       'of a kernel that runs in your browser tab.</p>',
       '<p id="clock"></p>',

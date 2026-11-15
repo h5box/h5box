@@ -39,19 +39,19 @@ export function boot(opts: { trace?: boolean } = {}): TestKernel {
   }
   const logs: string[] = [];
   const kernel = createKernel({
-    trace: opts.trace ?? !!process.env.LINUXKIT_TRACE,
+    trace: opts.trace ?? !!process.env.H5BOX_TRACE,
     log: (level, message) => {
       logs.push(`[${level}] ${message}`);
-      if (process.env.LINUXKIT_TRACE || level === 'error') process.stderr.write(`[${level}] ${message}\n`);
+      if (process.env.H5BOX_TRACE || level === 'error') process.stderr.write(`[${level}] ${message}\n`);
     },
   });
   for (const file of readdirSync(PROGRAMS_DIR)) {
     if (file.endsWith('.wasm')) installFile(kernel, join(PROGRAMS_DIR, file), `/bin/${file.replace(/\.wasm$/, '')}`);
   }
   // The default userland: one multi-call binary, one symlink per applet.
-  installFile(kernel, join(USERLAND_DIR, 'bin', 'box.wasm'), '/bin/box');
+  installFile(kernel, join(USERLAND_DIR, 'bin', 'toolbox.wasm'), '/bin/toolbox');
   const applets = JSON.parse(readFileSync(join(USERLAND_DIR, 'applets.json'), 'utf8')) as string[];
-  for (const name of applets) kernel.symlink('box', `/bin/${name}`);
+  for (const name of applets) kernel.symlink('toolbox', `/bin/${name}`);
 
   const session: TestKernel['session'] = async (argv, o = {}) => {
     const tty = kernel.createTty();

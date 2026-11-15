@@ -1,4 +1,4 @@
-// A minimal freestanding runtime for linuxkit's test programs.
+// A minimal freestanding runtime for h5box's test programs.
 //
 // These programs talk to the kernel through the WALI interface directly
 // (every Linux syscall is a WebAssembly import named `wali.SYS_<name>`), so
@@ -6,8 +6,8 @@
 // no special toolchain required. Real applications use a full libc (musl)
 // built for the same interface.
 
-#ifndef LINUXKIT_TEST_WALI_H
-#define LINUXKIT_TEST_WALI_H
+#ifndef H5BOX_WALI_H
+#define H5BOX_WALI_H
 
 typedef signed char i8;
 typedef unsigned char u8;

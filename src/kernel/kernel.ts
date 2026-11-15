@@ -1,4 +1,4 @@
-// The kernel: owns every process, file and terminal in a pod and serves
+// The kernel: owns every process, file and terminal in a box and serves
 // syscalls for the workers that run user code.
 //
 // The kernel is single-threaded JavaScript. User processes run in their own
@@ -151,7 +151,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   constructor(opts: KernelOptions) {
     this.platform = opts.platform;
-    this.hostname = opts.hostname ?? 'linuxkit';
+    this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
     this.poolTarget = Math.max(0, opts.workerPool ?? 2);
     this.doorbellSab = createDoorbell();
@@ -196,7 +196,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.writeFile('/etc/resolv.conf', 'nameserver 127.0.0.53\n');
     this.writeFile(
       '/etc/os-release',
-      'NAME="linuxkit"\nID=linuxkit\nPRETTY_NAME="linuxkit (WebAssembly)"\nHOME_URL="https://github.com/h5box/linuxkit"\n',
+      'NAME="h5box"\nID=h5box\nPRETTY_NAME="h5box (WebAssembly)"\nHOME_URL="https://github.com/h5box/h5box"\n',
     );
     this.mkdirp('/home/user', 0o755);
   }

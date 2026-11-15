@@ -380,7 +380,7 @@ function concat(parts: Uint8Array[]): Uint8Array {
 export const MEMORY_IMPORT_MODULE = 'env';
 export const MEMORY_IMPORT_NAME = 'memory';
 export const TABLE_EXPORT = '__indirect_function_table';
-export const GLOBAL_EXPORT_PREFIX = '__lk_global_';
+export const GLOBAL_EXPORT_PREFIX = '__h5box_global_';
 const DEFAULT_MAX_PAGES = 32768; // 2 GiB
 
 export interface PreparedModule {

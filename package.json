@@ -1,17 +1,17 @@
 {
-  "name": "@h5box/linuxkit",
+  "name": "h5box",
   "version": "0.1.0",
   "description": "A Linux-compatible kernel in a browser tab: run unmodified Linux programs compiled to WebAssembly, with processes, a POSIX filesystem, terminals and networking.",
   "type": "module",
   "private": true,
-  "main": "./dist/linuxkit.js",
+  "main": "./dist/h5box.js",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./dist/linuxkit.js",
+    ".": "./dist/h5box.js",
     "./node": "./src/node/index.ts"
   },
   "bin": {
-    "linuxkit": "./bin/linuxkit.mjs"
+    "h5box": "./bin/h5box.mjs"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

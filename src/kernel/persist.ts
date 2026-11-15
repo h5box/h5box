@@ -45,7 +45,7 @@ export class IndexedDbPersistStore implements PersistStore {
   private db: Promise<IDBDatabase> | null = null;
 
   constructor(storageKey: string) {
-    this.name = `linuxkit:${storageKey}`;
+    this.name = `h5box:${storageKey}`;
   }
 
   private open(): Promise<IDBDatabase> {

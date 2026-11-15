@@ -1,4 +1,4 @@
-// The bundled userland (userland/box.c): a shell and core utilities. Running
+// The bundled userland (userland/toolbox.c): a shell and core utilities. Running
 // them is also a broad end-to-end exercise of the kernel: pipelines,
 // redirection, job control, the tty line discipline.
 
@@ -109,7 +109,7 @@ describe('shell and utilities', () => {
   });
 
   describe('on a terminal', () => {
-    const PROMPT = /root@linuxkit.*# $/;
+    const PROMPT = /root@h5box.*# $/;
 
     it('prompts, echoes typed input and runs commands', async () => {
       const s = await t.session(['sh']);

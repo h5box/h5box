@@ -12,7 +12,7 @@ describe('running a program', () => {
   it('passes arguments and environment, and captures stdout/stderr', async () => {
     const r = await t.exec(['hello', 'one', 'two words'], { env: { GREETING: 'ni hao' } });
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /^hello from linuxkit\n/);
+    assert.match(r.stdout, /^hello from h5box\n/);
     assert.match(r.stdout, /argc=3\n/);
     assert.match(r.stdout, /argv\[0\]=hello\n/);
     assert.match(r.stdout, /argv\[2\]=two words\n/);

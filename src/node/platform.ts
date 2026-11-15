@@ -36,7 +36,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): Platform {
   const log =
     opts.log ??
     ((level: string, message: string): void => {
-      if (level === 'warn' || level === 'error') process.stderr.write(`[linuxkit ${level}] ${message}\n`);
+      if (level === 'warn' || level === 'error') process.stderr.write(`[h5box ${level}] ${message}\n`);
     });
   return {
     createProcessWorker: () => new NodeWorker(),
