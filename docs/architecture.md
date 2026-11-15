@@ -19,6 +19,7 @@
 - **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把整块内存复制给新 Worker，父子双方再各自“倒带”回到调用点。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
+- **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，最多重试 2 秒再报 `ENOMEM`。
 - **信号**在系统调用边界递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统由清单描述，文件内容第一次打开时才下载。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。

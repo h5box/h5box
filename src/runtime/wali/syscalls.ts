@@ -291,14 +291,20 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
           else deadline = op & A.FUTEX_CLOCK_REALTIME ? monotonic() + (ms - now()) : ms;
         }
         if (!(mem.memory.buffer instanceof SharedArrayBuffer)) return -E.AGAIN;
-        for (;;) {
-          if (sys.signalPending()) return -E.INTR;
-          const left = deadline - monotonic();
-          if (left <= 0) return -E.TIMEDOUT;
-          // Wait in short slices so that signals are noticed promptly.
-          const r = Atomics.wait(mem.i32, index, val, Math.min(left, 10));
-          if (r === 'ok') return 0;
-          if (r === 'not-equal') return -E.AGAIN;
+        // Tells the kernel this thread is not running user code (see channel.ts).
+        sys.enterWait();
+        try {
+          for (;;) {
+            if (sys.signalPending()) return -E.INTR;
+            const left = deadline - monotonic();
+            if (left <= 0) return -E.TIMEDOUT;
+            // Wait in short slices so that signals are noticed promptly.
+            const r = Atomics.wait(mem.i32, index, val, Math.min(left, 10));
+            if (r === 'ok') return 0;
+            if (r === 'not-equal') return -E.AGAIN;
+          }
+        } finally {
+          sys.leaveWait();
         }
       }
       case A.FUTEX_WAKE:

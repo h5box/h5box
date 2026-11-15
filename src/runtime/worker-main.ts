@@ -25,12 +25,12 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   const runImage = async (msg: StartMessage): Promise<void> => {
     try {
       runtime.load(msg);
+      // exec: the previous image is gone for good, so the kernel may reuse
+      // its memory. fork: our memory is initialised; wait for the kernel to
+      // copy the parent's image over before touching anything.
+      if (msg.type === 'exec' || msg.type === 'fork') port.post({ type: 'instantiated' });
       if (msg.type === 'fork') {
-        // Tell the kernel our memory is initialised, then wait for it to
-        // copy the parent's image over before touching anything.
-        const resumed = new Promise<void>((resolve) => (go = resolve));
-        port.post({ type: 'instantiated' });
-        await resumed;
+        await new Promise<void>((resolve) => (go = resolve));
         runtime.resumeAsForkChild(msg.forkState as Parameters<ProcessRuntime['resumeAsForkChild']>[0]);
       }
       const outcome = runtime.run();

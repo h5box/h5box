@@ -4,7 +4,8 @@
 // region above the program's initial image is managed here as an mmap area:
 // anonymous and file-backed mappings are carved out of it, and freed ranges
 // are recycled. The kernel owns the (shared) memory object, so it grows the
-// memory and fills mappings itself.
+// memory and fills mappings itself. A recycled memory may start out larger
+// than the image (and zero-filled); it grows only when a mapping needs more.
 
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
@@ -28,7 +29,12 @@ export class Mm {
   readonly base: number;
   /** End of the area handed out so far. */
   private end: number;
-  private readonly maxBytes: number;
+  readonly maxBytes: number;
+  /**
+   * Cleared when a thread was stopped while it may have been running user
+   * code: the memory must then not be reused once the image is gone.
+   */
+  reusable = true;
   /** Highest address ever handed out: memory below it may hold stale data. */
   private highWater: number;
   /** Free ranges inside [base, end), sorted by address and coalesced. */

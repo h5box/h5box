@@ -16,18 +16,59 @@ static const char *errstr(i64 err) {
     case 1: return "Operation not permitted";
     case ENOENT: return "No such file or directory";
     case 3: return "No such process";
+    case EINTR: return "Interrupted system call";
+    case 5: return "Input/output error";
+    case 6: return "No such device or address";
+    case 7: return "Argument list too long";
+    case 8: return "Exec format error";
     case EBADF: return "Bad file descriptor";
+    case ECHILD: return "No child processes";
+    case EAGAIN: return "Resource temporarily unavailable";
+    case 12: return "Cannot allocate memory";
     case 13: return "Permission denied";
+    case 14: return "Bad address";
+    case 16: return "Device or resource busy";
     case EEXIST: return "File exists";
+    case 18: return "Invalid cross-device link";
+    case 19: return "No such device";
     case ENOTDIR: return "Not a directory";
     case EISDIR: return "Is a directory";
     case EINVAL: return "Invalid argument";
-    case 8: return "Exec format error";
-    case ENOTEMPTY: return "Directory not empty";
-    case 18: return "Invalid cross-device link";
+    case 23: return "Too many open files in system";
+    case 24: return "Too many open files";
+    case 25: return "Inappropriate ioctl for device";
+    case 26: return "Text file busy";
+    case 27: return "File too large";
     case 28: return "No space left on device";
+    case 29: return "Illegal seek";
+    case 30: return "Read-only file system";
+    case 31: return "Too many links";
     case EPIPE: return "Broken pipe";
-    default: return "Error";
+    case 34: return "Numerical result out of range";
+    case 36: return "File name too long";
+    case 38: return "Function not implemented";
+    case ENOTEMPTY: return "Directory not empty";
+    case 40: return "Too many levels of symbolic links";
+    case 95: return "Operation not supported";
+    case EADDRINUSE: return "Address already in use";
+    case ENETUNREACH: return "Network is unreachable";
+    case 104: return "Connection reset by peer";
+    case ENOTCONN: return "Transport endpoint is not connected";
+    case 110: return "Connection timed out";
+    case ECONNREFUSED: return "Connection refused";
+    default: {
+      // Like glibc: "Unknown error N".
+      static char unknown[32] = "Unknown error ";
+      char digits[20];
+      int n = 0;
+      u64 v = err < 0 ? (u64)-err : (u64)err;
+      do digits[n++] = (char)('0' + v % 10);
+      while (v /= 10);
+      char *p = unknown + 14;
+      while (n) *p++ = digits[--n];
+      *p = 0;
+      return unknown;
+    }
   }
 }
 

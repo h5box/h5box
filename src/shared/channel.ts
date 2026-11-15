@@ -11,6 +11,13 @@
 //
 // The process side blocks synchronously, which is what lets unmodified,
 // blocking Linux code run on a platform whose only primitives are async.
+//
+// When a process dies the kernel swaps STATE to DEAD. A thread re-enters
+// user code only by moving STATE from RESPONSE (end of a call) or WAITING
+// (end of a local wait) back to IDLE; if that compare-and-swap fails the
+// thread parks forever instead. The value DEAD replaced therefore tells the
+// kernel whether the thread could still run user code: only IDLE means it
+// might. That is what makes the memory of a dead process safe to reuse.
 
 import { Decoder, Encoder, type KValue } from './codec.ts';
 
@@ -27,6 +34,10 @@ export const CH_SIGNAL = 4;
 export const ST_IDLE = 0;
 export const ST_REQUEST = 1;
 export const ST_RESPONSE = 2;
+/** Blocked in a wait the process side performs itself (futex, sleep). */
+export const ST_WAITING = 3;
+/** The thread's process is gone: it must never run user code again. */
+export const ST_DEAD = 4;
 
 export const DEFAULT_CHANNEL_BYTES = 1 << 20;
 /** Largest single read/write payload that is guaranteed to fit. */
@@ -77,8 +88,31 @@ export class SyscallClient {
    */
   sleep(ms: number): boolean {
     if (Atomics.load(this.hdr, CH_SIGNAL) !== 0) return true;
+    this.enterWait();
     Atomics.wait(this.hdr, CH_SIGNAL, 0, ms);
+    this.leaveWait();
     return Atomics.load(this.hdr, CH_SIGNAL) !== 0;
+  }
+
+  /**
+   * Brackets a wait performed without the kernel (futex, sleep). In between,
+   * the thread must not write to or run code in the process's memory.
+   */
+  enterWait(): void {
+    this.transition(ST_IDLE, ST_WAITING);
+  }
+
+  leaveWait(): void {
+    this.transition(ST_WAITING, ST_IDLE);
+  }
+
+  private transition(from: number, to: number): void {
+    if (Atomics.compareExchange(this.hdr, CH_STATE, from, to) !== from) this.park();
+  }
+
+  /** The process is dead: block until the worker is terminated. */
+  private park(): never {
+    for (;;) Atomics.wait(this.hdr, CH_STATE, Atomics.load(this.hdr, CH_STATE));
   }
 
   call(nr: number, ...args: KValue[]): KValue {
@@ -87,7 +121,7 @@ export class SyscallClient {
     enc.value(args);
     hdr[CH_NR] = nr;
     hdr[CH_REQ_LEN] = enc.pos;
-    Atomics.store(hdr, CH_STATE, ST_REQUEST);
+    this.transition(ST_IDLE, ST_REQUEST);
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
 
@@ -99,11 +133,12 @@ export class SyscallClient {
       if (state === ST_RESPONSE) break;
     }
     while (state !== ST_RESPONSE) {
+      if (state === ST_DEAD) this.park();
       Atomics.wait(hdr, CH_STATE, ST_REQUEST);
       state = Atomics.load(hdr, CH_STATE);
     }
     const result = this.dec.reset().value();
-    Atomics.store(hdr, CH_STATE, ST_IDLE);
+    this.transition(ST_RESPONSE, ST_IDLE);
     return result;
   }
 }
@@ -136,7 +171,8 @@ export class SyscallServer {
     const enc = this.enc.reset();
     enc.value(value);
     this.hdr[CH_RES_LEN] = enc.pos;
-    Atomics.store(this.hdr, CH_STATE, ST_RESPONSE);
+    // Never revive a dead thread.
+    if (Atomics.compareExchange(this.hdr, CH_STATE, ST_REQUEST, ST_RESPONSE) !== ST_REQUEST) return;
     Atomics.notify(this.hdr, CH_STATE);
   }
 
@@ -145,5 +181,14 @@ export class SyscallServer {
     if (Atomics.exchange(this.hdr, CH_SIGNAL, v) !== v && pending) {
       Atomics.notify(this.hdr, CH_SIGNAL);
     }
+  }
+
+  /**
+   * Marks the thread dead. Returns false if it may have been running user
+   * code at that moment (it can then still touch the process's memory until
+   * its worker is gone); true if it was inside a call or a local wait.
+   */
+  kill(): boolean {
+    return Atomics.exchange(this.hdr, CH_STATE, ST_DEAD) !== ST_IDLE;
   }
 }

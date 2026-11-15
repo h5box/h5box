@@ -36,6 +36,7 @@ import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/mem
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { Loader, type ExecImage } from './loader.ts';
+import { MemoryPool } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
@@ -134,6 +135,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly tasks = new Map<number, Task>();
   readonly ttys: Tty[] = [];
   readonly handlers: SyscallHandler[] = [];
+  /** Linear memories of finished images, reused by the next spawn, exec or fork. */
+  readonly memoryPool = new MemoryPool();
 
   /** Root filesystem context used for host-initiated operations. */
   readonly hostCtx: FsContext;
@@ -436,6 +439,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
+    this.memoryPool.clear();
   }
 
   private async run(): Promise<void> {
@@ -561,6 +565,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const i = this.taskList.indexOf(task);
     if (i >= 0) this.taskList.splice(i, 1);
     if (task.waiter) task.waiter.interrupt();
+    // The thread never returns to user code from now on. If it may be in
+    // user code right now, it can touch the memory until the worker is gone.
+    const quiet = task.server ? task.server.kill() : true;
+    if (!quiet && task.proc.mm) task.proc.mm.reusable = false;
+    const pending = this.instantiated.get(task);
+    if (pending) {
+      this.instantiated.delete(task);
+      for (const cb of pending) cb(quiet);
+    }
     if (task.worker) {
       task.worker.onmessage = null;
       task.worker.onerror = null;
@@ -582,11 +595,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
     switch (msg.type) {
       case 'instantiated': {
-        const cb = this.instantiated.get(task);
-        if (cb) {
-          this.instantiated.delete(task);
-          cb();
-        }
+        const pending = this.instantiated.get(task);
+        const cb = pending?.shift();
+        if (pending && pending.length === 0) this.instantiated.delete(task);
+        if (cb) cb(true);
         break;
       }
       case 'trap':
@@ -598,7 +610,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
   }
 
-  private readonly instantiated = new Map<Task, () => void>();
+  /**
+   * Per task, in order, what to do when the worker reports that it has
+   * instantiated an image sent with 'exec' or 'fork'. Called with true then,
+   * or, if the task dies first, with whether it was quiet (not in user code).
+   */
+  private readonly instantiated = new Map<Task, ((ok: boolean) => void)[]>();
+
+  private whenInstantiated(task: Task, cb: (ok: boolean) => void): void {
+    const pending = this.instantiated.get(task);
+    if (pending) pending.push(cb);
+    else this.instantiated.set(task, [cb]);
+  }
 
   /** A worker died or its program trapped: the process takes a fatal signal. */
   private onWorkerFault(task: Task, message: string, stack?: string): void {
@@ -612,17 +635,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitProcess(proc, A.wstatusSignaled(sig, true));
   }
 
-  /**
-   * Allocates the linear memory for a new program image. Browsers cap the
-   * number of WebAssembly memories per page (roughly a hundred), so this can
-   * fail even when plenty of RAM is free.
-   */
-  private allocMemory(image: ExecImage): WebAssembly.Memory {
-    try {
-      return new WebAssembly.Memory({ initial: image.initialPages, maximum: image.maxPages, shared: true });
-    } catch {
-      throw new KError(E.NOMEM, 'cannot allocate memory for a new process');
-    }
+  /** Linear memory for a new program image (see MemoryPool). */
+  private allocMemory(image: ExecImage): Promise<WebAssembly.Memory> {
+    return this.memoryPool.acquire(image.initialPages, image.maxPages, false);
+  }
+
+  /** Hands the memory of an image nobody runs any more back for reuse. */
+  private retireMemory(mm: Mm, quiet = true): void {
+    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, quiet && mm.reusable);
   }
 
   private setImage(proc: Process, image: ExecImage, memory: WebAssembly.Memory, argv: string[], env: string[]): void {
@@ -675,7 +695,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       ctx.cwd = cwd;
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
-    const memory = this.allocMemory(loaded.image);
+    const memory = await this.allocMemory(loaded.image);
 
     const proc = new Process(this.allocPid(), ctx, cred);
     this.procs.set(proc.pid, proc);
@@ -714,7 +734,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
-    const memory = this.allocMemory(loaded.image);
+    const memory = await this.allocMemory(loaded.image);
+    if (task.exited) {
+      this.memoryPool.release(memory, loaded.image.maxPages, true);
+      return NO_REPLY;
+    }
 
     // Point of no return.
     for (const other of [...proc.threads.values()]) if (other !== task) this.removeTask(other);
@@ -726,15 +750,26 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     task.altstack = { sp: 0, flags: 2, size: 0 };
     task.clearChildTid = 0;
     this.finishVfork(proc);
+    const old = proc.mm!;
     this.setImage(proc, loaded.image, memory, loaded.argv, env);
+    // This thread is still in the old image until its worker has unwound it
+    // and loaded the new one.
+    this.whenInstantiated(task, (ok) => this.retireMemory(old, ok));
     task.worker!.postMessage(this.startMessage(task, 'exec', null));
     return { exec: true };
   }
 
   /** fork(): duplicates the calling process. `state` is opaque runtime state. */
-  async fork(task: Task, state: KValue): Promise<number> {
+  async fork(task: Task, state: KValue): Promise<KValue> {
     const parent = task.proc;
     const image = parent.image!;
+    const parentMem = parent.memory!;
+    const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
+    const memory = await this.memoryPool.acquire(pages, image.maxPages, true);
+    if (task.exited) {
+      this.memoryPool.release(memory, image.maxPages, true);
+      return NO_REPLY;
+    }
     const child = new Process(this.allocPid(), { ...parent.fs }, { ...parent.cred, groups: [...parent.cred.groups] });
     child.parent = parent;
     child.pgid = parent.pgid;
@@ -748,16 +783,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     child.argv = parent.argv;
     child.env = parent.env;
     child.comm = parent.comm;
-
-    const parentMem = parent.memory!;
-    const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
-    let memory: WebAssembly.Memory;
-    try {
-      memory = new WebAssembly.Memory({ initial: pages, maximum: image.maxPages, shared: true });
-    } catch {
-      child.fds.closeAll();
-      throw new KError(E.NOMEM);
-    }
     child.memory = memory;
     child.mm = parent.mm!.clone(memory);
 
@@ -773,10 +798,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     msg.forkState = state;
     // The child instantiates first (which may run data-segment initialisers),
     // then receives the parent's memory image, then resumes.
-    const ready = new Promise<void>((resolve) => this.instantiated.set(ctask, resolve));
+    const ready = new Promise<boolean>((resolve) => this.whenInstantiated(ctask, resolve));
     ctask.worker!.postMessage(msg);
     await ready;
     if (ctask.exited) throw new KError(E.AGAIN);
+    if (task.exited) {
+      // The parent died meanwhile; its memory may already serve another process.
+      this.exitProcess(child, A.wstatusSignaled(A.SIG.KILL));
+      return NO_REPLY;
+    }
     new Uint8Array(memory.buffer).set(new Uint8Array(parentMem.buffer, 0, pages * A.WASM_PAGE_SIZE));
     ctask.worker!.postMessage({ type: 'go' });
     return child.pid;
@@ -833,7 +863,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (proc.itimerReal.timer) clearTimeout(proc.itimerReal.timer);
     proc.itimerReal.timer = null;
     proc.fds.closeAll();
-    if (proc.mm) proc.mm.release();
+    if (proc.mm) {
+      proc.mm.release();
+      this.retireMemory(proc.mm);
+    }
     proc.mm = null;
     proc.memory = null;
     this.finishVfork(proc);

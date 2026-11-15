@@ -214,6 +214,46 @@ try {
     assert.deepEqual(r, { code: null, signal: 15 });
   });
 
+  // --- memory reuse: processes started one after another never run out of memories ---
+  await step('400 processes in a row, a 300-command script, no stale memory', async () => {
+    const r = await page.evaluate(async () => {
+      const box = window.h5box;
+      const text = () => {
+        const dec = new TextDecoder();
+        const sink = (d) => (sink.out += dec.decode(d));
+        sink.out = '';
+        return sink;
+      };
+      let failed = 0;
+      let firstError = null;
+      for (let i = 0; i < 400; i++) {
+        try {
+          if ((await box.run('/bin/true', [])) !== 0) failed++;
+        } catch (err) {
+          failed++;
+          firstError ??= String(err.message);
+        }
+      }
+      const out = text();
+      const err = text();
+      const script = Array.from({ length: 300 }, (_, i) => `echo ${i}`).join('; ');
+      const code = await box.run('/bin/sh', ['-c', script], { onStdout: out, onStderr: err });
+      // Nothing a process leaves in its memory is visible to the next one.
+      const reuse = text();
+      const codes = [];
+      for (const mode of ['dirty', 'check', 'fork', 'check']) {
+        codes.push(await box.run('/opt/tests/reuse', ['reuse', mode], { onStdout: reuse, onStderr: reuse }));
+      }
+      return { failed, firstError, code, out: out.out, err: err.out, codes, reuse: reuse.out };
+    });
+    assert.deepEqual({ failed: r.failed, firstError: r.firstError }, { failed: 0, firstError: null });
+    assert.equal(r.code, 0);
+    assert.equal(r.err, '');
+    assert.equal(r.out, Array.from({ length: 300 }, (_, i) => `${i}\n`).join(''));
+    assert.deepEqual(r.codes, [0, 0, 0, 0], r.reuse);
+  });
+  // --- end memory reuse ---
+
   await step('portal: a server in the box is reachable from the page and in an iframe', async () => {
     await type('httpd -p 8080 /srv/www &\n');
     await expectOutput(/serving \/srv\/www on port 8080/);
