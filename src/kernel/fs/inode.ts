@@ -3,6 +3,7 @@
 import { S_IFDIR, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
+import { HOST_CLOCK, type WallClock } from '../clock.ts';
 import type { File } from './file.ts';
 import type { Watch } from '../inotify.ts';
 import type { Cred, Task } from '../task.ts';
@@ -18,6 +19,9 @@ export interface StatFs {
   files: number;
   ffree: number;
   namelen: number;
+  /** ST_* mount flags (filled in from the mount by statfs()). */
+  flags?: number;
+  fsid?: number;
 }
 
 /** One mounted filesystem instance. */
@@ -27,6 +31,8 @@ export abstract class SuperBlock {
   abstract readonly fstype: string;
   abstract readonly root: Inode;
   readOnly = false;
+  /** Source of file timestamps: the box's wall clock once mounted (Vfs.mount). */
+  clock: WallClock = HOST_CLOCK;
 
   constructor() {
     this.dev = nextDev++;
@@ -71,7 +77,7 @@ export abstract class Inode {
     this.sb = sb;
     this.ino = sb.allocIno();
     this.mode = mode;
-    const now = Date.now();
+    const now = sb.clock.now();
     this.atime = this.mtime = this.ctime = now;
     if (cred) {
       this.uid = cred.euid;
@@ -113,7 +119,7 @@ export abstract class Inode {
   }
 
   touchModified(): void {
-    this.mtime = this.ctime = Date.now();
+    this.mtime = this.ctime = this.sb.clock.now();
   }
 
   // --- directory operations ---------------------------------------------

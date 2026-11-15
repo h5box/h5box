@@ -57,6 +57,13 @@ export class Channel {
   }
 }
 
+/**
+ * The doorbell page is shared by the kernel and every worker. Word 0 is the
+ * doorbell; the Float64 at this byte offset is the box's wall-clock offset in
+ * ms (clock_settime), added to the host's clock for CLOCK_REALTIME.
+ */
+export const DOORBELL_CLOCK_OFFSET = 8;
+
 export function createDoorbell(): SharedArrayBuffer {
   return new SharedArrayBuffer(16);
 }
@@ -66,6 +73,7 @@ export class SyscallClient {
   readonly channel: Channel;
   private readonly hdr: Int32Array;
   private readonly doorbell: Int32Array;
+  private readonly clockOffset: Float64Array;
   private readonly enc: Encoder;
   private readonly dec: Decoder;
 
@@ -73,8 +81,14 @@ export class SyscallClient {
     this.channel = channel;
     this.hdr = channel.hdr;
     this.doorbell = new Int32Array(doorbell);
+    this.clockOffset = new Float64Array(doorbell, DOORBELL_CLOCK_OFFSET, 1);
     this.enc = new Encoder(channel.data);
     this.dec = new Decoder(channel.data);
+  }
+
+  /** Milliseconds the box's wall clock is ahead of the host's (see DOORBELL_CLOCK_OFFSET). */
+  realtimeOffset(): number {
+    return this.clockOffset[0];
   }
 
   /** True when the kernel has flagged pending signals for this thread. */

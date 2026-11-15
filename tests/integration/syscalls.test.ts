@@ -91,6 +91,29 @@ describe('syscall behaviour', () => {
   });
   // --- end pty and inotify ---
 
+  // --- administration, kernel log, SysV IPC, signalfd (begin) ---
+  it('sendfile, UNIX datagrams, kernel log, init, mounts, names, clock, sched, signalfd', async () => {
+    const r = await t.exec(['sysmisc']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of [
+      'sendfile ok', 'unix datagram ok', 'kernel log ok', 'init ok', 'mounts ok', 'names and clock ok', 'sched ok',
+      'refused ok', 'signalfd ok',
+    ]) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /sysmisc ok\n$/);
+  });
+
+  it('System V IPC: message queues, semaphores, shared memory bookkeeping', async () => {
+    const r = await t.exec(['ipc']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of ['msg ok', 'sem ok', 'shm ok']) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /ipc ok\n$/);
+  });
+  // --- administration, kernel log, SysV IPC, signalfd (end) ---
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

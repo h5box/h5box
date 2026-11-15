@@ -11,6 +11,7 @@ import type { Kernel } from '../kernel.ts';
 import { Pipe, PipeEnd } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
+import { statfsFile, statfsPath } from './mount.ts';
 import { withSigmask } from './sigmask.ts';
 
 /** Flags that only matter at open() time and are not reported by F_GETFL. */
@@ -406,15 +407,11 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.statfs] = (task, path: string) => {
-    const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
-    return inode.sb.statfs() as unknown as KValue;
+    const r = vfs.walk(task.proc.fs, task.proc.fs.cwd, path, true, task);
+    return r.file ? statfsFile(vfs, r.file) : statfsPath(vfs, r.path);
   };
 
-  h[K.fstatfs] = (task, fd: number) => {
-    const file = task.proc.fds.get(fd);
-    const sb = file.inode ? file.inode.sb : k.rootfs;
-    return sb.statfs() as unknown as KValue;
-  };
+  h[K.fstatfs] = (task, fd: number) => statfsFile(vfs, task.proc.fds.get(fd));
 
   h[K.flock] = (task, fd: number, _op: number) => {
     task.proc.fds.get(fd);

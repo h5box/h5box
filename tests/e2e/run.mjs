@@ -143,6 +143,8 @@ try {
     ['threads', /threads ok counter=80000/],
     ['pty', /pty ok/], // pty
     ['inotify', /inotify ok/], // inotify
+    ['sysmisc', /sysmisc ok/], // administration, kernel log, signalfd
+    ['ipc', /ipc ok/], // System V IPC
   ]) {
     await step(`kernel test program in the browser: ${prog}`, async () => {
       await type(`/opt/tests/${prog}; echo exit=$?\n`);

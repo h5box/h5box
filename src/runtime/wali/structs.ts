@@ -216,6 +216,11 @@ export function readSockaddr(mem: Mem, ptr: number, len: number): SockAddr | nul
 /** Writes a socket address and its length (truncating to the caller's buffer). */
 export function writeSockaddr(mem: Mem, ptr: number, lenPtr: number, sa: SockAddr | null): void {
   if (ptr === 0 || lenPtr === 0) return;
+  // No address (an unbound sender, recvfrom on a stream): the length is 0.
+  if (!sa) {
+    mem.setU32(lenPtr, 0);
+    return;
+  }
   const cap = mem.u32(lenPtr);
   const buf = new Uint8Array(110);
   let len = 2;
@@ -243,7 +248,8 @@ export function writeSockaddr(mem: Mem, ptr: number, lenPtr: number, sa: SockAdd
     } else if (sa.family === A.AF_UNIX) {
       const path = sa.path ?? '';
       for (let i = 0; i < path.length && i < 107; i++) buf[2 + i] = path.charCodeAt(i) & 0xff;
-      len = path.length === 0 ? 2 : 2 + path.length + 1;
+      // A path is NUL-terminated; an abstract name (leading NUL) is not.
+      len = path.length === 0 ? 2 : path.startsWith('\0') ? 2 + path.length : 2 + path.length + 1;
     }
   }
   mem.u8.set(buf.subarray(0, Math.min(len, cap)), ptr);

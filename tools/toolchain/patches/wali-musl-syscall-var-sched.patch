@@ -1,0 +1,25 @@
+diff --git a/arch/wasm32/syscall_var.h b/arch/wasm32/syscall_var.h
+--- a/arch/wasm32/syscall_var.h
++++ b/arch/wasm32/syscall_var.h
+@@ -116,6 +116,10 @@
+ 		CASE_SYSCALL (tkill, va_arg(ap, int),va_arg(ap, int));
+ 		CASE_SYSCALL (futex, va_arg(ap, int*),va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int*),va_arg(ap, int));
+ 		CASE_SYSCALL (sched_getaffinity, va_arg(ap, int),va_arg(ap, unsigned int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_setparam, va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_getparam, va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_setscheduler, va_arg(ap, int),va_arg(ap, int),va_arg(ap, void*));
++		CASE_SYSCALL (sched_getscheduler, va_arg(ap, int));
+ 		CASE_SYSCALL (getdents64, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int));
+ 		CASE_SYSCALL (set_tid_address, va_arg(ap, int*));
+ 		CASE_SYSCALL (fadvise, va_arg(ap, int),va_arg(ap, long long),va_arg(ap, long long),va_arg(ap, int));
+@@ -267,6 +271,10 @@
+ 		CASE_SYSCALL (tkill, (int)a1,(int)a2);
+ 		CASE_SYSCALL (futex, (int*)a1,(int)a2,(int)a3,(void*)a4,(int*)a5,(int)a6);
+ 		CASE_SYSCALL (sched_getaffinity, (int)a1,(unsigned int)a2,(void*)a3);
++		CASE_SYSCALL (sched_setparam, (int)a1,(void*)a2);
++		CASE_SYSCALL (sched_getparam, (int)a1,(void*)a2);
++		CASE_SYSCALL (sched_setscheduler, (int)a1,(int)a2,(void*)a3);
++		CASE_SYSCALL (sched_getscheduler, (int)a1);
+ 		CASE_SYSCALL (getdents64, (int)a1,(void*)a2,(int)a3);
+ 		CASE_SYSCALL (set_tid_address, (int*)a1);
+ 		CASE_SYSCALL (fadvise, (int)a1,(long long)a2,(long long)a3,(int)a4);

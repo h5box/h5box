@@ -383,6 +383,157 @@ WALI(SYS_epoll_pwait2) i64 sys_epoll_pwait2(int epfd, struct kepoll_event *ev, i
 
 // --- event syscalls (end) ------------------------------------------------------------
 
+// --- administration, kernel log, SysV IPC, signalfd (tests/programs/sysmisc.c, ipc.c) ---
+#define ESRCH 3
+#define E2BIG 7
+#define EACCES 13
+#define EBUSY 16
+#define ENODEV 19
+#define EFBIG 27
+#define ESPIPE 29
+#define EROFS 30
+#define ERANGE 34
+#define ENOMSG 42
+#define EIDRM 43
+#define EMSGSIZE 90
+#define EPROTOTYPE 91
+#define EOPNOTSUPP 95
+struct kiovec {
+  void *base;
+  usize len;
+};
+struct kmsghdr {
+  void *name;
+  u32 namelen;
+  struct kiovec *iov;
+  i32 iovlen, pad1;
+  void *control;
+  u32 controllen;
+  i32 pad2, flags;
+};
+struct ksockaddr_un {
+  u16 family;
+  char path[108];
+};
+struct kstatfs {
+  i64 type, bsize;
+  u64 blocks, bfree, bavail, files, ffree;
+  i32 fsid[2];
+  i64 namelen, frsize, flags, spare[4];
+};
+struct kipc_perm {
+  i32 key;
+  u32 uid, gid, cuid, cgid, mode;
+  i32 seq, pad;
+  i64 pad1, pad2;
+};
+struct kmsqid_ds {
+  struct kipc_perm perm;
+  i64 stime, rtime, ctime;
+  u64 cbytes, qnum, qbytes;
+  i32 lspid, lrpid;
+  u64 unused[2];
+};
+struct ksemid_ds {
+  struct kipc_perm perm;
+  i64 otime, ctime;
+  u64 nsems;
+  i64 unused[2];
+};
+struct kshmid_ds {
+  struct kipc_perm perm;
+  u32 segsz;
+  i64 atime, dtime, ctime;
+  i32 cpid, lpid;
+  u64 nattch, pad[2];
+};
+struct ksembuf {
+  u16 num;
+  i16 op, flg;
+};
+struct ksignalfd_siginfo {
+  u32 signo;
+  i32 err, code;
+  u32 pid, uid;
+  u8 rest[108];
+};
+#define IPC_PRIVATE 0
+#define IPC_CREAT 01000
+#define IPC_EXCL 02000
+#define IPC_NOWAIT 04000
+#define IPC_RMID 0
+#define IPC_SET 1
+#define IPC_STAT 2
+#define IPC_INFO 3
+#define MSG_STAT 11
+#define MSG_INFO 12
+#define MSG_NOERROR 010000
+#define MSG_EXCEPT 020000
+#define SEM_UNDO 0x1000
+#define GETPID 11
+#define GETVAL 12
+#define GETALL 13
+#define GETNCNT 14
+#define SETVAL 16
+#define SETALL 17
+#define SHM_INFO 14
+#define MS_RDONLY 1
+#define MS_REMOUNT 32
+#define MS_BIND 4096
+#define MNT_DETACH 2
+#define SCHED_OTHER 0
+#define SCHED_FIFO 1
+#define SCHED_BATCH 3
+#define SFD_NONBLOCK O_NONBLOCK
+WALI(SYS_sendfile) i64 sys_sendfile(int out, int in, i64 *offset, usize count);
+WALI(SYS_sendmsg) i64 sys_sendmsg(int fd, const struct kmsghdr *msg, int flags);
+WALI(SYS_recvmsg) i64 sys_recvmsg(int fd, struct kmsghdr *msg, int flags);
+WALI(SYS_syslog) i64 sys_syslog(int type, char *buf, int len);
+WALI(SYS_statfs) i64 sys_statfs(const char *path, struct kstatfs *buf);
+WALI(SYS_fstatfs) i64 sys_fstatfs(int fd, struct kstatfs *buf);
+WALI(SYS_mount) i64 sys_mount(const char *src, const char *target, const char *type, u64 flags, const void *data);
+WALI(SYS_umount2) i64 sys_umount2(const char *target, int flags);
+WALI(SYS_sethostname) i64 sys_sethostname(const char *name, usize len);
+WALI(SYS_setdomainname) i64 sys_setdomainname(const char *name, usize len);
+WALI(SYS_clock_settime) i64 sys_clock_settime(int clock, const struct ktimespec *ts);
+WALI(SYS_setuid) i64 sys_setuid(int uid);
+WALI(SYS_getpriority) i64 sys_getpriority(int which, int who);
+WALI(SYS_setpriority) i64 sys_setpriority(int which, int who, int prio);
+WALI(SYS_sched_getscheduler) i64 sys_sched_getscheduler(int pid);
+WALI(SYS_sched_setscheduler) i64 sys_sched_setscheduler(int pid, int policy, const int *param);
+WALI(SYS_sched_getparam) i64 sys_sched_getparam(int pid, int *param);
+WALI(SYS_sched_get_priority_max) i64 sys_sched_get_priority_max(int policy);
+WALI(SYS_sched_get_priority_min) i64 sys_sched_get_priority_min(int policy);
+WALI(SYS_sched_getaffinity) i64 sys_sched_getaffinity(int pid, usize size, void *mask);
+WALI(SYS_sched_setaffinity) i64 sys_sched_setaffinity(int pid, usize size, const void *mask);
+WALI(SYS_sched_rr_get_interval) i64 sys_sched_rr_get_interval(int pid, struct ktimespec *ts);
+WALI(SYS_reboot) i64 sys_reboot(int magic1, int magic2, u32 cmd, void *arg);
+WALI(SYS_swapon) i64 sys_swapon(const char *path, int flags);
+WALI(SYS_swapoff) i64 sys_swapoff(const char *path);
+WALI(SYS_acct) i64 sys_acct(const char *path);
+WALI(SYS_pivot_root) i64 sys_pivot_root(const char *new_root, const char *put_old);
+WALI(SYS_unshare) i64 sys_unshare(int flags);
+WALI(SYS_setns) i64 sys_setns(int fd, int nstype);
+WALI(SYS_readahead) i64 sys_readahead(int fd, i64 offset, usize count);
+WALI(SYS_fadvise) i64 sys_fadvise(int fd, i64 offset, i64 len, int advice);
+WALI(SYS_syncfs) i64 sys_syncfs(int fd);
+WALI(SYS_adjtimex) i64 sys_adjtimex(void *buf);
+WALI(SYS_signalfd4) i64 sys_signalfd4(int fd, const u64 *mask, usize size, int flags);
+WALI(SYS_rt_sigtimedwait) i64 sys_rt_sigtimedwait(const u64 *set, void *info, const struct ktimespec *timeout, usize size);
+WALI(SYS_msgget) i64 sys_msgget(int key, int flags);
+WALI(SYS_msgsnd) i64 sys_msgsnd(int id, const void *msg, usize size, int flags);
+WALI(SYS_msgrcv) i64 sys_msgrcv(int id, void *msg, usize size, i64 type, int flags);
+WALI(SYS_msgctl) i64 sys_msgctl(int id, int cmd, void *buf);
+WALI(SYS_semget) i64 sys_semget(int key, int nsems, int flags);
+WALI(SYS_semop) i64 sys_semop(int id, struct ksembuf *ops, usize nops);
+WALI(SYS_semtimedop) i64 sys_semtimedop(int id, struct ksembuf *ops, usize nops, const struct ktimespec *timeout);
+WALI(SYS_semctl) i64 sys_semctl(int id, int num, int cmd, void *arg);
+WALI(SYS_shmget) i64 sys_shmget(int key, usize size, int flags);
+WALI(SYS_shmat) i64 sys_shmat(int id, const void *addr, int flags);
+WALI(SYS_shmdt) i64 sys_shmdt(const void *addr);
+WALI(SYS_shmctl) i64 sys_shmctl(int id, int cmd, void *buf);
+// --- end administration, kernel log, SysV IPC, signalfd ---------------------------------
+
 // --- tiny libc ---------------------------------------------------------------------
 
 static usize strlen(const char *s) {

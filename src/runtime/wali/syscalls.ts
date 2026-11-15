@@ -11,6 +11,7 @@ import { utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
 import { K, type KDirent, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
+import { createAdminSyscalls } from './admin.ts';
 import * as S from './structs.ts';
 
 /** What the syscall layer needs from the process runtime. */
@@ -45,8 +46,10 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => sys.call(nr, ...args) as number;
   const str = (ptr: number): string => mem.cstr(ptr >>> 0);
-  const now = (): number => performance.timeOrigin + performance.now();
-  const monotonic = (): number => now() - host.bootTime;
+  const hostNow = (): number => performance.timeOrigin + performance.now();
+  /** CLOCK_REALTIME: the host's clock plus the box's offset (clock_settime). */
+  const now = (): number => hostNow() + sys.realtimeOffset();
+  const monotonic = (): number => hostNow() - host.bootTime;
 
   const statTo = (r: KValue, ptr: number): number => {
     if (typeof r === 'number') return r;
@@ -686,9 +689,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_fsync: (fd) => n(K.fsync, fd),
     SYS_fdatasync: (fd) => n(K.fsync, fd),
     SYS_sync: () => 0,
-    SYS_syncfs: () => 0,
-    SYS_fadvise: () => 0,
-    SYS_fadvise64: () => 0,
     SYS_flock: (fd, op) => n(K.flock, fd, op),
     SYS_statfs: (path, buf) => writeStatfs(call(K.statfs, str(path)), buf),
     SYS_fstatfs: (fd, buf) => writeStatfs(call(K.fstatfs, fd), buf),
@@ -904,26 +904,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_setrlimit: (resource, buf) => prlimit(0, resource, buf, 0),
     SYS_prlimit64: prlimit,
     SYS_sched_yield: () => 0,
-    SYS_sched_getaffinity: (_pid, size, mask) => {
-      const p = mask >>> 0;
-      const bytes = Math.min(size >>> 0, 8);
-      mem.zero(p, bytes);
-      const cpus = Math.max(1, Math.min(host.cpuCount, bytes * 8));
-      for (let i = 0; i < cpus; i++) mem.u8[p + (i >> 3)] |= 1 << (i & 7);
-      return bytes;
-    },
-    SYS_sched_setaffinity: () => 0,
-    SYS_sched_setscheduler: () => 0,
-    SYS_sched_getscheduler: () => 0,
-    SYS_sched_setparam: () => 0,
-    SYS_sched_getparam: (_pid, param) => {
-      mem.setI32(param >>> 0, 0);
-      return 0;
-    },
-    SYS_sched_get_priority_max: () => 0,
-    SYS_sched_get_priority_min: () => 0,
-    SYS_getpriority: () => 20,
-    SYS_setpriority: () => 0,
     SYS_personality: () => 0,
     SYS_capget: () => -E.NOSYS,
     SYS_capset: () => -E.NOSYS,
@@ -948,7 +928,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     },
     SYS_rt_sigsuspend: (mask) => n(K.sigsuspend, mem.u64(mask >>> 0)),
     SYS_rt_sigreturn: () => 0,
-    SYS_rt_sigtimedwait: () => -E.NOSYS,
     SYS_rt_sigqueueinfo: () => -E.NOSYS,
     SYS_sigaltstack: (ss, old) => {
       const s = ss >>> 0;
@@ -994,8 +973,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       if (typeof r === 'number') return r;
       return Math.ceil((r as { value: number }).value / 1000);
     },
-    SYS_signalfd: () => -E.NOSYS,
-    SYS_signalfd4: () => -E.NOSYS,
     SYS_timerfd_create: (clk, flags) => n(K.timerfd_create, clk, flags),
     SYS_timerfd_settime: timerfdSettime,
     SYS_timerfd_gettime: timerfdGettime,
@@ -1109,10 +1086,16 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     mem.setU64(p + 32, s.bavail);
     mem.setU64(p + 40, s.files);
     mem.setU64(p + 48, s.ffree);
+    mem.setI32(p + 56, s.fsid ?? 0);
     mem.setU64(p + 64, s.namelen);
     mem.setU64(p + 72, s.bsize);
+    mem.setU64(p + 80, s.flags ?? 0);
     return 0;
   }
+
+  // --- administration, kernel log, SysV IPC, signalfd, sendfile (begin) ---
+  Object.assign(impl, createAdminSyscalls({ mem, call, n, now, euid: () => ids().euid }));
+  // --- administration, kernel log, SysV IPC, signalfd, sendfile (end) ---
 
   return impl;
 }
@@ -1122,4 +1105,5 @@ export const RESTARTABLE = new Set([
   'SYS_read', 'SYS_readv', 'SYS_write', 'SYS_writev', 'SYS_pread64', 'SYS_pwrite64', 'SYS_open',
   'SYS_openat', 'SYS_wait4', 'SYS_ioctl', 'SYS_accept', 'SYS_accept4', 'SYS_connect', 'SYS_recvfrom',
   'SYS_recvmsg', 'SYS_sendto', 'SYS_sendmsg', 'SYS_futex', 'SYS_flock', 'SYS_fcntl',
+  'SYS_sendfile',
 ]);

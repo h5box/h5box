@@ -12,7 +12,10 @@ import {
 } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
+import { KERNEL_CMDLINE, VERSION_BANNER } from '../init.ts';
 import type { Kernel } from '../kernel.ts';
+import { procNetFiles } from '../net/procnet.ts';
+import { formatFilesystems, formatMountinfo, formatMounts } from '../sys/mount.ts';
 import type { Process, Task } from '../task.ts';
 import { File, pathToString } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
@@ -116,6 +119,20 @@ class ProcLink extends Inode {
   }
 }
 
+/** A node whose open() is a callback: /proc/kmsg. */
+class ProcSpecial extends Inode {
+  private readonly opener: (flags: number, task: Task | null) => File;
+
+  constructor(sb: ProcFs, mode: number, opener: (flags: number, task: Task | null) => File) {
+    super(sb, S_IFREG | mode);
+    this.opener = opener;
+  }
+
+  open(flags: number, task: Task | null): File {
+    return this.opener(flags, task);
+  }
+}
+
 class ProcDir extends Inode {
   private readonly list: (task: Task | null) => Map<string, () => Inode>;
 
@@ -145,6 +162,16 @@ class ProcDir extends Inode {
   }
 }
 
+const STATE_NAMES: Record<string, string> = { R: 'R (running)', S: 'S (sleeping)', T: 'T (stopped)', Z: 'Z (zombie)' };
+
+/** The state letter of /proc/<pid>/stat: blocked in the kernel counts as sleeping. */
+function procState(proc: Process): string {
+  if (proc.state === 'zombie') return 'Z';
+  if (proc.stopped) return 'T';
+  for (const t of proc.threads.values()) if (!t.waiter) return 'R';
+  return 'S';
+}
+
 export class ProcFs extends SuperBlock {
   readonly fstype = 'proc';
   readonly root: Inode;
@@ -172,12 +199,20 @@ export class ProcFs extends SuperBlock {
       const who = t ?? task;
       return who ? `${who.proc.pid}/task/${who.tid}` : '1';
     }));
-    m.set('version', this.file(() => 'Linux version 6.6.0-h5box (h5box) #1 SMP WebAssembly\n'));
+    m.set('version', this.file(() => VERSION_BANNER + '\n'));
     m.set('uptime', this.file(() => {
       const up = (Date.now() - k.bootTime) / 1000;
       return `${up.toFixed(2)} ${up.toFixed(2)}\n`;
     }));
-    m.set('loadavg', this.file(() => `0.00 0.00 0.00 1/${k.procs.size} ${k.procs.size}\n`));
+    m.set('loadavg', this.file(() => {
+      let running = 0;
+      let last = 1;
+      for (const p of k.procs.values()) {
+        if (procState(p) === 'R') running++;
+        last = Math.max(last, p.pid);
+      }
+      return `0.00 0.00 0.00 ${running}/${k.procs.size} ${last}\n`;
+    }));
     m.set('cpuinfo', this.file(() => {
       let s = '';
       for (let i = 0; i < k.platform.cpuCount; i++) {
@@ -190,24 +225,52 @@ export class ProcFs extends SuperBlock {
       for (const p of k.procs.values()) if (p.memory) used += p.memory.buffer.byteLength;
       const total = 4 * 1024 * 1024;
       const free = Math.max(0, total - Math.floor(used / 1024));
-      return (
-        `MemTotal:       ${String(total).padStart(8)} kB\n` +
-        `MemFree:        ${String(free).padStart(8)} kB\n` +
-        `MemAvailable:   ${String(free).padStart(8)} kB\n` +
-        'Buffers:               0 kB\nCached:                0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n'
-      );
+      const line = (name: string, kb: number): string => `${(name + ':').padEnd(16)}${String(kb).padStart(8)} kB\n`;
+      const zero = ['Buffers', 'Cached', 'SwapCached', 'Active', 'Inactive', 'SwapTotal', 'SwapFree', 'Dirty',
+        'Writeback', 'AnonPages', 'Mapped', 'Shmem', 'Slab', 'SReclaimable', 'SUnreclaim'];
+      return line('MemTotal', total) + line('MemFree', free) + line('MemAvailable', free) + zero.map((n) => line(n, 0)).join('');
     }));
     m.set('stat', this.file(() => {
+      // CPU time is not accounted: every tick counts as idle.
       const ticks = Math.floor((Date.now() - k.bootTime) / 10);
-      return `cpu  ${ticks} 0 0 0 0 0 0 0 0 0\ncpu0 ${ticks} 0 0 0 0 0 0 0 0 0\nbtime ${Math.floor(k.bootTime / 1000)}\nprocesses ${k.procs.size}\n`;
+      const cpus = k.platform.cpuCount;
+      let s = `cpu  0 0 0 ${ticks * cpus} 0 0 0 0 0 0\n`;
+      for (let i = 0; i < cpus; i++) s += `cpu${i} 0 0 0 ${ticks} 0 0 0 0 0 0\n`;
+      let running = 0;
+      for (const p of k.procs.values()) if (procState(p) === 'R') running++;
+      const btime = Math.floor((k.clock.now() - (Date.now() - k.bootTime)) / 1000);
+      return (
+        s +
+        `intr 0\nctxt 0\nbtime ${btime}\nprocesses ${k.procs.size}\n` +
+        `procs_running ${running}\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n`
+      );
     }));
-    m.set('filesystems', this.file(() => 'nodev\ttmpfs\nnodev\tproc\nnodev\tdevtmpfs\n'));
+    m.set('filesystems', this.file(() => formatFilesystems()));
+    m.set('cmdline', this.file(() => KERNEL_CMDLINE + '\n'));
+    m.set('devices', this.file(() =>
+      'Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n  5 /dev/console\n  5 /dev/ptmx\n136 pts\n\nBlock devices:\n'));
+    m.set('swaps', this.file(() => 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'));
+    m.set('partitions', this.file(() => 'major minor  #blocks  name\n\n'));
+    m.set('diskstats', this.file(() => ''));
+    m.set('modules', this.file(() => ''));
+    m.set('net', () => new ProcDir(this, () => {
+      const net = new Map<string, () => Inode>();
+      for (const [name, gen] of Object.entries(procNetFiles(k.net))) net.set(name, this.file(gen));
+      return net;
+    }));
+    m.set('kmsg', () => new ProcSpecial(this, 0o400, (flags) => k.klog.openProcKmsg(flags)));
+    m.set('sysvipc', () => new ProcDir(this, () => {
+      const ipc = new Map<string, () => Inode>();
+      for (const kind of ['msg', 'sem', 'shm'] as const) ipc.set(kind, this.file(() => k.ipc.procText(kind)));
+      return ipc;
+    }));
     m.set('mounts', () => new ProcLink(this, () => 'self/mounts'));
     m.set('sys', () => new ProcDir(this, () => {
       const sys = new Map<string, () => Inode>();
       sys.set('kernel', () => new ProcDir(this, () => {
         const kn = new Map<string, () => Inode>();
         kn.set('hostname', this.file(() => k.hostname + '\n'));
+        kn.set('domainname', this.file(() => k.domainname + '\n'));
         kn.set('ostype', this.file(() => 'Linux\n'));
         kn.set('osrelease', this.file(() => '6.6.0-h5box\n'));
         kn.set('pid_max', this.file(() => '4194304\n'));
@@ -222,13 +285,6 @@ export class ProcFs extends SuperBlock {
     return m;
   }
 
-  private mountsText(): string {
-    return this.k.vfs
-      .listMounts()
-      .map((mnt) => `${mnt.sb.fstype} ${mnt.path} ${mnt.sb.fstype} rw,relatime 0 0\n`)
-      .join('');
-  }
-
   private pidEntries(proc: Process): Map<string, () => Inode> {
     const k = this.k;
     const m = new Map<string, () => Inode>();
@@ -241,11 +297,12 @@ export class ProcFs extends SuperBlock {
     m.set('exe', () => new ProcLink(this, () => proc.exe));
     m.set('cwd', () => new ProcLink(this, () => pathToString(proc.fs.cwd)));
     m.set('root', () => new ProcLink(this, () => pathToString(proc.fs.root)));
-    m.set('mounts', this.file(() => this.mountsText()));
+    m.set('mounts', this.file(() => formatMounts(k.vfs, proc)));
+    m.set('mountinfo', this.file(() => formatMountinfo(k.vfs, proc)));
     m.set('maps', this.file(() => ''));
     m.set('stat', this.file(() => {
-      const state = proc.state === 'zombie' ? 'Z' : proc.stopped ? 'T' : 'R';
-      const ppid = proc.parent ? proc.parent.pid : 1;
+      const state = procState(proc);
+      const ppid = proc.parent ? proc.parent.pid : 0;
       const tty = proc.ctty ? (136 << 8) | proc.ctty.index : 0;
       const tpgid = proc.ctty ? proc.ctty.fgPgid : -1;
       const start = Math.floor((proc.startTime - k.bootTime) / 10);
@@ -253,7 +310,7 @@ export class ProcFs extends SuperBlock {
       const rss = proc.mm ? Math.floor((proc.mm.base + proc.mm.mappedBytes) / 4096) : 0;
       const fields = [
         proc.pid, `(${proc.comm})`, state, ppid, proc.pgid, proc.sid, tty, tpgid,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, proc.threads.size, 0, start, vsize, rss,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 20 + proc.nice, proc.nice, Math.max(1, proc.threads.size), 0, start, vsize, rss,
       ];
       while (fields.length < 52) fields.push(0);
       return fields.join(' ') + '\n';
@@ -267,11 +324,11 @@ export class ProcFs extends SuperBlock {
       const kb = proc.memory ? Math.floor(proc.memory.buffer.byteLength / 1024) : 0;
       return (
         `Name:\t${proc.comm}\n` +
-        `State:\t${proc.state === 'zombie' ? 'Z (zombie)' : proc.stopped ? 'T (stopped)' : 'R (running)'}\n` +
-        `Tgid:\t${proc.pid}\nPid:\t${proc.pid}\nPPid:\t${proc.parent ? proc.parent.pid : 1}\n` +
+        `State:\t${STATE_NAMES[procState(proc)]}\n` +
+        `Tgid:\t${proc.pid}\nPid:\t${proc.pid}\nPPid:\t${proc.parent ? proc.parent.pid : 0}\n` +
         `Uid:\t${c.uid}\t${c.euid}\t${c.suid}\t${c.euid}\n` +
         `Gid:\t${c.gid}\t${c.egid}\t${c.sgid}\t${c.egid}\n` +
-        `VmSize:\t${kb} kB\nVmRSS:\t${kb} kB\nThreads:\t${proc.threads.size}\n`
+        `VmSize:\t${kb} kB\nVmRSS:\t${kb} kB\nThreads:\t${Math.max(1, proc.threads.size)}\n`
       );
     }));
     m.set('fd', () => new ProcDir(this, () => {
@@ -284,7 +341,9 @@ export class ProcFs extends SuperBlock {
     }));
     m.set('task', () => new ProcDir(this, () => {
       const tasks = new Map<string, () => Inode>();
-      for (const tid of proc.threads.keys()) {
+      // init (pid 1) runs no thread but still shows itself, as its main thread.
+      const tids = proc.threads.size > 0 ? [...proc.threads.keys()] : [proc.pid];
+      for (const tid of tids) {
         tasks.set(String(tid), () => new ProcDir(this, () => this.pidEntries(proc)));
       }
       return tasks;

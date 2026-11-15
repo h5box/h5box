@@ -127,6 +127,38 @@ export const K = {
   inotify_add_watch: 141,
   inotify_rm_watch: 142,
   // --- end inotify -----------------------------------------------------------
+
+  // --- administration, kernel log, SysV IPC, signalfd (150-189) --------------
+  sendfile: 150,
+  syslog: 151,
+  mount: 152,
+  umount: 153,
+  sethostname: 154,
+  setdomainname: 155,
+  clock_settime: 156,
+  sched: 157,
+  reboot: 158,
+  swapon: 159,
+  swapoff: 160,
+  acct: 161,
+  pivot_root: 162,
+  unshare: 163,
+  setns: 164,
+  msgget: 165,
+  msgsnd: 166,
+  msgrcv: 167,
+  msgctl: 168,
+  semget: 169,
+  semop: 170,
+  semctl: 171,
+  shmget: 172,
+  shmat: 173,
+  shmdt: 174,
+  shmctl: 175,
+  signalfd: 176,
+  sigtimedwait: 177,
+  priority: 178,
+  // --- end administration, kernel log, SysV IPC, signalfd --------------------
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

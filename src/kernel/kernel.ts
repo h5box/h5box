@@ -52,6 +52,16 @@ import { installSignalSyscalls } from './sys/signal.ts';
 import { FdTable, Process, Task, rootCred, type Cred, type FsContext } from './task.ts';
 import { Tty, TtyFile, type TtyHost } from './tty.ts';
 import { sleepOn } from './wait.ts';
+// --- administration, kernel log, SysV IPC, signalfd (begin) ---
+import { BoxClock } from './clock.ts';
+import { createInit } from './init.ts';
+import { IpcNamespace } from './ipc.ts';
+import { KernelLog, logToKernel } from './klog.ts';
+import { installAdminSyscalls } from './sys/admin.ts';
+import { installIpcSyscalls } from './sys/ipc.ts';
+import { installMountSyscalls } from './sys/mount.ts';
+import { installSendfileSyscall } from './sys/sendfile.ts';
+// --- administration, kernel log, SysV IPC, signalfd (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -123,7 +133,7 @@ function defaultAction(sig: number): DefaultAction {
 
 export class Kernel implements FsHost, TtyHost, NetHost {
   readonly platform: Platform;
-  readonly hostname: string;
+  hostname: string;
   readonly rootfs: MemFs;
   readonly devfs: MemFs;
   readonly vfs: Vfs;
@@ -155,15 +165,33 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Notified when a process starts listening on a TCP port, and when it stops. */
   onListen: ((port: number, listening: boolean) => void) | null = null;
 
+  // --- administration, kernel log, SysV IPC, signalfd (begin) ---
+  domainname = '(none)';
+  /** The box's wall clock: the host's, moved by clock_settime(). */
+  readonly clock: BoxClock;
+  /** The kernel log: dmesg, syslog(2), /dev/kmsg, /proc/kmsg. */
+  readonly klog = new KernelLog(this.bootTime);
+  /** Process 1 (see init.ts). */
+  readonly init: Process;
+  readonly ipc: IpcNamespace;
+  /** Character devices that openDevice() does not know itself, by device number. */
+  readonly devices = new Map<number, (inode: Inode, flags: number, task: Task | null) => File>();
+  /** Called when fork() has created the child's thread, and when a process exits. */
+  readonly forkHooks: ((parent: Task, child: Task) => void)[] = [];
+  readonly exitHooks: ((proc: Process) => void)[] = [];
+  // --- administration, kernel log, SysV IPC, signalfd (end) ---
+
   constructor(opts: KernelOptions) {
-    this.platform = opts.platform;
+    this.platform = logToKernel(opts.platform, this.klog);
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
     this.poolTarget = Math.max(0, opts.workerPool ?? 2);
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
+    this.clock = new BoxClock(this.doorbellSab);
 
     this.rootfs = new MemFs(this, 'rootfs');
+    this.rootfs.clock = this.clock;
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs);
@@ -182,6 +210,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installNetSyscalls(this);
     installEventSyscalls(this);
     installInotifySyscalls(this);
+    // --- administration, kernel log, SysV IPC, signalfd (begin) ---
+    this.ipc = new IpcNamespace(this.clock);
+    this.init = createInit(this);
+    installMountSyscalls(this);
+    installAdminSyscalls(this);
+    installIpcSyscalls(this);
+    installSendfileSyscall(this);
+    // --- administration, kernel log, SysV IPC, signalfd (end) ---
   }
 
   // --- boot --------------------------------------------------------------------
@@ -259,6 +295,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       default:
         break;
     }
+    const opener = this.devices.get(rdev);
+    if (opener) return opener(inode, flags, task);
     if (major(rdev) === PTS_MAJOR) {
       const tty = this.ttys[minor(rdev)];
       if (!tty) throw new KError(E.NXIO);
@@ -552,7 +590,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   private addTask(task: Task): void {
-    task.interruptCheck = (t) => ((t.sigpending | t.proc.sigpending) & ~t.sigmask) !== 0n;
+    task.interruptCheck = (t) => this.interrupting(t.proc, (t.sigpending | t.proc.sigpending) & ~t.sigmask);
     this.tasks.set(task.tid, task);
     task.proc.threads.set(task.tid, task);
     this.taskList.push(task);
@@ -699,6 +737,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
     const proc = new Process(this.allocPid(), ctx, cred);
     this.procs.set(proc.pid, proc);
+    proc.parent = this.init;
+    this.init.children.add(proc);
     const task = new Task(proc.pid, proc);
     this.addTask(task);
 
@@ -792,6 +832,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     ctask.sigmask = task.sigmask;
     ctask.altstack = { ...task.altstack };
     this.addTask(ctask);
+    for (const hook of this.forkHooks) hook(task, ctask);
 
     const channel = this.attachWorker(ctask);
     const msg = this.startMessage(ctask, 'fork', channel);
@@ -855,11 +896,12 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   /** Terminates a whole process with a wait(2)-style status. */
   exitProcess(proc: Process, status: number): void {
-    if (proc.state !== 'running') return;
+    if (proc.state !== 'running' || proc === this.init) return;
     proc.state = 'zombie';
     proc.exitStatus = status;
     proc.stopped = false;
     for (const t of [...proc.threads.values()]) this.removeTask(t);
+    for (const hook of this.exitHooks) hook(proc);
     if (proc.itimerReal.timer) clearTimeout(proc.itimerReal.timer);
     proc.itimerReal.timer = null;
     proc.fds.closeAll();
@@ -885,16 +927,17 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       for (const p of this.procs.values()) if (p.sid === proc.sid) p.ctty = null;
     }
 
-    // Orphans are adopted by the kernel, which reaps them as they exit.
+    // Orphans are adopted by init, which reaps them as they exit.
     for (const c of [...proc.children]) {
-      c.parent = null;
       proc.children.delete(c);
+      c.parent = this.init;
+      this.init.children.add(c);
       if (c.state === 'zombie') this.reap(c);
     }
 
     proc.exitWait.wake();
     const parent = proc.parent;
-    if (!parent) {
+    if (!parent || parent === this.init) {
       this.reap(proc);
       return;
     }
@@ -955,12 +998,29 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (task.exited) return;
     const pending = ((task.sigpending | task.proc.sigpending) & ~task.sigmask) !== 0n;
     if (task.server) task.server.setSignalPending(pending);
-    if (pending && task.waiter) task.waiter.interrupt();
+    if (pending && task.waiter && task.hasInterruptingSignal()) task.waiter.interrupt();
+  }
+
+  /** Whether any of `pending` would do something: a signal that is ignored never interrupts a sleep. */
+  private interrupting(proc: Process, pending: bigint): boolean {
+    for (let sig = 1; pending !== 0n; sig++, pending >>= 1n) {
+      if (!(pending & 1n)) continue;
+      const handler = proc.sigactions[sig].handler;
+      if (handler === A.SIG_IGN) continue;
+      if (handler === A.SIG_DFL) {
+        const action = defaultAction(sig);
+        if (action === 'ign' || action === 'cont') continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   /** Sends `sig` to a process (or to one specific thread of it). */
   sendSignal(proc: Process, sig: number, target?: Task): void {
     if (proc.state !== 'running' || sig <= 0 || sig >= A.NSIG) return;
+    // init ignores every signal.
+    if (proc === this.init) return;
     const bit = sigbit(sig);
 
     if (sig === A.SIG.CONT) {
@@ -983,18 +1043,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
 
     const act = proc.sigactions[sig];
-    if (act.handler === A.SIG_IGN) return;
-    if (act.handler === A.SIG_DFL) {
+    let unblocked = false;
+    if (target) unblocked = !(target.sigmask & bit);
+    else for (const t of proc.threads.values()) if (!(t.sigmask & bit)) unblocked = true;
+    // A blocked signal is queued even if its action is to be ignored: it can
+    // still be taken with signalfd or sigtimedwait (as on Linux).
+    if (act.handler === A.SIG_IGN && unblocked) return;
+    if (act.handler === A.SIG_DFL && unblocked) {
       const action = defaultAction(sig);
       if (action === 'ign' || action === 'cont') return;
-      let unblocked = false;
-      if (target) unblocked = !(target.sigmask & bit);
-      else for (const t of proc.threads.values()) if (!(t.sigmask & bit)) unblocked = true;
-      if (unblocked) {
-        if (action === 'stop') this.stopProcess(proc, sig);
-        else this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
-        return;
-      }
+      if (action === 'stop') this.stopProcess(proc, sig);
+      else this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
+      return;
     }
     if (target) {
       target.sigpending |= bit;
@@ -1003,6 +1063,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       proc.sigpending |= bit;
       for (const t of proc.threads.values()) this.recalcSignals(t);
     }
+    proc.sigWait.wake();
   }
 
   sendSignalToTask(task: Task, sig: number): void {

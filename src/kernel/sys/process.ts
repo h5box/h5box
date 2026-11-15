@@ -28,7 +28,7 @@ export function installProcessSyscalls(k: Kernel): void {
     return {
       pid: p.pid,
       tid: task.tid,
-      ppid: p.parent ? p.parent.pid : 1,
+      ppid: p.parent ? p.parent.pid : 0,
       pgid: p.pgid,
       sid: p.sid,
       uid: c.uid,
@@ -91,7 +91,7 @@ export function installProcessSyscalls(k: Kernel): void {
     const self = task.proc;
     let targets: Process[];
     if (pid > 0) targets = [k.findProcess(pid)];
-    else if (pid === -1) targets = [...k.procs.values()].filter((p) => p !== self && p.state === 'running');
+    else if (pid === -1) targets = [...k.procs.values()].filter((p) => p !== self && p !== k.init && p.state === 'running');
     else {
       const pgid = pid === 0 ? self.pgid : -pid;
       targets = [...k.procs.values()].filter((p) => p.pgid === pgid && p.state !== 'dead');
@@ -195,7 +195,7 @@ export function installProcessSyscalls(k: Kernel): void {
     release: '6.6.0-h5box',
     version: '#1 SMP h5box (WebAssembly)',
     machine: 'wasm32',
-    domainname: '(none)',
+    domainname: k.domainname,
   });
 
   h[K.sysinfo] = () => {

@@ -38,6 +38,8 @@ export class MemFs extends SuperBlock {
   readonly host: FsHost;
   /** Total bytes of file data currently held (for statfs). */
   usedBytes = 0;
+  /** Size statfs advertises (tmpfs size=); nothing enforces it. */
+  capacityBytes = 4 * 1024 * 1024 * 1024;
   /** Invoked after any change, for persistence layers. */
   onChange: ((inode: Inode) => void) | null = null;
 
@@ -49,7 +51,7 @@ export class MemFs extends SuperBlock {
   }
 
   statfs(): StatFs {
-    const total = 1 << 20; // advertise 4 GiB in 4 KiB blocks
+    const total = Math.ceil(this.capacityBytes / 4096);
     const used = Math.ceil(this.usedBytes / 4096);
     return {
       type: TMPFS_MAGIC,
@@ -128,7 +130,7 @@ export class MemDir extends Inode {
     if (inode.isDir) throw new KError(E.PERM);
     this.add(name, inode);
     inode.nlink++;
-    inode.ctime = Date.now();
+    inode.ctime = inode.sb.clock.now();
     fsnotifyLinkCount(inode);
   }
 
@@ -138,7 +140,7 @@ export class MemDir extends Inode {
     if (inode.isDir) throw new KError(E.ISDIR);
     this.entries.delete(name);
     inode.nlink--;
-    inode.ctime = Date.now();
+    inode.ctime = inode.sb.clock.now();
     if (inode.nlink === 0) inode.evict();
     this.touchModified();
     this.sb.changed(this);
@@ -196,7 +198,7 @@ export class MemDir extends Inode {
       // Keep directory order stable: replacing an entry keeps its slot.
       newDir.entries.set(newName, inode);
     }
-    inode.ctime = Date.now();
+    inode.ctime = inode.sb.clock.now();
     this.touchModified();
     newDir.touchModified();
     this.sb.changed(this);

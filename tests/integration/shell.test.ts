@@ -82,8 +82,10 @@ describe('shell and utilities', () => {
   it('lists processes from /proc', async () => {
     const r = await sh('ps');
     assert.match(r.out, /PID\s+PPID\s+STAT\s+COMMAND/);
-    assert.match(r.out, /\d+\s+\d+\s+R\s+sh -c ps/);
+    // The shell sleeps in wait4() while ps runs; init (pid 1) sleeps forever.
+    assert.match(r.out, /\d+\s+\d+\s+S\s+sh -c ps/);
     assert.match(r.out, /\d+\s+\d+\s+R\s+ps/);
+    assert.match(r.out, /^\s+1\s+0\s+S\s+\/sbin\/init$/m);
   });
 
   it('names open files that have no path in /proc/<pid>/fd', async () => {

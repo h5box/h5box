@@ -177,6 +177,10 @@ export class Process {
   readonly childWait = new WaitQueue();
   /** Woken when this process exits (used by the host API). */
   readonly exitWait = new WaitQueue();
+  /** Woken when a signal is queued for the process or one of its threads (signalfd, sigtimedwait). */
+  readonly sigWait = new WaitQueue();
+  /** Nice value, -20 (most favoured) to 19; inherited on fork. */
+  nice = 0;
 
   rlimits = new Map<number, Rlimit>();
   readonly startTime = Date.now();

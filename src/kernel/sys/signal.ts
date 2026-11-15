@@ -5,6 +5,7 @@ import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
+import { SignalFile, sigtimedwait } from '../signalfd.ts';
 import type { Process } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
@@ -126,4 +127,27 @@ export function installSignalSyscalls(k: Kernel): void {
     if (which !== A.ITIMER_REAL) return { interval: 0, value: 0 };
     return timerState(task.proc);
   };
+
+  // --- signalfd, sigtimedwait (begin) ---
+  const recalc = (t: Parameters<typeof k.recalcSignals>[0]): void => k.recalcSignals(t);
+  const unblockable = bit(A.SIG.KILL) | bit(A.SIG.STOP);
+
+  // fd -1 creates a signalfd; an existing one gets the new mask.
+  h[K.signalfd] = (task, fd: number, mask: bigint, flags: number) => {
+    if (flags & ~(A.SFD_NONBLOCK | A.SFD_CLOEXEC)) throw new KError(E.INVAL);
+    const m = BigInt.asUintN(64, mask) & ~unblockable;
+    if (fd !== -1) {
+      const file = task.proc.fds.get(fd);
+      if (!(file instanceof SignalFile)) throw new KError(E.INVAL);
+      file.mask = m;
+      return fd;
+    }
+    const file = new SignalFile(task.proc, m, A.O_RDONLY | (flags & A.SFD_NONBLOCK), recalc);
+    return task.proc.fds.alloc(file, (flags & A.SFD_CLOEXEC) !== 0);
+  };
+
+  // A negative timeout waits forever. Returns the signal number.
+  h[K.sigtimedwait] = (task, mask: bigint, timeoutMs: number) =>
+    sigtimedwait(task, BigInt.asUintN(64, mask) & ~unblockable, timeoutMs, recalc);
+  // --- signalfd, sigtimedwait (end) ---
 }

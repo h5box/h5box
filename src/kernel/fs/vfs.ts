@@ -7,6 +7,7 @@ import {
   IN_ATTRIB,
   IN_MODIFY,
   IN_OPEN,
+  MS_RDONLY,
   O_ACCMODE,
   O_CREAT,
   O_DIRECTORY,
@@ -28,8 +29,8 @@ import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { fsnotify } from '../inotify.ts';
 import type { Cred, FsContext, Task } from '../task.ts';
-import { DirFile, File, type Path } from './file.ts';
-import type { Inode, SuperBlock } from './inode.ts';
+import { DirFile, File, pathToString, type Path } from './file.ts';
+import type { Inode, StatFs, SuperBlock } from './inode.ts';
 
 const MAX_SYMLINK_DEPTH = 40;
 const PATH_MAX = 4096;
@@ -56,38 +57,172 @@ class PathFile extends File {
   }
 }
 
+/** What a new mount is made of (see Vfs.addMount). */
+export interface MountSpec {
+  sb: SuperBlock;
+  /** Top of the mounted tree: `sb.root`, or a node inside `sb` for a bind mount. */
+  root?: Inode;
+  /** Path of `root` inside its filesystem (mountinfo's fourth field). */
+  rootPath?: string;
+  /** The device and type that /proc/mounts shows. */
+  source?: string;
+  fstype?: string;
+  /** MS_* flags of the mount (MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_NOATIME, ...). */
+  flags?: number;
+  /** Filesystem options shown after the flags, e.g. "size=1024k,mode=755". */
+  options?: string;
+  /** statfs() for paths on this mount; defaults to the superblock's. */
+  statfs?: () => StatFs;
+}
+
+/** One entry of the mount table. */
+export interface Mount {
+  readonly id: number;
+  readonly parentId: number;
+  /** Mount point as an absolute path ('/' for the root). */
+  path: string;
+  readonly sb: SuperBlock;
+  readonly root: Inode;
+  readonly rootPath: string;
+  /** The node this mount covers (null for the root mount). */
+  over: Inode | null;
+  readonly source: string;
+  readonly fstype: string;
+  flags: number;
+  options: string;
+  statfs: () => StatFs;
+}
+
+/** Most mounts stacked on one another that path resolution follows. */
+const MAX_MOUNT_STACK = 64;
+
 export class Vfs {
   readonly rootSb: SuperBlock;
   readonly root: Path;
-  private readonly mounts = new Map<Inode, SuperBlock>();
-  private readonly mountInfo: { path: string; sb: SuperBlock }[] = [];
+  /** Mounts by the node they cover. */
+  private readonly mounts = new Map<Inode, Mount>();
+  /** Mounts by their root node (several bind mounts can share one). */
+  private readonly byRoot = new Map<Inode, Mount[]>();
+  /** The mount table in mount order, as /proc/mounts lists it. */
+  private readonly table: Mount[] = [];
+  private nextMountId = 1;
 
-  constructor(rootSb: SuperBlock) {
+  constructor(rootSb: SuperBlock, source = '/dev/root') {
     this.rootSb = rootSb;
     this.root = [{ name: '', inode: rootSb.root }];
-    this.mountInfo.push({ path: '/', sb: rootSb });
+    this.register({ sb: rootSb, source }, null, '/', 0);
   }
 
   rootContext(): FsContext {
     return { root: this.root, cwd: this.root, umask: 0o022 };
   }
 
-  listMounts(): { path: string; sb: SuperBlock }[] {
-    return this.mountInfo;
+  listMounts(): readonly Mount[] {
+    return this.table;
   }
 
-  /** Mounts `sb` on the existing directory `path`. */
-  mount(path: string, sb: SuperBlock): void {
+  /** Mounts `sb` on the existing directory `path` (mounts the kernel makes itself). */
+  mount(path: string, sb: SuperBlock, spec: Omit<MountSpec, 'sb'> = {}): Mount {
     const ctx = this.rootContext();
     const at = this.walk(ctx, this.root, path, true, null).path;
     const inode = at[at.length - 1].inode;
     if (!inode.isDir) throw new KError(E.NOTDIR);
-    this.mounts.set(inode, sb);
-    this.mountInfo.push({ path, sb });
+    return this.addMount(at, { ...spec, sb });
+  }
+
+  /** Mounts on top of the node a resolved path ends at. */
+  addMount(at: Path, spec: MountSpec): Mount {
+    return this.register(spec, at[at.length - 1].inode, pathToString(at), this.mountOf(at).id);
+  }
+
+  private register(spec: MountSpec, over: Inode | null, path: string, parentId: number): Mount {
+    const sb = spec.sb;
+    // Timestamps follow the box's wall clock.
+    sb.clock = this.rootSb.clock;
+    const m: Mount = {
+      id: this.nextMountId++,
+      parentId,
+      path,
+      sb,
+      root: spec.root ?? sb.root,
+      rootPath: spec.rootPath ?? '/',
+      over,
+      source: spec.source ?? sb.fstype,
+      fstype: spec.fstype ?? sb.fstype,
+      flags: spec.flags ?? 0,
+      options: spec.options ?? '',
+      statfs: spec.statfs ?? (() => sb.statfs()),
+    };
+    if (over) this.mounts.set(over, m);
+    const same = this.byRoot.get(m.root);
+    if (same) same.push(m);
+    else this.byRoot.set(m.root, [m]);
+    this.table.push(m);
+    return m;
+  }
+
+  /** Takes a mount out of the table (umount). */
+  removeMount(m: Mount): void {
+    if (m.over && this.mounts.get(m.over) === m) this.mounts.delete(m.over);
+    const same = this.byRoot.get(m.root);
+    if (same) {
+      same.splice(same.indexOf(m), 1);
+      if (same.length === 0) this.byRoot.delete(m.root);
+    }
+    const i = this.table.indexOf(m);
+    if (i >= 0) this.table.splice(i, 1);
+  }
+
+  /** Moves a mount so that it covers the node `at` ends at (MS_MOVE). */
+  moveMount(m: Mount, at: Path): void {
+    if (m.over && this.mounts.get(m.over) === m) this.mounts.delete(m.over);
+    m.over = at[at.length - 1].inode;
+    m.path = pathToString(at);
+    this.mounts.set(m.over, m);
   }
 
   isMountPoint(inode: Inode): boolean {
     return this.mounts.has(inode);
+  }
+
+  /** The topmost mount whose root a resolved path ends at, or null if it is no mount's root. */
+  mountRootedAt(at: Path): Mount | null {
+    const same = this.byRoot.get(at[at.length - 1].inode);
+    if (!same) return null;
+    const path = pathToString(at);
+    for (let i = same.length - 1; i >= 0; i--) if (same[i].path === path) return same[i];
+    return null;
+  }
+
+  /** The mount a resolved path lies on. */
+  mountOf(at: Path): Mount {
+    for (let i = at.length - 1; i >= 0; i--) {
+      const same = this.byRoot.get(at[i].inode);
+      if (!same) continue;
+      const path = pathToString(at.slice(0, i + 1));
+      for (let j = same.length - 1; j >= 0; j--) if (same[j].path === path) return same[j];
+      // Under a chroot paths do not match the table: a filesystem's own root
+      // can only be reached through a mount of it.
+      for (let j = same.length - 1; j >= 0; j--) if (same[j].root === same[j].sb.root) return same[j];
+    }
+    const sb = at[at.length - 1].inode.sb;
+    for (let i = this.table.length - 1; i >= 0; i--) if (this.table[i].sb === sb) return this.table[i];
+    return this.table[0];
+  }
+
+  /** Whether writes under a resolved path are refused (read-only filesystem or mount). */
+  readOnlyAt(at: Path): boolean {
+    return at[at.length - 1].inode.sb.readOnly || (this.mountOf(at).flags & MS_RDONLY) !== 0;
+  }
+
+  /** Follows mounts stacked on `inode` to the node that is visible there. */
+  private cross(inode: Inode): Inode {
+    for (let i = 0; i < MAX_MOUNT_STACK; i++) {
+      const m = this.mounts.get(inode);
+      if (!m || m.root === inode) break;
+      inode = m.root;
+    }
+    return inode;
   }
 
   // --- permissions ------------------------------------------------------
@@ -148,8 +283,7 @@ export class Vfs {
       if (cred && cred.euid !== 0) this.mayAccess(top, cred, X_OK);
       let child = top.lookup(name, task);
       if (!child) throw new KError(E.NOENT);
-      const mounted = this.mounts.get(child);
-      if (mounted) child = mounted.root;
+      child = this.cross(child);
 
       const isLast = i === last;
       if (child.isSymlink && (!isLast || followLast || trailingSlash)) {
@@ -213,16 +347,14 @@ export class Vfs {
   /** Looks up `name` in a directory path, crossing mount points. */
   private child(dir: Path, name: string, task: Task | null): Inode | null {
     const d = dir[dir.length - 1].inode;
-    let child = d.lookup(name, task);
+    const child = d.lookup(name, task);
     if (!child) return null;
-    const mounted = this.mounts.get(child);
-    if (mounted) child = mounted.root;
-    return child;
+    return this.cross(child);
   }
 
   private checkWritableDir(dir: Path, cred: Cred): Inode {
     const d = dir[dir.length - 1].inode;
-    if (d.sb.readOnly) throw new KError(E.ROFS);
+    if (this.readOnlyAt(dir)) throw new KError(E.ROFS);
     this.mayAccess(d, cred, W_OK | X_OK);
     return d;
   }
@@ -335,7 +467,7 @@ export class Vfs {
       if (acc !== O_RDONLY) mask |= W_OK;
       this.mayAccess(inode, cred, mask);
     }
-    if (acc !== O_RDONLY && inode.sb.readOnly && inode.isRegular) throw new KError(E.ROFS);
+    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path)) throw new KError(E.ROFS);
 
     if (inode.isRegular) {
       if (flags & O_TRUNC && acc !== O_RDONLY && !created) inode.truncate(0);
@@ -488,7 +620,7 @@ export class Vfs {
     if (cred.euid !== 0 && cred.euid !== inode.uid) throw new KError(E.PERM);
     if (inode.sb.readOnly) throw new KError(E.ROFS);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
-    inode.ctime = Date.now();
+    inode.ctime = inode.sb.clock.now();
     fsnotify(inode, IN_ATTRIB);
   }
 
@@ -500,13 +632,13 @@ export class Vfs {
     }
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
-    inode.ctime = Date.now();
+    inode.ctime = inode.sb.clock.now();
     fsnotify(inode, IN_ATTRIB);
   }
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
   utimes(inode: Inode, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number): void {
-    const now = Date.now();
+    const now = inode.sb.clock.now();
     if (atimeFlag === UTIME_NOW || atime === null) inode.atime = now;
     else if (atimeFlag !== UTIME_OMIT) inode.atime = atime;
     if (mtimeFlag === UTIME_NOW || mtime === null) inode.mtime = now;

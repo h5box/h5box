@@ -136,7 +136,7 @@ export class KernelService {
   ps(): ProcessInfo[] {
     return [...this.kernel.procs.values()].map((p) => ({
       pid: p.pid,
-      ppid: p.parent ? p.parent.pid : 1,
+      ppid: p.parent ? p.parent.pid : 0,
       comm: p.comm,
       argv: p.argv,
       state: p.state === 'zombie' ? 'zombie' : p.stopped ? 'stopped' : 'running',

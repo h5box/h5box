@@ -42,6 +42,7 @@ export const E = {
   NOTEMPTY: 39,
   LOOP: 40,
   NOMSG: 42,
+  IDRM: 43,
   NODATA: 61,
   OVERFLOW: 75,
   ILSEQ: 84,

@@ -21,6 +21,8 @@ export interface SockAddr {
 }
 
 const RX_CAPACITY = 256 * 1024;
+/** Most datagrams queued on a socket before UNIX-domain senders wait (UDP drops instead). */
+const DGRAM_QUEUE = 256;
 const EMPTY = new Uint8Array(0);
 export const BOX_ADDRESS = '10.0.2.15';
 
@@ -52,6 +54,8 @@ export class NetStack {
   readonly tcp = new Map<number, Socket>();
   readonly udp = new Map<number, Socket>();
   readonly abstractUnix = new Map<string, Socket>();
+  /** Every socket not yet closed, for /proc/net. */
+  readonly sockets = new Set<Socket>();
   private nextEphemeral = 49152;
 
   constructor(host: NetHost) {
@@ -104,8 +108,13 @@ export class Socket extends File {
   readonly acceptWait = new WaitQueue();
 
   private datagrams: { data: Uint8Array; from: SockAddr | null }[] = [];
+  /** Bytes held in `datagrams`. */
+  private datagramBytes = 0;
+  /** The socket a connected UNIX datagram socket sends to by default. */
+  private dgramPeer: Socket | null = null;
   private readonly options = new Map<number, number>();
-  private unixPath: string | null = null;
+  /** The name a UNIX-domain socket was bound to. */
+  unixPath: string | null = null;
 
   constructor(net: NetStack, domain: number, type: number, protocol: number, flags: number) {
     super(A.O_RDWR | (flags & A.O_NONBLOCK));
@@ -114,6 +123,7 @@ export class Socket extends File {
     this.type = type;
     this.protocol = protocol;
     this.rx.readers = 1;
+    net.sockets.add(this);
   }
 
   protected anonMode(): number {
@@ -207,7 +217,20 @@ export class Socket extends File {
   connect(task: Task, addr: SockAddr | null): void {
     if (!addr) throw new KError(E.FAULT);
     if (!this.isStream) {
-      // Datagram sockets just remember their default destination.
+      if (addr.family === A.AF_UNSPEC) {
+        // Dissolves the association.
+        this.remote = null;
+        this.dgramPeer = null;
+        return;
+      }
+      if (this.domain === A.AF_UNIX) {
+        // The destination must exist now; it becomes the default and the peer.
+        const target = this.unixTarget(task, addr);
+        this.dgramPeer = target;
+        this.remote = target.local ?? { family: A.AF_UNIX, path: '' };
+        return;
+      }
+      // Other datagram sockets just remember their default destination.
       this.remote = addr;
       return;
     }
@@ -239,6 +262,10 @@ export class Socket extends File {
         await sleepOn(task, this.rx.readWait);
       }
       const d = flags & A.MSG_PEEK ? this.datagrams[0] : (this.datagrams.shift() as (typeof this.datagrams)[0]);
+      if (!(flags & A.MSG_PEEK)) {
+        this.datagramBytes -= d.data.byteLength;
+        this.rx.writeWait.wake();
+      }
       return { data: d.data.subarray(0, len), from: d.from };
     }
     if (this.state !== 'connected' && this.state !== 'closed') throw new KError(E.NOTCONN);
@@ -255,7 +282,10 @@ export class Socket extends File {
   }
 
   async send(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null): Promise<number> {
-    if (!this.isStream) return this.sendDatagram(data, to);
+    if (!this.isStream) {
+      if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to);
+      return this.sendDatagram(data, to);
+    }
     const peer = this.peer;
     const broken = (): KError => {
       if (task && !(flags & A.MSG_NOSIGNAL)) this.net.host.sigpipe(task);
@@ -294,12 +324,48 @@ export class Socket extends File {
     }
   }
 
+  /** The bound UNIX datagram socket an address names. */
+  private unixTarget(task: Task | null, addr: SockAddr): Socket {
+    if (addr.family !== A.AF_UNIX) throw new KError(E.INVAL);
+    const path = addr.path ?? '';
+    if (path === '') throw new KError(E.INVAL);
+    let target: Socket | null | undefined;
+    if (path.startsWith('\0')) target = this.net.abstractUnix.get(path);
+    else if (task) target = this.net.host.lookupUnixPath(task, path);
+    if (!target || target.state === 'closed') throw new KError(E.CONNREFUSED);
+    if (target.type !== this.type) throw new KError(E.PROTOTYPE);
+    return target;
+  }
+
+  /** Queues a datagram on another UNIX-domain socket; waits while its queue is full. */
+  private async sendUnixDatagram(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null): Promise<number> {
+    const target = to ? this.unixTarget(task, to) : this.dgramPeer;
+    if (!target) throw new KError(E.NOTCONN);
+    if (data.byteLength > RX_CAPACITY) throw new KError(E.MSGSIZE);
+    const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    let own: Uint8Array | null = null;
+    for (;;) {
+      if (target.state === 'closed') throw new KError(E.CONNREFUSED);
+      if (target.datagrams.length < DGRAM_QUEUE && target.datagramBytes + data.byteLength <= RX_CAPACITY) break;
+      if (dontWait) throw new KError(E.AGAIN);
+      // The caller's buffer is only valid until we sleep: keep a copy.
+      if (!own) own = data.slice();
+      await sleepOn(task, target.rx.writeWait);
+    }
+    const copy = own ?? data.slice();
+    target.datagrams.push({ data: copy, from: this.local });
+    target.datagramBytes += copy.byteLength;
+    target.rx.readWait.wake();
+    return copy.byteLength;
+  }
+
   private sendDatagram(data: Uint8Array, to: SockAddr | null): number {
     if (this.peer) {
       // A datagram socketpair: deliver straight to the other end.
       const peer = this.peer;
       if (peer.state === 'closed') throw new KError(E.CONNREFUSED);
       peer.datagrams.push({ data: data.slice(), from: this.local });
+      peer.datagramBytes += data.byteLength;
       peer.rx.readWait.wake();
       return data.byteLength;
     }
@@ -316,6 +382,7 @@ export class Socket extends File {
     // Like real UDP, a datagram to a port nobody listens on vanishes.
     if (target && target.datagrams.length < 256) {
       target.datagrams.push({ data: data.slice(), from: this.local });
+      target.datagramBytes += data.byteLength;
       target.rx.readWait.wake();
     }
     return data.byteLength;
@@ -375,6 +442,11 @@ export class Socket extends File {
     return this.options.get(level * 65536 + name) ?? 0;
   }
 
+  /** Bytes received and not yet read (rx_queue in /proc/net). */
+  queuedBytes(): number {
+    return this.isStream ? this.rx.available : this.datagramBytes;
+  }
+
   localName(): SockAddr {
     return this.local ?? this.defaultLocal();
   }
@@ -393,6 +465,8 @@ export class Socket extends File {
     let mask = 0;
     if (!this.isStream) {
       if (this.datagrams.length > 0) mask |= A.POLLIN;
+      const peer = this.dgramPeer;
+      if (peer && peer.state !== 'closed' && peer.datagrams.length >= DGRAM_QUEUE) return mask;
       return mask | A.POLLOUT;
     }
     if (this.state === 'listening') return this.backlog.length > 0 ? A.POLLIN : 0;
@@ -408,10 +482,12 @@ export class Socket extends File {
   pollQueues(): WaitQueue[] {
     const q = [this.rx.readWait, this.rx.writeWait, this.acceptWait];
     if (this.peer) q.push(this.peer.rx.writeWait, this.peer.rx.readWait);
+    if (this.dgramPeer) q.push(this.dgramPeer.rx.writeWait);
     return q;
   }
 
   protected release(): void {
+    this.net.sockets.delete(this);
     const wasListening = this.state === 'listening';
     const stream = this.isStream;
     this.state = 'closed';
