@@ -19,6 +19,12 @@ int app_main(int argc, char **argv) {
   int st = 0;
   char buf[256];
 
+  // Where this program lives, so it can exec itself.
+  static char self[256];
+  i64 self_len = sys_readlink("/proc/self/exe", self, sizeof self - 1);
+  CHECK(self_len > 0);
+  self[self_len] = 0;
+
   // fork + exit status.
   int pid = (int)sys_fork();
   CHECK(pid >= 0);
@@ -60,7 +66,7 @@ int app_main(int argc, char **argv) {
     sys_close(fds[1]);
     char *av[] = {"procs", "child", "arg two", NULL};
     char *ev[] = {"FOO=bar", NULL};
-    sys_execve("/bin/procs", av, ev);
+    sys_execve(self, av, ev);
     exit(127);
   }
   sys_close(fds[1]);
@@ -86,7 +92,7 @@ int app_main(int argc, char **argv) {
     sys_fcntl(fds[0], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
     sys_dup2(fds[1], 1);
     char *av[] = {"procs", "child", "cloexec", NULL};
-    sys_execve("/bin/procs", av, environ);
+    sys_execve(self, av, environ);
     exit(127);
   }
   sys_close(fds[1]);

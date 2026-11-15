@@ -1,0 +1,94 @@
+// Demo: an interactive shell in a pod, on an xterm.js terminal.
+
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal as Xterm } from '@xterm/xterm';
+import { boot, type LinuxKit, type Terminal } from '../src/index.ts';
+
+const statusEl = document.getElementById('status') as HTMLElement;
+const processesEl = document.getElementById('processes') as HTMLElement;
+const snippetsEl = document.getElementById('snippets') as HTMLElement;
+
+function setStatus(text: string, state: 'booting' | 'ready' | 'error'): void {
+  statusEl.textContent = text;
+  statusEl.dataset.state = state;
+}
+
+const xterm = new Xterm({
+  fontFamily: "ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', monospace",
+  fontSize: 14,
+  cursorBlink: true,
+  scrollback: 5000,
+  theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#e6edf3', selectionBackground: '#264f78' },
+});
+const fit = new FitAddon();
+xterm.loadAddon(fit);
+xterm.open(document.getElementById('terminal') as HTMLElement);
+fit.fit();
+new ResizeObserver(() => fit.fit()).observe(document.getElementById('terminal') as HTMLElement);
+
+const SNIPPETS = ['help', 'ls -l /bin', 'ps', 'sh demo.sh', 'cat /proc/meminfo', '/opt/tests/procs', '/opt/tests/threads'];
+
+function renderProcesses(list: { pid: number; argv: string[]; state: string }[]): void {
+  processesEl.replaceChildren(
+    ...list.map((p) => {
+      const row = document.createElement('tr');
+      const pid = document.createElement('td');
+      pid.className = 'pid';
+      pid.textContent = String(p.pid);
+      const cmd = document.createElement('td');
+      cmd.textContent = p.argv.join(' ') + (p.state === 'running' ? '' : ` (${p.state})`);
+      row.append(pid, cmd);
+      return row;
+    }),
+  );
+}
+
+async function shellLoop(kit: LinuxKit, term: Terminal): Promise<void> {
+  for (;;) {
+    const code = await kit.run('/bin/sh', [], { terminal: term, cwd: '/root' });
+    xterm.write(`\r\n\x1b[2m[shell exited with status ${code}; starting a new one]\x1b[0m\r\n`);
+  }
+}
+
+async function main(): Promise<void> {
+  const started = performance.now();
+  const kit = await boot({ rootfs: new URL('../rootfs/manifest.json', import.meta.url) });
+  kit.onLog((level, message) => {
+    if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
+  });
+  const term = await kit.createTerminal(xterm);
+  const motd = await kit.readFile('/etc/motd', 'utf-8');
+  xterm.write(motd.replace(/\n/g, '\r\n'));
+  setStatus(`ready · booted in ${Math.round(performance.now() - started)} ms`, 'ready');
+
+  for (const text of SNIPPETS) {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      term.input(text + '\r');
+      xterm.focus();
+    });
+    snippetsEl.append(b);
+  }
+
+  const refresh = async (): Promise<void> => {
+    try {
+      renderProcesses(await kit.processes());
+    } catch {
+      /* the pod is shutting down */
+    }
+  };
+  setInterval(refresh, 1000);
+  void refresh();
+
+  // Handy for poking at the pod from the browser console (and for tests).
+  Object.assign(window, { linuxkit: kit, xterm, terminal: term });
+  xterm.focus();
+  await shellLoop(kit, term);
+}
+
+main().catch((err) => {
+  console.error(err);
+  setStatus('failed to boot', 'error');
+  xterm.write(`\r\n\x1b[31m${String(err?.message ?? err)}\x1b[0m\r\n`);
+});

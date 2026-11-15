@@ -145,7 +145,7 @@ int app_main(int argc, char **argv) {
   fd = (int)sys_open("/proc/self/cmdline", O_RDONLY, 0);
   CHECK(fd >= 0);
   n = sys_read(fd, buf, sizeof buf);
-  CHECK(n == 3 && !memcmp(buf, "fs\0", 3));
+  CHECK(n == (i64)strlen(argv[0]) + 1 && !memcmp(buf, argv[0], (usize)n));
   sys_close(fd);
   // /dev/stdout is a link to this process's fd 1.
   fd = (int)sys_open("/dev/stdout", O_WRONLY, 0);

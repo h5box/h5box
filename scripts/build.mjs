@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Builds linuxkit.
+//
+//   dist/                the library: linuxkit.js + kernel.worker.js + process.worker.js
+//   demo/dist/           the demo app bundle (with its own copies of the workers)
+//   demo/rootfs/         the demo's root filesystem (manifest + files)
+//
+// Flags: --watch (rebuild on change)  --serve (also start the dev server)
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+import { buildRootfs } from '../tools/mkrootfs.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = new Set(process.argv.slice(2));
+const watch = args.has('--watch');
+
+const common = {
+  bundle: true,
+  target: 'es2022',
+  sourcemap: true,
+  logLevel: 'info',
+  absWorkingDir: root,
+};
+
+/** One library/app module plus the two worker scripts it needs next to it. */
+function targets(outdir, entry) {
+  return [
+    { ...common, entryPoints: entry, outdir, format: 'esm' },
+    {
+      ...common,
+      entryPoints: {
+        'kernel.worker': 'src/kernel/worker.web.ts',
+        'process.worker': 'src/runtime/worker.web.ts',
+      },
+      outdir,
+      format: 'iife',
+    },
+  ];
+}
+
+const builds = [...targets('dist', { linuxkit: 'src/index.ts' }), ...targets('demo/dist', { main: 'demo/main.ts' })];
+
+function copyAssets() {
+  fs.mkdirSync(path.join(root, 'demo/dist'), { recursive: true });
+  fs.copyFileSync(
+    path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
+    path.join(root, 'demo/dist/xterm.css'),
+  );
+  const m = buildRootfs(path.join(root, 'demo/rootfs'), { appsDir: path.join(root, 'demo/apps') });
+  console.log(`demo rootfs: ${m.files.length} files, ${m.symlinks.length} symlinks`);
+}
+
+copyAssets();
+if (watch) {
+  for (const b of builds) {
+    const ctx = await esbuild.context(b);
+    await ctx.watch();
+  }
+  console.log('watching for changes...');
+} else {
+  await Promise.all(builds.map((b) => esbuild.build(b)));
+}
+
+if (args.has('--serve')) {
+  spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });
+}

@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+// End-to-end test in a real browser: serves the demo, opens it in Chromium
+// (Playwright), drives the terminal like a user would, and exercises the
+// public API from page context.
+//
+// Usage: node tests/e2e/run.mjs            (after `npm run build`)
+//        SCREENSHOT=/path/to.png node tests/e2e/run.mjs
+
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from '../../scripts/serve.mjs';
+
+// Playwright is not a dependency of this package: use whichever installation
+// is available (a local devDependency or a global one on NODE_PATH).
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const server = createServer(path.join(root, 'demo'));
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const url = `http://127.0.0.1:${server.address().port}/`;
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const consoleErrors = [];
+page.on('console', (msg) => {
+  if (msg.type() === 'error') consoleErrors.push(msg.text());
+  if (process.env.VERBOSE) console.log(`[browser ${msg.type()}] ${msg.text()}`);
+});
+page.on('pageerror', (err) => consoleErrors.push(String(err)));
+
+const results = [];
+let failed = false;
+async function step(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push(`ok   ${name} (${Date.now() - t0} ms)`);
+  } catch (err) {
+    failed = true;
+    results.push(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
+  }
+}
+
+/** Text currently in the terminal (scrollback included). */
+const screen = () =>
+  page.evaluate(() => {
+    const b = window.xterm.buffer.active;
+    const lines = [];
+    for (let i = 0; i < b.length; i++) lines.push(b.getLine(i).translateToString(true));
+    return lines.join('\n').replace(/\n+$/, '\n');
+  });
+
+let mark = 0;
+/** Waits for `pattern` to appear in terminal output produced after the last match. */
+async function expectOutput(pattern, timeout = 20000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const text = await screen();
+    const m = pattern.exec(text.slice(mark));
+    if (m) {
+      mark += m.index + m[0].length;
+      return m;
+    }
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}\n--- terminal ---\n${text}`);
+    await page.waitForTimeout(50);
+  }
+}
+
+async function type(text) {
+  await page.keyboard.type(text);
+}
+
+try {
+  await step('page is cross-origin isolated and boots', async () => {
+    await page.goto(url);
+    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+    await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    await expectOutput(/Welcome to linuxkit/);
+    await expectOutput(/root@linuxkit.*# /);
+  });
+
+  await step('typing a command runs a process and shows its output', async () => {
+    await page.click('#terminal');
+    await type('echo hello from the browser\n');
+    await expectOutput(/hello from the browser\n/);
+    await expectOutput(/# /);
+  });
+
+  await step('pipelines: several processes connected by pipes', async () => {
+    await type('seq 1 30 | grep 2 | sort -r | head -n 3\n');
+    await expectOutput(/\n29\n28\n27\n/);
+    await type('ls /bin | wc -l\n');
+    const m = await expectOutput(/\n\s+(\d+)\n/);
+    assert.ok(Number(m[1]) >= 30, `expected many programs in /bin, got ${m[1]}`);
+  });
+
+  await step('files persist across commands; redirection works', async () => {
+    await type('echo persisted > /tmp/note; cat /tmp/note; cat < /tmp/note | wc -c\n');
+    await expectOutput(/\npersisted\n\s+10\n/);
+  });
+
+  for (const [prog, marker] of [
+    ['fs', /fs ok/],
+    ['procs', /procs ok/],
+    ['signals', /signals ok/],
+    ['jmp', /jmp ok/],
+    ['mem', /mem ok/],
+    ['threads', /threads ok counter=80000/],
+  ]) {
+    await step(`kernel test program in the browser: ${prog}`, async () => {
+      await type(`/opt/tests/${prog}; echo exit=$?\n`);
+      await expectOutput(marker, 30000);
+      await expectOutput(/exit=0\n/);
+    });
+  }
+
+  await step('^C interrupts the foreground job, the shell survives', async () => {
+    await type('sleep 100\n');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Control+C');
+    await expectOutput(/\^C/);
+    await type('echo status=$?\n');
+    await expectOutput(/status=130\n/);
+  });
+
+  await step('the process panel lists the shell', async () => {
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('#processes tr')].some((r) => r.textContent.includes('sh')),
+      null,
+      { timeout: 5000 },
+    );
+  });
+
+  await step('API: run a program with captured output', async () => {
+    const r = await page.evaluate(async () => {
+      const chunks = [];
+      const code = await window.linuxkit.run('/bin/sh', ['-c', 'echo from api; echo err >&2; exit 3'], {
+        onStdout: (d) => chunks.push(new TextDecoder().decode(d)),
+      });
+      return { code, out: chunks.join('') };
+    });
+    assert.deepEqual(r, { code: 3, out: 'from api\n' });
+  });
+
+  await step('API: files and directories', async () => {
+    const r = await page.evaluate(async () => {
+      const kit = window.linuxkit;
+      await kit.createDirectory('/home/user/project/src', { recursive: true });
+      const f = await kit.createFile('/home/user/project/src/main.txt', 'utf-8');
+      await f.write('line one\n');
+      await f.write('line two\n');
+      const size = await f.getSize();
+      await f.close();
+      const again = await kit.openFile('/home/user/project/src/main.txt', 'utf-8');
+      const text = await again.read();
+      await again.close();
+      await kit.writeFile('/home/user/project/data.bin', new Uint8Array([1, 2, 3, 4]));
+      const bin = await kit.readFile('/home/user/project/data.bin');
+      const entries = await kit.readDirectory('/home/user/project');
+      const st = await kit.stat('/home/user/project/src/main.txt');
+      let missing = null;
+      try {
+        await kit.readFile('/nope');
+      } catch (err) {
+        missing = err.code;
+      }
+      // A process sees what the API wrote.
+      const out = [];
+      await kit.run('/bin/cat', ['/home/user/project/src/main.txt'], { onStdout: (d) => out.push(new TextDecoder().decode(d)) });
+      return { size, text, bin: [...bin], entries, st, missing, cat: out.join('') };
+    });
+    assert.equal(r.size, 18);
+    assert.equal(r.text, 'line one\nline two\n');
+    assert.deepEqual(r.bin, [1, 2, 3, 4]);
+    assert.deepEqual(
+      r.entries.sort((a, b) => a.name.localeCompare(b.name)),
+      [
+        { name: 'data.bin', type: 'file' },
+        { name: 'src', type: 'directory' },
+      ],
+    );
+    assert.equal(r.st.type, 'file');
+    assert.equal(r.st.size, 18);
+    assert.equal(r.missing, 'ENOENT');
+    assert.equal(r.cat, 'line one\nline two\n');
+  });
+
+  await step('API: kill a running process', async () => {
+    const r = await page.evaluate(async () => {
+      const p = window.linuxkit.run('/bin/sleep', ['100']);
+      await p.started;
+      await p.kill();
+      return p.exited;
+    });
+    assert.deepEqual(r, { code: null, signal: 15 });
+  });
+
+  await step('no errors were logged to the browser console', async () => {
+    assert.deepEqual(consoleErrors, []);
+  });
+
+  if (process.env.SCREENSHOT) {
+    await type('clear\n');
+    await page.waitForTimeout(200);
+    await type('ls -l /bin | head -n 6; ps; seq 1 5 | sort -r | head -n 3\n');
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: process.env.SCREENSHOT });
+  }
+} finally {
+  console.log(results.join('\n'));
+  if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.join('\n'));
+  await browser.close();
+  server.close();
+}
+process.exit(failed ? 1 : 0);
