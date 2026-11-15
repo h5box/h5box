@@ -383,6 +383,31 @@ try {
     });
   }
 
+  if (await has('/usr/bin/busybox')) {
+    // Built with the real C toolchain (tools/toolchain) against wali-musl.
+    await step('real program: BusyBox (ash, awk, sed, tar, find, script on a pty)', async () => {
+      // Install the applets as a distribution would: tar, for one, starts gzip by name.
+      const script = [
+        'set -e',
+        'mkdir -p /tmp/bbin && /usr/bin/busybox --install -s /tmp/bbin',
+        'export PATH=/tmp/bbin:$PATH',
+        'cd /tmp; mkdir -p bb/src; cd bb',
+        'for i in 1 2 3 4 5; do echo "line $i"; done > src/a.txt',
+        `awk '{ s += $2 } END { print "sum=" s }' src/a.txt`,
+        'sed -n 2p src/a.txt | tr a-z A-Z',
+        'tar czf a.tgz src; rm -r src; tar xzf a.tgz; wc -l < src/a.txt',
+        `find . -name '*.txt' | sort`,
+        'script -q -c "echo in-a-pty" /dev/null',
+        'echo done-$((6 * 7))',
+      ].join('\n');
+      const r = await capture('/usr/bin/busybox', ['sh', '-c', script]);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /^sum=15\nLINE 2\n5\n\.\/src\/a\.txt\n/);
+      assert.match(r.out, /in-a-pty\r?\n/);
+      assert.match(r.out, /done-42\n$/);
+    });
+  }
+
   await step('persistence: files under /root survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);

@@ -20,6 +20,8 @@
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
 
+用本仓库的工具链（`tools/toolchain`，LLVM 23 + wali-musl）从源码编译的 **BusyBox 1.36.1**（336 个 applet）也已跑通：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、`find`、`vi`、`wget`、`httpd`，以及在伪终端上运行的 `script`。
+
 ## 与 BrowserPod 的对照
 
 BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
@@ -65,7 +67,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
 - **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
-- **尚未实现**：`signalfd`、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- **尚未实现**：`signalfd`、`sendfile`（程序会退回 `read`/`write`）、System V IPC、`syslog`、UNIX 数据报套接字、`mount` 等管理类调用、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- **BusyBox 里还不能用的**：`mount`/`umount`、`dmesg`、`ipcs`、`logger`、`chrt`，`df` 只显示 `/dev`，`pstree` 的根显示为 `?`（没有 1 号进程）；`ping`、`nslookup` 等需要出站网络。另有 72 个 applet 因工具链里没有 Linux UAPI 头文件而没有编进去（`ifconfig`、`ip`、`init` 等）。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
 - 只在 Chromium 里验证过，Firefox / Safari 未测试。
@@ -79,7 +82,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
 | 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 已完成 | 0.5 份 |
-| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链和 BusyBox 进行中 | 1–1.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链和 BusyBox 已完成；bash、git、curl 未开始 | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 未开始 | 0.5–1 份 |
 | 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |

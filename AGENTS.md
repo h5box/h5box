@@ -9,6 +9,8 @@
 - 内核入口：`src/kernel/kernel.ts`；进程侧入口：`src/runtime/process.ts`。
 - 系统调用链：`src/shared/kcalls.ts` 编号 → `src/kernel/sys/*.ts` 实现 →
   `src/runtime/wali/syscalls.ts` 按 WALI 布局适配。
+- 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
+  在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
   `npm run test:e2e`（Chromium）、`npm run serve`、`npm run build:programs`（改 C 后）。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
@@ -36,6 +38,7 @@ h5box/
 │   ├── e2e/          Playwright + Chromium 驱动演示页
 │   └── programs/     C 测试程序及其编译产物 bin/
 ├── tools/            prepare-wasm（Asyncify）、build-programs、mkrootfs、fetch-wali-apps
+│   └── toolchain/    真实 C 工具链：Dockerfile、wali-cc、BusyBox 构建脚本、musl 补丁
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
 ├── demo/             演示页：xterm 终端、进程面板、Portal 预览
 ├── bin/              h5box.mjs：在本机终端里进入 box
@@ -79,6 +82,7 @@ flowchart TB
 ## 项目文档
 - `docs/status.md`：功能现状、与 BrowserPod 对照、性能与已知限制、路线图；功能变化时改这里。
 - `docs/architecture.md`：架构说明、能运行什么程序、开发与测试方法、参考资料。
+- `docs/toolchain.md`：C 工具链运行手册（构建镜像、编译与预处理程序、踩坑记录）。
 - `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。
 - `CLAUDE.md`：工作流约定（本文件的维护规则、提交格式、开发准则）。
 - `docs/demo.png`：演示页截图，README 引用。
@@ -91,7 +95,7 @@ flowchart TB
   返回的定长记录流（如 inotify_event）在内核里打包。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试。
 - 会 fork / setjmp 的程序必须先过 `tools/prepare-wasm.mjs`；Binaryen 不开 `Features.All`。
-- C 程序链接带 `--table-base=2`：函数表索引 0、1 留给 SIG_DFL、SIG_IGN。
+- 信号处置值按 WALI 约定：SIG_DFL = 0，SIG_IGN = -2（1 可能是真实的函数表索引）。
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`。
@@ -113,12 +117,17 @@ flowchart TB
 - 11-16 04:25 用户决定：token 预算有限，先估算再动手；实现交给子代理并行，主会话规划与合并。
 - 11-16 04:45 用户决定：先做能跑真实命令行程序的沙箱，Node.js 后置；每波验证后直接合 `main`；
   README 精简且不常改，日常只维护本文件。
-- 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链在它的 Docker
-  里构建，不改动宿主系统。
-- 踩坑：LLVM 20 的 wasm32 目标 long 是 32 位，编不了 wali-musl；完整 libc 需 LLVM ≥ 21 的
-  `wasm32-unknown-linux-muslwali`。云端会话容器装不了它，要在用户的工作站上构建。
+- 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链只在它的
+  Docker 里运行，产物在 `~/h5box-toolchain/`，不改动宿主系统。
+- 踩坑：云端会话容器装不了 LLVM ≥ 21（本机 clang 20 的 wasm32 目标 long 是 32 位，编不了
+  wali-musl），真实工具链只能在工作站上跑。
 - 11-16 05:25 架构变动：第一波合入 epoll/eventfd/timerfd、pty、inotify；进程内存改由
   `mempool.ts` 回收复用，通道的 DEAD 状态保证死进程的线程不再回到用户代码。
 - 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放；同时存活约 120 个进程的
   上限仍在。
+- 11-16 05:45 架构变动：真实 C 工具链落地，BusyBox 1.36.1 在浏览器里跑通；它暴露的缺口记在
+  `docs/status.md`。
+- 踩坑：wali-musl 的 main 返回后不刷 stdio、fcntl 读错 int 参数，已用 `tools/toolchain/patches`
+  修掉；prctl 的可变参数有同类问题，未修。
+- 踩坑：BusyBox 的 tar 等会按名字启动别的 applet，测试前要先 `busybox --install -s`。
 - 踩坑：WALI 预编译的 bash 尚未验证；Lua、SQLite、Vim 已在浏览器里跑通。
