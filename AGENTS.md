@@ -9,6 +9,8 @@
 - 内核入口：`src/kernel/kernel.ts`；进程侧入口：`src/runtime/process.ts`。
 - 系统调用链：`src/shared/kcalls.ts` 编号 → `src/kernel/sys/*.ts` 实现 →
   `src/runtime/wali/syscalls.ts` 按 WALI 布局适配。
+- 可选的第三方程序放 `demo/apps/*.wasm`（BusyBox、bash、git、Lua、SQLite、Vim，不入库）：测试
+  自动装到 `/usr/bin`，缺哪个就跳过对应测试。
 - 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
   在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
@@ -22,7 +24,7 @@
 h5box/
 ├── src/
 │   ├── api/          公共 API（H5Box、Terminal、Process）与内核链路 link.ts
-│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、持久化
+│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、内核日志、持久化
 │   │   ├── fs/       VFS、memfs、procfs、打开文件对象、根文件系统镜像（image、imagefs）
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc）
 │   │   └── net/      虚拟 loopback 套接字、HTTP 往返（Portal 用）
@@ -103,7 +105,9 @@ flowchart TB
 - 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
 - 子代理不改 AGENTS.md、README.md、docs/status.md；文档由主会话在合并时统一更新。
-- 并行任务新增 kcall 前由主会话分配号段；已用到 142（124–126 timerfd，140–142 inotify）。
+- 并行任务新增 kcall 前由主会话分配号段；已用到 178（124–126、140–142、150–178）。
+- 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
+- 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。
 - 浏览器端测试程序不开 TCP 监听（演示页会预览每个监听端口），需要套接字时用 UNIX 套接字。
 - C 程序只用 `tools/build-programs.mjs` 构建，产物与检出目录无关；合并后由主会话统一重编。
 - 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
@@ -136,4 +140,6 @@ flowchart TB
   （toolbox 的 sh 不展开 `"$@"`）；布局写在 `tools/toolchain/build-git.sh` 开头。
 - 踩坑：子代理的命令行里出现 git 字样（比如在盒内跑 git）会被 worktree 隔离检查拦下，改用测试
   文件驱动。
-- 踩坑：WALI 预编译的 bash 尚未验证；Lua、SQLite、Vim 已在浏览器里跑通。
+- 11-16 07:20 架构变动：第二波合入 BusyBox 暴露的内核缺口（1 号进程 init、挂载表、IPC、内核
+  日志、signalfd 等）、bash 5.3、git 2.56；setjmp 的状态改为随 jmp_buf 内容走。
+- 踩坑：盒内 CLOCK_REALTIME = 宿主时间 + 偏移，偏移存在 doorbell 页第 8–15 字节。

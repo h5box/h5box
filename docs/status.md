@@ -16,11 +16,16 @@
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
 | 事件：`epoll`（水平与边沿触发）、`eventfd`、`timerfd` | ✅ |
 | 伪终端（`/dev/ptmx`、`/dev/pts`）、`inotify` | ✅ |
+| `sendfile`、`signalfd`、UNIX 数据报套接字、System V 消息队列与信号量 | ✅ |
+| 系统管理：1 号进程、内核日志、挂载表与 `mount`/`umount`、`statfs`、主机名、盒内时钟、调度参数 | ✅ |
+| 根文件系统镜像：单文件、按块压缩、按需下载、本地缓存 | ✅ |
 | 出站网络（访问互联网）、Node.js 引擎 | ❌ 见[路线图](#路线图) |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
 
-用本仓库的工具链（`tools/toolchain`，LLVM 23 + wali-musl）从源码编译的 **BusyBox 1.36.1**（336 个 applet）也已跑通：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、`find`、`vi`、`wget`、`httpd`，以及在伪终端上运行的 `script`。
+用本仓库的工具链（`tools/toolchain`，LLVM 23 + wali-musl）从源码编译的 **BusyBox 1.36.1**（350 个 applet）已跑通，集成测试里有 172 项命令检查和 6 项终端交互：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、`find`、`vi`、`wget`、`httpd`、`df`、`pstree`、`dmesg`、`logger` 配合 `syslogd`、`mount`、`ipcs`、`chrt`、`top`，以及在伪终端上运行的 `script`。
+
+**bash 5.3** 已跑通：脚本特性（数组与关联数组、`[[ ]]`、进程替换、trap、`set -euo pipefail`、extglob、coproc）和终端上的 readline 编辑、历史搜索、补全、作业控制。
 
 同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 http、ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
@@ -58,8 +63,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 178 KiB（61 KiB） |
-| 启动到 shell 就绪：再加根文件系统镜像的开头部分（两个请求，约 78 KiB，已压缩） | 约 256 KiB（139 KiB） |
+| 运行时的三个脚本 | 220 KiB（76 KiB） |
+| 启动到 shell 就绪：再加根文件系统镜像的开头部分（两个请求，约 80 KiB，已压缩） | 约 300 KiB（156 KiB） |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
 
@@ -69,9 +74,11 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
 - **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
-- **尚未实现**：`signalfd`、`sendfile`（程序会退回 `read`/`write`）、System V IPC、`syslog`、UNIX 数据报套接字、`mount` 等管理类调用、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
-- **BusyBox 里还不能用的**：`mount`/`umount`、`dmesg`、`ipcs`、`logger`、`chrt`，`df` 只显示 `/dev`，`pstree` 的根显示为 `?`（没有 1 号进程）；`ping`、`nslookup` 等需要出站网络。另有 72 个 applet 因工具链里没有 Linux UAPI 头文件而没有编进去（`ifconfig`、`ip`、`init` 等）。
+- **尚未实现**：System V 共享内存（各进程的内存相互独立，`shmat` 返回 `EOPNOTSUPP`）、`AF_NETLINK`、`capget`、`memfd_create`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要出站网络的 `ping`、`nslookup`、`ntpd`。另有 57 个选项没有编进去（硬件、控制台、网卡相关）。
+- **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
+- **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
 - Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
 - 只在 Chromium 里验证过，Firefox / Safari 未测试。
 - 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的。来自镜像的文件第一次使用时整份读入内存；删除镜像里的文件只在本次会话有效，刷新后会回来。
@@ -83,8 +90,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
-| 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 已完成 | 0.5 份 |
-| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链、BusyBox、git 已完成；bash 进行中；curl 未开始 | 1–1.5 份 |
+| 内核补全：`epoll`、pty、`inotify`、内存回收，以及 BusyBox 暴露的缺口（`sendfile`、IPC、挂载、内核日志等） | 已完成 | 0.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链、BusyBox、bash、git 已完成；curl 等网络工具要等出站网络 | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载和缓存已完成；记住删除的覆盖层、整盘持久化未做 | 0.5–1 份 |
 | 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |

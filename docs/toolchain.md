@@ -126,6 +126,15 @@ trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`�
 编辑与历史（含 `^R`）、命令与文件名补全、作业控制（`&`、`jobs`、`fg`、`^Z`、`bg`、`kill %1`）、`^C`、
 窗口大小变化。
 
+## git
+
+`tools/toolchain/build-git.sh` 编译 zlib 和 git（不含网络传输），用法和盒内布局写在脚本开头：
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-git.sh out/git
+node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分钟
+```
+
 ## 坑
 
 - **LLVM 要 ≥ 21**。LLVM 20 没有 muslwali 目标，wasm32 的 `long` 是 32 位，编不了 wali-musl。
@@ -153,3 +162,5 @@ trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`�
   而且 Binaryen 的 Asyncify 不支持异常处理指令，所以 `wali-cc` 不加。
 - **config.sub 不认 `muslwali`**。`wali-configure` 用 `--host=wasm32-unknown-linux-musl`；很老的 config.sub
   连 wasm32 都不认，换成新版即可。
+- **可变参数 `syscall()` 的分发表不全**。BusyBox 的 `chrt` 经 `syscall()` 调用 `sched_*`，wali-musl 的表里没有
+  这几项。`patches/wali-musl-syscall-var-sched.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
