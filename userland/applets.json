@@ -1,0 +1,1 @@
+["sh", "echo", "cat", "ls", "mkdir", "rmdir", "rm", "cp", "mv", "ln", "touch", "chmod", "pwd", "head", "tail", "wc", "grep", "sort", "tee", "seq", "yes", "env", "printenv", "uname", "hostname", "sleep", "kill", "ps", "date", "which", "whoami", "id", "clear", "true", "false"]

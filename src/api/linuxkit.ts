@@ -1,0 +1,444 @@
+// The public API: boot a pod, run programs in it, attach terminals, and read
+// or write its filesystem.
+
+import * as A from '../shared/abi.ts';
+import type { KStat } from '../shared/kcalls.ts';
+import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
+import { LinuxKitError, type KernelLink } from './link.ts';
+
+const encoder = new TextEncoder();
+
+export interface ExitStatus {
+  /** Exit code, or null if the process was killed by a signal. */
+  code: number | null;
+  /** Terminating signal number, or null. */
+  signal: number | null;
+}
+
+/** Minimal shape of an xterm.js terminal (or anything compatible). */
+export interface XtermLike {
+  cols: number;
+  rows: number;
+  write(data: string | Uint8Array): void;
+  onData(listener: (data: string) => void): unknown;
+  onResize?(listener: (size: { cols: number; rows: number }) => void): unknown;
+  onBinary?(listener: (data: string) => void): unknown;
+}
+
+export interface TerminalOptions {
+  cols?: number;
+  rows?: number;
+  /** Receives everything the pod writes to the terminal. */
+  onOutput: (data: Uint8Array) => void;
+}
+
+/** A terminal device inside the pod; the embedder is its keyboard and screen. */
+export class Terminal {
+  readonly id: number;
+  private readonly link: KernelLink;
+  /** @internal */
+  output: (data: Uint8Array) => void;
+
+  /** @internal */
+  constructor(link: KernelLink, id: number, output: (data: Uint8Array) => void) {
+    this.link = link;
+    this.id = id;
+    this.output = output;
+  }
+
+  /** Sends keyboard input to the terminal. */
+  input(data: string | Uint8Array): void {
+    const bytes = typeof data === 'string' ? encoder.encode(data) : data;
+    void this.link.call('ttyInput', this.id, bytes);
+  }
+
+  resize(cols: number, rows: number): void {
+    void this.link.call('ttyResize', this.id, cols, rows);
+  }
+}
+
+export interface RunOptions {
+  /** Terminal to use as the program's controlling terminal and stdio. */
+  terminal?: Terminal;
+  /** Environment: either NAME=value strings or an object. */
+  env?: string[] | Record<string, string>;
+  cwd?: string;
+  /** Without a terminal: data to provide on stdin. */
+  stdin?: string | Uint8Array;
+  /** Without a terminal: receives stdout / stderr. */
+  onStdout?: (data: Uint8Array) => void;
+  onStderr?: (data: Uint8Array) => void;
+}
+
+/**
+ * A running program. Awaiting it yields the exit code (128 + signal number
+ * if it was killed by a signal).
+ */
+export class Process implements PromiseLike<number> {
+  /** Resolves with the process id once the program has started. */
+  readonly started: Promise<number>;
+  /** Resolves when the program has finished. */
+  readonly exited: Promise<ExitStatus>;
+  private readonly link: KernelLink;
+  private pidValue: number | undefined;
+
+  /** @internal */
+  constructor(link: KernelLink, started: Promise<number>, exited: Promise<ExitStatus>) {
+    this.link = link;
+    this.started = started;
+    this.exited = exited;
+    started.then(
+      (pid) => (this.pidValue = pid),
+      () => {},
+    );
+    // Avoid unhandled rejections when only one of the promises is observed.
+    exited.catch(() => {});
+  }
+
+  get pid(): number | undefined {
+    return this.pidValue;
+  }
+
+  /** Sends a signal (default SIGTERM). */
+  async kill(signal = A.SIG.TERM): Promise<void> {
+    const pid = await this.started;
+    try {
+      await this.link.call('kill', pid, signal);
+    } catch (err) {
+      if (!(err instanceof LinuxKitError) || err.code !== 'ESRCH') throw err;
+    }
+  }
+
+  then<R1 = number, R2 = never>(
+    onfulfilled?: ((value: number) => R1 | PromiseLike<R1>) | null,
+    onrejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
+  ): Promise<R1 | R2> {
+    return this.exited
+      .then((s) => (s.code !== null ? s.code : 128 + (s.signal ?? 0)))
+      .then(onfulfilled, onrejected);
+  }
+}
+
+class FileHandle {
+  protected readonly link: KernelLink;
+  protected readonly handle: number;
+  private closed = false;
+
+  /** @internal */
+  constructor(link: KernelLink, handle: number) {
+    this.link = link;
+    this.handle = handle;
+  }
+
+  getSize(): Promise<number> {
+    return this.link.call<number>('fileSize', this.handle);
+  }
+
+  /** Moves the file position. */
+  seek(offset: number, whence: 'set' | 'current' | 'end' = 'set'): Promise<number> {
+    const w = whence === 'set' ? A.SEEK_SET : whence === 'current' ? A.SEEK_CUR : A.SEEK_END;
+    return this.link.call<number>('seek', this.handle, offset, w);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    await this.link.call('close', this.handle);
+  }
+
+  protected async readBytes(length?: number): Promise<Uint8Array> {
+    if (length !== undefined) return this.link.call<Uint8Array>('read', this.handle, length);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const chunk = await this.link.call<Uint8Array>('read', this.handle, 1 << 20);
+      if (chunk.byteLength === 0) break;
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return out;
+  }
+
+  protected async writeBytes(data: Uint8Array): Promise<number> {
+    let done = 0;
+    while (done < data.byteLength) {
+      const n = await this.link.call<number>('write', this.handle, data.subarray(done, done + (1 << 20)));
+      if (n <= 0) break;
+      done += n;
+    }
+    return done;
+  }
+}
+
+export class BinaryFile extends FileHandle {
+  /** Reads up to `length` bytes (the rest of the file if omitted). */
+  read(length?: number): Promise<Uint8Array> {
+    return this.readBytes(length);
+  }
+  write(data: Uint8Array | ArrayBuffer): Promise<number> {
+    return this.writeBytes(data instanceof Uint8Array ? data : new Uint8Array(data));
+  }
+}
+
+export class TextFile extends FileHandle {
+  async read(length?: number): Promise<string> {
+    return new TextDecoder().decode(await this.readBytes(length));
+  }
+  write(data: string): Promise<number> {
+    return this.writeBytes(encoder.encode(data));
+  }
+}
+
+export interface FileEntry {
+  name: string;
+  type: 'file' | 'directory' | 'symlink' | 'other';
+}
+
+export interface FileStat {
+  type: FileEntry['type'];
+  size: number;
+  mode: number;
+  mtimeMs: number;
+}
+
+export interface PortalInfo {
+  port: number;
+  url: string;
+}
+
+function envList(env: RunOptions['env']): string[] {
+  if (!env) return [];
+  return Array.isArray(env) ? env : Object.entries(env).map(([k, v]) => `${k}=${v}`);
+}
+
+function entryType(dtype: number): FileEntry['type'] {
+  if (dtype === A.DT_REG) return 'file';
+  if (dtype === A.DT_DIR) return 'directory';
+  if (dtype === A.DT_LNK) return 'symlink';
+  return 'other';
+}
+
+const DEFAULT_ENV: Record<string, string> = {
+  PATH: '/usr/local/bin:/usr/bin:/bin',
+  HOME: '/root',
+  USER: 'root',
+  TERM: 'xterm-256color',
+  LANG: 'C.UTF-8',
+};
+
+/**
+ * A pod: one kernel with its filesystem, processes and terminals.
+ *
+ * Create one with the platform-specific `boot()` function; this class only
+ * depends on a KernelLink, so it works the same in a browser and in Node.
+ */
+export class LinuxKit {
+  private readonly link: KernelLink;
+  private readonly terminals = new Map<number, Terminal>();
+  private readonly waiters = new Map<number, (status: number) => void>();
+  private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
+  private readonly earlyExit = new Map<number, number>();
+  private portalListeners: ((portal: PortalInfo) => void)[] = [];
+  private logListeners: ((level: string, message: string) => void)[] = [];
+  /** Maps a listening port to the URL it can be reached at (set by the embedder). */
+  portalUrl: ((port: number) => string) | null = null;
+  /** Default environment for run(); merged under the caller's variables. */
+  env: Record<string, string> = { ...DEFAULT_ENV };
+
+  constructor(link: KernelLink) {
+    this.link = link;
+    link.onEvent((event) => this.onEvent(event));
+  }
+
+  private onEvent(event: ServiceEvent): void {
+    switch (event.type) {
+      case 'tty-output':
+        this.terminals.get(event.tty)?.output(event.data);
+        break;
+      case 'stdio': {
+        const s = this.stdio.get(event.pid);
+        if (s) (event.fd === 1 ? s.out : s.err)?.(event.data);
+        break;
+      }
+      case 'exit': {
+        const resolve = this.waiters.get(event.pid);
+        if (resolve) {
+          this.waiters.delete(event.pid);
+          resolve(event.status);
+        } else {
+          // The exit arrived before spawn() returned the pid to us.
+          this.earlyExit.set(event.pid, event.status);
+        }
+        this.stdio.delete(event.pid);
+        break;
+      }
+      case 'listen':
+        if (event.listening && this.portalUrl) {
+          const portal = { port: event.port, url: this.portalUrl(event.port) };
+          for (const l of this.portalListeners) l(portal);
+        }
+        break;
+      case 'log':
+        for (const l of this.logListeners) l(event.level, event.message);
+        break;
+    }
+  }
+
+  // --- terminals ---------------------------------------------------------------------
+
+  /** Creates a terminal whose output is delivered to `onOutput`. */
+  async createCustomTerminal(options: TerminalOptions): Promise<Terminal> {
+    const id = await this.link.call<number>('createTty', options.cols ?? 80, options.rows ?? 24);
+    const term = new Terminal(this.link, id, options.onOutput);
+    this.terminals.set(id, term);
+    return term;
+  }
+
+  /** Connects an xterm.js instance (or compatible) as a terminal. */
+  async createTerminal(xterm: XtermLike): Promise<Terminal> {
+    const term = await this.createCustomTerminal({
+      cols: xterm.cols,
+      rows: xterm.rows,
+      onOutput: (data) => xterm.write(data),
+    });
+    xterm.onData((data) => term.input(data));
+    xterm.onBinary?.((data) => term.input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
+    xterm.onResize?.(({ cols, rows }) => term.resize(cols, rows));
+    return term;
+  }
+
+  // --- processes -----------------------------------------------------------------------
+
+  /** Starts `executable` with `args`. Awaiting the result yields the exit code. */
+  run(executable: string, args: string[] = [], options: RunOptions = {}): Process {
+    const env = [...envList(this.env), ...envList(options.env)];
+    const req: SpawnRequest = {
+      path: executable,
+      argv: [executable.slice(executable.lastIndexOf('/') + 1), ...args],
+      env,
+      cwd: options.cwd,
+      tty: options.terminal?.id,
+      stdin: typeof options.stdin === 'string' ? encoder.encode(options.stdin) : options.stdin,
+    };
+    const started = this.link.call<number>('spawn', req);
+    const exited = started.then(
+      (pid) =>
+        new Promise<ExitStatus>((resolve) => {
+          const finish = (status: number): void => {
+            const signal = status & 0x7f;
+            resolve({ code: signal === 0 ? (status >> 8) & 0xff : null, signal: signal === 0 ? null : signal });
+          };
+          const early = this.earlyExit.get(pid);
+          if (early !== undefined) {
+            this.earlyExit.delete(pid);
+            finish(early);
+            return;
+          }
+          this.stdio.set(pid, { out: options.onStdout, err: options.onStderr });
+          this.waiters.set(pid, finish);
+        }),
+    );
+    return new Process(this.link, started, exited);
+  }
+
+  /** Lists the processes currently in the pod. */
+  processes(): Promise<ProcessInfo[]> {
+    return this.link.call<ProcessInfo[]>('ps');
+  }
+
+  // --- filesystem ------------------------------------------------------------------------
+
+  createDirectory(path: string, options: { recursive?: boolean; mode?: number } = {}): Promise<void> {
+    return this.link.call('mkdir', path, options.recursive ?? false, options.mode ?? 0o755);
+  }
+
+  /** Creates (or truncates) a file and opens it for reading and writing. */
+  async createFile(path: string, mode: 'binary'): Promise<BinaryFile>;
+  async createFile(path: string, mode: 'utf-8'): Promise<TextFile>;
+  async createFile(path: string, mode: 'binary' | 'utf-8'): Promise<BinaryFile | TextFile> {
+    const h = await this.link.call<number>('open', path, A.O_RDWR | A.O_CREAT | A.O_TRUNC, 0o644);
+    return mode === 'binary' ? new BinaryFile(this.link, h) : new TextFile(this.link, h);
+  }
+
+  /** Opens an existing file for reading and writing. */
+  async openFile(path: string, mode: 'binary'): Promise<BinaryFile>;
+  async openFile(path: string, mode: 'utf-8'): Promise<TextFile>;
+  async openFile(path: string, mode: 'binary' | 'utf-8'): Promise<BinaryFile | TextFile> {
+    const h = await this.link.call<number>('open', path, A.O_RDWR, 0);
+    return mode === 'binary' ? new BinaryFile(this.link, h) : new TextFile(this.link, h);
+  }
+
+  /** Writes a whole file, creating parent directories as needed. */
+  writeFile(path: string, data: string | Uint8Array, options: { mode?: number } = {}): Promise<void> {
+    const bytes = typeof data === 'string' ? encoder.encode(data) : data;
+    return this.link.call('writeFile', path, bytes, options.mode ?? 0o644);
+  }
+
+  readFile(path: string): Promise<Uint8Array>;
+  readFile(path: string, encoding: 'utf-8'): Promise<string>;
+  async readFile(path: string, encoding?: 'utf-8'): Promise<Uint8Array | string> {
+    const bytes = await this.link.call<Uint8Array>('readFile', path);
+    return encoding ? new TextDecoder().decode(bytes) : bytes;
+  }
+
+  async readDirectory(path: string): Promise<FileEntry[]> {
+    const entries = await this.link.call<{ name: string; type: number }[]>('readdir', path);
+    return entries.map((e) => ({ name: e.name, type: entryType(e.type) }));
+  }
+
+  async stat(path: string): Promise<FileStat> {
+    const st = await this.link.call<KStat>('stat', path, true);
+    return { type: entryType(A.modeToDtype(st.mode)), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime };
+  }
+
+  exists(path: string): Promise<boolean> {
+    return this.link.call<boolean>('exists', path);
+  }
+
+  remove(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+    return this.link.call('remove', path, options.recursive ?? false);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return this.link.call('rename', from, to);
+  }
+
+  symlink(target: string, path: string): Promise<void> {
+    return this.link.call('symlink', target, path);
+  }
+
+  chmod(path: string, mode: number): Promise<void> {
+    return this.link.call('chmod', path, mode);
+  }
+
+  /**
+   * Installs files that are downloaded only when first opened. This is how a
+   * large system image is made available without paying for it at boot.
+   */
+  installFiles(files: LazyFileSpec[]): Promise<void> {
+    return this.link.call('installLazyFiles', files);
+  }
+
+  // --- events ----------------------------------------------------------------------------
+
+  /** Called when a program in the pod starts listening on a TCP port. */
+  onPortal(listener: (portal: PortalInfo) => void): void {
+    this.portalListeners.push(listener);
+  }
+
+  /** Kernel diagnostics (crashes, unimplemented syscalls, ...). */
+  onLog(listener: (level: string, message: string) => void): void {
+    this.logListeners.push(listener);
+  }
+
+  /** Stops every process and releases the pod. */
+  shutdown(): void {
+    this.link.close();
+  }
+}

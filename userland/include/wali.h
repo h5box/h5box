@@ -215,6 +215,15 @@ WALI(SYS_connect) i64 sys_connect(int fd, const void *addr, usize len);
 WALI(SYS_shutdown) i64 sys_shutdown(int fd, int how);
 WALI(SYS_uname) i64 sys_uname(void *buf);
 WALI(SYS_getrandom) i64 sys_getrandom(void *buf, usize len, int flags);
+WALI(SYS_utimensat) i64 sys_utimensat(int dirfd, const char *path, const struct ktimespec *times, int flags);
+WALI(SYS_getgid) i64 sys_getgid(void);
+
+#define AT_FDCWD (-100)
+#define X_OK 1
+#define TCGETS 0x5401
+#define TIOCGPGRP 0x540f
+#define TIOCSPGRP 0x5410
+#define TIOCGWINSZ 0x5413
 
 WALI(__init) int wali_init(void);
 WALI(__deinit) int wali_deinit(void);

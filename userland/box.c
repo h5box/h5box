@@ -1,0 +1,1498 @@
+// box: a small multi-call binary with a shell and the usual core utilities.
+//
+// It exists so that a pod is usable out of the box, before any real
+// distribution (busybox, bash, coreutils built against a full libc) is
+// installed. Every applet talks to the kernel through plain Linux syscalls.
+//
+// Applets are selected by the name the program is invoked as (argv[0]), so
+// /bin/ls, /bin/cat, ... are all symlinks to /bin/box.
+
+#include "wali.h"
+
+// --- helpers ---------------------------------------------------------------------
+
+static const char *errstr(i64 err) {
+  switch (-err) {
+    case 1: return "Operation not permitted";
+    case ENOENT: return "No such file or directory";
+    case 3: return "No such process";
+    case EBADF: return "Bad file descriptor";
+    case 13: return "Permission denied";
+    case EEXIST: return "File exists";
+    case ENOTDIR: return "Not a directory";
+    case EISDIR: return "Is a directory";
+    case EINVAL: return "Invalid argument";
+    case 8: return "Exec format error";
+    case ENOTEMPTY: return "Directory not empty";
+    case 18: return "Invalid cross-device link";
+    case 28: return "No space left on device";
+    case EPIPE: return "Broken pipe";
+    default: return "Error";
+  }
+}
+
+static const char *prog = "box";
+
+static int fail(const char *what, i64 err) {
+  eprint("%s: %s: %s\n", prog, what, errstr(err));
+  return 1;
+}
+
+static i64 parse_int(const char *s) {
+  i64 v = 0;
+  int neg = 0;
+  if (*s == '-') neg = 1, s++;
+  while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+  return neg ? -v : v;
+}
+
+static int is_digits(const char *s) {
+  if (!*s) return 0;
+  for (; *s; s++)
+    if (*s < '0' || *s > '9') return 0;
+  return 1;
+}
+
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+
+static char *strdup_(const char *s) {
+  usize n = strlen(s) + 1;
+  char *d = alloc(n);
+  memcpy(d, s, n);
+  return d;
+}
+
+static char *join3(const char *a, const char *b, const char *c) {
+  usize la = strlen(a), lb = strlen(b), lc = strlen(c);
+  char *d = alloc(la + lb + lc + 1);
+  memcpy(d, a, la);
+  memcpy(d + la, b, lb);
+  memcpy(d + la + lb, c, lc + 1);
+  return d;
+}
+
+static char *path_join(const char *dir, const char *name) {
+  usize n = strlen(dir);
+  return join3(dir, n && dir[n - 1] == '/' ? "" : "/", name);
+}
+
+// Reads a whole file descriptor into memory.
+static char *slurp(int fd, usize *len_out) {
+  usize cap = 65536, len = 0;
+  char *buf = alloc(cap);
+  for (;;) {
+    if (len == cap) {
+      char *bigger = alloc(cap * 2);
+      memcpy(bigger, buf, len);
+      buf = bigger;
+      cap *= 2;
+    }
+    i64 n = sys_read(fd, buf + len, cap - len);
+    if (n <= 0) break;
+    len += (usize)n;
+  }
+  *len_out = len;
+  return buf;
+}
+
+static void write_all(int fd, const char *buf, usize len) {
+  while (len) {
+    i64 n = sys_write(fd, buf, len);
+    if (n <= 0) return;
+    buf += n;
+    len -= (usize)n;
+  }
+}
+
+// Lists a directory's entries (sorted), excluding "." and "..".
+static char **list_dir(const char *path, int *count_out, i64 *err_out) {
+  int fd = (int)sys_open(path, O_RDONLY | O_DIRECTORY, 0);
+  if (fd < 0) {
+    *err_out = fd;
+    return NULL;
+  }
+  int cap = 64, count = 0;
+  char **names = alloc((usize)cap * sizeof(char *));
+  char buf[2048];
+  i64 n;
+  while ((n = sys_getdents64(fd, buf, sizeof buf)) > 0) {
+    for (i64 pos = 0; pos < n;) {
+      struct kdirent *d = (struct kdirent *)(buf + pos);
+      pos += d->reclen;
+      if (!strcmp(d->name, ".") || !strcmp(d->name, "..")) continue;
+      if (count == cap) {
+        char **bigger = alloc((usize)cap * 2 * sizeof(char *));
+        memcpy(bigger, names, (usize)cap * sizeof(char *));
+        names = bigger;
+        cap *= 2;
+      }
+      names[count++] = strdup_(d->name);
+    }
+  }
+  sys_close(fd);
+  for (int i = 1; i < count; i++) {
+    char *key = names[i];
+    int j = i - 1;
+    while (j >= 0 && strcmp(names[j], key) > 0) names[j + 1] = names[j], j--;
+    names[j + 1] = key;
+  }
+  *count_out = count;
+  return names;
+}
+
+// --- file utilities -----------------------------------------------------------------
+
+static int cmd_echo(int argc, char **argv) {
+  int i = 1, newline = 1;
+  if (argc > 1 && !strcmp(argv[1], "-n")) newline = 0, i = 2;
+  for (int first = 1; i < argc; i++, first = 0) {
+    if (!first) emit(' ');
+    for (const char *s = argv[i]; *s; s++) emit(*s);
+  }
+  if (newline) emit('\n');
+  flush();
+  return 0;
+}
+
+static int copy_fd(int in, int out) {
+  char buf[16384];
+  i64 n;
+  while ((n = sys_read(in, buf, sizeof buf)) > 0) write_all(out, buf, (usize)n);
+  return n < 0 ? 1 : 0;
+}
+
+static int cmd_cat(int argc, char **argv) {
+  if (argc < 2) return copy_fd(0, 1);
+  int rc = 0;
+  for (int i = 1; i < argc; i++) {
+    int fd = !strcmp(argv[i], "-") ? 0 : (int)sys_open(argv[i], O_RDONLY, 0);
+    if (fd < 0) {
+      rc = fail(argv[i], fd);
+      continue;
+    }
+    rc |= copy_fd(fd, 1);
+    if (fd) sys_close(fd);
+  }
+  return rc;
+}
+
+static void mode_string(u32 mode, char *out) {
+  u32 type = mode & S_IFMT;
+  out[0] = type == S_IFDIR ? 'd' : type == S_IFLNK ? 'l' : type == S_IFCHR ? 'c' : type == S_IFIFO ? 'p' : '-';
+  const char *bits = "rwxrwxrwx";
+  for (int i = 0; i < 9; i++) out[1 + i] = mode & (0400u >> i) ? bits[i] : '-';
+  out[10] = 0;
+}
+
+static void pad_num(i64 v, int width) {
+  char tmp[24];
+  int n = 0;
+  do tmp[n++] = (char)('0' + v % 10), v /= 10;
+  while (v);
+  for (int i = n; i < width; i++) emit(' ');
+  while (n) emit(tmp[--n]);
+}
+
+static void ls_entry(const char *dir, const char *name, int longfmt, int color) {
+  struct kstat st;
+  char *full = dir ? path_join(dir, name) : (char *)name;
+  i64 r = sys_lstat(full, &st);
+  u32 type = r == 0 ? st.mode & S_IFMT : 0;
+  if (longfmt && r == 0) {
+    char m[12];
+    mode_string(st.mode, m);
+    for (char *p = m; *p; p++) emit(*p);
+    pad_num((i64)st.nlink, 3);
+    emit(' ');
+    pad_num(st.size, 9);
+    emit(' ');
+  }
+  const char *c = !color ? "" : type == S_IFDIR ? "\033[1;34m" : type == S_IFLNK ? "\033[1;36m" : (st.mode & 0111) ? "\033[1;32m" : "";
+  for (const char *p = c; *p; p++) emit(*p);
+  for (const char *p = name; *p; p++) emit(*p);
+  if (*c) for (const char *p = "\033[0m"; *p; p++) emit(*p);
+  if (longfmt && type == S_IFLNK) {
+    char target[256];
+    i64 n = sys_readlink(full, target, sizeof target - 1);
+    if (n > 0) {
+      target[n] = 0;
+      for (const char *p = " -> "; *p; p++) emit(*p);
+      for (const char *p = target; *p; p++) emit(*p);
+    }
+  }
+}
+
+static int cmd_ls(int argc, char **argv) {
+  int longfmt = 0, all = 0, npaths = 0, rc = 0;
+  char *paths[64];
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-' && argv[i][1]) {
+      for (char *f = argv[i] + 1; *f; f++) {
+        if (*f == 'l') longfmt = 1;
+        else if (*f == 'a') all = 1;
+      }
+    } else if (npaths < 64) paths[npaths++] = argv[i];
+  }
+  if (!npaths) paths[npaths++] = ".";
+  struct ktermios tio;
+  int tty = sys_ioctl(1, TCGETS, &tio) == 0;
+  for (int p = 0; p < npaths; p++) {
+    struct kstat st;
+    i64 r = sys_stat(paths[p], &st);
+    if (r < 0) r = sys_lstat(paths[p], &st);
+    if (r < 0) {
+      rc = fail(paths[p], r);
+      continue;
+    }
+    if ((st.mode & S_IFMT) != S_IFDIR) {
+      ls_entry(NULL, paths[p], longfmt, tty);
+      emit('\n');
+      continue;
+    }
+    if (npaths > 1) print("%s:\n", paths[p]);
+    int count = 0;
+    i64 err = 0;
+    char **names = list_dir(paths[p], &count, &err);
+    if (!names) {
+      rc = fail(paths[p], err);
+      continue;
+    }
+    int shown = 0;
+    for (int i = 0; i < count; i++) {
+      if (!all && names[i][0] == '.') continue;
+      if (shown && !longfmt && tty) emit(' '), emit(' ');
+      ls_entry(paths[p], names[i], longfmt, tty);
+      if (longfmt || !tty) emit('\n');
+      shown++;
+    }
+    if (shown && !longfmt && tty) emit('\n');
+  }
+  flush();
+  return rc;
+}
+
+static int mkdir_p(const char *path) {
+  char *copy = strdup_(path);
+  for (char *p = copy + 1; *p; p++) {
+    if (*p != '/') continue;
+    *p = 0;
+    sys_mkdir(copy, 0755);
+    *p = '/';
+  }
+  i64 r = sys_mkdir(copy, 0755);
+  return r == 0 || r == -EEXIST ? 0 : (int)r;
+}
+
+static int cmd_mkdir(int argc, char **argv) {
+  int parents = 0, rc = 0;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-p")) {
+      parents = 1;
+      continue;
+    }
+    i64 r = parents ? mkdir_p(argv[i]) : sys_mkdir(argv[i], 0755);
+    if (r < 0) rc = fail(argv[i], r);
+  }
+  return rc;
+}
+
+static i64 remove_tree(const char *path) {
+  struct kstat st;
+  i64 r = sys_lstat(path, &st);
+  if (r < 0) return r;
+  if ((st.mode & S_IFMT) != S_IFDIR) return sys_unlink(path);
+  int count = 0;
+  i64 err = 0;
+  char **names = list_dir(path, &count, &err);
+  if (!names) return err;
+  for (int i = 0; i < count; i++) {
+    r = remove_tree(path_join(path, names[i]));
+    if (r < 0) return r;
+  }
+  return sys_rmdir(path);
+}
+
+static int cmd_rm(int argc, char **argv) {
+  int recursive = 0, force = 0, rc = 0;
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-' && argv[i][1]) {
+      for (char *f = argv[i] + 1; *f; f++) {
+        if (*f == 'r' || *f == 'R') recursive = 1;
+        else if (*f == 'f') force = 1;
+      }
+      continue;
+    }
+    i64 r = recursive ? remove_tree(argv[i]) : sys_unlink(argv[i]);
+    if (r < 0 && !(force && r == -ENOENT)) rc = fail(argv[i], r);
+  }
+  return rc;
+}
+
+static int cmd_rmdir(int argc, char **argv) {
+  int rc = 0;
+  for (int i = 1; i < argc; i++) {
+    i64 r = sys_rmdir(argv[i]);
+    if (r < 0) rc = fail(argv[i], r);
+  }
+  return rc;
+}
+
+static const char *base_name(const char *path) {
+  const char *slash = NULL;
+  for (const char *p = path; *p; p++)
+    if (*p == '/' && p[1]) slash = p;
+  return slash ? slash + 1 : path;
+}
+
+static int is_dir(const char *path) {
+  struct kstat st;
+  return sys_stat(path, &st) == 0 && (st.mode & S_IFMT) == S_IFDIR;
+}
+
+static i64 copy_file(const char *src, const char *dst) {
+  struct kstat st;
+  int in = (int)sys_open(src, O_RDONLY, 0);
+  if (in < 0) return in;
+  sys_fstat(in, &st);
+  int out = (int)sys_open(dst, O_WRONLY | O_CREAT | O_TRUNC, (int)(st.mode & 0777));
+  if (out < 0) {
+    sys_close(in);
+    return out;
+  }
+  copy_fd(in, out);
+  sys_close(in);
+  sys_close(out);
+  return 0;
+}
+
+static i64 copy_tree(const char *src, const char *dst) {
+  if (!is_dir(src)) return copy_file(src, dst);
+  i64 r = sys_mkdir(dst, 0755);
+  if (r < 0 && r != -EEXIST) return r;
+  int count = 0;
+  i64 err = 0;
+  char **names = list_dir(src, &count, &err);
+  if (!names) return err;
+  for (int i = 0; i < count; i++) {
+    r = copy_tree(path_join(src, names[i]), path_join(dst, names[i]));
+    if (r < 0) return r;
+  }
+  return 0;
+}
+
+static int cmd_cp_mv(int argc, char **argv, int move) {
+  int recursive = 0, n = 0;
+  char *args[64];
+  for (int i = 1; i < argc && n < 64; i++) {
+    if (argv[i][0] == '-' && argv[i][1]) {
+      if (argv[i][1] == 'r' || argv[i][1] == 'R' || argv[i][1] == 'a') recursive = 1;
+    } else args[n++] = argv[i];
+  }
+  if (n < 2) {
+    eprint("usage: %s SOURCE... DEST\n", prog);
+    return 2;
+  }
+  char *dest = args[n - 1];
+  int dest_is_dir = is_dir(dest);
+  if (n > 2 && !dest_is_dir) return fail(dest, -ENOTDIR);
+  int rc = 0;
+  for (int i = 0; i < n - 1; i++) {
+    char *target = dest_is_dir ? path_join(dest, base_name(args[i])) : dest;
+    i64 r;
+    if (move) {
+      r = sys_rename(args[i], target);
+      if (r == -18) { // EXDEV: copy then delete
+        r = copy_tree(args[i], target);
+        if (r == 0) r = remove_tree(args[i]);
+      }
+    } else if (is_dir(args[i]) && !recursive) {
+      eprint("%s: -r not specified; omitting directory '%s'\n", prog, args[i]);
+      rc = 1;
+      continue;
+    } else r = copy_tree(args[i], target);
+    if (r < 0) rc = fail(args[i], r);
+  }
+  return rc;
+}
+
+static int cmd_ln(int argc, char **argv) {
+  int symbolic = 0, force = 0, n = 0;
+  char *args[2];
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-') {
+      for (char *f = argv[i] + 1; *f; f++) {
+        if (*f == 's') symbolic = 1;
+        else if (*f == 'f') force = 1;
+      }
+    } else if (n < 2) args[n++] = argv[i];
+  }
+  if (n < 2) {
+    eprint("usage: ln [-s] TARGET LINK\n");
+    return 2;
+  }
+  char *link = is_dir(args[1]) ? path_join(args[1], base_name(args[0])) : args[1];
+  if (force) sys_unlink(link);
+  i64 r = symbolic ? sys_symlink(args[0], link) : sys_link(args[0], link);
+  return r < 0 ? fail(link, r) : 0;
+}
+
+static int cmd_touch(int argc, char **argv) {
+  int rc = 0;
+  for (int i = 1; i < argc; i++) {
+    int fd = (int)sys_open(argv[i], O_WRONLY | O_CREAT, 0644);
+    if (fd < 0) {
+      rc = fail(argv[i], fd);
+      continue;
+    }
+    sys_close(fd);
+    sys_utimensat(AT_FDCWD, argv[i], NULL, 0);
+  }
+  return rc;
+}
+
+static int cmd_chmod(int argc, char **argv) {
+  if (argc < 3) {
+    eprint("usage: chmod MODE FILE...\n");
+    return 2;
+  }
+  int mode = 0;
+  for (char *p = argv[1]; *p >= '0' && *p <= '7'; p++) mode = mode * 8 + (*p - '0');
+  if (!strcmp(argv[1], "+x")) mode = -1;
+  int rc = 0;
+  for (int i = 2; i < argc; i++) {
+    int m = mode;
+    if (m < 0) {
+      struct kstat st;
+      if (sys_stat(argv[i], &st) < 0) m = 0755;
+      else m = (int)(st.mode & 07777) | 0111;
+    }
+    i64 r = sys_chmod(argv[i], m);
+    if (r < 0) rc = fail(argv[i], r);
+  }
+  return rc;
+}
+
+static int cmd_pwd(void) {
+  char buf[1024];
+  if (sys_getcwd(buf, sizeof buf) < 0) return 1;
+  print("%s\n", buf);
+  return 0;
+}
+
+// --- text utilities -------------------------------------------------------------------
+
+static int open_arg(const char *path) { return !path || !strcmp(path, "-") ? 0 : (int)sys_open(path, O_RDONLY, 0); }
+
+static int cmd_head_tail(int argc, char **argv, int tail) {
+  i64 lines = 10;
+  const char *file = NULL;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-n") && i + 1 < argc) lines = parse_int(argv[++i]);
+    else if (argv[i][0] == '-' && argv[i][1] >= '0' && argv[i][1] <= '9') lines = parse_int(argv[i] + 1);
+    else file = argv[i];
+  }
+  int fd = open_arg(file);
+  if (fd < 0) return fail(file, fd);
+  if (!tail) {
+    // Stream: stop reading as soon as enough lines have been seen, so that
+    // "producer | head" terminates the producer.
+    char chunk[4096];
+    i64 seen = 0, n;
+    while (seen < lines && (n = sys_read(fd, chunk, sizeof chunk)) > 0) {
+      usize end = 0;
+      while (end < (usize)n && seen < lines)
+        if (chunk[end++] == '\n') seen++;
+      write_all(1, chunk, end);
+    }
+    return 0;
+  }
+  usize len;
+  char *buf = slurp(fd, &len);
+  usize start = len;
+  i64 seen = 0;
+  while (start > 0) {
+    if (buf[start - 1] == '\n' && start != len && ++seen > lines - 1) break;
+    start--;
+  }
+  write_all(1, buf + start, len - start);
+  return 0;
+}
+
+static int cmd_wc(int argc, char **argv) {
+  int show_l = 0, show_w = 0, show_c = 0, nfiles = 0;
+  char *files[64];
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-' && argv[i][1]) {
+      for (char *f = argv[i] + 1; *f; f++) {
+        if (*f == 'l') show_l = 1;
+        else if (*f == 'w') show_w = 1;
+        else if (*f == 'c') show_c = 1;
+      }
+    } else if (nfiles < 64) files[nfiles++] = argv[i];
+  }
+  if (!show_l && !show_w && !show_c) show_l = show_w = show_c = 1;
+  int rc = 0;
+  for (int i = 0; i < (nfiles ? nfiles : 1); i++) {
+    int fd = open_arg(nfiles ? files[i] : NULL);
+    if (fd < 0) {
+      rc = fail(files[i], fd);
+      continue;
+    }
+    usize len;
+    char *buf = slurp(fd, &len);
+    if (fd) sys_close(fd);
+    i64 l = 0, w = 0;
+    int inword = 0;
+    for (usize k = 0; k < len; k++) {
+      char c = buf[k];
+      if (c == '\n') l++;
+      int space = c == ' ' || c == '\n' || c == '\t' || c == '\r';
+      if (!space && !inword) w++;
+      inword = !space;
+    }
+    if (show_l) pad_num(l, 7);
+    if (show_w) pad_num(w, 8);
+    if (show_c) pad_num((i64)len, 8);
+    if (nfiles) print(" %s", files[i]);
+    print("\n");
+  }
+  return rc;
+}
+
+static int contains(const char *line, usize len, const char *pat, int icase) {
+  usize plen = strlen(pat);
+  if (plen == 0) return 1;
+  for (usize i = 0; i + plen <= len; i++) {
+    usize k = 0;
+    while (k < plen && (icase ? lower(line[i + k]) == lower(pat[k]) : line[i + k] == pat[k])) k++;
+    if (k == plen) return 1;
+  }
+  return 0;
+}
+
+static int cmd_grep(int argc, char **argv) {
+  int invert = 0, number = 0, icase = 0, count_only = 0, nfiles = 0;
+  const char *pat = NULL;
+  char *files[64];
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-' && argv[i][1] && !pat) {
+      for (char *f = argv[i] + 1; *f; f++) {
+        if (*f == 'v') invert = 1;
+        else if (*f == 'n') number = 1;
+        else if (*f == 'i') icase = 1;
+        else if (*f == 'c') count_only = 1;
+      }
+    } else if (!pat) pat = argv[i];
+    else if (nfiles < 64) files[nfiles++] = argv[i];
+  }
+  if (!pat) {
+    eprint("usage: grep [-vnic] PATTERN [FILE...]\n");
+    return 2;
+  }
+  int found = 0;
+  for (int i = 0; i < (nfiles ? nfiles : 1); i++) {
+    int fd = open_arg(nfiles ? files[i] : NULL);
+    if (fd < 0) {
+      fail(files[i], fd);
+      continue;
+    }
+    usize len;
+    char *buf = slurp(fd, &len);
+    if (fd) sys_close(fd);
+    i64 lineno = 0, matches = 0;
+    for (usize start = 0; start < len;) {
+      usize end = start;
+      while (end < len && buf[end] != '\n') end++;
+      lineno++;
+      if (contains(buf + start, end - start, pat, icase) != invert) {
+        matches++;
+        found = 1;
+        if (!count_only) {
+          if (nfiles > 1) print("%s:", files[i]);
+          if (number) print("%l:", lineno);
+          write_all(1, buf + start, end - start);
+          write_all(1, "\n", 1);
+        }
+      }
+      start = end + 1;
+    }
+    if (count_only) print("%l\n", matches);
+  }
+  return found ? 0 : 1;
+}
+
+static int cmd_sort(int argc, char **argv) {
+  int reverse = 0;
+  const char *file = NULL;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-r")) reverse = 1;
+    else file = argv[i];
+  }
+  int fd = open_arg(file);
+  if (fd < 0) return fail(file, fd);
+  usize len;
+  char *buf = slurp(fd, &len);
+  int cap = 1024, n = 0;
+  char **lines = alloc((usize)cap * sizeof(char *));
+  for (usize start = 0; start < len;) {
+    usize end = start;
+    while (end < len && buf[end] != '\n') end++;
+    buf[end] = 0;
+    if (n == cap) {
+      char **bigger = alloc((usize)cap * 2 * sizeof(char *));
+      memcpy(bigger, lines, (usize)cap * sizeof(char *));
+      lines = bigger;
+      cap *= 2;
+    }
+    lines[n++] = buf + start;
+    start = end + 1;
+  }
+  for (int i = 1; i < n; i++) {
+    char *key = lines[i];
+    int j = i - 1;
+    while (j >= 0 && (reverse ? strcmp(lines[j], key) < 0 : strcmp(lines[j], key) > 0)) lines[j + 1] = lines[j], j--;
+    lines[j + 1] = key;
+  }
+  for (int i = 0; i < n; i++) print("%s\n", lines[i]);
+  return 0;
+}
+
+static int cmd_tee(int argc, char **argv) {
+  int fds[16], n = 0;
+  for (int i = 1; i < argc && n < 16; i++) {
+    int fd = (int)sys_open(argv[i], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) fds[n++] = fd;
+  }
+  char buf[4096];
+  i64 r;
+  while ((r = sys_read(0, buf, sizeof buf)) > 0) {
+    write_all(1, buf, (usize)r);
+    for (int i = 0; i < n; i++) write_all(fds[i], buf, (usize)r);
+  }
+  return 0;
+}
+
+static int cmd_seq(int argc, char **argv) {
+  i64 first = 1, last = 1;
+  if (argc == 2) last = parse_int(argv[1]);
+  else if (argc >= 3) first = parse_int(argv[1]), last = parse_int(argv[2]);
+  for (i64 i = first; i <= last; i++) {
+    emit_num((u64)(i < 0 ? -i : i), 10, i < 0);
+    emit('\n');
+  }
+  flush();
+  return 0;
+}
+
+static int cmd_yes(int argc, char **argv) {
+  const char *s = argc > 1 ? argv[1] : "y";
+  usize n = strlen(s);
+  char line[256];
+  if (n > 254) n = 254;
+  memcpy(line, s, n);
+  line[n++] = '\n';
+  for (;;)
+    if (sys_write(1, line, n) <= 0) return 0;
+}
+
+// --- system utilities -------------------------------------------------------------------
+
+static int cmd_env(void) {
+  for (char **e = environ; *e; e++) print("%s\n", *e);
+  return 0;
+}
+
+static int cmd_uname(int argc, char **argv) {
+  char u[6 * 65];
+  sys_uname(u);
+  if (argc > 1 && !strcmp(argv[1], "-a")) print("%s %s %s %s %s\n", u, u + 65, u + 130, u + 195, u + 260);
+  else if (argc > 1 && !strcmp(argv[1], "-m")) print("%s\n", u + 260);
+  else if (argc > 1 && !strcmp(argv[1], "-r")) print("%s\n", u + 130);
+  else if (argc > 1 && !strcmp(argv[1], "-n")) print("%s\n", u + 65);
+  else print("%s\n", u);
+  return 0;
+}
+
+static int cmd_hostname(void) {
+  char u[6 * 65];
+  sys_uname(u);
+  print("%s\n", u + 65);
+  return 0;
+}
+
+static int cmd_sleep(int argc, char **argv) {
+  if (argc < 2) return 2;
+  // Accepts fractional seconds, e.g. "0.25".
+  i64 ms = 0, frac = 100;
+  const char *s = argv[1];
+  while (*s >= '0' && *s <= '9') ms = ms * 10 + (*s++ - '0') * 1;
+  ms *= 1000;
+  if (*s == '.')
+    for (s++; *s >= '0' && *s <= '9' && frac; s++, frac /= 10) ms += (*s - '0') * frac;
+  struct ktimespec ts = {ms / 1000, (ms % 1000) * 1000000};
+  sys_nanosleep(&ts, NULL);
+  return 0;
+}
+
+static int cmd_kill(int argc, char **argv) {
+  int sig = SIGTERM, rc = 0;
+  for (int i = 1; i < argc; i++) {
+    if (argv[i][0] == '-' && is_digits(argv[i] + 1)) sig = (int)parse_int(argv[i] + 1);
+    else if (!strcmp(argv[i], "-KILL")) sig = SIGKILL;
+    else if (!strcmp(argv[i], "-INT")) sig = SIGINT;
+    else if (!strcmp(argv[i], "-TERM")) sig = SIGTERM;
+    else if (!strcmp(argv[i], "-HUP")) sig = SIGHUP;
+    else if (!strcmp(argv[i], "-STOP")) sig = SIGSTOP;
+    else if (!strcmp(argv[i], "-CONT")) sig = SIGCONT;
+    else {
+      i64 r = sys_kill((int)parse_int(argv[i]), sig);
+      if (r < 0) rc = fail(argv[i], r);
+    }
+  }
+  return rc;
+}
+
+static int cmd_ps(void) {
+  int count = 0;
+  i64 err = 0;
+  char **names = list_dir("/proc", &count, &err);
+  if (!names) return fail("/proc", err);
+  print("  PID  PPID STAT COMMAND\n");
+  // Sort numerically by pid.
+  int pids[1024], n = 0;
+  for (int i = 0; i < count && n < 1024; i++)
+    if (is_digits(names[i])) pids[n++] = (int)parse_int(names[i]);
+  for (int i = 1; i < n; i++) {
+    int key = pids[i], j = i - 1;
+    while (j >= 0 && pids[j] > key) pids[j + 1] = pids[j], j--;
+    pids[j + 1] = key;
+  }
+  for (int i = 0; i < n; i++) {
+    char path[64], buf[512];
+    char num[16];
+    int len = 0, v = pids[i];
+    do num[len++] = (char)('0' + v % 10), v /= 10;
+    while (v);
+    char *p = path;
+    for (const char *s = "/proc/"; *s; s++) *p++ = *s;
+    while (len) *p++ = num[--len];
+    char *tail = p;
+    memcpy(tail, "/stat", 6);
+    int fd = (int)sys_open(path, O_RDONLY, 0);
+    if (fd < 0) continue;
+    i64 r = sys_read(fd, buf, sizeof buf - 1);
+    sys_close(fd);
+    if (r <= 0) continue;
+    buf[r] = 0;
+    // "pid (comm) S ppid ..."
+    char *close = buf;
+    for (char *q = buf; *q; q++)
+      if (*q == ')') close = q;
+    char state = close[2];
+    int ppid = (int)parse_int(close + 4);
+    memcpy(tail, "/cmdline", 9);
+    char cmd[256];
+    fd = (int)sys_open(path, O_RDONLY, 0);
+    r = fd >= 0 ? sys_read(fd, cmd, sizeof cmd - 1) : 0;
+    if (fd >= 0) sys_close(fd);
+    if (r < 0) r = 0;
+    for (i64 k = 0; k + 1 < r; k++)
+      if (cmd[k] == 0) cmd[k] = ' ';
+    cmd[r] = 0;
+    pad_num(pids[i], 5);
+    emit(' ');
+    pad_num(ppid, 5);
+    print(" %c    %s\n", state, cmd);
+  }
+  return 0;
+}
+
+static int cmd_date(void) {
+  struct ktimespec ts;
+  sys_clock_gettime(0, &ts);
+  i64 days = ts.sec / 86400, rem = ts.sec % 86400;
+  // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+  i64 z = days + 719468;
+  i64 era = z / 146097;
+  i64 doe = z - era * 146097;
+  i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  i64 y = yoe + era * 400;
+  i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  i64 mp = (5 * doy + 2) / 153;
+  i64 d = doy - (153 * mp + 2) / 5 + 1;
+  i64 m = mp < 10 ? mp + 3 : mp - 9;
+  if (m <= 2) y++;
+  const char *two = "%d";
+  (void)two;
+  print("%l-", y);
+  if (m < 10) emit('0');
+  print("%l-", m);
+  if (d < 10) emit('0');
+  print("%l ", d);
+  i64 hh = rem / 3600, mm = rem % 3600 / 60, ss = rem % 60;
+  if (hh < 10) emit('0');
+  print("%l:", hh);
+  if (mm < 10) emit('0');
+  print("%l:", mm);
+  if (ss < 10) emit('0');
+  print("%l UTC\n", ss);
+  return 0;
+}
+
+static char *find_in_path(const char *cmd) {
+  for (const char *p = cmd; *p; p++)
+    if (*p == '/') return (char *)cmd;
+  const char *path = getenv("PATH");
+  if (!path) path = "/bin:/usr/bin";
+  while (*path) {
+    const char *end = path;
+    while (*end && *end != ':') end++;
+    usize n = (usize)(end - path);
+    char *dir = alloc(n + 1);
+    memcpy(dir, path, n);
+    dir[n] = 0;
+    char *full = path_join(n ? dir : ".", cmd);
+    if (sys_access(full, X_OK) == 0 && !is_dir(full)) return full;
+    path = *end ? end + 1 : end;
+  }
+  return NULL;
+}
+
+static int cmd_which(int argc, char **argv) {
+  int rc = 0;
+  for (int i = 1; i < argc; i++) {
+    char *full = find_in_path(argv[i]);
+    if (full) print("%s\n", full);
+    else rc = 1;
+  }
+  return rc;
+}
+
+// --- the shell ------------------------------------------------------------------------
+
+#define MAX_ARGS 128
+#define MAX_CMDS 16
+
+enum { T_WORD, T_PIPE, T_AND, T_OR, T_SEMI, T_BG, T_IN, T_OUT, T_APPEND, T_ERR, T_ERRAPPEND, T_ERR2OUT, T_END };
+
+struct token {
+  int type;
+  char *text;
+  int quoted; // any part of the word was quoted (no glob expansion)
+};
+
+struct command {
+  char *argv[MAX_ARGS];
+  int argc;
+  char *in, *out, *err;
+  int out_append, err_append, err_to_out;
+};
+
+static int last_status;
+static int interactive;
+static int shell_pgid;
+static volatile int got_sigint;
+
+static void on_sigint(int sig) { got_sigint = 1; }
+
+static void set_env(const char *name, const char *value) {
+  usize n = strlen(name);
+  char *entry = join3(name, "=", value);
+  int i = 0;
+  for (; environ[i]; i++) {
+    if (!strncmp(environ[i], name, n) && environ[i][n] == '=') {
+      environ[i] = entry;
+      return;
+    }
+  }
+  if (i >= 255) return;
+  environ[i] = entry;
+  environ[i + 1] = NULL;
+}
+
+static void unset_env(const char *name) {
+  usize n = strlen(name);
+  for (int i = 0; environ[i]; i++) {
+    if (!strncmp(environ[i], name, n) && environ[i][n] == '=') {
+      for (int j = i; environ[j]; j++) environ[j] = environ[j + 1];
+      return;
+    }
+  }
+}
+
+static int name_char(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+
+// Appends the expansion of a $-reference starting at *sp (just after '$').
+static void expand_var(const char **sp, char *out, usize *len, usize cap) {
+  const char *s = *sp;
+  char name[64];
+  usize n = 0;
+  const char *value = NULL;
+  char numbuf[16];
+  if (*s == '?' || *s == '$') {
+    int v = *s == '?' ? last_status : (int)sys_getpid();
+    int k = 0;
+    char tmp[16];
+    do tmp[k++] = (char)('0' + v % 10), v /= 10;
+    while (v);
+    int j = 0;
+    while (k) numbuf[j++] = tmp[--k];
+    numbuf[j] = 0;
+    value = numbuf;
+    s++;
+  } else if (*s == '{') {
+    s++;
+    while (*s && *s != '}' && n < 63) name[n++] = *s++;
+    if (*s == '}') s++;
+    name[n] = 0;
+    value = getenv(name);
+  } else if (name_char(*s)) {
+    while (name_char(*s) && n < 63) name[n++] = *s++;
+    name[n] = 0;
+    value = getenv(name);
+  } else {
+    if (*len < cap) out[(*len)++] = '$';
+  }
+  if (value)
+    for (; *value && *len < cap; value++) out[(*len)++] = *value;
+  *sp = s;
+}
+
+// Splits a line into tokens, handling quotes, escapes and $VAR expansion.
+static int tokenize(const char *line, struct token *toks, int max) {
+  int n = 0;
+  const char *s = line;
+  while (n < max - 1) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s || *s == '\n' || *s == '#') break;
+    struct token *t = &toks[n++];
+    t->text = NULL;
+    t->quoted = 0;
+    if (*s == '|' && s[1] == '|') { t->type = T_OR; s += 2; continue; }
+    if (*s == '&' && s[1] == '&') { t->type = T_AND; s += 2; continue; }
+    if (*s == '|') { t->type = T_PIPE; s++; continue; }
+    if (*s == ';') { t->type = T_SEMI; s++; continue; }
+    if (*s == '&') { t->type = T_BG; s++; continue; }
+    if (*s == '<') { t->type = T_IN; s++; continue; }
+    if (*s == '>' && s[1] == '>') { t->type = T_APPEND; s += 2; continue; }
+    if (*s == '>') { t->type = T_OUT; s++; continue; }
+    if (*s == '2' && s[1] == '>' && s[2] == '&' && s[3] == '1') { t->type = T_ERR2OUT; s += 4; continue; }
+    if (*s == '2' && s[1] == '>' && s[2] == '>') { t->type = T_ERRAPPEND; s += 3; continue; }
+    if (*s == '2' && s[1] == '>') { t->type = T_ERR; s += 2; continue; }
+
+    usize cap = 4096, len = 0;
+    char *word = alloc(cap + 1);
+    int first = 1;
+    while (*s && *s != ' ' && *s != '\t' && *s != '\n' && *s != '|' && *s != ';' && *s != '&' && *s != '<' && *s != '>') {
+      if (*s == '\'') {
+        t->quoted = 1;
+        for (s++; *s && *s != '\''; s++)
+          if (len < cap) word[len++] = *s;
+        if (*s) s++;
+      } else if (*s == '"') {
+        t->quoted = 1;
+        s++;
+        while (*s && *s != '"') {
+          if (*s == '\\' && (s[1] == '"' || s[1] == '\\' || s[1] == '$')) {
+            if (len < cap) word[len++] = s[1];
+            s += 2;
+          } else if (*s == '$') {
+            s++;
+            expand_var(&s, word, &len, cap);
+          } else if (len < cap) word[len++] = *s++;
+          else s++;
+        }
+        if (*s) s++;
+      } else if (*s == '\\' && s[1]) {
+        t->quoted = 1;
+        if (len < cap) word[len++] = s[1];
+        s += 2;
+      } else if (*s == '$') {
+        s++;
+        expand_var(&s, word, &len, cap);
+      } else if (*s == '~' && first && (s[1] == '/' || !s[1] || s[1] == ' ')) {
+        const char *home = getenv("HOME");
+        for (; home && *home && len < cap; home++) word[len++] = *home;
+        s++;
+      } else if (len < cap) word[len++] = *s++;
+      else s++;
+      first = 0;
+    }
+    word[len] = 0;
+    t->type = T_WORD;
+    t->text = word;
+  }
+  toks[n].type = T_END;
+  toks[n].text = NULL;
+  return n;
+}
+
+static int glob_match(const char *pat, const char *s) {
+  for (; *pat; pat++, s++) {
+    if (*pat == '*') {
+      while (pat[1] == '*') pat++;
+      for (const char *t = s;; t++) {
+        if (glob_match(pat + 1, t)) return 1;
+        if (!*t) return 0;
+      }
+    }
+    if (!*s || (*pat != '?' && *pat != *s)) return 0;
+  }
+  return !*s;
+}
+
+// Expands wildcards in the last path component of `word` into cmd->argv.
+static void add_word(struct command *cmd, struct token *t) {
+  char *word = t->text;
+  int has_glob = 0;
+  if (!t->quoted)
+    for (char *p = word; *p; p++)
+      if (*p == '*' || *p == '?') has_glob = 1;
+  if (has_glob) {
+    char *slash = NULL;
+    for (char *p = word; *p; p++)
+      if (*p == '/') slash = p;
+    char *dir = ".";
+    char *pat = word;
+    if (slash) {
+      usize n = (usize)(slash - word);
+      dir = alloc(n + 2);
+      memcpy(dir, word, n ? n : 1);
+      dir[n ? n : 1] = 0;
+      pat = slash + 1;
+    }
+    int count = 0, matched = 0;
+    i64 err = 0;
+    char **names = list_dir(dir, &count, &err);
+    for (int i = 0; names && i < count && cmd->argc < MAX_ARGS - 1; i++) {
+      if (names[i][0] == '.' && pat[0] != '.') continue;
+      if (!glob_match(pat, names[i])) continue;
+      cmd->argv[cmd->argc++] = slash ? path_join(dir, names[i]) : names[i];
+      matched++;
+    }
+    if (matched) return;
+  }
+  if (cmd->argc < MAX_ARGS - 1) cmd->argv[cmd->argc++] = word;
+}
+
+static int run_applet(int argc, char **argv);
+static int run_line(const char *line);
+
+static int is_builtin(const char *name) {
+  static const char *names[] = {"cd", "exit", "export", "unset", "help", "exec", NULL};
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+static int run_builtin(struct command *c) {
+  char **argv = c->argv;
+  if (!strcmp(argv[0], "cd")) {
+    const char *dir = c->argc > 1 ? argv[1] : getenv("HOME");
+    if (!dir) dir = "/";
+    i64 r = sys_chdir(dir);
+    if (r < 0) {
+      eprint("cd: %s: %s\n", dir, errstr(r));
+      return 1;
+    }
+    char cwd[1024];
+    if (sys_getcwd(cwd, sizeof cwd) > 0) set_env("PWD", cwd);
+    return 0;
+  }
+  if (!strcmp(argv[0], "exit")) exit(c->argc > 1 ? (int)parse_int(argv[1]) : last_status);
+  if (!strcmp(argv[0], "export")) {
+    for (int i = 1; i < c->argc; i++) {
+      char *eq = argv[i];
+      while (*eq && *eq != '=') eq++;
+      if (!*eq) continue;
+      *eq = 0;
+      set_env(argv[i], eq + 1);
+    }
+    return 0;
+  }
+  if (!strcmp(argv[0], "unset")) {
+    for (int i = 1; i < c->argc; i++) unset_env(argv[i]);
+    return 0;
+  }
+  if (!strcmp(argv[0], "exec")) {
+    if (c->argc < 2) return 0;
+    char *full = find_in_path(argv[1]);
+    if (full) sys_execve(full, argv + 1, environ);
+    eprint("exec: %s: not found\n", argv[1]);
+    return 127;
+  }
+  print("linuxkit shell. Built-ins: cd exit export unset exec help\n"
+        "Syntax: pipes (a | b), redirection (< > >> 2> 2>&1), lists (; && ||),\n"
+        "background jobs (&), quoting ('..' \"..\"), $VAR, ~ and * ? wildcards.\n"
+        "Programs: ");
+  int count = 0;
+  i64 err = 0;
+  char **names = list_dir("/bin", &count, &err);
+  for (int i = 0; names && i < count; i++) print("%s ", names[i]);
+  print("\n");
+  return 0;
+}
+
+static void apply_redirects(struct command *c) {
+  if (c->in) {
+    int fd = (int)sys_open(c->in, O_RDONLY, 0);
+    if (fd < 0) {
+      eprint("sh: %s: %s\n", c->in, errstr(fd));
+      exit(1);
+    }
+    sys_dup2(fd, 0);
+    sys_close(fd);
+  }
+  if (c->out) {
+    int fd = (int)sys_open(c->out, O_WRONLY | O_CREAT | (c->out_append ? O_APPEND : O_TRUNC), 0644);
+    if (fd < 0) {
+      eprint("sh: %s: %s\n", c->out, errstr(fd));
+      exit(1);
+    }
+    sys_dup2(fd, 1);
+    sys_close(fd);
+  }
+  if (c->err) {
+    int fd = (int)sys_open(c->err, O_WRONLY | O_CREAT | (c->err_append ? O_APPEND : O_TRUNC), 0644);
+    if (fd < 0) exit(1);
+    sys_dup2(fd, 2);
+    sys_close(fd);
+  }
+  if (c->err_to_out) sys_dup2(1, 2);
+}
+
+static void exec_command(struct command *c) {
+  if (is_builtin(c->argv[0])) exit(run_builtin(c));
+  char *full = find_in_path(c->argv[0]);
+  if (!full) {
+    eprint("sh: %s: command not found\n", c->argv[0]);
+    exit(127);
+  }
+  i64 r = sys_execve(full, c->argv, environ);
+  eprint("sh: %s: %s\n", c->argv[0], errstr(r));
+  exit(r == -ENOENT ? 127 : 126);
+}
+
+static int status_code(int st) {
+  if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+  return WEXITSTATUS(st);
+}
+
+// Runs one pipeline; returns its exit status.
+static int run_pipeline(struct command *cmds, int n, int background) {
+  if (n == 1 && cmds[0].argc == 0) return 0;
+
+  // Variable assignments on their own: NAME=value
+  if (n == 1) {
+    int all_assign = 1;
+    for (int i = 0; i < cmds[0].argc; i++) {
+      char *eq = cmds[0].argv[i];
+      if (!name_char(*eq) || (*eq >= '0' && *eq <= '9')) all_assign = 0;
+      while (name_char(*eq)) eq++;
+      if (*eq != '=') all_assign = 0;
+    }
+    if (all_assign) {
+      for (int i = 0; i < cmds[0].argc; i++) {
+        char *eq = cmds[0].argv[i];
+        while (*eq != '=') eq++;
+        *eq = 0;
+        set_env(cmds[0].argv[i], eq + 1);
+      }
+      return 0;
+    }
+    // A lone built-in runs in the shell itself so it can change its state.
+    if (is_builtin(cmds[0].argv[0]) && !background && !cmds[0].in && !cmds[0].out && !cmds[0].err) {
+      return run_builtin(&cmds[0]);
+    }
+  }
+
+  int pids[MAX_CMDS];
+  int pgid = 0;
+  int prev_read = -1;
+  for (int i = 0; i < n; i++) {
+    int fds[2] = {-1, -1};
+    if (i < n - 1 && sys_pipe(fds) < 0) {
+      eprint("sh: cannot create pipe\n");
+      return 1;
+    }
+    int pid = (int)sys_fork();
+    if (pid < 0) {
+      eprint("sh: fork failed: %s\n", errstr(pid));
+      return 1;
+    }
+    if (pid == 0) {
+      // Child: own process group, default signals, then plumbing.
+      sys_setpgid(0, pgid);
+      if (interactive && !background && pgid == 0) {
+        int self = (int)sys_getpid();
+        sys_ioctl(0, TIOCSPGRP, &self);
+      }
+      set_handler(SIGINT, (void (*)(int))SIG_DFL, 0);
+      set_handler(SIGQUIT, (void (*)(int))SIG_DFL, 0);
+      set_handler(20 /* SIGTSTP */, (void (*)(int))SIG_DFL, 0);
+      set_handler(22 /* SIGTTOU */, (void (*)(int))SIG_DFL, 0);
+      if (prev_read >= 0) {
+        sys_dup2(prev_read, 0);
+        sys_close(prev_read);
+      }
+      if (fds[1] >= 0) {
+        sys_dup2(fds[1], 1);
+        sys_close(fds[1]);
+        sys_close(fds[0]);
+      }
+      apply_redirects(&cmds[i]);
+      exec_command(&cmds[i]);
+    }
+    if (pgid == 0) pgid = pid;
+    sys_setpgid(pid, pgid);
+    pids[i] = pid;
+    if (prev_read >= 0) sys_close(prev_read);
+    if (fds[1] >= 0) sys_close(fds[1]);
+    prev_read = fds[0];
+  }
+  if (background) {
+    print("[%d]\n", pids[n - 1]);
+    return 0;
+  }
+  if (interactive) sys_ioctl(0, TIOCSPGRP, &pgid);
+  int status = 0;
+  for (int i = 0; i < n; i++) {
+    int st = 0;
+    i64 r;
+    do r = sys_wait4(pids[i], &st, 0, NULL);
+    while (r == -EINTR);
+    if (i == n - 1) status = status_code(st);
+    if (i == n - 1 && WIFSIGNALED(st) && WTERMSIG(st) != SIGINT && WTERMSIG(st) != SIGPIPE) {
+      eprint("%s\n", WTERMSIG(st) == SIGKILL ? "Killed" : WTERMSIG(st) == SIGSEGV ? "Segmentation fault" : "Terminated");
+    }
+  }
+  if (interactive) sys_ioctl(0, TIOCSPGRP, &shell_pgid);
+  return status;
+}
+
+// Runs one pipeline given as text. Expansion happens here, immediately
+// before execution, so that earlier commands on the same line (assignments,
+// $?) are visible.
+static int run_segment(const char *text, int background) {
+  static struct token toks[512];
+  static struct command cmds[MAX_CMDS];
+  tokenize(text, toks, 512);
+  int n = 0;
+  memset(cmds, 0, sizeof cmds);
+  struct command *c = &cmds[n++];
+  for (int i = 0; toks[i].type != T_END; i++) {
+    int t = toks[i].type;
+    if (t == T_WORD) add_word(c, &toks[i]);
+    else if (t == T_PIPE) {
+      if (n >= MAX_CMDS || c->argc == 0) goto syntax;
+      c = &cmds[n++];
+    } else if (t >= T_IN && t <= T_ERRAPPEND) {
+      if (toks[i + 1].type != T_WORD) goto syntax;
+      char *target = toks[++i].text;
+      if (t == T_IN) c->in = target;
+      else if (t == T_OUT) c->out = target, c->out_append = 0;
+      else if (t == T_APPEND) c->out = target, c->out_append = 1;
+      else if (t == T_ERR) c->err = target, c->err_append = 0;
+      else c->err = target, c->err_append = 1;
+    } else if (t == T_ERR2OUT) c->err_to_out = 1;
+    else goto syntax;
+  }
+  if (n > 1 && c->argc == 0) goto syntax;
+  for (int k = 0; k < n; k++) cmds[k].argv[cmds[k].argc] = NULL;
+  return run_pipeline(cmds, n, background);
+syntax:
+  eprint("sh: syntax error\n");
+  return 2;
+}
+
+// Splits a line into pipelines at ; && || & and runs them in order.
+static int run_line(const char *line) {
+  const char *s = line;
+  int joined = T_SEMI; // how this pipeline is joined to the previous one
+  while (*s) {
+    const char *start = s;
+    int sep = T_END;
+    char quote = 0;
+    for (; *s; s++) {
+      if (quote) {
+        if (*s == quote) quote = 0;
+        else if (*s == '\\' && quote == '"' && s[1]) s++;
+        continue;
+      }
+      if (*s == '\'' || *s == '"') quote = *s;
+      else if (*s == '\\' && s[1]) s++;
+      else if (*s == ';' || *s == '\n') { sep = T_SEMI; break; }
+      else if (*s == '&' && s[1] == '&') { sep = T_AND; break; }
+      else if (*s == '|' && s[1] == '|') { sep = T_OR; break; }
+      else if (*s == '&' && !(s > start && s[-1] == '>')) { sep = T_BG; break; }
+      else if (*s == '#' && (s == start || s[-1] == ' ' || s[-1] == '\t')) {
+        // A comment runs to the end of the line.
+        const char *e = s;
+        while (*e && *e != '\n') e++;
+        usize n = (usize)(s - start);
+        char *seg = alloc(n + 1);
+        memcpy(seg, start, n);
+        seg[n] = 0;
+        s = e;
+        start = seg;
+        sep = *e ? T_SEMI : T_END;
+        goto have_segment;
+      }
+    }
+    {
+      usize n = (usize)(s - start);
+      char *seg = alloc(n + 1);
+      memcpy(seg, start, n);
+      seg[n] = 0;
+      start = seg;
+    }
+  have_segment:
+    if (*s) s += (sep == T_AND || sep == T_OR) ? 2 : 1;
+    int skip = (joined == T_AND && last_status != 0) || (joined == T_OR && last_status == 0);
+    if (!skip) last_status = run_segment(start, sep == T_BG);
+    joined = (sep == T_AND || sep == T_OR) ? sep : T_SEMI;
+  }
+  return last_status;
+}
+
+static void reap_background(void) {
+  int st;
+  while (sys_wait4(-1, &st, WNOHANG, NULL) > 0) {
+  }
+}
+
+static void prompt(void) {
+  char cwd[512];
+  if (sys_getcwd(cwd, sizeof cwd) <= 0) cwd[0] = '?', cwd[1] = 0;
+  const char *home = getenv("HOME");
+  usize hl = home ? strlen(home) : 0;
+  const char *shown = cwd;
+  char tilde[512];
+  if (hl > 1 && !strncmp(cwd, home, hl) && (cwd[hl] == 0 || cwd[hl] == '/')) {
+    tilde[0] = '~';
+    memcpy(tilde + 1, cwd + hl, strlen(cwd + hl) + 1);
+    shown = tilde;
+  }
+  print("\033[1;32mroot@linuxkit\033[0m:\033[1;34m%s\033[0m# ", shown);
+}
+
+static int run_script(int fd) {
+  usize len;
+  char *buf = slurp(fd, &len);
+  buf[len] = 0;
+  for (usize start = 0; start < len;) {
+    usize end = start;
+    while (end < len && buf[end] != '\n') end++;
+    buf[end] = 0;
+    run_line(buf + start);
+    start = end + 1;
+  }
+  return last_status;
+}
+
+static int cmd_sh(int argc, char **argv) {
+  if (argc >= 3 && !strcmp(argv[1], "-c")) return run_line(argv[2]);
+  if (argc >= 2) {
+    int fd = (int)sys_open(argv[1], O_RDONLY, 0);
+    if (fd < 0) {
+      fail(argv[1], fd);
+      return 127;
+    }
+    return run_script(fd);
+  }
+  struct ktermios tio;
+  interactive = sys_ioctl(0, TCGETS, &tio) == 0;
+  if (!interactive) return run_script(0);
+
+  // Interactive: take charge of the terminal and survive ^C.
+  shell_pgid = (int)sys_getpgid(0);
+  sys_ioctl(0, TIOCSPGRP, &shell_pgid);
+  set_handler(SIGINT, on_sigint, 0);
+  set_handler(SIGQUIT, (void (*)(int))SIG_IGN, 0);
+  set_handler(20 /* SIGTSTP */, (void (*)(int))SIG_IGN, 0);
+  set_handler(22 /* SIGTTOU */, (void (*)(int))SIG_IGN, 0);
+  set_handler(21 /* SIGTTIN */, (void (*)(int))SIG_IGN, 0);
+  static char line[4096];
+  for (;;) {
+    reap_background();
+    prompt();
+    usize len = 0;
+    for (;;) {
+      i64 n = sys_read(0, line + len, sizeof line - 1 - len);
+      if (n == -EINTR) {
+        // ^C at the prompt: start a fresh line.
+        len = 0;
+        got_sigint = 0;
+        prompt();
+        continue;
+      }
+      if (n <= 0) {
+        if (len == 0) {
+          print("exit\n");
+          return last_status;
+        }
+        break;
+      }
+      len += (usize)n;
+      if (line[len - 1] == '\n' || len >= sizeof line - 1) break;
+    }
+    line[len] = 0;
+    run_line(line);
+  }
+}
+
+// --- dispatch ---------------------------------------------------------------------------
+
+struct applet {
+  const char *name;
+  int kind;
+};
+
+static int run_applet(int argc, char **argv) {
+  const char *name = base_name(argv[0]);
+  prog = name;
+  if (!strcmp(name, "sh")) return cmd_sh(argc, argv);
+  if (!strcmp(name, "echo")) return cmd_echo(argc, argv);
+  if (!strcmp(name, "cat")) return cmd_cat(argc, argv);
+  if (!strcmp(name, "ls")) return cmd_ls(argc, argv);
+  if (!strcmp(name, "mkdir")) return cmd_mkdir(argc, argv);
+  if (!strcmp(name, "rmdir")) return cmd_rmdir(argc, argv);
+  if (!strcmp(name, "rm")) return cmd_rm(argc, argv);
+  if (!strcmp(name, "cp")) return cmd_cp_mv(argc, argv, 0);
+  if (!strcmp(name, "mv")) return cmd_cp_mv(argc, argv, 1);
+  if (!strcmp(name, "ln")) return cmd_ln(argc, argv);
+  if (!strcmp(name, "touch")) return cmd_touch(argc, argv);
+  if (!strcmp(name, "chmod")) return cmd_chmod(argc, argv);
+  if (!strcmp(name, "pwd")) return cmd_pwd();
+  if (!strcmp(name, "head")) return cmd_head_tail(argc, argv, 0);
+  if (!strcmp(name, "tail")) return cmd_head_tail(argc, argv, 1);
+  if (!strcmp(name, "wc")) return cmd_wc(argc, argv);
+  if (!strcmp(name, "grep")) return cmd_grep(argc, argv);
+  if (!strcmp(name, "sort")) return cmd_sort(argc, argv);
+  if (!strcmp(name, "tee")) return cmd_tee(argc, argv);
+  if (!strcmp(name, "seq")) return cmd_seq(argc, argv);
+  if (!strcmp(name, "yes")) return cmd_yes(argc, argv);
+  if (!strcmp(name, "env") || !strcmp(name, "printenv")) return cmd_env();
+  if (!strcmp(name, "uname")) return cmd_uname(argc, argv);
+  if (!strcmp(name, "hostname")) return cmd_hostname();
+  if (!strcmp(name, "sleep")) return cmd_sleep(argc, argv);
+  if (!strcmp(name, "kill")) return cmd_kill(argc, argv);
+  if (!strcmp(name, "ps")) return cmd_ps();
+  if (!strcmp(name, "date")) return cmd_date();
+  if (!strcmp(name, "which")) return cmd_which(argc, argv);
+  if (!strcmp(name, "whoami")) return print(sys_getuid() == 0 ? "root\n" : "user\n"), 0;
+  if (!strcmp(name, "id")) return print("uid=%d gid=%d\n", (int)sys_getuid(), (int)sys_getgid()), 0;
+  if (!strcmp(name, "clear")) return print("\033[H\033[2J\033[3J"), 0;
+  if (!strcmp(name, "true")) return 0;
+  if (!strcmp(name, "false")) return 1;
+  if (!strcmp(name, "box")) {
+    if (argc > 1) return run_applet(argc - 1, argv + 1);
+    print("box: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"
+          "  tee seq yes env printenv uname hostname sleep kill ps date which whoami id clear true false\n");
+    return 0;
+  }
+  eprint("box: unknown applet '%s'\n", name);
+  return 127;
+}
+
+int app_main(int argc, char **argv) { return run_applet(argc, argv); }

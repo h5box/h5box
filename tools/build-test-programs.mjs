@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-// Builds tests/programs/*.c into tests/programs/bin/*.wasm.
+// Builds the C programs that ship with linuxkit:
 //
-// The programs are freestanding (see tests/programs/wali.h), so any clang
+//   userland/*.c        -> userland/bin/*.wasm        (the default shell and utilities)
+//   tests/programs/*.c  -> tests/programs/bin/*.wasm  (syscall test programs)
+//
+// The programs are freestanding (see userland/include/wali.h), so any clang
 // with the wasm32 target and wasm-ld will do. Programs that fork or setjmp
 // are then run through the asyncify preparation step.
+//
+// Usage: node tools/build-test-programs.mjs [name...]
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,8 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { prepareWasm } from './prepare-wasm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const srcDir = path.join(root, 'tests/programs');
-const outDir = path.join(srcDir, 'bin');
+const groups = [path.join(root, 'userland'), path.join(root, 'tests/programs')];
 
 function findClang() {
   const candidates = [process.env.CLANG, 'clang-21', 'clang-20', 'clang-19', 'clang-18', 'clang'].filter(Boolean);
@@ -34,6 +38,8 @@ const flags = [
   '-fno-builtin',
   '-Wall',
   '-Wno-unused-function',
+  '-Wno-unused-variable',
+  `-I${path.join(root, 'userland/include')}`,
   '-matomics',
   '-mbulk-memory',
   '-mmutable-globals',
@@ -47,23 +53,27 @@ const flags = [
   '-Wl,--table-base=2',
 ];
 
-fs.mkdirSync(outDir, { recursive: true });
 const only = process.argv.slice(2);
-const sources = fs
-  .readdirSync(srcDir)
-  .filter((f) => f.endsWith('.c'))
-  .filter((f) => only.length === 0 || only.includes(f.replace(/\.c$/, '')));
-
-for (const file of sources) {
-  const name = file.replace(/\.c$/, '');
-  const out = path.join(outDir, `${name}.wasm`);
-  const inputs = [path.join(srcDir, file)];
-  // Optional assembly companion: <name>_start.s
-  const asm = path.join(srcDir, `${name}_start.s`);
-  if (fs.existsSync(asm)) inputs.push(asm);
-  execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit' });
-  const built = new Uint8Array(fs.readFileSync(out));
-  const prepared = prepareWasm(built);
-  if (prepared.changed) fs.writeFileSync(out, prepared.bytes);
-  console.log(`${name}.wasm  ${fs.statSync(out).size} bytes  (${prepared.reason})`);
+for (const srcDir of groups) {
+  const outDir = path.join(srcDir, 'bin');
+  const sources = fs
+    .readdirSync(srcDir)
+    .filter((f) => f.endsWith('.c'))
+    .filter((f) => only.length === 0 || only.includes(f.replace(/\.c$/, '')));
+  if (sources.length) fs.mkdirSync(outDir, { recursive: true });
+  for (const file of sources) {
+    const name = file.replace(/\.c$/, '');
+    const out = path.join(outDir, `${name}.wasm`);
+    const inputs = [path.join(srcDir, file)];
+    // Optional assembly companion: <name>_start.s
+    const asm = path.join(srcDir, `${name}_start.s`);
+    if (fs.existsSync(asm)) inputs.push(asm);
+    execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit' });
+    const built = new Uint8Array(fs.readFileSync(out));
+    const prepared = prepareWasm(built, { optimize: true });
+    if (prepared.changed) fs.writeFileSync(out, prepared.bytes);
+    console.log(
+      `${path.relative(root, out)}  ${fs.statSync(out).size} bytes  (${prepared.reason})`,
+    );
+  }
 }
