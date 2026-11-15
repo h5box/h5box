@@ -39,6 +39,8 @@ const flags = [
   '-Wall',
   '-Wno-unused-function',
   '-Wno-unused-variable',
+  // Keep the checkout's location out of the binaries (__FILE__ in CHECK()).
+  `-ffile-prefix-map=${root}=.`,
   `-I${path.join(root, 'userland/include')}`,
   '-matomics',
   '-mbulk-memory',
@@ -52,6 +54,11 @@ const flags = [
   // must not collide with SIG_DFL (0) or SIG_IGN (1).
   '-Wl,--table-base=2',
 ];
+
+// clang runs wasm-opt after linking if it finds one. Always offer Binaryen's
+// (a devDependency), so that the output does not depend on how this script
+// was started (npm puts node_modules/.bin on PATH, plain node does not).
+const env = { ...process.env, PATH: `${path.join(root, 'node_modules/.bin')}${path.delimiter}${process.env.PATH ?? ''}` };
 
 const only = process.argv.slice(2);
 for (const srcDir of groups) {
@@ -68,7 +75,7 @@ for (const srcDir of groups) {
     // Optional assembly companion: <name>_start.s
     const asm = path.join(srcDir, `${name}_start.s`);
     if (fs.existsSync(asm)) inputs.push(asm);
-    execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit' });
+    execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit', env });
     const built = new Uint8Array(fs.readFileSync(out));
     const prepared = prepareWasm(built, { optimize: true });
     if (prepared.changed) fs.writeFileSync(out, prepared.bytes);
