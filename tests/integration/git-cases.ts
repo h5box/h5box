@@ -275,7 +275,8 @@ export const GIT_CASES: GitCase[] = [
       # Two packs, more than gc.autoPackLimit=1: gc --auto repacks them into
       # one in a detached child (it says so on stderr), then exits.
       git repack -q; echo 2 > g; git add g; git commit -q -m g; git repack -q
-      packs() { ls .git/objects/pack/*.pack | wc -l; }
+      # gc may delete a pack between the shell's glob and ls looking at it.
+      packs() { ls .git/objects/pack/*.pack 2>/dev/null | wc -l; }
       packs; git -c gc.autoPackLimit=1 gc --auto 2>/dev/null
       i=0; while [ $i -lt 100 ] && [ "$(packs)" != 1 ]; do sleep 0.1; i=$((i + 1)); done
       i=0; while [ $i -lt 100 ] && [ -e .git/gc.pid ]; do sleep 0.1; i=$((i + 1)); done

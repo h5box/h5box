@@ -19,23 +19,22 @@ jobs=${JOBS:-$(nproc)}
 command -v wali-cc >/dev/null || { echo "run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
 
 # Options turned off on top of defconfig. The first line keeps the build a
-# single static executable; the rest need Linux UAPI headers (linux/*.h,
-# asm/*.h, mtd/*.h), which wali-musl does not ship, and drive hardware,
-# consoles or network interfaces that a box does not have.
+# single static executable. tc does not build: Linux 6.8 dropped the CBQ
+# scheduler from the UAPI headers, and BusyBox 1.36.1's tc still uses it. The
+# rest drive what a box does not have: an initramfs, block and loop devices,
+# hotplug events, flash chips, I2C buses, watchdogs, framebuffers, virtual
+# consoles, network cards and their link layer.
 disable="
   FEATURE_SHARED_BUSYBOX BUILD_LIBBUSYBOX PIE
-  INIT LINUXRC RUN_INIT
-  SETPRIV FEATURE_SETPRIV_CAPABILITIES
-  LOSETUP FEATURE_MOUNT_LOOP
-  IFPLUGD FEATURE_MDEV_DAEMON UEVENT MDEV
-  ACPID BEEP CONSPY FBSPLASH HDPARM NANDWRITE NANDDUMP PARTPROBE RAIDAUTORUN SEEDRNG WATCHDOG
-  UBIATTACH UBIDETACH UBIMKVOL UBIRMVOL UBIRSVOL UBIUPDATEVOL UBIRENAME
-  I2CGET I2CSET I2CDUMP I2CDETECT I2CTRANSFER
-  BRCTL ETHER_WAKE IFCONFIG IFENSLAVE NAMEIF NBDCLIENT SLATTACH TC TUNCTL ZCIP
-  IP IPADDR IPLINK IPROUTE IPTUNNEL IPRULE IPNEIGH UDHCPC UDHCPC6
-  BLKDISCARD BLOCKDEV EJECT FSFREEZE FSTRIM IONICE
-  MKE2FS MKFS_EXT2 MKDOSFS MKFS_VFAT
-  KBD_MODE LOADFONT SETFONT OPENVT SHOWKEY VLOCK
+  TC
+  LINUXRC RUN_INIT
+  LOSETUP FEATURE_MOUNT_LOOP BLKDISCARD BLOCKDEV EJECT FSFREEZE FSTRIM HDPARM IONICE
+  NBDCLIENT PARTPROBE RAIDAUTORUN
+  UEVENT MDEV FEATURE_MDEV_DAEMON ACPID SEEDRNG
+  NANDWRITE NANDDUMP UBIATTACH UBIDETACH UBIMKVOL UBIRMVOL UBIRSVOL UBIUPDATEVOL UBIRENAME
+  I2CGET I2CSET I2CDUMP I2CDETECT I2CTRANSFER BEEP FBSPLASH WATCHDOG
+  CONSPY KBD_MODE LOADFONT SETFONT OPENVT SHOWKEY VLOCK
+  IFPLUGD ETHER_WAKE IFENSLAVE NAMEIF SLATTACH TUNCTL ZCIP BRCTL UDHCPC UDHCPC6
 "
 
 mkdir -p "$src" "$out"

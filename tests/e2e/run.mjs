@@ -499,6 +499,59 @@ try {
     }
   }
 
+  if (await has('/usr/bin/bash')) {
+    // Built with tools/toolchain/build-bash.sh against wali-musl.
+    await step('real program: bash (a script; readline, completion, jobs and ^C on the terminal)', async () => {
+      const script = [
+        'set -euo pipefail',
+        'declare -A m=([a]=1 [b]=2); arr=(x y z)',
+        'f() { local n=$1; echo $(( n * ${#arr[@]} + ${m[b]} )); }',
+        'echo "f=$(f 4)"',
+        'while read -r l; do echo "l$l"; done < <(seq 1 3)',
+        'trap "echo bye" EXIT',
+        'shopt -s extglob; mkdir -p /tmp/bx; touch /tmp/bx/a.txt /tmp/bx/b.log',
+        'echo /tmp/bx/!(*.log)',
+      ].join('\n');
+      const r = await capture('/usr/bin/bash', ['-c', script]);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, 'f=14\nl1\nl2\nl3\n/tmp/bx/a.txt\nbye\n');
+
+      // Interactive, on the demo's terminal (the prompt is bash's default).
+      await page.click('#terminal');
+      await type('bash\n');
+      await expectOutput(/bash-5\.3# $/m, 30000);
+      // Readline: left arrow, insert, ^E.
+      await type('echo ac');
+      await page.keyboard.press('ArrowLeft');
+      await type('b');
+      await page.keyboard.press('Control+E');
+      await type('d\n');
+      await expectOutput(/\nabcd\n/);
+      // Tab completes a command name.
+      await type('whoa');
+      await page.keyboard.press('Tab');
+      await type('\n');
+      await expectOutput(/whoami\s*\nroot\n/);
+      // Job control.
+      await type('sleep 100 &\n');
+      await expectOutput(/\[1\] \d+\n/);
+      await type('jobs\n');
+      await expectOutput(/\[1\]\+\s+Running\s+sleep 100 &\n/);
+      await type('kill %1\n');
+      await expectOutput(/\[1\]\+\s+Terminated\s+sleep 100\n/);
+      // ^C interrupts a foreground command, the shell carries on.
+      await type('sleep 100\n');
+      await page.waitForTimeout(300);
+      await page.keyboard.press('Control+C');
+      await expectOutput(/\^C/);
+      await page.waitForTimeout(200);
+      await type('echo "rc=$?"\n');
+      await expectOutput(/\nrc=130\n/);
+      await type('exit\n');
+      await expectOutput(/\nexit\n[^\n]*root@h5box[^\n]*# $/m);
+    });
+  }
+
   await step('persistence: files under /root survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);

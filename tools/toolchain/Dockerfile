@@ -29,6 +29,32 @@ RUN set -eux; \
       "*/lib/clang/${major}/include"; \
     rm /tmp/llvm.tar.xz
 
+# --- Linux UAPI headers: a pinned kernel.org release, x86-64 ---------------------
+# WALI uses the x86-64 structure layouts, so these are the x86 headers, made the
+# way Alpine Linux makes its linux-headers package (make headers, keep the .h
+# files) with patches/linux-uapi-*.patch applied: Alpine's two fixes for living
+# next to musl, and the WALI target's long width and lack of x86 assembly.
+FROM ubuntu:24.04 AS uapi
+ARG LINUX_VERSION=6.18.63
+ARG LINUX_SHA256=81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils make gcc libc6-dev patch \
+ && rm -rf /var/lib/apt/lists/*
+COPY patches/linux-uapi-*.patch /tmp/patches/
+RUN set -eux; \
+    curl -fsSL -o /tmp/linux.tar.xz \
+      "https://cdn.kernel.org/pub/linux/kernel/v${LINUX_VERSION%%.*}.x/linux-${LINUX_VERSION}.tar.xz"; \
+    echo "${LINUX_SHA256}  /tmp/linux.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/linux; \
+    tar -xJf /tmp/linux.tar.xz -C /tmp/linux --strip-components=1 --no-same-owner; \
+    cd /tmp/linux; \
+    for p in /tmp/patches/linux-uapi-*.patch; do patch -p1 --no-backup-if-mismatch <"$p"; done; \
+    make -s ARCH=x86_64 headers; \
+    mkdir -p /opt/uapi; \
+    cp -a usr/include /opt/uapi/; \
+    find /opt/uapi/include -type f ! -name '*.h' -delete; \
+    rm -rf /tmp/linux /tmp/linux.tar.xz /tmp/patches
+
 # --- the toolchain image ---------------------------------------------------------
 FROM ubuntu:24.04
 # make, git and a host gcc for build systems that compile helper programs for
@@ -48,7 +74,7 @@ ENV PATH=/opt/wali/bin:/opt/llvm/bin:$PATH
 # it is in libc.a); wali-musl leaves them out, so -lcrypt or -lresolv failed.
 ARG WALI_MUSL_REPO=https://github.com/arjunr2/wali-musl
 ARG WALI_MUSL_COMMIT=243ec00c3ffb910375db487d7eb24ea76d1e2c9f
-COPY patches /tmp/patches
+COPY patches/wali-musl-*.patch /tmp/patches/
 RUN set -eux; \
     git clone --quiet "${WALI_MUSL_REPO}" /tmp/wali-musl; \
     cd /tmp/wali-musl; \
@@ -71,6 +97,11 @@ RUN set -eux; \
     mkdir -p wasm32-linux-muslwali; \
     for f in *.o *.a; do ln -s "../$f" "wasm32-linux-muslwali/$f"; done; \
     rm -rf /tmp/wali-musl /tmp/patches
+
+# The Linux UAPI headers (linux/, asm/, asm-generic/, mtd/, ...) join musl's.
+# The one file both have is linux/futex.h: wali-musl's is a subset of the
+# kernel's, with the same values.
+COPY --from=uapi /opt/uapi/include/ /opt/wali/sysroot/include/
 
 # compiler-rt builtins: WALI takes the wasm32 builtins of the wasi-sdk release
 # built with the same LLVM major (wasi-sdk 34 = LLVM 23) and adds wali_rt.o

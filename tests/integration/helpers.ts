@@ -25,6 +25,8 @@ export interface Session {
   readonly output: string;
   /** Types `text` at the terminal. */
   send(text: string): void;
+  /** Resizes the terminal window (the foreground process group gets SIGWINCH). */
+  resize(cols: number, rows: number): void;
   /** Waits until the output (after `from`) matches; returns the matching position's end. */
   waitFor(pattern: RegExp, timeoutMs?: number): Promise<number>;
   /** Resolves with the wait status when the program exits. */
@@ -88,6 +90,7 @@ export function boot(opts: { trace?: boolean } = {}): TestKernel {
         return output;
       },
       send: (text) => tty.input(new TextEncoder().encode(text)),
+      resize: (cols, rows) => tty.resize(cols, rows),
       waitFor: async (pattern, timeoutMs = 10000) => {
         const deadline = Date.now() + timeoutMs;
         for (;;) {

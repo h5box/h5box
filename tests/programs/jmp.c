@@ -23,6 +23,21 @@ __attribute__((noinline)) static int protected_call(int fail) {
   return stage * 10;
 }
 
+// Saves the global buffer by value, uses it for a jump of its own, restores
+// it and jumps through it: bash does this with its top-level buffer around
+// every nested evaluation. The restored copy must lead back to the setjmp()
+// that filled it, not to the last setjmp() on that buffer.
+__attribute__((noinline)) static void nested_eval(void) {
+  jmp_buf saved;
+  memcpy(saved, env, sizeof env);
+  volatile int inner = 0;
+  int r = setjmp(env);
+  if (r == 0) longjmp(env, 1);
+  inner = r;
+  memcpy(env, saved, sizeof env);
+  longjmp(env, 30 + inner);
+}
+
 int app_main(int argc, char **argv) {
   volatile int count = 0;
 
@@ -63,6 +78,16 @@ int app_main(int argc, char **argv) {
     CHECK(0);
   }
   CHECK(r == 3);
+
+  // A jmp_buf copied away and back keeps pointing at its own setjmp().
+  for (int k = 0; k < 3; k++) {
+    r = setjmp(env);
+    if (r == 0) {
+      nested_eval();
+      CHECK(0);
+    }
+    CHECK(r == 31);
+  }
 
   // A forked child can jump to a buffer the parent set before the fork.
   r = setjmp(env);

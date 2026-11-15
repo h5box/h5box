@@ -884,9 +884,11 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.setU32(p + 104, 1);
       return 0;
     },
-    SYS_getrusage: (_who, buf) => {
+    SYS_getrusage: (who, buf) => {
       mem.zero(buf >>> 0, S.SIZEOF_RUSAGE);
-      S.writeTimeval(mem, buf >>> 0, performance.now());
+      // The process's own user time is approximated by its age; children's
+      // times are not tracked (RUSAGE_CHILDREN = -1), as in times().
+      if (who !== -1) S.writeTimeval(mem, buf >>> 0, performance.now());
       return 0;
     },
     SYS_times: (buf) => {

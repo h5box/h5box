@@ -1,0 +1,17 @@
+Bash's main() takes the environment as a third argument. On WebAssembly the C
+start-up code calls a two-argument main (clang renames it __main_argc_argv),
+so a three-argument main is never linked in. Bash already has a switch for
+systems without the third argument, NO_MAIN_ENV_ARG, but only declares the
+variable it then reads from environ on two named systems.
+
+--- a/shell.c
++++ b/shell.c
+@@ -381,7 +381,7 @@
+ #endif
+   volatile int locally_skip_execution;
+   volatile int arg_index, top_level_arg_index;
+-#if defined (__OPENNT) || defined (__MVS__)
++#if defined (__OPENNT) || defined (__MVS__) || defined (NO_MAIN_ENV_ARG)
+   char **env;
+
+   env = environ;

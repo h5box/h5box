@@ -21,10 +21,10 @@ class ExecUnwind {
 
 /** Thrown by longjmp(); caught at the top of the program's call stack. */
 class LongjmpUnwind {
-  readonly env: number;
+  readonly id: number;
   readonly value: number;
-  constructor(env: number, value: number) {
-    this.env = env;
+  constructor(id: number, value: number) {
+    this.id = id;
     this.value = value;
   }
 }
@@ -52,6 +52,8 @@ const ASYNCIFY_REWINDING = 2;
 /** Size of the buffer the call stack is saved into while unwinding. */
 const ASYNCIFY_STACK_BYTES = 1 << 20;
 const ARENA_CHUNK_BYTES = 1 << 16;
+/** setjmp() writes this word and then its slot's id at the start of the jmp_buf. */
+const JMP_MAGIC = 0x6a6d7062;
 
 interface JmpSlot {
   /** Saved call stack (a copy of the asyncify buffer at setjmp time). */
@@ -73,6 +75,8 @@ interface ForkState {
   globals: (number | bigint)[];
   asyData: number;
   jmp: [number, number, number, number, number, string | null][];
+  jmpNext: number;
+  jmpFree: [number, number][];
   arenaPtr: number;
   arenaEnd: number;
   sigScratch: number;
@@ -101,7 +105,16 @@ export class ProcessRuntime implements WaliHost {
   private unwinding = false;
   private pending: Pending | null = null;
   private resumeValue = 0;
+  /**
+   * Saved setjmp() states by slot id. The id lives in the jmp_buf itself, so
+   * a program that copies a jmp_buf away and back (bash saves and restores
+   * its top-level jmp_buf around nested evaluations) jumps to the setjmp()
+   * that filled the copy, as it would with a real jmp_buf.
+   */
   private jmp = new Map<number, JmpSlot>();
+  private jmpNext = 1;
+  /** Buffers of slots whose frames have returned, for reuse. */
+  private jmpFree: { ptr: number; cap: number }[] = [];
   private arenaPtr = 0;
   private arenaEnd = 0;
   private sigScratch = 0;
@@ -140,6 +153,8 @@ export class ProcessRuntime implements WaliHost {
     this.unwinding = false;
     this.pending = null;
     this.jmp = new Map();
+    this.jmpNext = 1;
+    this.jmpFree = [];
     this.arenaPtr = this.arenaEnd = 0;
     this.sigScratch = 0;
     this.signalDepth = 0;
@@ -341,11 +356,13 @@ export class ProcessRuntime implements WaliHost {
     const globals: (number | bigint)[] = [];
     for (const g of this.image.globalExports) globals.push((this.exports[g.name] as WebAssembly.Global).value);
     const jmp: ForkState['jmp'] = [];
-    for (const [env, s] of this.jmp) jmp.push([env, s.ptr, s.cap, s.len, s.sp, s.mask]);
+    for (const [id, s] of this.jmp) jmp.push([id, s.ptr, s.cap, s.len, s.sp, s.mask]);
     return {
       globals,
       asyData: this.asyData,
       jmp,
+      jmpNext: this.jmpNext,
+      jmpFree: this.jmpFree.map((f) => [f.ptr, f.cap]),
       arenaPtr: this.arenaPtr,
       arenaEnd: this.arenaEnd,
       sigScratch: this.sigScratch,
@@ -362,7 +379,9 @@ export class ProcessRuntime implements WaliHost {
     }
     this.asyData = state.asyData;
     this.jmp = new Map();
-    for (const [env, ptr, cap, len, sp, mask] of state.jmp) this.jmp.set(env, { ptr, cap, len, sp, mask });
+    for (const [id, ptr, cap, len, sp, mask] of state.jmp) this.jmp.set(id, { ptr, cap, len, sp, mask });
+    this.jmpNext = state.jmpNext;
+    this.jmpFree = state.jmpFree.map(([ptr, cap]) => ({ ptr, cap }));
     this.arenaPtr = state.arenaPtr;
     this.arenaEnd = state.arenaEnd;
     this.sigScratch = state.sigScratch;
@@ -388,28 +407,65 @@ export class ProcessRuntime implements WaliHost {
     const mem = this.mem;
     const start = this.asyData + 8;
     const len = mem.u32(this.asyData) - start;
-    let slot = this.jmp.get(env);
-    if (!slot || slot.cap < len) {
-      const cap = Math.max(256, len + (len >> 1));
-      slot = { ptr: this.arenaAlloc(cap), cap, len: 0, sp: 0, mask: null };
-      this.jmp.set(env, slot);
+    const sp = this.spGlobal ? (this.spGlobal.value as number) : 0;
+    this.dropJmpSlotsBelow(sp);
+    // Reuse the slot already in this jmp_buf if this frame (or one that has
+    // returned) filled it. One filled by an enclosing frame, higher on the
+    // stack, may have been copied away to be restored later: keep it.
+    let id = this.jmpId(env);
+    let slot = this.jmp.get(id);
+    if (!slot || slot.sp > sp) {
+      id = this.jmpNext++;
+      slot = undefined;
     }
-    this.mem.refresh();
-    this.mem.u8.copyWithin(slot.ptr, start, start + len);
+    if (!slot || slot.cap < len) {
+      if (slot) this.jmpFree.push({ ptr: slot.ptr, cap: slot.cap });
+      const i = this.jmpFree.findIndex((f) => f.cap >= len);
+      const buf = i >= 0 ? this.jmpFree.splice(i, 1)[0] : null;
+      const cap = buf ? buf.cap : Math.max(256, len + (len >> 1));
+      slot = { ptr: buf ? buf.ptr : this.arenaAlloc(cap), cap, len: 0, sp: 0, mask: null };
+      this.jmp.set(id, slot);
+    }
+    mem.refresh();
+    mem.u8.copyWithin(slot.ptr, start, start + len);
+    mem.setU32(env, JMP_MAGIC);
+    mem.setU32(env + 4, id);
     slot.len = len;
-    slot.sp = this.spGlobal ? (this.spGlobal.value as number) : 0;
+    slot.sp = sp;
     slot.mask = saveMask ? String(this.sys.call(K.sigprocmask, A.SIG_BLOCK, null)) : null;
+  }
+
+  /** The slot id a jmp_buf holds, or 0 if setjmp() never filled it. */
+  private jmpId(env: number): number {
+    this.mem.refresh();
+    return this.mem.u32(env) === JMP_MAGIC ? this.mem.u32(env + 4) : 0;
+  }
+
+  /**
+   * Frees the slots of setjmp() calls made deeper in the stack than `sp`
+   * (the shadow stack grows down): those frames have returned or been
+   * jumped over, so their jmp_bufs are no longer valid.
+   */
+  private dropJmpSlotsBelow(sp: number): void {
+    for (const [id, s] of this.jmp) {
+      if (s.sp < sp) {
+        this.jmp.delete(id);
+        this.jmpFree.push({ ptr: s.ptr, cap: s.cap });
+      }
+    }
   }
 
   longjmp(env: number, value: number): never {
     if (!this.asy) throw new RuntimeFault('longjmp() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
-    if (!this.jmp.has(env)) throw new RuntimeFault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
-    throw new LongjmpUnwind(env, value);
+    const id = this.jmpId(env);
+    if (!this.jmp.has(id)) throw new RuntimeFault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
+    throw new LongjmpUnwind(id, value);
   }
 
   /** After a longjmp unwound the stack: rebuild it as it was at setjmp(). */
   private resumeAtSetjmp(jump: LongjmpUnwind): void {
-    const slot = this.jmp.get(jump.env)!;
+    const slot = this.jmp.get(jump.id)!;
+    this.dropJmpSlotsBelow(slot.sp);
     const mem = this.mem;
     mem.refresh();
     const d = this.asyData;
