@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MREMAP_MAYMOVE, PAGE_SIZE } from '../../src/shared/abi.ts';
+import { Mm } from '../../src/kernel/mm.ts';
+
+const FLAGS = MAP_PRIVATE | MAP_ANONYMOUS;
+
+function makeMm(maxPages = 64): { mm: Mm; memory: WebAssembly.Memory } {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: maxPages, shared: true });
+  return { mm: new Mm(memory, 2 * 65536, maxPages * 65536), memory };
+}
+
+describe('address space manager', () => {
+  it('hands out page-aligned regions above the program image, growing memory', () => {
+    const { mm, memory } = makeMm();
+    const a = mm.mmap(0, 100, 0, FLAGS, null, 0);
+    const b = mm.mmap(0, 3 * PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.equal(a, 2 * 65536);
+    assert.equal(b, a + PAGE_SIZE);
+    assert.ok(memory.buffer.byteLength >= b + 3 * PAGE_SIZE);
+  });
+
+  it('recycles freed regions and hands them back zeroed', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0); // keeps `a` from being the tail
+    mm.bytes.fill(0xaa, a, a + 4 * PAGE_SIZE);
+    mm.munmap(a, 4 * PAGE_SIZE);
+    const b = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.equal(b, a, 'first fit reuses the hole');
+    assert.ok(mm.bytes.subarray(b, b + 2 * PAGE_SIZE).every((x) => x === 0));
+    // The rest of the hole is still free and adjacent frees coalesce.
+    mm.munmap(b, 2 * PAGE_SIZE);
+    assert.equal(mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0), a);
+  });
+
+  it('zeroes memory that was released from the tail and reused', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.bytes.fill(0x55, a, a + 2 * PAGE_SIZE);
+    mm.munmap(a, 2 * PAGE_SIZE);
+    const b = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.equal(b, a);
+    assert.ok(mm.bytes.subarray(b, b + 2 * PAGE_SIZE).every((x) => x === 0));
+  });
+
+  it('grows mappings in place when possible and moves them otherwise', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.bytes[a] = 7;
+    assert.equal(mm.mremap(a, PAGE_SIZE, 3 * PAGE_SIZE, 0), a, 'the last mapping extends in place');
+    const pin = mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.throws(() => mm.mremap(a, 3 * PAGE_SIZE, 8 * PAGE_SIZE, 0), /ENOMEM/);
+    const moved = mm.mremap(a, 3 * PAGE_SIZE, 8 * PAGE_SIZE, MREMAP_MAYMOVE);
+    assert.notEqual(moved, a);
+    assert.equal(mm.bytes[moved], 7);
+    assert.equal(mm.mremap(moved, 8 * PAGE_SIZE, PAGE_SIZE, 0), moved, 'shrinking never moves');
+    assert.ok(pin > a);
+  });
+
+  it('honours MAP_FIXED inside the managed area', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.bytes.fill(1, a, a + 4 * PAGE_SIZE);
+    assert.equal(mm.mmap(a + PAGE_SIZE, PAGE_SIZE, 0, FLAGS | MAP_FIXED, null, 0), a + PAGE_SIZE);
+    assert.equal(mm.bytes[a], 1);
+    assert.equal(mm.bytes[a + PAGE_SIZE], 0, 'a fixed mapping replaces what was there');
+    assert.throws(() => mm.mmap(4096, PAGE_SIZE, 0, FLAGS | MAP_FIXED, null, 0), /ENOMEM/);
+  });
+
+  it('fails with ENOMEM at the memory limit', () => {
+    const { mm } = makeMm(4);
+    mm.mmap(0, 65536, 0, FLAGS, null, 0);
+    assert.throws(() => mm.mmap(0, 4 * 65536, 0, FLAGS, null, 0), /ENOMEM/);
+  });
+
+  it('copies its bookkeeping for a forked child', () => {
+    const { mm } = makeMm();
+    const a = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
+    mm.munmap(a, 2 * PAGE_SIZE);
+    const childMemory = new WebAssembly.Memory({ initial: 4, maximum: 64, shared: true });
+    const child = mm.clone(childMemory);
+    assert.equal(child.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0), a, 'the child sees the same free hole');
+    assert.equal(mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0), a, 'and the parent is unaffected');
+  });
+});

@@ -18,12 +18,12 @@
     "dev": "node scripts/build.mjs --watch --serve",
     "serve": "node scripts/serve.mjs",
     "typecheck": "tsc --noEmit",
-    "build:programs": "node tools/build-test-programs.mjs",
+    "build:programs": "node tools/build-programs.mjs",
     "fetch:apps": "node tools/fetch-wali-apps.mjs",
-    "test": "node --test --test-concurrency=1 \"tests/unit/*.test.ts\" \"tests/integration/*.test.ts\"",
+    "test": "npm run test:unit && npm run test:integration",
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
     "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.ts\"",
-    "test:e2e": "node tests/e2e/run.mjs"
+    "test:e2e": "node scripts/build.mjs && node tests/e2e/run.mjs"
   },
   "engines": {
     "node": ">=22.18"

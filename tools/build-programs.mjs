@@ -8,7 +8,7 @@
 // with the wasm32 target and wasm-ld will do. Programs that fork or setjmp
 // are then run through the asyncify preparation step.
 //
-// Usage: node tools/build-test-programs.mjs [name...]
+// Usage: node tools/build-programs.mjs [name...]
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';

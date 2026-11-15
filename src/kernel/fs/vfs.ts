@@ -168,7 +168,8 @@ export class Vfs {
         const link = child.readlink(task);
         if (link.length === 0) throw new KError(E.NOENT);
         const rest = parts.slice(i + 1).join('/');
-        const next = rest.length > 0 ? link + '/' + rest : link;
+        // Keep a trailing slash: "link/" must resolve to a directory.
+        const next = rest.length > 0 ? link + '/' + rest : trailingSlash ? link + '/' : link;
         return this.doWalk(ctx, cur, next, followLast, task, depth);
       }
       cur.push({ name, inode: child });

@@ -118,6 +118,11 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
     // A module with no system imports at all: run it as a WALI program.
     abi = 'wali';
   }
+  if (abi === 'wasi') {
+    // Recognised, but there is no WASI personality yet: fail the exec
+    // instead of running the program with every import stubbed out.
+    throw new KError(E.NOEXEC, 'WASI modules are not supported yet');
+  }
   if (!info.exports.some((e) => e.kind === 'func' && e.name === '_start')) {
     throw new KError(E.NOEXEC, 'no _start export');
   }
