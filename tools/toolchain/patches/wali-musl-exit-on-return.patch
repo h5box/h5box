@@ -1,0 +1,31 @@
+diff --git a/crt/crt1-command.c b/crt/crt1-command.c
+index 86ea440c..99b0fdbb 100644
+--- a/crt/crt1-command.c
++++ b/crt/crt1-command.c
+@@ -1,6 +1,7 @@
+ extern int __main_void(void);
+ extern int __wali_startup(void);
+ extern int __wali_cleanup(void);
++_Noreturn void exit(int);
+ 
+ void __wali_proc_exit(int) __attribute((
+   __import_module__("wali"),
+@@ -19,14 +20,10 @@ void _start(void) {
+   // `__main_void` function or a libc routine which obtains the command-line
+   // arguments and calls `__main_argv_argc`.
+   r = __main_void();
+-  if (r) {
+-    goto exit_label;
+-  }
+-  int s = __wali_cleanup();
+-  if (s) {
+-    // Update the reutrn code with cleanup's error, if it has one
+-    r = s;
+-  }
++  // h5box: returning from main must behave like exit(), as in musl's
++  // __libc_start_main: run atexit handlers and flush stdio. Without this,
++  // output still buffered for a pipe or file is lost.
++  exit(r);
+ exit_label:
+   __wali_proc_exit(r);
+ }

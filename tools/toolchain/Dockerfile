@@ -1,0 +1,108 @@
+# The h5box C toolchain: clang and wasm-ld with the upstream WALI target
+# (wasm32-unknown-linux-muslwali), the wali-musl libc as a static sysroot, and
+# the compiler-rt builtins. It follows the recipe of the WALI repository
+# (toolchains/wali.toml, Makefile: compiler, libc) at the versions pinned below.
+#
+#   tools/toolchain/build-image.sh                  build the image
+#   tools/toolchain/run.sh wali-cc -O2 -o hello.wasm hello.c
+#
+# See docs/toolchain.md.
+
+# --- LLVM: the official release archive, only what compiling C needs ------------
+FROM ubuntu:24.04 AS llvm
+ARG LLVM_VERSION=23.1.4
+ARG LLVM_SHA256=25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    major="${LLVM_VERSION%%.*}"; \
+    curl -fsSL -o /tmp/llvm.tar.xz \
+      "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz"; \
+    echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum -c -; \
+    mkdir -p /opt/llvm; \
+    tar -xJf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1 --no-same-owner --wildcards \
+      "*/bin/clang-${major}" '*/bin/clang' '*/bin/clang++' '*/bin/clang-cpp' \
+      '*/bin/lld' '*/bin/wasm-ld' \
+      '*/bin/llvm-ar' '*/bin/llvm-ranlib' '*/bin/llvm-nm' \
+      '*/bin/llvm-objcopy' '*/bin/llvm-strip' '*/bin/llvm-objdump' \
+      "*/lib/clang/${major}/include"; \
+    rm /tmp/llvm.tar.xz
+
+# --- the toolchain image ---------------------------------------------------------
+FROM ubuntu:24.04
+# make, git and a host gcc for build systems that compile helper programs for
+# the build machine (BusyBox's kconfig, for one).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl git make gcc libc6-dev bzip2 xz-utils patch file python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=llvm /opt/llvm /opt/llvm
+ENV PATH=/opt/wali/bin:/opt/llvm/bin:$PATH
+
+# wali-musl: musl with every syscall as a wali.SYS_* import. Same config.mak as
+# WALI's Makefile (musl_config); crt objects and libraries are also staged
+# under lib/wasm32-linux-muslwali, where the clang driver looks for them.
+# patches/ holds h5box's fixes on top of the pinned commit. Stock musl also
+# installs libcrypt, libutil, libxnet and libresolv as empty archives (all of
+# it is in libc.a); wali-musl leaves them out, so -lcrypt or -lresolv failed.
+ARG WALI_MUSL_REPO=https://github.com/arjunr2/wali-musl
+ARG WALI_MUSL_COMMIT=243ec00c3ffb910375db487d7eb24ea76d1e2c9f
+COPY patches /tmp/patches
+RUN set -eux; \
+    git clone --quiet "${WALI_MUSL_REPO}" /tmp/wali-musl; \
+    cd /tmp/wali-musl; \
+    git checkout --quiet --detach "${WALI_MUSL_COMMIT}"; \
+    for p in /tmp/patches/wali-musl-*.patch; do git apply "$p"; done; \
+    printf '%s\n' \
+      'SHARED_LIBS =' \
+      'COMPILER_BIN = /opt/llvm/bin' \
+      'AR = $(COMPILER_BIN)/$(CROSS_COMPILE)ar' \
+      'RANLIB = $(COMPILER_BIN)/$(CROSS_COMPILE)ranlib' \
+      'CC = $(COMPILER_BIN)/clang' \
+      'ARCH = wasm32' \
+      'CROSS_COMPILE = llvm-' \
+      'prefix = /opt/wali/sysroot' \
+      'bindir = /opt/wali/sysroot/bin' \
+      > config.mak; \
+    make -j"$(nproc)" install >/dev/null; \
+    cd /opt/wali/sysroot/lib; \
+    for l in crypt util xnet resolv; do llvm-ar rc "lib$l.a"; done; \
+    mkdir -p wasm32-linux-muslwali; \
+    for f in *.o *.a; do ln -s "../$f" "wasm32-linux-muslwali/$f"; done; \
+    rm -rf /tmp/wali-musl /tmp/patches
+
+# compiler-rt builtins: WALI takes the wasm32 builtins of the wasi-sdk release
+# built with the same LLVM major (wasi-sdk 34 = LLVM 23) and adds wali_rt.o
+# (WALI: toolchains/rt_builtins/update.sh).
+ARG WASI_SDK_VERSION=34
+ARG WASI_SDK_RT_SHA256=eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1
+COPY wali_rt.c /tmp/wali_rt.c
+RUN set -eux; \
+    major="$(clang -dumpversion | cut -d. -f1)"; \
+    dir="/opt/llvm/lib/clang/${major}/lib/wasm32-unknown-linux-muslwali"; \
+    mkdir -p "$dir"; \
+    curl -fsSL -o /tmp/rt.tar.gz \
+      "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/libclang_rt-${WASI_SDK_VERSION}.0.tar.gz"; \
+    echo "${WASI_SDK_RT_SHA256}  /tmp/rt.tar.gz" | sha256sum -c -; \
+    tar -xzOf /tmp/rt.tar.gz "libclang_rt-${WASI_SDK_VERSION}.0/wasm32-unknown-wasi/libclang_rt.builtins.a" \
+      > "$dir/libclang_rt.builtins.a"; \
+    clang --target=wasm32-unknown-linux-muslwali --sysroot=/opt/wali/sysroot -pthread -O2 \
+      -c /tmp/wali_rt.c -o /tmp/wali_rt.o; \
+    llvm-ar rcs "$dir/libclang_rt.builtins.a" /tmp/wali_rt.o; \
+    rm /tmp/rt.tar.gz /tmp/wali_rt.c /tmp/wali_rt.o
+
+COPY wali-cc wali-configure /opt/wali/bin/
+RUN chmod 755 /opt/wali/bin/*
+
+# Build systems that honour the environment pick the toolchain up from here;
+# Makefiles that set CC themselves need it on the command line.
+ENV CC=wali-cc \
+    AR=llvm-ar \
+    RANLIB=llvm-ranlib \
+    NM=llvm-nm \
+    STRIP=llvm-strip \
+    OBJCOPY=llvm-objcopy \
+    OBJDUMP=llvm-objdump \
+    WALI_SYSROOT=/opt/wali/sysroot
+WORKDIR /work

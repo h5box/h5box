@@ -1,0 +1,61 @@
+#!/bin/sh
+# clang for h5box: the WALI target, the wali-musl sysroot, and the link flags
+# h5box expects. Use it like cc; it compiles and links C for
+# wasm32-unknown-linux-muslwali (Linux syscalls as wali.SYS_* imports).
+#
+#   wali-cc -O2 -o hello.wasm hello.c
+#   wali-cc -O2 -c foo.c && wali-cc -o prog.wasm foo.o -lm
+#
+# Programs that call fork, vfork or setjmp still need tools/prepare-wasm.mjs
+# (Asyncify) before h5box can run them.
+
+sysroot=${WALI_SYSROOT:-/opt/wali/sysroot}
+llvm=${WALI_LLVM:-/opt/llvm}
+
+# What this invocation does decides the flags: link flags only for an
+# executable (clang warns about unused -Wl arguments otherwise, and configure
+# scripts with -Werror trip over that), and a relocatable link (-r, Kbuild's
+# built-in.o) neither takes them nor -pthread, which implies --shared-memory.
+mode=link
+for arg in "$@"; do
+  case "$arg" in
+    -c | -S | -E | -M | -MM | -fsyntax-only) mode=compile ;;
+    -r) mode=relocatable ;;
+  esac
+done
+
+# GNU ld options that wasm-ld rejects but does not need: it resolves archive
+# members in any order, so groups are pointless, and --warn-common is only a
+# diagnostic. Build systems written for GNU ld (BusyBox's trylink) pass them.
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    -Wl,--start-group | -Wl,--end-group | -Wl,-\( | -Wl,-\) | -Wl,--warn-common) continue ;;
+  esac
+  set -- "$@" "$arg"
+done
+
+# Old C code (BusyBox and friends) still relies on what clang now rejects by
+# default; WALI's own toolchain files turn the same errors back into silence.
+flags="--target=wasm32-unknown-linux-muslwali --sysroot=$sysroot
+  -Wno-implicit-function-declaration -Wno-int-conversion
+  -Wno-incompatible-function-pointer-types -Wno-incompatible-pointer-types"
+
+# -pthread: atomics and bulk memory, -lpthread and --shared-memory. The kernel
+# creates the memory and turns it into a shared import at load time, but its
+# maximum comes from here. Function pointers are table indices, and a signal
+# handler's "address" must not collide with SIG_DFL (0) or SIG_IGN (1), hence
+# --table-base=2. wali_rt.o (in the builtins) exports __wasm_memory_grow and
+# __wasm_memory_size for WALI's reference runtime; h5box ignores them. The
+# main stack is 1 MiB instead of wasm-ld's 64 KiB; a later -Wl,-z,stack-size
+# from the caller wins. clang would run a wasm-opt found on PATH after
+# linking; the binary should stay as wasm-ld wrote it until prepare-wasm.
+case "$mode" in
+  compile) flags="$flags -pthread" ;;
+  link) flags="$flags -pthread --no-wasm-opt -Wl,--shared-memory -Wl,--export-memory
+    -Wl,--max-memory=2147483648 -Wl,--export-table -Wl,--table-base=2
+    -Wl,--undefined=__walirt_wasm_memory_size -Wl,-z,stack-size=1048576" ;;
+esac
+
+# shellcheck disable=SC2086 # the flag list is meant to be split
+exec "$llvm/bin/clang" $flags "$@"

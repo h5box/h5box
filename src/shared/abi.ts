@@ -113,8 +113,10 @@ export const SIG = {
 } as const;
 export const NSIG = 65;
 
+// Signal dispositions as WALI programs spell them. SIG_IGN is (void (*)(int))-2
+// rather than Linux's 1, because 1 can be a real function-table index in Wasm.
 export const SIG_DFL = 0;
-export const SIG_IGN = 1;
+export const SIG_IGN = 0xfffffffe;
 
 export const SA_NOCLDSTOP = 1;
 export const SA_NOCLDWAIT = 2;

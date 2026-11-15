@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs an autoconf configure script as a cross build for h5box:
+#
+#   wali-configure ./configure --prefix=/usr --disable-nls
+#
+# The compiler and binutils come from the image's environment (CC=wali-cc,
+# AR=llvm-ar, ...). config.sub does not know the "muslwali" environment, so
+# the host is spelled as plain wasm32 Linux musl.
+if [ $# -eq 0 ]; then
+  echo "usage: wali-configure ./configure [args...]" >&2
+  exit 2
+fi
+script=$1
+shift
+exec "$script" --host=wasm32-unknown-linux-musl --build=x86_64-pc-linux-gnu "$@"

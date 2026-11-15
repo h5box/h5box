@@ -119,7 +119,7 @@ struct ksockaddr_in {
 #define SIGCONT 18
 #define SIGSTOP 19
 #define SIG_DFL 0
-#define SIG_IGN 1
+#define SIG_IGN (-2) /* the WALI value: 1 can be a real function-table index */
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2

@@ -1,0 +1,17 @@
+diff --git a/src/fcntl/fcntl.c b/src/fcntl/fcntl.c
+index 0334a644..f31f7417 100644
+--- a/src/fcntl/fcntl.c
++++ b/src/fcntl/fcntl.c
+@@ -9,7 +9,11 @@ int fcntl(int fd, int cmd, ...)
+ 	unsigned long arg;
+ 	va_list ap;
+ 	va_start(ap, cmd);
+-	arg = va_arg(ap, unsigned long);
++	/* h5box: the argument is an int or a pointer, both 32-bit on wasm32,
++	 * but long is 64-bit under WALI: reading an unsigned long would take
++	 * 4 more bytes of whatever follows the argument (fcntl(fd,
++	 * F_DUPFD_CLOEXEC, 10) then fails with EINVAL at random). */
++	arg = (unsigned long)va_arg(ap, int);
+ 	va_end(ap);
+ 	if (cmd == F_SETFL) arg |= O_LARGEFILE;
+ 	if (cmd == F_SETLKW) return syscall_cp(SYS_fcntl, fd, cmd, (void *)arg);

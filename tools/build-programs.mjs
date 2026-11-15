@@ -50,9 +50,6 @@ const flags = [
   '-Wl,--max-memory=2147483648',
   '-Wl,-z,stack-size=262144',
   '-Wl,--export-table',
-  // Function pointers are table indices, and a signal handler's "address"
-  // must not collide with SIG_DFL (0) or SIG_IGN (1).
-  '-Wl,--table-base=2',
 ];
 
 // clang runs wasm-opt after linking if it finds one. Always offer Binaryen's

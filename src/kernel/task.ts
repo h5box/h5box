@@ -115,7 +115,7 @@ export class FdTable {
 }
 
 export interface SigAction {
-  /** SIG_DFL (0), SIG_IGN (1) or a function-table index in the process. */
+  /** SIG_DFL, SIG_IGN (see abi.ts) or a function-table index in the process. */
   handler: number;
   flags: number;
   mask: bigint;
