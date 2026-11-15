@@ -1,0 +1,129 @@
+// Signal syscalls.
+
+import * as A from '../../shared/abi.ts';
+import type { KValue } from '../../shared/codec.ts';
+import { E, KError } from '../../shared/errno.ts';
+import { K } from '../../shared/kcalls.ts';
+import type { Kernel } from '../kernel.ts';
+import type { Process } from '../task.ts';
+import { sleepOn } from '../wait.ts';
+
+const bit = (sig: number): bigint => 1n << BigInt(sig - 1);
+
+export function installSignalSyscalls(k: Kernel): void {
+  const h = k.handlers;
+
+  // act: { handler, flags, mask, restorer } or null to only query.
+  h[K.sigaction] = (task, sig: number, act: { handler: number; flags: number; mask: bigint; restorer: number } | null) => {
+    if (sig <= 0 || sig >= A.NSIG) throw new KError(E.INVAL);
+    const proc = task.proc;
+    const old = proc.sigactions[sig];
+    if (act) {
+      if (sig === A.SIG.KILL || sig === A.SIG.STOP) throw new KError(E.INVAL);
+      proc.sigactions[sig] = {
+        handler: act.handler >>> 0,
+        flags: act.flags >>> 0,
+        mask: BigInt.asUintN(64, act.mask),
+        restorer: act.restorer >>> 0,
+      };
+      // Setting a signal to "ignore" discards anything already pending.
+      if (act.handler === A.SIG_IGN) {
+        proc.sigpending &= ~bit(sig);
+        for (const t of proc.threads.values()) {
+          t.sigpending &= ~bit(sig);
+          k.recalcSignals(t);
+        }
+      }
+    }
+    return { handler: old.handler, flags: old.flags, mask: old.mask, restorer: old.restorer };
+  };
+
+  h[K.sigprocmask] = (task, how: number, set: bigint | null) => {
+    const old = task.sigmask;
+    if (set !== null) {
+      const s = BigInt.asUintN(64, set);
+      let next: bigint;
+      if (how === A.SIG_BLOCK) next = old | s;
+      else if (how === A.SIG_UNBLOCK) next = old & ~s;
+      else if (how === A.SIG_SETMASK) next = s;
+      else throw new KError(E.INVAL);
+      k.setSigmask(task, next);
+    }
+    return old;
+  };
+
+  h[K.sigpending] = (task) => (task.sigpending | task.proc.sigpending) & task.sigmask;
+
+  h[K.sigsuspend] = async (task, mask: bigint) => {
+    const old = task.sigmask;
+    k.setSigmask(task, BigInt.asUintN(64, mask));
+    task.savedSigmask = old;
+    try {
+      for (;;) await sleepOn(task, []);
+    } catch (err) {
+      if (!(err instanceof KError) || err.errno !== E.INTR) {
+        task.savedSigmask = null;
+        k.setSigmask(task, old);
+      }
+      throw err;
+    }
+  };
+
+  h[K.pause] = async (task) => {
+    for (;;) await sleepOn(task, []);
+  };
+
+  h[K.sigaltstack] = (task, ss: { sp: number; flags: number; size: number } | null) => {
+    const old = { ...task.altstack };
+    if (ss) task.altstack = { sp: ss.sp >>> 0, flags: ss.flags | 0, size: ss.size >>> 0 };
+    return old;
+  };
+
+  h[K.sig_take] = (task) => k.takeSignal(task);
+
+  h[K.sig_done] = (task, mask: bigint) => {
+    k.setSigmask(task, BigInt.asUintN(64, mask));
+    return 0;
+  };
+
+  const timerState = (proc: Process): KValue => {
+    const t = proc.itimerReal;
+    const remaining = t.deadline > 0 ? Math.max(0, t.deadline - performance.now()) : 0;
+    return { interval: t.intervalMs, value: remaining };
+  };
+
+  const armTimer = (proc: Process, valueMs: number, intervalMs: number): void => {
+    const t = proc.itimerReal;
+    if (t.timer) clearTimeout(t.timer);
+    t.timer = null;
+    t.intervalMs = intervalMs;
+    if (valueMs <= 0) {
+      t.deadline = 0;
+      return;
+    }
+    t.deadline = performance.now() + valueMs;
+    t.timer = setTimeout(() => {
+      t.timer = null;
+      t.deadline = 0;
+      if (proc.state !== 'running') return;
+      if (t.intervalMs > 0) armTimer(proc, t.intervalMs, t.intervalMs);
+      k.sendSignal(proc, A.SIG.ALRM);
+    }, valueMs);
+  };
+
+  // Times are in milliseconds. Only ITIMER_REAL is backed by a real clock.
+  h[K.setitimer] = (task, which: number, valueMs: number, intervalMs: number) => {
+    if (which !== A.ITIMER_REAL) {
+      if (which === A.ITIMER_VIRTUAL || which === A.ITIMER_PROF) return { interval: 0, value: 0 };
+      throw new KError(E.INVAL);
+    }
+    const old = timerState(task.proc);
+    armTimer(task.proc, valueMs, intervalMs);
+    return old;
+  };
+
+  h[K.getitimer] = (task, which: number) => {
+    if (which !== A.ITIMER_REAL) return { interval: 0, value: 0 };
+    return timerState(task.proc);
+  };
+}

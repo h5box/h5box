@@ -1,0 +1,465 @@
+// A minimal freestanding runtime for linuxkit's test programs.
+//
+// These programs talk to the kernel through the WALI interface directly
+// (every Linux syscall is a WebAssembly import named `wali.SYS_<name>`), so
+// they can be built with any stock clang that targets wasm32 -- no libc and
+// no special toolchain required. Real applications use a full libc (musl)
+// built for the same interface.
+
+#ifndef LINUXKIT_TEST_WALI_H
+#define LINUXKIT_TEST_WALI_H
+
+typedef signed char i8;
+typedef unsigned char u8;
+typedef short i16;
+typedef unsigned short u16;
+typedef int i32;
+typedef unsigned int u32;
+typedef long long i64;
+typedef unsigned long long u64;
+typedef unsigned int usize;
+
+#define NULL ((void *)0)
+#define WALI(name) __attribute__((import_module("wali"), import_name(#name)))
+
+// --- kernel ABI structures (x86-64 layout with 32-bit pointers) ---------------
+
+struct kstat {
+  u64 dev, ino, nlink;
+  u32 mode, uid, gid, pad0;
+  u64 rdev;
+  i64 size, blksize, blocks;
+  i64 atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec;
+  i64 unused[3];
+};
+
+struct ktimespec {
+  i64 sec, nsec;
+};
+
+struct __attribute__((packed)) ksigaction {
+  u32 handler;
+  u64 flags;
+  u32 restorer;
+  u64 mask;
+};
+
+struct kdirent {
+  u64 ino;
+  i64 off;
+  u16 reclen;
+  u8 type;
+  char name[1];
+};
+
+struct kpollfd {
+  i32 fd;
+  i16 events, revents;
+};
+
+struct ktermios {
+  u32 iflag, oflag, cflag, lflag;
+  u8 line;
+  u8 cc[19];
+};
+
+struct kwinsize {
+  u16 rows, cols, xpixel, ypixel;
+};
+
+struct ksockaddr_in {
+  u16 family;
+  u16 port; // network byte order
+  u8 addr[4];
+  u8 zero[8];
+};
+
+// --- constants -------------------------------------------------------------------
+
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR 2
+#define O_CREAT 0100
+#define O_EXCL 0200
+#define O_TRUNC 01000
+#define O_APPEND 02000
+#define O_NONBLOCK 04000
+#define O_DIRECTORY 0200000
+#define O_CLOEXEC 02000000
+
+#define S_IFMT 0170000
+#define S_IFDIR 0040000
+#define S_IFREG 0100000
+#define S_IFLNK 0120000
+#define S_IFIFO 0010000
+#define S_IFCHR 0020000
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_SHARED 1
+#define MAP_PRIVATE 2
+#define MAP_ANONYMOUS 0x20
+#define MREMAP_MAYMOVE 1
+
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGKILL 9
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGPIPE 13
+#define SIGALRM 14
+#define SIGTERM 15
+#define SIGCHLD 17
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SIG_DFL 0
+#define SIG_IGN 1
+#define SIG_BLOCK 0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+#define SA_RESTART 0x10000000
+#define SIGMASK(sig) (1ULL << ((sig)-1))
+
+#define WNOHANG 1
+#define WIFEXITED(s) (((s)&0x7f) == 0)
+#define WEXITSTATUS(s) (((s) >> 8) & 0xff)
+#define WIFSIGNALED(s) (((s)&0x7f) != 0 && ((s)&0x7f) != 0x7f)
+#define WTERMSIG(s) ((s)&0x7f)
+
+#define POLLIN 1
+#define POLLOUT 4
+#define POLLHUP 0x10
+
+#define ENOENT 2
+#define EINTR 4
+#define EBADF 9
+#define ECHILD 10
+#define EAGAIN 11
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
+#define EINVAL 22
+#define EPIPE 32
+#define ENOTEMPTY 39
+
+#define AF_INET 2
+#define SOCK_STREAM 1
+
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+
+// --- syscalls ----------------------------------------------------------------------
+
+WALI(SYS_read) i64 sys_read(int fd, void *buf, usize count);
+WALI(SYS_write) i64 sys_write(int fd, const void *buf, usize count);
+WALI(SYS_open) i64 sys_open(const char *path, int flags, int mode);
+WALI(SYS_close) i64 sys_close(int fd);
+WALI(SYS_stat) i64 sys_stat(const char *path, struct kstat *st);
+WALI(SYS_fstat) i64 sys_fstat(int fd, struct kstat *st);
+WALI(SYS_lstat) i64 sys_lstat(const char *path, struct kstat *st);
+WALI(SYS_poll) i64 sys_poll(struct kpollfd *fds, u64 nfds, int timeout);
+WALI(SYS_lseek) i64 sys_lseek(int fd, i64 offset, int whence);
+WALI(SYS_mmap) i64 sys_mmap(void *addr, usize len, int prot, int flags, int fd, i64 offset);
+WALI(SYS_munmap) i64 sys_munmap(void *addr, usize len);
+WALI(SYS_mremap) i64 sys_mremap(void *addr, usize oldlen, usize newlen, int flags, void *newaddr);
+WALI(SYS_rt_sigaction) i64 sys_rt_sigaction(int sig, const struct ksigaction *act, struct ksigaction *old, usize size);
+WALI(SYS_rt_sigprocmask) i64 sys_rt_sigprocmask(int how, const u64 *set, u64 *old, usize size);
+WALI(SYS_ioctl) i64 sys_ioctl(int fd, int request, void *arg);
+WALI(SYS_pread64) i64 sys_pread(int fd, void *buf, usize count, i64 offset);
+WALI(SYS_pwrite64) i64 sys_pwrite(int fd, const void *buf, usize count, i64 offset);
+WALI(SYS_access) i64 sys_access(const char *path, int mode);
+WALI(SYS_pipe) i64 sys_pipe(int *fds);
+WALI(SYS_dup) i64 sys_dup(int fd);
+WALI(SYS_dup2) i64 sys_dup2(int oldfd, int newfd);
+WALI(SYS_nanosleep) i64 sys_nanosleep(const struct ktimespec *req, struct ktimespec *rem);
+WALI(SYS_getpid) i64 sys_getpid(void);
+WALI(SYS_getppid) i64 sys_getppid(void);
+WALI(SYS_gettid) i64 sys_gettid(void);
+WALI(SYS_fork) i64 sys_fork(void);
+WALI(SYS_execve) i64 sys_execve(const char *path, char *const argv[], char *const envp[]);
+WALI(SYS_exit) i64 sys_exit(int code);
+WALI(SYS_exit_group) i64 sys_exit_group(int code);
+WALI(SYS_wait4) i64 sys_wait4(int pid, int *status, int options, void *rusage);
+WALI(SYS_kill) i64 sys_kill(int pid, int sig);
+WALI(SYS_fcntl) i64 sys_fcntl(int fd, int cmd, int arg);
+WALI(SYS_ftruncate) i64 sys_ftruncate(int fd, i64 len);
+WALI(SYS_getcwd) i64 sys_getcwd(char *buf, usize size);
+WALI(SYS_chdir) i64 sys_chdir(const char *path);
+WALI(SYS_rename) i64 sys_rename(const char *from, const char *to);
+WALI(SYS_mkdir) i64 sys_mkdir(const char *path, int mode);
+WALI(SYS_rmdir) i64 sys_rmdir(const char *path);
+WALI(SYS_link) i64 sys_link(const char *from, const char *to);
+WALI(SYS_unlink) i64 sys_unlink(const char *path);
+WALI(SYS_symlink) i64 sys_symlink(const char *target, const char *path);
+WALI(SYS_readlink) i64 sys_readlink(const char *path, char *buf, usize size);
+WALI(SYS_chmod) i64 sys_chmod(const char *path, int mode);
+WALI(SYS_umask) i64 sys_umask(int mask);
+WALI(SYS_getuid) i64 sys_getuid(void);
+WALI(SYS_setpgid) i64 sys_setpgid(int pid, int pgid);
+WALI(SYS_getpgid) i64 sys_getpgid(int pid);
+WALI(SYS_setsid) i64 sys_setsid(void);
+WALI(SYS_futex) i64 sys_futex(int *uaddr, int op, int val, const struct ktimespec *timeout, int *uaddr2, int val3);
+WALI(SYS_getdents64) i64 sys_getdents64(int fd, void *buf, int count);
+WALI(SYS_clock_gettime) i64 sys_clock_gettime(int clock, struct ktimespec *ts);
+WALI(SYS_socket) i64 sys_socket(int domain, int type, int protocol);
+WALI(SYS_bind) i64 sys_bind(int fd, const void *addr, usize len);
+WALI(SYS_listen) i64 sys_listen(int fd, int backlog);
+WALI(SYS_accept) i64 sys_accept(int fd, void *addr, usize *len);
+WALI(SYS_connect) i64 sys_connect(int fd, const void *addr, usize len);
+WALI(SYS_shutdown) i64 sys_shutdown(int fd, int how);
+WALI(SYS_uname) i64 sys_uname(void *buf);
+WALI(SYS_getrandom) i64 sys_getrandom(void *buf, usize len, int flags);
+
+WALI(__init) int wali_init(void);
+WALI(__deinit) int wali_deinit(void);
+WALI(__proc_exit) void wali_proc_exit(int code);
+WALI(__cl_get_argc) u32 wali_get_argc(void);
+WALI(__cl_get_argv_len) u32 wali_get_argv_len(u32 index);
+WALI(__cl_copy_argv) int wali_copy_argv(char *buf, u32 index);
+WALI(__get_init_envfile) int wali_get_init_envfile(char *buf, u32 size);
+WALI(__wasm_thread_spawn) int wali_thread_spawn(void (*fn)(int, void *), void *arg);
+
+typedef u64 jmp_buf[26];
+WALI(setjmp) int setjmp(jmp_buf env) __attribute__((returns_twice));
+WALI(longjmp) void longjmp(jmp_buf env, int value) __attribute__((noreturn));
+
+// --- tiny libc ---------------------------------------------------------------------
+
+static usize strlen(const char *s) {
+  usize n = 0;
+  while (s[n]) n++;
+  return n;
+}
+
+static int strcmp(const char *a, const char *b) {
+  while (*a && *a == *b) a++, b++;
+  return (u8)*a - (u8)*b;
+}
+
+static int strncmp(const char *a, const char *b, usize n) {
+  while (n && *a && *a == *b) a++, b++, n--;
+  return n ? (u8)*a - (u8)*b : 0;
+}
+
+void *memcpy(void *dst, const void *src, usize n) {
+  u8 *d = dst;
+  const u8 *s = src;
+  while (n--) *d++ = *s++;
+  return dst;
+}
+
+void *memset(void *dst, int c, usize n) {
+  u8 *d = dst;
+  while (n--) *d++ = (u8)c;
+  return dst;
+}
+
+static int memcmp(const void *a, const void *b, usize n) {
+  const u8 *x = a, *y = b;
+  for (; n; n--, x++, y++)
+    if (*x != *y) return *x - *y;
+  return 0;
+}
+
+static char **environ;
+
+static char *getenv(const char *name) {
+  usize n = strlen(name);
+  for (char **e = environ; e && *e; e++)
+    if (!strncmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
+  return NULL;
+}
+
+// Bump allocator backed by anonymous mmap.
+static char *heap_cur, *heap_end;
+static void *alloc(usize n) {
+  n = (n + 15) & ~15u;
+  if (heap_cur + n > heap_end) {
+    usize chunk = n > 65536 ? n : 65536;
+    i64 p = sys_mmap(NULL, chunk, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p < 0) sys_exit_group(120);
+    heap_cur = (char *)(usize)p;
+    heap_end = heap_cur + chunk;
+  }
+  void *r = heap_cur;
+  heap_cur += n;
+  return r;
+}
+
+// Buffered formatted output: %s %d %u %x %c %l (i64) %%.
+static char out_buf[1024];
+static usize out_len;
+static int out_fd = 1;
+
+static void flush(void) {
+  usize off = 0;
+  while (off < out_len) {
+    i64 n = sys_write(out_fd, out_buf + off, out_len - off);
+    if (n <= 0) break;
+    off += (usize)n;
+  }
+  out_len = 0;
+}
+
+static void emit(char c) {
+  if (out_len == sizeof out_buf) flush();
+  out_buf[out_len++] = c;
+}
+
+static void emit_num(u64 v, unsigned base, int neg) {
+  char tmp[24];
+  int n = 0;
+  do {
+    unsigned d = (unsigned)(v % base);
+    tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    v /= base;
+  } while (v);
+  if (neg) emit('-');
+  while (n) emit(tmp[--n]);
+}
+
+static void vprint(const char *fmt, __builtin_va_list ap) {
+  for (; *fmt; fmt++) {
+    if (*fmt != '%') {
+      emit(*fmt);
+      continue;
+    }
+    switch (*++fmt) {
+      case 's': {
+        const char *s = __builtin_va_arg(ap, const char *);
+        if (!s) s = "(null)";
+        while (*s) emit(*s++);
+        break;
+      }
+      case 'd': {
+        int v = __builtin_va_arg(ap, int);
+        emit_num(v < 0 ? (u64)(-(i64)v) : (u64)v, 10, v < 0);
+        break;
+      }
+      case 'u':
+        emit_num(__builtin_va_arg(ap, unsigned), 10, 0);
+        break;
+      case 'x':
+        emit_num(__builtin_va_arg(ap, unsigned), 16, 0);
+        break;
+      case 'o':
+        emit_num(__builtin_va_arg(ap, unsigned), 8, 0);
+        break;
+      case 'l': {
+        i64 v = __builtin_va_arg(ap, i64);
+        emit_num(v < 0 ? (u64)(-v) : (u64)v, 10, v < 0);
+        break;
+      }
+      case 'c':
+        emit((char)__builtin_va_arg(ap, int));
+        break;
+      case '%':
+        emit('%');
+        break;
+      default:
+        emit('%');
+        emit(*fmt);
+    }
+  }
+}
+
+static void print(const char *fmt, ...) {
+  __builtin_va_list ap;
+  __builtin_va_start(ap, fmt);
+  vprint(fmt, ap);
+  __builtin_va_end(ap);
+  flush();
+}
+
+static void eprint(const char *fmt, ...) {
+  __builtin_va_list ap;
+  flush();
+  out_fd = 2;
+  __builtin_va_start(ap, fmt);
+  vprint(fmt, ap);
+  __builtin_va_end(ap);
+  flush();
+  out_fd = 1;
+}
+
+static void exit(int code) {
+  flush();
+  wali_proc_exit(code);
+  for (;;) {
+  }
+}
+
+#define CHECK(cond)                                              \
+  do {                                                           \
+    if (!(cond)) {                                               \
+      eprint("CHECK failed: %s (%s:%d)\n", #cond, __FILE__, __LINE__); \
+      exit(99);                                                  \
+    }                                                            \
+  } while (0)
+
+static void sleep_ms(int ms) {
+  struct ktimespec ts = {ms / 1000, (i64)(ms % 1000) * 1000000};
+  sys_nanosleep(&ts, NULL);
+}
+
+static void set_handler(int sig, void (*fn)(int), u64 flags) {
+  struct ksigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.handler = (u32)(usize)fn;
+  sa.flags = flags;
+  sys_rt_sigaction(sig, &sa, NULL, 8);
+}
+
+// --- program start-up ----------------------------------------------------------------
+
+int app_main(int argc, char **argv);
+
+__attribute__((export_name("_start"))) void _start(void) {
+  if (wali_init()) wali_proc_exit(121);
+
+  int argc = (int)wali_get_argc();
+  char **argv = alloc((usize)(argc + 1) * sizeof(char *));
+  for (int i = 0; i < argc; i++) {
+    argv[i] = alloc(wali_get_argv_len((u32)i) + 1);
+    wali_copy_argv(argv[i], (u32)i);
+  }
+  argv[argc] = NULL;
+
+  // The initial environment arrives as a file of NAME=value lines.
+  char path[256];
+  char **envp = alloc(257 * sizeof(char *));
+  int envc = 0;
+  if (wali_get_init_envfile(path, sizeof path)) {
+    int fd = (int)sys_open(path, O_RDONLY, 0);
+    if (fd >= 0) {
+      struct kstat st;
+      if (sys_fstat(fd, &st) == 0 && st.size > 0) {
+        char *buf = alloc((usize)st.size + 1);
+        i64 n = sys_read(fd, buf, (usize)st.size);
+        if (n < 0) n = 0;
+        buf[n] = 0;
+        char *line = buf;
+        for (i64 i = 0; i <= n && envc < 256; i++) {
+          if (buf[i] == '\n' || (i == n && line < buf + i)) {
+            buf[i] = 0;
+            if (*line) envp[envc++] = line;
+            line = buf + i + 1;
+          }
+        }
+      }
+      sys_close(fd);
+    }
+  }
+  envp[envc] = NULL;
+  environ = envp;
+
+  exit(app_main(argc, argv));
+}
+
+#endif

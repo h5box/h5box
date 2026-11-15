@@ -1,0 +1,176 @@
+// Inodes and superblocks: the objects a filesystem is made of.
+
+import { S_IFDIR, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
+import { E, KError } from '../../shared/errno.ts';
+import type { KStat } from '../../shared/kcalls.ts';
+import type { File } from './file.ts';
+import type { Cred, Task } from '../task.ts';
+
+let nextDev = 1;
+
+export interface StatFs {
+  type: number;
+  bsize: number;
+  blocks: number;
+  bfree: number;
+  bavail: number;
+  files: number;
+  ffree: number;
+  namelen: number;
+}
+
+/** One mounted filesystem instance. */
+export abstract class SuperBlock {
+  readonly dev: number;
+  private nextIno = 2;
+  abstract readonly fstype: string;
+  abstract readonly root: Inode;
+  readOnly = false;
+
+  constructor() {
+    this.dev = nextDev++;
+  }
+
+  allocIno(): number {
+    return this.nextIno++;
+  }
+
+  abstract statfs(): StatFs;
+}
+
+export interface DirEntry {
+  name: string;
+  inode: Inode;
+}
+
+/**
+ * Base inode. Filesystems override the operations that make sense for the
+ * node type; the defaults fail the way Linux would.
+ */
+export abstract class Inode {
+  readonly sb: SuperBlock;
+  readonly ino: number;
+  mode: number;
+  uid = 0;
+  gid = 0;
+  nlink = 1;
+  rdev = 0;
+  atime: number;
+  mtime: number;
+  ctime: number;
+
+  constructor(sb: SuperBlock, mode: number, cred?: Cred) {
+    this.sb = sb;
+    this.ino = sb.allocIno();
+    this.mode = mode;
+    const now = Date.now();
+    this.atime = this.mtime = this.ctime = now;
+    if (cred) {
+      this.uid = cred.euid;
+      this.gid = cred.egid;
+    }
+  }
+
+  get size(): number {
+    return 0;
+  }
+
+  get isDir(): boolean {
+    return (this.mode & S_IFMT) === S_IFDIR;
+  }
+  get isRegular(): boolean {
+    return (this.mode & S_IFMT) === S_IFREG;
+  }
+  get isSymlink(): boolean {
+    return (this.mode & S_IFMT) === S_IFLNK;
+  }
+
+  stat(): KStat {
+    const size = this.size;
+    return {
+      dev: this.sb.dev,
+      ino: this.ino,
+      mode: this.mode,
+      nlink: this.nlink,
+      uid: this.uid,
+      gid: this.gid,
+      rdev: this.rdev,
+      size,
+      blksize: 4096,
+      blocks: Math.ceil(size / 512),
+      atime: this.atime,
+      mtime: this.mtime,
+      ctime: this.ctime,
+    };
+  }
+
+  touchModified(): void {
+    this.mtime = this.ctime = Date.now();
+  }
+
+  // --- directory operations ---------------------------------------------
+  lookup(_name: string, _task: Task | null): Inode | null {
+    throw new KError(E.NOTDIR);
+  }
+  create(_name: string, _mode: number, _cred: Cred): Inode {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  mkdir(_name: string, _mode: number, _cred: Cred): Inode {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  mknod(_name: string, _mode: number, _rdev: number, _cred: Cred): Inode {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  symlink(_name: string, _target: string, _cred: Cred): Inode {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  link(_name: string, _inode: Inode): void {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  unlink(_name: string): void {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  rmdir(_name: string): void {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  rename(_oldName: string, _newDir: Inode, _newName: string, _flags: number): void {
+    throw new KError(this.isDir ? E.PERM : E.NOTDIR);
+  }
+  readdir(_task: Task | null): DirEntry[] {
+    throw new KError(E.NOTDIR);
+  }
+
+  // --- symlinks ------------------------------------------------------------
+  readlink(_task: Task | null): string {
+    throw new KError(E.INVAL);
+  }
+  /**
+   * "Magic" links (as in /proc/<pid>/fd/N) may refer to an open file that has
+   * no path. Returning a File here makes open() reuse that file.
+   */
+  followToFile(_task: Task | null): File | null {
+    return null;
+  }
+
+  // --- regular file contents -------------------------------------------------
+  /** Makes sure lazily-loaded contents are in memory. */
+  load(): void | Promise<void> {}
+  read(_pos: number, _len: number): Uint8Array {
+    throw new KError(this.isDir ? E.ISDIR : E.INVAL);
+  }
+  write(_pos: number, _data: Uint8Array): number {
+    throw new KError(this.isDir ? E.ISDIR : E.INVAL);
+  }
+  truncate(_size: number): void {
+    throw new KError(this.isDir ? E.ISDIR : E.INVAL);
+  }
+
+  /**
+   * Creates the open file description for this inode. Device nodes, FIFOs
+   * and synthetic files override this.
+   */
+  abstract open(flags: number, task: Task | null): File | Promise<File>;
+
+  /** Called when the last link and the last open file are gone. */
+  evict(): void {}
+}

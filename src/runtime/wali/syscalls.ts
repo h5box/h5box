@@ -1,0 +1,1063 @@
+// The WALI personality: implements the `wali.*` imports of a Linux program
+// compiled to WebAssembly by translating them into kernel calls.
+//
+// Every function here takes plain JS numbers (the runtime converts i64
+// arguments) and returns a number: the syscall result, or a negative errno.
+
+import * as A from '../../shared/abi.ts';
+import { MAX_IO_BYTES, type SyscallClient } from '../../shared/channel.ts';
+import type { KValue } from '../../shared/codec.ts';
+import { utf8Encode } from '../../shared/codec.ts';
+import { E } from '../../shared/errno.ts';
+import { K, type KDirent, type KStat } from '../../shared/kcalls.ts';
+import type { Mem } from '../mem.ts';
+import * as S from './structs.ts';
+
+/** What the syscall layer needs from the process runtime. */
+export interface WaliHost {
+  readonly mem: Mem;
+  readonly sys: SyscallClient;
+  readonly pid: number;
+  readonly tid: number;
+  readonly argv: string[];
+  readonly envFile: string;
+  /** Wall-clock ms at kernel boot; origin of the monotonic clock. */
+  readonly bootTime: number;
+  readonly cpuCount: number;
+  exit(code: number): never;
+  exitThread(code: number): never;
+  /** Unwinds the current program so the worker can load the exec'd image. */
+  execUnwind(): never;
+  fork(): number;
+  setjmp(env: number, saveMask: boolean): number;
+  longjmp(env: number, value: number): never;
+  log(message: string): void;
+}
+
+export type WaliImpl = (...args: number[]) => number;
+
+const IOV_GATHER_LIMIT = 256 * 1024;
+
+export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
+  const mem = host.mem;
+  const sys = host.sys;
+  const call = (nr: number, ...args: KValue[]): KValue => sys.call(nr, ...args);
+  /** For calls whose only successful result is a number. */
+  const n = (nr: number, ...args: KValue[]): number => sys.call(nr, ...args) as number;
+  const str = (ptr: number): string => mem.cstr(ptr >>> 0);
+  const now = (): number => performance.timeOrigin + performance.now();
+  const monotonic = (): number => now() - host.bootTime;
+
+  const statTo = (r: KValue, ptr: number): number => {
+    if (typeof r === 'number') return r;
+    S.writeStat(mem, ptr >>> 0, r as unknown as KStat);
+    return 0;
+  };
+
+  const ids = (): Record<string, number> => call(K.getids) as Record<string, number>;
+
+  // --- reading and writing ---------------------------------------------------
+
+  const read = (fd: number, buf: number, count: number): number => {
+    buf >>>= 0;
+    count >>>= 0;
+    let done = 0;
+    while (done < count) {
+      const want = Math.min(count - done, MAX_IO_BYTES);
+      const r = call(K.read, fd, want);
+      if (typeof r === 'number') return done > 0 ? done : r;
+      const data = r as Uint8Array;
+      mem.u8.set(data, buf + done);
+      done += data.byteLength;
+      if (data.byteLength < want) break;
+    }
+    return done;
+  };
+
+  const write = (fd: number, buf: number, count: number): number => {
+    buf >>>= 0;
+    count >>>= 0;
+    if (count === 0) return n(K.write, fd, mem.bytes(buf, 0));
+    let done = 0;
+    while (done < count) {
+      const want = Math.min(count - done, MAX_IO_BYTES);
+      const r = n(K.write, fd, mem.bytes(buf + done, want));
+      if (r < 0) return done > 0 ? done : r;
+      done += r;
+      if (r < want) break;
+    }
+    return done;
+  };
+
+  const pread = (fd: number, buf: number, count: number, offset: number): number => {
+    buf >>>= 0;
+    count >>>= 0;
+    let done = 0;
+    while (done < count) {
+      const want = Math.min(count - done, MAX_IO_BYTES);
+      const r = call(K.pread, fd, want, offset + done);
+      if (typeof r === 'number') return done > 0 ? done : r;
+      const data = r as Uint8Array;
+      mem.u8.set(data, buf + done);
+      done += data.byteLength;
+      if (data.byteLength < want) break;
+    }
+    return done;
+  };
+
+  const pwrite = (fd: number, buf: number, count: number, offset: number): number => {
+    buf >>>= 0;
+    count >>>= 0;
+    let done = 0;
+    while (done < count) {
+      const want = Math.min(count - done, MAX_IO_BYTES);
+      const r = n(K.pwrite, fd, mem.bytes(buf + done, want), offset + done);
+      if (r < 0) return done > 0 ? done : r;
+      done += r;
+      if (r < want) break;
+    }
+    return done;
+  };
+
+  const iovecs = (iov: number, cnt: number): { base: number; len: number }[] => {
+    const out: { base: number; len: number }[] = [];
+    for (let i = 0; i < cnt; i++) {
+      const p = (iov >>> 0) + i * S.SIZEOF_IOVEC;
+      const len = mem.u32(p + 4);
+      if (len > 0) out.push({ base: mem.u32(p), len });
+    }
+    return out;
+  };
+
+  const readv = (fd: number, iov: number, cnt: number): number => {
+    const vecs = iovecs(iov, cnt);
+    let total = 0;
+    for (const v of vecs) total += v.len;
+    if (total === 0) return 0;
+    const r = call(K.read, fd, Math.min(total, MAX_IO_BYTES));
+    if (typeof r === 'number') return r;
+    const data = r as Uint8Array;
+    let off = 0;
+    for (const v of vecs) {
+      if (off >= data.byteLength) break;
+      const take = Math.min(v.len, data.byteLength - off);
+      mem.u8.set(data.subarray(off, off + take), v.base);
+      off += take;
+    }
+    return data.byteLength;
+  };
+
+  const writev = (fd: number, iov: number, cnt: number): number => {
+    const vecs = iovecs(iov, cnt);
+    let total = 0;
+    for (const v of vecs) total += v.len;
+    if (total === 0) return 0;
+    if (vecs.length === 1) return write(fd, vecs[0].base, vecs[0].len);
+    if (total <= IOV_GATHER_LIMIT) {
+      // Gather so the write is a single, atomic kernel call.
+      const tmp = new Uint8Array(total);
+      let off = 0;
+      for (const v of vecs) {
+        tmp.set(mem.bytes(v.base, v.len), off);
+        off += v.len;
+      }
+      return n(K.write, fd, tmp);
+    }
+    let done = 0;
+    for (const v of vecs) {
+      const r = write(fd, v.base, v.len);
+      if (r < 0) return done > 0 ? done : r;
+      done += r;
+      if (r < v.len) break;
+    }
+    return done;
+  };
+
+  // --- time --------------------------------------------------------------------
+
+  const clockNow = (clk: number): number | null => {
+    switch (clk) {
+      case A.CLOCK_REALTIME:
+      case A.CLOCK_REALTIME_COARSE:
+        return now();
+      case A.CLOCK_MONOTONIC:
+      case A.CLOCK_MONOTONIC_RAW:
+      case A.CLOCK_MONOTONIC_COARSE:
+      case A.CLOCK_BOOTTIME:
+        return monotonic();
+      case A.CLOCK_PROCESS_CPUTIME_ID:
+      case A.CLOCK_THREAD_CPUTIME_ID:
+        return performance.now();
+      default:
+        return null;
+    }
+  };
+
+  /** Sleeps until `deadline` (monotonic ms). Returns the ms left if interrupted. */
+  const sleepUntil = (deadline: number): number => {
+    for (;;) {
+      const left = deadline - monotonic();
+      if (left <= 0) return 0;
+      if (sys.sleep(Math.min(left, 0x7fffffff))) return Math.max(0, deadline - monotonic());
+    }
+  };
+
+  // --- polling -------------------------------------------------------------------
+
+  const poll = (fdsPtr: number, nfds: number, timeoutMs: number, mask: bigint | null): number => {
+    fdsPtr >>>= 0;
+    const fds: number[] = [];
+    const events: number[] = [];
+    for (let i = 0; i < nfds; i++) {
+      const p = fdsPtr + i * S.SIZEOF_POLLFD;
+      fds.push(mem.i32at(p));
+      events.push(mem.u16(p + 4));
+    }
+    const r = call(K.poll, fds, events, timeoutMs, mask);
+    if (typeof r === 'number') return r;
+    const revents = r as number[];
+    let ready = 0;
+    for (let i = 0; i < nfds; i++) {
+      mem.setU16(fdsPtr + i * S.SIZEOF_POLLFD + 6, revents[i]);
+      if (revents[i]) ready++;
+    }
+    return ready;
+  };
+
+  const select = (
+    nfds: number,
+    rp: number,
+    wp: number,
+    ep: number,
+    timeoutMs: number,
+    mask: bigint | null,
+  ): number => {
+    rp >>>= 0;
+    wp >>>= 0;
+    ep >>>= 0;
+    const bit = (set: number, fd: number): boolean => set !== 0 && (mem.u8[set + (fd >> 3)] & (1 << (fd & 7))) !== 0;
+    const fds: number[] = [];
+    const events: number[] = [];
+    for (let fd = 0; fd < nfds; fd++) {
+      let ev = 0;
+      if (bit(rp, fd)) ev |= A.POLLIN;
+      if (bit(wp, fd)) ev |= A.POLLOUT;
+      if (bit(ep, fd)) ev |= A.POLLPRI;
+      if (ev) {
+        fds.push(fd);
+        events.push(ev);
+      }
+    }
+    const r = call(K.poll, fds, events, timeoutMs, mask);
+    if (typeof r === 'number') return r;
+    const revents = r as number[];
+    for (const rv of revents) if (rv & A.POLLNVAL) return -E.BADF;
+    const bytes = (nfds + 7) >> 3;
+    for (const set of [rp, wp, ep]) if (set) mem.zero(set, bytes);
+    let count = 0;
+    for (let i = 0; i < fds.length; i++) {
+      const fd = fds[i];
+      const rv = revents[i];
+      const ev = events[i];
+      if (ev & A.POLLIN && rv & (A.POLLIN | A.POLLHUP | A.POLLERR)) {
+        mem.u8[rp + (fd >> 3)] |= 1 << (fd & 7);
+        count++;
+      }
+      if (ev & A.POLLOUT && rv & (A.POLLOUT | A.POLLERR)) {
+        mem.u8[wp + (fd >> 3)] |= 1 << (fd & 7);
+        count++;
+      }
+      if (ev & A.POLLPRI && rv & A.POLLPRI) {
+        mem.u8[ep + (fd >> 3)] |= 1 << (fd & 7);
+        count++;
+      }
+    }
+    return count;
+  };
+
+  // --- futex ---------------------------------------------------------------------
+
+  const futex = (uaddr: number, op: number, val: number, timeout: number, _uaddr2: number, val3: number): number => {
+    uaddr >>>= 0;
+    const cmd = op & ~(A.FUTEX_PRIVATE | A.FUTEX_CLOCK_REALTIME);
+    const index = uaddr >>> 2;
+    switch (cmd) {
+      case A.FUTEX_WAIT:
+      case A.FUTEX_WAIT_BITSET: {
+        let deadline = Infinity;
+        if (timeout >>> 0 !== 0) {
+          const ms = S.readTimespec(mem, timeout >>> 0);
+          if (cmd === A.FUTEX_WAIT) deadline = monotonic() + ms;
+          else deadline = op & A.FUTEX_CLOCK_REALTIME ? monotonic() + (ms - now()) : ms;
+        }
+        if (!(mem.memory.buffer instanceof SharedArrayBuffer)) return -E.AGAIN;
+        for (;;) {
+          if (sys.signalPending()) return -E.INTR;
+          const left = deadline - monotonic();
+          if (left <= 0) return -E.TIMEDOUT;
+          // Wait in short slices so that signals are noticed promptly.
+          const r = Atomics.wait(mem.i32, index, val, Math.min(left, 10));
+          if (r === 'ok') return 0;
+          if (r === 'not-equal') return -E.AGAIN;
+        }
+      }
+      case A.FUTEX_WAKE:
+      case A.FUTEX_WAKE_BITSET:
+        if (!(mem.memory.buffer instanceof SharedArrayBuffer)) return 0;
+        return Atomics.notify(mem.i32, index, val >>> 0 > 0x7fffffff ? Infinity : val);
+      case A.FUTEX_REQUEUE:
+      case A.FUTEX_CMP_REQUEUE:
+        if (cmd === A.FUTEX_CMP_REQUEUE && mem.i32[index] !== val3) return -E.AGAIN;
+        // Waiters cannot be moved between queues; waking them all is a
+        // correct (if less efficient) implementation.
+        return Atomics.notify(mem.i32, index, Infinity);
+      default:
+        return -E.NOSYS;
+    }
+  };
+
+  // --- ioctl -----------------------------------------------------------------------
+
+  const ioctl = (fd: number, request: number, argp: number): number => {
+    argp >>>= 0;
+    const req = request >>> 0;
+    switch (req) {
+      case A.TCGETS: {
+        const r = call(K.ioctl, fd, req, null);
+        if (typeof r === 'number') return r;
+        S.writeTermios(mem, argp, r as unknown as S.TermiosValue);
+        return 0;
+      }
+      case A.TCSETS:
+      case A.TCSETSW:
+      case A.TCSETSF:
+        return n(K.ioctl, fd, req, S.readTermios(mem, argp) as unknown as KValue);
+      case A.TIOCGWINSZ: {
+        const r = call(K.ioctl, fd, req, null);
+        if (typeof r === 'number') return r;
+        const w = r as Record<string, number>;
+        mem.setU16(argp, w.rows);
+        mem.setU16(argp + 2, w.cols);
+        mem.setU16(argp + 4, w.xpixel);
+        mem.setU16(argp + 6, w.ypixel);
+        return 0;
+      }
+      case A.TIOCSWINSZ:
+        return n(K.ioctl, fd, req, {
+          rows: mem.u16(argp),
+          cols: mem.u16(argp + 2),
+          xpixel: mem.u16(argp + 4),
+          ypixel: mem.u16(argp + 6),
+        });
+      case A.TIOCGPGRP:
+      case A.TIOCGSID:
+      case A.FIONREAD:
+      case A.TIOCOUTQ: {
+        const r = n(K.ioctl, fd, req, null);
+        if (r < 0) return r;
+        mem.setI32(argp, r);
+        return 0;
+      }
+      case A.TIOCSPGRP:
+      case A.FIONBIO:
+        return n(K.ioctl, fd, req, mem.i32at(argp));
+      default:
+        return n(K.ioctl, fd, req, argp);
+    }
+  };
+
+  // --- fcntl -----------------------------------------------------------------------
+
+  const fcntl = (fd: number, cmd: number, arg: number): number => {
+    if (cmd === A.F_GETLK || cmd === 36 /* F_OFD_GETLK */) {
+      const r = n(K.fcntl, fd, A.F_GETLK, 0);
+      if (r < 0) return r;
+      mem.setU16(arg >>> 0, A.F_UNLCK);
+      return 0;
+    }
+    if (cmd === A.F_SETLK || cmd === A.F_SETLKW || cmd === 37 || cmd === 38) return n(K.fcntl, fd, A.F_SETLK, 0);
+    return n(K.fcntl, fd, cmd, arg);
+  };
+
+  // --- timestamps ------------------------------------------------------------------
+
+  /** Converts a `struct timespec[2]` into the kernel's utimensat argument. */
+  const utimeSpec = (ptr: number): number[] | null => {
+    ptr >>>= 0;
+    if (ptr === 0) return null;
+    const one = (p: number): [number, number] => {
+      const nsec = mem.i64n(p + 8);
+      if (nsec === A.UTIME_NOW || nsec === A.UTIME_OMIT) return [0, nsec];
+      return [S.readTimespec(mem, p), 0];
+    };
+    const [at, af] = one(ptr);
+    const [mt, mf] = one(ptr + S.SIZEOF_TIMESPEC);
+    return [at, af, mt, mf];
+  };
+
+  const utimeVals = (ptr: number): number[] | null => {
+    ptr >>>= 0;
+    if (ptr === 0) return null;
+    return [S.readTimeval(mem, ptr), 0, S.readTimeval(mem, ptr + S.SIZEOF_TIMEVAL), 0];
+  };
+
+  // --- sockets -----------------------------------------------------------------------
+
+  const sockaddrArg = (ptr: number, len: number): KValue => S.readSockaddr(mem, ptr >>> 0, len >>> 0) as unknown as KValue;
+
+  const accept = (fd: number, addr: number, lenPtr: number, flags: number): number => {
+    const r = call(K.accept, fd, flags);
+    if (typeof r === 'number') return r;
+    const res = r as { fd: number; addr: S.SockAddr | null };
+    S.writeSockaddr(mem, addr >>> 0, lenPtr >>> 0, res.addr);
+    return res.fd;
+  };
+
+  const recvfrom = (fd: number, buf: number, len: number, flags: number, addr: number, lenPtr: number): number => {
+    const r = call(K.recvfrom, fd, Math.min(len >>> 0, MAX_IO_BYTES), flags);
+    if (typeof r === 'number') return r;
+    const res = r as { data: Uint8Array; addr: S.SockAddr | null };
+    mem.u8.set(res.data, buf >>> 0);
+    S.writeSockaddr(mem, addr >>> 0, lenPtr >>> 0, res.addr);
+    return res.data.byteLength;
+  };
+
+  const sendto = (fd: number, buf: number, len: number, flags: number, addr: number, addrlen: number): number => {
+    const size = Math.min(len >>> 0, MAX_IO_BYTES);
+    return n(K.sendto, fd, mem.bytes(buf >>> 0, size), flags, sockaddrArg(addr, addrlen));
+  };
+
+  const sendmsg = (fd: number, msg: number, flags: number): number => {
+    msg >>>= 0;
+    const name = mem.u32(msg);
+    const namelen = mem.u32(msg + 4);
+    const vecs = iovecs(mem.u32(msg + 8), mem.i32at(msg + 12));
+    let total = 0;
+    for (const v of vecs) total += v.len;
+    total = Math.min(total, MAX_IO_BYTES);
+    const tmp = new Uint8Array(total);
+    let off = 0;
+    for (const v of vecs) {
+      const take = Math.min(v.len, total - off);
+      tmp.set(mem.bytes(v.base, take), off);
+      off += take;
+      if (off >= total) break;
+    }
+    return n(K.sendto, fd, tmp, flags, sockaddrArg(name, namelen));
+  };
+
+  const recvmsg = (fd: number, msg: number, flags: number): number => {
+    msg >>>= 0;
+    const vecs = iovecs(mem.u32(msg + 8), mem.i32at(msg + 12));
+    let total = 0;
+    for (const v of vecs) total += v.len;
+    const r = call(K.recvfrom, fd, Math.min(total, MAX_IO_BYTES), flags);
+    if (typeof r === 'number') return r;
+    const res = r as { data: Uint8Array; addr: S.SockAddr | null };
+    let off = 0;
+    for (const v of vecs) {
+      if (off >= res.data.byteLength) break;
+      const take = Math.min(v.len, res.data.byteLength - off);
+      mem.u8.set(res.data.subarray(off, off + take), v.base);
+      off += take;
+    }
+    if (mem.u32(msg) !== 0) S.writeSockaddr(mem, mem.u32(msg), msg + 4, res.addr);
+    mem.setU32(msg + 24, 0); // no control data
+    mem.setI32(msg + 32, 0); // msg_flags
+    return res.data.byteLength;
+  };
+
+  const sockname = (nr: number, fd: number, addr: number, lenPtr: number): number => {
+    const r = call(nr, fd);
+    if (typeof r === 'number') return r;
+    S.writeSockaddr(mem, addr >>> 0, lenPtr >>> 0, r as unknown as S.SockAddr);
+    return 0;
+  };
+
+  // --- epoll -------------------------------------------------------------------------
+
+  const epollWait = (epfd: number, events: number, max: number, timeout: number, mask: bigint | null): number => {
+    events >>>= 0;
+    if (max <= 0) return -E.INVAL;
+    const r = call(K.epoll_wait, epfd, max, timeout, mask);
+    if (typeof r === 'number') return r;
+    const list = r as { events: number; data: bigint }[];
+    for (let i = 0; i < list.length; i++) {
+      const p = events + i * 12;
+      mem.setU32(p, list[i].events);
+      mem.setU64(p + 4, list[i].data);
+    }
+    return list.length;
+  };
+
+  // --- resource limits ---------------------------------------------------------------
+
+  const prlimit = (pid: number, resource: number, newPtr: number, oldPtr: number): number => {
+    newPtr >>>= 0;
+    oldPtr >>>= 0;
+    const r = call(
+      K.prlimit,
+      pid,
+      resource,
+      newPtr ? mem.u64(newPtr) : null,
+      newPtr ? mem.u64(newPtr + 8) : null,
+    );
+    if (typeof r === 'number') return r;
+    const old = r as { cur: bigint; max: bigint };
+    if (oldPtr) {
+      mem.setU64(oldPtr, old.cur);
+      mem.setU64(oldPtr + 8, old.max);
+    }
+    return 0;
+  };
+
+  const sigset = (ptr: number): bigint | null => (ptr >>> 0 === 0 ? null : mem.u64(ptr >>> 0));
+
+  const impl: Record<string, WaliImpl> = {
+    // --- WALI auxiliary functions ----------------------------------------------
+    __init: () => 0,
+    __deinit: () => 0,
+    __proc_exit: (code) => host.exit(code),
+    __cl_get_argc: () => host.argv.length,
+    __cl_get_argv_len: (i) => (i >>> 0 < host.argv.length ? utf8Encode(host.argv[i]).byteLength : 0),
+    __cl_copy_argv: (buf, i) => {
+      if (i >>> 0 >= host.argv.length) return -1;
+      const bytes = utf8Encode(host.argv[i]);
+      mem.u8.set(bytes, buf >>> 0);
+      mem.u8[(buf >>> 0) + bytes.byteLength] = 0;
+      return 0;
+    },
+    __get_init_envfile: (buf, size) => (mem.writeCstr(buf >>> 0, host.envFile, size >>> 0) > 0 ? 1 : 0),
+    __wasm_thread_spawn: (fn, arg) => n(K.thread_spawn, fn >>> 0, arg >>> 0),
+    setjmp: (env) => host.setjmp(env >>> 0, false),
+    _setjmp: (env) => host.setjmp(env >>> 0, false),
+    sigsetjmp: (env, save) => host.setjmp(env >>> 0, save !== 0),
+    longjmp: (env, val) => host.longjmp(env >>> 0, val),
+    _longjmp: (env, val) => host.longjmp(env >>> 0, val),
+    siglongjmp: (env, val) => host.longjmp(env >>> 0, val),
+    __restore: () => 0,
+    __restore_rt: () => 0,
+
+    // --- files -------------------------------------------------------------------
+    SYS_read: read,
+    SYS_write: write,
+    SYS_pread64: pread,
+    SYS_pwrite64: pwrite,
+    SYS_readv: readv,
+    SYS_writev: writev,
+    SYS_preadv: (fd, iov, cnt, offset) => {
+      let done = 0;
+      for (const v of iovecs(iov, cnt)) {
+        const r = pread(fd, v.base, v.len, offset + done);
+        if (r < 0) return done > 0 ? done : r;
+        done += r;
+        if (r < v.len) break;
+      }
+      return done;
+    },
+    SYS_pwritev: (fd, iov, cnt, offset) => {
+      let done = 0;
+      for (const v of iovecs(iov, cnt)) {
+        const r = pwrite(fd, v.base, v.len, offset + done);
+        if (r < 0) return done > 0 ? done : r;
+        done += r;
+        if (r < v.len) break;
+      }
+      return done;
+    },
+    SYS_open: (path, flags, mode) => n(K.openat, A.AT_FDCWD, str(path), flags, mode),
+    SYS_openat: (dirfd, path, flags, mode) => n(K.openat, dirfd, str(path), flags, mode),
+    SYS_creat: (path, mode) => n(K.openat, A.AT_FDCWD, str(path), A.O_CREAT | A.O_WRONLY | A.O_TRUNC, mode),
+    SYS_close: (fd) => n(K.close, fd),
+    SYS_lseek: (fd, offset, whence) => n(K.lseek, fd, offset, whence),
+    SYS_stat: (path, buf) => statTo(call(K.fstatat, A.AT_FDCWD, str(path), 0), buf),
+    SYS_lstat: (path, buf) => statTo(call(K.fstatat, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW), buf),
+    SYS_fstat: (fd, buf) => statTo(call(K.fstat, fd), buf),
+    SYS_newfstatat: (dirfd, path, buf, flags) => statTo(call(K.fstatat, dirfd, str(path), flags), buf),
+    SYS_statx: (dirfd, path, flags, _mask, buf) => {
+      const r = call(K.fstatat, dirfd, str(path), flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
+      if (typeof r === 'number') return r;
+      S.writeStatx(mem, buf >>> 0, r as unknown as KStat);
+      return 0;
+    },
+    SYS_getdents64: (fd, dirp, count) => {
+      const r = call(K.getdents, fd, count >>> 0);
+      if (typeof r === 'number') return r;
+      return S.writeDirents(mem, dirp >>> 0, r as unknown as KDirent[]);
+    },
+    SYS_access: (path, mode) => n(K.faccessat, A.AT_FDCWD, str(path), mode, 0),
+    SYS_faccessat: (dirfd, path, mode) => n(K.faccessat, dirfd, str(path), mode, 0),
+    SYS_faccessat2: (dirfd, path, mode, flags) => n(K.faccessat, dirfd, str(path), mode, flags),
+    SYS_readlink: (path, buf, size) => impl.SYS_readlinkat(A.AT_FDCWD, path, buf, size),
+    SYS_readlinkat: (dirfd, path, buf, size) => {
+      const r = call(K.readlinkat, dirfd, str(path));
+      if (typeof r === 'number') return r;
+      const bytes = utf8Encode(r as string);
+      const len = Math.min(bytes.byteLength, size >>> 0);
+      mem.u8.set(bytes.subarray(0, len), buf >>> 0);
+      return len;
+    },
+    SYS_mkdir: (path, mode) => n(K.mkdirat, A.AT_FDCWD, str(path), mode),
+    SYS_mkdirat: (dirfd, path, mode) => n(K.mkdirat, dirfd, str(path), mode),
+    SYS_mknod: (path, mode, dev) => n(K.mknodat, A.AT_FDCWD, str(path), mode, dev),
+    SYS_mknodat: (dirfd, path, mode, dev) => n(K.mknodat, dirfd, str(path), mode, dev),
+    SYS_rmdir: (path) => n(K.unlinkat, A.AT_FDCWD, str(path), A.AT_REMOVEDIR),
+    SYS_unlink: (path) => n(K.unlinkat, A.AT_FDCWD, str(path), 0),
+    SYS_unlinkat: (dirfd, path, flags) => n(K.unlinkat, dirfd, str(path), flags),
+    SYS_rename: (oldp, newp) => n(K.renameat, A.AT_FDCWD, str(oldp), A.AT_FDCWD, str(newp), 0),
+    SYS_renameat: (od, oldp, nd, newp) => n(K.renameat, od, str(oldp), nd, str(newp), 0),
+    SYS_renameat2: (od, oldp, nd, newp, flags) => n(K.renameat, od, str(oldp), nd, str(newp), flags),
+    SYS_link: (oldp, newp) => n(K.linkat, A.AT_FDCWD, str(oldp), A.AT_FDCWD, str(newp), 0),
+    SYS_linkat: (od, oldp, nd, newp, flags) => n(K.linkat, od, str(oldp), nd, str(newp), flags),
+    SYS_symlink: (target, path) => n(K.symlinkat, str(target), A.AT_FDCWD, str(path)),
+    SYS_symlinkat: (target, dirfd, path) => n(K.symlinkat, str(target), dirfd, str(path)),
+    SYS_chmod: (path, mode) => n(K.fchmodat, A.AT_FDCWD, str(path), mode, 0),
+    SYS_fchmod: (fd, mode) => n(K.fchmod, fd, mode),
+    SYS_fchmodat: (dirfd, path, mode, flags) => n(K.fchmodat, dirfd, str(path), mode, flags | 0),
+    SYS_chown: (path, uid, gid) => n(K.fchownat, A.AT_FDCWD, str(path), uid, gid, 0),
+    SYS_lchown: (path, uid, gid) => n(K.fchownat, A.AT_FDCWD, str(path), uid, gid, A.AT_SYMLINK_NOFOLLOW),
+    SYS_fchown: (fd, uid, gid) => n(K.fchown, fd, uid, gid),
+    SYS_fchownat: (dirfd, path, uid, gid, flags) => n(K.fchownat, dirfd, str(path), uid, gid, flags),
+    SYS_utimensat: (dirfd, path, times, flags) =>
+      n(K.utimensat, dirfd, path >>> 0 === 0 ? null : str(path), utimeSpec(times), flags),
+    SYS_utimes: (path, times) => n(K.utimensat, A.AT_FDCWD, str(path), utimeVals(times), 0),
+    SYS_futimesat: (dirfd, path, times) =>
+      n(K.utimensat, dirfd, path >>> 0 === 0 ? null : str(path), utimeVals(times), 0),
+    SYS_utime: (path, buf) => {
+      const p = buf >>> 0;
+      const times = p ? [mem.i64n(p) * 1000, 0, mem.i64n(p + 8) * 1000, 0] : null;
+      return n(K.utimensat, A.AT_FDCWD, str(path), times, 0);
+    },
+    SYS_truncate: (path, len) => n(K.truncate, str(path), len),
+    SYS_ftruncate: (fd, len) => n(K.ftruncate, fd, len),
+    SYS_fallocate: (fd, mode, offset, len) => n(K.fallocate, fd, mode, offset, len),
+    SYS_fsync: (fd) => n(K.fsync, fd),
+    SYS_fdatasync: (fd) => n(K.fsync, fd),
+    SYS_sync: () => 0,
+    SYS_syncfs: () => 0,
+    SYS_fadvise: () => 0,
+    SYS_fadvise64: () => 0,
+    SYS_flock: (fd, op) => n(K.flock, fd, op),
+    SYS_statfs: (path, buf) => writeStatfs(call(K.statfs, str(path)), buf),
+    SYS_fstatfs: (fd, buf) => writeStatfs(call(K.fstatfs, fd), buf),
+    SYS_chdir: (path) => n(K.chdir, str(path)),
+    SYS_fchdir: (fd) => n(K.fchdir, fd),
+    SYS_chroot: (path) => n(K.chroot, str(path)),
+    SYS_getcwd: (buf, size) => {
+      const r = call(K.getcwd);
+      if (typeof r === 'number') return r;
+      const len = mem.writeCstr(buf >>> 0, r as string, size >>> 0);
+      return len < 0 ? -E.RANGE : len;
+    },
+    SYS_umask: (mask) => n(K.umask, mask),
+    SYS_dup: (fd) => n(K.dup, fd),
+    SYS_dup2: (oldfd, newfd) => {
+      if (oldfd === newfd) {
+        const r = n(K.fcntl, oldfd, A.F_GETFD, 0);
+        return r < 0 ? r : newfd;
+      }
+      return n(K.dup3, oldfd, newfd, 0);
+    },
+    SYS_dup3: (oldfd, newfd, flags) => n(K.dup3, oldfd, newfd, flags),
+    SYS_fcntl: fcntl,
+    SYS_ioctl: ioctl,
+    SYS_pipe: (fds) => impl.SYS_pipe2(fds, 0),
+    SYS_pipe2: (fds, flags) => {
+      const r = call(K.pipe2, flags);
+      if (typeof r === 'number') return r;
+      const pair = r as number[];
+      mem.setI32(fds >>> 0, pair[0]);
+      mem.setI32((fds >>> 0) + 4, pair[1]);
+      return 0;
+    },
+    SYS_getxattr: () => -E.NODATA,
+    SYS_lgetxattr: () => -E.NODATA,
+    SYS_fgetxattr: () => -E.NODATA,
+    SYS_listxattr: () => 0,
+    SYS_llistxattr: () => 0,
+    SYS_flistxattr: () => 0,
+    SYS_setxattr: () => -E.OPNOTSUPP,
+    SYS_lsetxattr: () => -E.OPNOTSUPP,
+    SYS_fsetxattr: () => -E.OPNOTSUPP,
+    SYS_removexattr: () => -E.OPNOTSUPP,
+
+    // --- polling -------------------------------------------------------------------
+    SYS_poll: (fds, nfds, timeout) => poll(fds, nfds, timeout, null),
+    SYS_ppoll: (fds, nfds, tmo, mask) =>
+      poll(fds, nfds, tmo >>> 0 === 0 ? -1 : S.readTimespec(mem, tmo >>> 0), sigset(mask)),
+    SYS_select: (nfds, r, w, e, tv) => select(nfds, r, w, e, tv >>> 0 === 0 ? -1 : S.readTimeval(mem, tv >>> 0), null),
+    SYS_pselect6: (nfds, r, w, e, ts, sig) => {
+      let mask: bigint | null = null;
+      const sp = sig >>> 0;
+      if (sp !== 0) mask = sigset(mem.u32(sp));
+      return select(nfds, r, w, e, ts >>> 0 === 0 ? -1 : S.readTimespec(mem, ts >>> 0), mask);
+    },
+    SYS_epoll_create: () => n(K.epoll_create, 0),
+    SYS_epoll_create1: (flags) => n(K.epoll_create, flags),
+    SYS_epoll_ctl: (epfd, op, fd, ev) => {
+      const p = ev >>> 0;
+      return n(K.epoll_ctl, epfd, op, fd, p ? mem.u32(p) : 0, p ? mem.u64(p + 4) : 0n);
+    },
+    SYS_epoll_wait: (epfd, ev, max, timeout) => epollWait(epfd, ev, max, timeout, null),
+    SYS_epoll_pwait: (epfd, ev, max, timeout, mask) => epollWait(epfd, ev, max, timeout, sigset(mask)),
+    SYS_eventfd: (init) => n(K.eventfd, init >>> 0, 0),
+    SYS_eventfd2: (init, flags) => n(K.eventfd, init >>> 0, flags),
+
+    // --- memory ----------------------------------------------------------------------
+    SYS_mmap: (addr, len, prot, flags, fd, offset) => {
+      const r = n(K.mmap, addr >>> 0, len >>> 0, prot, flags, fd, offset);
+      mem.refresh();
+      return r;
+    },
+    SYS_munmap: (addr, len) => n(K.munmap, addr >>> 0, len >>> 0),
+    SYS_mremap: (addr, oldLen, newLen, flags) => {
+      const r = n(K.mremap, addr >>> 0, oldLen >>> 0, newLen >>> 0, flags);
+      mem.refresh();
+      return r;
+    },
+    SYS_msync: (addr, len) => n(K.msync, addr >>> 0, len >>> 0),
+    // The break never moves: libc falls back to mmap for all allocations.
+    SYS_brk: () => 0,
+    SYS_mprotect: () => 0,
+    SYS_madvise: () => 0,
+    SYS_mlock: () => 0,
+    SYS_munlock: () => 0,
+    SYS_mlockall: () => 0,
+    SYS_munlockall: () => 0,
+    SYS_mincore: () => -E.NOSYS,
+
+    // --- processes -------------------------------------------------------------------
+    SYS_getpid: () => host.pid,
+    SYS_gettid: () => host.tid,
+    SYS_getppid: () => ids().ppid,
+    SYS_getuid: () => ids().uid,
+    SYS_geteuid: () => ids().euid,
+    SYS_getgid: () => ids().gid,
+    SYS_getegid: () => ids().egid,
+    SYS_getpgrp: () => ids().pgid,
+    SYS_getpgid: (pid) => n(K.getpgid, pid),
+    SYS_getsid: (pid) => n(K.getsid, pid),
+    SYS_setpgid: (pid, pgid) => n(K.setpgid, pid, pgid),
+    SYS_setsid: () => n(K.setsid),
+    SYS_setuid: (uid) => n(K.setids, 'setuid', uid, -1, -1),
+    SYS_setgid: (gid) => n(K.setids, 'setgid', gid, -1, -1),
+    SYS_setreuid: (r, e) => n(K.setids, 'setreuid', r, e, -1),
+    SYS_setregid: (r, e) => n(K.setids, 'setregid', r, e, -1),
+    SYS_setresuid: (r, e, s) => n(K.setids, 'setresuid', r, e, s),
+    SYS_setresgid: (r, e, s) => n(K.setids, 'setresgid', r, e, s),
+    SYS_setfsuid: () => ids().euid,
+    SYS_setfsgid: () => ids().egid,
+    SYS_getresuid: (r, e, s) => {
+      const i = ids();
+      mem.setU32(r >>> 0, i.uid);
+      mem.setU32(e >>> 0, i.euid);
+      mem.setU32(s >>> 0, i.suid);
+      return 0;
+    },
+    SYS_getresgid: (r, e, s) => {
+      const i = ids();
+      mem.setU32(r >>> 0, i.gid);
+      mem.setU32(e >>> 0, i.egid);
+      mem.setU32(s >>> 0, i.sgid);
+      return 0;
+    },
+    SYS_getgroups: (size, list) => {
+      const groups = call(K.getgroups) as number[];
+      if (size === 0) return groups.length;
+      if (size < groups.length) return -E.INVAL;
+      for (let i = 0; i < groups.length; i++) mem.setU32((list >>> 0) + i * 4, groups[i]);
+      return groups.length;
+    },
+    SYS_setgroups: (size, list) => {
+      const groups: number[] = [];
+      for (let i = 0; i < size; i++) groups.push(mem.u32((list >>> 0) + i * 4));
+      return n(K.setgroups, groups);
+    },
+    SYS_fork: () => host.fork(),
+    SYS_vfork: () => host.fork(),
+    SYS_execve: (path, argv, envp) => {
+      const r = call(K.execve, str(path), mem.cstrArray(argv >>> 0), mem.cstrArray(envp >>> 0));
+      if (typeof r === 'number') return r;
+      return host.execUnwind();
+    },
+    SYS_exit: (code) => host.exitThread(code),
+    SYS_exit_group: (code) => host.exit(code),
+    SYS_wait4: (pid, statusPtr, options, rusage) => {
+      const r = call(K.wait4, pid, options);
+      if (typeof r === 'number') return r;
+      const res = r as { pid: number; status: number };
+      if (res.pid > 0 && statusPtr >>> 0 !== 0) mem.setI32(statusPtr >>> 0, res.status);
+      if (rusage >>> 0 !== 0) mem.zero(rusage >>> 0, S.SIZEOF_RUSAGE);
+      return res.pid;
+    },
+    SYS_kill: (pid, sig) => n(K.kill, pid, sig),
+    SYS_tkill: (tid, sig) => n(K.tkill, tid, sig),
+    SYS_tgkill: (_tgid, tid, sig) => n(K.tkill, tid, sig),
+    SYS_set_tid_address: (ptr) => n(K.set_tid_address, ptr >>> 0),
+    SYS_set_robust_list: () => 0,
+    SYS_get_robust_list: () => -E.NOSYS,
+    SYS_prctl: (option, arg2) => {
+      if (option === A.PR_SET_NAME) return n(K.prctl, option, str(arg2));
+      if (option === A.PR_GET_NAME) {
+        const r = call(K.prctl, option, null);
+        if (typeof r === 'number') return r;
+        mem.writeCstr(arg2 >>> 0, (r as string).slice(0, 15), 16);
+        return 0;
+      }
+      return n(K.prctl, option, arg2);
+    },
+    SYS_uname: (buf) => {
+      const r = call(K.uname) as Record<string, string>;
+      const p = buf >>> 0;
+      const fields = ['sysname', 'nodename', 'release', 'version', 'machine', 'domainname'];
+      for (let i = 0; i < fields.length; i++) S.writeUtsField(mem, p + i * S.UTS_FIELD, r[fields[i]]);
+      return 0;
+    },
+    SYS_sysinfo: (buf) => {
+      const r = call(K.sysinfo) as Record<string, number>;
+      const p = buf >>> 0;
+      mem.zero(p, S.SIZEOF_SYSINFO);
+      mem.setI64(p, r.uptime);
+      mem.setU64(p + 32, r.totalram);
+      mem.setU64(p + 40, r.freeram);
+      mem.setU16(p + 80, r.procs);
+      mem.setU32(p + 104, 1);
+      return 0;
+    },
+    SYS_getrusage: (_who, buf) => {
+      mem.zero(buf >>> 0, S.SIZEOF_RUSAGE);
+      S.writeTimeval(mem, buf >>> 0, performance.now());
+      return 0;
+    },
+    SYS_times: (buf) => {
+      const p = buf >>> 0;
+      const ticks = Math.floor(performance.now() / 10);
+      if (p) {
+        mem.zero(p, 32);
+        mem.setI64(p, ticks);
+      }
+      return Math.floor(monotonic() / 10);
+    },
+    SYS_getrlimit: (resource, buf) => prlimit(0, resource, 0, buf),
+    SYS_setrlimit: (resource, buf) => prlimit(0, resource, buf, 0),
+    SYS_prlimit64: prlimit,
+    SYS_sched_yield: () => 0,
+    SYS_sched_getaffinity: (_pid, size, mask) => {
+      const p = mask >>> 0;
+      const bytes = Math.min(size >>> 0, 8);
+      mem.zero(p, bytes);
+      const cpus = Math.max(1, Math.min(host.cpuCount, bytes * 8));
+      for (let i = 0; i < cpus; i++) mem.u8[p + (i >> 3)] |= 1 << (i & 7);
+      return bytes;
+    },
+    SYS_sched_setaffinity: () => 0,
+    SYS_sched_setscheduler: () => 0,
+    SYS_sched_getscheduler: () => 0,
+    SYS_sched_setparam: () => 0,
+    SYS_sched_getparam: (_pid, param) => {
+      mem.setI32(param >>> 0, 0);
+      return 0;
+    },
+    SYS_sched_get_priority_max: () => 0,
+    SYS_sched_get_priority_min: () => 0,
+    SYS_getpriority: () => 20,
+    SYS_setpriority: () => 0,
+    SYS_personality: () => 0,
+    SYS_capget: () => -E.NOSYS,
+    SYS_capset: () => -E.NOSYS,
+
+    // --- signals ---------------------------------------------------------------------
+    SYS_rt_sigaction: (sig, act, oldact) => {
+      const a = act >>> 0;
+      const r = call(K.sigaction, sig, a ? (S.readKSigaction(mem, a) as unknown as KValue) : null);
+      if (typeof r === 'number') return r;
+      if (oldact >>> 0 !== 0) S.writeKSigaction(mem, oldact >>> 0, r as unknown as S.KSigaction);
+      return 0;
+    },
+    SYS_rt_sigprocmask: (how, set, oldset) => {
+      const r = call(K.sigprocmask, how, sigset(set));
+      if (typeof r === 'number') return r;
+      if (oldset >>> 0 !== 0) mem.setU64(oldset >>> 0, r as bigint);
+      return 0;
+    },
+    SYS_rt_sigpending: (set) => {
+      mem.setU64(set >>> 0, call(K.sigpending) as bigint);
+      return 0;
+    },
+    SYS_rt_sigsuspend: (mask) => n(K.sigsuspend, mem.u64(mask >>> 0)),
+    SYS_rt_sigreturn: () => 0,
+    SYS_rt_sigtimedwait: () => -E.NOSYS,
+    SYS_rt_sigqueueinfo: () => -E.NOSYS,
+    SYS_sigaltstack: (ss, old) => {
+      const s = ss >>> 0;
+      const r = call(
+        K.sigaltstack,
+        s ? { sp: mem.u32(s), flags: mem.i32at(s + 4), size: mem.u32(s + 8) } : null,
+      );
+      if (typeof r === 'number') return r;
+      const o = old >>> 0;
+      if (o) {
+        const prev = r as { sp: number; flags: number; size: number };
+        mem.setU32(o, prev.sp);
+        mem.setI32(o + 4, prev.flags);
+        mem.setU32(o + 8, prev.size);
+      }
+      return 0;
+    },
+    SYS_pause: () => n(K.pause),
+    SYS_setitimer: (which, newv, oldv) => {
+      const p = newv >>> 0;
+      const interval = p ? S.readTimeval(mem, p) : 0;
+      const value = p ? S.readTimeval(mem, p + S.SIZEOF_TIMEVAL) : 0;
+      const r = call(K.setitimer, which, value, interval);
+      if (typeof r === 'number') return r;
+      const o = oldv >>> 0;
+      if (o) {
+        const prev = r as { interval: number; value: number };
+        S.writeTimeval(mem, o, prev.interval);
+        S.writeTimeval(mem, o + S.SIZEOF_TIMEVAL, prev.value);
+      }
+      return 0;
+    },
+    SYS_getitimer: (which, cur) => {
+      const r = call(K.getitimer, which);
+      if (typeof r === 'number') return r;
+      const prev = r as { interval: number; value: number };
+      S.writeTimeval(mem, cur >>> 0, prev.interval);
+      S.writeTimeval(mem, (cur >>> 0) + S.SIZEOF_TIMEVAL, prev.value);
+      return 0;
+    },
+    SYS_alarm: (seconds) => {
+      const r = call(K.setitimer, A.ITIMER_REAL, (seconds >>> 0) * 1000, 0);
+      if (typeof r === 'number') return r;
+      return Math.ceil((r as { value: number }).value / 1000);
+    },
+    SYS_signalfd: () => -E.NOSYS,
+    SYS_signalfd4: () => -E.NOSYS,
+    SYS_timerfd_create: () => -E.NOSYS,
+    SYS_timerfd_settime: () => -E.NOSYS,
+    SYS_timerfd_gettime: () => -E.NOSYS,
+    SYS_timer_create: () => -E.NOSYS,
+
+    // --- time ------------------------------------------------------------------------
+    SYS_clock_gettime: (clk, ts) => {
+      const t = clockNow(clk);
+      if (t === null) return -E.INVAL;
+      S.writeTimespec(mem, ts >>> 0, t);
+      return 0;
+    },
+    SYS_clock_getres: (clk, ts) => {
+      if (clockNow(clk) === null) return -E.INVAL;
+      if (ts >>> 0 !== 0) {
+        mem.setI64(ts >>> 0, 0);
+        mem.setI64((ts >>> 0) + 8, 1000);
+      }
+      return 0;
+    },
+    SYS_gettimeofday: (tv, tz) => {
+      if (tv >>> 0 !== 0) S.writeTimeval(mem, tv >>> 0, now());
+      if (tz >>> 0 !== 0) mem.zero(tz >>> 0, 8);
+      return 0;
+    },
+    SYS_time: (tloc) => {
+      const t = Math.floor(now() / 1000);
+      if (tloc >>> 0 !== 0) mem.setI64(tloc >>> 0, t);
+      return t;
+    },
+    SYS_nanosleep: (req, rem) => {
+      const ms = S.readTimespec(mem, req >>> 0);
+      if (ms < 0) return -E.INVAL;
+      const left = sleepUntil(monotonic() + ms);
+      if (left > 0 || sys.signalPending()) {
+        if (rem >>> 0 !== 0) S.writeTimespec(mem, rem >>> 0, left);
+        return -E.INTR;
+      }
+      return 0;
+    },
+    SYS_clock_nanosleep: (clk, flags, req, rem) => {
+      const base = clockNow(clk);
+      if (base === null) return -E.INVAL;
+      const ms = S.readTimespec(mem, req >>> 0);
+      const deadline = flags & A.TIMER_ABSTIME ? monotonic() + (ms - base) : monotonic() + ms;
+      const left = sleepUntil(deadline);
+      if (left > 0 || sys.signalPending()) {
+        if (rem >>> 0 !== 0 && !(flags & A.TIMER_ABSTIME)) S.writeTimespec(mem, rem >>> 0, left);
+        return -E.INTR;
+      }
+      return 0;
+    },
+    SYS_futex: futex,
+    SYS_getrandom: (buf, len) => {
+      const size = len >>> 0;
+      const tmp = new Uint8Array(Math.min(size, 65536));
+      for (let off = 0; off < size; off += tmp.byteLength) {
+        const chunk = Math.min(tmp.byteLength, size - off);
+        const view = chunk === tmp.byteLength ? tmp : tmp.subarray(0, chunk);
+        crypto.getRandomValues(view);
+        mem.u8.set(view, (buf >>> 0) + off);
+      }
+      return size;
+    },
+
+    // --- sockets ---------------------------------------------------------------------
+    SYS_socket: (domain, type, protocol) => n(K.socket, domain, type, protocol),
+    SYS_socketpair: (domain, type, protocol, sv) => {
+      const r = call(K.socketpair, domain, type, protocol);
+      if (typeof r === 'number') return r;
+      const pair = r as number[];
+      mem.setI32(sv >>> 0, pair[0]);
+      mem.setI32((sv >>> 0) + 4, pair[1]);
+      return 0;
+    },
+    SYS_bind: (fd, addr, len) => n(K.bind, fd, sockaddrArg(addr, len)),
+    SYS_connect: (fd, addr, len) => n(K.connect, fd, sockaddrArg(addr, len)),
+    SYS_listen: (fd, backlog) => n(K.listen, fd, backlog),
+    SYS_accept: (fd, addr, len) => accept(fd, addr, len, 0),
+    SYS_accept4: (fd, addr, len, flags) => accept(fd, addr, len, flags),
+    SYS_sendto: sendto,
+    SYS_recvfrom: recvfrom,
+    SYS_sendmsg: sendmsg,
+    SYS_recvmsg: recvmsg,
+    SYS_shutdown: (fd, how) => n(K.shutdown, fd, how),
+    SYS_getsockname: (fd, addr, len) => sockname(K.getsockname, fd, addr, len),
+    SYS_getpeername: (fd, addr, len) => sockname(K.getpeername, fd, addr, len),
+    SYS_setsockopt: (fd, level, name, val, len) =>
+      n(K.setsockopt, fd, level, name, len >>> 0 >= 4 ? mem.i32at(val >>> 0) : 0),
+    SYS_getsockopt: (fd, level, name, val, lenPtr) => {
+      const r = n(K.getsockopt, fd, level, name);
+      if (r < 0) return r;
+      const lp = lenPtr >>> 0;
+      if (val >>> 0 !== 0 && lp !== 0 && mem.u32(lp) >= 4) {
+        mem.setI32(val >>> 0, r);
+        mem.setU32(lp, 4);
+      }
+      return 0;
+    },
+  };
+
+  function writeStatfs(r: KValue, buf: number): number {
+    if (typeof r === 'number') return r;
+    const s = r as Record<string, number>;
+    const p = buf >>> 0;
+    mem.zero(p, S.SIZEOF_STATFS);
+    mem.setU64(p, s.type);
+    mem.setU64(p + 8, s.bsize);
+    mem.setU64(p + 16, s.blocks);
+    mem.setU64(p + 24, s.bfree);
+    mem.setU64(p + 32, s.bavail);
+    mem.setU64(p + 40, s.files);
+    mem.setU64(p + 48, s.ffree);
+    mem.setU64(p + 64, s.namelen);
+    mem.setU64(p + 72, s.bsize);
+    return 0;
+  }
+
+  return impl;
+}
+
+/** Syscalls that are transparently restarted after a SA_RESTART handler. */
+export const RESTARTABLE = new Set([
+  'SYS_read', 'SYS_readv', 'SYS_write', 'SYS_writev', 'SYS_pread64', 'SYS_pwrite64', 'SYS_open',
+  'SYS_openat', 'SYS_wait4', 'SYS_ioctl', 'SYS_accept', 'SYS_accept4', 'SYS_connect', 'SYS_recvfrom',
+  'SYS_recvmsg', 'SYS_sendto', 'SYS_sendmsg', 'SYS_futex', 'SYS_flock', 'SYS_fcntl',
+]);

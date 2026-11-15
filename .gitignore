@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.test-build/
+demo/public/apps/
+*.log
+.DS_Store

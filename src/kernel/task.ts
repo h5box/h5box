@@ -1,0 +1,231 @@
+// Processes (thread groups) and tasks (threads).
+
+import { NSIG, SIG_DFL } from '../shared/abi.ts';
+import type { SyscallServer } from '../shared/channel.ts';
+import { E, KError } from '../shared/errno.ts';
+import type { File, Path } from './fs/file.ts';
+import type { Mm } from './mm.ts';
+import type { WorkerLike } from './platform.ts';
+import type { Tty } from './tty.ts';
+import { WaitQueue, type Sleeper, type Waiter } from './wait.ts';
+import type { ExecImage } from './loader.ts';
+
+export interface Cred {
+  uid: number;
+  euid: number;
+  suid: number;
+  gid: number;
+  egid: number;
+  sgid: number;
+  groups: number[];
+}
+
+export function rootCred(): Cred {
+  return { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: [0] };
+}
+
+/** Per-process filesystem context (root, cwd, umask). */
+export interface FsContext {
+  root: Path;
+  cwd: Path;
+  umask: number;
+}
+
+export interface FdEntry {
+  file: File;
+  cloexec: boolean;
+}
+
+export class FdTable {
+  private slots: (FdEntry | undefined)[] = [];
+  limit = 4096;
+
+  get(fd: number): File {
+    const e = this.slots[fd];
+    if (!e) throw new KError(E.BADF);
+    return e.file;
+  }
+
+  entry(fd: number): FdEntry {
+    const e = this.slots[fd];
+    if (!e) throw new KError(E.BADF);
+    return e;
+  }
+
+  has(fd: number): boolean {
+    return this.slots[fd] !== undefined;
+  }
+
+  /** Installs `file` at the lowest free descriptor >= minFd. */
+  alloc(file: File, cloexec = false, minFd = 0): number {
+    let fd = minFd;
+    while (this.slots[fd] !== undefined) fd++;
+    if (fd >= this.limit) throw new KError(E.MFILE);
+    this.slots[fd] = { file: file.ref(), cloexec };
+    return fd;
+  }
+
+  /** Installs `file` at exactly `fd`, closing whatever was there. */
+  install(fd: number, file: File, cloexec = false): void {
+    if (fd < 0 || fd >= this.limit) throw new KError(E.BADF);
+    const old = this.slots[fd];
+    this.slots[fd] = { file: file.ref(), cloexec };
+    if (old) old.file.unref();
+  }
+
+  close(fd: number): void {
+    const e = this.slots[fd];
+    if (!e) throw new KError(E.BADF);
+    this.slots[fd] = undefined;
+    e.file.unref();
+  }
+
+  closeAll(): void {
+    const slots = this.slots;
+    this.slots = [];
+    for (const e of slots) if (e) e.file.unref();
+  }
+
+  closeOnExec(): void {
+    for (let fd = 0; fd < this.slots.length; fd++) {
+      const e = this.slots[fd];
+      if (e && e.cloexec) {
+        this.slots[fd] = undefined;
+        e.file.unref();
+      }
+    }
+  }
+
+  clone(): FdTable {
+    const t = new FdTable();
+    t.limit = this.limit;
+    for (let fd = 0; fd < this.slots.length; fd++) {
+      const e = this.slots[fd];
+      if (e) t.slots[fd] = { file: e.file.ref(), cloexec: e.cloexec };
+    }
+    return t;
+  }
+
+  *entries(): IterableIterator<[number, FdEntry]> {
+    for (let fd = 0; fd < this.slots.length; fd++) {
+      const e = this.slots[fd];
+      if (e) yield [fd, e];
+    }
+  }
+}
+
+export interface SigAction {
+  /** SIG_DFL (0), SIG_IGN (1) or a function-table index in the process. */
+  handler: number;
+  flags: number;
+  mask: bigint;
+  restorer: number;
+}
+
+export function defaultSigActions(): SigAction[] {
+  const a: SigAction[] = [];
+  for (let i = 0; i < NSIG; i++) a.push({ handler: SIG_DFL, flags: 0, mask: 0n, restorer: 0 });
+  return a;
+}
+
+export interface Rlimit {
+  cur: bigint;
+  max: bigint;
+}
+
+export interface IntervalTimer {
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Absolute time (ms, performance clock) of the next expiry, or 0. */
+  deadline: number;
+  intervalMs: number;
+}
+
+export class Process {
+  readonly pid: number;
+  parent: Process | null = null;
+  readonly children = new Set<Process>();
+  readonly threads = new Map<number, Task>();
+  pgid: number;
+  sid: number;
+  ctty: Tty | null = null;
+
+  fds = new FdTable();
+  fs: FsContext;
+  cred: Cred;
+  sigactions: SigAction[] = defaultSigActions();
+  /** Signals pending for the process as a whole (bit n-1 = signal n). */
+  sigpending = 0n;
+
+  mm: Mm | null = null;
+  memory: WebAssembly.Memory | null = null;
+  image: ExecImage | null = null;
+  exe = '';
+  argv: string[] = [];
+  env: string[] = [];
+  comm = '';
+
+  state: 'running' | 'zombie' | 'dead' = 'running';
+  /** wait(2)-style status, valid once the process is a zombie. */
+  exitStatus = 0;
+  stopped = false;
+  /** Pending "child stopped/continued" report for the parent's wait(). */
+  stopReport: number | null = null;
+  continuedReport = false;
+  stopWait = new WaitQueue();
+
+  /** Woken whenever one of this process's children changes state. */
+  readonly childWait = new WaitQueue();
+  /** Woken when this process exits (used by the host API). */
+  readonly exitWait = new WaitQueue();
+
+  rlimits = new Map<number, Rlimit>();
+  readonly startTime = Date.now();
+  itimerReal: IntervalTimer = { timer: null, deadline: 0, intervalMs: 0 };
+  /** Set while a vfork()ed child borrows the parent (parent is suspended). */
+  vforkDone: WaitQueue | null = null;
+
+  constructor(pid: number, fs: FsContext, cred: Cred) {
+    this.pid = pid;
+    this.pgid = pid;
+    this.sid = pid;
+    this.fs = fs;
+    this.cred = cred;
+  }
+
+  get mainTask(): Task | undefined {
+    return this.threads.get(this.pid) ?? this.threads.values().next().value;
+  }
+}
+
+export class Task implements Sleeper {
+  readonly tid: number;
+  readonly proc: Process;
+  server: SyscallServer | null = null;
+  worker: WorkerLike | null = null;
+  /** Blocked signals (bit n-1 = signal n). */
+  sigmask = 0n;
+  /** Signals pending for this thread specifically. */
+  sigpending = 0n;
+  /** Mask to restore once the next signal handler finishes (sigsuspend, ppoll). */
+  savedSigmask: bigint | null = null;
+  waiter: Waiter | null = null;
+  inSyscall = false;
+  exited = false;
+  clearChildTid = 0;
+  altstack = { sp: 0, flags: 2 /* SS_DISABLE */, size: 0 };
+  /** Installed by the kernel; reports whether a deliverable signal is pending. */
+  interruptCheck: (task: Task) => boolean = () => false;
+
+  constructor(tid: number, proc: Process) {
+    this.tid = tid;
+    this.proc = proc;
+  }
+
+  hasInterruptingSignal(): boolean {
+    return this.interruptCheck(this);
+  }
+
+  get isMain(): boolean {
+    return this.tid === this.proc.pid;
+  }
+}

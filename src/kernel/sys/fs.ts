@@ -1,0 +1,437 @@
+// File and filesystem syscalls.
+
+import * as A from '../../shared/abi.ts';
+import { MAX_IO_BYTES } from '../../shared/channel.ts';
+import type { KValue } from '../../shared/codec.ts';
+import { E, KError } from '../../shared/errno.ts';
+import { K } from '../../shared/kcalls.ts';
+import type { File } from '../fs/file.ts';
+import type { Inode } from '../fs/inode.ts';
+import type { Kernel } from '../kernel.ts';
+import { Pipe, PipeEnd } from '../pipe.ts';
+import type { Task } from '../task.ts';
+import { sleepOn, type WaitQueue } from '../wait.ts';
+
+/** Flags that only matter at open() time and are not reported by F_GETFL. */
+const CREATION_FLAGS = A.O_CREAT | A.O_EXCL | A.O_NOCTTY | A.O_TRUNC | A.O_CLOEXEC | A.O_DIRECTORY | A.O_NOFOLLOW;
+/** Flags F_SETFL may change. */
+const SETTABLE_FLAGS = A.O_APPEND | A.O_NONBLOCK | A.O_ASYNC | A.O_DIRECT | A.O_NOATIME;
+
+export function installFsSyscalls(k: Kernel): void {
+  const h = k.handlers;
+  const vfs = k.vfs;
+
+  /** Resolves the inode an *at()-style call refers to. */
+  const inodeAt = (task: Task, dirfd: number, path: string, flags: number): Inode => {
+    if (path === '' && flags & A.AT_EMPTY_PATH) {
+      if (dirfd === A.AT_FDCWD) return task.proc.fs.cwd[task.proc.fs.cwd.length - 1].inode;
+      const f = task.proc.fds.get(dirfd);
+      if (!f.inode) throw new KError(E.BADF);
+      return f.inode;
+    }
+    return vfs.resolveInode(
+      task.proc.fs,
+      k.baseFor(task, dirfd, path),
+      path,
+      !(flags & A.AT_SYMLINK_NOFOLLOW),
+      task,
+    );
+  };
+
+  h[K.openat] = async (task, dirfd: number, path: string, flags: number, mode: number) => {
+    const proc = task.proc;
+    const file = await vfs.open(proc.fs, proc.cred, k.baseFor(task, dirfd, path), path, flags, mode, task);
+    try {
+      return proc.fds.alloc(file, (flags & A.O_CLOEXEC) !== 0);
+    } catch (err) {
+      // Balance the reference so a failed open releases the file.
+      file.ref();
+      file.unref();
+      throw err;
+    }
+  };
+
+  h[K.close] = (task, fd: number) => {
+    task.proc.fds.close(fd);
+    return 0;
+  };
+
+  h[K.read] = (task, fd: number, len: number) => {
+    const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH) throw new KError(E.BADF);
+    return file.read(task, Math.min(len >>> 0, MAX_IO_BYTES));
+  };
+
+  h[K.write] = (task, fd: number, data: Uint8Array) => {
+    const file = task.proc.fds.get(fd);
+    if (file.flags & A.O_PATH) throw new KError(E.BADF);
+    return file.write(task, data);
+  };
+
+  h[K.pread] = (task, fd: number, len: number, pos: number) => {
+    return task.proc.fds.get(fd).pread(Math.min(len >>> 0, MAX_IO_BYTES), pos);
+  };
+
+  h[K.pwrite] = (task, fd: number, data: Uint8Array, pos: number) => {
+    return task.proc.fds.get(fd).pwrite(data, pos);
+  };
+
+  h[K.lseek] = (task, fd: number, offset: number, whence: number) => {
+    return task.proc.fds.get(fd).seek(offset, whence);
+  };
+
+  h[K.fstat] = (task, fd: number) => {
+    return task.proc.fds.get(fd).stat() as unknown as KValue;
+  };
+
+  h[K.fstatat] = (task, dirfd: number, path: string, flags: number) => {
+    if (path === '' && flags & A.AT_EMPTY_PATH) {
+      if (dirfd === A.AT_FDCWD) return inodeAt(task, dirfd, path, flags).stat() as unknown as KValue;
+      return task.proc.fds.get(dirfd).stat() as unknown as KValue;
+    }
+    return vfs.stat(task.proc.fs, k.baseFor(task, dirfd, path), path, flags, task) as unknown as KValue;
+  };
+
+  h[K.getdents] = (task, fd: number, maxBytes: number) => {
+    return task.proc.fds.get(fd).readdir(maxBytes) as unknown as KValue;
+  };
+
+  h[K.readlinkat] = (task, dirfd: number, path: string) => {
+    return vfs.readlink(task.proc.fs, k.baseFor(task, dirfd, path), path, task);
+  };
+
+  h[K.mkdirat] = (task, dirfd: number, path: string, mode: number) => {
+    vfs.mkdir(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, task);
+    return 0;
+  };
+
+  h[K.mknodat] = (task, dirfd: number, path: string, mode: number, dev: number) => {
+    vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, dev, task);
+    return 0;
+  };
+
+  h[K.unlinkat] = (task, dirfd: number, path: string, flags: number) => {
+    const base = k.baseFor(task, dirfd, path);
+    if (flags & A.AT_REMOVEDIR) vfs.rmdir(task.proc.fs, task.proc.cred, base, path, task);
+    else vfs.unlink(task.proc.fs, task.proc.cred, base, path, task);
+    return 0;
+  };
+
+  h[K.renameat] = (task, oldDirfd: number, oldPath: string, newDirfd: number, newPath: string, flags: number) => {
+    vfs.rename(
+      task.proc.fs,
+      task.proc.cred,
+      k.baseFor(task, oldDirfd, oldPath),
+      oldPath,
+      k.baseFor(task, newDirfd, newPath),
+      newPath,
+      flags,
+      task,
+    );
+    return 0;
+  };
+
+  h[K.symlinkat] = (task, target: string, dirfd: number, path: string) => {
+    vfs.symlink(task.proc.fs, task.proc.cred, target, k.baseFor(task, dirfd, path), path, task);
+    return 0;
+  };
+
+  h[K.linkat] = (task, oldDirfd: number, oldPath: string, newDirfd: number, newPath: string, flags: number) => {
+    vfs.link(
+      task.proc.fs,
+      task.proc.cred,
+      k.baseFor(task, oldDirfd, oldPath),
+      oldPath,
+      k.baseFor(task, newDirfd, newPath),
+      newPath,
+      (flags & A.AT_SYMLINK_FOLLOW) !== 0,
+      task,
+    );
+    return 0;
+  };
+
+  h[K.fchmod] = (task, fd: number, mode: number) => {
+    const inode = task.proc.fds.get(fd).inode;
+    if (!inode) throw new KError(E.INVAL);
+    vfs.chmod(inode, task.proc.cred, mode);
+    return 0;
+  };
+
+  h[K.fchmodat] = (task, dirfd: number, path: string, mode: number, flags: number) => {
+    vfs.chmod(inodeAt(task, dirfd, path, flags & ~A.AT_SYMLINK_NOFOLLOW), task.proc.cred, mode);
+    return 0;
+  };
+
+  h[K.fchown] = (task, fd: number, uid: number, gid: number) => {
+    const inode = task.proc.fds.get(fd).inode;
+    if (!inode) return 0;
+    vfs.chown(inode, task.proc.cred, uid, gid);
+    return 0;
+  };
+
+  h[K.fchownat] = (task, dirfd: number, path: string, uid: number, gid: number, flags: number) => {
+    vfs.chown(inodeAt(task, dirfd, path, flags), task.proc.cred, uid, gid);
+    return 0;
+  };
+
+  // times: [atimeMs, atimeFlag, mtimeMs, mtimeFlag] or null for "now".
+  h[K.utimensat] = (task, dirfd: number, path: string | null, times: number[] | null, flags: number) => {
+    let inode: Inode;
+    if (path === null) {
+      const f = task.proc.fds.get(dirfd);
+      if (!f.inode) throw new KError(E.BADF);
+      inode = f.inode;
+    } else inode = inodeAt(task, dirfd, path, flags);
+    const cred = task.proc.cred;
+    if (cred.euid !== 0 && cred.euid !== inode.uid) vfs.mayAccess(inode, cred, A.W_OK);
+    if (!times) vfs.utimes(inode, null, null, 0, 0);
+    else vfs.utimes(inode, times[0], times[2], times[1], times[3]);
+    return 0;
+  };
+
+  h[K.ftruncate] = (task, fd: number, size: number) => {
+    const file = task.proc.fds.get(fd);
+    if (!file.writable) throw new KError(E.INVAL);
+    if (size < 0) throw new KError(E.INVAL);
+    file.truncate(size);
+    return 0;
+  };
+
+  h[K.truncate] = async (task, path: string, size: number) => {
+    const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
+    await vfs.truncate(inode, task.proc.cred, size);
+    return 0;
+  };
+
+  h[K.fallocate] = (task, fd: number, mode: number, offset: number, len: number) => {
+    const file = task.proc.fds.get(fd);
+    if (!file.writable || !file.inode || !file.inode.isRegular) throw new KError(E.BADF);
+    if (mode & ~1) throw new KError(E.OPNOTSUPP);
+    if (offset < 0 || len <= 0) throw new KError(E.INVAL);
+    // FALLOC_FL_KEEP_SIZE (1) preallocates without growing the file: nothing to do.
+    if (!(mode & 1) && offset + len > file.inode.size) file.inode.truncate(offset + len);
+    return 0;
+  };
+
+  h[K.faccessat] = (task, dirfd: number, path: string, mode: number, flags: number) => {
+    const inode = inodeAt(task, dirfd, path, flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
+    vfs.access(inode, task.proc.cred, mode, (flags & A.AT_EACCESS) !== 0);
+    return 0;
+  };
+
+  h[K.chdir] = (task, path: string) => {
+    const proc = task.proc;
+    const r = vfs.walk(proc.fs, proc.fs.cwd, path, true, task);
+    const inode = r.path[r.path.length - 1].inode;
+    if (!inode.isDir) throw new KError(E.NOTDIR);
+    vfs.mayAccess(inode, proc.cred, A.X_OK);
+    proc.fs = { ...proc.fs, cwd: r.path };
+    return 0;
+  };
+
+  h[K.fchdir] = (task, fd: number) => {
+    const proc = task.proc;
+    const file = proc.fds.get(fd);
+    if (!file.path || !file.inode || !file.inode.isDir) throw new KError(E.NOTDIR);
+    proc.fs = { ...proc.fs, cwd: file.path };
+    return 0;
+  };
+
+  h[K.chroot] = (task, path: string) => {
+    const proc = task.proc;
+    if (proc.cred.euid !== 0) throw new KError(E.PERM);
+    const r = vfs.walk(proc.fs, proc.fs.cwd, path, true, task);
+    if (!r.path[r.path.length - 1].inode.isDir) throw new KError(E.NOTDIR);
+    proc.fs = { ...proc.fs, root: r.path };
+    return 0;
+  };
+
+  h[K.getcwd] = (task) => {
+    const { cwd, root } = task.proc.fs;
+    // Report the cwd relative to the process root.
+    if (cwd.length <= root.length) return '/';
+    let s = '';
+    for (let i = root.length; i < cwd.length; i++) s += '/' + cwd[i].name;
+    return s;
+  };
+
+  h[K.umask] = (task, mask: number) => {
+    const old = task.proc.fs.umask;
+    task.proc.fs = { ...task.proc.fs, umask: mask & 0o777 };
+    return old;
+  };
+
+  h[K.dup] = (task, fd: number) => {
+    const fds = task.proc.fds;
+    return fds.alloc(fds.get(fd), false);
+  };
+
+  h[K.dup3] = (task, oldfd: number, newfd: number, flags: number) => {
+    const fds = task.proc.fds;
+    const file = fds.get(oldfd);
+    if (oldfd === newfd) throw new KError(E.INVAL);
+    fds.install(newfd, file, (flags & A.O_CLOEXEC) !== 0);
+    return newfd;
+  };
+
+  h[K.fcntl] = (task, fd: number, cmd: number, arg: number) => {
+    const fds = task.proc.fds;
+    const entry = fds.entry(fd);
+    const file = entry.file;
+    switch (cmd) {
+      case A.F_DUPFD:
+        if (arg < 0 || arg >= fds.limit) throw new KError(E.INVAL);
+        return fds.alloc(file, false, arg);
+      case A.F_DUPFD_CLOEXEC:
+        if (arg < 0 || arg >= fds.limit) throw new KError(E.INVAL);
+        return fds.alloc(file, true, arg);
+      case A.F_GETFD:
+        return entry.cloexec ? A.FD_CLOEXEC : 0;
+      case A.F_SETFD:
+        entry.cloexec = (arg & A.FD_CLOEXEC) !== 0;
+        return 0;
+      case A.F_GETFL:
+        return (file.flags & ~CREATION_FLAGS) | A.O_LARGEFILE;
+      case A.F_SETFL:
+        file.flags = (file.flags & ~SETTABLE_FLAGS) | (arg & SETTABLE_FLAGS);
+        return 0;
+      case A.F_GETLK:
+      case A.F_SETLK:
+      case A.F_SETLKW:
+        // Advisory record locks always succeed: there is one lock domain.
+        return 0;
+      case A.F_GETOWN:
+      case A.F_SETOWN:
+        return 0;
+      case A.F_GETPIPE_SZ:
+        if (file instanceof PipeEnd) return file.pipe.capacity;
+        throw new KError(E.BADF);
+      case A.F_SETPIPE_SZ:
+        if (file instanceof PipeEnd) {
+          const size = Math.max(4096, Math.min(arg, 1 << 20));
+          file.pipe.setCapacity(size);
+          return size;
+        }
+        throw new KError(E.BADF);
+      default:
+        throw new KError(E.INVAL);
+    }
+  };
+
+  h[K.ioctl] = (task, fd: number, request: number, arg: KValue) => {
+    const entry = task.proc.fds.entry(fd);
+    const file = entry.file;
+    switch (request >>> 0) {
+      case A.FIONBIO:
+        if (Number(arg)) file.flags |= A.O_NONBLOCK;
+        else file.flags &= ~A.O_NONBLOCK;
+        return 0;
+      case A.FIOCLEX:
+        entry.cloexec = true;
+        return 0;
+      case A.FIONCLEX:
+        entry.cloexec = false;
+        return 0;
+      case A.FIONREAD:
+        if (file.inode && file.inode.isRegular) return Math.max(0, file.inode.size - file.pos);
+        break;
+      default:
+        break;
+    }
+    return file.ioctl(task, request, arg);
+  };
+
+  h[K.pipe2] = (task, flags: number) => {
+    if (flags & ~(A.O_CLOEXEC | A.O_NONBLOCK | A.O_DIRECT)) throw new KError(E.INVAL);
+    const fds = task.proc.fds;
+    const pipe = new Pipe();
+    const kill = (t: Task, sig: number): void => k.sendSignalToTask(t, sig);
+    const status = flags & A.O_NONBLOCK;
+    const r = new PipeEnd(pipe, A.O_RDONLY | status, kill);
+    const w = new PipeEnd(pipe, A.O_WRONLY | status, kill);
+    const cloexec = (flags & A.O_CLOEXEC) !== 0;
+    const rfd = fds.alloc(r, cloexec);
+    let wfd: number;
+    try {
+      wfd = fds.alloc(w, cloexec);
+    } catch (err) {
+      fds.close(rfd);
+      w.ref();
+      w.unref();
+      throw err;
+    }
+    return [rfd, wfd];
+  };
+
+  /**
+   * poll(): `fds` and `events` are parallel arrays. A temporary signal mask
+   * may be installed for the duration of the wait (ppoll / pselect).
+   */
+  h[K.poll] = async (task, fdList: number[], events: number[], timeoutMs: number, mask: bigint | null) => {
+    const fds = task.proc.fds;
+    const n = fdList.length;
+    const revents: number[] = new Array(n).fill(0);
+    const files: (File | null | undefined)[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const fd = fdList[i];
+      files[i] = fd < 0 ? null : fds.has(fd) ? fds.get(fd) : undefined;
+    }
+    const deadline = timeoutMs < 0 ? Infinity : performance.now() + timeoutMs;
+    let oldMask: bigint | null = null;
+    if (mask !== null && mask !== undefined) {
+      oldMask = task.sigmask;
+      k.setSigmask(task, mask);
+    }
+    try {
+      for (;;) {
+        let ready = 0;
+        for (let i = 0; i < n; i++) {
+          const f = files[i];
+          let r = 0;
+          if (f === undefined) r = A.POLLNVAL;
+          else if (f !== null) r = f.poll() & (events[i] | A.POLLERR | A.POLLHUP | A.POLLNVAL);
+          revents[i] = r;
+          if (r) ready++;
+        }
+        if (ready > 0) break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        const queues: WaitQueue[] = [];
+        for (const f of files) if (f) for (const q of f.pollQueues()) if (!queues.includes(q)) queues.push(q);
+        await sleepOn(task, queues, remaining === Infinity ? undefined : remaining);
+      }
+    } catch (err) {
+      if (oldMask !== null && err instanceof KError && err.errno === E.INTR) {
+        // The handler runs with the temporary mask; the original mask is
+        // restored when it returns.
+        task.savedSigmask = oldMask;
+        oldMask = null;
+      }
+      throw err;
+    } finally {
+      if (oldMask !== null) k.setSigmask(task, oldMask);
+    }
+    return revents;
+  };
+
+  h[K.fsync] = (task, fd: number) => {
+    task.proc.fds.get(fd).fsync();
+    return 0;
+  };
+
+  h[K.statfs] = (task, path: string) => {
+    const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
+    return inode.sb.statfs() as unknown as KValue;
+  };
+
+  h[K.fstatfs] = (task, fd: number) => {
+    const file = task.proc.fds.get(fd);
+    const sb = file.inode ? file.inode.sb : k.rootfs;
+    return sb.statfs() as unknown as KValue;
+  };
+
+  h[K.flock] = (task, fd: number, _op: number) => {
+    task.proc.fds.get(fd);
+    return 0;
+  };
+}

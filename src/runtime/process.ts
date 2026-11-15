@@ -1,0 +1,483 @@
+// The process runtime: the JavaScript half of a process. It lives in the
+// worker that runs the program, instantiates the WebAssembly module, wires
+// its imports to the kernel, and implements the control flow WebAssembly
+// cannot express natively: fork(), setjmp()/longjmp(), execve(), signal
+// handlers and thread start-up.
+
+import * as A from '../shared/abi.ts';
+import { Channel, SyscallClient } from '../shared/channel.ts';
+import type { KValue } from '../shared/codec.ts';
+import { E } from '../shared/errno.ts';
+import { K } from '../shared/kcalls.ts';
+import type { ModuleDescriptor, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
+import { VAL_I64 } from '../wasm/module.ts';
+import { Mem } from './mem.ts';
+import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
+
+/** Thrown through the program's frames when execve() replaces the image. */
+class ExecUnwind {
+  readonly kind = 'exec';
+}
+
+/** Thrown by longjmp(); caught at the top of the program's call stack. */
+class LongjmpUnwind {
+  readonly env: number;
+  readonly value: number;
+  constructor(env: number, value: number) {
+    this.env = env;
+    this.value = value;
+  }
+}
+
+/** A fatal condition in the runtime itself (reported to the kernel as a crash). */
+export class RuntimeFault extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RuntimeFault';
+  }
+}
+
+interface Asyncify {
+  start_unwind(data: number): void;
+  stop_unwind(): void;
+  start_rewind(data: number): void;
+  stop_rewind(): void;
+  get_state(): number;
+}
+
+const ASYNCIFY_NORMAL = 0;
+const ASYNCIFY_UNWINDING = 1;
+const ASYNCIFY_REWINDING = 2;
+
+/** Size of the buffer the call stack is saved into while unwinding. */
+const ASYNCIFY_STACK_BYTES = 1 << 20;
+const ARENA_CHUNK_BYTES = 1 << 16;
+
+interface JmpSlot {
+  /** Saved call stack (a copy of the asyncify buffer at setjmp time). */
+  ptr: number;
+  cap: number;
+  len: number;
+  /** Shadow stack pointer at setjmp time. */
+  sp: number;
+  /** Signal mask to restore (sigsetjmp with savesigs), as a decimal string. */
+  mask: string | null;
+}
+
+type Entry = { kind: 'start' } | { kind: 'thread'; fn: number; arg: number };
+
+type Pending = { kind: 'fork' } | { kind: 'setjmp'; env: number; saveMask: boolean };
+
+/** Runtime state handed from a forking parent to its child. */
+interface ForkState {
+  globals: (number | bigint)[];
+  asyData: number;
+  jmp: [number, number, number, number, number, string | null][];
+  arenaPtr: number;
+  arenaEnd: number;
+  sigScratch: number;
+  entry: Entry;
+}
+
+type Exports = Record<string, any>;
+
+export class ProcessRuntime implements WaliHost {
+  mem!: Mem;
+  sys!: SyscallClient;
+  pid = 0;
+  tid = 0;
+  argv: string[] = [];
+  envFile = '';
+  bootTime = 0;
+  readonly cpuCount: number;
+
+  private readonly post: (msg: WorkerToKernel) => void;
+  private image!: ModuleDescriptor;
+  private exports: Exports = {};
+  private table: WebAssembly.Table | null = null;
+  private spGlobal: WebAssembly.Global | null = null;
+  private asy: Asyncify | null = null;
+  private asyData = 0;
+  private unwinding = false;
+  private pending: Pending | null = null;
+  private resumeValue = 0;
+  private jmp = new Map<number, JmpSlot>();
+  private arenaPtr = 0;
+  private arenaEnd = 0;
+  private sigScratch = 0;
+  private signalDepth = 0;
+  private entry: Entry = { kind: 'start' };
+  private warned = new Set<string>();
+  private debug = false;
+
+  constructor(post: (msg: WorkerToKernel) => void, cpuCount: number) {
+    this.post = post;
+    this.cpuCount = cpuCount;
+  }
+
+  log(message: string): void {
+    this.post({ type: 'log', message });
+  }
+
+  // --- loading -------------------------------------------------------------------
+
+  /** Instantiates the image described by `msg` (start, exec, fork or thread). */
+  load(msg: StartMessage): void {
+    if (msg.channel && msg.doorbell) {
+      this.sys = new SyscallClient(new Channel(msg.channel), msg.doorbell);
+    }
+    this.pid = msg.pid;
+    this.tid = msg.tid;
+    this.argv = msg.argv;
+    this.envFile = msg.envFile;
+    this.bootTime = msg.bootTime;
+    this.debug = msg.debug ?? false;
+    this.image = msg.image;
+    this.mem = new Mem(msg.memory);
+
+    // A fresh image starts with fresh runtime state.
+    this.asyData = 0;
+    this.unwinding = false;
+    this.pending = null;
+    this.jmp = new Map();
+    this.arenaPtr = this.arenaEnd = 0;
+    this.sigScratch = 0;
+    this.signalDepth = 0;
+    this.entry = msg.type === 'thread' ? { kind: 'thread', fn: msg.threadFn!, arg: msg.threadArg! } : { kind: 'start' };
+
+    const instance = new WebAssembly.Instance(msg.image.module, this.buildImports(msg));
+    const ex = instance.exports as Exports;
+    this.exports = ex;
+    this.table = msg.image.tableExport ? (ex[msg.image.tableExport] as WebAssembly.Table) : null;
+    this.asy = msg.image.asyncify
+      ? {
+          start_unwind: ex.asyncify_start_unwind,
+          stop_unwind: ex.asyncify_stop_unwind,
+          start_rewind: ex.asyncify_start_rewind,
+          stop_rewind: ex.asyncify_stop_rewind,
+          get_state: ex.asyncify_get_state,
+        }
+      : null;
+    // The shadow stack pointer is, by toolchain convention, the first
+    // mutable i32 global (and usually exported as __stack_pointer).
+    const sp = ex.__stack_pointer ?? (msg.image.globalExports[0] ? ex[msg.image.globalExports[0].name] : null);
+    this.spGlobal = sp instanceof WebAssembly.Global ? sp : null;
+  }
+
+  private buildImports(msg: StartMessage): WebAssembly.Imports {
+    const image = msg.image;
+    const imports: Record<string, Record<string, any>> = {};
+    const slot = (module: string): Record<string, any> => (imports[module] ??= {});
+    slot(image.memoryImport.module)[image.memoryImport.name] = msg.memory;
+
+    const wali = createWaliSyscalls(this);
+    for (const imp of image.funcImports) {
+      const mod = slot(imp.module);
+      let impl: WaliImpl | undefined;
+      if (imp.module === 'wali') impl = wali[imp.name];
+      if (!impl) {
+        const full = `${imp.module}.${imp.name}`;
+        impl = () => {
+          if (!this.warned.has(full)) {
+            this.warned.add(full);
+            this.log(`unimplemented import ${full} (returning ENOSYS)`);
+          }
+          return -E.NOSYS;
+        };
+      }
+      mod[imp.name] = this.wrap(imp.name, impl, imp.results);
+    }
+    return imports;
+  }
+
+  /**
+   * Adapts an implementation to the wasm signature of the import and adds
+   * the work that happens on every return to user code: signal delivery and
+   * transparent restart of interrupted calls.
+   */
+  private wrap(name: string, impl: WaliImpl, results: number[]): (...args: (number | bigint)[]) => unknown {
+    const rt = this;
+    const hasResult = results.length > 0;
+    const wantBig = results[0] === VAL_I64;
+    const restartable = RESTARTABLE.has(name);
+    return function (...args: (number | bigint)[]): unknown {
+      rt.mem.refresh();
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (typeof a === 'bigint') args[i] = Number(a);
+      }
+      let r: number;
+      for (;;) {
+        r = impl.apply(null, args as number[]);
+        if (rt.unwinding) break;
+        if (rt.sys.signalPending()) {
+          const restart = rt.deliverSignals();
+          if (r === -E.INTR && restart && restartable) continue;
+        }
+        break;
+      }
+      if (!hasResult) return undefined;
+      if (typeof r !== 'number' || r !== r) r = -E.NOSYS;
+      return wantBig ? BigInt(Math.trunc(r)) : r | 0;
+    };
+  }
+
+  // --- running -------------------------------------------------------------------
+
+  /**
+   * Runs the program until it either calls execve() (returns 'exec') or its
+   * entry point returns (returns 'done'). Process exit never returns: the
+   * kernel tears the worker down.
+   */
+  run(): 'exec' | 'done' {
+    for (;;) {
+      try {
+        this.callEntry();
+      } catch (err) {
+        if (err instanceof LongjmpUnwind) {
+          this.resumeAtSetjmp(err);
+          continue;
+        }
+        if (err instanceof ExecUnwind) return 'exec';
+        throw err;
+      }
+      const asy = this.asy;
+      if (asy && asy.get_state() === ASYNCIFY_UNWINDING) {
+        // The stack has been saved: do the work the import asked for, then
+        // re-enter the program to rewind back to where it left off.
+        asy.stop_unwind();
+        this.unwinding = false;
+        const pending = this.pending;
+        this.pending = null;
+        if (!pending) throw new RuntimeFault('asyncify unwound without a pending operation');
+        if (pending.kind === 'fork') {
+          this.resumeValue = this.sys.call(K.fork, this.captureForkState() as unknown as KValue) as number;
+        } else {
+          this.saveJmp(pending.env, pending.saveMask);
+          this.resumeValue = 0;
+        }
+        this.mem.refresh();
+        asy.start_rewind(this.asyData);
+        continue;
+      }
+      return 'done';
+    }
+  }
+
+  private callEntry(): void {
+    const entry = this.entry;
+    if (entry.kind === 'start') {
+      this.exports._start();
+    } else {
+      const fn = this.table ? this.table.get(entry.fn) : null;
+      if (!fn) throw new RuntimeFault(`thread entry ${entry.fn} is not a function`);
+      fn(this.tid, entry.arg);
+    }
+  }
+
+  // --- asyncify plumbing ------------------------------------------------------------
+
+  private mmap(len: number): number {
+    const r = this.sys.call(
+      K.mmap,
+      0,
+      len,
+      A.PROT_READ | A.PROT_WRITE,
+      A.MAP_PRIVATE | A.MAP_ANONYMOUS,
+      -1,
+      0,
+    ) as number;
+    if (r < 0) throw new RuntimeFault('out of memory for runtime bookkeeping');
+    this.mem.refresh();
+    return r;
+  }
+
+  private beginUnwind(): void {
+    if (this.asyData === 0) this.asyData = this.mmap(ASYNCIFY_STACK_BYTES);
+    const d = this.asyData;
+    this.mem.setU32(d, d + 8);
+    this.mem.setU32(d + 4, d + ASYNCIFY_STACK_BYTES);
+    this.asy!.start_unwind(d);
+    this.unwinding = true;
+  }
+
+  /** Called when an unwinding import is re-entered at the end of a rewind. */
+  private finishRewind(): number {
+    this.asy!.stop_rewind();
+    return this.resumeValue;
+  }
+
+  private arenaAlloc(size: number): number {
+    size = (size + 15) & ~15;
+    if (this.arenaPtr + size > this.arenaEnd) {
+      const chunk = Math.max(ARENA_CHUNK_BYTES, (size + 4095) & ~4095);
+      this.arenaPtr = this.mmap(chunk);
+      this.arenaEnd = this.arenaPtr + chunk;
+    }
+    const p = this.arenaPtr;
+    this.arenaPtr += size;
+    return p;
+  }
+
+  // --- fork ----------------------------------------------------------------------------
+
+  fork(): number {
+    const asy = this.asy;
+    if (!asy) {
+      this.warnOnce('fork', 'fork() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
+      return -E.NOSYS;
+    }
+    if (asy.get_state() === ASYNCIFY_REWINDING) return this.finishRewind();
+    if (this.signalDepth > 0) {
+      this.warnOnce('fork-sig', 'fork() inside a signal handler is not supported');
+      return -E.AGAIN;
+    }
+    this.pending = { kind: 'fork' };
+    this.beginUnwind();
+    return 0;
+  }
+
+  private captureForkState(): ForkState {
+    const globals: (number | bigint)[] = [];
+    for (const g of this.image.globalExports) globals.push((this.exports[g.name] as WebAssembly.Global).value);
+    const jmp: ForkState['jmp'] = [];
+    for (const [env, s] of this.jmp) jmp.push([env, s.ptr, s.cap, s.len, s.sp, s.mask]);
+    return {
+      globals,
+      asyData: this.asyData,
+      jmp,
+      arenaPtr: this.arenaPtr,
+      arenaEnd: this.arenaEnd,
+      sigScratch: this.sigScratch,
+      entry: this.entry,
+    };
+  }
+
+  /** In a freshly forked child: adopts the parent's state and arms the rewind. */
+  resumeAsForkChild(state: ForkState): void {
+    this.mem.refresh();
+    const exports = this.image.globalExports;
+    for (let i = 0; i < exports.length; i++) {
+      (this.exports[exports[i].name] as WebAssembly.Global).value = state.globals[i];
+    }
+    this.asyData = state.asyData;
+    this.jmp = new Map();
+    for (const [env, ptr, cap, len, sp, mask] of state.jmp) this.jmp.set(env, { ptr, cap, len, sp, mask });
+    this.arenaPtr = state.arenaPtr;
+    this.arenaEnd = state.arenaEnd;
+    this.sigScratch = state.sigScratch;
+    this.entry = state.entry;
+    this.resumeValue = 0;
+    this.asy!.start_rewind(this.asyData);
+  }
+
+  // --- setjmp / longjmp -------------------------------------------------------------------
+
+  setjmp(env: number, saveMask: boolean): number {
+    const asy = this.asy;
+    // Without asyncify, setjmp degrades to "returns 0" and longjmp is fatal.
+    if (!asy) return 0;
+    if (asy.get_state() === ASYNCIFY_REWINDING) return this.finishRewind();
+    if (this.signalDepth > 0) return 0;
+    this.pending = { kind: 'setjmp', env, saveMask };
+    this.beginUnwind();
+    return 0;
+  }
+
+  private saveJmp(env: number, saveMask: boolean): void {
+    const mem = this.mem;
+    const start = this.asyData + 8;
+    const len = mem.u32(this.asyData) - start;
+    let slot = this.jmp.get(env);
+    if (!slot || slot.cap < len) {
+      const cap = Math.max(256, len + (len >> 1));
+      slot = { ptr: this.arenaAlloc(cap), cap, len: 0, sp: 0, mask: null };
+      this.jmp.set(env, slot);
+    }
+    this.mem.refresh();
+    this.mem.u8.copyWithin(slot.ptr, start, start + len);
+    slot.len = len;
+    slot.sp = this.spGlobal ? (this.spGlobal.value as number) : 0;
+    slot.mask = saveMask ? String(this.sys.call(K.sigprocmask, A.SIG_BLOCK, null)) : null;
+  }
+
+  longjmp(env: number, value: number): never {
+    if (!this.asy) throw new RuntimeFault('longjmp() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
+    if (!this.jmp.has(env)) throw new RuntimeFault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
+    throw new LongjmpUnwind(env, value);
+  }
+
+  /** After a longjmp unwound the stack: rebuild it as it was at setjmp(). */
+  private resumeAtSetjmp(jump: LongjmpUnwind): void {
+    const slot = this.jmp.get(jump.env)!;
+    const mem = this.mem;
+    mem.refresh();
+    const d = this.asyData;
+    mem.u8.copyWithin(d + 8, slot.ptr, slot.ptr + slot.len);
+    mem.setU32(d, d + 8 + slot.len);
+    mem.setU32(d + 4, d + ASYNCIFY_STACK_BYTES);
+    if (this.spGlobal) this.spGlobal.value = slot.sp;
+    if (slot.mask !== null) this.sys.call(K.sigprocmask, A.SIG_SETMASK, BigInt(slot.mask));
+    this.signalDepth = 0;
+    this.unwinding = false;
+    this.pending = null;
+    this.resumeValue = jump.value === 0 ? 1 : jump.value;
+    this.asy!.start_rewind(d);
+  }
+
+  // --- signals --------------------------------------------------------------------------
+
+  /**
+   * Runs handlers for pending signals. Returns true if at least one handler
+   * ran and all of them asked for interrupted syscalls to be restarted.
+   */
+  deliverSignals(): boolean {
+    let ran = false;
+    let restart = true;
+    for (;;) {
+      const r = this.sys.call(K.sig_take);
+      if (typeof r === 'number' || r === null || typeof r !== 'object') break;
+      const s = r as unknown as { signo: number; handler: number; oldMask: bigint; restart: boolean };
+      ran = true;
+      if (!s.restart) restart = false;
+      const fn = this.table ? this.table.get(s.handler) : null;
+      if (!fn) throw new RuntimeFault(`signal ${s.signo}: handler ${s.handler} is not a function`);
+      if (this.sigScratch === 0) this.sigScratch = this.mmap(4096);
+      const info = this.sigScratch;
+      this.mem.zero(info, 1024);
+      this.mem.setI32(info, s.signo);
+      this.signalDepth++;
+      // Three-argument form covers both plain and SA_SIGINFO handlers.
+      fn(s.signo, info, info + 256);
+      this.signalDepth--;
+      if (this.asy && this.asy.get_state() !== ASYNCIFY_NORMAL) {
+        throw new RuntimeFault('a signal handler tried to suspend the stack (fork/setjmp)');
+      }
+      this.sys.call(K.sig_done, s.oldMask);
+      this.mem.refresh();
+    }
+    return ran && restart;
+  }
+
+  // --- process control ---------------------------------------------------------------------
+
+  exit(code: number): never {
+    this.sys.call(K.exit_group, code);
+    throw new RuntimeFault('exit returned');
+  }
+
+  exitThread(code: number): never {
+    this.sys.call(K.exit, code);
+    throw new RuntimeFault('thread exit returned');
+  }
+
+  execUnwind(): never {
+    throw new ExecUnwind();
+  }
+
+  private warnOnce(key: string, message: string): void {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    this.log(message);
+  }
+}

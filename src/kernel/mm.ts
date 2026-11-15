@@ -1,0 +1,289 @@
+// Per-process address space management.
+//
+// A WebAssembly process has a single linear memory that can only grow. The
+// region above the program's initial image is managed here as an mmap area:
+// anonymous and file-backed mappings are carved out of it, and freed ranges
+// are recycled. The kernel owns the (shared) memory object, so it grows the
+// memory and fills mappings itself.
+
+import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, WASM_PAGE_SIZE } from '../shared/abi.ts';
+import { E, KError } from '../shared/errno.ts';
+import type { File } from './fs/file.ts';
+
+interface Range {
+  addr: number;
+  len: number;
+}
+
+interface SharedMapping extends Range {
+  file: File;
+  offset: number;
+}
+
+const pageUp = (n: number): number => (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+
+export class Mm {
+  readonly memory: WebAssembly.Memory;
+  /** Start of the mmap area (the program's initial memory size). */
+  readonly base: number;
+  /** End of the area handed out so far. */
+  private end: number;
+  private readonly maxBytes: number;
+  /** Highest address ever handed out: memory below it may hold stale data. */
+  private highWater: number;
+  /** Free ranges inside [base, end), sorted by address and coalesced. */
+  private free: Range[] = [];
+  private shared: SharedMapping[] = [];
+
+  constructor(memory: WebAssembly.Memory, base: number, maxBytes: number) {
+    this.memory = memory;
+    this.base = pageUp(base);
+    this.end = this.base;
+    this.highWater = this.base;
+    this.maxBytes = maxBytes;
+  }
+
+  /** New mappings must read as zero: clear whatever part was used before. */
+  private zeroIfDirty(addr: number, len: number): void {
+    const stop = Math.min(addr + len, this.highWater);
+    if (stop > addr) this.bytes.fill(0, addr, stop);
+    if (addr + len > this.highWater) this.highWater = addr + len;
+  }
+
+  get bytes(): Uint8Array {
+    return new Uint8Array(this.memory.buffer);
+  }
+
+  get mappedBytes(): number {
+    let free = 0;
+    for (const r of this.free) free += r.len;
+    return this.end - this.base - free;
+  }
+
+  private ensureBacked(end: number): void {
+    const have = this.memory.buffer.byteLength;
+    if (end <= have) return;
+    if (end > this.maxBytes) throw new KError(E.NOMEM);
+    // Grow geometrically to keep the number of grow operations small.
+    const wantPages = Math.ceil((end - have) / WASM_PAGE_SIZE);
+    const extra = Math.min(Math.max(wantPages, 16), Math.floor((this.maxBytes - have) / WASM_PAGE_SIZE));
+    try {
+      this.memory.grow(Math.max(extra, wantPages));
+    } catch {
+      try {
+        this.memory.grow(wantPages);
+      } catch {
+        throw new KError(E.NOMEM);
+      }
+    }
+  }
+
+  private takeFree(len: number): number | null {
+    for (let i = 0; i < this.free.length; i++) {
+      const r = this.free[i];
+      if (r.len >= len) {
+        const addr = r.addr;
+        if (r.len === len) this.free.splice(i, 1);
+        else {
+          r.addr += len;
+          r.len -= len;
+        }
+        return addr;
+      }
+    }
+    return null;
+  }
+
+  private addFree(addr: number, len: number): void {
+    if (len <= 0) return;
+    const free = this.free;
+    let i = 0;
+    while (i < free.length && free[i].addr < addr) i++;
+    free.splice(i, 0, { addr, len });
+    // Coalesce with neighbours.
+    if (i + 1 < free.length && free[i].addr + free[i].len >= free[i + 1].addr) {
+      const endAddr = Math.max(free[i].addr + free[i].len, free[i + 1].addr + free[i + 1].len);
+      free[i].len = endAddr - free[i].addr;
+      free.splice(i + 1, 1);
+    }
+    if (i > 0 && free[i - 1].addr + free[i - 1].len >= free[i].addr) {
+      const endAddr = Math.max(free[i - 1].addr + free[i - 1].len, free[i].addr + free[i].len);
+      free[i - 1].len = endAddr - free[i - 1].addr;
+      free.splice(i, 1);
+      i--;
+    }
+    // Give trailing free space back to the unallocated tail.
+    const last = free[free.length - 1];
+    if (last && last.addr + last.len >= this.end) {
+      this.end = last.addr;
+      free.pop();
+    }
+  }
+
+  /** Removes [addr, addr+len) from the free list (for MAP_FIXED). */
+  private carve(addr: number, len: number): void {
+    const end = addr + len;
+    const next: Range[] = [];
+    for (const r of this.free) {
+      const rEnd = r.addr + r.len;
+      if (rEnd <= addr || r.addr >= end) {
+        next.push(r);
+        continue;
+      }
+      if (r.addr < addr) next.push({ addr: r.addr, len: addr - r.addr });
+      if (rEnd > end) next.push({ addr: end, len: rEnd - end });
+    }
+    this.free = next;
+  }
+
+  /**
+   * Maps `len` bytes and returns the address. File contents, if any, are
+   * copied in (a private copy; shared mappings are written back on unmap).
+   */
+  mmap(addr: number, len: number, _prot: number, flags: number, file: File | null, offset: number): number {
+    if (len <= 0) throw new KError(E.INVAL);
+    const size = pageUp(len);
+    let at: number;
+    if (flags & MAP_FIXED) {
+      if (addr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
+      if (addr < this.base) throw new KError(E.NOMEM);
+      at = addr;
+      if (at + size > this.end) {
+        if (at > this.end) this.addFreeRaw(this.end, at - this.end);
+        this.ensureBacked(at + size);
+        this.end = at + size;
+      }
+      this.unmapShared(at, size);
+      this.carve(at, size);
+    } else {
+      const fromFree = this.takeFree(size);
+      if (fromFree !== null) {
+        at = fromFree;
+      } else {
+        at = this.end;
+        this.ensureBacked(at + size);
+        this.end = at + size;
+      }
+    }
+    this.zeroIfDirty(at, size);
+    const mem = this.bytes;
+    if (file && !(flags & MAP_ANONYMOUS)) {
+      let done = 0;
+      while (done < len) {
+        const chunk = file.pread(Math.min(len - done, 1 << 20), offset + done);
+        if (chunk.byteLength === 0) break;
+        mem.set(chunk, at + done);
+        done += chunk.byteLength;
+      }
+      if (flags & MAP_SHARED && file.writable) {
+        this.shared.push({ addr: at, len, file: file.ref(), offset });
+      }
+    }
+    return at;
+  }
+
+  private addFreeRaw(addr: number, len: number): void {
+    // Used when a fixed mapping leaves a hole below it; `end` moves afterwards.
+    let i = 0;
+    while (i < this.free.length && this.free[i].addr < addr) i++;
+    this.free.splice(i, 0, { addr, len });
+  }
+
+  private writeBack(m: SharedMapping, from: number, to: number): void {
+    const start = Math.max(m.addr, from);
+    const end = Math.min(m.addr + m.len, to);
+    if (end <= start) return;
+    try {
+      m.file.pwrite(this.bytes.subarray(start, end), m.offset + (start - m.addr));
+    } catch {
+      // The file may have been closed for writing or removed; nothing to do.
+    }
+  }
+
+  private unmapShared(addr: number, len: number): void {
+    const end = addr + len;
+    const keep: SharedMapping[] = [];
+    for (const m of this.shared) {
+      if (m.addr + m.len <= addr || m.addr >= end) {
+        keep.push(m);
+        continue;
+      }
+      this.writeBack(m, addr, end);
+      // Partial unmaps keep the remaining pieces of the mapping alive.
+      if (m.addr < addr) keep.push({ addr: m.addr, len: addr - m.addr, file: m.file.ref(), offset: m.offset });
+      if (m.addr + m.len > end) {
+        keep.push({ addr: end, len: m.addr + m.len - end, file: m.file.ref(), offset: m.offset + (end - m.addr) });
+      }
+      m.file.unref();
+    }
+    this.shared = keep;
+  }
+
+  msync(addr: number, len: number): void {
+    for (const m of this.shared) this.writeBack(m, addr, addr + len);
+  }
+
+  munmap(addr: number, len: number): void {
+    if (addr % PAGE_SIZE !== 0 || len <= 0) throw new KError(E.INVAL);
+    const size = pageUp(len);
+    if (addr < this.base || addr + size > this.end) {
+      // Unmapping something we never handed out is a no-op, like Linux.
+      if (addr + size <= this.base || addr >= this.end) return;
+    }
+    const start = Math.max(addr, this.base);
+    const end = Math.min(addr + size, this.end);
+    this.unmapShared(start, end - start);
+    this.carve(start, end - start);
+    this.addFree(start, end - start);
+  }
+
+  mremap(oldAddr: number, oldLen: number, newLen: number, flags: number): number {
+    const oldSize = pageUp(oldLen);
+    const newSize = pageUp(newLen);
+    if (newSize === 0) throw new KError(E.INVAL);
+    if (newSize <= oldSize) {
+      if (newSize < oldSize) this.munmap(oldAddr + newSize, oldSize - newSize);
+      return oldAddr;
+    }
+    const grow = newSize - oldSize;
+    const tail = oldAddr + oldSize;
+    // Extend in place when the mapping is the last one or is followed by free space.
+    if (tail === this.end) {
+      this.ensureBacked(tail + grow);
+      this.end = tail + grow;
+      this.zeroIfDirty(tail, grow);
+      return oldAddr;
+    }
+    const next = this.free.find((r) => r.addr === tail);
+    if (next && next.len >= grow) {
+      this.carve(tail, grow);
+      this.zeroIfDirty(tail, grow);
+      return oldAddr;
+    }
+    if (!(flags & MREMAP_MAYMOVE)) throw new KError(E.NOMEM);
+    const at = this.mmap(0, newSize, 0, MAP_ANONYMOUS, null, 0);
+    const mem = this.bytes;
+    mem.copyWithin(at, oldAddr, oldAddr + oldSize);
+    this.munmap(oldAddr, oldSize);
+    return at;
+  }
+
+  /** Copies the bookkeeping for a forked child that owns `memory`. */
+  clone(memory: WebAssembly.Memory): Mm {
+    const mm = new Mm(memory, this.base, this.maxBytes);
+    mm.end = this.end;
+    mm.highWater = this.highWater;
+    mm.free = this.free.map((r) => ({ ...r }));
+    mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref() }));
+    return mm;
+  }
+
+  /** Writes back shared mappings and drops file references. */
+  release(): void {
+    for (const m of this.shared) {
+      this.writeBack(m, m.addr, m.addr + m.len);
+      m.file.unref();
+    }
+    this.shared = [];
+  }
+}

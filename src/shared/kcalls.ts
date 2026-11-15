@@ -1,0 +1,152 @@
+// Kernel call numbers.
+//
+// These are the calls a process worker makes through its syscall channel.
+// They are deliberately Linux-shaped but ABI-neutral: arguments and results
+// are plain values (strings, numbers, objects), and each ABI adapter (WALI,
+// WASI, ...) is responsible for translating to and from its own memory
+// layouts. Errors come back as a negative errno number.
+
+export const K = {
+  // --- files -----------------------------------------------------------
+  openat: 1,
+  close: 2,
+  read: 3,
+  write: 4,
+  pread: 5,
+  pwrite: 6,
+  lseek: 7,
+  fstat: 8,
+  fstatat: 9,
+  getdents: 10,
+  readlinkat: 11,
+  mkdirat: 12,
+  unlinkat: 13,
+  renameat: 14,
+  symlinkat: 15,
+  linkat: 16,
+  fchmod: 17,
+  fchmodat: 18,
+  fchown: 19,
+  fchownat: 20,
+  utimensat: 21,
+  ftruncate: 22,
+  truncate: 23,
+  faccessat: 24,
+  chdir: 25,
+  fchdir: 26,
+  getcwd: 27,
+  umask: 28,
+  dup: 29,
+  dup3: 30,
+  fcntl: 31,
+  ioctl: 32,
+  pipe2: 33,
+  poll: 34,
+  fsync: 35,
+  statfs: 36,
+  fstatfs: 37,
+  flock: 38,
+  chroot: 39,
+  mknodat: 40,
+  fallocate: 41,
+
+  // --- processes ---------------------------------------------------------
+  getids: 50,
+  exit: 51,
+  exit_group: 52,
+  wait4: 53,
+  kill: 54,
+  tkill: 55,
+  setpgid: 56,
+  getpgid: 57,
+  setsid: 58,
+  getsid: 59,
+  execve: 60,
+  fork: 61,
+  thread_spawn: 62,
+  set_tid_address: 63,
+  prlimit: 64,
+  getrusage: 65,
+  uname: 66,
+  sysinfo: 67,
+  prctl: 68,
+  setids: 69,
+  getgroups: 70,
+  setgroups: 71,
+  startup: 72,
+
+  // --- signals -----------------------------------------------------------
+  sigaction: 80,
+  sigprocmask: 81,
+  sigpending: 82,
+  sigsuspend: 83,
+  sigaltstack: 84,
+  sig_take: 85,
+  sig_done: 86,
+  setitimer: 87,
+  getitimer: 88,
+  pause: 89,
+
+  // --- memory ------------------------------------------------------------
+  mmap: 90,
+  munmap: 91,
+  mremap: 92,
+  msync: 93,
+
+  // --- sockets -------------------------------------------------------------
+  socket: 100,
+  bind: 101,
+  listen: 102,
+  accept: 103,
+  connect: 104,
+  sendto: 105,
+  recvfrom: 106,
+  shutdown: 107,
+  getsockopt: 108,
+  setsockopt: 109,
+  getsockname: 110,
+  getpeername: 111,
+  socketpair: 112,
+
+  // --- event multiplexing ---------------------------------------------------
+  epoll_create: 120,
+  epoll_ctl: 121,
+  epoll_wait: 122,
+  eventfd: 123,
+
+  // --- misc ----------------------------------------------------------------
+  log: 130,
+} as const;
+
+export type KCall = (typeof K)[keyof typeof K];
+
+const NAMES: Record<number, string> = {};
+for (const [k, v] of Object.entries(K)) NAMES[v] = k;
+export function kcallName(nr: number): string {
+  return NAMES[nr] ?? `kcall#${nr}`;
+}
+
+/** Shape of a stat result as returned by the kernel. Times are in ms. */
+export interface KStat {
+  dev: number;
+  ino: number;
+  mode: number;
+  nlink: number;
+  uid: number;
+  gid: number;
+  rdev: number;
+  size: number;
+  blksize: number;
+  blocks: number;
+  atime: number;
+  mtime: number;
+  ctime: number;
+}
+
+export interface KDirent {
+  ino: number;
+  /** Directory position just after this entry (for seekdir/telldir). */
+  off: number;
+  type: number;
+  name: string;
+}

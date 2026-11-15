@@ -1,0 +1,51 @@
+// Memory management and miscellaneous syscalls.
+
+import * as A from '../../shared/abi.ts';
+import { E, KError } from '../../shared/errno.ts';
+import { K } from '../../shared/kcalls.ts';
+import type { File } from '../fs/file.ts';
+import type { Kernel } from '../kernel.ts';
+
+export function installMiscSyscalls(k: Kernel): void {
+  const h = k.handlers;
+
+  h[K.mmap] = (task, addr: number, len: number, prot: number, flags: number, fd: number, offset: number) => {
+    const proc = task.proc;
+    const mm = proc.mm;
+    if (!mm) throw new KError(E.NOMEM);
+    let file: File | null = null;
+    if (!(flags & A.MAP_ANONYMOUS)) {
+      file = proc.fds.get(fd);
+      if (!file.readable) throw new KError(E.ACCES);
+      if (flags & A.MAP_SHARED && prot & A.PROT_WRITE && !file.writable) throw new KError(E.ACCES);
+      if (offset % A.PAGE_SIZE !== 0) throw new KError(E.INVAL);
+    }
+    if (!(flags & (A.MAP_SHARED | A.MAP_PRIVATE))) throw new KError(E.INVAL);
+    return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
+  };
+
+  h[K.munmap] = (task, addr: number, len: number) => {
+    const mm = task.proc.mm;
+    if (!mm) throw new KError(E.INVAL);
+    mm.munmap(addr >>> 0, len >>> 0);
+    return 0;
+  };
+
+  h[K.mremap] = (task, oldAddr: number, oldLen: number, newLen: number, flags: number) => {
+    const mm = task.proc.mm;
+    if (!mm) throw new KError(E.INVAL);
+    if (flags & A.MREMAP_FIXED) throw new KError(E.INVAL);
+    return mm.mremap(oldAddr >>> 0, oldLen >>> 0, newLen >>> 0, flags);
+  };
+
+  h[K.msync] = (task, addr: number, len: number) => {
+    const mm = task.proc.mm;
+    if (mm) mm.msync(addr >>> 0, len >>> 0);
+    return 0;
+  };
+
+  h[K.log] = (task, message: string) => {
+    k.platform.log('info', `[${task.tid}] ${message}`);
+    return 0;
+  };
+}

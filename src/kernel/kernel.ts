@@ -1,0 +1,998 @@
+// The kernel: owns every process, file and terminal in a pod and serves
+// syscalls for the workers that run user code.
+//
+// The kernel is single-threaded JavaScript. User processes run in their own
+// workers and block (Atomics.wait) on a shared-memory channel while the
+// kernel services their requests, so from the program's point of view every
+// syscall is an ordinary synchronous call.
+
+import * as A from '../shared/abi.ts';
+import { Channel, SyscallServer, createDoorbell } from '../shared/channel.ts';
+import { CodecOverflow, type KValue } from '../shared/codec.ts';
+import { E, KError, errnoName } from '../shared/errno.ts';
+import { kcallName } from '../shared/kcalls.ts';
+import {
+  DEV_CONSOLE,
+  DEV_FULL,
+  DEV_NULL,
+  DEV_PTMX,
+  DEV_RANDOM,
+  DEV_TTY,
+  DEV_URANDOM,
+  DEV_ZERO,
+  FullFile,
+  HostSinkFile,
+  NullFile,
+  PTS_MAJOR,
+  RandomFile,
+  ZeroFile,
+  major,
+  makedev,
+  minor,
+} from './devices.ts';
+import { type File, type Path, pathToString } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
+import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/memfs.ts';
+import { ProcFs } from './fs/procfs.ts';
+import { Vfs } from './fs/vfs.ts';
+import { Loader, type ExecImage } from './loader.ts';
+import { Mm } from './mm.ts';
+import { Pipe, PipeEnd, openFifo } from './pipe.ts';
+import type { Platform, StartMessage, WorkerToKernel } from './platform.ts';
+import { installFsSyscalls } from './sys/fs.ts';
+import { installMiscSyscalls } from './sys/misc.ts';
+import { installNetSyscalls } from './sys/net.ts';
+import { installProcessSyscalls } from './sys/process.ts';
+import { installSignalSyscalls } from './sys/signal.ts';
+import { FdTable, Process, Task, rootCred, type Cred, type FsContext } from './task.ts';
+import { Tty, TtyFile, type TtyHost } from './tty.ts';
+import { sleepOn } from './wait.ts';
+
+export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
+
+/** Returned by handlers that must not send a response (the caller is gone). */
+export const NO_REPLY = '\u0000no-reply\u0000';
+
+export interface KernelOptions {
+  platform: Platform;
+  hostname?: string;
+  /** Print every syscall (very verbose). */
+  trace?: boolean;
+}
+
+export interface SpawnOptions {
+  path: string;
+  argv?: string[];
+  env?: string[] | Record<string, string>;
+  cwd?: string;
+  /** Terminal to attach as the controlling tty and stdio. */
+  tty?: Tty;
+  /** Without a tty: sinks for stdout / stderr. */
+  stdout?: (data: Uint8Array) => void;
+  stderr?: (data: Uint8Array) => void;
+  /** Without a tty: bytes available on stdin (default: empty). */
+  stdin?: Uint8Array;
+  uid?: number;
+  gid?: number;
+}
+
+const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
+const UNBLOCKABLE = sigbit(A.SIG.KILL) | sigbit(A.SIG.STOP);
+const STOP_SIGNALS = sigbit(A.SIG.STOP) | sigbit(A.SIG.TSTP) | sigbit(A.SIG.TTIN) | sigbit(A.SIG.TTOU);
+
+type DefaultAction = 'term' | 'core' | 'ign' | 'stop' | 'cont';
+
+function defaultAction(sig: number): DefaultAction {
+  switch (sig) {
+    case A.SIG.CHLD:
+    case A.SIG.URG:
+    case A.SIG.WINCH:
+      return 'ign';
+    case A.SIG.STOP:
+    case A.SIG.TSTP:
+    case A.SIG.TTIN:
+    case A.SIG.TTOU:
+      return 'stop';
+    case A.SIG.CONT:
+      return 'cont';
+    case A.SIG.QUIT:
+    case A.SIG.ILL:
+    case A.SIG.TRAP:
+    case A.SIG.ABRT:
+    case A.SIG.BUS:
+    case A.SIG.FPE:
+    case A.SIG.SEGV:
+    case A.SIG.XCPU:
+    case A.SIG.XFSZ:
+    case A.SIG.SYS:
+      return 'core';
+    default:
+      return 'term';
+  }
+}
+
+export class Kernel implements FsHost, TtyHost {
+  readonly platform: Platform;
+  readonly hostname: string;
+  readonly rootfs: MemFs;
+  readonly devfs: MemFs;
+  readonly vfs: Vfs;
+  readonly loader: Loader;
+  readonly bootTime = Date.now();
+
+  readonly procs = new Map<number, Process>();
+  readonly tasks = new Map<number, Task>();
+  readonly ttys: Tty[] = [];
+  readonly handlers: SyscallHandler[] = [];
+
+  /** Root filesystem context used for host-initiated operations. */
+  readonly hostCtx: FsContext;
+  readonly hostCred: Cred = rootCred();
+
+  private readonly doorbellSab: SharedArrayBuffer;
+  private readonly doorbell: Int32Array;
+  private readonly taskList: Task[] = [];
+  private nextPid = 2;
+  private running = false;
+  private trace: boolean;
+
+  /** Notified when a process starts listening on a TCP port, and when it stops. */
+  onListen: ((port: number, listening: boolean) => void) | null = null;
+
+  constructor(opts: KernelOptions) {
+    this.platform = opts.platform;
+    this.hostname = opts.hostname ?? 'linuxkit';
+    this.trace = opts.trace ?? false;
+    this.doorbellSab = createDoorbell();
+    this.doorbell = new Int32Array(this.doorbellSab);
+
+    this.rootfs = new MemFs(this, 'rootfs');
+    this.vfs = new Vfs(this.rootfs);
+    this.hostCtx = this.vfs.rootContext();
+    this.loader = new Loader(this.vfs);
+
+    this.populateBaseSystem();
+    this.devfs = new MemFs(this, 'devtmpfs');
+    this.vfs.mount('/dev', this.devfs);
+    this.populateDev();
+    this.vfs.mount('/proc', new ProcFs(this));
+
+    installFsSyscalls(this);
+    installProcessSyscalls(this);
+    installSignalSyscalls(this);
+    installMiscSyscalls(this);
+    installNetSyscalls(this);
+  }
+
+  // --- boot --------------------------------------------------------------------
+
+  private populateBaseSystem(): void {
+    const dirs = [
+      '/bin', '/sbin', '/usr', '/usr/bin', '/usr/sbin', '/usr/lib', '/usr/local', '/usr/local/bin',
+      '/usr/share', '/lib', '/etc', '/home', '/root', '/var', '/var/tmp', '/var/log', '/run', '/opt',
+      '/mnt', '/dev', '/proc', '/sys',
+    ];
+    for (const d of dirs) this.mkdirp(d, 0o755);
+    this.mkdirp('/tmp', 0o1777);
+    this.chmodPath('/tmp', 0o1777);
+    this.chmodPath('/var/tmp', 0o1777);
+    this.chmodPath('/root', 0o700);
+    this.writeFile('/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n');
+    this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\n');
+    this.writeFile('/etc/hostname', this.hostname + '\n');
+    this.writeFile('/etc/hosts', `127.0.0.1\tlocalhost ${this.hostname}\n::1\tlocalhost\n`);
+    this.writeFile('/etc/resolv.conf', 'nameserver 127.0.0.53\n');
+    this.writeFile(
+      '/etc/os-release',
+      'NAME="linuxkit"\nID=linuxkit\nPRETTY_NAME="linuxkit (WebAssembly)"\nHOME_URL="https://github.com/h5box/linuxkit"\n',
+    );
+    this.mkdirp('/home/user', 0o755);
+  }
+
+  private populateDev(): void {
+    const dev = this.devfs.root;
+    const cred = this.hostCred;
+    const chr = (name: string, rdev: number, mode = 0o666): void => {
+      dev.mknod(name, A.S_IFCHR | mode, rdev, cred);
+    };
+    chr('null', DEV_NULL);
+    chr('zero', DEV_ZERO);
+    chr('full', DEV_FULL);
+    chr('random', DEV_RANDOM);
+    chr('urandom', DEV_URANDOM);
+    chr('tty', DEV_TTY);
+    chr('console', DEV_CONSOLE, 0o600);
+    chr('ptmx', DEV_PTMX);
+    dev.mkdir('pts', 0o755, cred);
+    dev.mkdir('shm', 0o1777, cred);
+    dev.symlink('fd', '/proc/self/fd', cred);
+    dev.symlink('stdin', '/proc/self/fd/0', cred);
+    dev.symlink('stdout', '/proc/self/fd/1', cred);
+    dev.symlink('stderr', '/proc/self/fd/2', cred);
+  }
+
+  // --- FsHost ------------------------------------------------------------------
+
+  openDevice(inode: Inode, flags: number, task: Task | null): File {
+    const rdev = inode.rdev;
+    switch (rdev) {
+      case DEV_NULL:
+        return new NullFile(flags);
+      case DEV_ZERO:
+        return new ZeroFile(flags);
+      case DEV_FULL:
+        return new FullFile(flags);
+      case DEV_RANDOM:
+      case DEV_URANDOM:
+        return new RandomFile(flags);
+      case DEV_TTY:
+      case DEV_CONSOLE: {
+        const tty = task ? task.proc.ctty : null;
+        if (!tty) {
+          if (rdev === DEV_CONSOLE) return new NullFile(flags);
+          throw new KError(E.NXIO);
+        }
+        return new TtyFile(tty, flags);
+      }
+      case DEV_PTMX:
+        throw new KError(E.NOSYS);
+      default:
+        break;
+    }
+    if (major(rdev) === PTS_MAJOR) {
+      const tty = this.ttys[minor(rdev)];
+      if (!tty) throw new KError(E.NXIO);
+      if (task && !(flags & A.O_NOCTTY)) this.maybeAcquireCtty(task.proc, tty);
+      return new TtyFile(tty, flags);
+    }
+    throw new KError(E.NXIO);
+  }
+
+  /** A session leader without a controlling terminal acquires the first tty it opens. */
+  private maybeAcquireCtty(proc: Process, tty: Tty): void {
+    if (proc.sid === proc.pid && !proc.ctty && tty.session === 0) {
+      proc.ctty = tty;
+      tty.session = proc.sid;
+      tty.fgPgid = proc.pgid;
+    }
+  }
+
+  openFifo(inode: Inode, flags: number, task: Task | null): Promise<File> {
+    const node = inode as MemNode;
+    if (!(node.bound instanceof Pipe)) node.bound = new Pipe();
+    return openFifo(node.bound as Pipe, flags, task, (t, sig) => this.sendSignalToTask(t, sig));
+  }
+
+  // --- terminals -----------------------------------------------------------------
+
+  createTty(): Tty {
+    const index = this.ttys.length;
+    const tty = new Tty(index, this);
+    this.ttys.push(tty);
+    const pts = this.devfs.root.lookup('pts') as Inode;
+    pts.mknod(String(index), A.S_IFCHR | 0o620, makedev(PTS_MAJOR, index), this.hostCred);
+    return tty;
+  }
+
+  // --- host filesystem helpers -----------------------------------------------------
+
+  mkdirp(path: string, mode = 0o755): void {
+    const parts = path.split('/').filter((p) => p.length > 0);
+    let cur = '';
+    for (const p of parts) {
+      cur += '/' + p;
+      try {
+        this.vfs.mkdir(this.hostCtx, this.hostCred, this.vfs.root, cur, mode, null);
+      } catch (err) {
+        if (!(err instanceof KError) || err.errno !== E.EXIST) throw err;
+      }
+    }
+  }
+
+  chmodPath(path: string, mode: number): void {
+    const inode = this.vfs.resolveInode(this.hostCtx, this.vfs.root, path, true, null);
+    this.vfs.chmod(inode, this.hostCred, mode);
+  }
+
+  /** Creates or replaces a regular file. */
+  writeFile(path: string, data: Uint8Array | string, mode = 0o644): void {
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    const file = this.createFileNode(path, mode);
+    file.setContents(bytes.slice());
+  }
+
+  /** Creates a regular file whose contents are produced on first use. */
+  writeLazyFile(path: string, size: number, loader: LazyContent, mode = 0o644): void {
+    const file = this.createFileNode(path, mode);
+    file.setLazy(size, loader);
+  }
+
+  private createFileNode(path: string, mode: number): MemFile {
+    const slash = path.lastIndexOf('/');
+    if (slash > 0) this.mkdirp(path.slice(0, slash));
+    const { dir, name } = this.vfs.walkParent(this.hostCtx, this.vfs.root, path, null);
+    const parent = dir[dir.length - 1].inode;
+    let inode = parent.lookup(name, null);
+    if (inode && !(inode instanceof MemFile)) throw new KError(inode.isDir ? E.ISDIR : E.EXIST);
+    if (!inode) inode = parent.create(name, mode, this.hostCred);
+    else inode.mode = (inode.mode & A.S_IFMT) | (mode & 0o7777);
+    return inode as MemFile;
+  }
+
+  async readFile(path: string): Promise<Uint8Array> {
+    const file = await this.vfs.open(this.hostCtx, this.hostCred, this.vfs.root, path, A.O_RDONLY, 0, null);
+    file.ref();
+    try {
+      const size = file.inode ? file.inode.size : 0;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const chunk = await file.read(null, Math.max(65536, size));
+        if (chunk.byteLength === 0) break;
+        chunks.push(chunk.slice());
+        total += chunk.byteLength;
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.byteLength;
+      }
+      return out;
+    } finally {
+      file.unref();
+    }
+  }
+
+  symlink(target: string, path: string): void {
+    const slash = path.lastIndexOf('/');
+    if (slash > 0) this.mkdirp(path.slice(0, slash));
+    this.vfs.symlink(this.hostCtx, this.hostCred, target, this.vfs.root, path, null);
+  }
+
+  // --- the syscall pump -------------------------------------------------------------
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    void this.run();
+  }
+
+  stop(): void {
+    this.running = false;
+    Atomics.add(this.doorbell, 0, 1);
+    Atomics.notify(this.doorbell, 0);
+    for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
+  }
+
+  private async run(): Promise<void> {
+    const db = this.doorbell;
+    const SLICE_MS = 4;
+    const IDLE_SPINS = 200;
+    while (this.running) {
+      const seen = Atomics.load(db, 0);
+      let idle = 0;
+      let sliceStart = performance.now();
+      for (;;) {
+        const worked = this.pump();
+        // Let promise continuations of blocked syscalls run.
+        await null;
+        if (worked) {
+          idle = 0;
+          if (performance.now() - sliceStart > SLICE_MS) {
+            await this.platform.yieldMacrotask();
+            sliceStart = performance.now();
+          }
+          continue;
+        }
+        if (++idle > IDLE_SPINS) break;
+      }
+      if (!this.running) break;
+      if (Atomics.load(db, 0) !== seen) continue;
+      const wait = Atomics.waitAsync(db, 0, seen);
+      if (wait.async) await wait.value;
+    }
+  }
+
+  private pump(): boolean {
+    let worked = false;
+    const list = this.taskList;
+    for (let i = 0; i < list.length; i++) {
+      const task = list[i];
+      if (task.inSyscall || task.exited || !task.server) continue;
+      if (!task.server.hasRequest()) continue;
+      if (task.proc.stopped) continue;
+      worked = true;
+      this.dispatch(task);
+    }
+    return worked;
+  }
+
+  private dispatch(task: Task): void {
+    task.inSyscall = true;
+    let result: KValue | Promise<KValue>;
+    let nr = -1;
+    try {
+      const req = task.server!.readRequest();
+      nr = req.nr;
+      const handler = this.handlers[nr];
+      if (!handler) throw new KError(E.NOSYS, kcallName(nr));
+      if (this.trace) this.platform.log('debug', `[${task.tid}] ${kcallName(nr)}(${traceArgs(req.args)})`);
+      result = handler(task, ...req.args);
+    } catch (err) {
+      result = this.errorToErrno(err, nr);
+    }
+    if (result instanceof Promise) {
+      result.then(
+        (v) => this.complete(task, v, nr),
+        (err) => this.complete(task, this.errorToErrno(err, nr), nr),
+      );
+    } else {
+      this.complete(task, result, nr);
+    }
+  }
+
+  private errorToErrno(err: unknown, nr: number): number {
+    if (err instanceof KError) return -err.errno;
+    if (err instanceof CodecOverflow) return -E.INVAL;
+    this.platform.log('error', `kernel bug in ${kcallName(nr)}: ${(err as Error)?.stack ?? err}`);
+    return -E.IO;
+  }
+
+  private complete(task: Task, value: KValue, nr: number): void {
+    if (task.exited || task.proc.state !== 'running') return;
+    if (value === NO_REPLY) return;
+    if (task.proc.stopped) {
+      // A stopped process does not return to user space until it is continued.
+      sleepOn(null, task.proc.stopWait).then(() => this.complete(task, value, nr));
+      return;
+    }
+    task.inSyscall = false;
+    if (this.trace) {
+      const shown = typeof value === 'number' && value < 0 ? errnoName(value) : traceArgs([value]);
+      this.platform.log('debug', `[${task.tid}] ${kcallName(nr)} -> ${shown}`);
+    }
+    try {
+      task.server!.respond(value);
+    } catch (err) {
+      task.server!.respond(this.errorToErrno(err, nr));
+    }
+  }
+
+  // --- process creation ---------------------------------------------------------------
+
+  private allocPid(): number {
+    let pid = this.nextPid;
+    while (this.procs.has(pid) || this.tasks.has(pid) || this.pidInUseAsGroup(pid)) pid++;
+    this.nextPid = pid + 1;
+    if (this.nextPid > 4194304) this.nextPid = 2;
+    return pid;
+  }
+
+  private pidInUseAsGroup(id: number): boolean {
+    for (const p of this.procs.values()) if (p.pgid === id || p.sid === id) return true;
+    return false;
+  }
+
+  private addTask(task: Task): void {
+    task.interruptCheck = (t) => ((t.sigpending | t.proc.sigpending) & ~t.sigmask) !== 0n;
+    this.tasks.set(task.tid, task);
+    task.proc.threads.set(task.tid, task);
+    this.taskList.push(task);
+  }
+
+  private removeTask(task: Task): void {
+    task.exited = true;
+    this.tasks.delete(task.tid);
+    task.proc.threads.delete(task.tid);
+    const i = this.taskList.indexOf(task);
+    if (i >= 0) this.taskList.splice(i, 1);
+    if (task.waiter) task.waiter.interrupt();
+    if (task.worker) {
+      task.worker.onmessage = null;
+      task.worker.onerror = null;
+      task.worker.terminate();
+      task.worker = null;
+    }
+  }
+
+  private attachWorker(task: Task): Channel {
+    const worker = this.platform.createProcessWorker();
+    task.worker = worker;
+    worker.onmessage = (data) => this.onWorkerMessage(task, data as WorkerToKernel);
+    worker.onerror = (err) => this.onWorkerFault(task, String((err as Error)?.message ?? err));
+    const channel = new Channel();
+    task.server = new SyscallServer(channel);
+    return channel;
+  }
+
+  private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
+    switch (msg.type) {
+      case 'instantiated': {
+        const cb = this.instantiated.get(task);
+        if (cb) {
+          this.instantiated.delete(task);
+          cb();
+        }
+        break;
+      }
+      case 'trap':
+        this.onWorkerFault(task, msg.message, msg.stack);
+        break;
+      case 'log':
+        this.platform.log('info', `[${task.tid}] ${msg.message}`);
+        break;
+    }
+  }
+
+  private readonly instantiated = new Map<Task, () => void>();
+
+  /** A worker died or its program trapped: the process takes a fatal signal. */
+  private onWorkerFault(task: Task, message: string, stack?: string): void {
+    if (task.exited) return;
+    const proc = task.proc;
+    const sig = /unreachable|divide|integer overflow/.test(message) ? A.SIG.ILL : A.SIG.SEGV;
+    const tty = proc.ctty;
+    const text = `${proc.comm || 'process'}[${proc.pid}]: fatal: ${message}\n`;
+    if (tty) tty.write(null, new TextEncoder().encode(text));
+    this.platform.log('warn', text.trim() + (stack ? '\n' + stack : ''));
+    this.exitProcess(proc, A.wstatusSignaled(sig, true));
+  }
+
+  private setImage(proc: Process, image: ExecImage, argv: string[], env: string[]): void {
+    const memory = new WebAssembly.Memory({
+      initial: image.initialPages,
+      maximum: image.maxPages,
+      shared: true,
+    });
+    if (proc.mm) proc.mm.release();
+    proc.memory = memory;
+    proc.mm = new Mm(memory, image.initialPages * A.WASM_PAGE_SIZE, image.maxPages * A.WASM_PAGE_SIZE);
+    proc.image = image;
+    proc.exe = image.path;
+    proc.argv = argv;
+    proc.env = env;
+    const name = argv[0] ?? image.path;
+    proc.comm = name.slice(name.lastIndexOf('/') + 1).slice(0, 15);
+  }
+
+  private startMessage(task: Task, type: StartMessage['type'], channel: Channel | null): StartMessage {
+    const proc = task.proc;
+    const image = proc.image!;
+    return {
+      type,
+      pid: proc.pid,
+      tid: task.tid,
+      channel: channel ? channel.sab : undefined,
+      doorbell: channel ? this.doorbellSab : undefined,
+      image: image.descriptor,
+      memory: proc.memory!,
+      argv: proc.argv,
+      env: proc.env,
+      envFile: `/proc/${proc.pid}/environ.wali`,
+      bootTime: this.bootTime,
+      debug: this.trace,
+    };
+  }
+
+  /** Starts a new process from the host side. */
+  async spawn(opts: SpawnOptions): Promise<Process> {
+    const argv = opts.argv && opts.argv.length > 0 ? opts.argv : [opts.path];
+    const env = Array.isArray(opts.env)
+      ? opts.env
+      : Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    const cred = rootCred();
+    if (opts.uid !== undefined) cred.uid = cred.euid = cred.suid = opts.uid;
+    if (opts.gid !== undefined) {
+      cred.gid = cred.egid = cred.sgid = opts.gid;
+      cred.groups = [opts.gid];
+    }
+    const ctx: FsContext = { root: this.vfs.root, cwd: this.vfs.root, umask: 0o022 };
+    if (opts.cwd) {
+      const cwd = this.vfs.walk(ctx, this.vfs.root, opts.cwd, true, null).path;
+      if (!cwd[cwd.length - 1].inode.isDir) throw new KError(E.NOTDIR);
+      ctx.cwd = cwd;
+    }
+    const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
+
+    const proc = new Process(this.allocPid(), ctx, cred);
+    this.procs.set(proc.pid, proc);
+    const task = new Task(proc.pid, proc);
+    this.addTask(task);
+
+    if (opts.tty) {
+      const tty = opts.tty;
+      proc.ctty = tty;
+      tty.session = proc.sid;
+      tty.fgPgid = proc.pgid;
+      const ttyPath = this.vfs.walk(this.hostCtx, this.vfs.root, tty.name, true, null).path;
+      for (let fd = 0; fd < 3; fd++) {
+        const f = new TtyFile(tty, A.O_RDWR);
+        f.path = ttyPath;
+        f.inode = ttyPath[ttyPath.length - 1].inode;
+        proc.fds.install(fd, f);
+      }
+    } else {
+      const stdin = new Pipe(Math.max(65536, opts.stdin?.byteLength ?? 0));
+      if (opts.stdin) stdin.put(opts.stdin);
+      proc.fds.install(0, new PipeEnd(stdin, A.O_RDONLY, () => {}));
+      proc.fds.install(1, new HostSinkFile(A.O_WRONLY, opts.stdout ?? (() => {})));
+      proc.fds.install(2, new HostSinkFile(A.O_WRONLY, opts.stderr ?? (() => {})));
+    }
+
+    this.setImage(proc, loaded.image, loaded.argv, env);
+    const channel = this.attachWorker(task);
+    task.worker!.postMessage(this.startMessage(task, 'start', channel));
+    return proc;
+  }
+
+  /** execve(): replaces the calling process's program. */
+  async exec(task: Task, path: string, argv: string[], env: string[]): Promise<KValue> {
+    const proc = task.proc;
+    const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
+    if (task.exited) return NO_REPLY;
+
+    // Point of no return.
+    for (const other of [...proc.threads.values()]) if (other !== task) this.removeTask(other);
+    proc.fds.closeOnExec();
+    for (let sig = 1; sig < A.NSIG; sig++) {
+      const act = proc.sigactions[sig];
+      if (act.handler !== A.SIG_IGN) proc.sigactions[sig] = { handler: A.SIG_DFL, flags: 0, mask: 0n, restorer: 0 };
+    }
+    task.altstack = { sp: 0, flags: 2, size: 0 };
+    task.clearChildTid = 0;
+    this.finishVfork(proc);
+    this.setImage(proc, loaded.image, loaded.argv, env);
+    task.worker!.postMessage(this.startMessage(task, 'exec', null));
+    return { exec: true };
+  }
+
+  /** fork(): duplicates the calling process. `state` is opaque runtime state. */
+  async fork(task: Task, state: KValue): Promise<number> {
+    const parent = task.proc;
+    const image = parent.image!;
+    const child = new Process(this.allocPid(), { ...parent.fs }, { ...parent.cred, groups: [...parent.cred.groups] });
+    child.parent = parent;
+    child.pgid = parent.pgid;
+    child.sid = parent.sid;
+    child.ctty = parent.ctty;
+    child.fds = parent.fds.clone();
+    child.sigactions = parent.sigactions.map((a) => ({ ...a }));
+    child.rlimits = new Map(parent.rlimits);
+    child.image = image;
+    child.exe = parent.exe;
+    child.argv = parent.argv;
+    child.env = parent.env;
+    child.comm = parent.comm;
+
+    const parentMem = parent.memory!;
+    const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
+    let memory: WebAssembly.Memory;
+    try {
+      memory = new WebAssembly.Memory({ initial: pages, maximum: image.maxPages, shared: true });
+    } catch {
+      child.fds.closeAll();
+      throw new KError(E.NOMEM);
+    }
+    child.memory = memory;
+    child.mm = parent.mm!.clone(memory);
+
+    this.procs.set(child.pid, child);
+    parent.children.add(child);
+    const ctask = new Task(child.pid, child);
+    ctask.sigmask = task.sigmask;
+    ctask.altstack = { ...task.altstack };
+    this.addTask(ctask);
+
+    const channel = this.attachWorker(ctask);
+    const msg = this.startMessage(ctask, 'fork', channel);
+    msg.forkState = state;
+    // The child instantiates first (which may run data-segment initialisers),
+    // then receives the parent's memory image, then resumes.
+    const ready = new Promise<void>((resolve) => this.instantiated.set(ctask, resolve));
+    ctask.worker!.postMessage(msg);
+    await ready;
+    if (ctask.exited) throw new KError(E.AGAIN);
+    new Uint8Array(memory.buffer).set(new Uint8Array(parentMem.buffer, 0, pages * A.WASM_PAGE_SIZE));
+    ctask.worker!.postMessage({ type: 'go' });
+    return child.pid;
+  }
+
+  /** Creates a new thread in the calling process. */
+  spawnThread(task: Task, fn: number, arg: number): number {
+    const proc = task.proc;
+    const t = new Task(this.allocPid(), proc);
+    t.sigmask = task.sigmask;
+    this.addTask(t);
+    const channel = this.attachWorker(t);
+    const msg = this.startMessage(t, 'thread', channel);
+    msg.threadFn = fn;
+    msg.threadArg = arg;
+    t.worker!.postMessage(msg);
+    return t.tid;
+  }
+
+  // --- process exit ----------------------------------------------------------------------
+
+  /** Terminates one thread (SYS_exit). */
+  exitThread(task: Task, code: number): void {
+    const proc = task.proc;
+    if (proc.threads.size <= 1) {
+      this.exitProcess(proc, A.wstatusExited(code));
+      return;
+    }
+    const ctid = task.clearChildTid;
+    this.removeTask(task);
+    if (ctid && proc.memory) {
+      // CLONE_CHILD_CLEARTID: zero the tid word and wake pthread_join().
+      const i32 = new Int32Array(proc.memory.buffer);
+      Atomics.store(i32, ctid >>> 2, 0);
+      Atomics.notify(i32, ctid >>> 2);
+    }
+  }
+
+  private finishVfork(proc: Process): void {
+    if (proc.vforkDone) {
+      const q = proc.vforkDone;
+      proc.vforkDone = null;
+      q.wake();
+    }
+  }
+
+  /** Terminates a whole process with a wait(2)-style status. */
+  exitProcess(proc: Process, status: number): void {
+    if (proc.state !== 'running') return;
+    proc.state = 'zombie';
+    proc.exitStatus = status;
+    proc.stopped = false;
+    for (const t of [...proc.threads.values()]) this.removeTask(t);
+    if (proc.itimerReal.timer) clearTimeout(proc.itimerReal.timer);
+    proc.itimerReal.timer = null;
+    proc.fds.closeAll();
+    if (proc.mm) proc.mm.release();
+    proc.mm = null;
+    proc.memory = null;
+    this.finishVfork(proc);
+    proc.stopWait.wake();
+
+    // Losing the session leader hangs up its terminal.
+    if (proc.sid === proc.pid && proc.ctty) {
+      const tty = proc.ctty;
+      const fg = tty.fgPgid;
+      tty.session = 0;
+      tty.fgPgid = 0;
+      if (fg && fg !== proc.pgid) {
+        this.signalProcessGroup(fg, A.SIG.HUP);
+        this.signalProcessGroup(fg, A.SIG.CONT);
+      }
+      for (const p of this.procs.values()) if (p.sid === proc.sid) p.ctty = null;
+    }
+
+    // Orphans are adopted by the kernel, which reaps them as they exit.
+    for (const c of [...proc.children]) {
+      c.parent = null;
+      proc.children.delete(c);
+      if (c.state === 'zombie') this.reap(c);
+    }
+
+    proc.exitWait.wake();
+    const parent = proc.parent;
+    if (!parent) {
+      this.reap(proc);
+      return;
+    }
+    const chld = parent.sigactions[A.SIG.CHLD];
+    if (chld.handler === A.SIG_IGN || chld.flags & A.SA_NOCLDWAIT) {
+      this.reap(proc);
+    } else {
+      this.sendSignal(parent, A.SIG.CHLD);
+    }
+    parent.childWait.wake();
+  }
+
+  /** Removes a zombie from the process table. */
+  reap(proc: Process): void {
+    proc.state = 'dead';
+    this.procs.delete(proc.pid);
+    if (proc.parent) proc.parent.children.delete(proc);
+    proc.parent = null;
+  }
+
+  /** Resolves with the wait status once `proc` has exited. */
+  async waitExit(proc: Process): Promise<number> {
+    while (proc.state === 'running') await sleepOn(null, proc.exitWait);
+    return proc.exitStatus;
+  }
+
+  // --- signals ---------------------------------------------------------------------------
+
+  private stopProcess(proc: Process, sig: number): void {
+    if (proc.stopped) return;
+    proc.stopped = true;
+    proc.stopReport = sig;
+    proc.continuedReport = false;
+    const parent = proc.parent;
+    if (parent) {
+      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) this.sendSignal(parent, A.SIG.CHLD);
+      parent.childWait.wake();
+    }
+  }
+
+  private continueProcess(proc: Process): void {
+    if (!proc.stopped) return;
+    proc.stopped = false;
+    proc.stopReport = null;
+    proc.continuedReport = true;
+    proc.stopWait.wake();
+    Atomics.add(this.doorbell, 0, 1);
+    Atomics.notify(this.doorbell, 0);
+    const parent = proc.parent;
+    if (parent) {
+      if (!(parent.sigactions[A.SIG.CHLD].flags & A.SA_NOCLDSTOP)) this.sendSignal(parent, A.SIG.CHLD);
+      parent.childWait.wake();
+    }
+  }
+
+  /** Re-evaluates whether `task` has a deliverable signal and pokes it if so. */
+  recalcSignals(task: Task): void {
+    if (task.exited) return;
+    const pending = ((task.sigpending | task.proc.sigpending) & ~task.sigmask) !== 0n;
+    if (task.server) task.server.setSignalPending(pending);
+    if (pending && task.waiter) task.waiter.interrupt();
+  }
+
+  /** Sends `sig` to a process (or to one specific thread of it). */
+  sendSignal(proc: Process, sig: number, target?: Task): void {
+    if (proc.state !== 'running' || sig <= 0 || sig >= A.NSIG) return;
+    const bit = sigbit(sig);
+
+    if (sig === A.SIG.CONT) {
+      proc.sigpending &= ~STOP_SIGNALS;
+      for (const t of proc.threads.values()) t.sigpending &= ~STOP_SIGNALS;
+      this.continueProcess(proc);
+    } else if (bit & STOP_SIGNALS) {
+      const cont = sigbit(A.SIG.CONT);
+      proc.sigpending &= ~cont;
+      for (const t of proc.threads.values()) t.sigpending &= ~cont;
+    }
+
+    if (sig === A.SIG.KILL) {
+      this.exitProcess(proc, A.wstatusSignaled(sig));
+      return;
+    }
+    if (sig === A.SIG.STOP) {
+      this.stopProcess(proc, sig);
+      return;
+    }
+
+    const act = proc.sigactions[sig];
+    if (act.handler === A.SIG_IGN) return;
+    if (act.handler === A.SIG_DFL) {
+      const action = defaultAction(sig);
+      if (action === 'ign' || action === 'cont') return;
+      let unblocked = false;
+      if (target) unblocked = !(target.sigmask & bit);
+      else for (const t of proc.threads.values()) if (!(t.sigmask & bit)) unblocked = true;
+      if (unblocked) {
+        if (action === 'stop') this.stopProcess(proc, sig);
+        else this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
+        return;
+      }
+    }
+    if (target) {
+      target.sigpending |= bit;
+      this.recalcSignals(target);
+    } else {
+      proc.sigpending |= bit;
+      for (const t of proc.threads.values()) this.recalcSignals(t);
+    }
+  }
+
+  sendSignalToTask(task: Task, sig: number): void {
+    this.sendSignal(task.proc, sig, task);
+  }
+
+  signalProcessGroup(pgid: number, sig: number): void {
+    for (const p of [...this.procs.values()]) if (p.pgid === pgid) this.sendSignal(p, sig);
+  }
+
+  signalIgnoredOrBlocked(task: Task, sig: number): boolean {
+    const act = task.proc.sigactions[sig];
+    return act.handler === A.SIG_IGN || (task.sigmask & sigbit(sig)) !== 0n;
+  }
+
+  /**
+   * Picks the next signal the thread should handle. Default actions are
+   * carried out here; a caught signal is returned for the runtime to invoke.
+   */
+  takeSignal(task: Task): KValue {
+    const proc = task.proc;
+    for (;;) {
+      const pending = (task.sigpending | proc.sigpending) & ~task.sigmask;
+      if (pending === 0n) {
+        this.recalcSignals(task);
+        return 0;
+      }
+      let sig = 1;
+      while (!(pending & sigbit(sig))) sig++;
+      const bit = sigbit(sig);
+      if (task.sigpending & bit) task.sigpending &= ~bit;
+      else proc.sigpending &= ~bit;
+
+      const act = proc.sigactions[sig];
+      if (act.handler === A.SIG_IGN) continue;
+      if (act.handler === A.SIG_DFL) {
+        const action = defaultAction(sig);
+        if (action === 'ign' || action === 'cont') continue;
+        if (action === 'stop') {
+          this.stopProcess(proc, sig);
+          continue;
+        }
+        this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
+        return NO_REPLY;
+      }
+      const oldMask = task.savedSigmask ?? task.sigmask;
+      task.savedSigmask = null;
+      let mask = task.sigmask | act.mask;
+      if (!(act.flags & A.SA_NODEFER)) mask |= bit;
+      task.sigmask = mask & ~UNBLOCKABLE;
+      const result = {
+        signo: sig,
+        handler: act.handler,
+        flags: act.flags,
+        oldMask,
+        restart: (act.flags & A.SA_RESTART) !== 0,
+      };
+      if (act.flags & A.SA_RESETHAND) proc.sigactions[sig] = { handler: A.SIG_DFL, flags: 0, mask: 0n, restorer: 0 };
+      this.recalcSignals(task);
+      return result;
+    }
+  }
+
+  setSigmask(task: Task, mask: bigint): void {
+    task.sigmask = mask & ~UNBLOCKABLE;
+    this.recalcSignals(task);
+  }
+
+  // --- lookups used by syscalls -------------------------------------------------------------
+
+  /** Directory a relative path is resolved against for an *at() syscall. */
+  baseFor(task: Task, dirfd: number, path: string): Path {
+    if (path.charCodeAt(0) === 47 || dirfd === A.AT_FDCWD) return task.proc.fs.cwd;
+    const file = task.proc.fds.get(dirfd);
+    if (!file.path || !file.inode || !file.inode.isDir) throw new KError(E.NOTDIR);
+    return file.path;
+  }
+
+  findProcess(pid: number): Process {
+    const p = this.procs.get(pid);
+    if (!p || p.state === 'dead') throw new KError(E.SRCH);
+    return p;
+  }
+
+  cwdString(proc: Process): string {
+    return pathToString(proc.fs.cwd);
+  }
+
+  newFdTable(): FdTable {
+    return new FdTable();
+  }
+}
+
+function traceArgs(args: KValue[]): string {
+  return args
+    .map((a) => {
+      if (a instanceof Uint8Array) return `<${a.byteLength} bytes>`;
+      if (typeof a === 'string') return JSON.stringify(a.length > 60 ? a.slice(0, 60) + '…' : a);
+      if (typeof a === 'bigint') return a.toString() + 'n';
+      if (a && typeof a === 'object') {
+        try {
+          return JSON.stringify(a, (_k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v instanceof Uint8Array ? `<${v.byteLength} bytes>` : v)).slice(0, 120);
+        } catch {
+          return '{…}';
+        }
+      }
+      return String(a);
+    })
+    .join(', ');
+}

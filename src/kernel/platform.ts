@@ -1,0 +1,66 @@
+// What the kernel needs from its host environment (browser or Node).
+
+export interface WorkerLike {
+  postMessage(message: unknown): void;
+  onmessage: ((data: unknown) => void) | null;
+  onerror: ((error: unknown) => void) | null;
+  terminate(): void;
+}
+
+export interface Platform {
+  /** Starts a fresh worker running the process runtime. */
+  createProcessWorker(): WorkerLike;
+  /** Resolves on a new macrotask as soon as the host allows. */
+  yieldMacrotask(): Promise<void>;
+  /** Diagnostics from the kernel itself. */
+  log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
+  readonly cpuCount: number;
+}
+
+// --- messages between the kernel and a process worker -------------------------
+
+export interface ModuleDescriptor {
+  module: WebAssembly.Module;
+  abi: 'wali' | 'wasi';
+  /** Export names of mutable globals (stack pointer, TLS base, ...). */
+  globalExports: { index: number; name: string; valtype: number }[];
+  tableExport: string | null;
+  asyncify: boolean;
+  memoryImport: { module: string; name: string };
+  /** Function imports with their wasm signatures (value-type bytes). */
+  funcImports: { module: string; name: string; params: number[]; results: number[] }[];
+}
+
+export interface StartMessage {
+  type: 'start' | 'exec' | 'fork' | 'thread';
+  pid: number;
+  tid: number;
+  /** Syscall channel and kernel doorbell (absent for 'exec': reuse the existing ones). */
+  channel?: SharedArrayBuffer;
+  doorbell?: SharedArrayBuffer;
+  image: ModuleDescriptor;
+  memory: WebAssembly.Memory;
+  argv: string[];
+  /** Path of the file holding the initial environment (WALI). */
+  envFile: string;
+  env: string[];
+  /** fork: state captured by the parent's runtime. */
+  forkState?: unknown;
+  /** thread: entry point and argument. */
+  threadFn?: number;
+  threadArg?: number;
+  /** Wall-clock time (ms) the kernel booted: the origin of CLOCK_MONOTONIC. */
+  bootTime: number;
+  debug?: boolean;
+}
+
+export interface GoMessage {
+  type: 'go';
+}
+
+export type KernelToWorker = StartMessage | GoMessage;
+
+export type WorkerToKernel =
+  | { type: 'instantiated' }
+  | { type: 'trap'; message: string; stack?: string }
+  | { type: 'log'; message: string };

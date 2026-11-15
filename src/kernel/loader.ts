@@ -1,0 +1,160 @@
+// Executable loading: turns a file in the VFS into something a worker can run.
+//
+// Supported formats:
+//   * WebAssembly modules targeting the Linux syscall interface (WALI) or
+//     WASI preview 1;
+//   * `#!` scripts, which are redirected to their interpreter.
+
+import { O_RDONLY, X_OK } from '../shared/abi.ts';
+import { utf8Decode } from '../shared/codec.ts';
+import { E, KError } from '../shared/errno.ts';
+import { isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
+import type { Path } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
+import type { Vfs } from './fs/vfs.ts';
+import type { ModuleDescriptor } from './platform.ts';
+import type { Cred, FsContext, Task } from './task.ts';
+
+export interface ExecImage {
+  /** Absolute path the image was loaded from. */
+  path: string;
+  descriptor: ModuleDescriptor;
+  info: WasmInfo;
+  initialPages: number;
+  maxPages: number;
+}
+
+export interface LoadedExecutable {
+  image: ExecImage;
+  argv: string[];
+}
+
+interface CacheEntry {
+  mtime: number;
+  size: number;
+  image: Promise<ExecImage>;
+}
+
+const MAX_INTERPRETER_DEPTH = 4;
+
+export class Loader {
+  private readonly vfs: Vfs;
+  private readonly cache = new WeakMap<Inode, CacheEntry>();
+
+  constructor(vfs: Vfs) {
+    this.vfs = vfs;
+  }
+
+  async load(
+    ctx: FsContext,
+    cred: Cred,
+    base: Path,
+    path: string,
+    argv: string[],
+    task: Task | null,
+    depth = 0,
+  ): Promise<LoadedExecutable> {
+    if (depth > MAX_INTERPRETER_DEPTH) throw new KError(E.LOOP);
+    const lookup = this.vfs.walk(ctx, base, path, true, task);
+    const nodes = lookup.path;
+    const inode = nodes[nodes.length - 1].inode;
+    if (inode.isDir) throw new KError(E.ACCES);
+    if (!inode.isRegular) throw new KError(E.ACCES);
+    this.vfs.mayAccess(inode, cred, X_OK);
+
+    const pending = inode.load();
+    if (pending) await pending;
+    const head = inode.read(0, 256);
+
+    if (head.length >= 2 && head[0] === 0x23 && head[1] === 0x21) {
+      // "#!interpreter [optional-arg]"
+      let end = head.indexOf(10);
+      if (end < 0) end = head.length;
+      const line = utf8Decode(head.subarray(2, end)).trim();
+      if (line.length === 0) throw new KError(E.NOEXEC);
+      const space = line.search(/[ \t]/);
+      const interp = space < 0 ? line : line.slice(0, space);
+      const arg = space < 0 ? '' : line.slice(space).trim();
+      const next = [interp];
+      if (arg) next.push(arg);
+      next.push(path, ...argv.slice(1));
+      return this.load(ctx, cred, base, interp, next, task, depth + 1);
+    }
+
+    if (!isWasm(head)) throw new KError(E.NOEXEC);
+
+    const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
+    let entry = this.cache.get(inode);
+    if (!entry || entry.mtime !== inode.mtime || entry.size !== inode.size) {
+      const bytes = inode.read(0, inode.size).slice();
+      entry = { mtime: inode.mtime, size: inode.size, image: compileImage(bytes) };
+      this.cache.set(inode, entry);
+      entry.image.catch(() => {
+        if (this.cache.get(inode) === entry) this.cache.delete(inode);
+      });
+    }
+    const image = await entry.image;
+    return { image: { ...image, path: absolute }, argv };
+  }
+}
+
+async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
+  let prepared;
+  try {
+    prepared = prepareModule(bytes);
+  } catch (err) {
+    throw new KError(E.NOEXEC, String((err as Error).message ?? err));
+  }
+  const info = prepared.info;
+  let abi: 'wali' | 'wasi' | null = null;
+  for (const imp of info.imports) {
+    if (imp.module === 'wali') {
+      abi = 'wali';
+      break;
+    }
+    if (imp.module === 'wasi_snapshot_preview1' || imp.module === 'wasi_unstable') abi = 'wasi';
+  }
+  if (!abi) {
+    // A module with no system imports at all: run it as a WALI program.
+    abi = 'wali';
+  }
+  if (!info.exports.some((e) => e.kind === 'func' && e.name === '_start')) {
+    throw new KError(E.NOEXEC, 'no _start export');
+  }
+  let module: WebAssembly.Module;
+  try {
+    module = await WebAssembly.compile(prepared.bytes as BufferSource);
+  } catch (err) {
+    throw new KError(E.NOEXEC, String((err as Error).message ?? err));
+  }
+  const mem = info.memory!;
+  const descriptor: ModuleDescriptor = {
+    module,
+    abi,
+    globalExports: prepared.globalExports,
+    tableExport: prepared.tableExport,
+    asyncify: info.exports.some((e) => e.name === 'asyncify_start_unwind'),
+    memoryImport: { module: mem.importModule!, name: mem.importName! },
+    funcImports: info.imports
+      .filter((i) => i.kind === 'func')
+      .map((i) => {
+        const type = info.types[i.typeIndex ?? -1];
+        return {
+          module: i.module,
+          name: i.name,
+          params: type ? type.params : [],
+          results: type ? type.results : [],
+        };
+      }),
+  };
+  return {
+    path: '',
+    descriptor,
+    info,
+    initialPages: mem.initial,
+    maxPages: mem.maximum ?? 32768,
+  };
+}
+
+/** Flags used when the kernel opens an executable for reading. */
+export const EXEC_OPEN_FLAGS = O_RDONLY;
