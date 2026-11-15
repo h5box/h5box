@@ -21,9 +21,39 @@
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，最多重试 2 秒再报 `ENOMEM`。
 - **信号**在系统调用边界递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
-- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统由清单描述，文件内容第一次打开时才下载。
+- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
+
+## 根文件系统镜像
+
+一个根文件系统发布为一个 `*.h5img` 文件。启动只读它的头和索引；文件内容在第一次打开时整块读出，只下载用到的部分。
+
+**格式**（`src/kernel/fs/image.ts` 开头有完整说明）。三段，整数小端：
+
+- 头，48 字节：魔数 `\x89h5img\r\n`、版本 1、索引和数据区的位置与长度。
+- 索引：raw deflate 压缩的 JSON。`root` 是目录树，每项用短键（`n` 名字、`m` 含类型的 st_mode、`u`/`g` 属主、`t` mtime 毫秒、`s`/`o` 普通文件的大小和在内容流中的偏移、`l` 符号链接目标、`r` 设备号、`c` 子项按名字排序、`i` 硬链接键：同键的项是同一个 inode，只有树序第一项带属性）；`chunks` 是块表（每块存储长度和 CRC-32）；`id` 是内容的 SHA-256 前 128 位，用作缓存键。
+- 数据区：所有普通文件内容按“目录先放自己的文件、再递归子目录”的顺序拼成内容流（同一目录的文件相邻，相同内容只存一次），切成 256 KiB 的块，每块单独 raw deflate，压缩后不更小就原样存放（存储长度等于原长即为未压缩）。
+- 支持普通文件、目录、符号链接、硬链接、字符/块设备、FIFO；套接字不入镜像。读入时校验全部字段（名字、类型、范围、深度 ≤ 2048、块表与数据区长度一致），损坏或截断的镜像在挂载前以 `EINVAL` 拒绝；块的 CRC 不符或解压失败时那次读以 `EIO` 失败。
+
+**构建**：`tools/mkimage.mjs`（库函数 `buildImage`/`writeImage`/`entriesFromDirectory` 加命令行），输入是宿主目录和/或条目列表，后者覆盖前者。同样的输入（且同一 zlib）得到逐字节相同的输出；宿主目录默认属主记为 0，`--mtime`（默认取 `SOURCE_DATE_EPOCH`）统一时间。`tools/mkrootfs.mjs` 用它生成演示用的 `demo/rootfs.h5img`，所有时间取 `SOURCE_DATE_EPOCH`（未设置时为 0），所以内容不变时镜像 id 不变，浏览器里缓存的块继续有效。
+
+**读取**（`image.ts`）：`ImageSource` 有两种实现：`HttpSource`（Range 请求；服务器忽略 Range 回 200 时改为整份下载后从内存读；每个响应都核对 ETag 和总长，文件在服务器上变了就报错要求刷新）和 `BytesSource`（内存中的字节，Node 与测试用）。`ImageReader`：
+
+- 第一次读取 64 KiB：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着，后面读块时不再请求这部分。
+- 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
+- 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
+- 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引连同 ETag 存在 `…/head?<镜像 URL>`，下次用 `If-None-Match` 重新验证，304 时直接用缓存的索引。镜像换了版本时，旧 id 的块在后台删除。
+
+**挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size。
+
+**持久化**：同步时跳过位置和这三项都没变的镜像项（下次启动会随镜像回来），所以没改过的镜像文件既不写进 IndexedDB，也不会因为同步而被加载；改名、chmod、touch 或改写过的镜像文件照常保存（必要时先加载）。镜像文件被删除不会被记住，重启后会回来（没有 whiteout）。
+
+**API**：浏览器 `boot({ rootfs: 'rootfs.h5img' })`；任意时刻 `box.mountImage(url | bytes)` 再挂一个镜像（返回 id、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes)`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
+
+**测量**：`npm run build && node tests/e2e/image-bench.mjs`（Chromium，`scripts/serve.mjs`）。演示镜像（26 个文件，10.6 MiB → 3.4 MiB）冷启动到提示符 2 个请求 78 KiB，刷新后 1 个 304、0 字节；生成的镜像（10 036 个文件、10 698 项，70 MiB → 36 MiB）挂载 53–75 ms（含取索引），冷启动 3 个请求 165 KiB，读树深处一个小文件 1 个请求（一个块），刷新后同样只有 1 个 304。
+
+**限制**：文件第一次使用时整份读入并常驻内存（大文件没有部分读取）；没有独立的 overlay 文件系统，改动不会写回镜像。
 
 ## 能运行什么程序
 
@@ -62,7 +92,7 @@ npm run test:e2e
 ```
 
 - `npm test`：单元测试和集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
-- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。
+- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。

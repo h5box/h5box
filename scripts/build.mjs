@@ -3,7 +3,7 @@
 //
 //   dist/                the library: h5box.js + kernel.worker.js + process.worker.js
 //   demo/dist/           the demo app bundle (with its own copies of the workers)
-//   demo/rootfs/         the demo's root filesystem (manifest + files)
+//   demo/rootfs.h5img    the demo's root filesystem image
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
 //        --no-minify (readable output, for debugging without source maps)
@@ -59,8 +59,8 @@ function copyAssets() {
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
     path.join(root, 'demo/dist/xterm.css'),
   );
-  const m = buildRootfs(path.join(root, 'demo/rootfs'), { appsDir: path.join(root, 'demo/apps') });
-  console.log(`demo rootfs: ${m.files.length} files, ${m.symlinks.length} symlinks`);
+  const m = buildRootfs(path.join(root, 'demo/rootfs.h5img'), { appsDir: path.join(root, 'demo/apps') });
+  console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image`);
 }
 
 copyAssets();

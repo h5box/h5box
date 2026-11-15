@@ -4,7 +4,7 @@ dist/
 *.log
 .DS_Store
 demo/dist/
-demo/rootfs/
+demo/*.h5img
 demo/apps/
 demo/portal.sw.js
 .claude/worktrees/

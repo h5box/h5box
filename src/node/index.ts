@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, statSync, lstatSync, readlinkSync } from 'no
 import { join } from 'node:path';
 import { LocalLink } from '../api/link.ts';
 import { H5Box } from '../api/h5box.ts';
+import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService } from '../kernel/service.ts';
@@ -15,6 +16,7 @@ export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
+export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export { createNodePlatform } from './platform.ts';
 
 export interface NodeKernelOptions extends Omit<KernelOptions, 'platform'>, NodePlatformOptions {}
@@ -85,6 +87,14 @@ export async function run(
     stdout: text(out),
     stderr: text(err),
   };
+}
+
+/**
+ * Mounts a root filesystem image (*.h5img, see tools/mkimage.mjs) held in
+ * memory: only its index is read now, each file when it is first opened.
+ */
+export function mountImage(kernel: Kernel, image: Uint8Array): Promise<ImageInfo> {
+  return mountImageBytes(kernel, image);
 }
 
 /** Copies a host file into the kernel's filesystem. */

@@ -5,6 +5,7 @@
 //   h5box ls -l /bin           one command
 //   h5box --add ./prog.wasm prog arg...   install a program, then run it
 //   h5box --mount ./dir:/work sh          copy a host directory into the box
+//   h5box --image demo/rootfs.h5img       mount a root filesystem image (tools/mkimage.mjs)
 //
 // Needs Node 22.18+ (it runs h5box's TypeScript sources directly).
 
@@ -13,19 +14,21 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { createKernel, installFile, installTree } = await import(path.join(root, 'src/node/index.ts'));
+const { createKernel, installFile, installTree, mountImage } = await import(path.join(root, 'src/node/index.ts'));
 
 const argv = process.argv.slice(2);
 const adds = [];
 const mounts = [];
+const images = [];
 let trace = false;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
   if (flag === '--add') adds.push(argv.shift());
   else if (flag === '--mount') mounts.push(argv.shift());
+  else if (flag === '--image') images.push(argv.shift());
   else if (flag === '--trace') trace = true;
   else if (flag === '--help') {
-    console.log('usage: h5box [--add file.wasm]... [--mount hostdir:/path]... [--trace] [command [args...]]');
+    console.log('usage: h5box [--add file.wasm]... [--mount hostdir:/path]... [--image file.h5img]... [--trace] [command [args...]]');
     process.exit(0);
   } else {
     console.error(`unknown option ${flag}`);
@@ -36,6 +39,7 @@ while (argv.length && argv[0].startsWith('--')) {
 const kernel = createKernel({ trace, log: (level, message) => (trace || level !== 'debug') && level !== 'info' && console.error(`[${level}] ${message}`) });
 installFile(kernel, path.join(root, 'userland/bin/toolbox.wasm'), '/bin/toolbox');
 for (const name of JSON.parse(readFileSync(path.join(root, 'userland/applets.json'), 'utf8'))) kernel.symlink('toolbox', `/bin/${name}`);
+for (const file of images) await mountImage(kernel, new Uint8Array(readFileSync(path.resolve(file))));
 for (const file of adds) installFile(kernel, path.resolve(file), `/usr/bin/${path.basename(file).replace(/\.wasm$/, '')}`);
 for (const spec of mounts) {
   const [hostDir, guest] = spec.split(':');

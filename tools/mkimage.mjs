@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+// Builds a root filesystem image (*.h5img; the format is described in
+// src/kernel/fs/image.ts) from host directories and/or a list of entries.
+// The same input gives the same bytes (with the same zlib).
+//
+// Usage: node tools/mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]
+//          [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]
+//
+// A list entry is { path, type, mode, uid, gid, mtime (ms), data | source, target, rdev } with
+// type file (data: a string, or source: a host file), dir, symlink (target), link (a hard link
+// to the entry at target), char, block (rdev) or fifo. Later entries replace earlier ones at the
+// same path; a directory entry only updates the attributes of a directory that is there.
+// --mtime (default: $SOURCE_DATE_EPOCH) gives every entry that time.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { DEFAULT_CHUNK_SIZE, HEADER_SIZE, crc32, encodeHeader } from '../src/kernel/fs/image.ts';
+
+const TYPE_BITS = {
+  file: 0o100000,
+  dir: 0o040000,
+  symlink: 0o120000,
+  char: 0o020000,
+  block: 0o060000,
+  fifo: 0o010000,
+};
+const DEFAULT_MODE = { file: 0o644, dir: 0o755, symlink: 0o777, char: 0o600, block: 0o600, fifo: 0o644 };
+
+/** Lists a host directory as image entries under `guestDir`. Hard links stay hard links. */
+export function entriesFromDirectory(hostDir, guestDir = '/', { mtime, keepOwners = false } = {}) {
+  const entries = [];
+  const seen = new Map(); // dev:ino -> guest path, for files with several links
+  const visit = (host, guest) => {
+    const st = fs.lstatSync(host);
+    const base = {
+      path: guest,
+      mode: st.mode & 0o7777,
+      uid: keepOwners ? st.uid : 0,
+      gid: keepOwners ? st.gid : 0,
+      mtime: mtime ?? Math.floor(st.mtimeMs),
+    };
+    if (st.isDirectory()) {
+      entries.push({ ...base, type: 'dir' });
+      for (const name of fs.readdirSync(host).sort()) visit(path.join(host, name), guest === '/' ? `/${name}` : `${guest}/${name}`);
+    } else if (st.isSymbolicLink()) {
+      entries.push({ ...base, type: 'symlink', target: fs.readlinkSync(host) });
+    } else if (st.isFile()) {
+      const key = `${st.dev}:${st.ino}`;
+      if (st.nlink > 1 && seen.has(key)) entries.push({ path: guest, type: 'link', target: seen.get(key) });
+      else entries.push({ ...base, type: 'file', source: host });
+      seen.set(key, seen.get(key) ?? guest);
+    } else if (st.isCharacterDevice() || st.isBlockDevice()) {
+      entries.push({ ...base, type: st.isCharacterDevice() ? 'char' : 'block', rdev: st.rdev });
+    } else if (st.isFIFO()) {
+      entries.push({ ...base, type: 'fifo' });
+    }
+    // Sockets only mean something while their server runs.
+  };
+  visit(path.resolve(hostDir), normalize(guestDir));
+  return entries;
+}
+
+function normalize(p) {
+  if (typeof p !== 'string' || !p.startsWith('/')) throw new Error(`not an absolute path: ${p}`);
+  const parts = p.split('/').filter((s) => s !== '' && s !== '.');
+  if (parts.includes('..')) throw new Error(`path with "..": ${p}`);
+  return '/' + parts.join('/');
+}
+
+const newDir = (mode, mtime) => ({ type: 'dir', mode, uid: 0, gid: 0, mtime, children: new Map() });
+
+/**
+ * Builds an image. Returns its bytes and figures about it:
+ * { image, id, entries, files, size (file contents), stored (contents after dedup), chunks }.
+ */
+export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0 } = {}) {
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096) throw new Error(`bad chunk size ${chunkSize}`);
+
+  // 1. The tree. A directory maps names to directories or inodes; hard links share an inode.
+  const root = newDir(0o755, mtime);
+  const lookup = (p) => {
+    let node = root;
+    for (const name of p.split('/').filter(Boolean)) {
+      node = node.type === 'dir' ? node.children.get(name) : undefined;
+      if (!node) return undefined;
+    }
+    return node;
+  };
+  const links = [];
+  for (const e of entries) {
+    const p = normalize(e.path);
+    const type = e.type ?? 'file';
+    const names = p.split('/').filter(Boolean);
+    let dir = root;
+    for (const name of names.slice(0, -1)) {
+      let next = dir.children.get(name);
+      if (!next) dir.children.set(name, (next = newDir(0o755, mtime)));
+      if (next.type !== 'dir') throw new Error(`${p}: ${name} is not a directory`);
+      dir = next;
+    }
+    const name = names[names.length - 1];
+    const existing = name === undefined ? root : dir.children.get(name);
+    if (type === 'link') {
+      links.push({ dir, name, target: normalize(e.target), path: p });
+      continue;
+    }
+    if (!(type in TYPE_BITS)) throw new Error(`${p}: unknown type ${type}`);
+    const attrs = {
+      type,
+      mode: (e.mode ?? DEFAULT_MODE[type]) & 0o7777,
+      uid: e.uid ?? 0,
+      gid: e.gid ?? 0,
+      mtime: Math.floor(e.mtime ?? mtime),
+    };
+    if (type === 'dir' && existing?.type === 'dir') {
+      Object.assign(existing, attrs);
+      continue;
+    }
+    if (name === undefined) throw new Error('the root must be a directory');
+    const node = { ...attrs };
+    if (type === 'dir') node.children = new Map();
+    else if (type === 'file') {
+      if (e.data === undefined && e.source === undefined) throw new Error(`${p}: no data or source`);
+      node.data = e.data;
+      node.source = e.source;
+    } else if (type === 'symlink') {
+      if (!e.target) throw new Error(`${p}: no target`);
+      node.target = e.target;
+    } else if (type === 'char' || type === 'block') node.rdev = e.rdev ?? 0;
+    dir.children.set(name, node);
+  }
+  for (const l of links) {
+    const target = lookup(l.target);
+    if (!target || target.type === 'dir') throw new Error(`${l.path}: cannot link to ${l.target}`);
+    l.dir.children.set(l.name, target);
+  }
+
+  // 2. The content stream: each directory's files next to each other, then its subdirectories.
+  const sorted = (dir) => [...dir.children.keys()].sort();
+  const parts = [];
+  const offsets = new Map(); // content hash -> offset: identical files are stored once
+  let size = 0;
+  let total = 0;
+  const layOut = (dir) => {
+    const names = sorted(dir);
+    for (const name of names) {
+      const node = dir.children.get(name);
+      if (node.type !== 'file' || node.offset !== undefined) continue;
+      const data =
+        node.source !== undefined
+          ? fs.readFileSync(node.source)
+          : typeof node.data === 'string'
+            ? Buffer.from(node.data)
+            : Buffer.from(node.data.buffer, node.data.byteOffset, node.data.byteLength);
+      node.size = data.length;
+      total += data.length;
+      const hash = crypto.createHash('sha256').update(data).digest('hex');
+      if (!offsets.has(hash)) {
+        offsets.set(hash, size);
+        parts.push(data);
+        size += data.length;
+      }
+      node.offset = offsets.get(hash);
+    }
+    for (const name of names) if (dir.children.get(name).type === 'dir') layOut(dir.children.get(name));
+  };
+  layOut(root);
+
+  // 3. Chunks: each deflated on its own, or stored as is when that is not smaller.
+  const content = Buffer.concat(parts, size);
+  const chunks = [];
+  const stored = [];
+  for (let at = 0; at < size; at += chunkSize) {
+    const raw = content.subarray(at, Math.min(size, at + chunkSize));
+    const packed = zlib.deflateRawSync(raw, { level: 9 });
+    const chunk = packed.length < raw.length ? packed : raw;
+    chunks.push([chunk.length, crc32(chunk)]);
+    stored.push(chunk);
+  }
+  const data = Buffer.concat(stored);
+
+  // 4. The index. An inode with several names gets a key; its first name carries the attributes.
+  const nameCount = new Map();
+  const count = (dir) => {
+    for (const node of dir.children.values()) {
+      nameCount.set(node, (nameCount.get(node) ?? 0) + 1);
+      if (node.type === 'dir') count(node);
+    }
+  };
+  count(root);
+  const keys = new Map();
+  let entryCount = 0;
+  let fileCount = 0;
+  const emit = (name, node) => {
+    const e = { n: name };
+    if (nameCount.get(node) > 1) {
+      if (keys.has(node)) return { n: name, i: keys.get(node) };
+      keys.set(node, keys.size);
+      e.i = keys.get(node);
+    }
+    e.m = TYPE_BITS[node.type] | node.mode;
+    if (node.uid) e.u = node.uid;
+    if (node.gid) e.g = node.gid;
+    e.t = node.mtime;
+    if (node.type === 'file') {
+      e.s = node.size;
+      e.o = node.offset;
+      fileCount++;
+    } else if (node.type === 'symlink') e.l = node.target;
+    else if (node.type === 'char' || node.type === 'block') e.r = node.rdev;
+    else if (node.type === 'dir') {
+      e.c = sorted(node).map((child) => {
+        entryCount++;
+        return emit(child, node.children.get(child));
+      });
+    }
+    return e;
+  };
+  const tree = emit('', root);
+  const id = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ chunkSize, size, chunks, root: tree }))
+    .update(data)
+    .digest('hex')
+    .slice(0, 32);
+  const index = zlib.deflateRawSync(Buffer.from(JSON.stringify({ id, chunkSize, size, chunks, root: tree })), { level: 9 });
+
+  const header = encodeHeader({
+    indexOffset: HEADER_SIZE,
+    indexLength: index.length,
+    dataOffset: HEADER_SIZE + index.length,
+    dataLength: data.length,
+  });
+  // A plain Uint8Array: Buffer's slice() does not copy.
+  const image = new Uint8Array(Buffer.concat([header, index, data]));
+  return { image, id, entries: entryCount, files: fileCount, size: total, stored: size, chunks: chunks.length };
+}
+
+/** Builds an image into `file`; returns what buildImage() does, without the bytes. */
+export function writeImage(file, options) {
+  const { image, ...info } = buildImage(options);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, image);
+  return { ...info, bytes: image.length };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const args = process.argv.slice(2);
+  const take = (flag) => {
+    const i = args.indexOf(flag);
+    return i < 0 ? undefined : args.splice(i, 2)[1];
+  };
+  const chunkKiB = take('--chunk-size');
+  const seconds = take('--mtime') ?? process.env.SOURCE_DATE_EPOCH;
+  const list = take('--entries');
+  const keepOwners = args.includes('--keep-owners');
+  const [out, ...dirs] = args.filter((a) => a !== '--keep-owners');
+  if (!out || (dirs.length === 0 && !list) || dirs.some((d) => d.startsWith('--'))) {
+    console.error('usage: mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]');
+    console.error('         [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]');
+    process.exit(2);
+  }
+  const mtime = seconds === undefined ? undefined : Number(seconds) * 1000;
+  const entries = [];
+  for (const d of dirs) {
+    const colon = d.indexOf(':');
+    const [host, guest] = colon < 0 ? [d, '/'] : [d.slice(0, colon), d.slice(colon + 1)];
+    entries.push(...entriesFromDirectory(host, guest, { mtime, keepOwners }));
+  }
+  if (list) {
+    for (const e of JSON.parse(fs.readFileSync(list, 'utf8'))) {
+      entries.push({ ...e, source: e.source && path.resolve(path.dirname(list), e.source), mtime: mtime ?? e.mtime });
+    }
+  }
+  const info = writeImage(path.resolve(out), {
+    entries,
+    mtime: mtime ?? 0,
+    chunkSize: chunkKiB ? Number(chunkKiB) * 1024 : undefined,
+  });
+  const mib = (n) => (n / 1048576).toFixed(2);
+  console.log(
+    `${out}: ${info.entries} entries, ${info.files} files, ${mib(info.size)} MiB of contents -> ` +
+      `${mib(info.bytes)} MiB in ${info.chunks} chunks (id ${info.id})`,
+  );
+}

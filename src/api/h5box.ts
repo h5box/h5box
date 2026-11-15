@@ -3,6 +3,7 @@
 
 import * as A from '../shared/abi.ts';
 import type { KStat } from '../shared/kcalls.ts';
+import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 
@@ -453,6 +454,19 @@ export class H5Box {
    */
   installFiles(files: LazyFileSpec[]): Promise<void> {
     return this.link.call('installLazyFiles', files);
+  }
+
+  /**
+   * Adds the files of a root filesystem image (*.h5img, see tools/mkimage.mjs)
+   * from its URL or its bytes. Only the image's index is read now; a file's
+   * contents are read when it is first opened, from a URL in Range requests
+   * that are cached across page loads. The image's entries replace those at
+   * the same paths; directories are merged.
+   */
+  mountImage(image: string | URL | Uint8Array): Promise<ImageInfo> {
+    const location = (globalThis as { location?: { href: string } }).location;
+    const source = image instanceof Uint8Array ? image : location ? new URL(String(image), location.href).href : String(image);
+    return this.link.call<ImageInfo>('mountImage', source);
   }
 
   // --- persistence -------------------------------------------------------------------------

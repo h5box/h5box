@@ -1,7 +1,7 @@
 // h5box: a Linux-compatible kernel in a browser tab.
 //
 //   import { boot } from 'h5box';
-//   const box = await boot({ rootfs: '/rootfs/manifest.json' });
+//   const box = await boot({ rootfs: '/rootfs.h5img' });
 //   const term = await box.createTerminal(xterm);
 //   await box.run('/bin/sh', [], { terminal: term });
 
@@ -23,6 +23,7 @@ export type {
 } from './api/h5box.ts';
 export { H5BoxError } from './api/link.ts';
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
+export type { ImageInfo } from './kernel/fs/imagefs.ts';
 
 export interface BootOptions {
   /**
@@ -38,7 +39,11 @@ export interface BootOptions {
    * requested for every new process and should be served cacheable.
    */
   cacheWorkerScript?: boolean;
-  /** URL of a root filesystem manifest produced by tools/mkrootfs.mjs. */
+  /**
+   * URL of a root filesystem image (*.h5img, built with tools/mkimage.mjs).
+   * Booting reads its index only; files are downloaded in ranges when first
+   * opened and kept in the Cache API, so a reload downloads nothing again.
+   */
   rootfs?: string | URL;
   /**
    * Keep user files across reloads under this key (IndexedDB). Without it
@@ -50,13 +55,6 @@ export interface BootOptions {
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
-}
-
-export interface RootfsManifest {
-  version: 1;
-  dirs?: { path: string; mode?: number }[];
-  files?: { path: string; src: string; size: number; mode?: number }[];
-  symlinks?: { path: string; target: string }[];
 }
 
 /** Boots a box in the current page. Requires cross-origin isolation. */
@@ -78,7 +76,7 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
   await link.ready;
   const box = new H5Box(link);
   try {
-    if (options.rootfs) await installRootfs(box, new URL(String(options.rootfs), location.href));
+    if (options.rootfs) await box.mountImage(options.rootfs);
     // Saved user files are restored on top of the system image.
     if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
   } catch (err) {
@@ -107,21 +105,4 @@ async function fetchScript(url: URL): Promise<string | undefined> {
   } catch {
     return undefined;
   }
-}
-
-/** Populates the box's filesystem from a manifest; file contents load lazily. */
-export async function installRootfs(box: H5Box, manifestUrl: URL): Promise<void> {
-  const res = await fetch(manifestUrl);
-  if (!res.ok) throw new H5BoxError(`cannot load rootfs manifest ${manifestUrl}: HTTP ${res.status}`);
-  const manifest = (await res.json()) as RootfsManifest;
-  for (const d of manifest.dirs ?? []) await box.createDirectory(d.path, { recursive: true, mode: d.mode });
-  await box.installFiles(
-    (manifest.files ?? []).map((f) => ({
-      path: f.path,
-      url: new URL(f.src, manifestUrl).href,
-      size: f.size,
-      mode: f.mode,
-    })),
-  );
-  for (const l of manifest.symlinks ?? []) await box.symlink(l.target, l.path);
 }

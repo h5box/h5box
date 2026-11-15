@@ -69,6 +69,8 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Plat
       }),
     log,
     cpuCount: self.navigator?.hardwareConcurrency || 1,
+    // Only secure contexts have the Cache API.
+    openCache: self.caches ? (name) => self.caches.open(name) : undefined,
   };
 }
 

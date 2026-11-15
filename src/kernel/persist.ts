@@ -7,6 +7,7 @@
 // top of the fresh system image.
 
 import { E, KError } from '../shared/errno.ts';
+import { isImageFile, isImageOriginal } from './fs/imagefs.ts';
 import type { Inode } from './fs/inode.ts';
 import { MemDir, MemFile, MemSymlink } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
@@ -146,13 +147,14 @@ export class Persistence {
     }
   }
 
-  private walk(path: string, inode: Inode, out: Map<string, Inode>): void {
-    out.set(path, inode);
+  private walk(path: string, inode: Inode, out: Map<string, Inode>, record = true): void {
+    if (record) out.set(path, inode);
     if (!(inode instanceof MemDir)) return;
     for (const [name, child] of inode.entries) {
       // Stay on this filesystem: mounted trees (/proc, /dev) are not persisted.
       if (this.kernel.vfs.isMountPoint(child)) continue;
-      this.walk(path === '/' ? `/${name}` : `${path}/${name}`, child, out);
+      // Unchanged entries of the system image come back with it at the next boot.
+      this.walk(path === '/' ? `/${name}` : `${path}/${name}`, child, out, !isImageOriginal(child, inode, name));
     }
   }
 
@@ -192,8 +194,9 @@ export class Persistence {
       else if (inode instanceof MemFile) kind = 'file';
       else if (inode instanceof MemSymlink) kind = 'symlink';
       else continue; // devices, sockets and FIFOs are not persisted
-      // Files of the system image that were never loaded have not changed.
-      if (inode instanceof MemFile && !inode.isLoaded) continue;
+      // Lazily installed files (installFiles) that were never loaded have not changed;
+      // image files found here have (they moved, or their mode or time changed).
+      if (inode instanceof MemFile && !inode.isLoaded && !isImageFile(inode)) continue;
       const entry: Saved = { kind, mode: inode.mode & 0o7777, mtime: inode.mtime, size: inode.size };
       next.set(path, entry);
       const old = this.saved.get(path);
@@ -201,7 +204,10 @@ export class Persistence {
         continue;
       }
       const record: PersistRecord = { path, kind, mode: entry.mode, mtime: entry.mtime };
-      if (inode instanceof MemFile) record.data = inode.contents().slice();
+      if (inode instanceof MemFile) {
+        await inode.load();
+        record.data = inode.contents().slice();
+      }
       if (inode instanceof MemSymlink) record.target = inode.target;
       put.push(record);
     }

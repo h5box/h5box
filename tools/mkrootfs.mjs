@@ -1,37 +1,27 @@
 #!/usr/bin/env node
-// Assembles a root filesystem for a box: a directory of files plus a
-// manifest.json that boot({ rootfs }) reads. File contents are fetched lazily,
-// one request per file, the first time each file is opened.
+// Assembles the demo's root filesystem image (see tools/mkimage.mjs), which
+// boot({ rootfs }) mounts: the default userland, the kernel test programs,
+// optional third-party programs and a few files to look at.
 //
-// Usage: node tools/mkrootfs.mjs <outDir> [--apps <dir of extra .wasm programs>]
+// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeImage } from './mkimage.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function buildRootfs(outDir, { appsDir } = {}) {
-  const filesDir = path.join(outDir, 'files');
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(filesDir, { recursive: true });
-
-  const manifest = { version: 1, dirs: [], files: [], symlinks: [] };
-  let seq = 0;
-
-  const addFile = (guestPath, data, mode = 0o644) => {
-    const bytes = typeof data === 'string' ? Buffer.from(data) : data;
-    // Flat, collision-free names keep the static server layout trivial.
-    const src = `files/${seq++}-${path.basename(guestPath)}`;
-    fs.writeFileSync(path.join(outDir, src), bytes);
-    manifest.files.push({ path: guestPath, src, size: bytes.length, mode });
-  };
-  const addHostFile = (guestPath, hostPath, mode) => addFile(guestPath, fs.readFileSync(hostPath), mode);
+/** The entries of the demo's root filesystem, for tools/mkimage.mjs. */
+export function rootfsEntries({ appsDir } = {}) {
+  const entries = [];
+  const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
+  const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
 
   // The default userland: one binary, many names.
   addHostFile('/bin/toolbox', path.join(root, 'userland/bin/toolbox.wasm'), 0o755);
   const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
-  for (const name of applets) manifest.symlinks.push({ path: `/bin/${name}`, target: 'toolbox' });
+  for (const name of applets) entries.push({ path: `/bin/${name}`, type: 'symlink', target: 'toolbox' });
 
   // The kernel test programs double as demos.
   const testsDir = path.join(root, 'tests/programs/bin');
@@ -52,7 +42,9 @@ export function buildRootfs(outDir, { appsDir } = {}) {
     }
   }
 
-  manifest.dirs.push({ path: '/root' }, { path: '/home/user' }, { path: '/tmp', mode: 0o1777 });
+  for (const [dir, mode] of [['/root', 0o700], ['/home/user', 0o755], ['/tmp', 0o1777]]) {
+    entries.push({ path: dir, type: 'dir', mode });
+  }
   // Vim looks for runtime defaults unless a vimrc exists; the box has no runtime files.
   if (extra.includes('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
@@ -125,19 +117,27 @@ export function buildRootfs(outDir, { appsDir } = {}) {
     "document.getElementById('clock').textContent = 'Script loaded through the portal at ' + new Date().toLocaleTimeString() + '.';\n",
   );
 
-  fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  return manifest;
+  return entries;
+}
+
+/**
+ * Writes the demo's root filesystem image. Every entry gets the same time
+ * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the
+ * same image, and a browser that has its chunks cached keeps them.
+ */
+export function buildRootfs(outFile, options = {}) {
+  const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
+  return writeImage(outFile, { entries: rootfsEntries(options), mtime });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const out = args.find((a) => !a.startsWith('--'));
+  const out = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--apps');
   const appsIndex = args.indexOf('--apps');
   if (!out) {
-    console.error('usage: mkrootfs.mjs <outDir> [--apps <dir>]');
+    console.error('usage: mkrootfs.mjs <out.h5img> [--apps <dir>]');
     process.exit(2);
   }
-  const m = buildRootfs(path.resolve(out), { appsDir: appsIndex >= 0 ? path.resolve(args[appsIndex + 1]) : undefined });
-  const bytes = m.files.reduce((n, f) => n + f.size, 0);
-  console.log(`rootfs: ${m.files.length} files, ${m.symlinks.length} symlinks, ${(bytes / 1024).toFixed(0)} KiB -> ${out}`);
+  const info = buildRootfs(path.resolve(out), { appsDir: appsIndex >= 0 ? path.resolve(args[appsIndex + 1]) : undefined });
+  console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}`);
 }

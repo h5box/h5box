@@ -15,6 +15,8 @@ export interface Platform {
   /** Diagnostics from the kernel itself. */
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   readonly cpuCount: number;
+  /** Opens storage that outlives the page (the Cache API), for parts of filesystem images. */
+  openCache?(name: string): Promise<Cache>;
 }
 
 // --- messages between the kernel and a process worker -------------------------

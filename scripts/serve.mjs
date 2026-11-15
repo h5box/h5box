@@ -8,6 +8,9 @@
 //   Cross-Origin-Opener-Policy: same-origin
 //   Cross-Origin-Embedder-Policy: require-corp
 //
+// It also answers Range and If-None-Match requests, as production servers do:
+// root filesystem images (*.h5img) are read in ranges and revalidated.
+//
 // Usage: node scripts/serve.mjs [--port 8080] [--root demo]
 
 import fs from 'node:fs';
@@ -31,38 +34,79 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+/**
+ * The byte range a Range header asks for: [first, last], null to send the
+ * whole file (no header, several ranges, or one that is not valid), or
+ * 'unsatisfiable'.
+ */
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header ?? '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    return suffix === 0 || size === 0 ? 'unsatisfiable' : [Math.max(0, size - suffix), size - 1];
+  }
+  const first = Number(m[1]);
+  const last = m[2] === '' ? Infinity : Number(m[2]);
+  if (last < first) return null;
+  return first >= size ? 'unsatisfiable' : [first, Math.min(last, size - 1)];
+}
+
 export function createServer(rootDir) {
   return http.createServer((req, res) => {
-    const headers = {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
-      'Cross-Origin-Resource-Policy': 'same-origin',
-      'Cache-Control': 'no-cache',
+    // Set one by one rather than passed to writeHead(), so that listeners can read them back.
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'no-cache');
+    const fail = (status, text) => {
+      res.statusCode = status;
+      res.setHeader('Content-Type', 'text/plain');
+      res.end(text);
     };
     let pathname;
     try {
       pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     } catch {
-      res.writeHead(400, headers).end('bad request');
+      fail(400, 'bad request');
       return;
     }
     let file = path.normalize(path.join(rootDir, pathname));
     if (!file.startsWith(rootDir)) {
-      res.writeHead(403, headers).end('forbidden');
+      fail(403, 'forbidden');
       return;
     }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
-    fs.readFile(file, (err, data) => {
-      if (err) {
-        res.writeHead(404, { ...headers, 'Content-Type': 'text/plain' }).end('not found');
+    fs.stat(file, (err, st) => {
+      if (err || !st.isFile()) {
+        fail(404, 'not found');
         return;
       }
-      res.writeHead(200, {
-        ...headers,
-        'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream',
-        'Content-Length': data.length,
-      });
-      res.end(req.method === 'HEAD' ? undefined : data);
+      // Revalidation and Range requests, as a production server would answer them:
+      // filesystem images (*.h5img) are read in ranges.
+      const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+      res.setHeader('Content-Type', TYPES[path.extname(file)] ?? 'application/octet-stream');
+      res.setHeader('ETag', etag);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const tags = (req.headers['if-none-match'] ?? '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+      if (tags.includes(etag) || tags.includes('*')) {
+        res.statusCode = 304;
+        res.end();
+        return;
+      }
+      const range = parseRange(req.headers.range, st.size);
+      if (range === 'unsatisfiable') {
+        res.statusCode = 416;
+        res.setHeader('Content-Range', `bytes */${st.size}`);
+        res.end();
+        return;
+      }
+      const [first, last] = range ?? [0, st.size - 1];
+      res.statusCode = range ? 206 : 200;
+      if (range) res.setHeader('Content-Range', `bytes ${first}-${last}/${st.size}`);
+      res.setHeader('Content-Length', last - first + 1);
+      if (req.method === 'HEAD' || st.size === 0) res.end();
+      else fs.createReadStream(file, { start: first, end: last }).pipe(res);
     });
   });
 }

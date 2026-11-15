@@ -93,7 +93,10 @@ async function shellLoop(box: H5Box, term: Terminal): Promise<void> {
 
 async function main(): Promise<void> {
   const started = performance.now();
-  const rootfs = new URL('../rootfs/manifest.json', import.meta.url);
+  // ?rootfs=<path> boots another image of this site instead (relative to the page).
+  const param = new URLSearchParams(location.search).get('rootfs');
+  const other = param ? new URL(param, location.href) : null;
+  const rootfs = other?.origin === location.origin ? other : new URL('../rootfs.h5img', import.meta.url);
   let box: H5Box;
   let persistent = true;
   try {

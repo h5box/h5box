@@ -7,6 +7,7 @@
 //        SCREENSHOT=/path/to.png node tests/e2e/run.mjs
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,17 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 const requested = [];
 server.on('request', (req) => requested.push(req.url));
 const downloads = (name) => requested.filter((u) => u.endsWith(name)).length;
+// --- root filesystem image: what the server sent of it ---
+const imageSize = fs.statSync(path.join(root, 'demo/rootfs.h5img')).size;
+const imageLog = [];
+server.on('request', (req, res) => {
+  if (!req.url.split('?')[0].endsWith('/rootfs.h5img')) return;
+  res.on('finish', () => {
+    const bytes = Number(res.getHeader('content-length') ?? 0);
+    imageLog.push({ range: req.headers.range ?? null, status: res.statusCode, bytes });
+  });
+});
+// --- end root filesystem image ---
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -87,6 +99,18 @@ try {
     await expectOutput(/Welcome to h5box/);
     await expectOutput(/root@h5box.*# /);
   });
+
+  // --- root filesystem image ---
+  await step('booting downloads a small part of the root filesystem image, in ranges', async () => {
+    const bytes = imageLog.reduce((n, e) => n + e.bytes, 0);
+    console.log(`  rootfs.h5img at boot: ${imageLog.length} requests, ${bytes} of ${imageSize} bytes`);
+    assert.equal(imageLog[0].range, 'bytes=0-65535', 'header and index first');
+    assert.ok(imageLog.every((e) => e.status === 206 && e.range), JSON.stringify(imageLog));
+    assert.ok(imageLog.length <= 3, JSON.stringify(imageLog));
+    // What the shell needs lies at the start of the image: the first read and at most one chunk.
+    assert.ok(bytes <= 65536 + 262144, `${bytes} of ${imageSize} bytes`);
+  });
+  // --- end root filesystem image ---
 
   await step('typing a command runs a process and shows its output', async () => {
     await page.click('#terminal');
@@ -453,6 +477,19 @@ try {
     assert.deepEqual(gone, [false, false, false]);
   });
 
+  // --- root filesystem image ---
+  await step('a reload boots from the cached image: one revalidation, no chunks', async () => {
+    const before = imageLog.length;
+    await page.reload();
+    await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    mark = 0;
+    await expectOutput(/root@h5box.*# /);
+    // Files read before the reload (the portal step served these) come from the cache too.
+    await page.evaluate(() => Promise.all(['/srv/www/app.js', '/opt/tests/fs'].map((f) => window.h5box.readFile(f))));
+    assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+  });
+  // --- end root filesystem image ---
+
   await step('the process worker script is downloaded once per boot, not once per process', async () => {
     // Every page load boots once; dozens of processes have run since, from a
     // server that forbids caching.
@@ -463,7 +500,7 @@ try {
   await step('boot option cacheWorkerScript: false starts workers from the script URL', async () => {
     const before = downloads('/process.worker.js');
     const r = await page.evaluate(async () => {
-      const box = await window.boot({ rootfs: 'rootfs/manifest.json', cacheWorkerScript: false });
+      const box = await window.boot({ rootfs: 'rootfs.h5img', cacheWorkerScript: false });
       const chunks = [];
       const codes = [];
       for (let i = 0; i < 3; i++) {

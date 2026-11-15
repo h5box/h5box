@@ -8,6 +8,7 @@ import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { File } from './fs/file.ts';
+import { mountImage, type ImageInfo } from './fs/imagefs.ts';
 import type { Kernel } from './kernel.ts';
 import { httpRoundTrip, type HttpRequest, type HttpResponse } from './net/http.ts';
 import {
@@ -43,6 +44,9 @@ export interface ProcessInfo {
   argv: string[];
   state: string;
 }
+
+/** Cache API cache holding the header, index and chunks read from filesystem images. */
+const IMAGE_CACHE = 'h5box-images';
 
 export type ServiceEvent =
   | { type: 'tty-output'; tty: number; data: Uint8Array }
@@ -278,6 +282,14 @@ export class KernelService {
     for (const f of files) {
       this.kernel.writeLazyFile(f.path, f.size, () => this.fetchFile(f.url), f.mode ?? 0o644);
     }
+  }
+
+  /** Mounts a root filesystem image from a URL (read in ranges as files are used) or from its bytes. */
+  async mountImage(image: string | Uint8Array): Promise<ImageInfo> {
+    const platform = this.kernel.platform;
+    const cache =
+      typeof image === 'string' && platform.openCache ? await platform.openCache(IMAGE_CACHE).catch(() => null) : null;
+    return mountImage(this.kernel, image, cache);
   }
 
   // --- file handles ----------------------------------------------------------------------
