@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
+import { GIT_CASES, GIT_LAYOUT, GIT_PERF_STEPS } from '../integration/git-cases.ts';
 
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
@@ -430,6 +431,72 @@ try {
       assert.match(r.out, /in-a-pty\r?\n/);
       assert.match(r.out, /done-42\n$/);
     });
+  }
+
+  if ((await has('/usr/bin/git')) && (await has('/usr/bin/busybox'))) {
+    // Built with tools/toolchain/build-git.sh. The same cases as the
+    // integration test; BusyBox's applets come first in PATH, and HOME is
+    // under /tmp so that ~/.gitconfig does not persist. Git runs editors and
+    // aliases with /bin/sh, which is BusyBox for this step: the box's own
+    // shell does not pass "$@" on to commands.
+    const env = 'set -e\nexport HOME=/tmp/githome PATH=/tmp/bbin:$PATH\n';
+    await step('real program: Git (the integration cases; vi and less on the terminal)', async () => {
+      const shell = (await capture('/usr/bin/busybox', ['readlink', '/bin/sh'])).out.trim();
+      const setup = `mkdir -p $HOME /tmp/bbin && /usr/bin/busybox --install -s /tmp/bbin\n${GIT_LAYOUT}`;
+      const r = await capture('/usr/bin/busybox', ['sh', '-c', `${env}${setup}\nln -sf /usr/bin/busybox /bin/sh`]);
+      assert.equal(r.code, 0, r.out);
+      try {
+        for (const c of GIT_CASES) {
+          const r = await capture('/usr/bin/busybox', ['sh', '-c', env + c.script]);
+          assert.equal(r.code, 0, `${c.name}\n${r.out}`);
+          assert.equal(r.out, c.expected, c.name);
+        }
+      } finally {
+        await capture('/usr/bin/busybox', ['ln', '-sf', shell, '/bin/sh']);
+      }
+
+      // git commit opens vi, git log runs less, on the page's terminal.
+      await page.click('#terminal');
+      await type('/usr/bin/busybox sh\n');
+      await type(`${env.replace('set -e\n', '')}git init -q /tmp/term && cd /tmp/term && git commit --allow-empty\n`);
+      const onScreen = (text) =>
+        page.waitForFunction(
+          (t) => {
+            const b = window.xterm.buffer.active;
+            for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).includes(t)) return true;
+            return false;
+          },
+          text,
+          { timeout: 30000 },
+        );
+      await onScreen('# Please enter the commit message');
+      await type('iedited in the browser');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(700);
+      await type(':wq\n');
+      await onScreen('] edited in the browser');
+      await type('git log --format=%s\n');
+      await page.waitForTimeout(700);
+      await type('q');
+      mark = 0;
+      await type('\necho "git-$(git log -1 --format=%s | tr \' \' -)"; exit\n');
+      await expectOutput(/\ngit-edited-in-the-browser\n/, 20000);
+    });
+
+    // Timings for docs and reports: H5BOX_GIT_PERF=1 npm run test:e2e
+    if (process.env.H5BOX_GIT_PERF) {
+      await step('Git performance: 1,000 files, 50 commits', async () => {
+        const times = [];
+        for (const [name, script, expected] of GIT_PERF_STEPS) {
+          const t0 = Date.now();
+          const r = await capture('/usr/bin/busybox', ['sh', '-c', env + script]);
+          assert.equal(r.code, 0, `${name}: ${r.out}`);
+          assert.equal(r.out, expected, name);
+          times.push(`${name} ${Date.now() - t0} ms`);
+        }
+        console.log(`git timings in Chromium: ${times.join(', ')}`);
+      });
+    }
   }
 
   await step('persistence: files under /root survive a reload', async () => {
