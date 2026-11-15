@@ -23,7 +23,7 @@ h5box/
 ├── src/
 │   ├── api/          公共 API（H5Box、Terminal、Process）与内核链路 link.ts
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、持久化
-│   │   ├── fs/       VFS、memfs、procfs、打开文件对象
+│   │   ├── fs/       VFS、memfs、procfs、打开文件对象、根文件系统镜像（image、imagefs）
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc）
 │   │   └── net/      虚拟 loopback 套接字、HTTP 往返（Portal 用）
 │   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递
@@ -37,7 +37,7 @@ h5box/
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序和 shell
 │   ├── e2e/          Playwright + Chromium 驱动演示页
 │   └── programs/     C 测试程序及其编译产物 bin/
-├── tools/            prepare-wasm（Asyncify）、build-programs、mkrootfs、fetch-wali-apps
+├── tools/            prepare-wasm（Asyncify）、build-programs、mkimage、mkrootfs、fetch-wali-apps
 │   └── toolchain/    真实 C 工具链：Dockerfile、wali-cc、BusyBox 构建脚本、musl 补丁
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
 ├── demo/             演示页：xterm 终端、进程面板、Portal 预览
@@ -57,7 +57,7 @@ flowchart TB
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配（src/runtime）"]
     prog["用户程序 .wasm（共享内存由内核创建并持有）"]
     idb[("IndexedDB：/root、/home")]
-    rootfs[("rootfs：清单 + 文件，HTTP 懒加载")]
+    rootfs[("rootfs.h5img：索引 + 压缩块，Range 按需下载，Cache API 缓存")]
   end
   subgraph 构建
     c["C 源码（userland、tests/programs）"]
@@ -127,6 +127,8 @@ flowchart TB
   上限仍在。
 - 11-16 05:45 架构变动：真实 C 工具链落地，BusyBox 1.36.1 在浏览器里跑通；它暴露的缺口记在
   `docs/status.md`。
+- 11-16 06:30 架构变动：根文件系统改为单文件镜像 `.h5img`（索引 + 256 KiB 压缩块），挂载时按
+  索引填充 memfs，memfs 仍是可写层；清单格式已删除，格式说明在 `docs/architecture.md`。
 - 踩坑：wali-musl 的 main 返回后不刷 stdio、fcntl 读错 int 参数，已用 `tools/toolchain/patches`
   修掉；prctl 的可变参数有同类问题，未修。
 - 踩坑：BusyBox 的 tar 等会按名字启动别的 applet，测试前要先 `busybox --install -s`。

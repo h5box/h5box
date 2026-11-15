@@ -33,7 +33,7 @@ node bin/h5box.mjs
 ```ts
 import { boot } from './dist/h5box.js';
 
-const box = await boot({ rootfs: '/rootfs/manifest.json' });
+const box = await boot({ rootfs: '/rootfs.h5img' });
 const term = await box.createTerminal(xterm);            // 接上一个 xterm.js 实例
 await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 ```
