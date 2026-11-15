@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { boot, type TestKernel } from './helpers.ts';
+
+describe('syscall behaviour', () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot();
+  });
+  after(() => t.stop());
+
+  it('filesystem: files, directories, links, cwd, devices, /proc', async () => {
+    const r = await t.exec(['fs']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /fs ok\n$/);
+    // Directory listing: ".", "..", then entries in creation order.
+    const entries = [...r.stdout.matchAll(/^entry (\S+) type=(\d+)$/gm)].map((m) => `${m[1]}:${m[2]}`);
+    assert.deepEqual(entries, ['.:4', '..:4', 'b.txt:8', 'c.txt:8', 'link:10', 'sub:4']);
+    assert.match(r.stdout, /^exe=\/bin\/fs$/m);
+    assert.match(r.stdout, /^via \/dev\/stdout$/m);
+  });
+
+  it('processes: fork, wait, pipes, exec', async () => {
+    const r = await t.exec(['procs']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /^fork\+wait ok$/m);
+    assert.match(r.stdout, /^child sees shared=99 local=6 newpid=1 ppid_ok=1$/m);
+    assert.match(r.stdout, /^exec: child argv2=arg two FOO=bar HOME=\(null\)$/m);
+    assert.match(r.stdout, /procs ok\n$/);
+  });
+
+  it('signals: handlers, masks, default actions, EINTR, SA_RESTART', async () => {
+    const r = await t.exec(['signals']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of ['handler ran', 'mask ok', 'default action ok', 'sigkill ok', 'eintr ok', 'restart ok']) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /signals ok\n$/);
+  });
+
+  it('setjmp/longjmp', async () => {
+    const r = await t.exec(['jmp']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /^longjmp returned 7$/m);
+    assert.match(r.stdout, /jmp ok\n$/);
+  });
+
+  it('memory: mmap, munmap, mremap, file mappings', async () => {
+    const r = await t.exec(['mem']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /mem ok\n$/);
+  });
+
+  it('threads: several workers on one memory, joined with futexes', async () => {
+    const r = await t.exec(['threads']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(r.stdout, 'threads ok counter=80000\n');
+  });
+
+  it('a crashing program is reported as killed by a signal', async () => {
+    const trap = await t.exec(['hello', 'trap']);
+    assert.equal(trap.code, null);
+    assert.equal(trap.signal, 4, 'unreachable -> SIGILL');
+    const segv = await t.exec(['hello', 'segv']);
+    assert.equal(segv.code, null);
+    assert.equal(segv.signal, 11, 'out-of-bounds access -> SIGSEGV');
+  });
+});

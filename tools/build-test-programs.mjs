@@ -41,8 +41,10 @@ const flags = [
   '-Wl,--export-memory',
   '-Wl,--max-memory=2147483648',
   '-Wl,-z,stack-size=262144',
-  // Keep the function table the way a libc-linked program has it.
   '-Wl,--export-table',
+  // Function pointers are table indices, and a signal handler's "address"
+  // must not collide with SIG_DFL (0) or SIG_IGN (1).
+  '-Wl,--table-base=2',
 ];
 
 fs.mkdirSync(outDir, { recursive: true });
@@ -55,7 +57,11 @@ const sources = fs
 for (const file of sources) {
   const name = file.replace(/\.c$/, '');
   const out = path.join(outDir, `${name}.wasm`);
-  execFileSync(clang, [...flags, path.join(srcDir, file), '-o', out], { stdio: 'inherit' });
+  const inputs = [path.join(srcDir, file)];
+  // Optional assembly companion: <name>_start.s
+  const asm = path.join(srcDir, `${name}_start.s`);
+  if (fs.existsSync(asm)) inputs.push(asm);
+  execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit' });
   const built = new Uint8Array(fs.readFileSync(out));
   const prepared = prepareWasm(built);
   if (prepared.changed) fs.writeFileSync(out, prepared.bytes);
