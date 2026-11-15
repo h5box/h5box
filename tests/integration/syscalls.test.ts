@@ -57,6 +57,17 @@ describe('syscall behaviour', () => {
     assert.equal(r.stdout, 'threads ok counter=80000\n');
   });
 
+  // --- event syscalls (begin) ---
+  it('events: eventfd, timerfd, epoll (level, edge, one-shot, fork, close, nesting)', async () => {
+    const r = await t.exec(['event']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of ['eventfd ok', 'timerfd ok', 'epoll errors ok', 'epoll pipes ok', 'epoll sources ok', 'epoll lifetime ok']) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /event ok\n$/);
+  });
+  // --- event syscalls (end) ---
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

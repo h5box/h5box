@@ -257,6 +257,69 @@ typedef u64 jmp_buf[26];
 WALI(setjmp) int setjmp(jmp_buf env) __attribute__((returns_twice));
 WALI(longjmp) void longjmp(jmp_buf env, int value) __attribute__((noreturn));
 
+// --- event syscalls: eventfd, timerfd, epoll (begin) -------------------------------
+
+struct __attribute__((packed)) kepoll_event {
+  u32 events;
+  u64 data;
+};
+
+struct kitimerspec {
+  struct ktimespec interval, value;
+};
+
+#define EFD_SEMAPHORE 1
+#define EFD_NONBLOCK 04000
+#define EFD_CLOEXEC 02000000
+#define TFD_NONBLOCK 04000
+#define TFD_CLOEXEC 02000000
+#define TFD_TIMER_ABSTIME 1
+#define EPOLL_CLOEXEC 02000000
+#define EPOLL_CTL_ADD 1
+#define EPOLL_CTL_DEL 2
+#define EPOLL_CTL_MOD 3
+#define EPOLLIN 0x001u
+#define EPOLLPRI 0x002u
+#define EPOLLOUT 0x004u
+#define EPOLLERR 0x008u
+#define EPOLLHUP 0x010u
+#define EPOLLRDHUP 0x2000u
+#define EPOLLEXCLUSIVE (1u << 28)
+#define EPOLLWAKEUP (1u << 29)
+#define EPOLLONESHOT (1u << 30)
+#define EPOLLET (1u << 31)
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_BOOTTIME 7
+#endif
+#ifndef EPERM
+#define EPERM 1
+#endif
+#ifndef EFAULT
+#define EFAULT 14
+#endif
+#ifndef ELOOP
+#define ELOOP 40
+#endif
+#ifndef F_GETFD
+#define F_GETFD 1
+#endif
+
+WALI(SYS_eventfd) i64 sys_eventfd(u32 initval);
+WALI(SYS_eventfd2) i64 sys_eventfd2(u32 initval, int flags);
+WALI(SYS_timerfd_create) i64 sys_timerfd_create(int clock, int flags);
+WALI(SYS_timerfd_settime) i64 sys_timerfd_settime(int fd, int flags, const struct kitimerspec *value, struct kitimerspec *old);
+WALI(SYS_timerfd_gettime) i64 sys_timerfd_gettime(int fd, struct kitimerspec *cur);
+WALI(SYS_epoll_create) i64 sys_epoll_create(int size);
+WALI(SYS_epoll_create1) i64 sys_epoll_create1(int flags);
+WALI(SYS_epoll_ctl) i64 sys_epoll_ctl(int epfd, int op, int fd, struct kepoll_event *ev);
+WALI(SYS_epoll_wait) i64 sys_epoll_wait(int epfd, struct kepoll_event *ev, int max, int timeout);
+WALI(SYS_epoll_pwait) i64 sys_epoll_pwait(int epfd, struct kepoll_event *ev, int max, int timeout, const u64 *mask, usize size);
+WALI(SYS_epoll_pwait2) i64 sys_epoll_pwait2(int epfd, struct kepoll_event *ev, int max, const struct ktimespec *timeout, const u64 *mask, usize size);
+
+// --- event syscalls (end) ------------------------------------------------------------
+
 // --- tiny libc ---------------------------------------------------------------------
 
 static usize strlen(const char *s) {

@@ -490,6 +490,49 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return list.length;
   };
 
+  // --- timerfd, epoll_pwait2 (begin) ---------------------------------------------------
+
+  /** True if the timespec at `ptr` is a valid duration or time (sec >= 0, nsec < 1e9). */
+  const timespecValid = (ptr: number): boolean => {
+    const nsec = mem.i64n(ptr + 8);
+    return mem.i64n(ptr) >= 0 && nsec >= 0 && nsec < 1e9;
+  };
+
+  /** struct itimerspec: { it_interval, it_value }, two timespecs. */
+  const writeItimerspec = (ptr: number, spec: KValue): void => {
+    const t = spec as { interval: number; value: number };
+    S.writeTimespec(mem, ptr, t.interval);
+    S.writeTimespec(mem, ptr + S.SIZEOF_TIMESPEC, t.value);
+  };
+
+  const timerfdSettime = (fd: number, flags: number, newPtr: number, oldPtr: number): number => {
+    newPtr >>>= 0;
+    oldPtr >>>= 0;
+    if (newPtr === 0) return -E.FAULT;
+    const valuePtr = newPtr + S.SIZEOF_TIMESPEC;
+    if (!timespecValid(newPtr) || !timespecValid(valuePtr)) return -E.INVAL;
+    const r = call(K.timerfd_settime, fd, flags, S.readTimespec(mem, valuePtr), S.readTimespec(mem, newPtr));
+    if (typeof r === 'number') return r;
+    if (oldPtr !== 0) writeItimerspec(oldPtr, r);
+    return 0;
+  };
+
+  const timerfdGettime = (fd: number, cur: number): number => {
+    const r = call(K.timerfd_gettime, fd);
+    if (typeof r === 'number') return r;
+    writeItimerspec(cur >>> 0, r);
+    return 0;
+  };
+
+  /** epoll_pwait2(): like epoll_pwait with a timespec timeout (NULL: forever). */
+  const epollPwait2 = (epfd: number, events: number, max: number, tmo: number, mask: number): number => {
+    tmo >>>= 0;
+    if (tmo !== 0 && !timespecValid(tmo)) return -E.INVAL;
+    return epollWait(epfd, events, max, tmo === 0 ? -1 : S.readTimespec(mem, tmo), sigset(mask));
+  };
+
+  // --- timerfd, epoll_pwait2 (end) -----------------------------------------------------
+
   // --- resource limits ---------------------------------------------------------------
 
   const prlimit = (pid: number, resource: number, newPtr: number, oldPtr: number): number => {
@@ -692,14 +735,16 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       if (sp !== 0) mask = sigset(mem.u32(sp));
       return select(nfds, r, w, e, ts >>> 0 === 0 ? -1 : S.readTimespec(mem, ts >>> 0), mask);
     },
-    SYS_epoll_create: () => n(K.epoll_create, 0),
+    SYS_epoll_create: (size) => (size <= 0 ? -E.INVAL : n(K.epoll_create, 0)),
     SYS_epoll_create1: (flags) => n(K.epoll_create, flags),
     SYS_epoll_ctl: (epfd, op, fd, ev) => {
       const p = ev >>> 0;
+      if (p === 0 && op !== A.EPOLL_CTL_DEL) return -E.FAULT;
       return n(K.epoll_ctl, epfd, op, fd, p ? mem.u32(p) : 0, p ? mem.u64(p + 4) : 0n);
     },
     SYS_epoll_wait: (epfd, ev, max, timeout) => epollWait(epfd, ev, max, timeout, null),
     SYS_epoll_pwait: (epfd, ev, max, timeout, mask) => epollWait(epfd, ev, max, timeout, sigset(mask)),
+    SYS_epoll_pwait2: epollPwait2,
     SYS_eventfd: (init) => n(K.eventfd, init >>> 0, 0),
     SYS_eventfd2: (init, flags) => n(K.eventfd, init >>> 0, flags),
 
@@ -934,9 +979,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     },
     SYS_signalfd: () => -E.NOSYS,
     SYS_signalfd4: () => -E.NOSYS,
-    SYS_timerfd_create: () => -E.NOSYS,
-    SYS_timerfd_settime: () => -E.NOSYS,
-    SYS_timerfd_gettime: () => -E.NOSYS,
+    SYS_timerfd_create: (clk, flags) => n(K.timerfd_create, clk, flags),
+    SYS_timerfd_settime: timerfdSettime,
+    SYS_timerfd_gettime: timerfdGettime,
     SYS_timer_create: () => -E.NOSYS,
 
     // --- time ------------------------------------------------------------------------

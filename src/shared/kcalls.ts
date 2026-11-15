@@ -113,6 +113,11 @@ export const K = {
   epoll_ctl: 121,
   epoll_wait: 122,
   eventfd: 123,
+  // --- timerfd (begin) ---
+  timerfd_create: 124,
+  timerfd_settime: 125,
+  timerfd_gettime: 126,
+  // --- timerfd (end) ---
 
   // --- misc ----------------------------------------------------------------
   log: 130,

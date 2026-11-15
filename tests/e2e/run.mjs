@@ -109,6 +109,7 @@ try {
     ['fs', /fs ok/],
     ['procs', /procs ok/],
     ['signals', /signals ok/],
+    ['event', /event ok/], // event syscalls: eventfd, timerfd, epoll
     ['jmp', /jmp ok/],
     ['mem', /mem ok/],
     ['threads', /threads ok counter=80000/],

@@ -56,14 +56,22 @@ export class Waiter {
   }
 }
 
-export class WaitQueue {
-  private waiters = new Set<Waiter>();
+/**
+ * Anything a wait queue can wake: a sleeping thread's Waiter, or a callback
+ * that stays registered across wake-ups (an epoll entry watching a file).
+ */
+export interface Wakeable {
+  wake(): void;
+}
 
-  add(w: Waiter): void {
+export class WaitQueue {
+  private waiters = new Set<Wakeable>();
+
+  add(w: Wakeable): void {
     this.waiters.add(w);
   }
 
-  remove(w: Waiter): void {
+  remove(w: Wakeable): void {
     this.waiters.delete(w);
   }
 

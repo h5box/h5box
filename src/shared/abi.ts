@@ -177,6 +177,17 @@ export const EPOLLRDHUP = 0x2000;
 export const EPOLLEXCLUSIVE = 1 << 28;
 export const EPOLLONESHOT = 1 << 30;
 export const EPOLLET = 1 << 31;
+// --- epoll, timerfd (event syscalls) ---
+export const EPOLLPRI = 0x002;
+export const EPOLLWAKEUP = 1 << 29;
+export const EPOLL_CLOEXEC = 0o2000000;
+export const TFD_TIMER_ABSTIME = 1;
+export const TFD_TIMER_CANCEL_ON_SET = 2;
+export const TFD_NONBLOCK = 0o4000;
+export const TFD_CLOEXEC = 0o2000000;
+export const CLOCK_REALTIME_ALARM = 8;
+export const CLOCK_BOOTTIME_ALARM = 9;
+// --- end epoll, timerfd ---
 
 // --- mmap(2) ---------------------------------------------------------------
 export const PROT_NONE = 0;

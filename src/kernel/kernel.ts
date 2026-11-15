@@ -40,6 +40,7 @@ import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
 import type { Platform, StartMessage, WorkerLike, WorkerToKernel } from './platform.ts';
+import { installEventSyscalls } from './sys/event.ts';
 import { installFsSyscalls } from './sys/fs.ts';
 import { installMiscSyscalls } from './sys/misc.ts';
 import { installNetSyscalls } from './sys/net.ts';
@@ -174,6 +175,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installSignalSyscalls(this);
     installMiscSyscalls(this);
     installNetSyscalls(this);
+    installEventSyscalls(this);
   }
 
   // --- boot --------------------------------------------------------------------

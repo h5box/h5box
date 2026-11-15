@@ -11,6 +11,7 @@ import type { Kernel } from '../kernel.ts';
 import { Pipe, PipeEnd } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { sleepOn, type WaitQueue } from '../wait.ts';
+import { withSigmask } from './sigmask.ts';
 
 /** Flags that only matter at open() time and are not reported by F_GETFL. */
 const CREATION_FLAGS = A.O_CREAT | A.O_EXCL | A.O_NOCTTY | A.O_TRUNC | A.O_CLOEXEC | A.O_DIRECTORY | A.O_NOFOLLOW;
@@ -377,12 +378,7 @@ export function installFsSyscalls(k: Kernel): void {
       files[i] = fd < 0 ? null : fds.has(fd) ? fds.get(fd) : undefined;
     }
     const deadline = timeoutMs < 0 ? Infinity : performance.now() + timeoutMs;
-    let oldMask: bigint | null = null;
-    if (mask !== null && mask !== undefined) {
-      oldMask = task.sigmask;
-      k.setSigmask(task, mask);
-    }
-    try {
+    await withSigmask(k, task, mask, async () => {
       for (;;) {
         let ready = 0;
         for (let i = 0; i < n; i++) {
@@ -400,17 +396,7 @@ export function installFsSyscalls(k: Kernel): void {
         for (const f of files) if (f) for (const q of f.pollQueues()) if (!queues.includes(q)) queues.push(q);
         await sleepOn(task, queues, remaining === Infinity ? undefined : remaining);
       }
-    } catch (err) {
-      if (oldMask !== null && err instanceof KError && err.errno === E.INTR) {
-        // The handler runs with the temporary mask; the original mask is
-        // restored when it returns.
-        task.savedSigmask = oldMask;
-        oldMask = null;
-      }
-      throw err;
-    } finally {
-      if (oldMask !== null) k.setSigmask(task, oldMask);
-    }
+    });
     return revents;
   };
 
