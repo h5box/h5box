@@ -53,6 +53,8 @@ export function buildRootfs(outDir, { appsDir } = {}) {
   }
 
   manifest.dirs.push({ path: '/root' }, { path: '/home/user' }, { path: '/tmp', mode: 0o1777 });
+  // Vim looks for runtime defaults unless a vimrc exists; the pod has no runtime files.
+  if (extra.includes('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
   addFile(
     '/etc/motd',

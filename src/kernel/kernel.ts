@@ -39,7 +39,7 @@ import { Loader, type ExecImage } from './loader.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
-import type { Platform, StartMessage, WorkerToKernel } from './platform.ts';
+import type { Platform, StartMessage, WorkerLike, WorkerToKernel } from './platform.ts';
 import { installFsSyscalls } from './sys/fs.ts';
 import { installMiscSyscalls } from './sys/misc.ts';
 import { installNetSyscalls } from './sys/net.ts';
@@ -59,6 +59,11 @@ export interface KernelOptions {
   hostname?: string;
   /** Print every syscall (very verbose). */
   trace?: boolean;
+  /**
+   * Number of idle process workers kept ready. Starting a worker is the
+   * slowest part of fork() and spawn(); a small pool hides that cost.
+   */
+  workerPool?: number;
 }
 
 export interface SpawnOptions {
@@ -137,6 +142,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private nextPid = 2;
   private running = false;
   private trace: boolean;
+  private readonly idleWorkers: WorkerLike[] = [];
+  private readonly poolTarget: number;
+  private refillScheduled = false;
 
   /** Notified when a process starts listening on a TCP port, and when it stops. */
   onListen: ((port: number, listening: boolean) => void) | null = null;
@@ -145,6 +153,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.platform = opts.platform;
     this.hostname = opts.hostname ?? 'linuxkit';
     this.trace = opts.trace ?? false;
+    this.poolTarget = Math.max(0, opts.workerPool ?? 2);
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
 
@@ -387,11 +396,37 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.scheduleRefill();
     void this.run();
+  }
+
+  /** Hands out a started worker, preferring one that is already warm. */
+  private takeWorker(): WorkerLike {
+    const worker = this.idleWorkers.pop() ?? this.platform.createProcessWorker();
+    this.scheduleRefill();
+    return worker;
+  }
+
+  private scheduleRefill(): void {
+    if (this.refillScheduled || !this.running || this.idleWorkers.length >= this.poolTarget) return;
+    this.refillScheduled = true;
+    setTimeout(() => {
+      this.refillScheduled = false;
+      if (!this.running) return;
+      while (this.idleWorkers.length < this.poolTarget) {
+        try {
+          this.idleWorkers.push(this.platform.createProcessWorker());
+        } catch (err) {
+          this.platform.log('warn', `could not pre-start a process worker: ${(err as Error).message}`);
+          break;
+        }
+      }
+    }, 0);
   }
 
   stop(): void {
     this.running = false;
+    for (const w of this.idleWorkers.splice(0)) w.terminate();
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
@@ -529,7 +564,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   private attachWorker(task: Task): Channel {
-    const worker = this.platform.createProcessWorker();
+    const worker = this.takeWorker();
     task.worker = worker;
     worker.onmessage = (data) => this.onWorkerMessage(task, data as WorkerToKernel);
     worker.onerror = (err) => this.onWorkerFault(task, String((err as Error)?.message ?? err));
@@ -571,12 +606,20 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitProcess(proc, A.wstatusSignaled(sig, true));
   }
 
-  private setImage(proc: Process, image: ExecImage, argv: string[], env: string[]): void {
-    const memory = new WebAssembly.Memory({
-      initial: image.initialPages,
-      maximum: image.maxPages,
-      shared: true,
-    });
+  /**
+   * Allocates the linear memory for a new program image. Browsers cap the
+   * number of WebAssembly memories per page (roughly a hundred), so this can
+   * fail even when plenty of RAM is free.
+   */
+  private allocMemory(image: ExecImage): WebAssembly.Memory {
+    try {
+      return new WebAssembly.Memory({ initial: image.initialPages, maximum: image.maxPages, shared: true });
+    } catch {
+      throw new KError(E.NOMEM, 'cannot allocate memory for a new process');
+    }
+  }
+
+  private setImage(proc: Process, image: ExecImage, memory: WebAssembly.Memory, argv: string[], env: string[]): void {
     if (proc.mm) proc.mm.release();
     proc.memory = memory;
     proc.mm = new Mm(memory, image.initialPages * A.WASM_PAGE_SIZE, image.maxPages * A.WASM_PAGE_SIZE);
@@ -626,6 +669,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       ctx.cwd = cwd;
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
+    const memory = this.allocMemory(loaded.image);
 
     const proc = new Process(this.allocPid(), ctx, cred);
     this.procs.set(proc.pid, proc);
@@ -652,7 +696,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       proc.fds.install(2, new HostSinkFile(A.O_WRONLY, opts.stderr ?? (() => {})));
     }
 
-    this.setImage(proc, loaded.image, loaded.argv, env);
+    this.setImage(proc, loaded.image, memory, loaded.argv, env);
     const channel = this.attachWorker(task);
     task.worker!.postMessage(this.startMessage(task, 'start', channel));
     return proc;
@@ -663,6 +707,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const proc = task.proc;
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
+    // Everything that can fail happens before the old image is torn down.
+    const memory = this.allocMemory(loaded.image);
 
     // Point of no return.
     for (const other of [...proc.threads.values()]) if (other !== task) this.removeTask(other);
@@ -674,7 +720,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     task.altstack = { sp: 0, flags: 2, size: 0 };
     task.clearChildTid = 0;
     this.finishVfork(proc);
-    this.setImage(proc, loaded.image, loaded.argv, env);
+    this.setImage(proc, loaded.image, memory, loaded.argv, env);
     task.worker!.postMessage(this.startMessage(task, 'exec', null));
     return { exec: true };
   }

@@ -248,6 +248,84 @@ try {
     await page.waitForSelector('#portals a[data-port="8080"]', { state: 'detached', timeout: 10000 });
   });
 
+  // Optional: real-world programs fetched with `npm run fetch:apps`.
+  const has = (file) => page.evaluate((f) => window.linuxkit.exists(f), file);
+  const capture = (cmd, args, stdin) =>
+    page.evaluate(
+      async ([cmd, args, stdin]) => {
+        let out = '';
+        const code = await window.linuxkit.run(cmd, args, {
+          stdin,
+          cwd: '/root',
+          onStdout: (d) => (out += new TextDecoder().decode(d)),
+          onStderr: (d) => (out += new TextDecoder().decode(d)),
+        });
+        return { code, out };
+      },
+      [cmd, args, stdin],
+    );
+
+  if (await has('/usr/bin/lua')) {
+    await step('real program: Lua (errors are caught with setjmp/longjmp)', async () => {
+      const r = await capture('/usr/bin/lua', [
+        '-e',
+        'print(_VERSION, 2^10); print(pcall(error, "boom")); local t = {} for i = 1, 1e5 do t[i] = i end print(#t)',
+      ]);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /^Lua 5\.\d\t1024\.0\nfalse\tboom\n100000\n$/);
+      const repl = await capture('/usr/bin/lua', [], 'print(6 * 7)\n');
+      assert.match(repl.out, /> 42\n/);
+    });
+  }
+
+  if (await has('/usr/bin/sqlite3')) {
+    await step('real program: SQLite (database file on the pod filesystem)', async () => {
+      const sql =
+        "create table t(x, y); insert into t values (1, 'a'), (2, 'b'), (3, 'c'); " +
+        'select count(*), sum(x), group_concat(y) from t;';
+      const r = await capture('/usr/bin/sqlite3', ['/tmp/e2e.db', sql]);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, '3|6|a,b,c\n');
+      const again = await capture('/usr/bin/sqlite3', ['/tmp/e2e.db', 'select y from t where x = 2;']);
+      assert.equal(again.out, 'b\n');
+    });
+  }
+
+  if (await has('/usr/bin/vim')) {
+    await step('real program: Vim (full-screen terminal application)', async () => {
+      // With a vimrc present, Vim does not look for its (absent) runtime defaults.
+      await page.evaluate(() => window.linuxkit.writeFile('/root/.vimrc', 'set nocompatible\n'));
+      await page.click('#terminal');
+      await type('vim /tmp/edited.txt\n');
+      await page.waitForFunction(
+        () => {
+          const b = window.xterm.buffer.active;
+          for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).startsWith('~')) return true;
+          return false;
+        },
+        null,
+        { timeout: 30000 },
+      );
+      await type('iwritten with vim');
+      await page.keyboard.press('Escape');
+      // Vim waits briefly after ESC to tell it apart from an escape sequence.
+      await page.waitForTimeout(700);
+      await type(':wq\n');
+      await page.waitForFunction(
+        () => {
+          const b = window.xterm.buffer.active;
+          const last = b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? '';
+          return /# $/.test(last);
+        },
+        null,
+        { timeout: 20000 },
+      );
+      mark = 0;
+      await type('cat /tmp/edited.txt; echo vim-done\n');
+      await expectOutput(/written with vim\nvim-done\n/, 20000);
+    });
+  }
+
   await step('persistence: files under /root survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
