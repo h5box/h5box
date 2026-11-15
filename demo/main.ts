@@ -153,4 +153,16 @@ main().catch((err) => {
   console.error(err);
   setStatus('failed to boot', 'error');
   xterm.write(`\r\n\x1b[31m${String(err?.message ?? err)}\x1b[0m\r\n`);
+  if (!crossOriginIsolated && window.top !== window) {
+    // Browsers do not grant cross-origin isolation to a page embedded in a
+    // frame of a page that is not itself isolated: offer a way out.
+    xterm.write('\r\nThis page is embedded in another page. Open it in its own tab to run the demo.\r\n');
+    const link = document.createElement('a');
+    link.href = location.href;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Open in a new tab';
+    link.style.cssText = 'color:#58a6ff;font:13px ui-monospace,monospace;margin-left:12px';
+    statusEl.after(link);
+  }
 });
