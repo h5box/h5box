@@ -554,6 +554,17 @@ try {
     });
   }
 
+  // Steps that live in their own files: tests/e2e/steps/*.mjs, each exporting
+  // `default async function (ctx)`. They run here in name order, on a booted
+  // page with the shell at its prompt, before the steps that reload the page.
+  const stepsDir = path.join(root, 'tests/e2e/steps');
+  if (fs.existsSync(stepsDir)) {
+    const ctx = { page, step, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads };
+    for (const file of fs.readdirSync(stepsDir).sort()) {
+      if (file.endsWith('.mjs')) await (await import(`./steps/${file}`)).default(ctx);
+    }
+  }
+
   await step('persistence: files under /root survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
