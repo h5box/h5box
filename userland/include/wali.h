@@ -216,6 +216,25 @@ WALI(SYS_shutdown) i64 sys_shutdown(int fd, int how);
 WALI(SYS_uname) i64 sys_uname(void *buf);
 WALI(SYS_getrandom) i64 sys_getrandom(void *buf, usize len, int flags);
 WALI(SYS_utimensat) i64 sys_utimensat(int dirfd, const char *path, const struct ktimespec *times, int flags);
+WALI(SYS_setsockopt) i64 sys_setsockopt(int fd, int level, int name, const void *value, usize len);
+WALI(SYS_getsockname) i64 sys_getsockname(int fd, void *addr, usize *len);
+WALI(SYS_getpeername) i64 sys_getpeername(int fd, void *addr, usize *len);
+WALI(SYS_socketpair) i64 sys_socketpair(int domain, int type, int protocol, int *sv);
+WALI(SYS_sendto) i64 sys_sendto(int fd, const void *buf, usize len, int flags, const void *addr, usize addrlen);
+WALI(SYS_recvfrom) i64 sys_recvfrom(int fd, void *buf, usize len, int flags, void *addr, usize *addrlen);
+
+#define AF_UNIX 1
+#define SOCK_DGRAM 2
+#define SOCK_NONBLOCK 04000
+#define SOL_SOCKET 1
+#define SO_REUSEADDR 2
+#define SHUT_WR 1
+#define ECONNREFUSED 111
+#define ENETUNREACH 101
+#define EADDRINUSE 98
+#define ENOTCONN 107
+
+static u16 htons(u16 v) { return (u16)((v << 8) | (v >> 8)); }
 WALI(SYS_getgid) i64 sys_getgid(void);
 
 #define AT_FDCWD (-100)

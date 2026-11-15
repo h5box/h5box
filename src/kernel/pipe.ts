@@ -64,6 +64,13 @@ export class Pipe {
     if (first < out.byteLength) out.set(this.buf.subarray(0, out.byteLength - first), first);
   }
 
+  /** Returns a copy of up to `max` bytes without consuming them. */
+  peek(max: number): Uint8Array {
+    const out = new Uint8Array(Math.min(max, this.len));
+    this.peekInto(out);
+    return out;
+  }
+
   /** Removes and returns up to `max` bytes. */
   take(max: number): Uint8Array {
     const n = Math.min(max, this.len);

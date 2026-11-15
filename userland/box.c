@@ -868,6 +868,209 @@ static int cmd_which(int argc, char **argv) {
   return rc;
 }
 
+// --- networking -----------------------------------------------------------------------
+
+static const char *content_type(const char *path) {
+  const char *dot = NULL;
+  for (const char *p = path; *p; p++)
+    if (*p == '.') dot = p;
+  if (!dot) return "application/octet-stream";
+  if (!strcmp(dot, ".html") || !strcmp(dot, ".htm")) return "text/html; charset=utf-8";
+  if (!strcmp(dot, ".css")) return "text/css; charset=utf-8";
+  if (!strcmp(dot, ".js") || !strcmp(dot, ".mjs")) return "text/javascript; charset=utf-8";
+  if (!strcmp(dot, ".json")) return "application/json";
+  if (!strcmp(dot, ".txt") || !strcmp(dot, ".md") || !strcmp(dot, ".sh") || !strcmp(dot, ".c")) return "text/plain; charset=utf-8";
+  if (!strcmp(dot, ".svg")) return "image/svg+xml";
+  if (!strcmp(dot, ".png")) return "image/png";
+  if (!strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg")) return "image/jpeg";
+  if (!strcmp(dot, ".wasm")) return "application/wasm";
+  return "application/octet-stream";
+}
+
+static void http_send(int fd, int status, const char *reason, const char *type, const char *body, usize len) {
+  out_fd = fd;
+  print("HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nConnection: close\r\n\r\n", status, reason, type, (unsigned)len);
+  out_fd = 1;
+  write_all(fd, body, len);
+}
+
+static void http_serve(int conn, const char *rootdir) {
+  char req[4096];
+  usize len = 0;
+  // Read the request head.
+  while (len < sizeof req - 1) {
+    i64 n = sys_read(conn, req + len, sizeof req - 1 - len);
+    if (n <= 0) break;
+    len += (usize)n;
+    req[len] = 0;
+    int done = 0;
+    for (usize i = 3; i < len; i++)
+      if (req[i - 3] == '\r' && req[i - 2] == '\n' && req[i - 1] == '\r' && req[i] == '\n') done = 1;
+    if (done) break;
+  }
+  req[len] = 0;
+  // "METHOD SP path SP HTTP/1.1"
+  char *method = req, *path = req;
+  while (*path && *path != ' ') path++;
+  if (*path) *path++ = 0;
+  char *end = path;
+  while (*end && *end != ' ' && *end != '?' && *end != '\r') end++;
+  *end = 0;
+  print("%s %s\n", method, path);
+  if (strcmp(method, "GET") && strcmp(method, "HEAD")) {
+    http_send(conn, 405, "Method Not Allowed", "text/plain", "method not allowed\n", 19);
+    return;
+  }
+  // Refuse to leave the served directory.
+  for (char *p = path; *p; p++) {
+    if (p[0] == '.' && p[1] == '.') {
+      http_send(conn, 403, "Forbidden", "text/plain", "forbidden\n", 10);
+      return;
+    }
+  }
+  char *full = join3(rootdir, "/", path);
+  if (is_dir(full)) {
+    char *index = path_join(full, "index.html");
+    struct kstat st;
+    if (sys_stat(index, &st) == 0) full = index;
+    else {
+      // Directory listing.
+      int count = 0;
+      i64 err = 0;
+      char **names = list_dir(full, &count, &err);
+      usize cap = 256;
+      for (int i = 0; i < count; i++) cap += 2 * strlen(names[i]) + 64;
+      char *html = alloc(cap);
+      usize n = 0;
+      const char *head = "<!doctype html><meta charset=utf-8><title>Index</title><h1>Index</h1><ul>";
+      memcpy(html, head, strlen(head));
+      n = strlen(head);
+      for (int i = 0; i < count; i++) {
+        const char *parts[] = {"<li><a href=\"", names[i], is_dir(path_join(full, names[i])) ? "/" : "", "\">", names[i], "</a></li>"};
+        for (int k = 0; k < 6; k++) {
+          memcpy(html + n, parts[k], strlen(parts[k]));
+          n += strlen(parts[k]);
+        }
+      }
+      memcpy(html + n, "</ul>", 5);
+      http_send(conn, 200, "OK", "text/html; charset=utf-8", html, n + 5);
+      return;
+    }
+  }
+  int fd = (int)sys_open(full, O_RDONLY, 0);
+  if (fd < 0) {
+    http_send(conn, 404, "Not Found", "text/plain", "not found\n", 10);
+    return;
+  }
+  // Stream the file: headers first, then the contents.
+  struct kstat st;
+  sys_fstat(fd, &st);
+  out_fd = conn;
+  print("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %l\r\nConnection: close\r\n\r\n", content_type(full), st.size);
+  out_fd = 1;
+  if (strcmp(method, "HEAD")) copy_fd(fd, conn);
+  sys_close(fd);
+}
+
+// httpd [-p PORT] [DIR]: a small static file server.
+static int cmd_httpd(int argc, char **argv) {
+  int port = 8080;
+  const char *dir = ".";
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-p") && i + 1 < argc) port = (int)parse_int(argv[++i]);
+    else dir = argv[i];
+  }
+  int s = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return fail("socket", s);
+  int one = 1;
+  sys_setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct ksockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.family = AF_INET;
+  addr.port = htons((u16)port);
+  i64 r = sys_bind(s, &addr, sizeof addr);
+  if (r < 0) return fail("bind", r);
+  r = sys_listen(s, 16);
+  if (r < 0) return fail("listen", r);
+  print("httpd: serving %s on port %d\n", dir, port);
+  // Everything allocated while handling a request is released afterwards.
+  char *mark_cur = heap_cur, *mark_end = heap_end;
+  for (;;) {
+    int conn = (int)sys_accept(s, NULL, NULL);
+    if (conn < 0) {
+      if (conn == -EINTR) continue;
+      return fail("accept", conn);
+    }
+    http_serve(conn, dir);
+    sys_close(conn);
+    heap_cur = mark_cur;
+    heap_end = mark_end;
+  }
+}
+
+// curl URL: fetches http://host[:port]/path from inside the pod.
+static int cmd_curl(int argc, char **argv) {
+  const char *url = NULL;
+  int include_headers = 0;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-i")) include_headers = 1;
+    else if (argv[i][0] != '-') url = argv[i];
+  }
+  if (!url) {
+    eprint("usage: curl [-i] http://HOST[:PORT]/PATH\n");
+    return 2;
+  }
+  if (!strncmp(url, "http://", 7)) url += 7;
+  char host[128];
+  usize h = 0;
+  while (*url && *url != '/' && *url != ':' && h < sizeof host - 1) host[h++] = *url++;
+  host[h] = 0;
+  int port = 80;
+  if (*url == ':') port = (int)parse_int(++url);
+  while (*url && *url != '/') url++;
+  const char *path = *url ? url : "/";
+
+  struct ksockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.family = AF_INET;
+  addr.port = htons((u16)port);
+  if (!strcmp(host, "localhost")) addr.addr[0] = 127, addr.addr[3] = 1;
+  else {
+    // Dotted-quad only: there is no resolver in the pod yet.
+    const char *p = host;
+    for (int i = 0; i < 4; i++) {
+      addr.addr[i] = (u8)parse_int(p);
+      while (*p && *p != '.') p++;
+      if (*p) p++;
+    }
+  }
+  int s = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return fail("socket", s);
+  i64 r = sys_connect(s, &addr, sizeof addr);
+  if (r < 0) {
+    eprint("curl: (7) cannot connect to %s port %d: %s\n", host, port,
+           r == -ECONNREFUSED ? "Connection refused" : r == -ENETUNREACH ? "Network is unreachable" : errstr(r));
+    return 7;
+  }
+  out_fd = s;
+  print("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: linuxkit-curl\r\nConnection: close\r\n\r\n", path, host);
+  out_fd = 1;
+  usize len;
+  char *resp = slurp(s, &len);
+  sys_close(s);
+  usize body = 0;
+  for (usize i = 3; i < len; i++) {
+    if (resp[i - 3] == '\r' && resp[i - 2] == '\n' && resp[i - 1] == '\r' && resp[i] == '\n') {
+      body = i + 1;
+      break;
+    }
+  }
+  if (include_headers) write_all(1, resp, len);
+  else write_all(1, resp + body, len - body);
+  // "HTTP/1.1 200 OK": succeed only for 2xx.
+  return len > 12 && resp[9] == '2' ? 0 : 22;
+}
+
 // --- the shell ------------------------------------------------------------------------
 
 #define MAX_ARGS 128
@@ -1480,6 +1683,8 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "ps")) return cmd_ps();
   if (!strcmp(name, "date")) return cmd_date();
   if (!strcmp(name, "which")) return cmd_which(argc, argv);
+  if (!strcmp(name, "httpd")) return cmd_httpd(argc, argv);
+  if (!strcmp(name, "curl")) return cmd_curl(argc, argv);
   if (!strcmp(name, "whoami")) return print(sys_getuid() == 0 ? "root\n" : "user\n"), 0;
   if (!strcmp(name, "id")) return print("uid=%d gid=%d\n", (int)sys_getuid(), (int)sys_getgid()), 0;
   if (!strcmp(name, "clear")) return print("\033[H\033[2J\033[3J"), 0;
@@ -1488,7 +1693,8 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "box")) {
     if (argc > 1) return run_applet(argc - 1, argv + 1);
     print("box: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"
-          "  tee seq yes env printenv uname hostname sleep kill ps date which whoami id clear true false\n");
+          "  tee seq yes env printenv uname hostname sleep kill ps date which whoami id clear true false\n"
+          "  httpd curl\n");
     return 0;
   }
   eprint("box: unknown applet '%s'\n", name);

@@ -37,6 +37,7 @@ import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { Loader, type ExecImage } from './loader.ts';
 import { Mm } from './mm.ts';
+import { NetStack, Socket, type NetHost } from './net/socket.ts';
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
 import type { Platform, StartMessage, WorkerToKernel } from './platform.ts';
 import { installFsSyscalls } from './sys/fs.ts';
@@ -111,13 +112,14 @@ function defaultAction(sig: number): DefaultAction {
   }
 }
 
-export class Kernel implements FsHost, TtyHost {
+export class Kernel implements FsHost, TtyHost, NetHost {
   readonly platform: Platform;
   readonly hostname: string;
   readonly rootfs: MemFs;
   readonly devfs: MemFs;
   readonly vfs: Vfs;
   readonly loader: Loader;
+  readonly net: NetStack;
   readonly bootTime = Date.now();
 
   readonly procs = new Map<number, Process>();
@@ -150,6 +152,7 @@ export class Kernel implements FsHost, TtyHost {
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs);
+    this.net = new NetStack(this);
 
     this.populateBaseSystem();
     this.devfs = new MemFs(this, 'devtmpfs');
@@ -261,6 +264,35 @@ export class Kernel implements FsHost, TtyHost {
     const node = inode as MemNode;
     if (!(node.bound instanceof Pipe)) node.bound = new Pipe();
     return openFifo(node.bound as Pipe, flags, task, (t, sig) => this.sendSignalToTask(t, sig));
+  }
+
+  // --- NetHost -------------------------------------------------------------------
+
+  sigpipe(task: Task): void {
+    this.sendSignalToTask(task, A.SIG.PIPE);
+  }
+
+  listening(port: number, on: boolean): void {
+    if (this.onListen) this.onListen(port, on);
+  }
+
+  bindUnixPath(task: Task, path: string, socket: Socket): void {
+    const proc = task.proc;
+    let node: Inode;
+    try {
+      node = this.vfs.mknod(proc.fs, proc.cred, proc.fs.cwd, path, A.S_IFSOCK | 0o777, 0, task);
+    } catch (err) {
+      if (err instanceof KError && err.errno === E.EXIST) throw new KError(E.ADDRINUSE);
+      throw err;
+    }
+    (node as MemNode).bound = socket;
+  }
+
+  lookupUnixPath(task: Task, path: string): Socket | null {
+    const proc = task.proc;
+    const inode = this.vfs.resolveInode(proc.fs, proc.fs.cwd, path, true, task);
+    const bound = (inode as MemNode).bound;
+    return bound instanceof Socket ? bound : null;
   }
 
   // --- terminals -----------------------------------------------------------------
