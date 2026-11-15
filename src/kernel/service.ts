@@ -10,6 +10,12 @@ import type { KStat } from '../shared/kcalls.ts';
 import type { File } from './fs/file.ts';
 import type { Kernel } from './kernel.ts';
 import { httpRoundTrip, type HttpRequest, type HttpResponse } from './net/http.ts';
+import {
+  DEFAULT_PERSIST_ROOTS,
+  IndexedDbPersistStore,
+  Persistence,
+  type PersistStore,
+} from './persist.ts';
 import type { Process } from './task.ts';
 import type { Tty } from './tty.ts';
 
@@ -52,6 +58,9 @@ export class KernelService {
   private readonly handles = new Map<number, File>();
   private readonly procs = new Map<number, Process>();
   private nextHandle = 1;
+  private persistence: Persistence | null = null;
+  /** Creates the store for a storage key (IndexedDB unless overridden). */
+  createPersistStore: (storageKey: string) => PersistStore = (key) => new IndexedDbPersistStore(key);
   /** Fetches the contents of lazily installed files. */
   fetchFile: (url: string) => Promise<Uint8Array> = async (url) => {
     const res = await fetch(url);
@@ -128,6 +137,46 @@ export class KernelService {
       argv: p.argv,
       state: p.state === 'zombie' ? 'zombie' : p.stopped ? 'stopped' : 'running',
     }));
+  }
+
+  // --- persistence ---------------------------------------------------------------------
+
+  /**
+   * Restores the trees saved under `storageKey` and keeps them saved from now
+   * on. Returns the number of restored entries. A key can be used by one pod
+   * at a time.
+   */
+  async enablePersistence(storageKey: string, roots: string[] = DEFAULT_PERSIST_ROOTS): Promise<number> {
+    if (this.persistence) throw new KError(E.BUSY, 'persistence is already enabled');
+    const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
+    if (locks) {
+      // Wait a moment rather than failing at once: after a reload, the
+      // previous page's pod may not have been torn down yet.
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 3000);
+      const acquired = await new Promise<boolean>((resolve) => {
+        locks
+          .request(`linuxkit:${storageKey}`, { signal: abort.signal }, () => {
+            resolve(true);
+            // Hold the lock for as long as this pod lives.
+            return new Promise<void>(() => {});
+          })
+          .catch(() => resolve(false));
+      });
+      clearTimeout(timer);
+      if (!acquired) throw new KError(E.BUSY, `storage key "${storageKey}" is in use by another tab`);
+    }
+    const persistence = new Persistence(this.kernel, this.createPersistStore(storageKey), roots);
+    const restored = await persistence.restore();
+    persistence.start();
+    this.persistence = persistence;
+    return restored;
+  }
+
+  /** Saves pending changes now. Resolves once they are durable. */
+  async sync(): Promise<{ written: number; removed: number }> {
+    if (!this.persistence) return { written: 0, removed: 0 };
+    return this.persistence.sync();
   }
 
   // --- portals -------------------------------------------------------------------------
@@ -271,6 +320,7 @@ export class KernelService {
   }
 
   shutdown(): void {
+    this.persistence?.stop();
     for (const f of this.handles.values()) f.unref();
     this.handles.clear();
     this.kernel.stop();

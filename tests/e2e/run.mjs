@@ -248,6 +248,42 @@ try {
     await page.waitForSelector('#portals a[data-port="8080"]', { state: 'detached', timeout: 10000 });
   });
 
+  await step('persistence: files under /root survive a reload', async () => {
+    await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
+    await expectOutput(/\nfiles-written\n/);
+    await page.evaluate(() => window.linuxkit.writeFile('/tmp/volatile.txt', 'not persisted'));
+    const synced = await page.evaluate(() => window.linuxkit.sync());
+    assert.ok(synced.written >= 4, `expected the new files to be written, got ${JSON.stringify(synced)}`);
+
+    await page.reload();
+    await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    mark = 0;
+    await expectOutput(/root@linuxkit.*# /);
+    const after = await page.evaluate(async () => {
+      const kit = window.linuxkit;
+      return {
+        keep: await kit.readFile('/root/keep.txt', 'utf-8'),
+        nested: await kit.readFile('/root/notes/one.txt', 'utf-8'),
+        link: await kit.readFile('/root/link', 'utf-8'),
+        volatile: await kit.exists('/tmp/volatile.txt'),
+        system: await kit.exists('/bin/box'),
+      };
+    });
+    assert.deepEqual(after, {
+      keep: 'kept across reloads\n',
+      nested: 'n1\n',
+      link: 'kept across reloads\n',
+      volatile: false,
+      system: true,
+    });
+    // Deletions persist too.
+    await page.click('#terminal');
+    await type('rm -r /root/notes /root/link /root/keep.txt; echo files-removed\n');
+    await expectOutput(/\nfiles-removed\n/);
+    const removed = await page.evaluate(() => window.linuxkit.sync());
+    assert.ok(removed.removed >= 4, `expected removals to be recorded, got ${JSON.stringify(removed)}`);
+  });
+
   await step('no errors were logged to the browser console', async () => {
     // The portal test requests a missing file on purpose.
     const unexpected = consoleErrors.filter((e) => !/status of 404/.test(e));

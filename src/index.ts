@@ -32,6 +32,13 @@ export interface BootOptions {
   baseUrl?: string | URL;
   /** URL of a root filesystem manifest produced by tools/mkrootfs.mjs. */
   rootfs?: string | URL;
+  /**
+   * Keep user files across reloads under this key (IndexedDB). Without it
+   * every boot starts from a fresh filesystem. One tab per key.
+   */
+  storageKey?: string;
+  /** Directory trees to persist. Default: ["/root", "/home"]. */
+  persist?: string[];
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
@@ -67,7 +74,14 @@ export async function boot(options: BootOptions = {}): Promise<LinuxKit> {
   });
   await link.ready;
   const kit = new LinuxKit(link);
-  if (options.rootfs) await installRootfs(kit, new URL(String(options.rootfs), location.href));
+  try {
+    if (options.rootfs) await installRootfs(kit, new URL(String(options.rootfs), location.href));
+    // Saved user files are restored on top of the system image.
+    if (options.storageKey) await kit.enablePersistence(options.storageKey, options.persist);
+  } catch (err) {
+    kit.shutdown();
+    throw err;
+  }
   return kit;
 }
 

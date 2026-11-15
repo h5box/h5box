@@ -100,7 +100,7 @@ export class Process implements PromiseLike<number> {
   }
 
   /** Sends a signal (default SIGTERM). */
-  async kill(signal = A.SIG.TERM): Promise<void> {
+  async kill(signal: number = A.SIG.TERM): Promise<void> {
     const pid = await this.started;
     try {
       await this.link.call('kill', pid, signal);
@@ -453,6 +453,22 @@ export class LinuxKit {
    */
   installFiles(files: LazyFileSpec[]): Promise<void> {
     return this.link.call('installLazyFiles', files);
+  }
+
+  // --- persistence -------------------------------------------------------------------------
+
+  /**
+   * Keeps `roots` (default: /root and /home) across reloads under
+   * `storageKey`, restoring anything saved earlier. Returns the number of
+   * restored files and directories.
+   */
+  enablePersistence(storageKey: string, roots?: string[]): Promise<number> {
+    return this.link.call<number>('enablePersistence', storageKey, roots);
+  }
+
+  /** Saves pending filesystem changes now (they are also saved periodically). */
+  sync(): Promise<{ written: number; removed: number }> {
+    return this.link.call('sync');
   }
 
   // --- portals -----------------------------------------------------------------------------

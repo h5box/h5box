@@ -93,7 +93,19 @@ async function shellLoop(kit: LinuxKit, term: Terminal): Promise<void> {
 
 async function main(): Promise<void> {
   const started = performance.now();
-  const kit = await boot({ rootfs: new URL('../rootfs/manifest.json', import.meta.url) });
+  const rootfs = new URL('../rootfs/manifest.json', import.meta.url);
+  let kit: LinuxKit;
+  let persistent = true;
+  try {
+    // Files under /root and /home survive reloads.
+    kit = await boot({ rootfs, storageKey: 'linuxkit-demo' });
+  } catch (err) {
+    // Another tab holds the storage key: run this one without persistence.
+    if ((err as { code?: string }).code !== 'EBUSY') throw err;
+    persistent = false;
+    kit = await boot({ rootfs });
+  }
+  window.addEventListener('pagehide', () => void kit.sync());
   kit.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
@@ -106,7 +118,10 @@ async function main(): Promise<void> {
   const term = await kit.createTerminal(xterm);
   const motd = await kit.readFile('/etc/motd', 'utf-8');
   xterm.write(motd.replace(/\n/g, '\r\n'));
-  setStatus(`ready · booted in ${Math.round(performance.now() - started)} ms`, 'ready');
+  setStatus(
+    `ready · booted in ${Math.round(performance.now() - started)} ms${persistent ? '' : ' · not persistent (open in another tab)'}`,
+    'ready',
+  );
 
   for (const text of SNIPPETS) {
     const b = document.createElement('button');

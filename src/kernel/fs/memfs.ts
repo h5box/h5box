@@ -250,6 +250,8 @@ export class MemFile extends Inode {
     this.sb.usedBytes += bytes.byteLength;
     this.data = bytes;
     this.len = bytes.byteLength;
+    this.touchModified();
+    this.sb.changed(this);
   }
 
   load(): void | Promise<void> {

@@ -91,7 +91,11 @@ export function buildRootfs(outDir, { appsDir } = {}) {
     ].join('\n'),
     0o755,
   );
-  addFile('/root/README.txt', 'This filesystem lives in memory, inside your browser tab.\n');
+  addFile(
+    '/root/README.txt',
+    'This filesystem lives in memory, inside your browser tab.\n' +
+      'Files under /root and /home are saved in the browser and come back after a reload.\n',
+  );
 
   // A tiny site for trying portals:  httpd -p 8080 /srv/www &
   addFile(
