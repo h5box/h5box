@@ -1,0 +1,111 @@
+# AGENTS.md
+
+## 项目导航
+- 简介：h5box 是跑在浏览器标签页里的 Linux 兼容内核，目标对标 BrowserPod；独立实现。
+- 技术栈：TypeScript（Node ≥ 22.18 直接运行 .ts）、esbuild、Binaryen、C（clang + wasm-ld）。
+- ABI：WALI。每个 Linux 系统调用是一个 Wasm import `wali.SYS_*`，结构体布局同 x86-64。
+- 浏览器入口：`src/index.ts` 的 `boot()`，返回 `src/api/h5box.ts` 的 `H5Box`。
+- Node 入口：`src/node/index.ts`（`bootH5Box`、`createKernel`）；命令行 `bin/h5box.mjs`。
+- 内核入口：`src/kernel/kernel.ts`；进程侧入口：`src/runtime/process.ts`。
+- 系统调用链：`src/shared/kcalls.ts` 编号 → `src/kernel/sys/*.ts` 实现 →
+  `src/runtime/wali/syscalls.ts` 按 WALI 布局适配。
+- 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
+  `npm run test:e2e`（Chromium）、`npm run serve`、`npm run build:programs`（改 C 后）。
+- 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
+  SharedArrayBuffer；目前只在 Chromium 验证过。
+- 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。
+
+## 项目目录树
+```text
+h5box/
+├── src/
+│   ├── api/          公共 API（H5Box、Terminal、Process）与内核链路 link.ts
+│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、持久化
+│   │   ├── fs/       VFS、memfs、procfs、打开文件对象
+│   │   ├── sys/      系统调用实现（fs / process / signal / net / misc）
+│   │   └── net/      虚拟 loopback 套接字、HTTP 往返（Portal 用）
+│   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递
+│   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号
+│   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
+│   ├── portal/       Service Worker：把 box 内的端口映射成同源 URL
+│   └── node/         Node 宿主：worker_threads 平台与便捷函数
+├── userland/         自带用户态：toolbox.c（shell + 37 个命令）、wali.h、产物 bin/
+├── tests/
+│   ├── unit/         纯逻辑单元测试
+│   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序和 shell
+│   ├── e2e/          Playwright + Chromium 驱动演示页
+│   └── programs/     C 测试程序及其编译产物 bin/
+├── tools/            prepare-wasm（Asyncify）、build-programs、mkrootfs、fetch-wali-apps
+├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
+├── demo/             演示页：xterm 终端、进程面板、Portal 预览
+├── bin/              h5box.mjs：在本机终端里进入 box
+└── docs/             文档资源（截图）
+```
+
+## 项目架构图
+```mermaid
+flowchart TB
+  subgraph 运行时
+    page["页面：H5Box API（src/api）"]
+    sw["Service Worker：Portal（src/portal）"]
+    kernel["内核 Worker：Kernel + KernelService（src/kernel）"]
+    fs["VFS：memfs / procfs / devfs"]
+    io["管道 / tty / 虚拟网络"]
+    proc["进程 Worker ×N：ProcessRuntime + WALI 适配（src/runtime）"]
+    prog["用户程序 .wasm（共享内存由内核创建并持有）"]
+    idb[("IndexedDB：/root、/home")]
+    rootfs[("rootfs：清单 + 文件，HTTP 懒加载")]
+  end
+  subgraph 构建
+    c["C 源码（userland、tests/programs）"]
+    wasm["clang + wasm-ld → .wasm"]
+    prep["prepare-wasm：Asyncify（fork / setjmp）"]
+    ts["TypeScript 源码"]
+    dist["esbuild → dist/ 三个脚本 + portal.sw.js"]
+  end
+  page -- "postMessage：调用与事件" --> kernel
+  sw -- "端口请求转给页面" --> page
+  kernel --> fs
+  kernel --> io
+  kernel -- "创建 Worker，下发模块与内存" --> proc
+  proc -- "SAB 通道：同步系统调用" --> kernel
+  proc --> prog
+  fs --> idb
+  fs --> rootfs
+  c --> wasm --> prep --> rootfs
+  ts --> dist --> page
+```
+
+## 项目文档
+- `README.md`：功能现状、用法、架构说明、与 BrowserPod 对照、性能与已知限制、路线图、测试方法。
+- `CLAUDE.md`：工作流约定（本文件的维护规则、提交格式、开发准则）。
+- `docs/demo.png`：演示页截图，README 引用。
+
+## 项目约束
+- 提交信息用中文，格式 `type:简短说明` 加 `- 描述` 列表（见 CLAUDE.md）。
+- 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行：不用 enum、参数属性等需转译的语法。
+- `src/kernel` 与宿主无关：不直接用 DOM 或 Node API，宿主差异全部走 `platform.ts`。
+- 内核只处理 ABI 中立的 kcall；指针与结构体布局只在 `src/runtime/wali` 里出现。
+- 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试。
+- 会 fork / setjmp 的程序必须先过 `tools/prepare-wasm.mjs`；Binaryen 不开 `Features.All`。
+- C 程序链接带 `--table-base=2`：函数表索引 0、1 留给 SIG_DFL、SIG_IGN。
+- 产物默认 minify：盒内可见的名字不得取自类名或函数名。
+- 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
+- 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`。
+- 不使用 BrowserPod 的任何代码或资源（其许可禁止再分发与逆向），只依据公开资料独立实现。
+- 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
+- 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
+- 推送到工作分支；合入 `main` 需用户同意。
+
+## 项目记忆
+- 11-16 03:45 用户决定：项目改名 h5box（原名与 Docker LinuxKit 重名）；实例叫 box，自带程序叫
+  toolbox。
+- 11-16 03:55 用户决定：仓库改名 `h5box/h5box`，默认分支改为 `main`。
+- 11-16 04:12 架构变动：进程 Worker 脚本启动时只取一次，经 blob URL 复用；不允许 blob worker
+  的站点传 `cacheWorkerScript: false`。
+- 11-16 04:25 用户决定：token 预算有限，先估算再动手；实现交给子代理并行，主会话规划与合并。
+- 踩坑：LLVM 20 的 wasm32 目标 long 是 32 位，编不了 wali-musl；完整 libc 需 LLVM ≥ 21 的
+  `wasm32-unknown-linux-muslwali`。云端会话容器装不了它，要在用户的工作站上构建。
+- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，退出进程的内存要等 GC 才释放；连续启动上百
+  个进程会 `ENOMEM`，约 1 秒后恢复（待修）。
+- 踩坑：WALI 预编译的 bash 尚未验证；Lua、SQLite、Vim 已在浏览器里跑通。
