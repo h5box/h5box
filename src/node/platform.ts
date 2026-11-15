@@ -18,7 +18,13 @@ class NodeWorker implements WorkerLike {
   private readonly worker: Worker;
 
   constructor() {
-    this.worker = new Worker(WORKER_URL, { stdout: false, stderr: false });
+    this.worker = new Worker(WORKER_URL, {
+      stdout: false,
+      stderr: false,
+      // Workers inherit the parent's flags; one that only applies to code given
+      // on the command line (node --input-type=module -e ...) would stop them.
+      execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
+    });
     this.worker.on('message', (data) => this.onmessage?.(data));
     this.worker.on('error', (err) => this.onerror?.(err));
   }

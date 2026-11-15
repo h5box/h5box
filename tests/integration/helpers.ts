@@ -9,6 +9,13 @@ import { createKernel, installFile, run, type Kernel, type RunResult } from '../
 const here = dirname(fileURLToPath(import.meta.url));
 export const PROGRAMS_DIR = join(here, '..', 'programs', 'bin');
 export const USERLAND_DIR = join(here, '..', '..', 'userland');
+/** Third-party programs (demo/apps/*.wasm): built with tools/toolchain or fetched, never committed. */
+export const APPS_DIR = join(here, '..', '..', 'demo', 'apps');
+
+/** Whether an optional third-party program is there. Tests that need one skip themselves without it. */
+export function hasApp(name: string): boolean {
+  return existsSync(join(APPS_DIR, `${name}.wasm`));
+}
 
 export const DEFAULT_ENV = { HOME: '/root', PATH: '/bin:/usr/bin', TERM: 'xterm-256color' };
 
@@ -52,6 +59,12 @@ export function boot(opts: { trace?: boolean } = {}): TestKernel {
   installFile(kernel, join(USERLAND_DIR, 'bin', 'toolbox.wasm'), '/bin/toolbox');
   const applets = JSON.parse(readFileSync(join(USERLAND_DIR, 'applets.json'), 'utf8')) as string[];
   for (const name of applets) kernel.symlink('toolbox', `/bin/${name}`);
+  // Optional third-party programs go to /usr/bin, as in the demo's root filesystem.
+  if (existsSync(APPS_DIR)) {
+    for (const file of readdirSync(APPS_DIR)) {
+      if (file.endsWith('.wasm')) installFile(kernel, join(APPS_DIR, file), `/usr/bin/${file.replace(/\.wasm$/, '')}`);
+    }
+  }
 
   const session: TestKernel['session'] = async (argv, o = {}) => {
     const tty = kernel.createTty();
