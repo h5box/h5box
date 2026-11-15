@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createKernel, installFile, run, type Kernel, type RunResult } from '../../src/node/index.ts';
+import { createKernel, installFile, run, type Kernel, type NodeKernelOptions, type RunResult } from '../../src/node/index.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PROGRAMS_DIR = join(here, '..', 'programs', 'bin');
@@ -42,7 +42,8 @@ export interface TestKernel {
   stop(): void;
 }
 
-export function boot(opts: { trace?: boolean } = {}): TestKernel {
+/** `kernel` passes further options to the kernel under test (for example its network backend). */
+export function boot(opts: { trace?: boolean; kernel?: Partial<NodeKernelOptions> } = {}): TestKernel {
   if (!existsSync(PROGRAMS_DIR)) {
     throw new Error('test programs are not built: run `npm run build:programs`');
   }
@@ -53,6 +54,7 @@ export function boot(opts: { trace?: boolean } = {}): TestKernel {
       logs.push(`[${level}] ${message}`);
       if (process.env.H5BOX_TRACE || level === 'error') process.stderr.write(`[${level}] ${message}\n`);
     },
+    ...opts.kernel,
   });
   for (const file of readdirSync(PROGRAMS_DIR)) {
     if (file.endsWith('.wasm')) installFile(kernel, join(PROGRAMS_DIR, file), `/bin/${file.replace(/\.wasm$/, '')}`);
