@@ -22,6 +22,8 @@
 
 用本仓库的工具链（`tools/toolchain`，LLVM 23 + wali-musl）从源码编译的 **BusyBox 1.36.1**（336 个 applet）也已跑通：交互式 ash（行编辑、历史、补全、作业控制）、管道与脚本、`tar`、`awk`、`sed`、`find`、`vi`、`wget`、`httpd`，以及在伪终端上运行的 `script`。
 
+同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 http、ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
+
 ## 与 BrowserPod 的对照
 
 BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
@@ -82,7 +84,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
 | 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 已完成 | 0.5 份 |
-| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链和 BusyBox 已完成；bash、git、curl 未开始 | 1–1.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链、BusyBox、git 已完成；bash 进行中；curl 未开始 | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载和缓存已完成；记住删除的覆盖层、整盘持久化未做 | 0.5–1 份 |
 | 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |

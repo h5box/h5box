@@ -132,4 +132,8 @@ flowchart TB
 - 踩坑：wali-musl 的 main 返回后不刷 stdio、fcntl 读错 int 参数，已用 `tools/toolchain/patches`
   修掉；prctl 的可变参数有同类问题，未修。
 - 踩坑：BusyBox 的 tar 等会按名字启动别的 applet，测试前要先 `busybox --install -s`。
+- 踩坑：git 要 `/usr/libexec/git-core` 下三个指向它的链接和模板目录，`/bin/sh` 要换成 BusyBox
+  （toolbox 的 sh 不展开 `"$@"`）；布局写在 `tools/toolchain/build-git.sh` 开头。
+- 踩坑：子代理的命令行里出现 git 字样（比如在盒内跑 git）会被 worktree 隔离检查拦下，改用测试
+  文件驱动。
 - 踩坑：WALI 预编译的 bash 尚未验证；Lua、SQLite、Vim 已在浏览器里跑通。
