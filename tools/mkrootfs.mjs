@@ -66,6 +66,7 @@ export function buildRootfs(outDir, { appsDir } = {}) {
       '  ls -l /bin /proc     look around',
       '  ps                   processes in this pod',
       '  /opt/tests/procs     run a kernel test (fork, exec, pipes)',
+      '  httpd /srv/www &     start a web server; it appears under "Portals"',
       extra.length ? `  ${extra.join(', ')}`.padEnd(23) + 'extra programs in /usr/bin' : null,
       '',
     ]
@@ -91,6 +92,32 @@ export function buildRootfs(outDir, { appsDir } = {}) {
     0o755,
   );
   addFile('/root/README.txt', 'This filesystem lives in memory, inside your browser tab.\n');
+
+  // A tiny site for trying portals:  httpd -p 8080 /srv/www &
+  addFile(
+    '/srv/www/index.html',
+    [
+      '<!doctype html>',
+      '<meta charset="utf-8">',
+      '<title>Served from a pod</title>',
+      '<link rel="stylesheet" href="/style.css">',
+      '<h1>Hello from inside the pod</h1>',
+      '<p>This page was served by <code>httpd</code>, a WebAssembly process listening on a TCP port',
+      'of a kernel that runs in your browser tab.</p>',
+      '<p id="clock"></p>',
+      '<script src="app.js"></script>',
+      '',
+    ].join('\n'),
+  );
+  addFile(
+    '/srv/www/style.css',
+    'body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; color: #1f2328; background: #fff; }\n' +
+      'h1 { font-size: 20px; } code { background: #eff1f3; padding: 1px 5px; border-radius: 4px; }\n',
+  );
+  addFile(
+    '/srv/www/app.js',
+    "document.getElementById('clock').textContent = 'Script loaded through the portal at ' + new Date().toLocaleTimeString() + '.';\n",
+  );
 
   fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return manifest;

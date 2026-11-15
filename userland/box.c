@@ -1092,6 +1092,7 @@ struct command {
 };
 
 static int last_status;
+static int last_bg_pid;
 static int interactive;
 static int shell_pgid;
 static volatile int got_sigint;
@@ -1132,8 +1133,8 @@ static void expand_var(const char **sp, char *out, usize *len, usize cap) {
   usize n = 0;
   const char *value = NULL;
   char numbuf[16];
-  if (*s == '?' || *s == '$') {
-    int v = *s == '?' ? last_status : (int)sys_getpid();
+  if (*s == '?' || *s == '$' || *s == '!') {
+    int v = *s == '?' ? last_status : *s == '!' ? last_bg_pid : (int)sys_getpid();
     int k = 0;
     char tmp[16];
     do tmp[k++] = (char)('0' + v % 10), v /= 10;
@@ -1454,7 +1455,8 @@ static int run_pipeline(struct command *cmds, int n, int background) {
     prev_read = fds[0];
   }
   if (background) {
-    print("[%d]\n", pids[n - 1]);
+    last_bg_pid = pids[n - 1];
+    print("[%d]\n", last_bg_pid);
     return 0;
   }
   if (interactive) sys_ioctl(0, TIOCSPGRP, &pgid);

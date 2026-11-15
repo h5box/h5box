@@ -6,3 +6,4 @@ dist/
 demo/dist/
 demo/rootfs/
 demo/apps/
+demo/portal.sw.js

@@ -197,8 +197,61 @@ try {
     assert.deepEqual(r, { code: null, signal: 15 });
   });
 
+  await step('portal: a server in the pod is reachable from the page and in an iframe', async () => {
+    await type('httpd -p 8080 /srv/www &\n');
+    await expectOutput(/serving \/srv\/www on port 8080/);
+    await page.waitForSelector('#portals a[data-port="8080"]', { timeout: 10000 });
+    const href = await page.getAttribute('#portals a[data-port="8080"]', 'href');
+    assert.match(href, /\/__portal__\/[a-z0-9]+\/8080\/$/);
+
+    // fetch() from the page goes through the service worker into the pod.
+    const fetched = await page.evaluate(async (url) => {
+      const res = await fetch(url);
+      const css = await fetch(new URL('style.css', url));
+      const missing = await fetch(new URL('nope.txt', url));
+      return {
+        status: res.status,
+        type: res.headers.get('content-type'),
+        text: await res.text(),
+        cssType: css.headers.get('content-type'),
+        missing: missing.status,
+      };
+    }, href);
+    assert.equal(fetched.status, 200);
+    assert.match(fetched.type, /text\/html/);
+    assert.match(fetched.text, /Hello from inside the pod/);
+    assert.match(fetched.cssType, /text\/css/);
+    assert.equal(fetched.missing, 404);
+
+    // The iframe preview renders the page, including a script and a
+    // stylesheet referenced by absolute path.
+    const frame = page.frameLocator('#preview');
+    await frame.locator('h1').waitFor({ timeout: 10000 });
+    assert.equal(await frame.locator('h1').textContent(), 'Hello from inside the pod');
+    await frame.locator('#clock:not(:empty)').waitFor({ timeout: 10000 });
+    const fontSize = await frame.locator('h1').evaluate((el) => getComputedStyle(el).fontSize);
+    assert.equal(fontSize, '20px', 'the stylesheet at /style.css must be served by the portal');
+
+    // The server logged the requests it handled, in the pod's terminal.
+    await expectOutput(/GET \/style\.css/);
+
+    // API: a direct request without the service worker.
+    const direct = await page.evaluate(async () => {
+      const r = await window.linuxkit.fetch(8080, { path: '/app.js' });
+      return { status: r.status, body: new TextDecoder().decode(r.body) };
+    });
+    assert.equal(direct.status, 200);
+    assert.match(direct.body, /Script loaded through the portal/);
+
+    // Stopping the server removes the portal.
+    await type('kill $!\n');
+    await page.waitForSelector('#portals a[data-port="8080"]', { state: 'detached', timeout: 10000 });
+  });
+
   await step('no errors were logged to the browser console', async () => {
-    assert.deepEqual(consoleErrors, []);
+    // The portal test requests a missing file on purpose.
+    const unexpected = consoleErrors.filter((e) => !/status of 404/.test(e));
+    assert.deepEqual(unexpected, []);
   });
 
   if (process.env.SCREENSHOT) {

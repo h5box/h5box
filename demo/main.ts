@@ -26,7 +26,48 @@ xterm.open(document.getElementById('terminal') as HTMLElement);
 fit.fit();
 new ResizeObserver(() => fit.fit()).observe(document.getElementById('terminal') as HTMLElement);
 
-const SNIPPETS = ['help', 'ls -l /bin', 'ps', 'sh demo.sh', 'cat /proc/meminfo', '/opt/tests/procs', '/opt/tests/threads'];
+const portalsEl = document.getElementById('portals') as HTMLElement;
+const portalsEmptyEl = document.getElementById('portals-empty') as HTMLElement;
+const previewEl = document.getElementById('preview') as HTMLIFrameElement;
+
+const SNIPPETS = [
+  'help',
+  'ls -l /bin',
+  'ps',
+  'sh demo.sh',
+  'httpd /srv/www &',
+  'curl http://localhost:8080/',
+  '/opt/tests/procs',
+  '/opt/tests/threads',
+];
+
+/** Shows the servers that are reachable through portals. */
+function setupPortals(kit: LinuxKit): void {
+  const links = new Map<number, HTMLAnchorElement>();
+  const update = (): void => {
+    portalsEmptyEl.hidden = links.size > 0;
+    previewEl.hidden = links.size === 0;
+  };
+  kit.onPortal(({ port, url }) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = `port ${port} → ${new URL(url).pathname}`;
+    a.dataset.port = String(port);
+    links.get(port)?.remove();
+    links.set(port, a);
+    portalsEl.append(a);
+    previewEl.src = url;
+    update();
+  });
+  kit.onPortalClosed((port) => {
+    links.get(port)?.remove();
+    links.delete(port);
+    if (links.size === 0) previewEl.removeAttribute('src');
+    update();
+  });
+}
 
 function renderProcesses(list: { pid: number; argv: string[]; state: string }[]): void {
   processesEl.replaceChildren(
@@ -56,6 +97,12 @@ async function main(): Promise<void> {
   kit.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
+  setupPortals(kit);
+  try {
+    await kit.enablePortals({ serviceWorkerUrl: new URL('../portal.sw.js', import.meta.url) });
+  } catch (err) {
+    console.warn('portals are unavailable:', err);
+  }
   const term = await kit.createTerminal(xterm);
   const motd = await kit.readFile('/etc/motd', 'utf-8');
   xterm.write(motd.replace(/\n/g, '\r\n'));

@@ -212,6 +212,31 @@ export interface PortalInfo {
   url: string;
 }
 
+export interface PortalRequest {
+  method?: string;
+  /** Path and query string, starting with "/". */
+  path: string;
+  headers?: [string, string][] | Record<string, string>;
+  body?: Uint8Array | string | null;
+}
+
+export interface PortalResponse {
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  body: Uint8Array;
+}
+
+export interface PortalOptions {
+  /**
+   * URL of linuxkit's portal service worker script (portal.sw.js). It must be
+   * served from a path whose scope covers `prefix` (normally the site root).
+   */
+  serviceWorkerUrl: string | URL;
+  /** URL path prefix that portals live under. Default: "/__portal__/". */
+  prefix?: string;
+}
+
 function envList(env: RunOptions['env']): string[] {
   if (!env) return [];
   return Array.isArray(env) ? env : Object.entries(env).map(([k, v]) => `${k}=${v}`);
@@ -245,6 +270,9 @@ export class LinuxKit {
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
   private readonly earlyExit = new Map<number, number>();
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
+  private portalCloseListeners: ((port: number) => void)[] = [];
+  /** Identifies this pod to the portal service worker. */
+  readonly id: string = Math.random().toString(36).slice(2, 10);
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
@@ -279,7 +307,9 @@ export class LinuxKit {
         break;
       }
       case 'listen':
-        if (event.listening && this.portalUrl) {
+        if (!event.listening) {
+          for (const l of this.portalCloseListeners) l(event.port);
+        } else if (this.portalUrl) {
           const portal = { port: event.port, url: this.portalUrl(event.port) };
           for (const l of this.portalListeners) l(portal);
         }
@@ -425,11 +455,58 @@ export class LinuxKit {
     return this.link.call('installLazyFiles', files);
   }
 
+  // --- portals -----------------------------------------------------------------------------
+
+  /** Sends one HTTP request to a server listening on `port` inside the pod. */
+  fetch(port: number, request: PortalRequest): Promise<PortalResponse> {
+    const headers = Array.isArray(request.headers) ? request.headers : Object.entries(request.headers ?? {});
+    const body = typeof request.body === 'string' ? encoder.encode(request.body) : (request.body ?? null);
+    return this.link.call<PortalResponse>('httpRequest', port, {
+      method: request.method ?? 'GET',
+      path: request.path,
+      headers,
+      body,
+    });
+  }
+
+  /**
+   * Gives every server in the pod a URL on this origin, served by a service
+   * worker that forwards requests into the pod. Once enabled, onPortal()
+   * listeners receive a URL that can be opened in an iframe or fetched.
+   */
+  async enablePortals(options: PortalOptions): Promise<void> {
+    const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
+    if (!sw) throw new LinuxKitError('portals need Service Workers, which this context does not provide');
+    const prefix = options.prefix ?? '/__portal__/';
+    await sw.register(String(options.serviceWorkerUrl), { scope: '/' });
+    await sw.ready;
+    sw.addEventListener('message', (event: MessageEvent) => {
+      const msg = event.data as { type?: string; pod?: string; port: number; request: PortalRequest } | null;
+      if (!msg || msg.type !== 'linuxkit-portal-request' || msg.pod !== this.id) return;
+      const reply = event.ports[0];
+      this.fetch(msg.port, msg.request).then(
+        (response) => reply.postMessage({ response }),
+        (err) => reply.postMessage({ error: String((err as Error)?.message ?? err) }),
+      );
+    });
+    this.portalUrl = (port) => new URL(`${prefix}${this.id}/${port}/`, location.href).href;
+    // Servers that were already listening before portals were enabled.
+    for (const port of await this.link.call<number[]>('listeningPorts')) {
+      const portal = { port, url: this.portalUrl(port) };
+      for (const l of this.portalListeners) l(portal);
+    }
+  }
+
   // --- events ----------------------------------------------------------------------------
 
   /** Called when a program in the pod starts listening on a TCP port. */
   onPortal(listener: (portal: PortalInfo) => void): void {
     this.portalListeners.push(listener);
+  }
+
+  /** Called when a port stops listening. */
+  onPortalClosed(listener: (port: number) => void): void {
+    this.portalCloseListeners.push(listener);
   }
 
   /** Kernel diagnostics (crashes, unimplemented syscalls, ...). */

@@ -42,7 +42,14 @@ function targets(outdir, entry) {
   ];
 }
 
-const builds = [...targets('dist', { linuxkit: 'src/index.ts' }), ...targets('demo/dist', { main: 'demo/main.ts' })];
+const builds = [
+  ...targets('dist', { linuxkit: 'src/index.ts' }),
+  ...targets('demo/dist', { main: 'demo/main.ts' }),
+  // The portal service worker. Its URL determines its scope, so the demo
+  // serves it from the site root.
+  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'dist', format: 'iife' },
+  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
+];
 
 function copyAssets() {
   fs.mkdirSync(path.join(root, 'demo/dist'), { recursive: true });

@@ -87,8 +87,12 @@ describe('shell and utilities', () => {
   });
 
   it('runs background jobs and kills them', async () => {
-    const r = await sh('sleep 30 & echo started; kill %1 2>/dev/null; ps | grep -c sleep');
+    const r = await sh('sleep 30 & echo started; ps; echo ---; kill $!; sleep 0.1; ps');
     assert.match(r.out, /^\[\d+\]\nstarted\n/);
+    const [before, after] = r.out.split('---\n');
+    const running = /^\s*\d+\s+\d+\s+R\s+sleep 30$/m;
+    assert.match(before, running, 'the background job is running');
+    assert.doesNotMatch(after, running, 'the background job was killed and reaped');
   });
 
   it('reads a script from stdin', async () => {

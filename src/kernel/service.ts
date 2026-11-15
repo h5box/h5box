@@ -9,6 +9,7 @@ import { E, KError } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { File } from './fs/file.ts';
 import type { Kernel } from './kernel.ts';
+import { httpRoundTrip, type HttpRequest, type HttpResponse } from './net/http.ts';
 import type { Process } from './task.ts';
 import type { Tty } from './tty.ts';
 
@@ -127,6 +128,31 @@ export class KernelService {
       argv: p.argv,
       state: p.state === 'zombie' ? 'zombie' : p.stopped ? 'stopped' : 'running',
     }));
+  }
+
+  // --- portals -------------------------------------------------------------------------
+
+  /** TCP ports that currently have a listener inside the pod. */
+  listeningPorts(): number[] {
+    const ports: number[] = [];
+    for (const [port, sock] of this.kernel.net.tcp) if (sock.state === 'listening') ports.push(port);
+    return ports.sort((a, b) => a - b);
+  }
+
+  /** Performs one HTTP request against a server listening inside the pod. */
+  async httpRequest(port: number, req: HttpRequest): Promise<HttpResponse> {
+    const conn = this.kernel.net.connectFromHost(port);
+    if (!conn) throw new KError(E.CONNREFUSED, `nothing is listening on port ${port}`);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new KError(E.TIMEDOUT, `port ${port} did not respond in time`)), 30000);
+      });
+      return await Promise.race([httpRoundTrip(conn, port, req), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      conn.closeFromHost();
+    }
   }
 
   // --- filesystem ----------------------------------------------------------------------

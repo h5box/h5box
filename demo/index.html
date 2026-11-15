@@ -137,6 +137,21 @@
         color: var(--muted);
         margin: 0 0 8px;
       }
+      #portals a {
+        display: block;
+        font: 12px var(--mono);
+        color: #58a6ff;
+        overflow-wrap: anywhere;
+        margin-bottom: 6px;
+      }
+      #preview {
+        width: 100%;
+        height: 220px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: #fff;
+        margin-top: 4px;
+      }
       aside code {
         font: 12px var(--mono);
         color: var(--text);
@@ -178,6 +193,12 @@
         <section>
           <h2>Try</h2>
           <div class="buttons" id="snippets"></div>
+        </section>
+        <section>
+          <h2>Portals</h2>
+          <p id="portals-empty">Servers listening inside the pod appear here. Try <code>httpd /srv/www &amp;</code></p>
+          <div id="portals"></div>
+          <iframe id="preview" title="Portal preview" hidden></iframe>
         </section>
         <section>
           <h2>What is running here</h2>
