@@ -87,7 +87,8 @@ flowchart TB
 - 提交信息用中文，格式 `type:简短说明` 加 `- 描述` 列表（见 CLAUDE.md）。
 - 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行：不用 enum、参数属性等需转译的语法。
 - `src/kernel` 与宿主无关：不直接用 DOM 或 Node API，宿主差异全部走 `platform.ts`。
-- 内核只处理 ABI 中立的 kcall；指针与结构体布局只在 `src/runtime/wali` 里出现。
+- 内核只处理 ABI 中立的 kcall；指针与结构体布局只在 `src/runtime/wali` 里出现。例外：`read`
+  返回的定长记录流（如 inotify_event）在内核里打包。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试。
 - 会 fork / setjmp 的程序必须先过 `tools/prepare-wasm.mjs`；Binaryen 不开 `Features.All`。
 - C 程序链接带 `--table-base=2`：函数表索引 0、1 留给 SIG_DFL、SIG_IGN。
@@ -98,6 +99,9 @@ flowchart TB
 - 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
 - 子代理不改 AGENTS.md、README.md、docs/status.md；文档由主会话在合并时统一更新。
+- 并行任务新增 kcall 前由主会话分配号段；已用到 142（124–126 timerfd，140–142 inotify）。
+- 浏览器端测试程序不开 TCP 监听（演示页会预览每个监听端口），需要套接字时用 UNIX 套接字。
+- C 程序只用 `tools/build-programs.mjs` 构建，产物与检出目录无关；合并后由主会话统一重编。
 - 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
 
 ## 项目记忆
@@ -113,6 +117,8 @@ flowchart TB
   里构建，不改动宿主系统。
 - 踩坑：LLVM 20 的 wasm32 目标 long 是 32 位，编不了 wali-musl；完整 libc 需 LLVM ≥ 21 的
   `wasm32-unknown-linux-muslwali`。云端会话容器装不了它，要在用户的工作站上构建。
-- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，退出进程的内存要等 GC 才释放；连续启动上百
-  个进程会 `ENOMEM`，约 1 秒后恢复（待修）。
+- 11-16 05:25 架构变动：第一波合入 epoll/eventfd/timerfd、pty、inotify；进程内存改由
+  `mempool.ts` 回收复用，通道的 DEAD 状态保证死进程的线程不再回到用户代码。
+- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放；同时存活约 120 个进程的
+  上限仍在。
 - 踩坑：WALI 预编译的 bash 尚未验证；Lua、SQLite、Vim 已在浏览器里跑通。

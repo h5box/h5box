@@ -14,7 +14,9 @@
 | Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe） | ✅（同源） |
 | 持久化：`/root`、`/home` 跨刷新保留（IndexedDB） | ✅ |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
-| 出站网络（访问互联网）、Node.js 引擎、`epoll`、pty | ❌ 见[路线图](#路线图) |
+| 事件：`epoll`（水平与边沿触发）、`eventfd`、`timerfd` | ✅ |
+| 伪终端（`/dev/ptmx`、`/dev/pts`）、`inotify` | ✅ |
+| 出站网络（访问互联网）、Node.js 引擎 | ❌ 见[路线图](#路线图) |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
 
@@ -59,12 +61,12 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 已知限制：
 
-- **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 返回 `ENOMEM`，已有进程不受影响。
-- **连续快速启动上百个进程会短暂失败。** 已退出进程的内存要等浏览器垃圾回收后才释放，所以进程即使是一个接一个运行的，也会累计到上面的上限：shell 里每条外部命令占两个内存（`fork` 一个，`execve` 一个），一口气执行 60 条以上就可能遇到 `ENOMEM`，约 1 秒后恢复。
+- **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 最多等 2 秒，仍不够就返回 `ENOMEM`，已有进程不受影响。进程一个接一个运行没有数量限制：退出进程的内存会被回收复用；只有在运行用户代码时被杀死的进程，内存要等浏览器垃圾回收。
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
 - **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
-- **尚未实现**：`epoll`、`eventfd`、`timerfd`、pty（`/dev/ptmx`）、`inotify`、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- **尚未实现**：`signalfd`、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
+- **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
 - 只在 Chromium 里验证过，Firefox / Safari 未测试。
 - 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的。
@@ -76,8 +78,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
-| 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 第一波进行中 | 0.5 份 |
-| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 第一波先做工具链和 BusyBox | 1–1.5 份 |
+| 内核补全：`epoll`、`eventfd`、`timerfd`、pty、`inotify`，连续启动进程不再失败 | 已完成 | 0.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链和 BusyBox 进行中 | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 未开始 | 0.5–1 份 |
 | 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |
