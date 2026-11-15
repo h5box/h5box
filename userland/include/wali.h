@@ -244,6 +244,69 @@ WALI(SYS_getgid) i64 sys_getgid(void);
 #define TIOCSPGRP 0x5410
 #define TIOCGWINSZ 0x5413
 
+// --- pseudo-terminals and inotify (tests/programs/pty.c, inotify.c) -------------------
+
+#define O_NOCTTY 0400
+#define EIO 5
+#define ENOTTY 25
+#define ENOSPC 28
+#define SIGTSTP 20
+#define SIGWINCH 28
+#define POLLERR 8
+#define F_GETFD 1
+#define F_GETFL 3
+#define F_SETFL 4
+#define FD_CLOEXEC 1
+#define TCSETS 0x5402
+#define TIOCSCTTY 0x540e
+#define TIOCSWINSZ 0x5414
+#define FIONREAD 0x541b
+#define TIOCGPTN 0x80045430
+#define TIOCSPTLCK 0x40045431
+#define TIOCGPTLCK 0x80045439
+#define TIOCGPTPEER 0x5441
+#define ICANON 0000002
+#define ECHO 0000010
+
+#define IN_ACCESS 0x1
+#define IN_MODIFY 0x2
+#define IN_ATTRIB 0x4
+#define IN_CLOSE_WRITE 0x8
+#define IN_CLOSE_NOWRITE 0x10
+#define IN_OPEN 0x20
+#define IN_MOVED_FROM 0x40
+#define IN_MOVED_TO 0x80
+#define IN_CREATE 0x100
+#define IN_DELETE 0x200
+#define IN_DELETE_SELF 0x400
+#define IN_MOVE_SELF 0x800
+#define IN_ALL_EVENTS 0xfff
+#define IN_Q_OVERFLOW 0x4000
+#define IN_IGNORED 0x8000
+#define IN_ONLYDIR 0x01000000
+#define IN_DONT_FOLLOW 0x02000000
+#define IN_EXCL_UNLINK 0x04000000
+#define IN_MASK_CREATE 0x10000000
+#define IN_MASK_ADD 0x20000000
+#define IN_ISDIR 0x40000000
+#define IN_ONESHOT 0x80000000
+#define IN_NONBLOCK O_NONBLOCK
+#define IN_CLOEXEC O_CLOEXEC
+
+struct inotify_event {
+  i32 wd;
+  u32 mask, cookie, len;
+  char name[];
+};
+
+WALI(SYS_inotify_init) i64 sys_inotify_init(void);
+WALI(SYS_inotify_init1) i64 sys_inotify_init1(int flags);
+WALI(SYS_inotify_add_watch) i64 sys_inotify_add_watch(int fd, const char *path, u32 mask);
+WALI(SYS_inotify_rm_watch) i64 sys_inotify_rm_watch(int fd, int wd);
+WALI(SYS_fchmod) i64 sys_fchmod(int fd, int mode);
+
+// --- end pseudo-terminals and inotify -------------------------------------------------
+
 WALI(__init) int wali_init(void);
 WALI(__deinit) int wali_deinit(void);
 WALI(__proc_exit) void wali_proc_exit(int code);

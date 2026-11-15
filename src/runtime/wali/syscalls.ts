@@ -352,6 +352,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.TIOCGPGRP:
       case A.TIOCGSID:
       case A.FIONREAD:
+      case A.TIOCGPTN: // pty
+      case A.TIOCGPTLCK: // pty
       case A.TIOCOUTQ: {
         const r = n(K.ioctl, fd, req, null);
         if (r < 0) return r;
@@ -359,6 +361,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         return 0;
       }
       case A.TIOCSPGRP:
+      case A.TIOCSPTLCK: // pty
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
       default:
@@ -747,6 +750,12 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_epoll_pwait2: epollPwait2,
     SYS_eventfd: (init) => n(K.eventfd, init >>> 0, 0),
     SYS_eventfd2: (init, flags) => n(K.eventfd, init >>> 0, flags),
+    // --- inotify ---
+    SYS_inotify_init: () => n(K.inotify_init1, 0),
+    SYS_inotify_init1: (flags) => n(K.inotify_init1, flags),
+    SYS_inotify_add_watch: (fd, path, mask) => n(K.inotify_add_watch, fd, str(path), mask >>> 0),
+    SYS_inotify_rm_watch: (fd, wd) => n(K.inotify_rm_watch, fd, wd),
+    // --- end inotify ---
 
     // --- memory ----------------------------------------------------------------------
     SYS_mmap: (addr, len, prot, flags, fd, offset) => {

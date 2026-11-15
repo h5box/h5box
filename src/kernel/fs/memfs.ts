@@ -3,6 +3,7 @@
 // be attached lazily so a large system image costs nothing until it is read.
 
 import {
+  IN_MODIFY,
   RENAME_EXCHANGE,
   RENAME_NOREPLACE,
   S_IFBLK,
@@ -16,6 +17,7 @@ import {
   TMPFS_MAGIC,
 } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyLinkCount, fsnotifyMove } from '../inotify.ts';
 import type { Cred, Task } from '../task.ts';
 import { RegularFile, type File } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
@@ -84,6 +86,7 @@ export class MemDir extends Inode {
     this.entries.set(name, inode);
     this.touchModified();
     this.sb.changed(this);
+    fsnotifyCreate(this, name, inode);
   }
 
   lookup(name: string): Inode | null {
@@ -126,6 +129,7 @@ export class MemDir extends Inode {
     this.add(name, inode);
     inode.nlink++;
     inode.ctime = Date.now();
+    fsnotifyLinkCount(inode);
   }
 
   unlink(name: string): void {
@@ -138,6 +142,7 @@ export class MemDir extends Inode {
     if (inode.nlink === 0) inode.evict();
     this.touchModified();
     this.sb.changed(this);
+    fsnotifyDelete(this, name, inode);
   }
 
   rmdir(name: string): void {
@@ -150,6 +155,7 @@ export class MemDir extends Inode {
     this.nlink--;
     this.touchModified();
     this.sb.changed(this);
+    fsnotifyDelete(this, name, inode);
   }
 
   rename(oldName: string, newDirInode: Inode, newName: string, flags: number): void {
@@ -195,6 +201,12 @@ export class MemDir extends Inode {
     newDir.touchModified();
     this.sb.changed(this);
     if (newDir !== this) this.sb.changed(newDir);
+    if (flags & RENAME_EXCHANGE) {
+      fsnotifyMove(this, oldName, newDir, newName, inode, null);
+      fsnotifyMove(newDir, newName, this, oldName, existing as Inode, null);
+    } else {
+      fsnotifyMove(this, oldName, newDir, newName, inode, existing ?? null);
+    }
   }
 
   readdir(): DirEntry[] {
@@ -252,6 +264,7 @@ export class MemFile extends Inode {
     this.len = bytes.byteLength;
     this.touchModified();
     this.sb.changed(this);
+    fsnotify(this, IN_MODIFY);
   }
 
   load(): void | Promise<void> {
@@ -308,6 +321,7 @@ export class MemFile extends Inode {
     }
     this.touchModified();
     this.sb.changed(this);
+    if (bytes.byteLength > 0) fsnotify(this, IN_MODIFY);
     return bytes.byteLength;
   }
 
@@ -331,6 +345,7 @@ export class MemFile extends Inode {
     }
     this.touchModified();
     this.sb.changed(this);
+    fsnotify(this, IN_MODIFY);
   }
 
   /** Direct access for kernel-internal consumers (exec, persistence). */

@@ -1,6 +1,9 @@
 // Open file descriptions ("struct file"): what a file descriptor refers to.
 
 import {
+  IN_ACCESS,
+  IN_CLOSE_NOWRITE,
+  IN_CLOSE_WRITE,
   O_ACCMODE,
   O_APPEND,
   O_NONBLOCK,
@@ -19,6 +22,7 @@ import {
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
+import { fsnotify } from '../inotify.ts';
 import type { Task } from '../task.ts';
 import type { WaitQueue } from '../wait.ts';
 import type { Inode } from './inode.ts';
@@ -72,7 +76,10 @@ export abstract class File {
     return this;
   }
   unref(): void {
-    if (--this.refs === 0) this.release();
+    if (--this.refs === 0) {
+      if (this.inode && !(this.flags & O_PATH)) fsnotify(this.inode, this.writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE);
+      this.release();
+    }
   }
 
   read(_task: Task | null, _len: number): Uint8Array | Promise<Uint8Array> {
@@ -160,6 +167,7 @@ export class RegularFile extends File {
     if (!this.readable) throw new KError(E.BADF);
     const data = this.inode.read(this.pos, len);
     this.pos += data.byteLength;
+    if (data.byteLength > 0) fsnotify(this.inode, IN_ACCESS);
     return data;
   }
 
@@ -174,7 +182,9 @@ export class RegularFile extends File {
   pread(len: number, pos: number): Uint8Array {
     if (!this.readable) throw new KError(E.BADF);
     if (pos < 0) throw new KError(E.INVAL);
-    return this.inode.read(pos, len);
+    const data = this.inode.read(pos, len);
+    if (data.byteLength > 0) fsnotify(this.inode, IN_ACCESS);
+    return data;
   }
 
   pwrite(data: Uint8Array, pos: number): number {
@@ -276,6 +286,7 @@ export class DirFile extends File {
       out.push(ent);
       this.pos++;
     }
+    fsnotify(this.inode, IN_ACCESS);
     return out;
   }
 }

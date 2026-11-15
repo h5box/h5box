@@ -113,6 +113,8 @@ try {
     ['jmp', /jmp ok/],
     ['mem', /mem ok/],
     ['threads', /threads ok counter=80000/],
+    ['pty', /pty ok/], // pty
+    ['inotify', /inotify ok/], // inotify
   ]) {
     await step(`kernel test program in the browser: ${prog}`, async () => {
       await type(`/opt/tests/${prog}; echo exit=$?\n`);

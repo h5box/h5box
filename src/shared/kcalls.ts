@@ -121,6 +121,12 @@ export const K = {
 
   // --- misc ----------------------------------------------------------------
   log: 130,
+
+  // --- inotify (140-149) -----------------------------------------------------
+  inotify_init1: 140,
+  inotify_add_watch: 141,
+  inotify_rm_watch: 142,
+  // --- end inotify -----------------------------------------------------------
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

@@ -3,7 +3,8 @@
 //
 // The "hardware" side is the embedder: keystrokes arrive through input() and
 // rendered output leaves through onOutput (xterm.js in a browser, stdout in
-// Node, a test buffer, ...).
+// Node, a test buffer, ...). For a pseudo-terminal slave the far end is the
+// master file instead (pty.ts), which also installs itself as `peer`.
 
 import * as A from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
@@ -33,6 +34,16 @@ export interface TtyHost {
   signalProcessGroup(pgid: number, sig: number): void;
   /** True if `sig` is blocked or ignored by the calling thread. */
   signalIgnoredOrBlocked(task: Task, sig: number): boolean;
+}
+
+/** A far end that is not the embedder: the master of a pseudo-terminal. */
+export interface TtyPeer {
+  /** A file is being opened on the terminal; throws to refuse (a locked or orphaned slave). */
+  opening(): void;
+  /** True while the peer holds as much unread output as it takes: writers wait on writeWait. */
+  outputFull(): boolean;
+  /** The last open file of the terminal was closed. */
+  lastClose(): void;
 }
 
 function defaultTermios(): Termios {
@@ -73,6 +84,10 @@ export class Tty {
   /** Foreground process group. */
   fgPgid = 0;
   hungUp = false;
+  /** Set when the far end is a pty master rather than the embedder. */
+  peer: TtyPeer | null = null;
+  /** Open files referring to this terminal. */
+  openFiles = 0;
 
   /** Sink for rendered output. */
   onOutput: (data: Uint8Array) => void = () => {};
@@ -132,9 +147,24 @@ export class Tty {
     return out;
   }
 
-  write(task: Task | null, data: Uint8Array): number {
+  write(task: Task | null, data: Uint8Array, nonblock = false): number | Promise<number> {
     if (this.hungUp) throw new KError(E.IO);
     if (task && this.termios.lflag & A.TOSTOP) this.checkBackground(task, A.SIG.TTOU);
+    // Kernel messages (no task) never wait for a pty master to drain.
+    if (task && this.peer && this.peer.outputFull()) {
+      if (nonblock) throw new KError(E.AGAIN);
+      // The source view may be reused once we go to sleep: keep our own copy.
+      return this.writeWhenDrained(task, data.slice());
+    }
+    this.emit(this.postProcess(data));
+    return data.byteLength;
+  }
+
+  private async writeWhenDrained(task: Task, data: Uint8Array): Promise<number> {
+    do {
+      await sleepOn(task, this.writeWait);
+      if (this.hungUp) throw new KError(E.IO);
+    } while (this.peer && this.peer.outputFull());
     this.emit(this.postProcess(data));
     return data.byteLength;
   }
@@ -312,6 +342,7 @@ export class Tty {
     if (len === 0) return EMPTY;
     for (;;) {
       if (task) this.checkBackground(task, A.SIG.TTIN);
+      if (this.hungUp) return EMPTY;
       if (this.canonical) {
         const line = this.lines[0];
         if (line) {
@@ -334,7 +365,6 @@ export class Tty {
           continue;
         }
       }
-      if (this.hungUp) return EMPTY;
       if (nonblock) throw new KError(E.AGAIN);
       await sleepOn(task, this.readWait);
     }
@@ -386,16 +416,23 @@ export class Tty {
     if (this.fgPgid) this.host.signalProcessGroup(this.fgPgid, A.SIG.WINCH);
   }
 
+  /**
+   * Hangs up the line, as vhangup() does: pending input is discarded, reads
+   * return end of file, writes and ioctls fail with EIO, and the terminal
+   * no longer belongs to a session. Signalling the session is the caller's
+   * part (see pty.ts).
+   */
   hangup(): void {
     this.hungUp = true;
+    this.flushInput();
+    this.session = 0;
+    this.fgPgid = 0;
     this.readWait.wake();
-    if (this.fgPgid) {
-      this.host.signalProcessGroup(this.fgPgid, A.SIG.HUP);
-      this.host.signalProcessGroup(this.fgPgid, A.SIG.CONT);
-    }
+    this.writeWait.wake();
   }
 
   ioctl(task: Task | null, request: number, arg: KValue): KValue {
+    if (this.hungUp) throw new KError(request >>> 0 === A.TIOCSPGRP ? E.NOTTY : E.IO);
     switch (request >>> 0) {
       case A.TCGETS: {
         const t = this.termios;
@@ -469,9 +506,9 @@ export class Tty {
   }
 
   poll(): number {
-    let mask = A.POLLOUT;
+    if (this.hungUp) return A.POLLIN | A.POLLOUT | A.POLLERR | A.POLLHUP;
+    let mask = this.peer && this.peer.outputFull() ? 0 : A.POLLOUT;
     if (this.readable) mask |= A.POLLIN;
-    if (this.hungUp) mask |= A.POLLHUP;
     return mask;
   }
 }
@@ -482,7 +519,9 @@ export class TtyFile extends File {
 
   constructor(tty: Tty, flags: number) {
     super(flags);
+    if (tty.peer) tty.peer.opening();
     this.tty = tty;
+    tty.openFiles++;
   }
 
   protected anonMode(): number {
@@ -493,8 +532,8 @@ export class TtyFile extends File {
     return this.tty.read(task, len, this.nonblock);
   }
 
-  write(task: Task | null, data: Uint8Array): number {
-    return this.tty.write(task, data);
+  write(task: Task | null, data: Uint8Array): number | Promise<number> {
+    return this.tty.write(task, data, this.nonblock);
   }
 
   ioctl(task: Task | null, request: number, arg: KValue): KValue {
@@ -506,7 +545,11 @@ export class TtyFile extends File {
   }
 
   pollQueues(): WaitQueue[] {
-    return [this.tty.readWait];
+    return [this.tty.readWait, this.tty.writeWait];
+  }
+
+  protected release(): void {
+    if (--this.tty.openFiles === 0 && this.tty.peer) this.tty.peer.lastClose();
   }
 
   describe(): string {

@@ -68,6 +68,29 @@ describe('syscall behaviour', () => {
   });
   // --- event syscalls (end) ---
 
+  // --- pty and inotify ---
+  it('pseudo-terminals: ptmx, /dev/pts, a shell on the slave, SIGWINCH, hangup', async () => {
+    const r = await t.exec(['pty']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of [
+      'master and slave ok', 'data flow ok', 'termios and window size ok', 'slave close ok', 'command output ok',
+      'canonical editing ok', '^C ok', 'SIGWINCH ok', 'hangup ok', 'hung-up slave ok',
+    ]) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /pty ok\n$/);
+  });
+
+  it('inotify: directory and file watches, rm_watch, oneshot, blocking reads, overflow', async () => {
+    const r = await t.exec(['inotify']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    for (const line of ['directory events ok', 'rm_watch ok', 'file watch ok', 'oneshot ok', 'mask flags ok', 'blocking read ok', 'overflow ok']) {
+      assert.ok(r.stdout.includes(line + '\n'), `missing "${line}" in:\n${r.stdout}`);
+    }
+    assert.match(r.stdout, /inotify ok\n$/);
+  });
+  // --- end pty and inotify ---
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

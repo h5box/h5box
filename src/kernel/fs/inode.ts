@@ -4,6 +4,7 @@ import { S_IFDIR, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import type { File } from './file.ts';
+import type { Watch } from '../inotify.ts';
 import type { Cred, Task } from '../task.ts';
 
 let nextDev = 1;
@@ -58,6 +59,13 @@ export abstract class Inode {
   atime: number;
   mtime: number;
   ctime: number;
+  /** inotify watches on this inode (see inotify.ts). */
+  watches: Watch[] | null = null;
+  /**
+   * The directory entry that names this inode, kept by the inotify hooks so
+   * that events about a file also reach the watches on its directory.
+   */
+  dentry: { dir: Inode; name: string } | null = null;
 
   constructor(sb: SuperBlock, mode: number, cred?: Cred) {
     this.sb = sb;

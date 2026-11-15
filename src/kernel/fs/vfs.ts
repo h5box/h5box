@@ -3,6 +3,10 @@
 
 import {
   AT_SYMLINK_NOFOLLOW,
+  IN_ACCESS,
+  IN_ATTRIB,
+  IN_MODIFY,
+  IN_OPEN,
   O_ACCMODE,
   O_CREAT,
   O_DIRECTORY,
@@ -22,6 +26,7 @@ import {
 } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
+import { fsnotify } from '../inotify.ts';
 import type { Cred, FsContext, Task } from '../task.ts';
 import { DirFile, File, type Path } from './file.ts';
 import type { Inode, SuperBlock } from './inode.ts';
@@ -317,7 +322,9 @@ export class Vfs {
     if (inode.isDir) {
       if (!(flags & O_PATH) && (acc !== O_RDONLY || flags & O_CREAT)) throw new KError(E.ISDIR);
       if (!(flags & O_PATH)) this.mayAccess(inode, cred, R_OK);
-      return new DirFile(inode, path, flags, task);
+      const dir = new DirFile(inode, path, flags, task);
+      if (!(flags & O_PATH)) fsnotify(inode, IN_OPEN);
+      return dir;
     }
     if (flags & O_DIRECTORY) throw new KError(E.NOTDIR);
     if (flags & O_PATH) return this.attach(new PathFile(inode, flags), path);
@@ -336,11 +343,15 @@ export class Vfs {
       if (pending) await pending;
     }
     const file = await inode.open(flags, task);
-    return this.attach(file, path);
+    this.attach(file, path);
+    fsnotify(inode, IN_OPEN);
+    return file;
   }
 
   private attach(file: File, path: Path): File {
     if (!file.path) file.path = path;
+    // Device and FIFO files report the node they were opened through (fstat, ttyname).
+    if (!file.inode) file.inode = path[path.length - 1].inode;
     return file;
   }
 
@@ -478,6 +489,7 @@ export class Vfs {
     if (inode.sb.readOnly) throw new KError(E.ROFS);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = Date.now();
+    fsnotify(inode, IN_ATTRIB);
   }
 
   chown(inode: Inode, cred: Cred, uid: number, gid: number): void {
@@ -489,6 +501,7 @@ export class Vfs {
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
     inode.ctime = Date.now();
+    fsnotify(inode, IN_ATTRIB);
   }
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
@@ -499,6 +512,11 @@ export class Vfs {
     if (mtimeFlag === UTIME_NOW || mtime === null) inode.mtime = now;
     else if (mtimeFlag !== UTIME_OMIT) inode.mtime = mtime;
     inode.ctime = now;
+    // As notify_change() reports it: both times are an attribute change,
+    // one alone reads as an access or a modification.
+    const a = atime === null || atimeFlag !== UTIME_OMIT ? IN_ACCESS : 0;
+    const m = mtime === null || mtimeFlag !== UTIME_OMIT ? IN_MODIFY : 0;
+    if (a | m) fsnotify(inode, a && m ? IN_ATTRIB : a | m);
   }
 
   async truncate(inode: Inode, cred: Cred, size: number): Promise<void> {

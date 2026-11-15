@@ -41,7 +41,9 @@ import { NetStack, Socket, type NetHost } from './net/socket.ts';
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
 import type { Platform, StartMessage, WorkerLike, WorkerToKernel } from './platform.ts';
 import { installEventSyscalls } from './sys/event.ts';
+import { openPtmx } from './pty.ts';
 import { installFsSyscalls } from './sys/fs.ts';
+import { installInotifySyscalls } from './sys/inotify.ts';
 import { installMiscSyscalls } from './sys/misc.ts';
 import { installNetSyscalls } from './sys/net.ts';
 import { installProcessSyscalls } from './sys/process.ts';
@@ -176,6 +178,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installMiscSyscalls(this);
     installNetSyscalls(this);
     installEventSyscalls(this);
+    installInotifySyscalls(this);
   }
 
   // --- boot --------------------------------------------------------------------
@@ -249,7 +252,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         return new TtyFile(tty, flags);
       }
       case DEV_PTMX:
-        throw new KError(E.NOSYS);
+        return openPtmx(this, flags, task);
       default:
         break;
     }
