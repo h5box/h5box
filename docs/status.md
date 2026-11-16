@@ -34,7 +34,7 @@
 
 同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
-**出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网手工试过两次（不在自动测试里）。一次经开发容器的 HTTPS 代理（TLS 由代理重签）：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面，pip 从 PyPI 安装了 requests 及其依赖。一次在没有 TLS 拦截的机器上经 Wisp 网关：curl（mbedTLS 加镜像自带的 Mozilla 根证书）校验通过了 example.com、PyPI、npm 和 GitHub 的证书链，git 经 https 克隆了一个公开仓库，Python 的 ssl（OpenSSL）校验通过并用 pip 装了包。BusyBox 的 `wget` 访问 https 目前失败，见下面的已知限制。
+**出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网手工试过两次（不在自动测试里）。一次经开发容器的 HTTPS 代理（TLS 由代理重签）：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面，pip 从 PyPI 安装了 requests 及其依赖。一次在没有 TLS 拦截的机器上经 Wisp 网关：curl（mbedTLS 加镜像自带的 Mozilla 根证书）校验通过了 example.com、PyPI、npm 和 GitHub 的证书链，git 经 https 克隆了一个公开仓库，Python 的 ssl（OpenSSL）校验通过并用 pip 装了包。BusyBox 的 `wget` 也经 https 取回了 example.com、GitHub 和 PyPI 的内容（它自带的 TLS 不校验证书）。
 
 **Python 3.14**（CPython 3.14.10，OpenSSL 3.5、SQLite、pip）已跑通：标准库、`subprocess`、线程、`asyncio`、套接字与 HTTPS、`pip install` 纯 Python 包、终端上的交互式 REPL（含 `^C` 打断死循环）。88 个扩展模块全部静态编入；没有 `ctypes`、`curses`、`readline`、`bz2`/`lzma`、tkinter。速度是原生 CPython 的 1/2 到 1/4。在 Chromium 里第一次启动约 0.7–1.2 秒（下载约 5.7 MiB），之后约 0.1–0.25 秒；加上它，演示镜像从 9.0 MiB 增到 26.4 MiB，但启动时的下载量几乎不变（文件按需下载）。
 
@@ -88,7 +88,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。`vfork` 等同 `fork`：父进程不等子进程 `exec` 或退出就继续运行，子进程改的内存父进程看不到，靠这两点的程序会出错。
 - **出站网络只有 TCP，浏览器里必须有网关。** 没有外部 UDP、ICMP、IPv6（`ping`、`ntpd` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
 - **尚未实现**：System V 共享内存和任何进程间共享的内存（各进程的内存相互独立，`shmat` 返回 `EOPNOTSUPP`）、经套接字传文件描述符（`SCM_RIGHTS`）、`copy_file_range`、`AF_NETLINK`、`capget`、`memfd_create`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
-- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 或外部 UDP 的 `ping`、`ntpd`。`wget` 访问 https 失败（它先找 `openssl` 程序，找不到时的回退靠 vfork 共享内存；http 正常，https 用 curl）。另有 57 个选项没有编进去（硬件、控制台、网卡相关）。
+- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 或外部 UDP 的 `ping`、`ntpd`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 只有 fork/spawn 方式的 `Process`、`Pipe` 和 spawn 的 `Pool` 能用（默认的 forkserver 要传文件描述符，fork 的 `Pool` 要共享内存）；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
 - **Node.js 原型不是沙箱。** WebAssembly 程序只能调用内核；JavaScript 可执行文件（Node 运行时就是一个）却在 Worker 里以嵌入页面的源的权限运行，box 里任何程序都能写一个再执行，从而读写这个源的存储、绕过出站网络策略直接联网。所以默认关闭，执行它得到 `EACCES`；用 `jsExecutables: true` 开启前，要么信任 box 里的内容，要么把页面放在一个专用的源里。JS 进程也没有内存上限。

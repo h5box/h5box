@@ -23,7 +23,10 @@ command -v wali-cc >/dev/null || { echo "run this inside the toolchain image (to
 # scheduler from the UAPI headers, and BusyBox 1.36.1's tc still uses it. The
 # rest drive what a box does not have: an initramfs, block and loop devices,
 # hotplug events, flash chips, I2C buses, watchdogs, framebuffers, virtual
-# consoles, network cards and their link layer.
+# consoles, network cards and their link layer. Last, wget's attempt to run
+# an "openssl" program for https: there is none, and it only falls back to
+# BusyBox's own TLS client where a vfork child shares its parent's memory
+# (h5box's vfork is a fork); without the option it uses that client directly.
 disable="
   FEATURE_SHARED_BUSYBOX BUILD_LIBBUSYBOX PIE
   TC
@@ -35,6 +38,7 @@ disable="
   I2CGET I2CSET I2CDUMP I2CDETECT I2CTRANSFER BEEP FBSPLASH WATCHDOG
   CONSPY KBD_MODE LOADFONT SETFONT OPENVT SHOWKEY VLOCK
   IFPLUGD ETHER_WAKE IFENSLAVE NAMEIF SLATTACH TUNCTL ZCIP BRCTL UDHCPC UDHCPC6
+  FEATURE_WGET_OPENSSL
 "
 
 mkdir -p "$src" "$out"

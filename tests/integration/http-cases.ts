@@ -114,7 +114,7 @@ export interface NetCase {
 
 const lines = (...l: string[]): string => [...l, ''].join('\n');
 
-/** curl's checks. Every script runs with `set -e` after netVars(). */
+/** curl's checks, and one of BusyBox's wget. Every script runs with `set -e` after netVars(). */
 export const CURL_CASES: NetCase[] = [
   {
     name: 'GET over HTTP: body, status, content type, ranges, gzip, errors',
@@ -268,6 +268,18 @@ export const CURL_CASES: NetCase[] = [
       'tls1.2 200',
       'tls1.3 200',
     ),
+  },
+  {
+    // Its own TLS client (TLS 1.2), in a forked child between wget and the socket. It does not
+    // verify certificates, and says so.
+    name: 'BusyBox wget over HTTPS: GET and a 16 MiB download',
+    script: `
+      wget -q -O - "$HTTPS/hello.txt" 2>$T/wget.err
+      cat $T/wget.err
+      wget -q -O $T/bigw.bin "$HTTPS/big.bin" 2>/dev/null
+      test "$(sha256sum $T/bigw.bin | cut -d' ' -f1)" = "$(curl -sS --cacert "$CA" "$HTTPS/big.bin.sha256")" && echo download-ok
+    `,
+    expected: lines('hello from the box', 'wget: note: TLS certificate validation not implemented', 'download-ok'),
   },
 ];
 

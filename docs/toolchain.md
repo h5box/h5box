@@ -105,9 +105,11 @@ node bin/h5box.mjs --add demo/apps/busybox.wasm busybox sh -c 'ls -l / | wc -l'
 ```
 
 默认 1.36.1（busybox.net 标为 stable 的最新版），`BUSYBOX_VERSION`、`BUSYBOX_SHA256` 可换版本。配置是
-`defconfig` 关掉 57 个选项：3 个保证单个静态可执行文件；`tc` 编不过（Linux 6.8 从 UAPI 头文件里删了 CBQ，
+`defconfig` 关掉 58 个选项：3 个保证单个静态可执行文件；`tc` 编不过（Linux 6.8 从 UAPI 头文件里删了 CBQ，
 BusyBox 1.36.1 的 tc 还在用）；其余操作的是 box 里没有的东西：initramfs、块设备与 loop 设备、热插拔事件、
-闪存、I2C、看门狗、帧缓冲、虚拟控制台、网卡及其链路层。有了 UAPI 头文件以后，`init`、`setpriv`、
+闪存、I2C、看门狗、帧缓冲、虚拟控制台、网卡及其链路层；最后一个是 `FEATURE_WGET_OPENSSL`：wget 访问 https
+时先找 `openssl` 程序，找不到再退回自带的 TLS，而这个回退要 vfork 的父子共享内存（我们的 vfork 是
+fork），关掉后直接用自带的 TLS（不校验证书）。有了 UAPI 头文件以后，`init`、`setpriv`、
 `ifconfig`、`ip`（及 `ipaddr` 等 6 个）、`mke2fs`/`mkfs.ext2`、`mkdosfs`/`mkfs.vfat` 也编进来了。
 输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.34 MB，预处理后约 2.24 MB。
 
