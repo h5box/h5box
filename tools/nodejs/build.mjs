@@ -7,7 +7,8 @@
 // The release's source tarball is downloaded once (checked against its
 // sha256) into node_modules/.cache/h5box-nodejs. The output is a third-party
 // artifact, like the WebAssembly programs in demo/apps: it is never committed.
-// tools/mkrootfs.mjs installs it as /usr/bin/node when it is there.
+// tools/mkrootfs.mjs installs it as /usr/bin/node when it is there, and npm
+// (packed from the same release, npm.tar.gz) with it.
 //
 // Usage: node tools/nodejs/build.mjs [--tarball <node-vX.tar.gz>] [--out <file>] [--no-minify]
 
@@ -186,6 +187,20 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
 
+// --- npm (begin) ---
+/**
+ * npm as the release ships it (deps/npm, Artistic-2.0), packed next to the
+ * runtime as npm.tar.gz: tools/mkrootfs.mjs installs it in
+ * /usr/lib/node_modules, with /usr/bin/npm and /usr/bin/npx.
+ */
+export async function packNpm({ out = path.join(path.dirname(DEFAULT_OUT), 'npm.tar.gz'), tarball } = {}) {
+  const dir = await sourceTree(tarball, 'npm');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  execFileSync('tar', ['-czf', out, '-C', path.join(dir, 'deps'), 'npm']);
+  return { out, bytes: fs.statSync(out).size };
+}
+// --- npm (end) ---
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const opt = (name) => {
@@ -198,4 +213,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     minify: !args.includes('--no-minify'),
   });
   console.log(`node runtime: ${info.builtins} builtins, ${(info.bytes / 1024).toFixed(0)} KiB -> ${path.relative(root, info.out)}`);
+  // --- npm (begin) ---
+  // With the default output, npm goes next to it (an image built from demo/apps then has npm).
+  if (!opt('--out')) {
+    const npm = await packNpm({ tarball: opt('--tarball') ? path.resolve(opt('--tarball')) : undefined });
+    console.log(`npm: ${(npm.bytes / 1024).toFixed(0)} KiB -> ${path.relative(root, npm.out)}`);
+  }
+  // --- npm (end) ---
 }

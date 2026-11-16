@@ -3,12 +3,14 @@
 // itself without demo/apps/node.jsexe.
 
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, installFile, type H5Box } from '../../src/node/index.ts';
-import { NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
+import { APPS_DIR, NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
 
 const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
 
@@ -213,6 +215,16 @@ describe('Node.js runtime in the default system', { skip: skip || (!hasApp('busy
       t.kernel.writeFile('/root/hello', "#!/usr/bin/env node\nconsole.log('hello from', process.argv[1], process.argv[2]);\n", 0o755);
       const r = await t.exec(['/bin/sh', '-c', 'cd /root && ./hello x && node -e "process.exit(2)"; echo status=$?'], { cwd: '/root' });
       assert.equal(r.stdout, 'hello from /root/hello x\nstatus=2\n', r.stderr);
+    } finally {
+      t.stop();
+    }
+  });
+
+  it('has npm and npx when the image was built with npm.tar.gz', { skip: !existsSync(join(APPS_DIR, 'npm.tar.gz')) && 'needs demo/apps/npm.tar.gz (npm run build:node)' }, async () => {
+    const t = await bootRootfs({ kernel: { jsExecutables: true } });
+    try {
+      const r = await t.exec(['/bin/sh', '-lc', 'npm --version && npx --version && npm config get update-notifier && npm root -g'], { cwd: '/root' });
+      assert.match(r.stdout, /^\d+\.\d+\.\d+\n\d+\.\d+\.\d+\nfalse\n\/usr\/lib\/node_modules\n$/, r.stderr);
     } finally {
       t.stop();
     }

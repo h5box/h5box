@@ -32,6 +32,8 @@ output) and from @noble/hashes (MIT), @noble/curves (MIT) and pako (MIT AND
 Zlib), installed from npm. When tools/toolchain/build-node-tls.sh was run, it
 also embeds that script's output, demo/apps/node-tls.wasmlib: Mbed TLS with
 TF-PSA-Crypto (Apache License 2.0) statically linked against wali-musl (MIT)
-and LLVM compiler-rt builtins. The results, demo/apps/node.jsexe and
-demo/apps/node-tls.wasmlib, are not part of this repository or of the browser
+and LLVM compiler-rt builtins. The same script packs the release's npm
+(Artistic License 2.0) as demo/apps/npm.tar.gz for the demo's root filesystem
+image. The results, demo/apps/node.jsexe, demo/apps/node-tls.wasmlib and
+demo/apps/npm.tar.gz, are not part of this repository or of the browser
 bundles.

@@ -11,6 +11,8 @@
 //   /usr/bin/<name>                   every program in the apps directory (BusyBox by a link)
 //   /bin/bash, /etc/bash.bashrc       with bash
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
+//   /usr/lib/python3.*, pip           with python3 (python3-lib.tar.gz)
+//   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
@@ -19,11 +21,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeImage } from './mkimage.mjs';
-// --- python (begin) ---
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { entriesFromDirectory } from './mkimage.mjs';
-// --- python (end) ---
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,7 +58,6 @@ export async function busyboxApplets(binary) {
   }
 }
 
-// --- python (begin) ---
 /**
  * The entries of a .tar.gz archive unpacked at `guestDir` (owned by root, with the image's time).
  * The host's tar unpacks it into a temporary directory; the contents are read before it goes.
@@ -74,7 +73,6 @@ function unpackEntries(archive, guestDir) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-// --- python (end) ---
 
 // The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
 const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
@@ -141,9 +139,19 @@ export async function rootfsEntries({ appsDir } = {}) {
     }
   }
   // --- nodejs (begin) ---
-  // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable.
+  // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
+  // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).
   const nodeRuntime = appsDir ? path.join(appsDir, 'node.jsexe') : null;
-  if (nodeRuntime && fs.existsSync(nodeRuntime)) addHostFile('/usr/bin/node', nodeRuntime, 0o755);
+  if (nodeRuntime && fs.existsSync(nodeRuntime)) {
+    addHostFile('/usr/bin/node', nodeRuntime, 0o755);
+    const npm = path.join(appsDir, 'npm.tar.gz');
+    if (fs.existsSync(npm)) {
+      entries.push(...unpackEntries(npm, '/usr/lib/node_modules'));
+      for (const name of ['npm', 'npx']) addLink(`/usr/bin/${name}`, `../lib/node_modules/npm/bin/${name}-cli.js`);
+      // The global configuration: no notices about newer versions of npm (it comes with the image).
+      addFile('/usr/etc/npmrc', 'update-notifier=false\n');
+    }
+  }
   // --- nodejs (end) ---
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
   const caBundle = appsDir ? path.join(appsDir, 'ca-certificates.crt') : null;
