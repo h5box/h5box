@@ -11,6 +11,7 @@ export interface ScriptContext {
   channel: SharedArrayBuffer;
   doorbell: SharedArrayBuffer;
   pid: number;
+  /** The thread: `pid` for the main thread, another for one made by thread_create (sys/spawn.ts). */
   tid: number;
   argv: string[];
   env: string[];
@@ -19,10 +20,21 @@ export interface ScriptContext {
   cpuCount: number;
   /** Writes a line to the kernel log. */
   log(message: string): void;
+  /** Hands `data` to thread `tid` of this program through the kernel, transferring `transfer`. */
+  post(tid: number, data: unknown, transfer: Transferable[]): void;
+  /** Receives what other threads of the program post, with the sender's tid. */
+  onmessage: ((tid: number, data: unknown) => void) | null;
+  /** What follows the program in its file after a DATA_MARKER line, never parsed (the Node.js runtime keeps Node's lib/ there). */
+  data: string;
 }
 
-/** Evaluates the program and calls it with `ctx`. */
+/** Ends a JavaScript executable's program: the rest of the file is data. */
+export const DATA_MARKER = '\n//h5box:data\n';
+
+/** Evaluates the program and calls it with `ctx`, whose `data` it sets from `source`. */
 export function runScript(source: string, ctx: ScriptContext): void {
-  const main = new Function('$h5box', source) as (ctx: ScriptContext) => void;
+  const end = source.indexOf(DATA_MARKER);
+  ctx.data = end < 0 ? '' : source.slice(end + DATA_MARKER.length);
+  const main = new Function('$h5box', end < 0 ? source : source.slice(0, end)) as (ctx: ScriptContext) => void;
   main(ctx);
 }

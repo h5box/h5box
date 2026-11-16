@@ -1005,6 +1005,21 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
   // --- nodejs (end) ---
 
+  // --- node workers (begin) ---
+  /**
+   * spawnThread() for a thread of a JavaScript program (sys/spawn.ts). It
+   * starts with every signal blocked: the program's main thread takes them.
+   * Given a `worker` (one made with heap limits), the thread runs in it rather
+   * than in a pooled one (the pool hands out the worker it got last first).
+   */
+  spawnScriptThread(task: Task, worker: WorkerLike | null): Task {
+    if (worker) this.idleWorkers.push(worker);
+    const t = this.tasks.get(this.spawnThread(task, 0, 0))!;
+    this.setSigmask(t, ~UNBLOCKABLE & 0xffffffffffffffffn);
+    return t;
+  }
+  // --- node workers (end) ---
+
   /** Creates a new thread in the calling process. */
   spawnThread(task: Task, fn: number, arg: number): number {
     const proc = task.proc;

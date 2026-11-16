@@ -26,6 +26,8 @@ const TARBALL_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSI
 
 /** First line of a JavaScript executable (SCRIPT_MAGIC in src/kernel/loader.ts). */
 const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+/** Where its program ends and its data starts (DATA_MARKER in src/runtime/script.ts). */
+const DATA_MARKER = '\n//h5box:data\n';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const cacheDir = path.join(root, 'node_modules/.cache/h5box-nodejs');
@@ -161,18 +163,6 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       ),
       // --- node tls (end) ---
     },
-    plugins: [
-      {
-        name: 'node-lib',
-        setup(build) {
-          build.onResolve({ filter: /^h5box:node-lib$/ }, (args) => ({ path: args.path, namespace: 'node-lib' }));
-          build.onLoad({ filter: /.*/, namespace: 'node-lib' }, () => ({
-            contents: `export default ${JSON.stringify(sources)};`,
-            loader: 'js',
-          }));
-        },
-      },
-    ],
   });
   const header = [
     SCRIPT_MAGIC.trimEnd(),
@@ -183,7 +173,9 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   ].join('\n');
   const body = result.outputFiles[0].text;
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node\n`, { mode: 0o755 });
+  // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts).
+  const lib = Object.entries(sources).map(([id, source]) => `${id} ${source.length}\n${source}`).join('');
+  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node${DATA_MARKER}${lib}`, { mode: 0o755 });
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
 

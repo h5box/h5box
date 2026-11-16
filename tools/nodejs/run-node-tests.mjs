@@ -4,8 +4,8 @@
 // area. This is evidence for how far the runtime is, not a suite that must
 // pass: see docs/architecture.md, "Node.js（原型）".
 //
-// Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--jobs 6]
-//          [--timeout 30] [--filter <regexp>] [--json <out.json>] [--verbose]
+// Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--jobs 2]
+//          [--timeout 30] [--memory 1024] [--filter <regexp>] [--json <out.json>] [--verbose]
 //
 // Needs demo/apps/node.jsexe (node tools/nodejs/build.mjs); the tests come
 // from the same source tarball.
@@ -16,7 +16,10 @@ import { installTree } from '../../src/node/index.ts';
 import { boot, bootRootfs, hasApp, hasNode } from '../../tests/integration/helpers.ts';
 import { NODE_VERSION, sourceTree } from './build.mjs';
 
-const AREAS = ['fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module'];
+const AREAS = [
+  'fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module',
+  'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster',
+];
 const BOX_ROOT = '/node';
 
 const args = process.argv.slice(2);
@@ -25,15 +28,15 @@ const opt = (name, fallback) => {
   return i >= 0 ? args[i + 1] : fallback;
 };
 const areas = opt('--areas', AREAS.join(',')).split(',');
-const jobs = Number(opt('--jobs', '4'));
+const jobs = Number(opt('--jobs', '2'));
+/** Heap limit of each node process (and worker thread) in MiB: a test that runs away is killed, not this machine. */
+const memoryLimitMb = Number(opt('--memory', '1024'));
 /** Tests per box: a fresh box now and then gives back what the tests left in memory. */
 const PER_BOX = 60;
 /**
  * Tests that make files or strings of gigabytes when os.totalmem() says
  * there is room (the box reports 4 GiB): the memory file system holds them in
- * this process. Not run. (A box's JavaScript processes have no memory limit
- * of their own either: a test that fails comparing large buffers can make
- * assert's diff take gigabytes, all of it in this process.)
+ * this process. Not run.
  */
 const TOO_BIG = new Set([
   'test-fs-readfile.js',
@@ -71,7 +74,7 @@ function flagsOf(file) {
 
 /** A box with the tests in it. Node's tests expect a POSIX system: BusyBox's when demo/apps has it. */
 async function testBox() {
-  const kernel = { workerPool: jobs, jsExecutables: true };
+  const kernel = { workerPool: jobs, jsExecutables: true, memoryLimitMb };
   const t = hasApp('busybox') ? await bootRootfs({ kernel }) : boot({ kernel });
   for (const dir of ['test/common', 'test/fixtures', 'test/parallel']) {
     installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);

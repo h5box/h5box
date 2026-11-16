@@ -134,6 +134,17 @@ describe('Node.js runtime', { skip }, () => {
     assert.equal(fromCjs.stdout, '1 function\n', fromCjs.stderr);
   });
 
+  it('binds imports live, through cycles, as V8 links modules', async () => {
+    const r = await node(['/live/a.mjs'], {
+      // b runs first: it sees a's function declarations, and a's let in its dead zone.
+      '/live/a.mjs': "import { b, setB, early, seen } from './b.mjs';\nexport let a = 'a0';\nexport function getA() { return a; }\n" +
+        "setB('b1');\na = 'a1';\n{ const b = 'shadowed'; console.log(b); }\nconsole.log(early.join(), seen().join(), b, { b }.b, typeof setB);",
+      '/live/b.mjs': "import { a, getA } from './a.mjs';\nexport let b = 'b0';\nexport function setB(v) { b = v; }\n" +
+        "export const seen = () => [typeof getA, (() => { try { return a; } catch (e) { return e.name; } })()];\nexport const early = seen();\n",
+    });
+    assert.equal(r.stdout, 'shadowed\nfunction,ReferenceError function,a1 b1 b1 function\n', r.stderr);
+  });
+
   it('runs box programs with child_process', async () => {
     const r = await node(['/tmp/cp.js'], {
       '/tmp/cp.js': "const cp = require('child_process');\n" +

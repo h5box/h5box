@@ -37,9 +37,11 @@ class WebProcessWorker implements WorkerLike {
     };
   }
 
-  postMessage(message: unknown): void {
-    this.worker.postMessage(message);
+  // --- node workers (begin) ---
+  postMessage(message: unknown, transfer: Transferable[] = []): void {
+    this.worker.postMessage(message, transfer);
   }
+  // --- node workers (end) ---
 
   terminate(): void {
     this.worker.terminate();

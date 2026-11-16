@@ -1,6 +1,7 @@
 // State shared by the bootstrap and the bindings of one Node.js process.
 
 import type { ScriptContext } from '../runtime/script.ts';
+import type { ThreadStart } from './bindings/worker.ts';
 import type { Host } from './host.ts';
 import type { Loop } from './loop.ts';
 import type { Sys } from './sys.ts';
@@ -47,6 +48,10 @@ export interface Runtime {
   /** Parsed command-line options (the options binding). */
   readonly options: Record<string, unknown>;
   readonly execPath: string;
+  /** In a worker thread, what it started with (bindings/worker.ts); null in the main thread. */
+  readonly thread: ThreadStart | null;
+  /** Ends with `code`: the whole program from the main thread, only the thread from a worker thread. */
+  exit(code: number): void;
   /** Calls into JavaScript from the loop and reports what is thrown (Node's MakeCallback). */
   call(fn: () => void): void;
   /** The uncaught-exception path: process._fatalException, or print the error and exit. */

@@ -2,15 +2,16 @@
 // per-context scripts, the process object, the builtin loaders, the bootstrap
 // scripts, the main script for the command line, then the event loop.
 
-import libSources from 'h5box:node-lib';
 import type { ScriptContext } from '../runtime/script.ts';
 import { AT_FDCWD, TCGETS } from '../shared/abi.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
 import { createVersions, sourceLineAt } from './bindings/core.ts';
 import { createBindings } from './bindings/index.ts';
-import { parseCommandLine } from './cli.ts';
+import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
+import { parseCommandLine, type CommandLine } from './cli.ts';
 import type { Host } from './host.ts';
+import { libSources, loadLib } from './lib.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
 import { Sys } from './sys.ts';
@@ -39,7 +40,7 @@ type Compiled = (...args: unknown[]) => unknown;
 
 /** Compiles a builtin (its source sets module.exports to the wrapper; see tools/nodejs/build.mjs). */
 function compileBuiltin(id: string): Compiled {
-  const source = (libSources as Record<string, string>)[id];
+  const source = libSources[id];
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
   const module: { exports?: Compiled } = {};
   new Function('module', source)(module);
@@ -58,11 +59,28 @@ function execPath(sys: Sys): string {
   return typeof r === 'string' ? r : r instanceof Uint8Array ? utf8Decode(r) : '/usr/bin/node';
 }
 
+/** A worker thread's command line: its execArgv, without the code its parent may have been given. */
+function workerCommandLine(thread: ThreadStart): CommandLine {
+  const cli = parseCommandLine([thread.argv0, ...thread.execArgv], thread.env);
+  for (const name of ['--eval', '--print', '[has_eval_string]']) delete cli.options[name];
+  return { ...cli, argv: [thread.argv0], execArgv: thread.execArgv, main: 'internal/main/worker_thread' };
+}
+
 export function start(ctx: ScriptContext, host: Host): void {
+  loadLib(ctx.data);
+  if (ctx.tid === ctx.pid) return boot(ctx, host, null);
+  // A worker thread (bindings/worker.ts): it starts with what the thread that made it sends.
+  ctx.onmessage = (_from, data) => {
+    ctx.onmessage = null;
+    boot(ctx, host, data as ThreadStart);
+  };
+}
+
+function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void {
   const sys = new Sys(ctx.channel, ctx.doorbell);
   const loop = new Loop(sys, host);
   sys.onInterrupt = () => loop.takeSignals();
-  const cli = parseCommandLine(ctx.argv, ctx.env);
+  const cli = thread ? workerCommandLine(thread) : parseCommandLine(ctx.argv, ctx.env);
   const exe = execPath(sys);
 
   // The process object before the bootstrap (node_process_object.cc).
@@ -86,6 +104,17 @@ export function start(ctx: ScriptContext, host: Host): void {
     privateSymbols: symbolTable(PRIVATE_SYMBOLS),
     options: cli.options,
     execPath: exe,
+    thread,
+    exit(code) {
+      if (!thread) {
+        sys.call(K.exit_group, code | 0);
+        return;
+      }
+      recordExit(rt, code | 0);
+      loop.messages?.shutdown();
+      loop.close();
+      sys.call(K.exit, code | 0);
+    },
     call(fn) {
       try {
         fn();
@@ -108,7 +137,7 @@ export function start(ctx: ScriptContext, host: Host): void {
   };
 
   const bindings = createBindings(rt, {
-    builtinIds: Object.keys(libSources as Record<string, string>),
+    builtinIds: Object.keys(libSources),
     compileFunction: compileBuiltin,
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
       internalBinding = ib;
@@ -139,7 +168,7 @@ export function start(ctx: ScriptContext, host: Host): void {
     arch: 'wasm32',
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
-    env: createEnv(ctx.env),
+    env: createEnv(thread ? thread.env : ctx.env),
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
 
@@ -176,8 +205,9 @@ export function start(ctx: ScriptContext, host: Host): void {
     'internal/bootstrap/node',
     'internal/bootstrap/web/exposed-wildcard',
     'internal/bootstrap/web/exposed-window-or-worker',
-    'internal/bootstrap/switches/is_main_thread',
-    'internal/bootstrap/switches/does_own_process_state',
+    ...(thread
+      ? ['internal/bootstrap/switches/is_not_main_thread', 'internal/bootstrap/switches/does_not_own_process_state']
+      : ['internal/bootstrap/switches/is_main_thread', 'internal/bootstrap/switches/does_own_process_state']),
   ]) {
     compileBuiltin(id)(processObject, requireBuiltin, internalBinding, primordials);
   }
@@ -196,6 +226,7 @@ export function start(ctx: ScriptContext, host: Host): void {
     main = typeof sys.call(K.ioctl, 0, TCGETS, null) === 'object' ? 'internal/main/repl' : 'internal/main/eval_stdin';
   }
   rt.call(() => compileBuiltin(main)(processObject, requireBuiltin, internalBinding, primordials));
+  markLoopStart(rt);
   void loop.run().then(
     () => exit(rt, EXIT.kNoFailure),
     (err) => {
@@ -220,6 +251,12 @@ function createEnv(env: string[]): AnyObject {
     },
     defineProperty(target, key, desc) {
       if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      const invalid = (message: string): Error =>
+        Object.assign(new TypeError(message), { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      if (desc.get || desc.set) throw invalid("'process.env' does not accept an accessor(getter/setter) descriptor");
+      if (!desc.configurable || !desc.writable || !desc.enumerable) {
+        throw invalid("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+      }
       target[key] = String(desc.value);
       return true;
     },
@@ -239,23 +276,29 @@ function exit(rt: Runtime, fallback: number): void {
   } catch (err) {
     rt.fatal(err);
   }
-  rt.sys.call(K.exit_group, code | 0);
+  rt.exit(code);
 }
 
 /** node::errors::TriggerUncaughtException. */
 function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void {
   const p = rt.process;
   let handled = false;
+  if (typeof p._fatalException !== 'function') {
+    // Someone replaced it (node_errors.cc: kInvalidFatalExceptionMonkeyPatching).
+    report(rt, error);
+    rt.exit(EXIT.kInvalidFatalExceptionMonkeyPatching);
+    return;
+  }
   try {
-    handled = typeof p._fatalException === 'function' && p._fatalException(error, fromPromise);
+    handled = p._fatalException(error, fromPromise);
   } catch (err) {
     report(rt, err);
-    rt.sys.call(K.exit_group, EXIT.kExceptionInFatalExceptionHandler);
+    rt.exit(EXIT.kExceptionInFatalExceptionHandler);
   }
   if (handled) return;
   report(rt, error);
   const code = p.exitCode && p.exitCode !== EXIT.kNoFailure ? p.exitCode : EXIT.kGenericUserError;
-  rt.sys.call(K.exit_group, code | 0);
+  rt.exit(code);
 }
 
 /** Prints an uncaught error to stderr the way Node does (node_errors.cc's ReportFatalException). */

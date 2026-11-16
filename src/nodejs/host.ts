@@ -34,6 +34,8 @@ export interface Host {
   readonly TextDecoder: typeof TextDecoder;
   readonly TextEncoder: typeof TextEncoder;
   readonly URL: typeof URL;
+  /** Carries what shared memory cannot between threads (bindings/messaging.ts). */
+  readonly MessageChannel: typeof MessageChannel;
 }
 
 interface NodeHostProcess {
@@ -89,6 +91,7 @@ export function takeHost(): Host {
     TextDecoder: g.TextDecoder,
     TextEncoder: g.TextEncoder,
     URL: g.URL,
+    MessageChannel: g.MessageChannel,
   };
 
   for (const name of Object.getOwnPropertyNames(g)) {

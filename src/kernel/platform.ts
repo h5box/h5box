@@ -78,3 +78,40 @@ export type WorkerToKernel =
   | { type: 'instantiated' }
   | { type: 'trap'; message: string; stack?: string }
   | { type: 'log'; message: string };
+
+// --- node workers (begin) ---
+// Threads of JavaScript programs (sys/spawn.ts).
+
+/** Heap limits for a worker, in MiB, where the host can set them (Node.js: worker_threads' resourceLimits). */
+export interface WorkerLimits {
+  maxOldGenerationSizeMb?: number;
+  maxYoungGenerationSizeMb?: number;
+  codeRangeSizeMb?: number;
+  stackSizeMb?: number;
+}
+
+/** Hosts that can bound a worker's heap make workers with limits of their own on request. */
+export interface LimitingPlatform extends Platform {
+  createProcessWorker(limits?: WorkerLimits): WorkerLike;
+}
+
+/** Process workers pass transferable objects (MessagePorts) on: relays between the threads of a program. */
+export interface TransferringWorker extends WorkerLike {
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+}
+
+/** The code of the error a host reports for a worker that reached its heap limit (Node.js's own). */
+export const WORKER_OUT_OF_MEMORY = 'ERR_WORKER_OUT_OF_MEMORY';
+
+/**
+ * A message from one thread of a program to another, through the kernel:
+ * `tid` is the receiver as the sender posts it, the sender as the receiver
+ * gets it. `transfer` lists the transferable objects in `data`.
+ */
+export interface RelayMessage {
+  type: 'relay';
+  tid: number;
+  data: unknown;
+  transfer: Transferable[];
+}
+// --- node workers (end) ---

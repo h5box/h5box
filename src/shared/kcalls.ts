@@ -178,6 +178,12 @@ export const K = {
   spawn: 230,
   wait_events: 231,
   // --- nodejs (end) ---
+  // --- node workers (begin) ---
+  // Threads of JavaScript programs (worker_threads, sys/spawn.ts): start one
+  // in a worker of its own, end one.
+  thread_create: 240,
+  thread_kill: 241,
+  // --- node workers (end) ---
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

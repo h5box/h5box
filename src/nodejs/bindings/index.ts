@@ -3,7 +3,7 @@
 // destructures it still loads; using what is missing fails at that point.
 
 import * as A from '../../shared/abi.ts';
-import type { CommandLine } from '../cli.ts';
+import { splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
@@ -26,11 +26,12 @@ import {
   createTypesBinding,
   createUtilBinding,
   createV8Binding,
-  createWorkerBinding,
   type TickState,
 } from './core.ts';
 import { createFsBinding, createFsDirBinding, createFsEventBinding } from './fs.ts';
+import { createHistogramBinding } from './histogram.ts';
 import { createHttpParserBinding } from './http_parser.ts';
+import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
 // --- node tls (begin) ---
@@ -44,7 +45,9 @@ import {
   createTtyBinding,
   type StreamContext,
 } from './stream.ts';
+import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
 import { createUrlBinding } from './url.ts';
+import { createWorkerBinding } from './worker.ts';
 import { createZlibBinding } from './zlib.ts';
 
 /** Node's constants binding, and http2's, as the build host (Linux, like the box) reports them: tools/nodejs/build.mjs. */
@@ -72,6 +75,9 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   let perContext: AnyObject = {};
   let ticks: TickState | null = null;
   const streams: StreamContext = { rt, state: new Int32Array(5) };
+  let ms: Messaging | null = null;
+  const messaging = (): Messaging =>
+    (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
 
 
   const factories: Record<string, () => Binding> = {
@@ -100,7 +106,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     inspector: createInspectorBinding,
     mksnapshot: createMksnapshotBinding,
     os: () => createOsBinding(rt),
-    performance: () => createPerformanceBinding(rt),
+    performance: () => ({ ...createPerformanceBinding(rt), ...createHistogramBinding(rt) }),
     pipe_wrap: () => createPipeBinding(streams),
     process_methods: () => createProcessMethodsBinding(rt, hooks.cli.argv, hooks.cli.execArgv),
     process_wrap: () => createProcessWrapBinding(streams),
@@ -122,7 +128,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     util: () => createUtilBinding(rt),
     uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),
     v8: () => createV8Binding(rt),
-    worker: createWorkerBinding,
+    worker: () => createWorkerBinding(rt, messaging),
     zlib: () => createZlibBinding(rt),
     options: () => ({
       getCLIOptionsValues: () => hooks.cli.options,
@@ -131,36 +137,11 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
       getEmbedderOptions: () => ({ shouldNotRegisterESMLoader: false, noGlobalSearchPaths: false, noBrowserGlobals: false, hasEmbedderPreload: false }),
       getEnvOptionsInputType: () => new Map(),
       getNamespaceOptionsInputType: () => new Map(),
-      parseNodeOptionsEnvVar: (s: string) => s.split(/\s+/).filter(Boolean),
+      parseNodeOptionsEnvVar: splitNodeOptions,
       envSettings: { kAllowedInEnvvar: 0, kDisallowedInEnvvar: 1 },
       types: { kNoOp: 0, kV8Option: 1, kBoolean: 2, kInteger: 3, kUInteger: 4, kString: 5, kHostPort: 6, kStringList: 7 },
     }),
-    messaging: () => ({
-      DOMException: perContext.DOMException,
-      exposeLazyDOMExceptionProperty(target: AnyObject) {
-        Object.defineProperty(target, 'DOMException', {
-          configurable: true,
-          writable: true,
-          enumerable: false,
-          value: perContext.DOMException,
-        });
-      },
-      structuredClone: (value: unknown, options?: { transfer?: Transferable[] }) => rt.host.structuredClone(value, options),
-      setDeserializerCreateObjectFunction() {},
-      MessageChannel: class MessageChannel {
-        constructor() {
-          throw new Error('MessageChannel is not supported by this runtime');
-        }
-      },
-      MessagePort: class MessagePort {},
-      broadcastChannel() {
-        throw new Error('BroadcastChannel is not supported by this runtime');
-      },
-      stopMessagePort() {},
-      drainMessagePort() {},
-      receiveMessageOnPort() {},
-      moveMessagePortToContext() {},
-    }),
+    messaging: () => messaging().binding(),
     report: () => {
       // Diagnostic reports are not produced; the settings are kept for the getters.
       const settings: AnyObject = { compact: false, directory: '', filename: '', signal: 'SIGUSR2', excludeEnv: false, excludeNetwork: false };
@@ -179,31 +160,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     permission: () => ({ has: () => true }),
     sea: () => ({ isSea: () => false, isExperimentalSeaWarningNeeded: () => false, isVfsEnabled: () => false, isVfsArchiveEnabled: () => false }),
     heap_utils: () => ({}),
-    // V8's value serializer (v8.serialize): only its header is written; values are not supported.
-    serdes: () => {
-      const unsupported = (): never => {
-        throw new Error('v8.serialize() and v8.deserialize() are not supported by this runtime');
-      };
-      return {
-        Serializer: class Serializer {
-          private bytes: number[] = [];
-          _setTreatArrayBufferViewsAsHostObjects(): void {}
-          writeHeader(): void {
-            this.bytes.push(0xff, 15);
-          }
-          releaseBuffer(): Uint8Array {
-            const out = rt.require('buffer').Buffer.from(this.bytes);
-            this.bytes = [];
-            return out;
-          }
-          writeValue = unsupported;
-        },
-        Deserializer: class Deserializer {
-          readHeader = unsupported;
-          readValue = unsupported;
-        },
-      };
-    },
+    serdes: () => createSerdesBinding(rt),
+    ipc_serdes: () => createIpcSerdesBinding(rt),
     wasm_web_api: () => ({ setImplementation() {} }),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => ({ subscribers: new Uint32Array(0), linkNativeChannel() {}, notifyChannelActive() {}, notifyChannelInactive() {} }),

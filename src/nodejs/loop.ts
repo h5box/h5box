@@ -9,6 +9,10 @@
 // event loop keeps running, and any state change made meanwhile (a timer, a
 // callback, a watched descriptor) cancels the wait.
 //
+// Messages between threads (bindings/messaging.ts) are delivered in the poll
+// phase; while it waits, the loop also waits on this thread's word in the
+// program's wake table, which a thread posting to a port here notifies.
+//
 // JavaScript cannot run the microtask queue synchronously (V8's
 // PerformMicrotaskCheckpoint has no JavaScript equivalent), so promise jobs
 // run when the loop yields to the host, at the end of every phase in which
@@ -32,6 +36,15 @@ const MAX_EVENTS = 256;
 interface Watch {
   events: number;
   cb: ReadyCallback;
+}
+
+/** The ports of this thread (bindings/messaging.ts). */
+export interface MessageSource {
+  /** Whether there is something to deliver. */
+  pending(): boolean;
+  deliver(): void;
+  /** The thread ends: the other ends of its channels learn it. */
+  shutdown(): void;
 }
 
 export interface LoopHooks {
@@ -62,6 +75,12 @@ export class Loop {
   private readonly signals = new Map<number, Set<(signo: number) => void>>();
   private readonly takenSignals: number[] = [];
   private waiting = false;
+  /** Counts waits, so that a notification of the wake word only cancels the wait it was for. */
+  private waits = 0;
+
+  messages: MessageSource | null = null;
+  /** This thread's word in the program's wake table (bindings/messaging.ts). */
+  wakeWord: { words: Int32Array; slot: number } | null = null;
 
   // Node's timers (one libuv timer) and immediates (a check handle).
   private timerDue: number | null = null;
@@ -266,29 +285,52 @@ export class Loop {
     if (this.pending.length > 0 || this.closing.length > 0 || this.takenSignals.length > 0) return 0;
     if (this.immediateRef && this.immediateInfo[0] > 0) return 0;
     if (this.sys.signalPending()) return 0;
+    if (this.messages?.pending()) return 0;
     if (this.timerDue === null) return -1;
     this.updateTime();
     return Math.max(0, this.timerDue - this.now);
   }
 
   private async poll(): Promise<void> {
-    const timeout = this.pollTimeout();
+    let timeout = this.pollTimeout();
+    const wake = this.wakeWord;
+    let notified: { async: true; value: Promise<unknown> } | null = null;
+    if (timeout !== 0 && wake) {
+      // A post from now on notifies the word; one made before, pending() sees. One in between
+      // leaves the word set, so that the wait on it does not even start.
+      Atomics.store(wake.words, wake.slot, 0);
+      const w = this.messages?.pending() ? null : Atomics.waitAsync(wake.words, wake.slot, 0);
+      if (w?.async) notified = w;
+      else timeout = 0;
+    }
     let r;
     if (timeout === 0) {
       // Nothing to wait for: a synchronous look costs no trip through the host's task queue.
       r = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
     } else {
       this.waiting = true;
+      const wait = ++this.waits;
+      void notified?.value.then(() => wait === this.waits && this.wake());
       r = await this.sys.waitEvents(this.epfd, MAX_EVENTS, timeout);
       this.waiting = false;
+      this.waits++;
+      // Releases the wait on the word if nothing notified it.
+      if (notified) Atomics.notify(wake!.words, wake!.slot);
     }
     this.updateTime();
     if (r === -E.INTR || this.sys.signalPending()) this.dispatchSignals();
-    if (!Array.isArray(r)) return;
-    for (const ev of r as { events: number; data: bigint }[]) {
+    for (const ev of Array.isArray(r) ? (r as { events: number; data: bigint }[]) : []) {
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
+    const messages = this.messages;
+    if (messages?.pending()) this.invoke(() => messages.deliver());
+  }
+
+  /** The thread ends: its descriptors (those watched, its epoll's) go with it, as a worker's handles do in Node. */
+  close(): void {
+    for (const fd of this.watches.keys()) if (fd > 2) this.sys.call(K.close, fd);
+    this.sys.call(K.close, this.epfd);
   }
 
   /** Runs until nothing keeps the loop alive. */

@@ -6,11 +6,13 @@
 // order. Node's lib/ ESM loader (resolution, formats, CommonJS interop,
 // require(esm), import.meta, the main entry) drives it as it drives V8.
 //
-// Differences from real modules: imported names are copied when the module
-// starts (namespace imports stay live), so a cycle can see a value before
-// its module ran; strict mode is enforced by a directive; the body is a
-// function, so `this` is undefined but function-scoped names are not visible
-// to indirect eval.
+// Imported names are live bindings: every reference to one (scope analysis
+// leaves alone the names a nested scope declares again) becomes a read of the
+// exporting module's namespace, whose getters read the exporter's variables,
+// so cycles see values as they change, and a binding read before its module
+// ran throws as V8's would. Differences from real modules: strict mode is
+// enforced by a directive; the body is a function, so `this` is undefined
+// but function-scoped names are not visible to indirect eval.
 //
 // Dynamic import() is also rewritten, in every compiled source (CommonJS
 // and scripts too): otherwise the engine's own loader would resolve it, which
@@ -113,6 +115,8 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     };
     const edits: Edit[] = importEdits(ast, url, symbol);
     const head: string[] = [];
+    /** Imported local name -> the namespace read that replaces it. */
+    const live = new Map<string, string>();
     const imports: ModuleShape['imports'] = [];
     const locals = new Map<string, string>();
     const indirect = new Map<string, [number, string]>();
@@ -134,7 +138,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
             if (s.type === 'ImportNamespaceSpecifier') head.push(`const ${s.local.name} = __h5box_deps[${r}];`);
             else {
               const name = s.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(s.imported);
-              head.push(`const ${s.local.name} = __h5box_deps[${r}][${JSON.stringify(name)}];`);
+              live.set(s.local.name, `__h5box_deps[${r}][${JSON.stringify(name)}]`);
               imports.push({ request: r, name });
             }
           }
@@ -200,8 +204,11 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
         c(n.body);
       },
     });
-    const getters = [...locals].map(([name, local]) => `${JSON.stringify(name)}: () => ${local}`).join(', ');
-    const prologue = `'use strict';${head.join('')}__h5box_export({${getters}});`;
+    liveImports(ast, live, edits);
+    const getters = [...locals].map(([name, local]) => `${JSON.stringify(name)}: () => ${live.get(local) ?? local}`).join(', ');
+    // The module stops after its prologue: when its graph is linked, so that its function
+    // declarations are there (and its let, const and class in their dead zone) for a cycle.
+    const prologue = `'use strict';${head.join('')}__h5box_export({${getters}});yield;`;
     const body = `${prologue}${apply(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits)}\n//# sourceURL=${url}`;
     return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
   }
@@ -212,7 +219,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     private status = kUninstantiated;
     private error: unknown = undefined;
     private readonly shape: ModuleShape | null;
-    private readonly run: ((...args: unknown[]) => unknown) | null = null;
+    private readonly run: ((...args: unknown[]) => Generator | AsyncGenerator) | null = null;
+    /** The module's body, run up to its prologue at instantiation. */
+    private generator: Generator | AsyncGenerator | null = null;
     private readonly syntheticNames: string[] | null = null;
     private readonly steps: (() => void) | null = null;
     private readonly values = new Map<string, () => unknown>();
@@ -235,7 +244,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       this.shape = transform(source, url, hostDefinedOption ?? rt.symbols.source_text_module_default_hdo);
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
-      const kind = this.hasTopLevelAwait ? 'async function' : 'function';
+      const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
       this.run = (0, eval)(`(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${this.shape.body}\n})`);
       this[rt.privateSymbols.host_defined_option_symbol] = hostDefinedOption;
     }
@@ -315,11 +324,15 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       return visit(this);
     }
 
-    private body(): unknown {
-      if (this.steps) {
-        this.steps.call(this);
-        return undefined;
-      }
+    /**
+     * Starts the bodies of the modules of the graph not started yet: each
+     * defines its exports and stops (see transform()), before any of them runs.
+     */
+    private startGraph(seen = new Set<ModuleWrap>()): void {
+      if (seen.has(this)) return;
+      seen.add(this);
+      for (const dep of this.deps) dep.startGraph(seen);
+      if (!this.run || this.generator) return;
       const meta: AnyObject = Object.create(null);
       if (this.url.startsWith('file:')) {
         const filename = decodeURIComponent(new rt.host.URL(this.url).pathname);
@@ -329,14 +342,23 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       }
       meta.resolve = (specifier: string) =>
         rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader().resolveSync(specifier, this.url, {}).url;
-      const run = this.run!;
-      return run(
+      this.generator = this.run(
         this.deps.map((d) => d.getNamespace()),
         (getters: Record<string, () => unknown>) => {
           for (const [name, get] of Object.entries(getters)) this.values.set(name, get);
         },
         meta,
       );
+      void this.generator.next();
+    }
+
+    private body(): unknown {
+      if (this.steps) {
+        this.steps.call(this);
+        return undefined;
+      }
+      const r = this.generator!.next();
+      return r instanceof Promise ? r : undefined;
     }
 
     /** Runs the graph: dependencies first, each module once. */
@@ -384,6 +406,8 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
 
     evaluate(): Promise<void> {
       try {
+        this.getNamespace();
+        this.startGraph();
         return Promise.resolve(this.evaluateGraph());
       } catch (err) {
         return Promise.reject(err);
@@ -395,6 +419,8 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
         const { ERR_REQUIRE_ASYNC_MODULE } = rt.require('internal/errors').codes;
         throw new ERR_REQUIRE_ASYNC_MODULE(this.url);
       }
+      this.getNamespace();
+      this.startGraph();
       this.evaluateGraph();
       return this.getNamespace();
     }
@@ -474,4 +500,168 @@ function collectPattern(p: AnyObject, out: string[]): void {
       collectPattern(p.left, out);
       break;
   }
+}
+
+/**
+ * Rewrites the references to imported names (`imported`: local name -> the
+ * expression that reads it) in a module's AST, leaving alone those a nested
+ * scope declares again. Declarations and assignment targets are left as they
+ * are: assigning an import is an error anyway.
+ */
+function liveImports(ast: AnyObject, imported: Map<string, string>, edits: Edit[]): void {
+  if (imported.size === 0) return;
+  const scopes: Set<string>[] = [];
+  const ref = (id: AnyObject, shorthand = false): void => {
+    const expr = imported.get(id.name);
+    if (!expr || scopes.some((s) => s.has(id.name))) return;
+    edits.push({ start: id.start, end: id.end, text: shorthand ? `${id.name}: ${expr}` : expr });
+  };
+  const bind = (pattern: AnyObject | null, out: Set<string>): void => {
+    if (!pattern) return;
+    const names: string[] = [];
+    collectPattern(pattern, names);
+    for (const n of names) out.add(n);
+  };
+  /** The let, const, class and function declarations of a statement list. */
+  const lexical = (statements: AnyObject[], out: Set<string>): Set<string> => {
+    for (const st of statements) {
+      const d = st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration' ? st.declaration : st;
+      if (d?.type === 'VariableDeclaration' && d.kind !== 'var') for (const v of d.declarations) bind(v.id, out);
+      else if ((d?.type === 'FunctionDeclaration' || d?.type === 'ClassDeclaration') && d.id) out.add(d.id.name);
+    }
+    return out;
+  };
+  /** The var declarations in a function body, which hoist out of blocks but not out of functions. */
+  const vars = (node: unknown, out: Set<string>): void => {
+    if (Array.isArray(node)) return node.forEach((n) => vars(n, out));
+    const n = node as AnyObject | null;
+    if (!n || typeof n.type !== 'string' || /Function/.test(n.type)) return;
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') for (const v of n.declarations) bind(v.id, out);
+    for (const key of Object.keys(n)) if (key !== 'type') vars(n[key], out);
+  };
+  const scoped = (names: Set<string>, fn: () => void): void => {
+    scopes.push(names);
+    try {
+      fn();
+    } finally {
+      scopes.pop();
+    }
+  };
+  /** A binding pattern: its names are declarations, its defaults and computed keys expressions. */
+  const pattern = (p: AnyObject | null): void => {
+    if (!p) return;
+    if (p.type === 'AssignmentPattern') {
+      pattern(p.left);
+      walk(p.right);
+    } else if (p.type === 'ObjectPattern') {
+      for (const prop of p.properties) {
+        if (prop.type === 'RestElement') pattern(prop.argument);
+        else {
+          if (prop.computed) walk(prop.key);
+          pattern(prop.value);
+        }
+      }
+    } else if (p.type === 'ArrayPattern') p.elements.forEach(pattern);
+    else if (p.type === 'RestElement') pattern(p.argument);
+    else if (p.type === 'MemberExpression') walk(p);
+  };
+  const children = (n: AnyObject): void => {
+    for (const key of Object.keys(n)) {
+      const v = n[key];
+      if (Array.isArray(v)) for (const c of v) c && typeof c.type === 'string' && walk(c);
+      else if (v && typeof v.type === 'string') walk(v);
+    }
+  };
+  const fn = (n: AnyObject): void => {
+    const names = new Set<string>();
+    for (const p of n.params) bind(p, names);
+    if (n.type === 'FunctionExpression' && n.id) names.add(n.id.name);
+    if (n.body.type === 'BlockStatement') {
+      vars(n.body.body, names);
+      lexical(n.body.body, names);
+    }
+    scoped(names, () => {
+      n.params.forEach(pattern);
+      if (n.body.type === 'BlockStatement') n.body.body.forEach(walk);
+      else walk(n.body);
+    });
+  };
+  const walk = (n: AnyObject | null): void => {
+    if (!n) return;
+    switch (n.type) {
+      case 'Identifier':
+        return ref(n);
+      case 'ImportDeclaration':
+      case 'ExportAllDeclaration':
+      case 'MetaProperty':
+      case 'BreakStatement':
+      case 'ContinueStatement':
+        return;
+      case 'ExportNamedDeclaration':
+        return walk(n.declaration);
+      case 'MemberExpression':
+        walk(n.object);
+        if (n.computed) walk(n.property);
+        return;
+      case 'Property':
+        if (n.computed) walk(n.key);
+        if (n.shorthand && n.value.type === 'Identifier') ref(n.value, true);
+        else walk(n.value);
+        return;
+      case 'MethodDefinition':
+      case 'PropertyDefinition':
+        if (n.computed) walk(n.key);
+        return walk(n.value);
+      case 'LabeledStatement':
+        return walk(n.body);
+      case 'VariableDeclaration':
+        for (const d of n.declarations) {
+          pattern(d.id);
+          walk(d.init);
+        }
+        return;
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        return fn(n);
+      case 'ClassDeclaration':
+      case 'ClassExpression':
+        walk(n.superClass);
+        return scoped(new Set(n.type === 'ClassExpression' && n.id ? [n.id.name] : []), () => walk(n.body));
+      case 'CatchClause': {
+        const names = new Set<string>();
+        bind(n.param, names);
+        return scoped(names, () => {
+          pattern(n.param);
+          walk(n.body);
+        });
+      }
+      case 'BlockStatement':
+      case 'StaticBlock':
+        return scoped(lexical(n.body, new Set()), () => n.body.forEach(walk));
+      case 'SwitchStatement':
+        walk(n.discriminant);
+        return scoped(lexical(n.cases.flatMap((c: AnyObject) => c.consequent), new Set()), () => n.cases.forEach(walk));
+      case 'ForStatement':
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        const head = n.type === 'ForStatement' ? n.init : n.left;
+        const names = new Set<string>();
+        if (head?.type === 'VariableDeclaration' && head.kind !== 'var') for (const d of head.declarations) bind(d.id, names);
+        return scoped(names, () => {
+          if (head?.type === 'VariableDeclaration') walk(head);
+          else if (n.type === 'ForStatement') walk(head);
+          else pattern(head);
+          children({ ...n, init: null, left: null });
+        });
+      }
+      case 'AssignmentExpression':
+        if (n.left.type === 'Identifier') ref(n.left);
+        else pattern(n.left);
+        return walk(n.right);
+      default:
+        return children(n);
+    }
+  };
+  ast.body.forEach(walk);
 }

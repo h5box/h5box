@@ -1,6 +1,6 @@
 // Bindings for the runtime itself: types, util, errors, async_wrap,
 // task_queue, timers, process_methods, credentials, os, and those that only
-// report what this runtime is (config, worker, trace_events, ...).
+// report what this runtime is (config, trace_events, ...).
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
@@ -513,7 +513,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       sys.call(K.write, 2, utf8Encode(`${message}\n`));
     },
     reallyExit(code: number) {
-      sys.call(K.exit_group, code | 0);
+      rt.exit(code | 0);
     },
     _kill: (pid: number, sig: number) => {
       const r = sys.n(K.kill, pid, sig);
@@ -758,28 +758,6 @@ export function createVersions(): Record<string, string> {
     napi: '10',
     // crypto loads only when this is set: bindings/crypto.ts implements a part of it.
     openssl: '0.0.0-h5box',
-  };
-}
-
-export function createWorkerBinding(): Binding {
-  return {
-    isMainThread: true,
-    isInternalThread: false,
-    ownsProcessState: true,
-    threadId: 0,
-    threadName: 'main',
-    resourceLimits: new Float64Array(4),
-    kMaxYoungGenerationSizeMb: 0,
-    kMaxOldGenerationSizeMb: 1,
-    kCodeRangeSizeMb: 2,
-    kStackSizeMb: 3,
-    kTotalResourceLimitCount: 4,
-    getEnvMessagePort: () => undefined,
-    Worker: class Worker {
-      constructor() {
-        throw new Error('worker_threads are not supported by this runtime');
-      }
-    },
   };
 }
 

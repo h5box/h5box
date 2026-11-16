@@ -128,7 +128,7 @@ export function parseCommandLine(argv: string[], env: string[]): CommandLine {
   const options = defaults();
   const execArgv: string[] = [];
   const nodeOptions = env.find((e) => e.startsWith('NODE_OPTIONS='))?.slice('NODE_OPTIONS='.length) ?? '';
-  const fromEnv = nodeOptions.split(/\s+/).filter(Boolean);
+  const fromEnv = splitNodeOptions(nodeOptions);
   const args = argv.slice(1);
   let i = 0;
   let codeGiven = false;
@@ -202,3 +202,23 @@ export function parseCommandLine(argv: string[], env: string[]): CommandLine {
 }
 
 export class UsageError extends Error {}
+
+/** NODE_OPTIONS as node_options.cc's ParseNodeOptionsEnvVar splits it: on spaces, but not in double quotes ("\\" escapes). */
+export function splitNodeOptions(text: string): string[] {
+  const out: string[] = [];
+  let arg: string | null = null;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\' && quoted && i + 1 < text.length) arg = (arg ?? '') + text[++i];
+    else if (c === '"') {
+      quoted = !quoted;
+      arg ??= '';
+    } else if (c === ' ' && !quoted) {
+      if (arg !== null) out.push(arg);
+      arg = null;
+    } else arg = (arg ?? '') + c;
+  }
+  if (arg !== null) out.push(arg);
+  return out;
+}

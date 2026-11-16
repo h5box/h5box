@@ -374,28 +374,38 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 ## Node.js（原型）
 
-一个限时的探索，目的是弄清楚在 box 里提供 Node.js 要花多少功夫、走哪条路。结论在本节末尾。代码标为实验性：`src/nodejs/`（运行时）、`tools/nodejs/`（构建与 Node 自带测试的运行器），产物 `demo/apps/node.jsexe` 不入库。
+一个限时的探索，目的是弄清楚在 box 里提供 Node.js 要花多少功夫、走哪条路，之后又做了一轮兼容性（worker_threads、内存上限、llhttp、ES 模块活绑定、启动）。结论在本节末尾。代码标为实验性：`src/nodejs/`（运行时）、`tools/nodejs/`（构建与 Node 自带测试的运行器），产物 `demo/apps/node.jsexe` 不入库。
 
 ### 设计
 
 **做法**：用户的 JavaScript 跑在浏览器自己的引擎上（JIT），就在进程 Worker 里；Node 的内置模块直接用 Node 自己的 JavaScript 部分（发布版源码里的 `lib/`，MIT，不改一行），我们只实现它下面的 `internalBinding()`（`fs`、`tcp_wrap`、`stream_wrap`、`process_wrap`、`timers`……），全部落到 h5box 的内核调用上。这也是 Node 自己的分层：`lib/` 之下本来就是 C++ 绑定和 libuv，这里换成 TypeScript 和内核。
 
-**JavaScript 可执行文件**（`src/kernel/loader.ts`）：首行 `//h5box:jsexe 1` 的文本文件，其余是一个函数体，Worker 用一个参数（启动上下文：通道、门铃、pid、argv、env）调用它（`src/runtime/script.ts`）。加载器按 inode 缓存源码；这种镜像没有 Wasm 模块，也没有线性内存，内核不为它分配内存（`allocMemory` 返回 null，fork 返回 `ENOSYS`）。`/usr/bin/node` 就是这样一个文件，和其他程序一样在镜像里、第一次 exec 时才按需读出，`process.worker.js` 只多了几十行；不跑 node 的 Worker 既不下载也不求值它。`node x.js`、`box.run('/usr/bin/node', …)`、`#!/usr/bin/env node`、shell 里 fork+exec 都走同一条 exec 路径。
+**JavaScript 可执行文件**（`src/kernel/loader.ts`）：首行 `//h5box:jsexe 1` 的文本文件，其余是一个函数体，Worker 用一个参数（启动上下文：通道、门铃、pid、tid、argv、env）调用它（`src/runtime/script.ts`）。函数体之后可以有一行 `//h5box:data`，其后是数据，引擎不解析，作为 `ctx.data` 交给程序。加载器按 inode 缓存源码；这种镜像没有 Wasm 模块，也没有线性内存，内核不为它分配内存（`allocMemory` 返回 null，fork 返回 `ENOSYS`）。`/usr/bin/node` 就是这样一个文件，和其他程序一样在镜像里、第一次 exec 时才按需读出；不跑 node 的 Worker 既不下载也不求值它。`node x.js`、`box.run('/usr/bin/node', …)`、`#!/usr/bin/env node`、shell 里 fork+exec 都走同一条 exec 路径。
 
-**构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明），作为字符串放进包里，按需编译（`new Function`），没用到的模块只占字节不占解析时间。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。
+**构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明）。运行时的程序（约 370 KiB）之后是数据段：每个内置模块一条“id 长度\n源码”，启动时只扫一遍条目头，每个模块是这一个大字符串的切片，第一次 require 时才编译（`src/nodejs/lib.ts`）。原先这些源码是程序里的字符串字面量，4 MB 每次都要被解析一遍。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。
 
-**没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用，不需要新的搬字节调用（`src/nodejs/sys.ts`）。新增两个 kcall（`src/kernel/sys/spawn.ts`，号段 230–259）：
+**没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用（`src/nodejs/sys.ts`）。新增的 kcall（`src/kernel/sys/spawn.ts`）都不是 Linux 系统调用，WALI 程序不会导入它们，所以没有 WALI 适配：
 
 - `spawn`（230）：posix_spawn。JS 进程不能 fork，子进程的描述符表由调用者直接给出（子进程第 i 号描述符 = 父进程的哪一个，或 -1），另有工作目录、进程组（沿用 / 新建 / 加入）、新会话（`detached`）、uid/gid；子进程的信号全部是默认处置、不屏蔽，与 libuv 一致。PATH 查找在运行时里做（execvp 的语义）。
 - `wait_events`（231）：可取消的 epoll_wait，见下。
+- `thread_create`（240）、`thread_kill`（241）：worker_threads，见下。
 
-两者都不是 Linux 系统调用，WALI 程序不会导入它们，所以没有 WALI 适配。
+**事件循环**（`src/nodejs/loop.ts`）：libuv 的各阶段（timers → pending → poll → check → close），Node 的 timers、immediates、nextTick 照它们的约定接在上面（`timers`、`task_queue` 绑定）。空闲时在内核里等事件，**用 `Atomics.waitAsync` 而不是 `Atomics.wait`**：同步阻塞会冻住 Worker 自己的事件循环，宿主异步完成的东西就永远完成不了——`WebAssembly.compile/instantiate`（undici 自带的 HTTP 解析器和很多 npm 包都用）和其他宿主异步 API。等待期间如果有代码要做同步调用（例如 WebAssembly 编译完成后的回调写文件），它把通道头的 `CH_CANCEL` 置位、通知内核，wait_events 立即返回已就绪的事件，结果留给事件循环，然后照常发同步调用（`Sys.call`）。新的定时器、immediate、nextTick、要监视的描述符、别的线程发来的消息同样会取消等待。等待超时为 0 时直接同步问一次，省一次宿主任务队列的往返。微任务：JavaScript 没有同步排空微任务队列的办法（Node 在 C++ 里调 V8 的 `PerformMicrotaskCheckpoint`），所以 `runMicrotasks()` 是空操作，每个阶段之后让出一次宿主任务（浏览器里是 MessageChannel，Node.js 宿主下是它的 `setImmediate`），promise 任务在那时跑，再跑 nextTick 队列，直到两者都空；差别是同一阶段多个回调之间的 promise 任务推迟到阶段末尾。回调抛出的异常走 Node 自己的 `process._fatalException`，被 `uncaughtException` 接住后同一阶段剩下的定时器和 immediate 照常执行（同 `Environment::RunTimers`、`CheckImmediate`）。信号：运行时用占位处置（非 DFL/IGN）接住要处理的信号，`wait_events` 被 EINTR 打断后 `sig_take` 取出、交给 `process.on('SIGINT')` 等；默认动作（终止、停止）仍由内核执行，所以死循环的 node 照样能被 ^C 杀掉。同步调用遇到 EINTR 先取走信号再重试（SA_RESTART，与 libuv 相同）。子进程退出靠 SIGCHLD + `wait4(WNOHANG)`。异步 `fs.read` 读管道、套接字或终端时先在循环里等它可读（监视一个 dup 出的描述符）再读：libuv 在线程池里阻塞，这里不能阻塞循环。
 
-**事件循环**（`src/nodejs/loop.ts`）：libuv 的各阶段（timers → pending → poll → check → close），Node 的 timers、immediates、nextTick 照它们的约定接在上面（`timers`、`task_queue` 绑定）。空闲时在内核里等事件，**用 `Atomics.waitAsync` 而不是 `Atomics.wait`**：同步阻塞会冻住 Worker 自己的事件循环，宿主异步完成的东西就永远完成不了——`WebAssembly.compile/instantiate`（undici 自带的 HTTP 解析器和很多 npm 包都用）和其他宿主异步 API。等待期间如果有代码要做同步调用（例如 WebAssembly 编译完成后的回调写文件），它把通道头的 `CH_CANCEL` 置位、通知内核，wait_events 立即返回已就绪的事件，结果留给事件循环，然后照常发同步调用（`Sys.call`）。新的定时器、immediate、nextTick、要监视的描述符同样会取消等待。等待超时为 0 时直接同步问一次，省一次宿主任务队列的往返。微任务：JavaScript 没有同步排空微任务队列的办法（Node 在 C++ 里调 V8 的 `PerformMicrotaskCheckpoint`），所以 `runMicrotasks()` 是空操作，每个阶段之后让出一次宿主任务（浏览器里是 MessageChannel，Node.js 宿主下是它的 `setImmediate`），promise 任务在那时跑，再跑 nextTick 队列，直到两者都空；差别是同一阶段多个回调之间的 promise 任务推迟到阶段末尾。回调抛出的异常走 Node 自己的 `process._fatalException`，被 `uncaughtException` 接住后同一阶段剩下的定时器和 immediate 照常执行（同 `Environment::RunTimers`、`CheckImmediate`）。信号：运行时用占位处置（非 DFL/IGN）接住要处理的信号，`wait_events` 被 EINTR 打断后 `sig_take` 取出、交给 `process.on('SIGINT')` 等；默认动作（终止、停止）仍由内核执行，所以死循环的 node 照样能被 ^C 杀掉。同步调用遇到 EINTR 先取走信号再重试（SA_RESTART，与 libuv 相同）。子进程退出靠 SIGCHLD + `wait4(WNOHANG)`。
+**流与网络**（`bindings/stream.ts`）：TCP、UNIX socket、管道、TTY 都是 epoll 上的描述符：可读时读，写时先直接写，写不完的在可写时续写，完成后在 pending 阶段回调。运行时自己创建的 socket 是非阻塞的；继承来的 stdio 共享打开文件描述，不改它的标志：只在就绪后读，写则阻塞（POSIX 上 Node 的 stdout/stderr 本来就是同步的）。HTTP 解析器（`bindings/http_parser.ts`）是 llhttp——Node 自己用的解析器——的 WebAssembly 版：Node 自带的 undici 里就有它（base64），运行时从 undici 的源码里取出、每个进程编译一次，粘合层照 `node_http_parser.cc` 写（回调收集起始行和头部、头部大小限制、31 个一批交给 lib/、llhttp 的错误码与原因、`getCurrentBuffer()`）。这份 llhttp 构建没有 chunk 扩展的回调，也没有 `kLenientHeaderValueRelaxed`。`http.createServer` 经 Portal 可达，`http.get`、`fetch()`（Node 自带的 undici）经出站网络可达外部服务器。`dns.lookup` 依次查字面地址、`/etc/hosts`、`/etc/resolv.conf` 里的服务器（box 的 10.0.2.3）。
 
-**流与网络**（`bindings/stream.ts`）：TCP、UNIX socket、管道、TTY 都是 epoll 上的描述符：可读时读，写时先直接写，写不完的在可写时续写，完成后在 pending 阶段回调。运行时自己创建的 socket 是非阻塞的；继承来的 stdio 共享打开文件描述，不改它的标志：只在就绪后读，写则阻塞（POSIX 上 Node 的 stdout/stderr 本来就是同步的）。HTTP 解析器（`bindings/http_parser.ts`）用 JavaScript 实现 llhttp 的接口（请求/响应、Content-Length、chunked 与 trailer、读到连接关闭、upgrade/CONNECT、keep-alive、流水线），`http.createServer` 经 Portal 可达，`http.get`、`fetch()`（Node 自带的 undici）经出站网络可达外部服务器。`dns.lookup` 依次查字面地址、`/etc/hosts`、`/etc/resolv.conf` 里的服务器（box 的 10.0.2.3）。
+**worker_threads**（`bindings/worker.ts`、`messaging.ts`、`serdes.ts`；内核侧 `src/kernel/sys/spawn.ts`）：一个 Worker 是 box 进程的一个线程（同样的描述符、工作目录、pid），在自己的 Worker 里从头跑这个运行时。
 
-**ES 模块**（`bindings/esm.ts`）：JavaScript 不能从源码造模块记录、再链接到别的记录，所以 `module_wrap` 绑定用 acorn（Node 自带的那份）把每个模块改写成一个函数：参数是依赖的命名空间对象，导出用 getter 登记，模块按依赖顺序调用，有顶层 await 的是 async 函数。解析、格式判断、CommonJS 互操作、`require(esm)`、`import.meta`、入口都由 Node 自己的 ESM 加载器驱动，和驱动 V8 时一样。差异：导入的名字在模块开始执行时复制（命名空间导入是活的），所以循环依赖可能看到尚未执行的值；CommonJS 的导出名用正则近似 cjs-module-lexer。所有编译的源码里的动态 `import()` 都被改写成 `__h5box_import(引用者, …)`：否则引擎会用宿主自己的加载器解析它——在 Node.js 宿主下那就是宿主的 Node，能 `import('fs')` 拿到宿主的文件系统（原型中途就踩到了：npm 的 `import('chalk')` 去了宿主）。
+- 创建：`thread_create(limits)` 由内核起一个线程（`Kernel.spawnScriptThread`，所有信号都屏蔽，由主线程接），返回 `{ tid, fd }`；fd 是一个 eventfd（close-on-exec、非阻塞），线程结束时变为可读，读出结束方式（正常结束或被 `thread_kill` 结束、崩溃、超出堆上限，`src/shared/thread.ts`）。父线程的循环监视它，到时再从共享的控制块读退出码，调 lib/ 的 `onexit`。`terminate()` 是 `thread_kill(tid)`：内核结束那个线程，宿主终止它的 Worker，死循环也停得下来。
+- 起步数据：内核调用传不了 MessagePort 和 SharedArrayBuffer，线程之间用“relay”：线程向内核发一条带 transfer 列表的宿主消息，内核核对收件线程属于同一进程后转给它的 Worker（`ScriptContext.post`/`onmessage`，`ProcessWorker` 包装每个进程 Worker）。新线程启动后先等父线程转来的 `ThreadStart`（它的那一端通道、唤醒表、env、execArgv、resourceLimits），再跑 `is_not_main_thread`、`does_not_own_process_state` 两个 switch 和 `internal/main/worker_thread`：`parentPort`、`workerData`、worker 的 stdio、未捕获异常都是 Node 自己的实现。
+- 消息（`messaging.ts`）：一个 MessageChannel 是两个环，每个方向一个 SharedArrayBuffer（可增长，16 KiB 起，空时最多长到 4 MiB）；消息按 V8 的值序列化格式写进收件方的环，所以收件线程即使阻塞在 `Atomics.wait` 里，也能用 `receiveMessageOnPort` 同步取到（synckit、piscina、Node 的模块钩子都这样用）。共享内存带不走的——SharedArrayBuffer、MessagePort、WebAssembly 模块、超过环上限的消息——走为这个通道建的宿主 MessagePort（第一次需要时建，最迟在一端离开本线程时），两条路的消息按每个方向的序号合并，顺序与发送顺序一致。唤醒：进程的所有线程共享一张唤醒表（SharedArrayBuffer，每线程一个字），环记着收件线程的字，发件方写完就 `Atomics.notify`；循环空闲时同时等内核和这个字。Worker 退出时，父线程先等经宿主的消息到齐（最多 1 秒）再发 `exit`；线程正常退出时关闭它的通道和句柄。BroadcastChannel 的消息经 relay 发给进程的每个线程。
+- 序列化（`serdes.ts`）：V8 的值序列化格式（第 15 版）的 JavaScript 实现，字节与 V8 一致（单元测试与宿主的 `v8.Serializer` 逐字节比较，并互相读对方的输出）。它同时是 `v8.serialize`/`deserialize`（`serdes` 绑定）、`structuredClone`（带 transfer）和 child_process 的 advanced 序列化（`ipc_serdes` 绑定）。lib/ 的可传递对象（`kTransfer`/`kClone`/`kDeserialize`）、绑定自己的对象（`FileHandle` 作为同一张描述符表里的 fd 传过去）都支持。
+- 资源上限：Node.js 宿主下，带 `resourceLimits` 的线程跑在用这些上限新建的宿主 Worker 里，超出时线程单独结束，父线程收到 `ERR_WORKER_OUT_OF_MEMORY`；浏览器里只能报告这些值。
+- 差异：不是独立的 V8 isolate 的那些东西做不了（`getHeapSnapshot`、CPU/堆 profile、`v8.getHeapStatistics` 的真实值）；`SHARE_ENV` 当作复制；`trackUnmanagedFds` 不跟踪被 `terminate()` 掉的线程打开的 fd；每个线程是一个完整的运行时（一个 Worker，约 11 MiB 堆），比 Node 的线程重。
+
+**内存上限**：Wasm 进程的上限是线性内存的最大值，JS 进程的堆和 ArrayBuffer 却在它的 Worker 里，内核看不到。Node.js 宿主下每个进程 Worker 都是带 `resourceLimits` 的 `worker_threads` Worker：`createKernel({ memoryLimitMb })`，默认 2048 MiB（V8 的老生代；ArrayBuffer 不算），0 表示用 V8 的默认值；下限 16 MiB，再小 V8 连快照都反序列化不了，会以致命错误结束整个宿主进程。一个进程超出时宿主报 `ERR_WORKER_OUT_OF_MEMORY`，内核把它当作被 SIGKILL 杀掉的进程（和 Linux 的 OOM killer 一样，shell 里是 137），在它的终端上打印原因；Node 测试的运行器默认给每个进程 1 GiB。浏览器里没有每个 Worker 的上限：Chromium 的每个 Worker 是一个 isolate，有自己的堆上限，但碰到时通常是整个渲染进程（标签页）崩溃，不会只结束那个 Worker；跨源隔离的页面能用 `performance.measureUserAgentSpecificMemory()` 按 Worker 统计内存，但它是异步的、结果要等到下一次 GC，只能事后杀掉超标的进程，挡不住一次分配就吃光内存的程序，所以没有做。
+
+**ES 模块**（`bindings/esm.ts`）：JavaScript 不能从源码造模块记录、再链接到别的记录，所以 `module_wrap` 绑定用 acorn（Node 自带的那份）把每个模块改写成一个生成器函数：参数是依赖的命名空间对象，导出用 getter 登记，序言之后先停一次。整个图链接完、任何模块运行之前，每个模块先跑到这里，于是循环依赖里函数声明已经可用，`let`/`const`/`class` 在暂时性死区里（读它抛 ReferenceError），与 V8 一样；然后按依赖顺序跑完，有顶层 await 的是 async 生成器。导入的名字是活绑定：做一遍作用域分析，把每个引用（嵌套作用域里重新声明的除外）改写成读导出方命名空间的属性。解析、格式判断、CommonJS 互操作、`require(esm)`、`import.meta`、入口都由 Node 自己的 ESM 加载器驱动，和驱动 V8 时一样。差异：CommonJS 的导出名用正则近似 cjs-module-lexer。所有编译的源码里的动态 `import()` 都被改写成 `__h5box_import(引用者, …)`：否则引擎会用宿主自己的加载器解析它——在 Node.js 宿主下那就是宿主的 Node，能 `import('fs')` 拿到宿主的文件系统。
 
 **与宿主隔离**（`src/nodejs/host.ts`）：启动时先取下需要的几样 Web 标准原语（`performance.now`、`crypto.getRandomValues`、`queueMicrotask`、`MessageChannel`、`structuredClone`、`TextEncoder/Decoder`、`URL`、未处理拒绝的通知），然后删掉全局对象上 ECMAScript 以外的所有属性，Node 的 bootstrap 再定义自己的 `process`、`Buffer`、定时器、`console`、`URL`、`fetch`……。Node.js 宿主下（集成测试，每个进程是一个 `worker_threads` Worker）程序看不到宿主的 `process`、`require`、内置模块和文件系统，集成测试检查这一点。
 
@@ -405,45 +415,53 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 ### 能做什么
 
-`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 消息）、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip，经 pako）、`crypto`、`tls`、`https`（见下文“TLS、HTTPS 与 crypto”）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
+`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、活绑定与循环依赖、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 或 advanced 序列化的消息）、`worker_threads`（`Worker`：文件、`eval`、`workerData`、`argv`、`env`、`execArgv`、`resourceLimits`、stdio、`terminate()`、退出码与错误；`MessageChannel`/`MessagePort`：克隆、转移 ArrayBuffer 与 MessagePort、共享 SharedArrayBuffer、`receiveMessageOnPort`；`BroadcastChannel`；线程间 `Atomics.wait`/`notify`）、`v8.serialize`/`deserialize`、`structuredClone`、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip，经 pako）、`crypto`、`tls`、`https`（见下文“TLS、HTTPS 与 crypto”）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
 
 ### 证据
 
-**Node 自己的测试**（`node tools/nodejs/run-node-tests.mjs --areas <领域>`，v26.13.1 的 `test/parallel` 里名字以这 12 个领域开头的全部测试，BusyBox 系统，每个测试一个 node 进程，30 秒超时，Node.js 宿主；通过率不算跳过的）：
+**Node 自己的测试**（`node tools/nodejs/run-node-tests.mjs --areas <领域>`，v26.13.1 的 `test/parallel` 里名字以这些领域开头的全部测试，BusyBox 系统，每个测试一个 node 进程，30 秒超时，Node.js 宿主；通过率不算跳过的）。“之前”是原型（前 12 个领域取自原型的测量，3 路并行；后 6 个领域是本轮开始时用原型的运行时测的），“之后”是本轮结束时（2 路并行，每进程 1 GiB 堆）：
 
-| 领域 | 通过 | 失败 | 跳过 | 通过率 | 主要失败原因 |
+| 领域 | 之前 通过/失败/跳过 | 之前 | 之后 通过/失败/跳过 | 之后 | 之后的主要失败原因 |
 |---|---|---|---|---|---|
-| path | 16 | 0 | 1 | 100% | |
-| events | 8 | 0 | 0 | 100% | |
-| url | 13 | 2 | 0 | 87% | Windows 路径的校验、一处废弃警告 |
-| timers | 52 | 7 | 0 | 88% | V8 调试开关（`%` 内建语法、`--expose-gc`）；promise 化定时器在子进程里的输出；一个 immediate 计数测试超时 |
-| buffer | 56 | 13 | 3 | 81% | `%` 内建语法（3）；`Buffer()` 废弃警告“调用者在不在 node_modules 里”的判断（3）；`MessageChannel` 转移 |
-| util | 21 | 11 | 2 | 66% | `util.inspect` 看不到 V8 内部（Proxy、Promise 状态、模块命名空间）；宿主 V8 的正则（重复命名组）；SIGINT watchdog |
-| stream | 204 | 24 | 0 | 89% | Brotli（5）；测试文件里的 `using`（宿主 V8，4）；JSStream（3）；`Blob`；`--expose-gc` |
-| module | 26 | 6 | 4 | 81% | `RegExp.escape`（宿主 V8）；内置模块的实验开关；改过 `Object.prototype` 之后的健壮性 |
-| net | 123 | 35 | 1 | 78% | worker_threads / `MessageChannel` 传句柄（5）；`BlockList`（3）；`--expose-gc`（3）；内核套接字选项只存不生效（`resetAndDestroy` 的 RST、`SO_REUSEPORT`、`IP_TOS`）；慢速写、节流 |
-| http | 360 | 54 | 2 | 87% | HTTP 解析不如 llhttp 严格（重复 Content-Length、只有 CR 的换行、头部溢出等，约 18）；TLS（`SecureContext`，5）；`--expose-gc`（5）；超时（5） |
-| child-process | 95 | 16 | 3 | 86% | fork 传 socket/server（要 SCM_RIGHTS，6，多为超时）；advanced 序列化（`v8.serialize`，4）；dgram；box 里没有 python3 |
-| fs | 225 | 39 | 14 | 85% | 替换绑定函数来模拟失败的测试（FileHandle 的错误路径，6）；`using`（5）；`readdir` 的 `withFileTypes` 细节（4）；`openAsBlob`、`statfs` 字段、取消进行中的请求 |
-| 合计 | 1199 | 207 | 30 | 85% | 1436 个测试 3 路并行共 8.6 分钟；另有 5 个按 `os.totalmem()` 造几 GB 数据的测试不跑 |
+| path | 16/0/1 | 100% | 16/0/1 | 100% |  |
+| events | 8/0/0 | 100% | 8/0/0 | 100% |  |
+| url | 13/2/0 | 87% | 13/2/0 | 87% | Windows 路径的校验、一处废弃警告 |
+| timers | 52/7/0 | 88% | 52/7/0 | 88% | V8 调试开关（`%` 内建语法、`--expose-gc`）；promise 化定时器在子进程里的输出 |
+| buffer | 56/13/3 | 81% | 56/13/3 | 81% | `%` 内建语法（3）；`Buffer()` 废弃警告“调用者在不在 node_modules 里”的判断（3） |
+| util | 21/11/2 | 66% | 21/11/2 | 66% | `util.inspect` 看不到 V8 内部（Proxy、Promise 状态）；宿主 V8 的正则（重复命名组）；SIGINT watchdog |
+| stream | 204/24/0 | 89% | 205/23/0 | 90% | Brotli（5）；测试文件里的 `using`（宿主 V8，4）；JSStream（3）；`Blob`（2） |
+| module | 26/6/4 | 81% | 26/6/4 | 81% | `RegExp.escape`（宿主 V8）；内置模块的实验开关；改过 `Object.prototype` 之后的健壮性 |
+| net | 123/35/1 | 78% | 124/34/1 | 78% | 把 socket、server 传给 worker（要可传递的 TCP 句柄，4）；`BlockList`（3）；`--expose-gc`（3）；只存不生效的套接字选项 |
+| http | 360/54/2 | 87% | 384/30/2 | 93% | TLS（6）；`--expose-gc`（3）；`%` 内建语法（2）；llhttp 的这份 Wasm 构建没有 chunk 扩展回调和宽松头部值；超时 |
+| child-process | 95/16/3 | 86% | 98/13/3 | 88% | fork 传 socket/server（要 SCM_RIGHTS，多为超时，6）；dgram；box 里没有 python3 |
+| fs | 225/39/14 | 85% | 226/38/14 | 86% | 替换绑定函数来模拟失败的测试（FileHandle 的错误路径）；`using`（5）；`readdir` 的 `withFileTypes` 细节；`openAsBlob`、`statfs` 字段 |
+| worker | 3/137/3 | 2% | 106/34/3 | 76% | V8 内部（堆快照、CPU/堆 profile、`--expose-gc`）；http2 与 JSStream（4）；vm 上下文；async_hooks 不报告句柄；`SHARE_ENV`、`trackUnmanagedFds` |
+| zlib | 33/56/0 | 37% | 33/56/0 | 37% | Brotli（19）；`using`（10）；Zstandard（8）；ZIP 归档 API 的实验警告 |
+| readline | 21/0/0 | 100% | 21/0/0 | 100% |  |
+| dns | 14/18/0 | 44% | 14/18/0 | 44% | dgram（11：Node 的测试用 UDP 假服务器）；`resolve*` 没有 |
+| vm | 27/73/0 | 27% | 27/73/0 | 27% | 新上下文只是近似（`with`）；`vm.SourceTextModule`（vm 模块）；对原始值 contextify（“Invalid value used as weak map key”） |
+| cluster | 56/22/5 | 72% | 57/21/5 | 73% | 超时（14：传递句柄要 SCM_RIGHTS）；dgram（4） |
+| 合计 | 1353/513/38 | 73% | 1487/379/38 | 80% | 1904 个测试 2 路并行约 18 分钟；另有 5 个按 `os.totalmem()` 造几 GB 数据的测试不跑。前 12 个领域：85% → 87% |
 
-失败里有一类是测试宿主的问题：集成测试和这个运行器跑在 Node 22 上（V8 12.4），它缺 `using`、`RegExp.escape`、重复命名捕获组，Chromium 里没有这些问题。另一类要 V8 的调试开关（`--allow-natives-syntax`、`--expose-gc`），JavaScript 里做不到。fs 区的数字是加上 `fs.watch` 之后重跑的，其余领域跑在那之前（之后的改动只涉及 fs 绑定和断言消息）。
+失败里有一类是测试宿主的问题：集成测试和这个运行器跑在 Node 22 上（V8 12.4），它缺 `using`、`RegExp.escape`、重复命名捕获组，Chromium 里没有这些问题（表里的 `SyntaxError: Unexpected identifier` 多半是 `using`）。另一类要 V8 的调试开关（`--allow-natives-syntax`、`--expose-gc`）或 V8 的内部（堆快照、profile、promise hook），JavaScript 里做不到。
 
-**真实程序**（BusyBox 系统，Node.js 宿主）：
+**真实程序**（Node.js 宿主；这一轮测的时候 TLS 还没合入，包是在宿主上用 npm 取下后拷进 box 的；box 里的 npm 现在能直接从真实 registry 安装，见下文“TLS、HTTPS 与 crypto”的证据）：
 
-- `npm --version`（Node 26.13.1 自带的 npm 11.20.0）：通过，0.6 秒。
-- `npm install tiny-pkg --registry http://127.0.0.1:4873/`：通过，1.3 秒。registry 本身是 box 里另一个 node 进程；npm 取 packument 和 tarball、校验 sha512 integrity、解压、写 `package.json`，装好的包能 `require`。npm 11 用 `import('chalk')` 等 ES 模块，没有 ES 模块它连 `--version` 都过不了。
-- Express 5.3：`app.get`/`app.post`/`express.json()`/404 全部正常，客户端用的是 box 里的 `fetch()`。
-- TypeScript 5.9 的 `tsc`：`--version` 0.8 秒；编译一个文件 1.9 秒，产物能运行；类型错误照常报告（退出码 2）。
-- 没试的：Vite、Next.js、esbuild、Rollup 4 等依赖原生二进制或 worker_threads 的工具。
+- piscina 4.9（worker 池；worker 里用 `Atomics.wait` 加 `receiveMessageOnPort` 取任务）：16 个数质数的任务，320000 以下 27608 个，0.7 秒。为它补了 `perf_hooks.createHistogram()`。
+- tinypool 2.2（vitest 用的池，ES 模块）：通过，0.5 秒。
+- synckit 0.12（同步调用 ES 模块 worker：`Atomics.wait` 加 `receiveMessageOnPort`）：通过，两次调用连 worker 启动 0.3 秒。它的预加载路径写在 NODE_OPTIONS 的双引号里，为此照 Node 的规则解析 NODE_OPTIONS。
+- terser 5.51：通过，0.4 秒。prettier 3.10（ES 模块、动态加载插件）：通过，0.9 秒。
+- Rollup 4.68 的 WebAssembly 版（@rollup/wasm-node）：打包两个模块并摇树，0.5 秒。
+- esbuild 0.28 的 WebAssembly 版（esbuild-wasm，Go 编成 Wasm）：命令行从 stdin 转换 TypeScript 0.33 秒；JS API（`transform()`，以服务方式跑在经管道通信的子进程里）0.66 秒。为它把读管道的异步 `fs.read` 改成先在循环里等可读，原来同步阻塞住了整个子进程。
+- 没试：vitest 本身（要 vite，vite 要 esbuild 的原生二进制或自己接 esbuild-wasm）、jest。
+- 原型已测过的 npm（含从 box 里的 registry 安装）、Express 5、tsc 照常可用（集成测试与原型的记录）。
 
-**数字**（Chromium，`node tests/e2e/nodejs-bench.mjs`）：
+**数字**：
 
-- 运行时包 4357 KiB，gzip 后 1040 KiB（其中 Node 的 lib/ 约 4150 KiB，最大的是 undici 573 KiB、acorn 151 KiB；我们的绑定层约 6250 行 TypeScript）。
-- `node -e 0`：第一次约 200 ms（从镜像读出 4.3 MB 并编译），之后中位数 92 ms（原生 Node 约 40 ms）。
-- `require()` 一棵 100 个模块的树：比 `node -e 0` 多 40 到 75 ms（几次测量），不到 1 ms 一个模块（每个模块一次 open/read/close 加 eval）。
-- 一个空闲 node 进程的 JS 堆（GC 后，DevTools 协议的 `Runtime.getHeapUsage`）：11.2 MiB，此外是 V8 isolate 本身的开销；它不占 Wasm 内存，所以不受每页约 120 个 Wasm 内存的限制。
-- CPU 密集脚本（质数筛加 JSON）：box 里 880 ms，本机原生 Node 836 ms，1.05 倍（几次测量在 0.98 到 1.06 倍之间），即基本同速：用户代码跑在浏览器的 JIT 上。
+- 运行时 4392 KiB，gzip 后 1052 KiB（原型 4357 / 1040 KiB；其中 Node 的 lib/ 约 4150 KiB，最大的是 undici 573 KiB、acorn 151 KiB；运行时约 8800 行 TypeScript）。
+- `node -e 0`：Chromium（`node tests/e2e/nodejs-bench.mjs`）第一次 164 ms、之后中位数 72 ms（66–92；原型的测量是约 200 ms 与 92 ms）；Node.js 宿主下 9 次的中位数从 116 ms 降到 76 ms（同一台机器、同一时段先后测原型与现在的运行时）。省下的是解析 4 MB 字符串字面量（lib/ 改成数据段）；剩下的大头是编译 bootstrap 要的约 120 个内置模块，Node.js 宿主下另有宿主为 `.ts` 的 Worker 脚本做类型剥离的开销。
+- `require()` 一棵 100 个模块的树：比 `node -e 0` 多 32 ms。CPU 密集脚本：box 里 932 ms，本机原生 Node 796 ms（这次 1.17 倍，机器与别的任务共用；原型测得 0.98 到 1.06 倍）。
+- worker 线程：从 `new Worker()` 到 `online`，Chromium 中位数 67 ms（61–89），Node.js 宿主下约 70–85 ms；消息往返（经 parentPort 回显，1000 次的平均）Chromium 282 µs、Node.js 宿主约 315 µs；同步往返（`Atomics.wait` 加 `receiveMessageOnPort`）Chromium 128 µs、Node.js 宿主约 155 µs。每个线程都是一个完整的运行时：Chromium 里一个空闲线程的 JS 堆（GC 后）7.4–8.0 MiB，与一个空闲的 node 进程相同，此外是 Worker 和 isolate 本身的开销；Node 的线程共享进程的很多东西，要轻得多。
 
 ### TLS、HTTPS 与 crypto
 
@@ -455,9 +473,15 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **TLS**（`bindings/tls.ts`）：`SecureContext` 收下 CA、证书链、私钥、协议版本、套件与曲线；`TLSWrap` 接管下面的 TCP 或管道句柄（换掉它的 `onread`，Node 的 TLSWrap 也是把自己挂成下层流的监听者）：socket 读到的密文喂给 Mbed TLS，Mbed TLS 产生的记录写回 socket，明文经同一个 `streamBaseState` 交给 TLSSocket；每个连接一份 `mbedtls_ssl_config`（ALPN、验证模式、SNI 都是按连接的）。服务器先自己解析 ClientHello（`parseClientHello`），Node 的 `SNICallback`、`ALPNCallback`、会话回调可以异步选定 context，再交给 Mbed TLS。和 Node 一样，握手时证书照验，结论事后由 `verifyError()` 给出，错误码按 OpenSSL 的名字（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`、`DEPTH_ZERO_SELF_SIGNED_CERT`、`CERT_HAS_EXPIRED`……），主机名由 lib 的 `checkServerIdentity` 检查；握手失败的错误也用 OpenSSL 的 reason 与 `ERR_SSL_*` 码。支持 TLS 1.2 与 1.3、SNI、ALPN、客户端证书、`rejectUnauthorized`、`ca`/`cert`/`key`/`passphrase`、`getPeerCertificate(true)` 的完整链。没有：会话复用（`session` 事件、ticket）、`exportKeyingMaterial`、重协商、OCSP、PSK、keylog，TLS 1.0/1.1（Mbed TLS 4 没有），以及 JS 流上的 TLS（`JSStream`，例如 `new TLSSocket(duplex)`）。
 
+**握手之后的握手消息**：TLS 1.3 的服务器在握手后发 NewSessionTicket（OpenSSL 和各大站点都发，常与第一个响应在同一段里）。Mbed TLS 分两步处理：碰到它的那次调用返回 `WANT_READ` 并把状态机停在“待处理”，下一次调用（读或写）才处理它，返回 `RECEIVED_NEW_SESSION_TICKET`，这一次什么也没读、什么也没写。在套接字上工作的调用方会发现套接字仍可读而再调一次；这里对端发来的字节已全部在内存缓冲里，没有什么能把调用方带回来，所以 `nt_conn_read` 只要有进展（消耗了输入，或状态机动了）就继续读，`nt_conn_write` 碰到刚处理完的票据就重试。这个库自己的服务器不发票据，所以测试里专门有一组对原生 Node（OpenSSL）服务器的用例。
+
+**不提供 HTTP/2**：运行时没有 HTTP/2，客户端的 ALPN 列表里去掉 `h2`，同时支持两者的服务器于是选 HTTP/1.1（`fetch` 两个都提供，选中 `h2` 就会走进没有实现的 `http2`）。
+
 **根证书**：用 box 的 CA 证书包 `/etc/ssl/certs/ca-certificates.crt`（`SSL_CERT_FILE` 可改），再加 `NODE_EXTRA_CA_CERTS`；`tls.rootCertificates` 和 `getCACertificates('bundled')` 返回的也是它。不内置 Node 自己的列表，理由：两者同源（Mozilla 的列表，curl 发布的那份就是从它抽出来的）；整个 box 只有一个信任库，curl、git、Python 和 node 看到的一样，在 box 里改一处（比如加公司的 CA）全都生效；运行时不必多带 200 KiB。代价：box 里没有这个文件时只能用 `ca` 或 `NODE_EXTRA_CA_CERTS`，与 curl 相同。
 
-**证据**：`tests/integration/nodejs-tls.test.ts` 把 box 里的结果和本机 Node（OpenSSL）对照：对方加密的、签名的这边解密、验证，反之亦然（AES-GCM/CBC/CTR/ECB/CCM、ChaCha20-Poly1305、RSA PKCS#1/PSS、ECDSA P-256/P-384、Ed25519、加密 PKCS#8、旧式加密 PEM、JWK、ECDH、X25519、HKDF、PBKDF2、scrypt、OAEP）；同一张证书的 `X509Certificate` 字段与旧式对象和 OpenSSL 的逐项相同。HTTPS：`https.get` 与 `fetch` 到盒外的 HTTPS 测试服务器（`http-box.ts` 的 `outsideServers`）对的 CA 通过、错的 CA 得到 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`、错的名字得到 `ERR_TLS_CERT_ALTNAME_INVALID`，16 MiB 上传下载；box 里的 `https.createServer` 被 box 里的 curl（Mbed TLS）、Python（OpenSSL）和 node 客户端带验证访问，流式响应；npm 从 HTTPS registry 安装包（`NODE_EXTRA_CA_CERTS`）。浏览器步骤 `tests/e2e/steps/55-nodejs-tls.mjs` 在 Chromium 里做同样的事（盒外服务器经 Wisp 网关）。单元测试 `tests/unit/nodejs-tls.test.ts`：DER/PEM、密钥格式、证书字段、ClientHello 解析，以及库里两个连接在内存中的 TLS 1.3/1.2 握手。
+**证据**：`tests/integration/nodejs-tls.test.ts` 把 box 里的结果和本机 Node（OpenSSL）对照：对方加密的、签名的这边解密、验证，反之亦然（AES-GCM/CBC/CTR/ECB/CCM、ChaCha20-Poly1305、RSA PKCS#1/PSS、ECDSA P-256/P-384、Ed25519、加密 PKCS#8、旧式加密 PEM、JWK、ECDH、X25519、HKDF、PBKDF2、scrypt、OAEP）；同一张证书的 `X509Certificate` 字段与旧式对象和 OpenSSL 的逐项相同。HTTPS：`https.get` 与 `fetch` 到盒外的 HTTPS 测试服务器（`http-box.ts` 的 `outsideServers`）对的 CA 通过、错的 CA 得到 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`、错的名字得到 `ERR_TLS_CERT_ALTNAME_INVALID`，16 MiB 上传下载；box 里的 `https.createServer` 被 box 里的 curl（Mbed TLS）、Python（OpenSSL）和 node 客户端带验证访问，流式响应；npm 从 HTTPS registry 安装包（`NODE_EXTRA_CA_CERTS`）；对宿主上原生 Node（OpenSSL）的服务器：握手后带会话票据的保持连接与关闭的连接、1 MiB、握手后隔一会儿才写的请求，以及同时提供 HTTP/2 的服务器。浏览器步骤 `tests/e2e/steps/55-nodejs-tls.mjs` 在 Chromium 里做同样的事（盒外服务器经 Wisp 网关）。单元测试 `tests/unit/nodejs-tls.test.ts`：DER/PEM、密钥格式、证书字段、ClientHello 解析，以及库里两个连接在内存中的 TLS 1.3/1.2 握手。
+
+**对真实站点**（手工，不在自动测试里；一台没有 TLS 拦截的机器，box 在 Node 宿主下经 Wisp 网关出网，根证书是镜像里的 Mozilla 列表）：`https.get` 访问 example.com、registry.npmjs.org、pypi.org、github.com、www.google.com、www.cloudflare.com 都校验通过（TLS 1.3，npm registry 是 1.2）；badssl.com 的错主机名、过期、自签、不可信根分别得到 `ERR_TLS_CERT_ALTNAME_INVALID`、`CERT_HAS_EXPIRED`、`DEPTH_ZERO_SELF_SIGNED_CERT`、`SELF_SIGNED_CERT_IN_CHAIN`；`npm install is-number` 约 2 秒，`npm install express`（65 个包）约 4 秒，装出的 Express 应用能响应请求。上面两条（会话票据、HTTP/2）就是这次验证发现的：仓库里的测试服务器都是 Mbed TLS，不发票据、没有 HTTP/2、不用 Brotli，与真实站点差在这三处。`fetch` 对 https 默认声明 `accept-encoding: br`，在 zlib 有 Brotli 之前，对回 Brotli 的站点会失败。
 
 真实 registry：直连后端（信任这个容器出网代理的 CA），`npm install is-number` 2.9 秒，`npm install express`（65 个包）4.8 秒，装好的包能 `require`。
 
@@ -482,25 +506,26 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 缺口、办法与估算
 
-估算的单位是“份”：2026-11-16 之前本项目的全部工作（内核与文件系统、进程、信号、终端、套接字、进程运行时、fork/setjmp、公共 API、演示页及其测试）。这个原型约 0.2 份。
+估算的单位是“份”：2026-11-16 之前本项目的全部工作（内核与文件系统、进程、信号、终端、套接字、进程运行时、fork/setjmp、公共 API、演示页及其测试）。原型约 0.2 份，这一轮约 0.15 份。
 
 | 领域 | 现状 | 办法与库 | 风险 | 估算 |
 |---|---|---|---|---|
 | crypto | 大部分可用（见上文“TLS、HTTPS 与 crypto”）；缺经典 DH、DSA、Ed448/X448、PQC、PKCS#12、素数 | DH 与素数用 Mbed TLS 的 bignum 导出；Ed448/X448 用 noble-curves；PKCS#12 在 JS 里解析、PBE 交给 PSA | 低中：剩下的多是少用的算法和 OpenSSL 的错误细节 | 0.1 |
 | tls / https | 可用（客户端与服务器、TLS 1.2/1.3、SNI、ALPN、验证；npm 可经 HTTPS 安装） | 会话复用（`mbedtls_ssl_session_save/load`、服务器的 ticket）、JS 流上的 TLS（`JSStream`）、`exportKeyingMaterial` | 中：会话复用影响 https.Agent 的握手次数 | 0.05 |
-| zlib | deflate/gzip 可用（pako）；没有 Brotli、Zstandard | Brotli 用 google/brotli 的 JS 解码器加 Wasm 编码器，Zstandard 用 zstd 编成 Wasm（BSD） | 低 | 0.05 |
-| worker_threads | 没有 | 内核给脚本镜像开线程（`spawnThread` 用新的 Worker 跑同一程序），MessagePort 用宿主的 MessageChannel 转接，`SharedArrayBuffer` 天然可用 | 中：Worker 数量上限、退出语义 | 0.2 |
-| vm | `runInThisContext` 可用；新上下文用 `with` 近似 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
-| ES 模块 | 可用（源码改写） | 做作用域分析，把导入的名字改写成命名空间属性读，得到活绑定；`module.register` 加载钩子要 worker_threads | 中 | 0.1 |
-| dns | `lookup` 可用；`resolve*` 没有 | JS 写 DNS 客户端；box 的 DNS 只给替身地址，真实记录要网关开 UDP 或 DoH | 低 | 0.05 |
-| dgram | 没有 | `udp_wrap` 接内核的 UDP 套接字（box 内已可用）；出站 UDP 要 Wisp 的 UDP 流和网关放行 | 低（绑定）/ 中（网络） | 0.05 |
+| zlib | deflate/gzip 可用（pako）；没有 Brotli（19 个测试）、Zstandard（8 个） | Brotli 用 google/brotli 编成 Wasm（MIT），Zstandard 用 zstd 编成 Wasm（BSD），接 `BrotliEncoder`/`ZstdCompress` 绑定 | 低 | 0.05 |
+| worker_threads | 可用（见上），Node 测试 76% | 剩下的多是 V8 内部（堆快照、profile、`--expose-gc`）、http2、JSStream；`SHARE_ENV` 可用共享内存里的环境表做 | 低 | 0.03 |
+| vm | `runInThisContext` 可用；新上下文用 `with` 近似；`vm.SourceTextModule` 没有 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
+| ES 模块 | 可用，活绑定 | `module.register` 的加载钩子（要钩子线程，worker_threads 已有） | 低 | 0.03 |
+| dns | `lookup` 可用；`resolve*` 没有；Node 的 dns 测试大多用 dgram 做假服务器 | 先做 dgram，再用 JS 写 DNS 客户端接 `cares_wrap`；真实记录要网关开 UDP 或 DoH | 低 | 0.05 |
+| dgram | 没有（dns 11 个、cluster 4 个测试因此失败） | `udp_wrap` 接内核的 UDP 套接字（box 内已可用）；出站 UDP 要 Wisp 的 UDP 流和网关放行 | 低（绑定）/ 中（网络） | 0.05 |
 | http2 | 没有（常量已有，模块能加载） | nghttp2 编成 Wasm（MIT），或 JS 实现 | 高：协议面大 | 0.25 |
-| fs.watch | 可用（`FSEvent` 接内核的 inotify，`recursive` 由 Node 的 lib 自己展开，与 Linux 上相同） | 剩下 `watchFile` 的轮询细节 | 低 | 0.01 |
-| fork 与 IPC | `fork()` 与 JSON 消息可用（IPC 是 socketpair） | 传递句柄（socket、server）要 SCM_RIGHTS；advanced 序列化要 V8 的值序列化格式，可用 JS 实现 | 低中 | 0.05 |
+| HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |
+| cluster | 72%：多为传递句柄和 dgram | 内核已有 SCM_RIGHTS（见“进程之间”），绑定接上 `sendto` 的 `rights` 后做 `cluster` 的 round-robin | 低中 | 0.03 |
 | 原生插件 | 不可能（`.node` 是本机代码） | 只能改用 Wasm：N-API 的 Wasm 实现（emnapi，MIT）加用 WALI 工具链编插件 | 高：生态大多只发原生二进制 | 0.3 |
 | inspector | 没有 | 浏览器 DevTools 本就能调试每个进程 Worker；要 `node --inspect` 得自己做一个 CDP 端点 | 中 | 0.1 |
+| 启动 | Node.js 宿主下 `node -e 0` 中位数约 76 ms，浏览器见上 | 剩下的大头是编译 Node 的 lib（每次约 120 个模块）：给常用模块做代码缓存要能把编译结果存下来再喂给引擎，Web 平台上只有经 HTTP 缓存或 Service Worker 的脚本 URL 能享受 Chromium 的代码缓存 | 中 | 0.05 |
 
-另有几处是引擎层面的限制，只能近似：微任务不能同步排空（见上；Node 的定时器测试里有可见差异）；没有 promise hook 和 continuation-preserved embedder data，所以 `AsyncLocalStorage` 跨 `await` 不传递；`util.inspect` 看不到 Promise 状态、Proxy 目标和 Map 迭代器内容；没有 V8 的值序列化（`v8.serialize`、`structuredClone` 用宿主的）。内存也不归内核管：Wasm 进程的上限是线性内存的最大值，node 进程的 JS 堆和 ArrayBuffer 在它的 Worker 里，内核看不到也限不住（跑 Node 测试时，一个比较大 Buffer 失败的测试让 assert 的 diff 吃掉十几 GB，宿主进程被 OOM 杀掉）；Node.js 宿主下可以给 Worker 设 `resourceLimits`，浏览器里只有整个标签页的上限。性能上，启动的大头是编译 Node 的 lib：把运行时作为真正的脚本 URL 交给 Worker（`importScripts`），Chromium 会缓存编译结果，预计能把 92 ms 降一半以上，另外可以只给常用模块做快照式预求值。
+另有几处是引擎层面的限制，只能近似：微任务不能同步排空（见上；Node 的定时器测试里有可见差异）；没有 promise hook 和 continuation-preserved embedder data，所以 `AsyncLocalStorage` 跨 `await` 不传递；`util.inspect` 看不到 Promise 状态、Proxy 目标和 Map 迭代器内容；async_hooks 不报告句柄的创建，`why-is-node-running` 一类工具看不到它们。
 
 **与其他做法比较**：
 
@@ -510,4 +535,4 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 建议
 
-照这条路继续。用不改的 Node `lib/` 加自己的绑定，原型已经跑通 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，CPU 速度与原生相同，Node 自己的测试在所测领域通过约 85%；缺的部分都能列出具体办法，大多是把现成的 C 库（Mbed TLS、nghttp2、zstd）用已有的工具链编成 Wasm，或接上内核已有的功能（UDP、线程；`fs.watch` 已这样接上了 inotify）。下一步按价值排序：TLS/https（npm 访问真实 registry 的前提）与完整 crypto、worker_threads、启动性能、ES 模块活绑定、JS 进程的内存上限，再把 Node 测试的通过率往上推。把这些做到“npm install 真实依赖、跑常见框架的开发服务器”的程度，估计还要 1.5 到 2 份，其中 Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具还要它们的 Wasm 版本。
+照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完。下一步按价值排序：Brotli（`fetch` 访问真实 HTTPS 站点的前提，见下）、dgram 与 `dns.resolve*`、TLS 会话复用、Zstandard、HTTP/2。Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具，要用它们的 Wasm 版（esbuild-wasm、@rollup/wasm-node 已经能跑），或者等这些项目的 Wasm 构建成熟。

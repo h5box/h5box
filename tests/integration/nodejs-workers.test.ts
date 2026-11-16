@@ -1,0 +1,240 @@
+// worker_threads in the experimental Node.js runtime: threads of a box
+// process in workers of their own, messages through shared rings and the
+// host, the kernel's thread_create and thread_kill, heap limits. Skips itself
+// without demo/apps/node.jsexe.
+
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { boot, hasNode, type TestKernel } from './helpers.ts';
+
+const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
+
+describe('Node.js runtime: worker_threads', { skip }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+  });
+  after(() => t.stop());
+
+  /** Runs `script` (a CommonJS module at /tmp/<name>) with node; resolves with its output. */
+  const run = async (name: string, script: string, args: string[] = []) => {
+    t.kernel.writeFile(`/tmp/${name}`, script, 0o644);
+    const r = await t.exec(['/usr/bin/node', ...args, `/tmp/${name}`], { cwd: '/tmp' });
+    assert.equal(r.stderr, '');
+    assert.equal(r.code, 0);
+    return r.stdout;
+  };
+
+  it('starts workers from a file and from code, with their data, argv, env and execArgv', async () => {
+    const out = await run(
+      'start.js',
+      `const { Worker, isMainThread, parentPort, workerData, threadId } = require('worker_threads');
+      const { once } = require('events');
+      if (!isMainThread) {
+        parentPort.postMessage({ data: workerData, threadId, argv: process.argv.slice(2), env: process.env.ONLY, file: process.argv[1] });
+      } else (async () => {
+        const w = new Worker(__filename, { workerData: { n: [1, 2n, new Map([[1, new Set(['s'])]])] }, argv: ['a', 2], env: { ONLY: 'yes' } });
+        const [m] = await once(w, 'message');
+        console.log(m.data.n[1] === 2n, m.data.n[2].get(1).has('s'), m.threadId === w.threadId, m.argv.join(), m.env, m.file);
+        console.log('exit', (await once(w, 'exit'))[0], process.env.ONLY);
+        const e = new Worker('require("worker_threads").parentPort.postMessage([process.execArgv, require("worker_threads").isMainThread, process.pid])', { eval: true, execArgv: ['--no-warnings'] });
+        const [[execArgv, main, pid]] = await once(e, 'message');
+        console.log(execArgv.join(), main, pid === process.pid);
+      })();`,
+    );
+    assert.equal(out, 'true true true a,2 yes /tmp/start.js\nexit 0 undefined\n--no-warnings false true\n');
+  });
+
+  it('shares descriptors, the working directory and memory with the process', async () => {
+    const out = await run(
+      'share.js',
+      `const { Worker } = require('worker_threads');
+      const fs = require('fs');
+      const fd = fs.openSync('/tmp/shared.txt', 'w');
+      fs.writeSync(fd, 'main;');
+      const sab = new SharedArrayBuffer(4);
+      const w = new Worker('const { workerData: { fd, sab } } = require("worker_threads"); require("fs").writeSync(fd, "worker " + process.cwd() + ";"); Atomics.add(new Int32Array(sab), 0, 41);', { eval: true, workerData: { fd, sab } });
+      w.on('exit', () => {
+        fs.closeSync(fd);
+        console.log(fs.readFileSync('/tmp/shared.txt', 'utf8'), new Int32Array(sab)[0] + 1);
+      });`,
+    );
+    assert.equal(out, 'main;worker /tmp; 42\n');
+  });
+
+  it('passes ports and shared memory, and answers synchronously (Atomics.wait, receiveMessageOnPort)', async () => {
+    const out = await run(
+      'sync.js',
+      `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const sab = new SharedArrayBuffer(4);
+      const flag = new Int32Array(sab);
+      const { port1, port2 } = new MessageChannel();
+      const w = new Worker(\`
+        const { workerData: { port, sab } } = require('worker_threads');
+        const flag = new Int32Array(sab);
+        port.on('message', ({ id, x }) => {
+          port.postMessage({ id, square: x * x, big: 'z'.repeat(x * 1000) });
+          Atomics.store(flag, 0, 1);
+          Atomics.notify(flag, 0);
+        });\`, { eval: true, workerData: { port: port2, sab }, transferList: [port2] });
+      // Calls the worker synchronously, as synckit and piscina do: this thread blocks, the reply is taken from the port.
+      const call = (id, x) => {
+        Atomics.store(flag, 0, 0);
+        port1.postMessage({ id, x });
+        if (Atomics.wait(flag, 0, 0, 10000) === 'timed-out') throw new Error('no answer');
+        const { message } = receiveMessageOnPort(port1);
+        return [message.id, message.square, message.big.length];
+      };
+      const answers = [1, 2, 300].map((x, i) => call(i, x).join(':'));
+      console.log(answers.join(' '), receiveMessageOnPort(port1));
+      port1.close();
+      w.unref();`,
+    );
+    assert.equal(out, '0:1:1000 1:4:2000 2:90000:300000 undefined\n');
+  });
+
+  it('clones and transfers what Node does', async () => {
+    const out = await run(
+      'clone.js',
+      `const { MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const v8 = require('v8');
+      const { port1, port2 } = new MessageChannel();
+      const cyclic = { list: [1, , 3], date: new Date(7), re: /x/g, err: new TypeError('bad'), u8: new Uint8Array([9]) };
+      cyclic.self = cyclic;
+      port1.postMessage(cyclic);
+      const got = receiveMessageOnPort(port2).message;
+      console.log(got.self === got, 1 in got.list, got.date.getTime(), got.re.flags, got.err instanceof TypeError, got.err.message, got.u8[0]);
+      const ab = new ArrayBuffer(8);
+      port1.postMessage(ab, [ab]);
+      console.log(ab.byteLength, receiveMessageOnPort(port2).message.byteLength);
+      try { port1.postMessage(() => {}); } catch (e) { console.log(e.name, e.message); }
+      try { port1.postMessage(port2, [port2, port2]); } catch (e) { console.log(e.name, e.message); }
+      const { port1: inner } = new MessageChannel();
+      const moved = structuredClone({ inner }, { transfer: [inner] });
+      console.log(moved.inner !== inner, moved.inner.constructor.name);
+      const round = v8.deserialize(v8.serialize({ buf: Buffer.from('hi'), n: 1n }));
+      console.log(round.buf.toString(), round.n, v8.serialize('x').toString('hex'));
+      moved.inner.close();
+      port1.close();`,
+    );
+    assert.equal(
+      out,
+      'true false 7 g true bad 9\n0 8\nDataCloneError () => {} could not be cloned.\nDataCloneError Transfer list contains duplicate MessagePort\n' +
+        'true MessagePort\nhi 1n ff0f220178\n',
+    );
+  });
+
+  it('reports errors, exit codes, stdio and termination', async () => {
+    const out = await run(
+      'exits.js',
+      `const { Worker } = require('worker_threads');
+      const { once } = require('events');
+      (async () => {
+        const thrower = new Worker('setTimeout(() => { throw new RangeError("deep " + 6 * 7); }, 1)', { eval: true });
+        const [err] = await once(thrower, 'error');
+        console.log(err.constructor.name, err.message, (await once(thrower, 'exit'))[0]);
+        console.log((await once(new Worker('process.exitCode = 9', { eval: true }), 'exit'))[0]);
+        console.log((await once(new Worker('process.exit(7); console.log("never")', { eval: true }), 'exit'))[0]);
+        const loud = new Worker('console.log("out of the worker"); console.error("err of the worker")', { eval: true, stdout: true, stderr: true });
+        let text = '';
+        loud.stdout.on('data', (d) => (text += d));
+        loud.stderr.on('data', (d) => (text += d));
+        await once(loud, 'exit');
+        console.log(JSON.stringify(text));
+        new Worker('console.log("inherited stdout")', { eval: true });
+        const spin = new Worker('require("worker_threads").parentPort.postMessage("go"); for (;;);', { eval: true });
+        await once(spin, 'message');
+        const t0 = Date.now();
+        console.log('terminated', await spin.terminate(), Date.now() - t0 < 5000);
+      })();`,
+    );
+    assert.equal(
+      out.split('\n').sort().join('\n'),
+      ['RangeError deep 42 1', '9', '7', '"out of the worker\\nerr of the worker\\n"', 'inherited stdout', 'terminated 1 true', '']
+        .sort()
+        .join('\n'),
+    );
+  });
+
+  it('runs a pool of workers on CPU work, reporting through ports', async () => {
+    const out = await run(
+      'pool.js',
+      `const { Worker, MessageChannel } = require('worker_threads');
+      const code = \`
+        const { parentPort } = require('worker_threads');
+        parentPort.on('message', ({ port, from, to }) => {
+          let count = 0;
+          for (let n = Math.max(from, 2); n < to; n++) {
+            let prime = true;
+            for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+            if (prime) count++;
+          }
+          port.postMessage(count);
+          port.close();
+        });\`;
+      const workers = Array.from({ length: 4 }, () => new Worker(code, { eval: true }));
+      const chunks = Array.from({ length: 8 }, (_, i) => [i * 25000, (i + 1) * 25000]);
+      Promise.all(chunks.map(([from, to], i) => new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.once('message', resolve);
+        workers[i % 4].postMessage({ port: port2, from, to }, [port2]);
+      }))).then((counts) => {
+        console.log(counts.reduce((a, b) => a + b), counts.length);
+        return Promise.all(workers.map((w) => w.terminate()));
+      });`,
+    );
+    assert.equal(out, '17984 8\n');
+  });
+
+  it('wakes threads with Atomics.notify and carries BroadcastChannel messages', async () => {
+    const out = await run(
+      'atomics.js',
+      `const { Worker, BroadcastChannel } = require('worker_threads');
+      const sab = new SharedArrayBuffer(8);
+      const cell = new Int32Array(sab);
+      const w = new Worker(\`
+        const { workerData: cell, BroadcastChannel } = require('worker_threads');
+        Atomics.wait(cell, 0, 0);
+        Atomics.store(cell, 1, Atomics.load(cell, 0) * 2);
+        Atomics.notify(cell, 1);
+        const bc = new BroadcastChannel('news');
+        bc.onmessage = (e) => { bc.postMessage('ack ' + e.data); bc.close(); };
+        require('worker_threads').parentPort.postMessage('listening');\`, { eval: true, workerData: cell });
+      setTimeout(() => {
+        Atomics.store(cell, 0, 21);
+        Atomics.notify(cell, 0);
+        Atomics.wait(cell, 1, 0, 10000);
+        console.log(Atomics.load(cell, 1));
+      }, 20);
+      const bc = new BroadcastChannel('news');
+      bc.onmessage = (e) => { console.log(e.data); bc.close(); };
+      w.once('message', () => bc.postMessage('hello'));`,
+    );
+    assert.equal(out, '42\nack hello\n');
+  });
+
+  it('ends a worker over its heap limit, and kills a process over the box memory limit', async () => {
+    const out = await run(
+      'oom.js',
+      `const { Worker } = require('worker_threads');
+      const w = new Worker('const keep = []; for (;;) keep.push(new Array(1e5).fill({}));', { eval: true, resourceLimits: { maxOldGenerationSizeMb: 64 } });
+      console.log(JSON.stringify(w.resourceLimits));
+      w.on('error', (e) => console.log(e.code, e.message));
+      w.on('exit', (code) => console.log('exit', code));`,
+    );
+    assert.equal(
+      out,
+      '{"maxYoungGenerationSizeMb":48,"maxOldGenerationSizeMb":64,"codeRangeSizeMb":0,"stackSizeMb":4}\n' +
+        'ERR_WORKER_OUT_OF_MEMORY Worker terminated due to reaching memory limit: JS heap out of memory\nexit 1\n',
+    );
+    const small = boot({ kernel: { jsExecutables: true, memoryLimitMb: 96 } });
+    try {
+      small.kernel.writeFile('/tmp/grow.js', 'const keep = []; for (;;) keep.push(new Array(1e5).fill({}));', 0o644);
+      const r = await small.exec(['/usr/bin/node', '/tmp/grow.js']);
+      assert.equal(r.signal, 9);
+      assert.match(r.stderr + small.logs.join('\n'), /out of memory/);
+    } finally {
+      small.stop();
+    }
+  });
+});

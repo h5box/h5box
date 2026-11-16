@@ -11,6 +11,7 @@ import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { bytes, decodeBytes, encodeString, encodingNumber, utf8Decode, utf8Encode } from './buffer.ts';
 import { PROVIDER, concat } from './core.ts';
+import { NATIVE_TRANSFER, type NativeTransfer } from './messaging.ts';
 import { HandleWrap } from './stream.ts';
 
 const kFsStatsFieldsNumber = 18;
@@ -72,6 +73,32 @@ export function createFsBinding(rt: Runtime): Binding {
     }
     const r = req as AnyObject;
     loop.defer(() => (out.ok ? r.oncomplete(null, out.value) : r.oncomplete(out.error)));
+    return undefined;
+  };
+
+  /**
+   * An asynchronous read of a pipe, socket or terminal waits in the loop for
+   * data, then reads: libuv blocks a thread of its pool there, not the loop.
+   * It watches a duplicate, which leaves any stream on the descriptor alone.
+   */
+  const readWhenReady = (fd: number, req: unknown, fn: () => unknown): unknown => {
+    if (req === undefined || req === null) return fn();
+    const st = sys.call(K.fstat, fd) as KStat | number;
+    const type = typeof st === 'object' ? st.mode & A.S_IFMT : A.S_IFREG;
+    const dup = type === A.S_IFREG || type === A.S_IFDIR ? -1 : sys.n(K.dup, fd);
+    if (dup < 0) return run(req, fn);
+    const ready = (done: (out: Outcome) => void): void => {
+      loop.ref();
+      loop.watch(dup, A.EPOLLIN, () => {
+        loop.watch(dup, 0, () => {});
+        sys.call(K.close, dup);
+        loop.unref();
+        done(outcome(fn));
+      });
+    };
+    if (req === kUsePromises) return new Promise((resolve, reject) => ready((out) => (out.ok ? resolve(out.value) : reject(out.error))));
+    const r = req as AnyObject;
+    ready((out) => (out.ok ? r.oncomplete(null, out.value) : r.oncomplete(out.error)));
     return undefined;
   };
 
@@ -260,6 +287,10 @@ export function createFsBinding(rt: Runtime): Binding {
       this.fd = -1;
       return fd;
     }
+    /** To another thread of the program, which has the same descriptors. */
+    [NATIVE_TRANSFER](): NativeTransfer {
+      return { binding: 'fs', ctor: 'FileHandle', args: [this.releaseFD()] };
+    }
   }
 
   const isBig = (req: unknown, flag: unknown): boolean => !!flag || (req instanceof FSReqCallback && req.bigint);
@@ -286,7 +317,7 @@ export function createFsBinding(rt: Runtime): Binding {
         check(sys.n(K.close, fd), 'close');
       }),
     read: (fd: number, buf: ArrayBufferView, offset: number, length: number, position: number | bigint | null, req?: unknown) =>
-      run(req, () => readInto(fd, bytes(buf), offset, length, position)),
+      readWhenReady(fd, req, () => readInto(fd, bytes(buf), offset, length, position)),
     readBuffers: (fd: number, bufs: ArrayBufferView[], position: number | null, req?: unknown) =>
       run(req, () => {
         let total = 0;

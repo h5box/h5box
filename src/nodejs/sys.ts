@@ -114,11 +114,17 @@ export class Sys {
     }
   }
 
-  /** Makes the wait_events call in progress, if any, return now. */
+  /**
+   * Makes the wait_events call in progress, if any, return now. The doorbell
+   * rings too: without it the kernel took up to ~150 ms (Node.js and Chromium
+   * alike) to see a cancel its loop had no other reason to look at.
+   */
   cancelWait(): void {
     if (!this.pending || this.pending.done) return;
     Atomics.store(this.hdr, CH_CANCEL, 1);
     Atomics.notify(this.hdr, CH_CANCEL);
+    Atomics.add(this.doorbell, 0, 1);
+    Atomics.notify(this.doorbell, 0);
   }
 
   /** A call whose only successful result is a number. */

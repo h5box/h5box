@@ -1,12 +1,14 @@
 // Pure parts of the experimental Node.js runtime (src/nodejs): the command
 // line, string encodings and the string decoder, URL components, CommonJS
-// export detection, libuv error names.
+// export detection, libuv error names, V8's serialization format.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import v8 from 'node:v8';
 import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeString } from '../../src/nodejs/bindings/buffer.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
 import { cjsExports } from '../../src/nodejs/bindings/modules.ts';
+import { ValueDeserializer, ValueSerializer } from '../../src/nodejs/bindings/serdes.ts';
 import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
@@ -125,5 +127,71 @@ describe('Node.js runtime: URL components and module metadata', () => {
     assert.equal(errname(-2), 'ENOENT');
     assert.equal(errname(-4095), 'EOF');
     assert.equal(errmessage(-98), 'address already in use');
+  });
+});
+
+describe('Node.js runtime: V8 serialization format', () => {
+  const plain = {
+    isHostObject: () => false,
+    writeHostObject: () => assert.fail('no host objects'),
+    sharedArrayBufferId: () => assert.fail('no shared buffers'),
+    cloneError: (message: string) => new Error(message),
+  };
+  const ours = (value: unknown): Buffer => {
+    const ser = new ValueSerializer(plain);
+    ser.writeHeader();
+    ser.writeValue(value);
+    return Buffer.from(ser.release());
+  };
+  const host = (value: unknown): Buffer => {
+    const ser = new v8.Serializer();
+    ser.writeHeader();
+    ser.writeValue(value);
+    return ser.releaseBuffer();
+  };
+  const read = (bytes: Uint8Array): unknown => {
+    const des = new ValueDeserializer(bytes, { readHostObject: () => assert.fail('no host objects') });
+    des.readHeader();
+    return des.readValue();
+  };
+
+  it('writes what V8 writes', () => {
+    const shared = { s: 'x' };
+    const sparse: unknown[] = [1, , 3];
+    const values = [
+      undefined, null, true, false, 0, -1, 2 ** 31, -0, 1.5, NaN, 2n ** 70n, -(2n ** 64n), 0n, 'latin1 ÿ', 'two-byte ☃',
+      [1, 'a', [2]], sparse, Object.assign([1, 2], { extra: true }), { a: 1, b: { c: [shared, shared] }, 7: 'index' },
+      new Date(0), /a+b/giu, new Map<unknown, unknown>([[1, 'one'], ['k', { v: 2 }]]), new Set([1, 'x']),
+      Object(1), Object('s'), Object(true), Object(5n), new Uint8Array([1, 2, 3]), new DataView(new ArrayBuffer(4), 1, 2),
+      new Float64Array([1.5, -2]), new ArrayBuffer(3),
+    ];
+    for (const v of values) assert.deepEqual(ours(v), host(v), String(v));
+  });
+
+  it('reads what V8 writes', () => {
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+    const views = new Uint8Array([5, 6, 7, 8]);
+    const values = [
+      { a: [1, 2n, 'é☃'], m: new Map([[1, new Set([2])]]), d: new Date(5), r: /x/y }, cyclic,
+      { buf: views, half: views.subarray(2), wide: new Int16Array(views.buffer, 0, 1) }, [1, , 'hole'],
+    ];
+    for (const v of values) {
+      assert.deepEqual(read(host(v)), v);
+      assert.deepEqual(read(ours(v)), v);
+    }
+    const back = read(host({ buf: views, half: views.subarray(2) })) as { buf: Uint8Array; half: Uint8Array };
+    assert.equal(back.buf.buffer, back.half.buffer);
+  });
+
+  it('carries errors and refuses what cannot be cloned', () => {
+    const err = Object.assign(new RangeError('out', { cause: 'why' }), { code: 'X' });
+    const copy = read(ours(err)) as RangeError;
+    assert.ok(copy instanceof RangeError);
+    assert.deepEqual([copy.message, copy.cause, copy.stack], ['out', 'why', err.stack]);
+    assert.deepEqual(read(host(err)), copy);
+    assert.throws(() => ours(() => 1), /could not be cloned/);
+    assert.throws(() => ours(Symbol('s')), /Symbol\(s\) could not be cloned/);
+    assert.throws(() => ours(Promise.resolve()), /#<Promise> could not be cloned/);
   });
 });

@@ -12,14 +12,135 @@
 //   its channel header and notifies it: the wait returns at once with the
 //   events ready by then, possibly none. Signals interrupt it with EINTR, as
 //   they do epoll_wait. The caller clears CH_CANCEL before each call.
+//
+// thread_create(limits): starts a thread of the calling JavaScript program
+//   (worker_threads) in a worker of its own, and returns { tid, fd }. The
+//   descriptor (close-on-exec, non-blocking, an eventfd) becomes readable
+//   when the thread has ended, and reads how (shared/thread.ts). With heap limits
+//   (WorkerLimits, or null), the worker is a new one made with them where the
+//   host can; a thread that reaches them ends alone, as THREAD_OUT_OF_MEMORY.
+//
+// thread_kill(tid): ends such a thread of the caller's program at once,
+//   wherever it is (worker_threads' terminate()).
+//
+// Threads hand each other what kernel calls cannot carry (MessagePorts,
+// SharedArrayBuffers) as RelayMessages to the kernel, which passes them on
+// to the thread named, in the same program.
 
+import * as A from '../../shared/abi.ts';
 import { CH_CANCEL } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
+import { THREAD_CRASHED, THREAD_ENDED, THREAD_OUT_OF_MEMORY } from '../../shared/thread.ts';
 import { EpollFile } from '../epoll.ts';
+import { EventFile, u64Bytes } from '../eventfd.ts';
 import type { Kernel } from '../kernel.ts';
+import {
+  WORKER_OUT_OF_MEMORY,
+  type LimitingPlatform,
+  type RelayMessage,
+  type TransferringWorker,
+  type WorkerLike,
+  type WorkerLimits,
+} from '../platform.ts';
+import type { Task } from '../task.ts';
 import { sleepOn } from '../wait.ts';
+
+const LIMIT_KEYS = ['maxOldGenerationSizeMb', 'maxYoungGenerationSizeMb', 'codeRangeSizeMb', 'stackSizeMb'] as const;
+
+function checkLimits(limits: unknown): WorkerLimits | null {
+  if (limits === null) return null;
+  if (typeof limits !== 'object') throw new KError(E.INVAL);
+  const out: WorkerLimits = {};
+  for (const key of LIMIT_KEYS) {
+    const v = (limits as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !(v > 0)) throw new KError(E.INVAL);
+    out[key] = v;
+  }
+  return out;
+}
+
+function isRelay(data: unknown): data is RelayMessage {
+  return typeof data === 'object' && data !== null && (data as RelayMessage).type === 'relay';
+}
+
+/**
+ * Every process worker, as the kernel sees it: relays messages between the
+ * threads of a program, ends a thread made by thread_create alone when it
+ * fails, and turns a worker that ran out of memory into a process killed
+ * with SIGKILL, as Linux's OOM killer does.
+ */
+class ProcessWorker implements TransferringWorker {
+  onmessage: ((data: unknown) => void) | null = null;
+  onerror: ((error: unknown) => void) | null = null;
+  /** The thread in this worker, known once it has created a thread or is one. */
+  task: Task | null = null;
+  /** For a thread made by thread_create: tells its creator how it ended. */
+  ended: ((how: number) => void) | null = null;
+  private readonly k: Kernel;
+  private readonly inner: WorkerLike;
+
+  constructor(k: Kernel, inner: WorkerLike) {
+    this.k = k;
+    this.inner = inner;
+    inner.onmessage = (data) => {
+      if (isRelay(data)) this.relay(data);
+      else if (this.ended && (data as { type?: string }).type === 'trap') this.fail(THREAD_CRASHED, (data as { message: string }).message);
+      else this.onmessage?.(data);
+    };
+    inner.onerror = (error) => {
+      const message = String((error as Error)?.message ?? error);
+      const oom = (error as { code?: string })?.code === WORKER_OUT_OF_MEMORY;
+      if (this.ended) this.fail(oom ? THREAD_OUT_OF_MEMORY : THREAD_CRASHED, message);
+      else if (oom) this.outOfMemory(message);
+      else this.onerror?.(error);
+    };
+  }
+
+  postMessage(message: unknown, transfer?: Transferable[]): void {
+    (this.inner as TransferringWorker).postMessage(message, transfer);
+  }
+
+  terminate(): void {
+    this.end(THREAD_ENDED);
+    this.inner.terminate();
+  }
+
+  private end(how: number): void {
+    const ended = this.ended;
+    this.ended = null;
+    ended?.(how);
+  }
+
+  private relay(msg: RelayMessage): void {
+    const from = this.task;
+    const to = this.k.tasks.get(msg.tid);
+    if (!from || from.exited || !to || to.proc !== from.proc || !to.worker) return;
+    (to.worker as TransferringWorker).postMessage({ type: 'relay', tid: from.tid, data: msg.data, transfer: msg.transfer }, msg.transfer);
+  }
+
+  /** A thread made by thread_create failed: it ends alone, as a worker thread does in Node.js. */
+  private fail(how: number, message: string): void {
+    const task = this.task;
+    if (!task || task.exited) return;
+    this.k.platform.log('warn', `${task.proc.comm}[${task.proc.pid}] thread ${task.tid}: ${message}`);
+    this.end(how);
+    this.k.exitThread(task, 1);
+  }
+
+  private outOfMemory(message: string): void {
+    let task = this.task;
+    for (const t of this.k.tasks.values()) if (!task && t.worker === this) task = t;
+    if (!task) return this.onerror?.(new Error(message));
+    const proc = task.proc;
+    const text = `${proc.comm || 'process'}[${proc.pid}]: killed: out of memory (${message})\n`;
+    proc.ctty?.write(null, new TextEncoder().encode(text));
+    this.k.platform.log('warn', text.trim());
+    this.k.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
+  }
+}
 
 export interface SpawnRequest {
   path: string;
@@ -64,10 +185,42 @@ function checkRequest(req: SpawnRequest): void {
 
 export function installSpawnSyscalls(k: Kernel): void {
   const h = k.handlers;
+  const platform = k.platform as LimitingPlatform;
+  const create = platform.createProcessWorker.bind(platform);
+  platform.createProcessWorker = (limits?: WorkerLimits) => new ProcessWorker(k, create(limits));
 
   h[K.spawn] = (task, req: SpawnRequest) => {
     checkRequest(req);
     return k.spawnChild(task, req);
+  };
+
+  h[K.thread_create] = (task, limits: unknown) => {
+    const proc = task.proc;
+    if (proc.image?.script === undefined) throw new KError(E.INVAL);
+    const heap = checkLimits(limits);
+    const file = new EventFile(0, A.EFD_NONBLOCK);
+    let fd: number;
+    try {
+      fd = proc.fds.alloc(file, true);
+    } catch (err) {
+      file.ref();
+      file.unref();
+      throw err;
+    }
+    (task.worker as ProcessWorker).task = task;
+    const t = k.spawnScriptThread(task, heap ? platform.createProcessWorker(heap) : null);
+    const worker = t.worker as ProcessWorker;
+    worker.task = t;
+    worker.ended = (how) => void file.write(null, u64Bytes(BigInt(how)));
+    return { tid: t.tid, fd };
+  };
+
+  h[K.thread_kill] = (task, tid: number) => {
+    const target = k.tasks.get(tid);
+    if (!target || target.proc !== task.proc) throw new KError(E.SRCH);
+    if (target === task || !(target.worker as ProcessWorker | null)?.ended) throw new KError(E.INVAL);
+    k.exitThread(target, 1);
+    return 0;
   };
 
   h[K.wait_events] = async (task, epfd: number, max: number, timeoutMs: number) => {
@@ -77,8 +230,9 @@ export function installSpawnSyscalls(k: Kernel): void {
     const hdr = task.server!.channel.hdr;
     const deadline = timeoutMs < 0 ? Infinity : performance.now() + timeoutMs;
     let done = false;
-    let cancelled = Atomics.load(hdr, CH_CANCEL) !== 0;
     const cancel = Atomics.waitAsync(hdr, CH_CANCEL, 0);
+    // Not waiting means the word was set already: cancelled before it started.
+    let cancelled = !cancel.async || Atomics.load(hdr, CH_CANCEL) !== 0;
     if (cancel.async) {
       void cancel.value.then(() => {
         if (done || Atomics.load(hdr, CH_CANCEL) === 0) return;

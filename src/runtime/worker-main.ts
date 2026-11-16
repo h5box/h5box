@@ -5,15 +5,15 @@
 // program runs, the worker never returns to its event loop: it blocks inside
 // syscalls. Only execve() unwinds back here to pick up the next image.
 
-import type { KernelToWorker, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
+import type { KernelToWorker, RelayMessage, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { ProcessRuntime } from './process.ts';
 // --- nodejs (begin) ---
-import { runScript } from './script.ts';
+import { runScript, type ScriptContext } from './script.ts';
 // --- nodejs (end) ---
 
 export interface WorkerPort {
-  post(message: WorkerToKernel): void;
-  onMessage(callback: (message: KernelToWorker) => void): void;
+  post(message: WorkerToKernel | RelayMessage, transfer?: Transferable[]): void;
+  onMessage(callback: (message: KernelToWorker | RelayMessage) => void): void;
 }
 
 export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
@@ -29,13 +29,27 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   // The thread's channel, kept for an exec into a JavaScript executable.
   let channel: SharedArrayBuffer | null = null;
   let doorbell: SharedArrayBuffer | null = null;
-  const startScript = (msg: StartMessage, script: string): void => {
+  let script: ScriptContext | null = null;
+  const startScript = (msg: StartMessage, source: string): void => {
     try {
       // exec: the previous image's memory is free from now on.
       if (msg.type === 'exec') port.post({ type: 'instantiated' });
       const { pid, tid, argv, env, bootTime } = msg;
-      const log = (message: string): void => port.post({ type: 'log', message });
-      runScript(script, { channel: channel!, doorbell: doorbell!, pid, tid, argv, env, bootTime, cpuCount, log });
+      script = {
+        channel: channel!,
+        doorbell: doorbell!,
+        pid,
+        tid,
+        argv,
+        env,
+        bootTime,
+        cpuCount,
+        log: (message) => port.post({ type: 'log', message }),
+        post: (to, data, transfer) => port.post({ type: 'relay', tid: to, data, transfer }, transfer),
+        onmessage: null,
+        data: '',
+      };
+      runScript(source, script);
     } catch (err) {
       fault(err);
     }
@@ -79,6 +93,12 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
       if (resume) resume();
       return;
     }
+    // --- nodejs (begin) ---
+    if (msg.type === 'relay') {
+      script?.onmessage?.(msg.tid, msg.data);
+      return;
+    }
+    // --- nodejs (end) ---
     void runImage(msg);
   });
 }
