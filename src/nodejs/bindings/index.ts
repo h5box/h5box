@@ -33,6 +33,9 @@ import { createFsBinding, createFsDirBinding, createFsEventBinding } from './fs.
 import { createHttpParserBinding } from './http_parser.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
+// --- node tls (begin) ---
+import { createTlsWrapBinding } from './tls.ts';
+// --- node tls (end) ---
 import { withStandIns } from './standin.ts';
 import {
   createPipeBinding,
@@ -235,17 +238,9 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
         setCallbackFunctions() {},
         nameForErrorCode: (code: number) => `NGHTTP2_ERROR_${code}`,
       }),
-    tls_wrap: () => ({
-      TLSWrap: class TLSWrap {
-        constructor() {
-          throw new Error('TLS is not supported by this runtime yet');
-        }
-      },
-      wrap() {
-        throw new Error('TLS is not supported by this runtime yet');
-      },
-      HAVE_SSL_TRACE: 0,
-    }),
+    // --- node tls (begin) ---
+    tls_wrap: () => createTlsWrapBinding(streams),
+    // --- node tls (end) ---
     js_stream: () => ({
       JSStream: class JSStream {
         constructor() {

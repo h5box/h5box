@@ -605,3 +605,8 @@ export function createStreamWrapBinding(ctx: StreamContext): Binding {
     kLastWriteErr,
   };
 }
+
+// --- node tls (begin) ---
+// TLSWrap (tls.ts) completes write requests the same way.
+export { complete };
+// --- node tls (end) ---

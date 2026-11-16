@@ -195,6 +195,20 @@ Portal 会用明文 HTTP 预览每个监听端口，这样预览到的是页面�
 系统证书包里没有的 CA 都失败（退出码 60），`-k` 放行，TLS 1.2 与 1.3 都能握手。服务器是盒内的 BusyBox httpd
 （CGI 脚本见 `tests/integration/http-fixture.sh`）和它前面的 tlsproxy。
 
+### Node.js 运行时的 TLS 库
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-node-tls.sh out/node-tls   # 同一份 Mbed TLS 4.1.1，另行配置，约 5 秒
+cp out/node-tls/node-tls.wasm demo/apps/node-tls.wasmlib              # 不是程序：不叫 .wasm，免得装进 /usr/bin
+npm run build:node                                                    # 以 base64 嵌进 demo/apps/node.jsexe
+```
+
+`tools/toolchain/node-tls.c` 是 Mbed TLS 之上的一层导出（PSA 密钥与运算、RSA 的 PSS 与裸运算、证书链与私钥、
+记录走内存缓冲的 TLS 连接），`node-tls-config.h` 是它的配置：熵由运行时提供（`MBEDTLS_PSA_DRIVER_GET_ENTROPY`，
+来自宿主的 `crypto.getRandomValues`）、不存密钥文件、去掉 DTLS 和调试输出、允许生成 512 位 RSA 密钥（同 OpenSSL）、
+GCM 用大表（WebAssembly 没有无进位乘法，GHASH 快约一倍）。产物 377 KiB，不经 prepare-wasm（它不是进程，不 fork、
+不收信号）。运行时怎样实例化它、它的系统调用由谁实现，见 `docs/architecture.md` 的“TLS、HTTPS 与 crypto”。
+
 ## git
 
 `tools/toolchain/build-git.sh` 编译 git 和 HTTP 传输（libcurl、Mbed TLS、expat 2.10.0；zlib、Mbed TLS 和 libcurl

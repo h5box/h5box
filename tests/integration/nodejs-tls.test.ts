@@ -1,0 +1,490 @@
+// Crypto, TLS and HTTPS of the experimental Node.js runtime (src/nodejs/
+// bindings: crypto, keys, asym, x509, tls, mbedtls). The crypto cases check
+// the box against this machine's Node (OpenSSL): data one encrypts or signs
+// the other decrypts or verifies, and certificates read the same. The HTTPS
+// cases run https.get and fetch against the servers outside the box of
+// http-box.ts, an https.createServer in the box against curl (Mbed TLS),
+// Python (OpenSSL) and Node clients, and npm against an HTTPS registry.
+// Skips itself without demo/apps/node.jsexe or without the TLS library in it
+// (demo/apps/node-tls.wasmlib, tools/toolchain/build-node-tls.sh); the HTTPS
+// cases also need curl, tlsproxy and BusyBox from demo/apps.
+
+import assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { DirectBackend, installTree } from '../../src/node/index.ts';
+import { NODE_VERSION, sourceTree } from '../../tools/nodejs/build.mjs';
+import { httpAppsReady, httpBox, outsideServers, type HttpBox, type OutsideServers } from './http-box.ts';
+import { NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
+import { FIELDS_CERT as CERT } from './tls-fixture.ts';
+
+/** Whether the runtime has the TLS library: its base64 starts with "\0asm". */
+export function nodeHasTls(): boolean {
+  return hasNode() && readFileSync(NODE_RUNTIME, 'latin1').includes('"AGFzbQ');
+}
+
+const skip = !hasNode()
+  ? 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)'
+  : !nodeHasTls()
+    ? 'needs the runtime built with demo/apps/node-tls.wasmlib (tools/toolchain/build-node-tls.sh)'
+    : false;
+
+/** Runs `script` with node in the box, `input` as JSON on stdin; returns what it prints as JSON. */
+async function nodeJson(t: TestKernel, script: string, input: unknown = null): Promise<any> {
+  t.kernel.writeFile('/tmp/case.js', `const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n${script}`, 0o644);
+  const r = await t.exec(['/usr/bin/node', '/tmp/case.js'], { stdin: JSON.stringify(input), cwd: '/tmp' });
+  assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64');
+
+/** npm comes from the release's source tarball, when tools/nodejs/build.mjs has it (nothing is downloaded here). */
+const npmTarball = join(import.meta.dirname, '../../node_modules/.cache/h5box-nodejs', `node-v${NODE_VERSION}.tar.gz`);
+
+describe('Node.js runtime: crypto against native Node', { skip }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+  });
+  after(() => t.stop());
+
+  it('ciphers: AES-GCM, CBC, CTR, ECB, CCM and ChaCha20-Poly1305 both ways', async () => {
+    const cases = ['aes-128-gcm', 'aes-256-gcm', 'aes-192-cbc', 'aes-256-cbc', 'aes-128-ctr', 'aes-256-ecb', 'aes-128-ccm', 'chacha20-poly1305'].map((name) => {
+      const info = crypto.getCipherInfo(name)!;
+      const key = crypto.randomBytes(info.keyLength);
+      const iv = name.endsWith('ecb') ? null : crypto.randomBytes(name.endsWith('ccm') ? 12 : info.ivLength!);
+      const aead = /gcm|ccm|poly/.test(name);
+      const opts = aead ? { authTagLength: 16 } : undefined;
+      const plain = crypto.randomBytes(1000 + Math.floor(Math.random() * 100));
+      const c = crypto.createCipheriv(name, key, iv, opts as never) as crypto.CipherGCM;
+      if (aead) c.setAAD(Buffer.from('header'), { plaintextLength: plain.length });
+      const ct = Buffer.concat([c.update(plain), c.final()]);
+      return { name, key: b64(key), iv: iv && b64(iv), plain: b64(plain), ct: b64(ct), tag: aead ? b64(c.getAuthTag()) : null };
+    });
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const B = (s) => s === null ? null : Buffer.from(s, 'base64');
+      console.log(JSON.stringify(input.map((c) => {
+        const opts = c.tag ? { authTagLength: 16 } : undefined;
+        const d = crypto.createDecipheriv(c.name, B(c.key), B(c.iv), opts);
+        if (c.tag) { d.setAAD(Buffer.from('header'), { plaintextLength: B(c.ct).length }); d.setAuthTag(B(c.tag)); }
+        const plain = Buffer.concat([d.update(B(c.ct)), d.final()]);
+        const e = crypto.createCipheriv(c.name, B(c.key), B(c.iv), opts);
+        if (c.tag) e.setAAD(Buffer.from('header'), { plaintextLength: plain.length });
+        const ct = Buffer.concat([e.update(plain.subarray(0, 7)), e.update(plain.subarray(7)), e.final()]);
+        let tampered = 'no error';
+        if (c.tag) {
+          const bad = crypto.createDecipheriv(c.name, B(c.key), B(c.iv), opts);
+          bad.setAAD(Buffer.from('header'), { plaintextLength: B(c.ct).length });
+          bad.setAuthTag(Buffer.alloc(16));
+          bad.update(B(c.ct));
+          try { bad.final(); } catch (e) { tampered = e.message; }
+        }
+        return { plain: plain.toString('base64'), ct: ct.toString('base64'), tag: c.tag && e.getAuthTag().toString('base64'), tampered };
+      })));`, cases);
+    for (const [i, c] of cases.entries()) {
+      assert.equal(out[i].plain, c.plain, c.name);
+      assert.equal(out[i].ct, c.ct, c.name);
+      assert.equal(out[i].tag, c.tag, c.name);
+      if (c.tag) assert.equal(out[i].tampered, 'Unsupported state or unable to authenticate data');
+    }
+    const errors = await nodeJson(t, `
+      const crypto = require('crypto');
+      const codes = [];
+      for (const f of [() => crypto.createCipheriv('aes-128-cbc', Buffer.alloc(15), Buffer.alloc(16)),
+                       () => crypto.createCipheriv('aes-128-cbc', Buffer.alloc(16), Buffer.alloc(8)),
+                       () => crypto.createCipheriv('nope', Buffer.alloc(16), null),
+                       () => { const d = crypto.createDecipheriv('aes-128-cbc', Buffer.alloc(16), Buffer.alloc(16)); d.update(Buffer.alloc(16)); d.final(); }]) {
+        try { f(); codes.push('none'); } catch (e) { codes.push(e.code); }
+      }
+      console.log(JSON.stringify(codes));`);
+    assert.deepEqual(errors, ['ERR_CRYPTO_INVALID_KEYLEN', 'ERR_CRYPTO_INVALID_IV', 'ERR_CRYPTO_UNKNOWN_CIPHER', 'ERR_OSSL_BAD_DECRYPT']);
+  });
+
+  it('signatures: RSA PKCS#1 and PSS, ECDSA (DER and IEEE P1363), Ed25519, verified both ways', async () => {
+    const msg = Buffer.from('the message');
+    const keys = {
+      rsa: crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }),
+      p256: crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }),
+      p384: crypto.generateKeyPairSync('ec', { namedCurve: 'secp384r1' }),
+      ed: crypto.generateKeyPairSync('ed25519'),
+    };
+    const pem = (k: { publicKey: crypto.KeyObject; privateKey: crypto.KeyObject }) => ({
+      pub: k.publicKey.export({ type: 'spki', format: 'pem' }),
+      priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    });
+    const P = crypto.constants;
+    const cases = [
+      { key: 'rsa', alg: 'sha256', opts: {} },
+      { key: 'rsa', alg: 'sha512', opts: { padding: P.RSA_PKCS1_PSS_PADDING, saltLength: 64 } },
+      { key: 'p256', alg: 'sha256', opts: {} },
+      { key: 'p384', alg: 'sha384', opts: { dsaEncoding: 'ieee-p1363' } },
+      { key: 'ed', alg: null, opts: {} },
+    ] as const;
+    const input = cases.map((c) => {
+      const k = keys[c.key];
+      return { ...pem(k), alg: c.alg, opts: c.opts, sig: b64(crypto.sign(c.alg, msg, { key: k.privateKey, ...c.opts })) };
+    });
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const msg = Buffer.from('the message');
+      console.log(JSON.stringify(input.map((c) => ({
+        verified: crypto.verify(c.alg, msg, { key: c.pub, ...c.opts }, Buffer.from(c.sig, 'base64')),
+        forged: crypto.verify(c.alg, Buffer.from('other'), { key: c.pub, ...c.opts }, Buffer.from(c.sig, 'base64')),
+        sig: crypto.sign(c.alg, msg, { key: c.priv, ...c.opts }).toString('base64'),
+        streamed: crypto.createVerify(c.alg ?? 'sha256').update(msg).verify({ key: c.pub, ...c.opts }, Buffer.from(c.sig, 'base64')),
+      }))));`, input);
+    for (const [i, c] of cases.entries()) {
+      assert.equal(out[i].verified, true, `${c.key} ${c.alg}`);
+      assert.equal(out[i].forged, false, `${c.key} ${c.alg}`);
+      if (c.key !== 'ed') assert.equal(out[i].streamed, true);
+      const k = keys[c.key];
+      assert.equal(crypto.verify(c.alg, msg, { key: k.publicKey, ...c.opts }, Buffer.from(out[i].sig, 'base64')), true, `${c.key} ${c.alg} (box signed)`);
+    }
+  });
+
+  it('keys: PEM, DER, JWK and encrypted PKCS#8 read and written as native Node does', async () => {
+    const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 1024, publicExponent: 3 });
+    const ec = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const ed = crypto.generateKeyPairSync('ed25519');
+    const x = crypto.generateKeyPairSync('x25519');
+    const input = {
+      encrypted: rsa.privateKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'top secret' }),
+      legacy: ec.privateKey.export({ type: 'sec1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'pw' }),
+      pkcs1: rsa.publicKey.export({ type: 'pkcs1', format: 'der' }).toString('base64'),
+      ed: ed.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      x: x.publicKey.export({ format: 'jwk' }),
+      ecJwk: ec.privateKey.export({ format: 'jwk' }),
+    };
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const rsa = crypto.createPrivateKey({ key: input.encrypted, passphrase: 'top secret' });
+      let missing; try { crypto.createPrivateKey(input.encrypted); } catch (e) { missing = e.code; }
+      let wrong; try { crypto.createPrivateKey({ key: input.encrypted, passphrase: 'wrong' }); } catch (e) { wrong = e.code; }
+      const ec = crypto.createPrivateKey({ key: input.legacy, passphrase: 'pw' });
+      const pub = crypto.createPublicKey({ key: Buffer.from(input.pkcs1, 'base64'), format: 'der', type: 'pkcs1' });
+      const ed = crypto.createPrivateKey(input.ed);
+      const x = crypto.createPublicKey({ key: input.x, format: 'jwk' });
+      const fromJwk = crypto.createPrivateKey({ key: input.ecJwk, format: 'jwk' });
+      console.log(JSON.stringify({
+        missing, wrong,
+        rsa: rsa.export({ format: 'jwk' }), rsaDetails: { ...rsa.asymmetricKeyDetails, publicExponent: Number(rsa.asymmetricKeyDetails.publicExponent) },
+        pubPem: pub.export({ type: 'spki', format: 'pem' }),
+        ec: ec.export({ format: 'jwk' }), ecType: ec.asymmetricKeyType, ecCurve: ec.asymmetricKeyDetails.namedCurve,
+        edPub: crypto.createPublicKey(ed).export({ type: 'spki', format: 'der' }).toString('base64'),
+        x: x.export({ type: 'spki', format: 'pem' }),
+        ecPkcs8: fromJwk.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+        reencrypted: rsa.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'again' }),
+        equal: ec.equals(fromJwk),
+      }));`, input);
+    assert.equal(out.missing, 'ERR_MISSING_PASSPHRASE');
+    assert.equal(out.wrong, 'ERR_OSSL_BAD_DECRYPT');
+    assert.deepEqual(out.rsa, rsa.privateKey.export({ format: 'jwk' }));
+    assert.deepEqual(out.rsaDetails, { modulusLength: 1024, publicExponent: 3 });
+    assert.equal(out.pubPem, rsa.publicKey.export({ type: 'spki', format: 'pem' }));
+    assert.deepEqual(out.ec, ec.privateKey.export({ format: 'jwk' }));
+    assert.deepEqual([out.ecType, out.ecCurve], ['ec', 'prime256v1']);
+    assert.equal(out.edPub, ed.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'));
+    assert.equal(out.x, x.publicKey.export({ type: 'spki', format: 'pem' }));
+    assert.equal(out.ecPkcs8, ec.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'));
+    assert.ok(crypto.createPrivateKey({ key: out.reencrypted, passphrase: 'again' }).equals(rsa.privateKey));
+    assert.equal(out.equal, true);
+  });
+
+  it('key agreement, key derivation and RSA encryption agree with native Node', async () => {
+    const ecdh = crypto.createECDH('secp384r1');
+    ecdh.generateKeys();
+    const xa = crypto.generateKeyPairSync('x25519');
+    const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const input = {
+      ecdhPub: b64(ecdh.getPublicKey()),
+      xPub: xa.publicKey.export({ type: 'spki', format: 'pem' }),
+      rsaPub: rsa.publicKey.export({ type: 'spki', format: 'pem' }),
+      oaep: b64(crypto.publicEncrypt({ key: rsa.publicKey, oaepHash: 'sha256' }, Buffer.from('to the box'))),
+    };
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const e = crypto.createECDH('secp384r1'); e.generateKeys();
+      const x = crypto.generateKeyPairSync('x25519');
+      console.log(JSON.stringify({
+        ecdhPub: e.getPublicKey('base64'), ecdhSecret: e.computeSecret(Buffer.from(input.ecdhPub, 'base64')).toString('base64'),
+        compressed: e.getPublicKey('base64', 'compressed'),
+        xPub: x.publicKey.export({ type: 'spki', format: 'pem' }),
+        xSecret: crypto.diffieHellman({ privateKey: x.privateKey, publicKey: crypto.createPublicKey(input.xPub) }).toString('base64'),
+        hkdf: Buffer.from(crypto.hkdfSync('sha512', 'ikm', 'salt', 'info', 100)).toString('base64'),
+        pbkdf2: crypto.pbkdf2Sync('pw', 'salt', 1000, 48, 'sha384').toString('base64'),
+        scrypt: crypto.scryptSync('pw', 'salt', 32, { N: 1024, r: 8, p: 2 }).toString('base64'),
+        pkcs1: crypto.publicEncrypt({ key: input.rsaPub, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from('from the box')).toString('base64'),
+      }));`, input);
+    assert.equal(ecdh.computeSecret(Buffer.from(out.ecdhPub, 'base64')).toString('base64'), out.ecdhSecret);
+    assert.equal(crypto.ECDH.convertKey(out.ecdhPub, 'secp384r1', 'base64', 'base64', 'compressed'), out.compressed);
+    assert.equal(crypto.diffieHellman({ privateKey: xa.privateKey, publicKey: crypto.createPublicKey(out.xPub) }).toString('base64'), out.xSecret);
+    assert.equal(out.hkdf, Buffer.from(crypto.hkdfSync('sha512', 'ikm', 'salt', 'info', 100)).toString('base64'));
+    assert.equal(out.pbkdf2, crypto.pbkdf2Sync('pw', 'salt', 1000, 48, 'sha384').toString('base64'));
+    assert.equal(out.scrypt, crypto.scryptSync('pw', 'salt', 32, { N: 1024, r: 8, p: 2 }).toString('base64'));
+    assert.equal(crypto.privateDecrypt({ key: rsa.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(out.pkcs1, 'base64')).toString(), 'from the box');
+    const back = await nodeJson(t, `
+      const crypto = require('crypto');
+      const k = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      console.log(JSON.stringify({ priv: k.privateKey.export({ type: 'pkcs1', format: 'pem' }) }));`);
+    const ct = crypto.publicEncrypt({ key: back.priv, oaepHash: 'sha256' }, Buffer.from('round trip'));
+    const plain = await nodeJson(t, `
+      const crypto = require('crypto');
+      console.log(JSON.stringify(crypto.privateDecrypt({ key: input.priv, oaepHash: 'sha256' }, Buffer.from(input.ct, 'base64')).toString()));`, { priv: back.priv, ct: b64(ct) });
+    assert.equal(plain, 'round trip');
+  });
+
+  it('WebCrypto: generate, sign, verify, encrypt, decrypt, derive, import and export', async () => {
+    const out = await nodeJson(t, `
+      const { subtle } = globalThis.crypto;
+      (async () => {
+        const res = {};
+        res.digest = Buffer.from(await subtle.digest('SHA-384', Buffer.from('abc'))).toString('hex');
+        const hmac = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']);
+        const mac = await subtle.sign('HMAC', hmac, Buffer.from('m'));
+        res.hmac = await subtle.verify('HMAC', hmac, mac, Buffer.from('m'));
+        const rsa = await subtle.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+        const pss = await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, rsa.privateKey, Buffer.from('m'));
+        res.pss = await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, rsa.publicKey, pss, Buffer.from('m'));
+        res.rsaSpki = Buffer.from(await subtle.exportKey('spki', rsa.publicKey)).toString('base64');
+        const oaep = await subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
+        res.oaep = Buffer.from(await subtle.decrypt({ name: 'RSA-OAEP' }, oaep.privateKey, await subtle.encrypt({ name: 'RSA-OAEP' }, oaep.publicKey, Buffer.from('oaep')))).toString();
+        const aes = await subtle.importKey('raw', Buffer.alloc(16, 7), 'AES-CTR', true, ['encrypt']);
+        res.ctr = Buffer.from(await subtle.encrypt({ name: 'AES-CTR', counter: Buffer.alloc(16, 0xff), length: 8 }, aes, Buffer.alloc(40, 1))).toString('base64');
+        const cbc = await subtle.importKey('raw', Buffer.alloc(32, 3), 'AES-CBC', false, ['encrypt']);
+        res.cbc = Buffer.from(await subtle.encrypt({ name: 'AES-CBC', iv: Buffer.alloc(16, 1) }, cbc, Buffer.from('cbc data'))).toString('base64');
+        const ed = await subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+        res.ed = await subtle.verify('Ed25519', ed.publicKey, await subtle.sign('Ed25519', ed.privateKey, Buffer.from('e')), Buffer.from('e'));
+        res.edJwk = (await subtle.exportKey('jwk', ed.privateKey)).crv;
+        const a = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+        const b = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+        const ab = await subtle.deriveBits({ name: 'ECDH', public: b.publicKey }, a.privateKey, 256);
+        const ba = await subtle.deriveBits({ name: 'ECDH', public: a.publicKey }, b.privateKey, 256);
+        res.ecdh = Buffer.from(ab).equals(Buffer.from(ba));
+        const x1 = await subtle.generateKey('X25519', true, ['deriveBits']);
+        const x2 = await subtle.generateKey('X25519', true, ['deriveBits']);
+        res.x25519 = Buffer.from(await subtle.deriveBits({ name: 'X25519', public: x2.publicKey }, x1.privateKey, 256)).length;
+        const base = await subtle.importKey('raw', Buffer.from('password'), 'PBKDF2', false, ['deriveBits']);
+        res.pbkdf2 = Buffer.from(await subtle.deriveBits({ name: 'PBKDF2', salt: Buffer.from('salt'), iterations: 100, hash: 'SHA-256' }, base, 128)).toString('hex');
+        const ikm = await subtle.importKey('raw', Buffer.from('ikm'), 'HKDF', false, ['deriveKey']);
+        const derived = await subtle.deriveKey({ name: 'HKDF', salt: Buffer.from('s'), info: Buffer.from('i'), hash: 'SHA-256' }, ikm, { name: 'AES-GCM', length: 128 }, true, ['encrypt']);
+        res.hkdf = Buffer.from(await subtle.exportKey('raw', derived)).toString('hex');
+        const jwk = await subtle.exportKey('jwk', a.privateKey);
+        const back = await subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+        res.jwkRoundTrip = Buffer.from(await subtle.exportKey('pkcs8', back)).equals(Buffer.from(await subtle.exportKey('pkcs8', a.privateKey)));
+        try { await subtle.decrypt({ name: 'AES-GCM', iv: Buffer.alloc(12) }, await subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['decrypt']), Buffer.alloc(32)); } catch (e) { res.gcmError = e.name; }
+        console.log(JSON.stringify(res));
+      })();`);
+    const { subtle } = crypto.webcrypto;
+    assert.equal(out.digest, crypto.createHash('sha384').update('abc').digest('hex'));
+    assert.deepEqual([out.hmac, out.pss, out.oaep, out.ed, out.edJwk, out.ecdh, out.x25519, out.jwkRoundTrip, out.gcmError], [true, true, 'oaep', true, 'Ed25519', true, 32, true, 'OperationError']);
+    const aes = await subtle.importKey('raw', Buffer.alloc(16, 7), 'AES-CTR', true, ['encrypt']);
+    assert.equal(out.ctr, Buffer.from(await subtle.encrypt({ name: 'AES-CTR', counter: Buffer.alloc(16, 0xff), length: 8 }, aes, Buffer.alloc(40, 1))).toString('base64'));
+    const cbc = await subtle.importKey('raw', Buffer.alloc(32, 3), 'AES-CBC', false, ['encrypt']);
+    assert.equal(out.cbc, Buffer.from(await subtle.encrypt({ name: 'AES-CBC', iv: Buffer.alloc(16, 1) }, cbc, Buffer.from('cbc data'))).toString('base64'));
+    const base = await subtle.importKey('raw', Buffer.from('password'), 'PBKDF2', false, ['deriveBits']);
+    assert.equal(out.pbkdf2, Buffer.from(await subtle.deriveBits({ name: 'PBKDF2', salt: Buffer.from('salt'), iterations: 100, hash: 'SHA-256' }, base, 128)).toString('hex'));
+    const ikm = await subtle.importKey('raw', Buffer.from('ikm'), 'HKDF', false, ['deriveKey']);
+    const derived = await subtle.deriveKey({ name: 'HKDF', salt: Buffer.from('s'), info: Buffer.from('i'), hash: 'SHA-256' }, ikm, { name: 'AES-GCM', length: 128 }, true, ['encrypt']);
+    assert.equal(out.hkdf, Buffer.from(await subtle.exportKey('raw', derived)).toString('hex'));
+    assert.ok(crypto.createPublicKey({ key: Buffer.from(out.rsaSpki, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType === 'rsa');
+  });
+
+  it('X509Certificate and the legacy certificate object read as with OpenSSL', async () => {
+    const fields = ['subject', 'subjectAltName', 'issuer', 'infoAccess', 'validFrom', 'validTo', 'fingerprint', 'fingerprint256', 'fingerprint512', 'keyUsage', 'serialNumber', 'ca', 'signatureAlgorithm'] as const;
+    const out = await nodeJson(t, `
+      const { X509Certificate } = require('crypto');
+      const c = new X509Certificate(input.cert);
+      const legacy = c.toLegacyObject();
+      delete legacy.raw; delete legacy.pubkey;
+      console.log(JSON.stringify({
+        fields: Object.fromEntries(input.fields.map((f) => [f, c[f]])),
+        legacy,
+        validToDate: c.validToDate.toISOString(),
+        checks: [c.checkHost('box.test'), c.checkHost('a.box.test'), c.checkHost('a.b.box.test'), c.checkHost('other.test'), c.checkEmail('admin@box.test'), c.checkIP('127.0.0.1'), c.checkIP('::1'), c.checkIP('10.0.0.1')],
+        selfIssued: c.checkIssued(c), verified: c.verify(c.publicKey), keyType: c.publicKey.asymmetricKeyType,
+        pem: c.toString() === input.cert,
+      }));`, { cert: CERT, fields });
+    const c = new crypto.X509Certificate(CERT);
+    // What this machine's Node has (signatureAlgorithm is newer than Node 22).
+    const known = fields.filter((f) => c[f] !== undefined);
+    assert.deepEqual(Object.fromEntries(known.map((f) => [f, out.fields[f]])), Object.fromEntries(known.map((f) => [f, c[f]])));
+    const legacy = c.toLegacyObject() as unknown as Record<string, unknown>;
+    delete legacy.raw;
+    delete legacy.pubkey;
+    assert.deepEqual(out.legacy, JSON.parse(JSON.stringify(legacy)));
+    assert.equal(out.validToDate, c.validToDate.toISOString());
+    assert.deepEqual(out.checks, ['box.test', '*.box.test', undefined, undefined, 'admin@box.test', '127.0.0.1', '::1', undefined].map((v) => v ?? null));
+    assert.deepEqual([out.selfIssued, out.verified, out.keyType, out.pem], [true, true, 'rsa', true]);
+  });
+});
+
+describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!httpAppsReady(false) && 'needs curl, tlsproxy and busybox in demo/apps') }, () => {
+  let servers: OutsideServers;
+  let box: HttpBox;
+  before(async () => {
+    servers = await outsideServers({ git: false });
+    const network = new DirectBackend({ allowPrivate: true, lookup: async (name) => [{ address: await servers.resolve(name), family: 4 }] });
+    box = await httpBox(servers.target, { git: false, kernel: { network, jsExecutables: true } });
+  });
+  after(async () => {
+    await box?.stop();
+    await servers?.stop();
+  });
+
+  /** Runs a node script in the box with the cases' variables in its environment. */
+  const node = (script: string, env = ''): Promise<string> => {
+    box.t.kernel.writeFile('/tmp/net/case.js', script, 0o644);
+    return box.sh(`${env} HTTPS="$HTTPS" WRONG_NAME="$WRONG_NAME" CA="$CA" OTHER_CA="$OTHER_CA" node /tmp/net/case.js`);
+  };
+
+  it('https.get and fetch: verified with the right CA, refused with the wrong CA and the wrong name', async () => {
+    const out = await node(`
+      const https = require('https'); const fs = require('fs'); const { HTTPS, WRONG_NAME, CA, OTHER_CA } = process.env;
+      const get = (url, opts) => new Promise((resolve) => https.get(url, opts, (res) => {
+        let body = ''; const tls = [res.socket.authorized, res.socket.getProtocol(), res.socket.getPeerCertificate(true).issuerCertificate.subject.CN];
+        res.on('data', (d) => (body += d)).on('end', () => resolve(['ok', res.statusCode, body.trim(), ...tls]));
+      }).on('error', (e) => resolve(['error', e.code])));
+      (async () => {
+        console.log(JSON.stringify(await get(HTTPS + '/hello.txt', { ca: fs.readFileSync(CA) })));
+        console.log(JSON.stringify(await get(HTTPS + '/hello.txt', { ca: fs.readFileSync(OTHER_CA) })));
+        console.log(JSON.stringify(await get(WRONG_NAME + '/hello.txt', { ca: fs.readFileSync(CA) })));
+        console.log(JSON.stringify(await get(HTTPS + '/hello.txt', {})));
+        console.log(JSON.stringify(await get(WRONG_NAME + '/hello.txt', { rejectUnauthorized: false })));
+        const res = await fetch(HTTPS + '/cgi-bin/echo?q=1', { method: 'POST', body: 'from fetch', headers: { 'x-test': 'tls' } });
+        console.log(res.status, (await res.text()).split('\\n').filter((l) => /^(method|query|x-test|body)=/.test(l)).join(' '));
+        await fetch(WRONG_NAME + '/hello.txt').catch((e) => console.log('fetch', e.cause?.code));
+      })();`, 'NODE_EXTRA_CA_CERTS="$CA"');
+    assert.equal(out, [
+      '["ok",200,"hello from the box",true,"TLSv1.3","h5box test CA"]',
+      '["error","UNABLE_TO_VERIFY_LEAF_SIGNATURE"]',
+      '["error","ERR_TLS_CERT_ALTNAME_INVALID"]',
+      '["ok",200,"hello from the box",true,"TLSv1.3","h5box test CA"]',
+      '["ok",200,"hello from the box",false,"TLSv1.3","h5box test CA"]',
+      '200 method=POST query=q=1 x-test=tls body=from fetch',
+      'fetch ERR_TLS_CERT_ALTNAME_INVALID',
+      '',
+    ].join('\n'));
+  });
+
+  it('downloads and uploads 16 MiB over TLS', async () => {
+    const out = await node(`
+      const https = require('https'); const crypto = require('crypto'); const { HTTPS } = process.env;
+      const t0 = Date.now();
+      https.get(HTTPS + '/big.bin', (res) => {
+        const h = crypto.createHash('sha256'); let n = 0; const chunks = [];
+        res.on('data', (d) => { h.update(d); n += d.length; chunks.push(d); });
+        res.on('end', () => {
+          const sum = h.digest('hex'); const body = Buffer.concat(chunks); const t1 = Date.now();
+          https.get(HTTPS + '/big.bin.sha256', (r) => {
+            let want = ''; r.on('data', (d) => (want += d)).on('end', () => {
+              console.log(n, sum === want.trim() ? 'download-ok' : 'download-bad');
+              const req = https.request(HTTPS + '/cgi-bin/sum', { method: 'POST', headers: { 'content-length': body.length } }, (res2) => {
+                let s = ''; res2.on('data', (d) => (s += d)).on('end', () => {
+                  console.log(s.trim() === body.length + ' ' + sum ? 'upload-ok' : 'upload-bad ' + s);
+                  console.error = () => {}; process.stdout.write('');
+                  require('fs').writeFileSync('/tmp/net/timing', JSON.stringify({ download: t1 - t0, upload: Date.now() - t1 }));
+                });
+              });
+              req.end(body);
+            });
+          });
+        });
+      });`, 'NODE_EXTRA_CA_CERTS="$CA"');
+    assert.equal(out, '16777216 download-ok\nupload-ok\n');
+    console.log(`  16 MiB over TLS in the box (ms): ${await box.sh('cat /tmp/net/timing')}`);
+  });
+});
+
+describe('Node.js runtime: an HTTPS server in the box, and npm over HTTPS', { skip: skip || (!hasApp('busybox') && 'needs BusyBox in demo/apps') || (!hasApp('curl') && 'needs curl in demo/apps') || (!hasApp('tlsproxy') && 'needs tlsproxy in demo/apps') }, () => {
+  let t: TestKernel;
+  const sh = async (script: string): Promise<string> => {
+    const r = await t.exec(['/bin/sh', '-c', `set -e\n${script}`], { cwd: '/root', env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/root' } });
+    assert.equal(r.code, 0, `exit ${r.code}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
+    return r.stdout;
+  };
+  before(async () => {
+    t = await bootRootfs({ kernel: { jsExecutables: true } });
+    await sh(`mkdir -p /srv/tls && tlsproxy ca /srv/tls box.test registry.test
+      echo '127.0.0.1 box.test registry.test' >> /etc/hosts`);
+    t.kernel.writeFile('/srv/server.js', `
+      const https = require('https'); const fs = require('fs');
+      const opts = { key: fs.readFileSync('/srv/tls/server.key'), cert: fs.readFileSync('/srv/tls/server.crt') };
+      https.createServer(opts, (req, res) => {
+        if (req.url === '/stream') {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          let i = 0;
+          const timer = setInterval(() => { res.write('chunk ' + i + '\\n'); if (++i === 5) { clearInterval(timer); res.end('done\\n'); } }, 20);
+          return;
+        }
+        let body = ''; req.on('data', (d) => (body += d)).on('end', () => res.end(req.method + ' ' + req.url + ' ' + body + ' via ' + req.socket.getProtocol() + '\\n'));
+      }).listen(18443, () => fs.writeFileSync('/srv/ready', ''));`, 0o644);
+    await sh(`node /srv/server.js </dev/null >/srv/server.log 2>&1 &
+      echo $! > /srv/server.pid
+      i=0; until [ -e /srv/ready ]; do i=$((i + 1)); [ $i -lt 200 ] || { cat /srv/server.log; exit 1; }; sleep 0.05; done`);
+  });
+  after(async () => {
+    await sh('kill $(cat /srv/server.pid) 2>/dev/null || true').catch(() => {});
+    t?.stop();
+  });
+
+  it('curl (Mbed TLS), Python (OpenSSL) and Node reach it with verification; a streamed response', async () => {
+    assert.equal(await sh(`curl -sS --cacert /srv/tls/ca.crt -d from=curl https://box.test:18443/c`), 'POST /c from=curl via TLSv1.3\n');
+    assert.equal(await sh(`curl -sS --cacert /srv/tls/ca.crt --tls-max 1.2 https://box.test:18443/t12`), 'GET /t12  via TLSv1.2\n');
+    assert.equal(await sh(`curl -sS --cacert /srv/tls/ca.crt -N https://box.test:18443/stream`), 'chunk 0\nchunk 1\nchunk 2\nchunk 3\nchunk 4\ndone\n');
+    assert.equal(await sh(`curl -sS https://box.test:18443/ 2>/dev/null || echo "no-ca=$?"`), 'no-ca=60\n');
+    t.kernel.writeFile('/tmp/client.js', `
+      const https = require('https');
+      https.get('https://box.test:18443/node', { ca: require('fs').readFileSync('/srv/tls/ca.crt') }, (res) => res.pipe(process.stdout));`, 0o644);
+    assert.equal(await sh('node /tmp/client.js'), 'GET /node  via TLSv1.3\n');
+    if (hasApp('python3')) {
+      const py = `import ssl, urllib.request
+ctx = ssl.create_default_context(cafile='/srv/tls/ca.crt')
+print(urllib.request.urlopen('https://box.test:18443/py', context=ctx).read().decode(), end='')
+try:
+    urllib.request.urlopen('https://box.test:18443/py', context=ssl.create_default_context())
+except Exception as e:
+    print(type(e.reason).__name__)`;
+      t.kernel.writeFile('/tmp/client.py', py, 0o644);
+      assert.equal(await sh('python3 /tmp/client.py'), 'GET /py  via TLSv1.3\nSSLCertVerificationError\n');
+    }
+  });
+
+  it('npm installs a package from an HTTPS registry (NODE_EXTRA_CA_CERTS)', { skip: !existsSync(npmTarball) && 'needs the Node.js source tarball in node_modules/.cache/h5box-nodejs' }, async () => {
+    const npm = join(await sourceTree(undefined, 'npm'), 'deps/npm');
+    installTree(t.kernel, npm, '/usr/lib/node_modules/npm');
+    await sh(`mkdir -p /srv/pkg/package /tmp/app && cd /srv/pkg
+      printf '{"name":"tiny-pkg","version":"1.0.0","main":"index.js"}' > package/package.json
+      echo "module.exports = 'tiny over https';" > package/index.js
+      tar -czf tiny-pkg-1.0.0.tgz package
+      echo '{"name":"app","version":"1.0.0"}' > /tmp/app/package.json`);
+    t.kernel.writeFile('/srv/registry.js', `
+      const https = require('https'); const fs = require('fs'); const crypto = require('crypto');
+      const tgz = fs.readFileSync('/srv/pkg/tiny-pkg-1.0.0.tgz');
+      const base = 'https://registry.test:4873';
+      const doc = { name: 'tiny-pkg', 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': { name: 'tiny-pkg', version: '1.0.0', main: 'index.js',
+        dist: { tarball: base + '/tiny-pkg/-/tiny-pkg-1.0.0.tgz', shasum: crypto.createHash('sha1').update(tgz).digest('hex'),
+                integrity: 'sha512-' + crypto.createHash('sha512').update(tgz).digest('base64') } } } };
+      https.createServer({ key: fs.readFileSync('/srv/tls/server.key'), cert: fs.readFileSync('/srv/tls/server.crt') }, (req, res) => {
+        if (req.url === '/tiny-pkg') return res.end(JSON.stringify(doc));
+        if (req.url === '/tiny-pkg/-/tiny-pkg-1.0.0.tgz') return res.end(tgz);
+        res.statusCode = 404; res.end('{}');
+      }).listen(4873, () => fs.writeFileSync('/srv/registry-ready', ''));`, 0o644);
+    await sh(`node /srv/registry.js </dev/null >/srv/registry.log 2>&1 &
+      echo $! > /srv/registry.pid
+      i=0; until [ -e /srv/registry-ready ]; do i=$((i + 1)); [ $i -lt 200 ] || { cat /srv/registry.log; exit 1; }; sleep 0.05; done`);
+    try {
+      const t0 = Date.now();
+      const out = await sh(`cd /tmp/app
+        NODE_EXTRA_CA_CERTS=/srv/tls/ca.crt node /usr/lib/node_modules/npm/bin/npm-cli.js install tiny-pkg --registry https://registry.test:4873/ --no-audit --no-fund --loglevel=error >/tmp/npm.log 2>&1 || { cat /tmp/npm.log; exit 1; }
+        node -p "require('tiny-pkg') + ' ' + JSON.stringify(require('./package.json').dependencies)"`);
+      assert.equal(out, 'tiny over https {"tiny-pkg":"^1.0.0"}\n');
+      console.log(`  npm install over HTTPS: ${Date.now() - t0} ms`);
+    } finally {
+      await sh('kill $(cat /srv/registry.pid) 2>/dev/null || true');
+    }
+  });
+});

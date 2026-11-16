@@ -405,7 +405,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 ### 能做什么
 
-`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 消息）、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip，经 pako）、`crypto` 的一部分（哈希、HMAC、PBKDF2、随机数、`randomUUID`、`timingSafeEqual`，经 @noble/hashes）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
+`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 消息）、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip，经 pako）、`crypto`、`tls`、`https`（见下文“TLS、HTTPS 与 crypto”）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
 
 ### 证据
 
@@ -445,14 +445,49 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - 一个空闲 node 进程的 JS 堆（GC 后，DevTools 协议的 `Runtime.getHeapUsage`）：11.2 MiB，此外是 V8 isolate 本身的开销；它不占 Wasm 内存，所以不受每页约 120 个 Wasm 内存的限制。
 - CPU 密集脚本（质数筛加 JSON）：box 里 880 ms，本机原生 Node 836 ms，1.05 倍（几次测量在 0.98 到 1.06 倍之间），即基本同速：用户代码跑在浏览器的 JIT 上。
 
+### TLS、HTTPS 与 crypto
+
+**选型**：TLS 和大部分密码学用 Mbed TLS 4.1.1（Apache-2.0，与 box 里 curl 用的是同一份固定、校验过的源码包）编成的 WebAssembly 库；Ed25519、X25519 用 @noble/curves，哈希、HMAC、PBKDF2、HKDF、scrypt 用原有的 @noble/hashes（都是 MIT、同步、经过审计）。只用 noble 不行：没有 RSA，也没有 TLS（宽松许可的纯 JS TLS 1.3 实现没有成熟的）。OpenSSL 3 也是 Apache-2.0，与 Node 最接近，但 libcrypto 加 libssl 编成 Wasm 有好几 MB；Mbed TLS 的整个库 377 KiB，PSA Crypto 的 API 是同步的，正合 Node 的同步 API。Mbed TLS 没有 EdDSA、scrypt，这两样才用 noble；没有重复实现：每种原语只有一处。
+
+**结构**：`tools/toolchain/node-tls.c` 是薄薄一层 C 导出（PSA 的密钥与运算、RSA 的 PSS 与裸运算、证书链与私钥、记录走内存缓冲的 TLS 连接），`build-node-tls.sh` 在工具链镜像里用 `node-tls-config.h` 编出 `node-tls.wasm`（放 `demo/apps/node-tls.wasmlib`：扩展名不是 `.wasm`，测试和 mkrootfs 才不会把它装进 `/usr/bin`）。`tools/nodejs/build.mjs` 找到它就以 base64 嵌进 `node.jsexe`，找不到照常构建：那样 crypto 只有哈希、HMAC、各种 KDF 和随机数，用到其余的报 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`。进程第一次用到时同步实例化（Worker 里的 `new WebAssembly.Module` 不限大小），库有自己的（共享）内存；它是链接了 wali-musl 的 WALI 程序，`_start` 只为跑 musl 的初始化，经 `exit()` 返回；它的几个系统调用（malloc 的匿名 mmap、证书有效期要的时钟）由 `bindings/mbedtls.ts` 在这块内存上就地实现，不进内核，熵来自宿主的 `crypto.getRandomValues`。JavaScript 负责全部格式：PEM、DER（PKCS#1、PKCS#8 含加密的 PBES2、SPKI、SEC1、旧式加密 PEM）、JWK、X.509 的字段（`bindings/der.ts`、`keys.ts`、`x509.ts`），按 OpenSSL 的写法输出（名字、日期、指纹、subjectAltName）；运算交给 PSA（`asym.ts`、`crypto.ts`）。
+
+**crypto 绑定**：AES 的 GCM、CCM、CBC、CTR、ECB、CFB、OFB，ChaCha20-Poly1305（流式 update，auth tag，AAD）；RSA 的 PKCS#1 v1.5 与 PSS（任意盐长与 MGF1）签名、OAEP 与 PKCS#1 加解密、`privateEncrypt`/`publicDecrypt`、`RSA_NO_PADDING`；ECDSA（P-256、P-384、P-521、secp256k1，DER 与 IEEE P1363）；Ed25519；ECDH（`createECDH`、`diffieHellman()`）与 X25519；HKDF、scrypt、PBKDF2；RSA、EC、Ed25519、X25519 的密钥生成；KeyObject 的 PEM、DER、JWK、raw 导入导出与 `asymmetricKeyDetails`；`X509Certificate` 与旧式证书对象；WebCrypto `subtle`（Node 的 lib 建在这些 job 上：digest、HMAC、RSA-PSS、RSASSA-PKCS1-v1_5、RSA-OAEP、ECDSA、ECDH、Ed25519、X25519、AES-GCM/CBC/CTR、ChaCha20-Poly1305、HKDF、PBKDF2 的 generate/import/export/sign/verify/encrypt/decrypt/derive）。没有：经典 Diffie-Hellman（`createDiffieHellman`、modp 组）、DSA、Ed448/X448、ML-DSA/ML-KEM、AES-KW 与 OCB、DES 与 3DES（Mbed TLS 4 已删）、PKCS#12（`pfx`）、素数生成与检测、`v8` 层面的 KeyObject 跨线程传递。
+
+**TLS**（`bindings/tls.ts`）：`SecureContext` 收下 CA、证书链、私钥、协议版本、套件与曲线；`TLSWrap` 接管下面的 TCP 或管道句柄（换掉它的 `onread`，Node 的 TLSWrap 也是把自己挂成下层流的监听者）：socket 读到的密文喂给 Mbed TLS，Mbed TLS 产生的记录写回 socket，明文经同一个 `streamBaseState` 交给 TLSSocket；每个连接一份 `mbedtls_ssl_config`（ALPN、验证模式、SNI 都是按连接的）。服务器先自己解析 ClientHello（`parseClientHello`），Node 的 `SNICallback`、`ALPNCallback`、会话回调可以异步选定 context，再交给 Mbed TLS。和 Node 一样，握手时证书照验，结论事后由 `verifyError()` 给出，错误码按 OpenSSL 的名字（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`、`DEPTH_ZERO_SELF_SIGNED_CERT`、`CERT_HAS_EXPIRED`……），主机名由 lib 的 `checkServerIdentity` 检查；握手失败的错误也用 OpenSSL 的 reason 与 `ERR_SSL_*` 码。支持 TLS 1.2 与 1.3、SNI、ALPN、客户端证书、`rejectUnauthorized`、`ca`/`cert`/`key`/`passphrase`、`getPeerCertificate(true)` 的完整链。没有：会话复用（`session` 事件、ticket）、`exportKeyingMaterial`、重协商、OCSP、PSK、keylog，TLS 1.0/1.1（Mbed TLS 4 没有），以及 JS 流上的 TLS（`JSStream`，例如 `new TLSSocket(duplex)`）。
+
+**根证书**：用 box 的 CA 证书包 `/etc/ssl/certs/ca-certificates.crt`（`SSL_CERT_FILE` 可改），再加 `NODE_EXTRA_CA_CERTS`；`tls.rootCertificates` 和 `getCACertificates('bundled')` 返回的也是它。不内置 Node 自己的列表，理由：两者同源（Mozilla 的列表，curl 发布的那份就是从它抽出来的）；整个 box 只有一个信任库，curl、git、Python 和 node 看到的一样，在 box 里改一处（比如加公司的 CA）全都生效；运行时不必多带 200 KiB。代价：box 里没有这个文件时只能用 `ca` 或 `NODE_EXTRA_CA_CERTS`，与 curl 相同。
+
+**证据**：`tests/integration/nodejs-tls.test.ts` 把 box 里的结果和本机 Node（OpenSSL）对照：对方加密的、签名的这边解密、验证，反之亦然（AES-GCM/CBC/CTR/ECB/CCM、ChaCha20-Poly1305、RSA PKCS#1/PSS、ECDSA P-256/P-384、Ed25519、加密 PKCS#8、旧式加密 PEM、JWK、ECDH、X25519、HKDF、PBKDF2、scrypt、OAEP）；同一张证书的 `X509Certificate` 字段与旧式对象和 OpenSSL 的逐项相同。HTTPS：`https.get` 与 `fetch` 到盒外的 HTTPS 测试服务器（`http-box.ts` 的 `outsideServers`）对的 CA 通过、错的 CA 得到 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`、错的名字得到 `ERR_TLS_CERT_ALTNAME_INVALID`，16 MiB 上传下载；box 里的 `https.createServer` 被 box 里的 curl（Mbed TLS）、Python（OpenSSL）和 node 客户端带验证访问，流式响应；npm 从 HTTPS registry 安装包（`NODE_EXTRA_CA_CERTS`）。浏览器步骤 `tests/e2e/steps/55-nodejs-tls.mjs` 在 Chromium 里做同样的事（盒外服务器经 Wisp 网关）。单元测试 `tests/unit/nodejs-tls.test.ts`：DER/PEM、密钥格式、证书字段、ClientHello 解析，以及库里两个连接在内存中的 TLS 1.3/1.2 握手。
+
+真实 registry：直连后端（信任这个容器出网代理的 CA），`npm install is-number` 2.9 秒，`npm install express`（65 个包）4.8 秒，装好的包能 `require`。
+
+Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 的 test/parallel，BusyBox 系统，2 路并行，30 秒超时，Node.js 宿主，通过率不算跳过的）：
+
+| 领域 | 通过 | 失败 | 跳过 | 通过率 | 主要失败原因 |
+|---|---|---|---|---|---|
+| crypto | 57 | 85 | 25 | 40% | `process.versions.openssl` 是 `0.0.0-h5box`，测试于是按 OpenSSL 1.1 的错误文本断言（绑定给的是 OpenSSL 3 的）；C++ 里做的参数校验没做全（约 17）；没实现的：经典 DH（11）、DSA、Ed448/X448、ML-DSA/ML-KEM/SLH-DSA、PKCS#12、素数、3DES；经 worker_threads 传 KeyObject |
+| tls | 107 | 114 | 19 | 48% | JS 流上的 TLS（`JSStream`，16）；会话复用与 ticket；TLS 1.0/1.1 和静态 RSA 套件（Mbed TLS 4 没有）；PKCS#12；keylog、trace、OCSP、PSK；超时（12，其中一些是 HTTP 解析器不把 ClientHello 当作非法请求） |
+| https | 51 | 17 | 2 | 75% | `pfx`；会话复用；`--expose-gc` |
+| 合计 | 215 | 216 | 46 | 50% | 477 个测试 2 路并行共 5.5 分钟 |
+
+**数字**：
+
+- 体积：`node.jsexe` 从 4,461,796 字节（gzip 后 1,057,790）变为 5,076,204（gzip 后 1,302,535），即多 614 KB（+14%）、gzip 后多 245 KB（+23%）。其中 JavaScript（新绑定与 @noble/curves）约 100 KB、gzip 后 37 KB；其余是库：`node-tls.wasm` 385,132 字节（gzip 158 KB），以 base64 嵌入后是 513 KB、gzip 后约 208 KB。不带库构建的运行时只多那 100 KB。
+- 库的实例化：第一次用到时约 13 ms（Node.js 宿主）。
+- 握手（TLS 1.3、X25519、ECDSA P-256 证书，客户端和服务器在同一个进程里，含 TCP 连接，20 次的中位数）：box 里 12 ms（几次测量 8–13 ms），本机原生 Node 2.0–2.4 ms。
+- 大块传输（同上，64 MiB）：box 里 41–47 MB/s，原生 Node 474–551 MB/s（它用 AES-NI）。box 里优先 ChaCha20-Poly1305：单线程里 Mbed TLS 的 ChaCha20-Poly1305 约 130–200 MB/s，AES-GCM 52–62 MB/s（开了 GCM 大表；不开时 33–43 MB/s，那时 TLS 只有 14 MB/s）。
+- 经出站网络：16 MiB 下载约 2.0 秒、上传约 3.8 秒（Node.js 宿主，直连后端）；Chromium 里经 Wisp 网关下载 1.0 秒、上传 2.2 秒。服务器一侧是另一个 box 里的 BusyBox httpd 和 tlsproxy，它是瓶颈。Chromium 里 npm 从 box 内的 HTTPS registry 安装一个包（含解开 npm 本身）1.8 秒，Node.js 宿主下 1.3 秒。
+
+**限制**：库有自己的 WebAssembly 内存，用到 crypto 或 TLS 的 node 进程因此各占一个（Chromium 每页约 120 个的额度）；它的内存和 JS 堆一样不受内核限制。没有会话复用，https.Agent 每个新连接都完整握手。算法与错误文本向 OpenSSL 3 看齐，但不是逐字节相同（例如 PSA 的错误只有原因，没有 OpenSSL 的函数名）。
+
 ### 缺口、办法与估算
 
 估算的单位是“份”：2026-11-16 之前本项目的全部工作（内核与文件系统、进程、信号、终端、套接字、进程运行时、fork/setjmp、公共 API、演示页及其测试）。这个原型约 0.2 份。
 
 | 领域 | 现状 | 办法与库 | 风险 | 估算 |
 |---|---|---|---|---|
-| crypto | 只有哈希、HMAC、PBKDF2、随机数 | 对称加密、签名、ECDH 等用 noble-ciphers / noble-curves（MIT，同步，正合 Node 的同步 API），或把 Mbed TLS（Apache-2.0，curl 已在用）的 crypto 编成 Wasm 库；KeyObject、WebCrypto subtle 在其上实现 | 中：API 面很大，测试多 | 0.3 |
-| tls / https | 没有（https 访问 registry 因此不行） | Mbed TLS 编成 Wasm，实现 `TLSWrap`（接在 stream_base 上）；或经网关做 TLS（违背端到端，不建议） | 中高：证书库、性能、ALPN | 0.25 |
+| crypto | 大部分可用（见上文“TLS、HTTPS 与 crypto”）；缺经典 DH、DSA、Ed448/X448、PQC、PKCS#12、素数 | DH 与素数用 Mbed TLS 的 bignum 导出；Ed448/X448 用 noble-curves；PKCS#12 在 JS 里解析、PBE 交给 PSA | 低中：剩下的多是少用的算法和 OpenSSL 的错误细节 | 0.1 |
+| tls / https | 可用（客户端与服务器、TLS 1.2/1.3、SNI、ALPN、验证；npm 可经 HTTPS 安装） | 会话复用（`mbedtls_ssl_session_save/load`、服务器的 ticket）、JS 流上的 TLS（`JSStream`）、`exportKeyingMaterial` | 中：会话复用影响 https.Agent 的握手次数 | 0.05 |
 | zlib | deflate/gzip 可用（pako）；没有 Brotli、Zstandard | Brotli 用 google/brotli 的 JS 解码器加 Wasm 编码器，Zstandard 用 zstd 编成 Wasm（BSD） | 低 | 0.05 |
 | worker_threads | 没有 | 内核给脚本镜像开线程（`spawnThread` 用新的 Worker 跑同一程序），MessagePort 用宿主的 MessageChannel 转接，`SharedArrayBuffer` 天然可用 | 中：Worker 数量上限、退出语义 | 0.2 |
 | vm | `runInThisContext` 可用；新上下文用 `with` 近似 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |

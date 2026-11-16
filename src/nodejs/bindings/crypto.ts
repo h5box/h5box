@@ -1,38 +1,94 @@
-// A small part of the crypto binding (node_crypto.cc over OpenSSL), enough
-// for what package managers and web frameworks use: hashes, HMAC, PBKDF2,
-// random bytes and timingSafeEqual, with @noble/hashes (MIT). Everything else
-// (ciphers, keys, signatures, Diffie-Hellman, TLS, X.509, WebCrypto) is a
-// stand-in that throws when used, so that the modules still load.
+// The crypto binding (node_crypto.cc over OpenSSL), over two libraries:
+// hashes, HMAC, PBKDF2, HKDF and scrypt with @noble/hashes (MIT), and the
+// rest with Mbed TLS (mbedtls.ts: ciphers and AEADs, RSA, ECDSA, ECDH, key
+// generation, TLS) and @noble/curves (Ed25519, X25519). Key formats are in
+// keys.ts, X.509 in x509.ts, TLS contexts in tls.ts. What is still missing
+// (classic Diffie-Hellman, DSA, Ed448/X448, ML-DSA/ML-KEM, AES-KW and OCB,
+// PKCS#12, primes) is a stand-in that throws when used.
 
-import { md5, ripemd160, sha1 } from '@noble/hashes/legacy';
+import { hkdf } from '@noble/hashes/hkdf';
 import { hmac } from '@noble/hashes/hmac';
+import { md5, ripemd160, sha1 } from '@noble/hashes/legacy';
 import { pbkdf2 } from '@noble/hashes/pbkdf2';
+import { scrypt } from '@noble/hashes/scrypt';
 import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2';
-import { sha3_224, sha3_256, sha3_384, sha3_512 } from '@noble/hashes/sha3';
+import { sha3_224, sha3_256, sha3_384, sha3_512, shake128, shake256 } from '@noble/hashes/sha3';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import * as asym from './asym.ts';
 import { bytes, decodeBytes, encodeString, encodingNumber } from './buffer.ts';
+import * as D from './der.ts';
+import {
+  AsymKey,
+  CURVES,
+  KEY_ENCODING,
+  KEY_FORMAT,
+  curveNamed,
+  encryptLegacyPem,
+  encryptPkcs8,
+  jwk,
+  osslError,
+  pad,
+  parseKey,
+  pkcs1,
+  pkcs8,
+  sec1Der,
+  spki,
+  keyError,
+} from './keys.ts';
+import { PSA, mbedtls, shortTag, type Lib } from './mbedtls.ts';
 import { withStandIns } from './standin.ts';
+import { createTlsCrypto } from './tls.ts';
+import { createX509Class, X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT, X509_CHECK_FLAG_MULTI_LABEL_WILDCARDS, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, X509_CHECK_FLAG_NO_WILDCARDS, X509_CHECK_FLAG_SINGLE_LABEL_SUBDOMAINS } from './x509.ts';
 
 interface Hasher {
   update(data: Uint8Array): Hasher;
   digest(): Uint8Array;
   clone(): Hasher;
 }
-type HashFactory = { create(): Hasher; outputLen: number; blockLen: number };
+type HashFactory = { (data: Uint8Array): Uint8Array; create(): Hasher; outputLen: number; blockLen: number };
 
 const HASHES: Record<string, HashFactory> = {
   md5, sha1, ripemd160, ripemd: ripemd160, rmd160: ripemd160,
   sha224, sha256, sha384, sha512, 'sha512-224': sha512_224, 'sha512-256': sha512_256,
   'sha3-224': sha3_224, 'sha3-256': sha3_256, 'sha3-384': sha3_384, 'sha3-512': sha3_512,
 } as unknown as Record<string, HashFactory>;
-/** OpenSSL's spellings ("RSA-SHA256", "SHA256", "sha-256"): to our keys. */
-function hashOf(name: string): HashFactory | undefined {
-  const n = String(name).toLowerCase().replace(/^rsa-/, '').replace(/^sha-(\d)/, 'sha$1');
-  return HASHES[n] ?? HASHES[n.replace(/-/g, '')];
+
+/** Extendable-output functions, with OpenSSL's default lengths. */
+const XOFS: Record<string, [typeof shake128, number]> = { shake128: [shake128, 16], shake256: [shake256, 32] };
+
+/** OpenSSL's spellings ("RSA-SHA256", "SHA256", "sha-256", "sha256WithRSAEncryption", "ecdsa-with-SHA256"): to our keys. */
+export function hashName(name: unknown): string | undefined {
+  const n = String(name)
+    .toLowerCase()
+    .replace(/^(rsa-|ecdsa-with-)/, '')
+    .replace(/withrsaencryption$/, '')
+    .replace(/^sha-(\d)/, 'sha$1');
+  if (HASHES[n]) return n;
+  const m = n.replace(/-/g, '');
+  return HASHES[m] ? m : undefined;
 }
+const hashOf = (name: unknown): HashFactory | undefined => {
+  const n = hashName(name);
+  return n ? HASHES[n] : undefined;
+};
 
 const kCryptoJobAsync = 0;
 const kCryptoJobSync = 1;
+const kCryptoJobWebCrypto = 2;
+const kKeyTypeSecret = 0;
+const kKeyTypePublic = 1;
+const kKeyTypePrivate = 2;
+const kSigEncDER = 0;
+const kSigEncP1363 = 1;
+const kSignJobModeSign = 0;
+const kSignJobModeVerify = 1;
+const kWebCryptoCipherEncrypt = 0;
+const kKeyVariantRSA_SSA_PKCS1_v1_5 = 0;
+const kKeyVariantRSA_PSS = 1;
+const kKeyVariantRSA_OAEP = 2;
+/** AES variants of WebCrypto's jobs: mode and key size. */
+const AES_VARIANTS = ['CTR', 'CBC', 'GCM'].flatMap((mode) => [128, 192, 256].map((bits) => ({ mode, bits })));
+const POINT_CONVERSION_COMPRESSED = 2;
 
 function bytesOf(data: unknown, encoding?: string): Uint8Array {
   if (typeof data === 'string') return encodeString(data, encodingNumber(encoding ?? 'utf8'));
@@ -40,12 +96,187 @@ function bytesOf(data: unknown, encoding?: string): Uint8Array {
   return bytes(data as ArrayBufferView);
 }
 
+const err = (ctor: ErrorConstructor, message: string, code: string): Error => Object.assign(new ctor(message), { code });
+const unknownCipher = (): Error => err(Error, 'Unknown cipher', 'ERR_CRYPTO_UNKNOWN_CIPHER');
+const invalidKeyLength = (): Error => err(RangeError, 'Invalid key length', 'ERR_CRYPTO_INVALID_KEYLEN');
+const invalidIv = (): Error => err(TypeError, 'Invalid initialization vector', 'ERR_CRYPTO_INVALID_IV');
+const authFailed = (): Error => new Error('Unsupported state or unable to authenticate data');
+const invalidTag = (n: number): Error => err(TypeError, `Invalid authentication tag length: ${n}`, 'ERR_CRYPTO_INVALID_AUTH_TAG');
+
+// --- ciphers ---------------------------------------------------------------------------------
+
+interface CipherSpec {
+  name: string;
+  nid: number;
+  mode: string;
+  keyLength: number;
+  ivLength: number;
+  blockSize: number;
+  aead: boolean;
+}
+
+const AES_NIDS: Record<string, number[]> = {
+  ecb: [418, 422, 426], cbc: [419, 423, 427], ofb: [420, 424, 428], cfb: [421, 425, 429],
+  gcm: [895, 898, 901], ccm: [896, 899, 902], ctr: [904, 905, 906],
+};
+const CIPHERS = new Map<string, CipherSpec>();
+for (const [mode, nids] of Object.entries(AES_NIDS)) {
+  [128, 192, 256].forEach((bits, i) => {
+    const name = `aes-${bits}-${mode}`;
+    const aead = mode === 'gcm' || mode === 'ccm';
+    CIPHERS.set(name, { name, nid: nids[i], mode, keyLength: bits / 8, ivLength: mode === 'ecb' ? 0 : aead ? 12 : 16, blockSize: mode === 'cbc' || mode === 'ecb' ? 16 : 1, aead });
+    if (mode === 'cbc') CIPHERS.set(`aes${bits}`, CIPHERS.get(name)!);
+    if (aead) CIPHERS.set(`id-aes${bits}-${mode}`, CIPHERS.get(name)!);
+  });
+}
+CIPHERS.set('chacha20-poly1305', { name: 'chacha20-poly1305', nid: 1018, mode: 'stream', keyLength: 32, ivLength: 12, blockSize: 1, aead: true });
+
+const cipherSpec = (name: unknown): CipherSpec | undefined => CIPHERS.get(String(name).toLowerCase());
+
+/** PSA's algorithm for a cipher (AEAD: with the tag length). */
+function cipherAlg(spec: CipherSpec, padding: boolean, tagLength: number): number {
+  switch (spec.mode) {
+    case 'cbc':
+      return padding ? PSA.ALG_CBC_PKCS7 : PSA.ALG_CBC_NO_PADDING;
+    case 'ecb':
+      return PSA.ALG_ECB_NO_PADDING;
+    case 'ctr':
+      return PSA.ALG_CTR;
+    case 'cfb':
+      return PSA.ALG_CFB;
+    case 'ofb':
+      return PSA.ALG_OFB;
+    case 'gcm':
+      return shortTag(PSA.ALG_GCM, tagLength);
+    case 'ccm':
+      return shortTag(PSA.ALG_CCM, tagLength);
+  }
+  return PSA.ALG_CHACHA20_POLY1305;
+}
+
+function validIvLength(spec: CipherSpec, n: number): boolean {
+  if (spec.mode === 'gcm') return n > 0;
+  if (spec.mode === 'ccm') return n >= 7 && n <= 13;
+  return n === spec.ivLength;
+}
+
+/** A cipher operation in Mbed TLS (one per Cipheriv/Decipheriv, set up on first use). */
+class CipherOp {
+  private readonly lib: Lib;
+  private readonly id: number;
+  private readonly op: number;
+  private readonly aead: boolean;
+  private closed = false;
+
+  constructor(lib: Lib, spec: CipherSpec, encrypt: boolean, alg: number, key: Uint8Array, iv: Uint8Array, lengths: [number, number] | null) {
+    this.lib = lib;
+    this.aead = spec.aead;
+    const kp = lib.put(key);
+    this.id = lib.x.nt_key_import(spec.mode === 'stream' ? PSA.KEY_TYPE_CHACHA20 : PSA.KEY_TYPE_AES, alg >>> 0, encrypt ? PSA.USAGE_ENCRYPT : PSA.USAGE_DECRYPT, kp, key.length);
+    lib.free(kp);
+    if (this.id < 0) throw keyError(lib, this.id);
+    const ivp = lib.put(iv);
+    this.op = this.aead
+      ? lib.x.nt_aead_new(encrypt ? 1 : 0, this.id, alg >>> 0, ivp, iv.length, lengths ? lengths[0] : 0, lengths ? lengths[1] : -1)
+      : lib.x.nt_cipher_new(encrypt ? 1 : 0, this.id, alg >>> 0, ivp, iv.length);
+    lib.free(ivp);
+    if (!this.op) {
+      const status = lib.x.nt_status();
+      lib.x.nt_key_destroy(this.id);
+      throw keyError(lib, status);
+    }
+    cleanup.register(this, { lib, id: this.id, op: this.op, aead: this.aead }, this);
+  }
+
+  ad(data: Uint8Array): void {
+    const p = this.lib.put(data);
+    const r = this.lib.x.nt_aead_ad(this.op, p, data.length);
+    this.lib.free(p);
+    if (r < 0) throw keyError(this.lib, r);
+  }
+
+  /** Output, or a negative PSA error. */
+  update(data: Uint8Array): Uint8Array | number {
+    const size = data.length + 32;
+    const fn = this.aead ? this.lib.x.nt_aead_update : this.lib.x.nt_cipher_update;
+    return this.lib.run([data], size, ([p], out) => fn(this.op, p, data.length, out, size));
+  }
+
+  finish(tagLength: number): Uint8Array | number {
+    const lib = this.lib;
+    const r = this.aead
+      ? lib.run([], 32 + tagLength, (_, out) => lib.x.nt_aead_finish(this.op, out, 32 + tagLength, tagLength))
+      : lib.run([], 32, (_, out) => lib.x.nt_cipher_finish(this.op, out, 32));
+    this.close();
+    return r;
+  }
+
+  verify(tag: Uint8Array): Uint8Array | number {
+    const lib = this.lib;
+    const r = lib.run([tag], 32, ([t], out) => lib.x.nt_aead_verify(this.op, out, 32, t, tag.length));
+    this.close();
+    return r;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    cleanup.unregister(this);
+    release({ lib: this.lib, id: this.id, op: this.op, aead: this.aead });
+  }
+}
+
+interface Held {
+  lib: Lib;
+  id: number;
+  op: number;
+  aead: boolean;
+}
+function release(h: Held): void {
+  if (h.aead) h.lib.x.nt_aead_free(h.op);
+  else h.lib.x.nt_cipher_free(h.op);
+  h.lib.x.nt_key_destroy(h.id);
+}
+/** Cipher objects dropped before final() give their Mbed TLS state back. */
+const cleanup = new FinalizationRegistry<Held>(release);
+
+/** A whole AEAD or cipher operation (WebCrypto). */
+function oneShot(lib: Lib, spec: CipherSpec, encrypt: boolean, key: Uint8Array, iv: Uint8Array, data: Uint8Array, opts: { tagLength?: number; ad?: Uint8Array; padding?: boolean } = {}): Uint8Array {
+  const tagLength = opts.tagLength ?? 16;
+  let input = data;
+  let tag: Uint8Array | null = null;
+  if (spec.aead && !encrypt) {
+    if (data.length < tagLength) throw osslError('bad decrypt', 'Provider routines');
+    input = data.subarray(0, data.length - tagLength);
+    tag = data.subarray(data.length - tagLength);
+  }
+  const op = new CipherOp(lib, spec, encrypt, cipherAlg(spec, opts.padding ?? true, tagLength), key, iv, null);
+  try {
+    if (opts.ad?.length) op.ad(opts.ad);
+    const a = op.update(input);
+    if (typeof a === 'number') throw keyError(lib, a);
+    const b = tag ? op.verify(tag) : op.finish(tagLength);
+    if (typeof b === 'number') throw spec.aead ? authFailed() : osslError('bad decrypt', 'Provider routines');
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a);
+    out.set(b, a.length);
+    return out;
+  } finally {
+    op.close();
+  }
+}
+
+// --- the binding -----------------------------------------------------------------------------
+
 export function createCryptoBinding(rt: Runtime): Binding {
-  const toBuffer = (u: Uint8Array): Uint8Array => rt.require('buffer').Buffer.from(u.buffer, u.byteOffset, u.byteLength);
+  const Buffer = (): AnyObject => rt.require('buffer').Buffer;
+  const toBuffer = (u: Uint8Array): Uint8Array => Buffer().from(u.buffer, u.byteOffset, u.byteLength);
+  const toArrayBuffer = (u: Uint8Array): ArrayBuffer =>
+    (u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer) as ArrayBuffer;
   const output = (digest: Uint8Array, encoding?: string): string | Uint8Array =>
     encoding && encoding !== 'buffer' ? decodeBytes(digest, encodingNumber(encoding)) : toBuffer(digest);
-  const unsupported = (what: string): Error => new Error(`crypto: ${what} is not supported by this runtime`);
   const aliases: Record<string, number> = Object.fromEntries(Object.keys(HASHES).map((n, i) => [n, i]));
+  const lib = (): Lib => mbedtls(rt);
 
   class Hash {
     private readonly h: Hasher;
@@ -53,11 +284,18 @@ export function createCryptoBinding(rt: Runtime): Binding {
     constructor(algorithm: string | Hash, xofLen?: number) {
       if (algorithm instanceof Hash) {
         this.h = algorithm.h.clone();
-      } else {
-        const f = hashOf(algorithm);
-        if (!f) throw new Error('Digest method not supported');
-        this.h = f.create();
+        this.xofLen = xofLen ?? algorithm.xofLen;
+        return;
       }
+      const xof = XOFS[String(algorithm).toLowerCase()];
+      if (xof) {
+        this.xofLen = xofLen ?? xof[1];
+        this.h = xof[0].create({ dkLen: this.xofLen }) as unknown as Hasher;
+        return;
+      }
+      const f = hashOf(algorithm);
+      if (!f) throw new Error('Digest method not supported');
+      this.h = f.create();
       this.xofLen = xofLen;
     }
     update(data: unknown, encoding?: string): boolean {
@@ -70,13 +308,22 @@ export function createCryptoBinding(rt: Runtime): Binding {
     }
   }
 
+  /** A one-shot digest; XOFs take their output length. */
+  const digestBytes = (algorithm: unknown, data: Uint8Array, length?: number): Uint8Array => {
+    const xof = XOFS[String(algorithm).toLowerCase()];
+    if (xof) return xof[0](data, { dkLen: length ?? xof[1] });
+    const f = hashOf(algorithm);
+    if (!f) throw new Error('Digest method not supported');
+    const d = f(data);
+    return length !== undefined ? d.subarray(0, length) : d;
+  };
+
   class Hmac {
     private h: Hasher | null = null;
     init(name: string, key: unknown): void {
       const f = hashOf(name);
-      if (!f) throw new Error(`Invalid digest: ${name}`);
-      const k = key && typeof key === 'object' && 'export' in (key as AnyObject) ? (key as AnyObject).export() : key;
-      this.h = hmac.create(f as never, bytesOf(k)) as unknown as Hasher;
+      if (!f) throw err(TypeError, `Invalid digest: ${name}`, 'ERR_CRYPTO_INVALID_DIGEST');
+      this.h = hmac.create(f as never, secretBytes(key)) as unknown as Hasher;
     }
     update(data: unknown, encoding?: string): boolean {
       this.h!.update(bytesOf(data, encoding));
@@ -87,26 +334,209 @@ export function createCryptoBinding(rt: Runtime): Binding {
     }
   }
 
-  /** A crypto job (crypto_util.h's CryptoJob): synchronous run() or asynchronous ondone. */
-  const job = (work: (self: AnyObject) => unknown) =>
+  // --- keys ------------------------------------------------------------------------------------
+
+  /** node_crypto's KeyObjectHandle: a secret, or an asymmetric key. */
+  class KeyObjectHandle {
+    type = -1;
+    secret: Uint8Array | null = null;
+    key: AsymKey | null = null;
+
+    init(type: number, data: unknown, format?: number | null, encoding?: number | string | null, passphrase?: Uint8Array | null, namedCurve?: string | null): void {
+      this.type = type;
+      if (type === kKeyTypeSecret) {
+        this.secret = format === KEY_FORMAT.JWK ? jwkSecret(data as AnyObject) : bytesOf(data).slice();
+        return;
+      }
+      if (data instanceof KeyObjectHandle) {
+        if (!data.key) throw osslError('unsupported');
+        this.key = type === kKeyTypePublic ? data.key.publicKey(rt) : data.key;
+        return;
+      }
+      const input = format === KEY_FORMAT.JWK ? (data as AnyObject) : bytesOf(data);
+      const pass = passphrase ? bytesOf(passphrase) : null;
+      const key = parseKey(rt, input, format ?? KEY_FORMAT.PEM, encoding ?? null, pass, namedCurve ?? null, type === kKeyTypePrivate ? false : null);
+      this.key = type === kKeyTypePublic ? key.publicKey(rt) : key;
+      if (type === kKeyTypePrivate && !this.key.isPrivate) throw osslError('unsupported');
+    }
+
+    getKeyType(): number {
+      return this.type;
+    }
+
+    getSymmetricKeySize(): number {
+      return this.secret!.length;
+    }
+
+    getAsymmetricKeyType(): string {
+      return this.key!.kind;
+    }
+
+    keyDetail(out: AnyObject): AnyObject {
+      const k = this.key!;
+      if (k.rsa) {
+        out.modulusLength = k.modulusBits();
+        out.publicExponent = k.rsa.e.slice().buffer;
+        if (k.pss) {
+          if (k.pss.hash) out.hashAlgorithm = k.pss.hash;
+          if (k.pss.mgf1) out.mgf1HashAlgorithm = k.pss.mgf1;
+          if (k.pss.salt !== undefined) out.saltLength = k.pss.salt;
+        }
+      } else if (k.kind === 'ec') {
+        out.namedCurve = k.curve!.name;
+      }
+      return out;
+    }
+
+    equals(other: KeyObjectHandle): boolean {
+      if (this.secret) return !!other.secret && this.secret.length === other.secret.length && this.secret.every((x, i) => x === other.secret![i]);
+      return !!other.key && this.key!.equals(other.key, rt);
+    }
+
+    export(format?: number, encoding?: number, cipher?: string | null, passphrase?: Uint8Array | null): string | Uint8Array {
+      if (this.secret) return toBuffer(this.secret.slice());
+      const k = this.key!;
+      let der: Uint8Array;
+      let label: string;
+      if (!k.isPrivate) {
+        if (encoding === KEY_ENCODING.PKCS1) {
+          der = pkcs1(k);
+          label = 'RSA PUBLIC KEY';
+        } else {
+          der = spki(k, rt);
+          label = 'PUBLIC KEY';
+        }
+      } else if (encoding === KEY_ENCODING.PKCS1 || encoding === KEY_ENCODING.SEC1) {
+        der = encoding === KEY_ENCODING.PKCS1 ? pkcs1(k) : sec1Der(k, rt);
+        label = encoding === KEY_ENCODING.PKCS1 ? 'RSA PRIVATE KEY' : 'EC PRIVATE KEY';
+        if (cipher) return encryptLegacyPem(rt, label, der, cipher, bytesOf(passphrase));
+      } else {
+        der = pkcs8(k, rt);
+        label = 'PRIVATE KEY';
+        if (cipher) {
+          der = encryptPkcs8(rt, der, cipher, bytesOf(passphrase));
+          label = 'ENCRYPTED PRIVATE KEY';
+        }
+      }
+      return format === KEY_FORMAT.PEM ? D.pem(label, der) : toBuffer(der);
+    }
+
+    exportJwk(out: AnyObject, handleRsaPss: boolean): AnyObject {
+      if (this.secret) {
+        out.kty = 'oct';
+        out.k = decodeBytes(this.secret, 7);
+        return out;
+      }
+      if (this.key!.kind === 'rsa-pss' && !handleRsaPss) {
+        throw err(Error, 'Unsupported JWK Key Type.', 'ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE');
+      }
+      return jwk(this.key!, rt, out);
+    }
+
+    exportECPublicRaw(form: number): Uint8Array {
+      const q = this.key!.point(rt);
+      if (form !== POINT_CONVERSION_COMPRESSED) return toBuffer(q);
+      const size = this.key!.curve!.size;
+      const out = new Uint8Array(1 + size);
+      out[0] = 2 + (q[2 * size] & 1);
+      out.set(q.subarray(1, 1 + size), 1);
+      return toBuffer(out);
+    }
+
+    exportECPrivateRaw(): Uint8Array {
+      return toBuffer(pad(this.key!.d!, this.key!.curve!.size));
+    }
+
+    exportECPrivatePkcs8(): Uint8Array {
+      return toBuffer(pkcs8(this.key!, rt));
+    }
+
+    rawPublicKey(): Uint8Array {
+      return toBuffer(this.key!.point(rt));
+    }
+
+    rawPrivateKey(): Uint8Array {
+      return toBuffer(this.key!.d!);
+    }
+
+    checkEcKeyData(): boolean {
+      try {
+        return asym.validEcPoint(rt, this.key!);
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  const handleOf = (key: AsymKey, type = key.isPrivate ? kKeyTypePrivate : kKeyTypePublic): KeyObjectHandle => {
+    const h = new KeyObjectHandle();
+    h.type = type;
+    h.key = key;
+    return h;
+  };
+
+  function secretBytes(key: unknown): Uint8Array {
+    if (key instanceof KeyObjectHandle) return key.secret!;
+    if (key && typeof key === 'object' && 'export' in (key as AnyObject) && !ArrayBuffer.isView(key)) return bytesOf((key as AnyObject).export());
+    return bytesOf(key);
+  }
+
+  function jwkSecret(j: AnyObject): Uint8Array {
+    if (j.kty !== 'oct' || typeof j.k !== 'string') throw err(TypeError, 'Invalid JWK secret key format', 'ERR_CRYPTO_INVALID_JWK');
+    return encodeString(j.k, 7);
+  }
+
+  /** The key a prepared key argument names (keys.js: prepareAsymmetricKey's result). */
+  function keyArg(data: unknown, format: number | null | undefined, encoding: number | string | null | undefined, passphrase: unknown, namedCurve: string | null | undefined, wantPrivate: boolean): AsymKey {
+    if (data instanceof KeyObjectHandle) return data.key!;
+    const input = format === KEY_FORMAT.JWK ? (data as AnyObject) : bytesOf(data);
+    const pass = passphrase === null || passphrase === undefined ? null : bytesOf(passphrase);
+    return parseKey(rt, input, format ?? KEY_FORMAT.PEM, encoding ?? null, pass, namedCurve ?? null, wantPrivate ? false : null);
+  }
+
+  const keySlots = new WeakMap<object, KeyObjectHandle>();
+  class NativeKeyObject {
+    constructor(handle: KeyObjectHandle) {
+      keySlots.set(this, handle);
+    }
+  }
+
+  const cryptoKeySlots = new WeakMap<object, unknown[]>();
+  class NativeCryptoKey {
+    constructor(handle: KeyObjectHandle, algorithm: unknown, usages: number, extractable: boolean, secondary?: unknown, seed?: unknown) {
+      cryptoKeySlots.set(this, [handle.type, extractable, algorithm, usages, handle, secondary, seed]);
+    }
+  }
+  let InternalCryptoKey: new (h: KeyObjectHandle, alg: unknown, usages: number, extractable: boolean) => object;
+
+  // --- jobs ------------------------------------------------------------------------------------
+
+  const domError = (cause: unknown): Error =>
+    rt.require('internal/util').lazyDOMException('The operation failed for an operation-specific reason', { name: 'OperationError', cause });
+
+  /** A crypto job (crypto_util.h's CryptoJob): synchronous, asynchronous (ondone) or WebCrypto (a promise). */
+  const job = (work: (args: any[], self: AnyObject) => unknown) =>
     class Job {
       readonly mode: number;
-      readonly args: unknown[];
+      readonly args: any[];
       ondone: ((err: unknown, result?: unknown) => void) | null = null;
       constructor(mode: number, ...args: unknown[]) {
         this.mode = mode;
         this.args = args;
       }
-      run(): [unknown, unknown] | undefined {
-        let err: unknown;
+      run(): unknown {
+        let error: unknown;
         let result: unknown;
         try {
-          result = work(this);
+          result = work(this.args, this);
         } catch (e) {
-          err = e;
+          error = e;
         }
-        if (this.mode === kCryptoJobSync) return [err, result];
-        rt.loop.defer(() => this.ondone?.call(this, err ?? null, result));
+        if (this.mode === kCryptoJobSync) return [error, result];
+        if (this.mode === kCryptoJobWebCrypto) {
+          return new Promise((resolve, reject) => rt.loop.defer(() => (error === undefined ? resolve(result) : reject(domError(error)))));
+        }
+        rt.loop.defer(() => this.ondone?.call(this, error ?? null, result));
         return undefined;
       }
     };
@@ -116,29 +546,301 @@ export function createCryptoBinding(rt: Runtime): Binding {
     for (let at = 0; at < size; at += 65536) rt.host.getRandomValues(all.subarray(offset + at, offset + Math.min(size, at + 65536)));
   };
 
+  const digestOf = (name: string | null | undefined, data: Uint8Array): asym.Hashed | null => {
+    if (name === null || name === undefined) return null;
+    const n = hashName(name);
+    if (!n) throw asym.invalidDigest(name);
+    return { name: n, digest: HASHES[n](data) };
+  };
+
+  /** Signs or verifies, as SignJob and Sign/Verify do. */
+  function signOrVerify(key: AsymKey, algorithm: string | null | undefined, data: Uint8Array, padding: number | undefined, saltLength: number | undefined, dsaEnc: number | undefined, signature: Uint8Array | null): Uint8Array | boolean {
+    const hash = digestOf(algorithm ?? asym.defaultDigest(key), data);
+    const opts = { padding, saltLength, p1363: dsaEnc === kSigEncP1363 };
+    return signature === null ? asym.sign(rt, key, hash, data, opts) : asym.verify(rt, key, hash, data, signature, opts);
+  }
+
+  /** Sign and Verify: a running digest, then the key. */
+  class SignBase {
+    protected h: Hasher | null = null;
+    protected name = '';
+    init(algorithm: string): void {
+      const n = hashName(algorithm);
+      if (!n) throw asym.invalidDigest(algorithm);
+      this.name = n;
+      this.h = HASHES[n].create();
+    }
+    update(data: unknown, encoding?: string): void {
+      this.h!.update(bytesOf(data, encoding));
+    }
+  }
+  class Sign extends SignBase {
+    sign(data: unknown, format: number, type: number, passphrase: unknown, namedCurve: string, padding?: number, saltLength?: number, dsaEnc?: number): Uint8Array {
+      const key = keyArg(data, format, type, passphrase, namedCurve, true);
+      const opts = { padding, saltLength, p1363: dsaEnc === kSigEncP1363 };
+      return toBuffer(asym.sign(rt, key, { name: this.name, digest: this.h!.digest() }, new Uint8Array(0), opts));
+    }
+  }
+  class Verify extends SignBase {
+    verify(data: unknown, format: number, type: number, passphrase: unknown, namedCurve: string, signature: unknown, padding?: number, saltLength?: number, dsaEnc?: number): boolean {
+      const key = keyArg(data, format, type, passphrase, namedCurve, false);
+      const opts = { padding, saltLength, p1363: dsaEnc === kSigEncP1363 };
+      return asym.verify(rt, key, { name: this.name, digest: this.h!.digest() }, new Uint8Array(0), bytesOf(signature), opts);
+    }
+  }
+
+  /** CipherBase: Cipheriv and Decipheriv. */
+  class CipherBase {
+    private readonly spec: CipherSpec;
+    private readonly encrypt: boolean;
+    private readonly key: Uint8Array;
+    private readonly iv: Uint8Array;
+    private tagLength: number;
+    private readonly tagFixed: boolean;
+    private padding = true;
+    private op: CipherOp | null = null;
+    private finished = false;
+    private tag: Uint8Array | null = null;
+    private lengths: [number, number] | null = null;
+    private pendingAd: Uint8Array | null = null;
+    /** ECB with padding (PSA's ECB has none): input held back until it makes whole blocks. */
+    private held: Uint8Array | null = null;
+
+    constructor(encrypt: boolean, name: string, key: unknown, iv: unknown, authTagLength: number) {
+      const spec = cipherSpec(name);
+      if (!spec) throw unknownCipher();
+      lib();
+      this.spec = spec;
+      this.encrypt = encrypt;
+      this.key = secretBytes(key);
+      if (this.key.length !== spec.keyLength) throw invalidKeyLength();
+      this.iv = iv === null || iv === undefined ? new Uint8Array(0) : bytesOf(iv).slice();
+      if (spec.mode === 'ecb' ? this.iv.length !== 0 : !validIvLength(spec, this.iv.length)) throw invalidIv();
+      this.tagFixed = authTagLength !== -1 && authTagLength !== undefined;
+      if (spec.aead && this.tagFixed && !(authTagLength >= 4 && authTagLength <= 16)) throw invalidTag(authTagLength);
+      if (spec.mode === 'ccm' && !this.tagFixed) throw err(TypeError, `authTagLength required for ${spec.name}`, 'ERR_CRYPTO_INVALID_AUTH_TAG');
+      this.tagLength = this.tagFixed ? authTagLength : 16;
+    }
+
+    private start(): CipherOp {
+      if (!this.op) {
+        this.op = new CipherOp(lib(), this.spec, this.encrypt, cipherAlg(this.spec, this.padding, this.tagLength), this.key, this.iv, this.lengths);
+        if (this.pendingAd) this.op.ad(this.pendingAd);
+        if (this.spec.mode === 'ecb' && this.padding) this.held = new Uint8Array(0);
+      }
+      return this.op;
+    }
+
+    update(data: unknown, encoding?: string): Uint8Array {
+      if (this.finished) throw err(Error, 'Unsupported state', 'ERR_CRYPTO_INVALID_STATE');
+      const op = this.start();
+      let input = bytesOf(data, encoding);
+      if (this.held) {
+        const all = concatBytes(this.held, input);
+        // Decryption keeps the last whole block: its padding is removed in final().
+        const pass = this.encrypt ? all.length - (all.length % 16) : Math.max(0, all.length - (all.length % 16 || 16));
+        input = all.subarray(0, pass);
+        this.held = all.slice(pass);
+      }
+      const r = op.update(input);
+      if (typeof r === 'number') throw new Error('Trying to add data in unsupported state');
+      return toBuffer(r);
+    }
+
+    /** ECB's last block: padded (encryption) or checked and unpadded (decryption). */
+    private finalBlock(op: CipherOp): Uint8Array {
+      const held = this.held!;
+      let block = held;
+      if (this.encrypt) {
+        const n = 16 - held.length;
+        block = concatBytes(held, new Uint8Array(n).fill(n));
+      } else if (held.length !== 16) {
+        throw osslError('wrong final block length', 'Provider routines');
+      }
+      const r = op.update(block);
+      if (typeof r === 'number') throw keyError(lib(), r);
+      if (this.encrypt) return r;
+      const n = r[15];
+      if (n < 1 || n > 16 || r.subarray(16 - n).some((x) => x !== n)) throw osslError('bad decrypt', 'Provider routines');
+      return r.subarray(0, 16 - n);
+    }
+
+    final(): Uint8Array {
+      if (this.finished) throw err(Error, 'Unsupported state', 'ERR_CRYPTO_INVALID_STATE');
+      const op = this.start();
+      this.finished = true;
+      if (this.held) {
+        try {
+          return toBuffer(this.finalBlock(op).slice());
+        } finally {
+          op.close();
+        }
+      }
+      if (this.spec.aead && !this.encrypt) {
+        if (!this.tag) {
+          op.close();
+          throw authFailed();
+        }
+        const r = op.verify(this.tag);
+        if (typeof r === 'number') throw authFailed();
+        return toBuffer(r);
+      }
+      const r = op.finish(this.tagLength);
+      if (typeof r === 'number') {
+        if (this.spec.aead) throw authFailed();
+        throw r === PSA.ERROR_INVALID_PADDING
+          ? osslError('bad decrypt', 'Provider routines')
+          : osslError(this.encrypt ? 'data not multiple of block length' : 'wrong final block length', 'Provider routines');
+      }
+      if (this.spec.aead) {
+        this.tag = r.slice(r.length - this.tagLength);
+        return toBuffer(r.subarray(0, r.length - this.tagLength));
+      }
+      return toBuffer(r);
+    }
+
+    setAutoPadding(on: boolean): boolean {
+      if (this.finished || this.op) return !this.finished;
+      this.padding = on;
+      return true;
+    }
+
+    getAuthTag(): Uint8Array | undefined {
+      return this.encrypt && this.finished && this.tag ? toBuffer(this.tag) : undefined;
+    }
+
+    setAuthTag(tag: unknown): boolean {
+      if (!this.spec.aead || this.encrypt || this.finished || this.tag) return false;
+      const t = bytesOf(tag).slice();
+      const ok = this.spec.mode === 'gcm' ? t.length === 4 || t.length === 8 || (t.length >= 12 && t.length <= 16) : t.length >= 4 && t.length <= 16;
+      if (!ok || (this.tagFixed && t.length !== this.tagLength)) throw invalidTag(t.length);
+      if (this.op && t.length !== this.tagLength) throw invalidTag(t.length);
+      this.tagLength = t.length;
+      this.tag = t;
+      return true;
+    }
+
+    setAAD(aad: unknown, plaintextLength: number): boolean {
+      if (!this.spec.aead || this.finished || this.op) return false;
+      const a = bytesOf(aad).slice();
+      if (this.spec.mode === 'ccm') {
+        if (plaintextLength < 0) throw err(Error, 'options.plaintextLength required for CCM mode with AAD', 'ERR_CRYPTO_INVALID_STATE');
+        this.lengths = [a.length, plaintextLength];
+      }
+      this.pendingAd = a;
+      return true;
+    }
+  }
+
+  function getCipherInfo(nameOrNid: string | number, keyLength?: number, ivLength?: number): AnyObject | undefined {
+    const spec = typeof nameOrNid === 'number' ? [...CIPHERS.values()].find((c) => c.nid === nameOrNid) : cipherSpec(nameOrNid);
+    if (!spec) return undefined;
+    if (keyLength !== undefined && keyLength !== spec.keyLength) return undefined;
+    if (ivLength !== undefined && (spec.mode === 'ecb' ? ivLength !== 0 : !validIvLength(spec, ivLength))) return undefined;
+    const info: AnyObject = { mode: spec.mode, name: spec.name, nid: spec.nid };
+    if (spec.mode !== 'stream') info.blockSize = spec.blockSize;
+    if (spec.ivLength) info.ivLength = ivLength ?? spec.ivLength;
+    info.keyLength = spec.keyLength;
+    return info;
+  }
+
+  /** RSA's one-shot functions (publicEncrypt and friends). */
+  const rsaFunction = (mode: 'publicEncrypt' | 'privateDecrypt' | 'privateEncrypt' | 'publicDecrypt') =>
+    (data: unknown, format: number, type: number, passphrase: unknown, namedCurve: string, buffer: unknown, padding: number, oaepHash?: string, oaepLabel?: unknown): Uint8Array => {
+      const key = keyArg(data, format, type, passphrase, namedCurve, mode.startsWith('private'));
+      const hash = hashName(oaepHash ?? 'sha1');
+      if (!hash) throw err(TypeError, `Invalid hash: ${oaepHash}`, 'ERR_OSSL_EVP_INVALID_DIGEST');
+      return toBuffer(asym.rsaCrypt(rt, mode, key, bytesOf(buffer), padding, hash, oaepLabel ? bytesOf(oaepLabel) : null));
+    };
+
+  /** A key pair job's result: key objects, or encoded keys. */
+  function encodePair(key: AsymKey, enc: unknown[]): [unknown, unknown] {
+    const [pubFormat, pubType, privFormat, privType, cipher, passphrase] = enc as [number | undefined, number | undefined, number | undefined, number | undefined, string | undefined, unknown];
+    const pub = handleOf(key.publicKey(rt));
+    const priv = handleOf(key);
+    const encode = (h: KeyObjectHandle, format: number | undefined, type: number | undefined, c?: string, p?: unknown): unknown => {
+      if (format === undefined) return h;
+      if (format === KEY_FORMAT.JWK) return h.exportJwk({}, true);
+      return h.export(format, type, c ?? null, (p as Uint8Array) ?? null);
+    };
+    return [encode(pub, pubFormat, pubType), encode(priv, privFormat, privType, cipher, passphrase)];
+  }
+
+  /** WebCrypto's key pair: two CryptoKeys. */
+  function cryptoKeyPair(key: AsymKey, algorithm: unknown, pubUsages: number, privUsages: number, extractable: boolean): AnyObject {
+    return {
+      publicKey: new InternalCryptoKey(handleOf(key.publicKey(rt)), algorithm, pubUsages, true),
+      privateKey: new InternalCryptoKey(handleOf(key), algorithm, privUsages, extractable),
+    };
+  }
+
+  const { NativeX509Certificate, certOf } = createX509Class(rt, toBuffer, (k) => handleOf(k), (h) => (h instanceof KeyObjectHandle ? h.key : null));
+
   const implemented: Binding = {
     kCryptoJobAsync,
     kCryptoJobSync,
-    kCryptoJobWebCrypto: 2,
+    kCryptoJobWebCrypto,
+    kKeyTypeSecret,
+    kKeyTypePublic,
+    kKeyTypePrivate,
+    kKeyFormatDER: KEY_FORMAT.DER,
+    kKeyFormatPEM: KEY_FORMAT.PEM,
+    kKeyFormatJWK: KEY_FORMAT.JWK,
+    kKeyFormatRawPublic: KEY_FORMAT.RAW_PUBLIC,
+    kKeyFormatRawPrivate: KEY_FORMAT.RAW_PRIVATE,
+    kKeyFormatRawSeed: KEY_FORMAT.RAW_SEED,
+    kKeyFormatStore: KEY_FORMAT.STORE,
+    kKeyEncodingPKCS1: KEY_ENCODING.PKCS1,
+    kKeyEncodingPKCS8: KEY_ENCODING.PKCS8,
+    kKeyEncodingSPKI: KEY_ENCODING.SPKI,
+    kKeyEncodingSEC1: KEY_ENCODING.SEC1,
+    kWebCryptoKeyFormatRaw: 0,
+    kWebCryptoKeyFormatPKCS8: KEY_ENCODING.PKCS8,
+    kWebCryptoKeyFormatSPKI: KEY_ENCODING.SPKI,
+    kWebCryptoKeyFormatJWK: 3,
+    kWebCryptoCipherEncrypt,
+    kWebCryptoCipherDecrypt: 1,
+    kSigEncDER,
+    kSigEncP1363,
+    kSignJobModeSign,
+    kSignJobModeVerify,
+    kKeyVariantRSA_SSA_PKCS1_v1_5,
+    kKeyVariantRSA_PSS,
+    kKeyVariantRSA_OAEP,
+    ...Object.fromEntries(AES_VARIANTS.map((v, i) => [`kKeyVariantAES_${v.mode}_${v.bits}`, i])),
+    // Not implemented: WebCrypto leaves these algorithms out when the names are undefined.
+    kKeyVariantAES_OCB_128: undefined,
+    KmacJob: undefined,
+    Argon2Job: undefined,
+    X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT,
+    X509_CHECK_FLAG_NEVER_CHECK_SUBJECT,
+    X509_CHECK_FLAG_NO_WILDCARDS,
+    X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS,
+    X509_CHECK_FLAG_MULTI_LABEL_WILDCARDS,
+    X509_CHECK_FLAG_SINGLE_LABEL_SUBDOMAINS,
     Hash,
     Hmac,
+    Sign,
+    Verify,
+    CipherBase,
+    KeyObjectHandle,
     getCachedAliases: () => aliases,
-    getHashes: () => Object.keys(HASHES),
-    getCiphers: () => [],
-    getSSLCiphers: () => [],
-    getCurves: () => [],
+    getCachedMacAliases: () => ({}),
+    getHashes: () => [...Object.keys(HASHES), ...Object.keys(XOFS)],
+    getMacs: () => [],
+    getCiphers: () => [...CIPHERS.keys()].sort(),
+    getCurves: () => CURVES.map((c) => c.name),
+    getCipherInfo,
     getFipsCrypto: () => 0,
     setFipsCrypto() {},
     testFipsCrypto: () => false,
     getFipsCryptoGeneration: () => 0,
-    getRootCertificates: () => [],
-    startLoadingCertificatesOffThread() {},
+    getOpenSSLSecLevelCrypto: () => 1,
+    isKeyAlgorithmAvailable: (name: string) => name === 'Ed25519' || name === 'X25519',
     secureHeapUsed: () => undefined,
+    secureBuffer: (n: number) => new Uint8Array(n),
     oneShotDigest(algorithm: string, _id: number, _cache: unknown, input: unknown, outputEncoding: string, _encId: number, outputLength?: number) {
-      const f = hashOf(algorithm);
-      if (!f) throw new Error('Digest method not supported');
-      const d = f.create().update(bytesOf(input)).digest();
-      return output(outputLength !== undefined ? d.subarray(0, outputLength) : d, outputEncoding);
+      return output(digestBytes(algorithm, bytesOf(input), outputLength), outputEncoding);
     },
     timingSafeEqual(a: unknown, b: unknown): boolean {
       const x = bytesOf(a);
@@ -147,25 +849,189 @@ export function createCryptoBinding(rt: Runtime): Binding {
       for (let i = 0; i < x.length && i < y.length; i++) diff |= x[i] ^ y[i];
       return diff === 0;
     },
-    secureBuffer: (n: number) => new Uint8Array(n),
     randomFillSync: randomFill,
-    RandomBytesJob: job((self) => {
-      const [buf, offset, size] = self.args as [unknown, number, number];
-      randomFill(buf, offset, size);
-    }),
-    PBKDF2Job: job((self) => {
-      const [password, salt, iterations, keylen, digest] = self.args as [unknown, unknown, number, number, string];
+    createNativeKeyObjectClass: (make: (base: typeof NativeKeyObject) => unknown) => make(NativeKeyObject),
+    getKeyObjectSlots: (k: object) => {
+      const h = keySlots.get(k)!;
+      return [h.type, h];
+    },
+    isKeyObject: (k: unknown) => !!k && typeof k === 'object' && keySlots.has(k),
+    createCryptoKeyClass: (make: (base: typeof NativeCryptoKey) => unknown[]) => {
+      const classes = make(NativeCryptoKey);
+      InternalCryptoKey = classes[1] as typeof InternalCryptoKey;
+      return classes;
+    },
+    getCryptoKeySlots: (k: object) => cryptoKeySlots.get(k)!.slice(),
+    isCryptoKey: (k: unknown) => !!k && typeof k === 'object' && cryptoKeySlots.has(k),
+    createX509CertificateClass: (make: (base: unknown) => unknown) => make(NativeX509Certificate),
+    isX509Certificate: (x: unknown) => certOf(x) !== null,
+    publicEncrypt: rsaFunction('publicEncrypt'),
+    privateDecrypt: rsaFunction('privateDecrypt'),
+    privateEncrypt: rsaFunction('privateEncrypt'),
+    publicDecrypt: rsaFunction('publicDecrypt'),
+
+    RandomBytesJob: job(([buf, offset, size]) => randomFill(buf, offset, size)),
+    PBKDF2Job: job(([password, salt, iterations, keylen, digest]) => {
       const f = hashOf(digest);
-      if (!f) throw new TypeError(`Invalid digest: ${digest}`);
-      return pbkdf2(f as never, bytesOf(password), bytesOf(salt), { c: iterations, dkLen: keylen }).buffer;
+      if (!f) throw err(TypeError, `Invalid digest: ${digest}`, 'ERR_CRYPTO_INVALID_DIGEST');
+      return toArrayBuffer(pbkdf2(f as never, secretBytes(password), bytesOf(salt), { c: iterations, dkLen: keylen }));
     }),
-    HashJob: job((self) => {
-      const [algorithm, data] = self.args as [string, unknown];
-      const f = hashOf(algorithm);
-      if (!f) throw new Error('Digest method not supported');
-      return f.create().update(bytesOf(data)).digest().buffer;
+    HashJob: job(([algorithm, data, length]) => toArrayBuffer(digestBytes(algorithm, bytesOf(data), length))),
+    HmacJob: job(([mode, hash, key, data, signature]) => {
+      const f = hashOf(hash);
+      if (!f) throw asym.invalidDigest(hash);
+      const mac = hmac(f as never, secretBytes(key), bytesOf(data));
+      if (mode === kSignJobModeSign) return toArrayBuffer(mac);
+      const sig = bytesOf(signature);
+      return sig.length === mac.length && implemented.timingSafeEqual(sig, mac);
     }),
+    HKDFJob: job(([hash, key, salt, info, length]) => {
+      const f = hashOf(hash);
+      if (!f) throw asym.invalidDigest(hash);
+      if (length > 255 * f.outputLen) throw invalidKeyLength();
+      return toArrayBuffer(hkdf(f as never, secretBytes(key), bytesOf(salt), bytesOf(info), length));
+    }),
+    ScryptJob: job(([password, salt, N, r, p, maxmem, keylen]) => {
+      try {
+        return toArrayBuffer(scrypt(bytesOf(password), bytesOf(salt), { N, r, p, dkLen: keylen, maxmem }));
+      } catch (e) {
+        throw err(RangeError, `Invalid scrypt params: ${(e as Error).message}`, 'ERR_CRYPTO_INVALID_SCRYPT_PARAMS');
+      }
+    }),
+    SignJob: job(([mode, keyData, format, type, passphrase, curve, data, algorithm, saltLength, padding, dsaEnc, , signature]) => {
+      const key = keyArg(keyData, format, type, passphrase, curve, mode === kSignJobModeSign);
+      const r = signOrVerify(key, algorithm, bytesOf(data), padding, saltLength, dsaEnc, mode === kSignJobModeSign ? null : bytesOf(signature));
+      return typeof r === 'boolean' ? r : toArrayBuffer(r);
+    }),
+    DHBitsJob: job(([pubData, pubFormat, pubType, pubPass, pubCurve, privData, privFormat, privType, privPass, privCurve]) => {
+      const pub = keyArg(pubData, pubFormat, pubType, pubPass, pubCurve, false);
+      const priv = keyArg(privData, privFormat, privType, privPass, privCurve, true);
+      return toArrayBuffer(asym.derive(rt, priv, pub));
+    }),
+    SecretKeyGenJob: job((args, self) => {
+      const [length, algorithm, usages, extractable] = args;
+      const h = new KeyObjectHandle();
+      h.init(kKeyTypeSecret, rt.host.getRandomValues(new Uint8Array(Math.ceil(length / 8))));
+      return self.mode === kCryptoJobWebCrypto ? new InternalCryptoKey(h, algorithm, usages, extractable) : h;
+    }),
+    RsaKeyPairGenJob: job((args, self) => {
+      const [variant, bits, exponent] = args;
+      const key = asym.generate(rt, variant === kKeyVariantRSA_PSS ? 'rsa-pss' : 'rsa', { bits, exponent });
+      if (self.mode === kCryptoJobWebCrypto) return cryptoKeyPair(key, args[3], args[4], args[5], args[6]);
+      if (variant !== kKeyVariantRSA_PSS) return encodePair(key, args.slice(3));
+      const [hash, mgf1, salt] = args.slice(3, 6);
+      const pss = hash || mgf1 || salt !== undefined ? { hash: hashName(hash ?? 'sha1'), mgf1: hashName(mgf1 ?? hash ?? 'sha1'), salt } : null;
+      const withParams = new AsymKey('rsa-pss', true, { rsa: key.rsa, pss: pss as never });
+      return encodePair(withParams, args.slice(6));
+    }),
+    EcKeyPairGenJob: job((args, self) => {
+      const curve = curveNamed(args[0]);
+      if (!curve) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
+      const key = asym.generate(rt, 'ec', { curve });
+      return self.mode === kCryptoJobWebCrypto ? cryptoKeyPair(key, args[2], args[3], args[4], args[5]) : encodePair(key, args.slice(2));
+    }),
+    NamedKeyPairGenJob: job((args, self) => {
+      const kind = String(args[0]).toLowerCase();
+      if (kind !== 'ed25519' && kind !== 'x25519') {
+        throw err(TypeError, `The argument 'type' must be a supported key type. Received '${args[0]}'`, 'ERR_INVALID_ARG_VALUE');
+      }
+      const key = asym.generate(rt, kind, {});
+      return self.mode === kCryptoJobWebCrypto ? cryptoKeyPair(key, args[1], args[2], args[3], args[4]) : encodePair(key, args.slice(1));
+    }),
+    AESCipherJob: job(([cipherMode, key, data, variant, a, b, c]) => {
+      const v = AES_VARIANTS[variant];
+      if (!v) throw unknownCipher();
+      const spec = cipherSpec(`aes-${v.bits}-${v.mode.toLowerCase()}`)!;
+      const encrypt = cipherMode === kWebCryptoCipherEncrypt;
+      const k = secretBytes(key);
+      const input = bytesOf(data);
+      if (v.mode === 'CTR') return toArrayBuffer(aesCtr(lib(), spec, encrypt, k, bytesOf(a), b, input));
+      if (v.mode === 'CBC') return toArrayBuffer(oneShot(lib(), spec, encrypt, k, bytesOf(a), input));
+      return toArrayBuffer(oneShot(lib(), spec, encrypt, k, bytesOf(a), input, { tagLength: b, ad: c ? bytesOf(c) : undefined }));
+    }),
+    ChaCha20Poly1305CipherJob: job(([cipherMode, key, data, iv, ad]) => {
+      const spec = cipherSpec('chacha20-poly1305')!;
+      return toArrayBuffer(oneShot(lib(), spec, cipherMode === kWebCryptoCipherEncrypt, secretBytes(key), bytesOf(iv), bytesOf(data), { ad: ad ? bytesOf(ad) : undefined }));
+    }),
+    RSACipherJob: job(([cipherMode, key, data, , hash, label]) => {
+      const mode = cipherMode === kWebCryptoCipherEncrypt ? 'publicEncrypt' : 'privateDecrypt';
+      const n = hashName(hash);
+      if (!n) throw asym.invalidDigest(hash);
+      return toArrayBuffer(asym.rsaCrypt(rt, mode, (key as KeyObjectHandle).key!, bytesOf(data), asym.RSA_PKCS1_OAEP_PADDING, n, label ? bytesOf(label) : null));
+    }),
+    ECDH: class ECDH {
+      private readonly curve;
+      private key: AsymKey | null = null;
+      constructor(curve: string) {
+        const c = curveNamed(curve);
+        if (!c || c.jwk === curve) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
+        this.curve = c;
+      }
+      generateKeys(): void {
+        this.key = asym.generate(rt, 'ec', { curve: this.curve });
+      }
+      computeSecret(peer: unknown): Uint8Array {
+        if (!this.key) throw err(Error, 'Invalid key pair', 'ERR_CRYPTO_INVALID_KEYPAIR');
+        return toBuffer(asym.ecdh(rt, this.key, bytesOf(peer)));
+      }
+      getPublicKey(form: number): Uint8Array {
+        if (!this.key) throw err(Error, 'Failed to get ECDH public key', 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY');
+        return handleOf(this.key).exportECPublicRaw(form);
+      }
+      getPrivateKey(): Uint8Array {
+        if (!this.key) throw err(Error, 'Failed to get ECDH private key', 'ERR_CRYPTO_INVALID_KEYPAIR');
+        return toBuffer(pad(this.key.d!, this.curve.size));
+      }
+      setPrivateKey(d: unknown): void {
+        const key = new AsymKey('ec', true, { curve: this.curve, d: pad(bytesOf(d), this.curve.size) });
+        try {
+          key.point(rt);
+        } catch {
+          throw err(Error, 'Private key is not valid for specified curve.', 'ERR_CRYPTO_INVALID_KEYTYPE');
+        }
+        this.key = key;
+      }
+      setPublicKey(q: unknown): void {
+        this.key = new AsymKey('ec', true, { curve: this.curve, d: this.key?.d ?? new Uint8Array(this.curve.size), pub: bytesOf(q).slice() });
+      }
+    },
+    ECDHConvertKey(key: unknown, curve: string, form: number): Uint8Array {
+      const c = curveNamed(curve);
+      if (!c) throw err(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
+      const q = bytesOf(key);
+      if (q[0] !== 4 || q.length !== 1 + 2 * c.size) throw err(Error, 'Failed to convert Buffer to EC_POINT', 'ERR_CRYPTO_OPERATION_FAILED');
+      return handleOf(new AsymKey('ec', false, { curve: c, pub: q })).exportECPublicRaw(form);
+    },
+    ...createTlsCrypto(rt, { keyArg: (data, passphrase) => keyArg(data, KEY_FORMAT.PEM, null, passphrase, null, true), toBuffer }),
   };
 
   return withStandIns('crypto', implemented);
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
+/** AES-CTR with WebCrypto's counter length: the counter's low `bits` wrap around, the rest stays. */
+function aesCtr(lib: Lib, spec: CipherSpec, encrypt: boolean, key: Uint8Array, counter: Uint8Array, bits: number, data: Uint8Array): Uint8Array {
+  const blocks = Math.ceil(data.length / 16);
+  // Blocks left before the low `bits` of the counter wrap.
+  let low = 0n;
+  for (const b of counter) low = (low << 8n) | BigInt(b);
+  const mask = bits >= 128 ? (1n << 128n) - 1n : (1n << BigInt(bits)) - 1n;
+  const left = mask - (low & mask) + 1n;
+  if (BigInt(blocks) <= left) return oneShot(lib, spec, encrypt, key, counter, data);
+  const split = Number(left) * 16;
+  const wrapped = (low & ~mask) & ((1n << 128n) - 1n);
+  const iv2 = new Uint8Array(16);
+  for (let i = 15, v = wrapped; i >= 0; i--, v >>= 8n) iv2[i] = Number(v & 0xffn);
+  const a = oneShot(lib, spec, encrypt, key, counter, data.subarray(0, split));
+  const b = oneShot(lib, spec, encrypt, key, iv2, data.subarray(split));
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }

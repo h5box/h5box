@@ -34,6 +34,10 @@ export const DEFAULT_OUT = path.join(root, 'demo/apps/node.jsexe');
 const SOURCE_PARTS = {
   lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js'],
   tests: ['test/common', 'test/fixtures', 'test/parallel'],
+  // --- node tls (begin) ---
+  // npm, for tests/integration/nodejs-tls.test.ts (npm install over HTTPS).
+  npm: ['deps/npm'],
+  // --- node tls (end) ---
 };
 /** Builtins under deps/ (Node lists them in node.gyp), by builtin id. */
 const DEPS = {
@@ -148,6 +152,13 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       // Linux's values, like the box's: errno, signals, open flags (and zlib's, crypto's).
       NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
       NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
+      // --- node tls (begin) ---
+      // The crypto and TLS library (Mbed TLS, tools/toolchain/build-node-tls.sh), base64, when it was built;
+      // without it, crypto has hashes, HMAC, KDFs and random numbers, and no TLS (src/nodejs/bindings/mbedtls.ts).
+      NODE_TLS_WASM: JSON.stringify(
+        fs.existsSync(path.join(root, 'demo/apps/node-tls.wasmlib')) ? fs.readFileSync(path.join(root, 'demo/apps/node-tls.wasmlib')).toString('base64') : null,
+      ),
+      // --- node tls (end) ---
     },
     plugins: [
       {
