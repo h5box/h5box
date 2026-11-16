@@ -66,7 +66,7 @@ h5box/
 ├── tests/
 │   ├── unit/         纯逻辑单元测试
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
-│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组步骤一个文件；host-files、browser-quirks
+│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件；浏览器镜像的 Dockerfile
 │   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
 │   └── programs/     C 测试程序及其编译产物 bin/
 ├── tools/            prepare-wasm（Asyncify + 循环头信号检查）、build-programs、mkimage、mkrootfs
@@ -164,7 +164,7 @@ flowchart TB
   空闲的探测 Worker）；读宿主时钟一律用 `hostNow()`（`shared/channel.ts`），不用 `Date.now()`。
 - `FinalizationRegistry` 登记流的底层 source，不登记 `ReadableStream` 对象（引擎会提前回收它）。
 - 本机只有 Chromium：合并前它必须全绿；Firefox、WebKit 在工作站的镜像 `h5box-playwright:1.63-all`
-  里跑，改动内核 Worker、进程 Worker、Portal、frame 时要重跑并更新“浏览器差异”里的矩阵。
+  （`tests/e2e/Dockerfile`）里跑，改内核 Worker、进程 Worker、Portal、frame 后重跑并更新“浏览器差异”的矩阵。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`，带和不带 `demo/apps` 各一遍。
 - 许可证是 Apache-2.0：打进产物的依赖只用宽松许可（MIT、BSD、Apache-2.0），copyleft 代码不进内核
