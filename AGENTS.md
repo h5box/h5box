@@ -22,16 +22,18 @@
   history 模式的前端路由不用配 base（`routing.ts`）。
 - 媒体编解码：`/dev/webcodecs`（`src/kernel/webcodecs.ts`、`webcodecs.web.ts`，C 头文件
   `userland/include/h5box-webcodecs.h`）由浏览器的 WebCodecs 支撑，`boot({ webcodecs: false })` 可关。
+- 外部存储：`box.mount/unmount/getFile` 把页面选的文件（Blob，只读）、OPFS 目录、Node 的宿主目录挂进 box，
+  内容就地读写、不进内存（`src/kernel/fs/extfs.ts`，驱动 `fs/blobs.ts`、`kernel/opfs.web.ts`、
+  `node/hostdir.ts`）；命令行 `--mount` 是挂载，`--copy` 才拷进内存。
 - 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、进程、存储和 Portal 放进
   专用源上的 iframe，嵌入页面经 MessagePort 直达内核 Worker，box 的出网由 CSP 限定。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe` 和 `npm.tar.gz`；TLS、
   crypto、Brotli、zstd 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
   可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。没有 wasm32 构建的
   原生 npm 依赖由镜像里的替身代劳（`src/nodejs/standins.cjs`，mkrootfs 装进 `/usr/lib/h5box`、`/usr/lib/node`）。
-- 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的
-  .wasm，CA 证书包，Python（`python3.wasm` 加 `python3-lib.tar.gz`），Node 的上述三个文件。有
-  BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用 `/bin/toolbox <applet>` 调用；
-  测试的 `boot()` 把程序装到 `/usr/bin`，`bootRootfs()` 用完整镜像，缺哪个就跳过对应测试。
+- 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的 .wasm，CA
+  证书包，Python，Node 的上述三个文件。有 BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用
+  `/bin/toolbox <applet>`；测试的 `boot()` 把程序装到 `/usr/bin`，`bootRootfs()` 用完整镜像，缺的就跳过。
 - 共用的测试用例在 `tests/integration/`：`http-cases.ts`、`git-cases.ts`、`python-cases.ts`
   （Node 和浏览器都跑）；测试环境在 `http-box.ts`（`httpBox`、盒外服务器 `outsideServers`）。
 - 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
@@ -40,9 +42,8 @@
   `npm run test:e2e`（Chromium；`BROWSER=firefox|webkit`、`STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、
   `npm run serve`、`npm run build:programs`（改 C 后）。
 - 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头浏览器（`BROWSER`）驱动一个跑着的演示。
-- 第三方 npm 包作测试夹具：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库（清单在
-  `tools/nodejs/fetch-fixtures.mjs` 的文件头），用这个脚本取到 `node_modules/.cache/h5box-fixtures/`，
-  缺了就跳过；盒内装包的测试用 `REGISTRY`（盒内 registry）。
+- 第三方 npm 包作测试夹具：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库，用 `tools/nodejs/`
+  的 `fetch-fixtures.mjs` 取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过；盒内装包用 `REGISTRY`。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有 SharedArrayBuffer。
   Playwright 的 Chromium、Firefox 全部通过，WebKit（Linux 构建）除多线程 git 与多 box 的一组不稳外全过，
   矩阵与缺口见 docs/architecture.md 的“浏览器差异”；真正的 Safari 和移动版没测。
@@ -56,7 +57,7 @@ h5box/
 ├── src/
 │   ├── api/          公共 API（H5Box、Terminal、Process）、内核链路 link.ts、frame 的嵌入方一侧
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备（含 webcodecs）、加载器、IPC、日志、持久化
-│   │   ├── fs/       VFS、memfs、procfs、打开文件对象、根文件系统镜像（image、imagefs）
+│   │   ├── fs/       VFS、memfs、procfs、打开文件对象、镜像（image、imagefs）、外部存储（extfs、blobs）
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
 │   │   └── net/      套接字、UDP（udp）、端口表、传描述符（scm）、HTTP 往返、出站网络（后端、Wisp、DNS）
 │   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递、JS 可执行文件
@@ -184,29 +185,29 @@ flowchart TB
 - 不重复实现：Wisp 编解码只在 `src/shared/wisp.ts`，WebSocket 接入检查只在 `src/node/guard.ts`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
 - 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。
-- 浏览器端测试程序不开 TCP 监听（演示页会预览每个监听端口），需要套接字时用 UNIX 套接字。例外：
-  Portal 和 HTTP 步骤必须监听端口，结束时要停掉服务器并确认 Portal 已消失。
-- 浏览器测试的新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；
-  不用 `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`。
+- 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用
+  `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`；测试程序
+  不开 TCP 监听（演示页会预览每个端口，用 UNIX 套接字），必须监听的步骤结束时停服务器并确认 Portal 消失。
+- 外部存储（`fs/extfs.ts`）：对目录树的改动经 `ExtFs.run` 按序交驱动，不绕过它直接调驱动；能等待的调用
+  用 `readAsync`/`preadAsync`/`pwriteAsync`。e2e 里用 OPFS 要开持久上下文（WebKit 的临时上下文没有）。
 - 镜像里项目之外不建 `node_modules`（npm 把最近的一个当项目根）：替身的包只放 `/usr/lib/node`，代码与
   清单在 `/usr/lib/h5box`，运行时只经清单认替身。Node 运行时的产物要逐字节可复现（两台机器相同）。
 - C 程序只用 `tools/build-programs.mjs` 构建（产物与检出目录无关）：改 `userland/`、`tests/programs/`
   后重跑 `npm run build:programs` 并提交产物，合并后由主会话统一重编核对。
 
 ## 项目记忆
-- 11-16 03:55 用户决定：项目叫 h5box（实例叫 box，自带程序叫 toolbox），仓库 `h5box/h5box`，`main`。
-- 11-16 04:45 用户决定：token 有限，实现交给子代理并行，主会话规划与合并；先做能跑真实命令行
-  程序的沙箱；每波验证后直接合 `main`；README 精简且不常改，日常只维护本文件。
-- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。09:15：每一波开工前要用户
-  确认（第四波是用户休息时让主会话自定内容的例外）。15:23：Node.js 要做。
-- 11-17 01:20 用户决定开第七波：WebKit 补齐（V8 相容的调用栈、性能）、前端工程收尾（esbuild 的
-  自动替换、Portal 预览的前端路由）。02:54 加 ffmpeg：默认 LGPL、开关可编 GPL 版（x264/x265）；大文件
-  （本地文件挂进 box、输出写 OPFS）；编解码接 WebCodecs。04:24：HTTP/2、出站 UDP 排其后，发布到 npm 以后再说。
-- 11-17 01:10 主会话的决定（用户可改）：TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑；ES 模块找不到
-  的裸说明符回退到全局文件夹（与原生 Node 有意不同）；`/dev/webcodecs` 默认开（WebKit 里 AV1 编码会让页面崩溃）。
+- 11-16 用户决定：03:55 项目叫 h5box（实例叫 box，自带程序叫 toolbox），仓库 `h5box/h5box`；04:45 token
+  有限，实现交给子代理并行、主会话规划与合并，每波验证后直接合 `main`，README 精简且不常改；08:20 出站
+  网络用 Wisp；09:15 每一波开工前要用户确认；15:23 Node.js 要做。
+- 11-17 用户决定：01:20 开第七波（已合入）；02:54 加 ffmpeg：默认 LGPL、开关可编 GPL 版（x264/x265），
+  大文件（本地文件挂进 box、输出写 OPFS），编解码接 WebCodecs；04:24 HTTP/2、出站 UDP 排其后，发布到
+  npm 以后再说；06:20 演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开（WebKit 里 AV1 编码会让
+  页面崩溃），时钟与 waitAsync 判定两处隐患（缺口 10、11）并入 ffmpeg 一批修，工作站旧目录以后再清。
+- 11-17 01:10 主会话的决定（用户可改）：TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑；ES 模块找不到的裸
+  说明符回退到全局文件夹（与原生 Node 有意不同）。
 - 各波合入（细节在 docs/status.md）：四 Python、公网中继、Node 原型；五 隔离的源、Node 的 TLS/crypto、
   worker_threads、npm；六 `node:wasi` 与 Vite 8、模板与替身、zstd、UDP、DNS、三浏览器验证；七 调用栈
-  兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备（ffmpeg、大文件挂载在做）。
+  兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备、外部存储（大文件挂载）；ffmpeg 在做。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Ubuntu 24.04、Docker，24 核
   和内存与 Windows 共用）：主会话加子代理合计最多 8 个核、容器串行跑（11-17 并行十来个浏览器容器把
   Windows 卡住过）。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示

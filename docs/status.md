@@ -16,6 +16,7 @@
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
 | 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定 | ✅ |
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB） | ✅ |
+| 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
 | 事件：`epoll`（水平与边沿触发）、`eventfd`、`timerfd` | ✅ |
 | 伪终端（`/dev/ptmx`、`/dev/pts`）、`inotify` | ✅ |
@@ -82,9 +83,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 308 KiB（107 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的一个请求约 64 KiB | 约 365 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 900 KiB，主要是 shell 本身 | 约 1.17 MiB |
+| 运行时的三个脚本 | 328 KiB（114 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的一个请求约 64 KiB | 约 385 KiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 900 KiB，主要是 shell 本身 | 约 1.19 MiB |
 | `frame` 模式另加的页面与脚本 | 8 KiB（4 KiB） |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
@@ -108,7 +109,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
 - Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；公网分享（`box.share`）要求页面一直开着，只有 HTTP/1.1，单个连接的吞吐受每个往返 512 KiB 的限制（往返 50 ms 时约 10 MB/s），box 里看不到访客的地址。`frame` 模式下 Portal 的 URL 只在嵌入页面的 iframe 里有效（浏览器按顶层站点给存储和 Service Worker 分区），而且 Portal 页面是普通网页，不受 frame 的网络策略约束：嵌入方自动加载它，box 里的程序就能借它任意联网。
 - **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，共 98 步。Chromium、Firefox 全部通过。WebKit 的速度已与 Chromium 同级（git 的用例一步约 17 秒，原来约 100 秒：内核等待唤醒的方式被误判），npm 也能经 HTTPS 装包；剩下的问题在 WebKit 自己：多线程的程序（git 最常见）在共享内存增长时偶发让整个页面崩溃或卡死（盒内 curl/git 的一组约四分之一），一页能同时持有的共享内存按上限算额度，多个 box 并存或一个页面里长时间起很多进程时会内存不足；WebKit 里程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍）；机器负载高时 Firefox 的内容进程偶发崩溃（多在结束 Worker 的地方，上一轮的代码同样如此，原因没查清）。各 Worker 读到的时钟相差不到 1 毫秒，`clock_settime` 之后进程立刻读到的时间可能略早于刚设的时间。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。
-- 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的，不保存属主，硬链接恢复成各自独立的文件。来自镜像的文件第一次使用时整份读入内存。镜像更新后，用户改过或删掉的系统文件会一直盖住新版本。
+- 文件系统在内存里，单个文件上限 2 GiB（外部存储上的文件不在内存里，不受此限）；持久化是按文件整体保存的，不保存属主，硬链接恢复成各自独立的文件。来自镜像的文件第一次使用时整份读入内存。镜像更新后，用户改过或删掉的系统文件会一直盖住新版本。
+- **外部存储的限制**：挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
 
 ## 路线图
 
@@ -119,14 +121,14 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | --- | --- | --- |
 | 内核补全：`epoll`、pty、`inotify`、内存回收，以及 BusyBox 暴露的缺口（`sendfile`、IPC、挂载、内核日志等） | 已完成 | 0.5 份 |
 | 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 已完成；没有编 HTTP/2 | 1–1.5 份 |
-| 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 未做 | 0.5–1 份 |
+| 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 可作为外部存储挂载，没有用作根文件系统的持久化后端 | 0.5–1 份 |
 | 出站网络：DNS、可自托管的 TCP 网关 | 已完成（Wisp 协议）；没有 UDP 和免网关的 `fetch` 网络 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 已做约 1.2 份：npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈；还缺 http2、出站 UDP、调试器、原生插件 | 还需约 0.4–0.6 份 |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过（机器负载高时内容进程偶发崩溃，上一轮同样，原因没查清）；WebKit（Playwright 的构建）的速度和 npm 的 HTTPS 已补齐，剩多线程程序偶发崩溃与内存额度；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | 还需约 0.2 份 |
-| 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs` 已完成；ffmpeg 的移植、它的 `*_webcodecs` 编解码器、外部存储的挂载（本地文件、OPFS）进行中 | 进行中 |
+| 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）已完成；ffmpeg 的移植和它的 `*_webcodecs` 编解码器进行中 | 进行中 |
 
 - 不做 Rust 工具链：要把整个编译器搬进浏览器。
 - 中继（`relay/`）和网关（`gateway/`）都要自己部署在一台有公网地址的机器上；中继还需要一个专用域名和通配证书。
