@@ -9,7 +9,7 @@ import { Sys } from '../../src/nodejs/sys.ts';
 
 declare const $h5box: ScriptContext;
 
-const sys = new Sys($h5box.channel, $h5box.doorbell);
+const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync);
 const say = (s: string): void => {
   sys.call(K.write, 1, new TextEncoder().encode(`${s}\n`));
 };

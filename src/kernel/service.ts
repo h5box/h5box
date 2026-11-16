@@ -6,7 +6,7 @@
 
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
-import type { KStat } from '../shared/kcalls.ts';
+import { kcallName, type KStat } from '../shared/kcalls.ts';
 import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
 import type { Kernel } from './kernel.ts';
@@ -43,7 +43,16 @@ export interface ProcessInfo {
   comm: string;
   argv: string[];
   state: string;
+  /**
+   * Where each thread is, as far as the kernel can tell (what /proc/<pid>/task/<tid>/syscall is for on Linux):
+   * the kernel call it is in, if any, and the state of its syscall channel. `idle`: running its own code (or
+   * stuck in it); `request`: a call the kernel has not taken up; `response`: an answer the thread has not
+   * taken; `waiting`: asleep on its own (a signal wait); `dead`: killed, its worker not gone yet.
+   */
+  threads: { tid: number; call: string | null; channel: string }[];
 }
+
+const CHANNEL_STATES = ['idle', 'request', 'response', 'waiting', 'dead'];
 
 /** Cache API cache holding the header, index and chunks read from filesystem images. */
 const IMAGE_CACHE = 'h5box-images';
@@ -140,6 +149,13 @@ export class KernelService {
       comm: p.comm,
       argv: p.argv,
       state: p.state === 'zombie' ? 'zombie' : p.stopped ? 'stopped' : 'running',
+      threads: [...p.threads.values()]
+        .filter((t) => !t.exited)
+        .map((t) => ({
+          tid: t.tid,
+          call: t.inSyscall ? kcallName(t.call) : null,
+          channel: t.server ? (CHANNEL_STATES[t.server.state()] ?? String(t.server.state())) : 'none',
+        })),
     }));
   }
 

@@ -23,6 +23,7 @@ import {
 import { Decoder, Encoder, type KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
+import type { WaitAsync } from '../shared/wait-async.ts';
 
 const SPIN = 2000;
 
@@ -39,7 +40,11 @@ export class Sys {
   private readonly dec: Decoder;
   private pending: PendingWait | null = null;
 
-  constructor(channel: SharedArrayBuffer, doorbell: SharedArrayBuffer) {
+  /** Atomics.waitAsync as the host gives it to programs (ScriptContext): not every browser's own works. */
+  readonly waitAsync: WaitAsync;
+
+  constructor(channel: SharedArrayBuffer, doorbell: SharedArrayBuffer, waitAsync: WaitAsync) {
+    this.waitAsync = waitAsync;
     const ch = new Channel(channel);
     this.hdr = ch.hdr;
     this.doorbell = new Int32Array(doorbell, 0, 1);
@@ -147,7 +152,7 @@ export class Sys {
       if (p.done) break;
       const state = Atomics.load(hdr, CH_STATE);
       if (state === ST_REQUEST) {
-        const w = Atomics.waitAsync(hdr, CH_STATE, ST_REQUEST);
+        const w = this.waitAsync(hdr, CH_STATE, ST_REQUEST);
         if (w.async) await w.value;
         continue;
       }

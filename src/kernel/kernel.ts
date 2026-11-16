@@ -596,6 +596,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     try {
       const req = task.server!.readRequest();
       nr = req.nr;
+      task.call = nr;
       const handler = this.handlers[nr];
       if (!handler) throw new KError(E.NOSYS, kcallName(nr));
       if (this.trace) this.platform.log('debug', `[${task.tid}] ${kcallName(nr)}(${traceArgs(req.args)})`);
@@ -784,6 +785,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       // --- signal poll (end) ---
       // --- nodejs (begin) ---
       script: image.script,
+      nativeWaitAsync: image.script === undefined ? undefined : this.platform.nativeWaitAsync?.(),
       // --- nodejs (end) ---
     };
   }

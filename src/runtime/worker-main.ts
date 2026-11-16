@@ -6,6 +6,7 @@
 // syscalls. Only execve() unwinds back here to pick up the next image.
 
 import type { KernelToWorker, RelayMessage, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
+import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
 // --- nodejs (begin) ---
 import { runScript, type ScriptContext } from './script.ts';
@@ -14,6 +15,8 @@ import { runScript, type ScriptContext } from './script.ts';
 export interface WorkerPort {
   post(message: WorkerToKernel | RelayMessage, transfer?: Transferable[]): void;
   onMessage(callback: (message: KernelToWorker | RelayMessage) => void): void;
+  /** Makes Atomics.waitAsync for a JavaScript executable, given whether the host's own works: for hosts where it may not. */
+  waitAsync?(native: boolean): WaitAsync;
 }
 
 export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
@@ -47,6 +50,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
         log: (message) => port.post({ type: 'log', message }),
         post: (to, data, transfer) => port.post({ type: 'relay', tid: to, data, transfer }, transfer),
         onmessage: null,
+        waitAsync: port.waitAsync?.(msg.nativeWaitAsync === true) ?? ((view, index, value) => Atomics.waitAsync(view, index, value)),
         data: '',
       };
       runScript(source, script);

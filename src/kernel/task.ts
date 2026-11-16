@@ -214,6 +214,8 @@ export class Task implements Sleeper {
   savedSigmask: bigint | null = null;
   waiter: Waiter | null = null;
   inSyscall = false;
+  /** The kernel call being served while inSyscall (for diagnostics: service.ts ps). */
+  call = -1;
   exited = false;
   clearChildTid = 0;
   altstack = { sp: 0, flags: 2 /* SS_DISABLE */, size: 0 };

@@ -10,10 +10,11 @@
 // events to the embedder.
 
 import { serializeError, type BootMessage, type CallMessage, type FromKernelWorker, type ToKernelWorker } from '../api/link.ts';
+import { nativeWaitAsyncWorks, reliableWaitAsync } from '../shared/wait-async.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { Kernel } from './kernel.ts';
 import { WispBackend } from './net/wisp.ts';
-import type { Platform, WaitAsyncResult, WorkerLike } from './platform.ts';
+import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -48,56 +49,15 @@ class WebProcessWorker implements WorkerLike {
   }
 }
 
-/**
- * Atomics.waitAsync made of workers that wait with Atomics.wait and post when
- * woken, one per wait in progress (kept for the next). WebKit's own can stay
- * pending for good: a wait with a timeout never ends, and wakeups get lost
- * under load (docs/architecture.md, 浏览器差异). The native one is used once
- * it has shown that it ends a wait (a 1 ms timeout times out); until then,
- * and where it does not, these workers wait.
- */
-function reliableWaitAsync(): NonNullable<Platform['waitAsync']> {
-  const native = typeof Atomics.waitAsync === 'function' ? Atomics.waitAsync : null;
-  let trusted = false;
-  if (native) {
-    const probe = native(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
-    if (!probe.async) trusted = true;
-    else void probe.value.then(() => (trusted = true));
-  }
-  // Workers from blob: URLs: a frame's policy allows no other (src/frame).
-  let source: string | null = null;
-  const idle: Worker[] = [];
-  return (view, index, value): WaitAsyncResult => {
-    if (trusted) {
-      // The workers that waited before the native one was trusted are of no more use.
-      for (const waiter of idle.splice(0)) waiter.terminate();
-      return native!(view, index, value);
-    }
-    if (Atomics.load(view, index) !== value) return { async: false, value: 'not-equal' };
-    source ??= URL.createObjectURL(
-      new Blob(['onmessage = (e) => { const [b, o, n, i, v] = e.data; Atomics.wait(new Int32Array(b, o, n), i, v); postMessage(0); };'], {
-        type: 'text/javascript',
-      }),
-    );
-    const waiter = idle.pop() ?? new Worker(source, { name: 'h5box-waiter' });
-    return {
-      async: true,
-      value: new Promise<unknown>((resolve) => {
-        waiter.onmessage = () => {
-          idle.push(waiter);
-          resolve('ok');
-        };
-        waiter.postMessage([view.buffer, view.byteOffset, view.length, index, value]);
-      }),
-    };
-  };
-}
-
 function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Platform {
   // A MessageChannel round trip is the fastest way to reach a new macrotask.
   const channel = new MessageChannel();
   const waiting: (() => void)[] = [];
   channel.port1.onmessage = () => waiting.shift()?.();
+  // Known a few milliseconds from now (never, in WebKit): until then nobody waits with the host's own.
+  const native = nativeWaitAsyncWorks();
+  let nativeWorks = false;
+  void native.then((works) => (nativeWorks = works));
   return {
     createProcessWorker: () => new WebProcessWorker(processWorkerUrl),
     yieldMacrotask: () =>
@@ -109,7 +69,8 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Plat
     cpuCount: self.navigator?.hardwareConcurrency || 1,
     // Only secure contexts have the Cache API.
     openCache: self.caches ? (name) => self.caches.open(name) : undefined,
-    waitAsync: reliableWaitAsync(),
+    waitAsync: reliableWaitAsync(native),
+    nativeWaitAsync: () => nativeWorks,
   };
 }
 

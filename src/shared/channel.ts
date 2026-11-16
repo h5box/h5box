@@ -188,6 +188,11 @@ export class SyscallServer {
     return Atomics.load(this.hdr, CH_STATE) === ST_REQUEST;
   }
 
+  /** The channel's state word (ST_*), for diagnostics. */
+  state(): number {
+    return Atomics.load(this.hdr, CH_STATE);
+  }
+
   readRequest(): { nr: number; args: KValue[] } {
     const nr = this.hdr[CH_NR];
     const args = this.dec.reset().value() as KValue[];

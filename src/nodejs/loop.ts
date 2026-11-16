@@ -308,7 +308,7 @@ export class Loop {
       // A post from now on notifies the word; one made before, pending() sees. One in between
       // leaves the word set, so that the wait on it does not even start.
       Atomics.store(wake.words, wake.slot, 0);
-      const w = this.messages?.pending() ? null : Atomics.waitAsync(wake.words, wake.slot, 0);
+      const w = this.messages?.pending() ? null : this.sys.waitAsync(wake.words, wake.slot, 0);
       if (w?.async) notified = w;
       else timeout = 0;
     }

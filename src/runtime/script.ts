@@ -6,6 +6,8 @@
 // evaluates it only when such a process starts, so a large program (the
 // Node.js runtime) costs nothing to the workers that run WebAssembly.
 
+import type { WaitAsync } from '../shared/wait-async.ts';
+
 export interface ScriptContext {
   /** Syscall channel of the process's main thread, and the kernel's doorbell (shared/channel.ts). */
   channel: SharedArrayBuffer;
@@ -24,6 +26,8 @@ export interface ScriptContext {
   post(tid: number, data: unknown, transfer: Transferable[]): void;
   /** Receives what other threads of the program post, with the sender's tid. */
   onmessage: ((tid: number, data: unknown) => void) | null;
+  /** Atomics.waitAsync, or what stands in for it where the host's cannot be relied on (shared/wait-async.ts). */
+  waitAsync: WaitAsync;
   /** What follows the program in its file after a DATA_MARKER line, never parsed (the Node.js runtime keeps Node's lib/ there). */
   data: string;
 }

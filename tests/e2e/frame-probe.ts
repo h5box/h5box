@@ -11,7 +11,7 @@ import { Sys } from '../../src/nodejs/sys.ts';
 
 declare const $h5box: ScriptContext;
 
-const sys = new Sys($h5box.channel, $h5box.doorbell);
+const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync);
 
 async function attempt(what: () => Promise<unknown>): Promise<string> {
   try {

@@ -1,5 +1,7 @@
 // What the kernel needs from its host environment (browser or Node).
 
+import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
+
 export interface WorkerLike {
   postMessage(message: unknown): void;
   onmessage: ((data: unknown) => void) | null;
@@ -17,11 +19,11 @@ export interface Platform {
   readonly cpuCount: number;
   /** Opens storage that outlives the page (the Cache API), for parts of filesystem images. */
   openCache?(name: string): Promise<Cache>;
-  /** Atomics.waitAsync, for hosts whose own cannot be relied on (see worker.web.ts). */
-  waitAsync?(view: Int32Array, index: number, value: number): WaitAsyncResult;
+  /** Atomics.waitAsync, for hosts whose own cannot be relied on (shared/wait-async.ts). */
+  waitAsync?: WaitAsync;
+  /** With waitAsync: whether the host's own is known to work, for the programs that wait with it (StartMessage). */
+  nativeWaitAsync?(): boolean;
 }
-
-export type WaitAsyncResult = { async: false; value: string } | { async: true; value: Promise<unknown> };
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */
 export function waitAsync(platform: Platform, view: Int32Array, index: number, value: number): WaitAsyncResult {
@@ -74,6 +76,8 @@ export interface StartMessage {
   // --- nodejs (begin) ---
   /** A JavaScript executable's program (loader.ts): run it instead of `image`, without `memory`. */
   script?: string;
+  /** Whether the program may wait with the host's own Atomics.waitAsync (hosts that have to say: Platform.nativeWaitAsync). */
+  nativeWaitAsync?: boolean;
   // --- nodejs (end) ---
 }
 
