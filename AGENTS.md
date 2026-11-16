@@ -174,7 +174,7 @@ flowchart TB
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
 - 子代理不改 AGENTS.md、README.md、NOTICE、docs/status.md；由主会话在合并时统一更新。
 - 并行任务新增 kcall 前由主会话分配号段；已用 124–126、140–142、150–178、180–184、230–231、
-  240–241（第七波预留 185–204）。通道头第 15 字是 `CH_CANCEL`，再用头部的字要先协调。
+  240–241（第七波预留 185–219）。通道头第 15 字是 `CH_CANCEL`，再用头部的字要先协调。
 - 联网只经 `NetBackend`：内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用。
 - 不重复实现：Wisp 编解码只在 `src/shared/wisp.ts`，WebSocket 接入检查只在 `src/node/guard.ts`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
@@ -194,9 +194,9 @@ flowchart TB
   程序的沙箱；每波验证后直接合 `main`；README 精简且不常改，日常只维护本文件。
 - 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。09:15：每一波开工前要用户
   确认（第四波是用户休息时让主会话自定内容的例外）。15:23：Node.js 要做。
-- 11-16 19:26 用户决定开第六波（`node:wasi` 与 Vite、前端工程兼容性、网络补缺、Firefox/Safari 验证）。
-- 11-17 01:20 用户决定开第七波，先做两项：WebKit 补齐（与 V8 相容的调用栈、性能）；前端工程收尾
-  （esbuild 的自动替换、Portal 预览下的前端路由）。HTTP/2、出站 UDP、打包发布排在其后。
+- 11-17 01:20 用户决定开第七波：WebKit 补齐（V8 相容的调用栈、性能）、前端工程收尾（esbuild 的
+  自动替换、Portal 预览的前端路由）；HTTP/2、出站 UDP、打包发布排在其后。02:54 加 ffmpeg：默认
+  LGPL、开关可编带 x264/x265 的 GPL 版；大文件（本地文件挂进 box、输出写 OPFS）；编解码接 WebCodecs。
 - 11-17 01:10 主会话的决定（用户可改）：TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑；ES 模块找不到
   的裸说明符回退到全局文件夹（与原生 Node 有意不同）；WebKit 里 npm 的 HTTPS 留作缺口没修。
 - 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
