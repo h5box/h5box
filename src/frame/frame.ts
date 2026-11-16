@@ -1,0 +1,95 @@
+// The frame page (frame.html): a box on an origin of its own.
+//
+// An embedder that boots with `boot({ frame: '<URL of this page>' })` loads
+// this page in a hidden iframe on another origin. Everything that runs with
+// the privileges of an origin then lives here: the kernel worker, every
+// process worker (JavaScript executables included), persistence (IndexedDB),
+// the image cache and the portal service worker, on an origin that holds
+// nothing else. The embedder talks to the kernel through a port that this
+// page hands to its kernel worker; this page itself only boots the kernel,
+// puts its network policy in force and serves the portal service worker.
+//
+// Before it starts any worker, the page adds a Content-Security-Policy
+// (protocol.ts framePolicy) that every worker started from it inherits: they
+// are all started from blob: URLs. Programs in the box can then connect to
+// this origin, the Wisp gateway and what the embedder listed, nothing else.
+//
+// Everything h5box needs is next to this page: kernel.worker.js,
+// process.worker.js and portal.sw.js.
+
+import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
+import { servePortals } from '../portal/client.ts';
+import { workerScriptUrl } from '../shared/worker-script.ts';
+import { FRAME_HELLO, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
+
+const kernelUrl = new URL('kernel.worker.js', location.href).href;
+const processUrl = new URL('process.worker.js', location.href).href;
+const serviceWorkerUrl = new URL('portal.sw.js', location.href).href;
+
+async function download(url: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`cannot load ${url}: HTTP ${res.status}`);
+  return res.text();
+}
+
+// Downloaded while the embedder gets ready: nothing runs before the policy is in force.
+const scripts = Promise.all([download(kernelUrl), download(processUrl)]);
+scripts.catch(() => {});
+
+/** Puts the frame's Content-Security-Policy in force; it can only be tightened from now on. */
+function enforce(policy: string): void {
+  const meta = document.createElement('meta');
+  meta.httpEquiv = 'Content-Security-Policy';
+  meta.content = policy;
+  document.head.append(meta);
+}
+
+async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
+  if (!crossOriginIsolated) {
+    throw new Error(
+      'the frame is not cross-origin isolated: the embedding page needs "Cross-Origin-Opener-Policy: same-origin" and ' +
+        '"Cross-Origin-Embedder-Policy: require-corp", and this page "Cross-Origin-Embedder-Policy: require-corp"',
+    );
+  }
+  enforce(framePolicy(serviceWorkerUrl, [...(boot.network ? [boot.network.wisp] : []), ...boot.connect]));
+  const [kernelSource, processSource] = await scripts;
+  const worker = new Worker(workerScriptUrl(kernelUrl, kernelSource), { name: 'h5box-kernel' });
+  const link = new WorkerLink(worker, null, () => worker.terminate());
+  link.ready.catch(() => {}); // the embedder hears of it
+  const tell = (reply: FrameReply): void => control.postMessage(reply);
+  worker.onerror = (ev: ErrorEvent) => {
+    link.fail(ev.message);
+    tell({ type: 'failed', message: ev.message });
+  };
+  const message: BootMessage = {
+    type: 'boot',
+    processWorkerUrl: processUrl,
+    processWorkerSource: processSource,
+    hostname: boot.hostname,
+    trace: boot.trace,
+    network: boot.network,
+    jsExecutables: boot.jsExecutables,
+    port,
+  };
+  worker.postMessage(message, [port]);
+  control.onmessage = (ev: MessageEvent) => {
+    const req = ev.data as FrameRequest;
+    if (req?.type !== 'portals') return;
+    servePortals(link, String(req.box), serviceWorkerUrl).then(
+      () => tell({ type: 'done', id: req.id }),
+      (err) => tell({ type: 'done', id: req.id, error: String((err as Error)?.message ?? err) }),
+    );
+  };
+}
+
+// The embedder answers the hello with FrameStart, once.
+addEventListener('message', function onStart(ev: MessageEvent) {
+  const msg = ev.data as FrameStart | null;
+  if (ev.source !== parent || parent === window || msg?.type !== FRAME_HELLO || ev.ports.length !== 2) return;
+  removeEventListener('message', onStart);
+  const [port, control] = ev.ports;
+  start(msg.boot, port, control).catch((err) =>
+    port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),
+  );
+});
+if (parent !== window) parent.postMessage({ type: FRAME_HELLO }, '*');

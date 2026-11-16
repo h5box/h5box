@@ -1,6 +1,6 @@
 // The embedder's side of portals: HTTP responses whose bodies stream as the
 // server produces them, raw TCP connections into the box, and the answers to
-// the portal service worker.
+// the portal service worker (given by the frame, for a box in one).
 //
 // Every stream pulls from the kernel only when its reader wants more, so a
 // server never gets further ahead of its reader than the socket buffers.
@@ -232,10 +232,23 @@ export async function openConnection(link: KernelLink, port: number): Promise<Bo
 // --- answering the portal service worker ---------------------------------------------
 
 /**
+ * Registers the portal service worker of this origin (scope "/") and serves
+ * box `box` to it: what it asks of the box goes through `link`. This runs in
+ * the page that owns the box, or for a box in a frame, in the frame.
+ */
+export async function servePortals(link: KernelLink, box: string, serviceWorkerUrl: string | URL): Promise<void> {
+  const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
+  if (!sw) throw new H5BoxError('portals need Service Workers, which this context does not provide');
+  await sw.register(String(serviceWorkerUrl), { scope: '/' });
+  await sw.ready;
+  sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(link, box, event));
+}
+
+/**
  * Handles a message from the portal service worker: if it asks for box
  * `box`, claims the request and serves it.
  */
-export function answerPortalWorker(link: KernelLink, box: string, event: MessageEvent): void {
+function answerPortalWorker(link: KernelLink, box: string, event: MessageEvent): void {
   const query = event.data as OwnerQuery | null;
   const port = event.ports[0];
   if (!query || query.type !== OWNER_QUERY || query.box !== box || !port) return;

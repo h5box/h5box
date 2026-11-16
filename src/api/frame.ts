@@ -1,0 +1,117 @@
+// The embedding page's side of a box in a frame on another origin
+// (BootOptions.frame; the frame's side is src/frame/frame.ts).
+//
+// The page loads the frame page in a hidden iframe and hands it two ports:
+// one the frame passes on to its kernel worker, so that calls and events go
+// straight between this page and the kernel, as they do with a kernel worker
+// of this page; and one to the frame itself, for what is tied to its origin
+// (the portal service worker). Nothing the frame sends is trusted: replies
+// carry no more than success or an error message, and this page derives
+// portal URLs itself.
+
+import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from '../frame/protocol.ts';
+import { PORTAL_PREFIX } from '../portal/protocol.ts';
+import type { PortalHost } from './h5box.ts';
+import { H5BoxError, WorkerLink } from './link.ts';
+
+export interface FrameOptions {
+  /** URL of frame.html (from h5box's dist/) on the box's origin. */
+  url: string | URL;
+  /**
+   * More URLs that programs in the box may connect to, besides the frame's
+   * own origin and the Wisp gateway (BootOptions.network), such as images
+   * given to mountImage() from another origin (which must allow CORS). A URL
+   * whose path ends in "/" allows everything below it, any other just itself.
+   */
+  connect?: (string | URL)[];
+}
+
+/** How long the frame page may take to start once it has loaded. */
+const START_GRACE_MS = 5000;
+
+/** Waits for the frame page in `iframe` to say it runs. */
+function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = (): void => {
+      removeEventListener('message', onMessage);
+      iframe.onload = null;
+      clearTimeout(timer);
+    };
+    const onMessage = (ev: MessageEvent): void => {
+      if (ev.source !== iframe.contentWindow || ev.origin !== origin || (ev.data as { type?: unknown })?.type !== FRAME_HELLO) return;
+      done();
+      resolve();
+    };
+    // An error page (wrong headers, no such page) loads too, but says nothing.
+    iframe.onload = () => {
+      timer = setTimeout(() => {
+        done();
+        reject(
+          new H5BoxError(
+            `the frame ${iframe.src} did not start: it must be h5box's frame.html, served with ` +
+              '"Cross-Origin-Embedder-Policy: require-corp" and "Cross-Origin-Resource-Policy: cross-origin"',
+          ),
+        );
+      }, START_GRACE_MS);
+    };
+    addEventListener('message', onMessage);
+  });
+}
+
+/** Boots a kernel in a frame page on another origin. */
+export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost }> {
+  const url = new URL(String(options.url), location.href);
+  const iframe = document.createElement('iframe');
+  // Cross-origin isolation (SharedArrayBuffer) is not granted to other origins' frames unless delegated.
+  iframe.allow = 'cross-origin-isolated';
+  // The frame needs its origin (storage, service worker) and scripts, nothing else: no popups, no navigating this page.
+  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  iframe.hidden = true;
+  iframe.title = 'h5box';
+  iframe.src = url.href;
+  const ready = started(iframe, url.origin);
+  (document.body ?? document.documentElement).append(iframe);
+  try {
+    await ready;
+  } catch (err) {
+    iframe.remove();
+    throw err;
+  }
+
+  const kernel = new MessageChannel();
+  const control = new MessageChannel();
+  const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+  const close = (): void => {
+    iframe.remove();
+    kernel.port1.close();
+    control.port1.close();
+    for (const p of pending.values()) p.reject(new H5BoxError('the box was shut down'));
+    pending.clear();
+  };
+  const link = new WorkerLink(kernel.port1, null, close);
+  control.port1.onmessage = (ev: MessageEvent) => {
+    const reply = ev.data as FrameReply;
+    if (reply?.type === 'failed') {
+      link.fail(String(reply.message));
+    } else if (reply?.type === 'done') {
+      const p = pending.get(reply.id);
+      pending.delete(reply.id);
+      if (reply.error === undefined) p?.resolve();
+      else p?.reject(new H5BoxError(String(reply.error)));
+    }
+  };
+  const start: FrameStart = { type: FRAME_HELLO, boot };
+  iframe.contentWindow?.postMessage(start, url.origin, [kernel.port2, control.port2]);
+
+  let nextId = 1;
+  const portals: PortalHost = async (box) => {
+    const id = nextId++;
+    await new Promise<void>((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      control.port1.postMessage({ type: 'portals', id, box } satisfies FrameRequest);
+    });
+    return new URL(`${PORTAL_PREFIX}${box}/`, url).href;
+  };
+  return { link, portals };
+}

@@ -222,6 +222,91 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 
 **限制**：页面必须一直开着（后台标签页的计时器被节流，心跳按最慢每分钟一次设计）；只有 HTTP/1.1；访客连接空闲 10 分钟被断开（暂停很久的下载也算）；box 看不到访客地址；吞吐受每往返 512 KiB 的额度限制；页面关闭后 URL 失效，重新打开并传入同一 `secret` 才恢复。
 
+## 隔离的源
+
+WebAssembly 程序只能调用内核给它的导入。有两样东西不受这个约束，而且以嵌入页面的源的权限运行：**JavaScript 可执行文件**（Node.js 原型，以及 box 里任何程序写出的带魔数的文件）在这个源的进程 Worker 里运行；**Portal 页面**由这个源的 Service Worker 交付，脚本与嵌入页面同源（放进 iframe 预览，它就能操纵 `parent.document`）。它们都能读写这个源的存储（IndexedDB、Cache、localStorage、cookie），绕过出站网络的策略直接联网。`boot({ frame })` 把 box 放进另一个源上的 iframe：那个源上除了 box 什么都没有，嵌入页面经 postMessage 与它交谈，API 不变。
+
+**威胁模型**。不可信的是 box 里的一切：程序（WebAssembly 和 JavaScript）、它们写的文件、它们的服务器经 Portal 交付的页面。可信的是嵌入页面、h5box 自己的脚本（`frame.html`、`frame.js`、各 Worker 脚本）和托管 frame 源的服务器。要保护的是嵌入页面的源（DOM、存储、cookie、凭据）和网络（box 只能经网关出去，目的地由网关的策略把关）。不保护的：box 自己的数据不受其中的程序侵犯（程序是 root）；同一分区里的几个 box 彼此之间（见“部署”）。
+
+**结构**（`src/api/frame.ts` 是嵌入方一侧，`src/frame/` 是 frame 一侧）：
+
+```
+ 嵌入页面（app.example）                 frame（sandbox.example，隐藏的 iframe）
+┌─────────────────────┐   内核端口    ┌──────────────────────────────────────────┐
+│ H5Box API（不变）    │◄────────────►│ 内核 Worker（blob:）── 进程 Worker ×N（blob:）│
+│ box.share → 中继     │   控制端口    │ frame.js：启动内核、加 CSP、注册并回答 SW    │
+│                     │◄────────────►│ Portal SW · IndexedDB · Cache（镜像）       │
+└─────────────────────┘              └──────────────────────────────────────────┘
+```
+
+- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。iframe 加载完 5 秒还没有 hello（错误页、头不对）则 `boot()` 失败并说明需要的头。
+- **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW 时也要调用），事件只发给嵌入方，启动结果两边都告诉。
+- **控制端口**只有一个请求：`portals`（为某个 box id 注册 SW 并回答它）；frame 的回复只有成功与否和错误文本，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，最坏的结果只是拒绝服务。
+
+**谁运行什么**：
+
+| 部分 | 在哪里 | 理由 |
+| --- | --- | --- |
+| 内核、进程、持久化（IndexedDB）、镜像缓存（Cache API） | frame | 与源绑定的东西都在 frame 的源上 |
+| Portal 的 SW 及回答它 | frame | SW 只管自己源上的 URL；`enablePortals()` 的 `serviceWorkerUrl` 被忽略，用 frame 旁边的 `portal.sw.js` |
+| `box.fetch`、`box.connect`、`box.webSocket`、`onPortal`、`portalUrl()` | 嵌入方，经内核端口 | 本来就是 link 上的调用；字节直达内核 |
+| `box.share` 和中继的 WebSocket | 嵌入方 | 分享是嵌入方的决定。中继的 URL 含令牌，放进 frame 就等于交给 box：程序能直连中继、用令牌发布任意内容；CSP 也就不必放行中继 |
+
+**网络策略**。`frame.js` 收到启动参数后、启动任何 Worker 之前，以 `<meta http-equiv="Content-Security-Policy">` 加入（`src/frame/protocol.ts` 的 `framePolicy`，策略加上后只能再收紧）：
+
+```
+default-src 'self'; script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval';
+worker-src blob: <frame 旁的 portal.sw.js>; connect-src 'self' <网关 URL> <connect…>;
+object-src 'none'; base-uri 'none'; form-action 'none'
+```
+
+- 每个 Worker 都从 blob: URL 启动，继承创建者的策略：内核 Worker 由 frame 用下载的脚本文本创建，进程 Worker 由内核同样创建（`cacheWorkerScript: false` 在 frame 里无效），程序里再起的 blob: Worker 也一样。从 URL 加载的 Worker 的策略来自那个响应的头，会逃出策略，所以 `worker-src` 不含 `'self'`；唯一的 URL 是 `portal.sw.js`（注册 SW 也受 `worker-src` 管），把它当专用 Worker 启动时它什么也不做。
+- `connect-src` 管 fetch（含 `no-cors`）、XHR、WebSocket、EventSource、WebTransport、`Cache.add`；`script-src` 管 `importScripts` 和动态 `import()`；字体、图片等落到 `default-src 'self'`。被拒的请求不离开浏览器：浏览器测试里两台服务器都没有收到任何请求，Worker 里触发 `securitypolicyviolation`。允许执行代码（`'unsafe-eval'`，JavaScript 可执行文件和 Node.js 运行时都靠 `new Function`）和编译 WebAssembly：策略管的是网络，不是代码。
+- **嵌入方怎样放行**：`network.wisp` 自动加入（完整 URL，路径以 `/` 结尾按前缀匹配，令牌在路径里）；`boot({ frame: { url, connect: [...] } })` 再加：路径以 `/` 结尾放行它下面的一切，否则只放行这一个资源；只收 http(s) 和 ws(s)，`;`、`,`、`'` 百分号编码，没有查询和片段。注意 CSP 的协议匹配：`ws:` 的源也匹配同一主机的 `wss:`、`http:`、`https:`。
+- `'self'` 是 frame 的源本身：静态文件、Portal、镜像。所以 frame 的源上不能有别的东西。镜像由 frame 里的内核按 Range 读，放在 frame 的源上（推荐），或者列进 `connect` 并让服务器允许 CORS（`Range`、`If-None-Match` 要预检，`Content-Range` 要 `Access-Control-Expose-Headers`）；`installFiles()` 的 URL 同理。
+- **不覆盖**：
+  - **box 的程序经 Portal 交付的页面**。它是普通网页，不在这个策略下：能任意联网（文档的图片、脚本、导航、表单、WebRTC 本来就拦不住），与 frame 同源（同一分区），能读写这个源的存储、操纵 frame 页面。用户打开它是这样，嵌入方自动打开它也是这样：演示页把每个 Portal 预览在 iframe 里，所以 box 里的程序只要监听一个端口、给出一个页面，就能越过网络限制。要网络限制对 box 的程序也成立，嵌入方不要自动加载 Portal 页面。它够不着嵌入方：跨源，DOM、存储、cookie 都隔开（浏览器测试验证）。
+  - **网关**：box 的程序（JavaScript 的也一样）能直接连网关，用它的令牌，这与内核的网络等价；目的地由网关的策略把关。策略文本里有网关的 URL（含令牌），程序看得到。连网关的是 frame 里的内核，网关的 `--origin` 要写 frame 的源；连中继的是嵌入页面，中继的写嵌入方的源。
+  - 中继的 WebSocket 在嵌入页面里，不受这个策略约束；访客只到达分享的端口。
+  - 资源耗尽和侧信道：box 能让 frame 的进程忙死、耗尽内存或崩溃（JS 进程没有内存上限）；Spectre 类攻击由跨源隔离和站点隔离（frame 在另一个渲染进程里）缓解，不由 h5box 保证。
+
+**头和属性**：
+
+- 嵌入页面：`Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，与不用 frame 时相同（frame 的跨源隔离取决于顶层页面）。嵌入页面有 CSP 的话，`frame-src` 要放行 frame 的源；Permissions-Policy 不能禁 `cross-origin-isolated`。
+- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`，这个权限默认只给同源的 frame，必须委派；`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`（frame 自己也要跨源隔离）和 `Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
+- frame 下载的脚本和镜像与它同源，不需要 CORP。`portal.sw.js` 不在源的根目录时要 `Service-Worker-Allowed: /`：Portal 的 URL 是 `/__portal__/…`，SW 的作用域必须覆盖它。Portal 的响应由 SW 加上 COEP 和 `CORP: cross-origin`（原有）。
+- 本地：`scripts/serve.mjs` 给 `frame.html` 发 `CORP: cross-origin`、给 `*.sw.js` 发 `Service-Worker-Allowed: /`。`http://127.0.0.1:<端口>` 和 `http://localhost:<端口>` 是两个源（也是两个站点），一个服务器同时服务两者：`http://127.0.0.1:8080/?frame=http://localhost:8080/dist/frame.html`（演示页加 `?node=1`、`?net=` 照常）。
+
+**部署**：
+
+- 把 `dist/`（`frame.html`、`frame.js`、`kernel.worker.js`、`process.worker.js`、`portal.sw.js`）原样放到一个**专用的域名**上，与嵌入方是不同的可注册域名（不要用主站的子域名：同站的子域名能设置主站域名的 cookie，Portal 页面的表单和导航是带 SameSite cookie 的同站请求）。上面只有 h5box 的静态文件和镜像，不设 cookie，不跑别的服务：box 的程序能读它上面的一切。
+- **存储分区**：Chromium（Firefox、Safari 也一样）按顶层站点给跨站 iframe 的存储和 SW 分区。于是：
+  - 不同的嵌入方（顶层站点）用同一个沙箱域名，box 的存储和 SW 也彼此隔开；不分区的浏览器里则共用，所以用 `frame-ancestors` 限定嵌入方。
+  - 同一个嵌入方下的多个 box 同源同分区：持久化的文件、镜像缓存、Portal 彼此可达，一个 box 的 Portal 页面还能操纵另一个 box 的 frame 页面。只有互相信任的 box（同一个用户的东西）才能共用一个源；否则每个 box（或每个信任域）用自己的子域名 `<id>.sandbox.example`（通配 DNS 和证书，同一份静态文件），子域名之间是不同的源；把域名报进 Public Suffix List，它们也就是不同的站点，cookie 隔开（同中继）。
+  - 不同的用户在各自的浏览器里，本来就隔开；服务器上只有静态文件，没有用户数据，所以所有用户可以共用一个沙箱域名。
+  - Portal URL 只在嵌入页面的 iframe 里有效：在新标签页里打开它是顶层页面、第一方分区，那里没有这个 box 的 SW。给别人看用 `box.share`。演示页在 frame 模式下把 Portal 链接打开在预览里。嵌入页面自己发请求用 `box.fetch`：页面的 `fetch()` 不经 frame 的 SW。
+  - 阻止第三方存储的浏览器设置下，frame 里的持久化和 SW 可能不可用（未验证）。
+- 生产环境用 https，网关用 wss。
+
+**代价**（Chromium 153，浏览器步骤 `55-frame.mjs`，同一页面里各启动 4 次取后 3 次的中位数，调用和回显各取中位数与 p90；4 核容器，几次运行的范围）：
+
+| | 页面里 | frame 里 |
+| --- | --- | --- |
+| 启动（镜像已缓存） | 40–63 ms | 61–87 ms |
+| 一次调用（`box.exists`），中位 / p90 | 0.05–0.06 / 0.07–0.08 ms | 0.04–0.06 / 0.06–0.08 ms |
+| 终端回显（输入到输出事件），中位 / p90 | 0.06–0.07 / 0.08–0.14 ms | 0.03–0.07 / 0.05–0.14 ms |
+| 终端输出 `seq 1 50000`（339 KB），BusyBox 的 seq | 454–812 ms | 507–629 ms |
+| 同上，toolbox 的 seq（没有 BusyBox 时） | 58–69 ms | 42–55 ms |
+
+启动多出的约 20–30 ms 是 iframe 文档、`frame.js` 和两个 Worker 脚本的下载（重新验证）以及从 blob: 启动内核 Worker。调用和终端输出看不出差别：端口直通内核 Worker（frame 在另一个渲染进程里，跨进程的 MessagePort）。演示页冷启动（新的浏览器上下文）状态栏显示约 200 ms。
+
+**不用 frame 的嵌入方要知道**：box 的一切与嵌入页面同源。WebAssembly 程序仍只能调用内核，出站网络只经网关；但 JavaScript 可执行文件（默认关闭）能读写这个源的全部存储、带着 cookie 请求这个源、绕过网关直接联网；Portal 页面与嵌入页面同源，在 iframe 里预览它就等于让 box 的程序在嵌入页面里执行脚本（`parent.document`、页面上的全局对象都够得着）。所以不要开 `jsExecutables` 运行不可信的代码，不要在页面里加载不可信程序的 Portal 页面（取数据用 `box.fetch`，给人看用 `box.share`，它的每个分享是独立的源），或者把整个应用放到一个专用的源上。
+
+**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价。
+
+**限制**：只在 Chromium 验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面仍要跨源隔离（Chromium 的 `Document-Isolation-Policy` 能让 frame 自己隔离、嵌入方不必发 COOP/COEP，未做）。
+
 ## 信号送达不做系统调用的线程
 
 以前 handler 只在线程进入内核（从系统调用返回）时运行，进程停止也只在那里生效：不做系统调用的循环收不到被捕获的信号（Lua 的 `while true do end` 不理 ^C），^Z 停不下它，定时器在它里面不响。现在每个循环头都检查一次。
@@ -300,7 +385,7 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 
 **与宿主隔离**（`src/nodejs/host.ts`）：启动时先取下需要的几样 Web 标准原语（`performance.now`、`crypto.getRandomValues`、`queueMicrotask`、`MessageChannel`、`structuredClone`、`TextEncoder/Decoder`、`URL`、未处理拒绝的通知），然后删掉全局对象上 ECMAScript 以外的所有属性，Node 的 bootstrap 再定义自己的 `process`、`Buffer`、定时器、`console`、`URL`、`fetch`……。Node.js 宿主下（集成测试，每个进程是一个 `worker_threads` Worker）程序看不到宿主的 `process`、`require`、内置模块和文件系统，集成测试检查这一点。
 
-**这不是安全边界**：删掉全局对象挡住的是无意的依赖，挡不住存心的代码。WebAssembly 程序只能调用内核给它的导入，JavaScript 可执行文件却是在 Worker 里以嵌入页面的源的权限运行（Node.js 宿主下是宿主进程的权限），而 box 里任何程序都能写出一个带魔数的文件再执行它，等于跳出 box：能读写这个源的存储、绕过出站网络的策略直接联网。所以内核默认不执行这类文件，`execve` 得到 `EACCES`（和 noexec 挂载一样）；启动时显式给 `jsExecutables: true` 才放行（`boot()`、`createKernel()`；命令行 `h5box --js-executables`；演示页 `?node=1`）。要让不可信的 JavaScript 在 box 里跑，得把嵌入 box 的页面放进一个独立的源（专用域名或跨源 iframe），让这个源里没有别的东西可拿，WebContainers 也是这么做的；这一步还没有做。
+**这不是安全边界**：删掉全局对象挡住的是无意的依赖，挡不住存心的代码。WebAssembly 程序只能调用内核给它的导入，JavaScript 可执行文件却是在 Worker 里以嵌入页面的源的权限运行（Node.js 宿主下是宿主进程的权限），而 box 里任何程序都能写出一个带魔数的文件再执行它，等于跳出 box：能读写这个源的存储、绕过出站网络的策略直接联网。所以内核默认不执行这类文件，`execve` 得到 `EACCES`（和 noexec 挂载一样）；启动时显式给 `jsExecutables: true` 才放行（`boot()`、`createKernel()`；命令行 `h5box --js-executables`；演示页 `?node=1`）。要让不可信的 JavaScript 在 box 里跑，得让 box 所在的源里没有别的东西可拿，WebContainers 也是这么做的：用 `boot({ frame })` 把 box 放进专用源上的 iframe，见“隔离的源”。
 
 **引擎差异**：Node 测试用的 Node 22（V8 12.4）没有 `Float16Array`，给 primordials 一个占位类；`using` 由构建降级。错误栈经 `Error.prepareStackTrace` 由 Node 自己格式化；CommonJS 模块第一行的列号多了包装函数的长度。
 

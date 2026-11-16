@@ -59,9 +59,11 @@ async function loginShell(box: H5Box, busybox: boolean): Promise<[string, string
 /**
  * Shows the servers that are reachable through portals. With a relay
  * (?relay=<its URL, token included>, see relay/), each gets a button that
- * shares it at a public URL.
+ * shares it at a public URL. A box in a frame serves its portals on the
+ * frame's origin, which browsers that partition storage serve in this page's
+ * frames only: its links open in the preview.
  */
-function setupPortals(box: H5Box, relay: string | null): void {
+function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
   const rows = new Map<number, HTMLElement>();
   const shares = new Map<number, PortalShare>();
   const update = (): void => {
@@ -72,7 +74,7 @@ function setupPortals(box: H5Box, relay: string | null): void {
     const row = document.createElement('div');
     const a = document.createElement('a');
     a.href = url;
-    a.target = '_blank';
+    a.target = framed ? previewEl.name : '_blank';
     a.rel = 'noopener';
     a.textContent = `port ${port} → ${new URL(url).pathname}`;
     a.dataset.port = String(port);
@@ -162,31 +164,37 @@ async function main(): Promise<void> {
   // ?relay=<URL of a relay, token included> offers to share portals publicly (see relay/).
   const relay = params.get('relay');
   const network = net ? { wisp: net } : undefined;
+  // ?frame=<URL of dist/frame.html on another origin> runs the box in a frame there: its
+  // programs, storage and portals belong to that origin, and its network is confined.
+  const frameParam = params.get('frame');
+  const frame = frameParam ? new URL(frameParam, location.href) : undefined;
   // ?node=1 lets JavaScript executables run: the experimental Node.js runtime (npm run build:node).
-  // They are not sandboxed: what runs in the box can then act as this page's origin.
+  // They are not sandboxed: what runs in the box can then act as the origin it runs on,
+  // this page's unless the box is in a frame.
   const jsExecutables = params.get('node') === '1';
-  // ?rootfs=<path> boots another image of this site instead (relative to the page).
+  // ?rootfs=<path> boots another image of this site (or of the frame's) instead, relative to the page (or frame).
+  const site = frame ?? new URL(location.href);
   const param = params.get('rootfs');
-  const other = param ? new URL(param, location.href) : null;
-  const rootfs = other?.origin === location.origin ? other : new URL('../rootfs.h5img', import.meta.url);
+  const other = param ? new URL(param, site) : null;
+  const rootfs = other?.origin === site.origin ? other : new URL('../rootfs.h5img', frame ?? import.meta.url);
   let box: H5Box;
   let persistent = true;
   try {
     // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
     // saved, separately for each image.
     const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables });
+    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
     persistent = false;
-    box = await boot({ rootfs, network, jsExecutables });
+    box = await boot({ rootfs, network, jsExecutables, frame });
   }
   window.addEventListener('pagehide', () => void box.sync());
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
-  setupPortals(box, relay);
+  setupPortals(box, relay, !!frame);
   try {
     await box.enablePortals({ serviceWorkerUrl: new URL('../portal.sw.js', import.meta.url) });
   } catch (err) {
@@ -196,10 +204,13 @@ async function main(): Promise<void> {
   const motd = await box.readFile('/etc/motd', 'utf-8').catch(() => '');
   xterm.write(motd.replace(/\n/g, '\r\n'));
   const busybox = await box.exists('/bin/busybox');
-  setStatus(
-    `ready · booted in ${Math.round(performance.now() - started)} ms${network ? ' · network through a gateway' : ''}${jsExecutables ? ' · Node.js (experimental, not sandboxed)' : ''}${persistent ? '' : ' · not persistent (open in another tab)'}`,
-    'ready',
-  );
+  const notes = [
+    frame ? `isolated on ${frame.origin}` : '',
+    network ? 'network through a gateway' : '',
+    jsExecutables ? `Node.js (experimental${frame ? '' : ', not sandboxed'})` : '',
+    persistent ? '' : 'not persistent (open in another tab)',
+  ];
+  setStatus([`ready · booted in ${Math.round(performance.now() - started)} ms`, ...notes.filter(Boolean)].join(' · '), 'ready');
 
   for (const text of snippets(busybox)) {
     const b = document.createElement('button');

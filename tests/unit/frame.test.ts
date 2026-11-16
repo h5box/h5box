@@ -1,0 +1,117 @@
+// A box on an origin of its own (src/frame, src/api/frame.ts): the frame's
+// Content-Security-Policy, the kernel link over a port that a frame hands
+// over, and portals served where the frame says. The browser side is
+// tests/e2e/steps/55-frame.mjs.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
+import { WorkerLink, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
+import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
+import type { ServiceEvent } from '../../src/kernel/service.ts';
+
+describe('frame policy', () => {
+  it('turns endpoints into source expressions: a prefix with a trailing "/", else one resource', () => {
+    assert.equal(cspSource('wss://gw.example/token/'), 'wss://gw.example/token/');
+    assert.equal(cspSource('ws://127.0.0.1:8080/t/?x=1#y'), 'ws://127.0.0.1:8080/t/');
+    assert.equal(cspSource('https://cdn.example'), 'https://cdn.example/');
+    assert.equal(cspSource('https://cdn.example:443/images/root.h5img'), 'https://cdn.example/images/root.h5img');
+    // What would end a source list or a directive, or open a keyword, is percent-encoded.
+    assert.equal(cspSource("http://h.example/a;b,c'd/"), 'http://h.example/a%3Bb%2Cc%27d/');
+    assert.equal(cspSource('http://h.example/a b/'), 'http://h.example/a%20b/');
+  });
+
+  it('refuses what is not an http(s) or ws(s) endpoint', () => {
+    for (const bad of ['data:,x', 'blob:http://h.example/1', 'javascript:alert(1)', 'file:///etc/passwd', 'http://u:p@h.example/', 'nonsense']) {
+      assert.throws(() => cspSource(bad), TypeError, bad);
+    }
+  });
+
+  it('allows the frame origin, the listed endpoints and nothing else to connect; workers from blob: only', () => {
+    const policy = framePolicy('http://box.example/h5box/portal.sw.js', ['wss://gw.example/t/', 'https://img.example/root.h5img']);
+    const directives = new Map(policy.split('; ').map((d) => [d.split(' ')[0], d.split(' ').slice(1)]));
+    assert.deepEqual(directives.get('connect-src'), ["'self'", 'wss://gw.example/t/', 'https://img.example/root.h5img']);
+    assert.deepEqual(directives.get('worker-src'), ['blob:', 'http://box.example/h5box/portal.sw.js']);
+    assert.deepEqual(directives.get('default-src'), ["'self'"]);
+    assert.deepEqual(directives.get('script-src'), ["'self'", 'blob:', "'unsafe-eval'", "'wasm-unsafe-eval'"]);
+    for (const none of ['object-src', 'base-uri', 'form-action']) assert.deepEqual(directives.get(none), ["'none'"]);
+    assert.equal(directives.size, 7);
+    assert.match(framePolicy('http://box.example/portal.sw.js', []), /; connect-src 'self';/);
+    assert.throws(() => framePolicy('http://box.example/portal.sw.js', ['ftp://x.example/']), TypeError);
+  });
+});
+
+describe('kernel link over a port', () => {
+  /** A kernel worker's end of the port: answers calls, and can send events. */
+  function fakeKernel(port: MessagePort, answer: (msg: CallMessage) => FromKernelWorker): void {
+    port.onmessage = (ev: MessageEvent) => port.postMessage(answer(ev.data as CallMessage));
+  }
+
+  it('calls, results, errors and events; failures and closing reject what is pending', async () => {
+    const { port1, port2 } = new MessageChannel();
+    let terminated = 0;
+    const link = new WorkerLink(port1 as unknown as MessagePort, null, () => {
+      terminated++;
+      port1.close();
+    });
+    const events: ServiceEvent[] = [];
+    link.onEvent((e) => events.push(e));
+    fakeKernel(port2 as unknown as MessagePort, (msg) =>
+      msg.method === 'echo'
+        ? { type: 'result', id: msg.id, result: msg.args }
+        : { type: 'result', id: msg.id, error: { message: 'no such file', errno: 2 } },
+    );
+    port2.postMessage({ type: 'ready' } satisfies FromKernelWorker);
+    await link.ready;
+    assert.deepEqual(await link.call('echo', 1, 'two'), [1, 'two']);
+    await assert.rejects(link.call('stat', '/nope'), { name: 'H5BoxError', code: 'ENOENT', message: 'no such file' });
+    port2.postMessage({ type: 'event', event: { type: 'listen', port: 80, listening: true } } satisfies FromKernelWorker);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(events, [{ type: 'listen', port: 80, listening: true }]);
+
+    // The frame reports that the kernel worker failed: pending calls fail, later ones still go out.
+    port2.onmessage = null;
+    const pending = link.call('echo', 'lost');
+    link.fail('boom');
+    await assert.rejects(pending, /kernel worker failed: boom/);
+    const last = link.call('echo', 'last');
+    link.close();
+    await assert.rejects(last, /shut down/);
+    assert.equal(terminated, 1);
+    port2.close();
+  });
+
+  it('reports a kernel that could not boot', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const link = new WorkerLink(port1 as unknown as MessagePort, null, () => port1.close());
+    port2.postMessage({ type: 'boot-error', error: { message: 'not cross-origin isolated' } } satisfies FromKernelWorker);
+    await assert.rejects(link.ready, /not cross-origin isolated/);
+    link.close();
+    port2.close();
+  });
+});
+
+describe('portals of a box whose origin is elsewhere', () => {
+  it('are served by the given host, with URLs it chooses; listening servers are announced', async () => {
+    const listeners: ((e: ServiceEvent) => void)[] = [];
+    const link: KernelLink = {
+      call: async <T>(method: string) => (method === 'listeningPorts' ? [8080] : undefined) as T,
+      onEvent: (l) => listeners.push(l),
+      close: () => {},
+    };
+    const asked: [string, PortalOptions][] = [];
+    const box = new H5Box(link, async (id, options) => {
+      asked.push([id, options]);
+      return `http://box.example/__portal__/${id}/`;
+    });
+    const seen: PortalInfo[] = [];
+    box.onPortal((p) => seen.push(p));
+    await box.enablePortals();
+    assert.deepEqual(asked, [[box.id, {}]]);
+    assert.deepEqual(seen, [{ port: 8080, url: `http://box.example/__portal__/${box.id}/8080/` }]);
+    for (const l of listeners) l({ type: 'listen', port: 3000, listening: true });
+    assert.equal(seen[1].url, `http://box.example/__portal__/${box.id}/3000/`);
+    // Without a host, portals are this page's: they need the service worker's URL.
+    await assert.rejects(new H5Box(link).enablePortals(), { code: 'EINVAL' });
+  });
+});

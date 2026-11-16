@@ -11,6 +11,14 @@
 // It also answers Range and If-None-Match requests, as production servers do:
 // root filesystem images (*.h5img) are read in ranges and revalidated.
 //
+// A box in a frame on another origin (boot({ frame })) needs two more: its
+// frame page (frame.html) is embedded by a page of another origin, so it says
+// "Cross-Origin-Resource-Policy: cross-origin"; and the portal service worker
+// next to it is allowed to control the whole origin ("Service-Worker-Allowed: /").
+// http://127.0.0.1:<port> and http://localhost:<port> are two origins, so one
+// server serves both the embedding page and the frame: the demo with
+// ?frame=http://localhost:<port>/dist/frame.html, opened at http://127.0.0.1:<port>/.
+//
 // Usage: node scripts/serve.mjs [--port 8080] [--root demo]
 
 import fs from 'node:fs';
@@ -77,6 +85,8 @@ export function createServer(rootDir) {
       return;
     }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+    if (path.basename(file) === 'frame.html') res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (file.endsWith('.sw.js')) res.setHeader('Service-Worker-Allowed', '/');
     fs.stat(file, (err, st) => {
       if (err || !st.isFile()) {
         fail(404, 'not found');
@@ -121,5 +131,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const rootDir = path.resolve(repo, opt('--root', 'demo'));
   createServer(rootDir).listen(port, () => {
     console.log(`h5box demo: http://localhost:${port}/  (serving ${path.relative(repo, rootDir) || '.'})`);
+    console.log(`  its box on another origin: http://127.0.0.1:${port}/?frame=http://localhost:${port}/dist/frame.html`);
   });
 }

@@ -5,7 +5,8 @@
 //   const term = await box.createTerminal(xterm);
 //   await box.run('/bin/sh', [], { terminal: term });
 
-import { H5Box } from './api/h5box.ts';
+import { openFrame, type FrameOptions } from './api/frame.ts';
+import { H5Box, type PortalHost } from './api/h5box.ts';
 import { H5BoxError, WorkerLink, type BootMessage } from './api/link.ts';
 import { wispUrl } from './shared/wisp.ts';
 
@@ -32,11 +33,13 @@ export type { PortalShare, ShareOptions, ShareState } from './api/h5box.ts';
 // --- relay (end) ---
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
+export type { FrameOptions } from './api/frame.ts';
 
 export interface BootOptions {
   /**
    * Where h5box's worker scripts (kernel.worker.js, process.worker.js) are
    * served from. Defaults to the directory this module was loaded from.
+   * A box in a frame uses the frame's.
    */
   baseUrl?: string | URL;
   /**
@@ -45,8 +48,25 @@ export interface BootOptions {
    * Default: true. Turn it off if the Content-Security-Policy served with
    * kernel.worker.js does not allow blob: workers; the script is then
    * requested for every new process and should be served cacheable.
+   * A box in a frame always starts its workers from blob: URLs.
    */
   cacheWorkerScript?: boolean;
+  /**
+   * Runs the box in a frame on another origin: frame.html from h5box's
+   * dist/, served from an origin (a domain) that holds nothing else. Its
+   * kernel and process workers, the IndexedDB of persistence, the image
+   * cache and the portal service worker then all belong to that origin, and
+   * a Content-Security-Policy confines the network that programs in the box
+   * reach to that origin, the Wisp gateway (`network`, which then sees the
+   * frame's origin) and `connect`. The API is the same; portal URLs are on
+   * the frame's origin. Images
+   * (`rootfs`, mountImage()) are read by the kernel, from within the frame:
+   * serve them from its origin, or list them in `connect`. This page must
+   * be cross-origin isolated, the frame page served with
+   * "Cross-Origin-Embedder-Policy: require-corp" and
+   * "Cross-Origin-Resource-Policy: cross-origin" (docs/architecture.md, 隔离的源).
+   */
+  frame?: string | URL | FrameOptions;
   /**
    * URL of a root filesystem image (*.h5img, built with tools/mkimage.mjs).
    * Booting reads its index only; files are downloaded in ranges when first
@@ -79,13 +99,13 @@ export interface BootOptions {
    * runtime. They are not sandboxed like the WebAssembly programs of a box:
    * their code runs in a worker of this page, with its origin's privileges,
    * and any program in the box can write one and run it. Enable it only for
-   * content you trust, or on a page whose origin holds nothing else.
-   * Default: false.
+   * content you trust, or with `frame`, where that origin holds nothing
+   * else and the network is confined. Default: false.
    */
   jsExecutables?: boolean;
 }
 
-/** Boots a box in the current page. Requires cross-origin isolation. */
+/** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
 export async function boot(options: BootOptions = {}): Promise<H5Box> {
   if (typeof Worker === 'undefined') {
     throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
@@ -96,13 +116,27 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
         '"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".',
     );
   }
-  const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
-  const kernelUrl = new URL('kernel.worker.js', base);
-  const processUrl = new URL('process.worker.js', base);
-  const worker = new Worker(kernelUrl, { name: 'h5box-kernel' });
-  const link = new WorkerLink(worker, bootMessage(processUrl, options));
-  await link.ready;
-  const box = new H5Box(link);
+  const network = options.network && { wisp: wispUrl(options.network.wisp, location.href) };
+  let link: WorkerLink;
+  let portals: PortalHost | undefined;
+  if (options.frame) {
+    const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
+    const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
+    const { hostname, trace, jsExecutables } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, connect }));
+  } else {
+    const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
+    const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
+    link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
+    worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
+  }
+  try {
+    await link.ready;
+  } catch (err) {
+    link.close();
+    throw err;
+  }
+  const box = new H5Box(link, portals);
   try {
     if (options.rootfs) await box.mountImage(options.rootfs);
     // Saved user files are restored on top of the system image.
@@ -115,14 +149,14 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
 }
 
 /** Built while the kernel worker loads, so that fetching the process script costs no extra round trip. */
-async function bootMessage(processUrl: URL, options: BootOptions): Promise<BootMessage> {
+async function bootMessage(processUrl: URL, network: BootMessage['network'], options: BootOptions): Promise<BootMessage> {
   return {
     type: 'boot',
     processWorkerUrl: processUrl.href,
     processWorkerSource: options.cacheWorkerScript === false ? undefined : await fetchScript(processUrl),
     hostname: options.hostname,
     trace: options.trace,
-    network: options.network && { wisp: wispUrl(options.network.wisp, location.href) },
+    network,
     jsExecutables: options.jsExecutables,
   };
 }

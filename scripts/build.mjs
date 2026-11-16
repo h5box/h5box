@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js + kernel.worker.js + process.worker.js
-//   demo/dist/           the demo app bundle (with its own copies of the workers)
+//   dist/                the library: h5box.js + kernel.worker.js + process.worker.js,
+//                        portal.sw.js, and frame.html + frame.js (a box on an origin of
+//                        its own: everything that origin serves is in this directory)
+//   demo/dist/           the demo app bundle (with its own copies of the above)
 //   demo/rootfs.h5img    the demo's root filesystem image
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
@@ -28,7 +30,7 @@ const common = {
   absWorkingDir: root,
 };
 
-/** One library/app module plus the two worker scripts it needs next to it. */
+/** One library/app module plus the scripts it needs next to it: workers, portal service worker, frame page. */
 function targets(outdir, entry) {
   return [
     { ...common, entryPoints: entry, outdir, format: 'esm' },
@@ -37,6 +39,8 @@ function targets(outdir, entry) {
       entryPoints: {
         'kernel.worker': 'src/kernel/worker.web.ts',
         'process.worker': 'src/runtime/worker.web.ts',
+        'portal.sw': 'src/portal/sw.ts',
+        frame: 'src/frame/frame.ts',
       },
       outdir,
       format: 'iife',
@@ -47,14 +51,16 @@ function targets(outdir, entry) {
 const builds = [
   ...targets('dist', { h5box: 'src/index.ts' }),
   ...targets('demo/dist', { main: 'demo/main.ts' }),
-  // The portal service worker. Its URL determines its scope, so the demo
-  // serves it from the site root.
-  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'dist', format: 'iife' },
+  // The portal service worker of the demo's own page. Its URL determines its
+  // scope, so the demo serves it from the site root.
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
 async function copyAssets() {
-  fs.mkdirSync(path.join(root, 'demo/dist'), { recursive: true });
+  for (const dir of ['dist', 'demo/dist']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.copyFileSync(path.join(root, 'src/frame/frame.html'), path.join(root, dir, 'frame.html'));
+  }
   fs.copyFileSync(
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
     path.join(root, 'demo/dist/xterm.css'),

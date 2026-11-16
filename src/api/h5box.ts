@@ -2,19 +2,21 @@
 // or write its filesystem.
 
 import * as A from '../shared/abi.ts';
+import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
-  answerPortalWorker,
   fetchResponse,
   openConnection,
   openResponse,
+  servePortals,
   type BoxConnection,
   type StreamedResponse,
 } from '../portal/client.ts';
+import { PORTAL_PREFIX } from '../portal/protocol.ts';
 import { BoxWebSocket } from '../portal/websocket.ts';
 // --- portals: streams and WebSockets (end) ---
 // --- relay (begin) ---
@@ -64,11 +66,12 @@ export class Terminal {
   /** Sends keyboard input to the terminal. */
   input(data: string | Uint8Array): void {
     const bytes = typeof data === 'string' ? encoder.encode(data) : data;
-    void this.link.call('ttyInput', this.id, bytes);
+    // Nothing to report: input to a box that has shut down goes nowhere.
+    this.link.call('ttyInput', this.id, bytes).catch(() => {});
   }
 
   resize(cols: number, rows: number): void {
-    void this.link.call('ttyResize', this.id, cols, rows);
+    this.link.call('ttyResize', this.id, cols, rows).catch(() => {});
   }
 }
 
@@ -266,10 +269,26 @@ export interface PortalOptions {
   /**
    * URL of h5box's portal service worker script (portal.sw.js). It must be
    * served from a path whose scope covers `prefix` (normally the site root).
+   * A box in a frame (BootOptions.frame) uses the frame's own and ignores this.
    */
-  serviceWorkerUrl: string | URL;
+  serviceWorkerUrl?: string | URL;
   /** URL path prefix that portals live under. Default: "/__portal__/". */
   prefix?: string;
+}
+
+/**
+ * @internal Serves the portals of box `box` where its origin is (this page,
+ * or the box's frame); resolves with the URL that "<port>/" is appended to.
+ */
+export type PortalHost = (box: string, options: PortalOptions) => Promise<string>;
+
+/** Portals on this page's origin. */
+function pagePortals(link: KernelLink): PortalHost {
+  return async (box, options) => {
+    if (!options.serviceWorkerUrl) throw new H5BoxError('portals need the URL of portal.sw.js (serviceWorkerUrl)', E.INVAL);
+    await servePortals(link, box, options.serviceWorkerUrl);
+    return new URL(`${options.prefix ?? PORTAL_PREFIX}${box}/`, location.href).href;
+  };
 }
 
 function envList(env: RunOptions['env']): string[] {
@@ -300,6 +319,7 @@ const DEFAULT_ENV: Record<string, string> = {
  */
 export class H5Box {
   private readonly link: KernelLink;
+  private readonly portalHost: PortalHost;
   private readonly terminals = new Map<number, Terminal>();
   private readonly waiters = new Map<number, (status: number) => void>();
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
@@ -317,8 +337,10 @@ export class H5Box {
   /** Default environment for run(); merged under the caller's variables. */
   env: Record<string, string> = { ...DEFAULT_ENV };
 
-  constructor(link: KernelLink) {
+  /** `portals` serves portals where they are not on this page's origin (a box in a frame). */
+  constructor(link: KernelLink, portals?: PortalHost) {
     this.link = link;
+    this.portalHost = portals ?? pagePortals(link);
     link.onEvent((event) => this.onEvent(event));
   }
 
@@ -563,15 +585,14 @@ export class H5Box {
    * Gives every server in the box a URL on this origin, served by a service
    * worker that forwards requests into the box. Once enabled, onPortal()
    * listeners receive a URL that can be opened in an iframe or fetched.
+   * For a box in a frame (BootOptions.frame), the URL is on the frame's
+   * origin and works in iframes of this page: requests from this page use
+   * box.fetch() instead, and browsers that partition storage by site
+   * (Chromium among them) do not serve it in a tab of its own.
    */
-  async enablePortals(options: PortalOptions): Promise<void> {
-    const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
-    if (!sw) throw new H5BoxError('portals need Service Workers, which this context does not provide');
-    const prefix = options.prefix ?? '/__portal__/';
-    await sw.register(String(options.serviceWorkerUrl), { scope: '/' });
-    await sw.ready;
-    sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(this.link, this.id, event));
-    this.portalUrl = (port) => new URL(`${prefix}${this.id}/${port}/`, location.href).href;
+  async enablePortals(options: PortalOptions = {}): Promise<void> {
+    const base = await this.portalHost(this.id, options);
+    this.portalUrl = (port) => `${base}${port}/`;
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) {
       const portal = { port, url: this.portalUrl(port) };

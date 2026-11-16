@@ -1,0 +1,73 @@
+// A box on an origin of its own: messages between the embedding page and the
+// frame page (frame.ts), and the frame's Content-Security-Policy.
+//
+//   frame → parent (window):  { type: FRAME_HELLO }, as soon as it runs
+//   parent → frame (window):  FrameStart, with two MessagePorts:
+//     [0] the kernel's: the frame hands it to its kernel worker, which then
+//         takes calls on it and sends results and events back (api/link.ts);
+//     [1] the frame's own: FrameRequest → FrameReply.
+
+/** Type of the frame's first message, and of the embedder's answer. */
+export const FRAME_HELLO = 'h5box-frame';
+
+/** What the embedder tells the kernel at boot (api/link.ts BootMessage, less what the frame decides). */
+export interface FrameBoot {
+  hostname?: string;
+  trace?: boolean;
+  network?: { wisp: string };
+  jsExecutables?: boolean;
+  /** More URLs that programs in the box may connect to (FrameOptions.connect). */
+  connect: string[];
+}
+
+export interface FrameStart {
+  type: typeof FRAME_HELLO;
+  boot: FrameBoot;
+}
+
+/** Serve the portals of box `box` (H5Box.id) with the frame's service worker. */
+export type FrameRequest = { type: 'portals'; id: number; box: string };
+
+export type FrameReply =
+  | { type: 'done'; id: number; error?: string }
+  /** The kernel worker reported an error (as a Worker's "error" event does). */
+  | { type: 'failed'; message: string };
+
+/**
+ * A URL as a CSP source expression: http(s) and ws(s) only, without query
+ * or fragment. A path that ends in "/" allows everything below it; any other
+ * path allows that resource alone.
+ */
+export function cspSource(url: string): string {
+  const u = new URL(url);
+  if (!/^(https?|wss?):$/.test(u.protocol) || u.username || u.password) {
+    throw new TypeError(`not an endpoint the frame can allow: ${url}`);
+  }
+  // A policy is split at ";" and ",", and quotes mark keywords: percent-encode them.
+  const path = u.pathname.replace(/[;,']/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${u.protocol}//${u.host}${path}`;
+}
+
+/**
+ * The Content-Security-Policy that the frame puts in force before it starts
+ * its kernel worker. Every worker in the frame is started from a blob: URL
+ * and inherits it, so programs in the box (JavaScript ones too) can connect
+ * to the frame's own origin and to `connect` (the Wisp gateway, anything the
+ * embedder listed), and nowhere else. They may evaluate code and compile
+ * WebAssembly, but load scripts only from the frame's origin, and start
+ * workers only from blob: URLs, which inherit this policy (a worker loaded
+ * from a URL would get the policy of that response instead). The one URL
+ * besides is the portal service worker's script, which the frame registers
+ * and which does nothing when started as a dedicated worker.
+ */
+export function framePolicy(serviceWorker: string, connect: string[]): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'",
+    `worker-src blob: ${cspSource(serviceWorker)}`,
+    ["connect-src 'self'", ...connect.map(cspSource)].join(' '),
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+}

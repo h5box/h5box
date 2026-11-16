@@ -89,6 +89,11 @@ export interface BootMessage {
   // --- outbound networking (end) ---
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
+  /**
+   * In a frame (src/frame): the embedding page's end of a channel. The kernel
+   * takes calls on it too, sends its events there, and tells it how booting went.
+   */
+  port?: MessagePort;
 }
 
 export interface CallMessage {
@@ -106,21 +111,33 @@ export type FromKernelWorker =
   | { type: 'result'; id: number; result?: unknown; error?: SerializedError }
   | { type: 'event'; event: ServiceEvent };
 
+/** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
+export interface KernelPort {
+  postMessage(message: unknown): void;
+  onmessage: ((ev: MessageEvent) => void) | null;
+}
+
 /** Calls a kernel service running in a dedicated worker (browser). */
 export class WorkerLink implements KernelLink {
-  private readonly worker: Worker;
+  private readonly port: KernelPort;
+  private readonly terminate: () => void;
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private listeners: ((event: ServiceEvent) => void)[] = [];
+  private failBoot!: (err: Error) => void;
   readonly ready: Promise<void>;
 
-  /** `boot` may still be on its way (see boot()); the worker's handlers are attached right away. */
-  constructor(worker: Worker, boot: BootMessage | Promise<BootMessage>) {
-    this.worker = worker;
-    let failed!: (err: Error) => void;
+  /**
+   * `boot` may still be on its way (see boot()); the port's handler is
+   * attached right away. Without one, whoever handed over the port boots the
+   * kernel (a frame). `terminate` stops the kernel.
+   */
+  constructor(port: KernelPort, boot: BootMessage | Promise<BootMessage> | null, terminate: () => void) {
+    this.port = port;
+    this.terminate = terminate;
     this.ready = new Promise<void>((resolve, reject) => {
-      failed = reject;
-      worker.onmessage = (ev: MessageEvent) => {
+      this.failBoot = reject;
+      port.onmessage = (ev: MessageEvent) => {
         const msg = ev.data as FromKernelWorker;
         switch (msg.type) {
           case 'ready':
@@ -142,14 +159,16 @@ export class WorkerLink implements KernelLink {
             break;
         }
       };
-      worker.onerror = (ev: ErrorEvent) => {
-        const err = new H5BoxError(`kernel worker failed: ${ev.message || 'could not load'}`);
-        reject(err);
-        for (const p of this.pending.values()) p.reject(err);
-        this.pending.clear();
-      };
     });
-    Promise.resolve(boot).then((message) => worker.postMessage(message), failed);
+    if (boot) Promise.resolve(boot).then((message) => port.postMessage(message), this.failBoot);
+  }
+
+  /** The kernel's worker reported an error (it could not load, or threw): booting and pending calls fail. */
+  fail(message: string): void {
+    const err = new H5BoxError(`kernel worker failed: ${message || 'could not load'}`);
+    this.failBoot(err);
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
   }
 
   call<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -157,7 +176,7 @@ export class WorkerLink implements KernelLink {
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       const msg: CallMessage = { type: 'call', id, method, args };
-      this.worker.postMessage(msg);
+      this.port.postMessage(msg);
     });
   }
 
@@ -166,7 +185,7 @@ export class WorkerLink implements KernelLink {
   }
 
   close(): void {
-    this.worker.terminate();
+    this.terminate();
     const err = new H5BoxError('the box was shut down');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
