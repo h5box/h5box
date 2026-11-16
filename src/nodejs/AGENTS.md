@@ -10,9 +10,10 @@
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
   （数据，引擎不解析，`lib.ts` 建索引）；产物逐字节可复现（内置模块按 id 排序写入）。
-- 替身：`standins.cjs`（表驱动，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的
-  `/usr/lib/h5box/`，表里每个缺的平台包在 Node 的全局文件夹 `/usr/lib/node/<名>` 有一个同名小包；
-  首次加载时用盒内 npm 把替代品装进 `~/.cache/h5box/standins`。设计见 architecture.md“原生依赖的替身”。
+- 替身：`standins.cjs`（三张表，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的 `/usr/lib/h5box/`：
+  缺的平台包在全局文件夹 `/usr/lib/node/<名>` 有同名小包；加载时抛错的文件由 `bindings/modules.ts`
+  换成替身的导出；可执行文件由 `bootstrap.ts` 给每个 Node 进程设变量（进程自己的优先）。替代品
+  首次用到时由盒内 npm 装进 `~/.cache/h5box/standins`。设计见 architecture.md“原生依赖的替身”。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
   （Mbed TLS + Brotli + zstd），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
   crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli 和 zstd，相关测试靠 `nodeHasNative()` 跳过。
@@ -22,7 +23,7 @@
   Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
   `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
-  取（`tests/fixtures/` 下 vite、vite-react-ts、vite-vue-ts、vite-svelte-ts、standins 钉版本），缺了
+  取（`tests/fixtures/` 下各工程钉版本，清单在脚本的文件头），缺了
   相关测试自己跳过；`packedFixture()` 把包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
 
 ## 项目目录树
@@ -130,8 +131,8 @@ flowchart TB
   输入；Brotli 编码器的大小提示取自第一次调用能看到的输入，输入要整段给。
 - 11-16 20:40 踩坑：napi-rs 的 Wasm 包（rolldown 等）靠 `process.arch === 'wasm32'` 被 npm 选中，
   加载要 `node:wasi`、共享内存和 worker 线程；每个 Wasm 线程是一个完整的运行时 Worker。没有
-  wasm32 平台包的原生依赖要么有替身（lightningcss、TypeScript 7），要么手工 overrides（esbuild、
-  老版本 rollup），要么没有办法（oxlint、SWC；sass-embedded 退回的纯 JS 版不支持嵌入模式）。
+  wasm32 平台包的原生依赖要么有替身（lightningcss、TypeScript 7、esbuild、Rollup 4），要么没有
+  办法（oxlint、SWC；sass-embedded 退回的纯 JS 版不支持嵌入模式）。
 - 11-17 00:30 踩坑：替身不能放 `/node_modules`（npm 把最近的有 node_modules 的上级目录当项目根，
   空目录里 `npm install` 会装到 `/`）。Svelte 5 的热更新本来就不保留组件状态。jsdom 要 ICU 的
   `TextDecoder('utf-16le', { fatal: true })`，还要 `vm.runInContext('this', ctx)` 给出上下文对象。

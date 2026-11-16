@@ -23,7 +23,7 @@
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe` 和 `npm.tar.gz`；TLS、
   crypto、Brotli、zstd 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
   可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。没有 wasm32 构建的
-  原生 npm 依赖由镜像里的替身代劳（`src/nodejs/standins.cjs` → `/usr/lib/node`，mkrootfs 安装）。
+  原生 npm 依赖由镜像里的替身代劳（`src/nodejs/standins.cjs`，mkrootfs 装进 `/usr/lib/h5box`、`/usr/lib/node`）。
 - 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的
   .wasm，CA 证书包，Python（`python3.wasm` 加 `python3-lib.tar.gz`），Node 的上述三个文件。有
   BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用 `/bin/toolbox <applet>` 调用；
@@ -36,9 +36,9 @@
   `npm run test:e2e`（Chromium；`BROWSER=firefox|webkit`、`STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、
   `npm run serve`、`npm run build:programs`（改 C 后）。
 - 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头 Chromium 驱动一个跑着的演示。
-- 第三方 npm 包作测试夹具：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库（vite、
-  vite-react-ts、vite-vue-ts、vite-svelte-ts、standins），`node tools/nodejs/fetch-fixtures.mjs`
-  取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过；盒内装包的测试用 `REGISTRY`（盒内 registry）。
+- 第三方 npm 包作测试夹具：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库（清单在
+  `tools/nodejs/fetch-fixtures.mjs` 的文件头），用这个脚本取到 `node_modules/.cache/h5box-fixtures/`，
+  缺了就跳过；盒内装包的测试用 `REGISTRY`（盒内 registry）。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
   SharedArrayBuffer。Playwright 的 Chromium、Firefox 全部通过，WebKit（Linux 构建）差 npm 的 HTTPS
   和性能，矩阵与缺口见 docs/architecture.md 的“浏览器差异”；真正的 Safari 和移动版没测。
@@ -183,8 +183,9 @@ flowchart TB
   Portal 和 HTTP 步骤必须监听端口，结束时要停掉服务器并确认 Portal 已消失。
 - 浏览器测试的新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；
   不用 `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`。
-- box 的镜像里，项目之外不建 `node_modules` 目录（npm 把最近的一个当项目根）；替身只放 Node 的
-  全局文件夹 `/usr/lib/node`。Node 运行时的产物要逐字节可复现（两台机器 sha256 相同）。
+- box 的镜像里，项目之外不建 `node_modules` 目录（npm 把最近的一个当项目根）；替身的包只放 Node 的
+  全局文件夹 `/usr/lib/node`，共用代码、脚本和清单在 `/usr/lib/h5box`；运行时只经清单认替身，不写死
+  包名。Node 运行时的产物要逐字节可复现（两台机器 sha256 相同）。
 - C 程序只用 `tools/build-programs.mjs` 构建，产物与检出目录无关；合并后由主会话统一重编。
 - 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
 
@@ -214,7 +215,7 @@ flowchart TB
   只删自身属性删不干净。Node 绑定里的空桩要到真实负载才暴露（legacyMainResolve、
   convertIpv6StringToBuffer、`--eval` 的默认值）：新功能合入前拿真实工程在演示里跑一遍。
 - 踩坑：npm 只在全新安装时应用新加的 overrides；create-vite 的模板已改用 TypeScript 7（Go 的原生
-  编译器）和 oxlint；esbuild 的原生包在安装时就拒绝未知平台，没有可替的包名。
+  编译器）和 oxlint；npm 11 不跑全局安装的脚本，嵌套的 npm 会继承 `npm_config_global`。
 - 踩坑：WebKit 的 `Atomics.waitAsync` 在忙碌的线程里看着正常，空闲线程里超时不结束、还会丢唤醒，
   表现是进程的请求发出后内核不接手。JavaScriptCore 的调用栈不带脚本名且做尾调用消除，按调用栈认
   模块的库（agent-base，npm 的 HTTPS 靠它）在 WebKit 里判断错。

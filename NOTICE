@@ -48,13 +48,16 @@ repository or of the browser bundles.
 
 The npm packages that some tests run in a box (tests/fixtures/: the projects
 of create-vite's vanilla, react-ts, vue-ts and svelte-ts templates with Vite,
-Rolldown, React, Vue, Svelte, vitest and their dependencies; lightningcss-wasm
-and TypeScript 6 for the stand-ins) are named by a package.json and a lockfile
+Rolldown, React, Vue, Svelte, vitest and their dependencies; create-vite 7's
+react-ts template with Vite 7, Rollup and esbuild; tsx and tsup;
+lightningcss-wasm, TypeScript 6, esbuild-wasm and @rollup/wasm-node for the
+stand-ins) are named by a package.json and a lockfile
 only; tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and
 they keep their own licences.
 
 The stand-ins for native npm packages (src/nodejs/standins.cjs, installed in
 the root filesystem image) are this project's own code. What they stand in
-with is not distributed: a box installs lightningcss-wasm (MPL-2.0) and
-TypeScript (Apache License 2.0) from the npm registry into the user's cache
+with is not distributed: a box installs lightningcss-wasm (MPL-2.0),
+TypeScript (Apache License 2.0), esbuild-wasm (MIT) and @rollup/wasm-node
+(MIT) from the npm registry into the user's cache
 directory when a project first needs them.
