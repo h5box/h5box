@@ -254,3 +254,5 @@ H5BOX_NET_WRONG_NAME=https://服务器IP:8443 H5BOX_NET_CA=/srv/ca/ca.crt npm te
   `mbedtls_net_close()`，同 Mbed TLS 的 `ssl_fork_server.c`。
 - **可变参数 `syscall()` 的分发表不全**。BusyBox 的 `chrt` 经 `syscall()` 调用 `sched_*`，wali-musl 的表里没有
   这几项。`patches/wali-musl-syscall-var-sched.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
+- **校验值与源码目录名有关**。curl、tlsproxy、git-remote-http 里用 CMake 编的部分把源码的路径编进了断言信息，
+  `GIT_SRC`、`CURL_SRC` 换个目录名字节就变。比对校验值时用同样的目录名（文档里的值是 `GIT_SRC=src-fresh` 的结果）。
