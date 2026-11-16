@@ -443,6 +443,8 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | cluster | 56/22/5 | 72% | 57/21/5 | 73% | 超时（14：传递句柄要 SCM_RIGHTS）；dgram（4） |
 | 合计 | 1353/513/38 | 73% | 1487/379/38 | 80% | 1904 个测试 2 路并行约 18 分钟；另有 5 个按 `os.totalmem()` 造几 GB 数据的测试不跑。前 12 个领域：85% → 87% |
 
+这张表是加入 Brotli 之前测的。加入之后重测 zlib：43/46/0（48%），Brotli 的测试全部通过，剩下的是 Zstandard（17）、测试文件里的 `using`（10）和 `--expose-gc`。TLS 那一组的三个领域另测：crypto 57/85（40%）、tls 107/114（48%）、https 51/17（75%），原因见下文“TLS、HTTPS 与 crypto”。
+
 失败里有一类是测试宿主的问题：集成测试和这个运行器跑在 Node 22 上（V8 12.4），它缺 `using`、`RegExp.escape`、重复命名捕获组，Chromium 里没有这些问题（表里的 `SyntaxError: Unexpected identifier` 多半是 `using`）。另一类要 V8 的调试开关（`--allow-natives-syntax`、`--expose-gc`）或 V8 的内部（堆快照、profile、promise hook），JavaScript 里做不到。
 
 **真实程序**（Node.js 宿主；这一轮测的时候 TLS 还没合入，包是在宿主上用 npm 取下后拷进 box 的；box 里的 npm 现在能直接从真实 registry 安装，见下文“TLS、HTTPS 与 crypto”的证据）：
@@ -481,7 +483,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **证据**：`tests/integration/nodejs-tls.test.ts` 把 box 里的结果和本机 Node（OpenSSL）对照：对方加密的、签名的这边解密、验证，反之亦然（AES-GCM/CBC/CTR/ECB/CCM、ChaCha20-Poly1305、RSA PKCS#1/PSS、ECDSA P-256/P-384、Ed25519、加密 PKCS#8、旧式加密 PEM、JWK、ECDH、X25519、HKDF、PBKDF2、scrypt、OAEP）；同一张证书的 `X509Certificate` 字段与旧式对象和 OpenSSL 的逐项相同。HTTPS：`https.get` 与 `fetch` 到盒外的 HTTPS 测试服务器（`http-box.ts` 的 `outsideServers`）对的 CA 通过、错的 CA 得到 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`、错的名字得到 `ERR_TLS_CERT_ALTNAME_INVALID`，16 MiB 上传下载；box 里的 `https.createServer` 被 box 里的 curl（Mbed TLS）、Python（OpenSSL）和 node 客户端带验证访问，流式响应；npm 从 HTTPS registry 安装包（`NODE_EXTRA_CA_CERTS`）；对宿主上原生 Node（OpenSSL）的服务器：握手后带会话票据的保持连接与关闭的连接、1 MiB、握手后隔一会儿才写的请求，以及同时提供 HTTP/2 的服务器。浏览器步骤 `tests/e2e/steps/55-nodejs-tls.mjs` 在 Chromium 里做同样的事（盒外服务器经 Wisp 网关）。单元测试 `tests/unit/nodejs-tls.test.ts`：DER/PEM、密钥格式、证书字段、ClientHello 解析，以及库里两个连接在内存中的 TLS 1.3/1.2 握手。
 
-**对真实站点**（手工，不在自动测试里；一台没有 TLS 拦截的机器，box 在 Node 宿主下经 Wisp 网关出网，根证书是镜像里的 Mozilla 列表）：`https.get` 访问 example.com、registry.npmjs.org、pypi.org、github.com、www.google.com、www.cloudflare.com 都校验通过（TLS 1.3，npm registry 是 1.2）；badssl.com 的错主机名、过期、自签、不可信根分别得到 `ERR_TLS_CERT_ALTNAME_INVALID`、`CERT_HAS_EXPIRED`、`DEPTH_ZERO_SELF_SIGNED_CERT`、`SELF_SIGNED_CERT_IN_CHAIN`；`npm install is-number` 约 2 秒，`npm install express`（65 个包）约 4 秒，装出的 Express 应用能响应请求。上面两条（会话票据、HTTP/2）就是这次验证发现的：仓库里的测试服务器都是 Mbed TLS，不发票据、没有 HTTP/2、不用 Brotli，与真实站点差在这三处。`fetch` 对 https 默认声明 `accept-encoding: br`，在 zlib 有 Brotli 之前，对回 Brotli 的站点会失败。
+**对真实站点**（手工，不在自动测试里；一台没有 TLS 拦截的机器，box 在 Node 宿主下经 Wisp 网关出网，根证书是镜像里的 Mozilla 列表）：`https.get` 访问 example.com、registry.npmjs.org、pypi.org、github.com、www.google.com、www.cloudflare.com 都校验通过（TLS 1.3，npm registry 是 1.2）；badssl.com 的错主机名、过期、自签、不可信根分别得到 `ERR_TLS_CERT_ALTNAME_INVALID`、`CERT_HAS_EXPIRED`、`DEPTH_ZERO_SELF_SIGNED_CERT`、`SELF_SIGNED_CERT_IN_CHAIN`；`npm install is-number` 约 2 秒，`npm install express`（65 个包）约 4 秒，装出的 Express 应用能响应请求。`fetch` 取回了 example.com、www.cloudflare.com、nodejs.org（Brotli），github.com、www.google.com、wikipedia.org、npm registry、PyPI（gzip）；www.facebook.com 回的是 Zstandard，`fetch` 以“Zstandard is not supported”失败。镜像里的 `npm install`（带 audit）约 2 秒，`npx --yes cowsay` 能下载并运行。上面两条（会话票据、HTTP/2）和 Brotli 都是这次验证发现的：仓库里的测试服务器原先都是 Mbed TLS，不发票据、没有 HTTP/2、不压缩，与真实站点差在这几处，现在各有对原生 Node 服务器的用例。
 
 真实 registry：直连后端（信任这个容器出网代理的 CA），`npm install is-number` 2.9 秒，`npm install express`（65 个包）4.8 秒，装好的包能 `require`。
 
@@ -547,4 +549,4 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 建议
 
-照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完。下一步按价值排序：Brotli（`fetch` 访问真实 HTTPS 站点的前提，见下）、dgram 与 `dns.resolve*`、TLS 会话复用、Zstandard、HTTP/2。Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具，要用它们的 Wasm 版（esbuild-wasm、@rollup/wasm-node 已经能跑），或者等这些项目的 Wasm 构建成熟。
+照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、Brotli、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完。下一步按价值排序：Zstandard（`fetch` 也声明了它，选它的站点现在会失败）、dgram 与 `dns.resolve*`、TLS 会话复用、HTTP/2。Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具，要用它们的 Wasm 版（esbuild-wasm、@rollup/wasm-node 已经能跑），或者等这些项目的 Wasm 构建成熟。

@@ -313,6 +313,22 @@ export default async function ({ page, step, assert, root, url, requested }) {
         const wasm = 'new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])';
         const node = await capture('/usr/bin/node', ['-e', `WebAssembly.compile(${wasm}).then(() => console.log(process.platform + (6 * 7)))`]);
         assert.deepEqual(node, { code: 0, out: 'linux42\n' });
+        // So do its worker threads (workers from blob: URLs) and its native library (crypto, Brotli).
+        const more = `
+          const { Worker } = require('worker_threads'); const zlib = require('zlib'); const crypto = require('crypto');
+          const w = new Worker('require("worker_threads").parentPort.postMessage(require("worker_threads").workerData * 2)', { eval: true, workerData: 21 });
+          w.on('message', (n) => {
+            const packed = zlib.brotliCompressSync(Buffer.from('framed'.repeat(100)));
+            const key = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+            const ok = crypto.verify('sha256', packed, key.publicKey, crypto.sign('sha256', packed, key.privateKey));
+            console.log(n, zlib.brotliDecompressSync(packed).length, ok);
+          });
+          w.on('exit', (code) => process.exit(code));`;
+        // Its header says whether it was built with the library (tools/nodejs/build.mjs NATIVE_NOTE).
+        const native = await p.evaluate(() => window.h5box.readFile('/usr/bin/node', 'utf-8').then((t) => t.slice(0, 65536).includes('It embeds its native library')));
+        const threads = await capture('/usr/bin/node', ['-e', more]);
+        if (native) assert.deepEqual(threads, { code: 0, out: '42 600 true\n' });
+        else assert.equal(threads.code, 1, threads.out);
       }
     });
 
