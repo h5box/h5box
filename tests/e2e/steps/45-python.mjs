@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { NET_DIR, NET_TEARDOWN, netSetup, netTarget, netVars } from '../../integration/http-cases.ts';
-import { PY_CASES, PY_HTTP_CASES, PY_REPL_STEPS, PY_VARS } from '../../integration/python-cases.ts';
+import { PY_CASES, PY_HTTP_CASES, PY_REPL_BUSY_LOOP, PY_REPL_STEPS, PY_VARS } from '../../integration/python-cases.ts';
 
 export default async function ({ page, step, assert, has, capture, type, expectOutput, screen, root, server }) {
   for (const p of ['/usr/bin/python3', '/usr/bin/pip3', '/bin/busybox']) if (!(await has(p))) return;
@@ -59,7 +59,7 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     }
   });
 
-  await step('python: the REPL on the terminal (history, line editing, ^C, ^D)', async () => {
+  await step('python: the REPL on the terminal (history, line editing, ^C, also in a busy loop, ^D)', async () => {
     // A key goes once the screen has settled (see python.test.ts).
     const settle = async () => {
       for (let seen = null, now = await screen(); now !== seen; now = await screen()) {
@@ -67,16 +67,18 @@ export default async function ({ page, step, assert, has, capture, type, expectO
         await page.waitForTimeout(150);
       }
     };
-    await type('python3\n');
-    for (const s of PY_REPL_STEPS) {
-      if (s.type) await type(s.type);
-      if (s.key) {
-        await settle();
-        await page.keyboard.press(s.key);
+    for (const steps of [PY_REPL_STEPS, PY_REPL_BUSY_LOOP]) {
+      await type('python3\n');
+      for (const s of steps) {
+        if (s.type) await type(s.type);
+        if (s.key) {
+          await settle();
+          await page.keyboard.press(s.key);
+        }
+        if (s.expect) await expectOutput(s.expect, 30000);
       }
-      if (s.expect) await expectOutput(s.expect, 30000);
+      await expectOutput(/root@h5box.*# /);
     }
-    await expectOutput(/root@h5box.*# /);
   });
 
   await step('python: python3 -m http.server through a portal', async () => {

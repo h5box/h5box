@@ -107,8 +107,8 @@ describe('python (built with tools/toolchain/build-python.sh)', { skip: !ready }
     assert.equal(await repl(t, PY_REPL_STEPS), 0);
   });
 
-  it('^C interrupts a loop that makes no system calls', { skip: PY_REPL_BUSY_LOOP.skip }, async () => {
-    assert.equal(await repl(t, PY_REPL_BUSY_LOOP.steps), 0);
+  it('^C interrupts a loop that makes no system calls', async () => {
+    assert.equal(await repl(t, PY_REPL_BUSY_LOOP), 0);
   });
 
   it('python3 -m http.server is reachable through a portal', async () => {

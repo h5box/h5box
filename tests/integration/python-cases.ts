@@ -802,18 +802,14 @@ export const PY_REPL_STEPS: ReplStep[] = [
 ];
 
 /**
- * ^C in a loop that makes no system calls. The signal waits for the thread to
- * enter the kernel, so this needs the loop-header checks of
- * tools/prepare-wasm.mjs; until then it is skipped.
+ * ^C in a loop that makes no system calls: the signal reaches the thread
+ * through the loop-header checks that tools/prepare-wasm.mjs adds.
  */
-export const PY_REPL_BUSY_LOOP: { skip: string; steps: ReplStep[] } = {
-  skip: 'needs signal checks at loop headers (tools/prepare-wasm.mjs): a busy loop never enters the kernel',
-  steps: [
-    { expect: />>> / },
-    { type: 'while True: pass', key: 'Enter' },
-    { key: 'Enter' },
-    { key: 'Control+C', expect: /KeyboardInterrupt/ },
-    { expect: />>> / },
-    { key: 'Control+D' },
-  ],
-};
+export const PY_REPL_BUSY_LOOP: ReplStep[] = [
+  { expect: />>> / },
+  { type: 'while True: pass', key: 'Enter' },
+  { key: 'Enter' },
+  { key: 'Control+C', expect: /KeyboardInterrupt/ },
+  { expect: />>> / },
+  { key: 'Control+D' },
+];
