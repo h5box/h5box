@@ -44,6 +44,8 @@ flowchart TB
 - 测试：`tests/unit/gateway.test.ts`，`tests/integration/` 的 `outnet.test.ts` 和
   `outnet-http.test.ts`（curl、git）。日志不得包含令牌。
 - 放在反向代理后面时所有客户端是同一个地址（不解析 `X-Forwarded-For`）：调大 `--max-per-client`。
+- box 配了上游解析器（`network.dns`）时，DNS 查询是到它 53 端口的普通 TCP 连接，受同一套目的地
+  策略约束：限制了 `--ports` 的网关要放行 53。网关不提供自己的解析器，也不转发 UDP。
 
 ## 项目记忆
 - 11-16 08:30 用户决定：线上协议改用 Wisp，网关改为 wisp-js 的薄封装，不自写中继。

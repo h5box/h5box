@@ -11,9 +11,9 @@
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
   （数据，引擎不解析，`lib.ts` 建索引）。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
-  （Mbed TLS + Brotli），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：crypto
-  只剩哈希、KDF、随机数，没有 TLS 和 Brotli，相关测试靠 `nodeHasNative()` 跳过。
-- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite）、
+  （Mbed TLS + Brotli + zstd），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
+  crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli 和 zstd，相关测试靠 `nodeHasNative()` 跳过。
+- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、dgram、dns）、
   `tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`60-vite`；
   Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
   `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
@@ -38,7 +38,8 @@ src/nodejs/
     ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出
     ├── mbedtls、der、keys、asym、x509、crypto   密码学：PSA 常量、DER/PEM、密钥、证书
     ├── tls                 SecureContext、根证书、TLSWrap（接管下层句柄的 onread）
-    └── zlib、brotli        pako 的 deflate/gzip；原生库的 Brotli
+    ├── cares、udp          自写的 DNS 客户端（UDP，截断转 TCP）；dgram 的 udp_wrap 与地址解析
+    └── zlib、nativezlib、brotli、zstd   pako 的 deflate/gzip；原生库的两种流共用 nativezlib
 ```
 
 ## 项目架构图
@@ -49,7 +50,7 @@ flowchart TB
   ib --> sys["sys.ts：kcall（SAB 通道）"]
   loop --> sys
   sys --> kernel["内核：fs、socket、spawn(230)、wait_events(231)、thread_create(240)、thread_kill(241)"]
-  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）"]
+  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）、zstd（zs_*）"]
   ib --> msg["messaging.ts：每方向一个共享环；SAB、端口、大消息走宿主 MessagePort"]
   msg --> serdes["serdes.ts：V8 的值序列化格式（v8.serialize 也用它）"]
   msg -. "唤醒表：每线程一个字" .- loop
@@ -73,6 +74,11 @@ flowchart TB
 - 密码学的每种原语只有一处实现：Mbed TLS/PSA，它没有的（Ed25519、X25519、哈希与 KDF）用 noble；
   JavaScript 只做格式（PEM、DER、JWK、X.509 字段）和 Node 的 API。
 - 没有 HTTP/2：客户端的 ALPN 列表不提供 `h2`。证书校验的结论认不出的一律当失败。
+- TLS 会话是自己的信封（`h5s1`：Mbed TLS 的会话加对端证书链与校验结果），与 OpenSSL 的不通用。
+- zlib：Brotli 与 zstd 共用 `nativezlib.ts` 的流管道；所有输入按字节视图读（lib 会原样交来
+  Uint16Array、DataView）。
+- cares 的查询回调不得在发起查询的调用里同步触发（先 defer）；`resolve4` 与 `lookup` 一样给
+  替身地址，真实记录只来自内核配置的上游解析器。
 - `host.ts` 删全局对象时连原型链（`WorkerGlobalScope.prototype` 等）上的也删，只留
   `EventTarget.prototype`：程序看到的全局与 Node 一样，可以自己定义 `self` 之类。
 - wasi 照 uvwasi：每个实例自己的描述符表与权限，路径规范化并限制在预打开目录内，最后以绝对
@@ -112,5 +118,7 @@ flowchart TB
 - 11-16 20:40 踩坑：napi-rs 的 Wasm 包（rolldown 等）靠 `process.arch === 'wasm32'` 被 npm 选中，
   加载要 `node:wasi`、共享内存和 worker 线程；每个 Wasm 线程是一个完整的运行时 Worker。没有
   wasm32 平台包的原生依赖（lightningcss、esbuild、老版本 rollup）在 box 里加载不了。
-- 11-16 18:20 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
-  哪个：没有 Zstandard，选它的站点会让 `fetch` 失败。
+- 11-16 21:10 踩坑：Mbed TLS 握手结束后不留“是否复用”，`tls.c` 因此逐步握手，没经过服务器的
+  Certificate 那一步就算复用；它的 TLS 1.3 会话既不存证书也不存校验结果，所以要自己包信封。
+- 11-16 21:10 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
+  哪个（四种现在都有）。

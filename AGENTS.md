@@ -14,13 +14,14 @@
 - 进程之间不共享内存：经 UNIX 套接字传描述符在 `src/kernel/net/scm.ts`，命名信号量在
   `src/kernel/sys/psem.ts`（libc 补丁让 `sem_*` 改调内核）。
 - 出站网络：内核经 `NetBackend`（`src/kernel/net/backend.ts`）建 TCP 连接；浏览器用 Wisp 客户端
-  （`boot({ network: { wisp } })`）连网关子项目 `gateway/`，Node 可直连（`h5box --net direct`）。
+  （`boot({ network: { wisp, dns } })`）连网关子项目 `gateway/`，Node 可直连（`h5box --net direct`）。
+  `dns` 是可选的上游解析器：box 的 DNS 服务器把 MX、TXT 等类型经 TCP 转给它；UDP 只在 box 内。
 - 公网 Portal：`box.share(port, { relay })`（`src/portal/share.ts`、`tunnel.ts`）连中继子项目
   `relay/`。Wisp 编解码在 `src/shared/wisp.ts`，网关与中继共用的接入检查在 `src/node/guard.ts`。
 - 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、进程、存储和 Portal 放进
   专用源上的 iframe，嵌入页面经 MessagePort 直达内核 Worker，box 的出网由 CSP 限定。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe` 和 `npm.tar.gz`；TLS、
-  crypto、Brotli 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
+  crypto、Brotli、zstd 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
   可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。
 - 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的
   .wasm，CA 证书包，Python（`python3.wasm` 加 `python3-lib.tar.gz`），Node 的上述三个文件。有
@@ -47,7 +48,7 @@ h5box/
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、内核日志、持久化
 │   │   ├── fs/       VFS、memfs、procfs、打开文件对象、根文件系统镜像（image、imagefs）
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
-│   │   └── net/      套接字、端口表、传描述符（scm）、HTTP 往返、出站网络（后端、Wisp、DNS）
+│   │   └── net/      套接字、UDP（udp）、端口表、传描述符（scm）、HTTP 往返、出站网络（后端、Wisp、DNS）
 │   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递、JS 可执行文件
 │   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号、Wisp 编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
@@ -85,7 +86,7 @@ flowchart TB
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配（src/runtime）"]
     prog["用户程序 .wasm（共享内存由内核创建并持有）"]
     js["JS 可执行文件（Node.js；无线性内存；默认关闭）"]
-    native["Node 原生库：Mbed TLS + Brotli（嵌在 node.jsexe 里的 Wasm）"]
+    native["Node 原生库：Mbed TLS + Brotli + zstd（嵌在 node.jsexe 里的 Wasm）"]
     idb[("IndexedDB：与镜像的差异")]
     net["网络后端：Wisp 客户端 / Node 直连"]
     gw["网关 gateway/：Wisp 服务器（令牌、来源、目的地策略）"]
@@ -179,31 +180,31 @@ flowchart TB
 - 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链只在它的
   Docker 里运行，产物在 `~/h5box-toolchain/`（集成用其中的 `main/`），不改动宿主系统。
 - 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。
-- 11-16 09:15 用户决定：休息期间直接推进第四波，内容由主会话定。主会话的理解：授权只管当时那
-  一波，之后每一波仍要等用户确认。
-- 11-16 15:23 用户决定：Node.js 要做，继续。
-- 11-16 19:26 用户决定：开第六波，四项：`node:wasi`（跑通 Vite）、前端工程兼容性一轮、网络补缺
-  （Zstandard、TLS 会话复用、dgram、`dns.resolve*`）、Firefox/Safari 验证。主会话的安排：第一、三、
-  四项并行，第二项依赖第一项，接在它之后。
+- 11-16 09:15 用户决定：每一波开工前要用户确认（第四波是用户休息时让主会话自定内容的例外）。
+- 11-16 15:23 用户决定：Node.js 要做。11-16 19:26：开第六波，四项：`node:wasi`（跑通 Vite）、
+  前端工程兼容性一轮、网络补缺（Zstandard、TLS 会话复用、dgram、`dns.resolve*`）、Firefox/Safari
+  验证。主会话的安排：第二项依赖第一项，接在它之后，其余并行。
 - 架构变动（细节都在 docs/architecture.md）：进程 Worker 脚本只取一次（blob URL）；进程内存由
   `mempool.ts` 回收复用；根文件系统是 `.h5img` 镜像，memfs 是可写层，持久化只存与镜像的差异；
   setjmp 状态随 jmp_buf 走；出站网络的 DNS 给替身地址（198.18.0.0/15），10.0.2.2 是后端的回环。
 - 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
-  源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm。
-- 11-16 18:55 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w5/`，只绑回环：
+  源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm；第六波
+  `node:wasi` 与 Vite 8、zstd、TLS 会话复用、dgram 与内核 UDP、DNS 客户端与可选的上游解析器。
+- 11-16 20:50 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w6/`，只绑回环：
   8080 页面、8090 网关、8091 中继；那台机器的 DNS 是 fake-IP 代理，网关要带 `--allow-net`。
   浏览器检查用镜像 `h5box-playwright:1.63`（`pw/`），以 `--network container:h5box-demo` 运行。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
 - 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放。JS 进程自己不占，但用到
   http（llhttp）或原生库的 node 进程各占一个。
-- 踩坑：自家测试全过不等于对真实站点可用：第五波的 TLS 在真实站点上卡在握手后的会话票据、
-  HTTP/2 的 ALPN 和 Brotli，三处都是到工作站实测才发现的。
 - 踩坑：浏览器 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 Web API（self、location…），
   只删自身属性删不干净。Node 绑定里的空桩要到真实负载才暴露（legacyMainResolve、
   convertIpv6StringToBuffer、`--eval` 的默认值）：新功能合入前拿真实工程在演示里跑一遍。
 - 踩坑：经中继分享时 Host 是公网域名，Vite 一类开发服务器要配 allowedHosts；lightningcss 没有
   wasm32 的原生包（Vite 8 构建默认用它压缩 CSS）；npm 只在全新安装时应用新加的 overrides。
+- 踩坑：与原生 Node 互验的测试：跑测试的是 Node 22，box 里是 26，两者在 zstd 的截断处理、DNS
+  记录的 `type` 字段等处不同，按 26 的代码断言；测试进程里起着服务器时不能用 execFileSync 调
+  原生 Node 去连它（堵住自己的事件循环），用 spawn。
 - 踩坑：wali-musl 的毛病用 `tools/toolchain/patches` 修（清单在 docs/toolchain.md）；它的 vfork
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
@@ -214,10 +215,8 @@ flowchart TB
 - 踩坑：测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
 - 踩坑：云端会话容器出网的 TLS 被本机代理重签。盒内连真实互联网：直连后端加 `allowPrivate`，
   信任 `/root/.ccr/ca-bundle.crt`；要验证真实证书链就到工作站上经网关测。
-- 踩坑：子代理的命令行里出现 git 字样、heredoc 或很长的复合命令可能被 worktree 检查拦下；它的
-  提交也可能被拒，这时改动留在暂存区，主会话审过后用 `git -C <worktree> diff --cached` 取补丁。
-- 踩坑：子代理的 worktree 可能从 `main` 而不是工作分支起头，任务书里要写明先快进到工作分支；
-  几个子代理共用一个 scratchpad，临时文件各放各的子目录。
-- 踩坑：主会话不要 `cd` 进子代理的 worktree（会话的主目录会被切过去），一律用 `git -C`。
+- 踩坑（子代理）：worktree 可能从 `main` 起头，任务书要写明先快进到工作分支；命令行里的 git
+  字样、heredoc、很长的复合命令可能被 worktree 检查拦下，提交被拒时改动留在暂存区由主会话取；
+  共用的 scratchpad 各放各的子目录；主会话不要 `cd` 进它们的 worktree，一律用 `git -C`。
 - 踩坑：工作站下载源码可能很慢，复用已校验的源码包；关掉后台会话不一定停掉容器，用 `docker ps`
   确认；往云端传几十 MB 的文件可能中断，压缩或分开传。
