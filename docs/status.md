@@ -11,6 +11,7 @@
 | 文件系统：内存 FS、`/dev`、`/proc`、软/硬链接、权限、挂载点、`mmap` | ✅ |
 | 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
 | 网络：box 内的 TCP / UNIX 套接字、`poll`/`select` | ✅ |
+| 出站网络：TCP 连接和域名解析，浏览器里经自托管的 Wisp 网关，Node 下可直连 | ✅（只有 TCP） |
 | Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket | ✅（同源） |
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB） | ✅ |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
@@ -19,7 +20,7 @@
 | `sendfile`、`signalfd`、UNIX 数据报套接字、System V 消息队列与信号量 | ✅ |
 | 系统管理：1 号进程、内核日志、挂载表与 `mount`/`umount`、`statfs`、主机名、盒内时钟、调度参数 | ✅ |
 | 根文件系统镜像：单文件、按块压缩、按需下载、本地缓存 | ✅ |
-| 出站网络（访问互联网）、Node.js 引擎 | ❌ 见[路线图](#路线图) |
+| Node.js 引擎、Python | ❌ 见[路线图](#路线图) |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
 
@@ -27,9 +28,11 @@
 
 **bash 5.3** 已跑通：脚本特性（数组与关联数组、`[[ ]]`、进程替换、trap、`set -euo pipefail`、extglob、coproc）和终端上的 readline 编辑、历史搜索、补全、作业控制。
 
-**curl 8.23**（Mbed TLS 4.1，带 Mozilla 的 CA 证书包）已跑通：GET/POST、重定向、上传下载、HTTPS 证书校验（错的 CA 或主机名会被拒绝）。git 加上了 HTTP 传输，`http://` 和 `https://` 上的 `clone`、`fetch`、`pull`、`push` 可用。目前都是对 box 内的服务器验证的。
+**curl 8.23**（Mbed TLS 4.1，带 Mozilla 的 CA 证书包）已跑通：GET/POST、重定向、上传下载、HTTPS 证书校验（错的 CA 或主机名会被拒绝）。git 加上了 HTTP 传输，`http://` 和 `https://` 上的 `clone`、`fetch`、`pull`、`push` 可用。
 
-同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 http、ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
+同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
+
+**出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网也试过一次：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面。那次是经开发容器的 HTTPS 代理出去的，TLS 由代理重签，所以用公网证书链直接校验真实站点这一步还没有实测。
 
 ## 与 BrowserPod 的对照
 
@@ -41,11 +44,11 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 用户态 ABI | 自有编译目标 `wasm32-browserpod-linux(-musl)` | WALI 开放规范，上游 LLVM / Rust 工具链 |
 | 进程与线程 | 每个进程/线程一个 Worker | 相同 |
 | fork | 编译器插桩 + 异常展开 + 内嵌 Wasm 解释器 | Binaryen Asyncify（预处理步骤） |
-| 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按文件懒加载 + IndexedDB 持久化 |
-| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | **未实现**，只有 box 内 loopback |
-| Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker；公网分享需要中继服务，**未实现** |
+| 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按块加载并缓存的镜像 + IndexedDB 持久化（只存差异） |
+| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | Wisp 网关（开放协议，自己部署，支持 TCP）；没有免网关的 fetch 网络 |
+| Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker，支持流式响应和 WebSocket；公网分享需要中继服务，**未实现** |
 | Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | **未实现** |
-| Shell 与工具 | bash、git、BusyBox、curl 等 | 自带简易 shell 和工具；Lua / SQLite / Vim 已验证 |
+| Shell 与工具 | bash、git、BusyBox、curl 等 | BusyBox、bash、git、curl 自己编译并验证；另有 Lua / SQLite / Vim |
 | Python / Rust / Go | Rust 已支持，Python 预览，Go 计划中 | **未实现** |
 | 源码 | 闭源 | 全部在本仓库 |
 
@@ -65,9 +68,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 235 KiB（82 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的开头部分，两个请求约 80 KiB | 约 315 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 845 KiB，主要是 shell 本身 | 约 1.05 MiB |
+| 运行时的三个脚本 | 251 KiB（87 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的开头部分，两个请求约 80 KiB | 约 330 KiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 845 KiB，主要是 shell 本身 | 约 1.07 MiB |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
 
@@ -76,9 +79,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）。超过后 `fork`/`execve` 最多等 2 秒，仍不够就返回 `ENOMEM`，已有进程不受影响。进程一个接一个运行没有数量限制：退出进程的内存会被回收复用；只有在运行用户代码时被杀死的进程，内存要等浏览器垃圾回收。
 - **信号 handler 只在系统调用边界执行。** 纯计算的循环收不到自己安装的 handler（默认动作不受影响，仍能被杀死）。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。
-- **没有出站网络。** `connect()` 到 box 之外的地址返回 `ENETUNREACH`，也没有 DNS。
+- **出站网络只有 TCP，浏览器里必须有网关。** 没有外部 UDP、ICMP、IPv6（`ping`、`ntpd` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
 - **尚未实现**：System V 共享内存（各进程的内存相互独立，`shmat` 返回 `EOPNOTSUPP`）、`AF_NETLINK`、`capget`、`memfd_create`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
-- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要出站网络的 `ping`、`nslookup`、`ntpd`。另有 57 个选项没有编进去（硬件、控制台、网卡相关）。
+- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 或外部 UDP 的 `ping`、`ntpd`。另有 57 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
@@ -88,7 +91,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 ## 路线图
 
-目标是功能与 BrowserPod 对等。把 2026-11-16 之前完成的全部工作记作 1 份，剩余工作量粗估 8–11 份。
+目标是功能与 BrowserPod 对等。把 2026-11-16 之前完成的全部工作记作 1 份，剩余工作量粗估 5–7 份。
 当前方向：先做成能跑真实命令行程序的沙箱，Node.js 放到之后再决定。
 
 | 模块 | 进度 | 工作量 |
@@ -96,11 +99,11 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 内核补全：`epoll`、pty、`inotify`、内存回收，以及 BusyBox 暴露的缺口（`sendfile`、IPC、挂载、内核日志等） | 已完成 | 0.5 份 |
 | 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 已完成；没有编 HTTP/2 | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 未做 | 0.5–1 份 |
-| 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
+| 出站网络：DNS、可自托管的 TCP 网关 | 已完成（Wisp 协议）；没有 UDP 和免网关的 `fetch` 网络 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 流式响应和 WebSocket 已完成；公网中继未做 | 0.5–1 份 |
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 未开始，先调研可复用的开源实现 | 3–5 份 |
 | Python | 未开始 | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | 未开始 | 0.5 份 |
 
 - 不做 Rust 工具链：要把整个编译器搬进浏览器。
-- 公网 Portal 和 TCP 网关需要一台服务器或 Cloudflare 账号。
+- 公网 Portal 需要一台服务器或 Cloudflare 账号；出站网络的网关（`gateway/`）要自己部署在一台能联网的机器上。
