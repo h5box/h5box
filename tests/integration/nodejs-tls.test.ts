@@ -12,13 +12,16 @@
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { createSecureServer, type Http2SecureServer } from 'node:http2';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { DirectBackend, installTree } from '../../src/node/index.ts';
 import { NODE_VERSION, sourceTree } from '../../tools/nodejs/build.mjs';
 import { httpAppsReady, httpBox, outsideServers, type HttpBox, type OutsideServers } from './http-box.ts';
 import { NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
-import { FIELDS_CERT as CERT } from './tls-fixture.ts';
+import { BOX_CERT, BOX_KEY, FIELDS_CERT as CERT } from './tls-fixture.ts';
 
 /** Whether the runtime has the TLS library: its base64 starts with "\0asm". */
 export function nodeHasTls(): boolean {
@@ -396,6 +399,80 @@ describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!
       });`, 'NODE_EXTRA_CA_CERTS="$CA"');
     assert.equal(out, '16777216 download-ok\nupload-ok\n');
     console.log(`  16 MiB over TLS in the box (ms): ${await box.sh('cat /tmp/net/timing')}`);
+  });
+});
+
+// The servers above are Mbed TLS's, which sends no session tickets and has no HTTP/2. OpenSSL,
+// like the servers of the Internet, sends NewSessionTicket messages right after a TLS 1.3
+// handshake (reads and writes must get past them), and many servers offer HTTP/2 too.
+describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP/2 on offer', { skip }, () => {
+  let t: TestKernel;
+  let server: HttpsServer;
+  let h2: Http2SecureServer;
+  let url = '';
+  let h2url = '';
+  const listen = async (s: HttpsServer | Http2SecureServer): Promise<string> => {
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    return `https://box.test:${(s.address() as AddressInfo).port}`;
+  };
+  before(async () => {
+    server = createHttpsServer({ key: BOX_KEY, cert: BOX_CERT }, (req, res) => {
+      if (req.url === '/big') res.end(Buffer.alloc(1 << 20, 'x'));
+      else res.end(`hello ${req.url}\n`);
+    });
+    h2 = createSecureServer({ allowHTTP1: true, key: BOX_KEY, cert: BOX_CERT }, (req, res) => res.end(`HTTP/${req.httpVersion}\n`));
+    url = await listen(server);
+    h2url = await listen(h2);
+    const network = new DirectBackend({ allowPrivate: true, lookup: async () => [{ address: '127.0.0.1', family: 4 }] });
+    t = boot({ kernel: { network, jsExecutables: true } });
+    t.kernel.writeFile('/tmp/ca.pem', BOX_CERT, 0o644);
+  });
+  after(async () => {
+    t?.stop();
+    for (const s of [server, h2]) await new Promise((resolve) => (s ? s.close(resolve) : resolve(null)));
+  });
+
+  it('https.get on kept-alive and closed connections, 1 MiB, and a request written some time after the handshake', async () => {
+    const out = await nodeJson(t, `
+      const https = require('https'); const tls = require('tls'); const { url, ca } = input;
+      const get = (path, opts) => new Promise((resolve, reject) => https.get(url + path, { ca, ...opts }, (res) => {
+        let n = 0; let first = ''; const tls = [res.socket.getProtocol(), res.socket.authorized];
+        res.on('data', (d) => { if (!n) first = String(d.subarray(0, 12)).trim(); n += d.length; });
+        res.on('end', () => resolve([res.statusCode, ...tls, n, first]));
+      }).on('error', reject));
+      // The tickets have arrived, and nothing behind them, by the time this one writes.
+      const late = () => new Promise((resolve, reject) => {
+        const s = tls.connect({ host: 'box.test', port: new URL(url).port, servername: 'box.test', ca }, () => {
+          setTimeout(() => s.write('GET /late HTTP/1.1\\r\\nHost: box.test\\r\\nConnection: close\\r\\n\\r\\n'), 300);
+        });
+        let body = ''; s.on('data', (d) => (body += d)).on('end', () => resolve(body.split('\\r\\n')[0])).on('error', reject);
+      });
+      (async () => {
+        const out = [await get('/a'), await get('/b'), await get('/c', { agent: false, headers: { connection: 'close' } }), await get('/big'), await late()];
+        console.log(JSON.stringify(out));
+        process.exit(0);
+      })().catch((e) => { console.log(JSON.stringify(['error', e.code, e.message])); process.exit(0); });`, { url, ca: BOX_CERT });
+    assert.deepEqual(out, [
+      [200, 'TLSv1.3', true, 9, 'hello /a'],
+      [200, 'TLSv1.3', true, 9, 'hello /b'],
+      [200, 'TLSv1.3', true, 9, 'hello /c'],
+      [200, 'TLSv1.3', true, 1 << 20, 'xxxxxxxxxxxx'],
+      'HTTP/1.1 200 OK',
+    ]);
+  });
+
+  it('fetch and https.get speak HTTP/1.1 to a server that also offers HTTP/2 (which the runtime does not have)', async () => {
+    const script = `
+      const https = require('https'); const url = process.argv[2];
+      (async () => {
+        const res = await fetch(url + '/');
+        console.log('fetch', res.status, (await res.text()).trim());
+        https.get(url + '/', (r) => { console.log('https.get', r.socket.alpnProtocol, 'HTTP/' + r.httpVersion); r.resume(); r.on('end', () => process.exit(0)); });
+      })().catch((e) => { console.log('error', e.cause?.code ?? e.code, e.message); process.exit(0); });`;
+    t.kernel.writeFile('/tmp/h2.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/h2.js', h2url], { env: { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem' }, cwd: '/tmp' });
+    // https.get offers no protocols (as in Node), fetch offers both and gets the one the runtime has.
+    assert.equal(r.stdout, 'fetch 200 HTTP/1.1\nhttps.get false HTTP/1.1\n', r.stderr);
   });
 });
 

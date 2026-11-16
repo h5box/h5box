@@ -508,20 +508,41 @@ static int track(conn *c, int r) {
 /* 0 when the handshake is done, MBEDTLS_ERR_SSL_WANT_READ while it needs more from the peer. */
 EXPORT(nt_conn_handshake) int nt_conn_handshake(conn *c) { return track(c, mbedtls_ssl_handshake(&c->ssl)); }
 
-/* Application data, or WANT_READ, PEER_CLOSE_NOTIFY or an error. */
+/*
+ * Mbed TLS handles a handshake message that follows the handshake (the
+ * NewSessionTicket messages a TLS 1.3 server sends right after it, or with
+ * its first response) in two steps: the call that meets it returns WANT_READ
+ * and leaves the state machine waiting to process it, and the next call, a
+ * read or a write, processes it and returns RECEIVED_NEW_SESSION_TICKET
+ * without having read or written anything. A caller on a socket would find
+ * the socket readable and call again. Here what the peer sent behind that
+ * message is already in the buffer, and nothing would bring the caller
+ * back: the calls are repeated for as long as they get somewhere.
+ */
+
+/* Application data, or WANT_READ (feed more records), PEER_CLOSE_NOTIFY or an error. */
 EXPORT(nt_conn_read) int nt_conn_read(conn *c, uint8_t *data, size_t len) {
   for (;;) {
+    size_t unread = c->in.len - c->in.off;
+    int state = (int)c->ssl.MBEDTLS_PRIVATE(state);
     int r = mbedtls_ssl_read(&c->ssl, data, len);
-#ifdef MBEDTLS_SSL_PROTO_TLS1_3
     if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
-#endif
+    /* It consumed input or moved the state machine: there may be more to do. */
+    if (r == MBEDTLS_ERR_SSL_WANT_READ &&
+        (c->in.len - c->in.off != unread || (int)c->ssl.MBEDTLS_PRIVATE(state) != state))
+      continue;
     return track(c, r);
   }
 }
 
 /* Encrypts up to one record of `data`; returns how much it took. */
 EXPORT(nt_conn_write) int nt_conn_write(conn *c, const uint8_t *data, size_t len) {
-  return track(c, mbedtls_ssl_write(&c->ssl, data, len));
+  for (;;) {
+    int r = mbedtls_ssl_write(&c->ssl, data, len);
+    /* A ticket was still waiting, and was processed instead: now write. */
+    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+    return track(c, r);
+  }
 }
 
 EXPORT(nt_conn_close_notify) int nt_conn_close_notify(conn *c) { return mbedtls_ssl_close_notify(&c->ssl); }
