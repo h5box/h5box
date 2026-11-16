@@ -1,0 +1,18 @@
+h5box
+Copyright 2026 The h5box Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party material in this repository:
+
+- tests/programs/bin/musl-hello.wasm is statically linked against wali-musl
+  (a fork of musl; MIT licence, Copyright (c) 2005-2020 Rich Felker, et al.)
+  and against LLVM compiler-rt builtins (Apache License 2.0 with LLVM
+  Exceptions).
+- The files under tools/toolchain/patches/ are patches to third-party
+  software. Each is licensed under the licence of the software it modifies
+  (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH
+  Linux-syscall-note).
+
+Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
+others) are not part of this repository and keep their own licences.

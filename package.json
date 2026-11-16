@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "A Linux-compatible kernel in a browser tab: run unmodified Linux programs compiled to WebAssembly, with processes, a POSIX filesystem, terminals and networking.",
   "type": "module",
+  "license": "Apache-2.0",
   "private": true,
   "main": "./dist/h5box.js",
   "types": "./src/index.ts",

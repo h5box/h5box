@@ -11,8 +11,8 @@
 | 文件系统：内存 FS、`/dev`、`/proc`、软/硬链接、权限、挂载点、`mmap` | ✅ |
 | 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
 | 网络：box 内的 TCP / UNIX 套接字、`poll`/`select` | ✅ |
-| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe） | ✅（同源） |
-| 持久化：`/root`、`/home` 跨刷新保留（IndexedDB） | ✅ |
+| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket | ✅（同源） |
+| 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB） | ✅ |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
 | 事件：`epoll`（水平与边沿触发）、`eventfd`、`timerfd` | ✅ |
 | 伪终端（`/dev/ptmx`、`/dev/pts`）、`inotify` | ✅ |
@@ -63,8 +63,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 220 KiB（76 KiB） |
-| 启动到 shell 就绪：再加根文件系统镜像的开头部分（两个请求，约 80 KiB，已压缩） | 约 300 KiB（156 KiB） |
+| 运行时的三个脚本 | 235 KiB（82 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的开头部分，两个请求约 80 KiB | 约 315 KiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 845 KiB，主要是 shell 本身 | 约 1.05 MiB |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
 
@@ -79,9 +80,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
-- Portal 响应是整体缓冲的，不支持流式响应和 WebSocket。
+- Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；没有公网中继。
 - 只在 Chromium 里验证过，Firefox / Safari 未测试。
-- 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的。来自镜像的文件第一次使用时整份读入内存；删除镜像里的文件只在本次会话有效，刷新后会回来。
+- 文件系统在内存里，单个文件上限 2 GiB；持久化是按文件整体保存的，不保存属主，硬链接恢复成各自独立的文件。来自镜像的文件第一次使用时整份读入内存。镜像更新后，用户改过或删掉的系统文件会一直盖住新版本。
 
 ## 路线图
 
@@ -92,9 +93,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | --- | --- | --- |
 | 内核补全：`epoll`、pty、`inotify`、内存回收，以及 BusyBox 暴露的缺口（`sendfile`、IPC、挂载、内核日志等） | 已完成 | 0.5 份 |
 | 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 工具链、BusyBox、bash、git 已完成；curl 等网络工具要等出站网络 | 1–1.5 份 |
-| 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载和缓存已完成；记住删除的覆盖层、整盘持久化未做 | 0.5–1 份 |
+| 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 未做 | 0.5–1 份 |
 | 出站网络：`fetch`、DNS、可自托管的 TCP 网关 | 未开始 | 0.5–1 份 |
-| Portal：流式响应、WebSocket、公网中继 | 未开始 | 0.5–1 份 |
+| Portal：流式响应、WebSocket、公网中继 | 流式响应和 WebSocket 已完成；公网中继未做 | 0.5–1 份 |
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 未开始，先调研可复用的开源实现 | 3–5 份 |
 | Python | 未开始 | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | 未开始 | 0.5 份 |

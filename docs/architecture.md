@@ -101,7 +101,7 @@ npm run test:e2e
 
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
-- 本仓库尚未选择开源许可证。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
+- 本仓库以 Apache-2.0 许可发布（见 `LICENSE` 和 `NOTICE`）。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
 
 ## Portal：流式响应、原始连接与 WebSocket
 

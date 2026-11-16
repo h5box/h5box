@@ -48,3 +48,7 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 - [`AGENTS.md`](AGENTS.md)：项目导航、目录、架构图、约束，开发时以它为准。
 - [`docs/architecture.md`](docs/architecture.md)：架构说明、开发与测试方法。
 - [`docs/status.md`](docs/status.md)：功能现状、已知限制、路线图。
+
+## 许可
+
+[Apache-2.0](LICENSE)。仓库里的第三方材料见 [NOTICE](NOTICE)。

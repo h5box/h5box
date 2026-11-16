@@ -9,8 +9,9 @@
 - 内核入口：`src/kernel/kernel.ts`；进程侧入口：`src/runtime/process.ts`。
 - 系统调用链：`src/shared/kcalls.ts` 编号 → `src/kernel/sys/*.ts` 实现 →
   `src/runtime/wali/syscalls.ts` 按 WALI 布局适配。
-- 可选的第三方程序放 `demo/apps/*.wasm`（BusyBox、bash、git、Lua、SQLite、Vim，不入库）：测试
-  自动装到 `/usr/bin`，缺哪个就跳过对应测试。
+- 可选的第三方程序放 `demo/apps/*.wasm`（BusyBox、bash、git、Lua、SQLite、Vim，不入库）：有
+  BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用 `/bin/toolbox <applet>` 调用；
+  测试的 `boot()` 把它们装到 `/usr/bin`，`bootRootfs()` 用完整镜像，缺哪个就跳过对应测试。
 - 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
   在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
@@ -31,7 +32,7 @@ h5box/
 │   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递
 │   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
-│   ├── portal/       Service Worker：把 box 内的端口映射成同源 URL
+│   ├── portal/       Service Worker、页面侧 client、WebSocket 客户端和注入 Portal 页面的垫片
 │   └── node/         Node 宿主：worker_threads 平台与便捷函数
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令）、wali.h、产物 bin/
 ├── tests/
@@ -88,6 +89,7 @@ flowchart TB
 - `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。
 - `CLAUDE.md`：工作流约定（本文件的维护规则、提交格式、开发准则）。
 - `docs/demo.png`：演示页截图，README 引用。
+- `LICENSE`、`NOTICE`：Apache-2.0 许可证，以及仓库内第三方材料的说明。
 
 ## 项目约束
 - 提交信息用中文，格式 `type:简短说明` 加 `- 描述` 列表（见 CLAUDE.md）。
@@ -101,6 +103,8 @@ flowchart TB
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`。
+- 许可证是 Apache-2.0：打进产物的依赖只用宽松许可（MIT、BSD、Apache-2.0），copyleft 代码不进内核
+  和浏览器端的包；新增第三方材料要记进 NOTICE。
 - 不使用 BrowserPod 的任何代码或资源（其许可禁止再分发与逆向），只依据公开资料独立实现。
 - 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
@@ -136,11 +140,16 @@ flowchart TB
   索引填充 memfs，memfs 仍是可写层；清单格式已删除，格式说明在 `docs/architecture.md`。
 - 踩坑：wali-musl 的 main 返回后不刷 stdio、fcntl 读错 int 参数，已用 `tools/toolchain/patches`
   修掉；prctl 的可变参数有同类问题，未修。
-- 踩坑：BusyBox 的 tar 等会按名字启动别的 applet，测试前要先 `busybox --install -s`。
-- 踩坑：git 要 `/usr/libexec/git-core` 下三个指向它的链接和模板目录，`/bin/sh` 要换成 BusyBox
-  （toolbox 的 sh 不展开 `"$@"`）；布局写在 `tools/toolchain/build-git.sh` 开头。
+- 踩坑：演示镜像里 BusyBox 的 applet 和 git 布局已装好；只有 `helpers.boot()` 的裸环境还要先
+  `busybox --install -s`，git 还要 `/usr/libexec/git-core` 下的链接（见 build-git.sh 开头）。
 - 踩坑：子代理的命令行里出现 git 字样（比如在盒内跑 git）会被 worktree 隔离检查拦下，改用测试
   文件驱动。
 - 11-16 07:20 架构变动：第二波合入 BusyBox 暴露的内核缺口（1 号进程 init、挂载表、IPC、内核
   日志、signalfd 等）、bash 5.3、git 2.56；setjmp 的状态改为随 jmp_buf 内容走。
 - 踩坑：盒内 CLOCK_REALTIME = 宿主时间 + 偏移，偏移存在 doorbell 页第 8–15 字节。
+- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络改用 Wisp 协议（内核自实现客户端，网关用
+  现成的 Wisp 服务端）。
+- 11-16 08:20 架构变动：Portal 支持流式响应、`box.connect`、WebSocket（SW 向 Portal 页面注入
+  垫片）；默认系统以 BusyBox 为基础，持久化按与下层的差异保存并记 whiteout。
+- 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
+  是否还在。
