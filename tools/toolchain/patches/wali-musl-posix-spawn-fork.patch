@@ -1,0 +1,33 @@
+posix_spawn() starts its child with clone(CLONE_VM|CLONE_VFORK), which WALI
+does not have, so it failed every time, and with it system() and popen()
+(CPython's os.system() returned -1). Fork instead: the child runs the same
+code in a copy of the process, as after vfork (wali-musl's vfork is a fork
+as well). Like the clone child it runs no atfork handlers and never takes
+__abort_lock, which the parent holds across the fork.
+
+diff --git a/src/process/posix_spawn.c b/src/process/posix_spawn.c
+--- a/src/process/posix_spawn.c
++++ b/src/process/posix_spawn.c
+@@ -167,7 +167,6 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
+ 	char *const argv[restrict], char *const envp[restrict])
+ {
+ 	pid_t pid;
+-	char stack[1024+PATH_MAX];
+ 	int ec=0, cs;
+ 	struct args args;
+
+@@ -190,8 +189,12 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
+ 		goto fail;
+ 	}
+
+-	pid = __clone(child, stack+sizeof stack,
+-		CLONE_VM|CLONE_VFORK|SIGCHLD, &args);
++	/* h5box: WALI has no clone() that shares the address space, so the
++	 * child runs in a copy of the process instead, as after vfork (a
++	 * fork here too): no atfork handlers, and __abort_lock stays held
++	 * in the child, which never takes it. */
++	pid = __syscall_SYS_fork();
++	if (!pid) child(&args);
+ 	close(args.p[1]);
+ 	UNLOCK(__abort_lock);
+

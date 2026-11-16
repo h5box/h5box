@@ -1,0 +1,29 @@
+syscall() with a number that wali-musl has no WALI import for printed
+"Invalid syscall var call -- NR <n>" on stdout before failing with ENOSYS.
+Programs probe for system calls that way (CPython calls
+syscall(SYS_pidfd_open) to choose how asyncio waits for children), and the
+line ended up in their output. Fail with ENOSYS quietly, as Linux does.
+
+diff --git a/arch/wasm32/syscall_var.h b/arch/wasm32/syscall_var.h
+--- a/arch/wasm32/syscall_var.h
++++ b/arch/wasm32/syscall_var.h
+@@ -154,7 +154,8 @@ static long __syscall_vargs(long n, va_list ap) {
+ 		CASE_SYSCALL (statx, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int),va_arg(ap, unsigned int),va_arg(ap, void*));
+ 		CASE_SYSCALL (faccessat2, va_arg(ap, int),va_arg(ap, void*),va_arg(ap, int),va_arg(ap, int));
+     default: {
+-      printf("Invalid syscall var call -- NR %d\n",  n);
++      /* h5box: as on Linux, an unknown number fails with ENOSYS;
++       * this printed a line on stdout first. */
+       return -ENOSYS;
+     }
+   }
+@@ -309,7 +310,8 @@ static long __syscall_var(long n, long a1, long a2, long a3, long a4, long a5, l
+ 		CASE_SYSCALL (statx, (int)a1,(char*)a2,(int)a3,(unsigned int)a4,(void*)a5);
+ 		CASE_SYSCALL (faccessat2, (int)a1,(char*)a2,(int)a3,(int)a4);
+     default: {
+-      printf("Invalid syscall var call -- NR %d\n",  n);
++      /* h5box: as on Linux, an unknown number fails with ENOSYS;
++       * this printed a line on stdout first. */
+       return -ENOSYS;
+     }
+   }

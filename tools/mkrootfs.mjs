@@ -19,6 +19,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeImage } from './mkimage.mjs';
+// --- python (begin) ---
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import { entriesFromDirectory } from './mkimage.mjs';
+// --- python (end) ---
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -52,6 +57,24 @@ export async function busyboxApplets(binary) {
     kernel.stop();
   }
 }
+
+// --- python (begin) ---
+/**
+ * The entries of a .tar.gz archive unpacked at `guestDir` (owned by root, with the image's time).
+ * The host's tar unpacks it into a temporary directory; the contents are read before it goes.
+ */
+function unpackEntries(archive, guestDir) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-unpack-'));
+  try {
+    execFileSync('tar', ['-xzf', archive, '-C', dir]);
+    return entriesFromDirectory(dir, guestDir)
+      .filter((e) => e.path !== guestDir)
+      .map(({ mtime, source, ...e }) => (source === undefined ? e : { ...e, data: fs.readFileSync(source) }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+// --- python (end) ---
 
 // The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
 const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
@@ -120,6 +143,18 @@ export async function rootfsEntries({ appsDir } = {}) {
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
   const caBundle = appsDir ? path.join(appsDir, 'ca-certificates.crt') : null;
   if (caBundle && fs.existsSync(caBundle)) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);
+  // --- python (begin) ---
+  // CPython (tools/toolchain/build-python.sh): /usr/bin/python3 is python3.wasm, installed above;
+  // python3-lib.tar.gz is the rest of /usr (the standard library, pip, scripts and links).
+  const pythonLib = appsDir ? path.join(appsDir, 'python3-lib.tar.gz') : null;
+  if (apps.has('python3') && pythonLib && fs.existsSync(pythonLib)) {
+    entries.push(...unpackEntries(pythonLib, '/usr'));
+    // Everything in a box runs as root, as in a container; pip asks PyPI for a newer pip only when told.
+    addFile('/etc/pip.conf', '[global]\nroot-user-action = ignore\ndisable-pip-version-check = true\n');
+    // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).
+    if (fs.existsSync(caBundle)) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
+  }
+  // --- python (end) ---
 
   // Login files. The bundled toolbox shell reads neither; BusyBox's ash and bash do.
   addFile(

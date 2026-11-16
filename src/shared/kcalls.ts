@@ -159,6 +159,10 @@ export const K = {
   sigtimedwait: 177,
   priority: 178,
   // --- end administration, kernel log, SysV IPC, signalfd --------------------
+
+  // --- python (begin) ---
+  waitid: 180,
+  // --- python (end) ---
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

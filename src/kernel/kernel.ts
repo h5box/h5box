@@ -66,6 +66,9 @@ import { installIpcSyscalls } from './sys/ipc.ts';
 import { installMountSyscalls } from './sys/mount.ts';
 import { installSendfileSyscall } from './sys/sendfile.ts';
 // --- administration, kernel log, SysV IPC, signalfd (end) ---
+// --- python (begin) ---
+import { installWaitidSyscall } from './sys/waitid.ts';
+// --- python (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -229,6 +232,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installIpcSyscalls(this);
     installSendfileSyscall(this);
     // --- administration, kernel log, SysV IPC, signalfd (end) ---
+    // --- python (begin) ---
+    installWaitidSyscall(this);
+    // --- python (end) ---
   }
 
   // --- boot --------------------------------------------------------------------

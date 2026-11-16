@@ -1,0 +1,19 @@
+musl defines SSIZE_MAX as LONG_MAX, which holds where long is as wide as a
+pointer. Under WALI ssize_t is 32-bit (_Addr) and long 64-bit, so SSIZE_MAX
+was 2^63-1 and limits computed from it came out wrong once stored in a
+ssize_t (CPython's largest int size became negative: every int of more than
+one digit failed with "too many digits in integer").
+
+--- a/include/limits.h
++++ b/include/limits.h
+@@ -50,7 +50,9 @@
+ #define IOV_MAX 1024
+ #define SYMLOOP_MAX 40
+ #define WORD_BIT 32
+-#define SSIZE_MAX LONG_MAX
++/* h5box: ssize_t is _Addr, the width of a pointer; under WALI long is
++ * 64-bit while pointers are 32-bit, so LONG_MAX does not fit. */
++#define SSIZE_MAX __INTPTR_MAX__
+ #define TZNAME_MAX 6
+ #define TTY_NAME_MAX 32
+ #define HOST_NAME_MAX 255

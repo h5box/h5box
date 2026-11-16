@@ -1,0 +1,17 @@
+_multiprocessing passes semaphore handles (pointers) through an argument
+format and a member type of the same size as a pointer, and only looks at
+long and long long. On the WALI target pointers are 32 bits and long is 64:
+use unsigned int there.
+
+--- a/Modules/_multiprocessing/multiprocessing.h
++++ b/Modules/_multiprocessing/multiprocessing.h
+@@ -63,6 +63,9 @@
+ #if SIZEOF_VOID_P == SIZEOF_LONG
+ #  define F_POINTER "k"
+ #  define T_POINTER T_ULONG
++#elif SIZEOF_VOID_P == SIZEOF_INT
++#  define F_POINTER "I"
++#  define T_POINTER T_UINT
+ #elif SIZEOF_VOID_P == SIZEOF_LONG_LONG
+ #  define F_POINTER "K"
+ #  define T_POINTER T_ULONGLONG

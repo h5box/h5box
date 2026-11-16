@@ -222,6 +222,82 @@ tlsproxy ca /srv/ca h5box-test.example.org && tlsproxy serve /srv/ca 8443 127.0.
 H5BOX_NET_WRONG_NAME=https://服务器IP:8443 H5BOX_NET_CA=/srv/ca/ca.crt npm test`（浏览器测试同样读这些变量）。
 用例不依赖服务器上之前推送过什么；测试内核要能连外网（`helpers.ts` 的 `boot({ kernel })` 传网络选项）。
 
+## Python
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-python.sh out/python   # 约 45 秒；第一次另要约 1 分钟编构建机用的 Python
+node tools/prepare-wasm.mjs out/python/python3.wasm demo/apps/python3.wasm -O   # 约 5–6 分钟
+cp out/python/python3-lib.tar.gz demo/apps/
+```
+
+| 部件 | 版本 | 来源 |
+| --- | --- | --- |
+| CPython | 3.14.10 | python.org 发布包，校验 sha256（与发布方 sigstore 记录的摘要一致）；`patches/python-*.patch` |
+| OpenSSL | 3.5.9（长期支持版，到 2030-04） | GitHub 发布包，校验 sha256 |
+| SQLite | 3.54.1 | sqlite.org 的 autoconf 包（只用其中的 amalgamation），校验 sha256 |
+| zlib | 1.4 | 同 `build-curl.sh` |
+| pip | 26.2.2 | CPython 自带的 wheel（`ensurepip`） |
+
+版本和 sha256 在脚本开头，可用环境变量换。需要镜像里有 `patches/wali-musl-ssize-max.patch`（见“坑”）：旧镜像编出的
+python3 一启动就报 `too many digits in integer`。
+
+**为什么是 3.14**：已有一年的 bug 修复版；它的 REPL（`_pyrepl`）自己读终端能力、自己做行编辑，只要 `termios`，不要
+readline（GPL）也不要 curses。CPython 交叉编译要一个同版本的构建机 Python，脚本先用镜像里的 gcc 编一个（带 zlib，装 pip
+要解 wheel），留在 `src/python-<版本>-build` 下次复用。
+
+**为什么是 OpenSSL**：`ssl` 模块只认 OpenSSL 的 API（curl 用的 Mbed TLS 不行）；`hashlib` 也走它（另有 CPython 自带的
+HACL* 实现）。`linux-generic32`、无汇编、无引擎、无动态加载。默认 CA 文件是 `/etc/ssl/cert.pem`，mkrootfs 把它链接到
+`/etc/ssl/certs/ca-certificates.crt`（同 Alpine）；`SSL_CERT_FILE`、`cafile=` 指向别的文件。
+
+**编进去的模块**：wasm32 上 CPython 把扩展模块全部静态编入（88 个），不做动态加载（`ac_cv_func_dlopen=no`，
+`LINKFORSHARED` 置空，不导出全部符号），链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
+（连同 turtle、turtledemo 从库里删掉）、curses、readline、`dbm.gnu`/`dbm.ndbm`（`dbm` 默认用 `dbm.sqlite3`）、uuid 的
+C 部分、bz2、lzma、zstd（库没编，可以补）、测试用的扩展模块和 `test` 包。`out/python/python.config` 记着清单。
+
+**库的布局**：`/usr/lib/python3.14` 下的文件树：`.py` 源码和 `__pycache__` 里预编译的 pyc。pyc 是 unchecked-hash 形式：
+镜像里所有文件的时间都是 `SOURCE_DATE_EPOCH`，按时间戳校验的 pyc 会全部失效、每次启动重编并往可写层写；unchecked-hash
+的 pyc 不看源码，源码只在打 traceback 时才读（才下载）。不用 `python314.zip`：在 Chromium 里实测（本地服务器），
+文件树首次 `python3 -c pass` 下载 5.84 MiB（4 个请求，主要是解释器本身）、986 ms，再 import json、asyncio、ssl、
+sqlite3、subprocess 再下 2.53 MiB；zip 首次就要下 14.47 MiB（镜像整文件读取，zip 自身 8.9 MiB），1584 ms，而且之后每次
+启动都更慢（zipimport 读目录、解压：207 → 362 ms）。库 39 MiB、2020 个文件，打成 `python3-lib.tar.gz` 12.5 MB；
+演示镜像因此从 9.4 MB 涨到约 27.7 MB，索引仍在第一次读的 64 KiB 里（31 KiB）。
+
+**体积与速度**：链接产物 12.6 MB，Asyncify（`-O`）后 18.65 MB（预处理约 5–6 分钟）。在 box 里（Node 与 Chromium）
+比同一台机器上同样配置（gcc -O3，无 PGO）的原生 CPython 3.14.10 慢 2–4 倍，sha256 慢约 5.5 倍（OpenSSL 无汇编）：
+
+| 微基准 | 原生 | box（Node） | box（Chromium） |
+| --- | --- | --- | --- |
+| fib(25) | 7.7 ms | 21.5 ms | 27.6 ms |
+| nbody | 77 ms | 203 ms | 222 ms |
+| dict/str | 11.5 ms | 39 ms | 38 ms |
+| json | 8.2 ms | 34 ms | 27 ms |
+| regex | 48 ms | 115 ms | 118 ms |
+| sha256 4 MiB | 3.1 ms | 17 ms | 18 ms |
+| sort 200k | 42 ms | 102 ms | 85 ms |
+
+Asyncify 本身约占 30–60%（未预处理的二进制在 Node 里 fib 21 ms、nbody 160 ms）。启动：Node 里 `python3 -c pass`
+约 0.5 秒；Chromium 首次约 1.2 秒（含下载），之后约 0.25 秒；REPL 出提示符约 0.7 秒。
+
+**C 栈**：Python 按它以为的 C 栈大小检查递归深度，默认 4 MB，而 `wali-cc` 的主栈只有 1 MiB，所以脚本告诉它 1 MiB，线程也
+给 1 MiB（musl 默认 128 KiB）。但引擎自己的栈可能先用完：经 C 的深递归（深层嵌套的 `json.loads`、递归的 `__repr__`）在
+Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不是抛 RecursionError。纯 Python 的递归不占 C 栈，不受影响。
+
+**pip**：`python3 -m pip`、`pip3`。`/etc/pip.conf`（mkrootfs 写入）关掉以 root 运行的警告和对新版 pip 的检查。盒内连 PyPI
+走出站网络；TLS 按系统证书包校验，私有 CA 用 `--cert` 或 `SSL_CERT_FILE`。`python3 -m venv` 可用（`--without-pip` 最快；
+带 pip 时 ensurepip 在子进程里装）。
+
+**multiprocessing**：`fork` 和 `spawn` 方式的 `Process`、`Pipe` 能用，`spawn` 的 `Pool` 能用；`fork` 的 `Pool` 不行
+（进程间信号量要共享内存，box 里的进程各有一块内存），3.14 在 Linux 上的默认方式 `forkserver` 不行（要经 UNIX 套接字传
+文件描述符，内核没有 SCM_RIGHTS），`Value`/`Array` 要 ctypes。
+
+在 box 里验证过的（`tests/integration/python.test.ts`，Node；Chromium 跑其中大部分）：`-c`、脚本、stdin、退出码、标准库
+（json、re、hashlib、zlib、struct、datetime、decimal、unicodedata、大整数、浮点，与原生输出逐字相同）、文件操作、sqlite3
+与 FTS5、traceback（引用标准库源码）、subprocess（BusyBox 程序、管道、超时、`os.system`、fork）、`os.waitid`、线程与
+ThreadPoolExecutor、asyncio（子进程、UNIX 套接字上的流、信号）、signal（alarm、itimer、`time.sleep()` 与 `input()` 里的
+KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll）、venv；终端上的 REPL（提示符、多行、历史、行编辑、
+`^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
+后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载。
+
 ## 坑
 
 - **LLVM 要 ≥ 21**。LLVM 20 没有 muslwali 目标，wasm32 的 `long` 是 32 位，编不了 wali-musl。
@@ -232,8 +308,21 @@ H5BOX_NET_WRONG_NAME=https://服务器IP:8443 H5BOX_NET_CA=/srv/ca/ca.crt npm te
   改为按 int 读。`prctl` 有同样的问题，未修。
 - **`SIG_IGN` 是 -2**。wali-musl 把 `SIG_IGN` 定义成 `(void (*)(int))-2`（1 可能是合法的表索引），h5box
   自带的无 libc 程序用 1。运行时读 `sigaction` 时把 -2 当作 `SIG_IGN`；写回旧值时仍是 1。
-- **`syscall()` 只认表里的号**。wali-musl 的 `syscall(n, ...)` 按号查表转成 `wali.SYS_*`；表里没有的号打印
-  `Invalid syscall var call -- NR n` 并返回 ENOSYS（例如 `sched_getscheduler`，BusyBox `chrt` 因此失败）。
+- **`syscall()` 只认表里的号**。wali-musl 的 `syscall(n, ...)` 按号查表转成 `wali.SYS_*`；表里没有的号返回 ENOSYS
+  （例如 `sched_getscheduler`，BusyBox `chrt` 因此失败）。原来还会往 stdout 打印 `Invalid syscall var call -- NR n`，
+  探测系统调用的程序（CPython 用 `syscall(SYS_pidfd_open)` 决定 asyncio 怎么等子进程）的输出里就多一行；
+  `patches/wali-musl-syscall-var-silent.patch` 去掉了它。
+- **`SSIZE_MAX` 不是 `ssize_t` 的最大值**。musl 把它定义成 `LONG_MAX`，而 WALI 上 `ssize_t` 是 32 位、`long` 是 64 位。
+  CPython 的 `PY_SSIZE_T_MAX` 取它，算出的整数最大位数存进 `Py_ssize_t` 后成了负数，启动即失败；
+  `patches/wali-musl-ssize-max.patch` 改为指针宽度（`__INTPTR_MAX__`）。改后要重建镜像。
+- **`posix_spawn()`、`system()`、`popen()` 总是失败**。musl 用 `clone(CLONE_VM|CLONE_VFORK)` 起子进程，WALI 没有；
+  `patches/wali-musl-posix-spawn-fork.patch` 改为 fork（同 vfork，不跑 atfork 回调）。用到它们的程序因此导入 `SYS_fork`，
+  要过 prepare-wasm。
+- **分离线程退出时在 stdout 打印并泄漏栈**。musl 的 `__unmapself` 要切换到另一个栈，wali-musl 做不到，改成打印
+  `== Detached Thread End: unmapself TBD`，线程的栈和 TLS 不释放（CPython 的 http.server 每个请求一个分离线程，每次漏
+  1 MiB）。`patches/wali-musl-detached-thread-exit.patch` 直接 munmap 再 exit：wasm 里此后不再访问内存。
+- **`long` 比指针宽**。代码里“和指针一样宽的整数类型”只在 `long`、`long long` 里找的地方编不过（CPython 的
+  `_multiprocessing`），`patches/python-pointer-format.patch` 补上 `unsigned int`。
 - **Linux UAPI 头文件与 musl 头文件的顺序**。先包含 libc 的再包含内核的（见上文）；反过来会重复定义
   `struct ethhdr` 之类。`linux/if_tunnel.h` 要求先包含 `<netinet/ip.h>`（同 Alpine）。
 - **jmp_buf 会被按值复制**。bash 在嵌套求值前后把 `top_level` 整个复制走再复制回来。h5box 的 setjmp 把保存

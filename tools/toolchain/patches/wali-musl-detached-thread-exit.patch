@@ -1,0 +1,28 @@
+A detached thread frees its own stack as it exits: musl's __unmapself
+switches to a small static stack, unmaps the thread's mapping and exits.
+wali-musl could not switch stacks, so it printed "== Detached Thread End:
+unmapself TBD" on stdout instead and leaked the mapping (stack and TLS) of
+every detached thread. In wasm the switch is not needed: after the munmap
+nothing touches linear memory (the arguments of munmap and exit are wasm
+values, not stack slots), so unmap and exit right there.
+
+diff --git a/src/thread/pthread_create.c b/src/thread/pthread_create.c
+--- a/src/thread/pthread_create.c
++++ b/src/thread/pthread_create.c
+@@ -168,10 +168,12 @@ _Noreturn void __pthread_exit(void *result)
+ 		if (self->robust_list.off)
+ 			__syscall_SYS_set_robust_list(0, 3*sizeof(long));
+
+-    printf("== Detached Thread End: unmapself TBD\n");
+-		/* The following call unmaps the thread's stack mapping
+-		 * and then exits without touching the stack. */
+-		//__unmapself(self->map_base, self->map_size);
++		/* h5box: __unmapself switches to another stack, which wasm
++		 * cannot do (and it printed a note instead, on stdout, and
++		 * leaked the mapping). Nothing after the munmap touches
++		 * memory: its arguments and exit's are wasm values. */
++		__syscall_SYS_munmap(self->map_base, self->map_size);
++		for (;;) __syscall_SYS_exit(0);
+ 	}
+
+ 	/* Wake any joiner. */

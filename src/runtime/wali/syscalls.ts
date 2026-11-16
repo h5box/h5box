@@ -1096,6 +1096,30 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   // --- administration, kernel log, SysV IPC, signalfd, sendfile (begin) ---
   Object.assign(impl, createAdminSyscalls({ mem, call, n, now, euid: () => ids().euid }));
   // --- administration, kernel log, SysV IPC, signalfd, sendfile (end) ---
+  // --- python (begin) ---
+  // waitid(type, id, siginfo_t *info, options, struct rusage *ru): the kernel
+  // reports the child, this fills in the siginfo_t (si_signo, si_code, then
+  // si_pid, si_uid, si_status at 16, 20, 24). Without a child to report
+  // (WNOHANG) the whole siginfo_t is zero.
+  impl.SYS_waitid = (idtype, id, infop, options, rusage) => {
+    const r = call(K.waitid, idtype, id, options);
+    if (typeof r === 'number') return r;
+    const res = r as { pid: number; uid: number; code: number; status: number };
+    const ip = infop >>> 0;
+    if (ip !== 0) {
+      mem.zero(ip, 128);
+      if (res.pid > 0) {
+        mem.setI32(ip, A.SIG.CHLD);
+        mem.setI32(ip + 8, res.code);
+        mem.setI32(ip + 16, res.pid);
+        mem.setI32(ip + 20, res.uid);
+        mem.setI32(ip + 24, res.status);
+      }
+    }
+    if (rusage >>> 0 !== 0) mem.zero(rusage >>> 0, S.SIZEOF_RUSAGE);
+    return 0;
+  };
+  // --- python (end) ---
 
   return impl;
 }
@@ -1107,3 +1131,6 @@ export const RESTARTABLE = new Set([
   'SYS_recvmsg', 'SYS_sendto', 'SYS_sendmsg', 'SYS_futex', 'SYS_flock', 'SYS_fcntl',
   'SYS_sendfile',
 ]);
+// --- python (begin) ---
+RESTARTABLE.add('SYS_waitid');
+// --- python (end) ---
