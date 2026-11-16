@@ -5,6 +5,7 @@
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
+import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
 
 // --- types: brand checks without V8's internals ----------------------------------------
@@ -33,6 +34,10 @@ export function createTypesBinding(): Binding {
   const isBigIntObject = brand(BigInt.prototype.valueOf);
   const isSymbolObject = brand(Symbol.prototype.valueOf);
   const errorIsError = (Error as unknown as { isError?: (v: unknown) => boolean }).isError;
+  const isNativeError = (v: unknown): boolean => (errorIsError ? errorIsError(v) : toTag(v) === '[object Error]');
+  // util.inspect asks this before it reads an error's stack: where errors the engine throws need their
+  // stack made V8's (stack.ts), that happens here.
+  const adopt = errorAdopter();
   return {
     isExternal: () => false,
     isProxy: () => false,
@@ -53,7 +58,13 @@ export function createTypesBinding(): Binding {
     isSymbolObject,
     isBoxedPrimitive: (v: unknown) =>
       isNumberObject(v) || isStringObject(v) || isBooleanObject(v) || isBigIntObject(v) || isSymbolObject(v),
-    isNativeError: (v: unknown) => (errorIsError ? errorIsError(v) : toTag(v) === '[object Error]'),
+    isNativeError: adopt
+      ? (v: unknown) => {
+          const yes = isNativeError(v);
+          if (yes) adopt(v);
+          return yes;
+        }
+      : isNativeError,
     isPromise: (v: unknown) => toTag(v) === '[object Promise]' && typeof (v as AnyObject).then === 'function',
     isArgumentsObject: (v: unknown) => toTag(v) === '[object Arguments]',
     isMapIterator: (v: unknown) => toTag(v) === '[object Map Iterator]',
@@ -108,7 +119,7 @@ export function parseEnv(content: string): Record<string, string> {
   return out;
 }
 
-/** util.getCallSites(): the frames above its caller (lib/util.js), from V8's structured stack trace. */
+/** util.getCallSites(): the frames above its caller (lib/util.js), from V8's structured stack trace (or stack.ts's). */
 function getCallSites(frames: number): object[] {
   const { prepareStackTrace, stackTraceLimit } = Error;
   const holder: { stack?: NodeJS.CallSite[] } = {};
@@ -283,8 +294,9 @@ function errorSourcePositions(rt: Runtime, error: object): AnyObject {
 export function createErrorsBinding(rt: Runtime): Binding {
   return {
     exitCodes: EXIT,
-    // V8 formats stacks through Error.prepareStackTrace, which the realm sets to Node's own.
-    setPrepareStackTraceCallback() {},
+    // V8 formats stacks through Error.prepareStackTrace, which the realm sets to Node's own; other engines
+    // through stack.ts, which calls Node's callback as Node's C++ has V8 do.
+    setPrepareStackTraceCallback,
     setGetSourceMapErrorSource() {},
     setSourceMapsEnabled() {},
     setMaybeCacheGeneratedSourceMap() {},

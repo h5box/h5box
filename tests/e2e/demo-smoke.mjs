@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks a running demo in headless Chromium against the real internet: the
+// Checks a running demo in a headless browser against the real internet: the
 // page as a visitor opens it, then the same box in a frame on another origin.
 // Not part of `npm run test:e2e`: it needs the internet, a gateway and an image
 // with the optional programs (BusyBox, curl, git, Python, Node.js with its
@@ -15,11 +15,14 @@
 //   NET       the Wisp gateway (gateway/), token included
 //   DEMO      the demo, on the origin that hosts the box   (default http://localhost:8080/)
 //   EMBEDDER  the same server under another origin         (default http://127.0.0.1:8080/)
+//   BROWSER   chromium, firefox or webkit                  (default chromium)
 
 import { createRequire } from 'node:module';
 
 // Playwright is not a dependency of this package (see run.mjs).
-const { chromium } = createRequire(import.meta.url)('playwright');
+const playwright = createRequire(import.meta.url)('playwright');
+const browserName = process.env.BROWSER || 'chromium';
+if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error(`BROWSER=${browserName}: chromium, firefox or webkit`);
 
 const demo = process.env.DEMO ?? 'http://localhost:8080/';
 const embedder = process.env.EMBEDDER ?? 'http://127.0.0.1:8080/';
@@ -490,8 +493,8 @@ async function check(browser, mode) {
   return failed;
 }
 
-const browser = await chromium.launch();
-console.log(`Chromium ${browser.version()}`);
+const browser = await playwright[browserName].launch();
+console.log(`${browserName} ${browser.version()}`);
 let failed = 0;
 for (const mode of process.argv[2] ? [process.argv[2]] : Object.keys(MODES)) failed += await check(browser, mode);
 await browser.close();

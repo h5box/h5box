@@ -67,7 +67,7 @@ interface ModuleShape {
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
 
-/** The file of the code that called `fn` (V8 hosts; elsewhere, undefined). */
+/** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
 function callerFile(fn: Function): string | undefined {
   const { prepareStackTrace, stackTraceLimit } = Error as unknown as AnyObject;
   try {

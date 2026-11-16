@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 
 /** The pinned release: the active LTS line when this was written. */
@@ -143,6 +143,55 @@ async function compileBuiltins(files, minify) {
   return Object.fromEntries(sources);
 }
 
+/** Whether an expression's value is a call's result, so that a `return` of it is a tail call. */
+function isTailCall(node) {
+  switch (node?.type) {
+    case 'CallExpression':
+    case 'TaggedTemplateExpression':
+      return true;
+    case 'ChainExpression':
+    case 'ParenthesizedExpression':
+      return isTailCall(node.expression);
+    case 'ConditionalExpression':
+      return isTailCall(node.consequent) || isTailCall(node.alternate);
+    case 'LogicalExpression':
+      return isTailCall(node.right);
+    case 'SequenceExpression':
+      return isTailCall(node.expressions.at(-1));
+    default:
+      return false;
+  }
+}
+
+/**
+ * Where a builtin's tail calls are, for engines that drop the caller's frame
+ * on one (src/nodejs/stack.ts puts each in a try/finally before compiling
+ * it): an insertion a position, in order, as a letter and a base-36 offset.
+ * T and F go around a `return` statement, A and Z around an arrow
+ * function's expression body. Async functions and generators make no tail
+ * calls.
+ */
+export function tailCallEdits(source, { parse }, { ancestor }) {
+  const inserts = [];
+  ancestor(parse(source, { ecmaVersion: 'latest', sourceType: 'script' }), {
+    ReturnStatement(node, _state, ancestors) {
+      const fn = ancestors.findLast((n) => n.type.endsWith('FunctionExpression') || n.type === 'FunctionDeclaration');
+      if (fn && !fn.async && !fn.generator && isTailCall(node.argument)) {
+        inserts.push({ at: node.start, kind: 'T', node }, { at: node.end, kind: 'F', node });
+      }
+    },
+    ArrowFunctionExpression(node) {
+      if (node.expression && !node.async && isTailCall(node.body)) {
+        inserts.push({ at: source.lastIndexOf('=>', node.body.start) + 2, kind: 'A', node }, { at: node.end, kind: 'Z', node });
+      }
+    },
+  });
+  // At one position, a block closes before another opens, and an inner one closes first.
+  const closing = (i) => i.kind === 'F' || i.kind === 'Z';
+  inserts.sort((a, b) => a.at - b.at || closing(b) - closing(a) || b.node.start - a.node.start);
+  return inserts.map((i) => `${i.kind}${i.at.toString(36)}`).join('');
+}
+
 export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = {}) {
   if (process.platform !== 'linux') throw new Error('build on Linux: the runtime takes its system constants from the build host');
   const dir = await sourceTree(tarball);
@@ -195,8 +244,16 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   ].join('\n');
   const body = result.outputFiles[0].text;
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts).
-  const lib = Object.entries(sources).map(([id, source]) => `${id} ${source.length}\n${source}`).join('');
+  // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts). The public
+  // builtins list their tail calls, by Node's own acorn.
+  const acorn = await import(pathToFileURL(path.join(dir, 'deps/acorn/acorn/dist/acorn.mjs')).href);
+  const walk = await import(pathToFileURL(path.join(dir, 'deps/acorn/acorn-walk/dist/walk.mjs')).href);
+  const lib = Object.entries(sources)
+    .map(([id, source]) => {
+      const tailCalls = id.startsWith('internal/') ? '' : tailCallEdits(source, acorn, walk);
+      return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
+    })
+    .join('');
   fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node${DATA_MARKER}${lib}`, { mode: 0o755 });
   return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
 }
@@ -210,7 +267,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
 export async function packNpm({ out = path.join(path.dirname(DEFAULT_OUT), 'npm.tar.gz'), tarball } = {}) {
   const dir = await sourceTree(tarball, 'npm');
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  execFileSync('tar', ['-czf', out, '-C', path.join(dir, 'deps'), 'npm']);
+  // The same bytes on every machine: entries in name order (not the directory's), no owner of the build's.
+  execFileSync('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-czf', out, '-C', path.join(dir, 'deps'), 'npm']);
   return { out, bytes: fs.statSync(out).size };
 }
 // --- npm (end) ---

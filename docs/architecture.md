@@ -455,14 +455,16 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | 文档因后退而离开时，`pagehide` 里的 `history.replaceState` 改不到要离开的条目（文档自己导航离开时改得到） | WebKit | 改回带前缀的地址放在 `beforeunload` 里做，三家都生效 |
 | 内存缓存按 URL 把前一个文档取过的子资源给后一个文档，不经 SW：Worker 脚本的请求 SW 看不到，`resultingClientId` 认不出这个 Worker；另一个 Portal 同路径的资源也会拿来用 | WebKit | Portal 交付的子资源加 `Cache-Control: no-store`；Portal 文档的 Worker 用带前缀的地址启动，它的请求凭 referrer 认得出 Portal |
 | 两个 Worker 同时加载同一个脚本，后一个不受 SW 控制（它的请求直接到服务器） | WebKit | 不同 Portal 的 Worker 地址各带前缀，不再共用；同一个 Portal 里同时启动同一脚本的几个 Worker 仍会这样（缺口 7） |
+| 调用栈不是 V8 的：`err.stack` 是 `fn@file:line:col`、没有 “Name: message” 头，不调 `Error.prepareStackTrace`；JavaScriptCore 对字符串编出的代码不给脚本名（`//# sourceURL` 不起作用），严格模式下消除尾调用 | Firefox、WebKit | Node 运行时的兼容层 `src/nodejs/stack.ts`：照 V8 的 API 生成栈、CallSite、`captureStackTrace`；JavaScriptCore 里程序加载的公共内置模块从 `blob:` URL 加载、去掉尾调用（见 Node.js 一节的“与 V8 相容的调用栈”） |
+| Worker 里的 `importScripts` 要经页面主线程往返（页面主线程阻塞 1 秒，Worker 里的一次 `importScripts` 就等 1 秒）；`URL.createObjectURL` 同样 | WebKit；Firefox 的 `createObjectURL` | 只在没有别的办法时用：JavaScriptCore 里程序加载的公共内置模块（每个约 1.2 ms），程序自己的模块不经 URL |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
-1. **WebKit：npm 走不了 HTTPS**（`npm install` 对 https 的 registry 报 `ERR_INVALID_PROTOCOL: Protocol "https:" not supported. Expected "http:"`；对 http 的 registry 正常，Vite 的步骤用的就是盒内的 http registry）。原因：npm 的 HTTPS agent 建在 agent-base 上，它没被告知协议时看调用栈里有没有 `node:https:` 这样的帧来判断是不是 https；JavaScriptCore 的 `Error.stack` 对字符串编出的代码（Function 构造器、eval，`//# sourceURL` 写什么都一样）只有函数名、没有脚本名（帧是 `request@`），而且 `https.request` 的最后一步是尾调用，JavaScriptCore 做尾调用消除，这一帧根本不在栈里。试过给内置模块导出的函数加 `displayName`（JavaScriptCore 的栈会用它），因为后一条没有用，已撤回。Node 自己的 `https.get`、`fetch` 不受影响（那两步通过）。要修得给运行时做一层与 V8 相容的调用栈（至少让 `https.request`、`https.get` 留下可辨认的一帧），这一轮没做。
+1. **WebKit：npm 走不了 HTTPS**（已修，第七波）：npm 的 HTTPS agent 建在 agent-base 上，它没被告知协议时看调用栈里有没有含 `node:https:` 的行；JavaScriptCore 对字符串编出的代码不给脚本名，`https.request` 又以尾调用结束、那一帧被消除，于是报 `ERR_INVALID_PROTOCOL: Protocol "https:" not supported. Expected "http:"`。现在由 Node 运行时的调用栈兼容层处理（见 Node.js 一节的“与 V8 相容的调用栈”）：程序加载的公共内置模块从 `blob:` URL 加载、不带尾调用，帧是 `node:https:3:…`。WebKit 的 `^55-` 一组全部通过（含 npm 经 HTTPS 安装），`demo-smoke.mjs` 在 WebKit 里对真实的 registry `npm install`、`npx`、create-vite 也通过。
 2. **WebKit：系统调用密集的程序慢一个量级，而且不稳**。git 的用例一步约 100 s（Chromium 16 s），盒内 curl/git 一步 140 s 到超过 300 s，终端输出 `seq 1 50000` 7 s（Chromium 0.4 s）；系统调用往返本身是 7 µs 对 1 µs，`fork`、管道、文件读写不慢，解释不了这个差距。修掉 `waitAsync` 的误判之后（见上表）不再有“停几十秒”和 `alarm` 晚到，测 frame 代价的一步（一页里连着启动 8 个 box）也从跑不完变成 4 秒；剩下的慢在哪里没有查。
 3. **WebKit：一页能同时持有的共享 WebAssembly 内存按最大值算总额**（约 32–60 GiB 的地址空间预留）：最大值 4 GiB 的 15 个，2 GiB（所有程序和 Node 原生库的默认）23 个，1 GiB 38 个，256 MiB 130 个，64 MiB 约 500 个；Chromium 不论大小 124 个，Firefox 约 1000 个。内存池留着的空闲内存（≤ 8 个）也占额度。多进程、多个 box 的场景在 WebKit 里因此吃紧；内核分配失败时会丢掉池里的内存、等 GC，最多重试 2 秒。建议的做法（没做）：分配失败时把这个进程的最大值减半重试（导入的内存可以比模块声明的上限小，内核按实际上限管理 mmap），在这类引擎上少留空闲内存，Node 原生库同理。
 4. **Firefox：frame 模式下的调用和终端输出慢**：frame 在另一个进程里，跨进程的 MessagePort 往返约 0.26 ms（Chromium 0.11 ms），`seq 1 50000` 的终端输出 4.2 s（页面里 1.4 s）。功能正常。
-5. **Node 运行时在 Firefox、WebKit 里的错误输出**：Node 的 lib 假定 V8 的 `err.stack` 以 “Name: message” 开头，还用 `Error.prepareStackTrace` 和 CallSite；JavaScriptCore 的 stack 只有帧，未捕获的错误只打出一串帧（如 `[call@ …]`），看不到消息；按调用栈认调用者的地方（napi-rs 的包加载 `node:wasi` 时不打实验特性警告）在这两个引擎里不生效，警告照打。与缺口 1 同源。
+5. **Node 运行时在 WebKit 里，程序的帧没有文件**：错误输出、`Error.captureStackTrace`、`prepareStackTrace` 的 CallSite 在 Firefox、WebKit 里已与 V8 同形（第七波，见 Node.js 一节的“与 V8 相容的调用栈”；原先只打出一串帧，看不到消息，napi-rs 的包加载 `node:wasi` 时还多打实验特性警告）。剩下的：JavaScriptCore 里程序自己的代码（CommonJS、ES 模块、vm 脚本）从字符串编出，帧只有函数名，位置是 `<anonymous>`，未捕获的错误没有出错的源码行，depd、callsites、源码映射、测试框架找不到文件，`new Function` 里相对路径的 `import()` 找不到模块，Node 只对用户代码打的弃用警告（`url.parse()` 等）对依赖也打；让它们从 URL 加载能补上，但每次 require 都要经页面主线程往返（见上表），没有做。程序代码里的尾调用照样被消除；被程序接住的引擎错误直接读 `e.stack` 是 JavaScriptCore 的格式。
 6. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
 7. **WebKit：同一脚本同时启动的几个 Worker，只有第一个经过 SW**（上表）。Portal 文档里成批启动同一脚本的 Worker（Worker 池）时，后面几个的请求不经 Portal、直接到宿主的服务器。没有修：SW 看不到这些 Worker，页面里能做的只是让它们的地址各不相同（比如加查询串），那会改变应用看到的 `location` 与模块的身份，没做。
 
@@ -478,7 +480,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **JavaScript 可执行文件**（`src/kernel/loader.ts`）：首行 `//h5box:jsexe 1` 的文本文件，其余是一个函数体，Worker 用一个参数（启动上下文：通道、门铃、pid、tid、argv、env）调用它（`src/runtime/script.ts`）。函数体之后可以有一行 `//h5box:data`，其后是数据，引擎不解析，作为 `ctx.data` 交给程序。加载器按 inode 缓存源码；这种镜像没有 Wasm 模块，也没有线性内存，内核不为它分配内存（`allocMemory` 返回 null，fork 返回 `ENOSYS`）。`/usr/bin/node` 就是这样一个文件，和其他程序一样在镜像里、第一次 exec 时才按需读出；不跑 node 的 Worker 既不下载也不求值它。`node x.js`、`box.run('/usr/bin/node', …)`、`#!/usr/bin/env node`、shell 里 fork+exec 都走同一条 exec 路径。
 
-**构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明）。运行时的程序（约 370 KiB）之后是数据段：每个内置模块一条“id 长度\n源码”，启动时只扫一遍条目头，每个模块是这一个大字符串的切片，第一次 require 时才编译（`src/nodejs/lib.ts`）。原先这些源码是程序里的字符串字面量，4 MB 每次都要被解析一遍。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。产物逐字节可复现：内置模块按 id 的顺序写入（原先按 esbuild 转换完成的先后，每次不同），本机（Node 22.23.4）和工作站容器（Node 22.23.5，路径不同）编出的 `node.jsexe` sha256 相同。
+**构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明）。运行时的程序（约 370 KiB）之后是数据段：每个内置模块一条“id 长度\n源码”（公共模块的条目头另带它的尾调用的位置，见下文“与 V8 相容的调用栈”），启动时只扫一遍条目头，每个模块是这一个大字符串的切片，第一次 require 时才编译（`src/nodejs/lib.ts`）。原先这些源码是程序里的字符串字面量，4 MB 每次都要被解析一遍。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。产物逐字节可复现：内置模块按 id 的顺序写入（原先按 esbuild 转换完成的先后，每次不同），本机（Node 22.23.4）和工作站容器（Node 22.23.5，路径不同）编出的 `node.jsexe` sha256 相同。
 
 **没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用（`src/nodejs/sys.ts`）。新增的 kcall（`src/kernel/sys/spawn.ts`）都不是 Linux 系统调用，WALI 程序不会导入它们，所以没有 WALI 适配：
 
@@ -509,7 +511,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **这不是安全边界**：删掉全局对象挡住的是无意的依赖，挡不住存心的代码。WebAssembly 程序只能调用内核给它的导入，JavaScript 可执行文件却是在 Worker 里以嵌入页面的源的权限运行（Node.js 宿主下是宿主进程的权限），而 box 里任何程序都能写出一个带魔数的文件再执行它，等于跳出 box：能读写这个源的存储、绕过出站网络的策略直接联网。所以内核默认不执行这类文件，`execve` 得到 `EACCES`（和 noexec 挂载一样）；启动时显式给 `jsExecutables: true` 才放行（`boot()`、`createKernel()`；命令行 `h5box --js-executables`；演示页 `?node=1`）。要让不可信的 JavaScript 在 box 里跑，得让 box 所在的源里没有别的东西可拿，WebContainers 也是这么做的：用 `boot({ frame })` 把 box 放进专用源上的 iframe，见“隔离的源”。
 
-**引擎差异**：Node 测试用的 Node 22（V8 12.4）没有 `Float16Array`，给 primordials 一个占位类；`using` 由构建降级。错误栈经 `Error.prepareStackTrace` 由 Node 自己格式化；CommonJS 模块第一行的列号多了包装函数的长度。
+**引擎差异**：Node 测试用的 Node 22（V8 12.4）没有 `Float16Array`，给 primordials 一个占位类；`using` 由构建降级。错误栈在 V8 里经 `Error.prepareStackTrace` 由 Node 自己格式化，SpiderMonkey、JavaScriptCore 里由运行时照 V8 的 API 补上（见下文“与 V8 相容的调用栈”）；CommonJS 模块第一行的列号多了包装函数的长度。V8 里 eval 编出的代码（CommonJS 模块）的 CallSite 没有 `getFileName()`（原生 Node 有），文件名只在 `getScriptNameOrSourceURL()` 里。
 
 ### 能做什么
 
@@ -714,6 +716,43 @@ create-vite 9.3.4 的模板在 box 里照官方文档用（数字是 Vite 8.3.8 
 为这些查出、已修的运行时缺口：`import.meta.resolve` 一调就挂住（用了 Node 26 以前的 `resolveSync` 签名，改为照 module_wrap.cc 用 lib 注册的初始化函数）；`new Function('p', 'return import(p)')` 里的 `import()` 落到宿主的加载器（TypeScript 编出的 CommonJS 保留动态 import 的写法，svelte-check 读配置就用它）：全局的 `Function` 换成先改写 `import()` 的版本；CommonJS 的导出名没认出 Rollup 与 Babel 的 `Object.keys(x).forEach(… exports[k] = x[k] …)` 再导出（`import { computed } from 'vue'` 因此失败）；`process.execve` 拿掉（JS 程序换不了自己，TypeScript 7 的启动器于是改用 spawn，也不再白打它的实验特性警告）；同一线程里两端之间带 SharedArrayBuffer 的消息绕宿主走、`receiveMessageOnPort` 当即取不到（sync-message-port 因此报错），现在直接交给对端；worker 线程里起的子进程退出时从不报告（信号都交给主线程），现在 worker 线程有子进程时每轮最多等 20 ms、查一次 `wait4(WNOHANG)`；宿主的 `structuredClone` 没绑定全局对象，Chromium 里换了接收者就抛 Illegal invocation；没有 ICU 与 vm 的 `this`（jsdom，见上文 vitest 一条）。
 
 **限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在预览里可用、在顶层标签页里仍带着 Portal 的前缀，见“Portal”一节的“前端路由”。
+
+### 与 V8 相容的调用栈
+
+**问题**：Node 的 lib 和不少 npm 包把 V8 的调用栈 API 当作前提：`err.stack` 是 “Name: message” 加一行一帧的 `    at fn (file:line:col)`，第一次读时经 `Error.prepareStackTrace(err, callSites)` 生成（Node 装了自己的，Node 的错误因此带 `[ERR_*]`）；`Error.captureStackTrace(obj, fn)` 给任何对象这样一个栈，去掉 fn 那一帧及以上；`Error.stackTraceLimit` 限制帧数（默认 10）。还有代码按栈里的文件认调用者：agent-base（npm 的 HTTPS agent 建在它上面）没被告知协议时，看栈里有没有含 `node:https:` 的行；depd（express 用）、callsites、get-caller-file、源码映射、测试框架找调用者或出错的文件。运行时把 Node 的 lib 和程序都从字符串编出（`new Function`、间接 eval，带 `//# sourceURL`），三种引擎（Playwright 1.63 的 Chromium 153、Firefox 155、WebKit 26.6，在工作站上用不依赖 h5box 的探针测）表现不同：
+
+| | V8 | SpiderMonkey | JavaScriptCore |
+| --- | --- | --- | --- |
+| `err.stack` | V8 的格式，`prepareStackTrace` 生效 | `fn@file:line:col` 一行一帧，没有头；`Error.prototype` 上的 getter | 同左的文本，每个错误创建时就有的自有属性 |
+| 字符串编出的代码的帧 | 有 sourceURL | 有 sourceURL | 只有函数名（`request@`），`//# sourceURL`、`//@ sourceURL` 都不认；经 URL 加载的脚本（`importScripts(blob:)`）才有位置 |
+| `captureStackTrace`、`stackTraceLimit` | 有 | 有（引擎格式；默认 128；定义成访问器时引擎不读） | 有（引擎格式；默认 100）；`Error` 本身构造时略去构造器的帧，`RangeError` 等不略 |
+| 尾调用 | 不消除 | 不消除 | 严格模式下消除（`https.request` 以 `return ReflectConstruct(ClientRequest, args)` 结尾，它那一帧不在栈里） |
+
+**做法**（`src/nodejs/stack.ts`）：每个运行时 Worker 启动时按行为判一次：`Error.prepareStackTrace` 被以 CallSite 数组调用的是 V8，什么都不装（原来的路径，集成测试检查）。别的引擎装一层兼容：把引擎的栈文本解析成帧（名字、文件、行、列；SpiderMonkey 为匿名函数编的名字 `outer/<`、JavaScriptCore 的 `global code` 当作无名，V8 不显示的 `call`、`apply`、`construct` 原生帧去掉），包成有 V8 那些方法的 CallSite，在第一次读 `stack` 时照 V8 的方式生成：调用 Node 交给 errors 绑定 `setPrepareStackTraceCallback` 的回调（与 Node 的 C++ 让 V8 做的一样：`overrideStackTrace`、`Error.prepareStackTrace`、带 `[ERR_*]` 的默认格式）。SpiderMonkey 经 `Error.prototype.stack` 的 getter；JavaScriptCore 没有可挂的地方，九个错误构造器换成包装函数（`Reflect.construct` 出引擎的错误，给它一个 `stack` 访问器；原型、`constructor`、静态属性、继承关系照旧，自己那几帧的数目启动时量一次），引擎自己抛出的错误在运行时先见到它的地方换上：未捕获异常的路径，以及 `util.inspect`（它先问 types 绑定的 `isNativeError`）。`Error.captureStackTrace(obj, fn)` 与 `Error.stackTraceLimit`（默认 10）照 V8 的语义，fn 按名字在帧里找（这两个引擎的帧只有名字和位置）。V8 的路径不变，除了启动时的一次判别没有开销。
+
+JavaScriptCore 另有两处：
+
+- **帧里的文件**：只有经 URL 加载的代码有。程序在 Node 的引导之后加载的公共内置模块（`https`、`http`、`net`、`tls`……，不是 `internal/` 的）从 `blob:` URL 用 `importScripts` 加载，运行时把 URL 映回 `node:<id>`，帧于是是 `node:https:3:7350`；URL 加载失败（例如策略不许 `blob:` 脚本）时照旧从字符串编。其余的代码（引导时加载的内置模块、程序自己的 CommonJS 与 ES 模块、vm 脚本）照旧从字符串编，帧没有位置（格式照 V8：`at fn (<anonymous>)`）。
+- **尾调用**：构建时用 Node 自带的 acorn 找出公共内置模块里的尾调用（74 个模块里 44 个有，共 419 处），位置记在数据段的条目头里（约 4 KB）；在消除尾调用的引擎里，编译前把每处放进 `try{…}finally{}`（`return f()` 变成 `try{return f()}finally{}`，箭头函数的 `=> f()` 变成 `=>{try{return f()}finally{}}`），语义不变、不再是尾调用，`https.request` 那一帧于是在栈里。只做公共模块：内部模块的帧本来就没有位置，留着也没人认。程序自己的代码不改，它的尾调用照样消除。
+
+**为什么只给程序加载的公共内置模块用 URL**：最初的方案是凡有文件名的代码（程序的 CommonJS、ES 模块、全部公共内置模块）都从 `blob:` URL 加载，JavaScriptCore 里程序的帧也就有文件、行、列。量下来有两个问题：WebKit 里 Worker 的 `importScripts` 要经页面的主线程往返（页面主线程阻塞 1 秒时，Worker 里的一次 `importScripts` 也等了 1001 ms；Chromium 不等；Firefox 的 `URL.createObjectURL` 也要主线程），box 里每个进程的每次 require 都会因此受页面忙闲的影响；每个模块 0.6–1.5 ms，插桩计数下 `node -e 0` 要从 URL 加载 13 个模块（16 ms），`npm -v` 94 个（78–81 ms），Vite 开发服务器到就绪 105 个（147–161 ms），交替测量 `npm -v` 从 207–216 ms 变为 298–358 ms。现在的范围是 agent-base 这类代码真正要的（`node:https`），引导时那十来个公共模块不走 URL，`node -e 0` 不付这个代价。
+
+**放弃的其他办法**：给内置模块导出的函数加 `displayName`（JavaScriptCore 的帧用它；第六波试过）：尾调用消除让那一帧根本不在栈里，而且改了 lib 对象的属性；构建期对所有引擎去掉尾调用：改了 V8 的代码，而 V8 不需要；自己维护“正在哪个内置模块的入口里”：要包装导出的函数（函数的身份变了），合成的帧也放不进引擎的栈里正确的位置。
+
+**对按栈认调用者的代码意味着什么**（JavaScriptCore 里程序的帧没有文件）：
+
+- agent-base（以及按同样办法判断的 https-proxy-agent 等）：三种引擎里都对；npm 经 HTTPS 安装在 WebKit 里通过。
+- depd（express、body-parser 用）：它在被 require 时就用 `prepareStackTrace` 取 CallSite 并调 `getFileName()`。改动前在 Firefox、WebKit 里拿到的是字符串，`require('depd')` 就抛 TypeError（真实的 depd 2.0.0 在工作站上验证，所以那时 express 在这两个浏览器里加载不了）；现在 Firefox 里弃用提示与原生 Node 相同（`at main.js:2:27`），WebKit 里位置是 `<anonymous>:null:null`。（V8 里 depd 把 eval 编出的 CommonJS 模块当作 eval 代码，打出 `at main.js, <anonymous>:2:27`，是 V8 路径原有的差异。）
+- Node 自己只对 node_modules 以外的代码打的弃用警告（`url.parse()` 的 DEP0169、`Buffer()` 的 DEP0005、`punycode`）：`isInsideNodeModules` 跳过没有文件的帧，都跳过时取默认值（打），与 Node 的 C++ 相同；JavaScriptCore 里程序的帧都没有文件，于是依赖里的调用也打（真实 registry 上 Vue 模板的 `npm run build` 多一行 DEP0169）。
+- callsites、caller、get-caller-file：SpiderMonkey 里与 V8 相同；JavaScriptCore 里得到 `null` 的文件名。
+- 源码映射（source-map-support、`--enable-source-maps`）、测试框架的报错位置：SpiderMonkey 里有文件和行列；JavaScriptCore 里程序的帧没有位置，映射不了。
+- 运行时自己按栈认调用者的三处：napi-rs 的 Wasm 包加载 `node:wasi` 时不打实验特性警告（`bootstrap.ts`），JavaScriptCore 里改看正在加载的 CommonJS 模块（`Module._cache` 里最后一个还没加载完的，即顶层正在运行的那个），三种引擎都不再多打；`new Function` 里 `import()` 的引用者（`esm.ts` 的 `callerFile`）与 `util.getCallSites` 的文件：JavaScriptCore 里没有（前者于是按没有引用者解析，相对说明符找不到）。
+
+**证据**：`tests/integration/nodejs-stack.test.ts`（Node 宿主，V8）：运行时什么都没装、V8 自己格式化与捕获；共用的用例（`stack-cases.ts`）全部通过；兼容层的纯函数（解析、CallSite、默认格式、按名字找帧、去掉尾调用）用 Firefox 155 与 WebKit 26.6 里录下的栈文本；构建列出的尾调用在一段样例上的结果，以及运行时里每个公共模块去掉尾调用后都能编译、`https.request` 的那一处在其中。浏览器步骤 `tests/e2e/steps/57-node-stack.mjs` 在三种浏览器里跑同一组用例（期望按测出来的能力分：帧里有没有程序的文件）：未捕获错误与引擎自己抛的错误的输出、`console.log` 引擎的错误与 Node 的错误（`TypeError [ERR_INVALID_ARG_TYPE]` 加 `code`）、`captureStackTrace` 去掉 fn 及以上、`prepareStackTrace` 的 CallSite、`stackTraceLimit`、镜像里 npm 自带的 agent-base 对 https 与 http 的 `protocol`、`node:wasi` 的警告、`new Function` 里的 `import()`、`util.getCallSites`。Node 自己的测试（error、errors、console、util 四个领域 69 个）改动前后结果相同（51 通过、15 失败、3 跳过）。工作站（`node.jsexe` 与本机逐字节相同）：Chromium、Firefox 一个页面跑完全部 84 步，全过；WebKit 分 7 组（加上 `^57-`），全过，`^55-` 一组含 npm 经 HTTPS 安装。`tests/e2e/demo-smoke.mjs` 在 WebKit 里对真实的 registry（page 模式，经 Wisp 网关）：`npm install is-number express`、`npx cowsay`、Express 经 Portal、create-vite 的各模板安装、开发服务器、热更新、构建、vitest 都通过（56 项里 53 项）；没过的三项：Vue 的两个模板 `npm run build` 成功但多打一行 DEP0169（见上，文本里的 “errors” 让检查判失败），以及控制台里四个 502（Portal 预览一带，没有查）。
+
+**数字**：`node.jsexe` 从 6,020,742 字节（gzip -9 后 1,633,026）变为 6,031,079（1,639,429），多 10 KB、gzip 后多 6 KB（兼容层约 6 KB，尾调用表约 4 KB），本机与工作站容器编出的仍逐字节相同。启动的代价按计数量（工作站，演示页里一个 box，插桩的运行时记下兼容层每样工作的次数与耗时）：WebKit 里 `node -e 0` 约 1.7 ms（装层 0.5 ms、改尾调用 0.3 ms、从 URL 加载 1 个模块 0.85 ms），`npm -v` 约 15 ms（从 URL 加载 11 个模块 13–15 ms），Vite 开发服务器到就绪约 48 ms（35 个 44–46 ms）；每个从 URL 加载的模块约 1.2 ms，比从字符串编多约 1.1 ms。Firefox 里兼容层的工作合计不到 4 ms（`captureStackTrace` 39 次 2–3.5 ms、装层 0.3 ms）。Chromium 什么都不做。同一台机器上把改动前后的演示交替跑（五次取中位数，四轮），WebKit 的 `node -e 0` 57 对 60 ms、`npm -v` 231 对 271 ms、Vite 就绪 1256 对 1206 ms，Firefox、Chromium 也在 ±15% 内来回：工作站同时在跑别的任务，这个噪声比上面的代价大，看不出差别。热路径不受尾调用改写的影响：WebKit 里 `path.join`（以尾调用结束）30 万次 77–105 ms，改写前后与改动前相同，`path.resolve`、`util.format`、`emit`、`url.parse` 也是。
+
+**限制**：JavaScriptCore 里程序的帧没有文件（见上），未捕获错误因此没有出错的源码行；程序代码里的尾调用照样消除；引擎自己抛出的错误（`null.x` 的 TypeError 等）若被程序接住后直接读 `e.stack`，读到的是 JavaScriptCore 的格式（经 `util.inspect`、`console.log` 或未捕获的路径才换成 V8 的）。fn 按名字找：同名的函数会认错，fn 不在栈里时与 V8 一样得到空栈（JavaScriptCore 消除了它那一帧时也是）。CallSite 里引擎给不出的（`getThis`、`getFunction`、`getTypeName`、`isConstructor`、eval 的来源）是 V8 在拿不到时给的值；V8 打印的 `Object.`、`new ` 前缀没有。没测真正的 Safari。
 
 ### 缺口、办法与估算
 

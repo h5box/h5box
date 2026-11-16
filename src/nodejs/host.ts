@@ -36,6 +36,12 @@ export interface Host {
   readonly URL: typeof URL;
   /** Carries what shared memory cannot between threads (bindings/messaging.ts). */
   readonly MessageChannel: typeof MessageChannel;
+  /**
+   * Runs `source` as a classic script loaded from a new blob: URL, which it
+   * returns (stack frames of its code name it; stack.ts); null where the
+   * host has no importScripts (Node.js).
+   */
+  readonly importScript: ((source: string) => string) | null;
 }
 
 interface NodeHostProcess {
@@ -64,6 +70,9 @@ export function takeHost(): Host {
   const hop = typeof g.setImmediate === 'function' ? (g.setImmediate as (cb: () => void) => void) : channelHop(g.MessageChannel);
   const hostProcess = (typeof g.process === 'object' ? g.process : null) as NodeHostProcess | null;
   const addEventListener = typeof g.addEventListener === 'function' ? (g.addEventListener as typeof globalThis.addEventListener).bind(g) : null;
+  const importScripts = typeof g.importScripts === 'function' ? (g.importScripts as (url: string) => void).bind(g) : null;
+  const HostBlob = g.Blob as typeof Blob | undefined;
+  const HostURL = g.URL as typeof URL;
 
   const host: Host = {
     now: () => perf.now(),
@@ -91,8 +100,20 @@ export function takeHost(): Host {
     structuredClone: g.structuredClone.bind(g),
     TextDecoder: g.TextDecoder,
     TextEncoder: g.TextEncoder,
-    URL: g.URL,
+    URL: HostURL,
     MessageChannel: g.MessageChannel,
+    importScript:
+      importScripts && HostBlob
+        ? (source) => {
+            const url = HostURL.createObjectURL(new HostBlob([source], { type: 'text/javascript' }));
+            try {
+              importScripts(url);
+            } finally {
+              HostURL.revokeObjectURL(url);
+            }
+            return url;
+          }
+        : null,
   };
 
   const eventTargetPrototype = (g.EventTarget as typeof EventTarget | undefined)?.prototype;

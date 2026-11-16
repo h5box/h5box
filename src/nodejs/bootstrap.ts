@@ -12,9 +12,10 @@ import { imageStandins } from './bindings/modules.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, type CommandLine } from './cli.ts';
 import type { Host } from './host.ts';
-import { libSources, loadLib } from './lib.ts';
+import { libSources, libTailCalls, loadLib } from './lib.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
+import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, startProgram } from './stack.ts';
 import { Sys } from './sys.ts';
 
 const PER_ISOLATE_SYMBOLS = [
@@ -38,23 +39,32 @@ const PRIVATE_SYMBOLS = [
 ];
 
 type Compiled = (...args: unknown[]) => unknown;
-/** The engine's own Function: the module_wrap binding replaces the global one (see esm.ts). */
-const NativeFunction = Function;
 
 /** Compiles a builtin (its source sets module.exports to the wrapper; see tools/nodejs/build.mjs). */
 function compileBuiltin(id: string): Compiled {
   const source = libSources[id];
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
   const module: { exports?: Compiled } = {};
-  new NativeFunction('module', source)(module);
+  builtinWrapper(id, source, libTailCalls[id])(module);
   return module.exports!;
 }
 
 /** A package napi-rs publishes for WebAssembly (`<name>-wasm32-wasi`), which npm installs in a box. */
 const WASM_BINDING = /\/node_modules\/(?:@[^/]+\/)?[^/]+-wasm32-wasi[^/]*\//;
 
-/** Whether one of the calling frames is code of such a package (V8 hosts; elsewhere, no). */
-function calledFromWasmBinding(): boolean {
+/**
+ * Whether code of such a package asks for node:wasi: one of the calling frames is (V8's stack trace API, or
+ * stack.ts's), or, where frames of programs have no files, the CommonJS module whose top level is running.
+ */
+function calledFromWasmBinding(require: (id: string) => AnyObject): boolean {
+  if (!framesHaveFiles()) {
+    // That module is the innermost of those still loading: the last one in the cache, which is in the order
+    // they started. (napi-rs's loaders require node:wasi at their top level.)
+    let file = '';
+    const cache = require('internal/modules/cjs/loader').Module._cache as Record<string, AnyObject | undefined>;
+    for (const key in cache) if (cache[key] && !cache[key].loaded) file = String(cache[key].filename);
+    return WASM_BINDING.test(file);
+  }
   const { prepareStackTrace, stackTraceLimit } = Error as unknown as AnyObject;
   try {
     Object.assign(Error, { stackTraceLimit: 40, prepareStackTrace: (_: unknown, sites: AnyObject[]) => sites.map((s) => String(s.getScriptNameOrSourceURL?.() || s.getFileName?.() || '')) });
@@ -75,7 +85,7 @@ function calledFromWasmBinding(): boolean {
 function quietForWasmBindings(wasi: Compiled, thread: boolean, argv: () => string[]): Compiled {
   return function (this: unknown, exports: unknown, ...rest: unknown[]) {
     const require = rest.shift() as (id: string) => AnyObject;
-    if (!(thread && WASM_BINDING.test(argv()[1] ?? '')) && !calledFromWasmBinding()) return wasi.call(this, exports, require, ...rest);
+    if (!(thread && WASM_BINDING.test(argv()[1] ?? '')) && !calledFromWasmBinding(require)) return wasi.call(this, exports, require, ...rest);
     const quiet = (id: string): AnyObject => {
       const util = require(id);
       if (id !== 'internal/util') return util;
@@ -107,6 +117,7 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
 
 export function start(ctx: ScriptContext, host: Host): void {
   loadLib(ctx.data);
+  installStackTraces(host);
   if (ctx.tid === ctx.pid) return boot(ctx, host, null);
   // A worker thread (bindings/worker.ts): it starts with what the thread that made it sends.
   ctx.onmessage = (_from, data) => {
@@ -269,6 +280,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   } else if (main === 'stdin-or-repl') {
     main = typeof sys.call(K.ioctl, 0, TCGETS, null) === 'object' ? 'internal/main/repl' : 'internal/main/eval_stdin';
   }
+  startProgram();
   rt.call(() => compileBuiltin(main)(processObject, requireBuiltin, internalBinding, primordials));
   markLoopStart(rt);
   void loop.run().then(
@@ -327,6 +339,8 @@ function exit(rt: Runtime, fallback: number): void {
 function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void {
   const p = rt.process;
   let handled = false;
+  // Its handlers ('uncaughtException' listeners) read the stack as V8 would format it.
+  adoptError(error);
   if (typeof p._fatalException !== 'function') {
     // Someone replaced it (node_errors.cc: kInvalidFatalExceptionMonkeyPatching).
     report(rt, error);
@@ -348,6 +362,7 @@ function fatalException(rt: Runtime, error: unknown, fromPromise: boolean): void
 /** Prints an uncaught error to stderr the way Node does (node_errors.cc's ReportFatalException). */
 function report(rt: Runtime, error: unknown): void {
   let text: string;
+  adoptError(error);
   try {
     const { fatalExceptionStackEnhancers } = rt.require('internal/errors');
     if (error !== null && typeof error === 'object') {
