@@ -110,7 +110,16 @@ export async function rootfsEntries({ appsDir } = {}) {
     // (see the top of tools/toolchain/build-git.sh), and the templates `git init` copies.
     for (const c of ['upload-pack', 'receive-pack', 'upload-archive']) addLink(`/usr/libexec/git-core/git-${c}`, '/usr/bin/git');
     entries.push({ path: '/usr/share/git-core/templates', type: 'dir', mode: 0o755 });
+    // The HTTP transport is one more multi-call binary, found by these names.
+    if (apps.has('git-remote-http')) {
+      for (const c of ['remote-http', 'remote-https', 'remote-ftp', 'remote-ftps', 'http-fetch', 'http-push', 'http-backend']) {
+        addLink(`/usr/libexec/git-core/git-${c}`, '/usr/bin/git-remote-http');
+      }
+    }
   }
+  // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
+  const caBundle = appsDir ? path.join(appsDir, 'ca-certificates.crt') : null;
+  if (caBundle && fs.existsSync(caBundle)) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);
 
   // Login files. The bundled toolbox shell reads neither; BusyBox's ash and bash do.
   addFile(

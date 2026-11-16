@@ -1,0 +1,35 @@
+curl refuses to build where long is wider than size_t, because one
+conversion, curlx_sltouz(), assumed every non-negative long fits in a size_t.
+On the WALI target long is 64 bits and size_t 32: check the range there
+instead.
+
+--- a/lib/curl_setup.h
++++ b/lib/curl_setup.h
+@@ -599,10 +599,6 @@
+ #endif
+ #endif
+
+-#if SIZEOF_LONG > SIZEOF_SIZE_T
+-#error "unexpected: 'long' is larger than 'size_t'"
+-#endif
+-
+ /*
+  * Arg 2 type for gethostname in case it has not been defined in config file.
+  */
+--- a/lib/curlx/warnless.c
++++ b/lib/curlx/warnless.c
+@@ -227,7 +227,13 @@
+     *puznum = 0;
+     return FALSE;
+   }
+-  /* We error in curl_setup.h if SIZEOF_LONG > SIZEOF_SIZE_T */
++#if SIZEOF_LONG > SIZEOF_SIZE_T
++  /* 64-bit long, 32-bit size_t (WebAssembly with the WALI ABI) */
++  if((unsigned long)slnum > (unsigned long)SIZE_MAX) {
++    *puznum = 0;
++    return FALSE;
++  }
++#endif
+   *puznum = (size_t)slnum;
+   return TRUE;
+ }

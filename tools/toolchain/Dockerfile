@@ -58,10 +58,11 @@ RUN set -eux; \
 # --- the toolchain image ---------------------------------------------------------
 FROM ubuntu:24.04
 # make, git and a host gcc for build systems that compile helper programs for
-# the build machine (BusyBox's kconfig, for one).
+# the build machine (BusyBox's kconfig, for one); cmake for libraries that
+# build with nothing else (Mbed TLS 4).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git make gcc libc6-dev bzip2 xz-utils patch file python3 \
+      ca-certificates curl git make cmake gcc libc6-dev bzip2 xz-utils patch file python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=llvm /opt/llvm /opt/llvm
 ENV PATH=/opt/wali/bin:/opt/llvm/bin:$PATH

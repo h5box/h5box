@@ -14,7 +14,8 @@
 | Linux UAPI 头文件 | Linux 6.18.63（longterm）x86 + `patches/linux-uapi-*.patch` | kernel.org 发布包（校验 sha256），`make headers`，同 Alpine 的 linux-headers |
 
 版本与 WALI 仓库（2026-10 的 `0aed9c2`，`toolchains/wali.toml`）推荐的一致。镜像约 1.5 GB，从零构建约
-4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。
+4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
+make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅助程序）、python3、git。
 
 ### Linux UAPI 头文件
 
@@ -126,14 +127,100 @@ trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`�
 编辑与历史（含 `^R`）、命令与文件名补全、作业控制（`&`、`jobs`、`fg`、`^Z`、`bg`、`kill %1`）、`^C`、
 窗口大小变化。
 
-## git
-
-`tools/toolchain/build-git.sh` 编译 zlib 和 git（不含网络传输），用法和盒内布局写在脚本开头：
+## curl 与 TLS
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-git.sh out/git
-node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分钟
+tools/toolchain/run.sh tools/toolchain/build-curl.sh out/curl   # 下载、校验，编 zlib、Mbed TLS、curl、tlsproxy，约 15 秒
+cp out/curl/curl.wasm out/curl/ca-certificates.crt demo/apps/   # curl 不 fork 也不用 setjmp，不必预处理
+node tools/prepare-wasm.mjs out/curl/tlsproxy.wasm demo/apps/tlsproxy.wasm -O   # 约 20 秒
 ```
+
+| 部件 | 版本 | 来源 |
+| --- | --- | --- |
+| curl | 8.23.0 | curl.se 发布包，校验 sha256；`patches/curl-*.patch` |
+| Mbed TLS | 4.1.1（LTS 分支，支持到 2029-03） | GitHub 发布包（含 TF-PSA-Crypto），校验 sha256 |
+| zlib | 1.4 | GitHub 发布包，校验 sha256 |
+| CA 证书 | Mozilla 证书包 `cacert-2026-11-05.pem` | curl 项目发布（curl.se/ca），按日期和 sha256 固定 |
+
+版本和 sha256 都在脚本开头，可用环境变量换（`CURL_VERSION`/`CURL_SHA256`、`MBEDTLS_*`、`ZLIB_*`、`CACERT_*`）。
+
+**为什么是 Mbed TLS**：curl 正式支持的后端；纯 C、没有汇编，构建时不要 perl，也不用为 wasm32 另配平台；
+小：整个 tlsproxy（Mbed TLS 加 musl）0.58 MB，curl.wasm 1.44 MB，而 OpenSSL 的 libcrypto 和 libssl 单独就有几 MB，
+要链进 curl 和 git-remote-http 各一份。4.1 是长期支持分支，比 3.6（2027-03 停止维护）
+活得长。代价：Mbed TLS 4 只能用 CMake 构建，所以镜像加了 cmake；4.x 去掉了 TLS 1.2 的 RSA 密钥交换和有限域 DH
+（真实服务器都用 ECDHE，不受影响）。PSA 的熵取自 `/dev/urandom`（musl 不是 glibc，Mbed TLS 不走 `syscall(SYS_getrandom)`）。
+
+curl 的配置：静态、Mbed TLS、zlib，HTTP/1.1、HTTPS（TLS 1.2 与 1.3）、WebSocket、Cookie、代理、IPv6、UNIX 套接字，
+以及不需要别的库的协议（FILE、FTP(S)、SMTP(S)、IMAP(S)、POP3(S)、MQTT、TELNET、TFTP、DICT、GOPHER、RTSP）。
+不含 HTTP/2、HTTP/3（nghttp2 本身好编，但盒内没有能测它的服务器）、brotli、zstd、libpsl、libidn2、libssh2、LDAP。
+`out/curl/curl.config` 记下了 `curl -V` 的协议与特性和 configure 参数。
+
+- **CA 证书**：curl 和 libcurl 默认读 `/etc/ssl/certs/ca-certificates.crt`（Debian、Ubuntu、Alpine 的位置），不读
+  证书目录。box 里要 HTTPS 就把 `out/curl/ca-certificates.crt` 装到这里；`--cacert`、`CURL_CA_BUNDLE` 或 git 的
+  `http.sslCAInfo`、`GIT_SSL_CAINFO` 指向别的文件。
+- **不用解析线程**：`--disable-threaded-resolver`，线程在 h5box 里是一个 Web Worker，每次查名字都起一个太贵。
+  curl 本会用 `alarm()` 加 `siglongjmp()` 给同步解析计时，`curl_disallow_alarm=yes` 关掉了它：musl 的解析器
+  自己有超时（默认 5 秒、2 次），而且这样 curl.wasm 不含 setjmp，不必过 Asyncify（否则 1.44 MB 变 2.17 MB，
+  预处理 50 秒）。
+- **`long` 比 `size_t` 宽**：curl 8.23 在 `curl_setup.h` 里断言 `long` 不比 `size_t` 宽，因为 `curlx_sltouz()`
+  直接把非负的 `long` 转成 `size_t`。WALI 上 `long` 64 位、`size_t` 32 位；`patches/curl-long-wider-than-size_t.patch`
+  去掉断言，在这个函数里检查范围。
+
+`tlsproxy`（`tools/toolchain/tlsproxy.c`，用同一份 Mbed TLS 编）是测试用的 TLS 服务器，照 Mbed TLS 的
+`programs/ssl/ssl_fork_server.c` 写：`tlsproxy ca DIR 名字...` 生成测试 CA（`ca.crt`）和它签的服务器证书与密钥
+（ECDSA P-256，名字进 subjectAltName）；`tlsproxy serve DIR [地址:]端口 主机:端口` 在端口上接受 TLS 连接，解密后
+转给后面的明文 TCP 服务器（BusyBox httpd），每个连接 fork 一个子进程。不以 TLS 握手开头的连接原样转发：演示页的
+Portal 会用明文 HTTP 预览每个监听端口，这样预览到的是页面而不是 502。
+
+在 box 里验证过的（`tests/integration/curl.test.ts`，Node 与 Chromium）：GET、HEAD、Range、gzip 解码、错误码，
+请求头与响应头、Cookie，表单、JSON 与 multipart 的 POST，重定向（跟随、计数、上限、POST 变 GET、HTTP 跳 HTTPS），
+16 MiB 的下载与上传（校验 SHA-256），HTTPS 上的同样操作；证书校验：对的 CA 成功，错的 CA、错的主机名、
+系统证书包里没有的 CA 都失败（退出码 60），`-k` 放行，TLS 1.2 与 1.3 都能握手。服务器是盒内的 BusyBox httpd
+（CGI 脚本见 `tests/integration/http-fixture.sh`）和它前面的 tlsproxy。
+
+## git
+
+`tools/toolchain/build-git.sh` 编译 git 和 HTTP 传输（libcurl、Mbed TLS、expat 2.10.0；zlib、Mbed TLS 和 libcurl
+由它调用的 `build-curl.sh` 编），用法和盒内布局写在脚本开头：
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-git.sh out/git   # 连同 build-curl.sh 约 25 秒
+node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分钟
+node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-http.wasm -O   # 约 1.7 分钟
+```
+
+git 的 HTTP 部分是四个独立程序：`git-remote-http`（clone、fetch、push 走 http:// 与 https:// 时 git 启动的
+远程助手）、`git-http-fetch`、`git-http-push`（经 WebDAV 推送到哑 HTTP 服务器，expat 只给它用）和服务器端的
+`git-http-backend`（CGI）。各自链进大半个 libgit 和 libcurl，分开是 2.5、2.5、2.9、1.2 MB；脚本把它们链成一个
+`git-remote-http.wasm`（2.99 MB，预处理后 4.57 MB），按启动它的名字选程序（`tools/toolchain/git-http.c`，同
+BusyBox）。做法不改 git 源码：各程序的主文件重编一次，`cmd_main` 改名，读在 git 的 Makefile 之后的一段 make
+规则负责链接。box 里装成 `/usr/bin/git-remote-http`，其余名字是 `/usr/libexec/git-core` 里指向它的链接
+（`git-remote-https` 是 https:// 必需的）；证书用 `/etc/ssl/certs/ca-certificates.crt`。
+
+在 box 里验证过的（`tests/integration/git-http.test.ts`，Node 与 Chromium）：经 `git http-backend` 的智能协议和
+哑协议 clone，智能协议的 push、fetch、pull，哑协议看到推送（服务器的 post-update 钩子跑
+`git update-server-info`），https:// 上的 clone、push、哑协议 clone；错的 CA、错的主机名时失败；把测试 CA
+加进系统证书包后不配置也能 clone。在 box 里（Node）的耗时：经 tlsproxy 的 HTTPS 下载 16 MiB 0.4 秒（HTTP 0.16 秒），
+一次 HTTPS 请求 0.18 秒；智能协议 clone 小仓库 1.1 秒（https 1.15 秒），哑协议 0.4 秒；推 3 MiB 1.6 秒。
+
+BusyBox httpd 不支持分块传输的请求体，也不把 PUT 的请求体交给 CGI。git 推送的数据超过 `http.postBuffer`
+（默认 1 MiB）时用分块上传，经 BusyBox httpd 会失败（`send-pack: unexpected disconnect while reading sideband
+packet`）；调大 `http.postBuffer` 或换服务器即可。测试里推的都是小提交。
+
+### 对外部服务器测试
+
+用例只认 URL 和 CA 文件。盒内默认起 BusyBox httpd（18080）和 tlsproxy（18443，证书给 `box.test`，`wrong.test`
+指向同一地址、不在证书里，写在 `/etc/hosts`）。等 box 能连外网后，在一台 Linux 服务器上：
+
+```sh
+WWW=/srv/h5box sh tests/integration/http-fixture.sh            # 要 BusyBox（或 coreutils）和 git
+busybox httpd -f -p 8080 -h /srv/h5box &                        # 任何能跑 /cgi-bin/ 下 CGI 的服务器都行
+tlsproxy ca /srv/ca h5box-test.example.org && tlsproxy serve /srv/ca 8443 127.0.0.1:8080 &   # 本机编的 tlsproxy，或 stunnel 等
+```
+
+然后 `H5BOX_NET_HTTP=http://服务器:8080 H5BOX_NET_HTTPS=https://h5box-test.example.org:8443
+H5BOX_NET_WRONG_NAME=https://服务器IP:8443 H5BOX_NET_CA=/srv/ca/ca.crt npm test`（浏览器测试同样读这些变量）。
+用例不依赖服务器上之前推送过什么；测试内核要能连外网（`helpers.ts` 的 `boot({ kernel })` 传网络选项）。
 
 ## 坑
 
@@ -162,5 +249,8 @@ node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分
   而且 Binaryen 的 Asyncify 不支持异常处理指令，所以 `wali-cc` 不加。
 - **config.sub 不认 `muslwali`**。`wali-configure` 用 `--host=wasm32-unknown-linux-musl`；很老的 config.sub
   连 wasm32 都不认，换成新版即可。
+- **fork 之后别用 `mbedtls_net_free()` 关连接**。它先 `shutdown()` 再 `close()`，`shutdown()` 作用于套接字本身，
+  父进程这样关掉已交给子进程的连接，子进程的连接也断了（tlsproxy 最初就这样握手失败）；fork 服务器在父进程里用
+  `mbedtls_net_close()`，同 Mbed TLS 的 `ssl_fork_server.c`。
 - **可变参数 `syscall()` 的分发表不全**。BusyBox 的 `chrt` 经 `syscall()` 调用 `sched_*`，wali-musl 的表里没有
   这几项。`patches/wali-musl-syscall-var-sched.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
