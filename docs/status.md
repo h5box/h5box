@@ -26,6 +26,7 @@
 | Python：CPython 3.14，带 ssl、sqlite3、pip | ✅ |
 | Node.js：npm、https、`fetch`、`worker_threads`、`node:wasi` 可用；Vite 8 和 create-vite 的 React、Vue、Svelte 模板能开发、热更新、构建；默认关闭，因为它不在 WebAssembly 沙箱内（见[已知限制](#性能与已知限制)） | 🧪 实验性 |
 | 媒体编解码：设备 `/dev/webcodecs` 让 box 里的程序用浏览器原生的编解码器（WebCodecs：H.264、VP8、VP9、AV1、Opus 等），帧数据在进程内存与浏览器之间只拷一次 | ✅（Chromium、Firefox；WebKit 的 VP9、AV1 有浏览器自己的毛病；ffmpeg 的封装在做） |
+| FFmpeg 9.0（`ffmpeg`、`ffprobe`）：软件编解码与常见的容器、滤镜；编码有 H.264（OpenH264）、VP8/VP9、Opus、MP3、Vorbis、AAC、WebP 等，解码另有 AV1（dav1d）；多线程、SIMD；默认版 LGPL，构建开关可编带 x264、x265 的 GPL 版 | ✅（三种浏览器；单线程约是原生的 1/2 到 1/4.5） |
 | 浏览器：Chromium、Firefox 全部测试通过；WebKit（Playwright 的 Linux 构建）除多线程 git 与多个 box 并存的一组不稳外全部通过；真正的 Safari 和移动端没测 | ✅ / 部分 |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
@@ -46,7 +47,7 @@
 
 **前端工程**：`node:wasi` 已实现，napi-rs 发的 Wasm 绑定（rolldown、oxc、Tailwind 4 的 oxide）因此能加载，Vite 8 能用。`npm create vite@latest` 的 react-ts、react、vue-ts、vue、svelte-ts、svelte、vanilla-ts 七个模板照官方文档建好、装好依赖，`npm run dev`（页面出现在 Portal 预览里，改文件后热更新，React 与 Vue 保留组件状态）、`npm run build`（含模板的类型检查）、`npm run preview` 都能用，ESLint、svelte-check、vitest（node、happy-dom、jsdom 三种环境）也能跑。没有 wasm32 构建的原生依赖由镜像里的“替身”代劳，项目文件不用改：lightningcss 用同版本的 lightningcss-wasm，TypeScript 7（Go 写的原生编译器）的 `tsc` 用 TypeScript 6.0 代跑；替身第一次用到时从 registry 装进 `~/.cache`，并打印一行说明。无头 Chromium 对真实 registry 实测：创建加安装 3–14 秒，开发服务器 1–2 秒就绪，热更新约 0.1 秒，构建 1–5 秒。esbuild 与 Rollup 4 的原生绑定同样由替身代劳（同版本的 esbuild-wasm、`@rollup/wasm-node`），所以 Vite 5–7、tsx、tsup 也照文档可用（Vite 7 的 react-ts 模板：构建约 5 秒，开发服务器不到 1 秒就绪）。不能用的：oxlint、SWC、sass-embedded 没有可用的构建（分别用 ESLint、`@vitejs/plugin-react`、`sass`）。
 
-Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.8 MiB（gzip 1.6 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增约 4.8 MiB，带全部可选程序的镜像约 31 MiB，启动时的下载量不变。还没有：`http2`、出站 UDP、JS 流上的 TLS、原生插件（`.node`）、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli 和 Zstandard 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.8 MiB（gzip 1.6 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增约 4.8 MiB，带全部可选程序的镜像约 31 MiB（再带 FFmpeg 约 40 MiB），启动时的下载量不变。还没有：`http2`、出站 UDP、JS 流上的 TLS、原生插件（`.node`）、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli 和 Zstandard 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
 
 ## 与 BrowserPod 的对照
 
@@ -111,6 +112,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，共 98 步。Chromium、Firefox 全部通过。WebKit 的速度已与 Chromium 同级（git 的用例一步约 17 秒，原来约 100 秒：内核等待唤醒的方式被误判），npm 也能经 HTTPS 装包；剩下的问题在 WebKit 自己：多线程的程序（git 最常见）在共享内存增长时偶发让整个页面崩溃或卡死（盒内 curl/git 的一组约四分之一），一页能同时持有的共享内存按上限算额度，多个 box 并存或一个页面里长时间起很多进程时会内存不足；WebKit 里程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍）；机器负载高时 Firefox 的内容进程偶发崩溃（多在结束 Worker 的地方，上一轮的代码同样如此，原因没查清）。各 Worker 读到的时钟相差不到 1 毫秒，`clock_settime` 之后进程立刻读到的时间可能略早于刚设的时间。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 - 文件系统在内存里，单个文件上限 2 GiB（外部存储上的文件不在内存里，不受此限）；持久化是按文件整体保存的，不保存属主，硬链接恢复成各自独立的文件。来自镜像的文件第一次使用时整份读入内存。镜像更新后，用户改过或删掉的系统文件会一直盖住新版本。
 - **外部存储的限制**：挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
+- **FFmpeg 的限制**：没有 AV1 的软件编码（留给浏览器的编码器，经 `/dev/webcodecs`）；不直接读 https 地址（`curl -sL … | ffmpeg -i -` 可用，`http://` 直接可用）；程序 26.9 MB（gzip 9.2 MB），第一次运行时下载；没有汇编优化，所以比原生慢（视频解码单线程约 2.2–2.8 倍，VP9 编码约 3.6–4.5 倍，音频 1.7–3.4 倍）；内存从 256 MiB 起算（启动时预先增长，规避引擎里多线程进程增长内存的竞态，内核一侧的根治在做）。
 
 ## 路线图
 
@@ -128,7 +130,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过（机器负载高时内容进程偶发崩溃，上一轮同样，原因没查清）；WebKit（Playwright 的构建）的速度和 npm 的 HTTPS 已补齐，剩多线程程序偶发崩溃与内存额度；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | 还需约 0.2 份 |
-| 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）已完成；ffmpeg 的移植和它的 `*_webcodecs` 编解码器进行中 | 进行中 |
+| 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）、FFmpeg 的移植已完成；FFmpeg 里由 WebCodecs 支撑的编解码器进行中 | 进行中 |
 
 - 不做 Rust 工具链：要把整个编译器搬进浏览器。
 - 中继（`relay/`）和网关（`gateway/`）都要自己部署在一台有公网地址的机器上；中继还需要一个专用域名和通配证书。

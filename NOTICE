@@ -5,17 +5,29 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party material in this repository:
 
-- tests/programs/bin/musl-hello.wasm is statically linked against wali-musl
-  (a fork of musl; MIT licence, Copyright (c) 2005-2020 Rich Felker, et al.)
-  and against LLVM compiler-rt builtins (Apache License 2.0 with LLVM
-  Exceptions).
+- tests/programs/bin/musl-hello.wasm and tests/programs/bin/musl-sjlj.wasm are
+  statically linked against wali-musl (a fork of musl; MIT licence, Copyright
+  (c) 2005-2020 Rich Felker, et al.) and against LLVM compiler-rt builtins
+  (Apache License 2.0 with LLVM Exceptions).
 - The files under tools/toolchain/patches/ are patches to third-party
   software. Each is licensed under the licence of the software it modifies
   (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH
-  Linux-syscall-note; curl: the curl licence; CPython: PSF-2.0).
+  Linux-syscall-note; curl: the curl licence; CPython: PSF-2.0; FFmpeg:
+  LGPL-2.1-or-later).
 
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
 others) are not part of this repository and keep their own licences.
+
+FFmpeg as tools/toolchain/build-ffmpeg.sh builds it is LGPL-2.1-or-later and
+links openh264 (BSD-2-Clause), libvpx and libwebp (BSD-3-Clause, each with a
+patent grant), Opus, libogg and libvorbis (BSD-3-Clause), LAME
+(LGPL-2.0-or-later), dav1d (BSD-2-Clause), zlib (Zlib) and LLVM's libc++ and
+libc++abi (Apache License 2.0 with LLVM Exceptions); with FFMPEG_GPL=1 it also
+links x264 and x265 and is GPL-2.0-or-later. The result (demo/apps/ffmpeg.wasm)
+is not part of this repository or of the browser bundles; a root filesystem
+image built with it present contains it, and whoever distributes such an image
+distributes FFmpeg and these libraries under their licences (the versions and
+sources are listed in docs/toolchain.md).
 
 The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0), which
 is installed from npm and is not included in this repository or in the

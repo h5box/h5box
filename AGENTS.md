@@ -31,13 +31,13 @@
   crypto、Brotli、zstd 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
   可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。没有 wasm32 构建的
   原生 npm 依赖由镜像里的替身代劳（`src/nodejs/standins.cjs`，mkrootfs 装进 `/usr/lib/h5box`、`/usr/lib/node`）。
-- 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的 .wasm，CA
-  证书包，Python，Node 的上述三个文件。有 BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用
-  `/bin/toolbox <applet>`；测试的 `boot()` 把程序装到 `/usr/bin`，`bootRootfs()` 用完整镜像，缺的就跳过。
-- 共用的测试用例在 `tests/integration/`：`http-cases.ts`、`git-cases.ts`、`python-cases.ts`
+- 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim、ffmpeg（兼作
+  ffprobe）的 .wasm，CA 证书包，Python，Node 的上述三个文件。有 BusyBox 时镜像以它为默认系统（`/bin/sh` 是
+  ash），自带命令用 `/bin/toolbox <applet>`；测试的 `boot()` 把程序装到 `/usr/bin`，缺的就跳过对应测试。
+- 共用的测试用例在 `tests/integration/`：`http-`、`git-`、`python-`、`ffmpeg-`、`bigfile-cases.ts`
   （Node 和浏览器都跑）；测试环境在 `http-box.ts`（`httpBox`、盒外服务器 `outsideServers`）。
-- 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
-  在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
+- 真实 C/C++ 工具链：`tools/toolchain/`（镜像 `h5box-toolchain`：LLVM 23、wali-musl、libc++），在工作站的
+  Docker 里运行；`build-ffmpeg.sh` 编 FFmpeg（默认 LGPL，`FFMPEG_GPL=1` 加 x264/x265）。自带测试程序是无 libc 的 C。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
   `npm run test:e2e`（Chromium；`BROWSER=firefox|webkit`、`STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、
   `npm run serve`、`npm run build:programs`（改 C 后）。
@@ -75,7 +75,7 @@ h5box/
 │   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
 │   └── programs/     C 测试程序及其编译产物 bin/
 ├── tools/            prepare-wasm（Asyncify + 循环头信号检查）、build-programs、mkimage、mkrootfs
-│   ├── toolchain/    真实 C 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/
+│   ├── toolchain/    真实 C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/
 │   └── nodejs/       Node.js 运行时的构建脚本（含打包 npm）、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
 ├── demo/             演示页：xterm 终端、进程面板、Portal 预览与分享
@@ -173,8 +173,7 @@ flowchart TB
 - 本机只有 Chromium：合并前它必须全绿；Firefox、WebKit 在工作站的镜像 `h5box-playwright:1.63-all`
   （`tests/e2e/Dockerfile`）里跑，改内核 Worker、进程 Worker、Portal、frame 后重跑并更新“浏览器差异”的矩阵。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`，带和不带 `demo/apps` 各一遍。
-- 许可证是 Apache-2.0：打进产物的依赖只用宽松许可（MIT、BSD、Apache-2.0），copyleft 代码不进内核
-  和浏览器端的包；新增第三方材料要记进 NOTICE。
+- 许可证 Apache-2.0：打进产物的依赖只用宽松许可，copyleft 代码不进内核和浏览器端的包；新增第三方材料记进 NOTICE。
 - 不使用 BrowserPod 的任何代码或资源（其许可禁止再分发与逆向），只依据公开资料独立实现。
 - 第三方产物（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话拆分、合并、回归，在工作分支集成，每一波
@@ -184,7 +183,8 @@ flowchart TB
 - 联网只经 `NetBackend`：内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用。
 - 不重复实现：Wisp 编解码只在 `src/shared/wisp.ts`，WebSocket 接入检查只在 `src/node/guard.ts`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
-- 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。
+- 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。wasm-ld 的
+  “signature mismatch” 警告当错误查（链接出的是一调用就陷入的桩）；strip 时保留 `target_features`。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用
   `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`；测试程序
   不开 TCP 监听（演示页会预览每个端口，用 UNIX 套接字），必须监听的步骤结束时停服务器并确认 Portal 消失。
@@ -207,7 +207,7 @@ flowchart TB
   说明符回退到全局文件夹（与原生 Node 有意不同）。
 - 各波合入（细节在 docs/status.md）：四 Python、公网中继、Node 原型；五 隔离的源、Node 的 TLS/crypto、
   worker_threads、npm；六 `node:wasi` 与 Vite 8、模板与替身、zstd、UDP、DNS、三浏览器验证；七 调用栈
-  兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备、外部存储（大文件挂载）；ffmpeg 在做。
+  兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备、外部存储（大文件挂载）、FFmpeg（它的 WebCodecs 编解码器在做）。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Ubuntu 24.04、Docker，24 核
   和内存与 Windows 共用）：主会话加子代理合计最多 8 个核、容器串行跑（11-17 并行十来个浏览器容器把
   Windows 卡住过）。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示
@@ -233,6 +233,7 @@ flowchart TB
   原生 Node 去连它（堵住自己的事件循环），用 spawn。
 - 踩坑：wali-musl 的毛病用 `tools/toolchain/patches` 修（清单在 docs/toolchain.md）；它的 vfork
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
+- 踩坑：Firefox 回收没有引用的 Worker，哪怕它在运行或阻塞着：等它回消息的地方必须留着引用（缺口 11 的根因）。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
   下的链接；演示镜像里都已装好。测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
