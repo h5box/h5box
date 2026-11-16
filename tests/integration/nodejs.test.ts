@@ -1,0 +1,258 @@
+// The experimental Node.js runtime (src/nodejs, tools/nodejs/build.mjs):
+// JavaScript programs as box processes, Node's lib/ over kernel calls. Skips
+// itself without demo/apps/node.jsexe.
+
+import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { after, before, describe, it } from 'node:test';
+import { bootH5Box, installFile, type H5Box } from '../../src/node/index.ts';
+import { NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
+
+const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
+
+describe('Node.js runtime', { skip }, () => {
+  let t: TestKernel;
+  before(() => {
+    t = boot();
+  });
+  after(() => t.stop());
+
+  /** Writes `files` into the box, then runs node with `args`. */
+  const node = async (args: string[], files: Record<string, string> = {}, opts: { stdin?: string; env?: Record<string, string>; cwd?: string } = {}) => {
+    for (const [path, text] of Object.entries(files)) {
+      t.kernel.mkdirp(path.slice(0, path.lastIndexOf('/')) || '/');
+      t.kernel.writeFile(path, text, 0o755);
+    }
+    return t.exec(['/usr/bin/node', ...args], { cwd: '/tmp', ...opts });
+  };
+
+  it('runs a script with its arguments, environment and working directory', async () => {
+    const r = await node(['/tmp/args.js', 'a', 'b c'], {
+      '/tmp/args.js': 'console.log(JSON.stringify([process.argv.slice(1), process.env.GREETING, process.cwd(), process.execPath]));',
+    }, { env: { GREETING: 'hi' }, cwd: '/root' });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), [['/tmp/args.js', 'a', 'b c'], 'hi', '/root', '/usr/bin/node']);
+  });
+
+  it('evaluates and prints code, reads stdin, writes stderr', async () => {
+    assert.equal((await node(['-p', '6 * 7'])).stdout, '42\n');
+    const r = await node(['-e', 'process.stdin.on("data", (d) => console.error("got " + d))'], {}, { stdin: 'input' });
+    assert.equal(r.stderr, 'got input\n');
+    assert.match((await node(['--version'])).stdout, /^v\d+\.\d+\.\d+\n$/);
+  });
+
+  it('exits with process.exit(), process.exitCode and uncaught exceptions', async () => {
+    assert.equal((await node(['-e', 'process.exit(4); console.log("no")'])).code, 4);
+    const code = await node(['-e', 'process.exitCode = 3; process.on("exit", (c) => console.log("exit", c))']);
+    assert.deepEqual([code.code, code.stdout], [3, 'exit 3\n']);
+    const thrown = await node(['/tmp/throw.js'], { '/tmp/throw.js': 'setTimeout(() => { throw new TypeError("boom"); }, 1);\n' });
+    assert.equal(thrown.code, 1);
+    assert.match(thrown.stderr, /^\/tmp\/throw\.js:1\n.*\n\s*\^\n\nTypeError: boom\n\s+at /);
+    const rejected = await node(['-e', 'Promise.reject(new Error("nope"))']);
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /Error: nope/);
+    const failed = await node(['/tmp/assert.js'], { '/tmp/assert.js': "const assert = require('assert');\nassert([1].length === 2);\n" });
+    assert.match(failed.stderr, /AssertionError \[ERR_ASSERTION\]: The expression evaluated to a falsy value:\n\n {2}assert\(\[1\]\.length === 2\)\n/);
+  });
+
+  it('loads CommonJS modules, node_modules packages and JSON', async () => {
+    const r = await node(['/app/main.js'], {
+      '/app/main.js': "const lib = require('./lib'); const dep = require('dep'); const data = require('./data.json');\n" +
+        "console.log(lib(), dep.name, data.x, require('node:path') === require('path'), module.paths[0]);",
+      '/app/lib.js': "module.exports = () => 'lib';",
+      '/app/data.json': '{"x": 42}',
+      '/app/node_modules/dep/package.json': '{"name": "dep", "main": "src/index.js"}',
+      '/app/node_modules/dep/src/index.js': "exports.name = 'dep';",
+    });
+    assert.equal(r.stdout, 'lib dep 42 true /app/node_modules\n', r.stderr);
+  });
+
+  it('orders ticks, promise jobs, timers and immediates as Node does', async () => {
+    const r = await node(['/tmp/order.js'], {
+      '/tmp/order.js': "const out = [];\nsetTimeout(() => out.push('timeout'), 200);\nsetImmediate(() => out.push('immediate'));\n" +
+        "process.nextTick(() => out.push('tick'));\nPromise.resolve().then(() => out.push('promise'));\nout.push('sync');\n" +
+        "let n = 0; const iv = setInterval(() => { out.push('interval'); if (++n === 2) clearInterval(iv); }, 1);\n" +
+        "setTimeout(() => {}, 100000).unref();\nprocess.on('exit', () => console.log(out.filter((x) => x !== 'interval').join(' '), out.filter((x) => x === 'interval').length));",
+    });
+    assert.equal(r.stdout, 'sync tick promise immediate timeout 2\n', r.stderr);
+  });
+
+  it('goes on after handled exceptions, and does not wait for unreferenced timers', async () => {
+    const t0 = Date.now();
+    const r = await node(['/tmp/handled.js'], {
+      '/tmp/handled.js': "process.on('uncaughtException', (e) => console.log('caught', e.message));\n" +
+        "setTimeout(() => { throw new Error('a'); }, 1);\nsetTimeout(() => console.log('next timer'), 1);\n" +
+        "setImmediate(() => { throw new Error('b'); });\nsetImmediate(() => console.log('next immediate'));\n" +
+        "setTimeout(() => console.log('unreferenced'), 20000).unref();",
+    });
+    assert.deepEqual(r.stdout.split('\n').sort(), ['', 'caught a', 'caught b', 'next immediate', 'next timer'], r.stderr);
+    assert.ok(Date.now() - t0 < 10000);
+  });
+
+  it('works with files synchronously, with callbacks and with promises', async () => {
+    const r = await node(['/tmp/fs.js'], {
+      '/tmp/fs.js': "const fs = require('fs'); const assert = require('assert');\n" +
+        "fs.mkdirSync('/tmp/d/e', { recursive: true }); fs.writeFileSync('/tmp/d/a.txt', 'hello'); fs.appendFileSync('/tmp/d/a.txt', '!');\n" +
+        "assert.equal(fs.readFileSync('/tmp/d/a.txt', 'utf8'), 'hello!'); assert.deepEqual(fs.readdirSync('/tmp/d').sort(), ['a.txt', 'e']);\n" +
+        "assert.throws(() => fs.readFileSync('/nope'), { code: 'ENOENT', syscall: 'open', path: '/nope' });\n" +
+        "fs.symlinkSync('a.txt', '/tmp/d/l'); assert.equal(fs.realpathSync('/tmp/d/l'), '/tmp/d/a.txt'); assert.ok(fs.lstatSync('/tmp/d/l').isSymbolicLink());\n" +
+        "fs.readFile('/tmp/d/a.txt', 'utf8', (err, s) => {\n  assert.equal(s, 'hello!');\n  (async () => {\n" +
+        "    const h = await fs.promises.open('/tmp/d/b.txt', 'w'); await h.write('abc'); await h.close();\n" +
+        "    assert.equal(await fs.promises.readFile('/tmp/d/b.txt', 'utf8'), 'abc');\n" +
+        "    await fs.promises.writeFile('/tmp/d/c', new Uint16Array([0x6261, 0x6463])); assert.equal(fs.readFileSync('/tmp/d/c', 'latin1'), 'abcd');\n" +
+        "    await fs.promises.rm('/tmp/d', { recursive: true }); console.log('ok', fs.existsSync('/tmp/d'));\n  })();\n});",
+    });
+    assert.equal(r.stdout, 'ok false\n', r.stderr);
+  });
+
+  it('watches a directory with fs.watch (inotify)', async () => {
+    const r = await node(['/tmp/watch.js'], {
+      '/tmp/watch.js': "const fs = require('fs'); fs.mkdirSync('/tmp/watched');\n" +
+        "const w = fs.watch('/tmp/watched', (type, name) => { console.log(type, name); w.close(); });\nfs.writeFileSync('/tmp/watched/f', 'x');",
+    });
+    assert.equal(r.stdout, 'rename f\n', r.stderr);
+  });
+
+  it('loads ES modules: static and dynamic imports, packages, CommonJS interop, top-level await', async () => {
+    const r = await node(['/esm/main.mjs'], {
+      '/esm/main.mjs': "import fs, { readFileSync } from 'node:fs';\nimport def, { a, b as bee } from './lib.mjs';\nimport * as ns from './lib.mjs';\n" +
+        "import cjs, { named } from './c.cjs';\nimport { stuff } from 'pkg';\nconst dyn = await import('./lib.mjs');\n" +
+        "console.log(def(), a, bee, ns.a, typeof readFileSync === typeof fs.statSync, cjs.named, named, stuff, dyn.b, import.meta.filename);",
+      '/esm/lib.mjs': 'export const a = 1;\nconst b = 2;\nexport { b };\nexport default function () { return "fn"; }\n',
+      '/esm/c.cjs': "exports.named = 'cjs';\n",
+      '/esm/node_modules/pkg/package.json': '{"name":"pkg","type":"module","exports":{".":{"import":"./index.js"}}}',
+      '/esm/node_modules/pkg/index.js': "await null;\nexport * from './more.js';\n",
+      '/esm/node_modules/pkg/more.js': "export const stuff = 'pkg';\n",
+    });
+    assert.equal(r.stdout, 'fn 1 2 1 true cjs cjs pkg 2 /esm/main.mjs\n', r.stderr);
+    // import() from CommonJS goes to the box's loader too.
+    const fromCjs = await node(['-e', "import('/esm/lib.mjs').then((m) => console.log(m.a, typeof require))"]);
+    assert.equal(fromCjs.stdout, '1 function\n', fromCjs.stderr);
+  });
+
+  it('runs box programs with child_process', async () => {
+    const r = await node(['/tmp/cp.js'], {
+      '/tmp/cp.js': "const cp = require('child_process');\n" +
+        "const s = cp.spawnSync('/bin/echo', ['one', 'two']); console.log(s.status, s.stdout.toString().trim());\n" +
+        "console.log(cp.execSync('echo three | cat', { encoding: 'utf8' }).trim());\n" +
+        "console.log(cp.spawnSync('/bin/cat', [], { input: 'four' }).stdout.toString());\n" +
+        "try { cp.execSync('exit 3', { stdio: 'ignore' }); } catch (e) { console.log('status', e.status); }\n" +
+        "const c = cp.spawn('/bin/cat'); let got = ''; c.stdout.on('data', (d) => (got += d));\n" +
+        "c.on('close', (code) => console.log('cat', code, got.trim())); c.stdin.end('five');",
+    });
+    assert.equal(r.stdout, '0 one two\nthree\nfour\nstatus 3\ncat 0 five\n', r.stderr);
+    const forked = await node(['/tmp/parent.js'], {
+      '/tmp/parent.js': "const c = require('child_process').fork('/tmp/child.js');\n" +
+        "c.on('message', (m) => (m < 3 ? c.send(m + 1) : c.disconnect()));\nc.on('exit', (code) => console.log('child exit', code));\nc.send(0);",
+      '/tmp/child.js': "process.on('message', (m) => process.send(m + 1));\nprocess.on('disconnect', () => console.log('child disconnected'));",
+    });
+    assert.equal(forked.stdout, 'child disconnected\nchild exit 0\n', forked.stderr);
+  });
+
+  it('serves and fetches HTTP over the kernel\'s sockets', async () => {
+    const r = await node(['/tmp/http.js'], {
+      '/tmp/http.js': "const http = require('http');\n" +
+        "const server = http.createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => res.end(req.method + ' ' + req.url + ' ' + b.length)); });\n" +
+        "server.listen(8080, () => {\n  const req = http.request({ port: 8080, method: 'POST', path: '/x' }, (res) => {\n" +
+        "    let body = ''; res.on('data', (d) => (body += d)); res.on('end', () => { console.log(res.statusCode, body); server.close(); });\n" +
+        "  });\n  req.end('y'.repeat(300000));\n});",
+    });
+    assert.equal(r.stdout, '200 POST /x 300000\n', r.stderr);
+  });
+
+  it('delivers signals: default actions, and handlers while idle', async () => {
+    t.kernel.writeFile('/tmp/sig.js', "process.on('SIGINT', () => { console.log('caught'); process.exit(5); }); console.log('ready'); setInterval(() => {}, 1000);");
+    const s = await t.session(['/usr/bin/node', '/tmp/sig.js']);
+    await s.waitFor(/ready/);
+    s.send('\x03');
+    assert.equal(await s.exit, 5 << 8);
+    assert.match(s.output, /caught/);
+    const busy = await t.session(['/usr/bin/node', '-e', "console.log('spin'); for (;;) {}"]);
+    await busy.waitFor(/spin/);
+    busy.send('\x03');
+    assert.equal(await busy.exit, 2); // killed by SIGINT
+  });
+
+  it('runs a REPL on a terminal', async () => {
+    const s = await t.session(['/usr/bin/node'], { env: { NODE_DISABLE_COLORS: '1' } });
+    await s.waitFor(/> /);
+    s.send('[1, 2, 3].map((x) => x * 2)\r');
+    await s.waitFor(/\[ 2, 4, 6 \]/);
+    s.send('process.stdout.isTTY\r');
+    await s.waitFor(/true/);
+    s.send('.exit\r');
+    assert.equal(await s.exit, 0);
+  });
+
+  it('sees only the box, not the Node.js host it runs on', async () => {
+    const hostFile = fileURLToPath(import.meta.url);
+    const r = await node(['/tmp/isolated.js', hostFile], {
+      '/tmp/isolated.js': "const fs = require('fs');\nconsole.log(JSON.stringify({\n" +
+        "  hostFile: fs.existsSync(process.argv[2]), root: fs.readdirSync('/').includes('proc'), hostname: require('os').hostname(),\n" +
+        "  globals: [typeof globalThis.require, typeof globalThis.module], box: process.versions.h5box !== undefined,\n" +
+        "  buffer: globalThis.Buffer === require('buffer').Buffer, pid: process.pid === Number(fs.readlinkSync('/proc/self')),\n}));",
+    });
+    assert.deepEqual(JSON.parse(r.stdout), {
+      hostFile: false,
+      root: true,
+      hostname: 'h5box',
+      globals: ['undefined', 'undefined'],
+      box: true,
+      buffer: true,
+      pid: true,
+    });
+  });
+});
+
+describe('Node.js runtime in the default system', { skip: skip || (!hasApp('busybox') && 'needs BusyBox') }, () => {
+  it('starts from the shell and through #!/usr/bin/env node', async () => {
+    const t = await bootRootfs();
+    try {
+      t.kernel.writeFile('/root/hello', "#!/usr/bin/env node\nconsole.log('hello from', process.argv[1], process.argv[2]);\n", 0o755);
+      const r = await t.exec(['/bin/sh', '-c', 'cd /root && ./hello x && node -e "process.exit(2)"; echo status=$?'], { cwd: '/root' });
+      assert.equal(r.stdout, 'hello from /root/hello x\nstatus=2\n', r.stderr);
+    } finally {
+      t.stop();
+    }
+  });
+});
+
+describe('Node.js runtime and the outside world', { skip }, () => {
+  let box: H5Box;
+  let stopBox: () => void;
+  let outside: Server;
+  before(async () => {
+    const booted = bootH5Box({ network: { direct: true, allowPrivate: true } });
+    box = booted.box;
+    stopBox = () => booted.kernel.stop();
+    installFile(booted.kernel, NODE_RUNTIME, '/usr/bin/node');
+    outside = createServer((req, res) => res.end(`outside saw ${req.url}`));
+    await new Promise<void>((resolve) => outside.listen(0, '127.0.0.1', resolve));
+  });
+  after(() => {
+    stopBox();
+    outside.close();
+  });
+
+  it('serves HTTP that the host reaches through a portal (box.run, box.fetch)', async () => {
+    await box.writeFile('/srv/app.js', "require('http').createServer((req, res) => res.end('portal ' + req.url)).listen(3000, () => console.log('up'));");
+    let out = '';
+    const proc = box.run('/usr/bin/node', ['/srv/app.js'], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
+    for (let i = 0; i < 200 && !out.includes('up'); i++) await new Promise((r) => setTimeout(r, 25));
+    const res = await box.fetch(3000, { path: '/hello' });
+    assert.equal(res.status, 200);
+    assert.equal(new TextDecoder().decode(res.body), 'portal /hello');
+    proc.kill();
+  });
+
+  it('reaches a server outside the box through the outbound network', async () => {
+    const port = (outside.address() as AddressInfo).port;
+    await box.writeFile('/tmp/get.js', `require('http').get('http://10.0.2.2:${port}/x', (res) => { let b = ''; res.on('data', (d) => (b += d)); res.on('end', () => console.log(res.statusCode, b)); });\nrequire('dns').lookup('example.test', (err, address) => console.log('lookup', err?.code, /^198\\.1[89]\\./.test(address)));`);
+    let out = '';
+    const code = await box.run('/usr/bin/node', ['/tmp/get.js'], { onStdout: (d) => (out += new TextDecoder().decode(d)) }).exited;
+    assert.equal(code.code, 0);
+    assert.equal(out.split('\n').sort().join('\n'), '\n200 outside saw /x\nlookup undefined true');
+  });
+});

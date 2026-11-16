@@ -1,0 +1,190 @@
+#!/usr/bin/env node
+// Builds the experimental Node.js runtime for h5box: a JavaScript executable
+// (src/kernel/loader.ts) that runs Node's own JavaScript library (lib/ of a
+// pinned Node.js release, MIT) on top of the bindings in src/nodejs, which
+// implement Node's internalBinding() modules over h5box kernel calls.
+//
+// The release's source tarball is downloaded once (checked against its
+// sha256) into node_modules/.cache/h5box-nodejs. The output is a third-party
+// artifact, like the WebAssembly programs in demo/apps: it is never committed.
+// tools/mkrootfs.mjs installs it as /usr/bin/node when it is there.
+//
+// Usage: node tools/nodejs/build.mjs [--tarball <node-vX.tar.gz>] [--out <file>] [--no-minify]
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+/** The pinned release: the active LTS line when this was written. */
+export const NODE_VERSION = '26.13.1';
+const TARBALL_SHA256 = '60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e';
+const TARBALL_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.gz`;
+
+/** First line of a JavaScript executable (SCRIPT_MAGIC in src/kernel/loader.ts). */
+const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const cacheDir = path.join(root, 'node_modules/.cache/h5box-nodejs');
+export const DEFAULT_OUT = path.join(root, 'demo/apps/node.jsexe');
+
+/** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
+const SOURCE_PARTS = {
+  lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js'],
+  tests: ['test/common', 'test/fixtures', 'test/parallel'],
+};
+/** Builtins under deps/ (Node lists them in node.gyp), by builtin id. */
+const DEPS = {
+  'internal/deps/acorn/acorn/dist/acorn': 'deps/acorn/acorn/dist/acorn.js',
+  'internal/deps/acorn/acorn-walk/dist/walk': 'deps/acorn/acorn-walk/dist/walk.js',
+  'internal/deps/minimatch/index': 'deps/minimatch/index.js',
+  'internal/deps/undici/undici': 'deps/undici/undici.js',
+};
+
+function sha256(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/** The release's source tree with `part` unpacked (SOURCE_PARTS), downloading the tarball if needed. */
+export async function sourceTree(tarball, part = 'lib') {
+  const dir = path.join(cacheDir, `node-v${NODE_VERSION}`);
+  const stamp = path.join(dir, `.complete-${part}`);
+  if (fs.existsSync(stamp)) return dir;
+  fs.mkdirSync(cacheDir, { recursive: true });
+  if (!tarball) {
+    tarball = path.join(cacheDir, path.basename(TARBALL_URL));
+    if (!fs.existsSync(tarball) || sha256(tarball) !== TARBALL_SHA256) {
+      console.log(`downloading ${TARBALL_URL}`);
+      const res = await fetch(TARBALL_URL);
+      if (!res.ok) throw new Error(`${TARBALL_URL}: HTTP ${res.status}`);
+      fs.writeFileSync(tarball, new Uint8Array(await res.arrayBuffer()));
+    }
+  }
+  const sum = sha256(tarball);
+  if (sum !== TARBALL_SHA256) throw new Error(`${tarball}: sha256 ${sum}, expected ${TARBALL_SHA256}`);
+  const members = SOURCE_PARTS[part].map((p) => `node-v${NODE_VERSION}/${p}`);
+  for (const m of members) fs.rmSync(path.join(cacheDir, m), { recursive: true, force: true });
+  execFileSync('tar', ['-xzf', tarball, '-C', cacheDir, ...members], { stdio: 'inherit' });
+  fs.writeFileSync(stamp, '');
+  return dir;
+}
+
+/** Every builtin module: id -> source file. */
+function builtinFiles(dir) {
+  const files = new Map();
+  const walk = (rel) => {
+    for (const entry of fs.readdirSync(path.join(dir, 'lib', rel), { withFileTypes: true })) {
+      const sub = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(sub);
+      else if (entry.name.endsWith('.js')) files.set(sub.slice(0, -3), path.join(dir, 'lib', sub));
+    }
+  };
+  walk('');
+  for (const [id, file] of Object.entries(DEPS)) files.set(id, path.join(dir, file));
+  return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** The parameters Node's builtin loader passes to a builtin (BuiltinLoader::LookupAndCompile). */
+function parameters(id) {
+  if (id.startsWith('internal/per_context/')) return 'exports, primordials, privateSymbols, perIsolateSymbols';
+  if (id === 'internal/bootstrap/realm') return 'process, getLinkedBinding, getInternalBinding, primordials';
+  if (id.startsWith('internal/main/') || id.startsWith('internal/bootstrap/')) {
+    return 'process, require, internalBinding, primordials';
+  }
+  return 'exports, require, module, process, internalBinding, primordials';
+}
+
+/**
+ * Each builtin becomes the source of a function body that sets
+ * `module.exports` to the builtin's wrapper function. esbuild lowers syntax
+ * the engines of both hosts may lack (`using` declarations).
+ */
+async function compileBuiltins(files, minify) {
+  const sources = {};
+  await Promise.all(
+    [...files].map(async ([id, file]) => {
+      const code = `module.exports=(function(${parameters(id)}){${fs.readFileSync(file, 'utf8')}\n});`;
+      const out = await esbuild.transform(code, {
+        loader: 'js',
+        target: 'es2022',
+        format: 'cjs',
+        minifyWhitespace: minify,
+        minifySyntax: minify,
+        legalComments: 'none',
+        logLevel: 'error',
+      });
+      sources[id] = `${out.code}//# sourceURL=node:${id}\n`;
+    }),
+  );
+  return sources;
+}
+
+export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = {}) {
+  if (process.platform !== 'linux') throw new Error('build on Linux: the runtime takes its system constants from the build host');
+  const dir = await sourceTree(tarball);
+  // Compiling the builtins takes most of the time: keep them per source tree and mode.
+  const compiled = path.join(dir, `.builtins${minify ? '.min' : ''}.json`);
+  const sources = fs.existsSync(compiled)
+    ? JSON.parse(fs.readFileSync(compiled, 'utf8'))
+    : await compileBuiltins(builtinFiles(dir), minify);
+  fs.writeFileSync(compiled, JSON.stringify(sources));
+  const license = fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8');
+  // The first part of the file is Node's own licence, between the first two """ lines.
+  const nodeLicense = license.split('"""')[1].trim();
+  const result = await esbuild.build({
+    absWorkingDir: root,
+    entryPoints: ['src/nodejs/main.ts'],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    target: 'es2022',
+    minify,
+    legalComments: 'none',
+    logLevel: 'error',
+    define: {
+      NODE_VERSION: JSON.stringify(NODE_VERSION),
+      // Linux's values, like the box's: errno, signals, open flags (and zlib's, crypto's).
+      NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
+      NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
+    },
+    plugins: [
+      {
+        name: 'node-lib',
+        setup(build) {
+          build.onResolve({ filter: /^h5box:node-lib$/ }, (args) => ({ path: args.path, namespace: 'node-lib' }));
+          build.onLoad({ filter: /.*/, namespace: 'node-lib' }, () => ({
+            contents: `export default ${JSON.stringify(sources)};`,
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const header = [
+    SCRIPT_MAGIC.trimEnd(),
+    `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
+    "// It contains Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
+    ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
+    '',
+  ].join('\n');
+  const body = result.outputFiles[0].text;
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, `${header}${body}//# sourceURL=h5box:node\n`, { mode: 0o755 });
+  return { out, bytes: fs.statSync(out).size, builtins: Object.keys(sources).length };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const args = process.argv.slice(2);
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const info = await buildNode({
+    out: opt('--out') ? path.resolve(opt('--out')) : undefined,
+    tarball: opt('--tarball') ? path.resolve(opt('--tarball')) : undefined,
+    minify: !args.includes('--no-minify'),
+  });
+  console.log(`node runtime: ${info.builtins} builtins, ${(info.bytes / 1024).toFixed(0)} KiB -> ${path.relative(root, info.out)}`);
+}

@@ -140,6 +140,11 @@ export async function rootfsEntries({ appsDir } = {}) {
       }
     }
   }
+  // --- nodejs (begin) ---
+  // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable.
+  const nodeRuntime = appsDir ? path.join(appsDir, 'node.jsexe') : null;
+  if (nodeRuntime && fs.existsSync(nodeRuntime)) addHostFile('/usr/bin/node', nodeRuntime, 0o755);
+  // --- nodejs (end) ---
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
   const caBundle = appsDir ? path.join(appsDir, 'ca-certificates.crt') : null;
   if (caBundle && fs.existsSync(caBundle)) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);

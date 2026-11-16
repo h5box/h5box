@@ -29,6 +29,15 @@ export function hasApp(name: string): boolean {
 
 export const DEFAULT_ENV = { HOME: '/root', PATH: '/bin:/usr/bin', TERM: 'xterm-256color' };
 
+// --- nodejs (begin) ---
+/** The experimental Node.js runtime (tools/nodejs/build.mjs): a JavaScript executable, never committed. */
+export const NODE_RUNTIME = join(APPS_DIR, 'node.jsexe');
+
+export function hasNode(): boolean {
+  return existsSync(NODE_RUNTIME);
+}
+// --- nodejs (end) ---
+
 /** An interactive terminal session with a program. */
 export interface Session {
   /** Everything written to the terminal so far. */
@@ -90,6 +99,9 @@ export function boot(opts: BootOptions = {}): TestKernel {
       if (file.endsWith('.wasm')) installFile(kernel, join(APPS_DIR, file), `/usr/bin/${file.replace(/\.wasm$/, '')}`);
     }
   }
+  // --- nodejs (begin) ---
+  if (hasNode()) installFile(kernel, NODE_RUNTIME, '/usr/bin/node');
+  // --- nodejs (end) ---
   return testKernel(kernel, logs);
 }
 

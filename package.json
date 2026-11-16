@@ -25,6 +25,7 @@
     "typecheck": "tsc --noEmit",
     "build:programs": "node tools/build-programs.mjs",
     "fetch:apps": "node tools/fetch-wali-apps.mjs",
+    "build:node": "node tools/nodejs/build.mjs",
     "test": "npm run test:unit && npm run test:integration",
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
     "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.ts\"",
@@ -34,11 +35,13 @@
     "node": ">=22.18"
   },
   "devDependencies": {
+    "@noble/hashes": "^1.8.0",
     "@types/node": "^26.6.6",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "binaryen": "^132.0.0",
     "esbuild": "^0.28.2",
+    "pako": "^2.2.0",
     "typescript": "^7.0.2"
   }
 }

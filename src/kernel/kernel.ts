@@ -72,6 +72,9 @@ import { installWaitidSyscall } from './sys/waitid.ts';
 // --- signal poll (begin) ---
 import { assignPollWord, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
+// --- nodejs (begin) ---
+import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
+// --- nodejs (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -238,6 +241,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- python (begin) ---
     installWaitidSyscall(this);
     // --- python (end) ---
+    // --- nodejs (begin) ---
+    installSpawnSyscalls(this);
+    // --- nodejs (end) ---
   }
 
   // --- boot --------------------------------------------------------------------
@@ -699,20 +705,22 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitProcess(proc, A.wstatusSignaled(sig, true));
   }
 
-  /** Linear memory for a new program image (see MemoryPool). */
-  private allocMemory(image: ExecImage): Promise<WebAssembly.Memory> {
+  /** Linear memory for a new program image (see MemoryPool); none for a JavaScript executable. */
+  private allocMemory(image: ExecImage): Promise<WebAssembly.Memory | null> {
+    if (image.script !== undefined) return Promise.resolve(null);
     return this.memoryPool.acquire(image.initialPages, image.maxPages, false);
   }
 
   /** Hands the memory of an image nobody runs any more back for reuse. */
-  private retireMemory(mm: Mm, quiet = true): void {
+  private retireMemory(mm: Mm | null, quiet = true): void {
+    if (!mm) return;
     this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, quiet && mm.reusable);
   }
 
-  private setImage(proc: Process, image: ExecImage, memory: WebAssembly.Memory, argv: string[], env: string[]): void {
+  private setImage(proc: Process, image: ExecImage, memory: WebAssembly.Memory | null, argv: string[], env: string[]): void {
     if (proc.mm) proc.mm.release();
     proc.memory = memory;
-    proc.mm = new Mm(memory, image.initialPages * A.WASM_PAGE_SIZE, image.maxPages * A.WASM_PAGE_SIZE);
+    proc.mm = memory && new Mm(memory, image.initialPages * A.WASM_PAGE_SIZE, image.maxPages * A.WASM_PAGE_SIZE);
     proc.image = image;
     proc.exe = image.path;
     proc.argv = argv;
@@ -740,6 +748,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       // --- signal poll (begin) ---
       signalWord: this.newPollWord(task),
       // --- signal poll (end) ---
+      // --- nodejs (begin) ---
+      script: image.script,
+      // --- nodejs (end) ---
     };
   }
 
@@ -821,7 +832,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // Everything that can fail happens before the old image is torn down.
     const memory = await this.allocMemory(loaded.image);
     if (task.exited) {
-      this.memoryPool.release(memory, loaded.image.maxPages, true);
+      if (memory) this.memoryPool.release(memory, loaded.image.maxPages, true);
       return NO_REPLY;
     }
 
@@ -835,7 +846,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     task.altstack = { sp: 0, flags: 2, size: 0 };
     task.clearChildTid = 0;
     this.finishVfork(proc);
-    const old = proc.mm!;
+    const old = proc.mm;
     this.setImage(proc, loaded.image, memory, loaded.argv, env);
     // This thread is still in the old image until its worker has unwound it
     // and loaded the new one.
@@ -848,7 +859,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   async fork(task: Task, state: KValue): Promise<KValue> {
     const parent = task.proc;
     const image = parent.image!;
-    const parentMem = parent.memory!;
+    // A process without a linear memory (a JavaScript program) cannot be copied: it spawns instead.
+    if (!parent.memory) throw new KError(E.NOSYS);
+    const parentMem = parent.memory;
     const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
     const memory = await this.memoryPool.acquire(pages, image.maxPages, true);
     if (task.exited) {
@@ -901,6 +914,69 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     ctask.worker!.postMessage({ type: 'go' });
     return child.pid;
   }
+
+  // --- nodejs (begin) ---
+  /**
+   * posix_spawn(): starts a program as a new child of the calling process,
+   * for processes that cannot fork (sys/spawn.ts). The child's descriptors
+   * are exactly `req.fds` (the parent's descriptor for each child descriptor,
+   * or -1), and it starts with every signal at its default action and none
+   * blocked, as libuv's children do.
+   */
+  async spawnChild(task: Task, req: SpawnRequest): Promise<KValue> {
+    const parent = task.proc;
+    const fs: FsContext = { ...parent.fs };
+    if (req.cwd !== null) {
+      const cwd = this.vfs.walk(parent.fs, parent.fs.cwd, req.cwd, true, task).path;
+      if (!cwd[cwd.length - 1].inode.isDir) throw new KError(E.NOTDIR);
+      this.vfs.mayAccess(cwd[cwd.length - 1].inode, parent.cred, A.X_OK);
+      fs.cwd = cwd;
+    }
+    const cred: Cred = { ...parent.cred, groups: [...parent.cred.groups] };
+    if (req.uid >= 0 || req.gid >= 0) {
+      if (parent.cred.euid !== 0) throw new KError(E.PERM);
+      if (req.uid >= 0) cred.uid = cred.euid = cred.suid = req.uid;
+      if (req.gid >= 0) {
+        cred.gid = cred.egid = cred.sgid = req.gid;
+        cred.groups = [req.gid];
+      }
+    }
+    let pgid = parent.pgid;
+    if (req.pgid > 0) {
+      let found = false;
+      for (const p of this.procs.values()) if (p.pgid === req.pgid && p.sid === parent.sid) found = true;
+      if (!found) throw new KError(E.PERM);
+      pgid = req.pgid;
+    }
+    const files = req.fds.map((fd) => (fd < 0 ? null : parent.fds.get(fd)));
+    const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
+    const memory = await this.allocMemory(loaded.image);
+    if (task.exited) {
+      if (memory) this.memoryPool.release(memory, loaded.image.maxPages, true);
+      return NO_REPLY;
+    }
+    const child = new Process(this.allocPid(), fs, cred);
+    child.parent = parent;
+    child.sid = parent.sid;
+    child.ctty = parent.ctty;
+    child.pgid = req.pgid === 0 ? child.pid : pgid;
+    if (req.setsid) {
+      child.sid = child.pgid = child.pid;
+      child.ctty = null;
+    }
+    child.rlimits = new Map(parent.rlimits);
+    child.fds.limit = parent.fds.limit;
+    files.forEach((file, fd) => file && child.fds.install(fd, file));
+    this.procs.set(child.pid, child);
+    parent.children.add(child);
+    const ctask = new Task(child.pid, child);
+    this.addTask(ctask);
+    this.setImage(child, loaded.image, memory, loaded.argv, req.env);
+    const channel = this.attachWorker(ctask);
+    ctask.worker!.postMessage(this.startMessage(ctask, 'start', channel));
+    return child.pid;
+  }
+  // --- nodejs (end) ---
 
   /** Creates a new thread in the calling process. */
   spawnThread(task: Task, fn: number, arg: number): number {

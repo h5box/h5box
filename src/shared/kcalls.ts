@@ -163,6 +163,13 @@ export const K = {
   // --- python (begin) ---
   waitid: 180,
   // --- python (end) ---
+  // --- nodejs (begin) ---
+  // For processes that cannot fork or block their worker (JavaScript
+  // programs, src/nodejs): start a child, and wait for events in a way the
+  // caller can cancel (sys/spawn.ts).
+  spawn: 230,
+  wait_events: 231,
+  // --- nodejs (end) ---
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

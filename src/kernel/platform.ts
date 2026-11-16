@@ -62,6 +62,10 @@ export interface StartMessage {
   /** Address of the thread's signal word in `memory` (images with `signalPoll`). */
   signalWord?: number;
   // --- signal poll (end) ---
+  // --- nodejs (begin) ---
+  /** A JavaScript executable's program (loader.ts): run it instead of `image`, without `memory`. */
+  script?: string;
+  // --- nodejs (end) ---
 }
 
 export interface GoMessage {

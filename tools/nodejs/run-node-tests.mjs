@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// Runs Node.js's own tests (test/parallel of the release the runtime is built
+// from) with the experimental runtime in a box, and reports pass rates per
+// area. This is evidence for how far the runtime is, not a suite that must
+// pass: see docs/architecture.md, "Node.js（原型）".
+//
+// Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--jobs 6]
+//          [--timeout 30] [--filter <regexp>] [--json <out.json>] [--verbose]
+//
+// Needs demo/apps/node.jsexe (node tools/nodejs/build.mjs); the tests come
+// from the same source tarball.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { installTree } from '../../src/node/index.ts';
+import { boot, bootRootfs, hasApp, hasNode } from '../../tests/integration/helpers.ts';
+import { NODE_VERSION, sourceTree } from './build.mjs';
+
+const AREAS = ['fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module'];
+const BOX_ROOT = '/node';
+
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : fallback;
+};
+const areas = opt('--areas', AREAS.join(',')).split(',');
+const jobs = Number(opt('--jobs', '4'));
+/** Tests per box: a fresh box now and then gives back what the tests left in memory. */
+const PER_BOX = 60;
+/**
+ * Tests that make files or strings of gigabytes when os.totalmem() says
+ * there is room (the box reports 4 GiB): the memory file system holds them in
+ * this process. Not run. (A box's JavaScript processes have no memory limit
+ * of their own either: a test that fails comparing large buffers can make
+ * assert's diff take gigabytes, all of it in this process.)
+ */
+const TOO_BIG = new Set([
+  'test-fs-readfile.js',
+  'test-fs-promises-file-handle-readFile.js',
+  'test-buffer-tostring-4gb.js',
+  'test-buffer-tostring-rangeerror.js',
+  'test-fs-readfilesync-utf8-sizes.js',
+]);
+const timeoutMs = Number(opt('--timeout', '30')) * 1000;
+const filter = opt('--filter') ? new RegExp(opt('--filter')) : null;
+const verbose = args.includes('--verbose');
+
+if (!hasNode()) {
+  console.error('needs demo/apps/node.jsexe: node tools/nodejs/build.mjs');
+  process.exit(2);
+}
+const tree = await sourceTree(opt('--tarball'), 'tests');
+
+/** The area a test belongs to (test-<area>-*.js or test-<area>.js), or null. */
+function areaOf(file) {
+  return areas.find((a) => file === `test-${a}.js` || file.startsWith(`test-${a}-`)) ?? null;
+}
+
+const selected = fs
+  .readdirSync(path.join(tree, 'test/parallel'))
+  .filter((f) => f.endsWith('.js') && areaOf(f) && (!filter || filter.test(f)));
+const tests = selected.filter((f) => !TOO_BIG.has(f)).sort();
+
+/** The flags a test asks for in a `// Flags:` comment, as test/common reads them. */
+function flagsOf(file) {
+  const head = fs.readFileSync(path.join(tree, 'test/parallel', file), 'utf8').slice(0, 1500);
+  const m = /\/\/ Flags:\s+(--.*)/.exec(head);
+  return m ? m[1].trim().split(/\s+/) : [];
+}
+
+/** A box with the tests in it. Node's tests expect a POSIX system: BusyBox's when demo/apps has it. */
+async function testBox() {
+  const t = hasApp('busybox') ? await bootRootfs({ kernel: { workerPool: jobs } }) : boot({ kernel: { workerPool: jobs } });
+  for (const dir of ['test/common', 'test/fixtures', 'test/parallel']) {
+    installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);
+  }
+  for (let i = 0; i < jobs; i++) t.kernel.mkdirp(`/tmp/node-test-${i}`);
+  return t;
+}
+
+const results = [];
+const started = Date.now();
+let next = 0;
+let end = 0;
+let t;
+async function worker(slot) {
+  while (next < end) {
+    const file = tests[next++];
+    const t0 = Date.now();
+    const r = await runTest(t.kernel, {
+      path: '/usr/bin/node',
+      argv: ['node', ...flagsOf(file), `test/parallel/${file}`],
+      env: {
+        HOME: '/root',
+        PATH: '/usr/bin:/bin',
+        NODE_TEST_DIR: `/tmp/node-test-${slot}`,
+        TEST_THREAD_ID: String(slot),
+        NODE_SKIP_FLAG_CHECK: '1',
+      },
+      cwd: BOX_ROOT,
+      timeoutMs,
+    });
+    const skipped = /^1\.\.0 # Skipped/m.test(r.stdout);
+    const status = skipped ? 'skip' : r.code === 0 ? 'pass' : 'fail';
+    const reason = status === 'fail' ? failureReason(r, Date.now() - t0) : '';
+    results.push({ file, area: areaOf(file), status, reason, ms: Date.now() - t0 });
+    if (verbose || status === 'fail') console.log(`${status.padEnd(4)} ${file} ${reason}${verbose ? ` (${Date.now() - t0} ms, rss ${(process.memoryUsage().rss / 2 ** 20).toFixed(0)} MiB)` : ''}`);
+    if (process.env.SHOW_STDERR && status === 'fail') console.log(r.stderr);
+  }
+}
+
+/** Most of a test's output that is kept: a test stuck in a loop that prints must not fill this process. */
+const OUTPUT_LIMIT = 256 * 1024;
+
+/** Runs one test to completion or to its timeout, keeping the start of its output. */
+async function runTest(kernel, opts) {
+  const decoder = new TextDecoder();
+  const out = { stdout: '', stderr: '' };
+  const sink = (key) => (data) => {
+    if (out[key].length < OUTPUT_LIMIT) out[key] += decoder.decode(data);
+  };
+  const proc = await kernel.spawn({ ...opts, stdout: sink('stdout'), stderr: sink('stderr') });
+  const timer = setTimeout(() => kernel.sendSignal(proc, 9), opts.timeoutMs);
+  const status = await kernel.waitExit(proc);
+  clearTimeout(timer);
+  const signal = status & 0x7f;
+  return { ...out, code: signal === 0 ? (status >> 8) & 0xff : null, signal: signal === 0 ? null : signal };
+}
+
+/** The line that best says why a test failed. */
+function failureReason(r, ms) {
+  if (r.signal === 9 && ms >= timeoutMs) return 'timeout';
+  const err = r.stderr.split('\n');
+  const line =
+    err.find((l) => /^\w*(Error|Exception)\b.*:|^Error \[|AssertionError|not supported by this runtime|is not a function|Cannot read prop/.test(l)) ??
+    err.find((l) => l.trim() !== '') ??
+    `exit ${r.code ?? `signal ${r.signal}`}`;
+  return line.trim().slice(0, 160);
+}
+
+while (next < tests.length) {
+  t = await testBox();
+  end = Math.min(tests.length, next + PER_BOX);
+  await Promise.all(Array.from({ length: jobs }, (_, i) => worker(i)));
+  t.stop();
+}
+
+const summary = {};
+for (const r of results) {
+  const s = (summary[r.area] ??= { pass: 0, fail: 0, skip: 0, reasons: new Map() });
+  s[r.status]++;
+  if (r.status === 'fail') {
+    const key = r.reason.replace(/\d+/g, 'N').replace(/'[^']*'/g, "'…'").slice(0, 90);
+    s.reasons.set(key, (s.reasons.get(key) ?? 0) + 1);
+  }
+}
+console.log(`\nNode.js v${NODE_VERSION} test/parallel in a box: ${results.length} tests (and ${selected.length - tests.length} too big to try) in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+console.log('area           pass  fail  skip  pass rate (of run, excluding skips)');
+let total = { pass: 0, fail: 0, skip: 0 };
+for (const area of areas) {
+  const s = summary[area];
+  if (!s) continue;
+  total = { pass: total.pass + s.pass, fail: total.fail + s.fail, skip: total.skip + s.skip };
+  const rate = s.pass + s.fail ? ((100 * s.pass) / (s.pass + s.fail)).toFixed(0) : '-';
+  console.log(`${area.padEnd(14)} ${String(s.pass).padStart(4)}  ${String(s.fail).padStart(4)}  ${String(s.skip).padStart(4)}  ${rate}%`);
+}
+console.log(`${'total'.padEnd(14)} ${String(total.pass).padStart(4)}  ${String(total.fail).padStart(4)}  ${String(total.skip).padStart(4)}  ${((100 * total.pass) / (total.pass + total.fail)).toFixed(0)}%`);
+for (const area of areas) {
+  const s = summary[area];
+  if (!s || s.reasons.size === 0) continue;
+  const top = [...s.reasons].sort((a, b) => b[1] - a[1]).slice(0, 6);
+  console.log(`\n${area}: most common failures`);
+  for (const [reason, n] of top) console.log(`  ${String(n).padStart(3)}  ${reason}`);
+}
+const out = opt('--json');
+if (out) fs.writeFileSync(out, JSON.stringify(results, null, 1));

@@ -3,7 +3,8 @@
 // Supported formats:
 //   * WebAssembly modules targeting the Linux syscall interface (WALI) or
 //     WASI preview 1;
-//   * `#!` scripts, which are redirected to their interpreter.
+//   * `#!` scripts, which are redirected to their interpreter;
+//   * JavaScript executables (see scriptImage below).
 
 import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
@@ -25,6 +26,10 @@ export interface ExecImage {
   info: WasmInfo;
   initialPages: number;
   maxPages: number;
+  // --- nodejs (begin) ---
+  /** A JavaScript executable's program: its worker evaluates this instead of instantiating `descriptor`. */
+  script?: string;
+  // --- nodejs (end) ---
 }
 
 export interface LoadedExecutable {
@@ -84,13 +89,13 @@ export class Loader {
       return this.load(ctx, cred, base, interp, next, task, depth + 1);
     }
 
-    if (!isWasm(head)) throw new KError(E.NOEXEC);
+    if (!isWasm(head) && !isScript(head)) throw new KError(E.NOEXEC);
 
     const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
     let entry = this.cache.get(inode);
     if (!entry || entry.mtime !== inode.mtime || entry.size !== inode.size) {
       const bytes = inode.read(0, inode.size).slice();
-      entry = { mtime: inode.mtime, size: inode.size, image: compileImage(bytes) };
+      entry = { mtime: inode.mtime, size: inode.size, image: isScript(head) ? scriptImage(bytes) : compileImage(bytes) };
       this.cache.set(inode, entry);
       entry.image.catch(() => {
         if (this.cache.get(inode) === entry) this.cache.delete(inode);
@@ -166,6 +171,50 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
     maxPages: mem.maximum ?? 32768,
   };
 }
+
+// --- nodejs (begin) ---
+/**
+ * A JavaScript executable is a text file whose first line is SCRIPT_MAGIC,
+ * followed by the body of a function: the program. The worker calls it with
+ * one argument, the start context (src/runtime/script.ts). Such a process has
+ * no WebAssembly module and no linear memory: it passes every byte through
+ * the syscall channel. The Node.js runtime (/usr/bin/node) is one.
+ */
+export const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
+
+const SCRIPT_MAGIC_BYTES = new TextEncoder().encode(SCRIPT_MAGIC);
+
+function isScript(head: Uint8Array): boolean {
+  if (head.length < SCRIPT_MAGIC_BYTES.length) return false;
+  for (let i = 0; i < SCRIPT_MAGIC_BYTES.length; i++) if (head[i] !== SCRIPT_MAGIC_BYTES[i]) return false;
+  return true;
+}
+
+/** What a script image instantiates: nothing (the empty module, which needs no memory). */
+const NO_MODULE: ModuleDescriptor = {
+  module: new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])),
+  abi: 'wali',
+  globalExports: [],
+  tableExport: null,
+  asyncify: false,
+  memoryImport: { module: '', name: '' },
+  funcImports: [],
+};
+
+async function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
+  const info: WasmInfo = {
+    types: [],
+    imports: [],
+    exports: [],
+    memory: null,
+    globals: [],
+    tableCount: 0,
+    hasStart: false,
+    hasActiveData: false,
+  };
+  return { path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) };
+}
+// --- nodejs (end) ---
 
 /** Flags used when the kernel opens an executable for reading. */
 export const EXEC_OPEN_FLAGS = O_RDONLY;

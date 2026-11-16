@@ -1,0 +1,51 @@
+// JavaScript executables (kernel/loader.ts): processes without a linear
+// memory, and the kernel calls made for them, spawn (posix_spawn) and
+// wait_events (a cancellable epoll_wait), exercised by a small program
+// bundled here with esbuild (jsexe-probe.ts). Needs neither demo/apps nor the
+// Node.js runtime.
+
+import assert from 'node:assert/strict';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, before, describe, it } from 'node:test';
+import * as esbuild from 'esbuild';
+import { SCRIPT_MAGIC } from '../../src/kernel/loader.ts';
+import { boot, type TestKernel } from './helpers.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+describe('JavaScript executables', () => {
+  let t: TestKernel;
+  before(async () => {
+    t = boot();
+    const out = await esbuild.build({ entryPoints: [join(here, 'jsexe-probe.ts')], bundle: true, write: false, format: 'iife', target: 'es2022' });
+    t.kernel.writeFile('/bin/probe', SCRIPT_MAGIC + out.outputFiles[0].text, 0o755);
+    t.kernel.writeFile('/tmp/script', '#!/bin/probe args\n', 0o755);
+  });
+  after(() => t.stop());
+
+  it('run as processes with arguments and an exit status, also through #!', async () => {
+    const r = await t.exec(['/bin/probe', 'args', 'x']);
+    assert.deepEqual([r.code, r.stdout], [7, '["/bin/probe","args","x"] true\n']);
+    const viaShell = await t.exec(['sh', '-c', '/tmp/script y; echo status=$?']);
+    assert.equal(viaShell.stdout, '["/bin/probe","args","/tmp/script","y"] true\nstatus=7\n');
+  });
+
+  it('start children with spawn', async () => {
+    const r = await t.exec(['/bin/probe', 'spawn']);
+    assert.equal(r.code, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    assert.equal(lines[0], 'echo: from child');
+    assert.equal(lines[1], 'waited true status 0');
+    assert.equal(lines[2], 'cwd: /tmp');
+    assert.equal(lines[3], 'own group: true true');
+    assert.equal(lines[4], 'missing: -2');
+    assert.equal(lines[5], 'bad request: -22');
+  });
+
+  it('wait for events in a way a synchronous call or a signal ends', async () => {
+    const r = await t.exec(['/bin/probe', 'wait']);
+    assert.equal(r.stdout, 'cancelled with [] after >=100 ms, then /\ntimeout: []\nsignal: -4\n', r.stderr);
+    assert.equal(r.code, 0);
+  });
+});

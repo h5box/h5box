@@ -7,6 +7,9 @@
 
 import type { KernelToWorker, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { ProcessRuntime } from './process.ts';
+// --- nodejs (begin) ---
+import { runScript } from './script.ts';
+// --- nodejs (end) ---
 
 export interface WorkerPort {
   post(message: WorkerToKernel): void;
@@ -22,7 +25,31 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
     port.post({ type: 'trap', message: String(e?.message ?? err), stack: e?.stack });
   };
 
+  // --- nodejs (begin) ---
+  // The thread's channel, kept for an exec into a JavaScript executable.
+  let channel: SharedArrayBuffer | null = null;
+  let doorbell: SharedArrayBuffer | null = null;
+  const startScript = (msg: StartMessage, script: string): void => {
+    try {
+      // exec: the previous image's memory is free from now on.
+      if (msg.type === 'exec') port.post({ type: 'instantiated' });
+      const { pid, tid, argv, env, bootTime } = msg;
+      const log = (message: string): void => port.post({ type: 'log', message });
+      runScript(script, { channel: channel!, doorbell: doorbell!, pid, tid, argv, env, bootTime, cpuCount, log });
+    } catch (err) {
+      fault(err);
+    }
+  };
+  // --- nodejs (end) ---
+
   const runImage = async (msg: StartMessage): Promise<void> => {
+    // --- nodejs (begin) ---
+    if (msg.channel && msg.doorbell) {
+      channel = msg.channel;
+      doorbell = msg.doorbell;
+    }
+    if (msg.script !== undefined) return startScript(msg, msg.script);
+    // --- nodejs (end) ---
     try {
       runtime.load(msg);
       // exec: the previous image is gone for good, so the kernel may reuse

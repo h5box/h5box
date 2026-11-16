@@ -1,0 +1,477 @@
+// ES modules without V8's module API: the module_wrap binding over a source
+// transform. JavaScript cannot create a module record from source text and
+// link it to other records, so each module is rewritten (with acorn, Node's
+// own copy) into a function that receives its dependencies' namespace
+// objects, defines getters for its exports, and is called in dependency
+// order. Node's lib/ ESM loader (resolution, formats, CommonJS interop,
+// require(esm), import.meta, the main entry) drives it as it drives V8.
+//
+// Differences from real modules: imported names are copied when the module
+// starts (namespace imports stay live), so a cycle can see a value before
+// its module ran; strict mode is enforced by a directive; the body is a
+// function, so `this` is undefined but function-scoped names are not visible
+// to indirect eval.
+//
+// Dynamic import() is also rewritten, in every compiled source (CommonJS
+// and scripts too): otherwise the engine's own loader would resolve it, which
+// under a Node.js host is the host's. `import(x)` becomes
+// `__h5box_import(referrer, n, x)`, a global function that hands the request
+// to Node's loader with the referrer's host-defined option n.
+
+import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+
+const kUninstantiated = 0;
+const kInstantiating = 1;
+const kInstantiated = 2;
+const kEvaluating = 3;
+const kEvaluated = 4;
+const kErrored = 5;
+// Import phases: source < defer < evaluation (module_job.js links from defer on).
+const kEvaluationPhase = 3;
+
+interface Edit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Applies non-overlapping edits to `src`. */
+function apply(src: string, edits: Edit[]): string {
+  edits.sort((a, b) => a.start - b.start);
+  let out = '';
+  let at = 0;
+  for (const e of edits) {
+    out += src.slice(at, e.start) + e.text;
+    at = e.end;
+  }
+  return out + src.slice(at);
+}
+
+/** What the transform found in a module. */
+interface ModuleShape {
+  body: string;
+  requests: { specifier: string; attributes: Record<string, string>; phase: number }[];
+  /** Names this module binds from each request: [requestIndex, importedName][] per local name. */
+  imports: { request: number; name: string }[];
+  /** export name -> local expression (a getter body). */
+  locals: Map<string, string>;
+  /** export name -> [request, imported name] for `export { x } from`. */
+  indirect: Map<string, [number, string]>;
+  /** Requests of `export * from`. */
+  stars: number[];
+  hasTopLevelAwait: boolean;
+}
+
+const DYNAMIC_IMPORT = /\bimport\s*\(/;
+export const IMPORT_HOOK = '__h5box_import';
+
+export function createModuleWrapBinding(rt: Runtime): Binding {
+  let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
+  const acorn = (): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
+  const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
+  /** Host-defined options (symbols) by number, for the rewritten import() calls. */
+  const options: unknown[] = [];
+  const optionIndex = (symbol: unknown): number => {
+    let i = options.indexOf(symbol);
+    if (i < 0) i = options.push(symbol) - 1;
+    return i;
+  };
+  Object.defineProperty(globalThis, IMPORT_HOOK, {
+    value: (referrer: string, option: number, specifier: unknown, opts?: AnyObject) => {
+      try {
+        return importDynamically!(options[option], String(specifier), kEvaluationPhase, opts?.with ?? {}, referrer);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    },
+  });
+
+  const attributesOf = (node: AnyObject): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const a of node.attributes ?? []) out[a.key.name ?? a.key.value] = a.value.value;
+    return out;
+  };
+
+  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module). */
+  const importEdits = (ast: AnyObject, referrer: string, symbol: unknown): Edit[] => {
+    const edits: Edit[] = [];
+    const head = `${IMPORT_HOOK}(${JSON.stringify(referrer)}, ${optionIndex(symbol)}, `;
+    walk().full(ast, (n: AnyObject) => {
+      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: head });
+      if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta' });
+    });
+    return edits;
+  };
+
+  function transform(src: string, url: string, symbol: unknown): ModuleShape {
+    const ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: false });
+    const requests: ModuleShape['requests'] = [];
+    const requestIndex = (specifier: string, attributes: Record<string, string>): number => {
+      let i = requests.findIndex((r) => r.specifier === specifier && JSON.stringify(r.attributes) === JSON.stringify(attributes));
+      if (i < 0) i = requests.push({ specifier, attributes, phase: kEvaluationPhase }) - 1;
+      return i;
+    };
+    const edits: Edit[] = importEdits(ast, url, symbol);
+    const head: string[] = [];
+    const imports: ModuleShape['imports'] = [];
+    const locals = new Map<string, string>();
+    const indirect = new Map<string, [number, string]>();
+    const stars: number[] = [];
+    const nameOf = (n: AnyObject): string => n.name ?? n.value;
+    const declared = (decl: AnyObject): string[] => {
+      if (decl.type === 'VariableDeclaration') {
+        const names: string[] = [];
+        for (const d of decl.declarations) collectPattern(d.id, names);
+        return names;
+      }
+      return [decl.id.name];
+    };
+    for (const node of ast.body as AnyObject[]) {
+      switch (node.type) {
+        case 'ImportDeclaration': {
+          const r = requestIndex(node.source.value, attributesOf(node));
+          for (const s of node.specifiers) {
+            if (s.type === 'ImportNamespaceSpecifier') head.push(`const ${s.local.name} = __h5box_deps[${r}];`);
+            else {
+              const name = s.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(s.imported);
+              head.push(`const ${s.local.name} = __h5box_deps[${r}][${JSON.stringify(name)}];`);
+              imports.push({ request: r, name });
+            }
+          }
+          edits.push({ start: node.start, end: node.end, text: '' });
+          break;
+        }
+        case 'ExportNamedDeclaration': {
+          if (node.declaration) {
+            for (const name of declared(node.declaration)) locals.set(name, name);
+            edits.push({ start: node.start, end: node.declaration.start, text: '' });
+          } else if (node.source) {
+            const r = requestIndex(node.source.value, attributesOf(node));
+            for (const s of node.specifiers) {
+              const name = nameOf(s.local);
+              indirect.set(nameOf(s.exported), [r, name]);
+              if (name !== '*') imports.push({ request: r, name });
+            }
+            edits.push({ start: node.start, end: node.end, text: '' });
+          } else {
+            for (const s of node.specifiers) locals.set(nameOf(s.exported), s.local.name);
+            edits.push({ start: node.start, end: node.end, text: '' });
+          }
+          break;
+        }
+        case 'ExportDefaultDeclaration': {
+          const d = node.declaration;
+          if ((d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') && d.id) {
+            locals.set('default', d.id.name);
+            edits.push({ start: node.start, end: d.start, text: '' });
+          } else if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') {
+            // Anonymous: its name is "default", and a function is hoisted.
+            locals.set('default', '__h5box_default');
+            const keyword = d.type === 'FunctionDeclaration' ? 'var' : 'const';
+            edits.push({ start: node.start, end: d.start, text: `${keyword} __h5box_default = { default: ` });
+            edits.push({ start: d.end, end: d.end, text: ' }.default;' });
+          } else {
+            locals.set('default', '__h5box_default');
+            edits.push({ start: node.start, end: d.start, text: 'const __h5box_default = (' });
+            edits.push({ start: d.end, end: node.end, text: ');' });
+          }
+          break;
+        }
+        case 'ExportAllDeclaration': {
+          const r = requestIndex(node.source.value, attributesOf(node));
+          if (node.exported) indirect.set(nameOf(node.exported), [r, '*']);
+          else stars.push(r);
+          edits.push({ start: node.start, end: node.end, text: '' });
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    let hasTopLevelAwait = false;
+    walk().recursive(ast, null, {
+      Function() {},
+      AwaitExpression() {
+        hasTopLevelAwait = true;
+      },
+      ForOfStatement(n: AnyObject, _s: unknown, c: (n: AnyObject) => void) {
+        if (n.await) hasTopLevelAwait = true;
+        c(n.right);
+        c(n.body);
+      },
+    });
+    const getters = [...locals].map(([name, local]) => `${JSON.stringify(name)}: () => ${local}`).join(', ');
+    const prologue = `'use strict';${head.join('')}__h5box_export({${getters}});`;
+    const body = `${prologue}${apply(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits)}\n//# sourceURL=${url}`;
+    return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
+  }
+
+  class ModuleWrap {
+    [key: string | symbol]: any;
+    readonly url: string;
+    private status = kUninstantiated;
+    private error: unknown = undefined;
+    private readonly shape: ModuleShape | null;
+    private readonly run: ((...args: unknown[]) => unknown) | null = null;
+    private readonly syntheticNames: string[] | null = null;
+    private readonly steps: (() => void) | null = null;
+    private readonly values = new Map<string, () => unknown>();
+    private deps: ModuleWrap[] = [];
+    private namespace: AnyObject | null = null;
+    private evaluation: Promise<void> | null = null;
+    readonly hasTopLevelAwait: boolean;
+    sourceMapURL: string | undefined;
+    sourceURL: string | undefined;
+
+    constructor(url: string, _context: unknown, source: string | string[], stepsOrLine?: unknown, _col?: unknown, hostDefinedOption?: unknown) {
+      this.url = url;
+      if (Array.isArray(source)) {
+        this.shape = null;
+        this.syntheticNames = source;
+        this.steps = stepsOrLine as () => void;
+        this.hasTopLevelAwait = false;
+        return;
+      }
+      this.shape = transform(source, url, hostDefinedOption ?? rt.symbols.source_text_module_default_hdo);
+      this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
+      this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
+      const kind = this.hasTopLevelAwait ? 'async function' : 'function';
+      this.run = (0, eval)(`(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${this.shape.body}\n})`);
+      this[rt.privateSymbols.host_defined_option_symbol] = hostDefinedOption;
+    }
+
+    getModuleRequests(): ModuleShape['requests'] {
+      return this.shape ? this.shape.requests : [];
+    }
+
+    link(modules: ModuleWrap[]): void {
+      this.deps = modules;
+    }
+
+    /** The names a module exports, star exports included (null for an ambiguous name). */
+    private exportNames(seen = new Set<ModuleWrap>()): Set<string> {
+      if (this.syntheticNames) return new Set(this.syntheticNames);
+      const names = new Set<string>([...this.shape!.locals.keys(), ...this.shape!.indirect.keys()]);
+      if (seen.has(this)) return names;
+      seen.add(this);
+      for (const r of this.shape!.stars) for (const n of this.deps[r].exportNames(seen)) if (n !== 'default') names.add(n);
+      return names;
+    }
+
+    /** Where export `name` of this module lives: a getter. */
+    resolveExport(name: string, seen = new Set<ModuleWrap>()): (() => unknown) | null {
+      if (seen.has(this)) return null;
+      seen.add(this);
+      if (this.syntheticNames) return this.syntheticNames.includes(name) ? () => this.values.get(name)?.() : null;
+      if (this.shape!.locals.has(name)) return () => this.values.get(name)?.();
+      const ind = this.shape!.indirect.get(name);
+      if (ind) {
+        const dep = this.deps[ind[0]];
+        if (ind[1] === '*') return () => dep.getNamespace();
+        return dep.resolveExport(ind[1], seen);
+      }
+      if (name === 'default') return null;
+      for (const r of this.shape!.stars) {
+        const found = this.deps[r].resolveExport(name, seen);
+        if (found) return found;
+      }
+      return null;
+    }
+
+    instantiate(): void {
+      if (this.status >= kInstantiating) return;
+      this.status = kInstantiating;
+      try {
+        for (const dep of this.deps) dep.instantiate();
+        if (this.shape) {
+          for (const imp of this.shape.imports) {
+            const dep = this.deps[imp.request];
+            if (!dep.resolveExport(imp.name)) {
+              throw new SyntaxError(`The requested module '${this.shape.requests[imp.request].specifier}' does not provide an export named '${imp.name}'`);
+            }
+          }
+        }
+        const ns: AnyObject = Object.create(null);
+        for (const name of [...this.exportNames()].sort()) {
+          const get = this.resolveExport(name);
+          if (get) Object.defineProperty(ns, name, { enumerable: true, get });
+        }
+        Object.defineProperty(ns, Symbol.toStringTag, { value: 'Module' });
+        this.namespace = Object.preventExtensions(ns);
+        this.status = kInstantiated;
+      } catch (err) {
+        this.status = kUninstantiated;
+        throw err;
+      }
+    }
+
+    get hasAsyncGraph(): boolean {
+      const seen = new Set<ModuleWrap>();
+      const visit = (m: ModuleWrap): boolean => {
+        if (seen.has(m)) return false;
+        seen.add(m);
+        return m.hasTopLevelAwait || m.deps.some(visit);
+      };
+      return visit(this);
+    }
+
+    private body(): unknown {
+      if (this.steps) {
+        this.steps.call(this);
+        return undefined;
+      }
+      const meta: AnyObject = Object.create(null);
+      if (this.url.startsWith('file:')) {
+        const filename = decodeURIComponent(new rt.host.URL(this.url).pathname);
+        Object.assign(meta, { url: this.url, filename, dirname: filename.replace(/\/[^/]*$/, '') || '/' });
+      } else {
+        meta.url = this.url;
+      }
+      meta.resolve = (specifier: string) =>
+        rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader().resolveSync(specifier, this.url, {}).url;
+      const run = this.run!;
+      return run(
+        this.deps.map((d) => d.getNamespace()),
+        (getters: Record<string, () => unknown>) => {
+          for (const [name, get] of Object.entries(getters)) this.values.set(name, get);
+        },
+        meta,
+      );
+    }
+
+    /** Runs the graph: dependencies first, each module once. */
+    private evaluateGraph(): Promise<void> | void {
+      if (this.status >= kEvaluating) {
+        if (this.status === kErrored) throw this.error;
+        return this.evaluation ?? undefined;
+      }
+      this.status = kEvaluating;
+      const fail = (err: unknown): never => {
+        this.status = kErrored;
+        this.error = err;
+        throw err;
+      };
+      try {
+        const pending: Promise<void>[] = [];
+        for (const dep of this.deps) {
+          const p = dep.evaluateGraph();
+          if (p) pending.push(p);
+        }
+        const finish = (): Promise<void> | void => {
+          const r = this.body();
+          if (r instanceof Promise) {
+            return r.then(
+              () => {
+                this.status = kEvaluated;
+              },
+              fail,
+            );
+          }
+          this.status = kEvaluated;
+          return undefined;
+        };
+        if (pending.length === 0) {
+          const r = finish();
+          if (r) this.evaluation = r;
+          return r;
+        }
+        this.evaluation = Promise.all(pending).then(finish, fail);
+        return this.evaluation;
+      } catch (err) {
+        return fail(err);
+      }
+    }
+
+    evaluate(): Promise<void> {
+      try {
+        return Promise.resolve(this.evaluateGraph());
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+
+    evaluateSync(): AnyObject {
+      if (this.hasAsyncGraph) {
+        const { ERR_REQUIRE_ASYNC_MODULE } = rt.require('internal/errors').codes;
+        throw new ERR_REQUIRE_ASYNC_MODULE(this.url);
+      }
+      this.evaluateGraph();
+      return this.getNamespace();
+    }
+
+    getNamespace(): AnyObject {
+      if (!this.namespace) this.instantiate();
+      return this.namespace!;
+    }
+
+    getStatus(): number {
+      return this.status;
+    }
+
+    getError(): unknown {
+      return this.error;
+    }
+
+    setExport(name: string, value: unknown): void {
+      this.values.set(name, () => value);
+    }
+
+    getModuleSourceObject(): never {
+      throw new Error('Source phase imports are not supported by this runtime');
+    }
+  }
+
+  return {
+    ModuleWrap,
+    kUninstantiated,
+    kInstantiating,
+    kInstantiated,
+    kEvaluating,
+    kEvaluated,
+    kErrored,
+    kSourcePhase: 1,
+    kEvaluationPhase,
+    kDeferPhase: 2,
+    setImportModuleDynamicallyCallback(fn: typeof importDynamically) {
+      importDynamically = fn;
+    },
+    setInitializeImportMetaObjectCallback() {},
+    setImportMetaResolveInitializer() {},
+    createRequiredModuleFacade(wrap: ModuleWrap) {
+      return wrap.getNamespace();
+    },
+    throwIfPromiseRejected() {},
+    /** A script's or CommonJS module's source with its import() calls rewritten (see above). */
+    rewriteDynamicImport(src: string, referrer: string, symbol: unknown): string {
+      if (!DYNAMIC_IMPORT.test(src)) return src;
+      let ast: AnyObject;
+      try {
+        ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+      } catch {
+        return src; // The engine reports the syntax error.
+      }
+      const edits = importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal);
+      return edits.length ? apply(src, edits.filter((e) => e.text !== '__h5box_meta')) : src;
+    },
+  };
+}
+
+function collectPattern(p: AnyObject, out: string[]): void {
+  switch (p.type) {
+    case 'Identifier':
+      out.push(p.name);
+      break;
+    case 'ObjectPattern':
+      for (const prop of p.properties) collectPattern(prop.type === 'RestElement' ? prop.argument : prop.value, out);
+      break;
+    case 'ArrayPattern':
+      for (const e of p.elements) if (e) collectPattern(e, out);
+      break;
+    case 'RestElement':
+      collectPattern(p.argument, out);
+      break;
+    case 'AssignmentPattern':
+      collectPattern(p.left, out);
+      break;
+  }
+}

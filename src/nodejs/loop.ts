@@ -1,0 +1,321 @@
+// The event loop: libuv's phases, over kernel calls.
+//
+//   timers -> pending callbacks -> poll (epoll, signals) -> check (immediates) -> close callbacks
+//
+// It runs while something keeps it alive: an active handle that is
+// referenced, a request in flight, a referenced timer or immediate, or host
+// work the runtime waits for (WebAssembly compilation). The poll phase waits
+// in the kernel with wait_events, asynchronously (sys.ts): the worker's own
+// event loop keeps running, and any state change made meanwhile (a timer, a
+// callback, a watched descriptor) cancels the wait.
+//
+// JavaScript cannot run the microtask queue synchronously (V8's
+// PerformMicrotaskCheckpoint has no JavaScript equivalent), so promise jobs
+// run when the loop yields to the host, at the end of every phase in which
+// JavaScript ran; nextTick callbacks still run after every callback. Node
+// runs promise jobs after every callback too: here those of one timer
+// callback run after the other timers due at the same time.
+
+import * as A from '../shared/abi.ts';
+import { E } from '../shared/errno.ts';
+import { K } from '../shared/kcalls.ts';
+import type { Host } from './host.ts';
+import type { Sys } from './sys.ts';
+
+/** Something a watched descriptor reports to. */
+export type ReadyCallback = (revents: number) => void;
+
+/** Placeholder handler for signals the runtime catches (any value but SIG_DFL and SIG_IGN). */
+const CAUGHT = 1;
+const MAX_EVENTS = 256;
+
+interface Watch {
+  events: number;
+  cb: ReadyCallback;
+}
+
+export interface LoopHooks {
+  /** Runs a callback into JavaScript and reports what it throws (Node's MakeCallback). */
+  call(fn: () => void): void;
+  /** Runs process.nextTick callbacks and pending rejection reports. */
+  ticks(): void;
+  /** True when ticks() has something to do. */
+  ticksPending(): boolean;
+  /** Before the loop would stop: emits 'beforeExit'. */
+  beforeExit(): void;
+}
+
+export class Loop {
+  private readonly sys: Sys;
+  private readonly host: Host;
+  private readonly epfd: number;
+  private readonly start: number;
+  hooks!: LoopHooks;
+
+  /** Loop time (uv_now): milliseconds, updated once per iteration. */
+  now = 0;
+  /** Referenced active handles and requests. */
+  private refs = 0;
+  private readonly watches = new Map<number, Watch>();
+  private readonly pending: (() => void)[] = [];
+  private readonly closing: (() => void)[] = [];
+  private readonly signals = new Map<number, Set<(signo: number) => void>>();
+  private readonly takenSignals: number[] = [];
+  private waiting = false;
+
+  // Node's timers (one libuv timer) and immediates (a check handle).
+  private timerDue: number | null = null;
+  /** Whether a referenced timer is pending (unreferenced at start, as Node's timer handle). */
+  private timerRef = false;
+  private immediateRef = false;
+  processTimers: ((now: number) => number) | null = null;
+  processImmediate: (() => void) | null = null;
+  /** Node's immediateInfo (timers binding): [kCount, kRefCount, kHasOutstanding]. */
+  readonly immediateInfo = new Uint32Array(3);
+
+  constructor(sys: Sys, host: Host) {
+    this.sys = sys;
+    this.host = host;
+    this.start = host.now();
+    this.epfd = sys.n(K.epoll_create, A.EPOLL_CLOEXEC);
+    if (this.epfd < 0) throw new Error(`epoll_create: ${this.epfd}`);
+    // Writes to a closed pipe or socket fail with EPIPE instead (node.cc ignores SIGPIPE at startup).
+    sys.call(K.sigaction, A.SIG.PIPE, { handler: A.SIG_IGN, flags: 0, mask: 0n, restorer: 0 });
+    this.updateTime();
+  }
+
+  updateTime(): void {
+    this.now = Math.floor(this.host.now() - this.start);
+  }
+
+  /** Something the poll phase would not notice changed while it waits. */
+  wake(): void {
+    if (this.waiting) this.sys.cancelWait();
+  }
+
+  // --- references ---------------------------------------------------------------------
+
+  ref(): void {
+    this.refs++;
+  }
+
+  unref(): void {
+    this.refs--;
+  }
+
+  /** Keeps the loop alive until `promise` settles (host work, such as WebAssembly compilation). */
+  hold<T>(promise: Promise<T>): Promise<T> {
+    this.ref();
+    const done = (): void => {
+      this.unref();
+      this.wake();
+    };
+    promise.then(done, done);
+    return promise;
+  }
+
+  private alive(): boolean {
+    return (
+      this.refs > 0 ||
+      (this.timerDue !== null && this.timerRef) ||
+      (this.immediateRef && this.immediateInfo[0] > 0) ||
+      this.pending.length > 0 ||
+      this.closing.length > 0 ||
+      this.takenSignals.length > 0
+    );
+  }
+
+  // --- timers and immediates ----------------------------------------------------------
+
+  scheduleTimer(ms: number): void {
+    this.timerDue = this.now + Math.max(1, ms);
+    this.wake();
+  }
+
+  toggleTimerRef(on: boolean): void {
+    this.timerRef = on;
+  }
+
+  toggleImmediateRef(on: boolean): void {
+    this.immediateRef = on;
+    if (on) this.wake();
+  }
+
+  private runTimers(): void {
+    if (this.timerDue === null || this.timerDue > this.now || !this.processTimers) return;
+    this.timerDue = null;
+    // As Environment::RunTimers: when a callback throws (reported to 'uncaughtException'), the other due timers still run.
+    let next: number | null = null;
+    while (next === null) {
+      this.invoke(() => {
+        next = this.processTimers!(this.now);
+      });
+    }
+    // 0: no timers left; otherwise the next expiry, negative when no timer left is referenced.
+    if (next === 0) {
+      this.timerRef = false;
+    } else {
+      this.timerDue = Math.abs(next);
+      this.timerRef = next > 0;
+    }
+  }
+
+  // --- callbacks ------------------------------------------------------------------------
+
+  /** Runs `cb` in the next pending phase; the loop stays alive until then. */
+  defer(cb: () => void): void {
+    this.pending.push(cb);
+    this.wake();
+  }
+
+  /** Runs `cb` in the close phase (a handle's close callback). */
+  closed(cb: () => void): void {
+    this.closing.push(cb);
+    this.wake();
+  }
+
+  // --- descriptors -------------------------------------------------------------------------
+
+  /** Calls `cb` while `fd` is ready for `events` (level-triggered); events 0 stops watching. */
+  watch(fd: number, events: number, cb: ReadyCallback): void {
+    const old = this.watches.get(fd);
+    if (events === 0) {
+      if (old) {
+        this.watches.delete(fd);
+        this.sys.call(K.epoll_ctl, this.epfd, A.EPOLL_CTL_DEL, fd, 0, 0n);
+      }
+      return;
+    }
+    if (old && old.events === events) {
+      old.cb = cb;
+      return;
+    }
+    const op = old ? A.EPOLL_CTL_MOD : A.EPOLL_CTL_ADD;
+    const r = this.sys.n(K.epoll_ctl, this.epfd, op, fd, events, BigInt(fd));
+    if (r < 0) throw new Error(`epoll_ctl(${fd}): ${r}`);
+    this.watches.set(fd, { events, cb });
+    this.wake();
+  }
+
+  // --- signals -------------------------------------------------------------------------------
+
+  /** Catches `signo` while at least one callback wants it. */
+  watchSignal(signo: number, cb: (signo: number) => void): number {
+    let set = this.signals.get(signo);
+    if (!set) {
+      const r = this.sys.call(K.sigaction, signo, { handler: CAUGHT, flags: A.SA_RESTART, mask: 0n, restorer: 0 });
+      if (typeof r === 'number' && r < 0) return r;
+      set = new Set();
+      this.signals.set(signo, set);
+    }
+    set.add(cb);
+    return 0;
+  }
+
+  unwatchSignal(signo: number, cb: (signo: number) => void): void {
+    const set = this.signals.get(signo);
+    if (!set || !set.delete(cb) || set.size > 0) return;
+    this.signals.delete(signo);
+    const handler = signo === A.SIG.PIPE ? A.SIG_IGN : A.SIG_DFL;
+    this.sys.call(K.sigaction, signo, { handler, flags: 0, mask: 0n, restorer: 0 });
+  }
+
+  /**
+   * Takes the signals pending for this thread. The kernel has carried out
+   * default actions already; the caught ones are dispatched by the loop.
+   */
+  takeSignals(): void {
+    for (;;) {
+      const r = this.sys.call(K.sig_take);
+      if (r === null || typeof r !== 'object') break;
+      const s = r as { signo: number; oldMask: bigint };
+      this.sys.call(K.sig_done, s.oldMask);
+      this.takenSignals.push(s.signo);
+    }
+  }
+
+  private dispatchSignals(): void {
+    if (this.sys.signalPending()) this.takeSignals();
+    while (this.takenSignals.length > 0) {
+      const signo = this.takenSignals.shift()!;
+      for (const cb of [...(this.signals.get(signo) ?? [])]) this.invoke(() => cb(signo));
+    }
+  }
+
+  // --- running ----------------------------------------------------------------------------------
+
+  /** Whether JavaScript ran since the last drain (it may have queued promise jobs). */
+  private ran = false;
+
+  private invoke(fn: () => void): void {
+    this.ran = true;
+    this.hooks.call(fn);
+  }
+
+  /** Lets promise jobs run and runs nextTick callbacks until neither has anything left. */
+  private async drain(): Promise<void> {
+    while (this.ran || this.hooks.ticksPending()) {
+      this.ran = false;
+      if (this.hooks.ticksPending()) this.invoke(this.hooks.ticks);
+      await this.host.macrotask();
+    }
+  }
+
+  private pollTimeout(): number {
+    if (!this.alive()) return 0;
+    if (this.pending.length > 0 || this.closing.length > 0 || this.takenSignals.length > 0) return 0;
+    if (this.immediateRef && this.immediateInfo[0] > 0) return 0;
+    if (this.sys.signalPending()) return 0;
+    if (this.timerDue === null) return -1;
+    this.updateTime();
+    return Math.max(0, this.timerDue - this.now);
+  }
+
+  private async poll(): Promise<void> {
+    const timeout = this.pollTimeout();
+    let r;
+    if (timeout === 0) {
+      // Nothing to wait for: a synchronous look costs no trip through the host's task queue.
+      r = this.sys.call(K.epoll_wait, this.epfd, MAX_EVENTS, 0, null);
+    } else {
+      this.waiting = true;
+      r = await this.sys.waitEvents(this.epfd, MAX_EVENTS, timeout);
+      this.waiting = false;
+    }
+    this.updateTime();
+    if (r === -E.INTR || this.sys.signalPending()) this.dispatchSignals();
+    if (!Array.isArray(r)) return;
+    for (const ev of r as { events: number; data: bigint }[]) {
+      const w = this.watches.get(Number(ev.data));
+      if (w) this.invoke(() => w.cb(ev.events));
+    }
+  }
+
+  /** Runs until nothing keeps the loop alive. */
+  async run(): Promise<void> {
+    this.ran = true;
+    await this.drain();
+    for (;;) {
+      if (!this.alive()) {
+        this.invoke(() => this.hooks.beforeExit());
+        await this.drain();
+        if (!this.alive()) return;
+      }
+      this.updateTime();
+      this.runTimers();
+      await this.drain();
+      for (const cb of this.pending.splice(0)) this.invoke(cb);
+      await this.drain();
+      await this.poll();
+      await this.drain();
+      if (this.immediateInfo[0] > 0 && this.processImmediate) {
+        // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
+        do this.invoke(this.processImmediate);
+        while (this.immediateInfo[2] !== 0);
+      }
+      await this.drain();
+      for (const cb of this.closing.splice(0)) this.invoke(cb);
+      await this.drain();
+    }
+  }
+}

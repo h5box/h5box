@@ -30,6 +30,10 @@ export const CH_RES_LEN = 3;
 /** Non-zero while the thread has deliverable signals pending. Also the wait
  *  word for interruptible sleeps performed locally by the process side. */
 export const CH_SIGNAL = 4;
+// --- nodejs (begin) ---
+/** Set by the process side to cancel its wait_events call in progress (sys/spawn.ts). */
+export const CH_CANCEL = 15;
+// --- nodejs (end) ---
 
 export const ST_IDLE = 0;
 export const ST_REQUEST = 1;

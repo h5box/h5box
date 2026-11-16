@@ -1,0 +1,103 @@
+// What the runtime takes from the worker's host (a browser or Node.js) before
+// the program starts: a few web-standard primitives, captured first, after
+// which every global the host defines beyond ECMAScript is removed. Node's
+// bootstrap then defines its own globals (process, Buffer, timers, console,
+// URL, ...), so a program sees the box's Node.js and nothing of the host's.
+
+/** Globals that are part of the language (ECMAScript, Intl, WebAssembly): they stay. */
+const LANGUAGE_GLOBALS = new Set([
+  'globalThis', 'Infinity', 'NaN', 'undefined', 'eval', 'isFinite', 'isNaN', 'parseFloat', 'parseInt',
+  'decodeURI', 'decodeURIComponent', 'encodeURI', 'encodeURIComponent', 'escape', 'unescape',
+  'Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'BigInt', 'Date', 'RegExp',
+  'Promise', 'Proxy', 'Reflect', 'JSON', 'Math', 'Atomics', 'Intl', 'WebAssembly', 'Iterator',
+  'Error', 'AggregateError', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError',
+  'URIError', 'SuppressedError', 'DisposableStack', 'AsyncDisposableStack',
+  'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray',
+  'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array',
+  'Float64Array', 'BigInt64Array', 'BigUint64Array',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'FinalizationRegistry',
+]);
+
+export interface Host {
+  /** Milliseconds since `timeOrigin` (performance.now()). */
+  now(): number;
+  readonly timeOrigin: number;
+  /** The JavaScript heap, where the host tells (Chromium's performance.memory); null elsewhere. */
+  heap(): { used: number; total: number; limit: number } | null;
+  getRandomValues<T extends ArrayBufferView>(array: T): T;
+  queueMicrotask(cb: () => void): void;
+  /** Resolves in a new host task: by then every microtask queued before has run. */
+  macrotask(): Promise<void>;
+  /** Calls `handler` for promises rejected without a handler, and when one gets a handler late. */
+  onRejection(handler: (type: 'unhandled' | 'handled', promise: Promise<unknown>, reason: unknown) => void): void;
+  structuredClone<T>(value: T, options?: { transfer?: Transferable[] }): T;
+  readonly TextDecoder: typeof TextDecoder;
+  readonly TextEncoder: typeof TextEncoder;
+  readonly URL: typeof URL;
+}
+
+interface NodeHostProcess {
+  on(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+/** One channel, one queue of callbacks: a hop costs one message. */
+function channelHop(MessageChannelCtor: typeof MessageChannel): (cb: () => void) => void {
+  const channel = new MessageChannelCtor();
+  const hops: (() => void)[] = [];
+  channel.port1.onmessage = () => hops.shift()?.();
+  return (cb) => {
+    hops.push(cb);
+    channel.port2.postMessage(null);
+  };
+}
+
+/** Captures what the runtime needs from the host, then removes the host's globals. */
+export function takeHost(): Host {
+  const g = globalThis as Record<string, any>;
+  const perf = g.performance as Performance;
+  const crypto = g.crypto as Crypto;
+  const hostQueueMicrotask = g.queueMicrotask as (cb: () => void) => void;
+  // A new host task. Under Node.js (the tests) its setImmediate: a MessagePort
+  // there would load the host's own undici for its first message event.
+  const hop = typeof g.setImmediate === 'function' ? (g.setImmediate as (cb: () => void) => void) : channelHop(g.MessageChannel);
+  const hostProcess = (typeof g.process === 'object' ? g.process : null) as NodeHostProcess | null;
+  const addEventListener = typeof g.addEventListener === 'function' ? (g.addEventListener as typeof globalThis.addEventListener).bind(g) : null;
+
+  const host: Host = {
+    now: () => perf.now(),
+    timeOrigin: perf.timeOrigin,
+    heap() {
+      const m = (perf as unknown as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+      return m ? { used: m.usedJSHeapSize, total: m.totalJSHeapSize, limit: m.jsHeapSizeLimit } : null;
+    },
+    getRandomValues: (array) => crypto.getRandomValues(array as unknown as Uint8Array<ArrayBuffer>) as unknown as typeof array,
+    queueMicrotask: (cb) => hostQueueMicrotask(cb),
+    macrotask: () => new Promise<void>((resolve) => hop(resolve)),
+    onRejection(handler) {
+      if (hostProcess) {
+        hostProcess.on('unhandledRejection', (reason, promise) => handler('unhandled', promise as Promise<unknown>, reason));
+        hostProcess.on('rejectionHandled', (promise) => handler('handled', promise as Promise<unknown>, undefined));
+      } else if (addEventListener) {
+        addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => {
+          e.preventDefault();
+          handler('unhandled', e.promise, e.reason);
+        });
+        addEventListener('rejectionhandled', (e: PromiseRejectionEvent) => handler('handled', e.promise, e.reason));
+      }
+    },
+    structuredClone: g.structuredClone,
+    TextDecoder: g.TextDecoder,
+    TextEncoder: g.TextEncoder,
+    URL: g.URL,
+  };
+
+  for (const name of Object.getOwnPropertyNames(g)) {
+    if (LANGUAGE_GLOBALS.has(name)) continue;
+    try {
+      delete g[name];
+    } catch {
+      // Non-configurable: nothing to do.
+    }
+  }
+  return host;
+}

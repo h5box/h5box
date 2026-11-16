@@ -272,3 +272,106 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 **测试**：`tests/programs/spin.c`（无 libc）在自旋循环里测 handler（并报延迟）、`setitimer` 和 `alarm` 的时间、从 handler `siglongjmp` 出来（带与不带信号掩码）、SIGSTOP/SIGTSTP 停住自旋的子进程和 SIGCONT 恢复（`waitpid(WUNTRACED)`、`WCONTINUED`）、`tgkill` 给自旋的线程而另一个线程在睡、进程级信号由没阻塞它的自旋线程取走、fork 之后和 execve 之后的自旋子进程；`tests/integration/sigpoll.test.ts` 跑它，原地升级 `musl-hello.wasm`（唯一不带检查提交的程序）并运行，在终端上测程序捕获 ^C，有 `demo/apps` 时测 Lua 的 ^C 和 BusyBox ash、bash 的 ^C、^Z、`fg`、`timeout`；浏览器步骤 `tests/e2e/steps/50-signal-poll.mjs` 在演示页的终端上做同样的事。
 
 **限制**：检查只在循环头，不含循环的一长段代码（以及单条耗时的 `memory.copy`、`memory.fill`）执行完才会收到信号，但这样的代码很快就会结束或进入循环。信号字的那页和其他匿名映射一样在程序的地址空间里，程序自己 `munmap` 它或用 `MAP_FIXED` 盖住它时，内核仍会往那里写一个字节。
+
+## Node.js（原型）
+
+一个限时的探索，目的是弄清楚在 box 里提供 Node.js 要花多少功夫、走哪条路。结论在本节末尾。代码标为实验性：`src/nodejs/`（运行时）、`tools/nodejs/`（构建与 Node 自带测试的运行器），产物 `demo/apps/node.jsexe` 不入库。
+
+### 设计
+
+**做法**：用户的 JavaScript 跑在浏览器自己的引擎上（JIT），就在进程 Worker 里；Node 的内置模块直接用 Node 自己的 JavaScript 部分（发布版源码里的 `lib/`，MIT，不改一行），我们只实现它下面的 `internalBinding()`（`fs`、`tcp_wrap`、`stream_wrap`、`process_wrap`、`timers`……），全部落到 h5box 的内核调用上。这也是 Node 自己的分层：`lib/` 之下本来就是 C++ 绑定和 libuv，这里换成 TypeScript 和内核。
+
+**JavaScript 可执行文件**（`src/kernel/loader.ts`）：首行 `//h5box:jsexe 1` 的文本文件，其余是一个函数体，Worker 用一个参数（启动上下文：通道、门铃、pid、argv、env）调用它（`src/runtime/script.ts`）。加载器按 inode 缓存源码；这种镜像没有 Wasm 模块，也没有线性内存，内核不为它分配内存（`allocMemory` 返回 null，fork 返回 `ENOSYS`）。`/usr/bin/node` 就是这样一个文件，和其他程序一样在镜像里、第一次 exec 时才按需读出，`process.worker.js` 只多了几十行；不跑 node 的 Worker 既不下载也不求值它。`node x.js`、`box.run('/usr/bin/node', …)`、`#!/usr/bin/env node`、shell 里 fork+exec 都走同一条 exec 路径。
+
+**构建**（`tools/nodejs/build.mjs`）：取固定版本的 Node.js 源码包（v26.13.1，当前的 Active LTS，sha256 校验，缓存在 `node_modules/.cache/h5box-nodejs`），把 `lib/` 和 `deps/` 里的 acorn、minimatch、undici 共 431 个内置模块各自包成 `module.exports = function (exports, require, module, process, internalBinding, primordials) {…}`，用 esbuild 降级引擎可能缺的语法（`using` 声明），作为字符串放进包里，按需编译（`new Function`），没用到的模块只占字节不占解析时间。系统常量（errno、信号、open 标志、zlib、http2 的常量）取自构建机上的 Node，要求构建机是 Linux，和 box 一致。
+
+**没有线性内存的进程**：内核调用本来就与 ABI 无关，参数和结果是值（`shared/codec.ts`），字节就是 `Uint8Array`，所以 `read`、`write`、`recvfrom` 等原样可用，不需要新的搬字节调用（`src/nodejs/sys.ts`）。新增两个 kcall（`src/kernel/sys/spawn.ts`，号段 230–259）：
+
+- `spawn`（230）：posix_spawn。JS 进程不能 fork，子进程的描述符表由调用者直接给出（子进程第 i 号描述符 = 父进程的哪一个，或 -1），另有工作目录、进程组（沿用 / 新建 / 加入）、新会话（`detached`）、uid/gid；子进程的信号全部是默认处置、不屏蔽，与 libuv 一致。PATH 查找在运行时里做（execvp 的语义）。
+- `wait_events`（231）：可取消的 epoll_wait，见下。
+
+两者都不是 Linux 系统调用，WALI 程序不会导入它们，所以没有 WALI 适配。
+
+**事件循环**（`src/nodejs/loop.ts`）：libuv 的各阶段（timers → pending → poll → check → close），Node 的 timers、immediates、nextTick 照它们的约定接在上面（`timers`、`task_queue` 绑定）。空闲时在内核里等事件，**用 `Atomics.waitAsync` 而不是 `Atomics.wait`**：同步阻塞会冻住 Worker 自己的事件循环，宿主异步完成的东西就永远完成不了——`WebAssembly.compile/instantiate`（undici 自带的 HTTP 解析器和很多 npm 包都用）和其他宿主异步 API。等待期间如果有代码要做同步调用（例如 WebAssembly 编译完成后的回调写文件），它把通道头的 `CH_CANCEL` 置位、通知内核，wait_events 立即返回已就绪的事件，结果留给事件循环，然后照常发同步调用（`Sys.call`）。新的定时器、immediate、nextTick、要监视的描述符同样会取消等待。等待超时为 0 时直接同步问一次，省一次宿主任务队列的往返。微任务：JavaScript 没有同步排空微任务队列的办法（Node 在 C++ 里调 V8 的 `PerformMicrotaskCheckpoint`），所以 `runMicrotasks()` 是空操作，每个阶段之后让出一次宿主任务（浏览器里是 MessageChannel，Node.js 宿主下是它的 `setImmediate`），promise 任务在那时跑，再跑 nextTick 队列，直到两者都空；差别是同一阶段多个回调之间的 promise 任务推迟到阶段末尾。回调抛出的异常走 Node 自己的 `process._fatalException`，被 `uncaughtException` 接住后同一阶段剩下的定时器和 immediate 照常执行（同 `Environment::RunTimers`、`CheckImmediate`）。信号：运行时用占位处置（非 DFL/IGN）接住要处理的信号，`wait_events` 被 EINTR 打断后 `sig_take` 取出、交给 `process.on('SIGINT')` 等；默认动作（终止、停止）仍由内核执行，所以死循环的 node 照样能被 ^C 杀掉。同步调用遇到 EINTR 先取走信号再重试（SA_RESTART，与 libuv 相同）。子进程退出靠 SIGCHLD + `wait4(WNOHANG)`。
+
+**流与网络**（`bindings/stream.ts`）：TCP、UNIX socket、管道、TTY 都是 epoll 上的描述符：可读时读，写时先直接写，写不完的在可写时续写，完成后在 pending 阶段回调。运行时自己创建的 socket 是非阻塞的；继承来的 stdio 共享打开文件描述，不改它的标志：只在就绪后读，写则阻塞（POSIX 上 Node 的 stdout/stderr 本来就是同步的）。HTTP 解析器（`bindings/http_parser.ts`）用 JavaScript 实现 llhttp 的接口（请求/响应、Content-Length、chunked 与 trailer、读到连接关闭、upgrade/CONNECT、keep-alive、流水线），`http.createServer` 经 Portal 可达，`http.get`、`fetch()`（Node 自带的 undici）经出站网络可达外部服务器。`dns.lookup` 依次查字面地址、`/etc/hosts`、`/etc/resolv.conf` 里的服务器（box 的 10.0.2.3）。
+
+**ES 模块**（`bindings/esm.ts`）：JavaScript 不能从源码造模块记录、再链接到别的记录，所以 `module_wrap` 绑定用 acorn（Node 自带的那份）把每个模块改写成一个函数：参数是依赖的命名空间对象，导出用 getter 登记，模块按依赖顺序调用，有顶层 await 的是 async 函数。解析、格式判断、CommonJS 互操作、`require(esm)`、`import.meta`、入口都由 Node 自己的 ESM 加载器驱动，和驱动 V8 时一样。差异：导入的名字在模块开始执行时复制（命名空间导入是活的），所以循环依赖可能看到尚未执行的值；CommonJS 的导出名用正则近似 cjs-module-lexer。所有编译的源码里的动态 `import()` 都被改写成 `__h5box_import(引用者, …)`：否则引擎会用宿主自己的加载器解析它——在 Node.js 宿主下那就是宿主的 Node，能 `import('fs')` 拿到宿主的文件系统（原型中途就踩到了：npm 的 `import('chalk')` 去了宿主）。
+
+**与宿主隔离**（`src/nodejs/host.ts`）：启动时先取下需要的几样 Web 标准原语（`performance.now`、`crypto.getRandomValues`、`queueMicrotask`、`MessageChannel`、`structuredClone`、`TextEncoder/Decoder`、`URL`、未处理拒绝的通知），然后删掉全局对象上 ECMAScript 以外的所有属性，Node 的 bootstrap 再定义自己的 `process`、`Buffer`、定时器、`console`、`URL`、`fetch`……。Node.js 宿主下（集成测试，每个进程是一个 `worker_threads` Worker）程序看不到宿主的 `process`、`require`、内置模块和文件系统，集成测试检查这一点。
+
+**引擎差异**：Node 测试用的 Node 22（V8 12.4）没有 `Float16Array`，给 primordials 一个占位类；`using` 由构建降级。错误栈经 `Error.prepareStackTrace` 由 Node 自己格式化；CommonJS 模块第一行的列号多了包装函数的长度。
+
+### 能做什么
+
+`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 消息）、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip，经 pako）、`crypto` 的一部分（哈希、HMAC、PBKDF2、随机数、`randomUUID`、`timingSafeEqual`，经 @noble/hashes）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
+
+### 证据
+
+**Node 自己的测试**（`node tools/nodejs/run-node-tests.mjs --areas <领域>`，v26.13.1 的 `test/parallel` 里名字以这 12 个领域开头的全部测试，BusyBox 系统，每个测试一个 node 进程，30 秒超时，Node.js 宿主；通过率不算跳过的）：
+
+| 领域 | 通过 | 失败 | 跳过 | 通过率 | 主要失败原因 |
+|---|---|---|---|---|---|
+| path | 16 | 0 | 1 | 100% | |
+| events | 8 | 0 | 0 | 100% | |
+| url | 13 | 2 | 0 | 87% | Windows 路径的校验、一处废弃警告 |
+| timers | 52 | 7 | 0 | 88% | V8 调试开关（`%` 内建语法、`--expose-gc`）；promise 化定时器在子进程里的输出；一个 immediate 计数测试超时 |
+| buffer | 56 | 13 | 3 | 81% | `%` 内建语法（3）；`Buffer()` 废弃警告“调用者在不在 node_modules 里”的判断（3）；`MessageChannel` 转移 |
+| util | 21 | 11 | 2 | 66% | `util.inspect` 看不到 V8 内部（Proxy、Promise 状态、模块命名空间）；宿主 V8 的正则（重复命名组）；SIGINT watchdog |
+| stream | 204 | 24 | 0 | 89% | Brotli（5）；测试文件里的 `using`（宿主 V8，4）；JSStream（3）；`Blob`；`--expose-gc` |
+| module | 26 | 6 | 4 | 81% | `RegExp.escape`（宿主 V8）；内置模块的实验开关；改过 `Object.prototype` 之后的健壮性 |
+| net | 123 | 35 | 1 | 78% | worker_threads / `MessageChannel` 传句柄（5）；`BlockList`（3）；`--expose-gc`（3）；内核套接字选项只存不生效（`resetAndDestroy` 的 RST、`SO_REUSEPORT`、`IP_TOS`）；慢速写、节流 |
+| http | 360 | 54 | 2 | 87% | HTTP 解析不如 llhttp 严格（重复 Content-Length、只有 CR 的换行、头部溢出等，约 18）；TLS（`SecureContext`，5）；`--expose-gc`（5）；超时（5） |
+| child-process | 95 | 16 | 3 | 86% | fork 传 socket/server（要 SCM_RIGHTS，6，多为超时）；advanced 序列化（`v8.serialize`，4）；dgram；box 里没有 python3 |
+| fs | 225 | 39 | 14 | 85% | 替换绑定函数来模拟失败的测试（FileHandle 的错误路径，6）；`using`（5）；`readdir` 的 `withFileTypes` 细节（4）；`openAsBlob`、`statfs` 字段、取消进行中的请求 |
+| 合计 | 1199 | 207 | 30 | 85% | 1436 个测试 3 路并行共 8.6 分钟；另有 5 个按 `os.totalmem()` 造几 GB 数据的测试不跑 |
+
+失败里有一类是测试宿主的问题：集成测试和这个运行器跑在 Node 22 上（V8 12.4），它缺 `using`、`RegExp.escape`、重复命名捕获组，Chromium 里没有这些问题。另一类要 V8 的调试开关（`--allow-natives-syntax`、`--expose-gc`），JavaScript 里做不到。fs 区的数字是加上 `fs.watch` 之后重跑的，其余领域跑在那之前（之后的改动只涉及 fs 绑定和断言消息）。
+
+**真实程序**（BusyBox 系统，Node.js 宿主）：
+
+- `npm --version`（Node 26.13.1 自带的 npm 11.20.0）：通过，0.6 秒。
+- `npm install tiny-pkg --registry http://127.0.0.1:4873/`：通过，1.3 秒。registry 本身是 box 里另一个 node 进程；npm 取 packument 和 tarball、校验 sha512 integrity、解压、写 `package.json`，装好的包能 `require`。npm 11 用 `import('chalk')` 等 ES 模块，没有 ES 模块它连 `--version` 都过不了。
+- Express 5.3：`app.get`/`app.post`/`express.json()`/404 全部正常，客户端用的是 box 里的 `fetch()`。
+- TypeScript 5.9 的 `tsc`：`--version` 0.8 秒；编译一个文件 1.9 秒，产物能运行；类型错误照常报告（退出码 2）。
+- 没试的：Vite、Next.js、esbuild、Rollup 4 等依赖原生二进制或 worker_threads 的工具。
+
+**数字**（Chromium，`node tests/e2e/nodejs-bench.mjs`）：
+
+- 运行时包 4357 KiB，gzip 后 1040 KiB（其中 Node 的 lib/ 约 4150 KiB，最大的是 undici 573 KiB、acorn 151 KiB；我们的绑定层约 6250 行 TypeScript）。
+- `node -e 0`：第一次约 200 ms（从镜像读出 4.3 MB 并编译），之后中位数 92 ms（原生 Node 约 40 ms）。
+- `require()` 一棵 100 个模块的树：比 `node -e 0` 多 40 到 75 ms（几次测量），不到 1 ms 一个模块（每个模块一次 open/read/close 加 eval）。
+- 一个空闲 node 进程的 JS 堆（GC 后，DevTools 协议的 `Runtime.getHeapUsage`）：11.2 MiB，此外是 V8 isolate 本身的开销；它不占 Wasm 内存，所以不受每页约 120 个 Wasm 内存的限制。
+- CPU 密集脚本（质数筛加 JSON）：box 里 880 ms，本机原生 Node 836 ms，1.05 倍（几次测量在 0.98 到 1.06 倍之间），即基本同速：用户代码跑在浏览器的 JIT 上。
+
+### 缺口、办法与估算
+
+估算的单位是“份”：2026-11-16 之前本项目的全部工作（内核与文件系统、进程、信号、终端、套接字、进程运行时、fork/setjmp、公共 API、演示页及其测试）。这个原型约 0.2 份。
+
+| 领域 | 现状 | 办法与库 | 风险 | 估算 |
+|---|---|---|---|---|
+| crypto | 只有哈希、HMAC、PBKDF2、随机数 | 对称加密、签名、ECDH 等用 noble-ciphers / noble-curves（MIT，同步，正合 Node 的同步 API），或把 Mbed TLS（Apache-2.0，curl 已在用）的 crypto 编成 Wasm 库；KeyObject、WebCrypto subtle 在其上实现 | 中：API 面很大，测试多 | 0.3 |
+| tls / https | 没有（https 访问 registry 因此不行） | Mbed TLS 编成 Wasm，实现 `TLSWrap`（接在 stream_base 上）；或经网关做 TLS（违背端到端，不建议） | 中高：证书库、性能、ALPN | 0.25 |
+| zlib | deflate/gzip 可用（pako）；没有 Brotli、Zstandard | Brotli 用 google/brotli 的 JS 解码器加 Wasm 编码器，Zstandard 用 zstd 编成 Wasm（BSD） | 低 | 0.05 |
+| worker_threads | 没有 | 内核给脚本镜像开线程（`spawnThread` 用新的 Worker 跑同一程序），MessagePort 用宿主的 MessageChannel 转接，`SharedArrayBuffer` 天然可用 | 中：Worker 数量上限、退出语义 | 0.2 |
+| vm | `runInThisContext` 可用；新上下文用 `with` 近似 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
+| ES 模块 | 可用（源码改写） | 做作用域分析，把导入的名字改写成命名空间属性读，得到活绑定；`module.register` 加载钩子要 worker_threads | 中 | 0.1 |
+| dns | `lookup` 可用；`resolve*` 没有 | JS 写 DNS 客户端；box 的 DNS 只给替身地址，真实记录要网关开 UDP 或 DoH | 低 | 0.05 |
+| dgram | 没有 | `udp_wrap` 接内核的 UDP 套接字（box 内已可用）；出站 UDP 要 Wisp 的 UDP 流和网关放行 | 低（绑定）/ 中（网络） | 0.05 |
+| http2 | 没有（常量已有，模块能加载） | nghttp2 编成 Wasm（MIT），或 JS 实现 | 高：协议面大 | 0.25 |
+| fs.watch | 可用（`FSEvent` 接内核的 inotify，`recursive` 由 Node 的 lib 自己展开，与 Linux 上相同） | 剩下 `watchFile` 的轮询细节 | 低 | 0.01 |
+| fork 与 IPC | `fork()` 与 JSON 消息可用（IPC 是 socketpair） | 传递句柄（socket、server）要 SCM_RIGHTS；advanced 序列化要 V8 的值序列化格式，可用 JS 实现 | 低中 | 0.05 |
+| 原生插件 | 不可能（`.node` 是本机代码） | 只能改用 Wasm：N-API 的 Wasm 实现（emnapi，MIT）加用 WALI 工具链编插件 | 高：生态大多只发原生二进制 | 0.3 |
+| inspector | 没有 | 浏览器 DevTools 本就能调试每个进程 Worker；要 `node --inspect` 得自己做一个 CDP 端点 | 中 | 0.1 |
+
+另有几处是引擎层面的限制，只能近似：微任务不能同步排空（见上；Node 的定时器测试里有可见差异）；没有 promise hook 和 continuation-preserved embedder data，所以 `AsyncLocalStorage` 跨 `await` 不传递；`util.inspect` 看不到 Promise 状态、Proxy 目标和 Map 迭代器内容；没有 V8 的值序列化（`v8.serialize`、`structuredClone` 用宿主的）。内存也不归内核管：Wasm 进程的上限是线性内存的最大值，node 进程的 JS 堆和 ArrayBuffer 在它的 Worker 里，内核看不到也限不住（跑 Node 测试时，一个比较大 Buffer 失败的测试让 assert 的 diff 吃掉十几 GB，宿主进程被 OOM 杀掉）；Node.js 宿主下可以给 Worker 设 `resourceLimits`，浏览器里只有整个标签页的上限。性能上，启动的大头是编译 Node 的 lib：把运行时作为真正的脚本 URL 交给 Worker（`importScripts`），Chromium 会缓存编译结果，预计能把 92 ms 降一半以上，另外可以只给常用模块做快照式预求值。
+
+**与其他做法比较**：
+
+- Deno 的 Node 兼容层（`ext/node/polyfills`，MIT）：它是 Node `lib/` 的一份改写，下面是 Deno 的 ops 与资源表、`Deno.*` 命名空间和 Deno 自己的 Web API。要用它得先模拟 Deno 的运行时，再在其上模拟 Node；直接实现 Node 的绑定少一层，而且能直接跑 Node 自己的测试。
+- 把 JavaScript 引擎编成 Wasm（QuickJS-NG，MIT）：好处是它是普通的 WALI 进程，fork、同步阻塞都现成；但内置模块仍要从头写（Node 的 `lib/` 依赖 V8 特性，跑不进 QuickJS），而且是解释执行，CPU 密集代码比 JIT 慢一个数量级以上。本方案与原生同速，这是它给不了的。
+- unenv 一类的垫片：面向“在别的运行时里让 Node 代码能打包”，`fs`、`child_process`、`net` 多是空实现，跑不了 npm、tsc 这样的真实程序。
+
+### 建议
+
+照这条路继续。用不改的 Node `lib/` 加自己的绑定，原型已经跑通 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，CPU 速度与原生相同，Node 自己的测试在所测领域通过约 85%；缺的部分都能列出具体办法，大多是把现成的 C 库（Mbed TLS、nghttp2、zstd）用已有的工具链编成 Wasm，或接上内核已有的功能（UDP、线程；`fs.watch` 已这样接上了 inotify）。下一步按价值排序：TLS/https（npm 访问真实 registry 的前提）与完整 crypto、worker_threads、启动性能、ES 模块活绑定、JS 进程的内存上限，再把 Node 测试的通过率往上推。把这些做到“npm install 真实依赖、跑常见框架的开发服务器”的程度，估计还要 1.5 到 2 份，其中 Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具还要它们的 Wasm 版本。
