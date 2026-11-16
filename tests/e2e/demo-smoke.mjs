@@ -87,6 +87,10 @@ const CHECKS = [
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no result in ${ms} ms`)), ms))]);
 
+// A Vite build that ended well. Node's own warnings are left out: a deprecation's text speaks of "errors", and where
+// frames carry no file (JavaScriptCore) Node prints the ones it keeps quiet about for code inside node_modules.
+const builtCleanly = (out) => /✓ built in/.test(out) && !/error/i.test(out.replace(/gzip/g, '').replace(/^\(node:\d+\).*$/gm, ''));
+
 // create-vite's templates as its documentation has them: [template, options]. `component` is the file with the
 // counter ("Count is {count}") that the dev server's check edits; `eslint` makes the React template's ESLint variant.
 const TEMPLATES = [
@@ -142,7 +146,7 @@ async function templates(p, sh, report) {
     if (created.code !== 0) continue;
     t0 = Date.now();
     const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
-    report(`${template}: npm run build`, /✓ built in/.test(built.out) && !/error/i.test(built.out.replace(/gzip/g, '')), t0, `exit ${built.code}: ${built.out}`);
+    report(`${template}: npm run build`, builtCleanly(built.out), t0, `exit ${built.code}: ${built.out}`);
     if (opts.eslint) {
       t0 = Date.now();
       const lint = await run('lint', 120000, `cd ${dir} && npm run lint 2>&1 | tail -5`);
@@ -223,7 +227,7 @@ async function bundlers(p, sh, report) {
     if (created.code !== 0) continue;
     t0 = Date.now();
     const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
-    report(`${name}: npm run build`, /✓ built in/.test(built.out) && !/error/i.test(built.out.replace(/gzip/g, '')), t0, `exit ${built.code}: ${built.out}`);
+    report(`${name}: npm run build`, builtCleanly(built.out), t0, `exit ${built.code}: ${built.out}`);
     if (!component) continue;
     t0 = Date.now();
     const dev = await within(120000, p.evaluate(async (dir) => {
@@ -417,6 +421,10 @@ async function check(browser, mode) {
   const preview = await within(30000, (async () => {
     for (;;) {
       for (const f of p.frames()) if ((await f.title().catch(() => '')) === 'express in the box') return true;
+      // Playwright's Firefox may take the preview for still loading, for good (title() then answers "Loading <URL>"):
+      // the portal's routing replaces the address in the document's first script, and the document is at times
+      // reported under the new address only. A page can look into its preview itself.
+      if (mode === 'page' && (await p.evaluate(() => document.querySelector('#preview').contentDocument?.title).catch(() => '')) === 'express in the box') return true;
       await p.waitForTimeout(100);
     }
   })(), 'preview').catch(String);

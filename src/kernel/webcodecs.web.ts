@@ -118,11 +118,13 @@ function audioOutput(data: AudioData): HostOutput {
  * Whether VideoFrame's constructor reads the planes where `layout` says:
  * Firefox 155 and WebKit 26.6 take them from the wrong places
  * (browser-quirks.mjs), so there frames whose planes are not packed one
- * after another go through a packed copy. Known before any codec opens
- * (CodecHost.supported waits for it).
+ * after another go through a packed copy. Checked when a program first asks
+ * for a codec and known before any opens (CodecHost.supported waits for it):
+ * a box whose programs never open the device makes no VideoFrame.
  */
 let layoutWorks = false;
-const layoutChecked = (async (): Promise<void> => {
+let layoutChecked: Promise<void> | undefined;
+const checkLayout = (): Promise<void> => (layoutChecked ??= (async (): Promise<void> => {
   if (typeof VideoFrame !== 'function') return;
   // A 16x8 picture, rows padded, at an offset: the shape of a frame of FFmpeg's.
   const w = 16, h = 8, stride = 24, cs = 16, base = 100;
@@ -147,7 +149,7 @@ const layoutChecked = (async (): Promise<void> => {
   } catch {
     layoutWorks = false;
   }
-})();
+})());
 
 /** Where a frame to encode is built from: its planes in the process's memory if the browser can, else a packed copy. */
 function frameSource(mem: Uint8Array, input: Extract<HostInput, { type: 'video' }>): [Uint8Array, PlaneLayout[] | undefined] {
@@ -336,7 +338,7 @@ export function createWebCodecsHost(): CodecHost | undefined {
     async supported(kind, config) {
       const Class = classOf(kind);
       if (!Class) return false;
-      await layoutChecked;
+      await checkLayout();
       return !!(await Class.isConfigSupported(config)).supported;
     },
     open: (kind, config, sink) => new WebCodec(kind, config, sink),
