@@ -203,11 +203,11 @@ flowchart TB
   源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm；第六波
   `node:wasi` 与 Vite 8、create-vite 模板与原生依赖的替身、ICU、zstd、TLS 会话复用、dgram 与内核
   UDP、DNS 客户端与上游解析器、三种浏览器的验证（Firefox 全过）。
-- 环境（11-16 04:45 授权）：用户的工作站（Ubuntu 24.04、24 核、Docker），一切在
-  `~/h5box-toolchain/` 和 Docker 里做（容器、镜像名以 `h5box-` 开头），不改动宿主。集成用 `main/`；
-  演示容器 `h5box-demo` 用 `demo-w6/`，只绑回环 8080 页面、8090 网关、8091 中继；那台机器的 DNS 是
-  fake-IP 代理，网关要带 `--allow-net`；浏览器镜像 `h5box-playwright:1.63` 与 `:1.63-all`（三种）；
-  第六波的验证目录 `w6-final/`（`run-browsers.sh <浏览器> <标签> [STEPS]`，WebKit 分 6 组跑）。
+- 环境（11-16 04:45 授权，已延到 11-24）：用户的工作站（Ubuntu 24.04、24 核、Docker），一切在
+  `~/h5box-toolchain/` 和 Docker 里做（容器、镜像名以 `h5box-` 开头），不改动宿主。11-17 01:51 用户
+  同意清掉旧目录，只留演示 `demo-w6/`（容器 `h5box-demo`，只绑回环 8080 页面、8090 网关、8091 中继）、
+  `w6-final/`（第六波的验证日志）、`w7-base/`（基线；`run-browsers.sh`，WebKit 分 6 组跑）。第三方
+  程序按 docs/toolchain.md 重编；那台机器的 DNS 是 fake-IP 代理，网关要带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
 - 踩坑：浏览器 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 Web API（self、location…），
