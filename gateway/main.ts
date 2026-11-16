@@ -5,9 +5,8 @@
 //
 // Needs Node 22.18+ (it runs TypeScript directly) and `npm install`.
 
-import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { chooseToken, listenAddress, positive, tlsFiles, usageError } from '../src/node/guard.ts';
 import { PortSet } from '../src/node/netpolicy.ts';
 import { startGateway } from './server.ts';
 
@@ -53,52 +52,29 @@ function parse() {
 try {
   args = parse();
 } catch (err) {
-  console.error(`${(err as Error).message}\n\n${USAGE}`);
-  process.exit(2);
+  usageError((err as Error).message, USAGE);
 }
 if (args.help) {
   console.log(USAGE);
   process.exit(0);
 }
 
-const number = (name: string, value: string): number => {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) {
-    console.error(`--${name}: not a positive number: ${value}`);
-    process.exit(2);
-  }
-  return n;
-};
-const listen = /^(.*):(\d+)$/.exec(args.listen);
-if (!listen) {
-  console.error(`--listen: expected HOST:PORT, got ${args.listen}`);
-  process.exit(2);
-}
-let token: string | null = args.token ?? process.env.H5BOX_GATEWAY_TOKEN ?? null;
-let generated = false;
-if (args['no-token']) token = null;
-else if (!token) {
-  token = randomBytes(24).toString('base64url');
-  generated = true;
-}
-if ((args['tls-cert'] === undefined) !== (args['tls-key'] === undefined)) {
-  console.error('--tls-cert and --tls-key go together');
-  process.exit(2);
-}
+const { host, port } = listenAddress(args.listen);
+const { token, generated } = chooseToken(args.token ?? process.env.H5BOX_GATEWAY_TOKEN, args['no-token']);
 
 const gateway = await startGateway({
-  host: listen[1].replace(/^\[(.*)\]$/, '$1'),
-  port: Number(listen[2]),
+  host,
+  port,
   token,
   origins: args.origin,
   allowPrivate: args['allow-private'],
   ports: args.ports ? new PortSet(args.ports) : null,
-  maxConnections: number('max-connections', args['max-connections']),
-  maxPerClient: number('max-per-client', args['max-per-client']),
-  maxStreams: number('max-streams', args['max-streams']),
-  idleTimeoutMs: number('idle-timeout', args['idle-timeout']) * 1000,
-  connectTimeoutMs: number('connect-timeout', args['connect-timeout']) * 1000,
-  tls: args['tls-cert'] ? { cert: readFileSync(args['tls-cert']), key: readFileSync(args['tls-key'] as string) } : undefined,
+  maxConnections: positive('max-connections', args['max-connections']),
+  maxPerClient: positive('max-per-client', args['max-per-client']),
+  maxStreams: positive('max-streams', args['max-streams']),
+  idleTimeoutMs: positive('idle-timeout', args['idle-timeout']) * 1000,
+  connectTimeoutMs: positive('connect-timeout', args['connect-timeout']) * 1000,
+  tls: tlsFiles(args['tls-cert'], args['tls-key']),
   log: args.quiet ? undefined : (line) => console.error(`${new Date().toISOString()} ${line}`),
   wispLogLevel: args.quiet ? 'warn' : 'info',
 });

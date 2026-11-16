@@ -13,7 +13,7 @@
 ## 项目目录树
 ```text
 gateway/
-├── server.ts       升级前检查（路径令牌、Origin、连接数）→ wisp-js；自己的目的地套接字类
+├── server.ts       升级前检查（src/node/guard.ts，与中继共用）→ wisp-js；自己的目的地套接字类
 ├── main.ts         命令行参数，未给令牌时生成随机令牌
 ├── wisp-js.d.ts    wisp-js 服务端的类型声明
 └── package.json    依赖 wisp-js
@@ -23,7 +23,7 @@ gateway/
 ```mermaid
 flowchart TB
   kernel["内核 WispBackend（src/kernel/net/wisp.ts）"]
-  check["server.ts：路径令牌（常数时间）、Origin 白名单、总连接数与每客户端连接数、空闲超时"]
+  check["guard.ts：路径令牌（常数时间）、Origin 白名单、总连接数与每客户端连接数；server.ts：空闲超时"]
   wisp["wisp-js：解析名字 → 检查解析后的地址与端口 → 连这个地址；每个 WebSocket 的流数上限"]
   sock["GatewaySocket：netpolicy.ts 再查一次（补 NAT64 等）、连接超时、空闲超时"]
   net[("目标主机")]
@@ -37,6 +37,7 @@ flowchart TB
 ## 项目约束
 - 默认安全：必须有令牌（`token: null` 要显式给出）；浏览器来源默认全拒；私有、回环、链路本地
   地址默认拒绝；不开 UDP。
+- 令牌、来源、连接数检查和命令行公共参数在 `src/node/guard.ts`，与中继（`relay/`）共用，不另写。
 - wisp-js 的设置是进程级全局的：一个进程只跑一种配置的网关，`startGateway` 遇到冲突直接报错。
 - 目的地检查对解析后实际连接的地址做（库先解析、检查、再连同一个地址），不得在连接时再解析。
 - 升级 wisp-js 时核对：过滤逻辑、`stream_limit_total` 的差一计数、`TCPSocket` 接口是否变化。

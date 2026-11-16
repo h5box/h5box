@@ -1,0 +1,142 @@
+// What the gateway (gateway/) and the relay (relay/) check before they accept
+// a WebSocket, and what both answer when they refuse one:
+//
+// - a token as the URL path prefix (`/<token>/`), compared in constant time;
+//   any other path is refused before the WebSocket opens;
+// - browser origins: a request with an Origin header must name a listed one
+//   ("*": any); clients that send none (not browsers) need only the token;
+// - WebSockets open at once, in all and per client address.
+//
+// Also the command-line options both servers share.
+
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import type { Duplex } from 'node:stream';
+
+export interface GuardOptions {
+  /** The first path segment clients must use; null: none (only behind something that authenticates). */
+  token: string | null;
+  /** Browser origins allowed ("*": any). Default: none. */
+  origins?: string[];
+  /** WebSockets open at once, in all and per client address. */
+  maxConnections: number;
+  maxPerClient: number;
+  /** Receives a line for each refusal. */
+  log?: (line: string) => void;
+}
+
+/** What the guard reads of a request (an IncomingMessage has it). */
+export interface UpgradeRequest {
+  url?: string;
+  headers: { origin?: string };
+  socket: { remoteAddress?: string };
+}
+
+/** Throws unless `token` is URL-safe, or null for none (which must be said explicitly). */
+export function checkToken(token: string | null | undefined, who: string): void {
+  if (token === undefined) throw new Error(`${who}: give a token (or null for none)`);
+  if (token !== null && !/^[A-Za-z0-9._~-]+$/.test(token)) throw new Error('the token must be URL-safe ([A-Za-z0-9._~-])');
+}
+
+/** Answers a request on a raw socket with an error status, then closes it. */
+export function refuse(socket: Duplex, status: number, reason: string, body = ''): void {
+  socket.end(
+    `HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n` +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+  );
+}
+
+const digest = (s: string): Buffer => createHash('sha256').update(s).digest();
+
+/** Admits WebSocket upgrade requests: token path, origin, limits. */
+export class Guard {
+  /** The path clients must request: `/<token>/`, or `/`. */
+  readonly path: string;
+  private readonly origins: Set<string>;
+  private readonly maxConnections: number;
+  private readonly maxPerClient: number;
+  private readonly log: (line: string) => void;
+  private readonly sockets = new Set<Duplex>();
+  private readonly perClient = new Map<string, number>();
+
+  constructor(opts: GuardOptions) {
+    this.path = opts.token === null ? '/' : `/${opts.token}/`;
+    this.origins = new Set(opts.origins ?? []);
+    this.maxConnections = opts.maxConnections;
+    this.maxPerClient = opts.maxPerClient;
+    this.log = opts.log ?? (() => {});
+  }
+
+  /** WebSockets admitted and still open. */
+  get size(): number {
+    return this.sockets.size;
+  }
+
+  /**
+   * Checks an upgrade request. A refused one is answered and closed (false);
+   * an admitted socket counts against the limits until it closes.
+   */
+  admit(req: UpgradeRequest, socket: Duplex): boolean {
+    const client = req.socket.remoteAddress ?? '?';
+    const no = (status: number, reason: string): false => {
+      this.log(`refused ${client}: ${reason}`);
+      refuse(socket, status, reason);
+      return false;
+    };
+    if (!timingSafeEqual(digest(req.url ?? ''), digest(this.path))) return no(404, 'Not Found');
+    const origin = req.headers.origin;
+    if (origin !== undefined && !this.origins.has('*') && !this.origins.has(origin)) return no(403, 'Origin Not Allowed');
+    if (this.sockets.size >= this.maxConnections) return no(503, 'Too Many Connections');
+    const mine = this.perClient.get(client) ?? 0;
+    if (mine >= this.maxPerClient) return no(503, 'Too Many Connections From Client');
+    this.perClient.set(client, mine + 1);
+    this.sockets.add(socket);
+    socket.once('close', () => {
+      this.sockets.delete(socket);
+      const n = (this.perClient.get(client) ?? 1) - 1;
+      if (n > 0) this.perClient.set(client, n);
+      else this.perClient.delete(client);
+    });
+    return true;
+  }
+
+  /** Drops every admitted socket. */
+  destroyAll(): void {
+    for (const s of this.sockets) s.destroy();
+  }
+}
+
+// --- command line -------------------------------------------------------------------------
+
+/** Prints a usage error and exits. */
+export function usageError(message: string, usage?: string): never {
+  console.error(usage ? `${message}\n\n${usage}` : message);
+  process.exit(2);
+}
+
+/** A --listen value: HOST:PORT ([::1]:PORT for IPv6). */
+export function listenAddress(value: string): { host: string; port: number } {
+  const m = /^(.*):(\d+)$/.exec(value);
+  if (!m) usageError(`--listen: expected HOST:PORT, got ${value}`);
+  return { host: m[1].replace(/^\[(.*)\]$/, '$1'), port: Number(m[2]) };
+}
+
+/** A positive number given as option `--name`. */
+export function positive(name: string, value: string): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) usageError(`--${name}: not a positive number: ${value}`);
+  return n;
+}
+
+/** The token: the one given, else from the environment, else a random one; null with `none`. */
+export function chooseToken(given: string | undefined, none: boolean): { token: string | null; generated: boolean } {
+  if (none) return { token: null, generated: false };
+  if (given) return { token: given, generated: false };
+  return { token: randomBytes(24).toString('base64url'), generated: true };
+}
+
+/** --tls-cert and --tls-key: both (read here) or neither. */
+export function tlsFiles(cert: string | undefined, key: string | undefined): { cert: Buffer; key: Buffer } | undefined {
+  if ((cert === undefined) !== (key === undefined)) usageError('--tls-cert and --tls-key go together');
+  return cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined;
+}

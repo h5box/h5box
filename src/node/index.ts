@@ -12,6 +12,9 @@ import { networkBackend, type NetworkOption } from './net.ts';
 import { createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
 export { H5Box } from '../api/h5box.ts';
+// --- relay (begin) ---
+export type { PortalShare, ShareOptions, ShareState } from '../api/h5box.ts';
+// --- relay (end) ---
 export { H5BoxError } from '../api/link.ts';
 export { MemoryPersistStore } from '../kernel/persist.ts';
 

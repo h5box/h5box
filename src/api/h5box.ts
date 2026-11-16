@@ -17,6 +17,9 @@ import {
 } from '../portal/client.ts';
 import { BoxWebSocket } from '../portal/websocket.ts';
 // --- portals: streams and WebSockets (end) ---
+// --- relay (begin) ---
+import { Shares, type PortalShare, type ShareOptions, type ShareState } from '../portal/share.ts';
+// --- relay (end) ---
 
 const encoder = new TextEncoder();
 
@@ -243,6 +246,9 @@ export interface PortalRequest {
 export type PortalStreamResponse = StreamedResponse;
 export type { BoxConnection };
 export { BoxWebSocket };
+// --- relay (begin) ---
+export type { PortalShare, ShareOptions, ShareState };
+// --- relay (end) ---
 
 export interface WebSocketOptions {
   /** More handshake headers, such as Origin or Cookie. */
@@ -300,6 +306,9 @@ export class H5Box {
   private readonly earlyExit = new Map<number, number>();
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
+  // --- relay (begin) ---
+  private shares: Shares | null = null;
+  // --- relay (end) ---
   /** Identifies this box to the portal service worker. */
   readonly id: string = Math.random().toString(36).slice(2, 10);
   private logListeners: ((level: string, message: string) => void)[] = [];
@@ -570,6 +579,22 @@ export class H5Box {
     }
   }
 
+  // --- relay (begin) ---
+  /**
+   * Gives the server listening on `port` a public URL that anyone can open,
+   * through a relay (relay/ in the h5box repository; its URL holds its
+   * token). Each share has its own origin, https://<id>.<relay domain>/;
+   * connections to it reach `port` in the box, and no other port. The page
+   * keeps a WebSocket to the relay: if it drops, the share goes offline
+   * (onStatus) and comes back with the same URL. Nothing is shared unless
+   * this is called; close() ends the share.
+   */
+  share(port: number, options: ShareOptions): Promise<PortalShare> {
+    this.shares ??= new Shares(this.link);
+    return this.shares.share(port, options);
+  }
+  // --- relay (end) ---
+
   // --- events ----------------------------------------------------------------------------
 
   /** Called when a program in the box starts listening on a TCP port. */
@@ -589,6 +614,7 @@ export class H5Box {
 
   /** Stops every process and releases the box. */
   shutdown(): void {
+    this.shares?.close(); // relay
     this.link.close();
   }
 }

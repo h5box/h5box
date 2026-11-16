@@ -1,15 +1,9 @@
 // A Wisp client: the network backend that works in browsers (and in Node).
 //
 // Wisp (https://github.com/MercuryWorkshop/wisp-protocol, version 1.2)
-// carries any number of TCP streams over one WebSocket. Every packet is
-// `type u8 | stream id u32 LE | payload`:
-//
-//   CONNECT  0x01  stream type u8 (0x01 TCP) | port u16 LE | host name (UTF-8)
-//   DATA     0x02  bytes of the stream
-//   CONTINUE 0x03  u32: how many more DATA packets the server can buffer for the
-//                  stream; the first, on stream 0, gives every stream's initial
-//                  credit and must arrive before the client sends anything
-//   CLOSE    0x04  reason u8
+// carries any number of TCP streams over one WebSocket; the packets are in
+// src/shared/wisp.ts. The server's first CONTINUE, on stream 0, must arrive
+// before the client sends anything.
 //
 // The server resolves the host name it is given, so names never need to be
 // resolved inside the box (dns.ts). What Wisp lacks, and how the box copes:
@@ -31,17 +25,20 @@
 // the client sends no Sec-WebSocket-Protocol header, which asks for v1.
 // Authentication is the URL path prefix, as the protocol suggests.
 
+import {
+  WISP_CLOSE,
+  WISP_CONTINUE,
+  WISP_DATA,
+  WISP_INFO,
+  WISP_VOLUNTARY,
+  decodeContinue,
+  decodePacket,
+  encodeClose,
+  encodeConnect,
+  encodePacket,
+  wispUrl,
+} from '../../shared/wisp.ts';
 import { NetError, type NetBackend, type NetConnection, type NetSink } from './backend.ts';
-
-export const WISP_CONNECT = 0x01;
-export const WISP_DATA = 0x02;
-export const WISP_CONTINUE = 0x03;
-export const WISP_CLOSE = 0x04;
-export const WISP_INFO = 0x05;
-export const WISP_TCP = 0x01;
-/** Close reasons. */
-export const WISP_VOLUNTARY = 0x02;
-export const WISP_NETWORK_ERROR = 0x03;
 
 /** Largest DATA payload this client sends: each DATA packet costs one credit, whatever its size. */
 export const MAX_DATA = 32 * 1024;
@@ -49,47 +46,6 @@ export const MAX_DATA = 32 * 1024;
 export const HOLD_LIMIT = 4 * 1024 * 1024;
 /** How long after its last write a closed stream sends CLOSE. */
 export const LINGER_MS = 1000;
-
-export interface WispPacket {
-  type: number;
-  stream: number;
-  payload: Uint8Array;
-}
-
-/** Encodes a packet (a fresh, unshared buffer, as WebSockets require). */
-export function encodePacket(type: number, stream: number, payload: Uint8Array = new Uint8Array(0)): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(5 + payload.byteLength);
-  out[0] = type;
-  new DataView(out.buffer).setUint32(1, stream >>> 0, true);
-  out.set(payload, 5);
-  return out;
-}
-
-export function encodeConnect(stream: number, port: number, host: string): Uint8Array<ArrayBuffer> {
-  const name = new TextEncoder().encode(host);
-  const payload = new Uint8Array(3 + name.byteLength);
-  payload[0] = WISP_TCP;
-  payload[1] = port & 0xff;
-  payload[2] = (port >> 8) & 0xff;
-  payload.set(name, 3);
-  return encodePacket(WISP_CONNECT, stream, payload);
-}
-
-export function encodeContinue(stream: number, credit: number): Uint8Array<ArrayBuffer> {
-  const payload = new Uint8Array(4);
-  new DataView(payload.buffer).setUint32(0, credit >>> 0, true);
-  return encodePacket(WISP_CONTINUE, stream, payload);
-}
-
-export function encodeClose(stream: number, reason: number): Uint8Array<ArrayBuffer> {
-  return encodePacket(WISP_CLOSE, stream, Uint8Array.of(reason));
-}
-
-export function decodePacket(bytes: Uint8Array): WispPacket | null {
-  if (bytes.byteLength < 5) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return { type: bytes[0], stream: view.getUint32(1, true), payload: bytes.subarray(5) };
-}
 
 /**
  * The errno name for a close reason. `confirmed`: the stream has shown it is
@@ -119,16 +75,6 @@ export function closeReasonError(reason: number, confirmed: boolean): string | n
       // 0x01 unknown, 0x03 network error, 0x49 throttled, anything else.
       return confirmed ? 'ECONNRESET' : 'ECONNREFUSED';
   }
-}
-
-/** Normalizes a Wisp URL: ws: or wss: (http: and https: mean the same), ending in "/". */
-export function wispUrl(url: string | URL, base?: string): string {
-  const u = new URL(String(url), base);
-  if (u.protocol === 'http:') u.protocol = 'ws:';
-  else if (u.protocol === 'https:') u.protocol = 'wss:';
-  if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw new TypeError(`a Wisp URL is ws: or wss:, not ${u.protocol}`);
-  if (!u.pathname.endsWith('/')) u.pathname += '/';
-  return u.href;
 }
 
 /** The parts of WebSocketStream used here (not in every DOM library yet). */
@@ -307,8 +253,9 @@ class WispSession {
     if (!p) return this.fail('ECONNRESET', 'a malformed packet');
     if (this.initialCredit < 0) {
       // Wisp v1: the server speaks first, with the credit of every stream.
-      if (p.type === WISP_CONTINUE && p.stream === 0 && p.payload.byteLength >= 4) {
-        this.initialCredit = new DataView(p.payload.buffer, p.payload.byteOffset).getUint32(0, true);
+      const credit = p.type === WISP_CONTINUE && p.stream === 0 ? decodeContinue(p.payload) : null;
+      if (credit !== null) {
+        this.initialCredit = credit;
         this.settle?.();
         this.settle = null;
         this.armIdle();
@@ -326,10 +273,10 @@ class WispSession {
     }
     const s = this.streams.get(p.stream);
     if (!s) return;
+    const credit = p.type === WISP_CONTINUE ? decodeContinue(p.payload) : null;
     if (p.type === WISP_DATA) s.data(p.payload);
-    else if (p.type === WISP_CONTINUE && p.payload.byteLength >= 4) {
-      s.continued(new DataView(p.payload.buffer, p.payload.byteOffset).getUint32(0, true));
-    } else if (p.type === WISP_CLOSE) {
+    else if (credit !== null) s.continued(credit);
+    else if (p.type === WISP_CLOSE) {
       this.remove(p.stream);
       s.closedByServer(p.payload[0] ?? 0x01);
     }

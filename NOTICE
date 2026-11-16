@@ -20,3 +20,7 @@ others) are not part of this repository and keep their own licences.
 The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0), which
 is installed from npm and is not included in this repository or in the
 browser bundles.
+
+The relay (relay/) depends on ws (MIT licence, Copyright (c) 2011 Einar Otto
+Stangvik and contributors), which is installed from npm and is not included
+in this repository or in the browser bundles.

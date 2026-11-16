@@ -7,7 +7,7 @@
 
 import { H5Box } from './api/h5box.ts';
 import { H5BoxError, WorkerLink, type BootMessage } from './api/link.ts';
-import { wispUrl } from './kernel/net/wisp.ts';
+import { wispUrl } from './shared/wisp.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -27,6 +27,9 @@ export { H5BoxError } from './api/link.ts';
 export { BoxWebSocket } from './api/h5box.ts';
 export type { BoxConnection, PortalStreamResponse, WebSocketOptions } from './api/h5box.ts';
 // --- portals: streams and WebSockets (end) ---
+// --- relay (begin) ---
+export type { PortalShare, ShareOptions, ShareState } from './api/h5box.ts';
+// --- relay (end) ---
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 

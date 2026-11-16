@@ -15,7 +15,8 @@
     "h5box": "./bin/h5box.mjs"
   },
   "workspaces": [
-    "gateway"
+    "gateway",
+    "relay"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",

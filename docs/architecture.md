@@ -185,3 +185,39 @@ box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup
 **测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。
 
 **限制**：见上面 Wisp 的各条；没有外部 UDP、ICMP、IPv6；`SO_RCVTIMEO`/`SO_SNDTIMEO`、`SO_LINGER` 只记录不生效；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。
+
+## 公网 Portal 与中继
+
+Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`、`box.connect`、`box.webSocket`）。**中继**（`relay/`，任何人都可以部署）给端口一个谁都能打开的公网地址：页面显式分享一个端口，访客打开 `https://<id>.<中继域名>/`，连接经中继和页面送进 box。
+
+**线上协议**（`src/portal/tunnel.ts`）。页面对中继保持一个 WebSocket（每个中继一个，承载这个 box 在该中继上的全部分享）。二进制消息是 Wisp v1 报文（编解码在 `src/shared/wisp.ts`，内核的 Wisp 客户端也用它），角色反过来：中继接受访客连接，为每个连接开一个流（CONNECT，host 字段是分享的 id，port 是 box 里的端口）；页面把流接到 box 的那个端口（`connectPort` 等流接口，与 `box.connect` 相同）。两端都是 h5box 自己的，所以与 Wisp 有三处不同：
+- **双向额度**：两边一开始都在流 0 上发 CONTINUE（每个新流的初始额度，16 个包），之后接收方等发送方用完全部额度、且收到的都已交出去，再发 CONTINUE(流, 16)；发送方的额度设为该值（Wisp 的“剩余缓冲”语义）。只在对方用完时补额度，才不会把在途的包算错：接收方任何时候最多攒一份额度（16 × 32 KiB = 512 KiB），多了算协议错误。没有额度就不从端点读，所以哪一边读得慢，另一边的写者就停下，页面、内核、中继都没有无界缓冲。代价是每个流每个往返最多 512 KiB（页面到中继往返 50 ms 时约 10 MB/s）。
+- **半关闭**：空的 DATA 表示这个方向结束（相当于 FIN，不占额度）；两个方向都结束并交付后，两边各自忘掉这个流，不发 CLOSE。
+- **CLOSE 立即中止**整个流（双向、丢弃排队的数据），原因码沿用 Wisp。违反协议（坏报文、超额度、未知类型、对不接受连接的一方发 CONNECT）关闭整个 WebSocket。
+
+文本消息是 JSON 控制消息：页面发 `{type:'share', secret, port}`，中继回 `{type:'shared', id, url}` 或 `{type:'refused', id, reason}`；`unshare` 撤销；同一 id 被另一个连接认领时中继给原连接发 `unshared`；页面每 30 秒发 `ping`，75 秒听不到中继任何消息就断开重连。中继每 30 秒发 WebSocket ping，没回 pong 的页面被断开。
+
+**id 与重连**：id = SHA-256(“h5box share id” + 密钥) 的前 160 位，32 个小写 base32 字符（一个 DNS 标签）。只有持有密钥的页面能算出并认领这个 id；WebSocket 断开后页面按 1、2、4…30 秒退避重连，用同一密钥重新注册，URL 不变；中继发现同一 id 由另一个连接注册时转给新连接（重新加载的页面、或中继还没察觉旧连接已断）。发给中继的不是分享的密钥本身，而是以它为键对中继主机名做的 HMAC-SHA-256，所以同一个密钥用在两个中继上，一个中继也冒领不了另一个中继上的 URL。
+
+**API**：`const share = await box.share(port, { relay: 'wss://中继/令牌/', secret? })`，得到 `{ port, url, secret, state, onStatus(listener), close() }`；`state` 是 `online`、`offline`（连接断了、正在重连）或 `closed`（`close()`，或被另一个持有同一密钥的页面认领）。不给 `secret` 时随机生成，`share.secret` 可以保存下来，下次（比如重新加载后）传入就得到同一个 URL；至少 22 个字符。端口没有服务器监听时分享照样存在，访客得到 502。Node 里 `bootH5Box()` 得到的 `box.share` 完全相同（用 Node 22 自带的 WebSocket）。`box.shutdown()` 关闭全部分享。演示页加 `?relay=<中继 URL，含令牌>` 后每个 Portal 旁边有 share 按钮，分享后显示公网 URL，再按一次停止；不带参数时与以前一样。
+
+**中继**（`relay/server.ts`，命令行 `relay/main.ts`）只监听一个端口。每个连接先读第一个请求的头（最多 16 KiB、10 秒），按 Host 路由：`<id>.<域名>` 是分享，头和之后的所有字节原样经隧道双向转发，keep-alive、chunked、流式响应、SSE、WebSocket 升级都不需要中继理解；未知 id 回 404。其他 Host 是控制端点：`/<令牌>/` 上的 WebSocket，检查与网关相同（路径令牌常数时间比较、浏览器 Origin 白名单、总数与每地址连接数，代码在 `src/node/guard.ts`，网关和中继共用），其余请求 404。坏请求 400，头太大 431，超时 408，超限 503；box 拒绝连接或页面断开时，若还没给访客回过任何字节，回 502 并说明原因，否则直接断开。访客连接断了（重置、空闲超时）而流正在等额度时，中继主动中止这个流，页面随即关掉 box 里的连接。中继自己从不发起连接，不是代理。日志只记 id 的前 6 个字符，令牌只在启动时打印一次。
+
+**默认限制**：页面连接 256 个、每地址 16 个；每个页面连接 8 个分享；访客连接共 512 个（含还在发请求头的），每个分享 64 个；访客连接空闲 10 分钟关闭；WebSocket 消息最大 32 KiB + 5 字节；页面侧每个隧道最多 256 个流。中继内存上界约为每个访客连接 64 KiB（预读）+ 512 KiB（待写），默认上限下最坏约 300 MiB，小机器调低 `--max-connections`。
+
+**安全属性**：
+- 分享必须显式发起，一个端口一个分享；页面只把流接到自己分享的端口，中继（哪怕不可信）也连不到 box 里别的端口（CONNECT 的 id 或端口不符一律以 0x41 拒绝）。中继返回的 URL 必须是 http: 或 https:。
+- 每个分享是独立的源：浏览器的同源策略把分享彼此隔开，也把它们和中继的控制端点隔开；访客浏览器里的 cookie、localStorage、Service Worker 都按分享分开（这是 SW Portal 做不到的，box 里的服务器设置的 cookie 也照常生效）。
+- 令牌（URL 路径前缀）防止陌生人用你的中继发布内容；浏览器只接受白名单里的来源；不带 Origin 的客户端（Node）只需令牌。
+- box 看到的访客地址都是 10.0.2.2（宿主），中继不添加 `X-Forwarded-For`（它不改写请求）。
+
+**部署**：
+- 用一个**专用域名**（不要用主站的域名或其子域）：`relay.example` 和 `*.relay.example` 都解析到中继。分享的内容由任何持令牌的人决定，钓鱼、恶意内容都会挂在这个域名下，运营者要为此负责（滥用处理、令牌只给可信的人、Origin 白名单）。
+- **cookie 与公共后缀列表**：在列表收录之前，`<id>.relay.example` 上的页面可以设置 `Domain=relay.example` 的 cookie，它会发给所有其他分享（cookie 注入、会话固定），所有分享也同属一个“站点”（SameSite 挡不住分享之间的请求）。正式部署应把域名提交到 Public Suffix List 的私有段（github.io、ngrok 等的做法）；同源策略本身不受影响。
+- **TLS 二选一**：一是中继直接提供（`--tls-cert`、`--tls-key`，证书覆盖 `relay.example` 和 `*.relay.example`，通配证书要用 DNS-01 验证申请），ALPN 只协商 http/1.1，因为 HTTP/2 会让浏览器把证书覆盖的多个分享合并到一条连接上，而中继按连接路由；二是放在 TLS 代理后面，代理必须按 TCP 转发（每个客户端连接对应一条上游连接，如 HAProxy `mode tcp`、nginx `stream`、云负载均衡的 TCP 监听），或用 HTTP 反向代理但关闭上游 keep-alive（连接池会把不同分享的请求塞进同一条上游连接）并关闭响应缓冲。代理后面所有页面是同一个地址，要调大 `--max-per-client`；`--public-url https://relay.example` 告诉中继对外的地址。
+- **没有路径模式**（`https://relay.example/<id>/`）：那样所有分享同源，任何一个分享的脚本都能读其他分享的内容、cookie 和存储，还能注册作用域覆盖别人的 Service Worker，而且 box 里的服务器大多假设自己在根路径。所以只做子域名模式。
+- 本地试用：`node relay/main.ts --origin http://127.0.0.1:8080`，打印控制 URL；Chromium 把 `*.localhost` 解析到回环，分享地址 `http://<id>.localhost:8091/` 直接可用。
+
+**测试**：`tests/unit/tunnel.test.ts`（内存里的两端：双向流与半关闭、双向额度、中止与拒绝、协议错误、id）、`tests/unit/relay.test.ts`（按 Host 路由、控制端点的令牌/来源/连接数、分享数与每分享连接数、坏请求与超大请求、认领与重连、两侧慢读者、中途断开的 WebSocket 和访客、心跳、TLS 与 ALPN）、`tests/unit/share.test.ts`（页面侧对真中继和恶意中继：URL 与密钥、只连分享的端口、502、拒绝与连不上、被认领、断线重连保持 URL）；`tests/integration/share.test.ts`（真内核：toolbox httpd 的页面、chunked、SSE、64 MiB 慢读下载、WebSocket 回显，内核套接字上的 POST 服务器，有 BusyBox 时它的 httpd 作为第二个分享，关闭后与未知 id 的 404）；浏览器步骤 `tests/e2e/steps/45-relay.mjs`（演示页 `?relay=` 的 share 按钮，另一个浏览器上下文从分享自己的源加载页面、流式响应和 WebSocket 回显，关闭后 404）。
+
+**限制**：页面必须一直开着（后台标签页的计时器被节流，心跳按最慢每分钟一次设计）；只有 HTTP/1.1；访客连接空闲 10 分钟被断开（暂停很久的下载也算）；box 看不到访客地址；吞吐受每往返 512 KiB 的额度限制；页面关闭后 URL 失效，重新打开并传入同一 `secret` 才恢复。

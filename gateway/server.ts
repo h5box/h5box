@@ -2,11 +2,10 @@
 // a dependency of the gateway only) with the checks that make it safe to
 // expose, all on by default:
 //
-// - a token as the URL path prefix (ws://host:port/<token>/), compared in
-//   constant time; any other path is refused before the WebSocket opens;
-// - browser origins: a request with an Origin header must name a listed one;
-// - limits: WebSockets open at once (in all and per client address),
-//   streams per WebSocket, idle WebSockets and idle connections;
+// - a token as the URL path prefix (ws://host:port/<token>/), browser
+//   origins and WebSockets open at once (in all and per client address):
+//   the checks it shares with the relay (src/node/guard.ts);
+// - limits: streams per WebSocket, idle WebSockets and idle connections;
 // - destinations: the library resolves the host name of each CONNECT, checks
 //   the address it got (loopback, private, link-local and other special
 //   ranges refused unless allowPrivate) and connects to that very address.
@@ -18,12 +17,12 @@
 //
 // The library's settings are process-wide: one gateway configuration per process.
 
-import { timingSafeEqual, createHash } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect as tcpConnect, type Socket as TcpSocket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { logging as wispLogging, server as wisp, type WispSocket, type WispSocketClass } from '@mercuryworkshop/wisp-js/server';
+import { Guard, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type PortSet } from '../src/node/netpolicy.ts';
 
 export interface GatewayOptions {
@@ -67,8 +66,6 @@ export interface Gateway {
   /** Stops listening and drops every connection. */
   close(): Promise<void>;
 }
-
-const digest = (s: string): Buffer => createHash('sha256').update(s).digest();
 
 /** The settings of the running gateway: the library's options are process-wide. */
 let running: string | null = null;
@@ -177,8 +174,7 @@ class NoUdp implements WispSocket {
 }
 
 export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
-  if (opts.token === undefined) throw new Error('startGateway: give a token (or null for none)');
-  if (opts.token !== null && !/^[A-Za-z0-9._~-]+$/.test(opts.token)) throw new Error('the token must be URL-safe ([A-Za-z0-9._~-])');
+  checkToken(opts.token, 'startGateway');
   const allowPrivate = !!opts.allowPrivate;
   const idleTimeoutMs = opts.idleTimeoutMs ?? 600000;
   const settings = JSON.stringify([allowPrivate, opts.ports?.ranges ?? null, opts.maxStreams ?? 64, !!opts.lookup]);
@@ -205,11 +201,13 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   );
   running = settings;
 
-  const path = opts.token === null ? '/' : `/${opts.token}/`;
-  const origins = new Set(opts.origins ?? []);
-  const maxConnections = opts.maxConnections ?? 256;
-  const maxPerClient = opts.maxPerClient ?? 16;
-  const log = opts.log ?? (() => {});
+  const guard = new Guard({
+    token: opts.token,
+    origins: opts.origins,
+    maxConnections: opts.maxConnections ?? 256,
+    maxPerClient: opts.maxPerClient ?? 16,
+    log: opts.log,
+  });
   const policy: DestinationPolicy = { allowPrivate, ports: opts.ports ?? null };
   const connOptions = {
     TCPSocket: socketClass(policy, opts.connectTimeoutMs ?? 30000, idleTimeoutMs),
@@ -217,8 +215,6 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     // No keep-alive pings: an idle WebSocket is closed (below) rather than kept open.
     ping_interval: 2000000,
   };
-  const sockets = new Set<Duplex>();
-  const perClient = new Map<string, number>();
 
   const server: Server = opts.tls ? createHttpsServer({ cert: opts.tls.cert, key: opts.tls.key }) : createHttpServer();
   server.on('request', (_req, res) => {
@@ -226,25 +222,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     res.end('not found\n');
   });
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const client = req.socket.remoteAddress ?? '?';
-    const refuse = (status: number, reason: string): void => {
-      log(`refused ${client}: ${reason}`);
-      socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    };
-    if (!timingSafeEqual(digest(req.url ?? ''), digest(path))) return refuse(404, 'Not Found');
-    const origin = req.headers.origin;
-    if (origin !== undefined && !origins.has('*') && !origins.has(origin)) return refuse(403, 'Origin Not Allowed');
-    if (sockets.size >= maxConnections) return refuse(503, 'Too Many Connections');
-    const mine = perClient.get(client) ?? 0;
-    if (mine >= maxPerClient) return refuse(503, 'Too Many Connections From Client');
-    perClient.set(client, mine + 1);
-    sockets.add(socket);
-    socket.once('close', () => {
-      sockets.delete(socket);
-      const n = (perClient.get(client) ?? 1) - 1;
-      if (n > 0) perClient.set(client, n);
-      else perClient.delete(client);
-    });
+    if (!guard.admit(req, socket)) return;
     wisp.routeRequest(req, socket, head, connOptions);
     // No traffic either way for this long: the WebSocket goes, and its streams with it.
     // (After the upgrade, which clears any timeout of the socket.)
@@ -264,15 +242,15 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
   const host = opts.host ?? '127.0.0.1';
-  const url = `${opts.tls ? 'wss' : 'ws'}://${host.includes(':') ? `[${host}]` : host}:${port}${path}`;
+  const url = `${opts.tls ? 'wss' : 'ws'}://${host.includes(':') ? `[${host}]` : host}:${port}${guard.path}`;
   return {
     url,
     port,
     get connections() {
-      return sockets.size;
+      return guard.size;
     },
     close: async () => {
-      for (const s of sockets) s.destroy();
+      guard.destroyAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       running = null;
     },

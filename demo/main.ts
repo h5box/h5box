@@ -2,7 +2,7 @@
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
-import { boot, type H5Box, type Terminal } from '../src/index.ts';
+import { boot, type H5Box, type PortalShare, type Terminal } from '../src/index.ts';
 
 const statusEl = document.getElementById('status') as HTMLElement;
 const processesEl = document.getElementById('processes') as HTMLElement;
@@ -56,32 +56,80 @@ async function loginShell(box: H5Box, busybox: boolean): Promise<[string, string
   return busybox ? ['/bin/sh', ['-l']] : ['/bin/sh', []];
 }
 
-/** Shows the servers that are reachable through portals. */
-function setupPortals(box: H5Box): void {
-  const links = new Map<number, HTMLAnchorElement>();
+/**
+ * Shows the servers that are reachable through portals. With a relay
+ * (?relay=<its URL, token included>, see relay/), each gets a button that
+ * shares it at a public URL.
+ */
+function setupPortals(box: H5Box, relay: string | null): void {
+  const rows = new Map<number, HTMLElement>();
+  const shares = new Map<number, PortalShare>();
   const update = (): void => {
-    portalsEmptyEl.hidden = links.size > 0;
-    previewEl.hidden = links.size === 0;
+    portalsEmptyEl.hidden = rows.size > 0;
+    previewEl.hidden = rows.size === 0;
   };
   box.onPortal(({ port, url }) => {
+    const row = document.createElement('div');
     const a = document.createElement('a');
     a.href = url;
     a.target = '_blank';
     a.rel = 'noopener';
     a.textContent = `port ${port} → ${new URL(url).pathname}`;
     a.dataset.port = String(port);
-    links.get(port)?.remove();
-    links.set(port, a);
-    portalsEl.append(a);
+    row.append(a);
+    if (relay) row.append(...shareControls(box, port, relay, shares));
+    rows.get(port)?.remove();
+    rows.set(port, row);
+    portalsEl.append(row);
     previewEl.src = url;
     update();
   });
   box.onPortalClosed((port) => {
-    links.get(port)?.remove();
-    links.delete(port);
-    if (links.size === 0) previewEl.removeAttribute('src');
+    rows.get(port)?.remove();
+    rows.delete(port);
+    shares.get(port)?.close();
+    if (rows.size === 0) previewEl.removeAttribute('src');
     update();
   });
+}
+
+/** A button that shares `port` through the relay, and the public URL while it is shared. */
+function shareControls(box: H5Box, port: number, relay: string, shares: Map<number, PortalShare>): HTMLElement[] {
+  const button = document.createElement('button');
+  button.textContent = 'share';
+  button.dataset.share = String(port);
+  const link = document.createElement('a');
+  link.className = 'public';
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.dataset.public = String(port);
+  link.hidden = true;
+  button.addEventListener('click', async () => {
+    const open = shares.get(port);
+    if (open) return open.close();
+    button.disabled = true;
+    try {
+      const share = await box.share(port, { relay });
+      shares.set(port, share);
+      link.href = link.textContent = share.url;
+      link.hidden = false;
+      button.textContent = 'stop sharing';
+      share.onStatus((state, reason) => {
+        link.classList.toggle('offline', state === 'offline');
+        link.title = state === 'online' ? '' : reason;
+        if (state !== 'closed') return;
+        shares.delete(port);
+        link.hidden = true;
+        button.textContent = 'share';
+      });
+    } catch (err) {
+      console.warn(`cannot share port ${port}:`, err);
+      button.title = String((err as Error)?.message ?? err);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return [button, link];
 }
 
 function renderProcesses(list: { pid: number; argv: string[]; state: string }[]): void {
@@ -111,6 +159,8 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   // ?net=<URL of a Wisp gateway, token included> connects the box to the network (see gateway/).
   const net = params.get('net');
+  // ?relay=<URL of a relay, token included> offers to share portals publicly (see relay/).
+  const relay = params.get('relay');
   const network = net ? { wisp: net } : undefined;
   // ?rootfs=<path> boots another image of this site instead (relative to the page).
   const param = params.get('rootfs');
@@ -133,7 +183,7 @@ async function main(): Promise<void> {
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
-  setupPortals(box);
+  setupPortals(box, relay);
   try {
     await box.enablePortals({ serviceWorkerUrl: new URL('../portal.sw.js', import.meta.url) });
   } catch (err) {

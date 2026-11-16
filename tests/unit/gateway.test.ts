@@ -17,7 +17,7 @@ import {
   encodeConnect,
   encodePacket,
   type WispPacket,
-} from '../../src/kernel/net/wisp.ts';
+} from '../../src/shared/wisp.ts';
 
 /** A raw Wisp client. */
 class Client {

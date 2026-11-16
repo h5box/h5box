@@ -1,0 +1,20 @@
+{
+  "name": "h5box-relay",
+  "version": "0.1.0",
+  "description": "Public URLs for servers in h5box boxes: a relay that pages share ports through, one origin per share.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "start": "node main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  }
+}

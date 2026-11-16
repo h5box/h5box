@@ -8,24 +8,19 @@ import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { NetConnection, NetSink } from '../../src/kernel/net/backend.ts';
+import { HOLD_LIMIT, LINGER_MS, MAX_DATA, WispBackend, closeReasonError, type WebSocketStreamLike } from '../../src/kernel/net/wisp.ts';
 import {
-  HOLD_LIMIT,
-  LINGER_MS,
-  MAX_DATA,
   WISP_CLOSE,
   WISP_CONNECT,
   WISP_DATA,
-  WispBackend,
-  closeReasonError,
   decodePacket,
   encodeClose,
   encodeConnect,
   encodeContinue,
   encodePacket,
   wispUrl,
-  type WebSocketStreamLike,
   type WispPacket,
-} from '../../src/kernel/net/wisp.ts';
+} from '../../src/shared/wisp.ts';
 
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const until = async (cond: () => boolean, ms = 3000): Promise<void> => {
