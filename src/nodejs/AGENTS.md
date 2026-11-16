@@ -9,16 +9,21 @@
   （`bindings/worker.ts`）。
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
-  （数据，引擎不解析，`lib.ts` 建索引）。
+  （数据，引擎不解析，`lib.ts` 建索引）；产物逐字节可复现（内置模块按 id 排序写入）。
+- 替身：`standins.cjs`（表驱动，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的
+  `/usr/lib/h5box/`，表里每个缺的平台包在 Node 的全局文件夹 `/usr/lib/node/<名>` 有一个同名小包；
+  首次加载时用盒内 npm 把替代品装进 `~/.cache/h5box/standins`。设计见 architecture.md“原生依赖的替身”。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
   （Mbed TLS + Brotli + zstd），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
   crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli 和 zstd，相关测试靠 `nodeHasNative()` 跳过。
-- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、dgram、dns）、
-  `tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`60-vite`；
+- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
+  dns）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、
+  `60-vite`、`65-vite-react`；对真实 registry 的七个模板在 `tests/e2e/demo-smoke.mjs`（手工）；
   Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
   `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
-- 夹具：wasi 的测试程序取自 Node 源码包的缓存；Vite 的包用 `node tools/nodejs/fetch-fixtures.mjs`
-  取（`tests/fixtures/vite` 钉版本），缺了相关测试自己跳过。
+- 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
+  取（`tests/fixtures/` 下 vite、vite-react-ts、vite-vue-ts、vite-svelte-ts、standins 钉版本），缺了
+  相关测试自己跳过；`packedFixture()` 把包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
 
 ## 项目目录树
 ```text
@@ -30,8 +35,10 @@ src/nodejs/
 ├── loop.ts                 libuv 式事件循环：timers / pending / poll / check / close
 ├── cli.ts                  node 命令行与 NODE_OPTIONS → options 绑定、主脚本选择
 ├── runtime.ts / uv.ts      共享状态与类型；libuv 错误码
+├── standins.cjs            原生 npm 依赖的替身（装进镜像，不进产物）
 └── bindings/               internalBinding 的实现
-    ├── core、buffer、fs、stream、process、cares、url、modules、esm（活绑定）
+    ├── core、buffer、fs、stream、process、url、modules、esm（活绑定、全局文件夹回退）
+    ├── icu                 TextDecoder 与 transcode 交给宿主的解码器；字符宽度
     ├── http_parser         llhttp（取自 undici 自带的 Wasm）
     ├── wasi                node:wasi 的 WASI 类：preview1 的 46 个函数，照 uvwasi 的语义
     ├── worker、messaging、serdes、histogram   worker_threads、端口与通道、V8 序列化格式
@@ -65,7 +72,13 @@ flowchart TB
 ## 项目约束
 - 不改 Node 的 `lib/`；缺的东西在绑定里补。绑定里不得引用全局的 `TextDecoder`/`performance` 等：
   Node 会替换它们，宿主的原语只经 `Host` 或模块加载时捕获。
-- 编译用户代码的地方（CJS、vm、ESM）都要改写动态 `import()`，否则会落到宿主的加载器。
+- 编译用户代码的地方（CJS、vm、ESM、`Function` 构造器）都要改写动态 `import()`，否则会落到宿主的
+  加载器；全局的 `Function` 因此被换掉，运行时自己要用原生的就在模块加载时取下。
+- 取下宿主的 Web IDL 方法（`structuredClone` 等）要绑定全局对象，否则 Chromium 报 Illegal invocation。
+- 异步等待经 `sys.waitAsync`（来自 `ScriptContext`），不直接用 `Atomics.waitAsync`（WebKit 的不可靠）。
+- 按调用栈认调用者的代码（`Error.prepareStackTrace`、CallSite）只在 V8 里生效，别的引擎要有退路。
+- ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
+  项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（http2）用 `withStandIns`，模块能加载、用到才报错。
 - JS 可执行文件不在沙箱内，内核默认拒绝执行（`EACCES`）；测试和工具都要显式传
   `jsExecutables: true`。`host.ts` 删全局对象只为避免误用宿主的东西，不得当作安全措施来依赖。
@@ -91,8 +104,8 @@ flowchart TB
 - 监听宿主 MessagePort 用 Node 风格的 `on('message')`（有就用）：在本运行时替换全局后才加载的
   宿主 undici 会继承本运行时的 `Event`，宿主的 `dispatchEvent` 随即拒收。
 - 消息先走共享环（可被 `receiveMessageOnPort` 同步取到）；带 SAB、端口、Wasm 模块或超过环上限
-  （4 MiB）的走宿主端口，按每方向的序号与环里的消息合并。线程退出前要让父线程等到经宿主的
-  消息到齐（`settled()`）。
+  （4 MiB）的走宿主端口，按每方向的序号与环里的消息合并；两端都在本线程时不经宿主，直接进对端
+  的队列。线程退出前要让父线程等到经宿主的消息到齐（`settled()`）。
 - 线程间的东西只经内核转交（`ScriptContext.post` → relay），只发给同一进程的线程。
 
 ## 项目记忆
@@ -117,7 +130,14 @@ flowchart TB
   输入；Brotli 编码器的大小提示取自第一次调用能看到的输入，输入要整段给。
 - 11-16 20:40 踩坑：napi-rs 的 Wasm 包（rolldown 等）靠 `process.arch === 'wasm32'` 被 npm 选中，
   加载要 `node:wasi`、共享内存和 worker 线程；每个 Wasm 线程是一个完整的运行时 Worker。没有
-  wasm32 平台包的原生依赖（lightningcss、esbuild、老版本 rollup）在 box 里加载不了。
+  wasm32 平台包的原生依赖要么有替身（lightningcss、TypeScript 7），要么手工 overrides（esbuild、
+  老版本 rollup），要么没有办法（oxlint、SWC；sass-embedded 退回的纯 JS 版不支持嵌入模式）。
+- 11-17 00:30 踩坑：替身不能放 `/node_modules`（npm 把最近的有 node_modules 的上级目录当项目根，
+  空目录里 `npm install` 会装到 `/`）。Svelte 5 的热更新本来就不保留组件状态。jsdom 要 ICU 的
+  `TextDecoder('utf-16le', { fatal: true })`，还要 `vm.runInContext('this', ctx)` 给出上下文对象。
+- 11-17 01:00 踩坑：JavaScriptCore 的 `Error.stack` 不带脚本名（`//# sourceURL` 不起作用），且做
+  尾调用消除（`https.request` 那一帧不在栈里）；agent-base 按栈里有没有 `node:https:` 判断协议，
+  npm 的 HTTPS 在 WebKit 因此失败，加 `displayName` 也救不了。
 - 11-16 21:10 踩坑：Mbed TLS 握手结束后不留“是否复用”，`tls.c` 因此逐步握手，没经过服务器的
   Certificate 那一步就算复用；它的 TLS 1.3 会话既不存证书也不存校验结果，所以要自己包信封。
 - 11-16 21:10 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会

@@ -22,7 +22,8 @@
   专用源上的 iframe，嵌入页面经 MessagePort 直达内核 Worker，box 的出网由 CSP 限定。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe` 和 `npm.tar.gz`；TLS、
   crypto、Brotli、zstd 在原生库 `node-native.wasmlib` 里（工具链编出，构建时嵌进 node.jsexe）。JS
-  可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。
+  可执行文件不在沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。没有 wasm32 构建的
+  原生 npm 依赖由镜像里的替身代劳（`src/nodejs/standins.cjs` → `/usr/lib/node`，mkrootfs 安装）。
 - 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的
   .wasm，CA 证书包，Python（`python3.wasm` 加 `python3-lib.tar.gz`），Node 的上述三个文件。有
   BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用 `/bin/toolbox <applet>` 调用；
@@ -35,11 +36,14 @@
   `npm run test:e2e`（Chromium；`BROWSER=firefox|webkit`、`STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、
   `npm run serve`、`npm run build:programs`（改 C 后）。
 - 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头 Chromium 驱动一个跑着的演示。
-- 第三方 npm 包作测试夹具（如 Vite）：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库，
-  `node tools/nodejs/fetch-fixtures.mjs` 取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过。
+- 第三方 npm 包作测试夹具：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库（vite、
+  vite-react-ts、vite-vue-ts、vite-svelte-ts、standins），`node tools/nodejs/fetch-fixtures.mjs`
+  取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过；盒内装包的测试用 `REGISTRY`（盒内 registry）。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
-  SharedArrayBuffer。在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证过，矩阵与
-  缺口见 docs/architecture.md 的“浏览器差异”；真正的 Safari 和移动版没测。
+  SharedArrayBuffer。Playwright 的 Chromium、Firefox 全部通过，WebKit（Linux 构建）差 npm 的 HTTPS
+  和性能，矩阵与缺口见 docs/architecture.md 的“浏览器差异”；真正的 Safari 和移动版没测。
+- 排查卡住：`boot({ trace: true })` 打印每个系统调用；`box.processes()` 的 `threads` 给出各线程
+  所在的内核调用与通道状态（`request` 是内核没接手，`response` 是线程没取走）。
 - 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。
 
 ## 项目目录树
@@ -52,7 +56,7 @@ h5box/
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
 │   │   └── net/      套接字、UDP（udp）、端口表、传描述符（scm）、HTTP 往返、出站网络（后端、Wisp、DNS）
 │   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递、JS 可执行文件
-│   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号、Wisp 编解码
+│   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号、Wisp、异步等待
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、公网分享（share、tunnel）
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
@@ -62,7 +66,8 @@ h5box/
 ├── tests/
 │   ├── unit/         纯逻辑单元测试
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
-│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每个文件一组步骤；browser-quirks
+│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组步骤一个文件；host-files、browser-quirks
+│   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
 │   └── programs/     C 测试程序及其编译产物 bin/
 ├── tools/            prepare-wasm（Asyncify + 循环头信号检查）、build-programs、mkimage、mkrootfs
 │   ├── toolchain/    真实 C 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/
@@ -154,8 +159,9 @@ flowchart TB
   工作站对真实站点复验（`tests/e2e/demo-smoke.mjs`）：自家的测试服务器不发会话票据、没有
   HTTP/2、不压缩。
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
-- 内核里的异步等待用 `waitAsync(platform, …)`（`platform.ts`），不直接用 `Atomics.waitAsync`（WebKit
-  的不可靠）；读宿主时钟一律用 `hostNow()`（`shared/channel.ts`），不用 `Date.now()`。
+- 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可
+  执行文件用 `ScriptContext.waitAsync`，实现与判据在 `shared/wait-async.ts`（原生的可不可信只问一个
+  空闲的探测 Worker）；读宿主时钟一律用 `hostNow()`（`shared/channel.ts`），不用 `Date.now()`。
 - `FinalizationRegistry` 登记流的底层 source，不登记 `ReadableStream` 对象（引擎会提前回收它）。
 - 本机只有 Chromium：合并前它必须全绿；Firefox、WebKit 在工作站的镜像 `h5box-playwright:1.63-all`
   里跑，改动内核 Worker、进程 Worker、Portal、frame 时要重跑并更新“浏览器差异”里的矩阵。
@@ -175,56 +181,59 @@ flowchart TB
 - 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。
 - 浏览器端测试程序不开 TCP 监听（演示页会预览每个监听端口），需要套接字时用 UNIX 套接字。例外：
   Portal 和 HTTP 步骤必须监听端口，结束时要停掉服务器并确认 Portal 已消失。
-- 浏览器测试的新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs。
+- 浏览器测试的新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；
+  不用 `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`。
+- box 的镜像里，项目之外不建 `node_modules` 目录（npm 把最近的一个当项目根）；替身只放 Node 的
+  全局文件夹 `/usr/lib/node`。Node 运行时的产物要逐字节可复现（两台机器 sha256 相同）。
 - C 程序只用 `tools/build-programs.mjs` 构建，产物与检出目录无关；合并后由主会话统一重编。
 - 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
 
 ## 项目记忆
-- 11-16 03:55 用户决定：项目叫 h5box（实例叫 box，自带程序叫 toolbox），仓库 `h5box/h5box`，
-  默认分支 `main`。
+- 11-16 03:55 用户决定：项目叫 h5box（实例叫 box，自带程序叫 toolbox），仓库 `h5box/h5box`，`main`。
 - 11-16 04:45 用户决定：token 有限，实现交给子代理并行，主会话规划与合并；先做能跑真实命令行
   程序的沙箱；每波验证后直接合 `main`；README 精简且不常改，日常只维护本文件。
-- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。
-- 11-16 09:15 用户决定：每一波开工前要用户确认（第四波是用户休息时让主会话自定内容的例外）。
-- 11-16 15:23 用户决定：Node.js 要做。11-16 19:26：开第六波，四项：`node:wasi`（跑通 Vite）、
-  前端工程兼容性一轮、网络补缺（Zstandard、TLS 会话复用、dgram、`dns.resolve*`）、Firefox/Safari
-  验证。主会话的安排：第二项依赖第一项，接在它之后，其余并行。
-- 架构变动（细节都在 docs/architecture.md）：进程 Worker 脚本只取一次（blob URL）；进程内存由
-  `mempool.ts` 回收复用；根文件系统是 `.h5img` 镜像，memfs 是可写层，持久化只存与镜像的差异；
-  setjmp 状态随 jmp_buf 走；出站网络的 DNS 给替身地址（198.18.0.0/15），10.0.2.2 是后端的回环。
+- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。09:15：每一波开工前要用户
+  确认（第四波是用户休息时让主会话自定内容的例外）。15:23：Node.js 要做。
+- 11-16 19:26 用户决定：开第六波，四项：`node:wasi`（跑通 Vite）、前端工程兼容性一轮、网络补缺
+  （Zstandard、TLS 会话复用、dgram、`dns.resolve*`）、Firefox/Safari 验证。
+- 11-17 01:10 主会话的决定（用户可改）：TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑；ES 模块找不到
+  的裸说明符回退到全局文件夹（与原生 Node 有意不同）；WebKit 里 npm 的 HTTPS 留作缺口没修。
 - 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
   源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm；第六波
-  `node:wasi` 与 Vite 8、zstd、TLS 会话复用、dgram 与内核 UDP、DNS 客户端与可选的上游解析器。
+  `node:wasi` 与 Vite 8、create-vite 的七个模板与原生依赖的替身、ICU 绑定、zstd、TLS 会话复用、
+  dgram 与内核 UDP、DNS 客户端与上游解析器、三种浏览器的验证（Firefox 全过）。
 - 环境（11-16 04:45 授权）：用户的工作站（Ubuntu 24.04、24 核、Docker），一切在
   `~/h5box-toolchain/` 和 Docker 里做（容器、镜像名以 `h5box-` 开头），不改动宿主。集成用 `main/`；
   演示容器 `h5box-demo` 用 `demo-w6/`，只绑回环 8080 页面、8090 网关、8091 中继；那台机器的 DNS 是
-  fake-IP 代理，网关要带 `--allow-net`；浏览器镜像 `h5box-playwright:1.63` 与 `:1.63-all`（三种）。
+  fake-IP 代理，网关要带 `--allow-net`；浏览器镜像 `h5box-playwright:1.63` 与 `:1.63-all`（三种）；
+  第六波的验证目录 `w6-final/`（`run-browsers.sh <浏览器> <标签> [STEPS]`，WebKit 分 6 组跑）。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
-- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放。JS 进程自己不占，但用到
-  http（llhttp）或原生库的 node 进程各占一个。
 - 踩坑：浏览器 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 Web API（self、location…），
   只删自身属性删不干净。Node 绑定里的空桩要到真实负载才暴露（legacyMainResolve、
   convertIpv6StringToBuffer、`--eval` 的默认值）：新功能合入前拿真实工程在演示里跑一遍。
-- 踩坑：经中继分享时 Host 是公网域名，Vite 一类开发服务器要配 allowedHosts；lightningcss 没有
-  wasm32 的原生包（Vite 8 构建默认用它压缩 CSS）；npm 只在全新安装时应用新加的 overrides。
+- 踩坑：npm 只在全新安装时应用新加的 overrides；create-vite 的模板已改用 TypeScript 7（Go 的原生
+  编译器）和 oxlint；esbuild 的原生包在安装时就拒绝未知平台，没有可替的包名。
+- 踩坑：WebKit 的 `Atomics.waitAsync` 在忙碌的线程里看着正常，空闲线程里超时不结束、还会丢唤醒，
+  表现是进程的请求发出后内核不接手。JavaScriptCore 的调用栈不带脚本名且做尾调用消除，按调用栈认
+  模块的库（agent-base，npm 的 HTTPS 靠它）在 WebKit 里判断错。
+- 踩坑：Playwright 自身的限制（复现在 `tests/e2e/browser-quirks.mjs`）：Firefox 进不了跨源隔离页面
+  里的跨源 iframe，负载下把经 SW 加载的 iframe 报成 about:blank；WebKit 的上下文重载后 Cache API
+  为空，`page.route` 收不到被 SW 接管的页面的请求（Chromium 整轮偶发卡住也疑似出在请求拦截上）。
 - 踩坑：与原生 Node 互验的测试：跑测试的是 Node 22，box 里是 26，两者在 zstd 的截断处理、DNS
   记录的 `type` 字段等处不同，按 26 的代码断言；测试进程里起着服务器时不能用 execFileSync 调
   原生 Node 去连它（堵住自己的事件循环），用 spawn。
 - 踩坑：wali-musl 的毛病用 `tools/toolchain/patches` 修（清单在 docs/toolchain.md）；它的 vfork
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
-  下的链接；演示镜像里都已装好。
+  下的链接；演示镜像里都已装好。测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
   是否还在；跨站 iframe 的存储和 SW 按顶层站点分区，127.0.0.1 与 localhost 是两个站点。
-- 踩坑：测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
-- 踩坑：WebKit 的共享 WebAssembly 内存按最大值计入一个总额（2 GiB 的只有 23 个，4 GiB 的 15 个；
-  Chromium 不论大小约 124 个）。Playwright 自身的限制：Firefox 进不了跨源隔离页面里的跨源
-  iframe，WebKit 的上下文重载后 Cache API 为空（复现都在 `tests/e2e/browser-quirks.mjs`）。
 - 踩坑：云端会话容器出网的 TLS 被本机代理重签。盒内连真实互联网：直连后端加 `allowPrivate`，
   信任 `/root/.ccr/ca-bundle.crt`；要验证真实证书链就到工作站上经网关测。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书要写明先快进到工作分支；命令行里的 git
   字样、heredoc、很长的复合命令可能被 worktree 检查拦下，提交被拒时改动留在暂存区由主会话取；
-  共用的 scratchpad 各放各的子目录；主会话不要 `cd` 进它们的 worktree，一律用 `git -C`。
+  共用的 scratchpad 各放各的子目录；主会话不要 `cd` 进它们的 worktree，一律用 `git -C`。合并时
+  核对子代理报告里的“没查清”，这一波的两处（整轮偶发卡住、WebKit）都是在主会话复验时才定位的。
 - 踩坑：工作站下载源码可能很慢，复用已校验的源码包；关掉后台会话不一定停掉容器，用 `docker ps`
   确认；往云端传几十 MB 的文件可能中断，压缩或分开传。

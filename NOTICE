@@ -31,7 +31,9 @@ the parts it bundles such as acorn, minimatch, undici and llhttp, is copied
 into the output) and from @noble/hashes (MIT), @noble/curves (MIT) and pako
 (MIT AND Zlib), installed from npm. Its WASI binding
 (src/nodejs/bindings/wasi.ts) follows uvwasi (MIT licence, Copyright (c) 2019
-Colin Ihrig and Contributors) and ports its path normalization. When
+Colin Ihrig and Contributors) and ports its path normalization; its ICU
+binding (src/nodejs/bindings/icu.ts) takes the East Asian width ranges of
+Node.js's lib/internal/util/inspect.js (MIT). When
 tools/toolchain/build-node-native.sh
 was run, it also embeds that script's output, demo/apps/node-native.wasmlib:
 Mbed TLS with TF-PSA-Crypto (Apache License 2.0), Brotli (MIT licence,
@@ -44,7 +46,15 @@ demo's root filesystem image. The results, demo/apps/node.jsexe,
 demo/apps/node-native.wasmlib and demo/apps/npm.tar.gz, are not part of this
 repository or of the browser bundles.
 
-The npm packages that some tests run in a box (tests/fixtures/: Vite, Rolldown
-and their dependencies) are named by a package.json and a lockfile only;
-tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and they
-keep their own licences.
+The npm packages that some tests run in a box (tests/fixtures/: the projects
+of create-vite's vanilla, react-ts, vue-ts and svelte-ts templates with Vite,
+Rolldown, React, Vue, Svelte, vitest and their dependencies; lightningcss-wasm
+and TypeScript 6 for the stand-ins) are named by a package.json and a lockfile
+only; tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and
+they keep their own licences.
+
+The stand-ins for native npm packages (src/nodejs/standins.cjs, installed in
+the root filesystem image) are this project's own code. What they stand in
+with is not distributed: a box installs lightningcss-wasm (MPL-2.0) and
+TypeScript (Apache License 2.0) from the npm registry into the user's cache
+directory when a project first needs them.
