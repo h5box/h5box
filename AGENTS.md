@@ -196,8 +196,8 @@ flowchart TB
 - 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。09:15：每一波开工前要用户
   确认（第四波是用户休息时让主会话自定内容的例外）。15:23：Node.js 要做。
 - 11-17 01:20 用户决定开第七波：WebKit 补齐（V8 相容的调用栈、性能）、前端工程收尾（esbuild 的
-  自动替换、Portal 预览的前端路由）；HTTP/2、出站 UDP、打包发布排在其后。02:54 加 ffmpeg：默认
-  LGPL、开关可编带 x264/x265 的 GPL 版；大文件（本地文件挂进 box、输出写 OPFS）；编解码接 WebCodecs。
+  自动替换、Portal 预览的前端路由）。02:54 加 ffmpeg：默认 LGPL、开关可编 GPL 版（x264/x265）；大文件
+  （本地文件挂进 box、输出写 OPFS）；编解码接 WebCodecs。04:24：HTTP/2、出站 UDP 排其后，发布到 npm 以后再说。
 - 11-17 01:10 主会话的决定（用户可改）：TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑；ES 模块找不到
   的裸说明符回退到全局文件夹（与原生 Node 有意不同）；WebKit 里 npm 的 HTTPS 留作缺口没修。
 - 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
