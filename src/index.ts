@@ -114,6 +114,15 @@ export interface BootOptions {
    */
   memory?: number;
   // --- kernel gaps (end) ---
+  // --- webcodecs (begin) ---
+  /**
+   * The browser's media codecs (WebCodecs, often hardware-accelerated) as
+   * /dev/webcodecs, one codec session per open() (userland/include/
+   * h5box-webcodecs.h). Without WebCodecs in the browser there is no such
+   * device, as with false. Default: true.
+   */
+  webcodecs?: boolean;
+  // --- webcodecs (end) ---
 }
 
 /** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
@@ -133,8 +142,8 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, memory } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, connect }));
+    const { hostname, trace, jsExecutables, memory, webcodecs } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, webcodecs, connect }));
   } else {
     const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
@@ -172,6 +181,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     // --- kernel gaps (begin) ---
     memory: options.memory,
     // --- kernel gaps (end) ---
+    webcodecs: options.webcodecs,
   };
 }
 

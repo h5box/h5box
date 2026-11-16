@@ -17,6 +17,12 @@ RUN mkdir -p /opt/pw && cd /opt/pw && npm init -y >/dev/null \
  && chmod -R a+rX /ms-playwright /opt/pw && rm -rf /var/lib/apt/lists/* /root/.npm
 ENV NODE_PATH=/opt/pw/node_modules
 
+# Google Chrome as well (/opt/google/chrome/chrome), for what WebCodecs has in Chrome and not in
+# Chromium builds: docker build -t h5box-playwright:1.63-chrome --target chrome - < tests/e2e/Dockerfile
+# (on Linux it turned out the same: H.264 both, AAC decoding only, no HEVC without a GPU).
+FROM chromium AS chrome
+RUN cd /opt/pw && npx playwright install --with-deps chrome && rm -rf /var/lib/apt/lists/* /root/.npm
+
 FROM chromium
 RUN cd /opt/pw && npx playwright install --with-deps firefox webkit \
  && chmod -R a+rX /ms-playwright && rm -rf /var/lib/apt/lists/* /root/.npm

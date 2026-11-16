@@ -15,6 +15,9 @@ import { createAdminSyscalls } from './admin.ts';
 // --- kernel gaps (begin) ---
 import { createSocketSyscalls } from './sockets.ts';
 // --- kernel gaps (end) ---
+// --- webcodecs (begin) ---
+import { createWebCodecsIoctl } from './webcodecs.ts';
+// --- webcodecs (end) ---
 import * as S from './structs.ts';
 
 /** What the syscall layer needs from the process runtime. */
@@ -329,6 +332,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   // --- ioctl -----------------------------------------------------------------------
 
+  // --- webcodecs (begin) ---
+  const webcodecsIoctl = createWebCodecsIoctl(mem, call);
+  // --- webcodecs (end) ---
   const ioctl = (fd: number, request: number, argp: number): number => {
     argp >>>= 0;
     const req = request >>> 0;
@@ -376,7 +382,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
       default:
-        return n(K.ioctl, fd, req, argp);
+        return webcodecsIoctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
     }
   };
 

@@ -80,6 +80,9 @@ import { DEFAULT_MEMORY } from './meminfo.ts';
 import { installPsemSyscalls } from './sys/psem.ts';
 import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
 // --- kernel gaps (end) ---
+// --- webcodecs (begin) ---
+import { installWebCodecs } from './webcodecs.ts';
+// --- webcodecs (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -278,6 +281,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installPsemSyscalls(this);
     installCopyFileRangeSyscall(this);
     // --- kernel gaps (end) ---
+    // --- webcodecs (begin) ---
+    installWebCodecs(this);
+    // --- webcodecs (end) ---
   }
 
   // --- boot --------------------------------------------------------------------

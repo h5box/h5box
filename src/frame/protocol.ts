@@ -17,6 +17,7 @@ export interface FrameBoot {
   network?: { wisp: string };
   jsExecutables?: boolean;
   memory?: number;
+  webcodecs?: boolean;
   /** More URLs that programs in the box may connect to (FrameOptions.connect). */
   connect: string[];
 }

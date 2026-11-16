@@ -98,6 +98,10 @@ export interface BootMessage {
   /** The memory the box reports, in bytes (BootOptions.memory). */
   memory?: number;
   // --- kernel gaps (end) ---
+  // --- webcodecs (begin) ---
+  /** false: no /dev/webcodecs (BootOptions.webcodecs). */
+  webcodecs?: boolean;
+  // --- webcodecs (end) ---
 }
 
 export interface CallMessage {

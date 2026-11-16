@@ -16,6 +16,9 @@ import { Kernel } from './kernel.ts';
 import { WispBackend } from './net/wisp.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
+// --- webcodecs (begin) ---
+import { createWebCodecsHost } from './webcodecs.web.ts';
+// --- webcodecs (end) ---
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -112,8 +115,12 @@ function boot(msg: BootMessage): void {
       if (level === 'error' || level === 'warn') console[level](`[h5box] ${message}`);
       post({ type: 'event', event: { type: 'log', level, message } });
     };
+    const platform = createWebPlatform(workerScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log);
+    // --- webcodecs (begin) ---
+    if (msg.webcodecs !== false) platform.webcodecs = createWebCodecsHost();
+    // --- webcodecs (end) ---
     const kernel = new Kernel({
-      platform: createWebPlatform(workerScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log),
+      platform,
       hostname: msg.hostname,
       trace: msg.trace,
       network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,

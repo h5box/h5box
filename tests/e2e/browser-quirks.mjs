@@ -271,6 +271,114 @@ const checks = {
   },
 };
 
+// --- webcodecs (begin) ---
+// WebCodecs behind /dev/webcodecs (src/kernel/webcodecs.web.ts): each check builds or decodes in the page itself.
+const webcodecsChecks = {
+  // Firefox, WebKit: a VideoFrame built with plane offsets (`layout`) holds other bytes than those planes; packed
+  // planes without a layout are read right. The device builds such frames from a packed copy (frameSource()).
+  async 'VideoFrame(buffer, { layout }) reads the planes from elsewhere'(page) {
+    const r = await page.evaluate(async () => {
+      const w = 16, h = 8, base = 100;
+      const buf = new Uint8Array(base + w * h * 2);
+      for (let i = 0; i < (w * h * 3) / 2; i++) buf[base + i] = 1 + (i % 251);
+      const layout = [{ offset: base, stride: w }, { offset: base + w * h, stride: w / 2 }, { offset: base + w * h + (w * h) / 4, stride: w / 2 }];
+      const frame = new VideoFrame(buf, { format: 'I420', codedWidth: w, codedHeight: h, timestamp: 0, layout });
+      const got = new Uint8Array(frame.allocationSize());
+      await frame.copyTo(got);
+      frame.close();
+      return got.findIndex((v, i) => v !== buf[base + i]);
+    });
+    return [r >= 0, r >= 0 ? `first wrong byte at ${r}` : 'planes read right'];
+  },
+  // WebKit: AudioData refuses shared memory, which the specification allows (AllowSharedBufferSource).
+  async 'AudioData refuses a SharedArrayBuffer'(page) {
+    const r = await page.evaluate(() => {
+      try {
+        const data = new Uint8Array(new SharedArrayBuffer(3840));
+        new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 480, numberOfChannels: 2, timestamp: 0, data }).close();
+        return 'accepted';
+      } catch (e) {
+        return `${e.name}: ${e.message}`;
+      }
+    });
+    return [r !== 'accepted', r];
+  },
+  // Firefox (Linux): decoded pictures are BGRX, whatever the stream; copyTo() converts only to RGB formats, so
+  // programs get them as BGRX (the device passes the format on).
+  async 'VideoDecoder hands out RGB pictures (BGRX)'(page) {
+    const r = await page.evaluate(() => decodeRamp('vp09.00.10.08', VP9_RAMP));
+    return [/^BGR|^RGB/.test(r.format ?? ''), JSON.stringify(r)];
+  },
+  // WebKit (Linux): VP9 pictures come out wrong (luma off by tens on average; a uniform grey frame decodes
+  // fine, so it is where the samples land). Encoding there is wrong as well (tests/e2e/steps/72-webcodecs.mjs).
+  async 'VP9 decodes a 320x240 ramp to something else'(page) {
+    const r = await page.evaluate(() => decodeRamp('vp09.00.10.08', VP9_RAMP));
+    return [!!r.error || r.meanError > 3, JSON.stringify(r)];
+  },
+  async 'H.264 decodes a 320x240 ramp to something else'(page) {
+    const r = await page.evaluate(() => decodeRamp('avc1.42c00d', H264_RAMP));
+    return [!!r.error || r.meanError > 3, JSON.stringify(r)];
+  },
+  // WebKit (Linux): the AV1 encoder takes down the web process after about ten frames (10 encode, 12 do not).
+  async 'AV1 VideoEncoder crashes the page after ten-odd frames'(page) {
+    const r = await race(
+      page.evaluate(async () => {
+        const chunks = [];
+        const enc = new VideoEncoder({ output: (c) => chunks.push(c), error: () => {} });
+        enc.configure({ codec: 'av01.0.04M.08', width: 320, height: 240, bitrate: 1_000_000 });
+        for (let i = 0; i < 16; i++) {
+          const f = new VideoFrame(new Uint8Array(320 * 240 * 1.5).fill(i * 8), { format: 'I420', codedWidth: 320, codedHeight: 240, timestamp: i });
+          enc.encode(f);
+          f.close();
+        }
+        await enc.flush();
+        return `${chunks.length} chunks`;
+      }).catch((e) => `page gone: ${String(e).split('\n')[0]}`),
+      20000,
+      'no answer in 20 s',
+    );
+    return [!/chunks/.test(r), r];
+  },
+};
+// A 320x240 luma ramp, 16 + (x + y) / 3, as VP9 and H.264 key frames (FFmpeg's libvpx-vp9 and libx264, SEI
+// removed), and how far a decoder's picture is from it on average (luma back from RGB where it is RGB).
+const webcodecsSetup = `
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  window.VP9_RAMP = b64('gkmDQgAT8A72CDgkHBhCAAHAYfY/Ve7t4GdX07Wviuyumvit+/9X+u7Uu/AAABMnN1aMn2tsBDa/enE9+1gBWv+6cT37WAFa/7n6MgSVuxr/sGLhQbORDK/7KfmXbAtzWAhtfvPcmmK2lfYCG1+87Jd7cHG9f9wfz0ogGZ+v+6h7yP5XG9f9kNGQJK3Y1/2QcmmK2lfYCG1+8INkTnrSBWAhtfvTie/awArX/c7Jd7cHG9f9z9GQJK3Y1/2DFwoNnIhlf9lPzLtgW5rAQ2v3nuTTFbSvsBDa/edku9uDjev+4PgUFlkXzX/ZByaYraV9gIbX70/zLtgW5rAQ2v3nZLvbg43r/uClBvCslkV/3P0ZAkrdjX/ZDRkCSt2Nf9kHJpitpX2AhtfvBYn+KEbvLAQ2v3nZLvbg43r/udku9uDjev+5+jIElbsa/7BOCoWWRfNf9kHJpitpX2AhtfvPcmmK2lfYCG1+87Jd7cHG9f9wUoN4Vksiv+5+jIElbsa/7IaMgSVuxr/sg5NMVtK+wENr94P56UQDM/X/c/RkCSt2Nf9lDEQJK3Y1/2QcmmK2lfYCG1+8Fif4oRu8sBDa/edku9uDjev+52S724ON6/7n6MgSVuxr/sE4KhZZF81/2QcmmK2lfYCG1+89yaYraV9gIbX7zsl3twcb1/3BSg3hWSyK/7n6MgSVuxr/shoyBJW7Gv+yDk0xW0r7AQ2v3gsT/FCN3lgIbX7zsl3twcb1/3OyXe3BxvX/c/RkCSt2Nf9gw2ROetIFYCG1+87Jd7cHG9f90ctpZ539w74iVTWCZuMlXBcFQssi+a/7IOTTFbSvsBDa/eZzzLajLE347zRNz4d8RKoKUG8KyWRX/c/RkCSt2Nf9jmCZuMlXM55ltRliCxP8UI3eWAhtfvOyXe3BxvX/c347zRNz4d8RKprBM3GSrguCoWWRfNf9kHJpitpX2AhtfvM55ltRlib8d5om58O+IlT8AA==');
+  window.H264_RAMP = b64('AAAAAWdCwA3ZAUH7ARAAAAMAEAAAAwPA8UKkgAAAAAFoy4PLIAAAAWWIhCcmBdYAAiM1jwaiQPBqEgeDUSB4NRIHg1CQPBqJA8GokDwahIHg1EgeDUSB4NQkDwaiQPBqJA8GoSB4NRIHg1EgeDUJA8GokDwaiQLBqJkXUvLy6l5eXUvLy8vLy8vLy8vLy9YNQmReXcvLuXl3Ly7l3Ly8u5eXl3Ly8u5esGomReXl3Ly7l5eXl5dS7l5dS7l5dS7l5dVg1EyLqXcvLy8upeXcvLy7l1LuXl5eXl5esGoTIvLy7l5dS7l5eXl5eXcvLy8vLy8vWDUTIvLuXl1LuXl1LuXl5dy8vLuXl5dy8vWDUTIupeXl5eXUvLy8u5eXl5eXl5eXl6wahMi8u5eXcvLuXl5dy8u5eXl5eXl5eXrBqJkXl3Ly8vLy8u5eXl3LqXl5eXl5eXrBqJkXl5dS8vLy7l5eXcvLy8vLy7l5eXdYNQmReXl3LuXl3Ly7l3Ly8upeXcu5eXl3L1g1EyLy7l5dS7l5eXl1Ly6l5eXl1LqXl1LqsGomReXl1LuXl5eXl5eXl5eXl5eXl5esGoTIvLy7l5eXcvLy8vLuXl5eXcvLy7l8');
+  window.decodeRamp = (codec, data) => new Promise((resolve) => {
+    const d = new VideoDecoder({
+      output: async (f) => {
+        const { format, codedWidth: w } = f;
+        const buf = new Uint8Array(f.allocationSize());
+        const lay = await f.copyTo(buf);
+        f.close();
+        const rgb = !/^(I4|NV12)/.test(format), bgr = /^BGR/.test(format);
+        let sum = 0;
+        for (let y = 0; y < 240; y++)
+          for (let x = 0; x < 320; x++) {
+            const o = lay[0].offset + y * lay[0].stride;
+            const p = o + 4 * x;
+            const v = rgb ? 16 + (219 / 255) * (0.299 * buf[p + (bgr ? 2 : 0)] + 0.587 * buf[p + 1] + 0.114 * buf[p + (bgr ? 0 : 2)]) : buf[o + x];
+            sum += Math.abs(v - (16 + Math.floor((x + y) / 3)));
+          }
+        resolve({ format, width: w, meanError: +(sum / (320 * 240)).toFixed(1) });
+      },
+      error: (e) => resolve({ error: e.message }),
+    });
+    d.configure({ codec });
+    d.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data }));
+    d.flush().catch(() => {});
+  });`;
+for (const [label, check] of Object.entries(webcodecsChecks)) {
+  checks[label] = async (page) => {
+    if (!(await page.evaluate(() => typeof VideoDecoder === 'function'))) return [null, 'no WebCodecs'];
+    await page.evaluate(webcodecsSetup);
+    return check(page);
+  };
+}
+// --- webcodecs (end) ---
+
 for (const name of (process.env.BROWSERS || 'chromium,firefox,webkit').split(',')) {
   const browser = await playwright[name].launch();
   console.log(`${name} ${browser.version()}`);

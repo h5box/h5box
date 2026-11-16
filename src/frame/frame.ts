@@ -70,6 +70,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     network: boot.network,
     jsExecutables: boot.jsExecutables,
     memory: boot.memory,
+    webcodecs: boot.webcodecs,
     port,
   };
   worker.postMessage(message, [port]);

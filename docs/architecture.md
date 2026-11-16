@@ -394,6 +394,97 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **测试**：`tests/programs/gaps.c`（无 libc：传描述符的各种情形、截断、关闭与回收、`ETOOMANYREFS`、凭据、跨 fork；`copy_file_range`；套接字选项；用三个导入直接测信号量，含跨 fork 的等待；共享文件映射的写回；内存的报告），`tests/integration/gaps.test.ts` 在 Node 里跑它，浏览器步骤 `tests/e2e/steps/55-kernel-gaps.mjs` 在另一个 box 里跑；`python-cases.ts` 的 `PY_MP_CASE` 测 `multiprocessing`（Node 和 Chromium）。
 
+## WebCodecs 设备
+
+box 里的程序（第一个用户是 ffmpeg）经 `/dev/webcodecs` 用浏览器自己的编解码器（WebCodecs）：原生代码，常有硬件加速，比编成 Wasm 的软件编解码器快几倍。打开一次设备是一个编解码会话。
+
+**为什么在内核里**：进程是自己 Worker 里的同步 Wasm，算的时候不转事件循环，回调和 Promise 式的 WebCodecs 对象放不进去；内核 Worker 的事件循环一直在转，又持有每个进程的线性内存。所以编解码对象在内核 Worker 里，设备给程序的是它们习惯的阻塞调用加 `poll`：
+
+```
+进程 Worker（同步 Wasm）                   内核 Worker
+codec.c / ffmpeg                           CodecSession（src/kernel/webcodecs.ts）
+ ioctl(WC_IOC_SEND, 平面的地址) ───────►   核对区段 → host.send(进程内存的视图)
+                                             └ new VideoFrame(内存) → encoder.encode()
+ ioctl(WC_IOC_RECV, 平面的地址) ───────►   输出队列 → frame.copyTo(进程内存, layout)
+ poll(POLLIN | POLLOUT)                    WaitQueue：输出到达、dequeue、出错、排空结束
+```
+
+**分层与拷贝**：C 的结构体（`userland/include/h5box-webcodecs.h`）只有 WALI 适配层（`src/runtime/wali/webcodecs.ts`）认识，它把 ioctl 号换成 ABI 中立的命令（`src/shared/webcodecs.ts`），把结构体换成普通的值；像素格式、种类、颜色在 C 里是数字，在内核里是 WebCodecs 的名字。帧数据不走系统调用通道（通道 1 MiB，一帧 1080p 的 I420 就 3 MB）：值里带的是进程线性内存里的区段（地址、大小、行距），与 `mmap`/`munmap`、`set_tid_address`、命名信号量传给内核的地址一样是 ABI 中立的线性内存偏移；内核核对它们在内存之内（否则 `EFAULT`）、能装下要的形状，把整块内存的视图交给宿主。于是每个方向只有一次拷贝：编码时 `VideoFrame` 的构造函数从进程内存读，解码后 `copyTo` 直接写进进程内存，包也一样（`EncodedVideoChunk` 的构造函数、`chunk.copyTo`）。宿主差异走 `Platform.webcodecs`（`CodecHost`，浏览器一侧在 `src/kernel/webcodecs.web.ts`）。
+
+**异步写进进程内存**：`VideoFrame.copyTo` 返回 Promise（Chromium、Firefox、WebKit 实测都在调用返回前就写完了，但规范不保证）。复制在途时进程被杀，它的内存不能交给下一个进程：复制期间这块内存的 `Mm.reusable` 置为 false，复制结束后进程还在、内存还是它的才恢复，于是退出和 `execve` 时 `MemoryPool` 不收它。
+
+**协议**（ioctl，`h5box-webcodecs.h` 有完整说明）：
+
+| 命令 | 参数 | 结果 |
+| --- | --- | --- |
+| `WC_IOC_CONFIGURE` | `wc_config`：种类（视频/音频 × 编码/解码）、配置文本、解码器的 description（avcC 等）、`WC_CONFIG_QUERY` | 0；`EOPNOTSUPP` 不支持，`EINVAL` 配置有误。带 QUERY 只问不建（`isConfigSupported`）。再次配置：改参数（新的 description、码率）而不丢队列；出错之后则新建 |
+| `WC_IOC_SEND` | `wc_buffer`：原始帧（格式、尺寸、平面、可选编码尺寸、颜色、`WC_KEY` 强制关键帧、逐帧量化值）、音频（格式、采样率、声道、帧数、平面）或包（`planes[0]`、`WC_KEY`），时间戳与时长（µs），`timeout_ms` | 0；没有空位时等到有（`EAGAIN`：超时或 `O_NONBLOCK`）；`EBADMSG` 解码器要关键帧；`EBUSY` 正在排空 |
+| `WC_IOC_RECV` | `timeout_ms`、要的格式（0 为原样；视频可转 RGBA/RGBX/BGRA/BGRX）、目标平面（不给则只描述） | 填好下一个输出的描述：类型（包、视频、音频、`WC_EOS`）、时间戳、时长、关键帧、`WC_NEW_CONFIG`、格式、可见与编码尺寸、显示尺寸、采样率、声道、帧数、颜色（H.273 码点）、紧凑时的总字节数；复制成功才取走；平面太小 `ENOSPC`（描述照填，输出留着）；codec 出错后排完已有输出得 `EIO` |
+| `WC_IOC_FLUSH` | — | 0，开始排空；最后一个输出之后是 `WC_EOS`，一直留到下一次送入或重置 |
+| `WC_IOC_RESET` | — | 丢掉所有输入输出，用最后的配置新建 codec |
+| `WC_IOC_STATUS` | `wc_status` | 种类、状态、两个队列的长度、编码器给解码器的 codec 字符串与 description、出错原因 |
+
+配置是文本：WebCodecs 的成员名加值（`codec=vp09.00.10.08 width=1280 height=720 bitrate=2000000 latencyMode=realtime avc.format=annexb`），每种会话一张允许的名单，名字拼错就是 `EINVAL`。这样以后加选项不用改 ABI。
+
+**流量控制**：codec 没取走的输入（`encodeQueueSize`/`decodeQueueSize`）不超过 8，等着取走的输出也不超过 8（解码器在帧没关时会停：输出复制完立刻关）；`POLLOUT` 就是“现在能送”，`POLLIN` 是“有输出或 `WC_EOS`”，出错时 `POLLERR`。等待都可被信号打断（`EINTR`，`SA_RESTART` 自动重来）。没有 `dequeue` 事件的浏览器每 2 ms 看一次队列。会话数每个 box 至多 32（每个都可能占着页面的硬件编解码器）。
+
+**收尾**：会话是文件，进程退出关掉描述符时（最后一个引用）关闭 codec 和所有还没取走的帧，唤醒等待者；阻塞在 `WC_IOC_RECV` 里被杀的线程照常被打断。
+
+**开关**：`boot({ webcodecs: false })` 不建设备；默认开，浏览器没有 WebCodecs 时也没有设备（`open` 得 `ENOENT`，程序退回软件路径）。Node 宿主没有。frame 模式下内核 Worker 在 frame 的源里，照样可用（本机 Chromium 验证）。
+
+**放弃的方案**：实现 Linux 的 V4L2 mem2mem 有状态编解码接口，让 FFmpeg 的 `*_v4l2m2m` 和 GStreamer 不改就能用。数了 FFmpeg 的封装（`libavcodec/v4l2_*.c`）：21 种 ioctl（`REQBUFS`、`QUERYBUF`、`QBUF`/`DQBUF`、`STREAMON`/`OFF`、`G/S/TRY_FMT`、`ENUM_FMT`、`G/S_SELECTION`、`CROPCAP`、`S_PARM`、`G/S_EXT_CTRLS`、`SUBSCRIBE_EVENT`/`DQEVENT`、`ENCODER_CMD`/`DECODER_CMD`、`QUERYCAP`）、两种事件、约 15 个控制、18 个 V4L2 像素格式，缓冲区要 `mmap`（每帧在 FFmpeg 里再 memcpy 一次进出），而且没有音频；V4L2 的语义（固定数量的缓冲区、分辨率变化事件、捕获队列重新协商）与 WebCodecs 的（对象化的帧、Promise 式排空、codec 字符串、description、硬件偏好）对不上，翻译层比设备本身大得多。也看过现成的：libav.js 与 libavjs-webcodecs-bridge（ISC）在 JavaScript 里桥接 FFmpeg 的数据结构和 WebCodecs，libavjs-webcodecs-polyfill 反过来用 FFmpeg 实现 WebCodecs，FFmpeg 上游没有 WebCodecs 封装；它们都不在 Wasm 里的 FFmpeg 内部，用不上，codec 字符串的生成可以参考 bridge。
+
+**各浏览器有什么**（DedicatedWorker 里 `isConfigSupported`，Playwright 1.63 的 Linux 构建与 Google Chrome，工作站上的容器，没有 GPU；“编/解”是编码/解码）：
+
+| | Chromium 153 | Chrome 157 | Firefox 155 | WebKit 26.6 |
+| --- | --- | --- | --- | --- |
+| H.264 | 编/解（编码要偶数尺寸、受 level 限制，4K 不编） | 同 Chromium | 编/解（4K 编，8K 不编） | 编/解；FFmpeg 编的流解出来不对（见下） |
+| HEVC | 无 | 无（要硬件） | 无 | 编/解（报支持，没实测） |
+| VP8 | 编/解（编到 8192²） | 同 | 编/解 | 编/解 |
+| VP9 | 编/解（含 10 位） | 同 | 编/解（含 10 位） | 报编/解，编码与解码的画面都错（见下）；10 位无 |
+| AV1 | 编/解（10 位只解） | 同 | 编/解（含 10 位） | 解对；编码器崩（见下） |
+| AAC | 解 | 解（Linux 版不编） | 解 | 编/解 |
+| Opus | 编/解 | 编/解 | 编/解 | 编/解 |
+| MP3、FLAC、PCM、μ-law | 解 | 解 | 解 | 报编/解；MP3 解实测出错 |
+| Vorbis | 解 | 解 | 编/解 | 报编/解 |
+| `hardwareAcceleration: prefer-hardware` | 都不支持（没有 GPU） | 同 | 解码报支持（忽略这个提示） | 都报支持 |
+| 码率模式 quantizer | VP9、AV1 | 同 | 全部 | 抛 TypeError |
+
+没测：真的 Chrome、Edge、Safari 在有 GPU 的机器上（硬件编解码、HEVC），macOS 与 Windows 上的 AAC 编码，移动版。
+
+**行为**（`tests/e2e/browser-quirks.mjs` 有能复现的几条）：
+
+- 共享内存：三家的 `VideoFrame`、`EncodedVideoChunk`、`copyTo` 都收 SharedArrayBuffer（整块 Wasm 内存加 layout 偏移）。WebKit 的 `AudioData` 构造函数不收（`TypeError: SharedArrayBuffer is not allowed`），测出后走私有副本（音频每次几 KB）。
+- layout：Firefox 和 WebKit 的 `VideoFrame` 构造函数按 `layout` 取平面时取错地方（不带 layout 的紧凑平面正确；`copyTo` 的 layout 正确）。设备先在启动时测一次：平面在进程内存里一个接一个紧挨着时直接取那一段、不带 layout（三家都对，也是常见情况），不紧挨着且 layout 不可信时先拷成紧凑的一份（多一次拷贝）。
+- 解码输出的格式：Chromium、WebKit 给 I420（VP9 在 Chromium 里编码尺寸按 64 对齐，可见区域照常），Firefox（Linux）一律 BGRX，而 `copyTo` 只能转成 RGB 系，转不回 YUV：程序拿到的就是 BGRX（ffmpeg 里是 `bgr0`）。
+- 时间戳原样往返（µs，负数和 2⁴⁰ 都行）；编码器的输出按输入顺序；x264 带 B 帧的流，Chromium、Firefox 的解码器按显示顺序出帧，每帧带着它那个包的时间戳；WebKit 给出的时间戳是错的（重复）。
+- 延迟：Chromium 的编码器一进一出；Firefox 的 H.264 编码器先攒约 40 帧，VP9、AV1 在 `latencyMode: quality` 下攒 25、35 帧，期间 `encodeQueueSize` 为 0（所以设备不限制 codec 内部攒着的帧）。解码器可能留着最后几帧直到排空（Chromium 的 AV1 一帧也不出），x264 的 B 帧流要 4 个包才出第一帧。
+- `flush` 之后：解码器要关键帧（三家都在 `decode()` 里同步抛 `DataError`，设备报 `EBADMSG`）；编码器接着编，Chromium 下一个输出是普通帧，Firefox、WebKit 是关键帧。`reset()` 之后要重新 `configure()`，设备的 `WC_IOC_RESET` 重建。
+- 坏数据：Chromium 解析关键帧头，假的关键帧在 `decode()` 里同步抛 `DataError`（会话照常）；之后的坏包、以及 Firefox、WebKit 的坏包，经 error 回调报 `EncodingError` 并关闭 codec（设备变为出错，`EIO`，`WC_IOC_STATUS` 给出原文）；WebKit 的 VP8 解码器对假的关键帧既不报错也不出帧。
+- H.264：`avc.format: 'avc'` 的编码器在第一个包的元数据里给 avcC（Chromium 32 字节，Firefox 39，WebKit 29），`annexb` 不给；解码时有 description 就按 avcC 解，没有就按 Annex B（有没有 AUD、SEI 都行），长度前缀的数据不给 description 在 Chromium 同步抛 `DataError`。
+- 奇数尺寸：Chromium 把 I420 的编码尺寸向上取偶，WebKit 照收，Firefox 直接拒绝奇数尺寸的 I420 帧；`wc_buffer` 可以给比画面大的编码尺寸（平面按它算，可见区域是画面），测试程序就这样送 641×361。H.264 编码器三家都只要偶数。
+- 没关的解码帧：三家的软件解码器在攒着 120 帧不关时照常出帧（硬件解码器会停，没测）。
+- 长时间不用被回收：Chromium 会回收后台页面里不活动的硬件编解码器（`QuotaExceededError`）。这里没有 GPU，没测；设备把它当作出错（`EIO`），`WC_IOC_RESET` 或重新配置即可再用。
+- WebKit 26.6（Linux）：FFmpeg 编的 VP9 与 H.264 斜坡图（320×240）解出来亮度平均差 47 级，自家的 VP9 编码再解码 PSNR 约 9 dB；自家的 H.264（720p）往返却正常（45 dB），VP8、AV1 解 FFmpeg 的流也正常（57 dB）；均匀的灰色帧解得对，所以不是整体偏移，原因没查清（排除了平面位置的写法：解码输出用的是 `copyTo` 不带 layout）。AV1 编码器编到十来帧就让网页进程崩溃（10 帧不崩，12 帧崩，与是否留着解码帧无关）。浏览器步骤先在单独的页面里试每种编解码器，崩的跳过；画面不对时再在页面里直接用 WebCodecs 做同样的事，也不对就是浏览器自己的问题，记下不算失败。
+
+**数字**（工作站上独占的 5 个核，Playwright 的三种浏览器，两轮的范围；“直接”是同一页面里一个 Worker 直接用 WebCodecs 做同样的事：同样的画面、配置、队列深度，帧从缓冲区建，解码帧都 `copyTo` 出来；WebKit 的 VP9 画面是错的，用 VP8）：
+
+| `latencyMode: realtime`，经设备 / 直接 | Chromium 153（VP9） | Firefox 155（VP9） | WebKit 26.6（VP8） |
+| --- | --- | --- | --- |
+| 720p 编码 | 146–149 / 173（另一轮直接的只有 43，机器忙） fps | 71–72 / 66–67 fps | 194 / 224 fps |
+| 720p 解码（含复制出来） | 532–568 / 502–563 fps | 202–237 / 236–243 fps | 766 / 585 fps |
+| 1080p 编码 | 62–75 / 72–75 fps | 31–33 / 31–32 fps | 92 / 82 fps |
+| 1080p 解码 | 248–267 / 257–288 fps | 95–112 / 93–100 fps | 257 / 242 fps |
+| 720p 往返的 PSNR（30 帧） | VP9 47、H.264 48、AV1 48、VP8 42 dB | VP9、AV1、H.264 41，VP8 32 dB（BGRX，亮度由 RGB 反算） | VP8 36、H.264 45 dB |
+
+Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191、解码 1144 fps，1080p 107 / 735 fps，PSNR 47 dB；协议检查也通过。
+
+经设备与直接的差在两轮之间的波动之内（编码 −16% 到 +13%，解码 −17% 到 +31%，正负都有；除去 Chromium 那一轮直接编码的异常值），看不出系统性的损失：每帧多出的是两三次系统调用（微秒级）和内核线程上的一次拷贝。这份拷贝的开销：本机 Chromium 里一帧 1080p 建帧中位数 0.60 ms（最长 3.7 ms），`copyTo` 中位数 0.42 ms（最长 2.8 ms）；探针单独测，建帧 Chrome 0.14、Firefox 0.69、WebKit 0.10 ms，`copyTo` 0.06–0.07 ms。它会推迟别的进程的系统调用：另一个进程连续做 `getppid`，Chromium 里空闲时 p99 < 16 µs，编解码 1080p 时 p99 < 32–128 µs，2 秒里有 45–115 次超过 1 ms；对照用 `write` 把同样多的帧写进 `/dev/null`，p99 < 16–32 µs，几乎没有超过 1 ms 的。按每帧 0.5 ms 算，1080p 每秒 60 帧占内核线程约 3%，所以编解码对象留在内核 Worker；要是以后成了问题，可以把它们放到一个辅助 Worker（它拿得到进程内存的 SharedArrayBuffer，拷贝就在那里做，代价是每帧多一次 postMessage）。
+
+**限制**：输出不确定（编码器、浏览器、机器都会变），测试比 PSNR 的下限，不比哈希；WebCodecs 的码控旋钮少（码率、码率模式、逐帧量化值、`latencyMode`、`scalabilityMode`；没有 GOP 长度，关键帧要逐帧要求；没有 B 帧、profile 之外的编码参数）；分辨率上限各家不同（见上表与 `isConfigSupported`）；Firefox 的解码输出是 RGB；WebKit 的几处毛病见上；硬件加速、真实的 Safari、移动版都没测。
+
+**测试**：`tests/programs/codec.c`（无 libc）：合成一段会动的画面，编码再解码回来，打印包数、帧数、字节、编解码帧率与 PSNR；音频同理（双音正弦，比电平）；`protocol` 查协议的每条规则与错误；`concurrent` 多进程同时用；`hold` 带着会话卡在等待里（给“被杀时收尾”用）；`latency` 量别的进程的系统调用延迟。`tests/integration/webcodecs.test.ts` 在 Node 里用假的编解码宿主（`fake-codecs.ts`：无损的“编解码器”，可以慢、卡住、失败、按 B 帧顺序出包、慢慢复制）跑它们，并核对被杀之后 codec 和帧都关了、复制在途的内存没有回到池里；浏览器步骤 `tests/e2e/steps/72-webcodecs.mjs` 用真的 WebCodecs，最后量上面的数字。
+
 ## 浏览器差异
 
 **测了什么**：Playwright 1.63 自带的三个浏览器：Chromium 153.0.8010.12、Firefox 155.0、WebKit 26.6，都是 Linux 构建，无头，在工作站的 Docker 镜像 `h5box-playwright:1.63-all`（`h5box-playwright:1.63` 加 `npx playwright install --with-deps firefox webkit`）里跑 `BROWSER=<浏览器> node tests/e2e/run.mjs`，`demo/apps` 齐全（Node 运行时带原生库），夹具齐全（Vite 的步骤）。**没测**：真正的 Safari（macOS、iOS）和各家的移动版。Playwright 的 WebKit 是 WebKitGTK/WPE 一系的 Linux 构建，平台层（运行循环、内存预留、Worker 的线程）与 macOS、iOS 上的 Safari 不同，下面写“WebKit”的结论只对这个构建成立，下面 WebKit 的几处问题在 Safari 里是否存在都不知道；Firefox 是 Playwright 打过补丁的构建（Juggler 协议），Playwright 自己的问题单独标出。
@@ -457,6 +548,10 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | 两个 Worker 同时加载同一个脚本，后一个不受 SW 控制（它的请求直接到服务器） | WebKit | 不同 Portal 的 Worker 地址各带前缀，不再共用；同一个 Portal 里同时启动同一脚本的几个 Worker 仍会这样（缺口 7） |
 | 调用栈不是 V8 的：`err.stack` 是 `fn@file:line:col`、没有 “Name: message” 头，不调 `Error.prepareStackTrace`；JavaScriptCore 对字符串编出的代码不给脚本名（`//# sourceURL` 不起作用），严格模式下消除尾调用 | Firefox、WebKit | Node 运行时的兼容层 `src/nodejs/stack.ts`：照 V8 的 API 生成栈、CallSite、`captureStackTrace`；JavaScriptCore 里程序加载的公共内置模块从 `blob:` URL 加载、去掉尾调用（见 Node.js 一节的“与 V8 相容的调用栈”） |
 | Worker 里的 `importScripts` 要经页面主线程往返（页面主线程阻塞 1 秒，Worker 里的一次 `importScripts` 就等 1 秒）；`URL.createObjectURL` 同样 | WebKit；Firefox 的 `createObjectURL` | 只在没有别的办法时用：JavaScriptCore 里程序加载的公共内置模块（每个约 1.2 ms），程序自己的模块不经 URL |
+| `VideoFrame` 的构造函数按 `layout` 取平面时取错位置（不带 layout 的紧凑平面正确） | Firefox、WebKit | WebCodecs 设备启动时测一次：平面在进程内存里紧挨着时不带 layout 取那一段，否则先拷成紧凑的一份（`kernel/webcodecs.web.ts`） |
+| `AudioData` 不收 SharedArrayBuffer | WebKit | 测出后音频经私有副本（每次几 KB） |
+| 解码输出一律 BGRX，`copyTo` 转不回 YUV | Firefox（Linux） | 设备照实交出格式（`WC_FMT_BGRX`），测试程序由 RGB 反算亮度 |
+| AV1 编码器十来帧后让网页进程崩溃；VP9 编解码、FFmpeg 编的 H.264 解码画面不对 | WebKit | 浏览器步骤 `72-webcodecs` 先在单独页面里试每种编解码器，崩的跳过；画面不对时与页面直接用 WebCodecs 比较，同样不对就记为浏览器的问题（见 [WebCodecs 设备](#webcodecs-设备)） |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
@@ -467,6 +562,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 5. **Node 运行时在 WebKit 里，程序的帧没有文件**：错误输出、`Error.captureStackTrace`、`prepareStackTrace` 的 CallSite 在 Firefox、WebKit 里已与 V8 同形（第七波，见 Node.js 一节的“与 V8 相容的调用栈”；原先只打出一串帧，看不到消息，napi-rs 的包加载 `node:wasi` 时还多打实验特性警告）。剩下的：JavaScriptCore 里程序自己的代码（CommonJS、ES 模块、vm 脚本）从字符串编出，帧只有函数名，位置是 `<anonymous>`，未捕获的错误没有出错的源码行，depd、callsites、源码映射、测试框架找不到文件，`new Function` 里相对路径的 `import()` 找不到模块，Node 只对用户代码打的弃用警告（`url.parse()` 等）对依赖也打；让它们从 URL 加载能补上，但每次 require 都要经页面主线程往返（见上表），没有做。程序代码里的尾调用照样被消除；被程序接住的引擎错误直接读 `e.stack` 是 JavaScriptCore 的格式。
 6. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
 7. **WebKit：同一脚本同时启动的几个 Worker，只有第一个经过 SW**（上表）。Portal 文档里成批启动同一脚本的 Worker（Worker 池）时，后面几个的请求不经 Portal、直接到宿主的服务器。没有修：SW 看不到这些 Worker，页面里能做的只是让它们的地址各不相同（比如加查询串），那会改变应用看到的 `location` 与模块的身份，没做。
+8. **WebKit 的 WebCodecs**：AV1 编码器让网页进程崩溃，VP9 的编码和解码、FFmpeg 编的 H.264 的解码画面不对，带 B 帧的 H.264 解出的时间戳不对，`AudioData` 不收共享内存（已绕过）；画面不对的原因没查清。Firefox 的解码输出是 BGRX。细节与复现见 [WebCodecs 设备](#webcodecs-设备) 和 `tests/e2e/browser-quirks.mjs`。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（子代理在旧基线上 6 遍里 3 遍，工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 

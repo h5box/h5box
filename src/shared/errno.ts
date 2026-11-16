@@ -44,6 +44,7 @@ export const E = {
   NOMSG: 42,
   IDRM: 43,
   NODATA: 61,
+  BADMSG: 74,
   OVERFLOW: 75,
   ILSEQ: 84,
   NOTSOCK: 88,

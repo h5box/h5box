@@ -1,6 +1,7 @@
 // What the kernel needs from its host environment (browser or Node).
 
 import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
+import type { CodecHost } from './webcodecs.ts';
 
 export interface WorkerLike {
   postMessage(message: unknown): void;
@@ -128,3 +129,10 @@ export interface RelayMessage {
   transfer: Transferable[];
 }
 // --- node workers (end) ---
+
+// --- webcodecs (begin) ---
+/** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
+export interface Platform {
+  webcodecs?: CodecHost;
+}
+// --- webcodecs (end) ---
