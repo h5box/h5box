@@ -36,7 +36,7 @@ import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/mem
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { Loader, type ExecImage } from './loader.ts';
-import { MemoryPool } from './mempool.ts';
+import { MemoryPool, type Pooled } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 // --- outbound networking (begin) ---
@@ -556,23 +556,39 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const db = this.doorbell;
     const SLICE_MS = 4;
     const IDLE_SPINS = 200;
+    // Where waking up costs (Platform.idleSpinMs), keep looking for work for
+    // a while before going to sleep: a process that makes one call after
+    // another would otherwise pay for a wakeup on each. Messages and timers
+    // wait while the kernel spins (the worker of a process that is starting,
+    // the timeout of a sleeping one), so let them in every IDLE_SLICE_MS.
+    const IDLE_SLICE_MS = 0.1;
+    const idleMs = this.platform.idleSpinMs ?? 0;
     while (this.running) {
       const seen = Atomics.load(db, 0);
       let idle = 0;
       let sliceStart = performance.now();
+      let lastWork = sliceStart;
       for (;;) {
         const worked = this.pump();
         // Let promise continuations of blocked syscalls run.
         await null;
         if (worked) {
           idle = 0;
-          if (performance.now() - sliceStart > SLICE_MS) {
+          lastWork = performance.now();
+          if (lastWork - sliceStart > SLICE_MS) {
             await this.platform.yieldMacrotask();
             sliceStart = performance.now();
           }
           continue;
         }
-        if (++idle > IDLE_SPINS) break;
+        if (++idle <= IDLE_SPINS) continue;
+        if (idleMs === 0) break;
+        const now = performance.now();
+        if (now - lastWork >= idleMs) break;
+        if (now - sliceStart > IDLE_SLICE_MS) {
+          await this.platform.yieldMacrotask();
+          sliceStart = performance.now();
+        }
       }
       if (!this.running) break;
       if (Atomics.load(db, 0) !== seen) continue;
@@ -747,7 +763,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   /** Linear memory for a new program image (see MemoryPool); none for a JavaScript executable. */
-  private allocMemory(image: ExecImage): Promise<WebAssembly.Memory | null> {
+  private allocMemory(image: ExecImage): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
     return this.memoryPool.acquire(image.initialPages, image.maxPages, false);
   }
@@ -758,10 +774,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, quiet && mm.reusable);
   }
 
-  private setImage(proc: Process, image: ExecImage, memory: WebAssembly.Memory | null, argv: string[], env: string[]): void {
+  private setImage(proc: Process, image: ExecImage, memory: Pooled | null, argv: string[], env: string[]): void {
     if (proc.mm) proc.mm.release();
-    proc.memory = memory;
-    proc.mm = memory && new Mm(memory, image.initialPages * A.WASM_PAGE_SIZE, image.maxPages * A.WASM_PAGE_SIZE);
+    proc.memory = memory && memory.memory;
+    proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
     proc.image = image;
     proc.exe = image.path;
     proc.argv = argv;
@@ -874,7 +890,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // Everything that can fail happens before the old image is torn down.
     const memory = await this.allocMemory(loaded.image);
     if (task.exited) {
-      if (memory) this.memoryPool.release(memory, loaded.image.maxPages, true);
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
     }
 
@@ -905,9 +921,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (!parent.memory) throw new KError(E.NOSYS);
     const parentMem = parent.memory;
     const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
-    const memory = await this.memoryPool.acquire(pages, image.maxPages, true);
+    const { memory, maxPages } = await this.memoryPool.acquire(pages, image.maxPages, true);
     if (task.exited) {
-      this.memoryPool.release(memory, image.maxPages, true);
+      this.memoryPool.release(memory, maxPages, true);
       return NO_REPLY;
     }
     const child = new Process(this.allocPid(), { ...parent.fs }, { ...parent.cred, groups: [...parent.cred.groups] });
@@ -924,7 +940,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     child.env = parent.env;
     child.comm = parent.comm;
     child.memory = memory;
-    child.mm = parent.mm!.clone(memory);
+    child.mm = parent.mm!.clone(memory, maxPages * A.WASM_PAGE_SIZE);
 
     this.procs.set(child.pid, child);
     parent.children.add(child);
@@ -994,7 +1010,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const memory = await this.allocMemory(loaded.image);
     if (task.exited) {
-      if (memory) this.memoryPool.release(memory, loaded.image.maxPages, true);
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
     }
     const child = new Process(this.allocPid(), fs, cred);

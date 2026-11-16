@@ -79,9 +79,12 @@ describe('address space manager', () => {
     const a = mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0);
     mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0);
     mm.munmap(a, 2 * PAGE_SIZE);
-    const childMemory = new WebAssembly.Memory({ initial: 4, maximum: 64, shared: true });
-    const child = mm.clone(childMemory);
+    // The child's memory may have a smaller maximum (mempool.ts): its limit is its own.
+    const childMemory = new WebAssembly.Memory({ initial: 4, maximum: 32, shared: true });
+    const child = mm.clone(childMemory, 32 * 65536);
     assert.equal(child.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0), a, 'the child sees the same free hole');
     assert.equal(mm.mmap(0, 2 * PAGE_SIZE, 0, FLAGS, null, 0), a, 'and the parent is unaffected');
+    assert.equal(child.maxBytes, 32 * 65536);
+    assert.throws(() => child.mmap(0, 40 * 65536, 0, FLAGS, null, 0), /ENOMEM/);
   });
 });

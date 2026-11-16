@@ -4,10 +4,10 @@
 // for messages from its other threads (nodejs/sys.ts, nodejs/loop.ts).
 //
 // WebKit's own (26.6) cannot be used for that. A wait with a timeout does not
-// end unless the waiter's event loop turns for another reason, and a wakeup
-// that arrives while a wait is being set up is lost: whoever waits for nothing
-// else, as the kernel does for its doorbell, then waits for good
-// (docs/architecture.md, 浏览器差异).
+// end unless the waiter's event loop turns for another reason, and a waiter
+// that another thread wakes again and again misses a wakeup sooner or later:
+// whoever waits for nothing else, as the kernel does for its doorbell, then
+// waits until something else happens (docs/architecture.md, 浏览器差异).
 
 export type WaitAsyncResult = { async: false; value: string } | { async: true; value: Promise<unknown> };
 export type WaitAsync = (view: Int32Array, index: number, value: number) => WaitAsyncResult;
@@ -15,16 +15,33 @@ export type WaitAsync = (view: Int32Array, index: number, value: number) => Wait
 /** A worker's script as a blob: URL. A frame's policy allows workers from no other (src/frame). */
 const scriptUrl = (code: string): string => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
 
-const PROBE = 'const w = Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1); w.async ? w.value.then(() => postMessage(0)) : postMessage(0);';
+/** How long each of the probe's 1 ms waits may take to end. */
+const SETTLE_MS = 25;
+/**
+ * The probe: three 1 ms waits, each started from a timer and each to end
+ * within SETTLE_MS of its start. In WebKit something does turn the event loop
+ * of a new worker now and then: a single wait with no deadline ended after
+ * 40-50 ms in the first box of a page, and WebKit was trusted. That happening
+ * in each of three short windows is far less likely.
+ */
+const PROBE = `const a = new Int32Array(new SharedArrayBuffer(4));
+let left = 3;
+const round = () => {
+  const t0 = performance.now();
+  const w = Atomics.waitAsync(a, 0, 0, 1);
+  if (!w.async) return postMessage(false);
+  w.value.then(() => (performance.now() - t0 > ${SETTLE_MS} ? postMessage(false) : --left ? setTimeout(round, 20) : postMessage(true)));
+};
+setTimeout(round, 20);`;
 const WAITER = 'onmessage = (e) => { const [b, o, n, i, v] = e.data; Atomics.wait(new Int32Array(b, o, n), i, v); postMessage(0); };';
-/** How long the probe's 1 ms wait may take to end (the worker has to start first). */
+/** How long the probe may take in all (the worker has to start first). */
 const PROBE_MS = 2000;
 
 /**
- * Whether the host's own Atomics.waitAsync can be relied on: true once a wait
- * with a timeout has ended in a worker that does nothing else, false when it
- * has not in two seconds. A wait in the asking thread would not tell: a busy
- * thread's event loop turns anyway, and the wait ends then in WebKit too.
+ * Whether the host's own Atomics.waitAsync can be relied on: true once waits
+ * with a timeout have ended on time in a worker that does nothing else, false
+ * otherwise. A wait in the asking thread would not tell: a busy thread's event
+ * loop turns anyway, and the wait ends then in WebKit too.
  */
 export function nativeWaitAsyncWorks(): Promise<boolean> {
   if (typeof Atomics.waitAsync !== 'function') return Promise.resolve(false);
@@ -38,7 +55,7 @@ export function nativeWaitAsyncWorks(): Promise<boolean> {
       resolve(works);
     };
     const timer = setTimeout(() => end(false), PROBE_MS);
-    worker.onmessage = () => end(true);
+    worker.onmessage = (e: MessageEvent) => end(e.data === true);
     worker.onerror = () => end(false);
   });
 }

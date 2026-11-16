@@ -24,6 +24,12 @@ export interface Platform {
   waitAsync?: WaitAsync;
   /** With waitAsync: whether the host's own is known to work, for the programs that wait with it (StartMessage). */
   nativeWaitAsync?(): boolean;
+  /**
+   * How long, in ms, the kernel keeps looking for work after the last call
+   * before it waits for the doorbell: for hosts where waking it up costs many
+   * times what a call does (none by default).
+   */
+  idleSpinMs?: number;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

@@ -10,6 +10,11 @@
 //
 // The kernel decides when a memory is finished with: no thread of its
 // previous owner may ever run on it again (see SyscallServer.kill()).
+//
+// WebKit counts the maximum of each shared memory against a budget of the
+// page instead (2 GiB, the default of every program: 23 at a time). When it
+// refuses one, a smaller maximum still fits: the program's own declared
+// maximum is only an upper bound for the memory it imports.
 
 import { WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
@@ -22,45 +27,68 @@ const POOL_BYTES = 128 << 20;
 const POOL_MAX_MEMORY_BYTES = 64 << 20;
 /** How long an allocation keeps retrying while the page is out of memories. */
 const RETRY_MS = 2000;
+/** The smallest maximum to fall back to when a larger one is refused (64 MiB). */
+const MIN_FALLBACK_MAX_PAGES = 1024;
 
-interface Pooled {
+/** A memory and the maximum it was made with, in pages (WebAssembly.Memory does not tell). */
+export interface Pooled {
   memory: WebAssembly.Memory;
   maxPages: number;
 }
 
+/** A pooled memory goes to programs that ask for the maximum it was made for, whatever it got. */
+interface Entry extends Pooled {
+  asked: number;
+}
+
 export class MemoryPool {
-  private readonly pool: Pooled[] = [];
+  private readonly pool: Entry[] = [];
+  /** The maximum asked for, of the memories made with a smaller one. */
+  private readonly asked = new WeakMap<WebAssembly.Memory, number>();
   private bytes = 0;
   private readonly retryMs: number;
-  /** Counters for tests and diagnostics. */
-  readonly stats = { created: 0, reused: 0, pooled: 0, unsafe: 0 };
+  /** Counters for tests and diagnostics: `smaller` counts memories made with less than the maximum asked for. */
+  readonly stats = { created: 0, reused: 0, pooled: 0, unsafe: 0, smaller: 0 };
 
   constructor(opts: { retryMs?: number } = {}) {
     this.retryMs = opts.retryMs ?? RETRY_MS;
   }
 
   /**
-   * Returns a shared memory with the given maximum whose contents are all
-   * zero, as a new one would be. It has at least `pages` pages, or exactly
-   * `pages` if `exact` (a fork child must match its parent).
+   * Returns a shared memory whose contents are all zero, as a new one would
+   * be, with the maximum it has. It has at least `pages` pages, or exactly
+   * `pages` if `exact` (a fork child must match its parent), and the given
+   * maximum unless the page has no room for that (see above).
    */
-  async acquire(pages: number, maxPages: number, exact: boolean): Promise<WebAssembly.Memory> {
+  async acquire(pages: number, maxPages: number, exact: boolean): Promise<Pooled> {
     const deadline = performance.now() + this.retryMs;
     for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
-      const reused = this.take(pages, maxPages, exact);
-      if (reused) return reused;
-      try {
-        const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared: true });
-        this.stats.created++;
-        return memory;
-      } catch {
-        // Out of memories for now: the garbage collector frees those of
-        // exited processes sooner or later, and exits may refill the pool.
-        // Pooled memories that do not fit count against the limit too.
-        this.clear();
-      }
+      const got = this.take(pages, maxPages, exact) ?? this.create(pages, maxPages);
+      if (got) return got;
+      // Out of memories for now: the garbage collector frees those of
+      // exited processes sooner or later, and exits may refill the pool.
+      // Pooled memories that do not fit count against the limit too.
+      this.clear();
       if (performance.now() >= deadline) throw new KError(E.NOMEM, 'cannot allocate memory for a new process');
       await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  /** A new memory with the maximum asked for, or the largest smaller one the page has room for. */
+  private create(pages: number, maxPages: number): Pooled | null {
+    const floor = Math.min(maxPages, Math.max(pages, MIN_FALLBACK_MAX_PAGES));
+    for (let max = maxPages; ; max = Math.max(floor, max >> 1)) {
+      try {
+        const memory = new WebAssembly.Memory({ initial: pages, maximum: max, shared: true });
+        this.stats.created++;
+        if (max < maxPages) {
+          this.stats.smaller++;
+          this.asked.set(memory, maxPages);
+        }
+        return { memory, maxPages: max };
+      } catch {
+        if (max === floor) return null;
+      }
     }
   }
 
@@ -76,7 +104,7 @@ export class MemoryPool {
     }
     const size = memory.buffer.byteLength;
     if (size > POOL_MAX_MEMORY_BYTES) return;
-    this.pool.push({ memory, maxPages });
+    this.pool.push({ memory, maxPages, asked: this.asked.get(memory) ?? maxPages });
     this.bytes += size;
     this.stats.pooled++;
     // Over budget: let the largest go first.
@@ -95,19 +123,23 @@ export class MemoryPool {
     this.bytes = 0;
   }
 
-  private take(pages: number, maxPages: number, exact: boolean): WebAssembly.Memory | null {
+  private take(pages: number, maxPages: number, exact: boolean): Pooled | null {
     const want = pages * WASM_PAGE_SIZE;
-    // Exact: the largest that is not too large (least to grow). Otherwise
-    // the smallest (least to wipe).
+    // Made for the maximum asked for, the largest maximum first (smaller
+    // ones were all the page had room for); then, if exact, the largest that
+    // is not too large (least to grow), otherwise the smallest (least to wipe).
     let pick = -1;
     let pickSize = 0;
+    let pickMax = 0;
     for (let i = 0; i < this.pool.length; i++) {
       const entry = this.pool[i];
       const size = entry.memory.buffer.byteLength;
-      if (entry.maxPages !== maxPages || (exact && size > want)) continue;
-      if (pick < 0 || (exact ? size > pickSize : size < pickSize)) {
+      if (entry.asked !== maxPages || entry.maxPages < pages || (exact && size > want)) continue;
+      const better = entry.maxPages !== pickMax ? entry.maxPages > pickMax : exact ? size > pickSize : size < pickSize;
+      if (pick < 0 || better) {
         pick = i;
         pickSize = size;
+        pickMax = entry.maxPages;
       }
     }
     if (pick < 0) return null;
@@ -122,7 +154,7 @@ export class MemoryPool {
       }
     }
     this.stats.reused++;
-    return memory;
+    return { memory, maxPages: pickMax };
   }
 
   private remove(index: number): WebAssembly.Memory {

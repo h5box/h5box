@@ -52,6 +52,16 @@ class WebProcessWorker implements WorkerLike {
   }
 }
 
+/**
+ * Platform.idleSpinMs. A browser wakes the kernel tens of microseconds after
+ * the doorbell rings (a call takes one or two): the host's own waitAsync
+ * settles that late in Chromium and Firefox, and in WebKit it takes two
+ * messages through a waiting worker (shared/wait-async.ts). Spinning this long
+ * made git and terminal output in WebKit and Firefox about as fast as in
+ * Chromium (docs/architecture.md, 浏览器差异); longer gained nothing.
+ */
+const IDLE_SPIN_MS = 0.5;
+
 function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Platform {
   // A MessageChannel round trip is the fastest way to reach a new macrotask.
   const channel = new MessageChannel();
@@ -74,6 +84,7 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Plat
     openCache: self.caches ? (name) => self.caches.open(name) : undefined,
     waitAsync: reliableWaitAsync(native),
     nativeWaitAsync: () => nativeWorks,
+    idleSpinMs: IDLE_SPIN_MS,
   };
 }
 

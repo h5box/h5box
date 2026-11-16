@@ -114,6 +114,75 @@ const checks = {
     });
     return [r !== null && r > 55, r === null ? 'pending after 3 s' : `after ${r.toFixed(0)} ms`];
   },
+  // WebKit: a worker that waits for a doorbell with waitAsync, as the kernel does, misses a ring sooner or later
+  // and waits on until something else turns its event loop (3 of 3 runs within 400 rings; Chromium and Firefox
+  // answer 1000 in about 35 ms). A kernel that trusted it stalled about a second at a time in the demo, whose
+  // process list calls the kernel every second.
+  async 'Atomics.waitAsync as a doorbell that another worker rings misses a ring'(page) {
+    const r = await page.evaluate(() => {
+      const blob = (c) => URL.createObjectURL(new Blob([c], { type: 'text/javascript' }));
+      const sab = new SharedArrayBuffer(8);
+      const waiter = new Worker(blob(`onmessage = async (e) => {
+        const w = new Int32Array(e.data);
+        for (let seen = 0; seen < 1000; ) {
+          const r = Atomics.waitAsync(w, 0, seen);
+          if (r.async) await r.value;
+          seen = Atomics.load(w, 0);
+          Atomics.store(w, 1, seen);
+          Atomics.notify(w, 1);
+        }
+      };`));
+      // Rings 1000 times, each time once the last ring was answered.
+      const ringer = new Worker(blob(`onmessage = (e) => {
+        const w = new Int32Array(e.data);
+        const t0 = performance.now();
+        let i = 1;
+        for (; i <= 1000; i++) {
+          Atomics.store(w, 0, i);
+          Atomics.notify(w, 0);
+          if (Atomics.wait(w, 1, i - 1, 3000) === 'timed-out' && Atomics.load(w, 1) !== i) break;
+        }
+        postMessage(i > 1000 ? 'answered 1000 rings in ' + (performance.now() - t0).toFixed(0) + ' ms' : 'no answer to ring ' + i + ' in 3 s');
+      };`));
+      waiter.postMessage(sab);
+      ringer.postMessage(sab);
+      return new Promise((resolve) => (ringer.onmessage = (e) => resolve(e.data)));
+    });
+    return [r.startsWith('no answer'), r];
+  },
+  // WebKit: the page crashes (a worker thread, segfault) when a shared WebAssembly memory grows within a few
+  // milliseconds of the termination of a worker that had an instance on it (with a pause of 1 ms between the two,
+  // 1 run of 5 crashed; with 3 ms or more, none). It crashes at the same place as the boxes that crash now and then
+  // in WebKit while git's threads come and go (docs/architecture.md, 浏览器差异); waiting after terminations did not
+  // stop those, so this is a part of it at most.
+  async 'growing a shared memory right after terminating a worker that used it crashes the page'(page) {
+    let crashed = false;
+    page.on('crash', () => (crashed = true));
+    const r = await page
+      .evaluate(async () => {
+        const blob = (c) => URL.createObjectURL(new Blob([c], { type: 'text/javascript' }));
+        // (module (import "e" "m" (memory 1 65536 shared)))
+        const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 2, 0x0b, 1, 1, 0x65, 1, 0x6d, 2, 3, 1, 0x80, 0x80, 4]));
+        const grower = new Worker(blob(`const m = new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true });
+          postMessage(m);
+          onmessage = () => { const t0 = performance.now(); while (performance.now() - t0 < 2000 && m.buffer.byteLength < (4096 << 16)) {
+            m.grow(1); const t = performance.now(); while (performance.now() - t < 0.5); } postMessage(0); };`));
+        const memory = await new Promise((resolve) => (grower.onmessage = (e) => resolve(e.data)));
+        const done = new Promise((resolve) => (grower.onmessage = resolve));
+        grower.postMessage(0);
+        const url = blob(`onmessage = (e) => { new WebAssembly.Instance(e.data[0], { e: { m: e.data[1] } }); postMessage(0); };`);
+        let n = 0;
+        for (const t0 = performance.now(); performance.now() - t0 < 2000; n++) {
+          const w = new Worker(url);
+          await new Promise((resolve) => ((w.onmessage = resolve), w.postMessage([module, memory])));
+          w.terminate();
+        }
+        await done;
+        return `${n} workers terminated while it grew, no crash`;
+      })
+      .catch((e) => (crashed ? 'the page crashed' : String(e).split('\n')[0]));
+    return [crashed, r];
+  },
   // performance.timeOrigin + performance.now() can run behind Date.now() by up to about a millisecond:
   // in Firefox always, in Chromium under load (shared/channel.ts hostNow).
   async 'performance.timeOrigin + performance.now() reads earlier than Date.now()'(page) {

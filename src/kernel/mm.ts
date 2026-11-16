@@ -302,9 +302,9 @@ export class Mm {
     return at;
   }
 
-  /** Copies the bookkeeping for a forked child that owns `memory`. */
-  clone(memory: WebAssembly.Memory): Mm {
-    const mm = new Mm(memory, this.base, this.maxBytes);
+  /** Copies the bookkeeping for a forked child that owns `memory`, which may have a smaller maximum (mempool.ts). */
+  clone(memory: WebAssembly.Memory, maxBytes: number): Mm {
+    const mm = new Mm(memory, this.base, maxBytes);
     mm.end = this.end;
     mm.highWater = this.highWater;
     mm.free = this.free.map((r) => ({ ...r }));
