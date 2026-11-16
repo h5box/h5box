@@ -76,6 +76,9 @@ export function reliableWaitAsync(native: boolean | Promise<boolean>): WaitAsync
   const Waiter = globalThis.Worker;
   const source = trusted ? '' : scriptUrl(WAITER);
   const idle: Worker[] = [];
+  // The waiters at work. Nothing else refers to one but its own handler, and Firefox collects a Worker that
+  // nothing refers to, waiting or not: its wait then never ends (the kernel never hears its doorbell again).
+  const busy = new Set<Worker>();
   return (view, index, value): WaitAsyncResult => {
     if (trusted) {
       // The workers that waited before the host's own was known to work are of no more use.
@@ -84,10 +87,12 @@ export function reliableWaitAsync(native: boolean | Promise<boolean>): WaitAsync
     }
     if (Atomics.load(view, index) !== value) return { async: false, value: 'not-equal' };
     const waiter = idle.pop() ?? new Waiter(source, { name: 'h5box-waiter' });
+    busy.add(waiter);
     return {
       async: true,
       value: new Promise<unknown>((resolve) => {
         waiter.onmessage = () => {
+          busy.delete(waiter);
           idle.push(waiter);
           resolve('ok');
         };
