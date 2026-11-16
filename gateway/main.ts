@@ -7,7 +7,7 @@
 
 import { parseArgs } from 'node:util';
 import { chooseToken, listenAddress, positive, tlsFiles, usageError } from '../src/node/guard.ts';
-import { PortSet } from '../src/node/netpolicy.ts';
+import { NetSet, PortSet } from '../src/node/netpolicy.ts';
 import { startGateway } from './server.ts';
 
 const USAGE = `usage: node gateway/main.ts [options]
@@ -18,6 +18,9 @@ const USAGE = `usage: node gateway/main.ts [options]
   --no-token             serve on "/" (only behind an authenticating proxy)
   --origin ORIGIN        a browser origin allowed to connect; repeat it, or "*" for any
   --allow-private        also reach loopback, private and link-local addresses
+  --allow-net CIDR       also reach this one network of the private kind; repeat it. For a host
+                         whose resolver answers with stand-in addresses of a local proxy
+                         ("fake-IP" proxies): --allow-net 198.18.0.0/15
   --ports LIST           only these destination ports, e.g. 80,443,8000-8999
   --max-connections N    WebSockets open at once (default 256)
   --max-per-client N     WebSockets open at once per client address (default 16)
@@ -36,6 +39,7 @@ function parse() {
       'no-token': { type: 'boolean', default: false },
       origin: { type: 'string', multiple: true, default: [] },
       'allow-private': { type: 'boolean', default: false },
+      'allow-net': { type: 'string', multiple: true, default: [] },
       ports: { type: 'string' },
       'max-connections': { type: 'string', default: '256' },
       'max-per-client': { type: 'string', default: '16' },
@@ -68,6 +72,7 @@ const gateway = await startGateway({
   token,
   origins: args.origin,
   allowPrivate: args['allow-private'],
+  allowNets: args['allow-net'].length > 0 ? new NetSet(args['allow-net'].join(',')) : null,
   ports: args.ports ? new PortSet(args.ports) : null,
   maxConnections: positive('max-connections', args['max-connections']),
   maxPerClient: positive('max-per-client', args['max-per-client']),

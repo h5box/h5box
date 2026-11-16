@@ -12,7 +12,9 @@
 //   The connections it opens are made here (GatewaySocket), which checks the
 //   address once more against src/node/netpolicy.ts, a stricter list (it also
 //   refuses NAT64 and IPv4-translated addresses), and adds connect and idle
-//   timeouts;
+//   timeouts. With allowNets (single networks of the private class) the
+//   library's check is off, because it knows no networks, and that second
+//   check decides alone;
 // - an optional port allow-list; no UDP.
 //
 // The library's settings are process-wide: one gateway configuration per process.
@@ -23,7 +25,7 @@ import { connect as tcpConnect, type Socket as TcpSocket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { logging as wispLogging, server as wisp, type WispSocket, type WispSocketClass } from '@mercuryworkshop/wisp-js/server';
 import { Guard, checkToken } from '../src/node/guard.ts';
-import { addressAllowed, type DestinationPolicy, type PortSet } from '../src/node/netpolicy.ts';
+import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
 
 export interface GatewayOptions {
   /** Address to listen on. Default 127.0.0.1 (put a TLS proxy in front, or give `tls`). */
@@ -38,6 +40,8 @@ export interface GatewayOptions {
   origins?: string[];
   /** Also reach loopback, private and link-local addresses (tests, a gateway inside a private network). */
   allowPrivate?: boolean;
+  /** Also reach these networks of the private class (DestinationPolicy.allowNets), and no other. */
+  allowNets?: NetSet | null;
   /** Only these destination ports. */
   ports?: PortSet | null;
   /** WebSockets open at once, in all and per client address. Default 256 and 16. */
@@ -177,13 +181,16 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   checkToken(opts.token, 'startGateway');
   const allowPrivate = !!opts.allowPrivate;
   const idleTimeoutMs = opts.idleTimeoutMs ?? 600000;
-  const settings = JSON.stringify([allowPrivate, opts.ports?.ranges ?? null, opts.maxStreams ?? 64, !!opts.lookup]);
+  const allowNets = opts.allowNets ?? null;
+  const settings = JSON.stringify([allowPrivate, allowNets?.nets ?? null, opts.ports?.ranges ?? null, opts.maxStreams ?? 64, !!opts.lookup]);
   if (running !== null && running !== settings) throw new Error('another gateway with other settings runs in this process');
 
   // The library's own checks, process-wide.
   const o = wisp.options;
-  o.allow_private_ips = allowPrivate;
-  o.allow_loopback_ips = allowPrivate;
+  // The library can only allow the private class as a whole: with single networks
+  // allowed, GatewaySocket's check (every connection passes it) is the one that counts.
+  o.allow_private_ips = allowPrivate || allowNets !== null;
+  o.allow_loopback_ips = allowPrivate || allowNets !== null;
   o.allow_direct_ip = true;
   o.port_whitelist = opts.ports ? opts.ports.ranges.map(([lo, hi]) => (lo === hi ? lo : [lo, hi])) : null;
   o.port_blacklist = null;
@@ -208,7 +215,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     maxPerClient: opts.maxPerClient ?? 16,
     log: opts.log,
   });
-  const policy: DestinationPolicy = { allowPrivate, ports: opts.ports ?? null };
+  const policy: DestinationPolicy = { allowPrivate, allowNets, ports: opts.ports ?? null };
   const connOptions = {
     TCPSocket: socketClass(policy, opts.connectTimeoutMs ?? 30000, idleTimeoutMs),
     UDPSocket: NoUdp,

@@ -8,7 +8,7 @@ import { NET_WINDOW, NetError, netErrorCode, type NetBackend, type NetConnection
 import { WispBackend } from '../kernel/net/wisp.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
 
-export { PortSet } from './netpolicy.ts';
+export { NetSet, PortSet } from './netpolicy.ts';
 
 /** Looks up a name: every address, in the order to try them. */
 export type LookupFn = (name: string) => Promise<{ address: string; family: number }[]>;
@@ -32,7 +32,7 @@ export class DirectBackend implements NetBackend {
   private readonly lookupFn: LookupFn;
 
   constructor(opts: DirectOptions = {}) {
-    this.policy = { allowPrivate: !!opts.allowPrivate, ports: opts.ports ?? null };
+    this.policy = { allowPrivate: !!opts.allowPrivate, allowNets: opts.allowNets ?? null, ports: opts.ports ?? null };
     this.connectTimeoutMs = opts.connectTimeoutMs ?? 30000;
     this.lookupFn = opts.lookup ?? systemLookup;
   }

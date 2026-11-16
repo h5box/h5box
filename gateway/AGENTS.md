@@ -48,5 +48,8 @@ flowchart TB
 ## 项目记忆
 - 11-16 08:30 用户决定：线上协议改用 Wisp，网关改为 wisp-js 的薄封装，不自写中继。
 - 踩坑：wisp-js 的流数上限把正在打开的流也算进去，实际少一个，`server.ts` 里已加一。
+- 11-16 16:20 踩坑：用户的工作站用 fake-IP 代理，域名解析到 198.18.0.0/15（策略里的私有类），网关
+  把 PyPI、npm、GitHub 都拒了。加了 `--allow-net <CIDR>`；wisp-js 只会整体放开私有类，所以给了
+  `allowNets` 就关掉库的检查，只靠 `GatewaySocket` 那一道。
 - 踩坑：wisp-js 自带的 TCP 套接字在对端关闭时清空未发出的队列，可能丢尾部数据；因此用自己的
   `GatewaySocket`。连接失败一律报 0x03，重置也报 0x02（正常关闭）。

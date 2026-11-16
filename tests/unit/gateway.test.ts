@@ -8,7 +8,7 @@ import { createServer, type AddressInfo, type Server } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { startGateway, type Gateway } from '../../gateway/server.ts';
-import { PortSet } from '../../src/node/netpolicy.ts';
+import { NetSet, PortSet } from '../../src/node/netpolicy.ts';
 import {
   WISP_CLOSE,
   WISP_CONTINUE,
@@ -208,6 +208,34 @@ describe('gateway with the default policy', () => {
 
   it('refuses browsers when no origin is configured', async () => {
     assert.equal(await Client.refusal(gw.url, 'https://app.example'), 403);
+  });
+});
+
+describe('gateway with one private network allowed', () => {
+  let gw: Gateway;
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  before(async () => {
+    echo = await echoServer();
+    gw = await startGateway({ port: 0, token: 't', allowNets: new NetSet('127.0.0.0/8'), lookup });
+  });
+  after(async () => {
+    await gw.close();
+    await echo.close();
+  });
+
+  it('reaches that network, by address and by name, and nothing else that is private', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', echo.port);
+    c.connect(2, 'rebind.test', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('one')));
+    c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('two')));
+    await c.until(() => c.data(1) === 'one' && c.data(2) === 'two');
+    // The gateway's own check refuses these (the library's is off): a failed connection, 0x03.
+    const hosts = ['169.254.169.254', '10.0.2.2', '192.168.1.1', '::1', '64:ff9b::7f00:1'];
+    hosts.forEach((h, i) => c.connect(i + 3, h, echo.port));
+    for (let i = 0; i < hosts.length; i++) assert.equal(await c.closeReason(i + 3), 0x03, hosts[i]);
+    c.ws.close();
   });
 });
 

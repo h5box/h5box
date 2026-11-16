@@ -62,6 +62,12 @@ export function classifyAddress(addr: string): AddressClass {
 export interface DestinationPolicy {
   /** Also reach loopback, private and link-local addresses (tests, a gateway inside a private network). */
   allowPrivate?: boolean;
+  /**
+   * Networks of the private class that may be reached although allowPrivate is off. For a host
+   * whose resolver answers with stand-in addresses of a local proxy ("fake-IP" proxies use
+   * 198.18.0.0/15): without them only directly resolved names are reachable there.
+   */
+  allowNets?: NetSet | null;
   /** Only these ports (default: any). */
   ports?: PortSet | null;
 }
@@ -69,7 +75,34 @@ export interface DestinationPolicy {
 /** True if the policy lets a box reach `addr`. */
 export function addressAllowed(addr: string, policy: DestinationPolicy): boolean {
   const c = classifyAddress(addr);
-  return c === 'public' || (c === 'private' && !!policy.allowPrivate);
+  return c === 'public' || (c === 'private' && (!!policy.allowPrivate || !!policy.allowNets?.has(addr)));
+}
+
+/** A set of networks, parsed from "198.18.0.0/15, fd12:3456::/32". */
+export class NetSet {
+  /** The networks as they were given. */
+  readonly nets: string[];
+  private readonly list = new BlockList();
+
+  constructor(spec: string) {
+    this.nets = spec
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (this.nets.length === 0) throw new Error('empty network list');
+    for (const net of this.nets) {
+      const [addr, bits, ...rest] = net.split('/');
+      const family = isIP(addr);
+      const prefix = /^\d+$/.test(bits ?? '') ? Number(bits) : NaN;
+      if (family === 0 || rest.length > 0 || !(prefix <= (family === 4 ? 32 : 128))) throw new Error(`bad network "${net}"`);
+      this.list.addSubnet(addr, prefix, family === 4 ? 'ipv4' : 'ipv6');
+    }
+  }
+
+  has(addr: string): boolean {
+    const family = isIP(addr);
+    return family !== 0 && this.list.check(addr, family === 4 ? 'ipv4' : 'ipv6');
+  }
 }
 
 /** A set of ports, parsed from "80,443,8000-8999". */

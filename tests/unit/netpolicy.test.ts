@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DirectBackend, PortSet } from '../../src/node/net.ts';
-import { addressAllowed, classifyAddress } from '../../src/node/netpolicy.ts';
+import { NetSet, addressAllowed, classifyAddress } from '../../src/node/netpolicy.ts';
 import type { NetSink } from '../../src/kernel/net/backend.ts';
 
 describe('destination filter', () => {
@@ -43,6 +43,21 @@ describe('destination filter', () => {
       ['', 'invalid'],
     ];
     for (const [addr, want] of cases) assert.equal(classifyAddress(addr), want, addr);
+  });
+
+  it('allows single networks of the private class without allowing the rest', () => {
+    const allowNets = new NetSet('198.18.0.0/15, fd12:3456::/32');
+    for (const addr of ['198.18.1.193', '198.19.255.255', '::ffff:198.18.0.1', 'fd12:3456::1', '8.8.8.8']) {
+      assert.equal(addressAllowed(addr, { allowNets }), true, addr);
+    }
+    for (const addr of ['198.51.100.1', '127.0.0.1', '10.0.0.1', '169.254.169.254', 'fd13::1', '::1']) {
+      assert.equal(addressAllowed(addr, { allowNets }), false, addr);
+    }
+    // A forbidden address stays forbidden even if a listed network holds it.
+    assert.equal(addressAllowed('224.0.0.1', { allowNets: new NetSet('224.0.0.0/4') }), false);
+    for (const bad of ['', '198.18.0.0', '198.18.0.0/33', '198.18.0.0/15/1', 'example.com/8', 'fd00::/129', '10.0.0.0/x']) {
+      assert.throws(() => new NetSet(bad), bad);
+    }
   });
 
   it('allows private destinations only when asked to, and never forbidden ones', () => {

@@ -22,7 +22,7 @@ export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export { createNodePlatform } from './platform.ts';
-export { DirectBackend, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
+export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
 export { WispBackend, type WispOptions } from '../kernel/net/wisp.ts';
 export { NetError, type NetBackend, type NetConnection, type NetSink } from '../kernel/net/backend.ts';
 
