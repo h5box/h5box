@@ -20,7 +20,7 @@
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，最多重试 2 秒再报 `ENOMEM`。
-- **信号**在系统调用边界递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
+- **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
@@ -73,7 +73,7 @@
    node tools/prepare-wasm.mjs in.wasm out.wasm
    ```
 
-   预处理只在程序用到 `fork` 或 `setjmp` 时才改动二进制（用 Binaryen 的 Asyncify）。注意：编写本仓库时所用的环境装不了 LLVM 21，这条路径本身没有在这里验证过；验证过的是用它产出的二进制（见下一条）。
+   预处理用 Binaryen 给用到 `fork` 或 `setjmp` 的程序做 Asyncify，并在所有程序的循环头加信号检查（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）。注意：编写本仓库时所用的环境装不了 LLVM 21，这条路径本身没有在这里验证过；验证过的是用它产出的二进制（见下一条）。
 
 3. **现成的二进制**：`npm run fetch:apps` 拉取 WALI 项目预编译的 lua、sqlite3、vim、bash。前三个已在 Chromium 里验证；**bash 尚未验证**。
 
@@ -221,3 +221,54 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 **测试**：`tests/unit/tunnel.test.ts`（内存里的两端：双向流与半关闭、双向额度、中止与拒绝、协议错误、id）、`tests/unit/relay.test.ts`（按 Host 路由、控制端点的令牌/来源/连接数、分享数与每分享连接数、坏请求与超大请求、认领与重连、两侧慢读者、中途断开的 WebSocket 和访客、心跳、TLS 与 ALPN）、`tests/unit/share.test.ts`（页面侧对真中继和恶意中继：URL 与密钥、只连分享的端口、502、拒绝与连不上、被认领、断线重连保持 URL）；`tests/integration/share.test.ts`（真内核：toolbox httpd 的页面、chunked、SSE、64 MiB 慢读下载、WebSocket 回显，内核套接字上的 POST 服务器，有 BusyBox 时它的 httpd 作为第二个分享，关闭后与未知 id 的 404）；浏览器步骤 `tests/e2e/steps/45-relay.mjs`（演示页 `?relay=` 的 share 按钮，另一个浏览器上下文从分享自己的源加载页面、流式响应和 WebSocket 回显，关闭后 404）。
 
 **限制**：页面必须一直开着（后台标签页的计时器被节流，心跳按最慢每分钟一次设计）；只有 HTTP/1.1；访客连接空闲 10 分钟被断开（暂停很久的下载也算）；box 看不到访客地址；吞吐受每往返 512 KiB 的额度限制；页面关闭后 URL 失效，重新打开并传入同一 `secret` 才恢复。
+
+## 信号送达不做系统调用的线程
+
+以前 handler 只在线程进入内核（从系统调用返回）时运行，进程停止也只在那里生效：不做系统调用的循环收不到被捕获的信号（Lua 的 `while true do end` 不理 ^C），^Z 停不下它，定时器在它里面不响。现在每个循环头都检查一次。
+
+**检查**（`tools/prepare-wasm.mjs`，加在 Asyncify 之后）。每个循环 `(loop $L body)` 改写成：
+
+```
+(loop $outer                                   ;; 原来的节点
+  (block $done (result T)
+    (block $poll
+      (br $done (loop $L                       ;; body 里的跳转仍然指向 $L
+        (br_if $poll (i32.atomic.load8_u (global.get $signal_word)))
+        body)))
+    (call $signal_poll)
+    (br $outer)))                              ;; 回到 $L 的开头
+```
+
+热路径上只有一次全局变量读、一次单字节原子读和一个不跳的分支。取信号的调用放在内层循环之外：循环里只要有调用（哪怕从不执行），V8 就会少把循环里的值留在寄存器里，把检查写成循环体开头的 `if (word) call` 时 BusyBox 的 `sha256sum`、`gzip` 慢 13–18%，一个小解释器循环慢 25–45%。单字节读不需要对齐检查，是最便宜的原子读；原子读保证引擎不会把它提到循环外面。没有跳转指向的循环只执行一次，不加。导入是 `h5box.signal_word`（不可变 i32 全局变量，本线程信号字的地址）和 `h5box.signal_poll`（无参数、无返回值），名字在 `src/wasm/module.ts`。
+
+**信号字**（`src/kernel/sigpoll.ts`）在进程自己的线性内存里：带检查的镜像启动时，内核在它的 mmap 区映射一页，每个线程占一个 4 字节的槽（第一个空槽；一页 1024 个，不够再映射一页），地址经 `StartMessage.signalWord` 交给该线程的实例，不假定固定地址。内核让它等于“本线程有未阻塞的待处理信号，或者进程已停止”，在 `recalcSignals`、停止、继续和每个新实例启动时（spawn、execve、线程、fork 复制内存之后）更新：
+
+- 多线程：每线程一个字，阻塞了某个信号的线程不会因为它反复进内核；进程级信号被别的线程取走后，其余线程的字在它们下一次 `sig_take` 时清零。
+- fork：子进程的内存是父进程的副本，这几页的位置随之继承（fork 钩子）；复制之后内核重写子进程的字，因为复制带过来的是父进程的值。
+- execve：新内存（新建，或由 MemoryPool 清零过），重新映射。进程退出后内核不再写它的内存，所以回收复用的内存不会被写到。
+- 没有检查的程序（没有这两个导入）不映射、不写，行为与以前完全相同；JS 进程之类没有 `signalPoll` 的镜像同样不受影响。
+
+**运行时**（`src/runtime/process.ts`）。`signal_poll` 走从系统调用返回时的同一条路：`deliverSignals()` 用 `sig_take` 取信号、调用 handler、`sig_done`；进程停止时内核不处理它的请求，`sig_take` 一直等到 SIGCONT，^Z、SIGSTOP 因此停得住计算中的线程。handler 里的 `longjmp`/`siglongjmp` 和在系统调用处一样，用 JS 异常穿过 `signal_poll` 回到 `setjmp`（BusyBox ash 的 SIGINT handler 就是这样回到提示符的）。实例正在启动（start 函数）或 Asyncify 正在倒带时不能取信号，而检查之后还会回到循环头：这时运行时把自己的字清零让循环走下去，并记下这件事；下一个导入返回时（倒带总在 fork/setjmp 的导入里结束）照常 `deliverSignals()`，其中的 `sig_take` 让内核把字重新设好。
+
+**预处理**：默认给 `prepare-wasm` 处理的每个二进制都加（包括不需要 Asyncify 的），`--no-signal-poll` 不加；`build-programs.mjs` 编出的自带程序都带检查。幂等：已有 `h5box.signal_poll` 导入就不再加，已经 Asyncify 过的二进制可以原地升级（步骤见 `docs/toolchain.md`）。Binaryen 不认识的指令（如异常处理的 `try_table`）会让这一步报错，这时用 `--no-signal-poll`。
+
+**代价**（Node 22 与 Chromium，4 核机器上同时有别的负载，新旧交替各跑 7 轮取中位数，噪声约 ±5%）：
+
+| 负载 | Node：墙钟 / CPU | Chromium：墙钟 / CPU |
+| --- | --- | --- |
+| BusyBox `sha256sum` 32 MiB | +2.9% / +10% | +4.8% / −1.5% |
+| BusyBox `gzip -c` 32 MiB | +3.5% / +2.0% | +3.7% / +6.4% |
+| Lua：3000 万次 `for` 循环 | −0.7% / −2.7% | +7.5% / +1.0% |
+| Lua：`fib(32)`，以函数调用为主 | +10.5% / +9.1% | −0.9% / +1.4% |
+| bash：5 万次 `while` | +4.6% / +1.0% | +7.4% / +7.2% |
+| ash：3000 次 `while` | +6.3% / 0% | +2.6% / +6.5% |
+| `git gc`，git 测试的 1000 个文件、50 次提交的仓库 | −0.1% / −2.4% | 未测 |
+| `/opt/tests/bench`（系统调用为主） | 在噪声内 | 在噪声内 |
+
+比较的是同一份二进制加检查前后（加检查前的那份经过同样的 Binaryen 读写，体积不变）；CPU 是整个 Node 进程或浏览器各进程的 CPU 时间，含内核 Worker。典型的代价是 0–5%，与噪声同量级。最坏的是解释器的分派循环：每执行一条虚拟机指令都要过一次循环头，Lua 以函数调用为主的代码在 Node 里慢约 10%（单独复测 15 轮，最快一轮 +11%），Chromium 里没有测出来。检查写成循环体开头的 `if` 时，同样的 `sha256sum`、`gzip` 慢 13–18%，所以用上面的结构。代码体积：每个循环约 24 字节，第三方程序 +1.8%（Lua）到 +4.1%（BusyBox），vim +1.9%、git +2.3%、bash +2.9%、curl +3.1%；自带的小程序循环密，+15–22%（toolbox 69.6 KB → 82.0 KB）。预处理多花约 1 秒（git 约 4 秒）。由此默认对所有程序打开：慢几个百分点，换来任何程序都能被 ^C、^Z 和定时器打断；在意这点性能、又不需要在计算中途收信号的程序用 `--no-signal-poll`。
+
+**延迟**：从另一个进程或线程发出信号到计算中的线程进入 handler，Node 里中位数 0.3–0.5 ms、最大 3–9 ms，Chromium 里中位数 0.15–0.7 ms、最大 0.5–7 ms（`tests/programs/spin.c` 每次运行各测 20 次并打印；最大值出现在机器忙的时候）。时间几乎都花在两次跨 Worker 的内核往返上（发送方的 `kill` 和接收方的 `sig_take`），检查本身是纳秒级的。定时器照常：20 ms 的 `setitimer` 10 次共 201–207 ms，`alarm(1)` 1000–1001 ms。
+
+**测试**：`tests/programs/spin.c`（无 libc）在自旋循环里测 handler（并报延迟）、`setitimer` 和 `alarm` 的时间、从 handler `siglongjmp` 出来（带与不带信号掩码）、SIGSTOP/SIGTSTP 停住自旋的子进程和 SIGCONT 恢复（`waitpid(WUNTRACED)`、`WCONTINUED`）、`tgkill` 给自旋的线程而另一个线程在睡、进程级信号由没阻塞它的自旋线程取走、fork 之后和 execve 之后的自旋子进程；`tests/integration/sigpoll.test.ts` 跑它，原地升级 `musl-hello.wasm`（唯一不带检查提交的程序）并运行，在终端上测程序捕获 ^C，有 `demo/apps` 时测 Lua 的 ^C 和 BusyBox ash、bash 的 ^C、^Z、`fg`、`timeout`；浏览器步骤 `tests/e2e/steps/50-signal-poll.mjs` 在演示页的终端上做同样的事。
+
+**限制**：检查只在循环头，不含循环的一长段代码（以及单条耗时的 `memory.copy`、`memory.fill`）执行完才会收到信号，但这样的代码很快就会结束或进入循环。信号字的那页和其他匿名映射一样在程序的地址空间里，程序自己 `munmap` 它或用 `MAP_FIXED` 盖住它时，内核仍会往那里写一个字节。

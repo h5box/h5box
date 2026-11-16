@@ -381,6 +381,17 @@ export const MEMORY_IMPORT_MODULE = 'env';
 export const MEMORY_IMPORT_NAME = 'memory';
 export const TABLE_EXPORT = '__indirect_function_table';
 export const GLOBAL_EXPORT_PREFIX = '__h5box_global_';
+// --- signal poll (begin) ---
+/**
+ * Imports that tools/prepare-wasm.mjs adds so that signals reach a thread
+ * that makes no system calls: at every loop header the program atomically
+ * loads the byte whose address is the immutable i32 global `signal_word`,
+ * and calls `signal_poll` (no parameters, no results) only if it is non-zero.
+ */
+export const SIGNAL_POLL_MODULE = 'h5box';
+export const SIGNAL_WORD_IMPORT = 'signal_word';
+export const SIGNAL_POLL_IMPORT = 'signal_poll';
+// --- signal poll (end) ---
 const DEFAULT_MAX_PAGES = 32768; // 2 GiB
 
 export interface PreparedModule {

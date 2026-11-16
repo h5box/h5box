@@ -4,6 +4,9 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isWasm, parseWasm, prepareModule, WasmFormatError } from '../../src/wasm/module.ts';
+// --- signal poll (begin) ---
+import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../../src/wasm/module.ts';
+// --- signal poll (end) ---
 
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'programs', 'bin');
 const load = (name: string): Uint8Array => new Uint8Array(readFileSync(join(bin, name)));
@@ -11,7 +14,12 @@ const load = (name: string): Uint8Array => new Uint8Array(readFileSync(join(bin,
 describe('wasm module preparation', () => {
   it('reads the interface of a program', () => {
     const info = parseWasm(load('hello.wasm'));
-    assert.ok(info.imports.every((i) => i.module === 'wali'));
+    assert.ok(info.imports.every((i) => i.module === 'wali' || i.module === SIGNAL_POLL_MODULE));
+    // --- signal poll (begin) ---
+    // tools/prepare-wasm.mjs adds the loop-header check to every program.
+    const poll = info.imports.filter((i) => i.module === SIGNAL_POLL_MODULE).map((i) => `${i.kind} ${i.name}`);
+    assert.deepEqual(poll, [`global ${SIGNAL_WORD_IMPORT}`, `func ${SIGNAL_POLL_IMPORT}`]);
+    // --- signal poll (end) ---
     assert.ok(info.imports.some((i) => i.name === 'SYS_write'));
     assert.ok(info.exports.some((e) => e.name === '_start' && e.kind === 'func'));
     assert.deepEqual(info.memory, { initial: info.memory!.initial, maximum: 32768, shared: true, imported: false });
@@ -55,6 +63,7 @@ describe('wasm module preparation', () => {
     const instance = new WebAssembly.Instance(new WebAssembly.Module(prepared.bytes as BufferSource), {
       env: { memory },
       wali: stub,
+      [SIGNAL_POLL_MODULE]: { [SIGNAL_WORD_IMPORT]: 1024, [SIGNAL_POLL_IMPORT]: () => {} },
     });
     assert.equal(typeof instance.exports._start, 'function');
     assert.ok(instance.exports[prepared.tableExport!] instanceof WebAssembly.Table);

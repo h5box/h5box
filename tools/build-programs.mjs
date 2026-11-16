@@ -5,8 +5,9 @@
 //   tests/programs/*.c  -> tests/programs/bin/*.wasm  (syscall test programs)
 //
 // The programs are freestanding (see userland/include/wali.h), so any clang
-// with the wasm32 target and wasm-ld will do. Programs that fork or setjmp
-// are then run through the asyncify preparation step.
+// with the wasm32 target and wasm-ld will do. Every program then goes
+// through tools/prepare-wasm.mjs: Asyncify for those that fork or setjmp,
+// the signal poll at loop headers for all.
 //
 // Usage: node tools/build-programs.mjs [name...]
 
@@ -68,11 +69,7 @@ for (const srcDir of groups) {
   for (const file of sources) {
     const name = file.replace(/\.c$/, '');
     const out = path.join(outDir, `${name}.wasm`);
-    const inputs = [path.join(srcDir, file)];
-    // Optional assembly companion: <name>_start.s
-    const asm = path.join(srcDir, `${name}_start.s`);
-    if (fs.existsSync(asm)) inputs.push(asm);
-    execFileSync(clang, [...flags, ...inputs, '-o', out], { stdio: 'inherit', env });
+    execFileSync(clang, [...flags, path.join(srcDir, file), '-o', out], { stdio: 'inherit', env });
     const built = new Uint8Array(fs.readFileSync(out));
     const prepared = prepareWasm(built, { optimize: true });
     if (prepared.changed) fs.writeFileSync(out, prepared.bytes);

@@ -31,6 +31,10 @@ export interface ModuleDescriptor {
   memoryImport: { module: string; name: string };
   /** Function imports with their wasm signatures (value-type bytes). */
   funcImports: { module: string; name: string; params: number[]; results: number[] }[];
+  // --- signal poll (begin) ---
+  /** Checks for signals at loop headers (prepared by tools/prepare-wasm.mjs; kernel/sigpoll.ts). */
+  signalPoll?: boolean;
+  // --- signal poll (end) ---
 }
 
 export interface StartMessage {
@@ -54,6 +58,10 @@ export interface StartMessage {
   /** Wall-clock time (ms) the kernel booted: the origin of CLOCK_MONOTONIC. */
   bootTime: number;
   debug?: boolean;
+  // --- signal poll (begin) ---
+  /** Address of the thread's signal word in `memory` (images with `signalPoll`). */
+  signalWord?: number;
+  // --- signal poll (end) ---
 }
 
 export interface GoMessage {

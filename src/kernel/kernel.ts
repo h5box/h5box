@@ -69,6 +69,9 @@ import { installSendfileSyscall } from './sys/sendfile.ts';
 // --- python (begin) ---
 import { installWaitidSyscall } from './sys/waitid.ts';
 // --- python (end) ---
+// --- signal poll (begin) ---
+import { assignPollWord, setPollWord } from './sigpoll.ts';
+// --- signal poll (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -734,8 +737,27 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       envFile: `/proc/${proc.pid}/environ.wali`,
       bootTime: this.bootTime,
       debug: this.trace,
+      // --- signal poll (begin) ---
+      signalWord: this.newPollWord(task),
+      // --- signal poll (end) ---
     };
   }
+
+  // --- signal poll (begin) ---
+  /** The signal word of the instance `task` is about to start, set as it should be (sigpoll.ts). */
+  private newPollWord(task: Task): number {
+    assignPollWord(task);
+    this.updatePollWord(task);
+    return task.pollWord;
+  }
+
+  /** A thread with the loop-header check enters the kernel if it has a signal to take or its process is stopped. */
+  private updatePollWord(task: Task): void {
+    if (!task.pollWord) return;
+    const pending = ((task.sigpending | task.proc.sigpending) & ~task.sigmask) !== 0n;
+    setPollWord(task, pending || task.proc.stopped);
+  }
+  // --- signal poll (end) ---
 
   /** Starts a new process from the host side. */
   async spawn(opts: SpawnOptions): Promise<Process> {
@@ -872,6 +894,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       return NO_REPLY;
     }
     new Uint8Array(memory.buffer).set(new Uint8Array(parentMem.buffer, 0, pages * A.WASM_PAGE_SIZE));
+    // --- signal poll (begin) ---
+    // The copy brought the parent's words along.
+    this.updatePollWord(ctask);
+    // --- signal poll (end) ---
     ctask.worker!.postMessage({ type: 'go' });
     return child.pid;
   }
@@ -992,6 +1018,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private stopProcess(proc: Process, sig: number): void {
     if (proc.stopped) return;
     proc.stopped = true;
+    // --- signal poll (begin) ---
+    for (const t of proc.threads.values()) this.updatePollWord(t);
+    // --- signal poll (end) ---
     proc.stopReport = sig;
     proc.continuedReport = false;
     const parent = proc.parent;
@@ -1004,6 +1033,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private continueProcess(proc: Process): void {
     if (!proc.stopped) return;
     proc.stopped = false;
+    // --- signal poll (begin) ---
+    for (const t of proc.threads.values()) this.updatePollWord(t);
+    // --- signal poll (end) ---
     proc.stopReport = null;
     proc.continuedReport = true;
     proc.stopWait.wake();
@@ -1021,6 +1053,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (task.exited) return;
     const pending = ((task.sigpending | task.proc.sigpending) & ~task.sigmask) !== 0n;
     if (task.server) task.server.setSignalPending(pending);
+    // --- signal poll (begin) ---
+    this.updatePollWord(task);
+    // --- signal poll (end) ---
     if (pending && task.waiter && task.hasInterruptingSignal()) task.waiter.interrupt();
   }
 

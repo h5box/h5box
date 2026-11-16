@@ -721,6 +721,31 @@ static void set_handler(int sig, void (*fn)(int), u64 flags) {
   sys_rt_sigaction(sig, &sa, NULL, 8);
 }
 
+// --- thread entry (begin) ------------------------------------------------------------
+// A program that defines WALI_THREADS before including this header gets
+// thread_trampoline, the entry point to pass to wali_thread_spawn(). A new
+// thread starts in a fresh instance of the module whose shadow-stack pointer
+// still has the main thread's initial value; before any C code runs, the
+// trampoline points it at the stack whose top is the first word (u32) of the
+// argument, then calls the program's `void thread_main(int tid, T *arg)`.
+#ifdef WALI_THREADS
+__asm__(".globaltype __stack_pointer, i32\n"
+        ".functype thread_main (i32, i32) -> ()\n"
+        ".globl thread_trampoline\n"
+        ".type thread_trampoline,@function\n"
+        "thread_trampoline:\n"
+        ".functype thread_trampoline (i32, i32) -> ()\n"
+        "local.get 1\n"
+        "i32.load 0\n"
+        "global.set __stack_pointer\n"
+        "local.get 0\n"
+        "local.get 1\n"
+        "call thread_main\n"
+        "end_function\n");
+void thread_trampoline(int tid, void *arg);
+#endif
+// --- thread entry (end) --------------------------------------------------------------
+
 // --- program start-up ----------------------------------------------------------------
 
 int app_main(int argc, char **argv);

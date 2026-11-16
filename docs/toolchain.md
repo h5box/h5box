@@ -1,7 +1,7 @@
 # C 工具链运行手册
 
 用真正的 libc（musl）把 C 程序编译成 h5box 能跑的 WALI 二进制。工具链全部在 Docker 镜像里，
-宿主只需要 Docker；预处理（Asyncify）和运行在有 Node 的 h5box 仓库里做。
+宿主只需要 Docker；预处理（Asyncify 和循环头的信号检查）和运行在有 Node 的 h5box 仓库里做。
 
 ## 组成
 
@@ -70,12 +70,26 @@ tools/toolchain/run.sh make CC=wali-cc AR=llvm-ar     # Makefile 自己写死 CC
 
 ## 预处理与运行
 
-会 fork、vfork 或 setjmp 的程序（几乎所有用 libc 的程序）先过 Asyncify：
+`tools/prepare-wasm.mjs` 对一个二进制做两件事：会 fork、vfork 或 setjmp 的程序（几乎所有用 libc 的程序）过
+Asyncify（`-O` 随后再优化一遍）；所有程序在每个循环头加一次信号检查，让不做系统调用的循环也能收到信号（handler、
+^Z、定时器；原理和代价见 `docs/architecture.md` 的“信号送达不做系统调用的线程”），`--no-signal-poll` 不加。
 
 ```sh
 node tools/prepare-wasm.mjs hello.wasm hello.prepared.wasm -O
 node bin/h5box.mjs --add hello.prepared.wasm hello.prepared   # 装到 /usr/bin 后运行
 ```
+
+两件事各只做一次，并以二进制里的痕迹为准（`asyncify_*` 导出、`h5box.signal_poll` 导入）：再跑只补上缺的那一步，
+没缺的原样输出（`already prepared`）。所以加检查之前预处理过的二进制可以原地升级，不必从未预处理的原件重做；
+信号检查加在 Asyncify 之后，与 Asyncify 是先前还是这次做的无关。升级 `demo/apps` 里的全部程序，约 25 秒：
+
+```sh
+for f in demo/apps/*.wasm; do node tools/prepare-wasm.mjs "$f" "$f"; done
+npm run build   # 重新生成 demo/rootfs.h5img
+```
+
+预处理经过 Binaryen 一读一写，会去掉名字段（name section）等调试信息：curl、sqlite3 这类原先没过 Binaryen 的
+二进制因此反而变小。检查的代码体积约每个循环 24 字节，见 `docs/architecture.md`。
 
 放进 `demo/apps/`（不入库）的程序，`npm run build` 时会装进演示页的 `/usr/bin`。
 
@@ -131,7 +145,8 @@ trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`�
 
 ```sh
 tools/toolchain/run.sh tools/toolchain/build-curl.sh out/curl   # 下载、校验，编 zlib、Mbed TLS、curl、tlsproxy，约 15 秒
-cp out/curl/curl.wasm out/curl/ca-certificates.crt demo/apps/   # curl 不 fork 也不用 setjmp，不必预处理
+node tools/prepare-wasm.mjs out/curl/curl.wasm demo/apps/curl.wasm   # 不 fork 也不用 setjmp：只加信号检查
+cp out/curl/ca-certificates.crt demo/apps/
 node tools/prepare-wasm.mjs out/curl/tlsproxy.wasm demo/apps/tlsproxy.wasm -O   # 约 20 秒
 ```
 

@@ -8,7 +8,10 @@
 // tests/programs/bin/musl-hello.wasm; to rebuild it (docs/toolchain.md):
 //
 //   tools/toolchain/run.sh wali-cc -O2 -o musl-hello.wasm tests/programs/musl/hello.c
-//   node tools/prepare-wasm.mjs musl-hello.wasm tests/programs/bin/musl-hello.wasm -O
+//   node tools/prepare-wasm.mjs musl-hello.wasm tests/programs/bin/musl-hello.wasm -O --no-signal-poll
+//
+// It is the one committed program without the loop-header signal check:
+// tests/integration/sigpoll.test.ts adds the check to it.
 
 #include <errno.h>
 #include <fcntl.h>

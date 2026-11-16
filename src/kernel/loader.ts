@@ -9,6 +9,9 @@ import { O_RDONLY, X_OK } from '../shared/abi.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import { isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
+// --- signal poll (begin) ---
+import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
+// --- signal poll (end) ---
 import type { Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import type { Vfs } from './fs/vfs.ts';
@@ -151,6 +154,9 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
           results: type ? type.results : [],
         };
       }),
+    // --- signal poll (begin) ---
+    signalPoll: info.imports.some((i) => i.module === SIGNAL_POLL_MODULE && i.name === SIGNAL_WORD_IMPORT),
+    // --- signal poll (end) ---
   };
   return {
     path: '',

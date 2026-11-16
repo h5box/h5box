@@ -1,4 +1,5 @@
 // Threads: several workers sharing one linear memory, futex-based joining.
+#define WALI_THREADS
 #include "wali.h"
 
 #define NTHREADS 4
@@ -13,9 +14,6 @@ struct thread_args {
 
 static int counter;
 static int plain_sum[NTHREADS];
-
-// Defined in threads_start.s: switches to the new stack, then calls thread_main.
-void thread_trampoline(int tid, void *arg);
 
 void thread_main(int tid, struct thread_args *args) {
   for (int i = 0; i < ITERATIONS; i++) {

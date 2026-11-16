@@ -6,6 +6,9 @@ import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
 import { SignalFile, sigtimedwait } from '../signalfd.ts';
+// --- signal poll (begin) ---
+import { inheritPollPages } from '../sigpoll.ts';
+// --- signal poll (end) ---
 import type { Process } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
@@ -150,4 +153,10 @@ export function installSignalSyscalls(k: Kernel): void {
   h[K.sigtimedwait] = (task, mask: bigint, timeoutMs: number) =>
     sigtimedwait(task, BigInt.asUintN(64, mask) & ~unblockable, timeoutMs, recalc);
   // --- signalfd, sigtimedwait (end) ---
+
+  // --- signal poll (begin) ---
+  k.forkHooks.push((parent, child) => {
+    if (parent.proc.mm && child.proc.mm) inheritPollPages(parent.proc.mm, child.proc.mm);
+  });
+  // --- signal poll (end) ---
 }

@@ -219,6 +219,10 @@ export class Task implements Sleeper {
   altstack = { sp: 0, flags: 2 /* SS_DISABLE */, size: 0 };
   /** Installed by the kernel; reports whether a deliverable signal is pending. */
   interruptCheck: (task: Task) => boolean = () => false;
+  // --- signal poll (begin) ---
+  /** Address of this thread's signal poll word in the process's memory, 0 if none (sigpoll.ts). */
+  pollWord = 0;
+  // --- signal poll (end) ---
 
   constructor(tid: number, proc: Process) {
     this.tid = tid;

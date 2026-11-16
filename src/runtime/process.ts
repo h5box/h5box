@@ -11,6 +11,9 @@ import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
 import type { ModuleDescriptor, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { VAL_I64 } from '../wasm/module.ts';
+// --- signal poll (begin) ---
+import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
+// --- signal poll (end) ---
 import { Mem } from './mem.ts';
 import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
 
@@ -122,6 +125,14 @@ export class ProcessRuntime implements WaliHost {
   private entry: Entry = { kind: 'start' };
   private warned = new Set<string>();
   private debug = false;
+  // --- signal poll (begin) ---
+  /** False while an image is being instantiated (its start function may run). */
+  private started = false;
+  /** Address of this thread's signal word (StartMessage.signalWord). */
+  private signalWord = 0;
+  /** The runtime cleared the signal word; the next deliverSignals() sets it again. */
+  private pollMuted = false;
+  // --- signal poll (end) ---
 
   constructor(post: (msg: WorkerToKernel) => void, cpuCount: number) {
     this.post = post;
@@ -160,6 +171,11 @@ export class ProcessRuntime implements WaliHost {
     this.signalDepth = 0;
     this.entry = msg.type === 'thread' ? { kind: 'thread', fn: msg.threadFn!, arg: msg.threadArg! } : { kind: 'start' };
 
+    // --- signal poll (begin) ---
+    this.started = false;
+    this.signalWord = msg.signalWord ?? 0;
+    this.pollMuted = false;
+    // --- signal poll (end) ---
     const instance = new WebAssembly.Instance(msg.image.module, this.buildImports(msg));
     const ex = instance.exports as Exports;
     this.exports = ex;
@@ -177,6 +193,9 @@ export class ProcessRuntime implements WaliHost {
     // mutable i32 global (and usually exported as __stack_pointer).
     const sp = ex.__stack_pointer ?? (msg.image.globalExports[0] ? ex[msg.image.globalExports[0].name] : null);
     this.spGlobal = sp instanceof WebAssembly.Global ? sp : null;
+    // --- signal poll (begin) ---
+    this.started = true;
+    // --- signal poll (end) ---
   }
 
   private buildImports(msg: StartMessage): WebAssembly.Imports {
@@ -202,6 +221,13 @@ export class ProcessRuntime implements WaliHost {
       }
       mod[imp.name] = this.wrap(imp.name, impl, imp.results);
     }
+    // --- signal poll (begin) ---
+    if (image.signalPoll) {
+      const mod = slot(SIGNAL_POLL_MODULE);
+      mod[SIGNAL_WORD_IMPORT] = this.signalWord;
+      mod[SIGNAL_POLL_IMPORT] = () => this.signalPoll();
+    }
+    // --- signal poll (end) ---
     return imports;
   }
 
@@ -225,7 +251,7 @@ export class ProcessRuntime implements WaliHost {
       for (;;) {
         r = impl.apply(null, args as number[]);
         if (rt.unwinding) break;
-        if (rt.sys.signalPending()) {
+        if (rt.sys.signalPending() || rt.pollMuted) {
           const restart = rt.deliverSignals();
           if (r === -E.INTR && restart && restartable) continue;
         }
@@ -488,6 +514,10 @@ export class ProcessRuntime implements WaliHost {
    * ran and all of them asked for interrupted syscalls to be restarted.
    */
   deliverSignals(): boolean {
+    // --- signal poll (begin) ---
+    // The last sig_take below makes the kernel set the signal word again.
+    this.pollMuted = false;
+    // --- signal poll (end) ---
     let ran = false;
     let restart = true;
     for (;;) {
@@ -514,6 +544,29 @@ export class ProcessRuntime implements WaliHost {
     }
     return ran && restart;
   }
+
+  // --- signal poll (begin) ---
+  /**
+   * The signal_poll import: a loop header found this thread's signal word set
+   * (kernel/sigpoll.ts). Signals are taken as on the way back from a system
+   * call; sig_take also holds the thread while its process is stopped. A
+   * handler that longjmps leaves through here like through a system call.
+   * The loop checks the word again when this returns.
+   */
+  private signalPoll(): void {
+    this.mem.refresh();
+    if (this.started && !(this.asy && this.asy.get_state() !== ASYNCIFY_NORMAL)) {
+      this.deliverSignals();
+      return;
+    }
+    // The instance is starting, or asyncify is rewinding the stack through
+    // this loop: no signal can be taken now, and the loop has to go on. Clear
+    // the word; the next import to return takes the signals (see wrap()),
+    // and its sig_take has the kernel set the word again.
+    Atomics.store(this.mem.u8, this.signalWord, 0);
+    this.pollMuted = true;
+  }
+  // --- signal poll (end) ---
 
   // --- process control ---------------------------------------------------------------------
 
