@@ -67,9 +67,25 @@ interface ModuleShape {
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
 
+/** The file of the code that called `fn` (V8 hosts; elsewhere, undefined). */
+function callerFile(fn: Function): string | undefined {
+  const { prepareStackTrace, stackTraceLimit } = Error as unknown as AnyObject;
+  try {
+    Object.assign(Error, { stackTraceLimit: 1, prepareStackTrace: (_: unknown, sites: AnyObject[]) => sites[0] });
+    const holder: { stack?: AnyObject } = {};
+    Error.captureStackTrace?.(holder, fn);
+    const site = holder.stack;
+    return (typeof site === 'object' && (site.getScriptNameOrSourceURL?.() || site.getFileName?.())) || undefined;
+  } finally {
+    Object.assign(Error, { prepareStackTrace, stackTraceLimit });
+  }
+}
+
 export function createModuleWrapBinding(rt: Runtime): Binding {
   let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
-  const acorn = (): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
+  /** Makes a module's import.meta.resolve from its URL (lib/ registers it with the cascaded loader). */
+  let importMetaResolve: ((url: string) => (specifier: string, parentURL?: string) => string) | null = null;
+  const acorn =(): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
   const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
   /** Host-defined options (symbols) by number, for the rewritten import() calls. */
   const options: unknown[] = [];
@@ -88,6 +104,55 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     },
   });
 
+  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown): string {
+    if (!DYNAMIC_IMPORT.test(src)) return src;
+    let ast: AnyObject;
+    try {
+      ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+    } catch {
+      return src; // The engine reports the syntax error.
+    }
+    const edits = importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal);
+    return edits.length ? apply(src, edits.filter((e) => e.text !== '__h5box_meta')) : src;
+  }
+
+  /**
+   * Bare specifiers the loader cannot find get a last try in Node's global
+   * folder, $PREFIX/lib/node, where require() looks last: an import, or
+   * import.meta.resolve, of a package there (the image's stand-ins for native
+   * packages, see src/nodejs/standins.cjs; TypeScript 7 finds its compiler
+   * with import.meta.resolve) resolves as require() would resolve it.
+   */
+  function lookInGlobalFolder(loader: AnyObject): void {
+    const resolveSync = loader.resolveSync;
+    const folder = `${rt.execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/node`;
+    loader.resolveSync = function (this: unknown, parentURL: unknown, request: AnyObject, ...rest: unknown[]) {
+      try {
+        return resolveSync.call(this, parentURL, request, ...rest);
+      } catch (err) {
+        const name = /^(?:@[^/.][^/]*\/)?[^/.@][^/]*/.exec(String(request?.specifier ?? ''))?.[0];
+        if ((err as AnyObject)?.code !== 'ERR_MODULE_NOT_FOUND' || !name || !rt.require('fs').existsSync(`${folder}/${name}/package.json`)) throw err;
+        const file = rt.require('module').createRequire(`${folder}/`).resolve(request.specifier);
+        return { __proto__: null, url: rt.require('url').pathToFileURL(file).href, format: undefined };
+      }
+    };
+  }
+
+  // `new Function('p', 'return import(p)')` (TypeScript's way to keep an import() in CommonJS output, used by
+  // config loaders) would reach the engine's loader as well: Function compiles the body, rewritten as scripts
+  // are, against the file of its caller (the function's active script, as the specification has it).
+  // A direct eval cannot be wrapped; it is left alone.
+  const NativeFunction = Function;
+  const BoxFunction = function Function(this: unknown, ...args: unknown[]) {
+    const body = args.length ? String(args[args.length - 1]) : '';
+    if (DYNAMIC_IMPORT.test(body)) args[args.length - 1] = rewriteScript(body, callerFile(BoxFunction), undefined);
+    return Reflect.construct(NativeFunction, args, new.target ?? NativeFunction);
+  };
+  Object.defineProperty(BoxFunction, 'prototype', { value: NativeFunction.prototype, writable: false });
+  Object.defineProperty(BoxFunction, 'toString', { value: () => 'function Function() { [native code] }' });
+  Object.defineProperty(NativeFunction.prototype, 'constructor', { value: BoxFunction });
+  Object.defineProperty(globalThis, 'Function', { value: BoxFunction });
+
   const attributesOf = (node: AnyObject): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const a of node.attributes ?? []) out[a.key.name ?? a.key.value] = a.value.value;
@@ -95,7 +160,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   };
 
   /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module). */
-  const importEdits = (ast: AnyObject, referrer: string, symbol: unknown): Edit[] => {
+  const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown): Edit[] => {
     const edits: Edit[] = [];
     const head = `${IMPORT_HOOK}(${JSON.stringify(referrer)}, ${optionIndex(symbol)}, `;
     walk().full(ast, (n: AnyObject) => {
@@ -340,8 +405,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       } else {
         meta.url = this.url;
       }
-      meta.resolve = (specifier: string) =>
-        rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader().resolveSync(specifier, this.url, {}).url;
+      // As module_wrap.cc does: the loader that loads modules has registered the initializer.
+      if (!importMetaResolve) rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader();
+      if (importMetaResolve) meta.resolve = importMetaResolve(this.url);
       this.generator = this.run(
         this.deps.map((d) => d.getNamespace()),
         (getters: Record<string, () => unknown>) => {
@@ -462,23 +528,17 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       importDynamically = fn;
     },
     setInitializeImportMetaObjectCallback() {},
-    setImportMetaResolveInitializer() {},
+    setImportMetaResolveInitializer(fn: typeof importMetaResolve) {
+      importMetaResolve = fn;
+      // lib registers this right after it creates the loader: get it to give it the global folder.
+      lookInGlobalFolder(rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader());
+    },
     createRequiredModuleFacade(wrap: ModuleWrap) {
       return wrap.getNamespace();
     },
     throwIfPromiseRejected() {},
     /** A script's or CommonJS module's source with its import() calls rewritten (see above). */
-    rewriteDynamicImport(src: string, referrer: string, symbol: unknown): string {
-      if (!DYNAMIC_IMPORT.test(src)) return src;
-      let ast: AnyObject;
-      try {
-        ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
-      } catch {
-        return src; // The engine reports the syntax error.
-      }
-      const edits = importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal);
-      return edits.length ? apply(src, edits.filter((e) => e.text !== '__h5box_meta')) : src;
-    },
+    rewriteDynamicImport: rewriteScript,
   };
 }
 

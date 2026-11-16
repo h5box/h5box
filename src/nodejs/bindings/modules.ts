@@ -68,7 +68,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       runInContext(sandbox: AnyObject | null): unknown {
         const code = imports(this.code, this.filename, this[hostDefinedOption]);
         if (sandbox === null || sandbox === undefined) return compile(code, this.filename);
-        return evalInScope(sandbox, `${code}\n//# sourceURL=${this.filename}`);
+        // `this` at the top of the script is the context's global object, as in Node (jsdom takes its window so).
+        return evalInScope.call(sandbox, sandbox, `${code}\n//# sourceURL=${this.filename}`);
       }
       createCachedData(): Uint8Array {
         return new Uint8Array(0);
@@ -216,5 +217,13 @@ export function cjsExports(source: string): [Set<string>, string[]] {
     }
   }
   for (const m of source.matchAll(new RegExp(`(?:module\\.exports\\s*=|__exportStar\\(|__export\\()\\s*require\\(\\s*${str}\\s*\\)`, 'g'))) reexports.push(m[1] ?? m[2]);
+  // Babel's and Rollup's `export * from`: Object.keys(x).forEach(function (k) { … exports[k] = x[k] … }), where
+  // x = require('…'), possibly through a helper (_interopRequireWildcard(require('…'))). Vue is built so.
+  const forEach = new RegExp(`Object\\.keys\\(\\s*${id}\\s*\\)\\.forEach\\(\\s*(?:function\\s*)?\\(?\\s*${id}\\s*\\)?\\s*(?:=>\\s*)?\\{[^}]*exports`, 'g');
+  for (const m of source.matchAll(forEach)) {
+    const binding = m[1].replace(/\$/g, '\\$');
+    const req = new RegExp(`(?:var|let|const)\\s+${binding}\\s*=\\s*(?:[\\w$]+\\()?require\\(\\s*${str}\\s*\\)`).exec(source);
+    if (req) reexports.push(req[1] ?? req[2]);
+  }
   return [names, reexports];
 }

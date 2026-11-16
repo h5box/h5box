@@ -93,6 +93,38 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     assert.equal(out, '0:1:1000 1:4:2000 2:90000:300000 undefined\n');
   });
 
+  it('takes shared memory posted between two ports of this thread at once, also after one goes (sync-message-port)', async () => {
+    // As sync-message-port (sass-embedded) sets up a channel: buffers queued on both ports, one port then sent to a worker.
+    const script = `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const { port1, port2 } = new MessageChannel();
+      const [a, b] = [new SharedArrayBuffer(16), new SharedArrayBuffer(16)];
+      port1.postMessage(a); port1.postMessage('text'); port1.postMessage(b);
+      port2.postMessage(b);
+      const got = receiveMessageOnPort(port1).message;
+      new Int32Array(got)[0] = 7;
+      const w = new Worker(\`const { workerData: { port }, receiveMessageOnPort } = require('worker_threads');
+        const [x, t, y] = [receiveMessageOnPort(port), receiveMessageOnPort(port), receiveMessageOnPort(port)].map((m) => m?.message);
+        console.log('worker', x instanceof SharedArrayBuffer, t, new Int32Array(y)[0], receiveMessageOnPort(port));\`,
+        { eval: true, workerData: { port: port2 }, transferList: [port2] });
+      w.on('exit', () => console.log('main', got === b, structuredClone(b) === b, new Int32Array(structuredClone(b))[0], receiveMessageOnPort(port1)));`;
+    assert.equal(await run('local-sab.js', script), 'worker true text 7 undefined\nmain false false 7 undefined\n');
+  });
+
+  it('sees its children exit in a worker thread, also while the main thread waits for it (sync-child-process)', async () => {
+    const script = `const { Worker } = require('worker_threads');
+      const flag = new Int32Array(new SharedArrayBuffer(4));
+      new Worker(\`const { spawn } = require('child_process');
+        const { workerData: flag } = require('worker_threads');
+        const child = spawn('/bin/sh', ['-c', 'echo out; exit 3']);
+        let out = '';
+        child.stdout.on('data', (d) => (out += d));
+        child.on('exit', (code) => { console.log('child', JSON.stringify(out), code); Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); });\`,
+        { eval: true, workerData: flag });
+      // Blocked until the worker has seen the exit, as sass-embedded blocks for its compiler.
+      console.log('main', Atomics.wait(flag, 0, 0, 20000));`;
+    assert.equal(await run('worker-child.js', script), 'main ok\nchild "out\\n" 3\n');
+  });
+
   it('clones and transfers what Node does', async () => {
     const out = await run(
       'clone.js',

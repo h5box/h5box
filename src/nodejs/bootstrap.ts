@@ -37,14 +37,52 @@ const PRIVATE_SYMBOLS = [
 ];
 
 type Compiled = (...args: unknown[]) => unknown;
+/** The engine's own Function: the module_wrap binding replaces the global one (see esm.ts). */
+const NativeFunction = Function;
 
 /** Compiles a builtin (its source sets module.exports to the wrapper; see tools/nodejs/build.mjs). */
 function compileBuiltin(id: string): Compiled {
   const source = libSources[id];
   if (source === undefined) throw new Error(`No such built-in module: ${id}`);
   const module: { exports?: Compiled } = {};
-  new Function('module', source)(module);
+  new NativeFunction('module', source)(module);
   return module.exports!;
+}
+
+/** A package napi-rs publishes for WebAssembly (`<name>-wasm32-wasi`), which npm installs in a box. */
+const WASM_BINDING = /\/node_modules\/(?:@[^/]+\/)?[^/]+-wasm32-wasi[^/]*\//;
+
+/** Whether one of the calling frames is code of such a package (V8 hosts; elsewhere, no). */
+function calledFromWasmBinding(): boolean {
+  const { prepareStackTrace, stackTraceLimit } = Error as unknown as AnyObject;
+  try {
+    Object.assign(Error, { stackTraceLimit: 40, prepareStackTrace: (_: unknown, sites: AnyObject[]) => sites.map((s) => String(s.getScriptNameOrSourceURL?.() || s.getFileName?.() || '')) });
+    const holder: { stack?: unknown } = {};
+    Error.captureStackTrace?.(holder);
+    return Array.isArray(holder.stack) && holder.stack.some((file) => WASM_BINDING.test(file));
+  } finally {
+    Object.assign(Error, { prepareStackTrace, stackTraceLimit });
+  }
+}
+
+/**
+ * lib/wasi.js, which warns that WASI is experimental unless it is loaded for a
+ * napi-rs WebAssembly binding (from its code, or in one of its threads): in a
+ * box those are what native addons are elsewhere, and each would warn once
+ * per thread. Loaded by anything else, it warns as Node does.
+ */
+function quietForWasmBindings(wasi: Compiled, thread: boolean, argv: () => string[]): Compiled {
+  return function (this: unknown, exports: unknown, ...rest: unknown[]) {
+    const require = rest.shift() as (id: string) => AnyObject;
+    if (!(thread && WASM_BINDING.test(argv()[1] ?? '')) && !calledFromWasmBinding()) return wasi.call(this, exports, require, ...rest);
+    const quiet = (id: string): AnyObject => {
+      const util = require(id);
+      if (id !== 'internal/util') return util;
+      const emit = (feature: string, ...args: unknown[]) => (feature === 'WASI' ? undefined : util.emitExperimentalWarning(feature, ...args));
+      return Object.create(util, { emitExperimentalWarning: { value: emit } });
+    };
+    return wasi.call(this, exports, quiet, ...rest);
+  };
 }
 
 function symbolTable(names: string[]): Record<string, symbol> {
@@ -138,7 +176,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
 
   const bindings = createBindings(rt, {
     builtinIds: Object.keys(libSources),
-    compileFunction: compileBuiltin,
+    compileFunction: (id: string) =>
+      id === 'wasi' ? quietForWasmBindings(compileBuiltin(id), !!thread, () => processObject.argv) : compileBuiltin(id),
     setInternalLoaders: (ib: (name: string) => AnyObject, require: (id: string) => any) => {
       internalBinding = ib;
       requireBuiltin = require;
@@ -211,6 +250,9 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   ]) {
     compileBuiltin(id)(processObject, requireBuiltin, internalBinding, primordials);
   }
+  // A JavaScript program cannot replace itself in its worker: without process.execve, callers that look for it
+  // (TypeScript 7's tsc) spawn instead, and its experimental-feature warning is not printed for nothing.
+  delete processObject.execve;
 
   // The main script, as node.cc's StartExecution picks it. The loop's time
   // starts now: the bootstrap is slower here than from Node's snapshot.

@@ -11,6 +11,13 @@
 //   vite  The project `npm create vite@latest app -- --template vanilla` makes
 //         (create-vite 9.3.4's template-vanilla), with Vite 8.3.8: rolldown's
 //         WebAssembly binding (napi-rs, WASI, threads).
+//   vite-react-ts, vite-vue-ts, vite-svelte-ts
+//         The projects of create-vite 9.3.4's react-ts (plus `npm install -D
+//         vitest`), vue-ts and svelte-ts templates.
+//   standins
+//         What the box installs in place of native packages without a wasm32
+//         build (src/nodejs/standins.cjs): lightningcss-wasm, TypeScript 6.
+//         Tests serve them from a registry in the box.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 
@@ -29,8 +36,17 @@ export const FIXTURES_DIR = path.join(root, 'node_modules/.cache/h5box-fixtures'
  * pack <spec>, copy <from> in, and name the project in index.html's title, as
  * create-vite does.
  */
+const createVite = (template) => ({
+  spec: 'create-vite@9.3.4',
+  from: `template-${template}`,
+  rename: { _gitignore: '.gitignore', '_oxlintrc.json': '.oxlintrc.json' },
+  title: 'app',
+});
 const TEMPLATES = {
   vite: { spec: 'create-vite@9.3.4', from: 'template-vanilla', rename: { _gitignore: '.gitignore' }, title: 'app' },
+  'vite-react-ts': createVite('react-ts'),
+  'vite-vue-ts': createVite('vue-ts'),
+  'vite-svelte-ts': createVite('svelte-ts'),
 };
 
 /** What a fixture is installed from: its stamp changes when any of it does. */
@@ -79,6 +95,62 @@ export function fetchFixture(name) {
   fs.writeFileSync(path.join(dir, `.complete-${digest(name)}`), '');
   return dir;
 }
+
+/**
+ * The packages fixture `name` installed (its package.json's dependencies), as
+ * npm tarballs for REGISTRY: [{ name, version, tgz, json }] with host paths of
+ * the tarball and of its package.json. Packed once, next to the fixture.
+ */
+export function packedFixture(name) {
+  const dir = fixtureDir(name);
+  if (!dir) return null;
+  const out = [];
+  const packed = path.join(dir, '.packed');
+  fs.mkdirSync(packed, { recursive: true });
+  for (const dep of Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies ?? {})) {
+    const pkgDir = path.join(dir, 'node_modules', dep);
+    const json = path.join(pkgDir, 'package.json');
+    const { version } = JSON.parse(fs.readFileSync(json, 'utf8'));
+    const tgz = path.join(packed, `${dep.replace('/', '__')}-${version}.tgz`);
+    // npm strips the first path component, whatever its name.
+    if (!fs.existsSync(tgz)) execFileSync('tar', ['-czf', tgz, '-C', path.dirname(pkgDir), path.basename(pkgDir)]);
+    out.push({ name: dep, version, tgz, json });
+  }
+  return out;
+}
+
+/**
+ * An npm registry to run in a box (CommonJS, plain HTTP): `node registry.cjs
+ * <dir> <port>` serves the tarballs in <dir>, each `<x>.tgz` with its package.json
+ * as `<x>.json` (packedFixture), and touches <dir>/ready when it listens.
+ */
+export const REGISTRY = String.raw`'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const [dir, port] = process.argv.slice(2);
+const docs = new Map();
+const files = new Map();
+for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.tgz'))) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(dir, f.slice(0, -4) + '.json'), 'utf8'));
+  const data = fs.readFileSync(path.join(dir, f));
+  const doc = docs.get(pkg.name) ?? { name: pkg.name, 'dist-tags': {}, versions: {} };
+  const url = 'http://localhost:' + port + '/' + pkg.name + '/-/' + f;
+  doc.versions[pkg.version] = { ...pkg, dist: { tarball: url,
+    shasum: crypto.createHash('sha1').update(data).digest('hex'),
+    integrity: 'sha512-' + crypto.createHash('sha512').update(data).digest('base64') } };
+  doc['dist-tags'].latest = pkg.version;
+  docs.set(pkg.name, doc);
+  files.set('/' + pkg.name + '/-/' + f, data);
+}
+http.createServer((req, res) => {
+  const url = decodeURIComponent(req.url.split('?')[0]);
+  const body = files.get(url) ?? (docs.has(url.slice(1)) ? JSON.stringify(docs.get(url.slice(1))) : null);
+  if (body === null) res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not found"}');
+  else res.end(body);
+}).listen(Number(port), () => fs.writeFileSync(path.join(dir, 'ready'), ''));
+`;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const names = process.argv.slice(2);

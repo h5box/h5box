@@ -236,4 +236,19 @@ describe('node:wasi in the box against native Node', { skip }, () => {
     assert.deepEqual(box.notStarted, ['Error', 'ERR_WASI_NOT_STARTED', 'wasi.start() has not been called']);
     assert.deepEqual(box.badPreopen[0], 'UVWASI_ENOENT');
   });
+
+  it('warns that WASI is experimental, except when it loads for a napi-rs WebAssembly binding', async () => {
+    const pkg = '/warn/node_modules/@scope/thing-wasm32-wasi';
+    t.kernel.mkdirp(pkg);
+    // Loaded as rolldown's binding loads it: from the package's code on the main thread, from its worker script.
+    t.kernel.writeFile(`${pkg}/thing.wasi.cjs`, "require('node:wasi');\nnew (require('node:worker_threads').Worker)(__dirname + '/wasi-worker.mjs');\n");
+    t.kernel.writeFile(`${pkg}/wasi-worker.mjs`, "import { WASI } from 'node:wasi';\nprocess.emitWarning('the worker still warns');\n");
+    t.kernel.writeFile('/warn/user.cjs', "require('node:wasi');\n");
+    const quiet = await t.exec(['/usr/bin/node', `${pkg}/thing.wasi.cjs`]);
+    assert.equal(quiet.code, 0, quiet.stderr);
+    assert.doesNotMatch(quiet.stderr, /WASI is an experimental feature/);
+    assert.match(quiet.stderr, /Warning: the worker still warns/);
+    const user = await t.exec(['/usr/bin/node', '/warn/user.cjs']);
+    assert.match(user.stderr, /ExperimentalWarning: WASI is an experimental feature and might change at any time/);
+  });
 });

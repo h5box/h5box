@@ -200,6 +200,10 @@ async function main(): Promise<void> {
     persistent = false;
     box = await boot({ rootfs, network, jsExecutables, frame });
   }
+  // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
+  // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.
+  const relayDomain = relay ? new URL(relay, location.href).hostname : '';
+  if (/[a-z]/i.test(relayDomain) && !relayDomain.includes(':')) box.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = `.${relayDomain}`;
   window.addEventListener('pagehide', () => void box.sync());
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);

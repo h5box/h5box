@@ -170,6 +170,95 @@ describe('Node.js runtime', { skip }, () => {
     }
   });
 
+  it('imports from code made by new Function as native Node does (config loaders), from the box', async () => {
+    const files: Record<string, string> = {
+      'main.cjs': "const dynamicImport = new Function('specifier', 'return import(specifier)');\n(async () => {\n" +
+        "  const a = await dynamicImport(require('url').pathToFileURL(__dirname + '/lib.mjs').href);\n" +
+        "  const b = await dynamicImport('./lib.mjs');\n  const fs = await dynamicImport('node:fs');\n" +
+        "  console.log(a.value, b.value, fs.existsSync(__dirname + '/marker'), Function === (() => {}).constructor,\n" +
+        "    (function () {}) instanceof Function, new Function('a', 'b', 'return a * b')(6, 7), Function('return this')() === globalThis);\n})();\n",
+      'lib.mjs': 'export const value = "lib";\n',
+      marker: '',
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-fn-'));
+    try {
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      const native = spawnSync(process.execPath, [join(dir, 'main.cjs')], { encoding: 'utf8' });
+      assert.equal(native.stdout, 'lib lib true true true 42 true\n', native.stderr);
+      // The marker is only in the box's /fn: node:fs is the box's, not the host's.
+      const r = await node(['/fn/main.cjs'], Object.fromEntries(Object.entries(files).map(([name, text]) => [`/fn/${name}`, text])));
+      assert.equal(r.stdout, native.stdout, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a vm context\'s scripts the context as `this` (jsdom makes its window so)', async () => {
+    const script = "const vm = require('vm');\nconst a = vm.createContext({ x: 1 });\nconst b = vm.createContext(vm.constants.DONT_CONTEXTIFY);\n" +
+      "console.log(vm.runInContext('this', b) === b, vm.runInContext('this.x', a), vm.runInContext('typeof this', b), vm.runInContext('this', b) === globalThis);\n";
+    const native = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+    assert.equal(native.stdout, 'true 1 object false\n', native.stderr);
+    const r = await node(['-e', script]);
+    assert.equal(r.stdout, native.stdout, r.stderr);
+  });
+
+  it('decodes and transcodes as Node with ICU does (TextDecoder for every encoding, fatal utf-16: jsdom)', async () => {
+    const script = "const { transcode } = require('buffer');\n" +
+      "const dec = (enc, bytes, opts, stream) => { try { const d = new TextDecoder(enc, opts); return stream ? bytes.map((b) => d.decode(new Uint8Array(b), { stream: true })).join('') + d.decode() : d.decode(new Uint8Array(bytes)); } catch (e) { return `${e.name} ${e.code} ${e.message}`; } };\n" +
+      "console.log(JSON.stringify([\n" +
+      "  dec('utf-16le', [0x61, 0, 0x62, 0]), dec('utf-16le', [0x00, 0xd8], { fatal: true }), dec('utf-16le', [0x00, 0xd8]),\n" +
+      "  dec('utf-16be', [0, 0x61, 0xd8, 0x3d, 0xde, 0x00]), dec('utf-16le', [0xff, 0xfe, 0x61, 0]), dec('utf-16le', [0xff, 0xfe, 0x61, 0], { ignoreBOM: true }),\n" +
+      "  dec('shift_jis', [0x82, 0xa0, 0x41]), dec('gbk', [0xc4, 0xe3, 0xba, 0xc3]), dec('euc-kr', [0xb0, 0xa1]), dec('big5', [0xa4, 0x40]),\n" +
+      "  dec('utf-16le', [[0x61], [0, 0x3d], [0xd8, 0], [0xde]], undefined, true), dec('x-nope', []), new TextDecoder('utf-16be', { fatal: true }).fatal,\n" +
+      "  transcode(Buffer.from('€a'), 'utf8', 'ascii').toString(), transcode(Buffer.from('hé'), 'utf8', 'ucs2').toString('hex'),\n" +
+      "  transcode(Buffer.from('hé', 'latin1'), 'latin1', 'utf8').toString(), transcode(Buffer.from('€', 'utf8'), 'utf8', 'latin1').toString('hex'),\n" +
+      "]));\n";
+    const native = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+    assert.equal(native.status, 0, native.stderr);
+    const r = await node(['-e', script]);
+    assert.equal(r.stdout, native.stdout, r.stderr);
+  });
+
+  it('finds packages of the global folder ($PREFIX/lib/node) with import as require does, as a last resort', async () => {
+    const r = await node(['/gf/main.mjs'], {
+      '/usr/lib/node/standin-like/package.json': '{"name":"standin-like","main":"index.js"}',
+      '/usr/lib/node/standin-like/index.js': "module.exports = 'from the global folder';\n",
+      '/gf/node_modules/shadowed/package.json': '{"name":"shadowed","main":"index.js"}',
+      '/gf/node_modules/shadowed/index.js': "module.exports = 'project';\n",
+      '/usr/lib/node/shadowed/package.json': '{"name":"shadowed","main":"index.js"}',
+      '/usr/lib/node/shadowed/index.js': "module.exports = 'global';\n",
+      '/gf/main.mjs': "import { createRequire } from 'node:module';\nimport a from 'standin-like';\nimport b from 'shadowed';\n" +
+        "const c = await import('nothing-there').catch((e) => e.code);\n" +
+        "console.log([a, b, c, import.meta.resolve('standin-like/package.json'), createRequire(import.meta.url)('standin-like')].join());\n",
+    });
+    assert.equal(r.stdout, 'from the global folder,project,ERR_MODULE_NOT_FOUND,file:///usr/lib/node/standin-like/package.json,from the global folder\n', r.stderr);
+  });
+
+  it('resolves with import.meta.resolve as native Node does (TypeScript 7 finds its compiler so)', async () => {
+    const files: Record<string, string> = {
+      'package.json': '{"type":"module","imports":{"#own":"./own.js"}}',
+      'main.js': "const base = new URL('.', import.meta.url).href;\n" +
+        "const r = (s) => { try { return import.meta.resolve(s).replace(base, './'); } catch (e) { return e.code; } };\n" +
+        "console.log(['pkg', 'pkg/package.json', 'pkg/missing.js', './missing.js', '#own', '#none', 'nothing-there', 'node:fs', 'fs'].map(r).join());\n",
+      'own.js': '',
+      'node_modules/pkg/package.json': '{"name":"pkg","exports":{".":"./main.js","./package.json":"./package.json"}}',
+      'node_modules/pkg/main.js': '',
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-meta-'));
+    try {
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+      const native = spawnSync(process.execPath, [join(dir, 'main.js')], { encoding: 'utf8' });
+      assert.match(native.stdout, /^\.\/node_modules\/pkg\/main\.js,.*,ERR_MODULE_NOT_FOUND,node:fs,node:fs\n$/, native.stderr);
+      const r = await node(['/meta/main.js'], Object.fromEntries(Object.entries(files).map(([name, text]) => [`/meta/${name}`, text])));
+      assert.equal(r.stdout, native.stdout, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('binds imports live, through cycles, as V8 links modules', async () => {
     const r = await node(['/live/a.mjs'], {
       // b runs first: it sees a's function declarations, and a's let in its dead zone.

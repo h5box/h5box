@@ -5,7 +5,10 @@
 // with the optional programs (BusyBox, curl, git, Python, Node.js with its
 // native library, npm). Run it by hand after changes to a network protocol, on
 // a machine without TLS interception. Last: a Vite project from the real
-// registry, its dev server in the preview with a hot update, and a build.
+// registry, its dev server in the preview with a hot update, and a build;
+// then each of create-vite's main templates (React, Vue, Svelte, vanilla-ts):
+// build, dev server with a hot update that keeps state, preview, ESLint,
+// svelte-check, and vitest with happy-dom and jsdom (page mode only).
 //
 // Usage: NET=ws://localhost:8090/<token>/ node tests/e2e/demo-smoke.mjs [page|frame]
 //   NET       the Wisp gateway (gateway/), token included
@@ -79,6 +82,123 @@ const CHECKS = [
 
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no result in ${ms} ms`)), ms))]);
+
+// create-vite's templates as its documentation has them: [template, options]. `component` is the file with the
+// counter ("Count is {count}") that the dev server's check edits; `eslint` makes the React template's ESLint variant.
+const TEMPLATES = [
+  ['react-ts', { component: 'src/App.tsx', vitest: true }],
+  ['react', { eslint: true }],
+  ['vue-ts', { component: 'src/components/HelloWorld.vue' }],
+  ['vue', {}],
+  // Svelte 5's hot update keeps no component state: the counter starts again.
+  ['svelte-ts', { component: 'src/lib/Counter.svelte', check: true, resetsState: true }],
+  ['svelte', {}],
+  ['vanilla-ts', {}],
+];
+
+/**
+ * Each template from the real registry: create, install, build (type checks included; the image's stand-ins
+ * for native packages without a wasm32 build); for the three with a component, the dev server in the preview
+ * with a hot update that keeps the counter's state, then `npm run preview`; ESLint, svelte-check, vitest.
+ */
+async function templates(p, sh, report) {
+  const run = (what, ms, script) =>
+    within(ms, sh(script), what).then((r) => ({ ...r, out: r.out.replace(/\x1b\[[0-9;]*m/g, '') }), (err) => ({ code: -1, out: String(err) }));
+  const counter = (text) =>
+    within(60000, (async () => {
+      for (;;) {
+        for (const f of p.frames()) {
+          const t = await f.textContent('button.counter', { timeout: 100 }).catch(() => null);
+          if (t !== null && text.test(t)) return f;
+        }
+        await p.waitForTimeout(100);
+      }
+    })(), `a preview with ${text}`).catch(String);
+  const serve = (script, ready) =>
+    within(120000, p.evaluate(async ({ script, ready }) => {
+      window.feOut = '';
+      const add = (d) => (window.feOut += new TextDecoder().decode(d));
+      window.feProc = window.h5box.run('/bin/sh', ['-c', `exec ${script}`], { cwd: window.feDir, onStdout: add, onStderr: add });
+      for (let i = 0; i < 4000 && !new RegExp(ready).test(window.feOut); i++) await new Promise((r) => setTimeout(r, 25));
+      return window.feOut;
+    }, { script, ready: ready.source }), script).catch(String);
+  const stop = (port) =>
+    within(30000, p.evaluate(async (port) => {
+      await window.feProc.kill();
+      await window.feProc.exited;
+      for (let i = 0; i < 400 && document.querySelector(`#portals a[data-port="${port}"]`); i++) await new Promise((r) => setTimeout(r, 25));
+      return !document.querySelector(`#portals a[data-port="${port}"]`);
+    }, port), 'stop').catch(String);
+
+  for (const [template, opts] of TEMPLATES) {
+    const dir = `t-${template}`;
+    let t0 = Date.now();
+    const created = await run('create', 300000, `rm -rf ${dir} && npm create --yes vite@latest ${dir} -- --template ${template}${opts.eslint ? ' --eslint' : ''} --no-interactive >/dev/null 2>&1; cd ${dir} && npm install --no-audit --no-fund --loglevel=error 2>&1 | tail -3 && ls node_modules/.bin/vite`);
+    report(`${template}: npm create vite, npm install`, created.code === 0, t0, `exit ${created.code}: ${created.out}`);
+    if (created.code !== 0) continue;
+    t0 = Date.now();
+    const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
+    report(`${template}: npm run build`, /✓ built in/.test(built.out) && !/error/i.test(built.out.replace(/gzip/g, '')), t0, `exit ${built.code}: ${built.out}`);
+    if (opts.eslint) {
+      t0 = Date.now();
+      const lint = await run('lint', 120000, `cd ${dir} && npm run lint 2>&1 | tail -5`);
+      report(`${template}: npm run lint (ESLint)`, lint.code === 0 && /eslint \./.test(lint.out), t0, `exit ${lint.code}: ${lint.out}`);
+    }
+    if (opts.check) {
+      t0 = Date.now();
+      const check = await run('check', 180000, `cd ${dir} && npm run check 2>&1 | tail -4`);
+      report(`${template}: npm run check (svelte-check, tsc)`, /svelte-check found 0 errors/.test(check.out), t0, `exit ${check.code}: ${check.out}`);
+    }
+    if (opts.component) {
+      await p.evaluate((dir) => (window.feDir = `/root/smoke/${dir}`), dir);
+      t0 = Date.now();
+      const dev = await serve('npm run dev -- --port 5180', /ready in/);
+      report(`${template}: npm run dev`, /ready in/.test(dev), t0, dev);
+      t0 = Date.now();
+      const frame = await counter(/count is 0/i);
+      report(`${template}: the preview shows the counter`, typeof frame === 'object', t0, frame);
+      if (typeof frame === 'object') {
+        t0 = Date.now();
+        const hot = await within(30000, (async () => {
+          await frame.click('button.counter');
+          await frame.waitForFunction(() => /1/.test(document.querySelector('button.counter').textContent));
+          await frame.evaluate(() => (window.notReloaded = true));
+          await p.evaluate(async (file) => {
+            const text = await window.h5box.readFile(file, 'utf-8');
+            await window.h5box.writeFile(file, text.replace('Count is', 'Clicked'));
+          }, `/root/smoke/${dir}/${opts.component}`);
+          // Vue's template leaves white space around the text.
+          await frame.waitForFunction(() => /^Clicked/.test(document.querySelector('button.counter').textContent.trim()), null, { timeout: 20000 });
+          return `${(await frame.textContent('button.counter')).trim()} ${await frame.evaluate(() => window.notReloaded === true)}`;
+        })(), 'hot update').catch(String);
+        const expected = opts.resetsState ? 'Clicked 0 true' : 'Clicked 1 true';
+        report(`${template}: an edited component updates in place${opts.resetsState ? '' : ', its state kept'}`, hot === expected, t0, hot);
+      }
+      t0 = Date.now();
+      report(`${template}: the portal goes when the dev server stops`, (await stop(5180)) === true, t0, 'still listed');
+      t0 = Date.now();
+      const preview = await serve('npm run preview -- --port 4180', /Local:/);
+      const built = /Local:/.test(preview) ? await counter(/count is 0/i) : preview;
+      report(`${template}: npm run preview shows the build`, typeof built === 'object', t0, built);
+      await stop(4180);
+    }
+    if (opts.vitest) {
+      t0 = Date.now();
+      await p.evaluate(async (dir) => {
+        await window.h5box.writeFile(`${dir}/src/sum.test.ts`, "import { expect, test } from 'vitest';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
+        await window.h5box.writeFile(`${dir}/src/App.test.tsx`, "import { expect, test } from 'vitest';\nimport { render, screen, fireEvent } from '@testing-library/react';\nimport App from './App';\n" +
+          "test('counts', () => {\n  render(<App />);\n  const b = screen.getByRole('button', { name: /count is|clicked/i });\n  fireEvent.click(b);\n  expect(b.textContent).toMatch(/1/);\n});\n");
+      }, `/root/smoke/${dir}`);
+      const node = await run('vitest', 300000, `cd ${dir} && npm install -D vitest --no-audit --no-fund --loglevel=error 2>&1 | tail -2; npx vitest run src/sum.test.ts 2>&1 | tail -6`);
+      report(`${template}: npm install -D vitest, npx vitest run (node)`, /Tests\s+1 passed/.test(node.out), t0, node.out);
+      for (const env of ['happy-dom', 'jsdom']) {
+        t0 = Date.now();
+        const dom = await run('vitest', 300000, `cd ${dir} && npm install -D ${env} @testing-library/react --no-audit --no-fund --loglevel=error 2>&1 | tail -2; npx vitest run --environment=${env} src/App.test.tsx 2>&1 | tail -12`);
+        report(`${template}: vitest with ${env} and Testing Library`, /Tests\s+1 passed/.test(dom.out), t0, dom.out);
+      }
+    }
+  }
+}
 
 /** Runs the checks in one mode; resolves with the number that failed. */
 async function check(browser, mode) {
@@ -205,15 +325,11 @@ async function check(browser, mode) {
   await p.waitForTimeout(2000);
   for (let i = errors.length - 1; i >= beforeStop; i--) if (/status of 502/.test(errors[i])) errors.splice(i, 1);
   if (mode === 'page') {
-    // lightningcss (Vite's CSS minifier) has no WebAssembly build npm would pick: its separate Wasm package stands in
-    // (npm applies a new override to a fresh install only).
+    // lightningcss (Vite's CSS minifier) has no wasm32 build: the image's stand-in installs lightningcss-wasm.
     t0 = Date.now();
-    const built = await within(
-      300000,
-      sh('cd app && npm pkg set overrides.lightningcss=npm:lightningcss-wasm@^1.33.0 && rm -rf node_modules package-lock.json && npm install --no-audit --no-fund --loglevel=error 2>&1 && npm run build 2>&1 | tail -6'),
-      'vite build',
-    ).catch((err) => ({ code: -1, out: String(err) }));
-    report('vite build (lightningcss-wasm in place of lightningcss)', /✓ built in/.test(built.out), t0, `exit ${built.code}: ${built.out}`);
+    const built = await within(300000, sh('cd app && npm run build 2>&1 | grep -E "h5box|built in|rror"'), 'vite build').catch((err) => ({ code: -1, out: String(err) }));
+    report('vite build (the stand-in for lightningcss)', /✓ built in/.test(built.out) && /lightningcss-wasm/.test(built.out), t0, `exit ${built.code}: ${built.out}`);
+    await templates(p, sh, report);
   }
   report('nothing in the console', errors.length === 0, Date.now(), errors.map((e) => e.slice(0, 300)).join('\n'));
   await p.context().close();

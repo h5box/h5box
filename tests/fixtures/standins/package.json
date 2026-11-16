@@ -1,0 +1,9 @@
+{
+  "name": "standins",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "lightningcss-wasm": "1.33.0",
+    "typescript": "6.0.3"
+  }
+}

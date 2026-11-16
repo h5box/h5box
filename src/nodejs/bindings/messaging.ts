@@ -491,7 +491,14 @@ export class Messaging {
         this.table.wake(Atomics.load(tx.words, H_OWNER));
       } else {
         const msg: HostMessage = { seq, data, sabs: out.sabs, ports: out.ports.map((p) => this.describe(p)), carried: out.carried };
-        this.ensureHost(st).postMessage(msg, [data.buffer, ...hostPorts([msg])]);
+        if (st.peer) {
+          // Both ends are here: no host needed, and the message can be taken at once (receiveMessageOnPort), as in
+          // Node. Should the receiving end leave, it takes the message along (describe()).
+          st.peer.arrived.set(seq, { ...msg, sabs: this.sharedAgain(out.sabs) });
+          this.rt.loop.wake();
+        } else {
+          this.ensureHost(st).postMessage(msg, [data.buffer, ...hostPorts([msg])]);
+        }
       }
     }
     // The buffers transferred went as copies; the originals are detached, as transfers leave them.
@@ -689,9 +696,14 @@ export class Messaging {
     for (const st of this.live) {
       if (st === from || st.broadcast !== msg.name) continue;
       const seq = Atomics.add(st.rx.words, H_SEQ, 1) >>> 0;
-      st.arrived.set(seq, { seq, data: msg.data, sabs: msg.sabs, ports: [], carried: [] });
+      st.arrived.set(seq, { seq, data: msg.data, sabs: this.sharedAgain(msg.sabs), ports: [], carried: [] });
     }
     this.rt.loop.wake();
+  }
+
+  /** The same shared memory in new SharedArrayBuffer objects, as a clone gives it in Node. */
+  private sharedAgain(sabs: SharedArrayBuffer[]): SharedArrayBuffer[] {
+    return sabs.map((sab) => this.rt.host.structuredClone(sab));
   }
 
   /** structuredClone(): through the serializer, transfers included, within this thread. */
@@ -699,7 +711,7 @@ export class Messaging {
     const transfer = this.classify(this.transferList(options?.transfer ?? null), null);
     const { data, out } = this.serialize(value, transfer, true);
     const ports = out.ports.map((st) => this.move(st));
-    const des = new ValueDeserializer(data, new Incoming(this.rt, ports, out.sabs, out.carried, () => this.createObject));
+    const des = new ValueDeserializer(data, new Incoming(this.rt, ports, this.sharedAgain(out.sabs), out.carried, () => this.createObject));
     transfer.buffers.forEach((ab, i) => des.transferArrayBuffer(i, detach(this.rt, ab)));
     des.readHeader();
     return des.readValue();

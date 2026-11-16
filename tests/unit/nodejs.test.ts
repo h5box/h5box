@@ -122,6 +122,14 @@ describe('Node.js runtime: URL components and module metadata', () => {
     assert.deepEqual([...names].sort(), ['a', 'b', 'c-d', 'e']);
     assert.deepEqual(reexports, ['./star']);
     assert.deepEqual([...cjsExports('module.exports = { x, y: 1, ...require("z") };')[0]], ['x', 'y']);
+    // `export *` as Rollup (Vue) and Babel write it.
+    const star = cjsExports(
+      "var runtimeDom = require('@vue/runtime-dom');\nvar $x = _interopRequireWildcard(require(\"./x\"));\nvar unused = require('u');\n" +
+        "Object.keys(runtimeDom).forEach(function (k) {\n  if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) exports[k] = runtimeDom[k];\n});\n" +
+        'Object.keys($x).forEach((key) => { if (key === "default") return; Object.defineProperty(exports, key, { get: () => $x[key] }); });\n' +
+        'Object.keys(unused).forEach(function (k) { console.log(k); });',
+    );
+    assert.deepEqual(star[1], ['@vue/runtime-dom', './x']);
   });
 
   it('reads dotenv files and names libuv errors', () => {

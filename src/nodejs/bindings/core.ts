@@ -712,7 +712,8 @@ export function createOsBinding(rt: Runtime): Binding {
 
 export function createConfigBinding(): Binding {
   return {
-    hasIntl: false,
+    // TextDecoder, buffer.transcode and string widths through bindings/icu.ts (the host's decoders).
+    hasIntl: true,
     hasSmallICU: false,
     hasInspector: false,
     hasNodeOptions: true,

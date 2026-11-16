@@ -13,6 +13,7 @@
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
 //   /usr/lib/python3.*, pip           with python3 (python3-lib.tar.gz)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
+//   /usr/lib/node                     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
@@ -22,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeImage } from './mkimage.mjs';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import { entriesFromDirectory } from './mkimage.mjs';
 
@@ -72,6 +74,28 @@ function unpackEntries(archive, guestDir) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The stand-ins for native packages without a wasm32 build (src/nodejs/standins.cjs, which says how they
+ * work): the shared code in /usr/lib/h5box, one package per name in /usr/lib/node (Node's global folder).
+ */
+export function standinEntries() {
+  const source = path.join(root, 'src/nodejs/standins.cjs');
+  const { STANDINS } = createRequire(import.meta.url)(source);
+  const shared = '/usr/lib/h5box/standins.cjs';
+  const out = [{ path: shared, source, mode: 0o644 }];
+  for (const [name, entry] of Object.entries(STANDINS)) {
+    const dir = `/usr/lib/node/${name}`;
+    const description = `h5box: stands in for ${entry.for}'s missing build for linux-wasm32 (see ${shared})`;
+    out.push({ path: `${dir}/package.json`, data: `${JSON.stringify({ name, version: '0.0.0-h5box', description, main: 'index.js' }, null, 2)}\n`, mode: 0o644 });
+    out.push({ path: `${dir}/index.js`, data: `module.exports = require(${JSON.stringify(shared)}).binding(${JSON.stringify(name)}, module);\n`, mode: 0o644 });
+    for (const command of Object.keys(entry.commands ?? {})) {
+      const script = `#!/usr/bin/env node\nrequire(${JSON.stringify(shared)}).run(${JSON.stringify(name)}, ${JSON.stringify(command)});\n`;
+      out.push({ path: `${dir}/lib/${command}`, data: script, mode: 0o755 });
+    }
+  }
+  return out;
 }
 
 // The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
@@ -151,6 +175,7 @@ export async function rootfsEntries({ appsDir } = {}) {
       // The global configuration: no notices about newer versions of npm (it comes with the image).
       addFile('/usr/etc/npmrc', 'update-notifier=false\n');
     }
+    entries.push(...standinEntries());
   }
   // --- nodejs (end) ---
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.

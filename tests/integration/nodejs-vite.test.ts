@@ -24,7 +24,7 @@ const skip = !hasNode()
 const APP = '/root/app';
 const PORT = 5173;
 const ENV = { HOME: '/root', PATH: '/usr/bin:/bin' };
-/** Vite minifies CSS with lightningcss, which publishes no WebAssembly build for npm to pick in the box (see docs/architecture.md). */
+/** Vite minifies CSS with lightningcss, which publishes no wasm32 build: this box has not the image's stand-in (nodejs-frontend.test.ts). */
 const BUILD_CONFIG = 'export default { build: { cssMinify: false } };\n';
 const decoder = new TextDecoder();
 

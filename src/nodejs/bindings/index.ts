@@ -31,6 +31,7 @@ import {
 import { createFsBinding, createFsDirBinding, createFsEventBinding } from './fs.ts';
 import { createHistogramBinding } from './histogram.ts';
 import { createHttpParserBinding } from './http_parser.ts';
+import { createIcuBinding } from './icu.ts';
 import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';
@@ -126,6 +127,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     trace_events: createTraceEventsBinding,
     tty_wrap: () => createTtyBinding(streams),
     types: createTypesBinding,
+    icu: () => createIcuBinding(rt),
     url: () => createUrlBinding(rt),
     util: () => createUtilBinding(rt),
     uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),

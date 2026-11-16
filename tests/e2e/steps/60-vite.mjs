@@ -11,6 +11,9 @@ import path from 'node:path';
 import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
 
 const PORT = 5173;
+/** Fails saying which part hung, well before the runner gives up on the whole step (STEP_TIMEOUT). */
+const within = (ms, what, promise) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no result in ${ms} ms`)), ms))]);
 
 export default async function ({ page, step, assert, has, requested }) {
   const fixture = fixtureDir('vite');
@@ -38,7 +41,7 @@ export default async function ({ page, step, assert, has, requested }) {
 
   try {
     await step('Vite: npm run dev, the page in a portal, hot update without a reload, the portal gone when it stops', async () => {
-      await page.evaluate(async ({ files, links }) => {
+      await within(120000, 'boot and write the app', page.evaluate(async ({ files, links }) => {
         window.vitebox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, jsExecutables: true });
         await window.vitebox.enablePortals({ serviceWorkerUrl: new URL('portal.sw.js', location.href) });
         window.vitePortals = [];
@@ -51,10 +54,10 @@ export default async function ({ page, step, assert, has, requested }) {
           }),
         );
         for (const l of links) await window.vitebox.symlink(l.target, `/root/app/${l.path}`);
-      }, { files, links });
+      }, { files, links }));
 
       const t0 = Date.now();
-      const started = await page.evaluate(async (port) => {
+      const started = await within(120000, 'npm run dev', page.evaluate(async (port) => {
         window.viteOut = '';
         const add = (d) => (window.viteOut += new TextDecoder().decode(d));
         window.viteProc = window.vitebox.run('/bin/sh', ['-c', `exec npm run dev -- --port ${port}`], { cwd: '/root/app', onStdout: add, onStderr: add });
@@ -62,7 +65,7 @@ export default async function ({ page, step, assert, has, requested }) {
         window.viteProc.exited.then(() => (exited = true));
         for (let i = 0; i < 2400 && !exited && !/ready in/.test(window.viteOut); i++) await new Promise((r) => setTimeout(r, 25));
         return { ready: /ready in/.test(window.viteOut), out: window.viteOut };
-      }, PORT);
+      }, PORT));
       assert.ok(started.ready, started.out);
       const ready = Date.now() - t0;
 
@@ -102,18 +105,18 @@ export default async function ({ page, step, assert, has, requested }) {
       console.log(`  vite dev server ready in ${ready} ms (${threads} threads); hot update in the page ${updated} ms after the edit`);
 
       // The page goes first: its client would keep asking the stopped server (502 in the console).
-      await page.evaluate(async () => {
+      await within(60000, 'stop the dev server', page.evaluate(async () => {
         document.getElementById('vite-preview').remove();
         await window.viteProc.kill();
         await window.viteProc.exited;
         for (let i = 0; i < 400 && window.vitePortals.at(-1) !== 'closed 5173'; i++) await new Promise((r) => setTimeout(r, 25));
-      });
+      }));
       // Vite listens once to see whether the port is free, then for good.
       const portals = await page.evaluate(() => window.vitePortals);
       assert.ok(portals.includes(`open ${PORT}`) && portals.at(-1) === `closed ${PORT}`, portals.join(', '));
     });
 
-    await step('Vite: vite build (CSS left unminified: lightningcss has no WebAssembly build for npm to pick)', async () => {
+    await step('Vite: vite build (CSS left unminified: 65-vite-react builds with the stand-in for lightningcss)', async () => {
       await page.evaluate(() => window.vitebox.writeFile('/root/app/vite.config.js', 'export default { build: { cssMinify: false } };\n'));
       const t0 = Date.now();
       const r = await sh('npm run build 2>&1 && ls dist/assets');

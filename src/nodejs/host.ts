@@ -87,7 +87,8 @@ export function takeHost(): Host {
         addEventListener('rejectionhandled', (e: PromiseRejectionEvent) => handler('handled', e.promise, e.reason));
       }
     },
-    structuredClone: g.structuredClone,
+    // Bound: Web IDL methods reject any receiver but the global (Chromium: Illegal invocation).
+    structuredClone: g.structuredClone.bind(g),
     TextDecoder: g.TextDecoder,
     TextEncoder: g.TextEncoder,
     URL: g.URL,

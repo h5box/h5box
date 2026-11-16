@@ -32,6 +32,8 @@ export type ReadyCallback = (revents: number) => void;
 /** Placeholder handler for signals the runtime catches (any value but SIG_DFL and SIG_IGN). */
 const CAUGHT = 1;
 const MAX_EVENTS = 256;
+/** How often a worker thread with children looks whether one ended (it cannot catch SIGCHLD). */
+const CHILD_POLL_MS = 20;
 
 interface Watch {
   events: number;
@@ -74,6 +76,12 @@ export class Loop {
   private readonly closing: (() => void)[] = [];
   private readonly signals = new Map<number, Set<(signo: number) => void>>();
   private readonly takenSignals: number[] = [];
+  /**
+   * Set in a worker thread while it has children: called each round, which waits
+   * CHILD_POLL_MS at most. Signals go to the main thread, which may be blocked
+   * (in Atomics.wait, waiting for this very thread), so SIGCHLD cannot tell.
+   */
+  childPoll: (() => void) | null = null;
   private waiting = false;
   /** Counts waits, so that a notification of the wake word only cancels the wait it was for. */
   private waits = 0;
@@ -286,9 +294,10 @@ export class Loop {
     if (this.immediateRef && this.immediateInfo[0] > 0) return 0;
     if (this.sys.signalPending()) return 0;
     if (this.messages?.pending()) return 0;
-    if (this.timerDue === null) return -1;
+    if (this.timerDue === null) return this.childPoll ? CHILD_POLL_MS : -1;
     this.updateTime();
-    return Math.max(0, this.timerDue - this.now);
+    const due = Math.max(0, this.timerDue - this.now);
+    return this.childPoll ? Math.min(due, CHILD_POLL_MS) : due;
   }
 
   private async poll(): Promise<void> {
@@ -325,6 +334,8 @@ export class Loop {
     }
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());
+    const children = this.childPoll;
+    if (children) this.invoke(children);
   }
 
   /** The thread ends: its descriptors (those watched, its epoll's) go with it, as a worker's handles do in Node. */

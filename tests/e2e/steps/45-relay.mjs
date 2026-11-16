@@ -27,8 +27,16 @@ export default async function ({ page, step, assert, root, url, requested }) {
   let publicUrl = '';
   try {
     await step('relay: the demo opened with ?relay= offers to share each portal', async () => {
-      await owner.goto(`${url}?relay=${encodeURIComponent(`ws://127.0.0.1:${relay.port}/${token}/`)}`);
+      // The URL the relay prints for pages: on its public host, the domain of the shares.
+      await owner.goto(`${url}?relay=${encodeURIComponent(relay.url)}`);
       await owner.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+      // Dev servers in the box are told to accept that domain in Host (Vite's server.allowedHosts).
+      const env = await owner.evaluate(async () => {
+        let out = '';
+        await window.h5box.run('/bin/sh', ['-c', 'echo "$__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"'], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
+        return out;
+      });
+      assert.equal(env, `.${new URL(relay.publicUrl).hostname}\n`);
       await owner.evaluate(async (port) => {
         const box = window.h5box;
         await box.writeFile('/srv/shared/index.html', '<!doctype html><title>shared</title><p>from the box');

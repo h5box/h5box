@@ -1,7 +1,8 @@
 // Child processes and signals (process_wrap.cc, spawn_sync.cc,
 // signal_wrap.cc). A JavaScript process cannot fork: children start with the
 // kernel's spawn call, which takes the child's descriptor table directly.
-// Exits are noticed through SIGCHLD and reaped with wait4(WNOHANG).
+// Exits are noticed through SIGCHLD (in a worker thread, which gets no signals,
+// by looking every round of its loop) and reaped with wait4(WNOHANG).
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
@@ -46,7 +47,10 @@ class Children {
   }
 
   watch(pid: number, cb: (status: number) => void): void {
-    if (this.waiting.size === 0) this.rt.loop.watchSignal(A.SIG.CHLD, this.onChld);
+    if (this.waiting.size === 0) {
+      if (this.rt.thread) this.rt.loop.childPoll = this.onChld;
+      else this.rt.loop.watchSignal(A.SIG.CHLD, this.onChld);
+    }
     this.waiting.set(pid, cb);
     // The child may be gone already.
     this.rt.loop.defer(() => this.reap());
@@ -61,7 +65,9 @@ class Children {
       this.waiting.delete(pid);
       cb(typeof res === 'object' ? res.status : 0);
     }
-    if (this.waiting.size === 0) this.rt.loop.unwatchSignal(A.SIG.CHLD, this.onChld);
+    if (this.waiting.size > 0) return;
+    if (this.rt.thread) this.rt.loop.childPoll = null;
+    else this.rt.loop.unwatchSignal(A.SIG.CHLD, this.onChld);
   }
 }
 
