@@ -124,8 +124,8 @@ function parameters(id) {
  * the engines of both hosts may lack (`using` declarations).
  */
 async function compileBuiltins(files, minify) {
-  const sources = {};
-  await Promise.all(
+  // In the order of `files`, not in the order the transforms finish: the output is the same on every build.
+  const sources = await Promise.all(
     [...files].map(async ([id, file]) => {
       const code = `module.exports=(function(${parameters(id)}){${fs.readFileSync(file, 'utf8')}\n});`;
       const out = await esbuild.transform(code, {
@@ -137,10 +137,10 @@ async function compileBuiltins(files, minify) {
         legalComments: 'none',
         logLevel: 'error',
       });
-      sources[id] = `${out.code}//# sourceURL=node:${id}\n`;
+      return [id, `${out.code}//# sourceURL=node:${id}\n`];
     }),
   );
-  return sources;
+  return Object.fromEntries(sources);
 }
 
 export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = {}) {
@@ -148,9 +148,13 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const dir = await sourceTree(tarball);
   // Compiling the builtins takes most of the time: keep them per source tree and mode.
   const compiled = path.join(dir, `.builtins${minify ? '.min' : ''}.json`);
-  const sources = fs.existsSync(compiled)
-    ? JSON.parse(fs.readFileSync(compiled, 'utf8'))
-    : await compileBuiltins(builtinFiles(dir), minify);
+  const files = builtinFiles(dir);
+  const cached = fs.existsSync(compiled) ? JSON.parse(fs.readFileSync(compiled, 'utf8')) : {};
+  const ids = [...files.keys()];
+  // Whatever order the cache is in (earlier builds wrote it as the transforms finished), the output follows `files`.
+  const sources = ids.every((id) => typeof cached[id] === 'string')
+    ? Object.fromEntries(ids.map((id) => [id, cached[id]]))
+    : await compileBuiltins(files, minify);
   fs.writeFileSync(compiled, JSON.stringify(sources));
   const license = fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8');
   // The first part of the file is Node's own licence, between the first two """ lines.
