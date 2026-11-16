@@ -32,12 +32,14 @@
 - 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
   在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
-  `npm run test:e2e`（Chromium）、`npm run serve`、`npm run build:programs`（改 C 后）。
+  `npm run test:e2e`（Chromium；`BROWSER=firefox|webkit`、`STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、
+  `npm run serve`、`npm run build:programs`（改 C 后）。
 - 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头 Chromium 驱动一个跑着的演示。
 - 第三方 npm 包作测试夹具（如 Vite）：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库，
   `node tools/nodejs/fetch-fixtures.mjs` 取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
-  SharedArrayBuffer；目前只在 Chromium 验证过。
+  SharedArrayBuffer。在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证过，矩阵与
+  缺口见 docs/architecture.md 的“浏览器差异”；真正的 Safari 和移动版没测。
 - 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。
 
 ## 项目目录树
@@ -60,7 +62,7 @@ h5box/
 ├── tests/
 │   ├── unit/         纯逻辑单元测试
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
-│   ├── e2e/          Playwright + Chromium 驱动演示页；steps/ 下每个文件一组步骤
+│   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每个文件一组步骤；browser-quirks
 │   └── programs/     C 测试程序及其编译产物 bin/
 ├── tools/            prepare-wasm（Asyncify + 循环头信号检查）、build-programs、mkimage、mkrootfs
 │   ├── toolchain/    真实 C 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/
@@ -152,6 +154,11 @@ flowchart TB
   工作站对真实站点复验（`tests/e2e/demo-smoke.mjs`）：自家的测试服务器不发会话票据、没有
   HTTP/2、不压缩。
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
+- 内核里的异步等待用 `waitAsync(platform, …)`（`platform.ts`），不直接用 `Atomics.waitAsync`（WebKit
+  的不可靠）；读宿主时钟一律用 `hostNow()`（`shared/channel.ts`），不用 `Date.now()`。
+- `FinalizationRegistry` 登记流的底层 source，不登记 `ReadableStream` 对象（引擎会提前回收它）。
+- 本机只有 Chromium：合并前它必须全绿；Firefox、WebKit 在工作站的镜像 `h5box-playwright:1.63-all`
+  里跑，改动内核 Worker、进程 Worker、Portal、frame 时要重跑并更新“浏览器差异”里的矩阵。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`，带和不带 `demo/apps` 各一遍。
 - 许可证是 Apache-2.0：打进产物的依赖只用宽松许可（MIT、BSD、Apache-2.0），copyleft 代码不进内核
@@ -177,8 +184,6 @@ flowchart TB
   默认分支 `main`。
 - 11-16 04:45 用户决定：token 有限，实现交给子代理并行，主会话规划与合并；先做能跑真实命令行
   程序的沙箱；每波验证后直接合 `main`；README 精简且不常改，日常只维护本文件。
-- 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链只在它的
-  Docker 里运行，产物在 `~/h5box-toolchain/`（集成用其中的 `main/`），不改动宿主系统。
 - 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。
 - 11-16 09:15 用户决定：每一波开工前要用户确认（第四波是用户休息时让主会话自定内容的例外）。
 - 11-16 15:23 用户决定：Node.js 要做。11-16 19:26：开第六波，四项：`node:wasi`（跑通 Vite）、
@@ -190,9 +195,10 @@ flowchart TB
 - 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
   源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm；第六波
   `node:wasi` 与 Vite 8、zstd、TLS 会话复用、dgram 与内核 UDP、DNS 客户端与可选的上游解析器。
-- 11-16 20:50 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w6/`，只绑回环：
-  8080 页面、8090 网关、8091 中继；那台机器的 DNS 是 fake-IP 代理，网关要带 `--allow-net`。
-  浏览器检查用镜像 `h5box-playwright:1.63`（`pw/`），以 `--network container:h5box-demo` 运行。
+- 环境（11-16 04:45 授权）：用户的工作站（Ubuntu 24.04、24 核、Docker），一切在
+  `~/h5box-toolchain/` 和 Docker 里做（容器、镜像名以 `h5box-` 开头），不改动宿主。集成用 `main/`；
+  演示容器 `h5box-demo` 用 `demo-w6/`，只绑回环 8080 页面、8090 网关、8091 中继；那台机器的 DNS 是
+  fake-IP 代理，网关要带 `--allow-net`；浏览器镜像 `h5box-playwright:1.63` 与 `:1.63-all`（三种）。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
 - 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放。JS 进程自己不占，但用到
@@ -209,10 +215,12 @@ flowchart TB
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
   下的链接；演示镜像里都已装好。
-- 踩坑：盒内 CLOCK_REALTIME = 宿主时间 + 偏移，偏移存在 doorbell 页第 8–15 字节。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
   是否还在；跨站 iframe 的存储和 SW 按顶层站点分区，127.0.0.1 与 localhost 是两个站点。
 - 踩坑：测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
+- 踩坑：WebKit 的共享 WebAssembly 内存按最大值计入一个总额（2 GiB 的只有 23 个，4 GiB 的 15 个；
+  Chromium 不论大小约 124 个）。Playwright 自身的限制：Firefox 进不了跨源隔离页面里的跨源
+  iframe，WebKit 的上下文重载后 Cache API 为空（复现都在 `tests/e2e/browser-quirks.mjs`）。
 - 踩坑：云端会话容器出网的 TLS 被本机代理重签。盒内连真实互联网：直连后端加 `allowPrivate`，
   信任 `/root/.ccr/ca-bundle.crt`；要验证真实证书链就到工作站上经网关测。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书要写明先快进到工作分支；命令行里的 git
