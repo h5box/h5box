@@ -9,8 +9,8 @@
 #
 # Sources are downloaded and checked into $CURL_SRC (default: src/) and built
 # there. out-dir (default: out/curl) receives curl.wasm (it neither forks nor
-# uses setjmp: prepare-wasm copies it unchanged), tlsproxy.wasm (it forks:
-# prepare it), ca-certificates.crt, the configuration (curl.config: curl -V
+# uses setjmp: prepare-wasm only adds the signal checks), tlsproxy.wasm (it
+# forks), ca-certificates.crt, the configuration (curl.config: curl -V
 # and the configure arguments) and the build logs. The static libraries and
 # headers stay in $CURL_PREFIX (default $CURL_SRC/curl-<version>-wali:
 # libcurl, Mbed TLS, zlib), where build-git.sh links them into

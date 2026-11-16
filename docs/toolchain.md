@@ -109,7 +109,7 @@ node bin/h5box.mjs --add demo/apps/busybox.wasm busybox sh -c 'ls -l / | wc -l'
 BusyBox 1.36.1 的 tc 还在用）；其余操作的是 box 里没有的东西：initramfs、块设备与 loop 设备、热插拔事件、
 闪存、I2C、看门狗、帧缓冲、虚拟控制台、网卡及其链路层。有了 UAPI 头文件以后，`init`、`setpriv`、
 `ifconfig`、`ip`（及 `ipaddr` 等 6 个）、`mke2fs`/`mkfs.ext2`、`mkdosfs`/`mkfs.vfat` 也编进来了。
-输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.3 MB，Asyncify 后约 2.1 MB。
+输出目录里有 `applets.txt`（350 个）和 `busybox.config`。编译产物约 1.34 MB，预处理后约 2.24 MB。
 
 ## bash
 
@@ -124,7 +124,7 @@ GNU Bash 5.3 加官方补丁 bash53-001…020（即 5.3.20），发布包和每�
 （`--without-bash-malloc`）。交叉编译时 configure 跑不了测试程序，脚本按 Linux + musl 的实际情况给出
 `bash_cv_*` 等缓存变量（bash 自己的猜测偏保守：没有命名管道、`getcwd(NULL, 0)` 不分配内存、
 WCONTINUED 不可用……）；`mksignames` 等辅助程序用镜像里的 gcc 编（信号编号同 x86-64）。输出目录里有
-`config.h`、`configure.log`、`build.log`。编译产物约 1.36 MB，Asyncify 后约 1.88 MB（不加 `-O` 约 1.91 MB）。
+`config.h`、`configure.log`、`build.log`。编译产物约 1.36 MB，预处理后约 1.94 MB。
 
 两处需要绕开：
 
@@ -207,7 +207,7 @@ node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-ht
 git 的 HTTP 部分是四个独立程序：`git-remote-http`（clone、fetch、push 走 http:// 与 https:// 时 git 启动的
 远程助手）、`git-http-fetch`、`git-http-push`（经 WebDAV 推送到哑 HTTP 服务器，expat 只给它用）和服务器端的
 `git-http-backend`（CGI）。各自链进大半个 libgit 和 libcurl，分开是 2.5、2.5、2.9、1.2 MB；脚本把它们链成一个
-`git-remote-http.wasm`（2.99 MB，预处理后 4.57 MB），按启动它的名字选程序（`tools/toolchain/git-http.c`，同
+`git-remote-http.wasm`（2.99 MB，预处理后 4.68 MB），按启动它的名字选程序（`tools/toolchain/git-http.c`，同
 BusyBox）。做法不改 git 源码：各程序的主文件重编一次，`cmd_main` 改名，读在 git 的 Makefile 之后的一段 make
 规则负责链接。box 里装成 `/usr/bin/git-remote-http`，其余名字是 `/usr/libexec/git-core` 里指向它的链接
 （`git-remote-https` 是 https:// 必需的）；证书用 `/etc/ssl/certs/ca-certificates.crt`。
@@ -277,7 +277,7 @@ sqlite3、subprocess 再下 2.53 MiB；zip 首次就要下 14.47 MiB（镜像整
 启动都更慢（zipimport 读目录、解压：207 → 362 ms）。库 39 MiB、2020 个文件，打成 `python3-lib.tar.gz` 12.5 MB；
 演示镜像因此从 9.4 MB 涨到约 27.7 MB，索引仍在第一次读的 64 KiB 里（31 KiB）。
 
-**体积与速度**：链接产物 12.6 MB，Asyncify（`-O`）后 18.65 MB（预处理约 5–6 分钟）。在 box 里（Node 与 Chromium）
+**体积与速度**：链接产物 12.6 MB，预处理（`-O`）后 18.93 MB（约 5–6 分钟）。在 box 里（Node 与 Chromium）
 比同一台机器上同样配置（gcc -O3，无 PGO）的原生 CPython 3.14.10 慢 2–4 倍，sha256 慢约 5.5 倍（OpenSSL 无汇编）：
 
 | 微基准 | 原生 | box（Node） | box（Chromium） |
