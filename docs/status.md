@@ -22,7 +22,7 @@
 | 系统管理：1 号进程、内核日志、挂载表与 `mount`/`umount`、`statfs`、主机名、盒内时钟、调度参数 | ✅ |
 | 根文件系统镜像：单文件、按块压缩、按需下载、本地缓存 | ✅ |
 | Python：CPython 3.14，带 ssl、sqlite3、pip | ✅ |
-| Node.js 引擎 | ❌ 见[路线图](#路线图) |
+| Node.js：实验性原型，默认关闭（它不在沙箱内，见[已知限制](#性能与已知限制)） | 🧪 原型 |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
 
@@ -38,6 +38,8 @@
 
 **Python 3.14**（CPython 3.14.10，OpenSSL 3.5、SQLite、pip）已跑通：标准库、`subprocess`、线程、`asyncio`、套接字与 HTTPS、`pip install` 纯 Python 包、终端上的交互式 REPL（含 `^C` 打断死循环）。88 个扩展模块全部静态编入；没有 `ctypes`、`curses`、`readline`、`bz2`/`lzma`、tkinter。速度是原生 CPython 的 1/2 到 1/4。在 Chromium 里第一次启动约 0.7–1.2 秒（下载约 5.7 MiB），之后约 0.1–0.25 秒；加上它，演示镜像从 9.0 MiB 增到 26.4 MiB，但启动时的下载量几乎不变（文件按需下载）。
 
+**Node.js（实验性原型）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。已能跑 `npm --version`、从 registry 安装包（经 `http://`）、Express 5、TypeScript 的 `tsc`、ES 模块、`fetch`、`child_process`、Portal 上的 `http.createServer`。Node 自己的测试在 12 个领域（fs、net、http、stream、child-process 等共 1436 个）里通过 85%。CPU 密集代码与原生 Node 同速；运行时 4.4 MiB（gzip 1.0 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.1 秒。还没有 `tls`/`https`、大部分 `crypto`、`worker_threads`、Brotli、`http2`、`dgram`、原生插件。它不入库也不默认启用：先 `npm run build:node`，启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+
 ## 与 BrowserPod 的对照
 
 BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
@@ -51,7 +53,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按块加载并缓存的镜像 + IndexedDB 持久化（只存差异） |
 | 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | Wisp 网关（开放协议，自己部署，支持 TCP）；没有免网关的 fetch 网络 |
 | Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker，加可自托管的中继（每个分享一个子域名）；没有托管服务 |
-| Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | **未实现** |
+| Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | 实验性原型：Node 自己的 JS 库跑在浏览器引擎上，绑定实现在本内核之上；没有 TLS、worker_threads，也没有与页面源的隔离 |
 | Shell 与工具 | bash、git、BusyBox、curl 等 | BusyBox、bash、git、curl 自己编译并验证；另有 Lua / SQLite / Vim |
 | Python / Rust / Go | Rust 已支持，Python 预览，Go 计划中 | Python 已跑通（CPython 3.14）；Rust、Go 未做 |
 | 源码 | 闭源 | 全部在本仓库 |
@@ -73,8 +75,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 262 KiB（91 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的开头部分，两个请求约 80 KiB | 约 330 KiB |
+| 运行时的三个脚本 | 266 KiB（92 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的一个请求约 64 KiB | 约 330 KiB |
 | 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 870 KiB，主要是 shell 本身 | 约 1.1 MiB |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
@@ -89,6 +91,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 或外部 UDP 的 `ping`、`ntpd`。另有 57 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 只有 fork/spawn 方式的 `Process`、`Pipe` 和 spawn 的 `Pool` 能用（默认的 forkserver 要传文件描述符，fork 的 `Pool` 要共享内存）；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
+- **Node.js 原型不是沙箱。** WebAssembly 程序只能调用内核；JavaScript 可执行文件（Node 运行时就是一个）却在 Worker 里以嵌入页面的源的权限运行，box 里任何程序都能写一个再执行，从而读写这个源的存储、绕过出站网络策略直接联网。所以默认关闭，执行它得到 `EACCES`；用 `jsExecutables: true` 开启前，要么信任 box 里的内容，要么把页面放在一个专用的源里。JS 进程也没有内存上限。
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
 - Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；公网分享（`box.share`）要求页面一直开着，只有 HTTP/1.1，单个连接的吞吐受每个往返 512 KiB 的限制（往返 50 ms 时约 10 MB/s），box 里看不到访客的地址。
@@ -97,8 +100,8 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 ## 路线图
 
-目标是功能与 BrowserPod 对等。把 2026-11-16 之前完成的全部工作记作 1 份，剩余工作量粗估 5–7 份。
-当前方向：先做成能跑真实命令行程序的沙箱，Node.js 放到之后再决定。
+目标是功能与 BrowserPod 对等。把 2026-11-16 之前完成的全部工作记作 1 份，剩余工作量粗估 2.5–3 份。
+当前方向：能跑真实命令行程序的沙箱已经成形；Node.js 有了原型和评估，是否继续由项目所有者决定。
 
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
@@ -107,7 +110,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 未做 | 0.5–1 份 |
 | 出站网络：DNS、可自托管的 TCP 网关 | 已完成（Wisp 协议）；没有 UDP 和免网关的 `fetch` 网络 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
-| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 未开始，先调研可复用的开源实现 | 3–5 份 |
+| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 原型已有（约 0.2 份）：npm、Express、tsc 能跑；还缺 TLS 与完整 crypto、worker_threads、http2、与页面源的隔离等 | 还需约 1.5–2 份 |
 | Python | 已完成（CPython 3.14，含 pip）；`multiprocessing` 不完整 | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | 未开始 | 0.5 份 |
 

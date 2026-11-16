@@ -300,6 +300,8 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 
 **与宿主隔离**（`src/nodejs/host.ts`）：启动时先取下需要的几样 Web 标准原语（`performance.now`、`crypto.getRandomValues`、`queueMicrotask`、`MessageChannel`、`structuredClone`、`TextEncoder/Decoder`、`URL`、未处理拒绝的通知），然后删掉全局对象上 ECMAScript 以外的所有属性，Node 的 bootstrap 再定义自己的 `process`、`Buffer`、定时器、`console`、`URL`、`fetch`……。Node.js 宿主下（集成测试，每个进程是一个 `worker_threads` Worker）程序看不到宿主的 `process`、`require`、内置模块和文件系统，集成测试检查这一点。
 
+**这不是安全边界**：删掉全局对象挡住的是无意的依赖，挡不住存心的代码。WebAssembly 程序只能调用内核给它的导入，JavaScript 可执行文件却是在 Worker 里以嵌入页面的源的权限运行（Node.js 宿主下是宿主进程的权限），而 box 里任何程序都能写出一个带魔数的文件再执行它，等于跳出 box：能读写这个源的存储、绕过出站网络的策略直接联网。所以内核默认不执行这类文件，`execve` 得到 `EACCES`（和 noexec 挂载一样）；启动时显式给 `jsExecutables: true` 才放行（`boot()`、`createKernel()`；命令行 `h5box --js-executables`；演示页 `?node=1`）。要让不可信的 JavaScript 在 box 里跑，得把嵌入 box 的页面放进一个独立的源（专用域名或跨源 iframe），让这个源里没有别的东西可拿，WebContainers 也是这么做的；这一步还没有做。
+
 **引擎差异**：Node 测试用的 Node 22（V8 12.4）没有 `Float16Array`，给 primordials 一个占位类；`using` 由构建降级。错误栈经 `Error.prepareStackTrace` 由 Node 自己格式化；CommonJS 模块第一行的列号多了包装函数的长度。
 
 ### 能做什么

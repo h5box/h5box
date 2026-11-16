@@ -9,14 +9,20 @@
 - 内核入口：`src/kernel/kernel.ts`；进程侧入口：`src/runtime/process.ts`。
 - 系统调用链：`src/shared/kcalls.ts` 编号 → `src/kernel/sys/*.ts` 实现 →
   `src/runtime/wali/syscalls.ts` 按 WALI 布局适配。
+- 信号：在系统调用边界和循环头取。循环头的检查由 `tools/prepare-wasm.mjs` 加进二进制，信号字
+  由内核维护（`src/kernel/sigpoll.ts`）。
 - 出站网络：内核经 `NetBackend`（`src/kernel/net/backend.ts`）建 TCP 连接；浏览器用 Wisp 客户端
   （`boot({ network: { wisp } })`）连网关子项目 `gateway/`，Node 可直连（`h5box --net direct`）。
-- 可选的第三方程序放 `demo/apps/`（BusyBox、bash、git、curl、Lua、SQLite、Vim 的 .wasm 和 CA
-  证书包，不入库）：有 BusyBox 时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用
-  `/bin/toolbox <applet>` 调用；测试的 `boot()` 把它们装到 `/usr/bin`，`bootRootfs()` 用完整
-  镜像，缺哪个就跳过对应测试。
-- HTTP 与联网用例：`tests/integration/http-cases.ts`（用例，Node 和浏览器共用）、`http-box.ts`
-  （测试环境：`httpBox`，以及把服务器放在另一个 box 里并桥接到本机端口的 `outsideServers`）。
+- 公网 Portal：`box.share(port, { relay })`（`src/portal/share.ts`、`tunnel.ts`）连中继子项目
+  `relay/`。Wisp 编解码在 `src/shared/wisp.ts`，网关与中继共用的接入检查在 `src/node/guard.ts`。
+- Node.js 原型：`src/nodejs/`（子项目），产物用 `npm run build:node` 生成。JS 可执行文件不在
+  沙箱内，默认不可执行，启动时给 `jsExecutables: true` 才行。
+- 可选的第三方产物放 `demo/apps/`（不入库）：BusyBox、bash、git、curl、Lua、SQLite、Vim 的
+  .wasm，CA 证书包，Python（`python3.wasm` 加 `python3-lib.tar.gz`），`node.jsexe`。有 BusyBox
+  时镜像以它为默认系统（`/bin/sh` 是 ash），自带命令用 `/bin/toolbox <applet>` 调用；测试的
+  `boot()` 把程序装到 `/usr/bin`，`bootRootfs()` 用完整镜像，缺哪个就跳过对应测试。
+- 共用的测试用例在 `tests/integration/`：`http-cases.ts`、`git-cases.ts`、`python-cases.ts`
+  （Node 和浏览器都跑）；测试环境在 `http-box.ts`（`httpBox`、盒外服务器 `outsideServers`）。
 - 真实 C 工具链：`tools/toolchain/`（Docker 镜像 `h5box-toolchain`：LLVM 23 + wali-musl），
   在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
@@ -32,24 +38,27 @@ h5box/
 │   ├── api/          公共 API（H5Box、Terminal、Process）与内核链路 link.ts
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、内核日志、持久化
 │   │   ├── fs/       VFS、memfs、procfs、打开文件对象、根文件系统镜像（image、imagefs）
-│   │   ├── sys/      系统调用实现（fs / process / signal / net / misc）
-│   │   └── net/      loopback 套接字、HTTP 往返（Portal 用）、出站网络（后端接口、Wisp 客户端、DNS）
-│   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递
-│   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号
+│   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn）
+│   │   └── net/      loopback 套接字、HTTP 往返（Portal 用）、出站网络（后端、Wisp 客户端、DNS）
+│   ├── runtime/      进程 Worker：WALI 适配、fork / setjmp（Asyncify）、信号投递、JS 可执行文件
+│   ├── shared/       内核与进程共用：errno、ABI 常量、编解码、SAB 通道、kcall 编号、Wisp 编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
-│   ├── portal/       Service Worker、页面侧 client、WebSocket 客户端和注入 Portal 页面的垫片
-│   └── node/         Node 宿主：worker_threads 平台、便捷函数、直连网络后端与目的地策略
+│   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、公网分享（share、tunnel）
+│   ├── nodejs/       Node.js 运行时原型（子项目，有自己的 AGENTS.md）：Node 的 lib 之下的绑定
+│   └── node/         Node 宿主：worker_threads 平台、直连网络后端、目的地策略、接入检查 guard
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令）、wali.h、产物 bin/
 ├── tests/
 │   ├── unit/         纯逻辑单元测试
-│   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序和 shell
-│   ├── e2e/          Playwright + Chromium 驱动演示页
+│   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
+│   ├── e2e/          Playwright + Chromium 驱动演示页；steps/ 下每个文件一组步骤
 │   └── programs/     C 测试程序及其编译产物 bin/
-├── tools/            prepare-wasm（Asyncify）、build-programs、mkimage、mkrootfs、fetch-wali-apps
-│   └── toolchain/    真实 C 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁
+├── tools/            prepare-wasm（Asyncify + 循环头信号检查）、build-programs、mkimage、mkrootfs
+│   ├── toolchain/    真实 C 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁
+│   └── nodejs/       Node.js 运行时的构建脚本、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
-├── demo/             演示页：xterm 终端、进程面板、Portal 预览
+├── demo/             演示页：xterm 终端、进程面板、Portal 预览与分享
 ├── gateway/          Wisp 网关（子项目，有自己的 AGENTS.md）：出站网络的服务器端
+├── relay/            公网 Portal 中继（子项目，有自己的 AGENTS.md）
 ├── bin/              h5box.mjs：在本机终端里进入 box
 └── docs/             现状、架构、工具链手册、截图
 ```
@@ -65,26 +74,31 @@ flowchart TB
     io["管道 / tty / 虚拟网络"]
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配（src/runtime）"]
     prog["用户程序 .wasm（共享内存由内核创建并持有）"]
+    js["JS 可执行文件（Node.js 原型；无线性内存；默认关闭）"]
     idb[("IndexedDB：与镜像的差异")]
     net["网络后端：Wisp 客户端 / Node 直连"]
     gw["网关 gateway/：Wisp 服务器（令牌、来源、目的地策略）"]
     inet[("外部主机")]
+    relay["中继 relay/：按 Host 把访客连接转给页面"]
+    visitor[("访客")]
     rootfs[("rootfs.h5img：索引 + 压缩块，Range 按需下载，Cache API 缓存")]
   end
   subgraph 构建
-    c["C 源码（userland、tests/programs）"]
+    c["C 源码（userland、tests/programs、第三方程序）"]
     wasm["clang + wasm-ld → .wasm"]
-    prep["prepare-wasm：Asyncify（fork / setjmp）"]
+    prep["prepare-wasm：Asyncify（fork / setjmp）+ 循环头信号检查"]
     ts["TypeScript 源码"]
     dist["esbuild → dist/ 三个脚本 + portal.sw.js"]
   end
   page -- "postMessage：调用与事件" --> kernel
   sw -- "端口请求转给页面" --> page
+  visitor --> relay -- "一个 WebSocket，每个访客连接一个流" --> page
   kernel --> fs
   kernel --> io
   kernel -- "创建 Worker，下发模块与内存" --> proc
   proc -- "SAB 通道：同步系统调用" --> kernel
   proc --> prog
+  proc --> js
   fs --> idb
   fs --> rootfs
   io --> net
@@ -95,9 +109,9 @@ flowchart TB
 
 ## 项目文档
 - `docs/status.md`：功能现状、与 BrowserPod 对照、性能与已知限制、路线图；功能变化时改这里。
-- `docs/architecture.md`：架构说明、能运行什么程序、开发与测试方法、参考资料。
-- `docs/toolchain.md`：C 工具链运行手册（构建镜像、编译与预处理程序、踩坑记录）。
-- `gateway/AGENTS.md`：网关子项目的导航、安全约束和 wisp-js 的坑。
+- `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、信号、Node.js 原型的设计与评估。
+- `docs/toolchain.md`：C 工具链运行手册（构建镜像、编译与预处理、各程序的构建、踩坑记录）。
+- `gateway/AGENTS.md`、`relay/AGENTS.md`、`src/nodejs/AGENTS.md`：三个子项目各自的导航与约束。
 - `README.md`：简介、快速开始、嵌入方法；保持精简，不随功能更新。
 - `CLAUDE.md`：工作流约定（本文件的维护规则、提交格式、开发准则）。
 - `docs/demo.png`：演示页截图，README 引用。
@@ -110,19 +124,25 @@ flowchart TB
 - 内核只处理 ABI 中立的 kcall；指针与结构体布局只在 `src/runtime/wali` 里出现。例外：`read`
   返回的定长记录流（如 inotify_event）在内核里打包。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试。
-- 会 fork / setjmp 的程序必须先过 `tools/prepare-wasm.mjs`；Binaryen 不开 `Features.All`。
+- 程序都要过 `tools/prepare-wasm.mjs`：给 fork / setjmp 做 Asyncify，并加循环头信号检查（默认开，
+  可对处理过的二进制原地重跑，`--no-signal-poll` 关闭）。Binaryen 不开 `Features.All`。
+- `tests/programs/bin/musl-hello.wasm` 故意不带信号检查，重编时加 `--no-signal-poll`；无 libc 的
+  程序要用线程就定义 `WALI_THREADS`（`wali.h` 的 `thread_trampoline`）。
 - 信号处置值按 WALI 约定：SIG_DFL = 0，SIG_IGN = -2（1 可能是真实的函数表索引）。
+- 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）必须默认关闭，由嵌入方显式开启。
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
-- 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`。
+- 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`，带和不带 `demo/apps` 各一遍。
 - 许可证是 Apache-2.0：打进产物的依赖只用宽松许可（MIT、BSD、Apache-2.0），copyleft 代码不进内核
   和浏览器端的包；新增第三方材料要记进 NOTICE。
 - 不使用 BrowserPod 的任何代码或资源（其许可禁止再分发与逆向），只依据公开资料独立实现。
-- 第三方二进制（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
+- 第三方产物（`demo/apps/`）不入库；模型标识和个人信息不写进提交、代码和文档。
 - 实现类子任务交给子代理并行完成，各用独立 worktree；主会话只做拆分、合并、回归。
 - 子代理不改 AGENTS.md、README.md、docs/status.md；文档由主会话在合并时统一更新。
-- 并行任务新增 kcall 前由主会话分配号段；已用到 178（124–126、140–142、150–178）。
+- 并行任务新增 kcall 前由主会话分配号段；已用 124–126、140–142、150–178、180、230–231。通道头
+  第 15 字是 `CH_CANCEL`，再用头部的字要先协调。
 - 联网只经 `NetBackend`：内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用。
+- 不重复实现：Wisp 编解码只在 `src/shared/wisp.ts`，WebSocket 接入检查只在 `src/node/guard.ts`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
 - 工具链镜像以仓库里的 Dockerfile 为准：合并改动后在工作站重建镜像并重编受影响的程序。
 - 浏览器端测试程序不开 TCP 监听（演示页会预览每个监听端口），需要套接字时用 UNIX 套接字。例外：
@@ -132,44 +152,44 @@ flowchart TB
 - 在工作分支集成；每一波验证通过后由主会话直接合入 `main` 并推送。
 
 ## 项目记忆
-- 11-16 03:45 用户决定：项目改名 h5box（原名与 Docker LinuxKit 重名）；实例叫 box，自带程序叫
-  toolbox。
-- 11-16 03:55 用户决定：仓库改名 `h5box/h5box`，默认分支改为 `main`。
-- 11-16 04:12 架构变动：进程 Worker 脚本启动时只取一次，经 blob URL 复用；不允许 blob worker
-  的站点传 `cacheWorkerScript: false`。
-- 11-16 04:25 用户决定：token 预算有限，先估算再动手；实现交给子代理并行，主会话规划与合并。
-- 11-16 04:45 用户决定：先做能跑真实命令行程序的沙箱，Node.js 后置；每波验证后直接合 `main`；
-  README 精简且不常改，日常只维护本文件。
+- 11-16 03:55 用户决定：项目叫 h5box（实例叫 box，自带程序叫 toolbox），仓库 `h5box/h5box`，
+  默认分支 `main`。
+- 11-16 04:45 用户决定：token 有限，实现交给子代理并行，主会话规划与合并；先做能跑真实命令行
+  程序的沙箱；每波验证后直接合 `main`；README 精简且不常改，日常只维护本文件。
 - 11-16 04:45 环境：用户的工作站（Ubuntu 24.04、24 核、有 Docker）已授权；工具链只在它的
-  Docker 里运行，产物在 `~/h5box-toolchain/`，不改动宿主系统。
-- 踩坑：云端会话容器装不了 LLVM ≥ 21（本机 clang 20 的 wasm32 目标 long 是 32 位，编不了
-  wali-musl），真实工具链只能在工作站上跑。
-- 11-16 05:25 架构变动：第一波合入 epoll/eventfd/timerfd、pty、inotify；进程内存改由
-  `mempool.ts` 回收复用，通道的 DEAD 状态保证死进程的线程不再回到用户代码。
-- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放；同时存活约 120 个进程的
-  上限仍在。
-- 11-16 05:45 架构变动：真实 C 工具链落地，BusyBox 1.36.1 在浏览器里跑通；它暴露的缺口记在
-  `docs/status.md`。
-- 11-16 06:30 架构变动：根文件系统改为单文件镜像 `.h5img`（索引 + 256 KiB 压缩块），挂载时按
-  索引填充 memfs，memfs 仍是可写层；清单格式已删除，格式说明在 `docs/architecture.md`。
-- 踩坑：wali-musl 的 main 返回后不刷 stdio、fcntl 读错 int 参数，已用 `tools/toolchain/patches`
-  修掉；prctl 的可变参数有同类问题，未修。
-- 踩坑：演示镜像里 BusyBox 的 applet 和 git 布局已装好；只有 `helpers.boot()` 的裸环境还要先
-  `busybox --install -s`，git 还要 `/usr/libexec/git-core` 下的链接（见 build-git.sh 开头）。
-- 踩坑：子代理的命令行里出现 git 字样（比如在盒内跑 git）会被 worktree 隔离检查拦下，改用测试
-  文件驱动。
-- 11-16 07:20 架构变动：第二波合入 BusyBox 暴露的内核缺口（1 号进程 init、挂载表、IPC、内核
-  日志、signalfd 等）、bash 5.3、git 2.56；setjmp 的状态改为随 jmp_buf 内容走。
+  Docker 里运行，产物在 `~/h5box-toolchain/`（集成用其中的 `main/`），不改动宿主系统。
+- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络用 Wisp 协议。
+- 11-16 09:15 用户决定：休息期间直接推进第四波，内容由主会话定。主会话的理解：只授权了这一波，
+  第五波仍要等用户确认。
+- 架构变动（细节都在 docs/architecture.md）：进程 Worker 脚本只取一次（blob URL）；进程内存由
+  `mempool.ts` 回收复用；根文件系统是 `.h5img` 镜像，memfs 是可写层，持久化只存与镜像的差异；
+  setjmp 状态随 jmp_buf 走；出站网络的 DNS 给替身地址（198.18.0.0/15），10.0.2.2 是后端的回环。
+- 11-16 12:00 架构变动：第四波合入 Python、公网 Portal 中继、循环头信号检查、Node.js 原型（JS
+  可执行文件、spawn 与 wait_events）。JS 可执行文件不在沙箱内，主会话在合并时改成了默认关闭。
+- 11-16 12:00 评估：Node.js 走“Node 自己的 lib 加我们的 internalBinding”这条路，原型约 0.2 份，
+  补齐还要约 1.5–2 份；要跑不可信的 JS 还得先做与页面源的隔离。是否继续等用户决定。
+- 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，几个子代理
+  同时跑测试会被 OOM 杀进程，重的回归等它们结束再跑。
+- 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放；同时存活约 120 个进程的上限
+  仍在。JS 进程不占这个额度，但也没有内存上限。
+- 踩坑：wali-musl 的毛病都用 `tools/toolchain/patches` 修：main 返回不刷 stdio、fcntl 的 int
+  参数、SSIZE_MAX 是 64 位、posix_spawn 要改用 fork、分离线程退出漏栈；prctl 的可变参数未修。
+- 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
+  下的链接；演示镜像里都已装好。
 - 踩坑：盒内 CLOCK_REALTIME = 宿主时间 + 偏移，偏移存在 doorbell 页第 8–15 字节。
-- 11-16 08:20 用户决定：开源许可 Apache-2.0；出站网络改用 Wisp 协议（内核自实现客户端，网关用
-  现成的 Wisp 服务端）。
-- 11-16 08:20 架构变动：Portal 支持流式响应、`box.connect`、WebSocket（SW 向 Portal 页面注入
-  垫片）；默认系统以 BusyBox 为基础，持久化按与下层的差异保存并记 whiteout。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
   是否还在。
-- 11-16 08:55 架构变动：出站网络合入。DNS 服务器（10.0.2.3）给名字分配 198.18.0.0/15 的替身
-  地址，连接时换回名字交给后端解析；10.0.2.2 是后端所在机器的回环。
-- 踩坑：Wisp 没有“已连接”确认和半关闭，下行只有 Chromium（WebSocketStream）能反压；细节在
-  `docs/architecture.md` 的“出站网络”。
-- 踩坑：云端会话容器出网只有本机的 HTTPS 代理（CONNECT，TLS 由代理重签）。盒内要连真实互联网：
-  直连后端加 `allowPrivate`，curl 用 `-x http://10.0.2.2:<代理端口>` 和代理的 CA 包。
+- 踩坑：Wisp 没有“已连接”确认和半关闭，下行只有 Chromium（WebSocketStream）能反压。
+- 踩坑：暂停读取的 Node 套接字看不到对端的 RST，中继要主动复位对应的流。
+- 踩坑：循环头检查里的调用必须放在热循环之外（循环里有调用，V8 就少用寄存器，慢 13–45%）；不能
+  取信号时（实例启动、Asyncify 倒带）运行时要先清零自己的信号字，否则死循环。
+- 踩坑：浏览器的栈比 Python 的 C 栈先用完，经 C 的深递归直接 SIGSEGV；测 REPL 要等屏幕不再变化
+  再按键，否则回车被当成粘贴。
+- 踩坑：shell 遇到 ENOEXEC 会把文件当脚本再试一次，拒绝执行某类文件要用 EACCES。
+- 踩坑：云端会话容器出网的 TLS 被本机代理重签。盒内连真实互联网：直连后端加 `allowPrivate`，
+  信任 `/root/.ccr/ca-bundle.crt`；curl 也可用 `-x http://10.0.2.2:<代理端口>`。
+- 踩坑：子代理的命令行里出现 git 字样可能被 worktree 隔离检查拦下；它的提交也可能被权限系统
+  拒绝，这时改动留在暂存区，主会话审过后用 `git -C <worktree> diff --cached` 取补丁合并。
+- 踩坑：主会话不要 `cd` 进子代理的 worktree（会话的主目录会被切过去），一律用 `git -C`。
+- 踩坑：工作站下载源码可能很慢，复用已校验的源码包；关掉后台会话不一定停掉容器，用 `docker ps`
+  确认。
