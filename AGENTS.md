@@ -32,6 +32,7 @@
   在用户工作站的 Docker 里运行；自带测试程序仍是无 libc 的 C，用本机 clang 编译。
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
   `npm run test:e2e`（Chromium）、`npm run serve`、`npm run build:programs`（改 C 后）。
+- 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头 Chromium 驱动一个跑着的演示。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
   SharedArrayBuffer；目前只在 Chromium 验证过。
 - 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。
@@ -145,7 +146,8 @@ flowchart TB
 - frame 模式：frame 里的 Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的任何
   内容（Portal 页面与 frame 同源，能篡改它），中继令牌留在嵌入方。
 - 网络协议类的功能，测试里要有不是自家实现的对端（原生 Node/OpenSSL 的服务器），合并前还要在
-  工作站对真实站点手工复验：自家的测试服务器不发会话票据、没有 HTTP/2、不压缩。
+  工作站对真实站点复验（`tests/e2e/demo-smoke.mjs`）：自家的测试服务器不发会话票据、没有
+  HTTP/2、不压缩。
 - 产物默认 minify：盒内可见的名字不得取自类名或函数名。
 - 改 `userland/`、`tests/programs/` 的 C 代码后重跑 `npm run build:programs` 并提交产物。
 - 合并前必须通过 `npm run typecheck`、`npm test`、`npm run test:e2e`，带和不带 `demo/apps` 各一遍。
@@ -183,11 +185,12 @@ flowchart TB
   setjmp 状态随 jmp_buf 走；出站网络的 DNS 给替身地址（198.18.0.0/15），10.0.2.2 是后端的回环。
 - 11-16 12:00 架构变动：第四波合入 Python、公网 Portal 中继、循环头信号检查、Node.js 原型（JS
   可执行文件、spawn 与 wait_events）。JS 可执行文件不在沙箱内，默认关闭。
-- 11-16 19:00 架构变动：第五波合入隔离的源（frame）、传描述符与命名信号量、Node 的
+- 11-16 18:55 架构变动：第五波合入隔离的源（frame）、传描述符与命名信号量、Node 的
   TLS/crypto/Brotli（原生库）、worker_threads（thread_create）、镜像里的 npm、网关的 `--allow-net`。
   主会话在集成时加派了子代理补 Brotli：真实站点验证发现 fetch 缺它，判断属于本波范围。
-- 11-16 19:00 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w5/`，只绑回环：
+- 11-16 18:55 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w5/`，只绑回环：
   8080 页面、8090 网关、8091 中继；那台机器的 DNS 是 fake-IP 代理，网关要带 `--allow-net`。
+  浏览器检查用镜像 `h5box-playwright:1.63`（`pw/`），以 `--network container:h5box-demo` 运行。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
 - 踩坑：Chromium 每页约 123 个 WebAssembly 内存，且要等 GC 才释放。JS 进程自己不占，但用到

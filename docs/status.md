@@ -35,11 +35,11 @@
 
 同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
-**出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网手工试过两次（不在自动测试里）。一次经开发容器的 HTTPS 代理（TLS 由代理重签）：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面，pip 从 PyPI 安装了 requests 及其依赖。一次在没有 TLS 拦截的机器上经 Wisp 网关：curl（mbedTLS 加镜像自带的 Mozilla 根证书）校验通过了 example.com、PyPI、npm 和 GitHub 的证书链，git 经 https 克隆了一个公开仓库，Python 的 ssl（OpenSSL）校验通过并用 pip 装了包。BusyBox 的 `wget` 也经 https 取回了 example.com、GitHub 和 PyPI 的内容（它自带的 TLS 不校验证书）。同一台机器上 box 里的 node：`https.get` 和 `fetch` 校验通过并取回了 example.com、npm registry、PyPI、GitHub、Google、Cloudflare、nodejs.org、Wikipedia 的页面（其中三个是 Brotli 压缩的），badssl.com 的错主机名、过期、自签、不可信根四种证书都被拒绝；`npm install express`（65 个包）约 4 秒，`npx cowsay` 能下载并运行。
+**出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网手工试过两次（不在自动测试里）。一次经开发容器的 HTTPS 代理（TLS 由代理重签）：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面，pip 从 PyPI 安装了 requests 及其依赖。一次在没有 TLS 拦截的机器上经 Wisp 网关：curl（mbedTLS 加镜像自带的 Mozilla 根证书）校验通过了 example.com、PyPI、npm 和 GitHub 的证书链，git 经 https 克隆了一个公开仓库，Python 的 ssl（OpenSSL）校验通过并用 pip 装了包。BusyBox 的 `wget` 也经 https 取回了 example.com、GitHub 和 PyPI 的内容（它自带的 TLS 不校验证书）。同一台机器上 box 里的 node：`https.get` 和 `fetch` 校验通过并取回了 example.com、npm registry、PyPI、GitHub、Google、Cloudflare、nodejs.org、Wikipedia 的页面（其中三个是 Brotli 压缩的），badssl.com 的错主机名、过期、自签、不可信根四种证书都被拒绝；`npm install express`（65 个包）约 4 秒，`npx cowsay` 能下载并运行。这些检查后来写成了脚本（`tests/e2e/demo-smoke.mjs`）：无头 Chromium 打开跑着的演示页，普通模式和 `frame` 模式各一遍，经网关对真实站点跑 curl、wget、node（`https.get`、`fetch`、过期证书被拒）、`npm install express`（约 5 秒）、`npx`、Python 的 https、`pip install`、`git clone`，并确认 box 里的 Express 服务器出现在页面的 Portal 预览里；两种模式都通过。
 
 **Python 3.14**（CPython 3.14.10，OpenSSL 3.5、SQLite、pip）已跑通：标准库、`subprocess`、线程、`multiprocessing`（`Pool`、`Queue`、锁）、`asyncio`、套接字与 HTTPS、`pip install` 纯 Python 包、终端上的交互式 REPL（含 `^C` 打断死循环）。88 个扩展模块全部静态编入；没有 `ctypes`、`curses`、`readline`、`bz2`/`lzma`、tkinter。速度是原生 CPython 的 1/2 到 1/4。在 Chromium 里第一次启动约 0.7–1.2 秒（下载约 5.7 MiB），之后约 0.1–0.25 秒；加上它，演示镜像从 9.0 MiB 增到 26.4 MiB，但启动时的下载量几乎不变（文件按需下载）。
 
-**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS，`zlib` 的 Brotli 来自 Google 的 brotli，证书用镜像里与 curl、Python 共用的根证书包。Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 crypto 40%、tls 48%、https 75%（多为没实现的算法、OpenSSL 的错误文本和会话复用）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.4 MiB（gzip 1.5 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒。还没有：`http2`、`dgram` 与 `dns.resolve*`、Zstandard、TLS 会话复用、JS 流上的 TLS、原生插件、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS 和 Brotli 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS，`zlib` 的 Brotli 来自 Google 的 brotli，证书用镜像里与 curl、Python 共用的根证书包。Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 crypto 40%、tls 48%、https 75%（多为没实现的算法、OpenSSL 的错误文本和会话复用）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.4 MiB（gzip 1.5 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增 4.6 MiB（运行时 1.5、npm 3.1），带全部可选程序的镜像约 31 MiB，启动时的下载量不变。还没有：`http2`、`dgram` 与 `dns.resolve*`、Zstandard、TLS 会话复用、JS 流上的 TLS、原生插件、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS 和 Brotli 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
 
 ## 与 BrowserPod 的对照
 
@@ -76,9 +76,10 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本 | 266 KiB（92 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的一个请求约 64 KiB | 约 330 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 870 KiB，主要是 shell 本身 | 约 1.1 MiB |
+| 运行时的三个脚本 | 280 KiB（97 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的一个请求约 64 KiB | 约 345 KiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个请求约 900 KiB，主要是 shell 本身 | 约 1.15 MiB |
+| `frame` 模式另加的页面与脚本 | 8 KiB（4 KiB） |
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引，文件在第一次打开时按 256 KiB 的压缩块下载并缓存；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
 
