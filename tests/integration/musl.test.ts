@@ -33,6 +33,14 @@ describe('a program linked against wali-musl', () => {
     );
   });
 
+  // --- ffmpeg (begin) ---
+  it('runs setjmp/longjmp lowered to WebAssembly exceptions (as libvpx is built), also in threads', async () => {
+    const r = await t.exec(['musl-sjlj']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'longjmp(0) returns 102\nlongjmp(5) returns 502\nthreads 3145 3145\n');
+  });
+  // --- ffmpeg (end) ---
+
   it("ignores a signal set to wali-musl's SIG_IGN (-2)", async () => {
     const r = await t.exec(['musl-hello', 'sigign']);
     assert.equal(r.signal, null, t.logs.join('\n'));

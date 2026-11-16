@@ -1,0 +1,21 @@
+configure checks for pthread_cancel() by calling it through a declaration of
+its own, int pthread_cancel(). wasm-ld treats a call with the wrong
+signature as a different function: it links a stub that traps and leaves
+the real one out, so the check passes even where pthread_cancel cannot be
+linked. wali-musl has no thread cancellation (musl's cancellation points
+need assembly that has no WebAssembly equivalent, __cp_begin and friends),
+and the UDP protocol's receiving thread then fails to link. Check with the
+real prototype from <pthread.h>: without pthread_cancel, udp.c reads in the
+caller's thread, as on other systems without it.
+
+--- a/configure
++++ b/configure
+@@ -7254,7 +7254,7 @@
+
+     if enabled pthreads; then
+         check_builtin sem_timedwait semaphore.h "sem_t *s; sem_init(s,0,0); sem_timedwait(s,0); sem_destroy(s)" $pthreads_extralibs
+-        check_func pthread_cancel $pthreads_extralibs
++        check_func_headers pthread.h pthread_cancel $pthreads_extralibs
+         hdrs=pthread.h
+         if enabled pthread_np_h; then
+             hdrs="$hdrs pthread_np.h"

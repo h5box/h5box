@@ -2,15 +2,19 @@
 # (wasm32-unknown-linux-muslwali), the wali-musl libc as a static sysroot, and
 # the compiler-rt builtins. It follows the recipe of the WALI repository
 # (toolchains/wali.toml, Makefile: compiler, libc) at the versions pinned below.
+# C++ (wali-c++) has libc++ and libc++abi without exceptions.
 #
 #   tools/toolchain/build-image.sh                  build the image
 #   tools/toolchain/run.sh wali-cc -O2 -o hello.wasm hello.c
 #
 # See docs/toolchain.md.
 
+# The compiler and the sources of its C++ runtime libraries go together.
+ARG LLVM_VERSION=23.1.4
+
 # --- LLVM: the official release archive, only what compiling C needs ------------
 FROM ubuntu:24.04 AS llvm
-ARG LLVM_VERSION=23.1.4
+ARG LLVM_VERSION
 ARG LLVM_SHA256=25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
@@ -55,8 +59,8 @@ RUN set -eux; \
     find /opt/uapi/include -type f ! -name '*.h' -delete; \
     rm -rf /tmp/linux /tmp/linux.tar.xz /tmp/patches
 
-# --- the toolchain image ---------------------------------------------------------
-FROM ubuntu:24.04
+# --- the C toolchain --------------------------------------------------------------
+FROM ubuntu:24.04 AS c
 # make, git and a host gcc for build systems that compile helper programs for
 # the build machine (BusyBox's kconfig, for one); cmake for libraries that
 # build with nothing else (Mbed TLS 4).
@@ -138,3 +142,64 @@ ENV CC=wali-cc \
     OBJDUMP=llvm-objdump \
     WALI_SYSROOT=/opt/wali/sysroot
 WORKDIR /work
+
+# --- libc++ and libc++abi, from the same LLVM release's sources -----------------
+# Static, threads on, exceptions off (wali-c++ passes -fno-exceptions): no
+# unwinder is built, and a program with exception-handling instructions
+# cannot go through Asyncify (fork, setjmp). RTTI and iostreams work.
+# libc++abi is also merged into libc++.a. C++ code needs
+# patches/wali-musl-cxx-pthread-t.patch in the libc.
+FROM c AS libcxx
+ARG LLVM_VERSION
+ARG LLVM_SRC_SHA256=819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2
+RUN set -eux; \
+    src="llvm-project-${LLVM_VERSION}.src"; \
+    curl -fsSL -o /tmp/llvm-src.tar.xz \
+      "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${src}.tar.xz"; \
+    echo "${LLVM_SRC_SHA256}  /tmp/llvm-src.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/llvm; \
+    tar -xJf /tmp/llvm-src.tar.xz -C /tmp/llvm --strip-components=1 --no-same-owner \
+      "$src/runtimes" "$src/libcxx" "$src/libcxxabi" "$src/libc" "$src/cmake" "$src/llvm/cmake" \
+      "$src/llvm/utils/llvm-lit" "$src/third-party"; \
+    rm /tmp/llvm-src.tar.xz; \
+    t=wasm32-unknown-linux-muslwali; \
+    flags="--target=$t --sysroot=/opt/wali/sysroot -pthread"; \
+    cmake -S /tmp/llvm/runtimes -B /tmp/build \
+      -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+      -DCMAKE_C_COMPILER_TARGET=$t -DCMAKE_CXX_COMPILER_TARGET=$t \
+      -DCMAKE_AR=/opt/llvm/bin/llvm-ar -DCMAKE_RANLIB=/opt/llvm/bin/llvm-ranlib \
+      -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+      -DCMAKE_C_COMPILER_WORKS=ON -DCMAKE_CXX_COMPILER_WORKS=ON \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/libcxx \
+      -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+      -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
+      -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF \
+      -DLIBCXX_ENABLE_THREADS=ON -DLIBCXX_HAS_PTHREAD_API=ON \
+      -DLIBCXXABI_ENABLE_THREADS=ON -DLIBCXXABI_HAS_PTHREAD_API=ON \
+      -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+      -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLIBCXXABI_SILENT_TERMINATE=ON \
+      -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXXABI_USE_COMPILER_RT=ON \
+      -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF -DLIBCXX_ENABLE_ABI_LINKER_SCRIPT=OFF \
+      -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
+      >/tmp/cmake.log; \
+    cmake --build /tmp/build -j"$(nproc)" >/tmp/build.log; \
+    cmake --install /tmp/build >/dev/null; \
+    rm -rf /tmp/llvm /tmp/build /tmp/*.log
+
+# --- the toolchain image: C and C++ ---------------------------------------------
+# meson and ninja (dav1d builds with nothing else) and pkg-config (FFmpeg's
+# configure finds most libraries with it).
+FROM c
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends meson ninja-build pkgconf \
+ && rm -rf /var/lib/apt/lists/*
+# The clang driver looks for C++ headers in include/c++/v1 and links -lc++
+# -lc++abi from lib/wasm32-linux-muslwali.
+COPY --from=libcxx /opt/libcxx/include/c++ /opt/wali/sysroot/include/c++
+COPY --from=libcxx /opt/libcxx/lib/libc++.a /opt/libcxx/lib/libc++abi.a /opt/wali/sysroot/lib/
+RUN set -eux; \
+    cd /opt/wali/sysroot/lib; \
+    for l in libc++.a libc++abi.a; do ln -s "../$l" "wasm32-linux-muslwali/$l"; done; \
+    ln -s wali-cc /opt/wali/bin/wali-c++
+ENV CXX=wali-c++

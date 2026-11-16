@@ -8,9 +8,17 @@
 #
 # Programs that call fork, vfork or setjmp still need tools/prepare-wasm.mjs
 # (Asyncify) before h5box can run them.
+#
+# Called as wali-c++ (a link to this file) it compiles and links C++ against
+# libc++ and libc++abi, which are built without exceptions: -fno-exceptions
+# makes code that throws fail to compile instead of failing at run time.
 
 sysroot=${WALI_SYSROOT:-/opt/wali/sysroot}
 llvm=${WALI_LLVM:-/opt/llvm}
+driver=clang
+case "${0##*/}" in
+  *++) driver=clang++ ;;
+esac
 
 # What this invocation does decides the flags: link flags only for an
 # executable (clang warns about unused -Wl arguments otherwise, and configure
@@ -40,6 +48,14 @@ done
 flags="--target=wasm32-unknown-linux-muslwali --sysroot=$sysroot
   -Wno-implicit-function-declaration -Wno-int-conversion
   -Wno-incompatible-function-pointer-types -Wno-incompatible-pointer-types"
+# LLVM calls lrint(), lround() and their float and long double forms through
+# its own table of library calls, which gives them wasm32's usual 32-bit
+# long; under WALI long is 64-bit, so wasm-ld found two signatures and linked
+# a stub that traps ("function signature mismatch: lrintf"). As plain calls
+# they use the prototypes in <math.h>.
+flags="$flags -fno-builtin-lrint -fno-builtin-lrintf -fno-builtin-lrintl
+  -fno-builtin-lround -fno-builtin-lroundf -fno-builtin-lroundl"
+[ "$driver" = clang ] || flags="$flags -fno-exceptions"
 
 # -pthread: atomics and bulk memory, -lpthread and --shared-memory. The kernel
 # creates the memory and turns it into a shared import at load time, but its
@@ -58,4 +74,4 @@ case "$mode" in
 esac
 
 # shellcheck disable=SC2086 # the flag list is meant to be split
-exec "$llvm/bin/clang" $flags "$@"
+exec "$llvm/bin/$driver" $flags "$@"

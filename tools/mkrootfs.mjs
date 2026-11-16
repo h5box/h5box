@@ -169,6 +169,10 @@ export async function rootfsEntries({ appsDir } = {}) {
       }
     }
   }
+  // --- ffmpeg (begin) ---
+  // FFmpeg (tools/toolchain/build-ffmpeg.sh) is one program that is ffprobe under that name.
+  if (apps.has('ffmpeg')) addLink('/usr/bin/ffprobe', 'ffmpeg');
+  // --- ffmpeg (end) ---
   // --- nodejs (begin) ---
   // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
   // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).

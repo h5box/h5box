@@ -1,0 +1,19 @@
+In C, musl's pthread_t is a pointer; C++ code sees an unsigned long instead
+(so that it can be compared and used as a key), which is the same width on
+every target musl supports. Under WALI pointers are 32-bit and long is
+64-bit, so libc++ called pthread_self(), pthread_join() and pthread_detach()
+with a 64-bit pthread_t where libc has a 32-bit one (wasm-ld: "function
+signature mismatch"). Make it the width of a pointer. C is unchanged.
+
+--- a/include/alltypes.h.in
++++ b/include/alltypes.h.in
+@@ -51,7 +51,8 @@ TYPEDEF unsigned useconds_t;
+ TYPEDEF unsigned useconds_t;
+
+ #ifdef __cplusplus
+-TYPEDEF unsigned long pthread_t;
++/* h5box: as wide as the pointer C sees (_Addr), not as long. */
++TYPEDEF unsigned _Addr pthread_t;
+ #else
+ TYPEDEF struct __pthread * pthread_t;
+ #endif

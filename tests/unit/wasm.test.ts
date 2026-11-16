@@ -7,6 +7,10 @@ import { isWasm, parseWasm, prepareModule, WasmFormatError } from '../../src/was
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../../src/wasm/module.ts';
 // --- signal poll (end) ---
+// --- ffmpeg (begin) ---
+import binaryen from 'binaryen';
+import { prepareWasm } from '../../tools/prepare-wasm.mjs';
+// --- ffmpeg (end) ---
 
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'programs', 'bin');
 const load = (name: string): Uint8Array => new Uint8Array(readFileSync(join(bin, name)));
@@ -74,3 +78,74 @@ describe('wasm module preparation', () => {
     assert.throws(() => parseWasm(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), WasmFormatError);
   });
 });
+
+// --- ffmpeg (begin) ---
+// FFmpeg and its libraries are built with WebAssembly SIMD, and libvpx's
+// setjmp/longjmp with (legacy) exception handling instead of Asyncify; the
+// signal poll has to go into loops that use both.
+describe('prepare-wasm on SIMD and exception-handling code', () => {
+  const wat = `(module
+    (import "env" "memory" (memory 1 1 shared))
+    (tag $jump (param i32))
+    (func (export "sum") (param $n i32) (result i32)
+      (local $i i32) (local $acc v128)
+      (loop $l
+        (local.set $acc (i32x4.add (local.get $acc) (i32x4.splat (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
+      (i32.add (i32x4.extract_lane 0 (local.get $acc)) (i32x4.extract_lane 3 (local.get $acc))))
+    (func (export "jump") (param $n i32) (result i32)
+      (local $i i32)
+      (try (result i32)
+        (do
+          (loop $l
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (if (i32.eq (local.get $i) (local.get $n)) (then (throw $jump (local.get $i))))
+            (br $l))
+          (unreachable))
+        (catch $jump (i32.mul (pop i32) (i32.const 10))))))`;
+
+  /** The module as clang emits it: with a target_features section, which is what prepare-wasm goes by. */
+  function compile(): Uint8Array {
+    const mod = binaryen.parseText(wat);
+    try {
+      const F = binaryen.Features;
+      mod.setFeatures(F.SIMD128 | F.ExceptionHandling | F.Atomics | F.BulkMemory);
+      assert.ok(mod.validate());
+      const features = ['simd128', 'exception-handling', 'atomics', 'bulk-memory'].flatMap((f) => [0x2b, f.length, ...Buffer.from(f)]);
+      const name = Buffer.from('target_features');
+      const payload = [name.length, ...name, 4, ...features];
+      return new Uint8Array([...mod.emitBinary(), 0, payload.length, ...payload]);
+    } finally {
+      mod.dispose();
+    }
+  }
+
+  it('adds the poll to every loop, and the code still computes the same', () => {
+    const r = prepareWasm(compile());
+    assert.equal(r.reason, 'signal poll at 2 loops');
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const word = new Uint8Array(memory.buffer, 64, 1);
+    let polls = 0;
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(r.bytes as BufferSource), {
+      env: { memory },
+      [SIGNAL_POLL_MODULE]: {
+        [SIGNAL_WORD_IMPORT]: 64,
+        [SIGNAL_POLL_IMPORT]: () => {
+          polls++;
+          word[0] = 0;
+        },
+      },
+    }) as unknown as { exports: Record<'sum' | 'jump', (n: number) => number> };
+    assert.equal(exports.sum(100), 9900);
+    assert.equal(exports.jump(5), 50);
+    assert.equal(polls, 0);
+    // A pending signal is taken at the next loop header, once, in either loop.
+    word[0] = 1;
+    assert.equal(exports.sum(100), 9900);
+    word[0] = 1;
+    assert.equal(exports.jump(7), 70);
+    assert.equal(polls, 2);
+  });
+});
+// --- ffmpeg (end) ---

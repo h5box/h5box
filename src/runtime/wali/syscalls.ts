@@ -855,8 +855,14 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_getrusage: (who, buf) => {
       mem.zero(buf >>> 0, S.SIZEOF_RUSAGE);
       // The process's own user time is approximated by its age; children's
-      // times are not tracked (RUSAGE_CHILDREN = -1), as in times().
-      if (who !== -1) S.writeTimeval(mem, buf >>> 0, performance.now());
+      // times are not tracked (RUSAGE_CHILDREN = -1), as in times(). Its
+      // largest resident size (ru_maxrss, KiB) is the size of its memory,
+      // which only grows (ffmpeg -benchmark reports it).
+      if (who !== -1) {
+        mem.refresh();
+        S.writeTimeval(mem, buf >>> 0, performance.now());
+        mem.setI64((buf >>> 0) + 32, BigInt(mem.size >>> 10));
+      }
       return 0;
     },
     SYS_times: (buf) => {

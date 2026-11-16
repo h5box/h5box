@@ -554,6 +554,109 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 
 **测试**：`tests/programs/codec.c`（无 libc）：合成一段会动的画面，编码再解码回来，打印包数、帧数、字节、编解码帧率与 PSNR；音频同理（双音正弦，比电平）；`protocol` 查协议的每条规则与错误；`concurrent` 多进程同时用；`hold` 带着会话卡在等待里（给“被杀时收尾”用）；`latency` 量别的进程的系统调用延迟。`tests/integration/webcodecs.test.ts` 在 Node 里用假的编解码宿主（`fake-codecs.ts`：无损的“编解码器”，可以慢、卡住、失败、按 B 帧顺序出包、慢慢复制）跑它们，并核对被杀之后 codec 和帧都关了、复制在途的内存没有回到池里；浏览器步骤 `tests/e2e/steps/72-webcodecs.mjs` 用真的 WebCodecs，最后量上面的数字。
 
+## FFmpeg（软件编解码）
+
+FFmpeg 9.0.2 由真实工具链编出（构建、版本、许可见 `docs/toolchain.md` 的“FFmpeg”），默认版 LGPL，GPL 版另带 x264、x265；
+演示镜像放默认版。`ffmpeg` 与 `ffprobe` 是同一个程序。挂载本地大文件、输出写 OPFS、WebCodecs 编解码器是另外两项工作，
+这里只有软件编解码。
+
+**线程**：FFmpeg 9 的命令行本身就是多线程的，每个输入的解复用、每路解码、每个滤镜图、每路编码、每个输出的复用各一个线程，
+编解码器再按 `-threads` 开帧线程或片线程，滤镜按 `-filter_threads`；box 里每个线程是一个 Worker。`-threads` 的默认值（0，
+自动）取 `sched_getaffinity` 报的核数，即宿主的核数（Node：`os.availableParallelism()`，浏览器：
+`navigator.hardwareConcurrency`）。每个线程的栈 1 MiB（`tools/toolchain/ffmpeg/startup.c`）。
+
+**SIMD**：用 simd128 编（FFmpeg 自带的 wasm 例程只有 HEVC 的 IDCT 和 SAO，其余是编译器对各库的自动向量化）。
+`tools/prepare-wasm.mjs` 按程序的 `target_features` 认得 SIMD 与异常处理指令（单元测试 `wasm.test.ts` 用一个两样都有的
+模块验证信号检查加进去后算出的结果不变）；strip 时要留下这个段（见 toolchain.md 的“坑”）。FATE 的 checkasm 把 HEVC 的
+那几个 simd128 例程与 C 版本比对，相同。开与不开的差别（`FFMPEG_SIMD=0` 的对照版，Node 宿主，单线程，交替跑 5 轮取中位数）：
+OpenH264 编码快 21%，MPEG-4 编码快 30%，libvpx 的 VP9 实时编码约快 20%，AAC 约 15%（这两项是工作站上较吵的 2 轮），H.264
+解码没有差别（FFmpeg 的 H.264 C 代码不被向量化）。代价是程序大 2.6 MB。
+
+**信号**：ffmpeg 不 fork，libvpx 的 setjmp 改用 WebAssembly 异常（见 toolchain.md），所以只加循环头的信号检查，不做
+Asyncify。^C（SIGINT）在 1 秒内（BusyBox `date` 的精度）停下编码并把文件收尾（MP4 写完 moov），退出码 255；`q` 从 stdin
+（终端或管道）同样收尾、退出码 0；4 个线程的 720p VP9 编码也一样。检查的代价（同一程序加与不加，Node 宿主，单线程，交替跑
+5 轮取中位数，墙钟 / 整个 Node 进程的 CPU）：H.264 解码 +4% / 0%，OpenH264 编码 +7% / +3%，MPEG-4 编码 −2% / +3%，都在噪声
+附近，所以照常加。不加检查的 ffmpeg 也能被 ^C 和 `q` 及时停下（它的线程每帧都在条件变量上做系统调用），这一点也试过。
+
+**内存与一个引擎缺口**：程序的内存上限是 2 GiB（`wali-cc` 的默认，`FFMPEG_MAX_MEMORY` 可改）。内核在自己的线程里增长
+进程的内存；V8 让进程的其他线程迟一步（它们下一次栈检查或调出 WebAssembly 时）才知道新的大小，在这之前，那些线程对新内存
+做**原子读改写**会以越界陷入（试过普通写和原子写，不会）。复现：一个线程留在 WebAssembly 的循环里等另一个线程增长内存后
+给出的地址，立刻对它 `i32.atomic.rmw.cmpxchg`，Node 22 里每 4000 次有 1–10 次陷入；中间让它调一次导入（像一次系统调用）
+或多等 0.2 ms 就不再陷入。多线程程序里，一个线程在另一个线程刚映射的内存上加锁、通知条件变量（新线程的栈上的等待节点、
+刚分配的 `AVBuffer` 的引用计数）就会碰上：带线程的 ffmpeg 每 100 次约有 1 次死于 SIGSEGV（FATE 第一轮 2635 个测试里 52 个，
+栈都停在原子操作上），单线程的程序碰不到。ffmpeg 的做法（`startup.c`）是启动时、任何线程出现之前，映射再解除 256 MiB，
+把内存一次增长到位，之后的映射复用它、不再增长；改后在工作站和本机各重复同一命令 400、200 次，没有再出现（之前约 1%）。
+任务超过 256 MiB 时内存还会再增长，所以只是降低了概率。根本的修法在内核（`mm.ts`，不在本任务的范围）：例如每次至少按
+当前大小的一定比例增长，或增长后等进程的其他线程都确认过新大小（用信号字让它们到下一个循环头调一次导入）再返回。
+
+**证据**：
+
+- 集成测试 `tests/integration/ffmpeg.test.ts`（用例在 `ffmpeg-cases.ts`，没有 ffmpeg.wasm 时跳过；输入全部由 lavfi 合成，
+  仓库里没有媒体文件）：一个程序两个名字与许可；FFV1（Matroska）、PNG、FLAC、PCM 逐位相同；H.264（OpenH264）、VP8、VP9、
+  MPEG-4、MJPEG 的 PSNR ≥ 38 dB，GIF ≥ 20，WebP ≥ 30；Opus、MP3、Vorbis、AAC 的 SI-SDR ≥ 20 dB；容器 MP4、Matroska、WebM、
+  MOV、AVI、MP3、Ogg、WAV、GIF、WebP，流拷贝；`ffprobe -of json`；scale、overlay（取像素验颜色）、concat、aresample；
+  `pipe:0`/`pipe:1` 与对管道的 ffprobe、分片 MP4 写到管道；输入前和输出后的 `-ss` 落在同一帧；1 与 4 个线程（H.264 的帧线程与
+  片线程、VP9、FFV1 的片、缩放的滤镜线程）结果相同；`-movflags +faststart`；SIGINT 与 `q`；盒内 BusyBox httpd 上的 `http://`
+  输入与经 HTTP 的定位、`wget -O - | ffmpeg -i -`；`-benchmark` 报的内存；Node 的 `child_process.spawn('ffmpeg')` 与 Python 的
+  `subprocess` 经管道调用。Node 宿主下全部 15 项约 80 秒。
+- 浏览器步骤 `tests/e2e/steps/70-ffmpeg.mjs`：除 HTTP 一个（它要监听 TCP 端口）以外的全部用例，以及让页面自己解码 ffmpeg 的
+  产物：`createImageBitmap` 读 PNG 帧的像素，浏览器能放 VP9 时用 `<video>` 读 WebM 的尺寸和时长（三种浏览器都能放）。工作站上
+  （4 个核）三种浏览器这一组全部通过，用时 Chromium 约 18 秒、Firefox 约 32 秒、WebKit 约 36 秒；首次运行一个请求下载程序
+  8.6–8.9 MiB，约 0.2–0.6 秒，之后启动 8–16 ms。
+- FFmpeg 自己的测试 FATE（`tools/toolchain/ffmpeg/fate.mjs`，不需要样本的部分，Node 宿主，工作站 9 核 `make -j9`，约
+  40 分钟）：**2844 个测试全部通过**。分三步得到：第二轮完整跑 2844 个，2652 个通过，没有一个程序出错退出，192 个失败都是
+  运行器没把文件放进 box（`md5:` 后面的相对路径、HLS 播放列表里的分片、concat 列表里的文件）；改了运行器之后把这 192 个连同
+  第一轮失败过的共 269 个重跑，只剩 `seek-hls`（主播放列表的 `EXT-X-MEDIA` 里的子播放列表）；再改一次后它也通过。第一轮
+  （还没有 `startup.c` 的内存预增长）2635 个里 52 个死于 SIGSEGV，原因见上面“内存”。其中 97 个是 checkasm（有 wasm 例程
+  可比的只有 HEVC 的 IDCT 和 SAO）。运行器自身的限制：每个程序一个新 box（约 0.3 秒的启动），只按参数里的路径和列表
+  文件拷进拷出文件，所以 FATE 用的是构建树里分开链接、没过 prepare-wasm 的 ffmpeg 和 ffprobe。没有跑要样本的部分（fate-suite
+  约 1.5 GB，没取）。
+- AV1 解码（dav1d）：没有 AV1 编码器就合成不出输入，集成测试里没有。在工作站上取 fate-suite 的 6 个 AV1 样本（`av1/`
+  下的 annexb、decode_model、film_grain、frames_refs_short_signaling、non_uniform_tiling、switch_frame），box 里的 ffmpeg 用
+  `-c:v libdav1d`（1 和 4 个线程）解出的每帧 md5 与原生同版本的 dav1d 相同：5 个与带汇编的相同，switch_frame 与不带汇编的
+  相同（这个样本原生带汇编与不带汇编自己就有两帧不同）。
+
+**体积**：一个程序 26.4 MB，预处理后 26.9 MB，gzip 9.2 MB（GPL 版 30.1 / 30.7 / 10.3 MB）；ffmpeg 与 ffprobe 分开时是
+26.3 + 26.1 MB。首次运行只下载程序本身（镜像按块取，浏览器步骤报出下载量）。能砍的：大头是 FFmpeg 自己支持的几百种格式。
+只留常用的（H.264、HEVC、VP8、VP9、AV1、MPEG-4、MPEG-2、MJPEG、PNG、GIF、WebP、AAC、MP3、Opus、Vorbis、FLAC、PCM、FFV1 的
+编解码，MP4/MOV、Matroska/WebM、MP3、Ogg、WAV、FLAC、GIF、图片序列、HLS、MPEG-TS、concat 的容器，三十来个常用滤镜，
+file、pipe、http、tcp 协议）试编出来是 13.7 MB，约为全量的一半，做法是 `FFMPEG_CONFIGURE_ARGS` 里成对的
+`--disable-decoders --enable-decoder=…`；默认版没有这样裁，留给用户定。不带 SIMD 是 23.7 MB（自动向量化让代码多了 2.6 MB）。
+
+**速度**（`tests/e2e/ffmpeg-bench.mjs`，工作站的 9 个核（`--cpuset-cpus 10-18`，机器上同时有别人的负载），每项三次取中位数，
+秒；括号里是相对带汇编的原生的倍数）。原生是 `tools/toolchain/ffmpeg/build-native.sh` 编的同版本、同库的 FFmpeg（gcc，
+带汇编的一列另带 x264，测的命令用不到它）；box 里是演示镜像的默认版（预处理过，带信号检查）。输入：1920x1080、25 fps、6 秒
+（150 帧）带时间噪声的 testsrc2，x264 High、CRF 23；3840x2160 的同样内容 2 秒；60 秒立体声 48 kHz。编码都写到 `-f null`。
+
+| 命令 | 原生 | 原生 `--disable-asm` | Node 宿主 | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- | --- | --- | --- |
+| 解码 H.264 1080p，1 线程 | 0.98 | 1.72（1.8） | 2.64（2.7） | 2.12（2.2） | 2.54（2.6） | 2.80（2.8） |
+| 解码 H.264 1080p，8 线程 | 0.26 | 0.44（1.7） | 1.23（4.7） | 0.67（2.5） | 0.87（3.3） | 3.88（15） |
+| 1080p 转 H.264（OpenH264），1 线程 | 1.13 | 1.90（1.7） | 3.07（2.7） | 2.83（2.5） | 3.21（2.9） | 6.61（5.9） |
+| 1080p 转 H.264（OpenH264），8 线程 | 1.15 | 1.95（1.7） | 3.20（2.8） | 2.86（2.5） | 3.30（2.9） | 6.24（5.4） |
+| 1080p 转 VP9 720p（libvpx 实时档），1 线程 | 1.24 | 3.91（3.2） | 4.46（3.6） | 4.44（3.6） | 5.58（4.5） | 20.0（16） |
+| 1080p 转 VP9 720p（libvpx 实时档），8 线程 | 0.77 | 1.74（2.3） | 2.61（3.4） | 1.94（2.5） | 2.40（3.1） | 26.5（34） |
+| 1080p 转 MPEG-4，1 线程 | 0.97 | 1.93（2.0） | 2.38（2.5） | 2.47（2.6） | 2.46（2.5） | 5.91（6.1） |
+| 1080p 转 MPEG-4，8 线程 | 0.51 | 0.80（1.6） | 1.80（3.6） | 1.34（2.6） | 1.58（3.1） | 5.85（12） |
+| 4K 转 VP9 1080p，1 线程 | 1.58 | 3.72（2.4） | 4.45（2.8） | 4.86（3.1） | 5.85（3.7） | 12.3（7.8） |
+| 4K 转 VP9 1080p，8 线程 | 0.72 | 1.72（2.4） | 2.89（4.0） | 2.16（3.0） | 2.87（4.0） | 17.9（25） |
+| 60 秒音频转 AAC | 0.58 | 0.62（1.1） | 1.20（2.1） | 1.00（1.7） | 1.55（2.7） | 1.41（2.4） |
+| 60 秒音频转 MP3（LAME） | 0.37 | 0.39（1.1） | 0.91（2.5） | 0.66（1.8） | 1.15（3.1） | 0.93（2.5） |
+| 60 秒音频转 Opus | 0.34 | 0.44（1.3） | 0.83（2.4） | 0.66（1.9） | 1.16（3.4） | 0.83（2.4） |
+
+单线程时 box 是原生的 1.7–4.5 倍（除 WebKit 外三者接近，Chromium 最快）。差距的大头是没有汇编：与 `--disable-asm` 的原生
+比，视频是 1.1–1.7 倍，音频（以函数调用为主）1.5–3.0 倍。多线程伸缩得比原生差：1080p 解码 8 线程在原生快 3.7 倍，Chromium 3.2 倍，Firefox 2.9 倍，Node 2.1 倍，
+WebKit 反而更慢；OpenH264 的编码器在这个命令下不按 `-threads` 分线程（原生也一样）。WebKit 慢一个量级是已知的缺口 2
+（系统调用密集时慢，见“浏览器差异”）：FFmpeg 的线程之间靠条件变量交接每一帧，futex 往返多。测这张表时工作站上同时有
+别人的负载，同一项在不同时刻能差 20–30%，各列之间的比较只到这个精度。
+
+**内存**（同上的命令，峰值；原生是 `-benchmark` 报的 maxrss，box 里是程序内存的大小，它只增不减，所以就是峰值，下限是
+`startup.c` 预先增长的约 270 MiB）：1080p 的这几项在原生 36–290 MiB、box 里 270–295 MiB；4K 转 1080p 的 VP9，1 线程原生
+403 MiB、box 363 MiB，8 线程原生 630 MiB、box 624 MiB。程序声明的上限 2 GiB 对 4K、8 线程绰绰有余，1 GiB 也够这些命令，
+但 HEVC 的 4K 帧线程、长 lookahead 的编码会更多。WebKit 按上限计共享内存的额度（缺口 3），ffmpeg 在那里多占的是“上限”
+而不是实际用量；把上限降到 1 GiB 能让 WebKit 同时容下更多进程，代价是大任务 `ENOMEM`。这里保持 2 GiB（与其他程序一致，
+`FFMPEG_MAX_MEMORY` 可改），额度的根本办法属于内存管理那项工作（分配失败时减半重试，见缺口 3 的建议）。
+
 ## 浏览器差异
 
 **测了什么**：Playwright 1.63 自带的三个浏览器：Chromium 153.0.8010.12、Firefox 155.0、WebKit 26.6，都是 Linux 构建，无头，在工作站的 Docker 镜像 `h5box-playwright:1.63-all`（`h5box-playwright:1.63` 加 `npx playwright install --with-deps firefox webkit`）里跑 `BROWSER=<浏览器> node tests/e2e/run.mjs`，`demo/apps` 齐全（Node 运行时带原生库），夹具齐全（Vite 的步骤）。**没测**：真正的 Safari（macOS、iOS）和各家的移动版。Playwright 的 WebKit 是 WebKitGTK/WPE 一系的 Linux 构建，平台层（运行循环、内存预留、Worker 的线程）与 macOS、iOS 上的 Safari 不同，下面写“WebKit”的结论只对这个构建成立，下面 WebKit 的几处问题在 Safari 里是否存在都不知道；Firefox 是 Playwright 打过补丁的构建（Juggler 协议），Playwright 自己的问题单独标出。

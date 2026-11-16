@@ -12,10 +12,24 @@
 | libc | wali-musl `243ec00` + `tools/toolchain/patches/wali-musl-*.patch` | 与 WALI 仓库 `wali.toml`、`Makefile` 的做法相同 |
 | compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o` | 同 WALI 的 `toolchains/rt_builtins/update.sh` |
 | Linux UAPI 头文件 | Linux 6.18.63（longterm）x86 + `patches/linux-uapi-*.patch` | kernel.org 发布包（校验 sha256），`make headers`，同 Alpine 的 linux-headers |
+| libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
 
 版本与 WALI 仓库（2026-10 的 `0aed9c2`，`toolchains/wali.toml`）推荐的一致。镜像约 1.5 GB，从零构建约
 4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
-make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅助程序）、python3、git。
+make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅助程序）、python3、git，以及 meson、ninja（dav1d 只能用
+它们构建）和 pkg-config（FFmpeg 的 configure 靠它找库）。
+
+### C++
+
+`wali-c++`（`wali-cc` 的链接，按调用名选 clang++）编译和链接 C++，用镜像里的 libc++ 与 libc++abi：静态、带线程、RTTI 和
+iostream，**不带异常**（`-fno-exceptions`，会 throw 的代码编不过，而不是运行时出错）。不带异常是因为没有 unwinder，
+而且带异常处理指令的程序过不了 Asyncify（fork、setjmp）。libc++ 是镜像里单独一个阶段从 LLVM 同版本的源码包编出来的
+（`runtimes` 目录，CMake，约 1 分钟，另下载 180 MB），libc++abi 并进了 `libc++.a`。C++ 还要 musl 的一个补丁：
+`patches/wali-musl-cxx-pthread-t.patch`（见“坑”）。
+
+加 C++ 的这一轮（工作站上的标签 `h5box-toolchain:w7-ffmpeg`）没有改变编 C 的结果：新旧镜像里 `libc.a`、clang、builtins 逐字节
+相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
+函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
 ### Linux UAPI 头文件
 
@@ -48,8 +62,11 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 `tools/toolchain/run.sh` 把当前目录挂到容器的 `/work`，以调用者的 uid 运行命令。镜像里：
 
 - `wali-cc`：clang 包装，带目标、sysroot、`-pthread` 和 h5box 需要的链接参数（见下表）。像 `cc` 一样用。
+- `wali-c++`：同上，编 C++（见上一节）。
 - `wali-configure`：`wali-configure ./configure [参数]`，以交叉编译方式跑 autoconf 脚本。
-- 环境变量已设好 `CC=wali-cc AR=llvm-ar RANLIB=llvm-ranlib NM=llvm-nm STRIP=llvm-strip`。
+- 环境变量已设好 `CC=wali-cc CXX=wali-c++ AR=llvm-ar RANLIB=llvm-ranlib NM=llvm-nm STRIP=llvm-strip`。
+- `H5BOX_DOCKER_ARGS` 给 `run.sh` 追加 docker 参数（按空格拆开），例如 `--name 名字 --cpuset-cpus 0-3`；
+  `H5BOX_TOOLCHAIN_IMAGE` 换镜像标签。
 
 ```sh
 tools/toolchain/run.sh wali-cc -O2 -o hello.wasm hello.c
@@ -349,6 +366,87 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
 `^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载。
 
+## FFmpeg
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-ffmpeg.sh out/ffmpeg                # 默认（LGPL）版，9 核约 1 分钟
+tools/toolchain/run.sh env FFMPEG_GPL=1 tools/toolchain/build-ffmpeg.sh          # GPL 版，到 out/ffmpeg-gpl，约 2 分钟
+node tools/prepare-wasm.mjs out/ffmpeg/ffmpeg.wasm demo/apps/ffmpeg.wasm         # 不 fork、不用 h5box 的 setjmp：只加信号检查，约 12 秒
+```
+
+产物是**一个**程序：`ffmpeg.wasm` 以 `ffprobe` 的名字启动时就是 ffprobe（`tools/toolchain/ffmpeg/multicall.c`、`multicall.mk`，
+同 BusyBox）。两个程序各自链进 FFmpeg 的全部库，分开是 26.3 MB 加 26.1 MB，合起来 26.4 MB。镜像里 `/usr/bin/ffmpeg`，
+`/usr/bin/ffprobe` 是指向它的链接（mkrootfs 建）。没有 ffplay（要 SDL 和显示）。做法不改 FFmpeg 源码：FFmpeg 自己的构建完成
+后，`multicall.mk` 把定义或用到 `main`、`program_name`、`program_birth_year`、`show_help_default` 的三个文件以各自的前缀
+重编一次，其余目标文件两个工具共用，`multicall.c` 按 `argv[0]` 分派。
+
+| 部件 | 版本 | 许可 | 默认版 | GPL 版 | 来源 |
+| --- | --- | --- | --- | --- | --- |
+| FFmpeg | 9.0.2（2026-09-18，最新稳定版） | 默认版 LGPL-2.1-or-later；GPL 版 GPL-2.0-or-later | ✓ | ✓ | ffmpeg.org 发布包 |
+| openh264 | 2.7.0 | BSD-2-Clause | ✓ | ✓ | GitHub 的 tag 源码包 |
+| libvpx | 1.17.0 | BSD-3-Clause（另有 PATENTS） | ✓ | ✓ | GitHub 的 tag 源码包 |
+| Opus | 1.6.1 | BSD-3-Clause | ✓ | ✓ | downloads.xiph.org |
+| libogg / libvorbis | 1.3.6 / 1.3.7 | BSD-3-Clause | ✓ | ✓ | downloads.xiph.org |
+| LAME | 4.0（2026-07） | LGPL-2.0-or-later | ✓ | ✓ | SourceForge |
+| libwebp（含 libwebpmux、libsharpyuv） | 1.6.0 | BSD-3-Clause（另有 PATENTS） | ✓ | ✓ | downloads.webmproject.org |
+| dav1d | 1.5.4 | BSD-2-Clause | ✓ | ✓ | downloads.videolan.org |
+| zlib | 1.4（同 `build-curl.sh`） | Zlib | ✓ | ✓ | GitHub 发布包 |
+| x264 | stable 分支 `b35605ac`（2025-06；x264 不发版） | GPL-2.0-or-later | | ✓ | code.videolan.org 的提交快照 |
+| x265 | 4.2 | GPL-2.0-or-later | | ✓ | download.videolan.org |
+| libc++、libc++abi | LLVM 23.1.4 | Apache-2.0 WITH LLVM-exception | ✓ | ✓ | 工具链镜像（openh264、x265 是 C++） |
+| wali-musl | `243ec00` | MIT | ✓ | ✓ | 工具链镜像 |
+
+每个包的 sha256 写在脚本开头，`<名字>_VERSION`、`<名字>_SHA256` 可换（x264 是 `X264_COMMIT`）。configure 印出的许可：默认版
+“LGPL version 2.1 or later”，GPL 版“GPL version 2 or later”。没开 `--enable-version3`（没有哪个库要求它）和 `--enable-nonfree`。
+openh264 的代码许可是 BSD；H.264 的专利许可是另一回事，openh264.org 写明 Cisco 承担专利许可费的只是 Cisco 自己发布的二进制，
+这里是从源码编的。`out/ffmpeg/ffmpeg.config` 记下版本、configure 印出的许可与外部库、configure 参数。
+
+**两个版本里有什么**：FFmpeg 自己解码 H.264、HEVC、VP8、VP9、MPEG-4、MPEG-2、AAC、MP3、Opus、Vorbis、FLAC 等几乎所有常见格式，
+编码 MPEG-4、MJPEG、AAC、FLAC、FFV1、PNG、GIF 等；外部库补的主要是编码：H.264（默认版 openh264，只有 Constrained Baseline，
+GPL 版另有 x264 的 High/High 10）、VP8/VP9（libvpx，不编它的解码器）、Opus、MP3、Vorbis、WebP（静态与动图），以及 dav1d
+的 AV1 解码（FFmpeg 自己的 AV1 解码器要硬件加速）；GPL 版另有 HEVC 编码（x265，8 位）。没有的：AV1 编码（见下）、
+`https://` 输入（见下）、lavfi 以外的输入输出设备（box 里没有摄像头和声卡）。
+
+**AV1 编码**：试编了 libaom 3.15.3（BSD-2-Clause，另有 AOM 的专利许可）的编码器：静态库 3.8 MB（只要实时模式）到 6.2 MB
+（全部模式），9 核 15 秒左右编完；它也在出错时 longjmp，用 libvpx 的办法即可。没有加进默认版：程序会再大 10% 以上，而 AV1
+编码在没有 wasm 汇编的 C 代码上即使用实时档也慢（VP9 实时档的速度见 `docs/architecture.md` 的速度表），浏览器的 WebCodecs
+那条路（Chromium 自带 AV1 编码）更合适。SVT-AV1 的快路径是 x86 汇编、rav1e 是 Rust，没有试。没有 AV1 编码器，集成测试就
+合成不出 AV1 输入，dav1d 的证据来自 fate-suite 的样本（见 architecture.md）。
+
+**https://**：要链一个 TLS 库。FFmpeg 9.0.2 的 configure 把 Mbed TLS 列在要 `--enable-version3`（LGPLv3/GPLv3）的库里，
+OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL_LIBRARY_*_LIST` 为准），GnuTLS 是 LGPL。三者都没编进来：
+默认版的许可由用户定，加 TLS 库的取舍留给用户（OpenSSL 的编法 `build-python.sh` 里有）。现在的用法是
+`curl -sL https://… | ffmpeg -i - …`（容器格式要能从管道读，MP4 要 moov 在前）；`http://` 直接可用，含 Range 定位。
+
+**怎样编的**：
+
+- 默认 `-msimd128`（FFmpeg 自带的 wasm SIMD 例程目前只有 HEVC 的 IDCT 和 SAO，其余是编译器的自动向量化），不用
+  relaxed-simd（Firefox 和 WebKit 没有）；`FFMPEG_SIMD=0` 编不带 SIMD 的对照版。线程用 pthreads。
+- C++ 的 openh264、x265 用镜像里的 `wali-c++`（见“C++”）；dav1d 用 meson（交叉文件由脚本写出）；x265 用 CMake；其余是
+  autoconf 或自己的 configure/Makefile，都静态、不带汇编（没有 wasm 的）。
+- libvpx 每帧 `setjmp()`、出错时 `longjmp()`。它用 WebAssembly 的异常编译，`ffmpeg/sjlj.c` 是这套做法的运行时，见“坑”；
+  所以 ffmpeg 不导入 `wali.setjmp`，不必过 Asyncify（否则大半个程序都要插桩，慢 30–60%）。
+- `ffmpeg/startup.c` 链进程序：线程默认栈 1 MiB（musl 是 128 KiB，wasm 没有保护页，溢出会悄悄改坏别的内存）；启动时把内存一次
+  增长 256 MiB（`FFMPEG_RESERVE_MIB`），原因见 `docs/architecture.md` 的“FFmpeg”。
+- `patches/ffmpeg-*.patch` 按文件名顺序打到 FFmpeg 上（`-p1`，可以加新文件），`FFMPEG_CONFIGURE_ARGS` 追加 configure 参数：
+  给以后的改动（WebCodecs 编解码器）留的位置。现在只有 `ffmpeg-configure-pthread-cancel.patch`（见“坑”）。
+- 同样的源码两次构建逐字节相同（默认版 sha256 前后两次一致）。
+
+**体积**（字节；gzip 是 `-9`，镜像里按 256 KiB 分块的 deflate 与之相近）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） |
+| --- | --- | --- | --- |
+| 默认版 | 26,358,240 | 26,918,810 | 9,216,860 |
+| GPL 版 | 30,119,440 | 30,709,161 | 10,272,936 |
+
+预处理（只加信号检查，51,828 个循环）多 2.1%，约 12 秒。能砍的见 `docs/architecture.md` 的“FFmpeg”。
+
+**FFmpeg 自己的测试（FATE）**：`tools/toolchain/ffmpeg/fate.mjs` 是 FATE 的 target-exec，每个被测程序在一个新 box 里跑（用法写在
+文件开头；要 make、工具链和 Node，工作站上把镜像里的 make 与 h5box-node 的 node 放进同一个容器）。结果见 `docs/architecture.md`。
+
+**测原生的对照**：`tools/toolchain/ffmpeg/build-native.sh` 用同样的版本和源码编原生 FFmpeg（带汇编与不带汇编），
+`tests/e2e/ffmpeg-bench.mjs` 在原生、Node 宿主和浏览器里跑同样的命令。
+
 ## 坑
 
 - **LLVM 要 ≥ 21**。LLVM 20 没有 muslwali 目标，wasm32 的 `long` 是 32 位，编不了 wali-musl。
@@ -401,5 +499,23 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
   `mbedtls_net_close()`，同 Mbed TLS 的 `ssl_fork_server.c`。
 - **可变参数 `syscall()` 的分发表不全**。BusyBox 的 `chrt` 经 `syscall()` 调用 `sched_*`，wali-musl 的表里没有
   这几项。`patches/wali-musl-syscall-var-sched.patch` 补上了；`prctl` 的可变参数读法仍有同类问题。
+- **`lrint()`、`lround()` 链接成会陷入的桩**。LLVM 把它们（及 `f`、`l` 结尾的变体）当作内建函数，经它自己的库调用表
+  去调，表里按 wasm32 平常的 32 位 `long` 给签名；WALI 的 `long` 是 64 位，wasm-ld 见到两个签名，只报警告
+  （`function signature mismatch: lrintf`），链接出调用即陷入的桩，`-O0` 也一样。FFmpeg 的音频滤镜、编码器到处用它们。
+  `wali-cc` 加 `-fno-builtin-lrint` 等六个参数，让它们按 `<math.h>` 的原型普通调用。看到 wasm-ld 的
+  `signature mismatch` 警告就要查：那是运行时才陷入的调用。
+- **C++ 看到的 `pthread_t` 与 C 不一样宽**。musl 给 C++ 的 `pthread_t` 是 `unsigned long`（为了能比较、作键），在 musl
+  支持的平台上与指针一样宽；WALI 上 `long` 64 位、指针 32 位，libc++ 调 `pthread_self()`、`pthread_join()` 时签名对不上
+  （同上，链接出桩）。`patches/wali-musl-cxx-pthread-t.patch` 改为指针宽度，C 不受影响。
+- **没有线程取消**。musl 的 `pthread_cancel()` 要汇编写的取消点（`__cp_begin` 等），wasm 上没有，链接不上。FFmpeg 的
+  configure 用自己写的声明检查它，签名不对，wasm-ld 链接成桩，检查反而通过；`patches/ffmpeg-configure-pthread-cancel.patch`
+  改用 `<pthread.h>` 的原型。
+- **`llvm-strip` 会去掉 `target_features`**。不带参数的 strip 去掉所有自定义段，`tools/prepare-wasm.mjs` 就不知道程序用了 SIMD、
+  异常处理，Binaryen 读入时报错（`hasBulkMemoryOpt` 的断言）。strip 时加 `--keep-section=target_features`。
+- **C 程序里的 setjmp 不一定要 Asyncify**。只在库内部 setjmp/longjmp 的代码（如 libvpx 的错误处理）可以用 WebAssembly
+  的异常实现：`-mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh` 编译，再链接
+  `tools/toolchain/ffmpeg/sjlj.c`（三个运行时函数和 `__c_longjmp` 标签）。用旧的异常编码（`try`/`catch`），Node 22 和三种
+  浏览器都支持，prepare-wasm 的信号检查也认得；程序就不再导入 `wali.setjmp`，不必过 Asyncify。只在 libvpx 上验证过；
+  从信号 handler 里 longjmp 的程序（bash、BusyBox ash）仍用 h5box 的 setjmp（Asyncify），没有试过换。
 - **校验值与源码目录名有关**。curl、tlsproxy、git-remote-http 里用 CMake 编的部分把源码的路径编进了断言信息，
   `GIT_SRC`、`CURL_SRC` 换个目录名字节就变。比对校验值时用同样的目录名（文档里的值是 `GIT_SRC=src-fresh` 的结果）。
