@@ -3,10 +3,12 @@
 // itself without demo/apps/node.jsexe.
 
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, installFile, type H5Box } from '../../src/node/index.ts';
@@ -132,6 +134,40 @@ describe('Node.js runtime', { skip }, () => {
     // import() from CommonJS goes to the box's loader too.
     const fromCjs = await node(['-e', "import('/esm/lib.mjs').then((m) => console.log(m.a, typeof require))"]);
     assert.equal(fromCjs.stdout, '1 function\n', fromCjs.stderr);
+  });
+
+  it('resolves packages without "exports" from ES modules as native Node does (main, its extensions, index)', async () => {
+    const files: Record<string, string> = {
+      'main.mjs': "import a from 'with-main';\nimport b from 'main-without-extension';\nimport c from 'main-is-a-directory';\n" +
+        "import d from 'no-main';\nimport e from 'main-is-missing';\n" +
+        "const f = await import('nothing-there').catch((err) => err.code);\nconsole.log([a, b, c, d, e, f].join());\n",
+      'node_modules/with-main/package.json': '{"main":"./lib/entry.js"}',
+      'node_modules/with-main/lib/entry.js': "module.exports = 'main';\n",
+      'node_modules/with-main/index.js': "module.exports = 'not the index';\n",
+      'node_modules/main-without-extension/package.json': '{"main":"entry"}',
+      'node_modules/main-without-extension/entry.js': "module.exports = 'main.js';\n",
+      'node_modules/main-is-a-directory/package.json': '{"main":"lib/"}',
+      'node_modules/main-is-a-directory/lib/index.js': "module.exports = 'main/index.js';\n",
+      'node_modules/no-main/package.json': '{}',
+      'node_modules/no-main/index.js': "module.exports = 'index.js';\n",
+      'node_modules/main-is-missing/package.json': '{"main":"gone.js"}',
+      'node_modules/main-is-missing/index.js': "module.exports = 'index.js after all';\n",
+      'node_modules/nothing-there/package.json': '{"main":"gone.js"}',
+    };
+    // The same tree under the Node.js that runs this test says what is right.
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-esm-'));
+    try {
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+      const native = spawnSync(process.execPath, [join(dir, 'main.mjs')], { encoding: 'utf8' });
+      assert.equal(native.stdout, 'main,main.js,main/index.js,index.js,index.js after all,ERR_MODULE_NOT_FOUND\n', native.stderr);
+      const r = await node(['/legacy/main.mjs'], Object.fromEntries(Object.entries(files).map(([name, text]) => [`/legacy/${name}`, text])));
+      assert.equal(r.stdout, native.stdout, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('binds imports live, through cycles, as V8 links modules', async () => {

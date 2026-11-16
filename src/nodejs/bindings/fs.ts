@@ -30,6 +30,19 @@ const READ_CHUNK = 512 * 1024;
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
 
+/** What legacyMainResolve tries after a package's "main" (the first seven), then after <package>/index. */
+const MAIN_SUFFIXES = ['', '.js', '.json', '.node', '/index.js', '/index.json', '/index.node', '.js', '.json', '.node'];
+
+/** path.resolve(dir, rel) for absolute `dir`. */
+function resolvePath(dir: string, rel: string): string {
+  const parts: string[] = [];
+  for (const part of (rel.startsWith('/') ? rel : `${dir}/${rel}`).split('/')) {
+    if (part === '..') parts.pop();
+    else if (part !== '' && part !== '.') parts.push(part);
+  }
+  return `/${parts.join('/')}`;
+}
+
 /** Node's stat array: what getStatsFromBinding() reads. */
 export function statArray(st: KStat, bigint: boolean): Float64Array | BigInt64Array {
   const sec = (ms: number): number => Math.floor(ms / 1000);
@@ -488,7 +501,21 @@ export function createFsBinding(rt: Runtime): Binding {
       run(req, () => {
         check(sys.n(K.utimensat, fd, null, [atime * 1000, 0, mtime * 1000, 0], 0), 'futime');
       }),
-    legacyMainResolve: () => undefined,
+    // The entry of a package without "exports", as an index into lib's legacyMainResolveExtensions
+    // (node_file.cc, LegacyMainResolve): 0-6 follow "main", 7-9 are <package>/index.*.
+    legacyMainResolve: (pkgPath: unknown, main: unknown, base: unknown) => {
+      const isFile = (path: string): boolean => {
+        const st = sys.call(K.fstatat, A.AT_FDCWD, path, 0);
+        return typeof st !== 'number' && ((st as unknown as KStat).mode & A.S_IFMT) !== A.S_IFDIR;
+      };
+      const dir = pathString(pkgPath);
+      const byMain = typeof main === 'string' ? resolvePath(dir, main) : null;
+      const byIndex = resolvePath(dir, 'index');
+      const found = MAIN_SUFFIXES.findIndex((suffix, i) => (i < 7 ? byMain !== null && isFile(byMain + suffix) : isFile(byIndex + suffix)));
+      if (found >= 0) return found;
+      const from = typeof base === 'string' && base.startsWith('file://') ? decodeURIComponent(base.slice(7)) : String(base);
+      throw Object.assign(new Error(`Cannot find package '${byMain ?? `${byIndex}.js`}' imported from ${from}`), { code: 'ERR_MODULE_NOT_FOUND' });
+    },
     getFormatOfExtensionlessFile: (path: unknown) => {
       const fd = sys.n(K.openat, A.AT_FDCWD, pathString(path), A.O_RDONLY | A.O_CLOEXEC, 0);
       if (fd < 0) return 0;

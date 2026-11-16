@@ -455,7 +455,8 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - terser 5.51：通过，0.4 秒。prettier 3.10（ES 模块、动态加载插件）：通过，0.9 秒。
 - Rollup 4.68 的 WebAssembly 版（@rollup/wasm-node）：打包两个模块并摇树，0.5 秒。
 - esbuild 0.28 的 WebAssembly 版（esbuild-wasm，Go 编成 Wasm）：命令行从 stdin 转换 TypeScript 0.33 秒；JS API（`transform()`，以服务方式跑在经管道通信的子进程里）0.66 秒。为它把读管道的异步 `fs.read` 改成先在循环里等可读，原来同步阻塞住了整个子进程。
-- 没试：vitest 本身（要 vite，vite 要 esbuild 的原生二进制或自己接 esbuild-wasm）、jest。
+- Vite 8.3（浏览器里的演示，对真实 registry）：`npm create vite@latest`（2.5 秒）和 `npm install`（20 个包，6–8 秒）通过。box 里 `process.arch` 是 `wasm32`，npm 于是自动装了打包器的 Wasm 绑定 `@rolldown/binding-wasm32-wasi`；开发服务器起不来，这个绑定（napi-rs 生成）要 `node:wasi`，还没有。这次还查出 ES 模块导入没有 `exports` 的包（靠 `main` 或 `index.js`）一律失败：`fs.legacyMainResolve` 是个空桩，已按 node_file.cc 的规则实现，测试与原生 Node 对照。
+- 没试：vitest、jest。
 - 原型已测过的 npm（含从 box 里的 registry 安装）、Express 5、tsc 照常可用（集成测试与原型的记录）。
 
 **数字**：
@@ -531,6 +532,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 | vm | `runInThisContext` 可用；新上下文用 `with` 近似；`vm.SourceTextModule` 没有 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
 | ES 模块 | 可用，活绑定 | `module.register` 的加载钩子（要钩子线程，worker_threads 已有） | 低 | 0.03 |
 | dns | `lookup` 可用；`resolve*` 没有；Node 的 dns 测试大多用 dgram 做假服务器 | 先做 dgram，再用 JS 写 DNS 客户端接 `cares_wrap`；真实记录要网关开 UDP 或 DoH | 低 | 0.05 |
+| wasi | 没有（模块能加载，`new WASI()` 失败）；rolldown、oxc 等 napi-rs 的包在 wasm32 上都经它加载，Vite 8 因此起不来 | `internalBinding('wasi')`：preview1 的约 45 个函数接到内核调用上（Node 自带 test/wasi 的 .wasm 可作测试）；napi-rs 的运行时还要共享内存加 worker 线程，已有 | 中：`poll_oneoff` 的阻塞语义、线程里的实例化 | 0.1 |
 | dgram | 没有（dns 11 个、cluster 4 个测试因此失败） | `udp_wrap` 接内核的 UDP 套接字（box 内已可用）；出站 UDP 要 Wisp 的 UDP 流和网关放行 | 低（绑定）/ 中（网络） | 0.05 |
 | http2 | 没有（常量已有，模块能加载） | nghttp2 编成 Wasm（MIT），或 JS 实现 | 高：协议面大 | 0.25 |
 | HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |

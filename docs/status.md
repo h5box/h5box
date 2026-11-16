@@ -39,7 +39,7 @@
 
 **Python 3.14**（CPython 3.14.10，OpenSSL 3.5、SQLite、pip）已跑通：标准库、`subprocess`、线程、`multiprocessing`（`Pool`、`Queue`、锁）、`asyncio`、套接字与 HTTPS、`pip install` 纯 Python 包、终端上的交互式 REPL（含 `^C` 打断死循环）。88 个扩展模块全部静态编入；没有 `ctypes`、`curses`、`readline`、`bz2`/`lzma`、tkinter。速度是原生 CPython 的 1/2 到 1/4。在 Chromium 里第一次启动约 0.7–1.2 秒（下载约 5.7 MiB），之后约 0.1–0.25 秒；加上它，演示镜像从 9.0 MiB 增到 26.4 MiB，但启动时的下载量几乎不变（文件按需下载）。
 
-**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS，`zlib` 的 Brotli 来自 Google 的 brotli，证书用镜像里与 curl、Python 共用的根证书包。Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 crypto 40%、tls 48%、https 75%（多为没实现的算法、OpenSSL 的错误文本和会话复用）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.4 MiB（gzip 1.5 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增 4.6 MiB（运行时 1.5、npm 3.1），带全部可选程序的镜像约 31 MiB，启动时的下载量不变。还没有：`http2`、`dgram` 与 `dns.resolve*`、Zstandard、TLS 会话复用、JS 流上的 TLS、原生插件、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS 和 Brotli 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+**Node.js（实验性）**：用户的 JavaScript 跑在浏览器自己的引擎上，内置模块用 Node v26 自己的 `lib/`（不改），它下面的内部绑定实现在本内核之上。镜像里带 npm 和 npx，`npm install` 从真实的 registry 安装（经 https）；Express 5、TypeScript 的 `tsc`、ES 模块（活绑定）、`fetch`、`child_process`、`http`/`https` 的客户端与服务器（Portal 可达）、`crypto` 与 WebCrypto 都能用；`worker_threads` 能用，piscina、tinypool、synckit、terser、prettier、Rollup 和 esbuild 的 Wasm 版都跑过。TLS 与大部分密码学来自编成 Wasm 的 Mbed TLS，`zlib` 的 Brotli 来自 Google 的 brotli，证书用镜像里与 curl、Python 共用的根证书包。Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 crypto 40%、tls 48%、https 75%（多为没实现的算法、OpenSSL 的错误文本和会话复用）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.4 MiB（gzip 1.5 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增 4.6 MiB（运行时 1.5、npm 3.1），带全部可选程序的镜像约 31 MiB，启动时的下载量不变。还没有：`node:wasi`（Vite 8 的打包器 rolldown 在这里要靠它加载：`npm create vite` 和安装依赖都通过，开发服务器还起不来）、`http2`、`dgram` 与 `dns.resolve*`、Zstandard、TLS 会话复用、JS 流上的 TLS、原生插件、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS 和 Brotli 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
 
 ## 与 BrowserPod 的对照
 
@@ -115,7 +115,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 未做 | 0.5–1 份 |
 | 出站网络：DNS、可自托管的 TCP 网关 | 已完成（Wisp 协议）；没有 UDP 和免网关的 `fetch` 网络 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
-| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 已做约 0.8 份：npm（真实 registry）、https 与 crypto、fetch（含 Brotli）、worker_threads、Express、tsc 能用；还缺 Zstandard、dgram 与 `dns.resolve*`、http2、TLS 会话复用、调试器、原生插件 | 还需约 0.8–1.2 份 |
+| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 已做约 0.8 份：npm（真实 registry）、https 与 crypto、fetch（含 Brotli）、worker_threads、Express、tsc 能用；还缺 `node:wasi`（Vite 等靠 Wasm 绑定的工具链）、Zstandard、dgram 与 `dns.resolve*`、http2、TLS 会话复用、调试器、原生插件 | 还需约 0.8–1.2 份 |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（只在 Chromium 验证）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | 未开始 | 0.5 份 |
