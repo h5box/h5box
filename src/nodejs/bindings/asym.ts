@@ -7,7 +7,8 @@ import { ed25519, x25519 } from '@noble/curves/ed25519';
 import type { Runtime } from '../runtime.ts';
 import * as D from './der.ts';
 import { AsymKey, type Curve, keyError, pad, pkcs1, withPsaKey, exportPsa, osslError } from './keys.ts';
-import { PSA, PSA_HASH, mbedtls, type Lib } from './mbedtls.ts';
+import { PSA, PSA_HASH, mbedtls } from './mbedtls.ts';
+import type { Lib } from './native.ts';
 
 /** A message's digest, and the name of the hash that made it. */
 export interface Hashed {

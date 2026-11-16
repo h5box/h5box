@@ -35,7 +35,8 @@ import {
   spki,
   keyError,
 } from './keys.ts';
-import { PSA, mbedtls, shortTag, type Lib } from './mbedtls.ts';
+import { PSA, mbedtls, shortTag } from './mbedtls.ts';
+import type { Lib } from './native.ts';
 import { withStandIns } from './standin.ts';
 import { createTlsCrypto } from './tls.ts';
 import { createX509Class, X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT, X509_CHECK_FLAG_MULTI_LABEL_WILDCARDS, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, X509_CHECK_FLAG_NO_WILDCARDS, X509_CHECK_FLAG_SINGLE_LABEL_SUBDOMAINS } from './x509.ts';

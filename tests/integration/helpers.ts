@@ -14,6 +14,7 @@ import {
   type RunResult,
 } from '../../src/node/index.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
+import { NATIVE_NOTE } from '../../tools/nodejs/build.mjs';
 import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -35,6 +36,11 @@ export const NODE_RUNTIME = join(APPS_DIR, 'node.jsexe');
 
 export function hasNode(): boolean {
   return existsSync(NODE_RUNTIME);
+}
+
+/** Whether the runtime was built with its native library (TLS, Brotli): its header says so. */
+export function nodeHasNative(): boolean {
+  return hasNode() && readFileSync(NODE_RUNTIME, 'latin1').slice(0, 1 << 16).includes(NATIVE_NOTE);
 }
 // --- nodejs (end) ---
 

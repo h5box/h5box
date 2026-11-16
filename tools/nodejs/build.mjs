@@ -32,6 +32,10 @@ const DATA_MARKER = '\n//h5box:data\n';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const cacheDir = path.join(root, 'node_modules/.cache/h5box-nodejs');
 export const DEFAULT_OUT = path.join(root, 'demo/apps/node.jsexe');
+/** The runtime's native library (tools/toolchain/build-node-native.sh), embedded when it is there. */
+export const NATIVE_LIB = path.join(root, 'demo/apps/node-native.wasmlib');
+/** The runtime's header says so when it embeds the native library. */
+export const NATIVE_NOTE = '// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0) and Brotli (MIT).';
 
 /** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
 const SOURCE_PARTS = {
@@ -140,6 +144,7 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const license = fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8');
   // The first part of the file is Node's own licence, between the first two """ lines.
   const nodeLicense = license.split('"""')[1].trim();
+  const nativeLib = fs.existsSync(NATIVE_LIB) ? fs.readFileSync(NATIVE_LIB) : null;
   const result = await esbuild.build({
     absWorkingDir: root,
     entryPoints: ['src/nodejs/main.ts'],
@@ -156,11 +161,10 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
       NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
       // --- node tls (begin) ---
-      // The crypto and TLS library (Mbed TLS, tools/toolchain/build-node-tls.sh), base64, when it was built;
-      // without it, crypto has hashes, HMAC, KDFs and random numbers, and no TLS (src/nodejs/bindings/mbedtls.ts).
-      NODE_TLS_WASM: JSON.stringify(
-        fs.existsSync(path.join(root, 'demo/apps/node-tls.wasmlib')) ? fs.readFileSync(path.join(root, 'demo/apps/node-tls.wasmlib')).toString('base64') : null,
-      ),
+      // The native library (Mbed TLS and Brotli, tools/toolchain/build-node-native.sh), base64, when it was
+      // built; without it, crypto has hashes, HMAC, KDFs and random numbers, and there is no TLS and no
+      // Brotli (src/nodejs/bindings/native.ts).
+      NODE_NATIVE_WASM: JSON.stringify(nativeLib?.toString('base64') ?? null),
       // --- node tls (end) ---
     },
   });
@@ -169,6 +173,7 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
     "// It contains Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
+    ...(nativeLib ? [NATIVE_NOTE] : []),
     '',
   ].join('\n');
   const body = result.outputFiles[0].text;

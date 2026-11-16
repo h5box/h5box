@@ -11,7 +11,8 @@ import { sha256, sha384, sha512 } from '@noble/hashes/sha2';
 import type { Runtime } from '../runtime.ts';
 import { decodeBytes, encodeString } from './buffer.ts';
 import * as D from './der.ts';
-import { PSA, type Lib, mbedtls } from './mbedtls.ts';
+import { PSA, mbedtls, strerror } from './mbedtls.ts';
+import type { Lib } from './native.ts';
 
 export const OID = {
   rsa: '1.2.840.113549.1.1.1',
@@ -192,7 +193,7 @@ const PSA_ERRORS: Record<number, string> = {
 };
 
 export function keyError(lib: Lib, code: number): Error {
-  return Object.assign(new Error(PSA_ERRORS[code] ?? lib.strerror(code)), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+  return Object.assign(new Error(PSA_ERRORS[code] ?? strerror(lib, code)), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
 }
 
 // --- reading ---------------------------------------------------------------------------------

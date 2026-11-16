@@ -1,22 +1,21 @@
 // The Node.js runtime's crypto and TLS pieces that run without a box: DER
 // and PEM framing, key formats against this machine's Node, certificate
 // fields, the server's ClientHello reader, and (when demo/apps has it) the
-// Mbed TLS library with a TLS handshake between two connections in memory.
+// native library's Mbed TLS with a TLS handshake between two connections in memory.
 
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import * as D from '../../src/nodejs/bindings/der.ts';
 import { KEY_ENCODING, KEY_FORMAT, jwk, parseKey, pkcs1, pkcs8, spki } from '../../src/nodejs/bindings/keys.ts';
-import { PSA, SSL, mbedtls, type Lib } from '../../src/nodejs/bindings/mbedtls.ts';
+import { PSA, SSL, mbedtls } from '../../src/nodejs/bindings/mbedtls.ts';
+import type { Lib } from '../../src/nodejs/bindings/native.ts';
 import { parseClientHello } from '../../src/nodejs/bindings/tls.ts';
 import { Certificate } from '../../src/nodejs/bindings/x509.ts';
+import { NATIVE_LIB } from '../../tools/nodejs/build.mjs';
 import { BOX_CERT as CERT, BOX_KEY as KEY } from '../integration/tls-fixture.ts';
-
-const LIBRARY = join(import.meta.dirname, '../../demo/apps/node-tls.wasmlib');
 
 /** What the bindings take from a node process: random numbers, the clock. */
 const rt = {
@@ -128,7 +127,7 @@ describe('Node.js runtime: the server reads the ClientHello', () => {
   });
 });
 
-describe('Node.js runtime: the Mbed TLS library', { skip: !existsSync(LIBRARY) && 'needs demo/apps/node-tls.wasmlib (tools/toolchain/build-node-tls.sh)' }, () => {
+describe('Node.js runtime: Mbed TLS in the native library', { skip: !existsSync(NATIVE_LIB) && 'needs demo/apps/node-native.wasmlib (tools/toolchain/build-node-native.sh)' }, () => {
   /** Moves what one connection produced to the other. */
   const pump = (lib: Lib, from: number, to: number): void => {
     const n = lib.x.nt_conn_out(from);
@@ -141,7 +140,7 @@ describe('Node.js runtime: the Mbed TLS library', { skip: !existsSync(LIBRARY) &
   };
 
   it('signs with PSA and completes TLS 1.3 and 1.2 handshakes between two connections in memory', () => {
-    (globalThis as Record<string, unknown>).NODE_TLS_WASM = readFileSync(LIBRARY).toString('base64');
+    (globalThis as Record<string, unknown>).NODE_NATIVE_WASM = readFileSync(NATIVE_LIB).toString('base64');
     const lib = mbedtls(rt);
     const alg = PSA.ALG_ECDSA | 0x09;
     const id = lib.x.nt_key_generate(PSA.ECC_KEY_PAIR | PSA.ECC_FAMILY_SECP_R1, 256, alg, PSA.USAGE_SIGN_HASH, 0, 0);

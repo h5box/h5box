@@ -1,37 +1,34 @@
 // Crypto, TLS and HTTPS of the experimental Node.js runtime (src/nodejs/
-// bindings: crypto, keys, asym, x509, tls, mbedtls). The crypto cases check
+// bindings: crypto, keys, asym, x509, tls, mbedtls, native). The crypto cases check
 // the box against this machine's Node (OpenSSL): data one encrypts or signs
 // the other decrypts or verifies, and certificates read the same. The HTTPS
 // cases run https.get and fetch against the servers outside the box of
 // http-box.ts, an https.createServer in the box against curl (Mbed TLS),
 // Python (OpenSSL) and Node clients, and npm against an HTTPS registry.
-// Skips itself without demo/apps/node.jsexe or without the TLS library in it
-// (demo/apps/node-tls.wasmlib, tools/toolchain/build-node-tls.sh); the HTTPS
-// cases also need curl, tlsproxy and BusyBox from demo/apps.
+// Skips itself without demo/apps/node.jsexe or without the native library in
+// it (demo/apps/node-native.wasmlib, tools/toolchain/build-node-native.sh); the
+// HTTPS cases also need curl, tlsproxy and BusyBox from demo/apps.
 
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createSecureServer, type Http2SecureServer } from 'node:http2';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import * as zlib from 'node:zlib';
 import { DirectBackend, installTree } from '../../src/node/index.ts';
 import { NODE_VERSION, sourceTree } from '../../tools/nodejs/build.mjs';
 import { httpAppsReady, httpBox, outsideServers, type HttpBox, type OutsideServers } from './http-box.ts';
-import { NODE_RUNTIME, boot, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
+import { boot, bootRootfs, hasApp, hasNode, nodeHasNative, type TestKernel } from './helpers.ts';
 import { BOX_CERT, BOX_KEY, FIELDS_CERT as CERT } from './tls-fixture.ts';
-
-/** Whether the runtime has the TLS library: its base64 starts with "\0asm". */
-export function nodeHasTls(): boolean {
-  return hasNode() && readFileSync(NODE_RUNTIME, 'latin1').includes('"AGFzbQ');
-}
 
 const skip = !hasNode()
   ? 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)'
-  : !nodeHasTls()
-    ? 'needs the runtime built with demo/apps/node-tls.wasmlib (tools/toolchain/build-node-tls.sh)'
+  : !nodeHasNative()
+    ? 'needs the runtime built with demo/apps/node-native.wasmlib (tools/toolchain/build-node-native.sh)'
     : false;
 
 /** Runs `script` with node in the box, `input` as JSON on stdin; returns what it prints as JSON. */
@@ -404,8 +401,9 @@ describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!
 
 // The servers above are Mbed TLS's, which sends no session tickets and has no HTTP/2. OpenSSL,
 // like the servers of the Internet, sends NewSessionTicket messages right after a TLS 1.3
-// handshake (reads and writes must get past them), and many servers offer HTTP/2 too.
-describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP/2 on offer', { skip }, () => {
+// handshake (reads and writes must get past them), and many servers offer HTTP/2 too. They
+// also answer fetch's Accept-Encoding: br, gzip, deflate with Brotli.
+describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP/2 on offer, Brotli', { skip }, () => {
   let t: TestKernel;
   let server: HttpsServer;
   let h2: Http2SecureServer;
@@ -415,11 +413,42 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
     await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
     return `https://box.test:${(s.address() as AddressInfo).port}`;
   };
+  /** What /encoded sends, compressed as the request's Accept-Encoding allows. */
+  const TEXT = Array.from({ length: 3000 }, (_, i) => `line ${i} of the encoded response\n`).join('');
+  /** The streamed Brotli response's pieces; each waits for the client to say it has the one before. */
+  const PIECES = 4;
+  const piece = (i: number): string => `piece ${i}\n`.repeat(300);
+  let acks: (() => void)[] = [];
+  const respond = (req: IncomingMessage, res: ServerResponse): void => {
+    const accept = String(req.headers['accept-encoding'] ?? '');
+    if (req.url === '/big') res.end(Buffer.alloc(1 << 20, 'x'));
+    else if (req.url === '/encoded') {
+      const [encoding, body] = /\bbr\b/.test(accept) ? ['br', zlib.brotliCompressSync(TEXT)] : /\bgzip\b/.test(accept) ? ['gzip', zlib.gzipSync(TEXT)] : ['identity', Buffer.from(TEXT)];
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': encoding, 'x-accepted': accept });
+      res.end(body);
+    } else if (req.url === '/br-stream') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'br' });
+      const enc = zlib.createBrotliCompress();
+      enc.pipe(res);
+      const gates = Array.from({ length: PIECES }, () => Promise.withResolvers<void>());
+      acks = gates.map((g) => g.resolve);
+      (async () => {
+        for (let i = 0; i < PIECES; i++) {
+          enc.write(piece(i));
+          await new Promise<void>((resolve) => enc.flush(() => resolve()));
+          // A client that gets the body only at its end never says it has a piece.
+          const late = await Promise.race([gates[i].promise.then(() => false), new Promise<boolean>((resolve) => setTimeout(resolve, 10_000, true))]);
+          if (late) enc.write('the client did not see this piece before the end\n');
+        }
+        enc.end();
+      })();
+    } else if (req.url?.startsWith('/ack/')) {
+      acks[Number(req.url.slice(5))]?.();
+      res.end('ok');
+    } else res.end(`hello ${req.url}\n`);
+  };
   before(async () => {
-    server = createHttpsServer({ key: BOX_KEY, cert: BOX_CERT }, (req, res) => {
-      if (req.url === '/big') res.end(Buffer.alloc(1 << 20, 'x'));
-      else res.end(`hello ${req.url}\n`);
-    });
+    server = createHttpsServer({ key: BOX_KEY, cert: BOX_CERT }, respond);
     h2 = createSecureServer({ allowHTTP1: true, key: BOX_KEY, cert: BOX_CERT }, (req, res) => res.end(`HTTP/${req.httpVersion}\n`));
     url = await listen(server);
     h2url = await listen(h2);
@@ -473,6 +502,54 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
     const r = await t.exec(['/usr/bin/node', '/tmp/h2.js', h2url], { env: { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem' }, cwd: '/tmp' });
     // https.get offers no protocols (as in Node), fetch offers both and gets the one the runtime has.
     assert.equal(r.stdout, 'fetch 200 HTTP/1.1\nhttps.get false HTTP/1.1\n', r.stderr);
+  });
+
+  /** Runs `script` (with `url`) by node in the box, trusting the server's certificate; returns its output as JSON. */
+  const fetchJson = async (script: string): Promise<any> => {
+    t.kernel.writeFile('/tmp/fetch.js', `const url = process.argv[2];\n${script}`, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/fetch.js', url], { env: { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem' }, cwd: '/tmp' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    return JSON.parse(r.stdout);
+  };
+
+  it('fetch reads a body sent with Brotli (the default Accept-Encoding gets it), gzip or no encoding', async () => {
+    const out = await fetchJson(`
+      const crypto = require('crypto');
+      (async () => {
+        const out = [];
+        for (const accept of [undefined, 'gzip, deflate', 'identity']) {
+          const res = await fetch(url + '/encoded', accept ? { headers: { 'accept-encoding': accept } } : {});
+          const text = await res.text();
+          out.push([res.status, res.headers.get('content-encoding'), res.headers.get('x-accepted'), text.length, crypto.createHash('sha256').update(text).digest('hex')]);
+        }
+        console.log(JSON.stringify(out));
+      })();`);
+    const sum = crypto.createHash('sha256').update(TEXT).digest('hex');
+    // undici's default; it offers Zstandard too, which the runtime does not have (a server that prefers it breaks fetch).
+    assert.deepEqual(out, [
+      [200, 'br', 'br, gzip, deflate, zstd', TEXT.length, sum],
+      [200, 'gzip', 'gzip, deflate', TEXT.length, sum],
+      [200, 'identity', 'identity', TEXT.length, sum],
+    ]);
+  });
+
+  it('fetch decodes a streamed Brotli response piece by piece, as the server flushes them', async () => {
+    const out = await fetchJson(`
+      (async () => {
+        const res = await fetch(url + '/br-stream');
+        const reader = res.body.getReader(); const decoder = new TextDecoder();
+        const pieces = ${JSON.stringify(Array.from({ length: PIECES }, (_, i) => piece(i)))};
+        let text = ''; let seen = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+          // Tell the server about each piece as soon as it is all here: it sends the next one only then.
+          while (seen < pieces.length && text.length >= pieces.slice(0, seen + 1).join('').length) await (await fetch(url + '/ack/' + seen++)).text();
+        }
+        console.log(JSON.stringify([res.headers.get('content-encoding'), seen, text === pieces.join('')]));
+      })();`);
+    assert.deepEqual(out, ['br', PIECES, true]);
   });
 });
 

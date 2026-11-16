@@ -1,12 +1,13 @@
 // TLS, HTTPS and crypto of the Node.js runtime in the browser: crypto
 // against values this machine's Node computes; an https.createServer in the
 // box that curl (Mbed TLS), Python (OpenSSL) and a node client verify, with a
-// streamed response; https.get and fetch to the HTTPS servers outside the box
+// streamed response, and a Brotli body (Content-Encoding: br) that fetch
+// decodes; https.get and fetch to the HTTPS servers outside the box
 // of tests/integration/http-box.ts through a Wisp gateway (the right CA, the
 // wrong CA, the wrong name, 16 MiB each way); npm installing from an HTTPS
 // registry. The page boots a box of its own with jsExecutables. Skipped
-// without /usr/bin/node, or when it was built without its TLS library
-// (demo/apps/node-tls.wasmlib); the outside servers need curl, tlsproxy and
+// without /usr/bin/node, or when it was built without its native library
+// (demo/apps/node-native.wasmlib); the outside servers need curl, tlsproxy and
 // BusyBox, npm the Node.js source tarball (tools/nodejs/build.mjs's cache).
 
 import { execFileSync } from 'node:child_process';
@@ -14,6 +15,7 @@ import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { httpAppsReady, outsideServers } from '../../integration/http-box.ts';
 import { NET_DIR, netSetup, netVars } from '../../integration/http-cases.ts';
 import { BOX_CERT, BOX_KEY } from '../../integration/tls-fixture.ts';
@@ -61,7 +63,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
     }, gateway.url);
     const probe = await run('/usr/bin/node', ['-e', "require('crypto').createCipheriv('aes-128-gcm', Buffer.alloc(16), Buffer.alloc(12))"]);
     if (probe.code !== 0) {
-      console.log('  (node was built without its TLS library: skipped)');
+      console.log('  (node was built without its native library: skipped)');
       return;
     }
 
@@ -119,12 +121,16 @@ export default async function ({ page, step, assert, has, root, url, requested }
       });
     }
 
-    await step('Node.js TLS: an https.createServer in the box, verified by curl, Python and node; a streamed response', async () => {
+    await step('Node.js TLS: an https.createServer in the box, verified by curl, Python and node; a streamed response; Brotli for fetch', async () => {
       await write('/srv/tls/server.key', BOX_KEY);
       await write('/srv/tls/server.crt', BOX_CERT);
+      // What servers on the Internet send fetch: Brotli, here from this machine's Node.
+      const text = Array.from({ length: 2000 }, (_, i) => `line ${i} of a Brotli body\n`).join('');
+      await write('/srv/tls/text.br', brotliCompressSync(text));
       await write('/srv/server.js', `
         const https = require('https'); const fs = require('fs');
         https.createServer({ key: fs.readFileSync('/srv/tls/server.key'), cert: fs.readFileSync('/srv/tls/server.crt') }, (req, res) => {
+          if (req.url === '/br') return res.writeHead(200, { 'content-encoding': 'br' }).end(fs.readFileSync('/srv/tls/text.br'));
           if (req.url !== '/stream') return res.end(req.url + ' via ' + req.socket.getProtocol() + '\\n');
           let i = 0; const t = setInterval(() => { res.write('chunk ' + i + '\\n'); if (++i === 3) { clearInterval(t); res.end('done\\n'); } }, 20);
         }).listen(18443, () => fs.writeFileSync('/srv/ready', ''));`);
@@ -137,6 +143,15 @@ export default async function ({ page, step, assert, has, root, url, requested }
         assert.equal(await sh('curl -sS --cacert /srv/tls/server.crt -N https://box.test:18443/stream'), 'chunk 0\nchunk 1\nchunk 2\ndone\n');
         await write('/tmp/tls/client.js', "require('https').get('https://box.test:18443/node', { ca: require('fs').readFileSync('/srv/tls/server.crt') }, (r) => r.pipe(process.stdout));");
         assert.equal(await sh('node /tmp/tls/client.js'), '/node via TLSv1.3\n');
+        await write('/tmp/tls/fetch-br.js', `
+          (async () => {
+            const res = await fetch('https://box.test:18443/br'); const text = await res.text();
+            console.log(res.headers.get('content-encoding'), require('crypto').createHash('sha256').update(text).digest('hex'));
+            console.log(require('zlib').brotliCompressSync(text).toString('base64'));
+          })();`);
+        const [encoding, sum, packed] = (await sh('NODE_EXTRA_CA_CERTS=/srv/tls/server.crt node /tmp/tls/fetch-br.js')).split(/[ \n]/);
+        assert.deepEqual([encoding, sum], ['br', createHash('sha256').update(text).digest('hex')]);
+        assert.equal(brotliDecompressSync(Buffer.from(packed, 'base64')).toString(), text);
         if (await has('/usr/bin/python3')) {
           await write('/tmp/tls/client.py', "import ssl, urllib.request\nctx = ssl.create_default_context(cafile='/srv/tls/server.crt')\nprint(urllib.request.urlopen('https://box.test:18443/py', context=ctx).read().decode(), end='')\n");
           assert.equal(await sh('python3 /tmp/tls/client.py'), '/py via TLSv1.3\n');

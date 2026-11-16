@@ -1,7 +1,7 @@
 /*
- * Mbed TLS and TF-PSA-Crypto configuration of node-tls.wasm (build-node-tls.sh),
- * on top of the defaults: the library lives inside a node process, so it
- * takes its entropy from the runtime (node-tls.c: mbedtls_platform_get_entropy)
+ * Mbed TLS and TF-PSA-Crypto configuration of the runtime's native library
+ * (build-node-native.sh), on top of the defaults: the library lives inside a
+ * node process, so it takes its entropy from the runtime (tls.c: mbedtls_platform_get_entropy)
  * and keeps no keys in files; DTLS and debug output are left out. RSA keys
  * down to 512 bits can be generated, as with OpenSSL (Node's tests use them).
  * GCM uses the large tables: WebAssembly has no carry-less multiply, and they

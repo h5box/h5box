@@ -1,13 +1,14 @@
 // The zlib binding (node_zlib.cc), over pako's port of zlib (MIT and Zlib
 // licences): deflate, inflate, gzip, gunzip (several members), raw and
-// automatic detection, dictionaries, flush modes, params(), crc32. Brotli and
-// Zstandard are not implemented: their classes throw.
+// automatic detection, dictionaries, flush modes, params(), crc32. Brotli is
+// in brotli.ts. Zstandard is not implemented: its classes throw.
 
 import crc32 from 'pako/lib/zlib/crc32.js';
 import * as deflate from 'pako/lib/zlib/deflate.js';
 import * as inflate from 'pako/lib/zlib/inflate.js';
 import ZStream from 'pako/lib/zlib/zstream.js';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import { createBrotliClasses } from './brotli.ts';
 import { bytes, utf8Encode } from './buffer.ts';
 
 const NONE = 0;
@@ -171,8 +172,7 @@ export function createZlibBinding(rt: Runtime): Binding {
 
   return {
     Zlib,
-    BrotliEncoder: notSupported('Brotli'),
-    BrotliDecoder: notSupported('Brotli'),
+    ...createBrotliClasses(rt),
     ZstdCompress: notSupported('Zstandard'),
     ZstdDecompress: notSupported('Zstandard'),
     crc32: (data: ArrayBufferView | string, value = 0) => {

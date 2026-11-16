@@ -21,7 +21,8 @@ import { decodeBytes, encodeString } from './buffer.ts';
 import { concat } from './core.ts';
 import * as D from './der.ts';
 import { type AsymKey, pkcs8 } from './keys.ts';
-import { SSL, mbedtls, type Lib } from './mbedtls.ts';
+import { SSL, mbedtls, strerror } from './mbedtls.ts';
+import type { Lib } from './native.ts';
 import { type StreamContext, WriteWrap, complete } from './stream.ts';
 import { Certificate, legacyObject, same } from './x509.ts';
 
@@ -415,7 +416,7 @@ const LOCAL: Record<number, string> = {
 
 /** A TLS error the way Node reports OpenSSL's (library, reason, code ERR_SSL_*). */
 function tlsError(lib: Lib, code: number, alert: number): Error {
-  return tlsReason(code === SSL.FATAL_ALERT_MESSAGE ? (ALERTS[alert] ?? `alert ${alert}`) : (LOCAL[code] ?? lib.strerror(code).replace(/^SSL - /, '').toLowerCase()));
+  return tlsReason(code === SSL.FATAL_ALERT_MESSAGE ? (ALERTS[alert] ?? `alert ${alert}`) : (LOCAL[code] ?? strerror(lib, code).replace(/^SSL - /, '').toLowerCase()));
 }
 
 function tlsReason(reason: string): Error {

@@ -1,0 +1,83 @@
+#!/bin/sh
+# Builds node-native.wasm, the native library of h5box's Node.js runtime: one
+# WebAssembly module with Mbed TLS (and TF-PSA-Crypto) for crypto and TLS,
+# and Brotli for zlib, under the exports of node-native/*.c. The runtime
+# instantiates it once in a node process (src/nodejs/bindings/native.ts).
+# Runs inside the toolchain image:
+#
+#   tools/toolchain/run.sh tools/toolchain/build-node-native.sh [out-dir]
+#   cp out/node-native/node-native.wasm demo/apps/node-native.wasmlib
+#   npm run build:node                    (embeds it in demo/apps/node.jsexe)
+#
+# It is not a program: the file name keeps it out of /usr/bin (tests and
+# tools/mkrootfs.mjs install every demo/apps/*.wasm there). Mbed TLS is the
+# same pinned, checked release as curl's (build-curl.sh), built separately
+# with node-native/tls-config.h: entropy comes from the runtime, no key
+# storage, no DTLS, no debug output. Brotli is Google's release, built with
+# its tables computed on first use (BROTLI_STATIC_INIT_LAZY, brotli.c).
+# MBEDTLS_VERSION/MBEDTLS_SHA256 and BROTLI_VERSION/BROTLI_SHA256 select
+# other releases (inside the image: run.sh env NAME=value ...); NODE_NATIVE_SRC
+# (default: src/) is where sources are downloaded and built.
+set -eu
+
+mbedtls_version=${MBEDTLS_VERSION:-4.1.1}
+mbedtls_sha256=${MBEDTLS_SHA256:-3359a349e23db3d5536fcee032ae7b2ecbfc08972fab643089b5cbf2a375c98c}
+brotli_version=${BROTLI_VERSION:-1.2.1}
+brotli_sha256=${BROTLI_SHA256:-98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f}
+out=${1:-out/node-native}
+src=${NODE_NATIVE_SRC:-src}
+jobs=${JOBS:-$(nproc)}
+
+here=$(cd "$(dirname "$0")" && pwd)/node-native
+command -v wali-cc >/dev/null || { echo "run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
+
+mkdir -p "$src" "$out"
+out=$(cd "$out" && pwd)
+src=$(cd "$src" && pwd)
+
+# fetch <file> <url> <sha256>: downloads once, checks every time.
+fetch() {
+  if [ ! -f "$src/$1" ]; then
+    curl -fsSL -o "$src/$1.part" "$2"
+    mv "$src/$1.part" "$src/$1"
+  fi
+  echo "$3  $src/$1" | sha256sum -c --quiet -
+}
+fetch "mbedtls-$mbedtls_version.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$mbedtls_version/mbedtls-$mbedtls_version.tar.bz2" "$mbedtls_sha256"
+fetch "brotli-$brotli_version.tar.gz" "https://github.com/google/brotli/archive/refs/tags/v$brotli_version.tar.gz" "$brotli_sha256"
+
+start=$(date +%s)
+build="$src/node-native"
+prefix="$build/prefix"
+rm -rf "$build"
+mkdir -p "$build/mbedtls" "$build/brotli"
+tar -xjf "$src/mbedtls-$mbedtls_version.tar.bz2" -C "$build/mbedtls" --strip-components=1
+tar -xzf "$src/brotli-$brotli_version.tar.gz" -C "$build/brotli" --strip-components=1
+# cmake_wali <name> <build type> [option...]: configures, builds and installs $build/<name> for WALI into $prefix.
+cmake_wali() {
+  name=$1
+  type=$2
+  shift 2
+  (
+    cmake -S "$build/$name" -B "$build/$name/build" \
+      -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
+      -DCMAKE_C_COMPILER=wali-cc -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
+      -DCMAKE_BUILD_TYPE="$type" -DCMAKE_INSTALL_PREFIX="$prefix" "$@"
+    cmake --build "$build/$name/build" -j"$jobs"
+    cmake --install "$build/$name/build"
+  ) >"$out/$name.log" 2>&1 || { tail -30 "$out/$name.log" >&2; exit 1; }
+}
+cmake_wali mbedtls Release -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF \
+  -DMBEDTLS_FATAL_WARNINGS=OFF -DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF \
+  -DMBEDTLS_USER_CONFIG_FILE="$here/tls-config.h" -DTF_PSA_CRYPTO_USER_CONFIG_FILE="$here/tls-config.h"
+# -Os: 89 KB smaller than -O3, and as fast here (decoding about 200 MB/s with either).
+cmake_wali brotli MinSizeRel -DBUILD_SHARED_LIBS=OFF -DBROTLI_BUILD_TOOLS=OFF -DBROTLI_DISABLE_TESTS=ON \
+  -DCMAKE_C_FLAGS=-DBROTLI_STATIC_INIT=2
+
+# Mbed TLS's configuration must be the one its libraries were built with.
+wali-cc -O2 -Wall -Werror -I"$prefix/include" \
+  -DMBEDTLS_USER_CONFIG_FILE="\"$here/tls-config.h\"" -DTF_PSA_CRYPTO_USER_CONFIG_FILE="\"$here/tls-config.h\"" \
+  -Wl,--strip-all -o "$out/node-native.wasm" "$here/native.c" "$here/tls.c" "$here/brotli.c" \
+  -L"$prefix/lib" -lmbedtls -lmbedx509 -ltfpsacrypto -lbrotlienc -lbrotlidec -lbrotlicommon \
+  >"$out/link.log" 2>&1 || { cat "$out/link.log" >&2; exit 1; }
+echo "node-native.wasm (Mbed TLS $mbedtls_version, Brotli $brotli_version): $(wc -c <"$out/node-native.wasm") bytes, $(($(date +%s) - start)) s"

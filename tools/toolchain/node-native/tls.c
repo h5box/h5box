@@ -1,9 +1,9 @@
 /*
  * The cryptography and TLS under h5box's Node.js runtime: Mbed TLS and its
- * PSA Crypto, compiled into a WebAssembly library (build-node-tls.sh) that
- * the runtime instantiates inside a node process (src/nodejs/bindings/
- * mbedtls.ts). JavaScript does the framing (PEM, DER, JWK, X.509 fields) and
- * Node's API; this file only exposes what needs Mbed TLS:
+ * PSA Crypto, a part of the runtime's native library (native.c; used by
+ * src/nodejs/bindings/mbedtls.ts). JavaScript does the framing (PEM, DER,
+ * JWK, X.509 fields) and Node's API; this file only exposes what needs
+ * Mbed TLS (its exports start with nt_):
  *
  *  - PSA keys and operations: import, generate, export, sign and verify a
  *    hash, asymmetric encryption, key agreement, multi-part ciphers and AEADs;
@@ -30,7 +30,7 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 
-#define EXPORT(name) __attribute__((export_name(#name)))
+#include "native.h"
 
 /* The values src/nodejs/bindings/mbedtls.ts hard-codes. */
 _Static_assert(PSA_KEY_TYPE_AES == 0x2400, "PSA_KEY_TYPE_AES");
@@ -70,13 +70,10 @@ _Static_assert(MBEDTLS_SSL_VERIFY_NONE == 0 && MBEDTLS_SSL_VERIFY_OPTIONAL == 1,
 /* Protocol versions are numbered as on the wire, as in OpenSSL and Node (0x0303 = TLS 1.2). */
 _Static_assert(MBEDTLS_SSL_VERSION_TLS1_2 == 0x0303 && MBEDTLS_SSL_VERSION_TLS1_3 == 0x0304, "versions");
 
-/* Start-up only: the runtime calls _start once for musl's initialisation, then the exports. */
-int main(void) { return 0; }
-
 /* The runtime's random generator (the host's crypto.getRandomValues). */
 __attribute__((import_module("env"), import_name("random"))) void runtime_random(unsigned char *out, size_t len);
 
-/* PSA's entropy source (MBEDTLS_PSA_DRIVER_GET_ENTROPY, node-tls-config.h). */
+/* PSA's entropy source (MBEDTLS_PSA_DRIVER_GET_ENTROPY, tls-config.h). */
 int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *estimate_bits, unsigned char *output,
                                  size_t output_size) {
   if (flags) return PSA_ERROR_NOT_SUPPORTED;
@@ -85,8 +82,6 @@ int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *e
   return 0;
 }
 
-EXPORT(nt_alloc) void *nt_alloc(size_t n) { return malloc(n ? n : 1); }
-EXPORT(nt_free) void nt_free(void *p) { free(p); }
 EXPORT(nt_init) int nt_init(void) { return psa_crypto_init(); }
 
 /* Message text of an Mbed TLS or PSA error. */
