@@ -33,6 +33,8 @@
 - 常用命令：`npm run build`、`npm run typecheck`、`npm test`（单元 + 集成）、
   `npm run test:e2e`（Chromium）、`npm run serve`、`npm run build:programs`（改 C 后）。
 - 对真实互联网的检查（手工）：`tests/e2e/demo-smoke.mjs`，无头 Chromium 驱动一个跑着的演示。
+- 第三方 npm 包作测试夹具（如 Vite）：`tests/fixtures/<名>/` 的 package.json 加 lockfile 入库，
+  `node tools/nodejs/fetch-fixtures.mjs` 取到 `node_modules/.cache/h5box-fixtures/`，缺了就跳过。
 - 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp），否则没有
   SharedArrayBuffer；目前只在 Chromium 验证过。
 - 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。
@@ -186,11 +188,8 @@ flowchart TB
 - 架构变动（细节都在 docs/architecture.md）：进程 Worker 脚本只取一次（blob URL）；进程内存由
   `mempool.ts` 回收复用；根文件系统是 `.h5img` 镜像，memfs 是可写层，持久化只存与镜像的差异；
   setjmp 状态随 jmp_buf 走；出站网络的 DNS 给替身地址（198.18.0.0/15），10.0.2.2 是后端的回环。
-- 11-16 12:00 架构变动：第四波合入 Python、公网 Portal 中继、循环头信号检查、Node.js 原型（JS
-  可执行文件、spawn 与 wait_events）。JS 可执行文件不在沙箱内，默认关闭。
-- 11-16 18:55 架构变动：第五波合入隔离的源（frame）、传描述符与命名信号量、Node 的
-  TLS/crypto/Brotli（原生库）、worker_threads（thread_create）、镜像里的 npm、网关的 `--allow-net`。
-  主会话在集成时加派了子代理补 Brotli：真实站点验证发现 fetch 缺它，判断属于本波范围。
+- 各波合入（细节在 docs/）：第四波 Python、公网中继、循环头信号检查、Node.js 原型；第五波隔离的
+  源、传描述符与命名信号量、Node 的 TLS/crypto/Brotli、worker_threads、镜像里的 npm。
 - 11-16 18:55 环境：工作站上的演示容器 `h5box-demo` 用 `~/h5box-toolchain/demo-w5/`，只绑回环：
   8080 页面、8090 网关、8091 中继；那台机器的 DNS 是 fake-IP 代理，网关要带 `--allow-net`。
   浏览器检查用镜像 `h5box-playwright:1.63`（`pw/`），以 `--network container:h5box-demo` 运行。
@@ -200,6 +199,11 @@ flowchart TB
   http（llhttp）或原生库的 node 进程各占一个。
 - 踩坑：自家测试全过不等于对真实站点可用：第五波的 TLS 在真实站点上卡在握手后的会话票据、
   HTTP/2 的 ALPN 和 Brotli，三处都是到工作站实测才发现的。
+- 踩坑：浏览器 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 Web API（self、location…），
+  只删自身属性删不干净。Node 绑定里的空桩要到真实负载才暴露（legacyMainResolve、
+  convertIpv6StringToBuffer、`--eval` 的默认值）：新功能合入前拿真实工程在演示里跑一遍。
+- 踩坑：经中继分享时 Host 是公网域名，Vite 一类开发服务器要配 allowedHosts；lightningcss 没有
+  wasm32 的原生包（Vite 8 构建默认用它压缩 CSS）；npm 只在全新安装时应用新加的 overrides。
 - 踩坑：wali-musl 的毛病用 `tools/toolchain/patches` 修（清单在 docs/toolchain.md）；它的 vfork
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`

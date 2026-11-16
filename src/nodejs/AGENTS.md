@@ -13,10 +13,12 @@
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
   （Mbed TLS + Brotli），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：crypto
   只剩哈希、KDF、随机数，没有 TLS 和 Brotli，相关测试靠 `nodeHasNative()` 跳过。
-- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib）、`tests/unit/nodejs*.test.ts`、
-  浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`；Node 自己的测试
-  `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存）；数字
-  `node tests/e2e/nodejs-bench.mjs`。
+- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite）、
+  `tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`60-vite`；
+  Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
+  `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
+- 夹具：wasi 的测试程序取自 Node 源码包的缓存；Vite 的包用 `node tools/nodejs/fetch-fixtures.mjs`
+  取（`tests/fixtures/vite` 钉版本），缺了相关测试自己跳过。
 
 ## 项目目录树
 ```text
@@ -31,6 +33,7 @@ src/nodejs/
 └── bindings/               internalBinding 的实现
     ├── core、buffer、fs、stream、process、cares、url、modules、esm（活绑定）
     ├── http_parser         llhttp（取自 undici 自带的 Wasm）
+    ├── wasi                node:wasi 的 WASI 类：preview1 的 46 个函数，照 uvwasi 的语义
     ├── worker、messaging、serdes、histogram   worker_threads、端口与通道、V8 序列化格式
     ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出
     ├── mbedtls、der、keys、asym、x509、crypto   密码学：PSA 常量、DER/PEM、密钥、证书
@@ -70,6 +73,12 @@ flowchart TB
 - 密码学的每种原语只有一处实现：Mbed TLS/PSA，它没有的（Ed25519、X25519、哈希与 KDF）用 noble；
   JavaScript 只做格式（PEM、DER、JWK、X.509 字段）和 Node 的 API。
 - 没有 HTTP/2：客户端的 ALPN 列表不提供 `h2`。证书校验的结论认不出的一律当失败。
+- `host.ts` 删全局对象时连原型链（`WorkerGlobalScope.prototype` 等）上的也删，只留
+  `EventTarget.prototype`：程序看到的全局与 Node 一样，可以自己定义 `self` 之类。
+- wasi 照 uvwasi：每个实例自己的描述符表与权限，路径规范化并限制在预打开目录内，最后以绝对
+  路径调内核；与 uvwasi 有意不同的只有 poll_oneoff（任一就绪即返回、普通文件立即就绪）。
+- 绑定里的空桩（`() => undefined` 之类）只留给“确实没有信息可给”的查询；lib/ 会拿返回值继续算的
+  函数要么照 C++ 实现，要么用 `withStandIns` 在调用时报错。
 - 盒内可见的构造器名（`MessagePort`、`MessageChannel`、`v8.Serializer`……）要显式
   `defineProperty('name')`：产物 minify 会改名。lib/ 会改 `MessagePort` 的原型链：它是普通函数，
   内部状态放 WeakMap，不靠继承。
@@ -100,5 +109,8 @@ flowchart TB
   状态码。
 - 11-16 18:20 踩坑：lib/zlib.js 在输出缓冲写满时会带着剩余输入重发 write，绑定不能每次重拷全部
   输入；Brotli 编码器的大小提示取自第一次调用能看到的输入，输入要整段给。
+- 11-16 20:40 踩坑：napi-rs 的 Wasm 包（rolldown 等）靠 `process.arch === 'wasm32'` 被 npm 选中，
+  加载要 `node:wasi`、共享内存和 worker 线程；每个 Wasm 线程是一个完整的运行时 Worker。没有
+  wasm32 平台包的原生依赖（lightningcss、esbuild、老版本 rollup）在 box 里加载不了。
 - 11-16 18:20 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
   哪个：没有 Zstandard，选它的站点会让 `fetch` 失败。
