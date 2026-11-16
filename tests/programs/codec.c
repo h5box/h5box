@@ -687,7 +687,9 @@ static int protocol(const char *codec, int slow) {
   frame_in(&b, buf, w, h, 0);
   b.planes[0].stride = w - 1;
   CHECK(send(fd, &b) == -EINVAL);
-  // Back-pressure: without receiving, sending stops within the two queues' room (8 + 8).
+  // Back-pressure: without receiving, sending stops by itself, once the two queues are full (8 + 8)
+  // and the codec has what it works on at a time (Chromium's encodes up to five frames at once, which
+  // are in neither queue: how many more than 16 go in depends on how fast they are sent).
   const i64 base = (i64)1 << 40;
   int sent = 0, refused = 0;
   // (an encoder that holds frames back, Firefox's H.264, would take them all: stop at 64)
@@ -705,7 +707,7 @@ static int protocol(const char *codec, int slow) {
     p.events = POLLOUT;
     sys_poll(&p, 1, 20);
   }
-  CHECK(sent >= 8 && sent <= 16);
+  CHECK(sent >= 8 && sent < 64);
   p.events = POLLOUT;
   CHECK(sys_poll(&p, 1, 50) == 0); // full until something is received
   // Describe, refuse a short buffer, then take the first packet.
