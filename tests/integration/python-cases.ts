@@ -605,6 +605,98 @@ export const PY_CASES: PyCase[] = [
   },
 ].map(dedent);
 
+// --- kernel gaps (begin) ---
+/**
+ * The import that a python3.wasm built with the patched libc has: its
+ * named semaphores are the kernel's (tools/toolchain/patches/
+ * wali-musl-process-shared.patch). Older builds fail PY_MP_CASE.
+ */
+export const KERNEL_SEMAPHORES_IMPORT = 'SYS_h5box_sem_wait';
+
+/**
+ * multiprocessing: Pool with fork and with forkserver (the default), Queue
+ * and Lock (named semaphores, which the kernel keeps), Process with a pipe,
+ * Event and Semaphore, descriptor passing (SCM_RIGHTS). What needs memory
+ * shared between processes fails at once: Value and Array need ctypes too,
+ * shared_memory gets ENOSYS from shm_open().
+ */
+export const PY_MP_CASE: PyCase = dedent({
+  name: 'multiprocessing: Pool (fork, forkserver), Queue, Lock, Event, Process with pipes, passing descriptors',
+  script: `
+    cat > mp.py <<'EOF'
+    import multiprocessing as mp, os, socket
+
+    def square(x):
+        return x * x
+
+    def put(q, lock, n):
+        with lock:
+            q.put(n * 10)
+
+    def echo(conn):
+        conn.send(sum(conn.recv()))
+
+    def notify(event, sem):
+        sem.release()
+        event.set()
+
+    if __name__ == '__main__':
+        print(mp.get_start_method())
+        for method in ('fork', 'forkserver'):
+            with mp.get_context(method).Pool(2) as pool:
+                print(method, pool.map(square, range(6)))
+        q, lock = mp.Queue(), mp.Lock()
+        ps = [mp.Process(target=put, args=(q, lock, n)) for n in range(3)]
+        for p in ps:
+            p.start()
+        print('queue', sorted(q.get(timeout=60) for _ in ps), q.qsize())
+        for p in ps:
+            p.join()
+        fork = mp.get_context('fork')
+        a, b = fork.Pipe()
+        p = fork.Process(target=echo, args=(b,))
+        p.start()
+        a.send([1, 2, 3])
+        print('pipe', a.recv())
+        p.join()
+        event, sem = mp.Event(), mp.Semaphore(0)
+        p = mp.Process(target=notify, args=(event, sem))
+        p.start()
+        print('event', event.wait(60), sem.acquire(timeout=60), p.join(), p.exitcode)
+        s1, s2 = socket.socketpair()
+        r, w = os.pipe()
+        socket.send_fds(s1, [b'fd'], [w])
+        os.close(w)
+        msg, fds, _, _ = socket.recv_fds(s2, 16, 1)
+        os.write(fds[0], b'written through a passed descriptor')
+        os.close(fds[0])
+        print(msg, os.read(r, 64))
+        try:
+            mp.Value('i', 1)
+        except ImportError as err:
+            print('Value', err)
+        from multiprocessing import shared_memory
+        try:
+            shared_memory.SharedMemory(create=True, size=8)
+        except OSError as err:
+            print('shared_memory', err.strerror)
+    EOF
+    python3 mp.py
+  `,
+  expected: lines(
+    'forkserver',
+    'fork [0, 1, 4, 9, 16, 25]',
+    'forkserver [0, 1, 4, 9, 16, 25]',
+    'queue [0, 10, 20] 0',
+    'pipe 6',
+    'event True True None 0',
+    "b'fd' b'written through a passed descriptor'",
+    "Value No module named '_ctypes'",
+    'shared_memory Function not implemented',
+  ),
+});
+// --- kernel gaps (end) ---
+
 /**
  * urllib, http.client, ssl and asyncio against the HTTP servers of
  * http-cases.ts: run after netSetup(), with netVars() exported (HTTP, HTTPS,

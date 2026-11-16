@@ -94,6 +94,10 @@ export interface BootMessage {
    * takes calls on it too, sends its events there, and tells it how booting went.
    */
   port?: MessagePort;
+  // --- kernel gaps (begin) ---
+  /** The memory the box reports, in bytes (BootOptions.memory). */
+  memory?: number;
+  // --- kernel gaps (end) ---
 }
 
 export interface CallMessage {

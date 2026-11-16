@@ -5,6 +5,7 @@ import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import { NO_REPLY, type Kernel } from '../kernel.ts';
+import { memInfo } from '../meminfo.ts';
 import type { Process, Task } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
@@ -199,13 +200,11 @@ export function installProcessSyscalls(k: Kernel): void {
   });
 
   h[K.sysinfo] = () => {
-    let used = 0;
-    for (const p of k.procs.values()) if (p.memory) used += p.memory.buffer.byteLength;
-    const total = 4 * 1024 * 1024 * 1024;
+    const mem = memInfo(k.memory, k.procs.values());
     return {
       uptime: Math.floor((Date.now() - k.bootTime) / 1000),
-      totalram: total,
-      freeram: Math.max(0, total - used),
+      totalram: mem.total,
+      freeram: mem.free,
       procs: k.procs.size,
     };
   };

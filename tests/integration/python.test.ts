@@ -27,8 +27,10 @@ import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { httpAppsReady, outsideServers, type OutsideServers } from './http-box.ts';
 import { NET_DIR, NET_TEARDOWN, netSetup, netTarget, netVars, type NetTarget } from './http-cases.ts';
 import {
+  KERNEL_SEMAPHORES_IMPORT,
   PY_CASES,
   PY_HTTP_CASES,
+  PY_MP_CASE,
   PY_PIP_CASE,
   PY_REPL_BUSY_LOOP,
   PY_REPL_STEPS,
@@ -39,6 +41,10 @@ import {
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color' };
 const ready = hasApp('python3') && hasApp('busybox') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
+// --- kernel gaps (begin) ---
+/** python3.wasm was built with the libc whose named semaphores are the kernel's (PY_MP_CASE needs it). */
+const kernelSemaphores = ready && readFileSync(join(APPS_DIR, 'python3.wasm')).includes(KERNEL_SEMAPHORES_IMPORT);
+// --- kernel gaps (end) ---
 const decoder = new TextDecoder();
 
 /** Runs a BusyBox shell script; fails on a non-zero exit or any stderr. */
@@ -49,13 +55,8 @@ async function sh(t: TestKernel, script: string, timeoutMs = 120000): Promise<st
   return r.stdout;
 }
 
-/**
- * Kernel log lines that say a process faulted or called a system call the
- * kernel does not have. shutil tries copy_file_range first and falls back to
- * sendfile.
- */
-const problems = (t: TestKernel): string[] =>
-  t.logs.filter((l) => /fatal:|unimplemented import (?!wali\.SYS_copy_file_range )/.test(l));
+/** Kernel log lines that say a process faulted or called a system call the kernel does not have. */
+const problems = (t: TestKernel): string[] => t.logs.filter((l) => /fatal:|unimplemented import /.test(l));
 
 /**
  * Runs the REPL on a terminal through `steps`; resolves with its exit status.
@@ -102,6 +103,12 @@ describe('python (built with tools/toolchain/build-python.sh)', { skip: !ready }
       assert.equal(await sh(t, PY_VARS + c.script), c.expected);
     });
   }
+
+  // --- kernel gaps (begin) ---
+  it(PY_MP_CASE.name, { skip: !kernelSemaphores && 'python3.wasm predates the kernel named semaphores: rebuild it' }, async () => {
+    assert.equal(await sh(t, PY_VARS + PY_MP_CASE.script), PY_MP_CASE.expected);
+  });
+  // --- kernel gaps (end) ---
 
   it('the REPL on a terminal: prompt, multi-line input, history, line editing, ^C, ^D', async () => {
     assert.equal(await repl(t, PY_REPL_STEPS), 0);

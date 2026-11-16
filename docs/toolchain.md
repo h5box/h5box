@@ -303,14 +303,18 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
 走出站网络；TLS 按系统证书包校验，私有 CA 用 `--cert` 或 `SSL_CERT_FILE`。`python3 -m venv` 可用（`--without-pip` 最快；
 带 pip 时 ensurepip 在子进程里装）。
 
-**multiprocessing**：`fork` 和 `spawn` 方式的 `Process`、`Pipe` 能用，`spawn` 的 `Pool` 能用；`fork` 的 `Pool` 不行
-（进程间信号量要共享内存，box 里的进程各有一块内存），3.14 在 Linux 上的默认方式 `forkserver` 不行（要经 UNIX 套接字传
-文件描述符，内核没有 SCM_RIGHTS），`Value`/`Array` 要 ctypes。
+**multiprocessing**：`fork`、`forkserver`（3.14 在 Linux 上的默认）、`spawn` 三种方式的 `Process`、`Pool`、`Queue`、
+`JoinableQueue`、`Lock`、`Semaphore`、`Event`、`Condition`、`Pipe`、`Manager` 都能用。锁和队列建在命名信号量上，box 里的
+进程不共享内存，信号量由内核保管（`patches/wali-musl-process-shared.patch`，见 `docs/architecture.md` 的“进程之间”）；
+`forkserver` 经 UNIX 套接字传文件描述符（`SCM_RIGHTS`）。脚本告诉 configure `sem_getvalue` 可用，`Queue.qsize()` 才不抛
+`NotImplementedError`。不能用的：`Value`、`Array`（要 ctypes，而且要共享内存），`shared_memory`（`shm_open` 得到
+`ENOSYS`），`Barrier`（状态在共享内存里，各进程各有一份，`wait` 超时）。旧镜像编出的 python3 的锁跨进程不起作用，
+`fork` 和 `forkserver` 的 `Pool` 会卡住：改了补丁要重建镜像，再重编 Python。
 
 在 box 里验证过的（`tests/integration/python.test.ts`，Node；Chromium 跑其中大部分）：`-c`、脚本、stdin、退出码、标准库
 （json、re、hashlib、zlib、struct、datetime、decimal、unicodedata、大整数、浮点，与原生输出逐字相同）、文件操作、sqlite3
 与 FTS5、traceback（引用标准库源码）、subprocess（BusyBox 程序、管道、超时、`os.system`、fork）、`os.waitid`、线程与
-ThreadPoolExecutor、asyncio（子进程、UNIX 套接字上的流、信号）、signal（alarm、itimer、`time.sleep()` 与 `input()` 里的
+ThreadPoolExecutor、multiprocessing（`fork` 与 `forkserver` 的 `Pool`、`Queue`、`Lock`、`Event`、管道、`socket.send_fds`）、asyncio（子进程、UNIX 套接字上的流、信号）、signal（alarm、itimer、`time.sleep()` 与 `input()` 里的
 KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll）、venv；终端上的 REPL（提示符、多行、历史、行编辑、
 `^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载。
@@ -340,6 +344,13 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
   1 MiB）。`patches/wali-musl-detached-thread-exit.patch` 直接 munmap 再 exit：wasm 里此后不再访问内存。
 - **`long` 比指针宽**。代码里“和指针一样宽的整数类型”只在 `long`、`long long` 里找的地方编不过（CPython 的
   `_multiprocessing`），`patches/python-pointer-format.patch` 补上 `unsigned int`。
+- **进程共享的同步原语什么也不同步**。musl 把命名信号量和 `PTHREAD_PROCESS_SHARED` 的锁放在共享映射里用 futex，
+  而 box 里的进程不共享内存。`patches/wali-musl-process-shared.patch`：命名信号量改由内核保管（三个导入
+  `wali.SYS_h5box_sem_*`），`sem_init(pshared=1)`、`shm_open()` 得到 `ENOSYS`，`pthread_*attr_setpshared` 得到
+  `ENOTSUP`。改后要重建镜像，用到信号量的程序（Python）要重编。
+- **`CMSG_SPACE` 比 `CMSG_NXTHDR` 走的步子小**。WALI 上 `size_t` 是 4 字节，musl 的 `CMSG_ALIGN` 按它对齐，而
+  x86-64 布局（Linux 和 `CMSG_NXTHDR`）按 `long` 的 8 字节；两条控制消息时缓冲区少算。`patches/wali-musl-cmsg-align.patch`
+  改为按 `long` 对齐。
 - **Linux UAPI 头文件与 musl 头文件的顺序**。先包含 libc 的再包含内核的（见上文）；反过来会重复定义
   `struct ethhdr` 之类。`linux/if_tunnel.h` 要求先包含 `<netinet/ip.h>`（同 Alpine）。
 - **jmp_buf 会被按值复制**。bash 在嵌套求值前后把 `top_level` 整个复制走再复制回来。h5box 的 setjmp 把保存

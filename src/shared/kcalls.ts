@@ -163,6 +163,14 @@ export const K = {
   // --- python (begin) ---
   waitid: 180,
   // --- python (end) ---
+  // --- kernel gaps (begin) ---
+  // POSIX named semaphores, kept by the kernel because processes share no
+  // memory (sys/psem.ts); copy_file_range (sys/sendfile.ts).
+  psem_wait: 181,
+  psem_post: 182,
+  psem_getvalue: 183,
+  copy_file_range: 184,
+  // --- kernel gaps (end) ---
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the

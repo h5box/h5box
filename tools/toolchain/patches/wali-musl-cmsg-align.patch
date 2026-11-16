@@ -1,0 +1,20 @@
+Control messages are laid out as on x86-64, where the kernel and CMSG_NXTHDR
+step from one header to the next in multiples of sizeof(long), 8 bytes. On
+WALI size_t has 4 bytes, so CMSG_ALIGN, and with it CMSG_SPACE, rounded to 4:
+a buffer sized with CMSG_SPACE for two messages (SCM_RIGHTS with an odd
+number of descriptors, then SCM_CREDENTIALS) was smaller than what
+CMSG_NXTHDR walks, and the second message ran past its end. Round to
+sizeof(long), as the x86-64 layout does.
+
+diff --git a/include/sys/socket.h b/include/sys/socket.h
+--- a/include/sys/socket.h
++++ b/include/sys/socket.h
+@@ -359,7 +359,7 @@
+ 	? 0 : (struct cmsghdr *)__CMSG_NEXT(cmsg))
+ #define CMSG_FIRSTHDR(mhdr) ((size_t) (mhdr)->msg_controllen >= sizeof (struct cmsghdr) ? (struct cmsghdr *) (mhdr)->msg_control : (struct cmsghdr *) 0)
+ 
+-#define CMSG_ALIGN(len) (((len) + sizeof (size_t) - 1) & (size_t) ~(sizeof (size_t) - 1))
++#define CMSG_ALIGN(len) (((len) + sizeof (long) - 1) & (size_t) ~(sizeof (long) - 1))
+ #define CMSG_SPACE(len) (CMSG_ALIGN (len) + CMSG_ALIGN (sizeof (struct cmsghdr)))
+ #define CMSG_LEN(len)   (CMSG_ALIGN (sizeof (struct cmsghdr)) + (len))
+ 

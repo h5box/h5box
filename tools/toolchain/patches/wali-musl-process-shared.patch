@@ -1,0 +1,222 @@
+Every WALI process has its own linear memory, so nothing a program places in
+memory is shared with another process, and musl's process-shared
+synchronization (futexes in a MAP_SHARED mapping) silently synchronized
+nothing. Python's multiprocessing builds its locks, queues and pools on
+named semaphores, which therefore did not work across fork.
+
+Named semaphores now live in the h5box kernel. sem_open() is unchanged (it
+creates /dev/shm/sem.NAME race-free, writes the initial value into it and
+maps it); the kernel keys the semaphore by that mapping's file, starting
+from the value in the file, and sem_wait, sem_trywait, sem_timedwait,
+sem_post and sem_getvalue on a process-shared sem_t (__val[2] == 0, which
+only sem_open() now produces) call it: wali.SYS_h5box_sem_wait,
+SYS_h5box_sem_post, SYS_h5box_sem_getvalue. The mapping carries the
+reference: fork() inherits it, exec and sem_close() drop it, sem_unlink()
+removes the name, as before.
+
+What cannot be shared now fails instead of misbehaving: sem_init() with
+pshared fails with ENOSYS, pthread_{mutex,cond,rwlock,barrier}attr_setpshared
+(PTHREAD_PROCESS_SHARED) with ENOTSUP, and shm_open() with ENOSYS.
+
+diff --git a/arch/wasm32/syscall_arch.h b/arch/wasm32/syscall_arch.h
+--- a/arch/wasm32/syscall_arch.h
++++ b/arch/wasm32/syscall_arch.h
+@@ -413,6 +413,12 @@
+ WALI_SYSCALL_DEF (futex_waitv, );
+ WALI_SYSCALL_DEF (set_mempolicy_home_node, );
+ 
++/* h5box: named semaphores live in the kernel, not in shared memory (every
++ * process has its own memory), keyed by the sem_open() mapping they are
++ * given. wait: at is an absolute CLOCK_REALTIME time or 0, flags 1 = try. */
++WALI_SYSCALL_DEF (h5box_sem_wait, void*,const void*,int);
++WALI_SYSCALL_DEF (h5box_sem_post, void*);
++WALI_SYSCALL_DEF (h5box_sem_getvalue, void*);
+ 
+ #define __scca(X) ((long) (X))
+ 
+diff --git a/src/thread/sem_open.c b/src/thread/sem_open.c
+--- a/src/thread/sem_open.c
++++ b/src/thread/sem_open.c
+@@ -110,7 +110,11 @@
+ 				errno = EINVAL;
+ 				goto fail;
+ 			}
+-			sem_init(&newsem, 1, value);
++			/* h5box: a process-shared semaphore (__val[2] == 0)
++			 * is the kernel's, keyed by this file; it starts from
++			 * the value written here (sem_init() refuses pshared). */
++			memset(&newsem, 0, sizeof newsem);
++			newsem.__val[0] = value;
+ 		}
+ 		/* Create a temp file with the new semaphore contents
+ 		 * and attempt to atomically link it as the new name */
+diff --git a/src/thread/sem_init.c b/src/thread/sem_init.c
+--- a/src/thread/sem_init.c
++++ b/src/thread/sem_init.c
+@@ -8,8 +8,14 @@
+ 		errno = EINVAL;
+ 		return -1;
+ 	}
++	/* h5box: processes never share memory, so a semaphore placed in
++	 * memory cannot be shared either; only sem_open() gives one. */
++	if (pshared) {
++		errno = ENOSYS;
++		return -1;
++	}
+ 	sem->__val[0] = value;
+ 	sem->__val[1] = 0;
+-	sem->__val[2] = pshared ? 0 : 128;
++	sem->__val[2] = 128;
+ 	return 0;
+ }
+diff --git a/src/thread/sem_timedwait.c b/src/thread/sem_timedwait.c
+--- a/src/thread/sem_timedwait.c
++++ b/src/thread/sem_timedwait.c
+@@ -9,6 +9,16 @@
+ int sem_timedwait(sem_t *restrict sem, const struct timespec *restrict at)
+ {
+ 	pthread_testcancel();
++
++	/* h5box: a named semaphore is the kernel's (sem_open.c). */
++	if (!sem->__val[2]) {
++		int r = __syscall_SYS_h5box_sem_wait(sem, at, 0);
++		if (r) {
++			errno = -r;
++			return -1;
++		}
++		return 0;
++	}
+ 
+ 	if (!sem_trywait(sem)) return 0;
+ 
+diff --git a/src/thread/sem_trywait.c b/src/thread/sem_trywait.c
+--- a/src/thread/sem_trywait.c
++++ b/src/thread/sem_trywait.c
+@@ -4,6 +4,15 @@
+ int sem_trywait(sem_t *sem)
+ {
+ 	int val;
++	/* h5box: a named semaphore is the kernel's (sem_open.c). */
++	if (!sem->__val[2]) {
++		int r = __syscall_SYS_h5box_sem_wait(sem, 0, 1);
++		if (r) {
++			errno = -r;
++			return -1;
++		}
++		return 0;
++	}
+ 	while ((val=sem->__val[0]) > 0) {
+ 		int new = val-1-(val==1 && sem->__val[1]);
+ 		if (a_cas(sem->__val, val, new)==val) return 0;
+diff --git a/src/thread/sem_post.c b/src/thread/sem_post.c
+--- a/src/thread/sem_post.c
++++ b/src/thread/sem_post.c
+@@ -4,6 +4,15 @@
+ int sem_post(sem_t *sem)
+ {
+ 	int val, waiters, priv = sem->__val[2];
++	/* h5box: a named semaphore is the kernel's (sem_open.c). */
++	if (!priv) {
++		int r = __syscall_SYS_h5box_sem_post(sem);
++		if (r) {
++			errno = -r;
++			return -1;
++		}
++		return 0;
++	}
+ 	do {
+ 		val = sem->__val[0];
+ 		waiters = sem->__val[1];
+diff --git a/src/thread/sem_getvalue.c b/src/thread/sem_getvalue.c
+--- a/src/thread/sem_getvalue.c
++++ b/src/thread/sem_getvalue.c
+@@ -1,7 +1,19 @@
+ #include <semaphore.h>
++#include <errno.h>
++#include "syscall.h"
+ 
+ int sem_getvalue(sem_t *restrict sem, int *restrict valp)
+ {
++	/* h5box: a named semaphore is the kernel's (sem_open.c). */
++	if (!sem->__val[2]) {
++		int r = __syscall_SYS_h5box_sem_getvalue(sem);
++		if (r < 0) {
++			errno = -r;
++			return -1;
++		}
++		*valp = r;
++		return 0;
++	}
+ 	int val = sem->__val[0];
+ 	*valp = val < 0 ? 0 : val;
+ 	return 0;
+diff --git a/src/thread/pthread_mutexattr_setpshared.c b/src/thread/pthread_mutexattr_setpshared.c
+--- a/src/thread/pthread_mutexattr_setpshared.c
++++ b/src/thread/pthread_mutexattr_setpshared.c
+@@ -3,6 +3,8 @@
+ int pthread_mutexattr_setpshared(pthread_mutexattr_t *a, int pshared)
+ {
+ 	if (pshared > 1U) return EINVAL;
++	/* h5box: processes never share memory (see sem_init.c). */
++	if (pshared) return ENOTSUP;
+ 	a->__attr &= ~128U;
+ 	a->__attr |= pshared<<7;
+ 	return 0;
+diff --git a/src/thread/pthread_condattr_setpshared.c b/src/thread/pthread_condattr_setpshared.c
+--- a/src/thread/pthread_condattr_setpshared.c
++++ b/src/thread/pthread_condattr_setpshared.c
+@@ -3,6 +3,8 @@
+ int pthread_condattr_setpshared(pthread_condattr_t *a, int pshared)
+ {
+ 	if (pshared > 1U) return EINVAL;
++	/* h5box: processes never share memory (see sem_init.c). */
++	if (pshared) return ENOTSUP;
+ 	a->__attr &= 0x7fffffff;
+ 	a->__attr |= (unsigned)pshared<<31;
+ 	return 0;
+diff --git a/src/thread/pthread_rwlockattr_setpshared.c b/src/thread/pthread_rwlockattr_setpshared.c
+--- a/src/thread/pthread_rwlockattr_setpshared.c
++++ b/src/thread/pthread_rwlockattr_setpshared.c
+@@ -3,6 +3,8 @@
+ int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *a, int pshared)
+ {
+ 	if (pshared > 1U) return EINVAL;
++	/* h5box: processes never share memory (see sem_init.c). */
++	if (pshared) return ENOTSUP;
+ 	a->__attr[0] = pshared;
+ 	return 0;
+ }
+diff --git a/src/thread/pthread_barrierattr_setpshared.c b/src/thread/pthread_barrierattr_setpshared.c
+--- a/src/thread/pthread_barrierattr_setpshared.c
++++ b/src/thread/pthread_barrierattr_setpshared.c
+@@ -3,6 +3,8 @@
+ int pthread_barrierattr_setpshared(pthread_barrierattr_t *a, int pshared)
+ {
+ 	if (pshared > 1U) return EINVAL;
++	/* h5box: processes never share memory (see sem_init.c). */
++	if (pshared) return ENOTSUP;
+ 	a->__attr = pshared ? INT_MIN : 0;
+ 	return 0;
+ }
+diff --git a/src/mman/shm_open.c b/src/mman/shm_open.c
+--- a/src/mman/shm_open.c
++++ b/src/mman/shm_open.c
+@@ -26,13 +26,12 @@
+ 
+ int shm_open(const char *name, int flag, mode_t mode)
+ {
+-	int cs;
+ 	char buf[NAME_MAX+10];
+-	if (!(name = __shm_mapname(name, buf))) return -1;
+-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
+-	int fd = open(name, flag|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK, mode);
+-	pthread_setcancelstate(cs, 0);
+-	return fd;
++	if (!__shm_mapname(name, buf)) return -1;
++	/* h5box: processes never share memory, so a shared memory object
++	 * would be a separate copy in every process that maps it. */
++	errno = ENOSYS;
++	return -1;
+ }
+ 
+ int shm_unlink(const char *name)

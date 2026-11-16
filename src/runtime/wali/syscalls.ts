@@ -12,6 +12,9 @@ import { E } from '../../shared/errno.ts';
 import { K, type KDirent, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import { createAdminSyscalls } from './admin.ts';
+// --- kernel gaps (begin) ---
+import { createSocketSyscalls } from './sockets.ts';
+// --- kernel gaps (end) ---
 import * as S from './structs.ts';
 
 /** What the syscall layer needs from the process runtime. */
@@ -437,46 +440,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const sendto = (fd: number, buf: number, len: number, flags: number, addr: number, addrlen: number): number => {
     const size = Math.min(len >>> 0, MAX_IO_BYTES);
     return n(K.sendto, fd, mem.bytes(buf >>> 0, size), flags, sockaddrArg(addr, addrlen));
-  };
-
-  const sendmsg = (fd: number, msg: number, flags: number): number => {
-    msg >>>= 0;
-    const name = mem.u32(msg);
-    const namelen = mem.u32(msg + 4);
-    const vecs = iovecs(mem.u32(msg + 8), mem.i32at(msg + 12));
-    let total = 0;
-    for (const v of vecs) total += v.len;
-    total = Math.min(total, MAX_IO_BYTES);
-    const tmp = new Uint8Array(total);
-    let off = 0;
-    for (const v of vecs) {
-      const take = Math.min(v.len, total - off);
-      tmp.set(mem.bytes(v.base, take), off);
-      off += take;
-      if (off >= total) break;
-    }
-    return n(K.sendto, fd, tmp, flags, sockaddrArg(name, namelen));
-  };
-
-  const recvmsg = (fd: number, msg: number, flags: number): number => {
-    msg >>>= 0;
-    const vecs = iovecs(mem.u32(msg + 8), mem.i32at(msg + 12));
-    let total = 0;
-    for (const v of vecs) total += v.len;
-    const r = call(K.recvfrom, fd, Math.min(total, MAX_IO_BYTES), flags);
-    if (typeof r === 'number') return r;
-    const res = r as { data: Uint8Array; addr: S.SockAddr | null };
-    let off = 0;
-    for (const v of vecs) {
-      if (off >= res.data.byteLength) break;
-      const take = Math.min(v.len, res.data.byteLength - off);
-      mem.u8.set(res.data.subarray(off, off + take), v.base);
-      off += take;
-    }
-    if (mem.u32(msg) !== 0) S.writeSockaddr(mem, mem.u32(msg), msg + 4, res.addr);
-    mem.setU32(msg + 24, 0); // no control data
-    mem.setI32(msg + 32, 0); // msg_flags
-    return res.data.byteLength;
   };
 
   const sockname = (nr: number, fd: number, addr: number, lenPtr: number): number => {
@@ -1055,23 +1018,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_accept4: (fd, addr, len, flags) => accept(fd, addr, len, flags),
     SYS_sendto: sendto,
     SYS_recvfrom: recvfrom,
-    SYS_sendmsg: sendmsg,
-    SYS_recvmsg: recvmsg,
     SYS_shutdown: (fd, how) => n(K.shutdown, fd, how),
     SYS_getsockname: (fd, addr, len) => sockname(K.getsockname, fd, addr, len),
     SYS_getpeername: (fd, addr, len) => sockname(K.getpeername, fd, addr, len),
-    SYS_setsockopt: (fd, level, name, val, len) =>
-      n(K.setsockopt, fd, level, name, len >>> 0 >= 4 ? mem.i32at(val >>> 0) : 0),
-    SYS_getsockopt: (fd, level, name, val, lenPtr) => {
-      const r = n(K.getsockopt, fd, level, name);
-      if (r < 0) return r;
-      const lp = lenPtr >>> 0;
-      if (val >>> 0 !== 0 && lp !== 0 && mem.u32(lp) >= 4) {
-        mem.setI32(val >>> 0, r);
-        mem.setU32(lp, 4);
-      }
-      return 0;
-    },
   };
 
   function writeStatfs(r: KValue, buf: number): number {
@@ -1120,6 +1069,42 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return 0;
   };
   // --- python (end) ---
+  // --- kernel gaps (begin) ---
+  // sendmsg, recvmsg, setsockopt, getsockopt: sockets.ts.
+  Object.assign(impl, createSocketSyscalls({ mem, call, n, iovecs }));
+
+  // copy_file_range(fd_in, loff_t *off_in, fd_out, loff_t *off_out, len, flags)
+  impl.SYS_copy_file_range = (fdIn, offIn, fdOut, offOut, len, flags) => {
+    const pin = offIn >>> 0;
+    const pout = offOut >>> 0;
+    const r = call(K.copy_file_range, fdIn, pin ? mem.i64n(pin) : null, fdOut, pout ? mem.i64n(pout) : null, len >>> 0, flags);
+    if (typeof r === 'number') return r;
+    const res = r as { n: number; offIn: number; offOut: number };
+    if (pin) mem.setI64(pin, res.offIn);
+    if (pout) mem.setI64(pout, res.offOut);
+    return res.n;
+  };
+
+  // Named semaphores, which the kernel keeps (src/kernel/sys/psem.ts), for
+  // the patched wali-musl (tools/toolchain/patches/wali-musl-process-shared.patch).
+  // A sem_t's first int holds the value sem_open() started it with.
+  const semInit = (sem: number): number => mem.i32at(sem >>> 0);
+  // h5box_sem_wait(sem, at, flags): at is an absolute CLOCK_REALTIME timespec
+  // or 0 (for ever), flags 1 is sem_trywait.
+  impl.SYS_h5box_sem_wait = (sem, at, flags) => {
+    let timeout = -1;
+    if (flags & 1) timeout = 0;
+    else if (at >>> 0 !== 0) {
+      const nsec = mem.i64n((at >>> 0) + 8);
+      if (nsec < 0 || nsec >= 1e9) return -E.INVAL;
+      timeout = Math.max(0, S.readTimespec(mem, at >>> 0) - now());
+    }
+    const r = n(K.psem_wait, sem >>> 0, semInit(sem), timeout);
+    return r === -E.TIMEDOUT && flags & 1 ? -E.AGAIN : r;
+  };
+  impl.SYS_h5box_sem_post = (sem) => n(K.psem_post, sem >>> 0, semInit(sem));
+  impl.SYS_h5box_sem_getvalue = (sem) => n(K.psem_getvalue, sem >>> 0, semInit(sem));
+  // --- kernel gaps (end) ---
 
   return impl;
 }
@@ -1134,3 +1119,6 @@ export const RESTARTABLE = new Set([
 // --- python (begin) ---
 RESTARTABLE.add('SYS_waitid');
 // --- python (end) ---
+// --- kernel gaps (begin) ---
+RESTARTABLE.add('SYS_h5box_sem_wait');
+// --- kernel gaps (end) ---

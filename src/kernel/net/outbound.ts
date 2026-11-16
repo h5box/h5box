@@ -126,4 +126,13 @@ export class Outbound implements NetSink {
     this.conn = null;
     conn?.close();
   }
+
+  /** The socket is closed with SO_LINGER at zero: reset the connection where the backend can. */
+  reset(): void {
+    this.abandoned = true;
+    const conn = this.conn;
+    this.conn = null;
+    if (conn?.reset) conn.reset();
+    else conn?.close();
+  }
 }

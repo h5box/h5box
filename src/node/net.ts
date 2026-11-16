@@ -205,6 +205,12 @@ class TcpConnection implements NetConnection {
     if (s.writableFinished) s.destroy();
     else s.once('finish', () => s.destroy());
   }
+
+  reset(): void {
+    this.sink = null;
+    this.held = [];
+    if (!this.socket.destroyed) this.socket.resetAndDestroy();
+  }
 }
 
 /** The network option of the Node API: a Wisp server, "direct", or any backend. */

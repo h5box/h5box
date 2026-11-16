@@ -75,6 +75,11 @@ import { assignPollWord, setPollWord } from './sigpoll.ts';
 // --- nodejs (begin) ---
 import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
 // --- nodejs (end) ---
+// --- kernel gaps (begin) ---
+import { DEFAULT_MEMORY } from './meminfo.ts';
+import { installPsemSyscalls } from './sys/psem.ts';
+import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
+// --- kernel gaps (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -104,6 +109,13 @@ export interface KernelOptions {
    * WebAssembly, it runs in its worker with the embedder's privileges.
    */
   jsExecutables?: boolean;
+  // --- kernel gaps (begin) ---
+  /**
+   * Bytes of memory the box reports (sysinfo, /proc/meminfo), which
+   * programs size their work by. Default: 2 GiB (meminfo.ts).
+   */
+  memory?: number;
+  // --- kernel gaps (end) ---
 }
 
 export interface SpawnOptions {
@@ -206,6 +218,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly forkHooks: ((parent: Task, child: Task) => void)[] = [];
   readonly exitHooks: ((proc: Process) => void)[] = [];
   // --- administration, kernel log, SysV IPC, signalfd (end) ---
+  // --- kernel gaps (begin) ---
+  /** The memory the box reports, in bytes (KernelOptions.memory). */
+  readonly memory: number;
+  // --- kernel gaps (end) ---
 
   constructor(opts: KernelOptions) {
     this.platform = logToKernel(opts.platform, this.klog);
@@ -250,6 +266,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- nodejs (begin) ---
     installSpawnSyscalls(this);
     // --- nodejs (end) ---
+    // --- kernel gaps (begin) ---
+    this.memory = opts.memory ?? DEFAULT_MEMORY;
+    installPsemSyscalls(this);
+    installCopyFileRangeSyscall(this);
+    // --- kernel gaps (end) ---
   }
 
   // --- boot --------------------------------------------------------------------

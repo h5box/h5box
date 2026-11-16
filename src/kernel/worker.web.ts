@@ -109,6 +109,9 @@ function boot(msg: BootMessage): void {
       trace: msg.trace,
       network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,
       jsExecutables: msg.jsExecutables,
+      // --- kernel gaps (begin) ---
+      memory: msg.memory,
+      // --- kernel gaps (end) ---
     });
     service = new KernelService(kernel, (event) => post({ type: 'event', event }));
     kernel.start();

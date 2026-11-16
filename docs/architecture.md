@@ -184,7 +184,7 @@ box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup
 
 **测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。
 
-**限制**：见上面 Wisp 的各条；没有外部 UDP、ICMP、IPv6；`SO_RCVTIMEO`/`SO_SNDTIMEO`、`SO_LINGER` 只记录不生效；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。
+**限制**：见上面 Wisp 的各条；没有外部 UDP、ICMP、IPv6；`SO_LINGER` 为 0 时关闭发出重置只有直连后端做得到（Wisp 只能正常关闭）；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。
 
 ## 公网 Portal 与中继
 
@@ -357,6 +357,20 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 **测试**：`tests/programs/spin.c`（无 libc）在自旋循环里测 handler（并报延迟）、`setitimer` 和 `alarm` 的时间、从 handler `siglongjmp` 出来（带与不带信号掩码）、SIGSTOP/SIGTSTP 停住自旋的子进程和 SIGCONT 恢复（`waitpid(WUNTRACED)`、`WCONTINUED`）、`tgkill` 给自旋的线程而另一个线程在睡、进程级信号由没阻塞它的自旋线程取走、fork 之后和 execve 之后的自旋子进程；`tests/integration/sigpoll.test.ts` 跑它，原地升级 `musl-hello.wasm`（唯一不带检查提交的程序）并运行，在终端上测程序捕获 ^C，有 `demo/apps` 时测 Lua 的 ^C 和 BusyBox ash、bash 的 ^C、^Z、`fg`、`timeout`；浏览器步骤 `tests/e2e/steps/50-signal-poll.mjs` 在演示页的终端上做同样的事。
 
 **限制**：检查只在循环头，不含循环的一长段代码（以及单条耗时的 `memory.copy`、`memory.fill`）执行完才会收到信号，但这样的代码很快就会结束或进入循环。信号字的那页和其他匿名映射一样在程序的地址空间里，程序自己 `munmap` 它或用 `MAP_FIXED` 盖住它时，内核仍会往那里写一个字节。
+
+## 进程之间：传递描述符、命名信号量、共享映射
+
+每个进程有自己的线性内存，进程之间不共享任何内存。Python 的 `multiprocessing` 和 Node 的子进程句柄需要的两样东西因此放在内核里：经 UNIX 套接字传递的描述符，和命名信号量。
+
+**传递描述符**（`SCM_RIGHTS`、`SCM_CREDENTIALS`，`src/kernel/net/scm.ts`）：`sendmsg` 的控制数据由 WALI 适配层（`src/runtime/wali/sockets.ts`）按 x86-64 布局解析，`cmsghdr` 之间按 8 字节对齐，同 Linux 和 `CMSG_NXTHDR`（wali-musl 的 `CMSG_SPACE` 原按 4 字节算，`patches/wali-musl-cmsg-align.patch` 改正）；内核只拿到描述符号和凭据（kcall `sendto` 多一个 `control` 参数）。消息持有打开文件的引用：流套接字按字节位置标记，读到带描述符的数据就连同取走，并在这段数据的末尾停下（Linux 在那条消息之后停下）；数据报随数据报走。`recvmsg`（kcall `recvfrom` 多一个 `maxFds`）按控制缓冲区放得下的个数装进接收方的描述符表，其余关闭并置 `MSG_CTRUNC`；`MSG_PEEK` 装入额外的引用；`read()` 没有控制缓冲区，带来的描述符全部关闭；支持 `MSG_CMSG_CLOEXEC`。限制同 Linux：一条消息至多 253 个（`EINVAL`），非 root 用户在途的描述符不超过 `RLIMIT_NOFILE`（`ETOOMANYREFS`），只用于 UNIX 域（其他套接字 `EINVAL`）。套接字关闭时，排在它上面的描述符一并关闭。套接字本身也能在途，只被在途消息引用的环（例如把套接字发给它自己）谁也收不到，`collect()` 像 Linux 的 `unix_gc` 那样找出它们并清空队列：候选是引用全部来自在途消息的套接字，从还被外面引用的候选出发标记可达的，剩下的是垃圾；在某个套接字只剩在途引用时运行。`SO_PASSCRED` 打开时收到的数据带着发送方的 pid、uid、gid（只有 root 能在 `SCM_CREDENTIALS` 里填别人的，否则 `EPERM`），没有凭据的数据报告为 pid 0、uid/gid 65534。
+
+**命名信号量**（`src/kernel/sys/psem.ts`，kcall 181–183）：musl 的 `sem_open` 把信号量放在 `/dev/shm/sem.名字` 文件里，各进程 `MAP_SHARED` 映射它，在里面用原子操作和 futex，这里行不通。`patches/wali-musl-process-shared.patch` 让 `sem_open` 照旧建文件、写入初值、映射（不重名的创建、`O_EXCL`、权限和 `sem_unlink` 都由文件系统负责），`sem_wait`、`sem_trywait`、`sem_timedwait`、`sem_post`、`sem_getvalue` 遇到进程共享的 `sem_t` 改调导入 `wali.SYS_h5box_sem_wait`、`_post`、`_getvalue`，以 `sem_t` 的地址为名。内核由地址找到这个进程的共享文件映射，以（inode，偏移）为键保管计数和等待队列，初值取自映射里 `sem_open` 写入的值。引用就是映射本身：`fork` 继承，`exec` 和 `sem_close`（`munmap`）丢弃，计数与文件同在。等待可被信号打断（`EINTR`；`SA_RESTART` 的 handler 之后自动重来）。
+
+**做不到的，明确失败**：未命名的进程共享信号量和互斥量只能放在共享内存里，所以 `sem_init(pshared=1)` 得到 `ENOSYS`，`pthread_{mutex,cond,rwlock,barrier}attr_setpshared(PTHREAD_PROCESS_SHARED)` 得到 `ENOTSUP`，`shm_open` 得到 `ENOSYS`（POSIX 共享内存对象只为在进程间共享内存而存在），System V 的 `shmat` 仍是 `EOPNOTSUPP`。`MAP_SHARED` 映射是各进程自己的副本，`fork` 的子进程拿到父进程的副本；可写的文件映射在 `msync`、`munmap` 和退出时只写回自上次写回以来变了的字节（只读的不写回），所以几个进程改同一个文件的不同部分，改动都留在文件里。保留这种写回是因为单个进程用映射改文件（Python 的 `mmap`、SQLite 的 WAL）和各进程写互不相交的区段都靠它；它不让进程看到彼此的改动。继承下来的匿名共享映射在各进程里各自变化，这无法察觉，也就无法报错：`multiprocessing.Barrier` 的状态在这样的内存里，跨进程等待会超时。
+
+**套接字选项**（同一轮补上，Node 自己的测试会查）：`SO_LINGER` 为 0 时 `close` 重置连接，box 里的对端先读完已到的数据，再读到一次 `ECONNRESET`，之后是 EOF，写得到 `EPIPE`；出站连接经直连后端发 RST（Wisp 不能，照常关闭）；没被 accept 的连接在监听者关闭时也被重置。端口的共享按 Linux 的规则（`src/kernel/net/ports.ts`）：都设了 `SO_REUSEADDR` 的套接字可以绑同一端口，但其中只能有一个监听；同一用户都设了 `SO_REUSEPORT` 的可以同时监听，连接（UDP 是数据报）按对方端口分给它们。`SO_RCVTIMEO`、`SO_SNDTIMEO` 限定阻塞的收、发和 `accept`，到时得到 `EAGAIN`。accept 出来的连接继承监听者的选项。
+
+**测试**：`tests/programs/gaps.c`（无 libc：传描述符的各种情形、截断、关闭与回收、`ETOOMANYREFS`、凭据、跨 fork；`copy_file_range`；套接字选项；用三个导入直接测信号量，含跨 fork 的等待；共享文件映射的写回；内存的报告），`tests/integration/gaps.test.ts` 在 Node 里跑它，浏览器步骤 `tests/e2e/steps/55-kernel-gaps.mjs` 在另一个 box 里跑；`python-cases.ts` 的 `PY_MP_CASE` 测 `multiprocessing`（Node 和 Chromium）。
 
 ## Node.js（原型）
 

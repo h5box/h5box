@@ -103,6 +103,15 @@ export interface BootOptions {
    * else and the network is confined. Default: false.
    */
   jsExecutables?: boolean;
+  // --- kernel gaps (begin) ---
+  /**
+   * Bytes of memory the box reports to programs (sysinfo, /proc/meminfo,
+   * free, os.totalmem()), which many size their work by. It limits nothing:
+   * each process's memory grows as it needs, up to its own limit. Default:
+   * 2 GiB.
+   */
+  memory?: number;
+  // --- kernel gaps (end) ---
 }
 
 /** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
@@ -122,8 +131,8 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, connect }));
+    const { hostname, trace, jsExecutables, memory } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, connect }));
   } else {
     const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
@@ -158,6 +167,9 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     trace: options.trace,
     network,
     jsExecutables: options.jsExecutables,
+    // --- kernel gaps (begin) ---
+    memory: options.memory,
+    // --- kernel gaps (end) ---
   };
 }
 

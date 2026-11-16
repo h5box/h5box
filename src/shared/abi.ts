@@ -506,3 +506,15 @@ export const SFD_NONBLOCK = O_NONBLOCK;
 export const SFD_CLOEXEC = O_CLOEXEC;
 export const SIGNALFD_SIGINFO_SIZE = 128;
 // --- system administration, kernel log, SysV IPC, signalfd (end) -----------------
+// --- kernel gaps (begin) ---
+// Descriptors and credentials over UNIX sockets, socket options (net/scm.ts, net/socket.ts).
+export const SO_LINGER = 13;
+export const SO_PASSCRED = 16;
+export const SO_RCVTIMEO = 20;
+export const SO_SNDTIMEO = 21;
+export const SCM_RIGHTS = 1;
+export const SCM_CREDENTIALS = 2;
+export const MSG_CTRUNC = 0x8;
+export const MSG_TRUNC = 0x20;
+export const MSG_CMSG_CLOEXEC = 0x40000000;
+// --- kernel gaps (end) ---

@@ -14,6 +14,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { KERNEL_CMDLINE, VERSION_BANNER } from '../init.ts';
 import type { Kernel } from '../kernel.ts';
+import { memInfo } from '../meminfo.ts';
 import { procNetFiles } from '../net/procnet.ts';
 import { formatFilesystems, formatMountinfo, formatMounts } from '../sys/mount.ts';
 import type { Process, Task } from '../task.ts';
@@ -221,14 +222,12 @@ export class ProcFs extends SuperBlock {
       return s;
     }));
     m.set('meminfo', this.file(() => {
-      let used = 0;
-      for (const p of k.procs.values()) if (p.memory) used += p.memory.buffer.byteLength;
-      const total = 4 * 1024 * 1024;
-      const free = Math.max(0, total - Math.floor(used / 1024));
-      const line = (name: string, kb: number): string => `${(name + ':').padEnd(16)}${String(kb).padStart(8)} kB\n`;
+      const mem = memInfo(k.memory, k.procs.values());
+      const line = (name: string, bytes: number): string =>
+        `${(name + ':').padEnd(16)}${String(Math.floor(bytes / 1024)).padStart(8)} kB\n`;
       const zero = ['Buffers', 'Cached', 'SwapCached', 'Active', 'Inactive', 'SwapTotal', 'SwapFree', 'Dirty',
         'Writeback', 'AnonPages', 'Mapped', 'Shmem', 'Slab', 'SReclaimable', 'SUnreclaim'];
-      return line('MemTotal', total) + line('MemFree', free) + line('MemAvailable', free) + zero.map((n) => line(n, 0)).join('');
+      return line('MemTotal', mem.total) + line('MemFree', mem.free) + line('MemAvailable', mem.free) + zero.map((n) => line(n, 0)).join('');
     }));
     m.set('stat', this.file(() => {
       // CPU time is not accounted: every tick counts as idle.

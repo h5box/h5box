@@ -43,6 +43,12 @@ export interface NetConnection {
   end(): void;
   /** Closes the connection: queued bytes are still sent, incoming bytes are dropped, no more events. */
   close(): void;
+  /**
+   * Aborts the connection (SO_LINGER with a zero time): queued bytes are
+   * dropped and the remote host sees a reset (TCP RST). A backend that
+   * cannot send one (Wisp) closes instead.
+   */
+  reset?(): void;
 }
 
 export interface NetBackend {

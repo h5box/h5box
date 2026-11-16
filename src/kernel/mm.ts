@@ -6,8 +6,16 @@
 // are recycled. The kernel owns the (shared) memory object, so it grows the
 // memory and fills mappings itself. A recycled memory may start out larger
 // than the image (and zero-filled); it grows only when a mapping needs more.
+//
+// No memory is shared between processes: every process has its own linear
+// memory. A MAP_SHARED mapping is the process's own copy (a forked child
+// gets a copy of its parent's); for a writable file mapping, msync(),
+// munmap() and exit write back the bytes that changed since the mapping
+// last wrote back, so processes that change different parts of one file
+// all leave their changes in it. Named semaphores, which musl keeps in such
+// a mapping, are the kernel's (sys/psem.ts).
 
-import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, WASM_PAGE_SIZE } from '../shared/abi.ts';
+import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, PROT_WRITE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
 
@@ -19,6 +27,8 @@ interface Range {
 interface SharedMapping extends Range {
   file: File;
   offset: number;
+  /** The mapped bytes as this mapping last left them in the file: only what differs is written back. */
+  synced: Uint8Array;
 }
 
 const pageUp = (n: number): number => (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
@@ -144,9 +154,9 @@ export class Mm {
 
   /**
    * Maps `len` bytes and returns the address. File contents, if any, are
-   * copied in (a private copy; shared mappings are written back on unmap).
+   * copied in (writable shared mappings are written back, see above).
    */
-  mmap(addr: number, len: number, _prot: number, flags: number, file: File | null, offset: number): number {
+  mmap(addr: number, len: number, prot: number, flags: number, file: File | null, offset: number): number {
     if (len <= 0) throw new KError(E.INVAL);
     const size = pageUp(len);
     let at: number;
@@ -181,8 +191,8 @@ export class Mm {
         mem.set(chunk, at + done);
         done += chunk.byteLength;
       }
-      if (flags & MAP_SHARED && file.writable) {
-        this.shared.push({ addr: at, len, file: file.ref(), offset });
+      if (flags & MAP_SHARED && prot & PROT_WRITE && file.writable) {
+        this.shared.push({ addr: at, len, file: file.ref(), offset, synced: mem.slice(at, at + len) });
       }
     }
     return at;
@@ -195,14 +205,23 @@ export class Mm {
     this.free.splice(i, 0, { addr, len });
   }
 
+  /** Writes the runs of bytes in [from, to) that changed since the mapping last wrote back. */
   private writeBack(m: SharedMapping, from: number, to: number): void {
-    const start = Math.max(m.addr, from);
     const end = Math.min(m.addr + m.len, to);
-    if (end <= start) return;
-    try {
-      m.file.pwrite(this.bytes.subarray(start, end), m.offset + (start - m.addr));
-    } catch {
-      // The file may have been closed for writing or removed; nothing to do.
+    const mem = this.bytes;
+    const synced = m.synced;
+    for (let i = Math.max(m.addr, from); i < end; ) {
+      while (i < end && mem[i] === synced[i - m.addr]) i++;
+      const run = i;
+      while (i < end && mem[i] !== synced[i - m.addr]) i++;
+      if (i === run) break;
+      const bytes = mem.subarray(run, i);
+      try {
+        m.file.pwrite(bytes, m.offset + (run - m.addr));
+      } catch {
+        // The file may have been closed for writing or removed; nothing to do.
+      }
+      synced.set(bytes, run - m.addr);
     }
   }
 
@@ -216,9 +235,12 @@ export class Mm {
       }
       this.writeBack(m, addr, end);
       // Partial unmaps keep the remaining pieces of the mapping alive.
-      if (m.addr < addr) keep.push({ addr: m.addr, len: addr - m.addr, file: m.file.ref(), offset: m.offset });
+      if (m.addr < addr) {
+        keep.push({ addr: m.addr, len: addr - m.addr, file: m.file.ref(), offset: m.offset, synced: m.synced.subarray(0, addr - m.addr) });
+      }
       if (m.addr + m.len > end) {
-        keep.push({ addr: end, len: m.addr + m.len - end, file: m.file.ref(), offset: m.offset + (end - m.addr) });
+        const cut = end - m.addr;
+        keep.push({ addr: end, len: m.len - cut, file: m.file.ref(), offset: m.offset + cut, synced: m.synced.subarray(cut) });
       }
       m.file.unref();
     }
@@ -227,6 +249,12 @@ export class Mm {
 
   msync(addr: number, len: number): void {
     for (const m of this.shared) this.writeBack(m, addr, addr + len);
+  }
+
+  /** The file and the offset in it that a shared file mapping maps at `addr` (named semaphores). */
+  sharedFileAt(addr: number): { file: File; offset: number } | null {
+    const m = this.shared.find((s) => addr >= s.addr && addr < s.addr + s.len);
+    return m ? { file: m.file, offset: m.offset + (addr - m.addr) } : null;
   }
 
   munmap(addr: number, len: number): void {
@@ -280,7 +308,7 @@ export class Mm {
     mm.end = this.end;
     mm.highWater = this.highWater;
     mm.free = this.free.map((r) => ({ ...r }));
-    mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref() }));
+    mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref(), synced: m.synced.slice() }));
     return mm;
   }
 

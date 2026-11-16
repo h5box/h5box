@@ -8,6 +8,7 @@
 // other IPv4 addresses leave the box through it (outbound.ts), and the DNS
 // server at 10.0.2.3 answers queries with stand-in addresses for names
 // (dns.ts): a connection to one of those goes out as a connection to the name.
+// UNIX-domain sockets also carry descriptors and credentials (scm.ts).
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
@@ -20,6 +21,8 @@ import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, HOST_ADDRESS, HOST_LOOPBACK, isLoca
 import type { NetBackend } from './backend.ts';
 import { DnsServer, isStandIn } from './dns.ts';
 import { Outbound } from './outbound.ts';
+import { PortTable } from './ports.ts';
+import { Scm, credOf, type Ancillary, type ScmHolder } from './scm.ts';
 
 export { BOX_ADDRESS } from './addr.ts';
 
@@ -48,8 +51,8 @@ export interface NetHost {
 /** The box's network: listeners and port allocation. */
 export class NetStack {
   readonly host: NetHost;
-  readonly tcp = new Map<number, Socket>();
-  readonly udp = new Map<number, Socket>();
+  readonly tcp = new PortTable<Socket>(true);
+  readonly udp = new PortTable<Socket>(false);
   readonly abstractUnix = new Map<string, Socket>();
   /** Every socket not yet closed, for /proc/net. */
   readonly sockets = new Set<Socket>();
@@ -58,6 +61,8 @@ export class NetStack {
   readonly backend: NetBackend | null;
   /** The DNS server at 10.0.2.3, present with a backend. */
   readonly dns: DnsServer | null;
+  /** Descriptors in flight over UNIX-domain sockets. */
+  readonly scm = new Scm();
 
   constructor(host: NetHost, backend: NetBackend | null = null) {
     this.host = host;
@@ -70,7 +75,7 @@ export class NetStack {
     this.backend?.close?.();
   }
 
-  allocPort(used: Map<number, Socket>): number {
+  allocPort(used: PortTable<Socket>): number {
     for (let i = 0; i < 16384; i++) {
       const port = this.nextEphemeral;
       this.nextEphemeral = port >= 65535 ? 49152 : port + 1;
@@ -84,10 +89,11 @@ export class NetStack {
    * Returns the caller's end of the connection, or null if nothing listens.
    */
   connectFromHost(port: number): Socket | null {
-    const listener = this.tcp.get(port);
-    if (!listener || listener.state !== 'listening') return null;
+    const from = this.allocPort(this.tcp);
+    const listener = this.tcp.receiver(port, from);
+    if (!listener) return null;
     const client = new Socket(this, A.AF_INET, A.SOCK_STREAM, 0, 0);
-    client.local = { family: A.AF_INET, addr: '10.0.2.2', port: this.allocPort(this.tcp) };
+    client.local = { family: A.AF_INET, addr: '10.0.2.2', port: from };
     client.ref();
     if (!listener.enqueue(client)) {
       client.unref();
@@ -97,7 +103,29 @@ export class NetStack {
   }
 }
 
-export class Socket extends File {
+/** Data received and the address it came from, with what came along (UNIX domain). */
+export interface Received {
+  data: Uint8Array;
+  from: SockAddr | null;
+  anc: Ancillary | null;
+  /** A datagram was longer than the caller asked for (MSG_TRUNC). */
+  truncated?: boolean;
+}
+
+interface Datagram {
+  data: Uint8Array;
+  from: SockAddr | null;
+  anc: Ancillary | null;
+}
+
+/** Stream bytes [at, end) were sent with `anc`. */
+interface Mark {
+  at: number;
+  end: number;
+  anc: Ancillary;
+}
+
+export class Socket extends File implements ScmHolder {
   readonly net: NetStack;
   readonly domain: number;
   readonly type: number;
@@ -115,14 +143,24 @@ export class Socket extends File {
   private backlogLimit = 0;
   readonly acceptWait = new WaitQueue();
 
-  private datagrams: { data: Uint8Array; from: SockAddr | null }[] = [];
+  private datagrams: Datagram[] = [];
   /** Bytes held in `datagrams`. */
   private datagramBytes = 0;
   /** The socket a connected UNIX datagram socket sends to by default. */
   private dgramPeer: Socket | null = null;
-  private readonly options = new Map<number, number>();
+  private readonly options = new Map<number, KValue>();
   /** The name a UNIX-domain socket was bound to. */
   unixPath: string | null = null;
+  /** The user that created it (SO_REUSEPORT groups belong to one user). */
+  uid = 0;
+  /** References to it held by messages in flight (scm.ts). */
+  inflight = 0;
+  /** What stream data was sent with, by position in the stream; the positions count bytes queued in and taken from `rx`. */
+  private marks: Mark[] = [];
+  private rxIn = 0;
+  private rxOut = 0;
+  /** Reset the connection when closed (a connection nobody accepted). */
+  private abort = false;
 
   /** A connection to a host outside the box (TCP through the network backend). */
   private out: Outbound | null = null;
@@ -151,6 +189,32 @@ export class Socket extends File {
     return this.type === A.SOCK_STREAM;
   }
 
+  private flag(name: number): boolean {
+    return !!this.options.get(A.SOL_SOCKET * 65536 + name);
+  }
+  get reuseAddr(): boolean {
+    return this.flag(A.SO_REUSEADDR);
+  }
+  get reusePort(): boolean {
+    return this.flag(A.SO_REUSEPORT);
+  }
+  /** SO_PASSCRED: received data comes with the sender's credentials. */
+  get passCred(): boolean {
+    return this.flag(A.SO_PASSCRED);
+  }
+
+  /** When a blocking call gives up: SO_RCVTIMEO or SO_SNDTIMEO (ms, 0 for never) from now. */
+  private deadline(name: number): number {
+    const ms = (this.options.get(A.SOL_SOCKET * 65536 + name) as number | undefined) ?? 0;
+    return ms > 0 ? performance.now() + ms : Infinity;
+  }
+
+  /** Sleeps until woken; EAGAIN once `deadline` has passed (as Linux reports a socket timeout). */
+  private async block(task: Task | null, queues: WaitQueue | WaitQueue[], deadline: number): Promise<void> {
+    const left = deadline - performance.now();
+    if (left <= 0 || (await sleepOn(task, queues, Number.isFinite(left) ? left : undefined))) throw new KError(E.AGAIN);
+  }
+
   private defaultLocal(): SockAddr {
     if (this.domain === A.AF_UNIX) return { family: A.AF_UNIX, path: '' };
     return { family: this.domain, addr: this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:0' : '0.0.0.0', port: 0 };
@@ -176,8 +240,7 @@ export class Socket extends File {
       const table = this.isStream ? this.net.tcp : this.net.udp;
       let port = addr.port ?? 0;
       if (port === 0) port = this.net.allocPort(table);
-      else if (table.has(port)) throw new KError(E.ADDRINUSE);
-      table.set(port, this);
+      table.add(port, this);
       this.local = { family: this.domain, addr: addr.addr, port };
     }
     this.state = 'bound';
@@ -188,15 +251,18 @@ export class Socket extends File {
     if (this.state === 'new' && this.domain !== A.AF_UNIX) {
       // listen() on an unbound socket picks an ephemeral port.
       const port = this.net.allocPort(this.net.tcp);
-      this.net.tcp.set(port, this);
+      this.net.tcp.add(port, this);
       this.local = { ...this.defaultLocal(), port };
       this.state = 'bound';
     }
     if (this.state !== 'bound' && this.state !== 'listening') throw new KError(E.INVAL);
     this.backlogLimit = Math.max(1, Math.min(backlog || 1, 4096));
     if (this.state !== 'listening') {
+      const port = this.domain !== A.AF_UNIX ? (this.local?.port ?? 0) : 0;
+      if (port) this.net.tcp.checkListen(port, this);
+      const first = port !== 0 && !this.net.tcp.hasListener(port);
       this.state = 'listening';
-      if (this.domain !== A.AF_UNIX && this.local?.port) this.net.host.listening(this.local.port, true);
+      if (first) this.net.host.listening(port, true);
     }
   }
 
@@ -204,6 +270,8 @@ export class Socket extends File {
   enqueue(client: Socket): boolean {
     if (this.state !== 'listening' || this.backlog.length >= this.backlogLimit) return false;
     const server = new Socket(this.net, this.domain, this.type, this.protocol, 0);
+    // Like Linux, the new connection starts with the listener's options.
+    for (const [k, v] of this.options) server.options.set(k, v);
     server.local = this.local;
     server.remote = client.local ?? client.defaultLocal();
     server.connectTo(client);
@@ -223,9 +291,10 @@ export class Socket extends File {
 
   async accept(task: Task | null): Promise<Socket> {
     if (this.state !== 'listening') throw new KError(E.INVAL);
+    const deadline = this.deadline(A.SO_RCVTIMEO);
     while (this.backlog.length === 0) {
       if (this.nonblock) throw new KError(E.AGAIN);
-      await sleepOn(task, this.acceptWait);
+      await this.block(task, this.acceptWait, deadline);
       if (this.state !== 'listening') throw new KError(E.INVAL);
     }
     return this.backlog.shift() as Socket;
@@ -271,10 +340,10 @@ export class Socket extends File {
     } else {
       if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
       if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
-      listener = this.net.tcp.get(addr.port ?? 0);
       if (!this.local) {
         this.local = { family: this.domain, addr: '127.0.0.1', port: this.net.allocPort(this.net.tcp) };
       }
+      listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0);
     }
     if (!listener || !listener.enqueue(this)) throw new KError(E.CONNREFUSED);
   }
@@ -341,7 +410,7 @@ export class Socket extends File {
       } else if (out.phase === 'closed') {
         // Failed: the socket can try again.
         this.out = null;
-        this.state = this.local?.port && this.net.tcp.get(this.local.port) === this ? 'bound' : 'new';
+        this.state = this.local?.port && this.net.tcp.holds(this.local.port, this) ? 'bound' : 'new';
         this.remote = null;
       }
     }
@@ -356,43 +425,71 @@ export class Socket extends File {
 
   // --- data ----------------------------------------------------------------------
 
-  async recv(task: Task | null, len: number, flags: number): Promise<{ data: Uint8Array; from: SockAddr | null }> {
+  async recv(task: Task | null, len: number, flags: number): Promise<Received> {
     const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    const peek = (flags & A.MSG_PEEK) !== 0;
+    const deadline = this.deadline(A.SO_RCVTIMEO);
     if (!this.isStream) {
       while (this.datagrams.length === 0) {
         if (dontWait) throw new KError(E.AGAIN);
-        await sleepOn(task, this.rx.readWait);
+        await this.block(task, this.rx.readWait, deadline);
       }
-      const d = flags & A.MSG_PEEK ? this.datagrams[0] : (this.datagrams.shift() as (typeof this.datagrams)[0]);
-      if (!(flags & A.MSG_PEEK)) {
+      const d = peek ? this.datagrams[0] : (this.datagrams.shift() as Datagram);
+      if (!peek) {
         this.datagramBytes -= d.data.byteLength;
         this.rx.writeWait.wake();
       }
-      return { data: d.data.subarray(0, len), from: d.from };
+      return { data: d.data.subarray(0, len), from: d.from, anc: d.anc, truncated: d.data.byteLength > len };
     }
     if (this.state !== 'connected' && this.state !== 'closed' && this.state !== 'connecting') {
       throw new KError(this.takeError() || E.NOTCONN);
     }
     const rx = this.rx;
-    if (len === 0) return { data: EMPTY, from: null };
+    if (len === 0) return { data: EMPTY, from: null, anc: null };
     while (rx.available === 0) {
       // A reset connection reports its error once, then reads EOF.
       if (this.soError) throw new KError(this.takeError());
-      if (rx.writers === 0) return { data: EMPTY, from: null };
+      if (rx.writers === 0) return { data: EMPTY, from: null, anc: null };
       if (dontWait) throw new KError(E.AGAIN);
-      await sleepOn(task, rx.readWait);
+      await this.block(task, rx.readWait, deadline);
     }
-    if (flags & A.MSG_PEEK) return { data: rx.peek(len), from: null };
-    const data = rx.take(len);
+    // A read that reaches data sent with descriptors or credentials gets
+    // them, and stops at the end of that data (as Linux stops after the
+    // message that carried them).
+    let n = Math.min(len, rx.available);
+    let anc: Ancillary | null = null;
+    const mark = this.marks[0];
+    if (mark && mark.at < this.rxOut + n) {
+      n = Math.min(n, mark.end - this.rxOut);
+      anc = mark.anc;
+      if (!peek) this.marks.shift();
+    }
+    if (peek) return { data: rx.peek(n), from: null, anc };
+    const data = rx.take(n);
+    this.rxOut += n;
     rx.writeWait.wake();
     this.out?.consumed(data.byteLength);
-    return { data, from: null };
+    return { data, from: null, anc };
   }
 
-  async send(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null): Promise<number> {
+  /**
+   * Sends `data`; on a UNIX-domain socket with `anc`, the descriptors and
+   * credentials of SCM_RIGHTS and SCM_CREDENTIALS (scm.ts), which go back
+   * to the sender unless a socket queued them.
+   */
+  async send(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null, anc: Ancillary | null = null): Promise<number> {
+    if (!anc) return this.sendData(task, data, flags, to, null);
+    try {
+      return await this.sendData(task, data, flags, to, anc);
+    } finally {
+      if (!anc.queued) this.net.scm.drop(anc);
+    }
+  }
+
+  private async sendData(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null, anc: Ancillary | null): Promise<number> {
     if (!this.isStream) {
-      if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to);
-      return this.sendDatagram(data, to);
+      if (this.domain === A.AF_UNIX && !this.peer) return this.sendUnixDatagram(task, data, flags, to, anc);
+      return this.sendDatagram(task, data, to, anc);
     }
     const peer = this.peer;
     const broken = (): KError => {
@@ -407,10 +504,15 @@ export class Socket extends File {
       throw this.state === 'closed' || this.shutWrite ? broken() : new KError(E.NOTCONN);
     }
     if (this.shutWrite) throw broken();
+    // A connection the peer reset (SO_LINGER) says so once, then EPIPE.
+    if (this.soError) throw new KError(this.takeError());
+    anc = this.withCred(task, peer, anc);
     const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    const deadline = this.deadline(A.SO_SNDTIMEO);
     const total = data.byteLength;
     let written = 0;
     let own: Uint8Array | null = null;
+    let mark: Mark | null = null;
     for (;;) {
       const prx = peer.rx;
       if (prx.readers === 0) {
@@ -420,6 +522,7 @@ export class Socket extends File {
       const n = prx.put((own ?? data).subarray(written));
       if (n > 0) {
         written += n;
+        mark = peer.queued(n, anc, mark);
         prx.readWait.wake();
       }
       if (written === total) return written;
@@ -430,7 +533,7 @@ export class Socket extends File {
       // The caller's buffer is only valid until we sleep: keep a copy.
       if (!own) own = data.slice();
       try {
-        await sleepOn(task, prx.writeWait);
+        await this.block(task, prx.writeWait, deadline);
       } catch (err) {
         if (written > 0) return written;
         throw err;
@@ -438,9 +541,34 @@ export class Socket extends File {
     }
   }
 
+  /** Counts `n` bytes a sender queued in `rx`, marked when they came with `anc` (`mark`: that send's so far). */
+  private queued(n: number, anc: Ancillary | null, mark: Mark | null): Mark | null {
+    if (anc) {
+      if (!mark) {
+        mark = { at: this.rxIn, end: this.rxIn, anc };
+        this.marks.push(mark);
+        anc.queued = true;
+      }
+      // Bytes that another writer slipped in between do not join it.
+      if (mark.end === this.rxIn) mark.end += n;
+    }
+    this.rxIn += n;
+    return mark;
+  }
+
+  /** Adds the sender's credentials when either end of a UNIX-domain socket asked for them (SO_PASSCRED). */
+  private withCred(task: Task | null, target: Socket, anc: Ancillary | null): Ancillary | null {
+    if (this.domain !== A.AF_UNIX || !task || anc?.cred || !(this.passCred || target.passCred)) return anc;
+    const cred = credOf(task);
+    if (!anc) return { files: [], cred, uid: 0, queued: false };
+    anc.cred = cred;
+    return anc;
+  }
+
   /** Sends on a connection outside the box: as much as the backend takes, waiting for room. */
   private async sendOutside(task: Task | null, out: Outbound, data: Uint8Array, flags: number, broken: () => KError): Promise<number> {
     const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    const deadline = this.deadline(A.SO_SNDTIMEO);
     const total = data.byteLength;
     let written = 0;
     let own: Uint8Array | null = null;
@@ -461,7 +589,7 @@ export class Socket extends File {
       // The caller's buffer is only valid until we sleep: keep a copy.
       if (!own) own = data.slice();
       try {
-        await sleepOn(task, this.changeWait);
+        await this.block(task, this.changeWait, deadline);
       } catch (err) {
         if (written > 0) return written;
         throw err;
@@ -483,11 +611,18 @@ export class Socket extends File {
   }
 
   /** Queues a datagram on another UNIX-domain socket; waits while its queue is full. */
-  private async sendUnixDatagram(task: Task | null, data: Uint8Array, flags: number, to: SockAddr | null): Promise<number> {
+  private async sendUnixDatagram(
+    task: Task | null,
+    data: Uint8Array,
+    flags: number,
+    to: SockAddr | null,
+    anc: Ancillary | null,
+  ): Promise<number> {
     const target = to ? this.unixTarget(task, to) : this.dgramPeer;
     if (!target) throw new KError(E.NOTCONN);
     if (data.byteLength > RX_CAPACITY) throw new KError(E.MSGSIZE);
     const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    const deadline = this.deadline(A.SO_SNDTIMEO);
     let own: Uint8Array | null = null;
     for (;;) {
       if (target.state === 'closed') throw new KError(E.CONNREFUSED);
@@ -495,23 +630,18 @@ export class Socket extends File {
       if (dontWait) throw new KError(E.AGAIN);
       // The caller's buffer is only valid until we sleep: keep a copy.
       if (!own) own = data.slice();
-      await sleepOn(task, target.rx.writeWait);
+      await this.block(task, target.rx.writeWait, deadline);
     }
-    const copy = own ?? data.slice();
-    target.datagrams.push({ data: copy, from: this.local });
-    target.datagramBytes += copy.byteLength;
-    target.rx.readWait.wake();
-    return copy.byteLength;
+    target.queueDatagram(own ?? data.slice(), this.local, this.withCred(task, target, anc));
+    return data.byteLength;
   }
 
-  private sendDatagram(data: Uint8Array, to: SockAddr | null): number {
+  private sendDatagram(task: Task | null, data: Uint8Array, to: SockAddr | null, anc: Ancillary | null): number {
     if (this.peer) {
       // A datagram socketpair: deliver straight to the other end.
       const peer = this.peer;
       if (peer.state === 'closed') throw new KError(E.CONNREFUSED);
-      peer.datagrams.push({ data: data.slice(), from: this.local });
-      peer.datagramBytes += data.byteLength;
-      peer.rx.readWait.wake();
+      peer.queueDatagram(data.slice(), this.local, this.withCred(task, peer, anc));
       return data.byteLength;
     }
     const dest = to ?? this.remote;
@@ -527,14 +657,21 @@ export class Socket extends File {
       throw new KError(E.NETUNREACH);
     }
     // Like real UDP, a datagram to a port nobody listens on vanishes.
-    this.net.udp.get(dest.port ?? 0)?.deliverDatagram(data.slice(), this.local);
+    this.net.udp.receiver(dest.port ?? 0, this.local?.port ?? 0)?.deliverDatagram(data.slice(), this.local);
     return data.byteLength;
+  }
+
+  private queueDatagram(data: Uint8Array, from: SockAddr | null, anc: Ancillary | null): void {
+    this.datagrams.push({ data, from, anc });
+    if (anc) anc.queued = true;
+    this.datagramBytes += data.byteLength;
+    this.rx.readWait.wake();
   }
 
   /** Gives an unbound UDP socket a port, and the address it sends from to `dest`. */
   private bindEphemeralUdp(dest: SockAddr): void {
     const port = this.net.allocPort(this.net.udp);
-    this.net.udp.set(port, this);
+    this.net.udp.add(port, this);
     const addr = this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:1' : isLocalAddress(dest) ? '127.0.0.1' : BOX_ADDRESS;
     this.local = { family: this.domain, addr, port };
     if (this.state === 'new') this.state = 'bound';
@@ -543,13 +680,14 @@ export class Socket extends File {
   /** Queues a datagram that arrived for this socket; like real UDP, it is dropped when the queue is full. */
   deliverDatagram(data: Uint8Array, from: SockAddr | null): void {
     if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE) return;
-    this.datagrams.push({ data, from });
-    this.datagramBytes += data.byteLength;
-    this.rx.readWait.wake();
+    this.queueDatagram(data, from, null);
   }
 
-  read(task: Task | null, len: number): Promise<Uint8Array> {
-    return this.recv(task, len, 0).then((r) => r.data);
+  async read(task: Task | null, len: number): Promise<Uint8Array> {
+    const r = await this.recv(task, len, 0);
+    // read() has no room for control data: descriptors that came along are closed.
+    if (r.anc) this.net.scm.drop(r.anc);
+    return r.data;
   }
 
   write(task: Task | null, data: Uint8Array): Promise<number> {
@@ -584,11 +722,18 @@ export class Socket extends File {
 
   // --- options and names -----------------------------------------------------------
 
-  setOption(level: number, name: number, value: number): void {
+  /**
+   * Stores an option: a number, except SO_LINGER ({ onoff, linger }).
+   * SO_REUSEADDR and SO_REUSEPORT matter to bind() and listen() (ports.ts),
+   * SO_LINGER with a zero time makes close() reset the connection,
+   * SO_RCVTIMEO and SO_SNDTIMEO (ms) bound blocking calls, SO_PASSCRED adds
+   * the sender's credentials to what is received.
+   */
+  setOption(level: number, name: number, value: KValue): void {
     this.options.set(level * 65536 + name, value);
   }
 
-  getOption(level: number, name: number): number {
+  getOption(level: number, name: number): KValue {
     if (level === A.SOL_SOCKET) {
       switch (name) {
         case A.SO_ERROR:
@@ -602,6 +747,8 @@ export class Socket extends File {
         case A.SO_SNDBUF:
         case A.SO_RCVBUF:
           return RX_CAPACITY;
+        case A.SO_LINGER:
+          return this.options.get(level * 65536 + name) ?? { onoff: 0, linger: 0 };
         default:
           break;
       }
@@ -609,6 +756,11 @@ export class Socket extends File {
     return this.options.get(level * 65536 + name) ?? 0;
   }
 
+  /** close() resets the connection instead of closing it: SO_LINGER with a zero time. */
+  private get lingerReset(): boolean {
+    const l = this.options.get(A.SOL_SOCKET * 65536 + A.SO_LINGER) as { onoff: number; linger: number } | undefined;
+    return !!l && l.onoff !== 0 && l.linger === 0;
+  }
   /** Bytes received and not yet read (rx_queue in /proc/net). */
   queuedBytes(): number {
     return this.isStream ? this.rx.available : this.datagramBytes;
@@ -664,34 +816,63 @@ export class Socket extends File {
     return q;
   }
 
+  /** The messages queued here that carry descriptors or credentials (scm.ts). */
+  queuedAncillary(): Ancillary[] {
+    const all = this.marks.map((m) => m.anc);
+    for (const d of this.datagrams) if (d.anc) all.push(d.anc);
+    return all;
+  }
+
+  /** Drops what queued messages carry; their bytes stay. */
+  dropAncillary(): void {
+    for (const anc of this.queuedAncillary()) this.net.scm.drop(anc);
+    this.marks = [];
+    for (const d of this.datagrams) d.anc = null;
+  }
+
+  unref(): void {
+    super.unref();
+    // Only messages in flight still refer to it: it may be in a cycle that no one can receive.
+    if (this.inflight > 0 && this.refs === this.inflight) this.net.scm.collect(this.net.sockets);
+  }
+
   protected release(): void {
     this.net.sockets.delete(this);
     const wasListening = this.state === 'listening';
     const stream = this.isStream;
+    const reset = stream && this.state === 'connected' && (this.abort || this.lingerReset);
     this.state = 'closed';
     if (this.domain === A.AF_UNIX) {
       if (this.unixPath?.startsWith('\0')) this.net.abstractUnix.delete(this.unixPath);
     } else if (this.local?.port) {
+      const port = this.local.port;
       const table = stream ? this.net.tcp : this.net.udp;
-      if (table.get(this.local.port) === this) {
-        table.delete(this.local.port);
-        if (wasListening) this.net.host.listening(this.local.port, false);
-      }
+      if (table.remove(port, this) && wasListening && !table.hasListener(port)) this.net.host.listening(port, false);
     }
     // Connections nobody accepted are reset.
-    for (const pending of this.backlog) pending.release();
+    for (const pending of this.backlog) {
+      pending.abort = true;
+      pending.release();
+    }
     this.backlog = [];
     this.acceptWait.wake();
-    // Tell the peer we are gone: it reads EOF and its writes fail.
+    // Descriptors in flight to us are closed.
+    this.dropAncillary();
+    // Tell the peer we are gone: it reads EOF and its writes fail; after a
+    // reset, it first reads ECONNRESET.
     this.rx.readers = 0;
     this.rx.writeWait.wake();
+    if (reset) {
+      if (this.out) this.out.reset();
+      else if (this.peer) this.peer.soError = E.CONNRESET;
+      this.out = null;
+    }
     this.closeWriteSide();
     // A connection outside the box still sends what it holds, then closes.
     this.out?.close();
     this.out = null;
     this.changeWait.wake();
   }
-
   /** Closes a socket that is not owned by any fd table (host-side use). */
   closeFromHost(): void {
     this.unref();

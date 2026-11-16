@@ -179,6 +179,8 @@ tar -xzf "$sqlite.tar.gz" -C "$src"
 
 # CPython. Answers for the checks configure cannot run when cross-compiling,
 # and no dlopen: every module is built in (wasm32 builds them statically).
+# sem_getvalue() works (named semaphores are the kernel's, with the patched
+# libc): without it multiprocessing's Queue.qsize() raises NotImplementedError.
 #
 # The C stack: Python checks its depth against the size it assumes, which
 # defaults to 4 MB where wali-cc's main stack is 1 MiB; tell it 1 MiB, and
@@ -196,6 +198,7 @@ ac_cv_file__dev_ptmx=yes
 ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
 ac_cv_func_dlopen=no
+ac_cv_broken_sem_getvalue=no
 EOF
 set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
   --disable-shared --without-static-libpython --disable-test-modules --with-ensurepip=install \

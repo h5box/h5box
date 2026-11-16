@@ -6,10 +6,17 @@ import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { Kernel } from '../kernel.ts';
+import { NO_CRED, type UCred } from '../net/scm.ts';
 import { Socket, createSocketPair, type SockAddr } from '../net/socket.ts';
 import type { Task } from '../task.ts';
 
 const TYPE_MASK = 0xf;
+
+/** The control data of sendmsg(). */
+interface Control {
+  rights?: number[];
+  cred?: UCred;
+}
 
 export function installNetSyscalls(k: Kernel): void {
   const h = k.handlers;
@@ -29,6 +36,7 @@ export function installNetSyscalls(k: Kernel): void {
     const kind = type & TYPE_MASK;
     checkDomain(domain, kind);
     const s = new Socket(k.net, domain, kind, protocol, type & A.SOCK_NONBLOCK);
+    s.uid = task.proc.cred.euid;
     return task.proc.fds.alloc(s, (type & A.SOCK_CLOEXEC) !== 0);
   };
 
@@ -37,6 +45,7 @@ export function installNetSyscalls(k: Kernel): void {
     if (domain !== A.AF_UNIX) throw new KError(E.OPNOTSUPP);
     checkDomain(domain, kind);
     const [a, b] = createSocketPair(k.net, domain, kind, type & A.SOCK_NONBLOCK);
+    a.uid = b.uid = task.proc.cred.euid;
     const cloexec = (type & A.SOCK_CLOEXEC) !== 0;
     const fds = task.proc.fds;
     const fa = fds.alloc(a, cloexec);
@@ -65,13 +74,31 @@ export function installNetSyscalls(k: Kernel): void {
     return 0;
   };
 
-  h[K.sendto] = (task, fd: number, data: Uint8Array, flags: number, addr: SockAddr | null) => {
-    return sock(task, fd).send(task, data, flags, addr);
+  // sendto, and sendmsg with `control`: descriptors (SCM_RIGHTS) and
+  // credentials (SCM_CREDENTIALS), for UNIX-domain sockets only.
+  h[K.sendto] = (task, fd: number, data: Uint8Array, flags: number, addr: SockAddr | null, control: Control | null = null) => {
+    const s = sock(task, fd);
+    if (!control) return s.send(task, data, flags, addr);
+    if (s.domain !== A.AF_UNIX) throw new KError(E.INVAL);
+    return s.send(task, data, flags, addr, k.net.scm.attach(task, control.rights ?? [], control.cred ?? null));
   };
 
-  h[K.recvfrom] = async (task, fd: number, len: number, flags: number) => {
-    const r = await sock(task, fd).recv(task, Math.min(len >>> 0, MAX_IO_BYTES), flags);
-    return { data: r.data, addr: r.from as unknown as KValue };
+  // recvfrom, and recvmsg with room for `maxFds` descriptors (-1: no control
+  // buffer). Descriptors that came along are installed, the rest closed
+  // (`ctrunc`); `cred` is there when the socket has SO_PASSCRED.
+  h[K.recvfrom] = async (task, fd: number, len: number, flags: number, maxFds = -1) => {
+    const s = sock(task, fd);
+    const r = await s.recv(task, Math.min(len >>> 0, MAX_IO_BYTES), flags);
+    const out: { [key: string]: KValue } = { data: r.data, addr: r.from as unknown as KValue };
+    if (r.truncated) out.truncated = true;
+    if (r.anc && r.anc.files.length > 0) {
+      const cloexec = (flags & A.MSG_CMSG_CLOEXEC) !== 0;
+      const got = k.net.scm.deliver(r.anc, task.proc.fds, maxFds, cloexec, (flags & A.MSG_PEEK) !== 0);
+      out.rights = got.fds;
+      if (got.truncated) out.ctrunc = true;
+    }
+    if (s.passCred) out.cred = { ...(r.anc?.cred ?? NO_CRED) };
+    return out;
   };
 
   h[K.shutdown] = (task, fd: number, how: number) => {
@@ -79,7 +106,7 @@ export function installNetSyscalls(k: Kernel): void {
     return 0;
   };
 
-  h[K.setsockopt] = (task, fd: number, level: number, name: number, value: number) => {
+  h[K.setsockopt] = (task, fd: number, level: number, name: number, value: KValue) => {
     sock(task, fd).setOption(level, name, value);
     return 0;
   };
