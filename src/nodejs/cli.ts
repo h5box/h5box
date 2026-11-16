@@ -20,6 +20,8 @@ function defaults(): Record<string, unknown> {
     '--conditions': [],
     '--disable-warning': [],
     '--dns-result-order': '',
+    // A string, as in Node: util.parseArgs() tells -e from a script by its length.
+    '--eval': '',
     '--env-file': [],
     '--env-file-if-exists': [],
     '--experimental-default-type': '',

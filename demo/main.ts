@@ -66,6 +66,8 @@ async function loginShell(box: H5Box, busybox: boolean): Promise<[string, string
 function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
   const rows = new Map<number, HTMLElement>();
   const shares = new Map<number, PortalShare>();
+  /** The port the preview shows. */
+  let shown = -1;
   const update = (): void => {
     portalsEmptyEl.hidden = rows.size > 0;
     previewEl.hidden = rows.size === 0;
@@ -84,13 +86,20 @@ function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
     rows.set(port, row);
     portalsEl.append(row);
     previewEl.src = url;
+    shown = port;
     update();
   });
   box.onPortalClosed((port) => {
     rows.get(port)?.remove();
     rows.delete(port);
     shares.get(port)?.close();
-    if (rows.size === 0) previewEl.removeAttribute('src');
+    if (port === shown) {
+      // Not the page of a server that stopped (a dev server's client would keep asking it): the newest one left.
+      const next = [...rows.values()].at(-1)?.querySelector('a');
+      if (next) previewEl.src = next.href;
+      else previewEl.removeAttribute('src');
+      shown = next ? Number(next.dataset.port) : -1;
+    }
     update();
   });
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs Node.js's own tests (test/parallel of the release the runtime is built
-// from) with the experimental runtime in a box, and reports pass rates per
-// area. This is evidence for how far the runtime is, not a suite that must
+// from, and test/wasi) with the experimental runtime in a box, and reports
+// pass rates per area. This is evidence for how far the runtime is, not a suite that must
 // pass: see docs/architecture.md, "Node.js（原型）".
 //
 // Usage: node tools/nodejs/run-node-tests.mjs [--areas fs,path,...] [--jobs 2]
@@ -18,8 +18,10 @@ import { NODE_VERSION, sourceTree } from './build.mjs';
 
 const AREAS = [
   'fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module',
-  'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster',
+  'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster', 'wasi',
 ];
+/** Areas whose tests are a directory of their own (all of test/<area>) rather than test/parallel/test-<area>-*. */
+const DIRECTORY_AREAS = new Set(['wasi']);
 const BOX_ROOT = '/node';
 
 const args = process.argv.slice(2);
@@ -55,19 +57,24 @@ if (!hasNode()) {
 }
 const tree = await sourceTree(opt('--tarball'), 'tests');
 
-/** The area a test belongs to (test-<area>-*.js or test-<area>.js), or null. */
+/** The area a test of test/parallel belongs to (test-<area>-*.js or test-<area>.js), or null. */
 function areaOf(file) {
-  return areas.find((a) => file === `test-${a}.js` || file.startsWith(`test-${a}-`)) ?? null;
+  return areas.find((a) => !DIRECTORY_AREAS.has(a) && (file === `test-${a}.js` || file.startsWith(`test-${a}-`))) ?? null;
 }
 
-const selected = fs
-  .readdirSync(path.join(tree, 'test/parallel'))
-  .filter((f) => f.endsWith('.js') && areaOf(f) && (!filter || filter.test(f)));
-const tests = selected.filter((f) => !TOO_BIG.has(f)).sort();
+/** Tests as paths under test/: test/parallel's of the chosen areas, then every test of the chosen directory areas. */
+const selected = [
+  ...fs.readdirSync(path.join(tree, 'test/parallel')).filter((f) => f.endsWith('.js') && areaOf(f)).map((f) => `parallel/${f}`),
+  ...areas.filter((a) => DIRECTORY_AREAS.has(a)).flatMap((a) =>
+    fs.readdirSync(path.join(tree, 'test', a)).filter((f) => /^test-.*\.js$/.test(f)).map((f) => `${a}/${f}`)),
+].filter((f) => !filter || filter.test(f));
+const tests = selected.filter((f) => !TOO_BIG.has(path.basename(f))).sort();
+/** The area of a test (a path under test/). */
+const testArea = (test) => (test.startsWith('parallel/') ? areaOf(path.basename(test)) : test.split('/')[0]);
 
 /** The flags a test asks for in a `// Flags:` comment, as test/common reads them. */
 function flagsOf(file) {
-  const head = fs.readFileSync(path.join(tree, 'test/parallel', file), 'utf8').slice(0, 1500);
+  const head = fs.readFileSync(path.join(tree, 'test', file), 'utf8').slice(0, 1500);
   const m = /\/\/ Flags:\s+(--.*)/.exec(head);
   return m ? m[1].trim().split(/\s+/) : [];
 }
@@ -76,7 +83,7 @@ function flagsOf(file) {
 async function testBox() {
   const kernel = { workerPool: jobs, jsExecutables: true, memoryLimitMb };
   const t = hasApp('busybox') ? await bootRootfs({ kernel }) : boot({ kernel });
-  for (const dir of ['test/common', 'test/fixtures', 'test/parallel']) {
+  for (const dir of ['test/common', 'test/fixtures', 'test/parallel', ...areas.filter((a) => DIRECTORY_AREAS.has(a)).map((a) => `test/${a}`)]) {
     installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);
   }
   for (let i = 0; i < jobs; i++) t.kernel.mkdirp(`/tmp/node-test-${i}`);
@@ -94,7 +101,7 @@ async function worker(slot) {
     const t0 = Date.now();
     const r = await runTest(t.kernel, {
       path: '/usr/bin/node',
-      argv: ['node', ...flagsOf(file), `test/parallel/${file}`],
+      argv: ['node', ...flagsOf(file), `test/${file}`],
       env: {
         HOME: '/root',
         PATH: '/usr/bin:/bin',
@@ -108,7 +115,7 @@ async function worker(slot) {
     const skipped = /^1\.\.0 # Skipped/m.test(r.stdout);
     const status = skipped ? 'skip' : r.code === 0 ? 'pass' : 'fail';
     const reason = status === 'fail' ? failureReason(r, Date.now() - t0) : '';
-    results.push({ file, area: areaOf(file), status, reason, ms: Date.now() - t0 });
+    results.push({ file, area: testArea(file), status, reason, ms: Date.now() - t0 });
     if (verbose || status === 'fail') console.log(`${status.padEnd(4)} ${file} ${reason}${verbose ? ` (${Date.now() - t0} ms, rss ${(process.memoryUsage().rss / 2 ** 20).toFixed(0)} MiB)` : ''}`);
     if (process.env.SHOW_STDERR && status === 'fail') console.log(r.stderr);
   }
@@ -159,7 +166,7 @@ for (const r of results) {
     s.reasons.set(key, (s.reasons.get(key) ?? 0) + 1);
   }
 }
-console.log(`\nNode.js v${NODE_VERSION} test/parallel in a box: ${results.length} tests (and ${selected.length - tests.length} too big to try) in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+console.log(`\nNode.js v${NODE_VERSION} tests in a box: ${results.length} tests (and ${selected.length - tests.length} too big to try) in ${((Date.now() - started) / 1000).toFixed(0)} s`);
 console.log('area           pass  fail  skip  pass rate (of run, excluding skips)');
 let total = { pass: 0, fail: 0, skip: 0 };
 for (const area of areas) {

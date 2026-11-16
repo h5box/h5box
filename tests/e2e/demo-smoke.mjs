@@ -4,7 +4,8 @@
 // Not part of `npm run test:e2e`: it needs the internet, a gateway and an image
 // with the optional programs (BusyBox, curl, git, Python, Node.js with its
 // native library, npm). Run it by hand after changes to a network protocol, on
-// a machine without TLS interception.
+// a machine without TLS interception. Last: a Vite project from the real
+// registry, its dev server in the preview with a hot update, and a build.
 //
 // Usage: NET=ws://localhost:8090/<token>/ node tests/e2e/demo-smoke.mjs [page|frame]
 //   NET       the Wisp gateway (gateway/), token included
@@ -145,6 +146,75 @@ async function check(browser, mode) {
     }
   })(), 'preview').catch(String);
   report("the page's preview shows the server's page", preview === true, t0, preview);
+
+  // Vite 8 as `npm create vite` sets it up: npm picks rolldown's WebAssembly binding (process.arch is
+  // wasm32), the dev server's page shows in the preview, an edited stylesheet updates it without a reload.
+  t0 = Date.now();
+  const created = await within(
+    300000,
+    sh('rm -rf app && npm create --yes vite@latest app -- --template vanilla --no-interactive >/dev/null 2>&1; cd app && npm install --no-audit --no-fund --loglevel=error 2>&1 && ls node_modules/@rolldown'),
+    'create-vite',
+  ).catch((err) => ({ code: -1, out: String(err) }));
+  report('npm create vite, npm install (rolldown for wasm32)', /binding-wasm32-wasi/.test(created.out), t0, `exit ${created.code}: ${created.out}`);
+  t0 = Date.now();
+  const dev = await within(
+    120000,
+    p.evaluate(async () => {
+      window.viteOut = '';
+      const add = (d) => (window.viteOut += new TextDecoder().decode(d));
+      window.viteProc = window.h5box.run('/bin/sh', ['-c', 'exec npm run dev -- --port 5173'], { cwd: '/root/smoke/app', onStdout: add, onStderr: add });
+      for (let i = 0; i < 4000 && !/ready in/.test(window.viteOut); i++) await new Promise((r) => setTimeout(r, 25));
+      return window.viteOut;
+    }),
+    'vite dev',
+  ).catch(String);
+  report('vite dev server starts', /ready in/.test(dev), t0, dev);
+  t0 = Date.now();
+  const viteFrame = await within(60000, (async () => {
+    for (;;) {
+      for (const f of p.frames()) {
+        if ((await f.title().catch(() => '')) === 'app' && (await f.textContent('#app h1').catch(() => null)) === 'Get started') return f;
+      }
+      await p.waitForTimeout(100);
+    }
+  })(), 'vite preview').catch(String);
+  report("the preview shows Vite's page", typeof viteFrame === 'object', t0, viteFrame);
+  if (typeof viteFrame === 'object') {
+    t0 = Date.now();
+    const hot = await within(30000, (async () => {
+      await viteFrame.evaluate(() => (window.notReloaded = true));
+      await p.evaluate(async () => {
+        const css = await window.h5box.readFile('/root/smoke/app/src/style.css', 'utf-8');
+        await window.h5box.writeFile('/root/smoke/app/src/style.css', `${css}\n#app h1 { color: rgb(1, 2, 3); }\n`);
+      });
+      await viteFrame.waitForFunction(() => getComputedStyle(document.querySelector('#app h1')).color === 'rgb(1, 2, 3)', null, { timeout: 20000 });
+      return viteFrame.evaluate(() => window.notReloaded === true);
+    })(), 'hot update').catch(String);
+    report('an edited stylesheet updates the preview without a reload', hot === true, t0, hot);
+  }
+  t0 = Date.now();
+  // Vite's client in the preview may ask the stopped server once before the preview moves on (a 502).
+  const beforeStop = errors.length;
+  const stopped = await within(30000, p.evaluate(async () => {
+    await window.viteProc.kill();
+    await window.viteProc.exited;
+    for (let i = 0; i < 400 && document.querySelector('#portals a[data-port="5173"]'); i++) await new Promise((r) => setTimeout(r, 25));
+    return !document.querySelector('#portals a[data-port="5173"]');
+  }), 'vite stop').catch(String);
+  report('the portal goes when the dev server stops', stopped === true, t0, stopped);
+  await p.waitForTimeout(2000);
+  for (let i = errors.length - 1; i >= beforeStop; i--) if (/status of 502/.test(errors[i])) errors.splice(i, 1);
+  if (mode === 'page') {
+    // lightningcss (Vite's CSS minifier) has no WebAssembly build npm would pick: its separate Wasm package stands in
+    // (npm applies a new override to a fresh install only).
+    t0 = Date.now();
+    const built = await within(
+      300000,
+      sh('cd app && npm pkg set overrides.lightningcss=npm:lightningcss-wasm@^1.33.0 && rm -rf node_modules package-lock.json && npm install --no-audit --no-fund --loglevel=error 2>&1 && npm run build 2>&1 | tail -6'),
+      'vite build',
+    ).catch((err) => ({ code: -1, out: String(err) }));
+    report('vite build (lightningcss-wasm in place of lightningcss)', /✓ built in/.test(built.out), t0, `exit ${built.code}: ${built.out}`);
+  }
   report('nothing in the console', errors.length === 0, Date.now(), errors.map((e) => e.slice(0, 300)).join('\n'));
   await p.context().close();
   return failed;

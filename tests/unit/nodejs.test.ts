@@ -6,10 +6,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import v8 from 'node:v8';
 import { createBufferBinding, createStringDecoderBinding, decodeBytes, encodeString } from '../../src/nodejs/bindings/buffer.ts';
+import { ipv6Bytes } from '../../src/nodejs/bindings/cares.ts';
 import { parseEnv } from '../../src/nodejs/bindings/core.ts';
 import { cjsExports } from '../../src/nodejs/bindings/modules.ts';
 import { ValueDeserializer, ValueSerializer } from '../../src/nodejs/bindings/serdes.ts';
 import { createUrlBinding } from '../../src/nodejs/bindings/url.ts';
+import { normalizePath } from '../../src/nodejs/bindings/wasi.ts';
 import { parseCommandLine } from '../../src/nodejs/cli.ts';
 import type { Runtime } from '../../src/nodejs/runtime.ts';
 import { errmessage, errname } from '../../src/nodejs/uv.ts';
@@ -193,5 +195,39 @@ describe('Node.js runtime: V8 serialization format', () => {
     assert.throws(() => ours(() => 1), /could not be cloned/);
     assert.throws(() => ours(Symbol('s')), /Symbol\(s\) could not be cloned/);
     assert.throws(() => ours(Promise.resolve()), /#<Promise> could not be cloned/);
+  });
+});
+
+describe('Node.js runtime: WASI paths and IPv6 addresses', () => {
+  it('normalizes paths as uvwasi does (".." of a relative path stays)', () => {
+    const cases: [string, string][] = [
+      ['/sandbox/../outside.txt', '/outside.txt'],
+      ['/sandbox/./a//b/', '/sandbox/a/b/'],
+      ['/sandbox/subdir/..', '/sandbox'],
+      ['/..', '/'],
+      ['/', '/'],
+      ['', '.'],
+      ['.', '.'],
+      ['a/./b/../c', 'a/c'],
+      ['a/../..', '..'],
+      ['../../x', '../../x'],
+      ['../a/../b/', '../b/'],
+    ];
+    for (const [path, want] of cases) assert.equal(normalizePath(path), want, path);
+  });
+
+  it('reads IPv6 addresses as inet_pton does (convertIpv6StringToBuffer)', () => {
+    // The URL parser canonicalizes IPv6 hosts: compare the groups it gives.
+    const groups = (bytes: Uint8Array) => Array.from({ length: 8 }, (_, i) => ((bytes[2 * i] << 8) | bytes[2 * i + 1]).toString(16));
+    for (const ip of ['::1', '::', 'fe80::1', '2001:db8::8a2e:370:7334', '1:2:3:4:5:6:7:8', '::ffff:127.0.0.1', '64:ff9b::192.0.2.33', '1::']) {
+      const bytes = ipv6Bytes(ip);
+      assert.ok(bytes, ip);
+      assert.equal(new URL(`http://[${groups(bytes).join(':')}]/`).hostname, new URL(`http://[${ip}]/`).hostname, ip);
+    }
+    for (const bad of ['1:2:3:4:5:6:7:8:9', '1::2::3', ':::', 'g::1', '1.2.3.4', '1.2.3.4::', '12345::1', '1:2:3:4:5:6:7']) assert.equal(ipv6Bytes(bad), null, bad);
+  });
+
+  it('gives --eval a string default: util.parseArgs() tells -e from a script by its length', () => {
+    assert.equal(parseCommandLine(['node', 'app.js'], []).options['--eval'], '');
   });
 });

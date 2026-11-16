@@ -26,6 +26,38 @@ function isIPv6(s: string): boolean {
   return s.includes(':') && /^[0-9a-fA-F:.]+$/.test(s);
 }
 
+/** inet_pton(AF_INET6): the 16 bytes of an IPv6 address (with "::" and a dotted IPv4 tail), or null. */
+export function ipv6Bytes(ip: string): Uint8Array | null {
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const groups = (part: string, last: boolean): number[] | null => {
+    if (part === '') return [];
+    const out: number[] = [];
+    const items = part.split(':');
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (last && i === items.length - 1 && IPV4.test(item)) {
+        const [a, b, c, d] = item.split('.').map(Number);
+        out.push((a << 8) | b, (c << 8) | d);
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(item)) out.push(parseInt(item, 16));
+      else return null;
+    }
+    return out;
+  };
+  const head = groups(halves[0], halves.length === 1);
+  const tail = halves.length === 2 ? groups(halves[1], true) : [];
+  if (!head || !tail) return null;
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return null;
+  const all = [...head, ...new Array<number>(fill).fill(0), ...tail];
+  const bytes = new Uint8Array(16);
+  all.forEach((g, i) => {
+    bytes[i * 2] = g >> 8;
+    bytes[i * 2 + 1] = g & 0xff;
+  });
+  return bytes;
+}
+
 /** An A query for `name` (RFC 1035). */
 function query(name: string, id: number): Uint8Array {
   const labels = name.replace(/\.$/, '').split('.');
@@ -153,7 +185,11 @@ export function createCaresBinding(rt: Runtime): Binding {
       if (IPV4.test(ip)) return ip;
       return isIPv6(ip) ? ip.toLowerCase() : undefined;
     },
-    convertIpv6StringToBuffer: () => null,
+    convertIpv6StringToBuffer(ip: string): Uint8Array {
+      const bytes = ipv6Bytes(String(ip));
+      if (!bytes) throw new Error('Invalid IPv6 address');
+      return rt.require('buffer').Buffer.from(bytes);
+    },
     strerror: (code: number) => errname(code),
   };
 }

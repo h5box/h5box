@@ -47,6 +47,7 @@ import {
 } from './stream.ts';
 import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
 import { createUrlBinding } from './url.ts';
+import { createWasiBinding } from './wasi.ts';
 import { createWorkerBinding } from './worker.ts';
 import { createZlibBinding } from './zlib.ts';
 
@@ -128,6 +129,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     util: () => createUtilBinding(rt),
     uv: () => ({ errname, getErrorMap: errorMap, getErrorMessage: errmessage, ...uvConstants() }),
     v8: () => createV8Binding(rt),
+    wasi: () => createWasiBinding(rt),
     worker: () => createWorkerBinding(rt, messaging),
     zlib: () => createZlibBinding(rt),
     options: () => ({

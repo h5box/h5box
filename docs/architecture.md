@@ -96,6 +96,7 @@ npm run test:e2e
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
+- 跑在 box 里的第三方 npm 包（现在是 Vite 8 的项目）不入库，是测试夹具：`node tools/nodejs/fetch-fixtures.mjs` 按 `tests/fixtures/<名字>/` 的 package.json 和 package-lock.json 把它装进 `node_modules/.cache/h5box-fixtures/<名字>/`，装法与 box 里一样（`npm ci --cpu=wasm32 --os=linux`，于是装上原生包的 Wasm 版）；要访问 npm registry。缺夹具时用它的测试（`nodejs-vite.test.ts`、浏览器步骤 `60-vite`）自己跳过。
 
 ## 参考与说明
 
@@ -415,7 +416,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 ### 能做什么
 
-`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、活绑定与循环依赖、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 或 advanced 序列化的消息）、`worker_threads`（`Worker`：文件、`eval`、`workerData`、`argv`、`env`、`execArgv`、`resourceLimits`、stdio、`terminate()`、退出码与错误；`MessageChannel`/`MessagePort`：克隆、转移 ArrayBuffer 与 MessagePort、共享 SharedArrayBuffer、`receiveMessageOnPort`；`BroadcastChannel`；线程间 `Atomics.wait`/`notify`）、`v8.serialize`/`deserialize`、`structuredClone`、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip 经 pako，Brotli 经原生库，见下文“原生库与 Brotli”）、`crypto`、`tls`、`https`（见下文“TLS、HTTPS 与 crypto”）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`node:test` 能加载。
+`node script.js`、`-e`、`-p`、`-`、REPL（终端上，带 Node 26 的语法高亮）、`--version`；argv、env、cwd、退出码、`process.exit`、`process.exitCode`、未捕获异常（与 Node 相同的源码行 + 箭头 + 栈）、未处理的 Promise 拒绝；管道与终端上的 stdio；SIGINT/SIGTERM 的默认动作和空闲时的 `process.on('SIGINT')`。内置模块：`fs`（同步、回调、promises、FileHandle、`watch`（内核的 inotify）、`watchFile`）、`path`、`os`、`events`、`util`、`buffer`、`stream`、`string_decoder`、`timers`（含 `timers/promises`）、`url`、`querystring`、`assert`、`readline`、`repl`、CommonJS `require`（node_modules、package.json `main`/`exports`、JSON）、ES 模块（静态与动态 import、活绑定与循环依赖、顶层 await、`import.meta`、包的 `exports` 条件）、`child_process`（`spawn`、`exec`、`execFile`、`spawnSync`、`execSync`，PATH 查找；`fork` 与 JSON 或 advanced 序列化的消息）、`worker_threads`（`Worker`：文件、`eval`、`workerData`、`argv`、`env`、`execArgv`、`resourceLimits`、stdio、`terminate()`、退出码与错误；`MessageChannel`/`MessagePort`：克隆、转移 ArrayBuffer 与 MessagePort、共享 SharedArrayBuffer、`receiveMessageOnPort`；`BroadcastChannel`；线程间 `Atomics.wait`/`notify`）、`v8.serialize`/`deserialize`、`structuredClone`、`net`、`http`（服务器与客户端）、`fetch`、`dns.lookup`、`zlib`（deflate/inflate/gzip 经 pako，Brotli 经原生库，见下文“原生库与 Brotli”）、`crypto`、`tls`、`https`（见下文“TLS、HTTPS 与 crypto”）、`vm`（`runInThisContext`，新上下文用 `with` 近似）、`perf_hooks` 的计时、`wasi`（preview1，见下文“WASI 与 napi-rs 的 Wasm 绑定”）、`node:test` 能加载。
 
 ### 证据
 
@@ -455,7 +456,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - terser 5.51：通过，0.4 秒。prettier 3.10（ES 模块、动态加载插件）：通过，0.9 秒。
 - Rollup 4.68 的 WebAssembly 版（@rollup/wasm-node）：打包两个模块并摇树，0.5 秒。
 - esbuild 0.28 的 WebAssembly 版（esbuild-wasm，Go 编成 Wasm）：命令行从 stdin 转换 TypeScript 0.33 秒；JS API（`transform()`，以服务方式跑在经管道通信的子进程里）0.66 秒。为它把读管道的异步 `fs.read` 改成先在循环里等可读，原来同步阻塞住了整个子进程。
-- Vite 8.3（浏览器里的演示，对真实 registry）：`npm create vite@latest`（2.5 秒）和 `npm install`（20 个包，6–8 秒）通过。box 里 `process.arch` 是 `wasm32`，npm 于是自动装了打包器的 Wasm 绑定 `@rolldown/binding-wasm32-wasi`；开发服务器起不来，这个绑定（napi-rs 生成）要 `node:wasi`，还没有。这次还查出 ES 模块导入没有 `exports` 的包（靠 `main` 或 `index.js`）一律失败：`fs.legacyMainResolve` 是个空桩，已按 node_file.cc 的规则实现，测试与原生 Node 对照。
+- Vite 8.3（`npm create vite@latest -- --template vanilla` 的项目）：开发服务器、热更新和 `vite build` 都能用，见下文“WASI 与 napi-rs 的 Wasm 绑定”。box 里 `process.arch` 是 `wasm32`，npm 自动装上打包器 rolldown 的 Wasm 绑定 `@rolldown/binding-wasm32-wasi`（napi-rs 生成），它要 `node:wasi`。在演示里对真实 registry 查出、已修的：ES 模块导入没有 `exports` 的包（靠 `main` 或 `index.js`）一律失败，`fs.legacyMainResolve` 原是空桩，已按 node_file.cc 的规则实现。
 - 没试：vitest、jest。
 - 原型已测过的 npm（含从 box 里的 registry 安装）、Express 5、tsc 照常可用（集成测试与原型的记录）。
 
@@ -519,6 +520,34 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 **限制**：没有 Zstandard，而 Node 26 的 undici 在 fetch 的 Accept-Encoding 里写了 `br, gzip, deflate, zstd`：选 zstd 的服务器会让 fetch 失败（`zlib: Zstandard is not supported`）。
 
+### WASI 与 napi-rs 的 Wasm 绑定
+
+**为什么要它**：box 里 `process.arch` 是 `wasm32`，npm 安装 napi-rs 生成的原生包（rolldown、oxc 等）时，从它们的平台包里挑中 `*-wasm32-wasi`：一个按 WASI preview1 编出的 Wasm 模块，加上 napi-rs 的加载器。加载器要 `node:wasi` 的 `WASI`、`@napi-rs/wasm-runtime`（emnapi，用 JavaScript 实现 N-API）、一块共享的 `WebAssembly.Memory`（rolldown 的是 initial 16384 页、maximum 65536 页，即 1 GiB 起、上限 4 GiB 的虚拟空间，用到才占）和 `worker_threads`：每个 Wasm 线程是一个 Worker（包里的 `wasi-worker.mjs`），主线程把 Module 和 Memory 发给它，它自己建一个 `WASI` 再实例化，线程之间靠共享内存上的 `memory.atomic.wait`。Vite 8 的打包、模块转换、依赖扫描都在 rolldown 里，所以这是 Vite 8 能不能跑的关键。
+
+**WASI 绑定**（`src/nodejs/bindings/wasi.ts`）：照 Node 的 `node_wasi.cc` 和它用的 uvwasi（0.0.23）实现 `internalBinding('wasi')` 的 `WASI` 类，`lib/wasi.js` 不改。preview1 的 46 个函数是原型上可枚举的方法（`lib/wasi.js` 用 for-in 逐个 bind），参数检查同 C++ 的慢路径：个数不对、uint32 不是数、64 位值不是 BigInt 都返回 EINVAL，没有内存时抛 `ERR_WASI_NOT_STARTED`，指针越界返回 EOVERFLOW。与 uvwasi 一样，每个实例有自己的描述符表（WASI 描述符 → 本进程的描述符、类型、权限、路径）：stdio 直接指向选项给的描述符（不复制），每个预打开先 realpath 再打开目录；权限按 uvwasi 的表推出并检查（ENOTCAPABLE）。路径照 uvwasi 解析：拼上描述符的映射路径后规范化、确认没出沙箱、换成真实路径，查找标志要求时跟随最后一段的符号链接（最多 32 次），然后以绝对路径交给内核（`openat`、`fstatat`、`mkdirat`、`linkat`……）。`fd_readdir` 也照 uvwasi：每次按路径重新打开目录、跳过 cookie 之前的项，不列 `.` 和 `..`，`d_ino` 为 0；设时间截到整秒（libuv 只给秒）；`fd_fdstat_get` 的 flags 是 `F_GETFL` 的原值。`proc_exit` 结束整个进程（`exit_group`，与 C 的 `exit()` 一样，在 worker 线程里也是），`random_get` 取宿主的随机数（分块，不直接写共享内存）。`poll_oneoff`：只有时钟时在 `Atomics.wait` 里睡，有描述符时用内核的 `poll`（阻塞整个线程，Node 里也是）。与 uvwasi 的差别：有一个描述符就绪就返回（uvwasi 等到所有描述符都就绪或超时）；普通文件立即就绪（uvwasi 在 epoll 上注册失败，整个调用返回 EPERM）；`sock_*` 用在本进程自己的套接字上（uvwasi 只认它自己预开的套接字，Node 不开放这个选项）。没有新增 kcall。
+
+**线程与消息**：加载器在主线程同步编译 12 MB 的模块（Worker 里的 `new WebAssembly.Module` 不限大小）并实例化，emnapi 预先起好 rolldown 配置的线程池；Module 和共享内存经 worker_threads 的消息走宿主端口（`serdes.ts` 的 host-carried 路径），线程起来后各自实例化同一个模块。原有的 worker_threads、消息、`Atomics.wait` 都照常工作；在真实负载下另外查出、已修的缺口：
+
+- 浏览器里 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 `self`、`location`、`importScripts` 等，`host.ts` 原先只删全局对象自己的属性，这些还在；`wasi-worker.mjs` 要 `Object.assign(globalThis, { self: globalThis, … })`，在只有 getter 的 `self` 上抛错，Wasm 线程起不来。现在原型链上的这些也删掉（`EventTarget.prototype` 留着：宿主的 MessagePort 继承它），与 Node 一样没有 `self`。
+- `cares_wrap.convertIpv6StringToBuffer` 是空桩：`server.listen(port, 'localhost')` 解析出 `::1` 后要用它判断链路本地地址，于是所有监听 localhost 的服务器都失败（Vite 默认如此）。按 `uv_inet_pton` 实现。
+- `--eval` 的默认值是空串而不是 `false`：`util.parseArgs()` 靠它的长度判断有没有 `-e`，原先把脚本路径也当成了位置参数（Node 的 wasi 测试因此全部失败）。
+
+**Vite**：`vite`（开发服务器）与 `vite build` 在 Node 宿主的内核里和 Chromium 里都能跑。`box.fetch(5173, …)` 取到页面和转换后的模块，Portal 的 iframe 里页面能显示；`box.writeFile` 改样式表后，内核的 inotify 让 Vite 的监视器看到变化，热更新经 HMR 的 WebSocket（走 Portal 的垫片）推到页面，页面不刷新就更新；改不接受热更新的模块则整页重载。`vite build` 的产物与原生 Node 用同一个 Wasm 绑定得到的逐字节相同。
+
+- **Host 头**：Portal 转给 box 里服务器的请求（Service Worker、`box.fetch`、WebSocket 垫片）一律带 `Host: localhost:<端口>`，不论页面部署在哪个域名下，Vite 的 `server.allowedHosts` 检查都放行（localhost 总是允许的）。垫片的 WebSocket 带页面的 `Origin`，Vite 于是要求 URL 里的令牌，它自己的客户端会带上。经中继公网分享（`box.share`）时，中继把访客的连接原样转进来，`Host` 是公网域名，Vite 回 403、拒绝 HMR 的 WebSocket。没有改 Portal：要改就得在中继的字节流上解析每一个 HTTP 请求并改写，而且服务器生成的绝对 URL 会指向 localhost；和 ngrok 一类隧道一样，由项目配置 `server.allowedHosts`（例如 `['.中继的域名']`），或在 box 的环境里设 Vite 认的 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.中继的域名`。集成测试里验证了两种 Host 的结果；在工作站上经真实的中继（公网域名设成非 localhost 的 `relay.test`）分享演示页里的 Vite：不配置时 `/` 和 `/@vite/client` 都是 403，设了环境变量后都是 200。（中继在本机测试时的公网域名是 `*.localhost`，Vite 恰好放行，看不出这个问题。）
+- **lightningcss**：Vite 8 构建时默认用 lightningcss 压缩 CSS，而它不发 napi-rs 的 Wasm 平台包（它的 Wasm 版是另一个包 `lightningcss-wasm`，API 相同，自带 napi 的 Wasm 运行时），box 里 `require('lightningcss')` 找不到绑定，模板项目的 `npm run build` 于是失败在 CSS 压缩上（原生 Node 强制用 Wasm 绑定时同样失败）。两个办法：安装前在 package.json 里加 `"overrides": { "lightningcss": "npm:lightningcss-wasm@^1.33.0" }`（npm 只在全新安装时应用新的 override），产物完全压缩；或配置 `build.cssMinify: false`。开发服务器不受影响（默认用 PostCSS）。
+
+**证据**：Node 自己的 wasi 测试（`run-node-tests.mjs --areas wasi`，test/wasi 的 26 个，含线程的 pthread、poll、符号链接与沙箱）全部通过。`tests/integration/nodejs-wasi.test.ts` 用同一个驱动脚本、同样的文件，在原生 Node 和 box 里各跑一遍 Node 的 wasi 程序（读写、stat、readdir、符号链接与越界、参数与 stdin、时钟、poll、退出码、线程），输出与退出码必须一致，另外逐项比对绑定本身的行为（参数检查、错误、导入对象）。`tests/integration/nodejs-vite.test.ts`（夹具见上文“开发与测试”）：`vite build` 与原生 Node 的产物逐字节比对；开发服务器的页面、模块转换、令牌、两种 Host、样式表的热更新和模块的整页重载、停止后端口关闭。浏览器步骤 `tests/e2e/steps/60-vite.mjs`：`npm run dev`，Portal 的 iframe 里显示页面，改样式表后页面不刷新就更新，停止后 Portal 消失，再 `npm run build`。`tests/e2e/demo-smoke.mjs` 对真实 registry 跑 create-vite → 安装 → 开发服务器 → 预览里的页面 → 热更新 → 停止 → 构建（用 lightningcss-wasm）：在工作站上（没有 TLS 拦截，经 Wisp 网关）普通模式和 frame 模式都通过，create-vite 加安装 20 个包 8.7–9.0 秒，从 `npm run dev` 到就绪 0.9 秒，热更新 27–39 ms，换上 lightningcss-wasm 重新安装再构建 4.6 秒。演示页的预览原先在显示的服务器停止后仍停在它的页面上，Vite 的客户端于是不断探问已停止的端口（控制台里一串 502）：现在换到剩下的最新一个 Portal（`demo/main.ts`）。
+
+**数字**（Vite 8.3.8 的模板项目）：
+
+- 开发服务器就绪：Node 宿主下 Vite 自报 1.4–1.8 秒（同一台机器上原生 Node 用同一个 Wasm 绑定 0.35 秒）；Chromium 里 1.4–1.6 秒，从 `npm run dev` 算起 2.4 秒。线程：主线程加 2 个 worker 线程（原生 Node 跑同一个绑定是 13 个系统线程，其中多数是 V8 与 libuv 的）。
+- 热更新：从 `box.writeFile` 到页面上的样式变化 50–110 ms（Chromium），到 WebSocket 收到更新 26–51 ms（Node 宿主）。
+- `vite build`：Node 宿主 2.0–2.7 秒，Chromium 里 `npm run build` 2.0–2.2 秒；原生 Node 用同一个 Wasm 绑定 0.49 秒。
+- 内存：Node 宿主下开发服务器让宿主进程的 RSS 增加约 300 MiB（3 个 Worker，各是一个完整的 Node 运行时，加上 12 MB 模块的编译结果和共享内存里用到的页）；原生 Node 整个进程 140 MiB。
+
+**限制**：每个 Wasm 线程是一个完整的运行时 Worker，比原生的线程重（见上文 worker_threads）；与 Node 一样，每个线程的 `WASI` 实例有自己的描述符表，一个线程打开的 WASI 描述符在别的线程里无效。Chromium 每页约 123 个 WebAssembly 内存：rolldown 的线程共用一块，加上 HTTP 解析器的一块，一个 Vite 进程占 2–3 个。
+
 ### 缺口、办法与估算
 
 估算的单位是“份”：2026-11-16 之前本项目的全部工作（内核与文件系统、进程、信号、终端、套接字、进程运行时、fork/setjmp、公共 API、演示页及其测试）。原型约 0.2 份，这一轮约 0.15 份。
@@ -532,7 +561,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 | vm | `runInThisContext` 可用；新上下文用 `with` 近似；`vm.SourceTextModule` 没有 | 真正的独立 realm 只有 ShadowRealm（未发布）或 iframe（只在页面里，Worker 中没有） | 高：做不完全，只能近似 | 0.1 |
 | ES 模块 | 可用，活绑定 | `module.register` 的加载钩子（要钩子线程，worker_threads 已有） | 低 | 0.03 |
 | dns | `lookup` 可用；`resolve*` 没有；Node 的 dns 测试大多用 dgram 做假服务器 | 先做 dgram，再用 JS 写 DNS 客户端接 `cares_wrap`；真实记录要网关开 UDP 或 DoH | 低 | 0.05 |
-| wasi | 没有（模块能加载，`new WASI()` 失败）；rolldown、oxc 等 napi-rs 的包在 wasm32 上都经它加载，Vite 8 因此起不来 | `internalBinding('wasi')`：preview1 的约 45 个函数接到内核调用上（Node 自带 test/wasi 的 .wasm 可作测试）；napi-rs 的运行时还要共享内存加 worker 线程，已有 | 中：`poll_oneoff` 的阻塞语义、线程里的实例化 | 0.1 |
+| wasi | 可用：preview1 全部 46 个函数，Node 自带的 wasi 测试 26/26；rolldown（Vite 8）的 Wasm 绑定在多个线程里工作 | 剩下：uvwasi 的预打开套接字（Node 不开放）、`poll_oneoff` 与 uvwasi 的细微差别（见下文） | 低 | 0.01 |
 | dgram | 没有（dns 11 个、cluster 4 个测试因此失败） | `udp_wrap` 接内核的 UDP 套接字（box 内已可用）；出站 UDP 要 Wisp 的 UDP 流和网关放行 | 低（绑定）/ 中（网络） | 0.05 |
 | http2 | 没有（常量已有，模块能加载） | nghttp2 编成 Wasm（MIT），或 JS 实现 | 高：协议面大 | 0.25 |
 | HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |
@@ -551,4 +580,4 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 建议
 
-照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、Brotli、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完。下一步按价值排序：Zstandard（`fetch` 也声明了它，选它的站点现在会失败）、dgram 与 `dns.resolve*`、TLS 会话复用、HTTP/2。Vite/Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具，要用它们的 Wasm 版（esbuild-wasm、@rollup/wasm-node 已经能跑），或者等这些项目的 Wasm 构建成熟。
+照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、Brotli、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完。下一步按价值排序：Zstandard（`fetch` 也声明了它，选它的站点现在会失败）、dgram 与 `dns.resolve*`、TLS 会话复用、HTTP/2。Vite 8 已能跑（它的打包器 rolldown 发 napi-rs 的 Wasm 绑定，经 `node:wasi`）；更早的 Vite 和 Next 这类依赖原生二进制（esbuild、SWC、Rollup）的工具，要用它们的 Wasm 版（esbuild-wasm、@rollup/wasm-node 已经能跑），或者等这些项目的 Wasm 构建成熟。

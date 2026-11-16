@@ -94,12 +94,28 @@ export function takeHost(): Host {
     MessageChannel: g.MessageChannel,
   };
 
+  const eventTargetPrototype = (g.EventTarget as typeof EventTarget | undefined)?.prototype;
   for (const name of Object.getOwnPropertyNames(g)) {
     if (LANGUAGE_GLOBALS.has(name)) continue;
     try {
       delete g[name];
     } catch {
       // Non-configurable: nothing to do.
+    }
+  }
+  // A browser worker's global inherits most of its API (self, location,
+  // importScripts, ...) from WorkerGlobalScope.prototype: those go too, so that
+  // a program finds them missing as in Node and may define them itself
+  // (napi-rs's workers assign globalThis.self). EventTarget.prototype stays:
+  // the host's MessagePorts inherit from it.
+  for (let p = Object.getPrototypeOf(g); p && p !== Object.prototype && p !== eventTargetPrototype; p = Object.getPrototypeOf(p)) {
+    for (const name of Object.getOwnPropertyNames(p)) {
+      if (name === 'constructor') continue;
+      try {
+        delete p[name];
+      } catch {
+        // Non-configurable: nothing to do.
+      }
     }
   }
   return host;

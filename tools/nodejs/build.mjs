@@ -40,11 +40,13 @@ export const NATIVE_NOTE = '// It embeds its native library (tools/toolchain/bui
 /** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
 const SOURCE_PARTS = {
   lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js'],
-  tests: ['test/common', 'test/fixtures', 'test/parallel'],
+  tests: ['test/common', 'test/fixtures', 'test/parallel', 'test/wasi'],
   // --- node tls (begin) ---
   // npm, for tests/integration/nodejs-tls.test.ts (npm install over HTTPS).
   npm: ['deps/npm'],
   // --- node tls (end) ---
+  // The WebAssembly programs of Node's WASI tests, for tests/integration/nodejs-wasi.test.ts.
+  wasi: ['test/wasi', 'test/fixtures/wasi'],
 };
 /** Builtins under deps/ (Node lists them in node.gyp), by builtin id. */
 const DEPS = {
@@ -61,7 +63,9 @@ function sha256(file) {
 /** The release's source tree with `part` unpacked (SOURCE_PARTS), downloading the tarball if needed. */
 export async function sourceTree(tarball, part = 'lib') {
   const dir = path.join(cacheDir, `node-v${NODE_VERSION}`);
-  const stamp = path.join(dir, `.complete-${part}`);
+  // The stamp names the members, so that a part that gains one is unpacked again.
+  const listed = createHash('sha256').update(SOURCE_PARTS[part].join('\n')).digest('hex').slice(0, 8);
+  const stamp = path.join(dir, `.complete-${part}-${listed}`);
   if (fs.existsSync(stamp)) return dir;
   fs.mkdirSync(cacheDir, { recursive: true });
   if (!tarball) {
@@ -173,6 +177,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
     "// It contains Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
+    // src/nodejs/bindings/wasi.ts follows uvwasi, which Node.js bundles for node:wasi.
+    '// Its WASI binding follows uvwasi (MIT licence, Copyright (c) 2019 Colin Ihrig and Contributors).',
     ...(nativeLib ? [NATIVE_NOTE] : []),
     '',
   ].join('\n');

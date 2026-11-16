@@ -9,6 +9,7 @@ import * as A from '../../shared/abi.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
 import { K } from '../../shared/kcalls.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import type { Sys } from '../sys.ts';
 import { bytes, decodeBytes, encodeString, encodingNumber, utf8Decode, utf8Encode } from './buffer.ts';
 import { PROVIDER, concat } from './core.ts';
 import { NATIVE_TRANSFER, type NativeTransfer } from './messaging.ts';
@@ -41,6 +42,36 @@ function resolvePath(dir: string, rel: string): string {
     else if (part !== '' && part !== '.') parts.push(part);
   }
   return `/${parts.join('/')}`;
+}
+
+/** realpath(3): every component resolved, following symbolic links (at most 40); a negative errno on failure. */
+export function realpathOf(sys: Sys, path: string): string | number {
+  const cwd = sys.call(K.getcwd);
+  if (typeof cwd === 'number') return cwd;
+  let rest = path.split('/');
+  let out: string[] = path.startsWith('/') ? [] : (cwd as string).split('/').filter(Boolean);
+  let links = 0;
+  while (rest.length > 0) {
+    const part = rest.shift()!;
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      out.pop();
+      continue;
+    }
+    const candidate = `/${[...out, part].join('/')}`;
+    const st = sys.call(K.fstatat, A.AT_FDCWD, candidate, A.AT_SYMLINK_NOFOLLOW);
+    if (typeof st === 'number') return st;
+    if (((st as unknown as KStat).mode & A.S_IFMT) === A.S_IFLNK) {
+      if (++links > 40) return -40; // ELOOP
+      const target = sys.call(K.readlinkat, A.AT_FDCWD, candidate);
+      if (typeof target === 'number') return target;
+      if ((target as string).startsWith('/')) out = [];
+      rest = [...(target as string).split('/'), ...rest];
+    } else {
+      out.push(part);
+    }
+  }
+  return `/${out.join('/')}`;
 }
 
 /** Node's stat array: what getStatsFromBinding() reads. */
@@ -236,32 +267,7 @@ export function createFsBinding(rt: Runtime): Binding {
       sys.call(K.close, fd);
     }
   };
-  const realpath = (path: unknown): string => {
-    // Resolve every component, following symbolic links (at most 40).
-    const cwd = check(sys.call(K.getcwd), 'realpath') as string;
-    let rest = pathString(path).split('/');
-    let out: string[] = pathString(path).startsWith('/') ? [] : cwd.split('/').filter(Boolean);
-    let links = 0;
-    while (rest.length > 0) {
-      const part = rest.shift()!;
-      if (part === '' || part === '.') continue;
-      if (part === '..') {
-        out.pop();
-        continue;
-      }
-      const candidate = `/${[...out, part].join('/')}`;
-      const st = stat(candidate, false, 'realpath');
-      if ((st.mode & A.S_IFMT) === A.S_IFLNK) {
-        if (++links > 40) check(-40 /* ELOOP */, 'realpath', path);
-        const target = check(sys.call(K.readlinkat, A.AT_FDCWD, candidate), 'realpath', path) as string;
-        if (target.startsWith('/')) out = [];
-        rest = [...target.split('/'), ...rest];
-      } else {
-        out.push(part);
-      }
-    }
-    return `/${out.join('/')}`;
-  };
+  const realpath = (path: unknown): string => check(realpathOf(sys, pathString(path)), 'realpath', path);
   const utimes = (path: unknown, atime: number, mtime: number, flags: number, syscall: string): void => {
     check(sys.n(K.utimensat, A.AT_FDCWD, pathString(path), [atime * 1000, 0, mtime * 1000, 0], flags), syscall, path);
   };
