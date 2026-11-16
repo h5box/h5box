@@ -14,6 +14,7 @@ import { nativeWaitAsyncWorks, reliableWaitAsync } from '../shared/wait-async.ts
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { Kernel } from './kernel.ts';
 import { WispBackend } from './net/wisp.ts';
+import { opfsDriver } from './opfs.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
 // --- webcodecs (begin) ---
@@ -85,6 +86,8 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Plat
     waitAsync: reliableWaitAsync(native),
     nativeWaitAsync: () => nativeWorks,
     idleSpinMs: IDLE_SPIN_MS,
+    openStorage: (kind, location, readOnly) =>
+      kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
   };
 }
 

@@ -94,6 +94,17 @@ export abstract class File {
   pwrite(_data: Uint8Array, _pos: number): number {
     throw new KError(E.SPIPE);
   }
+  /**
+   * pread() and pwrite() for callers that can wait (the syscalls, sendfile):
+   * files on external storage may answer later (fs/extfs.ts). mmap() uses
+   * the plain ones.
+   */
+  preadAsync(len: number, pos: number): Uint8Array | Promise<Uint8Array> {
+    return this.pread(len, pos);
+  }
+  pwriteAsync(data: Uint8Array, pos: number): number | Promise<number> {
+    return this.pwrite(data, pos);
+  }
   seek(_offset: number, _whence: number): number {
     throw new KError(E.SPIPE);
   }
@@ -106,7 +117,7 @@ export abstract class File {
   ioctl(_task: Task | null, _request: number, _arg: KValue): KValue | Promise<KValue> {
     throw new KError(E.NOTTY);
   }
-  fsync(): void {}
+  fsync(): void | Promise<void> {}
 
   stat(): KStat {
     if (this.inode) return this.inode.stat();

@@ -31,6 +31,12 @@ export abstract class SuperBlock {
   abstract readonly fstype: string;
   abstract readonly root: Inode;
   readOnly = false;
+  /**
+   * Modes, owners and times are the filesystem's own and cannot be set:
+   * chmod, chown and utimensat succeed without changing them (as vfat's
+   * "quiet"; fs/extfs.ts).
+   */
+  fixedAttrs = false;
   /** Source of file timestamps: the box's wall clock once mounted (Vfs.mount). */
   clock: WallClock = HOST_CLOCK;
 
@@ -43,6 +49,9 @@ export abstract class SuperBlock {
   }
 
   abstract statfs(): StatFs;
+
+  /** The filesystem's last mount is gone (Vfs.removeMount). */
+  release(): void {}
 }
 
 export interface DirEntry {
@@ -171,6 +180,10 @@ export abstract class Inode {
   load(): void | Promise<void> {}
   read(_pos: number, _len: number): Uint8Array {
     throw new KError(this.isDir ? E.ISDIR : E.INVAL);
+  }
+  /** read() for callers that can wait: storage outside the kernel may answer later (fs/extfs.ts). */
+  readAsync(pos: number, len: number): Uint8Array | Promise<Uint8Array> {
+    return this.read(pos, len);
   }
   write(_pos: number, _data: Uint8Array): number {
     throw new KError(this.isDir ? E.ISDIR : E.INVAL);

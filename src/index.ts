@@ -22,6 +22,8 @@ export type {
   RunOptions,
   TerminalOptions,
   XtermLike,
+  MountInfo,
+  StorageSource,
 } from './api/h5box.ts';
 export { H5BoxError } from './api/link.ts';
 // --- portals: streams and WebSockets (begin) ---

@@ -7,7 +7,7 @@ import { H5Box } from '../api/h5box.ts';
 import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
-import { KernelService } from '../kernel/service.ts';
+import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountSource } from '../kernel/service.ts';
 import { networkBackend, type NetworkOption } from './net.ts';
 import { createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
@@ -21,6 +21,7 @@ export { MemoryPersistStore } from '../kernel/persist.ts';
 export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
+export type { MountInfo, MountSource } from '../kernel/service.ts';
 export { createNodePlatform } from './platform.ts';
 export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
 import { networkDns } from './net.ts';
@@ -111,6 +112,20 @@ export async function run(
  */
 export function mountImage(kernel: Kernel, image: Uint8Array): Promise<ImageInfo> {
   return mountImageBytes(kernel, image);
+}
+
+/**
+ * Mounts storage outside the kernel at `path`: a directory of the host ({
+ * type: 'host', directory }) or Blobs (fs.openAsBlob()'s, for example),
+ * whose files are read and written in place (kernel/fs/extfs.ts).
+ */
+export function mount(kernel: Kernel, path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
+  return mountStorage(kernel, path, source, readOnly);
+}
+
+/** Unmounts what mount() mounted; EBUSY while a process uses it. */
+export function unmount(kernel: Kernel, path: string): Promise<void> {
+  return unmountStorage(kernel, path);
 }
 
 /** Copies a host file into the kernel's filesystem. */

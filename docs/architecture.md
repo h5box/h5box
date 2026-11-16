@@ -21,7 +21,7 @@
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
-- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。
+- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS 和宿主目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
 
@@ -165,6 +165,75 @@ shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket�
 **限制**：属主不保存；硬链接恢复成各自独立的文件；镜像更新后记录仍按路径套上去，新镜像已没有的路径上的 whiteout 在下次同步时丢弃，用户改过的文件会盖住新镜像的版本；启用之后才挂载的镜像，其中的删除不会被记住（下次启动再挂载时它会放回来）。
 
 - 本仓库尚未选择开源许可证。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
+
+## 外部存储：大文件挂进 box
+
+box 的文件原来都在内存里（memfs）或来自只读镜像，单个文件到几百 MB 就到头了。外部存储把内存之外的存储挂进 box，程序就地按块读写，偏移一路 64 位（JS 数，到 2^53）：页面选的本地文件（`File`/`Blob`，只读）、浏览器的私有文件系统（OPFS，读写，刷新后还在）、Node 下的宿主目录（读写，语义同 OPFS，所以同一套测试在 Node 里跑）。
+
+**结构**（`src/kernel/fs/extfs.ts`）：
+
+- `ExtFs` 是一个 `SuperBlock`，下面是窄的驱动接口 `ExtDriver`（`list`、`open`、`create`、`mkdir`、`remove`、`move`、`usage`、`blob`、`close`；句柄 `read`、`write`、`truncate`、`size`、`flush`、`close`），路径是从存储根起的名字数组，错误是 `KError`。驱动由宿主一侧给：Blob 驱动 `fs/blobs.ts`（只用 `Blob`，浏览器与 Node 通用）；OPFS 驱动 `kernel/opfs.web.ts`、宿主目录驱动 `node/hostdir.ts`，内核经 `Platform.openStorage(kind, location, readOnly)` 拿到（同 `openCache` 的给法，内核不碰 DOM 和 Node 的 API）。
+- 树在内存里：挂载时把整棵树（名字、大小、修改时间）读进来，之后查找、列目录都不等驱动。挂载期间别处对这个目录的改动 box 看不到：OPFS 用 Web Lock（`h5box-opfs:<目录>`，上层目录共享、本目录独占，等 3 秒，照顾刷新时旧页面还没走）挡住别的标签页和 box 同时挂同一目录或其上下层，嵌入页面自己的代码不该去改它。
+- 内容：每个打开的文件一个驱动句柄，所有描述符、所有进程共用，彼此立即可见。OPFS 的同步访问句柄和 node:fs 的读写是同步的；Blob 的读是异步的，`File.read` 返回 Promise，系统调用分派本来就等 Promise；`pread`、`pwrite`、`sendfile`、`copy_file_range` 经 `File.preadAsync`/`pwriteAsync`，加载器经 `Inode.readAsync`。Blob 驱动按 1 MiB 块 `slice().arrayBuffer()`，顺着读时预读后两块，整个挂载共用 16 块的缓存，命中缓存的读同步返回。
+- 改树：在内存里立即生效，同时把驱动要做的事排进一个串行队列（`ExtFs.run`），驱动看到的顺序与 box 一致；打开要排在之前的改动之后。发起改动的系统调用（`mkdirat`、`mknodat`、`unlinkat`、`renameat`、`truncate`、`ftruncate`）等驱动做完（`takeStorageWork`），驱动的错误（`ENOSPC`、`EBUSY`）照样回到程序；建文件、建目录失败时从树里撤回。`close` 不 flush（同 close(2)），`fsync` 刷句柄并等队列清空。
+- 停放：三种浏览器的 OPFS 都不许移动或删除开着同步访问句柄的文件（`NoModificationAllowedError`，WebKit 叫 `InvalidStateError`；复现在 `browser-quirks.mjs`），POSIX 允许。内核在这种改动前关掉句柄，驱动做完再在文件的新位置重开，其间对这个文件的读写等着（mmap 写回暂存，句柄回来后写入）。删除打开着的文件就是把它移进存储根下隐藏的 `.h5box-trash`，最后一次关闭时删掉；挂载时清掉上次（页面关掉、崩溃）留下的。宿主目录驱动走同一条路，所以 Node 下的测试覆盖这段逻辑。
+- 目录改名：驱动能移动目录（Firefox、WebKit 的 OPFS，node:fs）就整个移，停放其中打开的文件；Chromium 的 OPFS 没有目录的 `move()`，就逐个建目录、移文件（打开的照样停放）、自深而浅删旧目录，中途失败时旧目录不删、不丢文件。
+
+**语义**（与 ext4 的差别；不支持的按 vfat 在 Linux 上的表现给 errno）：
+
+| 操作 | 外部存储 | 依据、说明 |
+| --- | --- | --- |
+| 创建、读写、`pread`/`pwrite`、`lseek`、`truncate`/`ftruncate`、`fallocate`（不带标志）、`fsync`、`rename`（含 `RENAME_NOREPLACE`）、`unlink`、`mkdir`、`rmdir`、`readdir`、`stat`、`sendfile`、`copy_file_range` | 同 ext4，偏移 64 位 | 超过 4 GiB 的文件有测试（Node、三种浏览器） |
+| 删除或改名覆盖打开着的文件、改名打开着的文件 | 同 ext4（停放） | OPFS 本身不许 |
+| 别的标签页或 box 占着 | 挂载时 `EBUSY`（Web Lock）；页面别处开着某个文件的同步访问句柄时，打开它得 `EBUSY` | |
+| 存储满 | `ENOSPC` | OPFS 的配额：`QuotaExceededError`；Chromium 临时配置不报错的那两种情形也查出来（见下） |
+| 符号链接、硬链接 | `EPERM`（从别的文件系统链进来先得 `EXDEV`，同 Linux） | vfat |
+| `mknod` 设备、FIFO、套接字（含 `bind` UNIX 套接字） | `EPERM`；普通文件可以 | vfat |
+| `chmod`、`chown` | 成功、不改：一律 0755、属 root | vfat 带 `quiet`（不带时是 `EPERM`，tar、cp -p 会因此失败）；git 由此判定 `core.filemode=false` |
+| `utimensat`（`touch -d`、`tar x`、`cp -p`） | 成功、不改 | vfat 能存 mtime，这里存不了；报错同样会让 tar、cp -p 失败。`mtime` 是存储记的修改时间 |
+| `RENAME_EXCHANGE`、`RENAME_WHITEOUT` | `EINVAL` | vfat |
+| 名字 | 含 `\`：`EINVAL`（vfat 也拒绝，Chromium 的 OPFS 拒绝）；超过 255 字节：`ENAMETOOLONG`；根下的 `.h5box-trash` 保留（`EINVAL`）；区分大小写 | 三种浏览器的 OPFS 都区分大小写；macOS 上的 Safari 没测 |
+| `statfs` | `f_type` 0x65735546（FUSE）；OPFS 的总量与剩余取 `navigator.storage.estimate()`（整个源的配额），宿主目录取所在文件系统，Blob 是文件总大小、剩余 0；缓存 2 秒 | |
+| inode 号、链接数 | 每次挂载重新编号；文件 1 | git 的索引因此在重新挂载后重新比对内容 |
+| 只读（Blob，或 `readOnly`） | 写类操作 `EROFS` | |
+| `mmap` | 同 memfs：映射时把范围复制进进程内存；可写的 `MAP_SHARED` 在 `msync`、`munmap`、退出时写回改了的字节。Blob 这类异步的，映射前先把范围读进来（只读，没有可写共享映射） | SQLite 的 WAL（`-shm` 的共享映射）在一个进程里可用，进程之间互不可见，同 memfs |
+| `inotify` | 同 memfs（创建、删除、改名、修改、打开、关闭） | 只报 box 自己的改动 |
+| 持久化 | 挂载点被 `enablePersistence` 跳过，挂载里的文件不进 IndexedDB | 有测试 |
+
+**API**：`box.mount(path, source, { readOnly })` 返回 `{ path, fstype, files, directories, bytes }`，挂载点不存在就建；`source` 是 `{ type: 'files', files }`（`FileList`、`File[]`，或 `{ path, blob }`；File 的 `webkitRelativePath` 保留子目录）、`{ type: 'opfs', directory: 'a/b' }`（根下的子目录，不存在就建，绝不挂根；frame 模式下是 frame 那个源的 OPFS）、`{ type: 'host', directory }`（Node）。`box.unmount(path)`：有进程在用（工作目录、打开的文件，或嵌入方用 `openFile` 开着的）时 `EBUSY`，否则等存储放手（关句柄、放锁）后返回；box 里的 `umount` 也行，最后一个文件关闭后放手。`box.getFile(path)` 给出 `File`：外部存储上的不读内容（OPFS 的 `getFile()`、原来的 Blob、`fs.openAsBlob()`），memfs 上的复制一份；页面拿去 `URL.createObjectURL()` 下载或交给 `<video>`。之后若 box 改写这个文件，读这个 `File` 看到的是新内容或失败（Chromium 按原大小读到新内容）。frame 模式下 `File`、`Blob` 经内核的 MessagePort 结构化克隆，三种浏览器验证。Node：`mount(kernel, path, source)`、`unmount(kernel, path)`（`src/node/index.ts`）；命令行 `h5box --mount 目录:/路径[:ro]` 改为真正的挂载（像 `docker -v`），原来拷进内存的行为改名 `--copy`。
+
+**演示页**（`demo/files.ts`）：侧栏 Files：选文件或拖到页面上，出现在 `/mnt/files`（累加；有程序在用时提示）；OPFS 的 `h5box-demo/work` 挂在 `/mnt/work`（另一个标签页占着、没有 OPFS 时写出原因）；输入路径下载。
+
+**像 ffmpeg 这样顺序读输入、顺序写输出、偶尔回头改文件头的程序**：
+
+- 输入在 `/mnt/files`（Blob）：`read` 按块取，顺着读有预读，回头（`lseek` 后读）只是取别的块；每次没命中缓存的读要等一次 Blob 读取（几十微秒到毫秒）。`mmap` 输入会先把映射范围整个读进来。几个进程读同一输入共用句柄与缓存。
+- 输出在 `/mnt/work`（OPFS）：`write`、`pwrite`、回头改文件头（`lseek`+`write`）、`ftruncate` 都同步落到同步访问句柄，大小以内存里的为准；到配额尽头得 `ENOSPC`。写完 `close` 不 flush，要落盘保证就 `fsync`。
+- 注意：输出不能写到 Blob 挂载（`EROFS`）；先写临时文件再 `rename` 的做法会停放（关、移、重开，几毫秒）；进程还在写时 `getFile()` 拿到的可能不完整，等它退出再取；建大量小文件慢（下表），分段输出很多小文件时明显；内存只随每次读写的块走（下表）。
+
+**测量**（`tests/programs/bigio.c`：1 MiB 块顺序写（含 `fsync`）与读、随机 4 KiB `pread`、建/列/删 1000 个 100 字节的文件；Node 是 `H5BOX_BIGFILE_GIB=<n> node --test tests/integration/bigfile.test.ts`，浏览器是 `BIGFILE_MIB=<n> STEPS=^75- node tests/e2e/run.mjs`，持久配置）：
+
+| | Node（本机容器） | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- | --- |
+| 存储 | 宿主目录（ext4） | OPFS（持久配置） | OPFS（持久配置） | OPFS（持久配置，配额 1000 MB） |
+| 顺序写 / 读（文件大小） | 598 / 577 MiB/s（4 GiB） | 600 / 620 MiB/s（5 GiB） | 609 / 900 MiB/s（5 GiB） | 704 / 1082 MiB/s（250 MiB） |
+| 随机 4 KiB `pread` | 17 µs | 17 µs | 122 µs | 72 µs |
+| 作为 File（Blob 挂载）顺序读 | 376 MiB/s（1 GiB，`fs.openAsBlob()`） | 425 MiB/s（5 GiB，OPFS 的 `getFile()`）；页面选中的本地文件 426 MiB/s（5 GiB） | 915 MiB/s；选中的 780 MiB/s（5 GiB） | 442 MiB/s（250 MiB）；选中的 517 MiB/s（5 GiB） |
+| 建 1000 个小文件（每个）/ 列目录 / 删（每个） | 0.18–0.45 ms / 11 ms（2000 个）/ 0.02–0.06 ms | 3.2 ms / 7 ms / 0.65 ms | 12–62 ms / 9 ms / 5–8 ms | 1.6 ms / 4 ms / 0.45 ms |
+
+对照：memfs（`/tmp`）上同样的程序，写 330、读 808 MiB/s，随机读 6 µs，建一个小文件 32 µs、删 6 µs。浏览器的数字来自工作站（24 核里分到 5 核，`h5box-playwright:1.63-all`，提交 556370c），单次运行，作量级参考；Firefox 建、删文件的时间随磁盘忙闲在 12–62 ms 之间（同一步几轮里测到的），慢在浏览器自己：裸 OPFS 的建文件、开句柄、关句柄依次约 2.2、4.6、3.9 ms。5 GiB 的文件在三种浏览器里都与宿主的 SHA-256 一致：box 里 `sha256sum` 读 OPFS 上的、读 `getFile()` 取出再挂成 File 的、读页面选中的，以及经演示页下载到宿主的。
+
+内存：Node 下取测试进程的 `process.memoryUsage()`（内核就在这个进程里），浏览器取持久配置那个浏览器全部进程的常驻匿名与共享内存（`/proc/<pid>/status` 的 `RssAnon + RssShmem`，WebAssembly 的内存是共享内存；不算进程映射的文件页 `RssFile`，那是系统的页缓存，可以丢弃；按命令行里的配置目录找到主进程及其子孙），每 200–250 ms 采样，报每一段的峰值减去这一段开始时。Node：读写 1 GiB 与 4 GiB 时，堆分别多 65 / 68 MiB、ArrayBuffer 多 52 / 28 MiB、RSS 多 145 / 156 MiB，不随文件变大。Chromium 里经 DevTools 协议直接量内核 Worker 的 V8 堆（`Runtime.getHeapUsage`：已用的堆加 ArrayBuffer，每秒取一次），每段开始和结束各强制回收一次：256 MiB 时峰值多 17–26 MiB，5 GiB 时多 68–155 MiB（读 Blob 的一段最多），回收之后每段都回到开始时（+0），即内核不留住任何内容，峰值是还没回收的块（每块 1 MiB，读一次就是垃圾）；e2e 对此有断言（峰值 < 256 MiB、回收后 < 32 MiB）。整个浏览器的进程，256 MiB → 5 GiB：Chromium 写读 OPFS +71 → +57 MiB、读 File +51 → +161、读选中的文件 +48 → +165；Firefox +76 → +76、+391 → +547、+0 → +498；WebKit（OPFS 与 File 都是 250 MiB）+85 → +65、+295 → +280，读选中的文件 +207 → +321。文件大了 20 倍，多出的内存在几百 MiB 以内、不跟着长。Firefox、WebKit 量不到 Worker 的堆，读 Blob 时多出的几百 MiB 归因于垃圾回收的时机（同一段代码在 Node 和 Chromium 里回收后为零），没有进一步查证。
+
+**测试**：`tests/unit/extfs.test.ts`（一个按 OPFS 最严格行为写的假驱动：开着的文件不许再开、移动、删除，不能移目录，会满，稀疏文件所以能测 5 GiB 的偏移）；`tests/integration/bigfile.test.ts`（宿主目录与 `fs.openAsBlob()`，`bigfile-cases.ts` 里的 cp、dd、sha256sum、tar、git、SQLite、超过 4 GiB 的稀疏文件、删除与覆盖打开着的文件、vfat 式的 errno；`/proc/mounts` 与 `statfs`；`mem` 测试程序在挂到 `/tmp` 的存储上跑私有与共享映射；存储上的程序直接执行；API、持久化跳过挂载；`H5BOX_BIGFILE_GIB` 时的大文件）；`tests/e2e/steps/75-bigfile.mjs`（演示页选文件、`/mnt/work` 的挂载或原因；持久配置里：同一组用例跑在 OPFS 与 Blob 上，重载后 OPFS 的数据还在，大文件写进 OPFS、读、`getFile()` 取出、经演示页下载、作为 File 再挂、在页面里选中，每次与宿主的校验和比较，采样内存；frame 模式下选文件、OPFS、取出）。
+
+**限制**：
+
+- 挂载时读整棵树：很大的目录树挂载要时间（OPFS 每个文件一次 `getFile()`，0.1–0.3 ms），挂载期间外部对目录的改动看不到。
+- 不是原子的：`rename` 是驱动的 move（OPFS 单个文件的 move 是否原子没查），Chromium 的目录改名逐个文件；页面在改名中途关掉，存储上可能留下一半。
+- Playwright 的 WebKit 临时上下文没有 OPFS（`getDirectory()` 失败，演示页写出原因）；持久上下文的配额 1000 MB，删掉的文件不退还，超过一次后配额降到 5 MiB，那个配置之后什么也写不进去（`browser-quirks.mjs`）。Chromium 的临时配置（隐身、Playwright 的 `newContext()`）把 OPFS 放在内存里，上限随机器的内存（本机 15 GB 的容器里约 800 MiB，工作站 62 GB 时 1 GiB 还放得下），超过之后 `truncate()` 什么也不做、`write()` 返回 2^32−8，驱动核对大小和字数，报 `ENOSPC`。真正的 Safari 没测。
+- 建文件慢：浏览器自己的开销（持久配置下 Chromium 的 `getFileHandle(create)` 约 1 ms、开句柄 0.5 ms、写 0.3 ms、关 0.3 ms，Firefox 依次约 2.2、4.6、0.3、3.9 ms，WebKit 都约 0.2 ms），所以 git 这类大量小文件的操作比 memfs 慢；工作站上 Firefox 的这几项受磁盘忙闲影响很大（同一步测过 12 ms 和 61 ms 一个文件）。
+- 同一描述符上并发的两个 `read`（两个线程共用一个描述符）不串行，位置可能乱。
+- 宿主目录驱动不显示符号链接、设备、FIFO、套接字（符号链接可能指到目录外面）。
 
 ## 出站网络
 
@@ -559,10 +628,17 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 | 两个 Worker 同时加载同一个脚本，后一个不受 SW 控制（它的请求直接到服务器） | WebKit | 不同 Portal 的 Worker 地址各带前缀，不再共用；同一个 Portal 里同时启动同一脚本的几个 Worker 仍会这样（缺口 7） |
 | 调用栈不是 V8 的：`err.stack` 是 `fn@file:line:col`、没有 “Name: message” 头，不调 `Error.prepareStackTrace`；JavaScriptCore 对字符串编出的代码不给脚本名（`//# sourceURL` 不起作用），严格模式下消除尾调用 | Firefox、WebKit | Node 运行时的兼容层 `src/nodejs/stack.ts`：照 V8 的 API 生成栈、CallSite、`captureStackTrace`；JavaScriptCore 里程序加载的公共内置模块从 `blob:` URL 加载、去掉尾调用（见 Node.js 一节的“与 V8 相容的调用栈”） |
 | Worker 里的 `importScripts` 要经页面主线程往返（页面主线程阻塞 1 秒，Worker 里的一次 `importScripts` 就等 1 秒）；`URL.createObjectURL` 同样 | WebKit；Firefox 的 `createObjectURL` | 只在没有别的办法时用：JavaScriptCore 里程序加载的公共内置模块（每个约 1.2 ms），程序自己的模块不经 URL |
-| `VideoFrame` 的构造函数按 `layout` 取平面时取错位置（不带 layout 的紧凑平面正确） | Firefox、WebKit | WebCodecs 设备启动时测一次：平面在进程内存里紧挨着时不带 layout 取那一段，否则先拷成紧凑的一份（`kernel/webcodecs.web.ts`） |
+| `VideoFrame` 的构造函数按 `layout` 取平面时取错位置（不带 layout 的紧凑平面正确） | Firefox、WebKit | 第一次有程序向 WebCodecs 设备问某个编解码器时测一次：平面在进程内存里紧挨着时不带 layout 取那一段，否则先拷成紧凑的一份（`kernel/webcodecs.web.ts`） |
 | `AudioData` 不收 SharedArrayBuffer | WebKit | 测出后音频经私有副本（每次几 KB） |
 | 解码输出一律 BGRX，`copyTo` 转不回 YUV | Firefox（Linux） | 设备照实交出格式（`WC_FMT_BGRX`），测试程序由 RGB 反算亮度 |
 | AV1 编码器十来帧后让网页进程崩溃；VP9 编解码、FFmpeg 编的 H.264 解码画面不对 | WebKit | 浏览器步骤 `72-webcodecs` 先在单独页面里试每种编解码器，崩的跳过；画面不对时与页面直接用 WebCodecs 比较，同样不对就记为浏览器的问题（见 [WebCodecs 设备](#webcodecs-设备)） |
+| OPFS：开着同步访问句柄的文件不能移动、删除（`NoModificationAllowedError`，WebKit 是 `InvalidStateError`），也不能再开一个句柄 | 三种都是 | 内核停放这个文件（关句柄、改动、重开），删除的移进 `.h5box-trash` 等最后一次关闭（外部存储）；两种异常名都报 `EBUSY` |
+| OPFS：目录没有 `move()` | Chromium | 目录改名逐个建目录、移文件 |
+| OPFS：`move(名字)` 少了目录参数就报 `TypeError`；移到开着的文件上会把它替换掉；文件能盖掉目录 | WebKit；后一条 Firefox 也是 | 驱动总用 `move(目录, 名字)`，内核只往没有东西的地方移 |
+| OPFS：名字里不许有 `\` | Chromium | 所有外部存储都拒绝（`EINVAL`，同 vfat） |
+| 临时配置的 OPFS 在内存里，超过上限（随机器的内存：15 GB 的容器里约 800 MiB）之后 `truncate()` 不做也不报错，`write()` 返回 2^32−8 | Chromium（隐身、Playwright 的 `newContext()`） | 驱动核对 `getSize()` 和写入的字数，报 `ENOSPC`；e2e 的 OPFS 用例在持久上下文里跑 |
+| `truncate()` 超过配额时抛 `NS_ERROR_FILE_NO_DEVICE_SPACE`，不是 `QuotaExceededError` | Firefox | 两个名字都报 `ENOSPC` |
+| 临时上下文里没有 OPFS（`getDirectory()` 报 `UnknownError`） | Playwright 的 WebKit | 演示页的 `/mnt/work` 写出原因；e2e 的 OPFS 用例在持久上下文里跑 |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
@@ -590,6 +666,7 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 9. **Firefox：内容进程偶发崩溃（没查清；不是第七波引入的）**。Playwright 报 `Target crashed` 或 `Page crashed`，宿主内核日志每次都是同一处：`DOM Worker … segfault at 8 … libxul.so`，库内偏移 0x371DB30。下面各组对照里的 26 次崩溃，14 次在“连续 400 个进程”一步、4 次在“API: kill a running process”（开跑后 7–13 秒），8 次在页面收尾或导航离开时，都是在结束 Worker 的地方。与机器负载相关：只跑“连续 400 个进程”一步（3 个容器并行），合并前后各 24 遍都不崩；跑 `run.mjs` 自己的 36 步，3 个容器并行时合并后 12 遍里 2 遍、第六波的基线 12 遍里 0 遍，看着像回归；让三棵树在同样的负载下轮流跑（8–10 个容器并行，各 30 遍），基线崩 6 遍、合并后 2 遍、去掉加载时 VideoFrame 探测的 8 遍。关掉内核空转（20 遍里 1 遍）、换回上一轮的 Service Worker（8 遍里 2 遍）、换回上一轮的 `waitAsync` 探测（6 遍里 2 遍）也照样崩。所以它不是哪一处改动引起的，第六波的整轮里见过的那一次也是它。没有最小复现，没有报给 Mozilla；不是 Playwright 的构建、不在容器里时是否出现不知道。
 10. **各 Worker 读到的宿主时钟差不到 1 毫秒**（三种浏览器都可能，负载高时更明显）：`performance.timeOrigin` 是每个 Worker 创建时各自取的。`clock_settime` 由内核按自己的时钟算偏移，进程随即读时钟，可能比刚设的时间早一点：`sysmisc` 的这条检查偶发失败（Firefox 里约 100 遍里 3 遍，子代理在 Chromium 里见过 1 次）。内核空转让一次调用只要几微秒之后更容易碰到（原来叫醒内核的几十微秒把这点差盖住了）。可做的是把设定的时间作为下限放进共享页，读时钟时取较大者；没做。
 11. **`waitAsync` 被判成不可信时，Firefox 里内核偶发卡住（没查清）**。判成不可信之后内核等门铃改走辅助 Worker（上表第一行），这条路径原是给 WebKit 走的。把构建改成一律不可信来试：Chromium 的 36 步两遍全过；Firefox 单独、低负载跑 3 遍，2 遍全过，1 遍卡在“连续 400 个进程”一步，之后终端也不再回应；8–10 个容器并行时 3 遍都没过（一遍是缺口 9 的崩溃，一遍超时在管道一步，一遍卡在同一步）。正常的构建会不会把 Firefox 判成不可信：判据要三次 1 ms 的等待各在 25 ms 内结束，CPU 很紧时理论上可能超时；带日志的构建在 6 个容器并行下跑了 11 遍（Chromium 6、Firefox 5），没有一次判成不可信；这一轮约 200 遍 Firefox 运行里有 1 遍在“连续 400 个进程”超过 300 秒，是不是误判所致没有证据。上一轮的判据（一次等待结束即可信）下 Firefox、Chromium 不会走到这条路径。待做：判定结果记进内核日志；判定失败后隔一会儿再试；查清 Firefox 里这条路径卡住的原因。
+12. **WebKit：OPFS 的配额**：Playwright 的 WebKit 持久上下文里配额是 1000 MB；删掉的文件不退还用量（同一个会话里没有退还，之后会不会没查）；一次 `truncate()` 超过配额（`QuotaExceededError`）之后配额降到 5 MiB，那个配置再也写不进东西。e2e 在 WebKit 里把 OPFS 上的文件限在配额的八分之一、四分之一，几 GiB 的输入改用页面选中的本地文件。真正的 Safari 的配额策略不同（按磁盘比例），没测。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（子代理在旧基线上 6 遍里 3 遍，工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 

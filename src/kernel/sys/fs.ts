@@ -5,6 +5,7 @@ import { MAX_IO_BYTES } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
+import { takeStorageWork } from '../fs/extfs.ts';
 import type { File } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
@@ -22,6 +23,19 @@ const SETTABLE_FLAGS = A.O_APPEND | A.O_NONBLOCK | A.O_ASYNC | A.O_DIRECT | A.O_
 export function installFsSyscalls(k: Kernel): void {
   const h = k.handlers;
   const vfs = k.vfs;
+
+  /**
+   * Makes a change to a tree; on external storage, the result waits until the
+   * storage has made it too, and carries its error (fs/extfs.ts).
+   */
+  const settle = (change: () => unknown): KValue | Promise<KValue> => {
+    takeStorageWork();
+    const done = change();
+    const work = takeStorageWork();
+    // (A change that waits first is not one on external storage: those never do.)
+    if (done instanceof Promise) return done.then(() => work).then(() => 0);
+    return work ? work.then(() => 0) : 0;
+  };
 
   /** Resolves the inode an *at()-style call refers to. */
   const inodeAt = (task: Task, dirfd: number, path: string, flags: number): Inode => {
@@ -71,11 +85,11 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.pread] = (task, fd: number, len: number, pos: number) => {
-    return task.proc.fds.get(fd).pread(Math.min(len >>> 0, MAX_IO_BYTES), pos);
+    return task.proc.fds.get(fd).preadAsync(Math.min(len >>> 0, MAX_IO_BYTES), pos);
   };
 
   h[K.pwrite] = (task, fd: number, data: Uint8Array, pos: number) => {
-    return task.proc.fds.get(fd).pwrite(data, pos);
+    return task.proc.fds.get(fd).pwriteAsync(data, pos);
   };
 
   h[K.lseek] = (task, fd: number, offset: number, whence: number) => {
@@ -102,36 +116,33 @@ export function installFsSyscalls(k: Kernel): void {
     return vfs.readlink(task.proc.fs, k.baseFor(task, dirfd, path), path, task);
   };
 
-  h[K.mkdirat] = (task, dirfd: number, path: string, mode: number) => {
-    vfs.mkdir(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, task);
-    return 0;
-  };
+  h[K.mkdirat] = (task, dirfd: number, path: string, mode: number) =>
+    settle(() => vfs.mkdir(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, task));
 
-  h[K.mknodat] = (task, dirfd: number, path: string, mode: number, dev: number) => {
-    vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, dev, task);
-    return 0;
-  };
+  h[K.mknodat] = (task, dirfd: number, path: string, mode: number, dev: number) =>
+    settle(() => vfs.mknod(task.proc.fs, task.proc.cred, k.baseFor(task, dirfd, path), path, mode, dev, task));
 
   h[K.unlinkat] = (task, dirfd: number, path: string, flags: number) => {
     const base = k.baseFor(task, dirfd, path);
-    if (flags & A.AT_REMOVEDIR) vfs.rmdir(task.proc.fs, task.proc.cred, base, path, task);
-    else vfs.unlink(task.proc.fs, task.proc.cred, base, path, task);
-    return 0;
+    return settle(() => {
+      if (flags & A.AT_REMOVEDIR) vfs.rmdir(task.proc.fs, task.proc.cred, base, path, task);
+      else vfs.unlink(task.proc.fs, task.proc.cred, base, path, task);
+    });
   };
 
-  h[K.renameat] = (task, oldDirfd: number, oldPath: string, newDirfd: number, newPath: string, flags: number) => {
-    vfs.rename(
-      task.proc.fs,
-      task.proc.cred,
-      k.baseFor(task, oldDirfd, oldPath),
-      oldPath,
-      k.baseFor(task, newDirfd, newPath),
-      newPath,
-      flags,
-      task,
+  h[K.renameat] = (task, oldDirfd: number, oldPath: string, newDirfd: number, newPath: string, flags: number) =>
+    settle(() =>
+      vfs.rename(
+        task.proc.fs,
+        task.proc.cred,
+        k.baseFor(task, oldDirfd, oldPath),
+        oldPath,
+        k.baseFor(task, newDirfd, newPath),
+        newPath,
+        flags,
+        task,
+      ),
     );
-    return 0;
-  };
 
   h[K.symlinkat] = (task, target: string, dirfd: number, path: string) => {
     vfs.symlink(task.proc.fs, task.proc.cred, target, k.baseFor(task, dirfd, path), path, task);
@@ -195,14 +206,12 @@ export function installFsSyscalls(k: Kernel): void {
     const file = task.proc.fds.get(fd);
     if (!file.writable) throw new KError(E.INVAL);
     if (size < 0) throw new KError(E.INVAL);
-    file.truncate(size);
-    return 0;
+    return settle(() => file.truncate(size));
   };
 
-  h[K.truncate] = async (task, path: string, size: number) => {
+  h[K.truncate] = (task, path: string, size: number) => {
     const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
-    await vfs.truncate(inode, task.proc.cred, size);
-    return 0;
+    return settle(() => vfs.truncate(inode, task.proc.cred, size));
   };
 
   h[K.fallocate] = (task, fd: number, mode: number, offset: number, len: number) => {
@@ -402,8 +411,8 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.fsync] = (task, fd: number) => {
-    task.proc.fds.get(fd).fsync();
-    return 0;
+    const done = task.proc.fds.get(fd).fsync();
+    return done ? done.then(() => 0) : 0;
   };
 
   h[K.statfs] = (task, path: string) => {

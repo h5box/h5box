@@ -76,7 +76,7 @@ export class Loader {
 
     const pending = inode.load();
     if (pending) await pending;
-    const head = inode.read(0, 256);
+    const head = await inode.readAsync(0, 256);
 
     if (head.length >= 2 && head[0] === 0x23 && head[1] === 0x21) {
       // "#!interpreter [optional-arg]"
@@ -100,7 +100,9 @@ export class Loader {
     const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
     let entry = this.cache.get(inode);
     if (!entry || entry.mtime !== inode.mtime || entry.size !== inode.size) {
-      const bytes = inode.read(0, inode.size).slice();
+      // Files on external storage may answer later; the others at once, so nothing comes between here and the cache.
+      const read = inode.readAsync(0, inode.size);
+      const bytes = (read instanceof Promise ? await read : read).slice();
       entry = { mtime: inode.mtime, size: inode.size, image: script ? scriptImage(bytes) : compileImage(bytes) };
       this.cache.set(inode, entry);
       entry.image.catch(() => {

@@ -216,7 +216,7 @@ function pathInFs(at: Path): string {
 }
 
 /** Whether a mount is in use: a process works in it, has a file open in it, or a mount sits below it. */
-function mountBusy(k: Kernel, m: Mount): boolean {
+export function mountBusy(k: Kernel, m: Mount): boolean {
   const vfs = k.vfs;
   const prefix = m.path === '/' ? '/' : m.path + '/';
   for (const other of vfs.listMounts()) if (other !== m && other.path.startsWith(prefix)) return true;

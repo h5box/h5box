@@ -171,6 +171,7 @@ export class Vfs {
     }
     const i = this.table.indexOf(m);
     if (i >= 0) this.table.splice(i, 1);
+    if (!this.table.some((o) => o.sb === m.sb)) m.sb.release();
   }
 
   /** Moves a mount so that it covers the node `at` ends at (MS_MOVE). */
@@ -619,6 +620,7 @@ export class Vfs {
   chmod(inode: Inode, cred: Cred, mode: number): void {
     if (cred.euid !== 0 && cred.euid !== inode.uid) throw new KError(E.PERM);
     if (inode.sb.readOnly) throw new KError(E.ROFS);
+    if (inode.sb.fixedAttrs) return;
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = inode.sb.clock.now();
     fsnotify(inode, IN_ATTRIB);
@@ -630,6 +632,7 @@ export class Vfs {
       const allowedGid = gid === -1 || gid === cred.egid || cred.groups.includes(gid);
       if (changingUid || cred.euid !== inode.uid || !allowedGid) throw new KError(E.PERM);
     }
+    if (inode.sb.fixedAttrs) return;
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
     inode.ctime = inode.sb.clock.now();
@@ -638,6 +641,7 @@ export class Vfs {
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
   utimes(inode: Inode, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number): void {
+    if (inode.sb.fixedAttrs) return;
     const now = inode.sb.clock.now();
     if (atimeFlag === UTIME_NOW || atime === null) inode.atime = now;
     else if (atimeFlag !== UTIME_OMIT) inode.atime = atime;

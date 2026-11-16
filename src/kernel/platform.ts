@@ -1,6 +1,7 @@
 // What the kernel needs from its host environment (browser or Node).
 
 import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
+import type { ExtDriver } from './fs/extfs.ts';
 import type { CodecHost } from './webcodecs.ts';
 
 export interface WorkerLike {
@@ -30,6 +31,14 @@ export interface Platform {
    * times what a call does (none by default).
    */
   idleSpinMs?: number;
+  /** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
+  webcodecs?: CodecHost;
+  /**
+   * Opens storage outside the kernel to mount (fs/extfs.ts): `opfs`, a
+   * directory of the origin private file system in a browser; `host`, a
+   * directory of the host under Node.
+   */
+  openStorage?(kind: 'opfs' | 'host', location: string, readOnly: boolean): Promise<ExtDriver>;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */
@@ -135,10 +144,3 @@ export interface RelayMessage {
   transfer: Transferable[];
 }
 // --- node workers (end) ---
-
-// --- webcodecs (begin) ---
-/** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
-export interface Platform {
-  webcodecs?: CodecHost;
-}
-// --- webcodecs (end) ---

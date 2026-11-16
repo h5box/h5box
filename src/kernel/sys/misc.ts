@@ -3,6 +3,7 @@
 import * as A from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
+import { ExtOpenFile } from '../fs/extfs.ts';
 import type { File } from '../fs/file.ts';
 import type { Kernel } from '../kernel.ts';
 
@@ -21,7 +22,17 @@ export function installMiscSyscalls(k: Kernel): void {
       if (offset % A.PAGE_SIZE !== 0) throw new KError(E.INVAL);
     }
     if (!(flags & (A.MAP_SHARED | A.MAP_PRIVATE))) throw new KError(E.INVAL);
-    return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
+    // A file whose storage answers later is read first: mm copies a mapping in at once.
+    const ext = file instanceof ExtOpenFile ? file : null;
+    const ready = ext?.prepareMap(offset, len >>> 0);
+    if (!ready) return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
+    return ready.then(() => {
+      try {
+        return mm.mmap(addr >>> 0, len >>> 0, prot, flags, file, offset);
+      } finally {
+        ext!.endMap();
+      }
+    });
   };
 
   h[K.munmap] = (task, addr: number, len: number) => {

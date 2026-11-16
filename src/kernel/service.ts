@@ -7,8 +7,11 @@
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
+import { blobDriver, type BlobFile } from './fs/blobs.ts';
+import { ExtFile, ExtFs, takeStorageWork, type ExtDriver } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
+import { MemFile } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import {
@@ -17,6 +20,8 @@ import {
   Persistence,
   type PersistStore,
 } from './persist.ts';
+import { mountBusy } from './sys/mount.ts';
+import type { Mount } from './fs/vfs.ts';
 import type { Process } from './task.ts';
 import type { Tty } from './tty.ts';
 
@@ -56,6 +61,95 @@ const CHANNEL_STATES = ['idle', 'request', 'response', 'waiting', 'dead'];
 
 /** Cache API cache holding the header, index and chunks read from filesystem images. */
 const IMAGE_CACHE = 'h5box-images';
+
+// --- external storage (begin) ---
+/**
+ * Storage outside the kernel that mount() puts into the box (fs/extfs.ts):
+ * Blobs (files the page picked, read-only); a directory of the origin
+ * private file system (browsers); a directory of the host (Node).
+ */
+export type MountSource =
+  | { type: 'blobs'; files: BlobFile[] }
+  | { type: 'opfs'; directory: string }
+  | { type: 'host'; directory: string };
+
+export interface MountInfo {
+  path: string;
+  /** What /proc/mounts shows: blobfs, opfs or hostfs. */
+  fstype: string;
+  files: number;
+  directories: number;
+  /** Bytes in the files. */
+  bytes: number;
+}
+
+/** Runs a change to a tree and returns the storage work it started (fs/extfs.ts), if any. */
+function storageWorkOf(change: () => void): Promise<void> | null {
+  takeStorageWork();
+  change();
+  return takeStorageWork();
+}
+
+/** mkdir -p, waiting for the levels on external storage. */
+async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
+  const work: (Promise<void> | null)[] = [];
+  let cur = '';
+  for (const name of path.split('/').filter((n) => n !== '')) {
+    cur += `/${name}`;
+    try {
+      k.vfs.resolveInode(k.hostCtx, k.vfs.root, cur, true, null);
+      continue;
+    } catch {
+      // Not there yet.
+    }
+    work.push(storageWorkOf(() => k.vfs.mkdir(k.hostCtx, k.hostCred, k.vfs.root, cur, mode, null)));
+  }
+  await Promise.all(work);
+}
+
+/**
+ * Mounts storage outside the kernel at `path` (created if missing): its
+ * files are read and written in place, never copied into memory.
+ */
+export async function mountStorage(k: Kernel, path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
+  const vfs = k.vfs;
+  let driver: ExtDriver;
+  if (source.type === 'blobs') driver = blobDriver(source.files);
+  else {
+    if (!k.platform.openStorage) throw new KError(E.NODEV, `no ${source.type} storage here`);
+    driver = await k.platform.openStorage(source.type, source.directory, readOnly);
+  }
+  const fs = await ExtFs.mount(driver);
+  fs.log = (message) => k.platform.log('warn', `${fs.fstype} on ${path}: ${message}`);
+  try {
+    await mkdirs(k, path);
+    const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
+    if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
+    const label = source.type === 'blobs' ? 'blobs' : `${source.type}:${source.directory}`;
+    vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
+  } catch (err) {
+    fs.release();
+    throw err;
+  }
+  const info: MountInfo = { path, fstype: fs.fstype, files: 0, directories: 0, bytes: 0 };
+  for (const { node } of fs.root.inside()) {
+    if (node instanceof ExtFile) {
+      info.files++;
+      info.bytes += node.size;
+    } else info.directories++;
+  }
+  return info;
+}
+
+/** Unmounts what mountStorage() mounted on `path`; EBUSY while something in the box uses it (or `inUse` says so). */
+export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) => boolean = () => false): Promise<void> {
+  const m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
+  if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
+  if (inUse(m) || mountBusy(k, m)) throw new KError(E.BUSY, `${path} is in use`);
+  k.vfs.removeMount(m);
+  await m.sb.closed;
+}
+// --- external storage (end) ---
 
 export type ServiceEvent =
   | { type: 'tty-output'; tty: number; data: Uint8Array }
@@ -287,13 +381,24 @@ export class KernelService {
     return this.kernel.vfs.root;
   }
 
-  mkdir(path: string, recursive: boolean, mode = 0o755): void {
-    if (recursive) this.kernel.mkdirp(path, mode);
-    else this.kernel.vfs.mkdir(this.ctx, this.cred, this.root, path, mode, null);
+  async mkdir(path: string, recursive: boolean, mode = 0o755): Promise<void> {
+    if (recursive) await mkdirs(this.kernel, path, mode);
+    else await storageWorkOf(() => this.kernel.vfs.mkdir(this.ctx, this.cred, this.root, path, mode, null));
   }
 
-  writeFile(path: string, data: Uint8Array, mode = 0o644): void {
-    this.kernel.writeFile(path, data, mode);
+  async writeFile(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+    const slash = path.lastIndexOf('/');
+    if (slash > 0) await this.mkdir(path.slice(0, slash), true);
+    const { dir } = this.kernel.vfs.walkParent(this.ctx, this.root, path, null);
+    if (!(dir[dir.length - 1].inode.sb instanceof ExtFs)) return this.kernel.writeFile(path, data, mode);
+    // External storage: through a file, as a program writes one.
+    const file = await this.kernel.vfs.open(this.ctx, this.cred, this.root, path, A.O_WRONLY | A.O_CREAT | A.O_TRUNC, mode, null);
+    file.ref();
+    try {
+      await file.write(null, data);
+    } finally {
+      file.unref();
+    }
   }
 
   readFile(path: string): Promise<Uint8Array> {
@@ -319,21 +424,26 @@ export class KernelService {
     return inode.readdir(null).map((e) => ({ name: e.name, type: A.modeToDtype(e.inode.mode) }));
   }
 
-  remove(path: string, recursive: boolean): void {
-    const vfs = this.kernel.vfs;
-    const st = this.stat(path, false);
-    if ((st.mode & A.S_IFMT) !== A.S_IFDIR) {
-      vfs.unlink(this.ctx, this.cred, this.root, path, null);
-      return;
-    }
-    if (recursive) {
-      for (const entry of this.readdir(path)) this.remove(`${path}/${entry.name}`, true);
-    }
-    vfs.rmdir(this.ctx, this.cred, this.root, path, null);
+  async remove(path: string, recursive: boolean): Promise<void> {
+    const work: (Promise<void> | null)[] = [];
+    const remove = (path: string): void => {
+      const vfs = this.kernel.vfs;
+      const st = this.stat(path, false);
+      if ((st.mode & A.S_IFMT) !== A.S_IFDIR) {
+        work.push(storageWorkOf(() => vfs.unlink(this.ctx, this.cred, this.root, path, null)));
+        return;
+      }
+      if (recursive) {
+        for (const entry of this.readdir(path)) remove(`${path}/${entry.name}`);
+      }
+      work.push(storageWorkOf(() => vfs.rmdir(this.ctx, this.cred, this.root, path, null)));
+    };
+    remove(path);
+    await Promise.all(work);
   }
 
-  rename(from: string, to: string): void {
-    this.kernel.vfs.rename(this.ctx, this.cred, this.root, from, this.root, to, 0, null);
+  async rename(from: string, to: string): Promise<void> {
+    await storageWorkOf(() => this.kernel.vfs.rename(this.ctx, this.cred, this.root, from, this.root, to, 0, null));
   }
 
   symlink(target: string, path: string): void {
@@ -358,6 +468,41 @@ export class KernelService {
       typeof image === 'string' && platform.openCache ? await platform.openCache(IMAGE_CACHE).catch(() => null) : null;
     return mountImage(this.kernel, image, cache);
   }
+
+  // --- external storage (begin) ---
+
+  /** See mountStorage(). */
+  mount(path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
+    return mountStorage(this.kernel, path, source, readOnly);
+  }
+
+  /** Unmounts external storage mounted with mount(); EBUSY while something in the box uses it. */
+  unmount(path: string): Promise<void> {
+    const vfs = this.kernel.vfs;
+    // Files the embedder has open count too.
+    return unmountStorage(this.kernel, path, (m) => [...this.handles.values()].some((f) => f.path && vfs.mountOf(f.path) === m));
+  }
+
+  /**
+   * A file of the box as a File: on external storage, without reading it
+   * (the page can hand it to URL.createObjectURL() or a <video>); otherwise a
+   * copy of its contents.
+   */
+  async getFile(path: string): Promise<globalThis.File> {
+    const r = this.kernel.vfs.walk(this.ctx, this.root, path, true, null);
+    const inode = r.path[r.path.length - 1].inode;
+    if (inode.isDir) throw new KError(E.ISDIR);
+    if (!inode.isRegular) throw new KError(E.INVAL, `not a regular file: ${path}`);
+    const name = r.path[r.path.length - 1].name;
+    let blob: Blob;
+    if (inode instanceof ExtFile) blob = await inode.blob();
+    else if (inode instanceof MemFile) {
+      await inode.load();
+      blob = new Blob([inode.contents() as Uint8Array<ArrayBuffer>]);
+    } else blob = new Blob([(await this.kernel.readFile(path)) as Uint8Array<ArrayBuffer>]);
+    return new globalThis.File([blob], name, { lastModified: inode.mtime });
+  }
+  // --- external storage (end) ---
 
   // --- file handles ----------------------------------------------------------------------
 

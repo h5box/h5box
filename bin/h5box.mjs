@@ -4,7 +4,9 @@
 //   h5box                      an interactive shell
 //   h5box ls -l /bin           one command
 //   h5box --add ./prog.wasm prog arg...   install a program, then run it
-//   h5box --mount ./dir:/work sh          copy a host directory into the box
+//   h5box --mount ./dir:/work sh          mount a host directory: the box reads and writes it in place
+//   h5box --mount ./dir:/work:ro sh       ... read-only
+//   h5box --copy ./dir:/work sh           copy a host directory into the box's memory instead
 //   h5box --image demo/rootfs.h5img       mount a root filesystem image (tools/mkimage.mjs)
 //   h5box --rootfs demo/rootfs.h5img      boot from an image alone, as the demo does (npm run build
 //                                         makes this one); without a command, a login shell
@@ -18,11 +20,12 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { createKernel, installFile, installTree, mountImage } = await import(path.join(root, 'src/node/index.ts'));
+const { createKernel, installFile, installTree, mount, mountImage } = await import(path.join(root, 'src/node/index.ts'));
 
 const argv = process.argv.slice(2);
 const adds = [];
 const mounts = [];
+const copies = [];
 const images = [];
 let rootfs = null;
 let trace = false;
@@ -36,6 +39,7 @@ while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
   if (flag === '--add') adds.push(argv.shift());
   else if (flag === '--mount') mounts.push(argv.shift());
+  else if (flag === '--copy') copies.push(argv.shift());
   else if (flag === '--image') images.push(argv.shift());
   else if (flag === '--rootfs') rootfs = argv.shift();
   else if (flag === '--trace') trace = true;
@@ -45,11 +49,15 @@ while (argv.length && argv[0].startsWith('--')) {
   else if (flag === '--js-executables') jsExecutables = true;
   else if (flag === '--help') {
     console.log(
-      'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path]... [--image file.h5img]... [--trace]\n' +
+      'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path[:ro]]... [--copy hostdir:/path]...\n' +
+        '             [--image file.h5img]... [--trace]\n' +
         '             [--net direct [--net-allow-private] | --net ws(s)://host/token/] [--dns host[:port]]\n' +
         '             [--js-executables]\n' +
         '             [command [args...]]\n' +
         '  --rootfs FILE        boot from an image alone, as the demo does; without a command, a login shell\n' +
+        '  --mount DIR:PATH     the host directory DIR at PATH in the box, read and written in place (:ro, read-only);\n' +
+        '                       regular files and directories only: no symlinks, modes or owners (docs/architecture.md)\n' +
+        '  --copy DIR:PATH      a copy of DIR in the box\'s memory (symlinks and modes included); the host\'s stays untouched\n' +
         '  --net direct         connect to other hosts with this machine\'s network (public addresses only,\n' +
         '                       unless --net-allow-private; 10.0.2.2 in the box is this machine\'s loopback)\n' +
         '  --net URL            connect through a Wisp server (such as gateway/main.ts)\n' +
@@ -99,9 +107,18 @@ if (rootfs) {
 }
 for (const file of images) await mountImage(kernel, readImage(file));
 for (const file of adds) installFile(kernel, path.resolve(file), `/usr/bin/${path.basename(file).replace(/\.wasm$/, '')}`);
-for (const spec of mounts) {
+for (const spec of copies) {
   const [hostDir, guest] = spec.split(':');
   installTree(kernel, path.resolve(hostDir), guest || '/mnt');
+}
+for (const spec of mounts) {
+  const [hostDir, guest, ro] = spec.split(':');
+  try {
+    await mount(kernel, guest || '/mnt', { type: 'host', directory: path.resolve(hostDir) }, ro === 'ro');
+  } catch (err) {
+    console.error(`h5box: cannot mount ${hostDir}: ${err.message}`);
+    process.exit(2);
+  }
 }
 
 // The image's login shell reads /etc/profile; the toolbox shell takes no options.

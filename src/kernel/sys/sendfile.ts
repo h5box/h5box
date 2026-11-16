@@ -28,7 +28,7 @@ export function installSendfileSyscall(k: Kernel): void {
     let done = 0;
     try {
       while (done < total) {
-        const data = input.pread(Math.min(CHUNK, total - done), pos);
+        const data = await input.preadAsync(Math.min(CHUNK, total - done), pos);
         if (data.byteLength === 0) break;
         let n: number;
         try {
@@ -52,7 +52,7 @@ export function installCopyFileRangeSyscall(k: Kernel): void {
   // Between two regular files, on any file systems. A null offset means the
   // file's position, which then advances; a given one leaves it alone.
   // Returns { n, offIn, offOut }.
-  k.handlers[K.copy_file_range] = (
+  k.handlers[K.copy_file_range] = async (
     task,
     inFd: number,
     offIn: number | null,
@@ -78,11 +78,11 @@ export function installCopyFileRangeSyscall(k: Kernel): void {
     if (src === dst && outPos < inPos + total && inPos < outPos + total) throw new KError(E.INVAL);
     let done = 0;
     while (done < total) {
-      const data = input.pread(Math.min(CHUNK, total - done), inPos);
+      const data = await input.preadAsync(Math.min(CHUNK, total - done), inPos);
       if (data.byteLength === 0) break;
       let n: number;
       try {
-        n = output.pwrite(data, outPos);
+        n = await output.pwriteAsync(data, outPos);
       } catch (err) {
         if (done > 0) break;
         throw err;

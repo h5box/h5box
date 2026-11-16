@@ -712,7 +712,7 @@ try {
     await page.click('#terminal');
     await type(
       'rm -r /root/notes /root/link /root/keep.txt /root/demo.sh /srv/www/style.css; mv /root/README.txt /root/README.old; ' +
-        'rm /opt/tests/hello; mkdir /opt/tests/hello; rm -r /mnt; echo now-a-file > /mnt; echo files-removed\n',
+        'rm /opt/tests/hello; mkdir /opt/tests/hello; rm -r /var/log; echo now-a-file > /var/log; echo files-removed\n',
     );
     await expectOutput(/\nfiles-removed\n/);
     await page.evaluate(() => window.h5box.sync());
@@ -727,7 +727,7 @@ try {
         removed: await Promise.all(removed.map((p) => box.exists(p))),
         moved: await box.readFile('/root/README.old', 'utf-8'),
         dir: (await box.stat('/opt/tests/hello')).type,
-        file: await box.readFile('/mnt', 'utf-8'),
+        file: await box.readFile('/var/log', 'utf-8'),
         kept: await box.exists('/srv/www/index.html'),
       };
     });

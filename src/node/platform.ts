@@ -4,6 +4,7 @@
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import type { LimitingPlatform, TransferringWorker, WorkerLimits } from '../kernel/platform.ts';
+import { hostDirDriver } from './hostdir.ts';
 
 export interface NodePlatformOptions {
   /** Receives kernel diagnostics. Defaults to stderr for warnings and errors. */
@@ -75,5 +76,9 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
     yieldMacrotask: () => new Promise<void>((resolve) => setImmediate(resolve)),
     log,
     cpuCount: availableParallelism(),
+    openStorage: async (kind, location, readOnly) => {
+      if (kind !== 'host') throw new Error(`no ${kind} storage under Node`);
+      return hostDirDriver(location, readOnly);
+    },
   };
 }

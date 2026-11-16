@@ -3,6 +3,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
 import { boot, type H5Box, type PortalShare, type Terminal } from '../src/index.ts';
+import { setupFiles } from './files.ts';
 
 const statusEl = document.getElementById('status') as HTMLElement;
 const processesEl = document.getElementById('processes') as HTMLElement;
@@ -248,6 +249,7 @@ async function main(): Promise<void> {
 
   // Handy for poking at the box from the browser console (and for tests).
   Object.assign(window, { h5box: box, boot, xterm, terminal: term });
+  void setupFiles(box);
   xterm.focus();
   await shellLoop(box, term, await loginShell(box, busybox));
 }

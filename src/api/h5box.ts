@@ -5,7 +5,7 @@ import * as A from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo } from '../kernel/fs/imagefs.ts';
-import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
+import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
@@ -229,6 +229,28 @@ export interface PortalInfo {
   port: number;
   url: string;
 }
+
+// --- external storage (begin) ---
+/** What H5Box.mount() puts into the box. */
+export type StorageSource =
+  /**
+   * Files of the page, read-only: File objects (an <input type=file>'s
+   * FileList, a drop's files, showOpenFilePicker()'s) under their names, or
+   * their webkitRelativePath when a directory was picked; or any Blob under
+   * a path of your choosing ("dir/name").
+   */
+  | { type: 'files'; files: Iterable<File | { path: string; blob: Blob }> | ArrayLike<File | { path: string; blob: Blob }> }
+  /**
+   * A directory of the origin private file system, read and written, kept
+   * across reloads: "a/b" below its root (created if missing; never the root
+   * itself). For a box in a frame, the frame's origin's.
+   */
+  | { type: 'opfs'; directory: string }
+  /** Under Node: a directory of the host, read and written in place. */
+  | { type: 'host'; directory: string };
+
+export type { MountInfo };
+// --- external storage (end) ---
 
 export interface PortalRequest {
   method?: string;
@@ -527,6 +549,43 @@ export class H5Box {
     const source = image instanceof Uint8Array ? image : location ? new URL(String(image), location.href).href : String(image);
     return this.link.call<ImageInfo>('mountImage', source);
   }
+
+  // --- external storage (begin) ---
+
+  /**
+   * Mounts storage outside the box's memory at `path` (created if missing).
+   * Programs read and write its files in place, in pieces, so they can be as
+   * large as the storage holds (gigabytes); nothing is copied in. Persistence
+   * (enablePersistence) leaves mounts alone. What differs from a Linux
+   * filesystem: docs/architecture.md, 外部存储.
+   */
+  mount(path: string, source: StorageSource, options: { readOnly?: boolean } = {}): Promise<MountInfo> {
+    let spec: MountSource;
+    if (source.type === 'files') {
+      const files = Array.from(source.files, (f) =>
+        f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
+      );
+      spec = { type: 'blobs', files };
+    } else spec = source;
+    return this.link.call<MountInfo>('mount', path, spec, options.readOnly ?? false);
+  }
+
+  /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */
+  unmount(path: string): Promise<void> {
+    return this.link.call('unmount', path);
+  }
+
+  /**
+   * A file of the box as a File, for URL.createObjectURL() (a download, a
+   * <video>) or anything else that takes one. A file on mounted storage is
+   * not read to make it: the File reads the storage when it is read (it then
+   * sees the file as it is; writing the file meanwhile can make reading fail).
+   * Other files are copied.
+   */
+  getFile(path: string): Promise<File> {
+    return this.link.call<File>('getFile', path);
+  }
+  // --- external storage (end) ---
 
   // --- persistence -------------------------------------------------------------------------
 

@@ -338,6 +338,55 @@ const checks = {
     const reloaded = await page.reload({ timeout: 8000 }).then(() => 'reloaded', () => 'reload timed out');
     return [reloaded !== 'reloaded', `iframe URL ${JSON.stringify(frameUrl)}, ${reloaded}`];
   },
+  // --- external storage (begin) ---
+  // The origin private file system (src/kernel/opfs.web.ts, docs/architecture.md 外部存储). Checks that
+  // are not about temporary contexts run in a persistent one where a temporary one has no OPFS.
+  // Playwright's WebKit: none in a temporary context (the e2e step uses a persistent one).
+  async 'OPFS: getDirectory() fails in a temporary context'(page) {
+    const r = await opfs(page, `return 'ok';`).catch((e) => e.message);
+    return [r !== 'ok', r];
+  },
+  // All three: a sync access handle locks its file, so the kernel parks an open file it moves or removes.
+  async 'OPFS: a file with a sync access handle open cannot be removed or moved'(page) {
+    const r = await anyOpfs(page, `const f = await dir.getFileHandle('a', { create: true }); const h = await f.createSyncAccessHandle();
+      const out = [];
+      for (const op of [() => dir.removeEntry('a'), () => f.move(dir, 'b')]) out.push(await op().then(() => 'done', (e) => e.name));
+      h.close(); return out.join(', ');`);
+    return [!r.includes('done'), r];
+  },
+  // Chromium: no move() on directories (renaming one moves its files one by one); WebKit: move() wants both arguments.
+  async 'OPFS: a directory has no move()'(page) {
+    const r = await anyOpfs(page, `const d = await dir.getDirectoryHandle('d', { create: true }); return typeof d.move;`);
+    return [r !== 'function', r];
+  },
+  async 'OPFS: move(name) without the directory is refused'(page) {
+    const r = await anyOpfs(page, `const f = await dir.getFileHandle('m', { create: true }); return f.move('n').then(() => 'moved', (e) => e.name);`);
+    return [r !== 'moved', r];
+  },
+  // Chromium's temporary contexts keep OPFS in memory, with a limit that depends on the machine's (about 800
+  // MiB in a container of 15 GB; 1 GiB fits on one of 62 GB): beyond it a truncate() does nothing, and a
+  // write() that does not fit answers 2^32 - 8 (the driver checks sizes and counts: ENOSPC).
+  async 'OPFS: a truncate() to 1 GiB does nothing in a temporary context'(page) {
+    const r = await opfs(page, `const f = await dir.getFileHandle('big', { create: true }); const h = await f.createSyncAccessHandle();
+      try { h.truncate(2 ** 30); const size = h.getSize(); const n = h.write(new Uint8Array(1), { at: 2 ** 30 + 7 }); return size + ' ' + n; } finally { h.truncate(0); h.close(); }`);
+    return [r !== `${2 ** 30} 1`, `size and write count: ${r}`];
+  },
+  // A truncate() beyond the quota: Chromium lets it be (sparse), Firefox throws NS_ERROR_FILE_NO_DEVICE_SPACE
+  // (not QuotaExceededError; the driver takes both for ENOSPC), WebKit QuotaExceededError, after which its
+  // quota (1000 MB, which removed files keep counting against) drops to 5 MiB for good.
+  async 'OPFS: after the quota is exceeded it shrinks (persistent context)'(page) {
+    const r = await inPersistent(page, (p) =>
+      opfs(p, `const est = async () => (await navigator.storage.estimate()).quota;
+        const before = await est();
+        const f = await dir.getFileHandle('q', { create: true }); const h = await f.createSyncAccessHandle();
+        const exceeded = await (async () => { try { h.truncate(before + 2 ** 20); return h.getSize() === before + 2 ** 20 ? 'fits' : 'silently not'; } catch (e) { return e.name; } })();
+        h.close(); await dir.removeEntry('q');
+        return before + ' -> ' + exceeded + ' -> ' + await est();`),
+    );
+    const [before, , after] = r.split(' -> ');
+    return [Number(after) < Number(before), r];
+  },
+  // --- external storage (end) ---
 };
 
 // --- webcodecs (begin) ---
@@ -447,6 +496,41 @@ for (const [label, check] of Object.entries(webcodecsChecks)) {
   };
 }
 // --- webcodecs (end) ---
+
+/**
+ * Runs `body` (the text of an async function of `dir`, a fresh OPFS directory) in a worker; resolves with
+ * its result or error, and fails where the context has no OPFS.
+ */
+async function opfs(page, body) {
+  const r = await page.evaluate((body) => {
+    const code = `navigator.storage.getDirectory().then(async (root) => {
+      const dir = await root.getDirectoryHandle('q' + Math.random(), { create: true });
+      try { return String(await (async () => { ${body} })()); } catch (e) { return e.name + ': ' + e.message; } finally { await root.removeEntry(dir.name, { recursive: true }).catch(() => {}); }
+    }, (e) => ({ none: e.name + ': ' + e.message })).then((r) => postMessage(r));`;
+    const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    return new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data)));
+  }, body);
+  if (typeof r !== 'string') throw new Error(`no OPFS here (${r.none})`);
+  return r;
+}
+
+/** Runs `fn` on a page like `page` in a persistent context of the same browser. */
+async function inPersistent(page, fn) {
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/quirks-`);
+  const context = await page.context().browser().browserType().launchPersistentContext(dir);
+  try {
+    const p = await context.newPage();
+    await p.goto(page.url());
+    return await fn(p);
+  } finally {
+    await context.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** opfs(), in a persistent context where the page's has no OPFS. */
+const anyOpfs = (page, body) => opfs(page, body).catch(() => inPersistent(page, (p) => opfs(p, body)));
 
 for (const name of (process.env.BROWSERS || 'chromium,firefox,webkit').split(',')) {
   const browser = await playwright[name].launch();
