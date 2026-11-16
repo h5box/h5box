@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { REGISTRY, fixtureDir, packedFixture } from '../../../tools/nodejs/fetch-fixtures.mjs';
+import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const PORT = 5173;
 /** Fails saying which part hung, well before the runner gives up on the whole step (STEP_TIMEOUT). */
@@ -40,10 +41,8 @@ export default async function ({ page, step, assert, has, requested }) {
     }
   }
   for (const f of files) if (!hostFiles.has(f.path)) hostFiles.set(f.path, path.join(fixture, f.path.slice('/root/app/'.length)));
-  await page.route('**/__react-fixture__/**', (route) => {
-    const p = decodeURIComponent(new URL(route.request().url()).pathname.replace(/^.*\/__react-fixture__/, ''));
-    route.fulfill({ status: 200, body: fs.readFileSync(hostFiles.get(p)), headers: { 'content-type': 'application/octet-stream' } });
-  });
+  for (const f of files) f.url = urlPath(f.path);
+  const served = await serveHostFiles((p) => hostFiles.get(p) ?? null);
   const sh = (script) =>
     page.evaluate(async ({ script, env }) => {
       let out = '';
@@ -54,21 +53,15 @@ export default async function ({ page, step, assert, has, requested }) {
 
   try {
     await step('Vite + React: npm run dev, the counter in a portal, Fast Refresh keeps its state after an edit', async () => {
-      await within(120000, 'boot and write the app', page.evaluate(async ({ files, links, registry }) => {
+      await within(60000, 'boot', page.evaluate(async (registry) => {
         window.reactbox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, jsExecutables: true });
         await window.reactbox.enablePortals({ serviceWorkerUrl: new URL('portal.sw.js', location.href) });
         window.reactPortals = [];
         window.reactbox.onPortal(({ port }) => window.reactPortals.push(`open ${port}`));
         window.reactbox.onPortalClosed((port) => window.reactPortals.push(`closed ${port}`));
-        await Promise.all(
-          files.map(async (f) => {
-            const res = await fetch(`/__react-fixture__${f.path}`);
-            await window.reactbox.writeFile(f.path, new Uint8Array(await res.arrayBuffer()), { mode: f.mode });
-          }),
-        );
-        for (const l of links) await window.reactbox.symlink(l.target, l.path);
         await window.reactbox.writeFile('/srv/registry.cjs', registry);
-      }, { files, links, registry: REGISTRY }));
+      }, REGISTRY));
+      await within(120000, 'write the app', page.evaluate(fillBox, { box: 'reactbox', origin: served.origin, files, links }));
 
       const t0 = Date.now();
       const started = await within(120000, 'npm run dev', page.evaluate(async ({ port, env }) => {
@@ -131,7 +124,7 @@ export default async function ({ page, step, assert, has, requested }) {
       console.log(`  npm run build (React, stand-ins installed): ${Date.now() - t0} ms`);
     });
   } finally {
-    await page.unroute('**/__react-fixture__/**');
+    await served.close();
     await page.evaluate(() => {
       window.reactbox?.shutdown();
       delete window.reactbox;

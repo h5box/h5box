@@ -40,14 +40,24 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const race = (p, ms, fallback) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
 const checks = {
-  // WebKit: Atomics.waitAsync in a worker never settles, not even when its timeout is up (kernel/worker.web.ts).
-  async 'Atomics.waitAsync(a, 0, 0, 50) in a worker never settles'(page) {
+  // WebKit: an Atomics.waitAsync with a timeout does not settle in a worker that does nothing else; it does once
+  // the worker's event loop turns for another reason (the second check: a timer), which is why a wait in a busy
+  // thread tells nothing about it. h5box asks a worker of its own (shared/wait-async.ts).
+  async 'Atomics.waitAsync(a, 0, 0, 50) never settles in a worker that does nothing else'(page) {
     const r = await page.evaluate(() => {
       const code = `const w = Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); w.async ? w.value.then((v) => postMessage(v)) : postMessage(w.value);`;
       const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       return Promise.race([new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data))), new Promise((resolve) => setTimeout(() => resolve('pending after 3 s'), 3000))]);
     });
     return [r !== 'timed-out', r];
+  },
+  async '... and settles late when a timer of the worker runs meanwhile'(page) {
+    const r = await page.evaluate(() => {
+      const code = `setInterval(() => {}, 10); const t0 = performance.now(); const w = Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); w.value.then(() => postMessage(performance.now() - t0));`;
+      const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+      return Promise.race([new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data))), new Promise((resolve) => setTimeout(() => resolve(null), 3000))]);
+    });
+    return [r !== null && r > 55, r === null ? 'pending after 3 s' : `after ${r.toFixed(0)} ms`];
   },
   // performance.timeOrigin + performance.now() can run behind Date.now() by up to about a millisecond:
   // in Firefox always, in Chromium under load (shared/channel.ts hostNow).
@@ -142,6 +152,21 @@ const checks = {
     await page.reload();
     const keys = await page.evaluate(async () => (await (await caches.open('q')).keys()).length);
     return [keys === 0, `${keys} entries after the reload`];
+  },
+  // Playwright's WebKit: page.route() does not see the requests of a page that a service worker controls, whether
+  // the worker answers them or not (the e2e steps serve their fixture files from a server of their own:
+  // tests/e2e/host-files.mjs).
+  async 'page.route() misses the requests of a page that a service worker controls'(page) {
+    await page.route('**/routed', (route) => route.fulfill({ status: 200, body: 'routed' }));
+    const ask = () => page.evaluate(async () => (await (await fetch('/routed')).text()).slice(0, 24));
+    const before = await ask();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    });
+    const after = await ask();
+    return [after !== 'routed', `without the worker: ${JSON.stringify(before)}, with it: ${JSON.stringify(after)}`];
   },
   // Playwright's Firefox: a cross-origin isolated page with a cross-origin iframe; the iframe has no
   // URL for Playwright, and after a navigation Playwright never sees the page load again.

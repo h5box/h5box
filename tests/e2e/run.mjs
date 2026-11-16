@@ -6,7 +6,7 @@
 // Usage: node tests/e2e/run.mjs            (after `npm run build`)
 //        BROWSER=firefox node tests/e2e/run.mjs     (chromium, firefox or webkit; default chromium)
 //        STEPS=portal node tests/e2e/run.mjs        (only some steps, see `only` below)
-//        STEP_TIMEOUT=600 node tests/e2e/run.mjs    (seconds a step may take; default 300)
+//        STEP_TIMEOUT=600 node tests/e2e/run.mjs    (seconds a step, or a step file between its steps, may take; default 300)
 //        SCREENSHOT=/path/to.png node tests/e2e/run.mjs
 
 import assert from 'node:assert/strict';
@@ -72,6 +72,9 @@ const report = (line) => {
 };
 /** Set while a step file whose name STEPS matched runs: all of its steps run. */
 let wholeFile = false;
+/** Steps in progress, and when the code between steps last got somewhere (see outsideSteps). */
+let inStep = 0;
+let betweenSteps = Date.now();
 async function step(name, fn, { always = false } = {}) {
   if (only && !always && !wholeFile && !only.test(name)) {
     report(`skip ${name}`);
@@ -79,6 +82,7 @@ async function step(name, fn, { always = false } = {}) {
   }
   const t0 = Date.now();
   let timer;
+  inStep++;
   try {
     // page.evaluate() has no timeout of its own: a step that hangs fails instead of stopping the run.
     const timeout = new Promise((_, reject) => {
@@ -91,6 +95,48 @@ async function step(name, fn, { always = false } = {}) {
     report(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
   } finally {
     clearTimeout(timer);
+    inStep--;
+    betweenSteps = Date.now();
+  }
+}
+
+/** Ends the run: what a step file does outside its steps did not come back. */
+class Stuck extends Error {}
+
+/**
+ * Waits for `done`, a step file's run. What the file does before, between and
+ * after its steps (looking for a program, shutting a box down) has no timeout
+ * of its own either: when that takes longer than a step may, the run ends,
+ * saying what of the page still answers.
+ */
+async function outsideSteps(file, done) {
+  betweenSteps = Date.now();
+  let timer;
+  const stuck = new Promise((_, reject) => {
+    timer = setInterval(() => !inStep && Date.now() - betweenSteps > stepTimeout && reject(new Stuck()), 1000);
+  });
+  try {
+    await Promise.race([done, stuck]);
+  } catch (err) {
+    if (!(err instanceof Stuck)) throw err;
+    const ask = (what, answer) =>
+      Promise.race([
+        answer.then((v) => `${what}: ${JSON.stringify(v)}`, (e) => `${what}: ${String(e).split('\n')[0]}`),
+        new Promise((resolve) => setTimeout(() => resolve(`${what}: no answer in 5 s`), 5000)),
+      ]);
+    failed = true;
+    report(
+      [
+        `FAIL ${file}: outside its steps, no progress for ${stepTimeout / 1000} s; the run ends here`,
+        await ask('the page computes 1 + 1', page.evaluate(() => 1 + 1)),
+        await ask("the first box's kernel answers exists('/')", page.evaluate(() => window.h5box.exists('/'))),
+        await ask("the first box's processes", page.evaluate(async () => (await window.h5box.processes()).map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}/${x.channel}`).join(' ')}`))),
+        `workers of the page: ${page.workers().length}`,
+      ].join('\n     '),
+    );
+    throw err;
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -387,12 +433,17 @@ try {
     assert.equal(fetched.missing, 404);
 
     // The iframe preview renders the page, including a script and a
-    // stylesheet referenced by absolute path.
-    const frame = page.frameLocator('#preview');
-    await frame.locator('h1').waitFor({ timeout: 10000 });
-    assert.equal(await frame.locator('h1').textContent(), 'Hello from inside the box');
-    await frame.locator('#clock:not(:empty)').waitFor({ timeout: 10000 });
-    const fontSize = await frame.locator('h1').evaluate((el) => getComputedStyle(el).fontSize);
+    // stylesheet referenced by absolute path. Looked at from the page (the
+    // preview is same-origin), not through Playwright's frames: under load its
+    // Firefox goes on reporting the frame as about:blank after the document has
+    // loaded through the service worker (docs/architecture.md, 浏览器差异).
+    const preview = (fn) => page.evaluate(`(${fn})(document.querySelector('#preview').contentDocument, document.querySelector('#preview').contentWindow)`);
+    const shown = await page
+      .waitForFunction(() => document.querySelector('#preview').contentDocument?.querySelector('#clock:not(:empty)') != null, null, { timeout: 10000 })
+      .then(() => true, () => false);
+    assert.ok(shown, `the preview shows ${await preview((doc, win) => `${win.location.href}: ${doc.documentElement.outerHTML.slice(0, 300)}`)}`);
+    assert.equal(await preview((doc) => doc.querySelector('h1').textContent), 'Hello from inside the box');
+    const fontSize = await preview((doc, win) => win.getComputedStyle(doc.querySelector('h1')).fontSize);
     assert.equal(fontSize, '20px', 'the stylesheet at /style.css must be served by the portal');
 
     // The server logged the requests it handled, in the box's terminal.
@@ -620,7 +671,7 @@ try {
       if (!file.endsWith('.mjs') || (only && !only.test(file))) continue;
       wholeFile = only !== null;
       try {
-        await (await import(`./steps/${file}`)).default(ctx);
+        await outsideSteps(file, (await import(`./steps/${file}`)).default(ctx));
       } finally {
         wholeFile = false;
       }
@@ -790,12 +841,15 @@ try {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: process.env.SCREENSHOT });
   }
+} catch (err) {
+  if (!(err instanceof Stuck)) throw err;
 } finally {
   const count = (word) => results.filter((r) => r.startsWith(word)).length;
   if (failed) console.log(`--- failed steps ---\n${results.filter((r) => r.startsWith('FAIL')).join('\n')}`);
   console.log(`${browserName} ${browser.version()}: ${count('ok')} passed, ${count('FAIL')} failed, ${count('skip')} skipped`);
   if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.join('\n'));
-  await browser.close();
+  // A browser that is stuck may not close either.
+  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10000))]);
   server.close();
 }
 process.exit(failed ? 1 : 0);

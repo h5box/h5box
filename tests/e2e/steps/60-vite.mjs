@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fixtureDir } from '../../../tools/nodejs/fetch-fixtures.mjs';
+import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 const PORT = 5173;
 /** Fails saying which part hung, well before the runner gives up on the whole step (STEP_TIMEOUT). */
@@ -24,13 +25,10 @@ export default async function ({ page, step, assert, has, requested }) {
   const links = [];
   for (const e of fs.readdirSync(fixture, { recursive: true, withFileTypes: true })) {
     const rel = path.relative(fixture, path.join(e.parentPath, e.name));
-    if (e.isSymbolicLink()) links.push({ path: rel, target: fs.readlinkSync(path.join(fixture, rel)) });
-    else if (e.isFile() && !e.name.startsWith('.complete-')) files.push({ path: rel, mode: fs.statSync(path.join(fixture, rel)).mode & 0o777 });
+    if (e.isSymbolicLink()) links.push({ path: `/root/app/${rel}`, target: fs.readlinkSync(path.join(fixture, rel)) });
+    else if (e.isFile() && !e.name.startsWith('.complete-')) files.push({ path: `/root/app/${rel}`, url: urlPath(`/${rel}`), mode: fs.statSync(path.join(fixture, rel)).mode & 0o777 });
   }
-  await page.route('**/__vite-fixture__/**', (route) => {
-    const rel = decodeURIComponent(new URL(route.request().url()).pathname.replace(/^.*\/__vite-fixture__\//, ''));
-    route.fulfill({ status: 200, body: fs.readFileSync(path.join(fixture, rel)), headers: { 'content-type': 'application/octet-stream' } });
-  });
+  const served = await serveHostFiles((p) => path.join(fixture, p));
   const sh = (script) =>
     page.evaluate(async (script) => {
       let out = '';
@@ -41,20 +39,14 @@ export default async function ({ page, step, assert, has, requested }) {
 
   try {
     await step('Vite: npm run dev, the page in a portal, hot update without a reload, the portal gone when it stops', async () => {
-      await within(120000, 'boot and write the app', page.evaluate(async ({ files, links }) => {
+      await within(60000, 'boot', page.evaluate(async () => {
         window.vitebox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, jsExecutables: true });
         await window.vitebox.enablePortals({ serviceWorkerUrl: new URL('portal.sw.js', location.href) });
         window.vitePortals = [];
         window.vitebox.onPortal(({ port }) => window.vitePortals.push(`open ${port}`));
         window.vitebox.onPortalClosed((port) => window.vitePortals.push(`closed ${port}`));
-        await Promise.all(
-          files.map(async (f) => {
-            const res = await fetch(`/__vite-fixture__/${f.path}`);
-            await window.vitebox.writeFile(`/root/app/${f.path}`, new Uint8Array(await res.arrayBuffer()), { mode: f.mode });
-          }),
-        );
-        for (const l of links) await window.vitebox.symlink(l.target, `/root/app/${l.path}`);
-      }, { files, links }));
+      }));
+      await within(120000, 'write the app', page.evaluate(fillBox, { box: 'vitebox', origin: served.origin, files, links }));
 
       const t0 = Date.now();
       const started = await within(120000, 'npm run dev', page.evaluate(async (port) => {
@@ -126,7 +118,7 @@ export default async function ({ page, step, assert, has, requested }) {
       console.log(`  vite build: ${Date.now() - t0} ms`);
     });
   } finally {
-    await page.unroute('**/__vite-fixture__/**');
+    await served.close();
     await page.evaluate(() => {
       window.vitebox?.shutdown();
       delete window.vitebox;
