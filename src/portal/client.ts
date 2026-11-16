@@ -102,7 +102,7 @@ export async function openResponse(
     done();
     throw signal?.aborted ? signal.reason : err;
   }
-  const body = new ReadableStream<Uint8Array>({
+  const source: UnderlyingDefaultSource<Uint8Array> = {
     start(c) {
       controller = c;
     },
@@ -123,8 +123,12 @@ export async function openResponse(
       }
     },
     cancel: done,
-  });
-  orphans?.register(body, release);
+  };
+  const body = new ReadableStream<Uint8Array>(source);
+  // The source, not the stream: WebKit collects a ReadableStream object that
+  // only a reader (or a transfer to another context) still uses, while the
+  // stream behind it lives on; its source lives as long as the stream does.
+  orphans?.register(source, release);
   return { ...head, body };
 }
 

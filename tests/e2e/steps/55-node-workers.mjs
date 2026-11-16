@@ -17,6 +17,9 @@ if (!isMainThread) {
     port.on('message', (x) => { port.postMessage(x * x); Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); });
   }
 } else (async () => {
+  // A thread that never answers fails the step at once, saying where.
+  let stage = 'the first worker coming online';
+  setTimeout(() => (console.log(\`timed out waiting for \${stage}\`), process.exit(2)), 60000).unref();
   const t0 = performance.now();
   const echo = new Worker(__filename, { workerData: 'echo' });
   await once(echo, 'online');
@@ -26,6 +29,7 @@ if (!isMainThread) {
   for (let i = 0; i < n; i++) { echo.postMessage(i); await once(echo, 'message'); }
   const roundTrip = ((performance.now() - t) / n) * 1000;
   await echo.terminate();
+  stage = 'the synchronous calls';
 
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
@@ -42,6 +46,7 @@ if (!isMainThread) {
   for (let i = 0; i < n; i++) call(i);
   const syncTrip = ((performance.now() - t) / (n + 3)) * 1000;
   await sync.terminate();
+  stage = 'the pool';
 
   const pool = Array.from({ length: 4 }, () => new Worker(\`
     require('worker_threads').parentPort.on('message', ({ from, to }) => {
@@ -51,6 +56,7 @@ if (!isMainThread) {
     });\`, { eval: true }));
   const counts = await Promise.all(pool.map((w, i) => { w.postMessage({ from: i * 50000, to: (i + 1) * 50000 }); return once(w, 'message'); }));
   await Promise.all(pool.map((w) => w.terminate()));
+  stage = 'terminating a spinning worker';
 
   const spin = new Worker(__filename, { workerData: 'spin' });
   await once(spin, 'message');

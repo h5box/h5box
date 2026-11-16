@@ -1,6 +1,7 @@
 // Process management syscalls.
 
 import * as A from '../../shared/abi.ts';
+import { hostNow } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
@@ -202,7 +203,7 @@ export function installProcessSyscalls(k: Kernel): void {
   h[K.sysinfo] = () => {
     const mem = memInfo(k.memory, k.procs.values());
     return {
-      uptime: Math.floor((Date.now() - k.bootTime) / 1000),
+      uptime: Math.floor((hostNow() - k.bootTime) / 1000),
       totalram: mem.total,
       freeram: mem.free,
       procs: k.procs.size,

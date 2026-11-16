@@ -4,7 +4,7 @@
 // The offset lives in the doorbell page that the kernel shares with every
 // process worker, so clock_gettime(CLOCK_REALTIME) stays a local call there.
 
-import { DOORBELL_CLOCK_OFFSET } from '../shared/channel.ts';
+import { DOORBELL_CLOCK_OFFSET, hostNow } from '../shared/channel.ts';
 
 export interface WallClock {
   /** Milliseconds since the epoch. */
@@ -22,11 +22,11 @@ export class BoxClock implements WallClock {
   }
 
   now(): number {
-    return Date.now() + this.offset[0];
+    return hostNow() + this.offset[0];
   }
 
   /** Sets the wall clock to `ms` since the epoch. */
   set(ms: number): void {
-    this.offset[0] = ms - Date.now();
+    this.offset[0] = ms - hostNow();
   }
 }

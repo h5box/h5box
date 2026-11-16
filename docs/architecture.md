@@ -92,7 +92,7 @@ npm run test:e2e
 ```
 
 - `npm test`：单元测试和集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
-- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。
+- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。`BROWSER=firefox|webkit` 换浏览器，`STEPS=<正则>` 只跑部分步骤，`STEP_TIMEOUT=<秒>` 改每步上限（见[浏览器差异](#浏览器差异)）。
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
@@ -223,7 +223,7 @@ Portal 原本只在拥有 box 的页面里可达（SW 同源转发、`box.fetch`
 - **cookie 与公共后缀列表**：在列表收录之前，`<id>.relay.example` 上的页面可以设置 `Domain=relay.example` 的 cookie，它会发给所有其他分享（cookie 注入、会话固定），所有分享也同属一个“站点”（SameSite 挡不住分享之间的请求）。正式部署应把域名提交到 Public Suffix List 的私有段（github.io、ngrok 等的做法）；同源策略本身不受影响。
 - **TLS 二选一**：一是中继直接提供（`--tls-cert`、`--tls-key`，证书覆盖 `relay.example` 和 `*.relay.example`，通配证书要用 DNS-01 验证申请），ALPN 只协商 http/1.1，因为 HTTP/2 会让浏览器把证书覆盖的多个分享合并到一条连接上，而中继按连接路由；二是放在 TLS 代理后面，代理必须按 TCP 转发（每个客户端连接对应一条上游连接，如 HAProxy `mode tcp`、nginx `stream`、云负载均衡的 TCP 监听），或用 HTTP 反向代理但关闭上游 keep-alive（连接池会把不同分享的请求塞进同一条上游连接）并关闭响应缓冲。代理后面所有页面是同一个地址，要调大 `--max-per-client`；`--public-url https://relay.example` 告诉中继对外的地址。
 - **没有路径模式**（`https://relay.example/<id>/`）：那样所有分享同源，任何一个分享的脚本都能读其他分享的内容、cookie 和存储，还能注册作用域覆盖别人的 Service Worker，而且 box 里的服务器大多假设自己在根路径。所以只做子域名模式。
-- 本地试用：`node relay/main.ts --origin http://127.0.0.1:8080`，打印控制 URL；Chromium 把 `*.localhost` 解析到回环，分享地址 `http://<id>.localhost:8091/` 直接可用。
+- 本地试用：`node relay/main.ts --origin http://127.0.0.1:8080`，打印控制 URL；Chromium 把 `*.localhost` 解析到回环，分享地址 `http://<id>.localhost:8091/` 直接可用（Playwright 的 Firefox 和 WebKit 也通过了中继步骤）。
 
 **测试**：`tests/unit/tunnel.test.ts`（内存里的两端：双向流与半关闭、双向额度、中止与拒绝、协议错误、id）、`tests/unit/relay.test.ts`（按 Host 路由、控制端点的令牌/来源/连接数、分享数与每分享连接数、坏请求与超大请求、认领与重连、两侧慢读者、中途断开的 WebSocket 和访客、心跳、TLS 与 ALPN）、`tests/unit/share.test.ts`（页面侧对真中继和恶意中继：URL 与密钥、只连分享的端口、502、拒绝与连不上、被认领、断线重连保持 URL）；`tests/integration/share.test.ts`（真内核：toolbox httpd 的页面、chunked、SSE、64 MiB 慢读下载、WebSocket 回显，内核套接字上的 POST 服务器，有 BusyBox 时它的 httpd 作为第二个分享，关闭后与未知 id 的 404）；浏览器步骤 `tests/e2e/steps/45-relay.mjs`（演示页 `?relay=` 的 share 按钮，另一个浏览器上下文从分享自己的源加载页面、流式响应和 WebSocket 回显，关闭后 404）。
 
@@ -312,7 +312,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价。
 
-**限制**：只在 Chromium 验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面仍要跨源隔离（Chromium 的 `Document-Isolation-Policy` 能让 frame 自己隔离、嵌入方不必发 COOP/COEP，未做）。
+**限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面仍要跨源隔离（Chromium 的 `Document-Isolation-Policy` 能让 frame 自己隔离、嵌入方不必发 COOP/COEP，未做）。
 
 ## 信号送达不做系统调用的线程
 
@@ -378,6 +378,69 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 **套接字选项**（同一轮补上，Node 自己的测试会查）：`SO_LINGER` 为 0 时 `close` 重置连接，box 里的对端先读完已到的数据，再读到一次 `ECONNRESET`，之后是 EOF，写得到 `EPIPE`；出站连接经直连后端发 RST（Wisp 不能，照常关闭）；没被 accept 的连接在监听者关闭时也被重置。端口的共享按 Linux 的规则（`src/kernel/net/ports.ts`）：都设了 `SO_REUSEADDR` 的套接字可以绑同一端口，但其中只能有一个监听；同一用户都设了 `SO_REUSEPORT` 的可以同时监听，连接（UDP 是数据报）按对方端口分给它们。`SO_RCVTIMEO`、`SO_SNDTIMEO` 限定阻塞的收、发和 `accept`，到时得到 `EAGAIN`。accept 出来的连接继承监听者的选项。
 
 **测试**：`tests/programs/gaps.c`（无 libc：传描述符的各种情形、截断、关闭与回收、`ETOOMANYREFS`、凭据、跨 fork；`copy_file_range`；套接字选项；用三个导入直接测信号量，含跨 fork 的等待；共享文件映射的写回；内存的报告），`tests/integration/gaps.test.ts` 在 Node 里跑它，浏览器步骤 `tests/e2e/steps/55-kernel-gaps.mjs` 在另一个 box 里跑；`python-cases.ts` 的 `PY_MP_CASE` 测 `multiprocessing`（Node 和 Chromium）。
+
+## 浏览器差异
+
+**测了什么**：Playwright 1.63 自带的三个浏览器：Chromium 153.0.8010.12、Firefox 155.0、WebKit 26.6，都是 Linux 构建，无头，在工作站的 Docker 镜像 `h5box-playwright:1.63-all`（`h5box-playwright:1.63` 加 `npx playwright install --with-deps firefox webkit`）里跑 `BROWSER=<浏览器> node tests/e2e/run.mjs`，`demo/apps` 齐全（Node 运行时带原生库）。**没测**：真正的 Safari（macOS、iOS）和各家的移动版。Playwright 的 WebKit 是 WebKitGTK/WPE 一系的 Linux 构建，平台层（运行循环、内存预留、Worker 的线程）与 macOS、iOS 上的 Safari 不同，下面写“WebKit”的结论只对这个构建成立，下面 WebKit 的几处问题在 Safari 里是否存在都不知道；Firefox 是 Playwright 打过补丁的构建（Juggler 协议），Playwright 自己的问题单独标出。
+
+**怎样跑**：`BROWSER=chromium|firefox|webkit`（默认 chromium）；`STEPS=<正则，不分大小写>` 只跑名字匹配的步骤和文件名匹配的步骤文件（例如 `STEPS=55-frame`、`STEPS='sysmisc|40-portal'`），启动和最后的控制台检查总跑；`STEP_TIMEOUT=<秒>`（默认 300）：`page.evaluate` 自己不超时，一步挂住就记失败、接着跑下一步。步骤文件经 `ctx.browserName` 区分浏览器。结果逐步打印，最后一行是浏览器版本和通过、失败、跳过的数目。`tests/e2e/browser-quirks.mjs` 是下表里浏览器和 Playwright 行为的最小复现，不依赖 h5box，浏览器或 Playwright 升级后跑一遍就知道哪些还在。
+
+**支持矩阵**（工作站上最后一遍，79 步；Chromium、Firefox 是一个页面跑完全部，WebKit 见合计一行；“通过”指该组步骤全部通过）：
+
+| 步骤组（步数） | Chromium 153.0.8010.12 | Firefox 155.0 | WebKit 26.6 |
+| --- | --- | --- | --- |
+| 启动、终端、管道、文件、11 个内核测试程序、^C、进程面板、API、连续 400 个进程、步骤文件钩子、内核缺口（gaps.c）、循环头信号（30） | 通过 | 通过 | 通过 |
+| 真实程序：Lua、SQLite、Vim、BusyBox、bash、Git（6） | 通过 | 通过 | 通过（Git 一步 130–160 s，见缺口 3） |
+| 持久化（IndexedDB）、重载走镜像缓存（Cache API、304）、worker 脚本每次启动只下载一次、`cacheWorkerScript: false`、`?shell=bash`（5） | 通过 | 通过 | 通过（镜像缓存在持久上下文里验证） |
+| Portal：iframe 预览、流式、大下载与背压、SSE、`box.webSocket`、页面里的垫片、断开即关连接（9） | 通过 | 通过 | 通过 |
+| 盒内 curl/git 对 HTTP(S) 服务器、经 Wisp 网关出站（含 curl/git 对盒外服务器）、经中继公网分享（6） | 通过 | 通过 | 5/6：curl/git 对盒外服务器一步失败（一次运行里一个重定向用例连不上，`CURLE_COULDNT_CONNECT`；另一次 300 秒超时） |
+| frame 隔离模式（8） | 通过 | 7/8：JavaScript 可执行文件一步里 Node 的 worker 线程起不来（缺口 1），这一步其余的检查都通过 | 7/8：测代价的一步 300 秒没跑完（它在一页里连着启动 8 个 box，见缺口 2） |
+| Node.js：开关、脚本与子进程、HTTP 服务器、worker_threads、crypto、经 Wisp 的 HTTPS、盒内 HTTPS 服务器、npm（8） | 通过 | 6/7：worker_threads 失败（缺口 1）；npm 一步工作站上没有 Node 源码包、未注册 | 7/7（npm 一步同 Firefox 未注册）；整页一遍跑时 worker_threads 和盒内 HTTPS 服务器两步失败（客户端实例化原生库失败），新页面里分组跑都通过，见缺口 2 |
+| Python：首次启动、集成用例、REPL、http.server、urllib/ssl、multiprocessing（6） | 通过 | 通过 | 5/6：集成用例里 `alarm(1)` 打断 `sleep` 晚了约 0.5 秒（见缺口 4） |
+| 控制台没有意外错误（1） | 通过 | 通过（放过 Firefox 自报的那一条） | 通过 |
+| 合计 | 本机 79/79（不带 `demo/apps` 53/53）；工作站 78/78 | 76/78 | 75/78（分 5 组、每组一个新页面跑，frame 一组改完断言后重跑；一个页面跑全部时，前面几步超时后页面在 Python 一步崩溃） |
+
+**数字**（工作站，24 核，三个浏览器同一时期各跑一遍，`demo/apps` 齐全；单次运行，作量级参考）：
+
+| | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| 启动（页面里，镜像已缓存，取后 3 次中位数）/ frame 里 | 26 / 38 ms | 44 / 48 ms | —（测代价的一步没跑完） |
+| 一次调用（`box.exists`）中位数：页面里 / frame 里 | 0.03 / 0.03 ms | 0.06 / 0.22 ms | — |
+| 终端回显中位数：页面里 / frame 里 | 0.04 / 0.04 ms | 0.08 / 0.22 ms | — |
+| 终端输出 `seq 1 50000`（339 KB）：页面里 / frame 里 | 232 / 234 ms | 331 / 3085 ms | — |
+| 发给计算中线程的信号，延迟中位数（handler / tgkill） | 64 / 71 µs | 140 / 120 µs | 161 / 180 µs |
+| 32 MiB 经 Service Worker | 198 ms | 335 ms | 510 ms |
+| `python3 -c` 首次 / 之后 | 330 / 38 ms | 262 / 41 ms | 348 / 76 ms |
+| node 脚本带一个子进程 | 65 ms | 86 ms | 73 ms |
+| Git 的集成用例一步 | 6.6 s | 13.0 s | 159 s |
+| 16 MiB 经 TLS 和 Wisp：下载 / 上传 | 2.7 / 1.0 s | 0.5 / 1.0 s | 0.4 / 1.0 s |
+
+系统调用往返另用不依赖 h5box 的探针测（内核的门铃模式：内核 Worker 等门铃，进程 Worker 用 `Atomics.wait` 等回答，3000 次）：Chromium 约 45 µs、Firefox 约 50 µs、WebKit 用辅助 Worker 约 60 µs（WebKit 用原生 `waitAsync` 时十几次之后就卡死）。
+
+**为兼容做的处理**：
+
+| 差异 | 在哪里 | 处理 |
+| --- | --- | --- |
+| `Atomics.waitAsync` 不可靠：带超时的等待到时也不结束；负载下有的等待再也不被唤醒（内核的门铃等待卡住，`git fetch` 等多进程管道挂死） | WebKit 26.6 | 内核的异步等待（主循环的门铃、`wait_events` 的取消字）改走 `Platform.waitAsync`。浏览器里的实现（`kernel/worker.web.ts`）先用辅助 Worker：每个进行中的等待一个，用 `Atomics.wait` 阻塞，醒来 postMessage（blob: 启动，frame 的策略也允许），用完留着下次用；原生的 `waitAsync` 在一次 1 ms 超时的等待按时结束之后才接手（Chromium、Firefox 约 1 ms 内）。往返实测：辅助 Worker 约 60 µs（WebKit），原生约 45 µs（Chromium） |
+| `performance.timeOrigin + performance.now()` 与 `Date.now()` 相差可达约 1 ms，正负都有 | Firefox 总是；Chromium 在负载下 | 内核与进程统一用 `hostNow()`（`shared/channel.ts`）：以前内核用 `Date.now()` 算 clock_settime 的偏移、进程用前者读时钟，进程可能读到早于刚设定的时间（`sysmisc` 在 Firefox 失败）。启动时刻、进程起始时刻、uptime 也用它 |
+| 只剩 reader 在读（或已转交给 Service Worker）的 `ReadableStream` 对象会被回收，流本身还活着 | WebKit 的门户响应体；复现脚本里 Chromium 也是 | 门户响应体用 `FinalizationRegistry` 兜底关闭被丢弃的流，原来登记的是流对象，WebKit 里长下载、SSE 和 frame 里的 `box.fetch` 读到一半连接就被关掉；改为登记流的底层 source（`portal/client.ts`），它与流同生死 |
+| 页面取消 Service Worker 流式交付的响应体时，控制台报 “A ServiceWorker intercepted the request and encountered an unexpected error” | Firefox | 浏览器行为，不经 h5box 也一样（复现脚本），无从避免；e2e 的控制台检查在 Firefox 放过这一条（门户的流步骤故意取消） |
+| 被 CSP 拒绝的 WebSocket：Chromium 触发 error 事件，Firefox 的构造函数抛 `NS_ERROR_CONTENT_BLOCKED`，WebKit 抛 `SecurityError` | Firefox、WebKit | 都是拒绝，请求都没离开浏览器；frame 步骤按浏览器给期望值 |
+| Worker 里被策略拒绝的请求不触发 `securitypolicyviolation` 事件 | WebKit | 请求同样被拒、没有离开浏览器（两台服务器都没收到）；frame 步骤在 WebKit 不查这个事件，只查服务器的记录 |
+| `<iframe allow="cross-origin-isolated">` 不认识（控制台警告），跨源隔离的顶层页面下跨源 iframe 照样隔离 | Firefox | 不用处理 |
+| Playwright 的浏览器上下文里，重载之后 Cache API 是空的，之后的 `put` 也存不住（持久上下文正常） | Playwright 的 WebKit | h5box 不用改（缓存不在时照常按块下载）；“重载走缓存”一步在 WebKit 另开 `launchPersistentContext` 验证 |
+| 跨源隔离的页面里有跨源 iframe 时，Playwright 看不到 iframe 的 URL、进不去它；页面一导航（goto、reload）就等不到 load，之后的 `evaluate` 也没有回音。页面本身照常运行（页面自己发的心跳请求一直在） | Playwright 的 Firefox | frame 步骤不再依赖 Playwright 进 iframe：frame 的隔离和存储由 box 里的 JavaScript 可执行文件报告（原有），预览和 Portal 页面里的 WebSocket 垫片由 Portal 页面 postMessage 报告，重载换成同一上下文里先开新页面、再关旧页面（新页面启动时旧页面仍持有存储锁，与重载相同）；Playwright 进得去的浏览器照旧直接检查 frame 的文档 |
+| 新页面初始的 about:blank 也报 load | Playwright 的 Firefox | e2e 只数演示页的 load（检查 worker 脚本每次启动只下载一次时用） |
+
+**已知缺口**（找到原因的写原因，没找到的如实写）：
+
+1. **Firefox：Node.js 的 worker_threads 起不来**。新线程的 Worker 启动、运行时引导完成，然后等父线程经宿主 MessagePort 发来的第一条消息（LOAD_SCRIPT，带两个要转交的端口和一个 SharedArrayBuffer），这条消息始终不到：插桩看到父线程发出，子线程的端口上既没有 message 也没有 messageerror。同样的拓扑（Worker → 中转 Worker → 嵌套 Worker，起动过又停听的端口，消息里带 SAB、转交的端口和缓冲，中转忙、阻塞，接收方忙、发送方随后阻塞在 `Atomics.wait`）单独复现都能收到，原因没找到。测试脚本里加了看门狗，现在 30/60 秒后明确报“线程没有应答”。Node 的其余部分在 Firefox 通过。
+2. **WebKit：一页能同时持有的共享 WebAssembly 内存按最大值算总额**（约 32–60 GiB 的地址空间预留）：最大值 4 GiB 的 15 个，2 GiB（所有程序和 Node 原生库的默认）23 个，1 GiB 38 个，256 MiB 130 个，64 MiB 约 500 个；Chromium 不论大小 124 个，Firefox 约 1000 个。内存池留着的空闲内存（≤ 8 个）也占额度。多进程、多个 box 的场景在 WebKit 里因此吃紧：整页一遍跑时 Node 的盒内 HTTPS 服务器一步里客户端实例化原生库失败（堆栈停在 `WebAssembly.Instance`，JSC 的堆栈不带消息；原生库自己的内存上限也是 2 GiB，推断是这个额度），worker_threads 一步失败，测代价的一步（一页里连着启动 8 个 box）跑不完，最后页面崩溃；同样的步骤在新页面里分组跑都通过。内核分配失败时会丢掉池里的内存、等 GC，最多重试 2 秒。建议的做法（这一轮没做）：分配失败时把这个进程的最大值减半重试（导入的内存可以比模块声明的上限小，内核按实际上限管理 mmap），在这类引擎上少留空闲内存，Node 原生库同理。
+3. **WebKit：大程序偶发停顿**。git 等程序的进程会停在用户态（不做系统调用，容器几乎不占 CPU）几秒到几十秒，git 的用例一步比 Chromium 慢约 20 倍，同一步两次运行能差几倍；简单的 spawn、fork、管道不慢。排除了的：门铃等待（已修）、`Atomics.wait`/`notify`（普通 SAB 和 Wasm 内存上都正常）、Worker 里的定时器、跨 Worker 增长共享内存（慢约 10 倍但不停顿）。缺口 2 的额度是主要嫌疑（内核分配内存失败时等 GC、最多重试 2 秒），没有证实。
+4. **WebKit：`alarm(1)` 晚到约 0.5 秒**：`spin.c` 的 alarm 一行量到 1535 ms（Chromium、Firefox 1000 ms），Python 的信号用例里 `alarm(1)` 打断 `sleep(10)` 用了 1.5 秒以上；20 ms 的 `setitimer` 正常。不经 h5box 时 WebKit 的 Worker 里 1 秒的定时器是准的（探针），所以慢在 h5box 的这条路上，原因没找到；断言没有改。
+5. **Firefox：frame 模式下的调用和终端输出慢**：frame 在另一个进程里，跨进程的 MessagePort 往返约 0.2 ms（Chromium 0.03 ms），`seq 1 50000` 的终端输出 3.1 s（页面里 0.33 s）。功能正常。
+6. **Node 运行时在 Firefox、WebKit 里的错误输出**：Node 的 lib 假定 V8 的 `err.stack` 以 “Name: message” 开头，还用 `Error.prepareStackTrace` 和 CallSite；JSC 的 stack 只有帧，未捕获的错误只打出一串帧（如 `[call@ …]`），看不到消息。属于 Node 子项目，这一轮没改。
+7. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
 
 ## Node.js（原型）
 

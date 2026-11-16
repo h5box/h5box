@@ -38,6 +38,7 @@ import { EventFile, u64Bytes } from '../eventfd.ts';
 import type { Kernel } from '../kernel.ts';
 import {
   WORKER_OUT_OF_MEMORY,
+  waitAsync,
   type LimitingPlatform,
   type RelayMessage,
   type TransferringWorker,
@@ -230,7 +231,7 @@ export function installSpawnSyscalls(k: Kernel): void {
     const hdr = task.server!.channel.hdr;
     const deadline = timeoutMs < 0 ? Infinity : performance.now() + timeoutMs;
     let done = false;
-    const cancel = Atomics.waitAsync(hdr, CH_CANCEL, 0);
+    const cancel = waitAsync(k.platform, hdr, CH_CANCEL, 0);
     // Not waiting means the word was set already: cancelled before it started.
     let cancelled = !cancel.async || Atomics.load(hdr, CH_CANCEL) !== 0;
     if (cancel.async) {

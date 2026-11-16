@@ -1,7 +1,7 @@
 // Processes (thread groups) and tasks (threads).
 
 import { NSIG, SIG_DFL } from '../shared/abi.ts';
-import type { SyscallServer } from '../shared/channel.ts';
+import { hostNow, type SyscallServer } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File, Path } from './fs/file.ts';
 import type { Mm } from './mm.ts';
@@ -183,7 +183,7 @@ export class Process {
   nice = 0;
 
   rlimits = new Map<number, Rlimit>();
-  readonly startTime = Date.now();
+  readonly startTime = hostNow();
   itimerReal: IntervalTimer = { timer: null, deadline: 0, intervalMs: 0 };
   /** Set while a vfork()ed child borrows the parent (parent is suspended). */
   vforkDone: WaitQueue | null = null;

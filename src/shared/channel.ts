@@ -68,6 +68,15 @@ export class Channel {
  */
 export const DOORBELL_CLOCK_OFFSET = 8;
 
+/**
+ * The host's wall clock in ms, as the kernel and every process read it. One
+ * source for all of them: Date.now() and performance.timeOrigin +
+ * performance.now() differ by up to a millisecond either way in Firefox, so
+ * a time the kernel sets (clock_settime) or stamps (file times) could
+ * otherwise read as earlier in a process.
+ */
+export const hostNow = (): number => performance.timeOrigin + performance.now();
+
 export function createDoorbell(): SharedArrayBuffer {
   return new SharedArrayBuffer(16);
 }

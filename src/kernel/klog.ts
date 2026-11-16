@@ -16,6 +16,7 @@ import {
   SEEK_END,
   SEEK_SET,
 } from '../shared/abi.ts';
+import { hostNow } from '../shared/channel.ts';
 import { utf8Decode } from '../shared/codec.ts';
 import { E, KError } from '../shared/errno.ts';
 import { File } from './fs/file.ts';
@@ -85,7 +86,7 @@ export class KernelLog {
 
   /** Adds a message; several lines become several records. */
   log(level: number, message: string, facility = 0): void {
-    const usec = Math.max(0, Math.round((performance.timeOrigin + performance.now() - this.bootTime) * 1000));
+    const usec = Math.max(0, Math.round((hostNow() - this.bootTime) * 1000));
     for (const line of message.replace(/\n+$/, '').split('\n')) {
       const text = line.length > MAX_TEXT ? line.slice(0, MAX_TEXT) : line;
       this.records.push({ seq: this.nextSeq++, level: level & 7, facility: facility & 0xff, usec, text });

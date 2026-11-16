@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// End-to-end test in a real browser: serves the demo, opens it in Chromium
-// (Playwright), drives the terminal like a user would, and exercises the
-// public API from page context.
+// End-to-end test in a real browser: serves the demo, opens it in Chromium,
+// Firefox or WebKit (Playwright), drives the terminal like a user would, and
+// exercises the public API from page context.
 //
 // Usage: node tests/e2e/run.mjs            (after `npm run build`)
+//        BROWSER=firefox node tests/e2e/run.mjs     (chromium, firefox or webkit; default chromium)
+//        STEPS=portal node tests/e2e/run.mjs        (only some steps, see `only` below)
+//        STEP_TIMEOUT=600 node tests/e2e/run.mjs    (seconds a step may take; default 300)
 //        SCREENSHOT=/path/to.png node tests/e2e/run.mjs
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../scripts/serve.mjs';
@@ -16,7 +20,14 @@ import { GIT_CASES, GIT_LAYOUT, GIT_PERF_STEPS } from '../integration/git-cases.
 
 // Playwright is not a dependency of this package: use whichever installation
 // is available (a local devDependency or a global one on NODE_PATH).
-const { chromium } = createRequire(import.meta.url)('playwright');
+const playwright = createRequire(import.meta.url)('playwright');
+const browserName = process.env.BROWSER || 'chromium';
+if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error(`BROWSER=${browserName}: chromium, firefox or webkit`);
+// STEPS=<regular expression, case-insensitive>: the steps of this file whose
+// names match, and the step files (tests/e2e/steps) whose file names match,
+// all of their steps; the first step (booting) and the console check always run.
+const only = process.env.STEPS ? new RegExp(process.env.STEPS, 'i') : null;
+const stepTimeout = Number(process.env.STEP_TIMEOUT || 300) * 1000;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const server = createServer(path.join(root, 'demo'));
@@ -38,7 +49,8 @@ server.on('request', (req, res) => {
 });
 // --- end root filesystem image ---
 
-const browser = await chromium.launch();
+const browser = await playwright[browserName].launch();
+console.log(`${browserName} ${browser.version()}`);
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const consoleErrors = [];
 page.on('console', (msg) => {
@@ -46,20 +58,39 @@ page.on('console', (msg) => {
   if (process.env.VERBOSE) console.log(`[browser ${msg.type()}] ${msg.text()}`);
 });
 page.on('pageerror', (err) => consoleErrors.push(String(err)));
-// Every load of the page (the first visit and each reload) boots a box.
+// Every load of the page (the first visit and each reload) boots a box. (Firefox
+// also reports the load of the new page's initial about:blank.)
 let pageLoads = 0;
-page.on('load', () => pageLoads++);
+page.on('load', () => page.url().startsWith(url) && pageLoads++);
 
 const results = [];
 let failed = false;
-async function step(name, fn) {
+/** Notes how a step went, as it ends. */
+const report = (line) => {
+  results.push(line);
+  console.log(line);
+};
+/** Set while a step file whose name STEPS matched runs: all of its steps run. */
+let wholeFile = false;
+async function step(name, fn, { always = false } = {}) {
+  if (only && !always && !wholeFile && !only.test(name)) {
+    report(`skip ${name}`);
+    return;
+  }
   const t0 = Date.now();
+  let timer;
   try {
-    await fn();
-    results.push(`ok   ${name} (${Date.now() - t0} ms)`);
+    // page.evaluate() has no timeout of its own: a step that hangs fails instead of stopping the run.
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the step took longer than ${stepTimeout / 1000} s`)), stepTimeout);
+    });
+    await Promise.race([fn(), timeout]);
+    report(`ok   ${name} (${Date.now() - t0} ms)`);
   } catch (err) {
     failed = true;
-    results.push(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
+    report(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -109,13 +140,17 @@ const capture = (cmd, args, stdin) =>
   );
 
 try {
-  await step('page is cross-origin isolated and boots', async () => {
-    await page.goto(url);
-    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
-    await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
-    await expectOutput(/Welcome to h5box/);
-    await expectOutput(/root@h5box.*# /);
-  });
+  await step(
+    'page is cross-origin isolated and boots',
+    async () => {
+      await page.goto(url);
+      assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+      await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+      await expectOutput(/Welcome to h5box/);
+      await expectOutput(/root@h5box.*# /);
+    },
+    { always: true },
+  );
 
   // --- root filesystem image ---
   await step('booting downloads a small part of the root filesystem image, in ranges', async () => {
@@ -580,9 +615,15 @@ try {
   // page with the shell at its prompt, before the steps that reload the page.
   const stepsDir = path.join(root, 'tests/e2e/steps');
   if (fs.existsSync(stepsDir)) {
-    const ctx = { page, step, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads };
+    const ctx = { page, step, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads, browserName };
     for (const file of fs.readdirSync(stepsDir).sort()) {
-      if (file.endsWith('.mjs')) await (await import(`./steps/${file}`)).default(ctx);
+      if (!file.endsWith('.mjs') || (only && !only.test(file))) continue;
+      wholeFile = only !== null;
+      try {
+        await (await import(`./steps/${file}`)).default(ctx);
+      } finally {
+        wholeFile = false;
+      }
     }
   }
 
@@ -652,8 +693,41 @@ try {
     mark = 0;
     await expectOutput(/root@h5box.*# /);
     // Files read before the reload (the portal step served these) come from the cache too.
-    await page.evaluate(() => Promise.all(['/srv/www/app.js', '/opt/tests/fs'].map((f) => window.h5box.readFile(f))));
-    assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+    const readSome = () => Promise.all(['/srv/www/app.js', '/opt/tests/fs'].map((f) => window.h5box.readFile(f)));
+    await page.evaluate(readSome);
+    if (browserName !== 'webkit') {
+      assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+      return;
+    }
+    // Playwright's WebKit contexts are ephemeral, and there the Cache API keeps
+    // nothing across a reload (docs/architecture.md, 浏览器差异): WebKit shows
+    // the cache at work in a persistent context of its own.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-webkit-'));
+    const seen = requested.length;
+    const persistent = await playwright.webkit.launchPersistentContext(dir);
+    try {
+      const p = persistent.pages()[0] ?? (await persistent.newPage());
+      const ready = () => p.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+      await p.goto(url);
+      await ready();
+      await p.evaluate(readSome);
+      // The chunks and the index go into the cache in the background.
+      await p.evaluate(async () => {
+        const cache = await caches.open('h5box-images');
+        for (let i = 0; i < 100 && !(await cache.keys()).some((r) => r.url.includes('/head?')); i++) await new Promise((r) => setTimeout(r, 50));
+      });
+      await p.waitForTimeout(500);
+      const start = imageLog.length;
+      await p.reload();
+      await ready();
+      await p.evaluate(readSome);
+      assert.deepEqual(imageLog.slice(start), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+    } finally {
+      await persistent.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+      // Loads of another page: the next step counts worker-script downloads for this one's.
+      for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
+    }
   });
   // --- end root filesystem image ---
 
@@ -696,11 +770,18 @@ try {
     });
   }
 
-  await step('no errors were logged to the browser console', async () => {
-    // The portal test requests a missing file on purpose.
-    const unexpected = consoleErrors.filter((e) => !/status of 404/.test(e));
-    assert.deepEqual(unexpected, []);
-  });
+  await step(
+    'no errors were logged to the browser console',
+    async () => {
+      // The portal test requests a missing file on purpose, and the portal
+      // streams step cancels bodies the service worker streams, which Firefox
+      // reports as an error of the service worker (docs/architecture.md, 浏览器差异).
+      const expected = browserName === 'firefox' ? /status of 404|A ServiceWorker intercepted the request and encountered an unexpected error/ : /status of 404/;
+      const unexpected = consoleErrors.filter((e) => !expected.test(e));
+      assert.deepEqual(unexpected, []);
+    },
+    { always: true },
+  );
 
   if (process.env.SCREENSHOT) {
     await type('clear\n');
@@ -710,7 +791,9 @@ try {
     await page.screenshot({ path: process.env.SCREENSHOT });
   }
 } finally {
-  console.log(results.join('\n'));
+  const count = (word) => results.filter((r) => r.startsWith(word)).length;
+  if (failed) console.log(`--- failed steps ---\n${results.filter((r) => r.startsWith('FAIL')).join('\n')}`);
+  console.log(`${browserName} ${browser.version()}: ${count('ok')} passed, ${count('FAIL')} failed, ${count('skip')} skipped`);
   if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.join('\n'));
   await browser.close();
   server.close();

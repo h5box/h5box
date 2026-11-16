@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { Channel, SyscallServer, createDoorbell } from '../shared/channel.ts';
+import { Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -44,7 +44,7 @@ import type { NetBackend } from './net/backend.ts';
 import { DNS_ADDRESS } from './net/addr.ts';
 // --- outbound networking (end) ---
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
-import type { Platform, StartMessage, WorkerLike, WorkerToKernel } from './platform.ts';
+import { waitAsync, type Platform, type StartMessage, type WorkerLike, type WorkerToKernel } from './platform.ts';
 import { installEventSyscalls } from './sys/event.ts';
 import { openPtmx } from './pty.ts';
 import { installFsSyscalls } from './sys/fs.ts';
@@ -183,7 +183,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly vfs: Vfs;
   readonly loader: Loader;
   readonly net: NetStack;
-  readonly bootTime = Date.now();
+  /** The origin of CLOCK_MONOTONIC (hostNow()). */
+  readonly bootTime = hostNow();
 
   readonly procs = new Map<number, Process>();
   readonly tasks = new Map<number, Task>();
@@ -569,7 +570,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       }
       if (!this.running) break;
       if (Atomics.load(db, 0) !== seen) continue;
-      const wait = Atomics.waitAsync(db, 0, seen);
+      const wait = waitAsync(this.platform, db, 0, seen);
       if (wait.async) await wait.value;
     }
   }

@@ -15,6 +15,13 @@
 // program in the box, in an iframe of the embedding page, reaches neither the
 // page's DOM nor its storage. Last, what the frame costs: boot time and the
 // latency of a call and of terminal echo, with and without it.
+//
+// Playwright's Firefox cannot reach a cross-origin iframe of a cross-origin
+// isolated page, and loses the page itself after it navigates (see 浏览器差异
+// in docs/architecture.md). So what the frame and the box's pages show is
+// read from inside them (a JavaScript executable, a probe page that reports
+// to the embedding page), and the reload is a new page of the same context;
+// the frame's own document is checked directly where Playwright can reach it.
 
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
@@ -24,7 +31,7 @@ import { pathToFileURL } from 'node:url';
 const PORT = 8086;
 const CANARY = 'embedder-canary';
 
-export default async function ({ page, step, assert, root, url, requested }) {
+export default async function ({ page, step, assert, root, url, requested, browserName }) {
   const { startGateway } = await import(pathToFileURL(path.join(root, 'gateway/server.ts')).href);
   const { startRelay } = await import(pathToFileURL(path.join(root, 'relay/server.ts')).href);
   const { SCRIPT_MAGIC } = await import(pathToFileURL(path.join(root, 'src/kernel/loader.ts')).href);
@@ -52,13 +59,21 @@ export default async function ({ page, step, assert, root, url, requested }) {
   const browser = page.context().browser();
   const context = await browser.newContext();
   const visitorContext = await browser.newContext();
-  const p = await context.newPage();
   const errors = [];
-  p.on('console', (msg) => msg.type() === 'error' && errors.push(msg.text()));
-  p.on('pageerror', (err) => errors.push(String(err)));
+  const newPage = async () => {
+    const created = await context.newPage();
+    created.on('console', (msg) => msg.type() === 'error' && errors.push(msg.text()));
+    created.on('pageerror', (err) => errors.push(String(err)));
+    return created;
+  };
+  let p = await newPage();
   const seen = requested.length;
   const demo = `${url}?frame=${encodeURIComponent(frameUrl)}&node=1&net=${encodeURIComponent(gateway.url)}`;
+  /** The frame's document, where Playwright can reach it (not in Firefox). */
   const frame = () => p.frames().find((f) => f.url() === frameUrl);
+  /** Gives up on a call that Playwright's Firefox may never answer for a page it lost. */
+  const within = (promise, ms = 10000) =>
+    Promise.race([promise, new Promise((resolve) => setTimeout(resolve, ms))]).catch(() => {});
   const screen = () =>
     p.evaluate(() => {
       const b = window.xterm.buffer.active;
@@ -107,12 +122,17 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.equal(await p.evaluate(() => crossOriginIsolated), true);
       assert.match(await p.textContent('#status'), new RegExp(`isolated on ${frameOrigin} · network through a gateway · Node\\.js \\(experimental\\)`));
       assert.equal(await p.getAttribute('iframe[title="h5box"]', 'src'), frameUrl);
-      const inside = await frame().evaluate(() => ({
-        isolated: crossOriginIsolated,
-        policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
-      }));
-      assert.equal(inside.isolated, true);
-      assert.match(inside.policy, new RegExp(`connect-src 'self' ${gateway.url}(;|$)`));
+      // The JavaScript executable below checks isolation and the policy from inside the box everywhere.
+      if (frame()) {
+        const inside = await frame().evaluate(() => ({
+          isolated: crossOriginIsolated,
+          policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
+        }));
+        assert.equal(inside.isolated, true);
+        assert.match(inside.policy, new RegExp(`connect-src 'self' ${gateway.url}(;|$)`));
+      } else {
+        assert.equal(browserName, 'firefox', 'Playwright reaches the frame in this browser');
+      }
       await p.click('#terminal');
       await p.keyboard.type('echo typed-in-the-frame\n');
       await onScreen(/\ntyped-in-the-frame\n/);
@@ -157,55 +177,67 @@ export default async function ({ page, step, assert, root, url, requested }) {
       await p.keyboard.type('echo kept > /root/framed.txt; echo saved\n');
       await onScreen(/\nsaved\n/);
       await p.evaluate(() => window.h5box.sync());
-      await p.reload();
+      // As a reload: the next page boots while this one still holds the box's storage.
+      const previous = p;
+      p = await newPage();
+      const loading = p.goto(demo);
+      await within(previous.close());
+      await loading;
       await booted();
       assert.equal(await p.evaluate(() => window.h5box.readFile('/root/framed.txt', 'utf-8')), 'kept\n');
       const storage = () => Promise.all([indexedDB.databases().then((d) => d.map((x) => x.name)), caches.keys()]);
       assert.deepEqual(await p.evaluate(storage), [[CANARY], [CANARY]]);
-      const [databases, cacheNames] = await frame().evaluate(storage);
-      assert.ok(databases.includes('h5box:h5box-demo') && !databases.includes(CANARY), databases.join());
-      assert.ok(cacheNames.length > 0 && !cacheNames.includes(CANARY), cacheNames.join());
+      // The JavaScript executable below lists the frame's storage from inside the box everywhere.
+      if (frame()) {
+        const [databases, cacheNames] = await frame().evaluate(storage);
+        assert.ok(databases.includes('h5box:h5box-demo') && !databases.includes(CANARY), databases.join());
+        assert.ok(cacheNames.length > 0 && !cacheNames.includes(CANARY), cacheNames.join());
+      }
     });
 
     await step('frame: portals in an iframe and through box.fetch, streams and WebSockets', async () => {
-      // The probe page tells the embedding page what it can reach of it.
+      // The probe page tells the embedding page what it can reach of it, and
+      // echoes a message through a WebSocket to its server (the shim of portal documents).
       const probePage = `<!doctype html><script>
         const r = { origin: location.origin, local: localStorage.getItem(${JSON.stringify(CANARY)}) };
         try { r.dom = parent.document.title; } catch (e) { r.dom = e.name; }
         try { r.storage = parent.localStorage.getItem(${JSON.stringify(CANARY)}); } catch (e) { r.storage = e.name; }
-        Promise.all([indexedDB.databases(), caches.keys()]).then(([d, c]) => {
+        const echo = new Promise((resolve) => {
+          const ws = new WebSocket('/_ws');
+          ws.onopen = () => ws.send('through the shim');
+          ws.onmessage = (e) => (resolve(e.data), ws.close());
+          ws.onerror = () => resolve('WebSocket error');
+        });
+        Promise.all([indexedDB.databases(), caches.keys(), echo]).then(([d, c, e]) => {
           r.databases = d.map((x) => x.name);
           r.caches = c;
+          r.echo = e;
           parent.postMessage({ probe: r }, '*');
         });
       </script>`;
+      // The page the demo previews says what it shows.
+      const index = '<!doctype html><title>framed</title><h1>Served from the framed box</h1><script>parent.postMessage({ previewed: document.querySelector("h1").textContent }, "*")</script>';
       await p.evaluate(
-        async ([port, probe]) => {
+        async ([port, probe, index]) => {
           const box = window.h5box;
-          await box.writeFile('/srv/framed/index.html', '<!doctype html><title>framed</title><h1>Served from the framed box</h1>');
+          window.previewed = new Promise((resolve) =>
+            addEventListener('message', (e) => e.data?.previewed && e.source === document.querySelector('#preview').contentWindow && resolve([e.data.previewed, e.origin])),
+          );
+          await box.writeFile('/srv/framed/index.html', index);
           await box.writeFile('/srv/framed/probe.html', probe);
           window.framedServer = box.run('/bin/toolbox', ['httpd', '-p', String(port), '/srv/framed']);
         },
-        [PORT, probePage],
+        [PORT, probePage, index],
       );
       await p.waitForSelector(`#portals a[data-port="${PORT}"]`, { timeout: 10000 });
       const portal = await p.evaluate((port) => window.h5box.portalUrl(port), PORT);
       assert.match(portal, new RegExp(`^${frameOrigin}/__portal__/[a-z0-9]+/${PORT}/$`));
       assert.equal(await p.getAttribute(`#portals a[data-port="${PORT}"]`, 'href'), portal);
       // The demo previews the portal in an iframe on the frame's origin.
-      assert.equal(await p.frameLocator('#preview').locator('h1').textContent({ timeout: 10000 }), 'Served from the framed box');
-      // The WebSocket shim of a portal document reaches the box through the frame.
-      const preview = p.frames().find((f) => f.url() === portal);
-      const echoed = await preview.evaluate(async () => {
-        const ws = new WebSocket('/_ws');
-        await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = () => reject(new Error('WebSocket error')))));
-        const got = new Promise((resolve) => (ws.onmessage = (e) => resolve(e.data)));
-        ws.send('through the shim');
-        const data = await got;
-        ws.close();
-        return data;
-      });
-      assert.equal(echoed, 'through the shim');
+      const previewed = await p.evaluate(() =>
+        Promise.race([window.previewed, new Promise((resolve) => setTimeout(() => resolve('the preview did not load'), 10000))]),
+      );
+      assert.deepEqual(previewed, ['Served from the framed box', frameOrigin]);
 
       const api = await p.evaluate(async (port) => {
         const box = window.h5box;
@@ -252,6 +284,8 @@ export default async function ({ page, step, assert, root, url, requested }) {
         `${portal}probe.html`,
       );
       assert.equal(probe.origin, frameOrigin);
+      // The WebSocket shim of a portal document reaches the box through the frame.
+      assert.equal(probe.echo, 'through the shim');
       assert.deepEqual([probe.dom, probe.storage, probe.local], ['SecurityError', 'SecurityError', null]);
       assert.ok(!probe.databases.includes(CANARY) && !probe.caches.includes(CANARY), JSON.stringify(probe));
     });
@@ -298,11 +332,15 @@ export default async function ({ page, step, assert, root, url, requested }) {
         thirdNoCors: 'refused (TypeError)',
         frame: 'reached',
       });
-      assert.deepEqual(report.webSocket, { embedder: 'refused', third: 'refused', gateway: 'open' });
+      // Chromium fails a WebSocket the policy refuses with an error event; Firefox and WebKit throw from the constructor.
+      const wsRefused = { chromium: 'refused', firefox: 'refused (NS_ERROR_CONTENT_BLOCKED)', webkit: 'refused (SecurityError)' }[browserName];
+      assert.deepEqual(report.webSocket, { embedder: wsRefused, third: wsRefused, gateway: 'open' });
       assert.equal(report.worker, 'refused');
-      // The policy refused them: none of these requests left the browser.
-      for (const to of [embedder, thirdOrigin]) {
-        assert.ok(report.violations.some((v) => v.startsWith(`connect-src ${to}`)), report.violations.join('\n'));
+      // The policy refused them (WebKit reports no securitypolicyviolation in a worker): none of these requests left the browser.
+      if (browserName !== 'webkit') {
+        for (const to of [embedder, thirdOrigin]) {
+          assert.ok(report.violations.some((v) => v.startsWith(`connect-src ${to}`)), report.violations.join('\n'));
+        }
       }
       assert.deepEqual(
         [...requested.slice(seen), ...thirdLog].filter((u) => u.includes('frame-probe-leak')),
@@ -315,6 +353,7 @@ export default async function ({ page, step, assert, root, url, requested }) {
         assert.deepEqual(node, { code: 0, out: 'linux42\n' });
         // So do its worker threads (workers from blob: URLs) and its native library (crypto, Brotli).
         const more = `
+          setTimeout(() => (console.log('the worker thread did not answer in 30 s'), process.exit(2)), 30000).unref();
           const { Worker } = require('worker_threads'); const zlib = require('zlib'); const crypto = require('crypto');
           const w = new Worker('require("worker_threads").parentPort.postMessage(require("worker_threads").workerData * 2)', { eval: true, workerData: 21 });
           w.on('message', (n) => {
@@ -407,14 +446,14 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.deepEqual(errors.filter((e) => !expected.test(e)), []);
     });
   } finally {
-    await p
-      .evaluate(async () => {
+    await within(
+      p.evaluate(async () => {
         await window.framedServer?.kill();
         await window.framedServer?.exited;
-      })
-      .catch(() => {});
-    await context.close();
-    await visitorContext.close();
+      }),
+    );
+    await within(context.close());
+    await within(visitorContext.close());
     await relay.close();
     await gateway.close();
     await new Promise((resolve) => third.close(resolve));

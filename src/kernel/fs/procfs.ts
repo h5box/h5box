@@ -10,6 +10,7 @@ import {
   S_IFLNK,
   S_IFREG,
 } from '../../shared/abi.ts';
+import { hostNow } from '../../shared/channel.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { KERNEL_CMDLINE, VERSION_BANNER } from '../init.ts';
@@ -202,7 +203,7 @@ export class ProcFs extends SuperBlock {
     }));
     m.set('version', this.file(() => VERSION_BANNER + '\n'));
     m.set('uptime', this.file(() => {
-      const up = (Date.now() - k.bootTime) / 1000;
+      const up = (hostNow() - k.bootTime) / 1000;
       return `${up.toFixed(2)} ${up.toFixed(2)}\n`;
     }));
     m.set('loadavg', this.file(() => {
@@ -231,13 +232,13 @@ export class ProcFs extends SuperBlock {
     }));
     m.set('stat', this.file(() => {
       // CPU time is not accounted: every tick counts as idle.
-      const ticks = Math.floor((Date.now() - k.bootTime) / 10);
+      const ticks = Math.floor((hostNow() - k.bootTime) / 10);
       const cpus = k.platform.cpuCount;
       let s = `cpu  0 0 0 ${ticks * cpus} 0 0 0 0 0 0\n`;
       for (let i = 0; i < cpus; i++) s += `cpu${i} 0 0 0 ${ticks} 0 0 0 0 0 0\n`;
       let running = 0;
       for (const p of k.procs.values()) if (procState(p) === 'R') running++;
-      const btime = Math.floor((k.clock.now() - (Date.now() - k.bootTime)) / 1000);
+      const btime = Math.floor((k.clock.now() - (hostNow() - k.bootTime)) / 1000);
       return (
         s +
         `intr 0\nctxt 0\nbtime ${btime}\nprocesses ${k.procs.size}\n` +

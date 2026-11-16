@@ -17,6 +17,15 @@ export interface Platform {
   readonly cpuCount: number;
   /** Opens storage that outlives the page (the Cache API), for parts of filesystem images. */
   openCache?(name: string): Promise<Cache>;
+  /** Atomics.waitAsync, for hosts whose own cannot be relied on (see worker.web.ts). */
+  waitAsync?(view: Int32Array, index: number, value: number): WaitAsyncResult;
+}
+
+export type WaitAsyncResult = { async: false; value: string } | { async: true; value: Promise<unknown> };
+
+/** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */
+export function waitAsync(platform: Platform, view: Int32Array, index: number, value: number): WaitAsyncResult {
+  return platform.waitAsync ? platform.waitAsync(view, index, value) : Atomics.waitAsync(view, index, value);
 }
 
 // --- messages between the kernel and a process worker -------------------------

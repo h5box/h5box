@@ -5,7 +5,7 @@
 // arguments) and returns a number: the syscall result, or a negative errno.
 
 import * as A from '../../shared/abi.ts';
-import { MAX_IO_BYTES, type SyscallClient } from '../../shared/channel.ts';
+import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
@@ -49,7 +49,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => sys.call(nr, ...args) as number;
   const str = (ptr: number): string => mem.cstr(ptr >>> 0);
-  const hostNow = (): number => performance.timeOrigin + performance.now();
   /** CLOCK_REALTIME: the host's clock plus the box's offset (clock_settime). */
   const now = (): number => hostNow() + sys.realtimeOffset();
   const monotonic = (): number => hostNow() - host.bootTime;

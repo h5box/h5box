@@ -14,6 +14,7 @@ import {
   TFD_NONBLOCK,
   TFD_TIMER_ABSTIME,
 } from '../shared/abi.ts';
+import { hostNow } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import { u64Bytes } from './eventfd.ts';
 import { File } from './fs/file.ts';
@@ -25,7 +26,7 @@ const MAX_HOST_DELAY = 0x7fffffff;
 
 /** Current value of `clockid` in ms (the clocks the WALI runtime reports). */
 function clockMs(clockid: number, bootTime: number): number {
-  const wall = performance.timeOrigin + performance.now();
+  const wall = hostNow();
   return clockid === CLOCK_REALTIME || clockid === CLOCK_REALTIME_ALARM ? wall : wall - bootTime;
 }
 
