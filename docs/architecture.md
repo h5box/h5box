@@ -491,40 +491,49 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 
 **怎样跑**：`BROWSER=chromium|firefox|webkit`（默认 chromium）；`STEPS=<正则，不分大小写>` 只跑名字匹配的步骤和文件名匹配的步骤文件（例如 `STEPS=55-frame`、`STEPS='sysmisc|40-portal'`），启动和最后的控制台检查总跑；`STEP_TIMEOUT=<秒>`（默认 300）：`page.evaluate` 自己不超时，一步挂住就记失败、接着跑下一步；步骤文件在步骤之外的代码（查程序在不在、关 box）挂住同样的时间，这次运行就此结束，并报出页面是否还能求值、第一个 box 的内核是否还应答、它的每个线程在哪个内核调用里（`box.processes()` 的 `threads`）。步骤文件经 `ctx.browserName` 区分浏览器。结果逐步打印，最后一行是浏览器版本和通过、失败、跳过的数目。`tests/e2e/browser-quirks.mjs` 是下表里浏览器和 Playwright 行为的最小复现，不依赖 h5box，浏览器或 Playwright 升级后跑一遍就知道哪些还在。
 
-**支持矩阵**（工作站上最后一轮，83 步；Chromium、Firefox 是一个页面跑完全部，各跑两遍，结果相同；WebKit 分 6 组、每组一个新页面；“通过”指该组步骤全部通过）：
+**支持矩阵**（工作站上合并第七波之后的一轮，98 步；Chromium、Firefox 是一个页面跑完全部，各跑三遍；WebKit 分 10 组、每组一个新页面，各跑两遍，盒内 curl/git 所在的一组另跑了多遍；“通过”指该组步骤全部通过，例外写在“合计”一行和下面的缺口里）：
 
 | 步骤组（步数） | Chromium 153.0.8010.12 | Firefox 155.0 | WebKit 26.6 |
 | --- | --- | --- | --- |
 | 启动、终端、管道、文件、11 个内核测试程序、^C、进程面板、API、连续 400 个进程、步骤文件钩子、内核缺口（gaps.c）、循环头信号（30） | 通过 | 通过 | 通过 |
-| 真实程序：Lua、SQLite、Vim、BusyBox、bash、Git（6） | 通过 | 通过 | 通过（Git 一步约 100 s，见缺口 2） |
+| 真实程序：Lua、SQLite、Vim、BusyBox、bash、Git（6） | 通过 | 通过 | 通过（Git 一步 17 s，上一轮约 100 s，见缺口 2） |
 | 持久化（IndexedDB）、重载走镜像缓存（Cache API、304）、worker 脚本每次启动只下载一次、`cacheWorkerScript: false`、`?shell=bash`（5） | 通过 | 通过 | 通过（镜像缓存在持久上下文里验证） |
-| Portal：iframe 预览、流式、大下载与背压、SSE、`box.webSocket`、页面里的垫片、断开即关连接（9） | 通过 | 通过 | 通过 |
-| 盒内 curl/git 对 HTTP(S) 服务器、经 Wisp 网关出站（含 curl/git 对盒外服务器）、经中继公网分享（6） | 通过 | 通过 | 5/6 到 6/6：盒内 curl/git 一步不稳，三轮里一轮通过（140 s），一轮因为慢、git 打出了进度行而断言不符，一轮超过 300 s（缺口 2） |
+| Portal：iframe 预览、流式、大下载与背压、SSE、`box.webSocket`、页面里的垫片、断开即关连接（9） | 通过 | 通过 | 通过（与下面 curl/git 一行同组，那一行出事的几次除外） |
+| Portal 预览里的前端路由：首屏、`pushState` 后刷新、链接、`location.href`、后退、深链接、两个 Portal 并存、宿主自己的路径不被接管（5） | 通过 | 通过 | 通过 |
+| 盒内 curl/git 对 HTTP(S) 服务器、经 Wisp 网关出站（含 curl/git 对盒外服务器）、经中继公网分享（6） | 通过 | 通过 | 不稳：这一组（与 Portal 的 9 步同一个页面）跑了 8 遍，4 遍全过；3 遍在 git 上页面卡死或崩溃（两遍在盒内 curl/git 一步、一遍在出站的 curl/git 一步，缺口 2）；1 遍在两个 box 的步骤之后 Portal 的大下载因内存不足失败（缺口 3）。通过时盒内 curl/git 一步 20–25 s（上一轮 140 s 以上） |
 | frame 隔离模式（8） | 通过 | 通过 | 通过 |
-| Node.js：开关、脚本与子进程、HTTP 服务器、worker_threads、crypto、经 Wisp 的 HTTPS、盒内 HTTPS 服务器、npm 经 HTTPS 安装（8） | 通过 | 通过 | 7/8：npm 经 HTTPS 安装失败（缺口 1） |
+| Node.js：开关、脚本与子进程、HTTP 服务器、worker_threads、crypto、经 Wisp 的 HTTPS、盒内 HTTPS 服务器、npm 经 HTTPS 安装、错误输出与调用栈 API（9） | 通过 | 通过 | 通过（npm 经 HTTPS 安装上一轮失败，已修；程序自己代码的帧没有文件，缺口 5） |
 | Vite：vanilla 模板的开发服务器、Portal 里的页面、热更新、构建；React 模板的 Fast Refresh（状态保留）、带类型检查与替身的构建（4） | 通过 | 通过 | 通过 |
 | Python：首次启动、集成用例、REPL、http.server、urllib/ssl、multiprocessing（6） | 通过 | 通过 | 通过 |
+| WebCodecs 设备：协议、VP8、VP9、AV1、H.264 各一段 720p 的编码再解码、Opus、1080p 编解码期间别的进程的系统调用延迟（9） | 通过 | 通过 | 8 步通过：AV1 的编码器会让页面崩溃，这一步不跑；VP9 的画面不对，按浏览器自己的问题记（缺口 8） |
 | 控制台没有意外错误（1） | 通过 | 通过（放过 Firefox 自报的那一条） | 通过 |
-| 合计 | 本机 83/83（不带 `demo/apps` 53/53）；工作站 83/83 | 83/83 | 81/83 或 82/83（分 6 组；一个页面跑完全部这一轮没有重测） |
+| 合计 | 本机 98/98（不带 `demo/apps` 62/62）；工作站三遍：98/98、97/98、98/98，失败的一步是 WebCodecs 测试程序自己的一条断言（已改，改后 WebCodecs 的步骤在 Chromium、Firefox 各再跑 6 遍、WebKit 2 遍全过） | 三遍：98/98；97/98（同一条断言）；第三遍内容进程崩溃，停在第 23 步（缺口 9：基线同样会崩，与机器负载有关） | 除盒内 curl/git 所在的一组外，各组两遍都全过；一个页面跑完全部试了两次：96/97、90/97，失败都在后段，是内存额度用尽（缺口 3） |
 
-**数字**（工作站，24 核；这一轮十个容器同时跑，所以比单独跑慢，三个浏览器之间可比；单次运行，作量级参考）：
+对真实互联网（`tests/e2e/demo-smoke.mjs`，工作站，经网关）：Chromium 的页面与 frame 两种模式 98 项全过。Firefox、WebKit 这一轮第一次能跑这份检查（页面模式）。Firefox 78 项全过（第一遍 77 项：Express 的预览一步是 Playwright 自己把这个 iframe 当成一直在加载，见下表，检查改过后重跑全过）。WebKit：一个页面连续跑，前 66 项里 64 项通过，另 2 项是 Vue 两个模板的构建成功、但多打一条弃用警告（缺口 5），旧的检查把警告里的 errors 一词当成了错误（已改）；第 67 项（Vite 7 的 vue-ts 工程的构建，此前这个页面已经装过、构建过十来个工程）300 秒没有结果，没有报错，是缺口 2 的卡死还是缺口 3 的额度没有区分；换一个新页面、不跑七个模板那一段，44 项里 43 项通过（Vite 7、5 的工程与 esbuild、tsx、tsup 都过），剩下的是控制台里一条 `Cannot load blob: … due to access control checks`，来源没查清（短命的 node 进程、线程还在启动时进程退出、进程被杀，单独试都不产生）。
+
+**数字**（工作站，24 核；这一轮最多三个容器同时跑，Chromium、Firefox 取自一个页面跑完全部的那一遍，WebKit 取自各组；单次运行，作量级参考）：
 
 | | Chromium | Firefox | WebKit |
 | --- | --- | --- | --- |
-| 启动（页面里，镜像已缓存，取后 3 次中位数）/ frame 里 | 45 / 60 ms | 48 / 60 ms | 65 / 121 ms |
-| 一次调用（`box.exists`）中位数：页面里 / frame 里 | 0.05 / 0.11 ms | 0.10 / 0.26 ms | 0.06 / 0.60 ms |
-| 终端回显中位数：页面里 / frame 里 | 0.07 / 0.12 ms | 0.12 / 0.30 ms | 0.08 / 0.48 ms |
-| 终端输出 `seq 1 50000`（339 KB）：页面里 / frame 里 | 0.38 / 0.41 s | 1.4 / 4.2 s | 7.0 / 7.7 s |
-| 发给计算中线程的信号，延迟中位数（handler / tgkill） | 135 / 156 µs | 120 / 121 µs | 500 / 381 µs |
-| `alarm(1)` | 1000 ms | 1033 ms | 1002 ms |
-| `python3 -c` 首次 / 之后 | 520 / 71 ms | 424 / 92 ms | 673 / 226 ms |
-| node 脚本带一个子进程 | 114 ms | 88 ms | 118 ms |
-| Git 的集成用例一步 | 16 s | 23 s | 102 s |
-| 16 MiB 经 TLS 和 Wisp：下载 / 上传 | 0.6 / 1.3 s | 0.6 / 1.1 s | 0.8 / 1.6 s |
-| Vite（vanilla）：开发服务器就绪 / 热更新 / 构建 | 1.3 s / 28 ms / 1.2 s | 1.6 s / 40 ms / 1.4 s | 3.0 s / 251 ms / 4.5 s |
-| Vite（React）：开发服务器就绪 / Fast Refresh / 构建（含装替身） | 1.5 s / 51 ms / 5.5 s | 1.6 s / 70 ms / 6.7 s | 4.4 s / 120 ms / 13.9 s |
+| 启动（页面里，镜像已缓存，取后 3 次中位数）/ frame 里 | 49 / 56 ms | 56 / 65 ms | 43 / 68 ms |
+| 一次调用（`box.exists`）中位数：页面里 / frame 里 | 0.09 / 0.07 ms | 0.08 / 0.34 ms | 0.06 / 0.54 ms |
+| 终端回显中位数：页面里 / frame 里 | 0.09 / 0.11 ms | 0.12 / 0.36 ms | 0.10 / 0.56 ms |
+| 终端输出 `seq 1 50000`（339 KB）：页面里 / frame 里 | 0.36 / 0.32 s | 0.55 / 2.3 s | 0.41 / 0.42 s |
+| 发给计算中线程的信号，延迟中位数（handler / tgkill） | 296 / 254 µs | 240 / 300 µs | 280 / 340 µs |
+| `alarm(1)` | 1000 ms | 1001 ms | 1000 ms |
+| `python3 -c`（解释器已下载过）| 65 ms | 39 ms | 106 ms |
+| node 脚本带一个子进程 | 173 ms | 118 ms | 137 ms |
+| Git 的集成用例一步 | 16 s | 24 s | 17 s |
+| 盒内 curl/git 对 HTTP(S) 服务器一步 | 21 s | 47 s | 21 s（通过的那些次） |
+| Python 的 multiprocessing 用例 | 0.6 s | 1.3 s | 2.1 s |
+| 16 MiB 经 TLS 和 Wisp：下载 / 上传 | 0.7 / 1.4 s | 1.0 / 2.3 s | 0.6 / 1.8 s |
+| npm 经 HTTPS 安装一个包（含解包 npm 自己） | 1.1 s | 6.4 s | 2.6 s |
+| worker 线程上线 / 消息往返 | 69 ms / 291 µs | 128 ms / 745 µs | 112 ms / 1235 µs |
+| Vite（vanilla）：开发服务器就绪 / 热更新 / 构建 | 1.3 s / 31 ms / 1.1 s | 2.8 s / 56 ms / 2.6 s | 2.5 s / 118 ms / 2.6 s |
+| Vite（React）：开发服务器就绪 / Fast Refresh / 构建（含装替身） | 1.5 s / 53 ms / 5.3 s | 2.8 s / 74 ms / 11.1 s | 2.9 s / 96 ms / 8.8 s |
+| WebCodecs 经设备，720p：VP9 编码 / 解码（WebKit 一列是 H.264） | 115 / 354 fps | 71 / 219 fps | 160 / 772 fps |
 
-内核的基准程序（`/opt/tests/bench`，单独跑）：系统调用往返 Chromium 1.1 µs、WebKit 7.1 µs；`fork`+`exit`+`wait` 3.5 / 2.2 ms；管道 471 / 704 MiB/s；tmpfs 读写 727 / 714 MiB/s。
+内核的基准程序（`/opt/tests/bench`，单独跑，数字来自缺口 2 的表）：系统调用往返 Chromium 1.1–1.2 µs、Firefox 1.5–1.8 µs、WebKit 1.6–1.7 µs；tmpfs 读写 702–722 / 1275–1417 / 1404–1611 MiB/s。上一轮 WebKit 的 7.1 µs 是等待方式被误判时量的。
 
 **为兼容做的处理**：
 
@@ -541,7 +550,7 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 | `<iframe allow="cross-origin-isolated">` 不认识（控制台警告），跨源隔离的顶层页面下跨源 iframe 照样隔离 | Firefox | 不用处理 |
 | Playwright 的浏览器上下文里，重载之后 Cache API 是空的，之后的 `put` 也存不住（持久上下文正常） | Playwright 的 WebKit | h5box 不用改（缓存不在时照常按块下载）；“重载走缓存”一步在 WebKit 另开 `launchPersistentContext` 验证 |
 | `page.route()` 收不到被 Service Worker 接管的页面发出的请求，页面拿到的是服务器的 404 | Playwright 的 WebKit | 往 box 里放夹具文件的步骤（Vite 的两个）不用路由，从测试自己起的服务器取（`tests/e2e/host-files.mjs`，每次 16 个：一次挂起几千个请求，Chromium 报 `ERR_INSUFFICIENT_RESOURCES`） |
-| 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame |
+| 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame。同一类的另一种表现：预览里的文档在第一个脚本里换掉地址（前端路由）之后，Playwright 有时只收到新地址的提交，认为原来那次导航一直没完成，`frame.title()` 返回 `Loading <URL>`、`frame.evaluate` 不返回；真实站点检查里 Express 的预览每次如此（服务器只收到一次请求，页面里看文档是完整的），`demo-smoke.mjs` 在页面模式下因此也问页面自己的 iframe |
 | 跨源隔离的页面里有跨源 iframe 时，Playwright 看不到 iframe 的 URL、进不去它；页面一导航（goto、reload）就等不到 load，之后的 `evaluate` 也没有回音。页面本身照常运行（页面自己发的心跳请求一直在） | Playwright 的 Firefox | frame 步骤不再依赖 Playwright 进 iframe：frame 的隔离和存储由 box 里的 JavaScript 可执行文件报告（原有），预览和 Portal 页面里的 WebSocket 垫片由 Portal 页面 postMessage 报告，重载换成同一上下文里先开新页面、再关旧页面（新页面启动时旧页面仍持有存储锁，与重载相同）；Playwright 进得去的浏览器照旧直接检查 frame 的文档 |
 | 新页面初始的 about:blank 也报 load | Playwright 的 Firefox | e2e 只数演示页的 load（检查 worker 脚本每次启动只下载一次时用） |
 | 导航的 `FetchEvent.clientId`：总是空的；Chromium 给的是被替换的文档（父页面、地址栏发起的也是），不是发起导航的文档；`replacesClientId` 三家都没有 | Firefox、WebKit；Chromium 另一种 | Portal 的 SW 只按 URL 的前缀和带前缀的 referrer 认导航；预览里去了前缀的文档自己把前缀补回（`portal/routing.ts`，见“Portal”一节的“前端路由”） |
@@ -571,13 +580,16 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 
    e2e（WebKit 分组，每组一个新页面，修改前各 1 次、修改后 1–3 次）：Git 的用例一步 142.9 s → 7.3–9.7 s，盒内 curl/git 一步 99.9 s → 10.8–13.8 s，经网关的 curl/git 一步原来因缺口 3 失败、现在 15.5–16.5 s，Python 的集成用例原来因 `alarm` 晚到失败、现在 6.2 s；终端输出（测 frame 代价的一步）1.9 s → 0.25 s，frame 里 2.4 s → 0.26 s；multiprocessing 6.6 s → 1.2 s。发给计算中线程的信号延迟中位数没有变好：修改前 140 / 100 µs（handler / tgkill），修改后 180–260 / 180 µs，辅助 Worker 叫醒内核比 WebKit 自己的 `waitAsync`（不丢的时候）慢几十微秒；上面数字表里的 500 / 381 µs 是十个容器并行时量的。Firefox 的管道 1 字节读仍是 Chromium 的十几倍，没有再查（内核里 `poll`、`read` 的处理本身就比 Chromium 慢十几倍，只解释得了一部分）。
 
-   **剩下的不稳（没修好）**：WebKit 的页面在盒内 curl/git 这一步偶发崩溃或卡死，修改前就有（新页面里单跑这一步的用例文件，修改前 3 次里卡死 1 次），修改后约 15–25%（e2e 的分组跑 8 次坏 2 次，单跑用例文件 24 次坏 4 次）。崩溃时宿主的内核日志都是同一处：WebKit 一个 Worker 线程在 libWPEWebKit 里一个遍历 `JSWebAssemblyMemory` 的函数里读空指针（紧挨着 `SharedArrayBufferContents::tryGrow`，即共享内存增长的代码）；卡死时内核 Worker 不再应答页面的调用，各线程都停在 futex 上，不占 CPU。与 git 的线程有关：把 `pack.threads`、`index.threads` 设成 1，20 次全过。`tests/e2e/browser-quirks.mjs` 里有不依赖 h5box、在同一处崩溃的最小复现（共享内存增长时恰好有用过它的 Worker 被 terminate），但 h5box 这边照它在 terminate 之后 20 ms、300 ms 内不增长内存，照样崩。试过都没用的：内核不自旋、辅助 Worker 只收一次缓冲区、池里的内存静置 20 / 200 ms 再复用、线程实例化期间不增长内存、线程退出后不 terminate 它的 Worker（留到进程退出）。
-3. **WebKit：一页能同时持有的共享 WebAssembly 内存按最大值算总额**（约 32–60 GiB 的地址空间预留）：最大值 4 GiB 的 15 个，2 GiB（所有程序和 Node 原生库的默认）23 个，1 GiB 38 个，256 MiB 130 个，64 MiB 约 500 个；Chromium 不论大小 124 个，Firefox 约 1000 个。内存池留着的空闲内存（≤ 8 个）也占额度。一页里第二个 box 的 `git clone` 因此报 `Out of memory`（出站网络那一步，修改前单独跑也复现：第一个 box 的池里留着内存，第二个 box 的 2 GiB 分配被拒，等 2 秒 GC 也没有腾出来）。现在分配被拒时内核把最大值逐次减半再试（见上表），这一步拿到 1 GiB 或 512 MiB 的内存照常通过。没做的：空闲的 box 不会把池里的内存让给别的 box（GC 之前一直占额度）；Node 原生库的内存（2 GiB，在进程 Worker 里建）没有改，这一轮的 Node 步骤里没有碰到。
+   **剩下的不稳（没修好）**：WebKit 的页面在盒内 curl/git 这一步偶发崩溃或卡死，修改前就有（新页面里单跑这一步的用例文件，修改前 3 次里卡死 1 次），修改后约 15–25%（e2e 的分组跑 8 次坏 2 次，单跑用例文件 24 次坏 4 次）。崩溃时宿主的内核日志都是同一处：WebKit 一个 Worker 线程在 libWPEWebKit 里一个遍历 `JSWebAssemblyMemory` 的函数里读空指针（紧挨着 `SharedArrayBufferContents::tryGrow`，即共享内存增长的代码）；卡死时内核 Worker 不再应答页面的调用，各线程都停在 futex 上，不占 CPU。与 git 的线程有关：把 `pack.threads`、`index.threads` 设成 1，20 次全过。`tests/e2e/browser-quirks.mjs` 里有不依赖 h5box、在同一处崩溃的最小复现（共享内存增长时恰好有用过它的 Worker 被 terminate），但 h5box 这边照它在 terminate 之后 20 ms、300 ms 内不增长内存，照样崩。试过都没用的：内核不自旋、辅助 Worker 只收一次缓冲区、池里的内存静置 20 / 200 ms 再复用、线程实例化期间不增长内存、线程退出后不 terminate 它的 Worker（留到进程退出）。合并第七波之后主会话的复测里，这一组（`^40-`）跑 8 遍有 3 遍这样出事：两遍卡在盒内 curl/git 一步，一遍在出站的 curl/git 一步页面崩溃，宿主内核日志里是同一处段错误；关掉下面缺口 3 的“减半重试”的对照版本 6 遍里也有 1 遍卡死，可见与它无关。是否把镜像里的 git 默认设成单线程，留给项目所有者决定。
+3. **WebKit：一页能同时持有的共享 WebAssembly 内存按最大值算总额**（约 32–60 GiB 的地址空间预留）：最大值 4 GiB 的 15 个，2 GiB（所有程序和 Node 原生库的默认）23 个，1 GiB 38 个，256 MiB 130 个，64 MiB 约 500 个；Chromium 不论大小 124 个，Firefox 约 1000 个。内存池留着的空闲内存（≤ 8 个）也占额度。一页里第二个 box 的 `git clone` 因此报 `Out of memory`（出站网络那一步，修改前单独跑也复现：第一个 box 的池里留着内存，第二个 box 的 2 GiB 分配被拒，等 2 秒 GC 也没有腾出来）。现在分配被拒时内核把最大值逐次减半再试（见上表），这一步拿到 1 GiB 或 512 MiB 的内存照常通过。没做的：空闲的 box 不会把池里的内存让给别的 box（GC 之前一直占额度）；Node 原生库的内存（2 GiB，在进程 Worker 里建）没有改，这一轮的 Node 步骤里没有碰到。合并后的复测补充两点。（1）Node 原生库的内存确实会碰到：WebKit 一个页面跑完全部 97 步试了两次（96/97、90/97），失败都在后段的 Node 步骤，原生库实例化时报 `RangeError: Out of memory`，以及随后的 TLS、npm、Vite 步骤；分组跑（每组一个新页面）没有碰到。可做的是把原生库声明的上限从 2 GiB 降到几百 MiB（要重编原生库，zstd 的极端参数会受限）。（2）减半重试让一个页面能把额度用到只剩几十 MiB，而普通的 ArrayBuffer 也从同一份额度里分：整组跑 8 遍里有 1 遍，在两个 box 的步骤之后 Portal 的大下载失败，内核的 `write` 里 `slice` 抛错，Service Worker 报 `DataCloneError: Failed to deserialize value`。之后单跑“两个 box 的步骤加 Portal 的步骤”，带减半重试 20 遍全过，不带的对照 20 遍全过；整组的对照 6 遍里有 1 遍报了原来的 `cannot exec … Out of memory`。所以减半重试保留；但额度见底时的表现从“新进程起不来”变成了“可能连带别的分配失败”，要根治得让空闲的内存池和别的 box 让出内存。
 4. **Firefox：frame 模式下的调用和终端输出慢**：frame 在另一个进程里，跨进程的 MessagePort 往返约 0.26 ms（Chromium 0.11 ms），`seq 1 50000` 的终端输出 4.2 s（页面里 1.4 s）。功能正常。
 5. **Node 运行时在 WebKit 里，程序的帧没有文件**：错误输出、`Error.captureStackTrace`、`prepareStackTrace` 的 CallSite 在 Firefox、WebKit 里已与 V8 同形（第七波，见 Node.js 一节的“与 V8 相容的调用栈”；原先只打出一串帧，看不到消息，napi-rs 的包加载 `node:wasi` 时还多打实验特性警告）。剩下的：JavaScriptCore 里程序自己的代码（CommonJS、ES 模块、vm 脚本）从字符串编出，帧只有函数名，位置是 `<anonymous>`，未捕获的错误没有出错的源码行，depd、callsites、源码映射、测试框架找不到文件，`new Function` 里相对路径的 `import()` 找不到模块，Node 只对用户代码打的弃用警告（`url.parse()` 等）对依赖也打；让它们从 URL 加载能补上，但每次 require 都要经页面主线程往返（见上表），没有做。程序代码里的尾调用照样被消除；被程序接住的引擎错误直接读 `e.stack` 是 JavaScriptCore 的格式。
 6. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
 7. **WebKit：同一脚本同时启动的几个 Worker，只有第一个经过 SW**（上表）。Portal 文档里成批启动同一脚本的 Worker（Worker 池）时，后面几个的请求不经 Portal、直接到宿主的服务器。没有修：SW 看不到这些 Worker，页面里能做的只是让它们的地址各不相同（比如加查询串），那会改变应用看到的 `location` 与模块的身份，没做。
 8. **WebKit 的 WebCodecs**：AV1 编码器让网页进程崩溃，VP9 的编码和解码、FFmpeg 编的 H.264 的解码画面不对，带 B 帧的 H.264 解出的时间戳不对，`AudioData` 不收共享内存（已绕过）；画面不对的原因没查清。Firefox 的解码输出是 BGRX。细节与复现见 [WebCodecs 设备](#webcodecs-设备) 和 `tests/e2e/browser-quirks.mjs`。
+9. **Firefox：内容进程偶发崩溃（没查清；不是第七波引入的）**。Playwright 报 `Target crashed` 或 `Page crashed`，宿主内核日志每次都是同一处：`DOM Worker … segfault at 8 … libxul.so`，库内偏移 0x371DB30。下面各组对照里的 26 次崩溃，14 次在“连续 400 个进程”一步、4 次在“API: kill a running process”（开跑后 7–13 秒），8 次在页面收尾或导航离开时，都是在结束 Worker 的地方。与机器负载相关：只跑“连续 400 个进程”一步（3 个容器并行），合并前后各 24 遍都不崩；跑 `run.mjs` 自己的 36 步，3 个容器并行时合并后 12 遍里 2 遍、第六波的基线 12 遍里 0 遍，看着像回归；让三棵树在同样的负载下轮流跑（8–10 个容器并行，各 30 遍），基线崩 6 遍、合并后 2 遍、去掉加载时 VideoFrame 探测的 8 遍。关掉内核空转（20 遍里 1 遍）、换回上一轮的 Service Worker（8 遍里 2 遍）、换回上一轮的 `waitAsync` 探测（6 遍里 2 遍）也照样崩。所以它不是哪一处改动引起的，第六波的整轮里见过的那一次也是它。没有最小复现，没有报给 Mozilla；不是 Playwright 的构建、不在容器里时是否出现不知道。
+10. **各 Worker 读到的宿主时钟差不到 1 毫秒**（三种浏览器都可能，负载高时更明显）：`performance.timeOrigin` 是每个 Worker 创建时各自取的。`clock_settime` 由内核按自己的时钟算偏移，进程随即读时钟，可能比刚设的时间早一点：`sysmisc` 的这条检查偶发失败（Firefox 里约 100 遍里 3 遍，子代理在 Chromium 里见过 1 次）。内核空转让一次调用只要几微秒之后更容易碰到（原来叫醒内核的几十微秒把这点差盖住了）。可做的是把设定的时间作为下限放进共享页，读时钟时取较大者；没做。
+11. **`waitAsync` 被判成不可信时，Firefox 里内核偶发卡住（没查清）**。判成不可信之后内核等门铃改走辅助 Worker（上表第一行），这条路径原是给 WebKit 走的。把构建改成一律不可信来试：Chromium 的 36 步两遍全过；Firefox 单独、低负载跑 3 遍，2 遍全过，1 遍卡在“连续 400 个进程”一步，之后终端也不再回应；8–10 个容器并行时 3 遍都没过（一遍是缺口 9 的崩溃，一遍超时在管道一步，一遍卡在同一步）。正常的构建会不会把 Firefox 判成不可信：判据要三次 1 ms 的等待各在 25 ms 内结束，CPU 很紧时理论上可能超时；带日志的构建在 6 个容器并行下跑了 11 遍（Chromium 6、Firefox 5），没有一次判成不可信；这一轮约 200 遍 Firefox 运行里有 1 遍在“连续 400 个进程”超过 300 秒，是不是误判所致没有证据。上一轮的判据（一次等待结束即可信）下 Firefox、Chromium 不会走到这条路径。待做：判定结果记进内核日志；判定失败后隔一会儿再试；查清 Firefox 里这条路径卡住的原因。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（子代理在旧基线上 6 遍里 3 遍，工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 
@@ -861,7 +873,7 @@ JavaScriptCore 另有两处：
 
 **证据**：`tests/integration/nodejs-stack.test.ts`（Node 宿主，V8）：运行时什么都没装、V8 自己格式化与捕获；共用的用例（`stack-cases.ts`）全部通过；兼容层的纯函数（解析、CallSite、默认格式、按名字找帧、去掉尾调用）用 Firefox 155 与 WebKit 26.6 里录下的栈文本；构建列出的尾调用在一段样例上的结果，以及运行时里每个公共模块去掉尾调用后都能编译、`https.request` 的那一处在其中。浏览器步骤 `tests/e2e/steps/57-node-stack.mjs` 在三种浏览器里跑同一组用例（期望按测出来的能力分：帧里有没有程序的文件）：未捕获错误与引擎自己抛的错误的输出、`console.log` 引擎的错误与 Node 的错误（`TypeError [ERR_INVALID_ARG_TYPE]` 加 `code`）、`captureStackTrace` 去掉 fn 及以上、`prepareStackTrace` 的 CallSite、`stackTraceLimit`、镜像里 npm 自带的 agent-base 对 https 与 http 的 `protocol`、`node:wasi` 的警告、`new Function` 里的 `import()`、`util.getCallSites`。Node 自己的测试（error、errors、console、util 四个领域 69 个）改动前后结果相同（51 通过、15 失败、3 跳过）。工作站（`node.jsexe` 与本机逐字节相同）：Chromium、Firefox 一个页面跑完全部 84 步，全过；WebKit 分 7 组（加上 `^57-`），全过，`^55-` 一组含 npm 经 HTTPS 安装。`tests/e2e/demo-smoke.mjs` 在 WebKit 里对真实的 registry（page 模式，经 Wisp 网关）：`npm install is-number express`、`npx cowsay`、Express 经 Portal、create-vite 的各模板安装、开发服务器、热更新、构建、vitest 都通过（56 项里 53 项）；没过的三项：Vue 的两个模板 `npm run build` 成功但多打一行 DEP0169（见上，文本里的 “errors” 让检查判失败），以及控制台里四个 502（Portal 预览一带，没有查）。
 
-**数字**：`node.jsexe` 从 6,020,742 字节（gzip -9 后 1,633,026）变为 6,031,079（1,639,429），多 10 KB、gzip 后多 6 KB（兼容层约 6 KB，尾调用表约 4 KB），本机与工作站容器编出的仍逐字节相同。启动的代价按计数量（工作站，演示页里一个 box，插桩的运行时记下兼容层每样工作的次数与耗时）：WebKit 里 `node -e 0` 约 1.7 ms（装层 0.5 ms、改尾调用 0.3 ms、从 URL 加载 1 个模块 0.85 ms），`npm -v` 约 15 ms（从 URL 加载 11 个模块 13–15 ms），Vite 开发服务器到就绪约 48 ms（35 个 44–46 ms）；每个从 URL 加载的模块约 1.2 ms，比从字符串编多约 1.1 ms。Firefox 里兼容层的工作合计不到 4 ms（`captureStackTrace` 39 次 2–3.5 ms、装层 0.3 ms）。Chromium 什么都不做。同一台机器上把改动前后的演示交替跑（五次取中位数，四轮），WebKit 的 `node -e 0` 57 对 60 ms、`npm -v` 231 对 271 ms、Vite 就绪 1256 对 1206 ms，Firefox、Chromium 也在 ±15% 内来回：工作站同时在跑别的任务，这个噪声比上面的代价大，看不出差别。热路径不受尾调用改写的影响：WebKit 里 `path.join`（以尾调用结束）30 万次 77–105 ms，改写前后与改动前相同，`path.resolve`、`util.format`、`emit`、`url.parse` 也是。
+**数字**：`node.jsexe` 从 6,020,742 字节（gzip -9 后 1,633,026）变为 6,031,079（1,639,429），多 10 KB、gzip 后多 6 KB（兼容层约 6 KB，尾调用表约 4 KB），本机与工作站容器编出的仍逐字节相同；与这一波的替身合在一起是 6,031,671 字节（1,639,677），两台机器的 sha256 相同（`74d4b528…`）。启动的代价按计数量（工作站，演示页里一个 box，插桩的运行时记下兼容层每样工作的次数与耗时）：WebKit 里 `node -e 0` 约 1.7 ms（装层 0.5 ms、改尾调用 0.3 ms、从 URL 加载 1 个模块 0.85 ms），`npm -v` 约 15 ms（从 URL 加载 11 个模块 13–15 ms），Vite 开发服务器到就绪约 48 ms（35 个 44–46 ms）；每个从 URL 加载的模块约 1.2 ms，比从字符串编多约 1.1 ms。Firefox 里兼容层的工作合计不到 4 ms（`captureStackTrace` 39 次 2–3.5 ms、装层 0.3 ms）。Chromium 什么都不做。同一台机器上把改动前后的演示交替跑（五次取中位数，四轮），WebKit 的 `node -e 0` 57 对 60 ms、`npm -v` 231 对 271 ms、Vite 就绪 1256 对 1206 ms，Firefox、Chromium 也在 ±15% 内来回：工作站同时在跑别的任务，这个噪声比上面的代价大，看不出差别。热路径不受尾调用改写的影响：WebKit 里 `path.join`（以尾调用结束）30 万次 77–105 ms，改写前后与改动前相同，`path.resolve`、`util.format`、`emit`、`url.parse` 也是。
 
 **限制**：JavaScriptCore 里程序的帧没有文件（见上），未捕获错误因此没有出错的源码行；程序代码里的尾调用照样消除；引擎自己抛出的错误（`null.x` 的 TypeError 等）若被程序接住后直接读 `e.stack`，读到的是 JavaScriptCore 的格式（经 `util.inspect`、`console.log` 或未捕获的路径才换成 V8 的）。fn 按名字找：同名的函数会认错，fn 不在栈里时与 V8 一样得到空栈（JavaScriptCore 消除了它那一帧时也是）。CallSite 里引擎给不出的（`getThis`、`getFunction`、`getTypeName`、`isConstructor`、eval 的来源）是 V8 在拿不到时给的值；V8 打印的 `Object.`、`new ` 前缀没有。没测真正的 Safari。
 

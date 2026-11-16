@@ -9,7 +9,9 @@
   （`bindings/worker.ts`）。
 - 构建：`node tools/nodejs/build.mjs` → `demo/apps/node.jsexe`（不入库，固定 Node v26.13.1 源码包）
   和 `npm.tar.gz`（同一发布版的 npm，镜像用）。文件 = 程序 + `//h5box:data` 行 + Node 的 lib/
-  （数据，引擎不解析，`lib.ts` 建索引）；产物逐字节可复现（内置模块按 id 排序写入）。
+  （数据，引擎不解析，`lib.ts` 建索引；公共内置模块的条目头带尾调用的位置）；两个产物都逐字节可复现。
+- 调用栈：`stack.ts` 让 Firefox、WebKit 里的 `err.stack`、`Error.captureStackTrace`、`prepareStackTrace`
+  与 V8 同形（V8 里什么都不装）；设计与取舍见 architecture.md“与 V8 相容的调用栈”。
 - 替身：`standins.cjs`（三张表，不打进产物）由 `tools/mkrootfs.mjs` 装进镜像的 `/usr/lib/h5box/`：
   缺的平台包在全局文件夹 `/usr/lib/node/<名>` 有同名小包；加载时抛错的文件由 `bindings/modules.ts`
   换成替身的导出；可执行文件由 `bootstrap.ts` 给每个 Node 进程设变量（进程自己的优先）。替代品
@@ -18,8 +20,8 @@
   （Mbed TLS + Brotli + zstd），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
   crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli 和 zstd，相关测试靠 `nodeHasNative()` 跳过。
 - 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、
-  `60-vite`、`65-vite-react`；对真实 registry 的七个模板在 `tests/e2e/demo-smoke.mjs`（手工）；
+  dns、stack）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、
+  `57-node-stack`、`60-vite`、`65-vite-react`；对真实 registry 的七个模板在 `tests/e2e/demo-smoke.mjs`（手工）；
   Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
   `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
@@ -32,6 +34,7 @@ src/nodejs/
 ├── main.ts / bootstrap.ts  启动：取宿主原语、建 process 对象、跑 Node 的 bootstrap 与主脚本
 ├── host.ts                 取下宿主的 Web 原语后删掉非 ECMAScript 全局
 ├── lib.ts                  Node lib/ 的源码：文件尾部的数据段切片，按需编译
+├── stack.ts                非 V8 引擎里与 V8 相容的调用栈：解析引擎的栈、CallSite、内置模块的编译
 ├── sys.ts                  内核调用：同步调用；可取消的异步 wait_events
 ├── loop.ts                 libuv 式事件循环：timers / pending / poll / check / close
 ├── cli.ts                  node 命令行与 NODE_OPTIONS → options 绑定、主脚本选择
@@ -77,7 +80,9 @@ flowchart TB
   加载器；全局的 `Function` 因此被换掉，运行时自己要用原生的就在模块加载时取下。
 - 取下宿主的 Web IDL 方法（`structuredClone` 等）要绑定全局对象，否则 Chromium 报 Illegal invocation。
 - 异步等待经 `sys.waitAsync`（来自 `ScriptContext`），不直接用 `Atomics.waitAsync`（WebKit 的不可靠）。
-- 按调用栈认调用者的代码（`Error.prepareStackTrace`、CallSite）只在 V8 里生效，别的引擎要有退路。
+- 调用栈 API 经 `stack.ts` 在三种引擎可用；JavaScriptCore 里程序代码的帧没有文件，按文件认调用者
+  的地方要有不靠栈的退路。内置模块一律经 `builtinWrapper` 编译；不要把每次加载代码都放到 URL 上：
+  WebKit 里 Worker 的 `importScripts`（Firefox 的 `URL.createObjectURL`）要经页面主线程往返。
 - ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（http2）用 `withStandIns`，模块能加载、用到才报错。
@@ -136,9 +141,9 @@ flowchart TB
 - 11-17 00:30 踩坑：替身不能放 `/node_modules`（npm 把最近的有 node_modules 的上级目录当项目根，
   空目录里 `npm install` 会装到 `/`）。Svelte 5 的热更新本来就不保留组件状态。jsdom 要 ICU 的
   `TextDecoder('utf-16le', { fatal: true })`，还要 `vm.runInContext('this', ctx)` 给出上下文对象。
-- 11-17 01:00 踩坑：JavaScriptCore 的 `Error.stack` 不带脚本名（`//# sourceURL` 不起作用），且做
-  尾调用消除（`https.request` 那一帧不在栈里）；agent-base 按栈里有没有 `node:https:` 判断协议，
-  npm 的 HTTPS 在 WebKit 因此失败，加 `displayName` 也救不了。
+- 11-17 04:00 踩坑：JavaScriptCore 构造 `Error` 时略去构造器的帧，`RangeError` 等不略（包装函数自己
+  占几帧要实测）；SpiderMonkey 的 `stackTraceLimit` 定义成访问器时引擎不读；给导出函数加 `displayName`
+  救不了尾调用消除掉的帧。WebKit 里 JS 可执行文件拿到 `nativeWaitAsync=false`，事件循环走辅助 Worker。
 - 11-16 21:10 踩坑：Mbed TLS 握手结束后不留“是否复用”，`tls.c` 因此逐步握手，没经过服务器的
   Certificate 那一步就算复用；它的 TLS 1.3 会话既不存证书也不存校验结果，所以要自己包信封。
 - 11-16 21:10 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
