@@ -49,8 +49,12 @@ export class Loader {
   private readonly vfs: Vfs;
   private readonly cache = new WeakMap<Inode, CacheEntry>();
 
-  constructor(vfs: Vfs) {
+  /** Whether JavaScript executables may run (KernelOptions.jsExecutables). */
+  private readonly scripts: boolean;
+
+  constructor(vfs: Vfs, scripts = false) {
     this.vfs = vfs;
+    this.scripts = scripts;
   }
 
   async load(
@@ -89,13 +93,15 @@ export class Loader {
       return this.load(ctx, cred, base, interp, next, task, depth + 1);
     }
 
-    if (!isWasm(head) && !isScript(head)) throw new KError(E.NOEXEC);
+    const script = isScript(head);
+    if (script && !this.scripts) throw new KError(E.ACCES, 'JavaScript executables are not enabled');
+    if (!isWasm(head) && !script) throw new KError(E.NOEXEC);
 
     const absolute = nodes.length <= 1 ? '/' : nodes.slice(1).map((n) => '/' + n.name).join('');
     let entry = this.cache.get(inode);
     if (!entry || entry.mtime !== inode.mtime || entry.size !== inode.size) {
       const bytes = inode.read(0, inode.size).slice();
-      entry = { mtime: inode.mtime, size: inode.size, image: isScript(head) ? scriptImage(bytes) : compileImage(bytes) };
+      entry = { mtime: inode.mtime, size: inode.size, image: script ? scriptImage(bytes) : compileImage(bytes) };
       this.cache.set(inode, entry);
       entry.image.catch(() => {
         if (this.cache.get(inode) === entry) this.cache.delete(inode);
@@ -179,6 +185,11 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
  * one argument, the start context (src/runtime/script.ts). Such a process has
  * no WebAssembly module and no linear memory: it passes every byte through
  * the syscall channel. The Node.js runtime (/usr/bin/node) is one.
+ *
+ * Unlike a WebAssembly program, it is not confined to the box: it runs in
+ * its worker with whatever the embedding page's origin may do. So the loader
+ * runs these files only if the embedder allowed it when booting; otherwise
+ * executing one fails with EACCES, as on a file system mounted noexec.
  */
 export const SCRIPT_MAGIC = '//h5box:jsexe 1\n';
 

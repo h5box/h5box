@@ -71,7 +71,8 @@ function flagsOf(file) {
 
 /** A box with the tests in it. Node's tests expect a POSIX system: BusyBox's when demo/apps has it. */
 async function testBox() {
-  const t = hasApp('busybox') ? await bootRootfs({ kernel: { workerPool: jobs } }) : boot({ kernel: { workerPool: jobs } });
+  const kernel = { workerPool: jobs, jsExecutables: true };
+  const t = hasApp('busybox') ? await bootRootfs({ kernel }) : boot({ kernel });
   for (const dir of ['test/common', 'test/fixtures', 'test/parallel']) {
     installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);
   }

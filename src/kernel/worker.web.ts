@@ -95,6 +95,7 @@ self.onmessage = (ev: MessageEvent) => {
         hostname: msg.hostname,
         trace: msg.trace,
         network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,
+        jsExecutables: msg.jsExecutables,
       });
       service = new KernelService(kernel, (event) => post({ type: 'event', event }));
       kernel.start();

@@ -2,7 +2,7 @@
 // memory, and the kernel calls made for them, spawn (posix_spawn) and
 // wait_events (a cancellable epoll_wait), exercised by a small program
 // bundled here with esbuild (jsexe-probe.ts). Needs neither demo/apps nor the
-// Node.js runtime.
+// Node.js runtime. They run only in a kernel booted with jsExecutables.
 
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
@@ -16,13 +16,28 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 describe('JavaScript executables', () => {
   let t: TestKernel;
+  let probe: string;
   before(async () => {
-    t = boot();
+    t = boot({ kernel: { jsExecutables: true } });
     const out = await esbuild.build({ entryPoints: [join(here, 'jsexe-probe.ts')], bundle: true, write: false, format: 'iife', target: 'es2022' });
-    t.kernel.writeFile('/bin/probe', SCRIPT_MAGIC + out.outputFiles[0].text, 0o755);
+    probe = SCRIPT_MAGIC + out.outputFiles[0].text;
+    t.kernel.writeFile('/bin/probe', probe, 0o755);
     t.kernel.writeFile('/tmp/script', '#!/bin/probe args\n', 0o755);
   });
   after(() => t.stop());
+
+  it('are not executable unless the kernel was booted with jsExecutables', async () => {
+    const plain = boot();
+    try {
+      plain.kernel.writeFile('/bin/probe', probe, 0o755);
+      await assert.rejects(plain.exec(['/bin/probe', 'args']), /EACCES/);
+      const viaShell = await plain.exec(['sh', '-c', '/bin/probe args; echo status=$?']);
+      assert.match(viaShell.stdout, /status=12[67]\n$/);
+      assert.doesNotMatch(viaShell.stdout, /\["\/bin\/probe"/);
+    } finally {
+      plain.stop();
+    }
+  });
 
   it('run as processes with arguments and an exit status, also through #!', async () => {
     const r = await t.exec(['/bin/probe', 'args', 'x']);

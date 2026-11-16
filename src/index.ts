@@ -74,6 +74,15 @@ export interface BootOptions {
    * server 10.0.2.3). Default: no network beyond the box itself.
    */
   network?: { wisp: string | URL };
+  /**
+   * Lets JavaScript executables run, such as the experimental Node.js
+   * runtime. They are not sandboxed like the WebAssembly programs of a box:
+   * their code runs in a worker of this page, with its origin's privileges,
+   * and any program in the box can write one and run it. Enable it only for
+   * content you trust, or on a page whose origin holds nothing else.
+   * Default: false.
+   */
+  jsExecutables?: boolean;
 }
 
 /** Boots a box in the current page. Requires cross-origin isolation. */
@@ -114,6 +123,7 @@ async function bootMessage(processUrl: URL, options: BootOptions): Promise<BootM
     hostname: options.hostname,
     trace: options.trace,
     network: options.network && { wisp: wispUrl(options.network.wisp, location.href) },
+    jsExecutables: options.jsExecutables,
   };
 }
 

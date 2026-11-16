@@ -15,7 +15,7 @@ const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/
 describe('Node.js runtime', { skip }, () => {
   let t: TestKernel;
   before(() => {
-    t = boot();
+    t = boot({ kernel: { jsExecutables: true } });
   });
   after(() => t.stop());
 
@@ -208,7 +208,7 @@ describe('Node.js runtime', { skip }, () => {
 
 describe('Node.js runtime in the default system', { skip: skip || (!hasApp('busybox') && 'needs BusyBox') }, () => {
   it('starts from the shell and through #!/usr/bin/env node', async () => {
-    const t = await bootRootfs();
+    const t = await bootRootfs({ kernel: { jsExecutables: true } });
     try {
       t.kernel.writeFile('/root/hello', "#!/usr/bin/env node\nconsole.log('hello from', process.argv[1], process.argv[2]);\n", 0o755);
       const r = await t.exec(['/bin/sh', '-c', 'cd /root && ./hello x && node -e "process.exit(2)"; echo status=$?'], { cwd: '/root' });
@@ -224,7 +224,7 @@ describe('Node.js runtime and the outside world', { skip }, () => {
   let stopBox: () => void;
   let outside: Server;
   before(async () => {
-    const booted = bootH5Box({ network: { direct: true, allowPrivate: true } });
+    const booted = bootH5Box({ network: { direct: true, allowPrivate: true }, jsExecutables: true });
     box = booted.box;
     stopBox = () => booted.kernel.stop();
     installFile(booted.kernel, NODE_RUNTIME, '/usr/bin/node');

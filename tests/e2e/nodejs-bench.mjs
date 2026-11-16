@@ -41,7 +41,7 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/?node=1`);
   await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
   const results = await page.evaluate(async (cpu) => {
     const box = window.h5box;

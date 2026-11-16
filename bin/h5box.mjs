@@ -29,6 +29,7 @@ let trace = false;
 // Outbound network: "direct" (this machine's network) or a Wisp server's URL.
 let net = null;
 let netAllowPrivate = false;
+let jsExecutables = false;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
   if (flag === '--add') adds.push(argv.shift());
@@ -38,14 +39,18 @@ while (argv.length && argv[0].startsWith('--')) {
   else if (flag === '--trace') trace = true;
   else if (flag === '--net') net = argv.shift();
   else if (flag === '--net-allow-private') netAllowPrivate = true;
+  else if (flag === '--js-executables') jsExecutables = true;
   else if (flag === '--help') {
     console.log(
       'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path]... [--image file.h5img]... [--trace]\n' +
-        '             [--net direct [--net-allow-private] | --net ws(s)://host/token/] [command [args...]]\n' +
+        '             [--net direct [--net-allow-private] | --net ws(s)://host/token/] [--js-executables]\n' +
+        '             [command [args...]]\n' +
         '  --rootfs FILE        boot from an image alone, as the demo does; without a command, a login shell\n' +
         '  --net direct         connect to other hosts with this machine\'s network (public addresses only,\n' +
         '                       unless --net-allow-private; 10.0.2.2 in the box is this machine\'s loopback)\n' +
-        '  --net URL            connect through a Wisp server (such as gateway/main.ts)',
+        '  --net URL            connect through a Wisp server (such as gateway/main.ts)\n' +
+        '  --js-executables     let JavaScript executables run (the experimental Node.js runtime): they are\n' +
+        '                       not sandboxed, their code runs in this Node.js process with all its access',
     );
     process.exit(0);
   } else {
@@ -60,6 +65,7 @@ else if (net) network = { wisp: net };
 const kernel = createKernel({
   trace,
   network,
+  jsExecutables,
   log: (level, message) => (trace || level !== 'debug') && level !== 'info' && console.error(`[${level}] ${message}`),
 });
 const readImage = (file) => {

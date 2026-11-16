@@ -98,6 +98,12 @@ export interface KernelOptions {
    */
   network?: NetBackend;
   // --- outbound networking (end) ---
+  /**
+   * Lets JavaScript executables run (loader.ts; the experimental Node.js
+   * runtime is one). Off by default: such a program is not confined by
+   * WebAssembly, it runs in its worker with the embedder's privileges.
+   */
+  jsExecutables?: boolean;
 }
 
 export interface SpawnOptions {
@@ -214,7 +220,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.rootfs.clock = this.clock;
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
-    this.loader = new Loader(this.vfs);
+    this.loader = new Loader(this.vfs, !!opts.jsExecutables);
     this.net = new NetStack(this, opts.network ?? null);
 
     this.populateBaseSystem();
