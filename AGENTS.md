@@ -211,7 +211,7 @@ flowchart TB
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Ubuntu 24.04、Docker，24 核
   和内存与 Windows 共用）：主会话加子代理合计最多 8 个核、容器串行跑（11-17 并行十来个浏览器容器把
   Windows 卡住过）。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示
-  `demo-w7/`（容器 `h5box-demo`，只绑回环 8080 页面、8090 网关、8091 中继），`w7-final/` 是合并后的树、
+  `demo-w7b/`（容器 `h5box-demo`，只绑回环 8080 页面、8090 网关、8091 中继），`w7-final/` 是合并后的树、
   脚本与日志（`run-browsers.sh`，WebKit 分 10 组）。DNS 是 fake-IP 代理，网关要带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。

@@ -4,7 +4,9 @@
 // reload; the programs of bigfile-cases.ts run on both; a big file is written
 // to OPFS, taken out with getFile() and downloaded, mounted again as a File,
 // and checked against the host each time, while the browser's memory is
-// sampled; the same through a box in a frame.
+// sampled; ffmpeg (where the image has it) transcodes a video of that size
+// from a File into OPFS, and the page plays what it wrote; the mounts
+// through a box in a frame.
 //
 // OPFS runs in a persistent browser context of its own: Playwright's WebKit
 // has none in its temporary contexts, and Chromium keeps a temporary one in
@@ -361,6 +363,57 @@ export default async function ({ page, step, assert, capture, has, url, root, re
       assert.equal(picked.out.split('\n')[1].split(' ')[0], bigioSha(bigMib));
       console.log(`     picked: ${picked.out.split('\n')[0]}${pickGrew}`);
     });
+
+    if (await p.evaluate(() => window.h5box.exists('/usr/bin/ffmpeg'))) {
+      await step('bigfile: ffmpeg transcodes a big video from a File into OPFS, and the page plays the result', async () => {
+        // Raw 720p frames and PCM, as much as the big file was; WebKit: a quarter of what its quota has left.
+        const { quota, usage } = await p.evaluate(() => navigator.storage.estimate());
+        const seconds = Math.floor((Math.min(mib * MiB, (quota - usage) / 4)) / (25 * (1280 * 720 * 1.5 + 7680)));
+        if (seconds < 2) return console.log(`     (no room in OPFS: ${Math.round((quota - usage) / MiB)} MiB left)`);
+        const frame = seconds * 25 - 10;
+        const ff = 'ffmpeg -hide_banner -loglevel error -nostdin -y';
+        const src = `testsrc2=size=1280x720:rate=25:duration=${seconds}`;
+        const made = await sh(p, `${ff} -f lavfi -i ${src} -f lavfi -i sine=frequency=440:sample_rate=48000:duration=${seconds} -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le /mnt/work/in.mkv && stat -c %s /mnt/work/in.mkv`);
+        assert.equal(made.code, 0, made.err);
+        // The page's File of it at /mnt/media, as one picked from the disk would be: its index is at the end.
+        const size = await p.evaluate(async () => {
+          const file = await window.h5box.getFile('/mnt/work/in.mkv');
+          await window.h5box.mount('/mnt/media', { type: 'files', files: [file] });
+          return file.size;
+        });
+        assert.equal(size, Number(made.out));
+        const t0 = Date.now();
+        const [r, grew] = await sampled(() =>
+          sh(p, `a=$(${ff} -ss ${frame / 25} -i /mnt/media/in.mkv -an -frames:v 1 -f md5 -)
+[ -n "$a" ] && [ "$a" = "$(${ff} -f lavfi -i ${src} -vf trim=start_frame=${frame}:end_frame=${frame + 1} -pix_fmt yuv420p -f md5 -)" ] && echo frame ${frame} by seeking
+${ff} -i /mnt/media/in.mkv -vf scale=640:360 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 500k -c:a libopus -b:a 48k /mnt/work/out.webm
+ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 /mnt/work/out.webm | tr '\\n' ' '
+ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 /mnt/work/out.webm
+stat -c %s /mnt/work/out.webm`),
+        );
+        const took = Date.now() - t0;
+        assert.equal(r.code, 0, r.err);
+        const out = r.out.split('\n');
+        assert.deepEqual(out.slice(0, 2), [`frame ${frame} by seeking`, `vp9,640,360 opus ${seconds * 25}`], r.err);
+        // Out of OPFS as a File, to a <video> element where the browser plays VP9 and Opus.
+        const played = await p.evaluate(async () => {
+          const video = document.createElement('video');
+          if (!video.canPlayType('video/webm; codecs="vp9, opus"')) return null;
+          video.muted = true;
+          video.src = URL.createObjectURL(await window.h5box.getFile('/mnt/work/out.webm'));
+          await new Promise((resolve, reject) => {
+            video.onloadedmetadata = resolve;
+            video.onerror = () => reject(new Error(`the browser cannot play it: ${video.error?.message}`));
+          });
+          const seen = [video.videoWidth, video.videoHeight, Math.round(video.duration)];
+          URL.revokeObjectURL(video.src);
+          return seen;
+        });
+        if (played) assert.deepEqual(played, [640, 360, seconds]);
+        assert.equal((await sh(p, 'umount /mnt/media; rm /mnt/work/in.mkv /mnt/work/out.webm')).code, 0);
+        console.log(`     ffmpeg: ${Math.round(size / MiB)} MiB of 720p (${seconds * 25} frames) to a 360p WebM of ${Math.round(Number(out[2]) / 1024)} KiB in ${(took / 1000).toFixed(1)} s, ${played ? 'played by the page' : 'not played: the browser has no VP9 with Opus'}${grew}`);
+      });
+    }
 
     await step('bigfile: a box in a frame mounts Files and OPFS and gives files out', async () => {
       const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;

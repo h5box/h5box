@@ -9,7 +9,7 @@ export interface BigfileCase {
   script: string;
   expected: string;
   /** Needs a program besides BusyBox. */
-  needs?: 'git' | 'sqlite3';
+  needs?: 'git' | 'sqlite3' | 'ffmpeg';
 }
 
 export const BIGFILE_CASES: BigfileCase[] = [
@@ -111,5 +111,26 @@ SQL
 sqlite3 t.db 'pragma integrity_check;'
 ls t.db-wal t.db-shm 2>/dev/null | wc -l; rm -f t.db t.db-*`,
     expected: '1000|500500\n450\nok\nwal\n901\nok\n0\n',
+  },
+  {
+    name: 'ffmpeg: a raw video written to the storage, a frame near its end found by seeking, transcoded in place',
+    needs: 'ffmpeg',
+    // 35 MB of raw frames and PCM in Matroska: its index comes last, and the header is patched after it.
+    // +faststart writes the whole file, then moves its data to make room for the index in front.
+    script: String.raw`cd $W && rm -rf ff && mkdir ff && cd ff
+ff() { ffmpeg -hide_banner -loglevel error -nostdin -y "$@"; }
+src=testsrc2=size=640x360:rate=25:duration=4
+ff -f lavfi -i $src -f lavfi -i sine=frequency=440:sample_rate=48000:duration=4 -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le in.mkv
+[ "$(stat -c %s in.mkv)" -gt 34000000 ] && echo written
+a=$(ff -ss 3.6 -i in.mkv -an -frames:v 1 -f md5 -)
+[ -n "$a" ] && [ "$a" = "$(ff -f lavfi -i $src -vf trim=start_frame=90:end_frame=91 -pix_fmt yuv420p -f md5 -)" ] && echo frame 90 by seeking
+ff -i in.mkv -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 500k -c:a libopus -b:a 48k out.webm
+ff -i out.webm -c copy -movflags +faststart out.mp4
+for f in out.webm out.mp4; do
+  ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 $f | tr '\n' ' '
+  ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $f
+done
+cd .. && rm -r ff`,
+    expected: 'written\nframe 90 by seeking\nvp9,640,360 opus 100\nvp9,640,360 opus 100\n',
   },
 ];
