@@ -195,6 +195,25 @@ describe('Node.js runtime: crypto against native Node', { skip }, () => {
     assert.equal(out.equal, true);
   });
 
+  it('a wrong passphrase is a bad decrypt, also when the padding it leaves happens to be valid', async () => {
+    // One wrong passphrase in 256 decrypts to bytes that end in valid padding and are no key.
+    const input = {
+      pkcs8: crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'right' }),
+      legacy: crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'sec1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'right' }),
+    };
+    const out = await nodeJson(t, `
+      const crypto = require('crypto');
+      const codes = (key, n) => {
+        const seen = {};
+        for (let i = 0; i < n; i++) {
+          try { crypto.createPrivateKey({ key, passphrase: 'wrong' + i }); seen.none = 1; } catch (e) { seen[e.code] = (seen[e.code] ?? 0) + 1; }
+        }
+        return seen;
+      };
+      console.log(JSON.stringify({ pkcs8: codes(input.pkcs8, 700), legacy: codes(input.legacy, 3000) }));`, input);
+    assert.deepEqual(out, { pkcs8: { ERR_OSSL_BAD_DECRYPT: 700 }, legacy: { ERR_OSSL_BAD_DECRYPT: 3000 } });
+  });
+
   it('key agreement, key derivation and RSA encryption agree with native Node', async () => {
     const ecdh = crypto.createECDH('secp384r1');
     ecdh.generateKeys();

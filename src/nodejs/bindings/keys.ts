@@ -315,7 +315,7 @@ function fromPkcs8OrEncrypted(der: Uint8Array, passphrase: Uint8Array | null, rt
   if (f[0].tag === D.TAG.SEQUENCE) {
     // EncryptedPrivateKeyInfo.
     if (passphrase === null) throw missingPassphrase();
-    return fromPkcs8(decryptPkcs8(f, passphrase, rt));
+    return decrypted(() => fromPkcs8(decryptPkcs8(f, passphrase, rt)));
   }
   return fromPkcs8(der);
 }
@@ -326,6 +326,18 @@ function missingPassphrase(): Error {
 
 const badDecrypt = (): Error => osslError('bad decrypt', 'Provider routines');
 
+/**
+ * Parses what a passphrase decrypted. A wrong passphrase leaves valid padding
+ * once in 256 times, and then bytes that are no key: that is a bad decrypt too.
+ */
+function decrypted(parse: () => AsymKey): AsymKey {
+  try {
+    return parse();
+  } catch (e) {
+    throw e instanceof D.DerError ? badDecrypt() : e;
+  }
+}
+
 /** The private keys and public keys a PEM block can hold. */
 function fromPem(text: string, isPublic: boolean | null, passphrase: Uint8Array | null, rt: Runtime): AsymKey {
   for (const block of D.pemBlocks(text)) {
@@ -334,8 +346,10 @@ function fromPem(text: string, isPublic: boolean | null, passphrase: Uint8Array 
       if (label === 'PRIVATE KEY') return fromPkcs8(der);
       if (label === 'ENCRYPTED PRIVATE KEY') return fromPkcs8OrEncrypted(der, passphrase, rt);
       if (label === 'RSA PRIVATE KEY' || label === 'EC PRIVATE KEY') {
-        const plain = block.headers['Proc-Type']?.includes('ENCRYPTED') ? decryptLegacy(block, passphrase, rt) : der;
-        return label === 'RSA PRIVATE KEY' ? new AsymKey('rsa', true, { rsa: rsaPrivate(plain) }) : sec1(plain);
+        const encrypted = block.headers['Proc-Type']?.includes('ENCRYPTED');
+        const plain = encrypted ? decryptLegacy(block, passphrase, rt) : der;
+        const parse = (): AsymKey => (label === 'RSA PRIVATE KEY' ? new AsymKey('rsa', true, { rsa: rsaPrivate(plain) }) : sec1(plain));
+        return encrypted ? decrypted(parse) : parse();
       }
     }
     if (isPublic !== false) {
