@@ -213,8 +213,17 @@ class TcpConnection implements NetConnection {
   }
 }
 
-/** The network option of the Node API: a Wisp server, "direct", or any backend. */
-export type NetworkOption = NetBackend | 'direct' | ({ direct: true } & DirectOptions) | { wisp: string | URL };
+/**
+ * The network option of the Node API: a Wisp server, "direct", or any
+ * backend. `dns` names an upstream resolver for the box's DNS server
+ * (KernelOptions.dns).
+ */
+export type NetworkOption = NetBackend | 'direct' | ({ direct: true; dns?: string } & DirectOptions) | { wisp: string | URL; dns?: string };
+
+/** The upstream resolver a network option names, if any. */
+export function networkDns(opt: NetworkOption | undefined): string | undefined {
+  return opt && typeof opt === 'object' && 'dns' in opt && typeof opt.dns === 'string' ? opt.dns : undefined;
+}
 
 /** The backend a network option names. */
 export function networkBackend(opt: NetworkOption | undefined): NetBackend | undefined {

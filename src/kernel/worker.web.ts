@@ -110,6 +110,7 @@ function boot(msg: BootMessage): void {
       hostname: msg.hostname,
       trace: msg.trace,
       network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,
+      dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,
       // --- kernel gaps (begin) ---
       memory: msg.memory,

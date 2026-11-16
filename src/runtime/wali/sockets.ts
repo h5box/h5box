@@ -158,6 +158,26 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
       if (usec < 0 || usec >= 1e6) return -E.DOM;
       return n(K.setsockopt, fd, level, name, Math.max(0, S.readTimeval(mem, val)));
     }
+    // Multicast options take addresses (struct in_addr, ip_mreq, ip_mreqn, ip_mreq_source, ipv6_mreq).
+    const ipv4 = (p: number): string => `${mem.u8[p]}.${mem.u8[p + 1]}.${mem.u8[p + 2]}.${mem.u8[p + 3]}`;
+    if (level === A.IPPROTO_IP && (name === A.IP_ADD_MEMBERSHIP || name === A.IP_DROP_MEMBERSHIP)) {
+      if (len < 8) return -E.INVAL;
+      return n(K.setsockopt, fd, level, name, { group: ipv4(val), iface: ipv4(val + 4) });
+    }
+    if (level === A.IPPROTO_IP && (name === A.IP_ADD_SOURCE_MEMBERSHIP || name === A.IP_DROP_SOURCE_MEMBERSHIP)) {
+      if (len < 12) return -E.INVAL;
+      return n(K.setsockopt, fd, level, name, { group: ipv4(val), iface: ipv4(val + 4), source: ipv4(val + 8) });
+    }
+    if (level === A.IPPROTO_IP && name === A.IP_MULTICAST_IF) {
+      if (len < 4) return -E.INVAL;
+      return n(K.setsockopt, fd, level, name, ipv4(len >= 12 ? val + 4 : val));
+    }
+    if (level === A.IPPROTO_IPV6 && (name === A.IPV6_ADD_MEMBERSHIP || name === A.IPV6_DROP_MEMBERSHIP)) {
+      if (len < 20) return -E.INVAL;
+      const groups: string[] = [];
+      for (let i = 0; i < 16; i += 2) groups.push(((mem.u8[val + i] << 8) | mem.u8[val + i + 1]).toString(16));
+      return n(K.setsockopt, fd, level, name, { group: groups.join(':'), ifindex: mem.i32at(val + 16) });
+    }
     return n(K.setsockopt, fd, level, name, len >= 4 ? mem.i32at(val) : 0);
   };
 
@@ -174,6 +194,9 @@ export function createSocketSyscalls(ctx: SocketContext): Record<string, WaliImp
     } else if (level === A.SOL_SOCKET && (name === A.SO_RCVTIMEO || name === A.SO_SNDTIMEO)) {
       const ms = r as number;
       out = new Uint8Array(new BigInt64Array([BigInt(Math.floor(ms / 1000)), BigInt(Math.round((ms % 1000) * 1000))]).buffer);
+    } else if (typeof r === 'string') {
+      // An IPv4 address (IP_MULTICAST_IF): a struct in_addr.
+      out = new Uint8Array(r.split('.').map(Number));
     } else {
       out = new Uint8Array(new Int32Array([r as number]).buffer);
     }

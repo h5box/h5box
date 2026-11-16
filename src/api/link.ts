@@ -85,7 +85,7 @@ export interface BootMessage {
   trace?: boolean;
   // --- outbound networking (begin) ---
   /** The Wisp server the kernel reaches other hosts through (absolute ws: or wss: URL). */
-  network?: { wisp: string };
+  network?: { wisp: string; dns?: string };
   // --- outbound networking (end) ---
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;

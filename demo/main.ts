@@ -172,7 +172,8 @@ async function main(): Promise<void> {
   const net = params.get('net');
   // ?relay=<URL of a relay, token included> offers to share portals publicly (see relay/).
   const relay = params.get('relay');
-  const network = net ? { wisp: net } : undefined;
+  // &dns=<host[:port]> gives the box's DNS server a resolver for MX, TXT, SRV and other records.
+  const network = net ? { wisp: net, dns: params.get('dns') ?? undefined } : undefined;
   // ?frame=<URL of dist/frame.html on another origin> runs the box in a frame there: its
   // programs, storage and portals belong to that origin, and its network is confined.
   const frameParam = params.get('frame');

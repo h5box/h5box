@@ -102,6 +102,12 @@ export interface KernelOptions {
    * host's own network. Default: none, only the box's own addresses answer.
    */
   network?: NetBackend;
+  /**
+   * An upstream DNS resolver ("host[:port]"): the box's DNS server sends it
+   * the queries it does not answer itself (MX, TXT, SRV, ...), over TCP
+   * through `network` (net/dns.ts). Default: none, such queries get NOTIMP.
+   */
+  dns?: string;
   // --- outbound networking (end) ---
   /**
    * Lets JavaScript executables run (loader.ts; the experimental Node.js
@@ -237,7 +243,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs, !!opts.jsExecutables);
-    this.net = new NetStack(this, opts.network ?? null);
+    this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
 
     this.populateBaseSystem();
     this.devfs = new MemFs(this, 'devtmpfs');

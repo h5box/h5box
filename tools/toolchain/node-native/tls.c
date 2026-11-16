@@ -28,6 +28,7 @@
 #include <mbedtls/private/rsa.h>
 #include <mbedtls/psa_util.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/ssl_ticket.h>
 #include <mbedtls/x509_crt.h>
 
 #include "native.h"
@@ -396,6 +397,16 @@ typedef struct {
   int suites[MAX_SUITES + 1];
   uint16_t groups[MAX_GROUPS + 1];
   int alert; /* the last fatal alert the peer sent */
+  int full;  /* the handshake went through the server's Certificate: it did not resume a session */
+  /*
+   * Sessions for the runtime, each a 4-byte length (little-endian) and
+   * mbedtls_ssl_session_save()'s bytes: a client's resumable sessions (TLS
+   * 1.2: after a full handshake; TLS 1.3: one per NewSessionTicket), a
+   * server's sessions the TLS 1.2 session cache stores (the session ID
+   * first, as a record of its own).
+   */
+  buffer sessions;
+  buffer resume; /* a server's session to resume, which the runtime got for the client's session ID */
 } conn;
 
 static int bio_send(void *p, const unsigned char *data, size_t len) {
@@ -413,16 +424,94 @@ static int bio_recv(void *p, unsigned char *data, size_t len) {
   return (int)len;
 }
 
+/* --- sessions -------------------------------------------------------------------------------- */
+
+/* Appends a record (length, bytes) to a connection's sessions; 0, or -1 without memory. */
+static int record(conn *c, const uint8_t *data, size_t len) {
+  uint8_t n[4] = {len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (uint8_t)(len >> 24)};
+  return buffer_put(&c->sessions, n, 4) || buffer_put(&c->sessions, data, len) ? -1 : 0;
+}
+
+/* Appends a session to a connection's sessions. */
+static int save(conn *c, const mbedtls_ssl_session *s) {
+  size_t n = 0;
+  mbedtls_ssl_session_save(s, NULL, 0, &n);
+  uint8_t *p = malloc(n ? n : 1);
+  int r = !p ? MBEDTLS_ERR_SSL_ALLOC_FAILED : mbedtls_ssl_session_save(s, p, n, &n);
+  if (!r) r = record(c, p, n);
+  free(p);
+  return r;
+}
+
+/* A client's resumable session (once per session: Mbed TLS exports each one once). */
+static void export_session(conn *c) {
+  mbedtls_ssl_session s;
+  mbedtls_ssl_session_init(&s);
+  if (mbedtls_ssl_get_session(&c->ssl, &s) == 0) save(c, &s);
+  mbedtls_ssl_session_free(&s);
+}
+
+/* The TLS 1.2 session cache of a server, which is the runtime's (Node's newSession and resumeSession events). */
+static int cache_set(void *p, const unsigned char *id, size_t id_len, const mbedtls_ssl_session *s) {
+  conn *c = p;
+  return record(c, id, id_len) || save(c, s) ? -1 : 0;
+}
+
+static int cache_get(void *p, const unsigned char *id, size_t id_len, mbedtls_ssl_session *s) {
+  conn *c = p;
+  (void)id, (void)id_len;
+  if (!c->resume.len) return -1;
+  int r = mbedtls_ssl_session_load(s, c->resume.data, c->resume.len);
+  c->resume.len = 0;
+  return r;
+}
+
+/*
+ * Session tickets of a server: Mbed TLS's ticket module with one key, from
+ * the 48 bytes of Node's ticket keys (a SecureContext's): the name's first 4
+ * bytes name it, and the HMAC and AES keys make one AES-256-GCM key. Tickets
+ * stay valid for `lifetime` seconds; then Mbed TLS replaces the key with a
+ * random one, as it does to keep keys from living for ever.
+ */
+EXPORT(nt_ticket_new) mbedtls_ssl_ticket_context *nt_ticket_new(void) {
+  mbedtls_ssl_ticket_context *t = calloc(1, sizeof *t);
+  if (!t) return NULL;
+  mbedtls_ssl_ticket_init(t);
+  if ((status = mbedtls_ssl_ticket_setup(t, PSA_ALG_GCM, PSA_KEY_TYPE_AES, 256, 300))) {
+    mbedtls_ssl_ticket_free(t);
+    free(t);
+    return NULL;
+  }
+  return t;
+}
+
+/* Sets the key (both of the module's slots: tickets under the previous key are no longer valid). */
+EXPORT(nt_ticket_keys) int nt_ticket_keys(mbedtls_ssl_ticket_context *t, const uint8_t *keys, uint32_t lifetime) {
+  int r = mbedtls_ssl_ticket_rotate(t, keys, MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, keys + 16, 32, lifetime);
+  return r ? r : mbedtls_ssl_ticket_rotate(t, keys, MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, keys + 16, 32, lifetime);
+}
+
+EXPORT(nt_ticket_free) void nt_ticket_free(mbedtls_ssl_ticket_context *t) {
+  mbedtls_ssl_ticket_free(t);
+  free(t);
+}
+
+/* --- connections ------------------------------------------------------------------------------ */
+
+/* nt_conn_new's flags. */
+#define CONN_SESSION_CACHE 1 /* a server's TLS 1.2 session cache is the runtime's */
+
 /*
  * A connection. `alpn` is the protocol list in its wire format (length-
  * prefixed names); `suites` and `groups` are 0-terminated IANA numbers or
  * NULL for the defaults; `host` is the server's name for SNI (a client's;
  * NULL: no name, and no name check: the runtime checks the name itself).
+ * A server with `ticket` issues session tickets and resumes them.
  */
 EXPORT(nt_conn_new)
 conn *nt_conn_new(int server, int authmode, int min, int max, mbedtls_x509_crt *ca, mbedtls_x509_crt *chain,
                   mbedtls_pk_context *key, const uint8_t *alpn, size_t alpnlen, const char *host, const int *suites,
-                  const uint16_t *groups) {
+                  const uint16_t *groups, mbedtls_ssl_ticket_context *ticket, int flags) {
   conn *c = calloc(1, sizeof *c);
   if (!c) {
     status = MBEDTLS_ERR_SSL_ALLOC_FAILED;
@@ -466,6 +555,12 @@ conn *nt_conn_new(int server, int authmode, int min, int max, mbedtls_x509_crt *
     c->groups[n] = 0;
     mbedtls_ssl_conf_groups(&c->conf, c->groups);
   }
+  if (server && ticket) {
+    mbedtls_ssl_conf_session_tickets_cb(&c->conf, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, ticket);
+    /* Two NewSessionTicket messages after a TLS 1.3 handshake, as OpenSSL sends. */
+    mbedtls_ssl_conf_new_session_tickets(&c->conf, 2);
+  }
+  if (server && (flags & CONN_SESSION_CACHE)) mbedtls_ssl_conf_session_cache(&c->conf, c, cache_get, cache_set);
   if ((status = mbedtls_ssl_setup(&c->ssl, &c->conf))) goto fail;
   mbedtls_ssl_set_bio(&c->ssl, c, bio_send, bio_recv, NULL);
   if (!server && (status = mbedtls_ssl_set_hostname(&c->ssl, host))) goto fail;
@@ -482,7 +577,42 @@ EXPORT(nt_conn_free) void nt_conn_free(conn *c) {
   mbedtls_ssl_config_free(&c->conf);
   free(c->in.data);
   free(c->out.data);
+  free(c->sessions.data);
+  free(c->resume.data);
   free(c);
+}
+
+/* A client's session to resume (saved by Mbed TLS), before the handshake; 0 or an error. */
+EXPORT(nt_conn_set_session) int nt_conn_set_session(conn *c, const uint8_t *data, size_t len) {
+  mbedtls_ssl_session s;
+  mbedtls_ssl_session_init(&s);
+  int r = mbedtls_ssl_session_load(&s, data, len);
+  if (!r) r = mbedtls_ssl_set_session(&c->ssl, &s);
+  mbedtls_ssl_session_free(&s);
+  return r;
+}
+
+/* A server's session for the session ID the client offers (Node's loadSession), before the ClientHello. */
+EXPORT(nt_conn_resume) int nt_conn_resume(conn *c, const uint8_t *data, size_t len) {
+  c->resume.len = c->resume.off = 0;
+  return buffer_put(&c->resume, data, len) ? MBEDTLS_ERR_SSL_ALLOC_FAILED : 0;
+}
+
+/* The sessions for the runtime (see conn): nt_conn_sessions() bytes at nt_conn_sessions_data(); then cleared. */
+EXPORT(nt_conn_sessions) int nt_conn_sessions(conn *c) { return (int)c->sessions.len; }
+EXPORT(nt_conn_sessions_data) const uint8_t *nt_conn_sessions_data(conn *c) { return c->sessions.data; }
+EXPORT(nt_conn_sessions_clear) void nt_conn_sessions_clear(conn *c) { c->sessions.len = c->sessions.off = 0; }
+
+/* Whether the handshake resumed a session (it did without the server's certificate). */
+EXPORT(nt_conn_resumed) int nt_conn_resumed(conn *c) { return mbedtls_ssl_is_handshake_over(&c->ssl) && !c->full; }
+
+/* The session ticket a client got (TLS 1.2) or the last one (TLS 1.3), and its length (nt_crt_len()). */
+static size_t crt_len;
+EXPORT(nt_conn_ticket) const uint8_t *nt_conn_ticket(conn *c) {
+  const mbedtls_ssl_session *s = c->ssl.MBEDTLS_PRIVATE(session);
+  if (!s || !s->MBEDTLS_PRIVATE(ticket_len)) return NULL;
+  crt_len = s->MBEDTLS_PRIVATE(ticket_len);
+  return s->MBEDTLS_PRIVATE(ticket);
 }
 
 /* Records that arrived from the peer. */
@@ -500,8 +630,26 @@ static int track(conn *c, int r) {
   return r;
 }
 
-/* 0 when the handshake is done, MBEDTLS_ERR_SSL_WANT_READ while it needs more from the peer. */
-EXPORT(nt_conn_handshake) int nt_conn_handshake(conn *c) { return track(c, mbedtls_ssl_handshake(&c->ssl)); }
+/*
+ * 0 when the handshake is done, MBEDTLS_ERR_SSL_WANT_READ while it needs
+ * more from the peer. It is mbedtls_ssl_handshake() a step at a time, to see
+ * whether it goes through the server's Certificate: a handshake that resumes
+ * a session skips it (TLS 1.2 goes from the ServerHello to the server's
+ * ChangeCipherSpec, TLS 1.3 from the EncryptedExtensions to the server's
+ * Finished), and Mbed TLS keeps no record of it once the handshake is over.
+ */
+EXPORT(nt_conn_handshake) int nt_conn_handshake(conn *c) {
+  int r = 0;
+  while (!mbedtls_ssl_is_handshake_over(&c->ssl)) {
+    if (c->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_SERVER_CERTIFICATE) c->full = 1;
+    if ((r = mbedtls_ssl_handshake_step(&c->ssl))) break;
+  }
+  /* A client's TLS 1.2 session can be resumed from now on; TLS 1.3's come with the tickets after the handshake. */
+  if (!r && mbedtls_ssl_conf_get_endpoint(&c->conf) == MBEDTLS_SSL_IS_CLIENT && c->full &&
+      mbedtls_ssl_get_version_number(&c->ssl) == MBEDTLS_SSL_VERSION_TLS1_2)
+    export_session(c);
+  return track(c, r);
+}
 
 /*
  * Mbed TLS handles a handshake message that follows the handshake (the
@@ -512,7 +660,9 @@ EXPORT(nt_conn_handshake) int nt_conn_handshake(conn *c) { return track(c, mbedt
  * without having read or written anything. A caller on a socket would find
  * the socket readable and call again. Here what the peer sent behind that
  * message is already in the buffer, and nothing would bring the caller
- * back: the calls are repeated for as long as they get somewhere.
+ * back: the calls are repeated for as long as they get somewhere. Each
+ * ticket a client gets is a session it can resume: it is saved for the
+ * runtime (Node's 'session' event) before the next one replaces it.
  */
 
 /* Application data, or WANT_READ (feed more records), PEER_CLOSE_NOTIFY or an error. */
@@ -521,7 +671,10 @@ EXPORT(nt_conn_read) int nt_conn_read(conn *c, uint8_t *data, size_t len) {
     size_t unread = c->in.len - c->in.off;
     int state = (int)c->ssl.MBEDTLS_PRIVATE(state);
     int r = mbedtls_ssl_read(&c->ssl, data, len);
-    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+      export_session(c);
+      continue;
+    }
     /* It consumed input or moved the state machine: there may be more to do. */
     if (r == MBEDTLS_ERR_SSL_WANT_READ &&
         (c->in.len - c->in.off != unread || (int)c->ssl.MBEDTLS_PRIVATE(state) != state))
@@ -535,7 +688,10 @@ EXPORT(nt_conn_write) int nt_conn_write(conn *c, const uint8_t *data, size_t len
   for (;;) {
     int r = mbedtls_ssl_write(&c->ssl, data, len);
     /* A ticket was still waiting, and was processed instead: now write. */
-    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+      export_session(c);
+      continue;
+    }
     return track(c, r);
   }
 }
@@ -549,7 +705,6 @@ EXPORT(nt_conn_alpn) const char *nt_conn_alpn(conn *c) { return mbedtls_ssl_get_
 EXPORT(nt_conn_verify) uint32_t nt_conn_verify(conn *c) { return mbedtls_ssl_get_verify_result(&c->ssl); }
 
 /* The peer's certificates as it sent them: the i-th one's DER (nt_crt_len() bytes), or NULL. */
-static size_t crt_len;
 EXPORT(nt_conn_peer) const uint8_t *nt_conn_peer(conn *c, int i) {
   const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&c->ssl);
   while (crt && i-- > 0) crt = crt->next;

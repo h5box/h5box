@@ -1,7 +1,7 @@
 // The zlib binding (node_zlib.cc), over pako's port of zlib (MIT and Zlib
 // licences): deflate, inflate, gzip, gunzip (several members), raw and
-// automatic detection, dictionaries, flush modes, params(), crc32. Brotli is
-// in brotli.ts. Zstandard is not implemented: its classes throw.
+// automatic detection, dictionaries, flush modes, params(), crc32. Brotli
+// (brotli.ts) and Zstandard (zstd.ts) are the native library's.
 
 import crc32 from 'pako/lib/zlib/crc32.js';
 import * as deflate from 'pako/lib/zlib/deflate.js';
@@ -10,6 +10,7 @@ import ZStream from 'pako/lib/zlib/zstream.js';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { createBrotliClasses } from './brotli.ts';
 import { bytes, utf8Encode } from './buffer.ts';
+import { createZstdClasses } from './zstd.ts';
 
 const NONE = 0;
 const DEFLATE = 1;
@@ -133,13 +134,14 @@ export function createZlibBinding(rt: Runtime): Binding {
       return false;
     }
 
-    writeSync(flush: number, input: Uint8Array, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
-      this.run(flush, input, inOff, inLen, out, outOff, outLen);
+    // The input is any ArrayBufferView (lib/zlib.js passes a Uint16Array or a DataView as it is); offsets are in bytes.
+    writeSync(flush: number, input: ArrayBufferView, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
+      this.run(flush, input && bytes(input), inOff, inLen, out, outOff, outLen);
     }
 
-    write(flush: number, input: Uint8Array, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
+    write(flush: number, input: ArrayBufferView, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number): void {
       // Like the thread pool: the work now, the callback in the loop's next pending phase.
-      const ok = this.run(flush, input, inOff, inLen, out, outOff, outLen);
+      const ok = this.run(flush, input && bytes(input), inOff, inLen, out, outOff, outLen);
       rt.loop.defer(() => {
         if (ok) this.callback?.call(this);
       });
@@ -163,18 +165,10 @@ export function createZlibBinding(rt: Runtime): Binding {
 
   }
 
-  const notSupported = (name: string) =>
-    class {
-      constructor() {
-        throw new Error(`zlib: ${name} is not supported by this runtime`);
-      }
-    };
-
   return {
     Zlib,
     ...createBrotliClasses(rt),
-    ZstdCompress: notSupported('Zstandard'),
-    ZstdDecompress: notSupported('Zstandard'),
+    ...createZstdClasses(rt),
     crc32: (data: ArrayBufferView | string, value = 0) => {
       const input = typeof data === 'string' ? utf8Encode(data) : bytes(data);
       return crc32(value, input, input.length, 0) >>> 0;

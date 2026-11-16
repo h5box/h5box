@@ -1,9 +1,10 @@
-// zlib's Brotli in the experimental Node.js runtime (src/nodejs/bindings/
-// brotli.ts, over the native library's Brotli) against this machine's Node:
-// what one compresses the other decompresses, at every quality and several
-// windows, empty and large input, one-shot, async and streamed in chunks cut
-// anywhere; damaged and cut-off data fail with Node's errors. Skips itself
-// without demo/apps/node.jsexe or without the native library in it.
+// zlib's Brotli and Zstandard in the experimental Node.js runtime
+// (src/nodejs/bindings/brotli.ts and zstd.ts, over the native library)
+// against this machine's Node: what one compresses the other decompresses, at
+// every quality and several windows, empty and large input, one-shot, async
+// and streamed in chunks cut anywhere; damaged and cut-off data fail with
+// Node's errors. Skips itself without demo/apps/node.jsexe or without the
+// native library in it; the Zstandard part also without a Node that has it.
 
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -223,5 +224,220 @@ describe('Node.js runtime: Brotli against native Node', { skip }, () => {
     assert.equal(res.sha, sha(plain));
     const rate = (ms: number): string => `${((16 << 20) / 1e6 / (ms / 1000)).toFixed(0)} MB/s`;
     console.log(`  Brotli, 16 MiB decompressed: box ${Math.round(res.ms)} ms (${rate(res.ms)}), native Node ${Math.round(native)} ms (${rate(native)})`);
+  });
+});
+
+const zstdSkip = skip || (typeof zlib.zstdCompressSync !== 'function' && 'needs a Node with zlib.zstd* to check against (22.15 or later)');
+
+describe('Node.js runtime: Zstandard against native Node', { skip: zstdSkip }, () => {
+  const C = zlib.constants;
+  let t: TestKernel;
+  before(() => {
+    t = boot({ kernel: { jsExecutables: true } });
+    t.kernel.mkdirp('/tmp/zs');
+  });
+  after(() => t.stop());
+
+  const node = async (script: string): Promise<any> => {
+    t.kernel.writeFile('/tmp/zs/case.js', script, 0o644);
+    const r = await t.exec(['/usr/bin/node', '/tmp/zs/case.js'], { cwd: '/tmp/zs' });
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+    return JSON.parse(r.stdout);
+  };
+  /** What native Node makes of `f`: [code, errno, message] or the output's length (as JSON has it). */
+  const outcome = (f: () => unknown): unknown => {
+    try {
+      return (f() as Buffer).length;
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      return [err.code, err.errno ?? null, err.message];
+    }
+  };
+  const OUTCOME = 'const outcome = (f) => { try { return f().length; } catch (e) { return [e.code, e.errno, e.message]; } };';
+
+  it('decompresses what native Node compresses: levels, windows, long matching, checksums, several and skippable frames, a dictionary', async () => {
+    const plain = sample(200_000, 2);
+    const dictionary = Buffer.from('a dictionary for the box: zstd kernel stream window quality '.repeat(4));
+    const cases: [string, Buffer, zlib.ZstdOptions][] = [];
+    for (const level of [-5, 1, 3, 9, 19]) cases.push([`l${level}`, plain, { params: { [C.ZSTD_c_compressionLevel]: level } }]);
+    for (const w of [10, 27]) cases.push([`w${w}`, plain, { params: { [C.ZSTD_c_windowLog]: w } }]);
+    cases.push(['ldm', plain, { params: { [C.ZSTD_c_enableLongDistanceMatching]: 1 } }]);
+    cases.push(['checksum', plain, { params: { [C.ZSTD_c_checksumFlag]: 1, [C.ZSTD_c_contentSizeFlag]: 0 } }]);
+    cases.push(['empty', Buffer.alloc(0), {}]);
+    cases.push(['random', randomBytes(70_000), {}]);
+    cases.push(['dict', plain, { dictionary }]);
+    for (const [name, data, opts] of cases) t.kernel.writeFile(`/tmp/zs/${name}.zst`, zlib.zstdCompressSync(data, opts));
+    // Two frames back to back, and a skippable frame (magic 0x184D2A5?, length, contents) before them.
+    const two = Buffer.concat([zlib.zstdCompressSync(plain.subarray(0, 1000)), zlib.zstdCompressSync(plain.subarray(1000, 5000))]);
+    const skippable = Buffer.concat([Buffer.from([0x53, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]), two]);
+    t.kernel.writeFile('/tmp/zs/two.zst', two);
+    t.kernel.writeFile('/tmp/zs/skippable.zst', skippable);
+    t.kernel.writeFile('/tmp/zs/dictionary', dictionary);
+    const wide = zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_windowLog]: 28, [C.ZSTD_c_enableLongDistanceMatching]: 1 } });
+    t.kernel.writeFile('/tmp/zs/wide.zst', wide);
+    const res = await node(`
+      const zlib = require('zlib'); const fs = require('fs'); const crypto = require('crypto'); const C = zlib.constants;
+      ${OUTCOME}
+      const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+      const dictionary = fs.readFileSync('dictionary');
+      const res = {};
+      for (const name of ${JSON.stringify(cases.map(([name]) => name))}) res[name] = sha(zlib.zstdDecompressSync(fs.readFileSync(name + '.zst'), name === 'dict' ? { dictionary } : {}));
+      res.two = sha(zlib.zstdDecompressSync(fs.readFileSync('two.zst')));
+      res.skippable = sha(zlib.zstdDecompressSync(fs.readFileSync('skippable.zst')));
+      res.noDict = outcome(() => zlib.zstdDecompressSync(fs.readFileSync('dict.zst')));
+      res.wideDefault = outcome(() => zlib.zstdDecompressSync(fs.readFileSync('wide.zst')));
+      res.wide = sha(zlib.zstdDecompressSync(fs.readFileSync('wide.zst'), { params: { [C.ZSTD_d_windowLogMax]: 28 } }));
+      console.log(JSON.stringify(res));`);
+    for (const [name, data] of cases) assert.equal(res[name], sha(data), name);
+    assert.equal(res.two, sha(plain.subarray(0, 5000)));
+    assert.equal(res.skippable, sha(plain.subarray(0, 5000)));
+    assert.equal(res.wide, sha(plain));
+    const d = zlib.zstdCompressSync(plain, { dictionary });
+    assert.deepEqual(res.noDict, outcome(() => zlib.zstdDecompressSync(d)));
+    assert.deepEqual(res.wideDefault, outcome(() => zlib.zstdDecompressSync(wide)));
+  });
+
+  it('more than 1 MiB: one-shot, async, and streamed in chunks cut anywhere; also with undici\'s settings', async () => {
+    const plain = sample(3 << 20, 8);
+    t.kernel.writeFile('/tmp/zs/big.zst', zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_compressionLevel]: 5 } }));
+    const res = await node(`
+      const zlib = require('zlib'); const fs = require('fs'); const crypto = require('crypto'); const { Readable, pipeline } = require('stream');
+      const C = zlib.constants;
+      const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+      const zs = fs.readFileSync('big.zst');
+      let x = 42; const chunks = [];
+      for (let at = 0; at < zs.length;) { x = (x * 1103515245 + 12345) & 0x7fffffff; const n = 1 + (x % 5 === 0 ? x % 3 : x % 3000); chunks.push(zs.subarray(at, at + n)); at += n; }
+      const stream = (opts) => new Promise((resolve, reject) => {
+        const parts = []; let events = 0;
+        pipeline(Readable.from(chunks), zlib.createZstdDecompress(opts), async function* (src) { for await (const p of src) { events++; parts.push(p); } }, (err) => err ? reject(err) : resolve([sha(Buffer.concat(parts)), events > 1]));
+      });
+      (async () => {
+        const res = { sync: sha(zlib.zstdDecompressSync(zs)), chunks: chunks.length };
+        res.async = await new Promise((resolve, reject) => zlib.zstdDecompress(zs, (err, out) => err ? reject(err) : resolve(sha(out))));
+        res.streamed = await stream();
+        // undici's settings for a Content-Encoding: zstd response.
+        res.undici = await stream({ flush: C.ZSTD_e_continue, finishFlush: C.ZSTD_e_end, params: { [C.ZSTD_d_windowLogMax]: 23 } });
+        res.small = await stream({ chunkSize: 64 });
+        console.log(JSON.stringify(res));
+      })();`);
+    const want = sha(plain);
+    assert.ok(res.chunks > 40, `${res.chunks} chunks`);
+    assert.deepEqual([res.sync, res.async, res.streamed, res.undici, res.small], [want, want, [want, true], [want, true], [want, true]]);
+  });
+
+  it('compresses what native Node decompresses, byte for byte as native Node: levels, streams with flushes, pledged sizes, a dictionary', async () => {
+    const plain = sample(300_000, 4);
+    t.kernel.writeFile('/tmp/zs/plain', plain);
+    const res = await node(`
+      const zlib = require('zlib'); const fs = require('fs'); const C = zlib.constants;
+      ${OUTCOME}
+      const plain = fs.readFileSync('plain'); const b64 = (b) => b.toString('base64');
+      const res = {};
+      for (const level of [-5, 1, 3, 9, 19]) res['l' + level] = b64(zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_compressionLevel]: level } }));
+      res.checksum = b64(zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_checksumFlag]: 1 } }));
+      res.workers = b64(zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_nbWorkers]: 2 } }));
+      res.empty = b64(zlib.zstdCompressSync(Buffer.alloc(0)));
+      const dictionary = Buffer.from('zstd kernel stream window quality, in the box. ');
+      res.dict = b64(zlib.zstdCompressSync(Buffer.from('zstd kernel stream window quality, in the box. '.repeat(5)), { dictionary }));
+      res.badParam = outcome(() => zlib.createZstdCompress({ params: { [C.ZSTD_c_windowLog]: 100 } }));
+      res.badPledge = outcome(() => zlib.createZstdCompress({ pledgedSrcSize: -1 }));
+      res.wrongSize = outcome(() => zlib.zstdCompressSync(plain, { pledgedSrcSize: 10 }));
+      const enc = zlib.createZstdCompress({ params: { [C.ZSTD_c_compressionLevel]: 4 } });
+      const pieces = []; enc.on('data', (d) => pieces.push(d));
+      (async () => {
+        const flushed = [];
+        for (let i = 0; i < 4; i++) {
+          enc.write(plain.subarray(i * 1000, (i + 1) * 1000));
+          await new Promise((resolve) => enc.flush(resolve));
+          flushed.push(b64(Buffer.concat(pieces)));
+        }
+        enc.end();
+        await new Promise((resolve) => enc.on('end', resolve));
+        res.flushed = flushed; res.stream = b64(Buffer.concat(pieces));
+        res.async = b64(await new Promise((resolve, reject) => zlib.zstdCompress(plain, (err, out) => err ? reject(err) : resolve(out))));
+        res.pledged = b64(await new Promise((resolve, reject) => zlib.zstdCompress(plain, { pledgedSrcSize: plain.length }, (err, out) => err ? reject(err) : resolve(out))));
+        console.log(JSON.stringify(res));
+      })();`);
+    const B = (s: string): Buffer => Buffer.from(s, 'base64');
+    // The same zstd as native Node's, at the same settings: the same bytes.
+    for (const level of [-5, 1, 3, 9, 19]) assert.ok(B(res[`l${level}`]).equals(zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_compressionLevel]: level } })), `level ${level}`);
+    assert.ok(B(res.checksum).equals(zlib.zstdCompressSync(plain, { params: { [C.ZSTD_c_checksumFlag]: 1 } })));
+    for (const name of ['workers', 'async', 'pledged']) assert.equal(sha(zlib.zstdDecompressSync(B(res[name]))), sha(plain), name);
+    assert.equal(zlib.zstdDecompressSync(B(res.empty)).length, 0);
+    const dictionary = Buffer.from('zstd kernel stream window quality, in the box. ');
+    assert.equal(String(zlib.zstdDecompressSync(B(res.dict), { dictionary })), 'zstd kernel stream window quality, in the box. '.repeat(5));
+    for (const [i, f] of res.flushed.entries()) {
+      const d = zlib.createZstdDecompress();
+      const got = await new Promise<Buffer>((resolve) => {
+        const parts: Buffer[] = [];
+        d.on('data', (p: Buffer) => parts.push(p));
+        d.write(B(f), () => d.flush(() => resolve(Buffer.concat(parts))));
+      });
+      assert.deepEqual(got, plain.subarray(0, (i + 1) * 1000), `after flush ${i}`);
+      d.destroy();
+    }
+    assert.deepEqual(zlib.zstdDecompressSync(B(res.stream)), plain.subarray(0, 4000));
+    assert.deepEqual(res.badParam, outcome(() => zlib.createZstdCompress({ params: { [C.ZSTD_c_windowLog]: 100 } })));
+    // Node 26's binding checks the pledged size (Node 22's lib/ did, with another message) ...
+    assert.deepEqual(res.badPledge, ['ERR_OUT_OF_RANGE', null, 'pledgedSrcSize must be non-negative']);
+    // And Node 26 holds a frame to its pledged size even when zstd sized it by the input (Node 22 does not).
+    assert.deepEqual(res.wrongSize, ['ZSTD_error_srcSize_wrong', 72, 'Src size is incorrect']);
+  });
+
+  it('damaged, cut-off, trailing and invalid input fail as in native Node', async () => {
+    const good = zlib.zstdCompressSync(sample(50_000, 6), { params: { [C.ZSTD_c_checksumFlag]: 1 } });
+    const flipped = Buffer.from(good);
+    flipped[Math.floor(flipped.length / 2)] ^= 0x5a;
+    const inputs: Record<string, Buffer> = {
+      flipped,
+      garbage: Buffer.from('this is not zstd data at all'),
+      cut: good.subarray(0, Math.floor(good.length / 2)),
+      trailing: Buffer.concat([good, Buffer.from('junk')]),
+      shortTrailing: Buffer.concat([good, Buffer.from([0x28, 0xb5])]),
+      magicOnly: good.subarray(0, 4),
+    };
+    for (const [name, data] of Object.entries(inputs)) t.kernel.writeFile(`/tmp/zs/${name}`, data);
+    const res = await node(`
+      const zlib = require('zlib'); const fs = require('fs');
+      ${OUTCOME}
+      const res = {};
+      for (const name of ${JSON.stringify(Object.keys(inputs))}) {
+        const data = fs.readFileSync(name);
+        res[name] = outcome(() => zlib.zstdDecompressSync(data));
+        res[name + ' reject'] = outcome(() => zlib.zstdDecompressSync(data, { rejectGarbageAfterEnd: true }));
+      }
+      res.async = new Promise((resolve) => zlib.zstdDecompress(fs.readFileSync('garbage'), (err) => resolve([err.code, err.errno, err.message])));
+      res.async.then((a) => { res.async = a; console.log(JSON.stringify(res)); });`);
+    for (const name of ['flipped', 'garbage', 'trailing', 'shortTrailing']) assert.deepEqual(res[name], outcome(() => zlib.zstdDecompressSync(inputs[name])), name);
+    for (const name of ['flipped', 'garbage']) assert.deepEqual(res[`${name} reject`], res[name], `${name} reject`);
+    assert.deepEqual(res.async, res.garbage);
+    // Node 26 (whose lib/ the runtime runs) reports a stream that stops inside a frame, and rejects
+    // trailing data on request; the Node 22 that runs these tests returns what it decoded.
+    const eof = ['Z_BUF_ERROR', -5, 'unexpected end of file'];
+    const junk = ['ERR_TRAILING_JUNK_AFTER_STREAM_END', null, 'Trailing junk found after the end of the compressed stream'];
+    assert.deepEqual([res.cut, res['cut reject'], res.magicOnly, res['magicOnly reject']], [eof, eof, eof, eof]);
+    assert.deepEqual([res['trailing reject'], res['shortTrailing reject']], [junk, junk]);
+  });
+
+  it('speed: 16 MiB decompressed and compressed in the box and by native Node', async () => {
+    const plain = sample(16 << 20, 12);
+    const packed = zlib.zstdCompressSync(plain);
+    t.kernel.writeFile('/tmp/zs/speed.zst', packed);
+    let t0 = performance.now();
+    zlib.zstdDecompressSync(packed);
+    const native = performance.now() - t0;
+    t0 = performance.now();
+    zlib.zstdCompressSync(plain);
+    const nativeC = performance.now() - t0;
+    const res = await node(`
+      const zlib = require('zlib'); const fs = require('fs'); const crypto = require('crypto');
+      const zs = fs.readFileSync('speed.zst');
+      let t0 = performance.now(); const plain = zlib.zstdDecompressSync(zs); const ms = performance.now() - t0;
+      t0 = performance.now(); const again = zlib.zstdCompressSync(plain); const msC = performance.now() - t0;
+      console.log(JSON.stringify({ ms, msC, same: again.equals(zs), sha: crypto.createHash('sha256').update(plain).digest('hex') }));`);
+    assert.equal(res.sha, sha(plain));
+    assert.equal(res.same, true);
+    const rate = (ms: number): string => `${((16 << 20) / 1e6 / (ms / 1000)).toFixed(0)} MB/s`;
+    console.log(`  Zstandard, 16 MiB: decompressed box ${rate(res.ms)}, native Node ${rate(native)}; compressed (level 3) box ${rate(res.msC)}, native Node ${rate(nativeC)}`);
   });
 });

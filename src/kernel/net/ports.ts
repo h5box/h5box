@@ -61,6 +61,11 @@ export class PortTable<S extends PortUser> {
     }
   }
 
+  /** Every socket bound to `port` (multicast and broadcast reach them all). */
+  all(port: number): readonly S[] {
+    return this.ports.get(port) ?? [];
+  }
+
   hasListener(port: number): boolean {
     return this.ports.get(port)?.some((o) => o.state === 'listening') ?? false;
   }

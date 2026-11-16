@@ -91,9 +91,11 @@ export interface BootOptions {
    * h5box repository): its ws: or wss: URL, ending in "/", with any token in
    * the path; relative URLs are resolved against the page. Programs in the
    * box then open TCP connections to other hosts and resolve names (DNS
-   * server 10.0.2.3). Default: no network beyond the box itself.
+   * server 10.0.2.3). `dns` ("host[:port]") is a resolver the DNS server asks,
+   * over TCP through the gateway, for the record types it does not answer
+   * itself (MX, TXT, SRV, ...). Default: no network beyond the box itself.
    */
-  network?: { wisp: string | URL };
+  network?: { wisp: string | URL; dns?: string };
   /**
    * Lets JavaScript executables run, such as the experimental Node.js
    * runtime. They are not sandboxed like the WebAssembly programs of a box:
@@ -125,7 +127,7 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
         '"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".',
     );
   }
-  const network = options.network && { wisp: wispUrl(options.network.wisp, location.href) };
+  const network = options.network && { wisp: wispUrl(options.network.wisp, location.href), dns: options.network.dns };
   let link: WorkerLink;
   let portals: PortalHost | undefined;
   if (options.frame) {

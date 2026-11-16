@@ -10,14 +10,27 @@
 // server, including those that forbid UDP or destinations given as
 // addresses, and keeps the server's host-name filters effective. PTR
 // queries for the range give the name back; AAAA queries get an empty
-// answer (the box has no IPv6 route); other record types are not
-// implemented. A name that does not exist only fails when connecting.
+// answer (the box has no IPv6 route). A name that does not exist only fails
+// when connecting.
+//
+// Other record types (MX, TXT, SRV, NS, CNAME, SOA, CAA, NAPTR, ...) and PTR
+// queries for other addresses need a real resolver: with an upstream
+// resolver configured (KernelOptions.dns, "host[:port]"), the server sends
+// them to it, unchanged, as DNS over TCP through the network backend (an
+// ordinary connection: any Wisp server carries it, under its policy), and
+// relays the answer; a UDP answer that does not fit is cut to the header
+// with TC set, so that the client asks again over TCP. Without one, they
+// are refused as not implemented (NOTIMP), as before. A queries keep their
+// stand-in answers either way: the addresses programs get stay ones they
+// can connect to whatever the backend (dns.resolve4 gives them too). ANY
+// goes upstream when there is one, so its A records are real addresses.
 //
 // The wire format (RFC 1035) is encoded here: a DNS library would pull in
 // Node's Buffer, which the kernel cannot use in a browser, and a server that
 // answers this little needs very little of the format.
 
 import { MSG_NOSIGNAL } from '../../shared/abi.ts';
+import { NET_WINDOW, type NetBackend, type NetConnection } from './backend.ts';
 import type { Socket } from './socket.ts';
 
 export const TYPE_A = 1;
@@ -34,6 +47,9 @@ export const UDP_LIMIT = 512;
 export const TCP_LIMIT = 65535;
 /** Seconds clients may keep an answer. */
 const TTL = 300;
+const RCODE_SERVFAIL = 2;
+/** How long the upstream resolver gets to answer. */
+const UPSTREAM_TIMEOUT_MS = 5000;
 const FLAG_QR = 0x8000;
 const FLAG_TC = 0x0200;
 const FLAG_RD = 0x0100;
@@ -212,11 +228,92 @@ export function isStandIn(addr: string): boolean {
   return NameTable.index(addr) !== null;
 }
 
+/** An upstream resolver: "host[:port]", "[IPv6]:port"; null if it is not one. */
+export function parseUpstream(spec: string): { host: string; port: number } | null {
+  const m = /^\[([0-9a-fA-F:.]+)\](?::(\d+))?$/.exec(spec) ?? /^([^:\s]+)(?::(\d+))?$/.exec(spec);
+  const port = m?.[2] ? Number(m[2]) : 53;
+  return m && port > 0 && port < 65536 ? { host: m[1], port } : null;
+}
+
+/** Asks the upstream resolver over TCP (each message preceded by its 16-bit length); the answer, or null. */
+function askUpstream(backend: NetBackend, upstream: { host: string; port: number }, msg: Uint8Array, timeoutMs: number): Promise<Uint8Array | null> {
+  return new Promise((resolve) => {
+    let buf = new Uint8Array(0);
+    let conn: NetConnection | null = null;
+    let done = false;
+    const finish = (answer: Uint8Array | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      conn?.close();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    const framed = new Uint8Array(2 + msg.byteLength);
+    framed[0] = msg.byteLength >> 8;
+    framed[1] = msg.byteLength & 0xff;
+    framed.set(msg, 2);
+    let sent = 0;
+    const send = (): void => {
+      if (conn && sent < framed.byteLength) sent += conn.write(framed.subarray(sent));
+    };
+    backend
+      .connect(upstream.host, upstream.port, {
+        onData(data) {
+          const next = new Uint8Array(buf.byteLength + data.byteLength);
+          next.set(buf);
+          next.set(data, buf.byteLength);
+          buf = next;
+          conn?.consumed(data.byteLength);
+          if (buf.byteLength >= 2 && buf.byteLength >= 2 + ((buf[0] << 8) | buf[1])) finish(buf.slice(2, 2 + ((buf[0] << 8) | buf[1])));
+        },
+        onEnd: () => finish(null),
+        onWritable: send,
+        onClose: () => finish(null),
+      }, NET_WINDOW)
+      .then(
+        (c) => {
+          conn = c;
+          if (done) c.close();
+          else send();
+        },
+        () => finish(null),
+      );
+  });
+}
+
+/** An upstream answer as a UDP answer: whole if it fits, else the header and question with TC set. */
+function fitDatagram(answer: Uint8Array, q: DnsQuery, limit: number): Uint8Array {
+  if (answer.byteLength <= limit) return answer;
+  const out = buildResponse(q, answer[3] & 0xf, [], limit);
+  out[2] |= FLAG_TC >> 8;
+  return out;
+}
+
 export class DnsServer {
   readonly names = new NameTable();
+  private readonly backend: NetBackend | null;
+  private readonly upstream: { host: string; port: number } | null;
+  private readonly timeoutMs: number;
 
-  /** The answer to a query, or null when the message gets none. */
-  answer(msg: Uint8Array, limit: number): Uint8Array | null {
+  /** `upstream`: the resolver other record types go to ("host[:port]", reached through `backend`). */
+  constructor(backend: NetBackend | null = null, upstream: string | null = null, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+    this.backend = backend;
+    this.timeoutMs = timeoutMs;
+    this.upstream = upstream ? parseUpstream(upstream) : null;
+    if (upstream && !this.upstream) throw new Error(`not a DNS server: ${upstream}`);
+  }
+
+  /** What the upstream resolver says to `msg` (SERVFAIL when it says nothing), or NOTIMP without one. */
+  private forward(msg: Uint8Array, q: DnsQuery, limit: number, otherwise: number): Uint8Array | Promise<Uint8Array> {
+    if (!this.backend || !this.upstream) return buildResponse(q, otherwise, [], limit);
+    return askUpstream(this.backend, this.upstream, msg, this.timeoutMs).then((answer) =>
+      answer && answer.byteLength >= 12 && ((answer[0] << 8) | answer[1]) === q.id ? fitDatagram(answer, q, limit) : buildResponse(q, RCODE_SERVFAIL, [], limit),
+    );
+  }
+
+  /** The answer to a query (later, when the upstream resolver gives it), or null when the message gets none. */
+  answer(msg: Uint8Array, limit: number): Uint8Array | Promise<Uint8Array> | null {
     const q = parseQuery(msg);
     if (!q) return null;
     if (q.rcode !== RCODE_NOERROR) return buildResponse(q, q.rcode, [], limit);
@@ -224,11 +321,14 @@ export class DnsServer {
     if (q.type === TYPE_PTR) {
       // d.c.b.a.in-addr.arpa
       const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\.in-addr\.arpa$/.exec(name);
-      const target = m ? this.names.nameOf(`${m[4]}.${m[3]}.${m[2]}.${m[1]}`) : undefined;
-      if (target === undefined) return buildResponse(q, RCODE_NXDOMAIN, [], limit);
-      return buildResponse(q, RCODE_NOERROR, [{ type: TYPE_PTR, data: encodeName(target) }], limit);
+      const addr = m ? `${m[4]}.${m[3]}.${m[2]}.${m[1]}` : '';
+      const target = this.names.nameOf(addr);
+      if (target !== undefined) return buildResponse(q, RCODE_NOERROR, [{ type: TYPE_PTR, data: encodeName(target) }], limit);
+      return isStandIn(addr) ? buildResponse(q, RCODE_NXDOMAIN, [], limit) : this.forward(msg, q, limit, RCODE_NXDOMAIN);
     }
-    if (q.type !== TYPE_A && q.type !== TYPE_AAAA && q.type !== TYPE_ANY) return buildResponse(q, RCODE_NOTIMP, [], limit);
+    // ANY is the upstream's to answer when there is one (its A records are real addresses).
+    if (q.type === TYPE_ANY && this.upstream) return this.forward(msg, q, limit, RCODE_NOTIMP);
+    if (q.type !== TYPE_A && q.type !== TYPE_AAAA && q.type !== TYPE_ANY) return this.forward(msg, q, limit, RCODE_NOTIMP);
     if (name === '' || q.type === TYPE_AAAA) return buildResponse(q, RCODE_NOERROR, [], limit);
     let addr: string;
     // RFC 6761: localhost names are the box's loopback. An address is itself.
@@ -241,7 +341,8 @@ export class DnsServer {
   /** Answers a UDP query sent by `from`, delivering the reply as a datagram from the server. */
   serveDatagram(from: Socket, msg: Uint8Array, server: { family: number; addr: string; port: number }): void {
     const reply = this.answer(msg, UDP_LIMIT);
-    if (reply) from.deliverDatagram(reply, server);
+    if (reply instanceof Promise) void reply.then((r) => from.deliverDatagram(r, server));
+    else if (reply) from.deliverDatagram(reply, server);
   }
 
   /** Serves DNS over TCP (each message preceded by its 16-bit length) on the kernel's end of a connection. */
@@ -258,7 +359,7 @@ export class DnsServer {
         while (buf.byteLength >= 2) {
           const len = (buf[0] << 8) | buf[1];
           if (buf.byteLength < 2 + len) break;
-          const reply = this.answer(buf.subarray(2, 2 + len), TCP_LIMIT);
+          const reply = await this.answer(buf.subarray(2, 2 + len), TCP_LIMIT);
           buf = buf.slice(2 + len);
           if (!reply) continue;
           const framed = new Uint8Array(2 + reply.byteLength);

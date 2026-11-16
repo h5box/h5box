@@ -157,8 +157,8 @@ describe('Node.js runtime: Mbed TLS in the native library', { skip: !existsSync(
     const key = lib.x.nt_pk_new(kp, pemOf(KEY).length);
     assert.ok(key);
     for (const version of [0x304, 0x303]) {
-      const client = lib.x.nt_conn_new(0, SSL.VERIFY_OPTIONAL, 0x303, version, crt, 0, 0, 0, 0, host, 0, 0);
-      const server = lib.x.nt_conn_new(1, SSL.VERIFY_NONE, 0x303, 0x304, 0, crt, key, 0, 0, 0, 0, 0);
+      const client = lib.x.nt_conn_new(0, SSL.VERIFY_OPTIONAL, 0x303, version, crt, 0, 0, 0, 0, host, 0, 0, 0, 0);
+      const server = lib.x.nt_conn_new(1, SSL.VERIFY_NONE, 0x303, 0x304, 0, crt, key, 0, 0, 0, 0, 0, 0, 0);
       let c = 1;
       let s = 1;
       for (let i = 0; i < 10 && (c || s); i++) {

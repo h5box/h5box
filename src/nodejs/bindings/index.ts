@@ -38,6 +38,7 @@ import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBindi
 import { createTlsWrapBinding } from './tls.ts';
 // --- node tls (end) ---
 import { withStandIns } from './standin.ts';
+import { createUdpBinding } from './udp.ts';
 import {
   createPipeBinding,
   createStreamWrapBinding,
@@ -177,15 +178,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
       concat() {},
       createBlobFromFilePath() {},
     }),
-    udp_wrap: () => ({
-      UDP: class UDP {
-        constructor() {
-          throw new Error('dgram is not supported by this runtime yet');
-        }
-      },
-      SendWrap: class SendWrap {},
-      constants: { UV_UDP_IPV6ONLY: 1, UV_UDP_REUSEADDR: 4, UV_UDP_REUSEPORT: 8 },
-    }),
+    udp_wrap: () => createUdpBinding(streams),
     // HTTP/2 is not implemented; its constants let http2 (and modules that read them) load.
     http2: () =>
       withStandIns('http2', {

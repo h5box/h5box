@@ -1,5 +1,6 @@
-// The box's DNS server (src/kernel/net/dns.ts): the wire format, and the
-// stand-in addresses it answers with.
+// The box's DNS server (src/kernel/net/dns.ts): the wire format, the
+// stand-in addresses it answers with, and what it sends to an upstream
+// resolver (a hand-written one behind a fake backend).
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -16,7 +17,9 @@ import {
   buildResponse,
   isStandIn,
   parseQuery,
+  parseUpstream,
 } from '../../src/kernel/net/dns.ts';
+import type { NetBackend } from '../../src/kernel/net/backend.ts';
 
 function query(name: string, type: number, id = 0x4242): Uint8Array {
   const labels = name ? name.split('.') : [];
@@ -64,7 +67,7 @@ function parseAnswer(r: Uint8Array): Answer {
 
 const ask = (s: DnsServer, name: string, type = TYPE_A): Answer => {
   const r = s.answer(query(name, type), UDP_LIMIT);
-  assert.ok(r);
+  assert.ok(r && !(r instanceof Promise));
   return parseAnswer(r);
 };
 
@@ -166,5 +169,96 @@ describe('DNS server', () => {
     assert.equal(d, b);
     assert.equal(t.nameOf(b), 'd');
     assert.equal(t.addressOf('a'), a);
+  });
+});
+
+/**
+ * An upstream resolver behind a backend, as the DNS server reaches one (DNS
+ * over TCP): `answer` makes the response to each query; it may write the
+ * response a byte at a time, or never.
+ */
+function upstreamBackend(answer: (q: Uint8Array) => Uint8Array | null, opts: { trickle?: boolean } = {}): NetBackend & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    async connect(host, port, sink) {
+      asked.push(`${host}:${port}`);
+      let buf = new Uint8Array(0);
+      return {
+        writeRoom: 65536,
+        write(data) {
+          const next = new Uint8Array(buf.byteLength + data.byteLength);
+          next.set(buf);
+          next.set(data, buf.byteLength);
+          buf = next;
+          if (buf.byteLength >= 2 && buf.byteLength >= 2 + ((buf[0] << 8) | buf[1])) {
+            const reply = answer(buf.slice(2, 2 + ((buf[0] << 8) | buf[1])));
+            if (reply) {
+              const framed = new Uint8Array([reply.byteLength >> 8, reply.byteLength & 0xff, ...reply]);
+              if (opts.trickle) framed.forEach((b) => setTimeout(() => sink.onData(new Uint8Array([b])), 0));
+              else queueMicrotask(() => sink.onData(framed));
+            }
+          }
+          return data.byteLength;
+        },
+        consumed() {},
+        end() {},
+        close() {},
+      };
+    },
+  };
+}
+
+/** An answer to `q` with `n` MX records (each a 20-byte exchange name). */
+function mxAnswer(q: Uint8Array, n: number, rcode = 0): Uint8Array {
+  const parsed = parseQuery(q)!;
+  const exchange = (i: number): number[] => [18, ...[...`mail-${String(i).padStart(4, '0')}.example`].map((c) => c.charCodeAt(0)).slice(0, 18), 0];
+  return buildResponse(parsed, rcode, Array.from({ length: n }, (_, i) => ({ type: 15, data: Uint8Array.from([0, 10, ...exchange(i)]) })), 65535);
+}
+
+describe('DNS server with an upstream resolver', () => {
+  const forward = async (s: DnsServer, name: string, type: number, limit = UDP_LIMIT): Promise<Answer> => {
+    const r = await s.answer(query(name, type), limit);
+    assert.ok(r);
+    return parseAnswer(r);
+  };
+
+  it('sends the types it does not answer to the upstream over TCP, and relays the answer; A and stand-in PTR stay its own', async () => {
+    const backend = upstreamBackend((q) => mxAnswer(q, 2));
+    const s = new DnsServer(backend, '192.0.2.53');
+    const mx = await forward(s, 'example.com', 15);
+    assert.deepEqual([mx.rcode, mx.records.length, mx.truncated], [0, 2, false]);
+    assert.deepEqual(backend.asked, ['192.0.2.53:53']);
+    const a = ask(s, 'example.com');
+    assert.ok(isStandIn(a.records[0].data));
+    assert.equal(ask(s, a.records[0].data.split('.').reverse().join('.') + '.in-addr.arpa', TYPE_PTR).records[0].data, 'example.com');
+    // A PTR query for another address is the upstream's.
+    assert.equal((await forward(s, '8.8.8.8.in-addr.arpa', TYPE_PTR)).records.length, 2);
+    assert.equal(backend.asked.length, 2);
+  });
+
+  it('cuts a UDP answer that does not fit to the header with TC set; over TCP it is whole, even when it arrives in pieces', async () => {
+    const s = new DnsServer(upstreamBackend((q) => mxAnswer(q, 40), { trickle: true }), '[2001:db8::53]:5353');
+    const udp = await forward(s, 'big.example', 15);
+    assert.deepEqual([udp.truncated, udp.records.length], [true, 0]);
+    const tcp = await forward(s, 'big.example', 15, 65535);
+    assert.deepEqual([tcp.truncated, tcp.records.length], [false, 40]);
+  });
+
+  it('relays NXDOMAIN; SERVFAIL when the upstream says nothing in time or cannot be reached', async () => {
+    const nx = new DnsServer(upstreamBackend((q) => mxAnswer(q, 0, RCODE_NXDOMAIN)), 'dns.example');
+    assert.equal((await forward(nx, 'nowhere.example', 16)).rcode, RCODE_NXDOMAIN);
+    const silent = new DnsServer(upstreamBackend(() => null), '192.0.2.53', 100);
+    assert.equal((await forward(silent, 'example.com', 16)).rcode, 2);
+    const refused = new DnsServer({ connect: () => Promise.reject(new Error('ECONNREFUSED')) }, '192.0.2.53');
+    assert.equal((await forward(refused, 'example.com', 16)).rcode, 2);
+  });
+
+  it('takes host, host:port and [IPv6]:port', () => {
+    assert.deepEqual(parseUpstream('1.1.1.1'), { host: '1.1.1.1', port: 53 });
+    assert.deepEqual(parseUpstream('dns.example:5353'), { host: 'dns.example', port: 5353 });
+    assert.deepEqual(parseUpstream('[2606:4700::1111]:53'), { host: '2606:4700::1111', port: 53 });
+    assert.equal(parseUpstream('1.1.1.1:0'), null);
+    assert.throws(() => new DnsServer(null, 'a b'));
   });
 });

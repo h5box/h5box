@@ -15,13 +15,14 @@ import { existsSync } from 'node:fs';
 import { createSecureServer, type Http2SecureServer } from 'node:http2';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Server as NetServer, Socket as NetSocket } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { createServer as createTlsServer, connect as tlsConnect, type Server as TlsServer, type TLSSocket } from 'node:tls';
 import * as zlib from 'node:zlib';
 import { DirectBackend, installTree } from '../../src/node/index.ts';
 import { NODE_VERSION, sourceTree } from '../../tools/nodejs/build.mjs';
-import { httpAppsReady, httpBox, outsideServers, type HttpBox, type OutsideServers } from './http-box.ts';
+import { httpAppsReady, httpBox, outsideServers, publish, type HttpBox, type OutsideServers } from './http-box.ts';
 import { boot, bootRootfs, hasApp, hasNode, nodeHasNative, type TestKernel } from './helpers.ts';
 import { BOX_CERT, BOX_KEY, FIELDS_CERT as CERT } from './tls-fixture.ts';
 
@@ -399,11 +400,12 @@ describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!
   });
 });
 
-// The servers above are Mbed TLS's, which sends no session tickets and has no HTTP/2. OpenSSL,
-// like the servers of the Internet, sends NewSessionTicket messages right after a TLS 1.3
-// handshake (reads and writes must get past them), and many servers offer HTTP/2 too. They
-// also answer fetch's Accept-Encoding: br, gzip, deflate with Brotli.
-describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP/2 on offer, Brotli', { skip }, () => {
+// The servers above are Mbed TLS's, which has no HTTP/2. OpenSSL, like the servers of the
+// Internet, sends NewSessionTicket messages right after a TLS 1.3 handshake (reads and writes
+// must get past them), and many servers offer HTTP/2 too. They also answer fetch's
+// Accept-Encoding: br, gzip, deflate, zstd with Brotli, or (some, like www.facebook.com) Zstandard.
+const zstdNative = typeof zlib.zstdCompressSync === 'function';
+describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP/2 on offer, Brotli, Zstandard', { skip }, () => {
   let t: TestKernel;
   let server: HttpsServer;
   let h2: Http2SecureServer;
@@ -426,9 +428,15 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
       const [encoding, body] = /\bbr\b/.test(accept) ? ['br', zlib.brotliCompressSync(TEXT)] : /\bgzip\b/.test(accept) ? ['gzip', zlib.gzipSync(TEXT)] : ['identity', Buffer.from(TEXT)];
       res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': encoding, 'x-accepted': accept });
       res.end(body);
-    } else if (req.url === '/br-stream') {
-      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'br' });
-      const enc = zlib.createBrotliCompress();
+    } else if (req.url === '/zstd') {
+      // A server that prefers Zstandard when it is offered.
+      const [encoding, body] = /\bzstd\b/.test(accept) ? ['zstd', zlib.zstdCompressSync(TEXT)] : ['gzip', zlib.gzipSync(TEXT)];
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': encoding, 'x-accepted': accept });
+      res.end(body);
+    } else if (req.url === '/br-stream' || req.url === '/zstd-stream') {
+      const zstd = req.url === '/zstd-stream';
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': zstd ? 'zstd' : 'br' });
+      const enc: zlib.BrotliCompress | zlib.ZstdCompress = zstd ? zlib.createZstdCompress() : zlib.createBrotliCompress();
       enc.pipe(res);
       const gates = Array.from({ length: PIECES }, () => Promise.withResolvers<void>());
       acks = gates.map((g) => g.resolve);
@@ -525,7 +533,7 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
         console.log(JSON.stringify(out));
       })();`);
     const sum = crypto.createHash('sha256').update(TEXT).digest('hex');
-    // undici's default; it offers Zstandard too, which the runtime does not have (a server that prefers it breaks fetch).
+    // undici's default.
     assert.deepEqual(out, [
       [200, 'br', 'br, gzip, deflate, zstd', TEXT.length, sum],
       [200, 'gzip', 'gzip, deflate', TEXT.length, sum],
@@ -533,10 +541,22 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
     ]);
   });
 
-  it('fetch decodes a streamed Brotli response piece by piece, as the server flushes them', async () => {
+  it('fetch reads a body sent with Zstandard by a server that prefers it', { skip: !zstdNative && 'needs a Node with zlib.zstd* to serve it' }, async () => {
+    const out = await fetchJson(`
+      const crypto = require('crypto');
+      (async () => {
+        const res = await fetch(url + '/zstd');
+        const text = await res.text();
+        console.log(JSON.stringify([res.status, res.headers.get('content-encoding'), res.headers.get('x-accepted'), text.length, crypto.createHash('sha256').update(text).digest('hex')]));
+      })();`);
+    assert.deepEqual(out, [200, 'zstd', 'br, gzip, deflate, zstd', TEXT.length, crypto.createHash('sha256').update(TEXT).digest('hex')]);
+  });
+
+  for (const [name, path] of [['Brotli', '/br-stream'], ['Zstandard', '/zstd-stream']]) {
+  it(`fetch decodes a streamed ${name} response piece by piece, as the server flushes them`, { skip: path === '/zstd-stream' && !zstdNative && 'needs a Node with zlib.zstd* to serve it' }, async () => {
     const out = await fetchJson(`
       (async () => {
-        const res = await fetch(url + '/br-stream');
+        const res = await fetch(url + '${path}');
         const reader = res.body.getReader(); const decoder = new TextDecoder();
         const pieces = ${JSON.stringify(Array.from({ length: PIECES }, (_, i) => piece(i)))};
         let text = ''; let seen = 0;
@@ -549,7 +569,218 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
         }
         console.log(JSON.stringify([res.headers.get('content-encoding'), seen, text === pieces.join('')]));
       })();`);
-    assert.deepEqual(out, ['br', PIECES, true]);
+    assert.deepEqual(out, [path === '/br-stream' ? 'br' : 'zstd', PIECES, true]);
+  });
+  }
+});
+
+// Session resumption against OpenSSL, both ways: the box's clients resume with native Node's
+// servers, and native Node's clients with the box's servers; each side's own isSessionReused()
+// says what happened, so the other end is not taking the box's word for it.
+describe('Node.js runtime: TLS session resumption against native Node (OpenSSL)', { skip }, () => {
+  let t: TestKernel;
+  const servers: (TlsServer | HttpsServer)[] = [];
+  const bridges: NetServer[] = [];
+  const sockets = new Set<NetSocket>();
+  let port13 = 0;
+  let port12 = 0;
+  let httpsPort = 0;
+  const listen = async (s: TlsServer | HttpsServer): Promise<number> => {
+    servers.push(s);
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    return (s.address() as AddressInfo).port;
+  };
+  /** Says whether OpenSSL resumed the session, and closes. */
+  const greet = (s: TLSSocket): void => {
+    s.end(`${s.isSessionReused() ? 'resumed' : 'full'} ${s.getProtocol()}`);
+  };
+  before(async () => {
+    port13 = await listen(createTlsServer({ key: BOX_KEY, cert: BOX_CERT }, greet));
+    port12 = await listen(createTlsServer({ key: BOX_KEY, cert: BOX_CERT, maxVersion: 'TLSv1.2' }, greet));
+    httpsPort = await listen(createHttpsServer({ key: BOX_KEY, cert: BOX_CERT }, (req, res) => res.end(`${(req.socket as TLSSocket).isSessionReused() ? 'resumed' : 'full'}`)));
+    const network = new DirectBackend({ allowPrivate: true, lookup: async () => [{ address: '127.0.0.1', family: 4 }] });
+    t = boot({ kernel: { network, jsExecutables: true } });
+    t.kernel.writeFile('/tmp/ca.pem', BOX_CERT, 0o644);
+    t.kernel.writeFile('/tmp/key.pem', BOX_KEY, 0o600);
+  });
+  after(async () => {
+    for (const s of sockets) s.destroy();
+    for (const s of [...servers, ...bridges]) await new Promise((resolve) => s.close(resolve));
+    t?.stop();
+  });
+
+  it('the box\'s client resumes with OpenSSL\'s server: TLS 1.3 and 1.2 tickets, \'session\' events, getSession(), https.Agent', async () => {
+    const out = await nodeJson(t, `
+      const tls = require('tls'); const https = require('https'); const fs = require('fs');
+      const ca = fs.readFileSync('/tmp/ca.pem');
+      const connect = (port, opts = {}) => new Promise((resolve, reject) => {
+        const s = tls.connect({ host: 'box.test', port, servername: 'box.test', ca, ...opts });
+        const sessions = []; let said = ''; let seen;
+        s.on('session', (session) => sessions.push(session));
+        s.on('secureConnect', () => (seen = { reused: s.isSessionReused(), authorized: s.authorized, cn: s.getPeerCertificate().subject?.CN }));
+        s.on('data', (d) => { said += d; seen.session = s.getSession(); seen.ticket = !!s.getTLSTicket(); });
+        s.on('error', reject);
+        s.on('close', () => resolve({ said, sessions, ...seen }));
+      });
+      const summary = (r) => [r.said, r.reused, r.authorized, r.cn, r.sessions.length > 0, !!r.session];
+      (async () => {
+        const out = {};
+        for (const [name, port] of [['13', input.port13], ['12', input.port12]]) {
+          const first = await connect(port);
+          const second = await connect(port, { session: first.sessions.at(-1) });
+          // getSession() gives a session that resumes too, and the resumed connection gets new tickets (TLS 1.3).
+          const third = await connect(port, { session: second.session });
+          // A session is only offered to the name it was made for (Node's own check).
+          const other = await connect(port, { session: first.sessions.at(-1), servername: 'other.test', checkServerIdentity: () => undefined });
+          out[name] = [summary(first), summary(second), summary(third), other.said, second.ticket, first.sessions.length];
+        }
+        const agent = new https.Agent({ keepAlive: false });
+        const get = () => new Promise((resolve, reject) => https.get({ host: 'box.test', port: input.httpsPort, path: '/', ca, agent }, (res) => {
+          let body = ''; res.on('data', (d) => (body += d)); res.on('end', () => resolve([body, res.socket.isSessionReused()]));
+        }).on('error', reject));
+        out.agent = [await get(), await get(), await get()];
+        console.log(JSON.stringify(out));
+      })().catch((e) => { console.log(JSON.stringify(['error', e.code, e.message])); });`, { port13, port12, httpsPort });
+    // OpenSSL sends two tickets after a full TLS 1.3 handshake (two 'session' events) and, here, none
+    // after a resumed one; native Node's client sees the same.
+    assert.deepEqual(out['13'], [
+      ['full TLSv1.3', false, true, 'box.test', true, true],
+      ['resumed TLSv1.3', true, true, 'box.test', false, true],
+      ['resumed TLSv1.3', true, true, 'box.test', false, true],
+      'full TLSv1.3', true, 2,
+    ]);
+    assert.deepEqual(out['12'], [
+      ['full TLSv1.2', false, true, 'box.test', true, true],
+      ['resumed TLSv1.2', true, true, 'box.test', false, true],
+      ['resumed TLSv1.2', true, true, 'box.test', false, true],
+      'full TLSv1.2', true, 1,
+    ]);
+    assert.deepEqual(out.agent, [['full', false], ['resumed', true], ['resumed', true]]);
+  });
+
+  /** Runs `script` in the box as a TLS server on `port`, published on this machine's loopback; returns that port and its end. */
+  const boxServer = async (port: number, script: string): Promise<{ port: number; done: Promise<string> }> => {
+    const ready = `/tmp/ready-${port}`;
+    t.kernel.writeFile(`/tmp/server-${port}.js`, `
+      const tls = require('tls'); const fs = require('fs');
+      const options = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/ca.pem') };
+      const listen = (server) => server.listen(${port}, () => fs.writeFileSync('${ready}', ''));
+      ${script}`, 0o644);
+    const done = t.exec(['/usr/bin/node', `/tmp/server-${port}.js`], { cwd: '/tmp' }).then((r) => {
+      assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}`);
+      return r.stdout;
+    });
+    for (let i = 0; ; i++) {
+      try {
+        await t.kernel.readFile(ready);
+        break;
+      } catch {
+        if (i > 400) throw new Error(`the box's server on ${port} did not start`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    const bridge = await publish(t.kernel, port, sockets);
+    bridges.push(bridge);
+    return { port: (bridge.address() as AddressInfo).port, done };
+  };
+
+  /** Native Node's client: connects `n` times, each offering the session the one before got; what each saw. */
+  const nativeClients = async (port: number, n: number, opts: Record<string, unknown> = {}): Promise<[string, boolean][]> => {
+    const out: [string, boolean][] = [];
+    let session: Buffer | undefined;
+    for (let i = 0; i < n; i++) {
+      out.push(await new Promise((resolve, reject) => {
+        const s = tlsConnect({ host: '127.0.0.1', port, servername: 'box.test', ca: BOX_CERT, session, ...opts });
+        let said = '';
+        let reused = false;
+        s.on('secureConnect', () => (reused = s.isSessionReused()));
+        s.on('session', (got) => (session = got));
+        s.on('data', (d) => (said += d));
+        s.on('error', reject);
+        s.on('close', () => resolve([said, reused]));
+      }));
+    }
+    return out;
+  };
+
+  it('OpenSSL\'s client resumes with the box\'s server: TLS 1.3 and 1.2 tickets, sessions by ID (newSession, resumeSession), shared ticket keys', async () => {
+    const box = await boxServer(19443, `
+      let n = 0;
+      const greet = (s) => { s.end((s.isSessionReused() ? 'resumed ' : 'full ') + s.getProtocol()); if (++n === 6) server.close(); };
+      const server = tls.createServer(options, greet);
+      listen(server);`);
+    assert.deepEqual(await nativeClients(box.port, 3), [['full TLSv1.3', false], ['resumed TLSv1.3', true], ['resumed TLSv1.3', true]]);
+    assert.deepEqual(await nativeClients(box.port, 3, { maxVersion: 'TLSv1.2' }), [['full TLSv1.2', false], ['resumed TLSv1.2', true], ['resumed TLSv1.2', true]]);
+    await box.done;
+
+    // No tickets: TLS 1.2 sessions go by ID through the application's store.
+    const byId = await boxServer(19444, `
+      const store = new Map(); const events = []; let n = 0;
+      const server = tls.createServer({ ...options, maxVersion: 'TLSv1.2', secureOptions: require('crypto').constants.SSL_OP_NO_TICKET }, (s) => {
+        s.end((s.isSessionReused() ? 'resumed ' : 'full ') + s.getProtocol());
+        if (++n === 2) server.close(() => console.log(JSON.stringify(events)));
+      });
+      server.on('newSession', (id, data, done) => { events.push('new ' + id.toString('hex')); store.set(id.toString('hex'), data); setTimeout(done, 10); });
+      server.on('resumeSession', (id, done) => { events.push('resume ' + id.toString('hex') + store.has(id.toString('hex'))); done(null, store.get(id.toString('hex'))); });
+      listen(server);`);
+    assert.deepEqual(await nativeClients(byId.port, 2), [['full TLSv1.2', false], ['resumed TLSv1.2', true]]);
+    // OpenSSL's first ClientHello has a session ID of its own too (as Node notes, 'resumeSession' sees it).
+    const events: string[] = JSON.parse(await byId.done);
+    const id = events.find((e) => e.startsWith('new '))?.slice(4);
+    assert.deepEqual(events.filter((e) => !/^resume \w+false$/.test(e)), [`new ${id}`, `resume ${id}true`]);
+    assert.equal(id?.length, 64);
+
+    // Two servers with the same ticket keys resume each other's sessions; another server's do not.
+    const shared = await boxServer(19445, `
+      const a = tls.createServer(options, (s) => s.end('a ' + (s.isSessionReused() ? 'resumed' : 'full')));
+      const b = tls.createServer(options, (s) => { s.end('b ' + (s.isSessionReused() ? 'resumed' : 'full')); a.close(); b.close(); c.close(); });
+      const c = tls.createServer(options, (s) => s.end('c ' + (s.isSessionReused() ? 'resumed' : 'full')));
+      b.setTicketKeys(a.getTicketKeys());
+      a.listen(19446); c.listen(19447); listen(b);`);
+    const viaA = await publish(t.kernel, 19446, sockets);
+    const viaC = await publish(t.kernel, 19447, sockets);
+    bridges.push(viaA, viaC);
+    const session = await new Promise<Buffer>((resolve, reject) => {
+      const s = tlsConnect({ host: '127.0.0.1', port: (viaA.address() as AddressInfo).port, servername: 'box.test', ca: BOX_CERT });
+      let got: Buffer;
+      s.on('session', (x) => (got = x)).on('data', () => {}).on('error', reject).on('close', () => resolve(got));
+    });
+    const reuse = (p: number): Promise<string> => new Promise((resolve, reject) => {
+      const s = tlsConnect({ host: '127.0.0.1', port: p, servername: 'box.test', ca: BOX_CERT, session });
+      let said = '';
+      let reused = false;
+      s.on('secureConnect', () => (reused = s.isSessionReused()));
+      s.on('data', (d) => (said += d)).on('error', reject).on('close', () => resolve(`${said} ${reused}`));
+    });
+    assert.equal(await reuse((viaC.address() as AddressInfo).port), 'c full false');
+    assert.equal(await reuse(shared.port), 'b resumed true');
+    await shared.done;
+  });
+
+  it('the box resumes with itself, and a session is not resumed after its context\'s timeout', async () => {
+    const out = await nodeJson(t, `
+      const tls = require('tls'); const fs = require('fs');
+      const options = { key: fs.readFileSync('/tmp/key.pem'), cert: fs.readFileSync('/tmp/ca.pem') };
+      const server = tls.createServer({ ...options, sessionTimeout: 1 }, (s) => s.end(s.isSessionReused() ? 'resumed' : 'full'));
+      const connect = (port, session, opts = {}) => new Promise((resolve, reject) => {
+        const s = tls.connect({ port, host: '127.0.0.1', servername: 'box.test', ca: options.cert, session, ...opts });
+        let said = ''; let got; let reused;
+        s.on('secureConnect', () => (reused = s.isSessionReused()));
+        s.on('session', (x) => (got = x)).on('data', (d) => (said += d)).on('error', reject).on('close', () => resolve([said, reused, got]));
+      });
+      server.listen(0, async () => {
+        const { port } = server.address(); const out = [];
+        for (const maxVersion of ['TLSv1.3', 'TLSv1.2']) {
+          const [a, , session] = await connect(port, undefined, { maxVersion });
+          const [b, reused] = await connect(port, session, { maxVersion });
+          await new Promise((resolve) => setTimeout(resolve, 2100));
+          const [c] = await connect(port, session, { maxVersion });
+          out.push([a, b, reused, c]);
+        }
+        server.close();
+        console.log(JSON.stringify(out));
+      });`);
+    assert.deepEqual(out, [['full', 'resumed', true, 'full'], ['full', 'resumed', true, 'full']]);
   });
 });
 

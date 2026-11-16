@@ -23,6 +23,7 @@ export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export { createNodePlatform } from './platform.ts';
 export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
+import { networkDns } from './net.ts';
 export { WispBackend, type WispOptions } from '../kernel/net/wisp.ts';
 export { NetError, type NetBackend, type NetConnection, type NetSink } from '../kernel/net/backend.ts';
 
@@ -30,14 +31,15 @@ export interface NodeKernelOptions extends Omit<KernelOptions, 'platform' | 'net
   /**
    * Network outside the box: a Wisp server ({ wisp: "wss://host/token/" }),
    * "direct" (this machine's network, public addresses only),
-   * { direct: true, allowPrivate, ... }, or any NetBackend. Default: none.
+   * { direct: true, allowPrivate, ... }, or any NetBackend; the object forms
+   * may name an upstream DNS resolver (`dns`, as KernelOptions.dns). Default: none.
    */
   network?: NetworkOption;
 }
 
 /** Boots a kernel whose processes run in worker threads. */
 export function createKernel(opts: NodeKernelOptions = {}): Kernel {
-  const kernel = new Kernel({ ...opts, platform: createNodePlatform(opts), network: networkBackend(opts.network) });
+  const kernel = new Kernel({ ...opts, platform: createNodePlatform(opts), network: networkBackend(opts.network), dns: opts.dns ?? networkDns(opts.network) });
   kernel.start();
   return kernel;
 }

@@ -198,7 +198,7 @@ Portal 会用明文 HTTP 预览每个监听端口，这样预览到的是页面�
 ### Node.js 运行时的原生库
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-node-native.sh out/node-native   # Mbed TLS 与 Brotli，约 5 秒
+tools/toolchain/run.sh tools/toolchain/build-node-native.sh out/node-native   # Mbed TLS、Brotli 与 zstd，约 6 秒
 cp out/node-native/node-native.wasm demo/apps/node-native.wasmlib              # 不是程序：不叫 .wasm，免得装进 /usr/bin
 npm run build:node                                                             # 以 base64 嵌进 demo/apps/node.jsexe
 ```
@@ -207,18 +207,23 @@ npm run build:node                                                             #
 | --- | --- | --- |
 | Mbed TLS | 4.1.1 | 与 curl 同一个发布包（含 TF-PSA-Crypto），sha256 `3359a349…a375c98c` |
 | Brotli | 1.2.1（2026-10，与 Node v26 自带的同版本） | GitHub 的 `v1.2.1` 源码包，sha256 `98d35d11…bf7e8f` |
+| Zstandard | 1.5.7（与 Node v26 的 `deps/zstd` 同版本；BSD 与 GPLv2 双许可，按 BSD 用） | GitHub 发布页的 `zstd-1.5.7.tar.gz`，sha256 `eb33e51f…ee09e6fa3` |
 
-版本和完整的 sha256 在脚本开头，`MBEDTLS_VERSION`/`MBEDTLS_SHA256`、`BROTLI_VERSION`/`BROTLI_SHA256` 可换。
+版本和完整的 sha256 在脚本开头，`MBEDTLS_VERSION`/`MBEDTLS_SHA256`、`BROTLI_VERSION`/`BROTLI_SHA256`、`ZSTD_VERSION`/`ZSTD_SHA256` 可换。
 `tools/toolchain/node-native/` 里是导出层：`native.c`（musl 的启动、`native_alloc`/`native_free`）、`tls.c`（`nt_*`：PSA 密钥与运算、
-RSA 的 PSS 与裸运算、证书链与私钥、记录走内存缓冲的 TLS 连接）、`brotli.c`（`br_*`：解码器与编码器的流）。两个库都用 CMake
-构建、静态链接。Mbed TLS 的配置是 `tls-config.h`：熵由运行时提供（`MBEDTLS_PSA_DRIVER_GET_ENTROPY`，来自宿主的
+RSA 的 PSS 与裸运算、证书链与私钥、记录走内存缓冲的 TLS 连接、会话的保存与恢复、服务器的票据）、`brotli.c`（`br_*`：解码器与编码器的流）、
+`zstd.c`（`zs_*`：压缩与解压的上下文、参数、字典、承诺大小、错误名）。Mbed TLS 与 Brotli 用 CMake 构建，zstd 的 `lib/`（common、
+compress、decompress，按名字排序）直接用 wali-cc 编进归档（它自己的构建要线程和程序；没有旧格式，链接只留下用到的部分，没有字典训练器），
+都静态链接。Mbed TLS 的配置是 `tls-config.h`：熵由运行时提供（`MBEDTLS_PSA_DRIVER_GET_ENTROPY`，来自宿主的
 `crypto.getRandomValues`）、不存密钥文件、去掉 DTLS 和调试输出、允许生成 512 位 RSA 密钥（同 OpenSSL）、GCM 用大表
 （WebAssembly 没有无进位乘法，GHASH 快约一倍）。Brotli 用 `-Os`（MinSizeRel，比 Release 的 `-O3` 小 89 KB，解压速度一样）和
 `BROTLI_STATIC_INIT_LAZY`：编码器约 290 KB 的静态字典索引在第一个编码器创建时由 `brotli.c` 叫 Brotli 算出来，不编进库里。
+zstd 的压缩部分用 `-Os -DZSTD_NO_INLINE`（115 KB；`-O2` 时 353 KB，输出相同，这里速度测不出差别），解压部分用 `-O2`（75 KB）。
 
-产物 824,681 字节（Mbed TLS 部分 385 KB，Brotli 解码器 164 KB、编码器 275 KB），同样的输入两次构建逐字节相同；不经
+产物 1,022,262 字节（Mbed TLS 部分 393 KB，Brotli 解码器 164 KB、编码器 275 KB，zstd 解码器 75 KB、编码器 115 KB），sha256
+`95a8cb76…ae719e272`，同样的输入两次构建逐字节相同；不经
 prepare-wasm（它不是进程，不 fork、不收信号）。运行时怎样实例化它、它的系统调用由谁实现，见 `docs/architecture.md` 的
-“原生库与 Brotli”。
+“原生库、Brotli 与 Zstandard”。
 
 ## git
 

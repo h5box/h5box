@@ -1,5 +1,6 @@
 // The runtime's native library: the C libraries under some bindings (Mbed
-// TLS for crypto and tls: mbedtls.ts; Brotli for zlib: brotli.ts), one
+// TLS for crypto and tls: mbedtls.ts; Brotli and Zstandard for zlib:
+// brotli.ts, zstd.ts), one
 // WebAssembly module built by tools/toolchain/build-node-native.sh from
 // tools/toolchain/node-native/. tools/nodejs/build.mjs embeds it in the
 // runtime when it is there. A process instantiates it once, on first use and

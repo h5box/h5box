@@ -7,7 +7,8 @@
  * shared by every process of the box).
  *
  *  - tls.c: Mbed TLS and its PSA Crypto (crypto, tls; exports nt_*);
- *  - brotli.c: Google's Brotli (zlib's Brotli streams; exports br_*).
+ *  - brotli.c: Google's Brotli (zlib's Brotli streams; exports br_*);
+ *  - zstd.c: Meta's Zstandard (zlib's Zstandard streams; exports zs_*).
  *
  * It is a WALI program linked against wali-musl; the runtime runs _start
  * once for musl's start-up, then calls the exports. Pointers it gets and

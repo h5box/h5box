@@ -35,7 +35,14 @@ export const DEFAULT_OUT = path.join(root, 'demo/apps/node.jsexe');
 /** The runtime's native library (tools/toolchain/build-node-native.sh), embedded when it is there. */
 export const NATIVE_LIB = path.join(root, 'demo/apps/node-native.wasmlib');
 /** The runtime's header says so when it embeds the native library. */
-export const NATIVE_NOTE = '// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0) and Brotli (MIT).';
+export const NATIVE_NOTE =
+  "// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0), Brotli (MIT)\n// and Zstandard (BSD; its notice, from Node.js's LICENSE, follows).";
+
+/** The zstd section of Node.js's LICENSE (the same zstd as the native library's), as lines. */
+function zstdNotice(license) {
+  const m = /\n- zstd, located at deps\/zstd, is licensed as follows:\n\s*"""\n([\s\S]*?)\n\s*"""/.exec(license);
+  return m ? m[1].split('\n').map((l) => l.replace(/^ {4}/, '')) : [];
+}
 
 /** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
 const SOURCE_PARTS = {
@@ -179,7 +186,7 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
     // src/nodejs/bindings/wasi.ts follows uvwasi, which Node.js bundles for node:wasi.
     '// Its WASI binding follows uvwasi (MIT licence, Copyright (c) 2019 Colin Ihrig and Contributors).',
-    ...(nativeLib ? [NATIVE_NOTE] : []),
+    ...(nativeLib ? [NATIVE_NOTE, ...zstdNotice(license).map((l) => `// ${l}`.trimEnd())] : []),
     '',
   ].join('\n');
   const body = result.outputFiles[0].text;

@@ -81,7 +81,7 @@ export async function httpBox(
 }
 
 /** Publishes a TCP port of a box on this machine's loopback: every connection is relayed into the box. */
-async function publish(kernel: Kernel, boxPort: number, sockets: Set<Socket>): Promise<Server> {
+export async function publish(kernel: Kernel, boxPort: number, sockets: Set<Socket>): Promise<Server> {
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     const sock = kernel.net.connectFromHost(boxPort);
     if (!sock) return void socket.destroy();

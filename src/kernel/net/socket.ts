@@ -8,7 +8,8 @@
 // other IPv4 addresses leave the box through it (outbound.ts), and the DNS
 // server at 10.0.2.3 answers queries with stand-in addresses for names
 // (dns.ts): a connection to one of those goes out as a connection to the name.
-// UNIX-domain sockets also carry descriptors and credentials (scm.ts).
+// UDP's IP options, multicast and broadcast are in udp.ts. UNIX-domain
+// sockets also carry descriptors and credentials (scm.ts).
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
@@ -23,6 +24,7 @@ import { DnsServer, isStandIn } from './dns.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
 import { Scm, credOf, type Ancillary, type ScmHolder } from './scm.ts';
+import { UdpOptions, isBroadcast, isMulticast, maxPayload } from './udp.ts';
 
 export { BOX_ADDRESS } from './addr.ts';
 
@@ -34,6 +36,8 @@ export interface SockAddr {
 }
 
 const RX_CAPACITY = 256 * 1024;
+/** Linux's net.core.rmem_max and wmem_max: what SO_RCVBUF and SO_SNDBUF are held to (and then doubled). */
+const BUF_MAX = 212992;
 /** Most datagrams queued on a socket before UNIX-domain senders wait (UDP drops instead). */
 const DGRAM_QUEUE = 256;
 const EMPTY = new Uint8Array(0);
@@ -64,10 +68,11 @@ export class NetStack {
   /** Descriptors in flight over UNIX-domain sockets. */
   readonly scm = new Scm();
 
-  constructor(host: NetHost, backend: NetBackend | null = null) {
+  /** `dns`: the upstream resolver the DNS server sends other record types to (dns.ts). */
+  constructor(host: NetHost, backend: NetBackend | null = null, dns: string | null = null) {
     this.host = host;
     this.backend = backend;
-    this.dns = backend ? new DnsServer() : null;
+    this.dns = backend ? new DnsServer(backend, dns) : null;
   }
 
   /** The kernel is stopping: drop connections to the outside. */
@@ -149,6 +154,8 @@ export class Socket extends File implements ScmHolder {
   /** The socket a connected UNIX datagram socket sends to by default. */
   private dgramPeer: Socket | null = null;
   private readonly options = new Map<number, KValue>();
+  /** A UDP socket's IP options and multicast groups. */
+  private udpOptions: UdpOptions | null = null;
   /** The name a UNIX-domain socket was bound to. */
   unixPath: string | null = null;
   /** The user that created it (SO_REUSEPORT groups belong to one user). */
@@ -187,6 +194,12 @@ export class Socket extends File implements ScmHolder {
 
   private get isStream(): boolean {
     return this.type === A.SOCK_STREAM;
+  }
+
+  /** An IPv4 or IPv6 datagram socket: UDP. */
+  private get udp(): UdpOptions | null {
+    if (this.isStream || (this.domain !== A.AF_INET && this.domain !== A.AF_INET6)) return null;
+    return (this.udpOptions ??= new UdpOptions(this.domain));
   }
 
   private flag(name: number): boolean {
@@ -237,6 +250,8 @@ export class Socket extends File implements ScmHolder {
       this.unixPath = path;
       this.local = { family: A.AF_UNIX, path };
     } else {
+      // An address the box does not have (a UDP socket may also take a multicast group's).
+      if (addr.addr && !isLocalAddress(addr) && !(!this.isStream && isMulticast(addr.family, addr.addr))) throw new KError(E.ADDRNOTAVAIL);
       const table = this.isStream ? this.net.tcp : this.net.udp;
       let port = addr.port ?? 0;
       if (port === 0) port = this.net.allocPort(table);
@@ -431,6 +446,8 @@ export class Socket extends File implements ScmHolder {
     const deadline = this.deadline(A.SO_RCVTIMEO);
     if (!this.isStream) {
       while (this.datagrams.length === 0) {
+        // A connected UDP socket's datagram that found no one (sendDatagram) fails one call.
+        if (this.soError) throw new KError(this.takeError());
         if (dontWait) throw new KError(E.AGAIN);
         await this.block(task, this.rx.readWait, deadline);
       }
@@ -646,7 +663,22 @@ export class Socket extends File implements ScmHolder {
     }
     const dest = to ?? this.remote;
     if (!dest) throw new KError(E.DESTADDRREQ);
+    if (dest.family !== this.domain) throw new KError(E.AFNOSUPPORT);
+    if (data.byteLength > maxPayload(this.domain)) throw new KError(E.MSGSIZE);
     if (!this.local) this.bindEphemeralUdp(dest);
+    const udp = this.udp!;
+    const wildcard = !this.local?.addr || this.local.addr === '0.0.0.0' || /^[0:]+$/.test(this.local.addr);
+    if (isMulticast(dest.family, dest.addr) || isBroadcast(dest.family, dest.addr)) {
+      // Heard by the box's sockets on the port: those in the group, or all for broadcast.
+      const broadcast = isBroadcast(dest.family, dest.addr);
+      if (broadcast && !this.flag(A.SO_BROADCAST)) throw new KError(E.ACCES);
+      if (!broadcast && !udp.loop) return data.byteLength;
+      const from = { ...this.local!, addr: wildcard ? (this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:1' : udp.multicastSource) : this.local!.addr };
+      for (const s of this.net.udp.all(dest.port ?? 0)) {
+        if (s.domain === this.domain && (broadcast || s.udpOptions?.hears(dest.addr!, from.addr))) s.deliverDatagram(data.slice(), from);
+      }
+      return data.byteLength;
+    }
     if (!isLocalAddress(dest)) {
       // The DNS server is the one host outside the box that UDP reaches.
       const dns = this.net.dns;
@@ -656,8 +688,17 @@ export class Socket extends File implements ScmHolder {
       }
       throw new KError(E.NETUNREACH);
     }
-    // Like real UDP, a datagram to a port nobody listens on vanishes.
-    this.net.udp.receiver(dest.port ?? 0, this.local?.port ?? 0)?.deliverDatagram(data.slice(), this.local);
+    // Like real UDP, a datagram to a port nobody listens on vanishes. It comes from the address it
+    // was sent to when the sender is bound to any address: the box has one host.
+    const any = dest.addr === '0.0.0.0' ? '127.0.0.1' : /^[0:]+$/.test(dest.addr ?? '') ? '0:0:0:0:0:0:0:1' : dest.addr;
+    const from = wildcard ? { ...this.local!, addr: any } : this.local;
+    const receiver = this.net.udp.receiver(dest.port ?? 0, this.local?.port ?? 0);
+    if (receiver) receiver.deliverDatagram(data.slice(), from);
+    else if (this.remote && !to) {
+      // As Linux reports the ICMP port unreachable to a connected socket: on its next call.
+      this.soError = E.CONNREFUSED;
+      this.rx.readWait.wake();
+    }
     return data.byteLength;
   }
 
@@ -677,9 +718,15 @@ export class Socket extends File implements ScmHolder {
     if (this.state === 'new') this.state = 'bound';
   }
 
-  /** Queues a datagram that arrived for this socket; like real UDP, it is dropped when the queue is full. */
+  /**
+   * Queues a datagram that arrived for this socket; like real UDP, it is
+   * dropped when the queue is full, and a connected socket hears only from
+   * the address it is connected to.
+   */
   deliverDatagram(data: Uint8Array, from: SockAddr | null): void {
     if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE) return;
+    const peer = this.remote;
+    if (peer && from && (peer.port !== from.port || peer.addr !== from.addr)) return;
     this.queueDatagram(data, from, null);
   }
 
@@ -730,6 +777,11 @@ export class Socket extends File implements ScmHolder {
    * the sender's credentials to what is received.
    */
   setOption(level: number, name: number, value: KValue): void {
+    if (this.udp?.set(level, name, value)) return;
+    if (level === A.SOL_SOCKET && (name === A.SO_RCVBUF || name === A.SO_SNDBUF)) {
+      // As Linux: held to the maximum, doubled for bookkeeping, and at least a minimum (the box's buffers stay as they are).
+      value = Math.max(Math.min(Math.max(0, value as number), BUF_MAX) * 2, name === A.SO_RCVBUF ? 2304 : 4608);
+    }
     this.options.set(level * 65536 + name, value);
   }
 
@@ -746,14 +798,14 @@ export class Socket extends File implements ScmHolder {
           return this.state === 'listening' ? 1 : 0;
         case A.SO_SNDBUF:
         case A.SO_RCVBUF:
-          return RX_CAPACITY;
+          return this.options.get(level * 65536 + name) ?? RX_CAPACITY;
         case A.SO_LINGER:
           return this.options.get(level * 65536 + name) ?? { onoff: 0, linger: 0 };
         default:
           break;
       }
     }
-    return this.options.get(level * 65536 + name) ?? 0;
+    return this.udp?.get(level, name) ?? this.options.get(level * 65536 + name) ?? 0;
   }
 
   /** close() resets the connection instead of closing it: SO_LINGER with a zero time. */
@@ -784,6 +836,7 @@ export class Socket extends File implements ScmHolder {
     let mask = 0;
     if (!this.isStream) {
       if (this.datagrams.length > 0) mask |= A.POLLIN;
+      if (this.soError) mask |= A.POLLERR;
       const peer = this.dgramPeer;
       if (peer && peer.state !== 'closed' && peer.datagrams.length >= DGRAM_QUEUE) return mask;
       return mask | A.POLLOUT;
