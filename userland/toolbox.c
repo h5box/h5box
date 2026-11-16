@@ -935,29 +935,75 @@ static void http_send(int fd, int status, const char *reason, const char *type, 
   write_all(fd, body, len);
 }
 
-static void http_serve(int conn, const char *rootdir) {
-  char req[4096];
-  usize len = 0;
-  // Read the request head.
-  while (len < sizeof req - 1) {
-    i64 n = sys_read(conn, req + len, sizeof req - 1 - len);
+// A request head as httpd reads it. Bytes that followed the head stay in
+// `rest` (a WebSocket client may send its first frame right away).
+struct http_req {
+  char *method, *path, *query, *headers;
+  char *rest;
+  usize rest_len;
+};
+
+// Reads and splits a request head; 0 if the client sent nothing.
+static int http_read(int conn, char *buf, usize cap, struct http_req *r) {
+  usize len = 0, end = 0;
+  while (!end && len < cap - 1) {
+    i64 n = sys_read(conn, buf + len, cap - 1 - len);
     if (n <= 0) break;
     len += (usize)n;
-    req[len] = 0;
-    int done = 0;
-    for (usize i = 3; i < len; i++)
-      if (req[i - 3] == '\r' && req[i - 2] == '\n' && req[i - 1] == '\r' && req[i] == '\n') done = 1;
-    if (done) break;
+    for (usize i = 3; i < len && !end; i++)
+      if (buf[i - 3] == '\r' && buf[i - 2] == '\n' && buf[i - 1] == '\r' && buf[i] == '\n') end = i + 1;
   }
-  req[len] = 0;
-  // "METHOD SP path SP HTTP/1.1"
-  char *method = req, *path = req;
-  while (*path && *path != ' ') path++;
-  if (*path) *path++ = 0;
-  char *end = path;
-  while (*end && *end != ' ' && *end != '?' && *end != '\r') end++;
-  *end = 0;
-  print("%s %s\n", method, path);
+  if (len == 0) return 0;
+  if (!end) end = len;
+  r->rest = buf + end;
+  r->rest_len = len - end;
+  buf[end == len ? len : end - 1] = 0;
+  // "METHOD SP path[?query] SP HTTP/1.1", then the header lines.
+  char *p = buf;
+  while (*p && *p != '\r' && *p != '\n') p++;
+  r->headers = p + (*p == '\r' && p[1] == '\n' ? 2 : *p ? 1 : 0);
+  *p = 0;
+  r->method = p = buf;
+  while (*p && *p != ' ') p++;
+  if (*p) *p++ = 0;
+  r->path = p;
+  r->query = "";
+  while (*p && *p != ' ' && *p != '?') p++;
+  if (*p == '?') {
+    *p++ = 0;
+    r->query = p;
+    while (*p && *p != ' ') p++;
+  }
+  *p = 0;
+  return 1;
+}
+
+// The value of request header `name` (any case), copied; NULL if absent.
+static char *http_header(const char *headers, const char *name) {
+  usize n = strlen(name);
+  for (const char *line = headers; *line;) {
+    usize i = 0;
+    while (i < n && line[i] && lower(line[i]) == lower(name[i])) i++;
+    if (i == n && line[n] == ':') {
+      const char *v = line + n + 1;
+      while (*v == ' ' || *v == '\t') v++;
+      usize len = 0;
+      while (v[len] && v[len] != '\r' && v[len] != '\n') len++;
+      while (len && (v[len - 1] == ' ' || v[len - 1] == '\t')) len--;
+      char *out = alloc(len + 1);
+      memcpy(out, v, len);
+      out[len] = 0;
+      return out;
+    }
+    while (*line && *line != '\n') line++;
+    if (*line) line++;
+  }
+  return NULL;
+}
+
+static void http_serve(int conn, struct http_req *r, const char *rootdir) {
+  const char *method = r->method;
+  char *path = r->path;
   if (strcmp(method, "GET") && strcmp(method, "HEAD")) {
     http_send(conn, 405, "Method Not Allowed", "text/plain", "method not allowed\n", 19);
     return;
@@ -1013,7 +1059,381 @@ static void http_serve(int conn, const char *rootdir) {
   sys_close(fd);
 }
 
-// httpd [-p PORT] [DIR]: a small static file server.
+// --- httpd: streaming endpoints and a WebSocket echo server -----------------------------
+//
+// Servers to try portals with (and to test them):
+//   /_stream?n=5&ms=200&size=0  n chunks of a chunked response, ms apart; each "chunk <i>\n",
+//                               or size bytes
+//   /_events?n=5&ms=200         server-sent events, then an event "done"; the body ends
+//                               when the connection closes
+//   /_bytes?n=1048576           n bytes with a Content-Length, as fast as the client reads
+//   /_ws                        WebSocket echo; text messages "/ping DATA", "/frag",
+//                               "/close CODE REASON" and "/bye" test the client
+// delay=MS first waits that long (a long poll). Each is served by a child process, so the
+// server keeps answering other requests meanwhile; each logs how it ended.
+
+// Sends all of `buf`; -1 once the client has gone away.
+static int net_send(int fd, const void *buf, usize len) {
+  const char *p = buf;
+  while (len) {
+    i64 n = sys_write(fd, p, len);
+    if (n == -EINTR) continue;
+    if (n <= 0) return -1;
+    p += n;
+    len -= (usize)n;
+  }
+  return 0;
+}
+
+static usize put_str(char *dst, const char *s) {
+  usize n = strlen(s);
+  memcpy(dst, s, n);
+  return n;
+}
+
+static usize put_num(char *dst, u64 v, unsigned base) {
+  char tmp[24];
+  usize n = 0, len = 0;
+  do {
+    unsigned d = (unsigned)(v % base);
+    tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    v /= base;
+  } while (v);
+  while (n) dst[len++] = tmp[--n];
+  return len;
+}
+
+static int query_int(const char *query, const char *name, int def) {
+  usize n = strlen(name);
+  for (const char *p = query; *p;) {
+    if (!strncmp(p, name, n) && p[n] == '=') return (int)parse_int(p + n + 1);
+    while (*p && *p != '&') p++;
+    if (*p) p++;
+  }
+  return def;
+}
+
+static void serve_stream(int conn, const char *query) {
+  int n = query_int(query, "n", 5), ms = query_int(query, "ms", 200), size = query_int(query, "size", 0);
+  if (size < 0 || size > (1 << 20)) size = 0;
+  const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\n"
+                     "Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
+  char *buf = alloc((usize)size + 64);
+  int i = 0;
+  if (net_send(conn, head, strlen(head)) == 0) {
+    for (; i < n; i++) {
+      if (i) sleep_ms(ms);
+      // The data goes after room for the size line.
+      char *data = buf + 16;
+      usize len = 0;
+      if (size) {
+        memset(data, 'a' + i % 26, (usize)size - 1);
+        data[size - 1] = '\n';
+        len = (usize)size;
+      } else {
+        len = put_str(data, "chunk ");
+        len += put_num(data + len, (u64)i, 10);
+        data[len++] = '\n';
+      }
+      char line[16];
+      usize ll = put_num(line, len, 16);
+      line[ll++] = '\r';
+      line[ll++] = '\n';
+      memcpy(data - ll, line, ll);
+      data[len++] = '\r';
+      data[len++] = '\n';
+      if (net_send(conn, data - ll, ll + len) < 0) break;
+    }
+    if (i == n && net_send(conn, "0\r\n\r\n", 5) == 0) {
+      print("/_stream: done\n");
+      return;
+    }
+  }
+  print("/_stream: client went away after %d chunks\n", i);
+}
+
+static void serve_events(int conn, const char *query) {
+  int n = query_int(query, "n", 5), ms = query_int(query, "ms", 200);
+  const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                     "Connection: close\r\n\r\nretry: 60000\n\n";
+  int i = 0;
+  if (net_send(conn, head, strlen(head)) == 0) {
+    char ev[64];
+    for (; i < n; i++) {
+      if (i) sleep_ms(ms);
+      usize len = put_str(ev, "id: ");
+      len += put_num(ev + len, (u64)i, 10);
+      len += put_str(ev + len, "\ndata: event ");
+      len += put_num(ev + len, (u64)i, 10);
+      len += put_str(ev + len, "\n\n");
+      if (net_send(conn, ev, len) < 0) break;
+    }
+    const char *last = "event: done\ndata: bye\n\n";
+    if (i == n && net_send(conn, last, strlen(last)) == 0) {
+      print("/_events: done\n");
+      return;
+    }
+  }
+  print("/_events: client went away after %d events\n", i);
+}
+
+static void serve_bytes(int conn, const char *query) {
+  i64 total = query_int(query, "n", 1 << 20);
+  char head[160];
+  usize hl = put_str(head, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ");
+  hl += put_num(head + hl, (u64)total, 10);
+  hl += put_str(head + hl, "\r\nConnection: close\r\n\r\n");
+  // Byte i of the body is 'a' + i % 26: blocks are a multiple of 26 long.
+  usize block = 26 * 2520;
+  char *data = alloc(block);
+  for (usize i = 0; i < block; i++) data[i] = (char)('a' + i % 26);
+  i64 sent = 0;
+  if (net_send(conn, head, hl) == 0) {
+    while (sent < total) {
+      usize k = total - sent < (i64)block ? (usize)(total - sent) : block;
+      if (net_send(conn, data, k) < 0) break;
+      sent += k;
+    }
+  }
+  if (sent == total) print("/_bytes: sent %l bytes\n", sent);
+  else print("/_bytes: client went away after %l bytes\n", sent);
+}
+
+// SHA-1 (FIPS 180-4) and base64, for the WebSocket handshake.
+static u32 rol32(u32 x, int n) { return (x << n) | (x >> (32 - n)); }
+
+static void sha1(const u8 *data, usize len, u8 out[20]) {
+  u32 h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  u64 bits = (u64)len * 8;
+  // The message, 0x80, zeros, and the length in bits: a multiple of 64 bytes.
+  usize total = ((len + 8) / 64 + 1) * 64;
+  for (usize off = 0; off < total; off += 64) {
+    u32 w[80];
+    for (int i = 0; i < 64; i++) {
+      usize k = off + (usize)i;
+      u32 b = k < len ? data[k] : k == len ? 0x80 : k >= total - 8 ? (u32)(bits >> (8 * (total - 1 - k))) & 0xff : 0;
+      if (i % 4 == 0) w[i / 4] = 0;
+      w[i / 4] |= b << (24 - 8 * (i % 4));
+    }
+    for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+      u32 f, k;
+      if (i < 20) f = (b & c) | (~b & d), k = 0x5A827999;
+      else if (i < 40) f = b ^ c ^ d, k = 0x6ED9EBA1;
+      else if (i < 60) f = (b & c) | (b & d) | (c & d), k = 0x8F1BBCDC;
+      else f = b ^ c ^ d, k = 0xCA62C1D6;
+      u32 t = rol32(a, 5) + f + e + k + w[i];
+      e = d;
+      d = c;
+      c = rol32(b, 30);
+      b = a;
+      a = t;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
+  }
+  for (int i = 0; i < 20; i++) out[i] = (u8)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+static void base64(const u8 *in, usize len, char *out) {
+  const char *tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  usize o = 0;
+  for (usize i = 0; i < len; i += 3) {
+    u32 v = (u32)in[i] << 16 | (i + 1 < len ? (u32)in[i + 1] << 8 : 0) | (i + 2 < len ? in[i + 2] : 0);
+    out[o++] = tbl[v >> 18 & 63];
+    out[o++] = tbl[v >> 12 & 63];
+    out[o++] = i + 1 < len ? tbl[v >> 6 & 63] : '=';
+    out[o++] = i + 2 < len ? tbl[v & 63] : '=';
+  }
+  out[o] = 0;
+}
+
+// Bytes that arrived with the handshake come before what is read next.
+static const char *ws_rest;
+static usize ws_rest_len;
+
+static int ws_read(int conn, u8 *buf, u64 n) {
+  while (n) {
+    usize k;
+    if (ws_rest_len) {
+      k = n < ws_rest_len ? (usize)n : ws_rest_len;
+      memcpy(buf, ws_rest, k);
+      ws_rest += k;
+      ws_rest_len -= k;
+    } else {
+      i64 r = sys_read(conn, buf, n < 65536 ? (usize)n : 65536);
+      if (r == -EINTR) continue;
+      if (r <= 0) return -1;
+      k = (usize)r;
+    }
+    buf += k;
+    n -= k;
+  }
+  return 0;
+}
+
+// A frame header as a server sends it: never masked.
+static int ws_head(int conn, int b0, u64 len) {
+  u8 h[10];
+  usize n = 2;
+  h[0] = (u8)b0;
+  if (len < 126) h[1] = (u8)len;
+  else if (len < 65536) h[1] = 126, h[2] = (u8)(len >> 8), h[3] = (u8)len, n = 4;
+  else {
+    h[1] = 127;
+    for (int i = 0; i < 8; i++) h[2 + i] = (u8)(len >> (56 - 8 * i));
+    n = 10;
+  }
+  return net_send(conn, h, n);
+}
+
+static int ws_send(int conn, int b0, const void *payload, usize len) {
+  if (ws_head(conn, b0, len) < 0) return -1;
+  return len ? net_send(conn, payload, len) : 0;
+}
+
+static void ws_close(int conn, int code, const char *reason) {
+  u8 p[125];
+  usize n = strlen(reason);
+  if (n > 123) n = 123;
+  p[0] = (u8)(code >> 8);
+  p[1] = (u8)code;
+  memcpy(p + 2, reason, n);
+  ws_send(conn, 0x88, p, n + 2);
+}
+
+static void ws_unmask(u8 *buf, usize len, const u8 *mask, u64 offset) {
+  for (usize i = 0; i < len; i++) buf[i] ^= mask[(offset + i) & 3];
+}
+
+static void serve_ws(int conn, struct http_req *r) {
+  char *key = http_header(r->headers, "Sec-WebSocket-Key");
+  char *upgrade = http_header(r->headers, "Upgrade");
+  if (!key || !upgrade || strcmp(upgrade, "websocket")) {
+    http_send(conn, 400, "Bad Request", "text/plain", "expected a WebSocket handshake\n", 31);
+    return;
+  }
+  char *material = join3(key, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", "");
+  u8 digest[20];
+  char accept[32];
+  sha1((const u8 *)material, strlen(material), digest);
+  base64(digest, 20, accept);
+  // The first subprotocol the client offers, if any.
+  char *proto = http_header(r->headers, "Sec-WebSocket-Protocol");
+  if (proto) {
+    char *e = proto;
+    while (*e && *e != ',' && *e != ' ') e++;
+    *e = 0;
+  }
+  out_fd = conn;
+  print("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n", accept);
+  if (proto && *proto) print("Sec-WebSocket-Protocol: %s\r\n", proto);
+  print("\r\n");
+  out_fd = 1;
+
+  ws_rest = r->rest;
+  ws_rest_len = r->rest_len;
+  // Pings sent: their pongs are reported back as text messages.
+  int closing = 0, pings = 0;
+  for (;;) {
+    u8 h[8], mask[4], p[256];
+    if (ws_read(conn, h, 2) < 0) break;
+    int b0 = h[0], fin = h[0] & 0x80, op = h[0] & 0x0f, masked = h[1] & 0x80;
+    u64 len = h[1] & 0x7f;
+    if (len >= 126) {
+      int k = len == 126 ? 2 : 8;
+      if (ws_read(conn, h, (u64)k) < 0) break;
+      len = 0;
+      for (int i = 0; i < k; i++) len = len << 8 | h[i];
+    }
+    if (!masked) {
+      ws_close(conn, 1002, "frames from a client must be masked");
+      break;
+    }
+    if (ws_read(conn, mask, 4) < 0) break;
+    if (op >= 8) {
+      if (!fin || len > 125) {
+        ws_close(conn, 1002, "bad control frame");
+        break;
+      }
+      if (ws_read(conn, p, len) < 0) break;
+      ws_unmask(p, (usize)len, mask, 0);
+      if (op == 8) {
+        // Answer the client's close (unless it answers ours), then hang up.
+        if (!closing) ws_send(conn, 0x88, p, (usize)len);
+        print("/_ws: closed (%d)\n", len >= 2 ? p[0] << 8 | p[1] : 1005);
+        return;
+      }
+      if (op == 9) ws_send(conn, 0x8a, p, (usize)len);
+      if (op == 10 && pings > 0) {
+        pings--;
+        char msg[140];
+        usize n = put_str(msg, "pong: ");
+        memcpy(msg + n, p, (usize)len);
+        ws_send(conn, 0x81, msg, n + (usize)len);
+      }
+      continue;
+    }
+    if (op == 1 && fin && len > 0 && len < sizeof p) {
+      // A short text message: maybe a command.
+      if (ws_read(conn, p, len) < 0) break;
+      ws_unmask(p, (usize)len, mask, 0);
+      p[len] = 0;
+      if (!strncmp((char *)p, "/ping ", 6)) {
+        ws_send(conn, 0x89, p + 6, (usize)len - 6);
+        pings++;
+      } else if (!strcmp((char *)p, "/frag")) {
+        // One message in three fragments, with a ping between them.
+        ws_send(conn, 0x01, "frag", 4);
+        ws_send(conn, 0x89, "between", 7);
+        ws_send(conn, 0x00, "ment", 4);
+        ws_send(conn, 0x80, "ed", 2);
+        pings++;
+      } else if (!strncmp((char *)p, "/close ", 7)) {
+        char *reason = (char *)p + 7;
+        int code = (int)parse_int(reason);
+        while (*reason && *reason != ' ') reason++;
+        if (*reason) reason++;
+        ws_close(conn, code, reason);
+        closing = 1;
+      } else if (!strcmp((char *)p, "/bye")) {
+        print("/_ws: hung up\n");
+        return;
+      } else {
+        ws_send(conn, b0 & 0x8f, p, (usize)len);
+      }
+      continue;
+    }
+    // Anything else is echoed as it arrives, frame by frame.
+    if (ws_head(conn, b0 & 0x8f, len) < 0) break;
+    for (u64 off = 0; off < len;) {
+      usize k = len - off < sizeof p ? (usize)(len - off) : sizeof p;
+      if (ws_read(conn, p, k) < 0) goto lost;
+      ws_unmask(p, k, mask, off);
+      if (net_send(conn, p, k) < 0) goto lost;
+      off += k;
+    }
+  }
+lost:
+  print("/_ws: connection lost\n");
+}
+
+// Serves a streaming endpoint (with `run`); 0 if `path` is not one of them.
+static int serve_special(int conn, struct http_req *r, int run) {
+  void (*serve)(int, const char *) = NULL;
+  if (!strcmp(r->path, "/_stream")) serve = serve_stream;
+  else if (!strcmp(r->path, "/_events")) serve = serve_events;
+  else if (!strcmp(r->path, "/_bytes")) serve = serve_bytes;
+  else if (strcmp(r->path, "/_ws")) return 0;
+  if (!run) return 1;
+  int delay = query_int(r->query, "delay", 0);
+  if (delay > 0) sleep_ms(delay);
+  if (serve) serve(conn, r->query);
+  else serve_ws(conn, r);
+  return 1;
+}
+
+// httpd [-p PORT] [DIR]: a small static file server, with the endpoints above.
 static int cmd_httpd(int argc, char **argv) {
   int port = 8080;
   const char *dir = ".";
@@ -1033,6 +1453,8 @@ static int cmd_httpd(int argc, char **argv) {
   if (r < 0) return fail("bind", r);
   r = sys_listen(s, 16);
   if (r < 0) return fail("listen", r);
+  // A client that goes away shows as EPIPE instead of killing the server.
+  set_handler(SIGPIPE, (void (*)(int))SIG_IGN, 0);
   print("httpd: serving %s on port %d\n", dir, port);
   // Everything allocated while handling a request is released afterwards.
   char *mark_cur = heap_cur, *mark_end = heap_end;
@@ -1042,7 +1464,28 @@ static int cmd_httpd(int argc, char **argv) {
       if (conn == -EINTR) continue;
       return fail("accept", conn);
     }
-    http_serve(conn, dir);
+    // Reap the children that finished streaming.
+    int status;
+    while (sys_wait4(-1, &status, WNOHANG, NULL) > 0) {
+    }
+    char req[4096];
+    struct http_req hr;
+    if (http_read(conn, req, sizeof req, &hr)) {
+      print("%s %s\n", hr.method, hr.path);
+      if (serve_special(conn, &hr, 0)) {
+        int pid = (int)sys_fork();
+        if (pid == 0) {
+          sys_close(s);
+          serve_special(conn, &hr, 1);
+          sys_close(conn);
+          exit(0);
+        }
+        // No process to spare: serve it here.
+        if (pid < 0) serve_special(conn, &hr, 1);
+      } else {
+        http_serve(conn, &hr, dir);
+      }
+    }
     sys_close(conn);
     heap_cur = mark_cur;
     heap_end = mark_end;

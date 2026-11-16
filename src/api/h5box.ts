@@ -6,6 +6,17 @@ import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
+// --- portals: streams and WebSockets (begin) ---
+import {
+  answerPortalWorker,
+  fetchResponse,
+  openConnection,
+  openResponse,
+  type BoxConnection,
+  type StreamedResponse,
+} from '../portal/client.ts';
+import { BoxWebSocket } from '../portal/websocket.ts';
+// --- portals: streams and WebSockets (end) ---
 
 const encoder = new TextEncoder();
 
@@ -219,6 +230,23 @@ export interface PortalRequest {
   path: string;
   headers?: [string, string][] | Record<string, string>;
   body?: Uint8Array | string | null;
+  /** Aborts the request; the connection in the box is closed. */
+  signal?: AbortSignal | null;
+  /**
+   * Resolve as soon as the response head has arrived, with the body as a
+   * stream that delivers bytes as the server sends them.
+   */
+  stream?: boolean;
+}
+
+/** A response whose body streams (see PortalRequest.stream). */
+export type PortalStreamResponse = StreamedResponse;
+export type { BoxConnection };
+export { BoxWebSocket };
+
+export interface WebSocketOptions {
+  /** More handshake headers, such as Origin or Cookie. */
+  headers?: [string, string][] | Record<string, string>;
 }
 
 export interface PortalResponse {
@@ -487,15 +515,38 @@ export class H5Box {
 
   // --- portals -----------------------------------------------------------------------------
 
-  /** Sends one HTTP request to a server listening on `port` inside the box. */
-  fetch(port: number, request: PortalRequest): Promise<PortalResponse> {
+  /**
+   * Sends one HTTP request to a server listening on `port` inside the box.
+   * The response comes whole, or with `stream: true` as soon as its head has
+   * arrived, its body a stream; cancelling the stream or aborting `signal`
+   * closes the connection.
+   */
+  fetch(port: number, request: PortalRequest & { stream: true }): Promise<PortalStreamResponse>;
+  fetch(port: number, request: PortalRequest): Promise<PortalResponse>;
+  fetch(port: number, request: PortalRequest): Promise<PortalResponse | PortalStreamResponse> {
     const headers = Array.isArray(request.headers) ? request.headers : Object.entries(request.headers ?? {});
     const body = typeof request.body === 'string' ? encoder.encode(request.body) : (request.body ?? null);
-    return this.link.call<PortalResponse>('httpRequest', port, {
-      method: request.method ?? 'GET',
-      path: request.path,
+    const req = { method: request.method ?? 'GET', path: request.path, headers, body };
+    return request.stream ? openResponse(this.link, port, req, request.signal) : fetchResponse(this.link, port, req, request.signal);
+  }
+
+  /** Opens a TCP connection to a server listening on `port` inside the box. */
+  connect(port: number): Promise<BoxConnection> {
+    return openConnection(this.link, port);
+  }
+
+  /**
+   * Opens a WebSocket to a server listening on `port` inside the box. The
+   * result behaves like the browser's WebSocket.
+   */
+  webSocket(port: number, path = '/', protocols?: string | string[], options: WebSocketOptions = {}): BoxWebSocket {
+    const headers = Array.isArray(options.headers) ? options.headers : Object.entries(options.headers ?? {});
+    return new BoxWebSocket(() => this.connect(port), {
+      url: `ws://localhost:${port}${path}`,
+      host: `localhost:${port}`,
+      path,
+      protocols,
       headers,
-      body,
     });
   }
 
@@ -510,15 +561,7 @@ export class H5Box {
     const prefix = options.prefix ?? '/__portal__/';
     await sw.register(String(options.serviceWorkerUrl), { scope: '/' });
     await sw.ready;
-    sw.addEventListener('message', (event: MessageEvent) => {
-      const msg = event.data as { type?: string; box?: string; port: number; request: PortalRequest } | null;
-      if (!msg || msg.type !== 'h5box-portal-request' || msg.box !== this.id) return;
-      const reply = event.ports[0];
-      this.fetch(msg.port, msg.request).then(
-        (response) => reply.postMessage({ response }),
-        (err) => reply.postMessage({ error: String((err as Error)?.message ?? err) }),
-      );
-    });
+    sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(this.link, this.id, event));
     this.portalUrl = (port) => new URL(`${prefix}${this.id}/${port}/`, location.href).href;
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) {

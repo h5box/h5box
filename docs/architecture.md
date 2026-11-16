@@ -102,3 +102,21 @@ npm run test:e2e
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库尚未选择开源许可证。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
+
+## Portal：流式响应、原始连接与 WebSocket
+
+**内核侧**（`src/kernel/net/http.ts`，`KernelService` 的 portal 段）。宿主连到 box 的 TCP 端口（`NetStack.connectFromHost`）后得到一个流，用编号指代：`connectPort(port)` 是原始连接，`httpOpen(port, req)` 发出一个请求、`httpHead(id)` 等响应头；之后 `streamRead`（空数组表示结束）、`streamWrite`、`streamShutdown`（半关闭）、`streamClose`。`HostConnection` 是宿主这一端：读在关闭时立即返回，写等到 box 收下为止。`HttpExchange` 按 Content-Length、chunked（含扩展和 trailer）或“读到连接关闭”去掉正文的分帧；HEAD、204、304 没有正文，跳过 1xx 中间响应，没被要求却回 101 时报错；正文一结束就关连接，所以 keep-alive 的服务器也不会让请求挂住。请求里逐跳头（Connection、Upgrade、Host 等）不转发，固定带 `Accept-Encoding: identity` 和 `Connection: close`，请求体仍整体发送。
+
+**背压**：内核只在页面要数据时才从套接字读（每次至多 64 KiB），所以服务器最多领先读者一个套接字接收缓冲（256 KiB）加一次读，写满后在 `write` 里阻塞。读者取消、fetch 被中止或 iframe 关闭时页面调用 `streamClose`，服务器随后读到 EOF 或写得到 `EPIPE`。注意 Chromium 的 `fetch()` 即使脚本不读也会把响应体全部读进内存（对普通网络服务器同样如此，实测 64 MiB），所以经 SW 的 `fetch()` 里，服务器只在浏览器这一侧不再收时才停下；`box.fetch` 的流没有这个问题。
+
+**页面侧**（`src/portal/client.ts`）。`box.fetch(port, { stream: true, signal })` 在响应头到达时返回，`body` 是按需拉取的 `ReadableStream`；不带 `stream` 时结果与以前相同（整份正文，30 秒超时，错误码不变），只是改为在同一条流上读完。`box.connect(port)` 返回 `{ readable, writable, closed, close() }`：关闭 `writable` 是半关闭，取消 `readable` 或中止 `writable` 关闭整个连接，两端都结束时自动释放。被丢弃且没读完的响应体由 `FinalizationRegistry` 兜底关闭。
+
+**Service Worker 协议**（`src/portal/protocol.ts`、`sw.ts`）。SW 不再把请求广播给所有页面，而是先问“谁拥有 box X”（每个窗口一个 MessageChannel，拥有者回 `owner`，10 秒无人认领回 502），再在该通道上发 `fetch`。拥有者把响应体作为可转移的 `ReadableStream` 交回（不能转移流的浏览器退回整体字节），SW 再经一个 `highWaterMark: 0` 的中转流交给浏览器，背压和取消因此一路传到内核；`event.waitUntil` 让 SW 活到正文结束，请求的 `signal` 中止时 SW 发 `cancel`。
+
+**WebSocket**（`src/portal/websocket.ts`）。`BoxWebSocket` 在任意字节流上实现 RFC 6455 客户端和浏览器的 `WebSocket` 接口：握手（Sec-WebSocket-Key/Accept，SHA-1 用 `crypto.subtle`，子协议协商，拒绝未请求的扩展）、带掩码的帧、文本（严格 UTF-8）与二进制（`binaryType` blob/arraybuffer）、分片重组（中间可夹控制帧）、自动回 pong、关闭握手（关闭码与原因校验，服务器 5 秒不回应按 1006 处理）、`bufferedAmount`。不支持扩展（无压缩）。`box.webSocket(port, path, protocols, { headers })` 把它接在 `box.connect` 上。
+
+**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
+
+shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket）；不是 HTML 的入口（SVG、PDF、经 `fetch` 取回再写入的 HTML、`srcdoc`、`about:blank` 和 `document.write` 出来的文档）；CSP 既不允许本源脚本也没有 nonce 的页面；在 shim 运行前保存了 `WebSocket` 引用的代码不存在（shim 是文档的第一个脚本）。HttpOnly cookie 和服务器经 Portal 设置的 cookie 不会出现在握手里（SW 构造的响应不能设置 cookie，这是 Portal 原有的限制）。
+
+**测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium）。

@@ -10,7 +10,7 @@ import type { KStat } from '../shared/kcalls.ts';
 import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
 import type { Kernel } from './kernel.ts';
-import { httpRoundTrip, type HttpRequest, type HttpResponse } from './net/http.ts';
+import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import {
   DEFAULT_PERSIST_ROOTS,
   IndexedDbPersistStore,
@@ -192,21 +192,72 @@ export class KernelService {
     return ports.sort((a, b) => a - b);
   }
 
-  /** Performs one HTTP request against a server listening inside the box. */
-  async httpRequest(port: number, req: HttpRequest): Promise<HttpResponse> {
-    const conn = this.kernel.net.connectFromHost(port);
-    if (!conn) throw new KError(E.CONNREFUSED, `nothing is listening on port ${port}`);
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new KError(E.TIMEDOUT, `port ${port} did not respond in time`)), 30000);
-      });
-      return await Promise.race([httpRoundTrip(conn, port, req), timeout]);
-    } finally {
-      if (timer) clearTimeout(timer);
-      conn.closeFromHost();
-    }
+  // --- portals: streams (begin) ---
+  // HTTP responses and raw TCP connections are streams with an id. Their
+  // data moves only when the embedder asks for it, so a fast server waits for
+  // a slow reader instead of filling memory.
+
+  private readonly streams = new Map<number, HostConnection | HttpExchange>();
+  private nextStream = 1;
+
+  private hostConnection(port: number): HostConnection {
+    const sock = this.kernel.net.connectFromHost(port);
+    if (!sock) throw new KError(E.CONNREFUSED, `nothing is listening on port ${port}`);
+    return new HostConnection(sock);
   }
+
+  private addStream(stream: HostConnection | HttpExchange): number {
+    const id = this.nextStream++;
+    this.streams.set(id, stream);
+    return id;
+  }
+
+  /** Opens a TCP connection to a port in the box. Returns its stream id. */
+  connectPort(port: number): number {
+    return this.addStream(this.hostConnection(port));
+  }
+
+  /** Sends an HTTP request to a port in the box. Returns the stream id of its response. */
+  httpOpen(port: number, req: HttpRequest): number {
+    return this.addStream(new HttpExchange(this.hostConnection(port), port, req));
+  }
+
+  /** Waits for the head of a response opened with httpOpen(). */
+  httpHead(id: number): Promise<HttpHead> {
+    const stream = this.streams.get(id);
+    if (!(stream instanceof HttpExchange)) throw new KError(E.BADF);
+    return stream.head;
+  }
+
+  /** Up to `max` bytes of a stream (a response body); empty at its end. */
+  async streamRead(id: number, max: number = READ_SIZE): Promise<Uint8Array> {
+    const stream = this.streams.get(id);
+    if (!stream) return new Uint8Array(0);
+    const data = await stream.read(Math.max(1, Math.min(max, 1 << 20)));
+    if (data.byteLength === 0 && stream instanceof HttpExchange) this.streams.delete(id);
+    // A view would carry its whole buffer across the worker boundary.
+    return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
+  }
+
+  /** Sends bytes on a connection; resolves once the box has taken them. */
+  async streamWrite(id: number, data: Uint8Array): Promise<void> {
+    const stream = this.streams.get(id);
+    if (!(stream instanceof HostConnection)) throw new KError(E.PIPE);
+    await stream.write(data);
+  }
+
+  /** Ends what is sent on a connection; the server reads end-of-file. */
+  streamShutdown(id: number): void {
+    const stream = this.streams.get(id);
+    if (stream instanceof HostConnection) stream.shutdown();
+  }
+
+  /** Closes a stream: the server sees the connection go away. */
+  streamClose(id: number): void {
+    this.streams.get(id)?.close();
+    this.streams.delete(id);
+  }
+  // --- portals: streams (end) ---
 
   // --- filesystem ----------------------------------------------------------------------
 

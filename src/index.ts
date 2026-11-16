@@ -22,6 +22,10 @@ export type {
   XtermLike,
 } from './api/h5box.ts';
 export { H5BoxError } from './api/link.ts';
+// --- portals: streams and WebSockets (begin) ---
+export { BoxWebSocket } from './api/h5box.ts';
+export type { BoxConnection, PortalStreamResponse, WebSocketOptions } from './api/h5box.ts';
+// --- portals: streams and WebSockets (end) ---
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 
