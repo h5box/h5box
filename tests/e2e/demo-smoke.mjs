@@ -8,7 +8,8 @@
 // registry, its dev server in the preview with a hot update, and a build;
 // then each of create-vite's main templates (React, Vue, Svelte, vanilla-ts):
 // build, dev server with a hot update that keeps state, preview, ESLint,
-// svelte-check, and vitest with happy-dom and jsdom (page mode only).
+// svelte-check, and vitest with happy-dom and jsdom; then what runs esbuild
+// and Rollup 4 (Vite 7 and 5, esbuild itself, tsx, tsup) (page mode only).
 //
 // Usage: NET=ws://localhost:8090/<token>/ node tests/e2e/demo-smoke.mjs [page|frame]
 //   NET       the Wisp gateway (gateway/), token included
@@ -200,6 +201,87 @@ async function templates(p, sh, report) {
   }
 }
 
+/**
+ * esbuild and Rollup's native binding publish no wasm32 build; the image's stand-ins run esbuild-wasm and
+ * @rollup/wasm-node of the same versions instead. Projects as their documentation sets them up, untouched:
+ * create-vite 7's React and Vue templates (Vite 7 transforms with esbuild and builds with Rollup) with the dev
+ * server in the preview, a hot update that keeps state, and a build; Vite 5's build; esbuild's command line,
+ * tsx and tsup.
+ */
+async function bundlers(p, sh, report) {
+  const run = (what, ms, script) =>
+    within(ms, sh(script), what).then((r) => ({ ...r, out: r.out.replace(/\x1b\[[0-9;]*m/g, '') }), (err) => ({ code: -1, out: String(err) }));
+  for (const [vite, template, component] of [[7, 'react-ts', 'src/App.tsx'], [7, 'vue-ts', 'src/components/HelloWorld.vue'], [5, 'vue-ts']]) {
+    const name = `vite@${vite} ${template}`;
+    const dir = `v${vite}-${template}`;
+    let t0 = Date.now();
+    const created = await run('create', 300000, `rm -rf ${dir} && npm create --yes vite@${vite} ${dir} -- --template ${template} --no-interactive >/dev/null 2>&1; cd ${dir} && npm install --no-audit --no-fund --loglevel=error 2>&1 | tail -3 && ls node_modules/.bin/vite`);
+    report(`${name}: npm create, npm install (esbuild's install script)`, created.code === 0, t0, `exit ${created.code}: ${created.out}`);
+    if (created.code !== 0) continue;
+    t0 = Date.now();
+    const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
+    report(`${name}: npm run build`, /✓ built in/.test(built.out) && !/error/i.test(built.out.replace(/gzip/g, '')), t0, `exit ${built.code}: ${built.out}`);
+    if (!component) continue;
+    t0 = Date.now();
+    const dev = await within(120000, p.evaluate(async (dir) => {
+      window.bundlerOut = '';
+      const add = (d) => (window.bundlerOut += new TextDecoder().decode(d));
+      window.bundlerProc = window.h5box.run('/bin/sh', ['-c', 'exec npm run dev -- --port 5190'], { cwd: `/root/smoke/${dir}`, onStdout: add, onStderr: add });
+      for (let i = 0; i < 4000 && !/ready in/.test(window.bundlerOut); i++) await new Promise((r) => setTimeout(r, 25));
+      return window.bundlerOut;
+    }, dir), 'dev').catch(String);
+    report(`${name}: npm run dev`, /ready in/.test(dev), t0, dev);
+    t0 = Date.now();
+    // The templates' only button: "count is {count}".
+    const frame = await within(60000, (async () => {
+      for (;;) {
+        for (const f of p.frames()) if (/count is 0/.test((await f.textContent('button', { timeout: 100 }).catch(() => null)) ?? '')) return f;
+        await p.waitForTimeout(100);
+      }
+    })(), 'the preview').catch(String);
+    report(`${name}: the preview shows the counter`, typeof frame === 'object', t0, frame);
+    if (typeof frame === 'object') {
+      t0 = Date.now();
+      const hot = await within(30000, (async () => {
+        await frame.click('button');
+        await frame.waitForFunction(() => /1/.test(document.querySelector('button').textContent));
+        await frame.evaluate(() => (window.notReloaded = true));
+        await p.evaluate(async (file) => {
+          await window.h5box.writeFile(file, (await window.h5box.readFile(file, 'utf-8')).replace('count is', 'Clicked'));
+        }, `/root/smoke/${dir}/${component}`);
+        await frame.waitForFunction(() => /^Clicked/.test(document.querySelector('button').textContent.trim()), null, { timeout: 20000 });
+        return `${(await frame.textContent('button')).trim()} ${await frame.evaluate(() => window.notReloaded === true)}`;
+      })(), 'hot update').catch(String);
+      report(`${name}: an edited component updates in place, its state kept`, hot === 'Clicked 1 true', t0, hot);
+    }
+    t0 = Date.now();
+    const stopped = await within(30000, p.evaluate(async () => {
+      await window.bundlerProc.kill();
+      await window.bundlerProc.exited;
+      for (let i = 0; i < 400 && document.querySelector('#portals a[data-port="5190"]'); i++) await new Promise((r) => setTimeout(r, 25));
+      return !document.querySelector('#portals a[data-port="5190"]');
+    }), 'stop').catch(String);
+    report(`${name}: the portal goes when the dev server stops`, stopped === true, t0, stopped);
+  }
+
+  let t0 = Date.now();
+  const tools = await run('install', 300000, `rm -rf /root/smoke/esb && mkdir -p /root/smoke/esb/src && cd /root/smoke/esb && npm init -y >/dev/null &&
+    printf 'export const add = (a: number, b: number): number => a + b;\\n' > src/index.ts &&
+    printf 'import { add } from "./src/index.ts";\\nconsole.log("tsx", add(2, 3));\\n' > main.ts &&
+    npm install -D esbuild tsx tsup typescript --no-audit --no-fund --loglevel=error 2>&1 | tail -3; ls node_modules/.bin`);
+  report('npm install -D esbuild tsx tsup typescript', /esbuild[^]*tsup[^]*tsx/.test(tools.out), t0, `exit ${tools.code}: ${tools.out}`);
+  const commands = [
+    ['npx esbuild --version, a bundle', `npx esbuild --version && npx esbuild main.ts --bundle --minify --platform=node --outfile=out.js 2>&1 && node out.js`, /^0\.\d+\.\d+\n[^]*out\.js[^]*\ntsx 5\n$/],
+    ['npx tsx main.ts', 'npx tsx main.ts', /^tsx 5\n$/],
+    ['npx tsup', `npx tsup src/index.ts --format esm,cjs 2>&1 | tail -6; node -p "require('./dist/index.js').add(1, 2)"`, /Build success[^]*Build success[^]*\n3\n$/],
+  ];
+  for (const [what, script, expect] of commands) {
+    t0 = Date.now();
+    const r = await run(what, 180000, `cd /root/smoke/esb && ${script}`);
+    report(what, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
+  }
+}
+
 /** Runs the checks in one mode; resolves with the number that failed. */
 async function check(browser, mode) {
   let failed = 0;
@@ -330,6 +412,7 @@ async function check(browser, mode) {
     const built = await within(300000, sh('cd app && npm run build 2>&1 | grep -E "h5box|built in|rror"'), 'vite build').catch((err) => ({ code: -1, out: String(err) }));
     report('vite build (the stand-in for lightningcss)', /✓ built in/.test(built.out) && /lightningcss-wasm/.test(built.out), t0, `exit ${built.code}: ${built.out}`);
     await templates(p, sh, report);
+    await bundlers(p, sh, report);
   }
   report('nothing in the console', errors.length === 0, Date.now(), errors.map((e) => e.slice(0, 300)).join('\n'));
   await p.context().close();

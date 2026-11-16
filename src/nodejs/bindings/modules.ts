@@ -9,6 +9,7 @@
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
 import { CJS_WRAPPER, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
+import type { Sys } from '../sys.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
 import { createModuleWrapBinding } from './esm.ts';
@@ -26,11 +27,67 @@ function stripHashbang(code: string): string {
   return code.startsWith('#!') ? `//${code.slice(2)}` : code;
 }
 
+/** File `path` as text, or null when it cannot be opened. */
+function readText(sys: Sys, path: string): string | null {
+  const fd = sys.n(K.openat, A.AT_FDCWD, path, A.O_RDONLY | A.O_CLOEXEC, 0);
+  if (fd < 0) return null;
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const d = sys.call(K.read, fd, 1 << 20);
+    if (!(d instanceof Uint8Array) || d.length === 0) break;
+    chunks.push(d);
+  }
+  sys.call(K.close, fd);
+  return utf8Decode(concat(chunks));
+}
+
+/** What the image's stand-ins for native npm packages need from the runtime (see imageStandins). */
+export interface ImageStandins {
+  /** NAME=value: the variables every process gets unless its environment has them. */
+  env: string[];
+  /** Files in node_modules, by path below it ("rollup/dist/native.js"), that get the stand-in's exports when they throw. */
+  files: Set<string>;
+  /** The stand-ins' code, whose file() gives those exports. */
+  shared: string;
+}
+
+let standins: ImageStandins | undefined;
+
+/**
+ * The image's stand-ins for native npm packages without a wasm32 build
+ * (src/nodejs/standins.cjs), as tools/mkrootfs.mjs lists them for the runtime
+ * in $PREFIX/lib/h5box/standins.json: none without that file.
+ */
+export function imageStandins(sys: Sys, execPath: string): ImageStandins {
+  if (standins) return standins;
+  const dir = `${execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/h5box`;
+  let index: AnyObject = {};
+  try {
+    index = JSON.parse(readText(sys, `${dir}/standins.json`) ?? '{}');
+  } catch {}
+  standins = { env: index.env ?? [], files: new Set(index.files), shared: `${dir}/standins.cjs` };
+  return standins;
+}
+
 export function createModuleBindings(rt: Runtime): Record<string, () => Binding> {
   const compile = (code: string, filename: string): unknown => indirectEval(`${code}\n//# sourceURL=${filename}`);
   /** Source with its dynamic import() calls going to the box's loader (esm.ts). */
   const imports = (code: string, referrer: string, symbol?: unknown): string =>
     rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol);
+
+  /**
+   * A file the image has a stand-in for (a native binding's loader that throws on a platform it does not know)
+   * runs as it is, in a function of its own; if it throws, its module gets the stand-in's exports instead.
+   */
+  const withStandin = (code: string, filename: string): string => {
+    const at = filename.lastIndexOf('/node_modules/');
+    if (at < 0) return code;
+    const { files, shared } = imageStandins(rt.sys, rt.execPath);
+    const name = filename.slice(at + '/node_modules/'.length);
+    if (!files.has(name)) return code;
+    const standin = `require(${JSON.stringify(shared)}).file(${JSON.stringify(name)}, module, error)`;
+    return `try { (function () {${code}\n}).call(this); } catch (error) { module.exports = ${standin}; }`;
+  };
 
   /** Whether `code` is an ES module, by acorn (Node's own copy). */
   const isModuleSyntax = (code: string): boolean => {
@@ -80,7 +137,7 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       compileFunctionForCJSLoader(content: string, filename: string, _isSeaMain: boolean, shouldDetectModule: boolean) {
         let fn: unknown;
         try {
-          fn = compile(`${CJS_WRAPPER}${imports(stripHashbang(content), filename)}\n})`, filename);
+          fn = compile(`${CJS_WRAPPER}${withStandin(imports(stripHashbang(content), filename), filename)}\n})`, filename);
         } catch (err) {
           if (shouldDetectModule && err instanceof SyntaxError && isModuleSyntax(content)) {
             return { cachedDataRejected: false, sourceMapURL: undefined, sourceURL: undefined, function: undefined, canParseAsESM: true };
@@ -120,24 +177,11 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
     };
   };
 
-  const readText = (path: string): string | null => {
-    const fd = rt.sys.n(K.openat, A.AT_FDCWD, path, A.O_RDONLY | A.O_CLOEXEC, 0);
-    if (fd < 0) return null;
-    const chunks: Uint8Array[] = [];
-    for (;;) {
-      const d = rt.sys.call(K.read, fd, 1 << 20);
-      if (!(d instanceof Uint8Array) || d.length === 0) break;
-      chunks.push(d);
-    }
-    rt.sys.call(K.close, fd);
-    return utf8Decode(concat(chunks));
-  };
-
   /** package.json as node_modules.cc serializes it: [name, main, type, imports, exports, path]. */
   const packageCache = new Map<string, unknown[] | undefined>();
   const readPackage = (path: string, base?: string, specifier?: string): unknown[] | undefined => {
     if (packageCache.has(path)) return packageCache.get(path);
-    const text = readText(path);
+    const text = readText(rt.sys, path);
     let out: unknown[] | undefined;
     if (text !== null) {
       let json: AnyObject;

@@ -13,7 +13,7 @@
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
 //   /usr/lib/python3.*, pip           with python3 (python3-lib.tar.gz)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
-//   /usr/lib/node                     with it: stand-ins for native packages (src/nodejs/standins.cjs)
+//   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
@@ -78,23 +78,30 @@ function unpackEntries(archive, guestDir) {
 
 /**
  * The stand-ins for native packages without a wasm32 build (src/nodejs/standins.cjs, which says how they
- * work): the shared code in /usr/lib/h5box, one package per name in /usr/lib/node (Node's global folder).
+ * work): the shared code in /usr/lib/h5box, one package per missing package in /usr/lib/node (Node's global
+ * folder), one script per executable in /usr/lib/h5box/bin, and for the runtime, standins.json: the
+ * environment variables that name those scripts and the files that get a stand-in when they throw.
  */
 export function standinEntries() {
   const source = path.join(root, 'src/nodejs/standins.cjs');
-  const { STANDINS } = createRequire(import.meta.url)(source);
+  const { PACKAGES, FILES, EXECUTABLES } = createRequire(import.meta.url)(source);
   const shared = '/usr/lib/h5box/standins.cjs';
   const out = [{ path: shared, source, mode: 0o644 }];
-  for (const [name, entry] of Object.entries(STANDINS)) {
+  const script = (name, command) => `#!/usr/bin/env node\nrequire(${JSON.stringify(shared)}).run(${JSON.stringify(name)}, ${JSON.stringify(command)});\n`;
+  for (const [name, entry] of Object.entries(PACKAGES)) {
     const dir = `/usr/lib/node/${name}`;
     const description = `h5box: stands in for ${entry.for}'s missing build for linux-wasm32 (see ${shared})`;
     out.push({ path: `${dir}/package.json`, data: `${JSON.stringify({ name, version: '0.0.0-h5box', description, main: 'index.js' }, null, 2)}\n`, mode: 0o644 });
     out.push({ path: `${dir}/index.js`, data: `module.exports = require(${JSON.stringify(shared)}).binding(${JSON.stringify(name)}, module);\n`, mode: 0o644 });
-    for (const command of Object.keys(entry.commands ?? {})) {
-      const script = `#!/usr/bin/env node\nrequire(${JSON.stringify(shared)}).run(${JSON.stringify(name)}, ${JSON.stringify(command)});\n`;
-      out.push({ path: `${dir}/lib/${command}`, data: script, mode: 0o755 });
-    }
+    for (const command of Object.keys(entry.commands ?? {})) out.push({ path: `${dir}/lib/${command}`, data: script(name, command), mode: 0o755 });
   }
+  const env = [];
+  for (const [name, entry] of Object.entries(EXECUTABLES)) {
+    out.push({ path: `/usr/lib/h5box/bin/${name}`, data: script(name, name), mode: 0o755 });
+    env.push(`${entry.env}=/usr/lib/h5box/bin/${name}`);
+  }
+  const index = { env, files: Object.keys(FILES) };
+  out.push({ path: '/usr/lib/h5box/standins.json', data: `${JSON.stringify(index, null, 2)}\n`, mode: 0o644 });
   return out;
 }
 

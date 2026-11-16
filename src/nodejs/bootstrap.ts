@@ -8,6 +8,7 @@ import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
 import { createVersions, sourceLineAt } from './bindings/core.ts';
 import { createBindings } from './bindings/index.ts';
+import { imageStandins } from './bindings/modules.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, type CommandLine } from './cli.ts';
 import type { Host } from './host.ts';
@@ -207,7 +208,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     arch: 'wasm32',
     platform: 'linux',
     release: { name: 'node', lts: 'Lithium' },
-    env: createEnv(thread ? thread.env : ctx.env),
+    // The image's defaults first (esbuild's ESBUILD_BINARY_PATH naming its stand-in): the process's own win.
+    env: createEnv(thread ? thread.env : [...imageStandins(sys, exe).env, ...ctx.env]),
   });
   processObject[rt.privateSymbols.exit_info_private_symbol] = new Int32Array(3);
 

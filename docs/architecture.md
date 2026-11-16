@@ -541,7 +541,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - create-vite 9.3.4 的模板 react-ts、react、vue-ts、vue、svelte-ts、svelte、vanilla-ts（照文档 `npm create vite@latest app -- --template <模板>`，再 `npm install`）：`npm run dev`、预览里的页面、改组件后的热更新（React 的 Fast Refresh 与 Vue 保留组件状态，Svelte 5 的热更新本来就不保留）、`npm run build`（含模板的类型检查 `tsc -b`、`vue-tsc -b`）、`npm run preview`、svelte-ts 的 `npm run check`（svelte-check）、React 模板 ESLint 变体（`--eslint`，或交互时选 ESLint）的 `npm run lint` 都能用，不改项目的任何文件。构建里两样原生依赖没有 wasm32 的包，由镜像的替身代劳（见下文“原生依赖的替身”）：Vite 8 压缩 CSS 的 lightningcss，react-ts 与 vanilla-ts 模板的 TypeScript 7（Go 写的编译器）。不能用的：React 模板默认的 linter oxlint（只发原生二进制，报错里说明并指向 ESLint）。见下文“前端模板”。
 - vitest 5.1（`npm install -D vitest`）：`npx vitest run` 在默认的 forks 池（child_process.fork 与 IPC）和 threads 池里都通过；happy-dom 与 jsdom 环境加 Testing Library 渲染 React 组件、点按钮都通过。为 jsdom 补了两处：它的依赖 `@exodus/bytes` 加载时就要 `new TextDecoder('utf-16le', { fatal: true })`，运行时原来按“没有 ICU 的 Node”构建，这样的 TextDecoder 报 `ERR_NO_ICU`，现在 `internalBinding('icu')` 交给宿主的 TextDecoder（`bindings/icu.ts`，WHATWG 的全部编码，`buffer.transcode`、字符宽度也在这里）；`vm.runInContext('this', 上下文)` 原来给的是宿主的全局对象（jsdom 于是改了真全局的原型链），现在是上下文对象。
 - Tailwind CSS 4.3（`@tailwindcss/vite`）：npm 自动选中 `@tailwindcss/oxide-wasm32-wasi`，构建通过（CSS 优化同样经 lightningcss 的替身）。Sass：`sass`（纯 JavaScript）可用；`sass-embedded` 装得上，但它在不认识的平台上退回的纯 JS 版不支持嵌入模式，编译失败，改装 `sass` 即可（Vite 两者都认）。
-- Vite 7（rollup 与 esbuild 的原生包都没有 wasm32 版）：`"overrides": { "rollup": "npm:@rollup/wasm-node@^4", "esbuild": "npm:esbuild-wasm@^0.25" }` 后全新安装，构建 0.5 秒、开发服务器就绪 0.7 秒；不加时 `npm install` 失败在 esbuild 的 postinstall（`Unsupported platform: linux wasm32 LE`）。
+- Vite 5–7、tsx、tsup（Rollup 4 与 esbuild 的原生包都没有 wasm32 版）：原来要手工 `"overrides": { "rollup": "npm:@rollup/wasm-node@^4", "esbuild": "npm:esbuild-wasm@^0.25" }` 后全新安装（不加时 `npm install` 失败在 esbuild 的 postinstall：`Unsupported platform: linux wasm32 LE`），现在由镜像的替身代劳，照文档即可，见下文“原生依赖的替身”“前端模板”。
 - 没试：jest。
 - 原型已测过的 npm（含从 box 里的 registry 安装）、Express 5、tsc 照常可用（集成测试与原型的记录）。
 
@@ -642,34 +642,46 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 原生依赖的替身
 
-**问题**：有的 npm 包要先加载一个按平台命名的原生包，而这个包没有 wasm32 版，同样的代码却另有 Wasm 版（lightningcss 与 lightningcss-wasm），或者它的命令有 JavaScript 的等价物（TypeScript 7 的 `tsc` 是 Go 写的 TypeScript 6 的移植）。用户照文档建的项目于是在 box 里构建失败，而要用户改 package.json（overrides）就不叫开箱可用。
+**问题**：有的 npm 包只发原生构建，在 box（linux-wasm32）里失败，而同样的代码另有 Wasm 版（lightningcss 与 lightningcss-wasm、esbuild 与 esbuild-wasm、Rollup 4 与 @rollup/wasm-node），或者它的命令有 JavaScript 的等价物（TypeScript 7 的 `tsc` 是 Go 写的 TypeScript 6 的移植）。失败的方式有三种：加载一个按平台命名、wasm32 没有的包（lightningcss、TypeScript 7）；一个文件加载时按平台挑原生绑定，不认识的平台直接抛错（Rollup 4 的 `dist/native.js`）；按平台找原生可执行文件，不认识就抛错，只认一个环境变量指定的路径（esbuild 的安装脚本与 JS API，`Unsupported platform: linux wasm32 LE`，`ESBUILD_BINARY_PATH`）。后两种没有可替的包名。用户照文档建的项目于是在 box 里装不上或构建失败，而要用户改 package.json（overrides）就不叫开箱可用。
 
-**做法**（`src/nodejs/standins.cjs`，我们自己的代码，不打进运行时）：一张表，键是缺的平台包的名字，值说它替谁、装什么、怎么用。镜像带 Node 运行时时，`tools/mkrootfs.mjs` 把这个文件放到 `/usr/lib/h5box/standins.cjs`，并为表里每个名字在 `/usr/lib/node`（Node 的全局文件夹 `$PREFIX/lib/node`，`require()` 在项目的 node_modules 都找不到时最后找这里）放一个同名的小包，它的 `index.js` 只是调 `standins.cjs`。第一次被加载时，替身从调用它的模块往上找到被替的包的版本，用 box 里的 npm 把替代品装进用户的缓存目录（`$XDG_CACHE_HOME` 或 `~/.cache`，下的 `h5box/standins/<规格>`，先装进临时目录再改名，几个进程同时装也不冲突，`--prefer-offline` 让 npm 先用自己的缓存），打印一行说明，以后直接用。项目的 package.json、lockfile、配置都不动。
+**做法**（`src/nodejs/standins.cjs`，我们自己的代码，不打进运行时）：三张表，各管一种失败，每项说它替谁、装什么、怎么用、不用替身时手工怎么配。第一次用到时，替身找到被替的包的版本，用 box 里的 npm 把同版本的替代品装进用户的缓存目录（`$XDG_CACHE_HOME` 或 `~/.cache`，下的 `h5box/standins/<规格>`，先装进临时目录再改名，几个进程同时装也不冲突，`--prefer-offline` 让 npm 先用自己的缓存），打印一行说明，以后直接用。项目的 package.json、lockfile、配置都不动。镜像带 Node 运行时时，`tools/mkrootfs.mjs` 把这个文件放到 `/usr/lib/h5box/standins.cjs`，再按表生成：
 
-| 缺的包 | 替谁 | 用什么 | 怎么用 |
+- `PACKAGES`（缺的包）：在 `/usr/lib/node`（Node 的全局文件夹 `$PREFIX/lib/node`，`require()` 在项目的 node_modules 都找不到时最后找这里）为每个名字放一个同名的小包，它的 `index.js` 只是调 `standins.cjs`；替身从调用它的模块往上找被替的包的版本。
+- `FILES`（加载时抛错的文件，键是 node_modules 之下的路径，如 `rollup/dist/native.js`）：运行时的 CommonJS 加载器（`bindings/modules.ts` 的 `compileFunctionForCJSLoader`，`require` 和 ES 模块导入 CommonJS 都经过它）编译表里的文件时，把原文包进一个函数照常执行，抛错了才把 `module.exports` 换成替身给的导出（同版本 @rollup/wasm-node 的 `dist/native.js`，五个函数与原生绑定相同）。原文先跑：哪天 Rollup 支持了这个平台，替身就不起作用。ES 模块看到的导出名取自原文（`module.exports.parse = …`），与替身的一致。
+- `EXECUTABLES`（可执行文件）：在 `/usr/lib/h5box/bin/<名>` 放一个 node 脚本，并把“变量=路径”写进 `/usr/lib/h5box/standins.json`；每个 Node 进程启动时（`bootstrap.ts`），这里的变量排在进程自己的环境之前，进程有同名变量就用进程的。esbuild 于是在安装脚本里照它自己的规矩把 `bin/esbuild` 和 `lib/main.js` 改成指向这个脚本（`applyManualBinaryPathOverride`），再以 `--version` 校验；没跑安装脚本时（`--ignore-scripts`、`npm i -g` 时 npm 不跑脚本、拷来的 node_modules），JS API 运行时读这个变量。脚本取版本：JS API 以 `--service=<版本>` 启动它，而且要求版本一致，就照这个装；命令行取启动它的那个 esbuild 的版本（父进程的 `/proc/<pid>/cmdline` 里的脚本，全局安装与 npx 的缓存也对），再不行用当前目录往上找到的 esbuild。装好后在本进程里跑 esbuild-wasm 的 `bin/esbuild`，参数原样。
+- `standins.json` 同时列出 `FILES` 的路径，运行时在进程里读一次（文件不在就什么也不做）。
+
+**环境变量放在哪一层**：读 `ESBUILD_BINARY_PATH` 的只有 Node 进程（esbuild 的安装脚本、JS API、`bin/esbuild` 都是 JavaScript），所以放在 Node 运行时：它是覆盖全部入口的最小一层。比较过的几层：`/etc/profile` 只管登录 shell，演示页终端里的命令有，`box.run('npm', …)`、`sh -c`、测试里带显式环境的 `kernel.spawn` 都没有；box 的默认环境（`box.env`）在公共 API 层，与镜像无关，盖不到不经 `box.run` 的启动（`kernel.spawn` 的显式环境、`h5box` 命令行）和 `env -i`，镜像不带替身时还会让 esbuild 每次警告 `Ignoring bad configuration`；Node 运行时一层覆盖 `box.run()`、演示页的终端、npm 的生命周期脚本（npm 是 Node 进程，脚本继承它的环境）、Vite 等起的子进程、显式环境与 `env -i`、worker 线程（沿用父线程的环境）。没覆盖的：不是 Node 的程序看不到它（终端里 `echo $ESBUILD_BINARY_PATH` 为空，npm 脚本里有），这对 esbuild 没有影响；进程自己把它设成空串时照用户的意思不管（esbuild 退回按平台找，报 `Unsupported platform`）；镜像里没有 `standins.json`（自定义镜像）时不加。代价是每个 Node 进程启动时多读一个小文件（4 个系统调用）：Node 宿主下 `node -e 0` 改前 101–109 ms、改后 101–111 ms，测不出差别。
+
+| 缺的或失败的 | 替谁 | 用什么 | 怎么用 |
 |---|---|---|---|
-| `lightningcss-linux-wasm32-gnu`、`-musl` | lightningcss（Vite 8 压缩 CSS、Tailwind 4） | 同版本的 `lightningcss-wasm`（同一份 Rust 代码，它的 Node 入口同步实例化） | 导出原生绑定的四个函数 `transform`、`transformStyleAttribute`、`bundle`、`bundleAsync` |
-| `@typescript/typescript-linux-wasm32` | TypeScript 7（react-ts、vanilla-ts 模板） | `typescript@~6.0.3`（7.0 由它移植，检查与选项相同） | 包里的 `lib/tsc` 是一个 node 脚本，TypeScript 7 的启动器 spawn 它，它再跑 6.0 的 `bin/tsc` |
-| `@oxlint/binding-wasm32-wasi` | oxlint（React 模板默认的 linter） | 没有：oxlint 只发原生二进制 | 抛出说明，指向模板的 ESLint 变体 |
+| `lightningcss-linux-wasm32-gnu`、`-musl`（包） | lightningcss（Vite 8 压缩 CSS、Tailwind 4） | 同版本的 `lightningcss-wasm`（同一份 Rust 代码，它的 Node 入口同步实例化） | 导出原生绑定的四个函数 `transform`、`transformStyleAttribute`、`bundle`、`bundleAsync` |
+| `@typescript/typescript-linux-wasm32`（包） | TypeScript 7（Vite 8 的 react-ts、vanilla-ts 模板） | `typescript@~6.0.3`（7.0 由它移植，检查与选项相同） | 包里的 `lib/tsc` 是一个 node 脚本，TypeScript 7 的启动器 spawn 它，它再跑 6.0 的 `bin/tsc` |
+| `@oxlint/binding-wasm32-wasi`（包） | oxlint（React 模板默认的 linter） | 没有：oxlint 只发原生二进制 | 抛出说明，指向模板的 ESLint 变体 |
+| `rollup/dist/native.js`（文件） | Rollup 4 的原生绑定（Vite 5–7、tsup） | 同版本的 `@rollup/wasm-node`（Rollup 每个版本都发） | 原文抛错后，它的 `dist/native.js` 的导出给原文的模块 |
+| `ESBUILD_BINARY_PATH`（可执行文件） | esbuild（Vite 5–7、tsx、tsup、esbuild 本身） | 同版本的 `esbuild-wasm`（esbuild 每个版本都发，同一份 Go 代码） | `/usr/lib/h5box/bin/esbuild` 跑它的 `bin/esbuild`；esbuild-wasm 自己不认这个变量，已用 overrides 换上它的项目照旧 |
 
 **为什么在全局文件夹**：这是 Node 自己给“项目之外的包”的位置，require 本来就找。不能放 `/node_modules`：npm 把离当前目录最近的、有 `package.json` 或 `node_modules` 的上级目录当作项目根，于是在没有 package.json 的目录里 `npm install express` 会装到 `/` 并出错（工作站上对真实 registry 查出）。TypeScript 7 用 `import.meta.resolve` 找它的平台包，而 ES 模块的解析不看全局文件夹，所以运行时补了一条（`bindings/esm.ts`）：ESM 加载器找不到的裸说明符，若 `$PREFIX/lib/node` 里有这个包，就照 require 的解析给出它；项目里的同名包仍然优先，别的找不到的照样 `ERR_MODULE_NOT_FOUND`。这是与原生 Node 有意的一处不同，只在原本要报错时生效。
 
-**取不到时**（离线、registry 不可达、版本不存在）：lightningcss 的加载器会吞掉加载错误、改报“找不到 .node 文件”，所以替身照样加载，等到调用时才抛出原因：哪个包、哪个版本没有 wasm32 的构建、npm 的报错原文，以及手工的办法（要加的 `overrides`，删掉 node_modules 与 lockfile 后重装）。命令类的替身打印同样的说明后以 1 退出。
+**取不到时**（离线、registry 不可达、版本不存在）：说明里有哪个包、哪个版本没有 wasm32 的构建、npm 的报错原文，以及手工的办法（要加的 `overrides`，删掉 node_modules 与 lockfile 后重装）。lightningcss 的加载器会吞掉加载错误、改报“找不到 .node 文件”，所以它的替身照样加载，等到调用时才抛出；命令类的替身（tsc、esbuild）打印说明后以 1 退出，esbuild 的 JS API 把它的标准错误原样给用户，随后报自己的错；Rollup 的替身在加载时抛出，原来的错误作为 `cause`。Vite 7 先加载 Rollup，所以离线构建先看到 Rollup 的说明。
 
-**同类的包**（box 里实测，Node 宿主经直连后端连真实 registry）：
+**esbuild-wasm 的一个毛病**：它的 `bin/esbuild` 把写 fd 1、2 的 `fs.writeSync` 改成经 `process.stdout`/`stderr` 写；标准输出是文件（重定向，或 `box.run` 的输出）时 Node 为它建的流本身用 `fs.writeSync` 写，流若在改之后才建，就自己调自己，原生 Node 里也一样（`esbuild-wasm --version > 文件` 14 秒后什么也没写、退出码 0）。替身在跑它之前先建好这两个流。
+
+**同类的包**（box 里实测，Node 宿主经直连后端连真实 registry，11-17 复查）：
 
 | 包 | 现状 | 办法 | 工作量 |
 |---|---|---|---|
-| rolldown、oxc、Tailwind 4 的 oxide | 有 napi-rs 的 `*-wasm32-wasi` 包，npm 自动选中，可用 | 不用做 | — |
+| rolldown、oxc、Tailwind 4 的 oxide | 有 napi-rs 的 `*-wasm32-wasi` 包，npm 自动选中，可用（Tailwind 4.3 的命令行与 `@tailwindcss/vite`） | 不用做 | — |
 | lightningcss | 没有 wasm32 平台包，有 lightningcss-wasm | 替身（已做） | — |
 | TypeScript 7 | Go 的原生二进制，没有 Wasm 版 | 替身跑 TypeScript 6.0（已做） | — |
-| esbuild（Vite ≤ 7、tsx、tsup） | `npm install` 失败在 postinstall：`Unsupported platform: linux wasm32 LE`；它在识别平台时就抛错，没有可替的包名 | 手工：`"overrides": { "esbuild": "npm:esbuild-wasm@<同版本>" }`（验证过）。自动的办法：镜像的环境里设 `ESBUILD_BINARY_PATH` 指向一个替身脚本，安装时 esbuild 就改用它；脚本从 `--service=<版本>` 参数或项目里 esbuild 的版本取得版本，装同版本的 esbuild-wasm 后转交给它的 `bin/esbuild`（`ESBUILD_BINARY_PATH=esbuild-wasm/bin/esbuild` 实测可用）。只对读 profile 的 shell 起的进程有效 | 约 0.02 份 |
-| Rollup 原生绑定（Vite ≤ 7） | 不认识的平台直接抛错并建议 `@rollup/wasm-node` | 手工：`"overrides": { "rollup": "npm:@rollup/wasm-node@^4" }`；Vite 7 加上它与 esbuild 的 override 后构建与开发服务器都通过（验证过）。对直接依赖 npm 报 EOVERRIDE，那时直接依赖 `@rollup/wasm-node` | 自动替身可做（平台包名 `@rollup/rollup-linux-wasm32-*` 不会被请求：它先抛错），不值 |
-| SWC（`@vitejs/plugin-react-swc`） | `@swc/core` 没有 wasm32-wasi 包，加载失败；`@swc/wasm` 的 API 不同（没有原生绑定的那套函数） | 用 `@vitejs/plugin-react`（模板默认的就是它） | 适配层约 0.05 份，不建议 |
-| sass-embedded | 装上的是它为未知平台准备的纯 JS 包，那个包不支持嵌入模式，编译失败 | 装 `sass`（纯 JS，Vite 两者都认，可用） | — |
-| oxlint | 只发原生二进制 | 用 ESLint（可用） | 要自己编 wasm32-wasi 的 napi 包，不在本项目范围 |
+| esbuild（Vite 5–7、tsx、tsup） | 没有 wasm32 的包，安装脚本与 JS API 识别平台时就抛错 | 替身（已做）：`npm install` 照常，命令行、JS API、tsx、tsup、Vite 5、6、7 的开发服务器与构建都可用 | — |
+| Rollup 4 的原生绑定（Vite 5–7、tsup） | `dist/native.js` 对不认识的平台直接抛错并建议 `@rollup/wasm-node` | 替身（已做） | — |
+| SWC（`@vitejs/plugin-react-swc`） | `@swc/core` 1.16 的加载器认 `@swc/core-wasm32-wasi`，但 npm 上没有这个包；`@swc/wasm` 的 API 不同（没有原生绑定的那套函数） | 用 `@vitejs/plugin-react`（模板默认的就是它） | 适配层约 0.05 份，不建议 |
+| sass-embedded | 装上的是它为未知平台准备的纯 JS 包，那个包不支持嵌入模式，编译失败（`sass --embedded is unavailable in pure JS mode`） | 装 `sass`（纯 JS，Vite 两者都认，可用） | — |
+| oxlint | 1.94 仍只发原生二进制 | 用 ESLint（可用） | 要自己编 wasm32-wasi 的 napi 包，不在本项目范围 |
+| Tailwind 3、PostCSS、autoprefixer、postcss-cli | 纯 JavaScript，可用 | 不用做 | — |
 
-**测试**：`tests/integration/nodejs-frontend.test.ts`（替身从 box 里的 registry 安装：构建、第二次走缓存、离线时的报错与 overrides 的写法、oxlint 的说明、没有 package.json 的目录里 npm 照常装在本目录且不动 `/usr/lib/node`），`nodejs.test.ts`（全局文件夹里的包被 import 与 import.meta.resolve 找到，项目里的同名包优先）。
+**测试**：`tests/integration/nodejs-frontend.test.ts`（替身从 box 里的 registry 安装：构建、第二次走缓存、离线时的报错与 overrides 的写法、oxlint 的说明、没有 package.json 的目录里 npm 照常装在本目录且不动 `/usr/lib/node`；Vite 7 的 react-ts 模板构建与原生 Node 按 overrides 换上 Wasm 版后的产物逐字节相同、开发服务器里 esbuild 转换 TypeScript 并预打包依赖，tsx、tsup，`npm install esbuild` 跑安装脚本后命令行的输出到文件与管道、从别的目录运行，变量的默认值与进程自己的值，离线时 esbuild 与 Rollup 的说明），`nodejs.test.ts`（全局文件夹里的包被 import 与 import.meta.resolve 找到，项目里的同名包优先）。夹具 `vite7-react-ts`、`tsx-tsup`、`standins-bundlers`（box 里的 registry 提供的 esbuild-wasm、@rollup/wasm-node 与 esbuild 本身）。
 
 ### 前端模板
 
@@ -678,11 +690,12 @@ create-vite 9.3.4 的模板在 box 里照官方文档用（数字是 Vite 8.3.8 
 - **Node 宿主**（`tests/integration/nodejs-frontend.test.ts`，react-ts、vue-ts、svelte-ts 三个模板的夹具，从演示镜像启动；这台 4 核容器与别的任务共用）：`npm run build`（含类型检查，替身从 box 里的 registry 装）react-ts 9.0–10.9 秒、vue-ts 9.7 秒、svelte-ts 加 `npm run check` 14.1 秒，产物与原生 Node 用同样的 Wasm 绑定（rolldown、lightningcss-wasm）构建的逐字节相同；开发服务器就绪 2.1–2.7 秒（svelte 5.6 秒，首次预打包依赖），改组件后 26–80 ms HMR 的 WebSocket 收到 `js-update`（组件接受自己的更新，不整页重载）；`vite preview` 能取到页面和资源；`npx vitest run` forks 5.2–5.4 秒、threads 4.5 秒（含 npx 启动）。
 - **Chromium**（浏览器步骤 `65-vite-react`）：react-ts 的 `npm run dev` 2.6–2.7 秒就绪，Portal 里点两次计数器，改 `App.tsx` 后 75–78 ms Fast Refresh 原地更新，计数仍是 2、页面没有重载；`npm run build`（`tsc -b` 与 CSS 压缩，替身从 box 里的 registry 装）8.1 秒。
 - **工作站对真实 registry**（`tests/e2e/demo-smoke.mjs`，无头 Chromium、经 Wisp 网关）：七个模板的创建、安装、构建都通过；react-ts、vue-ts、svelte-ts 的开发服务器在演示页的预览里显示、热更新、停止后 Portal 消失、`npm run preview`；React ESLint 变体的 lint、svelte-check 通过；vitest 的 node、happy-dom、jsdom 三种环境都通过。普通模式与 frame 模式共 72 项检查全部通过；create-vite 加安装 3–14 秒（模板依赖多少不一），`npm run build` 1.2–4.6 秒（第一次另要装替身），开发服务器 1.0–1.8 秒就绪，热更新 81–103 ms。中继：演示页配了不是 localhost 的中继域名时，终端里启动的 Vite 经分享的公网 URL 返回 200，访客页面里 HMR 的 WebSocket 连上。
+- **Vite 5–7、tsx、tsup**（esbuild 与 Rollup 4 的替身，见上节）：工作站对真实 registry（`demo-smoke.mjs` 的 `bundlers()`，Chromium）：create-vite 7.1.3 的 react-ts（Vite 7.3.8、esbuild 0.28.2、Rollup 4.68.4）创建加安装 23–34 秒（esbuild 的安装脚本里装好 esbuild-wasm），`npm run build` 5.1–5.4 秒（第一次另装 @rollup/wasm-node），开发服务器 0.7–0.8 秒就绪，预览里点计数器后改 `App.tsx`，92–118 ms 原地更新、计数仍是 1；vue-ts 安装 5–11 秒、构建 2.9–3.5 秒、开发服务器 0.9 秒、热更新 75–88 ms；Vite 5 的 vue-ts（esbuild 0.21.5）安装 9.5–10.1 秒、构建 3.0–3.3 秒；`npm install -D esbuild tsx tsup typescript` 后 `npx esbuild` 的版本与打包 1.2–1.6 秒、`npx tsx` 0.9–1.3 秒、tsup 打 ESM 与 CJS 0.8–1.0 秒。普通模式与 frame 模式共 90 项检查全部通过（新增的 18 项只在普通模式）。Node 宿主对真实 registry（直连后端）：Vite 7 react-ts 安装 27 秒、构建 6–8 秒、开发服务器 2.2 秒；Vite 5.4.21 与 6.4.6（esbuild 0.25.12）的 vue-ts 构建 6 秒、开发服务器 1.9–2.2 秒；`npm i -g tsx` 后的 `tsx`（npm 不跑全局安装的脚本，靠运行时的变量）、`npm i -g --allow-scripts=esbuild esbuild` 后的 `esbuild`、空目录里的 `npx esbuild@0.27.0` 都可用。集成测试（box 里的 registry）：Vite 7 构建 8.4–12.4 秒（含装两个替身），开发服务器 1.6–2.2 秒。
 - **终端里的开发体验**（Node 宿主的终端会话与演示页）：Vite 的颜色输出与清屏、`h`/`r`/`q` 加回车的快捷键、Ctrl-C 停止并释放端口（27 ms 回到提示符）、再次启动都正常；在 box 里用 vim、`sed -i`、先写临时文件再 `mv` 覆盖、追加写入改文件，都在 50–150 ms 内触发热更新；`npm install` 在终端上有 npm 的进度动画和结尾的统计。启动时原来主线程和每个 Wasm 线程各打一行 “WASI is an experimental feature”：napi-rs 的 Wasm 平台包（`*-wasm32-wasi`，在 box 里它们就是别处的原生插件）加载 `node:wasi` 时不再警告，用户代码自己加载的照旧警告。
 
 为这些查出、已修的运行时缺口：`import.meta.resolve` 一调就挂住（用了 Node 26 以前的 `resolveSync` 签名，改为照 module_wrap.cc 用 lib 注册的初始化函数）；`new Function('p', 'return import(p)')` 里的 `import()` 落到宿主的加载器（TypeScript 编出的 CommonJS 保留动态 import 的写法，svelte-check 读配置就用它）：全局的 `Function` 换成先改写 `import()` 的版本；CommonJS 的导出名没认出 Rollup 与 Babel 的 `Object.keys(x).forEach(… exports[k] = x[k] …)` 再导出（`import { computed } from 'vue'` 因此失败）；`process.execve` 拿掉（JS 程序换不了自己，TypeScript 7 的启动器于是改用 spawn，也不再白打它的实验特性警告）；同一线程里两端之间带 SharedArrayBuffer 的消息绕宿主走、`receiveMessageOnPort` 当即取不到（sync-message-port 因此报错），现在直接交给对端；worker 线程里起的子进程退出时从不报告（信号都交给主线程），现在 worker 线程有子进程时每轮最多等 20 ms、查一次 `wait4(WNOHANG)`；宿主的 `structuredClone` 没绑定全局对象，Chromium 里换了接收者就抛 Illegal invocation；没有 ICU 与 vm 的 `this`（jsdom，见上文 vitest 一条）。
 
-**限制**：oxlint、SWC、sass-embedded 见上；esbuild 与 Vite ≤ 7 要手工 overrides；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；history 模式的前端路由在 Portal 的路径前缀下不匹配，见“Portal”一节末尾。
+**限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在 Portal 的路径前缀下不匹配，见“Portal”一节末尾。
 
 ### 缺口、办法与估算
 
@@ -717,4 +730,4 @@ create-vite 9.3.4 的模板在 box 里照官方文档用（数字是 Vite 8.3.8 
 
 ### 建议
 
-照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、Brotli、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完；之后一轮补了 Zstandard、TLS 会话复用、dgram 与 `dns.resolve*`。Vite 8 与 create-vite 的 React、Vue、Svelte、vanilla 模板照文档能用（开发、热更新、构建与类型检查、预览、ESLint、vitest；打包器 rolldown 发 napi-rs 的 Wasm 绑定，经 `node:wasi`），没有 wasm32 构建的原生依赖由镜像的替身代劳。下一步按价值排序：esbuild 的替身（Vite ≤ 7、tsx、tsup 不用手工 overrides；它们现在要换成 esbuild-wasm、@rollup/wasm-node）、HTTP/2、出站 UDP（先定网关的 UDP 策略）。Next 这类依赖 SWC 原生二进制的工具，要等它们发 wasm32-wasi 的 napi 包。
+照这条路继续。用不改的 Node `lib/` 加自己的绑定，现在跑得动 npm（含从 registry 安装）、Express、tsc、`fetch`、ES 模块、Portal 上的 HTTP 服务器，以及 worker 池（piscina、tinypool）、同步调用 worker 的库（synckit）、prettier、terser、Rollup 和 esbuild 的 Wasm 版；CPU 速度与原生相同，Node 自己的测试在所测 18 个领域通过约 80%。TLS/https 与 crypto、Brotli、把 box 放进独立的源（跑不可信 JS 的前提）已在同一轮做完；之后一轮补了 Zstandard、TLS 会话复用、dgram 与 `dns.resolve*`。Vite 8 与 create-vite 的 React、Vue、Svelte、vanilla 模板照文档能用（开发、热更新、构建与类型检查、预览、ESLint、vitest；打包器 rolldown 发 napi-rs 的 Wasm 绑定，经 `node:wasi`），没有 wasm32 构建的原生依赖由镜像的替身代劳（含 esbuild 与 Rollup 4：Vite 5–7、tsx、tsup 也照文档能用）。下一步按价值排序：HTTP/2、出站 UDP（先定网关的 UDP 策略）。Next 这类依赖 SWC 原生二进制的工具，要等它们发 wasm32-wasi 的 napi 包。

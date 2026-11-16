@@ -1,0 +1,11 @@
+{
+  "name": "standins-bundlers",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@rollup/wasm-node": "4.68.4",
+    "@types/estree": "1.0.10",
+    "esbuild": "0.28.2",
+    "esbuild-wasm": "0.28.2"
+  }
+}

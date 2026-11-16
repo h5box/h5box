@@ -3,10 +3,12 @@
 // tools/nodejs/fetch-fixtures.mjs), in a box booted from the demo's image:
 // the dev server and the framework's hot update of a component, `npm run
 // build` as the template has it (its type check included) against native
-// Node's build, `vite preview`, vitest. The native packages that publish no
-// wasm32 build are replaced by the image's stand-ins (src/nodejs/standins.cjs),
-// which install what they need from a registry in the box: no internet.
-// Skips itself without the Node.js runtime, npm, BusyBox or the fixtures.
+// Node's build, `vite preview`, vitest. Then what runs esbuild and Rollup 4:
+// create-vite 7's react-ts template (Vite 7), tsx, tsup, esbuild itself. The
+// native packages that publish no wasm32 build are replaced by the image's
+// stand-ins (src/nodejs/standins.cjs), which install what they need from a
+// registry in the box: no internet. Skips itself without the Node.js runtime,
+// npm, BusyBox or the fixtures.
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -53,6 +55,101 @@ function hostTree(dir: string): Map<string, string> {
   return out;
 }
 
+/**
+ * A box booted from the demo's image with `fixture` in APP, and a registry in the box that serves the packages
+ * of fixture `packages`, which the stand-ins install.
+ */
+async function bootApp(fixture: string, packages: string): Promise<{ box: H5Box; kernel: Kernel }> {
+  const { box, kernel } = bootH5Box({ jsExecutables: true });
+  await mountImage(kernel, await rootfsImage());
+  installTree(kernel, fixture, APP);
+  kernel.mkdirp('/srv/registry');
+  for (const p of packedFixture(packages)!) {
+    const base = `/srv/registry/${basename(p.tgz, '.tgz')}`;
+    kernel.writeFile(`${base}.tgz`, new Uint8Array(readFileSync(p.tgz)), 0o644);
+    kernel.writeFile(`${base}.json`, new Uint8Array(readFileSync(p.json)), 0o644);
+  }
+  kernel.writeFile('/srv/registry.cjs', REGISTRY, 0o644);
+  await kernel.spawn({ path: '/usr/bin/node', argv: ['node', '/srv/registry.cjs', '/srv/registry', String(REGISTRY_PORT)], env: ENV, cwd: '/srv' });
+  for (let i = 0; i < 400 && !(await box.exists('/srv/registry/ready')); i++) await new Promise((r) => setTimeout(r, 25));
+  return { box, kernel };
+}
+
+/** Commands, servers and requests in the app of the box that `current` gives. */
+function appTools(current: () => { box: H5Box; kernel: Kernel }) {
+  /** Runs a shell script in the app; resolves with its exit code and output. */
+  const sh = async (script: string, env: Record<string, string> = {}) => {
+    const { kernel } = current();
+    let out = '';
+    const proc = await kernel.spawn({
+      path: '/bin/sh',
+      argv: ['sh', '-c', script],
+      env: { ...ENV, ...env },
+      cwd: APP,
+      stdout: (d) => (out += decoder.decode(d)),
+      stderr: (d) => (out += decoder.decode(d)),
+    });
+    const status = await kernel.waitExit(proc);
+    return { code: status >> 8, out };
+  };
+  /** Starts a server in the app; resolves once its output matches `ready`. */
+  const serve = async (script: string, ready: RegExp) => {
+    const { kernel } = current();
+    let out = '';
+    let exited: number | null = null;
+    const proc = await kernel.spawn({
+      path: '/bin/sh',
+      argv: ['sh', '-c', `exec ${script}`],
+      env: ENV,
+      cwd: APP,
+      stdout: (d) => (out += decoder.decode(d)),
+      stderr: (d) => (out += decoder.decode(d)),
+    });
+    const exit = kernel.waitExit(proc).then((s) => (exited = s));
+    const t0 = Date.now();
+    while (!ready.test(out) && exited === null && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 25));
+    assert.match(out, ready, out);
+    return {
+      ms: Date.now() - t0,
+      output: () => out,
+      stop: async () => {
+        if (exited === null) kernel.sendSignal(proc, 15);
+        await exit;
+      },
+    };
+  };
+  const get = async (port: number, path: string) => {
+    const r = await current().box.fetch(port, { path });
+    return { status: r.status, text: decoder.decode(r.body) };
+  };
+  /** The files under `dir` in the box, by path relative to it, base64. */
+  const boxTree = async (dir: string): Promise<Map<string, string>> => {
+    const { box, kernel } = current();
+    const out = new Map<string, string>();
+    const walk = async (d: string) => {
+      for (const entry of await box.readDirectory(d)) {
+        const p = `${d}/${entry.name}`;
+        if (entry.type === 'directory') await walk(p);
+        else out.set(relative(dir, p), Buffer.from(await kernel.readFile(p)).toString('base64'));
+      }
+    };
+    await walk(dir);
+    return out;
+  };
+  return { sh, serve, get, boxTree };
+}
+
+/** A copy of `fixture` on this machine with the packages `links` names replaced by links to other directories. */
+function nativeCopy(fixture: string, links: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'h5box-fe-'));
+  cpSync(fixture, dir, { recursive: true, verbatimSymlinks: true });
+  for (const [name, target] of Object.entries(links)) {
+    rmSync(join(dir, 'node_modules', name), { recursive: true });
+    symlinkSync(target, join(dir, 'node_modules', name));
+  }
+  return dir;
+}
+
 for (const fw of FRAMEWORKS) {
   const fixture = fixtureDir(`vite-${fw.template}`);
   const skip = missing || (!fixture && `needs the vite-${fw.template} fixture (node tools/nodejs/fetch-fixtures.mjs vite-${fw.template})`);
@@ -60,65 +157,9 @@ for (const fw of FRAMEWORKS) {
   describe(`Vite's ${fw.template} template in the box`, { skip }, () => {
     let box: H5Box;
     let kernel: Kernel;
-    before(async () => {
-      ({ box, kernel } = bootH5Box({ jsExecutables: true }));
-      await mountImage(kernel, await rootfsImage());
-      installTree(kernel, fixture!, APP);
-      kernel.mkdirp('/srv/registry');
-      for (const p of packedFixture('standins')!) {
-        const base = `/srv/registry/${basename(p.tgz, '.tgz')}`;
-        kernel.writeFile(`${base}.tgz`, new Uint8Array(readFileSync(p.tgz)), 0o644);
-        kernel.writeFile(`${base}.json`, new Uint8Array(readFileSync(p.json)), 0o644);
-      }
-      kernel.writeFile('/srv/registry.cjs', REGISTRY, 0o644);
-      await kernel.spawn({ path: '/usr/bin/node', argv: ['node', '/srv/registry.cjs', '/srv/registry', String(REGISTRY_PORT)], env: ENV, cwd: '/srv' });
-      for (let i = 0; i < 400 && !(await box.exists('/srv/registry/ready')); i++) await new Promise((r) => setTimeout(r, 25));
-    });
+    before(async () => ({ box, kernel } = await bootApp(fixture!, 'standins')));
     after(() => kernel?.stop());
-
-    /** Runs a shell script in the app; resolves with its exit code and output. */
-    const sh = async (script: string, env: Record<string, string> = {}) => {
-      let out = '';
-      const proc = await kernel.spawn({
-        path: '/bin/sh',
-        argv: ['sh', '-c', script],
-        env: { ...ENV, ...env },
-        cwd: APP,
-        stdout: (d) => (out += decoder.decode(d)),
-        stderr: (d) => (out += decoder.decode(d)),
-      });
-      const status = await kernel.waitExit(proc);
-      return { code: status >> 8, out };
-    };
-    /** Starts a server in the app; resolves once its output matches `ready`. */
-    const serve = async (script: string, ready: RegExp) => {
-      let out = '';
-      let exited: number | null = null;
-      const proc = await kernel.spawn({
-        path: '/bin/sh',
-        argv: ['sh', '-c', `exec ${script}`],
-        env: ENV,
-        cwd: APP,
-        stdout: (d) => (out += decoder.decode(d)),
-        stderr: (d) => (out += decoder.decode(d)),
-      });
-      const exit = kernel.waitExit(proc).then((s) => (exited = s));
-      const t0 = Date.now();
-      while (!ready.test(out) && exited === null && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 25));
-      assert.match(out, ready, out);
-      return {
-        ms: Date.now() - t0,
-        output: () => out,
-        stop: async () => {
-          if (exited === null) kernel.sendSignal(proc, 15);
-          await exit;
-        },
-      };
-    };
-    const get = async (port: number, path: string) => {
-      const r = await box.fetch(port, { path });
-      return { status: r.status, text: decoder.decode(r.body) };
-    };
+    const { sh, serve, get, boxTree } = appTools(() => ({ box, kernel }));
 
     it('builds as the template says (type check included) and as native Node does, the project untouched', async () => {
       const before = { pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') };
@@ -258,19 +299,111 @@ for (const fw of FRAMEWORKS) {
         assert.match(offline.out, /"overrides": \{ "lightningcss": "npm:lightningcss-wasm@1\.33\.0" \}/);
       });
     }
-
-    /** The files under `dir` in the box, by path relative to it, base64. */
-    async function boxTree(dir: string): Promise<Map<string, string>> {
-      const out = new Map<string, string>();
-      const walk = async (d: string) => {
-        for (const entry of await box.readDirectory(d)) {
-          const p = `${d}/${entry.name}`;
-          if (entry.type === 'directory') await walk(p);
-          else out.set(relative(dir, p), Buffer.from(await kernel.readFile(p)).toString('base64'));
-        }
-      };
-      await walk(dir);
-      return out;
-    }
   });
 }
+
+// esbuild and Rollup 4 publish native builds only: esbuild runs the executable ESBUILD_BINARY_PATH names (the image
+// sets it for every Node process), Rollup's dist/native.js throws on wasm32 (the runtime gives it the stand-in's
+// exports). The stand-ins run esbuild-wasm and @rollup/wasm-node of the project's versions, from the box's registry.
+const bundlerFixtures = ['vite7-react-ts', 'tsx-tsup', 'standins-bundlers'];
+const TOOLS = '/root/tools';
+const OFFLINE = { XDG_CACHE_HOME: '/tmp/empty-cache', npm_config_registry: 'http://localhost:9/', npm_config_fetch_retries: '0' };
+
+describe('esbuild and Rollup 4 in the box: Vite 7, tsx, tsup, esbuild', {
+  skip: missing || (!bundlerFixtures.every(fixtureDir) && `needs the fixtures ${bundlerFixtures.join(', ')} (node tools/nodejs/fetch-fixtures.mjs)`),
+}, () => {
+  let box: H5Box;
+  let kernel: Kernel;
+  before(async () => {
+    ({ box, kernel } = await bootApp(fixtureDir('vite7-react-ts')!, 'standins-bundlers'));
+    installTree(kernel, fixtureDir('tsx-tsup')!, TOOLS);
+  });
+  after(() => kernel?.stop());
+  const { sh, serve, get, boxTree } = appTools(() => ({ box, kernel }));
+
+  it("builds Vite 7's react-ts template as the template says, and as native Node with the overrides does", async () => {
+    const before = { pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') };
+    const t0 = Date.now();
+    const b = await sh('npm run build');
+    assert.equal(b.code, 0, b.out);
+    console.log(`  npm run build: ${Date.now() - t0} ms in the box (stand-ins installed from the registry)`);
+    assert.match(b.out, /esbuild publishes no build for linux-wasm32 \(this box\); installing esbuild-wasm@0\.28\.2 in its place/);
+    assert.match(b.out, /rollup publishes no build for linux-wasm32 \(this box\); installing @rollup\/wasm-node@4\.68\.4 in its place/);
+    assert.deepEqual({ pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') }, before);
+
+    // Native Node with the WebAssembly builds where the overrides in the messages would put them.
+    const packages = join(fixtureDir('standins-bundlers')!, 'node_modules');
+    const native = nativeCopy(fixtureDir('vite7-react-ts')!, { esbuild: join(packages, 'esbuild-wasm'), rollup: join(packages, '@rollup/wasm-node') });
+    try {
+      const n = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { cwd: native, encoding: 'utf8', timeout: 120000 });
+      assert.equal(n.status, 0, n.stdout + n.stderr);
+      const nativeFiles = hostTree(join(native, 'dist'));
+      const boxFiles = await boxTree(`${APP}/dist`);
+      assert.deepEqual([...boxFiles.keys()].sort(), [...nativeFiles.keys()].sort());
+      for (const [path, data] of nativeFiles) assert.equal(boxFiles.get(path), data, `dist/${path} differs`);
+      assert.ok([...boxFiles.keys()].some((p) => /^assets\/index-[\w-]+\.js$/.test(p)));
+    } finally {
+      rmSync(native, { recursive: true, force: true });
+    }
+
+    const again = await sh('npm run build');
+    assert.equal(again.code, 0, again.out);
+    assert.doesNotMatch(again.out, /installing/);
+  });
+
+  it("runs Vite 7's dev server: esbuild transforms the TypeScript and pre-bundles the dependencies", async () => {
+    const dev = await serve('node node_modules/vite/bin/vite.js --port 5173', /ready in/);
+    console.log(`  dev server ready in ${dev.ms} ms`);
+    try {
+      const main = await get(5173, '/src/main.tsx');
+      assert.equal(main.status, 200);
+      assert.match(main.text, /createRoot\(document\.getElementById\("root"\)\)\.render\(/);
+      const react = /from "(\/node_modules\/\.vite\/deps\/react\.js\?v=\w+)"/.exec(main.text)?.[1];
+      assert.ok(react, main.text);
+      const dep = await get(5173, react);
+      assert.equal(dep.status, 200);
+      assert.match(dep.text, /require_react/);
+    } finally {
+      await dev.stop();
+    }
+  });
+
+  it('runs tsx and tsup', async () => {
+    await box.writeFile(`${TOOLS}/src/index.ts`, 'export const add = (a: number, b: number): number => a + b;\n');
+    await box.writeFile(`${TOOLS}/main.ts`, "import { add } from './src/index.ts';\nconst label: string = 'tsx';\nconsole.log(label, add(2, 3));\n");
+    const tsx = await sh(`cd ${TOOLS} && npx tsx main.ts`);
+    assert.equal(tsx.code, 0, tsx.out);
+    assert.match(tsx.out, /^tsx 5$/m);
+    const tsup = await sh(`cd ${TOOLS} && npx tsup src/index.ts --format esm,cjs && node -p "require('./dist/index.js').add(1, 2)" && cat dist/index.mjs`);
+    assert.equal(tsup.code, 0, tsup.out);
+    assert.match(tsup.out, /CJS ⚡️ Build success[^]*^3$/m);
+    assert.match(tsup.out, /export \{\s*add\s*\}/);
+  });
+
+  it('installs esbuild with its install script and runs its command line', async () => {
+    const env = await sh('node -p process.env.ESBUILD_BINARY_PATH; ESBUILD_BINARY_PATH=/opt/esbuild node -p process.env.ESBUILD_BINARY_PATH');
+    assert.equal(env.out, '/usr/lib/h5box/bin/esbuild\n/opt/esbuild\n');
+    const r = await sh('mkdir -p /tmp/esb && cd /tmp/esb && npm init -y >/dev/null && npm install esbuild@0.28.2 --no-audit --no-fund --loglevel=error && cat node_modules/esbuild/bin/esbuild');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /execFileSync\("\/usr\/lib\/h5box\/bin\/esbuild"/);
+    // To a file as well as to a pipe: esbuild-wasm writes its output through Node's stream for the file. Then
+    // from elsewhere: the version is that of the esbuild that runs the stand-in, as for a global one.
+    const cli = await sh("cd /tmp/esb && npx esbuild --version > version.txt && cat version.txt && echo 'let a: number = 1' | npx esbuild --loader=ts | cat && cd / && /tmp/esb/node_modules/.bin/esbuild --version");
+    assert.equal(cli.code, 0, cli.out);
+    assert.equal(cli.out, '0.28.2\nlet a = 1;\n0.28.2\n');
+  });
+
+  it('says why esbuild and Rollup cannot run when the stand-ins cannot be installed', async () => {
+    // Vite loads Rollup first.
+    const vite = await sh('node node_modules/vite/bin/vite.js build', OFFLINE);
+    assert.equal(vite.code, 1, vite.out);
+    assert.match(vite.out, /rollup 4\.68\.4 publishes no build for linux-wasm32 \(this box\), and @rollup\/wasm-node@4\.68\.4/);
+    assert.match(vite.out, /ECONNREFUSED/);
+    assert.match(vite.out, /"overrides": \{ "rollup": "npm:@rollup\/wasm-node@4\.68\.4" \}/);
+    // The JavaScript API: the stand-in's reason, then esbuild's own error.
+    const esbuild = await sh(`node -e "require('esbuild').transform('let a').catch((e) => { console.log(e.message); process.exit(1); })"`, OFFLINE);
+    assert.equal(esbuild.code, 1, esbuild.out);
+    assert.match(esbuild.out, /esbuild 0\.28\.2 publishes no build for linux-wasm32 \(this box\), and esbuild-wasm@0\.28\.2/);
+    assert.match(esbuild.out, /"overrides": \{ "esbuild": "npm:esbuild-wasm@0\.28\.2" \}/);
+  });
+});

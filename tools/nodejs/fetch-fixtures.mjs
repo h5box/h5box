@@ -14,10 +14,17 @@
 //   vite-react-ts, vite-vue-ts, vite-svelte-ts
 //         The projects of create-vite 9.3.4's react-ts (plus `npm install -D
 //         vitest`), vue-ts and svelte-ts templates.
-//   standins
+//   vite7-react-ts
+//         create-vite 7.1.3's react-ts template: Vite 7, which runs esbuild
+//         and Rollup 4 (native builds only, no wasm32 one).
+//   tsx-tsup
+//         tsx and tsup, which run esbuild (tsup Rollup too).
+//   standins, standins-bundlers
 //         What the box installs in place of native packages without a wasm32
-//         build (src/nodejs/standins.cjs): lightningcss-wasm, TypeScript 6.
-//         Tests serve them from a registry in the box.
+//         build (src/nodejs/standins.cjs): lightningcss-wasm, TypeScript 6;
+//         esbuild-wasm and @rollup/wasm-node of the versions the projects
+//         above have, and esbuild itself (its install script). Tests serve
+//         them from a registry in the box.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 
@@ -36,8 +43,8 @@ export const FIXTURES_DIR = path.join(root, 'node_modules/.cache/h5box-fixtures'
  * pack <spec>, copy <from> in, and name the project in index.html's title, as
  * create-vite does.
  */
-const createVite = (template) => ({
-  spec: 'create-vite@9.3.4',
+const createVite = (template, spec = 'create-vite@9.3.4') => ({
+  spec,
   from: `template-${template}`,
   rename: { _gitignore: '.gitignore', '_oxlintrc.json': '.oxlintrc.json' },
   title: 'app',
@@ -47,6 +54,7 @@ const TEMPLATES = {
   'vite-react-ts': createVite('react-ts'),
   'vite-vue-ts': createVite('vue-ts'),
   'vite-svelte-ts': createVite('svelte-ts'),
+  'vite7-react-ts': createVite('react-ts', 'create-vite@7.1.3'),
 };
 
 /** What a fixture is installed from: its stamp changes when any of it does. */
