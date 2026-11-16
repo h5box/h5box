@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { relay, shimPosition } from '../../src/portal/sw.ts';
+import { portalLocation, relay, shimPosition } from '../../src/portal/sw.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -62,5 +62,22 @@ describe('portal service worker: the shim in HTML documents', () => {
     await reader.cancel();
     await done;
     assert.equal(cancelled, true);
+  });
+});
+
+describe('portal service worker: redirects of the server in the box', () => {
+  const target = { box: 'b1', port: 8000, path: '/dir?x=1' };
+  const at = (location: string): string => portalLocation(location, target, 'https://site.test');
+
+  it('keeps a redirect to the server itself in the portal', () => {
+    assert.equal(at('/dir/'), 'https://site.test/__portal__/b1/8000/dir/');
+    assert.equal(at('login?next=%2F#top'), 'https://site.test/__portal__/b1/8000/login?next=%2F#top');
+    assert.equal(at('http://localhost:8000/a'), 'https://site.test/__portal__/b1/8000/a');
+  });
+
+  it('leaves a redirect elsewhere alone', () => {
+    assert.equal(at('https://example.com/a'), 'https://example.com/a');
+    assert.equal(at('http://localhost:9000/a'), 'http://localhost:9000/a');
+    assert.equal(at('http://[::1'), 'http://[::1');
   });
 });

@@ -282,6 +282,76 @@ async function bundlers(p, sh, report) {
   }
 }
 
+/**
+ * React Router in the preview (src/portal/routing.ts): create-vite's react-ts template with react-router-dom and
+ * two routes written for the root, no basename. The dev server's page shows the first route, a link switches to
+ * the second, and a reload of the preview comes back to it from the box. `errors`: the console's, see below.
+ */
+async function routing(p, sh, report, errors) {
+  const app = `import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
+export default function App() {
+  return (
+    <BrowserRouter>
+      <nav><Link id="to-about" to="/about">About</Link></nav>
+      <Routes>
+        <Route path="/" element={<h1 id="route">home</h1>} />
+        <Route path="/about" element={<h1 id="route">about</h1>} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+`;
+  let t0 = Date.now();
+  const created = await within(300000, sh(`rm -rf router && npm create --yes vite@latest router -- --template react-ts --no-interactive >/dev/null 2>&1; cd router && npm install --no-audit --no-fund --loglevel=error react-router-dom 2>&1 | tail -3 && ls node_modules/react-router-dom/package.json`), 'create').catch((err) => ({ code: -1, out: String(err) }));
+  report('react-ts with react-router-dom: npm create vite, npm install', created.code === 0, t0, `exit ${created.code}: ${created.out}`);
+  if (created.code !== 0) return;
+  await p.evaluate((text) => window.h5box.writeFile('/root/smoke/router/src/App.tsx', text), app);
+  t0 = Date.now();
+  const dev = await within(120000, p.evaluate(async () => {
+    window.routerOut = '';
+    const add = (d) => (window.routerOut += new TextDecoder().decode(d));
+    window.routerProc = window.h5box.run('/bin/sh', ['-c', 'exec npm run dev -- --port 5182'], { cwd: '/root/smoke/router', onStdout: add, onStderr: add });
+    for (let i = 0; i < 4000 && !/ready in/.test(window.routerOut); i++) await new Promise((r) => setTimeout(r, 25));
+    return window.routerOut;
+  }), 'router dev').catch(String);
+  report('react-router: npm run dev', /ready in/.test(dev), t0, dev);
+  /** The preview's frame once it shows `route` at `path` in a document it has not shown before. */
+  const shown = (route, path) =>
+    within(60000, (async () => {
+      for (;;) {
+        for (const f of p.frames()) {
+          const now = await f.evaluate(() => [document.getElementById('route')?.textContent, location.pathname, window.seenBySmoke]).catch(() => []);
+          if (now[0] === route && now[1] === path && !now[2]) return f;
+        }
+        await p.waitForTimeout(100);
+      }
+    })(), `the preview at ${path}`).catch(String);
+  t0 = Date.now();
+  const routes = await (async () => {
+    const home = await shown('home', '/');
+    if (typeof home !== 'object') return `first screen: ${home}`;
+    await home.evaluate(() => (window.seenBySmoke = true));
+    await home.click('#to-about');
+    await home.waitForFunction(() => document.getElementById('route')?.textContent === 'about' && location.pathname === '/about', null, { timeout: 10000 });
+    await home.evaluate(() => location.reload());
+    const again = await shown('about', '/about');
+    return typeof again === 'object' ? 'home, about, about after a reload' : `after the reload: ${again}`;
+  })().catch(String);
+  report('react-router: the preview matches "/", switches to "/about" and reloads there', routes === 'home, about, about after a reload', t0, routes);
+  t0 = Date.now();
+  const beforeStop = errors.length;
+  const stopped = await within(30000, p.evaluate(async () => {
+    await window.routerProc.kill();
+    await window.routerProc.exited;
+    for (let i = 0; i < 400 && document.querySelector('#portals a[data-port="5182"]'); i++) await new Promise((r) => setTimeout(r, 25));
+    return !document.querySelector('#portals a[data-port="5182"]');
+  }), 'router stop').catch(String);
+  report('react-router: the portal goes when the dev server stops', stopped === true, t0, stopped);
+  // As for the vanilla template below: Vite's client may ask the stopped server once (a 502).
+  await p.waitForTimeout(2000);
+  for (let i = errors.length - 1; i >= beforeStop; i--) if (/status of 502/.test(errors[i])) errors.splice(i, 1);
+}
+
 /** Runs the checks in one mode; resolves with the number that failed. */
 async function check(browser, mode) {
   let failed = 0;
@@ -406,6 +476,7 @@ async function check(browser, mode) {
   report('the portal goes when the dev server stops', stopped === true, t0, stopped);
   await p.waitForTimeout(2000);
   for (let i = errors.length - 1; i >= beforeStop; i--) if (/status of 502/.test(errors[i])) errors.splice(i, 1);
+  await routing(p, sh, report, errors);
   if (mode === 'page') {
     // lightningcss (Vite's CSS minifier) has no wasm32 build: the image's stand-in installs lightningcss-wasm.
     t0 = Date.now();

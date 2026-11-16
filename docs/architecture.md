@@ -116,13 +116,26 @@ npm run test:e2e
 
 **WebSocket**（`src/portal/websocket.ts`）。`BoxWebSocket` 在任意字节流上实现 RFC 6455 客户端和浏览器的 `WebSocket` 接口：握手（Sec-WebSocket-Key/Accept，SHA-1 用 `crypto.subtle`，子协议协商，拒绝未请求的扩展）、带掩码的帧、文本（严格 UTF-8）与二进制（`binaryType` blob/arraybuffer）、分片重组（中间可夹控制帧）、自动回 pong、关闭握手（关闭码与原因校验，服务器 5 秒不回应按 1006 处理）、`bufferedAmount`。不支持扩展（无压缩）。`box.webSocket(port, path, protocols, { headers })` 把它接在 `box.connect` 上。
 
-**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
+**WebSocket shim**（`src/portal/shim.ts`）。SW 看不到 WebSocket，所以它给经 Portal 导航得到的 HTML 文档（`mode: navigate` 且 `text/html`）在开头插入 `<script src="<SW 脚本自身>" data-h5box-portal="<box>/<端口>">`：放在 BOM、空白、注释和 doctype 之后，不改变文档模式；同一个脚本在页面里运行时不注册 SW，而是替换 `window.WebSocket`，并让前端路由在根上（见下文“前端路由”）。同源 URL（即 Portal 文档自己的服务器，含 `/__portal__/<box>/<端口>/…` 形式和相对路径）改走 box：shim 把一个 MessagePort 发给 SW，SW 找到拥有者后把端口转交，拥有者打开 `box.connect` 并把 `readable`/`writable` 转移给文档，之后 SW 不再参与；握手带 `Origin` 和 `document.cookie`。其他 URL 交给浏览器原生的 WebSocket，`instanceof WebSocket` 对两者都成立。文档在用连接期间持有一个 Web Lock（名字随请求交给拥有者，拥有者也去申请它）：WebSocket 关闭或文档消失（iframe 被移除、导航离开）时浏览器释放锁，拥有者随即关闭连接。MessagePort 的关闭和 `pagehide` 都不可靠（实测 Chromium 里被移除的 iframe 的连接不会因此关闭），所以用锁。CSP 头里有 nonce 时插入的脚本带上同一个 nonce。
 
 shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket）；不是 HTML 的入口（SVG、PDF、经 `fetch` 取回再写入的 HTML、`srcdoc`、`about:blank` 和 `document.write` 出来的文档）；CSP 既不允许本源脚本也没有 nonce 的页面；在 shim 运行前保存了 `WebSocket` 引用的代码不存在（shim 是文档的第一个脚本）。HttpOnly cookie 和服务器经 Portal 设置的 cookie 不会出现在握手里（SW 构造的响应不能设置 cookie，这是 Portal 原有的限制）。
 
-**前端路由**（history 模式，React Router、Vue Router）：Portal 文档的地址是 `/__portal__/<box>/<端口>/<路径>`，`location.pathname` 带着这个前缀，按 `/`、`/about` 写的路由表于是一条也不匹配（React Router 显示 404）。Vite 开发服务器对前缀下的任何路径都回 index.html（它的 SPA 回退），所以深链接本身能打开。实测（Chromium）：`history.pushState(null, '', '/about')` 让地址离开前缀，应用内导航照常；之后的 `location.reload()`、点链接、给 `location.href` 赋值、父页面调 `contentWindow.location.reload()` 都仍由 SW 送到 box（它按发起导航的文档认出 Portal），没有发起文档的导航（在顶层标签页里从浏览器界面刷新这样的地址）没验证，按 SW 的规则会落到演示页的服务器。两个办法：一是 Portal 文档第一个脚本（WebSocket 垫片）在应用运行前用 `history.replaceState` 去掉前缀，应用看到的路径与在根上一样；改动约十行，上面几种导航在 Chromium 里都验证过仍然到 box，但要先在 Firefox 与 WebKit 里确认 SW 同样认得出发起导航的文档（它们的 `FetchEvent.clientId` 对导航可能为空），顶层标签页里刷新去掉前缀的地址会打开演示页本身。二是每个 Portal 一个源（`<box>-<端口>.<域名>` 这样的子域，要通配的 DNS 与证书，SW 和页面在每个源上都要有），改动大，cookie 与存储也随之按 Portal 分开，与中继的分享相同；经中继分享的 URL 本来就在根上，路由在那里完全正常。现在两者都没做；项目可自行用 `base` 加路由的 `basename`。
+**前端路由**（`src/portal/routing.ts`）。history 模式的路由（React Router、Vue Router）按 `/`、`/about` 写路由表，Portal 文档的地址却带着 `/__portal__/<box>/<端口>` 前缀，一条也不匹配。所以 Portal 文档在 frame 里（预览，frame 模式下也是）时，第一个脚本在应用运行前用 `history.replaceState` 去掉前缀：应用看到的路径与在根上一样，不用配 `base`、`basename`。
 
-**测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium）。
+去掉前缀之后，SW 认不出不带前缀的导航属于哪个 Portal（实测三家，复现在 `tests/e2e/browser-quirks.mjs`）：Firefox、WebKit 导航的 `FetchEvent.clientId` 总是空的，`replacesClientId` 三家都没有；Chromium 给的是被替换的那个文档，不论导航由谁发起（同源父页面改 iframe 的地址、地址栏也一样）；referrer 去前缀后与宿主自己的地址无从区分。所以前缀由文档自己补回，SW 只认 URL 的前缀和带前缀的 referrer，不再按 clientId 认导航（顺带修掉 Chromium 里在顶层 Portal 标签页的地址栏输入宿主的 `/about` 会进 box 的问题）：
+
+- 文档在自己的 frame 里发起的跨文档导航（点链接、`location.href`、`location.reload()`、GET 与 POST 表单，含同源父页面用脚本对它的导航）：在 Navigation API 的 `navigate` 事件里取消，改去带前缀的地址（POST 按事件的 `formData` 重新提交，`enctype` 照原表单；重载先把当前条目改回带前缀再 `location.reload()`）。嵌入页面自己的链接、表单指向这个 frame 的（`sourceElement` 不在本文档里）不动，到宿主的服务器。
+- 打开到别处的链接（`target` 是别的窗口、Ctrl/Shift/Meta/中键、`download`）在点击的那一刻带上前缀；`window.open`、`Worker`、`SharedWorker` 的同源地址加前缀（Worker 的请求于是凭 referrer 认得出 Portal；WebKit 按 URL 在文档之间共用 Worker 脚本，两个 Portal 的 `/worker.js` 也会混用，见“浏览器差异”）。
+- 文档离开时（`beforeunload`）把自己的会话历史条目改回带前缀，后退、前进回到 box。不用 `pagehide`：WebKit 在因后退而离开时，`pagehide` 里的 `replaceState` 改不到那个条目。
+- SW 这边：子资源按发请求的客户端认（文档导航的 `resultingClientId`、Worker 脚本请求的 `resultingClientId`），再按带前缀的 referrer。客户端表另存一份在 Cache（`h5box-portal-clients`，60 秒后清掉已不在的客户端）：浏览器会停掉空闲的 SW，重启后内存里的表是空的，而去了前缀的文档没有别的东西说明自己属于哪个 Portal；重启后表读回来之前，不认识的客户端的请求等它读完（宿主自己的请求这时经 `fetch()` 转发）。Portal 交付的子资源加 `Cache-Control: no-store`（WebKit 的内存缓存按 URL 把前一个文档取过的资源直接给后一个文档，包括另一个 Portal 同路径的资源）。box 里的服务器回的 `Location`（`/login`、`/dir/` 这样的重定向，相对地址或 `http://localhost:<端口>/…`）改写成 Portal 的地址，否则重定向就出了 Portal。
+
+顶层标签页（演示页非 frame 模式下的 Portal 链接、Portal 文档里 `target=_blank` 的链接）**不去前缀**：从浏览器工具栏刷新、地址栏回车都不经过文档，SW 无从知道一个不带前缀的地址属于 box（实测：工具栏刷新请求的就是去了前缀的地址，Firefox、WebKit 的 clientId 为空，Chromium 的 clientId 与在这个标签页里打开宿主的 `/about` 时相同），去了前缀就会在刷新时打开宿主的页面。顶层里应用照旧看到前缀（同改动前），文档发起的导航仍补上前缀；要在根上，用 `box.share`（经中继的地址本来就在根上）或项目自己配 `base` 加 `basename`。没有 Navigation API 的浏览器不去前缀（实测的 Chromium 153、Firefox 155、WebKit 26.6 都有）。
+
+认不准、落到宿主的服务器的情况（不接管）：Portal 文档里同源的子 iframe（`<iframe src="/x">` 或相对地址：子 frame 的导航由浏览器发出，SW 只看到去了前缀的 referrer）；右键“在新标签页打开”、把链接拖出去；`target` 到别的窗口的表单；跨源的嵌入方（frame 模式）把预览导航到 frame 源上不带前缀的地址。另外：应用自己用 Navigation API 的 `intercept()` 做路由的，同源导航会先被这里取消、变成整页导航（主流路由用 History API，不受影响）；导航没有真正发生时（服务器回 204、下载、`beforeunload` 提示后留下；WebKit 的 `beforeunload` 先于 `navigate` 事件，被别的监听者取消的导航也算），文档的地址带着前缀，直到应用下一次 `pushState`；WebKit 里 POST 得到的文档上 `pushState` 出来的条目，在文档换掉后再后退到它时，WebKit 有时把它当跨文档导航（重新 POST 到不带前缀的地址）。
+
+**测试**：浏览器步骤 `tests/e2e/steps/42-portal-routing.mjs`（box 里两个 Python 写的单页应用服务器，任何路径回同一个页面，没有 Python 时跳过）：首屏按 `/` 匹配；`pushState` 后重载仍是应用、仍在该路由；点链接、`location.href`、后退、深链接、`target=_blank` 都到同一台服务器；每个文档的样式表、模块、`fetch`、Worker、`import()` 按绝对路径都到它自己的服务器；两个 Portal 同在 `/about` 不串；普通静态页的相对链接、服务器的目录重定向、GET 与 POST 表单；演示页自己的 `/about`（预览里演示页的链接、iframe、标签页）到演示页的服务器；顶层标签页保留前缀，点链接与刷新仍到 box；Chromium 里停掉 SW 后（DevTools 协议）去了前缀的文档仍认得出。`tests/e2e/demo-smoke.mjs` 的 `routing()`：create-vite 的 react-ts 模板加 `react-router-dom`，开发服务器在预览里首屏、切路由、重载后仍在该路由。
+
+**测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。
 
 ## 默认系统与持久化覆盖层
 
@@ -438,6 +451,10 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame |
 | 跨源隔离的页面里有跨源 iframe 时，Playwright 看不到 iframe 的 URL、进不去它；页面一导航（goto、reload）就等不到 load，之后的 `evaluate` 也没有回音。页面本身照常运行（页面自己发的心跳请求一直在） | Playwright 的 Firefox | frame 步骤不再依赖 Playwright 进 iframe：frame 的隔离和存储由 box 里的 JavaScript 可执行文件报告（原有），预览和 Portal 页面里的 WebSocket 垫片由 Portal 页面 postMessage 报告，重载换成同一上下文里先开新页面、再关旧页面（新页面启动时旧页面仍持有存储锁，与重载相同）；Playwright 进得去的浏览器照旧直接检查 frame 的文档 |
 | 新页面初始的 about:blank 也报 load | Playwright 的 Firefox | e2e 只数演示页的 load（检查 worker 脚本每次启动只下载一次时用） |
+| 导航的 `FetchEvent.clientId`：总是空的；Chromium 给的是被替换的文档（父页面、地址栏发起的也是），不是发起导航的文档；`replacesClientId` 三家都没有 | Firefox、WebKit；Chromium 另一种 | Portal 的 SW 只按 URL 的前缀和带前缀的 referrer 认导航；预览里去了前缀的文档自己把前缀补回（`portal/routing.ts`，见“Portal”一节的“前端路由”） |
+| 文档因后退而离开时，`pagehide` 里的 `history.replaceState` 改不到要离开的条目（文档自己导航离开时改得到） | WebKit | 改回带前缀的地址放在 `beforeunload` 里做，三家都生效 |
+| 内存缓存按 URL 把前一个文档取过的子资源给后一个文档，不经 SW：Worker 脚本的请求 SW 看不到，`resultingClientId` 认不出这个 Worker；另一个 Portal 同路径的资源也会拿来用 | WebKit | Portal 交付的子资源加 `Cache-Control: no-store`；Portal 文档的 Worker 用带前缀的地址启动，它的请求凭 referrer 认得出 Portal |
+| 两个 Worker 同时加载同一个脚本，后一个不受 SW 控制（它的请求直接到服务器） | WebKit | 不同 Portal 的 Worker 地址各带前缀，不再共用；同一个 Portal 里同时启动同一脚本的几个 Worker 仍会这样（缺口 7） |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
@@ -447,6 +464,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 4. **Firefox：frame 模式下的调用和终端输出慢**：frame 在另一个进程里，跨进程的 MessagePort 往返约 0.26 ms（Chromium 0.11 ms），`seq 1 50000` 的终端输出 4.2 s（页面里 1.4 s）。功能正常。
 5. **Node 运行时在 Firefox、WebKit 里的错误输出**：Node 的 lib 假定 V8 的 `err.stack` 以 “Name: message” 开头，还用 `Error.prepareStackTrace` 和 CallSite；JavaScriptCore 的 stack 只有帧，未捕获的错误只打出一串帧（如 `[call@ …]`），看不到消息；按调用栈认调用者的地方（napi-rs 的包加载 `node:wasi` 时不打实验特性警告）在这两个引擎里不生效，警告照打。与缺口 1 同源。
 6. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
+7. **WebKit：同一脚本同时启动的几个 Worker，只有第一个经过 SW**（上表）。Portal 文档里成批启动同一脚本的 Worker（Worker 池）时，后面几个的请求不经 Portal、直接到宿主的服务器。没有修：SW 看不到这些 Worker，页面里能做的只是让它们的地址各不相同（比如加查询串），那会改变应用看到的 `location` 与模块的身份，没做。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（子代理在旧基线上 6 遍里 3 遍，工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 
@@ -695,7 +713,7 @@ create-vite 9.3.4 的模板在 box 里照官方文档用（数字是 Vite 8.3.8 
 
 为这些查出、已修的运行时缺口：`import.meta.resolve` 一调就挂住（用了 Node 26 以前的 `resolveSync` 签名，改为照 module_wrap.cc 用 lib 注册的初始化函数）；`new Function('p', 'return import(p)')` 里的 `import()` 落到宿主的加载器（TypeScript 编出的 CommonJS 保留动态 import 的写法，svelte-check 读配置就用它）：全局的 `Function` 换成先改写 `import()` 的版本；CommonJS 的导出名没认出 Rollup 与 Babel 的 `Object.keys(x).forEach(… exports[k] = x[k] …)` 再导出（`import { computed } from 'vue'` 因此失败）；`process.execve` 拿掉（JS 程序换不了自己，TypeScript 7 的启动器于是改用 spawn，也不再白打它的实验特性警告）；同一线程里两端之间带 SharedArrayBuffer 的消息绕宿主走、`receiveMessageOnPort` 当即取不到（sync-message-port 因此报错），现在直接交给对端；worker 线程里起的子进程退出时从不报告（信号都交给主线程），现在 worker 线程有子进程时每轮最多等 20 ms、查一次 `wait4(WNOHANG)`；宿主的 `structuredClone` 没绑定全局对象，Chromium 里换了接收者就抛 Illegal invocation；没有 ICU 与 vm 的 `this`（jsdom，见上文 vitest 一条）。
 
-**限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在 Portal 的路径前缀下不匹配，见“Portal”一节末尾。
+**限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在预览里可用、在顶层标签页里仍带着 Portal 的前缀，见“Portal”一节的“前端路由”。
 
 ### 缺口、办法与估算
 

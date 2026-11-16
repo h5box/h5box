@@ -11,12 +11,14 @@
 // reading (an aborted fetch, a closed frame) closes the connection in the box.
 // Pages loaded through a portal (for example in an iframe) keep working when
 // they use absolute paths such as "/style.css": requests made by a portal
-// document are routed back to the same portal.
+// document (or its workers) are routed back to the same portal, and so are
+// navigations that a prefixed document starts (by their referrer). Any other
+// navigation without the prefix belongs to the site itself.
 //
-// WebSockets never reach a service worker. HTML documents served through a
-// portal therefore start with a script element that loads this same file as
-// a page script: it then installs a WebSocket replacement (shim.ts) that asks
-// this worker for a connection into the box.
+// HTML documents served through a portal start with a script element that
+// loads this same file as a page script. It installs a WebSocket replacement
+// (shim.ts), since WebSockets never reach a service worker, and keeps
+// front-end routes at the root (routing.ts).
 
 import {
   CONNECT_REQUEST,
@@ -29,6 +31,7 @@ import {
   type FetchReply,
   type OwnerQuery,
 } from './protocol.ts';
+import { installRouting } from './routing.ts';
 import { installWebSocketShim } from './shim.ts';
 
 /** How long the pages are given to say which of them owns a box. */
@@ -36,10 +39,17 @@ const OWNER_TIMEOUT_MS = 10000;
 const NOT_RUNNING = 'The box that serves this address is not running (is its page still open?).';
 /** Most bytes held back while looking for the place of the shim in a document. */
 const PROLOG_LIMIT = 16 * 1024;
+/** Cache that keeps the portal clients while the worker is stopped (browsers stop idle workers). */
+const CLIENTS_CACHE = 'h5box-portal-clients';
+/** A remembered client that is gone is forgotten after this long (a new one is not there yet). */
+const CLIENT_GRACE_MS = 60000;
 
-interface Target {
+interface Portal {
   box: string;
   port: number;
+}
+
+interface Target extends Portal {
   path: string;
 }
 
@@ -51,6 +61,29 @@ function parse(pathname: string, search: string): Target | null {
   const m = /^([^/]+)\/(\d+)(\/.*)?$/.exec(rest);
   if (!m) return null;
   return { box: m[1], port: Number(m[2]), path: (m[3] ?? '/') + search };
+}
+
+/** The portal of a "<box>/<port>" value (the shim's attribute, a remembered client). */
+function portalOf(value: string | null | undefined): Portal | null {
+  const m = /^([^/]+)\/(\d+)$/.exec(value ?? '');
+  return m ? { box: m[1], port: Number(m[2]) } : null;
+}
+
+/**
+ * A Location header of the box's server (which is "localhost:<port>" to
+ * itself) as the URL of the same place through the portal: otherwise a
+ * redirect to "/login" or "/dir/" leaves the portal.
+ */
+export function portalLocation(value: string, target: Target, origin: string): string {
+  const server = `http://localhost:${target.port}`;
+  let url: URL;
+  try {
+    url = new URL(value, server + target.path);
+  } catch {
+    return value;
+  }
+  if (url.origin !== server) return value;
+  return `${origin}${PORTAL_PREFIX}${target.box}/${target.port}${url.pathname}${url.search}${url.hash}`;
 }
 
 function failure(status: number, message: string): Response {
@@ -145,8 +178,45 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   const script = new URL(sw.location.href);
   const shimSrc = script.pathname + script.search;
 
-  /** Documents that were loaded through a portal, by client id. */
-  const portalClients = new Map<string, { box: string; port: number }>();
+  /** Documents loaded through a portal and the workers they started, by client id. */
+  const portalClients = new Map<string, Portal>();
+  const keyOf = (id: string): string => `${sw.location.origin}${PORTAL_PREFIX}.clients/${encodeURIComponent(id)}`;
+  const idOf = (key: Request): string => decodeURIComponent(key.url.slice(key.url.lastIndexOf('/') + 1));
+
+  // The clients are also kept in a cache: a document whose address lost its
+  // prefix (routing.ts) has nothing else that tells which portal it is in
+  // when this worker starts again. Until they are read, a request of a client
+  // this worker does not know waits for them.
+  let restored = false;
+  const restoring = (async () => {
+    try {
+      const cache = await sw.caches.open(CLIENTS_CACHE);
+      for (const key of await cache.keys()) {
+        const portal = portalOf((await (await cache.match(key))?.json())?.portal);
+        if (portal && !portalClients.has(idOf(key))) portalClients.set(idOf(key), portal);
+      }
+    } catch {
+      // No storage (private mode): the clients known from now on.
+    }
+    restored = true;
+  })();
+
+  async function remember(id: string, { box, port }: Portal): Promise<void> {
+    portalClients.set(id, { box, port });
+    try {
+      const cache = await sw.caches.open(CLIENTS_CACHE);
+      await cache.put(keyOf(id), Response.json({ portal: `${box}/${port}`, at: Date.now() }));
+      for (const key of await cache.keys()) {
+        const entry = await (await cache.match(key))?.json();
+        if (Date.now() - (entry?.at ?? 0) > CLIENT_GRACE_MS && !(await sw.clients.get(idOf(key)))) {
+          portalClients.delete(idOf(key));
+          await cache.delete(key);
+        }
+      }
+    } catch {
+      // As above.
+    }
+  }
 
   /** Asks every window whether it owns `box`; resolves with a port to the one that does. */
   async function findOwner(box: string): Promise<MessagePort | null> {
@@ -209,7 +279,7 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
       // The body arrives without its transfer coding (and was asked for uncompressed).
       if (/^(connection|keep-alive|transfer-encoding|content-encoding)$/i.test(name)) continue;
       try {
-        headers.append(name, value);
+        headers.append(name, /^location$/i.test(name) ? portalLocation(value, target, sw.location.origin) : value);
       } catch {
         // Not a header value that fetch accepts.
       }
@@ -217,6 +287,11 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     // Let the response be embedded by the (cross-origin isolated) box page.
     headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
     headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    // WebKit answers a later document's request for the same URL from its
+    // memory cache without asking this worker: with what another portal's
+    // server sent for "/app.js", or with a worker script, whose worker this
+    // worker then never learns (resultingClientId).
+    if (request.mode !== 'navigate') headers.append('Cache-Control', 'no-store');
     const source = reply.body instanceof ReadableStream ? reply.body : (new Response(reply.body as Uint8Array<ArrayBuffer>).body as ReadableStream<Uint8Array>);
     const { status, statusText } = reply;
     const nullBody = status === 204 || status === 205 || status === 304 || request.method === 'HEAD';
@@ -263,34 +338,50 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     if (request?.type === CONNECT_REQUEST && event.ports[0]) event.waitUntil(connect(request, event.ports[0]));
   });
 
+  /** Where a request for `url` without the prefix goes: the portal that its requester is in, if any. */
+  function requester(event: FetchEvent, url: URL): Portal | undefined {
+    const request = event.request;
+    // Not by client for a navigation: Chromium names the document it
+    // replaces, also when the address bar or the embedding page started it.
+    const byClient = request.mode === 'navigate' ? undefined : portalClients.get(event.clientId);
+    if (byClient) return byClient;
+    const ref = request.referrer ? new URL(request.referrer) : null;
+    return (ref?.origin === url.origin && parse(ref.pathname, '')) || undefined;
+  }
+
+  function route(event: FetchEvent, target: Target): void {
+    // Documents loaded through a portal and their workers: their requests follow.
+    if (event.resultingClientId) event.waitUntil(remember(event.resultingClientId, target));
+    event.respondWith(forward(event, target));
+  }
+
   sw.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== sw.location.origin || url.pathname === script.pathname) return;
 
-    let target = parse(url.pathname, url.search);
-    if (!target) {
-      // A request made *by* a portal document for an absolute path.
-      let owner = portalClients.get(event.clientId);
-      if (!owner && event.request.referrer) {
-        const ref = new URL(event.request.referrer);
-        const viaReferrer = ref.origin === url.origin ? parse(ref.pathname, '') : null;
-        if (viaReferrer) owner = viaReferrer;
-      }
-      if (!owner) return; // not ours: let the browser handle it normally
-      target = { box: owner.box, port: owner.port, path: url.pathname + url.search };
-    }
-
-    // Remember documents loaded through a portal so their subresources follow.
-    const docClient = event.resultingClientId || (event.request.mode === 'navigate' ? event.clientId : '');
-    if (docClient) portalClients.set(docClient, { box: target.box, port: target.port });
-
-    event.respondWith(forward(event, target));
+    const target = parse(url.pathname, url.search);
+    if (target) return route(event, target);
+    const path = url.pathname + url.search;
+    const owner = requester(event, url);
+    if (owner) return route(event, { ...owner, path });
+    if (restored || !event.clientId || event.request.mode === 'navigate') return; // the site's own
+    // A client this worker may have known before it was stopped.
+    event.respondWith(
+      restoring.then(() => {
+        const known = portalClients.get(event.clientId);
+        return known ? forward(event, { ...known, path }) : fetch(event.request);
+      }),
+    );
   });
 }
 
-// One script, two roles: the service worker itself, or the shim of a portal document.
+// One script, two roles: the service worker itself, or the first script of a portal document.
 if (typeof ServiceWorkerGlobalScope === 'function' && globalThis instanceof ServiceWorkerGlobalScope) {
   startServiceWorker(globalThis as unknown as ServiceWorkerGlobalScope);
 } else if (typeof document === 'object') {
-  installWebSocketShim(document.currentScript);
+  const home = portalOf(document.currentScript?.getAttribute(SHIM_ATTRIBUTE));
+  if (home) {
+    installWebSocketShim(home);
+    installRouting(home.box, home.port);
+  }
 }

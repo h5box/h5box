@@ -14,13 +14,7 @@
 // whose Content-Security-Policy blocks the script (unless it allows the page's
 // origin, or uses a nonce, which the script element then carries).
 
-import {
-  CONNECT_REQUEST,
-  PORTAL_PREFIX,
-  SHIM_ATTRIBUTE,
-  type ConnectReply,
-  type ConnectRequest,
-} from './protocol.ts';
+import { CONNECT_REQUEST, PORTAL_PREFIX, type ConnectReply, type ConnectRequest } from './protocol.ts';
 import { BoxWebSocket, type ByteDuplex } from './websocket.ts';
 
 interface Route {
@@ -61,12 +55,10 @@ async function connectThroughPortal(box: string, port: number): Promise<ByteDupl
   return { readable: reply.readable, writable: reply.writable, close: release };
 }
 
-/** Installs the shim for the document that `script` (the injected element) belongs to. */
-export function installWebSocketShim(script: Element | null): void {
-  const m = /^([^/]+)\/(\d+)$/.exec(script?.getAttribute(SHIM_ATTRIBUTE) ?? '');
+/** Installs the shim in a document served by `home`, the portal of a box's port. */
+export function installWebSocketShim(home: { box: string; port: number }): void {
   const Native = globalThis.WebSocket;
-  if (!m || !Native) return;
-  const home = { box: m[1], port: Number(m[2]) };
+  if (!Native) return;
   const portalPath = new RegExp(`^${PORTAL_PREFIX}([^/]+)/(\\d+)(/.*)?$`);
 
   /** Where a WebSocket URL leads, if it is served by a box. */

@@ -25,6 +25,7 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   for (const [k, v] of Object.entries(isolated)) res.setHeader(k, v);
   if (u.pathname === '/sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SW);
+  if (u.pathname === '/nav-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(NAV_SW);
   res.setHeader('Content-Type', 'text/html');
   if (u.pathname === '/with-iframe') {
     // A cross-origin iframe (localhost vs 127.0.0.1).
@@ -38,6 +39,60 @@ const server = http.createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const race = (p, ms, fallback) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
+// A service worker that serves pages as the portal's does: documents under /nav/, noting for each navigation which
+// of them FetchEvent.clientId names; /w/doc starts a worker (/w/worker.js, cacheable as a static server sends it)
+// that asks /w/who whether the service worker knows it (from the resultingClientId of its script's request).
+const NAV_SW = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+const docs = new Map(), navs = [], workers = new Set();
+const headers = (type) => ({ 'Content-Type': type, ${Object.entries(isolated).map(([k, v]) => `'${k}': '${v}'`).join(', ')} });
+self.addEventListener('fetch', (e) => {
+  const path = new URL(e.request.url).pathname;
+  if (path === '/navs') return e.respondWith(Response.json(navs));
+  if (path === '/w/doc') return e.respondWith(new Response("<script>window.result = new Promise((r) => ((window.worker = new Worker('/w/worker.js')).onmessage = (e) => r(e.data)))</script>", { headers: headers('text/html') }));
+  if (path === '/w/worker.js') {
+    workers.add(e.resultingClientId);
+    return e.respondWith(new Response("fetch('/w/who').then((r) => r.text()).then((t) => postMessage(t))", { headers: { ...headers('text/javascript'), 'Last-Modified': 'Mon, 16 Nov 2026 10:00:00 GMT' } }));
+  }
+  if (path === '/w/who') return e.respondWith(new Response(workers.has(e.clientId) ? 'known' : 'unknown', { headers: headers('text/plain') }));
+  if (e.request.mode !== 'navigate' || !path.startsWith('/nav/')) return;
+  navs.push({ path, client: e.clientId ? docs.get(e.clientId) ?? 'another client' : '' });
+  docs.set(e.resultingClientId, path);
+  e.respondWith(new Response('<!doctype html><title>' + path + '</title>', { headers: headers('text/html') }));
+});`;
+const navWorker = (page) =>
+  page.evaluate(async () => {
+    await navigator.serviceWorker.register('/nav-sw.js');
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+  });
+/** In a page that NAV_SW controls: an iframe at /nav/<first>, and `go` to run a script in it and wait for its next document. */
+const navFrame = (page, first) =>
+  navWorker(page).then(() => page.evaluate(async (first) => {
+    const f = document.createElement('iframe');
+    window.go = (script) => new Promise((resolve) => ((f.onload = resolve), f.contentWindow.eval(script)));
+    window.goFromHere = (href) => new Promise((resolve) => ((f.onload = resolve), (f.contentWindow.location.href = href)));
+    await new Promise((resolve) => ((f.onload = resolve), (f.src = first), document.body.append(f)));
+    window.navFrame = f;
+  }, first));
+/** What the workers of documents at /w/doc report, loaded in `rounds` of `frames` new iframes at once. */
+const workerReports = (page, frames, rounds) =>
+  navWorker(page).then(() => page.evaluate(async ([frames, rounds]) => {
+    const reports = [];
+    for (let i = 0; i < rounds; i++) {
+      document.querySelectorAll('iframe').forEach((f) => f.remove());
+      const loaded = Array.from({ length: frames }, () => {
+        const f = document.createElement('iframe');
+        const done = new Promise((resolve) => (f.onload = resolve)).then(() => f.contentWindow.result);
+        f.src = '/w/doc';
+        document.body.append(f);
+        return done;
+      });
+      for (const r of await Promise.all(loaded)) reports.push(r === 'known' || r === 'unknown' ? r : 'not controlled');
+    }
+    return reports;
+  }, [frames, rounds]));
 
 const checks = {
   // WebKit: an Atomics.waitAsync with a timeout does not settle in a worker that does nothing else; it does once
@@ -167,6 +222,43 @@ const checks = {
     });
     const after = await ask();
     return [after !== 'routed', `without the worker: ${JSON.stringify(before)}, with it: ${JSON.stringify(after)}`];
+  },
+  // Firefox, WebKit: a service worker learns nothing of the document that starts a navigation (FetchEvent.clientId
+  // is empty). Chromium gives the document that the navigation replaces, also when another one (the parent page,
+  // the address bar) starts it. Portal documents whose address lost its prefix put it back themselves
+  // (portal/routing.ts), and the portal worker routes no navigation by its client.
+  async 'FetchEvent.clientId is empty for a navigation'(page) {
+    await navFrame(page, '/nav/a');
+    await page.evaluate(() => go("location.href = '/nav/b'"));
+    await page.evaluate(() => goFromHere('/nav/c'));
+    const navs = await page.evaluate(async () => (await fetch('/navs')).json());
+    const named = navs.filter((n) => n.path !== '/nav/a').map((n) => `${n.path}: ${n.client || "''"}`);
+    return [navs.every((n) => n.client === ''), `${named.join(', ')} (/nav/c started by the parent page)`];
+  },
+  // WebKit: history.replaceState() in pagehide does not change the session history entry being left when the
+  // document goes away by going back (it does when the document navigates): going forward again loads the address
+  // the document had before. portal/routing.ts does it in beforeunload, which all three honour.
+  async 'history.replaceState() in pagehide misses the entry left by going back'(page) {
+    await navFrame(page, '/nav/p1');
+    await page.evaluate(() => go("location.href = '/nav/p2'"));
+    await page.evaluate(() => go("addEventListener('pagehide', () => history.replaceState(null, '', '/nav/p2-left')); history.back()"));
+    await page.evaluate(() => go('history.forward()'));
+    const forward = await page.evaluate(() => navFrame.contentWindow.location.pathname);
+    return [forward === '/nav/p2', `going forward loads ${forward}`];
+  },
+  // WebKit: a document's worker whose script another document loaded before gets it from the memory cache: the
+  // service worker sees no request for it, so no resultingClientId names the worker (it is controlled all the
+  // same). The portal worker adds Cache-Control: no-store to what it serves, and portal documents start workers
+  // at their portal's URL, so that the workers' requests name their portal by their referrer (portal/routing.ts).
+  async 'a worker script loaded again does not reach the service worker'(page) {
+    const reports = await workerReports(page, 1, 3);
+    return [reports.slice(1).includes('unknown'), reports.join(', ')];
+  },
+  // WebKit: of two workers that load the same script at the same time, the second is not controlled by the
+  // service worker: its requests go to the server (a portal document's worker would leave the box).
+  async 'a worker started while another loads the same script is not controlled'(page) {
+    const reports = await workerReports(page, 2, 1);
+    return [reports.includes('not controlled'), reports.join(', ')];
   },
   // Playwright's Firefox: a cross-origin isolated page with a cross-origin iframe; the iframe has no
   // URL for Playwright, and after a navigation Playwright never sees the page load again.
