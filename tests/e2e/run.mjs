@@ -92,6 +92,22 @@ async function type(text) {
   await page.keyboard.type(text);
 }
 
+const has = (file) => page.evaluate((f) => window.h5box.exists(f), file);
+const capture = (cmd, args, stdin) =>
+  page.evaluate(
+    async ([cmd, args, stdin]) => {
+      let out = '';
+      const code = await window.h5box.run(cmd, args, {
+        stdin,
+        cwd: '/root',
+        onStdout: (d) => (out += new TextDecoder().decode(d)),
+        onStderr: (d) => (out += new TextDecoder().decode(d)),
+      });
+      return { code, out };
+    },
+    [cmd, args, stdin],
+  );
+
 try {
   await step('page is cross-origin isolated and boots', async () => {
     await page.goto(url);
@@ -108,8 +124,10 @@ try {
     assert.equal(imageLog[0].range, 'bytes=0-65535', 'header and index first');
     assert.ok(imageLog.every((e) => e.status === 206 && e.range), JSON.stringify(imageLog));
     assert.ok(imageLog.length <= 3, JSON.stringify(imageLog));
-    // What the shell needs lies at the start of the image: the first read and at most one chunk.
-    assert.ok(bytes <= 65536 + 262144, `${bytes} of ${imageSize} bytes`);
+    // What the shell needs lies at the start of the image: the first read, the
+    // shell's binary (BusyBox or the toolbox) and at most one more chunk.
+    const shell = await page.evaluate(() => window.h5box.stat('/bin/sh'));
+    assert.ok(bytes <= 65536 + shell.size + 262144, `${bytes} of ${imageSize} bytes`);
   });
   // --- end root filesystem image ---
 
@@ -120,17 +138,42 @@ try {
     await expectOutput(/# /);
   });
 
+  // --- the default system ---
+  await step('the default system: BusyBox with every applet and a login shell, or the toolbox alone', async () => {
+    if (await has('/bin/busybox')) {
+      // Every applet where `busybox --install -s` puts it, the toolbox at its own name.
+      const r = await capture('/bin/sh', [
+        '-c',
+        [
+          'for p in $(busybox --list-full); do [ -L "/$p" ] && [ -x "/$p" ] || echo "missing /$p"; done',
+          'readlink /bin/sh; readlink /usr/sbin/httpd; readlink /usr/bin/busybox',
+          '/bin/toolbox echo toolbox; cat /etc/shells',
+        ].join('\n'),
+      ]);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /^\/bin\/busybox\n\/bin\/busybox\n\/bin\/busybox\ntoolbox\n\/bin\/sh\n\/bin\/ash\n/);
+      // The terminal runs ash as a login shell: /etc/profile set PATH and the prompt.
+      await type('echo "$0 $(readlink /proc/$$/exe) $PATH"\n');
+      await expectOutput(/\nsh \/bin\/busybox \/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin\nroot@h5box:~# /);
+    } else {
+      const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
+      const bin = await page.evaluate(() => window.h5box.readDirectory('/bin'));
+      assert.deepEqual(bin.map((e) => e.name).sort(), ['toolbox', ...applets].sort());
+    }
+  });
+  // --- end the default system ---
+
   await step('pipelines: several processes connected by pipes', async () => {
     await type('seq 1 30 | grep 2 | sort -r | head -n 3\n');
     await expectOutput(/\n29\n28\n27\n/);
     await type('ls /bin | wc -l\n');
-    const m = await expectOutput(/\n\s+(\d+)\n/);
+    const m = await expectOutput(/\n\s*(\d+)\n/);
     assert.ok(Number(m[1]) >= 30, `expected many programs in /bin, got ${m[1]}`);
   });
 
   await step('files persist across commands; redirection works', async () => {
     await type('echo persisted > /tmp/note; cat /tmp/note; cat < /tmp/note | wc -c\n');
-    await expectOutput(/\npersisted\n\s+10\n/);
+    await expectOutput(/\npersisted\n\s*10\n/);
   });
 
   for (const [prog, marker] of [
@@ -282,7 +325,8 @@ try {
   // --- end memory reuse ---
 
   await step('portal: a server in the box is reachable from the page and in an iframe', async () => {
-    await type('httpd -p 8080 /srv/www &\n');
+    // The toolbox's server in every image (BusyBox's httpd takes other options).
+    await type('/bin/toolbox httpd -p 8080 /srv/www &\n');
     await expectOutput(/serving \/srv\/www on port 8080/);
     await page.waitForSelector('#portals a[data-port="8080"]', { timeout: 10000 });
     const href = await page.getAttribute('#portals a[data-port="8080"]', 'href');
@@ -333,22 +377,6 @@ try {
   });
 
   // Optional: real-world programs fetched with `npm run fetch:apps`.
-  const has = (file) => page.evaluate((f) => window.h5box.exists(f), file);
-  const capture = (cmd, args, stdin) =>
-    page.evaluate(
-      async ([cmd, args, stdin]) => {
-        let out = '';
-        const code = await window.h5box.run(cmd, args, {
-          stdin,
-          cwd: '/root',
-          onStdout: (d) => (out += new TextDecoder().decode(d)),
-          onStderr: (d) => (out += new TextDecoder().decode(d)),
-        });
-        return { code, out };
-      },
-      [cmd, args, stdin],
-    );
-
   if (await has('/usr/bin/lua')) {
     await step('real program: Lua (errors are caught with setjmp/longjmp)', async () => {
       const r = await capture('/usr/bin/lua', [
@@ -410,14 +438,12 @@ try {
     });
   }
 
-  if (await has('/usr/bin/busybox')) {
-    // Built with the real C toolchain (tools/toolchain) against wali-musl.
+  if (await has('/bin/busybox')) {
+    // Built with the real C toolchain (tools/toolchain) against wali-musl. The
+    // image installs the applets as a distribution would: tar, for one, starts gzip by name.
     await step('real program: BusyBox (ash, awk, sed, tar, find, script on a pty)', async () => {
-      // Install the applets as a distribution would: tar, for one, starts gzip by name.
       const script = [
         'set -e',
-        'mkdir -p /tmp/bbin && /usr/bin/busybox --install -s /tmp/bbin',
-        'export PATH=/tmp/bbin:$PATH',
         'cd /tmp; mkdir -p bb/src; cd bb',
         'for i in 1 2 3 4 5; do echo "line $i"; done > src/a.txt',
         `awk '{ s += $2 } END { print "sum=" s }' src/a.txt`,
@@ -427,7 +453,7 @@ try {
         'script -q -c "echo in-a-pty" /dev/null',
         'echo done-$((6 * 7))',
       ].join('\n');
-      const r = await capture('/usr/bin/busybox', ['sh', '-c', script]);
+      const r = await capture('/bin/sh', ['-c', script]);
       assert.equal(r.code, 0, r.out);
       assert.match(r.out, /^sum=15\nLINE 2\n5\n\.\/src\/a\.txt\n/);
       assert.match(r.out, /in-a-pty\r?\n/);
@@ -435,31 +461,25 @@ try {
     });
   }
 
-  if ((await has('/usr/bin/git')) && (await has('/usr/bin/busybox'))) {
+  if ((await has('/usr/bin/git')) && (await has('/bin/busybox'))) {
     // Built with tools/toolchain/build-git.sh. The same cases as the
-    // integration test; BusyBox's applets come first in PATH, and HOME is
-    // under /tmp so that ~/.gitconfig does not persist. Git runs editors and
-    // aliases with /bin/sh, which is BusyBox for this step: the box's own
-    // shell does not pass "$@" on to commands.
-    const env = 'set -e\nexport HOME=/tmp/githome PATH=/tmp/bbin:$PATH\n';
+    // integration test, on the image's layout: BusyBox is /bin/sh (Git runs
+    // editors, aliases and transports with it), and the exec path and the
+    // templates are in place. HOME is under /tmp so that ~/.gitconfig does not persist.
+    const env = 'set -e\nexport HOME=/tmp/githome\n';
+    const config = GIT_LAYOUT.split('\n').filter((l) => l.startsWith('git config'));
     await step('real program: Git (the integration cases; vi and less on the terminal)', async () => {
-      const shell = (await capture('/usr/bin/busybox', ['readlink', '/bin/sh'])).out.trim();
-      const setup = `mkdir -p $HOME /tmp/bbin && /usr/bin/busybox --install -s /tmp/bbin\n${GIT_LAYOUT}`;
-      const r = await capture('/usr/bin/busybox', ['sh', '-c', `${env}${setup}\nln -sf /usr/bin/busybox /bin/sh`]);
+      const r = await capture('/bin/sh', ['-c', `${env}mkdir -p $HOME\n${config.join('\n')}`]);
       assert.equal(r.code, 0, r.out);
-      try {
-        for (const c of GIT_CASES) {
-          const r = await capture('/usr/bin/busybox', ['sh', '-c', env + c.script]);
-          assert.equal(r.code, 0, `${c.name}\n${r.out}`);
-          assert.equal(r.out, c.expected, c.name);
-        }
-      } finally {
-        await capture('/usr/bin/busybox', ['ln', '-sf', shell, '/bin/sh']);
+      for (const c of GIT_CASES) {
+        const r = await capture('/bin/sh', ['-c', env + c.script]);
+        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
+        assert.equal(r.out, c.expected, c.name);
       }
 
       // git commit opens vi, git log runs less, on the page's terminal.
       await page.click('#terminal');
-      await type('/usr/bin/busybox sh\n');
+      await type('sh\n');
       await type(`${env.replace('set -e\n', '')}git init -q /tmp/term && cd /tmp/term && git commit --allow-empty\n`);
       const onScreen = (text) =>
         page.waitForFunction(
@@ -491,7 +511,7 @@ try {
         const times = [];
         for (const [name, script, expected] of GIT_PERF_STEPS) {
           const t0 = Date.now();
-          const r = await capture('/usr/bin/busybox', ['sh', '-c', env + script]);
+          const r = await capture('/bin/sh', ['-c', env + script]);
           assert.equal(r.code, 0, `${name}: ${r.out}`);
           assert.equal(r.out, expected, name);
           times.push(`${name} ${Date.now() - t0} ms`);
@@ -501,7 +521,7 @@ try {
     }
   }
 
-  if (await has('/usr/bin/bash')) {
+  if (await has('/bin/bash')) {
     // Built with tools/toolchain/build-bash.sh against wali-musl.
     await step('real program: bash (a script; readline, completion, jobs and ^C on the terminal)', async () => {
       const script = [
@@ -514,14 +534,15 @@ try {
         'shopt -s extglob; mkdir -p /tmp/bx; touch /tmp/bx/a.txt /tmp/bx/b.log',
         'echo /tmp/bx/!(*.log)',
       ].join('\n');
-      const r = await capture('/usr/bin/bash', ['-c', script]);
+      const r = await capture('/bin/bash', ['-c', script]);
       assert.equal(r.code, 0, r.out);
       assert.equal(r.out, 'f=14\nl1\nl2\nl3\n/tmp/bx/a.txt\nbye\n');
 
-      // Interactive, on the demo's terminal (the prompt is bash's default).
+      // Interactive, on the demo's terminal: ~/.bashrc reads /etc/bash.bashrc, which sets the prompt.
       await page.click('#terminal');
       await type('bash\n');
-      await expectOutput(/bash-5\.3# $/m, 30000);
+      await type('echo "in-bash-$BASH_VERSINFO"\n');
+      await expectOutput(/\nin-bash-5\nroot@h5box:~# $/m, 30000);
       // Readline: left arrow, insert, ^E.
       await type('echo ac');
       await page.keyboard.press('ArrowLeft');
@@ -565,7 +586,7 @@ try {
     }
   }
 
-  await step('persistence: files under /root survive a reload', async () => {
+  await step('persistence: files, removals, renames and type changes survive a reload', async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
     await page.evaluate(() => window.h5box.writeFile('/tmp/volatile.txt', 'not persisted'));
@@ -594,20 +615,33 @@ try {
       volatile: false,
       system: true,
     });
-    // Deletions persist too.
+    // Deletions persist too, also of what came from the image or the kernel (the
+    // demo persists the whole root), and so do renames and type changes.
     await page.click('#terminal');
-    await type('rm -r /root/notes /root/link /root/keep.txt; echo files-removed\n');
+    await type(
+      'rm -r /root/notes /root/link /root/keep.txt /root/demo.sh /srv/www/style.css; mv /root/README.txt /root/README.old; ' +
+        'rm /opt/tests/hello; mkdir /opt/tests/hello; rm -r /mnt; echo now-a-file > /mnt; echo files-removed\n',
+    );
     await expectOutput(/\nfiles-removed\n/);
     await page.evaluate(() => window.h5box.sync());
     await page.reload();
     await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
     mark = 0;
     await expectOutput(/root@h5box.*# /);
-    const gone = await page.evaluate(async () => {
+    const later = await page.evaluate(async () => {
       const box = window.h5box;
-      return [await box.exists('/root/keep.txt'), await box.exists('/root/notes'), await box.exists('/root/link')];
+      const removed = ['/root/keep.txt', '/root/notes', '/root/link', '/root/demo.sh', '/root/README.txt', '/srv/www/style.css'];
+      return {
+        removed: await Promise.all(removed.map((p) => box.exists(p))),
+        moved: await box.readFile('/root/README.old', 'utf-8'),
+        dir: (await box.stat('/opt/tests/hello')).type,
+        file: await box.readFile('/mnt', 'utf-8'),
+        kept: await box.exists('/srv/www/index.html'),
+      };
     });
-    assert.deepEqual(gone, [false, false, false]);
+    assert.deepEqual(later.removed, [false, false, false, false, false, false]);
+    assert.match(later.moved, /^This filesystem lives in memory/);
+    assert.deepEqual([later.dir, later.file, later.kept], ['directory', 'now-a-file\n', true]);
   });
 
   // --- root filesystem image ---
@@ -647,6 +681,20 @@ try {
     assert.deepEqual(r, { codes: [0, 0, 0], out: 'plain 0\nplain 1\nplain 2\n' });
     assert.ok(downloads('/process.worker.js') - before >= 3, 'expected one download per worker');
   });
+
+  if (await has('/bin/bash')) {
+    await step('?shell=bash: the terminal runs bash as the login shell', async () => {
+      await page.goto(`${url}?shell=bash`);
+      await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+      mark = 0;
+      await expectOutput(/root@h5box.*# /);
+      await page.click('#terminal');
+      await type('echo "$0 $BASH_VERSINFO $PATH"\n');
+      await expectOutput(/\nbash 5 \/usr\/local\/sbin:[^\n]*\nroot@h5box:~# /);
+      await page.goto(url);
+      await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    });
+  }
 
   await step('no errors were logged to the browser console', async () => {
     // The portal test requests a missing file on purpose.

@@ -37,8 +37,8 @@ const text = (n) => {
 };
 const noise = (n) => Uint8Array.from({ length: n }, () => Math.floor(random() * 256));
 
-function generatedEntries() {
-  const entries = rootfsEntries({ appsDir });
+async function generatedEntries() {
+  const entries = await rootfsEntries({ appsDir });
   for (let d = 0; d < 10; d++) {
     for (let s = 0; s < 10; s++) {
       for (let t = 0; t < 5; t++) {
@@ -124,11 +124,11 @@ async function measure(name, other, deepFile) {
 
 const results = [];
 try {
-  const demo = buildImage({ entries: rootfsEntries({ appsDir }) });
+  const demo = buildImage({ entries: await rootfsEntries({ appsDir }) });
   const demoFile = path.join(demoDir, 'rootfs.h5img');
   if (!fs.existsSync(demoFile)) throw new Error('run `npm run build` first');
   const t = Date.now();
-  const gen = writeImage(path.join(demoDir, 'bench.h5img'), { entries: generatedEntries() });
+  const gen = writeImage(path.join(demoDir, 'bench.h5img'), { entries: await generatedEntries() });
   console.log(`generated image built in ${Date.now() - t} ms`);
   const mib = (n) => `${(n / 1048576).toFixed(2)} MiB`;
   results.push(['demo', `${demo.files} files, ${mib(demo.size)} -> ${mib(fs.statSync(demoFile).size)}`, await measure('rootfs.h5img', 'bench.h5img', '/srv/www/app.js')]);

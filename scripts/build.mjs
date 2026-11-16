@@ -53,17 +53,17 @@ const builds = [
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
-function copyAssets() {
+async function copyAssets() {
   fs.mkdirSync(path.join(root, 'demo/dist'), { recursive: true });
   fs.copyFileSync(
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
     path.join(root, 'demo/dist/xterm.css'),
   );
-  const m = buildRootfs(path.join(root, 'demo/rootfs.h5img'), { appsDir: path.join(root, 'demo/apps') });
+  const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), { appsDir: path.join(root, 'demo/apps') });
   console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image`);
 }
 
-copyAssets();
+await copyAssets();
 if (watch) {
   for (const b of builds) {
     const ctx = await esbuild.context(b);

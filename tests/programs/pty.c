@@ -229,8 +229,10 @@ int app_main(int argc, char **argv) {
     sys_dup2(s, 1);
     sys_dup2(s, 2);
     sys_close(s);
+    // The toolbox's shell, whatever /bin/sh is: it reads the terminal in
+    // canonical mode, which the checks below exercise (ash edits lines itself).
     char *av[] = {"sh", NULL};
-    sys_execve("/bin/sh", av, environ);
+    sys_execve("/bin/toolbox", av, environ);
     exit(127);
   }
   sys_close(s);

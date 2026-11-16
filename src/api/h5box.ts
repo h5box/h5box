@@ -279,7 +279,7 @@ function entryType(dtype: number): FileEntry['type'] {
 }
 
 const DEFAULT_ENV: Record<string, string> = {
-  PATH: '/usr/local/bin:/usr/bin:/bin',
+  PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
   HOME: '/root',
   USER: 'root',
   TERM: 'xterm-256color',

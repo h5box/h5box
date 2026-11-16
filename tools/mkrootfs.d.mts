@@ -2,5 +2,6 @@
 
 import type { ImageFigures, ImageSpecEntry } from './mkimage.mjs';
 
-export function rootfsEntries(options?: { appsDir?: string }): ImageSpecEntry[];
-export function buildRootfs(outFile: string, options?: { appsDir?: string }): ImageFigures & { bytes: number };
+export function busyboxApplets(binary: string): Promise<string[]>;
+export function rootfsEntries(options?: { appsDir?: string }): Promise<ImageSpecEntry[]>;
+export function buildRootfs(outFile: string, options?: { appsDir?: string }): Promise<ImageFigures & { bytes: number }>;

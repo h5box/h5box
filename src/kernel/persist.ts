@@ -1,20 +1,25 @@
-// Persistence: keeps chosen directory trees (by default the home directories)
-// across page reloads.
+// Persistence: keeps chosen directory trees (by default the home directories,
+// ['/'] for the whole filesystem) across page reloads.
 //
-// The filesystem itself lives in memory. Persistence periodically compares
-// the persisted trees with what was last saved and writes the differences to
-// a store (IndexedDB in a browser). On boot, the saved files are restored on
-// top of the fresh system image.
+// The filesystem itself lives in memory. What it holds when persistence
+// starts (the kernel's base system and the images mounted so far) is the
+// lower layer: every boot recreates it before restoring. Persistence
+// periodically compares the persisted trees with that layer and with what was
+// last saved, and writes the differences to a store (IndexedDB in a browser):
+// entries that are new or changed, and whiteouts for entries of the lower
+// layer that are gone. On boot, the saved records are applied on top of the
+// fresh system, so removals, renames and type changes last as well.
 
 import { E, KError } from '../shared/errno.ts';
-import { isImageFile, isImageOriginal } from './fs/imagefs.ts';
+import { isImageFile, isImageOriginal, isImagePlaced } from './fs/imagefs.ts';
 import type { Inode } from './fs/inode.ts';
 import { MemDir, MemFile, MemSymlink } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 
 export interface PersistRecord {
   path: string;
-  kind: 'dir' | 'file' | 'symlink';
+  /** A whiteout: the entry the lower layer has at this path was removed. */
+  kind: 'dir' | 'file' | 'symlink' | 'whiteout';
   mode: number;
   mtime: number;
   data?: Uint8Array;
@@ -85,6 +90,13 @@ export class IndexedDbPersistStore implements PersistStore {
   }
 }
 
+/**
+ * Places left out when a persisted tree contains them: their contents do not
+ * outlive a boot on Linux either. Other mounts (/dev, /proc, tmpfs) are left
+ * out wherever they are.
+ */
+export const VOLATILE_PATHS = ['/tmp', '/run'];
+
 interface Saved {
   kind: PersistRecord['kind'];
   mode: number;
@@ -92,10 +104,23 @@ interface Saved {
   size: number;
 }
 
+const WHITEOUT: Saved = { kind: 'whiteout', mode: 0, mtime: 0, size: 0 };
+
+/** An entry of the lower layer, with its attributes when persistence started. */
+interface Lower {
+  inode: Inode;
+  mode: number;
+  mtime: number;
+  size: number;
+}
+
+const parentOf = (path: string): string => path.slice(0, path.lastIndexOf('/')) || '/';
+
 export class Persistence {
   private readonly kernel: Kernel;
   private readonly store: PersistStore;
   private readonly roots: string[];
+  private readonly lower = new Map<string, Lower>();
   private saved = new Map<string, Saved>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private dirty = true;
@@ -104,58 +129,123 @@ export class Persistence {
   constructor(kernel: Kernel, store: PersistStore, roots: string[]) {
     this.kernel = kernel;
     this.store = store;
-    this.roots = roots.map((r) => (r.length > 1 && r.endsWith('/') ? r.slice(0, -1) : r));
+    // A tree inside another persisted tree is already part of it.
+    const unique = [...new Set(roots.map((r) => (r.length > 1 && r.endsWith('/') ? r.slice(0, -1) : r)))];
+    this.roots = unique.filter((r) => !unique.some((o) => o !== r && (o === '/' || r.startsWith(`${o}/`))));
+    this.scan((path, inode) => this.lower.set(path, { inode, mode: inode.mode, mtime: inode.mtime, size: inode.size }));
     kernel.rootfs.onChange = () => {
       this.dirty = true;
     };
   }
 
-  /** Recreates saved files on top of the current filesystem. */
+  /** Applies the saved records on top of the current filesystem. Returns their number. */
   async restore(): Promise<number> {
     const records = await this.store.load();
-    // Parents before children.
+    // Parents before children; directory times last, once their entries are in place.
     records.sort((a, b) => a.path.length - b.path.length);
-    const k = this.kernel;
+    const times: [Inode, number][] = [];
     for (const r of records) {
       try {
-        if (r.kind === 'dir') {
-          k.mkdirp(r.path, r.mode & 0o7777);
-          k.chmodPath(r.path, r.mode & 0o7777);
-        } else if (r.kind === 'file') {
-          k.writeFile(r.path, r.data ?? new Uint8Array(0), r.mode & 0o7777);
-        } else {
-          this.removeIfPresent(r.path);
-          k.symlink(r.target ?? '', r.path);
-        }
-        const inode = k.vfs.resolveInode(k.hostCtx, k.vfs.root, r.path, false, null);
-        inode.mtime = r.mtime;
-        this.saved.set(r.path, { kind: r.kind, mode: inode.mode & 0o7777, mtime: r.mtime, size: inode.size });
+        const inode = this.apply(r);
+        if (inode instanceof MemDir) times.push([inode, r.mtime]);
       } catch (err) {
-        k.platform.log('warn', `persistence: could not restore ${r.path}: ${(err as Error).message}`);
+        // Not in place: the next sync rewrites the record, or drops it.
+        this.saved.set(r.path, { kind: r.kind, mode: -1, mtime: 0, size: 0 });
+        this.kernel.platform.log('warn', `persistence: could not restore ${r.path}: ${(err as Error).message}`);
       }
     }
+    for (const [inode, mtime] of times) inode.mtime = mtime;
     this.dirty = true;
     return records.length;
   }
 
-  private removeIfPresent(path: string): void {
+  /** Puts one record in place of what the fresh system has at its path. */
+  private apply(r: PersistRecord): Inode | null {
     const k = this.kernel;
+    const existing = this.lookup(r.path);
+    // What the fresh system has there makes way, except a directory that stays one (the records
+    // below it say what changed in it) and a file that stays one: it is rewritten in place, which
+    // leaves the time of its directory alone.
+    const keep =
+      (r.kind === 'dir' && existing instanceof MemDir) || (r.kind === 'file' && existing instanceof MemFile && existing.nlink === 1);
+    if (existing && !keep) this.removeTree(r.path, existing);
+    if (r.kind === 'whiteout') {
+      this.saved.set(r.path, WHITEOUT);
+      return null;
+    }
+    const mode = r.mode & 0o7777;
+    if (r.kind === 'dir') {
+      k.mkdirp(r.path, mode);
+      k.chmodPath(r.path, mode);
+    } else if (r.kind === 'file') {
+      k.writeFile(r.path, r.data ?? new Uint8Array(0), mode);
+    } else {
+      k.symlink(r.target ?? '', r.path);
+    }
+    const inode = this.lookup(r.path);
+    if (!inode) throw new KError(E.NOENT);
+    inode.mtime = r.mtime;
+    this.saved.set(r.path, { kind: r.kind, mode: inode.mode & 0o7777, mtime: r.mtime, size: inode.size });
+    return inode;
+  }
+
+  /** The entry at `path` (a mount point itself, not what is mounted on it), or null. */
+  private lookup(path: string): Inode | null {
+    const k = this.kernel;
+    if (path === '/') return k.rootfs.root;
     try {
-      k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, path, null);
-    } catch (err) {
-      if (!(err instanceof KError) || err.errno !== E.NOENT) throw err;
+      const { dir, name } = k.vfs.walkParent(k.hostCtx, k.vfs.root, path, null);
+      return dir[dir.length - 1].inode.lookup(name, null);
+    } catch {
+      return null;
     }
   }
 
-  private walk(path: string, inode: Inode, out: Map<string, Inode>, record = true): void {
-    if (record) out.set(path, inode);
-    if (!(inode instanceof MemDir)) return;
-    for (const [name, child] of inode.entries) {
-      // Stay on this filesystem: mounted trees (/proc, /dev) are not persisted.
-      if (this.kernel.vfs.isMountPoint(child)) continue;
-      // Unchanged entries of the system image come back with it at the next boot.
-      this.walk(path === '/' ? `/${name}` : `${path}/${name}`, child, out, !isImageOriginal(child, inode, name));
+  /** Removes `inode`, found at `path`: a directory with everything in it, but nothing mounted. */
+  private removeTree(path: string, inode: Inode): void {
+    const k = this.kernel;
+    if (k.vfs.isMountPoint(inode)) throw new KError(E.BUSY, `${path} is a mount point`);
+    if (inode instanceof MemDir) {
+      for (const [name, child] of [...inode.entries]) this.removeTree(`${path}/${name}`, child);
+      k.vfs.rmdir(k.hostCtx, k.hostCred, k.vfs.root, path, null);
+    } else {
+      k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, path, null);
     }
+  }
+
+  /**
+   * Visits every entry of the persisted trees, parents first, leaving out
+   * other mounts and volatile places. `placed`: the entry's directory is where
+   * the lower layer or an image put it (a moved directory keeps its entries,
+   * which are then elsewhere too).
+   */
+  private scan(visit: (path: string, inode: Inode, dir: Inode | null, name: string, placed: boolean) => void): void {
+    const k = this.kernel;
+    const walk = (path: string, inode: Inode, dir: Inode | null, name: string, placed: boolean): void => {
+      visit(path, inode, dir, name, placed);
+      if (!(inode instanceof MemDir)) return;
+      const here = this.lower.get(path)?.inode === inode || (placed && dir !== null && isImagePlaced(inode, dir, name));
+      for (const [child, entry] of inode.entries) {
+        const at = path === '/' ? `/${child}` : `${path}/${child}`;
+        if (k.vfs.isMountPoint(entry) || VOLATILE_PATHS.includes(at)) continue;
+        walk(at, entry, inode, child, here);
+      }
+    };
+    for (const root of this.roots) {
+      let inode: Inode;
+      try {
+        inode = k.vfs.resolveInode(k.hostCtx, k.vfs.root, root, false, null);
+      } catch {
+        continue;
+      }
+      walk(root, inode, null, '', true);
+    }
+  }
+
+  /** Whether `inode` is the lower layer's entry at `path`, unchanged: the next boot recreates it. */
+  private isLower(path: string, inode: Inode): boolean {
+    const l = this.lower.get(path);
+    return l !== undefined && l.inode === inode && l.mode === inode.mode && l.mtime === inode.mtime && l.size === inode.size;
   }
 
   /**
@@ -175,20 +265,17 @@ export class Persistence {
   private async doSync(): Promise<{ written: number; removed: number }> {
     if (!this.dirty) return { written: 0, removed: 0 };
     this.dirty = false;
-    const k = this.kernel;
-    const current = new Map<string, Inode>();
-    for (const root of this.roots) {
-      let inode: Inode;
-      try {
-        inode = k.vfs.resolveInode(k.hostCtx, k.vfs.root, root, false, null);
-      } catch {
-        continue;
-      }
-      this.walk(root, inode, current);
-    }
+    const present = new Map<string, Inode>();
+    const changed: [string, Inode][] = [];
+    this.scan((path, inode, dir, name, placed) => {
+      present.set(path, inode);
+      // Images mounted after persistence started come back with them, if unchanged and in place.
+      const image = placed && dir !== null && isImageOriginal(inode, dir, name);
+      if (!image && !this.isLower(path, inode)) changed.push([path, inode]);
+    });
     const put: PersistRecord[] = [];
     const next = new Map<string, Saved>();
-    for (const [path, inode] of current) {
+    for (const [path, inode] of changed) {
       let kind: PersistRecord['kind'];
       if (inode instanceof MemDir) kind = 'dir';
       else if (inode instanceof MemFile) kind = 'file';
@@ -211,6 +298,13 @@ export class Persistence {
       if (inode instanceof MemSymlink) record.target = inode.target;
       put.push(record);
     }
+    // Entries of the lower layer that are gone, unless their directory is gone or no longer one too.
+    for (const path of this.lower.keys()) {
+      if (present.has(path)) continue;
+      if (!this.roots.includes(path) && !(present.get(parentOf(path)) instanceof MemDir)) continue;
+      next.set(path, WHITEOUT);
+      if (this.saved.get(path)?.kind !== 'whiteout') put.push({ path, kind: 'whiteout', mode: 0, mtime: 0 });
+    }
     const remove: string[] = [];
     for (const path of this.saved.keys()) if (!next.has(path)) remove.push(path);
     try {
@@ -218,7 +312,7 @@ export class Persistence {
       this.saved = next;
     } catch (err) {
       this.dirty = true;
-      k.platform.log('warn', `persistence: sync failed: ${(err as Error).message}`);
+      this.kernel.platform.log('warn', `persistence: sync failed: ${(err as Error).message}`);
       throw err;
     }
     return { written: put.length, removed: remove.length };

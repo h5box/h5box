@@ -30,16 +30,31 @@ const portalsEl = document.getElementById('portals') as HTMLElement;
 const portalsEmptyEl = document.getElementById('portals-empty') as HTMLElement;
 const previewEl = document.getElementById('preview') as HTMLIFrameElement;
 
-const SNIPPETS = [
-  'help',
-  'ls -l /bin',
-  'ps',
-  'sh demo.sh',
-  'httpd /srv/www &',
-  'curl http://localhost:8080/',
-  '/opt/tests/procs',
-  '/opt/tests/threads',
-];
+/** Commands to try; with BusyBox, its web server and client stand in for the toolbox's. */
+function snippets(busybox: boolean): string[] {
+  return [
+    'help',
+    'ls -l /bin',
+    'ps',
+    'sh demo.sh',
+    busybox ? 'httpd -fvv -p 8080 -h /srv/www &' : 'httpd /srv/www &',
+    busybox ? 'wget -qO- localhost:8080' : 'curl http://localhost:8080/',
+    '/opt/tests/procs',
+    '/opt/tests/threads',
+  ];
+}
+
+/**
+ * The terminal's shell: a login shell, which reads /etc/profile. That is
+ * BusyBox's ash, or bash with ?shell=bash; without BusyBox, the bundled
+ * toolbox shell (which takes no options).
+ */
+async function loginShell(box: H5Box, busybox: boolean): Promise<[string, string[]]> {
+  if (new URLSearchParams(location.search).get('shell') === 'bash' && (await box.exists('/bin/bash'))) {
+    return ['/bin/bash', ['-l']];
+  }
+  return busybox ? ['/bin/sh', ['-l']] : ['/bin/sh', []];
+}
 
 /** Shows the servers that are reachable through portals. */
 function setupPortals(box: H5Box): void {
@@ -84,9 +99,9 @@ function renderProcesses(list: { pid: number; argv: string[]; state: string }[])
   );
 }
 
-async function shellLoop(box: H5Box, term: Terminal): Promise<void> {
+async function shellLoop(box: H5Box, term: Terminal, [shell, args]: [string, string[]]): Promise<void> {
   for (;;) {
-    const code = await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
+    const code = await box.run(shell, args, { terminal: term, cwd: '/root' });
     xterm.write(`\r\n\x1b[2m[shell exited with status ${code}; starting a new one]\x1b[0m\r\n`);
   }
 }
@@ -100,8 +115,10 @@ async function main(): Promise<void> {
   let box: H5Box;
   let persistent = true;
   try {
-    // Files under /root and /home survive reloads.
-    box = await boot({ rootfs, storageKey: 'h5box-demo' });
+    // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
+    // saved, separately for each image.
+    const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
+    box = await boot({ rootfs, storageKey, persist: ['/'] });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
@@ -119,14 +136,15 @@ async function main(): Promise<void> {
     console.warn('portals are unavailable:', err);
   }
   const term = await box.createTerminal(xterm);
-  const motd = await box.readFile('/etc/motd', 'utf-8');
+  const motd = await box.readFile('/etc/motd', 'utf-8').catch(() => '');
   xterm.write(motd.replace(/\n/g, '\r\n'));
+  const busybox = await box.exists('/bin/busybox');
   setStatus(
     `ready · booted in ${Math.round(performance.now() - started)} ms${persistent ? '' : ' · not persistent (open in another tab)'}`,
     'ready',
   );
 
-  for (const text of SNIPPETS) {
+  for (const text of snippets(busybox)) {
     const b = document.createElement('button');
     b.textContent = text;
     b.addEventListener('click', () => {
@@ -149,7 +167,7 @@ async function main(): Promise<void> {
   // Handy for poking at the box from the browser console (and for tests).
   Object.assign(window, { h5box: box, boot, xterm, terminal: term });
   xterm.focus();
-  await shellLoop(box, term);
+  await shellLoop(box, term, await loginShell(box, busybox));
 }
 
 main().catch((err) => {

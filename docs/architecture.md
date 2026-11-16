@@ -47,7 +47,7 @@
 
 **挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size。
 
-**持久化**：同步时跳过位置和这三项都没变的镜像项（下次启动会随镜像回来），所以没改过的镜像文件既不写进 IndexedDB，也不会因为同步而被加载；改名、chmod、touch 或改写过的镜像文件照常保存（必要时先加载）。镜像文件被删除不会被记住，重启后会回来（没有 whiteout）。
+**持久化**：同步时跳过位置和这三项都没变的镜像项（下次启动会随镜像回来），所以没改过的镜像文件既不写进 IndexedDB，也不会因为同步而被加载；改名、chmod、touch 或改写过的镜像文件照常保存（必要时先加载）。删除和改名用 whiteout 记住，见[默认系统与持久化覆盖层](#默认系统与持久化覆盖层)。
 
 **API**：浏览器 `boot({ rootfs: 'rootfs.h5img' })`；任意时刻 `box.mountImage(url | bytes)` 再挂一个镜像（返回 id、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes)`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
 
@@ -120,3 +120,30 @@ npm run test:e2e
 shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket）；不是 HTML 的入口（SVG、PDF、经 `fetch` 取回再写入的 HTML、`srcdoc`、`about:blank` 和 `document.write` 出来的文档）；CSP 既不允许本源脚本也没有 nonce 的页面；在 shim 运行前保存了 `WebSocket` 引用的代码不存在（shim 是文档的第一个脚本）。HttpOnly cookie 和服务器经 Portal 设置的 cookie 不会出现在握手里（SW 构造的响应不能设置 cookie，这是 Portal 原有的限制）。
 
 **测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium）。
+
+## 默认系统与持久化覆盖层
+
+**镜像里的系统**（`tools/mkrootfs.mjs`，`npm run build` 写出 `demo/rootfs.h5img`）随 `demo/apps` 里有什么而定：
+
+- 每个镜像都有 `/bin/toolbox`。没有 BusyBox 时 toolbox 就是整个用户态：`/bin/<applet> -> toolbox`，与以前相同，新克隆的仓库照样能构建、启动、通过全部测试。
+- 有 BusyBox 时：二进制在 `/bin/busybox`；构建时在 Node 里起一个内核运行 `busybox --list-full`（约 0.3 秒），得到每个 applet 及其目录，不保存列表副本；每个 applet 像 `busybox --install -s` 那样成为 `/bin`、`/sbin`、`/usr/bin`、`/usr/sbin` 下指向 `/bin/busybox` 的符号链接（1.36.1 共 350 个），`/bin/sh` 是 ash。toolbox 只保留自己的名字，它的命令用 `/bin/toolbox httpd …` 调用。
+- 其余程序装到 `/usr/bin/<名字>`；另有 `/usr/bin/busybox -> /bin/busybox`，所以每个可选程序都能在 `/usr/bin` 找到。
+- bash：`/bin/bash -> /usr/bin/bash`、`/etc/bash.bashrc`（提示符等）、`/root/.bashrc`（只转读 bash.bashrc：本仓库编译的 bash 没有定义 `SYS_BASHRC`，交互式非登录 shell 只读 `~/.bashrc`）。
+- git：`/usr/libexec/git-core/git-{upload-pack,receive-pack,upload-archive} -> /usr/bin/git` 和空的 `/usr/share/git-core/templates`，即 `tools/toolchain/build-git.sh` 开头说的最小布局；`/bin/sh` 是 BusyBox，所以 `"$@"` 能正确传递。
+- 登录文件：`/etc/profile`（含 sbin 的 PATH、`PAGER=less`、`umask 022`、彩色提示符 `root@h5box:~# `、bash 登录时转读 bash.bashrc、`/etc/profile.d/*.sh`）；`/etc/shells` 按实际有的 shell 生成。`/etc/motd` 与演示页的快捷命令随配置变化（BusyBox 时是 `httpd -fvv -p 8080 -h /srv/www &` 和 `wget -qO- localhost:8080`）。`/etc/passwd`、`hosts` 等仍由内核在启动时生成。
+
+**谁从它启动**：演示页的终端运行登录 shell：有 BusyBox 时是 `/bin/sh -l`（ash），带 `?shell=bash` 时是 `/bin/bash -l`，否则是 toolbox 的 `sh`（它不接受选项）。`h5box --rootfs demo/rootfs.h5img` 只用这个镜像启动（不再预装 toolbox），没有命令时同样进入登录 shell。集成测试用 `tests/integration/helpers.ts` 的 `bootRootfs()`（`apps: false` 得到只有 toolbox 的镜像），原有的 `boot()` 行为不变。
+
+**下载量**：BusyBox 成为 shell 后，冷启动要下载它：3 个请求共约 845 KiB（原来 2 个请求约 78 KiB），刷新后仍只有一个 304。`/bin/busybox`、`/bin/toolbox` 与 `/etc` 在内容流里相邻，shell 和登录文件落在同一段连续的块里。
+
+**持久化覆盖层**（`src/kernel/persist.ts`）：
+
+- 下层是启用持久化那一刻文件系统里已有的一切：内核生成的基础系统和已挂载的镜像（`boot()` 先挂镜像、再启用持久化、再恢复）。按路径记下每一项的 inode 及其 mode、mtime、size。每次启动都会先重建出同样的下层。
+- 同步时遍历持久化的树：与下层同一路径上是同一个 inode 且属性未变的项跳过；启用之后才挂载的镜像里，位置没变（父目录也在原位）且未改的项也跳过；其余的与上次保存的状态比较，变了才写。下层有、现在没有的路径记一条 whiteout（`kind: 'whiteout'`）；父目录也不在、或已不是目录时不记，由父目录那一条覆盖。
+- 恢复时记录按路径长度排序。每条记录先移走新系统在该路径上的东西（目录仍是目录、文件仍是单链接文件时除外，文件原地改写，不动父目录的时间），whiteout 只做删除；目录的时间最后统一设置，所以恢复后马上同步不会写任何东西。
+- 于是删除、改名（旧路径一条 whiteout、新路径一条普通记录）、文件、目录、符号链接之间的类型变化、删掉目录再建一个同名目录，都能跨重启保留。
+- `persist: ['/']` 持久化整棵树，只存与下层的差异：跳过其他挂载（`/dev`、`/proc`、tmpfs、bind）和 `/tmp`、`/run`（`VOLATILE_PATHS`；显式列为根时照常保存），嵌套的根合并成一个。没动过的系统同步出 0 条记录，也不加载任何镜像文件。在 Node 里测得：带 BusyBox 的演示系统一次同步约 0.5 ms，再加一个一万个文件的镜像约 10 ms，启用时记下层分别约 1 ms 和 9 ms。演示页用的是 `['/']`。
+- `boot()` 的默认仍是 `/root`、`/home`：嵌入方会发布新镜像，整树覆盖层会让用户碰过或删掉的系统文件一直盖住新版本，而这里没有包管理器来调和；家目录就像容器的数据卷，最符合“镜像 + 用户数据”的预期。演示页的镜像和页面一起发布，访客可以清除站点数据重来，所以选择整树，让它表现得像一台机器。
+- 存储格式向后兼容：旧数据库没有 whiteout，照常加载。
+
+**限制**：属主不保存；硬链接恢复成各自独立的文件；镜像更新后记录仍按路径套上去，新镜像已没有的路径上的 whiteout 在下次同步时丢弃，用户改过的文件会盖住新镜像的版本；启用之后才挂载的镜像，其中的删除不会被记住（下次启动再挂载时它会放回来）。

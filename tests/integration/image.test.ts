@@ -35,7 +35,7 @@ const unread = new Uint8Array(1 << 20).map(() => {
   return seed;
 });
 const { image, id } = buildImage({
-  entries: [...rootfsEntries(), { path: '/usr/share/unread.bin', data: unread }],
+  entries: [...(await rootfsEntries()), { path: '/usr/share/unread.bin', data: unread }],
   mtime: 1_700_000_000_000,
 });
 const ENV = ['PATH=/bin:/usr/bin', 'HOME=/root'];
@@ -95,7 +95,7 @@ describe('root filesystem images', () => {
       await first.box.enablePersistence('image-test');
       assert.match(await first.box.readFile('/root/README.txt', 'utf-8'), README);
       await first.box.sync();
-      assert.deepEqual([...store.records.keys()].sort(), ['/home', '/root'], 'only the persisted roots themselves');
+      assert.deepEqual([...store.records.keys()].sort(), [], 'nothing differs from the system that was booted');
       assert.equal(loaded(first.kernel, '/root/demo.sh'), false, 'a sync loads nothing');
 
       await first.box.writeFile('/root/demo.sh', 'echo changed\n', { mode: 0o755 });
@@ -104,8 +104,9 @@ describe('root filesystem images', () => {
       await first.box.sync();
       assert.deepEqual(
         [...store.records.keys()].sort(),
-        ['/home', '/home/user', '/home/user/notes.txt', '/root', '/root/README.moved', '/root/demo.sh'],
+        ['/home/user', '/home/user/notes.txt', '/root', '/root/README.moved', '/root/README.txt', '/root/demo.sh'],
       );
+      assert.equal(store.records.get('/root/README.txt')?.kind, 'whiteout');
     } finally {
       first.box.shutdown();
     }
@@ -116,6 +117,7 @@ describe('root filesystem images', () => {
       await second.box.enablePersistence('image-test');
       assert.equal(await second.box.readFile('/root/demo.sh', 'utf-8'), 'echo changed\n');
       assert.match(await second.box.readFile('/root/README.moved', 'utf-8'), README);
+      assert.equal(await second.box.exists('/root/README.txt'), false, 'the image file that was moved away stays away');
       assert.equal(await second.box.readFile('/home/user/notes.txt', 'utf-8'), 'mine\n');
     } finally {
       second.box.shutdown();

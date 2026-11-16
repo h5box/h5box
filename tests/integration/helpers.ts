@@ -1,10 +1,20 @@
 // Shared helpers for integration tests: boot a kernel under Node with the
-// test programs installed in /bin.
+// test programs installed in /bin, or from the demo's root filesystem image.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createKernel, installFile, run, type Kernel, type NodeKernelOptions, type RunResult } from '../../src/node/index.ts';
+import {
+  createKernel,
+  installFile,
+  mountImage,
+  run,
+  type Kernel,
+  type NodeKernelOptions,
+  type RunResult,
+} from '../../src/node/index.ts';
+import { buildImage } from '../../tools/mkimage.mjs';
+import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PROGRAMS_DIR = join(here, '..', 'programs', 'bin');
@@ -42,11 +52,13 @@ export interface TestKernel {
   stop(): void;
 }
 
-/** `kernel` passes further options to the kernel under test (for example its network backend). */
-export function boot(opts: { trace?: boolean; kernel?: Partial<NodeKernelOptions> } = {}): TestKernel {
-  if (!existsSync(PROGRAMS_DIR)) {
-    throw new Error('test programs are not built: run `npm run build:programs`');
-  }
+export interface BootOptions {
+  trace?: boolean;
+  /** Further options for the kernel under test (for example its network backend). */
+  kernel?: Partial<NodeKernelOptions>;
+}
+
+function newKernel(opts: BootOptions): { kernel: Kernel; logs: string[] } {
   const logs: string[] = [];
   const kernel = createKernel({
     trace: opts.trace ?? !!process.env.H5BOX_TRACE,
@@ -56,6 +68,15 @@ export function boot(opts: { trace?: boolean; kernel?: Partial<NodeKernelOptions
     },
     ...opts.kernel,
   });
+  return { kernel, logs };
+}
+
+/** A kernel with the test programs and the toolbox in /bin, and the programs of demo/apps in /usr/bin. */
+export function boot(opts: BootOptions = {}): TestKernel {
+  if (!existsSync(PROGRAMS_DIR)) {
+    throw new Error('test programs are not built: run `npm run build:programs`');
+  }
+  const { kernel, logs } = newKernel(opts);
   for (const file of readdirSync(PROGRAMS_DIR)) {
     if (file.endsWith('.wasm')) installFile(kernel, join(PROGRAMS_DIR, file), `/bin/${file.replace(/\.wasm$/, '')}`);
   }
@@ -69,7 +90,34 @@ export function boot(opts: { trace?: boolean; kernel?: Partial<NodeKernelOptions
       if (file.endsWith('.wasm')) installFile(kernel, join(APPS_DIR, file), `/usr/bin/${file.replace(/\.wasm$/, '')}`);
     }
   }
+  return testKernel(kernel, logs);
+}
 
+const images = new Map<boolean, Promise<Uint8Array>>();
+
+/** The demo's root filesystem image (tools/mkrootfs.mjs), with or without demo/apps; built once per test file. */
+export function rootfsImage(apps = true): Promise<Uint8Array> {
+  let image = images.get(apps);
+  if (!image) {
+    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined }).then((entries) => buildImage({ entries }).image);
+    images.set(apps, image);
+  }
+  return image;
+}
+
+/**
+ * A kernel booted from the demo's root filesystem image, as the demo and
+ * `h5box --rootfs` boot: BusyBox is the userland when demo/apps has it, the
+ * toolbox otherwise (and always with `apps: false`).
+ */
+export async function bootRootfs(opts: BootOptions & { apps?: boolean } = {}): Promise<TestKernel> {
+  const image = await rootfsImage(opts.apps ?? true);
+  const { kernel, logs } = newKernel(opts);
+  await mountImage(kernel, image);
+  return testKernel(kernel, logs);
+}
+
+function testKernel(kernel: Kernel, logs: string[]): TestKernel {
   const session: TestKernel['session'] = async (argv, o = {}) => {
     const tty = kernel.createTty();
     let output = '';

@@ -54,7 +54,10 @@ export interface BootOptions {
    * every boot starts from a fresh filesystem. One tab per key.
    */
   storageKey?: string;
-  /** Directory trees to persist. Default: ["/root", "/home"]. */
+  /**
+   * Directory trees to persist. Default: ["/root", "/home"]. ["/"] keeps all
+   * that differs from the system booted (removals too), but /tmp, /run and other mounts.
+   */
   persist?: string[];
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */

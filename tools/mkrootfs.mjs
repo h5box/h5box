@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 // Assembles the demo's root filesystem image (see tools/mkimage.mjs), which
-// boot({ rootfs }) mounts: the default userland, the kernel test programs,
-// optional third-party programs and a few files to look at.
+// boot({ rootfs }) mounts and `h5box --rootfs` boots from: a small
+// distribution, the kernel test programs, the optional third-party programs
+// (demo/apps/*.wasm) and a few files to look at.
+//
+//   /bin/toolbox                      the bundled userland, in every image
+//   /bin/<applet> -> toolbox          without BusyBox, toolbox is the whole userland
+//   /bin/busybox                      with BusyBox: /bin/sh and every applet, linked
+//   /{bin,sbin,usr/bin,usr/sbin}/*    where `busybox --install -s` puts them
+//   /usr/bin/<name>                   every program in the apps directory (BusyBox by a link)
+//   /bin/bash, /etc/bash.bashrc       with bash
+//   /usr/libexec/git-core, /usr/share/git-core/templates   with git
+//   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
 
@@ -12,16 +22,59 @@ import { writeImage } from './mkimage.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/** The programs in `appsDir` (name -> host file), in name order. */
+function listApps(appsDir) {
+  const apps = new Map();
+  if (!appsDir || !fs.existsSync(appsDir)) return apps;
+  for (const f of fs.readdirSync(appsDir).sort()) {
+    if (f.endsWith('.wasm')) apps.set(f.slice(0, -'.wasm'.length), path.join(appsDir, f));
+  }
+  return apps;
+}
+
+/**
+ * BusyBox's applets with the directories `busybox --install` puts them in
+ * ("bin/sh", "usr/sbin/httpd"), as the binary itself lists them: it runs in
+ * a kernel under Node.
+ */
+export async function busyboxApplets(binary) {
+  const { createKernel, installFile, run } = await import('../src/node/index.ts');
+  const kernel = createKernel({ log: (level, message) => level === 'error' && console.error(`[${level}] ${message}`) });
+  try {
+    installFile(kernel, binary, '/bin/busybox');
+    const r = await run(kernel, { path: '/bin/busybox', argv: ['busybox', '--list-full'], timeoutMs: 60000 });
+    if (r.code !== 0) throw new Error(`${binary}: busybox --list-full failed (status ${r.status}) ${r.stderr}`);
+    const applets = r.stdout.split('\n').filter((l) => l !== '');
+    const bad = applets.find((a) => !/^(usr\/)?s?bin\/[^/\s]+$/.test(a) || a.endsWith('/.') || a.endsWith('/..'));
+    if (bad !== undefined || applets.length === 0) throw new Error(`${binary}: unexpected applet list entry ${JSON.stringify(bad)}`);
+    return applets;
+  } finally {
+    kernel.stop();
+  }
+}
+
+// The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
+const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
+
 /** The entries of the demo's root filesystem, for tools/mkimage.mjs. */
-export function rootfsEntries({ appsDir } = {}) {
+export async function rootfsEntries({ appsDir } = {}) {
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
   const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
+  const addLink = (guestPath, target) => entries.push({ path: guestPath, type: 'symlink', target });
+  const apps = listApps(appsDir);
+  const busybox = apps.has('busybox');
+  const bash = apps.has('bash');
 
-  // The default userland: one binary, many names.
+  // The bundled userland: one binary, many names. With BusyBox it only keeps its own.
   addHostFile('/bin/toolbox', path.join(root, 'userland/bin/toolbox.wasm'), 0o755);
-  const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
-  for (const name of applets) entries.push({ path: `/bin/${name}`, type: 'symlink', target: 'toolbox' });
+  if (busybox) {
+    addHostFile('/bin/busybox', apps.get('busybox'), 0o755);
+    for (const applet of await busyboxApplets(apps.get('busybox'))) addLink(`/${applet}`, '/bin/busybox');
+  } else {
+    const applets = JSON.parse(fs.readFileSync(path.join(root, 'userland/applets.json'), 'utf8'));
+    for (const name of applets) addLink(`/bin/${name}`, 'toolbox');
+  }
 
   // The kernel test programs double as demos.
   const testsDir = path.join(root, 'tests/programs/bin');
@@ -31,23 +84,69 @@ export function rootfsEntries({ appsDir } = {}) {
     }
   }
 
-  // Optional third-party programs (see tools/fetch-wali-apps.mjs).
-  const extra = [];
-  if (appsDir && fs.existsSync(appsDir)) {
-    for (const f of fs.readdirSync(appsDir).sort()) {
-      if (!f.endsWith('.wasm')) continue;
-      const name = f.replace(/\.wasm$/, '');
-      addHostFile(`/usr/bin/${name}`, path.join(appsDir, f), 0o755);
-      extra.push(name);
-    }
+  // Optional third-party programs (see tools/fetch-wali-apps.mjs and tools/toolchain): every one
+  // is in /usr/bin, after BusyBox's links of the same name.
+  for (const [name, host] of apps) {
+    if (name === 'busybox') addLink('/usr/bin/busybox', '/bin/busybox');
+    else addHostFile(`/usr/bin/${name}`, host, 0o755);
   }
+  if (bash) {
+    addLink('/bin/bash', '/usr/bin/bash');
+    addFile(
+      '/etc/bash.bashrc',
+      [
+        '# Interactive bash shells read this: login shells from /etc/profile, the others from ~/.bashrc.',
+        '[ -z "$PS1" ] && return',
+        `PS1='${PS1}'`,
+        'HISTCONTROL=ignoredups',
+        'shopt -s checkwinsize',
+        '',
+      ].join('\n'),
+    );
+    addFile('/root/.bashrc', '[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc\n');
+  }
+  if (apps.has('git')) {
+    // Git's exec path: the dashed names that its transports run through /bin/sh
+    // (see the top of tools/toolchain/build-git.sh), and the templates `git init` copies.
+    for (const c of ['upload-pack', 'receive-pack', 'upload-archive']) addLink(`/usr/libexec/git-core/git-${c}`, '/usr/bin/git');
+    entries.push({ path: '/usr/share/git-core/templates', type: 'dir', mode: 0o755 });
+  }
+
+  // Login files. The bundled toolbox shell reads neither; BusyBox's ash and bash do.
+  addFile(
+    '/etc/profile',
+    [
+      '# Login shells read this first (the demo\'s terminal runs one).',
+      'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'export PAGER=less',
+      'umask 022',
+      `PS1='${PS1}'`,
+      'if [ -n "$BASH_VERSION" ] && [ -r /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi',
+      'for f in /etc/profile.d/*.sh; do [ -r "$f" ] && . "$f"; done',
+      'unset f',
+      '',
+    ].join('\n'),
+  );
+  addFile('/etc/shells', ['/bin/sh', busybox && '/bin/ash', bash && '/bin/bash'].filter(Boolean).join('\n') + '\n');
 
   for (const [dir, mode] of [['/root', 0o700], ['/home/user', 0o755], ['/tmp', 0o1777]]) {
     entries.push({ path: dir, type: 'dir', mode });
   }
   // Vim looks for runtime defaults unless a vimrc exists; the box has no runtime files.
-  if (extra.includes('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
+  if (apps.has('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
+  const extra = [...apps.keys()].filter((name) => name !== 'busybox');
+  const tips = [
+    ['help', busybox ? 'shell built-ins; busybox --list for the rest' : 'shell syntax and available programs'],
+    ['ls -l /bin /proc', 'look around'],
+    ['ps', 'processes in this box'],
+    ['/opt/tests/procs', 'run a kernel test (fork, exec, pipes)'],
+    busybox
+      ? ['httpd -fvv -p 8080 -h /srv/www &', 'a web server; it appears under "Portals"']
+      : ['httpd /srv/www &', 'start a web server; it appears under "Portals"'],
+  ];
+  if (extra.length) tips.push([extra.join(', '), 'extra programs in /usr/bin']);
+  const width = Math.max(21, ...tips.map(([command]) => command.length + 1));
   addFile(
     '/etc/motd',
     [
@@ -56,16 +155,9 @@ export function rootfsEntries({ appsDir } = {}) {
       'Every command you run is a real process: a WebAssembly program in its own',
       'worker, talking to the kernel through Linux system calls.',
       '',
-      '  help                 shell syntax and available programs',
-      '  ls -l /bin /proc     look around',
-      '  ps                   processes in this box',
-      '  /opt/tests/procs     run a kernel test (fork, exec, pipes)',
-      '  httpd /srv/www &     start a web server; it appears under "Portals"',
-      extra.length ? `  ${extra.join(', ')}`.padEnd(23) + 'extra programs in /usr/bin' : null,
+      ...tips.map(([command, text]) => `  ${command.padEnd(width)}${text}`),
       '',
-    ]
-      .filter((l) => l !== null)
-      .join('\n'),
+    ].join('\n'),
   );
   addFile(
     '/root/demo.sh',
@@ -88,7 +180,7 @@ export function rootfsEntries({ appsDir } = {}) {
   addFile(
     '/root/README.txt',
     'This filesystem lives in memory, inside your browser tab.\n' +
-      'Files under /root and /home are saved in the browser and come back after a reload.\n',
+      'What you change is saved in the browser and comes back after a reload, except in /tmp and /run.\n',
   );
 
   // A tiny site for trying portals:  httpd -p 8080 /srv/www &
@@ -125,9 +217,9 @@ export function rootfsEntries({ appsDir } = {}) {
  * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the
  * same image, and a browser that has its chunks cached keeps them.
  */
-export function buildRootfs(outFile, options = {}) {
+export async function buildRootfs(outFile, options = {}) {
   const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
-  return writeImage(outFile, { entries: rootfsEntries(options), mtime });
+  return writeImage(outFile, { entries: await rootfsEntries(options), mtime });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -138,6 +230,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('usage: mkrootfs.mjs <out.h5img> [--apps <dir>]');
     process.exit(2);
   }
-  const info = buildRootfs(path.resolve(out), { appsDir: appsIndex >= 0 ? path.resolve(args[appsIndex + 1]) : undefined });
+  const info = await buildRootfs(path.resolve(out), { appsDir: appsIndex >= 0 ? path.resolve(args[appsIndex + 1]) : undefined });
   console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}`);
 }
