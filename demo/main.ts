@@ -108,8 +108,12 @@ async function shellLoop(box: H5Box, term: Terminal, [shell, args]: [string, str
 
 async function main(): Promise<void> {
   const started = performance.now();
+  const params = new URLSearchParams(location.search);
+  // ?net=<URL of a Wisp gateway, token included> connects the box to the network (see gateway/).
+  const net = params.get('net');
+  const network = net ? { wisp: net } : undefined;
   // ?rootfs=<path> boots another image of this site instead (relative to the page).
-  const param = new URLSearchParams(location.search).get('rootfs');
+  const param = params.get('rootfs');
   const other = param ? new URL(param, location.href) : null;
   const rootfs = other?.origin === location.origin ? other : new URL('../rootfs.h5img', import.meta.url);
   let box: H5Box;
@@ -118,12 +122,12 @@ async function main(): Promise<void> {
     // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
     // saved, separately for each image.
     const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await boot({ rootfs, storageKey, persist: ['/'] });
+    box = await boot({ rootfs, storageKey, persist: ['/'], network });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
     persistent = false;
-    box = await boot({ rootfs });
+    box = await boot({ rootfs, network });
   }
   window.addEventListener('pagehide', () => void box.sync());
   box.onLog((level, message) => {
@@ -140,7 +144,7 @@ async function main(): Promise<void> {
   xterm.write(motd.replace(/\n/g, '\r\n'));
   const busybox = await box.exists('/bin/busybox');
   setStatus(
-    `ready · booted in ${Math.round(performance.now() - started)} ms${persistent ? '' : ' · not persistent (open in another tab)'}`,
+    `ready · booted in ${Math.round(performance.now() - started)} ms${network ? ' · network through a gateway' : ''}${persistent ? '' : ' · not persistent (open in another tab)'}`,
     'ready',
   );
 

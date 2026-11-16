@@ -7,6 +7,7 @@
 
 import { H5Box } from './api/h5box.ts';
 import { H5BoxError, WorkerLink, type BootMessage } from './api/link.ts';
+import { wispUrl } from './kernel/net/wisp.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -62,6 +63,14 @@ export interface BootOptions {
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
+  /**
+   * Network outside the box, through a Wisp server (such as gateway/ in the
+   * h5box repository): its ws: or wss: URL, ending in "/", with any token in
+   * the path; relative URLs are resolved against the page. Programs in the
+   * box then open TCP connections to other hosts and resolve names (DNS
+   * server 10.0.2.3). Default: no network beyond the box itself.
+   */
+  network?: { wisp: string | URL };
 }
 
 /** Boots a box in the current page. Requires cross-origin isolation. */
@@ -101,6 +110,7 @@ async function bootMessage(processUrl: URL, options: BootOptions): Promise<BootM
     processWorkerSource: options.cacheWorkerScript === false ? undefined : await fetchScript(processUrl),
     hostname: options.hostname,
     trace: options.trace,
+    network: options.network && { wisp: wispUrl(options.network.wisp, location.href) },
   };
 }
 

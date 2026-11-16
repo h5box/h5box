@@ -39,6 +39,10 @@ import { Loader, type ExecImage } from './loader.ts';
 import { MemoryPool } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
+// --- outbound networking (begin) ---
+import type { NetBackend } from './net/backend.ts';
+import { DNS_ADDRESS } from './net/addr.ts';
+// --- outbound networking (end) ---
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
 import type { Platform, StartMessage, WorkerLike, WorkerToKernel } from './platform.ts';
 import { installEventSyscalls } from './sys/event.ts';
@@ -78,6 +82,13 @@ export interface KernelOptions {
    * slowest part of fork() and spawn(); a small pool hides that cost.
    */
   workerPool?: number;
+  // --- outbound networking (begin) ---
+  /**
+   * Reaches hosts outside the box (net/backend.ts): a gateway, or the Node
+   * host's own network. Default: none, only the box's own addresses answer.
+   */
+  network?: NetBackend;
+  // --- outbound networking (end) ---
 }
 
 export interface SpawnOptions {
@@ -195,7 +206,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.vfs = new Vfs(this.rootfs);
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs);
-    this.net = new NetStack(this);
+    this.net = new NetStack(this, opts.network ?? null);
 
     this.populateBaseSystem();
     this.devfs = new MemFs(this, 'devtmpfs');
@@ -237,7 +248,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.writeFile('/etc/group', 'root:x:0:\nuser:x:1000:\n');
     this.writeFile('/etc/hostname', this.hostname + '\n');
     this.writeFile('/etc/hosts', `127.0.0.1\tlocalhost ${this.hostname}\n::1\tlocalhost\n`);
-    this.writeFile('/etc/resolv.conf', 'nameserver 127.0.0.53\n');
+    // --- outbound networking (begin) ---
+    // With a network backend the box's DNS server answers (net/dns.ts).
+    this.writeFile('/etc/resolv.conf', `nameserver ${this.net.backend ? DNS_ADDRESS : '127.0.0.53'}\n`);
+    // --- outbound networking (end) ---
     this.writeFile(
       '/etc/os-release',
       'NAME="h5box"\nID=h5box\nPRETTY_NAME="h5box (WebAssembly)"\nHOME_URL="https://github.com/h5box/h5box"\n',
@@ -478,6 +492,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
     this.memoryPool.clear();
+    // --- outbound networking (begin) ---
+    this.net.shutdown();
+    // --- outbound networking (end) ---
   }
 
   private async run(): Promise<void> {

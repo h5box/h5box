@@ -1,9 +1,13 @@
 // Sockets on the box's virtual network.
 //
-// Inside a box there is one host: every TCP connection is a loopback
-// connection between two sockets in the kernel, and UNIX-domain sockets work
-// the same way. A listening TCP port can additionally be reached from
-// outside the box by the embedder (that is what a "portal" is).
+// Inside a box there is one host: a TCP connection to the box's own
+// addresses is a loopback connection between two sockets in the kernel, and
+// UNIX-domain sockets work the same way. A listening TCP port can
+// additionally be reached from outside the box by the embedder (that is what
+// a "portal" is). With a network backend (backend.ts), TCP connections to
+// other IPv4 addresses leave the box through it (outbound.ts), and the DNS
+// server at 10.0.2.3 answers queries with stand-in addresses for names
+// (dns.ts): a connection to one of those goes out as a connection to the name.
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
@@ -12,6 +16,12 @@ import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
+import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, HOST_ADDRESS, HOST_LOOPBACK, isLocalAddress } from './addr.ts';
+import type { NetBackend } from './backend.ts';
+import { DnsServer, isStandIn } from './dns.ts';
+import { Outbound } from './outbound.ts';
+
+export { BOX_ADDRESS } from './addr.ts';
 
 export interface SockAddr {
   family: number;
@@ -24,19 +34,6 @@ const RX_CAPACITY = 256 * 1024;
 /** Most datagrams queued on a socket before UNIX-domain senders wait (UDP drops instead). */
 const DGRAM_QUEUE = 256;
 const EMPTY = new Uint8Array(0);
-export const BOX_ADDRESS = '10.0.2.15';
-
-function isLocalAddress(a: SockAddr): boolean {
-  if (a.family === A.AF_INET) {
-    const addr = a.addr ?? '';
-    return addr.startsWith('127.') || addr === '0.0.0.0' || addr === BOX_ADDRESS;
-  }
-  if (a.family === A.AF_INET6) {
-    const addr = a.addr ?? '';
-    return addr === '0:0:0:0:0:0:0:1' || addr === '0:0:0:0:0:0:0:0' || addr === '0:0:0:0:0:ffff:7f00:1';
-  }
-  return false;
-}
 
 export interface NetHost {
   /** Delivers SIGPIPE to a task that wrote to a closed connection. */
@@ -57,9 +54,20 @@ export class NetStack {
   /** Every socket not yet closed, for /proc/net. */
   readonly sockets = new Set<Socket>();
   private nextEphemeral = 49152;
+  /** Reaches hosts outside the box; null: only the box's own addresses are reachable. */
+  readonly backend: NetBackend | null;
+  /** The DNS server at 10.0.2.3, present with a backend. */
+  readonly dns: DnsServer | null;
 
-  constructor(host: NetHost) {
+  constructor(host: NetHost, backend: NetBackend | null = null) {
     this.host = host;
+    this.backend = backend;
+    this.dns = backend ? new DnsServer() : null;
+  }
+
+  /** The kernel is stopping: drop connections to the outside. */
+  shutdown(): void {
+    this.backend?.close?.();
   }
 
   allocPort(used: Map<number, Socket>): number {
@@ -94,7 +102,7 @@ export class Socket extends File {
   readonly domain: number;
   readonly type: number;
   readonly protocol: number;
-  state: 'new' | 'bound' | 'listening' | 'connected' | 'closed' = 'new';
+  state: 'new' | 'bound' | 'listening' | 'connecting' | 'connected' | 'closed' = 'new';
   local: SockAddr | null = null;
   remote: SockAddr | null = null;
 
@@ -115,6 +123,15 @@ export class Socket extends File {
   private readonly options = new Map<number, number>();
   /** The name a UNIX-domain socket was bound to. */
   unixPath: string | null = null;
+
+  /** A connection to a host outside the box (TCP through the network backend). */
+  private out: Outbound | null = null;
+  /** Woken when an outbound connection connects, fails, closes or can take more bytes. */
+  readonly changeWait = new WaitQueue();
+  /** A pending error (SO_ERROR): a failed connection attempt, a reset. Reported once. */
+  private soError = 0;
+  /** A connect() that returned EINPROGRESS or EINTR: the next connect() reports its outcome once. */
+  private connectPending = false;
 
   constructor(net: NetStack, domain: number, type: number, protocol: number, flags: number) {
     super(A.O_RDWR | (flags & A.O_NONBLOCK));
@@ -214,7 +231,7 @@ export class Socket extends File {
     return this.backlog.shift() as Socket;
   }
 
-  connect(task: Task, addr: SockAddr | null): void {
+  async connect(task: Task, addr: SockAddr | null): Promise<void> {
     if (!addr) throw new KError(E.FAULT);
     if (!this.isStream) {
       if (addr.family === A.AF_UNSPEC) {
@@ -230,9 +247,20 @@ export class Socket extends File {
         this.remote = target.local ?? { family: A.AF_UNIX, path: '' };
         return;
       }
-      // Other datagram sockets just remember their default destination.
+      // Other datagram sockets just remember their default destination (and get a local address).
+      if (!this.local) this.bindEphemeralUdp(addr);
       this.remote = addr;
       return;
+    }
+    // A connect() that went on in the background (EINPROGRESS, EINTR) reports its outcome once.
+    if (this.state === 'connecting') {
+      if (this.nonblock) throw new KError(E.ALREADY);
+      return this.waitConnected(task);
+    }
+    if (this.connectPending) {
+      this.connectPending = false;
+      if (this.state === 'connected') return;
+      throw new KError(this.takeError() || E.CONNABORTED);
     }
     if (this.state === 'connected') throw new KError(E.ISCONN);
     if (this.state === 'listening') throw new KError(E.INVAL);
@@ -242,14 +270,88 @@ export class Socket extends File {
       listener = path.startsWith('\0') ? this.net.abstractUnix.get(path) : this.net.host.lookupUnixPath(task, path);
     } else {
       if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
-      // Only the box itself is reachable: there is no route to other hosts.
-      if (!isLocalAddress(addr)) throw new KError(E.NETUNREACH);
+      if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
       listener = this.net.tcp.get(addr.port ?? 0);
       if (!this.local) {
         this.local = { family: this.domain, addr: '127.0.0.1', port: this.net.allocPort(this.net.tcp) };
       }
     }
     if (!listener || !listener.enqueue(this)) throw new KError(E.CONNREFUSED);
+  }
+
+  /** Connects to a host outside the box through the network backend. */
+  private async connectOutside(task: Task, addr: SockAddr): Promise<void> {
+    const backend = this.net.backend;
+    // Without a backend there is no route out of the box; nor for IPv6 (the box has only IPv4).
+    if (!backend || addr.family !== A.AF_INET) throw new KError(E.NETUNREACH);
+    const port = addr.port ?? 0;
+    if (port === 0) throw new KError(E.CONNREFUSED);
+    const dest = addr.addr ?? '';
+    this.local = { family: A.AF_INET, addr: BOX_ADDRESS, port: this.local?.port || this.net.allocPort(this.net.tcp) };
+    this.remote = { family: A.AF_INET, addr: dest, port };
+    this.soError = 0;
+    const dns = this.net.dns;
+    if (dns && dest === DNS_ADDRESS && port === DNS_PORT) {
+      // DNS over TCP: the kernel's end of the connection is served by the DNS server.
+      const server = new Socket(this.net, A.AF_INET, A.SOCK_STREAM, 0, 0);
+      this.net.sockets.delete(server);
+      server.local = this.remote;
+      server.remote = this.local;
+      server.connectTo(this);
+      this.connectTo(server);
+      void dns.serveStream(server.ref());
+      return;
+    }
+    if (dest === DNS_ADDRESS) throw new KError(E.CONNREFUSED);
+    // A stand-in address from the DNS server goes out as its name; 10.0.2.2,
+    // the backend's host, as that machine's loopback; other addresses as they are.
+    let host = dest === HOST_ADDRESS ? HOST_LOOPBACK : dest;
+    if (isStandIn(dest)) {
+      const name = this.net.dns?.names.nameOf(dest);
+      if (name === undefined) throw new KError(E.HOSTUNREACH);
+      host = name;
+    }
+    const out = new Outbound(this.rx, () => this.outboundChanged());
+    this.out = out;
+    this.state = 'connecting';
+    out.start(backend, host, port);
+    this.connectPending = true;
+    if (this.nonblock) throw new KError(E.INPROGRESS);
+    return this.waitConnected(task);
+  }
+
+  /** Waits for a connection attempt to finish (a blocking connect()). */
+  private async waitConnected(task: Task): Promise<void> {
+    while (this.state === 'connecting') await sleepOn(task, this.changeWait);
+    this.connectPending = false;
+    if (this.state !== 'connected') throw new KError(this.takeError() || E.CONNREFUSED);
+  }
+
+  /** Follows the outbound connection: the attempt's outcome, errors, room to send. */
+  private outboundChanged(): void {
+    const out = this.out;
+    if (!out) return;
+    if (out.error) {
+      this.soError = out.error;
+      out.error = 0;
+    }
+    if (this.state === 'connecting') {
+      if (out.phase === 'open') {
+        this.state = 'connected';
+      } else if (out.phase === 'closed') {
+        // Failed: the socket can try again.
+        this.out = null;
+        this.state = this.local?.port && this.net.tcp.get(this.local.port) === this ? 'bound' : 'new';
+        this.remote = null;
+      }
+    }
+    this.changeWait.wake();
+  }
+
+  private takeError(): number {
+    const err = this.soError;
+    this.soError = 0;
+    return err;
   }
 
   // --- data ----------------------------------------------------------------------
@@ -268,16 +370,22 @@ export class Socket extends File {
       }
       return { data: d.data.subarray(0, len), from: d.from };
     }
-    if (this.state !== 'connected' && this.state !== 'closed') throw new KError(E.NOTCONN);
+    if (this.state !== 'connected' && this.state !== 'closed' && this.state !== 'connecting') {
+      throw new KError(this.takeError() || E.NOTCONN);
+    }
     const rx = this.rx;
     if (len === 0) return { data: EMPTY, from: null };
     while (rx.available === 0) {
+      // A reset connection reports its error once, then reads EOF.
+      if (this.soError) throw new KError(this.takeError());
       if (rx.writers === 0) return { data: EMPTY, from: null };
       if (dontWait) throw new KError(E.AGAIN);
       await sleepOn(task, rx.readWait);
     }
-    const data = flags & A.MSG_PEEK ? rx.peek(len) : rx.take(len);
-    if (!(flags & A.MSG_PEEK)) rx.writeWait.wake();
+    if (flags & A.MSG_PEEK) return { data: rx.peek(len), from: null };
+    const data = rx.take(len);
+    rx.writeWait.wake();
+    this.out?.consumed(data.byteLength);
     return { data, from: null };
   }
 
@@ -291,7 +399,13 @@ export class Socket extends File {
       if (task && !(flags & A.MSG_NOSIGNAL)) this.net.host.sigpipe(task);
       return new KError(E.PIPE);
     };
-    if (this.state !== 'connected' || !peer) throw this.state === 'closed' || this.shutWrite ? broken() : new KError(E.NOTCONN);
+    if (this.out && (this.state === 'connected' || this.state === 'connecting')) {
+      return this.sendOutside(task, this.out, data, flags, broken);
+    }
+    if (this.state !== 'connected' || !peer) {
+      if (this.soError) throw new KError(this.takeError());
+      throw this.state === 'closed' || this.shutWrite ? broken() : new KError(E.NOTCONN);
+    }
     if (this.shutWrite) throw broken();
     const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
     const total = data.byteLength;
@@ -317,6 +431,37 @@ export class Socket extends File {
       if (!own) own = data.slice();
       try {
         await sleepOn(task, prx.writeWait);
+      } catch (err) {
+        if (written > 0) return written;
+        throw err;
+      }
+    }
+  }
+
+  /** Sends on a connection outside the box: as much as the backend takes, waiting for room. */
+  private async sendOutside(task: Task | null, out: Outbound, data: Uint8Array, flags: number, broken: () => KError): Promise<number> {
+    const dontWait = this.nonblock || (flags & A.MSG_DONTWAIT) !== 0;
+    const total = data.byteLength;
+    let written = 0;
+    let own: Uint8Array | null = null;
+    for (;;) {
+      if (this.shutWrite || out.phase === 'closed' || this.out !== out) {
+        if (written > 0) return written;
+        if (this.soError) throw new KError(this.takeError());
+        throw broken();
+      }
+      if (out.phase === 'open') {
+        written += out.write((own ?? data).subarray(written));
+        if (written === total) return written;
+      }
+      if (dontWait) {
+        if (written > 0) return written;
+        throw new KError(E.AGAIN);
+      }
+      // The caller's buffer is only valid until we sleep: keep a copy.
+      if (!own) own = data.slice();
+      try {
+        await sleepOn(task, this.changeWait);
       } catch (err) {
         if (written > 0) return written;
         throw err;
@@ -371,21 +516,36 @@ export class Socket extends File {
     }
     const dest = to ?? this.remote;
     if (!dest) throw new KError(E.DESTADDRREQ);
-    if (!this.local) {
-      const port = this.net.allocPort(this.net.udp);
-      this.net.udp.set(port, this);
-      this.local = { family: this.domain, addr: '127.0.0.1', port };
-      if (this.state === 'new') this.state = 'bound';
+    if (!this.local) this.bindEphemeralUdp(dest);
+    if (!isLocalAddress(dest)) {
+      // The DNS server is the one host outside the box that UDP reaches.
+      const dns = this.net.dns;
+      if (dns && dest.family === A.AF_INET && dest.addr === DNS_ADDRESS && dest.port === DNS_PORT) {
+        dns.serveDatagram(this, data, { family: A.AF_INET, addr: DNS_ADDRESS, port: DNS_PORT });
+        return data.byteLength;
+      }
+      throw new KError(E.NETUNREACH);
     }
-    if (!isLocalAddress(dest)) throw new KError(E.NETUNREACH);
-    const target = this.net.udp.get(dest.port ?? 0);
     // Like real UDP, a datagram to a port nobody listens on vanishes.
-    if (target && target.datagrams.length < 256) {
-      target.datagrams.push({ data: data.slice(), from: this.local });
-      target.datagramBytes += data.byteLength;
-      target.rx.readWait.wake();
-    }
+    this.net.udp.get(dest.port ?? 0)?.deliverDatagram(data.slice(), this.local);
     return data.byteLength;
+  }
+
+  /** Gives an unbound UDP socket a port, and the address it sends from to `dest`. */
+  private bindEphemeralUdp(dest: SockAddr): void {
+    const port = this.net.allocPort(this.net.udp);
+    this.net.udp.set(port, this);
+    const addr = this.domain === A.AF_INET6 ? '0:0:0:0:0:0:0:1' : isLocalAddress(dest) ? '127.0.0.1' : BOX_ADDRESS;
+    this.local = { family: this.domain, addr, port };
+    if (this.state === 'new') this.state = 'bound';
+  }
+
+  /** Queues a datagram that arrived for this socket; like real UDP, it is dropped when the queue is full. */
+  deliverDatagram(data: Uint8Array, from: SockAddr | null): void {
+    if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE) return;
+    this.datagrams.push({ data, from });
+    this.datagramBytes += data.byteLength;
+    this.rx.readWait.wake();
   }
 
   read(task: Task | null, len: number): Promise<Uint8Array> {
@@ -401,13 +561,20 @@ export class Socket extends File {
     if (how === A.SHUT_RD || how === A.SHUT_RDWR) {
       this.rx.readers = 0;
       this.rx.writeWait.wake();
+      if (this.out) {
+        // Reads see EOF; what still arrives is dropped (outbound.ts).
+        this.rx.writers = 0;
+        this.rx.readWait.wake();
+      }
     }
     if (how === A.SHUT_WR || how === A.SHUT_RDWR) this.closeWriteSide();
+    this.changeWait.wake();
   }
 
   private closeWriteSide(): void {
     if (this.shutWrite) return;
     this.shutWrite = true;
+    this.out?.endWrite();
     const peer = this.peer;
     if (peer) {
       peer.rx.writers = 0;
@@ -425,7 +592,7 @@ export class Socket extends File {
     if (level === A.SOL_SOCKET) {
       switch (name) {
         case A.SO_ERROR:
-          return 0;
+          return this.takeError();
         case A.SO_TYPE:
           return this.type;
         case A.SO_DOMAIN:
@@ -470,9 +637,20 @@ export class Socket extends File {
       return mask | A.POLLOUT;
     }
     if (this.state === 'listening') return this.backlog.length > 0 ? A.POLLIN : 0;
-    if (this.state !== 'connected') return A.POLLOUT | A.POLLHUP;
+    if (this.state === 'connecting') return this.soError ? A.POLLERR : 0;
+    // A failed connection attempt: readable and writable, so that the error is noticed.
+    if (this.state !== 'connected') return A.POLLOUT | A.POLLHUP | (this.soError ? A.POLLIN | A.POLLERR : 0);
     if (this.rx.available > 0) mask |= A.POLLIN;
     if (this.rx.writers === 0) mask |= A.POLLIN | A.POLLRDHUP;
+    if (this.soError) mask |= A.POLLERR;
+    const out = this.out;
+    if (out) {
+      // As Linux reports TCP: writable once the send side is shut down or gone, hung up when both are.
+      if (out.phase === 'closed') mask |= A.POLLOUT | A.POLLHUP;
+      else if (this.shutWrite || out.writeRoom > 0) mask |= A.POLLOUT;
+      if (this.shutWrite && this.rx.writers === 0) mask |= A.POLLHUP;
+      return mask;
+    }
     const peer = this.peer;
     if (!peer || peer.rx.readers === 0) mask |= A.POLLOUT | A.POLLHUP;
     else if (peer.rx.space > 0 && !this.shutWrite) mask |= A.POLLOUT;
@@ -480,7 +658,7 @@ export class Socket extends File {
   }
 
   pollQueues(): WaitQueue[] {
-    const q = [this.rx.readWait, this.rx.writeWait, this.acceptWait];
+    const q = [this.rx.readWait, this.rx.writeWait, this.acceptWait, this.changeWait];
     if (this.peer) q.push(this.peer.rx.writeWait, this.peer.rx.readWait);
     if (this.dgramPeer) q.push(this.dgramPeer.rx.writeWait);
     return q;
@@ -508,6 +686,10 @@ export class Socket extends File {
     this.rx.readers = 0;
     this.rx.writeWait.wake();
     this.closeWriteSide();
+    // A connection outside the box still sends what it holds, then closes.
+    this.out?.close();
+    this.out = null;
+    this.changeWait.wake();
   }
 
   /** Closes a socket that is not owned by any fd table (host-side use). */

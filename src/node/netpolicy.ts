@@ -1,0 +1,97 @@
+// Which destinations a box may reach through the Node host's network (the
+// direct backend, and the gateway built on it). By default only public
+// unicast addresses: never this machine, its private networks, link-local
+// addresses (cloud metadata services) or multicast. The check applies to
+// the address actually connected to, after name resolution, so a public
+// name that points at a private address is refused as well. IPv4-mapped
+// IPv6 addresses (::ffff:a.b.c.d) are checked as the IPv4 address they
+// carry (BlockList does that).
+
+import { BlockList, isIP } from 'node:net';
+
+function blockList(ranges: [string, number, 'ipv4' | 'ipv6'][]): BlockList {
+  const list = new BlockList();
+  for (const [net, prefix, type] of ranges) list.addSubnet(net, prefix, type);
+  return list;
+}
+
+/** Never reachable: "this network", multicast, reserved and broadcast addresses, IPv4-compatible IPv6. */
+const NEVER = blockList([
+  ['0.0.0.0', 8, 'ipv4'],
+  ['224.0.0.0', 4, 'ipv4'],
+  ['240.0.0.0', 4, 'ipv4'],
+  ['::', 96, 'ipv6'],
+  ['ff00::', 8, 'ipv6'],
+]);
+
+/** Reachable only when private destinations are allowed: loopback, private, link-local and other non-public ranges. */
+const PRIVATE = blockList([
+  ['10.0.0.0', 8, 'ipv4'],
+  ['100.64.0.0', 10, 'ipv4'], // carrier-grade NAT
+  ['127.0.0.0', 8, 'ipv4'],
+  ['169.254.0.0', 16, 'ipv4'],
+  ['172.16.0.0', 12, 'ipv4'],
+  ['192.0.0.0', 24, 'ipv4'],
+  ['192.0.2.0', 24, 'ipv4'],
+  ['192.168.0.0', 16, 'ipv4'],
+  ['198.18.0.0', 15, 'ipv4'],
+  ['198.51.100.0', 24, 'ipv4'],
+  ['203.0.113.0', 24, 'ipv4'],
+  ['::1', 128, 'ipv6'],
+  ['64:ff9b::', 96, 'ipv6'], // NAT64: the IPv4 address inside may be private
+  ['64:ff9b:1::', 48, 'ipv6'],
+  ['100::', 64, 'ipv6'],
+  ['2001:db8::', 32, 'ipv6'],
+  ['fc00::', 7, 'ipv6'],
+  ['fe80::', 10, 'ipv6'],
+]);
+
+export type AddressClass = 'public' | 'private' | 'forbidden' | 'invalid';
+
+/** Classifies an IP address literal. */
+export function classifyAddress(addr: string): AddressClass {
+  const family = isIP(addr);
+  if (family === 0) return 'invalid';
+  const type = family === 4 ? 'ipv4' : 'ipv6';
+  // Private first: ::1 lies inside the forbidden ::/96.
+  if (PRIVATE.check(addr, type)) return 'private';
+  if (NEVER.check(addr, type)) return 'forbidden';
+  return 'public';
+}
+
+export interface DestinationPolicy {
+  /** Also reach loopback, private and link-local addresses (tests, a gateway inside a private network). */
+  allowPrivate?: boolean;
+  /** Only these ports (default: any). */
+  ports?: PortSet | null;
+}
+
+/** True if the policy lets a box reach `addr`. */
+export function addressAllowed(addr: string, policy: DestinationPolicy): boolean {
+  const c = classifyAddress(addr);
+  return c === 'public' || (c === 'private' && !!policy.allowPrivate);
+}
+
+/** A set of ports, parsed from "80,443,8000-8999". */
+export class PortSet {
+  readonly ranges: [number, number][];
+
+  constructor(spec: string) {
+    this.ranges = spec
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+        const lo = m ? Number(m[1]) : NaN;
+        const hi = m?.[2] ? Number(m[2]) : lo;
+        if (!(lo >= 1 && hi <= 65535 && lo <= hi)) throw new Error(`bad port range "${part}"`);
+        return [lo, hi] as [number, number];
+      });
+    if (this.ranges.length === 0) throw new Error('empty port list');
+  }
+
+  has(port: number): boolean {
+    return this.ranges.some(([lo, hi]) => port >= lo && port <= hi);
+  }
+}

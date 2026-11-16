@@ -1,0 +1,277 @@
+// The box's DNS server, at 10.0.2.3 port 53 over UDP and TCP, present when
+// the kernel has a network backend.
+//
+// Names are resolved outside the box, by whatever the backend connects
+// through (a Wisp server resolves the host name in each CONNECT). So the
+// server does not look names up: it answers an A query with a stand-in
+// address from 198.18.0.0/15 (a range reserved for benchmarks, never routed)
+// that it remembers for the name, and a connection to that address goes out
+// as a connection to the name (socket.ts). That works with every Wisp
+// server, including those that forbid UDP or destinations given as
+// addresses, and keeps the server's host-name filters effective. PTR
+// queries for the range give the name back; AAAA queries get an empty
+// answer (the box has no IPv6 route); other record types are not
+// implemented. A name that does not exist only fails when connecting.
+//
+// The wire format (RFC 1035) is encoded here: a DNS library would pull in
+// Node's Buffer, which the kernel cannot use in a browser, and a server that
+// answers this little needs very little of the format.
+
+import { MSG_NOSIGNAL } from '../../shared/abi.ts';
+import type { Socket } from './socket.ts';
+
+export const TYPE_A = 1;
+export const TYPE_PTR = 12;
+export const TYPE_AAAA = 28;
+const TYPE_ANY = 255;
+const CLASS_IN = 1;
+export const RCODE_NOERROR = 0;
+export const RCODE_FORMERR = 1;
+export const RCODE_NXDOMAIN = 3;
+export const RCODE_NOTIMP = 4;
+/** Largest UDP answer without EDNS; longer ones are truncated (TC) and the client retries over TCP. */
+export const UDP_LIMIT = 512;
+export const TCP_LIMIT = 65535;
+/** Seconds clients may keep an answer. */
+const TTL = 300;
+const FLAG_QR = 0x8000;
+const FLAG_TC = 0x0200;
+const FLAG_RD = 0x0100;
+const FLAG_RA = 0x0080;
+
+export interface DnsQuery {
+  id: number;
+  flags: number;
+  /** The question section as received (name, type, class), echoed in the answer. */
+  question: Uint8Array | null;
+  /** Lower-case name without the trailing dot ("" for the root). */
+  name: string;
+  type: number;
+  /** Non-zero when the query cannot be answered as asked. */
+  rcode: number;
+}
+
+export interface DnsRecord {
+  type: number;
+  /** The record data (an address, an encoded name). */
+  data: Uint8Array;
+}
+
+/** Parses a query. Returns null for messages that get no answer at all (too short, or a response). */
+export function parseQuery(msg: Uint8Array): DnsQuery | null {
+  if (msg.byteLength < 12) return null;
+  const u16 = (o: number): number => (msg[o] << 8) | msg[o + 1];
+  const id = u16(0);
+  const flags = u16(2);
+  if (flags & FLAG_QR) return null;
+  const q: DnsQuery = { id, flags, question: null, name: '', type: 0, rcode: RCODE_NOERROR };
+  if ((flags >> 11) & 0xf) return { ...q, rcode: RCODE_NOTIMP }; // only standard queries
+  if (u16(4) !== 1) return { ...q, rcode: RCODE_FORMERR };
+  const labels: string[] = [];
+  let pos = 12;
+  for (;;) {
+    if (pos >= msg.byteLength) return { ...q, rcode: RCODE_FORMERR };
+    const len = msg[pos++];
+    if (len === 0) break;
+    // Compression pointers (0xc0) and the reserved label types are not used in questions.
+    if (len > 63 || pos + len > msg.byteLength) return { ...q, rcode: RCODE_FORMERR };
+    let label = '';
+    for (let i = 0; i < len; i++) {
+      const c = msg[pos + i];
+      // Printable ASCII other than the dot and space: names arrive in punycode.
+      if (c <= 0x20 || c >= 0x7f || c === 0x2e) return { ...q, rcode: RCODE_FORMERR };
+      label += String.fromCharCode(c);
+    }
+    labels.push(label.toLowerCase());
+    pos += len;
+  }
+  if (pos + 4 > msg.byteLength || pos - 12 > 255) return { ...q, rcode: RCODE_FORMERR };
+  const type = u16(pos);
+  const qclass = u16(pos + 2);
+  const question = msg.slice(12, pos + 4);
+  const parsed = { ...q, question, name: labels.join('.'), type };
+  if (qclass !== CLASS_IN) return { ...parsed, rcode: RCODE_NOTIMP };
+  return parsed;
+}
+
+/** Builds the answer to `q` with `records` (named like the question), cut to fit `limit` bytes. */
+export function buildResponse(q: DnsQuery, rcode: number, records: DnsRecord[], limit: number): Uint8Array {
+  const head = 12 + (q.question?.byteLength ?? 0);
+  let flags = FLAG_QR | FLAG_RA | (q.flags & (FLAG_RD | 0x7800)) | (rcode & 0xf);
+  let count = 0;
+  let size = head;
+  for (const r of records) {
+    if (size + 12 + r.data.byteLength > limit) {
+      flags |= FLAG_TC;
+      break;
+    }
+    size += 12 + r.data.byteLength;
+    count++;
+  }
+  const out = new Uint8Array(size);
+  const put16 = (o: number, v: number): void => {
+    out[o] = v >> 8;
+    out[o + 1] = v & 0xff;
+  };
+  put16(0, q.id);
+  put16(2, flags);
+  put16(4, q.question ? 1 : 0);
+  put16(6, count);
+  if (q.question) out.set(q.question, 12);
+  let o = head;
+  for (const r of records.slice(0, count)) {
+    put16(o, 0xc00c); // the name: a pointer to the question's
+    put16(o + 2, r.type);
+    put16(o + 4, CLASS_IN);
+    put16(o + 6, TTL >>> 16);
+    put16(o + 8, TTL & 0xffff);
+    put16(o + 10, r.data.byteLength);
+    out.set(r.data, o + 12);
+    o += 12 + r.data.byteLength;
+  }
+  return out;
+}
+
+function encodeName(name: string): Uint8Array {
+  const out: number[] = [];
+  for (const label of name.split('.')) {
+    if (!label) continue;
+    out.push(label.length);
+    for (let i = 0; i < label.length; i++) out.push(label.charCodeAt(i));
+  }
+  out.push(0);
+  return Uint8Array.from(out);
+}
+
+const ipv4Bytes = (addr: string): Uint8Array => Uint8Array.from(addr.split('.').map(Number));
+const isIpv4 = (s: string): boolean => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s) && s.split('.').every((p) => Number(p) <= 255);
+
+/** Stand-in addresses: 198.18.0.1 to 198.19.255.254. */
+const FIRST = 1;
+const LAST = 0x1fffe;
+
+/** Which name each stand-in address stands for. */
+export class NameTable {
+  private readonly byName = new Map<string, number>();
+  /** Least recently used first. */
+  private readonly byIndex = new Map<number, string>();
+  private next = FIRST;
+  private readonly size: number;
+
+  constructor(size = LAST - FIRST + 1) {
+    this.size = size;
+  }
+
+  static address(index: number): string {
+    return `198.${18 + (index >> 16)}.${(index >> 8) & 0xff}.${index & 0xff}`;
+  }
+
+  static index(addr: string): number | null {
+    const m = /^198\.(18|19)\.(\d+)\.(\d+)$/.exec(addr);
+    if (!m) return null;
+    const i = ((Number(m[1]) - 18) << 16) | (Number(m[2]) << 8) | Number(m[3]);
+    return i >= FIRST && i <= LAST ? i : null;
+  }
+
+  /** The stand-in address for `name`, giving it one if it has none. */
+  addressOf(name: string): string {
+    let i = this.byName.get(name);
+    if (i === undefined) {
+      if (this.byIndex.size >= this.size) {
+        // Full: reuse the least recently used address.
+        const [oldest, oldName] = this.byIndex.entries().next().value as [number, string];
+        this.byIndex.delete(oldest);
+        this.byName.delete(oldName);
+        i = oldest;
+      } else {
+        while (this.byIndex.has(this.next)) this.next = this.next >= FIRST + this.size - 1 ? FIRST : this.next + 1;
+        i = this.next;
+      }
+      this.byName.set(name, i);
+    }
+    this.touch(i, name);
+    return NameTable.address(i);
+  }
+
+  /** The name a stand-in address stands for (undefined: none, or not a stand-in address). */
+  nameOf(addr: string): string | undefined {
+    const i = NameTable.index(addr);
+    const name = i === null ? undefined : this.byIndex.get(i);
+    if (i !== null && name !== undefined) this.touch(i, name);
+    return name;
+  }
+
+  private touch(i: number, name: string): void {
+    this.byIndex.delete(i);
+    this.byIndex.set(i, name);
+  }
+}
+
+/** True for addresses in the stand-in range, mapped or not. */
+export function isStandIn(addr: string): boolean {
+  return NameTable.index(addr) !== null;
+}
+
+export class DnsServer {
+  readonly names = new NameTable();
+
+  /** The answer to a query, or null when the message gets none. */
+  answer(msg: Uint8Array, limit: number): Uint8Array | null {
+    const q = parseQuery(msg);
+    if (!q) return null;
+    if (q.rcode !== RCODE_NOERROR) return buildResponse(q, q.rcode, [], limit);
+    const name = q.name;
+    if (q.type === TYPE_PTR) {
+      // d.c.b.a.in-addr.arpa
+      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\.in-addr\.arpa$/.exec(name);
+      const target = m ? this.names.nameOf(`${m[4]}.${m[3]}.${m[2]}.${m[1]}`) : undefined;
+      if (target === undefined) return buildResponse(q, RCODE_NXDOMAIN, [], limit);
+      return buildResponse(q, RCODE_NOERROR, [{ type: TYPE_PTR, data: encodeName(target) }], limit);
+    }
+    if (q.type !== TYPE_A && q.type !== TYPE_AAAA && q.type !== TYPE_ANY) return buildResponse(q, RCODE_NOTIMP, [], limit);
+    if (name === '' || q.type === TYPE_AAAA) return buildResponse(q, RCODE_NOERROR, [], limit);
+    let addr: string;
+    // RFC 6761: localhost names are the box's loopback. An address is itself.
+    if (name === 'localhost' || name.endsWith('.localhost')) addr = '127.0.0.1';
+    else if (isIpv4(name)) addr = name;
+    else addr = this.names.addressOf(name);
+    return buildResponse(q, RCODE_NOERROR, [{ type: TYPE_A, data: ipv4Bytes(addr) }], limit);
+  }
+
+  /** Answers a UDP query sent by `from`, delivering the reply as a datagram from the server. */
+  serveDatagram(from: Socket, msg: Uint8Array, server: { family: number; addr: string; port: number }): void {
+    const reply = this.answer(msg, UDP_LIMIT);
+    if (reply) from.deliverDatagram(reply, server);
+  }
+
+  /** Serves DNS over TCP (each message preceded by its 16-bit length) on the kernel's end of a connection. */
+  async serveStream(conn: Socket): Promise<void> {
+    let buf = new Uint8Array(0);
+    try {
+      for (;;) {
+        const { data } = await conn.recv(null, 65536, 0);
+        if (data.byteLength === 0) break;
+        const next = new Uint8Array(buf.byteLength + data.byteLength);
+        next.set(buf);
+        next.set(data, buf.byteLength);
+        buf = next;
+        while (buf.byteLength >= 2) {
+          const len = (buf[0] << 8) | buf[1];
+          if (buf.byteLength < 2 + len) break;
+          const reply = this.answer(buf.subarray(2, 2 + len), TCP_LIMIT);
+          buf = buf.slice(2 + len);
+          if (!reply) continue;
+          const framed = new Uint8Array(2 + reply.byteLength);
+          framed[0] = reply.byteLength >> 8;
+          framed[1] = reply.byteLength & 0xff;
+          framed.set(reply, 2);
+          await conn.send(null, framed, MSG_NOSIGNAL, null);
+        }
+      }
+    } catch {
+      // The client went away.
+    } finally {
+      conn.closeFromHost();
+    }
+  }
+}

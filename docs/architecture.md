@@ -147,3 +147,41 @@ shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket�
 - 存储格式向后兼容：旧数据库没有 whiteout，照常加载。
 
 **限制**：属主不保存；硬链接恢复成各自独立的文件；镜像更新后记录仍按路径套上去，新镜像已没有的路径上的 whiteout 在下次同步时丢弃，用户改过的文件会盖住新镜像的版本；启用之后才挂载的镜像，其中的删除不会被记住（下次启动再挂载时它会放回来）。
+
+- 本仓库尚未选择开源许可证。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
+
+## 出站网络
+
+box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup`）不改代码就能连外部主机、解析域名。浏览器开不了 TCP，所以内核不直接联网，而是把连接交给创建内核时给定的**网络后端**（`src/kernel/net/backend.ts`：按主机名或地址加端口建 TCP 连接，带双向的量控）。三种实现：
+
+- **Wisp 客户端**（`src/kernel/net/wisp.ts`，浏览器和 Node 通用）：线上协议是 [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) v1.2，内核的全部 TCP 连接复用一个 WebSocket。照规范自己实现（报文很小）；`@mercuryworkshop/wisp-js` 是 LGPL，不进内核产物。能对接任何符合 v1 的服务器。
+- **直连**（`src/node/net.ts`，Node 宿主）：`node:net` 建连接、`node:dns` 解析名字，按同一套目的地策略过滤，命令行和测试不用网关也能联网。
+- **无**：默认，与以前一样，只有 box 自己的地址可达，`connect()` 到别处返回 `ENETUNREACH`。
+
+**地址**（沿用 QEMU 用户态网络的布局，`addr.ts`）：box 是 10.0.2.15；10.0.2.2 是后端所在的机器，连它等于连那台机器的 127.0.0.1（网关默认拒绝回环）；10.0.2.3 是 box 的 DNS 服务器。回环和 box 自己的地址留在 box 内。只有 IPv4：AF_INET6 连外部返回 `ENETUNREACH`，AAAA 查询回答空记录。不支持外部 UDP 和 ICMP（`ping` 不可用）；UDP 只能发往 10.0.2.3:53。
+
+**名字在 box 外解析**（`dns.ts`）：Wisp 服务器自己解析 CONNECT 里的主机名，所以 DNS 服务器不查名字，而是给每个名字分配一个替身地址（198.18.0.0/15，保留给基准测试、不会被路由），A 查询回答它；`connect()` 到替身地址时内核把它换回名字发出去，字面地址原样发出。PTR 查询返回对应的名字，AAAA 回答空，其他类型 `NOTIMP`，`localhost` 按 RFC 6761 答 127.0.0.1，字面地址答它自己。这样对禁止 UDP 或禁止直接用地址的 Wisp 服务器也能用，服务器上按主机名的过滤照样有效；直连后端走同一条路。代价：不存在的名字要到连接时才失败；替身地址只在本内核里有意义，约 13 万个用完后按最近最少使用复用。有后端时 `/etc/resolv.conf` 写 `nameserver 10.0.2.3`。UDP 和 TCP 的 53 端口都能用，UDP 回答超过 512 字节截断并置 TC。报文编解码自己写：现成的库依赖 Node 的 Buffer。
+
+**套接字语义**（`socket.ts`、`outbound.ts`）：阻塞 `connect` 等后端答复，可被信号打断（连接在后台继续，SA_RESTART 重启后接着等）；非阻塞返回 `EINPROGRESS`，进行中再调返回 `EALREADY`，完成后 poll/epoll 报可写，`SO_ERROR` 取出错误，再调一次 `connect` 报告一次结果，然后是 `EISCONN`。连接被重置时先读完已到的数据，再报一次错误，之后读到 EOF、写得到 `EPIPE`。`getsockname` 给 10.0.2.15 和临时端口，`getpeername` 给程序连的地址（替身地址也一样）；常见选项照收（不生效）。
+
+**Wisp 的限制与应对**：
+- 没有“已连接”确认：`connect()` 在 CONNECT 发出后就成功；目标拒绝、不可达等随后作为套接字错误出现（`SO_ERROR`、下一次读）。关闭原因映射：0x41、0x48 → `EPERM`，0x42 → `EHOSTUNREACH`，0x43、0x47 → `ETIMEDOUT`，0x44 → `ECONNREFUSED`，0x02 → 正常结束（EOF），0x01、0x03、0x49 在流有过数据或额度之前算连接失败（`ECONNREFUSED`），之后算 `ECONNRESET`；握手阶段 0x04、0xc0–0xc2 → `EACCES`；WebSocket 连不上 → `ENETUNREACH`，中途断开 → 所有流 `ECONNRESET`，下次连接重开。
+- 没有半关闭：`shutdown(SHUT_WR)` 只在 box 内生效（之后写得到 `EPIPE`），对端收不到 FIN，靠对端 EOF 才回应的协议不能用。
+- CLOSE 会丢掉服务器还没写出的数据：box 关闭套接字时，若最近写过数据，CLOSE 推迟到最后一次写之后 1 秒再发。
+- 只有客户端到服务器方向有量控：按 CONTINUE 给的额度（以报文个数计，每个 DATA 至多 32 KiB）发送，额度用完写者阻塞或得到 `EAGAIN`。服务器到客户端方向，box 没读走的数据按流暂存（每流先放进 256 KiB 的接收缓冲）；有 `WebSocketStream`（Chromium）时，各流暂存合计超过 4 MiB 就停止读 WebSocket，读走一半后再继续，内存有界，代价是所有流一起等最慢的读者；只有普通 `WebSocket`（Node、Firefox、Safari）时无法反压，暂存没有上限。
+- 不用 Wisp v2（INFO、扩展、密码认证）：客户端不发 `Sec-WebSocket-Protocol`，即请求 v1；认证用协议建议的 URL 路径前缀。
+
+**直连后端**的流控是真实的：每流最多投递 256 KiB 未读数据，超出就暂停 socket；写缓冲不超过 256 KiB。它能报告连接成功与否，错误码直接来自操作系统（`ECONNREFUSED`、`ETIMEDOUT` 等），名字解析失败为 `EHOSTUNREACH`。
+
+**网关**（`gateway/`）：`@mercuryworkshop/wisp-js` 的服务端（LGPL-3.0，只是网关的依赖）外加默认安全的检查：
+- 令牌是 URL 路径前缀（`ws://主机:端口/<令牌>/`，常数时间比较），路径不对在 WebSocket 建立前就以 404 拒绝（也就没有 wsproxy 端点）；命令行未给令牌时生成随机令牌，打印含令牌的 URL。
+- 带 `Origin` 头的请求只接受白名单里的来源（默认一个也不接受）；不带的（非浏览器）只需令牌。
+- 目的地：wisp-js 先解析名字，检查解析出的地址（回环、私有、链路本地、CGNAT、保留、组播等），再连这个地址，不再解析，所以指向私有地址的公网名字同样被拒（0x48）。网关自己的目的地套接字再用 `src/node/netpolicy.ts` 查一次，补上库的列表漏掉的 NAT64、IPv4 转换地址等（这时报 0x03），并加连接超时（30 秒）和空闲超时。`--allow-private` 放开私有类（测试要连回环）。可选端口白名单 `--ports`。UDP 关闭。
+- 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），每个 WebSocket 的流数（64），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping）。
+- wisp-js 的已知问题与处理：流数上限少算一个（已加一）；它自带的 TCP 套接字在对端关闭时会清空尚未转发的数据（已用自己的套接字类代替）；连接失败一律报 0x03，对端重置也报 0x02（box 里看到的是 EOF）。它的设置是进程级的，一个进程只能跑一种配置的网关。
+
+**API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/' } })`（相对 URL 按页面解析）；Node `createKernel({ network })`，`network` 可以是 `{ wisp }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443]`；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络。内核停止时关闭后端的 WebSocket。
+
+**测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。
+
+**限制**：见上面 Wisp 的各条；没有外部 UDP、ICMP、IPv6；`SO_RCVTIMEO`/`SO_SNDTIMEO`、`SO_LINGER` 只记录不生效；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。

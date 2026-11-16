@@ -1,0 +1,21 @@
+{
+  "name": "h5box-gateway",
+  "version": "0.1.0",
+  "description": "A Wisp server for h5box boxes: wisp-js with a token, an origin list, a destination policy and limits.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "start": "node main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "^0.5.3"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "ws": "^8.23.0"
+  }
+}

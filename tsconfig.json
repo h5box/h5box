@@ -15,5 +15,5 @@
     "noImplicitOverride": false,
     "isolatedModules": true
   },
-  "include": ["src", "tests", "demo", "scripts", "bin"]
+  "include": ["src", "tests", "demo", "scripts", "bin", "gateway"]
 }

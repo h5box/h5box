@@ -60,8 +60,8 @@ export function installNetSyscalls(k: Kernel): void {
     return { fd: newfd, addr: conn.remote as unknown as KValue };
   };
 
-  h[K.connect] = (task, fd: number, addr: SockAddr | null) => {
-    sock(task, fd).connect(task, addr);
+  h[K.connect] = async (task, fd: number, addr: SockAddr | null) => {
+    await sock(task, fd).connect(task, addr);
     return 0;
   };
 

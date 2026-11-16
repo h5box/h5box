@@ -83,6 +83,10 @@ export interface BootMessage {
   processWorkerSource?: string;
   hostname?: string;
   trace?: boolean;
+  // --- outbound networking (begin) ---
+  /** The Wisp server the kernel reaches other hosts through (absolute ws: or wss: URL). */
+  network?: { wisp: string };
+  // --- outbound networking (end) ---
 }
 
 export interface CallMessage {

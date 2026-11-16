@@ -6,6 +6,7 @@
 
 import { serializeError, type FromKernelWorker, type ToKernelWorker } from '../api/link.ts';
 import { Kernel } from './kernel.ts';
+import { WispBackend } from './net/wisp.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
 
@@ -93,6 +94,7 @@ self.onmessage = (ev: MessageEvent) => {
         platform: createWebPlatform(processScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log),
         hostname: msg.hostname,
         trace: msg.trace,
+        network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,
       });
       service = new KernelService(kernel, (event) => post({ type: 'event', event }));
       kernel.start();

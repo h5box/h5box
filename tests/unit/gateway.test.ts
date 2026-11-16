@@ -1,0 +1,236 @@
+// The gateway (gateway/server.ts: the wisp-js server behind h5box's checks),
+// driven by a raw Wisp client: the token and origin checks, the destination
+// policy (after name resolution), the limits.
+
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, type AddressInfo, type Server } from 'node:net';
+import { after, before, describe, it } from 'node:test';
+import { WebSocket } from 'ws';
+import { startGateway, type Gateway } from '../../gateway/server.ts';
+import { PortSet } from '../../src/node/netpolicy.ts';
+import {
+  WISP_CLOSE,
+  WISP_CONTINUE,
+  WISP_DATA,
+  decodePacket,
+  encodeConnect,
+  encodePacket,
+  type WispPacket,
+} from '../../src/kernel/net/wisp.ts';
+
+/** A raw Wisp client. */
+class Client {
+  readonly ws: WebSocket;
+  readonly packets: WispPacket[] = [];
+  closeCode = -1;
+
+  constructor(url: string, origin?: string) {
+    this.ws = new WebSocket(url, { origin });
+    this.ws.on('message', (data: Buffer) => this.packets.push(decodePacket(new Uint8Array(data)) as WispPacket));
+    this.ws.on('close', (code: number) => (this.closeCode = code));
+    this.ws.on('error', () => {});
+  }
+
+  async until(cond: () => boolean, ms = 5000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > deadline) throw new Error(`timed out; got ${JSON.stringify(this.packets.map((p) => [p.type, p.stream]))}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  /** Opens and waits for the server's first CONTINUE. */
+  async ready(): Promise<number> {
+    await this.until(() => this.packets.length > 0);
+    const [p] = this.packets;
+    assert.equal(p.type, WISP_CONTINUE);
+    assert.equal(p.stream, 0);
+    return new DataView(p.payload.buffer, p.payload.byteOffset).getUint32(0, true);
+  }
+
+  connect(stream: number, host: string, port: number, udp = false): void {
+    const p = encodeConnect(stream, port, host);
+    if (udp) p[5] = 0x02;
+    this.ws.send(p);
+  }
+
+  /** The close reason the server sent for a stream. */
+  async closeReason(stream: number): Promise<number> {
+    await this.until(() => this.packets.some((p) => p.type === WISP_CLOSE && p.stream === stream));
+    return (this.packets.find((p) => p.type === WISP_CLOSE && p.stream === stream) as WispPacket).payload[0];
+  }
+
+  data(stream: number): string {
+    return this.packets
+      .filter((p) => p.type === WISP_DATA && p.stream === stream)
+      .map((p) => new TextDecoder().decode(p.payload))
+      .join('');
+  }
+
+  /** The upgrade was refused: the HTTP status. */
+  static async refusal(url: string, origin?: string): Promise<number> {
+    const c = new Client(url, origin);
+    const [, res] = (await once(c.ws, 'unexpected-response')) as [unknown, { statusCode: number }];
+    c.ws.terminate();
+    return res.statusCode;
+  }
+}
+
+/** An echo server on this machine's loopback. */
+async function echoServer(): Promise<{ port: number; close(): Promise<void> }> {
+  const server: Server = createServer((s) => {
+    s.on('error', () => {});
+    s.pipe(s);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+const lookup = async (name: string): Promise<string> => {
+  if (name === 'rebind.test') return '127.0.0.1';
+  throw new Error('not found');
+};
+
+describe('gateway with private destinations allowed', () => {
+  let gw: Gateway;
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  before(async () => {
+    echo = await echoServer();
+    gw = await startGateway({
+      port: 0,
+      token: 'tok-en_1',
+      origins: ['https://app.example'],
+      allowPrivate: true,
+      maxPerClient: 3,
+      maxStreams: 2,
+      idleTimeoutMs: 600,
+      lookup,
+    });
+  });
+  after(async () => {
+    await gw.close();
+    await echo.close();
+  });
+
+  it('puts the token in the URL path', () => {
+    assert.match(gw.url, /^ws:\/\/127\.0\.0\.1:\d+\/tok-en_1\/$/);
+  });
+
+  it('refuses other paths and unknown origins before the WebSocket opens', async () => {
+    assert.equal(await Client.refusal(gw.url.replace('tok-en_1', 'wrong')), 404);
+    assert.equal(await Client.refusal(gw.url.replace('tok-en_1/', '')), 404);
+    assert.equal(await Client.refusal(gw.url + 'host:80'), 404); // no wsproxy endpoints
+    assert.equal(await Client.refusal(gw.url, 'https://evil.example'), 403);
+    const ok = new Client(gw.url, 'https://app.example');
+    assert.equal(await ok.ready(), 128);
+    ok.ws.close();
+  });
+
+  it('relays a stream, by address and by name', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', echo.port);
+    c.connect(2, 'rebind.test', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('one')));
+    c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('two')));
+    await c.until(() => c.data(1) === 'one' && c.data(2) === 'two');
+    c.ws.close();
+  });
+
+  it('limits streams per WebSocket', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', echo.port);
+    c.connect(2, '127.0.0.1', echo.port);
+    c.connect(3, '127.0.0.1', echo.port);
+    assert.equal(await c.closeReason(3), 0x49);
+    // The first two are open.
+    c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('1')));
+    c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('2')));
+    await c.until(() => c.data(1) === '1' && c.data(2) === '2');
+    assert.equal(c.packets.filter((p) => p.type === WISP_CLOSE).length, 1);
+    c.ws.close();
+  });
+
+  it('refuses UDP; a name that does not resolve is a network error', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', 53, true);
+    assert.equal(await c.closeReason(1), 0x48);
+    c.connect(2, 'missing.test', echo.port);
+    assert.equal(await c.closeReason(2), 0x03);
+    c.ws.close();
+  });
+
+  it('limits WebSockets per client, and closes idle ones', async () => {
+    const clients = [new Client(gw.url), new Client(gw.url), new Client(gw.url)];
+    await Promise.all(clients.map((c) => c.ready()));
+    assert.equal(await Client.refusal(gw.url), 503);
+    // Nothing happens on them: they are closed.
+    await Promise.all(clients.map((c) => c.until(() => c.closeCode >= 0, 3000)));
+    const again = new Client(gw.url);
+    await again.ready();
+    again.ws.close();
+  });
+
+  it('refuses a second gateway with other settings in this process', async () => {
+    await assert.rejects(startGateway({ port: 0, token: 'x' }), /other settings/);
+  });
+});
+
+describe('gateway with the default policy', () => {
+  let gw: Gateway;
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  before(async () => {
+    echo = await echoServer();
+    gw = await startGateway({ port: 0, token: 't', lookup });
+  });
+  after(async () => {
+    await gw.close();
+    await echo.close();
+  });
+
+  it('refuses loopback, private and link-local destinations, also behind a name', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    const hosts = ['127.0.0.1', 'rebind.test', '::ffff:127.0.0.1', '169.254.169.254', '10.0.2.2', '0.0.0.0'];
+    hosts.forEach((h, i) => c.connect(i + 1, h, echo.port));
+    for (let i = 0; i < hosts.length; i++) assert.equal(await c.closeReason(i + 1), 0x48, hosts[i]);
+    // NAT64 is not on the library's list: the gateway's own check refuses it.
+    c.connect(10, '64:ff9b::7f00:1', echo.port);
+    assert.equal(await c.closeReason(10), 0x03);
+    c.ws.close();
+  });
+
+  it('refuses browsers when no origin is configured', async () => {
+    assert.equal(await Client.refusal(gw.url, 'https://app.example'), 403);
+  });
+});
+
+describe('gateway with a port allow-list', () => {
+  let gw: Gateway;
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  before(async () => {
+    echo = await echoServer();
+    gw = await startGateway({ port: 0, token: 't', allowPrivate: true, ports: new PortSet(`443,${echo.port}`) });
+  });
+  after(async () => {
+    await gw.close();
+    await echo.close();
+  });
+
+  it('refuses other ports', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, '127.0.0.1', echo.port + 1 === 443 ? 444 : echo.port + 1);
+    assert.equal(await c.closeReason(1), 0x48);
+    c.connect(2, '127.0.0.1', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('in')));
+    await c.until(() => c.data(2) === 'in');
+    c.ws.close();
+  });
+});

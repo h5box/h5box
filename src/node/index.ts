@@ -8,6 +8,7 @@ import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imag
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService } from '../kernel/service.ts';
+import { networkBackend, type NetworkOption } from './net.ts';
 import { createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
 export { H5Box } from '../api/h5box.ts';
@@ -18,12 +19,22 @@ export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export { createNodePlatform } from './platform.ts';
+export { DirectBackend, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
+export { WispBackend, type WispOptions } from '../kernel/net/wisp.ts';
+export { NetError, type NetBackend, type NetConnection, type NetSink } from '../kernel/net/backend.ts';
 
-export interface NodeKernelOptions extends Omit<KernelOptions, 'platform'>, NodePlatformOptions {}
+export interface NodeKernelOptions extends Omit<KernelOptions, 'platform' | 'network'>, NodePlatformOptions {
+  /**
+   * Network outside the box: a Wisp server ({ wisp: "wss://host/token/" }),
+   * "direct" (this machine's network, public addresses only),
+   * { direct: true, allowPrivate, ... }, or any NetBackend. Default: none.
+   */
+  network?: NetworkOption;
+}
 
 /** Boots a kernel whose processes run in worker threads. */
 export function createKernel(opts: NodeKernelOptions = {}): Kernel {
-  const kernel = new Kernel({ ...opts, platform: createNodePlatform(opts) });
+  const kernel = new Kernel({ ...opts, platform: createNodePlatform(opts), network: networkBackend(opts.network) });
   kernel.start();
   return kernel;
 }
