@@ -418,14 +418,11 @@ describe('relay: slow readers and broken connections', () => {
     };
     v.socket.on('drain', pump);
     pump();
-    await sleep(800);
-    // One credit's worth reached the page; the rest waits in socket buffers.
+    // One credit's worth reaches the page; the rest waits in socket buffers, and the visitor can write no more.
+    await until('data at the page', () => page.dataIn > before, 10000);
+    await steady('the visitor to stop writing', () => written + page.dataIn);
     const sent = page.dataIn - before;
     assert.ok(sent > 0 && sent <= TUNNEL_CREDIT, `${sent} packets`);
-    const w = written;
-    await sleep(300);
-    assert.equal(written, w);
-    assert.equal(page.dataIn - before, sent);
     // The visitor's connection breaks. The relay, which stopped reading it, notices
     // once its idle timeout destroys it (or when it reads again): the box's end is aborted.
     const end = page.streams.at(-1)?.end;
