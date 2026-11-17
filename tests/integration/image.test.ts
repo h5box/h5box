@@ -44,6 +44,8 @@ const ENV = ['PATH=/bin:/usr/bin', 'HOME=/root'];
 const README = /^This filesystem lives in memory/;
 
 const sh = (kernel: Kernel, script: string) => run(kernel, { path: '/bin/sh', argv: ['sh', '-c', script], env: ENV, timeoutMs: 20000 });
+/** Text without the colours of the welcome text (/etc/motd). */
+const uncoloured = (text: string) => text.replace(/\x1b\[[\d;]*m/g, '');
 
 const inode = (kernel: Kernel, path: string) => kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, path, false, null);
 const loaded = (kernel: Kernel, path: string): boolean => (inode(kernel, path) as MemFile).isLoaded;
@@ -61,7 +63,7 @@ describe('root filesystem images', () => {
         kernel,
         [
           'ls /bin | wc -l',
-          'head -n 1 /etc/motd',
+          'head -n 2 /etc/motd',
           '/opt/tests/hello | head -n 1',
           'ls -l /root/demo.sh',
           'echo replaced > /etc/motd; cat /etc/motd',
@@ -72,7 +74,7 @@ describe('root filesystem images', () => {
       );
       assert.equal(r.code, 0, r.stderr);
       assert.match(r.stdout, /^\s*38\n/);
-      assert.match(r.stdout, /\nWelcome to h5box: a Linux-compatible kernel running in this browser tab\.\n/);
+      assert.match(uncoloured(r.stdout), /\n  Welcome to h5box\n/);
       assert.match(r.stdout, /\nhello from h5box\n/);
       assert.match(r.stdout, /\n-rwxr-xr-x\s+1\s+307 \/root\/demo\.sh\n/);
       assert.match(r.stdout, /\nreplaced\nREADME\.txt\napp\.js\nindex\.html\nnew\nstyle\.css\n\s*2\n$/);
@@ -173,7 +175,7 @@ describe('root filesystem images', () => {
         await box.mountImage(urlOf(ranged));
         assert.deepEqual(log, [{ server: 'ranged', range: `bytes=0-${HEAD_PROBE - 1}`, status: 206, bytes: Math.min(HEAD_PROBE, image.length) }]);
         const r = await run(kernel, { path: '/bin/cat', argv: ['cat', '/etc/motd'], env: ENV });
-        assert.match(r.stdout, /^Welcome to h5box/);
+        assert.match(uncoloured(r.stdout), /^\n  Welcome to h5box\n/);
         // toolbox and motd: neighbours in the image, but toolbox was needed first.
         assert.ok(log.length <= 3 && log.slice(1).every((e) => e.status === 206), JSON.stringify(log));
         const before = log.length;
@@ -216,7 +218,7 @@ describe('root filesystem images', () => {
         await box.mountImage(urlOf(plain));
         const r = await run(kernel, { path: '/opt/tests/hello', argv: ['hello'], env: ENV });
         assert.match(r.stdout, /hello from h5box/);
-        assert.equal(await box.readFile('/etc/motd', 'utf-8').then((t) => t.split('\n')[0]), 'Welcome to h5box: a Linux-compatible kernel running in this browser tab.');
+        assert.equal(uncoloured(await box.readFile('/etc/motd', 'utf-8')).split('\n')[1], '  Welcome to h5box');
         assert.deepEqual(log, [{ server: 'plain', range: `bytes=0-${HEAD_PROBE - 1}`, status: 200, bytes: image.length }]);
       } finally {
         box.shutdown();

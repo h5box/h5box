@@ -191,6 +191,20 @@ describe('the default system', () => {
     }
   });
 
+  it('the welcome text fits a narrow terminal, with the programs of demo/apps and without', async () => {
+    for (const appsDir of [undefined, APPS_DIR]) {
+      const motd = (await rootfsEntries({ appsDir })).find((e) => e.path === '/etc/motd');
+      const lines = String(motd?.data).replace(/\x1b\[[\d;]*m/g, '').split('\n');
+      assert.deepEqual(lines.slice(0, 2), ['', '  Welcome to h5box']);
+      // Beside the demo's side panel a terminal can be as narrow as this; a wider line would wrap there.
+      for (const line of lines) assert.ok(line.length <= 56, `${line.length} columns: ${line}`);
+      // The last paragraph: a short label, then what to type, all starting in one column.
+      const rows = lines.slice(lines.lastIndexOf('', lines.length - 3) + 1, -2);
+      assert.ok(rows.length >= 4, rows.join('\n'));
+      for (const row of rows) assert.match(row, /^  \S.{12} \S/, row);
+    }
+  });
+
   describe('with BusyBox', { skip: !hasApp('busybox') && 'demo/apps/busybox.wasm is not there' }, () => {
     let t: TestKernel;
     const plain = (s: Session) => s.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '');

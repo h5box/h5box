@@ -20,7 +20,29 @@ const xterm = new Xterm({
   fontSize: 14,
   cursorBlink: true,
   scrollback: 5000,
-  theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#e6edf3', selectionBackground: '#264f78' },
+  // The page's own colours (index.html), and a palette that goes with them instead of xterm.js's default.
+  theme: {
+    background: '#0d1117',
+    foreground: '#e6edf3',
+    cursor: '#e6edf3',
+    selectionBackground: '#264f78',
+    black: '#484f58',
+    red: '#ff7b72',
+    green: '#3fb950',
+    yellow: '#d29922',
+    blue: '#58a6ff',
+    magenta: '#bc8cff',
+    cyan: '#39c5cf',
+    white: '#b1bac4',
+    brightBlack: '#6e7681',
+    brightRed: '#ffa198',
+    brightGreen: '#56d364',
+    brightYellow: '#e3b341',
+    brightBlue: '#79c0ff',
+    brightMagenta: '#d2a8ff',
+    brightCyan: '#56d4dd',
+    brightWhite: '#f0f6fc',
+  },
 });
 const fit = new FitAddon();
 xterm.loadAddon(fit);
@@ -248,8 +270,10 @@ async function main(): Promise<void> {
     console.warn('portals are unavailable:', err);
   }
   const term = await box.createTerminal(xterm);
-  const motd = await box.readFile('/etc/motd', 'utf-8').catch(() => '');
-  xterm.write(motd.replace(/\n/g, '\r\n'));
+  // The welcome text; where it would wrap (a phone), its heading only: wrapped columns read worse than none.
+  const motd = (await box.readFile('/etc/motd', 'utf-8').catch(() => '')).split('\n');
+  const fits = motd.every((line) => line.replace(/\x1b\[[\d;]*m/g, '').length <= xterm.cols);
+  xterm.write((fits ? motd : [...motd.slice(0, 2), '', '']).join('\r\n'));
   const busybox = await box.exists('/bin/busybox');
   const notes = [
     frame ? `isolated on ${frame.origin}` : '',

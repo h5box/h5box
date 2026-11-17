@@ -30,7 +30,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { entriesFromDirectory } from './mkimage.mjs';
-import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
+import { agentNotes, onDemandEntries, shimEntries } from './userland.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const nodeRuntimePath = (appsDir) => (appsDir ? path.join(appsDir, 'node.jsexe') : '');
@@ -185,7 +185,8 @@ export async function rootfsEntries({ appsDir } = {}) {
   entries.push(...onDemandEntries(apps, entries, archive));
   entries.push(...shimEntries((p) => entries.some((e) => e.path === p)));
   // What an AI agent working in the box should know (the tool interface hands it to models).
-  addFile('/etc/h5box/agent.md', agentNotes(new Set([...apps.keys(), ...(fs.existsSync(nodeRuntimePath(appsDir)) ? ['node'] : [])])));
+  const programs = new Set([...apps.keys(), ...(fs.existsSync(nodeRuntimePath(appsDir)) ? ['node'] : [])]);
+  addFile('/etc/h5box/agent.md', agentNotes(programs));
   // --- nodejs (begin) ---
   // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
   // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).
@@ -241,30 +242,34 @@ export async function rootfsEntries({ appsDir } = {}) {
   // Vim looks for runtime defaults unless a vimrc exists; the box has no runtime files.
   if (apps.has('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
-  // The registered GNU programs are not listed one by one: /etc/h5box/agent.md has them.
-  const registered = new Set(ON_DEMAND.map(({ app }) => app).filter((app) => app && app !== 'ffmpeg'));
-  const extra = [...apps.keys()].filter((name) => name !== 'busybox' && !registered.has(name));
-  const tips = [
-    ['help', busybox ? 'shell built-ins; busybox --list for the rest' : 'shell syntax and available programs'],
-    ['ls -l /bin /proc', 'look around'],
-    ['ps', 'processes in this box'],
-    ['/opt/tests/procs', 'run a kernel test (fork, exec, pipes)'],
-    busybox
-      ? ['httpd -fvv -p 8080 -h /srv/www &', 'a web server; it appears under "Portals"']
-      : ['httpd /srv/www &', 'start a web server; it appears under "Portals"'],
-  ];
-  if (extra.length) tips.push([extra.join(', '), 'extra programs in /usr/bin']);
-  if (registered.size && [...registered].some((app) => apps.has(app))) tips.push(['cat /etc/h5box/agent.md', 'GNU tools and what differs from Linux']);
-  const width = Math.max(21, ...tips.map(([command]) => command.length + 1));
+  // The welcome text, which the demo's terminal prints: a label, then what to type. The labels are short
+  // and what follows them is at most 40 characters, so no line is wider than 56 columns whatever programs
+  // the image has (tests/integration/rootfs.test.ts): a terminal that narrow still shows the columns
+  // unbroken. The colours are the terminal's own.
+  const sgr = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
+  const here = (names) => names.filter((name) => programs.has(name)).join('  ');
+  const rows = [
+    ['Take a tour', 'sh demo.sh'],
+    // The toolbox's shell explains itself; the help of BusyBox's only names its built-ins.
+    ['The shell', busybox ? '' : 'help'],
+    ['Web server', busybox ? 'httpd -fvv -p 8080 -h /srv/www &' : 'httpd /srv/www &'],
+    ['Kernel tests', '/opt/tests/procs'],
+    ['Languages', here(['python3', 'node', 'lua'])],
+    ['Tools', here(['git', 'curl', 'vim', 'sqlite3', 'ffmpeg', 'jq', 'rg'])],
+    ['What differs', 'cat /etc/h5box/agent.md'],
+  ].filter(([, command]) => command);
   addFile(
     '/etc/motd',
     [
-      'Welcome to h5box: a Linux-compatible kernel running in this browser tab.',
       '',
-      'Every command you run is a real process: a WebAssembly program in its own',
-      'worker, talking to the kernel through Linux system calls.',
+      `  ${sgr(1, 'Welcome to ')}${sgr('1;32', 'h5box')}`,
+      '  A Linux-compatible kernel running in this browser tab.',
       '',
-      ...tips.map(([command, text]) => `  ${command.padEnd(width)}${text}`),
+      sgr(2, '  Every command is a real process: a WebAssembly program'),
+      sgr(2, '  in its own worker, making Linux system calls.'),
+      '',
+      ...rows.map(([label, command]) => `  ${sgr(2, label.padEnd(14))}${sgr(36, command)}`),
+      '',
       '',
     ].join('\n'),
   );
