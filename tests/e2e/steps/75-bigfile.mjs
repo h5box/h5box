@@ -42,6 +42,8 @@ function bigioSha(mib) {
 /**
  * The kernel worker's V8 heap: the used heap and the ArrayBuffers it holds (Runtime.getHeapUsage),
  * through the DevTools protocol, which Playwright offers in Chromium only; null where there is none.
+ * The worker is found among the page's own (auto-attach), not in the browser's list of targets: that
+ * still has the kernel worker of a tab closed a moment ago, which never answers.
  */
 async function kernelHeap(context, page) {
   let cdp;
@@ -50,11 +52,6 @@ async function kernelHeap(context, page) {
   } catch {
     return null;
   }
-  const { targetInfos } = await cdp.send('Target.getTargets');
-  const kernel = targetInfos.find((t) => t.type === 'worker' && /kernel/.test(t.title + t.url));
-  if (!kernel) return null;
-  // A session of the page's, not flattened: Playwright's CDP sessions do not take a session id.
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: kernel.targetId, flatten: false });
   let nextId = 1;
   const waiting = new Map();
   cdp.on('Target.receivedMessageFromTarget', (e) => {
@@ -62,11 +59,21 @@ async function kernelHeap(context, page) {
     waiting.get(m.id)?.(m.result ?? {});
     waiting.delete(m.id);
   });
+  const attached = new Promise((resolve, reject) => {
+    cdp.on('Target.attachedToTarget', (e) => {
+      if (e.targetInfo.type === 'worker' && /kernel/.test(e.targetInfo.title + e.targetInfo.url)) resolve(e.sessionId);
+    });
+    setTimeout(() => reject(new Error('the page has no kernel worker to inspect')), 10000);
+  });
+  // Sessions of the page's, not flattened: Playwright's CDP sessions do not take a session id.
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+  const sessionId = await attached;
   const call = (method) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const id = nextId++;
-      waiting.set(id, resolve);
-      void cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) });
+      const timer = setTimeout(() => reject(new Error(`the kernel worker's inspector did not answer ${method}`)), 60000);
+      waiting.set(id, (result) => (clearTimeout(timer), resolve(result)));
+      cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) }).catch(reject);
     });
   return {
     async bytes(collect) {
@@ -276,7 +283,16 @@ export default async function ({ page, step, assert, capture, has, url, root, re
      * piece at a time: what it holds after a collection is what it held before, and what the
      * pieces leave behind until one is bounded too.
      */
-    const sampled = async (fn) => {
+    const sampled = async (what, fn) => {
+      // What is still running after two minutes says where the box is, before the step's time runs out.
+      const slow = setTimeout(async () => {
+        const state = p.evaluate(() => window.h5box.processes()).then(
+          (ps) => JSON.stringify(ps.map((x) => [x.pid, x.comm, x.state, ...x.threads.map((t) => `${t.call}/${t.channel}`)])),
+          (e) => `error: ${e.message}`,
+        );
+        const answer = await Promise.race([state, new Promise((resolve) => setTimeout(resolve, 20000, 'no answer from the kernel in 20 s'))]);
+        console.log(`     (${what}: still running after 120 s; the box's processes: ${answer})`);
+      }, 120000);
       const heapBase = heap ? await heap.bytes(true) : 0;
       const base = memory?.rss() ?? 0;
       let heapPeak = heapBase;
@@ -292,6 +308,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
       try {
         result = await fn();
       } finally {
+        clearTimeout(slow);
         polling = false;
         await poll;
       }
@@ -308,13 +325,13 @@ export default async function ({ page, step, assert, capture, has, url, root, re
 
     await step(`bigfile: ${mib} MiB written to OPFS, read, taken out with getFile(), downloaded, and mounted again as a File`, async () => {
       const expected = bigioSha(mib);
-      const [io, ioGrew] = await sampled(() => sh(p, `/opt/tests/bigio write /mnt/work/big.bin ${mib} && /opt/tests/bigio read /mnt/work/big.bin && /opt/tests/bigio random /mnt/work/big.bin 5000 && sha256sum /mnt/work/big.bin`));
+      const [io, ioGrew] = await sampled('bigio', () => sh(p, `/opt/tests/bigio write /mnt/work/big.bin ${mib} && /opt/tests/bigio read /mnt/work/big.bin && /opt/tests/bigio random /mnt/work/big.bin 5000 && sha256sum /mnt/work/big.bin`));
       assert.equal(io.code, 0, io.err);
       assert.equal(io.out.split('\n')[3].split(' ')[0], expected);
       const files = await sh(p, '/opt/tests/bigio files /mnt/work/many 1000');
       assert.equal(files.code, 0, files.err);
       // Out of the box without reading it: a File of OPFS, downloaded as the demo does.
-      const [downloaded, dlGrew] = await sampled(async () => {
+      const [downloaded, dlGrew] = await sampled('the download', async () => {
         const download = p.waitForEvent('download');
         await p.fill('#download input[name=path]', '/mnt/work/big.bin');
         await p.click('#download button');
@@ -323,7 +340,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
       saved = downloaded;
       assert.equal(await sha256File(saved), expected);
       // That File as input, in /mnt/bigblob.
-      const [b, blobGrew] = await sampled(async () => {
+      const [b, blobGrew] = await sampled('getFile()', async () => {
         const size = await p.evaluate(async () => {
           const file = await window.h5box.getFile('/mnt/work/big.bin');
           await window.h5box.mount('/mnt/bigblob', { type: 'files', files: [file] });
@@ -355,7 +372,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
         }
         fs.closeSync(fd);
       }
-      const [picked, pickGrew] = await sampled(async () => {
+      const [picked, pickGrew] = await sampled('the picked file', async () => {
         await p.setInputFiles('#files-input', file);
         await until('the picked file', async () => /1 file,/.test(await p.textContent('#files-status')));
         return sh(p, 'f=$(ls /mnt/files) && /opt/tests/bigio read /mnt/files/$f && sha256sum /mnt/files/$f');
@@ -393,7 +410,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
          */
         const transcode = async (encoders, before = '') => {
           const t0 = Date.now();
-          const [r, grew] = await sampled(() =>
+          const [r, grew] = await sampled('ffmpeg', () =>
             sh(p, `${before}${ff} -i /mnt/media/in.mkv -vf scale=640:360 ${encoders} /mnt/work/out.webm || exit
 ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 /mnt/work/out.webm | tr '\\n' ' '
 ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 /mnt/work/out.webm

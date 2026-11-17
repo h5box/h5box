@@ -227,12 +227,20 @@ static void test_klog(void) {
   CHECK(sys_read(k, rec, 4) == -EINVAL);
   CHECK(sys_lseek(k, 0, SEEK_END) == 0);
   CHECK(sys_fcntl(k, F_SETFL, O_NONBLOCK) == 0);
-  CHECK(sys_read(k, rec, sizeof rec) == -EAGAIN);
+  // The kernel logs on its own as well (how it waits for its doorbell, soon after a box starts): what has
+  // come since the seek is read first.
+  i64 left;
+  for (int i = 0; (left = sys_read(k, rec, sizeof rec)) > 0 && i < 16; i++) {}
+  CHECK(left == -EAGAIN);
   sys_close(k);
 
-  // SYSLOG_ACTION_CLEAR: READ_ALL starts after it; READ (2) drains what is unread.
+  // SYSLOG_ACTION_CLEAR: READ_ALL starts after it (with what the kernel logged since, if anything); READ (2)
+  // drains what is unread.
   CHECK(sys_syslog(5, NULL, 0) == 0);
-  CHECK(sys_syslog(3, log, sizeof log) == 0);
+  n = sys_syslog(3, log, sizeof log - 1);
+  CHECK(n >= 0);
+  log[n] = 0;
+  CHECK(!contains(log, "sysmisc says hello"));
   CHECK(sys_syslog(9, NULL, 0) > 0); // SIZE_UNREAD
   while (sys_syslog(9, NULL, 0) > 0) CHECK(sys_syslog(2, log, sizeof log) > 0);
   CHECK(sys_syslog(8, NULL, 9) == -EINVAL); // CONSOLE_LEVEL out of range
