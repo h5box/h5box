@@ -21,9 +21,8 @@ export const WORK = `${ROOT}/w`;
 /**
  * Resets the working copy: run before every command, on each side with its own rm and cp. Then
  * the directories get their times back (dirtimes.sh): BusyBox's cp -a and tar leave them at now.
- * rm -rf is retried: in a box it can leave part of a large directory behind (docs/compat.md).
  */
-export const RESET = `for i in 1 2 3 4 5 6 7 8; do rm -rf ${WORK} 2>/dev/null && break; done; cp -a ${FX} ${WORK} && cd ${WORK} && sh ${ROOT}/dirtimes.sh`;
+export const RESET = `rm -rf ${WORK} && cp -a ${FX} ${WORK} && cd ${WORK} && sh ${ROOT}/dirtimes.sh`;
 /** In the box, this machine's loopback (src/node/net.ts). */
 const BOX_LOOPBACK = '10.0.2.2';
 

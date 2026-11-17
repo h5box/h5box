@@ -1,6 +1,7 @@
 // Kernel-call statistics (KernelOptions.stats, src/kernel/kstats.ts): off by
 // default and then absent; when on, both sides of every call are counted and
-// timed, and so are the phases of starting, forking and exec'ing a program.
+// timed (queue, kernel, the way back), and so are the phases of starting,
+// forking and exec'ing a program.
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -33,11 +34,15 @@ describe('kernel statistics', () => {
     stats.reset();
     const r = await on.exec(['sh', '-c', 'cat /nonexistent; echo done']);
     assert.equal(r.stdout, 'done\n');
-    const { calls, queueHist } = stats.snapshot();
+    const { calls, queueHist, wakeHist } = stats.snapshot();
     const write = calls.write;
     assert.ok(write && write.n >= 1, JSON.stringify(calls));
     assert.equal(write.rtN, write.n);
     assert.ok(write.wall >= 0 && write.sync >= 0 && write.rt! >= write.wall, JSON.stringify(write));
+    // The round trip is the queue, the kernel's part and the way back.
+    assert.ok(write.wake! > 0 && write.queue + write.wall + write.wake! <= write.rt! * 1.05 + 0.01, JSON.stringify(write));
+    assert.ok(wakeHist.reduce((s, [, n]) => s + n, 0) > 0);
+    assert.equal(wakeHist.at(-1)![0], Infinity);
     assert.ok(calls.openat.errors.ENOENT >= 1, JSON.stringify(calls.openat));
     // Every call a WALI program sends is stamped, so its queue time is known.
     const queued = Object.values(calls).reduce((s, c) => s + c.queuedN, 0);

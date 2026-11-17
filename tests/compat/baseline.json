@@ -1,20 +1,20 @@
 {
  "summary": {
-  "generated": "2026-11-17T12:31:14.516Z",
-  "minutes": 4.8,
+  "generated": "2026-11-17T12:56:24.331Z",
+  "minutes": 4.4,
   "overall": {
    "n": 494,
    "refMissing": 0,
-   "same": 366,
+   "same": 367,
    "stderr": 8,
    "output": 36,
    "missing": 67,
    "option": 15,
-   "kernel": 2,
+   "kernel": 1,
    "timeout": 0,
-   "pass": 0.741,
-   "passWeighted": 0.766,
-   "usableWeighted": 0.778
+   "pass": 0.743,
+   "passWeighted": 0.768,
+   "usableWeighted": 0.78
   },
   "byCat": {
    "view": {
@@ -62,16 +62,16 @@
    "fileops": {
     "n": 42,
     "refMissing": 0,
-    "same": 32,
+    "same": 33,
     "stderr": 4,
     "output": 3,
     "missing": 2,
     "option": 0,
-    "kernel": 1,
+    "kernel": 0,
     "timeout": 0,
-    "pass": 0.762,
-    "passWeighted": 0.817,
-    "usableWeighted": 0.876
+    "pass": 0.786,
+    "passWeighted": 0.849,
+    "usableWeighted": 0.909
    },
    "archive": {
     "n": 18,
@@ -190,16 +190,16 @@
    "busybox": {
     "n": 241,
     "refMissing": 0,
-    "same": 185,
+    "same": 186,
     "stderr": 7,
     "output": 32,
     "missing": 0,
     "option": 15,
-    "kernel": 2,
+    "kernel": 1,
     "timeout": 0,
-    "pass": 0.768,
-    "passWeighted": 0.775,
-    "usableWeighted": 0.794
+    "pass": 0.772,
+    "passWeighted": 0.78,
+    "usableWeighted": 0.8
    },
    "program": {
     "n": 177,
@@ -440,16 +440,6 @@
     }
    },
    {
-    "tool": "rm",
-    "origin": "busybox",
-    "weight": 9,
-    "n": 2,
-    "classes": {
-     "kernel": 1,
-     "stderr": 1
-    }
-   },
-   {
     "tool": "timeout",
     "origin": "busybox",
     "weight": 9,
@@ -643,6 +633,15 @@
    },
    {
     "tool": "mkdir",
+    "origin": "busybox",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "rm",
     "origin": "busybox",
     "weight": 3,
     "n": 1,
@@ -2133,7 +2132,7 @@
    "origin": "busybox"
   },
   "fileops/rm-rf-many": {
-   "cls": "kernel",
+   "cls": "same",
    "w": 6,
    "tool": "rm",
    "origin": "busybox"

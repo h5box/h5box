@@ -207,7 +207,7 @@
     {"id": "fileops/mv", "w": 6, "cmd": "mv README.md README.old && ls README*", "tool": "mv"},
     {"id": "fileops/mv-rename-loop", "w": 4, "cmd": "for f in data/*.txt; do mv \"$f\" \"${f%.txt}.md\"; done; ls data", "tool": "mv"},
     {"id": "fileops/rm-rf", "w": 7, "cmd": "rm -rf node_modules && ls", "tool": "rm"},
-    {"id": "fileops/rm-rf-many", "w": 6, "cmd": "mkdir many && for i in $(seq 100); do echo > many/file$i.txt; done && rm -rf many && echo removed", "known": "kernel: getdents 按下标记位置，边读边删会跳过一半目录项（src/kernel/fs/file.ts readdir），rm -rf 大目录失败", "tool": "rm"},
+    {"id": "fileops/rm-rf-many", "w": 6, "cmd": "mkdir many && for i in $(seq 100); do echo > many/file$i.txt; done && rm -rf many && echo removed", "tool": "rm"},
     {"id": "fileops/rm", "w": 5, "cmd": "rm data/big.txt && ls data", "tool": "rm"},
     {"id": "fileops/rm-missing", "w": 3, "cmd": "rm nonexist", "tool": "rm"},
     {"id": "fileops/ln-s", "w": 4, "cmd": "ln -s ../README.md docs/readme-link && readlink docs/readme-link && cat docs/readme-link | head -1", "tool": "ln"},

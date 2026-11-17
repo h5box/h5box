@@ -6,9 +6,9 @@ AI agent 的模型循环跑在 box 外面，把 box 当执行沙箱，不断发 
 2. 系统调用往返与进程启动的时间花在哪，“把最常用的系统调用放到进程自己的 Worker 里处理”值不值得做（`tests/compat/profile.mjs`，
    数字 `tests/compat/profile.json`，内核的统计开关 `KernelOptions.stats`）。
 
-**一句话**：494 条命令里 366 条与 Ubuntu 完全一致（74%，按权重 77%）；git 全对，移植的程序（bash、Python、Node、curl）几乎全对，
+**一句话**：494 条命令里 367 条与 Ubuntu 完全一致（74%，按权重 77%）；git 全对，移植的程序（bash、Python、Node、curl）几乎全对，
 差距集中在 BusyBox 的 GNU 选项（`grep --include`、`find -printf`、`date -d`、`ps aux`）和 box 里没有的工具（`rg`、`jq`、`pytest`、
-`make`）；内核缺口两处，其中 `rm -rf` 删不净大目录影响最大。时间上，连着起进程时等 Worker 加载是最大的一块（远大于系统调用往返），
+`make`）；内核缺口两处：`rm -rf` 删不净大目录（影响最大，已修，提交 c6636cd）和原始套接字。时间上，连着起进程时等 Worker 加载是最大的一块（远大于系统调用往返），
 应先改；把进程自己的状态（匿名映射、信号掩码与处置、几个 id）搬进 Worker 值得做，预期再省约 8%（各负载 1–16%）。
 
 ## 怎么跑
@@ -89,7 +89,7 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 | 看文件 | 53 | 38 | 1 | 10 | 2 | 2 | 0 | 72% | 72% | 74% |
 | 搜索 | 60 | 35 | 0 | 2 | 13 | 10 | 0 | 58% | 56% | 56% |
 | 文本处理 | 76 | 58 | 0 | 5 | 13 | 0 | 0 | 76% | 78% | 78% |
-| 文件操作 | 42 | 32 | 4 | 3 | 2 | 0 | 1 | 76% | 82% | 88% |
+| 文件操作 | 42 | 33 | 4 | 3 | 2 | 0 | 0 | 79% | 85% | 91% |
 | 打包压缩 | 18 | 12 | 0 | 2 | 2 | 2 | 0 | 67% | 73% | 73% |
 | 进程管理 | 28 | 19 | 1 | 5 | 2 | 1 | 0 | 68% | 67% | 70% |
 | git | 72 | 72 | 0 | 0 | 0 | 0 | 0 | 100% | 100% | 100% |
@@ -98,13 +98,13 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 | Python | 36 | 28 | 0 | 2 | 6 | 0 | 0 | 78% | 80% | 80% |
 | Node/npm | 33 | 29 | 0 | 1 | 3 | 0 | 0 | 88% | 94% | 94% |
 | 构建工具 | 17 | 5 | 0 | 0 | 12 | 0 | 0 | 29% | 36% | 36% |
-| **合计** | 494 | 366 | 8 | 36 | 67 | 15 | 2 | 74% | 77% | 78% |
+| **合计** | 494 | 367 | 8 | 36 | 67 | 15 | 1 | 74% | 77% | 78% |
 
 ### 差异来自哪里
 
 | 出处 | 条数 | 一致 | 报错措辞 | 输出不同 | 缺命令 | 选项不支持 | 内核 | 加权通过率 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| BusyBox 小程序 | 241 | 185 | 7 | 32 | 0 | 15 | 2 | 78% |
+| BusyBox 小程序 | 241 | 186 | 7 | 32 | 0 | 15 | 1 | 78% |
 | 移植的程序（bash、git、Python、Node、curl…） | 177 | 172 | 1 | 2 | 2 | 0 | 0 | 98% |
 | bash 内建 | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 100% |
 | box 里没有的工具 | 67 | 0 | 0 | 2 | 65 | 0 | 0 | 0% |
@@ -116,7 +116,7 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
   架构（见下）。Python 缺的是第三方包（`pytest`、`numpy`、`requests`）。
 - **BusyBox 小程序**是剩下的大头：选项不认（直接报用法）和输出格式不同各占一半。
 - **box 里根本没有的工具**按权重排在最前：`rg`、`jq`、`pytest`、`make`、`perl`、`sudo`、`rsync`、`zip`、`cc`/`gcc`、`file`、`column`。
-- **内核**只有两条，但其中一条影响面大（`rm -rf`，见下）。
+- **内核**两条：`rm -rf` 删不净大目录（影响面大，已修）与 `ping` 的原始套接字。
 
 ### 补什么：按工具汇总的缺口
 
@@ -139,7 +139,6 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 | `python3` | program | 3 | 10 | 缺命令 2、输出不同 1 |
 | `date` | busybox | 3 | 10 | 输出不同 3 |
 | `perl` | missing | 3 | 10 | 缺命令 3 |
-| `rm` | busybox | 2 | 9 | 内核 1、报错措辞 1 |
 | `timeout` | busybox | 2 | 9 | 输出不同 1、报错措辞 1 |
 | `sudo` | missing | 2 | 8 | 缺命令 2 |
 | `rsync` | missing | 2 | 7 | 缺命令 2 |
@@ -162,6 +161,7 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 | `cmake` | missing | 1 | 3 | 缺命令 1 |
 | `go` | missing | 1 | 3 | 缺命令 1 |
 | `mkdir` | busybox | 1 | 3 | 报错措辞 1 |
+| `rm` | busybox | 1 | 3 | 报错措辞 1 |
 | `tsc` | missing | 1 | 3 | 缺命令 1 |
 | `lsof` | busybox | 1 | 3 | 输出不同 1 |
 
@@ -179,26 +179,26 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 | 8 | 8 | view/wc-l | `wc -l data/*.txt` | 输出不同 | busybox |
 | 9 | 7 | text/jq-length | `jq '.items \| length' data/items.json` | 缺命令 | missing |
 | 10 | 6 | build/make | `make` | 缺命令 | missing |
-| 11 | 6 | fileops/rm-rf-many | `mkdir many && for i in $(seq 100); do echo > many/file$i.txt; done && ` | 内核 | busybox |
-| 12 | 6 | net/curl-json-jq | `curl -sS $SRV/json \| jq -r .name` | 缺命令 | missing |
-| 13 | 6 | process/ps-aux | `ps aux \| head -1` | 输出不同 | busybox |
-| 14 | 6 | process/timeout | `timeout 1 sleep 5; echo $?` | 输出不同 | busybox |
-| 15 | 6 | python/pytest | `pytest -q` | 缺命令 | missing |
-| 16 | 6 | search/grep-rl | `grep -rl 'require(' --include='*.js' .` | 选项不支持 | busybox |
-| 17 | 6 | search/rg-glob | `rg -n 'TODO' --glob '*.py'` | 缺命令 | missing |
-| 18 | 6 | search/rg-l | `rg -l 'require'` | 缺命令 | missing |
-| 19 | 6 | text/jq-obj | `jq '.scripts' package.json` | 缺命令 | missing |
-| 20 | 6 | text/jq-r | `jq -r '.items[].name' data/items.json \| head -3` | 缺命令 | missing |
-| 21 | 6 | view/cat-missing | `cat nonexistent.txt` | 报错措辞 | busybox |
-| 22 | 6 | view/ls-lh | `ls -lh data` | 输出不同 | busybox |
-| 23 | 6 | view/tree | `tree` | 输出不同 | busybox |
-| 24 | 6 | view/tree-L2 | `tree -L 2` | 输出不同 | busybox |
-| 25 | 6 | view/wc-l-src | `wc -l app/*.py src/*.js` | 输出不同 | busybox |
-| 26 | 5 | archive/unzip-l | `unzip -l ../docs.zip` | 输出不同 | busybox |
-| 27 | 5 | archive/zip-r | `zip -qr out.zip src && unzip -l out.zip \| tail -1` | 缺命令 | missing |
-| 28 | 5 | build/cc-hello | `printf '#include <stdio.h>\nint main(void){puts("hi");return 0;}\n' > ` | 缺命令 | missing |
-| 29 | 5 | build/make-test | `make test` | 缺命令 | missing |
-| 30 | 5 | net/curl-I | `curl -I $SRV/` | 报错措辞 | program |
+| 11 | 6 | net/curl-json-jq | `curl -sS $SRV/json \| jq -r .name` | 缺命令 | missing |
+| 12 | 6 | process/ps-aux | `ps aux \| head -1` | 输出不同 | busybox |
+| 13 | 6 | process/timeout | `timeout 1 sleep 5; echo $?` | 输出不同 | busybox |
+| 14 | 6 | python/pytest | `pytest -q` | 缺命令 | missing |
+| 15 | 6 | search/grep-rl | `grep -rl 'require(' --include='*.js' .` | 选项不支持 | busybox |
+| 16 | 6 | search/rg-glob | `rg -n 'TODO' --glob '*.py'` | 缺命令 | missing |
+| 17 | 6 | search/rg-l | `rg -l 'require'` | 缺命令 | missing |
+| 18 | 6 | text/jq-obj | `jq '.scripts' package.json` | 缺命令 | missing |
+| 19 | 6 | text/jq-r | `jq -r '.items[].name' data/items.json \| head -3` | 缺命令 | missing |
+| 20 | 6 | view/cat-missing | `cat nonexistent.txt` | 报错措辞 | busybox |
+| 21 | 6 | view/ls-lh | `ls -lh data` | 输出不同 | busybox |
+| 22 | 6 | view/tree | `tree` | 输出不同 | busybox |
+| 23 | 6 | view/tree-L2 | `tree -L 2` | 输出不同 | busybox |
+| 24 | 6 | view/wc-l-src | `wc -l app/*.py src/*.js` | 输出不同 | busybox |
+| 25 | 5 | archive/unzip-l | `unzip -l ../docs.zip` | 输出不同 | busybox |
+| 26 | 5 | archive/zip-r | `zip -qr out.zip src && unzip -l out.zip \| tail -1` | 缺命令 | missing |
+| 27 | 5 | build/cc-hello | `printf '#include <stdio.h>\nint main(void){puts("hi");return 0;}\n' > ` | 缺命令 | missing |
+| 28 | 5 | build/make-test | `make test` | 缺命令 | missing |
+| 29 | 5 | net/curl-I | `curl -I $SRV/` | 报错措辞 | program |
+| 30 | 5 | process/ps-ef | `ps -ef \| head -1` | 输出不同 | busybox |
 
 把前 30 项与上表合起来看，建议的顺序：
 
@@ -217,7 +217,7 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 
 | 条目 | 现象 | 原因 | 影响 |
 |---|---|---|---|
-| `fileops/rm-rf-many` | 目录里条目超过约 60 个时 `rm -rf` 失败，`Directory not empty`，留下约一半文件（100 个留 35 个，500 个留 249 个） | `src/kernel/fs/file.ts:276` 的目录 `readdir` 把位置记成“第几项”：边读边删时后面的项前移，下一批从删过之后的下标读起，跳过一半 | 大：`rm -rf node_modules`、删 venv、`git clean -fdx`、任何“读一批删一批”的程序。比对框架因此要把重置时的 `rm -rf` 重试几遍 |
+| `fileops/rm-rf-many` | 目录里条目超过约 60 个时 `rm -rf` 失败，`Directory not empty`，留下约一半文件（100 个留 35 个，500 个留 249 个） | `src/kernel/fs/file.ts` 的目录 `readdir` 把位置记成“第几项”：边读边删时后面的项前移，下一批从删过之后的下标读起，跳过一半 | 大：`rm -rf node_modules`、删 venv、`git clean -fdx`、任何“读一批删一批”的程序。**已修**（c6636cd）：流在开头时记下名字列表，位置是其中的下标，每批只返回仍在的名字；语义与 Linux 的 tmpfs 核对过（仍在的项恰好一次，读到前被删的不返回，打开后新加的不返回，`d_off` 在删掉前面的项后仍有效，回到 0 看到当时的目录），`tests/programs/dirscan.c` 与 BusyBox 的 500 项 `rm -rf` 守着 |
 | `net/ping` | `ping: can't create raw socket: Protocol not supported` | `socket(AF_INET, SOCK_RAW)` 回 EPROTONOSUPPORT | 小：agent 偶尔用 ping 探网络 |
 
 另有一处不计入“内核”的差异与内核有关：`du` 的数字比 GNU 小。`du` 按 `st_blocks` 算，box 报的是字节数按 512 向上取整（63 893
@@ -238,7 +238,8 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
   - 内核按调用号记次数、处理函数同步部分的耗时（`sync`）、从派发到应答的耗时（`wall`，含它等的东西：阻塞读、`wait4`、fork 等子进程
     实例化）、错误码；
   - 进程一侧（WALI 程序的每个线程）量整次往返（编码、敲门铃、等待、解码），累加进内核建的一块共享内存，并在发出前把发送时刻写进本
-    线程的槽，内核派发时据此算**排队时间**（发出 → 被派发）；
+    线程的槽，内核派发时据此算**排队时间**（发出 → 被派发）；内核应答时也在槽里记下时刻，调用返回时据此算**取回**的时间
+    （应答 → 返回：编码应答、叫醒、解码），于是排队 + 内核 + 取回 = 整次往返；
   - 启动各段：Worker 拿到启动消息前的等待（`*.wait`）、实例化（`*.instantiate`）、fork 父进程展开与倒带（`fork.unwind`、
     `fork.rewind`）、子进程等父进程内存（`fork.copy`）与倒回调用点（`fork.resume`）、从发出启动消息到新映像第一次系统调用
     （`*.first`）；`*` 是 start（宿主或 posix_spawn 起的）、fork、exec、thread。
@@ -329,6 +330,52 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 8 个进程时排队涨到 50 µs，但内核线程只忙了三分之一：排队的增长来自 4 个核上跑着 9 个以上的线程（CPU 超额，被叫醒的线程要等核），
 而不是内核排满。8 倍的活用了 4.2 倍的时间，与核数相当。单个内核线程在这个规模不是瓶颈。
 
+### 多线程同时读文件：时间花在哪
+
+`filescan`（`tests/programs/filescan.c`）：2000 个 1 KiB 的文件，T 个线程（或进程）分着 open、fstat、读到底、close，每个文件 5 次调用，
+共约 1 万次；计时从全部线程就绪开始。统计开着时每次往返拆成三段，相加就是整次往返：**排队**（发出 → 内核派发：编码请求、敲门铃、
+等内核线程轮到它）、**内核**（派发 → 应答：处理函数）、**取回**（应答 → 调用返回：编码应答、叫醒等着的线程、解码）。
+
+| 负载 | 墙上 ms | 每个文件 µs | 每次调用 µs | 排队 | 内核 | 取回 | 内核线程忙 |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 1 个线程 | 51.9 | 26.0 | 5.4 | 2.4 | 1.2 | 1.8 | 21% |
+| 2 个线程 | 79.7 | 39.9 | 12.9 | 5.4 | 1.4 | 5.9 | 28% |
+| 4 个线程 | 67.9 | 34.0 | 33.1 | 12.9 | 3.3 | 17.0 | 37% |
+| 4 个线程，内核空转 0.5 ms | 67.9 | 34.0 | 29.6 | 11.7 | 2.9 | 14.9 | 39% |
+| 1 / 2 / 4 个进程 | 47.5 / 61.7 / 76.2 | 23.8 / 30.9 / 38.1 | — | 2.2 / 5.8 / 12.2 | — | 1.7 / 6.2 / 15.5 | 23% / 25% / 39% |
+| 本机原生（pthreads，tmpfs），1 / 2 / 4 个线程 | 3.8 / 2.2 / 1.6 | 1.9 / 1.1 / 0.8 | | | | | |
+
+墙上时间取统计关的那次；每次调用的分解取统计开的（开着每次多约 1 µs）。进程那几行的 `read` 含起跑时在管道上等其他进程就绪，内核与
+整次往返的平均因此不可比，只列排队与取回。单线程的分布：91% 的调用排队 ≤ 2 µs、79% 取回 ≤ 2 µs；4 个线程时降到 64% 与 69%，
+其余拖成 50–200 µs，还有几十次 1–5 ms。
+
+1. **线程越多越慢，时间花在排队和取回，不在内核处理**。2 个线程比 1 个慢 54%，4 个慢 31%（原生 4 个线程快 2.4 倍），与 Rust 那条线
+   量的 `rg -j3` 比 `-j1` 慢一致。4 个线程时每次调用 33 µs 里内核处理只占 3 µs（10%），排队 39%，取回 51%；内核线程只忙了 37%，
+   它的处理能力不是瓶颈。时间去了两处：
+   - 内核线程一次处理一个请求（含编码应答约 2–4 µs），别的线程的请求在后面等，这是排队里线性增长的那部分；
+   - 每个等回应的线程先自旋 4000 次再睡进 `Atomics.wait`。4 个核上同时有 4 个自旋的进程线程、内核线程、Node 主线程，内核线程
+     自己抢不到核时排队变长，等的线程睡下以后又要被叫醒、再等调度——排队和取回的长尾（几十到几千微秒）就是这个。内核空转
+     0.5 ms 只少 10%，因为问题不在内核睡着，而在核不够。
+   多进程与多线程一样：每个进程也是自己的 Worker，经同一个内核线程。
+2. **单线程每次约 3 µs 的构成**（`bench`，统计关：`getppid` 2.5 µs、1 字节 `write` 1.2 µs；统计开时多约 1 µs）：`getppid`（`getids`）
+   = 排队 0.7 + 内核 0.4 + 取回 2.2 µs；`write` = 1.2 + 1.8 + 0.6 µs。往返（排队 + 取回）约占三分之二，处理约三分之一。取回里的大头
+   是编解码：回一个对象的调用比回一个数贵 1.5–4 µs——`filescan` 里 `fstat` 的内核处理只要 0.6 µs，取回却要 4.6 µs（13 个字段的
+   stat 对象），`read` 的取回 1.1 µs。
+3. **只读普通文件的 `read`/`openat`/`close`/`fstat` 能不能在进程一侧完成**：现在不能，文件内容在内核 Worker 的 JS 堆里（memfs 的
+   字节数组、从镜像按需读入的块、外部存储的驱动），描述符表、打开文件描述（偏移在 fork、dup 后共享）、路径解析也都在内核。
+   能做的形态是“租约”：
+   - `openat` 仍进内核（路径解析、权限、分配描述符）。对以只读打开、此刻没有写者的普通文件，内核把内容放进一块
+     SharedArrayBuffer 交给进程；之后 `read`/`pread`/`lseek`/`fstat` 在进程里对这块内存做，`close` 在进程里记下，随下一次系统调用
+     捎给内核。
+   - 内核在这些时候收回租约（进程下一次用这个描述符时回到内核）：有人以写方式打开、截断、写入、改名覆盖这个文件；描述符被 `dup`
+     或随 fork 继承（偏移要共享）；有 inotify 在看它（`IN_ACCESS`、`IN_CLOSE_NOWRITE` 要由内核发）。
+   - 收益：`filescan` 每个文件 5 次调用省 4 次，单线程每个文件约 26 → 8 µs，多线程时排队随之变短；`rg` 每个文件约 10.7 次调用，能省
+     `read`×3、`fcntl(F_SETFD)`、`close`、`fstat` 一类约 5–6 次。
+   - 代价：文件内容要放进共享内存并计入内存（要与改 `mm.ts`、`mempool.ts` 的线协调），可写的 memfs 文件要在收回租约时处理好并发；
+     正确性全靠收回租约的那几处，测试要覆盖 fork、dup、并发写、inotify。判断：可行、收益明确，但工程量中等偏大，排在 Worker 复用与
+     “进程自己的状态”之后。在它之前有两件便宜的事：**等回应的自旋按核数收敛**（等着的线程多于空闲的核时少自旋、早睡，把核让给
+     内核线程）；**stat 一类结果改用定长的二进制布局**（`fstat`/`fstatat` 每次省 2–4 µs，`fstatat` 在命令清单里排第三）。
+
 ### 进程启动
 
 **一个新进程花在哪**（各段平均，ms）：
@@ -395,9 +442,12 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
    它们的往返只能靠把往返本身变便宜：
 4. **Node 宿主上让内核先空转再睡**（同浏览器的 `idleSpinMs` 0.5 ms）：排队时间减半（Python 导入 16 → 9 µs/次，`grep -r` 5.5 → 2.4，
    bash 循环 39 → 26），但墙上时间的变化在噪声以内（只有 `grep -r` 快了约 24%），代价是空闲时多烧 CPU。可做可不做，排在最后。
-5. **单个内核线程不是瓶颈**：8 个进程同时 `grep -r` 时内核线程只忙了 33%，排队的增长来自 CPU 超额。核数更多的机器上值得复测。
+5. **单个内核线程的处理能力不是瓶颈，但线程间的叫醒是**：8 个进程同时 `grep -r`、4 个线程同时读文件时内核线程只忙三到四成，
+   每次调用的时间却涨到 5–10 倍，涨在排队与取回（见“多线程同时读文件”）。便宜的两步：等回应的自旋按核数收敛，stat 一类结果改定长
+   二进制；更大的一步是只读文件的租约。核数更多的机器上值得复测。
 
-一句话：先让 Worker 复用（省三分之一），再搬进程自己的状态（省一成左右），文件系统类的调用不搬。
+一句话：先让 Worker 复用（省三分之一），再搬进程自己的状态（省一成左右）；文件系统类的调用不整体搬，多线程时先治叫醒（自旋策略、
+编解码），只读文件的租约放在其后。
 
 ## 局限与没做到的
 
@@ -410,4 +460,5 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
   多用户与权限（box 里只有 root）。
 - **测量本身有代价**：统计开着时每次调用多 1–2 µs；表里的往返与排队含这部分，墙上时间取统计关的那个 box。Node（JS 可执行文件）
   的调用只有内核一侧的数，它的往返没有计入。
-- **内核缺口都没修**（按分工）；比对框架为此把夹具重置时的 `rm -rf` 重试几遍，画像里的 `npm install` 前的 `rm -rf` 也一样。
+- **内核缺口**：`rm -rf` 那处经主会话批准已修（c6636cd，单独一个提交）；原始套接字只记录。画像的数字（“多线程同时读文件”一节除外）是修之前量的，
+  修复只改目录读取，不影响那些数字。

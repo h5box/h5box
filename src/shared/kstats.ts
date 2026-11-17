@@ -1,15 +1,18 @@
 // Kernel-call statistics (KernelOptions.stats), off by default. They answer
-// where the time of a syscall goes: the kernel's handler, the round trip
-// through the channel, or the queue in front of the kernel's single thread;
-// and what starting a program costs (docs/compat.md).
+// where the time of a syscall goes: the queue in front of the kernel's single
+// thread (sent → dispatched), the kernel's handler (dispatched → answered),
+// or picking the answer up (answered → back in the caller: waking up and
+// decoding); and what starting a program costs (docs/compat.md).
 //
 // When they are on, the kernel creates one SharedArrayBuffer, hands it to
-// every thread in its StartMessage, and the process side writes into it:
+// every thread in its StartMessage, and both sides write into it:
 //
-//   BigInt64 words [0, 2·CALLS)            per kernel call: count, ns of whole round trips
-//   BigInt64 words [2·CALLS, +2·PHASES)    per start-up phase: count, ns
-//   Float64 slots  (SLOTS of them)         per thread (tid % SLOTS): host time the call
-//                                          in flight was sent, 0 when none
+//   BigInt64 words [0, 3·CALLS)            per kernel call: count, ns of whole round trips,
+//                                          ns from the kernel's answer to the caller's return
+//   BigInt64 words [3·CALLS, +2·PHASES)    per start-up phase: count, ns
+//   BigInt64 words, then (WAKE_BUCKETS)    histogram of answer → return, as the kernel's of queue times
+//   Float64 slots  (2·SLOTS of them)       per thread (tid % SLOTS): host time the call in flight
+//                                          was sent (0 when none), and when the kernel answered it
 //
 // When they are off nothing here runs: the process side times its calls only
 // if its StartMessage carries `stats`, by replacing SyscallClient.call on that
@@ -22,6 +25,9 @@ import type { KValue } from './codec.ts';
 export const STAT_CALLS = 256;
 /** Thread slots for the send time; two live threads whose tids differ by a multiple of this would share one. */
 const SLOTS = 4096;
+
+/** Upper bounds (µs) of the buckets of the queue and wake-up histograms; a last bucket holds the rest. */
+export const TIME_BUCKETS_US = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000];
 
 /** Start-up phases timed by the process side. */
 export const PROCESS_PHASES = [
@@ -44,8 +50,16 @@ export const PROCESS_PHASES = [
 ] as const;
 export type ProcessPhase = (typeof PROCESS_PHASES)[number];
 
-const PHASE_BASE = 2 * STAT_CALLS;
-const WORDS = PHASE_BASE + 2 * PROCESS_PHASES.length;
+const PHASE_BASE = 3 * STAT_CALLS;
+const WAKE_HIST = PHASE_BASE + 2 * PROCESS_PHASES.length;
+const WORDS = WAKE_HIST + TIME_BUCKETS_US.length + 1;
+
+/** The bucket of TIME_BUCKETS_US that `ms` falls in. */
+export function timeBucket(ms: number): number {
+  let b = 0;
+  while (b < TIME_BUCKETS_US.length && ms * 1000 > TIME_BUCKETS_US[b]) b++;
+  return b;
+}
 
 /** What a StartMessage carries when statistics are on. */
 export interface ThreadStats {
@@ -55,7 +69,7 @@ export interface ThreadStats {
 }
 
 export function createStatsBuffer(): SharedArrayBuffer {
-  return new SharedArrayBuffer(WORDS * 8 + SLOTS * 8);
+  return new SharedArrayBuffer(WORDS * 8 + 2 * SLOTS * 8);
 }
 
 /** The shared counters, as both sides see them. */
@@ -65,7 +79,7 @@ export class StatsBuffer {
 
   constructor(sab: SharedArrayBuffer) {
     this.words = new BigInt64Array(sab, 0, WORDS);
-    this.slots = new Float64Array(sab, WORDS * 8, SLOTS);
+    this.slots = new Float64Array(sab, WORDS * 8, 2 * SLOTS);
   }
 
   add(word: number, ms: number): void {
@@ -75,12 +89,23 @@ export class StatsBuffer {
 
   /** When the call `tid` has in flight was sent (ms), or 0. */
   sentAt(tid: number): number {
-    return this.slots[tid % SLOTS];
+    return this.slots[2 * (tid % SLOTS)];
   }
 
-  /** [count, ms] of the round trips of kernel call `nr`. */
-  call(nr: number): [number, number] {
-    return this.read(2 * nr);
+  /** The kernel: it is answering `tid`'s call now. */
+  answered(tid: number): void {
+    this.slots[2 * (tid % SLOTS) + 1] = hostNow();
+  }
+
+  /** [count, ms of round trips, ms from the answer to the return] of kernel call `nr`. */
+  call(nr: number): [number, number, number] {
+    const [n, rt] = this.read(3 * nr);
+    return [n, rt, Number(Atomics.load(this.words, 3 * nr + 2)) / 1e6];
+  }
+
+  /** Calls per bucket of answer → return times (TIME_BUCKETS_US). */
+  wakeHist(): number[] {
+    return Array.from({ length: TIME_BUCKETS_US.length + 1 }, (_, i) => Number(Atomics.load(this.words, WAKE_HIST + i)));
   }
 
   phase(i: number): [number, number] {
@@ -114,12 +139,20 @@ export class ProcessStats {
   timeCalls(client: SyscallClient): void {
     const call = client.call;
     const { buf, slot } = this;
+    const words = buf.words;
     client.call = function (this: SyscallClient, nr: number, ...args: KValue[]): KValue {
       const t0 = hostNow();
-      buf.slots[slot] = t0;
+      buf.slots[2 * slot] = t0;
+      buf.slots[2 * slot + 1] = 0;
       const r = call.apply(this, [nr, ...args]);
-      buf.slots[slot] = 0;
-      buf.add(2 * nr, hostNow() - t0);
+      const t1 = hostNow();
+      buf.slots[2 * slot] = 0;
+      buf.add(3 * nr, t1 - t0);
+      const answered = buf.slots[2 * slot + 1];
+      if (answered >= t0) {
+        Atomics.add(words, 3 * nr + 2, BigInt(Math.round((t1 - answered) * 1e6)));
+        Atomics.add(words, WAKE_HIST + timeBucket(t1 - answered), 1n);
+      }
       return r;
     };
   }

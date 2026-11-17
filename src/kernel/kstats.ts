@@ -6,14 +6,11 @@
 import { errnoName } from '../shared/errno.ts';
 import { hostNow } from '../shared/channel.ts';
 import { kcallName } from '../shared/kcalls.ts';
-import { PROCESS_PHASES, STAT_CALLS, StatsBuffer, createStatsBuffer, type ThreadStats } from '../shared/kstats.ts';
+import { PROCESS_PHASES, STAT_CALLS, StatsBuffer, TIME_BUCKETS_US, createStatsBuffer, timeBucket, type ThreadStats } from '../shared/kstats.ts';
 
 interface Thread {
   readonly tid: number;
 }
-
-/** Upper bounds (µs) of the buckets of the queue-time histogram; the last bucket is everything above. */
-const QUEUE_BUCKETS_US = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000];
 
 class CallCounters {
   n = 0;
@@ -32,9 +29,10 @@ class CallCounters {
 export interface CallStat {
   /** Count. */
   n: number;
-  /** Process side: whole round trips (ms); absent for threads that do not time their calls (JavaScript executables). */
+  /** Process side: whole round trips (ms), and their part from the kernel's answer to the caller's return; absent for threads that do not time their calls (JavaScript executables). */
   rt?: number;
   rtN?: number;
+  wake?: number;
   /** Kernel side, ms: handler up to its return; dispatch to answer; queue before dispatch (over `queuedN` calls). */
   sync: number;
   wall: number;
@@ -48,8 +46,9 @@ export interface StatsSnapshot {
   calls: Record<string, CallStat>;
   /** Start-up phases: count and total ms. */
   phases: Record<string, { n: number; ms: number }>;
-  /** Queue time histogram: bucket upper bound in µs (Infinity last) → calls. */
+  /** Queue time (sent → dispatched) and wake-up (answered → returned) histograms: bucket upper bound in µs (Infinity last) → calls. */
   queueHist: [number, number][];
+  wakeHist: [number, number][];
 }
 
 export class KernelStats {
@@ -57,7 +56,7 @@ export class KernelStats {
   private readonly buf = new StatsBuffer(this.sab);
   private calls = new Map<number, CallCounters>();
   private phases = new Map<string, { n: number; ms: number }>();
-  private queueHist = new Array<number>(QUEUE_BUCKETS_US.length + 1).fill(0);
+  private queueHist = new Array<number>(TIME_BUCKETS_US.length + 1).fill(0);
   /** Calls in progress: when dispatched. */
   private readonly inFlight = new Map<Thread, number>();
   /** Threads given a new image: how, and when the message was posted. */
@@ -94,9 +93,7 @@ export class KernelStats {
       const q = t0 - sent;
       c.queued++;
       c.queue += q;
-      let b = 0;
-      while (b < QUEUE_BUCKETS_US.length && q * 1000 > QUEUE_BUCKETS_US[b]) b++;
-      this.queueHist[b]++;
+      this.queueHist[timeBucket(q)]++;
     }
     const start = this.starting.get(thread);
     if (start) {
@@ -116,6 +113,7 @@ export class KernelStats {
     this.inFlight.delete(thread);
     const c = this.counters(nr);
     c.wall += hostNow() - t0;
+    this.buf.answered(thread.tid);
     if (typeof value === 'number' && value < 0) c.errors.set(-value, (c.errors.get(-value) ?? 0) + 1);
   }
 
@@ -123,14 +121,14 @@ export class KernelStats {
     const calls: Record<string, CallStat> = {};
     for (let nr = 0; nr < STAT_CALLS; nr++) {
       const c = this.calls.get(nr);
-      const [rtN, rt] = this.buf.call(nr);
+      const [rtN, rt, wake] = this.buf.call(nr);
       if (!c && rtN === 0) continue;
       const k = c ?? new CallCounters();
       const errors: Record<string, number> = {};
       for (const [errno, count] of k.errors) errors[errnoName(errno)] = count;
       calls[kcallName(nr)] = {
         n: k.n,
-        ...(rtN > 0 ? { rt, rtN } : {}),
+        ...(rtN > 0 ? { rt, rtN, wake } : {}),
         sync: k.sync,
         wall: k.wall,
         async: k.async,
@@ -145,8 +143,8 @@ export class KernelStats {
       const [n, ms] = this.buf.phase(i);
       if (n > 0) phases[name] = { n, ms };
     });
-    const queueHist: [number, number][] = this.queueHist.map((n, i) => [QUEUE_BUCKETS_US[i] ?? Infinity, n]);
-    return { calls, phases, queueHist };
+    const hist = (counts: number[]): [number, number][] => counts.map((n, i) => [TIME_BUCKETS_US[i] ?? Infinity, n]);
+    return { calls, phases, queueHist: hist(this.queueHist), wakeHist: hist(this.buf.wakeHist()) };
   }
 
   /** Zeroes every counter; calls in flight now are left out (their dispatch was before). */
