@@ -517,7 +517,7 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
     ]);
   });
 
-  it('fetch and https.get speak HTTP/1.1 to a server that also offers HTTP/2 (which the runtime does not have)', async () => {
+  it('fetch speaks HTTP/2 to a server that offers both, https.get HTTP/1.1', async () => {
     const script = `
       const https = require('https'); const url = process.argv[2];
       (async () => {
@@ -527,8 +527,8 @@ describe('Node.js runtime: HTTPS to native Node (OpenSSL): session tickets, HTTP
       })().catch((e) => { console.log('error', e.cause?.code ?? e.code, e.message); process.exit(0); });`;
     t.kernel.writeFile('/tmp/h2.js', script, 0o644);
     const r = await t.exec(['/usr/bin/node', '/tmp/h2.js', h2url], { env: { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem' }, cwd: '/tmp' });
-    // https.get offers no protocols (as in Node), fetch offers both and gets the one the runtime has.
-    assert.equal(r.stdout, 'fetch 200 HTTP/1.1\nhttps.get false HTTP/1.1\n', r.stderr);
+    // https.get offers no protocols (as in Node); fetch offers both, and the server prefers h2.
+    assert.equal(r.stdout, 'fetch 200 HTTP/2.0\nhttps.get false HTTP/1.1\n', r.stderr);
   });
 
   /** Runs `script` (with `url`) by node in the box, trusting the server's certificate; returns its output as JSON. */

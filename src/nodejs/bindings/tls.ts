@@ -475,16 +475,6 @@ function tlsReason(reason: string): Error {
   });
 }
 
-/** An ALPN protocol list (wire format: length-prefixed names) without `name`; null if nothing is left. */
-function withoutProtocol(list: Uint8Array, name: string): Uint8Array | null {
-  const kept: number[] = [];
-  for (let at = 0; at < list.length; at += 1 + list[at]) {
-    const entry = list.subarray(at, at + 1 + list[at]);
-    if (decodeBytes(entry.subarray(1), 4) !== name) kept.push(...entry);
-  }
-  return kept.length ? new Uint8Array(kept) : null;
-}
-
 /** The peer certificate's verification result as OpenSSL names it (verifyError()). */
 function verifyError(flags: number, chain: Certificate[]): Error | null {
   const BADCERT_EXPIRED = 0x01;
@@ -748,7 +738,6 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
     _parent: AnyObject;
     _parentWrap: unknown = null;
     _secureContext: unknown = null;
-    reading = false;
     onread: ((ab?: ArrayBuffer) => unknown) | null = null;
     bytesRead = 0;
     bytesWritten = 0;
@@ -823,10 +812,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       return this.servername ?? false;
     }
     setALPNProtocols(protocols: Uint8Array): void {
-      const list = new Uint8Array(protocols.buffer, protocols.byteOffset, protocols.byteLength).slice();
-      // HTTP/2 is not implemented (bindings/index.ts): a client does not offer it, so that a server
-      // that has both chooses HTTP/1.1 (fetch offers both, and would then speak HTTP/2).
-      this.alpnList = this.server ? list : withoutProtocol(list, 'h2');
+      this.alpnList = new Uint8Array(protocols.buffer, protocols.byteOffset, protocols.byteLength).slice();
     }
     enableSessionCallbacks(): void {
       this.sessionCallbacks = true;
@@ -1200,13 +1186,12 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
       return this._parent.shutdown(req);
     }
 
+    // `reading` is lib/'s (an accessor on the handles that goes away with the socket's TLS state), as in Node.
     readStart(): number {
-      this.reading = true;
       return this._parent.readStart();
     }
 
     readStop(): number {
-      this.reading = false;
       // The handshake goes on whether the TLSSocket reads or not.
       return this.established ? this._parent.readStop() : 0;
     }

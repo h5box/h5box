@@ -1,4 +1,4 @@
-// Bindings this runtime implements only in part (crypto, http2): what lib/
+// Bindings this runtime implements only in part (crypto): what lib/
 // asks for beyond `implemented` is a stand-in function, constructible and
 // extendable, that throws when it is called. Modules that only reference such
 // names at load time then load, and fail where the feature is used.

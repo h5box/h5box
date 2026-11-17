@@ -578,10 +578,11 @@ export function createCaresBinding(rt: Runtime): Binding {
 
   /** dns.lookup(): IPv4 addresses, or a UV_EAI_* code, through `cb`. */
   const getaddrinfo = (name: string, cb: (r: string[] | number) => void): void => {
+    // Answered without asking a server: in the poll phase, where libuv's thread pool would answer.
     const local = localAnswer(rt, name);
-    if (local) return rt.loop.defer(() => cb(local));
+    if (local) return rt.loop.afterPool(() => cb(local));
     const packet = encodeQuery(randomId(rt), name, T.A);
-    if (!packet) return rt.loop.defer(() => cb(UV_EAI_NONAME));
+    if (!packet) return rt.loop.afterPool(() => cb(UV_EAI_NONAME));
     new Query(rt, resolvConf(rt), packet, { timeout: 5000, tries: 2, maxTimeout: 0 }, (r) => {
       if (typeof r === 'string') return cb(UV_EAI_AGAIN);
       const err = responseError(r);
@@ -688,7 +689,7 @@ export function createCaresBinding(rt: Runtime): Binding {
     DNS_ORDER_IPV6_FIRST: 2,
     getaddrinfo(req: AnyObject, hostname: string, family: number): number {
       if (family === 6) {
-        rt.loop.defer(() => req.oncomplete(UV_EAI_NONAME));
+        rt.loop.afterPool(() => req.oncomplete(UV_EAI_NONAME));
         return 0;
       }
       getaddrinfo(String(hostname), (r) => (typeof r === 'number' ? req.oncomplete(r) : req.oncomplete(0, r)));
@@ -701,7 +702,7 @@ export function createCaresBinding(rt: Runtime): Binding {
       const local = hostsNames(rt, ip)[0] ?? (ip.startsWith('127.') || ip === '::1' ? 'localhost' : undefined);
       const name = reverseName(ip);
       if (local || !name) {
-        rt.loop.defer(() => (local ? req.oncomplete(0, local, service) : req.oncomplete(UV_EAI_NONAME)));
+        rt.loop.afterPool(() => (local ? req.oncomplete(0, local, service) : req.oncomplete(UV_EAI_NONAME)));
         return 0;
       }
       const packet = encodeQuery(randomId(rt), name, T.PTR)!;

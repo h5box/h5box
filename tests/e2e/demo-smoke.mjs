@@ -128,6 +128,33 @@ const TEMPLATES = [
  * for native packages without a wasm32 build); for the three with a component, the dev server in the preview
  * with a hot update that keeps the counter's state, then `npm run preview`; ESLint, svelte-check, vitest.
  */
+/**
+ * node:http2 and fetch against sites that speak HTTP/2: ALPN must pick h2 for both (fetch's
+ * connection is seen through undici's diagnostics channel).
+ */
+async function nodeHttp2(p, sh, report) {
+  await p.evaluate((text) => window.h5box.writeFile('/root/smoke/h2.js', text), `
+    const http2 = require('http2'); const dc = require('diagnostics_channel');
+    const url = process.argv[2]; const out = []; const seen = [];
+    dc.subscribe('undici:client:connected', ({ socket }) => seen.push(socket.alpnProtocol));
+    const client = http2.connect(url);
+    client.on('error', (e) => { console.log('error', e.code, e.message); process.exit(1); });
+    const req = client.request({ ':path': '/' });
+    req.on('response', (h) => out.push(h[':status'], client.alpnProtocol));
+    req.resume();
+    req.on('end', async () => {
+      client.close();
+      const r = await fetch(url);
+      await r.arrayBuffer();
+      console.log(out.concat(r.status, seen.join(',')).join(' '));
+    });`);
+  for (const site of ['https://www.google.com/', 'https://www.cloudflare.com/', 'https://nghttp2.org/']) {
+    const t0 = Date.now();
+    const r = await within(60000, sh(`node h2.js ${site}`), site).catch((err) => ({ code: -1, out: String(err) }));
+    report(`http2.connect and fetch speak h2 to ${site}`, /^[23]\d\d h2 200 h2(,h2)*$/m.test(r.out), t0, `exit ${r.code}: ${r.out}`);
+  }
+}
+
 async function templates(p, sh, report) {
   const run = (what, ms, script) =>
     within(ms, sh(script), what).then((r) => ({ ...r, out: r.out.replace(/\x1b\[[0-9;]*m/g, '') }), (err) => ({ code: -1, out: String(err) }));
@@ -383,7 +410,7 @@ export default function App() {
  * clone whose trace shows it, and 20 small requests to one site, timed here: HTTP/1.1 one after another on one
  * connection against HTTP/2 all at once on one connection (`--parallel`).
  */
-async function http2(sh, report) {
+async function curlHttp2(sh, report) {
   const run = (what, script) => within(120000, sh(script), what).catch((err) => ({ code: -1, out: String(err) }));
   let t0 = Date.now();
   const heads = await run('curl -sI', `for u in https://github.com/ https://www.google.com/ https://curl.se/; do curl -sSI -o /tmp/h2h "$u" && head -1 /tmp/h2h | cut -d' ' -f1,2; done`);
@@ -434,8 +461,9 @@ async function check(browser, mode) {
     const r = await within(240000, sh(script), name).catch((err) => ({ code: -1, out: String(err) }));
     report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
-  if (mode === 'page') await http2(sh, report);
+  if (mode === 'page') await curlHttp2(sh, report);
   if (process.env.UDP === '1') await udp(sh, report);
+  await nodeHttp2(p, sh, report);
 
   // An Express server in the box: through box.fetch, in the page's preview, and (not in a frame, whose
   // portals only load inside the embedding page) by its portal URL.

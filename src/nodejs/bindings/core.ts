@@ -796,7 +796,7 @@ export function createPerformanceBinding(rt: Runtime): Binding {
   const originNs = host.now() * 1e6;
   milestones[0] = (host.timeOrigin + host.now()) * 1e3;
   for (let i = 1; i <= 5; i++) milestones[i] = originNs;
-  return {
+  const binding: Binding = {
     constants,
     milestones,
     observerCounts: new Uint32Array(6),
@@ -805,7 +805,10 @@ export function createPerformanceBinding(rt: Runtime): Binding {
       milestones[7] = host.now() * 1e6;
     },
     loopIdleTime: () => 0,
-    setupObservers() {},
+    /** lib/'s callback for performance entries the bindings make (http2's): bindings call `entryCallback`. */
+    setupObservers(callback: unknown) {
+      binding.entryCallback = callback;
+    },
     installGarbageCollectionTracking() {},
     removeGarbageCollectionTracking() {},
     updateGarbageCollectionTracking() {},
@@ -815,6 +818,7 @@ export function createPerformanceBinding(rt: Runtime): Binding {
       throw new Error('monitorEventLoopDelay() is not supported by this runtime');
     },
   };
+  return binding;
 }
 
 export function createTraceEventsBinding(): Binding {

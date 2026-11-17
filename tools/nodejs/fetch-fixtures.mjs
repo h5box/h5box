@@ -25,6 +25,7 @@
 //         esbuild-wasm and @rollup/wasm-node of the versions the projects
 //         above have, and esbuild itself (its install script). Tests serve
 //         them from a registry in the box.
+//   grpc  @grpc/grpc-js and @grpc/proto-loader (gRPC over node:http2).
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 

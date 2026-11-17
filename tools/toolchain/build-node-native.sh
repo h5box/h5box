@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds node-native.wasm, the native library of h5box's Node.js runtime: one
 # WebAssembly module with Mbed TLS (and TF-PSA-Crypto) for crypto and TLS,
-# and Brotli and Zstandard for zlib, under the exports of node-native/*.c. The runtime
+# Brotli and Zstandard for zlib, and nghttp2 for http2, under the exports of
+# node-native/*.c. The runtime
 # instantiates it once in a node process (src/nodejs/bindings/native.ts).
 # Runs inside the toolchain image:
 #
@@ -17,9 +18,10 @@
 # its tables computed on first use (BROTLI_STATIC_INIT_LAZY, brotli.c).
 # Zstandard is Meta's release (BSD licence; the same version as Node's
 # deps/zstd), its lib/ compiled as is: single-threaded, no legacy formats.
-# MBEDTLS_VERSION/MBEDTLS_SHA256, BROTLI_VERSION/BROTLI_SHA256 and
-# ZSTD_VERSION/ZSTD_SHA256 select other releases (inside the image: run.sh
-# env NAME=value ...); NODE_NATIVE_SRC
+# nghttp2 is the project's release (MIT), its lib/ compiled as is, as for zstd.
+# MBEDTLS_VERSION/MBEDTLS_SHA256, BROTLI_VERSION/BROTLI_SHA256,
+# ZSTD_VERSION/ZSTD_SHA256 and NGHTTP2_VERSION/NGHTTP2_SHA256 select other
+# releases (inside the image: run.sh env NAME=value ...); NODE_NATIVE_SRC
 # (default: src/) is where sources are downloaded and built.
 set -eu
 
@@ -29,6 +31,8 @@ brotli_version=${BROTLI_VERSION:-1.2.1}
 brotli_sha256=${BROTLI_SHA256:-98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f}
 zstd_version=${ZSTD_VERSION:-1.5.7}
 zstd_sha256=${ZSTD_SHA256:-eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3}
+nghttp2_version=${NGHTTP2_VERSION:-1.71.0}
+nghttp2_sha256=${NGHTTP2_SHA256:-c0f55121d88650e4b9227aec28cebaf664d2417ca60fe70be0f8d38829f52116}
 out=${1:-out/node-native}
 src=${NODE_NATIVE_SRC:-src}
 jobs=${JOBS:-$(nproc)}
@@ -51,15 +55,17 @@ fetch() {
 fetch "mbedtls-$mbedtls_version.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$mbedtls_version/mbedtls-$mbedtls_version.tar.bz2" "$mbedtls_sha256"
 fetch "brotli-$brotli_version.tar.gz" "https://github.com/google/brotli/archive/refs/tags/v$brotli_version.tar.gz" "$brotli_sha256"
 fetch "zstd-$zstd_version.tar.gz" "https://github.com/facebook/zstd/releases/download/v$zstd_version/zstd-$zstd_version.tar.gz" "$zstd_sha256"
+fetch "nghttp2-$nghttp2_version.tar.xz" "https://github.com/nghttp2/nghttp2/releases/download/v$nghttp2_version/nghttp2-$nghttp2_version.tar.xz" "$nghttp2_sha256"
 
 start=$(date +%s)
 build="$src/node-native"
 prefix="$build/prefix"
 rm -rf "$build"
-mkdir -p "$build/mbedtls" "$build/brotli" "$build/zstd" "$prefix/lib"
+mkdir -p "$build/mbedtls" "$build/brotli" "$build/zstd" "$build/nghttp2" "$prefix/lib"
 tar -xjf "$src/mbedtls-$mbedtls_version.tar.bz2" -C "$build/mbedtls" --strip-components=1
 tar -xzf "$src/brotli-$brotli_version.tar.gz" -C "$build/brotli" --strip-components=1
 tar -xzf "$src/zstd-$zstd_version.tar.gz" -C "$build/zstd" --strip-components=1
+tar -xJf "$src/nghttp2-$nghttp2_version.tar.xz" -C "$build/nghttp2" --strip-components=1
 # cmake_wali <name> <build type> [option...]: configures, builds and installs $build/<name> for WALI into $prefix.
 cmake_wali() {
   name=$1
@@ -92,11 +98,23 @@ cmake_wali brotli MinSizeRel -DBUILD_SHARED_LIBS=OFF -DBROTLI_BUILD_TOOLS=OFF -D
   done
   llvm-ar rcsD "$prefix/lib/libzstd.a" $(ls "$build"/zstd/*.o | LC_ALL=C sort)
 ) >"$out/zstd.log" 2>&1 || { tail -30 "$out/zstd.log" >&2; exit 1; }
+# nghttp2's own builds probe for what this one states: a POSIX system with a monotonic clock. -Os:
+# 16 KB smaller than -O2 and as fast here (DATA payloads do not go through it; requests and 32 MiB
+# responses measured the same).
+(
+  cd "$build/nghttp2/lib"
+  for f in $(ls *.c | LC_ALL=C sort); do
+    wali-cc -Os -DNGHTTP2_STATICLIB -DBUILDING_NGHTTP2 -DHAVE_ARPA_INET_H -DHAVE_NETINET_IN_H -DHAVE_CLOCK_GETTIME \
+      -DHAVE_DECL_CLOCK_MONOTONIC=1 -Iincludes -c "$f" -o "$build/nghttp2/$(basename "$f" .c).o"
+  done
+  llvm-ar rcsD "$prefix/lib/libnghttp2.a" $(ls "$build"/nghttp2/*.o | LC_ALL=C sort)
+) >"$out/nghttp2.log" 2>&1 || { tail -30 "$out/nghttp2.log" >&2; exit 1; }
 
 # Mbed TLS's configuration must be the one its libraries were built with.
 wali-cc -O2 -Wall -Werror -I"$prefix/include" \
   -DMBEDTLS_USER_CONFIG_FILE="\"$here/tls-config.h\"" -DTF_PSA_CRYPTO_USER_CONFIG_FILE="\"$here/tls-config.h\"" \
-  -I"$build/zstd/lib" -Wl,--strip-all -o "$out/node-native.wasm" "$here/native.c" "$here/tls.c" "$here/brotli.c" \
-  "$here/zstd.c" -L"$prefix/lib" -lmbedtls -lmbedx509 -ltfpsacrypto -lbrotlienc -lbrotlidec -lbrotlicommon -lzstd \
+  -I"$build/zstd/lib" -DNGHTTP2_STATICLIB -I"$build/nghttp2/lib/includes" -Wl,--strip-all -o "$out/node-native.wasm" \
+  "$here/native.c" "$here/tls.c" "$here/brotli.c" "$here/zstd.c" "$here/http2.c" -L"$prefix/lib" \
+  -lmbedtls -lmbedx509 -ltfpsacrypto -lbrotlienc -lbrotlidec -lbrotlicommon -lzstd -lnghttp2 \
   >"$out/link.log" 2>&1 || { cat "$out/link.log" >&2; exit 1; }
-echo "node-native.wasm (Mbed TLS $mbedtls_version, Brotli $brotli_version, zstd $zstd_version): $(wc -c <"$out/node-native.wasm") bytes, $(($(date +%s) - start)) s"
+echo "node-native.wasm (Mbed TLS $mbedtls_version, Brotli $brotli_version, zstd $zstd_version, nghttp2 $nghttp2_version): $(wc -c <"$out/node-native.wasm") bytes, $(($(date +%s) - start)) s"

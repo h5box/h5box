@@ -30,6 +30,7 @@ import {
 } from './core.ts';
 import { createFsBinding, createFsDirBinding, createFsEventBinding } from './fs.ts';
 import { createHistogramBinding } from './histogram.ts';
+import { createHttp2Bindings } from './http2.ts';
 import { createHttpParserBinding } from './http_parser.ts';
 import { createIcuBinding } from './icu.ts';
 import { Messaging, WakeTable } from './messaging.ts';
@@ -38,7 +39,6 @@ import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBindi
 // --- node tls (begin) ---
 import { createTlsWrapBinding } from './tls.ts';
 // --- node tls (end) ---
-import { withStandIns } from './standin.ts';
 import { createUdpBinding } from './udp.ts';
 import {
   createPipeBinding,
@@ -53,9 +53,8 @@ import { createWasiBinding } from './wasi.ts';
 import { createWorkerBinding } from './worker.ts';
 import { createZlibBinding } from './zlib.ts';
 
-/** Node's constants binding, and http2's, as the build host (Linux, like the box) reports them: tools/nodejs/build.mjs. */
+/** Node's constants binding as the build host (Linux, like the box) reports it: tools/nodejs/build.mjs. */
 declare const NODE_CONSTANTS: AnyObject;
-declare const NODE_HTTP2_CONSTANTS: AnyObject;
 
 export interface BuiltinsHooks {
   builtinIds: string[];
@@ -78,6 +77,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   let perContext: AnyObject = {};
   let ticks: TickState | null = null;
   const streams: StreamContext = { rt, state: new Int32Array(5) };
+  let h2: ReturnType<typeof createHttp2Bindings> | null = null;
+  const http2 = (): ReturnType<typeof createHttp2Bindings> => (h2 ??= createHttp2Bindings(streams));
   let ms: Messaging | null = null;
   const messaging = (): Messaging =>
     (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
@@ -109,7 +110,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     inspector: createInspectorBinding,
     mksnapshot: createMksnapshotBinding,
     os: () => createOsBinding(rt),
-    performance: () => ({ ...createPerformanceBinding(rt), ...createHistogramBinding(rt) }),
+    performance: () => Object.assign(createPerformanceBinding(rt), createHistogramBinding(rt)),
     pipe_wrap: () => createPipeBinding(streams),
     process_methods: () => createProcessMethodsBinding(rt, hooks.cli.argv, hooks.cli.execArgv),
     process_wrap: () => createProcessWrapBinding(streams),
@@ -181,18 +182,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
       createBlobFromFilePath() {},
     }),
     udp_wrap: () => createUdpBinding(streams),
-    // HTTP/2 is not implemented; its constants let http2 (and modules that read them) load.
-    http2: () =>
-      withStandIns('http2', {
-        constants: NODE_HTTP2_CONSTANTS,
-        settingsBuffer: new Uint32Array(16),
-        optionsBuffer: new Uint32Array(16),
-        sessionState: new Float64Array(16),
-        streamState: new Float64Array(16),
-        refreshDefaultSettings() {},
-        setCallbackFunctions() {},
-        nameForErrorCode: (code: number) => `NGHTTP2_ERROR_${code}`,
-      }),
+    http2: () => http2().http2,
+    stream_pipe: () => http2().streamPipe,
     // --- node tls (begin) ---
     tls_wrap: () => createTlsWrapBinding(streams),
     // --- node tls (end) ---

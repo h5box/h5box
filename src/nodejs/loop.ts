@@ -74,6 +74,10 @@ export class Loop {
   private readonly watches = new Map<number, Watch>();
   private readonly pending: (() => void)[] = [];
   private readonly closing: (() => void)[] = [];
+  /** Bindings' work for the check phase, before JavaScript's immediates (Environment::SetImmediate). */
+  private readonly immediates: (() => void)[] = [];
+  /** Work libuv's thread pool would do, done: reported in the poll phase, as uv_async is. */
+  private readonly poolDone: (() => void)[] = [];
   private readonly signals = new Map<number, Set<(signo: number) => void>>();
   private readonly takenSignals: number[] = [];
   /**
@@ -147,6 +151,8 @@ export class Loop {
       (this.timerDue !== null && this.timerRef) ||
       (this.immediateRef && this.immediateInfo[0] > 0) ||
       this.pending.length > 0 ||
+      this.immediates.length > 0 ||
+      this.poolDone.length > 0 ||
       this.closing.length > 0 ||
       this.takenSignals.length > 0
     );
@@ -192,6 +198,18 @@ export class Loop {
   /** Runs `cb` in the next pending phase; the loop stays alive until then. */
   defer(cb: () => void): void {
     this.pending.push(cb);
+    this.wake();
+  }
+
+  /** Runs `cb` in the next poll phase: what libuv's thread pool completes (getaddrinfo) arrives there. */
+  afterPool(cb: () => void): void {
+    this.poolDone.push(cb);
+    this.wake();
+  }
+
+  /** Runs `cb` in the next check phase, before JavaScript's immediates; the loop stays alive until then. */
+  setImmediate(cb: () => void): void {
+    this.immediates.push(cb);
     this.wake();
   }
 
@@ -290,7 +308,8 @@ export class Loop {
 
   private pollTimeout(): number {
     if (!this.alive()) return 0;
-    if (this.pending.length > 0 || this.closing.length > 0 || this.takenSignals.length > 0) return 0;
+    if (this.pending.length > 0 || this.immediates.length > 0 || this.poolDone.length > 0 || this.closing.length > 0) return 0;
+    if (this.takenSignals.length > 0) return 0;
     if (this.immediateRef && this.immediateInfo[0] > 0) return 0;
     if (this.sys.signalPending()) return 0;
     if (this.messages?.pending()) return 0;
@@ -332,6 +351,7 @@ export class Loop {
       const w = this.watches.get(Number(ev.data));
       if (w) this.invoke(() => w.cb(ev.events));
     }
+    for (const cb of this.poolDone.splice(0)) this.invoke(cb);
     const messages = this.messages;
     if (messages?.pending()) this.invoke(() => messages.deliver());
     const children = this.childPoll;
@@ -361,6 +381,8 @@ export class Loop {
       await this.drain();
       await this.poll();
       await this.drain();
+      // As RunAndClearNativeImmediates: those queued meanwhile run now too.
+      while (this.immediates.length > 0) this.invoke(this.immediates.shift()!);
       if (this.immediateInfo[0] > 0 && this.processImmediate) {
         // As CheckImmediate: after an immediate throws (reported), the rest of the queue still runs now.
         do this.invoke(this.processImmediate);

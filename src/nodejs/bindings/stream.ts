@@ -103,7 +103,8 @@ interface PendingWrite {
 /** A descriptor that reads and writes bytes (LibuvStreamWrap). */
 export class StreamWrap extends HandleWrap {
   fd = -1;
-  reading = false;
+  /** Whether the stream reads: its own state, as libuv's (lib/ keeps a `reading` property of its own on handles). */
+  private wantRead = false;
   bytesRead = 0;
   bytesWritten = 0;
   readonly isStreamBase = true;
@@ -127,7 +128,7 @@ export class StreamWrap extends HandleWrap {
   /** Watches the descriptor for what the stream waits for. */
   protected updateWatch(): void {
     if (this.closed || this.fd < 0) return;
-    const events = (this.reading ? A.EPOLLIN : 0) | (this.queue.length > 0 ? A.EPOLLOUT : 0) | this.extraEvents();
+    const events = (this.wantRead ? A.EPOLLIN : 0) | (this.queue.length > 0 ? A.EPOLLOUT : 0) | this.extraEvents();
     if (events === this.watching) return;
     this.watching = events;
     this.rt.loop.watch(this.fd, events, (revents) => this.onReady(revents));
@@ -141,7 +142,7 @@ export class StreamWrap extends HandleWrap {
 
   protected onReady(revents: number): void {
     if (revents & (A.EPOLLOUT | A.EPOLLERR | A.EPOLLHUP) && this.queue.length > 0) this.flush();
-    if (revents & (A.EPOLLIN | A.EPOLLHUP | A.EPOLLERR) && this.reading) this.doRead();
+    if (revents & (A.EPOLLIN | A.EPOLLHUP | A.EPOLLERR) && this.wantRead) this.doRead();
   }
 
   useUserBuffer(buf: Uint8Array): void {
@@ -150,13 +151,13 @@ export class StreamWrap extends HandleWrap {
 
   readStart(): number {
     if (this.fd < 0) return -9;
-    this.reading = true;
+    this.wantRead = true;
     this.updateWatch();
     return 0;
   }
 
   readStop(): number {
-    this.reading = false;
+    this.wantRead = false;
     this.updateWatch();
     return 0;
   }
@@ -299,8 +300,10 @@ export class StreamWrap extends HandleWrap {
       this.watching = 0;
       for (const w of this.queue.splice(0)) complete(this.rt, w.req, -125 /* ECANCELED */);
       if (this.fd > 2) this.rt.sys.call(K.close, this.fd);
+      // Whatever still writes to the handle (an http2 session) gets EBADF, not the descriptor's next owner.
+      this.fd = -1;
     }
-    this.reading = false;
+    this.wantRead = false;
   }
 }
 
@@ -400,33 +403,12 @@ class SocketWrap extends StreamWrap {
     const err = this.ensureSocket();
     if (err) return err;
     const r = this.rt.sys.n(K.connect, this.fd, addr);
-    if (r === 0) {
-      complete(this.rt, req, 0, this, req, true, true);
-      return 0;
-    }
-    if (r !== EINPROGRESS) return r;
+    if (r !== 0 && r !== EINPROGRESS) return r;
+    // Done or not, the callback comes in the poll phase, when the socket is writable, as libuv's: the
+    // peer's accept and what it sends are seen in the same round (a connect done at once used to
+    // report in the pending phase, before the peer had even accepted).
     this.connectReq = req;
     this.updateWatch();
-    return 0;
-  }
-
-  getsockname(out: AnyObject): number {
-    return this.name(K.getsockname, out);
-  }
-
-  getpeername(out: AnyObject): number {
-    return this.name(K.getpeername, out);
-  }
-
-  private name(nr: number, out: AnyObject): number {
-    if (this.fd < 0) return -9;
-    const r = this.rt.sys.call(nr, this.fd);
-    if (typeof r === 'number') return r;
-    const a = r as { family: number; addr?: string; port?: number; path?: string };
-    if (a.family === A.AF_UNIX) return 0;
-    out.address = a.addr;
-    out.family = a.family === A.AF_INET6 ? 'IPv6' : 'IPv4';
-    out.port = a.port;
     return 0;
   }
 
@@ -479,6 +461,23 @@ export function createTcpBinding(ctx: StreamContext): Binding {
     }
     connect6(): number {
       return EAFNOSUPPORT;
+    }
+    // TCP's only: Node's pipes have none, and lib/ then answers address() with the pipe's path.
+    getsockname(out: AnyObject): number {
+      return this.name(K.getsockname, out);
+    }
+    getpeername(out: AnyObject): number {
+      return this.name(K.getpeername, out);
+    }
+    private name(nr: number, out: AnyObject): number {
+      if (this.fd < 0) return -9;
+      const r = this.rt.sys.call(nr, this.fd);
+      if (typeof r === 'number') return r;
+      const a = r as { family: number; addr?: string; port?: number };
+      out.address = a.addr;
+      out.family = a.family === A.AF_INET6 ? 'IPv6' : 'IPv4';
+      out.port = a.port;
+      return 0;
     }
   }
   class TCPConnectWrap {

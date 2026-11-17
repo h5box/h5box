@@ -1,6 +1,6 @@
 // The runtime's native library: the C libraries under some bindings (Mbed
 // TLS for crypto and tls: mbedtls.ts; Brotli and Zstandard for zlib:
-// brotli.ts, zstd.ts), one
+// brotli.ts, zstd.ts; nghttp2 for http2: http2.ts), one
 // WebAssembly module built by tools/toolchain/build-node-native.sh from
 // tools/toolchain/node-native/. tools/nodejs/build.mjs embeds it in the
 // runtime when it is there. A process instantiates it once, on first use and
@@ -12,7 +12,9 @@
 // musl's start-up and returns through exit(). The few system calls it makes
 // (anonymous mmap for malloc, the clock for certificate validity) are served
 // here, not by the kernel: the library never touches the box. PSA's entropy
-// comes from the host's crypto.getRandomValues (env.random).
+// comes from the host's crypto.getRandomValues (env.random). Its other
+// imports from "env" are callbacks into a binding (nghttp2's, h2cb_*), which
+// the binding registers with setCallbacks().
 
 import type { Runtime } from '../runtime.ts';
 import { encodeString } from './buffer.ts';
@@ -171,6 +173,13 @@ function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a:
 }
 
 let lib: Lib | null = null;
+/** The library's callbacks into bindings (imports of module "env"), by name. */
+const callbacks: Record<string, Fn> = {};
+
+/** Registers callbacks the library makes into a binding (it may be instantiated before the binding loads). */
+export function setCallbacks(fns: Record<string, Fn>): void {
+  Object.assign(callbacks, fns);
+}
 
 /** Whether this runtime was built with the library. */
 export function haveNative(): boolean {
@@ -199,6 +208,10 @@ export function native(rt: Runtime): Lib {
   };
   const calls = wali(rt, () => memory!);
   for (const imp of WebAssembly.Module.imports(module)) {
+    if (imp.module === 'env' && !(imp.name in imports.env)) {
+      const name = imp.name;
+      imports.env[name] = (...a: number[]) => callbacks[name](...a);
+    }
     if (imp.module !== 'wali') continue;
     imports.wali ??= {};
     imports.wali[imp.name] = calls[imp.name] ?? (imp.name.startsWith('SYS_') ? () => BigInt(ENOSYS) : () => ENOSYS);

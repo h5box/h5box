@@ -283,8 +283,13 @@ export function createFsBinding(rt: Runtime): Binding {
 
   class FileHandle {
     fd: number;
-    constructor(fd: number) {
+    /** Where a pipe reads it from and how much (http2's respondWithFD, through StreamPipe); -1: from the current position, to the end. */
+    readonly offset: number;
+    readonly length: number;
+    constructor(fd: number, offset = -1, length = -1) {
       this.fd = fd;
+      this.offset = offset;
+      this.length = length;
     }
     getAsyncId(): number {
       return -1;
