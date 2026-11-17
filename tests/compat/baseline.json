@@ -1,0 +1,3885 @@
+{
+ "summary": {
+  "generated": "2026-11-17T12:31:14.516Z",
+  "minutes": 4.8,
+  "overall": {
+   "n": 494,
+   "refMissing": 0,
+   "same": 366,
+   "stderr": 8,
+   "output": 36,
+   "missing": 67,
+   "option": 15,
+   "kernel": 2,
+   "timeout": 0,
+   "pass": 0.741,
+   "passWeighted": 0.766,
+   "usableWeighted": 0.778
+  },
+  "byCat": {
+   "view": {
+    "n": 53,
+    "refMissing": 0,
+    "same": 38,
+    "stderr": 1,
+    "output": 10,
+    "missing": 2,
+    "option": 2,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.717,
+    "passWeighted": 0.722,
+    "usableWeighted": 0.744
+   },
+   "search": {
+    "n": 60,
+    "refMissing": 0,
+    "same": 35,
+    "stderr": 0,
+    "output": 2,
+    "missing": 13,
+    "option": 10,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.583,
+    "passWeighted": 0.558,
+    "usableWeighted": 0.558
+   },
+   "text": {
+    "n": 76,
+    "refMissing": 0,
+    "same": 58,
+    "stderr": 0,
+    "output": 5,
+    "missing": 13,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.763,
+    "passWeighted": 0.776,
+    "usableWeighted": 0.776
+   },
+   "fileops": {
+    "n": 42,
+    "refMissing": 0,
+    "same": 32,
+    "stderr": 4,
+    "output": 3,
+    "missing": 2,
+    "option": 0,
+    "kernel": 1,
+    "timeout": 0,
+    "pass": 0.762,
+    "passWeighted": 0.817,
+    "usableWeighted": 0.876
+   },
+   "archive": {
+    "n": 18,
+    "refMissing": 0,
+    "same": 12,
+    "stderr": 0,
+    "output": 2,
+    "missing": 2,
+    "option": 2,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.667,
+    "passWeighted": 0.731,
+    "usableWeighted": 0.731
+   },
+   "process": {
+    "n": 28,
+    "refMissing": 0,
+    "same": 19,
+    "stderr": 1,
+    "output": 5,
+    "missing": 2,
+    "option": 1,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.679,
+    "passWeighted": 0.667,
+    "usableWeighted": 0.695
+   },
+   "git": {
+    "n": 72,
+    "refMissing": 0,
+    "same": 72,
+    "stderr": 0,
+    "output": 0,
+    "missing": 0,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 1,
+    "passWeighted": 1,
+    "usableWeighted": 1
+   },
+   "net": {
+    "n": 24,
+    "refMissing": 0,
+    "same": 17,
+    "stderr": 2,
+    "output": 0,
+    "missing": 4,
+    "option": 0,
+    "kernel": 1,
+    "timeout": 0,
+    "pass": 0.708,
+    "passWeighted": 0.784,
+    "usableWeighted": 0.853
+   },
+   "sysinfo": {
+    "n": 35,
+    "refMissing": 0,
+    "same": 21,
+    "stderr": 0,
+    "output": 6,
+    "missing": 8,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.6,
+    "passWeighted": 0.689,
+    "usableWeighted": 0.689
+   },
+   "python": {
+    "n": 36,
+    "refMissing": 0,
+    "same": 28,
+    "stderr": 0,
+    "output": 2,
+    "missing": 6,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.778,
+    "passWeighted": 0.8,
+    "usableWeighted": 0.8
+   },
+   "node": {
+    "n": 33,
+    "refMissing": 0,
+    "same": 29,
+    "stderr": 0,
+    "output": 1,
+    "missing": 3,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.879,
+    "passWeighted": 0.938,
+    "usableWeighted": 0.938
+   },
+   "build": {
+    "n": 17,
+    "refMissing": 0,
+    "same": 5,
+    "stderr": 0,
+    "output": 0,
+    "missing": 12,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.294,
+    "passWeighted": 0.355,
+    "usableWeighted": 0.355
+   }
+  },
+  "byOrigin": {
+   "busybox": {
+    "n": 241,
+    "refMissing": 0,
+    "same": 185,
+    "stderr": 7,
+    "output": 32,
+    "missing": 0,
+    "option": 15,
+    "kernel": 2,
+    "timeout": 0,
+    "pass": 0.768,
+    "passWeighted": 0.775,
+    "usableWeighted": 0.794
+   },
+   "program": {
+    "n": 177,
+    "refMissing": 0,
+    "same": 172,
+    "stderr": 1,
+    "output": 2,
+    "missing": 2,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0.972,
+    "passWeighted": 0.979,
+    "usableWeighted": 0.985
+   },
+   "builtin": {
+    "n": 7,
+    "refMissing": 0,
+    "same": 7,
+    "stderr": 0,
+    "output": 0,
+    "missing": 0,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 1,
+    "passWeighted": 1,
+    "usableWeighted": 1
+   },
+   "missing": {
+    "n": 67,
+    "refMissing": 0,
+    "same": 0,
+    "stderr": 0,
+    "output": 2,
+    "missing": 65,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 0,
+    "passWeighted": 0,
+    "usableWeighted": 0
+   },
+   "kernel": {
+    "n": 2,
+    "refMissing": 0,
+    "same": 2,
+    "stderr": 0,
+    "output": 0,
+    "missing": 0,
+    "option": 0,
+    "kernel": 0,
+    "timeout": 0,
+    "pass": 1,
+    "passWeighted": 1,
+    "usableWeighted": 1
+   }
+  },
+  "versions": {
+   "ref": {
+    "bash": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)",
+    "git": "git version 2.43.0",
+    "python3": "Python 3.13.18",
+    "node": "v22.23.4",
+    "npm": "10.9.9",
+    "curl": "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.10",
+    "jq": "jq-1.7",
+    "rg": "ripgrep 14.1.0",
+    "tar": "tar (GNU tar) 1.35",
+    "grep": "grep (GNU grep) 3.11",
+    "sed": "sed (GNU sed) 4.9",
+    "awk": "mawk 1.3.4 20240123",
+    "find": "find (GNU findutils) 4.9.0",
+    "sort": "sort (GNU coreutils) 9.4",
+    "make": "GNU Make 4.3",
+    "perl": "present",
+    "sqlite3": "3.45.1 2024-01-30 16:01:20 e876e51a0ed5c5b3126f52e532044363a014bc594cfefa87ffb5b82257ccalt1 (64-bit)",
+    "os": "Ubuntu 24.04.5 LTS"
+   },
+   "box": {
+    "bash": "GNU bash, version 5.3.20(1)-release (wasm32-unknown-linux-musl)",
+    "git": "git version 2.56.1",
+    "python3": "Python 3.14.10",
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "curl": "curl 8.23.0 (wasm32-unknown-linux-musl) libcurl/8.23.0 mbedTLS/4.1.1 zlib/1.4 nghttp2/1.71.0",
+    "tar": "tar (busybox) 1.36.1",
+    "grep": "busybox",
+    "sed": "busybox",
+    "awk": "busybox",
+    "find": "busybox",
+    "sort": "busybox",
+    "sqlite3": "3.45.0 2023-11-17 17:55:03 8fa3915dbfdd9a5b0fcf4d695590b3de7e7d19d2917924186ca889cd60bf0eb9 (32-bit)",
+    "busybox": "BusyBox v1.36.1 (2026-11-16 08:42:23 UTC) multi-call binary.",
+    "os": "h5box (WebAssembly)"
+   }
+  },
+  "fixtureDiff": [],
+  "tools": [
+   {
+    "tool": "rg",
+    "origin": "missing",
+    "weight": 66,
+    "n": 11,
+    "classes": {
+     "missing": 11
+    }
+   },
+   {
+    "tool": "grep",
+    "origin": "busybox",
+    "weight": 51,
+    "n": 8,
+    "classes": {
+     "option": 8
+    }
+   },
+   {
+    "tool": "jq",
+    "origin": "missing",
+    "weight": 49,
+    "n": 11,
+    "classes": {
+     "missing": 11
+    }
+   },
+   {
+    "tool": "ls",
+    "origin": "busybox",
+    "weight": 25,
+    "n": 6,
+    "classes": {
+     "output": 5,
+     "option": 1
+    }
+   },
+   {
+    "tool": "ps",
+    "origin": "busybox",
+    "weight": 19,
+    "n": 4,
+    "classes": {
+     "output": 3,
+     "option": 1
+    }
+   },
+   {
+    "tool": "find",
+    "origin": "busybox",
+    "weight": 18,
+    "n": 4,
+    "classes": {
+     "option": 2,
+     "output": 2
+    }
+   },
+   {
+    "tool": "tree",
+    "origin": "busybox",
+    "weight": 17,
+    "n": 3,
+    "classes": {
+     "output": 3
+    }
+   },
+   {
+    "tool": "pytest",
+    "origin": "missing",
+    "weight": 14,
+    "n": 2,
+    "classes": {
+     "missing": 2
+    }
+   },
+   {
+    "tool": "wc",
+    "origin": "busybox",
+    "weight": 14,
+    "n": 2,
+    "classes": {
+     "output": 2
+    }
+   },
+   {
+    "tool": "make",
+    "origin": "missing",
+    "weight": 14,
+    "n": 3,
+    "classes": {
+     "missing": 3
+    }
+   },
+   {
+    "tool": "diff",
+    "origin": "busybox",
+    "weight": 14,
+    "n": 3,
+    "classes": {
+     "output": 3
+    }
+   },
+   {
+    "tool": "du",
+    "origin": "busybox",
+    "weight": 14,
+    "n": 3,
+    "classes": {
+     "output": 2,
+     "option": 1
+    }
+   },
+   {
+    "tool": "python3",
+    "origin": "program",
+    "weight": 10,
+    "n": 3,
+    "classes": {
+     "missing": 2,
+     "output": 1
+    }
+   },
+   {
+    "tool": "date",
+    "origin": "busybox",
+    "weight": 10,
+    "n": 3,
+    "classes": {
+     "output": 3
+    }
+   },
+   {
+    "tool": "perl",
+    "origin": "missing",
+    "weight": 10,
+    "n": 3,
+    "classes": {
+     "missing": 3
+    }
+   },
+   {
+    "tool": "rm",
+    "origin": "busybox",
+    "weight": 9,
+    "n": 2,
+    "classes": {
+     "kernel": 1,
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "timeout",
+    "origin": "busybox",
+    "weight": 9,
+    "n": 2,
+    "classes": {
+     "output": 1,
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "sudo",
+    "origin": "missing",
+    "weight": 8,
+    "n": 2,
+    "classes": {
+     "missing": 2
+    }
+   },
+   {
+    "tool": "rsync",
+    "origin": "missing",
+    "weight": 7,
+    "n": 2,
+    "classes": {
+     "missing": 2
+    }
+   },
+   {
+    "tool": "cat",
+    "origin": "busybox",
+    "weight": 6,
+    "n": 1,
+    "classes": {
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "tar",
+    "origin": "busybox",
+    "weight": 6,
+    "n": 2,
+    "classes": {
+     "output": 1,
+     "option": 1
+    }
+   },
+   {
+    "tool": "apt-get",
+    "origin": "missing",
+    "weight": 6,
+    "n": 2,
+    "classes": {
+     "missing": 1,
+     "output": 1
+    }
+   },
+   {
+    "tool": "unzip",
+    "origin": "busybox",
+    "weight": 5,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "zip",
+    "origin": "missing",
+    "weight": 5,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "cc",
+    "origin": "missing",
+    "weight": 5,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "curl",
+    "origin": "program",
+    "weight": 5,
+    "n": 1,
+    "classes": {
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "uname",
+    "origin": "busybox",
+    "weight": 5,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "cp",
+    "origin": "busybox",
+    "weight": 5,
+    "n": 2,
+    "classes": {
+     "stderr": 2
+    }
+   },
+   {
+    "tool": "gcc",
+    "origin": "missing",
+    "weight": 4,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "patch",
+    "origin": "busybox",
+    "weight": 4,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "xargs",
+    "origin": "busybox",
+    "weight": 4,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "column",
+    "origin": "missing",
+    "weight": 4,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "file",
+    "origin": "missing",
+    "weight": 4,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "xz",
+    "origin": "busybox",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "option": 1
+    }
+   },
+   {
+    "tool": "cargo",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "cmake",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "go",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "mkdir",
+    "origin": "busybox",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "tsc",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "lsof",
+    "origin": "busybox",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "pip",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "fd",
+    "origin": "missing",
+    "weight": 3,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "zstd",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "docker",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "g++",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "java",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "shellcheck",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "realpath",
+    "origin": "busybox",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "nc",
+    "origin": "busybox",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "stderr": 1
+    }
+   },
+   {
+    "tool": "ping",
+    "origin": "busybox",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "kernel": 1
+    }
+   },
+   {
+    "tool": "ssh",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "node",
+    "origin": "program",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "pnpm",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "yarn",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "ss",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "strace",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "black",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "ruff",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "zgrep",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "arch",
+    "origin": "busybox",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "output": 1
+    }
+   },
+   {
+    "tool": "getconf",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "getent",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "locale",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "lscpu",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "tput",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "envsubst",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   },
+   {
+    "tool": "numfmt",
+    "origin": "missing",
+    "weight": 2,
+    "n": 1,
+    "classes": {
+     "missing": 1
+    }
+   }
+  ]
+ },
+ "results": {
+  "view/cat": {
+   "cls": "same",
+   "w": 10,
+   "tool": "cat",
+   "origin": "busybox"
+  },
+  "view/cat-n": {
+   "cls": "same",
+   "w": 7,
+   "tool": "cat",
+   "origin": "busybox"
+  },
+  "view/cat-A": {
+   "cls": "same",
+   "w": 3,
+   "tool": "cat",
+   "origin": "busybox"
+  },
+  "view/cat-multi": {
+   "cls": "same",
+   "w": 5,
+   "tool": "cat",
+   "origin": "busybox"
+  },
+  "view/cat-missing": {
+   "cls": "stderr",
+   "w": 6,
+   "tool": "cat",
+   "origin": "busybox"
+  },
+  "view/head-n": {
+   "cls": "same",
+   "w": 9,
+   "tool": "head",
+   "origin": "busybox"
+  },
+  "view/head-num": {
+   "cls": "same",
+   "w": 7,
+   "tool": "head",
+   "origin": "busybox"
+  },
+  "view/head-c": {
+   "cls": "same",
+   "w": 4,
+   "tool": "head",
+   "origin": "busybox"
+  },
+  "view/head-neg": {
+   "cls": "same",
+   "w": 2,
+   "tool": "head",
+   "origin": "busybox"
+  },
+  "view/tail-n": {
+   "cls": "same",
+   "w": 9,
+   "tool": "tail",
+   "origin": "busybox"
+  },
+  "view/tail-num": {
+   "cls": "same",
+   "w": 6,
+   "tool": "tail",
+   "origin": "busybox"
+  },
+  "view/tail-plus": {
+   "cls": "same",
+   "w": 5,
+   "tool": "tail",
+   "origin": "busybox"
+  },
+  "view/sed-range": {
+   "cls": "same",
+   "w": 10,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "view/sed-ranges": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "view/nl-sed": {
+   "cls": "same",
+   "w": 7,
+   "tool": "nl",
+   "origin": "busybox"
+  },
+  "view/nl-ba": {
+   "cls": "same",
+   "w": 5,
+   "tool": "nl",
+   "origin": "busybox"
+  },
+  "view/awk-range": {
+   "cls": "same",
+   "w": 5,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "view/wc-l": {
+   "cls": "output",
+   "w": 8,
+   "tool": "wc",
+   "origin": "busybox"
+  },
+  "view/wc-l-src": {
+   "cls": "output",
+   "w": 6,
+   "tool": "wc",
+   "origin": "busybox"
+  },
+  "view/wc-c": {
+   "cls": "same",
+   "w": 4,
+   "tool": "wc",
+   "origin": "busybox"
+  },
+  "view/ls": {
+   "cls": "same",
+   "w": 9,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-la": {
+   "cls": "same",
+   "w": 10,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-la-dir": {
+   "cls": "same",
+   "w": 7,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-time-style": {
+   "cls": "option",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-full-time": {
+   "cls": "output",
+   "w": 2,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-lh": {
+   "cls": "output",
+   "w": 6,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-1": {
+   "cls": "same",
+   "w": 5,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-R": {
+   "cls": "same",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-lt": {
+   "cls": "same",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-dirs": {
+   "cls": "same",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-A": {
+   "cls": "same",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-group-dirs": {
+   "cls": "same",
+   "w": 2,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-missing": {
+   "cls": "output",
+   "w": 5,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/ls-glob": {
+   "cls": "same",
+   "w": 6,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "view/tree": {
+   "cls": "output",
+   "w": 6,
+   "tool": "tree",
+   "origin": "busybox"
+  },
+  "view/tree-L2": {
+   "cls": "output",
+   "w": 6,
+   "tool": "tree",
+   "origin": "busybox"
+  },
+  "view/tree-I": {
+   "cls": "output",
+   "w": 5,
+   "tool": "tree",
+   "origin": "busybox"
+  },
+  "view/file": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "file",
+   "origin": "missing"
+  },
+  "view/stat": {
+   "cls": "same",
+   "w": 5,
+   "tool": "stat",
+   "origin": "busybox"
+  },
+  "view/stat-c": {
+   "cls": "same",
+   "w": 5,
+   "tool": "stat",
+   "origin": "busybox"
+  },
+  "view/stat-Y": {
+   "cls": "same",
+   "w": 3,
+   "tool": "stat",
+   "origin": "busybox"
+  },
+  "view/stat-y": {
+   "cls": "same",
+   "w": 2,
+   "tool": "stat",
+   "origin": "busybox"
+  },
+  "view/du-sh": {
+   "cls": "output",
+   "w": 5,
+   "tool": "du",
+   "origin": "busybox"
+  },
+  "view/du-star": {
+   "cls": "output",
+   "w": 5,
+   "tool": "du",
+   "origin": "busybox"
+  },
+  "view/du-depth": {
+   "cls": "option",
+   "w": 4,
+   "tool": "du",
+   "origin": "busybox"
+  },
+  "view/df-h": {
+   "cls": "same",
+   "w": 3,
+   "tool": "df",
+   "origin": "busybox"
+  },
+  "view/xxd": {
+   "cls": "same",
+   "w": 4,
+   "tool": "xxd",
+   "origin": "busybox"
+  },
+  "view/hexdump": {
+   "cls": "same",
+   "w": 3,
+   "tool": "hexdump",
+   "origin": "busybox"
+  },
+  "view/column": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "column",
+   "origin": "missing"
+  },
+  "view/realpath": {
+   "cls": "same",
+   "w": 4,
+   "tool": "realpath",
+   "origin": "busybox"
+  },
+  "view/readlink-f": {
+   "cls": "same",
+   "w": 4,
+   "tool": "readlink",
+   "origin": "busybox"
+  },
+  "view/sha256sum": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sha256sum",
+   "origin": "busybox"
+  },
+  "view/tac": {
+   "cls": "same",
+   "w": 3,
+   "tool": "tac",
+   "origin": "busybox"
+  },
+  "search/grep-rn": {
+   "cls": "option",
+   "w": 10,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-rn-dot": {
+   "cls": "same",
+   "w": 6,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-include": {
+   "cls": "option",
+   "w": 9,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-include-multi": {
+   "cls": "option",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-exclude-dir": {
+   "cls": "option",
+   "w": 8,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-rnI-i": {
+   "cls": "same",
+   "w": 6,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-rl": {
+   "cls": "option",
+   "w": 6,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-n": {
+   "cls": "same",
+   "w": 8,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-c": {
+   "cls": "same",
+   "w": 6,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-E": {
+   "cls": "same",
+   "w": 7,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-P": {
+   "cls": "option",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-oP-K": {
+   "cls": "option",
+   "w": 4,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-v": {
+   "cls": "same",
+   "w": 4,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-w": {
+   "cls": "same",
+   "w": 4,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-AB": {
+   "cls": "same",
+   "w": 7,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-C": {
+   "cls": "same",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-i-wc": {
+   "cls": "same",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-q": {
+   "cls": "same",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-F": {
+   "cls": "same",
+   "w": 3,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-e": {
+   "cls": "same",
+   "w": 3,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-none": {
+   "cls": "same",
+   "w": 5,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-r-line-number": {
+   "cls": "option",
+   "w": 4,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-l-files": {
+   "cls": "same",
+   "w": 4,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/grep-stdin": {
+   "cls": "same",
+   "w": 6,
+   "tool": "grep",
+   "origin": "busybox"
+  },
+  "search/zgrep": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "zgrep",
+   "origin": "missing"
+  },
+  "search/rg": {
+   "cls": "missing",
+   "w": 10,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-n": {
+   "cls": "missing",
+   "w": 9,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-glob": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-files": {
+   "cls": "missing",
+   "w": 8,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-files-g": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-l": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-i": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-A": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-t": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-hidden": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/rg-none": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "rg",
+   "origin": "missing"
+  },
+  "search/find-name": {
+   "cls": "same",
+   "w": 10,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-not-path": {
+   "cls": "same",
+   "w": 8,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-type-f": {
+   "cls": "same",
+   "w": 6,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-prune": {
+   "cls": "same",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-maxdepth": {
+   "cls": "same",
+   "w": 6,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-newer": {
+   "cls": "same",
+   "w": 4,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-mmin": {
+   "cls": "same",
+   "w": 2,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-size": {
+   "cls": "same",
+   "w": 4,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-empty": {
+   "cls": "same",
+   "w": 3,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-exec": {
+   "cls": "same",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-exec-plus": {
+   "cls": "output",
+   "w": 4,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-printf": {
+   "cls": "option",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-printf-T": {
+   "cls": "option",
+   "w": 4,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-iname": {
+   "cls": "same",
+   "w": 4,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-prune-count": {
+   "cls": "same",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-delete": {
+   "cls": "same",
+   "w": 3,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-xargs-wc": {
+   "cls": "output",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-xargs-grep": {
+   "cls": "same",
+   "w": 5,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-regex": {
+   "cls": "same",
+   "w": 3,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/find-perm": {
+   "cls": "same",
+   "w": 3,
+   "tool": "find",
+   "origin": "busybox"
+  },
+  "search/which": {
+   "cls": "same",
+   "w": 7,
+   "tool": "which",
+   "origin": "busybox"
+  },
+  "search/command-v": {
+   "cls": "same",
+   "w": 6,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "search/type": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "search/fd": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "fd",
+   "origin": "missing"
+  },
+  "text/sed-i": {
+   "cls": "same",
+   "w": 9,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-i-bak": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-E": {
+   "cls": "same",
+   "w": 6,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-E-i": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-range-pat": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-del-empty": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-insert": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-append": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-delete-pat": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-cr": {
+   "cls": "same",
+   "w": 3,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-line-replace": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/sed-inplace-multi": {
+   "cls": "same",
+   "w": 3,
+   "tool": "sed",
+   "origin": "busybox"
+  },
+  "text/awk-field": {
+   "cls": "same",
+   "w": 7,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-avg": {
+   "cls": "same",
+   "w": 6,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-nr": {
+   "cls": "same",
+   "w": 4,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-count": {
+   "cls": "same",
+   "w": 5,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-filter": {
+   "cls": "same",
+   "w": 4,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-array": {
+   "cls": "same",
+   "w": 4,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/awk-nf": {
+   "cls": "same",
+   "w": 3,
+   "tool": "awk",
+   "origin": "busybox"
+  },
+  "text/cut-f": {
+   "cls": "same",
+   "w": 6,
+   "tool": "cut",
+   "origin": "busybox"
+  },
+  "text/cut-c": {
+   "cls": "same",
+   "w": 3,
+   "tool": "cut",
+   "origin": "busybox"
+  },
+  "text/tr-upper": {
+   "cls": "same",
+   "w": 5,
+   "tool": "tr",
+   "origin": "busybox"
+  },
+  "text/tr-d": {
+   "cls": "same",
+   "w": 4,
+   "tool": "tr",
+   "origin": "busybox"
+  },
+  "text/tr-newline": {
+   "cls": "same",
+   "w": 3,
+   "tool": "tr",
+   "origin": "busybox"
+  },
+  "text/tr-class": {
+   "cls": "same",
+   "w": 2,
+   "tool": "tr",
+   "origin": "busybox"
+  },
+  "text/sort": {
+   "cls": "same",
+   "w": 7,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-u": {
+   "cls": "same",
+   "w": 6,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-uniq-c": {
+   "cls": "same",
+   "w": 8,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-V": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-k-n": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-h": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/sort-rn": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sort",
+   "origin": "busybox"
+  },
+  "text/uniq": {
+   "cls": "same",
+   "w": 4,
+   "tool": "uniq",
+   "origin": "busybox"
+  },
+  "text/uniq-d": {
+   "cls": "same",
+   "w": 3,
+   "tool": "uniq",
+   "origin": "busybox"
+  },
+  "text/comm": {
+   "cls": "same",
+   "w": 3,
+   "tool": "comm",
+   "origin": "busybox"
+  },
+  "text/diff-u": {
+   "cls": "same",
+   "w": 9,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/diff": {
+   "cls": "output",
+   "w": 5,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/diff-r": {
+   "cls": "output",
+   "w": 5,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/diff-rq": {
+   "cls": "same",
+   "w": 4,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/diff-same": {
+   "cls": "same",
+   "w": 3,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/diff-ur": {
+   "cls": "output",
+   "w": 4,
+   "tool": "diff",
+   "origin": "busybox"
+  },
+  "text/patch": {
+   "cls": "same",
+   "w": 6,
+   "tool": "patch",
+   "origin": "busybox"
+  },
+  "text/patch-dry": {
+   "cls": "output",
+   "w": 4,
+   "tool": "patch",
+   "origin": "busybox"
+  },
+  "text/jq-length": {
+   "cls": "missing",
+   "w": 7,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-r": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-select": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-obj": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-c": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-set": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-keys": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/jq-map": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "text/xargs-n1": {
+   "cls": "same",
+   "w": 4,
+   "tool": "xargs",
+   "origin": "busybox"
+  },
+  "text/xargs-I": {
+   "cls": "same",
+   "w": 4,
+   "tool": "xargs",
+   "origin": "busybox"
+  },
+  "text/xargs-0": {
+   "cls": "output",
+   "w": 4,
+   "tool": "xargs",
+   "origin": "busybox"
+  },
+  "text/xargs-P": {
+   "cls": "same",
+   "w": 3,
+   "tool": "xargs",
+   "origin": "busybox"
+  },
+  "text/tee": {
+   "cls": "same",
+   "w": 4,
+   "tool": "tee",
+   "origin": "busybox"
+  },
+  "text/tee-a": {
+   "cls": "same",
+   "w": 3,
+   "tool": "tee",
+   "origin": "busybox"
+  },
+  "text/printf": {
+   "cls": "same",
+   "w": 5,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "text/printf-fmt": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "text/echo-e": {
+   "cls": "same",
+   "w": 5,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "text/base64": {
+   "cls": "same",
+   "w": 4,
+   "tool": "base64",
+   "origin": "busybox"
+  },
+  "text/base64-d": {
+   "cls": "same",
+   "w": 4,
+   "tool": "base64",
+   "origin": "busybox"
+  },
+  "text/base64-w0": {
+   "cls": "same",
+   "w": 3,
+   "tool": "base64",
+   "origin": "busybox"
+  },
+  "text/dos2unix": {
+   "cls": "same",
+   "w": 3,
+   "tool": "dos2unix",
+   "origin": "busybox"
+  },
+  "text/envsubst": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "envsubst",
+   "origin": "missing"
+  },
+  "text/seq": {
+   "cls": "same",
+   "w": 5,
+   "tool": "seq",
+   "origin": "busybox"
+  },
+  "text/wc-stdin": {
+   "cls": "same",
+   "w": 5,
+   "tool": "wc",
+   "origin": "busybox"
+  },
+  "text/perl-pe": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "perl",
+   "origin": "missing"
+  },
+  "text/perl-ne": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "perl",
+   "origin": "missing"
+  },
+  "text/perl-i": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "perl",
+   "origin": "missing"
+  },
+  "text/split": {
+   "cls": "same",
+   "w": 2,
+   "tool": "split",
+   "origin": "busybox"
+  },
+  "text/numfmt": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "numfmt",
+   "origin": "missing"
+  },
+  "text/bc": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bc",
+   "origin": "busybox"
+  },
+  "text/sqlite3": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sqlite3",
+   "origin": "program"
+  },
+  "text/sqlite3-file": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sqlite3",
+   "origin": "program"
+  },
+  "text/heredoc-sub": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/mkdir-p": {
+   "cls": "same",
+   "w": 8,
+   "tool": "mkdir",
+   "origin": "busybox"
+  },
+  "fileops/mkdir-exists": {
+   "cls": "stderr",
+   "w": 3,
+   "tool": "mkdir",
+   "origin": "busybox"
+  },
+  "fileops/touch": {
+   "cls": "same",
+   "w": 5,
+   "tool": "touch",
+   "origin": "busybox"
+  },
+  "fileops/touch-d": {
+   "cls": "same",
+   "w": 3,
+   "tool": "touch",
+   "origin": "busybox"
+  },
+  "fileops/touch-t": {
+   "cls": "same",
+   "w": 2,
+   "tool": "touch",
+   "origin": "busybox"
+  },
+  "fileops/cp": {
+   "cls": "same",
+   "w": 7,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/cp-r": {
+   "cls": "same",
+   "w": 7,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/cp-a": {
+   "cls": "same",
+   "w": 4,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/cp-n": {
+   "cls": "stderr",
+   "w": 2,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/cp-missing": {
+   "cls": "stderr",
+   "w": 3,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/cp-trailing-slash": {
+   "cls": "same",
+   "w": 3,
+   "tool": "cp",
+   "origin": "busybox"
+  },
+  "fileops/mv": {
+   "cls": "same",
+   "w": 6,
+   "tool": "mv",
+   "origin": "busybox"
+  },
+  "fileops/mv-rename-loop": {
+   "cls": "same",
+   "w": 4,
+   "tool": "mv",
+   "origin": "busybox"
+  },
+  "fileops/rm-rf": {
+   "cls": "same",
+   "w": 7,
+   "tool": "rm",
+   "origin": "busybox"
+  },
+  "fileops/rm-rf-many": {
+   "cls": "kernel",
+   "w": 6,
+   "tool": "rm",
+   "origin": "busybox"
+  },
+  "fileops/rm": {
+   "cls": "same",
+   "w": 5,
+   "tool": "rm",
+   "origin": "busybox"
+  },
+  "fileops/rm-missing": {
+   "cls": "stderr",
+   "w": 3,
+   "tool": "rm",
+   "origin": "busybox"
+  },
+  "fileops/ln-s": {
+   "cls": "same",
+   "w": 4,
+   "tool": "ln",
+   "origin": "busybox"
+  },
+  "fileops/chmod-x": {
+   "cls": "same",
+   "w": 6,
+   "tool": "chmod",
+   "origin": "busybox"
+  },
+  "fileops/chmod-600": {
+   "cls": "same",
+   "w": 4,
+   "tool": "chmod",
+   "origin": "busybox"
+  },
+  "fileops/chmod-symbolic": {
+   "cls": "same",
+   "w": 2,
+   "tool": "chmod",
+   "origin": "busybox"
+  },
+  "fileops/chown": {
+   "cls": "same",
+   "w": 3,
+   "tool": "chown",
+   "origin": "busybox"
+  },
+  "fileops/install-D": {
+   "cls": "same",
+   "w": 2,
+   "tool": "install",
+   "origin": "busybox"
+  },
+  "fileops/mktemp-d": {
+   "cls": "same",
+   "w": 5,
+   "tool": "mktemp",
+   "origin": "busybox"
+  },
+  "fileops/basename": {
+   "cls": "same",
+   "w": 4,
+   "tool": "basename",
+   "origin": "busybox"
+  },
+  "fileops/dirname": {
+   "cls": "same",
+   "w": 4,
+   "tool": "dirname",
+   "origin": "busybox"
+  },
+  "fileops/realpath-rel": {
+   "cls": "output",
+   "w": 2,
+   "tool": "realpath",
+   "origin": "busybox"
+  },
+  "fileops/truncate": {
+   "cls": "same",
+   "w": 3,
+   "tool": "truncate",
+   "origin": "busybox"
+  },
+  "fileops/dd": {
+   "cls": "same",
+   "w": 3,
+   "tool": "dd",
+   "origin": "busybox"
+  },
+  "fileops/rsync-a": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "rsync",
+   "origin": "missing"
+  },
+  "fileops/rsync-exclude": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "rsync",
+   "origin": "missing"
+  },
+  "fileops/test-f": {
+   "cls": "same",
+   "w": 6,
+   "tool": "test",
+   "origin": "builtin"
+  },
+  "fileops/test-d": {
+   "cls": "same",
+   "w": 6,
+   "tool": "test",
+   "origin": "builtin"
+  },
+  "fileops/test-x": {
+   "cls": "same",
+   "w": 4,
+   "tool": "test",
+   "origin": "builtin"
+  },
+  "fileops/heredoc-py": {
+   "cls": "same",
+   "w": 9,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/heredoc-append": {
+   "cls": "same",
+   "w": 5,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/echo-redirect": {
+   "cls": "same",
+   "w": 8,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/printf-redirect": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/cd-pwd": {
+   "cls": "same",
+   "w": 6,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/glob-star": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "fileops/redirect-stderr": {
+   "cls": "output",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "fileops/redirect-both": {
+   "cls": "output",
+   "w": 4,
+   "tool": "ls",
+   "origin": "busybox"
+  },
+  "archive/tar-czf": {
+   "cls": "same",
+   "w": 7,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-xzf": {
+   "cls": "same",
+   "w": 8,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-tzf": {
+   "cls": "same",
+   "w": 6,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-tvzf": {
+   "cls": "output",
+   "w": 4,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-exclude": {
+   "cls": "same",
+   "w": 6,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-cJf": {
+   "cls": "option",
+   "w": 2,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-strip": {
+   "cls": "same",
+   "w": 3,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-czvf": {
+   "cls": "same",
+   "w": 4,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/tar-xvf": {
+   "cls": "same",
+   "w": 3,
+   "tool": "tar",
+   "origin": "busybox"
+  },
+  "archive/zip-r": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "zip",
+   "origin": "missing"
+  },
+  "archive/unzip-l": {
+   "cls": "output",
+   "w": 5,
+   "tool": "unzip",
+   "origin": "busybox"
+  },
+  "archive/unzip-d": {
+   "cls": "same",
+   "w": 5,
+   "tool": "unzip",
+   "origin": "busybox"
+  },
+  "archive/gzip-k": {
+   "cls": "same",
+   "w": 4,
+   "tool": "gzip",
+   "origin": "busybox"
+  },
+  "archive/gunzip-c": {
+   "cls": "same",
+   "w": 5,
+   "tool": "gunzip",
+   "origin": "busybox"
+  },
+  "archive/zcat": {
+   "cls": "same",
+   "w": 4,
+   "tool": "zcat",
+   "origin": "busybox"
+  },
+  "archive/xz": {
+   "cls": "option",
+   "w": 3,
+   "tool": "xz",
+   "origin": "busybox"
+  },
+  "archive/zstd": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "zstd",
+   "origin": "missing"
+  },
+  "archive/python-tarfile": {
+   "cls": "same",
+   "w": 2,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "process/ps-aux": {
+   "cls": "output",
+   "w": 6,
+   "tool": "ps",
+   "origin": "busybox"
+  },
+  "process/ps-ef": {
+   "cls": "output",
+   "w": 5,
+   "tool": "ps",
+   "origin": "busybox"
+  },
+  "process/ps-p-comm": {
+   "cls": "option",
+   "w": 4,
+   "tool": "ps",
+   "origin": "busybox"
+  },
+  "process/ps-grep": {
+   "cls": "output",
+   "w": 4,
+   "tool": "ps",
+   "origin": "busybox"
+  },
+  "process/pgrep-f": {
+   "cls": "same",
+   "w": 4,
+   "tool": "pgrep",
+   "origin": "busybox"
+  },
+  "process/pkill-f": {
+   "cls": "same",
+   "w": 4,
+   "tool": "pkill",
+   "origin": "busybox"
+  },
+  "process/kill-9": {
+   "cls": "same",
+   "w": 5,
+   "tool": "kill",
+   "origin": "builtin"
+  },
+  "process/kill-term": {
+   "cls": "same",
+   "w": 3,
+   "tool": "kill",
+   "origin": "builtin"
+  },
+  "process/wait": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "process/timeout": {
+   "cls": "output",
+   "w": 6,
+   "tool": "timeout",
+   "origin": "busybox"
+  },
+  "process/timeout-kill": {
+   "cls": "stderr",
+   "w": 3,
+   "tool": "timeout",
+   "origin": "busybox"
+  },
+  "process/nohup": {
+   "cls": "same",
+   "w": 4,
+   "tool": "nohup",
+   "origin": "busybox"
+  },
+  "process/sleep": {
+   "cls": "same",
+   "w": 5,
+   "tool": "sleep",
+   "origin": "busybox"
+  },
+  "process/time": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "process/top": {
+   "cls": "same",
+   "w": 4,
+   "tool": "top",
+   "origin": "busybox"
+  },
+  "process/free-m": {
+   "cls": "same",
+   "w": 4,
+   "tool": "free",
+   "origin": "busybox"
+  },
+  "process/uptime": {
+   "cls": "same",
+   "w": 3,
+   "tool": "uptime",
+   "origin": "busybox"
+  },
+  "process/nproc": {
+   "cls": "same",
+   "w": 6,
+   "tool": "nproc",
+   "origin": "busybox"
+  },
+  "process/lsof-i": {
+   "cls": "output",
+   "w": 3,
+   "tool": "lsof",
+   "origin": "busybox"
+  },
+  "process/ss-tlnp": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "ss",
+   "origin": "missing"
+  },
+  "process/netstat-tlnp": {
+   "cls": "same",
+   "w": 3,
+   "tool": "netstat",
+   "origin": "busybox"
+  },
+  "process/ulimit-n": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "process/trap": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "process/subshell": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "process/pidof": {
+   "cls": "same",
+   "w": 2,
+   "tool": "pidof",
+   "origin": "busybox"
+  },
+  "process/killall": {
+   "cls": "same",
+   "w": 2,
+   "tool": "killall",
+   "origin": "busybox"
+  },
+  "process/strace": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "strace",
+   "origin": "missing"
+  },
+  "process/pipeline-status": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "git/status": {
+   "cls": "same",
+   "w": 10,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/status-short": {
+   "cls": "same",
+   "w": 8,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/status-s": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/status-porcelain": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/status-sb": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff": {
+   "cls": "same",
+   "w": 10,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-stat": {
+   "cls": "same",
+   "w": 7,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-cached": {
+   "cls": "same",
+   "w": 7,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-name-only": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-head1": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-head2-stat": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-branches": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-head": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-check": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/diff-name-status": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-oneline": {
+   "cls": "same",
+   "w": 10,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-graph": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-format": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-pretty-date": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-p1": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-stat": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-file": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-S": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/log-nopager": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/show-stat": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/show-file": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/show-name-only": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/show": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/blame": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/branch": {
+   "cls": "same",
+   "w": 7,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/branch-a": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/branch-show-current": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rev-parse-head": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rev-parse-short": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rev-parse-toplevel": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rev-parse-abbrev": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rev-list-count": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/ls-files": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/ls-files-others": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/grep": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/describe": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/remote-v": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/config-get": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/config-global": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/add-status": {
+   "cls": "same",
+   "w": 8,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/commit": {
+   "cls": "same",
+   "w": 9,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/commit-out": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/commit-am": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/commit-nothing": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/checkout-b": {
+   "cls": "same",
+   "w": 7,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/switch-c": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/switch": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/checkout-file": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/restore": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/restore-staged": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/stash": {
+   "cls": "same",
+   "w": 6,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/stash-list": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/reset-hard": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/reset-soft": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/clean-n": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/clean-fd": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/merge": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/rebase": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/apply": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/format-patch": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/shortlog": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/init": {
+   "cls": "same",
+   "w": 5,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/clone-local": {
+   "cls": "same",
+   "w": 4,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/reflog": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/archive": {
+   "cls": "same",
+   "w": 2,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/version": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "git/not-repo": {
+   "cls": "same",
+   "w": 3,
+   "tool": "git",
+   "origin": "program"
+  },
+  "net/curl-s": {
+   "cls": "same",
+   "w": 8,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-json-jq": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "net/curl-o": {
+   "cls": "same",
+   "w": 5,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-I": {
+   "cls": "stderr",
+   "w": 5,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-sI-head": {
+   "cls": "same",
+   "w": 4,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-w-code": {
+   "cls": "same",
+   "w": 6,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-L": {
+   "cls": "same",
+   "w": 5,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-post-json": {
+   "cls": "same",
+   "w": 6,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-fail": {
+   "cls": "same",
+   "w": 4,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-timeout": {
+   "cls": "same",
+   "w": 3,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-header": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "net/curl-refused": {
+   "cls": "same",
+   "w": 4,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/curl-upload": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "jq",
+   "origin": "missing"
+  },
+  "net/curl-compressed": {
+   "cls": "same",
+   "w": 2,
+   "tool": "curl",
+   "origin": "program"
+  },
+  "net/wget-qO": {
+   "cls": "same",
+   "w": 5,
+   "tool": "wget",
+   "origin": "busybox"
+  },
+  "net/wget-file": {
+   "cls": "same",
+   "w": 3,
+   "tool": "wget",
+   "origin": "busybox"
+  },
+  "net/python-urllib": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "net/python-http-server": {
+   "cls": "same",
+   "w": 6,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "net/node-fetch": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "net/node-server": {
+   "cls": "same",
+   "w": 6,
+   "tool": "node",
+   "origin": "program"
+  },
+  "net/nc-z": {
+   "cls": "stderr",
+   "w": 2,
+   "tool": "nc",
+   "origin": "busybox"
+  },
+  "net/ping": {
+   "cls": "kernel",
+   "w": 2,
+   "tool": "ping",
+   "origin": "busybox",
+   "signs": [
+    "socket → EPROTONOSUPPORT"
+   ]
+  },
+  "net/ssh-V": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "ssh",
+   "origin": "missing"
+  },
+  "net/npm-install-pkg": {
+   "cls": "same",
+   "w": 5,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "sysinfo/pwd": {
+   "cls": "same",
+   "w": 8,
+   "tool": "pwd",
+   "origin": "builtin"
+  },
+  "sysinfo/whoami": {
+   "cls": "same",
+   "w": 6,
+   "tool": "whoami",
+   "origin": "busybox"
+  },
+  "sysinfo/id": {
+   "cls": "same",
+   "w": 4,
+   "tool": "id",
+   "origin": "busybox"
+  },
+  "sysinfo/id-u": {
+   "cls": "same",
+   "w": 4,
+   "tool": "id",
+   "origin": "busybox"
+  },
+  "sysinfo/uname-a": {
+   "cls": "same",
+   "w": 5,
+   "tool": "uname",
+   "origin": "busybox"
+  },
+  "sysinfo/uname-s": {
+   "cls": "same",
+   "w": 4,
+   "tool": "uname",
+   "origin": "busybox"
+  },
+  "sysinfo/uname-m": {
+   "cls": "output",
+   "w": 5,
+   "tool": "uname",
+   "origin": "busybox"
+  },
+  "sysinfo/arch": {
+   "cls": "output",
+   "w": 2,
+   "tool": "arch",
+   "origin": "busybox"
+  },
+  "sysinfo/hostname": {
+   "cls": "same",
+   "w": 4,
+   "tool": "hostname",
+   "origin": "busybox"
+  },
+  "sysinfo/env-sort": {
+   "cls": "same",
+   "w": 5,
+   "tool": "env",
+   "origin": "busybox"
+  },
+  "sysinfo/printenv": {
+   "cls": "same",
+   "w": 4,
+   "tool": "printenv",
+   "origin": "busybox"
+  },
+  "sysinfo/echo-path": {
+   "cls": "same",
+   "w": 5,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "sysinfo/echo-home": {
+   "cls": "same",
+   "w": 4,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "sysinfo/date": {
+   "cls": "same",
+   "w": 6,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-s": {
+   "cls": "same",
+   "w": 4,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-iso": {
+   "cls": "same",
+   "w": 5,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-d-epoch": {
+   "cls": "output",
+   "w": 4,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-d-rel": {
+   "cls": "output",
+   "w": 3,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-d-add": {
+   "cls": "output",
+   "w": 3,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/date-ymd": {
+   "cls": "same",
+   "w": 5,
+   "tool": "date",
+   "origin": "busybox"
+  },
+  "sysinfo/os-release": {
+   "cls": "same",
+   "w": 5,
+   "tool": "/etc/os-release",
+   "origin": "kernel"
+  },
+  "sysinfo/cpuinfo": {
+   "cls": "same",
+   "w": 3,
+   "tool": "procfs",
+   "origin": "kernel"
+  },
+  "sysinfo/locale": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "locale",
+   "origin": "missing"
+  },
+  "sysinfo/getconf-longbit": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "getconf",
+   "origin": "missing"
+  },
+  "sysinfo/lscpu": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "lscpu",
+   "origin": "missing"
+  },
+  "sysinfo/bash-version-full": {
+   "cls": "same",
+   "w": 3,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "sysinfo/stty": {
+   "cls": "same",
+   "w": 2,
+   "tool": "stty",
+   "origin": "busybox"
+  },
+  "sysinfo/umask": {
+   "cls": "same",
+   "w": 3,
+   "tool": "umask",
+   "origin": "builtin"
+  },
+  "sysinfo/getent": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "getent",
+   "origin": "missing"
+  },
+  "sysinfo/sudo-n": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "sudo",
+   "origin": "missing"
+  },
+  "sysinfo/sudo-cmd": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "sudo",
+   "origin": "missing"
+  },
+  "sysinfo/apt-install": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "apt-get",
+   "origin": "missing"
+  },
+  "sysinfo/has-apt": {
+   "cls": "output",
+   "w": 3,
+   "tool": "apt-get",
+   "origin": "missing"
+  },
+  "sysinfo/tput": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "tput",
+   "origin": "missing"
+  },
+  "sysinfo/source-bashrc": {
+   "cls": "same",
+   "w": 2,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "python/version": {
+   "cls": "same",
+   "w": 8,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/python-version": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python",
+   "origin": "program"
+  },
+  "python/c-print": {
+   "cls": "same",
+   "w": 8,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-version-info": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-stdlib": {
+   "cls": "same",
+   "w": 6,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-sqlite": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-subprocess": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-listdir": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-threading": {
+   "cls": "same",
+   "w": 2,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-multiprocessing": {
+   "cls": "same",
+   "w": 2,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-ssl": {
+   "cls": "same",
+   "w": 2,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-hashlib": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-platform": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-machine": {
+   "cls": "output",
+   "w": 2,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-csv": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-json-load": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-asyncio": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-numpy": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-requests": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/c-traceback": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/json-tool": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/m-module": {
+   "cls": "same",
+   "w": 6,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/script-direct": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/pythonpath": {
+   "cls": "same",
+   "w": 4,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/unittest-discover": {
+   "cls": "same",
+   "w": 7,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/unittest": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/pytest-m": {
+   "cls": "missing",
+   "w": 8,
+   "tool": "pytest",
+   "origin": "missing"
+  },
+  "python/pytest": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "pytest",
+   "origin": "missing"
+  },
+  "python/py-compile": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/pip-version": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/pip-list": {
+   "cls": "output",
+   "w": 3,
+   "tool": "pip",
+   "origin": "missing"
+  },
+  "python/venv": {
+   "cls": "same",
+   "w": 5,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/heredoc": {
+   "cls": "same",
+   "w": 7,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "python/c-stdin": {
+   "cls": "same",
+   "w": 3,
+   "tool": "python3",
+   "origin": "program"
+  },
+  "python/ruff": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "ruff",
+   "origin": "missing"
+  },
+  "python/black": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "black",
+   "origin": "missing"
+  },
+  "node/version": {
+   "cls": "same",
+   "w": 8,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/v": {
+   "cls": "same",
+   "w": 5,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e": {
+   "cls": "same",
+   "w": 7,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/p": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/p-pkg": {
+   "cls": "same",
+   "w": 6,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/run-file": {
+   "cls": "same",
+   "w": 7,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/run-test": {
+   "cls": "same",
+   "w": 6,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/check": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-fs": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-child": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-platform": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-arch": {
+   "cls": "output",
+   "w": 2,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-crypto": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-esm": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-require-dep": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/mjs": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-error": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/e-stdin": {
+   "cls": "same",
+   "w": 2,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/npm-version": {
+   "cls": "same",
+   "w": 6,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-test": {
+   "cls": "same",
+   "w": 9,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-run-build": {
+   "cls": "same",
+   "w": 7,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-run-lint": {
+   "cls": "same",
+   "w": 5,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-run": {
+   "cls": "same",
+   "w": 4,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-run-missing": {
+   "cls": "same",
+   "w": 3,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-ls": {
+   "cls": "same",
+   "w": 4,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-pkg-get": {
+   "cls": "same",
+   "w": 3,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-init": {
+   "cls": "same",
+   "w": 4,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-install-nodeps": {
+   "cls": "same",
+   "w": 7,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/npm-ci": {
+   "cls": "same",
+   "w": 3,
+   "tool": "npm",
+   "origin": "program"
+  },
+  "node/node-test": {
+   "cls": "same",
+   "w": 4,
+   "tool": "node",
+   "origin": "program"
+  },
+  "node/tsc": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "tsc",
+   "origin": "missing"
+  },
+  "node/yarn": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "yarn",
+   "origin": "missing"
+  },
+  "node/pnpm": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "pnpm",
+   "origin": "missing"
+  },
+  "build/make": {
+   "cls": "missing",
+   "w": 6,
+   "tool": "make",
+   "origin": "missing"
+  },
+  "build/make-test": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "make",
+   "origin": "missing"
+  },
+  "build/make-n": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "make",
+   "origin": "missing"
+  },
+  "build/gcc-version": {
+   "cls": "missing",
+   "w": 4,
+   "tool": "gcc",
+   "origin": "missing"
+  },
+  "build/cc-hello": {
+   "cls": "missing",
+   "w": 5,
+   "tool": "cc",
+   "origin": "missing"
+  },
+  "build/gpp": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "g++",
+   "origin": "missing"
+  },
+  "build/cmake": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "cmake",
+   "origin": "missing"
+  },
+  "build/go": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "go",
+   "origin": "missing"
+  },
+  "build/cargo": {
+   "cls": "missing",
+   "w": 3,
+   "tool": "cargo",
+   "origin": "missing"
+  },
+  "build/java": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "java",
+   "origin": "missing"
+  },
+  "build/bash-script": {
+   "cls": "same",
+   "w": 6,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "build/sh-script": {
+   "cls": "same",
+   "w": 4,
+   "tool": "sh",
+   "origin": "busybox"
+  },
+  "build/exec-script": {
+   "cls": "same",
+   "w": 5,
+   "tool": "bash",
+   "origin": "program"
+  },
+  "build/chmod-run": {
+   "cls": "same",
+   "w": 4,
+   "tool": "chmod",
+   "origin": "busybox"
+  },
+  "build/shellcheck": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "shellcheck",
+   "origin": "missing"
+  },
+  "build/node-build": {
+   "cls": "same",
+   "w": 3,
+   "tool": "node",
+   "origin": "program"
+  },
+  "build/docker": {
+   "cls": "missing",
+   "w": 2,
+   "tool": "docker",
+   "origin": "missing"
+  }
+ }
+}

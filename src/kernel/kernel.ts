@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { BoxRealtime, Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
+import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -60,6 +60,7 @@ import { sleepOn } from './wait.ts';
 import { createInit } from './init.ts';
 import { IpcNamespace } from './ipc.ts';
 import { KernelLog, logToKernel } from './klog.ts';
+import { KernelStats } from './kstats.ts';
 import { installAdminSyscalls } from './sys/admin.ts';
 import { installIpcSyscalls } from './sys/ipc.ts';
 import { installMountSyscalls } from './sys/mount.ts';
@@ -124,6 +125,8 @@ export interface KernelOptions {
    */
   memory?: number;
   // --- kernel gaps (end) ---
+  /** Count and time every kernel call and program start (kstats.ts), at a small cost per call; read with `stats.snapshot()`. Default: off. */
+  stats?: boolean;
 }
 
 export interface SpawnOptions {
@@ -233,6 +236,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** The memory the box reports, in bytes (KernelOptions.memory). */
   readonly memory: number;
   // --- kernel gaps (end) ---
+  /** Kernel-call statistics, when KernelOptions.stats is on. */
+  readonly stats: KernelStats | null = null;
 
   constructor(opts: KernelOptions) {
     this.platform = logToKernel(opts.platform, this.klog);
@@ -286,6 +291,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- webcodecs (begin) ---
     installWebCodecs(this);
     // --- webcodecs (end) ---
+    if (opts.stats) this.timeCalls((this.stats = new KernelStats()));
+  }
+
+  /** Routes every call through `stats`; with statistics off, dispatch() and complete() run as they are. */
+  private timeCalls(stats: KernelStats): void {
+    const dispatch = this.dispatch;
+    const complete = this.complete;
+    this.dispatch = (task) => stats.dispatch(task, task.server!.channel.hdr[CH_NR], () => dispatch.call(this, task));
+    this.complete = (task, value, nr) => {
+      stats.complete(task, nr, value);
+      complete.call(this, task, value, nr);
+    };
   }
 
   // --- boot --------------------------------------------------------------------
@@ -820,6 +837,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       script: image.script,
       nativeWaitAsync: image.script === undefined ? undefined : this.platform.nativeWaitAsync?.(),
       // --- nodejs (end) ---
+      stats: this.stats?.thread(task, type),
     };
   }
 

@@ -5,10 +5,11 @@
 // handlers and thread start-up.
 
 import * as A from '../shared/abi.ts';
-import { Channel, SyscallClient } from '../shared/channel.ts';
+import { Channel, SyscallClient, hostNow } from '../shared/channel.ts';
 import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
+import { ProcessStats } from '../shared/kstats.ts';
 import type { ModuleDescriptor, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { VAL_I64 } from '../wasm/module.ts';
 // --- signal poll (begin) ---
@@ -125,6 +126,9 @@ export class ProcessRuntime implements WaliHost {
   private entry: Entry = { kind: 'start' };
   private warned = new Set<string>();
   private debug = false;
+  /** Kernel-call statistics (StartMessage.stats), and when the fork() in progress last moved on. */
+  private stats: ProcessStats | null = null;
+  private forkMark = 0;
   // --- signal poll (begin) ---
   /** False while an image is being instantiated (its start function may run). */
   private started = false;
@@ -154,7 +158,11 @@ export class ProcessRuntime implements WaliHost {
   load(msg: StartMessage): void {
     if (msg.channel && msg.doorbell) {
       this.sys = new SyscallClient(new Channel(msg.channel), msg.doorbell);
+      this.stats = msg.stats ? new ProcessStats(msg.stats.sab, msg.tid) : null;
+      this.stats?.timeCalls(this.sys);
     }
+    const loadStart = this.stats ? hostNow() : 0;
+    if (msg.stats) this.stats?.phase(`${msg.type}.wait`, loadStart - msg.stats.posted);
     this.pid = msg.pid;
     this.tid = msg.tid;
     this.argv = msg.argv;
@@ -182,6 +190,10 @@ export class ProcessRuntime implements WaliHost {
     this.pollMuted = false;
     // --- signal poll (end) ---
     const instance = new WebAssembly.Instance(msg.image.module, this.buildImports(msg));
+    if (this.stats) {
+      this.forkMark = hostNow();
+      this.stats.phase(`${msg.type}.instantiate`, this.forkMark - loadStart);
+    }
     // A new thread's instance can take the memory for smaller than it is
     // (V8): its atomic and bulk accesses beyond the size it knows then trap
     // until the engine next tells it the size. A grow by nothing has it told
@@ -302,7 +314,9 @@ export class ProcessRuntime implements WaliHost {
         this.pending = null;
         if (!pending) throw new RuntimeFault('asyncify unwound without a pending operation');
         if (pending.kind === 'fork') {
+          this.forkPhase('fork.unwind');
           this.resumeValue = this.sys.call(K.fork, this.captureForkState() as unknown as KValue) as number;
+          this.forkPhase(null);
         } else {
           this.saveJmp(pending.env, pending.saveMask);
           this.resumeValue = 0;
@@ -353,6 +367,14 @@ export class ProcessRuntime implements WaliHost {
   }
 
   /** Called when an unwinding import is re-entered at the end of a rewind. */
+  /** With statistics on: the fork() phase that ends now (if any) took since the last mark; a new one starts. */
+  private forkPhase(ended: 'fork.unwind' | 'fork.rewind' | 'fork.copy' | 'fork.resume' | null): void {
+    if (!this.stats) return;
+    const now = hostNow();
+    if (ended) this.stats.phase(ended, now - this.forkMark);
+    this.forkMark = now;
+  }
+
   private finishRewind(): number {
     this.asy!.stop_rewind();
     return this.resumeValue;
@@ -378,11 +400,15 @@ export class ProcessRuntime implements WaliHost {
       this.warnOnce('fork', 'fork() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
       return -E.NOSYS;
     }
-    if (asy.get_state() === ASYNCIFY_REWINDING) return this.finishRewind();
+    if (asy.get_state() === ASYNCIFY_REWINDING) {
+      this.forkPhase(this.resumeValue === 0 ? 'fork.resume' : 'fork.rewind');
+      return this.finishRewind();
+    }
     if (this.signalDepth > 0) {
       this.warnOnce('fork-sig', 'fork() inside a signal handler is not supported');
       return -E.AGAIN;
     }
+    this.forkPhase(null);
     this.pending = { kind: 'fork' };
     this.beginUnwind();
     return 0;
@@ -408,6 +434,7 @@ export class ProcessRuntime implements WaliHost {
 
   /** In a freshly forked child: adopts the parent's state and arms the rewind. */
   resumeAsForkChild(state: ForkState): void {
+    this.forkPhase('fork.copy');
     this.mem.refresh();
     const exports = this.image.globalExports;
     for (let i = 0; i < exports.length; i++) {

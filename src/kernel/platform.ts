@@ -1,6 +1,7 @@
 // What the kernel needs from its host environment (browser or Node).
 
 import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
+import type { ThreadStats } from '../shared/kstats.ts';
 import type { ExtDriver } from './fs/extfs.ts';
 import type { CodecHost } from './webcodecs.ts';
 
@@ -103,6 +104,8 @@ export interface StartMessage {
   /** Whether the program may wait with the host's own Atomics.waitAsync (hosts that have to say: Platform.nativeWaitAsync). */
   nativeWaitAsync?: boolean;
   // --- nodejs (end) ---
+  /** Present when kernel-call statistics are on (shared/kstats.ts). */
+  stats?: ThreadStats;
 }
 
 export interface GoMessage {
