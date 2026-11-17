@@ -339,7 +339,8 @@ static void encode(struct clip *c, const char *codec, const char *extra) {
       in.quantizer = -1;
       r = send(fd, &in);
       if (r == 0) {
-        if (++sent == c->n) CHECK(sys_ioctl(fd, WC_IOC_FLUSH, NULL) == 0);
+        // A codec that failed meanwhile says so here too (the error is asynchronous): reported, not asserted.
+        if (++sent == c->n && (r = sys_ioctl(fd, WC_IOC_FLUSH, NULL)) != 0) fail_status(fd, "flush", r);
         continue;
       }
       if (r != -EAGAIN) fail_status(fd, "send frame", r);
@@ -412,7 +413,7 @@ static void decode(struct clip *c) {
       in.planes[0] = (struct wc_plane){WC_PTR(p->data), 0, p->size};
       r = send(fd, &in);
       if (r == 0) {
-        if (++sent == c->npackets) CHECK(sys_ioctl(fd, WC_IOC_FLUSH, NULL) == 0);
+        if (++sent == c->npackets && (r = sys_ioctl(fd, WC_IOC_FLUSH, NULL)) != 0) fail_status(fd, "flush", r);
         continue;
       }
       if (r != -EAGAIN) fail_status(fd, "send packet", r);
@@ -532,7 +533,7 @@ static int audio(const char *codec, int rate, int channels, int seconds) {
       if (r == 0) {
         in_samples += chunk;
         in_energy += energy;
-        if (++sent == chunks) CHECK(sys_ioctl(enc, WC_IOC_FLUSH, NULL) == 0);
+        if (++sent == chunks && (r = sys_ioctl(enc, WC_IOC_FLUSH, NULL)) != 0) fail_status(enc, "flush", r);
         continue;
       }
       if (r != -EAGAIN) fail_status(enc, "send audio", r);
@@ -584,7 +585,7 @@ static int audio(const char *codec, int rate, int channels, int seconds) {
       in.planes[0] = (struct wc_plane){WC_PTR(packets[sent].data), 0, packets[sent].size};
       r = send(dec, &in);
       if (r == 0) {
-        if (++sent == npackets) CHECK(sys_ioctl(dec, WC_IOC_FLUSH, NULL) == 0);
+        if (++sent == npackets && (r = sys_ioctl(dec, WC_IOC_FLUSH, NULL)) != 0) fail_status(dec, "flush", r);
         continue;
       }
       if (r != -EAGAIN) fail_status(dec, "send audio packet", r);

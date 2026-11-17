@@ -68,7 +68,16 @@ export default async function ({ page, step, assert, has, requested }) {
       assert.match(fetched.page, /<script type="module" src="\/@vite\/client"><\/script>/);
       assert.match(fetched.main, /^import "\/src\/style\.css"/m);
 
-      // The page through its portal, in an iframe of this page.
+      // The page through its portal, in an iframe of this page. Vite's client there says when its
+      // WebSocket is open: an update the server sends before that reaches nobody.
+      const connected = new Promise((resolve) => {
+        const onConsole = (msg) => {
+          if (!msg.text().includes('[vite] connected.')) return;
+          page.off('console', onConsole);
+          resolve(Date.now());
+        };
+        page.on('console', onConsole);
+      });
       await page.evaluate((port) => {
         const frame = document.createElement('iframe');
         frame.id = 'vite-preview';
@@ -79,6 +88,8 @@ export default async function ({ page, step, assert, has, requested }) {
       await frame.waitForSelector('#app h1', { timeout: 30000 });
       assert.equal(await frame.textContent('#app h1'), 'Get started');
       await frame.evaluate(() => (window.notReloaded = true));
+      const rendered = Date.now();
+      const client = (await within(30000, "Vite's client to connect", connected)) - rendered;
 
       const t1 = Date.now();
       await page.evaluate(async () => {
@@ -94,7 +105,9 @@ export default async function ({ page, step, assert, has, requested }) {
         const status = await window.vitebox.readFile(`/proc/${vite.pid}/status`, 'utf-8');
         return Number(/Threads:\s*(\d+)/.exec(status)?.[1]);
       });
-      console.log(`  vite dev server ready in ${ready} ms (${threads} threads); hot update in the page ${updated} ms after the edit`);
+      console.log(
+        `  vite dev server ready in ${ready} ms (${threads} threads); its client connected ${client} ms after the page showed; hot update in the page ${updated} ms after the edit`,
+      );
 
       // The page goes first: its client would keep asking the stopped server (502 in the console).
       await within(60000, 'stop the dev server', page.evaluate(async () => {

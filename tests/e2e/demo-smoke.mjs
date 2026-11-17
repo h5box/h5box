@@ -512,6 +512,15 @@ async function check(browser, mode) {
   ).catch((err) => ({ code: -1, out: String(err) }));
   report('npm create vite, npm install (rolldown for wasm32)', /binding-wasm32-wasi/.test(created.out), t0, `exit ${created.code}: ${created.out}`);
   t0 = Date.now();
+  // Vite's client in the preview says when its WebSocket is open: an update sent before that reaches nobody.
+  const viteClient = new Promise((resolve) => {
+    const onConsole = (msg) => {
+      if (!msg.text().includes('[vite] connected.')) return;
+      p.off('console', onConsole);
+      resolve();
+    };
+    p.on('console', onConsole);
+  });
   const dev = await within(
     120000,
     p.evaluate(async () => {
@@ -538,6 +547,7 @@ async function check(browser, mode) {
     t0 = Date.now();
     const hot = await within(30000, (async () => {
       await viteFrame.evaluate(() => (window.notReloaded = true));
+      await viteClient;
       await p.evaluate(async () => {
         const css = await window.h5box.readFile('/root/smoke/app/src/style.css', 'utf-8');
         await window.h5box.writeFile('/root/smoke/app/src/style.css', `${css}\n#app h1 { color: rgb(1, 2, 3); }\n`);
