@@ -137,6 +137,28 @@ async function setup(dir: string, opts: FakeOptions & { local?: string[]; port?:
   };
 }
 
+/** For FakeOptions.listed: the next listing of directory `at` after hold() stops once read, until open(). */
+function gate(at: string) {
+  let next: { reached: () => void; opened: Promise<void> } | null = null;
+  let open = (): void => {};
+  return {
+    listed: (p: string): Promise<void> | void => {
+      if (p !== at || !next) return;
+      const n = next;
+      next = null;
+      n.reached();
+      return n.opened;
+    },
+    /** Resolves once that listing is read and held. */
+    hold: (): Promise<void> =>
+      new Promise<void>((reached) => {
+        const opened = new Promise<void>((r) => (open = r));
+        next = { reached, opened };
+      }),
+    open: () => open(),
+  };
+}
+
 /** Rejects with `errno`. */
 async function fails(p: Promise<unknown>, errno: number): Promise<void> {
   await assert.rejects(p, (err: unknown) => (err as KError)?.errno === errno || assert.fail(`expected errno ${errno}, got ${err}`));
@@ -284,7 +306,7 @@ describe('a directory of the user\'s disk', () => {
   });
 
   it('is told what changes on the disk where the browser can (FileSystemObserver), and tells inotify', async () => {
-    const uninstall = installFakeObserver();
+    const { uninstall } = installFakeObserver();
     try {
       const dir = tempDir({ 'a.txt': 'one\n', 'sub/b.txt': 'b' });
       const t = await setup(dir);
@@ -310,6 +332,86 @@ describe('a directory of the user\'s disk', () => {
       assert.deepEqual(await t.ls('/mnt/sub'), ['c.txt', 'new.txt']);
       await until(async () => (await t.stat('/mnt/a.txt')).size === 12, 'a.txt as written outside');
       assert.deepEqual(events.sort(), ['create new.txt', 'delete b.txt']);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('weighs what it is told while it lists a directory against the list, and lists again if the box changed the disk meanwhile', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'a.txt': 'a', 'sub/x.txt': '' });
+      const g = gate(dir);
+      const t = await setup(dir, { listed: g.listed });
+      assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'sub']);
+      // Told of d, the box lists the directory, d there; before the list is in, d goes and c.txt comes.
+      let held = g.hold();
+      fs.mkdirSync(path.join(dir, 'd'));
+      tell([{ type: 'appeared', relativePathComponents: ['d'] }]);
+      await held;
+      fs.rmdirSync(path.join(dir, 'd'));
+      fs.writeFileSync(path.join(dir, 'c.txt'), 'c');
+      tell([
+        { type: 'disappeared', relativePathComponents: ['d'] },
+        { type: 'appeared', relativePathComponents: ['c.txt'] },
+      ]);
+      g.open();
+      await until(async () => (await t.ls('/mnt')).join() === 'a.txt,c.txt,sub', 'the list as the disk has it');
+      // A list from while the box wrote a file back says nothing: the box lists again.
+      const f = await t.open('/mnt/sub/x.txt', A.O_WRONLY);
+      held = g.hold();
+      fs.mkdirSync(path.join(dir, 'e'));
+      tell([{ type: 'appeared', relativePathComponents: ['e'] }]);
+      await held;
+      await f.write(null, text('box'));
+      await t.close(f);
+      g.open();
+      await until(async () => (await t.ls('/mnt')).includes('e'), 'e');
+      assert.equal(t.host('sub/x.txt'), 'box');
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('reads a file again when another is moved over it, as git moves index.lock over its index', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ index: 'old' });
+      const t = await setup(dir);
+      assert.equal((await t.stat('/mnt/index')).size, 3);
+      fs.writeFileSync(path.join(dir, 'index.lock'), 'new index');
+      fs.renameSync(path.join(dir, 'index.lock'), path.join(dir, 'index'));
+      // What the box hears: index.lock went (it never had it), index appeared where it has one.
+      tell([{ type: 'moved', relativePathComponents: ['index'], relativePathMovedFrom: ['index.lock'] }]);
+      await until(async () => (await t.stat('/mnt/index')).size === 9, 'the index moved there');
+      assert.equal(await t.read('/mnt/index'), 'new index');
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('lists all again where the browser cannot say what changed, and checks by the clock once it stops telling', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'sub/b.txt': 'b' });
+      const t = await setup(dir);
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt']);
+      // Not told: what the box has stands, however long.
+      fs.writeFileSync(path.join(dir, 'sub/c.txt'), 'c');
+      tick(t.ext.recheckMs * 10);
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt']);
+      // Too much to tell (the observer's records overflowed).
+      tell([{ type: 'unknown', relativePathComponents: [] }]);
+      await until(async () => (await t.ls('/mnt/sub')).length === 2, 'sub listed again');
+      // The observer fails: everything is listed again, and from then on checked by the clock.
+      fs.writeFileSync(path.join(dir, 'sub/d.txt'), 'd');
+      tell([{ type: 'errored', relativePathComponents: [] }]);
+      assert.equal(t.ext.watching, false);
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt', 'c.txt', 'd.txt']);
+      fs.writeFileSync(path.join(dir, 'sub/e.txt'), 'e');
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt', 'c.txt', 'd.txt']);
+      tick(t.ext.recheckMs);
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt', 'c.txt', 'd.txt', 'e.txt']);
     } finally {
       uninstall();
     }

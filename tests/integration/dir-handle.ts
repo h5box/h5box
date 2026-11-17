@@ -28,6 +28,8 @@ export interface FakeOptions {
   calls?: Map<string, number>;
   /** The changes the box makes to the disk, in order: "<call> <path>". */
   log?: string[];
+  /** Called once entries() has read the directory at `at`, before it gives what it read: the disk can change meanwhile. */
+  listed?: (at: string) => Promise<void> | void;
 }
 
 const dom = (name: string, message = name): DOMException => new DOMException(message, name);
@@ -188,7 +190,9 @@ class FakeDir implements DirHandleLike {
     count(this.o, 'entries');
     allowed(this.o, 'read');
     if (!fs.existsSync(this.at)) throw dom('NotFoundError');
-    for (const d of fs.readdirSync(this.at, { withFileTypes: true })) {
+    const read = fs.readdirSync(this.at, { withFileTypes: true });
+    await this.o.listed?.(this.at);
+    for (const d of read) {
       if (d.isSymbolicLink()) continue;
       const at = path.join(this.at, d.name);
       yield [d.name, d.isDirectory() ? new FakeDir(at, d.name, this.o) : new FakeFile(at, d.name, this.o)];
@@ -205,40 +209,87 @@ export function fakeDirHandle(root: string, options: FakeOptions = {}): DirHandl
   return new FakeDir(root, path.basename(root), options);
 }
 
+/** A record of FileSystemObserver's, as far as shared/dir-access.ts reads it. */
+export interface ObserverRecord {
+  type: string;
+  relativePathComponents: string[];
+  relativePathMovedFrom?: string[] | null;
+}
+
 /**
- * FileSystemObserver for these handles, over fs.watch(): set it as
- * globalThis.FileSystemObserver to have the box told what changes, as
- * Chromium tells it (shared/dir-access.ts). Returns what takes it away.
+ * FileSystemObserver for these handles: set as globalThis.FileSystemObserver,
+ * it tells the box what changes below the directory, as Chromium tells it
+ * (shared/dir-access.ts), from a non-recursive fs.watch() on each directory
+ * there. (Node's recursive fs.watch() on Linux stops telling of a file once
+ * another is moved over it, as git does with its index; Chromium does not.)
+ * `tell` hands the observers made meanwhile records of a test's own;
+ * `{ watch: false }` has them tell nothing else. `uninstall` takes the global
+ * away; the observers made stay until the box disconnects them.
  */
-export function installFakeObserver(): () => void {
-  interface Record {
-    type: string;
-    relativePathComponents: string[];
-  }
+export function installFakeObserver(options: { watch?: boolean } = {}): { tell(records: ObserverRecord[]): void; uninstall(): void } {
+  const observers = new Set<FakeObserver>();
   class FakeObserver {
-    private readonly cb: (records: Record[]) => void;
-    private readonly watchers: fs.FSWatcher[] = [];
-    constructor(cb: (records: Record[]) => void) {
+    private readonly cb: (records: ObserverRecord[]) => void;
+    private readonly watchers = new Map<string, fs.FSWatcher>();
+    private root = '';
+    constructor(cb: (records: ObserverRecord[]) => void) {
       this.cb = cb;
     }
-    async observe(handle: DirHandleLike, options: { recursive: boolean }): Promise<void> {
-      const root = (handle as FakeDir).at;
-      this.watchers.push(
-        fs.watch(root, { recursive: options.recursive }, (event, filename) => {
-          if (!filename) return this.cb([{ type: 'unknown', relativePathComponents: [] }]);
-          const type = event === 'change' ? 'modified' : fs.existsSync(path.join(root, filename)) ? 'appeared' : 'disappeared';
-          this.cb([{ type, relativePathComponents: filename.split(path.sep) }]);
-        }),
-      );
+    async observe(handle: DirHandleLike, opts: { recursive: boolean }): Promise<void> {
+      this.root = (handle as FakeDir).at;
+      observers.add(this);
+      if (options.watch !== false) this.watch(this.root, opts.recursive);
+    }
+    tell(records: ObserverRecord[]): void {
+      this.cb(records);
     }
     disconnect(): void {
-      for (const w of this.watchers.splice(0)) w.close();
+      observers.delete(this);
+      this.unwatch(this.root);
+    }
+    private components(at: string): string[] {
+      const rel = path.relative(this.root, at);
+      return rel === '' ? [] : rel.split(path.sep);
+    }
+    /** Watches directory `at` (and those below it, `recursive`), unless it is gone meanwhile. */
+    private watch(at: string, recursive: boolean): void {
+      if (this.watchers.has(at)) return;
+      try {
+        const w = fs.watch(at, (event, name) => {
+          // The directory itself went (or another is there now): its parent tells.
+          if (!fs.statSync(at, { throwIfNoEntry: false })?.isDirectory()) return this.unwatch(at);
+          if (!name) return this.cb([{ type: 'unknown', relativePathComponents: this.components(at) }]);
+          const p = path.join(at, name);
+          if (event === 'change') return this.cb([{ type: 'modified', relativePathComponents: this.components(p) }]);
+          const st = fs.lstatSync(p, { throwIfNoEntry: false });
+          if (!st?.isDirectory()) this.unwatch(p);
+          else if (recursive) this.watch(p, true);
+          this.cb([{ type: st ? 'appeared' : 'disappeared', relativePathComponents: this.components(p) }]);
+        });
+        w.on('error', () => this.unwatch(at));
+        this.watchers.set(at, w);
+        if (recursive) for (const d of fs.readdirSync(at, { withFileTypes: true })) if (d.isDirectory()) this.watch(path.join(at, d.name), true);
+      } catch {
+        this.unwatch(at);
+      }
+    }
+    private unwatch(at: string): void {
+      for (const [p, w] of this.watchers) {
+        if (p !== at && !p.startsWith(at + path.sep)) continue;
+        w.close();
+        this.watchers.delete(p);
+      }
     }
   }
   const g = globalThis as { FileSystemObserver?: unknown };
   const before = g.FileSystemObserver;
   g.FileSystemObserver = FakeObserver;
-  return () => {
-    g.FileSystemObserver = before;
+  return {
+    tell: (records) => {
+      for (const o of observers) o.tell(records);
+    },
+    uninstall: () => {
+      g.FileSystemObserver = before;
+    },
   };
 }

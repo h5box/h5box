@@ -547,8 +547,8 @@ export class ExtFs extends SuperBlock {
     if (dir.checked === -Infinity) throw new Restart(this.load(dir));
     // What the box is writing is the box's until it is written back.
     const file = node instanceof ExtFile && !node.handle?.busy?.() ? node : null;
-    const dirOld = dir.stale || checkClock.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
-    if (!dirOld && !file?.stale) return;
+    const dirOld = dir.stale || dir.checking !== null || checkClock.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
+    if (!dirOld && !file?.stale && !file?.checking) return;
     // While the box changes the storage, its own idea of it stands: it is checked once the changes are made.
     if (this.changing > 0) return;
     throw new Restart(dirOld ? this.recheck(dir) : this.recheckFile(file!));
@@ -560,9 +560,13 @@ export class ExtFs extends SuperBlock {
       // Where it is now is where the storage has it once what is queued before this is done.
       const path = dir.path();
       dir.loading = this.run(() => this.driver.list(path)).then(
-        (entries) => this.fill(dir, entries),
+        (entries) => {
+          this.fill(dir, entries);
+          this.heardLater(dir);
+        },
         (err) => {
           dir.loading = null;
+          dir.later = null;
           throw storageError(err);
         },
       );
@@ -587,11 +591,15 @@ export class ExtFs extends SuperBlock {
   private recheck(dir: ExtDir): Promise<void> {
     if (!dir.checking) {
       const epoch = this.epoch;
+      // What the storage said is taken in by this listing, unless the box changes the storage meanwhile.
+      const told = dir.stale;
+      dir.stale = false;
       dir.checking = this.driver
         .list(dir.path())
         .then(
           (entries) => {
             if (this.epoch === epoch && this.changing === 0) this.merge(dir, entries);
+            else if (told) dir.stale = true;
           },
           (err) => {
             // Gone: the directory above lists it no more.
@@ -601,8 +609,9 @@ export class ExtFs extends SuperBlock {
         )
         .finally(() => {
           dir.checked = checkClock.now();
-          dir.stale = false;
           dir.checking = null;
+          this.heardLater(dir);
+          if (dir.stale) this.lookSoon();
         });
     }
     return dir.checking;
@@ -612,18 +621,21 @@ export class ExtFs extends SuperBlock {
   private recheckFile(file: ExtFile): Promise<void> {
     if (!file.checking) {
       const epoch = this.epoch;
+      file.stale = false;
       file.checking = this.driver.stat!(file.path())
         .then(
           (e) => {
-            if (this.epoch !== epoch || this.changing > 0 || !file.parent) return;
+            if (!file.parent) return;
+            // The box changed the storage meanwhile: asked again once it is done.
+            if (this.epoch !== epoch || this.changing > 0) return void (file.stale = true);
             if (!e || e.dir) file.parent.stale = true;
             else this.update(file, e);
           },
           (err) => this.log(`reading ${file.name}: ${storageError(err).message}`),
         )
         .finally(() => {
-          file.stale = false;
           file.checking = null;
+          if (file.stale) this.lookSoon();
         });
     }
     return file.checking;
@@ -681,7 +693,13 @@ export class ExtFs extends SuperBlock {
           if (!(next instanceof ExtDir)) break;
           dir = next;
         }
-        if (i < c.path.length - 1 || dir.checked === -Infinity) continue;
+        if (i < c.path.length - 1) continue;
+        // Being read: the list may be from before the change or after it, so the news waits for it (heardLater()).
+        if (dir.checking || (dir.loading && dir.checked === -Infinity)) {
+          (dir.later ??= []).push(c);
+          continue;
+        }
+        if (dir.checked === -Infinity) continue;
         const node = dir.entry(c.path[c.path.length - 1]);
         if (node instanceof MemDir) continue;
         // Something real where the overlay has a link: the storage wins (merge()).
@@ -689,13 +707,21 @@ export class ExtFs extends SuperBlock {
           dir.stale = true;
           continue;
         }
-        // The box's own changes come back too: those it knows of already are no news.
-        if (c.type === 'modified') {
+        // The box's own changes come back too: those it knows of already are no news. A file that
+        // appears where the box has one may be another moved over it (git's index.lock): asked again.
+        if (c.type === 'modified' || (c.type === 'appeared' && node instanceof ExtFile)) {
           if (node instanceof ExtFile && !node.handle?.busy?.()) node.stale = true;
         } else if ((c.type === 'appeared') !== !!node) dir.stale = true;
       }
     }
     this.lookSoon();
+  }
+
+  /** Takes in the news of `dir` that came while it was read, against what the box has of it now. */
+  private heardLater(dir: ExtDir): void {
+    const later = dir.later;
+    dir.later = null;
+    if (later) this.heard(later);
   }
 
   /** Looks at what the storage said changed, so that inotify tells the box's programs. */
@@ -885,6 +911,8 @@ export class ExtDir extends Inode {
   stale = false;
   loading: Promise<void> | null = null;
   checking: Promise<void> | null = null;
+  /** shared: what the storage said of the entries while the directory was read (ExtFs.heardLater). */
+  later: ExtChange[] | null = null;
 
   constructor(sb: ExtFs, parent: ExtDir | null, name: string) {
     super(sb, S_IFDIR | DIR_MODE);

@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 
@@ -102,7 +102,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     const dir = temp();
     writeFileSync(join(dir, 'a.txt'), 'one\n');
     await mount(t.kernel, '/mnt/plain', { type: 'directory', handle: fakeDirHandle(dir) });
-    const uninstall = installFakeObserver();
+    const { uninstall } = installFakeObserver();
     try {
       await mount(t.kernel, '/mnt/told', { type: 'directory', handle: fakeDirHandle(dir) });
     } finally {
@@ -418,20 +418,25 @@ describe('a git repository on such a mount: execute bits and links from the inde
   it('reads the index again when it changes outside: at once where the browser tells, or when asked', async () => {
     await box.unmount('/mnt/repo');
     host('checkout', '-q', '--', 'new.sh', 'newlink');
-    const uninstall = installFakeObserver();
+    const { uninstall } = installFakeObserver();
     try {
       await box.mount('/mnt/repo', { type: 'directory', handle: fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle });
     } finally {
       uninstall();
     }
     assert.equal(await sh('git status --porcelain'), '');
+    // A new index put in place of the old one, as git writes it (index.lock moved over it), before the switch too:
+    // what changes after that is told all the same.
+    cpSync(join(dir, '.git/index'), join(dir, '.git/index.lock'));
+    renameSync(join(dir, '.git/index.lock'), join(dir, '.git/index'));
     // The user switches branches on this machine: the index, files and links change there.
     host('checkout', '-q', 'other');
-    // (Told, then checked, then the index read with the box's git: well under a second, but give a loaded machine room.)
+    // (Told, then checked, then the index read with the box's git: well under a second, but give a loaded machine room.
+    // Meanwhile a look can fail: a link ls listed can be gone from the overlay by the time it looks at it.)
     let status = '';
     for (let i = 0; i < 200; i++) {
       await sleep(50);
-      status = await sh('git status --porcelain; ls');
+      status = (await box.exec('git status --porcelain; ls', { cwd: '/mnt/repo', env })).stdout;
       if (status === 'docs\nlink-dir\nlink-new\nrun.sh\ntarget.txt\n') break;
     }
     assert.equal(status, 'docs\nlink-dir\nlink-new\nrun.sh\ntarget.txt\n');

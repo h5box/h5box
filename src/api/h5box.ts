@@ -423,9 +423,10 @@ export class H5Box {
 
   /** A box in a frame on another origin (BootOptions.frame). */
   private readonly framed: boolean;
-  /** Directory mounts with a git repository whose index the overlay follows (readGitIndex), and their pending re-reads. */
+  /** Directory mounts with a git repository whose index the overlay follows (readGitIndex), their pending re-reads, and those under way. */
   private readonly gitMounts = new Set<string>();
   private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly gitReading = new Map<string, Promise<void>>();
 
   private readonly starter: BoxStarter | null;
 
@@ -491,7 +492,15 @@ export class H5Box {
           mount,
           setTimeout(() => {
             this.gitRereads.delete(mount);
-            void this.readGitIndex(mount).catch(() => {});
+            // One at a time; unmount() waits for it (the box's git runs in the mount).
+            const reading: Promise<void> = (this.gitReading.get(mount) ?? Promise.resolve())
+              .then(async () => {
+                if (this.gitMounts.has(mount)) await this.readGitIndex(mount).catch(() => {});
+              })
+              .finally(() => {
+                if (this.gitReading.get(mount) === reading) this.gitReading.delete(mount);
+              });
+            this.gitReading.set(mount, reading);
           }, 100),
         );
         break;
@@ -826,10 +835,17 @@ export class H5Box {
 
   /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */
   async unmount(path: string): Promise<void> {
-    await this.link.call('unmount', path);
-    this.gitMounts.delete(path);
+    // The index is followed no more, and a re-read under way ends first: its git would hold the mount.
+    const followed = this.gitMounts.delete(path);
     clearTimeout(this.gitRereads.get(path));
     this.gitRereads.delete(path);
+    await this.gitReading.get(path);
+    try {
+      await this.link.call('unmount', path);
+    } catch (err) {
+      if (followed) this.gitMounts.add(path);
+      throw err;
+    }
   }
 
   /**
