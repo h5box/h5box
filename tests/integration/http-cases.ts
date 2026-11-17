@@ -93,6 +93,13 @@ tlsproxy ca ${NET_DIR}/ca box.test
 cp ${NET_DIR}/ca/ca.crt ${NET_DIR}/ca.crt
 httpd -f -p 18080 -h ${NET_DIR}/www </dev/null >/dev/null 2>&1 &
 echo $! > ${NET_DIR}/httpd.pid
+# httpd first: tlsproxy hands plain-HTTP connections to it, and the demo page asks for a preview of a
+# port the moment it listens (a preview of 18443 before httpd answers is a 502 in the browser's console).
+i=0
+until curl -s -o /dev/null ${t.http}/; do
+  i=$((i + 1)); [ $i -lt 100 ] || { echo 'httpd does not answer'; exit 1; }
+  sleep 0.1
+done
 tlsproxy serve ${NET_DIR}/ca 18443 127.0.0.1:18080 </dev/null >${NET_DIR}/tlsproxy.log 2>&1 &
 echo $! > ${NET_DIR}/tlsproxy.pid
 i=0

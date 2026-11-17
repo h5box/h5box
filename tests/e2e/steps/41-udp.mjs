@@ -84,6 +84,9 @@ export default async function ({ page, step, assert, root, url, requested }) {
       gateway = null;
     });
     await step('outbound UDP: a gateway with UDP off refuses datagrams (EPERM)', async () => {
+      // What the step before left behind if it failed: a process runs one gateway configuration at a time.
+      await stopBox();
+      await gateway?.close();
       gateway = await start({});
       await bootBox(gateway.url);
       const before = received;

@@ -53,13 +53,20 @@ const browser = await playwright[browserName].launch();
 console.log(`${browserName} ${browser.version()}`);
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const consoleErrors = [];
+/** The step each of consoleErrors came during or after: what to look at when one is unexpected. */
+const consoleSteps = [];
+let lastStep = 'before the first step';
+const consoleError = (text) => {
+  consoleErrors.push(text);
+  consoleSteps.push(lastStep);
+};
 page.on('console', (msg) => {
   // A resource that failed to load: the message has no address, its location does.
   const where = /^Failed to load resource/.test(msg.text()) && msg.location().url;
-  if (msg.type() === 'error') consoleErrors.push(where ? `${msg.text()} [${where}]` : msg.text());
+  if (msg.type() === 'error') consoleError(where ? `${msg.text()} [${where}]` : msg.text());
   if (process.env.VERBOSE) console.log(`[browser ${msg.type()}] ${msg.text()}`);
 });
-page.on('pageerror', (err) => consoleErrors.push(String(err)));
+page.on('pageerror', (err) => consoleError(String(err)));
 // Every load of the page (the first visit and each reload) boots a box. (Firefox
 // also reports the load of the new page's initial about:blank.)
 let pageLoads = 0;
@@ -85,6 +92,7 @@ async function step(name, fn, { always = false } = {}) {
   const t0 = Date.now();
   let timer;
   inStep++;
+  lastStep = `during "${name}"`;
   try {
     // page.evaluate() has no timeout of its own: a step that hangs fails instead of stopping the run.
     const timeout = new Promise((_, reject) => {
@@ -98,6 +106,7 @@ async function step(name, fn, { always = false } = {}) {
   } finally {
     clearTimeout(timer);
     inStep--;
+    lastStep = `after "${name}"`;
     betweenSteps = Date.now();
   }
 }
@@ -830,7 +839,7 @@ try {
       // streams step cancels bodies the service worker streams, which Firefox
       // reports as an error of the service worker (docs/architecture.md, 浏览器差异).
       const expected = browserName === 'firefox' ? /status of 404|A ServiceWorker intercepted the request and encountered an unexpected error/ : /status of 404/;
-      const unexpected = consoleErrors.filter((e) => !expected.test(e));
+      const unexpected = consoleErrors.map((e, i) => (expected.test(e) ? null : `${e} (${consoleSteps[i]})`)).filter((e) => e !== null);
       assert.deepEqual(unexpected, []);
     },
     { always: true },
@@ -849,7 +858,7 @@ try {
   const count = (word) => results.filter((r) => r.startsWith(word)).length;
   if (failed) console.log(`--- failed steps ---\n${results.filter((r) => r.startsWith('FAIL')).join('\n')}`);
   console.log(`${browserName} ${browser.version()}: ${count('ok')} passed, ${count('FAIL')} failed, ${count('skip')} skipped`);
-  if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.join('\n'));
+  if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.map((e, i) => `${e} (${consoleSteps[i]})`).join('\n'));
   // A browser that is stuck may not close either.
   await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10000))]);
   server.close();
