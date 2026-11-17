@@ -138,7 +138,7 @@ export function needsPreflight(method: string, headers: [string, string][]): boo
 // --- hosts ------------------------------------------------------------------------------------
 
 export { anyHostMatches, hostMatches } from '../../shared/hosts.ts';
-import { hostMatches } from '../../shared/hosts.ts';
+import { closestPattern, hostMatches, patternsOverlap } from '../../shared/hosts.ts';
 
 /** A request through a CORS proxy: "{url}" in the template is replaced by the encoded URL, else the URL is appended. */
 export function proxied(template: string, url: string): string {
@@ -213,4 +213,55 @@ export function withInjection<R>(
     for (const [name, value] of Object.entries(add)) headers.set(name, value);
     return fetch(url, { ...init, headers, redirect: 'manual' });
   };
+}
+
+// --- requests made by the embedder's own code ------------------------------------------------
+
+/** Makes a request outside the box instead of fetch() (a Request in, a Response out). */
+export type FetchHandler = (request: Request) => Promise<Response>;
+
+/**
+ * One handler for every request, or one per host ("api.example.com",
+ * "*.example.com"; the name itself before a pattern, a longer pattern before
+ * a shorter): the other hosts' requests go to fetch() as usual.
+ */
+export type FetchHandlers = FetchHandler | Record<string, FetchHandler>;
+
+/** The handler of `handlers` for `url`'s host, if any. */
+export function handlerFor(handlers: FetchHandlers | undefined, url: string): FetchHandler | undefined {
+  if (!handlers || typeof handlers === 'function') return handlers;
+  const pattern = closestPattern(Object.keys(handlers), new URL(url).hostname);
+  return pattern === undefined ? undefined : handlers[pattern];
+}
+
+/** A fetch() that hands the requests `handlers` are for to them, as they are (their Response is the answer). */
+export function withHandlers<R>(
+  fetch: (url: string, init: RequestInit) => Promise<R>,
+  handlers: FetchHandlers | undefined,
+): (url: string, init: RequestInit) => Promise<R | Response> {
+  if (!handlers) return fetch;
+  return (url, init) => {
+    const handler = handlerFor(handlers, url);
+    return handler ? handler(new Request(url, init)) : fetch(url, init);
+  };
+}
+
+/** Of `hosts`, those the allowlist does not have (a pattern only where it is listed itself, or "*"). */
+function outsideAllow(hosts: readonly string[], allow: readonly string[]): string[] {
+  return hosts.filter((h) => !allow.some((a) => a === '*' || a.toLowerCase() === h.toLowerCase() || (!h.startsWith('*') && hostMatches(a, h))));
+}
+
+/**
+ * The hosts the embedder takes requests for make sense together, else a
+ * TypeError (boot() fails): those given headers (`injected`) or a handler
+ * (`handled`) must be in the allowlist (one that can never be reached is a
+ * mistake), and no host may have both (the handler can add headers itself).
+ */
+export function checkEmbedderHosts({ allow, injected = [], handled = [] }: { allow?: readonly string[]; injected?: readonly string[]; handled?: readonly string[] }): void {
+  const headers = allow ? outsideAllow(injected, allow) : [];
+  if (headers.length) throw new TypeError(`fetch network: headers are added for ${headers.join(', ')}, which the allowlist does not have`);
+  const handlers = allow ? outsideAllow(handled, allow) : [];
+  if (handlers.length) throw new TypeError(`fetch network: a handler is given for ${handlers.join(', ')}, which the allowlist does not have`);
+  const both = handled.flatMap((h) => injected.filter((i) => patternsOverlap(h, i)).map((i) => (h.toLowerCase() === i.toLowerCase() ? h : `${h} (handler) and ${i} (inject)`)));
+  if (both.length) throw new TypeError(`fetch network: ${both.join(', ')}: a host has either headers added (inject) or a handler, not both; the handler can add the headers itself`);
 }

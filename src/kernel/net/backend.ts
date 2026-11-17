@@ -107,8 +107,12 @@ export interface NetRecord {
   status?: number;
   /** Response body bytes handed to the program. */
   bytes?: number;
-  /** direct: fetch(); proxy: the CORS proxy; injected: made by the page with headers added; gateway: Wisp; refused: the allowlist said no; failed: the browser refused or could not. */
-  route: 'direct' | 'proxy' | 'injected' | 'gateway' | 'refused' | 'failed';
+  /**
+   * direct: fetch() (and every WebSocket); proxy: the CORS proxy; injected: made by the page with headers
+   * added; handler: made by the embedder's handler; gateway: Wisp; refused: the allowlist said no;
+   * failed: the browser refused or could not.
+   */
+  route: 'direct' | 'proxy' | 'injected' | 'handler' | 'gateway' | 'refused' | 'failed';
   ms?: number;
   /** The program left before the end, or the response broke off. */
   cut?: boolean;

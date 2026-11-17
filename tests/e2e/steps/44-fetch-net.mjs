@@ -126,10 +126,10 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.deepEqual(await run('node /tmp/ws.mjs'), { code: 0, out: 'hello websocket /chat | echo ping\n' });
     });
 
-    await step('fetch network: headers the page adds never enter the box; a handler; an allowlist', async () => {
+    await step('fetch network: headers the page adds never enter the box; a handler for every host, and one by host; an allowlist', async () => {
       const secret = `sk-e2e-${Math.random().toString(36).slice(2)}`;
       const r = await p.evaluate(
-        async ([secret, securePort, closedPort]) => {
+        async ([secret, securePort, closedPort, openPort]) => {
           const rootfs = new URL('rootfs.h5img', location.href).href;
           const records = [];
           const box = await window.boot({
@@ -155,22 +155,56 @@ export default async function ({ page, step, assert, root, url, requested }) {
           const refused = await run('curl -sS http://example.org/ 2>&1; echo "exit=$?"');
           await box.shutdown();
           // A handler of the page's own answers every request.
+          const heard = [];
+          const onRequest = (r) => heard.push(`${r.kind} ${r.host} ${r.method ?? '-'} ${r.status ?? '-'} ${r.route}`);
           const own = await window.boot({
             rootfs,
-            network: { fetch: { handler: async (req) => new Response(`handled ${req.method} ${new URL(req.url).pathname} ${req.headers.get('accept')}\n`) } },
+            network: { fetch: { handler: async (req) => new Response(`handled ${req.method} ${new URL(req.url).pathname} ${req.headers.get('accept')}\n`) }, onRequest },
           });
           let out = '';
           await own.run('/usr/bin/curl', ['-sS', `http://10.0.2.2:${closedPort}/any`], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
           await own.shutdown();
-          return { echo, look, refused, handled: out, records };
+          // A handler for one host, which adds a header of its own (the box never sees it); the other hosts as before.
+          const byHost = await window.boot({
+            rootfs,
+            network: {
+              fetch: {
+                handler: {
+                  'api.test': async (req) => {
+                    const res = await fetch(`https://127.0.0.1:${securePort}/echo`, { method: req.method, headers: { 'X-Api-Key': 'added by the page' }, body: await req.text() });
+                    return new Response(await res.text());
+                  },
+                },
+              },
+              onRequest,
+            },
+          });
+          let table = '';
+          await byHost.run('/bin/sh', ['-c', `curl -sS -d hi https://api.test/v1 && curl -sS http://10.0.2.2:${openPort}/hello`], { onStdout: (d) => (table += new TextDecoder().decode(d)) });
+          await byHost.shutdown();
+          // A host both given headers and a handler, a handler's host the allowlist does not have: boot() fails.
+          const fails = (network) => window.boot({ rootfs, network }).then(() => 'booted', (err) => `${err.name}: ${err.message}`);
+          const bad = [
+            await fails({ fetch: { handler: { 'api.test': fetch }, inject: { '*.test': { 'X-Api-Key': 'k' } } } }),
+            await fails({ fetch: { handler: { 'api.test': fetch } }, allow: ['127.0.0.1'] }),
+          ];
+          return { echo, look, refused, handled: out, table, records, heard, bad };
         },
-        [secret, port(secure), port(closed)],
+        [secret, port(secure), port(closed), port(open)],
       );
       assert.equal(r.echo.code, 0, r.echo.out);
       assert.equal(JSON.parse(r.echo.out).key, secret);
       assert.equal(r.look.out, '0\n');
       assert.match(r.refused.out, /Failed to connect to example\.org[^]*exit=7\n$/);
       assert.equal(r.handled, 'handled GET /any */*\n');
+      const [echoed, rest] = r.table.split('\n');
+      const { ua: _, ...asked } = JSON.parse(echoed);
+      assert.deepEqual(asked, { method: 'POST', body: 'hi', origin, key: 'added by the page' });
+      assert.equal(rest, 'hello through fetch');
+      // Every request a handler made is on the record as the handler's; the rest as before.
+      assert.deepEqual(r.heard, ['http 127.0.0.1 GET 200 handler', 'http api.test POST 200 handler', 'http 127.0.0.1 GET 200 direct'], r.heard.join('\n'));
+      assert.match(r.bad[0], /^TypeError: [^]*api\.test \(handler\) and \*\.test \(inject\)/);
+      assert.match(r.bad[1], /^TypeError: [^]*a handler is given for api\.test, which the allowlist does not have/);
       // What became of each request, heard on the page (the kernel's records, NetStack.onRecord).
       assert.ok(r.records.includes('http 127.0.0.1 GET 200 injected'), r.records.join('\n'));
       assert.ok(r.records.includes('connect example.org - - refused'), r.records.join('\n'));

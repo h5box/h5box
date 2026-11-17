@@ -124,10 +124,13 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
 
 let service: KernelService | null = null;
 
-/** The kernel's way out (BootMessage.network): requests the page must make go to it (`page`, `injected`). */
+/** The kernel's way out (BootMessage.network): requests the page must make go to it (`page`, `injected`, `handled`). */
 function network(n: BootMessage['network'], page: PageFetch) {
   const fetch = n?.fetch;
-  const viaPage = (url: string): boolean => !!fetch?.page || (!!fetch?.injected && anyHostMatches(fetch.injected, new URL(url).hostname));
+  const viaPage = (url: string): boolean => {
+    const host = new URL(url).hostname;
+    return !!fetch?.page || [fetch?.injected, fetch?.handled].some((hosts) => !!hosts && anyHostMatches(hosts, host));
+  };
   return outboundBackend(
     n?.wisp ? new WispBackend({ url: n.wisp }) : null,
     fetch ? { ...fetch, fetch: (url, init) => (viaPage(url) ? page.fetch(url, init) : self.fetch(url, init)) } : null,

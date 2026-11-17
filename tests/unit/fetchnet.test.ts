@@ -10,6 +10,8 @@ import { CertAuthority } from '../../src/kernel/net/certs.ts';
 import { FetchBackend, type FetchFunction, type FetchNetOptions, type WebSocketLike } from '../../src/kernel/net/fetch.ts';
 import { RequestParser, chunk, responseHead, textResponse, type Parsed } from '../../src/kernel/net/fetch-http.ts';
 import {
+  checkEmbedderHosts,
+  handlerFor,
   hostMatches,
   injectionFor,
   needsPreflight,
@@ -19,8 +21,10 @@ import {
   requestRule,
   responseHeaders,
   unproxied,
+  withHandlers,
   withInjection,
 } from '../../src/kernel/net/fetch-rules.ts';
+import { closestPattern, patternsOverlap } from '../../src/shared/hosts.ts';
 import { AllowedBackend, RouteBackend, outboundBackend } from '../../src/kernel/net/route.ts';
 import { fetchSources, framePolicy } from '../../src/frame/protocol.ts';
 import { OP_BINARY, OP_TEXT, encodeFrame, parseClientFrame } from '../../src/shared/wsframe.ts';
@@ -180,6 +184,43 @@ describe('fetch network: header rules', () => {
     assert.equal(seen[0].redirect, 'manual');
     assert.equal(new Headers(seen[1].headers).get('authorization'), null);
     assert.equal(seen[1].redirect, 'follow');
+  });
+
+  it('picks the handler for a host: its name before a pattern, a longer pattern before a shorter', async () => {
+    const patterns = ['*', '*.example.com', '*.corp.example.com', 'api.corp.example.com'];
+    assert.equal(closestPattern(patterns, 'API.corp.example.com'), 'api.corp.example.com');
+    assert.equal(closestPattern(patterns, 'git.corp.example.com'), '*.corp.example.com');
+    assert.equal(closestPattern(patterns, 'www.example.com'), '*.example.com');
+    assert.equal(closestPattern(patterns, 'example.com'), '*');
+    assert.equal(closestPattern(['*.example.com'], 'example.com'), undefined);
+    // The order the table is written in does not matter.
+    assert.equal(closestPattern([...patterns].reverse(), 'git.corp.example.com'), '*.corp.example.com');
+
+    const answered: string[] = [];
+    const handler = (name: string) => async (req: Request) => (answered.push(`${name} ${req.method} ${req.url} ${req.headers.get('accept')}`), new Response(name));
+    const table = { '*.corp.example': handler('corp'), 'api.corp.example': handler('api') };
+    assert.equal(handlerFor(table, 'https://x.corp.example/'), table['*.corp.example']);
+    assert.equal(handlerFor(table, 'https://elsewhere.test/'), undefined);
+    const all = handler('all');
+    assert.equal(handlerFor(all, 'https://elsewhere.test/'), all, 'one function takes every request');
+    assert.equal(handlerFor(undefined, 'https://elsewhere.test/'), undefined);
+    const fetched: string[] = [];
+    const f = withHandlers(async (url: string) => (fetched.push(url), null), table);
+    const init = { method: 'POST', headers: [['Accept', 'text/plain']] as [string, string][], body: 'x' };
+    assert.equal(await (await f('https://api.corp.example/v1', init) as Response).text(), 'api');
+    assert.equal(await (await f('https://git.corp.example/r', init) as Response).text(), 'corp');
+    assert.equal(await f('https://elsewhere.test/', init), null);
+    assert.deepEqual(answered, ['api POST https://api.corp.example/v1 text/plain', 'corp POST https://git.corp.example/r text/plain']);
+    assert.deepEqual(fetched, ['https://elsewhere.test/']);
+
+    assert.ok(patternsOverlap('api.example.com', 'API.example.com'));
+    assert.ok(patternsOverlap('*.example.com', 'api.example.com'));
+    assert.ok(patternsOverlap('api.example.com', '*.example.com'));
+    assert.ok(patternsOverlap('*.example.com', '*.corp.example.com'));
+    assert.ok(patternsOverlap('*', 'example.com'));
+    assert.ok(!patternsOverlap('*.example.com', 'example.com'));
+    assert.ok(!patternsOverlap('*.a.test', '*.b.test'));
+    assert.ok(!patternsOverlap('a.test', 'b.test'));
   });
 });
 
@@ -368,10 +409,15 @@ describe('fetch network: the bridge', () => {
     const net = new FetchBackend({ allow: ['example.test'] });
     await assert.rejects(net.connect('other.test', 80, new FakeSink(), 1024), { code: 'EPERM' });
 
-    const opaque = await bridge(async () => respond('', { status: 200, type: 'opaqueredirect' }));
+    const opaque = await bridge(async () => respond('', { status: 200, type: 'opaqueredirect' }), { injected: ['example.test'] });
     opaque.conn.write(enc('GET / HTTP/1.1\r\n\r\n'));
     await opaque.sink.until(() => opaque.sink.closed !== undefined);
-    assert.match(opaque.sink.text(), /403 Forbidden[^]*redirects are not followed/);
+    assert.match(opaque.sink.text(), /403 Forbidden[^]*redirects are not followed for a host whose requests get headers added/);
+    // Other code of the embedder's (a handler, Node's network.fetch.fetch) that asked fetch() not to follow.
+    const manual = await bridge(async () => respond('', { status: 200, type: 'opaqueredirect' }));
+    manual.conn.write(enc('GET / HTTP/1.1\r\n\r\n'));
+    await manual.sink.until(() => manual.sink.closed !== undefined);
+    assert.match(manual.sink.text(), /403 Forbidden[^]*answered with fetch\(\)'s opaque redirect \(redirect: 'manual'\), which shows no target/);
   });
 
   it('goes through the proxy when the browser refuses, and remembers it', async () => {
@@ -422,6 +468,26 @@ describe('fetch network: the bridge', () => {
     again.write(enc('GET /again HTTP/1.1\r\n\r\n'));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(never, ['http://example.test/', 'http://example.test/again']);
+
+    // Nor do hosts the embedder's handler takes; with one handler for every host, the proxy is still there.
+    const handled: string[] = [];
+    const own = await bridge(async (url) => {
+      handled.push(url);
+      throw new TypeError('Failed to fetch');
+    }, { proxy: 'https://proxy.test/', handled: ['*.test'] });
+    own.conn.write(enc('GET / HTTP/1.1\r\n\r\n'));
+    await own.sink.until(() => own.sink.closed !== undefined);
+    assert.deepEqual(handled, ['http://example.test/']);
+    assert.match(own.sink.text(), /\r\n\r\nh5box fetch network: GET http:\/\/example\.test\/ failed in the embedder's handler for example\.test: Failed to fetch\n$/);
+    const all: string[] = [];
+    const page = await bridge(async (url) => {
+      all.push(url);
+      if (!url.startsWith('https://proxy.test/')) throw new TypeError('Failed to fetch');
+      return respond('via proxy');
+    }, { proxy: 'https://proxy.test/', page: true });
+    page.conn.write(enc('GET / HTTP/1.1\r\n\r\n'));
+    await page.sink.until(() => page.sink.text().includes('via proxy'));
+    assert.deepEqual(all, ['http://example.test/', 'https://proxy.test/http://example.test/']);
   });
 
   it('asks a secure page\'s plain HTTP over HTTPS, and says so when that fails', async () => {
@@ -493,12 +559,16 @@ describe('fetch network: the bridge', () => {
         setTimeout(() => this.onclose?.({ code, reason }), 1);
       }
     }
-    const { sink, conn } = await bridge(async () => respond(''), { webSocket: (url) => new FakeWebSocket(url) }, 'ws.test', 443);
+    // A host with headers added: the WebSocket is opened as for any other, without them.
+    const { net, sink, conn } = await bridge(async () => respond(''), { webSocket: (url) => new FakeWebSocket(url), injected: ['ws.test'] }, 'ws.test', 443);
+    const records: NetRecord[] = [];
+    net.attach({ record: (r: NetRecord) => records.push(r), log: () => {} } as unknown as BackendKernel);
     conn.write(enc('GET /chat HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat, superchat\r\n\r\n'));
     await sink.until(() => sink.text().includes('\r\n\r\n'));
     assert.match(sink.text(), /^HTTP\/1\.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n$/);
     const ws = socket as unknown as FakeWebSocket;
     assert.equal(ws.url, 'ws://ws.test:443/chat');
+    assert.deepEqual(records.map((r) => [r.kind, r.status, r.route]), [['websocket', 101, 'direct']]);
     const start = sink.text().length;
     // A fragmented text message, then a ping.
     const part1 = encodeFrame(OP_TEXT, enc('hel'), true);
@@ -582,6 +652,18 @@ describe('fetch network: the allowlist on both ways', () => {
     assert.ok(outboundBackend(null, { injected: ['api.example.com'] }, { allow: ['*.example.com'] }));
     assert.ok(outboundBackend(null, { injected: ['*.example.com'] }, { allow: ['*.example.com'] }));
   });
+
+  it('refuses a handler for a host the list does not have, and a host with both a handler and headers added', () => {
+    assert.throws(() => outboundBackend(null, { handled: ['api.example.com'] }, { allow: ['ok.test'] }), /a handler is given for api\.example\.com, which the allowlist does not have/);
+    assert.throws(() => outboundBackend(null, { handled: ['*.example.com'] }, { allow: ['api.example.com'] }), /a handler is given for \*\.example\.com/);
+    assert.ok(outboundBackend(null, { handled: ['api.example.com'], injected: ['other.test'] }, { allow: ['*.example.com', 'other.test'] }));
+    const both = /a host has either headers added \(inject\) or a handler, not both; the handler can add the headers itself/;
+    assert.throws(() => checkEmbedderHosts({ injected: ['api.example.com'], handled: ['API.example.com'] }), (err: Error) => err instanceof TypeError && both.test(err.message) && err.message.includes('API.example.com:'));
+    assert.throws(() => checkEmbedderHosts({ injected: ['*.example.com'], handled: ['api.example.com'] }), /api\.example\.com \(handler\) and \*\.example\.com \(inject\)/);
+    assert.throws(() => checkEmbedderHosts({ injected: ['*.corp.example.com'], handled: ['*.example.com'] }), both);
+    assert.throws(() => new FetchBackend({ injected: ['api.example.com'], handled: ['*'] }), both);
+    checkEmbedderHosts({ injected: ['api.example.com'], handled: ['example.com', '*.other.test'] });
+  });
 });
 
 describe('fetch network: what became of each request', () => {
@@ -592,9 +674,11 @@ describe('fetch network: what became of each request', () => {
       if (url.startsWith('https://proxy.test/')) return respond('via proxy');
       if (url.includes('/old')) return respond('', { url: url.replace('/old', '/new'), redirected: true });
       if (url.includes('api.test')) return respond('secret answer');
+      if (url.includes('/manual')) return { status: 0, statusText: '', headers: new Headers(), body: null, url: '', redirected: false, type: 'opaqueredirect' };
+      if (url.includes('own.test')) return respond('handled');
       return respond('twelve bytes');
     };
-    const net = new FetchBackend({ fetch, proxy: 'https://proxy.test/?u={url}', injected: ['api.test'], allow: ['example.test', 'api.test', 'gh.test'] });
+    const net = new FetchBackend({ fetch, proxy: 'https://proxy.test/?u={url}', injected: ['api.test'], handled: ['own.test'], allow: ['example.test', 'api.test', 'gh.test', 'own.test'] });
     // The kernel's side (BackendKernel.record → NetStack.onRecord) is all a backend sees of listeners.
     net.attach({ record: (r: NetRecord) => records.push(r), log: () => {} } as unknown as BackendKernel);
     const go = async (host: string, request: string) => {
@@ -612,6 +696,9 @@ describe('fetch network: what became of each request', () => {
     await go('gh.test', 'GET /cors-via HTTP/1.1\r\n\r\n');
     await go('api.test', 'POST /v1 HTTP/1.1\r\nContent-Length: 0\r\n\r\n');
     await go('example.test', 'GET /old HTTP/1.1\r\n\r\n');
+    await go('own.test', 'GET /h HTTP/1.1\r\n\r\n');
+    // A handler that asked fetch() not to follow, and answered with what it got: nothing for the box to follow.
+    await go('own.test', 'GET /manual HTTP/1.1\r\n\r\n');
     await assert.rejects(net.connect('other.test', 443, new FakeSink(), 1024), { code: 'EPERM' });
     const brief = records.map((r) => [r.kind, r.host, r.method, r.status, r.bytes, r.route]);
     assert.deepEqual(brief, [
@@ -620,9 +707,24 @@ describe('fetch network: what became of each request', () => {
       ['http', 'gh.test', 'GET', 200, 9, 'proxy'],
       ['http', 'api.test', 'POST', 200, 13, 'injected'],
       ['http', 'example.test', 'GET', 302, 0, 'direct'],
+      ['http', 'own.test', 'GET', 200, 7, 'handler'],
+      ['http', 'own.test', 'GET', 403, 0, 'failed'],
       ['connect', 'other.test', undefined, undefined, undefined, 'refused'],
     ]);
     assert.equal(records[0].url, 'http://example.test/a');
     assert.ok(records.every((r) => typeof r.time === 'number'));
+
+    // One handler for every host: each request is the handler's.
+    const all = new FetchBackend({ fetch, page: true });
+    const heard: string[] = [];
+    all.attach({ record: (r: NetRecord) => heard.push(`${r.host} ${r.status} ${r.route}`), log: () => {} } as unknown as BackendKernel);
+    const sink = new FakeSink();
+    const conn = await all.connect('example.test', 80, sink, 64 * 1024);
+    sink.conn = conn;
+    conn.write(enc('GET /a HTTP/1.1\r\n\r\nGET /manual HTTP/1.1\r\n\r\n'));
+    await sink.until(() => sink.closed !== undefined);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.match(sink.text(), /\/manual redirects, and the embedder's code answered with fetch\(\)'s opaque redirect/);
+    assert.deepEqual(heard, ['example.test 200 handler', 'example.test 403 failed']);
   });
 });

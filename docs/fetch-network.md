@@ -174,6 +174,7 @@ boot({ network: { fetch: true } })                       // 只用 fetch
 boot({ network: { fetch: { proxy: 'https://cors.example/?url={url}' } } })
 boot({ network: { wisp: 'wss://gw/t/', fetch: { hosts: ['registry.npmjs.org', '*.pythonhosted.org', 'pypi.org'] } } })
 boot({ network: { fetch: { handler: (request) => myFetch(request) } } })   // 在嵌入页面上做每个请求
+boot({ network: { fetch: { handler: { 'api.example.com': signed, '*.corp.example': withSession } } } })   // 只做这些主机的
 boot({ network: { fetch: { inject: { 'api.example.com': { Authorization: 'Bearer …' } } }, allow: ['api.example.com', 'pypi.org'] } })
 boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubusercontent.com'], onRequest: (r) => audit.push(r) } })
 ```
@@ -182,14 +183,14 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
 | --- | --- |
 | `hosts` | 配了网关时，交给 fetch 的主机（名字、`*.example.com`）；没有网关时不需要（全部交给 fetch） |
 | `proxy` | 跨域代理（参考实现 `tools/cors-proxy.mjs`）：含 `{url}` 就替换成编码后的 URL，否则把 URL 接在后面。先直连；GET/HEAD、或需要预检的请求被拒后改走代理，这个源之后的请求直接走代理；不需要预检的 POST 已经到过服务器，不重发。经代理的重定向还原成真实地址告诉 box |
-| `handler` | `(Request) => Promise<Response>`，在嵌入页面上执行，替代 `fetch()`（例如走自己的后端） |
+| `handler` | 在嵌入页面上执行、替代 `fetch()` 的 `(Request) => Promise<Response>`。一个函数：接管全部请求（例如都走自己的后端）。按主机的表 `{ 'api.example.com': fn, '*.corp.example': fn2 }`：只接这些主机（写法同 `hosts`、`allow`；名字优先于通配，长的通配优先于短的），其余主机照常由内核 `fetch()`。返回的 `Response` 就是结果；表里的主机不能同时在 `inject` 里。见下文“`inject` 还是按主机的 `handler`” |
 | `inject` | 由页面加的请求头，按主机（见下文“密钥注入”） |
 
 `network` 一层（fetch 与网关两条路都管）：
 
 | 选项 | 作用 |
 | --- | --- |
-| `allow` | 出站主机白名单（见下文）；`inject` 的主机必须在里面，否则 `boot()` 失败（`TypeError: … which the allowlist does not have`）。配了上游解析器（`dns`）时它自动在内 |
+| `allow` | 出站主机白名单（见下文）；`inject` 与 `handler` 表里的主机必须在里面，否则 `boot()` 失败（`TypeError: … which the allowlist does not have`）。配了上游解析器（`dns`）时它自动在内 |
 | `onRequest` | 在嵌入页面上听每个请求（fetch 路径）和每条连接（网关路径）的结局（`NetRecord`，见下）。它是内核里 `NetStack.onRecord` 的一个订阅者 |
 
 **请求的记录（`NetRecord`，`src/kernel/net/backend.ts`）**：内核里订阅用 `kernel.net.onRecord(listener)`（`NetStack`，返回取消订阅的函数；不经页面，审计这类内核里的事件流直接用它）；后端只经 `BackendKernel.record()` 交出记录，页面的 `onRequest`（经 service 的 `net` 事件）与 Node 的 `network.onRequest` 都是它的订阅者。订阅者抛出的异常被吞掉，不影响 box。
@@ -202,13 +203,15 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
 | `method`、`url` | 请求方法与完整 URL（`http`、`websocket`；`connect` 没有） |
 | `status` | 程序得到的状态码：服务器的；fetch 网络自己的 403（被拒或失败）、302（浏览器跟随了重定向时合成的）；WebSocket 打开成功是 101 |
 | `bytes` | 交给程序的响应体字节数（`http`） |
-| `route` | 走的路：`direct`（浏览器直接 `fetch()`）、`proxy`（跨域代理）、`injected`（嵌入页面加了头之后发出）、`gateway`（Wisp）、`refused`（白名单拒绝，或注入主机的重定向不跟随）、`failed`（浏览器拒绝或连不上） |
+| `route` | 走的路：`direct`（浏览器直接 `fetch()`；WebSocket 一律是它）、`proxy`（跨域代理）、`injected`（嵌入页面加了头之后发出）、`handler`（嵌入页面的 `handler` 做的：函数形式的每个请求，表里的主机的请求）、`gateway`（Wisp）、`refused`（白名单拒绝，或注入主机的重定向不跟随）、`failed`（浏览器拒绝或连不上、`handler` 抛错、不透明的重定向） |
 | `ms` | 耗时（`http`：从开始到响应写完或失败） |
 | `cut` | 程序半途离开或响应中断 |
 
+与早先的不同：函数形式的 `handler` 做的请求原先记 `direct`，现在记 `handler`（两种形式一致）；注入主机的 WebSocket 原先记 `injected`，现在记 `direct`（内核自己开，不加头）；`inject` 之外的代码（`handler`、Node 的 `fetch` 选项）答以不透明重定向时原先记 `refused`，现在记 `failed`。
+
 没有进程号：后端看不到是哪个进程发起的连接；要的话在 `NetStack` 发起出站连接处补（那里知道套接字）。经网关的连接只记打开（不记字节与结束），Node 的 `direct` 后端不记录。
 
-- Node（`createKernel`/`bootH5Box` 的 `network`）：`{ fetch: true }` 或 `{ fetch: { fetch, webSocket, proxy, inject, hosts } }`，可与 `wisp` 并用，同一层可给 `dns`、`allow`、`onRequest`；默认用 Node 自己的 `fetch()`（没有 CORS）。命令行 `h5box --net fetch`。
+- Node（`createKernel`/`bootH5Box` 的 `network`）：`{ fetch: true }` 或 `{ fetch: { fetch, webSocket, proxy, inject, handler, hosts } }`（`handler` 同浏览器：一个函数或按主机的表，在宿主的线程里执行，表外的主机交给 `fetch`），可与 `wisp` 并用，同一层可给 `dns`、`allow`、`onRequest`；默认用 Node 自己的 `fetch()`（没有 CORS）。命令行 `h5box --net fetch`。
 - 演示页：没有 `?net=`、不在 frame 里时默认打开（状态栏写“HTTP(S) through fetch()”，悬停是能到哪里、不能到哪里）；`?fetch=0` 关，`?fetch=1` 在 frame 里或与网关一起打开，`&proxy=` 给跨域代理（如 `&proxy=https://<代理>/?{url}`）。
 - **默认**：`boot()` 默认仍没有网络。理由：嵌入方不说就没有网络是现有的安全默认（考试、演示这类嵌入依赖它），打开 fetch 网络后 box 里的程序能以页面的源向任意允许跨域的服务器发请求；frame 模式下还要放宽 CSP。要“打开网页就能装包”，嵌入方写一句 `network: { fetch: true }`，演示页已经这样做。
 
@@ -216,18 +219,18 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
 
 - 只有网关：同以前。
 - 只有 fetch：一切出站 TCP 交给 fetch；HTTP、HTTPS、WebSocket 能用，别的协议的连接被重置；没有 UDP；DNS 只有替身地址（`dns` 选项无效）。
-- 两者都有（`src/kernel/net/route.ts`）：**按主机分**——`hosts` 里的、以及 `inject` 的主机走 fetch，其余 TCP 和全部 UDP 走网关。不按协议分：HTTPS 要在知道服务器允不允许跨域之前就决定由谁解密，解密之后就不能再交给网关（box 信任的是本次启动的 CA，网关那一路要真实证书）。用途：把允许跨域的大流量（包仓库）从网关卸下来，以及只有 fetch 路径能做的密钥注入。
+- 两者都有（`src/kernel/net/route.ts`）：**按主机分**——`hosts` 里的、`inject` 的、`handler` 表里的主机走 fetch，其余 TCP 和全部 UDP 走网关。不按协议分：HTTPS 要在知道服务器允不允许跨域之前就决定由谁解密，解密之后就不能再交给网关（box 信任的是本次启动的 CA，网关那一路要真实证书）。用途：把允许跨域的大流量（包仓库）从网关卸下来，以及只有 fetch 路径能做的密钥注入。
 
 ## frame 模式
 
 - frame 里的内核自己发 `fetch()`，Origin 是 frame 的源；frame 的 CSP（`src/frame/protocol.ts` 的 `fetchSources`）因此要放行：有 `allow` 时只放行这些主机的任意端口（`http://<主机>:*` 与 `ws://<主机>:*`，按 CSP 的规则也匹配 https、wss），没有时放行全部（`http: ws:`），再加代理的源。于是 frame 里的 JavaScript 可执行文件（默认关闭）也能直接连这些地址：放行的范围就是内核替程序做的范围（有 `allow` 时就是名单），它们绕过的只是内核的重定向检查和头的规则。
-- `handler` 和 `inject` 的请求由嵌入页面做（内核经内核端口发事件，嵌入方回答），不经 frame，CSP 不必放行；只用 `handler` 时 CSP 不放宽。
+- `handler`（两种形式）和 `inject` 的请求由嵌入页面做（内核经内核端口发事件，嵌入方回答），不经 frame，CSP 不必放行；`handler` 是一个函数时 CSP 不放宽。按主机的表之外的主机仍由 frame 里的内核 `fetch()`，CSP 照上一条放行（表里的主机也在内：它们的 WebSocket 由内核开）。
 - 演示页在 frame 模式下默认不开 fetch 网络（`?fetch=1` 打开），隔离测试（`55-frame.mjs`）的“别处都连不上”仍然成立。
 
 ## 安全边界
 
 - 证书颁发机构的私钥只在本次启动的内核 Worker 的内存里，不可导出，不持久化；它只被这个 box 信任，浏览器和别的 box 都不认。box 里的程序能读叶证书的私钥（`/run`），也能往自己的信任库里加 CA——它们本来是 root，这不扩大它们的能力。
-- 浏览器不带 cookie（`credentials: 'omit'`），程序以页面的源（frame 模式下是 frame 的源）发请求：能读到的只有服务器允许任意源读取的内容，与页面里的脚本对这些服务器的能力相同；打不开用户在别处登录的会话。
+- 浏览器不带 cookie（`credentials: 'omit'`；`handler` 自己决定的除外），程序以页面的源（frame 模式下是 frame 的源）发请求：能读到的只有服务器允许任意源读取的内容，与页面里的脚本对这些服务器的能力相同；打不开用户在别处登录的会话。
 - 本机与内网：box 能请求浏览器够得着、又允许跨域的内网地址（浏览器的 Private Network Access 规则仍然适用）。不想要就用 `allow`。
 
 ## 密钥注入与白名单
@@ -242,6 +245,13 @@ boot({ network: { wisp: 'wss://gw/t/', allow: ['github.com', '*.githubuserconten
   - 服务器把请求头回显到响应里时（httpbin 之类），程序当然读得到：只对可信的 API 主机配置。
   - 集成测试在请求进行中扫描所有进程的线性内存（curl、tlsproxy 和它的子进程）、`/proc/*/environ` 和文件，都没有密钥。
   - 与 `allow` 一起用时，注入的主机必须在名单里，否则启动失败：只能加头却永远连不上的配置一定是写错了。
+- **`inject` 还是按主机的 `handler`**：
+  - 固定的头（API key）用 `inject`：值不经任何代码，内核替它守规矩——只在 HTTPS 上加、不跟随重定向、不走代理。
+  - 要页面自己的代码时用按主机的 `handler`：头是动态的（会过期要刷新的令牌、按请求签名）、要带 cookie（`fetch(request, { credentials: 'include' })`，例如页面自己的后端或同站的会话）、要改写请求或换个地址去做。内核只知道表里的主机名，函数留在页面里。
+  - 选路与 `inject` 相同：按程序实际连接的目的主机（替身地址换回的名字），不看 `Host` 头和 SNI——box 里的程序不可信（集成测试：`Host` 头写表里的主机、`curl --resolve` 把表里的名字指到别的主机的地址，都到不了处理函数）。永不经跨域代理。同一个主机不能既在 `inject` 又在表里（通配重叠也算），`boot()` 以 `TypeError` 失败：处理函数自己能加头。
+  - 返回的 `Response` 就是结果：跟不跟重定向、带不带凭据由处理函数定，内核不加 `inject` 那种“不跟随”的限制。它跟随了（`Response.redirected`）时与浏览器的 `fetch()` 一样：最终主机不在 `allow` 里回 403，GET/HEAD 回 302 让程序自己去最终地址（那一次按最终主机重新选路）；它答以不透明的重定向（`redirect: 'manual'`）时回 403 说明；它抛错时回 403，说明里是“failed in the embedder's handler for <主机>: <错误>”。程序离开时 `request.signal` 中止。
+  - WebSocket 与注入的主机一样：内核自己用浏览器的 `WebSocket` 打开，不经处理函数、不加头，记录为 `direct`。
+  - 安全：处理函数收到的是 box 里不可信程序发出的请求，方法、路径、头、请求体都由它们定。不要把凭据加到表外的主机上（一个函数接管全部时，加凭据之前先看 `new URL(request.url).hostname`）；带上 cookie 等于让 box 里的任何程序以用户的身份使用这个主机的每个接口，只对能接受这一点的主机这样做。服务器把凭据回显到响应里时程序读得到。
 - **白名单**（`network.allow`，名字、`*.example.com`、地址、`*`）：
   - fetch 路径：连接时按目的主机检查（不在名单里的 `connect()` 得到 `EPERM`），浏览器跟随重定向之后再按最终主机检查（不在名单里回 403）。限制：浏览器已经跟随了重定向，名单外的主机已经收到了那个请求（301/302/303 是不带请求体的 GET）——浏览器里 `fetch()` 不能停在重定向上而又看到去向。
   - 网关路径（`route.ts` 的 `AllowedBackend`）：每条连接、每个数据报按程序要连的名字检查（替身地址换回的名字；字面地址只认名单里列的地址），不在名单里的 `connect()` 得到 `EPERM`、数据报得到 `EPERM` 的错误，网关根本收不到。网关自己再查一次：`node gateway/main.ts --allow-host ok.example --allow-host '*.cdn.example'`（`GatewayOptions.allowHosts`，TCP 与 UDP，在解析名字之前；不在名单里关流 0x48，内核报 `EPERM`），box 绕不过；与内核的名单可以不同，以较严的为准（集成测试：两边都允许的通、内核拒的网关根本没收到、只有内核允许的被网关拒）。
@@ -255,11 +265,11 @@ Wisp 路径上 box 自己与真实服务器做 TLS，内核只见密文，所以
 
 ## 测试
 
-- 单元 `tests/unit/fetchnet.test.ts`：请求解析（长度与分块的请求体、流水线、keep-alive、升级、各种不合规）、响应与分块、规则表（npm、git 的真实头）、预检判断、主机匹配、代理 URL、注入；证书（Node 的 `X509Certificate` 验证签名、主机名、IP）；WebSocket 帧；用假 socket 驱动整个桥：改写后交给 `fetch()` 的请求、重新分块、100-continue、HTTP/1.0、403 的说明、合成的重定向、白名单、代理的回退与记忆、经代理的重定向还原成真实地址（`unproxied`）、注入主机不走代理（连续两次也不被记住）、按窗口交付、WebSocket 转接、明文升级的说明、按站点类别的失败说明（`refusalHint`）、每个请求的记录；路由；两条路上的白名单（网关路径的连接与数据报、上游解析器自动在内、`inject` 不在 `allow` 里时报错）；frame 的 CSP 来源。网关的 `allowHosts` 在 `tests/unit/gateway.test.ts`。
-- 集成 `tests/integration/fetchnet.test.ts`（Node 宿主，演示镜像，`cors-fetch.ts` 是照浏览器规则拦截的假 `fetch()`：去禁用头、发预检并检查、每一跳查 `Access-Control-Allow-Origin`、只露安全的响应头），每个客户端都有成功与被拒两种情形：curl（HTTP、HTTPS、POST、3 MB 带 100-continue、gzip、重定向、4 MiB 校验）、BusyBox wget、Python 的 urllib 与 requests（pip 自带的那份，certifi）、pip 从本地索引装上的 requests、httpx、urllib3、aiohttp（带内核的环境全部成功、被拒全部 403；清空环境时 requests、httpx 因 certifi 失败，补上变量即成功）、pip 从两台主机的索引安装、git 克隆 smart HTTP 仓库（服务器是另一个 box 里的 BusyBox httpd 加 git http-backend，没有跨域头，经跨域代理成功、不经则 403）、box 里 Node 的 `fetch`/`https.get`/`WebSocket`（对端是 `ws` 包）、npm 从只允许跨域不支持预检的 registry 安装（断言没有预检）、清空环境（`env -i`）启动的 curl 与 Python。另有：默认证书包以本次的 CA 结尾；大文件流式（服务器发出前 1 MiB 后扣住其余，curl 先拿到这 1 MiB——看流式要 `curl -N`，否则 curl 写文件的 stdio 缓冲会压住最后几百字节，不经 fetch 网络也一样）；事件流（SSE）由 Python 与 box 里 Node 的 `fetch` 逐条收到；256 MiB 下载时宿主多占的内存（回收后）不超过 16 MiB；程序中途离开时服务器看到请求被取消；辅助进程叫 `[tlsproxy]`、上限 32 MiB、被 `kill -9` 后下一条连接照常。注入与白名单另起一个 box：请求进行中扫描进程内存、文件与环境，明文 HTTP 不注入，重定向不跟随，名单外的主机在连接时与重定向后被拒，记录里有注入、被拒；整盘持久化不存下证书包与 CA。经真实网关的白名单：内核与 `--allow-host` 各拒一类，连接的记录；内核里的订阅者（`kernel.net.onRecord`）不经嵌入方收到同样的记录，取消后不再收到，抛异常的订阅者不影响别的。
+- 单元 `tests/unit/fetchnet.test.ts`：请求解析（长度与分块的请求体、流水线、keep-alive、升级、各种不合规）、响应与分块、规则表（npm、git 的真实头）、预检判断、主机匹配、代理 URL、注入；证书（Node 的 `X509Certificate` 验证签名、主机名、IP）；WebSocket 帧；用假 socket 驱动整个桥：改写后交给 `fetch()` 的请求、重新分块、100-continue、HTTP/1.0、403 的说明、合成的重定向、白名单、代理的回退与记忆、经代理的重定向还原成真实地址（`unproxied`）、注入主机不走代理（连续两次也不被记住）、按窗口交付、WebSocket 转接、明文升级的说明、按站点类别的失败说明（`refusalHint`）、每个请求的记录；路由；两条路上的白名单（网关路径的连接与数据报、上游解析器自动在内、`inject` 不在 `allow` 里时报错）；按主机的 `handler`（名字优先于通配、长的通配优先、与表的书写顺序无关；表外的主机交给 `fetch`；表里的主机不在 `allow` 里、与 `inject` 重叠时报错；不走代理，一个函数接管全部时代理照旧；处理函数抛错与不透明重定向的说明；记录为 `handler`；注入主机的 WebSocket 记 `direct`）；frame 的 CSP 来源。网关的 `allowHosts` 在 `tests/unit/gateway.test.ts`。
+- 集成 `tests/integration/fetchnet.test.ts`（Node 宿主，演示镜像，`cors-fetch.ts` 是照浏览器规则拦截的假 `fetch()`：去禁用头、发预检并检查、每一跳查 `Access-Control-Allow-Origin`、只露安全的响应头），每个客户端都有成功与被拒两种情形：curl（HTTP、HTTPS、POST、3 MB 带 100-continue、gzip、重定向、4 MiB 校验）、BusyBox wget、Python 的 urllib 与 requests（pip 自带的那份，certifi）、pip 从本地索引装上的 requests、httpx、urllib3、aiohttp（带内核的环境全部成功、被拒全部 403；清空环境时 requests、httpx 因 certifi 失败，补上变量即成功）、pip 从两台主机的索引安装、git 克隆 smart HTTP 仓库（服务器是另一个 box 里的 BusyBox httpd 加 git http-backend，没有跨域头，经跨域代理成功、不经则 403）、box 里 Node 的 `fetch`/`https.get`/`WebSocket`（对端是 `ws` 包）、npm 从只允许跨域不支持预检的 registry 安装（断言没有预检）、清空环境（`env -i`）启动的 curl 与 Python。另有：默认证书包以本次的 CA 结尾；大文件流式（服务器发出前 1 MiB 后扣住其余，curl 先拿到这 1 MiB——看流式要 `curl -N`，否则 curl 写文件的 stdio 缓冲会压住最后几百字节，不经 fetch 网络也一样）；事件流（SSE）由 Python 与 box 里 Node 的 `fetch` 逐条收到；256 MiB 下载时宿主多占的内存（回收后）不超过 16 MiB；程序中途离开时服务器看到请求被取消；辅助进程叫 `[tlsproxy]`、上限 32 MiB、被 `kill -9` 后下一条连接照常。注入与白名单另起一个 box：请求进行中扫描进程内存、文件与环境，明文 HTTP 不注入，重定向不跟随，名单外的主机在连接时与重定向后被拒，记录里有注入、被拒；整盘持久化不存下证书包与 CA。按主机的 `handler` 另起一个 box（表里两个名字与一个通配，旁边一个注入的主机）：表里的主机到了处理函数（名字优先于通配）、处理函数加的头与 POST 的请求体服务器收到、其余主机走 `fetch()` 与注入且处理函数没收到、`Host` 头与 `--resolve` 换地址都骗不到处理函数、处理函数抛错得到 403、白名单拒绝名单外的主机、记录里是 `handler`；表里的主机不在 `allow` 里、与 `inject` 重叠时 `bootH5Box` 以 `TypeError` 失败。经真实网关的白名单：内核与 `--allow-host` 各拒一类，连接的记录；内核里的订阅者（`kernel.net.onRecord`）不经嵌入方收到同样的记录，取消后不再收到，抛异常的订阅者不影响别的。
 - 实测脚本 `tests/integration/fetchnet-bench.ts`（手工运行）：上文 npm 安装、35 个主机、新连接代价的数字。
 - 实测脚本 `tests/e2e/fetchnet-survey.mjs`（手工运行，要联网）：“不部署任何服务器时能做什么”的两张表；`--proxy` 给 box 的 fetch 网络一个跨域代理（如本机起的 `tools/cors-proxy.mjs`）。
-- 浏览器 `tests/e2e/steps/44-fetch-net.mjs`（Chromium）：演示页默认打开 fetch 网络；curl 经 HTTP 与 HTTPS（本地 HTTPS 服务器，新的浏览器上下文忽略证书错误；box 一侧的 TLS 是真的）、POST 与自定义头（预检）、浏览器跟随的重定向、不带跨域头的服务器得到 403、curl 的 ws/wss 与 box 里 Node 的 WebSocket；页面一侧注入（服务器收到密钥，box 的文件与环境里没有）、页面的 `handler`、白名单拒绝名单外的名字、页面的 `onRequest` 收到注入与被拒的记录；frame 模式（另一个源上的 frame，CSP 放行后内核经 HTTP 与 HTTPS 到达服务器）。不带 `demo/apps` 时只用 toolbox 的 `curl` 测明文 HTTP 与 403。
+- 浏览器 `tests/e2e/steps/44-fetch-net.mjs`（Chromium）：演示页默认打开 fetch 网络；curl 经 HTTP 与 HTTPS（本地 HTTPS 服务器，新的浏览器上下文忽略证书错误；box 一侧的 TLS 是真的）、POST 与自定义头（预检）、浏览器跟随的重定向、不带跨域头的服务器得到 403、curl 的 ws/wss 与 box 里 Node 的 WebSocket；页面一侧注入（服务器收到密钥，box 的文件与环境里没有）、页面的 `handler`（一个函数接管全部；按主机的表：处理函数在页面上 `fetch()` 并加的头服务器收到，其余主机照常，记录里分别是 `handler` 与 `direct`）、白名单拒绝名单外的名字、页面的 `onRequest` 收到注入与被拒的记录；frame 模式（另一个源上的 frame，CSP 放行后内核经 HTTP 与 HTTPS 到达服务器）。不带 `demo/apps` 时只用 toolbox 的 `curl` 测明文 HTTP 与 403。
 
 ## 限制
 

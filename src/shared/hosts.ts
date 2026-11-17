@@ -18,3 +18,24 @@ export function hostMatches(pattern: string, host: string): boolean {
 export function anyHostMatches(patterns: readonly string[], host: string): boolean {
   return patterns.some((p) => hostMatches(p, host));
 }
+
+/** The pattern that names `host` most closely: the name itself, else the longest "*.domain", else "*". */
+export function closestPattern(patterns: readonly string[], host: string): string | undefined {
+  let best: string | undefined;
+  let rank = -1;
+  for (const p of patterns) {
+    if (!hostMatches(p, host)) continue;
+    const r = p === '*' ? 0 : p.startsWith('*.') ? p.length : Infinity;
+    if (r > rank) [best, rank] = [p, r];
+  }
+  return best;
+}
+
+/** Whether some host matches both patterns. */
+export function patternsOverlap(a: string, b: string): boolean {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  if (x === '*' || y === '*' || x === y) return true;
+  const [wx, wy] = [x.startsWith('*.'), y.startsWith('*.')];
+  if (wx && wy) return x.endsWith(y.slice(1)) || y.endsWith(x.slice(1));
+  return wx ? hostMatches(x, y) : wy && hostMatches(y, x);
+}

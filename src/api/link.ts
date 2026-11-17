@@ -130,11 +130,12 @@ export interface NetworkBoot {
   wisp?: string;
   dns?: string;
   /**
-   * The fetch network: with a gateway it takes `hosts` and `injected`;
-   * `injected` hosts' requests and, with `page`, all of them are made by the
-   * embedding page (api/fetchnet.ts), which alone knows the headers it adds.
+   * The fetch network: with a gateway it takes `hosts`, `injected` and
+   * `handled`; the requests of `injected` and `handled` hosts and, with
+   * `page`, all of them are made by the embedding page (api/fetchnet.ts),
+   * which alone knows the headers it adds and has the handlers.
    */
-  fetch?: { hosts?: string[]; proxy?: string; injected?: string[]; page?: boolean };
+  fetch?: { hosts?: string[]; proxy?: string; injected?: string[]; handled?: string[]; page?: boolean };
   /** The only hosts programs may reach, either way (kernel/net/route.ts). */
   allow?: string[];
   /** The embedder hears what became of each request and connection ('net' events). */

@@ -1,19 +1,19 @@
 // The embedding page's part of the fetch network (src/kernel/net/fetch-page.ts):
-// it makes the requests the kernel hands over, with the embedder's handler
-// and with the headers only this page knows (BootOptions.network.fetch.inject).
+// it makes the requests the kernel hands over, with the embedder's handlers
+// (BootOptions.network.fetch.handler) and with the headers only this page
+// knows (BootOptions.network.fetch.inject).
 
 import type { FetchEvent, FetchReply } from '../kernel/net/fetch-page.ts';
-import { withInjection, type InjectRules } from '../kernel/net/fetch-rules.ts';
+import { withHandlers, withInjection, type FetchHandlers, type InjectRules } from '../kernel/net/fetch-rules.ts';
 import type { ServiceEvent } from '../kernel/service.ts';
 import type { KernelLink } from './link.ts';
 
-export type FetchHandler = (request: Request) => Promise<Response>;
+export type { FetchHandler, FetchHandlers } from '../kernel/net/fetch-rules.ts';
 
 /** Answers the kernel's fetch events on `link` until it closes. */
-export function servePageFetch(link: KernelLink, handler: FetchHandler | undefined, inject: InjectRules | undefined): void {
-  const base = handler ?? ((request: Request) => fetch(request));
+export function servePageFetch(link: KernelLink, handlers: FetchHandlers | undefined, inject: InjectRules | undefined): void {
   const run = withInjection(
-    (url, init) => base(new Request(url, init)),
+    withHandlers((url, init) => fetch(url, init), handlers),
     inject ?? {},
   );
   const running = new Map<number, AbortController>();

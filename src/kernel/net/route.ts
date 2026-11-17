@@ -124,5 +124,5 @@ export function outboundBackend(gateway: NetBackend | null, fetch: FetchConfig |
   const way = gateway && new AllowedBackend(gateway, allow ?? null);
   if (!fetch) return way ?? undefined;
   const net = new FetchBackend({ ...fetch, allow });
-  return way ? new RouteBackend(net, way, [...(fetch.hosts ?? []), ...(fetch.injected ?? [])]) : net;
+  return way ? new RouteBackend(net, way, [...(fetch.hosts ?? []), ...(fetch.injected ?? []), ...(fetch.handled ?? [])]) : net;
 }

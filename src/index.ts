@@ -7,9 +7,9 @@
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
-import { servePageFetch, type FetchHandler } from './api/fetchnet.ts';
+import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
-import type { InjectRules } from './kernel/net/fetch-rules.ts';
+import { checkEmbedderHosts, type InjectRules } from './kernel/net/fetch-rules.ts';
 import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
@@ -47,7 +47,7 @@ export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from './kernel/snapshot.ts';
 export type { FrameOptions } from './api/frame.ts';
-export type { FetchHandler } from './api/fetchnet.ts';
+export type { FetchHandler, FetchHandlers } from './api/fetchnet.ts';
 export type { InjectRules } from './kernel/net/fetch-rules.ts';
 export type { NetRecord } from './kernel/net/backend.ts';
 
@@ -66,8 +66,17 @@ export interface FetchOptions {
    * go direct first and through the proxy when the browser refuses them.
    */
   proxy?: string | URL;
-  /** Makes the requests instead of fetch(), on this page (a Request in, a Response out). */
-  handler?: FetchHandler;
+  /**
+   * Makes requests instead of fetch(), on this page (a Request in, a
+   * Response out): one function for every request, or one per host
+   * ({ 'api.example.com': fn, '*.corp.example': fn2 }; the name itself before
+   * a pattern) while the other hosts' go to fetch() from the kernel as usual.
+   * The Response is the answer: redirects and credentials are the handler's
+   * to decide. It gets the requests of untrusted programs: never let it add
+   * credentials for hosts other than its own. A host may not also be in
+   * `inject`, and must be in `network.allow` if that is given.
+   */
+  handler?: FetchHandlers;
   /**
    * Request headers this page adds, by host ("api.example.com",
    * "*.example.com"): API keys for programs in the box that never reach the
@@ -77,11 +86,14 @@ export interface FetchOptions {
   inject?: InjectRules;
 }
 
-/** What the kernel is told of BootOptions.network (handler and header values stay on this page). */
+/** What the kernel is told of BootOptions.network (handlers and header values stay on this page; their hosts do not). */
 function networkBoot(n: BootOptions['network']): NetworkBoot | undefined {
   if (!n || (!n.wisp && !n.fetch)) return undefined;
   const injected = typeof n.fetch === 'object' && n.fetch.inject ? Object.keys(n.fetch.inject) : [];
   const f = n.fetch === true ? {} : n.fetch || null;
+  const handled = f && typeof f.handler === 'object' ? Object.keys(f.handler) : [];
+  // A host given headers or a handler but not allowed, or given both: boot() fails here with a TypeError, as under Node.
+  checkEmbedderHosts({ allow: n.allow, injected, handled });
   return {
     wisp: n.wisp ? wispUrl(n.wisp, location.href) : undefined,
     dns: n.dns,
@@ -92,7 +104,8 @@ function networkBoot(n: BootOptions['network']): NetworkBoot | undefined {
           hosts: f.hosts,
           proxy: f.proxy ? new URL(String(f.proxy), location.href).href.replace(/%7Burl%7D/g, '{url}') : undefined,
           injected: injected.length ? injected : undefined,
-          page: !!f.handler,
+          handled: handled.length ? handled : undefined,
+          page: typeof f.handler === 'function',
         }
       : undefined,
   };

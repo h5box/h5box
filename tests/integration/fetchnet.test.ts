@@ -659,6 +659,109 @@ describe('fetch network: headers added outside the box, and an allowlist', { ski
   });
 });
 
+describe('fetch network: a handler by host, beside headers added and fetch()', { skip }, () => {
+  const TOKEN = `session-${createHash('sha256').update(String(Math.random())).digest('hex').slice(0, 16)}`;
+  let t: TestKernel;
+  let server: http.Server;
+  /** What the server got: "METHOD /host/path x-session authorization [body]". */
+  const saw: string[] = [];
+  /** What the handlers got: "name METHOD URL". */
+  const handled: string[] = [];
+  const records: import('../../src/kernel/net/backend.ts').NetRecord[] = [];
+  const route = (u: URL): string => `http://127.0.0.1:${portOf(server)}/${u.hostname}${u.pathname}${u.search}`;
+  /** The embedder's code for a host: adds a header the box never sees, and answers with what it got. */
+  const handler = (name: string) => async (req: Request): Promise<Response> => {
+    handled.push(`${name} ${req.method} ${req.url}`);
+    if (req.url.endsWith('/boom')) throw new Error('no session for this user');
+    const headers = new Headers(req.headers);
+    headers.set('X-Session', TOKEN);
+    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer();
+    const res = await fetch(route(new URL(req.url)), { method: req.method, headers, body, signal: req.signal });
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+
+  before(async () => {
+    server = await serve({ origin: true, preflight: 'authorization' }, (req, body, res) => {
+      saw.push(`${req.method} ${req.url} ${req.headers['x-session'] ?? '-'} ${req.headers.authorization ?? '-'}${body.length ? ` ${body}` : ''}`);
+      res.setHeader('Content-Type', 'text/plain');
+      res.end(`hello ${req.url}\n`);
+    });
+    const { boot, APPS_DIR: apps } = await import('./helpers.ts');
+    t = boot({
+      kernel: {
+        network: {
+          fetch: {
+            fetch: browserFetch(ORIGIN, route),
+            handler: { 'own.test': handler('own'), '*.corp.test': handler('corp'), 'git.corp.test': handler('git') },
+            inject: { 'api.test': { Authorization: `Bearer ${TOKEN}` } },
+          },
+          allow: ['own.test', '*.corp.test', 'api.test', 'plain.test'],
+          onRequest: (r) => records.push(r),
+        },
+      },
+    });
+    const { installFile } = await import('../../src/node/index.ts');
+    installFile(t.kernel, join(apps, 'ca-certificates.crt'), '/etc/ssl/certs/ca-certificates.crt', 0o644);
+  });
+
+  after(() => {
+    t?.stop();
+    server?.close();
+  });
+
+  const curl = async (...args: string[]): Promise<string> => {
+    const r = await t.exec(['/usr/bin/curl', '-sS', ...args], { env: ENV });
+    assert.equal(r.code, 0, `curl ${args.join(' ')}: exit ${r.code}\n${r.stderr}`);
+    return r.stdout;
+  };
+
+  it('the table\'s hosts reach their handler (the name before a pattern), which adds its own headers; the other hosts go to fetch() as before', async () => {
+    assert.equal(await curl('https://own.test/a'), 'hello /own.test/a\n');
+    assert.equal(await curl('-d', 'data', 'https://wiki.corp.test/b'), 'hello /wiki.corp.test/b\n');
+    assert.equal(await curl('https://git.corp.test/c'), 'hello /git.corp.test/c\n');
+    assert.equal(await curl('https://plain.test/d'), 'hello /plain.test/d\n');
+    assert.equal(await curl('https://api.test/e'), 'hello /api.test/e\n');
+    assert.deepEqual(handled, ['own GET https://own.test/a', 'corp POST https://wiki.corp.test/b', 'git GET https://git.corp.test/c']);
+    assert.deepEqual(saw, [
+      `GET /own.test/a ${TOKEN} -`,
+      `POST /wiki.corp.test/b ${TOKEN} - data`,
+      `GET /git.corp.test/c ${TOKEN} -`,
+      'GET /plain.test/d - -',
+      `GET /api.test/e - Bearer ${TOKEN}`,
+    ]);
+    // A handler that fails: the program gets a 403 that says so.
+    assert.match(await curl('-i', 'https://wiki.corp.test/boom'), /^HTTP\/1\.1 403 Forbidden\r\n[^]*failed in the embedder's handler for wiki\.corp\.test: no session for this user/);
+  });
+
+  it('the host the program connected to decides, not the name it says (Host, SNI)', async () => {
+    handled.length = 0;
+    saw.length = 0;
+    assert.equal(await curl('-H', 'Host: own.test', 'https://plain.test/f'), 'hello /plain.test/f\n');
+    // To plain.test's address, while naming own.test in the handshake and the request.
+    const ip = await curl('-o', '/dev/null', '-w', '%{remote_ip}', 'https://plain.test/ip');
+    assert.equal(await curl('-k', '--resolve', `own.test:443:${ip}`, 'https://own.test/g'), 'hello /plain.test/g\n');
+    assert.deepEqual(handled, []);
+    assert.deepEqual(saw, ['GET /plain.test/f - -', 'GET /plain.test/ip - -', 'GET /plain.test/g - -']);
+  });
+
+  it('keeps to the allowlist, and records each request\'s route', async () => {
+    const r = await t.exec(['/usr/bin/curl', '-sS', 'https://other.test/'], { env: ENV });
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /Failed to connect to other\.test/);
+    const brief = records.map((r) => `${r.kind} ${r.host} ${r.status ?? '-'} ${r.route}`);
+    for (const line of ['http own.test 200 handler', 'http wiki.corp.test 200 handler', 'http git.corp.test 200 handler', 'http wiki.corp.test 403 failed', 'http plain.test 200 direct', 'http api.test 200 injected', 'connect other.test - refused']) {
+      assert.ok(brief.includes(line), `${line}:\n${brief.join('\n')}`);
+    }
+  });
+
+  it('boot fails for a table host the allowlist does not have, and for a host both in the table and in inject', async () => {
+    const { bootH5Box } = await import('../../src/node/index.ts');
+    const fn = async () => new Response('');
+    assert.throws(() => bootH5Box({ network: { fetch: { handler: { 'own.test': fn } }, allow: ['plain.test'] } }), (err: Error) => err instanceof TypeError && /a handler is given for own\.test, which the allowlist does not have/.test(err.message));
+    assert.throws(() => bootH5Box({ network: { fetch: { handler: { '*.corp.test': fn }, inject: { 'git.corp.test': { Authorization: 'x' } } } } }), (err: Error) => err instanceof TypeError && /\*\.corp\.test \(handler\) and git\.corp\.test \(inject\)/.test(err.message));
+  });
+});
+
 describe('the allowlist through a gateway: the kernel at connect, the gateway by --allow-host', { skip: !hasApp('curl') && 'needs curl in demo/apps' }, () => {
   let t: TestKernel;
   let web: http.Server;

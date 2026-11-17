@@ -192,9 +192,9 @@ flowchart TB
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
 - 联网只经 `NetBackend`，内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用、版本钉死。不重复实现：
   Wisp 编解码只在 `shared/wisp.ts`，接入检查只在 `node/guard.ts`，ClientHello 与 WebSocket 帧的解析在 `shared/`。
-- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明（5xx 让 npm、pip 久久重试）；注入的值只在页面；
-  本次的 CA 只写易失的文件（并进默认证书包、不持久化；长期的 CA 放 `/usr/local/share/ca-certificates`）；
-  辅助进程的端口登记 `NetStack.internalPorts`、内存走 `SpawnOptions.rlimits`；请求记录只经 `kernel.net.onRecord`。
+- fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明（5xx 让 npm、pip 久久重试）；注入的值与按主机的
+  `handler` 只在页面，选路按连接的真实主机（不看 Host 头），这些主机不走代理；本次的 CA 只写易失的文件（并进默认证书包、
+  不持久化）；辅助进程的端口登记 `NetStack.internalPorts`、内存走 `SpawnOptions.rlimits`；请求记录只经 `kernel.net.onRecord`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
 - 工具链镜像以仓库里的 Dockerfile 为准（Rust 镜像以 C 镜像为底）：合并改动后在工作站重建并重编受影响的程序。wasm-ld 的
   “signature mismatch” 警告当错误查；strip 时保留 `target_features`。

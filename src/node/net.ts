@@ -17,7 +17,7 @@ import {
   type NetSink,
 } from '../kernel/net/backend.ts';
 import { WispBackend } from '../kernel/net/wisp.ts';
-import { withInjection, type InjectRules } from '../kernel/net/fetch-rules.ts';
+import { withHandlers, withInjection, type FetchHandlers, type InjectRules } from '../kernel/net/fetch-rules.ts';
 import type { NetRecord } from '../kernel/net/backend.ts';
 import { outboundBackend, type FetchConfig } from '../kernel/net/route.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
@@ -377,9 +377,11 @@ class TcpConnection implements NetConnection {
  * (KernelOptions.dns).
  */
 /** The fetch network under Node (kernel/net/fetch.ts): `fetch` defaults to Node's own, which knows no CORS. */
-export interface NodeFetchOptions extends Omit<FetchConfig, 'injected'> {
+export interface NodeFetchOptions extends Omit<FetchConfig, 'injected' | 'handled' | 'page'> {
   /** Request headers added outside the box, by host (FetchOptions.inject in the browser). */
   inject?: InjectRules;
+  /** Makes requests instead of `fetch`: for every host, or by host (FetchOptions.handler in the browser). */
+  handler?: FetchHandlers;
 }
 
 export type NetworkOption =
@@ -417,9 +419,19 @@ export function networkBackend(opt: NetworkOption | undefined): NetBackend | und
     const gateway = opt.wisp ? new WispBackend({ url: opt.wisp }) : null;
     const scope = { allow: opt.allow, dns: opt.dns };
     if (!opt.fetch) return outboundBackend(gateway, null, scope);
-    const { inject, ...f } = opt.fetch === true ? ({} as NodeFetchOptions) : opt.fetch;
-    const base = f.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
-    return outboundBackend(gateway, { ...f, fetch: inject ? withInjection(base, inject) : base, injected: inject && Object.keys(inject) }, scope);
+    const { inject, handler, ...f } = opt.fetch === true ? ({} as NodeFetchOptions) : opt.fetch;
+    const base = withHandlers(f.fetch ?? ((url: string, init: RequestInit) => fetch(url, init)), handler);
+    return outboundBackend(
+      gateway,
+      {
+        ...f,
+        fetch: inject ? withInjection(base, inject) : base,
+        injected: inject && Object.keys(inject),
+        handled: handler && typeof handler === 'object' ? Object.keys(handler) : undefined,
+        page: typeof handler === 'function',
+      },
+      scope,
+    );
   }
   return opt;
 }

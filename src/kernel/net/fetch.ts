@@ -45,7 +45,7 @@ import {
   type Parsed,
   type RequestHead,
 } from './fetch-http.ts';
-import { anyHostMatches, hostMatches, needsPreflight, proxied, refusalHint, requestHeaders, responseHeaders, unproxied } from './fetch-rules.ts';
+import { anyHostMatches, checkEmbedderHosts, needsPreflight, proxied, refusalHint, requestHeaders, responseHeaders, unproxied } from './fetch-rules.ts';
 import type { HostConnection } from './http.ts';
 
 /** What the bridge reads of a response: fetch()'s Response has it all. */
@@ -89,6 +89,10 @@ export interface FetchNetOptions {
   proxy?: string;
   /** Hosts (fetch-rules.ts hostMatches) whose requests get headers outside the box: never through the proxy. */
   injected?: string[];
+  /** Hosts whose requests the embedder's handler makes (FetchHandlers, by host): its Response is the answer, never through the proxy. */
+  handled?: string[];
+  /** The embedder's handler makes every request (FetchHandlers as one function). */
+  page?: boolean;
   /** The only hosts reachable through fetch() (patterns as hostMatches); others are refused. Default: all. */
   allow?: string[];
   /** The TLS terminator in the box. Default: /usr/bin/tlsproxy. */
@@ -251,9 +255,7 @@ export class FetchBackend implements NetBackend {
   private trusted = false;
 
   constructor(opts: FetchNetOptions = {}) {
-    // A host whose requests get headers added must be one the box may reach: anything else is a mistake.
-    const outside = opts.allow ? (opts.injected ?? []).filter((h) => !opts.allow?.some((a) => a === '*' || a.toLowerCase() === h.toLowerCase() || (!h.startsWith('*') && hostMatches(a, h)))) : [];
-    if (outside.length) throw new TypeError(`fetch network: headers are added for ${outside.join(', ')}, which the allowlist does not have`);
+    checkEmbedderHosts(opts);
     this.opts = opts;
   }
 
@@ -307,9 +309,20 @@ export class FetchBackend implements NetBackend {
     this.kernel?.record(r, sink);
   }
 
-  /** How requests for `host` are made, short of the proxy. */
-  route(host: string): 'direct' | 'injected' {
-    return this.opts.injected && anyHostMatches(this.opts.injected, host) ? 'injected' : 'direct';
+  /** How requests for `host` are made, short of the proxy: by fetch(), with headers added outside the box, by the embedder's handler. */
+  route(host: string): 'direct' | 'injected' | 'handler' {
+    if (this.opts.injected && anyHostMatches(this.opts.injected, host)) return 'injected';
+    return this.opts.page || this.handles(host) ? 'handler' : 'direct';
+  }
+
+  /** Whether the embedder's handler is given for `host` by name (FetchHandlers by host). */
+  handles(host: string): boolean {
+    return !!this.opts.handled && anyHostMatches(this.opts.handled, host);
+  }
+
+  /** Requests for `host` are the embedder's to make as it says (headers added, its handler): never through the proxy. */
+  private embedders(host: string): boolean {
+    return this.handles(host) || !!(this.opts.injected && anyHostMatches(this.opts.injected, host));
   }
 
   async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
@@ -346,7 +359,7 @@ export class FetchBackend implements NetBackend {
   async request(url: string, init: RequestInit & { headers: [string, string][] }): Promise<{ res: FetchResponse; proxied: boolean }> {
     const fetch = this.opts.fetch ?? ((u, i) => globalThis.fetch(u, i));
     const target = new URL(url);
-    const proxy = this.opts.proxy && !(this.opts.injected && anyHostMatches(this.opts.injected, target.hostname)) ? this.opts.proxy : null;
+    const proxy = this.opts.proxy && !this.embedders(target.hostname) ? this.opts.proxy : null;
     const viaProxy = async (): Promise<{ res: FetchResponse; proxied: boolean }> => {
       const res = await fetch(proxied(proxy as string, url), init);
       this.needProxy.add(target.origin);
@@ -909,22 +922,29 @@ class HttpBridge implements NetConnection {
       rec.route = 'failed';
       rec.status = FAILURE_STATUS;
       if (this.closed) return false;
-      await this.fail(
-        FAILURE_STATUS,
-        `${head.method} ${url} failed in the browser: ${message(err)}\n` +
-          `${refusalHint(url, headers, this.net.route(this.origin.host) === 'injected')} (docs/fetch-network.md)` +
-          this.mixedNote(url),
-      );
+      // A host's own handler failed: neither the browser's rules nor a proxy are the matter.
+      const why = this.net.handles(this.origin.host)
+        ? `${head.method} ${url} failed in the embedder's handler for ${this.origin.host}: ${message(err)}`
+        : `${head.method} ${url} failed in the browser: ${message(err)}\n` +
+          `${refusalHint(url, headers, this.net.route(this.origin.host) === 'injected')} (docs/fetch-network.md)`;
+      await this.fail(FAILURE_STATUS, why + this.mixedNote(url));
       return false;
     }
     const { res, proxied: viaProxy } = got;
     if (viaProxy) rec.route = 'proxy';
     rec.status = res.status;
     if (res.type === 'opaqueredirect') {
-      rec.route = 'refused';
+      // Headers added outside the box stop at a redirect (withInjection); other code that asked fetch() for 'manual' got one it cannot show.
+      const injected = rec.route === 'injected';
+      rec.route = injected ? 'refused' : 'failed';
       rec.status = FAILURE_STATUS;
       await res.body?.cancel().catch(() => {});
-      await this.fail(FAILURE_STATUS, `${url} redirects, and redirects are not followed for a host whose requests get headers added`);
+      await this.fail(
+        FAILURE_STATUS,
+        injected
+          ? `${url} redirects, and redirects are not followed for a host whose requests get headers added`
+          : `${url} redirects, and the embedder's code answered with fetch()'s opaque redirect (redirect: 'manual'), which shows no target`,
+      );
       return false;
     }
     const final = res.redirected && res.url ? this.net.unproxied(res.url) : url;
@@ -1020,7 +1040,8 @@ class HttpBridge implements NetConnection {
       ws.onclose = () => resolve(false);
     });
     const host = this.origin.host;
-    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? this.net.route(host) : 'failed' }, this.sink);
+    // Opened by the kernel for every host: neither headers outside the box nor a handler reach a WebSocket.
+    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? 'direct' : 'failed' }, this.sink);
     if (this.closed) return void ws.close(1000);
     if (!opened) return this.fail(FAILURE_STATUS, `the browser could not open a WebSocket to ${url}`);
     this.ws = ws;
