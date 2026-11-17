@@ -169,7 +169,7 @@ Chromium 153 实测：
 ## 各浏览器
 
 - **Chromium**（桌面版 86 起有目录选择器；`FileSystemObserver` 在 153 里有）：选择器、拖进来的文件夹、观察者，全部可用。e2e 在 Playwright 的 Chromium 里跑：选择器被 Playwright 拦下（`AbortError`），无头模式申请写权限总被拒，所以读写用 OPFS 目录句柄走同一套异步接口；真实本地目录用 DevTools 协议模拟拖放（`Input.dispatchDragEvent` 带 `files`）拿到只读句柄，验证读、只读、外面改了 box 里可见。
-- **Firefox、WebKit/Safari**：没有 `showDirectoryPicker()`，拖放也不给目录句柄，**挂不了用户磁盘上的目录**。只能挂 OPFS 的目录句柄（与 `{ type: 'opfs' }` 不同的是走异步接口、按需读、不加 Web Lock），要求引擎有 `createWritable()`（Firefox 111 起；WebKit 较新的版本才有，待复验）；没有 `FileSystemObserver`，外部改动 1 秒内可见。这两个浏览器里的“本地项目”只能是：用户选文件（`<input type=file webkitdirectory>`，只读，`{ type: 'files' }`）或把项目放进 OPFS。本容器只有 Chromium，Firefox、WebKit 的结果由主会话复验。
+- **Firefox、WebKit/Safari**：没有 `showDirectoryPicker()`，拖放也不给目录句柄，**挂不了用户磁盘上的目录**。只能挂 OPFS 的目录句柄（与 `{ type: 'opfs' }` 不同的是走异步接口、按需读、不加 Web Lock），要求引擎有 `createWritable()`（Firefox 111 起；WebKit 较新的版本才有，Playwright 的 WebKit 26.6 有）；没有 `FileSystemObserver`，外部改动 1 秒内可见。这两个浏览器里的“本地项目”只能是：用户选文件（`<input type=file webkitdirectory>`，只读，`{ type: 'files' }`）或把项目放进 OPFS。工作站上复验过：`^76-` 在 WebKit 上 15 步全过（cda6fde；之前 WebKit 写文件多出空字节，是它的 `write()` 忽略视图的偏移与长度，f26458b 已绕开），Firefox 的整套回归（7ff9a5b）全过。
 - WebKit 的 OPFS 按同步访问句柄的容量计配额（`architecture.md` 缺口 12）；这个驱动只用 `createWritable()`，可能正好绕开，没验证。
 
 ## 安全边界

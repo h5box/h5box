@@ -138,7 +138,18 @@ Ctrl-Z 只是让进程停下，调用照常进行（输出写不出去时处理�
 
 ## 数字
 
-本机 4 核容器；浏览器的数是四轮（带与不带 `demo/apps` 的全套各一轮、单跑两轮）的范围。
+**Worker 复用之后**（0792e7a；`tests/integration/workers.test.ts` 与浏览器步骤里量的，见 [process-start.md](process-start.md) 的“压力测试”）：
+
+| 每次调用（中位数 / 平均） | 复用（默认） | 关掉复用 |
+|---|---|---|
+| Chromium 页面与 frame，嵌入方直接调 | 2.0–2.3 ms（p95 2.9–4.0 ms） | 7.1–8.3 ms |
+| Chromium，`sh` 循环里调 | 3.8–4.4 ms | 10–11 ms |
+| Node 宿主，嵌入方直接调 | 1.4 ms | 22 ms |
+| Node 宿主，`sh` 循环里调 | 5.3 ms | 34 ms |
+
+与起一次 `/bin/true` 相当。复用开、关两个 box 里各连调 300 次、被 SIGTERM/SIGKILL/SIGINT 结束 10 次、`hang | hang` 整组被 SIGKILL 5 次：每次调用恰好到处理函数一次，被结束的都中止，中止原因两边一样（中止靠桩进程退出时关掉 `/dev/hostcmd` 的描述符，与 Worker 是否复用无关）。
+
+**复用之前**（70d3e17，本机 4 核容器；浏览器的数是四轮——带与不带 `demo/apps` 的全套各一轮、单跑两轮——的范围）：
 
 | | Node 宿主 | Chromium 157，页面 | Chromium，frame |
 |---|---|---|---|
@@ -148,7 +159,7 @@ Ctrl-Z 只是让进程停下，调用照常进行（输出写不出去时处理�
 | 50 MiB 从一个宿主命令流到另一个 | 0.48–0.54 s | — | — |
 | 8 MiB 到 `wc -c` / 流过两个宿主命令 | — | 134–159 / 139–230 ms | 133–177 / 165–211 ms |
 
-- 一次调用的成本基本就是起一个进程：桩（85 KB 的 toolbox）比 BusyBox 的 `/bin/true` 还便宜一点；设备本身是三个系统调用（open、写 `CALL`、读 `EXIT`）和两条消息。Node 宿主里起进程慢（约 50 ms），Worker 复用之后会直接变快。
+- 一次调用的成本基本就是起一个进程：桩（85 KB 的 toolbox）比 BusyBox 的 `/bin/true` 还便宜一点；设备本身是三个系统调用（open、写 `CALL`、读 `EXIT`）和两条消息。Node 宿主里那时起进程慢（约 50 ms），Worker 复用之后降到上面的 1.4 ms。
 - 不读输出的下游挡住处理函数时，处理函数交出去的不超过 1 MiB（测试断言：管道、桩手里的一条记录和内核的队列）。
 
 ## 远程通道（以后）
@@ -166,10 +177,10 @@ Ctrl-Z 只是让进程停下，调用照常进行（输出写不出去时处理�
 - 一次调用只有 stdin、stdout、stderr 三个流，不传其他描述符。
 - 名字限于 `[A-Za-z0-9_][A-Za-z0-9._+-]*`（至多 128 个字符），不能以 `-` 开头、不能带 `/`。
 - `/usr/local/bin` 要在 box 的内存文件系统里（那里挂了外部存储时注册失败）；`/bin/toolbox` 要在（每个镜像都有）。
-- Firefox、WebKit 还没跑过浏览器步骤。
+- 浏览器步骤在三种浏览器都过：工作站上 `^87-` 在 Firefox、WebKit 各 3 步全过（e7bce88），整套回归（7ff9a5b）里 Firefox 250/250、WebKit 的这一组也过；上面的数字只在 Chromium 与 Node 里量过。
 
 ## 测试
 
 - `tests/unit/hostcmd.test.ts`：设备的记录（分几次写的 `CALL`、不合协议的写入、缓冲太小）、输出合并与拆分、水位、按需 stdin、`EXIT` 之后、未回答就关闭时的 `hostcmd-end`、调用数上限；嵌入方一侧对着假的 link：返回值与抛错、拆块与顺序、只在要时读 stdin、中止之后拒绝写入并忽略结果、注册失败保留原处理函数、boot 时跳过被占的名字。
 - `tests/integration/hostcmd.test.ts`（Node）：只用 toolbox 的镜像跑 argv、环境、cwd、`cmd` 与审计一致、退出码与抛错、按需 stdin（管道与终端上提前敲的输入）、终端上的 `isTTY` 与 Ctrl-C、不读的下游挡住处理函数（不超过 1 MiB）、50 MiB、等 stdin 时输出、kill / 超时 / abort / terminate / CPU 上限 / SIGPIPE / 回滚 / 关闭 box 时中止、`ps`、处理函数里用 `ctx.box`、运行时注册与注销、盖过镜像的同名命令、不覆盖别的文件、桩不进持久化与导出而改写后进、boot 时跳过被占的名字、调用数上限、给模型的说明；带 BusyBox 与 bash 的镜像（没有 `demo/apps` 时跳过）跑 `$(…)` 与管道、`timeout 1`、bash 的作业控制（Ctrl-Z、`fg`、Ctrl-C）、agent 的 bash 工具与它的超时。
-- `tests/e2e/steps/87-host-commands.mjs`（Chromium）：演示页的 `notify`；页面模式与 frame 模式各起一个 box，跑参数与管道、stdin、抛错、运行时注册、8 MiB 两个方向、超时触发 `AbortSignal`、处理函数里再调命令，并量上表的数字。
+- `tests/e2e/steps/87-host-commands.mjs`（三种浏览器）：演示页的 `notify`；页面模式与 frame 模式各起一个 box，跑参数与管道、stdin、抛错、运行时注册、8 MiB 两个方向、超时触发 `AbortSignal`、处理函数里再调命令，并量上表的数字。

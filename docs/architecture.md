@@ -16,11 +16,12 @@
 - **同步系统调用**（`src/shared/channel.ts`）。每个线程有一块 `SharedArrayBuffer` 通道：进程写入请求后 `Atomics.wait` 阻塞，内核处理完再唤醒。阻塞式的 Linux 代码因此不用改。内核侧用 `Atomics.waitAsync` 等门铃（浏览器自己的实现不可靠时用辅助 Worker，见[浏览器差异](#浏览器差异)；判定的经过记在内核日志里，`dmesg` 可见），并在有活动时短暂自旋，一次往返约 1–3 µs。浏览器叫醒等门铃的内核要几十微秒，是一次调用的几十倍，所以在浏览器里内核做完最后一件事后再找 0.5 ms 活儿才去等（`Platform.idleSpinMs`），否则一个接一个发调用的进程每次都要叫醒它。
 - **ABI 适配**（`src/runtime/wali/`）在进程 Worker 里把 `wali.SYS_*` 翻译成内核调用。内核只处理普通数据（字符串、数字、对象），不知道任何内存布局，以后加别的 ABI（如 WASI）不用动内核。
 - **加载时改写**（`src/wasm/module.ts`）。每个程序的线性内存被改成“共享的导入内存”，由内核创建并持有，这是 `fork`（复制内存）、线程（多个实例共用内存）和 `mmap`（内核驱动增长）的基础；函数表和可变全局变量被导出，用于调用信号 handler、给 fork 出的子进程恢复栈指针。只改接口段，不碰代码。
-- **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把整块内存复制给新 Worker，父子双方再各自“倒带”回到调用点。
+- **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把父进程的内存复制给子进程（只复制写过的部分，`Mm.dirtyBytes`；先复制、后实例化，见[process-start.md](process-start.md)的“内存池的清零”），父子双方再各自“倒带”回到调用点。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
 - **嵌入方管进程**（`src/kernel/service.ts`）。`spawn` 带 `openStdin` 时服务持有标准输入管道的写端（`writeStdin` 在管道满时等，`closeStdin` 后程序读到 EOF）；`kill` 的 pid 为负时发给进程组（同 kill(2)）；进程列表带 `pgid`、`sid`。宿主启动的进程各自是新会话和新进程组的首进程，连同它的后代成一个**命令组**（后代被 init 收养仍在组内）；`terminate`（`signalTree`）一次给组、后代和它领头的进程组发信号，循环到全部消失；`startCommand`/`endCommand` 让常驻 shell 的每条命令各成一组。组上可设资源上限（`src/kernel/limits.ts`：上限只在增长入口检查，CPU 时间由 `acct.ts` 每 10 ms 采样各线程通道的状态字，不进系统调用路径；见 [limits.md](limits.md)）。`box.exec` 与给 agent 的一层（`src/agent/`，只用公共 API，单独打包为 `dist/agent.js`；见 [agent.md](agent.md)、[agent-remote.md](agent-remote.md)）都建在这些之上。
-- **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
+- **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB，都按写过的部分算），给下一次 spawn、execve、fork 用（`maximum` 相同才复用）：给 exec/spawn 的在空闲时间里一片一片清零，给 fork 子进程的不清零、由父进程的内容盖住、余下的旧内容再清掉（细节与数字见 [process-start.md](process-start.md)）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停住（`park()`；Worker 要留给下一个进程时才被叫醒、展开，见下一条）。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
+- **进程 Worker 复用**（`src/kernel/workerpool.ts`）。进程或线程干净结束时，内核把它通道的状态字换成 RELEASED，停着的线程在 `park()` 里抛 `ThreadReleased`，异常穿过 Wasm 栈回到 Worker 的事件循环，Worker 回到池子，下一个 fork、exec 或线程直接用（复用的 Worker 里实例化也快一个量级）。跑过 JavaScript 可执行文件的、映像带异常标签段的、在用户代码里被杀的照旧结束。Worker 堆里拖住的旧内存按内存的身份记账、有上限；安静 30 秒后用过的 Worker 全部结束。开关 `workerReuse`（默认开）；设计、界限、各浏览器的数字见 [process-start.md](process-start.md)。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
 - **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
@@ -42,7 +43,7 @@
 
 **读取**（`image.ts`）：`ImageSource` 有两种实现：`HttpSource`（Range 请求；服务器忽略 Range 回 200 时改为整份下载后从内存读；每个响应都核对 ETag 和总长，文件在服务器上变了就报错要求刷新）和 `BytesSource`（内存中的字节，Node 与测试用）。`ImageReader`：
 
-- 第一次读取 64 KiB：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着，后面读块时不再请求这部分。
+- 第一次读取 256 KiB（一个块，`HEAD_PROBE`）：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着（演示镜像里紧接索引的是 shell 的开头），后面读块时不再请求这部分。
 - 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
 - 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引连同 ETag 存在 `…/head?<镜像 URL>`，下次用 `If-None-Match` 重新验证，304 时直接用缓存的索引。镜像换了版本时，旧 id 的块在后台删除。
@@ -113,7 +114,7 @@ npm run test:e2e
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库以 Apache-2.0 许可发布（见 `LICENSE` 和 `NOTICE`）。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
-- 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；GNU 用户态与按需程序 [userland.md](userland.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。
+- 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；宿主命令 [host-commands.md](host-commands.md)；快照 [snapshots.md](snapshots.md)；审计记录 [audit.md](audit.md)；进程启动与 Worker 复用 [process-start.md](process-start.md)；GNU 用户态与按需程序 [userland.md](userland.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。
 
 ## Portal：流式响应、原始连接与 WebSocket
 
@@ -439,7 +440,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
 - 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
 - iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
-- Chromium 153 实测（Playwright 的 headless shell 与完整 Chromium 结果相同，跨站的 iframe）：嵌入页面不隔离、frame 带 COEP 和 DIP 时，frame 的 `crossOriginIsolated` 为 true，有 SharedArrayBuffer；`allow` 去掉、写成 `cross-origin-isolated 'none'`、去掉 `sandbox` 都一样。嵌入页面隔离时，带 DIP 的 frame 没有 `allow` 也隔离，只带 COEP 的没有 `allow` 就不隔离。frame 里从 blob: 起的专用 Worker 继承隔离，Worker 里再起的也继承（内核与进程 Worker 就是这样起的）：`crossOriginIsolated`、SharedArrayBuffer、共享的 WebAssembly.Memory、`Atomics.wait`、把 SharedArrayBuffer 发给 Worker 都可用。Firefox、WebKit 没有测（本机只有 Chromium）。
+- Chromium 153 实测（Playwright 的 headless shell 与完整 Chromium 结果相同，跨站的 iframe）：嵌入页面不隔离、frame 带 COEP 和 DIP 时，frame 的 `crossOriginIsolated` 为 true，有 SharedArrayBuffer；`allow` 去掉、写成 `cross-origin-isolated 'none'`、去掉 `sandbox` 都一样。嵌入页面隔离时，带 DIP 的 frame 没有 `allow` 也隔离，只带 COEP 的没有 `allow` 就不隔离。frame 里从 blob: 起的专用 Worker 继承隔离，Worker 里再起的也继承（内核与进程 Worker 就是这样起的）：`crossOriginIsolated`、SharedArrayBuffer、共享的 WebAssembly.Memory、`Atomics.wait`、把 SharedArrayBuffer 发给 Worker 都可用。工作站的整套回归（7ff9a5b）里：Firefox 不支持 DIP，嵌入页面不隔离时 `boot()` 当即以 `EOPNOTSUPP` 拒绝（13 ms）；WebKit 的 `56-frame-isolation` 5 步全过（步骤接受两种结果，没有记下走的是哪一种）。
 - frame 下载的脚本和镜像与它同源，不需要 CORP。`portal.sw.js` 不在源的根目录时要 `Service-Worker-Allowed: /`：Portal 的 URL 是 `/__portal__/…`，SW 的作用域必须覆盖它。Portal 的响应由 SW 加上 COEP 和 `CORP: cross-origin`（原有）；Portal 页面不需要隔离，不加 DIP。
 - 本地：`scripts/serve.mjs` 给 `frame.html` 发 `CORP: cross-origin` 和 `Document-Isolation-Policy: isolate-and-require-corp`、给 `*.sw.js` 发 `Service-Worker-Allowed: /`；测试用的 `createServer(dir, { isolated: false })` 不发 COOP、COEP，`{ documentIsolation: false }` 不发 DIP。`http://127.0.0.1:<端口>` 和 `http://localhost:<端口>` 是两个源（也是两个站点），一个服务器同时服务两者：`http://127.0.0.1:8080/?frame=http://localhost:8080/dist/frame.html`（演示页加 `?node=1`、`?net=` 照常）。
 
@@ -486,9 +487,9 @@ iframe 一直不触发 `load`（服务器挂着不回）时没有这 5 秒，靠
 
 **不用 frame 的嵌入方要知道**：box 的一切与嵌入页面同源。WebAssembly 程序仍只能调用内核，出站网络只经网关；但 JavaScript 可执行文件（默认关闭）能读写这个源的全部存储、带着 cookie 请求这个源、绕过网关直接联网；Portal 页面与嵌入页面同源，在 iframe 里预览它就等于让 box 的程序在嵌入页面里执行脚本（`parent.document`、页面上的全局对象都够得着）。所以不要开 `jsExecutables` 运行不可信的代码，不要在页面里加载不可信程序的 Portal 页面（取数据用 `box.fetch`，给人看用 `box.share`，它的每个分享是独立的源），或者把整个应用放到一个专用的源上。
 
-**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、没有共享内存的错误连同错误码经端口传到 `boot()`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价（嵌入页面隔离，`frame.html` 也带 DIP）。浏览器步骤 `tests/e2e/steps/56-frame-isolation.mjs`：嵌入页面不发 COOP/COEP（断言它的 `crossOriginIsolated` 为 false）；frame 带 DIP 时启动，frame 的 `crossOriginIsolated` 为 true，跑命令、四个线程的 `/opt/tests/threads`，Portal 经 `box.fetch` 和 iframe；frame 不带 DIP 时 `boot()` 以 `EOPNOTSUPP` 在 2 秒内拒绝（实测约 20 ms），frame 只下载了 `frame.html` 和 `frame.js`；不用 frame 时同样的错误码；frame 地址错时 `ETIMEDOUT`。Firefox、WebKit 下第一项接受“启动成功”或“当即 `EOPNOTSUPP`”两种结果（没有在这两家跑过）。
+**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、没有共享内存的错误连同错误码经端口传到 `boot()`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价（嵌入页面隔离，`frame.html` 也带 DIP）。浏览器步骤 `tests/e2e/steps/56-frame-isolation.mjs`：嵌入页面不发 COOP/COEP（断言它的 `crossOriginIsolated` 为 false）；frame 带 DIP 时启动，frame 的 `crossOriginIsolated` 为 true，跑命令、四个线程的 `/opt/tests/threads`，Portal 经 `box.fetch` 和 iframe；frame 不带 DIP 时 `boot()` 以 `EOPNOTSUPP` 在 2 秒内拒绝（实测约 20 ms），frame 只下载了 `frame.html` 和 `frame.js`；不用 frame 时同样的错误码；frame 地址错时 `ETIMEDOUT`。Firefox、WebKit 下第一项接受“启动成功”或“当即 `EOPNOTSUPP`”两种结果（工作站上两家都过，Firefox 是后者）。
 
-**限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面不隔离只在支持 `Document-Isolation-Policy` 的浏览器里可行（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离，这两家的行为按文档推断，没有实测）。
+**限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面不隔离只在支持 `Document-Isolation-Policy` 的浏览器里可行（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离：Firefox 实测当即 `EOPNOTSUPP`，WebKit 按文档推断）。
 
 ## 信号送达不做系统调用的线程
 
@@ -683,8 +684,8 @@ Asyncify。^C（SIGINT）在 1 秒内（BusyBox `date` 的精度）停下编码�
 2635 个测试里 52 个，栈都停在原子操作上）。起初的办法在 ffmpeg 这边：`startup.c` 在启动时、任何线程出现之前，映射再解除
 256 MiB，把内存一次增长到位；代价是每个 ffmpeg 进程的内存从约 270 MiB 起步，而资源上限按“交出过的最高地址”记内存，这 256 MiB
 也永远记进用量。后来根因在内核里修了（缺口 13），预增长在第九波从程序里去掉。WebKit 例外：那里多线程进程的内存增长时页面会卡死
-或崩溃（缺口 2），所以浏览器平台只在 WebKit 里让内核在进程起第一个线程时把它的内存一次增长 256 MiB（`Platform.threadReserveBytes`，
-`Mm.reserve`：只增长 wasm 内存，不交出地址，所以不计入用量和上限（`docs/limits.md`）；`KernelOptions.threadReserveBytes`
+或崩溃（缺口 2），所以浏览器平台只在 WebKit 里让内核在进程起第一个线程时让它的内存在映射末尾之后至少留 256 MiB（`Platform.threadReserveBytes`，
+`Mm.reserve`：只增长 wasm 内存，不交出地址，所以不计入用量和上限（`docs/limits.md`）；预留过的内存用完回池子，见缺口 2；`KernelOptions.threadReserveBytes`
 可在测试里强制开关），等于把预增长从程序挪进了内核、只在需要的引擎里做。集成测试 `syscalls` 用 `growrace` 核对：64 MiB 的
 预留下它起线程之后的前 16 次 4 MiB 映射不增长内存，整遍增长 8 次（不预留 22 次，第一次映射就增长）；`growrace` 数的是
 WebAssembly 内存的页数，不是 `ru_maxrss`（后者按交出的地址计，每次新映射都涨）。
@@ -917,34 +918,34 @@ WebCodecs，量出上面的数字。
 
 **怎样跑**：`BROWSER=chromium|firefox|webkit`（默认 chromium）；`STEPS=<正则，不分大小写>` 只跑名字匹配的步骤和文件名匹配的步骤文件（例如 `STEPS=55-frame`、`STEPS='sysmisc|40-portal'`），启动和最后的控制台检查总跑；`STEP_TIMEOUT=<秒>`（默认 300）：`page.evaluate` 自己不超时，一步挂住就记失败、接着跑下一步；步骤文件在步骤之外的代码（查程序在不在、关 box）挂住同样的时间，这次运行就此结束，并报出页面是否还能求值、第一个 box 的内核是否还应答、它的每个线程在哪个内核调用里（`box.processes()` 的 `threads`）。步骤文件经 `ctx.browserName` 区分浏览器。结果逐步打印，最后一行是浏览器版本和通过、失败、跳过的数目。`tests/e2e/browser-quirks.mjs` 是下表里浏览器和 Playwright 行为的最小复现，不依赖 h5box，浏览器或 Playwright 升级后跑一遍就知道哪些还在。
 
-**支持矩阵**（Chromium、Firefox 148 步，WebKit 146 步：AV1 的两步不跑。各行是第八波三路（curl/git 的 HTTP/2、出站 UDP、Node 的 http2）全部合并、其后的几处修正（内核的两处 TCP 行为、Node 的 `resetAndDestroy`、演示页的预览、测试自己的两处竞争）也在内的树上，在工作站跑的一轮（3 个核，一次只跑一个容器）：Chromium、Firefox 一个页面跑完全部、各两遍，WebKit 分 14 组、每组一个新页面；Vite 一组 WebKit 另跑 6 遍、Chromium 与 Firefox 各 2 遍，Portal 路由一组 WebKit 另跑 4 遍，盒内 curl/git 一组 WebKit 另跑 10 遍，Python 一组 WebKit 另跑 2 遍，Node 的两组（`50`、`58`）三种浏览器各另跑 1 遍。“上一轮”指 Node 的 http2 刚合并、这些修正之前同样跑法的一轮，“前两轮”是它加上只合并了前两路的那一轮。“通过”指该组步骤全部通过，例外写在“合计”一行和下面的缺口里）：
+**支持矩阵**（最近一轮整套回归：工作站 WSL，8 个核，Playwright 1.63，提交 7ff9a5b，与 0792e7a 的代码相同、只差两行文档。合并与推进 `main` 的依据是 Node、Chromium、Firefox 全绿，WebKit 只作记录——项目所有者 11-18 定的，能小修的就修，其余记为下面的缺口。Chromium、Firefox 一个页面跑完全部；WebKit 分 25 组、每组一个新页面，用默认的 Worker 复用）：
 
-| 步骤组（步数） | Chromium 153.0.8010.12 | Firefox 155.0 | WebKit 26.6 |
-| --- | --- | --- | --- |
-| 启动、终端、管道、文件、11 个内核测试程序、^C、进程面板、API、连续 400 个进程、步骤文件钩子、内核缺口（gaps.c）、循环头信号（30） | 通过 | 通过 | 通过 |
-| 时钟：20 个新 box 各跑一遍 sysmisc，设时之后读到的时间不早于刚设的；内核等门铃的方式记在内核日志里（2） | 通过 | 通过 | 通过（判为辅助 Worker） |
-| 真实程序：Lua、SQLite、Vim、BusyBox、bash、Git（6） | 通过 | 通过 | 通过（Git 一步 17 s，上一轮约 100 s，见缺口 2） |
-| 持久化（IndexedDB）、重载走镜像缓存（Cache API、304）、worker 脚本每次启动只下载一次、`cacheWorkerScript: false`、`?shell=bash`（5） | 通过 | 通过 | 通过（镜像缓存在持久上下文里验证） |
-| Portal：iframe 预览、流式、大下载与背压、SSE、`box.webSocket`、页面里的垫片、断开即关连接（9） | 通过 | 通过 | 通过（与下面 curl/git 一行同组，那一行出事的几次除外） |
-| Portal 预览里的前端路由：首屏、`pushState` 后刷新、链接、`location.href`、后退、深链接、两个 Portal 并存、宿主自己的路径不被接管（5） | 通过 | 通过 | 通过（5 遍）。上一轮的 1 遍控制台多一条 502：演示页去预览正在关闭的另一个服务器，已改（见“合计”） |
-| 盒内 curl/git 对 HTTP(S) 服务器、经 Wisp 网关出站（含 curl/git 对盒外服务器）、经中继公网分享（6） | 通过 | 通过 | 不稳：第九波（工作站，带内核预留）这一组 30 遍里 26 遍全过，4 遍 Portal 的大下载报 `DataCloneError`、其后几步跟着失败（缺口 3），没有卡死和页面崩溃；同时轮流跑的不带预留的内核 30 遍里 1 遍盒内 curl/git 一步卡住、整个页面不再应答（缺口 2），2 遍 Portal 的大下载失败。通过时盒内 curl/git 一步约 14 s（不带预留约 12 s） |
-| 出站 UDP：经放行了端口的 Wisp 网关到本机的 DNS 服务器（BusyBox `nslookup`，A 与 AAAA 两个查询同一个套接字、回答晚 100 ms）和回显服务器（`outnet udp`、往返与吞吐），网关默认配置下 `EPERM`（2） | 通过 | 通过（时钟读数的修复之前 3 遍里 1 遍：`nslookup` 的两个查询得到同一个 ID，缺口 14；之后没有再出现） | 通过 |
-| curl/git 的 HTTP/2：经 Wisp 网关对盒外原生 Node 的 http2 服务器跑集成用例（curl 的协商与退回、并发流、32 MiB、`RST_STREAM`/`GOAWAY`、trailers；git 的 clone、push、fetch），与 HTTP/1.1 的耗时对比（3） | 通过 | 通过 | 通过 |
-| frame 隔离模式（8） | 通过 | 通过 | 通过 |
-| Node.js：开关、脚本与子进程、HTTP 服务器、worker_threads、crypto、经 Wisp 的 HTTPS、盒内 HTTPS 服务器、npm 经 HTTPS 安装、错误输出与调用栈 API（9） | 通过 | 通过 | 通过（npm 经 HTTPS 安装上一轮失败，已修；程序自己代码的帧没有文件，缺口 5） |
-| Node.js 的 HTTP/2：盒内的服务器与客户端（明文与 TLS 的 ALPN、各 4 MiB 上下行、trailers、推送），经 Wisp 网关对盒外服务器 `http2.connect` 与 `fetch` 协商到 h2、`https.get` 留在 HTTP/1.1（2） | 通过 | 通过 | 通过 |
-| Vite：vanilla 模板的开发服务器、Portal 里的页面、热更新、构建；React 模板的 Fast Refresh（状态保留）、带类型检查与替身的构建（4） | 通过 | 通过 | 通过（7 遍）。前几轮 13 遍里 2 遍改了样式表之后 20 秒没有等到热更新，原因是测试自己的竞争：Vite 的客户端还没连上它的 WebSocket，测试就改了文件，服务器发出的更新没有人收。测试改成先等客户端在控制台说 `[vite] connected.`，并量它相对页面显示的时间差：WebKit 这 7 遍是 −43 到 +12 ms，3 遍在页面显示之后才连上；Chromium 4 遍 −33 到 −22 ms，Firefox 4 遍 −98 到 −2 ms |
-| Python：首次启动、集成用例、REPL、http.server、urllib/ssl、multiprocessing（6） | 通过 | 通过 | 通过 |
-| WebCodecs 设备：协议、VP8、VP9、AV1、H.264 各一段 720p 的编码再解码、Opus、1080p 编解码期间别的进程的系统调用延迟（9） | 通过 | 通过 | 8 步通过：AV1 的编码器会让页面崩溃，这一步不跑；VP9 的画面不对，按浏览器自己的问题记（缺口 8） |
-| FFmpeg：首次启动只下载程序、一个程序两个名字与许可、无损编解码逐位相同、视频与音频编码器及其容器、`ffprobe -of json`、滤镜、管道、定位、1 与 4 个线程结果相同、`faststart`、SIGINT 与 `q`、页面自己解码 ffmpeg 的产物、用 WebAssembly 异常实现的 setjmp（14） | 通过（这一组约 20 s） | 通过（约 38 s） | 通过（约 24 s） |
-| FFmpeg 的 WebCodecs 编解码器：浏览器没有的编解码器报错并退回软件、VP8/VP9/AV1/H.264 的 720p 编码（帧数、关键帧、时长、PSNR）与解码（与 FFmpeg 的解码器比画面和时间戳）及与软件的速度对比、带 B 帧的 H.264（MP4、MPEG-TS）、Opus 编解码、AAC、MP3/FLAC/Vorbis 解码（9，WebKit 8） | 通过 | 通过（VP9、AV1、H.264 解出的 RGB 与 FFmpeg 的差约 26 dB，按浏览器的问题记） | 通过（AV1 的编码器在单独页面里一试就崩，跳过；VP9 的画面不对、MP3/FLAC/Vorbis 的解码器出错，按浏览器的问题记） |
-| 外部存储：页面里选的文件在 `/mnt/files`、演示页的 OPFS 目录在 `/mnt/work`、目录形状的 Blob、7 个共用用例（dd/sha256sum/cp/tar、页面给的文件只读、4 GiB 以外的偏移、打开着被删或被换、存储不保存的属性、git、SQLite）、重载后还在、第二个标签页 `EBUSY`、256 MiB 写进 OPFS 再读出、取出、下载并当作 File 挂回、选中的 256 MiB 文件原地读、ffmpeg 在存储上定位、转码（共用用例一个，另一步把 231 MiB 的视频从 File 转进 OPFS、页面播放结果，软件编码器与浏览器的 VP9、Opus 编码器各一遍）、frame 里挂载并取出文件（18） | 通过 | 通过 | 通过（持久上下文的配额只有 1000 MB，稀疏文件与大文件两步按配额缩小：125 MB、250 MiB；ffmpeg 转大视频一步没有空间、跳过，缺口 12） |
-| 控制台没有意外错误（1） | 通过 | 通过（放过 Firefox 自报的那一条） | 通过 |
-| 合计 | 本机 148/148（不带 `demo/apps` 67/67）。工作站两遍：148/148、145/148，没过的 3 步都在大文件一组，报的是测试里量内核 Worker 堆的辅助函数等不到检查器的应答（Chromium 一个页面跑完全部的 10 遍里第一次出现；当时 box 自己是应答的，原因没有复现）。辅助函数改成从页面的内核 Worker 里挑一个应答的来问之后，大文件一组另跑 5 遍、全量再跑 1 遍都通过。前几轮偶发的控制台 502 有两个来源，都是测试与演示页自己的竞争，都已改，这一轮没有再出现：盒内 TLS 代理那个端口（18443）的预览在 `httpd` 监听之前被 `tlsproxy` 转过去（夹具改成 `httpd` 应答之后才起 `tlsproxy`）；演示页在预览的服务器停掉时立刻改去预览剩下的另一个，而测试把两个服务器一起停（上一轮 WebKit 的 Portal 路由一组，地址是另一个应用的端口；演示页改成先清空预览、300 ms 后再切）。控制台报错现在带地址和所在的步骤 | 148/148 两遍 | 14 组：13 组通过；盒内 curl/git 一组的 13 步里 4 步没过（Portal 的大下载报 `Out of memory`，连带 SSE、页面里的 WebSocket 垫片和控制台检查，缺口 3）。那一组另跑 10 遍（9 遍通过，1 遍页面卡死），Vite 一组另跑 6 遍、Portal 路由一组另跑 4 遍、Python 一组另跑 2 遍都通过，见各行。上一轮 14 组里 13 组通过，没过的是 Portal 路由一组控制台的那条 502 |
+| 项目 | 步骤 | 通过 | 失败 | 整轮用时 |
+| --- | --: | --: | --: | --: |
+| Chromium 153.0.8010.12，带 `demo/apps` | 252 | 252 | 0 | 275 s |
+| Chromium 153，不带 `demo/apps` | 82 | 82 | 0 | 70 s |
+| Firefox 155.0，带 `demo/apps` | 250 | 250 | 0 | 450 s |
+| WebKit 26.6，25 组，默认复用（只作记录） | 248 | 238 | 10 | 各组合计 480 s |
+| Node 宿主：类型检查 | — | 通过 | — | — |
+| Node 宿主：单元 | 382 | 382 | 0 | 约 7 s |
+| Node 宿主：集成 | 884 | 882 | 0（跳过 2：GiB 级大文件要 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具） | 691 s |
 
-对真实互联网（`tests/e2e/demo-smoke.mjs`，工作站，经网关）：第八波三路合并及其后的修正之后（演示更新到同一棵树）：Chromium 的页面与 frame 两种模式 111 项全过（比前一轮多的 6 项是 Node 的 HTTP/2：两种模式下 `http2.connect` 与 `fetch` 对 www.google.com、www.cloudflare.com、nghttp2.org 都协商到 h2）；Firefox 的页面模式 86 项里第一遍 85 项通过，没过的是控制台检查里 Firefox 自报的那条 Service Worker 消息（见下表，脚本原来没有像 `run.mjs` 那样放过它），放过之后重跑 86 项全过。前一轮（只合并了前两路）：Chromium 的页面与 frame 两种模式 105 项、Firefox 的页面模式 83 项全过（Chromium 原来的 98 项，加上 curl 与 git 的 HTTP/2 三项：`curl -sI` 对 github.com、www.google.com、curl.se 得到 `HTTP/2 200`，git 的克隆走 HTTP/2，20 个小请求 HTTP/1.1 依次 3.6 s、HTTP/2 一条连接并发 0.93 s；以及两种模式下 UDP 的各两项：`nslookup example.com 8.8.8.8`、`ntpd` 问 pool.ntp.org，演示的网关带 `--allow-udp 53,123`）。再往前一轮的记录：Chromium 的页面与 frame 两种模式 98 项全过。Firefox、WebKit 这一轮第一次能跑这份检查（页面模式）。Firefox 78 项全过（第一遍 77 项：Express 的预览一步是 Playwright 自己把这个 iframe 当成一直在加载，见下表，检查改过后重跑全过）。WebKit：一个页面连续跑，前 66 项里 64 项通过，另 2 项是 Vue 两个模板的构建成功、但多打一条弃用警告（缺口 5），旧的检查把警告里的 errors 一词当成了错误（已改）；第 67 项（Vite 7 的 vue-ts 工程的构建，此前这个页面已经装过、构建过十来个工程）300 秒没有结果，没有报错，是缺口 2 的卡死还是缺口 3 的额度没有区分；换一个新页面、不跑七个模板那一段，44 项里 43 项通过（Vite 7、5 的工程与 esbuild、tsx、tsup 都过），剩下的是控制台里一条 `Cannot load blob: … due to access control checks`，来源没查清（短命的 node 进程、线程还在启动时进程退出、进程被杀，单独试都不产生）。
+- **步数的差别**：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤（`59-node-debugger`）；WebKit 按设计不跑调试器的 2 步、AV1 的 2 步（编码器让页面崩溃，缺口 8）和 VP9 帧率的 1 步。
+- **WebKit 没过的三组**（没有页面崩溃、没有卡死）：
+  - “boot option cacheWorkerScript: false starts workers from the script URL”：断言每个 Worker 下载一次脚本（expected one download per worker）。开着复用时前一个进程结束得够快，它的 Worker 直接给下一个用，3 个短进程可能只用到 2 个 Worker；Chromium、Firefox 上时机碰巧凑够。已按只改测试的办法处理（8b37fa5：这一步的 box 关掉 Worker 复用，测的仍是 `cacheWorkerScript`），已在 WebKit 复验：修之前默认配置 3/3 必现失败、关掉复用 3/3 通过（印证了上面的解释），带上 8b37fa5 之后默认策略下 3/3 通过。
+  - `12-worker-reuse` 的 “600 processes exiting and killed…”：`ENOMEM: cannot allocate memory for a new process`（内存吃紧，缺口 3）。
+  - `^40-`（盒内 curl/git、经网关出站、Portal 的流）7 步加控制台检查：内核 `read` 里套接字缓冲区的 `take()` 分配失败（控制台报 `kernel bug in read`）、`ENOEXEC: Out of memory`、`DataCloneError`、预览流失败，都是页面内存吃紧一类（缺口 3）。之后单独连跑这一组的对照（6 遍各两种配置）没有再出现，记为偶发，见缺口 3。
 
-**数字**（工作站，24 核；这一轮最多三个容器同时跑，Chromium、Firefox 取自一个页面跑完全部的那一遍，WebKit 取自各组；单次运行，作量级参考）：
+  其余 22 组全过，包括 `^44-`（fetch 网络）、`^56-`（frame 免隔离）、`^76-`（本地目录）、`^77-`（rg、fd）、`^82-`（快照）、`^85-`（资源上限）、`^86-`（审计）、`^87-`（宿主命令）。
+- **`56-frame-isolation`**：Chromium 里嵌入页面不隔离也启动成功（278 ms）；Firefox 不支持 `Document-Isolation-Policy`，当即以 `EOPNOTSUPP` 拒绝（13 ms）；WebKit 5 步全过。
+- **附加的几遍**：Firefox 的 `^4[0-6]-` 默认配置 5 遍全干净（每遍 76 步，80–85 s）；Firefox 的 `12-worker-reuse` 3 遍全过（被堆拖住的内存最多 13–14 块，复用 850–858 次，没有 `ENOMEM`）。合并前在工作站上的分组复验（cda6fde，以及 Worker 复用分支上的 e7bce88；00eb2bc、e7bce88 都压进了 0792e7a）：WebKit 的 `^76-`、`^82-` ×3、`^85-` ×3、`^86-`、`^87-` 全过，Firefox 的 `^82-`、`^86-`、`^87-`、`^44-` 全过。
+- 测试脚手架的小笔误（没改）：Firefox 的日志里打印 “npm install over HTTPS in Chromium”，浏览器名在步骤里写死了。
+
+早先各轮（第八波，148 步）的分组表里记下的几处测试自己的竞争已经改掉，现在的步骤照此写：Vite 的热更新要先等客户端在控制台说 `[vite] connected.` 再改文件（不然服务器发出的更新没人收；WebKit 里它可能在页面显示之后十来毫秒才连上）；盒内 TLS 代理的端口要等 `httpd` 应答之后才起 `tlsproxy`，演示页在预览的服务器停掉时先清空预览、300 ms 后再切（否则控制台多出 502）；量内核 Worker 堆的辅助函数从页面的内核 Worker 里挑一个应答的来问。控制台报错带地址和所在的步骤。
+
+对真实互联网（`tests/e2e/demo-smoke.mjs`，工作站，经网关，对更新到 7ff9a5b 的演示）：Chromium 的页面模式 86 项全过（含 UDP：向公网 DNS 查询、向 NTP 池对时），frame 模式 25 项全过；Firefox 的页面模式 86 项全过。新功能在演示里的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit）在 Chromium、Firefox 都过。免网关的 fetch 网络对真实站点的三项复验见 [fetch-network.md](fetch-network.md)“不部署任何服务器时能做什么”：页面注入 OpenAI 密钥的路走通；GitLab 的 REST 归档接口跨域通过但回 406；codeload 与 github.com 的归档链接被工作站的出口代理拦下，测不了。WebKit 只在更早的一轮跑过这份检查（页面模式）：一个页面连续跑到第 67 项（又一个 Vite 工程的构建）300 秒没有结果，分不清是缺口 2 的卡死还是缺口 3 的额度；换新页面、不跑七个模板那一段，44 项里 43 项通过，剩下的是一条来源没查清的 `Cannot load blob: … due to access control checks` 控制台报错。
+
+**数字**（第八波那一轮：工作站，24 核；最多三个容器同时跑，Chromium、Firefox 取自一个页面跑完全部的那一遍，WebKit 取自各组；单次运行，作量级参考；Worker 复用之前）：
 
 | | Chromium | Firefox | WebKit |
 | --- | --- | --- | --- |
@@ -966,6 +967,8 @@ WebCodecs，量出上面的数字。
 | Vite（React）：开发服务器就绪 / Fast Refresh / 构建（含装替身） | 1.5 s / 53 ms / 5.3 s | 2.8 s / 74 ms / 11.1 s | 2.9 s / 96 ms / 8.8 s |
 | WebCodecs 经设备，720p：VP9 编码 / 解码（WebKit 一列是 H.264） | 115 / 354 fps | 71 / 219 fps | 160 / 772 fps |
 
+进程启动（Worker 复用之后，最近一轮的工作站，`procstart-bench.mjs --modes page`，ms，Firefox / WebKit；Chromium 的前后对照在 [process-start.md](process-start.md)，是另一台机器上量的）：新建 Worker 到它处理完第一条消息 12.3–23.2 / 4.3–7.6；页面连着起 `/bin/true` ×50 67.5 / 54.6；bash 里 `/bin/true` ×200 487 / 388；五段管道连着 ×20 320.5 / 287.6；`git status --short` ×30 273.8 / 196.6；Python 连着 fork ×20 67.9 / 96.1。池子：Firefox 新建 37 个 Worker、复用 1765 次、被拖住的内存 11 块（100 MiB），WebKit 新建 25 个、复用 1777 次、8 块（94 MiB）。
+
 内核的基准程序（`/opt/tests/bench`，单独跑，数字来自缺口 2 的表）：系统调用往返 Chromium 1.1–1.2 µs、Firefox 1.5–1.8 µs、WebKit 1.6–1.7 µs；tmpfs 读写 702–722 / 1275–1417 / 1404–1611 MiB/s。上一轮 WebKit 的 7.1 µs 是等待方式被误判时量的。
 
 **为兼容做的处理**：
@@ -984,7 +987,9 @@ WebCodecs，量出上面的数字。
 | 被 CSP 拒绝的 WebSocket：Chromium 触发 error 事件，Firefox 的构造函数抛 `NS_ERROR_CONTENT_BLOCKED`，WebKit 抛 `SecurityError` | Firefox、WebKit | 都是拒绝，请求都没离开浏览器；frame 步骤按浏览器给期望值 |
 | Worker 里被策略拒绝的请求不触发 `securitypolicyviolation` 事件 | WebKit | 请求同样被拒、没有离开浏览器（两台服务器都没收到）；frame 步骤在 WebKit 不查这个事件，只查服务器的记录 |
 | `<iframe allow="cross-origin-isolated">` 不认识（控制台警告），跨源隔离的顶层页面下跨源 iframe 照样隔离 | Firefox | 不用处理 |
-| 不支持 `Document-Isolation-Policy`：嵌入页面不隔离时 frame 也不隔离 | Firefox、WebKit（按文档，没有实测） | 那里嵌入页面仍要 COOP + COEP；否则 `boot({ frame })` 当即以 `EOPNOTSUPP` 拒绝（见“隔离的源”）。`56-frame-isolation.mjs` 在这两家接受启动成功或这个错误 |
+| 不支持 `Document-Isolation-Policy`：嵌入页面不隔离时 frame 也不隔离 | Firefox（实测）、WebKit（按文档） | 那里嵌入页面仍要 COOP + COEP；否则 `boot({ frame })` 当即以 `EOPNOTSUPP` 拒绝（Firefox 13 ms，见“隔离的源”）。`56-frame-isolation.mjs` 在这两家接受启动成功或这个错误 |
+| 不隔离的文档里也建得出共享的 `WebAssembly.Memory` | Chromium | 判断有没有共享内存时三项都查，Chromium 里起作用的是 `crossOriginIsolated`（`api/isolation.ts`） |
+| 默认的 headless shell 不做站点隔离：跨站的 frame 与嵌入页面同在一个渲染进程，带 DIP 的 frame 才进自己的进程 | Playwright 的 Chromium | 只影响数字：`55-frame` 里 frame 的调用与回显中位数 0.05 → 0.11–0.16 ms（跨进程的 MessagePort）；完整的 Chromium 本来就分进程 |
 | Playwright 的浏览器上下文里，重载之后 Cache API 是空的，之后的 `put` 也存不住（持久上下文正常） | Playwright 的 WebKit | h5box 不用改（缓存不在时照常按块下载）；“重载走缓存”一步在 WebKit 另开 `launchPersistentContext` 验证 |
 | `page.route()` 收不到被 Service Worker 接管的页面发出的请求，页面拿到的是服务器的 404 | Playwright 的 WebKit | 往 box 里放夹具文件的步骤（Vite 的两个）不用路由，从测试自己起的服务器取（`tests/e2e/host-files.mjs`，每次 16 个：一次挂起几千个请求，Chromium 报 `ERR_INSUFFICIENT_RESOURCES`） |
 | 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame。同一类的另一种表现：预览里的文档在第一个脚本里换掉地址（前端路由）之后，Playwright 有时只收到新地址的提交，认为原来那次导航一直没完成，`frame.title()` 返回 `Loading <URL>`、`frame.evaluate` 不返回；真实站点检查里 Express 的预览每次如此（服务器只收到一次请求，页面里看文档是完整的），`demo-smoke.mjs` 在页面模式下因此也问页面自己的 iframe |
@@ -1013,7 +1018,8 @@ WebCodecs，量出上面的数字。
 | OPFS：名字里不许有 `\` | Chromium | 所有外部存储都拒绝（`EINVAL`，同 vfat） |
 | 临时配置的 OPFS 在内存里，超过上限（随机器的内存：15 GB 的容器里约 800 MiB）之后 `truncate()` 不做也不报错，`write()` 返回 2^32−8 | Chromium（隐身、Playwright 的 `newContext()`） | 驱动核对 `getSize()` 和写入的字数，报 `ENOSPC`；e2e 的 OPFS 用例在持久上下文里跑 |
 | `truncate()` 超过配额时抛 `NS_ERROR_FILE_NO_DEVICE_SPACE`，不是 `QuotaExceededError` | Firefox | 两个名字都报 `ENOSPC` |
-| 临时上下文里没有 OPFS（`getDirectory()` 报 `UnknownError`） | Playwright 的 WebKit | 演示页的 `/mnt/work` 写出原因；e2e 的 OPFS 用例在持久上下文里跑 |
+| 临时上下文里没有 OPFS（`getDirectory()` 报 `UnknownError`） | Playwright 的 WebKit | 演示页的 `/mnt/work` 写出原因；e2e 的 OPFS 用例在持久上下文里跑，快照的浏览器步骤也挪了进去（cda6fde，之前 `82-snapshots` 在 WebKit 失败的就是这个） |
+| `FileSystemWritableFileStream.write()` 收到 `Uint8Array` 视图时写进整个底层缓冲区，视图的偏移与长度被忽略（三次 7 字节的写入得到 28 字节，再改名后文件末尾多一截 NUL） | WebKit | 交给 `write()` 之前，不是整块缓冲区的视图先复制成完整的一份（`shared/dir-access.ts` 的 `wholeView()`，f26458b）；测试的假目录句柄照 WebKit 的样子写整个缓冲区，没有这个修复时本机就有 11 项失败 |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
@@ -1050,7 +1056,7 @@ WebCodecs，量出上面的数字。
      打出消息，归到这里是因为这个函数里只有这一处会 `abort`。`tests/e2e/browser-quirks.mjs` 有不依赖 h5box、在同一处崩溃的
      最小复现（共享内存增长时恰好有用过它的 Worker 被 terminate）。第七、八波在 git 上试过、当时看不出效果的（那时分不出卡死和
      崩溃）：内核不自旋、辅助 Worker 只收一次缓冲区、池里的内存静置 20 / 200 ms 再复用、线程实例化期间不增长内存、线程退出后
-     留到进程退出再 terminate 它的 Worker。是否把镜像里的 git 默认设成单线程，留给项目所有者决定。
+     留到进程退出再 terminate 它的 Worker。项目所有者定了不把镜像里的 git 改成默认单线程（11-17）。
    - **试过的**：只改实验树，`^70-`（不预增长的 ffmpeg），每遍一个新页面：
 
      | 变体 | 结果 |
@@ -1068,8 +1074,10 @@ WebCodecs，量出上面的数字。
      （`DataCloneError`、`Load failed`，一次 WebKit 自己报 `SharedBuffer::tryCreateArrayBuffer Unable to create buffer.
      Requested size was 65536`），撤掉它的同一棵树 8 遍全过、带它的 8 遍坏 3 遍；页面崩溃 30 遍 2 遍对 1 遍。
    - **现在的做法**：不在 JSC 里继续深挖（这是 Playwright 的 Linux 构建，不是 Safari）。卡死与崩溃都发生在“进程有线程时内存
-     增长”，所以 WebKit 里让它少增长：内核在进程起第一个线程时把内存一次增长 256 MiB（`Platform.threadReserveBytes`，只在 WebKit），
-     对所有带线程的进程生效；超过这么多的多线程任务仍会增长，仍可能碰上。第九波的数（工作站，3 个核，一次一个容器）：
+     增长”，所以 WebKit 里让它少增长：进程起第一个线程时（`Kernel.spawnThread`，只在第一个），内核让它的内存在映射末尾之后
+     至少留 256 MiB（`Platform.threadReserveBytes`，只在 WebKit；`Mm.reserve` 的语义是“映射末尾之后留这么多”，复用来的内存已经
+     够大就不再长，不是在现有大小上再加），对所有带线程的进程生效；超过这么多的多线程任务仍会增长，仍可能碰上。第九波的数
+     （工作站，3 个核，一次一个容器；那时的语义是一次增长 256 MiB）：
 
      | `^70-`，轮流各 30 遍 | 全过 | 卡死 | ffmpeg 段错误（139） | 页面崩溃 |
      | --- | --- | --- | --- | --- |
@@ -1081,21 +1089,40 @@ WebCodecs，量出上面的数字。
      | 线上的内核，不预留 | 27 | 1 | 0 | 2 |
      | 内核预留 | 26 | 0 | 0 | 4（`DataCloneError`，缺口 3） |
 
-     代价：带线程的进程的内存超过内存池收的上限（64 MiB），退出后不再复用；`^40-` 里盒内 curl/git 一步的中位数
-     12.3 → 14.3 s（见“FFmpeg”）。
-   - **没解决的**：内核增长内存时别的线程的实例正在建或拆的竞态（崩溃），以及多线程进程超出预留后的增长（卡死）。真正的 Safari
-     没有测。
+     第九波时的代价：带预留的内存超过内存池收的上限（64 MiB），退出后进不了池子，每个进程新建一块、等垃圾回收；`^40-` 里盒内
+     curl/git 一步的中位数 12.3 → 14.3 s（见“FFmpeg”）；rg、fd 这类多线程的短命进程连跑时这种内存越积越多，又会卡死（`^77-`
+     卡死：1578a8d 0/8、6a37ec1 0/5、5dc04dd 1/2、47b3796 4/9）。
+   - **Worker 复用时一并改的（0792e7a；只在有预留的平台上生效，Chromium、Firefox、Node 的行为与复制量不变）**：
+     - 预留过的大内存回池子：任何映像拿到比池子按整块收的上限（64 MiB）还大的内存——上一个有预留的进程留下的——都把多出来的
+       当预留（`Kernel.setImage` 里 `Mm.reserve(0)`），按交出过的部分算脏，用完回池子；可能开线程的映像（导入
+       `__wasm_thread_spawn`：rg、fd、git、python3 等）取内存时先挑大的，别的先挑不大的。
+     - fork 只复制父进程写过的部分（`Mm.dirtyBytes`），上一个主人留下、复制没盖到的再清掉。中间版本曾让可能开线程的映像在 exec
+       时就拿预留：git 及其子进程每个约 300 MiB，fork 又整块复制，Node 里那一步 478 次 fork 有 269 次是大内存、复制合计约 40 s；
+       WebKit 上盒内 curl/git 一步从 11.5 s 变成 19–34 s，保守配置（`shareHeld: false`）干脆用尽页面内存（6 遍一遍也没过）。
+     - 工作站对照（WebKit；基线是复用之前的 e02b5fe，轮流跑）：`^77-`（rg、fd）连跑的卡死基线 1/10（上一轮 4/9），默认复用 0/10，
+       各步合计中位数 3.0 s；Node 上模拟 20 轮 rg、fd，新长出的 256 MiB 内存从 40 块降到 4 块（关掉复用 7 块）。`^40-` 各步合计
+       中位数基线 33.8 s → 25.9 s（e7bce88，6 遍里 5 遍干净；盒内 curl/git 一步 9.6–11.1 s 对基线 11.8–12.7 s，经网关的一步
+       8.7–10.8 s 对 15.2–16.8 s），没干净的 1 遍是门户流 `DataCloneError` 加 SSE 超时，没有崩溃，记为内存吃紧（缺口 3）。
+     - 默认策略：WebKit 用默认的 Worker 复用（`kernel/worker.web.ts` 的平台不设 `workerReuse`）。保守配置在 WebKit 上不可用（会
+       用尽页面内存），只留作诊断开关；关掉复用的对照（00eb2bc 上 `^40-` 8 遍）崩 1 次（就是下面那一处）、卡 1 次。以后若默认
+       配置的崩溃不多于关掉复用，删掉 `shareHeld` 及其测试。做法与数字见 [process-start.md](process-start.md) 的“内存池的清零”。
+   - **没解决的**：内核增长内存时别的线程的实例正在建或拆的竞态（崩溃的那一处仍在：复用之后旧实例挂在旧内存上直到那个堆
+     回收它，窗口可能更长；最近一轮整套里没有出现），以及多线程进程超出预留后的增长（卡死）。真正的 Safari 没有测。
 3. **WebKit：一页能同时持有的共享 WebAssembly 内存按最大值算总额**（约 32–60 GiB 的地址空间预留）：最大值 4 GiB 的 15 个，2 GiB（所有程序和 Node 原生库的默认）23 个，1 GiB 38 个，256 MiB 130 个，64 MiB 约 500 个；Chromium 不论大小 124 个，Firefox 约 1000 个。内存池留着的空闲内存（≤ 8 个）也占额度。一页里第二个 box 的 `git clone` 因此报 `Out of memory`（出站网络那一步，修改前单独跑也复现：第一个 box 的池里留着内存，第二个 box 的 2 GiB 分配被拒，等 2 秒 GC 也没有腾出来）。现在分配被拒时内核把最大值逐次减半再试（见上表），这一步拿到 1 GiB 或 512 MiB 的内存照常通过。没做的：空闲的 box 不会把池里的内存让给别的 box（GC 之前一直占额度）；Node 原生库的内存（2 GiB，在进程 Worker 里建）没有改，这一轮的 Node 步骤里没有碰到。合并后的复测补充两点。（1）Node 原生库的内存确实会碰到：WebKit 一个页面跑完全部 97 步试了两次（96/97、90/97），失败都在后段的 Node 步骤，原生库实例化时报 `RangeError: Out of memory`，以及随后的 TLS、npm、Vite 步骤；分组跑（每组一个新页面）没有碰到。可做的是把原生库声明的上限从 2 GiB 降到几百 MiB（要重编原生库，zstd 的极端参数会受限）。（2）减半重试让一个页面能把额度用到只剩几十 MiB，而普通的 ArrayBuffer 也从同一份额度里分：整组跑 8 遍里有 1 遍，在两个 box 的步骤之后 Portal 的大下载失败，内核的 `write` 里 `slice` 抛错，Service Worker 报 `DataCloneError: Failed to deserialize value`。之后单跑“两个 box 的步骤加 Portal 的步骤”，带减半重试 20 遍全过，不带的对照 20 遍全过；整组的对照 6 遍里有 1 遍报了原来的 `cannot exec … Out of memory`。所以减半重试保留；但额度见底时的表现从“新进程起不来”变成了“可能连带别的分配失败”，要根治得让空闲的内存池和别的 box 让出内存。第八波收尾的一轮，整组 11 遍里又有 1 遍：同一步（两个 box 的步骤之后 Portal 的大下载）页面读流时报 `H5BoxError: Out of memory`，Service Worker 的 `respondWith` 随后报 `RangeError: Out of memory`，SSE 与页面里的 WebSocket 垫片两步跟着失败。
+
+   合并到 0792e7a 这一批里的观察（WebKit，工作站）：
+   - **Worker 复用开着时偶有内存吃紧**：最近一轮整套（7ff9a5b）里 `^40-` 一组 7 步加控制台检查失败——内核 `read` 里套接字缓冲区的 `take()` 分配失败（控制台报 `kernel bug in read`）、`ENOEXEC: Out of memory`、`DataCloneError`、预览流失败；`12-worker-reuse` 的 600 个进程一步 `ENOMEM: cannot allocate memory for a new process`。都没有页面崩溃与卡死。同一轮 Firefox 的 `12-worker-reuse` 另跑 3 遍全过（被拖住的内存最多 13–14 块，没有 `ENOMEM`）。之后 WebKit 的 `^40-` 单独连跑对照：默认复用 6/6 干净，各步合计中位数 26.5 s（25.8–27.7）；关掉复用 6/6 干净，27.2 s（25.8–30.2）。整套那一遍里这一组的 8 步失败没有再出现，记为偶发，WebKit 的默认仍是默认复用。推断：一个页面跑完前面许多组之后，复用让 Worker 的堆拖住旧内存更久（见 [process-start.md](process-start.md) 的“复用的 Worker 的堆会积累什么”），在按最大值算额度的 WebKit 上更容易见底；`12-worker-reuse` 的 `ENOMEM` 没有单独对照。
+   - **“映射内存到上限”之后页面一时缺内存**：资源上限一组（`^85-`）里那一步之后，Python 分配到 `MemoryError` 的一步里内核用 `DecompressionStream` 解压镜像块时抛错（`Out of memory`），读文件得到 `EIO`（4 遍里 3 遍）。测试把 Python 耗尽内存的一步挪到那一步之前（f26458b，之后 WebKit 4 遍全过），产品代码没改。建议以后：解压镜像块时的 `Out of memory` 报成 `ENOMEM`，或者重试一次。
 4. **Firefox：frame 模式下的调用和终端输出慢**：frame 在另一个进程里，跨进程的 MessagePort 往返约 0.26 ms（Chromium 0.11 ms），`seq 1 50000` 的终端输出 4.2 s（页面里 1.4 s）。功能正常。
 5. **Node 运行时在 WebKit 里，程序的帧没有文件**：错误输出、`Error.captureStackTrace`、`prepareStackTrace` 的 CallSite 在 Firefox、WebKit 里已与 V8 同形（第七波，见 Node.js 一节的“与 V8 相容的调用栈”；原先只打出一串帧，看不到消息，napi-rs 的包加载 `node:wasi` 时还多打实验特性警告）。剩下的：JavaScriptCore 里程序自己的代码（CommonJS、ES 模块、vm 脚本）从字符串编出，帧只有函数名，位置是 `<anonymous>`，未捕获的错误没有出错的源码行，depd、callsites、源码映射、测试框架找不到文件，`new Function` 里相对路径的 `import()` 找不到模块，Node 只对用户代码打的弃用警告（`url.parse()` 等）对依赖也打；让它们从 URL 加载能补上，但每次 require 都要经页面主线程往返（见上表），没有做。程序代码里的尾调用照样被消除；被程序接住的引擎错误直接读 `e.stack` 是 JavaScriptCore 的格式。
 6. **出站网络没有反压**：Firefox、WebKit 没有 `WebSocketStream`，Wisp 客户端退回普通 WebSocket，box 读得慢时暂存不设上限（原有的说明，见出站网络一节）。
 7. **WebKit：同一脚本同时启动的几个 Worker，只有第一个经过 SW**（上表）。Portal 文档里成批启动同一脚本的 Worker（Worker 池）时，后面几个的请求不经 Portal、直接到宿主的服务器。没有修：SW 看不到这些 Worker，页面里能做的只是让它们的地址各不相同（比如加查询串），那会改变应用看到的 `location` 与模块的身份，没做。
 8. **WebKit 的 WebCodecs**：AV1 编码器让网页进程崩溃，VP9 的编码和解码、FFmpeg 编的 H.264 的解码画面不对，带 B 帧的 H.264 解出的时间戳不对，`AudioData` 不收共享内存（已绕过）；画面不对的原因没查清。Firefox 的解码输出是 BGRX。细节与复现见 [WebCodecs 设备](#webcodecs-设备) 和 `tests/e2e/browser-quirks.mjs`。
-9. **Firefox：内容进程偶发崩溃（已缓解；Firefox 里的原因没查清）**。Playwright 报 `Target crashed` 或 `Page crashed`，宿主内核日志每次都是同一处：`DOM Worker … segfault at 8 … libxul.so`，库内偏移 0x371DB30。与机器负载相关：3 个核、负载 5–10 时 `run.mjs` 自己的 36 步每遍有两到五成会崩，机器空闲时几十遍不崩；第六波的代码同样会崩，关掉内核空转、换回上一轮的 Service Worker 或 `waitAsync` 探测、去掉 VideoFrame 探测都照样崩，所以不是哪一处改动引起的。出在两种时候：进程频繁起止（“连续 400 个进程”一步最多，其次是“API: kill a running process”），和关掉一个 box 之后。对照都是两棵树在同一组核上轮流跑、其余相同（Firefox，3 个核，一次一个容器；“崩”指那一遍内容进程崩溃）：①保留被结束的 Worker 的引用 30 秒：16 遍里崩 6 遍，对不保留的 4 遍，没用。②进程退出 100 ms 之后才结束它的 Worker：“连续 400 个进程”一步从 46 遍里 8 遍降到 0 遍，但关 box 之后的那种还在（46 遍里 3 遍）。③临死的线程先空转 50 ms 再睡下：12 遍里 6 遍没过，对 11 遍里 5 遍，没用，所以不是“结束的那一刻 Worker 正要入睡”。④在②之上加有序关停：**30 遍里崩 10 遍降到 30 遍里 0 遍**。有序关停指关 box 时先让内核结束它的进程和进程的 Worker，300 ms 之后才结束内核自己的 Worker；原来浏览器里 `shutdown()` 直接结束内核的 Worker，它的子 Worker 连同还没结束干净的一起由浏览器拆。现在的代码就是④：`kernel/worker.web.ts` 的 `TERMINATE_DELAY_MS`、`api/link.ts` 的 `SHUTDOWN_GRACE_MS`，`box.shutdown()` 因此返回 Promise，在 box 的 Worker 都结束之后完成。WebKit、Chromium 里没有变差（工作站，3 个核，WebKit 两棵树轮流）：盒内 curl/git 所在的一组，改之前 6 遍里 2 遍全过（3 遍各有一到三步失败，1 遍卡死），改之后 6 遍全过（样本小，只当作没有变差）；`run.mjs` 自己的 36 步两边各 3 遍全过；Chromium 一个页面跑完 130 步，只有 sysmisc 的时钟检查一步没过（缺口 10，那棵树里还没有它的修复）。没做到的：最小复现没做出来：照内核的做法在页面里起止 Worker 的三个版本（只有 JS、带 WebAssembly 的调用栈、共享模块与共享内存并按内核的节奏），Firefox 里共结束约 96,400 个 Worker 没有崩过，这几个探测也就没有留在 `browser-quirks.mjs` 里；页面在进程退出后的 100 ms 之内被关掉或跳走时，还没结束的 Worker 由浏览器拆，这条路没有单独的对照数据（④的 30 遍里页面重载、跳转各有几次，没有崩）；没有报给 Mozilla；不是 Playwright 的构建、不在容器里时是否出现不知道。
+9. **Firefox：内容进程偶发崩溃（已缓解；Firefox 里的原因没查清）**。Playwright 报 `Target crashed` 或 `Page crashed`，宿主内核日志每次都是同一处：`DOM Worker … segfault at 8 … libxul.so`，库内偏移 0x371DB30。与机器负载相关：3 个核、负载 5–10 时 `run.mjs` 自己的 36 步每遍有两到五成会崩，机器空闲时几十遍不崩；第六波的代码同样会崩，关掉内核空转、换回上一轮的 Service Worker 或 `waitAsync` 探测、去掉 VideoFrame 探测都照样崩，所以不是哪一处改动引起的。出在两种时候：进程频繁起止（“连续 400 个进程”一步最多，其次是“API: kill a running process”），和关掉一个 box 之后。对照都是两棵树在同一组核上轮流跑、其余相同（Firefox，3 个核，一次一个容器；“崩”指那一遍内容进程崩溃）：①保留被结束的 Worker 的引用 30 秒：16 遍里崩 6 遍，对不保留的 4 遍，没用。②进程退出 100 ms 之后才结束它的 Worker：“连续 400 个进程”一步从 46 遍里 8 遍降到 0 遍，但关 box 之后的那种还在（46 遍里 3 遍）。③临死的线程先空转 50 ms 再睡下：12 遍里 6 遍没过，对 11 遍里 5 遍，没用，所以不是“结束的那一刻 Worker 正要入睡”。④在②之上加有序关停：**30 遍里崩 10 遍降到 30 遍里 0 遍**。有序关停指关 box 时先让内核结束它的进程和进程的 Worker，300 ms 之后才结束内核自己的 Worker；原来浏览器里 `shutdown()` 直接结束内核的 Worker，它的子 Worker 连同还没结束干净的一起由浏览器拆。现在的代码就是④：`kernel/worker.web.ts` 的 `TERMINATE_DELAY_MS`、`api/link.ts` 的 `SHUTDOWN_GRACE_MS`，`box.shutdown()` 因此返回 Promise，在 box 的 Worker 都结束之后完成。WebKit、Chromium 里没有变差（工作站，3 个核，WebKit 两棵树轮流）：盒内 curl/git 所在的一组，改之前 6 遍里 2 遍全过（3 遍各有一到三步失败，1 遍卡死），改之后 6 遍全过（样本小，只当作没有变差）；`run.mjs` 自己的 36 步两边各 3 遍全过；Chromium 一个页面跑完 130 步，只有 sysmisc 的时钟检查一步没过（缺口 10，那棵树里还没有它的修复）。没做到的：最小复现没做出来：照内核的做法在页面里起止 Worker 的三个版本（只有 JS、带 WebAssembly 的调用栈、共享模块与共享内存并按内核的节奏），Firefox 里共结束约 96,400 个 Worker 没有崩过，这几个探测也就没有留在 `browser-quirks.mjs` 里；页面在进程退出后的 100 ms 之内被关掉或跳走时，还没结束的 Worker 由浏览器拆，这条路没有单独的对照数据（④的 30 遍里页面重载、跳转各有几次，没有崩）；不是 Playwright 的构建、不在容器里时是否出现不知道。
 10. **clock_settime 之后进程读到的时间比刚设的早（已修）**。各 Worker 的宿主时钟（`performance.timeOrigin + performance.now()`）各按自己的精度取整、带各自的抖动，一个 Worker 写下读数、另一个一看到就读自己的，可能早一个精度单位（`browser-quirks.mjs`：Chromium 5 µs，Firefox、WebKit 20 µs；原来记的“差不到 1 毫秒”是 `Date.now()` 与它的差，见上表）。`clock_settime` 由内核按自己的时钟算偏移，进程随即读时钟，`sysmisc` 设的是整秒，早一微秒秒数就小一：内核空转让一次调用只要几微秒之后常碰到。现在墙上时钟是门铃页里的 `BoxRealtime`（`shared/channel.ts`）：偏移之外存着最后一次设定的时间，读时取“宿主时钟 + 偏移”与它的较大者；内核、WALI 进程、Node 运行时（原生库与 `node:wasi` 读的墙上时钟）都经它读。两个值是 64 位字、用 Atomics 读写，设定先写下限、后写偏移，读取先读偏移、后读下限，并发的读者只可能看到“旧偏移 + 新下限”：往后设时读到刚设的时间，往回设时读到设之前的时钟，都等于读在设定之前或之后；调用返回之后的读者两个新值都看得到（单元测试 `realtime` 注入相差 0.7 ms 的宿主时钟，确定复现原来早一秒的读数）。往回设时下限就是新的较早时间，设定后约一个精度单位内各 Worker 的“宿主时钟 + 偏移”都越过它，它就不起作用了。浏览器步骤 `10-clock` 每次一个新 box 连续跑 `sysmisc`（默认 20 次，`SYSMISC_RUNS` 可调）。各 300 次，修改前 → 后：Chromium（本机）3 → 0，Firefox（工作站）20 → 0，WebKit（工作站）4 → 0，失败都是这一条检查。剩下的：各 Worker 之间那一个精度单位的差没有消除，进程读的时间与内核盖的文件时间仍可能前后差几十微秒（`make` 一类按“现在”比较文件时间的程序在一两个时钟单位内可能误判），测试里没有这样的检查；`Date.now()` 在 Node 运行时里仍是宿主的时间，不随 clock_settime 走。
 11. **`waitAsync` 被判成不可信时，Firefox 里内核偶发卡住（已修）**。判成不可信之后内核等门铃改走辅助 Worker（上表第一行），这条路径原是给 WebKit 走的。卡住的原因是 Firefox 结束了内核正等着的辅助 Worker（上表第二行）：强制一律不可信、带诊断的构建在工作站上（两个核）跑 `run.mjs` 自己的 36 步，第一遍就卡在“连续 400 个进程”，卡住时内核开着一次门铃的等待（门铃的值已经变了，117 秒没有回音），进程的请求停在 `request`，Playwright 列出的 Worker 里没有那个辅助 Worker；正常时它在列表里。辅助 Worker 在等时放进集合之后，同样的构建在 Firefox 里跑 3 遍、36 步全过（主会话另跑 4 遍不再卡住）。Firefox 被误判的来路是启动探测 Worker 要经页面主线程：页面主线程忙时探测 Worker 起来就要几秒，原来的 2 秒时限从创建算起，于是超时（上表第一行的数字；主会话在 3 个核上跑 Vite 的两组时 4 遍里 3 遍这样，现象是 `npm run dev` 没有输出）。现在时限从 Worker 起来算起，失败后隔 2、10、30 秒再探，每次的经过记进内核日志。工作站上两个核、两个忙循环、页面主线程每次忙 100 ms 的条件下，每种浏览器连续启动 20 个 box：Chromium、Firefox 各 20 个都是第一次探测就用浏览器自己的（Firefox 的探测 Worker 437–897 ms 才起来），WebKit 20 个都是辅助 Worker。
 12. **WebKit：OPFS 的配额**：Playwright 的 WebKit 持久上下文里配额是 1000 MB，而且文件占的用量比它的大小多：`browser-quirks.mjs` 里量到 100 个 100 字节的文件占 100 MiB（每个新文件起步约 1 MiB），一个 37 MiB 的文件占 64 MiB（随增长翻倍），全部删掉之后用量不退（同一个会话里没有退还，之后会不会没查）；Chromium、Firefox 同样的操作分别是 0、37 MiB，删掉即退。推断是按同步访问句柄的容量计费，这是驱动唯一的写入方式。后果：e2e 的外部存储一组实际只写了约 450 MB，用量到了 965 MB（按步骤量的：125 MiB 的稀疏文件 +256、git 的一个小仓库 +72、250 MiB 的大文件加 1000 个小文件 +520），排在后面的“ffmpeg 转大视频”一步在 WebKit 里因此没有空间、跳过（ffmpeg 读写 OPFS 在 WebKit 里由 35 MB 的共用用例覆盖）；大量小文件的目录（git 仓库、`node_modules`）放在 WebKit 的 OPFS 上很快会用完配额。一次 `truncate()` 超过配额（`QuotaExceededError`）之后配额降到 5 MiB，那个配置再也写不进东西。e2e 在 WebKit 里把 OPFS 上的文件限在配额的八分之一、四分之一，几 GiB 的输入改用页面选中的本地文件。可能的对策（没做）：小文件不经同步访问句柄、改用 `createWritable()` 整个写入。真正的 Safari 的配额策略不同（按磁盘比例），没测。
-13. **V8：内核增长了多线程进程的内存之后，别的线程的原子操作越界（已修）**。V8 把共享内存的新大小告诉别的线程是懒的：要等它们下一次栈检查（循环头、函数入口）或调出 WebAssembly；在那之前，它们对新增部分的原子读改写（`cmpxchg` 等）按旧大小判越界、陷入（普通读写不会；Node 22 里原子写 4000 次也有 1 次）。h5box 的内存由内核在自己的线程里增长（mmap），拿到地址的线程把它交给别的线程（锁、条件变量、缓冲池），别的线程若一直在 WebAssembly 里没调出，就 SIGSEGV：ffmpeg 带线程时约百次一次（栈停在 `a_cas`、`av_buffer_allocz`），ffmpeg 因此曾在启动时预先增长 256 MiB。修好之后这一预增长在 Chromium、Firefox、Node 里不再需要，第九波从程序里去掉了（验证见“FFmpeg”）；WebKit 里由内核在进程起第一个线程时增长 256 MiB 代替（缺口 2）。`browser-quirks.mjs` 的复现：Chromium 每 4000 次增长陷入 1 次，Firefox、WebKit 各 8000 次 0 次。修法（上表）的代价落在起线程上：进程起线程时内存若恰好增长，创建它的线程要等新线程的 Worker 跑起来（至多 100 ms）才拿到回应。Python 的 `http.server` 每个请求起一个线程，刚启动时头一个请求因此要 80–90 ms（本机 Chromium，关掉等待时 17–19 ms），第三个起就没有差别；整轮里多线程的步骤（Git、盒内 curl/git、ffmpeg 4 线程、Python 的集成用例）合并前后用时没有可见的变化。可以再省：还没开始跑的线程不必等（它起来时会 `memory.grow(0)`），但内核分不清“没开始”和“在跑自己的代码”，要线程在共享内存里自己标一下，留作以后。
+13. **V8：内核增长了多线程进程的内存之后，别的线程的原子操作越界（已修）**。V8 把共享内存的新大小告诉别的线程是懒的：要等它们下一次栈检查（循环头、函数入口）或调出 WebAssembly；在那之前，它们对新增部分的原子读改写（`cmpxchg` 等）按旧大小判越界、陷入（普通读写不会；Node 22 里原子写 4000 次也有 1 次）。h5box 的内存由内核在自己的线程里增长（mmap），拿到地址的线程把它交给别的线程（锁、条件变量、缓冲池），别的线程若一直在 WebAssembly 里没调出，就 SIGSEGV：ffmpeg 带线程时约百次一次（栈停在 `a_cas`、`av_buffer_allocz`），ffmpeg 因此曾在启动时预先增长 256 MiB。修好之后这一预增长在 Chromium、Firefox、Node 里不再需要，第九波从程序里去掉了（验证见“FFmpeg”）；WebKit 里由内核在进程起第一个线程时让内存在映射末尾之后留 256 MiB 代替（缺口 2）。`browser-quirks.mjs` 的复现：Chromium 每 4000 次增长陷入 1 次，Firefox、WebKit 各 8000 次 0 次。修法（上表）的代价落在起线程上：进程起线程时内存若恰好增长，创建它的线程要等新线程的 Worker 跑起来（至多 100 ms）才拿到回应。Python 的 `http.server` 每个请求起一个线程，刚启动时头一个请求因此要 80–90 ms（本机 Chromium，关掉等待时 17–19 ms），第三个起就没有差别；整轮里多线程的步骤（Git、盒内 curl/git、ffmpeg 4 线程、Python 的集成用例）合并前后用时没有可见的变化。可以再省：还没开始跑的线程不必等（它起来时会 `memory.grow(0)`），但内核分不清“没开始”和“在跑自己的代码”，要线程在共享内存里自己标一下，留作以后。
 14. **进程连续两次读时钟得到同一个值（已修）**。浏览器把 `performance.now()` 取整（Chromium 5 µs，Firefox、WebKit 20 µs），墙上时钟还要经过一个以毫秒为单位的双精度数（现在的纪元毫秒数下分辨率约四分之一微秒），所以 `clock_gettime` 相邻两次读数常常一样；Linux 的时钟是纳秒级的，相邻读数实际上总不相同，程序默认了这一点。musl 的 `res_mkquery()` 用墙上时钟的纳秒数造 DNS 查询的 ID；BusyBox 的 `nslookup` 一次发 A、AAAA 两个查询，按 ID 认回答：两个查询同一个 ID 时，第二个回答被当成第一个的重复丢掉，重发也一样，最后报 `*** Can't find …: No answer`（musl 自己的 `getaddrinfo` 遇到相同的 ID 会改掉一个，不受影响）。第八波出站 UDP 的步骤在工作站的 Firefox 里 3 遍失败 1 遍，起初当成丢包；让测试的 DNS 服务器记下每个查询的 ID 之后：Firefox 60 次查询里 2 次两个 ID 相同，失败的正是这 2 次。现在 `clock_gettime` 的读数在每个线程里、对每个时钟至少比上一次多 1 纳秒（`src/runtime/wali/syscalls.ts`）；比上一次早 1 毫秒以上是时钟被拨回，照实给。多出来的至多是一个取整单位里读的次数那么多纳秒，宿主时钟一动就被追上，不累积。修改后同一个探针在三种浏览器里各 200 次查询，没有相同的 ID，也没有失败；`sysmisc` 加了一项（两个时钟各连读 2000 次必须严格递增，改之前在 Chromium 里必然失败，Node 宿主的时钟够细、不失败）。剩下的：不同线程、不同进程之间的读数仍可能相同或前后差一个取整单位（缺口 10 末尾）；`gettimeofday` 是微秒级的，相邻读数相同在 Linux 上也常见，没有改。
 
    现在内核在任何系统调用返回之前，先等这个进程的别的线程都看见了每一次增长（`kernel/sigpoll.ts` 的 `growthSeen`，`Mm.grows` 计数）：在系统调用或本地等待里的线程本来就看得见（回到 WebAssembly 之前要跑运行时的 JavaScript），正在跑用户代码的线程由内核置它的信号字，它在下一个循环头调 `signal_poll`、经 `sig_take` 进内核，这次进来（或它先做的任何调用、进入本地等待）就算看见了；100 ms 还没进来的（没被调度，或还没开始跑）不再等；没有循环头检查的二进制（`--no-signal-poll`）没法叫，只给它 1 ms。单线程进程不多付任何代价；内存每次至少多长八分之一（原来至少 1 MiB），增长次数随之变少。
@@ -1103,6 +1130,8 @@ WebCodecs，量出上面的数字。
    这一等让 V8 的另一处常见了：新线程的实例有时以为内存比实际小，它的批量操作（`memory.copy`）和原子操作在那之外越界，要到引擎下一次告诉它大小才好。不预增长的 ffmpeg（当时用 `FFMPEG_RESERVE_MIB=0` 编）在 Node 里每次一个新内核跑一段 4 线程的 VP9 编码再解码：修改前的内核 100 次里 2 次陷入，都在刚起的线程里；只加内核的等待时两组各 20 次里各 6 次，也都在刚起的线程里（`memory.copy`），大概因为创建线程的一方这时常停在系统调用里。新线程实例化之后运行时立即 `memory.grow(0)`（V8 借此把大小告诉所有线程，`runtime/process.ts`）之后，两组各 20 次全过。新实例为什么会以为内存小没有查清：纯 Node 的模仿（预先启动的 Worker 收到内存、实例化、同时另一线程增长）不复现。
 
    验证：测试程序 `tests/programs/growrace.c`（集成测试 `syscalls` 跑 3 遍）：一个线程每圈在没有循环、没有调用的代码里花几微秒，再看主线程放下的地址、在那里 `cmpxchg`，主线程每轮 mmap 4 MiB（每遍增长约 22 次，最初几次线程还在启动）。Node 里修改前 10 遍 10 遍陷入，修改后 10 遍全过；主线程先 sleep 50 ms 的变体修改前 12 遍全不过、修改后全过。不预增长的 ffmpeg，每次一个新内核跑一段 4 线程的 VP9 编码再解码：修改前 100 次里 2 次陷入（都在刚起的线程里越界），修改后 100 次全过；修改后同一用例预增长与不预增长的 ffmpeg 各 50 次用时 143、144 s。多线程 git 不变慢（Node 里 1000 个文件、50 次提交的用例，修改前后交替各 2 遍：`git status` 298/351 → 239/286 ms，`git gc` 1482/1997 → 2190/1499 ms，在噪声之内）。
+
+15. **WebKit：fetch 网络一组的一步偶发超时（没能定位）**。`^44-` 里 “headers the page adds never enter the box; a handler for every host, and one by host; an allowlist” 一步在 e7bce88 上 WebKit 跑了 2 遍、都超时（同组 7 步里只有它；Firefox 同组 5 步全过）。重建树之后把这一步按各种拆法跑了 18 遍，全过，没能定位；当时那棵树刚被 `^40-`、`^77-` 的多遍对照用过，记为偶发。最近一轮整套（7ff9a5b）里 `^44-` 一组全过。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（子代理在旧基线上 6 遍里 3 遍，工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 

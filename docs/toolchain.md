@@ -546,7 +546,7 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
   所以 ffmpeg 不导入 `wali.setjmp`，不必过 Asyncify（否则大半个程序都要插桩，慢 30–60%）。
 - `ffmpeg/startup.c` 链进程序：线程默认栈 1 MiB（musl 是 128 KiB，wasm 没有保护页，溢出会悄悄改坏别的内存）。它原来还在启动时
   把内存一次增长 256 MiB（`FFMPEG_RESERVE_MIB`），躲开引擎的一个缺口；内核修好之后第九波去掉了，WebKit 里改由内核在进程起第一个
-  线程时增长（`docs/architecture.md` 的“FFmpeg”与缺口 2）。
+  线程时让内存在映射末尾之后留 256 MiB（`docs/architecture.md` 的“FFmpeg”与缺口 2）。
 - `patches/ffmpeg-*.patch` 按文件名顺序打到 FFmpeg 上（`-p1`，可以加新文件），`FFMPEG_CONFIGURE_ARGS` 追加 configure 参数。
   现在两个：`ffmpeg-configure-pthread-cancel.patch`（见“坑”）与 `ffmpeg-webcodecs.patch`。
 - `ffmpeg-webcodecs.patch`：浏览器 WebCodecs 的编解码器（`h264`、`hevc`、`vp8`、`vp9`、`av1` 的 `*_webcodecs` 解码器与

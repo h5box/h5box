@@ -149,6 +149,7 @@ flowchart TB
   （4 MiB）的走宿主端口，按每方向的序号与环里的消息合并；两端都在本线程时不经宿主，直接进对端
   的队列。线程退出前要让父线程等到经宿主的消息到齐（`settled()`）。
 - 线程间的东西只经内核转交（`ScriptContext.post` → relay），只发给同一进程的线程。
+- `sys.ts` 的通道不认 `ST_RELEASED`、`host.ts` 改了 Worker 的全局：要让 JS 程序的 Worker 进内核的复用池，先补这两处。
 
 ## 项目记忆
 - 11-16 11:10 踩坑：微任务不能同步排空，同一阶段多个定时器回调之间的 promise 任务推迟到阶段末尾。
@@ -197,3 +198,5 @@ flowchart TB
 - 11-17 21:10 踩坑：Next dev 的服务器代码经 webpack 的 eval-source-map 跑在直接 eval 里；lib 自己的 async 函数
   （Readable.from）也要改写；await 要在操作数求值后记帧（enterWith 的语义）。没做的：改写挪到首次用 ALS 之后
   （先加载的库丢帧）、引擎 AsyncContext（只有作用域式 run，接不上命令式设帧）。
+- 踩坑（由根文件移来）：npm 只在全新安装时应用新加的 overrides；npm 11 不跑全局安装的脚本，嵌套的 npm 会继承
+  `npm_config_global`。与原生 Node 互验时跑测试的是 Node 22、box 里是 26（按 26 断言）；起着服务器时用 spawn 调原生程序。

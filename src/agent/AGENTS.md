@@ -11,6 +11,10 @@
   嵌入方的 `authenticate` 校验凭据、按 box 的 `instance` 认重连；帧与额度 `channel.ts`，传输 `transport.ts`。
 - 示例：`examples/agent-remote/server.ts`（页面、WebSocket、MCP 的 Streamable HTTP 或 `--stdio`）、`sidecar.ts`
   （后端不是 Node 时的多用户 MCP 边车：一次性 JWT 鉴权页面，`/mcp/<身份>/<box>`，Bearer 密钥）。
+- 环境说明：`readAgentNotes`/`withAgentNotes` = 镜像的 `/etc/h5box/agent.md` 加带 `description` 的宿主命令
+  （`box.commands()`，“Commands of the host application”一节）；MCP 的资源与远程的 `notes` 给同一份。
+- 检查点：`Toolkit` 的 `checkpoint`/`rollback`/`dropCheckpoint` 给嵌入方；给模型的 `checkpoint`、
+  `restore_checkpoint` 默认关（`checkpoints` 选项），模型只看得到自己建的，超过 `max`（默认 10）丢最旧的。
 - 审计：box 开着审计时，适配器经 `Toolkit.recordCall` 为每个工具调用记 `tool`/`tool-end`（摘要各 1 KiB、命令 id）；
   远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
 - 验证：`tests/unit/agent*.test.ts`；`tests/integration/agent*.test.ts`（演示镜像；三种适配在本地与远程逐项比对；
@@ -53,7 +57,9 @@ flowchart TB
 - 给模型的文字只写在 `Toolkit` 里：适配层不另写，本地与远程的结果逐字相同（集成测试逐项比对）。
 - grep、glob 在宿主侧一次一个调用地走树，不加内核服务、不调 box 里的命令（内核只有一个线程，长调用会卡住所有进程）。
 - 断线、box 重置时照实告诉模型（结局未知、环境已重置）并建议先核对，不静默重发。
-- 协议版本 1 之内只加可选字段；服务器一侧的 `limits` 只能收紧（页面取逐项较小者），不合规的值回 `invalid`。
+- 协议版本 1 之内只加可选字段，改协议两端一起改（版本号在 `remote/protocol.ts`）；服务器一侧的 `limits` 只能收紧
+  （页面取逐项较小者），不合规的值回 `invalid`。
+- 改 shell 会话的协议（标记、中断、换 shell）先在真实 bash 与 ash 上核对。
 - 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs 时不构成边界，文档里照实写。
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
 - 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。

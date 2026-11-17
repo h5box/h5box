@@ -125,7 +125,7 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 - 每个任务是一个 Worker，有自己的 JS 堆（V8 约几 MiB）；每个进程还有一块线性内存（fork 出的 bash 约 20 MiB）。
 - Chromium 一页约 120 块共享内存：进程再多时 fork 要等 2 秒再 `ENOMEM`，内核在那时停顿上百毫秒。进程上限 96 低于它，多出的 fork 立即 `EAGAIN`。
 - 线程不要新内存，给更多余地。真实负载在本机 4 核上的峰值（`box.usage()` 每 30 ms 采一次）：两个并行的 ffmpeg（mpeg4，`-threads 0`）45 个任务、4 个进程；Python `ThreadPoolExecutor(32)` 33 个任务，默认的 `ThreadPoolExecutor()`（min(32, 核数+4)）9 个；`xargs -P 8` 起 16 个 sh+awk 作业 19 个进程；Node 起 3 个 worker_threads 和 4 个子进程 8 个任务。ffmpeg 的线程随核数增长（帧线程、滤镜线程各约一核一个），16 核上两个约 80 个任务，256 仍有余地。
-- Firefox 每个源最多同时 512 个 Worker（`dom.workers.maxPerDomain`），超过的排队不启动，fork 会永远等下去；256 个任务加上内核、内存 Worker、空闲池和辅助 Worker 仍在其下（未在 Firefox 上实测，待复验）。
+- Firefox 每个源最多同时 512 个 Worker（`dom.workers.maxPerDomain`），超过的排队不启动，fork 会永远等下去；256 个任务加上内核、进程 Worker 的空闲池（至多 8 个）和辅助 Worker 仍在其下（由专用 Worker 建内存的做法已撤回，54cd2f1；Firefox 上没有实测到 256 个任务）。
 - `RLIMIT_NPROC`、`RLIMIT_SIGPENDING` 默认报任务上限 256。
 
 **内核自己起的辅助进程**（如出站网络的 tlsproxy）：`kernel.spawn({ …, rlimits: { [RLIMIT_AS]: { cur, max } } })` 在起进程时就设好 rlimit，子进程继承；也可以用 `limits`（整组的上限）。

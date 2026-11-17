@@ -584,7 +584,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
 - **`upload` 的临时文件。** 文件先写成同目录下的临时文件 `.<名字>.upload-<随机串>`：写入期间看得见它，失败时删掉。
 - **`download` 读只读文件时要整个读进内存。** 遇到打不开写的文件（页面的 Blob、只读挂载）时，退回整个读入，再分块发出。
 - **测量只在本机做过。** 集成测试的数字：内存连接上 20 MiB 上传约 0.1 秒、下载约 0.06 秒；本机 WebSocket 上 8 MiB 上传约 0.06 秒、下载约 0.12 秒。广域网上每个流的吞吐量由 `credit × frame / RTT` 决定（默认每个往返 2 MiB），没有测。
-- **Chromium 之外没验证。** e2e 只在 Chromium 跑过。页面一侧只用了标准的 WebSocket 和 `crypto.getRandomValues`，Firefox、WebKit 留给收尾时的三浏览器复验。
+- **三种浏览器都跑过。** 页面一侧只用了标准的 WebSocket 和 `crypto.getRandomValues`；工作站的整套回归（7ff9a5b）里 Firefox 全过，WebKit 的 `^8[01]-` 一组（`80-agent`、`81-agent-remote`）通过。
 
 ## 测试
 

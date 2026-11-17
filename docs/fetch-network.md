@@ -131,7 +131,7 @@ npm 对 5xx 和网络错误重试（`fetch-retries`），pip 对 500/502/503 和
 | git 托管的 REST API | api.github.com、gitlab.com/api/v4、gitee.com/api/v5、api.bitbucket.org/2.0：不带令牌读、带令牌（`Authorization`、`PRIVATE-TOKEN`，要预检）读写都能；GitHub 的 `POST git/blobs`、GitLab 的 `POST repository/commits`（一次提交多个文件）预检通过；Gitee 的 `git/trees`、Bitbucket 的 `src`（原文件）可读 | —— |
 | LLM API | Gemini（`streamGenerateContent?alt=sse`，`x-goog-api-key`）、OpenRouter、DeepSeek、Mistral、Groq、通义（DashScope 兼容接口）、Kimi；Anthropic 要带 `anthropic-dangerous-direct-browser-access: true`；OpenAI 的 `/v1/models` | Anthropic 不带那个头（预检 400）；智谱 GLM（预检 200 但无跨域头）；OpenAI 的 `/v1/chat/completions`：预检通过，但 401 不带跨域头——错误响应不带不等于成功响应不带，要真密钥复验 |
 
-未能定论的：GitHub 的 `codeload.github.com` 与 `api.github.com/repos/…/tarball`（本环境的出站代理拦截 `api.github.com/repos/*` 与 codeload，回的 403 不是 GitHub 的；github.com 上的归档链接在第一跳就被拒）；GitLab API 的归档（`/repository/archive`）curl 看到 `Access-Control-Allow-Origin: *`、200，Chromium 却得到 GitLab 的 406，带上同样的头用 curl 复现不了。都留给工作站复验。
+未能定论的：GitHub 的 `codeload.github.com` 与 `api.github.com/repos/…/tarball`（本环境的出站代理拦截 `api.github.com/repos/*` 与 codeload，回的 403 不是 GitHub 的；github.com 上的归档链接在第一跳就被拒）：工作站上同样被那台机器的出口代理拦下，测不了，不能当作产品的结果。GitLab API 的归档（`/repository/archive`）curl 看到 `Access-Control-Allow-Origin: *`、200，Chromium 却得到 GitLab 的 406，带上同样的头用 curl 复现不了；工作站复验时跨域同样通过、同样是 406，没有拿到归档，原因没查。
 
 **box 里**（演示页，fetch 网络默认打开）：
 
@@ -141,7 +141,7 @@ npm 对 5xx 和网络错误重试（`fetch-retries`），pip 对 500/502/503 和
 | curl raw.githubusercontent.com、Hugging Face 的文件；Python urllib 读 jsDelivr；Node 的 `fetch` 读 unpkg | 成功 |
 | `curl -N` 读 Wikimedia 的 SSE | 逐条到达 |
 | curl 调 OpenAI `/v1/models`、Gemini 的 SSE 接口，Python 调 Anthropic（带那个头），都用占位密钥 | 得到各家自己的 JSON 错误 |
-| 页面一侧 `inject` OpenAI 的密钥，box 里的 curl 不带密钥 | OpenAI 回的错误里认出页面加的密钥（`sk-place…cted`） |
+| 页面一侧 `inject` OpenAI 的密钥，box 里的 curl 不带密钥 | OpenAI 回的错误里认出页面加的密钥（`sk-place…cted`）；工作站上对更新到 7ff9a5b 的演示复验同样通过：box 自己不带密钥，服务器回 401，错误里的密钥掩码认得出是页面加的占位密钥 |
 | curl GitHub release 资产；`git clone` GitHub、Gitee、GitLab | 403，`X-H5box-Fetch-Error` 写明原因与出路 |
 | 同上，加一个跨域代理（`tools/cors-proxy.mjs` 在本机起，演示页 `&proxy=`） | release 资产与三家的 `git clone --depth 1` 都成功 |
 
@@ -279,4 +279,4 @@ Wisp 路径上 box 自己与真实服务器做 TLS，内核只见密文，所以
 - WebSocket 从浏览器到 box 的方向没有反压（`WebSocket` 接口不能停读），box 不读时消息在内核里累积；box 到浏览器的方向按 `bufferedAmount` 反压。
 - 每个 TLS 连接 fork 一次 tlsproxy（每个 32 MiB 上限）；同时至多 32 个名字有终结进程。
 - fetch 网络开着时，对 `/etc/ssl/certs/ca-certificates.crt` 就地的改动不持久化；长期的 CA 放 `/usr/local/share/ca-certificates/`（见“信任库在默认的位置”）。
-- 真实站点、Firefox、WebKit 由主会话在工作站复验。
+- 浏览器：Firefox 的 `^44-` 全过；WebKit 的 `^44-` 在整套回归（7ff9a5b）里通过，早先有过两次偶发超时，没能定位（architecture.md 的缺口 15）。真实站点的复验见上面“不部署任何服务器时能做什么”。
