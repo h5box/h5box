@@ -518,6 +518,38 @@ static void test_shared_file_mapping(void) {
   m[200] = 'r';
   CHECK(sys_munmap(m, sizeof dots) == 0);
   CHECK(sys_pread(fd, buf, 1, 200) == 1 && buf[0] == '.');
+  // So another process (one that did not inherit the mapping) may not map the file shared while this one
+  // has it mapped shared, either of them writable: neither would see the other's writes (ENODEV). Read-only
+  // next to read-only is fine; once this process unmaps, the other may. Named semaphores are exempt.
+  void *sem = sem_file("/dev/shm/sem.gaps-map", 0);
+  int cmd[2], answer[2];
+  CHECK(sys_pipe(cmd) == 0 && sys_pipe(answer) == 0);
+  int pid = (int)sys_fork();
+  if (pid == 0) {
+    char c;
+    while (sys_read(cmd[0], &c, 1) == 1 && c != 'q') {
+      int sfd = c == 's' ? (int)sys_open("/dev/shm/sem.gaps-map", O_RDWR, 0) : fd;
+      i64 r = sys_mmap(NULL, 32, c == 'r' ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+      char a = r == -ENODEV ? 'n' : r > 0 ? 'y' : '?';
+      if (r > 0) sys_munmap((void *)(usize)r, 32);
+      if (sfd != fd) sys_close(sfd);
+      sys_write(answer[1], &a, 1);
+    }
+    exit(0);
+  }
+  char answers[8];
+  const char *plan = "wrwrws";
+  for (int k = 0; k < 6; k++) {
+    if (k == 0) m = (char *)(usize)sys_mmap(NULL, sizeof dots, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (k == 2) CHECK(sys_munmap(m, sizeof dots) == 0 && (m = (char *)(usize)sys_mmap(NULL, sizeof dots, PROT_READ, MAP_SHARED, fd, 0)));
+    if (k == 4) CHECK(sys_munmap(m, sizeof dots) == 0);
+    CHECK(sys_write(cmd[1], plan + k, 1) == 1 && sys_read(answer[0], answers + k, 1) == 1);
+  }
+  CHECK(sys_write(cmd[1], "q", 1) == 1);
+  reap(pid);
+  CHECK(!memcmp(answers, "nnnyyy", 6));
+  sys_munmap(sem, 32);
+  sys_unlink("/dev/shm/sem.gaps-map");
   sys_close(fd);
   sys_unlink("/tmp/gaps-map");
   print("shared mappings ok\n");

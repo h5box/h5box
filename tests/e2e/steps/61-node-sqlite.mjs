@@ -4,9 +4,10 @@
 // python3, sqlite3 and BusyBox in the image, node:sqlite, Python's sqlite3 and
 // the sqlite3 program writing one database at once and recovering the hot
 // journal a killed writer left: the kernel's fcntl locks between processes in
-// workers of their own. Boots a box of its own with jsExecutables, as
+// workers of their own; and WAL across processes, where the kernel refuses
+// the second shared mapping. Boots a box of its own with jsExecutables, as
 // 50-nodejs does. Skipped without /usr/bin/node and its native library.
-import { INTEROP_EXPECTED, INTEROP_SCRIPT, NODE_CASES } from '../../integration/sqlite-cases.ts';
+import { INTEROP_EXPECTED, INTEROP_SCRIPT, NODE_CASES, SHARING_EXPECTED, SHARING_SCRIPT } from '../../integration/sqlite-cases.ts';
 
 export default async function ({ page, step, assert, has, requested }) {
   if (!(await has('/usr/bin/node'))) return;
@@ -44,6 +45,11 @@ export default async function ({ page, step, assert, has, requested }) {
       assert.equal(r.code, 0, r.out);
       assert.equal(r.out, INTEROP_EXPECTED);
       console.log(`  3 × 150 concurrent transactions and 3 hot-journal recoveries in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    });
+    await step('Node.js: WAL across processes gives the second opener an error, not a lost commit; mmap rules', async () => {
+      const r = await run(['/bin/busybox', 'sh', '-c', SHARING_SCRIPT]);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, SHARING_EXPECTED);
     });
   } finally {
     await page.evaluate(async () => {

@@ -196,7 +196,7 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 | `statfs` | `f_type` 0x65735546（FUSE）；OPFS 的总量与剩余取 `navigator.storage.estimate()`（整个源的配额），宿主目录取所在文件系统，Blob 是文件总大小、剩余 0；缓存 2 秒 | |
 | inode 号、链接数 | 每次挂载重新编号；文件 1 | git 的索引因此在重新挂载后重新比对内容 |
 | 只读（Blob，或 `readOnly`） | 写类操作 `EROFS` | |
-| `mmap` | 同 memfs：映射时把范围复制进进程内存；可写的 `MAP_SHARED` 在 `msync`、`munmap`、退出时写回改了的字节。Blob 这类异步的，映射前先把范围读进来（只读，没有可写共享映射） | SQLite 的 WAL（`-shm` 的共享映射）在一个进程里可用，进程之间互不可见，同 memfs |
+| `mmap` | 同 memfs：映射时把范围复制进进程内存；可写的 `MAP_SHARED` 在 `msync`、`munmap`、退出时写回改了的字节。Blob 这类异步的，映射前先把范围读进来（只读，没有可写共享映射） | SQLite 的 WAL（`-shm` 的共享映射）在一个进程里可用；另一个进程同时打开得到 `disk I/O error`（第二个共享映射被拒绝），同 memfs |
 | `inotify` | 同 memfs（创建、删除、改名、修改、打开、关闭） | 只报 box 自己的改动 |
 | 持久化 | 挂载点被 `enablePersistence` 跳过，挂载里的文件不进 IndexedDB | 有测试 |
 
@@ -509,7 +509,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 
 **命名信号量**（`src/kernel/sys/psem.ts`，kcall 181–183）：musl 的 `sem_open` 把信号量放在 `/dev/shm/sem.名字` 文件里，各进程 `MAP_SHARED` 映射它，在里面用原子操作和 futex，这里行不通。`patches/wali-musl-process-shared.patch` 让 `sem_open` 照旧建文件、写入初值、映射（不重名的创建、`O_EXCL`、权限和 `sem_unlink` 都由文件系统负责），`sem_wait`、`sem_trywait`、`sem_timedwait`、`sem_post`、`sem_getvalue` 遇到进程共享的 `sem_t` 改调导入 `wali.SYS_h5box_sem_wait`、`_post`、`_getvalue`，以 `sem_t` 的地址为名。内核由地址找到这个进程的共享文件映射，以（inode，偏移）为键保管计数和等待队列，初值取自映射里 `sem_open` 写入的值。引用就是映射本身：`fork` 继承，`exec` 和 `sem_close`（`munmap`）丢弃，计数与文件同在。等待可被信号打断（`EINTR`；`SA_RESTART` 的 handler 之后自动重来）。
 
-**做不到的，明确失败**：未命名的进程共享信号量和互斥量只能放在共享内存里，所以 `sem_init(pshared=1)` 得到 `ENOSYS`，`pthread_{mutex,cond,rwlock,barrier}attr_setpshared(PTHREAD_PROCESS_SHARED)` 得到 `ENOTSUP`，`shm_open` 得到 `ENOSYS`（POSIX 共享内存对象只为在进程间共享内存而存在），System V 的 `shmat` 仍是 `EOPNOTSUPP`。`MAP_SHARED` 映射是各进程自己的副本，`fork` 的子进程拿到父进程的副本；可写的文件映射在 `msync`、`munmap` 和退出时只写回自上次写回以来变了的字节（只读的不写回），所以几个进程改同一个文件的不同部分，改动都留在文件里。保留这种写回是因为单个进程用映射改文件（Python 的 `mmap`、SQLite 的 WAL）和各进程写互不相交的区段都靠它；它不让进程看到彼此的改动。继承下来的匿名共享映射在各进程里各自变化，这无法察觉，也就无法报错：`multiprocessing.Barrier` 的状态在这样的内存里，跨进程等待会超时。
+**做不到的，明确失败**：未命名的进程共享信号量和互斥量只能放在共享内存里，所以 `sem_init(pshared=1)` 得到 `ENOSYS`，`pthread_{mutex,cond,rwlock,barrier}attr_setpshared(PTHREAD_PROCESS_SHARED)` 得到 `ENOTSUP`，`shm_open` 得到 `ENOSYS`（POSIX 共享内存对象只为在进程间共享内存而存在），System V 的 `shmat` 仍是 `EOPNOTSUPP`。`MAP_SHARED` 映射是各进程自己的副本，`fork` 的子进程拿到父进程的副本；可写的文件映射在 `msync`、`munmap` 和退出时只写回自上次写回以来变了的字节（只读的不写回），所以几个进程改同一个文件的不同部分，改动都留在文件里。保留这种写回是因为单个进程用映射改文件（Python 的 `mmap`、SQLite 的 WAL）和各进程写互不相交的区段都靠它；它不让进程看到彼此的改动。所以一个进程要 `MAP_SHARED` 映射某文件，而另一个活着的进程已经共享映射着它、且两边至少一方可写时，`mmap` 得到 `ENODEV`（`src/kernel/mm.ts`；只读对只读照常，对方 `munmap` 或退出后放开）：否则 SQLite 的 WAL（`-shm` 里的索引）会让后提交的一方覆盖先提交的，静默丢事务，现在第二个进程得到 `disk I/O error`（`SQLITE_IOERR_SHMMAP`，与真实 Linux 上 mmap 失败时相同，见 `docs/node-sqlite.md`）。命名信号量的文件（`/dev/shm/sem.*`）不受这条约束，计数在内核里。`fork` 继承来的共享映射拒绝不了，保持原样。继承下来的匿名共享映射在各进程里各自变化，这无法察觉，也就无法报错：`multiprocessing.Barrier` 的状态在这样的内存里，跨进程等待会超时。
 
 **套接字选项**（同一轮补上，Node 自己的测试会查）：`SO_LINGER` 为 0 时 `close` 重置连接，box 里的对端先读完已到的数据，再读到一次 `ECONNRESET`，之后是 EOF，写得到 `EPIPE`；出站连接经直连后端发 RST（Wisp 不能，照常关闭）；没被 accept 的连接在监听者关闭时也被重置。端口的共享按 Linux 的规则（`src/kernel/net/ports.ts`）：都设了 `SO_REUSEADDR` 的套接字可以绑同一端口，但其中只能有一个监听；同一用户都设了 `SO_REUSEPORT` 的可以同时监听，连接（UDP 是数据报）按对方端口分给它们。`SO_RCVTIMEO`、`SO_SNDTIMEO` 限定阻塞的收、发和 `accept`，到时得到 `EAGAIN`。accept 出来的连接继承监听者的选项。
 

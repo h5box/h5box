@@ -6,7 +6,7 @@ box 里的 Node 有 `node:sqlite`：SQLite 3.54.1（与 Node v26.13.1 的 `deps/
 
 - **node:sqlite**：`DatabaseSync`、`StatementSync`、迭代器、`Session`、`SQLTagStore`、`backup()`、`limits`、自定义函数与（窗口）聚合、授权、changeset、`createModule` 虚表、`serialize`/`deserialize`、`sqlite.db.query` 诊断通道、常量，行为与错误码照 Node v26.13.1。Node 自己的 23 个 `test-sqlite-*` 文件里 14 个整份通过，其余的失败原因全部归入四类：要 `--expose-gc`、宿主 V8 没有 `using`、WAL、超过 512 MiB 的字符串（见“测试与数字”）。
 - **与别的程序共用库文件**：同一种文件格式、同一种锁协议（fcntl 字节区间锁）。Node、Python、`sqlite3` 程序三方同时写一个库（各 150 个事务、带忙等超时）全部落盘、完整性检查通过；写到一半被 `kill -9` 的一方留下的热日志由另一方回滚。同一脚本先在真实 Linux 上跑出同样的输出。
-- **WAL**：默认 VFS 没有共享内存，`PRAGMA journal_mode=WAL` 像 SQLite 在这样的 VFS 上那样保持原模式（返回 `delete`）；独占锁模式下 WAL 可用；已经是 WAL 的库文件打开时自动转独占锁模式。**box 里的 Python 与 `sqlite3` 程序跨进程用 WAL 不安全**（会丢已提交的事务），见下文。
+- **WAL**：默认 VFS 没有共享内存，`PRAGMA journal_mode=WAL` 像 SQLite 在这样的 VFS 上那样保持原模式（返回 `delete`）；独占锁模式下 WAL 可用；已经是 WAL 的库文件打开时自动转独占锁模式。box 里的 Python 与 `sqlite3` 程序跨进程同时用 WAL 时，后打开的一方得到 `disk I/O error`（内核拒绝第二个共享映射），不再静默丢事务。
 - **better-sqlite3**：替身实现它的插件接口。它自己的测试 361 项里 box 通过 303（原生 363 项通过 360）；不过的是从文件描述符打开（不支持）、WAL、带参数的虚表工厂等，逐项见下文。Drizzle ORM 与 Kysely 端到端通过，输出与原生 better-sqlite3 逐字相同。
 - **代价**：原生库从 1.13 MB 变为 2.27 MB，`node.jsexe` gzip 后多 641 KiB；`node -e 0` 慢 2–6 ms（2–6%）；第一次用到原生库（TLS、Brotli、SQLite 等）慢约 20–27 ms。
 
@@ -50,17 +50,20 @@ box 里的 Node 有 `node:sqlite`：SQLite 3.54.1（与 Node v26.13.1 的 `deps/
 - 已经是 WAL 的库文件（别处建的、Python 建的）：`DatabaseSync` 打开时读库头（第 18、19 字节），是 WAL 就先设 `main.locking_mode=EXCLUSIVE`，读写照常，打开期间别的连接与进程得到 `SQLITE_BUSY`（`database is locked`），关闭后它们照常打开。
 - 只读打开这样的库做不到（独占模式要写锁）：报 `SQLITE_CANTOPEN`，信息说明原因与办法——不带 `readOnly` 打开，或用 `PRAGMA journal_mode=DELETE` 转换。
 
-**box 里 Python 与 `sqlite3` 程序跨进程用 WAL 不安全**。它们的 SQLite 是默认的 unix VFS，WAL 的索引放在 `-shm` 文件里，各进程 `MAP_SHARED` 映射它，靠这块共享内存互相看见对方提交了哪些帧。box 里进程之间没有共享内存：`MAP_SHARED` 是进程自己的一份拷贝（`src/kernel/mm.ts`），只在 `msync`、`munmap`、退出时把改过的字节写回文件，SQLite 不调 `msync`。所以一个进程提交后，另一个已经打开的进程看不见（它的索引头没变），它再提交时从自己以为的末尾写帧，覆盖掉前者已提交的帧。实测（`sqlite3` 写一行之后 Python 再写一行，两者同库、Python 的连接一直开着）：
+**Python 与 `sqlite3` 程序跨进程用 WAL：得到错误，不丢数据**。它们的 SQLite 是默认的 unix VFS，WAL 的索引放在 `-shm` 文件里，各进程 `MAP_SHARED` 映射它，靠这块共享内存互相看见对方提交了哪些帧。box 里进程之间没有共享内存：`MAP_SHARED` 是进程自己的一份拷贝（`src/kernel/mm.ts`），只在 `msync`、`munmap`、退出时写回改过的字节，SQLite 不调 `msync`。原来一个进程提交后，另一个已经打开的进程看不见，它再提交时从自己以为的末尾写帧，覆盖掉前者已提交的帧：不报错、`integrity_check` 为 ok，已提交的事务静默丢失。
 
-| | Python 随后看到的 | 最后库里的 | `integrity_check` |
-|---|---|---|---|
-| 真实 Linux | python 1, sqlite3 2 | python 1, sqlite3 2, python 3 | ok |
-| box | python 1 | python 1, python 3（`sqlite3` 已提交的一行丢了） | ok |
+现在内核拒绝这种映射：一个进程要 `MAP_SHARED` 映射某文件，而另一个活着的进程已经共享映射着它、且两边至少一方可写，`mmap` 得到 `ENODEV`（只读对只读照常；对方 `munmap` 或退出后放开；命名信号量 `/dev/shm/sem.*` 除外，它的计数在内核里）。SQLite 拿不到 `-shm` 的映射，报 `disk I/O error`（`SQLITE_IOERR_SHMMAP`）。在真实 Linux 上用 `LD_PRELOAD` 让 `-shm` 的 `mmap` 返回 `ENODEV` 核对过：`sqlite3` 程序报 `disk I/O error (10)` 退出 1，Python 抛 `OperationalError: disk I/O error`（`sqlite_errorname` 为 `SQLITE_IOERR_SHMMAP`），不崩溃、不悄悄换成别的模式，开着库的那一方照常读写。box 里同一场景（`sqlite-cases.ts` 的 `SHARING_SCRIPT`）：
 
-不报错、库结构完好，已提交的事务静默丢失。只有一个进程用 WAL、或用回滚日志（默认）时没有这个问题；`node:sqlite` 不会走到这一步（它打开 WAL 库时独占，别人拿不到锁）。最小的修法，二选一：
+| Python 开着 WAL 库时 | 结果 |
+|---|---|
+| `sqlite3` 程序插入一行 | `disk I/O error`，没写入 |
+| 另一个 Python 进程读 | `disk I/O error SQLITE_IOERR_SHMMAP` |
+| Python 自己再插入 | 照常；它看到的是自己的两行 |
+| Python 关闭后 `sqlite3` 程序重做那次插入 | 成功；三行都在，`integrity_check` ok |
 
-1. **重编 Python 与 `sqlite3` 时用同样的默认 VFS**：把 `sq_init` 那 30 行（`unix-noshm` 设为默认）挪到一个共用的 C 文件，`build-python.sh` 与 `sqlite3` 的配方编 SQLite 时加 `-DSQLITE_EXTRA_INIT=sq_init`。之后三者的 WAL 行为一致：要 WAL 就独占。
-2. **不重编，内核拒绝**：一个文件区间已经被另一个活着的进程 `MAP_SHARED|PROT_WRITE` 映射时，再这样映射就失败（`ENODEV`，“这个文件系统不能共享这种映射”）。SQLite 的第二个进程拿不到 `-shm` 的映射，报 `disk I/O error`，而不是丢数据；别的依赖共享映射的程序也由此知道不能指望。约 20 行，在 `mm.ts` 按 inode 记下可写的共享映射。
+各自单独用 WAL（Python、`sqlite3` 程序、`node:sqlite` 先后打开同一个库）照常。Python 的 `mmap` 模块：一个进程读写映射、几个进程同时只读映射同一文件照常；一个进程可写映射着时，另一个进程再映射得到 `OSError: [Errno 19] No such device`，前者关掉后照常。
+
+还剩的：`fork` 继承来的共享映射拒绝不了，父子进程各改各的副本，保持原样（见“限制”）。根治是让 Python 与 `sqlite3` 也用 `unix-noshm`（把 `sq_init` 挪到共用的 C 文件，编它们的 SQLite 时加 `-DSQLITE_EXTRA_INIT=sq_init`），三者的 WAL 行为就一致：要 WAL 就独占。
 
 ## better-sqlite3
 
@@ -109,7 +112,13 @@ better-sqlite3 13 包里只有六种平台的预编译插件；box 里它的 `li
 
 ## 限制
 
-- 跨进程 WAL 只有独占一种（见“WAL”）；box 里的 Python、`sqlite3` 程序跨进程用 WAL 会丢事务，修好之前不要这样用。
+- 跨进程 WAL 只有独占一种（见“WAL”）；box 里的 Python、`sqlite3` 程序同时打开一个 WAL 库，后来的得到 `disk I/O error`。
+- `fork` 继承来的共享映射拒绝不了：父进程开着 WAL 库时 `fork`，子进程接着用这个连接（SQLite 本就不许），或任何靠继承的 `MAP_SHARED` 在父子之间传数据的程序，各自改的是自己的副本。
 - 不能加载扩展；better-sqlite3 不能从文件描述符打开，虚表只支持表定义对象。
 - 每个线程一份 SQLite：页缓存、`sqlite3_soft_heap_limit` 等是每线程的；库占用的内存记在 Wasm 内存里，超大字符串与 blob（数百 MiB）会先在库里分配失败。
 - 查询在调用线程上同步执行（与 Node 相同）；`backup()` 的每一步也在主线程上。
+
+## 以后
+
+- **`sqlite3` 包（异步 API）的替身**：做法与工作量见“better-sqlite3”一节末尾，暂不做。
+- **一个 box 里的进程共用编译好的原生库模块**：现在每个进程、每个线程第一次用到原生库时各编译一次 2.27 MB 的 Wasm（多出约 20–27 ms，见“大小、速度与启动”）；在 box 里编译一次、把 `WebAssembly.Module` 交给各进程的 Worker，所有用原生库的进程都受益。暂不做。

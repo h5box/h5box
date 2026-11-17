@@ -14,10 +14,19 @@
 // last wrote back, so processes that change different parts of one file
 // all leave their changes in it. Named semaphores, which musl keeps in such
 // a mapping, are the kernel's (sys/psem.ts).
+//
+// So a process that maps a file shared while another live process has it
+// mapped shared, either of them writable, would not see the other's writes
+// (SQLite's WAL index in a -shm file: commits silently lost). mmap() refuses
+// that with ENODEV; read-only next to read-only is fine. A forked child's
+// inherited mappings cannot be refused and stay as they are. Files in
+// /dev/shm are exempt: musl keeps named semaphores there (sem_open), whose
+// count is the kernel's; shm_open, the other use, fails with ENOSYS.
 
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, PROT_WRITE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
-import type { File } from './fs/file.ts';
+import { pathToString, type File } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
 
 interface Range {
   addr: number;
@@ -27,11 +36,15 @@ interface Range {
 interface SharedMapping extends Range {
   file: File;
   offset: number;
+  writable: boolean;
   /** The mapped bytes as this mapping last left them in the file: only what differs is written back. */
   synced: Uint8Array;
 }
 
 const pageUp = (n: number): number => (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+
+/** The address spaces (processes) with shared mappings of each file. */
+const sharers = new Map<Inode, Set<Mm>>();
 
 export class Mm {
   readonly memory: WebAssembly.Memory;
@@ -186,6 +199,13 @@ export class Mm {
    */
   mmap(addr: number, len: number, prot: number, flags: number, file: File | null, offset: number): number {
     if (len <= 0) throw new KError(E.INVAL);
+    const writable = (prot & PROT_WRITE) !== 0;
+    const inode = file && flags & MAP_SHARED && !(flags & MAP_ANONYMOUS) ? file.inode : null;
+    if (inode && !pathToString(file!.path ?? []).startsWith('/dev/shm/')) {
+      for (const mm of sharers.get(inode) ?? []) {
+        if (mm !== this && (writable || mm.shared.some((m) => m.writable && m.file.inode === inode))) throw new KError(E.NODEV);
+      }
+    }
     const size = pageUp(len);
     let at: number;
     if (flags & MAP_FIXED) {
@@ -221,11 +241,26 @@ export class Mm {
         mem.set(chunk, at + done);
         done += chunk.byteLength;
       }
-      if (flags & MAP_SHARED && prot & PROT_WRITE && file.writable) {
-        this.shared.push({ addr: at, len, file: file.ref(), offset, synced: mem.slice(at, at + len) });
+      if (flags & MAP_SHARED) {
+        const w = writable && file.writable;
+        this.shared.push({ addr: at, len, file: file.ref(), offset, writable: w, synced: w ? mem.slice(at, at + len) : new Uint8Array(0) });
+        this.noteSharer(file);
       }
     }
     return at;
+  }
+
+  /** Keeps `sharers` up to date for `file` after this address space mapped or unmapped some of it. */
+  private noteSharer(file: File): void {
+    const inode = file.inode;
+    if (!inode) return;
+    let set = sharers.get(inode);
+    if (this.shared.some((m) => m.file.inode === inode)) {
+      if (!set) sharers.set(inode, (set = new Set()));
+      set.add(this);
+    } else if (set?.delete(this) && set.size === 0) {
+      sharers.delete(inode);
+    }
   }
 
   private addFreeRaw(addr: number, len: number): void {
@@ -237,6 +272,7 @@ export class Mm {
 
   /** Writes the runs of bytes in [from, to) that changed since the mapping last wrote back. */
   private writeBack(m: SharedMapping, from: number, to: number): void {
+    if (!m.writable) return;
     const end = Math.min(m.addr + m.len, to);
     const mem = this.bytes;
     const synced = m.synced;
@@ -258,6 +294,7 @@ export class Mm {
   private unmapShared(addr: number, len: number): void {
     const end = addr + len;
     const keep: SharedMapping[] = [];
+    const gone: File[] = [];
     for (const m of this.shared) {
       if (m.addr + m.len <= addr || m.addr >= end) {
         keep.push(m);
@@ -266,15 +303,19 @@ export class Mm {
       this.writeBack(m, addr, end);
       // Partial unmaps keep the remaining pieces of the mapping alive.
       if (m.addr < addr) {
-        keep.push({ addr: m.addr, len: addr - m.addr, file: m.file.ref(), offset: m.offset, synced: m.synced.subarray(0, addr - m.addr) });
+        keep.push({ ...m, len: addr - m.addr, file: m.file.ref(), synced: m.synced.subarray(0, addr - m.addr) });
       }
       if (m.addr + m.len > end) {
         const cut = end - m.addr;
-        keep.push({ addr: end, len: m.len - cut, file: m.file.ref(), offset: m.offset + cut, synced: m.synced.subarray(cut) });
+        keep.push({ ...m, addr: end, len: m.len - cut, file: m.file.ref(), offset: m.offset + cut, synced: m.synced.subarray(cut) });
       }
-      m.file.unref();
+      gone.push(m.file);
     }
     this.shared = keep;
+    for (const file of gone) {
+      this.noteSharer(file);
+      file.unref();
+    }
   }
 
   msync(addr: number, len: number): void {
@@ -340,15 +381,18 @@ export class Mm {
     mm.highWater = this.highWater;
     mm.free = this.free.map((r) => ({ ...r }));
     mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref(), synced: m.synced.slice() }));
+    for (const m of mm.shared) mm.noteSharer(m.file);
     return mm;
   }
 
   /** Writes back shared mappings and drops file references. */
   release(): void {
-    for (const m of this.shared) {
+    const shared = this.shared;
+    this.shared = [];
+    for (const m of shared) {
       this.writeBack(m, m.addr, m.addr + m.len);
+      this.noteSharer(m.file);
       m.file.unref();
     }
-    this.shared = [];
   }
 }

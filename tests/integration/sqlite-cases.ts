@@ -278,6 +278,85 @@ export const INTEROP_EXPECTED = lines(
 );
 
 /**
+ * WAL across processes, as the box's kernel keeps it safe (src/kernel/mm.ts):
+ * Python's sqlite3 and the sqlite3 program keep the WAL index in a -shm file
+ * that each process maps shared, and a box shares no memory between
+ * processes, so while Python has the database open, the sqlite3 program and a
+ * second Python get an error (SQLITE_IOERR_SHMMAP, the kernel refusing the
+ * second shared mapping with ENODEV) instead of a commit that the other side
+ * then overwrites. Nothing is lost, and the refused insert works once Python
+ * has closed; each alone, and node:sqlite after them, use WAL as usual.
+ * Python's mmap module: read-write in one process, read-only in several, and
+ * refused only writable next to another process's mapping. On Linux the
+ * refused steps succeed instead (sqlite3's row then comes second).
+ */
+export const SHARING_SCRIPT = String.raw`set -e
+NODE=${'$'}{NODE:-node}
+PY=${'$'}{PY:-python3}
+SQLITE3=${'$'}{SQLITE3:-sqlite3}
+DIR=${'$'}{DIR:-/tmp/sharing}
+rm -rf "$DIR"
+mkdir -p "$DIR"
+cd "$DIR"
+cat > hold.py <<'EOF'
+import sqlite3, subprocess, sys
+db = sqlite3.connect('w.db', isolation_level=None)
+print('python:', db.execute('PRAGMA journal_mode=WAL').fetchone()[0])
+db.execute('CREATE TABLE t(x)')
+db.execute("INSERT INTO t VALUES ('python 1')")
+r = subprocess.run([sys.argv[1], 'w.db', "INSERT INTO t VALUES ('sqlite3 2')"], capture_output=True, text=True)
+print('sqlite3 meanwhile:', 'disk I/O error' if r.returncode and 'disk I/O error' in r.stderr else 'exit %d %s' % (r.returncode, r.stderr))
+second = 'import sqlite3\ntry:\n    sqlite3.connect("w.db").execute("SELECT count(*) FROM t")\nexcept sqlite3.Error as e:\n    print(e, e.sqlite_errorname)'
+print('python meanwhile:', subprocess.run([sys.executable, '-c', second], capture_output=True, text=True).stdout.strip())
+db.execute("INSERT INTO t VALUES ('python 3')")
+print('python sees:', db.execute("SELECT group_concat(x, ', ') FROM t").fetchone()[0])
+db.close()
+EOF
+$PY hold.py "$(command -v $SQLITE3)"
+$SQLITE3 w.db "INSERT INTO t VALUES ('sqlite3 2')"
+echo "afterwards: $($SQLITE3 w.db "SELECT group_concat(x, ', ') FROM t"), $($SQLITE3 w.db 'PRAGMA integrity_check')"
+$PY -c "import sqlite3; db = sqlite3.connect('w.db'); db.execute(\"INSERT INTO t VALUES ('python alone')\"); db.commit(); print('python alone:', db.execute('PRAGMA journal_mode').fetchone()[0], db.execute('SELECT count(*) FROM t').fetchone()[0])"
+echo "sqlite3 alone: $($SQLITE3 w.db "INSERT INTO t VALUES ('sqlite3 alone'); SELECT (SELECT journal_mode FROM pragma_journal_mode) || ' ' || count(*) FROM t")"
+$NODE -e "const db = new (require('node:sqlite').DatabaseSync)('w.db'); db.exec(\"INSERT INTO t VALUES ('node')\"); console.log('node:', db.prepare('PRAGMA journal_mode').get().journal_mode, db.prepare('SELECT count(*) AS n FROM t').get().n)"
+cat > maps.py <<'EOF'
+import mmap, subprocess, sys
+run = lambda code: subprocess.run([sys.executable, '-c', code], capture_output=True, text=True).stdout.strip()
+writer = 'import mmap\nf = open("data.bin", "r+b")\ntry:\n    print(mmap.mmap(f.fileno(), 0)[:5])\nexcept OSError as e:\n    print(e.errno, e.strerror)'
+reader = 'import mmap; f = open("data.bin", "rb"); print(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)[:5])'
+with open('data.bin', 'wb') as f:
+    f.write(b'.' * 8192)
+with open('data.bin', 'r+b') as f:
+    m = mmap.mmap(f.fileno(), 0)
+    m[0:5] = b'hello'
+    m.flush()
+    print('mmap: writable here, writable elsewhere:', run(writer))
+    m.close()
+print('mmap: read-write in one process:', open('data.bin', 'rb').read(5))
+with open('data.bin', 'rb') as f:
+    m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    print('mmap: read-only in three processes:', m[:5], run(reader), run(reader))
+    m.close()
+print('mmap: writable elsewhere once unmapped:', run(writer))
+EOF
+$PY maps.py
+`;
+
+export const SHARING_EXPECTED = lines(
+  'python: wal',
+  'sqlite3 meanwhile: disk I/O error',
+  'python meanwhile: disk I/O error SQLITE_IOERR_SHMMAP',
+  'python sees: python 1, python 3',
+  'afterwards: python 1, python 3, sqlite3 2, ok',
+  'python alone: wal 4',
+  'sqlite3 alone: wal 5',
+  'node: wal 6',
+  'mmap: writable here, writable elsewhere: 19 No such device',
+  "mmap: read-write in one process: b'hello'",
+  "mmap: read-only in three processes: b'hello' b'hello' b'hello'",
+  "mmap: writable elsewhere once unmapped: b'hello'",
+);
+
+/**
  * Programs that use better-sqlite3 (in a box, its stand-in over node:sqlite),
  * run in a project with the sqlite fixture's packages; each writes in ./data.
  * The expected output is native better-sqlite3's (13.2.0, its linux-x64

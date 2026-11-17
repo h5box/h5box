@@ -4,7 +4,8 @@
 // test runs too: scripts with their exact output (a database file, threads
 // of one process locking each other out, WAL without shared memory);
 // node:sqlite, Python's sqlite3 and the sqlite3 program writing one database
-// at once, and recovering a hot journal a killed writer left; better-sqlite3
+// at once, and recovering a hot journal a killed writer left; WAL across
+// processes (an error for the second, not a lost commit); better-sqlite3
 // over node:sqlite (its stand-in) with Drizzle ORM and Kysely, against native
 // better-sqlite3's output, and the files of its own test suite that pass
 // whole. Skips itself without the runtime's native library; the interop part
@@ -28,6 +29,8 @@ import {
   INTEROP_EXPECTED,
   INTEROP_SCRIPT,
   NODE_CASES,
+  SHARING_EXPECTED,
+  SHARING_SCRIPT,
   type NodeCase,
 } from './sqlite-cases.ts';
 
@@ -62,17 +65,20 @@ describe('node:sqlite, Python\'s sqlite3 and the sqlite3 program on one database
   });
   after(() => t.stop());
 
-  it('write at once with a busy timeout, and each recovers the hot journal a killed writer left', async () => {
-    const r = await run(t.kernel, {
-      path: '/bin/busybox',
-      argv: ['sh', '-c', INTEROP_SCRIPT],
-      env: { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin' },
-      cwd: '/root',
-      timeoutMs: 300000,
-    });
+  /** Runs a BusyBox shell script; resolves with its output once it exits 0 with nothing on stderr. */
+  const sh = async (script: string) => {
+    const r = await run(t.kernel, { path: '/bin/busybox', argv: ['sh', '-c', script], env: { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin' }, cwd: '/root', timeoutMs: 300000 });
     assert.equal(r.stderr, '');
     assert.equal(r.code, 0);
-    assert.equal(r.stdout, INTEROP_EXPECTED);
+    return r.stdout;
+  };
+
+  it('write at once with a busy timeout, and each recovers the hot journal a killed writer left', async () => {
+    assert.equal(await sh(INTEROP_SCRIPT), INTEROP_EXPECTED);
+  });
+
+  it('WAL across processes: an error for the second opener, not a lost commit; WAL alone as usual', async () => {
+    assert.equal(await sh(SHARING_SCRIPT), SHARING_EXPECTED);
   });
 });
 
