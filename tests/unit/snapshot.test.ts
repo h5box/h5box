@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { after, afterEach, before, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
-import { restarting } from '../../src/shared/errno.ts';
+import { E, restarting } from '../../src/shared/errno.ts';
 import { ExtFs, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import { mountStorage } from '../../src/kernel/service.ts';
 import { fakeDirHandle } from '../integration/dir-handle.ts';
@@ -20,7 +20,7 @@ import { openImage, BlobSource, crc32, decodeHeader, type ImageEntry } from '../
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { baseOrigin, mountImage as mountSource } from '../../src/kernel/fs/imagefs.ts';
 import { MemDir, MemFile, MemSymlink } from '../../src/kernel/fs/memfs.ts';
-import { Snapshots } from '../../src/kernel/snapshot.ts';
+import { MAX_SNAPSHOTS, Snapshots } from '../../src/kernel/snapshot.ts';
 import { buildImage, checkImage } from '../../tools/mkimage.mjs';
 
 let seed = 1;
@@ -419,6 +419,18 @@ describe('snapshots', () => {
     snaps.drop(snaps.take().id);
     assert.deepEqual([charged(), retained()], [300_000, 0]);
     snaps.drop(s4.id);
+  });
+
+  it(`keeps at most ${MAX_SNAPSHOTS}: one more is refused until one is dropped; an export of the box as it is still works`, async () => {
+    const k = await booted();
+    const snaps = new Snapshots(k);
+    const ids = Array.from({ length: MAX_SNAPSHOTS }, () => snaps.take().id);
+    assert.throws(() => snaps.take(), (e: Error & { errno?: number }) => e.errno === E.NOSPC && /at most 64 snapshots: drop one first/.test(e.message));
+    assert.equal(snaps.list().length, MAX_SNAPSHOTS);
+    assert.ok((await snaps.export(null)).blob.size > 0);
+    snaps.drop(ids[0]);
+    assert.ok(snaps.take().id > ids[ids.length - 1]);
+    assert.throws(() => snaps.take(), /drop one first/);
   });
 
   it('refuses a layer whose image is not mounted', async () => {

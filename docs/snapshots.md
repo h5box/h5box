@@ -24,9 +24,10 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 ```
 
 - `box.usage().box.snapshotBytes`：检查点独占的字节，计在 `fsBytes` 里（见“记账”）。
+- 每个 box 最多留 64 个检查点（`MAX_SNAPSHOTS`，常量）：到顶时 `snapshot()` 报 `ENOSPC: a box keeps at most 64 snapshots: drop one first`，先放掉一个；导出当前状态（`exportSnapshot(null)`、克隆）用的临时那个不算。
 - `box.clone(overrides)`：内核记着这个 box 挂过的每个普通镜像的来源（URL、Blob、字节），克隆按同样顺序挂上它们，再挂一层不压缩导出的当前状态。启动选项默认沿用这个 box 的，但不继承 `storageKey`/`persist`（Node 的 `persistStore`），两个 box 不共用一份持久化。只有经 `boot()`（浏览器）或 `bootH5Box()`（Node）启动的 box 能克隆。
 - **agent 工具集**：`Toolkit` 的 `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()` 给嵌入方用；回滚后 shell 在原目录带着导出的变量重开。给模型的 `checkpoint`、`restore_checkpoint` 默认关，见 [agent.md](agent.md)“给模型的检查点”。
-- **远程协议**（版本 1）：`snapshot.take`、`snapshot.restore`、`snapshot.drop`、`snapshot.list`，分组 `snapshot`（页面可不允许）；旧页面答 `unknown_op`。见 [agent-remote.md](agent-remote.md)。
+- **远程协议**（版本 1）：`snapshot.take`、`snapshot.restore`、`snapshot.drop`、`snapshot.list`，分组 `snapshot`（页面可不允许）；旧页面答 `unknown_op`。服务器只碰得到自己经远程建的检查点（见“安全边界”）。见 [agent-remote.md](agent-remote.md)。
 - 不需要新的 kcall，全走服务层（`service.ts`）。
 
 ## 回滚时进程怎么办
@@ -130,7 +131,9 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 - “不在内”的规则不是过滤器：秘密放在 `/root` 下就会被带走。不想进快照的东西放在挂载里（OPFS、本地目录）或 `/tmp`。
 - 从别人给的快照启动，等于用别人的根文件系统：它能替换 `/bin` 里的程序、`/etc/profile`。只在 box 的沙箱里运行，信任程度同基础镜像。格式核对保证坏的索引伤不到内核，不保证内容可信。
 - 内存里的检查点放掉后，旧内容由垃圾回收释放，不是安全擦除。
-- 模型（默认关的工具）只能建、回到自己的检查点，不能导出；远程协议里页面可以不允许 `snapshot` 组，`snapshot.export` 还没有。
+- 模型（默认关的工具）只能建、回到自己的检查点（最多 `max` 个，默认 10，挤掉最旧的），不能导出。
+- 远程一端（服务器）只能列出、回到、放掉它自己经远程建的检查点：页面一侧按被服务的这个 box 记下 `snapshot.take` 建的（连接断了重连仍认；页面重新服务这个 box 就是新的一份，与 `instance` 同），别的 id（页面用 `box.snapshot()` 建的、用户留的后路）一律按“没有这个检查点”拒绝，答复与 box 对不存在的 id 的一字不差，所以也看不出它在不在。页面自己的 API 不受限制，页面放掉了服务器的检查点，服务器那边也就没了。页面也可以整个不允许 `snapshot` 组；`snapshot.export` 还没有。
+- 检查点个数有上限（64）：服务器或模型建满了，页面自己也建不了新的，要先放掉（页面能放掉任何一个）。
 
 ## 数字
 
@@ -158,8 +161,8 @@ Chromium 的内核堆是 DevTools 协议的 `Runtime.getHeapUsage`（已用的�
 ## 测试
 
 - `tests/unit/snapshot.test.ts`（Node，不需要 demo/apps）：随机改动（写、追加、截短、删、建、改名含整目录、chmod、chown、utimes、硬链接、符号链接）途中取 6 个快照，打乱顺序逐个就地回滚，树逐项相同，每一步随改动记的账与重数一遍相同；导出（压缩与不压缩）在新内核里挂在同一镜像上树相同；从层启动的 box 再导出仍是一层；共享与写时复制；`fsBytes` 的账（写时复制与删除时转给检查点、没地方时 `ENOSPC` 且文件不变、回滚与放掉时退还、挪到 `/tmp` 的仍算文件的）；不在内的名字与易失文件；导出只含差异；下层不在时拒绝；从 URL 启动时的截短、索引与块的损坏、服务器上被换掉、叠在别的镜像上，以及 `mkimage --check`；`local` 子目录（假目录句柄）：导出后在新内核里挂同一路径接回（磁盘上有的与没有的、符号链接、硬链接、权限、大文件），只接一次，没挂的 box 再导出带下去，规则不匹配不接，导出途中改文件写出的是开始时的内容且复制的那份导出完退还，`local` 表的核对。
-- `tests/unit/agent.test.ts`、`agent-remote.test.ts`：给模型的检查点工具（默认关、上限、只能回到自己的）、`snapshot.*` 与不允许时的拒绝。
-- `tests/integration/snapshot.test.ts`（Node，需要 BusyBox 与 git，没有就跳过）：git 项目试错后回滚；`kill` 与 `keep`；agent 的 shell 回到原目录；不在内的东西不进导出；fetch 网络扩充的证书包（真实的 `/etc/ssl/certs/ca-certificates.crt`，易失）：回滚不动、导出既不带也不写 whiteout，从导出启动的 box 拿到镜像原来的那份、有网络时并入自己这次的 CA；从导出启动两个 box 各改各的；模型经本地与内存连接建检查点并回滚；`box.clone` 与克隆的克隆。
+- `tests/unit/agent.test.ts`、`agent-remote.test.ts`：给模型的检查点工具（默认关、上限、只能回到自己的）、`snapshot.*` 与不允许时的拒绝；服务器只列出、回到、放掉自己建的（页面的按没有拒绝，重连后仍认），页面能回到、放掉服务器的。
+- `tests/integration/snapshot.test.ts`（Node，需要 BusyBox 与 git，没有就跳过）：git 项目试错后回滚；`kill` 与 `keep`；agent 的 shell 回到原目录；不在内的东西不进导出；fetch 网络扩充的证书包（真实的 `/etc/ssl/certs/ca-certificates.crt`，易失）：回滚不动、导出既不带也不写 whiteout，从导出启动的 box 拿到镜像原来的那份、有网络时并入自己这次的 CA；从导出启动两个 box 各改各的；模型经本地与内存连接建检查点并回滚；`box.clone` 与克隆的克隆。不需要 demo/apps 的：开着持久化时回滚、同步后从持久化重新启动看到的是回滚后的状态（之后新建的没有、删掉的回来、改过的是旧内容，box 的与镜像的文件都在内）；64 个的上限（页面到顶报 `ENOSPC`，模型的工具留 10 个并说明为什么建不了）；真实 box 上服务器碰页面的检查点得到的答复与不存在的 id 相同。
 - `tests/e2e/steps/82-snapshots.mjs`（Chromium）：页面里另起的 box 上检查点、试错、回滚；导出后从 Blob、OPFS 里的文件、另一个源上的 frame 里启动；`box.clone()`；OPFS 目录挂载里的 `local` 子目录随导出接回、磁盘上始终没有它。
 - 量具：`tests/e2e/snapshot-fixture.mjs`、`tests/integration/snapshot-bench.ts`、`tests/e2e/snapshot-bench.mjs`。
 

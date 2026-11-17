@@ -324,6 +324,54 @@ describe('checkpoints', () => {
     await page.close();
   });
 
+  it("are the server's own: it lists, restores and drops only those it took, also after the page connects again; the page's own reach all", async () => {
+    // Kept as a box keeps them: ids counted up, an id it does not have refused.
+    const taken = new Map<number, { id: number; time: number; inodes: number; recorded: number; bytes: number; ms: number }>();
+    let next = 1;
+    const none = (id: number) => new H5BoxError(`ENOENT: no snapshot ${id}`, 2);
+    const local = Object.assign(standIn() as unknown as Record<string, unknown>, {
+      checkpoint: async () => {
+        const info = { id: next++, time: 0, inodes: 9, recorded: 9, bytes: 0, ms: 1 };
+        taken.set(info.id, info);
+        return info;
+      },
+      rollback: async (id: number) => {
+        if (!taken.has(id)) throw none(id);
+        return { changed: 1, killed: [], ms: 1 };
+      },
+      dropCheckpoint: async (id: number) => {
+        if (!taken.delete(id)) throw none(id);
+      },
+      checkpoints: async () => [...taken.values()],
+    }) as unknown as AgentToolkit;
+    const { hub, page, ends } = setup({ kit: local });
+    const kit = await hub.toolkit('run-1');
+    const users = await local.checkpoint(); // the page's own, as H5Box.snapshot()
+    const mine = await kit.checkpoint();
+    const other = await kit.checkpoint();
+    assert.deepEqual((await kit.checkpoints()).map((c) => c.id), [mine.id, other.id]);
+    // The page's own reads as one the box never had.
+    for (const id of [users.id, 99]) {
+      await assert.rejects(kit.rollback(id), { name: 'H5BoxError', code: 'ENOENT', message: `ENOENT: no snapshot ${id}` });
+      await assert.rejects(kit.dropCheckpoint(id), { name: 'H5BoxError', code: 'ENOENT', message: `ENOENT: no snapshot ${id}` });
+    }
+    assert.deepEqual([...taken.keys()], [users.id, mine.id, other.id]);
+    // Still the server's after the connection drops and the page connects again.
+    ends[0].close(1006, 'the network went away');
+    await until(() => kit.state === 'offline');
+    await until(() => kit.state === 'online', 5000);
+    assert.deepEqual((await kit.checkpoints()).map((c) => c.id), [mine.id, other.id]);
+    assert.deepEqual(await kit.rollback(mine.id), { changed: 1, killed: [], ms: 1 });
+    await kit.dropCheckpoint(mine.id);
+    // The page reaches the server's: one it drops is gone for the server too.
+    assert.deepEqual(await local.rollback(other.id), { changed: 1, killed: [], ms: 1 });
+    await local.dropCheckpoint(other.id);
+    assert.deepEqual(await kit.checkpoints(), []);
+    await assert.rejects(kit.rollback(other.id), { code: 'ENOENT', message: `ENOENT: no snapshot ${other.id}` });
+    assert.deepEqual([...taken.keys()], [users.id]);
+    await page.close();
+  });
+
   it('are refused where the page does not allow them, as by a page older than them', async () => {
     const { hub, page } = setup({ serve: { allow: { tools: ['read', 'exec'] } } });
     const kit = await hub.toolkit('run-1');

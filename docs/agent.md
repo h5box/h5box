@@ -326,7 +326,7 @@ for (;;) {
 
 `new AgentToolkit(box, { checkpoints: true })`（或 `{ checkpoints: { max: 10 } }`）再给模型两个工具（`CHECKPOINT_TOOLS`）：
 
-- `checkpoint`（`label` 可选）：记下 box 的文件，回答编号、文件与目录数、模型现有的检查点。模型的检查点最多留 `max` 个（默认 10），多出来时放掉最早的并说明。
+- `checkpoint`（`label` 可选）：记下 box 的文件，回答编号、文件与目录数、模型现有的检查点。模型的检查点最多留 `max` 个（默认 10），多出来时放掉最早的并说明。box 的检查点已满 64 个（页面的、服务器的算在一起）时回答 `ENOSPC` 的错误，要嵌入方放掉一些。
 - `restore_checkpoint`（`id`）：只能回到模型自己建的检查点。回答撤销了多少处改动、结束了几个进程（服务、后台任务要重新起）、shell 会在原目录带着导出的变量重开、`/tmp`、`/run` 与挂载没动。
 
 怎么交给模型：

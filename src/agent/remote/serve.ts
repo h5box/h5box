@@ -7,7 +7,7 @@
 
 import picomatch from 'picomatch/posix.js';
 import type { CommandLimits } from '../../api/h5box.ts';
-import { isH5BoxError } from '../../api/link.ts';
+import { H5BoxError, isH5BoxError } from '../../api/link.ts';
 import { resolvePath, type GrepOptions } from '../files.ts';
 import { ShellSession } from '../shell.ts';
 import { ToolError } from '../text.ts';
@@ -72,6 +72,8 @@ interface Served {
   /** Shells the server opened (shell.open); 0 is the toolkit's own. */
   shells: Map<number, ShellSession>;
   nextShell: number;
+  /** Checkpoints the server took (snapshot.take), across connections: the only ones it may list, restore or drop. */
+  checkpoints: Set<number>;
 }
 
 interface Running {
@@ -176,7 +178,7 @@ export class ToolkitServer {
     const tools = options.allow?.tools ?? [...TOOL_GROUPS];
     for (const t of tools) if (!TOOL_GROUPS.includes(t)) throw new RemoteError('invalid', `no tool group ${t}`);
     const info: BoxInfo = { name, instance: randomId(), tools: [...tools] };
-    this.boxes.set(name, { info, kit: toolkit, read: roots(options.allow?.read), write: roots(options.allow?.write), shells: new Map(), nextShell: 1 });
+    this.boxes.set(name, { info, kit: toolkit, read: roots(options.allow?.read), write: roots(options.allow?.write), shells: new Map(), nextShell: 1, checkpoints: new Set() });
     if (this.state === 'online') this.channel?.sendNow({ t: 'box', box: info });
     return { ...info };
   }
@@ -407,9 +409,15 @@ const str = (a: Args, k: string): string => {
   return a[k] as string;
 };
 const opt = <T>(a: Args, k: string): T | undefined => (a[k] === null ? undefined : (a[k] as T | undefined));
-const snapshotId = (a: Args): number => {
+/**
+ * The id of a checkpoint the server took. Any other, the page's own
+ * included, is answered as the box answers for one it does not have.
+ */
+const ownCheckpoint = (c: Ctx, a: Args): number => {
   if (!Number.isSafeInteger(a.id)) throw new RemoteError('invalid', 'id must be an integer');
-  return a.id as number;
+  const id = a.id as number;
+  if (!c.served.checkpoints.has(id)) throw new H5BoxError(`ENOENT: no snapshot ${id}`, 2);
+  return id;
 };
 
 /** `path` resolved, if the box lets the server `mode` it: below an allowed directory, not through a symbolic link. */
@@ -536,17 +544,42 @@ const OPS: Record<string, Op> = {
   'jobs.list': { group: 'jobs', run: async (c) => c.kit.jobs.list() },
   'jobs.forget': { group: 'jobs', run: async (c, a) => c.kit.jobs.forget(a.id as number) },
   'jobs.killAll': { group: 'jobs', run: (c, a) => c.kit.jobs.killAll(opt(a, 'graceMs')) },
-  'snapshot.take': { group: 'snapshot', run: (c) => c.kit.checkpoint() },
+  // The server's own checkpoints only: those the page took (H5Box.snapshot()) are the user's way back.
+  'snapshot.take': {
+    group: 'snapshot',
+    async run(c) {
+      const info = await c.kit.checkpoint();
+      c.served.checkpoints.add(info.id);
+      return info;
+    },
+  },
   'snapshot.restore': {
     group: 'snapshot',
     async run(c, a) {
       const processes = opt<string>(a, 'processes');
       if (processes !== undefined && processes !== 'kill' && processes !== 'keep') throw new RemoteError('invalid', 'processes must be "kill" or "keep"');
-      return c.kit.rollback(snapshotId(a), { processes });
+      return c.kit.rollback(ownCheckpoint(c, a), { processes });
     },
   },
-  'snapshot.drop': { group: 'snapshot', run: (c, a) => c.kit.dropCheckpoint(snapshotId(a)) },
-  'snapshot.list': { group: 'snapshot', run: (c) => c.kit.checkpoints() },
+  'snapshot.drop': {
+    group: 'snapshot',
+    async run(c, a) {
+      const id = ownCheckpoint(c, a);
+      await c.kit.dropCheckpoint(id);
+      c.served.checkpoints.delete(id);
+    },
+  },
+  'snapshot.list': {
+    group: 'snapshot',
+    async run(c) {
+      const all = await c.kit.checkpoints();
+      // Those the page dropped meanwhile are forgotten.
+      const own = c.served.checkpoints;
+      const present = new Set(all.map((s) => s.id));
+      for (const id of own) if (!present.has(id)) own.delete(id);
+      return all.filter((s) => own.has(s.id));
+    },
+  },
   'files.resolve': { group: 'read', run: (c, a) => c.kit.files.resolve(a.path as string) },
   'files.info': { group: 'read', run: async (c, a) => c.kit.files.info(await allowed(c, a.path, 'read')) },
   'files.read': { group: 'read', run: async (c, a) => c.kit.files.read(await allowed(c, a.path, 'read'), { offset: opt(a, 'offset'), limit: opt(a, 'limit') }) },

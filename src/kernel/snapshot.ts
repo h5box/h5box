@@ -103,6 +103,9 @@ interface Snapshot {
   root: Rec;
 }
 
+/** Snapshots a box keeps at most (what export(null) takes for itself is not counted): one more is refused until one is dropped. */
+export const MAX_SNAPSHOTS = 64;
+
 export class Snapshots {
   private readonly kernel: Kernel;
   private readonly taken = new Map<number, Snapshot>();
@@ -129,6 +132,7 @@ export class Snapshots {
 
   /** Records the root filesystem as it is now; `keep`: false for one that is used at once and dropped (export). */
   take(keep = true): SnapshotInfo {
+    if (keep && this.taken.size >= MAX_SNAPSHOTS) throw new KError(E.NOSPC, `a box keeps at most ${MAX_SNAPSHOTS} snapshots: drop one first`);
     const started = performance.now();
     const memo = new Map<Inode, Rec>();
     const latest = keep ? new WeakMap<Inode, Rec>() : null;

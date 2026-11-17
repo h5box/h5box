@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
+import { bootH5Box, mountImage, MemoryPersistStore, type H5Box } from '../../src/node/index.ts';
 import { ShellSession } from '../../src/agent/shell.ts';
 import { AgentToolkit, type Toolkit } from '../../src/agent/toolkit.ts';
 import { runTool } from '../../src/agent/generic.ts';
@@ -248,6 +248,123 @@ describe('snapshots with real programs', () => {
     } finally {
       clone.shutdown();
       await box.remove('/root/unsaved');
+    }
+  });
+});
+
+describe('snapshots with persistence on', () => {
+  it('what a rollback put back is what the next boot from the store sees', async () => {
+    const store = new MemoryPersistStore();
+    const boot = async () => {
+      const { box, kernel } = bootH5Box({ persistStore: store });
+      await mountImage(kernel, await rootfsImage(false));
+      await box.enablePersistence('snapshots', ['/']);
+      return box;
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    const box = await boot();
+    const profile = await box.readFile('/etc/profile', 'utf-8');
+    const motd = await box.readFile('/etc/motd', 'utf-8');
+    try {
+      await box.createDirectory('/root/kept/deep', { recursive: true });
+      await box.writeFile('/root/kept/deep/file', 'kept\n');
+      await box.writeFile('/root/changed', 'old\n');
+      await box.writeFile('/root/same-size', 'aaaa\n');
+      await box.writeFile('/root/removed', 'removed later\n');
+      await box.sync();
+      const cp = await box.snapshot();
+      await tick();
+      // After the checkpoint, and saved: new files, changed ones, removed ones, of the box's and of the image.
+      await box.writeFile('/root/changed', 'new and longer\n');
+      await box.writeFile('/root/same-size', 'bbbb\n');
+      await box.writeFile('/root/new', 'made after the checkpoint\n');
+      await box.createDirectory('/root/new-dir');
+      await box.writeFile('/root/new-dir/file', 'x');
+      await box.remove('/root/removed');
+      await box.remove('/root/kept', { recursive: true });
+      await box.remove('/etc/profile');
+      await box.writeFile('/etc/motd', 'changed\n');
+      await box.sync();
+      assert.ok(store.records.has('/root/new') && store.records.get('/etc/profile')?.kind === 'whiteout' && !store.records.has('/root/kept'));
+      await box.restoreSnapshot(cp.id);
+      await box.sync();
+      for (const p of ['/root/new', '/root/new-dir', '/root/new-dir/file', '/etc/profile']) assert.ok(!store.records.has(p), p);
+    } finally {
+      await box.shutdown();
+    }
+    const next = await boot();
+    try {
+      assert.equal(await next.readFile('/root/changed', 'utf-8'), 'old\n');
+      assert.equal(await next.readFile('/root/same-size', 'utf-8'), 'aaaa\n');
+      assert.equal(await next.readFile('/root/removed', 'utf-8'), 'removed later\n');
+      assert.equal(await next.readFile('/root/kept/deep/file', 'utf-8'), 'kept\n');
+      assert.equal(await next.readFile('/etc/profile', 'utf-8'), profile);
+      assert.equal(await next.readFile('/etc/motd', 'utf-8'), motd);
+      assert.equal(await next.exists('/root/new'), false);
+      assert.equal(await next.exists('/root/new-dir'), false);
+    } finally {
+      await next.shutdown();
+    }
+  });
+});
+
+describe('what a box keeps and who may reach it', () => {
+  let box: H5Box;
+  before(async () => {
+    const { box: b, kernel } = bootH5Box();
+    await mountImage(kernel, await rootfsImage(false));
+    box = b;
+  });
+  after(() => box?.shutdown());
+
+  it('at most 64: one more is refused until one is dropped; the model keeps 10 of its own and is told when the box is full', async () => {
+    const kit = new AgentToolkit(box, { checkpoints: true });
+    try {
+      for (let i = 0; i < 12; i++) assert.equal((await runTool(kit, 'checkpoint', {})).isError, false);
+      assert.equal((await box.listSnapshots()).length, 10, "the model's oldest dropped");
+      const page: number[] = [];
+      for (let i = 0; i < 54; i++) page.push((await box.snapshot()).id);
+      await assert.rejects(box.snapshot(), { name: 'H5BoxError', code: 'ENOSPC', message: 'ENOSPC: a box keeps at most 64 snapshots: drop one first' });
+      assert.deepEqual(await runTool(kit, 'checkpoint', {}), { content: 'Error: ENOSPC: a box keeps at most 64 snapshots: drop one first (ENOSPC)', isError: true });
+      await box.dropSnapshot(page.shift()!);
+      assert.equal((await runTool(kit, 'checkpoint', {})).isError, false);
+      assert.equal((await box.listSnapshots()).length, 63);
+    } finally {
+      await kit.close();
+      for (const s of await box.listSnapshots()) await box.dropSnapshot(s.id);
+    }
+  });
+
+  it("gives the server only its own checkpoints: the page's read as ones the box does not have; the page reaches the server's", async () => {
+    const users = await box.snapshot();
+    const local = new AgentToolkit(box);
+    const hub = new ToolkitHub({ authenticate: () => 'run' });
+    const page = serveToolkit(local, () => {
+      const [a, b] = memoryTransports();
+      void hub.accept(b).catch(() => {});
+      return a;
+    });
+    const kit = await hub.toolkit('run');
+    try {
+      const theirs = await kit.checkpoint();
+      assert.deepEqual((await kit.checkpoints()).map((c) => c.id), [theirs.id]);
+      // The box's own answer for an id it does not have, word for word.
+      const missing = await box.restoreSnapshot(1e6).catch((e: Error) => e);
+      const as = (e: unknown, id: number) => {
+        const err = e as { name: string; code: string; message: string };
+        return [err.name, err.code, err.message.replace(String(id), 'N')];
+      };
+      for (const call of [() => kit.rollback(users.id), () => kit.dropCheckpoint(users.id)]) {
+        assert.deepEqual(as(await call().catch((e: Error) => e), users.id), as(missing, 1e6));
+      }
+      assert.deepEqual((await box.listSnapshots()).map((c) => c.id), [users.id, theirs.id]);
+      await box.restoreSnapshot(theirs.id);
+      await box.dropSnapshot(theirs.id);
+      assert.deepEqual(await kit.checkpoints(), []);
+    } finally {
+      await kit.close();
+      await page.close();
+      await box.dropSnapshot(users.id);
     }
   });
 });
