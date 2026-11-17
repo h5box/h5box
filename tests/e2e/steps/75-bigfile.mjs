@@ -43,7 +43,8 @@ function bigioSha(mib) {
  * The kernel worker's V8 heap: the used heap and the ArrayBuffers it holds (Runtime.getHeapUsage),
  * through the DevTools protocol, which Playwright offers in Chromium only; null where there is none.
  * The worker is found among the page's own (auto-attach), not in the browser's list of targets: that
- * still has the kernel worker of a tab closed a moment ago, which never answers.
+ * still has the kernel worker of a tab closed a moment ago, which never answers. Of the page's own,
+ * the one that answers is asked, the newest first: once in ten runs the first one attached never did.
  */
 async function kernelHeap(context, page) {
   let cdp;
@@ -54,27 +55,51 @@ async function kernelHeap(context, page) {
   }
   let nextId = 1;
   const waiting = new Map();
+  /** The sessions of the page's kernel workers, in the order they were attached. */
+  const sessions = [];
   cdp.on('Target.receivedMessageFromTarget', (e) => {
     const m = JSON.parse(e.message);
     waiting.get(m.id)?.(m.result ?? {});
     waiting.delete(m.id);
   });
-  const attached = new Promise((resolve, reject) => {
-    cdp.on('Target.attachedToTarget', (e) => {
-      if (e.targetInfo.type === 'worker' && /kernel/.test(e.targetInfo.title + e.targetInfo.url)) resolve(e.sessionId);
-    });
-    setTimeout(() => reject(new Error('the page has no kernel worker to inspect')), 10000);
+  cdp.on('Target.attachedToTarget', (e) => {
+    if (e.targetInfo.type === 'worker' && /kernel/.test(e.targetInfo.title + e.targetInfo.url)) sessions.push(e.sessionId);
+  });
+  cdp.on('Target.detachedFromTarget', (e) => {
+    if (sessions.includes(e.sessionId)) sessions.splice(sessions.indexOf(e.sessionId), 1);
   });
   // Sessions of the page's, not flattened: Playwright's CDP sessions do not take a session id.
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
-  const sessionId = await attached;
-  const call = (method) =>
+  const ask = (sessionId, method, ms) =>
     new Promise((resolve, reject) => {
       const id = nextId++;
-      const timer = setTimeout(() => reject(new Error(`the kernel worker's inspector did not answer ${method}`)), 60000);
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error(`the kernel worker's inspector did not answer ${method}`));
+      }, ms);
       waiting.set(id, (result) => (clearTimeout(timer), resolve(result)));
       cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) }).catch(reject);
     });
+  /** The session of a kernel worker that answers now. */
+  const answering = async () => {
+    for (const deadline = Date.now() + 10000; ; await new Promise((r) => setTimeout(r, 200))) {
+      for (const sessionId of [...sessions].reverse()) {
+        if (await ask(sessionId, 'Runtime.getHeapUsage', 2000).then(() => true, () => false)) return sessionId;
+      }
+      if (Date.now() > deadline) throw new Error(`none of the page's ${sessions.length} kernel workers answers its inspector`);
+    }
+  };
+  let session = await answering();
+  const call = async (method) => {
+    try {
+      return await ask(session, method, 60000);
+    } catch (e) {
+      // Once more, with whichever answers now.
+      console.log(`     (${e.message}; ${sessions.length} kernel workers are attached: asking again)`);
+      session = await answering();
+      return ask(session, method, 60000);
+    }
+  };
   return {
     async bytes(collect) {
       if (collect) await call('HeapProfiler.collectGarbage');
