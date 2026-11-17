@@ -20,7 +20,7 @@ import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
 import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, addressIn, arrivalAddress, isAnyAddress, isLocalAddress } from './addr.ts';
-import type { NetBackend } from './backend.ts';
+import type { NetBackend, NetRecord } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
@@ -70,12 +70,34 @@ export class NetStack {
   readonly scm = new Scm();
   /** TCP ports the kernel's own helpers listen on (fetch.ts): not announced to the embedder. */
   readonly internalPorts = new Map<number, (() => void) | null>();
+  private readonly recordListeners = new Set<(record: NetRecord) => void>();
 
   /** `dns`: the upstream resolver the DNS server sends other record types to (dns.ts). */
   constructor(host: NetHost, backend: NetBackend | null = null, dns: string | null = null) {
     this.host = host;
     this.backend = backend;
     this.dns = backend ? new DnsServer(backend, dns) : null;
+  }
+
+  /**
+   * Hears what became of each outbound request and connection (NetRecord,
+   * docs/fetch-network.md), here in the kernel: the embedder's onRequest is one
+   * such listener. Returns the way to stop.
+   */
+  onRecord(listener: (record: NetRecord) => void): () => void {
+    this.recordListeners.add(listener);
+    return () => void this.recordListeners.delete(listener);
+  }
+
+  /** A backend's record (BackendKernel.record), to every listener. */
+  record(record: NetRecord): void {
+    for (const listener of this.recordListeners) {
+      try {
+        listener(record);
+      } catch {
+        // A listener's failure is not the box's.
+      }
+    }
   }
 
   /** A TCP port starts or stops listening: the embedder hears of it, unless a helper of the kernel's listens there. */

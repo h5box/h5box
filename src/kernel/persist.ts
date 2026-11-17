@@ -217,9 +217,10 @@ export class Persistence {
    * Visits every entry of the persisted trees, parents first, leaving out
    * other mounts and volatile places. `placed`: the entry's directory is where
    * the lower layer or an image put it (a moved directory keeps its entries,
-   * which are then elsewhere too).
+   * which are then elsewhere too). `covered`: entries another mount covers
+   * (they are not gone).
    */
-  private scan(visit: (path: string, inode: Inode, dir: Inode | null, name: string, placed: boolean) => void): void {
+  private scan(visit: (path: string, inode: Inode, dir: Inode | null, name: string, placed: boolean) => void, covered?: Set<string>): void {
     const k = this.kernel;
     const walk = (path: string, inode: Inode, dir: Inode | null, name: string, placed: boolean): void => {
       visit(path, inode, dir, name, placed);
@@ -227,6 +228,7 @@ export class Persistence {
       const here = this.lower.get(path)?.inode === inode || (placed && dir !== null && isImagePlaced(inode, dir, name));
       for (const [child, entry] of inode.entries) {
         const at = path === '/' ? `/${child}` : `${path}/${child}`;
+        if (k.vfs.isMountPoint(entry)) covered?.add(at);
         if (k.vfs.isMountPoint(entry) || VOLATILE_PATHS.includes(at)) continue;
         walk(at, entry, inode, child, here);
       }
@@ -266,13 +268,14 @@ export class Persistence {
     if (!this.dirty) return { written: 0, removed: 0 };
     this.dirty = false;
     const present = new Map<string, Inode>();
+    const covered = new Set<string>();
     const changed: [string, Inode][] = [];
     this.scan((path, inode, dir, name, placed) => {
       present.set(path, inode);
       // Images mounted after persistence started come back with them, if unchanged and in place.
       const image = placed && dir !== null && isImageOriginal(inode, dir, name);
       if (!image && !this.isLower(path, inode)) changed.push([path, inode]);
-    });
+    }, covered);
     const put: PersistRecord[] = [];
     const next = new Map<string, Saved>();
     for (const [path, inode] of changed) {
@@ -284,6 +287,8 @@ export class Persistence {
       // Lazily installed files (installFiles) that were never loaded have not changed;
       // image files found here have (they moved, or their mode or time changed).
       if (inode instanceof MemFile && !inode.isLoaded && !isImageFile(inode)) continue;
+      // What the kernel made for this boot only stays out, as does what it replaced.
+      if (inode instanceof MemFile && inode.volatile) continue;
       const entry: Saved = { kind, mode: inode.mode & 0o7777, mtime: inode.mtime, size: inode.size };
       next.set(path, entry);
       const old = this.saved.get(path);
@@ -299,8 +304,9 @@ export class Persistence {
       put.push(record);
     }
     // Entries of the lower layer that are gone, unless their directory is gone or no longer one too.
+    // One that a mount covers (a file bind-mounted over, as the fetch network's CA bundle) is still there.
     for (const path of this.lower.keys()) {
-      if (present.has(path)) continue;
+      if (present.has(path) || covered.has(path)) continue;
       if (!this.roots.includes(path) && !(present.get(parentOf(path)) instanceof MemDir)) continue;
       next.set(path, WHITEOUT);
       if (this.saved.get(path)?.kind !== 'whiteout') put.push({ path, kind: 'whiteout', mode: 0, mtime: 0 });

@@ -8,7 +8,7 @@ import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imag
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountSource } from '../kernel/service.ts';
-import { networkBackend, type NetworkOption } from './net.ts';
+import { networkBackend, networkListener, type NetworkOption } from './net.ts';
 import { DEFAULT_MEMORY_LIMIT_MB, createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
 export { H5Box } from '../api/h5box.ts';
@@ -37,6 +37,7 @@ export {
   type NetBackend,
   type NetConnection,
   type NetSink,
+  type NetRecord,
 } from '../kernel/net/backend.ts';
 
 export interface NodeKernelOptions extends Omit<KernelOptions, 'platform' | 'network'>, NodePlatformOptions {
@@ -57,6 +58,8 @@ export function createKernel(opts: NodeKernelOptions = {}): Kernel {
   const memoryLimitMb = opts.memoryLimitMb ?? (boxMb > 0 ? Math.min(DEFAULT_MEMORY_LIMIT_MB, boxMb) : undefined);
   const platform = createNodePlatform({ ...opts, memoryLimitMb });
   const kernel = new Kernel({ ...opts, platform, network: networkBackend(opts.network), dns: opts.dns ?? networkDns(opts.network) });
+  const listener = networkListener(opts.network);
+  if (listener) kernel.net.onRecord(listener);
   kernel.start();
   return kernel;
 }

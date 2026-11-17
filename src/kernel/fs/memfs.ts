@@ -271,6 +271,8 @@ function isAncestor(dir: MemDir, candidate: MemDir): boolean {
 
 export class MemFile extends Inode {
   declare readonly sb: MemFs;
+  /** Never persisted (persist.ts): made by the kernel for this boot only, as the fetch network's CA bundle. */
+  volatile = false;
   private data: Uint8Array = EMPTY;
   private len = 0;
   private lazy: LazyContent | null = null;

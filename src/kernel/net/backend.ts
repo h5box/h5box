@@ -90,12 +90,47 @@ export interface NetBackend {
   environment?(): Promise<Record<string, string>>;
 }
 
+/**
+ * What became of one request (the fetch network) or one connection (a
+ * gateway) out of the box: the raw material of an audit, given to
+ * `onRequest` where the embedder asks for it. The format is provisional.
+ */
+export interface NetRecord {
+  kind: 'http' | 'websocket' | 'connect';
+  /** When it started, in milliseconds since the epoch. */
+  time: number;
+  host: string;
+  port?: number;
+  method?: string;
+  url?: string;
+  /** The status the program got (the fetch network's own 403 when it refused or failed). */
+  status?: number;
+  /** Response body bytes handed to the program. */
+  bytes?: number;
+  /** direct: fetch(); proxy: the CORS proxy; injected: made by the page with headers added; gateway: Wisp; refused: the allowlist said no; failed: the browser refused or could not. */
+  route: 'direct' | 'proxy' | 'injected' | 'gateway' | 'refused' | 'failed';
+  ms?: number;
+  /** The program left before the end, or the response broke off. */
+  cut?: boolean;
+}
+
 /** What the kernel offers a backend (backend-kernel.ts). */
 export interface BackendKernel {
-  /** Starts a program of the box as a helper of the kernel: no terminal, its output goes to the kernel log. */
+  /**
+   * Starts a program of the box as a helper of the kernel: named "[argv0]" in
+   * the process list, with a small memory, no terminal; its output goes to the kernel log.
+   */
   spawnHelper(path: string, argv: string[]): Promise<{ exited: Promise<void>; kill(): void }>;
   writeFile(path: string, data: string, mode: number): void;
   exists(path: string): boolean;
+  /**
+   * Replaces the regular file at `path` with one that reads as its contents
+   * followed by `suffix`, made when first read (the original may be in the
+   * image, not downloaded yet) and never persisted. False if there is no such file.
+   */
+  extendFile(path: string, suffix: string): boolean;
+  /** The text of each file directly in `dir` whose name ends in `ext`, by name; none if there is no such directory. */
+  readFiles(dir: string, ext: string): Promise<string[]>;
   /**
    * A free TCP port for a helper to listen on, never announced to the
    * embedder (portals); `listening` resolves once something listens there.
@@ -104,6 +139,8 @@ export interface BackendKernel {
   /** A connection into a TCP port the box listens on, or null. */
   connectInside(port: number): HostConnection | null;
   log(level: 'info' | 'warn', message: string): void;
+  /** What became of a request or connection, to the kernel's listeners (NetStack.onRecord). */
+  record(record: NetRecord): void;
 }
 
 /** Receives what a UDP endpoint hears. `host` and `port` are a destination as send() was given it. */

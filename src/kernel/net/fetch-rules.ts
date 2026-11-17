@@ -137,27 +137,49 @@ export function needsPreflight(method: string, headers: [string, string][]): boo
 
 // --- hosts ------------------------------------------------------------------------------------
 
-/**
- * Whether `host` matches a pattern: a name ("registry.npmjs.org", matching
- * that name only), "*.example.com" (any name under example.com, not
- * example.com itself), an IPv4 address, or "*" (every host). Case does not
- * matter.
- */
-export function hostMatches(pattern: string, host: string): boolean {
-  const p = pattern.toLowerCase();
-  const h = host.toLowerCase().replace(/\.$/, '');
-  if (p === '*') return true;
-  if (p.startsWith('*.')) return h.endsWith(p.slice(1)) && h.length > p.length - 1;
-  return p === h;
-}
-
-export function anyHostMatches(patterns: readonly string[], host: string): boolean {
-  return patterns.some((p) => hostMatches(p, host));
-}
+export { anyHostMatches, hostMatches } from '../../shared/hosts.ts';
+import { hostMatches } from '../../shared/hosts.ts';
 
 /** A request through a CORS proxy: "{url}" in the template is replaced by the encoded URL, else the URL is appended. */
 export function proxied(template: string, url: string): string {
   return template.includes('{url}') ? template.replaceAll('{url}', encodeURIComponent(url)) : template + url;
+}
+
+/** The URL that `url`, one of the proxy's (proxied()), stands for; `url` itself if it is not one. */
+export function unproxied(template: string, url: string): string {
+  const coded = template.includes('{url}');
+  const [head, tail = ''] = coded ? template.split('{url}') : [template];
+  if (!url.startsWith(head) || !url.endsWith(tail) || url.length < head.length + tail.length) return url;
+  const inner = url.slice(head.length, url.length - tail.length);
+  try {
+    const target = coded ? decodeURIComponent(inner) : inner;
+    return /^https?:\/\//i.test(target) ? target : url;
+  } catch {
+    return url;
+  }
+}
+
+// --- why the browser refused ------------------------------------------------------------------
+
+/**
+ * What a request the browser refused most likely ran into, and what reaches
+ * the server instead: by the kind of site, as measured on the real ones
+ * (docs/fetch-network.md, "不部署任何服务器时能做什么"). `injected`: the page adds
+ * headers to this request, which the box does not see.
+ */
+export function refusalHint(url: string, headers: [string, string][], injected: boolean): string {
+  const u = new URL(url);
+  const host = u.hostname.toLowerCase();
+  if (/\/info\/refs$/.test(u.pathname) && u.searchParams.get('service')?.startsWith('git-') || /\/git-(upload|receive)-pack$/.test(u.pathname)) {
+    return 'Git hosts (GitHub, GitLab, Gitee, Bitbucket) do not allow cross-origin requests to their git endpoints: clone, fetch and push need a CORS proxy (network.fetch.proxy) or a gateway (network.wisp). Their REST APIs allow them.';
+  }
+  if (host === 'github.com' || host === 'codeload.github.com' || (host.endsWith('.githubusercontent.com') && host !== 'raw.githubusercontent.com')) {
+    return 'github.com, its release assets and its archives do not allow cross-origin requests: a repository\'s files are at raw.githubusercontent.com or cdn.jsdelivr.net/gh/, its data at api.github.com; the rest needs a CORS proxy (network.fetch.proxy) or a gateway (network.wisp).';
+  }
+  if (host === 'api.anthropic.com' && !injected && !headers.some(([n]) => n.toLowerCase() === 'anthropic-dangerous-direct-browser-access')) {
+    return 'api.anthropic.com answers a browser only with the header anthropic-dangerous-direct-browser-access: true (add it to the request, or with the key to network.fetch.inject).';
+  }
+  return 'The server may not allow cross-origin requests (CORS), or it cannot be reached: a CORS proxy (network.fetch.proxy) or a gateway (network.wisp) reaches such servers.';
 }
 
 // --- headers added outside the box ------------------------------------------------------------

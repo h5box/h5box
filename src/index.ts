@@ -10,6 +10,7 @@ import { H5Box, type PortalHost } from './api/h5box.ts';
 import { servePageFetch, type FetchHandler } from './api/fetchnet.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
 import type { InjectRules } from './kernel/net/fetch-rules.ts';
+import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
 
@@ -44,6 +45,7 @@ export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { FrameOptions } from './api/frame.ts';
 export type { FetchHandler } from './api/fetchnet.ts';
 export type { InjectRules } from './kernel/net/fetch-rules.ts';
+export type { NetRecord } from './kernel/net/backend.ts';
 
 /** The fetch network (BootOptions.network.fetch; docs/fetch-network.md). */
 export interface FetchOptions {
@@ -69,23 +71,23 @@ export interface FetchOptions {
    * do not follow redirects.
    */
   inject?: InjectRules;
-  /** The only hosts programs may reach through fetch() (names, "*.example.com"). Default: any. */
-  allow?: string[];
 }
 
 /** What the kernel is told of BootOptions.network (handler and header values stay on this page). */
 function networkBoot(n: BootOptions['network']): NetworkBoot | undefined {
   if (!n || (!n.wisp && !n.fetch)) return undefined;
+  const injected = typeof n.fetch === 'object' && n.fetch.inject ? Object.keys(n.fetch.inject) : [];
   const f = n.fetch === true ? {} : n.fetch || null;
   return {
     wisp: n.wisp ? wispUrl(n.wisp, location.href) : undefined,
     dns: n.dns,
+    allow: n.allow,
+    audit: n.onRequest ? true : undefined,
     fetch: f
       ? {
           hosts: f.hosts,
           proxy: f.proxy ? new URL(String(f.proxy), location.href).href.replace(/%7Burl%7D/g, '{url}') : undefined,
-          allow: f.allow,
-          injected: f.inject ? Object.keys(f.inject) : undefined,
+          injected: injected.length ? injected : undefined,
           page: !!f.handler,
         }
       : undefined,
@@ -152,10 +154,14 @@ export interface BootOptions {
    * over TCP through the gateway, for the record types it does not answer
    * itself (MX, TXT, SRV, ...). `fetch`: HTTP, HTTPS and WebSocket through the
    * browser's own fetch() and WebSocket, with no gateway, as far as CORS
-   * allows (FetchOptions; docs/fetch-network.md). Default: no network beyond
-   * the box itself.
+   * allows (FetchOptions; docs/fetch-network.md). `allow`: the only hosts
+   * programs may reach, either way (names, "*.example.com"; the gateway's own
+   * --allow-host checks again); headers may only be added for hosts in it.
+   * `onRequest`: hears, on this page, what became of every request through
+   * fetch() and every connection through the gateway (NetRecord; the format
+   * is provisional). Default: no network beyond the box itself.
    */
-  network?: { wisp?: string | URL; dns?: string; fetch?: boolean | FetchOptions };
+  network?: { wisp?: string | URL; dns?: string; fetch?: boolean | FetchOptions; allow?: string[]; onRequest?: (record: NetRecord) => void };
   /**
    * Lets JavaScript executables run, such as the experimental Node.js
    * runtime. They are not sandboxed like the WebAssembly programs of a box:
@@ -218,6 +224,8 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
   }
+  const onRequest = options.network?.onRequest;
+  if (onRequest) link.onEvent((event) => event.type === 'net' && onRequest(event.record));
   const fetchOpts = typeof options.network?.fetch === 'object' ? options.network.fetch : null;
   if (fetchOpts?.handler || fetchOpts?.inject) servePageFetch(link, fetchOpts.handler, fetchOpts.inject);
   try {

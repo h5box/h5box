@@ -129,7 +129,11 @@ export interface NetworkBoot {
    * `injected` hosts' requests and, with `page`, all of them are made by the
    * embedding page (api/fetchnet.ts), which alone knows the headers it adds.
    */
-  fetch?: { hosts?: string[]; proxy?: string; allow?: string[]; injected?: string[]; page?: boolean };
+  fetch?: { hosts?: string[]; proxy?: string; injected?: string[]; page?: boolean };
+  /** The only hosts programs may reach, either way (kernel/net/route.ts). */
+  allow?: string[];
+  /** The embedder hears what became of each request and connection ('net' events). */
+  audit?: boolean;
 }
 
 export interface CallMessage {

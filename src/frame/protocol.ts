@@ -87,7 +87,8 @@ export function fetchSources(net: NetworkBoot | undefined): string[] {
   const f = net?.fetch;
   if (!f || f.page) return [];
   const proxy = f.proxy ? [cspSource(new URL(f.proxy).origin + '/')] : [];
-  if (!f.allow || f.allow.includes('*')) return ['http:', 'ws:', ...proxy];
-  const hosts = f.allow.map((h) => h.replace(/[^0-9A-Za-z.*-]/g, ''));
+  const allow = net?.allow;
+  if (!allow || allow.includes('*')) return ['http:', 'ws:', ...proxy];
+  const hosts = allow.map((h) => h.replace(/[^0-9A-Za-z.*-]/g, ''));
   return [...hosts.flatMap((h) => [`http://${h}:*`, `ws://${h}:*`]), ...proxy];
 }

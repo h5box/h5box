@@ -91,6 +91,9 @@ export default async function ({ page, step, assert, root, url, requested }) {
       const tls = await run(`curl -sS https://10.0.2.2:${port(secure)}/hello && curl -sS https://10.0.2.2:${port(secure)}/hello`);
       console.log(`    two curls over HTTPS (the first starts the TLS terminator): ${Date.now() - t0} ms`);
       assert.deepEqual(tls, { code: 0, out: 'hello through fetch\n'.repeat(2) });
+      // This boot's authority is in the usual bundle: a program with an empty environment trusts it.
+      const bare = await run(`env -i /usr/bin/curl -sS https://10.0.2.2:${port(secure)}/hello`);
+      assert.deepEqual(bare, { code: 0, out: 'hello through fetch\n' });
       const echo = await run(`curl -sS -H 'X-Api-Key: k' -H 'Content-Type: application/json' -d '{"x":1}' https://10.0.2.2:${port(secure)}/echo`);
       assert.equal(echo.code, 0, echo.out);
       const j = JSON.parse(echo.out);
@@ -128,9 +131,14 @@ export default async function ({ page, step, assert, root, url, requested }) {
       const r = await p.evaluate(
         async ([secret, securePort, closedPort]) => {
           const rootfs = new URL('rootfs.h5img', location.href).href;
+          const records = [];
           const box = await window.boot({
             rootfs,
-            network: { fetch: { inject: { '127.0.0.1': { 'X-Api-Key': secret } }, allow: ['127.0.0.1', 'api.test'] } },
+            network: {
+              fetch: { inject: { '127.0.0.1': { 'X-Api-Key': secret } } },
+              allow: ['127.0.0.1', 'api.test'],
+              onRequest: (r) => records.push(`${r.kind} ${r.host} ${r.method ?? '-'} ${r.status ?? '-'} ${r.route}`),
+            },
           });
           const run = async (script) => {
             let out = '';
@@ -154,7 +162,7 @@ export default async function ({ page, step, assert, root, url, requested }) {
           let out = '';
           await own.run('/usr/bin/curl', ['-sS', `http://10.0.2.2:${closedPort}/any`], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
           await own.shutdown();
-          return { echo, look, refused, handled: out };
+          return { echo, look, refused, handled: out, records };
         },
         [secret, port(secure), port(closed)],
       );
@@ -163,6 +171,9 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.equal(r.look.out, '0\n');
       assert.match(r.refused.out, /Failed to connect to example\.org[^]*exit=7\n$/);
       assert.equal(r.handled, 'handled GET /any */*\n');
+      // What became of each request, heard on the page (the kernel's records, NetStack.onRecord).
+      assert.ok(r.records.includes('http 127.0.0.1 GET 200 injected'), r.records.join('\n'));
+      assert.ok(r.records.includes('connect example.org - - refused'), r.records.join('\n'));
     });
 
     await step('fetch network: in a frame on another origin, its policy lets the kernel reach the servers', async () => {

@@ -242,11 +242,19 @@ async function main(): Promise<void> {
   const notes = [
     frame ? `isolated on ${frame.origin}` : '',
     net ? 'network through a gateway' : '',
-    fetchOn ? `HTTP(S) through fetch()${net ? ' for listed hosts' : ''}` : '',
+    fetchOn ? `HTTP(S) through fetch()${net ? ' for listed hosts' : ''}${proxy ? ' or the CORS proxy' : ''}` : '',
     jsExecutables ? `Node.js (experimental${frame ? '' : ', not sandboxed'})` : '',
     persistent ? '' : 'not persistent (open in another tab)',
   ];
   setStatus([`ready · booted in ${Math.round(performance.now() - started)} ms`, ...notes.filter(Boolean)].join(' · '), 'ready');
+  // What the fetch network reaches with no server deployed (docs/fetch-network.md).
+  if (fetchOn && !proxy) {
+    statusEl.title =
+      'Through fetch() the box reaches sites that allow cross-origin requests: package registries (npm, PyPI, Go), ' +
+      'CDNs (jsDelivr, unpkg, raw.githubusercontent.com), Hugging Face, the REST APIs of GitHub, GitLab, Gitee and Bitbucket, ' +
+      'most AI APIs. Not git clone or push, GitHub release assets and archives, or sites without CORS: they answer 403 ' +
+      'with the reason. Add &proxy=<a CORS proxy> or use ?net=<a gateway> for those.';
+  }
 
   for (const text of snippets(busybox)) {
     const b = document.createElement('button');

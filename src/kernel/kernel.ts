@@ -167,6 +167,17 @@ export interface SpawnOptions {
 }
 
 const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
+
+/**
+ * The maximum a memory for `image` is made with: the program's, or less under
+ * a hard RLIMIT_AS of `as` bytes (never below its initial size). WebKit counts
+ * every shared memory's declared maximum against the page, so the kernel's
+ * helpers (net/backend-kernel.ts) start with a small one.
+ */
+const capPages = (image: ExecImage, as: bigint): number =>
+  as === A.RLIM_INFINITY
+    ? image.maxPages
+    : Math.max(image.initialPages, Math.min(image.maxPages, Number(as / BigInt(A.WASM_PAGE_SIZE))));
 const UNBLOCKABLE = sigbit(A.SIG.KILL) | sigbit(A.SIG.STOP);
 const STOP_SIGNALS = sigbit(A.SIG.STOP) | sigbit(A.SIG.TSTP) | sigbit(A.SIG.TTIN) | sigbit(A.SIG.TTOU);
 
@@ -831,10 +842,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.exitProcess(proc, A.wstatusSignaled(sig));
   }
 
-  /** Linear memory for a new program image (see MemoryPool); none for a JavaScript executable. */
-  private allocMemory(image: ExecImage): Promise<Pooled | null> {
+  /** Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript executable. */
+  private allocMemory(image: ExecImage, as: bigint): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
-    return this.memoryPool.acquire(image.initialPages, image.maxPages, false);
+    return this.memoryPool.acquire(image.initialPages, capPages(image, as), false);
   }
 
   /** Hands the memory of an image nobody runs any more back for reuse. */
@@ -931,7 +942,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
     let memory: Pooled | null;
     try {
-      memory = await this.allocMemory(loaded.image);
+      memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY);
     } catch (err) {
       release();
       throw err;
@@ -980,7 +991,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
     this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - this.limits.memoryOf(proc));
-    const memory = await this.allocMemory(loaded.image);
+    const memory = await this.allocMemory(loaded.image, this.limits.rlimit(proc, A.RLIMIT_AS).max);
     if (task.exited) {
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
@@ -1017,7 +1028,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
     let got: Pooled;
     try {
-      got = await this.memoryPool.acquire(pages, image.maxPages, true);
+      got = await this.memoryPool.acquire(pages, parent.mm!.maxBytes / A.WASM_PAGE_SIZE, true);
     } catch (err) {
       release();
       throw err;
@@ -1117,7 +1128,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
     let memory: Pooled | null;
     try {
-      memory = await this.allocMemory(loaded.image);
+      memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
     } catch (err) {
       release();
       throw err;

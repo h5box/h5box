@@ -262,3 +262,41 @@ describe('gateway with a port allow-list', () => {
     c.ws.close();
   });
 });
+
+describe('gateway with a host allow-list', () => {
+  let gw: Gateway;
+  let echo: Awaited<ReturnType<typeof echoServer>>;
+  const logged: string[] = [];
+  before(async () => {
+    echo = await echoServer();
+    const lookup = async (name: string): Promise<string> => {
+      if (name.endsWith('.test')) return '127.0.0.1';
+      throw new Error(`${name}: not found`);
+    };
+    gw = await startGateway({ port: 0, token: 't', allowPrivate: true, lookup, allowHosts: ['ok.test', '*.cdn.test'], log: (l) => logged.push(l) });
+  });
+  after(async () => {
+    await gw.close();
+    await echo.close();
+  });
+
+  it('opens streams to the hosts listed, by the name the client gives, and refuses the rest before resolving', async () => {
+    const c = new Client(gw.url);
+    await c.ready();
+    c.connect(1, 'ok.test', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 1, new TextEncoder().encode('ok')));
+    await c.until(() => c.data(1) === 'ok');
+    c.connect(2, 'a.cdn.test', echo.port);
+    c.ws.send(encodePacket(WISP_DATA, 2, new TextEncoder().encode('cdn')));
+    await c.until(() => c.data(2) === 'cdn');
+    // The same machine by another name, or by its address: not listed.
+    c.connect(3, 'other.test', echo.port);
+    assert.equal(await c.closeReason(3), 0x48);
+    c.connect(4, '127.0.0.1', echo.port);
+    assert.equal(await c.closeReason(4), 0x48);
+    c.connect(5, 'other.test', 53, true);
+    assert.equal(await c.closeReason(5), 0x48);
+    assert.ok(logged.some((l) => /refused .* to other\.test:\d+: not an allowed host/.test(l)));
+    c.ws.close();
+  });
+});

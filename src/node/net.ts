@@ -18,6 +18,7 @@ import {
 } from '../kernel/net/backend.ts';
 import { WispBackend } from '../kernel/net/wisp.ts';
 import { withInjection, type InjectRules } from '../kernel/net/fetch-rules.ts';
+import type { NetRecord } from '../kernel/net/backend.ts';
 import { outboundBackend, type FetchConfig } from '../kernel/net/route.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
 
@@ -385,8 +386,22 @@ export type NetworkOption =
   | NetBackend
   | 'direct'
   | ({ direct: true; dns?: string } & DirectOptions)
-  | { wisp: string | URL; dns?: string; fetch?: true | NodeFetchOptions }
-  | { fetch: true | NodeFetchOptions; wisp?: undefined; dns?: string };
+  | ({ wisp: string | URL; fetch?: true | NodeFetchOptions } & NetworkScope)
+  | ({ fetch: true | NodeFetchOptions; wisp?: undefined } & NetworkScope);
+
+/** What holds for a gateway and the fetch network alike (BootOptions.network in the browser). */
+export interface NetworkScope {
+  dns?: string;
+  /** The only hosts programs may reach, either way. */
+  allow?: string[];
+  /** Hears what became of each request and connection (NetRecord). */
+  onRequest?: (record: NetRecord) => void;
+}
+
+/** The listener of NetRecords a network option names, if any (NetStack.onRecord). */
+export function networkListener(opt: NetworkOption | undefined): ((record: NetRecord) => void) | undefined {
+  return opt && typeof opt === 'object' && 'onRequest' in opt ? opt.onRequest : undefined;
+}
 
 /** The upstream resolver a network option names, if any. */
 export function networkDns(opt: NetworkOption | undefined): string | undefined {
@@ -400,10 +415,11 @@ export function networkBackend(opt: NetworkOption | undefined): NetBackend | und
   if ('direct' in opt) return new DirectBackend(opt);
   if ('wisp' in opt || 'fetch' in opt) {
     const gateway = opt.wisp ? new WispBackend({ url: opt.wisp }) : null;
-    if (!opt.fetch) return gateway ?? undefined;
+    const scope = { allow: opt.allow, dns: opt.dns };
+    if (!opt.fetch) return outboundBackend(gateway, null, scope);
     const { inject, ...f } = opt.fetch === true ? ({} as NodeFetchOptions) : opt.fetch;
     const base = f.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
-    return outboundBackend(gateway, { ...f, fetch: inject ? withInjection(base, inject) : base, injected: inject && Object.keys(inject) });
+    return outboundBackend(gateway, { ...f, fetch: inject ? withInjection(base, inject) : base, injected: inject && Object.keys(inject) }, scope);
   }
   return opt;
 }

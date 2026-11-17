@@ -115,6 +115,7 @@ function network(n: BootMessage['network'], page: PageFetch) {
   return outboundBackend(
     n?.wisp ? new WispBackend({ url: n.wisp }) : null,
     fetch ? { ...fetch, fetch: (url, init) => (viaPage(url) ? page.fetch(url, init) : self.fetch(url, init)) } : null,
+    { allow: n?.allow, dns: n?.dns },
   );
 }
 
@@ -175,6 +176,8 @@ function boot(msg: BootMessage): void {
       // --- kernel gaps (end) ---
       limits: msg.limits,
     });
+    // The page's onRequest (BootOptions.network) hears the kernel's network records.
+    if (msg.network?.audit) kernel.net.onRecord((record) => post({ type: 'event', event: { type: 'net', record } }));
     report = (message) => kernel.platform.log('info', message);
     for (const message of early) report(message);
     service = new KernelService(kernel, (event) => post({ type: 'event', event }));

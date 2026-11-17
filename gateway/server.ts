@@ -35,6 +35,7 @@ import { logging as wispLogging, server as wisp, type WispSocket, type WispSocke
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Guard, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
+import { anyHostMatches } from '../src/shared/hosts.ts';
 import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE } from '../src/shared/wisp.ts';
 
 export interface GatewayOptions {
@@ -54,6 +55,12 @@ export interface GatewayOptions {
   allowNets?: NetSet | null;
   /** Only these destination ports (TCP). */
   ports?: PortSet | null;
+  /**
+   * Only these destinations, as the client names them (src/shared/hosts.ts:
+   * "registry.npmjs.org", "*.example.com", an address, "*"), TCP and UDP,
+   * checked before the name is resolved. Default: any (the other checks hold either way).
+   */
+  allowHosts?: string[] | null;
   /** UDP: the destination ports datagrams may go to. Default: none, UDP is off. */
   udpPorts?: PortSet | null;
   /** UDP datagrams per second one WebSocket may send, and may receive. Default 50. */
@@ -332,6 +339,12 @@ class GatewayUdpSocket implements WispSocket {
 /** RFC 1123 host names (as the library checks the names of TCP streams). */
 const HOST_NAME = /^(?=.{1,253}\.?$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i;
 
+/** The streams a connection may open by destination (GatewayOptions.allowHosts), and where refusals are logged. */
+interface HostPolicy {
+  hosts: string[] | null;
+  log: (line: string) => void;
+}
+
 interface UdpPolicy {
   ports: PortSet | null;
   policy: DestinationPolicy;
@@ -346,17 +359,24 @@ interface UdpPolicy {
 /** A Wisp connection whose UDP streams are opened here, with the gateway's checks (the top of this file). */
 class GatewayConnection extends wisp.ServerConnection {
   private readonly udp: UdpPolicy;
+  private readonly hosts: HostPolicy;
   private readonly client: string;
   private readonly budget: UdpBudget;
 
-  constructor(ws: WebSocket, path: string, options: wisp.ConnectionOptions, udp: UdpPolicy, client: string) {
+  constructor(ws: WebSocket, path: string, options: wisp.ConnectionOptions, udp: UdpPolicy, hosts: HostPolicy, client: string) {
     super(ws, path, options);
     this.udp = udp;
+    this.hosts = hosts;
     this.client = client;
     this.budget = new UdpBudget(udp.packetsPerSec, udp.bytesPerSec, () => udp.log(`udp: ${client} goes over its rate, datagrams dropped`));
   }
 
   create_stream(id: number, type: number, hostname: string, port: number): void {
+    const { hosts } = this.hosts;
+    if (hosts && !anyHostMatches(hosts, hostname)) {
+      this.hosts.log(`refused ${this.client} to ${hostname}:${port}: not an allowed host`);
+      return void this.send_close_packet(id, WISP_BLOCKED);
+    }
     if (type !== WISP_UDP) return super.create_stream(id, type, hostname, port);
     const udp = this.udp;
     const refuse = (reason: number, why: string): void => {
@@ -460,6 +480,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         wisp_version: req.headers['sec-websocket-protocol'] && o.wisp_version === 2 ? 2 : 1,
       },
       udp,
+      { hosts: opts.allowHosts ?? null, log },
       req.socket.remoteAddress ?? '?',
     );
     try {

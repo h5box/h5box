@@ -12,16 +12,25 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
+import { CertAuthority } from '../../src/kernel/net/certs.ts';
 import type { WebSocketLike } from '../../src/kernel/net/fetch.ts';
 import { browserFetch, type BrowserLog } from './cors-fetch.ts';
 import { httpAppsReady, outsideServers, type OutsideServers } from './http-box.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { APPS_DIR, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
 
 const ORIGIN = 'https://app.example';
+/**
+ * Pure-Python wheels of requests, httpx and aiohttp with their dependencies (never committed):
+ *   pip download --only-binary=:all: --platform any --python-version 3.14 --implementation py --abi none \
+ *     -d node_modules/.cache/h5box-fixtures/pip-http requests httpx aiohttp
+ */
+const PIP_HTTP = join(import.meta.dirname, '../../node_modules/.cache/h5box-fixtures/pip-http');
 const skip = !hasApp('busybox') || !hasApp('curl') || !hasApp('tlsproxy') ? 'needs BusyBox, curl and tlsproxy in demo/apps' : false;
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'dumb' };
 
@@ -59,6 +68,9 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
   const files = new Map<string, Uint8Array>();
   let outside: OutsideServers | null = null;
   let wss: WebSocketServer;
+  const aborted: string[] = [];
+  let releaseStream = (): void => {};
+  const streaming = { held: false, release: new Promise<void>((resolve) => (releaseStream = resolve)) };
 
   const sh = async (script: string, timeoutMs = 180000): Promise<string> => {
     const r = await t.exec(['/bin/sh', '-c', script], { env: ENV, cwd: '/root' });
@@ -81,6 +93,47 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
       if (url.pathname === '/gzip') {
         res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Type': 'text/plain' });
         return void res.end(gzipSync('compressed on the wire\n'));
+      }
+      if (url.pathname === '/stream') {
+        // 1 MiB at once, the rest only when the test says so: a client that gets the first part has it streamed.
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.write(Buffer.alloc(1 << 20, 0x41));
+        streaming.held = true;
+        return void streaming.release.then(() => {
+          streaming.held = false;
+          res.end(Buffer.alloc(1 << 20, 0x42));
+        });
+      }
+      if (url.pathname === '/huge' || url.pathname === '/slow') {
+        // 256 MiB made as it is sent, no faster than the client takes it; /slow pauses between pieces.
+        const piece = Buffer.alloc(64 * 1024, 0x61);
+        let left = 4096;
+        const slow = url.pathname === '/slow';
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.on('close', () => {
+          if (!res.writableFinished) aborted.push(url.pathname);
+        });
+        const more = (): void => {
+          while (left > 0 && !res.destroyed) {
+            left--;
+            if (!res.write(piece)) return void res.once('drain', more);
+            if (slow) return void setTimeout(more, 20);
+          }
+          if (left === 0) res.end();
+        };
+        return more();
+      }
+      if (url.pathname === '/events') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        let n = 0;
+        const timer = setInterval(() => {
+          res.write(`data: event ${++n}\n\n`);
+          if (n === 4) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, 300);
+        return;
       }
       if (url.pathname === '/big') {
         const big = Buffer.alloc(4 << 20);
@@ -157,6 +210,7 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
   }
 
   after(async () => {
+    releaseStream();
     t?.stop();
     wss?.close();
     await outside?.stop();
@@ -231,6 +285,158 @@ EOF`);
     assert.match(r.stdout, /No matching distribution found for h5box-other\nexit=1\n$/);
     assert.ok(log.refused.some((l) => l.startsWith('GET https://closed.test/simple/h5box-other/')));
     console.log(`  pip against an index that refuses other origins: ${Date.now() - t1} ms`);
+  });
+
+  it('trusts this boot\'s authority where programs look by default: a program with an empty environment, Python, requests', async () => {
+    // The usual bundle still holds the system's roots, with this boot's authority added at the end.
+    assert.match(await sh('grep -c "BEGIN CERTIFICATE" /etc/ssl/certs/ca-certificates.crt'), /^[1-9]\d+\n$/);
+    assert.equal(await sh('tail -n "$(wc -l < /run/h5box/fetch-ca.crt)" /etc/ssl/certs/ca-certificates.crt | cmp - /run/h5box/fetch-ca.crt && echo same'), 'same\n');
+    assert.equal(await sh('env -i /usr/bin/curl -sS https://site.test/hello'), 'hello from outside\n');
+    const blocked = await shAll('env -i /usr/bin/curl -sSf https://closed.test/; echo "exit=$?"');
+    assert.match(blocked.stderr, /error: 403/);
+    assert.match(blocked.stdout, /exit=22/);
+    if (!hasApp('python3')) return;
+    assert.equal(await sh(`env -i /usr/bin/python3 -c "import urllib.request; print(urllib.request.urlopen('https://site.test/hello').read().decode().strip())"`), 'hello from outside\n');
+    const urllibBlocked = await shAll(`python3 -c "
+import urllib.request, urllib.error
+try:
+    urllib.request.urlopen('https://closed.test/')
+except urllib.error.HTTPError as e:
+    print(e.code, e.headers['X-H5box-Fetch-Error'][:22])"`);
+    assert.equal(urllibBlocked.stdout, '403 GET https://closed.tes\n');
+    // requests (pip's own copy) trusts certifi's bundle, unless REQUESTS_CA_BUNDLE says otherwise.
+    const requests = await sh(`python3 -c "
+from pip._vendor import requests
+print(requests.get('https://site.test/hello').text.strip())
+print(requests.get('https://closed.test/').status_code)"`);
+    assert.equal(requests, 'hello from outside\n403\n');
+  });
+
+  it('Python HTTP libraries installed with pip: whose bundle each trusts, with the environment and without', { skip: (!hasApp('python3') || !existsSync(PIP_HTTP)) && 'needs python3 in demo/apps and the wheels in node_modules/.cache/h5box-fixtures/pip-http' }, async () => {
+    const projects = new Map<string, string[]>();
+    for (const w of readdirSync(PIP_HTTP).filter((f) => f.endsWith('.whl'))) {
+      const data = readFileSync(join(PIP_HTTP, w));
+      files.set(`/packages/${w}`, data);
+      const project = w.split('-')[0].toLowerCase().replace(/[-_.]+/g, '-');
+      projects.set(project, [...(projects.get(project) ?? []), `<a href="https://files.test/packages/${w}#sha256=${createHash('sha256').update(data).digest('hex')}">${w}</a>`]);
+    }
+    for (const [project, links] of projects) files.set(`/simple/${project}/`, new TextEncoder().encode(`<!doctype html>${links.join('\\n')}\\n`));
+    await sh('pip3 install -q --disable-pip-version-check --no-cache-dir --index-url https://pypi.test/simple/ requests httpx aiohttp 2>&1');
+    t.kernel.writeFile('/root/clients.py', `
+import asyncio, sys, urllib.request
+url = sys.argv[1]
+def get(name):
+    if name == 'urllib': return urllib.request.urlopen(url).status
+    if name == 'requests':
+        import requests; return requests.get(url).status_code
+    if name == 'httpx':
+        import httpx; return httpx.get(url).status_code
+    if name == 'urllib3':
+        import urllib3; return urllib3.PoolManager().request('GET', url).status
+    import aiohttp
+    async def a():
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url) as r: return r.status
+    return asyncio.run(a())
+out = []
+for name in ('urllib', 'requests', 'httpx', 'urllib3', 'aiohttp'):
+    try:
+        out.append(f'{name} {get(name)}')
+    except urllib.error.HTTPError as e:
+        out.append(f'{name} {e.code}')
+    except Exception as e:
+        out.append(f'{name} {"certificate" if "CERTIFICATE_VERIFY_FAILED" in repr(e) else type(e).__name__}')
+print(', '.join(out))
+`, 0o644);
+    const bare = 'env -i PATH=/usr/bin:/bin HOME=/root';
+    // The kernel's variables reach every one of them; through a server without CORS each gets the 403.
+    assert.equal(await sh('python3 /root/clients.py https://site.test/hello'), 'urllib 200, requests 200, httpx 200, urllib3 200, aiohttp 200\n');
+    assert.equal(await sh('python3 /root/clients.py https://closed.test/'), 'urllib 403, requests 403, httpx 403, urllib3 403, aiohttp 403\n');
+    // Without them, those on OpenSSL's defaults still trust the bundle; requests and httpx trust certifi's alone.
+    assert.equal(await sh(`${bare} python3 /root/clients.py https://site.test/hello`), 'urllib 200, requests certificate, httpx certificate, urllib3 200, aiohttp 200\n');
+    assert.equal(await sh(`${bare} REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt python3 /root/clients.py https://site.test/hello`), 'urllib 200, requests 200, httpx 200, urllib3 200, aiohttp 200\n');
+  });
+
+  it('streams a response as it arrives, and a stream of events one by one', async () => {
+    // curl has the first MiB while the server still holds the rest.
+    // -N: curl writes what it gets at once (stdio would hold the last few hundred bytes back).
+    const first = await sh(`(curl -sSN -o /tmp/stream.bin https://site.test/stream </dev/null >/tmp/stream.log 2>&1 &)
+      i=0; until [ -e /tmp/stream.bin ] && [ "$(wc -c < /tmp/stream.bin)" -ge 1048576 ]; do i=$((i + 1)); [ $i -lt 40 ] || { ls -l /tmp/stream.bin; cat /tmp/stream.log; exit 1; }; sleep 0.25; done
+      wc -c < /tmp/stream.bin`);
+    assert.equal(first, '1048576\n');
+    assert.equal(streaming.held, true, 'the server had not finished');
+    releaseStream();
+    assert.equal(await sh('i=0; until [ "$(wc -c < /tmp/stream.bin)" -ge 2097152 ]; do i=$((i + 1)); [ $i -lt 40 ] || exit 1; sleep 0.25; done; wc -c < /tmp/stream.bin'), '2097152\n');
+    if (!hasApp('python3')) return;
+    const out = await sh(`python3 -c "
+import time, urllib.request
+start = time.monotonic()
+seen = []
+for line in urllib.request.urlopen('https://site.test/events'):
+    if line.startswith(b'data:'):
+        seen.append((line.decode().strip(), time.monotonic() - start))
+print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 0.6)"`);
+    assert.equal(out, '4 data: event 1 data: event 4 True\n');
+  });
+
+  it('Node reads a stream of events as it arrives; a 256 MiB download holds no more than the window; a client that leaves cancels the request', async () => {
+    if (hasNode()) {
+      t.kernel.writeFile('/tmp/sse.mjs', `
+        const start = performance.now();
+        const res = await fetch('https://site.test/events');
+        const times = [];
+        const decoder = new TextDecoder();
+        for await (const chunk of res.body) for (const line of decoder.decode(chunk).split('\\n')) if (line.startsWith('data:')) times.push(performance.now() - start);
+        console.log(res.headers.get('content-type'), times.length, times[times.length - 1] - times[0] >= 600);
+      `, 0o644);
+      assert.equal(await sh('node /tmp/sse.mjs'), 'text/event-stream 4 true\n');
+    }
+    // The bridge reads from fetch() no faster than the box reads from it: what the host holds stays flat
+    // (measured after a collection: every piece is copied a few times on its way, and that is garbage).
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const held = (): number => {
+      gc();
+      const m = process.memoryUsage();
+      return m.arrayBuffers + m.heapUsed;
+    };
+    const base = held();
+    let peak = 0;
+    const watch = setInterval(() => (peak = Math.max(peak, held() - base)), 100);
+    const t0 = Date.now();
+    const size = await sh('curl -sS -o /dev/null -w "%{size_download}" https://site.test/huge');
+    clearInterval(watch);
+    assert.equal(size, String(256 * 1024 * 1024));
+    console.log(`  256 MiB over HTTPS: ${Date.now() - t0} ms, the host held at most ${(peak / 1048576).toFixed(1)} MiB more than at the start`);
+    assert.ok(peak < 16 * 1048576, `memory grew by ${peak} bytes`);
+    // curl stops after 100 kB (head exits, curl gets SIGPIPE): the server sees the request go away.
+    await sh('curl -sS https://site.test/slow 2>/dev/null | head -c 100000 | wc -c');
+    for (let i = 0; i < 100 && !aborted.includes('/slow'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(aborted.includes('/slow'), 'the browser side was cancelled');
+  });
+
+  it('runs its helpers as the kernel\'s: marked, with a small memory, started again when killed', async () => {
+    await sh('curl -sS https://site.test/hello >/dev/null');
+    const helpers = [...t.kernel.procs.values()].filter((p) => p.comm === '[tlsproxy]' && p.state !== 'zombie');
+    assert.ok(helpers.length >= 1);
+    for (const p of helpers) assert.ok((p as unknown as { mm: { maxBytes: number } }).mm.maxBytes <= 32 << 20, `pid ${p.pid}`);
+    assert.match(await sh('ps -o pid,args | grep "\\[tlsproxy\\] serve" | grep -v grep | head -1'), /\[tlsproxy\] serve -v \/run\/h5box\/tls\//);
+    await sh(`for p in $(ps -o pid,args | grep "\\[tlsproxy\\]" | grep -v grep | awk '{print $1}'); do kill -9 $p; done; true`);
+    assert.equal(await sh('curl -sS https://site.test/hello'), 'hello from outside\n');
+  });
+
+  it('git, Node https: refused by a server without CORS', async () => {
+    if (hasApp('git')) {
+      const r = await shAll('git clone -q https://closed.test/repo.git /tmp/refused 2>&1; echo "exit=$?"');
+      assert.match(r.stdout, /returned error: 403[^]*exit=128/);
+    }
+    if (hasNode()) {
+      t.kernel.writeFile('/tmp/https-refused.mjs', `
+        import https from 'node:https';
+        https.get('https://closed.test/', (res) => console.log(res.statusCode, res.headers['x-h5box-fetch-error'].slice(0, 9))).on('error', (e) => console.log('error', e.message));
+      `, 0o644);
+      assert.equal(await sh('node /tmp/https-refused.mjs'), '403 GET https\n');
+    }
   });
 
   it('git: clone through the CORS proxy (a server without CORS)', { skip: !hasApp('git') && 'needs git in demo/apps' }, async () => {
@@ -311,6 +517,7 @@ describe('fetch network: headers added outside the box, and an allowlist', { ski
   let other: http.Server;
   const seen: string[] = [];
   const otherSaw: string[] = [];
+  const records: import('../../src/kernel/net/backend.ts').NetRecord[] = [];
 
   before(async () => {
     api = await serve({ origin: true, preflight: 'authorization, content-type' }, (req, _body, res) => {
@@ -335,8 +542,9 @@ describe('fetch network: headers added outside the box, and an allowlist', { ski
           fetch: {
             fetch: browserFetch(ORIGIN, route),
             inject: { 'api.test': { Authorization: `Bearer ${SECRET}` } },
-            allow: ['api.test', 'site.test'],
           },
+          allow: ['api.test', 'site.test'],
+          onRequest: (r) => records.push(r),
         },
       },
     });
@@ -380,11 +588,114 @@ describe('fetch network: headers added outside the box, and an allowlist', { ski
     assert.deepEqual(otherSaw, [], 'the key went nowhere else');
   });
 
+  it('never saves the bundle it extends, nor anything of this boot\'s authority; nor a whiteout for a file a mount covers; takes in the box\'s own authorities', async () => {
+    const { bootH5Box, mountImage, MemoryPersistStore } = await import('../../src/node/index.ts');
+    const own = await CertAuthority.create();
+    const { rootfsImage } = await import('./helpers.ts');
+    const store = new MemoryPersistStore();
+    const { box, kernel } = bootH5Box({ persistStore: store, network: { fetch: { fetch: browserFetch(ORIGIN, (u) => `http://127.0.0.1:${portOf(api)}${u.pathname}`) } } });
+    try {
+      await mountImage(kernel, await rootfsImage());
+      await box.enablePersistence('fetch', ['/']);
+      let out = '';
+      // Another file of the image covered by a mount is not taken for removed either.
+      await box.run('/bin/sh', ['-c', 'curl -sS https://api.test/plain && echo mine > /root/mine.txt && echo other > /tmp/other && mount -o bind /tmp/other /etc/profile && cat /etc/profile'], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
+      assert.equal(out, 'not authorized\ndone\nother\n');
+      await box.sync();
+      const paths = [...store.records.keys()];
+      assert.ok(paths.includes('/root/mine.txt'), 'persistence works');
+      assert.ok(!paths.some((p) => p.startsWith('/etc/') || p.startsWith('/run')), paths.join(' '));
+      const ca = new TextDecoder().decode(await kernel.readFile('/run/h5box/fetch-ca.crt'));
+      for (const r of store.records.values()) assert.ok(!r.data || !new TextDecoder().decode(r.data).includes(ca.split('\n')[1]), r.path);
+      // The box's own authority, where Debian keeps them: saved as a file, in the bundle from the next boot on.
+      await box.run('/bin/sh', ['-c', `mkdir -p /usr/local/share/ca-certificates && echo '${own.cert}' > /usr/local/share/ca-certificates/mine.crt && echo junk > /usr/local/share/ca-certificates/junk.crt`]);
+      await box.sync();
+      assert.ok(store.records.has('/usr/local/share/ca-certificates/mine.crt'));
+    } finally {
+      await box.shutdown();
+    }
+    const next = bootH5Box({ persistStore: store, network: { fetch: { fetch: browserFetch(ORIGIN, () => 'http://127.0.0.1:1/') } } });
+    try {
+      await mountImage(next.kernel, await rootfsImage());
+      await next.box.enablePersistence('fetch', ['/']);
+      await next.box.run('/bin/true', []);
+      const bundle = new TextDecoder().decode(await next.kernel.readFile('/etc/ssl/certs/ca-certificates.crt'));
+      const ca = new TextDecoder().decode(await next.kernel.readFile('/run/h5box/fetch-ca.crt'));
+      assert.ok(bundle.endsWith(`\n${own.cert.trim()}\n\n${ca.trim()}\n`), bundle.slice(-2000));
+      assert.ok(!bundle.includes('junk'));
+    } finally {
+      await next.box.shutdown();
+    }
+  });
+
   it('hosts outside the allowlist are refused, at connect and after a redirect', async () => {
     const r = await curl('https://other.test/');
     assert.notEqual(r.code, 0);
     assert.match(r.stderr, /Failed to connect to other\.test/);
     const away = await curl('-i', 'https://site.test/away');
     assert.match(away.stdout, /^HTTP\/1\.1 403 Forbidden\r\n[^]*other\.test, which is not in the allowlist/);
+    // On the record: the requests made with the key (injected), and the refusals.
+    const brief = records.map((r) => `${r.kind} ${r.host} ${r.status ?? '-'} ${r.route}`);
+    assert.ok(brief.includes('http api.test 200 injected'), brief.join('\n'));
+    assert.ok(brief.includes('connect other.test - refused'), brief.join('\n'));
+    assert.ok(brief.includes('http site.test 403 refused'), brief.join('\n'));
+  });
+});
+
+describe('the allowlist through a gateway: the kernel at connect, the gateway by --allow-host', { skip: !hasApp('curl') && 'needs curl in demo/apps' }, () => {
+  let t: TestKernel;
+  let web: http.Server;
+  let gateway: Awaited<ReturnType<typeof import('../../gateway/server.ts').startGateway>>;
+  const logged: string[] = [];
+  const records: string[] = [];
+
+  before(async () => {
+    const { startGateway } = await import('../../gateway/server.ts');
+    web = await serve({ origin: false }, (req, _body, res) => res.end(`hello ${req.headers.host}\n`));
+    gateway = await startGateway({
+      port: 0,
+      token: 'allow',
+      allowPrivate: true,
+      lookup: async (name) => (name.endsWith('.test') ? '127.0.0.1' : Promise.reject(new Error('not found'))),
+      // The gateway lets through less than the kernel does: gw-only.test only by the kernel.
+      allowHosts: ['ok.test', '*.cdn.test'],
+      log: (line) => logged.push(line),
+    });
+    const { boot } = await import('./helpers.ts');
+    t = boot({ kernel: { network: { wisp: gateway.url, allow: ['ok.test', '*.cdn.test', 'gw-only.test'], onRequest: (r) => records.push(`${r.host} ${r.route}`) } } });
+  });
+
+  after(async () => {
+    t?.stop();
+    await gateway?.close();
+    web?.close();
+  });
+
+  const curl = (host: string) => t.exec(['/usr/bin/curl', '-sS', `http://${host}:${portOf(web)}/`], { env: ENV });
+
+  it('reaches the hosts both allow; the kernel refuses the others before the gateway hears of them; the gateway refuses what only the kernel allows', async () => {
+    assert.equal((await curl('ok.test')).stdout, `hello ok.test:${portOf(web)}\n`);
+    assert.equal((await curl('a.cdn.test')).stdout, `hello a.cdn.test:${portOf(web)}\n`);
+    const kernel = await curl('other.test');
+    assert.notEqual(kernel.code, 0);
+    assert.match(kernel.stderr, /Failed to connect to other\.test/);
+    assert.ok(!logged.some((l) => l.includes('other.test')), 'the gateway never saw it');
+    const both = await curl('gw-only.test');
+    assert.notEqual(both.code, 0);
+    assert.ok(logged.some((l) => /refused .* to gw-only\.test:\d+: not an allowed host/.test(l)), logged.join('\n'));
+    // Each connection is on the record, with how it went.
+    assert.deepEqual(records, ['ok.test gateway', 'a.cdn.test gateway', 'other.test refused', 'gw-only.test gateway']);
+  });
+
+  it('the kernel\'s own listeners hear the same records, without the embedder (NetStack.onRecord)', async () => {
+    const heard: string[] = [];
+    const stop = t.kernel.net.onRecord((r) => heard.push(`${r.kind} ${r.host} ${r.route}`));
+    t.kernel.net.onRecord(() => {
+      throw new Error('a listener that fails changes nothing');
+    });
+    assert.equal((await curl('ok.test')).code, 0);
+    stop();
+    await curl('a.cdn.test');
+    assert.deepEqual(heard, ['connect ok.test gateway']);
   });
 });

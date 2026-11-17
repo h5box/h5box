@@ -32,7 +32,7 @@ import {
   parseClientFrame,
 } from '../../shared/wsframe.ts';
 import { FETCH_ADDRESS, HOST_ADDRESS, HOST_LOOPBACK } from './addr.ts';
-import { NetError, type BackendKernel, type NetBackend, type NetConnection, type NetSink } from './backend.ts';
+import { NetError, type BackendKernel, type NetBackend, type NetConnection, type NetRecord, type NetSink } from './backend.ts';
 import { CertAuthority } from './certs.ts';
 import {
   CONTINUE,
@@ -45,7 +45,7 @@ import {
   type Parsed,
   type RequestHead,
 } from './fetch-http.ts';
-import { anyHostMatches, needsPreflight, proxied, requestHeaders, responseHeaders } from './fetch-rules.ts';
+import { anyHostMatches, hostMatches, needsPreflight, proxied, refusalHint, requestHeaders, responseHeaders, unproxied } from './fetch-rules.ts';
 import type { HostConnection } from './http.ts';
 
 /** What the bridge reads of a response: fetch()'s Response has it all. */
@@ -122,6 +122,10 @@ const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const RUN_DIR = '/run/h5box';
 export const CA_FILE = `${RUN_DIR}/fetch-ca.crt`;
 export const CA_DIR = `${RUN_DIR}/certs`;
+/** Where curl, git, OpenSSL (Python) and Node look by default; this boot's authority is added there. */
+export const SYSTEM_BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
+/** Certificates (PEM, *.crt) the bundle takes in at every boot: changes to the bundle itself are not kept. */
+export const LOCAL_CAS = '/usr/local/share/ca-certificates';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -243,8 +247,13 @@ export class FetchBackend implements NetBackend {
   private readonly needProxy = new Set<string>();
   private readonly connections = new Set<NetConnection>();
   private warned = false;
+  /** This boot's authority is in the system bundle. */
+  private trusted = false;
 
   constructor(opts: FetchNetOptions = {}) {
+    // A host whose requests get headers added must be one the box may reach: anything else is a mistake.
+    const outside = opts.allow ? (opts.injected ?? []).filter((h) => !opts.allow?.some((a) => a === '*' || a.toLowerCase() === h.toLowerCase() || (!h.startsWith('*') && hostMatches(a, h)))) : [];
+    if (outside.length) throw new TypeError(`fetch network: headers are added for ${outside.join(', ')}, which the allowlist does not have`);
     this.opts = opts;
   }
 
@@ -254,18 +263,53 @@ export class FetchBackend implements NetBackend {
     this.ca.catch((err) => kernel.log('warn', `fetch network: no certificate authority, HTTPS is unavailable: ${message(err)}`));
   }
 
-  /** Programs trust this boot's authority: OpenSSL (Python, pip), curl and git by the directory, Node by the file. */
+  /**
+   * Programs trust this boot's authority. It is added to the system bundle
+   * in its usual place, so that every program finds it there whatever its
+   * environment: once per boot, before the first program the embedder starts
+   * (the image is there by then), as a file that is never persisted and reads
+   * the original only when it is read, with the box's own authorities first
+   * (LOCAL_CAS, kept as files are). A program that replaces the bundle
+   * afterwards keeps its own. The variables reach the clients that look
+   * elsewhere: requests and httpx trust certifi's bundle unless told
+   * (docs/fetch-network.md has who reads which).
+   */
   async environment(): Promise<Record<string, string>> {
     const k = this.kernel;
     const ca = await this.ca?.catch(() => null);
     if (!k || !ca) return {};
     if (!k.exists(CA_FILE)) k.writeFile(CA_FILE, ca.cert, 0o644);
     if (!k.exists(`${CA_DIR}/${ca.hash}.0`)) k.writeFile(`${CA_DIR}/${ca.hash}.0`, ca.cert, 0o644);
-    return { SSL_CERT_DIR: CA_DIR, GIT_SSL_CAPATH: CA_DIR, NODE_EXTRA_CA_CERTS: CA_FILE };
+    if (!this.trusted) {
+      // The box's own authorities, kept where Debian keeps them: the bundle is remade at every boot.
+      const own = (await k.readFiles(LOCAL_CAS, '.crt')).filter((t) => t.includes('-----BEGIN CERTIFICATE-----'));
+      this.trusted = k.extendFile(SYSTEM_BUNDLE, [...own, ca.cert].map((pem) => `\n${pem.trim()}\n`).join(''));
+    }
+    // Variables that replace a client's bundle name the whole one (a gateway's hosts are checked against real roots).
+    const bundle = this.trusted ? SYSTEM_BUNDLE : CA_FILE;
+    return {
+      SSL_CERT_FILE: bundle,
+      CURL_CA_BUNDLE: bundle,
+      REQUESTS_CA_BUNDLE: bundle,
+      PIP_CERT: bundle,
+      SSL_CERT_DIR: CA_DIR,
+      GIT_SSL_CAPATH: CA_DIR,
+      NODE_EXTRA_CA_CERTS: CA_FILE,
+    };
   }
 
   allowed(host: string): boolean {
     return !this.opts.allow || anyHostMatches(this.opts.allow, host);
+  }
+
+  /** What became of a request or connection, to the kernel's listeners (NetStack.onRecord). */
+  record(r: NetRecord): void {
+    this.kernel?.record(r);
+  }
+
+  /** How requests for `host` are made, short of the proxy. */
+  route(host: string): 'direct' | 'injected' {
+    return this.opts.injected && anyHostMatches(this.opts.injected, host) ? 'injected' : 'direct';
   }
 
   async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
@@ -275,7 +319,10 @@ export class FetchBackend implements NetBackend {
       if (!origin) throw new NetError('ECONNREFUSED');
       conn = new HttpBridge(this, sink, window, origin);
     } else {
-      if (!this.allowed(host)) throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
+      if (!this.allowed(host)) {
+        this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' });
+        throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
+      }
       conn = new Sniffer(this, sink, window, host, port);
     }
     this.connections.add(conn);
@@ -300,7 +347,14 @@ export class FetchBackend implements NetBackend {
     const fetch = this.opts.fetch ?? ((u, i) => globalThis.fetch(u, i));
     const target = new URL(url);
     const proxy = this.opts.proxy && !(this.opts.injected && anyHostMatches(this.opts.injected, target.hostname)) ? this.opts.proxy : null;
-    if (proxy && this.needProxy.has(target.origin)) return { res: await fetch(proxied(proxy, url), init), proxied: true };
+    const viaProxy = async (): Promise<{ res: FetchResponse; proxied: boolean }> => {
+      const res = await fetch(proxied(proxy as string, url), init);
+      this.needProxy.add(target.origin);
+      // Where the proxy's redirects led needs it too: the box asks there next.
+      if (res.redirected && res.url) this.needProxy.add(new URL(this.unproxied(res.url)).origin);
+      return { res, proxied: true };
+    };
+    if (proxy && this.needProxy.has(target.origin)) return viaProxy();
     try {
       return { res: await fetch(url, init), proxied: false };
     } catch (err) {
@@ -308,13 +362,16 @@ export class FetchBackend implements NetBackend {
       // A request that reached the server (one without a preflight) is not made twice, but a GET or HEAD.
       if (!proxy || init.signal?.aborted || !(method === 'GET' || method === 'HEAD' || needsPreflight(method, init.headers))) throw err;
       try {
-        const res = await fetch(proxied(proxy, url), init);
-        this.needProxy.add(target.origin);
-        return { res, proxied: true };
+        return await viaProxy();
       } catch (again) {
         throw new Error(`${message(err)}; through the proxy: ${message(again)}`);
       }
     }
+  }
+
+  /** The URL a response of the proxy's stands for (its redirects lead to more of the proxy's URLs). */
+  unproxied(url: string): string {
+    return this.opts.proxy ? unproxied(this.opts.proxy, url) : url;
   }
 
   webSocket(url: string, protocols: string[]): WebSocketLike {
@@ -784,8 +841,7 @@ class HttpBridge implements NetConnection {
     }
     if (!path.startsWith('/')) return null;
     // A secure page cannot request plain HTTP (mixed content): the default port is asked over HTTPS instead.
-    const secure = (globalThis as { isSecureContext?: boolean }).isSecureContext === true;
-    const upgrade = scheme === 'http' && port === 80 && secure && !loopback(host);
+    const upgrade = this.mixed() && port === 80;
     const s = upgrade ? 'https' : scheme;
     const name = host.includes(':') ? `[${host}]` : host;
     const deflt = (scheme === 'http' && port === 80) || (scheme === 'https' && port === 443);
@@ -793,15 +849,45 @@ class HttpBridge implements NetConnection {
     return base + path;
   }
 
+  /** Whether this connection's plain HTTP is mixed content: a secure page may request it of this machine only. */
+  private mixed(): boolean {
+    const secure = (globalThis as { isSecureContext?: boolean }).isSecureContext === true;
+    return this.origin.scheme === 'http' && secure && !loopback(this.origin.host);
+  }
+
+  /** What a failed request's explanation adds about plain HTTP on a secure page. */
+  private mixedNote(url: string): string {
+    if (!this.mixed()) return '';
+    if (this.origin.port === 80) {
+      return `\nThis page is secure and may not request plain HTTP, so http://${this.origin.host}/ was asked over HTTPS (${url}): a server without TLS cannot be reached this way.`;
+    }
+    return '\nThis page is secure and may not request plain HTTP (mixed content) of other hosts than this machine.';
+  }
+
   /** Makes one request and writes its response; false if the connection must close after it. */
   private async exchange(head: RequestHead, body: Uint8Array | null): Promise<boolean> {
-    const url = this.url(head.target);
-    if (!url) {
-      await this.fail(400, `cannot request ${head.target}`);
-      return false;
+    const { host, port } = this.origin;
+    const rec: NetRecord = { kind: 'http', time: Date.now(), host, port, method: head.method, route: this.net.route(host), bytes: 0 };
+    try {
+      return await this.respond(head, body, rec);
+    } finally {
+      rec.ms = Date.now() - rec.time;
+      if (this.closed && rec.status !== undefined && rec.route !== 'failed' && rec.route !== 'refused') rec.cut ||= !this.done;
+      this.net.record(rec);
     }
-    if (head.method === 'CONNECT') {
-      await this.fail(501, 'CONNECT is not supported');
+  }
+
+  /** The request's response has been written in full (for the record). */
+  private done = false;
+
+  private async respond(head: RequestHead, body: Uint8Array | null, rec: NetRecord): Promise<boolean> {
+    this.done = false;
+    const url = this.url(head.target);
+    rec.url = url ?? head.target;
+    if (!url || head.method === 'CONNECT') {
+      rec.route = 'failed';
+      rec.status = url ? 501 : 400;
+      await this.fail(rec.status, url ? 'CONNECT is not supported' : `cannot request ${head.target}`);
       return false;
     }
     const headers = requestHeaders(head.headers);
@@ -820,33 +906,44 @@ class HttpBridge implements NetConnection {
         signal: this.abort.signal,
       });
     } catch (err) {
+      rec.route = 'failed';
+      rec.status = FAILURE_STATUS;
       if (this.closed) return false;
       await this.fail(
         FAILURE_STATUS,
         `${head.method} ${url} failed in the browser: ${message(err)}\n` +
-          'The server may not allow cross-origin requests (CORS), or it cannot be reached. ' +
-          'A CORS proxy or a gateway reaches such servers (docs/fetch-network.md).',
+          `${refusalHint(url, headers, this.net.route(this.origin.host) === 'injected')} (docs/fetch-network.md)` +
+          this.mixedNote(url),
       );
       return false;
     }
     const { res, proxied: viaProxy } = got;
+    if (viaProxy) rec.route = 'proxy';
+    rec.status = res.status;
     if (res.type === 'opaqueredirect') {
+      rec.route = 'refused';
+      rec.status = FAILURE_STATUS;
       await res.body?.cancel().catch(() => {});
       await this.fail(FAILURE_STATUS, `${url} redirects, and redirects are not followed for a host whose requests get headers added`);
       return false;
     }
-    const final = res.redirected && res.url ? res.url : url;
+    const final = res.redirected && res.url ? this.net.unproxied(res.url) : url;
     if (final !== url) {
       const to = new URL(final).hostname;
       if (!this.net.allowed(to)) {
+        rec.route = 'refused';
+        rec.status = 403;
         await res.body?.cancel().catch(() => {});
         await this.fail(403, `${url} redirects to ${to}, which is not in the allowlist`);
         return false;
       }
-      // The browser followed redirects: tell the box where it ended, so that it asks there (relative links, git).
-      if (!viaProxy && (head.method === 'GET' || head.method === 'HEAD')) {
+      // The browser followed redirects (the proxy's too): tell the box where it ended, so that it asks there
+      // (relative links; git learns the repository's URL from where info/refs ended).
+      if (head.method === 'GET' || head.method === 'HEAD') {
+        rec.status = 302;
         await res.body?.cancel().catch(() => {});
         await this.out.send(responseHead(302, '', [['Location', boxUrl(final)]], 0, head.keepAlive));
+        this.done = true;
         return head.keepAlive;
       }
     }
@@ -859,6 +956,7 @@ class HttpBridge implements NetConnection {
     if (!body2 || !res.body) {
       await res.body?.cancel().catch(() => {});
       if (body2) await this.out.send(chunk(EMPTY));
+      this.done = true;
       return keep;
     }
     const reader = res.body.getReader();
@@ -867,14 +965,17 @@ class HttpBridge implements NetConnection {
         const { done, value } = await reader.read();
         if (done) break;
         if (value.byteLength) await this.out.send(framing === 'chunked' ? chunk(value) : value);
+        rec.bytes = (rec.bytes ?? 0) + value.byteLength;
       }
     } catch {
       // The response broke off: so does the connection, as it would from the server.
+      rec.cut = true;
       reader.cancel().catch(() => {});
       if (!this.closed) await this.finish('ECONNRESET');
       return false;
     }
     if (framing === 'chunked') await this.out.send(chunk(EMPTY));
+    this.done = true;
     return keep;
   }
 
@@ -918,6 +1019,8 @@ class HttpBridge implements NetConnection {
       ws.onerror = () => resolve(false);
       ws.onclose = () => resolve(false);
     });
+    const host = this.origin.host;
+    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? this.net.route(host) : 'failed' });
     if (this.closed) return void ws.close(1000);
     if (!opened) return this.fail(FAILURE_STATUS, `the browser could not open a WebSocket to ${url}`);
     this.ws = ws;

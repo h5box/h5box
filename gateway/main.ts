@@ -22,6 +22,8 @@ const USAGE = `usage: node gateway/main.ts [options]
                          whose resolver answers with stand-in addresses of a local proxy
                          ("fake-IP" proxies): --allow-net 198.18.0.0/15
   --ports LIST           only these destination ports, e.g. 80,443,8000-8999
+  --allow-host PATTERN   only these destinations as the client names them (TCP and UDP), checked
+                         before resolving: a name, *.example.com, an address; repeat it
   --allow-udp LIST       let UDP datagrams go to these destination ports, e.g. 53,123 (UDP is off
                          without it). The destination policy applies as to TCP. List 443 only
                          to allow QUIC (HTTP/3); 53 lets boxes ask any DNS server directly
@@ -46,6 +48,7 @@ function parse() {
       origin: { type: 'string', multiple: true, default: [] },
       'allow-private': { type: 'boolean', default: false },
       'allow-net': { type: 'string', multiple: true, default: [] },
+      'allow-host': { type: 'string', multiple: true, default: [] },
       ports: { type: 'string' },
       'allow-udp': { type: 'string' },
       'udp-pps': { type: 'string', default: '50' },
@@ -83,6 +86,7 @@ const gateway = await startGateway({
   allowPrivate: args['allow-private'],
   allowNets: args['allow-net'].length > 0 ? new NetSet(args['allow-net'].join(',')) : null,
   ports: args.ports ? new PortSet(args.ports) : null,
+  allowHosts: args['allow-host'].length > 0 ? args['allow-host'] : null,
   udpPorts: args['allow-udp'] ? new PortSet(args['allow-udp']) : null,
   udpPacketsPerSec: positive('udp-pps', args['udp-pps']),
   udpBytesPerSec: positive('udp-bytes', args['udp-bytes']),

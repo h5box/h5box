@@ -18,6 +18,7 @@ import type { Kernel } from './kernel.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
+import type { NetRecord } from './net/backend.ts';
 import {
   DEFAULT_PERSIST_ROOTS,
   IndexedDbPersistStore,
@@ -195,7 +196,8 @@ export type ServiceEvent =
   | { type: 'log'; level: string; message: string }
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
   | { type: 'outside-change'; path: string }
-  | FetchEvent;
+  | FetchEvent
+  | { type: 'net'; record: NetRecord };
 
 export class KernelService {
   readonly kernel: Kernel;
