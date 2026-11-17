@@ -149,7 +149,7 @@ try { other.prepare('SELECT x FROM t').get(); } catch (e) { console.log(e.errstr
 again.close();
 console.log(other.prepare('SELECT x FROM t').get().x);
 other.close();
-try { new DatabaseSync('/tmp/sq/wal.db', { readOnly: true }); } catch (e) { console.log(e.errcode, e.message.split(':')[0]); }
+try { new DatabaseSync('/tmp/sq/wal.db', { readOnly: true }); } catch (e) { console.log(e.errcode, e.errstr, /WAL mode read-only: processes in a box share no memory/.test(e.message)); }
 `,
     expected: lines(
       'delete',
@@ -157,7 +157,7 @@ try { new DatabaseSync('/tmp/sq/wal.db', { readOnly: true }); } catch (e) { cons
       'kept exclusive',
       'database is locked',
       'kept',
-      '14 unable to open a database in WAL mode read-only',
+      '14 unable to open database file true',
     ),
   },
 ];
@@ -278,17 +278,16 @@ export const INTEROP_EXPECTED = lines(
 );
 
 /**
- * WAL across processes, as the box's kernel keeps it safe (src/kernel/mm.ts):
- * Python's sqlite3 and the sqlite3 program keep the WAL index in a -shm file
- * that each process maps shared, and a box shares no memory between
- * processes, so while Python has the database open, the sqlite3 program and a
- * second Python get an error (SQLITE_IOERR_SHMMAP, the kernel refusing the
- * second shared mapping with ENODEV) instead of a commit that the other side
- * then overwrites. Nothing is lost, and the refused insert works once Python
- * has closed; each alone, and node:sqlite after them, use WAL as usual.
- * Python's mmap module: read-write in one process, read-only in several, and
- * refused only writable next to another process's mapping. On Linux the
- * refused steps succeed instead (sqlite3's row then comes second).
+ * WAL across processes. Python's sqlite3, the sqlite3 program and node:sqlite
+ * use the same default VFS without shared memory (tools/toolchain/
+ * sqlite-noshm.c): asked for WAL, each keeps the rollback journal, so they
+ * write at once and nothing is lost; WAL under exclusive locking gives one
+ * of them the file at a time (the others: database is locked; read-only: an
+ * error that says why); asked for the unix VFS with shared memory by name, a
+ * second process is told the database is locked. Python's mmap module, and
+ * the kernel's rule behind it (src/kernel/mm.ts): read-write in one process,
+ * read-only in several; a writable mapping next to another process's is
+ * refused (ENODEV) instead of silently being a copy.
  */
 export const SHARING_SCRIPT = String.raw`set -e
 NODE=${'$'}{NODE:-node}
@@ -300,24 +299,52 @@ mkdir -p "$DIR"
 cd "$DIR"
 cat > hold.py <<'EOF'
 import sqlite3, subprocess, sys
+run = lambda *a: subprocess.run(a, capture_output=True, text=True)
 db = sqlite3.connect('w.db', isolation_level=None)
-print('python:', db.execute('PRAGMA journal_mode=WAL').fetchone()[0])
+print('python asks for WAL:', db.execute('PRAGMA journal_mode=WAL').fetchone()[0])
 db.execute('CREATE TABLE t(x)')
 db.execute("INSERT INTO t VALUES ('python 1')")
-r = subprocess.run([sys.argv[1], 'w.db', "INSERT INTO t VALUES ('sqlite3 2')"], capture_output=True, text=True)
-print('sqlite3 meanwhile:', 'disk I/O error' if r.returncode and 'disk I/O error' in r.stderr else 'exit %d %s' % (r.returncode, r.stderr))
-second = 'import sqlite3\ntry:\n    sqlite3.connect("w.db").execute("SELECT count(*) FROM t")\nexcept sqlite3.Error as e:\n    print(e, e.sqlite_errorname)'
-print('python meanwhile:', subprocess.run([sys.executable, '-c', second], capture_output=True, text=True).stdout.strip())
-db.execute("INSERT INTO t VALUES ('python 3')")
+r = run(sys.argv[1], 'w.db', "PRAGMA journal_mode=WAL; INSERT INTO t VALUES ('sqlite3 2')")
+print('sqlite3 meanwhile asks for WAL:', r.stdout.strip(), r.stderr.strip() or 'and inserts')
+r = run(sys.argv[2], '-e', "const db = new (require('node:sqlite').DatabaseSync)('w.db'); console.log(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode); db.exec(\"INSERT INTO t VALUES ('node 3')\")")
+print('node meanwhile asks for WAL:', r.stdout.strip(), r.stderr.strip() or 'and inserts')
+db.execute("INSERT INTO t VALUES ('python 4')")
 print('python sees:', db.execute("SELECT group_concat(x, ', ') FROM t").fetchone()[0])
 db.close()
 EOF
-$PY hold.py "$(command -v $SQLITE3)"
-$SQLITE3 w.db "INSERT INTO t VALUES ('sqlite3 2')"
-echo "afterwards: $($SQLITE3 w.db "SELECT group_concat(x, ', ') FROM t"), $($SQLITE3 w.db 'PRAGMA integrity_check')"
-$PY -c "import sqlite3; db = sqlite3.connect('w.db'); db.execute(\"INSERT INTO t VALUES ('python alone')\"); db.commit(); print('python alone:', db.execute('PRAGMA journal_mode').fetchone()[0], db.execute('SELECT count(*) FROM t').fetchone()[0])"
-echo "sqlite3 alone: $($SQLITE3 w.db "INSERT INTO t VALUES ('sqlite3 alone'); SELECT (SELECT journal_mode FROM pragma_journal_mode) || ' ' || count(*) FROM t")"
-$NODE -e "const db = new (require('node:sqlite').DatabaseSync)('w.db'); db.exec(\"INSERT INTO t VALUES ('node')\"); console.log('node:', db.prepare('PRAGMA journal_mode').get().journal_mode, db.prepare('SELECT count(*) AS n FROM t').get().n)"
+$PY hold.py "$(command -v $SQLITE3)" "$(command -v $NODE)"
+echo "no -wal or -shm: $(ls w.db-wal w.db-shm 2>/dev/null | wc -l)"
+echo "sqlite3 in exclusive locking:" $($SQLITE3 w.db "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; INSERT INTO t VALUES ('sqlite3 wal')")
+cat > wal.py <<'EOF'
+import sqlite3, subprocess, sys
+run = lambda *a: subprocess.run(a, capture_output=True, text=True)
+locked = lambda r: 'database is locked' if 'database is locked' in r.stderr else r.stderr
+db = sqlite3.connect('w.db', isolation_level=None)
+print('python opens it:', db.execute('PRAGMA journal_mode').fetchone()[0], db.execute('PRAGMA main.locking_mode').fetchone()[0], db.execute('SELECT count(*) FROM t').fetchone()[0])
+print('sqlite3 meanwhile:', locked(run(sys.argv[1], 'w.db', 'SELECT count(*) FROM t')))
+print('node meanwhile:', run(sys.argv[2], '-e', "try { new (require('node:sqlite').DatabaseSync)('w.db').prepare('SELECT 1').get() } catch (e) { console.log(e.errstr) }").stdout.strip())
+db.execute("INSERT INTO t VALUES ('python wal')")
+db.close()
+try:
+    sqlite3.connect('file:w.db?mode=ro', uri=True).execute('SELECT 1')
+except sqlite3.OperationalError as e:
+    print('python read-only:', str(e)[-45:])
+EOF
+$PY wal.py "$(command -v $SQLITE3)" "$(command -v $NODE)"
+echo "afterwards:" $($SQLITE3 w.db "INSERT INTO t VALUES ('sqlite3 after'); SELECT count(*) FROM t; PRAGMA integrity_check")
+cat > shm.py <<'EOF'
+import sqlite3, subprocess, sys
+db = sqlite3.connect('file:v.db?vfs=unix', uri=True, isolation_level=None)
+print('python with the unix VFS by name:', db.execute('PRAGMA journal_mode=WAL').fetchone()[0])
+db.execute('CREATE TABLE t(x)')
+db.execute("INSERT INTO t VALUES ('python 1')")
+r = subprocess.run([sys.argv[1], 'file:v.db?vfs=unix', "INSERT INTO t VALUES ('sqlite3 2')"], capture_output=True, text=True)
+print('sqlite3 with it meanwhile:', 'database is locked' if 'database is locked' in r.stderr else r.stderr)
+db.execute("INSERT INTO t VALUES ('python 3')")
+db.close()
+EOF
+$PY shm.py "$(command -v $SQLITE3)"
+echo "afterwards:" $($SQLITE3 v.db "SELECT group_concat(x, ', ') FROM t; PRAGMA integrity_check")
 cat > maps.py <<'EOF'
 import mmap, subprocess, sys
 run = lambda code: subprocess.run([sys.executable, '-c', code], capture_output=True, text=True).stdout.strip()
@@ -342,14 +369,20 @@ $PY maps.py
 `;
 
 export const SHARING_EXPECTED = lines(
-  'python: wal',
-  'sqlite3 meanwhile: disk I/O error',
-  'python meanwhile: disk I/O error SQLITE_IOERR_SHMMAP',
-  'python sees: python 1, python 3',
-  'afterwards: python 1, python 3, sqlite3 2, ok',
-  'python alone: wal 4',
-  'sqlite3 alone: wal 5',
-  'node: wal 6',
+  'python asks for WAL: delete',
+  'sqlite3 meanwhile asks for WAL: delete and inserts',
+  'node meanwhile asks for WAL: delete and inserts',
+  'python sees: python 1, sqlite3 2, node 3, python 4',
+  'no -wal or -shm: 0',
+  'sqlite3 in exclusive locking: exclusive wal',
+  'python opens it: wal exclusive 5',
+  'sqlite3 meanwhile: database is locked',
+  'node meanwhile: database is locked',
+  'python read-only: or convert it with PRAGMA journal_mode=DELETE',
+  'afterwards: 7 ok',
+  'python with the unix VFS by name: wal',
+  'sqlite3 with it meanwhile: database is locked',
+  'afterwards: python 1, python 3 ok',
   'mmap: writable here, writable elsewhere: 19 No such device',
   "mmap: read-write in one process: b'hello'",
   "mmap: read-only in three processes: b'hello' b'hello' b'hello'",

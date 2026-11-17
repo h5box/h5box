@@ -104,13 +104,15 @@ select count(*) from t where b = 'x';
 pragma integrity_check;
 SQL
 sqlite3 t.db <<'SQL' 2>&1
+pragma locking_mode=exclusive;
 pragma journal_mode=wal;
 insert into t values(5000, 'w');
 select count(*) from t;
 SQL
 sqlite3 t.db 'pragma integrity_check;'
 ls t.db-wal t.db-shm 2>/dev/null | wc -l; rm -f t.db t.db-*`,
-    expected: '1000|500500\n450\nok\nwal\n901\nok\n0\n',
+    // WAL without memory shared between processes: under exclusive locking (docs/node-sqlite.md).
+    expected: '1000|500500\n450\nok\nexclusive\nwal\n901\nok\n0\n',
   },
   {
     name: 'ffmpeg: a raw video written to the storage, a frame near its end found by seeking, transcoded in place',

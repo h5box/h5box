@@ -366,6 +366,16 @@ readline（GPL）也不要 curses。CPython 交叉编译要一个同版本的构
 HACL* 实现）。`linux-generic32`、无汇编、无引擎、无动态加载。默认 CA 文件是 `/etc/ssl/cert.pem`，mkrootfs 把它链接到
 `/etc/ssl/certs/ca-certificates.crt`（同 Alpine）；`SSL_CERT_FILE`、`cafile=` 指向别的文件。
 
+**SQLite**：合并源码，线程安全，FTS5 与数学函数，不能加载扩展。默认 VFS 是没有共享内存的 `unix-noshm`
+（`tools/toolchain/sqlite-noshm.c`，`-DSQLITE_EXTRA_INIT=sq_init` 链进来，与 `node:sqlite`、`sqlite3` 程序同一个文件）：
+box 里进程之间不共享内存，要 WAL 时保持回滚日志，独占锁模式下 WAL 可用，已是 WAL 的库自动独占（`docs/node-sqlite.md`
+的“WAL”）。原来是带共享内存的 unix VFS：跨进程用 WAL 时，后提交的一方覆盖先提交的，事务静默丢失。
+
+**怎样编出来的**：现在的产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
+库里的 sysconfig 数据，换个目录 `python3-lib.tar.gz` 就差这几处）。在同一镜像、同一目录上用改动前的脚本原样重编，预处理后的
+`python3.wasm`（sha256 `93e70aba…0d72923`）与 `python3-lib.tar.gz`（`a1e87b3b…4a9249c`）都逐字节相同；只加 SQLite 这一处改动，
+两次构建相同：`python3.wasm` 预处理后 18,938,272 字节（多 4,676 字节），sha256 `93ca1637…0c6c0a24e`，`python3-lib.tar.gz` 不变。
+
 **编进去的模块**：wasm32 上 CPython 把扩展模块全部静态编入（88 个），不做动态加载（`ac_cv_func_dlopen=no`，
 `LINKFORSHARED` 置空，不导出全部符号），链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
 （连同 turtle、turtledemo 从库里删掉）、curses、readline、`dbm.gnu`/`dbm.ndbm`（`dbm` 默认用 `dbm.sqlite3`）、uuid 的
@@ -418,6 +428,35 @@ ThreadPoolExecutor、multiprocessing（`fork` 与 `forkserver` 的 `Pool`、`Que
 KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll）、venv；终端上的 REPL（提示符、多行、历史、行编辑、
 `^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载。
+
+## sqlite3
+
+```sh
+tools/toolchain/run.sh tools/toolchain/build-sqlite3.sh out/sqlite3   # 约 12 秒
+node tools/prepare-wasm.mjs out/sqlite3/sqlite3.wasm demo/apps/sqlite3.wasm -O   # 约 45 秒
+```
+
+| 部件 | 版本 | 来源 |
+| --- | --- | --- |
+| SQLite | 3.54.1 | 与 Python、Node 原生库同一个 autoconf 包（`shell.c` 与 amalgamation），sha256 `926ef8d3…87f4f6d64e` |
+| linenoise | `a473823`（github.com/antirez/linenoise；BSD-2-Clause） | 该提交的 `linenoise.c`、`linenoise.h`、`LICENSE` 三个文件，各自校验 sha256 |
+
+原来的 `sqlite3.wasm` 是 WALI 项目预编译的（SQLite 3.45.0，`fetch-wali-apps.mjs` 取来），不是这条工具链编的。现在自己编：与
+Python、`node:sqlite` 同一个 SQLite、同一个默认 VFS（`sqlite-noshm.c`：没有共享内存，WAL 只在独占锁下，见
+`docs/node-sqlite.md` 的“WAL”），`fetch-wali-apps.mjs` 不再取它。编译选项是发行版常开的那组（Debian 的：FTS3/FTS4/FTS5、
+RTREE、`SECURE_DELETE`、列元数据、`dbstat`、`UPDATE/DELETE … LIMIT`、`soundex()`、`LIKE` 不匹配 blob、URI 文件名、SESSION
+与 PREUPDATE_HOOK、`sqlite_stmt`），加 GEOPOLY、数学函数、`percentile()`，以及命令行自己用的 `sqlite_dbpage`、`bytecode()`、
+`EXPLAIN` 注释、`.expert` 要的未知函数、`sqlite_offset()`；box 的：单线程、不能加载扩展（`.load`）、没有内存映射 I/O
+（`SQLITE_MAX_MMAP_SIZE=0`：映射是进程自己的副本，自己的写入到不了它）。没编进来：zlib（`.archive`、`zipfile()`、sqlar）、Tcl。
+
+**行编辑**：linenoise，一个只要 termios 的 C 文件：上下键翻历史（`~/.sqlite_history`）、行内编辑、Tab 补全表名与列名；没有
+`^R` 搜索（GNU readline 是 GPL，还要 curses）。终端上 3.54 的默认输出是带框的表格（`.mode`），提示符带库名与颜色。
+
+产物 2,248,768 字节，预处理（`.system`、`.shell` 要 fork，所以带 Asyncify）后 3,555,670 字节（gzip -9 1,207,969；WALI 那个
+2,028,065、gzip 747,759），sha256 `ae5500d2…8c297d5e8168`；与 Python 同一个镜像 `h5box-toolchain:w5`，两次构建逐字节相同。
+WALI 那个在一个参数里有几条 SELECT 时只打印第一个结果集（`sqlite3 x.db 'SELECT 1; SELECT 2'` 只有 `1`），新编的没有这个问题。
+验证：`tests/compat` 里用到 sqlite3 的命令与参考机一致；`bigfile` 的 SQLite 用例（回滚日志与独占锁下的 WAL）；`node:sqlite`、
+Python 与它三方同写一个库（`sqlite-cases.ts`）；Chromium 的“real program: SQLite”步骤；终端上的历史与补全。
 
 ## FFmpeg
 

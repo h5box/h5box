@@ -5,7 +5,7 @@
 // of one process locking each other out, WAL without shared memory);
 // node:sqlite, Python's sqlite3 and the sqlite3 program writing one database
 // at once, and recovering a hot journal a killed writer left; WAL across
-// processes (an error for the second, not a lost commit); better-sqlite3
+// processes (none gets shared-memory WAL, nothing is lost); better-sqlite3
 // over node:sqlite (its stand-in) with Drizzle ORM and Kysely, against native
 // better-sqlite3's output, and the files of its own test suite that pass
 // whole. Skips itself without the runtime's native library; the interop part
@@ -77,7 +77,7 @@ describe('node:sqlite, Python\'s sqlite3 and the sqlite3 program on one database
     assert.equal(await sh(INTEROP_SCRIPT), INTEROP_EXPECTED);
   });
 
-  it('WAL across processes: an error for the second opener, not a lost commit; WAL alone as usual', async () => {
+  it('WAL across processes: none of them gets WAL with shared memory, nothing is lost, exclusive WAL one at a time', async () => {
     assert.equal(await sh(SHARING_SCRIPT), SHARING_EXPECTED);
   });
 });

@@ -30,7 +30,6 @@ import { type Lib, native, setCallbacks } from './native.ts';
 // sqlite3.h
 const OK = 0;
 const ERROR = 1;
-const CANTOPEN = 14;
 const ABORT = 4;
 const BUSY = 5;
 const LOCKED = 6;
@@ -214,7 +213,6 @@ interface Sq {
   sqlite3session_patchset(s: Ptr, n: Ptr, p: Ptr): number;
   sqlite3session_delete(s: Ptr): void;
   sq_db_config(db: Ptr, op: number, value: number, out: Ptr): number;
-  sq_wal_file(db: Ptr): number;
   sq_set_authorizer(db: Ptr, id: number): number;
   sq_trace(db: Ptr, id: number): number;
   sq_bind_text(s: Ptr, i: number, p: Ptr, n: number): number;
@@ -280,10 +278,6 @@ const tooLong = (): Error =>
 const NOT_OPEN = 'database is not open';
 const IN_AUTHORIZER = 'database cannot be accessed from an authorizer callback';
 const FINALIZED = 'statement has been finalized';
-const WAL_READ_ONLY =
-  'unable to open a database in WAL mode read-only: there is no memory shared between processes in the box, so ' +
-  'SQLite reads it only with an exclusive lock, which a read-only connection cannot take; open it without ' +
-  'readOnly (it then has the file to itself while open), or convert it with PRAGMA journal_mode=DELETE';
 
 /** CreateSQLiteErrorImpl(): code ERR_SQLITE_ERROR, and SQLite's code and its text when there is one. */
 function sqliteErr(message: string, errstr: string | null, errcode: number): Error {
@@ -1066,13 +1060,6 @@ export function createSqliteBinding(rt: Runtime, channels: DiagnosticsChannels):
       c.limits.forEach((v, id) => {
         if (v !== undefined) sq.sqlite3_limit(conn, id, v);
       });
-      // Without shared memory SQLite opens a database already in WAL mode only in exclusive locking mode
-      // (sqlite.c): this connection then has the file to itself while it is open, others get SQLITE_BUSY.
-      // That takes a write lock, which a read-only connection cannot.
-      if (sq.sq_wal_file(conn)) {
-        if (c.readOnly) throw sqliteErr(WAL_READ_ONLY, cstring(sq.sqlite3_errstr(CANTOPEN)), CANTOPEN);
-        check(db, withStrings(['PRAGMA main.locking_mode=EXCLUSIVE'], (p) => sq.sqlite3_exec(conn, p, 0, 0, 0)));
-      }
       if (db.enableLoadExtension) {
         r = sq.sq_db_config(conn, DBCONFIG_ENABLE_LOAD_EXTENSION, 1, 0);
         check(db, r);

@@ -5,7 +5,9 @@
 // applications compiled, unmodified, against the Linux syscall interface for
 // WebAssembly: bash, lua, sqlite3 and vim. h5box runs such binaries as
 // they are; this tool downloads them and applies the asyncify preparation
-// step (needed for fork and setjmp) so that they are ready to use.
+// step (needed for fork and setjmp) so that they are ready to use. Not their
+// sqlite3: h5box builds its own (tools/toolchain/build-sqlite3.sh), with the
+// SQLite of its Python and Node.js and the box's default VFS.
 //
 // The binaries are placed in demo/apps/ (not committed); `npm run build`
 // then adds them to the demo's root filesystem under /usr/bin.
@@ -24,7 +26,6 @@ const outDir = path.join(root, 'demo/apps');
 
 const APPS = {
   lua: 'examples/precompiled/lua/lua.wasm',
-  sqlite3: 'examples/precompiled/sqlite/sqlite3.wasm',
   vim: 'examples/precompiled/vim.wasm',
   bash: 'examples/precompiled/bash/bash.wasm',
 };

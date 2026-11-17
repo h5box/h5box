@@ -21,7 +21,7 @@
 # nghttp2 is the project's release (MIT), its lib/ compiled as is, as for zstd.
 # SQLite (public domain) is the amalgamation of the release Node bundles in
 # deps/sqlite, from the same source package as build-python.sh's, with
-# Node's options (deps/sqlite/sqlite.gyp) and the box's (node-native/sqlite.c).
+# Node's options (deps/sqlite/sqlite.gyp) and the box's (sqlite-noshm.c).
 # MBEDTLS_VERSION/MBEDTLS_SHA256, BROTLI_VERSION/BROTLI_SHA256,
 # ZSTD_VERSION/ZSTD_SHA256, NGHTTP2_VERSION/NGHTTP2_SHA256 and
 # SQLITE_VERSION/SQLITE_YEAR/SQLITE_SHA256 select other releases (inside the
@@ -121,7 +121,8 @@ cmake_wali brotli MinSizeRel -DBUILD_SHARED_LIBS=OFF -DBROTLI_BUILD_TOOLS=OFF -D
 
 # SQLite: Node's options (deps/sqlite/sqlite.gyp) and the box's: one library instance per thread, no dlopen,
 # no memory-mapped I/O (the library cannot map the box's files), and the unix VFS without shared memory as the
-# default (node-native/sqlite.c, which SQLITE_EXTRA_INIT registers). Its system calls go to the box's kernel.
+# default (../sqlite-noshm.c, which SQLITE_EXTRA_INIT registers, as for Python and the sqlite3 program). Its
+# system calls go to the box's kernel.
 # -Os: 589 KB smaller than -O2, and as fast here (bulk inserts, indexed lookups, a join, FTS5: docs/node-sqlite.md).
 (
   cd "$build/sqlite"
@@ -144,12 +145,13 @@ sqlite_api="aggregate_context backup_finish backup_init backup_pagecount backup_
   session_attach session_changeset session_create session_delete session_patchset"
 sqlite_exports=$(for f in $sqlite_api; do printf ' -Wl,--export=sqlite3%s' "$(echo "$f" | sed 's/^session_/&/;t;s/^/_/')"; done)
 
-# Mbed TLS's configuration must be the one its libraries were built with.
-wali-cc -O2 -Wall -Werror -I"$prefix/include" \
+# Mbed TLS's configuration must be the one its libraries were built with, SQLite's thread safety too.
+wali-cc -O2 -Wall -Werror -I"$prefix/include" -DSQLITE_THREADSAFE=0 \
   -DMBEDTLS_USER_CONFIG_FILE="\"$here/tls-config.h\"" -DTF_PSA_CRYPTO_USER_CONFIG_FILE="\"$here/tls-config.h\"" \
   -I"$build/zstd/lib" -DNGHTTP2_STATICLIB -I"$build/nghttp2/lib/includes" -I"$build/sqlite" -Wl,--strip-all \
   $sqlite_exports -o "$out/node-native.wasm" \
-  "$here/native.c" "$here/tls.c" "$here/brotli.c" "$here/zstd.c" "$here/http2.c" "$here/sqlite.c" -L"$prefix/lib" \
+  "$here/native.c" "$here/tls.c" "$here/brotli.c" "$here/zstd.c" "$here/http2.c" "$here/sqlite.c" \
+  "$here/../sqlite-noshm.c" -L"$prefix/lib" \
   -lmbedtls -lmbedx509 -ltfpsacrypto -lbrotlienc -lbrotlidec -lbrotlicommon -lzstd -lnghttp2 -lsqlite3 \
   >"$out/link.log" 2>&1 || { cat "$out/link.log" >&2; exit 1; }
 echo "node-native.wasm (Mbed TLS $mbedtls_version, Brotli $brotli_version, zstd $zstd_version, nghttp2 $nghttp2_version, SQLite $sqlite_version): $(wc -c <"$out/node-native.wasm") bytes, $(($(date +%s) - start)) s"

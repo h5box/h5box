@@ -165,15 +165,17 @@ tar -xzf "$openssl.tar.gz" -C "$src"
   make install_dev
 ) >"$out/openssl.log" 2>&1 || { tail -30 "$out/openssl.log" >&2; exit 1; }
 
-# SQLite: the amalgamation, thread-safe, without extension loading.
+# SQLite: the amalgamation, thread-safe, without extension loading, and with the box's default VFS (no
+# memory shared between processes: WAL only under exclusive locking, as for node:sqlite; sqlite-noshm.c).
 sqlite="$src/sqlite-autoconf-$sqlite_version"
 rm -rf "$sqlite"
 tar -xzf "$sqlite.tar.gz" -C "$src"
 (
   cd "$sqlite"
   wali-cc -O2 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_FTS5 \
-    -DSQLITE_ENABLE_MATH_FUNCTIONS -c sqlite3.c -o sqlite3.o
-  llvm-ar rcs "$prefix/lib/libsqlite3.a" sqlite3.o
+    -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_EXTRA_INIT=sq_init -c sqlite3.c -o sqlite3.o
+  wali-cc -O2 -DSQLITE_THREADSAFE=1 -I. -c "$here/sqlite-noshm.c" -o sqlite-noshm.o
+  llvm-ar rcs "$prefix/lib/libsqlite3.a" sqlite3.o sqlite-noshm.o
   cp sqlite3.h sqlite3ext.h "$prefix/include/"
 ) >"$out/sqlite.log" 2>&1 || { tail -30 "$out/sqlite.log" >&2; exit 1; }
 

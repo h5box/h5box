@@ -12,12 +12,9 @@
  * Files are SQLite's own unix VFS (os_unix.c): its system calls reach the
  * box's kernel through the runtime (bindings/native.ts), so a database is
  * locked with the same fcntl byte-range locks as the box's other SQLite
- * users (Python's sqlite3, the sqlite3 program). Shared memory between
- * processes does not exist in the box, so the default VFS, "unix-noshm",
- * is the unix VFS with the shared-memory methods taken out of its files:
- * SQLite then uses WAL only under locking_mode=EXCLUSIVE and otherwise
- * reports the journal mode it keeps using, as on any VFS without shared
- * memory (SQLITE_EXTRA_INIT registers it).
+ * users (Python's sqlite3, the sqlite3 program). The default VFS and what
+ * WAL does without memory shared between processes: ../sqlite-noshm.c, as
+ * in those programs.
  */
 
 #include <stdint.h>
@@ -53,64 +50,7 @@ IMPORT(sqcb_vt_next) int cb_vt_next(int32_t id, void *cursor);
 IMPORT(sqcb_vt_column) int cb_vt_column(int32_t id, void *cursor, sqlite3_context *ctx, int index);
 IMPORT(sqcb_vt_close) void cb_vt_close(int32_t id, void *cursor);
 
-/* --- the default VFS: unix without shared memory ----------------------------------------- */
-
-static sqlite3_vfs noshm;
-static sqlite3_vfs *unix_vfs;
-/* The unix VFS's method tables seen so far (posix, nolock), each with its copy minus shared memory. */
-static struct {
-  const sqlite3_io_methods *from;
-  sqlite3_io_methods to;
-} methods[4];
-
-static int noshm_open(sqlite3_vfs *vfs, sqlite3_filename name, sqlite3_file *file, int flags, int *out) {
-  (void)vfs;
-  int rc = unix_vfs->xOpen(unix_vfs, name, file, flags, out);
-  if (!file->pMethods) return rc;
-  for (size_t i = 0; i < sizeof methods / sizeof methods[0]; i++) {
-    if (!methods[i].from) {
-      methods[i].from = file->pMethods;
-      methods[i].to = *file->pMethods;
-      methods[i].to.xShmMap = 0;
-      methods[i].to.xShmLock = 0;
-      methods[i].to.xShmBarrier = 0;
-      methods[i].to.xShmUnmap = 0;
-    }
-    if (methods[i].from == file->pMethods) {
-      file->pMethods = &methods[i].to;
-      return rc;
-    }
-  }
-  return rc;
-}
-
-/* SQLITE_EXTRA_INIT: the end of sqlite3_initialize(). */
-int sq_init(const char *unused) {
-  (void)unused;
-  if (unix_vfs) return SQLITE_OK;
-  unix_vfs = sqlite3_vfs_find("unix");
-  if (!unix_vfs) return SQLITE_ERROR;
-  noshm = *unix_vfs;
-  noshm.zName = "unix-noshm";
-  noshm.xOpen = noshm_open;
-  noshm.pNext = 0;
-  return sqlite3_vfs_register(&noshm, 1);
-}
-
 /* --- connections -------------------------------------------------------------------------- */
-
-/*
- * Whether the main database file says it is in WAL mode (header bytes 18 and
- * 19 are 2). Without shared memory SQLite opens such a database only in
- * exclusive locking mode, which the binding then sets before first access.
- */
-EXPORT(sq_wal_file) int sq_wal_file(sqlite3 *db) {
-  sqlite3_file *f = 0;
-  unsigned char h[2];
-  if (sqlite3_file_control(db, "main", SQLITE_FCNTL_FILE_POINTER, &f) != SQLITE_OK || !f || !f->pMethods) return 0;
-  if (f->pMethods->xRead(f, h, 2, 18) != SQLITE_OK) return 0;
-  return h[0] == 2 || h[1] == 2;
-}
 
 /* sqlite3_db_config for the options that take an int and report the setting (out may be 0). */
 EXPORT(sq_db_config) int sq_db_config(sqlite3 *db, int op, int value, int *out) {
