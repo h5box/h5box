@@ -127,7 +127,8 @@ int app_main(int argc, char **argv) {
   CHECK(sys_wait4(pid, &st, 0, NULL) == pid && WEXITSTATUS(st) == 0);
   print("bulk ok\n");
 
-  // Writing to a connection whose peer is gone: EPIPE (SIGPIPE ignored).
+  // Writing to a connection whose peer is gone (SIGPIPE ignored): as with TCP on Linux, the first
+  // write succeeds (the peer's host answers it with a reset), the next ones are EPIPE; reads stay EOF.
   set_handler(SIGPIPE, (void (*)(int))SIG_IGN, 0);
   pid = (int)sys_fork();
   if (pid == 0) {
@@ -138,8 +139,64 @@ int app_main(int argc, char **argv) {
   conn = (int)sys_accept(srv, NULL, NULL);
   CHECK(sys_wait4(pid, &st, 0, NULL) == pid);
   CHECK(sys_read(conn, buf, sizeof buf) == 0);
+  CHECK(sys_write(conn, "x", 1) == 1);
   CHECK(sys_write(conn, "x", 1) == -EPIPE);
+  CHECK(sys_write(conn, "x", 1) == -EPIPE);
+  CHECK(sys_read(conn, buf, sizeof buf) == 0);
   sys_close(conn);
+  // A peer that only shut down its sending side still reads what is written.
+  pid = (int)sys_fork();
+  if (pid == 0) {
+    int s = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+    char got[4];
+    CHECK(sys_connect(s, &addr, sizeof addr) == 0);
+    sys_shutdown(s, SHUT_WR);
+    CHECK(sys_read(s, got, 2) == 2 && got[0] == 'o' && got[1] == 'k');
+    exit(0);
+  }
+  conn = (int)sys_accept(srv, NULL, NULL);
+  CHECK(sys_read(conn, buf, sizeof buf) == 0);
+  CHECK(sys_write(conn, "ok", 2) == 2);
+  CHECK(sys_wait4(pid, &st, 0, NULL) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  sys_close(conn);
+
+  // A listener on any address: both ends name the address the client asked for, as on Linux
+  // (127.0.0.1, the box's own 10.0.2.15, and "any address", which is the loopback).
+  int any = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+  struct ksockaddr_in wild;
+  fill_addr(&wild, 7781);
+  wild.addr[0] = 0, wild.addr[3] = 0;
+  CHECK(sys_bind(any, &wild, sizeof wild) == 0 && sys_listen(any, 4) == 0);
+  static const u8 asked[3][4] = {{127, 0, 0, 1}, {10, 0, 2, 15}, {0, 0, 0, 0}};
+  static const u8 named[3][4] = {{127, 0, 0, 1}, {10, 0, 2, 15}, {127, 0, 0, 1}};
+  for (int i = 0; i < 3; i++) {
+    struct ksockaddr_in to = wild, got;
+    memcpy(to.addr, asked[i], 4);
+    int ca = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+    if (i == 2) {
+      // Bound to any address: the source address comes with the connection.
+      struct ksockaddr_in src = wild;
+      src.port = htons(7782);
+      CHECK(sys_bind(ca, &src, sizeof src) == 0);
+    }
+    CHECK(sys_connect(ca, &to, sizeof to) == 0);
+    int sa = (int)sys_accept(any, NULL, NULL);
+    CHECK(sa >= 0);
+    usize len = sizeof got;
+    CHECK(sys_getpeername(ca, &got, &len) == 0 && !memcmp(got.addr, named[i], 4) && got.port == htons(7781));
+    len = sizeof got;
+    CHECK(sys_getsockname(ca, &got, &len) == 0 && !memcmp(got.addr, named[i], 4) && got.port != 0);
+    CHECK(i != 2 || got.port == htons(7782));
+    u16 from = got.port;
+    len = sizeof got;
+    CHECK(sys_getsockname(sa, &got, &len) == 0 && !memcmp(got.addr, named[i], 4) && got.port == htons(7781));
+    len = sizeof got;
+    CHECK(sys_getpeername(sa, &got, &len) == 0 && !memcmp(got.addr, named[i], 4) && got.port == from);
+    sys_close(ca);
+    sys_close(sa);
+  }
+  sys_close(any);
+  print("names ok\n");
 
   // A non-blocking accept with no pending connection.
   int nb = (int)sys_socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);

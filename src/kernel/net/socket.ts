@@ -19,7 +19,7 @@ import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
-import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, isLocalAddress } from './addr.ts';
+import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, addressIn, arrivalAddress, isAnyAddress, isLocalAddress } from './addr.ts';
 import type { NetBackend } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
@@ -101,7 +101,7 @@ export class NetStack {
     const client = new Socket(this, A.AF_INET, A.SOCK_STREAM, 0, 0);
     client.local = { family: A.AF_INET, addr: '10.0.2.2', port: from };
     client.ref();
-    if (!listener.enqueue(client)) {
+    if (!listener.enqueue(client, { family: A.AF_INET, addr: BOX_ADDRESS, port })) {
       client.unref();
       return null;
     }
@@ -180,6 +180,8 @@ export class Socket extends File implements ScmHolder {
   readonly changeWait = new WaitQueue();
   /** A pending error (SO_ERROR): a failed connection attempt, a reset. Reported once. */
   private soError = 0;
+  /** TCP: the peer reset the connection, or closed and has been written to since: writes fail (EPIPE). */
+  private pipeBroken = false;
   /** A connect() that returned EINPROGRESS or EINTR: the next connect() reports its outcome once. */
   private connectPending = false;
 
@@ -286,16 +288,29 @@ export class Socket extends File implements ScmHolder {
     }
   }
 
-  /** Completes a connection from `client` to this listening socket. */
-  enqueue(client: Socket): boolean {
+  /**
+   * Completes a connection from `client` to this listening socket. `to`: the address a TCP client
+   * asked for. As on Linux, both ends then name that address, not the listener's, which may be any
+   * address (getpeername of the client, getsockname of the accepted socket).
+   */
+  enqueue(client: Socket, to: SockAddr | null = null): boolean {
     if (this.state !== 'listening' || this.backlog.length >= this.backlogLimit) return false;
     const server = new Socket(this.net, this.domain, this.type, this.protocol, 0);
     // Like Linux, the new connection starts with the listener's options.
     for (const [k, v] of this.options) server.options.set(k, v);
-    server.local = this.local;
-    server.remote = client.local ?? client.defaultLocal();
+    const from = client.local ?? client.defaultLocal();
+    if (to) {
+      const at = arrivalAddress(to);
+      const port = this.local?.port;
+      server.local = isAnyAddress(this.local?.addr) ? { family: this.domain, addr: addressIn(this.domain, at), port } : this.local;
+      server.remote = { family: this.domain, addr: addressIn(this.domain, from.addr ?? at), port: from.port };
+      client.remote = { family: client.domain, addr: addressIn(client.domain, at), port };
+    } else {
+      server.local = this.local;
+      server.remote = from;
+      client.remote = this.local;
+    }
     server.connectTo(client);
-    client.remote = this.local;
     client.connectTo(server);
     this.backlog.push(server);
     this.acceptWait.wake();
@@ -367,12 +382,13 @@ export class Socket extends File implements ScmHolder {
     } else {
       if (addr.family !== A.AF_INET && addr.family !== A.AF_INET6) throw new KError(E.AFNOSUPPORT);
       if (!isLocalAddress(addr)) return this.connectOutside(task, addr);
-      if (!this.local) {
-        this.local = { family: this.domain, addr: '127.0.0.1', port: this.net.allocPort(this.net.tcp) };
-      }
+      // The box talking to itself: as Linux, from the address it connects to.
+      const source = addressIn(this.domain, arrivalAddress(addr));
+      if (!this.local) this.local = { family: this.domain, addr: source, port: this.net.allocPort(this.net.tcp) };
+      else if (isAnyAddress(this.local.addr)) this.local = { ...this.local, addr: source };
       listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0);
     }
-    if (!listener || !listener.enqueue(this)) throw new KError(E.CONNREFUSED);
+    if (!listener || !listener.enqueue(this, this.domain === A.AF_UNIX ? null : addr)) throw new KError(E.CONNREFUSED);
   }
 
   /** Connects to a host outside the box through the network backend. */
@@ -539,7 +555,12 @@ export class Socket extends File implements ScmHolder {
       const prx = peer.rx;
       if (prx.readers === 0) {
         if (written > 0) return written;
-        throw broken();
+        // The peer closed. TCP finds out that nobody wants the data from the reset the peer's host
+        // answers it with: the write that brings it about succeeds (Linux), the next ones fail.
+        // UNIX-domain sockets fail at once, and so does TCP after a reset from the peer.
+        if (this.domain === A.AF_UNIX || this.pipeBroken) throw broken();
+        this.pipeBroken = true;
+        return total;
       }
       const n = prx.put((own ?? data).subarray(written));
       if (n > 0) {
@@ -937,7 +958,10 @@ export class Socket extends File implements ScmHolder {
     this.rx.writeWait.wake();
     if (reset) {
       if (this.out) this.out.reset();
-      else if (this.peer) this.peer.soError = E.CONNRESET;
+      else if (this.peer) {
+        this.peer.soError = E.CONNRESET;
+        this.peer.pipeBroken = true;
+      }
       this.out = null;
     }
     this.closeWriteSide();

@@ -24,3 +24,33 @@ export function isLocalAddress(a: { family: number; addr?: string }): boolean {
   }
   return false;
 }
+
+/** "Any address" of either family, or none given. */
+export function isAnyAddress(addr: string | undefined): boolean {
+  return !addr || addr === '0.0.0.0' || addr === '0:0:0:0:0:0:0:0';
+}
+
+/** The address of the box that a connection to `dest` (isLocalAddress) arrives at: "any address" is the loopback. */
+export function arrivalAddress(dest: { family: number; addr?: string }): string {
+  if (!isAnyAddress(dest.addr)) return dest.addr as string;
+  return dest.family === AF_INET6 ? '0:0:0:0:0:0:0:1' : '127.0.0.1';
+}
+
+/**
+ * An address of the box as a socket of `family` names it. IPv4 on an IPv6 socket is IPv4-mapped;
+ * IPv6 on an IPv4 socket (listeners are found by port alone) is the address it maps, else the loopback.
+ */
+export function addressIn(family: number, addr: string): string {
+  const v4 = addr.includes('.');
+  if (family === AF_INET6) {
+    if (!v4) return addr;
+    const b = addr.split('.').map(Number);
+    return `0:0:0:0:0:ffff:${((b[0] << 8) | b[1]).toString(16)}:${((b[2] << 8) | b[3]).toString(16)}`;
+  }
+  if (v4) return addr;
+  const m = /^0:0:0:0:0:ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(addr);
+  if (!m) return '127.0.0.1';
+  const hi = parseInt(m[1], 16);
+  const lo = parseInt(m[2], 16);
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
