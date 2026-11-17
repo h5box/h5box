@@ -300,6 +300,18 @@ describe('Node.js runtime', { skip }, () => {
     assert.equal(r.stdout, '200 POST /x 300000\n', r.stderr);
   });
 
+  it('names both ends of a loopback connection and resets it (resetAndDestroy) as native Node does', async () => {
+    // A listener on any address: both ends name the address the client connected to; the reset is read as ECONNRESET.
+    const r = await node(['/tmp/reset.js'], {
+      '/tmp/reset.js': "const net = require('net');\nconst seen = {};\nlet client;\n" +
+        "const server = net.createServer((s) => {\n  seen.server = [s.localAddress, s.remoteAddress, s.remotePort === client.localPort];\n" +
+        "  s.on('error', (e) => { seen.error = e.message; });\n  s.on('close', () => { console.log(JSON.stringify(seen)); server.close(); });\n  s.write('x');\n});\n" +
+        "server.listen(8081, '0.0.0.0', () => {\n  client = net.connect(8081, '127.0.0.1');\n" +
+        "  client.on('data', () => {\n    seen.client = [client.localAddress, client.remoteAddress, client.remotePort];\n    client.resetAndDestroy();\n  });\n});",
+    });
+    assert.equal(r.stdout, '{"server":["127.0.0.1","127.0.0.1",true],"client":["127.0.0.1","127.0.0.1",8081],"error":"read ECONNRESET"}\n', r.stderr);
+  });
+
   it('delivers signals: default actions, and handlers while idle', async () => {
     t.kernel.writeFile('/tmp/sig.js', "process.on('SIGINT', () => { console.log('caught'); process.exit(5); }); console.log('ready'); setInterval(() => {}, 1000);");
     const s = await t.session(['/usr/bin/node', '/tmp/sig.js']);

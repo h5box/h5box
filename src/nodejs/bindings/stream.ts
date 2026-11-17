@@ -428,7 +428,12 @@ class SocketWrap extends StreamWrap {
     return 0;
   }
 
+  /** As uv_tcp_close_reset: SO_LINGER with a zero time, so that closing resets the connection. */
   reset(cb?: () => void): number {
+    if (this.fd >= 0) {
+      const r = this.rt.sys.n(K.setsockopt, this.fd, A.SOL_SOCKET, A.SO_LINGER, { onoff: 1, linger: 0 });
+      if (r < 0) return r;
+    }
     this.close(cb);
     return 0;
   }
