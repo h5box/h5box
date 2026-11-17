@@ -189,7 +189,7 @@ flowchart TB
   `page.route()`（往 box 里放文件走 `host-files.mjs`），同源 iframe 从页面里看 `contentDocument`；测试程序
   不开 TCP 监听（演示页会预览每个端口，用 UNIX 套接字），必须监听的步骤结束时停服务器并确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：对目录树的改动经 `ExtFs.run` 按序交驱动，不绕过它直接调驱动；能等待的调用
-  用 `readAsync`/`preadAsync`/`pwriteAsync`。e2e 里用 OPFS 要开持久上下文（WebKit 的临时上下文没有）。
+  用 `readAsync`/`preadAsync`/`pwriteAsync`。e2e 用 OPFS 要开持久上下文；WebKit 的配额 1000 MB，每个文件至少占 1 MiB。
 - 镜像里项目之外不建 `node_modules`（npm 把最近的一个当项目根）：替身的包只放 `/usr/lib/node`，代码与
   清单在 `/usr/lib/h5box`，运行时只经清单认替身。Node 运行时的产物要逐字节可复现（两台机器相同）。
 - C 程序只用 `tools/build-programs.mjs` 构建（产物与检出目录无关）：改 `userland/`、`tests/programs/`
@@ -208,11 +208,11 @@ flowchart TB
 - 各波合入（细节在 docs/status.md）：四 Python、公网中继、Node 原型；五 隔离的源、Node 的 TLS/crypto、
   worker_threads、npm；六 `node:wasi` 与 Vite 8、模板与替身、zstd、UDP、DNS、三浏览器验证；七 调用栈
   兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备、外部存储（大文件挂载）、FFmpeg（它的 WebCodecs 编解码器在做）。
-- 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Ubuntu 24.04、Docker，24 核
-  和内存与 Windows 共用）：主会话加子代理合计最多 8 个核、容器串行跑（11-17 并行十来个浏览器容器把
-  Windows 卡住过）。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示
-  `demo-w7b/`（容器 `h5box-demo`，只绑回环 8080 页面、8090 网关、8091 中继），`w7-final/` 是合并后的树、
-  脚本与日志（`run-browsers.sh`，WebKit 分 10 组）。DNS 是 fake-IP 代理，网关要带 `--allow-net`。
+- 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核和内存与它共用）：
+  主会话加子代理合计最多 8 个核、容器串行跑（并行十来个浏览器容器卡住过 Windows）；WSL 的文件缓存不还给
+  Windows（缓存 38 GB 时 vmmem 提交 45 GB），用完的临时目录和大文件随手删。一切在 `~/h5box-toolchain/` 和
+  Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w7b/`（容器 `h5box-demo`，回环 8080/8090/8091），
+  `w7-final/` 是合并树与脚本（WebKit 分 10 组）。DNS 是 fake-IP，网关要带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21，真实工具链只能在工作站上跑；容器 4 核 15 GB，重的回归
   不与子代理并行：会被 OOM 杀掉，子代理清理自己的测试时也可能 `pkill` 掉主会话的。
 - 踩坑：浏览器 Worker 的全局对象从 `WorkerGlobalScope.prototype` 继承 Web API（self、location…），
@@ -226,8 +226,8 @@ flowchart TB
 - 踩坑：Playwright 自身的限制（复现在 `tests/e2e/browser-quirks.mjs`）：Firefox 进不了跨源隔离页面
   里的跨源 iframe，经 SW 加载的 iframe 会被报成 about:blank 或一直“加载中”；WebKit 的上下文重载后 Cache
   API 为空，`page.route` 收不到被 SW 接管的页面的请求（Chromium 整轮偶发卡住也疑似出在请求拦截上）。
-- 踩坑：Firefox 的内容进程在工作站负载高时偶发崩溃（libxul 同一处，上一轮的代码也崩，缺口 9）。判断
-  是不是回归，要让基线和新版本在同样的负载下轮流各跑几十遍；低负载下各跑十几遍的差别不可信。
+- 踩坑：Firefox 的内容进程在负载高时偶发崩溃（缺口 9）：进程的 Worker 晚 100 ms 才结束，关 box 先让内核
+  收尾再结束它的 Worker。判断回归或修好，要两棵树在同样的负载下轮流各跑几十遍；低负载下的差别不可信。
 - 踩坑：与原生 Node 互验的测试：跑测试的是 Node 22，box 里是 26，两者在 zstd 的截断处理、DNS
   记录的 `type` 字段等处不同，按 26 的代码断言；测试进程里起着服务器时不能用 execFileSync 调
   原生 Node 去连它（堵住自己的事件循环），用 spawn。

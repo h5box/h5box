@@ -692,9 +692,9 @@ export class H5Box {
     this.logListeners.push(listener);
   }
 
-  /** Stops every process and releases the box. */
-  shutdown(): void {
+  /** Stops every process and releases the box; resolves once the box's workers are gone (a moment later in a browser). */
+  shutdown(): Promise<void> {
     this.shares?.close(); // relay
-    this.link.close();
+    return this.link.close();
   }
 }

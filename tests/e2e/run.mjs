@@ -800,7 +800,7 @@ try {
           await box.run('/bin/echo', ['plain', String(i)], { onStdout: (d) => chunks.push(new TextDecoder().decode(d)) }),
         );
       }
-      box.shutdown();
+      await box.shutdown();
       return { codes, out: chunks.join('') };
     });
     assert.deepEqual(r, { codes: [0, 0, 0], out: 'plain 0\nplain 1\nplain 2\n' });

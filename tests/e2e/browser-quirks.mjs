@@ -7,6 +7,7 @@
 //
 // Usage: node tests/e2e/browser-quirks.mjs                (chromium, firefox, webkit)
 //        BROWSERS=webkit node tests/e2e/browser-quirks.mjs
+//        ONLY=OPFS node tests/e2e/browser-quirks.mjs      (the checks whose name matches the regular expression)
 
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -555,10 +556,12 @@ async function inPersistent(page, fn) {
 /** opfs(), in a persistent context where the page's has no OPFS. */
 const anyOpfs = (page, body) => opfs(page, body).catch(() => inPersistent(page, (p) => opfs(p, body)));
 
+const only = new RegExp(process.env.ONLY || '.');
 for (const name of (process.env.BROWSERS || 'chromium,firefox,webkit').split(',')) {
   const browser = await playwright[name].launch();
   console.log(`${name} ${browser.version()}`);
   for (const [label, check] of Object.entries(checks)) {
+    if (!only.test(label)) continue;
     const context = await browser.newContext();
     const page = await context.newPage();
     await page.goto(`${origin}/`);

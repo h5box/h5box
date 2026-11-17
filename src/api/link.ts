@@ -19,7 +19,8 @@ export class H5BoxError extends Error {
 export interface KernelLink {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
   onEvent(listener: (event: ServiceEvent) => void): void;
-  close(): void;
+  /** Stops the kernel; resolves once it is gone. */
+  close(): Promise<void>;
 }
 
 export interface SerializedError {
@@ -64,9 +65,10 @@ export class LocalLink implements KernelLink {
     this.listeners.push(listener);
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.service?.shutdown();
     this.service = null;
+    return Promise.resolve();
   }
 }
 
@@ -125,10 +127,18 @@ export interface KernelPort {
   onmessage: ((ev: MessageEvent) => void) | null;
 }
 
+/**
+ * How long the kernel's worker lives on after a box is shut down: the kernel ends its processes and their
+ * workers first (kernel/worker.web.ts, TERMINATE_DELAY_MS). Ending it while they lived was the other way a
+ * box crashed Firefox's content process (docs/architecture.md, 浏览器差异).
+ */
+const SHUTDOWN_GRACE_MS = 300;
+
 /** Calls a kernel service running in a dedicated worker (browser). */
 export class WorkerLink implements KernelLink {
   private readonly port: KernelPort;
   private readonly terminate: () => void;
+  private closed: Promise<void> | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private listeners: ((event: ServiceEvent) => void)[] = [];
@@ -180,6 +190,7 @@ export class WorkerLink implements KernelLink {
   }
 
   call<T>(method: string, ...args: unknown[]): Promise<T> {
+    if (this.closed) return Promise.reject(new H5BoxError('the box was shut down'));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -192,10 +203,19 @@ export class WorkerLink implements KernelLink {
     this.listeners.push(listener);
   }
 
-  close(): void {
-    this.terminate();
+  close(): Promise<void> {
+    if (this.closed) return this.closed;
+    const stop: CallMessage = { type: 'call', id: this.nextId++, method: 'shutdown', args: [] };
+    this.port.postMessage(stop);
+    this.closed = new Promise((resolve) =>
+      setTimeout(() => {
+        this.terminate();
+        resolve();
+      }, SHUTDOWN_GRACE_MS),
+    );
     const err = new H5BoxError('the box was shut down');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    return this.closed;
   }
 }

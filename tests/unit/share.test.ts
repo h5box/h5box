@@ -94,7 +94,7 @@ class FakeBox implements KernelLink {
     throw new Error(`unexpected call ${method}`);
   }
   onEvent(): void {}
-  close(): void {}
+  async close(): Promise<void> {}
 }
 
 /** GET / at a share's URL, through the relay. */

@@ -28,6 +28,14 @@ interface Peer {
   postMessage(message: FromKernelWorker): void;
 }
 
+/**
+ * How long a process worker lives on after the kernel is done with it. The thread in it is parked for good by
+ * then (shared/channel.ts) and touches nothing. Firefox's content process crashed now and then, the more the
+ * busier the machine, when a box ended workers the moment their processes exited; ended this much later they
+ * are asleep, and it did not (docs/architecture.md, 浏览器差异).
+ */
+const TERMINATE_DELAY_MS = 100;
+
 class WebProcessWorker implements WorkerLike {
   onmessage: ((data: unknown) => void) | null = null;
   onerror: ((error: unknown) => void) | null = null;
@@ -49,7 +57,7 @@ class WebProcessWorker implements WorkerLike {
   // --- node workers (end) ---
 
   terminate(): void {
-    this.worker.terminate();
+    setTimeout(() => this.worker.terminate(), TERMINATE_DELAY_MS);
   }
 }
 

@@ -74,10 +74,18 @@ describe('kernel link over a port', () => {
     const pending = link.call('echo', 'lost');
     link.fail('boom');
     await assert.rejects(pending, /kernel worker failed: boom/);
+    // Closing asks the kernel to stop, fails what is pending and what comes later, and ends the worker after that.
     const last = link.call('echo', 'last');
-    link.close();
+    const asked: string[] = [];
+    port2.onmessage = (ev: MessageEvent) => asked.push((ev.data as CallMessage).method);
+    const closed = link.close();
     await assert.rejects(last, /shut down/);
-    assert.equal(terminated, 1);
+    await assert.rejects(link.call('echo', 'late'), /shut down/);
+    assert.equal(terminated, 0);
+    assert.equal(link.close(), closed);
+    await closed;
+    // The two calls made while the kernel was deaf reach it first; the late one never left.
+    assert.deepEqual([asked, terminated], [['echo', 'echo', 'shutdown'], 1]);
     port2.close();
   });
 
@@ -86,7 +94,7 @@ describe('kernel link over a port', () => {
     const link = new WorkerLink(port1 as unknown as MessagePort, null, () => port1.close());
     port2.postMessage({ type: 'boot-error', error: { message: 'not cross-origin isolated' } } satisfies FromKernelWorker);
     await assert.rejects(link.ready, /not cross-origin isolated/);
-    link.close();
+    await link.close();
     port2.close();
   });
 });
@@ -97,7 +105,7 @@ describe('portals of a box whose origin is elsewhere', () => {
     const link: KernelLink = {
       call: async <T>(method: string) => (method === 'listeningPorts' ? [8080] : undefined) as T,
       onEvent: (l) => listeners.push(l),
-      close: () => {},
+      close: async () => {},
     };
     const asked: [string, PortalOptions][] = [];
     const box = new H5Box(link, async (id, options) => {
