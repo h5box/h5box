@@ -38,7 +38,11 @@
 # LIBVPX, OPUS, OGG, VORBIS, LAME, WEBP, DAV1D, ZLIB, X265; X264_COMMIT and
 # X264_SHA256).
 #
-# Hooks for further changes (WebCodecs, for one):
+# Both variants also have the *_webcodecs decoders and encoders
+# (patches/ffmpeg-webcodecs.patch): the browser's codecs through the kernel's
+# /dev/webcodecs, asked for by name (-c:v vp9_webcodecs).
+#
+# Hooks for further changes:
 #   patches/ffmpeg-*.patch     applied to FFmpeg in file-name order (-p1),
 #                              before configure; a patch may add files
 #                              (new sources, their Makefile lines)
@@ -245,10 +249,11 @@ set -- --prefix="$prefix" --enable-cross-compile --target-os=linux --arch=wasm \
   --disable-autodetect --enable-pthreads --enable-zlib --enable-iconv \
   --disable-indevs --enable-indev=lavfi --disable-outdevs \
   --enable-libopenh264 --enable-libvpx --enable-libopus --enable-libmp3lame --enable-libvorbis \
-  --enable-libwebp --enable-libdav1d --disable-decoder=libopenh264
+  --enable-libwebp --enable-libdav1d --disable-decoder=libopenh264 --enable-webcodecs
 [ "$gpl" = 1 ] && set -- "$@" --enable-gpl --enable-libx264 --enable-libx265
 [ "$simd" = 1 ] || set -- "$@" --disable-simd128
-set -- "$@" --extra-cflags="-I$prefix/include $cflags" \
+# --enable-webcodecs (patches/ffmpeg-webcodecs.patch) includes h5box's own header for /dev/webcodecs.
+set -- "$@" --extra-cflags="-I$prefix/include -I$here/../../userland/include $cflags" \
   --extra-ldflags="-L$prefix/lib $prefix/lib/startup.o -Wl,--max-memory=$max_memory" \
   ${FFMPEG_CONFIGURE_ARGS:-}
 step configure sh -c 'cd "$0" && ./configure "$@"' "$build" "$@"

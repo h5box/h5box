@@ -532,9 +532,9 @@ codec.c / ffmpeg                           CodecSession（src/kernel/webcodecs.t
 
 **行为**（`tests/e2e/browser-quirks.mjs` 有能复现的几条）：
 
-- 共享内存：三家的 `VideoFrame`、`EncodedVideoChunk`、`copyTo` 都收 SharedArrayBuffer（整块 Wasm 内存加 layout 偏移）。WebKit 的 `AudioData` 构造函数不收（`TypeError: SharedArrayBuffer is not allowed`），测出后走私有副本（音频每次几 KB）。
-- layout：Firefox 和 WebKit 的 `VideoFrame` 构造函数按 `layout` 取平面时取错地方（不带 layout 的紧凑平面正确；`copyTo` 的 layout 正确）。设备先在启动时测一次：平面在进程内存里一个接一个紧挨着时直接取那一段、不带 layout（三家都对，也是常见情况），不紧挨着且 layout 不可信时先拷成紧凑的一份（多一次拷贝）。
-- 解码输出的格式：Chromium、WebKit 给 I420（VP9 在 Chromium 里编码尺寸按 64 对齐，可见区域照常），Firefox（Linux）一律 BGRX，而 `copyTo` 只能转成 RGB 系，转不回 YUV：程序拿到的就是 BGRX（ffmpeg 里是 `bgr0`）。
+- 共享内存：三家的 `VideoFrame`、`EncodedVideoChunk`、`copyTo` 都收 SharedArrayBuffer（整块 Wasm 内存加 layout 偏移）。WebKit 的 `AudioData` 构造函数不收（`TypeError: SharedArrayBuffer is not allowed`）；设备第一次用到音频时拿构造函数问一次，不收就两个方向都走私有副本（音频每次几 KB）。WebKit 的 `AudioData.copyTo` 不做转换时（不给格式或给它自己的格式，平面、交错都一样）让网页进程崩溃、不抛异常，转成别的格式则正常；所以在那里按原格式取音频时，先按同一样本类型的另一种排布（平面换交错、交错换平面）拷出，再在设备里排回去。原先 ffmpeg 的 `opus_webcodecs`、`aac_webcodecs` 解码第一次取输出就让 WebKit 的页面崩溃；第一阶段的测试程序要的是别的格式，没碰到。
+- layout：Firefox 和 WebKit 的 `VideoFrame` 构造函数按 `layout` 取平面时取错地方（不带 layout 的紧凑平面正确；`copyTo` 的 layout 正确）。设备先在启动时测一次：平面在进程内存里一个接一个紧挨着时直接取那一段、不带 layout（三家都对，也是常见情况），不紧挨着且 layout 不可信时先拷成紧凑的一份（多一次拷贝；这份的大小原先按第一个不在位的平面截断，`VideoFrame` 抛 RangeError，Firefox、WebKit 里 ffmpeg 滤镜给出的帧都送不进去，已改）。
+- 解码输出的格式：Chromium、WebKit 给 I420（VP9 在 Chromium 里编码尺寸按 64 对齐，可见区域照常），Firefox（Linux）一律 BGRX，而 `copyTo` 只能转成 RGB 系，转不回 YUV：程序拿到的就是 BGRX（ffmpeg 里是 `bgr0`）。没有帧的 `AudioData`（Firefox 的 Vorbis 解码器开头给一个）不算输出。
 - 时间戳原样往返（µs，负数和 2⁴⁰ 都行）；编码器的输出按输入顺序；x264 带 B 帧的流，Chromium、Firefox 的解码器按显示顺序出帧，每帧带着它那个包的时间戳；WebKit 给出的时间戳是错的（重复）。
 - 延迟：Chromium 的编码器一进一出；Firefox 的 H.264 编码器先攒约 40 帧，VP9、AV1 在 `latencyMode: quality` 下攒 25、35 帧，期间 `encodeQueueSize` 为 0（所以设备不限制 codec 内部攒着的帧）。解码器可能留着最后几帧直到排空（Chromium 的 AV1 一帧也不出），x264 的 B 帧流要 4 个包才出第一帧。
 - `flush` 之后：解码器要关键帧（三家都在 `decode()` 里同步抛 `DataError`，设备报 `EBADMSG`）；编码器接着编，Chromium 下一个输出是普通帧，Firefox、WebKit 是关键帧。`reset()` 之后要重新 `configure()`，设备的 `WC_IOC_RESET` 重建。
@@ -563,11 +563,11 @@ Google Chrome 157（同一台机器，单次）经设备：H.264 720p 编码 191
 
 **测试**：`tests/programs/codec.c`（无 libc）：合成一段会动的画面，编码再解码回来，打印包数、帧数、字节、编解码帧率与 PSNR；音频同理（双音正弦，比电平）；`protocol` 查协议的每条规则与错误；`concurrent` 多进程同时用；`hold` 带着会话卡在等待里（给“被杀时收尾”用）；`latency` 量别的进程的系统调用延迟。`tests/integration/webcodecs.test.ts` 在 Node 里用假的编解码宿主（`fake-codecs.ts`：无损的“编解码器”，可以慢、卡住、失败、按 B 帧顺序出包、慢慢复制）跑它们，并核对被杀之后 codec 和帧都关了、复制在途的内存没有回到池里；浏览器步骤 `tests/e2e/steps/72-webcodecs.mjs` 用真的 WebCodecs，最后量上面的数字。
 
-## FFmpeg（软件编解码）
+## FFmpeg
 
 FFmpeg 9.0.2 由真实工具链编出（构建、版本、许可见 `docs/toolchain.md` 的“FFmpeg”），默认版 LGPL，GPL 版另带 x264、x265；
-演示镜像放默认版。`ffmpeg` 与 `ffprobe` 是同一个程序。挂载本地大文件、输出写 OPFS、WebCodecs 编解码器是另外两项工作，
-这里只有软件编解码。
+演示镜像放默认版。`ffmpeg` 与 `ffprobe` 是同一个程序。这一节先讲软件编解码，浏览器的编解码器（`*_webcodecs`）在最后的
+“浏览器的编解码器”。
 
 **线程**：FFmpeg 9 的命令行本身就是多线程的，每个输入的解复用、每路解码、每个滤镜图、每路编码、每个输出的复用各一个线程，
 编解码器再按 `-threads` 开帧线程或片线程，滤镜按 `-filter_threads`；box 里每个线程是一个 Worker。`-threads` 的默认值（0，
@@ -667,6 +667,105 @@ WebKit 反而更慢；OpenH264 的编码器在这个命令下不按 `-threads` �
 而不是实际用量；把上限降到 1 GiB 能让 WebKit 同时容下更多进程，代价是大任务 `ENOMEM`。这里保持 2 GiB（与其他程序一致，
 `FFMPEG_MAX_MEMORY` 可改），额度的根本办法属于内存管理那项工作（分配失败时减半重试，见缺口 3 的建议）。
 
+### 浏览器的编解码器（`*_webcodecs`）
+
+`tools/toolchain/patches/ffmpeg-webcodecs.patch` 给 FFmpeg 加了经 [WebCodecs 设备](#webcodecs-设备) 用浏览器编解码器的
+编解码器：`h264`、`hevc`、`vp8`、`vp9`、`av1`、`aac`、`opus` 的 `*_webcodecs` 解码器与编码器，`mp3`、`flac`、`vorbis` 的
+`*_webcodecs` 解码器（configure 的外部库 `webcodecs`，两个版本都开）。它们不是默认的：`-c:v vp9_webcodecs` 按名字选，
+FFmpeg 自己的编解码器照旧是默认，探测流参数也不用它们（`AV_CODEC_CAP_AVOID_PROBING`）。一次 `open("/dev/webcodecs")`
+是一个会话；公共部分（打开、错误、codec 字符串、格式对照）在 `libavcodec/webcodecs.c`，解码器 `webcodecsdec.c`，
+编码器 `webcodecsenc.c`。
+
+**用不了时**：打开编解码器就失败、说清楚，命令可以 `||` 换软件的：box 里没有设备（浏览器没有 WebCodecs、Node 宿主、
+`boot({ webcodecs: false })`）是 `ENODEV` 和 “There are no WebCodecs in this box …: use a software encoder/decoder
+instead.”；浏览器没有这个编解码器或这个配置（`isConfigSupported` 说不）是 `EOPNOTSUPP` 和 “This browser's WebCodecs
+cannot encode/decode this (<配置>): use a software encoder/decoder instead.”。用着时 codec 出错（`EncodingError` 之类）是
+`AVERROR_EXTERNAL`，带浏览器的原文；坏数据是 `AVERROR_INVALIDDATA`；30 秒没有任何进展（浏览器的 codec 卡住，WebKit 的 Vorbis
+解码器就这样）也停下。
+
+**收发与延迟**：两边都是 `receive_frame`/`receive_packet` 式：有输出就取，设备有空位（`POLLOUT`，至多 8 个在途）就送，
+都不行就 `poll` 等；FFmpeg 那边暂时没有输入就返回 `EAGAIN`。浏览器攒着的帧（Firefox 的 H.264 编码器约 40 帧，Chromium
+的 AV1 解码器直到排空一帧不出）只表现为延迟：输入结束时 `WC_IOC_FLUSH`，取到 `WC_EOS` 为止。`avcodec_flush_buffers`
+（定位）是 `WC_IOC_RESET`；之后解码器要关键帧，此前的包丢掉并警告一次（设备的 `EBADMSG`）。
+
+**时间戳**：设备里是微秒，进出按 `pkt_timebase`/`time_base` 换算。解码帧的 pts 是浏览器给回的那个包的时间戳，`pkt_dts`
+不给；带 B 帧的流（显示顺序与解码顺序不同）浏览器按显示顺序出帧、各带自己包的时间戳，所以与 FFmpeg 解出的逐帧相同
+（浏览器步骤用一段 x264 的 IBBP 流核对，MP4 与 MPEG-TS 两种封装，三家都对）。没有时间戳的包用 dts，再没有就接着上一个推。
+编码器：WebCodecs 不给 dts，也没有 B 帧的选项，但 Firefox 的 H.264 编码器出 B 帧（包按解码顺序来，pts 乱序）。VP8、VP9、
+AV1 和音频的 dts 就是 pts；H.264、HEVC 的第 k 个包的 dts 取第 k 个送进去的帧的时间戳、再提前重排所需的量（前 8 个包先留住
+量出来），于是 dts 递增且不晚于 pts，MP4 照常写 ctts。
+
+**extradata**：解码时 avcC/hvcC（首字节 1）作 description；Annex B 的参数集（MPEG-TS、裸流的 extradata）拼在第一个关键包
+前面；AAC 的 AudioSpecificConfig、Vorbis 的 Xiph 三个头原样，FLAC 补成 “fLaC”+STREAMINFO，Opus 的 OpusHead 把 pre-skip
+改成 0 再给（见下面音频）。编码时 H.264、HEVC 要 Annex B（`avc.format=annexb`），参数集在流里；容器要在头里放 extradata
+时（`AV_CODEC_FLAG_GLOBAL_HEADER`：MP4、Matroska 等，VP8/VP9 不需要）在初始化时编一帧黑画面（音频 20 ms 静音）扔掉，取
+浏览器给的 description，没有就从关键包里取 SPS/PPS（AV1 取序列头 OBU），再 `WC_IOC_RESET` 从头开始；MP4 的复用器自己把
+Annex B 的参数集换成 avcC。Opus 总要（OpusHead）。流中途配置变了，包上带 `AV_PKT_DATA_NEW_EXTRADATA`。
+
+**码率与关键帧**：WebCodecs 的旋钮少，对照是：`-b:v`/`-b:a` → `bitrate`（默认不给，由浏览器定）；`-rc cbr|vbr|cq` →
+`bitrateMode`；`-qp N` → 每帧的量化值（`bitrateMode=quantizer`，VP9、AV1 0–63，H.264、HEVC 0–51）；`-g N` → 每 N 帧
+要一个关键帧（WebCodecs 没有 GOP，关键帧逐帧要，默认 250），`-force_key_frames` 给的 I 帧也要关键帧；`-realtime 1` →
+`latencyMode=realtime`（默认 quality）；`-scalability_mode`、`-hw prefer-hardware|prefer-software`。codec 字符串由 profile、
+level、尺寸、帧率、像素格式算（H.264 默认 High、level 按尺寸与帧率查 A-1 表；VP9 的 profile 跟着像素格式；AV1 Main），
+`-codec_string` 可以直接给。没有 B 帧、lookahead、tune 之类：要它们就用软件编码器。
+
+**像素格式与颜色**：编码器收 `yuv420p`、`nv12`、`bgr0`、`rgb0`、`bgra`、`rgba`（HEVC、VP9、AV1 另收 `yuv420p10le`），其余由
+FFmpeg 自动插入的缩放转换；平面连同行距原样交给设备（每帧只有设备那一次拷贝）。奇数尺寸的 4:2:0 帧拷进偶数尺寸的
+缓冲区、补上最后一行一列，可见区域还是原尺寸（Firefox 拒收奇数尺寸，H.264 编码器三家都只要偶数）。颜色：Chromium 的
+编码器在帧的色彩空间与它编码用的不同时会转换样本，帧标 BT.709 时 VP9、H.264 的画面就偏了（PSNR 从 50 多降到 22 dB），不标
+时 VP9、AV1、H.264 也偏；所以默认告诉浏览器帧是 BT.601（范围照帧的），样本原样编进去，FFmpeg 自己的颜色标记写进容器；
+`-browser_color 1` 改为如实告诉浏览器。解码器出浏览器给的格式（`I420` → `yuv420p`，`I420P10`、`NV12`、`I420A`、`I422`、
+`I444` 同理，Firefox 的 `BGRX` → `bgr0`，不认识的要 `BGRA`），帧的颜色是浏览器报的。试过把容器里的颜色作为解码配置的
+`colorSpace` 交给浏览器：Firefox 转 RGB 时不理它（见下面的数字），没有留下。
+
+**音频**：编码器收常见的 8 种采样格式（交错与平面），每次多少样本都行（`frame_size` 为 0）。包的时间戳和时长按送进去的帧
+算（FFmpeg 的 `AudioFrameQueue`，与它自己的编码器一样）：第一包从 `-initial_padding` 开始（Opus 的 pre-skip，取自
+OpusHead），最后一包截到真有的样本，于是 Ogg、MP4 的时长准确；浏览器自己给的时间戳把延迟和补齐都算成了样本。解码时开头
+要跳过的样本（编码器延迟）和结尾的补齐由容器经包的 `AV_PKT_DATA_SKIP_SAMPLES` 告诉解码器，FFmpeg 在解码器之后照常裁掉；
+浏览器出帧有延迟，`ff_get_buffer` 给帧的是最后送进去那个包的属性，所以按时间戳把它交给对应的输出，结尾的补齐若没有对上
+（Chromium 的 Vorbis 解码器最后一帧的时间戳更早）就在排空时交给最后一帧。浏览器要原样出帧，FFmpeg 才裁得对：Chromium
+把时间戳为负的音频丢掉或挪到 0（AAC 的第一包整个不出，MP3 的第一包标成 0），WebKit 给负时间戳的输出标的数不对，所以
+音频的时间戳进浏览器时加 2³² µs、出来减掉；Opus 的 pre-skip 给浏览器时改成 0（Chromium 会自己跳，再加 FFmpeg 跳一次就错开）。
+解码出错时报一次，同一个流后面的包丢掉（ffmpeg 的命令行遇到解码错误会接着要帧，一直报同一个错就停不下来）。
+
+**三种浏览器里**（`tests/e2e/steps/73-ffmpeg-webcodecs.mjs`，工作站 3 个核，Playwright 1.63 的浏览器；源是 720p、30 fps、2 秒的
+testsrc2，标 BT.601；`-b:v 4M -g 30` 写进 Matroska；时间是整条命令的毫秒数，含生成源画面的 0.2 秒（Firefox 0.45 秒）；PSNR
+是对源逐帧；解码是把浏览器编出的文件解到 `-f null`，和 FFmpeg 自己的解码器比）：
+
+| | Chromium 153 | Firefox 155 | WebKit 26.6 |
+| --- | --- | --- | --- |
+| VP8 编码，对 libvpx | 761 / 5902 ms，43.5 dB，4.0 Mb/s | 13978 / 70308 ms，46.4 dB，4.0 Mb/s | 598 / 34234 ms，33.4 dB，0.69 Mb/s（不听码率） |
+| VP9 编码，对 libvpx-vp9 | 701 / 18782 ms，40.3 dB，2.6 Mb/s | 3788 / 20072 ms，44.5 dB，2.7 Mb/s | 1541 / 38831 ms，30.5 dB，74 kb/s |
+| AV1 编码（没有软件编码器） | 659 ms，44.0 dB，3.6 Mb/s | 3392 ms，48.7 dB；每个关键帧后多一个 | 单独页面里一试就崩，跳过 |
+| H.264 编码，对 OpenH264 | 542 / 538 ms，44.2 dB | 1135 / 799 ms，47.7 dB；带 B 帧 | 692 / 691 ms，39.6 dB |
+| 解码 VP8、VP9、AV1、H.264，对 FFmpeg 的 | 175/216、204/251、216/320、179/217 ms | 426/486、457/501、448/635、484/528 ms | 167/272、184/330、—、214/285 ms |
+| 解出的画面 | 四种都与 FFmpeg 逐帧相同 | `bgr0`；VP8 48.7 dB；其余约 26 dB（见下） | VP8、H.264 逐帧相同；VP9 9.7 dB（浏览器自己的错） |
+| 带 B 帧的 H.264（MP4、MPEG-TS） | 30 帧，时间戳、画面都与 FFmpeg 的相同 | 时间戳相同，画面是 RGB | 时间戳、画面都相同 |
+| Opus 编码再解码 | 2.006 秒，SI-SDR 42.2 dB（两个解码器一样） | 2.006 秒，42.2 dB | 2.000 秒（编码器丢掉最后不足一帧的样本，解出 95688 个），43.6 dB（两个解码器一样） |
+| AAC | 无编码器（报 cannot encode）；解码与 FFmpeg 的 107.6 dB | 无编码器；解码逐位相同 | 有编码器（1.98 秒，电平差 0.1 dB）；解码逐位相同 |
+| MP3、FLAC、Vorbis 解码 | 96.8 dB、逐位相同、103.8 dB | 71.8 dB、逐位相同、102.1 dB | MP3、FLAC 报 `EncodingError: Decode error`，Vorbis 30 秒没有进展后报错（三者 `isConfigSupported` 都说支持） |
+| 浏览器没有的 | HEVC 编码：cannot encode，退回 libvpx | 同左 | 10 位 VP9 编码：同上 |
+
+编码快：浏览器的 VP8、VP9 编码比 box 里的 libvpx 快 5–57 倍，AV1 编码则只有浏览器有；H.264 与 OpenH264 差不多
+（Chromium 的 H.264 编码器就是 OpenH264）。解码只快 1.1–1.8 倍：FFmpeg 自己的解码器在 box 里已经够快，浏览器那边还要
+多一次拷贝。Firefox 在这台工作站上整体慢（同一条 libvpx 命令 70 秒，Chromium 6 秒），它的数字只作参考。三家都是同一轮
+（最终的程序），各跑过 4 轮以上，数字的波动在 20% 以内。
+
+**第一阶段那几处浏览器问题在 ffmpeg 里的样子**：WebKit 的 AV1 编码器让页面崩溃：ffmpeg 拦不住（崩的是整个页面，box 一起没了），
+`isConfigSupported` 又说支持，所以在 WebKit 里不要用 `av1_webcodecs`，测试先在单独页面里试。WebKit 的 VP9：编出的流码率极低
+（74 kb/s）、画质 30 dB，它自己的解码器解出的画面是错的（9.7 dB），ffmpeg 不报错；用 VP8 或 H.264。Firefox 的解码输出是 BGRX：
+ffmpeg 拿到 `bgr0`，滤镜会自动转换；比特流里没写颜色的 VP9、H.264（Firefox 自己的编码器编出的就没写），以及 720p 的 AV1，Firefox
+转 RGB 用的既不是它报的 BT.709，也不是 601、2020 的任一种范围，转回 YUV 只有约 26 dB；比特流写了颜色（libvpx 照帧的标记写，
+或者编码时加 `-bsf:v vp9_metadata=color_space=bt601`、`h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6`）
+就对（53 dB）。所以在 Firefox 里要逐帧准确的画面，用软件解码器，或让编出的流带上颜色。
+
+**测试**：`tests/integration/ffmpeg-webcodecs.test.ts`（Node，假的编解码宿主 `fake-codecs.ts`，没有带补丁的 ffmpeg.wasm 时
+跳过）逐位核对管道：没有设备与浏览器不支持时的报错和退回软件、逐帧相同（含奇数尺寸、29.97 fps 的时间基）、`-g` 与
+`-force_key_frames` 的关键帧位置、排空与背压（解码器攒帧、乱序出包、两路编码同时）、AAC 与 Opus 在两种采样格式下无损
+往返、重排的 H.264 编码器的 dts（递增、不晚于 pts、pts 一帧不少）、extradata 来自初始化时编的一帧、codec 出错时的原文
+（编码器停下；解码器报一次，后面的包丢掉而不是一直报同一个错）。浏览器步骤 `tests/e2e/steps/73-ffmpeg-webcodecs.mjs` 用真的
+WebCodecs，量出上面的数字。
+
 ## 浏览器差异
 
 **测了什么**：Playwright 1.63 自带的三个浏览器：Chromium 153.0.8010.12、Firefox 155.0、WebKit 26.6，都是 Linux 构建，无头，在工作站的 Docker 镜像 `h5box-playwright:1.63-all`（`h5box-playwright:1.63` 加 `npx playwright install --with-deps firefox webkit`）里跑 `BROWSER=<浏览器> node tests/e2e/run.mjs`，`demo/apps` 齐全（Node 运行时带原生库），夹具齐全（Vite 的步骤）。**没测**：真正的 Safari（macOS、iOS）和各家的移动版。Playwright 的 WebKit 是 WebKitGTK/WPE 一系的 Linux 构建，平台层（运行循环、内存预留、Worker 的线程）与 macOS、iOS 上的 Safari 不同，下面写“WebKit”的结论只对这个构建成立，下面 WebKit 的几处问题在 Safari 里是否存在都不知道；Firefox 是 Playwright 打过补丁的构建（Juggler 协议），Playwright 自己的问题单独标出。
@@ -689,6 +788,7 @@ WebKit 反而更慢；OpenH264 的编码器在这个命令下不按 `-threads` �
 | Python：首次启动、集成用例、REPL、http.server、urllib/ssl、multiprocessing（6） | 通过 | 通过 | 通过 |
 | WebCodecs 设备：协议、VP8、VP9、AV1、H.264 各一段 720p 的编码再解码、Opus、1080p 编解码期间别的进程的系统调用延迟（9） | 通过 | 通过 | 8 步通过：AV1 的编码器会让页面崩溃，这一步不跑；VP9 的画面不对，按浏览器自己的问题记（缺口 8） |
 | FFmpeg：首次启动只下载程序、一个程序两个名字与许可、无损编解码逐位相同、视频与音频编码器及其容器、`ffprobe -of json`、滤镜、管道、定位、1 与 4 个线程结果相同、`faststart`、SIGINT 与 `q`、页面自己解码 ffmpeg 的产物、用 WebAssembly 异常实现的 setjmp（14） | 通过（这一组约 20 s） | 通过（约 38 s） | 通过（约 24 s） |
+| FFmpeg 的 WebCodecs 编解码器：浏览器没有的编解码器报错并退回软件、VP8/VP9/AV1/H.264 的 720p 编码（帧数、关键帧、时长、PSNR）与解码（与 FFmpeg 的解码器比画面和时间戳）及与软件的速度对比、带 B 帧的 H.264（MP4、MPEG-TS）、Opus 编解码、AAC、MP3/FLAC/Vorbis 解码（11） | 通过 | 通过（VP9、AV1、H.264 解出的 RGB 与 FFmpeg 的差约 26 dB，按浏览器的问题记） | 通过（AV1 的编码器在单独页面里一试就崩，跳过；VP9 的画面不对、MP3/FLAC/Vorbis 的解码器出错，按浏览器的问题记） |
 | 外部存储：页面里选的文件在 `/mnt/files`、演示页的 OPFS 目录在 `/mnt/work`、目录形状的 Blob、7 个共用用例（dd/sha256sum/cp/tar、页面给的文件只读、4 GiB 以外的偏移、打开着被删或被换、存储不保存的属性、git、SQLite）、重载后还在、第二个标签页 `EBUSY`、256 MiB 写进 OPFS 再读出、取出、下载并当作 File 挂回、选中的 256 MiB 文件原地读、ffmpeg 在存储上定位、转码（共用用例一个，另一步把 231 MiB 的视频从 File 转进 OPFS、页面播放结果）、frame 里挂载并取出文件（18） | 通过 | 通过 | 通过（持久上下文的配额只有 1000 MB，稀疏文件与大文件两步按配额缩小：125 MB、250 MiB；ffmpeg 转大视频一步没有空间、跳过，缺口 12） |
 | 控制台没有意外错误（1） | 通过 | 通过（放过 Firefox 自报的那一条） | 通过 |
 | 合计 | 第七波那一轮：本机 98/98（不带 `demo/apps` 62/62）；工作站三遍：98/98、97/98、98/98，失败的一步是 WebCodecs 测试程序自己的一条断言（已改，改后 WebCodecs 的步骤在 Chromium、Firefox 各再跑 6 遍、WebKit 2 遍全过）。合并外部存储与 FFmpeg 之后：本机 128/128（不带 `demo/apps` 64/64），工作站 128/128 | 第七波那一轮三遍：98/98；97/98（同一条断言）；第三遍内容进程崩溃，停在第 23 步（缺口 9：基线同样会崩，与机器负载有关）。合并之后 10 组全部通过，其中 Vite 一组第一遍在第 5 步之后内容进程崩溃（缺口 9），重跑通过 | 第七波那一轮：除盒内 curl/git 所在的一组外，各组两遍都全过；一个页面跑完全部试了两次：96/97、90/97，失败都在后段，是内存额度用尽（缺口 3）。合并之后 10 组一遍全部通过（盒内 curl/git 一组这一遍也通过） |
@@ -745,6 +845,12 @@ WebKit 反而更慢；OpenH264 的编码器在这个命令下不按 `-threads` �
 | Worker 里的 `importScripts` 要经页面主线程往返（页面主线程阻塞 1 秒，Worker 里的一次 `importScripts` 就等 1 秒）；`URL.createObjectURL` 同样 | WebKit；Firefox 的 `createObjectURL` | 只在没有别的办法时用：JavaScriptCore 里程序加载的公共内置模块（每个约 1.2 ms），程序自己的模块不经 URL |
 | `VideoFrame` 的构造函数按 `layout` 取平面时取错位置（不带 layout 的紧凑平面正确） | Firefox、WebKit | 第一次有程序向 WebCodecs 设备问某个编解码器时测一次：平面在进程内存里紧挨着时不带 layout 取那一段，否则先拷成紧凑的一份（`kernel/webcodecs.web.ts`） |
 | `AudioData` 不收 SharedArrayBuffer | WebKit | 测出后音频经私有副本（每次几 KB） |
+| `AudioData.copyTo` 不做转换（不给格式或给它自己的格式）时让网页进程崩溃 | WebKit | 拿构造函数测出 WebKit（它不收共享内存）后，按同一样本类型的另一种排布拷出、在设备里排回 |
+| 时间戳为负的音频被丢掉或挪到 0（AAC 的第一包不出，MP3 的第一包标成 0）；WebKit 给负时间戳的输出标的数不对 | Chromium、WebKit | ffmpeg 的解码器把音频时间戳加 2³² µs 再给浏览器，出来减掉 |
+| Opus 编码器给的包时长不是包自己的（WebKit 说 4096 个样本，包是 960）；Opus 解码器按 OpusHead 的 pre-skip 自己跳 | WebKit；Chromium | ffmpeg 的编码器按包的 TOC 字节算样本数；解码时给浏览器的 pre-skip 改成 0，由 FFmpeg 照常裁 |
+| H.264 编码器出 B 帧（包按解码顺序来，WebCodecs 不给 dts） | Firefox | ffmpeg 的编码器按帧送入的顺序推出 dts，前 8 个包先留住、量出重排要的提前量 |
+| 比特流里没写颜色的 VP9、H.264（及 720p 的 AV1）转成 RGB 时颜色不对（约 26 dB）；自家编码器编的就没写 | Firefox | 记为浏览器的问题；要准确的画面用软件解码器，或编码时用 `vp9_metadata`、`h264_metadata` 写上颜色 |
+| 编码器不按 `bitrate`（VP8 0.7 Mb/s、VP9 74 kb/s，要的是 4 Mb/s）；MP3 解码报编解码器出错 | WebKit | 照实报出；用 H.264 |
 | 解码输出一律 BGRX，`copyTo` 转不回 YUV | Firefox（Linux） | 设备照实交出格式（`WC_FMT_BGRX`），测试程序由 RGB 反算亮度 |
 | AV1 编码器十来帧后让网页进程崩溃；VP9 编解码、FFmpeg 编的 H.264 解码画面不对 | WebKit | 浏览器步骤 `72-webcodecs` 先在单独页面里试每种编解码器，崩的跳过；画面不对时与页面直接用 WebCodecs 比较，同样不对就记为浏览器的问题（见 [WebCodecs 设备](#webcodecs-设备)） |
 | OPFS：开着同步访问句柄的文件不能移动、删除（`NoModificationAllowedError`，WebKit 是 `InvalidStateError`），也不能再开一个句柄 | 三种都是 | 内核停放这个文件（关句柄、改动、重开），删除的移进 `.h5box-trash` 等最后一次关闭（外部存储）；两种异常名都报 `EBUSY` |

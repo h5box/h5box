@@ -116,7 +116,7 @@ function direct([codec, w, h, n, measure]) {
  * browser-quirks.mjs). Tried in a page of its own, so that a crash costs
  * that page only.
  */
-async function survives(page, url, codec) {
+export async function survives(page, url, codec) {
   const probe = await page.context().browser().newPage();
   try {
     await probe.goto(new URL('webcodecs-crash-check', url).href);

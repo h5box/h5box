@@ -411,7 +411,8 @@ export class CodecSession extends File {
     const live = (): boolean => codec !== null && this.codec === codec;
     codec = this.host.open(kind, config, {
       output: (out) => {
-        if (!live()) return out.close();
+        // Audio with no frames carries nothing (Firefox's Vorbis decoder starts with one): not an output.
+        if (!live() || (out.info.type === 'audio' && out.info.frames === 0)) return out.close();
         if (out.decoderConfig) {
           this.decoderConfig = out.decoderConfig;
           this.fresh = true;

@@ -12,10 +12,12 @@
 //   slowcopy  copying a decoded picture out takes 300 ms
 //   failN     the codec fails after N inputs
 
-import type { CodecConfig, CodecHost, CodecSink, HostCodec, HostInput, HostOutput, Plane } from '../../src/kernel/webcodecs.ts';
+import { audioPlanes, type CodecConfig, type CodecHost, type CodecSink, type HostCodec, type HostInput, type HostOutput, type Plane } from '../../src/kernel/webcodecs.ts';
 import type { CodecKind } from '../../src/shared/webcodecs.ts';
 
 const MAGIC = 0xfa;
+/** Audio packets name their sample format by its place here; the decoder gives the audio back in it. */
+const AUDIO_FORMATS = ['u8', 's16', 's32', 'f32', 'u8-planar', 's16-planar', 's32-planar', 'f32-planar'];
 
 interface Options {
   delay: number;
@@ -120,9 +122,9 @@ export function createFakeCodecs(): FakeCodecs {
         if (data[0] !== MAGIC) throw Object.assign(new Error('not a fake packet'), { name: 'DataError' });
         this.queue(() => this.decoded(input.timestamp, input.duration, data));
       } else {
-        const shapes = input.type === 'video' ? framePlanesI420(input.width, input.height) : input.planes.map(() => ({ bytes: input.frames * 4, rows: 1 }));
+        const shapes = input.type === 'video' ? framePlanesI420(input.width, input.height) : audioPlanes(input.format, input.channels, input.frames)!;
         const parts = shapes.map((s, i) => gather(mem, input.planes[i], s.bytes, s.rows));
-        const head = input.type === 'video' ? [MAGIC, input.width >> 8, input.width & 255, input.height >> 8, input.height & 255] : [MAGIC, input.channels, 0, input.frames >> 8, input.frames & 255];
+        const head = input.type === 'video' ? [MAGIC, input.width >> 8, input.width & 255, input.height >> 8, input.height & 255] : [MAGIC, input.channels, AUDIO_FORMATS.indexOf(input.format), input.frames >> 8, input.frames & 255];
         const data = new Uint8Array(head.length + parts.reduce((n, p) => n + p.byteLength, 0));
         data.set(head);
         let at = head.length;
@@ -165,7 +167,7 @@ export function createFakeCodecs(): FakeCodecs {
     }
 
     private encoded(timestamp: number, duration: number, key: boolean, data: Uint8Array): void {
-      const decoderConfig = this.configSent ? undefined : { codec: String(this.config.codec), description: new Uint8Array([MAGIC, 1, 2, 3]) };
+      const decoderConfig = this.configSent ? undefined : { codec: String(this.config.codec), description: this.description() };
       this.configSent = true;
       const out = output({ type: 'packet', timestamp, duration, key, size: data.byteLength }, (mem, planes) => mem.set(data, planes[0].addr), false, decoderConfig ? { decoderConfig } : {});
       if (!this.opts.reorder || key) {
@@ -175,6 +177,18 @@ export function createFakeCodecs(): FakeCodecs {
         this.emit(out);
         this.flushSwap();
       } else this.swap = out;
+    }
+
+    /** What a decoder is set up with: some bytes for video, an OpusHead (pre-skip 0) for audio, as FFmpeg checks one. */
+    private description(): Uint8Array {
+      if (this.kind !== 'audio-encoder') return new Uint8Array([MAGIC, 1, 2, 3]);
+      const head = new Uint8Array(19);
+      const dv = new DataView(head.buffer);
+      head.set(new TextEncoder().encode('OpusHead'));
+      head[8] = 1;
+      head[9] = Number(this.config.numberOfChannels);
+      dv.setUint32(12, Number(this.config.sampleRate), true);
+      return head;
     }
 
     private flushSwap(): void {
@@ -202,10 +216,15 @@ export function createFakeCodecs(): FakeCodecs {
         );
       } else {
         const channels = data[1];
+        const format = AUDIO_FORMATS[data[2]];
         const frames = (data[3] << 8) | data[4];
         const samples = data.subarray(5);
-        out = output({ type: 'audio', format: 'f32-planar', sampleRate: Number(this.config.sampleRate), channels, frames, timestamp, duration }, (mem, planes) => {
-          for (let c = 0; c < channels; c++) mem.set(samples.subarray(c * frames * 4, (c + 1) * frames * 4), planes[c].addr);
+        out = output({ type: 'audio', format, sampleRate: Number(this.config.sampleRate), channels, frames, timestamp, duration }, (mem, planes) => {
+          let at = 0;
+          audioPlanes(format, channels, frames)!.forEach((shape, i) => {
+            mem.set(samples.subarray(at, at + shape.bytes), planes[i].addr);
+            at += shape.bytes;
+          });
         }, false);
       }
       if (!this.opts.reorder) return this.emit(out);

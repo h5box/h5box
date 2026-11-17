@@ -445,6 +445,26 @@ const webcodecsChecks = {
     });
     return [r !== 'accepted', r];
   },
+  // WebKit: AudioData.copyTo() without a conversion (no format, or its own) takes the web process down, planar or
+  // interleaved; into another format it copies (the device takes the other layout and lays the samples out again).
+  async 'AudioData.copyTo() without a conversion crashes the page'(page) {
+    const r = await race(
+      page.evaluate(() => {
+        const a = new AudioData({ format: 'f32', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 2, timestamp: 0, data: new Float32Array(1920) });
+        try {
+          a.copyTo(new Uint8Array(7680), { planeIndex: 0 });
+          return 'copied';
+        } catch (e) {
+          return `${e.name}: ${e.message}`;
+        } finally {
+          a.close();
+        }
+      }).catch((e) => `page gone: ${String(e).split('\n')[0]}`),
+      20000,
+      'no answer in 20 s',
+    );
+    return [/page gone/.test(r), r];
+  },
   // Firefox (Linux): decoded pictures are BGRX, whatever the stream; copyTo() converts only to RGB formats, so
   // programs get them as BGRX (the device passes the format on).
   async 'VideoDecoder hands out RGB pictures (BGRX)'(page) {

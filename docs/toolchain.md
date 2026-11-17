@@ -404,7 +404,8 @@ openh264 的代码许可是 BSD；H.264 的专利许可是另一回事，openh26
 **两个版本里有什么**：FFmpeg 自己解码 H.264、HEVC、VP8、VP9、MPEG-4、MPEG-2、AAC、MP3、Opus、Vorbis、FLAC 等几乎所有常见格式，
 编码 MPEG-4、MJPEG、AAC、FLAC、FFV1、PNG、GIF 等；外部库补的主要是编码：H.264（默认版 openh264，只有 Constrained Baseline，
 GPL 版另有 x264 的 High/High 10）、VP8/VP9（libvpx，不编它的解码器）、Opus、MP3、Vorbis、WebP（静态与动图），以及 dav1d
-的 AV1 解码（FFmpeg 自己的 AV1 解码器要硬件加速）；GPL 版另有 HEVC 编码（x265，8 位）。没有的：AV1 编码（见下）、
+的 AV1 解码（FFmpeg 自己的 AV1 解码器要硬件加速）；GPL 版另有 HEVC 编码（x265，8 位）。两个版本都带浏览器编解码器的
+`*_webcodecs`（见下面 `ffmpeg-webcodecs.patch`），浏览器有什么就能用什么，AV1 编码也由它补上。没有的：软件的 AV1 编码（见下）、
 `https://` 输入（见下）、lavfi 以外的输入输出设备（box 里没有摄像头和声卡）。
 
 **AV1 编码**：试编了 libaom 3.15.3（BSD-2-Clause，另有 AOM 的专利许可）的编码器：静态库 3.8 MB（只要实时模式）到 6.2 MB
@@ -428,18 +429,24 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
   所以 ffmpeg 不导入 `wali.setjmp`，不必过 Asyncify（否则大半个程序都要插桩，慢 30–60%）。
 - `ffmpeg/startup.c` 链进程序：线程默认栈 1 MiB（musl 是 128 KiB，wasm 没有保护页，溢出会悄悄改坏别的内存）；启动时把内存一次
   增长 256 MiB（`FFMPEG_RESERVE_MIB`），原因见 `docs/architecture.md` 的“FFmpeg”。
-- `patches/ffmpeg-*.patch` 按文件名顺序打到 FFmpeg 上（`-p1`，可以加新文件），`FFMPEG_CONFIGURE_ARGS` 追加 configure 参数：
-  给以后的改动（WebCodecs 编解码器）留的位置。现在只有 `ffmpeg-configure-pthread-cancel.patch`（见“坑”）。
+- `patches/ffmpeg-*.patch` 按文件名顺序打到 FFmpeg 上（`-p1`，可以加新文件），`FFMPEG_CONFIGURE_ARGS` 追加 configure 参数。
+  现在两个：`ffmpeg-configure-pthread-cancel.patch`（见“坑”）与 `ffmpeg-webcodecs.patch`。
+- `ffmpeg-webcodecs.patch`：浏览器 WebCodecs 的编解码器（`h264`、`hevc`、`vp8`、`vp9`、`av1` 的 `*_webcodecs` 解码器与
+  编码器，`aac`、`opus` 的解码器与编码器，`mp3`、`flac`、`vorbis` 的解码器），经内核的 `/dev/webcodecs`。新文件
+  `libavcodec/webcodecs.{h,c}`（打开会话、错误、codec 字符串、格式对照）、`webcodecsdec.c`、`webcodecsenc.c`，改
+  `configure`（外部库 `webcodecs`，`--enable-webcodecs`，要 `h5box-webcodecs.h`）、`allcodecs.c`、`Makefile`。两个版本都开
+  （脚本把 `userland/include` 加进头文件路径），它们不是默认的编解码器，要按名字选（`-c:v vp9_webcodecs`）；设计见
+  `docs/architecture.md` 的“FFmpeg”。补丁在 FFmpeg 的许可之下（LGPL-2.1-or-later），不改变两个版本的许可。
 - 同样的源码两次构建逐字节相同（默认版 sha256 前后两次一致）。
 
 **体积**（字节；gzip 是 `-9`，镜像里按 256 KiB 分块的 deflate 与之相近）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） |
 | --- | --- | --- | --- |
-| 默认版 | 26,358,240 | 26,918,810 | 9,216,860 |
-| GPL 版 | 30,119,440 | 30,709,161 | 10,272,936 |
+| 默认版 | 26,382,800 | 26,943,078 | 9,225,640 |
+| GPL 版 | 30,143,739 | 30,733,209 | 10,282,671 |
 
-预处理（只加信号检查，51,828 个循环）多 2.1%，约 12 秒。能砍的见 `docs/architecture.md` 的“FFmpeg”。
+预处理（只加信号检查，默认版 51,857 个循环）多 2.1%，约 12 秒。`*_webcodecs` 编解码器让程序大了约 24 KB。能砍的见 `docs/architecture.md` 的“FFmpeg”。
 
 **FFmpeg 自己的测试（FATE）**：`tools/toolchain/ffmpeg/fate.mjs` 是 FATE 的 target-exec，每个被测程序在一个新 box 里跑（用法写在
 文件开头；要 make、工具链和 Node，工作站上把镜像里的 make 与 h5box-node 的 node 放进同一个容器）。结果见 `docs/architecture.md`。

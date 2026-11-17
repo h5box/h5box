@@ -1,0 +1,1891 @@
+Codecs backed by the browser's WebCodecs, for FFmpeg in an h5box:
+h264, hevc, vp8, vp9, av1, aac, opus, mp3, flac and vorbis _webcodecs
+decoders, h264, hevc, vp8, vp9, av1, aac and opus _webcodecs encoders.
+They drive the kernel's /dev/webcodecs (one open() is one codec session;
+the ioctls and structures are those of h5box's
+userland/include/h5box-webcodecs.h, which must be on the include path),
+and fail to open, saying so, where the box has no WebCodecs or the browser
+lacks the codec: the software codecs remain the defaults, these are asked
+for by name (-c:v vp9_webcodecs). Enabled with --enable-webcodecs.
+
+Written for h5box (tools/toolchain/build-ffmpeg.sh), under FFmpeg's own
+licence (LGPL 2.1 or later).
+
+--- a/configure
++++ b/configure
+@@ -325,6 +325,7 @@
+   --enable-mbedtls         enable mbedTLS, needed for https support
+                            if openssl, gnutls or libtls is not used [no]
+   --enable-mediacodec      enable Android MediaCodec support [no]
++  --enable-webcodecs       enable the browser's WebCodecs in h5box (/dev/webcodecs) [no]
+   --enable-mediafoundation enable encoding via MediaFoundation [auto]
+   --disable-metal          disable Apple Metal framework [autodetect]
+   --enable-libmysofa       enable libmysofa, needed for sofalizer filter [no]
+@@ -2153,6 +2154,7 @@
+     lv2
+     mediacodec
+     ohcodec
++    webcodecs
+     openal
+     opengl
+     openssl
+@@ -3720,6 +3722,25 @@
+ vp9_cuvid_decoder_deps="cuvid"
+ vp9_mediacodec_decoder_deps="mediacodec"
+ vp9_mediacodec_encoder_deps="mediacodec"
++h264_webcodecs_decoder_deps="webcodecs"
++hevc_webcodecs_decoder_deps="webcodecs"
++vp8_webcodecs_decoder_deps="webcodecs"
++vp9_webcodecs_decoder_deps="webcodecs"
++av1_webcodecs_decoder_deps="webcodecs"
++aac_webcodecs_decoder_deps="webcodecs"
++opus_webcodecs_decoder_deps="webcodecs"
++mp3_webcodecs_decoder_deps="webcodecs"
++flac_webcodecs_decoder_deps="webcodecs"
++vorbis_webcodecs_decoder_deps="webcodecs"
++h264_webcodecs_encoder_deps="webcodecs"
++hevc_webcodecs_encoder_deps="webcodecs"
++vp8_webcodecs_encoder_deps="webcodecs"
++vp9_webcodecs_encoder_deps="webcodecs"
++av1_webcodecs_encoder_deps="webcodecs"
++aac_webcodecs_encoder_deps="webcodecs"
++aac_webcodecs_encoder_select="audio_frame_queue"
++opus_webcodecs_encoder_deps="webcodecs"
++opus_webcodecs_encoder_select="audio_frame_queue"
+ vp9_qsv_decoder_select="qsvdec"
+ vp9_rkmpp_decoder_deps="rkmpp"
+ vp9_vaapi_encoder_deps="VAEncPictureParameterBufferVP9"
+@@ -7515,6 +7536,7 @@
+                                check_pkg_config mbedtls mbedtls mbedtls/ssl.h mbedtls_ssl_init ||
+                                check_lib mbedtls mbedtls/ssl.h mbedtls_ssl_init -lmbedtls -lmbedx509 -lmbedcrypto ||
+                                die "ERROR: mbedTLS not found"; }
++enabled webcodecs         && { check_headers h5box-webcodecs.h || die "ERROR: webcodecs requires h5box-webcodecs.h (userland/include in h5box) on the include path"; }
+ enabled mediacodec        && { enabled jni || die "ERROR: mediacodec requires --enable-jni"; } &&
+                                add_compat android/binder.o
+ enabled mmal              && { check_lib mmal interface/mmal/mmal.h mmal_port_connect -lmmal_core -lmmal_util -lmmal_vc_client -lbcm_host ||
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -920,6 +920,24 @@
+ extern const FFCodec ff_vp9_vaapi_encoder;
+ extern const FFCodec ff_vp9_qsv_encoder;
+ extern const FFCodec ff_vvc_qsv_decoder;
++/* the browser's WebCodecs in h5box (/dev/webcodecs) */
++extern const FFCodec ff_h264_webcodecs_decoder;
++extern const FFCodec ff_hevc_webcodecs_decoder;
++extern const FFCodec ff_vp8_webcodecs_decoder;
++extern const FFCodec ff_vp9_webcodecs_decoder;
++extern const FFCodec ff_av1_webcodecs_decoder;
++extern const FFCodec ff_aac_webcodecs_decoder;
++extern const FFCodec ff_opus_webcodecs_decoder;
++extern const FFCodec ff_mp3_webcodecs_decoder;
++extern const FFCodec ff_flac_webcodecs_decoder;
++extern const FFCodec ff_vorbis_webcodecs_decoder;
++extern const FFCodec ff_h264_webcodecs_encoder;
++extern const FFCodec ff_hevc_webcodecs_encoder;
++extern const FFCodec ff_vp8_webcodecs_encoder;
++extern const FFCodec ff_vp9_webcodecs_encoder;
++extern const FFCodec ff_av1_webcodecs_encoder;
++extern const FFCodec ff_aac_webcodecs_encoder;
++extern const FFCodec ff_opus_webcodecs_encoder;
+ 
+ // null codecs
+ extern const FFCodec ff_vnull_decoder;
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -139,6 +139,24 @@
+ OBJS-$(CONFIG_LZF)                     += lzf.o
+ OBJS-$(CONFIG_ME_CMP)                  += me_cmp.o
+ OBJS-$(CONFIG_MEDIACODEC)              += mediacodecdec_common.o mediacodec_surface.o mediacodec_wrapper.o mediacodec_sw_buffer.o
++OBJS-$(CONFIG_WEBCODECS)               += webcodecs.o
++OBJS-$(CONFIG_H264_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_HEVC_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_VP8_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_VP9_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_AV1_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_AAC_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_OPUS_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_MP3_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_FLAC_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_VORBIS_WEBCODECS_DECODER) += webcodecsdec.o
++OBJS-$(CONFIG_H264_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_HEVC_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_VP8_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_VP9_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_AV1_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_AAC_WEBCODECS_ENCODER) += webcodecsenc.o
++OBJS-$(CONFIG_OPUS_WEBCODECS_ENCODER) += webcodecsenc.o
+ OBJS-$(CONFIG_MPEG_ER)                 += mpeg_er.o
+ OBJS-$(CONFIG_MPEGAUDIO)               += mpegaudio.o mpegaudiodec_common.o \
+                                           mpegaudiodata.o
+@@ -1345,6 +1363,7 @@
+ SKIPHEADERS-$(CONFIG_LIBVPX)           += libvpx.h
+ SKIPHEADERS-$(CONFIG_LIBWEBP_ENCODER)  += libwebpenc_common.h
+ SKIPHEADERS-$(CONFIG_MEDIACODEC)       += mediacodecdec_common.h mediacodec_surface.h mediacodec_wrapper.h mediacodec_sw_buffer.h
++SKIPHEADERS-$(CONFIG_WEBCODECS)        += webcodecs.h
+ SKIPHEADERS-$(CONFIG_MEDIAFOUNDATION)  += mf_utils.h
+ SKIPHEADERS-$(CONFIG_NVDEC)            += nvdec.h
+ SKIPHEADERS-$(CONFIG_NVENC)            += nvenc.h
+--- a/libavcodec/webcodecs.h
++++ b/libavcodec/webcodecs.h
+@@ -0,0 +1,82 @@
++/*
++ * WebCodecs codecs through h5box's /dev/webcodecs
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * In an h5box (a Linux-compatible kernel in a browser tab), programs reach
++ * the browser's WebCodecs, often hardware-accelerated, through the character
++ * device /dev/webcodecs: one open() is one codec session, driven by ioctls
++ * (h5box-webcodecs.h). Frames and packets are ranges of this program's
++ * memory that the browser reads from or writes into directly.
++ */
++
++#ifndef AVCODEC_WEBCODECS_H
++#define AVCODEC_WEBCODECS_H
++
++#include <stdint.h>
++
++#include <h5box-webcodecs.h>
++
++#include "libavutil/log.h"
++#include "libavutil/pixfmt.h"
++#include "libavutil/samplefmt.h"
++#include "avcodec.h"
++
++/** Text of the configuration, "key=value" items separated by spaces. */
++typedef struct WebCodecsText {
++    char s[1024];
++    int len;
++} WebCodecsText;
++
++void ff_webcodecs_text_add(WebCodecsText *t, const char *fmt, ...) av_printf_format(2, 3);
++
++/**
++ * Opens a session and configures it: kind is WC_*_ENCODER or _DECODER.
++ * Returns the descriptor, or a negative AVERROR having said why (no device,
++ * a codec the browser does not have, a rejected configuration).
++ */
++int ff_webcodecs_open(AVCodecContext *avctx, uint32_t kind, const WebCodecsText *config,
++                      const uint8_t *description, int description_len);
++
++/** Puts the session's last error (WC_IOC_STATUS) in the log, after what failed. */
++void ff_webcodecs_log_status(AVCodecContext *avctx, int fd, int level, const char *what);
++
++/** An errno from the device (negative) as an AVERROR, logged with the browser's reason where there is one. */
++int ff_webcodecs_error(AVCodecContext *avctx, int fd, int err, const char *what);
++
++/** ioctl() returning 0 or a negative errno, restarted after signals. */
++int ff_webcodecs_ioctl(int fd, unsigned long request, void *arg);
++
++/** Waits until the session can take an input (POLLOUT) or has an output (POLLIN). */
++int ff_webcodecs_wait(AVCodecContext *avctx, int fd, int events);
++
++/** Microseconds (WebCodecs timestamps) from a time base, and back. */
++int64_t ff_webcodecs_to_us(int64_t ts, AVRational tb);
++int64_t ff_webcodecs_from_us(int64_t us, AVRational tb);
++
++/** WC_FMT_* for a pixel or sample format, and back; 0 / NONE when there is none. */
++uint32_t ff_webcodecs_pix_fmt(enum AVPixelFormat fmt);
++enum AVPixelFormat ff_webcodecs_to_pix_fmt(uint32_t fmt);
++uint32_t ff_webcodecs_sample_fmt(enum AVSampleFormat fmt);
++enum AVSampleFormat ff_webcodecs_to_sample_fmt(uint32_t fmt);
++
++/** The WebCodecs codec string for a stream of avctx, from its extradata, profile and level. */
++int ff_webcodecs_codec_string(AVCodecContext *avctx, char *buf, int size, int encoder);
++
++#endif /* AVCODEC_WEBCODECS_H */
+--- a/libavcodec/webcodecs.c
++++ b/libavcodec/webcodecs.c
+@@ -0,0 +1,368 @@
++/*
++ * WebCodecs codecs through h5box's /dev/webcodecs: what the decoders and
++ * encoders share
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include "libavutil/avstring.h"
++#include "libavutil/error.h"
++#include "libavutil/intreadwrite.h"
++#include "libavutil/mathematics.h"
++#include "libavutil/pixdesc.h"
++#include "webcodecs.h"
++
++/* Waits longer than this without the codec moving end in an error: a browser's codec that stopped. */
++#define STALL_MS 30000
++
++void ff_webcodecs_text_add(WebCodecsText *t, const char *fmt, ...)
++{
++    va_list ap;
++    int n;
++    if (t->len >= (int)sizeof(t->s) - 1)
++        return;
++    va_start(ap, fmt);
++    n = vsnprintf(t->s + t->len, sizeof(t->s) - t->len, fmt, ap);
++    va_end(ap);
++    if (n > 0)
++        t->len = FFMIN(t->len + n, (int)sizeof(t->s) - 1);
++}
++
++int ff_webcodecs_ioctl(int fd, unsigned long request, void *arg)
++{
++    int ret;
++    do {
++        ret = ioctl(fd, (int)request, arg);
++    } while (ret < 0 && errno == EINTR);
++    return ret < 0 ? -errno : ret;
++}
++
++void ff_webcodecs_log_status(AVCodecContext *avctx, int fd, int level, const char *what)
++{
++    struct wc_status st = { 0 };
++    if (ff_webcodecs_ioctl(fd, WC_IOC_STATUS, &st) == 0 && st.error[0])
++        av_log(avctx, level, "%s: %s\n", what, st.error);
++    else
++        av_log(avctx, level, "%s\n", what);
++}
++
++int ff_webcodecs_error(AVCodecContext *avctx, int fd, int err, const char *what)
++{
++    char msg[256];
++    switch (-err) {
++    case EBADMSG:
++        snprintf(msg, sizeof(msg), "%s: the browser's codec refused the data", what);
++        av_log(avctx, AV_LOG_ERROR, "%s\n", msg);
++        return AVERROR_INVALIDDATA;
++    case EIO:
++        snprintf(msg, sizeof(msg), "%s: the browser's codec failed", what);
++        ff_webcodecs_log_status(avctx, fd, AV_LOG_ERROR, msg);
++        return AVERROR_EXTERNAL;
++    default:
++        av_log(avctx, AV_LOG_ERROR, "%s: %s\n", what, strerror(-err));
++        return AVERROR(-err);
++    }
++}
++
++int ff_webcodecs_open(AVCodecContext *avctx, uint32_t kind, const WebCodecsText *config,
++                      const uint8_t *description, int description_len)
++{
++    struct wc_config c = { 0 };
++    int fd, ret;
++
++    fd = open(WC_DEVICE, O_RDWR);
++    if (fd >= 0)
++        fcntl(fd, F_SETFD, FD_CLOEXEC);
++    if (fd < 0) {
++        ret = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: %s. There are no WebCodecs in this box (a browser without them, "
++               "the Node.js host, or boot({ webcodecs: false })): use a software %s instead.\n",
++               WC_DEVICE, strerror(ret), av_codec_is_encoder(avctx->codec) ? "encoder" : "decoder");
++        return ret == ENOENT ? AVERROR(ENODEV) : AVERROR(ret);
++    }
++    c.kind = kind;
++    c.text = WC_PTR(config->s);
++    c.text_len = config->len;
++    c.description = WC_PTR(description);
++    c.description_len = description ? description_len : 0;
++    av_log(avctx, AV_LOG_VERBOSE, "WebCodecs configuration: %s (description %d bytes)\n",
++           config->s, c.description_len);
++    ret = ff_webcodecs_ioctl(fd, WC_IOC_CONFIGURE, &c);
++    if (ret == -EOPNOTSUPP) {
++        av_log(avctx, AV_LOG_ERROR, "This browser's WebCodecs cannot %s this (%s): use a software %s instead.\n",
++               av_codec_is_encoder(avctx->codec) ? "encode" : "decode", config->s,
++               av_codec_is_encoder(avctx->codec) ? "encoder" : "decoder");
++        close(fd);
++        return AVERROR(EOPNOTSUPP);
++    }
++    if (ret < 0) {
++        ret = ff_webcodecs_error(avctx, fd, ret, "WebCodecs refused the configuration");
++        av_log(avctx, AV_LOG_ERROR, "The configuration was: %s\n", config->s);
++        close(fd);
++        return ret;
++    }
++    return fd;
++}
++
++int ff_webcodecs_wait(AVCodecContext *avctx, int fd, int events)
++{
++    struct pollfd p = { .fd = fd, .events = events };
++    int64_t waited = 0;
++    for (;;) {
++        int ret = poll(&p, 1, 1000);
++        if (ret > 0) {
++            if (p.revents & POLLERR)
++                return ff_webcodecs_error(avctx, fd, -EIO, "WebCodecs");
++            return 0;
++        }
++        if (ret < 0 && errno != EINTR)
++            return AVERROR(errno);
++        if (ret == 0 && (waited += 1000) >= STALL_MS) {
++            av_log(avctx, AV_LOG_ERROR, "The browser's codec made no progress for %d s.\n", STALL_MS / 1000);
++            return AVERROR_EXTERNAL;
++        }
++    }
++}
++
++int64_t ff_webcodecs_to_us(int64_t ts, AVRational tb)
++{
++    if (ts == AV_NOPTS_VALUE)
++        return 0;
++    if (tb.num <= 0 || tb.den <= 0)
++        return ts;
++    return av_rescale_q(ts, tb, AV_TIME_BASE_Q);
++}
++
++int64_t ff_webcodecs_from_us(int64_t us, AVRational tb)
++{
++    if (tb.num <= 0 || tb.den <= 0)
++        return us;
++    return av_rescale_q(us, AV_TIME_BASE_Q, tb);
++}
++
++static const struct {
++    enum AVPixelFormat pix;
++    uint32_t wc;
++} pix_fmts[] = {
++    { AV_PIX_FMT_YUV420P,     WC_FMT_I420 },
++    { AV_PIX_FMT_YUVJ420P,    WC_FMT_I420 },
++    { AV_PIX_FMT_YUV420P10LE, WC_FMT_I420P10 },
++    { AV_PIX_FMT_YUV420P12LE, WC_FMT_I420P12 },
++    { AV_PIX_FMT_YUVA420P,    WC_FMT_I420A },
++    { AV_PIX_FMT_YUV422P,     WC_FMT_I422 },
++    { AV_PIX_FMT_YUV422P10LE, WC_FMT_I422P10 },
++    { AV_PIX_FMT_YUV444P,     WC_FMT_I444 },
++    { AV_PIX_FMT_YUV444P10LE, WC_FMT_I444P10 },
++    { AV_PIX_FMT_NV12,        WC_FMT_NV12 },
++    { AV_PIX_FMT_RGBA,        WC_FMT_RGBA },
++    { AV_PIX_FMT_RGB0,        WC_FMT_RGBX },
++    { AV_PIX_FMT_BGRA,        WC_FMT_BGRA },
++    { AV_PIX_FMT_BGR0,        WC_FMT_BGRX },
++};
++
++uint32_t ff_webcodecs_pix_fmt(enum AVPixelFormat fmt)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(pix_fmts); i++)
++        if (pix_fmts[i].pix == fmt)
++            return pix_fmts[i].wc;
++    return 0;
++}
++
++enum AVPixelFormat ff_webcodecs_to_pix_fmt(uint32_t fmt)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(pix_fmts); i++)
++        if (pix_fmts[i].wc == fmt && pix_fmts[i].pix != AV_PIX_FMT_YUVJ420P)
++            return pix_fmts[i].pix;
++    return AV_PIX_FMT_NONE;
++}
++
++static const struct {
++    enum AVSampleFormat sample;
++    uint32_t wc;
++} sample_fmts[] = {
++    { AV_SAMPLE_FMT_U8,   WC_FMT_U8 },
++    { AV_SAMPLE_FMT_S16,  WC_FMT_S16 },
++    { AV_SAMPLE_FMT_S32,  WC_FMT_S32 },
++    { AV_SAMPLE_FMT_FLT,  WC_FMT_F32 },
++    { AV_SAMPLE_FMT_U8P,  WC_FMT_U8P },
++    { AV_SAMPLE_FMT_S16P, WC_FMT_S16P },
++    { AV_SAMPLE_FMT_S32P, WC_FMT_S32P },
++    { AV_SAMPLE_FMT_FLTP, WC_FMT_F32P },
++};
++
++uint32_t ff_webcodecs_sample_fmt(enum AVSampleFormat fmt)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(sample_fmts); i++)
++        if (sample_fmts[i].sample == fmt)
++            return sample_fmts[i].wc;
++    return 0;
++}
++
++enum AVSampleFormat ff_webcodecs_to_sample_fmt(uint32_t fmt)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(sample_fmts); i++)
++        if (sample_fmts[i].wc == fmt)
++            return sample_fmts[i].sample;
++    return AV_SAMPLE_FMT_NONE;
++}
++
++/* --- codec strings (the WebCodecs codec registry) --------------------------------------- */
++
++/** Bit depth of the stream: from the pixel format or bits_per_raw_sample, 8 when unknown. */
++static int bit_depth(AVCodecContext *avctx)
++{
++    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(avctx->pix_fmt);
++    if (d)
++        return d->comp[0].depth;
++    return avctx->bits_per_raw_sample > 8 ? avctx->bits_per_raw_sample : 8;
++}
++
++/** H.264 level_idc for a picture size and rate: the smallest level whose limits hold it (Table A-1). */
++static int h264_level(int w, int h, double fps)
++{
++    static const struct { int level, max_fs, max_mbps; } levels[] = {
++        { 30, 1620, 40500 }, { 31, 3600, 108000 }, { 32, 5120, 216000 }, { 40, 8192, 245760 },
++        { 42, 8704, 522240 }, { 50, 22080, 589824 }, { 51, 36864, 983040 }, { 52, 36864, 2073600 },
++        { 60, 139264, 4177920 }, { 61, 139264, 8355840 }, { 62, 139264, 16711680 },
++    };
++    int fs = ((w + 15) / 16) * ((h + 15) / 16);
++    for (int i = 0; i < FF_ARRAY_ELEMS(levels); i++)
++        if (fs <= levels[i].max_fs && fs * fps <= levels[i].max_mbps)
++            return levels[i].level;
++    return 62;
++}
++
++/** The first Annex B NAL unit of type `type` (mask of the type bits `mask`) in buf, or NULL. */
++static const uint8_t *find_nal(const uint8_t *buf, int size, int mask, int type, int shift)
++{
++    for (int i = 0; i + 3 < size; i++)
++        if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 && ((buf[i + 3] >> shift) & mask) == type)
++            return buf + i + 3;
++    return NULL;
++}
++
++static void hevc_string(char *buf, int size, const uint8_t *p, int hvc1)
++{
++    /* hvcC from byte 1: profile_space(2) tier(1) profile_idc(5), 32 compatibility flags,
++     * 48 bits of constraint flags, level_idc (ISO/IEC 14496-15, E.3). */
++    static const char space[] = { 0, 'A', 'B', 'C' };
++    uint32_t compat = AV_RB32(p + 2), rev = 0;
++    char c[32] = "";
++    int last = 5;
++    for (int i = 0; i < 32; i++)
++        rev |= ((compat >> i) & 1u) << (31 - i);
++    while (last >= 0 && !p[6 + last])
++        last--;
++    for (int i = 0; i <= last; i++)
++        av_strlcatf(c, sizeof(c), ".%02X", p[6 + i]);
++    char sp[2] = { space[p[1] >> 6], 0 };
++    snprintf(buf, size, "%s.%s%d.%X.%c%d%s", hvc1 ? "hvc1" : "hev1", sp, p[1] & 0x1f, rev,
++             (p[1] & 0x20) ? 'H' : 'L', p[12], c);
++}
++
++int ff_webcodecs_codec_string(AVCodecContext *avctx, char *buf, int size, int encoder)
++{
++    const uint8_t *x = avctx->extradata;
++    int xs = avctx->extradata_size;
++    int depth = bit_depth(avctx);
++    double fps = avctx->framerate.num > 0 && avctx->framerate.den > 0 ? av_q2d(avctx->framerate) : 30;
++    int64_t pixels = (int64_t)avctx->width * avctx->height;
++
++    switch (avctx->codec_id) {
++    case AV_CODEC_ID_H264: {
++        const uint8_t *sps;
++        if (!encoder && x && xs >= 4 && x[0] == 1) {
++            snprintf(buf, size, "avc1.%02X%02X%02X", x[1], x[2], x[3]);
++        } else if (!encoder && x && (sps = find_nal(x, xs, 0x1f, 7, 0)) && sps + 3 < x + xs) {
++            snprintf(buf, size, "avc1.%02X%02X%02X", sps[1], sps[2], sps[3]);
++        } else if (encoder) {
++            /* Constrained Baseline, Main or High (the default), at the level the size and rate need. */
++            int level = avctx->level > 0 ? avctx->level : h264_level(avctx->width, avctx->height, fps);
++            const char *pc = avctx->profile == AV_PROFILE_H264_BASELINE ||
++                             avctx->profile == AV_PROFILE_H264_CONSTRAINED_BASELINE ? "42E0" :
++                             avctx->profile == AV_PROFILE_H264_MAIN ? "4D40" : "6400";
++            snprintf(buf, size, "avc1.%s%02X", pc, level);
++        } else {
++            snprintf(buf, size, "avc1.%02X00%02X", avctx->profile > 0 ? avctx->profile & 0xff : 0x64,
++                     avctx->level > 0 ? avctx->level : 0x34);
++        }
++        return 0;
++    }
++    case AV_CODEC_ID_HEVC:
++        if (!encoder && x && xs >= 23 && x[0] == 1) {
++            hevc_string(buf, size, x, 1);
++        } else {
++            /* Main (or Main 10), Main tier, level 3 to 6.1 by size (level_idc is 30 times the level). */
++            int level = avctx->level > 0 ? avctx->level :
++                        pixels <= 552960 ? 93 : pixels <= 2228224 ? 120 : pixels <= 8912896 ? 153 : 183;
++            int p = depth > 8 ? 2 : 1;
++            snprintf(buf, size, "%s.%d.%d.L%d.B0", encoder ? "hvc1" : "hev1", p, p == 1 ? 6 : 4, level);
++        }
++        return 0;
++    case AV_CODEC_ID_VP8:
++        av_strlcpy(buf, "vp8", size);
++        return 0;
++    case AV_CODEC_ID_VP9: {
++        /* vp09.<profile>.<level>.<depth>: levels by picture size (VP9 levels, 10 is level 1). */
++        int profile = avctx->profile >= 0 && avctx->profile <= 3 ? avctx->profile : depth > 8 ? 2 : 0;
++        int level = avctx->level > 0 && !encoder ? avctx->level :
++                    pixels <= 552960 ? 30 : pixels <= 983040 ? 31 : pixels <= 2228224 ? 41 : pixels <= 8912896 ? 51 : 61;
++        if (profile >= 2 && depth == 8)
++            depth = 10;
++        snprintf(buf, size, "vp09.%02d.%02d.%02d", profile, level, depth);
++        return 0;
++    }
++    case AV_CODEC_ID_AV1:
++        if (!encoder && x && xs >= 4 && x[0] == 0x81) {
++            /* av1C: seq_profile(3) seq_level_idx_0(5), seq_tier_0(1) high_bitdepth(1) twelve_bit(1) ... */
++            int d = x[2] & 0x40 ? (x[2] & 0x20 ? 12 : 10) : 8;
++            snprintf(buf, size, "av01.%d.%02d%c.%02d", x[1] >> 5, x[1] & 0x1f, x[2] & 0x80 ? 'H' : 'M', d);
++        } else {
++            /* Main profile, Main tier, seq_level_idx by size (4 is level 3.0, 8 is 4.0, 12 is 5.0, 16 is 6.0). */
++            int level = pixels <= 665856 ? 4 : pixels <= 1065024 ? 5 : pixels <= 2359296 ? 8 : pixels <= 8912896 ? 12 : 16;
++            snprintf(buf, size, "av01.0.%02dM.%02d", level, depth > 8 ? 10 : 8);
++        }
++        return 0;
++    case AV_CODEC_ID_AAC: {
++        int aot = 2;
++        if (x && xs >= 2) {
++            aot = x[0] >> 3;
++            if (aot == 31)
++                aot = 32 + (((x[0] & 7) << 3) | (x[1] >> 5));
++        } else if (avctx->profile >= 0) {
++            aot = avctx->profile + 1;
++        }
++        snprintf(buf, size, "mp4a.40.%d", aot);
++        return 0;
++    }
++    case AV_CODEC_ID_OPUS:   av_strlcpy(buf, "opus", size);   return 0;
++    case AV_CODEC_ID_MP3:    av_strlcpy(buf, "mp3", size);    return 0;
++    case AV_CODEC_ID_FLAC:   av_strlcpy(buf, "flac", size);   return 0;
++    case AV_CODEC_ID_VORBIS: av_strlcpy(buf, "vorbis", size); return 0;
++    default:
++        return AVERROR(ENOSYS);
++    }
++}
+--- a/libavcodec/webcodecsdec.c
++++ b/libavcodec/webcodecsdec.c
+@@ -0,0 +1,544 @@
++/*
++ * WebCodecs decoders through h5box's /dev/webcodecs
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * The browser decodes asynchronously: packets go in (WC_IOC_SEND) while
++ * pictures or audio come out (WC_IOC_RECV) whenever they are ready, in
++ * presentation order with the timestamps of the packets they came from.
++ * receive_frame() takes an output when there is one, feeds a packet when
++ * the device has room, and waits on poll() when it can do neither; at the
++ * end of the stream it drains the codec (WC_IOC_FLUSH) to WC_EOS. Pictures
++ * are copied by the browser straight into the AVFrame's planes.
++ */
++
++#include <errno.h>
++#include <poll.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "config_components.h"
++
++#include "libavutil/avstring.h"
++#include "libavutil/channel_layout.h"
++#include "libavutil/intreadwrite.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++#include "codec_internal.h"
++#include "decode.h"
++#include "internal.h"
++#include "webcodecs.h"
++
++/*
++ * Chromium drops or moves audio before timestamp 0: an AAC stream's first packet (the encoder's delay,
++ * at -1024 samples) gives no output at all, an MP3 stream's comes out at 0. Audio goes to the browser
++ * this much later, all of it after 0, and comes back as it was; FFmpeg trims it as it does its own.
++ */
++#define AUDIO_TS_OFFSET (INT64_C(1) << 32)
++
++typedef struct WebCodecsDecContext {
++    AVClass *class;
++    int fd;
++    AVPacket *pkt;          ///< the packet waiting for room in the device
++    int draining;           ///< the end of the stream was sent (WC_IOC_FLUSH)
++    int key_seen;           ///< a key packet went in since the start or a flush
++    int failed;             ///< an error that ends the stream was returned
++    int warned;
++    uint8_t *prefix;        ///< Annex B parameter sets from extradata, for the first key packet
++    int prefix_size;
++    uint8_t *joined;        ///< prefix + packet
++    int joined_size;
++    int64_t next_pts;       ///< for packets without timestamps
++    /* Audio packets' AV_PKT_DATA_SKIP_SAMPLES (the encoder's delay at the start, the padding at the end)
++     * for the output with their timestamp: ff_get_buffer() gives an output the last packet's. */
++    struct { int64_t ts; uint8_t data[10]; } skips[8];
++    int nb_skips;
++    /* options */
++    char *codec_string;
++    char *hw;
++    int low_latency;
++} WebCodecsDecContext;
++
++/** FLAC's description is the stream's metadata as in a file: "fLaC", a block header, STREAMINFO. */
++static uint8_t *flac_description(const uint8_t *x, int xs, int *size)
++{
++    uint8_t *d;
++    if (xs >= 4 && !memcmp(x, "fLaC", 4)) {
++        *size = xs;
++        return av_memdup(x, xs);
++    }
++    if (xs != 34 || !(d = av_malloc(42)))
++        return NULL;
++    memcpy(d, "fLaC\x80\0\0\x22", 8);
++    memcpy(d + 8, x, 34);
++    *size = 42;
++    return d;
++}
++
++static av_cold int webcodecs_decode_init(AVCodecContext *avctx)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    const uint8_t *x = avctx->extradata;
++    int xs = avctx->extradata_size;
++    const uint8_t *desc = NULL;
++    uint8_t *own = NULL;
++    int desc_size = 0, video = avctx->codec_type == AVMEDIA_TYPE_VIDEO;
++    char codec[96];
++    WebCodecsText cfg = { 0 };
++    int ret;
++
++    s->fd = -1;
++    if (!(s->pkt = av_packet_alloc()))
++        return AVERROR(ENOMEM);
++    if (s->codec_string && *s->codec_string)
++        av_strlcpy(codec, s->codec_string, sizeof(codec));
++    else if ((ret = ff_webcodecs_codec_string(avctx, codec, sizeof(codec), 0)) < 0)
++        return ret;
++    ff_webcodecs_text_add(&cfg, "codec=%s", codec);
++    if (video) {
++        if (avctx->coded_width > 0 && avctx->coded_height > 0)
++            ff_webcodecs_text_add(&cfg, " codedWidth=%d codedHeight=%d", avctx->coded_width, avctx->coded_height);
++        else if (avctx->width > 0 && avctx->height > 0)
++            ff_webcodecs_text_add(&cfg, " codedWidth=%d codedHeight=%d", avctx->width, avctx->height);
++        if (s->low_latency)
++            ff_webcodecs_text_add(&cfg, " optimizeForLatency=true");
++    } else {
++        /* WebCodecs wants both; a stream that does not say gets the common ones. */
++        ff_webcodecs_text_add(&cfg, " sampleRate=%d numberOfChannels=%d",
++                              avctx->sample_rate > 0 ? avctx->sample_rate : 48000,
++                              avctx->ch_layout.nb_channels > 0 ? avctx->ch_layout.nb_channels : 2);
++    }
++    if (s->hw && *s->hw)
++        ff_webcodecs_text_add(&cfg, " hardwareAcceleration=%s", s->hw);
++
++    /* The codec's setup bytes: avcC, hvcC, AudioSpecificConfig, OpusHead, Xiph-laced Vorbis headers, FLAC's
++     * STREAMINFO. Annex B parameter sets instead go in front of the first key packet. */
++    if (x && xs > 0) {
++        switch (avctx->codec_id) {
++        case AV_CODEC_ID_H264:
++        case AV_CODEC_ID_HEVC:
++            if (x[0] == 1) {
++                desc = x;
++                desc_size = xs;
++            } else if (!(s->prefix = av_memdup(x, xs))) {
++                return AVERROR(ENOMEM);
++            } else {
++                s->prefix_size = xs;
++            }
++            break;
++        case AV_CODEC_ID_OPUS:
++            /* With OpusHead's pre-skip a browser drops those samples itself (Chromium does), and FFmpeg
++             * once more from the packets' side data: the browser is told 0, as FFmpeg's decoders are. */
++            if (xs >= 12) {
++                if (!(desc = own = av_memdup(x, xs)))
++                    return AVERROR(ENOMEM);
++                desc_size = xs;
++                AV_WL16(own + 10, 0);
++                break;
++            }
++            av_fallthrough;
++        case AV_CODEC_ID_AAC:
++        case AV_CODEC_ID_VORBIS:
++            desc = x;
++            desc_size = xs;
++            break;
++        case AV_CODEC_ID_FLAC:
++            desc = own = flac_description(x, xs, &desc_size);
++            break;
++        default:
++            break;
++        }
++    }
++    s->fd = ff_webcodecs_open(avctx, video ? WC_VIDEO_DECODER : WC_AUDIO_DECODER, &cfg, desc, desc_size);
++    av_free(own);
++    if (s->fd < 0)
++        return s->fd;
++    av_log(avctx, AV_LOG_VERBOSE, "Decoding with the browser's WebCodecs (%s)\n", codec);
++    return 0;
++}
++
++/** Rows of plane i of a w x h picture in pix_fmt. */
++static int plane_rows(const AVPixFmtDescriptor *d, int i, int h)
++{
++    return i == 1 || i == 2 ? AV_CEIL_RSHIFT(h, d->log2_chroma_h) : h;
++}
++
++/** Gives an audio frame the samples to skip of the packets up to its timestamp (the device's), and only those. */
++static int attach_skips(AVCodecContext *avctx, AVFrame *frame, int64_t ts)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES);
++    int n = 0;
++
++    while (n < s->nb_skips && s->skips[n].ts <= ts)
++        n++;
++    if (!n)
++        return 0;
++    /* The skip at the start from the first of them, the padding at the end from the last. */
++    if (!sd) {
++        if (!(sd = av_frame_new_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES, 10)))
++            return AVERROR(ENOMEM);
++        memcpy(sd->data, s->skips[0].data, 10);
++    }
++    memcpy(sd->data + 4, s->skips[n - 1].data + 4, 4);
++    av_log(avctx, AV_LOG_DEBUG, "Skip %d, padding %d for the output at %lld us\n",
++           (int)AV_RL32(sd->data), (int)AV_RL32(sd->data + 4), (long long)(ts - AUDIO_TS_OFFSET));
++    s->nb_skips -= n;
++    memmove(s->skips, s->skips + n, s->nb_skips * sizeof(*s->skips));
++    return 0;
++}
++
++/**
++ * While draining with packets' skips still unclaimed (the last packet's padding, where the browser's last
++ * output has an earlier timestamp: Chromium's Vorbis decoder), the last output gets them: whether frame
++ * is the last is known once the next is the end.
++ */
++static int attach_last_skips(AVCodecContext *avctx, AVFrame *frame)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    for (;;) {
++        struct wc_buffer next = { 0 };
++        int ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RECV, &next);   /* only described, not taken */
++        if (ret == -EAGAIN) {
++            if ((ret = ff_webcodecs_wait(avctx, s->fd, POLLIN)) < 0)
++                return ret;
++            continue;
++        }
++        if (ret < 0)
++            return ff_webcodecs_error(avctx, s->fd, ret, "Receiving from WebCodecs");
++        return next.type == WC_EOS ? attach_skips(avctx, frame, INT64_MAX) : 0;
++    }
++}
++
++/** Takes the next output into frame: 0, AVERROR(EAGAIN) when there is none yet, AVERROR_EOF after the last. */
++static int take_output(AVCodecContext *avctx, AVFrame *frame)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    struct wc_buffer b = { 0 };
++    int ret;
++
++    b.timeout_ms = 0;
++    ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RECV, &b);   /* describe it first */
++    if (ret == -EAGAIN)
++        return AVERROR(EAGAIN);
++    if (ret < 0)
++        return ff_webcodecs_error(avctx, s->fd, ret, "Receiving from WebCodecs");
++    if (b.type == WC_EOS)
++        return AVERROR_EOF;
++
++    if (b.type == WC_VIDEO) {
++        enum AVPixelFormat fmt = ff_webcodecs_to_pix_fmt(b.format);
++        const AVPixFmtDescriptor *d;
++        uint32_t want = 0;
++        if (fmt == AV_PIX_FMT_NONE) {
++            /* A format FFmpeg has no counterpart for, or none told (a picture on the GPU): RGB is what
++             * the browser can always copy out. */
++            fmt = AV_PIX_FMT_BGRA;
++            want = WC_FMT_BGRA;
++        }
++        d = av_pix_fmt_desc_get(fmt);
++        if (avctx->pix_fmt != fmt || avctx->width != b.width || avctx->height != b.height) {
++            if ((ret = ff_set_dimensions(avctx, b.width, b.height)) < 0)
++                return ret;
++            avctx->pix_fmt = fmt;
++            if (b.display_width && b.display_height)
++                av_reduce(&avctx->sample_aspect_ratio.num, &avctx->sample_aspect_ratio.den,
++                          (int64_t)b.display_width * b.height, (int64_t)b.display_height * b.width, INT_MAX);
++        }
++        frame->format = fmt;
++        frame->width = b.width;
++        frame->height = b.height;
++        if ((ret = ff_get_buffer(avctx, frame, 0)) < 0)
++            return ret;
++        memset(&b.planes, 0, sizeof(b.planes));
++        b.nplanes = av_pix_fmt_count_planes(fmt);
++        for (int i = 0; i < b.nplanes; i++)
++            b.planes[i] = (struct wc_plane){ WC_PTR(frame->data[i]), frame->linesize[i],
++                                             frame->linesize[i] * plane_rows(d, i, b.height) };
++        b.format = want;
++        frame->color_primaries = b.primaries;
++        frame->color_trc = b.transfer;
++        frame->colorspace = b.matrix;
++        frame->color_range = b.range;
++    } else if (b.type == WC_AUDIO) {
++        enum AVSampleFormat fmt = ff_webcodecs_to_sample_fmt(b.format);
++        uint32_t want = 0;
++        int planar, bps;
++        if (fmt == AV_SAMPLE_FMT_NONE || (av_sample_fmt_is_planar(fmt) && b.channels > WC_MAX_PLANES)) {
++            fmt = AV_SAMPLE_FMT_FLT;   /* interleaved: one plane whatever the channels */
++            want = WC_FMT_F32;
++        }
++        if (avctx->sample_fmt != fmt || avctx->sample_rate != b.sample_rate ||
++            avctx->ch_layout.nb_channels != b.channels) {
++            avctx->sample_fmt = fmt;
++            avctx->sample_rate = b.sample_rate;
++            av_channel_layout_uninit(&avctx->ch_layout);
++            av_channel_layout_default(&avctx->ch_layout, b.channels);
++        }
++        frame->format = fmt;
++        frame->nb_samples = b.frames;
++        if ((ret = av_channel_layout_copy(&frame->ch_layout, &avctx->ch_layout)) < 0 ||
++            (ret = ff_get_buffer(avctx, frame, 0)) < 0)
++            return ret;
++        planar = av_sample_fmt_is_planar(fmt);
++        bps = av_get_bytes_per_sample(fmt);
++        memset(&b.planes, 0, sizeof(b.planes));
++        b.nplanes = planar ? b.channels : 1;
++        for (int i = 0; i < b.nplanes; i++)
++            b.planes[i] = (struct wc_plane){ WC_PTR(frame->extended_data[i]), 0,
++                                             b.frames * bps * (planar ? 1 : b.channels) };
++        b.format = want;
++    } else {
++        return AVERROR_BUG;
++    }
++    b.timeout_ms = 0;
++    ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RECV, &b);
++    if (ret < 0) {
++        av_frame_unref(frame);
++        return ff_webcodecs_error(avctx, s->fd, ret, "Copying out of WebCodecs");
++    }
++    /* ff_get_buffer() took the properties of the last packet sent, which is not this one's. */
++    frame->pts = ff_webcodecs_from_us(b.timestamp - (b.type == WC_AUDIO ? AUDIO_TS_OFFSET : 0), avctx->pkt_timebase);
++    frame->pkt_dts = AV_NOPTS_VALUE;
++    frame->duration = b.duration > 0 ? ff_webcodecs_from_us(b.duration, avctx->pkt_timebase) : 0;
++    if (b.type == WC_AUDIO) {
++        av_frame_remove_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES);
++        if ((ret = attach_skips(avctx, frame, b.timestamp)) < 0 ||
++            (s->draining && s->nb_skips && (ret = attach_last_skips(avctx, frame)) < 0)) {
++            av_frame_unref(frame);
++            return ret;
++        }
++    }
++    return 0;
++}
++
++/** Sends the waiting packet: 0 when the device took it (or it was dropped), AVERROR(EAGAIN) when full. */
++static int send_packet(AVCodecContext *avctx)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    AVPacket *pkt = s->pkt;
++    struct wc_buffer b = { 0 };
++    const uint8_t *data = pkt->data;
++    int size = pkt->size, key = avctx->codec_type == AVMEDIA_TYPE_AUDIO || (pkt->flags & AV_PKT_FLAG_KEY);
++    int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
++    int ret;
++
++    if (ts == AV_NOPTS_VALUE)
++        ts = s->next_pts;
++    s->next_pts = ts + FFMAX(pkt->duration, 1);
++    if (key && !s->key_seen && s->prefix) {
++        /* The parameter sets of an Annex B stream that keeps them in extradata. */
++        if (s->joined_size < s->prefix_size + size) {
++            av_freep(&s->joined);
++            if (!(s->joined = av_malloc(s->prefix_size + size)))
++                return AVERROR(ENOMEM);
++            s->joined_size = s->prefix_size + size;
++        }
++        memcpy(s->joined, s->prefix, s->prefix_size);
++        memcpy(s->joined + s->prefix_size, data, size);
++        data = s->joined;
++        size += s->prefix_size;
++    }
++    b.timestamp = ff_webcodecs_to_us(ts, avctx->pkt_timebase) + (avctx->codec_type == AVMEDIA_TYPE_AUDIO ? AUDIO_TS_OFFSET : 0);
++    b.duration = pkt->duration > 0 ? ff_webcodecs_to_us(pkt->duration, avctx->pkt_timebase) : 0;
++    b.flags = key ? WC_KEY : 0;
++    b.nplanes = 1;
++    b.planes[0] = (struct wc_plane){ WC_PTR(data), 0, size };
++    b.timeout_ms = 0;
++    ret = ff_webcodecs_ioctl(s->fd, WC_IOC_SEND, &b);
++    if (ret == -EAGAIN)
++        return AVERROR(EAGAIN);
++    if (ret == -EBADMSG && !s->key_seen) {
++        /* WebCodecs takes nothing before a key frame (a stream joined in the middle): skip to one. */
++        if (!s->warned++)
++            av_log(avctx, AV_LOG_WARNING, "Skipping packets until a key frame: WebCodecs needs one first.\n");
++        av_packet_unref(pkt);
++        return 0;
++    }
++    if (ret < 0) {
++        av_packet_unref(pkt);   /* not to be tried again */
++        return ff_webcodecs_error(avctx, s->fd, ret, "Sending to WebCodecs");
++    }
++    if (key)
++        s->key_seen = 1;
++    if (avctx->codec_type == AVMEDIA_TYPE_AUDIO) {
++        size_t n;
++        const uint8_t *skip = av_packet_get_side_data(pkt, AV_PKT_DATA_SKIP_SAMPLES, &n);
++        if (skip && n >= 10 && s->nb_skips < FF_ARRAY_ELEMS(s->skips)) {
++            s->skips[s->nb_skips].ts = b.timestamp;
++            memcpy(s->skips[s->nb_skips++].data, skip, 10);
++        }
++    }
++    av_packet_unref(pkt);
++    return 0;
++}
++
++static int receive(AVCodecContext *avctx, AVFrame *frame)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    int ret;
++
++    for (;;) {
++        ret = take_output(avctx, frame);
++        if (ret != AVERROR(EAGAIN))
++            return ret;
++        if (s->draining) {
++            /* Everything is in: the rest comes out, then WC_EOS. */
++            if ((ret = ff_webcodecs_wait(avctx, s->fd, POLLIN)) < 0)
++                return ret;
++            continue;
++        }
++        if (!s->pkt->data && !s->pkt->side_data_elems) {
++            ret = ff_decode_get_packet(avctx, s->pkt);
++            if (ret == AVERROR_EOF) {
++                if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_FLUSH, NULL)) < 0)
++                    return ff_webcodecs_error(avctx, s->fd, ret, "Draining WebCodecs");
++                s->draining = 1;
++                continue;
++            }
++            if (ret < 0)
++                return ret;   /* AVERROR(EAGAIN): the caller has more packets for us later */
++        }
++        if (!s->pkt->size) {
++            av_packet_unref(s->pkt);
++            continue;
++        }
++        ret = send_packet(avctx);
++        if (ret == AVERROR(EAGAIN))
++            ret = ff_webcodecs_wait(avctx, s->fd, POLLIN | POLLOUT);
++        if (ret < 0)
++            return ret;
++    }
++}
++
++static int webcodecs_receive_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    int ret;
++
++    if (s->failed) {
++        /* The rest of the stream goes nowhere: the error was told once (ffmpeg asks again after one). */
++        do
++            av_packet_unref(s->pkt);
++        while ((ret = ff_decode_get_packet(avctx, s->pkt)) >= 0);
++        return ret;
++    }
++    ret = receive(avctx, frame);
++    /* A bad packet costs that packet; anything else (the codec failed, an output that cannot be taken
++     * and would come back) the rest of the stream, until a flush. */
++    if (ret < 0 && ret != AVERROR(EAGAIN) && ret != AVERROR_EOF && ret != AVERROR_INVALIDDATA)
++        s->failed = 1;
++    return ret;
++}
++
++static av_cold void webcodecs_decode_flush(AVCodecContext *avctx)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    av_packet_unref(s->pkt);
++    s->draining = 0;
++    s->key_seen = 0;
++    s->nb_skips = 0;
++    s->failed = 0;
++    if (s->fd >= 0 && ff_webcodecs_ioctl(s->fd, WC_IOC_RESET, NULL) < 0)
++        ff_webcodecs_log_status(avctx, s->fd, AV_LOG_ERROR, "Resetting WebCodecs failed");
++}
++
++static av_cold int webcodecs_decode_close(AVCodecContext *avctx)
++{
++    WebCodecsDecContext *s = avctx->priv_data;
++    if (s->fd >= 0)
++        close(s->fd);
++    s->fd = -1;
++    av_packet_free(&s->pkt);
++    av_freep(&s->prefix);
++    av_freep(&s->joined);
++    return 0;
++}
++
++#define OFFSET(x) offsetof(WebCodecsDecContext, x)
++#define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
++#define AD AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM
++static const AVOption video_options[] = {
++    { "codec_string", "WebCodecs codec string (default: from the stream)", OFFSET(codec_string), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VD },
++    { "hw", "hardwareAcceleration: no-preference, prefer-hardware or prefer-software", OFFSET(hw), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VD },
++    { "low_latency", "optimizeForLatency: hand out each picture as soon as it can", OFFSET(low_latency), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VD },
++    { NULL }
++};
++static const AVOption audio_options[] = {
++    { "codec_string", "WebCodecs codec string (default: from the stream)", OFFSET(codec_string), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, AD },
++    { NULL }
++};
++
++#define DECLARE_DECODER(short_name, full_name, codec_id, media, opts)                     \
++static const AVClass short_name##_webcodecs_dec_class = {                                \
++    .class_name = #short_name "_webcodecs",                                              \
++    .item_name  = av_default_item_name,                                                  \
++    .option     = opts,                                                                  \
++    .version    = LIBAVUTIL_VERSION_INT,                                                 \
++};                                                                                       \
++const FFCodec ff_##short_name##_webcodecs_decoder = {                                    \
++    .p.name         = #short_name "_webcodecs",                                          \
++    CODEC_LONG_NAME(full_name " (the browser's WebCodecs, in h5box)"),                   \
++    .p.type         = media,                                                             \
++    .p.id           = codec_id,                                                          \
++    .p.priv_class   = &short_name##_webcodecs_dec_class,                                 \
++    .priv_data_size = sizeof(WebCodecsDecContext),                                       \
++    .init           = webcodecs_decode_init,                                             \
++    FF_CODEC_RECEIVE_FRAME_CB(webcodecs_receive_frame),                                  \
++    .flush          = webcodecs_decode_flush,                                            \
++    .close          = webcodecs_decode_close,                                            \
++    .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING | AV_CODEC_CAP_HYBRID, \
++    .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,                                         \
++    .p.wrapper_name = "webcodecs",                                                       \
++};
++
++#define VIDEO_DECODER(n, f, id) DECLARE_DECODER(n, f, id, AVMEDIA_TYPE_VIDEO, video_options)
++#define AUDIO_DECODER(n, f, id) DECLARE_DECODER(n, f, id, AVMEDIA_TYPE_AUDIO, audio_options)
++
++#if CONFIG_H264_WEBCODECS_DECODER
++VIDEO_DECODER(h264, "H.264", AV_CODEC_ID_H264)
++#endif
++#if CONFIG_HEVC_WEBCODECS_DECODER
++VIDEO_DECODER(hevc, "HEVC", AV_CODEC_ID_HEVC)
++#endif
++#if CONFIG_VP8_WEBCODECS_DECODER
++VIDEO_DECODER(vp8, "VP8", AV_CODEC_ID_VP8)
++#endif
++#if CONFIG_VP9_WEBCODECS_DECODER
++VIDEO_DECODER(vp9, "VP9", AV_CODEC_ID_VP9)
++#endif
++#if CONFIG_AV1_WEBCODECS_DECODER
++VIDEO_DECODER(av1, "AV1", AV_CODEC_ID_AV1)
++#endif
++#if CONFIG_AAC_WEBCODECS_DECODER
++AUDIO_DECODER(aac, "AAC", AV_CODEC_ID_AAC)
++#endif
++#if CONFIG_OPUS_WEBCODECS_DECODER
++AUDIO_DECODER(opus, "Opus", AV_CODEC_ID_OPUS)
++#endif
++#if CONFIG_MP3_WEBCODECS_DECODER
++AUDIO_DECODER(mp3, "MP3", AV_CODEC_ID_MP3)
++#endif
++#if CONFIG_FLAC_WEBCODECS_DECODER
++AUDIO_DECODER(flac, "FLAC", AV_CODEC_ID_FLAC)
++#endif
++#if CONFIG_VORBIS_WEBCODECS_DECODER
++AUDIO_DECODER(vorbis, "Vorbis", AV_CODEC_ID_VORBIS)
++#endif
+--- a/libavcodec/webcodecsenc.c
++++ b/libavcodec/webcodecsenc.c
+@@ -0,0 +1,758 @@
++/*
++ * WebCodecs encoders through h5box's /dev/webcodecs
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * Frames go in (WC_IOC_SEND; the browser builds its frame straight from the
++ * AVFrame's planes) while packets come out whenever they are ready.
++ * receive_packet() takes a packet when there is one, feeds a frame when the
++ * device has room, and waits on poll() when it can do neither; at the end it
++ * drains the codec to WC_EOS. Containers that want the codec's setup in the
++ * header (AV_CODEC_FLAG_GLOBAL_HEADER, and always for Opus, whose pre-skip
++ * is the encoder's delay) get it from a frame encoded and thrown away at
++ * init: WebCodecs only hands it out with the first packet. Audio packets
++ * get their timestamps and durations from the frames that went in (FFmpeg's
++ * AudioFrameQueue), as FFmpeg's own encoders do.
++ *
++ * WebCodecs encoders have few knobs: bitrate, bitrateMode (constant,
++ * variable, or quantizer with a quantizer per frame), latencyMode, the codec
++ * string (profile and level), scalabilityMode. Key frames are asked for
++ * frame by frame: every gop_size frames and where a frame says I.
++ */
++
++#include <errno.h>
++#include <poll.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "config_components.h"
++
++#include "libavutil/avstring.h"
++#include "libavutil/channel_layout.h"
++#include "libavutil/fifo.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/intreadwrite.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++#include "libavutil/samplefmt.h"
++#include "audio_frame_queue.h"
++#include "codec_internal.h"
++#include "encode.h"
++#include "webcodecs.h"
++
++/* Only the audio encoders use the queue (configure selects it for them). */
++#define AFQ (CONFIG_AAC_WEBCODECS_ENCODER || CONFIG_OPUS_WEBCODECS_ENCODER)
++/* Packets of H.264 and HEVC held back until the reordering (B-frames) is known, at most. */
++#define HOLD 8
++
++typedef struct WebCodecsEncContext {
++    AVClass *class;
++    int fd;
++    AVFrame *frame;         ///< the frame waiting for room in the device
++    int eof_sent;
++    int64_t frames;         ///< frames sent: for gop_size, and timestamps of frames without one
++    int got_config;         ///< a packet carried the decoder configuration
++    int64_t last_pts;       ///< of the last packet, to notice reordering
++    int warned;
++    AVFrame *padded;        ///< frames of odd sizes, made even
++    AudioFrameQueue afq;    ///< audio: the frames sent, for the packets' timestamps and durations
++    /* H.264, HEVC: WebCodecs gives no dts, and Firefox's H.264 encoder makes B-frames */
++    AVFifo *in_pts;         ///< the frames' timestamps in the order they went in
++    AVPacket *held[HOLD];
++    int nheld;
++    int held_eof;
++    int64_t shift;          ///< dts is the frames' timestamps this much earlier; -1 until known
++    int64_t need;           ///< the shift the packets held so far need
++    /* options */
++    int browser_color;
++    char *codec_string;
++    char *hw;
++    int realtime;
++    int rc;
++    int qp;
++    char *scalability_mode;
++} WebCodecsEncContext;
++
++enum { RC_AUTO = -1, RC_CBR, RC_VBR, RC_CQ };
++static const char *const rc_names[] = { "constant", "variable", "quantizer" };
++
++/** Builds the configuration text and opens the session. */
++static int open_session(AVCodecContext *avctx, const char *codec)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    WebCodecsText cfg = { 0 };
++    int video = avctx->codec_type == AVMEDIA_TYPE_VIDEO;
++    int rc = s->qp >= 0 ? RC_CQ : s->rc;
++
++    ff_webcodecs_text_add(&cfg, "codec=%s", codec);
++    if (video) {
++        ff_webcodecs_text_add(&cfg, " width=%d height=%d", avctx->width, avctx->height);
++        if (avctx->sample_aspect_ratio.num > 0 && av_cmp_q(avctx->sample_aspect_ratio, (AVRational){ 1, 1 }))
++            ff_webcodecs_text_add(&cfg, " displayWidth=%d displayHeight=%d",
++                                  (int)av_rescale(avctx->width, avctx->sample_aspect_ratio.num, avctx->sample_aspect_ratio.den),
++                                  avctx->height);
++        if (avctx->framerate.num > 0 && avctx->framerate.den > 0)
++            ff_webcodecs_text_add(&cfg, " framerate=%g", av_q2d(avctx->framerate));
++        else if (avctx->time_base.num > 0 && avctx->time_base.den > 0 && avctx->time_base.den / avctx->time_base.num <= 1000)
++            ff_webcodecs_text_add(&cfg, " framerate=%g", 1 / av_q2d(avctx->time_base));
++        ff_webcodecs_text_add(&cfg, " latencyMode=%s", s->realtime ? "realtime" : "quality");
++        if (avctx->codec_id == AV_CODEC_ID_H264)
++            ff_webcodecs_text_add(&cfg, " avc.format=annexb");
++        else if (avctx->codec_id == AV_CODEC_ID_HEVC)
++            ff_webcodecs_text_add(&cfg, " hevc.format=annexb");
++        if (s->scalability_mode && *s->scalability_mode)
++            ff_webcodecs_text_add(&cfg, " scalabilityMode=%s", s->scalability_mode);
++        if (s->hw && *s->hw)
++            ff_webcodecs_text_add(&cfg, " hardwareAcceleration=%s", s->hw);
++    } else {
++        ff_webcodecs_text_add(&cfg, " sampleRate=%d numberOfChannels=%d", avctx->sample_rate,
++                              avctx->ch_layout.nb_channels);
++    }
++    if (avctx->bit_rate > 0 && rc != RC_CQ)
++        ff_webcodecs_text_add(&cfg, " bitrate=%lld", (long long)avctx->bit_rate);
++    if (rc >= 0)
++        ff_webcodecs_text_add(&cfg, " bitrateMode=%s", rc_names[rc]);
++    return ff_webcodecs_open(avctx, video ? WC_VIDEO_ENCODER : WC_AUDIO_ENCODER, &cfg, NULL, 0);
++}
++
++/** s->padded: frame in a buffer of even size, the last row and column repeated into the padding. */
++static int pad_frame(AVCodecContext *avctx, const AVFrame *frame)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(frame->format);
++    int w = FFALIGN(frame->width, 2), h = FFALIGN(frame->height, 2), ret;
++    AVFrame *p = s->padded;
++    if (!p || p->width != w || p->height != h || p->format != frame->format) {
++        av_frame_free(&s->padded);
++        if (!(p = s->padded = av_frame_alloc()))
++            return AVERROR(ENOMEM);
++        p->format = frame->format;
++        p->width = w;
++        p->height = h;
++        if ((ret = av_frame_get_buffer(p, 0)) < 0)
++            return ret;
++    }
++    if ((ret = av_frame_copy(p, frame)) < 0 || (ret = av_frame_copy_props(p, frame)) < 0)
++        return ret;
++    for (int i = 0; i < av_pix_fmt_count_planes(p->format); i++) {
++        /* Samples (pairs of them in NV12's chroma plane) of the frame and of the padded size. */
++        int sub = i == 1 || i == 2, bps = (d->comp[0].depth + 7) / 8 * (p->format == AV_PIX_FMT_NV12 && i ? 2 : 1);
++        int fw = AV_CEIL_RSHIFT(frame->width, sub ? d->log2_chroma_w : 0), pw = AV_CEIL_RSHIFT(w, sub ? d->log2_chroma_w : 0);
++        int fh = AV_CEIL_RSHIFT(frame->height, sub ? d->log2_chroma_h : 0), ph = AV_CEIL_RSHIFT(h, sub ? d->log2_chroma_h : 0);
++        uint8_t *data = p->data[i];
++        for (int y = 0; y < fh; y++)
++            for (int x = fw; x < pw; x++)
++                memcpy(data + y * p->linesize[i] + x * bps, data + y * p->linesize[i] + (fw - 1) * bps, bps);
++        for (int y = fh; y < ph; y++)
++            memcpy(data + y * p->linesize[i], data + (fh - 1) * p->linesize[i], pw * bps);
++    }
++    return 0;
++}
++
++/** Fills b with frame's planes, format and properties. */
++static int frame_buffer(AVCodecContext *avctx, const AVFrame *frame, struct wc_buffer *b)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
++        const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(frame->format);
++        int w = frame->width, h = frame->height, ch;
++        if ((d->log2_chroma_w && (w & 1)) || (d->log2_chroma_h && (h & 1))) {
++            /* Odd sizes of 4:2:0 go as an even coded size with the picture visible in it (Firefox
++             * refuses odd 4:2:0 frames): copied into a frame that has the extra row and column. */
++            int ret = pad_frame(avctx, frame);
++            if (ret < 0)
++                return ret;
++            frame = s->padded;
++        }
++        ch = frame->height;
++        b->format = ff_webcodecs_pix_fmt(frame->format);
++        if (!b->format)
++            return AVERROR(EINVAL);
++        b->width = w;
++        b->height = h;
++        b->coded_width = frame->width;
++        b->coded_height = frame->height;
++        b->nplanes = av_pix_fmt_count_planes(frame->format);
++        for (int i = 0; i < b->nplanes; i++) {
++            int rows = i == 1 || i == 2 ? AV_CEIL_RSHIFT(ch, d->log2_chroma_h) : ch;
++            b->planes[i] = (struct wc_plane){ WC_PTR(frame->data[i]), frame->linesize[i], frame->linesize[i] * rows };
++        }
++        if (s->browser_color) {
++            b->primaries = frame->color_primaries;
++            b->transfer = frame->color_trc;
++            b->matrix = frame->colorspace;
++            b->range = frame->color_range;
++        } else if (!(d->flags & AV_PIX_FMT_FLAG_RGB)) {
++            /* Chromium's encoders convert the samples of a frame whose colour space is not the one
++             * they encode in (BT.709 frames to BT.601 for VP9 and H.264, frames without a colour space
++             * for all but VP8): told BT.601, they take the samples as they are, and FFmpeg's colour
++             * properties go to the container. */
++            b->primaries = AVCOL_PRI_SMPTE170M;
++            b->transfer = AVCOL_TRC_SMPTE170M;
++            b->matrix = AVCOL_SPC_SMPTE170M;
++            b->range = frame->color_range == AVCOL_RANGE_JPEG ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
++        }
++        b->quantizer = s->qp;
++        if (frame->pict_type == AV_PICTURE_TYPE_I || (avctx->gop_size > 0 && s->frames % avctx->gop_size == 0))
++            b->flags |= WC_KEY;
++    } else {
++        int planar = av_sample_fmt_is_planar(frame->format);
++        int bytes = frame->nb_samples * av_get_bytes_per_sample(frame->format) * (planar ? 1 : frame->ch_layout.nb_channels);
++        b->format = ff_webcodecs_sample_fmt(frame->format);
++        b->sample_rate = frame->sample_rate;
++        b->channels = frame->ch_layout.nb_channels;
++        b->frames = frame->nb_samples;
++        b->nplanes = planar ? b->channels : 1;
++        if (!b->format || b->nplanes > WC_MAX_PLANES)
++            return AVERROR(EINVAL);
++        for (int i = 0; i < b->nplanes; i++)
++            b->planes[i] = (struct wc_plane){ WC_PTR(frame->extended_data[i]), 0, bytes };
++    }
++    return 0;
++}
++
++/** Sends frame: 0 when the device took it, AVERROR(EAGAIN) when full. */
++static int send_frame(AVCodecContext *avctx, const AVFrame *frame)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    struct wc_buffer b = { 0 };
++    int64_t pts = frame->pts;
++    int ret;
++
++    if ((ret = frame_buffer(avctx, frame, &b)) < 0)
++        return ret;
++    if (pts == AV_NOPTS_VALUE)
++        pts = avctx->codec_type == AVMEDIA_TYPE_VIDEO ? s->frames : 0;
++    b.timestamp = ff_webcodecs_to_us(pts, avctx->time_base);
++    b.duration = frame->duration > 0 ? ff_webcodecs_to_us(frame->duration, avctx->time_base) : 0;
++    b.timeout_ms = 0;
++    ret = ff_webcodecs_ioctl(s->fd, WC_IOC_SEND, &b);
++    if (ret == -EAGAIN)
++        return AVERROR(EAGAIN);
++    if (ret < 0)
++        return ff_webcodecs_error(avctx, s->fd, ret, "Sending to WebCodecs");
++    s->frames++;
++    return 0;
++}
++
++/** The decoder configuration the session has (WC_IOC_STATUS), as new extradata. */
++static int status_description(AVCodecContext *avctx, uint8_t **out, int *size)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    struct wc_status st = { 0 };
++    uint8_t buf[1024];
++    int ret;
++    st.description = WC_PTR(buf);
++    st.description_size = sizeof(buf);
++    if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_STATUS, &st)) < 0)
++        return ff_webcodecs_error(avctx, s->fd, ret, "WebCodecs status");
++    *size = st.description_size <= sizeof(buf) ? st.description_size : 0;
++    *out = *size ? av_memdup(buf, *size) : NULL;
++    return *size && !*out ? AVERROR(ENOMEM) : 0;
++}
++
++/** Takes the next packet: 0, AVERROR(EAGAIN) when there is none yet, AVERROR_EOF after the last. */
++static int take_packet(AVCodecContext *avctx, AVPacket *pkt)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    struct wc_buffer b = { 0 };
++    int ret;
++
++    b.timeout_ms = 0;
++    ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RECV, &b);   /* its size first */
++    if (ret == -EAGAIN)
++        return AVERROR(EAGAIN);
++    if (ret < 0)
++        return ff_webcodecs_error(avctx, s->fd, ret, "Receiving from WebCodecs");
++    if (b.type == WC_EOS)
++        return AVERROR_EOF;
++    if ((ret = ff_get_encode_buffer(avctx, pkt, b.size, 0)) < 0)
++        return ret;
++    b.nplanes = 1;
++    b.planes[0] = (struct wc_plane){ WC_PTR(pkt->data), 0, b.size };
++    b.timeout_ms = 0;
++    if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RECV, &b)) < 0)
++        return ff_webcodecs_error(avctx, s->fd, ret, "Copying out of WebCodecs");
++    /* dts is pts where frames are never reordered (VP8, VP9, AV1, audio); H.264 and HEVC: next_packet(). */
++    pkt->pts = pkt->dts = ff_webcodecs_from_us(b.timestamp, avctx->time_base);
++    if (!s->in_pts && s->last_pts != AV_NOPTS_VALUE && pkt->pts < s->last_pts && !s->warned++)
++        av_log(avctx, AV_LOG_WARNING, "The browser's encoder reordered frames: their dts are not right.\n");
++    s->last_pts = pkt->pts;
++    pkt->duration = b.duration > 0 ? ff_webcodecs_from_us(b.duration, avctx->time_base) : 0;
++    if (b.flags & WC_KEY)
++        pkt->flags |= AV_PKT_FLAG_KEY;
++    if (b.flags & WC_NEW_CONFIG) {
++        /* The first configuration is the extradata already; a later one is news to the muxer. */
++        if (s->got_config) {
++            uint8_t *d;
++            int size;
++            if ((ret = status_description(avctx, &d, &size)) < 0)
++                return ret;
++            if (d && (ret = av_packet_add_side_data(pkt, AV_PKT_DATA_NEW_EXTRADATA, d, size)) < 0) {
++                av_free(d);
++                return ret;
++            }
++        }
++        s->got_config = 1;
++    }
++    return 0;
++}
++
++/** The samples (at 48 kHz) of an Opus packet, from its TOC byte (RFC 6716, 3.1); 0 if it is not one. */
++static int opus_samples(const uint8_t *p, int size)
++{
++    static const uint16_t tenths_ms[32] = { 100, 200, 400, 600, 100, 200, 400, 600, 100, 200, 400, 600,
++                                           100, 200, 100, 200, 25, 50, 100, 200, 25, 50, 100, 200,
++                                           25, 50, 100, 200, 25, 50, 100, 200 };
++    int frames;
++    if (size < 1)
++        return 0;
++    frames = (p[0] & 3) == 0 ? 1 : (p[0] & 3) < 3 ? 2 : size > 1 ? p[1] & 0x3f : 0;
++    return frames * tenths_ms[p[0] >> 3] * 48 / 10;
++}
++
++/**
++ * An audio packet's timestamp and duration as FFmpeg's encoders give them: from the frames that went in,
++ * less the encoder's delay (initial_padding) at the start, the last one cut to the samples there were.
++ * The browser's own count the delay and the padding as samples, and a packet's samples are its own (Opus:
++ * its TOC byte; AAC: 1024), not what the browser says (WebKit says 4096 for Opus packets of 960).
++ */
++static void audio_timing(AVCodecContext *avctx, AVPacket *pkt)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    int64_t n = avctx->codec_id == AV_CODEC_ID_OPUS ? av_rescale(opus_samples(pkt->data, pkt->size), avctx->sample_rate, 48000)
++                                                    : 1024;
++    ff_af_queue_remove(&s->afq, n, &pkt->pts, &pkt->duration);
++    pkt->dts = pkt->pts;
++}
++
++/**
++ * The next packet with its dts. WebCodecs gives packets in decoding order with their frame's timestamp
++ * and no dts; an H.264 or HEVC encoder may reorder (Firefox's H.264 encoder makes B-frames). The k-th
++ * packet's dts is the k-th frame's timestamp moved earlier by what the reordering needs (dts <= pts),
++ * found on the first HOLD packets, held back for it.
++ */
++static int next_packet(AVCodecContext *avctx, AVPacket *pkt)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    int ret;
++
++    if (!s->in_pts)
++        return take_packet(avctx, pkt);
++    for (;;) {
++        if (s->nheld && (s->shift >= 0 || s->nheld == HOLD || s->held_eof)) {
++            AVPacket *first = s->held[0];
++            int64_t t = AV_NOPTS_VALUE;
++            if (s->shift < 0) {
++                s->shift = FFMAX(s->need, 0);
++                if (s->shift)
++                    av_log(avctx, AV_LOG_VERBOSE, "The browser's encoder reorders frames: dts %lld earlier.\n", (long long)s->shift);
++            }
++            av_packet_move_ref(pkt, first);
++            memmove(s->held, s->held + 1, (HOLD - 1) * sizeof(*s->held));
++            s->held[HOLD - 1] = first;
++            s->nheld--;
++            if (av_fifo_read(s->in_pts, &t, 1) >= 0 && t != AV_NOPTS_VALUE)
++                pkt->dts = FFMIN(t - s->shift, pkt->pts);
++            return 0;
++        }
++        if (s->held_eof)
++            return AVERROR_EOF;
++        if ((ret = take_packet(avctx, s->held[s->nheld])) == AVERROR_EOF) {
++            s->held_eof = 1;
++            continue;
++        }
++        if (ret < 0) {
++            av_packet_unref(s->held[s->nheld]);
++            return ret;
++        }
++        if (s->shift < 0) {
++            int64_t t;
++            if (av_fifo_peek(s->in_pts, &t, 1, s->nheld) >= 0)
++                s->need = FFMAX(s->need, t - s->held[s->nheld]->pts);
++        }
++        s->nheld++;
++    }
++}
++
++static int webcodecs_receive_packet(AVCodecContext *avctx, AVPacket *pkt)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    int ret;
++
++    for (;;) {
++        ret = next_packet(avctx, pkt);
++        if (AFQ && ret == 0 && avctx->codec_type == AVMEDIA_TYPE_AUDIO)
++            audio_timing(avctx, pkt);
++        if (ret != AVERROR(EAGAIN))
++            return ret;
++        if (s->eof_sent) {
++            if ((ret = ff_webcodecs_wait(avctx, s->fd, POLLIN)) < 0)
++                return ret;
++            continue;
++        }
++        if (!s->frame->buf[0]) {
++            ret = ff_encode_get_frame(avctx, s->frame);
++            if (ret == AVERROR_EOF) {
++                if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_FLUSH, NULL)) < 0)
++                    return ff_webcodecs_error(avctx, s->fd, ret, "Draining WebCodecs");
++                s->eof_sent = 1;
++                continue;
++            }
++            if (ret < 0)
++                return ret;   /* AVERROR(EAGAIN): the caller has more frames for us later */
++        }
++        ret = send_frame(avctx, s->frame);
++        if (AFQ && ret == 0 && avctx->codec_type == AVMEDIA_TYPE_AUDIO)
++            ret = ff_af_queue_add(&s->afq, s->frame);
++        if (ret == 0 && s->in_pts) {
++            int64_t t = s->frame->pts != AV_NOPTS_VALUE ? s->frame->pts : s->frames - 1;   /* as send_frame() */
++            ret = av_fifo_write(s->in_pts, &t, 1);
++        }
++        if (ret == 0)
++            av_frame_unref(s->frame);
++        else if (ret == AVERROR(EAGAIN))
++            ret = ff_webcodecs_wait(avctx, s->fd, POLLIN | POLLOUT);
++        if (ret < 0)
++            return ret;
++    }
++}
++
++/** Parameter sets or the sequence header, the part of a key packet that muxers keep as extradata. */
++static int extract_headers(AVCodecContext *avctx, const uint8_t *p, int size, uint8_t **out, int *out_size)
++{
++    uint8_t *d = av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);
++    int n = 0;
++    if (!d)
++        return AVERROR(ENOMEM);
++    if (avctx->codec_id == AV_CODEC_ID_AV1) {
++        /* Low-overhead OBUs: header, optional extension, leb128 size. Keep OBU_SEQUENCE_HEADER (1). */
++        for (int i = 0; i < size;) {
++            int start = i, type = (p[i] >> 3) & 15, ext = (p[i] >> 2) & 1, has_size = (p[i] >> 1) & 1;
++            uint64_t len = 0;
++            i += 1 + ext;
++            if (!has_size)
++                break;
++            for (int k = 0; i < size && k < 8; k++) {
++                len |= (uint64_t)(p[i] & 0x7f) << (7 * k);
++                if (!(p[i++] & 0x80))
++                    break;
++            }
++            if (i + len > size)
++                break;
++            if (type == 1) {
++                memcpy(d + n, p + start, i + len - start);
++                n += i + len - start;
++            }
++            i += len;
++        }
++    } else {
++        /* Annex B: keep SPS and PPS (H.264 types 7, 8), VPS, SPS and PPS (HEVC 32, 33, 34). */
++        int hevc = avctx->codec_id == AV_CODEC_ID_HEVC;
++        for (int i = 0; i + 3 < size;) {
++            int start, type, end;
++            if (!(p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1)) {
++                i++;
++                continue;
++            }
++            start = i;
++            type = hevc ? (p[i + 3] >> 1) & 0x3f : p[i + 3] & 0x1f;
++            for (end = i + 3; end + 2 < size && !(p[end] == 0 && p[end + 1] == 0 && (p[end + 2] == 1 || p[end + 2] == 0)); end++)
++                ;
++            if (end + 2 >= size)
++                end = size;
++            if (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8) {
++                d[n++] = 0;   /* four-byte start codes */
++                memcpy(d + n, p + start, end - start);
++                n += end - start;
++            }
++            i = end;
++        }
++    }
++    memset(d + n, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++    *out = d;
++    *out_size = n;
++    return 0;
++}
++
++/**
++ * The extradata a container's header needs: encodes one frame of black or
++ * silence, takes what the browser gives (its description, else the
++ * parameter sets in the key packet) and starts the codec afresh.
++ */
++static av_cold int get_extradata(AVCodecContext *avctx)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    AVFrame *f = av_frame_alloc();
++    AVPacket *pkt = av_packet_alloc();
++    uint8_t *x = NULL;
++    int xs = 0, ret;
++
++    if (!f || !pkt) {
++        ret = AVERROR(ENOMEM);
++        goto end;
++    }
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
++        ptrdiff_t ls[4];
++        f->format = avctx->pix_fmt;
++        f->width = avctx->width;
++        f->height = avctx->height;
++        if ((ret = av_frame_get_buffer(f, 0)) < 0)
++            goto end;
++        for (int i = 0; i < 4; i++)
++            ls[i] = f->linesize[i];
++        av_image_fill_black(f->data, ls, f->format, avctx->color_range == AVCOL_RANGE_JPEG ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG,
++                            f->width, f->height);
++        f->pict_type = AV_PICTURE_TYPE_I;
++    } else {
++        f->format = avctx->sample_fmt;
++        f->sample_rate = avctx->sample_rate;
++        f->nb_samples = avctx->sample_rate / 50;
++        if ((ret = av_channel_layout_copy(&f->ch_layout, &avctx->ch_layout)) < 0 ||
++            (ret = av_frame_get_buffer(f, 0)) < 0)
++            goto end;
++        av_samples_set_silence(f->extended_data, 0, f->nb_samples, f->ch_layout.nb_channels, f->format);
++    }
++    f->pts = 0;
++    while ((ret = send_frame(avctx, f)) == AVERROR(EAGAIN))
++        if ((ret = ff_webcodecs_wait(avctx, s->fd, POLLOUT)) < 0)
++            goto end;
++    if (ret < 0)
++        goto end;
++    if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_FLUSH, NULL)) < 0) {
++        ret = ff_webcodecs_error(avctx, s->fd, ret, "Draining WebCodecs");
++        goto end;
++    }
++    for (;;) {
++        ret = take_packet(avctx, pkt);
++        if (ret == AVERROR(EAGAIN)) {
++            if ((ret = ff_webcodecs_wait(avctx, s->fd, POLLIN)) < 0)
++                goto end;
++            continue;
++        }
++        if (ret == AVERROR_EOF)
++            break;
++        if (ret < 0)
++            goto end;
++        if (!x) {
++            if ((ret = status_description(avctx, &x, &xs)) < 0)
++                goto end;
++            if (!x && avctx->codec_type == AVMEDIA_TYPE_VIDEO &&
++                (ret = extract_headers(avctx, pkt->data, pkt->size, &x, &xs)) < 0)
++                goto end;
++        }
++        av_packet_unref(pkt);
++    }
++    ret = 0;
++    if (x && xs) {
++        av_freep(&avctx->extradata);
++        if (!(avctx->extradata = av_mallocz(xs + AV_INPUT_BUFFER_PADDING_SIZE))) {
++            ret = AVERROR(ENOMEM);
++            goto end;
++        }
++        memcpy(avctx->extradata, x, xs);
++        avctx->extradata_size = xs;
++        /* Opus: OpusHead's pre-skip is the encoder's delay. */
++        if (avctx->codec_id == AV_CODEC_ID_OPUS && xs >= 12)
++            avctx->initial_padding = AV_RL16(x + 10);
++    }
++    /* Back to a fresh codec for the real frames. */
++    if ((ret = ff_webcodecs_ioctl(s->fd, WC_IOC_RESET, NULL)) < 0)
++        ret = ff_webcodecs_error(avctx, s->fd, ret, "Resetting WebCodecs");
++    s->frames = 0;
++    s->got_config = 0;
++    s->last_pts = AV_NOPTS_VALUE;
++end:
++    av_free(x);
++    av_frame_free(&f);
++    av_packet_free(&pkt);
++    return ret;
++}
++
++static av_cold int webcodecs_encode_init(AVCodecContext *avctx)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    char codec[96];
++    int ret;
++
++    s->fd = -1;
++    s->last_pts = AV_NOPTS_VALUE;
++    s->shift = -1;
++    if (!(s->frame = av_frame_alloc()))
++        return AVERROR(ENOMEM);
++    if (avctx->codec_id == AV_CODEC_ID_H264 || avctx->codec_id == AV_CODEC_ID_HEVC) {
++        if (!(s->in_pts = av_fifo_alloc2(64, sizeof(int64_t), AV_FIFO_FLAG_AUTO_GROW)))
++            return AVERROR(ENOMEM);
++        for (int i = 0; i < HOLD; i++)
++            if (!(s->held[i] = av_packet_alloc()))
++                return AVERROR(ENOMEM);
++    }
++    if (s->codec_string && *s->codec_string)
++        av_strlcpy(codec, s->codec_string, sizeof(codec));
++    else if ((ret = ff_webcodecs_codec_string(avctx, codec, sizeof(codec), 1)) < 0)
++        return ret;
++    if ((s->fd = open_session(avctx, codec)) < 0)
++        return s->fd;
++    av_log(avctx, AV_LOG_VERBOSE, "Encoding with the browser's WebCodecs (%s)\n", codec);
++    if (avctx->codec_type == AVMEDIA_TYPE_AUDIO)
++        avctx->frame_size = 0;
++    /* Containers that keep the setup in their header need it now, not with the first packet. */
++    if ((((avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) && avctx->codec_id != AV_CODEC_ID_VP8 &&
++          avctx->codec_id != AV_CODEC_ID_VP9) || avctx->codec_id == AV_CODEC_ID_OPUS) &&
++        (ret = get_extradata(avctx)) < 0)
++        return ret;
++    /* After get_extradata(), which found the delay (initial_padding). */
++    if (AFQ && avctx->codec_type == AVMEDIA_TYPE_AUDIO)
++        ff_af_queue_init(avctx, &s->afq);
++    return 0;
++}
++
++static av_cold void webcodecs_encode_flush(AVCodecContext *avctx)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    av_frame_unref(s->frame);
++    s->eof_sent = 0;
++    s->frames = 0;
++    s->got_config = 0;
++    s->last_pts = AV_NOPTS_VALUE;
++    if (AFQ && avctx->codec_type == AVMEDIA_TYPE_AUDIO) {
++        ff_af_queue_close(&s->afq);
++        ff_af_queue_init(avctx, &s->afq);
++    }
++    if (s->in_pts) {
++        av_fifo_reset2(s->in_pts);
++        for (int i = 0; i < HOLD; i++)
++            av_packet_unref(s->held[i]);
++        s->nheld = s->held_eof = 0;
++        s->shift = -1;
++        s->need = 0;
++    }
++    if (s->fd >= 0 && ff_webcodecs_ioctl(s->fd, WC_IOC_RESET, NULL) < 0)
++        ff_webcodecs_log_status(avctx, s->fd, AV_LOG_ERROR, "Resetting WebCodecs failed");
++}
++
++static av_cold int webcodecs_encode_close(AVCodecContext *avctx)
++{
++    WebCodecsEncContext *s = avctx->priv_data;
++    if (s->fd >= 0)
++        close(s->fd);
++    s->fd = -1;
++    av_frame_free(&s->frame);
++    av_frame_free(&s->padded);
++    if (AFQ && avctx->codec_type == AVMEDIA_TYPE_AUDIO)
++        ff_af_queue_close(&s->afq);
++    av_fifo_freep2(&s->in_pts);
++    for (int i = 0; i < HOLD; i++)
++        av_packet_free(&s->held[i]);
++    return 0;
++}
++
++#define OFFSET(x) offsetof(WebCodecsEncContext, x)
++#define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
++#define AE AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
++static const AVOption video_options[] = {
++    { "codec_string", "WebCodecs codec string (default: from profile, level, size and pixel format)", OFFSET(codec_string), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
++    { "hw", "hardwareAcceleration: no-preference, prefer-hardware or prefer-software", OFFSET(hw), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
++    { "realtime", "latencyMode realtime (fast, a packet per frame) instead of quality", OFFSET(realtime), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VE },
++    { "rc", "bitrateMode", OFFSET(rc), AV_OPT_TYPE_INT, { .i64 = RC_AUTO }, RC_AUTO, RC_CQ, VE, .unit = "rc" },
++    { "auto", "the browser's default", 0, AV_OPT_TYPE_CONST, { .i64 = RC_AUTO }, 0, 0, VE, .unit = "rc" },
++    { "cbr", "constant", 0, AV_OPT_TYPE_CONST, { .i64 = RC_CBR }, 0, 0, VE, .unit = "rc" },
++    { "vbr", "variable", 0, AV_OPT_TYPE_CONST, { .i64 = RC_VBR }, 0, 0, VE, .unit = "rc" },
++    { "cq", "quantizer, with -qp", 0, AV_OPT_TYPE_CONST, { .i64 = RC_CQ }, 0, 0, VE, .unit = "rc" },
++    { "qp", "the quantizer of every frame (bitrateMode quantizer; VP9, AV1 0-63, H.264, HEVC 0-51)", OFFSET(qp), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 255, VE },
++    { "scalability_mode", "scalabilityMode, such as L1T2", OFFSET(scalability_mode), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
++    { "browser_color", "Tell the browser the frames' colour properties (it may then convert the samples) instead of BT.601", OFFSET(browser_color), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VE },
++    { NULL }
++};
++static const AVOption audio_options[] = {
++    { "codec_string", "WebCodecs codec string", OFFSET(codec_string), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, AE },
++    { "rc", "bitrateMode", OFFSET(rc), AV_OPT_TYPE_INT, { .i64 = RC_AUTO }, RC_AUTO, RC_VBR, AE, .unit = "rc" },
++    { "auto", "the browser's default", 0, AV_OPT_TYPE_CONST, { .i64 = RC_AUTO }, 0, 0, AE, .unit = "rc" },
++    { "cbr", "constant", 0, AV_OPT_TYPE_CONST, { .i64 = RC_CBR }, 0, 0, AE, .unit = "rc" },
++    { "vbr", "variable", 0, AV_OPT_TYPE_CONST, { .i64 = RC_VBR }, 0, 0, AE, .unit = "rc" },
++    { "qp", "unused", OFFSET(qp), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, -1, AE },
++    { NULL }
++};
++
++/* FFmpeg's default bitrate (200 kb/s) and GOP (12) suit no browser's encoder: none and 250 instead. */
++static const FFCodecDefault video_defaults[] = {
++    { "b", "0" },
++    { "g", "250" },
++    { NULL },
++};
++static const FFCodecDefault audio_defaults[] = {
++    { "b", "0" },
++    { NULL },
++};
++
++#define DECLARE_ENCODER(short_name, full_name, codec_id, media, opts, defs, caps, formats)  \
++static const AVClass short_name##_webcodecs_enc_class = {                                \
++    .class_name = #short_name "_webcodecs",                                              \
++    .item_name  = av_default_item_name,                                                  \
++    .option     = opts,                                                                  \
++    .version    = LIBAVUTIL_VERSION_INT,                                                 \
++};                                                                                       \
++const FFCodec ff_##short_name##_webcodecs_encoder = {                                    \
++    .p.name         = #short_name "_webcodecs",                                          \
++    CODEC_LONG_NAME(full_name " (the browser's WebCodecs, in h5box)"),                   \
++    .p.type         = media,                                                             \
++    .p.id           = codec_id,                                                          \
++    .p.priv_class   = &short_name##_webcodecs_enc_class,                                 \
++    .priv_data_size = sizeof(WebCodecsEncContext),                                       \
++    .init           = webcodecs_encode_init,                                             \
++    FF_CODEC_RECEIVE_PACKET_CB(webcodecs_receive_packet),                                \
++    .flush          = webcodecs_encode_flush,                                            \
++    .close          = webcodecs_encode_close,                                            \
++    .defaults       = defs,                                                              \
++    .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_HYBRID | AV_CODEC_CAP_ENCODER_FLUSH | caps, \
++    .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,                                         \
++    formats,                                                                             \
++    .p.wrapper_name = "webcodecs",                                                       \
++};
++
++#define PIX_8 AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12, AV_PIX_FMT_BGR0, AV_PIX_FMT_RGB0, AV_PIX_FMT_BGRA, AV_PIX_FMT_RGBA
++#define VIDEO_ENCODER(n, f, id, ...) \
++    DECLARE_ENCODER(n, f, id, AVMEDIA_TYPE_VIDEO, video_options, video_defaults, 0, CODEC_PIXFMTS(__VA_ARGS__))
++#define AUDIO_ENCODER(n, f, id) \
++    DECLARE_ENCODER(n, f, id, AVMEDIA_TYPE_AUDIO, audio_options, audio_defaults, AV_CODEC_CAP_VARIABLE_FRAME_SIZE, \
++                    CODEC_SAMPLEFMTS(AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S16P, \
++                                     AV_SAMPLE_FMT_S32, AV_SAMPLE_FMT_S32P, AV_SAMPLE_FMT_U8, AV_SAMPLE_FMT_U8P))
++
++#if CONFIG_H264_WEBCODECS_ENCODER
++VIDEO_ENCODER(h264, "H.264", AV_CODEC_ID_H264, PIX_8)
++#endif
++#if CONFIG_HEVC_WEBCODECS_ENCODER
++VIDEO_ENCODER(hevc, "HEVC", AV_CODEC_ID_HEVC, PIX_8, AV_PIX_FMT_YUV420P10LE)
++#endif
++#if CONFIG_VP8_WEBCODECS_ENCODER
++VIDEO_ENCODER(vp8, "VP8", AV_CODEC_ID_VP8, PIX_8)
++#endif
++#if CONFIG_VP9_WEBCODECS_ENCODER
++VIDEO_ENCODER(vp9, "VP9", AV_CODEC_ID_VP9, PIX_8, AV_PIX_FMT_YUV420P10LE)
++#endif
++#if CONFIG_AV1_WEBCODECS_ENCODER
++VIDEO_ENCODER(av1, "AV1", AV_CODEC_ID_AV1, PIX_8, AV_PIX_FMT_YUV420P10LE)
++#endif
++#if CONFIG_AAC_WEBCODECS_ENCODER
++AUDIO_ENCODER(aac, "AAC", AV_CODEC_ID_AAC)
++#endif
++#if CONFIG_OPUS_WEBCODECS_ENCODER
++AUDIO_ENCODER(opus, "Opus", AV_CODEC_ID_OPUS)
++#endif

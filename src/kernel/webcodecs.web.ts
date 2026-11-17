@@ -91,18 +91,13 @@ function audioOutput(data: AudioData): HostOutput {
       duration: data.duration,
     },
     copyTo(mem, planes, format) {
+      const target = format ?? data.format;
+      if (target && target === data.format && !audioShared()) return copyRelaid(data, mem, planes, target);
       planes.forEach((p, planeIndex) => {
         const options: AudioDataCopyToOptions = { planeIndex };
         if (format) options.format = format as AudioSampleFormat;
         const dest = mem.subarray(p.addr, p.addr + p.size);
-        if (audioShared) {
-          try {
-            return data.copyTo(dest, options);
-          } catch (err) {
-            if (!(err instanceof TypeError)) throw err;
-            audioShared = false;
-          }
-        }
+        if (audioShared()) return data.copyTo(dest, options);
         const bytes = new Uint8Array(data.allocationSize(options));
         data.copyTo(bytes, options);
         dest.set(bytes);
@@ -112,6 +107,34 @@ function audioOutput(data: AudioData): HostOutput {
       data.close();
     },
   };
+}
+
+/**
+ * Audio copied out in its own format where copyTo() cannot do that: WebKit's
+ * takes the page down unless it converts (browser-quirks.mjs). So the samples
+ * come out in the other layout of the same sample type (interleaved for
+ * planar, planar for interleaved), a conversion it does, and are laid out
+ * again here (a few kilobytes at a time).
+ */
+function copyRelaid(data: AudioData, mem: Uint8Array, planes: Plane[], format: string): void {
+  const planar = format.endsWith('-planar');
+  const base = format.replace('-planar', '');
+  const size = SAMPLE_BYTES[base];
+  const channels = data.numberOfChannels;
+  const frames = data.numberOfFrames;
+  const all = new Uint8Array(frames * channels * size);
+  const one = new Uint8Array(frames * size);
+  if (planar) data.copyTo(all, { planeIndex: 0, format: base as AudioSampleFormat });
+  for (let c = 0; c < channels; c++) {
+    if (!planar) data.copyTo(one, { planeIndex: c, format: `${base}-planar` as AudioSampleFormat });
+    for (let f = 0, o = c * size; f < frames; f++, o += channels * size)
+      for (let b = 0; b < size; b++) {
+        if (planar) one[f * size + b] = all[o + b];
+        else all[o + b] = one[f * size + b];
+      }
+    if (planar) mem.set(one, planes[c].addr);
+  }
+  if (!planar) mem.set(all, planes[0].addr);
 }
 
 /**
@@ -155,6 +178,7 @@ const checkLayout = (): Promise<void> => (layoutChecked ??= (async (): Promise<v
 function frameSource(mem: Uint8Array, input: Extract<HostInput, { type: 'video' }>): [Uint8Array, PlaneLayout[] | undefined] {
   const shapes = framePlanes(input.format, input.codedWidth, input.codedHeight)!;
   const sizes = shapes.map((s) => s.bytes * s.rows);
+  const total = sizes.reduce((n, size) => n + size, 0);
   const start = input.planes[0].addr;
   let at = start;
   // Packed one after another (as a program's own buffer usually is): that range, no layout needed.
@@ -163,9 +187,10 @@ function frameSource(mem: Uint8Array, input: Extract<HostInput, { type: 'video' 
     at += sizes[i];
     return ok;
   });
-  if (packed) return [mem.subarray(start, at), undefined];
+  if (packed) return [mem.subarray(start, start + total), undefined];
   if (layoutWorks) return [mem, layoutOf(input.planes)];
-  const out = new Uint8Array(at - start);
+  // The size of all planes: `at` stopped at the first plane that was not in place.
+  const out = new Uint8Array(total);
   let o = 0;
   shapes.forEach((s, i) => {
     const p = input.planes[i];
@@ -177,22 +202,29 @@ function frameSource(mem: Uint8Array, input: Extract<HostInput, { type: 'video' 
 const SAMPLE_BYTES: Record<string, number> = { u8: 1, s16: 2, s32: 4, f32: 4 };
 
 /**
- * Whether AudioData takes shared memory, as the specification allows: WebKit
- * refuses it ("SharedArrayBuffer is not allowed", browser-quirks.mjs), and
- * then audio, a few kilobytes at a time, goes through a private copy.
+ * Whether AudioData takes shared memory, as the specification allows. WebKit
+ * refuses it in the constructor ("SharedArrayBuffer is not allowed",
+ * browser-quirks.mjs), and then audio (a few kilobytes at a time) goes through
+ * a private copy both ways. Asked once, of the constructor, which throws
+ * cleanly: WebKit's copyTo() without a conversion fails by taking the page
+ * down, and this answer stands for that too (copyRelaid()).
  */
-let audioShared = true;
-
-function sharedOrCopy<T>(make: (bytes: Uint8Array) => T, bytes: Uint8Array): T {
-  if (audioShared) {
+let audioSharedWorks: boolean | undefined;
+function audioShared(): boolean {
+  if (audioSharedWorks === undefined) {
     try {
-      return make(bytes);
-    } catch (err) {
-      if (!(err instanceof TypeError) || !(bytes.buffer instanceof SharedArrayBuffer)) throw err;
-      audioShared = false;
+      const data: Uint8Array = new Uint8Array(new SharedArrayBuffer(4));
+      new AudioData({ format: 'f32', sampleRate: 8000, numberOfFrames: 1, numberOfChannels: 1, timestamp: 0, data: data as BufferSource }).close();
+      audioSharedWorks = true;
+    } catch {
+      audioSharedWorks = false;
     }
   }
-  return make(bytes.buffer instanceof SharedArrayBuffer ? bytes.slice() : bytes);
+  return audioSharedWorks;
+}
+
+function sharedOrCopy<T>(make: (bytes: Uint8Array) => T, bytes: Uint8Array): T {
+  return make(bytes.buffer instanceof SharedArrayBuffer && !audioShared() ? bytes.slice() : bytes);
 }
 
 /** Audio for AudioData, whose planes follow one another: the program's own bytes when they already do. */
