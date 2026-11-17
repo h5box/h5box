@@ -145,7 +145,8 @@ class Connection {
             new RemoteError(
               'timeout',
               `The sandbox did not answer ${op} within ${limit} ms, so the call was cancelled; it may not have run, or may have run in part. ` +
-                'Check the state (the files it would change, what a command left behind) before trying it again.',
+                'Check the state (the files it would change, what a command left behind) before trying it again, ' +
+                'above all before redoing a step that must not run twice (appending to a file, a migration, anything sent elsewhere).',
             ),
           );
         }, limit);
@@ -191,7 +192,8 @@ class Connection {
       'disconnected',
       `The connection to the sandbox dropped while this call was under way (${code}${reason ? `: ${reason}` : ''}), so it may not have run, ` +
         'may have run in part (a command that was running was interrupted), or may have finished. Do not just repeat it: first check what it ' +
-        'did (whether the files it would write are there, what the command left behind). The sandbox is reconnecting; if it is back within ' +
+        'did (whether the files it would write are there, what the command left behind), above all before redoing a step that must not run ' +
+        'twice (appending to a file, a migration, anything sent elsewhere). The sandbox is reconnecting; if it is back within ' +
         `${Math.round(this.hub.graceMs / 1000)} s, its shell session (directory, variables), background jobs and files are as they were.`,
     );
     for (const p of [...this.pending.values()]) p.reject(err);

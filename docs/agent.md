@@ -7,6 +7,8 @@ agent 的模型循环跑在 box 外面（嵌入方的应用或后端），box �
 - **公共 API 的补充**（`h5box`、`h5box/node`）：`box.exec()`、进程的标准输入流、`box.kill()`/`box.terminate()`。
 - **agent 模块**（`h5box/agent`，即 `dist/agent.js`，源码在 `src/agent/`，只依赖公共 API）：跨调用保持状态的 shell 会话、后台进程、文件工具，以及对接 Claude、OpenAI 和通用函数工具的适配层。
 
+本文讲模型循环和 box 在同一个页面或同一个 Node 进程里的情形。模型循环在所有者的后端、box 在最终用户的浏览器里，或者要用 MCP 接入，见 [agent-remote.md](agent-remote.md)。
+
 ## 公共 API
 
 ### `box.exec(command, options)`
@@ -62,6 +64,18 @@ const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputC
 
 `kit.close()` 结束会话和所有后台进程。
 
+另有：
+
+- `kit.exec(command, options)`：同 `box.exec`。
+- `kit.notes()`：环境说明，见下文。
+- `kit.shell()`：取会话。会话被 `close()` 之后，下次使用时重开一个。
+
+`AgentToolkit` 继承基类 `Toolkit`。给模型的文本都在基类里，它只要求子类提供 `files`、`jobs`、`shell()`、`exec()` 和 `close()`。
+
+- 适配层（Claude、OpenAI、通用工具、MCP）接受任何 `Toolkit`。
+- 跨连接使用远程 box 的 `RemoteToolkit` 也是一个 `Toolkit`（[agent-remote.md](agent-remote.md)），同样的调用给出逐字相同的结果。
+- 工具出错时抛 `ToolError`。判断要用 `isToolError(err)`，`instanceof` 不行：`dist/agent.js` 与源码各有一份类，`isToolError` 两份都认。
+
 ### shell 会话（`ShellSession`）
 
 语义同 Claude 的 bash 工具：工作目录、环境变量、shell 变量、函数、别名和后台任务（`&`）都在调用之间保留。
@@ -115,6 +129,7 @@ await sh.close();
 | `insert` | 在第 N 行之后插入（0 为开头），行号越界时说明文件共几行 |
 | `list` | 列目录，可指定深度和是否含隐藏项 |
 | `info` | stat |
+| `remove` | 删除文件；`recursive` 时连同目录里的一切 |
 | `glob` | 按 glob 模式找文件（picomatch） |
 | `grep` | 用 JavaScript 正则搜内容，可加文件名 glob、忽略大小写、上下文行、只列文件 |
 
@@ -168,7 +183,11 @@ await sh.close();
 
 ### 给模型读的环境说明
 
-镜像可以带 `/etc/h5box/agent.md`，写给模型看的环境说明（有什么命令、网络情况等）。`readAgentNotes(box)` 读出它，文件不存在时返回空串；`withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
+镜像可以带 `/etc/h5box/agent.md`，写给模型看的环境说明（有什么命令、网络情况等）：
+
+- `readAgentNotes(box)` 读出它，文件不存在时返回空串。
+- `withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
+- 两者都可以传一个 `Toolkit` 代替 box，这时读的是它的 `notes()`：本地的读 `options.notesPath`，远程的由页面读。
 
 ## 接到 Claude
 
@@ -318,3 +337,4 @@ for (;;) {
 - `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务、文件工具、两家适配层和通用工具。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
+- 跨连接的工具与 MCP 的测试（`tests/unit/agent-remote.test.ts`、`tests/integration/agent-remote.test.ts`、`tests/e2e/steps/81-agent-remote.mjs`）列在 [agent-remote.md](agent-remote.md) 的“测试”一节。

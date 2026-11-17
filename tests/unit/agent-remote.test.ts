@@ -284,7 +284,7 @@ describe('calls', () => {
     ac2.abort();
     await assert.rejects(hung, { code: 'cancelled' });
     // A call with a deadline is cancelled when it passes.
-    await assert.rejects(kit.call('files.info', { path: '/z' }, { timeoutMs: 50 }), { code: 'timeout', message: /^The sandbox did not answer files\.info within 50 ms, so the call was cancelled; .*Check the state/ });
+    await assert.rejects(kit.call('files.info', { path: '/z' }, { timeoutMs: 50 }), { code: 'timeout', message: /^The sandbox did not answer files\.info within 50 ms, so the call was cancelled; .*Check the state.*must not run twice/ });
     void info.catch(() => {});
     await page.close();
   });
@@ -321,7 +321,7 @@ describe('connections', () => {
     assert.equal(told?.is_error, true);
     assert.match(
       told!.content,
-      /^Error: the outcome of this call is unknown\. The connection to the sandbox dropped while this call was under way \(1006: the network went away\).*Do not just repeat it: first check what it did.*if it is back within 60 s, its shell session \(directory, variables\), background jobs and files are as they were\.$/,
+      /^Error: the outcome of this call is unknown\. The connection to the sandbox dropped while this call was under way \(1006: the network went away\).*Do not just repeat it: first check what it did.*above all before redoing a step that must not run twice.*if it is back within 60 s, its shell session \(directory, variables\), background jobs and files are as they were\.$/,
     );
     assert.equal(kit.state, 'offline');
     // A call made while offline waits for the page.

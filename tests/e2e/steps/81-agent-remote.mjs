@@ -3,13 +3,15 @@
 // server started here (a ToolkitHub, as an agent's backend would run one);
 // the server runs commands in the box, writes and reads files back, and
 // cancels a command; then the page stops serving and the server is told the
-// box is gone. Needs BusyBox (the shell session needs bash or ash).
+// box is gone. Last, a box in a frame on another origin (boot({ frame })) is
+// served the same way: the connection, and the credential, stay in the
+// embedding page. Needs BusyBox (the shell session needs bash or ash).
 
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export default async function ({ page, step, assert, root, has }) {
+export default async function ({ page, step, assert, root, url, requested, has }) {
   if (!(await has('/bin/busybox'))) return;
   const src = (p) => import(pathToFileURL(path.join(root, p)).href);
   const { ToolkitHub, webSocketTransport, runTool } = await src('src/agent/index.ts');
@@ -69,6 +71,44 @@ export default async function ({ page, step, assert, root, has }) {
       assert.equal(kit.state, 'lost');
       assert.match(kit.lostReason, /the test is over/);
       await assert.rejects(kit.exec('true'), { code: 'box_lost' });
+    });
+    await step('agent remote: a box in a frame on another origin is served from the embedding page', async () => {
+      // As 55-frame opens it: the demo here, its box in frame.html on the localhost origin.
+      const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
+      const context = await page.context().browser().newContext();
+      const seen = requested.length;
+      try {
+        const framed = await context.newPage();
+        await framed.goto(`${url}?frame=${encodeURIComponent(frameUrl)}`);
+        await framed.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+        const before = origins.length;
+        const served = await framed.evaluate(
+          async ({ socketUrl, token }) => {
+            const agent = await import(new URL('dist/agent.js', location.href).href);
+            const kit = new agent.AgentToolkit(window.h5box, { cwd: '/tmp' });
+            const server = agent.serveToolkit(kit, () => agent.webSocketTransport(socketUrl), { credential: token, name: 'framed' });
+            await server.ready;
+            window.agentRemote = { kit, server };
+            return { frames: [...document.querySelectorAll('iframe')].map((f) => new URL(f.src, location.href).origin) };
+          },
+          { socketUrl, token },
+        );
+        assert.ok(served.frames.includes(new URL(frameUrl).origin), 'the box is in a frame on its own origin');
+        assert.equal(origins[before], new URL(url).origin, 'the connection comes from the embedding page');
+        const kit = await hub.toolkit('e2e', 'framed');
+        assert.deepEqual(await runTool(kit, 'bash', { command: 'mkdir -p /tmp/framed && cd /tmp/framed && echo inside the frame > f.txt && cat f.txt' }), { content: 'inside the frame', isError: false });
+        const data = randomBytes(1 << 20);
+        await kit.upload('/tmp/framed/data.bin', data);
+        assert.ok(Buffer.from(await kit.readBytes('/tmp/framed/data.bin')).equals(data));
+        await framed.evaluate(async () => {
+          await window.agentRemote.kit.close();
+          await window.agentRemote.server.close();
+        });
+      } finally {
+        await context.close();
+        // The runner checks one worker-script download per load of its own page: these are not.
+        for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
+      }
     });
   } finally {
     await page.evaluate(() => window.agentRemote?.server.close()).catch(() => {});

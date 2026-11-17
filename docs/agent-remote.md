@@ -79,6 +79,19 @@ await server.ready;                                          // 第一次被接�
 
 `webSocketTransport(url | socket)` 等 WebSocket 打开后返回 Transport。浏览器、Node ≥ 22、Deno、Bun 自带的 WebSocket 都能用，`ws` 包的也能用。要用别的通道（比如经 `MessagePort` 交给 Service Worker 转发），实现 `Transport` 的四个方法即可：`send`、`close`、`bufferedAmount`、`listen`。
 
+### box 在独立源的 frame 里
+
+`boot({ frame })` 把内核、进程和存储放进专用源上的 iframe，`serveToolkit` 照样能用（e2e 的 81-agent-remote 第三步覆盖）：
+
+- `serveToolkit`、`AgentToolkit` 和 `H5Box` 对象都在嵌入页面里。服务器的调用先到嵌入页面，再经 MessagePort 到 frame 里的内核，与页面自己调 API 是同一条路。
+- **WebSocket 由嵌入页面发起**，不是 frame：
+  - 服务器看到的 `Origin` 是嵌入页面的源，`--origin` 和 Guard 的列表里要写它。
+  - 嵌入页面若有 CSP，它的 `connect-src` 要允许后端的地址。
+  - frame 的 CSP 只约束 box 里程序的出网，与这条连接无关，也不因它放宽。
+- **凭据只在嵌入页面里。** frame 和 box 里的程序都拿不到它，与 frame 模式下中继令牌留在嵌入方的做法一致。
+- **`allow`（分组、路径）由嵌入页面设定。** frame 改不了它。
+- 没有发现额外的限制。Firefox、WebKit 下这一步留给三浏览器回归。
+
 ## 服务器一侧
 
 ```ts
@@ -150,7 +163,7 @@ const { results } = await runClaudeTools(kit, response.content);
 
 **给模型的说明。** 适配器（Claude、OpenAI、通用工具、MCP）把三种连接上的失败写成工具的错误结果，不静默重发：
 
-- `disconnected`、`timeout`：告诉模型这条调用的结局未知：可能没执行、执行了一部分（正在跑的命令被打断了）或已经完成。不要直接重试，先检查状态（要写的文件在不在、命令留下了什么）。
+- `disconnected`、`timeout`：告诉模型这条调用的结局未知：可能没执行、执行了一部分（正在跑的命令被打断了）或已经完成。不要直接重试，先检查状态（要写的文件在不在、命令留下了什么）；不能执行两次的步骤（往文件末尾追加、数据库迁移、发到别处的请求），尤其要核对之后再重做。
   - 断线时还会说明：box 正在重连，在 `graceMs` 内回来的话，shell 会话（目录、变量）、后台进程和文件都还在。
 - `box_lost`：告诉模型环境已经重置，原来的文件、进程和 shell 状态都没了，任务需要的东西要重新准备。
 
@@ -163,7 +176,7 @@ const { results } = await runClaudeTools(kit, response.content);
 - 每个 box 有一个随机的 `instance`，同一次 `serveToolkit` 里不变，页面刷新后就是另一个。
 - **连接断了**：
   - 页面中止这条连接上正在跑的调用：命令被中断，文件传输停止。
-  - 服务器对这些调用报 `disconnected`。
+  - 服务器对这些调用报 `disconnected`。经适配器（含 MCP）交给模型的结果，写明这条调用结局未知、box 回来后会话与文件都还在，并要求核对状态再重做，尤其是不能执行两次的步骤（文字见上面的“给模型的说明”）。
   - box 进入 `offline`，之后发出的调用排队等它回来，最多 `graceMs`。
 - **页面重连，instance 相同**：box 回到 `online`，排队的调用接着发。shell 会话（目录、变量）、后台进程、文件都还在。
 - **同一个名字来了另一个 instance**（页面刷新了，或又调了一次 `serveToolkit`）：
@@ -537,7 +550,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - 允许的目录之下不许经过符号链接。
   - glob 从模式的固定部分起找，这部分也必须在允许的目录里；结果再过滤一遍。
   - **只要开着 `exec`、`shell` 或 `jobs`，路径限制就不构成边界**：命令能读写 box 里的一切。只想让 agent 看和改某几个目录时，把这三组关掉。
-- **沙箱的边界仍然是 box。** 命令碰不到页面、页面的源和用户的其他数据。出网与否由 `boot({ network })` 决定。要把 box 和嵌入页面也隔开，用 `boot({ frame })`。
+- **沙箱的边界仍然是 box。** 命令碰不到页面、页面的源和用户的其他数据。出网与否由 `boot({ network })` 决定。要把 box 和嵌入页面也隔开，用 `boot({ frame })`：连接和凭据都留在嵌入页面，box 里的程序拿不到（见“box 在独立源的 frame 里”）。
 - **服务器不能让页面去连别的地方。** 协议里没有这样的操作。页面的资源也有上限：同时最多 `maxCalls` 个调用，消息和流受 limits 约束，事件暂存有上限。
 
 ## 限制
@@ -560,4 +573,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - MCP：SDK 自带的客户端在进程内列出并调用工具、读资源和提示、取消。
   - 边车（`examples/agent-remote/sidecar.ts`）：两个用户的三个 box 经同一个边车服务，Streamable HTTP 上的 MCP 请求按 `/mcp/<身份>/<box>` 各到各的 box，可以同时进行；只读的 box 只列出读和搜索的工具；没有页面时告诉模型；没带密钥回 401；令牌只能用一次，过期的、签名不对的都被拒绝；不在列表里的 Origin 回 403。
   - 断线时模型看到“结局未知”，box 丢了时看到“环境已重置”（单元测试里也有）。
-- `tests/e2e/steps/81-agent-remote.mjs`（Chromium）：页面用 `dist/agent.js` 连到测试起的 WebSocket 服务器；服务器在 box 里执行命令、上传并读回文件、取消命令；页面停掉之后，服务器得知 box 不在了。
+- `tests/e2e/steps/81-agent-remote.mjs`（Chromium）：
+  - 页面用 `dist/agent.js` 连到测试起的 WebSocket 服务器；服务器在 box 里执行命令、上传并读回文件、取消命令。
+  - 页面停掉之后，服务器得知 box 不在了。
+  - frame 模式的 box 由嵌入页面提供：连接来自嵌入页面的源，命令和文件往返照常。
