@@ -199,7 +199,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly ttys: Tty[] = [];
   readonly handlers: SyscallHandler[] = [];
   /** Linear memories of finished images, reused by the next spawn, exec or fork. */
-  readonly memoryPool: MemoryPool;
+  readonly memoryPool = new MemoryPool();
 
   /** Root filesystem context used for host-initiated operations. */
   readonly hostCtx: FsContext;
@@ -242,7 +242,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   constructor(opts: KernelOptions) {
     this.platform = logToKernel(opts.platform, this.klog);
-    this.memoryPool = new MemoryPool({ newMemory: this.platform.newMemory });
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
     this.poolTarget = Math.max(0, opts.workerPool ?? 2);

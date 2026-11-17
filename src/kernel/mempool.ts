@@ -15,12 +15,9 @@
 // page instead (2 GiB, the default of every program: 23 at a time). When it
 // refuses one, a smaller maximum still fits: the program's own declared
 // maximum is only an upper bound for the memory it imports.
-//
-// New memories may be made away from the kernel's thread (Platform.newMemory).
 
 import { WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
-import type { Platform } from './platform.ts';
 
 /** At most this many memories wait for reuse... */
 const POOL_COUNT = 8;
@@ -50,13 +47,11 @@ export class MemoryPool {
   private readonly asked = new WeakMap<WebAssembly.Memory, number>();
   private bytes = 0;
   private readonly retryMs: number;
-  private readonly newMemory: NonNullable<Platform['newMemory']>;
   /** Counters for tests and diagnostics: `smaller` counts memories made with less than the maximum asked for. */
   readonly stats = { created: 0, reused: 0, pooled: 0, unsafe: 0, smaller: 0 };
 
-  constructor(opts: { retryMs?: number; newMemory?: Platform['newMemory'] } = {}) {
+  constructor(opts: { retryMs?: number } = {}) {
     this.retryMs = opts.retryMs ?? RETRY_MS;
-    this.newMemory = opts.newMemory ?? newMemoryHere;
   }
 
   /**
@@ -68,7 +63,7 @@ export class MemoryPool {
   async acquire(pages: number, maxPages: number, exact: boolean): Promise<Pooled> {
     const deadline = performance.now() + this.retryMs;
     for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
-      const got = this.take(pages, maxPages, exact) ?? (await this.create(pages, maxPages));
+      const got = this.take(pages, maxPages, exact) ?? this.create(pages, maxPages);
       if (got) return got;
       // Out of memories for now: the garbage collector frees those of
       // exited processes sooner or later, and exits may refill the pool.
@@ -80,19 +75,20 @@ export class MemoryPool {
   }
 
   /** A new memory with the maximum asked for, or the largest smaller one the page has room for. */
-  private async create(pages: number, maxPages: number): Promise<Pooled | null> {
+  private create(pages: number, maxPages: number): Pooled | null {
     const floor = Math.min(maxPages, Math.max(pages, MIN_FALLBACK_MAX_PAGES));
     for (let max = maxPages; ; max = Math.max(floor, max >> 1)) {
-      const memory = await this.newMemory(pages, max);
-      if (memory) {
+      try {
+        const memory = new WebAssembly.Memory({ initial: pages, maximum: max, shared: true });
         this.stats.created++;
         if (max < maxPages) {
           this.stats.smaller++;
           this.asked.set(memory, maxPages);
         }
         return { memory, maxPages: max };
+      } catch {
+        if (max === floor) return null;
       }
-      if (max === floor) return null;
     }
   }
 
@@ -165,14 +161,5 @@ export class MemoryPool {
     const [entry] = this.pool.splice(index, 1);
     this.bytes -= entry.memory.buffer.byteLength;
     return entry.memory;
-  }
-}
-
-/** Platform.newMemory on the kernel's own thread, for hosts that do not say otherwise. */
-export async function newMemoryHere(initial: number, maximum: number): Promise<WebAssembly.Memory | null> {
-  try {
-    return new WebAssembly.Memory({ initial, maximum, shared: true });
-  } catch {
-    return null;
   }
 }
