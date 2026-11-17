@@ -216,6 +216,17 @@ function defaultAction(sig: number): DefaultAction {
   }
 }
 
+/**
+ * The signal a trap is, by the engine's message: an illegal instruction for
+ * unreachable code and integer division (V8 "unreachable", "divide by zero",
+ * "remainder by zero"; SpiderMonkey "unreachable executed", "integer divide by
+ * zero"; JavaScriptCore "Unreachable code should not be executed", "Division
+ * by zero"), a segmentation fault for anything else.
+ */
+export function trapSignal(message: string): number {
+  return /unreachable|divi(?:de|sion)|remainder|integer overflow/i.test(message) ? A.SIG.ILL : A.SIG.SEGV;
+}
+
 export class Kernel implements FsHost, TtyHost, NetHost {
   readonly platform: Platform;
   hostname: string;
@@ -841,7 +852,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private onWorkerFault(task: Task, message: string, stack?: string): void {
     if (task.exited) return;
     const proc = task.proc;
-    const sig = /unreachable|divide|integer overflow/.test(message) ? A.SIG.ILL : A.SIG.SEGV;
+    const sig = trapSignal(message);
     const tty = proc.ctty;
     const text = `${proc.comm || 'process'}[${proc.pid}]: fatal: ${message}\n`;
     if (tty) tty.write(null, new TextEncoder().encode(text));
