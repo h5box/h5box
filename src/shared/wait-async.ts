@@ -13,7 +13,7 @@ export type WaitAsyncResult = { async: false; value: string } | { async: true; v
 export type WaitAsync = (view: Int32Array, index: number, value: number) => WaitAsyncResult;
 
 /** A worker's script as a blob: URL. A frame's policy allows workers from no other (src/frame). */
-const scriptUrl = (code: string): string => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+export const scriptUrl = (code: string): string => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
 
 /** How long each of the probe's 1 ms waits may take to end. */
 const SETTLE_MS = 25;

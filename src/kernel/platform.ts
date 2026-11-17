@@ -34,6 +34,14 @@ export interface Platform {
   /** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
   webcodecs?: CodecHost;
   /**
+   * Makes a shared memory for a program image (mempool.ts), or null if the
+   * host refuses one that large; by default the kernel makes it itself. A
+   * browser makes it on a thread of its own: WebKit may first collect garbage
+   * there, synchronously, and that can wait for good on the heap of a process
+   * thread, which waits for the kernel (docs/architecture.md, 缺口 2).
+   */
+  newMemory?(initial: number, maximum: number): Promise<WebAssembly.Memory | null>;
+  /**
    * Opens storage outside the kernel to mount (fs/extfs.ts): `opfs`, a
    * directory of the origin private file system in a browser; `host`, a
    * directory of the host under Node.

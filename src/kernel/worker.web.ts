@@ -10,9 +10,10 @@
 // events to the embedder.
 
 import { serializeError, type BootMessage, type CallMessage, type FromKernelWorker, type ToKernelWorker } from '../api/link.ts';
-import { nativeWaitAsyncWorks, reliableWaitAsync } from '../shared/wait-async.ts';
+import { nativeWaitAsyncWorks, reliableWaitAsync, scriptUrl } from '../shared/wait-async.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { Kernel } from './kernel.ts';
+import { newMemoryHere } from './mempool.ts';
 import { WispBackend } from './net/wisp.ts';
 import { opfsDriver } from './opfs.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
@@ -71,6 +72,79 @@ class WebProcessWorker implements WorkerLike {
  */
 const IDLE_SPIN_MS = 0.5;
 
+const MEMORY_MAKER = `onmessage = (e) => {
+  const [id, initial, maximum] = e.data;
+  let memory = null;
+  try { memory = new WebAssembly.Memory({ initial, maximum, shared: true }); } catch {}
+  postMessage([id, memory]);
+};`;
+
+/** How long the memory worker waits for the next request before a fresh one takes its place (memoryMaker). */
+const MEMORY_MAKER_IDLE_MS = 1000;
+
+/**
+ * Platform.newMemory: the memories of program images are made in a worker that does nothing else. Once 8 of
+ * WebKit's fast memories are in use (26.6), `new WebAssembly.Memory` first collects garbage, synchronously, on the
+ * calling thread. If a collection of that thread's heap was already under way, this waits for the page's marking
+ * threads, and a process thread that blocks in the middle of a collection of its own heap holds them all. Made by
+ * the kernel, that thread would wait for the kernel and the kernel for it, for good (docs/architecture.md, 缺口 2).
+ * This worker's heap is tiny and only a new image waits for it; the kernel goes on answering calls meanwhile.
+ *
+ * The worker's heap keeps a wrapper of each memory it made, and so the memory itself, until that heap is next
+ * collected, which it hardly needs to be (Firefox kept up to 92 memories of ended processes so). So once it has
+ * made memories and gone idle, it is ended, letting go of them all, and a fresh one takes its place.
+ */
+function memoryMaker(): Platform['newMemory'] {
+  type Made = WebAssembly.Memory | null;
+  const url = scriptUrl(MEMORY_MAKER);
+  const pending = new Map<number, { resolve: (memory: Made | Promise<Made>) => void; args: [number, number] }>();
+  let next = 0;
+  let failed = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const start = (): Worker => {
+    const worker = new Worker(url, { name: 'h5box-memory' });
+    worker.onmessage = (ev: MessageEvent) => {
+      const [id, memory] = ev.data as [number, Made];
+      const request = pending.get(id);
+      pending.delete(id);
+      // Refused: the kernel tries itself. Out of room, an engine collects garbage on the thread that asks, and only
+      // a collection of the kernel's own heap lets go of the memories of ended processes that the kernel held.
+      request?.resolve(memory ?? newMemoryHere(...request.args));
+      if (pending.size === 0) idle = setTimeout(replace, MEMORY_MAKER_IDLE_MS);
+    };
+    // If the worker cannot start, the kernel makes memories itself.
+    worker.onerror = (ev: ErrorEvent) => {
+      ev.preventDefault();
+      failed = true;
+      for (const { resolve, args } of pending.values()) resolve(newMemoryHere(...args));
+      pending.clear();
+    };
+    return worker;
+  };
+  let worker: Worker;
+  try {
+    worker = start();
+  } catch {
+    return undefined;
+  }
+  const replace = (): void => {
+    worker.terminate();
+    try {
+      worker = start();
+    } catch {
+      failed = true;
+    }
+  };
+  return (initial, maximum) => {
+    if (failed) return newMemoryHere(initial, maximum);
+    clearTimeout(idle);
+    return new Promise((resolve) => {
+      pending.set(next, { resolve, args: [initial, maximum] });
+      worker.postMessage([next++, initial, maximum]);
+    });
+  };
+}
+
 /**
  * `native`: whether the host's own waitAsync works (nativeWaitAsyncWorks):
  * known a few milliseconds from now, or after a few probes (in WebKit, never);
@@ -99,6 +173,7 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
     idleSpinMs: IDLE_SPIN_MS,
     openStorage: (kind, location, readOnly) =>
       kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
+    newMemory: memoryMaker(),
   };
 }
 
