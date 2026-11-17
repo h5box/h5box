@@ -107,7 +107,9 @@ class FakeFile implements FileHandleLike {
     return {
       write: async ({ position, data }) => {
         allowed(this.o, 'readwrite');
-        const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+        // A view's whole buffer, its offset and length ignored: what WebKit's stream does, the strictest of the three
+        // browsers (shared/dir-access.ts hands over views of all of their buffers).
+        const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data.buffer as ArrayBuffer);
         for (let off = 0; off < bytes.byteLength; ) off += fs.writeSync(fd, bytes, off, bytes.byteLength - off, position + off);
       },
       truncate: async (size) => fs.ftruncateSync(fd, size),

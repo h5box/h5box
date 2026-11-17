@@ -143,6 +143,15 @@ function checkPath(path: unknown): string[] {
   return path;
 }
 
+/**
+ * `data` as a view of all of its buffer. WebKit's FileSystemWritableFileStream.write() writes a view's
+ * whole ArrayBuffer, its byteOffset and byteLength ignored (a subarray(0, 21) of 28 bytes writes 28);
+ * the box's writes are such views (localdir.ts, Extents.list()).
+ */
+function wholeView(data: Uint8Array): Uint8Array {
+  return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
+}
+
 /** FileSystemObserver (Chromium), where there is one. */
 interface ObserverRecord {
   type: string;
@@ -318,7 +327,7 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
         return h.createWritable({ keepExistingData: keep });
       });
       return {
-        write: guard((pos: number, data: Uint8Array) => w.write({ type: 'write', position: pos, data })),
+        write: guard((pos: number, data: Uint8Array) => w.write({ type: 'write', position: pos, data: wholeView(data) })),
         truncate: guard((size: number) => w.truncate(size)),
         close: guard(() => w.close()),
         abort: guard(() => w.abort()),

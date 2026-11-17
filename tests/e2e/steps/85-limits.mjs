@@ -80,6 +80,19 @@ export default async function ({ page, step, assert, has, requested }) {
       report('limits.c', r);
     });
 
+    // Before the step that maps memory up to the box's limit: in WebKit the page is short of memory for a while after
+    // it (the kernel's DecompressionStream then fails with "Out of memory" loading python3 from the image).
+    if ((await has('/usr/bin/python3')) && busybox) {
+      await step('limits: Python allocating until it cannot gets MemoryError', async () => {
+        const r = await timed(`
+          return await box.exec(['python3', '-c', 'a = []\\nwhile True: a.append(bytearray(1 << 20))'], { limits: { memoryBytes: 128 * 1024 * 1024 } });`);
+        assert.equal(r.result.exitCode, 1);
+        assert.match(r.result.stderr, /MemoryError/);
+        assert.equal(r.result.limitsHit[0]?.kind, 'memory');
+        report('python MemoryError', r);
+      });
+    }
+
     await step('limits: memory past the box limit fails with ENOMEM, fork too', async () => {
       const r = await timed(`return await box.exec(['/opt/tests/limits', 'maps']);`);
       const m = /^mapped (\d+) MiB, then fork ENOMEM\n$/.exec(r.result.stdout);
@@ -142,17 +155,6 @@ export default async function ({ page, step, assert, has, requested }) {
         assert.equal(r.result.left, 0);
         assert.ok(r.slowestKernel < 1000, `kernel call took ${r.slowestKernel} ms`);
         report(`fork bomb: at most ${r.result.most} tasks, terminate ${r.result.cleared} ms`, r);
-      });
-    }
-
-    if ((await has('/usr/bin/python3')) && busybox) {
-      await step('limits: Python allocating until it cannot gets MemoryError', async () => {
-        const r = await timed(`
-          return await box.exec(['python3', '-c', 'a = []\\nwhile True: a.append(bytearray(1 << 20))'], { limits: { memoryBytes: 128 * 1024 * 1024 } });`);
-        assert.equal(r.result.exitCode, 1);
-        assert.match(r.result.stderr, /MemoryError/);
-        assert.equal(r.result.limitsHit[0]?.kind, 'memory');
-        report('python MemoryError', r);
       });
     }
   } finally {
