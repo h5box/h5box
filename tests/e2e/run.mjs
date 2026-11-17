@@ -54,7 +54,9 @@ console.log(`${browserName} ${browser.version()}`);
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const consoleErrors = [];
 page.on('console', (msg) => {
-  if (msg.type() === 'error') consoleErrors.push(msg.text());
+  // A resource that failed to load: the message has no address, its location does.
+  const where = /^Failed to load resource/.test(msg.text()) && msg.location().url;
+  if (msg.type() === 'error') consoleErrors.push(where ? `${msg.text()} [${where}]` : msg.text());
   if (process.env.VERBOSE) console.log(`[browser ${msg.type()}] ${msg.text()}`);
 });
 page.on('pageerror', (err) => consoleErrors.push(String(err)));

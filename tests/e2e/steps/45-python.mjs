@@ -90,6 +90,13 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     assert.equal(start.code, 0, start.out);
     try {
       await page.waitForSelector(`#portals a[data-port="${PORT}"]`, { timeout: 10000 });
+      // The demo's preview asks the new server for its listing as well: that request is over before the server is
+      // killed, or it ends as a 502 in the console (the server starts a thread for each request, and its first ones
+      // are slow to start).
+      await page.waitForFunction(() => {
+        const doc = document.getElementById('preview').contentDocument;
+        return doc?.readyState === 'complete' && /^Directory listing/.test(doc.title);
+      });
       const r = await page.evaluate(async (port) => {
         const get = async (p) => {
           const res = await fetch(window.h5box.portalUrl(port) + p);

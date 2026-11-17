@@ -493,7 +493,8 @@ export const PY_CASES: PyCase[] = [
           print("KeyboardInterrupt")
       EOF
       # A non-interactive shell starts background commands with SIGINT ignored,
-      # and Python then leaves it ignored: these put its handler back.
+      # and Python then leaves it ignored: these put its handler back. The file
+      # is there a moment before Python is asleep or reading: the signal waits.
       cat > ready.py <<'EOF'
       import signal
       signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -505,7 +506,7 @@ export const PY_CASES: PyCase[] = [
           time.sleep(10)
       except KeyboardInterrupt:
           print("interrupted sleep")' &
-      until [ -e ready ]; do sleep 0.1; done
+      until [ -e ready ]; do sleep 0.1; done; sleep 0.2
       kill -INT $!
       wait $!
       rm -f ready fifo
@@ -516,13 +517,13 @@ export const PY_CASES: PyCase[] = [
       except KeyboardInterrupt:
           print("interrupted input")' < fifo &
       exec 3> fifo
-      until [ -e ready ]; do sleep 0.1; done
+      until [ -e ready ]; do sleep 0.1; done; sleep 0.2
       kill -INT $!
       wait $!
       exec 3>&-
       rm -f ready
       python3 -c 'import time, ready; time.sleep(10)' 2>err.txt &
-      until [ -e ready ]; do sleep 0.1; done
+      until [ -e ready ]; do sleep 0.1; done; sleep 0.2
       kill -INT $!
       wait $! || echo "status=$?"
       tail -1 err.txt
