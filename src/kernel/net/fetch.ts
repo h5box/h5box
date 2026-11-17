@@ -12,7 +12,7 @@
 // HTTP request line is HTTP itself. Either way HttpBridge reads the requests,
 // makes each one with fetch() (whole body first: browsers cannot stream a
 // request body over HTTP/1.1), and writes the response back as HTTP/1.1,
-// chunked again (the browser has decoded it). A WebSocket handshake opens a
+// framed again (the browser has decoded it): chunked, or up to the close. A WebSocket handshake opens a
 // WebSocket and relays messages as frames. Anything else is reset.
 //
 // The browser applies CORS: a server that does not allow cross-origin
@@ -851,7 +851,9 @@ class HttpBridge implements NetConnection {
       }
     }
     const body2 = hasBody(head.method, res.status);
-    const framing = !body2 ? 'none' : head.minor === 1 ? 'chunked' : 'close';
+    // A connection that closes after this response ends the body by closing (HTTP/1.0, Connection: close):
+    // valid HTTP/1.1, and minimal clients that never read chunks understand it.
+    const framing = !body2 ? 'none' : head.minor === 1 && head.keepAlive ? 'chunked' : 'close';
     const keep = head.keepAlive && framing !== 'close';
     await this.out.send(responseHead(res.status, res.statusText, responseHeaders(res.headers), framing, keep));
     if (!body2 || !res.body) {

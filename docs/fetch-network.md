@@ -19,7 +19,7 @@ box 里的程序照常开 TCP 连接、写字节；内核从字节流里认出 H
 ```
 
 - **分流**（`src/kernel/net/fetch.ts`）：连接建立时内核还不知道协议，等程序发出第一批字节：TLS 记录（0x16）→ TLS 终结；HTTP 请求行 → `HttpBridge`；别的（SSH、数据库协议……）→ 重置连接（`ECONNRESET`）。先等服务器开口的协议（SMTP、MySQL）在没有网关时只能等到程序自己超时。
-- **HTTP/1.1**（`fetch-http.ts`）：keep-alive 与流水线、`Content-Length` 与分块的请求体、`Expect: 100-continue` 由内核当场回答、HTTP/1.0 客户端用关闭定界；请求体整体缓冲（浏览器不能在 HTTP/1.1 上流式上传，至多 128 MiB，超过回 413）；响应一律重新分块（浏览器已解开 `Content-Encoding`，长度变了）。
+- **HTTP/1.1**（`fetch-http.ts`）：keep-alive 与流水线、`Content-Length` 与分块的请求体、`Expect: 100-continue` 由内核当场回答、HTTP/1.0 客户端用关闭定界；请求体整体缓冲（浏览器不能在 HTTP/1.1 上流式上传，至多 128 MiB，超过回 413）；响应重新分帧（浏览器已解开 `Content-Encoding`，长度变了）：保持连接的分块，之后要关闭的（`Connection: close`、HTTP/1.0）以关闭定界——极简的客户端（toolbox 的 `curl`）不解分块。
 - **重定向**：`fetch()` 照 `redirect: 'follow'` 跟随。浏览器跟随过的 GET/HEAD，内核回一个指向最终地址的 302，由程序自己再请求一次——git 的智能 HTTP、pip 的相对链接都依赖程序知道最终地址；`curl` 不加 `-L` 看到的也是一个重定向。真实的状态码（301/307…）浏览器不给，一律 302。别的方法直接给最终的响应。
 - **WebSocket**：握手请求（`Upgrade: websocket`）由内核开一个 `new WebSocket(ws(s)://…)`，打开后回 101（`Sec-WebSocket-Accept` 由内核算），之后在帧和消息之间转换：程序的帧（带掩码、可分片）拼成消息交给浏览器，浏览器的消息写成帧；ping 由内核回 pong；关闭双向传递（浏览器只许 1000 与 3000–4999，其余换成 1000）。帧的编码与 Portal 的 WebSocket 客户端共用 `src/shared/wsframe.ts`。
 - **混合内容**：安全上下文（https 页面）不能请求明文 http，内核把 80 端口的 `http://` 升级为 `https://`（本机回环除外）；别的端口的明文 HTTP 在 https 页面上会失败。
@@ -167,7 +167,7 @@ Wisp 路径上 box 自己与真实服务器做 TLS，内核只见密文，所以
 
 - 单元 `tests/unit/fetchnet.test.ts`：请求解析（长度与分块的请求体、流水线、keep-alive、升级、各种不合规）、响应与分块、规则表（npm、git 的真实头）、预检判断、主机匹配、代理 URL、注入；证书（Node 的 `X509Certificate` 验证签名、主机名、IP）；WebSocket 帧；用假 socket 驱动整个桥：改写后交给 `fetch()` 的请求、重新分块、100-continue、HTTP/1.0、403 的说明、合成的重定向、白名单、代理的回退与记忆、注入主机不走代理、按窗口交付、WebSocket 转接；路由；frame 的 CSP 来源。
 - 集成 `tests/integration/fetchnet.test.ts`（Node 宿主，演示镜像，`cors-fetch.ts` 是照浏览器规则拦截的假 `fetch()`：去禁用头、发预检并检查、每一跳查 `Access-Control-Allow-Origin`、只露安全的响应头）：curl（HTTP、HTTPS、POST、3 MB 带 100-continue、gzip、重定向、4 MiB 校验）、BusyBox wget、Python 的 urllib、pip 从两台主机的索引安装、git 经跨域代理克隆（服务器是另一个 box 里的 BusyBox httpd 加 git http-backend）、box 里 Node 的 `fetch`/`https.get`/`WebSocket`（对端是 `ws` 包）、npm 从只允许跨域不支持预检的 registry 安装（断言没有预检）；每样都有被拒的情形。注入与白名单另起一个 box：请求进行中扫描进程内存、文件与环境，明文 HTTP 不注入，重定向不跟随，名单外的主机在连接时与重定向后被拒。
-- 浏览器 `tests/e2e/steps/44-fetch-net.mjs`（Chromium）：演示页默认打开 fetch 网络；curl 经 HTTP 与 HTTPS（本地 HTTPS 服务器，新的浏览器上下文忽略证书错误；box 一侧的 TLS 是真的）、POST 与自定义头（预检）、浏览器跟随的重定向、不带跨域头的服务器得到 403、curl 的 ws/wss 与 box 里 Node 的 WebSocket。
+- 浏览器 `tests/e2e/steps/44-fetch-net.mjs`（Chromium）：演示页默认打开 fetch 网络；curl 经 HTTP 与 HTTPS（本地 HTTPS 服务器，新的浏览器上下文忽略证书错误；box 一侧的 TLS 是真的）、POST 与自定义头（预检）、浏览器跟随的重定向、不带跨域头的服务器得到 403、curl 的 ws/wss 与 box 里 Node 的 WebSocket；页面一侧注入（服务器收到密钥，box 的文件与环境里没有）、页面的 `handler`、白名单拒绝名单外的名字；frame 模式（另一个源上的 frame，CSP 放行后内核经 HTTP 与 HTTPS 到达服务器）。不带 `demo/apps` 时只用 toolbox 的 `curl` 测明文 HTTP 与 403。
 
 ## 限制
 
