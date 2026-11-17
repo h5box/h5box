@@ -15,9 +15,11 @@
 // When a process dies the kernel swaps STATE to DEAD. A thread re-enters
 // user code only by moving STATE from RESPONSE (end of a call) or WAITING
 // (end of a local wait) back to IDLE; if that compare-and-swap fails the
-// thread parks forever instead. The value DEAD replaced therefore tells the
-// kernel whether the thread could still run user code: only IDLE means it
-// might. That is what makes the memory of a dead process safe to reuse.
+// thread parks instead. The value DEAD replaced therefore tells the kernel
+// whether the thread could still run user code: only IDLE means it might.
+// That is what makes the memory of a dead process safe to reuse, and its
+// worker: the kernel then swaps DEAD for RELEASED, and the parked thread
+// unwinds to its worker's event loop (ThreadReleased) to take another image.
 
 import { Decoder, Encoder, type KValue } from './codec.ts';
 
@@ -42,6 +44,15 @@ export const ST_RESPONSE = 2;
 export const ST_WAITING = 3;
 /** The thread's process is gone: it must never run user code again. */
 export const ST_DEAD = 4;
+/** DEAD, and its worker is to serve another thread: a parked thread unwinds (ThreadReleased). */
+export const ST_RELEASED = 5;
+
+/**
+ * Thrown on a thread of a dead process whose worker the kernel reuses: it
+ * unwinds the stack to the worker's event loop without running any of the
+ * program's code (none of it catches what JavaScript throws).
+ */
+export class ThreadReleased {}
 
 export const DEFAULT_CHANNEL_BYTES = 1 << 20;
 /** Largest single read/write payload that is guaranteed to fit. */
@@ -200,9 +211,13 @@ export class SyscallClient {
     if (Atomics.compareExchange(this.hdr, CH_STATE, from, to) !== from) this.park();
   }
 
-  /** The process is dead: block until the worker is terminated. */
+  /** The process is dead: block until the worker is terminated, or unwind when it is released. */
   private park(): never {
-    for (;;) Atomics.wait(this.hdr, CH_STATE, Atomics.load(this.hdr, CH_STATE));
+    for (;;) {
+      const state = Atomics.load(this.hdr, CH_STATE);
+      if (state === ST_RELEASED) throw new ThreadReleased();
+      Atomics.wait(this.hdr, CH_STATE, state);
+    }
   }
 
   call(nr: number, ...args: KValue[]): KValue {
@@ -220,10 +235,11 @@ export class SyscallClient {
     let state = ST_REQUEST;
     for (let i = 0; i < SPIN_ITERATIONS; i++) {
       state = Atomics.load(hdr, CH_STATE);
-      if (state === ST_RESPONSE) break;
+      // Answered, or the process is gone (DEAD, RELEASED: see below).
+      if (state !== ST_REQUEST) break;
     }
     while (state !== ST_RESPONSE) {
-      if (state === ST_DEAD) this.park();
+      if (state !== ST_REQUEST) this.park();
       Atomics.wait(hdr, CH_STATE, ST_REQUEST);
       state = Atomics.load(hdr, CH_STATE);
     }
@@ -285,5 +301,17 @@ export class SyscallServer {
    */
   kill(): boolean {
     return Atomics.exchange(this.hdr, CH_STATE, ST_DEAD) !== ST_IDLE;
+  }
+
+  /**
+   * After kill() said true: has the thread unwind to its worker's event loop,
+   * wherever it waits (for the answer to a call, or in a futex wait or a
+   * sleep: those see a signal, end, and park on their way back).
+   */
+  release(): void {
+    Atomics.store(this.hdr, CH_STATE, ST_RELEASED);
+    Atomics.notify(this.hdr, CH_STATE);
+    Atomics.store(this.hdr, CH_SIGNAL, 1);
+    Atomics.notify(this.hdr, CH_SIGNAL);
   }
 }

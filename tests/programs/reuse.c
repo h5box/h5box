@@ -3,7 +3,8 @@
 //   reuse dirty   marks its static data, the deep end of its stack and every
 //                 byte above its heap (after growing the memory), then exits
 //   reuse check   verifies that it sees none of that: its memory reads as a
-//                 fresh one would (prints the memory size it was given)
+//                 fresh one would, and no 64 bytes of it anywhere are marked
+//                 (prints the memory size it was given)
 //   reuse fork    a forked child sees exactly its parent's memory: same size,
 //                 same contents
 //   reuse spin    marks memory forever (to be killed while in user code)
@@ -39,6 +40,19 @@ static int all_zero(const u8 *p, usize len) {
   for (usize i = 0; i < len; i++)
     if (p[i]) return 0;
   return 1;
+}
+
+// Whether 64 aligned bytes anywhere in [64, top) are all MARK: what dirty()
+// writes, where this program itself never writes it (its own stack included).
+static int marked(usize top) {
+  const u64 mark = 0x0101010101010101ull * MARK;
+  for (usize a = 64; a < top; a += 64) {
+    const volatile u64 *w = (const volatile u64 *)a;
+    int all = 1;
+    for (int i = 0; i < 8 && all; i++) all = w[i] == mark;
+    if (all) return 1;
+  }
+  return 0;
 }
 
 static int fork_check(void) {
@@ -93,6 +107,7 @@ int app_main(int argc, char **argv) {
   usize top = memory_top();
   CHECK(all_zero((u8 *)heap_cur, top - (usize)heap_cur));
   CHECK(all_zero(map(BIG), BIG));
+  CHECK(!marked(memory_top()));
   print("check ok pages=%u\n", top / 65536);
   return 0;
 }

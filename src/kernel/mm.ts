@@ -65,6 +65,12 @@ export class Mm {
   growthFence: Promise<void> | null = null;
   /** Highest address ever handed out: memory below it may hold stale data. */
   private highWater: number;
+  /** The size of the memory as the kernel last left it: larger, and the program grew it itself. */
+  private known: number;
+  /** Past what is handed out, the memory is a reserve that only a stray pointer writes to (reserve()). */
+  private reserving = false;
+  /** With a reserve: how far the process may have written besides what is handed out (dirtyBytes). */
+  private written: number;
   /**
    * Called before the memory in use (usedBytes) grows to the given bytes: it may
    * refuse with ENOMEM (limits.ts).
@@ -80,6 +86,26 @@ export class Mm {
     this.end = this.base;
     this.highWater = this.base;
     this.maxBytes = maxBytes;
+    this.known = memory.buffer.byteLength;
+    this.written = this.base;
+  }
+
+  /**
+   * How far from the start the process may have written to its memory (the
+   * memory pool wipes that much before another process gets it): all of it
+   * (a stray pointer reaches every byte), unless the kernel holds the rest as
+   * a reserve (reserve()). All of it again if the program grew the memory
+   * itself (the memory.grow instruction) since the kernel last did.
+   */
+  get dirtyBytes(): number {
+    const size = this.memory.buffer.byteLength;
+    if (size > this.known || !this.reserving) return size;
+    return Math.max(this.written, this.highWater);
+  }
+
+  /** The memory was `size` bytes before the kernel grows it: more than it left, and the program grew it. */
+  private noteOwnGrowth(size: number): void {
+    if (size > this.known) this.written = Math.max(this.written, size);
   }
 
   /** New mappings must read as zero: clear whatever part was used before. */
@@ -122,6 +148,7 @@ export class Mm {
     // by (sigpoll.ts growthSeen).
     const wantPages = Math.ceil((end - have) / WASM_PAGE_SIZE);
     const morePages = Math.max(wantPages, 16, Math.floor(have / WASM_PAGE_SIZE / 8));
+    this.noteOwnGrowth(have);
     const extra = Math.min(morePages, Math.floor((this.maxBytes - have) / WASM_PAGE_SIZE));
     try {
       this.memory.grow(Math.max(extra, wantPages));
@@ -133,19 +160,25 @@ export class Mm {
       }
     }
     this.grows++;
+    this.known = this.memory.buffer.byteLength;
   }
 
   /**
-   * Grows the memory by up to `bytes` now, ahead of the mappings that will
-   * need it, without handing out any address (Kernel.threadReserveBytes): as
-   * far as the maximum allows, and not at all if the host refuses.
+   * Grows the memory now so that `bytes` past the mappings are backed, ahead
+   * of the mappings that will need it, without handing out any address
+   * (Kernel.threadReserveBytes): as far as the maximum allows, not at all if
+   * the host refuses, nor if the memory is that large already (one reused
+   * from a process that had a reserve, mempool.ts). From then on the memory
+   * past what is handed out does not count as written (dirtyBytes); with no
+   * `bytes`, that alone (a memory that came that large, Kernel.setImage).
    */
   reserve(bytes: number): void {
     try {
-      this.ensureBacked(Math.min(this.maxBytes, this.memory.buffer.byteLength + bytes));
+      this.ensureBacked(Math.min(this.maxBytes, this.end + bytes));
     } catch {
       // Then the mappings grow it as they need, as without a reserve.
     }
+    this.reserving = true;
   }
 
   private takeFree(len: number): number | null {
@@ -392,6 +425,10 @@ export class Mm {
     const mm = new Mm(memory, this.base, maxBytes);
     mm.end = this.end;
     mm.highWater = this.highWater;
+    mm.known = this.known;
+    mm.reserving = this.reserving;
+    // The parent's contents, copied.
+    mm.written = this.dirtyBytes;
     mm.free = this.free.map((r) => ({ ...r }));
     mm.shared = this.shared.map((m) => ({ ...m, file: m.file.ref(), synced: m.synced.slice() }));
     for (const m of mm.shared) mm.noteSharer(m.file);

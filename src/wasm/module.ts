@@ -65,6 +65,8 @@ export interface WasmInfo {
   hasStart: boolean;
   /** Active data segments are re-applied on every instantiation. */
   hasActiveData: boolean;
+  /** Declares exception tags (a tag section): it may throw and catch WebAssembly exceptions. */
+  exceptions: boolean;
 }
 
 interface Section {
@@ -224,6 +226,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
     tableCount: 0,
     hasStart: false,
     hasActiveData: false,
+    exceptions: false,
   };
   let importedGlobals = 0;
   for (const s of readSections(buf)) {
@@ -313,6 +316,9 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
       }
       case 8:
         info.hasStart = true;
+        break;
+      case 13:
+        info.exceptions = true;
         break;
       case 11: {
         const n = r.u32();

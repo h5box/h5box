@@ -115,6 +115,7 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
     nativeWaitAsync: () => nativeWorks,
     idleSpinMs: IDLE_SPIN_MS,
     threadReserveBytes: isWebKit(self.navigator?.userAgent) ? WEBKIT_THREAD_RESERVE_BYTES : undefined,
+    // No workerReuse: workers are reused in every engine, WebKit too (docs/process-start.md, 复验清单 5).
     openStorage: (kind, location, readOnly) =>
       kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
     // A thread of the machine's is the kernel's own.
@@ -191,6 +192,7 @@ function boot(msg: BootMessage): void {
       network: network(msg.network, pageFetch),
       dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,
+      workerReuse: msg.workerReuse,
       // --- kernel gaps (begin) ---
       memory: msg.memory,
       // --- kernel gaps (end) ---

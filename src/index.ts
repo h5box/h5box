@@ -10,6 +10,7 @@ import { H5Box, type PortalHost } from './api/h5box.ts';
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
+import type { WorkerReuse } from './kernel/workerpool.ts';
 import { checkEmbedderHosts, type InjectRules } from './kernel/net/fetch-rules.ts';
 import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
@@ -215,6 +216,13 @@ export interface BootOptions {
    * else and the network is confined. Default: false.
    */
   jsExecutables?: boolean;
+  /**
+   * Whether the worker of a process that ended cleanly runs the next one
+   * (default true), and how far: `{ pinned, pinnedBytes, shareHeld }` bound
+   * the memories old instances in idle workers may keep alive
+   * (docs/process-start.md). False: every worker ends with its process.
+   */
+  workerReuse?: boolean | WorkerReuse;
   // --- kernel gaps (begin) ---
   /**
    * Bytes of memory the box reports to programs (sysinfo, /proc/meminfo,
@@ -293,8 +301,8 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, memory, limits, audit, webcodecs } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, limits, audit, webcodecs, connect }));
+    const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect }));
   } else {
     const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
@@ -344,6 +352,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     stats: options.stats,
     network,
     jsExecutables: options.jsExecutables,
+    workerReuse: options.workerReuse,
     // --- kernel gaps (begin) ---
     memory: options.memory,
     // --- kernel gaps (end) ---

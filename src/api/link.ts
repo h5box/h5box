@@ -1,6 +1,7 @@
 // Transport between the public API and a kernel service.
 
 import type { BoxLimits } from '../kernel/limits.ts';
+import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { AuditOptions } from '../kernel/audit.ts';
 import { KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
@@ -107,6 +108,8 @@ export interface BootMessage {
   // --- outbound networking (end) ---
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
+  /** Reuse of process workers (BootOptions.workerReuse). */
+  workerReuse?: boolean | WorkerReuse;
   /**
    * In a frame (src/frame): the embedding page's end of a channel. The kernel
    * takes calls on it too, sends its events there, and tells it how booting went.

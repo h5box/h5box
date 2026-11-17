@@ -36,7 +36,62 @@ describe('memory pool', () => {
     const c = (await pool.acquire(1, 64, false)).memory;
     assert.equal(c, a);
     assert.equal(pages(c), 4);
-    assert.deepEqual(pool.stats, { created: 1, reused: 2, pooled: 2, unsafe: 0, smaller: 0 });
+    assert.deepEqual(pool.stats, { created: 1, reused: 2, pooled: 2, unsafe: 0, smaller: 0, wipedOnTake: 6 * PAGE });
+  });
+
+  it('wipes released memories a slice at a time in between, and the rest when one is taken', async () => {
+    const queue: (() => void)[] = [];
+    const run = (n: number): void => {
+      for (let i = 0; i < n && queue.length; i++) queue.shift()!();
+    };
+    const pool = new MemoryPool({ later: (fn) => queue.push(fn) });
+    const a = (await pool.acquire(64, 1024, false)).memory; // 4 MiB: 16 slices
+    const b = (await pool.acquire(2, 1024, false)).memory;
+    new Uint8Array(a.buffer).fill(0xaa);
+    new Uint8Array(b.buffer).fill(0xbb);
+    pool.release(b, 1024, true);
+    pool.release(a, 1024, true);
+    assert.equal(queue.length, 1, 'one slice at a time');
+    run(100);
+    assert.ok(new Uint8Array(b.buffer).every((x) => x === 0), 'wiped while pooled');
+    assert.ok(new Uint8Array(a.buffer).every((x) => x === 0));
+    assert.equal((await pool.acquire(2, 1024, false)).memory, b);
+    assert.equal((await pool.acquire(64, 1024, false)).memory, a);
+    assert.equal(pool.stats.wipedOnTake, 0, 'nothing left to wipe when taken');
+    // Taken partly wiped: the one with the least left to wipe, the rest of it wiped now.
+    new Uint8Array(a.buffer).fill(0xaa);
+    new Uint8Array(b.buffer).fill(0xbb);
+    pool.release(a, 1024, true);
+    run(3);
+    pool.release(b, 1024, true);
+    assert.equal((await pool.acquire(2, 1024, false)).memory, b);
+    assert.equal(pool.stats.wipedOnTake, 2 * PAGE);
+    assert.equal((await pool.acquire(2, 1024, false)).memory, a);
+    assert.equal(pool.stats.wipedOnTake, 2 * PAGE + (4 << 20) - 3 * (256 << 10));
+    assert.ok(new Uint8Array(a.buffer).every((x) => x === 0));
+    run(100);
+  });
+
+  it('does not wipe a memory for a fork child, and says how far the parent\'s copy must overwrite or clear it', async () => {
+    const queue: (() => void)[] = [];
+    const pool = new MemoryPool({ later: (fn) => queue.push(fn) });
+    const clean = (await pool.acquire(2, 64, false)).memory;
+    const dirty = (await pool.acquire(2, 64, false)).memory;
+    new Uint8Array(dirty.buffer).fill(0xaa);
+    pool.release(clean, 64, true);
+    while (queue.length) queue.shift()!();
+    pool.release(dirty, 64, true);
+    // The one not wiped yet, exactly the size asked for: never larger, and what it grew by is new.
+    const got = await pool.acquire(3, 64, true);
+    const child = got.memory;
+    assert.equal(child, dirty);
+    assert.equal(pages(child), 3);
+    assert.equal(got.dirty, 2 * PAGE);
+    assert.ok(new Uint8Array(child.buffer, 0, 2 * PAGE).every((x) => x === 0xaa), 'left for the copy');
+    assert.ok(new Uint8Array(child.buffer, 2 * PAGE).every((x) => x === 0));
+    // The wiped one stays for a new image, which takes it without wiping anything.
+    assert.equal((await pool.acquire(1, 64, false)).memory, clean);
+    assert.equal(pool.stats.wipedOnTake, 0);
   });
 
   it('matches the maximum, and the exact size for a fork', async () => {
@@ -78,13 +133,54 @@ describe('memory pool', () => {
     assert.equal(pool.stats.created, 14);
   });
 
+  it('keeps a large memory written only so far, and wipes only that much', async () => {
+    const queue: (() => void)[] = [];
+    const pool = new MemoryPool({ later: (fn) => queue.push(fn) });
+    // A thread reserve grown ahead (Platform.threadReserveBytes): 80 MiB, 1 MiB of it written.
+    const big = (await pool.acquire(1280, 4096, false)).memory;
+    const view = new Uint8Array(big.buffer);
+    view.fill(0xaa, 0, 1 << 20);
+    pool.release(big, 4096, true, 1 << 20);
+    assert.equal(pool.stats.pooled, 1, 'kept although larger than any written all over');
+    while (queue.length) queue.shift()!();
+    assert.ok(view.every((x) => x === 0));
+    assert.equal((await pool.acquire(1, 4096, false)).memory, big);
+    view.fill(0xbb, 0, 2 << 20);
+    pool.release(big, 4096, true, 2 << 20);
+    queue.length = 0; // not wiped in between: all of what was written, when taken
+    assert.equal((await pool.acquire(1, 4096, false)).memory, big);
+    assert.equal(pool.stats.wipedOnTake, 2 << 20);
+    assert.ok(view.every((x) => x === 0));
+    // Written all over, it is too large to keep.
+    pool.release(big, 4096, true);
+    assert.equal(pool.stats.pooled, 2);
+  });
+
+  it('gives a large memory to an image that will grow it far, and the others any other first', async () => {
+    const pool = new MemoryPool();
+    const small = (await pool.acquire(2, 4096, false)).memory;
+    // Larger than the pool keeps written all over (64 MiB): only one with a reserve gives it back.
+    const large = (await pool.acquire(1100, 4096, false)).memory;
+    pool.release(small, 4096, true);
+    pool.release(large, 4096, true, 64 << 10);
+    assert.equal((await pool.acquire(1, 4096, false)).memory, small, 'though less of the large one is left to wipe');
+    pool.release(small, 4096, true);
+    assert.equal((await pool.acquire(1, 4096, false, true)).memory, large);
+    pool.release(large, 4096, true, 64 << 10);
+    // With nothing else left, any image takes it.
+    assert.equal((await pool.acquire(1, 4096, false)).memory, small);
+    assert.equal((await pool.acquire(1, 4096, false)).memory, large);
+  });
+
   it('falls back to a smaller maximum where the page has no room for the one asked for', async () => {
-    const pool = new MemoryPool({ retryMs: 50 });
+    let refused = 0;
+    const pool = new MemoryPool({ retryMs: 50, onRefused: () => refused++ });
     // As WebKit does when the page is near its budget: refused above 4096 pages (256 MiB).
     failAllocations(0, 4096);
     const a = await pool.acquire(2, 32768, false);
     assert.equal(a.maxPages, 4096, 'halved until it fits');
     assert.equal(pool.stats.smaller, 1);
+    assert.equal(refused, 1, 'told, so that what keeps old memories alive may let go');
     // Back in the pool, it serves programs that ask for what it was made for, and says what it has.
     pool.release(a.memory, a.maxPages, true);
     assert.notEqual((await pool.acquire(1, 4096, false)).memory, a.memory, 'not made for this maximum');

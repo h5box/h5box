@@ -7,6 +7,7 @@
 //         takes calls on it and sends results and events back (api/link.ts);
 //     [1] the frame's own: FrameRequest → FrameReply.
 
+import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { NetworkBoot } from '../api/link.ts';
 
 /** Type of the frame's first message, and of the embedder's answer. */
@@ -20,6 +21,7 @@ export interface FrameBoot {
   trace?: boolean;
   network?: NetworkBoot;
   jsExecutables?: boolean;
+  workerReuse?: boolean | WorkerReuse;
   memory?: number;
   limits?: BoxLimits;
   audit?: boolean | AuditOptions;

@@ -5,6 +5,7 @@ import type { ThreadStats } from '../shared/kstats.ts';
 import type { ExtDriver } from './fs/extfs.ts';
 import type { ChunkPacker } from './fs/image.ts';
 import type { CodecHost } from './webcodecs.ts';
+import type { WorkerReuse } from './workerpool.ts';
 
 export interface WorkerLike {
   postMessage(message: unknown): void;
@@ -33,6 +34,13 @@ export interface Platform {
    * times what a call does (none by default).
    */
   idleSpinMs?: number;
+  /**
+   * The default of KernelOptions.workerReuse here, where the host's engine
+   * calls for another (docs/process-start.md: a WebKit-like engine walks every
+   * instance on a memory when it grows, and pins old memories against a
+   * budget of the page). Decided by what the engine does, never by its name.
+   */
+  workerReuse?: boolean | WorkerReuse;
   /** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
   webcodecs?: CodecHost;
   /**
@@ -85,6 +93,8 @@ export interface StartMessage {
   doorbell?: SharedArrayBuffer;
   image: ModuleDescriptor;
   memory: WebAssembly.Memory;
+  /** Names `memory` when the worker reports the memories its heap still holds (WorkerPool). */
+  memoryId?: number;
   argv: string[];
   /** Path of the file holding the initial environment (WALI). */
   envFile: string;
@@ -118,6 +128,12 @@ export interface GoMessage {
 export type KernelToWorker = StartMessage | GoMessage;
 
 export type WorkerToKernel =
+  /**
+   * Loaded, or done with a process (ThreadReleased); its heap still holds the
+   * memories `held` ([memoryId, bytes]), of the first `received`
+   * StartMessages with a memory it was sent.
+   */
+  | { type: 'ready'; held: [number, number][]; received: number }
   | { type: 'instantiated' }
   /** A new process or thread (not an exec or a fork) is about to run its image: its CPU time counts from now (acct.ts). */
   | { type: 'started' }

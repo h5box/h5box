@@ -1,0 +1,336 @@
+# 进程启动与 Worker 复用
+
+agent 把 box 当执行沙箱：一条接一条的短命令，每条是 bash 加一两个程序，脚本和管道连着 fork。这里量一个进程从
+fork/spawn 到第一条用户指令的各段，说明 Worker 复用的设计（`src/kernel/workerpool.ts`），以及它前后的数字。
+
+## 结论
+
+- **连着起进程快了 2–14 倍**：Worker 在进程退出后回到池子，下一个进程直接用；复用的 Worker 里实例化也快了一个量级
+  （同一个 isolate 里第二次实例化同一个模块：fork 的 3 ms → 0.25 ms）。命令清单整体（494 条）box 一侧合计 72.3 s → 35.5 s。
+- **agent 隔几秒发一条的短命令也快了 2–6 倍**：用过的 Worker 留着，它里面运行时的 JS 已经被引擎优化过；换成新 Worker，系统
+  调用多的命令要慢 4 倍（`grep -rn … | wc -l`：热的 31 ms，新的 124–134 ms）。所以池子安静 30 s 才回收用过的 Worker。
+- **Node 宿主收益最大**（以前每个新进程等 Worker 加载 30–40 ms）；**浏览器里本来就不怎么等**（Chromium 新建 Worker
+  10–15 ms，连着 fork 时池子刚好来得及），收益来自实例化变快、不再建 Worker：Chromium 快 1.3–4 倍。
+- **内存池的清零挪到了空闲时间**（`mempool.ts`）：fork 的子进程拿内存不再清零（随后被父进程写过的部分覆盖，余下的旧内容清掉），
+  exec/spawn 的清零在内存放回池子之后一片一片地做；有线程预留的平台（WebKit）上只清到、fork 也只复制到交出过的地方
+  （`Mm.dirtyBytes`）。Node 上 bash 里 `/bin/true` ×200
+  1044 → 701 ms，内核 `fork` 2.23 → 1.10 ms、`execve` 1.27 → 0.58 ms，见“内存池的清零”。
+
+| 负载（墙上 ms，3 次中位数） | Node 前 | Node 后 | Chromium 页面 前 | 后 | Chromium frame 前 | 后 |
+|---|--:|--:|--:|--:|--:|--:|
+| 宿主连着起 `/bin/true` ×50 | 2196 | 152 | 492 | 123 | 464 | 147 |
+| 宿主起 `/bin/true` ×10，每次前空闲 250 ms | 93 | 39 | 83 | 35 | 89 | 36 |
+| bash 里 `/bin/true` ×200 | 9721 | 1014 | 2748 | 1065 | 2580 | 1081 |
+| 一个五段管道（空闲之后） | 321 | 39 | 80 | 30 | 66 | 38 |
+| 五段管道连着 ×20 | 4628 | 508 | 1365 | 459 | 1218 | 404 |
+| `git status --short` ×30（400 个文件） | 1837 | 397 | 869 | 412 | 781 | 366 |
+| Python 连着 fork+waitpid ×20 | 1064 | 254 | 403 | 245 | 382 | 258 |
+| Python fork ×20，每次前睡 0.2 s（不含睡眠） | 427 | 262 | 352 | 262 | 340 | 283 |
+| 命令清单整体（`npm run test:compat`，494 条，box 一侧合计） | 72 275 | 35 536 | — | — | — | — |
+
+**对齐工作分支 7b151f8 之后**（fetch 网络、readdir 修复等合入后；Chromium 页面模式，墙上 ms；基线 = 7b151f8，保守 =
+`workerReuse: { shareHeld: false, pinned: 2 }`）：
+
+| 负载 | 基线 | 默认 | 保守 |
+|---|--:|--:|--:|
+| 宿主连着起 `/bin/true` ×50 | 478 | 112 | — |
+| bash 里 `/bin/true` ×200 | 2659 | 1056 | — |
+| 五段管道连着 ×20 | 1239 | 412 | — |
+| `git status --short` ×30 | 769 | 376 | — |
+| Python 连着 fork ×20 | 343 | 219 | — |
+| fetch 网络下连着 50 次 `curl https`（每个连接 tlsproxy fork 一次），隔 1 s | 2629 | 1814 | 2431 |
+| `npm run -s hello`（`echo`），隔 1 s | 281 | 280 | 300 |
+| `npm test`（`node -e`），隔 1 s | 395 | 404 | 382 |
+| `git status --short`（100 个文件），隔 1 s | 21.9 | 12.9 | 15.1 |
+| `git log --oneline -5`，隔 1 s | 19.0 | 11.2 | 10.8 |
+| `git diff --stat HEAD~1`，隔 1 s | 18.0 | 12.6 | 12.7 |
+| `git add -A && git commit && git reset --soft`，隔 1 s | 86.9 | 47.3 | 78.0 |
+| `git grep -n … \| wc -l`，隔 1 s | 76.0 | 35.6 | 64.2 |
+
+npm 脚本不变：时间花在 Node 运行时（JavaScript 可执行文件，它的 Worker 不复用）自己的启动上。保守模式下内存池复用的少，新进程
+多半拿新内存、Worker 也因被拖住的内存超过 2 块而常被换掉，收益约剩一半到三分之二。
+
+**agent 式的单条命令**（Node，宿主 `bash -c '<命令>'`，每条前空闲 0.25 / 1.5 / 4 s，7 次中位数，ms）：
+
+| 命令 | 前：0.25 s | 1.5 s | 4 s | 后：0.25 s | 1.5 s | 4 s |
+|---|--:|--:|--:|--:|--:|--:|
+| `cat README.md` | 19.2 | 18.9 | 17.1 | 10.4 | 7.9 | 9.9 |
+| `ls -la \| head -5` | 116.1 | 118.6 | 119.8 | 19.1 | 18.2 | 20.5 |
+| `git status --short` | 29.9 | 29.1 | 36.4 | 14.6 | 13.2 | 13.2 |
+| `grep -rn 'def ' . \| wc -l` | 130.4 | 142.0 | 146.5 | 34.9 | 31.5 | 33.3 |
+
+改动前管道慢，是因为一条命令要 3 个 Worker 而池子只有 2 个，第三个要现建（Node 30–40 ms），且新 Worker 里运行时的代码还没优化。
+同一组在“安静 1 s 就把用过的 Worker 换成新的”的版本上：`ls -la | head -5` 61–66 ms，`grep -rn | wc -l` 124–134 ms——
+只省了建 Worker，没有省 JIT 预热，所以定了 30 s。
+
+## 怎么量
+
+- Node：`node tests/compat/procstart.mjs [--only <正则>] [--reps N] [--out <文件>]`。两个 box（`tests/compat/lib.mjs` 的
+  `bootBox`）：统计关的量墙上时间，统计开的（`KernelOptions.stats`）给各段。每个负载先预热一遍，再量 3 遍取中位数，每遍前
+  空闲 250 ms。4 核 15 GB 的云端容器，Node 22。
+- Chromium：`npm run build && node tests/e2e/procstart-bench.mjs [--stats]`，Playwright 的 Chromium，同一组负载，页面模式和
+  frame 模式各一个 box，墙上时间在页面上量；还量“新建进程 Worker 到它处理完第一条消息”。`--stats` 的各段要一个临时构建：
+  内核 Worker 对主机名 `h5stats` 打开统计，`KernelService` 加一个返回快照的方法（启动选项没有这个开关，没有提交）。表里的
+  墙上时间来自不带统计的构建。临时改动：
+
+  ```ts
+  // src/kernel/worker.web.ts，new Kernel({ … }) 里
+  stats: msg.hostname === 'h5stats',
+  // src/kernel/service.ts，KernelService 里
+  kstats(reset: boolean): unknown {
+    const s = this.kernel.stats?.snapshot() ?? null;
+    if (reset) this.kernel.stats?.reset();
+    return s;
+  }
+  ```
+- 命令清单：`npm run test:compat` 的结果文件里 box 一侧各条 `ms` 之和（夹具重置不计）。前后两次逐条的分类只有一条不同
+  （`process/ps-grep` 从“输出不同”变成“一致”：ps 的输出里有没有 grep 自己，看时机）。
+- 单条命令隔一会儿再发：一个临时脚本（`bootBox` 起一个 box，`box.exec` 四条命令各 7 次，每次前 `setTimeout` 空闲），没有提交。
+- 池子的状态：`KernelService.workerPool()`（空闲、就绪、在外、目标、建了、复用、结束、被堆拖住的内存）。
+
+## 一个新进程花在哪
+
+各段是每次的平均（ms）。“等”是内核发出启动消息到 Worker 开始处理它；“实例化”是 `new WebAssembly.Instance`；“复制”是
+fork 的子进程等父进程的内存；“到首个调用”是发出启动消息到新映像的第一次系统调用。
+
+**bash 循环里 fork+exec `/bin/true`**（每轮一次 fork、一次 exec）：
+
+| 段 | Node 前 | Node 后 | Chromium 前 | Chromium 后 |
+|---|--:|--:|--:|--:|
+| fork：等 Worker | 33.9 | 0.32 | 1.08 | 0.31 |
+| fork：实例化 bash | 3.04 | 0.26 | 2.82 | 0.25 |
+| fork：等父进程内存 | 2.15 | 0.51 | 1.32 | 0.57 |
+| fork：到首个调用 | 39.8 | 1.18 | 5.99 | 1.18 |
+| 内核 `fork` 调用（含以上和取内存） | 39.9 | 2.31 | 6.53 | 2.57 |
+| 内核 `execve`（找文件、取已编译的模块、取内存） | 1.63 | 1.32 | 2.22 | 1.95 |
+| exec：等 + 实例化 BusyBox | 0.6 + 0.63 | 0.35 + 0.33 | 0.49 + 0.50 | 0.36 + 0.33 |
+| exec：到首个调用 | 1.44 | 0.78 | 1.26 | 0.75 |
+
+**宿主起一个进程**（连着起 / 空闲 250 ms 之后）：
+
+| 段 | Node 前 | Node 后 | Chromium 前 | Chromium 后 |
+|---|--:|--:|--:|--:|
+| 等 Worker（连着） | 37.5 | 0.46 | 3.02 | 0.35 |
+| 实例化（连着） | 3.44 | 0.47 | 3.22 | 0.33 |
+| 到首个调用（连着） | 41.6 | 1.09 | 6.96 | 0.74 |
+| 等 Worker（空闲后） | 2.33 | 0.71 | 1.08 | 0.47 |
+| 实例化（空闲后） | 3.05 | 0.83 | 3.10 | 0.47 |
+
+- 新建进程 Worker 到能处理消息：Node 30–40 ms（Worker 加载类型擦除后的 TS 模块），Chromium 9–18 ms（打包好的脚本）。
+- Python 的 fork 实例化 5.3–5.6 ms → 2.0–2.4 ms，exec 的实例化 2.5–2.8 ms 没有变（Python 只 exec 一次，在新 Worker 里）。
+- 参数与环境：随启动消息结构化克隆，连同模块描述（几百个导入的名字与签名），没有单独量；“等”里包含它，复用后整段 0.3 ms。
+
+## 设计
+
+### 线程怎样把 Worker 交回来
+
+进程死亡时内核把它各线程通道的状态字换成 DEAD（`SyscallServer.kill()`，原有）。线程只在系统调用返回或本地等待（futex、
+sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停住（`park()`）。复用加了一个状态值 `ST_RELEASED = 5`（同一个字，
+没有新的头部字，没有新的 kcall）：
+
+1. 内核决定留下这个 Worker 时调 `SyscallServer.release()`：状态字换成 RELEASED 并叫醒，再置 `CH_SIGNAL` 并叫醒。
+2. 停着的线程在 `park()`（`src/shared/channel.ts` 的 `SyscallClient.park`）里看到 RELEASED，抛 `ThreadReleased`。等回应的
+   （`call()`：自旋时状态一不是 REQUEST 就停，睡下后醒来不是 RESPONSE 就进 `park()`）、sleep（等在 `CH_SIGNAL` 上）当场醒；
+   futex 等待每 10 ms 一片、每片前看 `CH_SIGNAL`，所以最多 10 ms 后返回 `EINTR`，经 `finally` 里的 `leaveWait()` 走到 `park()`。
+   按状态字采样的代码（资源上限那条线的 CPU 时间）应把 RELEASED 与 DEAD 一样算作“不在跑”。
+3. 异常穿过 Wasm 栈（Wasm 代码不执行任何东西，和 longjmp、exec 的展开同一种机制），到 `worker-main.ts` 的 `runImage`：丢掉
+   这个进程的 `ProcessRuntime`（现在每个 start/fork/thread 新建一个，exec 沿用）、通道和门铃的引用，发 `ready`。下一个任务
+   用新的通道（`attachWorker` 每次新建），状态字从 IDLE 开始；复用的 Worker 开始新任务时照样经过 `runImage`，照样发
+   `instantiated`（exec、fork）。
+4. 之前已经发出的 `exec` 消息（进程在 exec 途中被杀）到达时没有运行时，丢弃（它带来的内存仍记进堆里拖着的账）。
+
+### 什么叫可以复用
+
+- **被杀时不在用户代码里**：`kill()` 换下来的不是 IDLE（在调用里、等回应、本地等待）。在用户代码里的线程（死循环、正在算）
+  照旧 terminate，它的内存也照旧交给 GC（原有）。还没开始跑的 fork 子进程（状态 IDLE，等 `go`）同样按保守的算。
+- **映像里没有异常标签段**（`WasmInfo.exceptions`，解析时看有没有第 13 段）：`catch_all` 能接住 JS 异常，展开途中会跑程序的
+  清理代码，而它的内存可能已经回到池子。现在只有 ffmpeg（libvpx 的 setjmp 编成 Wasm 异常）和 `tests/programs` 的 musl-sjlj。
+  运行时自己的代码里只有 `run()` 和 `runImage` 两处 `catch`，都不吞这个异常。
+- **Worker 没跑过 JavaScript 可执行文件**：Node 运行时会改 Worker 的全局对象（删掉 Web API、装自己的全局），之后不能再给别的
+  程序用。内核在发带 `script` 的启动消息时标记这个 Worker，它永不复用；带堆上限的 Node 线程 Worker（`spawnScriptThread`）本来
+  就不经池子。Node 运行时有自己的一份通道代码（`src/nodejs/sys.ts`），不认识 RELEASED，所以 `release()` 只在池子确定留下
+  Worker 之后才调（`giveBack(worker, release)` 的回调）。
+- **池子还要它**：空闲不到 8 个，box 没在关，它的堆没有拖住太多内存（下一节）。
+- **开关**：`KernelOptions.workerReuse` / `BootOptions.workerReuse`。`false` 与复用之前一样：每个 Worker 随线程结束（池子的
+  发放顺序仍是改过的，空闲 Worker 只有新建的）。对象 `{ pinned, pinnedBytes, shareHeld }` 调下一节的界限。不给时取
+  `Platform.workerReuse`（某个引擎要别的默认时由它的平台给，按行为判断、不认名字；现在都没给），再不然 `true`。
+
+### 池子的规则
+
+- 发放顺序：已就绪的（最近还回来的在前，其余排在后面老化）> 正在展开的（微秒级就绪，最多 10 ms）> 最早建的、还在加载
+  脚本的 > 新建。原来的问题是“后进先出”取到刚建、还在加载的那个，所以加大池子没用。
+- 空闲上限 8 个；还回来时满了就结束它。
+- 用过的 Worker 留着（热的，见上面 agent 式的命令）。池子 `IDLE_MS = 30 s` 没有起止之后：用过的全部结束（它们的堆可能拖着
+  内存），新建的补到“上一轮里同时在外的 Worker 数”，在 [`workerPool`（默认 2）, 8] 之间：管道、git 这种一次要好几个 Worker 的
+  命令之后，下一条命令开头就有那么多。`KernelService.workerPool(true)` 让测试不等 30 s。
+- 所有 Worker 的结束都经池子（`end()`），浏览器里照旧晚 100 ms 才 terminate（缺口 9 的对策，见下）。
+
+### 复用的 Worker 的堆会积累什么，怎样有界
+
+一个进程留在 Worker 堆里的东西，`ThreadReleased` 之后都不可达了（实例、导出、闭包、解码出来的字符串、启动消息带来的模块包装和
+内存包装），等这个堆的下一次 GC。问题在于**空闲或只跑短进程的 Worker 几乎不 GC**：Node 上量到 300 次复用里每个 Worker 堆里
+的旧内存包装只增不减（最多 136 个）；Chromium 的测量期间被拖住的内存一直是 6–8 块（没有单独数每个 Worker 的包装）。JS 对象本身占得少，但一个内存包装就让整块共享内存活着——内存池已经
+放手的内存因此被拖住，浏览器里还占着每页约一百块的额度。
+
+所以按内存的身份记账：每条启动消息带 `memoryId`（池子给每块内存一个号），Worker 用 `FinalizationRegistry` 记“堆里还没回收的
+内存”和它在这个 Worker 里最后的大小，在 `ready` 里报上来（`[id, 字节][]`），连同“收到过几条带内存的启动消息”：内核记着发给它
+的每一条的序号，`ready` 只抹掉这之前发出的记录——复用的 Worker 报 `ready` 时，内核可能已经把下一个进程的启动消息发出去了。
+池子算“没有任何运行中的进程在用、却被某个 Worker 的堆拖住的不同内存”（`pinned`）：
+
+- 超过 `pinned`（默认 16）块或 `pinnedBytes`（默认 256 MiB）（内核自己的内存池最多留 8 块、128 MiB）：结束持有它们的空闲 Worker，忙着
+  的回来时结束（标记过的忙 Worker 不再计入，免得一个长命的进程让池子反复清空）。在 Worker 报 `ready` 时和线程交回 Worker 时
+  （进程退出，它的内存从此没人用）都检查；`workerPool()` 报的 `pinned` 就是这个数，标记了的忙 Worker 另记 `retiring`。
+- 宿主拒绝新建内存时：不论多少，立刻同样处理，内存池随后的重试就能拿到。内存池按所要的最大值新建被拒时调
+  `MemoryPoolOptions.onRefused`，内核在那里 `unpin(true)`。WebKit 按最大值算一页的额度（2 GiB 的内存同时 23 块），被拖住的
+  16 块在那里可能就是全部的余量。
+- `shareHeld: false`：还可能有 Worker 堆挂着旧实例的内存不回内存池（交给 GC，`MemoryPool.stats.unsafe` 计数），新进程不会拿到
+  它。WebKit 增长一块共享内存时要走所有挂在上面的实例，碰到正在被回收或拆掉的实例就崩（缺口 2 的那一处）；复用之后旧实例挂在
+  旧内存上直到那个堆回收它，内存池又可能把这块内存交给新进程、新进程一增长就撞上。这个模式下内存池复用的少了、`pinned` 涨得快，
+  宜与小的 `pinned`（1–2）一起用。工作站的对照（WebKit，`^40-`、`^77-`、`^70-`）：它更慢、更费内存，又没挡住缺口 2——关掉复用
+  的那组也在同一处崩过。它让几乎每块内存都进不了池子（Node 上 ^40- 一步新建 909 块，默认 72 块），WebKit 一页只容得下二十来块
+  共享内存，每次启动都要等垃圾回收腾地方；以前 fork 再整块复制带预留的父进程，页面内存就用尽了。所以 WebKit 上不用它，只留作
+  诊断开关。
+- 安静 30 s 之后用过的全部结束，降回 0。
+
+实测 bash 循环、管道、git 里 `pinned` 在 2–8 块，从没碰到上限：同一批内存在池子里循环，各 Worker 堆里拖着的多半就是池子本来
+就留着的那几块。按包装个数记（每个 Worker 最多 4 个）会让 Worker 每用三次就换一个，Node 上 `/bin/true` 循环只快 2.5 倍
+（按身份记是 9.6 倍）。
+
+其余按 isolate 缓存的（V8 的导入、导出包装）随模块数有界，这正是复用后实例化快一个量级的原因。
+
+### 与缺口 2（WebKit）、缺口 9（Firefox）的关系
+
+- 两处崩溃都和“Worker 被 terminate 的时机”有关：缺口 2 是共享内存增长时恰好有用过它的 Worker 被结束（多线程 git），缺口 9 是
+  负载高时进程频繁起止或关 box。复用之后，干净退出的进程和线程不再 terminate Worker（bash 循环 200 轮：以前 terminate 约 400 个，
+  现在 0 个），线程退出（git 的预读线程、pack 线程）也是交回池子。剩下的 terminate：被杀在用户代码里的、跑过 JS 程序的、映像
+  带异常的、池子满了或拖着内存太多的、安静后回收的、关 box 时的。
+- 新的可能：一个 Worker 的堆里留着已结束进程的实例，挂在它的内存上直到 GC。WebKit 增长内存时会走这些实例，回收它们的时刻
+  与增长撞上就是缺口 2 的崩溃，而且窗口从“退出后 100 ms”摊长到“直到那个堆回收”。所以复用本身不会消除这个崩溃，可能还让它换个
+  时机出现；对策是上面的 `shareHeld: false`（这块内存不再给新进程，也就没人增长它）或在 WebKit 里关掉复用。
+- 缺口 9 的对策**都保留**：进程退出后 100 ms 才结束 Worker（`TERMINATE_DELAY_MS`）和有序关停（`SHUTDOWN_GRACE_MS`）。复用让
+  需要它们的场合少了很多，但还有；本容器只有 Chromium，删任何一处都拿不出 Firefox 的数据（当初的结论是两棵树在同样的负载下
+  轮流各跑几十遍得出的）。复验清单里写了怎样对照。
+
+## 内存池的清零
+
+一个进程拿到的内存必须全是零（Linux 的匿名页；`Mm` 也假定交出过的最高地址以上全是零）。以前内存池在取用时把整块清零：Node 上
+bash 循环里平均每次 4.3 MiB、1.6 ms，占内核 `execve` 的九成。现在：
+
+- **fork 的子进程不清**：父进程可能写过的部分（克隆来的 `Mm.dirtyBytes`）复制过去，这块内存上一个主人留下、复制没盖到的
+  （`Pooled.dirty`）再清掉（`Kernel.copyImage`）；池子只给不比所要的大的那块，再长到所要的大小，长出来的部分本来是零。
+  取时挑清得最少的那块，清好的留给新映像。以前整块复制：带 256 MiB 预留的父进程每 fork 一次就复制约 300 MiB、把子进程那块
+  全摸一遍（真占内存）；见下面 ^40- 的量法。所以先复制、后实例化：实例化会跑模块的 start 函数，被动数据段的
+  `__wasm_init_memory` 看到内存里那个字是 1（“别的线程正在初始化”）就永远等下去，旧内容里恰好是 1 时子进程就卡在
+  `new WebAssembly.Instance` 里（ps 用例约十几轮一次）；先复制则它看到父进程已初始化，什么也不写。只有带主动数据段的模块
+  （每次实例化都写一遍）仍是先实例化、后复制（`Kernel.fork`；`reuse.test.ts` 把子进程的内存先写满 1 再 fork）。
+- **exec/spawn 的清零在空闲时间做**：内存放回池子后，每次宏任务清 256 KiB（`later`，内核给的是 `Platform.yieldMacrotask`），
+  一块清完再清下一块，系统调用与消息照常插进来。取用时还没清完的，挑剩得最少的那块，把剩下的当场清掉（`stats.wipedOnTake`）。
+  从不把清了一半的交出去。
+- **只清可能写过的部分**：放回时内核告诉池子“脏到哪里”（`release(…, dirty)`，`Mm.dirtyBytes`）。默认是整块：进程能写到
+  内存里的任何地方，野指针写到没映射的地方也不会像 Linux 那样段错误；`reuse dirty` 就一直写到内存的末尾，`reuse check` 要求
+  下一个进程连那里也看到零。进程有了线程预留之后（`Platform.threadReserveBytes`，WebKit 256 MiB，`Mm.reserve`）只到交出过的
+  最高地址，加上程序自己用 `memory.grow` 长到的、fork 时父进程脏到的。`Mm.reserve` 让映射末尾之后有那么多（不是在现有大小上
+  再加），复用来的够大的内存不再长；池子的上限（单块 64 MiB、合计 128 MiB）也按脏的部分算，所以预留过的内存一直在池子里循环
+  （`reuse.test.ts`：预留 128 MiB，`threads` 连跑 8 次，每次放回时只脏约 1 MiB，大小不变，下一个进程在里面扫一遍全是零）。
+  预留在第一个线程启动时拿（`Kernel.spawnThread`）。有预留的平台上，任何映像拿到的内存比池子按整块收的上限（64 MiB）还大——
+  上一个有预留的进程留下的——也把多出来的当预留（`Kernel.setImage` 里 `Mm.reserve(0)`），按交出过的部分算脏，不管开不开线程，
+  用完都回池子。这几条只在 WebKit 上起作用：别处没有预留，每个进程按整块算脏，fork 照旧整块复制，行为与性能不变。
+  取内存时可能开线程的映像（导入 `__wasm_thread_spawn`：rg、fd、git、python3、coreutils 等）先挑大的（`acquire(…, grows)`），
+  别的先挑不大的，好把大的留给前者。Node 上 rg/fd 连跑 20 轮，新长出来的预留内存从 40 块降到 4–7 块，掺 git、python3、jq
+  的混合负载从 40 降到 6–8（剩下的是退出时还有线程在用户代码里、只能交给垃圾回收的），关掉 Worker 复用也一样。
+  代价：有预留的进程与拿到大内存的进程，野指针写进预留区（没映射的地方）的东西下一个进程看得到（只是这个进程自己写进去的），
+  fork 的子进程则看不到（Linux 上那里本来就是段错误）。
+- **^40- 的教训**（盒内 curl、git 经 HTTP(S)，`http-cases.ts` 全部用例，Node，预留 256 MiB）：曾让可能开线程的映像 exec 时就拿
+  预留，git 和它的子进程（git-remote-http、http-backend、upload-pack、pack-objects……）每个都带约 300 MiB，fork 又整块复制：
+  269 次 fork 是大内存，复制合计约 40 s，整步 66–71 s（基线 46 s），峰值 RSS 9–13 GiB；WebKit 上这一步从 11.5 s 变成 21–34 s，
+  保守配置干脆用尽页面内存。改成上面的规则加“fork 只复制写过的部分”后：复制合计 0.4 s，整步 28–33 s，峰值 RSS 1.3–1.4 GiB，
+  三种配置一样。
+- 安全测试：`tests/integration/reuse.test.ts` 让一个进程把交到手的内存写满标记再退出，下一个进程扫一遍要全是零；隔 0、1、3、
+  10、50 ms 再起，覆盖“已清完、清了一部分、还没清”三种。
+
+| 负载（墙上 ms，5 次中位数；Chromium 页面模式两轮平均） | Node 取时清零 | 空闲时 | Chromium 取时清零 | 空闲时 |
+|---|--:|--:|--:|--:|
+| 宿主连着起 `/bin/true` ×50 | 125.8 | 105.2 | 133 | 121 |
+| bash 里 `/bin/true` ×200 | 1043.6 | 701.1 | 1053 | 759 |
+| 五段管道连着 ×20 | 400.4 | 282.2 | 478 | 303 |
+| `git status --short` ×30 | 349.6 | 286.5 | 402 | 379 |
+| Python 连着 fork ×20 | 205.3 | 133.2 | 282 | 141 |
+| 内核 `fork` / `execve`（bash 循环里每次平均） | 2.23 / 1.27 | 1.10 / 0.58 | — | — |
+
+## 压力测试
+
+- `tests/integration/workers.test.ts`（Node，约 45 s）：
+  - 1800 个短进程，6 种轮流：正常退出；在 sleep（本地等待）、在读管道（内核调用）、在 futex 里、在用户代码里被 SIGKILL；
+    `reuse check`（新进程看不到上一个留在内存里的东西）。在用户代码里被杀的 300 个结束 Worker，其余全部复用：
+    新建 303 个 Worker、复用 1499 次、结束 300 个。
+  - `threads`（4 个线程）跑完 30 次，再在随机时刻杀 60 次；`sh` 里 fork 后立即 exec 300 次、exec 失败 200 次；`procs`。
+  - 进程组整体被杀 20 次（同一个作业里 sleep、两个 cat、futex、用户代码里死循环的各一个）。
+  - 带异常标签段的程序（musl-sjlj）的 Worker 不交回。
+  - 每组之后核对：池子说在外的 Worker 数 = 有 Worker 的线程数；**在平台层数的活着的 Worker = 空闲 + 运行中**（没有泄漏）；
+    空闲 ≤ 8；被堆拖住的内存 ≤ 16。安静之后（`settle()`）：在外 0、被拖住 0、空闲的全是新的。
+  - 有 demo 产物时：Python 进程在 3 个线程都在 `time.sleep` 时被杀，4 个 Worker 全部交回；bash 里 200 次 `/bin/true` 加 20 个管道。
+  - fork 炸弹（`tasks: 64`，BusyBox 的 sh）跑 1.5 s 后 `terminate()`，三轮：每轮之后除了上面几项，内存池里的块数、字节数
+    也对得上；接着 8 段管道照常。三轮约新建 190 个 Worker、复用 170 次，被拖住的内存 13 块。
+  - 回滚（`restoreSnapshot`，默认先结束所有进程）一次杀掉在睡眠、堵在管道、等子进程、连着 fork+exec、在用户代码里的
+    9 个以上线程，三轮：每轮之后两个池子对得上、没有线程在跑，下一条命令用的是复用的 Worker。
+  - 审计记录（`audit.ts`，挂在 `setImage` 与 `exitHooks` 上）：同一组命令（连着起进程、fork+exec、管道、exec 失败、shell
+    最后 exec、整组被杀在睡眠/管道/用户代码里）在复用开、关两个 box 里各跑一遍，去掉 pid 后的 exec、exit 记录一样，每个跑过
+    程序的进程恰好一条 exit（复用开时约 36 次复用）。让复用路径上的 exec 多记一条，这一例就失败。
+  - 宿主命令（`hostcmd.ts`，桩进程退出时关掉 `/dev/hostcmd` 的描述符，页面一侧就中止）：复用开、关两个 box 里各连调 300 次、
+    被 SIGTERM/SIGKILL/SIGINT 结束 10 次、`hang | hang` 整组被 SIGKILL 5 次；每次调用恰好到处理函数一次，被结束的都中止，
+    中止原因两边一样。每次调用的耗时（中位数/平均）：Node 上宿主直接调 1.4 ms（关复用 22 ms），sh 循环里 5.3 ms（34 ms）；
+    Chromium 页面与 frame 里 2.0–2.3 ms（7.1–8.3 ms），sh 循环里 3.8–4.4 ms（10–11 ms），与起一次 `/bin/true` 相当。
+- `tests/e2e/steps/12-worker-reuse.mjs`（浏览器，单独一个 box）：600 个进程（同上 6 种，读用 `cat` 读一直开着的 stdin）、`threads`
+  跑完 10 次和被杀 20 次、fork+exec 与 exec 失败各 100 次、进程组被杀 10 次；每 100 个和每组之后核对在外 = 线程数、空闲 ≤ 8、
+  被拖住 ≤ 16，安静后 0。Chromium 里约 26 s：新建 129 个 Worker、复用 821 次、结束 124 个（在用户代码里被杀的 100 个，加被杀的
+  `threads`、进程组里死循环的那些）；被拖住的内存最多 9 块、43 MiB。带与不带 demo 产物（BusyBox 的 ash / 工具箱的 sh）都过。
+
+## 其余各段
+
+- **实例化**：复用后 0.25–0.5 ms（BusyBox、bash），Python 2 ms；新 Worker 里的第一次仍是 3–5 ms。不再动。
+- **取内存时清零**：已挪到空闲时间，见“内存池的清零”。
+- **fork 复制父进程内存**：0.5–2 ms（随父进程大小），必须做。
+- **exec 时找模块**：`loader.load` 0.03 ms（已编译的模块有缓存），不动。
+
+## 没做的、局限
+
+- Firefox、WebKit 没有量，也没有跑新步骤；下面是复验清单。
+- 空闲回收的 30 s 是判断：agent 两条命令之间常隔几秒到十几秒；这期间被拖住的内存受上面两道界限约束。人离开之后的第一条命令
+  又从新 Worker 开始。
+- 安静之后新补的 Worker 是新的，第一次实例化仍要 3–5 ms；没有做“预先实例化常用模块”（要给新 Worker 一块内存，又会被它拖住）。
+- 内核仍在发出启动消息时就把 Worker 交给新进程，不等它说 `ready`：正在展开的 Worker 最多 10 ms（futex 一片）后才接手。
+- `pinned` 把内存池里留着的内存也算进去（池子不报它留着哪些），所以偏保守。
+
+## 复验清单（Firefox、WebKit）
+
+工作站镜像 `h5box-playwright:1.63-all`，3 个核，一次一个容器，同一组核上几种配置轮流跑。配置：**默认**（`WORKER_REUSE` 不设）、
+**保守**（`WORKER_REUSE='{"shareHeld":false,"pinned":2}'`）、**关掉**（`WORKER_REUSE=false`）；要和复用之前比，再加一棵基线树
+（复用之前的提交）。`WORKER_REUSE` 让 `run.mjs` 以 `?reuse=<JSON>` 打开演示页：页面的 box 与步骤里 `window.boot` 起的 box 都用它；
+自己带参数打开页面的步骤（网关、frame）仍是默认。测量脚本用 `--reuse '<JSON>'`。WebKit 的线程预留（256 MiB）三种配置下都在。
+
+1. **功能**：`BROWSER=firefox|webkit npm run test:e2e` 整套，三种配置各一遍；`STEPS=12-worker` 多跑几遍。每行要 `busy` 等于
+   `threads`、`idle ≤ 8`、`pinned` 不超过所配的上限，`settled`、`quiet` 两行 `pinned` 为 0；默认配置 `reused ≥ 600`，关掉时 0。
+   看 `Target crashed`、`Page crashed`，宿主 `dmesg` 里 Firefox 的 `DOM Worker … segfault … libxul.so`、WebKit 的 libWPEWebKit 段错误。
+2. **缺口 2（WebKit），三种配置各一组**（先 `npm run build` 一次；`W` 依次取空、`'{"shareHeld":false,"pinned":2}'`、`false`）：
+   - `for i in $(seq 15); do WORKER_REUSE=$W BROWSER=webkit STEPS='^4[0-6]-' node tests/e2e/run.mjs; done`：盒内 curl、git（多线程）、
+     Python、GNU 工具；数页面崩溃、卡死、预览流失败（建不出 ArrayBuffer），崩溃就看宿主日志是不是共享内存增长时走实例的那一处。
+     记这一组的总用时（上一轮 12.3 s → 14.3 s 是预留内存进不了池子；现在应回到不慢于基线）。
+   - `for i in $(seq 10); do WORKER_REUSE=$W BROWSER=webkit STEPS=12-worker node tests/e2e/run.mjs; done`：看 `pinned`、`ENOMEM`、
+     `Out of memory`，内核日志里 `ending the process workers that keep … a new one was refused` 出现几次。
+   - `BROWSER=webkit node tests/e2e/procstart-bench.mjs --modes page --reuse "${W:-true}"` 与同样带 `--agent` 的一遍：各负载用时与
+     `pool` 一行。
+   - 已定 WebKit 用默认配置（`kernel/worker.web.ts` 的平台不设 `workerReuse`）：00eb2bc 上的对照，^77- 默认 0/10 卡死（基线
+     1/10），^40- 默认 8/8 干净，关掉复用的 8 遍里崩 1 次（缺口 2 那一处）、卡 1 次；保守配置不用（见上一节）。
+3. **缺口 9（Firefox）**：另开两个忙循环让负载到 5–10，`run.mjs` 自己的步骤三种配置各 30 遍，数内容进程崩溃。然后在默认配置上把
+   `kernel/worker.web.ts` 的 `TERMINATE_DELAY_MS` 改成 0 再 30 遍：仍然 0 次才能删这个延迟；有序关停（`api/link.ts` 的
+   `SHUTDOWN_GRACE_MS`）只在前一项能删时再单独对照（关 box 的那一种）。
+4. **数字**：`BROWSER=firefox|webkit node tests/e2e/procstart-bench.mjs --modes page`，与 `--agent`（curl https、npm、git），各配置
+   一遍；看“新 Worker 到可用”的时间、各负载、`pool` 里的 `pinned`。Playwright 的 Firefox 对跨源 iframe 有限制，frame 模式只在
+   Chromium 量。
+5. **预留过的内存回池子（WebKit；与 Worker 复用无关）**：三棵对照——基线树 e02b5fe（没有 `WORKER_REUSE`，不设）、本分支**默认**
+   （`W` 空）、本分支**关掉**（`W=false`，证明这一项不靠 Worker 复用）；每棵先 `npm run build` 一次，三者轮流跑。
+   - `for i in $(seq 10); do STEP_TIMEOUT=600 WORKER_REUSE=$W BROWSER=webkit STEPS='^77-' VERBOSE=1 node tests/e2e/run.mjs; done`
+     （基线去掉 `WORKER_REUSE=$W`）：rg、fd 的多线程用例，每个进程带 256 MiB 预留。基线上这种内存超过单块上限进不了池子，
+     每个进程新建一块、等垃圾回收，连跑会卡死；本分支两种都应 0 次卡死、0 次 `FAIL`。记每遍总用时与 `VERBOSE` 给的各用例毫秒。
+   - 同样的循环换 `STEPS='^40-'`（各 15 遍）与 `STEPS='^70-'`（各 10 遍）：比总用时。“盒内 curl/git 对 HTTP(S)”一步应不慢于
+     基线（以前 fork 整块复制带预留的 git：21–34 s 对基线 11.5 s）；慢了就看是哪一步。保守配置只在要复核“它为何不用”时跑。

@@ -100,4 +100,40 @@ describe('address space manager', () => {
     assert.equal(child.maxBytes, 32 * 65536);
     assert.throws(() => child.mmap(0, 40 * 65536, 0, FLAGS, null, 0), /ENOMEM/);
   });
+
+  it('knows how far the process may have written (dirtyBytes)', () => {
+    const { mm, memory } = makeMm();
+    const a = mm.mmap(0, 3 * PAGE_SIZE, 0, FLAGS, null, 0);
+    assert.equal(mm.dirtyBytes, memory.buffer.byteLength, 'all of it: a stray pointer reaches every byte');
+    // A reserve (Platform.threadReserveBytes) counts only once handed out.
+    mm.reserve(16 * 65536);
+    assert.ok(memory.buffer.byteLength >= a + 3 * PAGE_SIZE + 16 * 65536);
+    assert.equal(mm.dirtyBytes, a + 3 * PAGE_SIZE);
+    const b = mm.mmap(0, 8 * 65536, 0, FLAGS, null, 0);
+    assert.equal(mm.dirtyBytes, b + 8 * 65536);
+    mm.munmap(b, 8 * 65536);
+    assert.equal(mm.dirtyBytes, b + 8 * 65536, 'and no less once handed back');
+    const child = mm.clone(new WebAssembly.Memory({ initial: memory.buffer.byteLength / 65536, maximum: 64, shared: true }), 64 * 65536);
+    assert.equal(child.dirtyBytes, b + 8 * 65536, 'the same for a forked child');
+    // The program growing its memory itself may write all of it.
+    memory.grow(1);
+    assert.equal(mm.dirtyBytes, memory.buffer.byteLength);
+    const own = memory.buffer.byteLength;
+    const size = own - b + 65536;
+    const c = mm.mmap(0, size, 0, FLAGS, null, 0);
+    assert.ok(memory.buffer.byteLength > c + size, 'the kernel grew it further, past what it handed out');
+    assert.equal(mm.dirtyBytes, Math.max(own, c + size), 'up to where the program grew it, and what is handed out');
+  });
+
+  it('holds a memory given larger than needed as a reserve, without growing it', () => {
+    // A reused memory: as large as a reserve already.
+    const memory = new WebAssembly.Memory({ initial: 32, maximum: 64, shared: true });
+    const mm = new Mm(memory, 2 * 65536, 64 * 65536);
+    assert.equal(mm.dirtyBytes, 32 * 65536);
+    mm.reserve(16 * 65536);
+    assert.equal(memory.buffer.byteLength, 32 * 65536);
+    assert.equal(mm.dirtyBytes, 2 * 65536, 'the image');
+    const a = mm.mmap(0, 65536, 0, FLAGS, null, 0);
+    assert.equal(mm.dirtyBytes, a + 65536);
+  });
 });

@@ -2,7 +2,7 @@
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
-import { boot, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
+import { boot, type BootOptions, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
 import { setupActivity } from './activity.ts';
 import { setupFiles } from './files.ts';
 
@@ -209,6 +209,11 @@ async function main(): Promise<void> {
   const param = params.get('rootfs');
   const other = param ? new URL(param, site) : null;
   const rootfs = other?.origin === site.origin ? other : new URL('../rootfs.h5img', frame ?? import.meta.url);
+  // ?reuse=<JSON> boots this box, and those booted from the console, with that BootOptions.workerReuse:
+  // false, or e.g. {"shareHeld":false,"pinned":2} (docs/process-start.md).
+  const reuse = params.get('reuse');
+  const workerReuse = reuse ? (JSON.parse(reuse) as BootOptions['workerReuse']) : undefined;
+  const bootWith = (o: BootOptions): Promise<H5Box> => boot({ ...o, workerReuse: o.workerReuse ?? workerReuse });
   // A command of the box that this page carries out (docs/host-commands.md): `notify hello` shows "hello" here.
   const commands: HostCommands = {
     notify: { description: "Shows its arguments in the status bar of the demo page.", run: (ctx) => setStatus(ctx.argv.slice(1).join(' '), 'ready') },
@@ -219,12 +224,12 @@ async function main(): Promise<void> {
     // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
     // saved, separately for each image.
     const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true, commands });
+    box = await bootWith({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true, commands });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
     persistent = false;
-    box = await boot({ rootfs, network, jsExecutables, frame, audit: true, commands });
+    box = await bootWith({ rootfs, network, jsExecutables, frame, audit: true, commands });
   }
   // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
   // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.
@@ -284,7 +289,7 @@ async function main(): Promise<void> {
   void refresh();
 
   // Handy for poking at the box from the browser console (and for tests).
-  Object.assign(window, { h5box: box, boot, xterm, terminal: term });
+  Object.assign(window, { h5box: box, boot: bootWith, xterm, terminal: term });
   void setupFiles(box);
   xterm.focus();
   await shellLoop(box, term, await loginShell(box, busybox));

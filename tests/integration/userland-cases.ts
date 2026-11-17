@@ -160,7 +160,7 @@ export const USERLAND_CASES: UserlandCase[] = [
     "ssh-keygen -q -t ed25519 -N '' -C me@box -f k && ssh-keygen -l -f k.pub | awk '{print $1, $3, $4}'; head -c 11 k.pub; echo; ssh-keygen -y -f k | cut -d' ' -f1; ssh -G -p 2222 -l bob example.com 2>/dev/null | grep -E '^(user|hostname|port) '",
     "256 me@box (ED25519)\nssh-ed25519\nssh-ed25519\nuser bob\nhostname example.com\nport 2222\n"),
   c("rsync", "rsync: -a, -i, --exclude, --delete, --dry-run",
-    "rsync -a src/ dst/ && find dst | sort; echo new > src/new.txt; rm dst/app.py; rsync -ai --exclude='.hidden' src/ dst/ | sort; echo stray > dst/stray; rsync -a --delete --dry-run -i src/ dst/ | grep -v ' \\./$' | sort; rsync -a --delete src/ dst/ && ls dst",
+    "rsync -a src/ dst/ && find dst | sort; echo new > src/new.txt; rm dst/app.py; rsync -ai --exclude='.hidden' src/ dst/ | grep -v ' \\./$' | sort; echo stray > dst/stray; rsync -a --delete --dry-run -i src/ dst/ | grep -v ' \\./$' | sort; rsync -a --delete src/ dst/ && ls dst",
     "dst\ndst/.hidden\ndst/.hidden/h.txt\ndst/app.py\ndst/lib\ndst/lib/util.py\n>f+++++++++ app.py\n>f+++++++++ new.txt\n*deleting   stray\napp.py\nlib\nnew.txt\n"),
 ];
 

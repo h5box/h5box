@@ -224,6 +224,7 @@ async function scriptImage(bytes: Uint8Array): Promise<ExecImage> {
     tableCount: 0,
     hasStart: false,
     hasActiveData: false,
+    exceptions: false,
   };
   return { path: '', descriptor: NO_MODULE, info, initialPages: 0, maxPages: 0, script: utf8Decode(bytes) };
 }

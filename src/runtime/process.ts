@@ -290,7 +290,7 @@ export class ProcessRuntime implements WaliHost {
   /**
    * Runs the program until it either calls execve() (returns 'exec') or its
    * entry point returns (returns 'done'). Process exit never returns: the
-   * kernel tears the worker down.
+   * thread parks until the kernel ends the worker or releases it (ThreadReleased).
    */
   run(): 'exec' | 'done' {
     for (;;) {

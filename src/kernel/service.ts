@@ -35,6 +35,7 @@ import { HostCommands, type HostCommandEvent, type HostCommandInfo } from './hos
 import type { Mount } from './fs/vfs.ts';
 import type { Process } from './task.ts';
 import type { Tty } from './tty.ts';
+import type { WorkerPoolStats } from './workerpool.ts';
 
 export interface SpawnRequest {
   path: string;
@@ -75,7 +76,7 @@ export interface ProcessInfo {
   threads: { tid: number; call: string | null; channel: string }[];
 }
 
-const CHANNEL_STATES = ['idle', 'request', 'response', 'waiting', 'dead'];
+const CHANNEL_STATES = ['idle', 'request', 'response', 'waiting', 'dead', 'released'];
 
 /** Cache API cache holding the header, index and chunks read from filesystem images. */
 const IMAGE_CACHE = 'h5box-images';
@@ -504,6 +505,16 @@ export class KernelService {
           channel: t.server ? (CHANNEL_STATES[t.server.state()] ?? String(t.server.state())) : 'none',
         })),
     }));
+  }
+
+  /**
+   * The kernel's process workers (diagnostics, tests): idle, ready, reused,
+   * made, ended, memories their heaps keep alive. `settle`: first as if the
+   * pool had been quiet a while.
+   */
+  workerPool(settle = false): WorkerPoolStats {
+    if (settle) this.kernel.workers.settle();
+    return this.kernel.workers.stats();
   }
 
   // --- persistence ---------------------------------------------------------------------

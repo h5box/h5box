@@ -72,6 +72,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     trace: boot.trace,
     network: boot.network,
     jsExecutables: boot.jsExecutables,
+    workerReuse: boot.workerReuse,
     memory: boot.memory,
     limits: boot.limits,
     audit: boot.audit,

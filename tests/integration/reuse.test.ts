@@ -7,6 +7,8 @@ import { CH_STATE, ST_IDLE, ST_REQUEST, ST_WAITING } from '../../src/shared/chan
 import type { Process } from '../../src/kernel/task.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
+const pagesOf = (out: string): number => Number(/pages=(\d+)/.exec(out)?.[1]);
+
 describe('memory reuse', () => {
   let t: TestKernel;
   before(() => {
@@ -14,10 +16,9 @@ describe('memory reuse', () => {
   });
   after(() => t.stop());
 
-  const stats = (): { created: number; reused: number; pooled: number; unsafe: number } => ({
+  const stats = (): { created: number; reused: number; pooled: number; unsafe: number; wipedOnTake: number } => ({
     ...t.kernel.memoryPool.stats,
   });
-  const pagesOf = (out: string): number => Number(/pages=(\d+)/.exec(out)?.[1]);
 
   /**
    * Starts `argv` on a terminal, waits for `marker` in its output, then
@@ -46,6 +47,22 @@ describe('memory reuse', () => {
     assert.ok(stats().reused >= 1);
   });
 
+  it('whether its memory was wiped in the background, partly or not yet when it starts', async () => {
+    // The next process starts right away (its memory is wiped then, the rest
+    // of the way), or after the kernel had time to wipe it.
+    let late = 0;
+    for (const pause of [0, 0, 1, 3, 10, 50]) {
+      const dirty = await t.exec(['reuse', 'dirty']);
+      assert.equal(dirty.code, 0, dirty.stderr);
+      if (pause) await new Promise((resolve) => setTimeout(resolve, pause));
+      const before = stats();
+      const check = await t.exec(['reuse', 'check']);
+      assert.equal(check.code, 0, `after ${pause} ms: ${check.stderr}${check.stdout}`);
+      if (stats().wipedOnTake > before.wipedOnTake) late++;
+    }
+    assert.ok(late < 6, 'some were wiped before they were taken');
+  });
+
   it('a forked child gets its parent\'s exact size and contents in a reused memory', async () => {
     // Two memories smaller than the parent will be when it forks.
     await Promise.all([t.exec(['reuse', 'dirty']), t.exec(['reuse', 'dirty'])]);
@@ -54,6 +71,28 @@ describe('memory reuse', () => {
     assert.equal(r.code, 0, r.stderr + r.stdout);
     assert.match(r.stdout, /^fork ok pages=\d+\n$/);
     assert.equal(stats().reused - before.reused, 2, 'parent and child both reused a memory');
+  });
+
+  it('a forked child starts whatever its memory held (not wiped: the parent\'s image goes in first)', async () => {
+    // Every word 1, as left by an earlier owner: where __wasm_init_memory, the start function, finds that, another
+    // thread is initialising the memory, and an instance made before the image was copied in would wait for good.
+    const pool = t.kernel.memoryPool;
+    const acquire = pool.acquire;
+    pool.acquire = async (pages, maxPages, copy) => {
+      const got = await acquire.call(pool, pages, maxPages, copy);
+      if (copy) {
+        new Uint32Array(got.memory.buffer).fill(1);
+        got.dirty = got.memory.buffer.byteLength;
+      }
+      return got;
+    };
+    try {
+      const r = await t.exec(['reuse', 'fork']);
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.match(r.stdout, /^fork ok pages=\d+\n$/);
+    } finally {
+      pool.acquire = acquire;
+    }
   });
 
   it('fork, exec, threads and shell scripts keep working over many reuses', async () => {
@@ -109,6 +148,116 @@ describe('memory reuse', () => {
       assert.equal(stats().unsafe, before.unsafe, argv.join(' '));
       const check = await t.exec(['reuse', 'check']);
       assert.equal(check.code, 0, check.stderr);
+    }
+  });
+});
+
+describe('memory reuse with a thread reserve (Platform.threadReserveBytes)', () => {
+  const reserve = 128 << 20;
+  type Entry = { memory: WebAssembly.Memory; dirty: number };
+  /** Runs `threads`; resolves with its memory once pooled, or null if it went to the garbage collector. */
+  async function threads(t: TestKernel): Promise<Entry | null> {
+    const pool = t.kernel.memoryPool as unknown as { pool: Entry[] };
+    const unsafe = t.kernel.memoryPool.stats.unsafe;
+    assert.match((await t.exec(['threads'])).stdout, /^threads ok/);
+    // It comes back once the last thread has; not if one was still in user code then.
+    for (let k = 0; k < 200 && t.kernel.memoryPool.stats.unsafe === unsafe; k++) {
+      const big = pool.pool.find((e) => e.memory.buffer.byteLength > reserve);
+      if (big) return big;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return null;
+  }
+
+  it('keeps a reserved memory in the pool, wipes only what was used, and never grows it again', async () => {
+    const t = boot({ kernel: { threadReserveBytes: reserve } });
+    try {
+      let kept = 0;
+      for (let i = 0; i < 8; i++) {
+        const big = await threads(t);
+        if (!big) continue;
+        kept++;
+        assert.ok(big.dirty < 16 << 20, `${big.dirty} bytes to wipe`);
+        assert.ok(big.memory.buffer.byteLength < reserve + (32 << 20), 'not grown by another reserve');
+      }
+      assert.ok(kept >= 4, `kept ${kept} of 8: ${JSON.stringify(t.kernel.memoryPool.stats)}`);
+      // The next process gets it, and sees nothing of what the threads left.
+      while (!(await threads(t)));
+      const check = await t.exec(['reuse', 'check']);
+      assert.equal(check.code, 0, check.stderr + check.stdout);
+      assert.ok(pagesOf(check.stdout) * 65536 > reserve, check.stdout);
+      // Back in the pool after it, though reuse has no reserve of its own: written only as far as it went.
+      const pool = t.kernel.memoryPool as unknown as { pool: Entry[] };
+      let back: Entry | undefined;
+      for (let k = 0; k < 200 && !back; k++) {
+        back = pool.pool.find((e) => e.memory.buffer.byteLength > reserve);
+        if (!back) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.ok(back && back.dirty < 16 << 20, `${back?.dirty} bytes to wipe`);
+    } finally {
+      t.stop();
+    }
+  });
+
+  it('gives it to the next program that may start threads, and the others other memories first', async () => {
+    // threads imports the call that starts threads, and gets the reserve as it starts; reuse does not.
+    const t = boot({ kernel: { threadReserveBytes: reserve } });
+    const pool = t.kernel.memoryPool;
+    const reserved = new Set<WebAssembly.Memory>();
+    const release = pool.release;
+    pool.release = (memory, ...rest) => {
+      if (memory.buffer.byteLength > reserve) reserved.add(memory);
+      release.call(pool, memory, ...rest);
+    };
+    try {
+      // Small memories enough to stay for reuse though now and then threads, its own lost, grows one.
+      await Promise.all(Array.from({ length: 6 }, () => t.exec(['reuse', 'check'])));
+      const unsafe = pool.stats.unsafe;
+      for (let i = 0; i < 6; i++) {
+        await threads(t);
+        const check = await t.exec(['reuse', 'check']);
+        assert.equal(check.code, 0, check.stderr + check.stdout);
+        assert.ok(pagesOf(check.stdout) * 65536 < reserve, `reuse got the reserved memory: ${check.stdout}`);
+      }
+      // One, made once, but for those left to the garbage collector (a thread still in user code as threads exited).
+      assert.ok(reserved.size <= 1 + pool.stats.unsafe - unsafe, `${reserved.size} reserved memories: ${JSON.stringify(pool.stats)}`);
+    } finally {
+      t.stop();
+    }
+  });
+
+  it('a fork in such a memory copies only what the parent may have written, and the child sees nothing else', async () => {
+    const t = boot({ kernel: { threadReserveBytes: reserve } });
+    const pool = t.kernel.memoryPool;
+    const { acquire, release } = pool;
+    const children = new Set<WebAssembly.Memory>();
+    let past: number | null = null;
+    // The child's memory full of what an earlier owner left (0x77), as far as the pool says.
+    pool.acquire = async (pages, maxPages, copy, grows) => {
+      const got = await acquire.call(pool, pages, maxPages, copy, grows);
+      if (copy) {
+        new Uint8Array(got.memory.buffer).fill(0x77);
+        got.dirty = got.memory.buffer.byteLength;
+        children.add(got.memory);
+      }
+      return got;
+    };
+    // As the child exits: past what it may have written (its parent's part), nothing at all.
+    pool.release = (memory, maxPages, safe, dirty) => {
+      if (children.has(memory) && dirty !== undefined) {
+        past = new Uint8Array(memory.buffer, dirty).findIndex((x) => x !== 0);
+        assert.ok(memory.buffer.byteLength > reserve, 'the parent ran in the reserved memory');
+      }
+      release.call(pool, memory, maxPages, safe, dirty);
+    };
+    try {
+      while (!(await threads(t)));
+      // reuse writes all over its memory past its mappings (reuse.c dirty()); only the reserved memory is pooled.
+      const r = await t.exec(['reuse', 'fork']);
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.equal(past, -1, 'the child\'s memory holds something past what its parent may have written');
+    } finally {
+      t.stop();
     }
   });
 });

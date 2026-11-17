@@ -1,0 +1,193 @@
+// The kernel's worker pool (kernel/workerpool.ts) with stand-in workers: what
+// it hands out first, how many it keeps, and when the memories that idle
+// heaps keep alive make it end workers.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { WorkerLike } from '../../src/kernel/platform.ts';
+import { WorkerPool, type WorkerReuse } from '../../src/kernel/workerpool.ts';
+
+class FakeWorker implements WorkerLike {
+  static made = 0;
+  readonly n = ++FakeWorker.made;
+  onmessage: ((data: unknown) => void) | null = null;
+  onerror: ((error: unknown) => void) | null = null;
+  ended = false;
+  postMessage(): void {}
+  terminate(): void {
+    this.ended = true;
+  }
+  /** What a process worker says when it has loaded or let go of a process. */
+  ready(held: [number, number][] = [], received = Infinity): void {
+    this.onmessage?.({ type: 'ready', held, received });
+  }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+function pool(opts: { floor?: number; inUse?: WebAssembly.Memory[]; reuse?: boolean | WorkerReuse } = {}) {
+  const made: FakeWorker[] = [];
+  const logs: string[] = [];
+  const p = new WorkerPool({
+    create: () => {
+      const w = new FakeWorker();
+      made.push(w);
+      return w;
+    },
+    floor: opts.floor ?? 2,
+    reuse: opts.reuse ?? true,
+    inUse: () => opts.inUse ?? [],
+    log: (_level, m) => logs.push(m),
+  });
+  return { p, made, logs };
+}
+
+/** A worker given back: its thread is released, it unwinds and says it is ready, holding `held`. */
+function back(p: WorkerPool, w: WorkerLike, held: [number, number][] = []): boolean {
+  let released = false;
+  p.giveBack(w, () => (released = true));
+  if (released) (w as FakeWorker).ready(held);
+  return released;
+}
+
+describe('worker pool', () => {
+  it('keeps the floor started, hands out the ready ones first and the oldest of those still loading', async () => {
+    const { p, made } = pool({ floor: 3 });
+    p.start();
+    await tick();
+    assert.equal(made.length, 3);
+    // None ready yet: the oldest first.
+    assert.equal(p.take(), made[0]);
+    made[2].ready();
+    assert.equal(p.take(), made[2], 'a ready one before one still loading');
+    p.stop();
+  });
+
+  it('takes back a worker whose thread is released, and hands it out before fresh ones', async () => {
+    const { p, made } = pool();
+    p.start();
+    await tick();
+    for (const w of made) w.ready();
+    const w = p.take();
+    assert.equal(back(p, w), true);
+    assert.equal(p.take(), w);
+    assert.equal(p.stats().reused, 1);
+    // A thread that cannot unwind (killed in user code): the worker is ended.
+    p.giveBack(w, null);
+    assert.equal((w as FakeWorker).ended, true);
+    p.stop();
+  });
+
+  it('never reuses a worker that ran a JavaScript executable', async () => {
+    const { p } = pool({ floor: 0 });
+    p.start();
+    const w = p.take();
+    p.taint(w);
+    assert.equal(back(p, w), false, 'its thread is not released');
+    assert.equal((w as FakeWorker).ended, true);
+  });
+
+  it('keeps at most 8 idle', async () => {
+    const { p } = pool({ floor: 0 });
+    p.start();
+    const out = Array.from({ length: 12 }, () => p.take());
+    const kept = out.filter((w) => back(p, w)).length;
+    assert.equal(kept, 8);
+    assert.equal(p.stats().idle, 8);
+    p.stop();
+  });
+
+  it('ends the idle workers whose heaps keep more than 16 memories alive that no process uses', async () => {
+    const live = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const { p } = pool({ floor: 0, inUse: [live] });
+    p.start();
+    const [a, b, c] = [p.take(), p.take(), p.take()];
+    const liveId = p.send(a, live);
+    // Eight memories each, the one in use besides: 16 pinned, within the bound.
+    back(p, a, [[liveId, 65536], ...Array.from({ length: 8 }, (_, i): [number, number] => [100 + i, 65536])]);
+    back(p, b, Array.from({ length: 8 }, (_, i): [number, number] => [200 + i, 65536]));
+    assert.deepEqual([p.stats().idle, p.stats().pinned], [2, 16]);
+    // One more: both holders go, and this one too.
+    back(p, c, [[300, 65536]]);
+    assert.deepEqual([p.stats().idle, p.stats().pinned], [0, 0]);
+    assert.ok([a, b, c].every((w) => (w as FakeWorker).ended));
+    p.stop();
+  });
+
+  it('ends them past 256 MiB too, and a busy holder when it comes back', async () => {
+    const { p } = pool({ floor: 0 });
+    p.start();
+    const [a, b] = [p.take(), p.take()];
+    back(p, a, [[1, 200 << 20]]);
+    const busy = p.take();
+    assert.equal(busy, a);
+    back(p, b, [[2, 100 << 20]]);
+    // Over 256 MiB: the idle one (b) goes now; a, out again, is ended when it is given back.
+    assert.equal((b as FakeWorker).ended, true);
+    assert.equal(back(p, a), false);
+    assert.equal((a as FakeWorker).ended, true);
+    assert.equal(p.stats().pinned, 0);
+    p.stop();
+  });
+
+  it('when the host refuses a memory, ends every idle worker that keeps one alive', async () => {
+    const { p, logs } = pool({ floor: 0 });
+    p.start();
+    const [a, b] = [p.take(), p.take()];
+    back(p, a, [[1, 65536]]);
+    back(p, b);
+    p.unpin(true);
+    assert.equal((a as FakeWorker).ended, true);
+    assert.equal((b as FakeWorker).ended, false, 'b holds nothing');
+    assert.match(logs.join('\n'), /keep 1 memories alive: a new one was refused/);
+    p.stop();
+  });
+
+  it('with reuse off, ends every worker that comes back', async () => {
+    const { p } = pool({ floor: 0, reuse: false });
+    p.start();
+    const w = p.take();
+    assert.equal(back(p, w), false);
+    assert.equal((w as FakeWorker).ended, true);
+    p.stop();
+  });
+
+  it('with shareHeld off, a memory a worker may still hold an instance on does not serve another process', async () => {
+    const m = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const { p } = pool({ floor: 0, reuse: { shareHeld: false } });
+    p.start();
+    const w = p.take();
+    p.send(w, m);
+    assert.equal(p.mayShare(m), false, 'sent, not reported since');
+    back(p, w, [[p.send(w, m), 65536]]);
+    assert.equal(p.mayShare(m), false, 'reported still held');
+    const later = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    p.send(w, later);
+    p.ready(w, [], 2);
+    assert.equal(p.mayShare(m), true, 'reported collected');
+    assert.equal(p.mayShare(later), false, 'sent after what the report covers');
+    const { p: lax } = pool({ floor: 0 });
+    lax.send(lax.take(), m);
+    assert.equal(lax.mayShare(m), true, 'shareHeld defaults to true');
+    p.stop();
+  });
+
+  it('once quiet, ends the used workers and keeps as many fresh ones as the last burst had out at once', async () => {
+    const { p } = pool({ floor: 2 });
+    p.start();
+    await tick();
+    const out = Array.from({ length: 5 }, () => p.take());
+    for (const w of out) back(p, w);
+    p.settle();
+    await tick();
+    const s = p.stats();
+    assert.deepEqual([s.target, s.idle, s.busy], [5, 5, 0]);
+    assert.ok(out.every((w) => (w as FakeWorker).ended), 'the used ones are gone');
+    // A quiet stretch with one start at a time: back to the floor.
+    back(p, p.take());
+    p.settle();
+    await tick();
+    assert.deepEqual([p.stats().target, p.stats().idle], [2, 2]);
+    p.stop();
+  });
+});

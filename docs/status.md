@@ -162,7 +162,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈、http2（nghttp2，含 gRPC）、原生插件的 Wasm 版、开发者工具里调试、`node:sqlite` 与 better-sqlite3、AsyncLocalStorage 与 Next.js 16；还缺 JS 流上的 TLS 与 HTTP/2、`node --inspect` 的协议端点 | 约 1.4 份（之后的插件、sqlite、ALS 一轮未估） |
 | 给 AI agent 当执行沙箱：工具接口、远程通道与 MCP、命令兼容、资源上限、快照、审计记录 | 已完成（快照：检查点、回滚、导出与克隆；审计记录） | — |
-| 性能：进程启动、系统调用往返 | 已量（[compat.md](compat.md)：Node 宿主里连着 fork 每次约 50 ms，其中等 Worker 32–35 ms，Chromium 里 Worker 1–2 ms 就起来、往返占命令清单墙上时间的 32%）；`fstat`/`fstatat` 的结果已改定长（每次少约 2 µs），等回应的自旋怎么调都不快、没改；做完、未合入：进程 Worker 复用（连着起进程实测 Node 宿主里快 4–14 倍、Chromium 里 1.3–4 倍，等 Firefox、WebKit 的对照）；只读文件在进程一侧读（租约）排在其后 | — |
+| 性能：进程启动、系统调用往返 | 已量（[compat.md](compat.md)：Node 宿主里连着 fork 每次约 50 ms，其中等 Worker 32–35 ms，Chromium 里 Worker 1–2 ms 就起来、往返占命令清单墙上时间的 32%）；`fstat`/`fstatat` 的结果已改定长（每次少约 2 µs），等回应的自旋怎么调都不快、没改；进程 Worker 复用已合入（[process-start.md](process-start.md)）：进程结束后它的 Worker 留给下一个进程，连着起进程 Node 宿主里快 2–14 倍、Chromium 里 1.3–4 倍（从页面连起 50 个 `/bin/true`：Node 2196 → 152 ms、Chromium 492 → 123 ms；命令清单在 box 里的总耗时 72 → 36 秒）；只读文件在进程一侧读（租约）排在其后 | — |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）的速度和 npm 的 HTTPS 已补齐，剩多线程程序偶发崩溃与内存额度（多线程进程起第一个线程时内核预留内存，见 [architecture.md](architecture.md) 的缺口 2）；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | — |

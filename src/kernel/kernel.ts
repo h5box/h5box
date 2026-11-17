@@ -37,7 +37,7 @@ import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/mem
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
 import { Loader, type ExecImage } from './loader.ts';
-import { MemoryPool, type Pooled } from './mempool.ts';
+import { MemoryPool, POOL_MAX_MEMORY_BYTES, type Pooled } from './mempool.ts';
 import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 // --- outbound networking (begin) ---
@@ -47,6 +47,7 @@ import { DNS_ADDRESS } from './net/addr.ts';
 // --- outbound networking (end) ---
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
 import { waitAsync, type Platform, type StartMessage, type WorkerLike, type WorkerToKernel } from './platform.ts';
+import { WorkerPool, type WorkerReuse } from './workerpool.ts';
 import { installEventSyscalls } from './sys/event.ts';
 import { openPtmx } from './pty.ts';
 import { installFsSyscalls } from './sys/fs.ts';
@@ -103,10 +104,18 @@ export interface KernelOptions {
   /** Print every syscall (very verbose). */
   trace?: boolean;
   /**
-   * Number of idle process workers kept ready. Starting a worker is the
-   * slowest part of fork() and spawn(); a small pool hides that cost.
+   * Fresh process workers kept ready at least (default 2). Starting a worker
+   * is the slowest part of fork() and spawn(); the pool also reuses the
+   * workers of threads that end cleanly (workerpool.ts).
    */
   workerPool?: number;
+  /**
+   * Whether the worker of a thread that ended cleanly serves the next one
+   * (workerpool.ts), and how far (WorkerReuse). Default: the platform's
+   * (Platform.workerReuse), else true; false: every worker is ended with its
+   * thread.
+   */
+  workerReuse?: boolean | WorkerReuse;
   // --- outbound networking (begin) ---
   /**
    * Reaches hosts outside the box (net/backend.ts): a gateway, or the Node
@@ -175,6 +184,8 @@ export interface SpawnOptions {
 }
 
 const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
+/** What a program imports to start a thread (runtime/wali/syscalls.ts). */
+const THREAD_SPAWN_IMPORT = '__wasm_thread_spawn';
 
 /**
  * The maximum a memory for `image` is made with: the program's, or less under
@@ -248,7 +259,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly ttys: Tty[] = [];
   readonly handlers: SyscallHandler[] = [];
   /** Linear memories of finished images, reused by the next spawn, exec or fork. */
-  readonly memoryPool = new MemoryPool();
+  readonly memoryPool = new MemoryPool({
+    // The heaps of idle workers may be what keeps old memories alive (WorkerPool).
+    onRefused: () => this.workers.unpin(true),
+    later: (fn) => void this.platform.yieldMacrotask().then(fn),
+  });
 
   /** Root filesystem context used for host-initiated operations. */
   readonly hostCtx: FsContext;
@@ -260,10 +275,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private nextPid = 2;
   private running = false;
   private trace: boolean;
-  private readonly idleWorkers: WorkerLike[] = [];
-  private readonly poolTarget: number;
+  /** Process workers, started ahead of need and reused. */
+  readonly workers: WorkerPool;
   private readonly threadReserveBytes: number;
-  private refillScheduled = false;
 
   /** Notified when a process starts listening on a TCP port, and when it stops. */
   onListen: ((port: number, listening: boolean) => void) | null = null;
@@ -306,7 +320,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.platform = logToKernel(opts.platform, this.klog);
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
-    this.poolTarget = Math.max(0, opts.workerPool ?? 2);
+    this.workers = new WorkerPool({
+      create: () => this.platform.createProcessWorker(),
+      floor: opts.workerPool ?? 2,
+      reuse: opts.workerReuse ?? this.platform.workerReuse ?? true,
+      inUse: () => [...this.procs.values()].map((p) => (p.state === 'running' ? p.memory : null)),
+      log: (level, m) => this.platform.log(level, m),
+    });
     this.threadReserveBytes = opts.threadReserveBytes ?? this.platform.threadReserveBytes ?? 0;
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
@@ -600,38 +620,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.scheduleRefill();
+    this.workers.start();
     void this.run();
-  }
-
-  /** Hands out a started worker, preferring one that is already warm. */
-  private takeWorker(): WorkerLike {
-    const worker = this.idleWorkers.pop() ?? this.platform.createProcessWorker();
-    this.scheduleRefill();
-    return worker;
-  }
-
-  private scheduleRefill(): void {
-    if (this.refillScheduled || !this.running || this.idleWorkers.length >= this.poolTarget) return;
-    this.refillScheduled = true;
-    setTimeout(() => {
-      this.refillScheduled = false;
-      if (!this.running) return;
-      while (this.idleWorkers.length < this.poolTarget) {
-        try {
-          this.idleWorkers.push(this.platform.createProcessWorker());
-        } catch (err) {
-          this.platform.log('warn', `could not pre-start a process worker: ${(err as Error).message}`);
-          break;
-        }
-      }
-    }, 0);
   }
 
   stop(): void {
     this.running = false;
     this.acct.stop();
-    for (const w of this.idleWorkers.splice(0)) w.terminate();
+    this.workers.stop();
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
@@ -806,15 +802,20 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       for (const cb of pending) cb(quiet);
     }
     if (task.worker) {
-      task.worker.onmessage = null;
-      task.worker.onerror = null;
-      task.worker.terminate();
+      const worker = task.worker;
       task.worker = null;
+      worker.onmessage = null;
+      worker.onerror = null;
+      // The worker can serve another thread if this one is parked where it can unwind from without running any
+      // of the program's code: not in user code, and not in an image that could catch it on the way (a catch_all).
+      const server = task.server;
+      const unwinds = quiet && server && !task.proc.image?.info.exceptions;
+      this.workers.giveBack(worker, unwinds ? () => server.release() : null);
     }
   }
 
-  private attachWorker(task: Task): Channel {
-    const worker = this.takeWorker();
+  private attachWorker(task: Task, given: WorkerLike | null = null): Channel {
+    const worker = given ?? this.workers.take();
     task.worker = worker;
     worker.onmessage = (data) => this.onWorkerMessage(task, data as WorkerToKernel);
     worker.onerror = (err) => this.onWorkerFault(task, String((err as Error)?.message ?? err));
@@ -825,6 +826,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
     switch (msg.type) {
+      case 'ready':
+        this.workers.ready(task.worker!, msg.held, msg.received);
+        break;
       case 'started':
         task.started = true;
         break;
@@ -873,13 +877,19 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Linear memory for a new program image (see MemoryPool), within a hard RLIMIT_AS of `as`; none for a JavaScript executable. */
   private allocMemory(image: ExecImage, as: bigint): Promise<Pooled | null> {
     if (image.script !== undefined) return Promise.resolve(null);
-    return this.memoryPool.acquire(image.initialPages, capPages(image, as), false);
+    return this.memoryPool.acquire(image.initialPages, capPages(image, as), false, this.mayReserve(image));
   }
 
-  /** Hands the memory of an image nobody runs any more back for reuse. */
+  /** Whether the image's threads would get a reserve (spawnThread): it imports the call that starts them. */
+  private mayReserve(image: ExecImage): boolean {
+    return this.threadReserveBytes > 0 && image.info.imports.some((i) => i.name === THREAD_SPAWN_IMPORT);
+  }
+
+  /** Hands the memory of an image nobody runs any more back for reuse (not, if asked so, while a worker heap holds it). */
   private retireMemory(mm: Mm | null, quiet = true): void {
     if (!mm) return;
-    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, quiet && mm.reusable);
+    const safe = quiet && mm.reusable && this.workers.mayShare(mm.memory);
+    this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.dirtyBytes);
   }
 
   private setImage(proc: Process, image: ExecImage, memory: Pooled | null, argv: string[], env: string[]): void {
@@ -892,6 +902,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.memory = memory && memory.memory;
     proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
     if (proc.mm) proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
+    // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
+    // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
+    const large = (proc.mm?.memory.buffer.byteLength ?? 0) > POOL_MAX_MEMORY_BYTES;
+    if (proc.mm && large && this.threadReserveBytes) proc.mm.reserve(0);
     proc.image = image;
     proc.exe = image.path;
     proc.argv = argv;
@@ -904,6 +918,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private startMessage(task: Task, type: StartMessage['type'], channel: Channel | null): StartMessage {
     const proc = task.proc;
     const image = proc.image!;
+    if (image.script !== undefined) this.workers.taint(task.worker!);
     return {
       type,
       pid: proc.pid,
@@ -912,6 +927,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       doorbell: channel ? this.doorbellSab : undefined,
       image: image.descriptor,
       memory: proc.memory!,
+      memoryId: proc.memory ? this.workers.send(task.worker!, proc.memory) : undefined,
       argv: proc.argv,
       env: proc.env,
       envFile: `/proc/${proc.pid}/environ.wali`,
@@ -1057,15 +1073,16 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
     let got: Pooled;
     try {
+      // Not wiped: the parent's image is copied over it before the child runs (copyImage).
       got = await this.memoryPool.acquire(pages, parent.mm!.maxBytes / A.WASM_PAGE_SIZE, true);
     } catch (err) {
       release();
       throw err;
     }
-    const { memory, maxPages } = got;
+    const { memory, maxPages, dirty: stale = 0 } = got;
     if (task.exited) {
       release();
-      this.memoryPool.release(memory, maxPages, true);
+      this.memoryPool.release(memory, maxPages, true, stale);
       return NO_REPLY;
     }
     const child = new Process(this.allocPid(), { ...parent.fs }, { ...parent.cred, groups: [...parent.cred.groups] });
@@ -1098,24 +1115,42 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const channel = this.attachWorker(ctask);
     const msg = this.startMessage(ctask, 'fork', channel);
     msg.forkState = state;
-    // The child instantiates first (which may run data-segment initialisers),
-    // then receives the parent's memory image, then resumes.
+    // The child instantiates, has the parent's image copied over its memory, and resumes ('go'). Instantiating runs
+    // the module's start function: with passive data segments, __wasm_init_memory, which waits for good if a word
+    // of the memory says another thread is initialising it. The memory is not wiped, so the image comes first, and
+    // the function finds it initialised. Active data segments are applied by every instantiation: the image after.
+    const imageFirst = !image.info.hasActiveData;
+    if (imageFirst) this.copyImage(parentMem, ctask, stale);
     const ready = new Promise<boolean>((resolve) => this.whenInstantiated(ctask, resolve));
     ctask.worker!.postMessage(msg);
     await ready;
     if (ctask.exited) throw new KError(E.AGAIN);
-    if (task.exited) {
-      // The parent died meanwhile; its memory may already serve another process.
-      this.exitProcess(child, A.wstatusSignaled(A.SIG.KILL));
-      return NO_REPLY;
+    if (!imageFirst) {
+      if (task.exited) {
+        // The parent died meanwhile; its memory may already serve another process.
+        this.exitProcess(child, A.wstatusSignaled(A.SIG.KILL));
+        return NO_REPLY;
+      }
+      this.copyImage(parentMem, ctask, stale);
     }
-    new Uint8Array(memory.buffer).set(new Uint8Array(parentMem.buffer, 0, pages * A.WASM_PAGE_SIZE));
-    // --- signal poll (begin) ---
-    // The copy brought the parent's words along.
-    this.updatePollWord(ctask);
-    // --- signal poll (end) ---
     ctask.worker!.postMessage({ type: 'go' });
     return child.pid;
+  }
+
+  /**
+   * Copies the parent's image over the child's memory as far as the parent may have written it (the child's
+   * Mm.dirtyBytes, cloned from the parent's): past that, the parent's memory is a reserve nothing was handed out
+   * of. Clears what is left there of an earlier owner (the first `stale` bytes, Pooled.dirty) (fork()).
+   */
+  private copyImage(parent: WebAssembly.Memory, child: Task, stale: number): void {
+    const bytes = new Uint8Array(child.proc.memory!.buffer);
+    const copied = Math.min(child.proc.mm!.dirtyBytes, bytes.length);
+    bytes.set(new Uint8Array(parent.buffer, 0, copied));
+    if (stale > copied) bytes.fill(0, copied, stale);
+    // --- signal poll (begin) ---
+    // The copy brought the parent's words along.
+    this.updatePollWord(child);
+    // --- signal poll (end) ---
   }
 
   // --- nodejs (begin) ---
@@ -1197,18 +1232,17 @@ export class Kernel implements FsHost, TtyHost, NetHost {
    * spawnThread() for a thread of a JavaScript program (sys/spawn.ts). It
    * starts with every signal blocked: the program's main thread takes them.
    * Given a `worker` (one made with heap limits), the thread runs in it rather
-   * than in a pooled one (the pool hands out the worker it got last first).
+   * than in a pooled one.
    */
   spawnScriptThread(task: Task, worker: WorkerLike | null): Task {
-    if (worker) this.idleWorkers.push(worker);
-    const t = this.tasks.get(this.spawnThread(task, 0, 0))!;
+    const t = this.tasks.get(this.spawnThread(task, 0, 0, worker))!;
     this.setSigmask(t, ~UNBLOCKABLE & 0xffffffffffffffffn);
     return t;
   }
   // --- node workers (end) ---
 
   /** Creates a new thread in the calling process. */
-  spawnThread(task: Task, fn: number, arg: number): number {
+  spawnThread(task: Task, fn: number, arg: number, worker: WorkerLike | null = null): number {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
     if (proc.threads.size === 1 && this.threadReserveBytes) proc.mm?.reserve(this.threadReserveBytes);
@@ -1216,7 +1250,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     t.sigmask = task.sigmask;
     this.addTask(t);
     release();
-    const channel = this.attachWorker(t);
+    const channel = this.attachWorker(t, worker);
     const msg = this.startMessage(t, 'thread', channel);
     msg.threadFn = fn;
     msg.threadArg = arg;

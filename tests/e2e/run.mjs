@@ -33,6 +33,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const server = createServer(path.join(root, 'demo'));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
+// WORKER_REUSE=<JSON> opens the demo with ?reuse=: its box and those the steps boot with window.boot get
+// that BootOptions.workerReuse (false, or e.g. {"shareHeld":false,"pinned":2}; docs/process-start.md).
+// Steps that open the page with parameters of their own (a gateway, a frame) keep the default.
+const query = process.env.WORKER_REUSE ? `?reuse=${encodeURIComponent(process.env.WORKER_REUSE)}` : '';
+const home = url + query;
 // Every request the server sees, to check how often the page downloads a file.
 const requested = [];
 server.on('request', (req) => requested.push(req.url));
@@ -200,7 +205,7 @@ try {
   await step(
     'page is cross-origin isolated and boots',
     async () => {
-      await page.goto(url);
+      await page.goto(home);
       assert.equal(await page.evaluate(() => crossOriginIsolated), true);
       await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
       await expectOutput(/Welcome to h5box/);
@@ -771,7 +776,7 @@ try {
     try {
       const p = persistent.pages()[0] ?? (await persistent.newPage());
       const ready = () => p.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
-      await p.goto(url);
+      await p.goto(home);
       await ready();
       await p.evaluate(readSome);
       // The chunks and the index go into the cache in the background.
@@ -821,14 +826,14 @@ try {
 
   if (await has('/bin/bash')) {
     await step('?shell=bash: the terminal runs bash as the login shell', async () => {
-      await page.goto(`${url}?shell=bash`);
+      await page.goto(`${home}${query ? '&' : '?'}shell=bash`);
       await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
       mark = 0;
       await expectOutput(/root@h5box.*# /);
       await page.click('#terminal');
       await type('echo "$0 $BASH_VERSINFO $PATH"\n');
       await expectOutput(/\nbash 5 \/usr\/local\/sbin:[^\n]*\nroot@h5box:~# /);
-      await page.goto(url);
+      await page.goto(home);
       await page.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
     });
   }

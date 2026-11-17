@@ -3,9 +3,12 @@
 // The worker is driven by messages from the kernel: an image to start, to
 // exec into, to resume as a forked child, or to run as a new thread. While a
 // program runs, the worker never returns to its event loop: it blocks inside
-// syscalls. Only execve() unwinds back here to pick up the next image.
+// syscalls. Only execve() unwinds back here to pick up the next image, and
+// the end of a process whose worker the kernel reuses (ThreadReleased): the
+// worker lets go of the process and says it is ready for another.
 
 import type { KernelToWorker, RelayMessage, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
+import { ThreadReleased } from '../shared/channel.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
 // --- nodejs (begin) ---
@@ -20,8 +23,26 @@ export interface WorkerPort {
 }
 
 export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
-  const runtime = new ProcessRuntime((m) => port.post(m), cpuCount);
+  // The runtime of the image running here: a new one for each process or thread, kept across exec.
+  let runtime: ProcessRuntime | null = null;
   let go: (() => void) | null = null;
+  // Memories this worker was given that its heap has not collected yet, by id: how many wrappers, and the size
+  // when last used here (WorkerPool).
+  const held = new Map<number, { wrappers: number; bytes: number }>();
+  const memories = new FinalizationRegistry<number>((id) => {
+    const h = held.get(id)!;
+    if (--h.wrappers === 0) held.delete(id);
+  });
+  /** The memory the image running here uses: its size is noted when the image is done with it. */
+  let current: { id: number; memory: WebAssembly.Memory } | null = null;
+  const done = (): void => {
+    const h = current && held.get(current.id);
+    if (h) h.bytes = current!.memory.buffer.byteLength;
+    current = null;
+  };
+  /** StartMessages with a memory received so far: the kernel counts those it sent. */
+  let received = 0;
+  const ready = (): void => port.post({ type: 'ready', held: [...held].map(([id, h]) => [id, h.bytes]), received });
 
   const fault = (err: unknown): void => {
     const e = err as Error;
@@ -61,6 +82,16 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   // --- nodejs (end) ---
 
   const runImage = async (msg: StartMessage): Promise<void> => {
+    // Its memory is in this heap now, run or not.
+    if (msg.memoryId !== undefined) {
+      memories.register(msg.memory, msg.memoryId);
+      const h = held.get(msg.memoryId);
+      if (h) h.wrappers++;
+      else held.set(msg.memoryId, { wrappers: 1, bytes: msg.memory.buffer.byteLength });
+      received++;
+    }
+    // An exec sent before the process ended, to a worker the kernel has released since: nothing to run.
+    if (msg.type === 'exec' && !runtime && !script) return;
     // --- nodejs (begin) ---
     if (msg.channel && msg.doorbell) {
       channel = msg.channel;
@@ -68,25 +99,37 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
     }
     if (msg.script !== undefined) return startScript(msg, msg.script);
     // --- nodejs (end) ---
+    if (msg.memoryId !== undefined) {
+      if (msg.type === 'exec') done();
+      current = { id: msg.memoryId, memory: msg.memory };
+    }
+    if (msg.type !== 'exec' || !runtime) runtime = new ProcessRuntime((m) => port.post(m), cpuCount);
+    const rt = runtime;
     try {
-      runtime.load(msg);
+      rt.load(msg);
       // exec: the previous image is gone for good, so the kernel may reuse
       // its memory. fork: our memory is initialised; wait for the kernel to
       // copy the parent's image over before touching anything.
       port.post({ type: msg.type === 'exec' || msg.type === 'fork' ? 'instantiated' : 'started' });
       if (msg.type === 'fork') {
         await new Promise<void>((resolve) => (go = resolve));
-        runtime.resumeAsForkChild(msg.forkState as Parameters<ProcessRuntime['resumeAsForkChild']>[0]);
+        rt.resumeAsForkChild(msg.forkState as Parameters<ProcessRuntime['resumeAsForkChild']>[0]);
       }
-      const outcome = runtime.run();
+      const outcome = rt.run();
       if (outcome === 'done') {
         // The entry point returned without calling exit.
-        if (msg.type === 'thread') runtime.exitThread(0);
-        else runtime.exit(0);
+        if (msg.type === 'thread') rt.exitThread(0);
+        else rt.exit(0);
       }
       // 'exec': the next message carries the new image.
     } catch (err) {
-      fault(err);
+      if (!(err instanceof ThreadReleased)) return fault(err);
+      // The process is gone and the kernel reuses this worker: let go of all of it.
+      done();
+      runtime = null;
+      go = null;
+      channel = doorbell = null;
+      ready();
     }
   };
 
@@ -105,4 +148,5 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
     // --- nodejs (end) ---
     void runImage(msg);
   });
+  ready();
 }
