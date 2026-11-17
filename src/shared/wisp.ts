@@ -4,10 +4,11 @@
 //
 // Every packet is one binary WebSocket message, `type u8 | stream id u32 LE | payload`:
 //
-//   CONNECT  0x01  stream type u8 (0x01 TCP) | port u16 LE | host name (UTF-8)
-//   DATA     0x02  bytes of the stream
+//   CONNECT  0x01  stream type u8 (0x01 TCP, 0x02 UDP) | port u16 LE | host name (UTF-8)
+//   DATA     0x02  bytes of the stream; on a UDP stream, one datagram
 //   CONTINUE 0x03  u32: how many more DATA packets the receiver can buffer for the
 //                  stream; the first, on stream 0, gives every stream's initial credit
+//                  (never sent for UDP streams, which have no flow control)
 //   CLOSE    0x04  reason u8
 
 export const WISP_CONNECT = 0x01;
@@ -16,12 +17,15 @@ export const WISP_CONTINUE = 0x03;
 export const WISP_CLOSE = 0x04;
 export const WISP_INFO = 0x05;
 export const WISP_TCP = 0x01;
+export const WISP_UDP = 0x02;
 /** Close reasons. */
 export const WISP_UNSPECIFIED = 0x01;
 export const WISP_VOLUNTARY = 0x02;
 export const WISP_NETWORK_ERROR = 0x03;
 export const WISP_INVALID = 0x41;
+export const WISP_UNREACHABLE = 0x42;
 export const WISP_REFUSED = 0x44;
+export const WISP_BLOCKED = 0x48;
 export const WISP_THROTTLED = 0x49;
 
 export interface WispPacket {
@@ -39,10 +43,10 @@ export function encodePacket(type: number, stream: number, payload: Uint8Array =
   return out;
 }
 
-export function encodeConnect(stream: number, port: number, host: string): Uint8Array<ArrayBuffer> {
+export function encodeConnect(stream: number, port: number, host: string, type = WISP_TCP): Uint8Array<ArrayBuffer> {
   const name = new TextEncoder().encode(host);
   const payload = new Uint8Array(3 + name.byteLength);
-  payload[0] = WISP_TCP;
+  payload[0] = type;
   payload[1] = port & 0xff;
   payload[2] = (port >> 8) & 0xff;
   payload.set(name, 3);

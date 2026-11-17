@@ -38,6 +38,9 @@ describe('destination filter', () => {
       ['255.255.255.255', 'forbidden'],
       ['ff02::1', 'forbidden'],
       ['::ffff:0.0.0.0', 'forbidden'],
+      ['2002:7f00:1::1', 'forbidden'], // 6to4
+      ['2001:0:4136:e378:8000:63bf:3fff:fdd2', 'forbidden'], // Teredo
+      ['2001:4860:4860::8888', 'public'],
       ['example.com', 'invalid'],
       ['127.1', 'invalid'],
       ['', 'invalid'],

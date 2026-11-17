@@ -26,7 +26,14 @@ export { createNodePlatform } from './platform.ts';
 export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
 import { networkDns } from './net.ts';
 export { WispBackend, type WispOptions } from '../kernel/net/wisp.ts';
-export { NetError, type NetBackend, type NetConnection, type NetSink } from '../kernel/net/backend.ts';
+export {
+  NetError,
+  type DatagramEndpoint,
+  type DatagramSink,
+  type NetBackend,
+  type NetConnection,
+  type NetSink,
+} from '../kernel/net/backend.ts';
 
 export interface NodeKernelOptions extends Omit<KernelOptions, 'platform' | 'network'>, NodePlatformOptions {
   /**

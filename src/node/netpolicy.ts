@@ -15,12 +15,17 @@ function blockList(ranges: [string, number, 'ipv4' | 'ipv6'][]): BlockList {
   return list;
 }
 
-/** Never reachable: "this network", multicast, reserved and broadcast addresses, IPv4-compatible IPv6. */
+/**
+ * Never reachable: "this network", multicast, reserved and broadcast addresses, IPv4-compatible
+ * IPv6, and the IPv6 tunnels to IPv4 addresses (6to4, Teredo), as the gateway's library refuses them.
+ */
 const NEVER = blockList([
   ['0.0.0.0', 8, 'ipv4'],
   ['224.0.0.0', 4, 'ipv4'],
   ['240.0.0.0', 4, 'ipv4'],
   ['::', 96, 'ipv6'],
+  ['2001::', 32, 'ipv6'],
+  ['2002::', 16, 'ipv6'],
   ['ff00::', 8, 'ipv6'],
 ]);
 

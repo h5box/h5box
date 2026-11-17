@@ -8,8 +8,9 @@
 // other IPv4 addresses leave the box through it (outbound.ts), and the DNS
 // server at 10.0.2.3 answers queries with stand-in addresses for names
 // (dns.ts): a connection to one of those goes out as a connection to the name.
-// UDP's IP options, multicast and broadcast are in udp.ts. UNIX-domain
-// sockets also carry descriptors and credentials (scm.ts).
+// UDP datagrams to other IPv4 addresses leave the box the same way, where
+// the backend carries UDP (udp.ts, with UDP's IP options, multicast and
+// broadcast). UNIX-domain sockets also carry descriptors and credentials (scm.ts).
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
@@ -18,13 +19,13 @@ import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
-import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, HOST_ADDRESS, HOST_LOOPBACK, isLocalAddress } from './addr.ts';
+import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, isLocalAddress } from './addr.ts';
 import type { NetBackend } from './backend.ts';
-import { DnsServer, isStandIn } from './dns.ts';
+import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
 import { Scm, credOf, type Ancillary, type ScmHolder } from './scm.ts';
-import { UdpOptions, isBroadcast, isMulticast, maxPayload } from './udp.ts';
+import { UdpOptions, UdpOutside, isBroadcast, isMulticast, maxPayload } from './udp.ts';
 
 export { BOX_ADDRESS } from './addr.ts';
 
@@ -171,6 +172,10 @@ export class Socket extends File implements ScmHolder {
 
   /** A connection to a host outside the box (TCP through the network backend). */
   private out: Outbound | null = null;
+  /** A UDP socket's datagrams to hosts outside the box, once it has sent one. */
+  private outUdp: UdpOutside | null = null;
+  /** connect() gave the socket, bound to any address, the box's address as its source. */
+  private sourceFromConnect = false;
   /** Woken when an outbound connection connects, fails, closes or can take more bytes. */
   readonly changeWait = new WaitQueue();
   /** A pending error (SO_ERROR): a failed connection attempt, a reset. Reported once. */
@@ -319,9 +324,11 @@ export class Socket extends File implements ScmHolder {
     if (!addr) throw new KError(E.FAULT);
     if (!this.isStream) {
       if (addr.family === A.AF_UNSPEC) {
-        // Dissolves the association.
+        // Dissolves the association (and, as Linux, the source address it chose).
         this.remote = null;
         this.dgramPeer = null;
+        if (this.sourceFromConnect && this.local) this.local = { ...this.local, addr: '0.0.0.0' };
+        this.sourceFromConnect = false;
         return;
       }
       if (this.domain === A.AF_UNIX) {
@@ -333,6 +340,11 @@ export class Socket extends File implements ScmHolder {
       }
       // Other datagram sockets just remember their default destination (and get a local address).
       if (!this.local) this.bindEphemeralUdp(addr);
+      else if (this.local.addr === '0.0.0.0' && addr.family === A.AF_INET && !isLocalAddress(addr)) {
+        // As Linux: the source address of the route out becomes the socket's (getsockname).
+        this.local = { ...this.local, addr: BOX_ADDRESS };
+        this.sourceFromConnect = true;
+      }
       this.remote = addr;
       return;
     }
@@ -387,14 +399,7 @@ export class Socket extends File implements ScmHolder {
       return;
     }
     if (dest === DNS_ADDRESS) throw new KError(E.CONNREFUSED);
-    // A stand-in address from the DNS server goes out as its name; 10.0.2.2,
-    // the backend's host, as that machine's loopback; other addresses as they are.
-    let host = dest === HOST_ADDRESS ? HOST_LOOPBACK : dest;
-    if (isStandIn(dest)) {
-      const name = this.net.dns?.names.nameOf(dest);
-      if (name === undefined) throw new KError(E.HOSTUNREACH);
-      host = name;
-    }
+    const host = backendHost(dest, this.net.dns?.names);
     const out = new Outbound(this.rx, () => this.outboundChanged());
     this.out = out;
     this.state = 'connecting';
@@ -680,13 +685,19 @@ export class Socket extends File implements ScmHolder {
       return data.byteLength;
     }
     if (!isLocalAddress(dest)) {
-      // The DNS server is the one host outside the box that UDP reaches.
       const dns = this.net.dns;
-      if (dns && dest.family === A.AF_INET && dest.addr === DNS_ADDRESS && dest.port === DNS_PORT) {
-        dns.serveDatagram(this, data, { family: A.AF_INET, addr: DNS_ADDRESS, port: DNS_PORT });
+      if (dns && dest.family === A.AF_INET && dest.addr === DNS_ADDRESS) {
+        // The box's DNS server, which listens on port 53 only.
+        if (dest.port === DNS_PORT) dns.serveDatagram(this, data, { family: A.AF_INET, addr: DNS_ADDRESS, port: DNS_PORT });
+        else if (this.remote && !to) this.datagramError(this.remote, E.CONNREFUSED);
         return data.byteLength;
       }
-      throw new KError(E.NETUNREACH);
+      // Other hosts through the backend, where it carries UDP; the box has no IPv6 route.
+      const backend = this.net.backend;
+      if (!backend?.datagram || dest.family !== A.AF_INET) throw new KError(E.NETUNREACH);
+      this.outUdp ??= new UdpOutside(backend as Required<NetBackend>, dns?.names, this);
+      this.outUdp.send(dest.addr ?? '', dest.port ?? 0, data);
+      return data.byteLength;
     }
     // Like real UDP, a datagram to a port nobody listens on vanishes. It comes from the address it
     // was sent to when the sender is bound to any address: the box has one host.
@@ -720,14 +731,23 @@ export class Socket extends File implements ScmHolder {
 
   /**
    * Queues a datagram that arrived for this socket; like real UDP, it is
-   * dropped when the queue is full, and a connected socket hears only from
-   * the address it is connected to.
+   * dropped when the queue is full (by count, or once it holds more than
+   * the receive buffer, as Linux counts it), and a connected socket hears
+   * only from the address it is connected to.
    */
   deliverDatagram(data: Uint8Array, from: SockAddr | null): void {
-    if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE) return;
+    if (this.state === 'closed' || this.datagrams.length >= DGRAM_QUEUE || this.datagramBytes > RX_CAPACITY) return;
     const peer = this.remote;
     if (peer && from && (peer.port !== from.port || peer.addr !== from.addr)) return;
     this.queueDatagram(data, from, null);
+  }
+
+  /** Datagrams to `to` failed: as Linux treats an ICMP error, a socket connected to it reports it once. */
+  datagramError(to: SockAddr, errno: number): void {
+    const peer = this.remote;
+    if (this.state === 'closed' || !peer || peer.port !== to.port || peer.addr !== to.addr) return;
+    this.soError = errno;
+    this.rx.readWait.wake();
   }
 
   async read(task: Task | null, len: number): Promise<Uint8Array> {
@@ -924,6 +944,8 @@ export class Socket extends File implements ScmHolder {
     // A connection outside the box still sends what it holds, then closes.
     this.out?.close();
     this.out = null;
+    this.outUdp?.close();
+    this.outUdp = null;
     this.changeWait.wake();
   }
   /** Closes a socket that is not owned by any fd table (host-side use). */

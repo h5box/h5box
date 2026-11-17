@@ -24,12 +24,24 @@
 // Wisp v2 (INFO packets, extensions, password authentication) is not used:
 // the client sends no Sec-WebSocket-Protocol header, which asks for v1.
 // Authentication is the URL path prefix, as the protocol suggests.
+//
+// UDP (datagram()): each destination a box socket sends to gets a UDP
+// stream of its own, opened by the first datagram; every DATA on it is one
+// datagram, either way, and nothing else is heard (the server's socket
+// talks to that destination only). UDP streams share the WebSocket's
+// streams with TCP, so a WebSocket keeps at most MAX_UDP_STREAMS of them,
+// closing the least recently used one to open another (as a NAT recycles
+// mappings), and closes those idle for a minute. Datagrams wait while
+// the WebSocket opens (a few per destination) and are dropped while more
+// than UDP_BACKLOG bytes wait to go out on it: there is no flow control for
+// UDP, and a sender is never made to wait.
 
 import {
   WISP_CLOSE,
   WISP_CONTINUE,
   WISP_DATA,
   WISP_INFO,
+  WISP_UDP,
   WISP_VOLUNTARY,
   decodeContinue,
   decodePacket,
@@ -38,7 +50,7 @@ import {
   encodePacket,
   wispUrl,
 } from '../../shared/wisp.ts';
-import { NetError, type NetBackend, type NetConnection, type NetSink } from './backend.ts';
+import { NetError, type DatagramEndpoint, type DatagramSink, type NetBackend, type NetConnection, type NetSink } from './backend.ts';
 
 /** Largest DATA payload this client sends: each DATA packet costs one credit, whatever its size. */
 export const MAX_DATA = 32 * 1024;
@@ -46,6 +58,12 @@ export const MAX_DATA = 32 * 1024;
 export const HOLD_LIMIT = 4 * 1024 * 1024;
 /** How long after its last write a closed stream sends CLOSE. */
 export const LINGER_MS = 1000;
+/** UDP streams one WebSocket keeps open; past this, the least recently used one is closed. */
+export const MAX_UDP_STREAMS = 32;
+/** Bytes waiting to go out on the WebSocket beyond which datagrams are dropped. */
+export const UDP_BACKLOG = 1024 * 1024;
+/** Datagrams a new UDP stream holds while the WebSocket opens. */
+export const UDP_WAITING = 32;
 
 /**
  * The errno name for a close reason. `confirmed`: the stream has shown it is
@@ -77,6 +95,24 @@ export function closeReasonError(reason: number, confirmed: boolean): string | n
   }
 }
 
+/** What a close reason means for datagrams to a UDP stream's destination (DatagramSink.onError); null: nothing. */
+export function udpCloseError(reason: number): string | null {
+  switch (reason) {
+    case WISP_VOLUNTARY: // the server closed an idle stream
+      return null;
+    case 0x41: // invalid destination
+    case 0x48: // blocked by the server (also: the server allows no UDP)
+      return 'EPERM';
+    case 0x44:
+      return 'ECONNREFUSED';
+    case 0x49: // too many streams
+      return 'ENOBUFS';
+    default:
+      // 0x42 unreachable, and 0x03, which wisp-js also sends for a name that does not resolve.
+      return 'EHOSTUNREACH';
+  }
+}
+
 /** The parts of WebSocketStream used here (not in every DOM library yet). */
 export interface WebSocketStreamLike {
   readonly opened: Promise<{ readable: ReadableStream<ArrayBuffer | string>; writable: WritableStream<Uint8Array> }>;
@@ -92,6 +128,8 @@ export interface WispOptions {
   timeoutMs?: number;
   /** Closes the WebSocket after this long without streams. Default 30 s. */
   idleMs?: number;
+  /** Closes a UDP stream that carried nothing either way for this long. Default 60 s (the gateway's limit is longer). */
+  udpIdleMs?: number;
   /** The WebSocket class (default: the global one). */
   WebSocket?: typeof WebSocket;
   /** The WebSocketStream class, used when there is one (default: the global one); null: never. */
@@ -102,33 +140,45 @@ export interface WispOptions {
 export class WispBackend implements NetBackend {
   readonly url: string;
   private readonly opts: WispOptions;
-  private session: WispSession | null = null;
+  private current: WispSession | null = null;
 
   constructor(opts: WispOptions) {
     this.url = wispUrl(opts.url);
     this.opts = opts;
   }
 
+  /** The WebSocket in use, or a new one if it is gone. */
+  session(): WispSession {
+    let s = this.current;
+    if (!s || s.gone) {
+      s = new WispSession(this.url, this.opts);
+      this.current = s;
+    }
+    return s;
+  }
+
   async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
     if (!(port >= 1 && port <= 65535)) throw new NetError('ECONNREFUSED', `port ${port}`);
     if (host.length === 0 || host.length > 253) throw new NetError('EHOSTUNREACH', 'bad host name');
-    let s = this.session;
-    if (!s || s.gone) {
-      s = new WispSession(this.url, this.opts);
-      this.session = s;
-    }
+    const s = this.session();
     await s.ready;
     return s.open(host, port, sink, window);
   }
 
+  datagram(sink: DatagramSink): DatagramEndpoint {
+    return new WispDatagrams(this, sink);
+  }
+
   close(): void {
-    this.session?.fail('ECONNRESET', 'closed');
-    this.session = null;
+    this.current?.fail('ECONNRESET', 'closed');
+    this.current = null;
   }
 }
 
 interface Transport {
   send(packet: Uint8Array<ArrayBuffer>): void;
+  /** Bytes given to send() and not yet handed to the network. */
+  backlog(): number;
   close(): void;
 }
 
@@ -142,18 +192,23 @@ class WispSession {
   gone = false;
   /** Credit each new stream starts with (from the first CONTINUE). */
   private initialCredit = -1;
-  private readonly streams = new Map<number, WispStream>();
+  private readonly streams = new Map<number, WispStream | WispUdpStream>();
+  /** The open UDP streams, least recently used first. */
+  private readonly udp = new Set<WispUdpStream>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private nextId = 1;
   private transport: Transport | null = null;
   private settle: ((err?: NetError) => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly idleMs: number;
+  private readonly udpIdleMs: number;
   /** Bytes received for streams and not yet delivered to the box, across streams. */
   held = 0;
   private resumeReading: (() => void) | null = null;
 
   constructor(url: string, opts: WispOptions) {
     this.idleMs = opts.idleMs ?? 30000;
+    this.udpIdleMs = opts.udpIdleMs ?? 60000;
     this.ready = new Promise<void>((resolve, reject) => {
       this.settle = (err) => (err ? reject(err) : resolve());
     });
@@ -190,6 +245,7 @@ class WispSession {
       send: (p) => {
         if (ws.readyState === 1) ws.send(p);
       },
+      backlog: () => ws.bufferedAmount,
       close: () => {
         ws.onerror = ws.onclose = ws.onmessage = null;
         ws.close();
@@ -202,11 +258,18 @@ class WispSession {
     const wss = new WSS(url);
     let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
     const pending: Uint8Array[] = [];
+    let queued = 0;
+    const write = (w: WritableStreamDefaultWriter<Uint8Array>, p: Uint8Array): void => {
+      w.write(p).then(
+        () => (queued -= p.byteLength),
+        () => {},
+      );
+    };
     void (async () => {
       try {
         const { readable, writable } = await wss.opened;
         writer = writable.getWriter();
-        for (const p of pending.splice(0)) writer.write(p).catch(() => {});
+        for (const p of pending.splice(0)) write(writer, p);
         const reader = readable.getReader();
         for (;;) {
           while (this.held > HOLD_LIMIT && !this.gone) await new Promise<void>((resolve) => (this.resumeReading = resolve));
@@ -222,9 +285,11 @@ class WispSession {
     })();
     return {
       send: (p) => {
-        if (writer) writer.write(p).catch(() => {});
+        queued += p.byteLength;
+        if (writer) write(writer, p);
         else pending.push(p);
       },
+      backlog: () => queued,
       close: () => {
         try {
           wss.close();
@@ -246,6 +311,16 @@ class WispSession {
 
   send(packet: Uint8Array<ArrayBuffer>): void {
     this.transport?.send(packet);
+  }
+
+  /** Bytes waiting to go out on the WebSocket. */
+  get backlog(): number {
+    return this.transport?.backlog() ?? 0;
+  }
+
+  /** The first CONTINUE has come: streams can be opened. */
+  get isReady(): boolean {
+    return this.initialCredit >= 0 && !this.gone;
   }
 
   private packet(bytes: Uint8Array): void {
@@ -282,21 +357,69 @@ class WispSession {
     }
   }
 
-  open(host: string, port: number, sink: NetSink, window: number): WispStream {
-    if (this.gone) throw new NetError('ENETUNREACH', 'the WebSocket closed');
+  private nextStreamId(): number {
     let id = this.nextId;
     while (id === 0 || this.streams.has(id)) id = (id + 1) >>> 0;
     this.nextId = (id + 1) >>> 0;
-    const s = new WispStream(this, id, sink, window, this.initialCredit);
-    this.streams.set(id, s);
     if (this.idleTimer !== null) clearTimeout(this.idleTimer);
     this.idleTimer = null;
+    return id;
+  }
+
+  open(host: string, port: number, sink: NetSink, window: number): WispStream {
+    if (this.gone) throw new NetError('ENETUNREACH', 'the WebSocket closed');
+    const id = this.nextStreamId();
+    const s = new WispStream(this, id, sink, window, this.initialCredit);
+    this.streams.set(id, s);
     this.send(encodeConnect(id, port, host));
     return s;
   }
 
+  /** Opens a UDP stream for `s` (the session is ready), closing the least recently used one if there are too many. */
+  openUdp(s: WispUdpStream): number {
+    for (const oldest of this.udp) {
+      if (this.udp.size < MAX_UDP_STREAMS) break;
+      oldest.expire();
+    }
+    const id = this.nextStreamId();
+    this.streams.set(id, s);
+    this.udp.add(s);
+    this.send(encodeConnect(id, s.port, s.host, WISP_UDP));
+    if (this.sweepTimer === null) {
+      this.sweepTimer = setInterval(() => this.sweep(), this.udpIdleMs / 4);
+      unrefTimer(this.sweepTimer);
+    }
+    return id;
+  }
+
+  /** A UDP stream carried a datagram: it is the most recently used. */
+  touch(s: WispUdpStream): void {
+    if (this.udp.delete(s)) this.udp.add(s);
+  }
+
+  /** A UDP stream no longer counts as open (its CLOSE may still wait). */
+  dropUdp(s: WispUdpStream): void {
+    this.udp.delete(s);
+    if (this.udp.size === 0 && this.sweepTimer !== null) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  /** Closes the UDP streams idle for too long (the set is in order of use). */
+  private sweep(): void {
+    const now = Date.now();
+    for (const s of this.udp) {
+      if (now - s.lastUsed < this.udpIdleMs) break;
+      s.expire();
+    }
+  }
+
   remove(id: number): void {
-    if (!this.streams.delete(id)) return;
+    const s = this.streams.get(id);
+    if (!s) return;
+    this.streams.delete(id);
+    if (s instanceof WispUdpStream) this.dropUdp(s);
     this.armIdle();
   }
 
@@ -322,6 +445,9 @@ class WispSession {
     const streams = [...this.streams.values()];
     this.streams.clear();
     for (const s of streams) s.reset();
+    this.udp.clear();
+    if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
     this.resumeReading?.();
   }
 }
@@ -466,6 +592,174 @@ class WispStream implements NetConnection {
     };
     const wait = this.lastSend + LINGER_MS - Date.now();
     if (wait <= 0) return sendClose();
+    this.lingerTimer = setTimeout(sendClose, wait);
+    unrefTimer(this.lingerTimer);
+  }
+}
+
+/** The UDP side of a WispBackend: one box socket's destinations, a UDP stream each. */
+class WispDatagrams implements DatagramEndpoint {
+  readonly sink: DatagramSink;
+  private readonly backend: WispBackend;
+  private readonly streams = new Map<string, WispUdpStream>();
+  private closed = false;
+
+  constructor(backend: WispBackend, sink: DatagramSink) {
+    this.backend = backend;
+    this.sink = sink;
+  }
+
+  send(host: string, port: number, data: Uint8Array): boolean {
+    if (this.closed || !(port >= 1 && port <= 65535) || host.length === 0 || host.length > 253) return false;
+    const key = `${port} ${host}`;
+    let s = this.streams.get(key);
+    if (!s) {
+      s = new WispUdpStream(this, key, host, port);
+      this.streams.set(key, s);
+      s.start(this.backend.session());
+    }
+    return s.send(data);
+  }
+
+  /** `s` is closed: the next datagram to its destination opens a new stream. */
+  forget(s: WispUdpStream): void {
+    if (this.streams.get(s.key) === s) this.streams.delete(s.key);
+  }
+
+  close(): void {
+    this.closed = true;
+    const streams = [...this.streams.values()];
+    this.streams.clear();
+    for (const s of streams) s.close();
+  }
+}
+
+/** One UDP stream: the datagrams between a box socket and one destination. */
+class WispUdpStream {
+  readonly key: string;
+  readonly host: string;
+  readonly port: number;
+  /** The stream's id (0 while the WebSocket opens). */
+  id = 0;
+  lastUsed = Date.now();
+  private state: 'waiting' | 'open' | 'closed' = 'waiting';
+  private readonly endpoint: WispDatagrams;
+  private session: WispSession | null = null;
+  /** Datagrams sent while the WebSocket opens. */
+  private waiting: Uint8Array[] = [];
+  private lastSend = 0;
+  private lingerTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(endpoint: WispDatagrams, key: string, host: string, port: number) {
+    this.endpoint = endpoint;
+    this.key = key;
+    this.host = host;
+    this.port = port;
+  }
+
+  start(session: WispSession): void {
+    this.session = session;
+    if (session.isReady) return this.open();
+    session.ready.then(
+      () => this.open(),
+      (err: NetError) => {
+        if (this.state !== 'waiting') return;
+        this.state = 'closed';
+        this.waiting = [];
+        this.endpoint.forget(this);
+        this.endpoint.sink.onError(this.host, this.port, err.code);
+      },
+    );
+  }
+
+  private open(): void {
+    const session = this.session!;
+    if (this.state !== 'waiting') return;
+    if (session.gone) {
+      // The WebSocket failed after it opened: these datagrams are lost, the next ones try again.
+      this.state = 'closed';
+      this.waiting = [];
+      this.endpoint.forget(this);
+      return;
+    }
+    this.id = session.openUdp(this);
+    this.state = 'open';
+    for (const d of this.waiting.splice(0)) this.send(d);
+  }
+
+  send(data: Uint8Array): boolean {
+    if (this.state === 'waiting') {
+      if (this.waiting.length >= UDP_WAITING) return false;
+      this.waiting.push(data.slice());
+      return true;
+    }
+    const session = this.session!;
+    if (this.state !== 'open' || session.gone || session.backlog > UDP_BACKLOG) return false;
+    session.send(encodePacket(WISP_DATA, this.id, data));
+    this.lastSend = this.lastUsed = Date.now();
+    session.touch(this);
+    return true;
+  }
+
+  // --- from the session ---------------------------------------------------------------------
+
+  data(payload: Uint8Array): void {
+    if (this.state !== 'open') return;
+    this.lastUsed = Date.now();
+    this.session!.touch(this);
+    this.endpoint.sink.onDatagram(this.host, this.port, payload);
+  }
+
+  /** UDP streams have no credit. */
+  continued(): void {}
+
+  closedByServer(reason: number): void {
+    if (this.lingerTimer !== null) clearTimeout(this.lingerTimer);
+    this.lingerTimer = null;
+    if (this.state !== 'open') return;
+    this.state = 'closed';
+    this.endpoint.forget(this);
+    const error = udpCloseError(reason);
+    if (error) this.endpoint.sink.onError(this.host, this.port, error);
+  }
+
+  /** The WebSocket is gone: what was in flight is lost; the next datagram opens a new one. */
+  reset(): void {
+    if (this.lingerTimer !== null) clearTimeout(this.lingerTimer);
+    this.lingerTimer = null;
+    if (this.state === 'closed') return;
+    this.state = 'closed';
+    this.endpoint.forget(this);
+  }
+
+  /**
+   * Closed to make room, or for being idle: CLOSE goes at once (a stream that
+   * waited would still hold one of the server's streams); the next datagram to
+   * the destination opens a new stream.
+   */
+  expire(): void {
+    this.endpoint.forget(this);
+    this.close(true);
+  }
+
+  close(now = false): void {
+    const wasOpen = this.state === 'open';
+    this.state = 'closed';
+    this.waiting = [];
+    const session = this.session;
+    if (!wasOpen || !session) return;
+    session.dropUdp(this);
+    if (session.gone) return;
+    // A server may drop the datagrams it has not sent yet when the stream closes (wisp-js
+    // does): as for TCP, the box's socket closing sends CLOSE a moment after the last datagram.
+    const sendClose = (): void => {
+      this.lingerTimer = null;
+      if (session.gone) return;
+      session.send(encodeClose(this.id, WISP_VOLUNTARY));
+      session.remove(this.id);
+    };
+    const wait = this.lastSend + LINGER_MS - Date.now();
+    if (now || wait <= 0) return sendClose();
     this.lingerTimer = setTimeout(sendClose, wait);
     unrefTimer(this.lingerTimer);
   }

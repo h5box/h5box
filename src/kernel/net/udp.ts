@@ -11,12 +11,17 @@
 //  - broadcast: to 255.255.255.255 or the box's subnet (10.0.2.255), only
 //    with SO_BROADCAST (else EACCES), and heard by the box's sockets on the
 //    port;
-//  - the largest datagram (EMSGSIZE beyond it).
+//  - the largest datagram (EMSGSIZE beyond it);
+//  - datagrams to hosts outside the box, through the network backend
+//    (UdpOutside, below).
 
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import { BOX_ADDRESS, isLocalAddress } from './addr.ts';
+import type { DatagramEndpoint, DatagramSink, NetBackend } from './backend.ts';
+import { backendHost, boxAddress, type NameTable } from './dns.ts';
+import { errnoOf } from './outbound.ts';
 
 /** The largest UDP payload over IPv4 and IPv6 (a 64 KiB IP packet less the headers). */
 export function maxPayload(family: number): number {
@@ -177,5 +182,69 @@ export class UdpOptions {
   hears(group: string, from: string | undefined): boolean {
     const sources = this.groups.get(group);
     return sources === null || (sources !== undefined && sources.has(from ?? ''));
+  }
+}
+
+/** Destinations refused by policy that one socket remembers. */
+const REFUSED_MAX = 256;
+
+/** The socket a UdpOutside serves (socket.ts). */
+export interface UdpOwner {
+  /** A datagram from `from`, an address as the box knows it. */
+  deliverDatagram(data: Uint8Array, from: { family: number; addr: string; port: number }): void;
+  /** Datagrams to `to` failed with `errno`, as an ICMP error would say. */
+  datagramError(to: { family: number; addr: string; port: number }, errno: number): void;
+}
+
+/**
+ * A UDP socket's datagrams to IPv4 hosts outside the box: they go through
+ * the backend's endpoint for the socket, made by the first one. Stand-in
+ * addresses go out as their names and 10.0.2.2 as the backend host's
+ * loopback; what comes back is from the address the box sent to. Sending
+ * never waits. Errors come later, as ICMP errors do (UdpOwner); a
+ * destination refused by policy (EPERM) also refuses later datagrams at
+ * once, as a local firewall would.
+ */
+export class UdpOutside implements DatagramSink {
+  private readonly endpoint: DatagramEndpoint;
+  private readonly names: NameTable | undefined;
+  private readonly owner: UdpOwner;
+  /** `port host` of destinations refused by policy, oldest first. */
+  private readonly refused = new Set<string>();
+
+  constructor(backend: Required<Pick<NetBackend, 'datagram'>>, names: NameTable | undefined, owner: UdpOwner) {
+    this.names = names;
+    this.owner = owner;
+    this.endpoint = backend.datagram(this);
+  }
+
+  /** Sends a datagram to `addr` and `port` (outside the box); throws what fails at once. */
+  send(addr: string, port: number, data: Uint8Array): void {
+    // As Linux's udp_sendmsg.
+    if (port === 0) throw new KError(E.INVAL);
+    const host = backendHost(addr, this.names);
+    if (this.refused.has(`${port} ${host}`)) throw new KError(E.PERM);
+    // A datagram the backend has no room for is dropped, as Linux drops one that finds the
+    // device's queue full (the sender hears of it only with IP_RECVERR).
+    this.endpoint.send(host, port, data);
+  }
+
+  onDatagram(host: string, port: number, data: Uint8Array): void {
+    this.owner.deliverDatagram(data, { family: A.AF_INET, addr: boxAddress(host, this.names), port });
+  }
+
+  onError(host: string, port: number, code: string): void {
+    const errno = errnoOf(code, E.HOSTUNREACH);
+    if (errno === E.PERM) {
+      const key = `${port} ${host}`;
+      this.refused.delete(key);
+      this.refused.add(key);
+      if (this.refused.size > REFUSED_MAX) this.refused.delete(this.refused.values().next().value as string);
+    }
+    this.owner.datagramError({ family: A.AF_INET, addr: boxAddress(host, this.names), port }, errno);
+  }
+
+  close(): void {
+    this.endpoint.close();
   }
 }

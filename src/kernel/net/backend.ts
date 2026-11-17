@@ -15,6 +15,11 @@
 // `window` bytes that the kernel has not acknowledged with consumed(), and
 // write() takes only as many bytes as the backend can hold, announcing more
 // room with onWritable().
+//
+// UDP is optional (datagram()): a backend without it leaves the box with
+// TCP only, and datagrams to other hosts fail with ENETUNREACH. Datagrams
+// are never queued without bound either: what the backend cannot send soon
+// it drops, as a full network queue does.
 
 /** Bytes a connection may deliver before the box reads them (the socket's receive buffer). */
 export const NET_WINDOW = 256 * 1024;
@@ -60,8 +65,44 @@ export interface NetBackend {
    * answered (Wisp cannot tell): a failure then arrives as onClose(error).
    */
   connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection>;
+  /**
+   * Opens a UDP endpoint: the backend's side of one of the box's UDP
+   * sockets (absent: the backend has no UDP). It may send to any number of
+   * destinations, and hears only from those it sent to (as from behind a
+   * NAT).
+   */
+  datagram?(sink: DatagramSink): DatagramEndpoint;
   /** Drops connections and idle resources (the kernel is stopping). */
   close?(): void;
+}
+
+/** Receives what a UDP endpoint hears. `host` and `port` are a destination as send() was given it. */
+export interface DatagramSink {
+  /** A datagram from a destination this endpoint sent to. */
+  onDatagram(host: string, port: number, data: Uint8Array): void;
+  /**
+   * Datagrams to a destination did not or will not arrive, as an ICMP error
+   * or a firewall would say: an errno name. EPERM: refused by policy (the
+   * destination, the port, or UDP as a whole); EHOSTUNREACH: the name does
+   * not resolve or the host cannot be reached; ECONNREFUSED: nothing listens
+   * on the port (where the backend can tell); ENETUNREACH: the backend's own
+   * network (the gateway) cannot be reached; ENOBUFS: the backend has too
+   * many destinations open. Later datagrams to the destination may still go.
+   */
+  onError(host: string, port: number, code: string): void;
+}
+
+/** The backend's side of one UDP socket. */
+export interface DatagramEndpoint {
+  /**
+   * Sends one datagram to `host` (a name or an IPv4 literal) and `port`.
+   * Never blocks and never fails at once: problems arrive as onError().
+   * Returns false when the datagram was dropped because too much is waiting
+   * to be sent. The bytes are copied if they are kept.
+   */
+  send(host: string, port: number, data: Uint8Array): boolean;
+  /** Closes the endpoint: what was sent still goes out, nothing more is heard. */
+  close(): void;
 }
 
 /**

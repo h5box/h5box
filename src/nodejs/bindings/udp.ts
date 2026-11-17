@@ -8,7 +8,10 @@
 // datagrams go to onmessage as they come, up to 64 KiB each. Options carry
 // libuv's checks (TTL ranges, address syntax) and the kernel's answer: what
 // the box cannot do fails with Linux's error (kernel/net/udp.ts), and
-// multicast and broadcast reach the box's own sockets only.
+// multicast and broadcast reach the box's own sockets only. Datagrams to
+// other hosts leave through the kernel's network backend; its errors come
+// later, as onmessage with an error (dgram's 'error' event), as ICMP errors
+// do on a connected socket.
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';

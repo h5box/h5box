@@ -13,6 +13,7 @@
 //
 // Usage: NET=ws://localhost:8090/<token>/ node tests/e2e/demo-smoke.mjs [page|frame]
 //   NET       the Wisp gateway (gateway/), token included
+//   UDP       1: also the UDP checks (the gateway then runs with --allow-udp 53,123)
 //   DEMO      the demo, on the origin that hosts the box   (default http://localhost:8080/)
 //   EMBEDDER  the same server under another origin         (default http://127.0.0.1:8080/)
 //   BROWSER   chromium, firefox or webkit                  (default chromium)
@@ -83,6 +84,24 @@ const CHECKS = [
   ['pip install six', 'python3 -m pip install -q --disable-pip-version-check --root-user-action=ignore six 2>&1 | grep -v WARNING; python3 -c "import six; print(six.__version__)"', /^\d+\.\d+/m, ['page']],
   ['git clone over https', 'rm -rf hw && git clone -q --depth 1 https://github.com/octocat/Hello-World hw && ls hw', /README/, ['page']],
 ];
+
+/**
+ * Outbound UDP (UDP=1; the gateway allows it with `--allow-udp 53,123`): BusyBox nslookup asks a public DNS server
+ * itself, ntpd asks the NTP pool (a box's clock is its own: setting it changes nothing outside). nslookup
+ * tries a query twice in 5 s; where the way to the server loses datagrams, that is not always enough (on
+ * the workstation 9 of 50 replies from 8.8.8.8 are lost without h5box too): up to three runs.
+ */
+async function udp(sh, report) {
+  const nslookup = "for i in 1 2 3; do nslookup example.com 8.8.8.8 > ns.out; grep -q -E '^Address: [0-9.]+$' ns.out && break; done; cat ns.out";
+  for (const [name, script, expect] of [
+    ['nslookup asks a public DNS server over UDP', nslookup, /Name:\s+example\.com\nAddress:\s+\d+\.\d+\.\d+\.\d+/],
+    ['ntpd asks the NTP pool over UDP', 'ntpd -d -n -q -p pool.ntp.org 2>&1 | grep -m 1 "reply from"', /^ntpd: reply from [\d.]+: offset:[-+]\d/],
+  ]) {
+    const t0 = Date.now();
+    const r = await within(60000, sh(script), name).catch((err) => ({ code: -1, out: String(err) }));
+    report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
+  }
+}
 
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no result in ${ms} ms`)), ms))]);
@@ -416,6 +435,7 @@ async function check(browser, mode) {
     report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
   if (mode === 'page') await http2(sh, report);
+  if (process.env.UDP === '1') await udp(sh, report);
 
   // An Express server in the box: through box.fetch, in the page's preview, and (not in a frame, whose
   // portals only load inside the embedding page) by its portal URL.

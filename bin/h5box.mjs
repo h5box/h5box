@@ -58,9 +58,9 @@ while (argv.length && argv[0].startsWith('--')) {
         '  --mount DIR:PATH     the host directory DIR at PATH in the box, read and written in place (:ro, read-only);\n' +
         '                       regular files and directories only: no symlinks, modes or owners (docs/architecture.md)\n' +
         '  --copy DIR:PATH      a copy of DIR in the box\'s memory (symlinks and modes included); the host\'s stays untouched\n' +
-        '  --net direct         connect to other hosts with this machine\'s network (public addresses only,\n' +
-        '                       unless --net-allow-private; 10.0.2.2 in the box is this machine\'s loopback)\n' +
-        '  --net URL            connect through a Wisp server (such as gateway/main.ts)\n' +
+        '  --net direct         reach other hosts (TCP and UDP) with this machine\'s network (public addresses\n' +
+        '                       only, unless --net-allow-private; 10.0.2.2 in the box is this machine\'s loopback)\n' +
+        '  --net URL            connect through a Wisp server (such as gateway/main.ts; UDP where it allows it)\n' +
         '  --dns HOST[:PORT]    a resolver for the record types the box\'s DNS server does not answer itself\n' +
         '                       (MX, TXT, SRV, ...), asked over TCP through the network\n' +
         '  --js-executables     let JavaScript executables run (the experimental Node.js runtime): they are\n' +

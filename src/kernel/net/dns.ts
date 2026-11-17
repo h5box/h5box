@@ -30,6 +30,8 @@
 // answers this little needs very little of the format.
 
 import { MSG_NOSIGNAL } from '../../shared/abi.ts';
+import { E, KError } from '../../shared/errno.ts';
+import { HOST_ADDRESS, HOST_LOOPBACK } from './addr.ts';
 import { NET_WINDOW, type NetBackend, type NetConnection } from './backend.ts';
 import type { Socket } from './socket.ts';
 
@@ -226,6 +228,25 @@ export class NameTable {
 /** True for addresses in the stand-in range, mapped or not. */
 export function isStandIn(addr: string): boolean {
   return NameTable.index(addr) !== null;
+}
+
+/**
+ * What the backend is asked to reach for an IPv4 address outside the box:
+ * a stand-in address's name, the backend host's loopback for 10.0.2.2, any
+ * other address as it is. EHOSTUNREACH for a stand-in that names nothing.
+ */
+export function backendHost(addr: string, names: NameTable | undefined): string {
+  if (addr === HOST_ADDRESS) return HOST_LOOPBACK;
+  if (!isStandIn(addr)) return addr;
+  const name = names?.nameOf(addr);
+  if (name === undefined) throw new KError(E.HOSTUNREACH);
+  return name;
+}
+
+/** The reverse of backendHost(): the address a host the backend was asked for has in the box. */
+export function boxAddress(host: string, names: NameTable | undefined): string {
+  if (host === HOST_LOOPBACK) return HOST_ADDRESS;
+  return isIpv4(host) || !names ? host : names.addressOf(host);
 }
 
 /** An upstream resolver: "host[:port]", "[IPv6]:port"; null if it is not one. */

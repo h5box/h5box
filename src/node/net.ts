@@ -1,10 +1,21 @@
 // Network backends for the Node host: the direct backend, which opens TCP
-// connections with this machine's own network (node:net, names resolved
-// with node:dns), and the choice of backend from the options of createKernel().
+// connections and sends UDP datagrams with this machine's own network
+// (node:net and node:dgram, names resolved with node:dns), and the choice of
+// backend from the options of createKernel().
 
+import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { connect as tcpConnect, isIP, type Socket as TcpSocket } from 'node:net';
-import { NET_WINDOW, NetError, netErrorCode, type NetBackend, type NetConnection, type NetSink } from '../kernel/net/backend.ts';
+import {
+  NET_WINDOW,
+  NetError,
+  netErrorCode,
+  type DatagramEndpoint,
+  type DatagramSink,
+  type NetBackend,
+  type NetConnection,
+  type NetSink,
+} from '../kernel/net/backend.ts';
 import { WispBackend } from '../kernel/net/wisp.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
 
@@ -55,14 +66,19 @@ export class DirectBackend implements NetBackend {
     return { allowed, refused: all.length - allowed.length };
   }
 
-  async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
+  /** The address to reach `host` at on `port`: the first the policy allows. Rejects with a NetError. */
+  async destination(host: string, port: number): Promise<string> {
     if (!(port >= 1 && port <= 65535) || (this.policy.ports && !this.policy.ports.has(port))) {
       throw new NetError('EPERM', `port ${port} is not allowed`);
     }
     const { allowed, refused } = await this.addresses(host);
+    if (!allowed[0]) throw refused ? new NetError('EPERM', `${host} is not an allowed destination`) : new NetError('EHOSTUNREACH', host);
+    return allowed[0];
+  }
+
+  async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
     // Connect to the address that was checked, so that a second lookup cannot change it.
-    const address = allowed[0];
-    if (!address) throw refused ? new NetError('EPERM', `${host} is not an allowed destination`) : new NetError('EHOSTUNREACH', host);
+    const address = await this.destination(host, port);
     return new Promise<NetConnection>((resolve, reject) => {
       const s = tcpConnect({ host: address, port, allowHalfOpen: true, noDelay: true });
       const timer = setTimeout(() => {
@@ -79,6 +95,145 @@ export class DirectBackend implements NetBackend {
         reject(new NetError(netErrorCode(err, 'ECONNREFUSED'), err.message));
       });
     });
+  }
+
+  datagram(sink: DatagramSink): DatagramEndpoint {
+    return new DirectDatagrams(this, sink);
+  }
+}
+
+/** Datagrams a destination holds while its name is looked up. */
+const UDP_WAITING = 32;
+/** Bytes a host socket may hold unsent before datagrams are dropped. */
+const UDP_BACKLOG = 256 * 1024;
+/** Destinations one endpoint remembers (it hears from these only). */
+const UDP_DESTINATIONS = 4096;
+/** How long a closed endpoint waits for lookups still running before its datagrams are given up. */
+const UDP_CLOSE_WAIT_MS = 5000;
+
+interface Destination {
+  host: string;
+  port: number;
+  /** The address checked against the policy; null while it is looked up. */
+  address: string | null;
+  waiting: Uint8Array[];
+}
+
+/**
+ * The direct backend's side of one box UDP socket: one unconnected host
+ * socket (per address family) sends to every destination, so they all see
+ * the same source port, and only datagrams from addresses and ports it sent
+ * to are heard (a NAT's address- and port-dependent filtering; where two
+ * names lead to one address and port, the name sent to last). Names are
+ * looked up once per destination; the policy is that of TCP. The host
+ * socket is not connected, so ICMP errors (a closed port) are not reported:
+ * Linux tells only connected sockets.
+ */
+class DirectDatagrams implements DatagramEndpoint {
+  private readonly backend: DirectBackend;
+  private readonly sink: DatagramSink;
+  private readonly sockets = new Map<number, UdpSocket>();
+  /** By `port host`, least recently used first. */
+  private readonly destinations = new Map<string, Destination>();
+  /** By `address port`: the destinations heard from. */
+  private readonly sources = new Map<string, Destination>();
+  private lookups = 0;
+  private closed = false;
+
+  constructor(backend: DirectBackend, sink: DatagramSink) {
+    this.backend = backend;
+    this.sink = sink;
+  }
+
+  send(host: string, port: number, data: Uint8Array): boolean {
+    if (this.closed) return false;
+    const key = `${port} ${host}`;
+    let d = this.destinations.get(key);
+    if (d) {
+      this.destinations.delete(key);
+    } else {
+      d = { host, port, address: null, waiting: [] };
+      this.lookup(d);
+    }
+    this.destinations.set(key, d);
+    if (this.destinations.size > UDP_DESTINATIONS) this.forget(this.destinations.values().next().value as Destination);
+    if (d.address === null) {
+      if (d.waiting.length >= UDP_WAITING) return false;
+      d.waiting.push(data.slice());
+      return true;
+    }
+    return this.transmit(d, data);
+  }
+
+  private lookup(d: Destination): void {
+    this.lookups++;
+    this.backend
+      .destination(d.host, d.port)
+      .then(
+        (address) => {
+          if (this.destinations.get(`${d.port} ${d.host}`) !== d) return; // forgotten meanwhile
+          d.address = address;
+          for (const data of d.waiting.splice(0)) this.transmit(d, data);
+        },
+        (err) => {
+          // Refused or unreachable: forgotten, so that a later datagram asks again.
+          this.forget(d);
+          if (!this.closed) this.sink.onError(d.host, d.port, netErrorCode(err, 'EHOSTUNREACH'));
+        },
+      )
+      .finally(() => {
+        this.lookups--;
+        if (this.closed && this.lookups === 0) this.closeSockets();
+      });
+  }
+
+  private forget(d: Destination): void {
+    const key = `${d.port} ${d.host}`;
+    if (this.destinations.get(key) === d) this.destinations.delete(key);
+    d.waiting = [];
+    if (d.address !== null && this.sources.get(`${d.address} ${d.port}`) === d) this.sources.delete(`${d.address} ${d.port}`);
+  }
+
+  private socket(family: number): UdpSocket {
+    let s = this.sockets.get(family);
+    if (!s) {
+      s = createSocket(family === 6 ? 'udp6' : 'udp4');
+      s.on('message', (msg, rinfo) => {
+        const d = this.sources.get(`${rinfo.address} ${rinfo.port}`);
+        // A copy: the kernel keeps it.
+        if (d && !this.closed) this.sink.onDatagram(d.host, d.port, new Uint8Array(msg));
+      });
+      // Errors of single datagrams also reach the send callbacks.
+      s.on('error', () => {});
+      this.sockets.set(family, s);
+    }
+    return s;
+  }
+
+  private transmit(d: Destination, data: Uint8Array): boolean {
+    const s = this.socket(isIP(d.address!));
+    if (s.getSendQueueSize() > UDP_BACKLOG) return false;
+    // Two names of one address and port: what comes from there is from the one sent to last.
+    this.sources.set(`${d.address} ${d.port}`, d);
+    // Buffer.from copies: the caller's bytes may be reused once this returns.
+    s.send(Buffer.from(data), d.port, d.address!, (err) => {
+      if (err && !this.closed) this.sink.onError(d.host, d.port, netErrorCode(err, 'EHOSTUNREACH'));
+    });
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    // Datagrams waiting for a lookup still go out (bounded by a timer); what was sent is sent.
+    if (this.lookups === 0) return this.closeSockets();
+    setTimeout(() => this.closeSockets(), UDP_CLOSE_WAIT_MS).unref();
+  }
+
+  private closeSockets(): void {
+    for (const s of this.sockets.values()) s.close();
+    this.sockets.clear();
+    this.destinations.clear();
+    this.sources.clear();
   }
 }
 

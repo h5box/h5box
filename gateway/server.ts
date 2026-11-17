@@ -15,17 +15,27 @@
 //   timeouts. With allowNets (single networks of the private class) the
 //   library's check is off, because it knows no networks, and that second
 //   check decides alone;
-// - an optional port allow-list; no UDP.
+// - an optional port allow-list;
+// - UDP off unless destination ports are listed (udpPorts). UDP streams are
+//   opened here, not by the library (GatewayConnection): the port list, the
+//   destination policy after name resolution (multicast and broadcast are
+//   never allowed), the streams per WebSocket shared with TCP, and per
+//   WebSocket a rate limit on datagrams and bytes each way (UdpBudget). The
+//   socket of a stream is connected, so only its destination is heard.
 //
 // The library's settings are process-wide: one gateway configuration per process.
 
+import { createSocket, type Socket as UdpSocket } from 'node:dgram';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { createServer as createHttpServer, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { connect as tcpConnect, type Socket as TcpSocket } from 'node:net';
+import { connect as tcpConnect, isIP, type Socket as TcpSocket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { logging as wispLogging, server as wisp, type WispSocket, type WispSocketClass } from '@mercuryworkshop/wisp-js/server';
+import { WebSocketServer, type WebSocket } from 'ws';
 import { Guard, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
+import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE } from '../src/shared/wisp.ts';
 
 export interface GatewayOptions {
   /** Address to listen on. Default 127.0.0.1 (put a TLS proxy in front, or give `tls`). */
@@ -42,20 +52,26 @@ export interface GatewayOptions {
   allowPrivate?: boolean;
   /** Also reach these networks of the private class (DestinationPolicy.allowNets), and no other. */
   allowNets?: NetSet | null;
-  /** Only these destination ports. */
+  /** Only these destination ports (TCP). */
   ports?: PortSet | null;
+  /** UDP: the destination ports datagrams may go to. Default: none, UDP is off. */
+  udpPorts?: PortSet | null;
+  /** UDP datagrams per second one WebSocket may send, and may receive. Default 50. */
+  udpPacketsPerSec?: number;
+  /** UDP bytes per second one WebSocket may send, and may receive. Default 32768. */
+  udpBytesPerSec?: number;
   /** WebSockets open at once, in all and per client address. Default 256 and 16. */
   maxConnections?: number;
   maxPerClient?: number;
-  /** Streams open at once on one WebSocket. Default 64. */
+  /** Streams (TCP and UDP) open at once on one WebSocket. Default 64. */
   maxStreams?: number;
-  /** Closes a WebSocket, or a connection, with no traffic for this long. Default 10 minutes. */
+  /** Closes a WebSocket, or a connection, with no traffic for this long. Default 10 minutes; a UDP stream at most 2 minutes. */
   idleTimeoutMs?: number;
   /** Gives up connecting to a destination after this long. Default 30 s. */
   connectTimeoutMs?: number;
-  /** How the library looks up names (default: the system resolver). */
+  /** How names are looked up (default: the system resolver). */
   lookup?: (name: string) => Promise<string>;
-  /** Receives a line for each refused WebSocket. */
+  /** Receives a line for each refused WebSocket or UDP stream, and when a WebSocket first goes over its UDP rate. */
   log?: (line: string) => void;
   /** How much the library itself logs, to the console. Default "none". */
   wispLogLevel?: 'debug' | 'info' | 'warn' | 'error' | 'none';
@@ -73,6 +89,11 @@ export interface Gateway {
 
 /** The settings of the running gateway: the library's options are process-wide. */
 let running: string | null = null;
+
+/** A UDP stream with no datagram either way for this long is closed (a NAT's minimum, RFC 4787). */
+const UDP_IDLE_MS = 120000;
+/** Datagrams from a destination held for the WebSocket. */
+const UDP_QUEUE = 64;
 
 /** The destination sockets of one gateway: a policy check, a connect timeout, an idle timeout. */
 function socketClass(policy: DestinationPolicy, connectTimeoutMs: number, idleTimeoutMs: number): WispSocketClass {
@@ -157,24 +178,215 @@ function socketClass(policy: DestinationPolicy, connectTimeoutMs: number, idleTi
   };
 }
 
-/** UDP is refused (the library is told so too). */
-class NoUdp implements WispSocket {
+/** A token bucket that holds a second's worth; a datagram passes while it is not empty (and may overdraw it). */
+class Bucket {
+  private readonly rate: number;
+  private tokens: number;
+  private last = performance.now();
+
+  constructor(rate: number) {
+    this.rate = rate;
+    this.tokens = rate;
+  }
+
+  get empty(): boolean {
+    const now = performance.now();
+    this.tokens = Math.min(this.rate, this.tokens + ((now - this.last) * this.rate) / 1000);
+    this.last = now;
+    return this.tokens <= 0;
+  }
+
+  take(n: number): void {
+    this.tokens -= n;
+  }
+}
+
+/** One WebSocket's UDP rate, each way: datagrams over it are dropped. */
+class UdpBudget {
+  private readonly buckets: Bucket[];
+  private noted = false;
+  private readonly note: () => void;
+
+  constructor(packetsPerSec: number, bytesPerSec: number, note: () => void) {
+    this.buckets = [new Bucket(packetsPerSec), new Bucket(bytesPerSec), new Bucket(packetsPerSec), new Bucket(bytesPerSec)];
+    this.note = note;
+  }
+
+  /** Whether a datagram of `n` bytes may go out (to a destination) or in (to the client). */
+  allows(n: number, out: boolean): boolean {
+    const [packets, bytes] = out ? this.buckets : this.buckets.slice(2);
+    if (packets.empty || bytes.empty) {
+      if (!this.noted) this.note();
+      this.noted = true;
+      return false;
+    }
+    packets.take(1);
+    bytes.take(n);
+    return true;
+  }
+}
+
+/**
+ * The socket of a UDP stream: connected to the destination, so the system
+ * delivers only its datagrams. Errors of single datagrams (an ICMP port
+ * unreachable, a datagram too large) lose that datagram and nothing else.
+ */
+class GatewayUdpSocket implements WispSocket {
   readonly hostname: string;
   readonly port: number;
-  constructor(hostname: string, port: number) {
+  private socket: UdpSocket | null = null;
+  private readonly budget: UdpBudget;
+  private readonly idleMs: number;
+  private readonly queue: Uint8Array[] = [];
+  private ended = false;
+  private wake: (() => void) | null = null;
+  private lastUsed = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(hostname: string, port: number, budget: UdpBudget, idleMs: number) {
     this.hostname = hostname;
     this.port = port;
+    this.budget = budget;
+    this.idleMs = idleMs;
   }
-  async connect(): Promise<void> {
-    throw new Error('UDP is not allowed');
+
+  async connect(ip: string): Promise<void> {
+    const s = createSocket(isIP(ip) === 6 ? 'udp6' : 'udp4');
+    await new Promise<void>((resolve, reject) => {
+      // Failures of the socket itself (no such address family) come as 'error'; those of
+      // connect() (no route, a broadcast address) go to its callback.
+      s.once('error', reject);
+      s.connect(this.port, ip, (err?: Error | null) => {
+        s.off('error', reject);
+        if (err) reject(err);
+        else resolve();
+      });
+    }).catch((err) => {
+      s.close();
+      throw err;
+    });
+    if (this.ended) {
+      s.close(); // closed while connecting
+      throw new Error('closed');
+    }
+    this.socket = s;
+    s.on('message', (msg: Buffer) => {
+      this.lastUsed = performance.now();
+      if (this.queue.length < UDP_QUEUE && this.budget.allows(msg.byteLength, false)) {
+        this.queue.push(msg);
+        this.poke();
+      }
+    });
+    s.on('error', () => {});
+    s.on('close', () => this.end());
+    this.lastUsed = performance.now();
+    this.armIdle(this.idleMs);
   }
-  async recv(): Promise<null> {
-    return null;
+
+  /** Closes the stream (recv() ends, the library sends CLOSE) once nothing has passed for idleMs. */
+  private armIdle(ms: number): void {
+    this.timer = setTimeout(() => {
+      const left = this.lastUsed + this.idleMs - performance.now();
+      if (left > 0) this.armIdle(left);
+      else this.end();
+    }, ms);
+    this.timer.unref();
   }
-  async send(): Promise<void> {}
-  async close(): Promise<void> {}
+
+  private end(): void {
+    this.ended = true;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.poke();
+  }
+
+  private poke(): void {
+    const w = this.wake;
+    this.wake = null;
+    w?.();
+  }
+
+  async recv(): Promise<Uint8Array | null> {
+    while (this.queue.length === 0 && !this.ended) await new Promise<void>((resolve) => (this.wake = resolve));
+    return this.queue.shift() ?? null;
+  }
+
+  async send(data: Uint8Array): Promise<void> {
+    const s = this.socket;
+    if (!s || this.ended) return;
+    this.lastUsed = performance.now();
+    if (this.budget.allows(data.byteLength, true)) s.send(data, () => {});
+  }
+
+  async close(): Promise<void> {
+    this.end();
+    this.queue.length = 0;
+    const s = this.socket;
+    this.socket = null;
+    s?.close();
+  }
+
   pause(): void {}
   resume(): void {}
+}
+
+/** RFC 1123 host names (as the library checks the names of TCP streams). */
+const HOST_NAME = /^(?=.{1,253}\.?$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i;
+
+interface UdpPolicy {
+  ports: PortSet | null;
+  policy: DestinationPolicy;
+  maxStreams: number;
+  packetsPerSec: number;
+  bytesPerSec: number;
+  idleMs: number;
+  lookup: (name: string) => Promise<string>;
+  log: (line: string) => void;
+}
+
+/** A Wisp connection whose UDP streams are opened here, with the gateway's checks (the top of this file). */
+class GatewayConnection extends wisp.ServerConnection {
+  private readonly udp: UdpPolicy;
+  private readonly client: string;
+  private readonly budget: UdpBudget;
+
+  constructor(ws: WebSocket, path: string, options: wisp.ConnectionOptions, udp: UdpPolicy, client: string) {
+    super(ws, path, options);
+    this.udp = udp;
+    this.client = client;
+    this.budget = new UdpBudget(udp.packetsPerSec, udp.bytesPerSec, () => udp.log(`udp: ${client} goes over its rate, datagrams dropped`));
+  }
+
+  create_stream(id: number, type: number, hostname: string, port: number): void {
+    if (type !== WISP_UDP) return super.create_stream(id, type, hostname, port);
+    const udp = this.udp;
+    const refuse = (reason: number, why: string): void => {
+      udp.log(`udp: refused ${this.client} to ${hostname}:${port}: ${why}`);
+      void this.send_close_packet(id, reason);
+    };
+    if (!udp.ports?.has(port)) return refuse(WISP_BLOCKED, udp.ports ? 'port not allowed' : 'UDP is off');
+    if (Object.keys(this.streams).length >= udp.maxStreams) return refuse(WISP_THROTTLED, 'too many streams');
+    if (!isIP(hostname) && !HOST_NAME.test(hostname)) return refuse(WISP_INVALID, 'not a host name');
+    const stream = new wisp.ServerStream(this, id, type, new GatewayUdpSocket(hostname, port, this.budget, udp.idleMs));
+    this.streams[id] = stream;
+    void (async () => {
+      let ip: string;
+      try {
+        ip = isIP(hostname) ? hostname : await udp.lookup(hostname);
+      } catch {
+        return this.close_stream(id, WISP_UNREACHABLE);
+      }
+      // After resolution, so that a name cannot lead somewhere the address may not.
+      if (!addressAllowed(ip, udp.policy)) {
+        udp.log(`udp: refused ${this.client} to ${hostname}:${port}: ${ip} is not an allowed destination`);
+        return this.close_stream(id, WISP_BLOCKED);
+      }
+      try {
+        await stream.setup(ip);
+      } catch {
+        await this.close_stream(id, WISP_NETWORK_ERROR);
+      }
+    })();
+  }
 }
 
 export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
@@ -182,7 +394,9 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   const allowPrivate = !!opts.allowPrivate;
   const idleTimeoutMs = opts.idleTimeoutMs ?? 600000;
   const allowNets = opts.allowNets ?? null;
-  const settings = JSON.stringify([allowPrivate, allowNets?.nets ?? null, opts.ports?.ranges ?? null, opts.maxStreams ?? 64, !!opts.lookup]);
+  const maxStreams = opts.maxStreams ?? 64;
+  const udpPorts = opts.udpPorts ?? null;
+  const settings = JSON.stringify([allowPrivate, allowNets?.nets ?? null, opts.ports?.ranges ?? null, maxStreams, !!opts.lookup, udpPorts !== null]);
   if (running !== null && running !== settings) throw new Error('another gateway with other settings runs in this process');
 
   // The library's own checks, process-wide.
@@ -195,9 +409,10 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   o.port_whitelist = opts.ports ? opts.ports.ranges.map(([lo, hi]) => (lo === hi ? lo : [lo, hi])) : null;
   o.port_blacklist = null;
   // The library counts the stream being opened among those already open.
-  o.stream_limit_total = (opts.maxStreams ?? 64) + 1;
+  o.stream_limit_total = maxStreams + 1;
   o.stream_limit_per_host = -1;
-  o.allow_udp_streams = false;
+  // UDP streams never reach the library's checks (GatewayConnection); this only tells Wisp v2 clients.
+  o.allow_udp_streams = udpPorts !== null;
   o.allow_tcp_streams = true;
   o.parse_real_ip = false;
   const lookup = opts.lookup;
@@ -208,19 +423,51 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   );
   running = settings;
 
+  const log = opts.log ?? (() => {});
   const guard = new Guard({
     token: opts.token,
     origins: opts.origins,
     maxConnections: opts.maxConnections ?? 256,
     maxPerClient: opts.maxPerClient ?? 16,
-    log: opts.log,
+    log,
   });
   const policy: DestinationPolicy = { allowPrivate, allowNets, ports: opts.ports ?? null };
-  const connOptions = {
-    TCPSocket: socketClass(policy, opts.connectTimeoutMs ?? 30000, idleTimeoutMs),
-    UDPSocket: NoUdp,
-    // No keep-alive pings: an idle WebSocket is closed (below) rather than kept open.
-    ping_interval: 2000000,
+  const TCPSocket = socketClass(policy, opts.connectTimeoutMs ?? 30000, idleTimeoutMs);
+  const udp: UdpPolicy = {
+    ports: udpPorts,
+    policy: { allowPrivate, allowNets },
+    maxStreams,
+    packetsPerSec: opts.udpPacketsPerSec ?? 50,
+    bytesPerSec: opts.udpBytesPerSec ?? 32768,
+    idleMs: Math.min(idleTimeoutMs, UDP_IDLE_MS),
+    lookup: lookup ?? (async (name) => (await dnsLookup(name)).address),
+    log,
+  };
+
+  // The library's routeRequest() would make its own connections (and log the path, which holds
+  // the token): the WebSocket is accepted here, as it does, and served by a GatewayConnection.
+  const wss = new WebSocketServer({ noServer: true });
+  const serve = async (ws: WebSocket, req: IncomingMessage): Promise<void> => {
+    ws.binaryType = 'arraybuffer';
+    const conn = new GatewayConnection(
+      ws,
+      req.url ?? '/',
+      {
+        TCPSocket,
+        // No keep-alive pings: an idle WebSocket is closed (below) rather than kept open.
+        ping_interval: 2000000,
+        // v2 only when the client asks for it, as the library decides.
+        wisp_version: req.headers['sec-websocket-protocol'] && o.wisp_version === 2 ? 2 : 1,
+      },
+      udp,
+      req.socket.remoteAddress ?? '?',
+    );
+    try {
+      await conn.setup();
+      await conn.run();
+    } catch {
+      ws.close();
+    }
   };
 
   const server: Server = opts.tls ? createHttpsServer({ cert: opts.tls.cert, key: opts.tls.key }) : createHttpServer();
@@ -230,7 +477,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   });
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!guard.admit(req, socket)) return;
-    wisp.routeRequest(req, socket, head, connOptions);
+    wss.handleUpgrade(req, socket, head, (ws) => void serve(ws, req));
     // No traffic either way for this long: the WebSocket goes, and its streams with it.
     // (After the upgrade, which clears any timeout of the socket.)
     (socket as TcpSocket).setTimeout?.(idleTimeoutMs, () => socket.destroy());

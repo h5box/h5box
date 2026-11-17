@@ -1,5 +1,6 @@
-// Outbound networking: TCP connections to hosts outside the box through the
-// kernel's network backend, and the box's DNS server at 10.0.2.3.
+// Outbound networking: TCP connections and UDP datagrams to hosts outside
+// the box through the kernel's network backend, and the box's DNS server at
+// 10.0.2.3.
 //
 //   outnet echo IP PORT                 blocking connect, names, a round trip, bulk through an echo server
 //   outnet nonblock IP PORT             EINPROGRESS, poll and epoll for writability, SO_ERROR
@@ -11,6 +12,11 @@
 //   outnet expect IP PORT ERRNO         the connection fails with ERRNO, at connect() or right after
 //   outnet dns NAME A.B.C.D|standin     hand-made queries over UDP and TCP, and the PTR query back
 //   outnet dnsconnect NAME PORT         resolves NAME with the box's DNS server, then echoes through it
+//   outnet udp IP PORT                  UDP through an echo server: unconnected and connected, names, sizes, errors
+//   outnet udpmany N PORT               one UDP socket, N destinations (u0.test ... by name), twice round
+//   outnet udpexpect IP PORT ERRNO      datagrams fail with ERRNO, at once or on the next receive
+//   outnet udpflood IP PORT N SIZE      N datagrams of SIZE bytes at once to a late reader
+//   outnet udpbench IP PORT N           N round trips through an echo server, then datagrams per second
 #include "wali.h"
 
 WALI(SYS_getsockopt) i64 sys_getsockopt(int fd, int level, int name, void *val, usize *len);
@@ -491,6 +497,279 @@ static void test_dnsconnect(const char *name, int port) {
   print("dnsconnect ok\n");
 }
 
+// --- UDP ---------------------------------------------------------------------------------
+
+#define AF_INET6 10
+#define SO_RCVTIMEO 20
+
+struct ksockaddr_in6 {
+  u16 family;
+  u16 port;
+  u32 flowinfo;
+  u8 addr[16];
+  u32 scope;
+};
+
+struct ktimeval {
+  i64 sec, usec;
+};
+
+static int udp_socket(void) {
+  int fd = (int)sys_socket(AF_INET, SOCK_DGRAM, 0);
+  CHECK(fd >= 0);
+  return fd;
+}
+
+static int is_box_address(const struct ksockaddr_in *a) {
+  return a->family == AF_INET && a->addr[0] == 10 && a->addr[1] == 0 && a->addr[2] == 2 && a->addr[3] == 15;
+}
+
+/** Waits up to 10 s for a datagram and returns its length; it must come from `want`. */
+static i64 udp_recv(int fd, void *b, usize cap, const struct ksockaddr_in *want) {
+  struct kpollfd p = {fd, POLLIN, 0};
+  EXPECT(sys_poll(&p, 1, 10000), 1);
+  struct ksockaddr_in from;
+  usize flen = sizeof from;
+  i64 n = sys_recvfrom(fd, b, cap, 0, &from, &flen);
+  CHECK(n >= 0);
+  CHECK(flen == sizeof from && from.port == want->port && !memcmp(from.addr, want->addr, 4));
+  return n;
+}
+
+/** Writes `v` in decimal at `p`; returns the end. */
+static char *put_num(char *p, long v) {
+  char digits[20];
+  int n = 0;
+  do digits[n++] = (char)('0' + v % 10);
+  while ((v /= 10) > 0);
+  while (n > 0) *p++ = digits[--n];
+  *p = 0;
+  return p;
+}
+
+static void test_udp(const char *ip, int port) {
+  struct ksockaddr_in dest, name;
+  make_addr(&dest, ip, port);
+  // Unconnected: datagrams keep their boundaries (an empty one too), and the
+  // replies come from where they went.
+  int fd = udp_socket();
+  EXPECT(sys_sendto(fd, "one", 3, 0, &dest, sizeof dest), 3);
+  EXPECT(sys_sendto(fd, "two!", 4, 0, &dest, sizeof dest), 4);
+  EXPECT(sys_sendto(fd, "", 0, 0, &dest, sizeof dest), 0);
+  // An unbound socket that sends out of the box is bound to the box's address.
+  usize len = sizeof name;
+  EXPECT(sys_getsockname(fd, &name, &len), 0);
+  CHECK(is_box_address(&name) && name.port != 0);
+  u8 r[16];
+  EXPECT(udp_recv(fd, r, sizeof r, &dest), 3);
+  CHECK(!memcmp(r, "one", 3));
+  EXPECT(udp_recv(fd, r, sizeof r, &dest), 4);
+  CHECK(!memcmp(r, "two!", 4));
+  EXPECT(udp_recv(fd, r, sizeof r, &dest), 0);
+  // The largest datagram goes and comes back whole; one byte more does not go.
+  for (u64 i = 0; i < 65507; i++) buf[i] = pattern(i);
+  EXPECT(sys_sendto(fd, buf, 65507, 0, &dest, sizeof dest), 65507);
+  EXPECT(udp_recv(fd, buf + 65536, 65536, &dest), 65507);
+  CHECK(!memcmp(buf, buf + 65536, 65507));
+  EXPECT(sys_sendto(fd, buf, 65508, 0, &dest, sizeof dest), -EMSGSIZE);
+  // Port 0 is no destination (as Linux says).
+  struct ksockaddr_in zero;
+  make_addr(&zero, ip, 0);
+  EXPECT(sys_sendto(fd, "x", 1, 0, &zero, sizeof zero), -EINVAL);
+  sys_close(fd);
+
+  // Connected, after binding to any address: the source address of the way
+  // out becomes the socket's, until the association is dissolved.
+  fd = udp_socket();
+  struct ksockaddr_in any;
+  make_addr(&any, "0.0.0.0", 0);
+  EXPECT(sys_bind(fd, &any, sizeof any), 0);
+  EXPECT(sys_connect(fd, &dest, sizeof dest), 0);
+  len = sizeof name;
+  EXPECT(sys_getsockname(fd, &name, &len), 0);
+  CHECK(is_box_address(&name));
+  struct ksockaddr_in peer;
+  len = sizeof peer;
+  EXPECT(sys_getpeername(fd, &peer, &len), 0);
+  CHECK(peer.port == dest.port && !memcmp(peer.addr, dest.addr, 4));
+  EXPECT(sys_write(fd, "conn", 4), 4);
+  EXPECT(sys_read(fd, r, sizeof r), 4);
+  CHECK(!memcmp(r, "conn", 4));
+  struct ksockaddr_in unspec;
+  memset(&unspec, 0, sizeof unspec);
+  EXPECT(sys_connect(fd, &unspec, sizeof unspec), 0);
+  len = sizeof name;
+  EXPECT(sys_getsockname(fd, &name, &len), 0);
+  CHECK(name.addr[0] == 0 && name.addr[3] == 0);
+  sys_close(fd);
+
+  // No IPv6 route out of the box.
+  int fd6 = (int)sys_socket(AF_INET6, SOCK_DGRAM, 0);
+  CHECK(fd6 >= 0);
+  struct ksockaddr_in6 a6;
+  memset(&a6, 0, sizeof a6);
+  a6.family = AF_INET6;
+  a6.port = htons((u16)port);
+  a6.addr[0] = 0x20, a6.addr[1] = 0x01, a6.addr[2] = 0x0d, a6.addr[3] = 0xb8, a6.addr[15] = 1;
+  EXPECT(sys_sendto(fd6, "x", 1, 0, &a6, sizeof a6), -ENETUNREACH);
+  sys_close(fd6);
+  print("udp ok\n");
+}
+
+/** One socket talks to N destinations (u0.test, u1.test, ... by name), each in turn, twice round. */
+static void test_udpmany(int n, int port) {
+  static u8 addrs[64][4];
+  CHECK(n <= 64);
+  for (int i = 0; i < n; i++) {
+    char name[24] = "u";
+    memcpy(put_num(name + 1, i), ".test", 6);
+    dns_resolve(name, addrs[i]);
+  }
+  int fd = udp_socket();
+  for (int round = 0; round < 2; round++) {
+    for (int i = 0; i < n; i++) {
+      struct ksockaddr_in d;
+      make_addr(&d, "0.0.0.0", port);
+      memcpy(d.addr, addrs[i], 4);
+      u8 msg[3] = {'m', (u8)round, (u8)i}, r[8];
+      EXPECT(sys_sendto(fd, msg, 3, 0, &d, sizeof d), 3);
+      EXPECT(udp_recv(fd, r, sizeof r, &d), 3);
+      CHECK(!memcmp(r, msg, 3));
+    }
+  }
+  sys_close(fd);
+  print("udpmany ok\n");
+}
+
+/**
+ * Datagrams to IP PORT fail with ERR: at sendto, or (later, as an ICMP error)
+ * on the next receive of a connected socket. A refusal by policy (EPERM) also
+ * refuses later datagrams to the destination at once, from any socket.
+ */
+static void test_udpexpect(const char *ip, int port, int err) {
+  struct ksockaddr_in a;
+  make_addr(&a, ip, port);
+  int fd = udp_socket();
+  EXPECT(sys_connect(fd, &a, sizeof a), 0);
+  i64 r = sys_write(fd, "x", 1);
+  if (r == 1) {
+    struct kpollfd p = {fd, POLLIN, 0};
+    EXPECT(sys_poll(&p, 1, 10000), 1);
+    u8 b[8];
+    EXPECT(sys_read(fd, b, sizeof b), -err);
+    // Reported once.
+    EXPECT(so_error(fd), 0);
+  } else {
+    EXPECT(r, -err);
+  }
+  if (err == EPERM) EXPECT(sys_write(fd, "y", 1), -EPERM);
+  sys_close(fd);
+  if (err == EPERM) {
+    // Unconnected: nothing is reported, but soon the destination is refused at once.
+    fd = udp_socket();
+    int tries = 0;
+    while ((r = sys_sendto(fd, "z", 1, 0, &a, sizeof a)) == 1 && tries++ < 500) sleep_ms(10);
+    EXPECT(r, -EPERM);
+    sys_close(fd);
+  }
+  print("udpexpect ok\n");
+}
+
+/**
+ * Asks the server for N datagrams of SIZE bytes at once ("flood N SIZE";
+ * each starts with its index, little-endian, then the pattern), and reads
+ * them only a second later: what did not fit was dropped, what is read is
+ * whole, nothing waits forever, and the socket goes on working.
+ */
+static void test_udpflood(const char *ip, int port, int n, int size) {
+  struct ksockaddr_in a;
+  make_addr(&a, ip, port);
+  int fd = udp_socket();
+  EXPECT(sys_connect(fd, &a, sizeof a), 0);
+  char req[48] = "flood ";
+  char *p = put_num(req + 6, n);
+  *p++ = ' ';
+  p = put_num(p, size);
+  EXPECT(sys_write(fd, req, (usize)(p - req)), p - req);
+  sleep_ms(1000);
+  struct ktimeval tv = {0, 300000};
+  EXPECT(sys_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), 0);
+  int got = 0;
+  i64 bytes = 0;
+  for (;;) {
+    i64 r = sys_read(fd, buf, sizeof buf);
+    if (r == -EAGAIN) break;
+    EXPECT(r, size);
+    u32 idx = (u32)buf[0] | (u32)buf[1] << 8 | (u32)buf[2] << 16 | (u32)buf[3] << 24;
+    CHECK(idx < (u32)n);
+    for (int i = 4; i < size; i++) CHECK(buf[i] == pattern(idx + (u64)i));
+    got++;
+    bytes += r;
+  }
+  CHECK(got >= 1 && got <= n);
+  print("udpflood %d of %d (%l bytes)\n", got, n, bytes);
+  // Still working.
+  tv.sec = 10;
+  EXPECT(sys_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), 0);
+  EXPECT(sys_write(fd, "after", 5), 5);
+  EXPECT(sys_read(fd, buf, sizeof buf), 5);
+  CHECK(!memcmp(buf, "after", 5));
+  sys_close(fd);
+  print("udpflood ok\n");
+}
+
+static i64 now_us(void) {
+  struct ktimespec ts;
+  sys_clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.sec * 1000000 + ts.nsec / 1000;
+}
+
+/**
+ * Measures an echo server: N round trips one after another (the mean time of
+ * one), then a second of 64-byte datagrams with up to 32 in flight (how many
+ * come back per second; lost ones are given up after 200 ms).
+ */
+static void test_udpbench(const char *ip, int port, int n) {
+  struct ksockaddr_in a;
+  make_addr(&a, ip, port);
+  int fd = udp_socket();
+  EXPECT(sys_connect(fd, &a, sizeof a), 0);
+  u8 msg[64];
+  memset(msg, 'b', sizeof msg);
+  struct kpollfd p = {fd, POLLIN, 0};
+  // The first opens the way (a stream, a lookup): not counted.
+  EXPECT(sys_write(fd, msg, sizeof msg), 64);
+  EXPECT(sys_poll(&p, 1, 10000), 1);
+  EXPECT(sys_read(fd, buf, sizeof buf), 64);
+  i64 t0 = now_us();
+  for (int i = 0; i < n; i++) {
+    EXPECT(sys_write(fd, msg, sizeof msg), 64);
+    EXPECT(sys_poll(&p, 1, 10000), 1);
+    EXPECT(sys_read(fd, buf, sizeof buf), 64);
+  }
+  i64 rtt = (now_us() - t0) / n;
+  int inflight = 0;
+  i64 back = 0;
+  t0 = now_us();
+  while (now_us() - t0 < 1000000) {
+    while (inflight < 32) {
+      EXPECT(sys_write(fd, msg, sizeof msg), 64);
+      inflight++;
+    }
+    if (sys_poll(&p, 1, 200) != 1) {
+      inflight = 0; // lost
+      continue;
+    }
+    while (sys_recvfrom(fd, buf, sizeof buf, 0x40 /* MSG_DONTWAIT */, NULL, NULL) == 64) {
+      back++;
+      if (inflight > 0) inflight--;
+    }
+  }
+  i64 rate = back * 1000000 / (now_us() - t0);
+  sys_close(fd);
+  print("udpbench: round trip %l us, %l datagrams/s\n", rtt, rate);
+}
+
 int app_main(int argc, char **argv) {
   if (argc < 3) {
     eprint("usage: outnet MODE ARGS...\n");
@@ -508,6 +787,11 @@ int app_main(int argc, char **argv) {
   else if (!strcmp(mode, "expect") && argc > 4) test_expect(argv[2], port, (int)num(argv[4]));
   else if (!strcmp(mode, "dns") && argc > 3) test_dns(argv[2], argv[3]);
   else if (!strcmp(mode, "dnsconnect") && argc > 3) test_dnsconnect(argv[2], port);
+  else if (!strcmp(mode, "udp")) test_udp(argv[2], port);
+  else if (!strcmp(mode, "udpmany") && argc > 3) test_udpmany((int)num(argv[2]), port);
+  else if (!strcmp(mode, "udpexpect") && argc > 4) test_udpexpect(argv[2], port, (int)num(argv[4]));
+  else if (!strcmp(mode, "udpflood") && argc > 5) test_udpflood(argv[2], port, (int)num(argv[4]), (int)num(argv[5]));
+  else if (!strcmp(mode, "udpbench") && argc > 4) test_udpbench(argv[2], port, (int)num(argv[4]));
   else {
     eprint("outnet: bad arguments\n");
     return 2;

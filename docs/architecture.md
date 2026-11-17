@@ -248,15 +248,15 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 
 ## 出站网络
 
-box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup`）不改代码就能连外部主机、解析域名。浏览器开不了 TCP，所以内核不直接联网，而是把连接交给创建内核时给定的**网络后端**（`src/kernel/net/backend.ts`：按主机名或地址加端口建 TCP 连接，带双向的量控）。三种实现：
+box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup`、`ntpd`）不改代码就能连外部主机、解析域名、收发 UDP 数据报。浏览器开不了 TCP，所以内核不直接联网，而是把连接交给创建内核时给定的**网络后端**（`src/kernel/net/backend.ts`：按主机名或地址加端口建 TCP 连接，带双向的量控；可选的数据报一面见下文“出站 UDP”）。三种实现：
 
-- **Wisp 客户端**（`src/kernel/net/wisp.ts`，浏览器和 Node 通用）：线上协议是 [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) v1.2，内核的全部 TCP 连接复用一个 WebSocket。照规范自己实现（报文很小）；`@mercuryworkshop/wisp-js` 是 LGPL，不进内核产物。能对接任何符合 v1 的服务器。
-- **直连**（`src/node/net.ts`，Node 宿主）：`node:net` 建连接、`node:dns` 解析名字，按同一套目的地策略过滤，命令行和测试不用网关也能联网。
-- **无**：默认，与以前一样，只有 box 自己的地址可达，`connect()` 到别处返回 `ENETUNREACH`。
+- **Wisp 客户端**（`src/kernel/net/wisp.ts`，浏览器和 Node 通用）：线上协议是 [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) v1.2，内核的全部 TCP 连接和 UDP 流复用一个 WebSocket。照规范自己实现（报文很小）；`@mercuryworkshop/wisp-js` 是 LGPL，不进内核产物。能对接任何符合 v1 的服务器。
+- **直连**（`src/node/net.ts`，Node 宿主）：`node:net` 建连接、`node:dgram` 收发数据报、`node:dns` 解析名字，按同一套目的地策略过滤，命令行和测试不用网关也能联网。
+- **无**：默认，与以前一样，只有 box 自己的地址可达，`connect()` 到别处、发往别处的数据报都返回 `ENETUNREACH`。
 
-**地址**（沿用 QEMU 用户态网络的布局，`addr.ts`）：box 是 10.0.2.15；10.0.2.2 是后端所在的机器，连它等于连那台机器的 127.0.0.1（网关默认拒绝回环）；10.0.2.3 是 box 的 DNS 服务器。回环和 box 自己的地址留在 box 内。只有 IPv4：AF_INET6 连外部返回 `ENETUNREACH`，AAAA 查询回答空记录。不支持外部 UDP 和 ICMP（`ping` 不可用）；UDP 只能发往 10.0.2.3:53。
+**地址**（沿用 QEMU 用户态网络的布局，`addr.ts`）：box 是 10.0.2.15；10.0.2.2 是后端所在的机器，连它等于连那台机器的 127.0.0.1（网关默认拒绝回环）；10.0.2.3 是 box 的 DNS 服务器（只听 53 端口，TCP 与 UDP）。回环和 box 自己的地址留在 box 内。只有 IPv4：AF_INET6 连外部、发往外部都返回 `ENETUNREACH`，AAAA 查询回答空记录。不支持 ICMP（`ping` 不可用）。
 
-**box 内的 UDP**（`socket.ts`、`udp.ts`）：同 Linux 一台主机上的样子。IP 选项（`IP_TTL`、多播的 TTL、环回与接口、IPv6 的跳数）照 Linux 的取值范围与错误码收下；`bind` 到 box 没有的地址得到 `EADDRNOTAVAIL`；超过 65507 字节（IPv6 65527）的数据报 `EMSGSIZE`。多播：套接字在 box 自己的接口上加入组（任意源或指定源，至多 20 个），发往组的数据报到达 box 里加入了该组、绑在该端口的套接字（发送方 `IP_MULTICAST_LOOP` 开着时，Linux 也把多播环回给本机），box 外谁也收不到。广播（255.255.255.255、10.0.2.255）要先设 `SO_BROADCAST`，否则 `EACCES`，到达 box 里绑在该端口的套接字。已连接的套接字只收来自对端的数据报；发往 box 里无人监听的端口后，下一次调用得到 `ECONNREFUSED`（Linux 对 ICMP 端口不可达的处理）。绑在任意地址的发送方以数据报的目的地址为源地址，多播与广播以 10.0.2.15 为源。`SO_RCVBUF`/`SO_SNDBUF` 按 Linux 的规矩报告（限到 212992 再加倍），box 的缓冲不变。
+**box 内的 UDP**（`socket.ts`、`udp.ts`）：同 Linux 一台主机上的样子。IP 选项（`IP_TTL`、多播的 TTL、环回与接口、IPv6 的跳数）照 Linux 的取值范围与错误码收下；`bind` 到 box 没有的地址得到 `EADDRNOTAVAIL`；超过 65507 字节（IPv6 65527）的数据报 `EMSGSIZE`。多播：套接字在 box 自己的接口上加入组（任意源或指定源，至多 20 个），发往组的数据报到达 box 里加入了该组、绑在该端口的套接字（发送方 `IP_MULTICAST_LOOP` 开着时，Linux 也把多播环回给本机），box 外谁也收不到。广播（255.255.255.255、10.0.2.255）要先设 `SO_BROADCAST`，否则 `EACCES`，到达 box 里绑在该端口的套接字。已连接的套接字只收来自对端的数据报；发往 box 里无人监听的端口后，下一次调用得到 `ECONNREFUSED`（Linux 对 ICMP 端口不可达的处理）。绑在任意地址的发送方以数据报的目的地址为源地址，多播与广播以 10.0.2.15 为源。`SO_RCVBUF`/`SO_SNDBUF` 按 Linux 的规矩报告（限到 212992 再加倍），box 的缓冲不变：每个套接字的接收队列至多 256 个数据报，并照 Linux 的规则在已存的字节超过 256 KiB 后丢弃新到的（再多一个也收下），box 外来的数据报同样如此。
 
 **名字在 box 外解析**（`dns.ts`）：Wisp 服务器自己解析 CONNECT 里的主机名，所以 DNS 服务器不查名字，而是给每个名字分配一个替身地址（198.18.0.0/15，保留给基准测试、不会被路由），A 查询回答它；`connect()` 到替身地址时内核把它换回名字发出去，字面地址原样发出。PTR 查询返回对应的名字，AAAA 回答空，其他类型 `NOTIMP`，`localhost` 按 RFC 6761 答 127.0.0.1，字面地址答它自己。这样对禁止 UDP 或禁止直接用地址的 Wisp 服务器也能用，服务器上按主机名的过滤照样有效；直连后端走同一条路。代价：不存在的名字要到连接时才失败；替身地址只在本内核里有意义，约 13 万个用完后按最近最少使用复用。有后端时 `/etc/resolv.conf` 写 `nameserver 10.0.2.3`。UDP 和 TCP 的 53 端口都能用，UDP 回答超过 512 字节截断并置 TC。报文编解码自己写：现成的库依赖 Node 的 Buffer。
 
@@ -276,17 +276,58 @@ box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup
 **网关**（`gateway/`）：`@mercuryworkshop/wisp-js` 的服务端（LGPL-3.0，只是网关的依赖）外加默认安全的检查：
 - 令牌是 URL 路径前缀（`ws://主机:端口/<令牌>/`，常数时间比较），路径不对在 WebSocket 建立前就以 404 拒绝（也就没有 wsproxy 端点）；命令行未给令牌时生成随机令牌，打印含令牌的 URL。
 - 带 `Origin` 头的请求只接受白名单里的来源（默认一个也不接受）；不带的（非浏览器）只需令牌。
-- 目的地：wisp-js 先解析名字，检查解析出的地址（回环、私有、链路本地、CGNAT、保留、组播等），再连这个地址，不再解析，所以指向私有地址的公网名字同样被拒（0x48）。网关自己的目的地套接字再用 `src/node/netpolicy.ts` 查一次，补上库的列表漏掉的 NAT64、IPv4 转换地址等（这时报 0x03），并加连接超时（30 秒）和空闲超时。`--allow-private` 放开私有类（测试要连回环）；`--allow-net <CIDR>` 只放开私有类里的指定网段：网关所在机器用 fake-IP 模式的代理时，域名都被解析到 198.18.0.0/15，不放开这一段就只有直连的站点可达（这时库自己的检查关掉，由网关的那一道检查单独把关，被拒的连接报 0x03）。可选端口白名单 `--ports`。UDP 关闭。
-- 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），每个 WebSocket 的流数（64），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping）。
+- 目的地：wisp-js 先解析名字，检查解析出的地址（回环、私有、链路本地、CGNAT、保留、组播等），再连这个地址，不再解析，所以指向私有地址的公网名字同样被拒（0x48）。网关自己的目的地套接字再用 `src/node/netpolicy.ts` 查一次，补上库的列表漏掉的 NAT64、IPv4 转换地址等（这时报 0x03），并加连接超时（30 秒）和空闲超时。`--allow-private` 放开私有类（测试要连回环）；`--allow-net <CIDR>` 只放开私有类里的指定网段：网关所在机器用 fake-IP 模式的代理时，域名都被解析到 198.18.0.0/15，不放开这一段就只有直连的站点可达（这时库自己的检查关掉，由网关的那一道检查单独把关，被拒的连接报 0x03）。可选端口白名单 `--ports`（只管 TCP）。UDP 默认关闭，`--allow-udp` 按端口打开（见下文“出站 UDP”）。
+- WebSocket 由网关自己接收（`ws` 包），再交给库的 `ServerConnection` 的子类：库自己的 `routeRequest` 会在 info 级日志里打出含令牌的请求路径，子类还要接管 UDP 流的打开。
+- 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），每个 WebSocket 的流数（64，TCP 与 UDP 合计），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping），UDP 流空闲 2 分钟关闭。
 - wisp-js 的已知问题与处理：流数上限少算一个（已加一）；它自带的 TCP 套接字在对端关闭时会清空尚未转发的数据（已用自己的套接字类代替）；连接失败一律报 0x03，对端重置也报 0x02（box 里看到的是 EOF）。它的设置是进程级的，一个进程只能跑一种配置的网关。
 
-**API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/', dns?: '1.1.1.1' } })`（相对 URL 按页面解析；frame 模式同样传过去）；Node `createKernel({ network, dns? })`，`network` 可以是 `{ wisp, dns? }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup, dns? }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`，加 `--dns 主机[:端口]` 给上游解析器；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443]`；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络，再加 `&dns=<解析器>` 给上游。内核停止时关闭后端的 WebSocket。
+**API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/', dns?: '1.1.1.1' } })`（相对 URL 按页面解析；frame 模式同样传过去）；Node `createKernel({ network, dns? })`，`network` 可以是 `{ wisp, dns? }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup, dns? }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`，加 `--dns 主机[:端口]` 给上游解析器；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443] [--allow-udp 53,123]`；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络，再加 `&dns=<解析器>` 给上游。内核停止时关闭后端的 WebSocket。
 
-**测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。HTTP/2：`tests/integration/outnet-h2.test.ts` 让 curl 和 git 经两种后端对测试进程里原生 Node 的 http2 服务器（`h2-cases.ts`：TLS 上的 ALPN、明文的 h2c 与 `Upgrade: h2c`）跑 `CURL_H2_CASES`、`GIT_H2_CASES`（默认协商与退回、一条连接上的并发流、32 MiB 上传下载与慢的接收方、`RST_STREAM`/`REFUSED_STREAM`/`GOAWAY`、trailers、gzip；git 的 clone、push、fetch，超过 `http.postBuffer` 的推送），git 的请求由它转给 `outsideServers` 里的 `git http-backend`；浏览器步骤 `tests/e2e/steps/43-curl-h2.mjs` 经 Wisp 网关跑同样的用例并记下 HTTP/2 与 HTTP/1.1 的耗时。慢的接收方一项也说明：经 Wisp 而 WebSocket 不能反压时（Node、Firefox、WebKit），HTTP/2 的流量窗口（curl 每连接 10 MiB）照样让服务器停下来等，box 里暂存的未读数据不超过窗口；HTTP/1.1 在这条路上没有这道限制。上游解析器：`tests/unit/dns.test.ts` 用假后端后面手写的上游测转发、UDP 截断、分段到达、NXDOMAIN、上游超时与连不上；`tests/integration/nodejs-dns.test.ts` 让 box 里的 node 经 box 的 DNS 服务器问测试里手写的上游（UDP 与 TCP 同一端口），与本机 Node（c-ares）直接问它的结果逐项相同。box 内 UDP：`tests/integration/nodejs-dgram.test.ts`。
+**测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。HTTP/2：`tests/integration/outnet-h2.test.ts` 让 curl 和 git 经两种后端对测试进程里原生 Node 的 http2 服务器（`h2-cases.ts`：TLS 上的 ALPN、明文的 h2c 与 `Upgrade: h2c`）跑 `CURL_H2_CASES`、`GIT_H2_CASES`（默认协商与退回、一条连接上的并发流、32 MiB 上传下载与慢的接收方、`RST_STREAM`/`REFUSED_STREAM`/`GOAWAY`、trailers、gzip；git 的 clone、push、fetch，超过 `http.postBuffer` 的推送），git 的请求由它转给 `outsideServers` 里的 `git http-backend`；浏览器步骤 `tests/e2e/steps/43-curl-h2.mjs` 经 Wisp 网关跑同样的用例并记下 HTTP/2 与 HTTP/1.1 的耗时。慢的接收方一项也说明：经 Wisp 而 WebSocket 不能反压时（Node、Firefox、WebKit），HTTP/2 的流量窗口（curl 每连接 10 MiB）照样让服务器停下来等，box 里暂存的未读数据不超过窗口；HTTP/1.1 在这条路上没有这道限制。上游解析器：`tests/unit/dns.test.ts` 用假后端后面手写的上游测转发、UDP 截断、分段到达、NXDOMAIN、上游超时与连不上；`tests/integration/nodejs-dns.test.ts` 让 box 里的 node 经 box 的 DNS 服务器问测试里手写的上游（UDP 与 TCP 同一端口），与本机 Node（c-ares）直接问它的结果逐项相同。box 内 UDP：`tests/integration/nodejs-dgram.test.ts`；出站 UDP 见下文“出站 UDP”。
 
-**限制**：见上面 Wisp 的各条；没有外部 UDP、ICMP、IPv6；`SO_LINGER` 为 0 时关闭发出重置只有直连后端做得到（Wisp 只能正常关闭）；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。
+**限制**：见上面 Wisp 的各条和下文“出站 UDP”的限制；没有 ICMP、IPv6；`SO_LINGER` 为 0 时关闭发出重置只有直连后端做得到（Wisp 只能正常关闭）；`/proc/net` 不显示 eth0 和默认路由；外部主机不能主动连进 box（那是 Portal 的事）。
 
-**出站 UDP（评估，没有做）**：Wisp v1 有 UDP 流（流类型 0x02），wisp-js 的服务端也能开。要做的事：`NetBackend` 加数据报接口；内核给发往 box 外的每个（套接字，目的地）开一个 UDP 流，收到的 DATA 当作来自该目的地的数据报（未连接的套接字对很多目的地说话就要很多流，而每个 WebSocket 至多 64 个流）；直连后端用 `node:dgram`；网关要自己的 UDP 套接字类（wisp-js 自带的不经 `netpolicy.ts` 的第二道检查）。约 0.03–0.05 份。对网关策略的影响才是要紧的：开了 UDP 的网关可被用来做反射放大、向任意 DNS 服务器发包（绕过按名字的过滤）、跑 QUIC，需要单独的 UDP 端口白名单和速率限制，默认必须关。眼下 DNS 已经能经 TCP 到上游，没有别的迫切用途，所以留到以后。
+### 出站 UDP
+
+box 里的程序向 box 外收发 UDP 数据报，不改代码：BusyBox 的 `nslookup 名字 服务器`、`ntpd -q`，Python 的 `socket.SOCK_DGRAM`，Node 的 `dgram`。网关一侧默认关闭。
+
+**结构**：`NetBackend` 可选的一面 `datagram(sink)`（`backend.ts`）给 box 的每个 UDP 套接字一个端点：`send(主机, 端口, 数据)` 不阻塞、不当场失败（数据报放不下就丢，返回 false），`sink.onDatagram(主机, 端口, 数据)` 只报来自发过去的目的地的数据报，`sink.onError(主机, 端口, errno 名)` 报后来知道的失败。没有这一面的后端（自定义的、旧的）照旧 `ENETUNREACH`。内核一侧在 `udp.ts` 的 `UdpOutside`：套接字第一次发往 box 外时建端点，关闭时关掉；目的地换算与 TCP 共用 `dns.ts` 的 `backendHost`/`boxAddress`。
+- **Wisp**（`wisp.ts`）：每个（套接字，目的地）一个 UDP 流（CONNECT 的流类型 0x02），由第一个数据报打开；DATA 即一个数据报，两个方向都是；UDP 流没有 CONTINUE，也不计额度。UDP 流与 TCP 共用 WebSocket 的流数，所以一条 WebSocket 至多 32 个 UDP 流：再开就关最久不用的那个（像 NAT 回收映射，不报错），一分钟两个方向都没有数据报的流也关（`udpIdleMs`，网关那边是两分钟，客户端先关，免得往网关已关的流里发）。WebSocket 打开前每个目的地至多存 32 个数据报，WebSocket 待发的字节超过 1 MiB 时丢包。套接字关闭时 CLOSE 在它最后一个数据报 1 秒后才发（wisp-js 收到 CLOSE 就扔掉还没发出的数据报，“发完就关”的程序会丢最后一个），回收的流立即发。WebSocket 断了，在途的数据报丢失，下一个数据报重开（不报错）。
+- **直连**（`src/node/net.ts`）：每个 box 套接字一个未连接的宿主套接字（按地址族各一个），发往所有目的地，对端看到同一个源端口；只收发去过的地址和端口（NAT 的地址与端口相关过滤；两个名字指向同一地址和端口时，算最后发往的那个）；名字每个目的地查一次，查名字期间至多存 32 个；宿主的发送队列超过 256 KiB 时丢包；策略（`allowPrivate`、`allowNets`、`ports`）与 TCP 相同，10.0.2.2 仍是宿主回环。关闭时还在查名字的数据报至多再等 5 秒发出。
+
+**语义**（套接字一侧，`socket.ts`、`udp.ts`）：
+- 地址：替身地址发往它代表的名字（后端去解析：网关上按名字的策略照样有效），10.0.2.2 发往后端所在机器的回环，其他 IPv4 地址原样；回来的数据报以 box 发去的地址为源（`recvfrom` 给替身地址、10.0.2.2 或那个 IP 和端口）。名字过期的替身地址 `EHOSTUNREACH`。10.0.2.3 只有 53 端口有 DNS 服务器，别的端口没人听（已连接的套接字下一次接收得到 `ECONNREFUSED`）。
+- 未绑定的套接字发往 box 外时绑到 10.0.2.15 和临时端口；绑在任意地址的套接字 `connect()` 到 box 外后 `getsockname` 给 10.0.2.15（Linux 取路由的源地址），`connect(AF_UNSPEC)` 解除后还原为 0.0.0.0。`connect()` 只记下对端，不碰后端（不发包），所以“连一下 8.8.8.8 看本机地址”的写法照常。已连接的套接字只收对端的数据报。
+- 不出 box 的：多播与广播（只到 box 里的套接字，广播要 `SO_BROADCAST`，否则 `EACCES`）；IPv6（`ENETUNREACH`）；ICMP。
+- 错误：发送当场只报能当场知道的——超过 65507 字节 `EMSGSIZE`（同 box 内），端口 0 `EINVAL`，没有后端或后端没有 UDP `ENETUNREACH`。后端后来报的错误照 Linux 对 ICMP 错误的处理：已连接到该目的地的套接字在下一次接收（`recv`、`read`、`SO_ERROR`，poll 报 `POLLERR`）时报一次；未连接的不报。被策略拒绝（`EPERM`：网关没开 UDP、端口不在白名单、目的地被拒）另外记在套接字上（最多 256 个目的地），之后发往它的数据报当场 `EPERM`，像本机防火墙那样。Wisp 的关闭原因：0x41、0x48 → `EPERM`，0x42 与 0x03（wisp-js 对解析不了的名字也报 0x03）→ `EHOSTUNREACH`，0x44 → `ECONNREFUSED`，0x49（流太多）→ `ENOBUFS`，0x02 不报；WebSocket 连不上 → `ENETUNREACH`。端口没人听（ICMP 端口不可达）两种后端都报不了：网关和直连后端的宿主套接字收到 ICMP 只丢那一个数据报，wisp-js 也没有途径把它转成关闭原因。
+- 发送从不阻塞，也不 `EAGAIN`：后端放不下的数据报丢掉、照样返回长度（Linux 对网卡队列满的 UDP 也是这样，只有开了 `IP_RECVERR` 才报 `ENOBUFS`）。接收队列至多 256 个数据报、256 KiB（见“box 内的 UDP”），读得慢的程序丢的是新到的。乱序、丢包、重复都原样交给程序。
+
+**网关的 UDP 策略**（`gateway/server.ts`）：默认关：UDP 流一律以 0x48 拒绝，box 里看到 `EPERM`。`--allow-udp 53,123` 只放行列出的目的端口，没有“全部”的简写；QUIC（443/udp）、游戏、VoIP 只在显式列出时可用，那时还要调高限速。UDP 流不经 wisp-js 的过滤，由网关自己打开（`GatewayConnection` 继承库的 `ServerConnection`，覆盖 `create_stream`）：端口 → 与 TCP 合计的流数（`--max-streams`，0x49）→ 名字合法（0x41）→ 解析（不了 0x42）→ 解析后的地址过 `netpolicy.ts`（0x48：回环、私有、链路本地、CGNAT、保留、多播、广播、NAT64、6to4、Teredo，`--allow-private`/`--allow-net` 照 TCP 放开）→ 连接（`connect()` 过的 `dgram` 套接字：操作系统只交来自目的地的数据报，别人往这个端口发的被丢掉）。每条 WebSocket 一个限速（两个方向各一对令牌桶，桶里存一秒的量，非空就放行一个数据报，大数据报可以透支）：默认每秒 50 个数据报、32 KiB（`--udp-pps`、`--udp-bytes`），超出的数据报丢掉，第一次超出时记一行日志。UDP 流两分钟没有数据报就关（0x02）。理由：DNS 查询与回答、NTP 每个几十到几百字节，一个解析器每秒几个到十几个查询；50 个、32 KiB 足够这些用途，又让滥用的上限可算（下面）。
+
+**放大与滥用的上限**（默认值；客户端地址每个至多 16 条 WebSocket，网关至多 256 条）：
+- 网关不会成为反射器：它只向 box 指定的目的地发、源地址是它自己；它的 UDP 套接字是连接过的临时端口，别人发来的被操作系统丢掉；收到的数据报只经 WebSocket 交回 box，网关从不因收到 UDP 而发 UDP。伪造源地址的流量打不到第三方。
+- 一个页面（一个客户端地址）最多让网关向外发每秒 16 × 50 = 800 个数据报、16 × 32 KiB = 512 KiB（约 4 Mbit/s），首秒再加桶里的一秒和每条至多一个 64 KiB 的透支；整个网关每秒 12 800 个、8 MiB（约 64 Mbit/s）。页面为每个字节付出同样多的 WebSocket 流量（加 5 字节帧头），对外没有字节上的放大。
+- 带回 box 的同样至多每页面每秒 800 个、512 KiB，整个网关 8 MiB。网关自己的网卡上收到的取决于放行的协议：53 放行时，一个 60 字节的查询可以换回约 4 KB（EDNS 常见上限），每页面每秒 800 个查询约 3.2 MB/s 落到网关（被限速的部分丢在网关，不再转给页面）；这只伤网关自己，不伤第三方。NTP 的普通请求与回答一样大（48 字节）；它的 monlist（mode 7，放大数百倍）多数服务器早已关掉，也只伤网关。11211（memcached）、1900（SSDP）、19（chargen）这类放大数百上千倍的端口不要放行。
+- 扫描：每页面每秒至多 800 个数据报、同时至多 16 × 64 个流，目的地照样受地址策略约束。
+- 名字过滤：放行 53 等于让 box 自己去问任何解析器、再按地址连接；本网关没有按名字的过滤（目的地按解析后的地址查），这不削弱它的策略；在前面加了按名字过滤的部署不应放行 53。box 自己的 DNS 服务器（替身地址）不经 UDP，不受影响。
+
+**API**：不加选项：后端能做就做，做不到就 `ENETUNREACH`。浏览器 `boot({ network: { wisp } })` 照旧，UDP 能否出去由网关决定；Node 的 `'direct'` 与 `{ direct: true, … }` 直接可用，命令行 `h5box --net direct`；`WispOptions.udpIdleMs` 改 Wisp 的空闲回收；自定义后端实现 `datagram()` 即可（类型从 `src/node/index.ts` 导出）。网关：`--allow-udp`、`--udp-pps`、`--udp-bytes`（`startGateway` 的 `udpPorts`、`udpPacketsPerSec`、`udpBytesPerSec`）。
+
+**测试**：`tests/unit/wisp-udp.test.ts`（Wisp 客户端对手工报文：每目的地一个流、DATA 即数据报、WebSocket 打开前的暂存、关闭原因、流数上限与最久不用的回收、空闲回收、延迟 CLOSE、积压时丢包、WebSocket 断开）；`tests/unit/gateway-udp.test.ts`（真实网关对内存里的原始 Wisp 客户端和本机的 UDP 服务器：默认关、白名单、名字与解析后的地址检查、与 TCP 合计的流数、两个方向的限速、只收目的地、空闲关闭）；`tests/integration/outnet-udp.test.ts`（经进程内网关和直连后端跑 `outnet.c` 的 udp 各模式：边界、空数据报与 65507 字节、`EMSGSIZE`、`EINVAL`、IPv6、两端的名字、40 个目的地按名字两轮、`EPERM` 先在接收时再当场、400 个 1400 字节的乱序有丢的洪水给晚读的程序、往返与吞吐；BusyBox `nslookup` 与 `ntpd -q`、Python、Node `dgram`；真实的网关进程 `--allow-udp` 与默认拒绝；直连后端的默认策略、没有后端、网关不可达）；浏览器步骤 `tests/e2e/steps/41-udp.mjs`（另起连网关的 box：BusyBox `nslookup` 两个查询同一套接字、回答晚 100 ms，`outnet udp`，往返与吞吐，网关默认关时 `EPERM`）；对真实互联网：`tests/e2e/demo-smoke.mjs` 的 `udp()`（网关带 `--allow-udp 53,123`：`nslookup example.com 8.8.8.8`、`ntpd` 问 pool.ntp.org）。
+
+**证据与数字**（第八波，工作站 WSL，Docker 限两个核）：三种浏览器（Chromium 153、Firefox 155、WebKit 26.6）里用网关的四个步骤文件（`40-outbound`、`41-udp`、`55-frame`、`55-nodejs-tls`）全过；演示容器的网关加 `--allow-udp 53,123` 后，`demo-smoke` 的两项在三种浏览器的页面与 frame 两种模式全过：8.8.8.8 给出 example.com 的真实 A 与 AAAA 记录，`ntpd` 从 pool.ntp.org（经网关所在机器的 fake-IP 代理）拿到时间，偏移 0.1–0.3 秒。这台机器到 8.8.8.8 的 UDP 本身就丢包（不经 h5box 从容器里直接问：50 个回答丢 9 个，问 223.5.5.5 丢 0 个），`nslookup` 在 5 秒内只重发一次，偶尔两次都丢（`*** Can't find …: No answer`），所以 smoke 至多跑三遍。一次往返与每秒能往返的数据报（`outnet udpbench`：64 字节，200 次依次往返的平均；再一秒内至多 32 个在途；本机回环上的回显服务器，工作站，两遍的范围）：
+
+| 宿主 | 往返 | 数据报/秒 |
+| --- | --- | --- |
+| Chromium 153，经网关 | 0.51–0.59 ms | 6 700–7 200 |
+| Firefox 155，经网关 | 1.0–1.2 ms | 2 300–2 700 |
+| WebKit 26.6，经网关 | 0.75–0.76 ms | 4 700–4 800 |
+| Node 宿主，经进程内网关 | 0.69 ms | 11 400 |
+| Node 宿主，直连后端 | 0.48 ms | 22 000 |
+
+这些数字测的是 box 的系统调用和 WebSocket，不是网关的限速（测试时调到了不限）；默认限速下每条 WebSocket 每秒 50 个。内核 Worker 的产物多 5,019 字节（gzip 后 1,304）。
+
+**限制**：没有 ICMP，端口不可达报不出来；只有 IPv4；`IP_RECVERR`、`IP_PMTUDISC`、`IP_TOS` 照收不生效；box 外的多播、广播不做；`connect()` 不预先打开流，所以网关的拒绝最早在第一个数据报之后才知道；Wisp 一侧流数有限（32），对上百个目的地轮流说话的程序（P2P、扫描器）会不停地回收流、丢掉回收前的回答；直连后端两个名字指向同一地址和端口时，回答算给最后发往的那个名字；直连后端的宿主套接字只在 box 套接字关闭时关。
 
 ## 公网 Portal 与中继
 
@@ -1224,7 +1265,7 @@ JavaScriptCore 另有两处：
 | dns | `lookup`、`resolve*`、`Resolver` 可用（自写的客户端）；真实的 MX、TXT 等记录要给内核配上游解析器（经 TCP 走网关），A 永远是替身地址 | 剩下的是 `test-dns.js` 的个别断言；跨 box 的 `resolve4` 不给真实地址是设计如此 | 低 | 0.01 |
 | ICU | `hasIntl` 为 true，`internalBinding('icu')` 经宿主（`bindings/icu.ts`）：TextDecoder 有 WHATWG 的全部编码（含 fatal），`buffer.transcode` 支持 ascii、latin1、ucs2、utf8；`process.versions` 没有 icu | 字符宽度的东亚宽度用 lib 不带 ICU 时的区间近似，要精确得带一张 EastAsianWidth 的表 | 低 | 0.01 |
 | wasi | 可用：preview1 全部 46 个函数，Node 自带的 wasi 测试 26/26；rolldown（Vite 8）的 Wasm 绑定在多个线程里工作 | 剩下：uvwasi 的预打开套接字（Node 不开放）、`poll_oneoff` 与 uvwasi 的细微差别（见下文） | 低 | 0.01 |
-| dgram | box 内可用（单播、多播、广播、IPv6 回环，同 Linux 一台主机）；发往 box 外得到 `ENETUNREACH` | 出站 UDP 要 Wisp 的 UDP 流、`NetBackend` 的数据报接口和网关的 UDP 策略（评估见“出站网络”）；cluster 里共享 UDP 句柄要传递句柄；`--test-udp-no-try-send` 的排队发送 | 低（绑定）/ 中（网络） | 0.04 |
+| dgram | 可用：box 内同 Linux 一台主机（单播、多播、广播、IPv6 回环）；发往 box 外的 IPv4 经网络后端（直连后端；Wisp 网关开了 `--allow-udp` 时），错误照 ICMP 的规矩在已连接的套接字上报（见“出站网络”的“出站 UDP”） | cluster 里共享 UDP 句柄要传递句柄；`--test-udp-no-try-send` 的排队发送；box 外的多播、IPv6 不做 | 低 | 0.01 |
 | http2 | 没有（常量已有，模块能加载） | nghttp2 编成 Wasm（MIT），或 JS 实现 | 高：协议面大 | 0.25 |
 | HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |
 | cluster | 72%：多为传递句柄和 dgram | 内核已有 SCM_RIGHTS（见“进程之间”），绑定接上 `sendto` 的 `rights` 后做 `cluster` 的 round-robin | 低中 | 0.03 |

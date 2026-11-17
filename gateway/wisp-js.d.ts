@@ -2,9 +2,6 @@
 // package ships JavaScript without type declarations).
 
 declare module '@mercuryworkshop/wisp-js/server' {
-  import type { IncomingMessage } from 'node:http';
-  import type { Duplex } from 'node:stream';
-
   /** A destination socket as the library drives it (its own NodeTCPSocket has this shape). */
   export interface WispSocket {
     readonly hostname: string;
@@ -41,12 +38,35 @@ declare module '@mercuryworkshop/wisp-js/server' {
       wisp_version: number;
       wisp_motd: string | null;
     };
-    function routeRequest(
-      request: IncomingMessage,
-      socket: Duplex,
-      head: Buffer,
-      connOptions?: { TCPSocket?: WispSocketClass; UDPSocket?: WispSocketClass; ping_interval?: number },
-    ): void;
+    interface ConnectionOptions {
+      TCPSocket?: WispSocketClass;
+      UDPSocket?: WispSocketClass;
+      /** Seconds between WebSocket pings. */
+      ping_interval?: number;
+      wisp_version?: number;
+    }
+
+    /** One client's WebSocket (`ws` is a WebSocket of the ws package, open). */
+    class ServerConnection {
+      constructor(ws: unknown, path: string, options?: ConnectionOptions);
+      /** The open streams by id, those still connecting included. */
+      readonly streams: Record<number, ServerStream>;
+      /** Sends the first CONTINUE (after the v2 handshake). */
+      setup(): Promise<void>;
+      /** Routes packets until the WebSocket closes, then closes every stream. */
+      run(): Promise<void>;
+      /** Opens a stream for a CONNECT: resolves, checks (the options), then connects in the background. */
+      create_stream(stream_id: number, type: number, hostname: string, port: number): void;
+      /** Forgets a stream, closes its socket, and sends CLOSE with `reason` (none without one). */
+      close_stream(stream_id: number, reason?: number | null, send_packet?: boolean): Promise<void>;
+      send_close_packet(stream_id: number, reason: number): Promise<void>;
+    }
+
+    /** A stream: moves DATA between the WebSocket and its socket once setup() connected the socket. */
+    class ServerStream {
+      constructor(conn: ServerConnection, stream_id: number, stream_type: number, socket: WispSocket);
+      setup(ip: string): Promise<void>;
+    }
   }
 
   export namespace logging {
