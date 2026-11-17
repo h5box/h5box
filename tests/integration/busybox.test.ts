@@ -38,6 +38,7 @@ const CHECKS: Check[] = [
   ['cp -r', 'cp -r /root/t/sub /tmp/cp && ls /tmp/cp/deep', 'b.txt\n'],
   ['cp large file (sendfile)', 'dd if=/dev/zero of=/tmp/big bs=1k count=300 2>/dev/null && cp /tmp/big /tmp/big2 && cmp /tmp/big /tmp/big2 && wc -c < /tmp/big2', /^\s*307200\n$/],
   ['mv', 'cd /tmp && echo m > m1 && mv m1 m2 && cat m2 && test ! -e m1 && echo gone', 'm\ngone\n'],
+  ['rm -rf: a directory of 500 entries', 'mkdir -p /tmp/many/sub && cd /tmp/many && for i in $(seq 500); do echo > f$i; done && cd / && rm -rf /tmp/many && test ! -e /tmp/many && echo gone', 'gone\n'],
   ['rm -rf', 'mkdir -p /tmp/rr/a/b && rm -rf /tmp/rr && test ! -e /tmp/rr && echo ok', 'ok\n'],
   ['mkdir, rmdir', 'mkdir -p /tmp/m/n && rmdir /tmp/m/n /tmp/m && echo ok', 'ok\n'],
   ['touch, stat', 'touch /tmp/tt && stat -c "%s %F" /tmp/tt', '0 regular empty file\n'],

@@ -20,6 +20,12 @@ describe('syscall behaviour', () => {
     assert.match(r.stdout, /^via \/dev\/stdout$/m);
   });
 
+  it('directories: reading while entries are removed and added (as on Linux)', async () => {
+    const r = await t.exec(['dirscan']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(r.stdout, 'remove as returned ok\nchanges while reading ok\nseek to d_off ok\nrewind ok\ndirscan ok\n');
+  });
+
   it('processes: fork, wait, pipes, exec', async () => {
     const r = await t.exec(['procs']);
     assert.equal(r.code, 0, r.stderr + r.stdout);

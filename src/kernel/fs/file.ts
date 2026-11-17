@@ -243,11 +243,19 @@ function utf8Length(s: string): number {
   return n;
 }
 
-/** An open directory. */
+/**
+ * An open directory. Reading it walks the names the directory had when the
+ * stream was at its start (opened, or sought back to 0), so that a position
+ * stays on the same entry while the directory changes, as Linux's d_off does:
+ * every entry that is still there is returned exactly once, one removed
+ * before the stream reaches it is not returned, and one added since is not
+ * either (tmpfs behaves the same). A position is 2 + the name's index.
+ */
 export class DirFile extends File {
   declare inode: Inode;
   declare path: Path;
   private task: Task | null;
+  private names: string[] | null = null;
 
   constructor(inode: Inode, path: Path, flags: number, task: Task | null) {
     super(flags);
@@ -270,11 +278,15 @@ export class DirFile extends File {
     else throw new KError(E.INVAL);
     if (pos < 0) throw new KError(E.INVAL);
     this.pos = pos;
+    // Back at the start (rewinddir): the next read sees the directory as it is then.
+    if (pos === 0) this.names = null;
     return pos;
   }
 
   readdir(maxBytes: number): KDirent[] {
-    const entries = this.inode.readdir(this.task);
+    const current = new Map<string, Inode>();
+    for (const e of this.inode.readdir(this.task)) current.set(e.name, e.inode);
+    const names = (this.names ??= [...current.keys()]);
     const out: KDirent[] = [];
     let used = 0;
     const parent = this.path.length >= 2 ? this.path[this.path.length - 2].inode : this.inode;
@@ -284,9 +296,15 @@ export class DirFile extends File {
       if (this.pos === 0) ent = { ino: this.inode.ino, off, type: modeToDtype(this.inode.mode), name: '.' };
       else if (this.pos === 1) ent = { ino: parent.ino, off, type: modeToDtype(parent.mode), name: '..' };
       else {
-        const e = entries[this.pos - 2];
-        if (!e) break;
-        ent = { ino: e.inode.ino, off, type: modeToDtype(e.inode.mode), name: e.name };
+        if (this.pos - 2 >= names.length) break;
+        const name = names[this.pos - 2];
+        const inode = current.get(name);
+        // Removed since the stream started: skip it.
+        if (!inode) {
+          this.pos++;
+          continue;
+        }
+        ent = { ino: inode.ino, off, type: modeToDtype(inode.mode), name };
       }
       const size = direntRecordSize(utf8Length(ent.name));
       if (used + size > maxBytes) {
