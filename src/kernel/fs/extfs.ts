@@ -189,6 +189,8 @@ const encoder = new TextEncoder();
 export const RECHECK_MS = 1000;
 /** How soon after the storage says something changed the box looks (for inotify), and again while it is busy. */
 const LOOK_MS = 50;
+/** Where the time for those checks comes from (ms): a test keeps a clock of its own, so that how busy the machine is changes nothing. */
+export const checkClock = { now: (): number => performance.now() };
 
 /** A name as a storage that folds case compares it. */
 function fold(name: string): string {
@@ -330,7 +332,7 @@ export class ExtFs extends SuperBlock {
 
   /** Puts what the storage listed into a directory read for the first time. */
   private fill(dir: ExtDir, entries: ExtEntry[]): void {
-    dir.checked = performance.now();
+    dir.checked = checkClock.now();
     for (const e of entries) {
       if (!dir.parent && e.name === TRASH) {
         // Left behind by a box that went away with files open: nothing holds them any more.
@@ -511,7 +513,7 @@ export class ExtFs extends SuperBlock {
     if (dir.checked === -Infinity) throw new Restart(this.load(dir));
     // What the box is writing is the box's until it is written back.
     const file = node instanceof ExtFile && !node.handle?.busy?.() ? node : null;
-    const dirOld = dir.stale || performance.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
+    const dirOld = dir.stale || checkClock.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
     if (!dirOld && !file?.stale) return;
     // While the box changes the storage, its own idea of it stands: it is checked once the changes are made.
     if (this.changing > 0) return;
@@ -564,7 +566,7 @@ export class ExtFs extends SuperBlock {
           },
         )
         .finally(() => {
-          dir.checked = performance.now();
+          dir.checked = checkClock.now();
           dir.stale = false;
           dir.checking = null;
         });
@@ -683,7 +685,7 @@ export class ExtFs extends SuperBlock {
   // --- the rest ----------------------------------------------------------------------------
 
   statfs(): StatFs {
-    if (performance.now() - this.space.at > 2000) void this.refreshSpace();
+    if (checkClock.now() - this.space.at > 2000) void this.refreshSpace();
     const blocks = Math.floor(this.space.total / 4096);
     const free = Math.floor(this.space.free / 4096);
     return { type: FUSE_SUPER_MAGIC, bsize: 4096, blocks, bfree: free, bavail: free, files: 0, ffree: 0, namelen: 255 };
@@ -694,7 +696,7 @@ export class ExtFs extends SuperBlock {
     this.refreshing = true;
     try {
       const u = await this.driver.usage();
-      this.space = { total: u.total, free: Math.max(0, Math.min(u.free, u.total)), at: performance.now() };
+      this.space = { total: u.total, free: Math.max(0, Math.min(u.free, u.total)), at: checkClock.now() };
     } catch {
       // statfs() keeps what it had.
     } finally {
@@ -980,7 +982,7 @@ export class ExtDir extends Inode {
       return local;
     }
     const dir = new ExtDir(this.sb, this, name);
-    dir.checked = performance.now();
+    dir.checked = checkClock.now();
     const path = this.add(name, dir);
     this.sb.change(async () => {
       try {

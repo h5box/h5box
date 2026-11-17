@@ -14,7 +14,7 @@ import { after, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError, restarting } from '../../src/shared/errno.ts';
 import { handleAccess, portAccess, serveAccess } from '../../src/shared/dir-access.ts';
-import { ExtFs, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
+import { ExtFs, checkClock, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { Extents, HOLD, KEEP_REMOVED, localDirDriver } from '../../src/kernel/fs/localdir.ts';
 import { MemFs, type FsHost } from '../../src/kernel/fs/memfs.ts';
@@ -35,6 +35,19 @@ const host: FsHost = {
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const str = (b: Uint8Array): string => new TextDecoder().decode(b);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// The time the checks of the disk go by stands still unless a test moves it: a busy machine changes nothing.
+let now = 0;
+checkClock.now = () => now;
+const tick = (ms: number): void => void (now += ms);
+
+/** Waits for what comes on its own (the observer's news), failing only after a long while. */
+async function until(cond: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  for (let i = 0; !(await cond()); i++) {
+    if (i >= 1000) assert.fail(`waited 10 s for ${what}`);
+    await sleep(10);
+  }
+}
 
 const temps: string[] = [];
 const mounts: ExtFs[] = [];
@@ -250,14 +263,14 @@ describe('a directory of the user\'s disk', () => {
     assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'gone.txt', 'sub']);
     const f = await t.open('/mnt/a.txt', A.O_RDONLY);
     assert.equal(str(await f.preadAsync(10, 0)), 'one\n');
-    await sleep(20);
+    tick(20);
     fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
     fs.writeFileSync(path.join(dir, 'new.txt'), 'new\n');
     fs.rmSync(path.join(dir, 'gone.txt'));
     fs.writeFileSync(path.join(dir, 'sub/inner.txt'), 'in\n');
     // Within the interval the box's idea stands.
     assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'gone.txt', 'sub']);
-    await sleep(60);
+    tick(60);
     assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'new.txt', 'sub']);
     assert.equal((await t.stat('/mnt/a.txt')).size, 12);
     // The open file reads the new contents (its snapshot fails, and is taken again).
@@ -292,11 +305,10 @@ describe('a directory of the user\'s disk', () => {
       fs.writeFileSync(path.join(dir, 'sub/new.txt'), 'outside');
       fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
       fs.rmSync(path.join(dir, 'sub/b.txt'));
-      for (let i = 0; i < 50 && events.length < 2; i++) await sleep(20);
-      // Seen without waiting for the interval (it is a minute here).
-      t.ext.recheckMs = 60000;
+      // Seen with the clock standing still.
+      await until(() => events.length >= 2, 'inotify');
       assert.deepEqual(await t.ls('/mnt/sub'), ['c.txt', 'new.txt']);
-      assert.equal((await t.stat('/mnt/a.txt')).size, 12);
+      await until(async () => (await t.stat('/mnt/a.txt')).size === 12, 'a.txt as written outside');
       assert.deepEqual(events.sort(), ['create new.txt', 'delete b.txt']);
     } finally {
       uninstall();
@@ -309,7 +321,7 @@ describe('a directory of the user\'s disk', () => {
     t.ext.recheckMs = 50;
     const f = await t.open('/mnt/a.txt', A.O_WRONLY);
     await f.write(null, text('box'));
-    await sleep(60);
+    tick(60);
     assert.equal((await t.stat('/mnt/a.txt')).size, 3);
     await t.close(f);
     assert.equal(t.host('a.txt'), 'box');
@@ -456,7 +468,7 @@ describe('a directory of the user\'s disk', () => {
     t.ext.recheckMs = 50;
     await t.call(() => t.vfs.symlink(t.ctx, t.cred, 'a.txt', t.vfs.root, '/mnt/soon', null));
     fs.writeFileSync(path.join(dir, 'soon'), 'real now');
-    await sleep(60);
+    tick(60);
     assert.equal(await t.read('/mnt/soon'), 'real now');
     assert.deepEqual(t.errors, []);
   });

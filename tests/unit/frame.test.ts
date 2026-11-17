@@ -89,6 +89,27 @@ describe('kernel link over a port', () => {
     port2.close();
   });
 
+  it('transfers the MessagePorts of a call, and passes a file\'s bytes however large (no RangeError)', async () => {
+    const sent: { msg: CallMessage; transfer?: Transferable[] }[] = [];
+    const port = { onmessage: null, postMessage: (msg: unknown, transfer?: Transferable[]) => void sent.push({ msg: msg as CallMessage, transfer }) };
+    const link = new WorkerLink(port, null, () => {});
+    // A directory mount in a frame hands over a port in an argument's property.
+    const { port1, port2 } = new MessageChannel();
+    void link.call('mount', '/mnt/p', { type: 'directory', port: port2 }, false);
+    assert.deepEqual(sent[0].transfer, [port2]);
+    // box.writeFile() of 128 MiB and more: the bytes are not looked through (an array cannot hold that many elements).
+    const big = new Uint8Array(2 ** 27 + 1);
+    const errors: unknown[] = [];
+    void link.call('writeFile', '/tmp/big', big, 0o644).catch((err) => errors.push(err));
+    void link.call('writeFile', '/tmp/big', big.buffer, 0o644).catch((err) => errors.push(err));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(errors, []);
+    assert.deepEqual([sent[1].transfer, sent[2].transfer], [[], []]);
+    assert.equal((sent[1].msg.args[1] as Uint8Array).byteLength, 2 ** 27 + 1);
+    port1.close();
+    port2.close();
+  });
+
   it('reports a kernel that could not boot', async () => {
     const { port1, port2 } = new MessageChannel();
     const link = new WorkerLink(port1 as unknown as MessagePort, null, () => port1.close());
