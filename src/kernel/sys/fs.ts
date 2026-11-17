@@ -4,8 +4,9 @@ import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
-import { K } from '../../shared/kcalls.ts';
+import { K, type KFlock } from '../../shared/kcalls.ts';
 import { takeStorageWork } from '../fs/extfs.ts';
+import { flock, recordLocks } from '../fs/locks.ts';
 import type { File } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
@@ -283,10 +284,53 @@ export function installFsSyscalls(k: Kernel): void {
     return newfd;
   };
 
-  h[K.fcntl] = (task, fd: number, cmd: number, arg: number) => {
+  /** fcntl's record locks (fs/locks.ts), with Linux's checks and errors (fs/locks.c). */
+  const recordLock = (task: Task, file: File, cmd: number, lk: KFlock): KValue | Promise<KValue> => {
+    const ofd = cmd === A.F_OFD_GETLK || cmd === A.F_OFD_SETLK || cmd === A.F_OFD_SETLKW;
+    const get = cmd === A.F_GETLK || cmd === A.F_OFD_GETLK;
+    const inode = file.inode;
+    if (typeof lk !== 'object' || lk === null) throw new KError(E.FAULT);
+    const type = lk.type;
+    if (type !== A.F_RDLCK && type !== A.F_WRLCK && (type !== A.F_UNLCK || get)) throw new KError(E.INVAL);
+    if (ofd && lk.pid) throw new KError(E.INVAL);
+    if (!inode) return get ? { type: A.F_UNLCK } : 0;
+    const whence = lk.whence ?? A.SEEK_SET;
+    const base = whence === A.SEEK_SET ? 0 : whence === A.SEEK_CUR ? file.pos : whence === A.SEEK_END ? inode.size : NaN;
+    if (Number.isNaN(base)) throw new KError(E.INVAL);
+    const len = lk.len ?? 0;
+    let start = base + (lk.start ?? 0);
+    let end = len > 0 ? start + len - 1 : Infinity;
+    if (len < 0) {
+      end = start - 1;
+      start += len;
+    }
+    if (start < 0) throw new KError(E.INVAL);
+    const owner = ofd ? file : lk.thread ? task : task.proc.fds;
+    if (get) {
+      const c = recordLocks.conflicting(inode, owner, type, start, end);
+      return c ? { type: c.type, start: c.start, len: c.end === Infinity ? 0 : c.end - c.start + 1, pid: c.pid } : { type: A.F_UNLCK };
+    }
+    if ((type === A.F_RDLCK && !file.readable) || (type === A.F_WRLCK && !file.writable)) throw new KError(E.BADF);
+    const pid = ofd ? -1 : task.proc.pid;
+    if (cmd === A.F_SETLKW || cmd === A.F_OFD_SETLKW) return recordLocks.wait(task, inode, owner, type, start, end, pid, !ofd).then(() => 0);
+    if (!recordLocks.set(inode, owner, type, start, end, pid)) throw new KError(E.AGAIN);
+    return 0;
+  };
+
+  h[K.fcntl] = (task, fd: number, cmd: number, arg: number | KFlock) => {
     const fds = task.proc.fds;
     const entry = fds.entry(fd);
     const file = entry.file;
+    switch (cmd) {
+      case A.F_GETLK:
+      case A.F_SETLK:
+      case A.F_SETLKW:
+      case A.F_OFD_GETLK:
+      case A.F_OFD_SETLK:
+      case A.F_OFD_SETLKW:
+        return recordLock(task, file, cmd, arg as KFlock);
+    }
+    arg = arg as number;
     switch (cmd) {
       case A.F_DUPFD:
         if (arg < 0 || arg >= fds.limit) throw new KError(E.INVAL);
@@ -303,11 +347,6 @@ export function installFsSyscalls(k: Kernel): void {
         return (file.flags & ~CREATION_FLAGS) | A.O_LARGEFILE;
       case A.F_SETFL:
         file.flags = (file.flags & ~SETTABLE_FLAGS) | (arg & SETTABLE_FLAGS);
-        return 0;
-      case A.F_GETLK:
-      case A.F_SETLK:
-      case A.F_SETLKW:
-        // Advisory record locks always succeed: there is one lock domain.
         return 0;
       case A.F_GETOWN:
       case A.F_SETOWN:
@@ -420,8 +459,8 @@ export function installFsSyscalls(k: Kernel): void {
 
   h[K.fstatfs] = (task, fd: number) => statfsFile(vfs, task.proc.fds.get(fd));
 
-  h[K.flock] = (task, fd: number, _op: number) => {
-    task.proc.fds.get(fd);
-    return 0;
+  h[K.flock] = (task, fd: number, op: number) => {
+    const file = task.proc.fds.get(fd);
+    return file.inode ? flock(task, file.inode, file, op) : 0;
   };
 }

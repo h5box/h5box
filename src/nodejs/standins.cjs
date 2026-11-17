@@ -194,9 +194,9 @@ const FILES = {
     override: (version) => `"devDependencies": { "sass": "${version}" }`,
   },
   // better-sqlite3 13 ships prebuilt addons for six platforms and no install script: when a Database is opened, its
-  // getBinding finds none for a box and requires a .node file that is not there. The stand-in for it is to be a
-  // binding with better-sqlite3's addon interface over node:sqlite, once the runtime has node:sqlite (betterSqlite3);
-  // until then the error says why and what works now. A nativeBinding the program passes is used as it is.
+  // getBinding finds none for a box and requires a .node file that is not there. The stand-in is a binding with
+  // better-sqlite3's addon interface over node:sqlite (betterSqlite3), which better-sqlite3's own JavaScript uses
+  // as it is. A nativeBinding the program passes is used as it is.
   'better-sqlite3/lib/binding.js': {
     for: 'better-sqlite3',
     wrap: (exports) => ({
@@ -223,19 +223,696 @@ const FILES = {
 };
 
 /**
- * better-sqlite3's addon (its Database, Statement and Backup classes, initialize()) in a box, which failed to load
- * with `error`. Where the box's Node.js has node:sqlite, a binding over its DatabaseSync goes here (see
- * docs/node-addons.md, SQLite); without, this throws why, with what to use now.
+ * better-sqlite3's addon (initialize(), Database, Statement and Backup) in a box, where its own failed to load with
+ * `error`: one over node:sqlite's DatabaseSync, which better-sqlite3's JavaScript (lib/database.js, lib/methods) uses
+ * as it would the native one. Without node:sqlite (a runtime built without its native library) this throws why,
+ * with what to use. What is and is not covered: docs/node-sqlite.md.
  */
+let betterSqlite3Binding = null;
 function betterSqlite3(error) {
-  const err = new Error(`h5box: better-sqlite3 has no build for a box (linux-wasm32): its addon is machine code for a real CPU. ${advice('better-sqlite3')}`);
-  throw Object.assign(err, { code: 'H5BOX_NO_WASM_BUILD', cause: error });
+  if (betterSqlite3Binding) return betterSqlite3Binding;
+  let sqlite;
+  try {
+    sqlite = require('node:sqlite');
+  } catch {
+    const err = new Error('h5box: better-sqlite3 runs over node:sqlite in a box (its addon is machine code for a real CPU), ' +
+      'and this Node.js runtime was built without node:sqlite (its native library). Use node-sqlite3-wasm (SQLite in ' +
+      'WebAssembly, the database in a file) or sql.js (in memory).');
+    throw Object.assign(err, { code: 'H5BOX_NO_WASM_BUILD', cause: error });
+  }
+  return (betterSqlite3Binding = betterSqlite3Addon(sqlite.DatabaseSync));
+}
+
+// SQLite's result codes as better-sqlite3 names them (src/util/constants.cpp), by number.
+const SQLITE_CODES = new Map(
+  ('0:OK,1:ERROR,2:INTERNAL,3:PERM,4:ABORT,5:BUSY,6:LOCKED,7:NOMEM,8:READONLY,9:INTERRUPT,10:IOERR,11:CORRUPT,' +
+    '12:NOTFOUND,13:FULL,14:CANTOPEN,15:PROTOCOL,16:EMPTY,17:SCHEMA,18:TOOBIG,19:CONSTRAINT,20:MISMATCH,21:MISUSE,' +
+    '22:NOLFS,23:AUTH,24:FORMAT,25:RANGE,26:NOTADB,27:NOTICE,28:WARNING,100:ROW,101:DONE,256:OK_LOAD_PERMANENTLY,' +
+    '257:ERROR_MISSING_COLLSEQ,261:BUSY_RECOVERY,262:LOCKED_SHAREDCACHE,264:READONLY_RECOVERY,266:IOERR_READ,' +
+    '267:CORRUPT_VTAB,270:CANTOPEN_NOTEMPDIR,275:CONSTRAINT_CHECK,279:AUTH_USER,283:NOTICE_RECOVER_WAL,' +
+    '284:WARNING_AUTOINDEX,512:OK_SYMLINK,513:ERROR_RETRY,516:ABORT_ROLLBACK,517:BUSY_SNAPSHOT,518:LOCKED_VTAB,' +
+    '520:READONLY_CANTLOCK,522:IOERR_SHORT_READ,523:CORRUPT_SEQUENCE,526:CANTOPEN_ISDIR,531:CONSTRAINT_COMMITHOOK,' +
+    '539:NOTICE_RECOVER_ROLLBACK,769:ERROR_SNAPSHOT,776:READONLY_ROLLBACK,778:IOERR_WRITE,779:CORRUPT_INDEX,' +
+    '782:CANTOPEN_FULLPATH,787:CONSTRAINT_FOREIGNKEY,795:NOTICE_RBU,1032:READONLY_DBMOVED,1034:IOERR_FSYNC,' +
+    '1038:CANTOPEN_CONVPATH,1043:CONSTRAINT_FUNCTION,1288:READONLY_CANTINIT,1290:IOERR_DIR_FSYNC,' +
+    '1294:CANTOPEN_DIRTYWAL,1299:CONSTRAINT_NOTNULL,1544:READONLY_DIRECTORY,1546:IOERR_TRUNCATE,1550:CANTOPEN_SYMLINK,' +
+    '1555:CONSTRAINT_PRIMARYKEY,1802:IOERR_FSTAT,1811:CONSTRAINT_TRIGGER,2058:IOERR_UNLOCK,2067:CONSTRAINT_UNIQUE,' +
+    '2314:IOERR_RDLOCK,2323:CONSTRAINT_VTAB,2570:IOERR_DELETE,2579:CONSTRAINT_ROWID,2826:IOERR_BLOCKED,' +
+    '2835:CONSTRAINT_PINNED,3082:IOERR_NOMEM,3091:CONSTRAINT_DATATYPE,3338:IOERR_ACCESS,3594:IOERR_CHECKRESERVEDLOCK,' +
+    '3850:IOERR_LOCK,4106:IOERR_CLOSE,4362:IOERR_DIR_CLOSE,4618:IOERR_SHMOPEN,4874:IOERR_SHMSIZE,5130:IOERR_SHMLOCK,' +
+    '5386:IOERR_SHMMAP,5642:IOERR_SEEK,5898:IOERR_DELETE_NOENT,6154:IOERR_MMAP,6410:IOERR_GETTEMPPATH,' +
+    '6666:IOERR_CONVPATH,6922:IOERR_VNODE,7178:IOERR_AUTH,7434:IOERR_BEGIN_ATOMIC,7690:IOERR_COMMIT_ATOMIC,' +
+    '7946:IOERR_ROLLBACK_ATOMIC,8202:IOERR_DATA,8458:IOERR_CORRUPTFS,8714:IOERR_IN_PAGE')
+    .split(',')
+    .map((e) => [Number(e.slice(0, e.indexOf(':'))), `SQLITE_${e.slice(e.indexOf(':') + 1)}`]),
+);
+
+function betterSqlite3Addon(DatabaseSync) {
+  // What node:sqlite does not expose (its binding's internals for this stand-in): parameter names, readonly, total changes.
+  const INTERNALS = Symbol.for('h5box.sqlite.internals');
+  const NOT_OPEN = 'The database connection is not open';
+  const BUSY = 'This database connection is busy executing a query';
+  const LOCKED = 'This statement is busy executing a query';
+  const FLAT = 0;
+  const PLUCK = 1;
+  const EXPAND = 2;
+  const RAW = 3;
+  let SqliteError = Error;
+  let recordFactory = (value) => ({ value, done: false });
+  /** Set while db.prepare() or db.backup() makes an object: their constructors refuse to run otherwise. */
+  let privileged = false;
+
+  /** node:sqlite's error for a failure of SQLite, as better-sqlite3's SqliteError; any other error as it is. */
+  const converted = (e) => {
+    if (!e || e.code !== 'ERR_SQLITE_ERROR') return e;
+    const n = e.errcode;
+    return new SqliteError(e.message, n === undefined ? 'SQLITE_ERROR' : SQLITE_CODES.get(n) ?? `UNKNOWN_SQLITE_ERROR_${n}`);
+  };
+  const sqlite = (fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      throw converted(e);
+    }
+  };
+  const want = (ok, what) => {
+    if (!ok) throw new TypeError(`Expected ${what}`);
+  };
+  /** A value from node:sqlite (BigInts and Uint8Arrays), as better-sqlite3 gives it. */
+  const value = (v, safe) =>
+    typeof v === 'bigint' ? (safe ? v : Number(v)) : v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : v;
+  /** What a user function may return (Data::ResultValueFromJS). */
+  const result = (name, v, prefix = 'User-defined function %s() returned') => {
+    if (v === undefined || v === null || typeof v === 'number' || typeof v === 'string' || ArrayBuffer.isView(v)) return v;
+    if (typeof v === 'bigint' && v >= -(2n ** 63n) && v < 2n ** 63n) return v;
+    const what = prefix.replace('%s', name);
+    if (typeof v === 'bigint') throw new RangeError(`${what} a bigint that was too big`);
+    throw new TypeError(`${what} an invalid value`);
+  };
+  /** A value better-sqlite3 binds (Data::BindValueFromJS). */
+  const bindable = (v) => {
+    if (v === undefined || v === null || typeof v === 'number' || typeof v === 'string' || ArrayBuffer.isView(v)) return v;
+    if (typeof v === 'bigint') {
+      if (v >= -(2n ** 63n) && v < 2n ** 63n) return v;
+      throw new RangeError('The bound string, buffer, or bigint is too big');
+    }
+    throw new TypeError('SQLite3 can only bind numbers, strings, bigints, buffers, and null');
+  };
+  const isPlainObject = (o) => {
+    const proto = Object.getPrototypeOf(o);
+    return proto === null || Object.getPrototypeOf(proto) === null;
+  };
+  /** A function with `length` (node:sqlite counts a function's arguments by it). */
+  const withLength = (fn, length) => Object.defineProperty(fn, 'length', { value: Math.max(0, length) });
+  /** The text after the first statement may only be white space, semicolons and comments (Statement::JS_new). */
+  const onlyComments = (tail) => /^(?:[\s;]|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|--[^\n]*(?:\n|$))*$/.test(tail);
+
+  class Database {
+    #db;
+    #safe = false;
+    #unsafe = false;
+    #busy = false;
+    #iterators = 0;
+    #open = true;
+    #timeout;
+    #configured = false;
+    /** The verbose option: called with each statement's SQL (expanded) before it runs. */
+    logger = null;
+    /** Counts statements run, so that an aggregate knows its current run failed (Database#aggregate). */
+    epoch = 0;
+    constructor(filename, filenameGiven, anonymous, readonly, mustExist, timeout, logger, buffer, fd) {
+      want(typeof filename === 'string', 'first argument to be a string');
+      want(typeof filenameGiven === 'string', 'second argument to be a string');
+      want(typeof anonymous === 'boolean', 'third argument to be a boolean');
+      want(typeof readonly === 'boolean', 'fourth argument to be a boolean');
+      want(typeof mustExist === 'boolean', 'fifth argument to be a boolean');
+      want(Number.isInteger(timeout) && timeout === (timeout | 0), 'sixth argument to be a 32-bit signed integer');
+      if (typeof fd === 'number') {
+        throw new TypeError('h5box: opening a database from a file descriptor is not supported in a box (better-sqlite3 over node:sqlite)');
+      }
+      if (mustExist && !anonymous && !filename.startsWith('file:') && !fs.existsSync(filename)) {
+        throw new SqliteError('unable to open database file', 'SQLITE_CANTOPEN');
+      }
+      const deserialize = Buffer.isBuffer(buffer);
+      // better-sqlite3's build: foreign keys on, no double-quoted strings, the defensive flag (and a 16 MB page cache:
+      // configure()).
+      this.#timeout = timeout;
+      this.#db = sqlite(
+        () =>
+          new DatabaseSync(deserialize ? ':memory:' : filename, {
+            readOnly: readonly && !deserialize,
+            timeout,
+            readBigInts: true,
+            enableForeignKeyConstraints: true,
+          }),
+      );
+      if (deserialize && buffer.length > 0) sqlite(() => this.#db.deserialize(buffer));
+      if (deserialize && readonly) sqlite(() => this.#db.exec('PRAGMA query_only=1'));
+      if (typeof logger === 'function') this.logger = logger;
+      Object.defineProperty(this, 'memory', { value: anonymous, enumerable: true });
+      Object.defineProperty(this, 'readonly', { value: readonly, enumerable: true });
+      Object.defineProperty(this, 'name', { value: filenameGiven, enumerable: true });
+    }
+    get open() {
+      return this.#open;
+    }
+    get inTransaction() {
+      return this.#open && this.#db.isTransaction;
+    }
+    /** The checks of better-sqlite3's macros (REQUIRE_DATABASE_OPEN, _NOT_BUSY, _NO_ITERATORS). */
+    check({ open = true, busy = true, iterators = false } = {}) {
+      if (open && !this.#open) throw new TypeError(NOT_OPEN);
+      if (busy && this.#busy) throw new TypeError(BUSY);
+      if (iterators && this.#iterators && !(iterators === 'unless unsafe' && this.#unsafe)) throw new TypeError(BUSY);
+    }
+    /** Runs `fn` as better-sqlite3 runs a query: the connection busy, node:sqlite's errors as SqliteError. */
+    run(fn) {
+      this.epoch++;
+      this.#busy = true;
+      try {
+        return sqlite(fn);
+      } finally {
+        this.#busy = false;
+      }
+    }
+    /**
+     * better-sqlite3's page cache (SQLITE_DEFAULT_CACHE_SIZE=-16000), set before the first statement. The pragma
+     * reads the schema, so it runs without waiting for a lock and is tried again while the database is locked.
+     */
+    configure() {
+      if (this.#configured) return;
+      const db = this.#db;
+      try {
+        db.exec('PRAGMA busy_timeout=0');
+        db.exec('PRAGMA cache_size=-16000');
+        this.#configured = true;
+      } catch {
+        // Locked: next time.
+      } finally {
+        db.exec(`PRAGMA busy_timeout=${this.#timeout}`);
+      }
+    }
+    iterators(n) {
+      this.#iterators += n;
+      return this.#iterators;
+    }
+    get node() {
+      return this.#db;
+    }
+    get safeIntegers() {
+      return this.#safe;
+    }
+    prepare(source, database, pragmaMode, explainMode) {
+      want(typeof source === 'string', 'first argument to be a string');
+      want(typeof database === 'object' && database !== null, 'second argument to be an object');
+      want(typeof pragmaMode === 'boolean', 'third argument to be a boolean');
+      want(typeof explainMode === 'boolean', 'fourth argument to be a boolean');
+      privileged = true;
+      try {
+        return new Statement(this, source, database, pragmaMode, explainMode);
+      } finally {
+        privileged = false;
+      }
+    }
+    exec(source) {
+      want(typeof source === 'string', 'first argument to be a string');
+      this.check({ iterators: 'unless unsafe' });
+      this.configure();
+      if (!this.logger) return void this.run(() => this.#db.exec(source));
+      // Logged, statement by statement, each before it runs (Database::JS_exec).
+      for (let rest = source; !onlyComments(rest); ) {
+        const stmt = sqlite(() => this.#db.prepare(rest));
+        rest = rest.slice(stmt.sourceSQL.length);
+        this.logger.call(undefined, stmt.expandedSQL);
+        this.run(() => stmt.all());
+        stmt.close();
+      }
+    }
+    backup(database, attachedName, destFile, unlink) {
+      want(typeof database === 'object' && database !== null, 'first argument to be an object');
+      want(typeof attachedName === 'string', 'second argument to be a string');
+      want(typeof destFile === 'string', 'third argument to be a string');
+      want(typeof unlink === 'boolean', 'fourth argument to be a boolean');
+      privileged = true;
+      try {
+        return new Backup(this, attachedName, destFile, unlink);
+      } finally {
+        privileged = false;
+      }
+    }
+    serialize(attachedName) {
+      want(typeof attachedName === 'string', 'first argument to be a string');
+      this.check({ iterators: true });
+      const bytes = sqlite(() => this.#db.serialize(attachedName));
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    function(fn, name, argc, safeInts, deterministic, directOnly) {
+      want(typeof fn === 'function', 'first argument to be a function');
+      want(typeof name === 'string', 'second argument to be a string');
+      this.check({ iterators: true });
+      const safe = safeInts < 2 ? Boolean(safeInts) : this.#safe;
+      const call = withLength(function (...args) {
+        for (let i = 0; i < args.length; i++) args[i] = value(args[i], safe);
+        return result(name, fn.apply(undefined, args));
+      }, argc);
+      sqlite(() => this.#db.function(name, { useBigIntArguments: true, varargs: argc < 0, deterministic, directOnly }, call));
+    }
+    aggregate(start, step, inverse, resultFn, name, argc, safeInts, deterministic, directOnly) {
+      want(typeof step === 'function', 'second argument to be a function');
+      want(typeof name === 'string', 'fifth argument to be a string');
+      this.check({ iterators: true });
+      const safe = safeInts < 2 ? Boolean(safeInts) : this.#safe;
+      // Once start, step or inverse threw, better-sqlite3 calls nothing more of the aggregate in that run
+      // (CustomAggregate::PropagateJSError drops the accumulator).
+      let failed = -1;
+      const guard = (f) =>
+        function (...args) {
+          if (failed === db.epoch) return null;
+          try {
+            return f.apply(undefined, args);
+          } catch (e) {
+            failed = db.epoch;
+            throw e;
+          }
+        };
+      const db = this;
+      // A step that returns undefined keeps the accumulator (CustomAggregate::xStepBase).
+      const stepping = (f) =>
+        withLength(
+          guard((acc, ...args) => {
+            for (let i = 0; i < args.length; i++) args[i] = value(args[i], safe);
+            const r = f.call(undefined, acc, ...args);
+            return r === undefined ? acc : r;
+          }),
+          argc + 1,
+        );
+      const options = {
+        // node:sqlite takes no undefined start: a function gives it.
+        start: typeof start === 'function' ? guard(start) : start === undefined ? () => undefined : start,
+        step: stepping(step),
+        result: guard((acc) => result(name, typeof resultFn === 'function' ? resultFn.call(undefined, acc) : acc)),
+        useBigIntArguments: true,
+        varargs: argc < 0,
+        directOnly,
+      };
+      if (typeof inverse === 'function') options.inverse = stepping(inverse);
+      sqlite(() => this.#db.aggregate(name, options));
+    }
+    table(factory, name, eponymous) {
+      want(typeof factory === 'function', 'first argument to be a function');
+      want(typeof name === 'string', 'second argument to be a string');
+      this.check({ iterators: true });
+      if (!eponymous) {
+        throw new TypeError(
+          `h5box: virtual table module "${name}" takes arguments (CREATE VIRTUAL TABLE ... USING ${name}(...)), which ` +
+            'better-sqlite3 over node:sqlite does not support in a box; a table definition object (an eponymous module) works',
+        );
+      }
+      // lib/methods/table.js: [its CREATE TABLE (hidden parameters, then columns, quoted), a generator of
+      // [...parameters, ...columns], parameters, safeIntegers, directOnly].
+      const [sql, rows, parameters, safeInts, directOnly] = factory();
+      const safe = safeInts < 2 ? Boolean(safeInts) : this.#safe;
+      const columns = [...sql.matchAll(/"((?:[^"]|"")*)"( HIDDEN)?/g)].map((m) => ({
+        name: m[1].replaceAll('""', '"'),
+        type: 'ANY',
+        hidden: Boolean(m[2]),
+      }));
+      const n = parameters.length;
+      sqlite(() =>
+        this.#db.createModule(name, {
+          columns,
+          directOnly,
+          useBigIntArguments: true,
+          *rows(...args) {
+            for (const row of rows(...args.map((a) => value(a, safe)))) {
+              const values = row.slice(n);
+              for (const v of values) result(name, v, 'Virtual table module "%s" yielded');
+              yield values;
+            }
+          },
+        }),
+      );
+    }
+    loadExtension(filename) {
+      want(typeof filename === 'string', 'first argument to be a string');
+      this.check({ iterators: true });
+      throw new SqliteError('h5box: SQLite extensions are machine code, which a box cannot load', 'SQLITE_ERROR');
+    }
+    close() {
+      if (!this.#open) return;
+      this.check({ iterators: true });
+      this.#open = false;
+      this.#db.close();
+    }
+    defaultSafeIntegers(toggle) {
+      if (arguments.length === 0) this.#safe = true;
+      else {
+        want(typeof toggle === 'boolean', 'first argument to be a boolean');
+        this.#safe = toggle;
+      }
+    }
+    unsafeMode(toggle) {
+      this.check({ busy: false });
+      if (arguments.length === 0) this.#unsafe = true;
+      else {
+        want(typeof toggle === 'boolean', 'first argument to be a boolean');
+        this.#unsafe = toggle;
+      }
+      sqlite(() => this.#db.enableDefensive(!this.#unsafe));
+    }
+  }
+
+  class Statement {
+    #db;
+    #stmt;
+    #mode = FLAT;
+    #arrays = false;
+    #safe;
+    #bound;
+    #boundArgs = [];
+    #locked = false;
+    #named = [];
+    #anonymous = 0;
+    constructor(db, source, database, pragmaMode, explainMode) {
+      if (!privileged) throw new TypeError('Statements can only be constructed by the db.prepare() method');
+      db.check();
+      if (pragmaMode) db.check({ iterators: 'unless unsafe' });
+      db.configure();
+      let stmt;
+      try {
+        stmt = db.node.prepare(source, { persistent: !(pragmaMode || explainMode) });
+      } catch (e) {
+        if (e.code === 'ERR_INVALID_ARG_VALUE') throw new RangeError('The supplied SQL string contains no statements');
+        throw converted(e);
+      }
+      if (!onlyComments(source.slice(stmt.sourceSQL.length))) {
+        stmt.close();
+        throw new RangeError('The supplied SQL string contains more than one statement');
+      }
+      const { readonly, parameters } = stmt[INTERNALS]();
+      for (const p of parameters) {
+        if (p === null) this.#anonymous++;
+        else this.#named.push([p.slice(1), p]);
+      }
+      this.#db = db;
+      this.#stmt = stmt;
+      this.#safe = db.safeIntegers;
+      this.#bound = explainMode;
+      for (const [key, v] of [
+        ['reader', stmt.columns().length >= 1 || pragmaMode],
+        ['readonly', readonly],
+        ['source', source],
+        ['database', database],
+      ]) {
+        Object.defineProperty(this, key, { value: v, enumerable: true });
+      }
+    }
+    get busy() {
+      return this.#locked;
+    }
+    /** Binder::Bind: the arguments as node:sqlite's (an object of named parameters by full name, then the anonymous ones). */
+    #bind(args) {
+      let count = 0;
+      let named = null;
+      const anonymous = [];
+      const add = (v) => {
+        anonymous.push(bindable(v));
+        if (anonymous.length > this.#anonymous) throw new RangeError('Too many parameter values were provided');
+        count++;
+      };
+      for (const arg of args) {
+        if (Array.isArray(arg)) {
+          for (let i = 0; i < arg.length; i++) add(arg[i]);
+        } else if (typeof arg === 'object' && arg !== null && !Buffer.isBuffer(arg) && isPlainObject(arg)) {
+          if (named) throw new TypeError('You cannot specify named parameters in two different objects');
+          named = {};
+          for (const [bare, full] of this.#named) {
+            if (!Object.prototype.hasOwnProperty.call(arg, bare)) throw new RangeError(`Missing named parameter "${bare}"`);
+            named[full] = bindable(arg[bare]);
+            count++;
+          }
+        } else if (typeof arg === 'object' && arg !== null && !Buffer.isBuffer(arg) && this.#named.length) {
+          throw new TypeError('Named parameters can only be passed within plain objects');
+        } else add(arg);
+      }
+      const total = this.#anonymous + this.#named.length;
+      if (count < total) {
+        if (!named && this.#named.length) throw new TypeError('Missing named parameters');
+        throw new RangeError('Too few parameter values were provided');
+      }
+      if (count > total) throw new RangeError('Too many parameter values were provided');
+      return named ? [named, ...anonymous] : anonymous;
+    }
+    /** STATEMENT_START: the checks, then the parameters to run with. */
+    #start(args, { data = true, mutates = false } = {}) {
+      if (data && !this.reader) throw new TypeError('This statement does not return data. Use run() instead');
+      this.#db.check();
+      if (this.#locked) throw new TypeError(LOCKED);
+      if (mutates) this.#db.check({ iterators: 'unless unsafe' });
+      if (this.#bound) {
+        if (args.length > 0) throw new TypeError('This statement already has bound parameters');
+        return this.#boundArgs;
+      }
+      return this.#bind(args);
+    }
+    /** The verbose option: the statement's SQL with its parameters, before it runs (bound: `iterate` binds). */
+    #log(params) {
+      const logger = this.#db.logger;
+      if (!logger) return;
+      if (params) sqlite(() => this.#stmt.iterate(...params).return());
+      logger.call(undefined, this.#stmt.expandedSQL);
+    }
+    #arraysFor(mode) {
+      const arrays = mode !== FLAT;
+      if (arrays !== this.#arrays) this.#stmt.setReturnArrays((this.#arrays = arrays));
+    }
+    /** A row from node:sqlite (an object without prototype, or an array), as Data::GetRowJS makes it. */
+    #row(r, mode, safe, tables) {
+      if (mode === FLAT) {
+        const row = {};
+        for (const k in r) row[k] = value(r[k], safe);
+        return row;
+      }
+      if (mode === PLUCK) return value(r[0], safe);
+      if (mode === RAW) return r.map((v) => value(v, safe));
+      const row = {};
+      for (let i = 0; i < r.length; i++) {
+        const [table, name] = tables[i];
+        (row[table] ??= {})[name] = value(r[i], safe);
+      }
+      return row;
+    }
+    #tables(mode) {
+      return mode === EXPAND ? this.#stmt.columns().map((c) => [c.table ?? '$', c.name]) : null;
+    }
+    run(...args) {
+      const params = this.#start(args, { data: false, mutates: true });
+      const db = this.#db;
+      this.#log(params);
+      return db.run(() => {
+        const before = db.node[INTERNALS]('totalChanges');
+        const r = this.#stmt.run(...params);
+        const changes = db.node[INTERNALS]('totalChanges') === before ? 0 : Number(r.changes);
+        return { changes, lastInsertRowid: this.#safe ? r.lastInsertRowid : Number(r.lastInsertRowid) };
+      });
+    }
+    get(...args) {
+      const params = this.#start(args);
+      const mode = this.#mode;
+      const safe = this.#safe;
+      this.#arraysFor(mode);
+      this.#log(params);
+      return this.#db.run(() => {
+        const r = this.#stmt.get(...params);
+        return r === undefined ? undefined : this.#row(r, mode, safe, this.#tables(mode));
+      });
+    }
+    all(...args) {
+      const params = this.#start(args);
+      const mode = this.#mode;
+      const safe = this.#safe;
+      this.#arraysFor(mode);
+      this.#log(params);
+      return this.#db.run(() => {
+        const rows = this.#stmt.all(...params);
+        const tables = this.#tables(mode);
+        for (let i = 0; i < rows.length; i++) rows[i] = this.#row(rows[i], mode, safe, tables);
+        return rows;
+      });
+    }
+    iterate(...args) {
+      const params = this.#start(args);
+      const db = this.#db;
+      if (db.iterators(0) === 0xffff) throw new RangeError('Too many active database iterators');
+      const mode = this.#mode;
+      const safe = this.#safe;
+      this.#arraysFor(mode);
+      const it = db.run(() => this.#stmt.iterate(...params));
+      const tables = this.#tables(mode);
+      this.#locked = true;
+      db.iterators(1);
+      let alive = true;
+      // An iterator logs its statement when it first runs it (StatementIterator::Next).
+      let logged = false;
+      const end = () => {
+        alive = false;
+        this.#locked = false;
+        db.iterators(-1);
+      };
+      const statement = this;
+      return Object.defineProperty(
+        {
+          next() {
+            db.check({ open: false });
+            if (!alive) return { value: undefined, done: true };
+            if (!logged) {
+              logged = true;
+              try {
+                statement.#log(null);
+              } catch (e) {
+                it.return();
+                end();
+                throw e;
+              }
+            }
+            let r;
+            try {
+              r = db.run(() => it.next());
+            } catch (e) {
+              end();
+              throw e;
+            }
+            if (r.done) {
+              end();
+              return { value: undefined, done: true };
+            }
+            return recordFactory(statement.#row(r.value, mode, safe, tables));
+          },
+          return() {
+            if (alive) {
+              db.check({ open: false });
+              it.return();
+              end();
+            }
+            return { value: undefined, done: true };
+          },
+          [Symbol.iterator]() {
+            return this;
+          },
+        },
+        'statement',
+        { value: this, enumerable: true },
+      );
+    }
+    bind(...args) {
+      if (this.#bound) throw new TypeError('The bind() method can only be invoked once per statement object');
+      this.#db.check();
+      if (this.#locked) throw new TypeError(LOCKED);
+      // Bound now, as better-sqlite3 binds (copies of buffers); bound in SQLite too, for toString().
+      this.#boundArgs = this.#bind(args).map((v) => (ArrayBuffer.isView(v) ? Buffer.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) : v));
+      for (const v of this.#boundArgs) {
+        if (v && typeof v === 'object' && !ArrayBuffer.isView(v)) {
+          for (const k of Object.keys(v)) if (ArrayBuffer.isView(v[k])) v[k] = Buffer.from(new Uint8Array(v[k].buffer, v[k].byteOffset, v[k].byteLength));
+        }
+      }
+      sqlite(() => this.#stmt.iterate(...this.#boundArgs).return());
+      this.#bound = true;
+      return this;
+    }
+    #toggle(name, mode, args) {
+      if (!this.reader) throw new TypeError(`The ${name}() method is only for statements that return data`);
+      this.#db.check({ open: false });
+      if (this.#locked) throw new TypeError(LOCKED);
+      let use = true;
+      if (args.length !== 0) {
+        want(typeof args[0] === 'boolean', 'first argument to be a boolean');
+        use = args[0];
+      }
+      this.#mode = use ? mode : this.#mode === mode ? FLAT : this.#mode;
+      return this;
+    }
+    pluck(...args) {
+      return this.#toggle('pluck', PLUCK, args);
+    }
+    expand(...args) {
+      return this.#toggle('expand', EXPAND, args);
+    }
+    raw(...args) {
+      return this.#toggle('raw', RAW, args);
+    }
+    safeIntegers(toggle) {
+      this.#db.check({ open: false });
+      if (this.#locked) throw new TypeError(LOCKED);
+      if (arguments.length === 0) this.#safe = true;
+      else {
+        want(typeof toggle === 'boolean', 'first argument to be a boolean');
+        this.#safe = toggle;
+      }
+      return this;
+    }
+    columns() {
+      if (!this.reader) throw new TypeError('The columns() method is only for statements that return data');
+      this.#db.check();
+      return sqlite(() => this.#stmt.columns()).map((c) => ({ name: c.name, column: c.column, table: c.table, database: c.database, type: c.type }));
+    }
+    toString() {
+      if (this.#bound && this.#db.open) {
+        try {
+          return this.#stmt.expandedSQL;
+        } catch {
+          // A finalized statement: its source.
+        }
+      }
+      return this.source;
+    }
+  }
+
+  /** A backup, step by step (Backup::JS_transfer), with SQLite's backup API through the binding's internals. */
+  class Backup {
+    #db;
+    #handle;
+    #file;
+    #unlink;
+    constructor(db, attached, file, unlink) {
+      if (!privileged) throw new TypeError('Disabled constructor');
+      db.check();
+      this.#db = db;
+      this.#handle = sqlite(() => db.node[INTERNALS]('backup', file, attached));
+      this.#file = file;
+      this.#unlink = unlink;
+    }
+    transfer(pages) {
+      want(Number.isInteger(pages) && pages === (pages | 0), 'first argument to be a 32-bit signed integer');
+      this.#db.check();
+      const { status, errstr, totalPages, remainingPages } = this.#handle.step(pages);
+      if (errstr !== null) throw new SqliteError(errstr, SQLITE_CODES.get(status) ?? `UNKNOWN_SQLITE_ERROR_${status}`);
+      if (status === 101) this.#unlink = false;
+      return { totalPages, remainingPages };
+    }
+    close() {
+      if (!this.#handle) return;
+      this.#handle.close();
+      this.#handle = null;
+      if (this.#unlink) fs.rmSync(this.#file, { force: true });
+    }
+  }
+
+  return {
+    Database,
+    Statement,
+    Backup,
+    isInitialized: false,
+    initialize(errorClass, arrayFactory, arrayAppender, rowFactory, record) {
+      SqliteError = errorClass;
+      recordFactory = record;
+    },
+  };
 }
 
 // What to use instead of native packages that publish no WebAssembly build, by package (see the header).
 const ALTERNATIVES = {
-  'better-sqlite3': 'node-sqlite3-wasm (SQLite in WebAssembly, the database in a file) or sql.js (in memory)',
-  sqlite3: 'node-sqlite3-wasm (SQLite in WebAssembly, the database in a file) or sql.js (in memory)',
+  'better-sqlite3': 'node:sqlite, or better-sqlite3 without the addon: a box runs its JavaScript over node:sqlite',
+  sqlite3: 'better-sqlite3 (in a box over node:sqlite) or node:sqlite itself, both synchronous',
   bcrypt: 'bcryptjs (the same hashes in JavaScript) or @node-rs/bcrypt (a WebAssembly build in a box)',
   argon2: '@node-rs/argon2 (a WebAssembly build in a box) or hash-wasm',
   canvas: 'no WebAssembly build of node-canvas exists; canvaskit-wasm is Skia in WebAssembly (another API)',

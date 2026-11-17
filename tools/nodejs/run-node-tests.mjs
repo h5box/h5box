@@ -18,8 +18,10 @@ import { NODE_VERSION, sourceTree } from './build.mjs';
 
 const AREAS = [
   'fs', 'path', 'events', 'stream', 'buffer', 'util', 'url', 'timers', 'net', 'http', 'child-process', 'module',
-  'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster', 'wasi',
+  'worker', 'zlib', 'readline', 'dns', 'vm', 'cluster', 'wasi', 'sqlite',
 ];
+/** Areas whose .mjs tests run too (the others were measured with their .js tests only). */
+const MJS_AREAS = new Set(['sqlite']);
 /** Areas whose tests are a directory of their own (all of test/<area>) rather than test/parallel/test-<area>-*. */
 const DIRECTORY_AREAS = new Set(['wasi']);
 const BOX_ROOT = '/node';
@@ -59,12 +61,15 @@ const tree = await sourceTree(opt('--tarball'), 'tests');
 
 /** The area a test of test/parallel belongs to (test-<area>-*.js or test-<area>.js), or null. */
 function areaOf(file) {
-  return areas.find((a) => !DIRECTORY_AREAS.has(a) && (file === `test-${a}.js` || file.startsWith(`test-${a}-`))) ?? null;
+  return areas.find((a) => !DIRECTORY_AREAS.has(a) && (file === `test-${a}.js` || file === `test-${a}.mjs` || file.startsWith(`test-${a}-`))) ?? null;
 }
 
 /** Tests as paths under test/: test/parallel's of the chosen areas, then every test of the chosen directory areas. */
 const selected = [
-  ...fs.readdirSync(path.join(tree, 'test/parallel')).filter((f) => f.endsWith('.js') && areaOf(f)).map((f) => `parallel/${f}`),
+  ...fs
+    .readdirSync(path.join(tree, 'test/parallel'))
+    .filter((f) => (f.endsWith('.js') && areaOf(f)) || (f.endsWith('.mjs') && MJS_AREAS.has(areaOf(f))))
+    .map((f) => `parallel/${f}`),
   ...areas.filter((a) => DIRECTORY_AREAS.has(a)).flatMap((a) =>
     fs.readdirSync(path.join(tree, 'test', a)).filter((f) => /^test-.*\.js$/.test(f)).map((f) => `${a}/${f}`)),
 ].filter((f) => !filter || filter.test(f));
@@ -83,7 +88,9 @@ function flagsOf(file) {
 async function testBox() {
   const kernel = { workerPool: jobs, jsExecutables: true, memoryLimitMb };
   const t = hasApp('busybox') ? await bootRootfs({ kernel }) : boot({ kernel });
-  for (const dir of ['test/common', 'test/fixtures', 'test/parallel', ...areas.filter((a) => DIRECTORY_AREAS.has(a)).map((a) => `test/${a}`)]) {
+  // test-sqlite.js loads test/sqlite's helpers.
+  const extra = areas.includes('sqlite') ? ['test/sqlite'] : [];
+  for (const dir of ['test/common', 'test/fixtures', 'test/parallel', ...extra, ...areas.filter((a) => DIRECTORY_AREAS.has(a)).map((a) => `test/${a}`)]) {
     installTree(t.kernel, path.join(tree, dir), `${BOX_ROOT}/${dir}`);
   }
   for (let i = 0; i < jobs; i++) t.kernel.mkdirp(`/tmp/node-test-${i}`);

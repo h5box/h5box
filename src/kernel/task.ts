@@ -9,6 +9,7 @@ import type { WorkerLike } from './platform.ts';
 import type { Tty } from './tty.ts';
 import { WaitQueue, type Sleeper, type Waiter } from './wait.ts';
 import type { ExecImage } from './loader.ts';
+import { recordLocks } from './fs/locks.ts';
 
 export interface Cred {
   uid: number;
@@ -36,9 +37,19 @@ export interface FdEntry {
   cloexec: boolean;
 }
 
+/**
+ * A process's descriptors. It owns the process's record locks (fs/locks.ts),
+ * as Linux's files_struct does: closing any descriptor of an inode drops them.
+ */
 export class FdTable {
   private slots: (FdEntry | undefined)[] = [];
   limit = 4096;
+
+  /** Lets go of a descriptor's reference to its file. */
+  private drop(file: File): void {
+    if (file.inode) recordLocks.release(this, file.inode);
+    file.unref();
+  }
 
   get(fd: number): File {
     const e = this.slots[fd];
@@ -70,20 +81,20 @@ export class FdTable {
     if (fd < 0 || fd >= this.limit) throw new KError(E.BADF);
     const old = this.slots[fd];
     this.slots[fd] = { file: file.ref(), cloexec };
-    if (old) old.file.unref();
+    if (old) this.drop(old.file);
   }
 
   close(fd: number): void {
     const e = this.slots[fd];
     if (!e) throw new KError(E.BADF);
     this.slots[fd] = undefined;
-    e.file.unref();
+    this.drop(e.file);
   }
 
   closeAll(): void {
     const slots = this.slots;
     this.slots = [];
-    for (const e of slots) if (e) e.file.unref();
+    for (const e of slots) if (e) this.drop(e.file);
   }
 
   closeOnExec(): void {
@@ -91,7 +102,7 @@ export class FdTable {
       const e = this.slots[fd];
       if (e && e.cloexec) {
         this.slots[fd] = undefined;
-        e.file.unref();
+        this.drop(e.file);
       }
     }
   }

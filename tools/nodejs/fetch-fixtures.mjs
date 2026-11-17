@@ -29,7 +29,7 @@
 //   addons
 //         Packages with native addons that work in a box (docs/node-addons.md):
 //         @parcel/watcher, @swc/core, oxc-parser, sass-embedded, sharp; and
-//         better-sqlite3, which cannot (its stand-in says why).
+//         better-sqlite3 (over node:sqlite in a box: its stand-in).
 //   vite-tailwind
 //         Tailwind CSS 4 with its Vite plugin and Vite 8 (oxide's and rolldown's
 //         wasm32-wasi builds): tests serve them from a registry in the box and
@@ -38,6 +38,12 @@
 //         What the box installs for them (src/nodejs/standins.cjs):
 //         @parcel/watcher-wasm, @swc/wasm, oxc-parser's wasm32-wasi build, with
 //         what those depend on.
+//   sqlite
+//         better-sqlite3 (over node:sqlite in a box: its stand-in) with Drizzle
+//         ORM and Kysely, and what better-sqlite3's own test suite runs with
+//         (mocha, chai, fs-extra); the suite itself, which the package does not
+//         publish, from the project's repository at the release's tag (git, the
+//         commit checked), in .upstream/better-sqlite3.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 
@@ -70,11 +76,17 @@ const TEMPLATES = {
   'vite7-react-ts': createVite('react-ts', 'create-vite@7.1.3'),
 };
 
+/** Sources a fixture also needs from a project's repository: [repository, tag, commit, directory in the fixture]. */
+const UPSTREAM = {
+  sqlite: [['https://github.com/WiseLibs/better-sqlite3', 'v13.2.0', 'e6f92bfec30f843d9b48f6e68dba9ab170361e7f', '.upstream/better-sqlite3']],
+};
+
 /** What a fixture is installed from: its stamp changes when any of it does. */
 function digest(name) {
   const h = createHash('sha256');
   for (const file of ['package.json', 'package-lock.json']) h.update(fs.readFileSync(path.join(sources, name, file)));
   h.update(JSON.stringify(TEMPLATES[name] ?? null));
+  if (UPSTREAM[name]) h.update(JSON.stringify(UPSTREAM[name]));
   return h.digest('hex').slice(0, 16);
 }
 
@@ -113,6 +125,13 @@ export function fetchFixture(name) {
   for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(sources, name, file), path.join(dir, file));
   // As in the box: process.platform is linux and process.arch wasm32.
   npm('ci', '--cpu=wasm32', '--os=linux', '--ignore-scripts', '--no-audit', '--no-fund');
+  for (const [repo, tag, commit, into] of UPSTREAM[name] ?? []) {
+    const to = path.join(dir, into);
+    execFileSync('git', ['clone', '--quiet', '--depth', '1', '--branch', tag, repo, to], { stdio: 'inherit' });
+    const head = execFileSync('git', ['-C', to, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    if (head !== commit) throw new Error(`${repo} ${tag} is ${head}, expected ${commit}`);
+    fs.rmSync(path.join(to, '.git'), { recursive: true, force: true });
+  }
   fs.writeFileSync(path.join(dir, `.complete-${digest(name)}`), '');
   return dir;
 }

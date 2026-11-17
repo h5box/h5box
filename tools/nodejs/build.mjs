@@ -36,7 +36,7 @@ export const DEFAULT_OUT = path.join(root, 'demo/apps/node.jsexe');
 export const NATIVE_LIB = path.join(root, 'demo/apps/node-native.wasmlib');
 /** The runtime's header says so when it embeds the native library. */
 export const NATIVE_NOTE =
-  "// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0), Brotli (MIT),\n// Zstandard (BSD) and nghttp2 (MIT); the notices of the last two, from Node.js's LICENSE, follow.";
+  "// It embeds its native library (tools/toolchain/build-node-native.sh): Mbed TLS (Apache-2.0), Brotli (MIT),\n// Zstandard (BSD), nghttp2 (MIT) and SQLite (public domain); the notices of zstd and nghttp2, from Node.js's\n// LICENSE, follow.";
 
 /** The section of Node.js's LICENSE for `dep` (Node bundles the native library's zstd and nghttp2 too), as lines. */
 function depNotice(license, dep) {
@@ -47,7 +47,7 @@ function depNotice(license, dep) {
 /** Parts of the source tree: what the runtime is built from, and Node's tests (tools/nodejs/run-node-tests.mjs). */
 const SOURCE_PARTS = {
   lib: ['lib', 'LICENSE', 'deps/acorn', 'deps/minimatch/index.js', 'deps/undici/undici.js'],
-  tests: ['test/common', 'test/fixtures', 'test/parallel', 'test/wasi'],
+  tests: ['test/common', 'test/fixtures', 'test/parallel', 'test/wasi', 'test/sqlite'],
   // --- node tls (begin) ---
   // npm, for tests/integration/nodejs-tls.test.ts (npm install over HTTPS).
   npm: ['deps/npm'],
@@ -252,9 +252,9 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
       NODE_CONSTANTS: JSON.stringify(process.binding('constants')),
       NODE_HTTP2_CONSTANTS: JSON.stringify((await import('node:http2')).constants),
       // --- node tls (begin) ---
-      // The native library (Mbed TLS, Brotli, Zstandard, nghttp2: tools/toolchain/build-node-native.sh), base64,
-      // when it was built; without it, crypto has hashes, HMAC, KDFs and random numbers, and there is no TLS,
-      // Brotli, Zstandard or HTTP/2 (src/nodejs/bindings/native.ts).
+      // The native library (Mbed TLS, Brotli, Zstandard, nghttp2, SQLite: tools/toolchain/build-node-native.sh),
+      // base64, when it was built; without it, crypto has hashes, HMAC, KDFs and random numbers, and there is no
+      // TLS, Brotli, Zstandard, HTTP/2 or node:sqlite (src/nodejs/bindings/native.ts).
       NODE_NATIVE_WASM: JSON.stringify(nativeLib?.toString('base64') ?? null),
       // --- node tls (end) ---
     },

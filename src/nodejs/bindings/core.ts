@@ -8,6 +8,7 @@ import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, t
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
 import { dlopen } from './addons.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
+import { SQLITE_VERSION, haveNative } from './native.ts';
 
 // --- types: brand checks without V8's internals ----------------------------------------
 
@@ -771,6 +772,7 @@ export function createVersions(): Record<string, string> {
     napi: '10',
     // crypto loads only when this is set: bindings/crypto.ts implements a part of it.
     openssl: '0.0.0-h5box',
+    ...(haveNative() ? { sqlite: SQLITE_VERSION } : {}),
   };
 }
 

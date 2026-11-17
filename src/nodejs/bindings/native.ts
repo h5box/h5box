@@ -9,20 +9,26 @@
 // The process's JavaScript copies bytes in and out.
 //
 // The library is a WALI program linked against wali-musl: its _start runs
-// musl's start-up and returns through exit(). The few system calls it makes
-// (anonymous mmap for malloc, the clock for certificate validity) are served
-// here, not by the kernel: the library never touches the box. PSA's entropy
-// comes from the host's crypto.getRandomValues (env.random). Its other
-// imports from "env" are callbacks into a binding (nghttp2's, h2cb_*), which
-// the binding registers with setCallbacks().
+// musl's start-up and returns through exit(). Its memory, clock and process
+// calls (anonymous mmap for malloc, the clock for certificate validity) are
+// served here; the file calls of SQLite's unix VFS go to the kernel through
+// the WALI layer on the library's memory (KERNEL_CALLS), so its files and
+// fcntl locks are the box's, as in a WebAssembly process. Its locks belong
+// to this thread (fs/locks.ts in the kernel): every thread of the process
+// has its own library, and with it its own SQLite. PSA's entropy comes from
+// the host's crypto.getRandomValues (env.random). Its other imports from
+// "env" are callbacks into a binding (nghttp2's h2cb_*, SQLite's sqcb_*),
+// which the binding registers with setCallbacks().
 
+import type { SyscallClient } from '../../shared/channel.ts';
+import { Mem } from '../../runtime/mem.ts';
+import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
 import type { Runtime } from '../runtime.ts';
 import { encodeString } from './buffer.ts';
 
 /** The library (base64) when the runtime was built with it; null otherwise. */
 declare const NODE_NATIVE_WASM: string | null;
 
-const ENOENT = -2;
 const ENOMEM = -12;
 const ENOTTY = -25;
 const ENOSYS = -38;
@@ -96,6 +102,52 @@ export class Lib {
 /** Thrown by the library's exit (end of its start-up). */
 const EXIT = { exit: true };
 
+/** The system calls SQLite's unix VFS makes (os_unix.c), which the kernel serves. */
+const KERNEL_CALLS = (
+  'open openat close read write writev pread64 pwrite64 lseek stat lstat fstat newfstatat access faccessat ' +
+  'readlink readlinkat mkdir rmdir unlink unlinkat fchmod chmod fchown chown fsync fdatasync ftruncate fcntl getcwd ' +
+  'geteuid getuid utimensat utimes futimesat'
+).split(' ');
+
+/** The WALI layer of a WebAssembly process (runtime/wali/syscalls.ts) on the library's memory: its file calls. */
+function kernelCalls(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, WaliImpl> {
+  let impl: Record<string, WaliImpl> | null = null;
+  let view: Mem;
+  const no = (): never => {
+    throw new Error('native library: unsupported system call');
+  };
+  const sys = rt.sys;
+  const layer = (): Record<string, WaliImpl> => {
+    if (!impl) {
+      view = new Mem(mem());
+      impl = createWaliSyscalls({
+        mem: view,
+        sys: { call: sys.call.bind(sys), realtime: sys.realtime, signalPending: () => sys.signalPending() } as unknown as SyscallClient,
+        pid: rt.ctx.pid,
+        tid: rt.ctx.tid,
+        argv: [],
+        envFile: '',
+        bootTime: rt.ctx.bootTime,
+        cpuCount: rt.ctx.cpuCount,
+        exit: no,
+        exitThread: no,
+        execUnwind: no,
+        fork: no,
+        setjmp: no,
+        longjmp: no,
+        log: () => {},
+        hasFunction: () => false,
+        threadLocks: true,
+      });
+    }
+    view.refresh();
+    return impl;
+  };
+  const out: Record<string, WaliImpl> = {};
+  for (const name of KERNEL_CALLS) out[`SYS_${name}`] = (...a) => layer()[`SYS_${name}`](...a);
+  return out;
+}
+
 /** System calls the library makes, on its own memory. */
 function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a: (number | bigint)[]) => number | bigint> {
   // Anonymous mappings: carved from the end of memory; freed ranges are reused (first fit).
@@ -133,6 +185,13 @@ function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a:
   const exit = (): never => {
     throw EXIT;
   };
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const sleep = (req: number): number => {
+    const v = new DataView(mem().buffer);
+    const ms = Number(v.getBigInt64(req, true)) * 1000 + Number(v.getBigInt64(req + 8, true)) / 1e6;
+    Atomics.wait(pause, 0, 0, ms);
+    return 0;
+  };
   const sys: Record<string, (...a: number[]) => number> = {
     SYS_brk: () => 0,
     SYS_mmap: (_addr, len, _prot, flags) => (flags & 0x20 /* MAP_ANONYMOUS */ ? mmap(len) : MAP_FAILED),
@@ -147,15 +206,24 @@ function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a:
       v.setBigInt64(ts + 8, BigInt(Math.floor((ms % 1000) * 1e6)), true);
       return 0;
     },
-    SYS_open: () => ENOENT,
-    SYS_close: () => 0,
-    SYS_fcntl: () => 0,
+    // SQLite's clock (unixCurrentTimeInt64).
+    SYS_gettimeofday: (tv) => {
+      const ms = rt.sys.realtime.now();
+      const v = new DataView(mem().buffer);
+      v.setBigInt64(tv, BigInt(Math.floor(ms / 1000)), true);
+      v.setBigInt64(tv + 8, BigInt(Math.floor((ms % 1000) * 1000)), true);
+      return 0;
+    },
+    SYS_getpid: () => rt.ctx?.pid ?? 1,
+    // SQLite's busy handler: the thread waits, as in Node (the kernel is not involved).
+    SYS_nanosleep: (req) => sleep(req),
+    SYS_clock_nanosleep: (_clock, flags, req) => (flags & 1 /* TIMER_ABSTIME */ ? ENOSYS : sleep(req)),
     SYS_ioctl: () => ENOTTY,
     SYS_set_tid_address: () => 1,
     SYS_rt_sigprocmask: () => 0,
-    SYS_getpid: () => 1,
     SYS_exit: exit,
     SYS_exit_group: exit,
+    ...kernelCalls(rt, mem),
   };
   const aux: Record<string, (...a: number[]) => number> = {
     __init: () => 0,
@@ -180,6 +248,9 @@ const callbacks: Record<string, Fn> = {};
 export function setCallbacks(fns: Record<string, Fn>): void {
   Object.assign(callbacks, fns);
 }
+
+/** The SQLite release in the library (build-node-native.sh): process.versions.sqlite. */
+export const SQLITE_VERSION = '3.54.1';
 
 /** Whether this runtime was built with the library. */
 export function haveNative(): boolean {

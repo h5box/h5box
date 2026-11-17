@@ -3,6 +3,8 @@
 // result feeds the options binding (getOptionValue) and picks the main
 // script (internal/main/*), as node.cc's StartExecution does.
 
+import { haveNative } from './bindings/native.ts';
+
 export interface CommandLine {
   /** Option values by flag name ('--eval', ...), as the options binding returns them. */
   options: Record<string, unknown>;
@@ -29,6 +31,8 @@ function defaults(): Record<string, unknown> {
     '--experimental-global-navigator': true,
     '--experimental-loader': [],
     '--experimental-require-module': true,
+    // node:sqlite is there where SQLite is (HAVE_SQLITE): in the native library.
+    '--experimental-sqlite': haveNative(),
     '--experimental-websocket': true,
     '--import': [],
     '--input-type': '',

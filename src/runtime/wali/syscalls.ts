@@ -9,7 +9,7 @@ import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.
 import type { KValue } from '../../shared/codec.ts';
 import { utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
-import { K, type KDirent, type KStat } from '../../shared/kcalls.ts';
+import { K, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import { createAdminSyscalls } from './admin.ts';
 // --- kernel gaps (begin) ---
@@ -41,11 +41,15 @@ export interface WaliHost {
   log(message: string): void;
   /** Whether the program's function table holds a function at `index`. */
   hasFunction(index: number): boolean;
+  /** fcntl's record locks belong to this thread, not to the process (the Node.js runtime's native library). */
+  readonly threadLocks?: boolean;
 }
 
 export type WaliImpl = (...args: number[]) => number;
 
 const IOV_GATHER_LIMIT = 256 * 1024;
+/** fcntl's record lock commands, F_OFD_* included. */
+const LOCK_CMDS = new Set([A.F_GETLK, A.F_SETLK, A.F_SETLKW, A.F_OFD_GETLK, A.F_OFD_SETLK, A.F_OFD_SETLKW]);
 
 export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const mem = host.mem;
@@ -402,14 +406,22 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   // --- fcntl -----------------------------------------------------------------------
 
   const fcntl = (fd: number, cmd: number, arg: number): number => {
-    if (cmd === A.F_GETLK || cmd === 36 /* F_OFD_GETLK */) {
-      const r = n(K.fcntl, fd, A.F_GETLK, 0);
-      if (r < 0) return r;
-      mem.setU16(arg >>> 0, A.F_UNLCK);
-      return 0;
+    if (!LOCK_CMDS.has(cmd)) return n(K.fcntl, fd, cmd, arg);
+    // struct flock: l_type, l_whence (short), l_start, l_len (off_t), l_pid.
+    const p = arg >>> 0;
+    const lk: KFlock = { type: mem.i16(p), whence: mem.i16(p + 2), start: mem.i64n(p + 8), len: mem.i64n(p + 16), pid: mem.i32at(p + 24) };
+    if (host.threadLocks) lk.thread = 1;
+    const r = call(K.fcntl, fd, cmd, lk as unknown as KValue);
+    if (typeof r === 'number') return r;
+    const got = r as unknown as KFlock;
+    mem.setU16(p, got.type);
+    if (got.type !== A.F_UNLCK) {
+      mem.setU16(p + 2, A.SEEK_SET);
+      mem.setI64(p + 8, got.start ?? 0);
+      mem.setI64(p + 16, got.len ?? 0);
+      mem.setI32(p + 24, got.pid ?? 0);
     }
-    if (cmd === A.F_SETLK || cmd === A.F_SETLKW || cmd === 37 || cmd === 38) return n(K.fcntl, fd, A.F_SETLK, 0);
-    return n(K.fcntl, fd, cmd, arg);
+    return 0;
   };
 
   // --- timestamps ------------------------------------------------------------------

@@ -5,8 +5,9 @@
 // install a package's WebAssembly build: oxc-parser's wasm32-wasi build
 // (published, not listed for npm), @parcel/watcher's on @parcel/watcher-wasm,
 // @swc/core's binding on @swc/wasm, sass-embedded's exports from sass;
-// better-sqlite3's binding and node-gyp's stand-in, which say why they cannot
-// work in a box; and process.dlopen: a Node-API addon built for WebAssembly
+// better-sqlite3's binding over node:sqlite (nodejs-sqlite.test.ts tests it
+// in depth); node-gyp's stand-in, which says why it cannot work in a box; and
+// process.dlopen: a Node-API addon built for WebAssembly
 // (tests/programs/addons) loads, machine code is refused with the reason.
 // Fixtures vite-tailwind, addons, addons-standins and standins
 // (tools/nodejs/fetch-fixtures.mjs), served by a registry in the box: no
@@ -81,7 +82,7 @@ describe('process.dlopen and node-gyp in a box', { skip: missing }, () => {
     "`);
     const lines = r.out.split('\n');
     assert.match(lines[0], /^ERR_DLOPEN_FAILED: \/root\/app\/node_modules\/better-sqlite3\/build\/Release\/better_sqlite3\.node is a native addon, an ELF shared object for x86-64 \(Linux, FreeBSD\): machine code for a real CPU, which a box cannot run/);
-    assert.match(lines[0], /Instead of better-sqlite3, use node-sqlite3-wasm/);
+    assert.match(lines[0], /Instead of better-sqlite3, use node:sqlite, or better-sqlite3 without the addon/);
     assert.match(lines[1], /^ERR_DLOPEN_FAILED: \/root\/app\/macho\.node is a native addon, a Mach-O library \(macOS\)/);
     assert.equal(lines[2], 'ERR_DLOPEN_FAILED: /root/app/missing.node: cannot open shared object file: No such file or directory');
   });
@@ -205,15 +206,14 @@ describe('packages with native addons in a box', { skip: skipFixtures }, () => {
     assert.match(r.out, /\ntrue false\ncreate c\.txt\n$/);
   });
 
-  it('says why better-sqlite3 cannot open a database in a box, and what works instead', async () => {
+  it('opens better-sqlite3 databases over node:sqlite, its binding\'s stand-in', async () => {
     // It installs (prebuilds for six platforms, no install script) and loads; its binding is wanted at new Database().
     const r = await node('bsq.cjs', "const Database = require('better-sqlite3');\n" +
-      "try { new Database(':memory:'); } catch (e) { console.log(e.code, e.message, '|', e.cause && e.cause.code); }\n" +
+      "console.log(new Database(':memory:').prepare('SELECT sqlite_version() AS v').get().v);\n" +
       "try { new Database(':memory:', { nativeBinding: '/nowhere/x.node' }); } catch (e) { console.log(e.code); }\n");
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^H5BOX_NO_WASM_BUILD h5box: better-sqlite3 has no build for a box \(linux-wasm32\): its addon is machine code for a real CPU\. Instead of better-sqlite3, use node-sqlite3-wasm [^\n]* \| MODULE_NOT_FOUND\n/);
     // A binding the program names itself is its own business.
-    assert.match(r.out, /\nMODULE_NOT_FOUND\n$/);
+    assert.equal(r.out, '3.54.1\nMODULE_NOT_FOUND\n');
   });
 
   it('compiles Sass with sass-embedded: its exports are those of sass, the same Dart Sass in JavaScript', async () => {

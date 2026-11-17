@@ -135,6 +135,14 @@ describe('syscall behaviour', () => {
   });
   // --- administration, kernel log, SysV IPC, signalfd (end) ---
 
+  // --- file locks (begin) ---
+  it('file locks: fcntl record locks (classic and OFD) and flock, as on Linux', async () => {
+    const r = await t.exec(['locks']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(r.stdout, 'conflicts ok\nranges ok\nownership ok\nwaiting ok\nofd ok\nflock ok\nlocks ok\n');
+  });
+  // --- file locks (end) ---
+
   it('a crashing program is reported as killed by a signal', async () => {
     const trap = await t.exec(['hello', 'trap']);
     assert.equal(trap.code, null);

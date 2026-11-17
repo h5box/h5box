@@ -26,6 +26,7 @@ import { fsnotify } from '../inotify.ts';
 import type { Task } from '../task.ts';
 import type { WaitQueue } from '../wait.ts';
 import type { Inode } from './inode.ts';
+import { releaseFileLocks } from './locks.ts';
 
 export interface PathNode {
   name: string;
@@ -78,6 +79,8 @@ export abstract class File {
   unref(): void {
     if (--this.refs === 0) {
       if (this.inode && !(this.flags & O_PATH)) fsnotify(this.inode, this.writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE);
+      // Its open file description locks (F_OFD_SETLK, flock) go with it.
+      if (this.inode) releaseFileLocks(this, this.inode);
       this.release();
     }
   }

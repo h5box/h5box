@@ -1,0 +1,13 @@
+{
+  "name": "sqlite",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "better-sqlite3": "13.2.0",
+    "chai": "4.5.0",
+    "drizzle-orm": "0.45.4",
+    "fs-extra": "11.4.1",
+    "kysely": "0.29.9",
+    "mocha": "11.8.0"
+  }
+}

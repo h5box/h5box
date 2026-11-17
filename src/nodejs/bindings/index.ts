@@ -9,6 +9,7 @@ import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
 import { createCaresBinding } from './cares.ts';
 import { createCryptoBinding } from './crypto.ts';
+import { createDiagnosticsChannels } from './diagnostics.ts';
 import {
   PROCESS_CONFIG,
   createAsyncWrapBinding,
@@ -48,6 +49,7 @@ import {
   type StreamContext,
 } from './stream.ts';
 import { createIpcSerdesBinding, createSerdesBinding } from './serdes.ts';
+import { createSqliteBinding } from './sqlite.ts';
 import { createUrlBinding } from './url.ts';
 import { createWasiBinding } from './wasi.ts';
 import { createWorkerBinding } from './worker.ts';
@@ -82,6 +84,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
   let ms: Messaging | null = null;
   const messaging = (): Messaging =>
     (ms ??= new Messaging(rt, () => perContext, new WakeTable(rt.thread?.wake, rt.ctx.tid), rt.thread?.slot ?? 0));
+  const channels = createDiagnosticsChannels();
 
 
   const factories: Record<string, () => Binding> = {
@@ -170,7 +173,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     ipc_serdes: () => createIpcSerdesBinding(rt),
     wasm_web_api: () => ({ setImplementation() {} }),
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
-    diagnostics_channel: () => ({ subscribers: new Uint32Array(0), linkNativeChannel() {}, notifyChannelActive() {}, notifyChannelInactive() {} }),
+    diagnostics_channel: () => channels.binding,
+    sqlite: () => createSqliteBinding(rt, channels),
     blob: () => ({
       createBlob() {
         throw new Error('Blob is not supported by this runtime');

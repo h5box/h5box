@@ -211,6 +211,20 @@ export interface KStat {
   ctime: number;
 }
 
+/**
+ * fcntl's record locks (F_GETLK, F_SETLK, F_SETLKW and the F_OFD_* ones): struct flock's fields as the
+ * argument; F_GETLK answers with the conflicting lock (whence SEEK_SET) or just type F_UNLCK. `thread`
+ * makes a thread rather than the process own the lock (the Node.js runtime's native library: fs/locks.ts).
+ */
+export interface KFlock {
+  type: number;
+  whence?: number;
+  start?: number;
+  len?: number;
+  pid?: number;
+  thread?: number;
+}
+
 export interface KDirent {
   ino: number;
   /** Directory position just after this entry (for seekdir/telldir). */

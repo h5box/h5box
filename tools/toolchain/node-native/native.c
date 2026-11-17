@@ -8,7 +8,9 @@
  *
  *  - tls.c: Mbed TLS and its PSA Crypto (crypto, tls; exports nt_*);
  *  - brotli.c: Google's Brotli (zlib's Brotli streams; exports br_*);
- *  - zstd.c: Meta's Zstandard (zlib's Zstandard streams; exports zs_*).
+ *  - zstd.c: Meta's Zstandard (zlib's Zstandard streams; exports zs_*);
+ *  - http2.c: nghttp2 (http2; exports h2_*);
+ *  - sqlite.c: SQLite (sqlite; exports sq_* and part of SQLite's API).
  *
  * It is a WALI program linked against wali-musl; the runtime runs _start
  * once for musl's start-up, then calls the exports. Pointers it gets and

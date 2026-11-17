@@ -32,6 +32,7 @@ import {
 } from './devices.ts';
 import { type File, type Path, pathToString } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
+import { recordLocks } from './fs/locks.ts';
 import { MemFile, MemFs, MemNode, type FsHost, type LazyContent } from './fs/memfs.ts';
 import { ProcFs } from './fs/procfs.ts';
 import { Vfs } from './fs/vfs.ts';
@@ -717,6 +718,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   private removeTask(task: Task): void {
     task.exited = true;
+    // The record locks the thread owns (the Node.js runtime's native library: fs/locks.ts).
+    recordLocks.release(task);
     this.tasks.delete(task.tid);
     task.proc.threads.delete(task.tid);
     const i = this.taskList.indexOf(task);
