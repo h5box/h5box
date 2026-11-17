@@ -37,6 +37,12 @@ export abstract class SuperBlock {
    * "quiet"; fs/extfs.ts).
    */
   fixedAttrs = false;
+  /**
+   * Every regular file may be executed, whatever its mode says: the
+   * filesystem has no execute bits to keep (fs/extfs.ts), and a script on it
+   * must still run.
+   */
+  execAll = false;
   /** Source of file timestamps: the box's wall clock once mounted (Vfs.mount). */
   clock: WallClock = HOST_CLOCK;
 

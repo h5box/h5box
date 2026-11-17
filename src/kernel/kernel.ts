@@ -9,7 +9,7 @@
 import * as A from '../shared/abi.ts';
 import { BoxRealtime, CH_NR, Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
-import { E, KError, errnoName } from '../shared/errno.ts';
+import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
 import {
   DEV_CONSOLE,
@@ -644,7 +644,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       const handler = this.handlers[nr];
       if (!handler) throw new KError(E.NOSYS, kcallName(nr));
       if (this.trace) this.platform.log('debug', `[${task.tid}] ${kcallName(nr)}(${traceArgs(req.args)})`);
-      result = handler(task, ...req.args);
+      // Again from the start if it had to ask a storage first (fs/extfs.ts).
+      result = restarting(() => handler(task, ...req.args));
     } catch (err) {
       result = this.errorToErrno(err, nr);
     }

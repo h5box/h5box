@@ -1,7 +1,9 @@
 // Files of this computer in the box, and back out (docs/architecture.md, 外部存储):
 // picked or dropped files appear in /mnt/files without being copied into memory;
 // /mnt/work is a directory of the browser's own storage (OPFS) that outlives
-// reloads; any file of the box can be downloaded by its path.
+// reloads; a folder of this computer opened here (Chromium) is read and written
+// in place at /mnt/project, its node_modules kept in the box (docs/local-dir.md);
+// any file of the box can be downloaded by its path.
 
 import type { H5Box } from '../src/index.ts';
 
@@ -40,6 +42,22 @@ export async function setupFiles(box: H5Box): Promise<void> {
   document.addEventListener('drop', (ev) => {
     ev.preventDefault();
     if (ev.dataTransfer?.files.length) void add(ev.dataTransfer.files);
+  });
+
+  // A folder of this computer, read and written in place (browsers with showDirectoryPicker()).
+  const folder = document.getElementById('folder-pick') as HTMLButtonElement;
+  const pickDirectory = (window as { showDirectoryPicker?: (o: { mode: string }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+  folder.hidden = typeof pickDirectory !== 'function';
+  folder.addEventListener('click', async () => {
+    const folderStatus = document.getElementById('folder-status') as HTMLElement;
+    try {
+      const handle = await pickDirectory!.call(window, { mode: 'readwrite' });
+      await box.unmount('/mnt/project').catch(() => {});
+      const info = await box.mount('/mnt/project', { type: 'directory', handle, local: ['**/node_modules'] });
+      folderStatus.textContent = `/mnt/project: ${handle.name} (${info.files} files at its top; node_modules stays in the box)`;
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') folderStatus.textContent = `/mnt/project: ${message(err)}`;
+    }
   });
 
   form.addEventListener('submit', async (ev) => {

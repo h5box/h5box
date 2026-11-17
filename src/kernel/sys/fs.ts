@@ -67,10 +67,8 @@ export function installFsSyscalls(k: Kernel): void {
     }
   };
 
-  h[K.close] = (task, fd: number) => {
-    task.proc.fds.close(fd);
-    return 0;
-  };
+  // A file of a directory on the user's disk is written back when it is last closed (fs/localdir.ts): close waits, and gets the error.
+  h[K.close] = (task, fd: number) => settle(() => task.proc.fds.close(fd));
 
   h[K.read] = (task, fd: number, len: number) => {
     const file = task.proc.fds.get(fd);

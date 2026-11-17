@@ -10,6 +10,7 @@
 // events to the embedder.
 
 import { serializeError, type BootMessage, type CallMessage, type FromKernelWorker, type ToKernelWorker } from '../api/link.ts';
+import { restarting } from '../shared/errno.ts';
 import { nativeWaitAsyncWorks, reliableWaitAsync, scriptUrl } from '../shared/wait-async.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { Kernel } from './kernel.ts';
@@ -197,7 +198,7 @@ function serve(peer: Peer, { id, method, args }: CallMessage): void {
   Promise.resolve()
     .then(() => {
       if (!target || typeof target[method] !== 'function') throw new Error(`unknown kernel method ${method}`);
-      return target[method](...args);
+      return restarting(() => target[method](...args));
     })
     .then(
       (result) => peer.postMessage({ type: 'result', id, result }),

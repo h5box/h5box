@@ -1,15 +1,21 @@
 // External storage: files whose contents stay outside the kernel's memory,
 // in storage that a driver reaches. The drivers: the browser's origin private
 // file system (kernel/opfs.web.ts), Blobs the page hands over (fs/blobs.ts,
-// read-only) and a directory of the host under Node (node/hostdir.ts).
+// read-only), a directory of the host under Node (node/hostdir.ts) and a
+// directory of the user's disk that the page picked (fs/localdir.ts).
 //
-// The kernel holds the tree (names, sizes, times) in memory, read from the
-// driver when mounting, so lookups and listings never wait. Contents are read
-// and written in place, through one handle per open file that every
-// descriptor and process with the file open shares. Changes to the tree are
-// made in memory at once and by the driver in the same order, one at a time
-// (ExtFs.run); the syscalls that make them wait for the driver
-// (takeStorageWork), so that its errors reach the program.
+// The kernel holds the tree (names, sizes, times) in memory, so lookups and
+// listings do not wait. Storage only the box changes is read whole when
+// mounting. Storage that others change too (`shared`: the user's directory,
+// edited in their editor meanwhile) is read as the box uses it, and what the
+// box has of it is checked against the storage again once it may be out of
+// date (fresh(): a lookup that must ask the storage throws a Restart, and
+// the call runs again once the answer is in). Contents are read and written
+// in place, through one handle per open file that every descriptor and
+// process with the file open shares. Changes to the tree are made in memory
+// at once and by the driver in the same order, one at a time (ExtFs.run);
+// the syscalls that make them wait for the driver (takeStorageWork), so that
+// its errors reach the program.
 //
 // The storage may refuse to move or remove a file that is open (OPFS: a sync
 // access handle locks its file), which POSIX allows. Around such a change the
@@ -17,7 +23,7 @@
 // handle is opened again where the file now is, while reads and writes wait.
 // A file removed while open moves to a hidden directory (TRASH) until it is
 // last closed. What else differs from a Linux filesystem is in
-// docs/architecture.md (外部存储).
+// docs/architecture.md (外部存储) and docs/local-dir.md.
 
 import {
   IN_ACCESS,
@@ -31,11 +37,13 @@ import {
   S_IFMT,
   S_IFREG,
 } from '../../shared/abi.ts';
-import { E, KError } from '../../shared/errno.ts';
+import { E, KError, Restart, runningCall } from '../../shared/errno.ts';
+import type { KStat } from '../../shared/kcalls.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyMove } from '../inotify.ts';
 import type { Task } from '../task.ts';
 import { File } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
+import { MemDir, type MemFs } from './memfs.ts';
 
 /** An entry of a directory of the storage. */
 export interface ExtEntry {
@@ -50,16 +58,37 @@ export interface ExtEntry {
 export interface ExtHandle {
   /** Up to `len` bytes at `pos` (fewer at the end of the file). */
   read(pos: number, len: number): Uint8Array | Promise<Uint8Array>;
-  /** Writes all of `data` at `pos` (zeros fill a gap before it), or throws (ENOSPC). */
-  write(pos: number, data: Uint8Array): void;
+  /**
+   * Writes all of `data` at `pos` (zeros fill a gap before it), or throws
+   * (ENOSPC). A handle that holds writes back may make the caller wait.
+   */
+  write(pos: number, data: Uint8Array): void | Promise<void>;
   truncate(size: number): void;
   size(): number;
-  /** Makes what was written durable (fsync). */
-  flush(): void;
+  /** Makes what was written durable (fsync); with the storage, for a handle that holds writes back. */
+  flush(): void | Promise<void>;
   /** Lets go of the file; what was written stays written. */
-  close(): void;
+  close(): void | Promise<void>;
   /** Reads answer later (Blobs): mmap() reads the mapped range before it maps. */
   readonly asyncReads?: boolean;
+  /** When the storage's file last changed, for storage that others change (`shared`). */
+  mtime?(): number;
+  /** Holds writes the storage does not have yet: until they are written back, the box's idea of the file stands. */
+  busy?(): boolean;
+  /** The file changed outside the box: what the handle knows of it is out of date. */
+  changed?(): void;
+  /**
+   * The file is removed while open (ExtDriver.keepRemoved): the handle takes
+   * what it does not hold yet into memory and lets go of the storage's file.
+   */
+  detach?(): Promise<void>;
+}
+
+/** What changed outside the box (ExtDriver.watch): an entry, from the storage's root. */
+export interface ExtChange {
+  path: string[];
+  /** A file's contents changed, or the entry appeared or went (moving is both). */
+  type: 'modified' | 'appeared' | 'disappeared';
 }
 
 /**
@@ -73,7 +102,36 @@ export interface ExtDriver {
   readonly readOnly: boolean;
   /** move() takes directories too. */
   readonly movesDirectories: boolean;
+  /**
+   * Others change the storage too (a directory of the user's disk): the tree
+   * is read as it is used and checked against the storage again (ExtFs.fresh).
+   */
+  readonly shared?: boolean;
+  /**
+   * Names that differ in case only are the same entry (the disk of a Windows
+   * or macOS host): lookups fold case, as vfat's. null: not known yet (no
+   * name to tell by), asked again with caseOf() once there is one.
+   */
+  readonly foldsCase?: boolean | null;
+  /** Whether the storage folds case, told by the entry at `path` (null if its name cannot tell). */
+  caseOf?(path: string[]): Promise<boolean | null>;
+  /** The mode files show (0755 unless the driver says). */
+  readonly fileMode?: number;
+  /**
+   * A file removed while open is kept in the box's memory, up to this many
+   * bytes (its handle's detach()), instead of waiting on the storage (TRASH):
+   * for storage that belongs to the user, which the box leaves nothing in.
+   */
+  readonly keepRemoved?: number;
   list(path: string[]): Promise<ExtEntry[]>;
+  /** shared: what is at `path` now, null if nothing is. */
+  stat?(path: string[]): Promise<ExtEntry | null>;
+  /**
+   * shared: tells `changed` what changes outside the box as it hears of it:
+   * "unknown" when anything may have, "stopped" when it can no longer tell.
+   * Resolves with whether it can tell at all.
+   */
+  watch?(changed: (changes: ExtChange[] | 'unknown' | 'stopped') => void): Promise<boolean>;
   /** Opens a file to read, and to write unless the storage is read-only. */
   open(path: string[]): Promise<ExtHandle>;
   /** Creates an empty file. */
@@ -91,15 +149,45 @@ export interface ExtDriver {
   close(): void;
 }
 
+/**
+ * Subdirectories of a shared storage that stay in the box's memory instead
+ * (node_modules and the like): "a/b" from the storage's root, or a name after
+ * "**" and a slash for any directory of that name. What the storage has
+ * there is hidden.
+ */
+export interface LocalDirs {
+  paths: string[];
+  /** Where their files are. */
+  fs: MemFs;
+}
+
 /** f_type of statfs(): storage that something outside the kernel serves, as FUSE's. */
 const FUSE_SUPER_MAGIC = 0x65735546;
 /** At the storage's root, where files removed while open wait for their last close. Hidden from the box. */
 export const TRASH = '.h5box-trash';
-/** Modes the storage reports for everything: it keeps none (vfat with umask 022 does the same). */
+/** Modes the storage reports for everything: it keeps none (vfat with umask 022 does the same; drivers may say otherwise for files). */
 const DIR_MODE = 0o755;
 const FILE_MODE = 0o755;
 const EMPTY = new Uint8Array(0);
 const encoder = new TextEncoder();
+/** How long what the box knows of a shared storage stands before it is checked again, when the storage cannot say what changes. */
+export const RECHECK_MS = 1000;
+/** How soon after the storage says something changed the box looks (for inotify), and again while it is busy. */
+const LOOK_MS = 50;
+
+/** A name as a storage that folds case compares it. */
+function fold(name: string): string {
+  return name.normalize('NFC').toLowerCase();
+}
+
+/**
+ * Tests only: every check fresh() makes in a call throws a Restart first,
+ * once per node and call, so that a test can show that no call has changed
+ * anything when it restarts (`count`: how many were thrown).
+ */
+export const injectRestarts = { on: false, count: 0 };
+/** What each call was made to restart for (injectRestarts). */
+const injected = new WeakMap<object, Set<Inode>>();
 
 /** The storage work the last change of a tree started (ExtFs.change). */
 let storageWork: Promise<void> | null = null;
@@ -136,6 +224,12 @@ export class ExtFs extends SuperBlock {
   readonly fstype: string;
   readonly root: ExtDir;
   readonly driver: ExtDriver;
+  /** Others change the storage too: its tree is read as it is used and checked again (fresh()). */
+  readonly shared: boolean;
+  foldsCase: boolean;
+  /** Whether the storage folds case is not known yet (ExtDriver.foldsCase null). */
+  private caseUnknown: boolean;
+  readonly fileMode: number;
   /** Reports what goes wrong where no syscall waits (closing, parking). */
   log: (message: string) => void = () => {};
   /** Resolves once the storage is let go of, after the last mount went (release). */
@@ -150,22 +244,55 @@ export class ExtFs extends SuperBlock {
   private closing = false;
   private trashed = 0;
   private nextTrash = 0;
+  private readonly local: { rules: { anywhere: boolean; path: string[] }[]; fs: MemFs } | null;
+  // --- shared storage ---
+  /** Changes to the storage queued and not made yet. */
+  private changing = 0;
+  /** Counts the box's changes to the tree, in memory and queued: a look at the storage that saw some of them only is not taken. */
+  epoch = 0;
+  /** The storage tells what changes outside (watch): what the box knows stands until it does. */
+  watching = false;
+  /** How long what the box knows stands otherwise (ms). */
+  recheckMs = RECHECK_MS;
+  private looking: ReturnType<typeof setTimeout> | null = null;
 
-  private constructor(driver: ExtDriver) {
+  private constructor(driver: ExtDriver, local: LocalDirs | null) {
     super();
     this.driver = driver;
     this.fstype = driver.fstype;
     this.readOnly = driver.readOnly;
+    this.shared = driver.shared ?? false;
+    this.foldsCase = driver.foldsCase ?? false;
+    this.caseUnknown = driver.foldsCase === null;
+    this.fileMode = driver.fileMode ?? FILE_MODE;
     this.fixedAttrs = true;
+    this.execAll = true;
+    this.local = local && {
+      fs: local.fs,
+      rules: local.paths.map((p) => {
+        const names = p.split('/').filter((n) => n !== '' && n !== '.');
+        const anywhere = names[0] === '**';
+        if (anywhere) names.shift();
+        if (names.length === 0 || names.includes('..') || names.includes('**') || (anywhere && names.length !== 1)) {
+          throw new KError(E.INVAL, `not a subdirectory to keep local: ${p} ("a/b", or "**/name")`);
+        }
+        return { anywhere, path: names };
+      }),
+    };
     this.root = new ExtDir(this, null, '');
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
   }
 
-  /** Reads the storage's tree. */
-  static async mount(driver: ExtDriver): Promise<ExtFs> {
-    const fs = new ExtFs(driver);
+  /** Reads the storage's tree: all of it, or the top for a shared storage. */
+  static async mount(driver: ExtDriver, local: LocalDirs | null = null): Promise<ExtFs> {
+    let fs: ExtFs | null = null;
     try {
-      await fs.load(fs.root, []);
+      fs = new ExtFs(driver, local);
+      if (fs.shared) {
+        await fs.load(fs.root);
+        const self = fs;
+        fs.watching = (await driver.watch?.((changes) => self.heard(changes)).catch(() => false)) ?? false;
+      } else await fs.loadTree(fs.root, []);
       await fs.refreshSpace();
     } catch (err) {
       driver.close();
@@ -174,24 +301,78 @@ export class ExtFs extends SuperBlock {
     return fs;
   }
 
-  private async load(dir: ExtDir, path: string[]): Promise<void> {
+  private async loadTree(dir: ExtDir, path: string[]): Promise<void> {
+    const entries = await this.driver.list(path);
+    this.fill(dir, entries);
     const subdirs: Promise<void>[] = [];
-    for (const e of await this.driver.list(path)) {
-      if (path.length === 0 && e.name === TRASH) {
+    for (const [name, node] of dir.entries) if (node instanceof ExtDir) subdirs.push(this.loadTree(node, [...path, name]));
+    await Promise.all(subdirs);
+  }
+
+  /** Puts what the storage listed into a directory read for the first time. */
+  private fill(dir: ExtDir, entries: ExtEntry[]): void {
+    dir.checked = performance.now();
+    for (const e of entries) {
+      if (!dir.parent && e.name === TRASH) {
         // Left behind by a box that went away with files open: nothing holds them any more.
-        if (!this.readOnly) await this.driver.remove([TRASH], true).catch(() => {});
+        if (!this.readOnly) void this.run(() => this.driver.remove([TRASH], true)).catch(() => {});
         continue;
       }
-      if (e.dir) {
-        const d = new ExtDir(this, dir, e.name);
-        dir.entries.set(e.name, d);
-        dir.nlink++;
-        subdirs.push(this.load(d, [...path, e.name]));
-      } else {
-        dir.entries.set(e.name, new ExtFile(this, dir, e.name, e.size, e.mtime));
-      }
+      if (dir.entry(e.name)) continue;
+      dir.put(e.name, this.node(dir, e), true);
+      this.learnCase(dir, e.name);
     }
-    await Promise.all(subdirs);
+  }
+
+  /**
+   * `name` is in `dir` on the storage now: if whether the storage folds case
+   * is not known yet, it is asked by this name (in turn, after what is queued).
+   */
+  learnCase(dir: ExtDir, name: string): void {
+    if (!this.caseUnknown || name.toUpperCase() === name.toLowerCase()) return;
+    this.caseUnknown = false;
+    const path = [...dir.path(), name];
+    void this.run(() => this.driver.caseOf!(path)).then(
+      (folds) => {
+        if (folds === null) this.caseUnknown = true;
+        else if (folds) this.foldCase();
+      },
+      () => (this.caseUnknown = true),
+    );
+  }
+
+  /** The storage turned out to fold case: from now on so do the lookups. */
+  private foldCase(): void {
+    this.foldsCase = true;
+    const walk = (d: ExtDir): void => {
+      d.folded = new Map([...d.entries.keys()].map((k) => [fold(k), k]));
+      for (const n of d.entries.values()) if (n instanceof ExtDir) walk(n);
+    };
+    walk(this.root);
+  }
+
+  /** The node for what the storage listed in `dir`. */
+  private node(dir: ExtDir, e: ExtEntry): ExtDir | ExtFile | MemDir {
+    if (e.dir) return this.isLocal(dir, e.name) ? this.localDir() : new ExtDir(this, dir, e.name);
+    const file = new ExtFile(this, dir, e.name, e.size, e.mtime);
+    file.disk = { size: e.size, mtime: e.mtime };
+    return file;
+  }
+
+  /** Whether `name` in `dir` is a directory that stays in the box's memory (LocalDirs). */
+  isLocal(dir: ExtDir, name: string): boolean {
+    if (!this.local) return false;
+    const path = [...dir.path(), name];
+    const same = (a: string, b: string): boolean => (this.foldsCase ? fold(a) === fold(b) : a === b);
+    return this.local.rules.some((r) =>
+      r.anywhere ? same(r.path[0], name) : r.path.length === path.length && r.path.every((n, i) => same(n, path[i])),
+    );
+  }
+
+  localDir(): MemDir {
+    const d = new MemDir(this.local!.fs, DIR_MODE);
+    this.local!.fs.clock = this.clock;
+    return d;
   }
 
   /** Runs `op` once everything queued before it is done. */
@@ -201,11 +382,15 @@ export class ExtFs extends SuperBlock {
     return p;
   }
 
-  /** Queues the storage's side of a change to the tree; the syscall that made it waits for it (takeStorageWork). */
+  /** Queues the storage's side of a change; the syscall that made it waits for it (takeStorageWork). */
   change(op: () => Promise<void>): Promise<void> {
-    const p = this.run(op).catch((err) => {
-      throw storageError(err);
-    });
+    this.changing++;
+    this.epoch++;
+    const p = this.run(op)
+      .catch((err) => {
+        throw storageError(err);
+      })
+      .finally(() => this.changing--);
     p.catch(() => {});
     storageWork = p;
     return p;
@@ -215,6 +400,194 @@ export class ExtFs extends SuperBlock {
   drain(): Promise<void> {
     return this.run(() => {});
   }
+
+  // --- storage that others change (shared) ------------------------------------------------
+
+  /**
+   * Before a lookup in `node` (a directory) or a look at its attributes (a
+   * file): makes sure what the box has of it is not out of date, asking the
+   * storage if it may be (and throwing a Restart meanwhile).
+   */
+  fresh(node: ExtDir | ExtFile): void {
+    if (!this.shared) return;
+    if (injectRestarts.on && runningCall) {
+      let seen = injected.get(runningCall);
+      if (!seen) injected.set(runningCall, (seen = new Set()));
+      if (!seen.has(node)) {
+        seen.add(node);
+        injectRestarts.count++;
+        throw new Restart(Promise.resolve());
+      }
+    }
+    const dir = node instanceof ExtDir ? node : node.parent;
+    if (!dir) return;
+    if (dir.checked === -Infinity) throw new Restart(this.load(dir));
+    // What the box is writing is the box's until it is written back.
+    const file = node instanceof ExtFile && !node.handle?.busy?.() ? node : null;
+    const dirOld = dir.stale || performance.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
+    if (!dirOld && !file?.stale) return;
+    // While the box changes the storage, its own idea of it stands: it is checked once the changes are made.
+    if (this.changing > 0) return;
+    throw new Restart(dirOld ? this.recheck(dir) : this.recheckFile(file!));
+  }
+
+  /** Reads a directory for the first time. */
+  load(dir: ExtDir): Promise<void> {
+    if (!dir.loading) {
+      // Where it is now is where the storage has it once what is queued before this is done.
+      const path = dir.path();
+      dir.loading = this.run(() => this.driver.list(path)).then(
+        (entries) => this.fill(dir, entries),
+        (err) => {
+          dir.loading = null;
+          throw storageError(err);
+        },
+      );
+    }
+    return dir.loading;
+  }
+
+  /** Reads all of a directory, for moving it one entry at a time. */
+  async loadAll(dir: ExtDir): Promise<void> {
+    await this.load(dir);
+    await Promise.all([...dir.entries.values()].map((n) => (n instanceof ExtDir ? this.loadAll(n) : null)));
+  }
+
+  /** Throws a Restart if some directory below `dir` (and `dir`) is not read yet. */
+  needAll(dir: ExtDir): void {
+    const unread = (d: ExtDir): boolean =>
+      d.checked === -Infinity || [...d.entries.values()].some((n) => n instanceof ExtDir && unread(n));
+    if (this.shared && unread(dir)) throw new Restart(this.loadAll(dir));
+  }
+
+  /** Lists `dir` again and takes in what changed outside the box. */
+  private recheck(dir: ExtDir): Promise<void> {
+    if (!dir.checking) {
+      const epoch = this.epoch;
+      dir.checking = this.driver
+        .list(dir.path())
+        .then(
+          (entries) => {
+            if (this.epoch === epoch && this.changing === 0) this.merge(dir, entries);
+          },
+          (err) => {
+            // Gone: the directory above lists it no more.
+            if (storageError(err).errno === E.NOENT && dir.parent) dir.parent.stale = true;
+            else this.log(`reading /${dir.path().join('/')}: ${storageError(err).message}`);
+          },
+        )
+        .finally(() => {
+          dir.checked = performance.now();
+          dir.stale = false;
+          dir.checking = null;
+        });
+    }
+    return dir.checking;
+  }
+
+  /** Asks the storage about one file again. */
+  private recheckFile(file: ExtFile): Promise<void> {
+    if (!file.checking) {
+      const epoch = this.epoch;
+      file.checking = this.driver.stat!(file.path())
+        .then(
+          (e) => {
+            if (this.epoch !== epoch || this.changing > 0 || !file.parent) return;
+            if (!e || e.dir) file.parent.stale = true;
+            else this.update(file, e);
+          },
+          (err) => this.log(`reading ${file.name}: ${storageError(err).message}`),
+        )
+        .finally(() => {
+          file.stale = false;
+          file.checking = null;
+        });
+    }
+    return file.checking;
+  }
+
+  /** Takes in what the storage lists in `dir` now: what came, what went, files that changed. */
+  private merge(dir: ExtDir, entries: ExtEntry[]): void {
+    const listed = new Set<string>();
+    for (const e of entries) {
+      if (!dir.parent && e.name === TRASH) continue;
+      listed.add(e.name);
+      const cur = dir.entries.get(e.name);
+      if (cur instanceof ExtFile && !e.dir) this.update(cur, e);
+      // A directory kept in memory is the box's, whatever the storage has there.
+      else if (cur instanceof MemDir || (cur instanceof ExtDir && e.dir)) continue;
+      else {
+        if (cur) dir.drop(e.name);
+        dir.put(e.name, this.node(dir, e), false);
+        this.learnCase(dir, e.name);
+      }
+    }
+    // What the storage no longer has (directories kept in memory stay as long as the box wants them).
+    for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir)) dir.drop(name);
+  }
+
+  /** What the storage says of a file now: if it changed outside, the box sees it so. */
+  private update(file: ExtFile, e: ExtEntry): void {
+    if (file.handle?.busy?.()) return;
+    const d = file.disk;
+    if (d && d.size === e.size && d.mtime === e.mtime) return;
+    file.disk = { size: e.size, mtime: e.mtime };
+    file.resize(e.size);
+    file.atime = file.mtime = file.ctime = e.mtime;
+    file.handle?.changed?.();
+    fsnotify(file, IN_MODIFY);
+  }
+
+  /** The storage told what changed outside (ExtDriver.watch). */
+  private heard(changes: ExtChange[] | 'unknown' | 'stopped'): void {
+    if (changes === 'stopped') this.watching = false;
+    if (typeof changes === 'string') {
+      const all = (d: ExtDir): void => {
+        d.stale = true;
+        for (const n of d.entries.values()) if (n instanceof ExtDir) all(n);
+      };
+      all(this.root);
+    } else {
+      for (const c of changes) {
+        // The nearest directory the box has read, and what it has at the path.
+        let dir = this.root;
+        let i = 0;
+        for (; i < c.path.length - 1; i++) {
+          const next = dir.entry(c.path[i]);
+          if (!(next instanceof ExtDir)) break;
+          dir = next;
+        }
+        if (i < c.path.length - 1 || dir.checked === -Infinity) continue;
+        const node = dir.entry(c.path[c.path.length - 1]);
+        if (node instanceof MemDir) continue;
+        // The box's own changes come back too: those it knows of already are no news.
+        if (c.type === 'modified') {
+          if (node instanceof ExtFile && !node.handle?.busy?.()) node.stale = true;
+        } else if ((c.type === 'appeared') !== !!node) dir.stale = true;
+      }
+    }
+    this.lookSoon();
+  }
+
+  /** Looks at what the storage said changed, so that inotify tells the box's programs. */
+  private lookSoon(): void {
+    if (this.looking || this.released) return;
+    this.looking = setTimeout(() => {
+      this.looking = null;
+      if (this.changing > 0) return this.lookSoon();
+      const walk = (d: ExtDir): void => {
+        if (d.checked === -Infinity) return;
+        if (d.stale) void this.recheck(d);
+        for (const n of d.entries.values()) {
+          if (n instanceof ExtDir) walk(n);
+          else if (n instanceof ExtFile && n.stale) void this.recheckFile(n);
+        }
+      };
+      walk(this.root);
+    }, LOOK_MS);
+  }
+
+  // --- the rest ----------------------------------------------------------------------------
 
   statfs(): StatFs {
     if (performance.now() - this.space.at > 2000) void this.refreshSpace();
@@ -239,6 +612,8 @@ export class ExtFs extends SuperBlock {
   /** The last mount of this filesystem is gone: let go of the storage once nothing is open. */
   release(): void {
     this.released = true;
+    if (this.looking) clearTimeout(this.looking);
+    this.looking = null;
     this.finish();
   }
 
@@ -273,7 +648,11 @@ export class ExtFs extends SuperBlock {
       m.file.parking = new Promise<void>((resolve) => (done = resolve));
       m.file.handle = null;
       parked.push({ m, done });
-      h.close();
+      try {
+        await h.close();
+      } catch (err) {
+        this.log(`writing ${m.file.name} back: ${storageError(err).message}`);
+      }
     }
     let ok = false;
     try {
@@ -293,9 +672,24 @@ export class ExtFs extends SuperBlock {
     }
   }
 
-  /** The storage's side of removing `file` (at `path`): it waits in TRASH if it is open. */
+  /** Before removing `file`: whether it can go (EBUSY: open, and more than the box keeps of such a file). */
+  mayRemove(file: ExtFile): void {
+    const keep = this.driver.keepRemoved;
+    if (keep !== undefined && file.opens > 0 && file.size > keep) {
+      throw new KError(E.BUSY, `an open file is kept in memory when removed, up to ${keep >> 20} MiB`);
+    }
+  }
+
+  /** The storage's side of removing `file` (at `path`): if it is open, it waits in memory or in TRASH. */
   disposal(file: ExtFile, path: string[]): () => Promise<void> {
     if (file.opens === 0) return () => this.driver.remove(path, false);
+    if (this.driver.keepRemoved !== undefined) {
+      return async () => {
+        if (file.parking) await file.parking;
+        await file.handle?.detach?.();
+        await this.driver.remove(path, false);
+      };
+    }
     const trash = [TRASH, `${(++this.nextTrash).toString(36)}-${Math.random().toString(36).slice(2, 8)}`];
     file.trash = trash;
     return async () => {
@@ -313,6 +707,12 @@ export class ExtFs extends SuperBlock {
   /** The storage's side of moving `node` from `from` to `to`; `inside` is what a directory holds. */
   async move(node: ExtDir | ExtFile, from: string[], to: string[], inside: { rel: string[]; node: ExtDir | ExtFile }[]): Promise<void> {
     const d = this.driver;
+    if (this.foldsCase && from.length === to.length && from.every((n, i) => fold(n) === fold(to[i]))) {
+      // Only the case changes, which the storage would take for moving onto itself: by way of another name.
+      const by = [...to.slice(0, -1), `.h5box-${Math.random().toString(36).slice(2, 10)}`];
+      await this.move(node, from, by, inside);
+      return this.move(node, by, to, inside);
+    }
     if (node instanceof ExtFile) return this.moving([{ file: node, from, to }], () => d.move(from, to));
     if (d.movesDirectories) {
       const files: Move[] = [];
@@ -343,13 +743,23 @@ export class ExtDir extends Inode {
   declare readonly sb: ExtFs;
   parent: ExtDir | null;
   name: string;
-  readonly entries = new Map<string, ExtDir | ExtFile>();
+  /** Directories kept in the box's memory (LocalDirs) are MemDirs. */
+  readonly entries = new Map<string, ExtDir | ExtFile | MemDir>();
+  /** foldsCase: the names of the entries by their folded form. */
+  folded: Map<string, string> | null;
+  /** When the box last read the directory from the storage; -Infinity: never, its entries are not known yet. */
+  checked = -Infinity;
+  /** shared: the storage said that the directory changed. */
+  stale = false;
+  loading: Promise<void> | null = null;
+  checking: Promise<void> | null = null;
 
   constructor(sb: ExtFs, parent: ExtDir | null, name: string) {
     super(sb, S_IFDIR | DIR_MODE);
     this.parent = parent;
     this.name = name;
     this.nlink = 2;
+    this.folded = sb.foldsCase ? new Map() : null;
   }
 
   get size(): number {
@@ -363,11 +773,12 @@ export class ExtDir extends Inode {
     return names.reverse();
   }
 
-  /** Everything below, directories before what they hold (as moving it must go). */
+  /** Everything below on the storage, directories before what they hold (as moving it must go). */
   inside(): { rel: string[]; node: ExtDir | ExtFile }[] {
     const out: { rel: string[]; node: ExtDir | ExtFile }[] = [];
     const walk = (d: ExtDir, rel: string[]): void => {
       for (const [name, node] of d.entries) {
+        if (node instanceof MemDir) continue;
         out.push({ rel: [...rel, name], node });
         if (node instanceof ExtDir) walk(node, [...rel, name]);
       }
@@ -376,33 +787,75 @@ export class ExtDir extends Inode {
     return out;
   }
 
+  /** The name the directory has the entry `name` under: itself, or as the storage spells it if it folds case. */
+  actual(name: string): string | null {
+    if (this.entries.has(name)) return name;
+    return this.folded?.get(fold(name)) ?? null;
+  }
+
+  entry(name: string): ExtDir | ExtFile | MemDir | null {
+    const key = this.actual(name);
+    return key === null ? null : this.entries.get(key)!;
+  }
+
+  /** Adds an entry: a change the box made (`box`), one seen on the storage, or one read from it (`quiet`). */
+  put(name: string, node: ExtDir | ExtFile | MemDir, quiet: boolean, box = false): void {
+    if (!this.entries.has(name) && node.isDir) this.nlink++;
+    this.entries.set(name, node);
+    this.folded?.set(fold(name), name);
+    if (box) this.sb.epoch++;
+    if (quiet) return;
+    this.touchModified();
+    fsnotifyCreate(this, name, node);
+  }
+
+  /** Takes an entry out (the caller does the rest). */
+  drop(name: string, box = false): ExtDir | ExtFile | MemDir {
+    const node = this.entries.get(name)!;
+    this.entries.delete(name);
+    if (this.folded?.get(fold(name)) === name) this.folded.delete(fold(name));
+    if (node.isDir) this.nlink--;
+    if (box) this.sb.epoch++;
+    else {
+      // Gone from the storage.
+      if (!(node instanceof MemDir)) node.parent = null;
+      node.nlink = 0;
+      this.touchModified();
+      fsnotifyDelete(this, name, node);
+    }
+    return node;
+  }
+
   lookup(name: string): Inode | null {
-    return this.entries.get(name) ?? null;
+    this.sb.fresh(this);
+    return this.entry(name);
   }
 
   readdir(): DirEntry[] {
+    this.sb.fresh(this);
     const out: DirEntry[] = [];
     for (const [name, inode] of this.entries) out.push({ name, inode });
     return out;
   }
 
-  private add(name: string, node: ExtDir | ExtFile): string[] {
+  private add(name: string, node: ExtDir | ExtFile | MemDir): string[] {
     checkName(this, name);
-    if (this.entries.has(name)) throw new KError(E.EXIST);
-    this.entries.set(name, node);
-    if (node instanceof ExtDir) this.nlink++;
-    this.touchModified();
-    fsnotifyCreate(this, name, node);
+    if (this.entry(name)) throw new KError(E.EXIST);
+    this.put(name, node, false, true);
     return [...this.path(), name];
   }
 
   /** The storage would not make `node`: it goes from the tree again. */
   private undo(name: string, node: ExtDir | ExtFile): void {
     if (this.entries.get(name) !== node) return;
-    this.entries.delete(name);
-    if (node instanceof ExtDir) this.nlink--;
+    this.drop(name, true);
     node.nlink = 0;
     fsnotifyDelete(this, name, node);
+  }
+
+  /** A directory not read yet must be, before the box can tell what it holds. */
+  private mustRead(dir: ExtDir): void {
+    if (this.sb.shared && dir.checked === -Infinity) throw new Restart(this.sb.load(dir));
   }
 
   create(name: string): Inode {
@@ -411,6 +864,7 @@ export class ExtDir extends Inode {
     this.sb.change(async () => {
       try {
         await this.sb.driver.create(path);
+        this.sb.learnCase(this, name);
       } catch (err) {
         file.failed = storageError(err);
         this.undo(name, file);
@@ -421,11 +875,19 @@ export class ExtDir extends Inode {
   }
 
   mkdir(name: string): Inode {
+    // A directory that stays in the box's memory: nothing on the storage.
+    if (this.sb.isLocal(this, name)) {
+      const local = this.sb.localDir();
+      this.add(name, local);
+      return local;
+    }
     const dir = new ExtDir(this.sb, this, name);
+    dir.checked = performance.now();
     const path = this.add(name, dir);
     this.sb.change(async () => {
       try {
         await this.sb.driver.mkdir(path);
+        this.sb.learnCase(this, name);
       } catch (err) {
         this.undo(name, dir);
         throw err;
@@ -447,31 +909,35 @@ export class ExtDir extends Inode {
   }
 
   unlink(name: string): void {
-    const node = this.entries.get(name);
+    const key = this.actual(name);
+    const node = key === null ? null : this.entries.get(key)!;
     if (!node) throw new KError(E.NOENT);
-    if (node instanceof ExtDir) throw new KError(E.ISDIR);
-    const path = [...this.path(), name];
-    this.entries.delete(name);
+    if (!(node instanceof ExtFile)) throw new KError(E.ISDIR);
+    this.sb.mayRemove(node);
+    const path = [...this.path(), key!];
+    this.drop(key!, true);
     node.parent = null;
     node.nlink = 0;
     node.ctime = this.sb.clock.now();
     this.touchModified();
-    fsnotifyDelete(this, name, node);
+    fsnotifyDelete(this, key!, node);
     this.sb.change(this.sb.disposal(node, path));
   }
 
   rmdir(name: string): void {
-    const node = this.entries.get(name);
+    const key = this.actual(name);
+    const node = key === null ? null : this.entries.get(key)!;
     if (!node) throw new KError(E.NOENT);
-    if (!(node instanceof ExtDir)) throw new KError(E.NOTDIR);
-    if (node.entries.size > 0) throw new KError(E.NOTEMPTY);
-    const path = [...this.path(), name];
-    this.entries.delete(name);
-    node.parent = null;
+    if (node instanceof ExtFile) throw new KError(E.NOTDIR);
+    if (node instanceof ExtDir) this.mustRead(node);
+    if (node instanceof MemDir ? node.readdir().length > 0 : node.entries.size > 0) throw new KError(E.NOTEMPTY);
+    this.drop(key!, true);
     node.nlink = 0;
-    this.nlink--;
     this.touchModified();
-    fsnotifyDelete(this, name, node);
+    fsnotifyDelete(this, key!, node);
+    if (node instanceof MemDir) return;
+    node.parent = null;
+    const path = [...this.path(), key!];
     this.sb.change(() => this.sb.driver.remove(path, false));
   }
 
@@ -480,53 +946,63 @@ export class ExtDir extends Inode {
     // No RENAME_EXCHANGE or RENAME_WHITEOUT: vfat has neither (EINVAL).
     if (flags & ~RENAME_NOREPLACE) throw new KError(E.INVAL);
     const newDir = newDirInode;
-    const node = this.entries.get(oldName);
+    const fs = this.sb;
+    const oldKey = this.actual(oldName);
+    const node = oldKey === null ? null : this.entries.get(oldKey)!;
     if (!node) throw new KError(E.NOENT);
-    const existing = newDir.entries.get(newName);
-    if (existing === node) return;
+    const newKey = newDir.actual(newName);
+    const existing = newKey === null ? null : newDir.entries.get(newKey)!;
+    // Directories kept in memory are another filesystem's.
+    if (node instanceof MemDir || existing instanceof MemDir) throw new KError(E.XDEV);
+    if (node instanceof ExtDir && fs.isLocal(newDir, newName)) throw new KError(E.XDEV);
+    // The same entry: nothing to do, unless the storage folds case and the case changes.
+    if (existing === node && newKey === newName) return;
     checkName(newDir, newName);
-    if (existing) {
+    if (existing && existing !== node) {
       if (flags & RENAME_NOREPLACE) throw new KError(E.EXIST);
       if (existing instanceof ExtDir) {
         if (!(node instanceof ExtDir)) throw new KError(E.ISDIR);
+        this.mustRead(existing);
         if (existing.entries.size > 0) throw new KError(E.NOTEMPTY);
       } else if (node instanceof ExtDir) throw new KError(E.NOTDIR);
+      else fs.mayRemove(existing);
     }
     if (node instanceof ExtDir) {
       for (let d: ExtDir | null = newDir; d; d = d.parent) if (d === node) throw new KError(E.INVAL);
+      // Moving a directory one entry at a time takes all that it holds.
+      if (!fs.driver.movesDirectories) fs.needAll(node);
     }
-    const fs = this.sb;
-    const from = [...this.path(), oldName];
+    const from = [...this.path(), oldKey!];
     const to = [...newDir.path(), newName];
     // What the directory holds now is what the storage will hold when this change's turn comes.
     const inside = node instanceof ExtDir ? node.inside() : [];
     let replace: (() => Promise<void>) | null = null;
-    if (existing instanceof ExtFile) {
+    if (existing === node) {
+      // Only the case changes.
+    } else if (existing instanceof ExtFile) {
       existing.parent = null;
       existing.nlink = 0;
-      replace = fs.disposal(existing, to);
+      replace = fs.disposal(existing, [...newDir.path(), newKey!]);
     } else if (existing) {
       existing.parent = null;
       existing.nlink = 0;
-      newDir.nlink--;
-      replace = () => fs.driver.remove(to, false);
+      const gone = [...newDir.path(), newKey!];
+      replace = () => fs.driver.remove(gone, false);
     }
-    this.entries.delete(oldName);
+    this.drop(oldKey!, true);
     // Replacing an entry keeps its place in the directory's order.
-    newDir.entries.set(newName, node);
+    if (newKey !== null && newKey !== newName && newDir.entries.has(newKey)) newDir.drop(newKey, true);
+    newDir.put(newName, node, true, true);
     node.parent = newDir;
     node.name = newName;
-    if (node instanceof ExtDir) {
-      this.nlink--;
-      newDir.nlink++;
-    }
     node.ctime = fs.clock.now();
     this.touchModified();
     newDir.touchModified();
-    fsnotifyMove(this, oldName, newDir, newName, node, existing ?? null);
+    fsnotifyMove(this, oldKey!, newDir, newName, node, existing && existing !== node ? existing : null);
     fs.change(async () => {
       if (replace) await replace();
       await fs.move(node, from, to, inside);
+      fs.learnCase(newDir, newName);
     });
   }
 
@@ -546,13 +1022,18 @@ export class ExtFile extends Inode {
   opens = 0;
   /** While the handle is closed around a move (ExtFs.moving): resolves when it is back. */
   parking: Promise<void> | null = null;
-  /** Where the file waits for its last close after it was removed (ExtFs.disposal). */
+  /** Where the file waits for its last close after it was removed, on storage that keeps none in memory (ExtFs.disposal). */
   trash: string[] | null = null;
   /** Why the storage would not create the file. */
   failed: KError | null = null;
+  /** shared: the size and time the storage last gave for the file. */
+  disk: { size: number; mtime: number } | null = null;
+  /** shared: the storage said the file changed. */
+  stale = false;
+  checking: Promise<void> | null = null;
 
   constructor(sb: ExtFs, parent: ExtDir, name: string, size: number, mtime: number) {
-    super(sb, S_IFREG | FILE_MODE);
+    super(sb, S_IFREG | sb.fileMode);
     this.parent = parent;
     this.name = name;
     this.len = size;
@@ -563,11 +1044,31 @@ export class ExtFile extends Inode {
     return this.len;
   }
 
+  /** The storage has the file at a size the box did not make. */
+  resize(size: number): void {
+    this.len = size;
+  }
+
+  stat(): KStat {
+    this.sb.fresh(this);
+    return super.stat();
+  }
+
   /** Where the file is on the storage once the changes queued so far are made. */
   path(): string[] {
     if (this.trash) return this.trash;
     if (!this.parent) throw new KError(E.NOENT);
     return [...this.parent.path(), this.name];
+  }
+
+  /** What the storage says the file is now, from its handle (shared). */
+  private settle(h: ExtHandle): void {
+    const mtime = h.mtime?.();
+    if (mtime === undefined) return;
+    const size = h.size();
+    if (this.disk && this.disk.size === size && this.disk.mtime === mtime) return;
+    this.disk = { size, mtime };
+    this.atime = this.mtime = this.ctime = mtime;
   }
 
   async open(flags: number): Promise<File> {
@@ -581,6 +1082,7 @@ export class ExtFile extends Inode {
           if (this.handle) return;
           this.handle = await fs.driver.open(path);
           this.len = this.handle.size();
+          this.settle(this.handle);
         });
       } catch (err) {
         this.closeOne();
@@ -594,24 +1096,28 @@ export class ExtFile extends Inode {
   closeOne(): void {
     if (--this.opens > 0) return;
     const fs = this.sb;
-    void fs
-      .run(async () => {
-        if (this.opens > 0) return;
-        // As close(2), no flush: what was written is the file's, durable after fsync().
-        const h = this.handle;
-        this.handle = null;
-        try {
-          h?.close();
-          if (this.trash) {
-            const trash = this.trash;
-            this.trash = null;
-            await fs.emptyTrash(trash);
-          }
-        } finally {
-          fs.track(this, false);
+    const close = async (): Promise<void> => {
+      if (this.opens > 0) return;
+      // As close(2), no flush: what was written is the file's, durable after fsync().
+      // (A handle that holds writes back writes them back now.)
+      const h = this.handle;
+      this.handle = null;
+      try {
+        await h?.close();
+        if (h) this.settle(h);
+        if (this.trash) {
+          const trash = this.trash;
+          this.trash = null;
+          await fs.emptyTrash(trash);
         }
-      })
-      .catch((err) => fs.log(`closing ${this.name}: ${storageError(err).message}`));
+      } finally {
+        fs.track(this, false);
+      }
+    };
+    const log = (err: unknown): void => fs.log(`closing ${this.name}: ${storageError(err).message}`);
+    // close(2) waits for what is written back, and gets its error (as on NFS).
+    if (this.handle?.busy?.()) fs.change(close).catch(log);
+    else void fs.run(close).catch(log);
   }
 
   /** Bytes at `pos`, fewer at the end of the file. */
@@ -634,13 +1140,15 @@ export class ExtFile extends Inode {
     const h = this.handle;
     if (!h) throw new KError(E.IO, 'the file is not open on its storage');
     if (!Number.isSafeInteger(pos + data.byteLength)) throw new KError(E.FBIG);
+    let wait: void | Promise<void>;
     try {
-      h.write(pos, data);
+      wait = h.write(pos, data);
     } catch (err) {
       throw storageError(err);
     }
     this.wrote(pos + data.byteLength, data.byteLength > 0);
-    return data.byteLength;
+    // A handle that holds writes back may have to hand some over first.
+    return wait instanceof Promise ? wait.then(() => data.byteLength, (err) => Promise.reject(storageError(err))) : data.byteLength;
   }
 
   private wrote(end: number, modified: boolean): void {
@@ -651,10 +1159,15 @@ export class ExtFile extends Inode {
 
   /** writeAt() for callers that cannot wait (mmap's write-back): a write while parked is made when the handle is back. */
   writeNow(pos: number, data: Uint8Array): number {
+    const log = (err: unknown): void => this.sb.log(`writing ${this.name}: ${storageError(err).message}`);
     const parking = this.parking;
-    if (!parking) return this.writeAt(pos, data) as number;
+    if (!parking) {
+      const n = this.writeAt(pos, data);
+      if (n instanceof Promise) n.catch(log);
+      return data.byteLength;
+    }
     const copy = data.slice();
-    void parking.then(() => this.writeAt(pos, copy)).catch((err) => this.sb.log(`writing ${this.name}: ${storageError(err).message}`));
+    void parking.then(() => this.writeAt(pos, copy)).catch(log);
     this.wrote(pos + data.byteLength, data.byteLength > 0);
     return data.byteLength;
   }
@@ -678,7 +1191,7 @@ export class ExtFile extends Inode {
         try {
           own.truncate(size);
         } finally {
-          if (own !== this.handle) own.close();
+          if (own !== this.handle) await own.close();
         }
       });
     }
@@ -697,8 +1210,8 @@ export class ExtFile extends Inode {
   /** The contents as a Blob, which the storage reads when it is read (after what is written so far). */
   blob(): Promise<Blob> {
     const path = this.path();
-    return this.sb.run(() => {
-      if (this.handle && !this.parking) this.handle.flush();
+    return this.sb.run(async () => {
+      if (this.handle && !this.parking) await this.handle.flush();
       return this.sb.driver.blob(path);
     });
   }
@@ -714,7 +1227,7 @@ export class ExtFile extends Inode {
       try {
         return await h.read(pos, Math.max(0, Math.min(len, h.size() - pos)));
       } finally {
-        h.close();
+        await h.close();
       }
     });
   }
@@ -826,11 +1339,11 @@ export class ExtOpenFile extends File {
   }
 
   /** Writes what the handle holds back, and waits for the changes to the tree queued so far. */
-  fsync(): Promise<void> {
+  async fsync(): Promise<void> {
     const inode = this.inode;
     if (inode.handle && !inode.parking) {
       try {
-        inode.handle.flush();
+        await inode.handle.flush();
       } catch (err) {
         throw storageError(err);
       }

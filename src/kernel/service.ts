@@ -5,13 +5,15 @@
 // reached through postMessage; in Node it can be called directly.
 
 import * as A from '../shared/abi.ts';
+import { handleAccess, portAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { E, KError } from '../shared/errno.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
 import { blobDriver, type BlobFile } from './fs/blobs.ts';
-import { ExtFile, ExtFs, takeStorageWork, type ExtDriver } from './fs/extfs.ts';
+import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs } from './fs/extfs.ts';
+import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
-import { MemFile } from './fs/memfs.ts';
+import { MemFile, MemFs } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
@@ -78,15 +80,21 @@ const IMAGE_CACHE = 'h5box-images';
 export type MountSource =
   | { type: 'blobs'; files: BlobFile[] }
   | { type: 'opfs'; directory: string }
-  | { type: 'host'; directory: string };
+  | { type: 'host'; directory: string }
+  /**
+   * A directory the page picked (fs/localdir.ts): its handle, or for a box in
+   * a frame a port to the page, which does the file operations
+   * (shared/dir-access.ts); `local`: subdirectories kept in the box's memory.
+   */
+  | { type: 'directory'; handle?: DirHandleLike; port?: MessagePort; name?: string; local?: string[] };
 
 export interface MountInfo {
   path: string;
-  /** What /proc/mounts shows: blobfs, opfs or hostfs. */
+  /** What /proc/mounts shows: blobfs, opfs, hostfs or localdir. */
   fstype: string;
+  /** Files, directories and their bytes; for a directory, what its top holds (the rest is read as it is used). */
   files: number;
   directories: number;
-  /** Bytes in the files. */
   bytes: number;
 }
 
@@ -121,18 +129,34 @@ async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
 export async function mountStorage(k: Kernel, path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
   const vfs = k.vfs;
   let driver: ExtDriver;
-  if (source.type === 'blobs') driver = blobDriver(source.files);
-  else {
+  let label: string;
+  let local: LocalDirs | null = null;
+  if (source.type === 'blobs') {
+    driver = blobDriver(source.files);
+    label = 'blobs';
+  } else if (source.type === 'directory') {
+    const access = source.port
+      ? portAccess(source.port, source.name ?? 'directory')
+      : await handleAccess(source.handle as DirHandleLike, readOnly);
+    try {
+      driver = await localDirDriver(access, readOnly);
+    } catch (err) {
+      access.close();
+      throw err;
+    }
+    label = `directory:${access.name}`;
+    if (source.local?.length) local = { paths: source.local, fs: new MemFs(k, 'tmpfs') };
+  } else {
     if (!k.platform.openStorage) throw new KError(E.NODEV, `no ${source.type} storage here`);
     driver = await k.platform.openStorage(source.type, source.directory, readOnly);
+    label = `${source.type}:${source.directory}`;
   }
-  const fs = await ExtFs.mount(driver);
+  const fs = await ExtFs.mount(driver, local);
   fs.log = (message) => k.platform.log('warn', `${fs.fstype} on ${path}: ${message}`);
   try {
     await mkdirs(k, path);
     const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
     if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
-    const label = source.type === 'blobs' ? 'blobs' : `${source.type}:${source.directory}`;
     vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
   } catch (err) {
     fs.release();

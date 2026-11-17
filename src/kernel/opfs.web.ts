@@ -17,32 +17,13 @@
 // checked. Firefox throws NS_ERROR_FILE_NO_DEVICE_SPACE where the others throw
 // QuotaExceededError.
 
+import { fsError } from '../shared/dir-access.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { ExtDriver, ExtEntry, ExtHandle } from './fs/extfs.ts';
 
-/** What the DOMExceptions of the File System API mean as errnos. */
-const ERRNO: Record<string, number> = {
-  NotFoundError: E.NOENT,
-  // A sync access handle elsewhere (WebKit says InvalidStateError).
-  NoModificationAllowedError: E.BUSY,
-  InvalidStateError: E.BUSY,
-  QuotaExceededError: E.NOSPC,
-  // Firefox's name for it when a truncate() goes beyond the quota.
-  NS_ERROR_FILE_NO_DEVICE_SPACE: E.NOSPC,
-  TypeMismatchError: E.NOTDIR,
-  InvalidModificationError: E.NOTEMPTY,
-  // A name the engine does not take.
-  TypeError: E.INVAL,
-  NotAllowedError: E.ACCES,
-  SecurityError: E.ACCES,
-};
-
+/** An error of the File System API as the kernel reports it. */
 function opfsError(err: unknown): KError {
-  if (err instanceof KError) return err;
-  const e = err as { name?: string; message?: string };
-  const errno = ERRNO[e?.name ?? ''] ?? E.IO;
-  const why = errno === E.BUSY ? 'the file is open in another tab or box' : `${e?.name}: ${e?.message}`;
-  return new KError(errno, why);
+  return fsError(err, 'the file is open in another tab or box');
 }
 
 /** FileSystemHandle.move(), which the DOM types do not have yet. */

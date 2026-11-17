@@ -71,39 +71,7 @@ export function blobDriver(files: BlobFile[]): ExtDriver {
     return blob;
   };
 
-  // The chunk cache: keys are "<file number>:<chunk>", in the order last used.
-  const cache = new Map<string, Promise<Uint8Array> | Uint8Array>();
-  let nextFile = 0;
-  const chunk = (file: number, blob: Blob, index: number): Promise<Uint8Array> | Uint8Array => {
-    const key = `${file}:${index}`;
-    let c = cache.get(key);
-    if (c) {
-      cache.delete(key);
-    } else {
-      const p = blob
-        .slice(index * CHUNK, Math.min(blob.size, (index + 1) * CHUNK))
-        .arrayBuffer()
-        .then(
-          (buf) => {
-            const bytes = new Uint8Array(buf);
-            if (cache.get(key) === p) cache.set(key, bytes);
-            return bytes;
-          },
-          (err) => {
-            cache.delete(key);
-            // A File whose file changed or went away on disk (NotReadableError).
-            throw new KError(E.IO, String((err as Error)?.message ?? err));
-          },
-        );
-      c = p;
-    }
-    cache.set(key, c);
-    for (const k of cache.keys()) {
-      if (cache.size <= CACHED_CHUNKS) break;
-      cache.delete(k);
-    }
-    return c;
-  };
+  const cache = new ChunkCache();
 
   return {
     fstype: 'blobfs',
@@ -118,39 +86,13 @@ export function blobDriver(files: BlobFile[]): ExtDriver {
     },
     async open(path): Promise<ExtHandle> {
       const blob = blobAt(path);
-      const file = nextFile++;
-      let next = -1;
+      const reader = cache.reader(blob);
       return {
         asyncReads: true,
         read(pos, len) {
-          const first = Math.floor(pos / CHUNK);
-          const last = Math.floor((pos + len - 1) / CHUNK);
-          const parts: (Promise<Uint8Array> | Uint8Array)[] = [];
-          for (let i = first; i <= last; i++) parts.push(chunk(file, blob, i));
-          // A read that goes on where the last one ended: the next chunks will be wanted.
-          if (pos === next) {
-            for (let i = last + 1; i <= last + AHEAD && i * CHUNK < blob.size; i++) {
-              const c = chunk(file, blob, i);
-              if (c instanceof Promise) c.catch(() => {});
-            }
-          }
-          next = pos + len;
-          const assemble = (chunks: Uint8Array[]): Uint8Array => {
-            const start = pos - first * CHUNK;
-            if (chunks.length === 1) return chunks[0].subarray(start, start + len);
-            const out = new Uint8Array(len);
-            let off = 0;
-            for (let i = 0; i < chunks.length && off < len; i++) {
-              const c = i === 0 ? chunks[0].subarray(start) : chunks[i];
-              const n = Math.min(c.byteLength, len - off);
-              out.set(c.subarray(0, n), off);
-              off += n;
-            }
-            return out.subarray(0, off);
-          };
-          // Cached chunks answer at once.
-          if (parts.every((p) => p instanceof Uint8Array)) return assemble(parts as Uint8Array[]);
-          return Promise.all(parts).then(assemble);
+          const data = reader.read(pos, len);
+          // A File whose file changed or went away on disk (NotReadableError).
+          return data instanceof Promise ? data.catch((err) => Promise.reject(new KError(E.IO, String(err?.message ?? err)))) : data;
         },
         write: () => {
           throw new KError(E.ROFS);
@@ -160,9 +102,7 @@ export function blobDriver(files: BlobFile[]): ExtDriver {
         },
         size: () => blob.size,
         flush() {},
-        close() {
-          for (const k of [...cache.keys()]) if (k.startsWith(`${file}:`)) cache.delete(k);
-        },
+        close: () => reader.drop(),
       };
     },
     create: readOnly,
@@ -175,8 +115,100 @@ export function blobDriver(files: BlobFile[]): ExtDriver {
     async blob(path) {
       return blobAt(path);
     },
-    close() {
-      cache.clear();
-    },
+    close: () => cache.clear(),
   };
+}
+
+/** Reads a Blob in pieces, fewer bytes at its end; errors are the Blob's (NotReadableError: its file changed on disk). */
+export interface BlobReader {
+  read(pos: number, len: number): Uint8Array | Promise<Uint8Array>;
+  /** Forgets the Blob's chunks. */
+  drop(): void;
+}
+
+/**
+ * Chunks of Blobs, for the Blobs of a mount to share: a read takes the
+ * chunks it needs (blob.slice().arrayBuffer()), those cached answer at once,
+ * and a read that goes on where the last one ended reads ahead.
+ */
+export class ChunkCache {
+  /** Keys are "<blob number>:<chunk>", in the order last used. */
+  private readonly chunks = new Map<string, Promise<Uint8Array> | Uint8Array>();
+  private nextBlob = 0;
+
+  private chunk(id: number, blob: Blob, index: number): Promise<Uint8Array> | Uint8Array {
+    const key = `${id}:${index}`;
+    let c = this.chunks.get(key);
+    if (c) {
+      this.chunks.delete(key);
+    } else {
+      const p = blob
+        .slice(index * CHUNK, Math.min(blob.size, (index + 1) * CHUNK))
+        .arrayBuffer()
+        .then(
+          (buf) => {
+            const bytes = new Uint8Array(buf);
+            if (this.chunks.get(key) === p) this.chunks.set(key, bytes);
+            return bytes;
+          },
+          (err) => {
+            this.chunks.delete(key);
+            throw err;
+          },
+        );
+      c = p;
+    }
+    this.chunks.set(key, c);
+    for (const k of this.chunks.keys()) {
+      if (this.chunks.size <= CACHED_CHUNKS) break;
+      this.chunks.delete(k);
+    }
+    return c;
+  }
+
+  reader(blob: Blob): BlobReader {
+    const id = this.nextBlob++;
+    let next = -1;
+    return {
+      read: (pos, len) => {
+        len = Math.max(0, Math.min(len, blob.size - pos));
+        if (len === 0) return new Uint8Array(0);
+        const first = Math.floor(pos / CHUNK);
+        const last = Math.floor((pos + len - 1) / CHUNK);
+        const parts: (Promise<Uint8Array> | Uint8Array)[] = [];
+        for (let i = first; i <= last; i++) parts.push(this.chunk(id, blob, i));
+        // A read that goes on where the last one ended: the next chunks will be wanted.
+        if (pos === next) {
+          for (let i = last + 1; i <= last + AHEAD && i * CHUNK < blob.size; i++) {
+            const c = this.chunk(id, blob, i);
+            if (c instanceof Promise) c.catch(() => {});
+          }
+        }
+        next = pos + len;
+        const assemble = (chunks: Uint8Array[]): Uint8Array => {
+          const start = pos - first * CHUNK;
+          if (chunks.length === 1) return chunks[0].subarray(start, start + len);
+          const out = new Uint8Array(len);
+          let off = 0;
+          for (let i = 0; i < chunks.length && off < len; i++) {
+            const c = i === 0 ? chunks[0].subarray(start) : chunks[i];
+            const n = Math.min(c.byteLength, len - off);
+            out.set(c.subarray(0, n), off);
+            off += n;
+          }
+          return out.subarray(0, off);
+        };
+        // Cached chunks answer at once.
+        if (parts.every((p) => p instanceof Uint8Array)) return assemble(parts as Uint8Array[]);
+        return Promise.all(parts).then(assemble);
+      },
+      drop: () => {
+        for (const k of [...this.chunks.keys()]) if (k.startsWith(`${id}:`)) this.chunks.delete(k);
+      },
+    };
+  }
+
+  clear(): void {
+    this.chunks.clear();
+  }
 }

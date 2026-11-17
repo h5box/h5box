@@ -229,6 +229,8 @@ export class Vfs {
   // --- permissions ------------------------------------------------------
 
   mayAccess(inode: Inode, cred: Cred, mask: number): void {
+    // Modes that are made up do not decide whether a file can be executed (SuperBlock.execAll).
+    if (inode.sb.execAll && inode.isRegular) mask &= ~X_OK;
     if (cred.euid === 0) {
       // root: everything except executing a file with no execute bits at all.
       if (mask & X_OK && !inode.isDir && !(inode.mode & 0o111)) throw new KError(E.ACCES);

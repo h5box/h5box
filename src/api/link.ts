@@ -1,6 +1,6 @@
 // Transport between the public API and a kernel service.
 
-import { KError, errnoName } from '../shared/errno.ts';
+import { KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
 
 export class H5BoxError extends Error {
@@ -64,7 +64,7 @@ export class LocalLink implements KernelLink {
     const service = this.service as unknown as Record<string, (...a: unknown[]) => unknown>;
     if (!service || typeof service[method] !== 'function') throw new H5BoxError(`unknown kernel method ${method}`);
     try {
-      return (await service[method](...args)) as T;
+      return (await restarting(() => service[method](...args))) as T;
     } catch (err) {
       throw deserializeError(serializeError(err));
     }
@@ -146,7 +146,7 @@ export type FromKernelWorker =
 
 /** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
 export interface KernelPort {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   onmessage: ((ev: MessageEvent) => void) | null;
 }
 
@@ -156,6 +156,15 @@ export interface KernelPort {
  * box crashed Firefox's content process (docs/architecture.md, 浏览器差异).
  */
 const SHUTDOWN_GRACE_MS = 300;
+
+/** MessagePorts among `args` and their properties, which go to the kernel rather than being copied. */
+function ports(args: unknown[]): MessagePort[] {
+  const out: MessagePort[] = [];
+  for (const a of args) {
+    for (const v of a && typeof a === 'object' ? [a, ...Object.values(a)] : []) if (v instanceof MessagePort) out.push(v);
+  }
+  return out;
+}
 
 /** Calls a kernel service running in a dedicated worker (browser). */
 export class WorkerLink implements KernelLink {
@@ -218,7 +227,7 @@ export class WorkerLink implements KernelLink {
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       const msg: CallMessage = { type: 'call', id, method, args };
-      this.port.postMessage(msg);
+      this.port.postMessage(msg, ports(args));
     });
   }
 

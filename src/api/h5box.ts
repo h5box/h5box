@@ -8,6 +8,7 @@ import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 import { exec, endProcesses, processTree, type ExecOptions, type ExecResult } from './exec.ts';
+import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
   fetchResponse,
@@ -265,7 +266,20 @@ export type StorageSource =
    */
   | { type: 'opfs'; directory: string }
   /** Under Node: a directory of the host, read and written in place. */
-  | { type: 'host'; directory: string };
+  | { type: 'host'; directory: string }
+  /**
+   * A directory of the user's disk, read and written in place: what
+   * showDirectoryPicker() gives, or a dropped folder's
+   * getAsFileSystemHandle() (Chromium; a directory of the origin private file
+   * system works too). The page asks for the permission first, in a user
+   * gesture (requestPermission({ mode: 'readwrite' }), or 'read' with
+   * readOnly); the box sees what the user changes there meanwhile.
+   * `local`: subdirectories that stay in the box's memory instead, hiding
+   * what the disk has there (lost on unmount): paths from the directory
+   * ("node_modules", "a/b"), or a name after "**" and a slash for a directory
+   * of that name at any depth. See docs/local-dir.md.
+   */
+  | { type: 'directory'; handle: FileSystemDirectoryHandle; local?: string[] };
 
 export type { MountInfo };
 // --- external storage (end) ---
@@ -377,9 +391,13 @@ export class H5Box {
   /** Default environment for run(); merged under the caller's variables. */
   env: Record<string, string> = { ...DEFAULT_ENV };
 
+  /** A box in a frame on another origin (BootOptions.frame). */
+  private readonly framed: boolean;
+
   /** `portals` serves portals where they are not on this page's origin (a box in a frame). */
   constructor(link: KernelLink, portals?: PortalHost) {
     this.link = link;
+    this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     link.onEvent((event) => this.onEvent(event));
   }
@@ -605,15 +623,29 @@ export class H5Box {
    * (enablePersistence) leaves mounts alone. What differs from a Linux
    * filesystem: docs/architecture.md, 外部存储.
    */
-  mount(path: string, source: StorageSource, options: { readOnly?: boolean } = {}): Promise<MountInfo> {
+  async mount(path: string, source: StorageSource, options: { readOnly?: boolean } = {}): Promise<MountInfo> {
+    const readOnly = options.readOnly ?? false;
     let spec: MountSource;
     if (source.type === 'files') {
       const files = Array.from(source.files, (f) =>
         f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
       );
       spec = { type: 'blobs', files };
+    } else if (source.type === 'directory' && this.framed) {
+      // The handle does not reach the frame's origin: this page does the box's file operations, over a port.
+      const access = await handleAccess(source.handle as unknown as DirHandleLike, readOnly);
+      const channel = new MessageChannel();
+      serveAccess(access, channel.port1);
+      spec = { type: 'directory', port: channel.port2, name: source.handle.name, local: source.local };
+      return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
+        access.close();
+        channel.port1.close();
+        throw err;
+      });
+    } else if (source.type === 'directory') {
+      spec = { type: 'directory', handle: source.handle as unknown as DirHandleLike, local: source.local };
     } else spec = source;
-    return this.link.call<MountInfo>('mount', path, spec, options.readOnly ?? false);
+    return this.link.call<MountInfo>('mount', path, spec, readOnly);
   }
 
   /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */

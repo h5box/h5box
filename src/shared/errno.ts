@@ -99,3 +99,49 @@ export class KError extends Error {
 export function kerr(errno: number, detail?: string): KError {
   return new KError(errno, detail);
 }
+
+/**
+ * Thrown where the kernel must ask something outside it before it can go on
+ * (a directory of the user's disk that may have changed: fs/extfs.ts):
+ * whoever runs the call waits for `ready` and runs it again from the start
+ * (restarting()). Thrown before the call changes anything.
+ */
+export class Restart {
+  readonly ready: Promise<unknown>;
+  constructor(ready: Promise<unknown>) {
+    this.ready = ready;
+  }
+}
+
+/** A call that stops to ask the storage again (Restart) much more often than this is stuck. */
+const MAX_RESTARTS = 64;
+
+/**
+ * The call restarting() is in the synchronous part of (its `fn`, the same
+ * through its re-runs), for tests that make every check restart a call once
+ * (fs/extfs.ts, injectRestarts).
+ */
+export let runningCall: object | null = null;
+
+/** Runs `fn`, and runs it again each time it throws a Restart, once that is ready. */
+export function restarting<T>(fn: () => T | Promise<T>, tries = 0): T | Promise<T> {
+  const again = (err: unknown): Promise<T> => {
+    if (!(err instanceof Restart)) return Promise.reject(err);
+    if (tries >= MAX_RESTARTS) return Promise.reject(new KError(E.IO, 'the storage keeps changing'));
+    return err.ready.then(
+      () => restarting(fn, tries + 1),
+      () => restarting(fn, tries + 1),
+    );
+  };
+  const outer = runningCall;
+  runningCall = fn;
+  try {
+    const r = fn();
+    return r instanceof Promise ? r.catch(again) : r;
+  } catch (err) {
+    if (err instanceof Restart) return again(err);
+    throw err;
+  } finally {
+    runningCall = outer;
+  }
+}

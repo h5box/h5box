@@ -179,7 +179,8 @@
         padding: 4px 8px;
       }
       #files-status,
-      #work-status {
+      #work-status,
+      #folder-status {
         margin-top: 8px;
         font: 12px var(--mono);
         overflow-wrap: anywhere;
@@ -237,6 +238,7 @@
           <div class="buttons">
             <button type="button" id="files-pick">pick files</button>
             <input type="file" id="files-input" multiple hidden />
+            <button type="button" id="folder-pick" hidden>open a folder</button>
           </div>
           <form id="download" class="buttons">
             <input name="path" placeholder="/mnt/work/out.mp4" aria-label="path of a file to download" />
@@ -244,6 +246,7 @@
           </form>
           <p id="files-status"></p>
           <p id="work-status"></p>
+          <p id="folder-status"></p>
         </section>
         <section>
           <h2>What is running here</h2>

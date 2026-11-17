@@ -1,0 +1,239 @@
+// A FileSystemDirectoryHandle over a directory of the host, for tests under
+// Node: what Chromium gives the page for a directory of the user's disk, as
+// far as the box uses it (src/shared/dir-access.ts), measured there
+// (docs/local-dir.md):
+// - getFile() is a snapshot that cannot be read once the file changes
+//   (NotReadableError; fs.openAsBlob() behaves so too);
+// - createWritable() writes a swap file beside the file ("<name>.crswap")
+//   that takes its place when it closes, copying the file first if asked to
+//   keep its data;
+// - symbolic links are not there (not listed, NotFoundError, nothing made
+//   in their place), FIFOs are empty files;
+// - errors are DOMExceptions of the same names.
+// `foldCase` makes it behave as the disk of a Windows or macOS host (names
+// that differ in case only are one entry); `permission` says what the user
+// granted, as queryPermission() would, and can change meanwhile.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DirHandleLike, FileHandleLike, WritableLike } from '../../src/shared/dir-access.ts';
+
+export interface FakeOptions {
+  foldCase?: boolean;
+  /** 'granted', 'prompt' or 'denied' for a mode; granted unless it says. */
+  permission?: (mode: 'read' | 'readwrite') => string;
+  /** Leave out FileSystemFileHandle.move(), as engines that cannot move a file of the user's disk. */
+  noMove?: boolean;
+  /** Counts the calls the box makes, by name. */
+  calls?: Map<string, number>;
+}
+
+const dom = (name: string, message = name): DOMException => new DOMException(message, name);
+
+function count(o: FakeOptions, call: string): void {
+  o.calls?.set(call, (o.calls.get(call) ?? 0) + 1);
+}
+
+function allowed(o: FakeOptions, mode: 'read' | 'readwrite'): void {
+  if ((o.permission?.(mode) ?? 'granted') !== 'granted') throw dom('NotAllowedError', 'The request is not allowed by the user agent or the platform in the current context.');
+}
+
+function checkName(name: string): void {
+  if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) throw new TypeError(`Name is not allowed: ${name}`);
+}
+
+const fold = (n: string): string => n.normalize('NFC').toLowerCase();
+
+/** The name `name` has in directory `dir` (another case of it, if the disk folds case), or null. */
+function find(o: FakeOptions, dir: string, name: string): string | null {
+  if (!o.foldCase) return fs.existsSync(path.join(dir, name)) || isLink(path.join(dir, name)) ? name : null;
+  for (const n of fs.readdirSync(dir)) if (fold(n) === fold(name)) return n;
+  return null;
+}
+
+function isLink(p: string): boolean {
+  return fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
+class FakeFile implements FileHandleLike {
+  readonly kind = 'file' as const;
+  readonly name: string;
+  readonly at: string;
+  private readonly o: FakeOptions;
+  move?: (dir: DirHandleLike, name: string) => Promise<void>;
+
+  constructor(at: string, name: string, o: FakeOptions) {
+    this.at = at;
+    this.name = name;
+    this.o = o;
+    if (!o.noMove) {
+      this.move = async (dir, name) => {
+        count(o, 'move');
+        allowed(o, 'readwrite');
+        checkName(name);
+        const to = path.join((dir as FakeDir).at, name);
+        if (!fs.existsSync(this.at)) throw dom('NotFoundError');
+        fs.renameSync(this.at, to);
+      };
+    }
+  }
+
+  async getFile(): Promise<File> {
+    count(this.o, 'getFile');
+    allowed(this.o, 'read');
+    const st = fs.statSync(this.at, { throwIfNoEntry: false });
+    if (!st?.isFile() && !st?.isFIFO()) throw dom('NotFoundError');
+    const blob = st.isFIFO() ? new Blob([]) : await fs.openAsBlob(this.at);
+    return new File([blob], this.name, { lastModified: Math.floor(st.mtimeMs) });
+  }
+
+  async createWritable(options: { keepExistingData?: boolean } = {}): Promise<WritableLike> {
+    count(this.o, options.keepExistingData ? 'createWritable(keep)' : 'createWritable');
+    allowed(this.o, 'readwrite');
+    if (!fs.existsSync(this.at)) throw dom('NotFoundError');
+    const swap = `${this.at}.crswap`;
+    if (options.keepExistingData) fs.copyFileSync(this.at, swap);
+    else fs.writeFileSync(swap, '');
+    const fd = fs.openSync(swap, 'r+');
+    let done = false;
+    const end = (): void => {
+      if (done) throw dom('TypeError', 'the stream is closed');
+      done = true;
+      fs.closeSync(fd);
+    };
+    return {
+      write: async ({ position, data }) => {
+        allowed(this.o, 'readwrite');
+        const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+        for (let off = 0; off < bytes.byteLength; ) off += fs.writeSync(fd, bytes, off, bytes.byteLength - off, position + off);
+      },
+      truncate: async (size) => fs.ftruncateSync(fd, size),
+      close: async () => {
+        end();
+        allowed(this.o, 'readwrite');
+        fs.renameSync(swap, this.at);
+      },
+      abort: async () => {
+        end();
+        fs.rmSync(swap, { force: true });
+      },
+    };
+  }
+}
+
+class FakeDir implements DirHandleLike {
+  readonly kind = 'directory' as const;
+  readonly name: string;
+  readonly at: string;
+  private readonly o: FakeOptions;
+
+  constructor(at: string, name: string, o: FakeOptions) {
+    this.at = at;
+    this.name = name;
+    this.o = o;
+  }
+
+  private entry(name: string): { at: string; st: fs.Stats } | null {
+    checkName(name);
+    const actual = find(this.o, this.at, name);
+    if (actual === null) return null;
+    const at = path.join(this.at, actual);
+    const st = fs.lstatSync(at, { throwIfNoEntry: false });
+    // Symbolic links are not there.
+    return st && !st.isSymbolicLink() ? { at, st } : null;
+  }
+
+  async getDirectoryHandle(name: string, options: { create?: boolean } = {}): Promise<DirHandleLike> {
+    count(this.o, options.create ? 'getDirectoryHandle(create)' : 'getDirectoryHandle');
+    allowed(this.o, options.create ? 'readwrite' : 'read');
+    const e = this.entry(name);
+    if (e) {
+      if (!e.st.isDirectory()) throw dom('TypeMismatchError');
+      return new FakeDir(e.at, name, this.o);
+    }
+    if (!options.create || isLink(path.join(this.at, name))) throw dom('NotFoundError');
+    fs.mkdirSync(path.join(this.at, name));
+    return new FakeDir(path.join(this.at, name), name, this.o);
+  }
+
+  async getFileHandle(name: string, options: { create?: boolean } = {}): Promise<FileHandleLike> {
+    count(this.o, options.create ? 'getFileHandle(create)' : 'getFileHandle');
+    allowed(this.o, options.create ? 'readwrite' : 'read');
+    const e = this.entry(name);
+    if (e) {
+      if (e.st.isDirectory()) throw dom('TypeMismatchError');
+      return new FakeFile(e.at, name, this.o);
+    }
+    // Nor is anything made where a symbolic link is (Chromium's LocalFileUtil answers NOT_FOUND for links).
+    if (!options.create || isLink(path.join(this.at, name))) throw dom('NotFoundError');
+    fs.writeFileSync(path.join(this.at, name), '');
+    return new FakeFile(path.join(this.at, name), name, this.o);
+  }
+
+  async removeEntry(name: string, options: { recursive?: boolean } = {}): Promise<void> {
+    count(this.o, 'removeEntry');
+    allowed(this.o, 'readwrite');
+    const e = this.entry(name);
+    if (!e) throw dom('NotFoundError');
+    if (e.st.isDirectory() && !options.recursive && fs.readdirSync(e.at).length > 0) throw dom('InvalidModificationError');
+    fs.rmSync(e.at, { recursive: true, force: true });
+  }
+
+  async *entries(): AsyncIterable<[string, DirHandleLike | FileHandleLike]> {
+    count(this.o, 'entries');
+    allowed(this.o, 'read');
+    if (!fs.existsSync(this.at)) throw dom('NotFoundError');
+    for (const d of fs.readdirSync(this.at, { withFileTypes: true })) {
+      if (d.isSymbolicLink()) continue;
+      const at = path.join(this.at, d.name);
+      yield [d.name, d.isDirectory() ? new FakeDir(at, d.name, this.o) : new FakeFile(at, d.name, this.o)];
+    }
+  }
+
+  async queryPermission(descriptor: { mode: 'read' | 'readwrite' }): Promise<string> {
+    return this.o.permission?.(descriptor.mode) ?? 'granted';
+  }
+}
+
+/** A directory handle over `root`, a directory of the host. */
+export function fakeDirHandle(root: string, options: FakeOptions = {}): DirHandleLike {
+  return new FakeDir(root, path.basename(root), options);
+}
+
+/**
+ * FileSystemObserver for these handles, over fs.watch(): set it as
+ * globalThis.FileSystemObserver to have the box told what changes, as
+ * Chromium tells it (shared/dir-access.ts). Returns what takes it away.
+ */
+export function installFakeObserver(): () => void {
+  interface Record {
+    type: string;
+    relativePathComponents: string[];
+  }
+  class FakeObserver {
+    private readonly cb: (records: Record[]) => void;
+    private readonly watchers: fs.FSWatcher[] = [];
+    constructor(cb: (records: Record[]) => void) {
+      this.cb = cb;
+    }
+    async observe(handle: DirHandleLike, options: { recursive: boolean }): Promise<void> {
+      const root = (handle as FakeDir).at;
+      this.watchers.push(
+        fs.watch(root, { recursive: options.recursive }, (event, filename) => {
+          if (!filename) return this.cb([{ type: 'unknown', relativePathComponents: [] }]);
+          const type = event === 'change' ? 'modified' : fs.existsSync(path.join(root, filename)) ? 'appeared' : 'disappeared';
+          this.cb([{ type, relativePathComponents: filename.split(path.sep) }]);
+        }),
+      );
+    }
+    disconnect(): void {
+      for (const w of this.watchers.splice(0)) w.close();
+    }
+  }
+  const g = globalThis as { FileSystemObserver?: unknown };
+  const before = g.FileSystemObserver;
+  g.FileSystemObserver = FakeObserver;
+  return () => {
+    g.FileSystemObserver = before;
+  };
+}

@@ -1,0 +1,473 @@
+// A directory of the user's disk mounted into the box (src/kernel/fs/localdir.ts,
+// src/shared/dir-access.ts, the `shared` parts of src/kernel/fs/extfs.ts),
+// against a FileSystemDirectoryHandle over a temporary directory of the host
+// that behaves as Chromium's does (tests/integration/dir-handle.ts): what the
+// box writes is held and written back whole, what changes on the disk shows
+// in the box, names fold case where the disk does, chosen subdirectories stay
+// in memory, the permission decides, and the same goes through a MessagePort.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import * as A from '../../src/shared/abi.ts';
+import { E, KError, restarting } from '../../src/shared/errno.ts';
+import { handleAccess, portAccess, serveAccess } from '../../src/shared/dir-access.ts';
+import { ExtFs, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
+import type { File } from '../../src/kernel/fs/file.ts';
+import { Extents, HOLD, KEEP_REMOVED, localDirDriver } from '../../src/kernel/fs/localdir.ts';
+import { MemFs, type FsHost } from '../../src/kernel/fs/memfs.ts';
+import { InotifyGroup } from '../../src/kernel/inotify.ts';
+import { Vfs } from '../../src/kernel/fs/vfs.ts';
+import { rootCred } from '../../src/kernel/task.ts';
+import { fakeDirHandle, installFakeObserver, type FakeOptions } from '../integration/dir-handle.ts';
+
+const host: FsHost = {
+  openDevice: () => {
+    throw new Error('no devices here');
+  },
+  openFifo: () => {
+    throw new Error('no fifos here');
+  },
+};
+
+const text = (s: string): Uint8Array => new TextEncoder().encode(s);
+const str = (b: Uint8Array): string => new TextDecoder().decode(b);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const temps: string[] = [];
+const mounts: ExtFs[] = [];
+after(async () => {
+  // Unmounted: the storage (and the ports to it) let go.
+  for (const m of mounts) m.release();
+  await Promise.all(mounts.map((m) => m.closed));
+  for (const t of temps) fs.rmSync(t, { recursive: true, force: true });
+});
+
+function tempDir(files: Record<string, string> = {}): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localdir-'));
+  temps.push(dir);
+  for (const [name, data] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    if (name.endsWith('/')) fs.mkdirSync(path.join(dir, name), { recursive: true });
+    else fs.writeFileSync(path.join(dir, name), data);
+  }
+  return dir;
+}
+
+/** Mounts `dir` at /mnt, through `opts` (FakeOptions; `local` for LocalDirs, `port` to go through a MessagePort). */
+async function setup(dir: string, opts: FakeOptions & { local?: string[]; port?: boolean; readOnly?: boolean } = {}) {
+  const vfs = new Vfs(new MemFs(host));
+  const ctx = vfs.rootContext();
+  const cred = rootCred();
+  vfs.mkdir(ctx, cred, vfs.root, '/mnt', 0o755, null);
+  const calls = (opts.calls ??= new Map());
+  const readOnly = opts.readOnly ?? false;
+  let access = await handleAccess(fakeDirHandle(dir, opts), readOnly);
+  if (opts.port) {
+    const channel = new MessageChannel();
+    serveAccess(access, channel.port1);
+    access = portAccess(channel.port2, access.name);
+  }
+  const driver = await localDirDriver(access, readOnly);
+  const local = opts.local ? { paths: opts.local, fs: new MemFs(host) } : null;
+  const ext = await ExtFs.mount(driver, local);
+  mounts.push(ext);
+  const errors: string[] = [];
+  ext.log = (m) => errors.push(m);
+  vfs.mount('/mnt', ext, { source: 'test', fstype: ext.fstype });
+  /** Runs a call as the kernel does: again whenever it has to ask the disk first, waiting for its changes. */
+  const call = async <T>(fn: () => T | Promise<T>): Promise<T> =>
+    restarting(async () => {
+      takeStorageWork();
+      const r = await fn();
+      await takeStorageWork();
+      return r;
+    });
+  const open = (p: string, flags = A.O_RDWR): Promise<File> => call(async () => (await vfs.open(ctx, cred, vfs.root, p, flags, 0o644, null)).ref());
+  /** close(2): waits for what is written back. */
+  const close = (f: File): Promise<void> => call(() => f.unref());
+  const write = async (p: string, data: string, flags = A.O_WRONLY | A.O_CREAT | A.O_TRUNC): Promise<void> => {
+    const f = await open(p, flags);
+    await f.write(null, text(data));
+    await close(f);
+  };
+  const read = async (p: string): Promise<string> => {
+    const f = await open(p, A.O_RDONLY);
+    let out = '';
+    for (let d; (d = await f.read(null, 1 << 20)).byteLength > 0; ) out += str(d);
+    await close(f);
+    return out;
+  };
+  return {
+    vfs,
+    ctx,
+    cred,
+    ext,
+    calls,
+    errors,
+    call,
+    open,
+    close,
+    write,
+    read,
+    ls: (p: string) => call(() => vfs.resolveInode(ctx, vfs.root, p, true, null).readdir(null).map((e) => e.name).sort()),
+    stat: (p: string) => call(() => vfs.stat(ctx, vfs.root, p, 0, null)),
+    exists: (p: string) => call(() => vfs.stat(ctx, vfs.root, p, 0, null)).then(() => true, (err) => (err?.errno === E.NOENT ? false : Promise.reject(err))),
+    mkdir: (p: string) => call(() => vfs.mkdir(ctx, cred, vfs.root, p, 0o755, null)),
+    rmdir: (p: string) => call(() => vfs.rmdir(ctx, cred, vfs.root, p, null)),
+    unlink: (p: string) => call(() => vfs.unlink(ctx, cred, vfs.root, p, null)),
+    rename: (a: string, b: string) => call(() => vfs.rename(ctx, cred, vfs.root, a, vfs.root, b, 0, null)),
+    host: (p: string) => fs.readFileSync(path.join(dir, p), 'utf8'),
+    hostNames: (p = '') => fs.readdirSync(path.join(dir, p)).sort(),
+  };
+}
+
+/** Rejects with `errno`. */
+async function fails(p: Promise<unknown>, errno: number): Promise<void> {
+  await assert.rejects(p, (err: unknown) => (err as KError)?.errno === errno || assert.fail(`expected errno ${errno}, got ${err}`));
+}
+
+describe('extents of writes held in memory', () => {
+  it('merge, cut and answer reads as a byte array would', () => {
+    // A reference: what a file of these writes holds, and which bytes were written.
+    let seed = 42;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) >>> 0) % n);
+    const size = 4096;
+    const ref = new Uint8Array(size);
+    const has = new Uint8Array(size);
+    const e = new Extents();
+    for (let i = 0; i < 3000; i++) {
+      if (rnd(10) === 0) {
+        const n = rnd(size);
+        e.cut(n);
+        ref.fill(0, n);
+        has.fill(0, n);
+      } else {
+        // Appends often, as programs do.
+        const pos = rnd(3) === 0 ? rnd(size - 100) : Math.min(size - 100, has.lastIndexOf(1) + 1);
+        const data = new Uint8Array(1 + rnd(99)).map(() => rnd(256));
+        e.put(pos, data);
+        ref.set(data, pos);
+        has.fill(1, pos, pos + data.byteLength);
+      }
+      assert.equal(e.bytes, has.reduce((a, b) => a + b, 0));
+    }
+    const out = new Uint8Array(size);
+    e.copyTo(out, 0);
+    assert.deepEqual(out, ref.map((b, k) => (has[k] ? b : 0)));
+    for (const { pos, data } of e.list()) {
+      assert.ok(e.covers(pos, pos + data.byteLength));
+      assert.ok(!e.covers(pos, pos + data.byteLength + 1));
+    }
+  });
+});
+
+describe('a directory of the user\'s disk', () => {
+  it('reads the top when mounted and the rest as it is used', async () => {
+    const dir = tempDir({ 'a.txt': 'hello\n', 'src/deep/x.c': 'int x;\n', 'src/y.c': 'int y;\n' });
+    const t = await setup(dir);
+    assert.equal(t.calls.get('entries'), 2, 'the top, and the case probe');
+    assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'src']);
+    assert.equal(t.calls.get('entries'), 2);
+    assert.deepEqual(await t.ls('/mnt/src'), ['deep', 'y.c']);
+    assert.equal(await t.read('/mnt/src/deep/x.c'), 'int x;\n');
+    assert.equal(t.calls.get('entries'), 4);
+    // Files show 0644, directories 0755, and any file may be executed (its mode is made up).
+    const st = await t.stat('/mnt/a.txt');
+    assert.equal(st.mode & 0o7777, 0o644);
+    assert.equal((await t.stat('/mnt/src')).mode & 0o7777, 0o755);
+    const inode = t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/a.txt', true, null);
+    t.vfs.mayAccess(inode, t.cred, A.X_OK);
+    t.vfs.mayAccess(inode, { ...t.cred, euid: 1000, uid: 1000 }, A.X_OK);
+    t.vfs.chmod(inode, t.cred, 0o755);
+    assert.equal(inode.mode & 0o7777, 0o644);
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('writes a file back whole when it is closed, without copying what a write replaces', async () => {
+    const dir = tempDir({ 'old.txt': 'old contents\n' });
+    const t = await setup(dir);
+    await t.write('/mnt/new.txt', 'brand new\n');
+    assert.equal(t.host('new.txt'), 'brand new\n');
+    assert.equal(t.calls.get('createWritable'), 1);
+    // O_TRUNC and written whole: nothing to keep.
+    await t.write('/mnt/old.txt', 'replaced\n');
+    assert.equal(t.host('old.txt'), 'replaced\n');
+    assert.equal(t.calls.get('createWritable(keep)'), undefined);
+    // Appending keeps what the file has (the browser copies it).
+    await t.write('/mnt/old.txt', 'and more\n', A.O_WRONLY | A.O_APPEND);
+    assert.equal(t.host('old.txt'), 'replaced\nand more\n');
+    assert.equal(t.calls.get('createWritable(keep)'), 1);
+    // Two descriptors see each other's writes at once; the disk gets them at the last close.
+    const a = await t.open('/mnt/old.txt');
+    const b = await t.open('/mnt/old.txt', A.O_RDONLY);
+    await a.pwriteAsync(text('R'), 0);
+    assert.equal(str(await b.preadAsync(3, 0)), 'Rep');
+    await t.close(a);
+    assert.equal(t.host('old.txt'), 'replaced\nand more\n');
+    await t.close(b);
+    assert.equal(t.host('old.txt'), 'Replaced\nand more\n');
+    assert.deepEqual(t.hostNames(), ['new.txt', 'old.txt'], 'no swap files left');
+  });
+
+  it('keeps a writer open for a large file, writes it once, and reads back what it handed over', async () => {
+    const dir = tempDir();
+    const t = await setup(dir);
+    const f = await t.open('/mnt/big', A.O_RDWR | A.O_CREAT);
+    const chunk = new Uint8Array(1 << 20);
+    const total = HOLD * 3;
+    for (let pos = 0; pos < total; pos += chunk.byteLength) {
+      chunk.fill((pos >> 20) & 0xff);
+      await f.write(null, chunk);
+    }
+    // Handed over, not written back yet: one writer, nothing copied.
+    assert.equal(t.calls.get('createWritable'), 1);
+    assert.equal(fs.statSync(path.join(dir, 'big')).size, 0);
+    // Reading what was handed over writes it back first.
+    assert.deepEqual([...(await f.preadAsync(2, 5 << 20))], [5, 5]);
+    assert.equal(fs.statSync(path.join(dir, 'big')).size, total);
+    // Cut, then made longer: zeros between.
+    f.truncate(10);
+    await f.pwriteAsync(text('end'), 100);
+    await t.close(f);
+    const disk = fs.readFileSync(path.join(dir, 'big'));
+    assert.equal(disk.byteLength, 103);
+    assert.deepEqual([...disk.subarray(0, 10)], Array(10).fill(0));
+    assert.deepEqual([...disk.subarray(10, 100)], Array(90).fill(0));
+    assert.equal(disk.subarray(100).toString(), 'end');
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('sees what changes on the disk once it looks again, and reads a file afresh', async () => {
+    const dir = tempDir({ 'a.txt': 'one\n', 'gone.txt': 'x', 'sub/': '' });
+    const t = await setup(dir);
+    t.ext.recheckMs = 50;
+    assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'gone.txt', 'sub']);
+    const f = await t.open('/mnt/a.txt', A.O_RDONLY);
+    assert.equal(str(await f.preadAsync(10, 0)), 'one\n');
+    await sleep(20);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
+    fs.writeFileSync(path.join(dir, 'new.txt'), 'new\n');
+    fs.rmSync(path.join(dir, 'gone.txt'));
+    fs.writeFileSync(path.join(dir, 'sub/inner.txt'), 'in\n');
+    // Within the interval the box's idea stands.
+    assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'gone.txt', 'sub']);
+    await sleep(60);
+    assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'new.txt', 'sub']);
+    assert.equal((await t.stat('/mnt/a.txt')).size, 12);
+    // The open file reads the new contents (its snapshot fails, and is taken again).
+    assert.equal(str(await f.preadAsync(20, 0)), 'two, longer\n');
+    await t.close(f);
+    assert.equal(await t.read('/mnt/sub/inner.txt'), 'in\n');
+    await t.call(() => t.vfs.stat(t.ctx, t.vfs.root, '/mnt/gone.txt', 0, null)).then(
+      () => assert.fail('gone.txt is still there'),
+      (err) => assert.equal(err.errno, E.NOENT),
+    );
+  });
+
+  it('is told what changes on the disk where the browser can (FileSystemObserver), and tells inotify', async () => {
+    const uninstall = installFakeObserver();
+    try {
+      const dir = tempDir({ 'a.txt': 'one\n', 'sub/b.txt': 'b' });
+      const t = await setup(dir);
+      assert.equal(t.ext.watching, true);
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt']);
+      // The box's own writes come back as news it already has.
+      await t.write('/mnt/sub/c.txt', 'mine');
+      await sleep(150);
+      const lists = t.calls.get('entries');
+      assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt', 'c.txt']);
+      assert.equal(t.calls.get('entries'), lists);
+      // inotify on the directory, as a watcher in the box (a dev server) would have.
+      const sub = t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/sub', true, null);
+      const events: string[] = [];
+      const ino = new InotifyGroup();
+      ino.enqueue = (_wd, mask, _cookie, name) => void events.push(`${mask & A.IN_CREATE ? 'create' : mask & A.IN_DELETE ? 'delete' : 'modify'} ${name}`);
+      ino.addWatch(sub, A.IN_CREATE | A.IN_DELETE);
+      fs.writeFileSync(path.join(dir, 'sub/new.txt'), 'outside');
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
+      fs.rmSync(path.join(dir, 'sub/b.txt'));
+      for (let i = 0; i < 50 && events.length < 2; i++) await sleep(20);
+      // Seen without waiting for the interval (it is a minute here).
+      t.ext.recheckMs = 60000;
+      assert.deepEqual(await t.ls('/mnt/sub'), ['c.txt', 'new.txt']);
+      assert.equal((await t.stat('/mnt/a.txt')).size, 12);
+      assert.deepEqual(events.sort(), ['create new.txt', 'delete b.txt']);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('keeps its own idea of a file while it writes it', async () => {
+    const dir = tempDir({ 'a.txt': '' });
+    const t = await setup(dir);
+    t.ext.recheckMs = 50;
+    const f = await t.open('/mnt/a.txt', A.O_WRONLY);
+    await f.write(null, text('box'));
+    await sleep(60);
+    assert.equal((await t.stat('/mnt/a.txt')).size, 3);
+    await t.close(f);
+    assert.equal(t.host('a.txt'), 'box');
+    assert.equal((await t.stat('/mnt/a.txt')).size, 3);
+  });
+
+  it('refuses links, special files and names the disk would not take', async () => {
+    const dir = tempDir();
+    const t = await setup(dir);
+    await t.write('/mnt/f', 'x');
+    await fails(t.call(() => t.vfs.symlink(t.ctx, t.cred, 'f', t.vfs.root, '/mnt/l', null)), E.PERM);
+    await fails(t.call(() => t.vfs.link(t.ctx, t.cred, t.vfs.root, '/mnt/f', t.vfs.root, '/mnt/h', true, null)), E.PERM);
+    await fails(t.call(() => t.vfs.mknod(t.ctx, t.cred, t.vfs.root, '/mnt/p', A.S_IFIFO | 0o644, 0, null)), E.PERM);
+    await fails(t.write('/mnt/a\\b', 'x'), E.INVAL);
+    assert.deepEqual(t.hostNames(), ['f']);
+  });
+
+  it('renames, removes and moves directories one file at a time', async () => {
+    const dir = tempDir({ 'd/a.txt': 'a', 'd/e/b.txt': 'b', 'keep.txt': 'k' });
+    const t = await setup(dir);
+    // A directory not read yet is read whole before it moves.
+    await t.rename('/mnt/d', '/mnt/moved');
+    assert.deepEqual(t.hostNames(), ['keep.txt', 'moved']);
+    assert.equal(t.host('moved/e/b.txt'), 'b');
+    await t.rename('/mnt/keep.txt', '/mnt/moved/a.txt');
+    assert.equal(t.host('moved/a.txt'), 'k');
+    await fails(t.rmdir('/mnt/moved'), E.NOTEMPTY);
+    await t.unlink('/mnt/moved/e/b.txt');
+    await t.rmdir('/mnt/moved/e');
+    assert.deepEqual(t.hostNames('moved'), ['a.txt']);
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('folds case where the disk does, as vfat', async () => {
+    const dir = tempDir({ 'README.md': 'read me\n' });
+    const t = await setup(dir, { foldCase: true });
+    assert.equal(t.ext.foldsCase, true);
+    assert.equal(await t.read('/mnt/readme.MD'), 'read me\n');
+    await fails(t.open('/mnt/Readme.md', A.O_WRONLY | A.O_CREAT | A.O_EXCL), E.EXIST);
+    // Only the case changes.
+    await t.rename('/mnt/README.md', '/mnt/Readme.md');
+    assert.deepEqual(t.hostNames(), ['Readme.md']);
+    assert.deepEqual(await t.ls('/mnt'), ['Readme.md']);
+    // Without folding (Linux), the other case is another file.
+    const u = await setup(tempDir({ 'README.md': 'x' }));
+    assert.equal(u.ext.foldsCase, false);
+    assert.equal(await u.exists('/mnt/readme.md'), false);
+  });
+
+  it('finds out about case from names that are there, making none to probe with', async () => {
+    // Names without letters at the top, one a little way down.
+    const deep = tempDir({ '1/2/Name.txt': 'n', '3': '' });
+    const d = await setup(deep, { foldCase: true });
+    assert.equal(d.ext.foldsCase, true);
+    assert.equal(d.calls.get('getFileHandle(create)') ?? 0, 0);
+    // An empty directory: not known until a name with letters appears, the box's own here.
+    const dir = tempDir();
+    const t = await setup(dir, { foldCase: true });
+    assert.equal(t.ext.foldsCase, false);
+    await t.write('/mnt/123', 'digits');
+    assert.equal(t.ext.foldsCase, false);
+    await t.write('/mnt/Foo.txt', 'foo');
+    await t.ext.drain();
+    assert.equal(t.ext.foldsCase, true);
+    assert.equal(await t.read('/mnt/FOO.TXT'), 'foo');
+    assert.deepEqual(t.hostNames(), ['123', 'Foo.txt']);
+    // Read-only and empty: nothing is made, ever.
+    const r = await setup(tempDir(), { foldCase: true, readOnly: true });
+    assert.equal(r.ext.foldsCase, false);
+    assert.equal(r.calls.get('getFileHandle(create)'), undefined);
+  });
+
+  it('keeps a file removed while open in memory, leaving nothing on the disk', async () => {
+    const dir = tempDir({ 'open.txt': 'held open\n', 'target.txt': 'old target\n', big: '' });
+    fs.truncateSync(path.join(dir, 'big'), KEEP_REMOVED + 1);
+    const t = await setup(dir);
+    const f = await t.open('/mnt/open.txt');
+    await f.pwriteAsync(text('HELD'), 0);
+    await t.unlink('/mnt/open.txt');
+    assert.deepEqual(t.hostNames(), ['big', 'target.txt']);
+    // Still read and written through the descriptor, with what the disk had and what the box wrote.
+    assert.equal(str(await f.preadAsync(100, 0)), 'HELD open\n');
+    await f.pwriteAsync(text('more'), 10);
+    assert.equal(str(await f.preadAsync(100, 0)), 'HELD open\nmore');
+    // Up to a limit; past it, ENOSPC.
+    await fails(Promise.resolve().then(() => f.pwriteAsync(text('x'), KEEP_REMOVED)), E.NOSPC);
+    await t.close(f);
+    // Renamed over while open: the old contents stay readable, the disk has the new file.
+    const g = await t.open('/mnt/target.txt', A.O_RDONLY);
+    await t.write('/mnt/new.txt', 'new target\n');
+    await t.rename('/mnt/new.txt', '/mnt/target.txt');
+    assert.equal(t.host('target.txt'), 'new target\n');
+    assert.equal(str(await g.preadAsync(100, 0)), 'old target\n');
+    await t.close(g);
+    assert.deepEqual(t.hostNames(), ['big', 'target.txt']);
+    // A file too large to keep: removing it while open is refused.
+    const b = await t.open('/mnt/big', A.O_RDONLY);
+    await fails(t.unlink('/mnt/big'), E.BUSY);
+    await t.close(b);
+    await t.unlink('/mnt/big');
+    assert.deepEqual(t.hostNames(), ['target.txt']);
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('keeps the chosen subdirectories in memory, hiding what the disk has there', async () => {
+    const dir = tempDir({ 'package.json': '{}', 'node_modules/old/index.js': 'host', 'pkg/a/node_modules/': '' });
+    const t = await setup(dir, { local: ['node_modules', '**/node_modules'] });
+    assert.deepEqual(await t.ls('/mnt/node_modules'), []);
+    await t.mkdir('/mnt/node_modules/dep');
+    await t.write('/mnt/node_modules/dep/index.js', 'box');
+    assert.equal(await t.read('/mnt/node_modules/dep/index.js'), 'box');
+    assert.deepEqual(t.hostNames('node_modules'), ['old']);
+    // Anywhere below too, and made by the box.
+    assert.deepEqual(await t.ls('/mnt/pkg/a/node_modules'), []);
+    await t.mkdir('/mnt/pkg/b');
+    await t.mkdir('/mnt/pkg/b/node_modules');
+    await t.write('/mnt/pkg/b/node_modules/x', 'y');
+    assert.deepEqual(t.hostNames('pkg/b'), []);
+    // Removed and made again (npm ci), and not moved across.
+    await fails(t.rename('/mnt/pkg/b/node_modules', '/mnt/pkg/nm'), E.XDEV);
+    await t.unlink('/mnt/pkg/b/node_modules/x');
+    await t.rmdir('/mnt/pkg/b/node_modules');
+    await t.mkdir('/mnt/pkg/b/node_modules');
+    assert.notEqual((await t.stat('/mnt/node_modules')).dev, (await t.stat('/mnt')).dev);
+  });
+
+  it('needs the permission, and answers EACCES once it is taken back', async () => {
+    const dir = tempDir({ 'a.txt': 'a' });
+    let state = 'prompt';
+    await fails(setup(dir, { permission: () => state }), E.ACCES);
+    state = 'granted';
+    const t = await setup(dir, { permission: (mode) => (mode === 'read' ? 'granted' : state) });
+    await t.write('/mnt/b.txt', 'b');
+    state = 'denied';
+    // Writes fail with EACCES, reads go on.
+    await fails(t.write('/mnt/c.txt', 'c'), E.ACCES);
+    await fails(t.write('/mnt/a.txt', 'x'), E.ACCES);
+    assert.equal(await t.read('/mnt/a.txt'), 'a');
+    // Read-only mounts need read permission only.
+    const r = await setup(dir, { permission: (mode) => (mode === 'read' ? 'granted' : 'denied'), readOnly: true });
+    assert.equal(await r.read('/mnt/a.txt'), 'a');
+  });
+
+  it('goes through a MessagePort for a box in a frame, which can reach nothing but the directory', async () => {
+    const outside = tempDir({ 'secret.txt': 'secret' });
+    const dir = tempDir({ 'a.txt': 'a' });
+    const t = await setup(dir, { port: true });
+    assert.equal(await t.read('/mnt/a.txt'), 'a');
+    await t.mkdir('/mnt/d');
+    await t.write('/mnt/d/b.txt', 'via the page');
+    await t.rename('/mnt/d/b.txt', '/mnt/c.txt');
+    assert.equal(t.host('c.txt'), 'via the page');
+    // What a frame might send: paths that leave the directory.
+    const channel = new MessageChannel();
+    serveAccess(await handleAccess(fakeDirHandle(dir), false), channel.port1);
+    const evil = portAccess(channel.port2, 'x');
+    const rel = path.relative(dir, outside).split(path.sep);
+    await fails(evil.file([...rel, 'secret.txt']), E.INVAL);
+    await fails(evil.list(['..']), E.INVAL);
+    await fails(evil.file(['a/../../secret.txt']), E.INVAL);
+    evil.close();
+    channel.port1.close();
+  });
+});
