@@ -19,6 +19,17 @@ int app_main(int argc, char **argv) {
   CHECK(got == SIGUSR1);
   print("handler ran\n");
 
+  // 1 is Linux's SIG_IGN but here a function: this table starts at 1, so
+  // one of the handlers is at index 1, and installing 1 installs it rather
+  // than ignoring the signal (sigign.c has no function there).
+  CHECK((usize)on_usr1 == 1 || (usize)on_chld == 1 || (usize)on_usr2 == 1);
+  got = 0;
+  set_handler(SIGUSR1, (void (*)(int))1, 0);
+  CHECK(sys_kill((int)sys_getpid(), SIGUSR1) == 0);
+  CHECK(got + chld + usr2 > 0);
+  got = chld = usr2 = 0;
+  set_handler(SIGUSR1, on_usr1, 0);
+
   // A blocked signal stays pending until it is unblocked.
   got = 0;
   u64 set = SIGMASK(SIGUSR1), old = 0;

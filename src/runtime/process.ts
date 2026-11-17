@@ -143,6 +143,11 @@ export class ProcessRuntime implements WaliHost {
     this.post({ type: 'log', message });
   }
 
+  hasFunction(index: number): boolean {
+    const t = this.table;
+    return !!t && index < t.length && t.get(index) !== null;
+  }
+
   // --- loading -------------------------------------------------------------------
 
   /** Instantiates the image described by `msg` (start, exec, fork or thread). */

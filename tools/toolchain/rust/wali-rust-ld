@@ -1,0 +1,13 @@
+#!/bin/sh
+# The linker for wasm32-wali-linux-musl: rust-lld as wasm-ld, with every
+# argument rustc passes except --allow-undefined. rustc's target spec always
+# passes it, and wasm-ld then turns any symbol that nothing defines into an
+# import from "env", which h5box answers with ENOSYS at run time. Without it
+# such a symbol is a link error, as with wali-cc. The WALI system calls are
+# imports with explicit names (wali.SYS_*) and are not affected.
+for arg in "$@"; do
+  shift
+  [ "$arg" = --allow-undefined ] || set -- "$@" "$arg"
+done
+[ "$1" = -flavor ] || set -- -flavor wasm "$@"
+exec /opt/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld "$@"

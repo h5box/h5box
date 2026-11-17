@@ -1,0 +1,214 @@
+# Rust 工具链运行手册
+
+在盒外把 Rust 程序编译成 h5box 能跑的 WALI 二进制。用的是上游 Rust 的 `wasm32-wali-linux-musl` 目标（tier 3，
+没有预编译的 std），std 随程序从源码编（`-Zbuild-std`），链接 C 工具链镜像里的 wali-musl。工具链全部在 Docker 镜像
+`h5box-toolchain-rust` 里，它派生自 C 工具链镜像 `h5box-toolchain`（见 `docs/toolchain.md`）；预处理和运行与 C 程序相同。
+
+## 组成
+
+| 部件 | 版本 | 来源 |
+| --- | --- | --- |
+| rustc、cargo、宿主（x86-64）的 std、rust-src | nightly 2026-11-17：rustc 1.102.0-nightly `5df8c02af`（LLVM 23.1.5），cargo `ede6cefea` | static.rust-lang.org 当天的四个发布包，sha256 取自当天的 `channel-rust-nightly.toml`；不装 rustup |
+| 目标 | `wasm32-wali-linux-musl`（上游 tier 3） | rustc 自带的目标定义；std 用 `-Zbuild-std` 随程序编 |
+| libc | wali-musl（C 工具链镜像里的同一份 `libc.a`） | 放进目标的 self-contained 目录 |
+| 链接器 | rustc 自带的 rust-lld，经 `wali-rust-ld` | 见“坑”2 |
+| libunwind | `tools/toolchain/rust/unwind.c` | std 在 musl 上要链 `-lunwind`，见下文 |
+| std 补丁 | `tools/toolchain/rust/patches/rust-std-*.patch` | 打在镜像里的 rust-src 上，见“坑”5 |
+
+**为什么是 nightly**：`-Zbuild-std` 只有 nightly 有，而这个目标没有预编译的 std。按日期钉死，四个发布包都校验 sha256，
+同样的输入得到逐字节相同的程序（rg、fd 各编两遍核对过）。升级：改 `Dockerfile` 的 `RUST_DATE` 和四个 sha256（当天清单里
+`[pkg.rustc.target.x86_64-unknown-linux-gnu]` 等的 `xz_hash`，rust-src 在 `[pkg.rust-src.target."*"]`），再看 std 补丁还打不打得上。
+
+## 构建镜像
+
+```sh
+docker build --build-arg BASE=h5box-toolchain:w10 -t h5box-toolchain-rust:w10 tools/toolchain/rust
+```
+
+`BASE` 是 C 工具链镜像的标签（默认 `h5box-toolchain:w10`），必须与编 C 程序的那个镜像一致：Rust 程序链接它的 `libc.a`，
+C 镜像换了 wali-musl 的补丁，Rust 镜像就要以新标签重建、程序重编（`__main_void.o` 等都在每个程序里，校验值随之改变）。
+在已有的 C 镜像上约 1 分钟（大头是下载 140 MB 的发布包），镜像多约 0.65 GB。
+
+镜像做的事（都写在 `Dockerfile` 里）：
+
+- 把 rustc、cargo、宿主 std、rust-src 装到 `/opt/rust`，`PATH` 里有 `cargo`、`rustc`。
+- 把 `patches/rust-std-*.patch` 打到 rust-src 上（`-Zbuild-std` 编的就是它）。
+- 目标的 self-contained 目录（rustup 给 musl 目标放 crt 与 libc 的地方）放 wali-musl 的 `crt1-command.o`、`libc.a` 和
+  `unwind.c` 编的 `libunwind.a`。
+- cargo 的配置走环境变量：
+
+| 变量 | 值 | 原因 |
+| --- | --- | --- |
+| `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_LINKER` | `wali-rust-ld` | 去掉 `--allow-undefined`（“坑”2） |
+| `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS` | `-C link-arg=--max-memory=2147483648 -C link-arg=--export-table -C link-arg=--table-base=2 -C strip=debuginfo` | 与 `wali-cc` 相同的链接参数（内存上限 2 GiB；信号 handler 是函数表下标，0、1 留给 `SIG_DFL` 和 Linux 的 `SIG_IGN`）；保住 `target_features`（“坑”3） |
+| `WASM_MUSL_SYSROOT` | `/opt/wali/sysroot` | cc crate 为这个目标编 C 时要（“坑”4） |
+
+基础镜像的 `CC=wali-cc` 等也还在：cc crate 编目标的 C 代码用它。
+
+## 编译自己的程序
+
+在 Cargo 工程的目录里：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+  tools/toolchain/run.sh cargo build --release --target wasm32-wali-linux-musl -Zbuild-std=std,panic_abort
+node tools/prepare-wasm.mjs target/wasm32-wali-linux-musl/release/foo.wasm foo.wasm -O
+node bin/h5box.mjs --add foo.wasm foo
+```
+
+- `run.sh` 把当前目录挂到 `/work`、以调用者的 uid 运行、`HOME=/tmp`；`CARGO_HOME` 指到工程里，下载的 crate 下次还在。
+- `-Zbuild-std=std,panic_abort`：每个工程（每个 profile）第一次编时连 std 一起编，3 个核约 15–20 秒，之后增量。`panic_abort`
+  见下面的“panic”。
+- 产物在 `target/wasm32-wali-linux-musl/<profile>/`，名字带 `.wasm`。没有过 prepare-wasm 的也能跑，但不能 fork（`Command`）、
+  不做循环头的信号检查。用了 `std::process::Command` 的程序导入 `wali.SYS_fork`（wali-musl 的 `posix_spawn` 用 fork），
+  prepare-wasm 给它做 Asyncify，几 MB 的程序在工作站上要一两分钟。
+- 要加编译参数时别直接设 `RUSTFLAGS`：它会盖掉镜像给目标的那组参数（cargo 只取一处）。在原值后面追加：
+  `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS -C target-cpu=..."`。
+- 带 C 代码的 crate（cc crate）直接能编，用镜像里的 `wali-cc`；要链系统库的 `*-sys` crate 经 pkg-config 找它时，设
+  `PKG_CONFIG_ALLOW_CROSS=1`、`PKG_CONFIG_ALL_STATIC=1` 和指向用 `wali-configure` 编出的库的 `PKG_CONFIG_PATH`
+  （`build-ripgrep.sh` 的 PCRE2 就是这样）。C++ 的依赖没有试过。
+
+### std 里能用的
+
+在 box 里（Node 宿主）逐项试过：命令行参数（std 自己经 `wali.__cl_*` 取）、环境变量、文件与目录（符号链接、硬链接、
+改名、`canonicalize`、`set_len`、`read_dir`）、`SystemTime` 与 `Instant`、`thread::sleep`；线程（`spawn`、线程名、
+thread-local、`Mutex`/`Condvar`、`RwLock`、`Barrier`、`OnceLock`、`park`、`thread::scope`、`available_parallelism`、
+一个 6 线程的工作池跑 2000 个任务），锁是 std 自己的 futex 实现（经 `SYS_futex`，进内核）；`std::process::Command`
+（`output`、退出码、管道两头、`env`、`current_dir`、`NotFound`、`kill`、两个子进程用管道相连、被信号杀死的子进程、
+4 个线程同时起子进程）；用 `libc::sigaction` 装的 SIGINT、SIGTERM handler（包括在不做系统调用的计算循环里）、默认动作；
+`IsTerminal` 与 `TIOCGWINSZ`；`std::net` 的 TCP（回环上的监听与连接、拒绝连接、`localhost` 经 musl 的解析器）；
+`libc::mmap` 文件（私有映射、共享映射写回）；stdin；`process::exit`；`File::try_clone`（镜像的 std 补丁之后）。
+
+### 不能用或不一样的
+
+- **panic 只能 abort**（目标的默认）。`-Cpanic=unwind -Ctarget-feature=+exception-handling -Zbuild-std=std,panic_unwind`
+  编得出来，`catch_unwind` 也管用，但不支持：h5box 的 execve 用一个 JS 异常把旧程序的栈展开掉，而 WebAssembly 的
+  `catch_all` 连 JS 异常也接住。于是 fork 出的子进程 exec 成功之后，旧程序里 Rust 的清理代码（析构）还在跑，经过
+  std 不许展开的帧（`extern "C"` 的线程入口）时进程 abort（在线程里起子进程必现）。panic=abort 的程序没有这些代码，
+  exec 的展开直接穿过去。
+- **回溯是空的**：wasm 代码看不到自己的调用栈，`RUST_BACKTRACE=1` 只打印“stack backtrace:”一行（`unwind.c` 的
+  `_Unwind_Backtrace` 不回调）。panic 的消息和位置照常。
+- **栈溢出**：wasm 没有保护页。主线程的栈在内存最前面（目标链接时 `--stack-first`），溢出时访存越界，进程以
+  SIGSEGV 结束；线程的栈在堆里，溢出会悄悄改坏别的内存。std 给线程的默认栈 2 MiB（`RUST_MIN_STACK` 可改）。
+- 直接调用 wali-musl 没有的 libc 函数（例如 `libc::statx`）是链接错误（“坑”2）；std 自己用到的都在。
+- 没有动态库（`dlopen`），没有 `cdylib` 以外的动态链接。
+
+## ripgrep 与 fd
+
+```sh
+export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10
+tools/toolchain/run.sh tools/toolchain/rust/build-ripgrep.sh out/ripgrep   # 下载、校验，编 PCRE2 与 rg，3 个核约 40 秒
+tools/toolchain/run.sh tools/toolchain/rust/build-fd.sh out/fd             # 约 40 秒
+node tools/prepare-wasm.mjs out/ripgrep/rg.wasm demo/apps/rg.wasm -O       # 约 85 秒（工作站）
+node tools/prepare-wasm.mjs out/fd/fd.wasm demo/apps/fd.wasm -O            # 约 50 秒
+```
+
+源码是 crates.io 上发布的包（带发布时的 `Cargo.lock`，依赖按 `--locked` 取），sha256 写在脚本开头；共用的部分（下载、
+解包、构建、列出链接进去的 crate 与许可证）在 `common.sh`。输出目录里有 `crates.txt`（链接进程序的 crate 和许可证）
+和构建日志。源码目录和 cargo 的下载目录不进程序（`--remap-path-prefix`），换个地方编字节也一样。
+
+| 部件 | 版本 | 许可 | 来源 |
+| --- | --- | --- | --- |
+| ripgrep | 15.2.0（2026-07-15） | Unlicense OR MIT | crates.io `ripgrep-15.2.0.crate`，sha256 `a30750b6…ec71`（同 crates.io 索引的 cksum） |
+| fd | 10.5.2（2026-11-07） | MIT OR Apache-2.0 | crates.io `fd-find-10.5.2.crate`，sha256 `f7e6acb7…c72e` |
+| PCRE2 | 10.49（2026-09-28） | BSD-3-Clause（带 PCRE2 的例外条款） | GitHub 发布包 `pcre2-10.49.tar.bz2`，sha256 `53c156e1…d384`（同发布页的 digest） |
+| 依赖的 crate | 见 `crates.txt` | 全是宽松许可：MIT OR Apache-2.0、Unlicense OR MIT、MIT；encoding_rs 是 (Apache-2.0 OR MIT) AND BSD-3-Clause，unicode-ident 是 (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，按 `Cargo.lock` 的 checksum |
+| Rust 的 std | 同工具链 | MIT OR Apache-2.0（链接进去的 std 依赖另有 Zlib、0BSD 等可选） | rust-src |
+| wali-musl | 同 C 工具链 | MIT | C 工具链镜像 |
+
+- **rg**：ripgrep 自己发布二进制用的 profile `release-lto`（fat LTO、一个代码生成单元、panic=abort）。`rg -P`（PCRE2）：
+  pcre2-sys 编它自带的 PCRE2 时一律开 JIT，JIT 没有 wasm 后端，也没有开关能关；所以脚本用 `wali-configure` 编 PCRE2
+  10.49（静态、只要 8 位、`--disable-jit`），pcre2-sys 经 pkg-config 取它（`PCRE2_SYS_STATIC=0`），脚本核对确实链的是它。
+  `rg --pcre2-version` 是“PCRE2 10.49 is available (JIT is unavailable)”。没有 JIT 时 `-P` 慢于默认的正则引擎，
+  只在要环视、反向引用时用它。
+- **fd**：fd 的 `release` profile（LTO）。去掉了 clap 的 `wrap_help`：它经 terminal_size 用 rustix，rustix（连同
+  linux-raw-sys）编不了 wasm32 的 Linux（见“第三方 crate”）。代价是帮助文本按 clap 的固定宽度折行，而不是终端宽度。
+  `Cargo.lock` 只少了 terminal_size 一项，构建日志里有差异。
+
+**体积**（字节；gzip 是 `-9`）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） |
+| --- | --- | --- | --- |
+| rg（带 PCRE2） | 4,383,062 | 5,492,151 | 1,712,861 |
+| fd | 3,295,326 | 4,137,298 | 1,312,703 |
+
+PCRE2 让 rg 大了约 0.7 MB。两个都 fork（rg 的 `--pre`、`-z`，fd 的 `-x`、`-X`），所以都过 Asyncify（预处理后大 25%）。
+预处理的结果与机器无关：本机和工作站上预处理出的字节相同。
+
+**验证**：`tests/integration/rust.test.ts`（Node）与浏览器步骤 `tests/e2e/steps/77-rust.mjs`（Chromium）跑
+`rust-cases.ts` 的用例，期望输出是同一版本、同一份源码和 `Cargo.lock` 编出的原生程序（x86-64 Linux）对同样的脚本的
+输出：普通搜索与行号、`--json`、glob、`-t`/`-T`、隐藏与被 `.gitignore` 忽略的文件、二进制文件、3000 个文件的并行遍历
+（多线程与 `-j1`）、stdin、读的一方提前退出（`| head`）、`-P` 的环视、Unicode 类与大小写折叠、`-r`、`-C`；fd 的扩展名、
+类型、glob、隐藏与忽略、3000 个文件、`-x`/`-X`、`-0`、退出码。开发时还在 Node 的 5471 个真实文件（Node v26 的 `lib/`
+与 `test/parallel/`）上与原生程序对比了 45 条命令，输出全部相同。
+
+**速度**（工作站，Node 宿主限 3 个核，box 的 nproc 是 3；树是上面的 5471 个文件、33 MB；从宿主看一次运行的耗时，
+5 次的中位数，模块已编译过；box 里经 BusyBox `sh` 并 `| wc -l`，这两样约占 90 ms；原生是同一源码编的 x86-64 程序，
+同样限 3 个核）：
+
+| | box | 原生 |
+| --- | --- | --- |
+| `rg --version`（启动到退出，不经 shell） | 11–24 ms | 1 ms |
+| `rg -c require`，默认线程数（3） | 410–490 ms | 21 ms |
+| `rg -j1 -c require` | 280 ms | 47 ms |
+| `grep -rc require .`（box 里是 BusyBox，原生是 GNU grep） | 960 ms | 24 ms |
+
+box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件约 10 次系统调用（rg 自己的：约 3 次 `read`，`openat`、
+`close` 各一次，有匹配的文件再加一次 `getcwd`、约 3 次失败的 `readlink`、一次 `write`，原生 glibc 下 strace 数出来的
+一样；musl 的 `open` 另加一次 `fcntl(F_SETFD)`），全部经单线程的内核 Worker，线程多了只是排队，还要多起几个 Worker。
+只列文件（`rg --files`）每个文件 0.2 次。Chromium 里（本机）rg、fd 首次启动约 0.2 秒（含下载），之后约 20 ms。
+
+## 第三方 crate
+
+- **rustix**（连同 linux-raw-sys）：没有 wasm32 Linux 的支持。rustix 在这个目标上自己会选 libc 后端，但它的
+  `Cargo.toml` 在任何 Linux 上都依赖 linux-raw-sys，而 linux-raw-sys 只有真实内核架构的模块，编不过；rustix 的 ioctl
+  编码也按架构选，没有 wasm32。用到它的常见 crate：terminal_size（clap 的 `wrap_help`）、tempfile（Unix 上）；
+  is-terminal 0.4.17 不用它。两种办法：
+  - 去掉带进它的 feature（fd 就是这样），或换用只经 libc 的写法（`std::io::IsTerminal` 代替 is-terminal）。
+  - **可选的配方**（rustix 1.1）：`tools/toolchain/rust/patch-rustix.sh` 在工程目录里把 `Cargo.lock` 里的 rustix 和
+    linux-raw-sys 从 registry 拷到 `.cargo/wali-rustix/`，改四行，写出 `[patch.crates-io]` 的 `.cargo/wali-rustix.toml`，
+    构建时 `--config` 它（`Cargo.lock` 里这两项随之变成路径来源，不能再 `--locked`）：
+
+    ```sh
+    H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' tools/toolchain/run.sh sh -c \
+      'tools/toolchain/rust/patch-rustix.sh && cargo build --release --config .cargo/wali-rustix.toml --target wasm32-wali-linux-musl -Zbuild-std=std,panic_abort'
+    ```
+
+    四处：linux-raw-sys 开头加一行 crate 级的 `cfg`，在这个目标上是空 crate；rustix 的构建脚本在 wasm32 上不启用
+    linux-raw-sys（等于 `--cfg rustix_no_linux_raw`），ioctl 号用通用编码（同 x86-64，WALI 用它的 ABI），libc 后端的
+    `statx` 在“musl、不用 linux-raw-sys”时把 `STATX__RESERVED` 定义了两次（上游没有目标走这条路，是 rustix 的 bug）。
+    测试工程 `tools/toolchain/rust/rustix-check/`（terminal_size 0.4.4、tempfile 3.27、clap 4.6 带 `wrap_help`，rustix
+    1.1.6）：不打补丁 6 个编译错误；打了之后在 box 里 60 列的终端上 terminal_size 得到 (60, 20)、clap 的帮助按 60 列折行，
+    管道里得到 None、按默认宽度，tempfile 的三种用法都对。只适用于 rustix 1.1：1.0.x 和 0.38.x 的 libc 后端到处用
+    linux-raw-sys 的类型（各约 30 个错误），要真给 linux-raw-sys 加一个 wasm32 架构才行，没有做。1.0 的工程
+    `cargo update -p rustix` 就到 1.1；还在 0.38 的（如 terminal_size 0.3、tempfile 3.10；tempfile 3.20 起已是
+    rustix 1）要升级依赖。脚本对打不上的版本或改不上的行直接报错，rustix 出新版后先跑一遍测试工程。
+- **pcre2-sys**：见上面的 rg。
+- **jemalloc**（tikv-jemallocator）：rg、fd 只在 64 位 musl 上用它，这个目标不链。
+- **libc crate 的 `SIG_IGN`**：它给这个目标的 `SIG_IGN` 是 Linux 的 1，wali-musl 和 h5box 用 -2（1 可以是函数表下标）。
+  std 启动时用它忽略 SIGPIPE；h5box 的 `rt_sigaction` 在程序的函数表 1 号没有函数时把 1 当作忽略（Linux 本来就是 1），
+  所以 Rust 程序在 `| head` 之后正常退出。这是 libc crate 的问题，值得报给上游。
+
+## 坑
+
+1. **目标要的 self-contained 文件不存在**。目标定义让 rustc 链接 rustup 会随 musl 目标发的 `crt1-command.o`，还链
+   `-lc` 与 `-lunwind`；tier 3 的目标没有这些。镜像把 wali-musl 的放进 self-contained 目录，`libunwind.a` 由 `unwind.c`
+   编：std 的 unwind crate 把这个目标当普通 Linux，调 Itanium 的展开接口，而 wasm 自己展开，只剩 panic=unwind 的抛出
+   （带 `__cpp_exception` 标签的 wasm 异常，同 LLVM libunwind 的 `Unwind-wasm.c`）和回溯的空实现。两部分是归档里的两个
+   目标文件，panic=abort 的程序不带异常处理指令。
+2. **`--allow-undefined`**。rustc 的目标定义总给 wasm-ld 这个参数，而且这一版 wasm-ld 里后面的参数盖不掉它：没有定义的
+   符号（wali-musl 没有的 libc 函数）变成从 `env` 的导入，h5box 运行时给 ENOSYS 并在内核日志里记一行。`wali-rust-ld`
+   去掉它，没定义的符号就是链接错误，同 `wali-cc`。WALI 的系统调用是带名字的导入（`wali.SYS_*`），不受影响。
+3. **`strip = "symbols"` 去掉 `target_features`**。rustc 对 wasm 的 `strip=symbols` 是 wasm-ld 的 `--strip-all`，连
+   `target_features` 段一起去掉，prepare-wasm 的 Binaryen 就断言失败（`hasBulkMemoryOpt`，同 C 工具链 `llvm-strip`
+   的坑）。rg 的 `release-lto`、fd 的 `release` 都这样设。镜像的 `-C strip=debuginfo` 排在 profile 的参数之后、优先；
+   名字段在预处理时反正会去掉。
+4. **cc crate 要 `WASM_MUSL_SYSROOT`**。cc 认得这个目标：加 `--sysroot=$WASM_MUSL_SYSROOT -pthread`，还有
+   `-mexception-handling -fwasm-exceptions`（对 C 无害，C 没有展开代码）。不设就在构建脚本里 panic。
+5. **std 认为 wasm 上不能复制描述符**。std 对 `all(target_family = "wasm", not(target_os = "emscripten"))` 一律让
+   `try_clone_to_owned` 返回 Unsupported（本意是 WASI），WALI 也算 wasm：`File::try_clone`、`TcpStream::try_clone`、
+   `OwnedFd::try_clone` 都失败，ripgrep 因此认不出管道来的 stdin，一直搜当前目录。`patches/rust-std-wali-fd.patch` 按 std
+   别处（`sys/env_consts.rs`）的写法排除 `target_os = "linux"`，四处。这是 std 的问题，值得报给上游。
+6. **`RUSTFLAGS` 盖掉目标的参数**：见上文“编译自己的程序”。
+7. **rg 读 stdin**：stdin 是管道或文件时 rg 搜 stdin 而不是当前目录（原生也是）。从宿主起的程序拿到的 stdin 是一个空管道，
+   测试脚本里先 `exec </dev/null`。

@@ -39,6 +39,8 @@ export interface WaliHost {
   setjmp(env: number, saveMask: boolean): number;
   longjmp(env: number, value: number): never;
   log(message: string): void;
+  /** Whether the program's function table holds a function at `index`. */
+  hasFunction(index: number): boolean;
 }
 
 export type WaliImpl = (...args: number[]) => number;
@@ -896,7 +898,13 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     // --- signals ---------------------------------------------------------------------
     SYS_rt_sigaction: (sig, act, oldact) => {
       const a = act >>> 0;
-      const r = call(K.sigaction, sig, a ? (S.readKSigaction(mem, a) as unknown as KValue) : null);
+      const k = a ? S.readKSigaction(mem, a) : null;
+      // WALI spells SIG_IGN -2 because 1 can be a function-table index; code
+      // that spells it the Linux way (Rust's libc crate: std ignores SIGPIPE
+      // at startup) means "ignore" when there is no function at index 1, as
+      // in everything linked with --table-base=2.
+      if (k && k.handler === 1 && !host.hasFunction(1)) k.handler = A.SIG_IGN;
+      const r = call(K.sigaction, sig, k as unknown as KValue);
       if (typeof r === 'number') return r;
       if (oldact >>> 0 !== 0) S.writeKSigaction(mem, oldact >>> 0, r as unknown as S.KSigaction);
       return 0;

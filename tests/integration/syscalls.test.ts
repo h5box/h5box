@@ -38,6 +38,12 @@ describe('syscall behaviour', () => {
     assert.match(r.stdout, /signals ok\n$/);
   });
 
+  it("signals: Linux's SIG_IGN (1) ignores when no function is at table index 1", async () => {
+    const r = await t.exec(['sigign']);
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.equal(r.stdout, 'sigign ok\n');
+  });
+
   it('setjmp/longjmp', async () => {
     const r = await t.exec(['jmp']);
     assert.equal(r.code, 0, r.stderr + r.stdout);
