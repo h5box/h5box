@@ -58,10 +58,12 @@ Node.js's lib/internal/util/inspect.js (MIT). When
 tools/toolchain/build-node-native.sh
 was run, it also embeds that script's output, demo/apps/node-native.wasmlib:
 Mbed TLS with TF-PSA-Crypto (Apache License 2.0), Brotli (MIT licence,
-Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors) and Zstandard
+Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors), Zstandard
 (Copyright (c) Meta Platforms, Inc. and affiliates; dual-licensed BSD and
-GPLv2, used under the BSD licence), statically linked against wali-musl (MIT)
-and LLVM compiler-rt builtins. build.mjs also packs
+GPLv2, used under the BSD licence) and nghttp2 (MIT licence, Copyright (c)
+2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and nghttp2 contributors),
+statically linked against wali-musl (MIT) and LLVM compiler-rt builtins.
+build.mjs also packs
 the release's npm (Artistic License 2.0) as demo/apps/npm.tar.gz for the
 demo's root filesystem image. The results, demo/apps/node.jsexe,
 demo/apps/node-native.wasmlib and demo/apps/npm.tar.gz, are not part of this
@@ -71,6 +73,7 @@ The npm packages that some tests run in a box (tests/fixtures/: the projects
 of create-vite's vanilla, react-ts, vue-ts and svelte-ts templates with Vite,
 Rolldown, React, Vue, Svelte, vitest and their dependencies; create-vite 7's
 react-ts template with Vite 7, Rollup and esbuild; tsx and tsup;
+@grpc/grpc-js and @grpc/proto-loader with their dependencies;
 lightningcss-wasm, TypeScript 6, esbuild-wasm and @rollup/wasm-node for the
 stand-ins) are named by a package.json and a lockfile
 only; tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and

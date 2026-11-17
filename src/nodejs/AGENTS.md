@@ -17,13 +17,14 @@
   换成替身的导出；可执行文件由 `bootstrap.ts` 给每个 Node 进程设变量（进程自己的优先）。替代品
   首次用到时由盒内 npm 装进 `~/.cache/h5box/standins`。设计见 architecture.md“原生依赖的替身”。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
-  （Mbed TLS + Brotli + zstd），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
-  crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli 和 zstd，相关测试靠 `nodeHasNative()` 跳过。
+  （Mbed TLS + Brotli + zstd + nghttp2），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
+  crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd 和 HTTP/2，相关测试靠 `nodeHasNative()` 跳过。
 - 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns、stack）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、
-  `57-node-stack`、`60-vite`、`65-vite-react`；对真实 registry 的七个模板在 `tests/e2e/demo-smoke.mjs`（手工）；
-  Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、每进程 1 GiB 堆，很吃内存；
-  `--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`。
+  dns、stack、http2 含 gRPC）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、
+  `55-nodejs-tls`、`57-node-stack`、`58-node-http2`、`60-vite`、`65-vite-react`；对真实 registry 的七个模板与
+  真实的 HTTP/2 站点在 `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`
+  （默认 2 路、每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`、
+  `node-http2-bench.mjs`。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
   取（`tests/fixtures/` 下各工程钉版本，清单在脚本的文件头），缺了
   相关测试自己跳过；`packedFixture()` 把包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
@@ -44,6 +45,7 @@ src/nodejs/
     ├── core、buffer、fs、stream、process、url、modules、esm（活绑定、全局文件夹回退）
     ├── icu                 TextDecoder 与 transcode 交给宿主的解码器；字符宽度
     ├── http_parser         llhttp（取自 undici 自带的 Wasm）
+    ├── http2               http2 与 stream_pipe：照 node_http2.cc；nghttp2 在原生库（h2_*，回调 h2cb_*）
     ├── wasi                node:wasi 的 WASI 类：preview1 的 46 个函数，照 uvwasi 的语义
     ├── worker、messaging、serdes、histogram   worker_threads、端口与通道、V8 序列化格式
     ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出
@@ -61,7 +63,7 @@ flowchart TB
   ib --> sys["sys.ts：kcall（SAB 通道）"]
   loop --> sys
   sys --> kernel["内核：fs、socket、spawn(230)、wait_events(231)、thread_create(240)、thread_kill(241)"]
-  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）、zstd（zs_*）"]
+  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）、zstd（zs_*）、nghttp2（h2_*）"]
   ib --> msg["messaging.ts：每方向一个共享环；SAB、端口、大消息走宿主 MessagePort"]
   msg --> serdes["serdes.ts：V8 的值序列化格式（v8.serialize 也用它）"]
   msg -. "唤醒表：每线程一个字" .- loop
@@ -85,14 +87,18 @@ flowchart TB
   WebKit 里 Worker 的 `importScripts`（Firefox 的 `URL.createObjectURL`）要经页面主线程往返。
 - ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
-- 只实现了一部分的绑定（http2）用 `withStandIns`，模块能加载、用到才报错。
+- 只实现了一部分的绑定（crypto）用 `withStandIns`，模块能加载、用到才报错。
 - JS 可执行文件不在沙箱内，内核默认拒绝执行（`EACCES`）；测试和工具都要显式传
   `jsExecutables: true`。`host.ts` 删全局对象只为避免误用宿主的东西，不得当作安全措施来依赖。
 - C 库只进原生库（`tools/toolchain/node-native/`），经 `bindings/native.ts` 加载，每个进程一个实例：
   不再起第二个 Wasm 库（Chromium 每页的 WebAssembly 内存有上限）。
 - 密码学的每种原语只有一处实现：Mbed TLS/PSA，它没有的（Ed25519、X25519、哈希与 KDF）用 noble；
   JavaScript 只做格式（PEM、DER、JWK、X.509 字段）和 Node 的 API。
-- 没有 HTTP/2：客户端的 ALPN 列表不提供 `h2`。证书校验的结论认不出的一律当失败。
+- ALPN 照 lib 给的列表（fetch 提供 `h2`，对两种都支持的服务器走 HTTP/2）。证书校验的结论认不出的一律当失败。
+- 原生库回调进 JS（nghttp2 的 `h2cb_*`）时异常不得穿过 Wasm：先暂存，回到 JS 的调用者再抛（`http2.ts` 的
+  `api()`/`call()`）；http2 会话的 nghttp2 在 Close 之后的 immediate 里释放，之后的调用要判空。
+- 事件循环的时序照 libuv：connect 的回调、本地答案的 `getaddrinfo` 一律在轮询阶段（`loop.afterPool`），绑定自己的
+  immediate 在检查阶段、先于 JS 的（`loop.setImmediate`）；句柄不写 lib 的 `reading` 属性（自己的叫 `wantRead`）。
 - TLS 会话是自己的信封（`h5s1`：Mbed TLS 的会话加对端证书链与校验结果），与 OpenSSL 的不通用。
 - zlib：Brotli 与 zstd 共用 `nativezlib.ts` 的流管道；所有输入按字节视图读（lib 会原样交来
   Uint16Array、DataView）。
@@ -148,3 +154,8 @@ flowchart TB
   Certificate 那一步就算复用；它的 TLS 1.3 会话既不存证书也不存校验结果，所以要自己包信封。
 - 11-16 21:10 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
   哪个（四种现在都有）。
+- 11-17 12:10 第八波：http2 用 nghttp2 进原生库、照 node_http2.cc 移植（Node 的 http2 测试 92%，gRPC 能跑）。
+  Firefox、WebKit 里明文 HTTP/2 的大响应吞吐约是 HTTP/1.1 的一半（每 16 KiB 一帧都进出一次 JS 回调）；
+  Portal 只说 HTTP/1.1。子代理取的默认（用户可改）：nghttp2 用 `-Os`；`process.versions` 不加 nghttp2。
+- 11-17 12:10 踩坑：`nodeHasNative()` 认 node.jsexe 文件头里的 `NATIVE_NOTE`：改了它而不重编 node.jsexe，依赖原生库的
+  九个测试套件会静默跳过。Node 的管道句柄没有 getsockname（lib 的 `address()` 于是给出路径）。
