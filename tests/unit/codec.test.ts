@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Channel, SyscallServer } from '../../src/shared/channel.ts';
 import { CodecOverflow, Decoder, Encoder, type KValue } from '../../src/shared/codec.ts';
+import { packStat, unpackStat, type KStat } from '../../src/shared/kcalls.ts';
 
 function roundTrip(value: KValue, shared = true): KValue {
   const buf = new Uint8Array(shared ? new SharedArrayBuffer(4096) : new ArrayBuffer(4096));
@@ -53,5 +54,14 @@ describe('syscall message codec', () => {
     const reply = new Decoder(channel.data).value() as { ok: boolean; bytes: Uint8Array };
     assert.equal(reply.ok, true);
     assert.deepEqual([...reply.bytes], [5]);
+  });
+});
+
+describe('fixed-order stat results (fstat_fixed, fstatat_fixed)', () => {
+  it('round-trip through the channel', () => {
+    const st: KStat = { dev: 2049, ino: 2 ** 40 + 3, mode: 0o100644, nlink: 2, uid: 1000, gid: 4294967294, rdev: 0x0501, size: 2 ** 50 + 1, blksize: 4096, blocks: 9, atime: 1731830400123.456, mtime: -1.5, ctime: 0 };
+    const buf = new Uint8Array(new SharedArrayBuffer(4096));
+    new Encoder(buf).value(packStat(st));
+    assert.deepEqual(unpackStat(new Decoder(buf).value() as number[], {} as KStat), st);
   });
 });

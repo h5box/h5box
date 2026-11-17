@@ -9,7 +9,7 @@ import { MAX_IO_BYTES, hostNow, type SyscallClient } from '../../shared/channel.
 import type { KValue } from '../../shared/codec.ts';
 import { utf8Encode } from '../../shared/codec.ts';
 import { E } from '../../shared/errno.ts';
-import { K, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
+import { K, unpackStat, type KDirent, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import type { Mem } from '../mem.ts';
 import { createAdminSyscalls } from './admin.ts';
 // --- kernel gaps (begin) ---
@@ -69,9 +69,12 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   const now = (): number => sys.realtime.now();
   const monotonic = (): number => hostNow() - host.bootTime;
 
+  /** Where fstat_fixed and fstatat_fixed results are read into. */
+  const stat: KStat = { dev: 0, ino: 0, mode: 0, nlink: 0, uid: 0, gid: 0, rdev: 0, size: 0, blksize: 0, blocks: 0, atime: 0, mtime: 0, ctime: 0 };
+
   const statTo = (r: KValue, ptr: number): number => {
     if (typeof r === 'number') return r;
-    S.writeStat(mem, ptr >>> 0, r as unknown as KStat);
+    S.writeStat(mem, ptr >>> 0, unpackStat(r as number[], stat));
     return 0;
   };
 
@@ -643,14 +646,14 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_creat: (path, mode) => n(K.openat, A.AT_FDCWD, str(path), A.O_CREAT | A.O_WRONLY | A.O_TRUNC, mode),
     SYS_close: (fd) => n(K.close, fd),
     SYS_lseek: (fd, offset, whence) => n(K.lseek, fd, offset, whence),
-    SYS_stat: (path, buf) => statTo(call(K.fstatat, A.AT_FDCWD, str(path), 0), buf),
-    SYS_lstat: (path, buf) => statTo(call(K.fstatat, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW), buf),
-    SYS_fstat: (fd, buf) => statTo(call(K.fstat, fd), buf),
-    SYS_newfstatat: (dirfd, path, buf, flags) => statTo(call(K.fstatat, dirfd, str(path), flags), buf),
+    SYS_stat: (path, buf) => statTo(call(K.fstatat_fixed, A.AT_FDCWD, str(path), 0), buf),
+    SYS_lstat: (path, buf) => statTo(call(K.fstatat_fixed, A.AT_FDCWD, str(path), A.AT_SYMLINK_NOFOLLOW), buf),
+    SYS_fstat: (fd, buf) => statTo(call(K.fstat_fixed, fd), buf),
+    SYS_newfstatat: (dirfd, path, buf, flags) => statTo(call(K.fstatat_fixed, dirfd, str(path), flags), buf),
     SYS_statx: (dirfd, path, flags, _mask, buf) => {
-      const r = call(K.fstatat, dirfd, str(path), flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
+      const r = call(K.fstatat_fixed, dirfd, str(path), flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
       if (typeof r === 'number') return r;
-      S.writeStatx(mem, buf >>> 0, r as unknown as KStat);
+      S.writeStatx(mem, buf >>> 0, unpackStat(r as number[], stat));
       return 0;
     },
     SYS_getdents64: (fd, dirp, count) => {

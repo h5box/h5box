@@ -181,6 +181,7 @@ function boot(msg: BootMessage): void {
       platform,
       hostname: msg.hostname,
       trace: msg.trace,
+      stats: msg.stats,
       network: network(msg.network, pageFetch),
       dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,

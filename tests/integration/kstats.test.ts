@@ -51,6 +51,17 @@ describe('kernel statistics', () => {
     assert.equal(queueHist.at(-1)![0], Infinity);
   });
 
+  it('are read from /proc/kstats, and reset by writing to it', async () => {
+    assert.equal((await off.exec(['sh', '-c', 'cat /proc/kstats'])).code, 1);
+    const r = await on.exec(['cat', '/proc/kstats']);
+    assert.equal(r.code, 0, r.stderr);
+    const snap = JSON.parse(r.stdout);
+    assert.ok(snap.calls.openat.n >= 1 && Array.isArray(snap.queueHist) && Array.isArray(snap.wakeHist));
+    assert.equal((await on.exec(['sh', '-c', 'echo reset > /proc/kstats'])).code, 0);
+    const after = JSON.parse((await on.exec(['cat', '/proc/kstats'])).stdout);
+    assert.ok(after.calls.openat.n < snap.calls.openat.n, 'the counts start again after a reset');
+  });
+
   it('time the phases of start, fork and exec', async () => {
     const stats = on.kernel.stats!;
     stats.reset();

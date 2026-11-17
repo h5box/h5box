@@ -16,6 +16,7 @@ import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { KERNEL_CMDLINE, VERSION_BANNER } from '../init.ts';
 import type { Kernel } from '../kernel.ts';
+import type { KernelStats } from '../kstats.ts';
 import { memInfo } from '../meminfo.ts';
 import { procNetFiles } from '../net/procnet.ts';
 import { formatFilesystems, formatMountinfo, formatMounts } from '../sys/mount.ts';
@@ -49,7 +50,7 @@ class SnapshotFile extends File {
     return this.data.subarray(pos, Math.min(this.data.byteLength, pos + len));
   }
 
-  write(): number {
+  write(_task: Task | null, _data: Uint8Array): number {
     throw new KError(E.ACCES);
   }
 
@@ -69,6 +70,38 @@ class SnapshotFile extends File {
     st.size = this.data.byteLength;
     return st;
   }
+}
+
+/** /proc/kstats: the kernel-call statistics as JSON (KernelOptions.stats); writing "reset" zeroes them. */
+class StatsFile extends SnapshotFile {
+  private readonly onReset: () => void;
+
+  constructor(inode: Inode, flags: number, data: Uint8Array, onReset: () => void) {
+    super(inode, flags, data);
+    this.onReset = onReset;
+  }
+
+  write(_task: Task | null, data: Uint8Array): number {
+    if (new TextDecoder().decode(data).trim() !== 'reset') throw new KError(E.INVAL);
+    this.onReset();
+    return data.byteLength;
+  }
+}
+
+/** The inode of /proc/kstats: `echo reset > /proc/kstats` truncates it first, which changes nothing. */
+class StatsNode extends Inode {
+  private readonly stats: KernelStats;
+
+  constructor(sb: ProcFs, stats: KernelStats) {
+    super(sb, S_IFREG | 0o644);
+    this.stats = stats;
+  }
+
+  open(flags: number): File {
+    return new StatsFile(this, flags, encoder.encode(JSON.stringify(this.stats.snapshot())), () => this.stats.reset());
+  }
+
+  truncate(): void {}
 }
 
 class ProcFile extends Inode {
@@ -286,6 +319,10 @@ export class ProcFs extends SuperBlock {
         `procs_running ${running}\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n`
       );
     }));
+    const stats = k.stats;
+    if (stats) {
+      m.set('kstats', () => new StatsNode(this, stats));
+    }
     m.set('filesystems', this.file(() => formatFilesystems()));
     m.set('cmdline', this.file(() => KERNEL_CMDLINE + '\n'));
     m.set('devices', this.file(() =>

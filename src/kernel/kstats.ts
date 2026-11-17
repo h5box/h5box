@@ -89,7 +89,8 @@ export class KernelStats {
     const c = this.counters(nr);
     c.n++;
     const sent = this.buf.sentAt(thread.tid);
-    if (sent > 0 && sent <= t0) {
+    // Signed, as the way back is (shared/kstats.ts): the two workers' clocks may differ a little.
+    if (sent > 0) {
       const q = t0 - sent;
       c.queued++;
       c.queue += q;

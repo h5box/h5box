@@ -8,6 +8,8 @@
 //
 // Usage: npm run profile:compat -- [--only <regex>] [--out <file>] [--reps N] [--host-only]
 //   --host-only measures only this machine's times and writes them into the existing --out file.
+// The raw result goes to --out (tests/compat/out/, not committed); the figures docs/compat.md
+// cites go to tests/compat/profile.json (stats.mjs summarize), under "node".
 // Needs demo/apps, and for the npm workload the vite fixture
 // (node tools/nodejs/fetch-fixtures.mjs vite) and npm registry access to pack it once.
 
@@ -19,6 +21,7 @@ import { parseArgs } from 'node:util';
 import { fixtureDir } from '../../tools/nodejs/fetch-fixtures.mjs';
 import { installFile } from '../../src/node/index.ts';
 import { RESET, ROOT, WORK, bootBox, environment, prepareFixture, runHost, startServer } from './lib.mjs';
+import { FORK_EXEC, STAT_SCAN, THREAD_LOADS, WORK_CALLS, callParts, digest, empty, median, merge, perRun, summarize } from './stats.mjs';
 
 const here = dirname(new URL(import.meta.url).pathname);
 const { values: opts } = parseArgs({
@@ -103,89 +106,6 @@ function packApp(dir) {
   return true;
 }
 
-// --- statistics -----------------------------------------------------------------------------------
-
-/** Adds snapshot `b` into `a` (kernel/kstats.ts StatsSnapshot). */
-function merge(a, b) {
-  for (const [name, c] of Object.entries(b.calls)) {
-    const t = (a.calls[name] ??= { n: 0, rt: 0, rtN: 0, wake: 0, sync: 0, wall: 0, async: 0, queue: 0, queuedN: 0, errors: {} });
-    for (const k of ['n', 'rt', 'rtN', 'wake', 'sync', 'wall', 'async', 'queue', 'queuedN']) t[k] += c[k] ?? 0;
-    for (const [e, n] of Object.entries(c.errors)) t.errors[e] = (t.errors[e] ?? 0) + n;
-  }
-  for (const [name, p] of Object.entries(b.phases)) {
-    const t = (a.phases[name] ??= { n: 0, ms: 0 });
-    t.n += p.n;
-    t.ms += p.ms;
-  }
-  for (const h of ['queueHist', 'wakeHist']) a[h] = a[h] ? a[h].map(([ub, n], i) => [ub, n + b[h][i][1]]) : b[h].map(([ub, n]) => [ub, n]);
-  return a;
-}
-const empty = () => ({ calls: {}, phases: {}, queueHist: null, wakeHist: null });
-/** Divides the counters of `runs` runs merged into `s` by the runs. */
-function perRun(s, runs) {
-  for (const c of Object.values(s.calls)) for (const k of ['n', 'rt', 'rtN', 'wake', 'sync', 'wall', 'async', 'queue', 'queuedN']) c[k] /= runs;
-  for (const p of Object.values(s.phases)) {
-    p.n /= runs;
-    p.ms /= runs;
-  }
-  for (const h of ['queueHist', 'wakeHist']) if (s[h]) s[h] = s[h].map(([ub, n]) => [ub, n / runs]);
-}
-
-/** What a snapshot says, in the units of the report (ms, µs per call). */
-function digest(s, wallMs) {
-  const all = Object.values(s.calls);
-  const sum = (k) => all.reduce((x, c) => x + (c[k] ?? 0), 0);
-  // Round trips are timed for WALI threads only (not for JavaScript executables): set them
-  // against the kernel time of the same calls.
-  const timed = all.filter((c) => c.rtN > 0);
-  const rt = timed.reduce((x, c) => x + c.rt, 0);
-  const kernelOfTimed = timed.reduce((x, c) => x + (c.wall * c.rtN) / c.n, 0);
-  const rtN = timed.reduce((x, c) => x + c.rtN, 0);
-  const transport = rt - kernelOfTimed;
-  const top = Object.entries(s.calls)
-    .sort((a, b) => b[1].n - a[1].n)
-    .slice(0, 15)
-    .map(([name, c]) => ({ name, n: c.n, kernelUs: +((c.wall / c.n) * 1000).toFixed(1), syncUs: +((c.sync / c.n) * 1000).toFixed(1), rtUs: c.rtN ? +((c.rt / c.rtN) * 1000).toFixed(1) : null, queueUs: c.queuedN ? +((c.queue / c.queuedN) * 1000).toFixed(1) : null }));
-  const phase = (name) => s.phases[name] ?? { n: 0, ms: 0 };
-  // What answering PROCESS_LOCAL in the process would save: their round trips less the kernel's own work.
-  const local = PROCESS_LOCAL.map((k) => s.calls[k]).filter((c) => c && c.rtN > 0);
-  const localSaving = local.reduce((x, c) => x + c.rt - (c.wall * c.rtN) / c.n, 0);
-  const startWait = ['start.wait', 'fork.wait', 'exec.wait', 'thread.wait'].reduce((x, k) => x + phase(k).ms, 0);
-  return {
-    calls: sum('n'),
-    timedCalls: rtN,
-    kernelMs: +sum('wall').toFixed(1),
-    kernelSyncMs: +sum('sync').toFixed(1),
-    roundTripMs: +rt.toFixed(1),
-    transportMs: +transport.toFixed(1),
-    transportUsPerCall: rtN ? +((transport / rtN) * 1000).toFixed(2) : null,
-    transportShare: wallMs ? +(transport / wallMs).toFixed(3) : null,
-    queueMs: +sum('queue').toFixed(1),
-    queueUsPerCall: sum('queuedN') ? +((sum('queue') / sum('queuedN')) * 1000).toFixed(2) : null,
-    kernelBusyShare: wallMs ? +(sum('sync') / wallMs).toFixed(3) : null,
-    processLocalCalls: local.reduce((x, c) => x + c.n, 0),
-    processLocalSavingMs: +localSaving.toFixed(1),
-    processLocalShare: wallMs ? +(localSaving / wallMs).toFixed(3) : null,
-    processes: { start: phase('start.first').n, fork: phase('fork.first').n, exec: phase('exec.first').n, thread: phase('thread.first').n },
-    /** Time new images waited for their worker to take the start message (mostly a worker still loading its script). */
-    workerWaitMs: +startWait.toFixed(1),
-    workerWaitShare: wallMs ? +(startWait / wallMs).toFixed(3) : null,
-    phasesMs: Object.fromEntries(Object.entries(s.phases).sort().map(([k, p]) => [k, { n: p.n, avg: +(p.ms / p.n).toFixed(3) }])),
-    queueHist: s.queueHist,
-    wakeHist: s.wakeHist,
-    top,
-    byCall: Object.fromEntries(Object.entries(s.calls).map(([k, c]) => [k, { n: +c.n.toFixed(1), rtMs: +(c.rt ?? 0).toFixed(2), kernelMs: +c.wall.toFixed(2), queueMs: +c.queue.toFixed(2) }])),
-  };
-}
-
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-
-/**
- * Calls whose state is the calling process's own, which its worker could keep and answer
- * itself (the kernel reading a copy where it needs one): docs/compat.md, 判断.
- */
-const PROCESS_LOCAL = ['mmap', 'munmap', 'mremap', 'sigaction', 'sigprocmask', 'sigaltstack', 'getids', 'uname', 'umask', 'getcwd', 'prlimit', 'set_tid_address', 'prctl'];
-
 // --- main ---------------------------------------------------------------------------------------------
 
 prepareFixture();
@@ -226,6 +146,13 @@ const WORKLOADS = [
 const SHORT = ['cat README.md', 'ls -la', "grep -n 'def ' app/utils.py", 'git status --short', 'wc -l data/big.txt', 'python3 -c "print(1)"'];
 
 const only = opts.only ? new RegExp(opts.only) : null;
+/** Puts the summary of `raw` under `host` in tests/compat/profile.json, next to the other host's. */
+function writeSummary(host, raw) {
+  const file = join(here, 'profile.json');
+  const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  all[host] = summarize(raw);
+  writeFileSync(file, JSON.stringify(all, null, 1) + '\n');
+}
 /** Writes what has been measured so far (after each section, so a failure late in the run keeps the rest). */
 const save = () => {
   mkdirSync(dirname(opts.out), { recursive: true });
@@ -242,6 +169,7 @@ const save = () => {
     for (const [v, ws] of Object.entries(results.variants)) if (ws.length) out.variants[v] = ws;
   }
   writeFileSync(opts.out, JSON.stringify(out, null, 1));
+  writeSummary('node', out);
 };
 const results = { generated: new Date().toISOString(), reps: REPS, workloads: [], short: [], concurrency: [], threads: [], variants: {} };
 const VARIANT_WORKLOADS = /^(git-status|python-import|grep-node_modules|spawn-true|spawn-bash|getppid|fork-burst)$/;
@@ -264,6 +192,7 @@ if (opts['host-only']) {
   const old = JSON.parse(readFileSync(opts.out, 'utf8'));
   for (const w of [...old.workloads, ...old.short]) if ((w.name ?? w.cmd) in hostTimes) w.hostMs = hostTimes[w.name ?? w.cmd];
   writeFileSync(opts.out, JSON.stringify(old, null, 1));
+  writeSummary('node', old);
   console.log(`host times: ${opts.out}`);
   await server.close();
   process.exit(0);
@@ -397,9 +326,9 @@ if (!only || only.test('threads')) {
     await b.exec(`filescan setup ${FILES}`, { cwd: '/', env: env.box, timeoutMs: 120000 });
   }
   const wallOf = (out) => Number(out.match(/wall_us (\d+)/)?.[1] ?? NaN) / 1000;
-  for (const [mode, t] of [['threads', 1], ['threads', 2], ['threads', 4], ['procs', 1], ['procs', 2], ['procs', 4], ['bench', 1]]) {
-    const cmd = mode === 'bench' ? 'bench' : `filescan ${mode} ${t} ${FILES}`;
-    const parse = (r) => (mode === 'bench' ? r.ms : wallOf(r.stdout));
+  for (const [mode, t] of THREAD_LOADS) {
+    const cmd = mode === 'bench' ? 'bench' : mode === 'forkexec' ? FORK_EXEC : mode === 'statscan' ? STAT_SCAN : `filescan ${mode} ${t} ${FILES}`;
+    const parse = (r) => (mode === 'filescan' || mode === 'threads' || mode === 'procs' ? wallOf(r.stdout) : r.ms);
     const offMs = [];
     let benchOut = '';
     for (let i = 0; i <= REPS; i++) {
@@ -420,17 +349,7 @@ if (!only || only.test('threads')) {
       perRun(snap, REPS);
       const wallOn = median(ms);
       // Per call, for the calls that do the work: where the round trip went.
-      const names = mode === 'bench' ? ['getids', 'write'] : ['openat', 'fstat', 'read', 'close'];
-      const part = (c) => ({
-        n: Math.round(c.n),
-        rtUs: +((c.rt / c.rtN) * 1000).toFixed(2),
-        queueUs: +((c.queue / c.queuedN) * 1000).toFixed(2),
-        kernelUs: +((c.wall / c.n) * 1000).toFixed(2),
-        syncUs: +((c.sync / c.n) * 1000).toFixed(2),
-        wakeUs: +((c.wake / c.rtN) * 1000).toFixed(2),
-      });
-      const calls = Object.fromEntries(names.filter((k) => snap.calls[k]).map((k) => [k, part(snap.calls[k])]));
-      const sum = names.map((k) => snap.calls[k]).filter(Boolean).reduce((a, c) => ({ n: a.n + c.n, rt: a.rt + c.rt, rtN: a.rtN + c.rtN, queue: a.queue + c.queue, queuedN: a.queuedN + c.queuedN, wall: a.wall + c.wall, sync: a.sync + c.sync, wake: a.wake + c.wake }), { n: 0, rt: 0, rtN: 0, queue: 0, queuedN: 0, wall: 0, sync: 0, wake: 0 });
+      const { perCall, calls, syncMs } = callParts(snap, WORK_CALLS[mode]);
       results.threads.push({
         mode,
         workers: t,
@@ -438,13 +357,13 @@ if (!only || only.test('threads')) {
         wallMs: +median(offMs).toFixed(1),
         wallStatsOnMs: +wallOn.toFixed(1),
         ...(mode === 'bench' ? { benchOut: benchOut.trim().split('\n').slice(0, 2) } : {}),
-        perCall: part(sum),
+        perCall,
         calls,
-        kernelBusyShare: +(sum.sync / wallOn).toFixed(3),
+        kernelBusyShare: +(syncMs / wallOn).toFixed(3),
         queueHist: snap.queueHist,
         wakeHist: snap.wakeHist,
       });
-      console.log(`${cmd} [${kernel}]: ${median(offMs).toFixed(1)} ms; per call rt ${part(sum).rtUs} = queue ${part(sum).queueUs} + kernel ${part(sum).kernelUs} + wake ${part(sum).wakeUs} µs`);
+      console.log(`${cmd} [${kernel}]: ${median(offMs).toFixed(1)} ms; per call rt ${perCall.rtUs} = queue ${perCall.queueUs} + kernel ${perCall.kernelUs} + wake ${perCall.wakeUs} µs`);
     }
   }
   save();

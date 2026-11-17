@@ -4,7 +4,7 @@ import * as A from '../../shared/abi.ts';
 import { MAX_IO_BYTES } from '../../shared/channel.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
-import { K, type KFlock } from '../../shared/kcalls.ts';
+import { K, packStat, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import { takeStorageWork } from '../fs/extfs.ts';
 import { flock, recordLocks } from '../fs/locks.ts';
 import type { File } from '../fs/file.ts';
@@ -96,17 +96,18 @@ export function installFsSyscalls(k: Kernel): void {
     return task.proc.fds.get(fd).seek(offset, whence);
   };
 
-  h[K.fstat] = (task, fd: number) => {
-    return task.proc.fds.get(fd).stat() as unknown as KValue;
+  const statAt = (task: Task, dirfd: number, path: string, flags: number): KStat => {
+    if (path === '' && flags & A.AT_EMPTY_PATH) {
+      if (dirfd === A.AT_FDCWD) return inodeAt(task, dirfd, path, flags).stat();
+      return task.proc.fds.get(dirfd).stat();
+    }
+    return vfs.stat(task.proc.fs, k.baseFor(task, dirfd, path), path, flags, task);
   };
 
-  h[K.fstatat] = (task, dirfd: number, path: string, flags: number) => {
-    if (path === '' && flags & A.AT_EMPTY_PATH) {
-      if (dirfd === A.AT_FDCWD) return inodeAt(task, dirfd, path, flags).stat() as unknown as KValue;
-      return task.proc.fds.get(dirfd).stat() as unknown as KValue;
-    }
-    return vfs.stat(task.proc.fs, k.baseFor(task, dirfd, path), path, flags, task) as unknown as KValue;
-  };
+  h[K.fstat] = (task, fd: number) => task.proc.fds.get(fd).stat() as unknown as KValue;
+  h[K.fstatat] = (task, dirfd: number, path: string, flags: number) => statAt(task, dirfd, path, flags) as unknown as KValue;
+  h[K.fstat_fixed] = (task, fd: number) => packStat(task.proc.fds.get(fd).stat());
+  h[K.fstatat_fixed] = (task, dirfd: number, path: string, flags: number) => packStat(statAt(task, dirfd, path, flags));
 
   h[K.getdents] = (task, fd: number, maxBytes: number) => {
     return task.proc.fds.get(fd).readdir(maxBytes) as unknown as KValue;

@@ -54,7 +54,7 @@ const PHASE_BASE = 3 * STAT_CALLS;
 const WAKE_HIST = PHASE_BASE + 2 * PROCESS_PHASES.length;
 const WORDS = WAKE_HIST + TIME_BUCKETS_US.length + 1;
 
-/** The bucket of TIME_BUCKETS_US that `ms` falls in. */
+/** The bucket of TIME_BUCKETS_US that `ms` falls in (the first for a negative time: clocks that differ). */
 export function timeBucket(ms: number): number {
   let b = 0;
   while (b < TIME_BUCKETS_US.length && ms * 1000 > TIME_BUCKETS_US[b]) b++;
@@ -148,8 +148,10 @@ export class ProcessStats {
       const t1 = hostNow();
       buf.slots[2 * slot] = 0;
       buf.add(3 * nr, t1 - t0);
+      // Signed: the kernel's clock and this worker's may differ by a few µs (a browser's by up to
+      // 5 µs), so that queue + kernel + way back still add up to the round trip.
       const answered = buf.slots[2 * slot + 1];
-      if (answered >= t0) {
+      if (answered > 0) {
         Atomics.add(words, 3 * nr + 2, BigInt(Math.round((t1 - answered) * 1e6)));
         Atomics.add(words, WAKE_HIST + timeBucket(t1 - answered), 1n);
       }

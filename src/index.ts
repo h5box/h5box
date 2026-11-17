@@ -145,6 +145,8 @@ export interface BootOptions {
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
+  /** Count and time every kernel call and program start; read the counts from /proc/kstats (docs/compat.md). Default: off. */
+  stats?: boolean;
   /**
    * Network outside the box. `wisp`: through a Wisp server (such as gateway/
    * in the h5box repository), its ws: or wss: URL, ending in "/", with any
@@ -254,6 +256,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     processWorkerSource: options.cacheWorkerScript === false ? undefined : await fetchScript(processUrl),
     hostname: options.hostname,
     trace: options.trace,
+    stats: options.stats,
     network,
     jsExecutables: options.jsExecutables,
     // --- kernel gaps (begin) ---

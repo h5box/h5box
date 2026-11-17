@@ -171,6 +171,12 @@ export const K = {
   psem_getvalue: 183,
   copy_file_range: 184,
   // --- kernel gaps (end) ---
+  // fstat and fstatat answered with the fields in a fixed order (an array of
+  // numbers: packStat) instead of an object: no field names to encode and
+  // decode, and only a plain array to allocate on either side. The object
+  // forms stay for their other callers (src/nodejs, WALI's posix_fadvise).
+  fstat_fixed: 195,
+  fstatat_fixed: 196,
   // --- nodejs (begin) ---
   // For processes that cannot fork or block their worker (JavaScript
   // programs, src/nodejs): start a child, and wait for events in a way the
@@ -215,6 +221,29 @@ export interface KStat {
   atime: number;
   mtime: number;
   ctime: number;
+}
+
+/** A stat result for fstat_fixed and fstatat_fixed: the fields in the order of KStat (kernel side). */
+export function packStat(st: KStat): number[] {
+  return [st.dev, st.ino, st.mode, st.nlink, st.uid, st.gid, st.rdev, st.size, st.blksize, st.blocks, st.atime, st.mtime, st.ctime];
+}
+
+/** Reads a packStat result into `out`, which it returns. */
+export function unpackStat(f: number[], out: KStat): KStat {
+  out.dev = f[0];
+  out.ino = f[1];
+  out.mode = f[2];
+  out.nlink = f[3];
+  out.uid = f[4];
+  out.gid = f[5];
+  out.rdev = f[6];
+  out.size = f[7];
+  out.blksize = f[8];
+  out.blocks = f[9];
+  out.atime = f[10];
+  out.mtime = f[11];
+  out.ctime = f[12];
+  return out;
 }
 
 /**

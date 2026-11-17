@@ -95,6 +95,8 @@ export interface BootMessage {
   processWorkerSource?: string;
   hostname?: string;
   trace?: boolean;
+  /** Kernel-call statistics (BootOptions.stats). */
+  stats?: boolean;
   // --- outbound networking (begin) ---
   /**
    * How the kernel reaches other hosts: a Wisp server (absolute ws: or wss:

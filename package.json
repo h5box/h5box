@@ -36,7 +36,8 @@
     "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.ts\"",
     "test:e2e": "node scripts/build.mjs && node tests/e2e/run.mjs",
     "test:compat": "node tests/compat/run.mjs",
-    "profile:compat": "node tests/compat/profile.mjs"
+    "profile:compat": "node tests/compat/profile.mjs",
+    "profile:browser": "node scripts/build.mjs && node tests/compat/browser.mjs"
   },
   "engines": {
     "node": ">=22.18"
