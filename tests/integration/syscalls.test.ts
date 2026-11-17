@@ -74,8 +74,25 @@ describe('syscall behaviour', () => {
     for (let i = 0; i < 3; i++) {
       const r = await t.exec(['growrace']);
       assert.equal(r.code, 0, r.stderr + r.stdout);
-      assert.match(r.stdout, /^growrace ok: grew \d+ times\n$/);
+      assert.match(r.stdout, /^growrace ok: grew \d+ times, first in round \d+\n$/);
     }
+  });
+
+  it("threads: with a reserve (Kernel.threadReserveBytes, WebKit's), the first mappings after the first thread do not grow the memory", async () => {
+    // The first round of growrace's 4 MiB mappings that grew the WebAssembly memory, in a new box.
+    const firstGrow = async (threadReserveBytes: number): Promise<number> => {
+      const box = boot({ kernel: { threadReserveBytes } });
+      try {
+        const r = await box.exec(['growrace']);
+        assert.equal(r.code, 0, r.stderr + r.stdout);
+        return Number(/first in round (\d+)/.exec(r.stdout)?.[1]);
+      } finally {
+        box.stop();
+      }
+    };
+    // 64 MiB reserved: about the first 15 mappings fit; without, the first already grows.
+    assert.ok((await firstGrow(64 << 20)) >= 12);
+    assert.ok((await firstGrow(0)) < 4);
   });
 
   // --- event syscalls (begin) ---

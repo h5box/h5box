@@ -519,8 +519,9 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
   autoconf 或自己的 configure/Makefile，都静态、不带汇编（没有 wasm 的）。
 - libvpx 每帧 `setjmp()`、出错时 `longjmp()`。它用 WebAssembly 的异常编译，`ffmpeg/sjlj.c` 是这套做法的运行时，见“坑”；
   所以 ffmpeg 不导入 `wali.setjmp`，不必过 Asyncify（否则大半个程序都要插桩，慢 30–60%）。
-- `ffmpeg/startup.c` 链进程序：线程默认栈 1 MiB（musl 是 128 KiB，wasm 没有保护页，溢出会悄悄改坏别的内存）；启动时把内存一次
-  增长 256 MiB（`FFMPEG_RESERVE_MIB`），原因见 `docs/architecture.md` 的“FFmpeg”。
+- `ffmpeg/startup.c` 链进程序：线程默认栈 1 MiB（musl 是 128 KiB，wasm 没有保护页，溢出会悄悄改坏别的内存）。它原来还在启动时
+  把内存一次增长 256 MiB（`FFMPEG_RESERVE_MIB`），躲开引擎的一个缺口；内核修好之后第九波去掉了，WebKit 里改由内核在进程起第一个
+  线程时增长（`docs/architecture.md` 的“FFmpeg”与缺口 2）。
 - `patches/ffmpeg-*.patch` 按文件名顺序打到 FFmpeg 上（`-p1`，可以加新文件），`FFMPEG_CONFIGURE_ARGS` 追加 configure 参数。
   现在两个：`ffmpeg-configure-pthread-cancel.patch`（见“坑”）与 `ffmpeg-webcodecs.patch`。
 - `ffmpeg-webcodecs.patch`：浏览器 WebCodecs 的编解码器（`h264`、`hevc`、`vp8`、`vp9`、`av1` 的 `*_webcodecs` 解码器与
@@ -529,14 +530,18 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
   `configure`（外部库 `webcodecs`，`--enable-webcodecs`，要 `h5box-webcodecs.h`）、`allcodecs.c`、`Makefile`。两个版本都开
   （脚本把 `userland/include` 加进头文件路径），它们不是默认的编解码器，要按名字选（`-c:v vp9_webcodecs`）；设计见
   `docs/architecture.md` 的“FFmpeg”。补丁在 FFmpeg 的许可之下（LGPL-2.1-or-later），不改变两个版本的许可。
-- 同样的源码两次构建逐字节相同（默认版 sha256 前后两次一致）。
+- 同样的源码两次构建逐字节相同，前提是源码目录同名：FFmpeg 把 configure 的命令行（连同 `--prefix` 里的路径）记在程序里，在
+  `ffsrc` 下编出的大小相同、校验和不同。发布的两个版本都在 `FFMPEG_SRC=src-ff` 下、用镜像 `h5box-toolchain:w7-ffmpeg` 编（去掉
+  预增长那次，按原样重编的一份与此前线上的 sha256 相同）。构建树里的 `ffmpeg`、`ffprobe` 被 llvm-strip 去掉了
+  `target_features`，Binaryen 在 prepare-wasm 里断言失败（`has || !hasBulkMemory()`），给 FATE 预处理要拿没剥离的
+  `ffmpeg_g`、`ffprobe_g`。
 
 **体积**（字节；gzip 是 `-9`，镜像里按 256 KiB 分块的 deflate 与之相近）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） |
 | --- | --- | --- | --- |
-| 默认版 | 26,382,800 | 26,943,078 | 9,225,640 |
-| GPL 版 | 30,143,739 | 30,733,209 | 10,282,671 |
+| 默认版 | 26,382,752 | 26,943,035 | 9,225,609 |
+| GPL 版 | 30,143,691 | 30,733,166 | 10,282,595 |
 
 预处理（只加信号检查，默认版 51,857 个循环）多 2.1%，约 12 秒。`*_webcodecs` 编解码器让程序大了约 24 KB。能砍的见 `docs/architecture.md` 的“FFmpeg”。
 

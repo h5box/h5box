@@ -35,6 +35,12 @@ export interface Platform {
   /** The host's media codecs (WebCodecs), for /dev/webcodecs; hosts without them leave it out (webcodecs.ts). */
   webcodecs?: CodecHost;
   /**
+   * How much a process's memory grows, at once, when it starts its first
+   * thread (Mm.reserve), so that it grows less while it has threads: for
+   * engines that fail when it does (WebKit, docs/architecture.md, 缺口 2). None by default.
+   */
+  threadReserveBytes?: number;
+  /**
    * Opens storage outside the kernel to mount (fs/extfs.ts): `opfs`, a
    * directory of the origin private file system in a browser; `host`, a
    * directory of the host under Node.

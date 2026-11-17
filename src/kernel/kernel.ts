@@ -133,6 +133,8 @@ export interface KernelOptions {
   // --- kernel gaps (end) ---
   /** Count and time every kernel call and program start (kstats.ts), at a small cost per call; read with `stats.snapshot()`. Default: off. */
   stats?: boolean;
+  /** Overrides Platform.threadReserveBytes (0: no reserve), for tests. */
+  threadReserveBytes?: number;
   // --- limits (begin) ---
   /** What the box may use: memory, processes and threads, file data (limits.ts). */
   limits?: BoxLimits;
@@ -243,6 +245,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private trace: boolean;
   private readonly idleWorkers: WorkerLike[] = [];
   private readonly poolTarget: number;
+  private readonly threadReserveBytes: number;
   private refillScheduled = false;
 
   /** Notified when a process starts listening on a TCP port, and when it stops. */
@@ -285,6 +288,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
     this.poolTarget = Math.max(0, opts.workerPool ?? 2);
+    this.threadReserveBytes = opts.threadReserveBytes ?? this.platform.threadReserveBytes ?? 0;
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
     this.clock = new BoxRealtime(this.doorbellSab, hostNow);
@@ -1182,6 +1186,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   spawnThread(task: Task, fn: number, arg: number): number {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
+    if (proc.threads.size === 1 && this.threadReserveBytes) proc.mm?.reserve(this.threadReserveBytes);
     const t = new Task(this.allocPid(), proc);
     t.sigmask = task.sigmask;
     this.addTask(t);

@@ -20,6 +20,19 @@ describe('address space manager', () => {
     assert.ok(memory.buffer.byteLength >= b + 3 * PAGE_SIZE);
   });
 
+  it('grows the memory ahead of need without handing out addresses (reserve), up to the maximum', () => {
+    const { mm, memory } = makeMm();
+    mm.reserve(16 * 65536);
+    assert.equal(memory.buffer.byteLength, 18 * 65536);
+    assert.equal(mm.mmap(0, PAGE_SIZE, 0, FLAGS, null, 0), 2 * 65536, 'the first mapping is still the first address');
+    const before = mm.grows;
+    mm.mmap(0, 8 * 65536, 0, FLAGS, null, 0);
+    assert.equal(mm.grows, before, 'mappings within the reserve do not grow it');
+    mm.reserve(1 << 30);
+    assert.equal(memory.buffer.byteLength, 64 * 65536);
+    mm.reserve(65536); // at the maximum: nothing, no error
+  });
+
   it('recycles freed regions and hands them back zeroed', () => {
     const { mm } = makeMm();
     const a = mm.mmap(0, 4 * PAGE_SIZE, 0, FLAGS, null, 0);

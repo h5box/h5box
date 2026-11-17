@@ -47,9 +47,8 @@
 #                              before configure; a patch may add files
 #                              (new sources, their Makefile lines)
 #   FFMPEG_CONFIGURE_ARGS      appended to FFmpeg's configure arguments
-# FFMPEG_SIMD=0 builds without WebAssembly SIMD (for comparison),
-# FFMPEG_MAX_MEMORY sets the program's memory limit in bytes, and
-# FFMPEG_RESERVE_MIB how far its memory grows at start (ffmpeg/startup.c).
+# FFMPEG_SIMD=0 builds without WebAssembly SIMD (for comparison), and
+# FFMPEG_MAX_MEMORY sets the program's memory limit in bytes.
 set -eu
 
 ffmpeg_version=${FFMPEG_VERSION:-9.0.2}
@@ -235,12 +234,12 @@ if [ "$gpl" = 1 ]; then
   sed -i 's/-lstdc++/-lc++/g; s/-lgcc_s//g; s/-lgcc//g' "$prefix/lib/pkgconfig/x265.pc"
 fi
 
-# FFmpeg. startup.o gives threads larger stacks and grows the memory up front (see the file).
+# FFmpeg. startup.o gives threads larger stacks (see the file).
 build="$src/ffmpeg-$ffmpeg_version"
 rm -rf "$build"
 tar -xJf "$build.tar.xz" -C "$src"
 for p in "$here"/patches/ffmpeg-*.patch; do [ -f "$p" ] && patch -s -p1 -d "$build" <"$p"; done
-wali-cc -O2 -DRESERVE_MIB="${FFMPEG_RESERVE_MIB:-256}" -c "$here/ffmpeg/startup.c" -o "$prefix/lib/startup.o"
+wali-cc -O2 -c "$here/ffmpeg/startup.c" -o "$prefix/lib/startup.o"
 max_memory=${FFMPEG_MAX_MEMORY:-2147483648}
 set -- --prefix="$prefix" --enable-cross-compile --target-os=linux --arch=wasm \
   --cc=wali-cc --cxx=wali-c++ --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip \

@@ -9,27 +9,15 @@
 // that overflows silently overwrites the memory below its stack. Untouched
 // stack pages cost address space only.
 //
-// The memory, grown once up front. The kernel grows a program's memory when
-// a mapping needs more, from its own thread; V8 makes the new size known to
-// the program's other threads lazily (at their next stack check or call out
-// of WebAssembly), and until then an atomic read-modify-write there traps as
-// out of bounds, though plain loads and stores do not. A thread that takes
-// a lock or signals a condition variable in memory another thread has just
-// mapped (a new thread's stack, a fresh allocation) then dies of SIGSEGV:
-// about 1 run of ffmpeg in 100 did under Node (52 of 2635 FATE tests).
-// Mapping and unmapping RESERVE bytes before any thread exists leaves the
-// memory that large, and later mappings reuse it without growing it while
-// the program stays within it. See docs/architecture.md, "FFmpeg".
+// The memory is not grown here up front any more: the kernel makes threads
+// see a grow before they can use it (kernel/sigpoll.ts growthSeen), and in
+// WebKit it grows a process's memory itself when the first thread starts
+// (Platform.threadReserveBytes; docs/architecture.md, "FFmpeg").
 
 #define _GNU_SOURCE
 #include <pthread.h>
-#include <sys/mman.h>
 
 #define STACK (1 << 20)
-#ifndef RESERVE_MIB  // build-ffmpeg.sh: FFMPEG_RESERVE_MIB
-#define RESERVE_MIB 256
-#endif
-#define RESERVE ((size_t)RESERVE_MIB << 20)
 
 __attribute__((constructor)) static void startup(void) {
   pthread_attr_t attr;
@@ -38,6 +26,4 @@ __attribute__((constructor)) static void startup(void) {
     pthread_setattr_default_np(&attr);
     pthread_attr_destroy(&attr);
   }
-  void *p = RESERVE ? mmap(0, RESERVE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
-  if (p != MAP_FAILED) munmap(p, RESERVE);
 }

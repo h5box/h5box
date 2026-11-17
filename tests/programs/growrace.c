@@ -23,14 +23,11 @@ struct thread_args {
 // The address handed over; 0 once taken, 1 to stop.
 static u32 slot;
 
-WALI(SYS_getrusage) i64 sys_getrusage(int who, void *usage);
-
-// The size of the process's memory, as the runtime reports it (ru_maxrss, KiB). The
-// buffer is musl's struct rusage, which the runtime clears whole (272 bytes).
-static i64 memory_kib(void) {
-  static i64 usage[34];
-  CHECK(sys_getrusage(0, usage) == 0);
-  return usage[4];
+// The size of the WebAssembly memory, in pages: what the kernel grows. Not
+// ru_maxrss, which counts the bytes handed out (limits.ts), so it rises with
+// every new mapping, grown or not (Kernel.threadReserveBytes).
+static usize memory_pages(void) {
+  return __builtin_wasm_memory_size(0);
 }
 
 #define X4(s) s s s s
@@ -62,12 +59,12 @@ int app_main(int argc, char **argv) {
   char *stack = alloc(stack_size);
   args.stack_top = ((u32)(usize)stack + stack_size) & ~15u;
   CHECK(wali_thread_spawn(thread_trampoline, &args) > 0);
-  int grew = 0;
+  int grew = 0, first = -1;
   for (int i = 0; i < ROUNDS; i++) {
-    i64 before = memory_kib();
+    usize before = memory_pages();
     u8 *p = (u8 *)sys_mmap(NULL, MAP_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK((usize)p > 0 && (usize)p < 0xfffff000u);
-    if (memory_kib() > before) grew++;
+    if (memory_pages() > before && grew++ == 0) first = i;
     u32 *word = (u32 *)(p + MAP_BYTES - 8);
     __atomic_store_n(&slot, (u32)(usize)word, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&slot, __ATOMIC_SEQ_CST) != 0) {
@@ -77,6 +74,6 @@ int app_main(int argc, char **argv) {
   __atomic_store_n(&slot, 1, __ATOMIC_SEQ_CST);
   while (__atomic_load_n(&args.done, __ATOMIC_SEQ_CST) == 0) sys_futex(&args.done, FUTEX_WAIT, 0, NULL, NULL, 0);
   CHECK(grew > 0);
-  print("growrace ok: grew %d times\n", grew);
+  print("growrace ok: grew %d times, first in round %d\n", grew, first);
   return 0;
 }

@@ -76,6 +76,18 @@ class WebProcessWorker implements WorkerLike {
 const IDLE_SPIN_MS = 0.5;
 
 /**
+ * Platform.threadReserveBytes, in WebKit only. There a page now and then hangs or crashes while the kernel grows
+ * the memory of a process that has threads (docs/architecture.md, 缺口 2); grown this much when the first thread
+ * starts, most programs (ffmpeg among them) need no more while they have threads. Elsewhere a process's memory
+ * stays what it maps.
+ */
+const WEBKIT_THREAD_RESERVE_BYTES = 256 << 20;
+
+/** Whether this is WebKit's engine: its user agent names AppleWebKit, but not Chrome as Blink's does. */
+const isWebKit = (userAgent = ''): boolean =>
+  /AppleWebKit\//.test(userAgent) && !/Chrome\/|Chromium\//.test(userAgent);
+
+/**
  * `native`: whether the host's own waitAsync works (nativeWaitAsyncWorks):
  * known a few milliseconds from now, or after a few probes (in WebKit, never);
  * until then nobody waits with the host's own.
@@ -101,6 +113,7 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
     waitAsync: reliableWaitAsync(native),
     nativeWaitAsync: () => nativeWorks,
     idleSpinMs: IDLE_SPIN_MS,
+    threadReserveBytes: isWebKit(self.navigator?.userAgent) ? WEBKIT_THREAD_RESERVE_BYTES : undefined,
     openStorage: (kind, location, readOnly) =>
       kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
   };

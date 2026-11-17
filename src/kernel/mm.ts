@@ -135,6 +135,19 @@ export class Mm {
     this.grows++;
   }
 
+  /**
+   * Grows the memory by up to `bytes` now, ahead of the mappings that will
+   * need it, without handing out any address (Kernel.threadReserveBytes): as
+   * far as the maximum allows, and not at all if the host refuses.
+   */
+  reserve(bytes: number): void {
+    try {
+      this.ensureBacked(Math.min(this.maxBytes, this.memory.buffer.byteLength + bytes));
+    } catch {
+      // Then the mappings grow it as they need, as without a reserve.
+    }
+  }
+
   private takeFree(len: number): number | null {
     for (let i = 0; i < this.free.length; i++) {
       const r = this.free[i];
