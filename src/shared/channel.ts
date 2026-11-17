@@ -63,45 +63,108 @@ export class Channel {
 
 /**
  * The doorbell page is shared by the kernel and every worker. Word 0 is the
- * doorbell; the Float64 at this byte offset is the box's wall-clock offset in
- * ms (clock_settime), added to the host's clock for CLOCK_REALTIME.
+ * doorbell; from this byte offset on lies the box's wall clock (BoxRealtime).
  */
-export const DOORBELL_CLOCK_OFFSET = 8;
+const DOORBELL_REALTIME = 8;
 
 /**
  * The host's wall clock in ms, as the kernel and every process read it. One
  * source for all of them: Date.now() and performance.timeOrigin +
  * performance.now() differ by up to a millisecond either way in Firefox, so
  * a time the kernel sets (clock_settime) or stamps (file times) could
- * otherwise read as earlier in a process.
+ * otherwise read as earlier in a process. The same source still differs a
+ * little from one worker to the next: see BoxRealtime.
  */
 export const hostNow = (): number => performance.timeOrigin + performance.now();
 
 export function createDoorbell(): SharedArrayBuffer {
-  return new SharedArrayBuffer(16);
+  return new SharedArrayBuffer(DOORBELL_REALTIME + 16);
+}
+
+/** Words of BoxRealtime: Float64 bit patterns (Atomics has no Float64Array). */
+const RT_OFFSET = 0;
+const RT_FLOOR = 1;
+
+/**
+ * CLOCK_REALTIME of a box, as the kernel and every process read it: the
+ * reader's host clock plus an offset that clock_settime() moves, never less
+ * than the time set last. It lives in the doorbell page, so that reading it
+ * stays local to each worker.
+ *
+ * The floor, because each worker's host clock is its own: performance.timeOrigin
+ * is taken as the worker starts, and two workers' clocks differ by up to about
+ * a millisecond, either way (docs/architecture.md, 浏览器差异). The kernel
+ * computes the offset on its clock; a process whose clock is behind would read,
+ * right after its clock_settime() returned, a time before the one it set.
+ * The floor is simply the time set last, earlier or later than the one before
+ * it: within about a millisecond of the set, every worker's host clock plus
+ * the offset has passed it, and it no longer matters until the next set.
+ * What it does not remove is the skew itself: a process may still read a time
+ * slightly after one another worker reads later (a file time the kernel
+ * stamps, say), or slightly before.
+ *
+ * The set stores the floor first, the offset second; a read loads the offset
+ * first, the floor second (Atomics: sequentially consistent). A reader that
+ * sees the new offset sees the new floor, so the only mix it can see is the
+ * old offset with the new floor: that reads as the time set when the clock
+ * moves forward, and as the clock before the set (host clock plus old offset)
+ * when it moves back, as if the read had come just after or just before the
+ * set. A reader ordered after the set (the caller of clock_settime once it has
+ * returned, anyone it told through the kernel since) sees both new values.
+ */
+export class BoxRealtime {
+  private readonly words: BigInt64Array;
+  private readonly host: () => number;
+  private readonly bits = new BigInt64Array(1);
+  private readonly value = new Float64Array(this.bits.buffer);
+
+  /** `host` reads the host's clock in ms as this worker sees it: hostNow, where the global is at hand. */
+  constructor(doorbell: SharedArrayBuffer, host: () => number) {
+    this.words = new BigInt64Array(doorbell, DOORBELL_REALTIME, 2);
+    this.host = host;
+  }
+
+  private load(word: number): number {
+    this.bits[0] = Atomics.load(this.words, word);
+    return this.value[0];
+  }
+
+  private store(word: number, v: number): void {
+    this.value[0] = v;
+    Atomics.store(this.words, word, this.bits[0]);
+  }
+
+  /** Milliseconds since the epoch. */
+  now(): number {
+    const host = this.host();
+    const offset = this.load(RT_OFFSET);
+    return Math.max(host + offset, this.load(RT_FLOOR));
+  }
+
+  /** Sets the clock to `ms` since the epoch (the kernel, for clock_settime). */
+  set(ms: number): void {
+    this.store(RT_FLOOR, ms);
+    this.store(RT_OFFSET, ms - this.host());
+  }
 }
 
 /** Process side: issues synchronous calls into the kernel. */
 export class SyscallClient {
   readonly channel: Channel;
+  /** CLOCK_REALTIME, read without the kernel. */
+  readonly realtime: BoxRealtime;
   private readonly hdr: Int32Array;
   private readonly doorbell: Int32Array;
-  private readonly clockOffset: Float64Array;
   private readonly enc: Encoder;
   private readonly dec: Decoder;
 
   constructor(channel: Channel, doorbell: SharedArrayBuffer) {
     this.channel = channel;
     this.hdr = channel.hdr;
-    this.doorbell = new Int32Array(doorbell);
-    this.clockOffset = new Float64Array(doorbell, DOORBELL_CLOCK_OFFSET, 1);
+    this.doorbell = new Int32Array(doorbell, 0, 1);
+    this.realtime = new BoxRealtime(doorbell, hostNow);
     this.enc = new Encoder(channel.data);
     this.dec = new Decoder(channel.data);
-  }
-
-  /** Milliseconds the box's wall clock is ahead of the host's (see DOORBELL_CLOCK_OFFSET). */
-  realtimeOffset(): number {
-    return this.clockOffset[0];
   }
 
   /** True when the kernel has flagged pending signals for this thread. */

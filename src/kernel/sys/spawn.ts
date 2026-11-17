@@ -254,7 +254,12 @@ export function installSpawnSyscalls(k: Kernel): void {
       }
     } finally {
       done = true;
-      // Releases our own waitAsync above (notify wakes it whatever the word holds).
+      // Releases our own wait above. A notify alone is lost on a waiting worker
+      // (shared/wait-async.ts) that has not begun to wait yet: it would then
+      // wait until this thread's next call ended, or for ever once the thread
+      // is gone. A word that is no longer 0 ends that wait too; the caller
+      // clears it before its next call.
+      Atomics.store(hdr, CH_CANCEL, 1);
       Atomics.notify(hdr, CH_CANCEL);
     }
   };

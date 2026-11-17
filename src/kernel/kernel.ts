@@ -7,7 +7,7 @@
 // syscall is an ordinary synchronous call.
 
 import * as A from '../shared/abi.ts';
-import { Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
+import { BoxRealtime, Channel, SyscallServer, createDoorbell, hostNow } from '../shared/channel.ts';
 import { CodecOverflow, type KValue } from '../shared/codec.ts';
 import { E, KError, errnoName } from '../shared/errno.ts';
 import { kcallName } from '../shared/kcalls.ts';
@@ -57,7 +57,6 @@ import { FdTable, Process, Task, rootCred, type Cred, type FsContext } from './t
 import { Tty, TtyFile, type TtyHost } from './tty.ts';
 import { sleepOn } from './wait.ts';
 // --- administration, kernel log, SysV IPC, signalfd (begin) ---
-import { BoxClock } from './clock.ts';
 import { createInit } from './init.ts';
 import { IpcNamespace } from './ipc.ts';
 import { KernelLog, logToKernel } from './klog.ts';
@@ -70,7 +69,7 @@ import { installSendfileSyscall } from './sys/sendfile.ts';
 import { installWaitidSyscall } from './sys/waitid.ts';
 // --- python (end) ---
 // --- signal poll (begin) ---
-import { assignPollWord, setPollWord } from './sigpoll.ts';
+import { assignPollWord, growthSeen, setPollWord } from './sigpoll.ts';
 // --- signal poll (end) ---
 // --- nodejs (begin) ---
 import { installSpawnSyscalls, type SpawnRequest } from './sys/spawn.ts';
@@ -216,7 +215,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- administration, kernel log, SysV IPC, signalfd (begin) ---
   domainname = '(none)';
   /** The box's wall clock: the host's, moved by clock_settime(). */
-  readonly clock: BoxClock;
+  readonly clock: BoxRealtime;
   /** The kernel log: dmesg, syslog(2), /dev/kmsg, /proc/kmsg. */
   readonly klog = new KernelLog(this.bootTime);
   /** Process 1 (see init.ts). */
@@ -240,7 +239,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.poolTarget = Math.max(0, opts.workerPool ?? 2);
     this.doorbellSab = createDoorbell();
     this.doorbell = new Int32Array(this.doorbellSab);
-    this.clock = new BoxClock(this.doorbellSab);
+    this.clock = new BoxRealtime(this.doorbellSab, hostNow);
 
     this.rootfs = new MemFs(this, 'rootfs');
     this.rootfs.clock = this.clock;
@@ -613,6 +612,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   private dispatch(task: Task): void {
     task.inSyscall = true;
+    task.calls++;
     let result: KValue | Promise<KValue>;
     let nr = -1;
     try {
@@ -651,6 +651,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       sleepOn(null, task.proc.stopWait).then(() => this.complete(task, value, nr));
       return;
     }
+    // --- signal poll (begin) ---
+    // Nor until its other threads have seen the memory grow (sigpoll.ts).
+    const fence = growthSeen(task.proc, () => this.platform.yieldMacrotask(), (t) => this.updatePollWord(t));
+    if (fence) {
+      void fence.then(() => this.complete(task, value, nr));
+      return;
+    }
+    // --- signal poll (end) ---
     task.inSyscall = false;
     if (this.trace) {
       const shown = typeof value === 'number' && value < 0 ? errnoName(value) : traceArgs([value]);

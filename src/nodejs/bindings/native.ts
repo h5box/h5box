@@ -139,7 +139,7 @@ function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a:
     SYS_madvise: () => 0,
     SYS_mprotect: () => 0,
     SYS_clock_gettime: (clock, ts) => {
-      const ms = clock === 0 ? Date.now() + rt.sys.realtimeOffset() : rt.host.now();
+      const ms = clock === 0 ? rt.sys.realtime.now() : rt.host.now();
       const v = new DataView(mem().buffer);
       v.setBigInt64(ts, BigInt(Math.floor(ms / 1000)), true);
       v.setBigInt64(ts + 8, BigInt(Math.floor((ms % 1000) * 1e6)), true);

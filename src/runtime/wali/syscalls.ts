@@ -52,8 +52,8 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   /** For calls whose only successful result is a number. */
   const n = (nr: number, ...args: KValue[]): number => sys.call(nr, ...args) as number;
   const str = (ptr: number): string => mem.cstr(ptr >>> 0);
-  /** CLOCK_REALTIME: the host's clock plus the box's offset (clock_settime). */
-  const now = (): number => hostNow() + sys.realtimeOffset();
+  /** CLOCK_REALTIME (BoxRealtime). */
+  const now = (): number => sys.realtime.now();
   const monotonic = (): number => hostNow() - host.bootTime;
 
   const statTo = (r: KValue, ptr: number): number => {

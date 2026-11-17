@@ -177,6 +177,11 @@ export class ProcessRuntime implements WaliHost {
     this.pollMuted = false;
     // --- signal poll (end) ---
     const instance = new WebAssembly.Instance(msg.image.module, this.buildImports(msg));
+    // A new thread's instance can take the memory for smaller than it is
+    // (V8): its atomic and bulk accesses beyond the size it knows then trap
+    // until the engine next tells it the size. A grow by nothing has it told
+    // now (kernel/sigpoll.ts growthSeen; docs/architecture.md, 浏览器差异).
+    if (msg.type === 'thread') msg.memory.grow(0);
     const ex = instance.exports as Exports;
     this.exports = ex;
     this.table = msg.image.tableExport ? (ex[msg.image.tableExport] as WebAssembly.Table) : null;

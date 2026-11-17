@@ -71,13 +71,16 @@ class WebProcessWorker implements WorkerLike {
  */
 const IDLE_SPIN_MS = 0.5;
 
-function createWebPlatform(processWorkerUrl: string, log: Platform['log']): Platform {
+/**
+ * `native`: whether the host's own waitAsync works (nativeWaitAsyncWorks):
+ * known a few milliseconds from now, or after a few probes (in WebKit, never);
+ * until then nobody waits with the host's own.
+ */
+function createWebPlatform(processWorkerUrl: string, log: Platform['log'], native: Promise<boolean>): Platform {
   // A MessageChannel round trip is the fastest way to reach a new macrotask.
   const channel = new MessageChannel();
   const waiting: (() => void)[] = [];
   channel.port1.onmessage = () => waiting.shift()?.();
-  // Known a few milliseconds from now (never, in WebKit): until then nobody waits with the host's own.
-  const native = nativeWaitAsyncWorks();
   let nativeWorks = false;
   void native.then((works) => (nativeWorks = works));
   return {
@@ -137,7 +140,11 @@ function boot(msg: BootMessage): void {
       if (level === 'error' || level === 'warn') console[level](`[h5box] ${message}`);
       post({ type: 'event', event: { type: 'log', level, message } });
     };
-    const platform = createWebPlatform(workerScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log);
+    // How the probes went goes to the kernel log (dmesg), once there is one.
+    const early: string[] = [];
+    let report = (message: string): void => void early.push(message);
+    const native = nativeWaitAsyncWorks((message) => report(message));
+    const platform = createWebPlatform(workerScriptUrl(msg.processWorkerUrl, msg.processWorkerSource), log, native);
     // --- webcodecs (begin) ---
     if (msg.webcodecs !== false) platform.webcodecs = createWebCodecsHost();
     // --- webcodecs (end) ---
@@ -152,6 +159,8 @@ function boot(msg: BootMessage): void {
       memory: msg.memory,
       // --- kernel gaps (end) ---
     });
+    report = (message) => kernel.platform.log('info', message);
+    for (const message of early) report(message);
     service = new KernelService(kernel, (event) => post({ type: 'event', event }));
     kernel.start();
     tell({ type: 'ready' });

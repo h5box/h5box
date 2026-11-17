@@ -184,6 +184,47 @@ const checks = {
       .catch((e) => (crashed ? 'the page crashed' : String(e).split('\n')[0]));
     return [crashed, r];
   },
+  // V8: once one thread has grown a shared WebAssembly memory, another thread that stays in WebAssembly and does an
+  // atomic read-modify-write in the new part traps (out of bounds) until it gets to a stack check or calls out of
+  // WebAssembly; plain loads and stores do not. Here a worker spins in WebAssembly until another grows the memory
+  // by a page and hands it an address in that page, then does a compare-and-swap there. In a box the kernel grows
+  // a process's memory (mmap) and the thread that asked hands the address on (docs/architecture.md, 浏览器差异).
+  async 'an atomic compare-and-swap in memory another thread has just grown traps'(page) {
+    const r = await page.evaluate(async () => {
+      // (module (import "e" "m" (memory 1 16384 shared)) (func (export "spin") (param $slot i32) (local $p i32)
+      //   (loop $l (local.set $p (i32.atomic.load (local.get $slot))) (br_if $l (i32.eqz (local.get $p))))
+      //   (i32.atomic.store (local.get $slot) (i32.const 0))
+      //   (drop (i32.atomic.rmw.cmpxchg (local.get $p) (i32.const 0) (i32.const 7)))))
+      const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 1, 127, 0, 2, 11, 1, 1, 101, 1, 109, 2, 3, 1, 128, 128, 1, 3, 2, 1, 0, 7, 8, 1, 4, 115, 112, 105, 110, 0, 0, 10, 41, 1, 39, 1, 1, 127, 3, 64, 32, 0, 254, 16, 2, 0, 33, 1, 32, 1, 69, 13, 0, 11, 32, 0, 65, 0, 254, 23, 2, 0, 32, 1, 65, 0, 65, 7, 254, 72, 2, 0, 26, 11]));
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: 16384, shared: true });
+      const blob = (c) => URL.createObjectURL(new Blob([c], { type: 'text/javascript' }));
+      const traps = new Int32Array(new SharedArrayBuffer(4));
+      const spinner = new Worker(blob(`onmessage = (e) => {
+        const [module, memory, traps] = e.data;
+        const { spin } = new WebAssembly.Instance(module, { e: { m: memory } }).exports;
+        postMessage(0);
+        for (;;) try { spin(0); } catch { Atomics.store(new Int32Array(memory.buffer), 0, 0); Atomics.add(traps, 0, 1); }
+      };`));
+      await new Promise((resolve) => ((spinner.onmessage = resolve), spinner.postMessage([module, memory, traps])));
+      const grower = new Worker(blob(`onmessage = (e) => {
+        const [memory, rounds] = e.data;
+        for (let i = 0; i < rounds; i++) {
+          memory.grow(1);
+          const at = new Int32Array(memory.buffer);
+          Atomics.store(at, 0, memory.buffer.byteLength - 8);
+          while (Atomics.load(at, 0) !== 0);
+          for (const t = performance.now(); performance.now() - t < 0.05; );
+        }
+        postMessage(0);
+      };`));
+      const rounds = 4000;
+      await new Promise((resolve) => ((grower.onmessage = resolve), grower.postMessage([memory, rounds])));
+      spinner.terminate();
+      grower.terminate();
+      return `${Atomics.load(traps, 0)} of ${rounds} compare-and-swaps right after a grow trapped`;
+    });
+    return [!r.startsWith('0 '), r];
+  },
   // performance.timeOrigin + performance.now() can run behind Date.now() by up to about a millisecond:
   // in Firefox always, in Chromium under load (shared/channel.ts hostNow).
   async 'performance.timeOrigin + performance.now() reads earlier than Date.now()'(page) {
@@ -193,6 +234,75 @@ const checks = {
       return m;
     });
     return [min < -0.05, `by up to ${(-min).toFixed(2)} ms`];
+  },
+  // ... and a worker's reading disagrees with that of the worker that started it (as the kernel starts every
+  // process), by microseconds: each clamps its clock with a jitter of its own. One publishes its reading, the other
+  // reads its own as soon as it sees it: a reading earlier than the published one is a clock behind. A process could
+  // read the box's clock right after the kernel set it and get an earlier time (shared/channel.ts BoxRealtime).
+  async "a nested worker's performance.timeOrigin + performance.now() disagrees with its parent's"(page) {
+    const r = await inWorker(page, `
+      const code = \`onmessage = (e) => {
+        const [sab, role] = e.data, flag = new Int32Array(sab, 0, 1), at = new Float64Array(sab, 8, 1);
+        const publish = () => { at[0] = performance.timeOrigin + performance.now(); Atomics.store(flag, 0, 1); postMessage(null); };
+        if (role === 'publish') return setTimeout(publish, 5);
+        while (Atomics.load(flag, 0) === 0);
+        postMessage(performance.timeOrigin + performance.now() - at[0]);
+      };\`;
+      const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      const behind = { child: 0, parent: 0 };
+      for (let n = 0; n < 10; n++) {
+        const child = new Worker(url);
+        const answer = () => new Promise((resolve) => (child.onmessage = (e) => resolve(e.data)));
+        for (let i = 0; i < 10; i++) {
+          // The child reads what this worker publishes.
+          let sab = new SharedArrayBuffer(16);
+          let read = answer();
+          child.postMessage([sab, 'read']);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          new Float64Array(sab, 8, 1)[0] = performance.timeOrigin + performance.now();
+          Atomics.store(new Int32Array(sab, 0, 1), 0, 1);
+          behind.child = Math.max(behind.child, -(await read));
+          // This worker reads what the child publishes.
+          sab = new SharedArrayBuffer(16);
+          read = answer();
+          child.postMessage([sab, 'publish']);
+          while (Atomics.load(new Int32Array(sab, 0, 1), 0) === 0);
+          behind.parent = Math.max(behind.parent, new Float64Array(sab, 8, 1)[0] - (performance.timeOrigin + performance.now()));
+          await read;
+        }
+        child.terminate();
+      }
+      return behind;`);
+    if (typeof r !== 'object') return [null, r];
+    const us = (ms) => `${Math.round(ms * 1000)} µs`;
+    return [Math.max(r.child, r.parent) > 0, `in 10 nested workers: the nested one behind by up to ${us(r.child)}, the parent by up to ${us(r.parent)}`];
+  },
+  // Firefox: a worker that nothing references but its own message handler can end while it is blocked in
+  // Atomics.wait, its answer never sent. The pattern is the kernel's (shared/wait-async.ts, before the waiters at
+  // work were kept in a set): a worker waits for a doorbell that another worker rings every 2 ms, through a worker
+  // that it hands each wait and gets back with the answer (referenced between waits, not during one). Firefox
+  // stops answering at about the 1200th wait, every time; with the waiter referenced during waits too, never. Not
+  // enough to show it: one wait in a worker making garbage for 10 s, or 5000 waits that end on a timeout rather
+  // than another worker's notify (docs/architecture.md, 浏览器差异).
+  async 'a worker waiting in Atomics.wait that only its own handler references ends without answering'(page) {
+    const r = await inWorker(page, `
+      const blob = (c) => URL.createObjectURL(new Blob([c], { type: 'text/javascript' }));
+      const bell = new Int32Array(new SharedArrayBuffer(4));
+      new Worker(blob('onmessage = (e) => { const b = new Int32Array(e.data); setInterval(() => { Atomics.add(b, 0, 1); Atomics.notify(b, 0); }, 2); };')).postMessage(bell.buffer);
+      const url = blob('onmessage = (e) => { Atomics.wait(new Int32Array(e.data[0]), 0, e.data[1]); postMessage(0); };');
+      const idle = [];
+      const wait = (seen) => new Promise((resolve) => {
+        const w = idle.pop() ?? new Worker(url);
+        w.onmessage = () => (idle.push(w), resolve(true));
+        w.postMessage([bell.buffer, seen]);
+      });
+      let rings = 0;
+      for (const t0 = performance.now(); performance.now() - t0 < 10000; rings++) {
+        const answered = await Promise.race([wait(Atomics.load(bell, 0)), new Promise((r) => setTimeout(() => r(false), 3000))]);
+        if (!answered) return 'no answer to wait ' + (rings + 1) + ' in 3 s';
+      }
+      return 'answered all ' + rings + ' waits in 10 s';`);
+    return [r.startsWith('no answer'), r];
   },
   // A ReadableStream object that only its reader still uses can be collected while the reader
   // reads (WebKit cut portal bodies short; Chromium too here); its underlying source lives on
@@ -540,6 +650,14 @@ for (const [label, check] of Object.entries(webcodecsChecks)) {
   };
 }
 // --- webcodecs (end) ---
+
+/** Runs `body`, the text of an async function, in a dedicated worker of the page; resolves with what it returns. */
+const inWorker = (page, body) =>
+  page.evaluate((body) => {
+    const code = `(async () => { ${body} })().then((r) => postMessage(r), (e) => postMessage('error: ' + e));`;
+    const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    return new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data)));
+  }, body);
 
 /**
  * Runs `body` (the text of an async function of `dir`, a fresh OPFS directory) in a worker; resolves with

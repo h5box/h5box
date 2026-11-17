@@ -127,7 +127,7 @@ export function start(ctx: ScriptContext, host: Host): void {
 }
 
 function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void {
-  const sys = new Sys(ctx.channel, ctx.doorbell, ctx.waitAsync);
+  const sys = new Sys(ctx.channel, ctx.doorbell, ctx.waitAsync, () => host.timeOrigin + host.now());
   const loop = new Loop(sys, host);
   sys.onInterrupt = () => loop.takeSignals();
   const cli = thread ? workerCommandLine(thread) : parseCommandLine(ctx.argv, ctx.env);

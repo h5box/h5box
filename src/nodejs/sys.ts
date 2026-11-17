@@ -9,6 +9,7 @@
 // cancelled first; its result is kept for the event loop.
 
 import {
+  BoxRealtime,
   CH_CANCEL,
   CH_NR,
   CH_REQ_LEN,
@@ -35,27 +36,24 @@ interface PendingWait {
 export class Sys {
   private readonly hdr: Int32Array;
   private readonly doorbell: Int32Array;
-  private readonly clock: Float64Array;
   private readonly enc: Encoder;
   private readonly dec: Decoder;
   private pending: PendingWait | null = null;
 
   /** Atomics.waitAsync as the host gives it to programs (ScriptContext): not every browser's own works. */
   readonly waitAsync: WaitAsync;
+  /** CLOCK_REALTIME, read without the kernel. */
+  readonly realtime: BoxRealtime;
 
-  constructor(channel: SharedArrayBuffer, doorbell: SharedArrayBuffer, waitAsync: WaitAsync) {
+  /** `hostNow`: the host's clock in ms (the global performance is gone by now: host.ts). */
+  constructor(channel: SharedArrayBuffer, doorbell: SharedArrayBuffer, waitAsync: WaitAsync, hostNow: () => number) {
     this.waitAsync = waitAsync;
     const ch = new Channel(channel);
     this.hdr = ch.hdr;
     this.doorbell = new Int32Array(doorbell, 0, 1);
-    this.clock = new Float64Array(doorbell, 8, 1);
+    this.realtime = new BoxRealtime(doorbell, hostNow);
     this.enc = new Encoder(ch.data);
     this.dec = new Decoder(ch.data);
-  }
-
-  /** Milliseconds the box's wall clock is ahead of the host's (clock_settime). */
-  realtimeOffset(): number {
-    return this.clock[0];
   }
 
   signalPending(): boolean {

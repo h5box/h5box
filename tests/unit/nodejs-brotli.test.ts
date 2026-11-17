@@ -20,7 +20,7 @@ const deferred: (() => void)[] = [];
 /** What the binding takes from a node process; the loop's pending phase runs when the test says. */
 const rt = {
   host: { getRandomValues: <T extends ArrayBufferView>(a: T) => crypto.getRandomValues(a as never) as T, now: () => performance.now() },
-  sys: { realtimeOffset: () => 0 },
+  sys: { realtime: { now: () => Date.now() } },
   loop: { defer: (cb: () => void) => deferred.push(cb) },
 } as unknown as Runtime;
 const pending = (): void => {

@@ -57,6 +57,15 @@ describe('syscall behaviour', () => {
     assert.equal(r.stdout, 'threads ok counter=80000\n');
   });
 
+  it('threads: a thread that stays in WebAssembly sees memory just grown for another (atomics there, growrace.c)', async () => {
+    // V8 trapped in each run without the kernel's wait (sigpoll.ts growthSeen); each run grows the memory about 20 times.
+    for (let i = 0; i < 3; i++) {
+      const r = await t.exec(['growrace']);
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.match(r.stdout, /^growrace ok: grew \d+ times\n$/);
+    }
+  });
+
   // --- event syscalls (begin) ---
   it('events: eventfd, timerfd, epoll (level, edge, one-shot, fork, close, nesting)', async () => {
     const r = await t.exec(['event']);

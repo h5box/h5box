@@ -45,6 +45,11 @@ export class Mm {
    * code: the memory must then not be reused once the image is gone.
    */
   reusable = true;
+  /** How many times the memory has grown, and how many of those every thread of the process has seen (sigpoll.ts). */
+  grows = 0;
+  grownSeen = 0;
+  /** While the threads are being made to see a grow: when they have (sigpoll.ts growthSeen). */
+  growthFence: Promise<void> | null = null;
   /** Highest address ever handed out: memory below it may hold stale data. */
   private highWater: number;
   /** Free ranges inside [base, end), sorted by address and coalesced. */
@@ -80,9 +85,12 @@ export class Mm {
     const have = this.memory.buffer.byteLength;
     if (end <= have) return;
     if (end > this.maxBytes) throw new KError(E.NOMEM);
-    // Grow geometrically to keep the number of grow operations small.
+    // Grow by at least 1 MiB and an eighth of the memory, to keep the number
+    // of grow operations small: each makes the process's other threads stop
+    // by (sigpoll.ts growthSeen).
     const wantPages = Math.ceil((end - have) / WASM_PAGE_SIZE);
-    const extra = Math.min(Math.max(wantPages, 16), Math.floor((this.maxBytes - have) / WASM_PAGE_SIZE));
+    const morePages = Math.max(wantPages, 16, Math.floor(have / WASM_PAGE_SIZE / 8));
+    const extra = Math.min(morePages, Math.floor((this.maxBytes - have) / WASM_PAGE_SIZE));
     try {
       this.memory.grow(Math.max(extra, wantPages));
     } catch {
@@ -92,6 +100,7 @@ export class Mm {
         throw new KError(E.NOMEM);
       }
     }
+    this.grows++;
   }
 
   private takeFree(len: number): number | null {

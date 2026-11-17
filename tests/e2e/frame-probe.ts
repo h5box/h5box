@@ -8,10 +8,11 @@
 import type { ScriptContext } from '../../src/runtime/script.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import { Sys } from '../../src/nodejs/sys.ts';
+import { hostNow } from '../../src/shared/channel.ts';
 
 declare const $h5box: ScriptContext;
 
-const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync);
+const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync, hostNow);
 
 async function attempt(what: () => Promise<unknown>): Promise<string> {
   try {

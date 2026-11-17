@@ -6,10 +6,11 @@ import { AT_FDCWD, EPOLL_CLOEXEC, O_CLOEXEC } from '../../src/shared/abi.ts';
 import { K } from '../../src/shared/kcalls.ts';
 import type { ScriptContext } from '../../src/runtime/script.ts';
 import { Sys } from '../../src/nodejs/sys.ts';
+import { hostNow } from '../../src/shared/channel.ts';
 
 declare const $h5box: ScriptContext;
 
-const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync);
+const sys = new Sys($h5box.channel, $h5box.doorbell, $h5box.waitAsync, hostNow);
 const say = (s: string): void => {
   sys.call(K.write, 1, new TextEncoder().encode(`${s}\n`));
 };

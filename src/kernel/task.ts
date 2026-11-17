@@ -224,6 +224,8 @@ export class Task implements Sleeper {
   // --- signal poll (begin) ---
   /** Address of this thread's signal poll word in the process's memory, 0 if none (sigpoll.ts). */
   pollWord = 0;
+  /** Kernel calls the thread has made: one more means it has been out of WebAssembly (sigpoll.ts growthSeen). */
+  calls = 0;
   // --- signal poll (end) ---
 
   constructor(tid: number, proc: Process) {

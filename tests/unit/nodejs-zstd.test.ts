@@ -19,7 +19,7 @@ const C = zlib.constants;
 const deferred: (() => void)[] = [];
 const rt = {
   host: { getRandomValues: <T extends ArrayBufferView>(a: T) => crypto.getRandomValues(a as never) as T, now: () => performance.now() },
-  sys: { realtimeOffset: () => 0 },
+  sys: { realtime: { now: () => Date.now() } },
   loop: { defer: (cb: () => void) => deferred.push(cb) },
 } as unknown as Runtime;
 const pending = (): void => {

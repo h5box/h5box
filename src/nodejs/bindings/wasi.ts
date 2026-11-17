@@ -261,7 +261,7 @@ export function createWasiBinding(rt: Runtime): Binding {
     else if (accmode === A.O_WRONLY) base &= ~R.FD_READ;
     return [base, inheriting];
   };
-  const realtimeNs = (): bigint => BigInt(Math.round((Date.now() + sys.realtimeOffset()) * NS_PER_MS));
+  const realtimeNs = (): bigint => BigInt(Math.round(sys.realtime.now() * NS_PER_MS));
   const monotonicNs = (): bigint => BigInt(Math.round((host.timeOrigin + host.now() - rt.ctx.bootTime) * NS_PER_MS));
   const cpuNs = (): bigint => BigInt(Math.round((host.now() - started) * NS_PER_MS));
 
