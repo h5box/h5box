@@ -578,7 +578,11 @@ async function check(browser, mode) {
     await templates(p, sh, report);
     await bundlers(p, sh, report);
   }
-  report('nothing in the console', errors.length === 0, Date.now(), errors.map((e) => e.slice(0, 300)).join('\n'));
+  // As run.mjs: Firefox reports a body the service worker was streaming when its reader went away (the preview
+  // leaving the page of a server that stopped) as an error of the service worker (docs/architecture.md, 浏览器差异).
+  const cancelled = /A ServiceWorker intercepted the request and encountered an unexpected error/;
+  const unexpected = errors.filter((e) => !(browserName === 'firefox' && cancelled.test(e)));
+  report('nothing in the console', unexpected.length === 0, Date.now(), unexpected.map((e) => e.slice(0, 300)).join('\n'));
   await p.context().close();
   return failed;
 }
