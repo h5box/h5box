@@ -163,7 +163,7 @@ trap（EXIT、INT、ERR）、`set -euo pipefail`、`source`、`read`、`printf`�
 ## curl 与 TLS
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-curl.sh out/curl   # 下载、校验，编 zlib、Mbed TLS、curl、tlsproxy，约 15 秒
+tools/toolchain/run.sh tools/toolchain/build-curl.sh out/curl   # 下载、校验，编 zlib、Mbed TLS、nghttp2、curl、tlsproxy
 node tools/prepare-wasm.mjs out/curl/curl.wasm demo/apps/curl.wasm   # 不 fork 也不用 setjmp：只加信号检查
 cp out/curl/ca-certificates.crt demo/apps/
 node tools/prepare-wasm.mjs out/curl/tlsproxy.wasm demo/apps/tlsproxy.wasm -O   # 约 20 秒
@@ -173,21 +173,36 @@ node tools/prepare-wasm.mjs out/curl/tlsproxy.wasm demo/apps/tlsproxy.wasm -O   
 | --- | --- | --- |
 | curl | 8.23.0 | curl.se 发布包，校验 sha256；`patches/curl-*.patch` |
 | Mbed TLS | 4.1.1（LTS 分支，支持到 2029-03） | GitHub 发布包（含 TF-PSA-Crypto），校验 sha256 |
+| nghttp2 | 1.71.0（2026-11-02，GitHub 上最新的稳定发布；MIT） | GitHub 发布包 `nghttp2-1.71.0.tar.xz`，sha256 `c0f55121…29f52116`（同发布页的 `checksums.txt`）；只编库（`--enable-lib-only`） |
 | zlib | 1.4 | GitHub 发布包，校验 sha256 |
 | CA 证书 | Mozilla 证书包 `cacert-2026-11-05.pem` | curl 项目发布（curl.se/ca），按日期和 sha256 固定 |
 
-版本和 sha256 都在脚本开头，可用环境变量换（`CURL_VERSION`/`CURL_SHA256`、`MBEDTLS_*`、`ZLIB_*`、`CACERT_*`）。
+版本和 sha256 都在脚本开头，可用环境变量换（`CURL_VERSION`/`CURL_SHA256`、`MBEDTLS_*`、`NGHTTP2_*`、`ZLIB_*`、`CACERT_*`）。
 
 **为什么是 Mbed TLS**：curl 正式支持的后端；纯 C、没有汇编，构建时不要 perl，也不用为 wasm32 另配平台；
-小：整个 tlsproxy（Mbed TLS 加 musl）0.58 MB，curl.wasm 1.44 MB，而 OpenSSL 的 libcrypto 和 libssl 单独就有几 MB，
+小：整个 tlsproxy（Mbed TLS 加 musl）0.58 MB，curl.wasm 1.44 MB（加 HTTP/2 前），而 OpenSSL 的 libcrypto 和 libssl 单独就有几 MB，
 要链进 curl 和 git-remote-http 各一份。4.1 是长期支持分支，比 3.6（2027-03 停止维护）
 活得长。代价：Mbed TLS 4 只能用 CMake 构建，所以镜像加了 cmake；4.x 去掉了 TLS 1.2 的 RSA 密钥交换和有限域 DH
 （真实服务器都用 ECDHE，不受影响）。PSA 的熵取自 `/dev/urandom`（musl 不是 glibc，Mbed TLS 不走 `syscall(SYS_getrandom)`）。
 
-curl 的配置：静态、Mbed TLS、zlib，HTTP/1.1、HTTPS（TLS 1.2 与 1.3）、WebSocket、Cookie、代理、IPv6、UNIX 套接字，
-以及不需要别的库的协议（FILE、FTP(S)、SMTP(S)、IMAP(S)、POP3(S)、MQTT、TELNET、TFTP、DICT、GOPHER、RTSP）。
-不含 HTTP/2、HTTP/3（nghttp2 本身好编，但盒内没有能测它的服务器）、brotli、zstd、libpsl、libidn2、libssh2、LDAP。
-`out/curl/curl.config` 记下了 `curl -V` 的协议与特性和 configure 参数。
+curl 的配置：静态、Mbed TLS、nghttp2、zlib，HTTP/1.1、HTTP/2、HTTPS（TLS 1.2 与 1.3）、WebSocket、Cookie、代理、IPv6、
+UNIX 套接字，以及不需要别的库的协议（FILE、FTP(S)、SMTP(S)、IMAP(S)、POP3(S)、MQTT、TELNET、TFTP、DICT、GOPHER、RTSP）。
+不含 HTTP/3（见下）、brotli、zstd、libpsl、libidn2、libssh2、LDAP。`out/curl/curl.config` 记下了 `curl -V` 的协议与特性和
+configure 参数（这一版是 `HTTP2: enabled (nghttp2)`，Features 里有 `HTTP2`）。
+
+- **HTTP/2**：nghttp2 只编库（`--enable-lib-only`，不要它的程序、示例和 C++），只构建、安装它的 `lib/` 目录，装进同一个前缀，
+  curl 用 `--with-nghttp2` 静态链接；git 的 `CURL_LDFLAGS` 跟着加 `-lnghttp2`，`git-remote-http` 就经同一个 libcurl 说 HTTP/2。
+  curl 带 nghttp2 时 https:// 默认 `CURL_HTTP_VERSION_2TLS`：TLS 握手经 ALPN 提出 `h2` 和 `http/1.1`，服务器选哪个就说哪个（Mbed
+  TLS 的 ALPN 由 curl 设置，不用改）；`--http1.1` 退回，明文的 `--http2-prior-knowledge` 直接说 h2c，明文的 `--http2` 先发
+  `Upgrade: h2c`，服务器不升级就留在 HTTP/1.1。git 的 `http.version`（`HTTP/1.1`、`HTTP/2`）照常起作用。体积：curl.wasm
+  1,441,690 → 1,621,056 字节（预处理后 1,331,526 → 1,495,206，gzip 后 525 KB → 588 KB），git-remote-http.wasm 2,988,106 →
+  3,167,045（预处理后 4,679,237 → 4,946,731，gzip 后 1.65 MB → 1.74 MB）；git.wasm、tlsproxy.wasm 不链 nghttp2，逐字节不变。
+  nghttp2 编译时只有一条警告：`nghttp2_map.c` 的调试打印用 `PRIu64` 打 `uint64_t`（WALI 上两者都是 64 位，同 git 的 `-Wno-format`）。
+- **为什么不做 HTTP/3**：curl 的 HTTP/3 要 ngtcp2 与 nghttp3（QUIC 与 HTTP/3 的库，好编），但 QUIC 走 UDP，box 现在没有出站 UDP
+  （Wisp 有 UDP 流；出站 UDP 在另一路里做，网关默认关）；ngtcp2 还要 TLS 库的 QUIC 接口（OpenSSL 3.5 起的 QUIC TLS API、
+  quictls、BoringSSL、wolfSSL、GnuTLS），Mbed TLS 没有，要换 TLS 后端（OpenSSL 会让 curl 与 git-remote-http 各大几 MB）。
+  而且 curl 对 https:// 默认不用 HTTP/3（要 `--http3` 或服务器的 Alt-Svc 加 `--alt-svc`），git 不会用它。要做时：出站 UDP
+  （内核与网关）、curl 改用 OpenSSL 3.5 并加 ngtcp2、nghttp3，以及能测它的 QUIC 服务器（跑测试的 Node 22 没有，要另找）。
 
 - **CA 证书**：curl 和 libcurl 默认读 `/etc/ssl/certs/ca-certificates.crt`（Debian、Ubuntu、Alpine 的位置），不读
   证书目录。box 里要 HTTPS 就把 `out/curl/ca-certificates.crt` 装到这里；`--cacert`、`CURL_CA_BUNDLE` 或 git 的
@@ -211,6 +226,36 @@ Portal 会用明文 HTTP 预览每个监听端口，这样预览到的是页面�
 16 MiB 的下载与上传（校验 SHA-256），HTTPS 上的同样操作；证书校验：对的 CA 成功，错的 CA、错的主机名、
 系统证书包里没有的 CA 都失败（退出码 60），`-k` 放行，TLS 1.2 与 1.3 都能握手。服务器是盒内的 BusyBox httpd
 （CGI 脚本见 `tests/integration/http-fixture.sh`）和它前面的 tlsproxy。
+
+HTTP/2 在 box 里验证过的（`tests/integration/outnet-h2.test.ts`，直连后端与经 Wisp 网关；浏览器步骤
+`tests/e2e/steps/43-curl-h2.mjs`；curl 不带 nghttp2 时按 `curl -V` 的 Features 自己跳过）。服务器在盒外、测试进程里，是原生
+Node 的 http2（即 nghttp2，`tests/integration/h2-cases.ts`）：TLS 上带 ALPN（`allowHTTP1`）、明文的 h2c、明文 HTTP/1.1 带升级（Node
+不实现 `Upgrade: h2c`，测试里的垫片回 101，把升级的请求作为流 1 的 HEADERS 交给 Node 的 http2 服务器，字段用不进动态表的字面量）。
+curl：https:// 默认协商 h2（`%{http_version}` 是 `2`，服务器看到的也是 2.0），`--http1.1` 退回，`--http2` 对只会 HTTP/1.1 的
+BusyBox httpd（不理 Upgrade）和不带 ALPN 的 tlsproxy 都留在 1.1；`--http2-prior-knowledge` 与 `--http2` 的升级都得到 h2c；
+`--parallel` 的 6 个请求在一条连接上（服务器给连接编号）同时在途（服务器等 6 个都到了才回答）；32 MiB 的下载与上传
+（SHA-256）；慢的接收方：停读 3 秒，服务器那一路的写等了 1 秒以上（窗口用尽），数据完好；服务器在响应中途发
+`RST_STREAM(INTERNAL_ERROR)` 时退出码 92（`HTTP/2 stream 1 reset by server (error 0x2 INTERNAL_ERROR)`），回答前发
+`REFUSED_STREAM` 时 curl 自动重发，响应中途发 `GOAWAY(ENHANCE_YOUR_CALM)` 时退出码 18（`-v` 里 `received GOAWAY, error=11`；
+错误信息随 curl 先发现什么而变，有时是写失败），不带错误的 GOAWAY 之后下一个请求换新连接；trailers（`-D` 里有）、
+`--compressed`。git 见下一节。对真实站点（`tests/e2e/demo-smoke.mjs` 的 `http2()`，工作站经网关，三种浏览器）：`curl -sI`
+github.com、www.google.com、curl.se 都是 `HTTP/2 200`，`git clone --depth 1` 的 trace 里是 HTTP/2。
+
+数字（工作站，一个核；`h2-cases.ts` 的 `h2Bench`，一次 curl 运行从宿主看的耗时，含 shell 与 curl 的启动；浏览器是
+`43-curl-h2.mjs` 四遍的中位数，经 Wisp 网关；Node 宿主一遍）：
+
+| | 20 个小请求：HTTP/1.1 依次 / HTTP/2 `--parallel` | 32 MiB 经 TLS：HTTP/1.1 / HTTP/2 | 32 MiB 明文：HTTP/1.1 / h2c |
+| --- | --- | --- | --- |
+| Node 宿主，直连后端 | 247 / 169 ms | 1.93 / 2.24 s | 0.39 / 0.59 s |
+| Node 宿主，经 Wisp | 224 / 160 ms | 2.05 / 2.13 s | 0.41 / 0.76 s |
+| Chromium 153 | 122 / 98 ms | 2.46 / 2.53 s | 0.99 / 1.26 s |
+| Firefox 155 | 147 / 94 ms | 2.90 / 2.91 s | 1.28 / 1.62 s |
+| WebKit 26.6 | 199 / 121 ms | 2.60 / 2.68 s | 0.46 / 0.84 s |
+
+测试服务器在本机，往返几乎为零，20 个小请求只省 20–40%；对真实站点（HTTP/1.1 下每个请求约 180 ms），同样 20 个请求（github.com 的
+favicon）HTTP/1.1 依次 3.67–3.75 秒，HTTP/2 一条连接并发 0.95–0.98 秒（三种浏览器各一遍）。大文件经 TLS 两种协议在误差
+之内（约 13 MiB/s，Mbed TLS 在 Wasm 里解密占大头）；明文时 h2c 比 HTTP/1.1 慢 1.3–1.9 倍，是分帧、窗口更新还是 curl 的
+HTTP/2 缓冲多的拷贝没细查。
 
 ### Node.js 运行时的原生库
 
@@ -244,11 +289,11 @@ prepare-wasm（它不是进程，不 fork、不收信号）。运行时怎样实
 
 ## git
 
-`tools/toolchain/build-git.sh` 编译 git 和 HTTP 传输（libcurl、Mbed TLS、expat 2.10.0；zlib、Mbed TLS 和 libcurl
-由它调用的 `build-curl.sh` 编），用法和盒内布局写在脚本开头：
+`tools/toolchain/build-git.sh` 编译 git 和 HTTP 传输（libcurl、Mbed TLS、nghttp2、expat 2.10.0；zlib、Mbed TLS、nghttp2
+和 libcurl 由它调用的 `build-curl.sh` 编），用法和盒内布局写在脚本开头：
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-git.sh out/git   # 连同 build-curl.sh 约 25 秒
+tools/toolchain/run.sh tools/toolchain/build-git.sh out/git   # 连同 build-curl.sh 约 25 秒（一个核约 90 秒）
 node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O   # 约 2 分钟
 node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-http.wasm -O   # 约 1.7 分钟
 ```
@@ -256,7 +301,7 @@ node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-ht
 git 的 HTTP 部分是四个独立程序：`git-remote-http`（clone、fetch、push 走 http:// 与 https:// 时 git 启动的
 远程助手）、`git-http-fetch`、`git-http-push`（经 WebDAV 推送到哑 HTTP 服务器，expat 只给它用）和服务器端的
 `git-http-backend`（CGI）。各自链进大半个 libgit 和 libcurl，分开是 2.5、2.5、2.9、1.2 MB；脚本把它们链成一个
-`git-remote-http.wasm`（2.99 MB，预处理后 4.68 MB），按启动它的名字选程序（`tools/toolchain/git-http.c`，同
+`git-remote-http.wasm`（3.17 MB，预处理后 4.95 MB；HTTP/2 占约 0.18 MB），按启动它的名字选程序（`tools/toolchain/git-http.c`，同
 BusyBox）。做法不改 git 源码：各程序的主文件重编一次，`cmd_main` 改名，读在 git 的 Makefile 之后的一段 make
 规则负责链接。box 里装成 `/usr/bin/git-remote-http`，其余名字是 `/usr/libexec/git-core` 里指向它的链接
 （`git-remote-https` 是 https:// 必需的）；证书用 `/etc/ssl/certs/ca-certificates.crt`。
@@ -269,7 +314,13 @@ BusyBox）。做法不改 git 源码：各程序的主文件重编一次，`cmd_
 
 BusyBox httpd 不支持分块传输的请求体，也不把 PUT 的请求体交给 CGI。git 推送的数据超过 `http.postBuffer`
 （默认 1 MiB）时用分块上传，经 BusyBox httpd 会失败（`send-pack: unexpected disconnect while reading sideband
-packet`）；调大 `http.postBuffer` 或换服务器即可。测试里推的都是小提交。
+packet`）；调大 `http.postBuffer` 或换服务器即可。`http-cases.ts` 里推的都是小提交。
+
+HTTP/2（`tests/integration/outnet-h2.test.ts`、浏览器步骤 `43-curl-h2.mjs`）：git 经盒外 Node 的 http2 服务器连到上面那套
+仓库（服务器把 `/h2/` 以外的路径转给盒外服务器那个 box 里的 BusyBox httpd 与 `git http-backend`，请求体收齐后带长度转发）。
+clone、push、fetch 都走 HTTP/2（`GIT_TRACE_CURL` 里是 `Recv header: HTTP/2 200`、`POST …/git-receive-pack HTTP/2`），
+`-c http.version=HTTP/1.1` 退回 1.1；推 3 MiB（超过 `http.postBuffer`）时 git 不给长度：HTTP/2 下请求体是 DATA 帧直到
+END_STREAM，HTTP/1.1 下是分块，服务器记下两种到达方式，两次推送都成功（因为转发前收齐了请求体）。
 
 ### 对外部服务器测试
 

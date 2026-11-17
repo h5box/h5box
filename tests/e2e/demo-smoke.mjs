@@ -359,6 +359,29 @@ export default function App() {
   for (let i = errors.length - 1; i >= beforeStop; i--) if (/status of 502/.test(errors[i])) errors.splice(i, 1);
 }
 
+/**
+ * HTTP/2 from the box's curl and git (libcurl with nghttp2): HEAD requests to sites that serve it, a shallow
+ * clone whose trace shows it, and 20 small requests to one site, timed here: HTTP/1.1 one after another on one
+ * connection against HTTP/2 all at once on one connection (`--parallel`).
+ */
+async function http2(sh, report) {
+  const run = (what, script) => within(120000, sh(script), what).catch((err) => ({ code: -1, out: String(err) }));
+  let t0 = Date.now();
+  const heads = await run('curl -sI', `for u in https://github.com/ https://www.google.com/ https://curl.se/; do curl -sSI -o /tmp/h2h "$u" && head -1 /tmp/h2h | cut -d' ' -f1,2; done`);
+  report('curl -sI to github.com, www.google.com, curl.se: HTTP/2 200', heads.out === 'HTTP/2 200\n'.repeat(3), t0, `exit ${heads.code}: ${heads.out}`);
+  t0 = Date.now();
+  const clone = await run('git clone', 'rm -rf h2w && GIT_TRACE_CURL=/tmp/h2w.trace git clone -q --depth 1 https://github.com/octocat/Hello-World h2w && ls h2w && grep -c "Recv header: HTTP/2 200" /tmp/h2w.trace');
+  report('git clone --depth 1 over HTTP/2 (GIT_TRACE_CURL)', /^README\n[1-9]\d*\n$/.test(clone.out), t0, `exit ${clone.code}: ${clone.out}`);
+  const time = async (flags) => {
+    const t = Date.now();
+    const r = await run('20 requests', `curl -sS ${flags} 'https://github.com/favicon.ico?i=[1-20]' > /dev/null`);
+    return r.code === 0 ? `${Date.now() - t} ms` : `failed: ${r.out}`;
+  };
+  t0 = Date.now();
+  const [one, two] = [await time('--http1.1'), await time('--parallel')];
+  report(`20 requests to github.com: HTTP/1.1 in turn ${one}, HTTP/2 --parallel ${two}`, !/failed/.test(one + two), t0, `${one}\n${two}`);
+}
+
 /** Runs the checks in one mode; resolves with the number that failed. */
 async function check(browser, mode) {
   let failed = 0;
@@ -392,6 +415,7 @@ async function check(browser, mode) {
     const r = await within(240000, sh(script), name).catch((err) => ({ code: -1, out: String(err) }));
     report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
+  if (mode === 'page') await http2(sh, report);
 
   // An Express server in the box: through box.fetch, in the page's preview, and (not in a frame, whose
   // portals only load inside the embedding page) by its portal URL.

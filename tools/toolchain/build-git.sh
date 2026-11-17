@@ -1,14 +1,15 @@
 #!/bin/sh
 # Builds Git (static, with zlib, and the HTTP transport with libcurl, Mbed
-# TLS and expat) for h5box. Runs inside the toolchain image:
+# TLS, nghttp2 and expat) for h5box. Runs inside the toolchain image:
 #
 #   tools/toolchain/run.sh tools/toolchain/build-git.sh [out-dir]
 #   node tools/prepare-wasm.mjs out/git/git.wasm demo/apps/git.wasm -O
 #   node tools/prepare-wasm.mjs out/git/git-remote-http.wasm demo/apps/git-remote-http.wasm -O
 #
 # Sources are downloaded and checked into $GIT_SRC (default: src/) and built
-# there; zlib, Mbed TLS and libcurl come from build-curl.sh (run from here,
-# its versions and variables apply). out-dir (default: out/git) receives
+# there; zlib, Mbed TLS, nghttp2 and libcurl come from build-curl.sh (run
+# from here, its versions and variables apply), so git speaks HTTP/2 where
+# curl does (http.version picks another). out-dir (default: out/git) receives
 # git.wasm (all builtins), git-remote-http.wasm (the HTTP programs, below),
 # both not yet prepared (run tools/prepare-wasm.mjs on them: Git forks for
 # nearly everything), git-core.tar.gz (the rest of the layout below),
@@ -105,9 +106,9 @@ fetch "https://www.kernel.org/pub/software/scm/git/git-$git_version.tar.xz" "$sr
 
 start=$(date +%s)
 
-# zlib, Mbed TLS and libcurl: build-curl.sh puts their static libraries and
-# headers in one private prefix (and builds curl.wasm and tlsproxy.wasm into
-# out-dir/curl on the way). Expat joins them there.
+# zlib, Mbed TLS, nghttp2 and libcurl: build-curl.sh puts their static
+# libraries and headers in one private prefix (and builds curl.wasm and
+# tlsproxy.wasm into out-dir/curl on the way). Expat joins them there.
 deps="$src/git-$git_version-deps"
 CURL_SRC="$src" CURL_PREFIX="$deps" JOBS="$jobs" "$here/build-curl.sh" "$out/curl" >"$out/curl.log" 2>&1 ||
   { tail -30 "$out/curl.log" >&2; exit 1; }
@@ -142,7 +143,7 @@ SHELL_PATH=/bin/sh
 ZLIB_PATH=$deps
 CURLDIR=$deps
 CURL_CONFIG=$deps/bin/curl-config
-CURL_LDFLAGS=-lcurl -lmbedtls -lmbedx509 -ltfpsacrypto -lz
+CURL_LDFLAGS=-lcurl -lnghttp2 -lmbedtls -lmbedx509 -ltfpsacrypto -lz
 EXPATDIR=$deps
 CC_LD_DYNPATH=-L
 NO_OPENSSL=YesPlease

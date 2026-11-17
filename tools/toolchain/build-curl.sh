@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds curl (static, with Mbed TLS and zlib) for h5box, and tlsproxy, a TLS
-# test server made with the same Mbed TLS. Runs inside the toolchain image:
+# Builds curl (static, with Mbed TLS, nghttp2 and zlib) for h5box, and
+# tlsproxy, a TLS test server made with the same Mbed TLS. Runs inside the
+# toolchain image:
 #
 #   tools/toolchain/run.sh tools/toolchain/build-curl.sh [out-dir]
 #   node tools/prepare-wasm.mjs out/curl/curl.wasm demo/apps/curl.wasm -O
@@ -13,10 +14,11 @@
 # forks), ca-certificates.crt, the configuration (curl.config: curl -V
 # and the configure arguments) and the build logs. The static libraries and
 # headers stay in $CURL_PREFIX (default $CURL_SRC/curl-<version>-wali:
-# libcurl, Mbed TLS, zlib), where build-git.sh links them into
+# libcurl, Mbed TLS, nghttp2, zlib), where build-git.sh links them into
 # git-remote-http. CURL_VERSION and CURL_SHA256, MBEDTLS_VERSION and
-# MBEDTLS_SHA256, ZLIB_VERSION and ZLIB_SHA256, CACERT_DATE and CACERT_SHA256
-# select other releases (inside the image: run.sh env NAME=value ...).
+# MBEDTLS_SHA256, NGHTTP2_VERSION and NGHTTP2_SHA256, ZLIB_VERSION and
+# ZLIB_SHA256, CACERT_DATE and CACERT_SHA256 select other releases (inside
+# the image: run.sh env NAME=value ...).
 #
 # TLS library: Mbed TLS 4.1, the long-term support branch (until March 2029).
 # curl supports it as a first-class backend, it is plain portable C (no
@@ -25,14 +27,17 @@
 # and libssl alone take several, linked into curl and git-remote-http each.
 # Mbed TLS 4 builds with CMake only; the toolchain image has it.
 #
-# What curl.wasm has: HTTP/1.1, HTTPS (TLS 1.2 and 1.3), WebSockets, zlib
-# (--compressed), cookies, proxies, IPv6 and UNIX sockets, and the other
-# protocols that need no further library (FILE, FTP(S), SMTP(S), IMAP(S),
-# POP3(S), MQTT, TELNET, TFTP, DICT, GOPHER(S), RTSP). Left out: HTTP/2 and
-# HTTP/3 (nghttp2, ngtcp2: no server in a box to test them against yet),
-# brotli and zstd, libpsl, libidn2, libssh2, LDAP, NTLM (off by default in
-# curl, and it would need DES, which Mbed TLS 4 dropped) and so SMB. Names are
-# resolved without a resolver thread (a thread is a Web Worker in h5box).
+# What curl.wasm has: HTTP/1.1, HTTP/2 (nghttp2, the library only: over TLS
+# by ALPN, curl's default for https://, and in clear text with
+# --http2-prior-knowledge or Upgrade: h2c), HTTPS (TLS 1.2 and 1.3),
+# WebSockets, zlib (--compressed), cookies, proxies, IPv6 and UNIX sockets,
+# and the other protocols that need no further library (FILE, FTP(S),
+# SMTP(S), IMAP(S), POP3(S), MQTT, TELNET, TFTP, DICT, GOPHER(S), RTSP). Left
+# out: HTTP/3 (ngtcp2 and nghttp3 need outbound UDP for QUIC and a TLS
+# library with a QUIC interface, which Mbed TLS does not have), brotli and
+# zstd, libpsl, libidn2, libssh2, LDAP, NTLM (off by default in curl, and it
+# would need DES, which Mbed TLS 4 dropped) and so SMB. Names are resolved
+# without a resolver thread (a thread is a Web Worker in h5box).
 #
 # CA certificates: the Mozilla bundle as the curl project publishes it
 # (https://curl.se/docs/caextract.html), pinned by date and sha256. curl and
@@ -49,6 +54,8 @@ curl_version=${CURL_VERSION:-8.23.0}
 curl_sha256=${CURL_SHA256:-8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5}
 mbedtls_version=${MBEDTLS_VERSION:-4.1.1}
 mbedtls_sha256=${MBEDTLS_SHA256:-3359a349e23db3d5536fcee032ae7b2ecbfc08972fab643089b5cbf2a375c98c}
+nghttp2_version=${NGHTTP2_VERSION:-1.71.0}
+nghttp2_sha256=${NGHTTP2_SHA256:-c0f55121d88650e4b9227aec28cebaf664d2417ca60fe70be0f8d38829f52116}
 zlib_version=${ZLIB_VERSION:-1.4}
 zlib_sha256=${ZLIB_SHA256:-4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c}
 cacert_date=${CACERT_DATE:-2026-11-05}
@@ -77,6 +84,8 @@ fetch "https://github.com/madler/zlib/releases/download/v$zlib_version/zlib-$zli
   "$src/zlib-$zlib_version.tar.xz" "$zlib_sha256"
 fetch "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$mbedtls_version/mbedtls-$mbedtls_version.tar.bz2" \
   "$src/mbedtls-$mbedtls_version.tar.bz2" "$mbedtls_sha256"
+fetch "https://github.com/nghttp2/nghttp2/releases/download/v$nghttp2_version/nghttp2-$nghttp2_version.tar.xz" \
+  "$src/nghttp2-$nghttp2_version.tar.xz" "$nghttp2_sha256"
 fetch "https://curl.se/download/curl-$curl_version.tar.xz" "$src/curl-$curl_version.tar.xz" "$curl_sha256"
 fetch "https://curl.se/ca/cacert-$cacert_date.pem" "$src/cacert-$cacert_date.pem" "$cacert_sha256"
 
@@ -114,6 +123,20 @@ tar -xjf "$mbedtls.tar.bz2" -C "$src"
 ) >"$out/mbedtls.log" 2>&1 || { tail -30 "$out/mbedtls.log" >&2; exit 1; }
 mbedtls_libs="-lmbedtls -lmbedx509 -ltfpsacrypto"
 
+# nghttp2, curl's HTTP/2: the library only (--enable-lib-only: no programs,
+# examples or C++), so only lib/ is built and installed (the top-level make
+# would also visit the test and documentation directories). It needs nothing
+# but libc.
+nghttp2="$src/nghttp2-$nghttp2_version"
+rm -rf "$nghttp2"
+tar -xJf "$nghttp2.tar.xz" -C "$src"
+(
+  cd "$nghttp2"
+  CFLAGS=-O2 wali-configure ./configure --prefix="$prefix" --disable-shared --enable-static --enable-lib-only
+  make -C lib -j"$jobs"
+  make -C lib install
+) >"$out/nghttp2.log" 2>&1 || { tail -30 "$out/nghttp2.log" >&2; exit 1; }
+
 # curl. Without a resolver thread, curl would time a name lookup out with
 # alarm() and siglongjmp() out of the signal handler; curl_disallow_alarm
 # turns that off (musl's resolver has its own timeouts, 5 s and 2 attempts by
@@ -124,10 +147,10 @@ tar -xJf "$build.tar.xz" -C "$src"
 # h5box's changes (patches/curl-*.patch).
 for p in "$here"/patches/curl-*.patch; do patch -s -p1 -d "$build" <"$p"; done
 set -- --prefix="$prefix" --disable-shared --enable-static \
-  --with-mbedtls="$prefix" --with-zlib="$prefix" \
+  --with-mbedtls="$prefix" --with-nghttp2="$prefix" --with-zlib="$prefix" \
   --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt --without-ca-path --without-ca-fallback \
   --disable-threaded-resolver --disable-ldap --disable-ldaps --disable-manual --disable-docs \
-  --without-libpsl --without-brotli --without-zstd --without-libidn2 --without-nghttp2 \
+  --without-libpsl --without-brotli --without-zstd --without-libidn2 \
   --without-ngtcp2 --without-nghttp3 --without-libssh2 --without-libssh --without-librtmp
 (
   cd "$build"
@@ -141,7 +164,7 @@ fi
 make -C "$build" install >"$out/install.log" 2>&1 || { tail -20 "$out/install.log" >&2; exit 1; }
 cp "$build/src/curl" "$out/curl.wasm"
 {
-  echo "# curl $curl_version, Mbed TLS $mbedtls_version, zlib $zlib_version, CA bundle $cacert_date"
+  echo "# curl $curl_version, Mbed TLS $mbedtls_version, nghttp2 $nghttp2_version, zlib $zlib_version, CA bundle $cacert_date"
   grep -E '^ *(Host setup|Install prefix|SSL|SSH|ZLIB|HTTP1|HTTP2|HTTP3|Protocols|Features|ca cert bundle|ca cert path|Resolver|IPv6|Unix sockets)' \
     "$out/configure.log" || true
   echo "# configure $*"
@@ -152,5 +175,5 @@ wali-cc -O2 -Wall -I"$prefix/include" -o "$out/tlsproxy.wasm" "$here/tlsproxy.c"
   >"$out/tlsproxy.log" 2>&1 || { cat "$out/tlsproxy.log" >&2; exit 1; }
 
 cp "$src/cacert-$cacert_date.pem" "$out/ca-certificates.crt"
-echo "curl $curl_version (Mbed TLS $mbedtls_version, zlib $zlib_version): $out/curl.wasm ($(wc -c <"$out/curl.wasm") bytes)," \
+echo "curl $curl_version (Mbed TLS $mbedtls_version, nghttp2 $nghttp2_version, zlib $zlib_version): $out/curl.wasm ($(wc -c <"$out/curl.wasm") bytes)," \
   "tlsproxy.wasm ($(wc -c <"$out/tlsproxy.wasm") bytes), $(($(date +%s) - start)) s"
