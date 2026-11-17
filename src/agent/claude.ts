@@ -4,7 +4,7 @@
 // schema; Claude's tool_use blocks go to runClaudeTool(), whose tool_result
 // blocks go back in the next user message.
 
-import { guard, type AgentToolkit, type ToolOutput } from './toolkit.ts';
+import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
 import { ToolError, numberLines, splitLines } from './text.ts';
 
 export const CLAUDE_BASH_TOOL = { type: 'bash_20250124', name: 'bash' } as const;
@@ -50,7 +50,7 @@ function str(input: Input, key: string, required = true): string {
   throw new ToolError(`${key} must be a string`);
 }
 
-async function view(kit: AgentToolkit, input: Input, maxCharacters?: number): Promise<string> {
+async function view(kit: Toolkit, input: Input, maxCharacters?: number): Promise<string> {
   const path = await kit.files.resolve(str(input, 'path'));
   const info = await kit.files.info(path);
   if (info.type === 'directory') {
@@ -85,7 +85,7 @@ async function view(kit: AgentToolkit, input: Input, maxCharacters?: number): Pr
  * box. Returns null for a tool that is not one of these (yours to run).
  */
 export async function runClaudeTool(
-  kit: AgentToolkit,
+  kit: Toolkit,
   block: ClaudeToolUse,
   options: { maxCharacters?: number; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<ClaudeToolResult | null> {
@@ -125,7 +125,7 @@ export async function runClaudeTool(
  * one) and the blocks that were not ours.
  */
 export async function runClaudeTools(
-  kit: AgentToolkit,
+  kit: Toolkit,
   content: readonly { type: string }[],
   options: { maxCharacters?: number; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ results: ClaudeToolResult[]; unhandled: ClaudeToolUse[] }> {

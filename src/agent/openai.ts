@@ -7,7 +7,7 @@
 import { GENERIC_TOOLS, runTool } from './generic.ts';
 import type { PatchOperation } from './patch.ts';
 import { clip } from './text.ts';
-import type { AgentToolkit } from './toolkit.ts';
+import { connectionFailure, type Toolkit } from './toolkit.ts';
 
 export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' } } as const;
 export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
@@ -55,7 +55,7 @@ export interface ApplyPatchCallOutput {
 }
 
 /** Runs the commands of a shell_call in order; a command that times out ends the call. */
-export async function runShellCall(kit: AgentToolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal } = {}): Promise<ShellCallOutput> {
+export async function runShellCall(kit: Toolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal } = {}): Promise<ShellCallOutput> {
   const { commands = [], timeout_ms, max_output_length } = call.action ?? {};
   const timeoutMs = Math.min(timeout_ms ?? kit.options.timeoutMs ?? 120000, options.maxTimeoutMs ?? Infinity);
   const max = max_output_length ?? undefined;
@@ -68,7 +68,16 @@ export async function runShellCall(kit: AgentToolkit, call: ShellCall, options: 
     return { type: 'shell_call_output', call_id: call.call_id, output };
   }
   for (const command of commands) {
-    const r = await shell.run(command, { timeoutMs, signal: options.signal });
+    let r;
+    try {
+      r = await shell.run(command, { timeoutMs, signal: options.signal });
+    } catch (err) {
+      // A remote box's connection failed: say what is known, run nothing more.
+      const failure = connectionFailure(err);
+      if (!failure) throw err;
+      output.push({ stdout: '', stderr: failure, outcome: { type: 'exit', exit_code: null } });
+      break;
+    }
     const text = (s: string) => kit.modelText(s, max ?? kit.options.maxOutputChars ?? 30000);
     const notes = [r.restarted ? `[note: ${r.restarted}]` : '', r.truncated ? '[note: the output was cut to its start and end; send it to a file and read that in parts to see all of it]' : ''];
     const stderr = [text(r.stderr), ...notes].filter(Boolean).join('\n');
@@ -79,7 +88,7 @@ export async function runShellCall(kit: AgentToolkit, call: ShellCall, options: 
 }
 
 /** Applies the operation of an apply_patch_call. */
-export async function runApplyPatchCall(kit: AgentToolkit, call: ApplyPatchCall): Promise<ApplyPatchCallOutput> {
+export async function runApplyPatchCall(kit: Toolkit, call: ApplyPatchCall): Promise<ApplyPatchCallOutput> {
   const [r] = await kit.applyPatch([call.operation]);
   return { type: 'apply_patch_call_output', call_id: call.call_id, status: r.isError ? 'failed' : 'completed', output: clip(r.content, 8000) };
 }
@@ -91,7 +100,7 @@ export async function runApplyPatchCall(kit: AgentToolkit, call: ApplyPatchCall)
  * `input` (one per call handled, in order) and the calls that were not ours.
  */
 export async function runOpenAIToolCalls(
-  kit: AgentToolkit,
+  kit: Toolkit,
   output: readonly { type: string }[],
   options: { maxTimeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ items: Record<string, unknown>[]; unhandled: { type: string }[] }> {
@@ -113,7 +122,7 @@ export async function runOpenAIToolCalls(
 }
 
 /** Runs OPENAI_APPLY_PATCH_FUNCTION with its arguments (an object or a JSON string). */
-export async function applyPatchFunction(kit: AgentToolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
+export async function applyPatchFunction(kit: Toolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
   let input: unknown = rawArgs;
   try {
     if (typeof input === 'string') input = JSON.parse(input);

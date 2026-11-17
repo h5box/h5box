@@ -13,7 +13,8 @@
     "./agent": {
       "types": "./src/agent/index.ts",
       "default": "./dist/agent.js"
-    }
+    },
+    "./agent/mcp": "./src/agent/mcp.ts"
   },
   "bin": {
     "h5box": "./bin/h5box.mjs"
@@ -43,17 +44,23 @@
   "devDependencies": {
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@types/node": "^26.6.6",
     "@types/picomatch": "^4.0.3",
+    "@types/ws": "^8.18.2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "binaryen": "^132.0.0",
     "esbuild": "^0.28.2",
     "ignore": "7.0.14",
+    "jose": "^6.2.17",
     "pako": "^2.2.0",
     "picomatch": "^4.0.7",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "ws": "^8.23.0"
   }
 }

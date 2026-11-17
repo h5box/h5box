@@ -9,8 +9,8 @@ export { Jobs, type JobInfo, type JobOptions, type JobOutput } from './jobs.ts';
 export { Files, resolvePath, type Entry, type FilesOptions, type GrepMatch, type GrepOptions, type GrepResult, type ReadResult, type SearchOptions } from './files.ts';
 export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
-export { ToolError, replaceExact, insertAfterLine } from './text.ts';
-export { AgentToolkit, AGENT_NOTES, readAgentNotes, withAgentNotes, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
+export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
+export { AgentToolkit, AGENT_NOTES, Toolkit, readAgentNotes, withAgentNotes, type FileOps, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
 export { GENERIC_TOOLS, runTool, toolDefinitions, type FunctionTool, type ToolFormat } from './generic.ts';
 export {
   CLAUDE_BASH_TOOL,
@@ -34,3 +34,8 @@ export {
   type ShellCall,
   type ShellCallOutput,
 } from './openai.ts';
+// The tools across a connection: a page serves its box (serveToolkit), the agent's server uses it (ToolkitHub, RemoteToolkit).
+export { serveToolkit, ToolkitServer, type AllowOptions, type ServeOptions, type ServeState } from './remote/serve.ts';
+export { RemoteFiles, RemoteJobs, RemoteShell, RemoteToolkit, ToolkitHub, type HubOptions, type RemoteState } from './remote/client.ts';
+export { memoryTransports, webSocketTransport, type Transport, type TransportHandlers, type WebSocketLike } from './remote/transport.ts';
+export { CLOSE, DEFAULT_LIMITS, PROTOCOL, RemoteError, TOOL_GROUPS, VERSIONS, isRemoteError, type BoxInfo, type Limits, type ToolGroup } from './remote/protocol.ts';

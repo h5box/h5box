@@ -1,14 +1,18 @@
-// What the adapters share: one box, a shell session, background jobs and
-// file operations, with every result turned into text for a model (exit
-// code, what was cut, why something failed).
+// What the adapters share: a shell session, background jobs and file
+// operations, with every result turned into text for a model (exit code,
+// what was cut, why something failed). Toolkit holds the text; AgentToolkit
+// runs the tools in a box here, RemoteToolkit (remote/client.ts) in a box
+// across a connection.
 
+import type { ExecOptions, ExecResult } from '../api/exec.ts';
 import type { H5Box } from '../api/h5box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import { Files, type SearchOptions } from './files.ts';
-import { Jobs } from './jobs.ts';
+import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
+import { isRemoteError } from './remote/protocol.ts';
 import { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 import { ShellSession, type ShellOptions, type ShellResult } from './shell.ts';
-import { ToolError, clip, numberLines, plainText, splitLines } from './text.ts';
+import { clip, isToolError, numberLines, plainText, splitLines, ToolError } from './text.ts';
 
 /** A tool call's result for the model: its text, and whether the call failed. */
 export interface ToolOutput {
@@ -32,29 +36,48 @@ export interface ToolkitOptions extends ShellOptions {
 /** Where a box's image keeps notes on its environment for a model. */
 export const AGENT_NOTES = '/etc/h5box/agent.md';
 
-/** The box's notes for a model (`/etc/h5box/agent.md`), or '' if it has none. */
-export async function readAgentNotes(box: H5Box, path = AGENT_NOTES): Promise<string> {
+/** The box's notes for a model (`/etc/h5box/agent.md`), or '' if it has none; from a box or a toolkit (its own notes). */
+export async function readAgentNotes(from: H5Box | Toolkit, path = AGENT_NOTES): Promise<string> {
+  if ('notes' in from) return from.notes();
   try {
-    return (await box.readFile(path, 'utf-8')).trim();
+    return (await from.readFile(path, 'utf-8')).trim();
   } catch {
     return '';
   }
 }
 
 /** `systemPrompt` followed by the box's notes for a model, if it has any. */
-export async function withAgentNotes(box: H5Box, systemPrompt: string, path = AGENT_NOTES): Promise<string> {
-  const notes = await readAgentNotes(box, path);
+export async function withAgentNotes(from: H5Box | Toolkit, systemPrompt: string, path = AGENT_NOTES): Promise<string> {
+  const notes = await readAgentNotes(from, path);
   return notes ? `${systemPrompt.trimEnd()}\n\n${notes}\n` : systemPrompt;
 }
 
-/** Runs a tool body; a ToolError (or a box error) becomes a failed result with its message. */
+/**
+ * What the model is told when the connection to a remote box failed: a call
+ * whose outcome is unknown (the connection dropped, or no answer in time:
+ * check before repeating it), or a box that is gone (the environment was
+ * reset). The messages (remote/client.ts) say which and what is left. Null
+ * for any other error.
+ */
+export function connectionFailure(err: unknown): string | null {
+  if (isRemoteError(err, 'box_lost')) return `Error: the sandbox was reset. ${err.message}`;
+  if (isRemoteError(err, 'disconnected') || isRemoteError(err, 'timeout')) return `Error: the outcome of this call is unknown. ${err.message}`;
+  return null;
+}
+
+/**
+ * Runs a tool body; a ToolError (or a box error, or a failed connection to a
+ * remote box) becomes a failed result saying what happened.
+ */
 export async function guard(fn: () => Promise<string | ToolOutput>): Promise<ToolOutput> {
   try {
     const r = await fn();
     return typeof r === 'string' ? { content: r, isError: false } : r;
   } catch (err) {
-    if (err instanceof ToolError) return { content: `Error: ${err.message}`, isError: true };
+    if (isToolError(err)) return { content: `Error: ${err.message}`, isError: true };
     if (isH5BoxError(err)) return { content: `Error: ${err.message} (${err.code})`, isError: true };
+    const failure = connectionFailure(err);
+    if (failure) return { content: failure, isError: true };
     throw err;
   }
 }
@@ -66,34 +89,53 @@ function seconds(ms: number): string {
   return `${Math.round(ms / 100) / 10} s`;
 }
 
-export class AgentToolkit {
-  readonly box: H5Box;
-  readonly files: Files;
-  readonly jobs: Jobs;
-  readonly options: ToolkitOptions;
-  private session: Promise<ShellSession> | null = null;
+/** The file operations the tools use (Files, or its remote counterpart). */
+export type FileOps = Pick<Files, 'resolve' | 'readText' | 'read' | 'write' | 'replace' | 'insert' | 'list' | 'info' | 'glob' | 'grep' | 'remove'>;
 
-  constructor(box: H5Box, options: ToolkitOptions = {}) {
-    this.box = box;
+/** A shell session the tools use (ShellSession, or its remote counterpart). */
+export type ShellOps = Pick<ShellSession, 'run' | 'restart' | 'cwd' | 'close'>;
+
+/** Background jobs (Jobs, whose reads are immediate, or its remote counterpart, whose are not). */
+export interface JobOps {
+  start(command: string, options?: { cwd?: string; env?: Record<string, string> }): Promise<JobInfo>;
+  read(id: number): JobOutput | Promise<JobOutput>;
+  wait(id: number, timeoutMs?: number): Promise<JobOutput>;
+  kill(id: number, graceMs?: number): Promise<JobOutput>;
+  list(): JobInfo[] | Promise<JobInfo[]>;
+  forget(id: number): void | Promise<void>;
+  killAll(graceMs?: number): Promise<void>;
+}
+
+/**
+ * The tools of an agent and their results as text for a model; the
+ * adapters (Claude, OpenAI, the generic tools, MCP) take any Toolkit.
+ */
+export abstract class Toolkit {
+  abstract readonly files: FileOps;
+  abstract readonly jobs: JobOps;
+  readonly options: ToolkitOptions;
+
+  constructor(options: ToolkitOptions = {}) {
     this.options = { cwd: '/root', ...options };
-    this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
-    this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env });
   }
 
   /** The shell session, started on first use. */
-  shell(): Promise<ShellSession> {
-    this.session ??= ShellSession.start(this.box, {
-      // Per stream: stdout and stderr together stay within maxOutputChars.
-      maxOutputBytes: Math.ceil(this.maxChars / 2),
-      ...this.options,
-    }).catch((err) => {
-      this.session = null;
-      throw err;
-    });
-    return this.session;
+  abstract shell(): Promise<ShellOps>;
+  /** Runs a command to completion, as H5Box.exec does. */
+  abstract exec(command: string | string[], options: ExecOptions & { encoding: 'buffer' }): Promise<ExecResult<Uint8Array>>;
+  abstract exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
+  /** Ends the shell session and the background jobs. */
+  abstract close(): Promise<void>;
+
+  /** The box's notes for a model (options.notesPath, default /etc/h5box/agent.md), or ''. */
+  notes(): Promise<string> {
+    return this.files.readText(this.options.notesPath ?? AGENT_NOTES).then(
+      (r) => r.text.trim(),
+      () => '',
+    );
   }
 
-  private get maxChars(): number {
+  protected get maxChars(): number {
     return this.options.maxOutputChars ?? 30000;
   }
 
@@ -251,7 +293,7 @@ export class AgentToolkit {
         if (op.moveTo) {
           const to = await this.files.resolve(op.moveTo);
           await this.files.write(to, out);
-          if (to !== path) await this.box.remove(path);
+          if (to !== path) await this.files.remove(path);
           return `Updated ${path} and moved it to ${to}`;
         }
         await this.files.write(path, out);
@@ -260,7 +302,7 @@ export class AgentToolkit {
       case 'delete_file': {
         const st = await this.files.info(path);
         if (st.type === 'directory') throw new ToolError(`${path} is a directory`);
-        await this.box.remove(path);
+        await this.files.remove(path);
         return `Deleted ${path}`;
       }
       default:
@@ -268,7 +310,45 @@ export class AgentToolkit {
     }
   }
 
-  /** Ends the shell session and the background jobs. */
+}
+
+/** The tools, run in a box in this thread's reach (a page's, or one under Node). */
+export class AgentToolkit extends Toolkit {
+  readonly box: H5Box;
+  readonly files: Files;
+  readonly jobs: Jobs;
+  private session: Promise<ShellSession> | null = null;
+
+  constructor(box: H5Box, options: ToolkitOptions = {}) {
+    super(options);
+    this.box = box;
+    this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
+    this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env });
+  }
+
+  /** The shell session, started on first use (and again after it was closed). */
+  shell(): Promise<ShellSession> {
+    const session = (this.session ??= ShellSession.start(this.box, {
+      // Per stream: stdout and stderr together stay within maxOutputChars.
+      maxOutputBytes: Math.ceil(this.maxChars / 2),
+      ...this.options,
+    }).catch((err) => {
+      if (this.session === session) this.session = null;
+      throw err;
+    }));
+    return session.then((s) => {
+      if (!s.closed) return s;
+      if (this.session === session) this.session = null;
+      return this.shell();
+    });
+  }
+
+  exec(command: string | string[], options: ExecOptions & { encoding: 'buffer' }): Promise<ExecResult<Uint8Array>>;
+  exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
+  exec(command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
+    return this.box.exec(command, options);
+  }
+
   async close(): Promise<void> {
     const s = this.session;
     this.session = null;

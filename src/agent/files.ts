@@ -192,6 +192,17 @@ export class Files {
     return out;
   }
 
+  /** Removes a file, or a directory (with what is in it if `recursive`). */
+  async remove(path: string, options: { recursive?: boolean } = {}): Promise<{ path: string }> {
+    const abs = await this.resolve(path);
+    try {
+      await this.box.remove(abs, options);
+    } catch (err) {
+      throw fsError(err, abs);
+    }
+    return { path: abs };
+  }
+
   /** Stat of a path (symbolic links followed). */
   async info(path: string): Promise<FileStat & { path: string }> {
     const abs = await this.resolve(path);

@@ -9,6 +9,11 @@ export class ToolError extends Error {
   }
 }
 
+/** Whether `err` is a ToolError, also one made by another copy of this code (dist/agent.js and the sources). */
+export function isToolError(err: unknown): err is ToolError {
+  return err instanceof ToolError || (err instanceof Error && err.name === 'ToolError');
+}
+
 /** Quotes `s` as one word for a POSIX shell. */
 export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;

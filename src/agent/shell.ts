@@ -158,7 +158,8 @@ export class ShellSession {
   /** Why the last shell went away, when it went away by itself. */
   private lost: string | null = null;
   private queue: Promise<unknown> = Promise.resolve();
-  private closed = false;
+  /** Whether close() was called. */
+  closed = false;
 
   private constructor(box: H5Box, opts: ShellOptions) {
     this.box = box;

@@ -3,7 +3,7 @@
 // API wants (OpenAI Responses or Chat Completions functions, Claude's custom
 // tools); runTool() takes the arguments as an object or as a JSON string.
 
-import { guard, type AgentToolkit, type ToolOutput } from './toolkit.ts';
+import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
 import { ToolError } from './text.ts';
 
 export interface FunctionTool {
@@ -141,7 +141,7 @@ function req<T>(a: Args, key: string, type: 'string' | 'number'): T {
 }
 
 /** Runs a generic tool call; `rawArgs` is an object or a JSON string. */
-export function runTool(kit: AgentToolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
+export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
   return guard(async () => {
     const a = args(rawArgs);
     switch (name) {
