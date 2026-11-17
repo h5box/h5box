@@ -205,14 +205,13 @@ flowchart TB
 - 主会话的决定（用户可改）：11-17 01:10 TypeScript 7 的 `tsc` 由 TypeScript 6.0 代跑，ES 模块找不到的裸说明符回退到
   全局文件夹（与原生 Node 有意不同）；09:40 `box.shutdown()` 改为返回 Promise（缓解缺口 9）；第八波分三路：Node 的
   http2 用 nghttp2 进原生库，出站 UDP 在网关默认关（`--allow-udp` 端口白名单），curl/git 加 nghttp2；不做 HTTP/3。
-- 各波合入（细节在 docs/status.md）：四 Python、公网中继、Node 原型；五 隔离的源、Node 的 TLS/crypto、
-  worker_threads、npm；六 `node:wasi` 与 Vite 8、模板与替身、zstd、UDP、DNS、三浏览器验证；七 调用栈
-  兼容层、WebKit 提速、esbuild/Rollup 替身、Portal 前端路由、WebCodecs 设备、外部存储、FFmpeg（含 `*_webcodecs`）。
+- 各波合入（细节在 docs/status.md）：四 Python、公网中继、Node 原型；五 隔离的源、Node 的 TLS/crypto、worker_threads、npm；
+  六 `node:wasi` 与 Vite 8、替身、zstd、UDP、DNS；七 调用栈兼容层、WebKit 提速、Portal 前端路由、WebCodecs、外部存储、FFmpeg。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核和内存与它共用）：
   主会话加子代理合计最多 8 个核、容器串行跑（并行十来个浏览器容器卡住过 Windows）；WSL 的文件缓存不还给
   Windows（缓存 38 GB 时 vmmem 提交 45 GB），用完的临时目录和大文件随手删。一切在 `~/h5box-toolchain/` 和
-  Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w7b/`（容器 `h5box-demo`，回环 8080/8090/8091），
-  `w7-final/` 是合并树与脚本（WebKit 分 10 组）。DNS 是 fake-IP，网关要带 `--allow-net`。
+  Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环 8080/8090/8091），
+  `w8-main/` 是合并树与回归脚本（WebKit 分 11 组），`w8-base/` 是第八波子代理的基线。DNS 是 fake-IP，网关要带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，重的回归不与子代理并行（OOM，子代理
   也可能 `pkill` 掉主会话的测试）；会被平台重启（文件在、后台进程没了）。它出网的 TLS 被本机代理重签：盒内连真实
   互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`，要验证真实证书链就到工作站经网关测。
@@ -223,20 +222,21 @@ flowchart TB
   编译器）和 oxlint；npm 11 不跑全局安装的脚本，嵌套的 npm 会继承 `npm_config_global`。
 - 踩坑：WebKit 的 `Atomics.waitAsync` 在空闲线程里超时不结束、还丢唤醒（只探一次会误判，WebKit 慢一个量级就是它）；
   共享内存增长时用过它的 Worker 被 terminate 会让页面崩溃或卡死（多线程 git），页面崩溃时看宿主 dmesg 的位置。
-- 踩坑：Playwright 自身的限制（复现在 `tests/e2e/browser-quirks.mjs`）：Firefox 进不了跨源隔离页面
-  里的跨源 iframe，经 SW 加载的 iframe 会被报成 about:blank 或一直“加载中”；WebKit 的上下文重载后 Cache
-  API 为空，`page.route` 收不到被 SW 接管的页面的请求（Chromium 整轮偶发卡住也疑似出在请求拦截上）。
-- 踩坑：Firefox 的内容进程在负载高时偶发崩溃（缺口 9）：进程的 Worker 晚 100 ms 才结束，关 box 先让内核
-  收尾再结束它的 Worker。判断回归或修好，要两棵树在同样的负载下轮流各跑几十遍；低负载下的差别不可信。
+- 踩坑：Playwright 自身的限制（复现在 `tests/e2e/browser-quirks.mjs`）：Firefox 进不了跨源隔离页面里的跨源 iframe，
+  经 SW 加载的 iframe 被报成 about:blank 或一直“加载中”；WebKit 的上下文重载后 Cache API 为空，`page.route` 收不到 SW 接管页面的请求。
+- 踩坑：Firefox 的内容进程在负载高时偶发崩溃（缺口 9）：进程的 Worker 晚 100 ms 才结束，关 box 先让内核收尾再结束
+  它的 Worker；测试里 `await box.shutdown()` 之后才停网关（否则 Firefox 记一条 WebSocket 被掐断的错误）。判断回归或
+  修好，要两棵树在同样的负载下轮流各跑几十遍；低负载下的差别不可信。
 - 踩坑：与原生 Node 互验的测试：跑测试的是 Node 22，box 里是 26，两者在 zstd 的截断处理、DNS
   记录的 `type` 字段等处不同，按 26 的代码断言；测试进程里起着服务器时不能用 execFileSync 调
   原生 Node 去连它（堵住自己的事件循环），用 spawn。
 - 踩坑：wali-musl 的毛病用 `tools/toolchain/patches` 修（清单在 docs/toolchain.md）；它的 vfork
   等同 fork，靠 vfork 共享内存的程序要改配置（BusyBox wget 的 OpenSSL 回退）。
 - 踩坑：Firefox 回收没有引用的 Worker，哪怕它在运行或阻塞着（缺口 11 的根因）；Firefox、WebKit 起 Worker 要经页面
-  主线程（主线程忙时起不来）。运行时的 getrusage 按 musl 的结构清 272 字节，无 libc 的程序缓冲区要够大。
+  主线程（主线程忙时起不来）。内核自己也往内核日志写（启动后不久的 `waitAsync:` 行）：测试别假设日志此刻没有别人写。
 - 踩坑：浏览器自带的编解码器各有毛病（Firefox 的 H.264 出 B 帧、解码转 RGB 的颜色；WebKit 的 VP9、AV1、MP3、FLAC、
-  Vorbis），列在 architecture.md 的 FFmpeg 一节；会让页面崩溃的探测放单独页面（`72-webcodecs.mjs` 的 `survives`）。
+  Vorbis），列在 architecture.md 的 FFmpeg 一节；会让页面崩溃的探测放单独页面（`72-webcodecs.mjs` 的 `survives`）。限核的
+  容器里 Firefox、WebKit 报宿主的核数（box 的 nproc 跟着），空转等待的多线程（libvpx VP8）慢一个量级：量速度写明 `-threads`。
 - 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core`
   下的链接；演示镜像里都已装好。测 REPL 要等屏幕不再变化再按键，否则回车被当成粘贴。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断文档
