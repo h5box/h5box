@@ -364,7 +364,7 @@ describe('the audit record, with worker reuse on and off (audit.ts)', { skip: !h
   });
 });
 
-describe('host commands, with worker reuse on and off (hostcmd.ts)', () => {
+describe('host commands, with worker reuse on and off (hostcmd.ts)', { skip: !hasApp('busybox') && 'needs BusyBox' }, () => {
   /**
    * Calls a host command 300 times in a row, ends calls in progress with signals and whole process groups with
    * SIGKILL: each call reaches its handler once, and each ended one aborts its handler (the stub's /dev/hostcmd
