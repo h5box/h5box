@@ -57,6 +57,9 @@ async function loginShell(box: H5Box, busybox: boolean): Promise<[string, string
   return busybox ? ['/bin/sh', ['-l']] : ['/bin/sh', []];
 }
 
+/** How long after the previewed server stopped the preview shows another one. */
+const PREVIEW_MOVES_MS = 300;
+
 /**
  * Shows the servers that are reachable through portals. With a relay
  * (?relay=<its URL, token included>, see relay/), each gets a button that
@@ -69,6 +72,8 @@ function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
   const shares = new Map<number, PortalShare>();
   /** The port the preview shows. */
   let shown = -1;
+  /** Set while the preview waits to move to another portal. */
+  let moving: ReturnType<typeof setTimeout> | null = null;
   const update = (): void => {
     portalsEmptyEl.hidden = rows.size > 0;
     previewEl.hidden = rows.size === 0;
@@ -86,6 +91,8 @@ function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
     rows.get(port)?.remove();
     rows.set(port, row);
     portalsEl.append(row);
+    if (moving !== null) clearTimeout(moving);
+    moving = null;
     previewEl.src = url;
     shown = port;
     update();
@@ -95,11 +102,19 @@ function setupPortals(box: H5Box, relay: string | null, framed: boolean): void {
     rows.delete(port);
     shares.get(port)?.close();
     if (port === shown) {
-      // Not the page of a server that stopped (a dev server's client would keep asking it): the newest one left.
-      const next = [...rows.values()].at(-1)?.querySelector('a');
-      if (next) previewEl.src = next.href;
-      else previewEl.removeAttribute('src');
-      shown = next ? Number(next.dataset.port) : -1;
+      // Not the page of a server that stopped (a dev server's client would keep asking it): the newest
+      // one left, a moment later. Servers stopped together close one after the other, and the preview
+      // must not ask one that is about to go (a 502).
+      shown = -1;
+      previewEl.src = 'about:blank';
+      if (moving !== null) clearTimeout(moving);
+      moving = setTimeout(() => {
+        moving = null;
+        const next = [...rows.values()].at(-1)?.querySelector('a');
+        if (next) previewEl.src = next.href;
+        else previewEl.removeAttribute('src');
+        shown = next ? Number(next.dataset.port) : -1;
+      }, PREVIEW_MOVES_MS);
     }
     update();
   });
