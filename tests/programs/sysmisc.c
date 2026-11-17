@@ -370,6 +370,18 @@ static void test_names_and_clock(void) {
   CHECK(sys_sethostname(saved + 65, strlen(saved + 65)) == 0);
   CHECK(sys_setdomainname(saved + 5 * 65, strlen(saved + 5 * 65)) == 0);
 
+  // A clock's readings rise from one to the next, however coarse the host's clock is (musl makes
+  // DNS query ids of the nanoseconds: the two queries of a lookup must not get the same one).
+  for (int clk = CLOCK_REALTIME; clk <= CLOCK_MONOTONIC; clk++) {
+    struct ktimespec last, now;
+    CHECK(sys_clock_gettime(clk, &last) == 0);
+    for (int i = 0; i < 2000; i++) {
+      CHECK(sys_clock_gettime(clk, &now) == 0);
+      CHECK(now.sec > last.sec || (now.sec == last.sec && now.nsec > last.nsec));
+      last = now;
+    }
+  }
+
   // The wall clock moves; the monotonic clock does not; file times follow the wall clock.
   struct ktimespec before, mono0, mono1, set, after;
   CHECK(sys_clock_gettime(CLOCK_REALTIME, &before) == 0 && sys_clock_gettime(CLOCK_MONOTONIC, &mono0) == 0);

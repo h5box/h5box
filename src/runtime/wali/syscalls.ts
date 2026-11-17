@@ -183,6 +183,17 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
 
   // --- time --------------------------------------------------------------------
 
+  /**
+   * This thread's last reading of each clock (the ids clockNow() knows), seconds and nanoseconds.
+   * A clock's readings rise by at least a nanosecond from one to the next, as they do on Linux in
+   * practice: the host's clock is coarse (browsers round it to 5 or 20 microseconds, the wall
+   * clock in a double to a quarter of one), so two readings in a row would be equal, and programs
+   * count on them not to be. musl's res_mkquery() makes a DNS query's id of the nanoseconds:
+   * BusyBox nslookup then takes the answer to its AAAA query, with the id of its A query, for a
+   * repeat of the first answer.
+   */
+  const lastSec = new Float64Array(8);
+  const lastNsec = new Float64Array(8);
   const clockNow = (clk: number): number | null => {
     switch (clk) {
       case A.CLOCK_REALTIME:
@@ -956,7 +967,22 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_clock_gettime: (clk, ts) => {
       const t = clockNow(clk);
       if (t === null) return -E.INVAL;
-      S.writeTimespec(mem, ts >>> 0, t);
+      let [sec, nsec] = S.splitMs(t);
+      // Not after the last reading, by less than a millisecond: the host's clock has not moved
+      // (more than that behind is the clock set back, and is what the program gets).
+      const behind = (lastSec[clk] - sec) * 1e9 + (lastNsec[clk] - nsec);
+      if (behind >= 0 && behind < 1e6) {
+        sec = lastSec[clk];
+        nsec = lastNsec[clk] + 1;
+        if (nsec >= 1e9) {
+          sec += 1;
+          nsec = 0;
+        }
+      }
+      lastSec[clk] = sec;
+      lastNsec[clk] = nsec;
+      mem.setI64(ts >>> 0, sec);
+      mem.setI64((ts >>> 0) + 8, nsec);
       return 0;
     },
     SYS_clock_getres: (clk, ts) => {

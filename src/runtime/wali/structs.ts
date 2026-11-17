@@ -20,7 +20,8 @@ export const SIZEOF_IOVEC = 8;
 export const SIZEOF_TERMIOS_KERNEL = 36;
 export const UTS_FIELD = 65;
 
-function splitMs(ms: number): [number, number] {
+/** Milliseconds as seconds and nanoseconds. */
+export function splitMs(ms: number): [number, number] {
   let sec = Math.floor(ms / 1000);
   let nsec = Math.round((ms - sec * 1000) * 1e6);
   if (nsec >= 1e9) {
