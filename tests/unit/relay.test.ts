@@ -26,6 +26,24 @@ async function until(what: string, cond: () => boolean, ms = 5000): Promise<void
     await sleep(5);
   }
 }
+/**
+ * Waits until `value()` stays the same for `turns` turns of the event loop and at least `ms`
+ * milliseconds, and returns it. Each turn runs every pending I/O event, so a busy machine, which
+ * gives fewer turns per second, cannot pass for one where nothing moves any more.
+ */
+async function steady(what: string, value: () => number, turns = 50, ms = 500, limit = 10000): Promise<number> {
+  const deadline = Date.now() + limit;
+  let last = value();
+  let same = 0;
+  let since = Date.now();
+  for (;;) {
+    await sleep(1);
+    const now = value();
+    if (now !== last) [last, same, since] = [now, 0, Date.now()];
+    else if (++same >= turns && Date.now() - since >= ms) return now;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+  }
+}
 const secret = (n: number): string => `test-secret-${String(n).padStart(12, '0')}`;
 const hostOf = (url: string): string => new URL(url).host;
 
@@ -379,11 +397,8 @@ describe('relay: slow readers and broken connections', () => {
     v.socket.pause();
     await until('the stream', () => page.streams.length === 1);
     const end = page.streams[0].end;
-    await sleep(500);
-    const produced = end.produced;
-    await sleep(500);
-    // The socket buffers on the way are full: nothing more is read from the box.
-    assert.equal(end.produced, produced);
+    // Once the socket buffers on the way are full, nothing more is read from the box.
+    const produced = await steady('the box to stop being read', () => end.produced);
     v.socket.resume();
     await until('the visitor to catch up', () => v.bytes >= produced);
     end.finish();
