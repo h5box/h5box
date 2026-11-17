@@ -19,6 +19,8 @@ export type { PortalShare, ShareOptions, ShareState } from '../api/h5box.ts';
 export { H5BoxError } from '../api/link.ts';
 export type { ExecOptions, ExecResult } from '../api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from '../kernel/limits.ts';
+export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from '../kernel/audit.ts';
+export type { BoxAudit } from '../api/audit.ts';
 export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
@@ -60,7 +62,8 @@ export function createKernel(opts: NodeKernelOptions = {}): Kernel {
   const platform = createNodePlatform({ ...opts, memoryLimitMb });
   const kernel = new Kernel({ ...opts, platform, network: networkBackend(opts.network), dns: opts.dns ?? networkDns(opts.network) });
   const listener = networkListener(opts.network);
-  if (listener) kernel.net.onRecord(listener);
+  // The record alone: the connection it was on is the kernel's (the audit record's).
+  if (listener) kernel.net.onRecord((record) => listener(record));
   kernel.start();
   return kernel;
 }
@@ -92,7 +95,7 @@ export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Ker
     }
     return box;
   };
-  return { box: new H5Box(link, undefined, cloneOf), kernel };
+  return { box: new H5Box(link, undefined, cloneOf, !!opts.audit), kernel };
 }
 
 export interface RunResult {

@@ -55,7 +55,16 @@ export interface ApplyPatchCallOutput {
 }
 
 /** Runs the commands of a shell_call in order; a command that times out ends the call. */
-export async function runShellCall(kit: Toolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal } = {}): Promise<ShellCallOutput> {
+export function runShellCall(kit: Toolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal } = {}): Promise<ShellCallOutput> {
+  const cmds: number[] = [];
+  return kit.recordCall('shell', call.action ?? {}, () => shellCall(kit, call, options, cmds), (out) => ({
+    ok: out.output.every((o) => o.outcome.type === 'exit' && o.outcome.exit_code === 0),
+    result: out.output.map((o) => o.stdout + o.stderr).join('\n'),
+    cmds,
+  }));
+}
+
+async function shellCall(kit: Toolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal }, cmds: number[]): Promise<ShellCallOutput> {
   const { commands = [], timeout_ms, max_output_length } = call.action ?? {};
   const timeoutMs = Math.min(timeout_ms ?? kit.options.timeoutMs ?? 120000, options.maxTimeoutMs ?? Infinity);
   const max = max_output_length ?? undefined;
@@ -78,6 +87,7 @@ export async function runShellCall(kit: Toolkit, call: ShellCall, options: { max
       output.push({ stdout: '', stderr: failure, outcome: { type: 'exit', exit_code: null } });
       break;
     }
+    if (r.cmd !== undefined) cmds.push(r.cmd);
     const text = (s: string) => kit.modelText(s, max ?? kit.options.maxOutputChars ?? 30000);
     const notes = [
       r.restarted ? `[note: ${r.restarted}]` : '',
@@ -93,7 +103,7 @@ export async function runShellCall(kit: Toolkit, call: ShellCall, options: { max
 
 /** Applies the operation of an apply_patch_call. */
 export async function runApplyPatchCall(kit: Toolkit, call: ApplyPatchCall): Promise<ApplyPatchCallOutput> {
-  const [r] = await kit.applyPatch([call.operation]);
+  const [r] = await kit.recordCall('apply_patch', call.operation, () => kit.applyPatch([call.operation]), ([o]) => ({ ok: !o.isError, result: o.content }));
   return { type: 'apply_patch_call_output', call_id: call.call_id, status: r.isError ? 'failed' : 'completed', output: clip(r.content, 8000) };
 }
 
@@ -126,7 +136,11 @@ export async function runOpenAIToolCalls(
 }
 
 /** Runs OPENAI_APPLY_PATCH_FUNCTION with its arguments (an object or a JSON string). */
-export async function applyPatchFunction(kit: Toolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
+export function applyPatchFunction(kit: Toolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
+  return kit.recordCall(OPENAI_APPLY_PATCH_FUNCTION.name, rawArgs, () => applyPatchText(kit, rawArgs));
+}
+
+async function applyPatchText(kit: Toolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
   let input: unknown = rawArgs;
   try {
     if (typeof input === 'string') input = JSON.parse(input);

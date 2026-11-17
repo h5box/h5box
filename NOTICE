@@ -88,7 +88,8 @@ of the browser bundles.
 The agent tools (src/agent/) are bundled as dist/agent.js with picomatch
 (MIT licence, Copyright (c) 2017-present, Jon Schlinkert) and ignore (MIT
 licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
-npm.
+npm. picomatch is also bundled into dist/kernel.worker.js, where the audit
+record (src/kernel/audit.ts) matches paths with it.
 
 The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0) and on
 ws (MIT licence, see below), which are installed from npm and are not

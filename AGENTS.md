@@ -28,6 +28,7 @@
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
 - 快照（`docs/snapshots.md`，`kernel/snapshot.ts`）：`box.snapshot()` 建内存检查点、就地回滚；导出为一层镜像，
   `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
+- 审计（`docs/audit.md`，`kernel/audit.ts`）：`boot({ audit })` 按进程与命令记 exec、文件、出网、监听、上限、工具调用、回滚。
 - 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；TLS、crypto、
   Brotli、zstd、http2、`node:sqlite` 在原生库 `node-native.wasmlib`。JS 可执行文件不在沙箱内，默认关（`jsExecutables`）。
@@ -54,7 +55,7 @@ h5box/
 │   ├── api/          公共 API（H5Box、exec、Terminal、Process）、内核链路 link、fetch 注入、git 覆盖层、frame
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP → dist/agent.js
 │   │   └── remote/   远程通道：协议、页面一侧 serve、服务器一侧 client、传输
-│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量、快照
+│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量、快照、审计
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
 │   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
@@ -82,7 +83,7 @@ h5box/
 │   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg 与 fd 的配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（带 COOP/COEP 的静态服务器）
-├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享
+├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
 ├── bin/              h5box.mjs：在本机终端里进入 box
@@ -107,7 +108,7 @@ flowchart TB
     sw["Service Worker：Portal"]
   end
   subgraph 内核与进程
-    kernel["内核 Worker：Kernel + KernelService；上限检查、CPU 采样（limits、acct）"]
+    kernel["内核 Worker：Kernel + KernelService；上限检查、CPU 采样、审计（limits、acct、audit）"]
     fs["VFS：memfs / procfs / devfs / extfs"]
     ext["外部存储驱动：Blob、OPFS、宿主目录、本地目录（目录句柄 + git 覆盖层）"]
     net["NetBackend：Wisp / Node 直连 / fetch 网络（tlsproxy 辅助进程 + HttpBridge）"]
@@ -149,6 +150,7 @@ flowchart TB
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、性能、各浏览器、给 agent 的说明。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性、安全边界、数字与限制。
+- `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
@@ -206,7 +208,7 @@ flowchart TB
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`），计量只读通道状态字、不进系统调用路径。
 - agent 层只依赖公共 API；MCP SDK 只用在 `src/agent/mcp.ts` 与 `examples/`（开发依赖，不进浏览器产物）。改远程协议
   两端一起改，版本号在 `remote/protocol.ts`；改 shell 会话的协议（标记、中断、换 shell）先在真实 bash 与 ash 上核对。
-- 镜像里项目之外不建 `node_modules`（替身只放 `/usr/lib/node`、`/usr/lib/h5box`）；Node 运行时的产物逐字节可复现。
+- 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`，`note()` 拒内核类型。
 
 ## 项目记忆
 - 11-16 用户决定：03:55 项目叫 h5box（实例叫 box，自带程序叫 toolbox）；04:45 README 精简、不随功能更新。
@@ -219,6 +221,7 @@ flowchart TB
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:30 同意重编 Python 与 sqlite3 程序（已重编，1578a8d）；
   22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时
   git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交两条都不做）。
+- 11-18 01:06 用户决定：远程默认不能读审计流（`audit` 不在 allow.tools 默认集合，读回 not_allowed），audit.note 不受影响。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十四 快照。
@@ -249,7 +252,6 @@ flowchart TB
 - 11-17 21:59 踩坑：浏览器里 `link.ts` 的 `ports()` 展开每个参数找 MessagePort，大的 Uint8Array 抛 RangeError（已修）。
 - 11-17 22:19 踩坑：box 的 MAP_SHARED 是各进程的私有副本，带 -shm 的 SQLite WAL 跨进程悄悄丢事务：内核对冲突的共享
   映射回 `ENODEV`（0a4113d），三个 SQLite 默认 unix-noshm（1578a8d）。
-- 11-17 23:13 踩坑：资源上限的 fork 炸弹用例（3 秒内至少 32 个任务）在本机高负载下偶发失败，待改成等到条件成立。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令可能被
   worktree 检查拦下；scratchpad 各放各的子目录；主会话不 `cd` 进它们的 worktree，一律 `git -C`。合并时核对报告里的
   “没查清”“偶发”，合并后必须整体复测；子代理只跑相关分组，留下的测试进程由主会话核对 PID 后停掉（不按名字匹配）。

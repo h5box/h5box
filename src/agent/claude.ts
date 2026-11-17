@@ -95,11 +95,12 @@ export async function runClaudeTool(
 ): Promise<ClaudeToolResult | null> {
   const input = (block.input && typeof block.input === 'object' ? block.input : {}) as Input;
   if (block.name === CLAUDE_BASH_TOOL.name) {
-    return result(block.id, await kit.bash(input.command as string, { restart: input.restart === true, timeoutMs: options.timeoutMs, signal: options.signal }));
+    const run = () => kit.bash(input.command as string, { restart: input.restart === true, timeoutMs: options.timeoutMs, signal: options.signal });
+    return result(block.id, await kit.recordCall(block.name, input, run));
   }
-  if (kit.options.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === block.name)) return result(block.id, await runCheckpointTool(kit, block.name, input));
+  if (kit.options.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === block.name)) return result(block.id, await kit.recordCall(block.name, input, () => runCheckpointTool(kit, block.name, input)));
   if (block.name !== 'str_replace_based_edit_tool') return null;
-  const out = await guard(async () => {
+  const out = await kit.recordCall(block.name, input, () => guard(async () => {
     switch (input.command) {
       case 'view':
         return view(kit, input, options.maxCharacters);
@@ -120,7 +121,7 @@ export async function runClaudeTool(
       default:
         throw new ToolError(`unknown command ${JSON.stringify(input.command)}: use view, create, str_replace or insert`);
     }
-  });
+  }));
   return result(block.id, out);
 }
 

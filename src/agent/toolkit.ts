@@ -90,6 +90,14 @@ export async function guard(fn: () => Promise<string | ToolOutput>): Promise<Too
   }
 }
 
+/** Characters of a tool call's arguments and result kept in the audit record. */
+const AUDIT_SUMMARY = 1024;
+
+function summary(value: unknown): string {
+  const s = typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
+  return s.length > AUDIT_SUMMARY ? `${s.slice(0, AUDIT_SUMMARY)}…` : s;
+}
+
 /** How a model gets output that was cut. */
 const TO_FILE = "to see all of it, run the command again with its output sent to a file (such as `cmd > /tmp/out.txt 2>&1`) and read that in parts (such as `sed -n '1,200p' /tmp/out.txt`)";
 
@@ -144,9 +152,60 @@ export abstract class Toolkit {
   abstract readonly files: FileOps;
   abstract readonly jobs: JobOps;
   readonly options: ToolkitOptions;
+  /** Names this toolkit's calls in the audit record (`call`: `<id>-<n>`). */
+  private readonly callPrefix = Math.random().toString(36).slice(2, 8);
+  private calls = 0;
+  /** The commands (box command ids) a result came from (describe()). */
+  private readonly commandsOf = new WeakMap<object, number[]>();
 
   constructor(options: ToolkitOptions = {}) {
     this.options = { cwd: '/root', ...options };
+  }
+
+  /**
+   * Adds an event of the agent's own to the box's audit record (a model's
+   * turn, say; not one of the kernel's types): directly (AgentToolkit,
+   * `source: 'page'`) or across the connection (RemoteToolkit, `source:
+   * 'remote'`, at most 50 a second). Resolves with its seq; 0 and nothing
+   * recorded if the box keeps no record.
+   */
+  abstract auditNote(event: { type: string; [field: string]: unknown }): Promise<number>;
+  /** Whether the box keeps an audit record. */
+  protected abstract get audited(): boolean;
+
+  /**
+   * Runs a model's tool call `name` with `args` (the adapters do), recorded in
+   * the box's audit record if it keeps one: a `tool` event before, a
+   * `tool-end` after with how long it took, whether it failed, the start of
+   * its result and the commands it ran (`cmds`, the `cmd` of the box's own
+   * events). Arguments and result are cut to 1 KiB.
+   */
+  async recordCall<T extends object>(name: string, args: unknown, run: () => Promise<T>, outcome: (r: T) => { ok: boolean; result: string; cmds?: number[] } = (r) => this.outcomeOf(r)): Promise<T> {
+    if (!this.audited) return run();
+    const call = `${this.callPrefix}-${++this.calls}`;
+    const note = (event: { type: string; [field: string]: unknown }): void => void this.auditNote(event).catch(() => {});
+    note({ type: 'tool', call, name, args: summary(args) });
+    const t0 = Date.now();
+    try {
+      const r = await run();
+      const o = outcome(r);
+      note({ type: 'tool-end', call, ms: Date.now() - t0, ok: o.ok, result: summary(o.result), ...(o.cmds?.length ? { cmds: o.cmds } : {}) });
+      return r;
+    } catch (err) {
+      note({ type: 'tool-end', call, ms: Date.now() - t0, ok: false, result: summary(String((err as Error)?.message ?? err)) });
+      throw err;
+    }
+  }
+
+  private outcomeOf(r: object): { ok: boolean; result: string; cmds?: number[] } {
+    const out = r as Partial<ToolOutput>;
+    return { ok: out.isError !== true, result: String(out.content ?? ''), cmds: this.commandsOf.get(r) };
+  }
+
+  /** Notes that `result` came from the commands `cmds` (for recordCall()). */
+  protected ranCommands(result: object, cmds: (number | undefined)[]): void {
+    const ids = cmds.filter((c): c is number => c !== undefined);
+    if (ids.length) this.commandsOf.set(result, ids);
   }
 
   /** The shell session, started on first use. */
@@ -257,10 +316,12 @@ export abstract class Toolkit {
     // (A remote shell of an older page may not say.)
     const hits = r.limitsHit ?? [];
     for (const hit of hits) notes.push(limitNote(hit));
-    const out = this.modelText(r.output).replace(/\n$/, '');
-    const parts = out !== '' ? [out, ...notes] : notes.length ? notes : ['(no output)'];
+    const text = this.modelText(r.output).replace(/\n$/, '');
+    const parts = text !== '' ? [text, ...notes] : notes.length ? notes : ['(no output)'];
     const killed = hits.some((h) => h.kind === 'cpu' && h.scope === 'command');
-    return { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null || killed };
+    const out = { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null || killed };
+    this.ranCommands(out, [r.cmd]);
+    return out;
   }
 
   // --- files -------------------------------------------------------------------------
@@ -436,6 +497,14 @@ export class AgentToolkit extends Toolkit {
   exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
   exec(command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
     return this.box.exec(command, options);
+  }
+
+  protected get audited(): boolean {
+    return this.box.audit?.enabled === true;
+  }
+
+  auditNote(event: { type: string; [field: string]: unknown }): Promise<number> {
+    return this.box.audit.note(event);
   }
 
   async close(): Promise<void> {

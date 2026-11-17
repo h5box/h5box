@@ -19,9 +19,11 @@ import type { ShellResult, ShellRunOptions } from '../shell.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../../kernel/snapshot.ts';
 import { ToolError } from '../text.ts';
 import type { CommandLimits, FileStat } from '../../api/h5box.ts';
+import type { AuditBatch } from '../../kernel/audit.ts';
 import { Toolkit, type FileOps, type JobOps, type ShellOps, type ToolkitOptions } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
 import {
+  AUDIT_WAIT_MAX_MS,
   CLOSE,
   DEFAULT_LIMITS,
   PROTOCOL,
@@ -417,7 +419,7 @@ function checkBoxes(list: unknown): BoxInfo[] {
     const ok = b && typeof b.name === 'string' && b.name !== '' && typeof b.instance === 'string' && b.instance !== '' && Array.isArray(b.tools);
     if (!ok || names.has(b.name!)) throw new RemoteError('protocol', `a bad box ${JSON.stringify(b)}`);
     names.add(b.name!);
-    return { name: b.name!, instance: b.instance!, tools: b.tools!.filter((t): t is ToolGroup => TOOL_GROUPS.includes(t)) };
+    return { name: b.name!, instance: b.instance!, tools: b.tools!.filter((t): t is ToolGroup => TOOL_GROUPS.includes(t)), audit: b.audit === true };
   });
 }
 
@@ -429,6 +431,8 @@ export class RemoteToolkit extends Toolkit {
   readonly instance: string;
   /** What the page allows (ToolGroup). */
   readonly tools: readonly ToolGroup[];
+  /** The box keeps an audit record (BoxInfo.audit): the tool calls run here are written to it. */
+  readonly audit: boolean;
   readonly files: RemoteFiles;
   readonly jobs: RemoteJobs;
   state: RemoteState = 'offline';
@@ -448,6 +452,7 @@ export class RemoteToolkit extends Toolkit {
     this.name = info.name;
     this.instance = info.instance;
     this.tools = Object.freeze([...info.tools]);
+    this.audit = info.audit === true;
     this.files = new RemoteFiles(this);
     this.jobs = new RemoteJobs(this);
     this.own = new RemoteShell(this, 0);
@@ -589,6 +594,26 @@ export class RemoteToolkit extends Toolkit {
 
   checkpoints(): Promise<SnapshotInfo[]> {
     return this.snapshotCall('snapshot.list');
+  }
+
+  /**
+   * The box's audit record from seq `since` on (docs/audit.md), if the page
+   * allows it (`audit` in allow.tools; not by default): at most `limit`
+   * events; with none yet, waits up to `waitMs` (at most 30 s) for some.
+   * One read may wait at a time on a connection.
+   */
+  auditRead(options: { since?: number; limit?: number; waitMs?: number; signal?: AbortSignal } = {}): Promise<AuditBatch> {
+    const { signal, ...args } = options;
+    return this.call<AuditBatch>('audit.read', args, { signal, timeoutMs: Math.min(options.waitMs ?? 0, AUDIT_WAIT_MAX_MS) + 30000 });
+  }
+
+  protected get audited(): boolean {
+    return this.audit;
+  }
+
+  /** The page records it as the far end's own account (`source: 'remote'`). */
+  auditNote(event: { type: string; [field: string]: unknown }): Promise<number> {
+    return this.call<{ seq: number }>('audit.note', { event }).then((r) => r.seq);
   }
 
   /** Ends the box's shell session (it starts again on next use), the shells opened here, and the background jobs. */

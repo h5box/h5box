@@ -182,8 +182,7 @@ export function runCheckpointTool(kit: Toolkit, name: string, rawArgs: unknown):
 
 /** Runs a generic tool call (a checkpoint tool too, if the toolkit has options.checkpoints); `rawArgs` is an object or a JSON string. */
 export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
-  if (kit.options?.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === name)) return runCheckpointTool(kit, name, rawArgs);
-  return guard(async () => {
+  return kit.recordCall(name, rawArgs, () => kit.options?.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === name) ? runCheckpointTool(kit, name, rawArgs) : guard(async () => {
     const a = args(rawArgs);
     switch (name) {
       case 'bash':
@@ -215,5 +214,5 @@ export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: {
       default:
         throw new ToolError(`unknown tool ${name}`);
     }
-  });
+  }));
 }

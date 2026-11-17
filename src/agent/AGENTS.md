@@ -11,8 +11,11 @@
   嵌入方的 `authenticate` 校验凭据、按 box 的 `instance` 认重连；帧与额度 `channel.ts`，传输 `transport.ts`。
 - 示例：`examples/agent-remote/server.ts`（页面、WebSocket、MCP 的 Streamable HTTP 或 `--stdio`）、`sidecar.ts`
   （后端不是 Node 时的多用户 MCP 边车：一次性 JWT 鉴权页面，`/mcp/<身份>/<box>`，Bearer 密钥）。
+- 审计：box 开着审计时，适配器经 `Toolkit.recordCall` 为每个工具调用记 `tool`/`tool-end`（摘要各 1 KiB、命令 id）；
+  远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
 - 验证：`tests/unit/agent*.test.ts`；`tests/integration/agent*.test.ts`（演示镜像；三种适配在本地与远程逐项比对；
-  真实 WebSocket、MCP、边车）；浏览器步骤 `80-agent`、`81-agent-remote`；宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
+  真实 WebSocket、MCP、边车）与 `audit.test.ts` 的工具与远程部分；浏览器步骤 `80-agent`、`81-agent-remote`；
+  宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
 
 ## 项目目录树
 ```text
@@ -39,6 +42,7 @@ flowchart TB
   remote -- "协议版本 1：JSON 文本帧 + PART / DATA 二进制帧" --> serve["serveToolkit（serve.ts，页面里）"]
   serve --> local
   local -- "公共 API：exec、run + openStdin、readDirectory、readFile、kill" --> box["box（h5box）"]
+  tk -. "tool / tool-end：box.audit.note，远程经 audit.note" .-> box
 ```
 
 ## 项目文档
@@ -52,6 +56,7 @@ flowchart TB
 - 协议版本 1 之内只加可选字段；服务器一侧的 `limits` 只能收紧（页面取逐项较小者），不合规的值回 `invalid`。
 - 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs 时不构成边界，文档里照实写。
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
+- 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。
 - 远程一端只能列出、回滚、放掉它经远程建的检查点（`serve.ts` 按被服务的 box 记）；页面建的对它等同不存在。
 
 ## 项目记忆

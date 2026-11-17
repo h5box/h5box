@@ -73,6 +73,8 @@ export interface ShellResult {
   durationMs: number;
   /** Limits that took effect while the command ran: its own, and the box's. */
   limitsHit: LimitHit[];
+  /** The command's id in the box (box.startCommand(); `cmd` in the audit record). */
+  cmd?: number;
 }
 
 const SHELL_ENV: Record<string, string> = { TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat' };
@@ -354,7 +356,7 @@ export class ShellSession {
     }
     this.pending = new Command(-1, 64 * 1024);
     const shellPid = this.shellPid;
-    await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {});
+    const group = await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {});
     await this.send(`. ${shq(`${this.root}/cmd.sh`)} </dev/null; __h5box_mark ${id} $?\n`);
 
     let timedOut = false;
@@ -399,6 +401,7 @@ export class ShellSession {
       restarted,
       durationMs: Date.now() - t0,
       limitsHit,
+      cmd: group,
     };
   }
 

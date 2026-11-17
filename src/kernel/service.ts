@@ -14,6 +14,7 @@ import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource } from './fs/imagefs.ts';
 import { MemFile, MemFs } from './fs/memfs.ts';
+import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
@@ -207,6 +208,8 @@ export type ServiceEvent =
   /** `limits`: those that took effect for the process's group by then (limits.ts). */
   | { type: 'exit'; pid: number; status: number; limits: LimitHit[] }
   | { type: 'limit'; event: LimitEvent }
+  /** Events of the audit record, while the embedder subscribes (auditWatch). */
+  | { type: 'audit'; events: AuditEvent[] }
   | { type: 'listen'; port: number; listening: boolean }
   | { type: 'log'; level: string; message: string }
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
@@ -397,6 +400,33 @@ export class KernelService {
     return this.kernel.limits.usage();
   }
 
+  // --- the audit record --------------------------------------------------------------
+
+  private get audit(): Audit {
+    if (!this.kernel.audit) throw new KError(E.INVAL, 'the box keeps no audit record: boot it with { audit: true }');
+    return this.kernel.audit;
+  }
+
+  auditRead(since: number, limit: number): AuditBatch {
+    return this.audit.read(since, limit);
+  }
+
+  /**
+   * An event of the embedder's, with where it came from (the page's handler
+   * says; default the page itself); 0 and nothing recorded if the box keeps
+   * no audit record.
+   */
+  auditNote(event: Record<string, unknown>, from: NoteSource = { source: 'page' }): number {
+    if (!this.kernel.audit) return 0;
+    const source = from.source === 'remote' ? 'remote' : 'page';
+    return this.kernel.audit.note(event, from.connection !== undefined ? { source, connection: String(from.connection) } : { source });
+  }
+
+  /** Sends the events recorded from now on as they come (ServiceEvent 'audit'), or stops. */
+  auditWatch(on: boolean): void {
+    this.audit.onEvents = on ? (events) => this.emit({ type: 'audit', events }) : null;
+  }
+
   ps(): ProcessInfo[] {
     return [...this.kernel.procs.values()].map((p) => ({
       pid: p.pid,
@@ -559,6 +589,7 @@ export class KernelService {
     file.ref();
     try {
       await file.write(null, data);
+      if (file.audit) file.audit.bytes += data.byteLength;
     } finally {
       file.unref();
     }
@@ -630,9 +661,11 @@ export class KernelService {
     return (this.snapshotStore ??= new Snapshots(this.kernel));
   }
 
-  /** Records the root filesystem as it is now (snapshot.ts). */
+  /** Records the root filesystem as it is now (snapshot.ts); the audit record marks it. */
   snapshot(): SnapshotInfo {
-    return this.snapshots.take();
+    const info = this.snapshots.take();
+    this.kernel.audit?.mark({ type: 'checkpoint', id: info.id });
+    return info;
   }
 
   listSnapshots(): SnapshotInfo[] {
@@ -640,7 +673,9 @@ export class KernelService {
   }
 
   restoreSnapshot(id: number, options: RestoreOptions = {}): RestoreInfo {
-    return this.snapshots.restore(id, options);
+    const info = this.snapshots.restore(id, options);
+    this.kernel.audit?.mark({ type: 'rollback', id, killed: info.killed.length, changed: info.changed });
+    return info;
   }
 
   dropSnapshot(id: number): void {

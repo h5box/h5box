@@ -88,7 +88,7 @@ export class AllowedBackend implements NetBackend {
 
   connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
     const allowed = !this.allow || anyHostMatches(this.allow, host);
-    this.kernel?.record({ kind: 'connect', time: Date.now(), host, port, route: allowed ? 'gateway' : 'refused' });
+    this.kernel?.record({ kind: 'connect', time: Date.now(), host, port, route: allowed ? 'gateway' : 'refused' }, sink);
     if (!allowed) return Promise.reject(new NetError('EPERM', `${host} is not in the allowlist`));
     return this.inner.connect(host, port, sink, window);
   }

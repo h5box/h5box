@@ -136,11 +136,19 @@ export interface BackendKernel {
    * embedder (portals); `listening` resolves once something listens there.
    */
   reservePort(): { port: number; listening: Promise<void>; release(): void };
-  /** A connection into a TCP port the box listens on, or null. */
-  connectInside(port: number): HostConnection | null;
+  /**
+   * A connection into a TCP port the box listens on, or null; `sink`: the
+   * program's connection it carries on (HTTPS to the TLS terminator), whose
+   * the audit record counts what goes through it.
+   */
+  connectInside(port: number, sink?: NetSink): HostConnection | null;
   log(level: 'info' | 'warn', message: string): void;
-  /** What became of a request or connection, to the kernel's listeners (NetStack.onRecord). */
-  record(record: NetRecord): void;
+  /**
+   * What became of a request or connection, to the kernel's listeners
+   * (NetStack.onRecord); `sink`: the program's connection it was on
+   * (NetBackend.connect()), which tells the audit record whose it was.
+   */
+  record(record: NetRecord, sink?: NetSink): void;
 }
 
 /** Receives what a UDP endpoint hears. `host` and `port` are a destination as send() was given it. */

@@ -192,6 +192,7 @@ function boot(msg: BootMessage): void {
       memory: msg.memory,
       // --- kernel gaps (end) ---
       limits: msg.limits,
+      audit: msg.audit,
     });
     // The page's onRequest (BootOptions.network) hears the kernel's network records.
     if (msg.network?.audit) kernel.net.onRecord((record) => post({ type: 'event', event: { type: 'net', record } }));

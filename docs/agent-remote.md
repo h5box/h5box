@@ -63,7 +63,7 @@ await server.ready;                                          // 第一次被接�
 |---|---|
 | `name` | box 在连接上的名字，默认 `box` |
 | `credential` | 字符串，或每次连接时调用的函数。原样放进 hello 交给服务器校验，这里不保存、不记日志 |
-| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`、`snapshot`（检查点，[snapshots.md](snapshots.md)），默认全部 |
+| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`、`snapshot`（检查点，[snapshots.md](snapshots.md)）、`audit`（读审计流，[audit.md](audit.md)）；默认除 `audit` 外全部（`DEFAULT_TOOL_GROUPS`） |
 | `allow.read`、`allow.write` | 文件工具可读（含搜索）、可改的目录，默认 `/`（整个 box） |
 | `limits` | 本侧接受的帧、消息大小和额度（见“协议”） |
 | `maxCalls` | 同时在跑的调用数，默认 256，超出回 `busy` |
@@ -141,8 +141,9 @@ const { results } = await runClaudeTools(kit, response.content);
 - `openShell({ cwd, env })` 再开一个会话，状态与默认会话互不相干。
 - `upload(path, data)`：`data` 可以是字节、字符串、`ReadableStream` 或异步迭代器。文件先写在旁边，写完才改名过去，所以要么完整、要么不在。
 - `download(path)` 返回 `ReadableStream`，取消它就取消调用。`readBytes(path)` 一次读完。
-- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务。
+- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务；`audit` 表示 box 开着审计。
 - `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()`：box 的检查点（`snapshot` 组，[snapshots.md](snapshots.md)），与 `AgentToolkit` 的同名方法相同，但只涉及服务器自己建的（见操作表）。页面不允许这组（或页面早于它，`tools` 里没有）时抛 `ToolError`，不发调用。
+- `auditRead({ since, limit, waitMs })` 读 box 的审计流（页面须允许 `audit`，长轮询最多等 30 秒）；`auditNote(event)` 写一条远程一方的事件（`source: 'remote'`，每秒最多 50 条）。适配器跑工具调用时也经它记 `tool`/`tool-end`（[audit.md](audit.md)）。
 - `call(op, args)` 是底层接口，发任意操作。
 
 格式化在服务器一侧做，用的是服务器自己的选项：超时默认值、`maxOutputChars` 都以服务器为准，调用时显式发给页面。
@@ -160,6 +161,7 @@ const { results } = await runClaudeTools(kit, response.content);
 - `disconnected`：连接断了，正在跑的调用可能执行了，也可能没有。
 - `box_lost`：box 已经不在了。
 - `timeout`、`cancelled`、`busy`、`too_large`。
+- `not_allowed`（页面没允许读审计流）、`rate_limited`（`audit.note` 超速）。
 - `unknown_box`、`unknown_op`、`invalid`、`protocol`、`unauthorized`、`version`、`internal`。
 
 **给模型的说明。** 适配器（Claude、OpenAI、通用工具、MCP）把三种连接上的失败写成工具的错误结果，不静默重发：
@@ -361,10 +363,11 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `credit` | 双向 | `id`，`n`（正整数） |
 | `ping` | 双向 | （无） |
 
-- **BoxInfo**：`{ name, instance, tools }`。
+- **BoxInfo**：`{ name, instance, tools, audit? }`。
   - `name`：非空字符串，同一条连接上不重复。
   - `instance`：非空随机串，每次 `serveToolkit` 都是新的。
   - `tools`：允许的分组，取值见“操作”；不认识的值忽略。
+  - `audit`：为 `true` 时 box 开着审计（可无，即没开）。
 - **WireError**：`{ kind, code, message, errno? }`，取值见“错误”。
 - **LimitHit**：`{ kind, scope, limit, count }`：`kind` 是 `memory`、`processes`、`tasks`、`cpu`、`fs`，`scope` 是 `command`（这条命令自己的上限）或 `box`（box 的上限在它运行期间拒绝过），`limit` 是上限的值（字节、个数、毫秒），`count` 是次数。服务器一侧的适配层据此在给模型的结果里写一句说明（`limitNote`）。
 - **base64** 是 RFC 4648 第 4 节的标准字母表，带 `=` 填充。字节放进 JSON 时一律写成 `{"b64": "<base64>"}`（exec 的 `stdin` 和二进制结果）。
@@ -414,7 +417,9 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `remote` | `unknown_box` | 这条连接上没有这个名字的 box |
 | `remote` | `unknown_op` | 没有这个操作 |
 | `remote` | `invalid` | 参数不对（类型、不存在的 shell 编号） |
-| `remote` | `busy` | 同时在跑的调用超过页面的 `maxCalls`（默认 256） |
+| `remote` | `busy` | 同时在跑的调用超过页面的 `maxCalls`（默认 256）；或这条连接上已有一个在等的 `audit.read` |
+| `remote` | `not_allowed` | `audit.read` 而页面没在 `allow.tools` 里写 `audit` |
+| `remote` | `rate_limited` | `audit.note` 超过每个 box 每秒 50 条（最多攒 100 条），不排队 |
 | `remote` | `cancelled` | 不会自己停下的操作收到 `cancel` 后立即这样回答 |
 | `remote` | `box_lost` | 调用期间页面停止提供这个 box |
 | `remote` | `too_large` | 结果超过服务器的 `message` |
@@ -474,6 +479,8 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `snapshot.restore` | snapshot | `id`（整数，须是服务器自己建的），`processes`（`"kill"` 默认，先结束全部进程；`"keep"`）。不受路径限制：整个根文件系统 |
 | `snapshot.drop` | snapshot | `id`（须是服务器自己建的） |
 | `notes` | — | （无）：环境说明，不受路径限制 |
+| `audit.read` | audit（默认不允许） | `since`，`limit`（默认 1000，最多 5000），`waitMs`（没有事件时最多等多久，上限 30000；每条连接同时只有一个在等）：结果 `{ events, last, dropped }` |
+| `audit.note` | — | `event`（`{ type, … }`，不能是内核的类型，至多 8 KiB）：结果 `{ seq }`；box 没开审计时 `seq` 为 0 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |
 
 `limits`（可无）是一条命令的上限 `{ memoryBytes, tasks, cpuMs }`，各项可无，有就是正数（[limits.md](limits.md) 的“命令的上限”）。页面取它与自己的 `AgentToolkit` 的 `limits` 中逐项较小的那个，所以服务器只能收紧、不能放宽页面定的上限；不合规的值回 `invalid`。没有 `limits` 时用页面自己的。它是可选字段，协议版本仍是 1：旧页面忽略它，结果里也就没有 `limitsHit`（适配层按没有处理）。
@@ -559,6 +566,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - 一次性令牌配合 `credential: () => …`，每次重连现取一个。
 - **页面只连向嵌入方写定的地址。** 在公网上用 `wss:`，对端的身份由 TLS 保证。服务器在 WebSocket 升级时应检查 `Origin`，只接受自己应用的源（示例里是这样做的）；`maxPayload` 设成比 `frame` 略大即可。
 - **页面决定服务器能做什么。** `allow.tools` 关掉的分组一律拒绝，并以 `ToolError` 告诉模型原因。
+- **审计流默认不给服务器读。** 它可能含命令行参数、URL 和工具参数；要读须页面显式允许 `audit`。服务器写的 `audit.note` 标为 `source: 'remote'`，是它的自述（[audit.md](audit.md)）。
 - **路径限制只约束文件工具。** `allow.read`、`allow.write` 管的是 `files.*`、`download`、`upload`、`glob`、`grep` 用到的路径：
   - 先规范化 `..`。
   - 允许的目录之下不许经过符号链接。
@@ -587,6 +595,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - MCP：SDK 自带的客户端在进程内列出并调用工具、读资源和提示、取消。
   - 边车（`examples/agent-remote/sidecar.ts`）：两个用户的三个 box 经同一个边车服务，Streamable HTTP 上的 MCP 请求按 `/mcp/<身份>/<box>` 各到各的 box，可以同时进行；只读的 box 只列出读和搜索的工具；没有页面时告诉模型；没带密钥回 401；令牌只能用一次，过期的、签名不对的都被拒绝；不在列表里的 Origin 回 403。
   - 断线时模型看到“结局未知”，box 丢了时看到“环境已重置”（单元测试里也有）。
+  - 审计（`tests/integration/audit.test.ts`）：默认读被拒、note 可写；允许后可读、长轮询、每连接一个在等；限速。
 - `tests/e2e/steps/81-agent-remote.mjs`（Chromium）：
   - 页面用 `dist/agent.js` 连到测试起的 WebSocket 服务器；服务器在 box 里执行命令、上传并读回文件、取消命令。
   - 页面停掉之后，服务器得知 box 不在了。

@@ -26,7 +26,7 @@ export function backendKernel(k: Kernel): BackendKernel {
       // The hard RLIMIT_AS is also the most its memory is made with (kernel.ts, capPages).
       const as = { cur: BigInt(HELPER_MEMORY), max: BigInt(HELPER_MEMORY) };
       const argv0 = `[${name}]`;
-      const proc = await k.spawn({ path, argv: [argv0, ...argv.slice(1)], env: {}, cwd: '/', stdout: log, stderr: log, rlimits: { [A.RLIMIT_AS]: as } });
+      const proc = await k.spawn({ path, argv: [argv0, ...argv.slice(1)], env: {}, cwd: '/', stdout: log, stderr: log, rlimits: { [A.RLIMIT_AS]: as }, helper: true });
       return { exited: k.waitExit(proc).then(() => {}), kill: () => k.sendSignal(proc, 9) };
     },
     writeFile: (path, data, mode) => k.writeFile(path, data, mode),
@@ -96,11 +96,13 @@ export function backendKernel(k: Kernel): BackendKernel {
       net.internalPorts.set(port, ready);
       return { port, listening, release: () => net.internalPorts.delete(port) };
     },
-    connectInside(port) {
+    connectInside(port, sink) {
       const sock = k.net.connectFromHost(port);
-      return sock ? new HostConnection(sock) : null;
+      if (!sock) return null;
+      if (sink) k.audit?.onBehalf(sock, sink);
+      return new HostConnection(sock);
     },
     log: (level, message) => k.platform.log(level, message),
-    record: (record) => k.net.record(record),
+    record: (record, sink) => k.net.record(record, sink),
   };
 }

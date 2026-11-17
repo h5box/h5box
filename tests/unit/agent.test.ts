@@ -361,7 +361,7 @@ describe('tool definitions', () => {
   });
 
   it('rejects bad arguments before touching the box', async () => {
-    const kit = {} as AgentToolkit;
+    const kit = { recordCall: (_name: string, _args: unknown, run: () => unknown) => run() } as unknown as AgentToolkit;
     assert.deepEqual(await runTool(kit, 'read_file', '{}'), { content: 'Error: path is required', isError: true });
     assert.deepEqual(await runTool(kit, 'read_file', '{"path": 3}'), { content: 'Error: path must be a string', isError: true });
     assert.deepEqual(await runTool(kit, 'grep', 'not json'), { content: 'Error: the arguments are not valid JSON', isError: true });
@@ -387,6 +387,12 @@ class Checkpoints extends Toolkit {
     throw new Error('no exec here');
   }
   async close(): Promise<void> {}
+  protected get audited(): boolean {
+    return false;
+  }
+  async auditNote(): Promise<number> {
+    return 0;
+  }
   async checkpoint(): Promise<SnapshotInfo> {
     const id = this.taken.length + 1;
     this.taken.push(id);

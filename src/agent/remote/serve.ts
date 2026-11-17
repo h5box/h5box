@@ -14,8 +14,10 @@ import { ToolError } from '../text.ts';
 import { readAgentNotes, type AgentToolkit } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
 import {
+  AUDIT_WAIT_MAX_MS,
   CLOSE,
   DEFAULT_LIMITS,
+  DEFAULT_TOOL_GROUPS,
   HANDSHAKE_LIMITS,
   PROTOCOL,
   RemoteError,
@@ -34,7 +36,11 @@ import type { Transport } from './transport.ts';
 
 /** What the server may do with a box. */
 export interface AllowOptions {
-  /** Groups of operations (default: all). Commands (exec, shell, jobs) reach the whole box whatever the paths say. */
+  /**
+   * Groups of operations (default: all but `audit`, reading the box's audit
+   * record, which the page must name). Commands (exec, shell, jobs) reach the
+   * whole box whatever the paths say.
+   */
   tools?: ToolGroup[];
   /** Directories the file tools may read and search (default: all of the box). */
   read?: string[];
@@ -72,6 +78,8 @@ interface Served {
   /** Shells the server opened (shell.open); 0 is the toolkit's own. */
   shells: Map<number, ShellSession>;
   nextShell: number;
+  /** audit.note's allowance (a token bucket): notes left, and when it was last topped up. */
+  notes: { left: number; at: number };
   /** Checkpoints the server took (snapshot.take), across connections: the only ones it may list, restore or drop. */
   checkpoints: Set<number>;
 }
@@ -110,7 +118,11 @@ const GROUP_TEXT: Record<ToolGroup, string> = {
   write: 'changing files',
   search: 'searching files',
   snapshot: 'taking and restoring checkpoints',
+  audit: 'reading the audit record',
 };
+/** audit.note: notes a second a box takes from the server, and at most at once. */
+const NOTE_RATE = 50;
+const NOTE_BURST = 100;
 
 function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('');
@@ -143,6 +155,8 @@ export class ToolkitServer {
   private readonly limits: Limits;
   private readonly listeners: ((state: ServeState, reason: string) => void)[] = [];
   private channel: Channel | null = null;
+  /** Names the connection in the audit record (audit.note's `connection`): new each time the page connects. */
+  private connectionId = '';
   private welcomeTimer: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryMs = RETRY_FIRST_MS;
@@ -175,10 +189,12 @@ export class ToolkitServer {
   add(toolkit: AgentToolkit, options: { name?: string; allow?: AllowOptions } = {}): BoxInfo {
     const name = options.name ?? 'box';
     if (this.boxes.has(name)) throw new RemoteError('invalid', `a box named ${name} is served already`);
-    const tools = options.allow?.tools ?? [...TOOL_GROUPS];
+    const tools = options.allow?.tools ?? [...DEFAULT_TOOL_GROUPS];
     for (const t of tools) if (!TOOL_GROUPS.includes(t)) throw new RemoteError('invalid', `no tool group ${t}`);
-    const info: BoxInfo = { name, instance: randomId(), tools: [...tools] };
-    this.boxes.set(name, { info, kit: toolkit, read: roots(options.allow?.read), write: roots(options.allow?.write), shells: new Map(), nextShell: 1, checkpoints: new Set() });
+    const info: BoxInfo = { name, instance: randomId(), tools: [...tools], ...(toolkit.box.audit?.enabled ? { audit: true } : {}) };
+    const notes = { left: NOTE_BURST, at: Date.now() };
+    const read = roots(options.allow?.read);
+    this.boxes.set(name, { info, kit: toolkit, read, write: roots(options.allow?.write), shells: new Map(), nextShell: 1, notes, checkpoints: new Set() });
     if (this.state === 'online') this.channel?.sendNow({ t: 'box', box: info });
     return { ...info };
   }
@@ -240,6 +256,7 @@ export class ToolkitServer {
       closed: (code, reason) => this.dropped(ch, code, reason),
     });
     this.channel = ch;
+    this.connectionId = randomId();
     let credential: string | undefined;
     try {
       const c = this.options.credential;
@@ -303,6 +320,9 @@ export class ToolkitServer {
     if (!served) return void reply(new RemoteError('unknown_box', `no box named ${m.box} here`));
     const op = Object.hasOwn(OPS, m.op) ? OPS[m.op] : undefined;
     if (!op) return void reply(new RemoteError('unknown_op', `no operation ${m.op}`));
+    if (op.group === 'audit' && !served.info.tools.includes('audit')) {
+      return void reply(new RemoteError('not_allowed', "reading the box's audit record is not allowed: the page must list 'audit' in allow.tools (it is not there by default)"));
+    }
     if (op.group && !served.info.tools.includes(op.group)) return void reply(new ToolError(`${GROUP_TEXT[op.group]} is not allowed in this box`));
     if (this.calls.size >= (this.options.maxCalls ?? 256)) return void reply(new RemoteError('busy', 'too many calls under way'));
     const r: Running = { id: m.id, op, channel: ch, served, ac: new AbortController(), stream: m.stream === true, done: false, held: [], heldBytes: 0, skipped: { stdout: 0, stderr: 0 }, flushTimer: null };
@@ -311,7 +331,17 @@ export class ToolkitServer {
     if (m.op === 'files.download') r.download = new OutStream(ch, m.id);
     this.calls.set(m.id, r);
     const args = m.args && typeof m.args === 'object' ? m.args : {};
-    const ctx: Ctx = { kit: served.kit, served, signal: r.ac.signal, stream: r.stream, emit: (s, d) => this.emit(r, s, d), upload: r.upload, download: r.download };
+    const ctx: Ctx = {
+      kit: served.kit,
+      served,
+      channel: ch,
+      connection: this.connectionId,
+      signal: r.ac.signal,
+      stream: r.stream,
+      emit: (s, d) => this.emit(r, s, d),
+      upload: r.upload,
+      download: r.download,
+    };
     Promise.resolve()
       .then(() => op.run(ctx, args))
       .then(
@@ -387,6 +417,8 @@ export class ToolkitServer {
 interface Ctx {
   kit: AgentToolkit;
   served: Served;
+  channel: Channel;
+  connection: string;
   signal: AbortSignal;
   stream: boolean;
   emit(stream: 'stdout' | 'stderr', data: Uint8Array): void;
@@ -463,6 +495,25 @@ function limitsArg(c: Ctx, a: Args): CommandLimits | undefined {
   }
   return out;
 }
+
+/** Connections with an audit.read waiting for events (one each at a time). */
+const auditWaiting = new WeakSet<Channel>();
+
+/** Takes one of a box's audit.note allowance; false if none is left. */
+function takeNote(s: Served): boolean {
+  const now = Date.now();
+  s.notes.left = Math.min(NOTE_BURST, s.notes.left + ((now - s.notes.at) / 1000) * NOTE_RATE);
+  s.notes.at = now;
+  if (s.notes.left < 1) return false;
+  s.notes.left--;
+  return true;
+}
+
+const count = (a: Args, k: string, fallback: number): number => {
+  const v = a[k] ?? fallback;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new RemoteError('invalid', `${k} must be a number, 0 or more`);
+  return Math.floor(v);
+};
 
 /** Resolves when `signal` aborts. */
 const aborted = (signal: AbortSignal) => new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })));
@@ -690,6 +741,46 @@ const OPS: Record<string, Op> = {
     },
   },
   notes: { group: null, run: (c) => readAgentNotes(c.kit.box, c.kit.options.notesPath) },
+  'audit.read': {
+    group: 'audit',
+    abortable: true,
+    async run(c, a) {
+      const audit = c.kit.box.audit;
+      const since = count(a, 'since', 0);
+      const limit = Math.min(count(a, 'limit', 1000), 5000);
+      const waitMs = Math.min(count(a, 'waitMs', 0), AUDIT_WAIT_MAX_MS);
+      // A box without a record: read() says so (EINVAL).
+      if (waitMs === 0 || !audit.enabled) return audit.read({ since, limit });
+      if (auditWaiting.has(c.channel)) throw new RemoteError('busy', 'another audit.read is already waiting on this connection');
+      auditWaiting.add(c.channel);
+      let wake = (): void => {};
+      const woken = new Promise<void>((resolve) => (wake = resolve));
+      // Listening first, then reading: events after the read wake the wait.
+      const stop = audit.subscribe(() => wake());
+      const timer = setTimeout(() => wake(), waitMs);
+      c.signal.addEventListener('abort', () => wake(), { once: true });
+      try {
+        const first = await audit.read({ since, limit });
+        if (first.events.length || c.signal.aborted) return first;
+        await woken;
+        return await audit.read({ since, limit });
+      } finally {
+        stop();
+        clearTimeout(timer);
+        auditWaiting.delete(c.channel);
+      }
+    },
+  },
+  'audit.note': {
+    group: null,
+    async run(c, a) {
+      const event = a.event as { type: string; [field: string]: unknown } | null;
+      if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.type !== 'string') throw new RemoteError('invalid', 'event must be an object with a string type');
+      if (!c.kit.box.audit?.enabled) return { seq: 0 };
+      if (!takeNote(c.served)) throw new RemoteError('rate_limited', `audit.note: at most ${NOTE_RATE} notes a second (${NOTE_BURST} at once) for a box`);
+      return { seq: await c.kit.box.audit.noteFrom(event, { source: 'remote', connection: c.connection }) };
+    },
+  },
   close: {
     group: null,
     async run(c) {

@@ -22,6 +22,7 @@ import {
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KDirent, KStat } from '../../shared/kcalls.ts';
+import type { OpenWrite } from '../audit.ts';
 import { fsnotify } from '../inotify.ts';
 import type { Task } from '../task.ts';
 import type { WaitQueue } from '../wait.ts';
@@ -52,6 +53,8 @@ export abstract class File {
   refs = 0;
   path: Path | null = null;
   inode: Inode | null = null;
+  /** Opened for writing while the audit record is on: reported at the last close (audit.ts). */
+  audit: OpenWrite | null = null;
   private anonIno = 0;
 
   constructor(flags: number) {
@@ -79,6 +82,7 @@ export abstract class File {
   unref(): void {
     if (--this.refs === 0) {
       if (this.inode && !(this.flags & O_PATH)) fsnotify(this.inode, this.writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE);
+      if (this.audit) this.audit.audit.closed(this, this.audit);
       // Its open file description locks (F_OFD_SETLK, flock) go with it.
       if (this.inode) releaseFileLocks(this, this.inode);
       this.release();

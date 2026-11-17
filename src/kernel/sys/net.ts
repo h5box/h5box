@@ -58,7 +58,11 @@ export function installNetSyscalls(k: Kernel): void {
   };
 
   h[K.listen] = (task, fd: number, backlog: number) => {
-    sock(task, fd).listen(backlog);
+    const s = sock(task, fd);
+    const was = s.state;
+    s.listen(backlog);
+    const port = s.local?.port ?? 0;
+    if (k.audit && was !== 'listening' && s.domain !== A.AF_UNIX && !k.net.internalPorts.has(port)) k.audit.listen(task, port);
     return 0;
   };
 

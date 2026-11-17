@@ -3,6 +3,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
 import { boot, type H5Box, type PortalShare, type Terminal } from '../src/index.ts';
+import { setupActivity } from './activity.ts';
 import { setupFiles } from './files.ts';
 
 const statusEl = document.getElementById('status') as HTMLElement;
@@ -214,12 +215,12 @@ async function main(): Promise<void> {
     // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
     // saved, separately for each image.
     const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame });
+    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
     persistent = false;
-    box = await boot({ rootfs, network, jsExecutables, frame });
+    box = await boot({ rootfs, network, jsExecutables, frame, audit: true });
   }
   // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
   // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.
@@ -230,6 +231,8 @@ async function main(): Promise<void> {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
   setupPortals(box, relay, !!frame);
+  // What the box does (docs/audit.md): kept in this tab only, the newest events shown.
+  setupActivity(box);
   try {
     await box.enablePortals({ serviceWorkerUrl: new URL('../portal.sw.js', import.meta.url) });
   } catch (err) {

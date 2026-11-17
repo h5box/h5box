@@ -15,12 +15,13 @@
 import * as A from '../../shared/abi.ts';
 import type { KValue } from '../../shared/codec.ts';
 import { E, KError } from '../../shared/errno.ts';
+import type { Audit } from '../audit.ts';
 import { File } from '../fs/file.ts';
 import { Pipe } from '../pipe.ts';
 import type { Task } from '../task.ts';
 import { WaitQueue, sleepOn } from '../wait.ts';
 import { BOX_ADDRESS, DNS_ADDRESS, DNS_PORT, addressIn, arrivalAddress, isAnyAddress, isLocalAddress } from './addr.ts';
-import type { NetBackend, NetRecord } from './backend.ts';
+import type { NetBackend, NetRecord, NetSink } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
@@ -51,6 +52,8 @@ export interface NetHost {
   /** Filesystem hooks for UNIX-domain socket paths. */
   bindUnixPath(task: Task, path: string, socket: Socket): void;
   lookupUnixPath(task: Task, path: string): Socket | null;
+  /** The audit record, when it is on: told who makes each connection out of the box. */
+  readonly audit?: Audit | null;
 }
 
 /** The box's network: listeners and port allocation. */
@@ -70,7 +73,7 @@ export class NetStack {
   readonly scm = new Scm();
   /** TCP ports the kernel's own helpers listen on (fetch.ts): not announced to the embedder. */
   readonly internalPorts = new Map<number, (() => void) | null>();
-  private readonly recordListeners = new Set<(record: NetRecord) => void>();
+  private readonly recordListeners = new Set<(record: NetRecord, sink?: NetSink) => void>();
 
   /** `dns`: the upstream resolver the DNS server sends other record types to (dns.ts). */
   constructor(host: NetHost, backend: NetBackend | null = null, dns: string | null = null) {
@@ -84,16 +87,16 @@ export class NetStack {
    * docs/fetch-network.md), here in the kernel: the embedder's onRequest is one
    * such listener. Returns the way to stop.
    */
-  onRecord(listener: (record: NetRecord) => void): () => void {
+  onRecord(listener: (record: NetRecord, sink?: NetSink) => void): () => void {
     this.recordListeners.add(listener);
     return () => void this.recordListeners.delete(listener);
   }
 
-  /** A backend's record (BackendKernel.record), to every listener. */
-  record(record: NetRecord): void {
+  /** A backend's record (BackendKernel.record), to every listener; `sink`: the connection it was on. */
+  record(record: NetRecord, sink?: NetSink): void {
     for (const listener of this.recordListeners) {
       try {
-        listener(record);
+        listener(record, sink);
       } catch {
         // A listener's failure is not the box's.
       }
@@ -449,6 +452,7 @@ export class Socket extends File implements ScmHolder {
     const out = new Outbound(this.rx, () => this.outboundChanged());
     this.out = out;
     this.state = 'connecting';
+    this.net.host.audit?.connecting(task, out);
     out.start(backend, host, port);
     this.connectPending = true;
     if (this.nonblock) throw new KError(E.INPROGRESS);

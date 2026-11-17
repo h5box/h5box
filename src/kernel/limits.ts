@@ -110,6 +110,8 @@ export class ResourceGroup {
   killed = false;
   /** While a shell's commands go into it (Process.childGroup): it stays even when empty. */
   open = false;
+  /** A helper the kernel started (SpawnOptions.helper): left out of the audit record. */
+  helper = false;
   readonly hits: Partial<Record<LimitKind, number>> = {};
   /** The box's hits when the group started: its report counts those since. */
   readonly boxHitsAtStart: Partial<Record<LimitKind, number>>;
@@ -244,9 +246,11 @@ export class Limits implements FsQuota {
   private nextCommand = -1;
 
   /** A group for a process the host starts with `limits` (its pid is the group's id), or with none, for a command. */
-  newGroup(id: number | null, limits: GroupLimits = {}): ResourceGroup {
+  newGroup(id: number | null, limits: GroupLimits = {}, helper = false): ResourceGroup {
     const g = new ResourceGroup(id !== null && !this.groups.has(id) ? id : this.nextCommand--, limits, this.hits);
+    g.helper = helper;
     this.groups.set(g.id, g);
+    if (id !== null) this.k.audit?.commandStart(g, id, 'process');
     return g;
   }
 
@@ -258,6 +262,7 @@ export class Limits implements FsQuota {
     this.endCommand(proc);
     const g = (proc.childGroup = this.newGroup(null, limits));
     g.open = true;
+    this.k.audit?.commandStart(g, proc.pid, 'shell');
     return g.id;
   }
 
@@ -289,7 +294,7 @@ export class Limits implements FsQuota {
   }
 
   private dropIfEmpty(g: ResourceGroup): void {
-    if (g.procs.size === 0 && g.starting === 0 && !g.open) this.groups.delete(g.id);
+    if (g.procs.size === 0 && g.starting === 0 && !g.open && this.groups.delete(g.id)) this.k.audit?.commandEnd(g);
   }
 
   // --- what may start -----------------------------------------------------------------
@@ -439,6 +444,7 @@ export class Limits implements FsQuota {
     if (!inode || !inode.isRegular || data.byteLength === 0) return data;
     const at = file.flags & A.O_APPEND ? inode.size : pos < 0 ? file.pos : pos;
     const n = this.fileSize(task, at, data.byteLength);
+    if (file.audit) file.audit.bytes += n;
     return n === data.byteLength ? data : data.subarray(0, n);
   }
 
@@ -462,10 +468,12 @@ export class Limits implements FsQuota {
     const limit = this.limitOf(kind, group);
     const key = `${group?.id ?? 'box'}:${kind}`;
     const now = performance.now();
-    if (this.onEvent && now - (this.lastEvent.get(key) ?? -Infinity) >= EVENT_INTERVAL_MS) {
+    if ((this.onEvent || this.k.audit) && now - (this.lastEvent.get(key) ?? -Infinity) >= EVENT_INTERVAL_MS) {
       this.lastEvent.set(key, now);
       const owner = group ?? proc?.group ?? null;
-      this.onEvent({ kind, scope: group ? 'command' : 'box', limit, count, group: owner?.id ?? null, pid: proc?.pid ?? null });
+      const event: LimitEvent = { kind, scope: group ? 'command' : 'box', limit, count, group: owner?.id ?? null, pid: proc?.pid ?? null };
+      this.onEvent?.(event);
+      this.k.audit?.limit(event);
     }
     if (this.lastEvent.size > 64) this.trimEvents();
     return new KError(errno, `${kind} limit`);

@@ -39,4 +39,4 @@ export {
 export { serveToolkit, ToolkitServer, type AllowOptions, type ServeOptions, type ServeState } from './remote/serve.ts';
 export { RemoteFiles, RemoteJobs, RemoteShell, RemoteToolkit, ToolkitHub, type HubOptions, type RemoteState } from './remote/client.ts';
 export { memoryTransports, webSocketTransport, type Transport, type TransportHandlers, type WebSocketLike } from './remote/transport.ts';
-export { CLOSE, DEFAULT_LIMITS, PROTOCOL, RemoteError, TOOL_GROUPS, VERSIONS, isRemoteError, type BoxInfo, type Limits, type ToolGroup } from './remote/protocol.ts';
+export { AUDIT_WAIT_MAX_MS, CLOSE, DEFAULT_LIMITS, DEFAULT_TOOL_GROUPS, PROTOCOL, RemoteError, TOOL_GROUPS, VERSIONS, isRemoteError, type BoxInfo, type Limits, type ToolGroup } from './remote/protocol.ts';

@@ -158,19 +158,23 @@ describe("the box's limits", () => {
   });
 
   it('tasks: a fork bomb stays under the limit, the kernel keeps answering, terminate() clears it', { skip: !BUSYBOX && 'needs BusyBox' }, async () => {
-    const { box } = await bootBox({ tasks: 64 });
+    const { box, events } = await bootBox({ tasks: 64 });
     try {
       // `:` is a special builtin in ash (POSIX), which a function cannot replace; bash lets it.
       const bomb = BASH ? box.run('/bin/bash', ['-c', ':(){ :|:& };:']) : box.run('/bin/sh', ['-c', 'b(){ b|b& };b']);
       const pid = await bomb.started;
       let most = 0;
       let slowest = 0;
-      const until = Date.now() + 3000;
-      while (Date.now() < until) {
+      // Watch until the bomb has met the limit and grown to most of it, then a while
+      // longer at the top: no fixed wall time, which a busy machine stretches.
+      let atTop = 0;
+      const deadline = Date.now() + 60_000;
+      while (atTop < 20 && Date.now() < deadline) {
         const t0 = performance.now();
         const u = await box.usage();
         slowest = Math.max(slowest, performance.now() - t0);
         most = Math.max(most, u.box.tasks);
+        if (most >= 32 && events.some((e) => e.kind === 'tasks' && e.scope === 'box')) atTop++;
         await new Promise((r) => setTimeout(r, 50));
       }
       const t0 = performance.now();

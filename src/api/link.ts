@@ -1,6 +1,7 @@
 // Transport between the public API and a kernel service.
 
 import type { BoxLimits } from '../kernel/limits.ts';
+import type { AuditOptions } from '../kernel/audit.ts';
 import { KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
 
@@ -117,6 +118,8 @@ export interface BootMessage {
   // --- kernel gaps (end) ---
   /** What the box may use (BootOptions.limits). */
   limits?: BoxLimits;
+  /** Keep an audit record (BootOptions.audit). */
+  audit?: boolean | AuditOptions;
   // --- webcodecs (begin) ---
   /** false: no /dev/webcodecs (BootOptions.webcodecs). */
   webcodecs?: boolean;

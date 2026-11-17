@@ -63,6 +63,37 @@
       #status[data-state='error'] {
         color: var(--error);
       }
+      #activity-toggle[aria-pressed='true'] {
+        border-color: var(--accent);
+      }
+      #activity {
+        list-style: none;
+        margin: 0 0 8px;
+        padding: 0;
+        max-height: 260px;
+        overflow: auto;
+        font: 11px/1.45 var(--mono);
+        color: var(--muted);
+      }
+      #activity li {
+        overflow-wrap: anywhere;
+      }
+      #activity [data-type='exec'] {
+        color: var(--text);
+      }
+      #activity [data-type^='file'] {
+        color: #d2a8ff;
+      }
+      #activity [data-type='net'],
+      #activity [data-type='listen'] {
+        color: #58a6ff;
+      }
+      #activity [data-type='limit'] {
+        color: var(--error);
+      }
+      #activity [data-type^='tool'] {
+        color: var(--warn);
+      }
       main {
         flex: 1;
         min-height: 0;
@@ -203,10 +234,16 @@
       <h1>h5box</h1>
       <span class="tagline">A Linux-compatible kernel in your browser tab</span>
       <span id="status" data-state="booting">booting…</span>
+      <button type="button" id="activity-toggle" aria-pressed="false" hidden>activity</button>
     </header>
     <main>
       <div id="terminal"></div>
       <aside>
+        <section id="activity-section" hidden>
+          <h2>Activity</h2>
+          <ol id="activity"></ol>
+          <div class="buttons"><button type="button" id="activity-export">export JSON Lines</button></div>
+        </section>
         <section>
           <h2>Processes</h2>
           <table>

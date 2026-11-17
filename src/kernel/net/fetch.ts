@@ -302,9 +302,9 @@ export class FetchBackend implements NetBackend {
     return !this.opts.allow || anyHostMatches(this.opts.allow, host);
   }
 
-  /** What became of a request or connection, to the kernel's listeners (NetStack.onRecord). */
-  record(r: NetRecord): void {
-    this.kernel?.record(r);
+  /** What became of a request or connection on the program's connection `sink`, to the kernel's listeners (NetStack.onRecord). */
+  record(r: NetRecord, sink?: NetSink): void {
+    this.kernel?.record(r, sink);
   }
 
   /** How requests for `host` are made, short of the proxy. */
@@ -320,7 +320,7 @@ export class FetchBackend implements NetBackend {
       conn = new HttpBridge(this, sink, window, origin);
     } else {
       if (!this.allowed(host)) {
-        this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' });
+        this.record({ kind: 'connect', time: Date.now(), host, port, route: 'refused' }, sink);
         throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
       }
       conn = new Sniffer(this, sink, window, host, port);
@@ -383,8 +383,8 @@ export class FetchBackend implements NetBackend {
 
   // --- TLS ---------------------------------------------------------------------------------
 
-  /** A connection to the terminator for `name` (the certificate's) in front of `origin`. */
-  async terminate(name: string, origin: Origin): Promise<HostConnection> {
+  /** A connection to the terminator for `name` (the certificate's) in front of `origin`, carrying the program's connection `sink`. */
+  async terminate(name: string, origin: Origin, sink: NetSink): Promise<HostConnection> {
     const key = `${name} ${origin.host} ${origin.port}`;
     for (let attempt = 0; ; attempt++) {
       let t = this.terminators.get(key);
@@ -394,7 +394,7 @@ export class FetchBackend implements NetBackend {
       }
       t.used = Date.now();
       const port = await t.ready;
-      const conn = this.kernel?.connectInside(port);
+      const conn = this.kernel?.connectInside(port, sink);
       if (conn) return conn;
       // It went away (a program in the box killed it): start another.
       t.stop();
@@ -559,7 +559,7 @@ class Sniffer implements NetConnection {
     this.deciding = true;
     // The certificate is for the name the client asked for; without one, for the address it connected to.
     const name = hello.servername ?? (this.host === HOST_LOOPBACK ? HOST_ADDRESS : this.host);
-    this.net.terminate(name, this.origin('https')).then(
+    this.net.terminate(name, this.origin('https'), this.sink).then(
       (c) => {
         if (this.closed) return c.close();
         this.become(new Splice(this.sink, this.window, c));
@@ -873,7 +873,7 @@ class HttpBridge implements NetConnection {
     } finally {
       rec.ms = Date.now() - rec.time;
       if (this.closed && rec.status !== undefined && rec.route !== 'failed' && rec.route !== 'refused') rec.cut ||= !this.done;
-      this.net.record(rec);
+      this.net.record(rec, this.sink);
     }
   }
 
@@ -1020,7 +1020,7 @@ class HttpBridge implements NetConnection {
       ws.onclose = () => resolve(false);
     });
     const host = this.origin.host;
-    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? this.net.route(host) : 'failed' });
+    this.net.record({ kind: 'websocket', time: Date.now(), host, port: this.origin.port, url, status: opened ? 101 : FAILURE_STATUS, route: opened ? this.net.route(host) : 'failed' }, this.sink);
     if (this.closed) return void ws.close(1000);
     if (!opened) return this.fail(FAILURE_STATUS, `the browser could not open a WebSocket to ${url}`);
     this.ws = ws;

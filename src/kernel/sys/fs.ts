@@ -7,7 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K, packStat, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import { takeStorageWork } from '../fs/extfs.ts';
 import { flock, recordLocks } from '../fs/locks.ts';
-import type { File } from '../fs/file.ts';
+import type { File, Path } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
 import { Pipe, PipeEnd } from '../pipe.ts';
@@ -53,6 +53,12 @@ export function installFsSyscalls(k: Kernel): void {
       !(flags & A.AT_SYMLINK_NOFOLLOW),
       task,
     );
+  };
+
+  /** The path an *at()-style call refers to, for the audit record (null: none known). */
+  const pathAt = (task: Task, dirfd: number, path: string, flags: number): Path | null => {
+    if (path === '' && flags & A.AT_EMPTY_PATH) return dirfd === A.AT_FDCWD ? task.proc.fs.cwd : task.proc.fds.get(dirfd).path;
+    return vfs.walk(task.proc.fs, k.baseFor(task, dirfd, path), path, !(flags & A.AT_SYMLINK_NOFOLLOW), task).path;
   };
 
   h[K.openat] = async (task, dirfd: number, path: string, flags: number, mode: number) => {
@@ -165,26 +171,31 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.fchmod] = (task, fd: number, mode: number) => {
-    const inode = task.proc.fds.get(fd).inode;
-    if (!inode) throw new KError(E.INVAL);
-    vfs.chmod(inode, task.proc.cred, mode);
+    const file = task.proc.fds.get(fd);
+    if (!file.inode) throw new KError(E.INVAL);
+    vfs.chmod(file.inode, task.proc.cred, mode);
+    k.audit?.changedAt(task, 'chmod', file.path, { mode });
     return 0;
   };
 
   h[K.fchmodat] = (task, dirfd: number, path: string, mode: number, flags: number) => {
-    vfs.chmod(inodeAt(task, dirfd, path, flags & ~A.AT_SYMLINK_NOFOLLOW), task.proc.cred, mode);
+    flags &= ~A.AT_SYMLINK_NOFOLLOW;
+    vfs.chmod(inodeAt(task, dirfd, path, flags), task.proc.cred, mode);
+    if (k.audit) k.audit.changedAt(task, 'chmod', pathAt(task, dirfd, path, flags), { mode });
     return 0;
   };
 
   h[K.fchown] = (task, fd: number, uid: number, gid: number) => {
-    const inode = task.proc.fds.get(fd).inode;
-    if (!inode) return 0;
-    vfs.chown(inode, task.proc.cred, uid, gid);
+    const file = task.proc.fds.get(fd);
+    if (!file.inode) return 0;
+    vfs.chown(file.inode, task.proc.cred, uid, gid);
+    k.audit?.changedAt(task, 'chown', file.path);
     return 0;
   };
 
   h[K.fchownat] = (task, dirfd: number, path: string, uid: number, gid: number, flags: number) => {
     vfs.chown(inodeAt(task, dirfd, path, flags), task.proc.cred, uid, gid);
+    if (k.audit) k.audit.changedAt(task, 'chown', pathAt(task, dirfd, path, flags));
     return 0;
   };
 

@@ -27,6 +27,7 @@ import {
 } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
+import type { Audit } from '../audit.ts';
 import { fsnotify } from '../inotify.ts';
 import type { Cred, FsContext, Task } from '../task.ts';
 import { DirFile, File, pathToString, type Path } from './file.ts';
@@ -106,6 +107,8 @@ export class Vfs {
   /** The mount table in mount order, as /proc/mounts lists it. */
   private readonly table: Mount[] = [];
   private nextMountId = 1;
+  /** The audit record, when it is on (audit.ts): told of every change made here. */
+  audit: Audit | null = null;
 
   constructor(rootSb: SuperBlock, source = '/dev/root') {
     this.rootSb = rootSb;
@@ -472,14 +475,19 @@ export class Vfs {
     }
     if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path)) throw new KError(E.ROFS);
 
+    let truncated = false;
     if (inode.isRegular) {
-      if (flags & O_TRUNC && acc !== O_RDONLY && !created) inode.truncate(0);
+      if (flags & O_TRUNC && acc !== O_RDONLY && !created) {
+        truncated = inode.size > 0;
+        inode.truncate(0);
+      }
       const pending = inode.load();
       if (pending) await pending;
     }
     const file = await inode.open(flags, task);
     this.attach(file, path);
     fsnotify(inode, IN_OPEN);
+    if (this.audit && inode.isRegular && (created || acc !== O_RDONLY)) this.audit.opened(file, path, task, created, truncated);
     return file;
   }
 
@@ -498,9 +506,11 @@ export class Vfs {
   }
 
   resolveInode(ctx: FsContext, base: Path, path: string, follow: boolean, task: Task | null): Inode {
-    const r = this.walk(ctx, base, path, follow, task);
-    if (r.file && r.file.inode) return r.file.inode;
-    return r.path[r.path.length - 1].inode;
+    return Vfs.inodeOf(this.walk(ctx, base, path, follow, task));
+  }
+
+  private static inodeOf(r: Lookup): Inode {
+    return r.file && r.file.inode ? r.file.inode : r.path[r.path.length - 1].inode;
   }
 
   mkdir(ctx: FsContext, cred: Cred, base: Path, path: string, mode: number, task: Task | null): Inode {
@@ -508,7 +518,9 @@ export class Vfs {
     if (Vfs.specialName(name)) throw new KError(E.EXIST);
     if (this.child(dir, name, task)) throw new KError(E.EXIST);
     const d = this.checkWritableDir(dir, cred);
-    return d.mkdir(name, mode & ~ctx.umask & 0o7777, cred);
+    const inode = d.mkdir(name, mode & ~ctx.umask & 0o7777, cred);
+    this.audit?.changed(task, 'mkdir', dir, name);
+    return inode;
   }
 
   mknod(
@@ -525,7 +537,9 @@ export class Vfs {
     if (mustBeDir) throw new KError(E.NOENT);
     const d = this.checkWritableDir(dir, cred);
     const type = mode & S_IFMT || S_IFREG;
-    return d.mknod(name, type | (mode & ~ctx.umask & 0o7777), rdev, cred);
+    const inode = d.mknod(name, type | (mode & ~ctx.umask & 0o7777), rdev, cred);
+    this.audit?.changed(task, type === S_IFREG ? 'create' : 'mknod', dir, name);
+    return inode;
   }
 
   symlink(ctx: FsContext, cred: Cred, target: string, base: Path, path: string, task: Task | null): Inode {
@@ -534,7 +548,9 @@ export class Vfs {
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);
     const d = this.checkWritableDir(dir, cred);
-    return d.symlink(name, target, cred);
+    const inode = d.symlink(name, target, cred);
+    this.audit?.changed(task, 'symlink', dir, name, { target });
+    return inode;
   }
 
   link(
@@ -547,13 +563,15 @@ export class Vfs {
     follow: boolean,
     task: Task | null,
   ): void {
-    const src = this.resolveInode(ctx, oldBase, oldPath, follow, task);
+    const from = this.walk(ctx, oldBase, oldPath, follow, task);
+    const src = Vfs.inodeOf(from);
     if (src.isDir) throw new KError(E.PERM);
     const { dir, name, mustBeDir } = this.walkParent(ctx, newBase, newPath, task);
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);
     const d = this.checkWritableDir(dir, cred);
     d.link(name, src);
+    this.audit?.changed(task, 'link', dir, name, { target: pathToString(from.path) });
   }
 
   unlink(ctx: FsContext, cred: Cred, base: Path, path: string, task: Task | null): void {
@@ -567,6 +585,7 @@ export class Vfs {
     if (mustBeDir) throw new KError(E.NOTDIR);
     this.checkWritableDir(dir, cred);
     d.unlink(name);
+    this.audit?.changed(task, 'unlink', dir, name);
   }
 
   rmdir(ctx: FsContext, cred: Cred, base: Path, path: string, task: Task | null): void {
@@ -581,6 +600,7 @@ export class Vfs {
     if (!raw.isDir) throw new KError(E.NOTDIR);
     this.checkWritableDir(dir, cred);
     d.rmdir(name);
+    this.audit?.changed(task, 'rmdir', dir, name);
   }
 
   rename(
@@ -610,6 +630,7 @@ export class Vfs {
     // Moving a directory into one of its own descendants is not allowed.
     if (src.isDir && to.dir.some((n) => n.inode === src)) throw new KError(E.INVAL);
     fromDir.rename(from.name, toDir, to.name, flags);
+    this.audit?.changed(task, 'rename', from.dir, from.name, { to: to.dir, toName: to.name });
   }
 
   readlink(ctx: FsContext, base: Path, path: string, task: Task | null): string {

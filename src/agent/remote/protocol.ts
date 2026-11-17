@@ -68,10 +68,15 @@ export function checkLimits(l: unknown): Limits {
 
 /**
  * What the server may do with a box, in groups of operations; the page
- * chooses (ServeOptions.allow.tools) and says in BoxInfo.tools.
+ * chooses (ServeOptions.allow.tools) and says in BoxInfo.tools. `audit`
+ * (reading the box's audit record) only if the page names it: not by default.
  */
-export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search' | 'snapshot';
-export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot'];
+export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search' | 'snapshot' | 'audit';
+export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot', 'audit'];
+/** The groups a page allows unless it says (all but `audit`). */
+export const DEFAULT_TOOL_GROUPS: readonly ToolGroup[] = TOOL_GROUPS.filter((g) => g !== 'audit');
+/** Longest an audit.read waits for new events. */
+export const AUDIT_WAIT_MAX_MS = 30000;
 
 /** A box served on a connection. */
 export interface BoxInfo {
@@ -81,6 +86,8 @@ export interface BoxInfo {
   instance: string;
   /** The groups of operations allowed. */
   tools: ToolGroup[];
+  /** The box keeps an audit record: audit.note is recorded (reading it needs the `audit` group). Absent: no. */
+  audit?: boolean;
 }
 
 /** An error as it crosses the connection. */
@@ -117,7 +124,7 @@ export class RemoteError extends Error {
   /**
    * disconnected: the connection dropped (a call under way may or may not have run);
    * box_lost: the box is gone for good (the page was reloaded or closed it);
-   * timeout, cancelled, busy, too_large, unknown_box, unknown_op, invalid, protocol,
+   * timeout, cancelled, busy, rate_limited, not_allowed, too_large, unknown_box, unknown_op, invalid, protocol,
    * unauthorized, version, closed, internal.
    */
   readonly code: string;

@@ -64,6 +64,7 @@ import { markBaseSystem } from './fs/imagefs.ts';
 import { IpcNamespace } from './ipc.ts';
 import { KernelLog, logToKernel } from './klog.ts';
 import { KernelStats } from './kstats.ts';
+import { Audit, type AuditOptions } from './audit.ts';
 import { installAdminSyscalls } from './sys/admin.ts';
 import { installIpcSyscalls } from './sys/ipc.ts';
 import { installMountSyscalls } from './sys/mount.ts';
@@ -140,6 +141,8 @@ export interface KernelOptions {
   /** What the box may use: memory, processes and threads, file data (limits.ts). */
   limits?: BoxLimits;
   // --- limits (end) ---
+  /** Keep an audit record of what happens in the box (audit.ts, docs/audit.md); read with `audit.read()`. Default: off. */
+  audit?: boolean | AuditOptions;
 }
 
 export interface SpawnOptions {
@@ -167,6 +170,8 @@ export interface SpawnOptions {
    */
   rlimits?: Record<number, Rlimit>;
   // --- limits (end) ---
+  /** A helper of the kernel's (net/backend-kernel.ts): it and its children are left out of the audit record. */
+  helper?: boolean;
 }
 
 const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
@@ -284,6 +289,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- kernel gaps (end) ---
   /** Kernel-call statistics, when KernelOptions.stats is on. */
   readonly stats: KernelStats | null = null;
+  /** The audit record, when KernelOptions.audit is on. */
+  readonly audit: Audit | null = null;
   // --- limits (begin) ---
   readonly limits: Limits;
   /** CPU time (acct.ts). */
@@ -349,6 +356,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installWebCodecs(this);
     // --- webcodecs (end) ---
     if (opts.stats) this.timeCalls((this.stats = new KernelStats()));
+    if (opts.audit) this.vfs.audit = this.audit = new Audit(this, opts.audit === true ? {} : opts.audit);
     // What every boot makes the same: snapshots are written as their difference from it.
     markBaseSystem(this);
   }
@@ -527,28 +535,30 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   chmodPath(path: string, mode: number): void {
     const inode = this.vfs.resolveInode(this.hostCtx, this.vfs.root, path, true, null);
     this.vfs.chmod(inode, this.hostCred, mode);
+    if (this.audit) this.audit.changedAt(null, 'chmod', this.vfs.walk(this.hostCtx, this.vfs.root, path, true, null).path, { mode });
   }
 
   /** Creates or replaces a regular file. */
   writeFile(path: string, data: Uint8Array | string, mode = 0o644): void {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-    const file = this.createFileNode(path, mode);
+    const file = this.createFileNode(path, mode, bytes.byteLength);
     file.setContents(bytes.slice());
   }
 
   /** Creates a regular file whose contents are produced on first use. */
   writeLazyFile(path: string, size: number, loader: LazyContent, mode = 0o644): void {
-    const file = this.createFileNode(path, mode);
+    const file = this.createFileNode(path, mode, size);
     file.setLazy(size, loader);
   }
 
-  private createFileNode(path: string, mode: number): MemFile {
+  private createFileNode(path: string, mode: number, size: number): MemFile {
     const slash = path.lastIndexOf('/');
     if (slash > 0) this.mkdirp(path.slice(0, slash));
     const { dir, name } = this.vfs.walkParent(this.hostCtx, this.vfs.root, path, null);
     const parent = dir[dir.length - 1].inode;
     let inode = parent.lookup(name, null);
     if (inode && !(inode instanceof MemFile)) throw new KError(inode.isDir ? E.ISDIR : E.EXIST);
+    this.audit?.wroteFile(dir, name, size, !inode);
     if (!inode) inode = parent.create(name, mode, this.hostCred);
     else inode.mode = (inode.mode & A.S_IFMT) | (mode & 0o7777);
     return inode as MemFile;
@@ -888,6 +898,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.env = env;
     const name = argv[0] ?? image.path;
     proc.comm = name.slice(name.lastIndexOf('/') + 1).slice(0, 15);
+    this.audit?.exec(proc);
   }
 
   private startMessage(task: Task, type: StartMessage['type'], channel: Channel | null): StartMessage {
@@ -970,7 +981,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.procs.set(proc.pid, proc);
     proc.parent = this.init;
     this.init.children.add(proc);
-    this.limits.join(proc, this.limits.newGroup(proc.pid, opts.limits));
+    this.limits.join(proc, this.limits.newGroup(proc.pid, opts.limits, opts.helper));
     for (const [resource, limit] of Object.entries(opts.rlimits ?? {})) this.limits.set(proc, Number(resource), limit);
     const task = new Task(proc.pid, proc);
     this.addTask(task);

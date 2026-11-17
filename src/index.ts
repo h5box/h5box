@@ -13,6 +13,7 @@ import type { InjectRules } from './kernel/net/fetch-rules.ts';
 import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
+import type { AuditOptions } from './kernel/audit.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -32,6 +33,8 @@ export type {
 } from './api/h5box.ts';
 export type { ExecOptions, ExecResult } from './api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
+export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
+export type { BoxAudit } from './api/audit.ts';
 export { H5BoxError } from './api/link.ts';
 // --- portals: streams and WebSockets (begin) ---
 export { BoxWebSocket } from './api/h5box.ts';
@@ -196,6 +199,13 @@ export interface BootOptions {
    * (docs/limits.md). Default: only the process and task limits.
    */
   limits?: BoxLimits;
+  /**
+   * Keep an audit record of what happens in the box: programs started and
+   * ended, files changed, connections out, limits met (box.audit,
+   * docs/audit.md). Visibility for the embedder, not a security boundary.
+   * Default: off.
+   */
+  audit?: boolean | AuditOptions;
   // --- webcodecs (begin) ---
   /**
    * The browser's media codecs (WebCodecs, often hardware-accelerated) as
@@ -232,8 +242,8 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, memory, limits, webcodecs } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, limits, webcodecs, connect }));
+    const { hostname, trace, jsExecutables, memory, limits, audit, webcodecs } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, limits, audit, webcodecs, connect }));
   } else {
     const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
@@ -255,7 +265,7 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
     const own: BootOptions = { ...options, storageKey: undefined, persist: undefined, ...overrides };
     return start({ ...own, rootfs: undefined, snapshot: undefined }, [...sources, snapshot]);
   };
-  const box = new H5Box(link, portals, cloneOf);
+  const box = new H5Box(link, portals, cloneOf, !!options.audit);
   try {
     for (const image of images) await box.mountImage(image);
     // Saved user files are restored on top of the system image.
@@ -282,6 +292,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     memory: options.memory,
     // --- kernel gaps (end) ---
     limits: options.limits,
+    audit: options.audit,
     webcodecs: options.webcodecs,
   };
 }

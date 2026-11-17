@@ -9,6 +9,7 @@ import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotIn
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
+import { BoxAudit } from './audit.ts';
 import { exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { gitOverlay } from './git-overlay.ts';
@@ -412,6 +413,8 @@ export class H5Box {
   // --- relay (end) ---
   /** Identifies this box to the portal service worker. */
   readonly id: string = Math.random().toString(36).slice(2, 10);
+  /** What happened in the box, when it was booted with `audit` (docs/audit.md). */
+  readonly audit: BoxAudit;
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
@@ -428,13 +431,15 @@ export class H5Box {
 
   /**
    * `portals` serves portals where they are not on this page's origin (a box
-   * in a frame); `starter` starts the boxes clone() makes.
+   * in a frame); `starter` starts the boxes clone() makes; `audit`: the box
+   * keeps an audit record (BootOptions.audit).
    */
-  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter) {
+  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter, audit = false) {
     this.link = link;
     this.starter = starter ?? null;
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
+    this.audit = new BoxAudit(link, audit);
     link.onEvent((event) => this.onEvent(event));
   }
 
@@ -473,6 +478,9 @@ export class H5Box {
         break;
       case 'limit':
         for (const l of this.limitListeners) l(event.event);
+        break;
+      case 'audit':
+        this.audit.deliver(event.events);
         break;
       case 'outside-change': {
         // The index changed outside (a branch switched on the host): read it again, once things settle.
