@@ -5,8 +5,9 @@
 // to OPFS, taken out with getFile() and downloaded, mounted again as a File,
 // and checked against the host each time, while the browser's memory is
 // sampled; ffmpeg (where the image has it) transcodes a video of that size
-// from a File into OPFS, and the page plays what it wrote; the mounts
-// through a box in a frame.
+// from a File into OPFS, with its own encoders and with the browser's
+// (WebCodecs), and the page plays what it wrote; the mounts through a box in
+// a frame.
 //
 // OPFS runs in a persistent browser context of its own: Playwright's WebKit
 // has none in its temporary contexts, and Chromium keeps a temporary one in
@@ -365,7 +366,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
     });
 
     if (await p.evaluate(() => window.h5box.exists('/usr/bin/ffmpeg'))) {
-      await step('bigfile: ffmpeg transcodes a big video from a File into OPFS, and the page plays the result', async () => {
+      await step("bigfile: ffmpeg transcodes a big video from a File into OPFS (its own encoders, then the browser's), and the page plays the result", async () => {
         // Raw 720p frames and PCM, as much as the big file was, a quarter of what the quota has left at the most:
         // WebKit's has no room by now (it charges files more than their size: browser-quirks.mjs).
         const { quota, usage } = await p.evaluate(() => navigator.storage.estimate());
@@ -383,36 +384,49 @@ export default async function ({ page, step, assert, capture, has, url, root, re
           return file.size;
         });
         assert.equal(size, Number(made.out));
-        const t0 = Date.now();
-        const [r, grew] = await sampled(() =>
-          sh(p, `a=$(${ff} -ss ${frame / 25} -i /mnt/media/in.mkv -an -frames:v 1 -f md5 -)
+        const seek = `a=$(${ff} -ss ${frame / 25} -i /mnt/media/in.mkv -an -frames:v 1 -f md5 -)
 [ -n "$a" ] && [ "$a" = "$(${ff} -f lavfi -i ${src} -vf trim=start_frame=${frame}:end_frame=${frame + 1} -pix_fmt yuv420p -f md5 -)" ] && echo frame ${frame} by seeking
-${ff} -i /mnt/media/in.mkv -vf scale=640:360 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 500k -c:a libopus -b:a 48k /mnt/work/out.webm
+`;
+        /**
+         * The File to a 360p WebM in OPFS with the given encoders, which the page then plays: its size, the time and
+         * the memory. Null where ffmpeg has not got the browser's encoders (it says so when it opens them).
+         */
+        const transcode = async (encoders, before = '') => {
+          const t0 = Date.now();
+          const [r, grew] = await sampled(() =>
+            sh(p, `${before}${ff} -i /mnt/media/in.mkv -vf scale=640:360 ${encoders} /mnt/work/out.webm || exit
 ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 /mnt/work/out.webm | tr '\\n' ' '
 ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 /mnt/work/out.webm
 stat -c %s /mnt/work/out.webm`),
-        );
-        const took = Date.now() - t0;
-        assert.equal(r.code, 0, r.err);
-        const out = r.out.split('\n');
-        assert.deepEqual(out.slice(0, 2), [`frame ${frame} by seeking`, `vp9,640,360 opus ${seconds * 25}`], r.err);
-        // Out of OPFS as a File, to a <video> element where the browser plays VP9 and Opus.
-        const played = await p.evaluate(async () => {
-          const video = document.createElement('video');
-          if (!video.canPlayType('video/webm; codecs="vp9, opus"')) return null;
-          video.muted = true;
-          video.src = URL.createObjectURL(await window.h5box.getFile('/mnt/work/out.webm'));
-          await new Promise((resolve, reject) => {
-            video.onloadedmetadata = resolve;
-            video.onerror = () => reject(new Error(`the browser cannot play it: ${video.error?.message}`));
+          );
+          const took = Date.now() - t0;
+          if (r.code !== 0 && /_webcodecs/.test(encoders) && /WebCodecs cannot encode|no WebCodecs in this box|Unknown encoder/.test(r.err)) return null;
+          assert.equal(r.code, 0, r.err);
+          const out = r.out.trim().split('\n');
+          assert.deepEqual(out.slice(0, -1), [...(before ? [`frame ${frame} by seeking`] : []), `vp9,640,360 opus ${seconds * 25}`], r.err);
+          // Out of OPFS as a File, to a <video> element where the browser plays VP9 and Opus.
+          const played = await p.evaluate(async () => {
+            const video = document.createElement('video');
+            if (!video.canPlayType('video/webm; codecs="vp9, opus"')) return null;
+            video.muted = true;
+            video.src = URL.createObjectURL(await window.h5box.getFile('/mnt/work/out.webm'));
+            await new Promise((resolve, reject) => {
+              video.onloadedmetadata = resolve;
+              video.onerror = () => reject(new Error(`the browser cannot play it: ${video.error?.message}`));
+            });
+            const seen = [video.videoWidth, video.videoHeight, Math.round(video.duration)];
+            URL.revokeObjectURL(video.src);
+            return seen;
           });
-          const seen = [video.videoWidth, video.videoHeight, Math.round(video.duration)];
-          URL.revokeObjectURL(video.src);
-          return seen;
-        });
-        if (played) assert.deepEqual(played, [640, 360, seconds]);
+          if (played) assert.deepEqual(played, [640, 360, seconds]);
+          return `${Math.round(Number(out.at(-1)) / 1024)} KiB in ${(took / 1000).toFixed(1)} s, ${played ? 'played by the page' : 'not played: the browser has no VP9 with Opus'}${grew}`;
+        };
+        const software = await transcode('-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 500k -c:a libopus -b:a 48k', seek);
+        // The same with the browser's own encoders (ffmpeg's *_webcodecs, through /dev/webcodecs).
+        const browsers = await transcode('-c:v vp9_webcodecs -b:v 500k -c:a opus_webcodecs -b:a 48k');
         assert.equal((await sh(p, 'umount /mnt/media; rm /mnt/work/in.mkv /mnt/work/out.webm')).code, 0);
-        console.log(`     ffmpeg: ${Math.round(size / MiB)} MiB of 720p (${seconds * 25} frames) to a 360p WebM of ${Math.round(Number(out[2]) / 1024)} KiB in ${(took / 1000).toFixed(1)} s, ${played ? 'played by the page' : 'not played: the browser has no VP9 with Opus'}${grew}`);
+        console.log(`     ffmpeg: ${Math.round(size / MiB)} MiB of 720p (${seconds * 25} frames) to a 360p WebM of ${software}`);
+        console.log(`     with the browser's VP9 and Opus encoders: ${browsers ?? 'not here (no WebCodecs, or without these encoders)'}`);
       });
     }
 
