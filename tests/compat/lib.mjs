@@ -193,10 +193,15 @@ export async function bootBox({ platform, ...opts } = {}) {
   const env = { PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/root' };
   const r = await run(kernel, { path: '/bin/sh', argv: ['sh', '-c', `tar -xf ${ROOT}/fx.tar -C ${ROOT} && rm ${ROOT}/fx.tar && cd ${FX} && sh ${ROOT}/dirtimes.sh`], env, timeoutMs: 120000 });
   if (r.code !== 0) throw new Error(`could not extract the fixture in the box: ${r.stderr}`);
-  /** Runs `cmd` with the box's bash. */
+  /**
+   * Runs `cmd` with the box's bash, standard input /dev/null as on this machine (stdio 'ignore') and in
+   * the agent's shell (src/agent/shell.ts), not an empty pipe: `rg PATTERN` searches a pipe on stdin
+   * instead of the current directory. On the command's own line, so bash's line numbers stay.
+   */
   const exec = async (cmd, { cwd, env, timeoutMs, shell = '/usr/bin/bash' }) => {
     const t0 = performance.now();
-    const res = await run(kernel, { path: shell, argv: [shell.slice(shell.lastIndexOf('/') + 1), '-c', cmd], env, cwd, timeoutMs });
+    const argv = [shell.slice(shell.lastIndexOf('/') + 1), '-c', `exec </dev/null; ${cmd}`];
+    const res = await run(kernel, { path: shell, argv, env, cwd, timeoutMs });
     const timedOut = res.signal === 9 && performance.now() - t0 >= timeoutMs - 50;
     return { code: timedOut ? null : res.code, signal: res.signal, timedOut, ms: performance.now() - t0, stdout: res.stdout, stderr: res.stderr };
   };

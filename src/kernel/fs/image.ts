@@ -22,8 +22,12 @@ export const IMAGE_MAGIC = Uint8Array.of(0x89, 0x68, 0x35, 0x69, 0x6d, 0x67, 0x0
 export const IMAGE_VERSION = 1;
 export const HEADER_SIZE = 48;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
-/** What the first request of an image asks for: the header and, usually, the whole index. */
-const HEAD_PROBE = 64 * 1024;
+/**
+ * What the first request of an image asks for: the header and the whole index, unless the index is
+ * longer (then one more request brings the rest). One chunk: the demo's index is over 60 KiB, and what
+ * follows it is the start of the first files (/bin: the shell), which a boot reads next anyway.
+ */
+export const HEAD_PROBE = DEFAULT_CHUNK_SIZE;
 /** Decompressed chunks kept in memory, by default. */
 const DEFAULT_MEMORY_BUDGET = 16 * 1024 * 1024;
 /** Where cache keys live, under the image's origin; nothing is ever fetched from there. */

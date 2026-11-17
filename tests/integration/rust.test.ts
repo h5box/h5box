@@ -1,13 +1,15 @@
 // ripgrep and fd built with the Rust toolchain (tools/toolchain/rust:
-// build-ripgrep.sh, build-fd.sh, then prepare-wasm), in a box booted from the
-// demo's root filesystem (BusyBox as the system). rg.wasm, fd.wasm and
-// BusyBox are optional third-party files in demo/apps; the suite skips itself
-// without them. The cases live in rust-cases.ts, which the browser test runs
-// too.
+// build-ripgrep.sh, build-fd.sh, then prepare-wasm), programs of the registry
+// (tools/userland.mjs), in a box booted from the demo's root filesystem image
+// (BusyBox as the system), which carries them like the GNU programs. rg.wasm,
+// fd.wasm and BusyBox are third-party files in demo/apps; the suite skips
+// itself without them. The cases live in rust-cases.ts, which the browser
+// test runs too.
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { run } from '../../src/node/index.ts';
+import { ON_DEMAND } from '../../tools/userland.mjs';
 import { bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { RUST_CASES, RUST_TREE } from './rust-cases.ts';
 
@@ -26,6 +28,17 @@ describe('ripgrep and fd (built with tools/toolchain/rust)', { skip: !ready }, (
 
   const sh = (script: string) =>
     run(t.kernel, { path: '/bin/busybox', argv: ['sh', '-c', RUST_TREE + script], env: ENV, cwd: '/root', timeoutMs: 120000 });
+
+  it('rg and fd are programs of the registry: PATH finds them in /usr/bin, agent.md lists them', async () => {
+    for (const app of ['rg', 'fd']) assert.ok(ON_DEMAND.some((p) => p.app === app), `${app} is not in tools/userland.mjs`);
+    const r = await run(t.kernel, {
+      path: '/bin/busybox',
+      argv: ['sh', '-c', 'command -v rg; command -v fd; grep -o "rg, fd" /etc/h5box/agent.md'],
+      env: ENV,
+      cwd: '/root',
+    });
+    assert.equal(r.stdout, '/usr/bin/rg\n/usr/bin/fd\nrg, fd\n', r.stderr);
+  });
 
   for (const c of RUST_CASES) {
     it(c.name, async () => {

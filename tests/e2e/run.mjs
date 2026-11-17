@@ -213,13 +213,13 @@ try {
   await step('booting downloads a small part of the root filesystem image, in ranges', async () => {
     const bytes = imageLog.reduce((n, e) => n + e.bytes, 0);
     console.log(`  rootfs.h5img at boot: ${imageLog.length} requests, ${bytes} of ${imageSize} bytes`);
-    assert.equal(imageLog[0].range, 'bytes=0-65535', 'header and index first');
+    assert.equal(imageLog[0].range, 'bytes=0-262143', 'header and index first (src/kernel/fs/image.ts: HEAD_PROBE)');
     assert.ok(imageLog.every((e) => e.status === 206 && e.range), JSON.stringify(imageLog));
     assert.ok(imageLog.length <= 3, JSON.stringify(imageLog));
     // What the shell needs lies at the start of the image: the first read, the
     // shell's binary (BusyBox or the toolbox) and at most one more chunk.
     const shell = await page.evaluate(() => window.h5box.stat('/bin/sh'));
-    assert.ok(bytes <= 65536 + shell.size + 262144, `${bytes} of ${imageSize} bytes`);
+    assert.ok(bytes <= 262144 + shell.size + 262144, `${bytes} of ${imageSize} bytes`);
   });
   // --- end root filesystem image ---
 
@@ -233,11 +233,12 @@ try {
   // --- the default system ---
   await step('the default system: BusyBox with every applet and a login shell, or the toolbox alone', async () => {
     if (await has('/bin/busybox')) {
-      // Every applet where `busybox --install -s` puts it, the toolbox at its own name.
+      // Every applet where `busybox --install -s` puts it (a link to BusyBox, or the GNU program of that
+      // name from demo/apps: tools/userland.mjs), the toolbox at its own name.
       const r = await capture('/bin/sh', [
         '-c',
         [
-          'for p in $(busybox --list-full); do [ -L "/$p" ] && [ -x "/$p" ] || echo "missing /$p"; done',
+          'for p in $(busybox --list-full); do [ -x "/$p" ] || echo "missing /$p"; done',
           'readlink /bin/sh; readlink /usr/sbin/httpd; readlink /usr/bin/busybox',
           '/bin/toolbox echo toolbox; cat /etc/shells',
         ].join('\n'),
@@ -758,7 +759,7 @@ try {
     const readSome = () => Promise.all(['/srv/www/app.js', '/opt/tests/fs'].map((f) => window.h5box.readFile(f)));
     await page.evaluate(readSome);
     if (browserName !== 'webkit') {
-      assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+      assert.deepEqual(imageLog.slice(before), [{ range: 'bytes=0-262143', status: 304, bytes: 0 }]);
       return;
     }
     // Playwright's WebKit contexts are ephemeral, and there the Cache API keeps
@@ -783,7 +784,7 @@ try {
       await p.reload();
       await ready();
       await p.evaluate(readSome);
-      assert.deepEqual(imageLog.slice(start), [{ range: 'bytes=0-65535', status: 304, bytes: 0 }]);
+      assert.deepEqual(imageLog.slice(start), [{ range: 'bytes=0-262143', status: 304, bytes: 0 }]);
     } finally {
       await persistent.close();
       fs.rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,29 @@
+On Linux musl's __init_libc sets __progname and __progname_full from
+argv[0] (program_invocation_short_name and program_invocation_name);
+wali-musl's start-up builds argv in __main_void and never did, so they
+stayed NULL: err() and warn() printed "(null): ...", and so did programs
+that ask gnulib's getprogname() (GNU grep's error messages).
+
+diff --git a/src/startup/__main_void.c b/src/startup/__main_void.c
+--- a/src/startup/__main_void.c
++++ b/src/startup/__main_void.c
+@@ -2,6 +2,7 @@
+ #include <stdio.h>
+ #include "init_env.h"
+ #include "atomic.h"
++#include "libc.h"
+
+ extern void __wasm_init_tp(void);
+
+@@ -56,5 +57,11 @@ int __main_void(void) {
+     __cl_copy_argv(argv[i], i);
+   }
+   argv[argc] = NULL;
++  /* h5box: what __init_libc does with the program name on Linux, for
++   * err(), warn() and program_invocation_name (getprogname() in gnulib). */
++  if (argc) {
++    __progname = __progname_full = argv[0];
++    for (char *p = argv[0]; *p; p++) if (*p == '/') __progname = p + 1;
++  }
+   return __main_argc_argv(argc, argv);
+ }

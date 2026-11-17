@@ -14,6 +14,7 @@ import { hasApp, rootfsImage } from './helpers.ts';
 
 const BUSYBOX = hasApp('busybox');
 const BASH = BUSYBOX && hasApp('bash');
+const COREUTILS = BUSYBOX && hasApp('coreutils');
 /** Tests whose commands need a POSIX shell (the toolbox shell is a small one). */
 const POSIX_SH = { skip: !BUSYBOX && 'needs BusyBox (a POSIX shell)' };
 
@@ -363,7 +364,8 @@ describe('agent tools and adapters', { skip: !BUSYBOX && 'needs bash or BusyBox 
     assert.deepEqual(await call('t2', 'bash', { command: 'ls nope' }), {
       type: 'tool_result',
       tool_use_id: 't2',
-      content: 'ls: nope: No such file or directory\nExit code 1.',
+      // GNU ls when demo/apps has coreutils (tools/userland.mjs), BusyBox's otherwise.
+      content: COREUTILS ? "ls: cannot access 'nope': No such file or directory\nExit code 2." : 'ls: nope: No such file or directory\nExit code 1.',
     });
     const view = await call('t3', 'str_replace_based_edit_tool', { command: 'view', path: 'src/util.py', view_range: [2, -1] });
     assert.equal(view?.content, '     2\t    return 42');
@@ -439,8 +441,12 @@ describe('agent tools and adapters', { skip: !BUSYBOX && 'needs bash or BusyBox 
   });
 
   it('reads the box\'s notes for the model', async () => {
-    assert.equal(await readAgentNotes(box), '');
-    assert.equal(await withAgentNotes(box, 'You are helpful.'), 'You are helpful.');
+    // The image's own (tools/mkrootfs.mjs writes them from tools/userland.mjs); none where there is no file.
+    const notes = await readAgentNotes(box);
+    assert.match(notes, /^# This machine: h5box\n/);
+    assert.equal(await withAgentNotes(box, 'You are helpful.'), `You are helpful.\n\n${notes}\n`);
+    assert.equal(await readAgentNotes(box, '/etc/h5box/none.md'), '');
+    assert.equal(await withAgentNotes(box, 'You are helpful.', '/etc/h5box/none.md'), 'You are helpful.');
     await box.writeFile(AGENT_NOTES, '# The sandbox\nNo network.\n');
     assert.equal(await withAgentNotes(box, 'You are helpful.\n'), 'You are helpful.\n\n# The sandbox\nNo network.\n');
   });

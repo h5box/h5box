@@ -5,21 +5,77 @@ code in a copy of the process, as after vfork (wali-musl's vfork is a fork
 as well). Like the clone child it runs no atfork handlers and never takes
 __abort_lock, which the parent holds across the fork.
 
+Both children, of posix_spawn() and of vfork(), come from a bare fork system
+call and kept the parent's thread id in their thread structure: abort() or
+raise() in one of them sent the signal to the parent (tkill(parent's tid)).
+They now reset it the way _Fork does, through __fork_child(), which _Fork
+uses too (tests/programs/musl/spawn.c).
+
+diff --git a/src/process/_Fork.c b/src/process/_Fork.c
+--- a/src/process/_Fork.c
++++ b/src/process/_Fork.c
+@@ -9,6 +9,20 @@
+ static void dummy(int x) { }
+ weak_alias(dummy, __aio_atfork);
+ 
++/* h5box: the child's thread structure is its own, as after any fork; also
++ * for the children of vfork() and posix_spawn(), forks under WALI. */
++hidden void __fork_child(void)
++{
++	pthread_t self = __pthread_self();
++	self->tid = __syscall_SYS_gettid();
++	self->robust_list.off = 0;
++	self->robust_list.pending = 0;
++	self->next = self->prev = self;
++	__thread_list_lock = 0;
++	libc.threads_minus_1 = 0;
++	if (libc.need_locks) libc.need_locks = -1;
++}
++
+ pid_t _Fork(void)
+ {
+ 	pid_t ret;
+@@ -20,16 +34,7 @@ pid_t _Fork(void)
+ #else
+ 	ret = __syscall_SYS_clone(SIGCHLD, 0);
+ #endif
+-	if (!ret) {
+-		pthread_t self = __pthread_self();
+-		self->tid = __syscall_SYS_gettid();
+-		self->robust_list.off = 0;
+-		self->robust_list.pending = 0;
+-		self->next = self->prev = self;
+-		__thread_list_lock = 0;
+-		libc.threads_minus_1 = 0;
+-		if (libc.need_locks) libc.need_locks = -1;
+-	}
++	if (!ret) __fork_child();
+ 	UNLOCK(__abort_lock);
+ 	if (!ret) __aio_atfork(1);
+ 	__restore_sigs(&set);
 diff --git a/src/process/posix_spawn.c b/src/process/posix_spawn.c
 --- a/src/process/posix_spawn.c
 +++ b/src/process/posix_spawn.c
-@@ -167,7 +167,6 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
+@@ -161,13 +161,14 @@ fail:
+ }
+ 
+ 
++hidden void __fork_child(void);
++
+ int posix_spawn(pid_t *restrict res, const char *restrict path,
+ 	const posix_spawn_file_actions_t *fa,
+ 	const posix_spawnattr_t *restrict attr,
  	char *const argv[restrict], char *const envp[restrict])
  {
  	pid_t pid;
 -	char stack[1024+PATH_MAX];
  	int ec=0, cs;
  	struct args args;
-
-@@ -190,8 +189,12 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
+ 
+@@ -190,8 +191,15 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
  		goto fail;
  	}
-
+ 
 -	pid = __clone(child, stack+sizeof stack,
 -		CLONE_VM|CLONE_VFORK|SIGCHLD, &args);
 +	/* h5box: WALI has no clone() that shares the address space, so the
@@ -27,7 +83,34 @@ diff --git a/src/process/posix_spawn.c b/src/process/posix_spawn.c
 +	 * fork here too): no atfork handlers, and __abort_lock stays held
 +	 * in the child, which never takes it. */
 +	pid = __syscall_SYS_fork();
-+	if (!pid) child(&args);
++	if (!pid) {
++		__fork_child();
++		child(&args);
++	}
  	close(args.p[1]);
  	UNLOCK(__abort_lock);
-
+ 
+diff --git a/src/process/vfork.c b/src/process/vfork.c
+--- a/src/process/vfork.c
++++ b/src/process/vfork.c
+@@ -3,12 +3,14 @@
+ #include <signal.h>
+ #include "syscall.h"
+ 
++hidden void __fork_child(void);
++
+ pid_t vfork(void)
+ {
+-	/* vfork syscall cannot be made from C code */
+-#ifdef SYS_fork
+-	return syscall(SYS_fork);
+-#else
+-	return syscall(SYS_clone, SIGCHLD, 0);
+-#endif
++	/* h5box: WALI shares no address space, so vfork is a fork: the
++	 * child gets a copy of the process, and its own thread id as _Fork
++	 * gives it (abort() and raise() in the child signalled the parent). */
++	pid_t ret = __syscall_SYS_fork();
++	if (!ret) __fork_child();
++	return __syscall_ret(ret);
+ }

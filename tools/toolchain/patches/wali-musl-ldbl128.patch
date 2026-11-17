@@ -1,0 +1,44 @@
+wali-musl gives wasm32 the float.h of x86-64 (80-bit long double, 64-bit
+mantissa), but clang's long double on wasm32 is IEEE binary128 (113-bit
+mantissa), as on aarch64 and riscv64. musl's own long double code reads the
+layout these macros describe, so frexpl, fmodl, scalbnl and the rest took
+binary128 values apart as 80-bit ones: frexpl recursed until the stack ran
+out. Programs never saw the wrong values (clang's float.h comes first), only
+libc did. With this, libc-printscan-long-double.a (see the Dockerfile) can
+format and parse long double: GNU seq 0 0.5 2, printf %f, sort -g.
+
+diff --git a/arch/wasm32/bits/float.h b/arch/wasm32/bits/float.h
+--- a/arch/wasm32/bits/float.h
++++ b/arch/wasm32/bits/float.h
+@@ -1,20 +1,21 @@
+-/* X86-64 uses 80-bit long double, aarch64 uses 128-bit long double
+-* For now, long double is disabled in WALI as non-standard
+-* This is the x86-64 float bits */
++/* h5box: clang's wasm32 long double is IEEE binary128, as on aarch64 and
++ * riscv64, whose values these are. The x86-64 ones (80-bit) made musl's
++ * own long double code (frexpl, fmodl, ..., printf and strtold) read the
++ * wrong layout. */
+
+ #define FLT_EVAL_METHOD 0
+
+-#define LDBL_TRUE_MIN 3.6451995318824746025e-4951L
+-#define LDBL_MIN     3.3621031431120935063e-4932L
+-#define LDBL_MAX     1.1897314953572317650e+4932L
+-#define LDBL_EPSILON 1.0842021724855044340e-19L
++#define LDBL_TRUE_MIN 6.47517511943802511092443895822764655e-4966L
++#define LDBL_MIN 3.36210314311209350626267781732175260e-4932L
++#define LDBL_MAX 1.18973149535723176508575932662800702e+4932L
++#define LDBL_EPSILON 1.92592994438723585305597794258492732e-34L
+
+-#define LDBL_MANT_DIG 64
++#define LDBL_MANT_DIG 113
+ #define LDBL_MIN_EXP (-16381)
+ #define LDBL_MAX_EXP 16384
+
+-#define LDBL_DIG 18
++#define LDBL_DIG 33
+ #define LDBL_MIN_10_EXP (-4931)
+ #define LDBL_MAX_10_EXP 4932
+
+-#define DECIMAL_DIG 21
++#define DECIMAL_DIG 36

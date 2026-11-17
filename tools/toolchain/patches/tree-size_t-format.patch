@@ -1,0 +1,57 @@
+tree prints its counts of directories and files, which are size_t, with %ld.
+Where long is as wide as a pointer that is the same; under WALI long is 64-bit
+and size_t 32-bit, and the summary line read past its arguments
+("4506975471665154 director, 0 file(null)"). %zu is the format for size_t.
+
+--- a/html.c
++++ b/html.c
+@@ -246,9 +246,9 @@
+     fprintf(outfile,"%s%s used in ", buf, flag.h || flag.si? "" : " bytes");
+   }
+   if (flag.d)
+-    fprintf(outfile,"%ld director%s\n",tot.dirs,(tot.dirs==1? "y":"ies"));
++    fprintf(outfile,"%zu director%s\n",tot.dirs,(tot.dirs==1? "y":"ies"));
+   else
+-    fprintf(outfile,"%ld director%s, %ld file%s\n",tot.dirs,(tot.dirs==1? "y":"ies"),tot.files,(tot.files==1? "":"s"));
++    fprintf(outfile,"%zu director%s, %zu file%s\n",tot.dirs,(tot.dirs==1? "y":"ies"),tot.files,(tot.files==1? "":"s"));
+ 
+   fprintf(outfile, "\n</p>\n");
+ }
+--- a/json.c
++++ b/json.c
+@@ -192,7 +192,7 @@
+   json_indent(0);
+   fprintf(outfile, "{\"type\":\"report\"");
+   if (flag.du) fprintf(outfile,",\"size\":%lld", (long long int)tot.size);
+-  fprintf(outfile,",\"directories\":%ld", tot.dirs);
+-  if (!flag.d) fprintf(outfile,",\"files\":%ld", tot.files);
++  fprintf(outfile,",\"directories\":%zu", tot.dirs);
++  if (!flag.d) fprintf(outfile,",\"files\":%zu", tot.files);
+   fprintf(outfile, "}");
+ }
+--- a/unix.c
++++ b/unix.c
+@@ -142,7 +142,7 @@
+     fprintf(outfile,"%s%s used in ", buf, flag.h || flag.si? "" : " bytes");
+   }
+   if (flag.d)
+-    fprintf(outfile,"%ld director%s\n",tot.dirs,(tot.dirs==1? "y":"ies"));
++    fprintf(outfile,"%zu director%s\n",tot.dirs,(tot.dirs==1? "y":"ies"));
+   else
+-    fprintf(outfile,"%ld director%s, %ld file%s\n",tot.dirs,(tot.dirs==1? "y":"ies"),tot.files,(tot.files==1? "":"s"));
++    fprintf(outfile,"%zu director%s, %zu file%s\n",tot.dirs,(tot.dirs==1? "y":"ies"),tot.files,(tot.files==1? "":"s"));
+ }
+--- a/xml.c
++++ b/xml.c
+@@ -177,9 +177,9 @@
+   if (flag.du) {
+     xml_indent(1); fprintf(outfile,"<size>%lld</size>%s", (long long int)tot.size, _nl);
+   }
+-  xml_indent(1); fprintf(outfile,"<directories>%ld</directories>%s", tot.dirs, _nl);
++  xml_indent(1); fprintf(outfile,"<directories>%zu</directories>%s", tot.dirs, _nl);
+   if (!flag.d) {
+-    xml_indent(1); fprintf(outfile,"<files>%ld</files>%s", tot.files, _nl);
++    xml_indent(1); fprintf(outfile,"<files>%zu</files>%s", tot.files, _nl);
+   }
+   xml_indent(0); fprintf(outfile,"</report>%s", _nl);
+ }

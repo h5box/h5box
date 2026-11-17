@@ -34,8 +34,10 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       await expectOutput(/Stopped/);
       await type('fg\n');
       await press('Control+C');
+      // GNU timeout (with coreutils in demo/apps) exits 124 as on Debian; BusyBox's 143.
+      const rc = (await has('/usr/bin/coreutils')) ? 124 : 143;
       await type(`timeout 1 sh -c 'while :; do :; done'; echo "rc=$?"\n`);
-      await expectOutput(/\nrc=143\n/);
+      await expectOutput(new RegExp(`\\nrc=${rc}\\n`));
     });
   }
 

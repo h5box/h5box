@@ -1,0 +1,21 @@
+wali-musl's timer_create() is a stub that fails with EINVAL. A Linux kernel
+without POSIX timers answers ENOSYS, and programs fall back on that one
+quietly: GNU timeout then uses alarm(), but on EINVAL it warned
+"timeout: warning: timer_create: Invalid argument" every time.
+
+diff --git a/src/time/timer_create.c b/src/time/timer_create.c
+--- a/src/time/timer_create.c
++++ b/src/time/timer_create.c
+@@ -61,8 +61,10 @@ static void *start(void *arg)
+
+ int timer_create(clockid_t clk, struct sigevent *restrict evp, timer_t *restrict res)
+ {
+-  /* WALI Unsupported */
+-  errno = EINVAL;
++  /* WALI Unsupported. h5box: ENOSYS, as from a Linux kernel without POSIX
++   * timers; callers fall back on it (GNU timeout uses alarm), while EINVAL
++   * says the arguments were wrong. */
++  errno = ENOSYS;
+   return -1;
+   // ---- 
+ 	volatile static int init = 0;

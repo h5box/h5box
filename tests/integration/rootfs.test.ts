@@ -15,6 +15,7 @@ import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
 import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 import { busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { ON_DEMAND, onDemandCommands } from '../../tools/userland.mjs';
 import { APPS_DIR, bootRootfs, hasApp, USERLAND_DIR, type Session, type TestKernel } from './helpers.ts';
 
 const ENV = ['PATH=/bin:/usr/bin', 'HOME=/root'];
@@ -202,7 +203,11 @@ describe('the default system', () => {
       const k = t.kernel;
       const applets = await busyboxApplets(join(APPS_DIR, 'busybox.wasm'));
       assert.ok(applets.length > 300 && applets.includes('bin/sh') && applets.includes('usr/sbin/httpd'));
+      // Except the names a GNU program in demo/apps took over (tools/userland.mjs; userland.test.ts tests them).
+      const gnu = onDemandCommands(new Set(ON_DEMAND.flatMap(({ app }) => (app && hasApp(app) ? [app] : []))));
       for (const applet of [...applets, 'usr/bin/busybox']) {
+        const name = applet.slice(applet.lastIndexOf('/') + 1);
+        if (gnu.has(name)) continue;
         assert.equal(k.vfs.readlink(k.hostCtx, k.vfs.root, `/${applet}`, null), '/bin/busybox', applet);
       }
       const r = await t.exec(['/bin/sh', '-c', 'busybox | head -1; /bin/toolbox echo toolbox; cat /etc/shells'], { cwd: '/root' });

@@ -1,0 +1,27 @@
+Oniguruma (bundled with jq) wants an unsigned integer as wide as a pointer
+and looks for it among long and long long. Under WALI pointers are 32-bit
+and long 64-bit, so st_data_t and hash_data_type were never defined and
+nothing compiled; unsigned int is the one.
+
+--- a/vendor/oniguruma/src/regint.h
++++ b/vendor/oniguruma/src/regint.h
+@@ -305,6 +305,8 @@
+ typedef unsigned long hash_data_type;
+ #elif SIZEOF_VOIDP == SIZEOF_LONG_LONG
+ typedef unsigned long long hash_data_type;
++#elif SIZEOF_VOIDP == SIZEOF_INT /* h5box: WALI, 32-bit pointers and 64-bit long */
++typedef unsigned int hash_data_type;
+ #endif
+
+ /* strend hash */
+--- a/vendor/oniguruma/src/st.h
++++ b/vendor/oniguruma/src/st.h
+@@ -9,6 +9,8 @@
+ typedef unsigned long st_data_t;
+ #elif SIZEOF_VOIDP == SIZEOF_LONG_LONG
+ typedef unsigned long long st_data_t;
++#elif SIZEOF_VOIDP == SIZEOF_INT /* h5box: WALI, 32-bit pointers and 64-bit long */
++typedef unsigned int st_data_t;
+ #endif
+
+ #define ST_DATA_T_DEFINED

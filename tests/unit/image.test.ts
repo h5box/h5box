@@ -5,6 +5,7 @@ import * as A from '../../src/shared/abi.ts';
 import { E, KError } from '../../src/shared/errno.ts';
 import {
   BytesSource,
+  HEAD_PROBE,
   HEADER_SIZE,
   decodeHeader,
   encodeHeader,
@@ -37,12 +38,13 @@ function prose(seed: number, n: number): string {
   return s.slice(0, n);
 }
 
+const PAD = HEAD_PROBE + 16_000;
 const deep = Array.from({ length: 40 }, (_, i) => `d${i}`).join('/');
 
 function sampleEntries(): ImageSpecEntry[] {
   return [
     // First in the content stream, and longer than what the first read brings of it.
-    { path: '/a/pad.bin', data: noise(11, 80_000) },
+    { path: '/a/pad.bin', data: noise(11, PAD) },
     { path: '/empty', data: '' },
     { path: '/etc/hosts', data: '127.0.0.1 localhost\n' },
     { path: '/big/text.txt', data: prose(1, CHUNK * 5 + 123) },
@@ -153,7 +155,7 @@ describe('filesystem images', () => {
     const pad = flatten(root).get('/a/pad.bin')!;
     await reader.read(0, 1000);
     assert.equal(source.requests, 1);
-    assert.deepEqual(await reader.read(pad.o!, pad.s!), noise(11, 80_000));
+    assert.deepEqual(await reader.read(pad.o!, pad.s!), noise(11, PAD));
     assert.equal(source.requests, 2);
     assert.ok(source.bytes < build().image.length, 'nothing was read twice');
   });
@@ -239,7 +241,9 @@ describe('filesystem images', () => {
   });
 
   it('rejects images that are not images, or not whole', async () => {
-    const { image } = build();
+    // A short pad, so that the chunk table is short too: a changed digit of a chunk's CRC is only noticed
+    // when the chunk is read, and the damage below is sampled across the whole index.
+    const { image } = build(sampleEntries().map((e) => (e.path === '/a/pad.bin' ? { ...e, data: noise(11, 80_000) } : e)));
     const open = (bytes: Uint8Array) => openImage(new BytesSource(bytes));
     await rejectsWith(open(new TextEncoder().encode('<!doctype html>\n<p>not found</p>\n'.repeat(4))), E.INVAL);
     const version = image.slice();

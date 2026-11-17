@@ -17,9 +17,11 @@ import {
   run,
   type Kernel,
 } from '../../src/node/index.ts';
+import { HEAD_PROBE } from '../../src/kernel/fs/image.ts';
 import { MemFile } from '../../src/kernel/fs/memfs.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 import { rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { manyFiles } from './image-cases.ts';
 
 // scripts/serve.mjs has no type declarations.
 const { createServer } = (await import(new URL('../../scripts/serve.mjs', import.meta.url).href)) as {
@@ -169,7 +171,7 @@ describe('root filesystem images', () => {
       const { box, kernel } = bootH5Box();
       try {
         await box.mountImage(urlOf(ranged));
-        assert.deepEqual(log, [{ server: 'ranged', range: 'bytes=0-65535', status: 206, bytes: 65536 }]);
+        assert.deepEqual(log, [{ server: 'ranged', range: `bytes=0-${HEAD_PROBE - 1}`, status: 206, bytes: Math.min(HEAD_PROBE, image.length) }]);
         const r = await run(kernel, { path: '/bin/cat', argv: ['cat', '/etc/motd'], env: ENV });
         assert.match(r.stdout, /^Welcome to h5box/);
         // toolbox and motd: neighbours in the image, but toolbox was needed first.
@@ -185,6 +187,28 @@ describe('root filesystem images', () => {
       }
     });
 
+    it('reads an index of any size: one request while it fits the first read, one more for the rest', async () => {
+      for (const [count, requests] of [
+        [12000, 1],
+        [24000, 2],
+      ] as const) {
+        const big = manyFiles(count);
+        // Both are well over the 64 KiB that the first read used to be; the second is longer than it is now.
+        assert.ok(big.indexLength > 2 * 65536 && (requests === 1) === big.indexLength + 48 < HEAD_PROBE, `${count}: ${big.indexLength}`);
+        writeFileSync(join(dir, 'many.h5img'), big.image);
+        log.length = 0;
+        const { box } = bootH5Box();
+        try {
+          const info = await box.mountImage(urlOf(ranged).replace('rootfs.h5img', 'many.h5img'));
+          assert.equal(info.entries, count + 101); // the files, /many and its 100 directories
+          assert.deepEqual(log.map((e) => e.range), [`bytes=0-${HEAD_PROBE - 1}`, `bytes=${HEAD_PROBE}-${big.indexLength + 47}`].slice(0, requests));
+          assert.equal(await box.readFile(`/many/d99/${(await box.readDirectory('/many/d99'))[0].name}`, 'utf-8').then((t) => /^file \d+\n$/.test(t)), true);
+        } finally {
+          box.shutdown();
+        }
+      }
+    });
+
     it('falls back to one full download when the server ignores Range', async () => {
       log.length = 0;
       const { box, kernel } = bootH5Box();
@@ -193,7 +217,7 @@ describe('root filesystem images', () => {
         const r = await run(kernel, { path: '/opt/tests/hello', argv: ['hello'], env: ENV });
         assert.match(r.stdout, /hello from h5box/);
         assert.equal(await box.readFile('/etc/motd', 'utf-8').then((t) => t.split('\n')[0]), 'Welcome to h5box: a Linux-compatible kernel running in this browser tab.');
-        assert.deepEqual(log, [{ server: 'plain', range: 'bytes=0-65535', status: 200, bytes: image.length }]);
+        assert.deepEqual(log, [{ server: 'plain', range: `bytes=0-${HEAD_PROBE - 1}`, status: 200, bytes: image.length }]);
       } finally {
         box.shutdown();
       }

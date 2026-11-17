@@ -1,0 +1,17 @@
+ps ends its output with show_one_proc((proc_t *)-1) and recognizes the
+sentinel by comparing (long)p with -1. Where long is as wide as a pointer
+that holds; under WALI pointers are 32-bit and long 64-bit, the pointer
+converts to 4294967295, and ps took the sentinel for a process and faulted
+after the last line of every listing. Compare the pointers instead.
+
+--- a/src/ps/output.c
++++ b/src/ps/output.c
+@@ -2217,7 +2217,7 @@
+   char *restrict const outbuf = saved_outbuf;
+   static int did_stuff = 0;  /* have we ever printed anything? */
+
+-  if(-1==(long)p){    /* true only once, at the end */
++  if(p == (proc_t *)-1){    /* true only once, at the end */
+     if(did_stuff) return;
+     /* have _never_ printed anything, but might need a header */
+     if(!--lines_to_next_header){

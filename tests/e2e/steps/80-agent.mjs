@@ -51,7 +51,11 @@ export default async function ({ page, step, assert, has }) {
     assert.deepEqual(c2, { type: 'tool_result', tool_use_id: 'c2', content: 'File created successfully at: /tmp/agent-e2e/app.py' });
     assert.match(c3.content, /^Replaced 1 occurrence in \/tmp\/agent-e2e\/app\.py/);
     assert.equal(c4.content, '     1\tdef greet():\n     2\t    return "hello"');
-    assert.equal(c5.content, '/tmp/agent-e2e\none\n1\nls: missing: No such file or directory\nExit code 1.');
+    // GNU ls when the image has coreutils (tools/userland.mjs), BusyBox's otherwise.
+    const missing = (await has('/usr/bin/coreutils'))
+      ? "ls: cannot access 'missing': No such file or directory\nExit code 2."
+      : 'ls: missing: No such file or directory\nExit code 1.';
+    assert.equal(c5.content, `/tmp/agent-e2e\none\n1\n${missing}`);
     assert.equal(c6.is_error, true);
     assert.match(c6.content, /^Error: No match/);
     assert.deepEqual(r.unhandled, ['c7']);

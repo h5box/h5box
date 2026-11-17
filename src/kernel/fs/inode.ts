@@ -128,7 +128,8 @@ export abstract class Inode {
       rdev: this.rdev,
       size,
       blksize: 4096,
-      blocks: Math.ceil(size / 512),
+      // In 512-byte units, of whole 4 KiB pages as tmpfs and ext4 allocate them (du -h, ls -s).
+      blocks: Math.ceil(size / 4096) * 8,
       atime: this.atime,
       mtime: this.mtime,
       ctime: this.ctime,

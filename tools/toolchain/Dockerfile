@@ -77,6 +77,11 @@ ENV PATH=/opt/wali/bin:/opt/llvm/bin:$PATH
 # patches/ holds h5box's fixes on top of the pinned commit. Stock musl also
 # installs libcrypt, libutil, libxnet and libresolv as empty archives (all of
 # it is in libc.a); wali-musl leaves them out, so -lcrypt or -lresolv failed.
+# wali-musl's printf, scanf and strtold abort on long double (it keeps the
+# soft-float code out of every program); the objects that format and parse
+# floats are built a second time with long double into
+# libc-printscan-long-double.a, which programs that need it (GNU coreutils:
+# seq, printf, sort -g, numfmt) link before libc, as with wasi-sdk.
 ARG WALI_MUSL_REPO=https://github.com/arjunr2/wali-musl
 ARG WALI_MUSL_COMMIT=243ec00c3ffb910375db487d7eb24ea76d1e2c9f
 COPY patches/wali-musl-*.patch /tmp/patches/
@@ -97,6 +102,11 @@ RUN set -eux; \
       'bindir = /opt/wali/sysroot/bin' \
       > config.mak; \
     make -j"$(nproc)" install >/dev/null; \
+    ldbl="src/internal/floatscan src/stdio/vfprintf src/stdio/vfwprintf src/stdio/vfscanf src/stdlib/strtod src/stdlib/wcstod"; \
+    objs=$(for o in $ldbl; do echo "obj/$o.o"; done); \
+    rm $objs; \
+    make CPPFLAGS=-D__wali_printscan_enable_long_double $objs >/dev/null; \
+    llvm-ar rcs /opt/wali/sysroot/lib/libc-printscan-long-double.a $objs; \
     cd /opt/wali/sysroot/lib; \
     for l in crypt util xnet resolv; do llvm-ar rc "lib$l.a"; done; \
     mkdir -p wasm32-linux-muslwali; \

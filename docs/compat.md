@@ -6,9 +6,9 @@ AI agent 的模型循环跑在 box 外面，把 box 当执行沙箱，不断发 
 2. 系统调用往返与进程启动的时间花在哪，“把最常用的系统调用放到进程自己的 Worker 里处理”值不值得做（`tests/compat/profile.mjs`，
    数字 `tests/compat/profile.json`，内核的统计开关 `KernelOptions.stats`）。
 
-**一句话**：494 条命令里 367 条与 Ubuntu 完全一致（74%，按权重 77%）；git 全对，移植的程序（bash、Python、Node、curl）几乎全对，
-差距集中在 BusyBox 的 GNU 选项（`grep --include`、`find -printf`、`date -d`、`ps aux`）和 box 里没有的工具（`rg`、`jq`、`pytest`、
-`make`）；内核缺口两处：`rm -rf` 删不净大目录（影响最大，已修，提交 c6636cd）和原始套接字。时间上，连着起进程时等 Worker 加载是最大的一块（远大于系统调用往返），
+**一句话**：装上 GNU 用户态与 rg、fd（`docs/userland.md`）之后，参考端有工具的 477 条里 435 条与 Ubuntu 完全一致（91%，按权重 94%；
+装之前 364 条，76%）；git 全对，GNU 工具与移植的程序几乎全对，余下的是 box 里没有的工具（`pytest`、`perl`、C 编译器）、`ps` 列出的
+进程本身不同和 `uname -m` 报 wasm32；内核缺口两处：`rm -rf` 删不净大目录（影响最大，已修，提交 c6636cd）和原始套接字。时间上，连着起进程时等 Worker 加载是最大的一块（远大于系统调用往返），
 应先改；把进程自己的状态（匿名映射、信号掩码与处置、几个 id）搬进 Worker 值得做，预期再省约 8%（各负载 1–16%）。
 
 ## 怎么跑
@@ -74,144 +74,128 @@ npm run profile:compat                   # 画像，约 45 分钟；结果 tests
 
 | | 参考端（Ubuntu 24.04.5） | box（演示镜像） |
 |---|---|---|
-| 核心工具 | GNU coreutils 9.4、grep 3.11、sed 4.9、findutils 4.9、tar 1.35；awk 是 **mawk** 1.3.4（Ubuntu 默认） | BusyBox 1.36.1（350 个小程序） |
+| 核心工具 | GNU coreutils 9.4、grep 3.11、sed 4.9、findutils 4.9、tar 1.35；awk 是 **mawk** 1.3.4（Ubuntu 默认） | GNU coreutils 9.12、grep 3.12、sed 4.10、findutils 4.11.0、tar 1.35、gawk 5.4.2；其余是 BusyBox 1.36.1 |
 | shell | bash 5.2.21 | bash 5.3.20 |
 | git / curl | 2.43.0 / 8.5.0（OpenSSL） | 2.56.1 / 8.23.0（mbedTLS） |
 | Python / Node / npm | 3.13.18 / 22.23.4 / 10.9.9 | 3.14.10 / 26.13.1 / 11.20.0 |
-| 其他 | jq 1.7、ripgrep 14.1、GNU make 4.3、gcc 13、perl、sqlite3 3.45.1 | sqlite3 3.45.0、Lua、Vim、ffmpeg |
+| 其他 | jq 1.7、ripgrep 14.1、GNU make 4.3、gcc 13、perl、sqlite3 3.45.1 | jq 1.8.2、ripgrep 15.2.0、GNU make 4.4.1、sqlite3 3.45.0、Lua、Vim、ffmpeg |
 
 ### 各类通过率
 
 通过率按条数，加权通过率按权重；可用率把“只有报错措辞不同”也算作通过。
 
+这一版基线在 GNU 用户态与 rg、fd 装上之后跑出（`npm run test:compat -- --save`）。参考端没有装上文 apt 的那些包：17 条记
+`ref-missing`、不计入（`tree` 3 条、`xxd`、`hexdump`、`column`、`fd`、`envsubst`、`sqlite3` 2 条、`rsync` 2 条、`zstd`、`ss`、
+`ping`、`ssh -V`、`shellcheck`），另有 `dos2unix`、`netstat -tlnp` 两条因参考端没有该工具记作输出不同；`python3 -m pytest`
+两边都说没有这个模块，记作报错措辞。同一口径下，把登记的程序移出 `demo/apps` 时一致的是 364 条（76%，按权重 78%），各类的
+前后对比见 `docs/userland.md`。
+
 | 类别 | 条数 | 一致 | 报错措辞 | 输出不同 | 缺命令 | 选项不支持 | 内核 | 通过率 | 加权通过率 | 加权可用率 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| 看文件 | 53 | 38 | 1 | 10 | 2 | 2 | 0 | 72% | 72% | 74% |
-| 搜索 | 60 | 35 | 0 | 2 | 13 | 10 | 0 | 58% | 56% | 56% |
-| 文本处理 | 76 | 58 | 0 | 5 | 13 | 0 | 0 | 76% | 78% | 78% |
-| 文件操作 | 42 | 33 | 4 | 3 | 2 | 0 | 0 | 79% | 85% | 91% |
-| 打包压缩 | 18 | 12 | 0 | 2 | 2 | 2 | 0 | 67% | 73% | 73% |
-| 进程管理 | 28 | 19 | 1 | 5 | 2 | 1 | 0 | 68% | 67% | 70% |
+| 看文件 | 47 | 47 | 0 | 0 | 0 | 0 | 0 | 100% | 100% | 100% |
+| 搜索 | 59 | 58 | 0 | 0 | 1 | 0 | 0 | 98% | 99% | 99% |
+| 文本处理 | 73 | 69 | 0 | 1 | 3 | 0 | 0 | 95% | 96% | 96% |
+| 文件操作 | 40 | 39 | 1 | 0 | 0 | 0 | 0 | 98% | 99% | 100% |
+| 打包压缩 | 17 | 17 | 0 | 0 | 0 | 0 | 0 | 100% | 100% | 100% |
+| 进程管理 | 27 | 20 | 1 | 5 | 1 | 0 | 0 | 74% | 75% | 78% |
 | git | 72 | 72 | 0 | 0 | 0 | 0 | 0 | 100% | 100% | 100% |
-| 网络 | 24 | 17 | 2 | 0 | 4 | 0 | 1 | 71% | 78% | 85% |
-| 环境与系统信息 | 35 | 21 | 0 | 6 | 8 | 0 | 0 | 60% | 69% | 69% |
-| Python | 36 | 28 | 0 | 2 | 6 | 0 | 0 | 78% | 80% | 80% |
+| 网络 | 22 | 20 | 2 | 0 | 0 | 0 | 0 | 91% | 93% | 100% |
+| 环境与系统信息 | 35 | 28 | 0 | 3 | 4 | 0 | 0 | 80% | 86% | 86% |
+| Python | 36 | 28 | 1 | 2 | 5 | 0 | 0 | 78% | 80% | 85% |
 | Node/npm | 33 | 29 | 0 | 1 | 3 | 0 | 0 | 88% | 94% | 94% |
-| 构建工具 | 17 | 5 | 0 | 0 | 12 | 0 | 0 | 29% | 36% | 36% |
-| **合计** | 494 | 367 | 8 | 36 | 67 | 15 | 1 | 74% | 77% | 78% |
+| 构建工具 | 16 | 8 | 0 | 1 | 7 | 0 | 0 | 50% | 60% | 60% |
+| **合计** | 477 | 435 | 5 | 13 | 24 | 0 | 0 | 91% | 94% | 95% |
 
 ### 差异来自哪里
 
 | 出处 | 条数 | 一致 | 报错措辞 | 输出不同 | 缺命令 | 选项不支持 | 内核 | 加权通过率 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| BusyBox 小程序 | 241 | 186 | 7 | 32 | 0 | 15 | 1 | 78% |
-| 移植的程序（bash、git、Python、Node、curl…） | 177 | 172 | 1 | 2 | 2 | 0 | 0 | 98% |
+| BusyBox 小程序 | 17 | 12 | 1 | 4 | 0 | 0 | 0 | 79% |
+| 移植的程序（GNU 工具、bash、git、Python、Node、curl…） | 427 | 414 | 3 | 8 | 2 | 0 | 0 | 98% |
 | bash 内建 | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 100% |
-| box 里没有的工具 | 67 | 0 | 0 | 2 | 65 | 0 | 0 | 0% |
+| box 里没有的工具 | 24 | 0 | 1 | 1 | 22 | 0 | 0 | 0% |
 | /proc、/etc 等 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 100% |
 
-“移植的程序”缺的 2 条是 Python 的第三方包；“box 里没有的工具”记作输出不同的 2 条，是 `command not found` 被重定向吞掉的探测（`command -v apt-get`、`pip list 2>/dev/null`）。
+“移植的程序”缺的 2 条是 Python 的第三方包；“box 里没有的工具”里报错措辞的 1 条是 `python3 -m pytest`，输出不同的 1 条是
+`command not found` 被重定向吞掉的 `pip list 2>/dev/null`（box 只有 `pip3`）。
 
-- **移植的程序几乎都对**：git 72 条全部一致；Python、Node、curl、bash 的差异只有版本措辞（`npm run` 列脚本、curl 进度条）和
-  架构（见下）。Python 缺的是第三方包（`pytest`、`numpy`、`requests`）。
-- **BusyBox 小程序**是剩下的大头：选项不认（直接报用法）和输出格式不同各占一半。
-- **box 里根本没有的工具**按权重排在最前：`rg`、`jq`、`pytest`、`make`、`perl`、`sudo`、`rsync`、`zip`、`cc`/`gcc`、`file`、`column`。
-- **内核**两条：`rm -rf` 删不净大目录（影响面大，已修）与 `ping` 的原始套接字。
+- **移植的程序几乎都对**：git 72 条全部一致；GNU 工具、Python、Node、curl、bash 的差异只有版本措辞（curl 进度条、coreutils 9.4 对
+  `cp -n` 的警告）、`ps` 列出的进程与 PID 列宽（参考端的 `pid_max` 是 32768，box 与常见的 64 位发行版一样是 4194304）和架构（见下）。
+  Python 缺的是第三方包（`pytest`、`numpy`、`requests`）。
+- **BusyBox 小程序**只剩 17 条（`netstat`、`lsof`、`nc`、`dos2unix`、`killall` 这类没有换成完整版的），不一致 5 条。
+- **box 里没有的工具**：`pytest`、`perl`、`cc`/`gcc`/`g++`、`cmake`、`go`、`cargo`、`java`、`tsc`、`yarn`、`pnpm`、`ruff`、`black`、
+  `strace`、`lscpu`、`getent`、`locale`、`getconf`、`zgrep`。
+- **内核**：这次 0 条。`rm -rf` 删不净大目录已修；`ping` 的原始套接字照旧不支持，参考端这次没有 `ping`，记 `ref-missing`。
 
 ### 补什么：按工具汇总的缺口
 
-把同一工具的未通过条目的权重加起来，越靠前越该先补。
+把同一工具的未通过条目的权重加起来，越靠前越该先补（权重合计 3 及以上）。
 
 | 工具 | 出处 | 条数 | 权重合计 | 分类 |
 |---|---|--:|--:|---|
-| `rg` | missing | 11 | 66 | 缺命令 11 |
-| `grep` | busybox | 8 | 51 | 选项不支持 8 |
-| `jq` | missing | 11 | 49 | 缺命令 11 |
-| `ls` | busybox | 6 | 25 | 输出不同 5、选项不支持 1 |
-| `ps` | busybox | 4 | 19 | 输出不同 3、选项不支持 1 |
-| `find` | busybox | 4 | 18 | 选项不支持 2、输出不同 2 |
-| `tree` | busybox | 3 | 17 | 输出不同 3 |
-| `pytest` | missing | 2 | 14 | 缺命令 2 |
-| `wc` | busybox | 2 | 14 | 输出不同 2 |
-| `make` | missing | 3 | 14 | 缺命令 3 |
-| `diff` | busybox | 3 | 14 | 输出不同 3 |
-| `du` | busybox | 3 | 14 | 输出不同 2、选项不支持 1 |
+| `ps` | program | 3 | 15 | 输出不同 3 |
+| `pytest` | missing | 2 | 14 | 报错措辞 1、缺命令 1 |
 | `python3` | program | 3 | 10 | 缺命令 2、输出不同 1 |
-| `date` | busybox | 3 | 10 | 输出不同 3 |
 | `perl` | missing | 3 | 10 | 缺命令 3 |
-| `timeout` | busybox | 2 | 9 | 输出不同 1、报错措辞 1 |
-| `sudo` | missing | 2 | 8 | 缺命令 2 |
-| `rsync` | missing | 2 | 7 | 缺命令 2 |
-| `cat` | busybox | 1 | 6 | 报错措辞 1 |
-| `tar` | busybox | 2 | 6 | 输出不同 1、选项不支持 1 |
-| `apt-get` | missing | 2 | 6 | 缺命令 1、输出不同 1 |
-| `unzip` | busybox | 1 | 5 | 输出不同 1 |
-| `zip` | missing | 1 | 5 | 缺命令 1 |
 | `cc` | missing | 1 | 5 | 缺命令 1 |
 | `curl` | program | 1 | 5 | 报错措辞 1 |
-| `uname` | busybox | 1 | 5 | 输出不同 1 |
-| `cp` | busybox | 2 | 5 | 报错措辞 2 |
+| `uname` | program | 1 | 5 | 输出不同 1 |
 | `gcc` | missing | 1 | 4 | 缺命令 1 |
-| `patch` | busybox | 1 | 4 | 输出不同 1 |
-| `xargs` | busybox | 1 | 4 | 输出不同 1 |
-| `column` | missing | 1 | 4 | 缺命令 1 |
-| `file` | missing | 1 | 4 | 缺命令 1 |
-| `xz` | busybox | 1 | 3 | 选项不支持 1 |
 | `cargo` | missing | 1 | 3 | 缺命令 1 |
 | `cmake` | missing | 1 | 3 | 缺命令 1 |
 | `go` | missing | 1 | 3 | 缺命令 1 |
-| `mkdir` | busybox | 1 | 3 | 报错措辞 1 |
-| `rm` | busybox | 1 | 3 | 报错措辞 1 |
 | `tsc` | missing | 1 | 3 | 缺命令 1 |
 | `lsof` | busybox | 1 | 3 | 输出不同 1 |
+| `netstat` | busybox | 1 | 3 | 输出不同 1 |
+| `timeout` | program | 1 | 3 | 报错措辞 1 |
+| `pip` | missing | 1 | 3 | 输出不同 1 |
+| `apt-get` | program | 1 | 3 | 输出不同 1 |
+| `dos2unix` | busybox | 1 | 3 | 输出不同 1 |
 
 ### 最值得先补的前 30 项（按权重）
 
 | # | 权重 | 条目 | 命令 | 分类 | 出处 |
 |--:|--:|---|---|---|---|
-| 1 | 10 | search/grep-rn | `grep -rn 'TODO' --exclude-dir=.git .` | 选项不支持 | busybox |
-| 2 | 10 | search/rg | `rg 'TODO'` | 缺命令 | missing |
-| 3 | 9 | search/grep-include | `grep -rn 'TODO' --include='*.py' .` | 选项不支持 | busybox |
-| 4 | 9 | search/rg-n | `rg -n 'def ' app` | 缺命令 | missing |
-| 5 | 8 | python/pytest-m | `python3 -m pytest -q` | 缺命令 | missing |
-| 6 | 8 | search/grep-exclude-dir | `grep -rn 'require' --exclude-dir=node_modules --exclude-dir=.git .` | 选项不支持 | busybox |
-| 7 | 8 | search/rg-files | `rg --files \| sort \| head -20` | 缺命令 | missing |
-| 8 | 8 | view/wc-l | `wc -l data/*.txt` | 输出不同 | busybox |
-| 9 | 7 | text/jq-length | `jq '.items \| length' data/items.json` | 缺命令 | missing |
-| 10 | 6 | build/make | `make` | 缺命令 | missing |
-| 11 | 6 | net/curl-json-jq | `curl -sS $SRV/json \| jq -r .name` | 缺命令 | missing |
-| 12 | 6 | process/ps-aux | `ps aux \| head -1` | 输出不同 | busybox |
-| 13 | 6 | process/timeout | `timeout 1 sleep 5; echo $?` | 输出不同 | busybox |
-| 14 | 6 | python/pytest | `pytest -q` | 缺命令 | missing |
-| 15 | 6 | search/grep-rl | `grep -rl 'require(' --include='*.js' .` | 选项不支持 | busybox |
-| 16 | 6 | search/rg-glob | `rg -n 'TODO' --glob '*.py'` | 缺命令 | missing |
-| 17 | 6 | search/rg-l | `rg -l 'require'` | 缺命令 | missing |
-| 18 | 6 | text/jq-obj | `jq '.scripts' package.json` | 缺命令 | missing |
-| 19 | 6 | text/jq-r | `jq -r '.items[].name' data/items.json \| head -3` | 缺命令 | missing |
-| 20 | 6 | view/cat-missing | `cat nonexistent.txt` | 报错措辞 | busybox |
-| 21 | 6 | view/ls-lh | `ls -lh data` | 输出不同 | busybox |
-| 22 | 6 | view/tree | `tree` | 输出不同 | busybox |
-| 23 | 6 | view/tree-L2 | `tree -L 2` | 输出不同 | busybox |
-| 24 | 6 | view/wc-l-src | `wc -l app/*.py src/*.js` | 输出不同 | busybox |
-| 25 | 5 | archive/unzip-l | `unzip -l ../docs.zip` | 输出不同 | busybox |
-| 26 | 5 | archive/zip-r | `zip -qr out.zip src && unzip -l out.zip \| tail -1` | 缺命令 | missing |
-| 27 | 5 | build/cc-hello | `printf '#include <stdio.h>\nint main(void){puts("hi");return 0;}\n' > ` | 缺命令 | missing |
-| 28 | 5 | build/make-test | `make test` | 缺命令 | missing |
-| 29 | 5 | net/curl-I | `curl -I $SRV/` | 报错措辞 | program |
-| 30 | 5 | process/ps-ef | `ps -ef \| head -1` | 输出不同 | busybox |
+| 1 | 8 | python/pytest-m | `python3 -m pytest -q` | 报错措辞 | missing |
+| 2 | 6 | process/ps-aux | `ps aux \| head -1` | 输出不同 | program |
+| 3 | 6 | python/pytest | `pytest -q` | 缺命令 | missing |
+| 4 | 5 | build/cc-hello | `printf '#include <stdio.h>\nint main(void){puts("hi");return 0;}\n' > ` | 缺命令 | missing |
+| 5 | 5 | net/curl-I | `curl -I $SRV/` | 报错措辞 | program |
+| 6 | 5 | process/ps-ef | `ps -ef \| head -1` | 输出不同 | program |
+| 7 | 5 | sysinfo/uname-m | `uname -m` | 输出不同 | program |
+| 8 | 4 | build/gcc-version | `gcc --version \| head -1` | 缺命令 | missing |
+| 9 | 4 | process/ps-grep | `sleep 30 & ps aux \| grep -c '[s]leep 30'; kill $!` | 输出不同 | program |
+| 10 | 4 | python/c-numpy | `python3 -c 'import numpy; print(numpy.arange(3).sum())'` | 缺命令 | program |
+| 11 | 4 | python/c-requests | `python3 -c 'import requests; print("ok")'` | 缺命令 | program |
+| 12 | 4 | text/perl-pe | `perl -pe 's/apple/APPLE/' data/unsorted.txt` | 缺命令 | missing |
+| 13 | 3 | build/cargo | `cargo --version` | 缺命令 | missing |
+| 14 | 3 | build/cmake | `cmake --version \| head -1` | 缺命令 | missing |
+| 15 | 3 | build/go | `go version` | 缺命令 | missing |
+| 16 | 3 | node/tsc | `tsc --version` | 缺命令 | missing |
+| 17 | 3 | process/lsof-i | `lsof -i :3999; echo $?` | 输出不同 | busybox |
+| 18 | 3 | process/netstat-tlnp | `netstat -tlnp 2>/dev/null \| head -2` | 输出不同 | busybox |
+| 19 | 3 | process/timeout-kill | `timeout -s KILL 1 sleep 5; echo $?` | 报错措辞 | program |
+| 20 | 3 | python/pip-list | `pip list 2>/dev/null \| head -1` | 输出不同 | missing |
+| 21 | 3 | sysinfo/apt-install | `apt-get install -y --no-download --dry-run make >/dev/null 2>&1` | 输出不同 | program |
+| 22 | 3 | text/dos2unix | `dos2unix data/crlf.txt 2>/dev/null; od -c data/crlf.txt \| head -2` | 输出不同 | busybox |
+| 23 | 3 | text/perl-i | `perl -i -pe 's/8080/9090/' src/config.json && grep 9090 src/config.jso` | 缺命令 | missing |
+| 24 | 3 | text/perl-ne | `perl -ne 'print if /ERROR/' data/log.txt \| head -2` | 缺命令 | missing |
+| 25 | 2 | build/docker | `docker --version` | 输出不同 | program |
+| 26 | 2 | build/gpp | `g++ --version \| head -1` | 缺命令 | missing |
+| 27 | 2 | build/java | `java -version` | 缺命令 | missing |
+| 28 | 2 | fileops/cp-n | `cp -n README.md LICENSE && head -1 LICENSE` | 报错措辞 | program |
+| 29 | 2 | net/nc-z | `nc -z $SRVHOST $SRVPORT && echo open` | 报错措辞 | busybox |
+| 30 | 2 | node/e-arch | `node -e 'console.log(process.arch)'` | 输出不同 | program |
 
 把前 30 项与上表合起来看，建议的顺序：
 
-1. **GNU grep**（`--include`、`--exclude-dir`、`-P`、`--line-number` 等长选项）——agent 搜代码的第一选择，BusyBox 版本对这些直接报用法。
-2. **ripgrep 与 jq**——agent 的系统提示常直接要求用 `rg`；`curl … | jq` 是看 API 输出的固定写法。
-3. **GNU coreutils**（`ls --time-style`/`-lh` 取整、`wc` 的列宽、`date -d` 的自然语言日期、`du --max-depth`、`timeout` 超时退出码
-   124、`realpath --relative-to`、`stat`、`sort`）与 **GNU findutils**（`-printf`）、**GNU diff/patch**（`diff` 默认的普通格式、
-   `diff -r` 的 `Only in` 与 `diff -urN` 的头、`patch --dry-run` 的措辞）、**procps**（`ps aux`/`-ef`/`-p`，`lsof` 不认参数）。
-   正在另一条线上编的 coreutils 会覆盖其中一大半。
-4. **pytest**（Python 包）、**make**、**perl**、**tree**（BusyBox 的 `tree` 不认任何选项，`-L 2` 被当成目录名；字符画也不按 `LC_ALL=C` 退回 ASCII）。
-5. 其后：`sudo`（agent 装包前习惯加，哪怕已是 root；一个直接执行参数的替身就够）、`zip`、`rsync`、`file`、`column`、`envsubst`、
-   `numfmt`、`getconf`、`locale`、`tput`、`xz` 压缩（BusyBox 的只会解压，`tar -cJf` 因此失败）、`pip`（只有 `pip3`）。
-6. 构建工具链（`cc`/`gcc`/`g++`/`cmake`/`go`/`cargo`/`java`）不在这一波的范围里，agent 在 box 里遇到会退回别的做法。
+1. 上一版排在前面的 GNU grep、ripgrep、jq、GNU coreutils、findutils、diffutils、patch、procps、make、tree、zip、rsync、file、
+   column、envsubst、tput、xz 压缩与 `sudo` 替身都已补上（`docs/userland.md`）：选项不支持从 15 条降到 0，缺命令从 53 条降到 24。
+2. **pytest**（Python 包）与 `pip` 这个名字（box 只有 `pip3`）。
+3. **perl**；`getconf`、`locale`、`zgrep`、`lscpu`、`getent`、`strace` 权重小，记在 `docs/userland.md` 的“没有的”里。
+4. `ps aux`/`-ef`/`ps … | grep -c` 的差异是列出的进程本身（box 里只有这棵进程树）与 PID 列宽，`apt-get`、`docker` 是有意的替身
+   （说明加退出码 1），`uname -m` 见下：都不是缺口。
+5. 构建工具链（`cc`/`gcc`/`g++`/`cmake`/`go`/`cargo`/`java`）不在这一波的范围里，agent 在 box 里遇到会退回别的做法。
 
 ### 内核缺口
 

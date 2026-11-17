@@ -1,0 +1,28 @@
+findutils asserts that LONG_MAX fits in a size_t, because the command line
+limit of xargs and find -exec ... + falls back to LONG_MAX. Under WALI long
+is 64-bit and size_t 32-bit, so every xargs aborted at start. The fallback
+is clipped to SIZE_MAX instead (sysconf(_SC_ARG_MAX) answers anyway).
+
+--- a/lib/buildcmd.c
++++ b/lib/buildcmd.c
+@@ -419,9 +419,8 @@
+ {
+   long val;
+
+-  /* We may resort to using LONG_MAX, so check it fits. */
+-  /* XXX: better to do a compile-time check */
+-  assert ( (~(size_t)0) >= LONG_MAX);
++  /* h5box: we may resort to LONG_MAX, which under WALI (64-bit long,
++     32-bit size_t) does not fit; it is clipped to SIZE_MAX below.  */
+
+ #ifdef _SC_ARG_MAX
+   val = sysconf (_SC_ARG_MAX);
+@@ -447,7 +446,7 @@
+    * is, we allow the user to specify more or less
+    * whatever value they like.
+    */
+-  return LONG_MAX;
++  return LONG_MAX <= SIZE_MAX ? LONG_MAX : SIZE_MAX;
+ }
+
+

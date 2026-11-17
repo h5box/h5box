@@ -9,6 +9,10 @@
 //   /bin/busybox                      with BusyBox: /bin/sh and every applet, linked
 //   /{bin,sbin,usr/bin,usr/sbin}/*    where `busybox --install -s` puts them
 //   /usr/bin/<name>                   every program in the apps directory (BusyBox by a link)
+//   /usr/bin/<command>                the commands of the on-demand userland (tools/userland.mjs: GNU
+//                                     coreutils, grep, ...), also where BusyBox had the same name,
+//                                     and the files they read (tzdata, terminfo, file's magic)
+//   /usr/bin/sudo, apt, docker, ...   shims: sudo runs the command, the others say what to do instead
 //   /bin/bash, /etc/bash.bashrc       with bash
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
 //   /usr/lib/python3.*, pip           with python3 (python3-lib.tar.gz)
@@ -26,8 +30,10 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { entriesFromDirectory } from './mkimage.mjs';
+import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const nodeRuntimePath = (appsDir) => (appsDir ? path.join(appsDir, 'node.jsexe') : '');
 
 /** The programs in `appsDir` (name -> host file), in name order. */
 function listApps(appsDir) {
@@ -169,10 +175,17 @@ export async function rootfsEntries({ appsDir } = {}) {
       }
     }
   }
-  // --- ffmpeg (begin) ---
-  // FFmpeg (tools/toolchain/build-ffmpeg.sh) is one program that is ffprobe under that name.
-  if (apps.has('ffmpeg')) addLink('/usr/bin/ffprobe', 'ffmpeg');
-  // --- ffmpeg (end) ---
+  // The on-demand userland (tools/userland.mjs): the commands of multi-call programs (ffprobe is
+  // ffmpeg), the GNU programs in place of BusyBox's applets of the same name, the files they read
+  // (demo/apps/<name>.tar.gz), and answers for sudo, apt, docker, systemctl and the like.
+  const archive = (name) => {
+    const file = appsDir ? path.join(appsDir, `${name}.tar.gz`) : null;
+    return file && fs.existsSync(file) ? unpackEntries(file, '/') : null;
+  };
+  entries.push(...onDemandEntries(apps, entries, archive));
+  entries.push(...shimEntries((p) => entries.some((e) => e.path === p)));
+  // What an AI agent working in the box should know (the tool interface hands it to models).
+  addFile('/etc/h5box/agent.md', agentNotes(new Set([...apps.keys(), ...(fs.existsSync(nodeRuntimePath(appsDir)) ? ['node'] : [])])));
   // --- nodejs (begin) ---
   // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
   // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).
@@ -228,7 +241,9 @@ export async function rootfsEntries({ appsDir } = {}) {
   // Vim looks for runtime defaults unless a vimrc exists; the box has no runtime files.
   if (apps.has('vim')) addFile('/root/.vimrc', 'set nocompatible\nset backspace=indent,eol,start\n');
 
-  const extra = [...apps.keys()].filter((name) => name !== 'busybox');
+  // The registered GNU programs are not listed one by one: /etc/h5box/agent.md has them.
+  const registered = new Set(ON_DEMAND.map(({ app }) => app).filter((app) => app && app !== 'ffmpeg'));
+  const extra = [...apps.keys()].filter((name) => name !== 'busybox' && !registered.has(name));
   const tips = [
     ['help', busybox ? 'shell built-ins; busybox --list for the rest' : 'shell syntax and available programs'],
     ['ls -l /bin /proc', 'look around'],
@@ -239,6 +254,7 @@ export async function rootfsEntries({ appsDir } = {}) {
       : ['httpd /srv/www &', 'start a web server; it appears under "Portals"'],
   ];
   if (extra.length) tips.push([extra.join(', '), 'extra programs in /usr/bin']);
+  if (registered.size && [...registered].some((app) => apps.has(app))) tips.push(['cat /etc/h5box/agent.md', 'GNU tools and what differs from Linux']);
   const width = Math.max(21, ...tips.map(([command]) => command.length + 1));
   addFile(
     '/etc/motd',
