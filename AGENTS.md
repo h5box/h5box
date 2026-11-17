@@ -31,7 +31,8 @@
 - 快照（`docs/snapshots.md`，`kernel/snapshot.ts`）：`box.snapshot()` 建内存检查点、就地回滚；导出为一层镜像，
   `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
 - 审计（`docs/audit.md`，`kernel/audit.ts`）：`boot({ audit })` 按进程与命令记 exec、文件、出网、监听、上限、工具调用、回滚。
-- 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定。
+- 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定；
+  frame.html 同时发 COEP 与 `Document-Isolation-Policy`，Chromium 137 起嵌入页面不必隔离（`api/isolation.ts`）。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；TLS、crypto、
   Brotli、zstd、http2、`node:sqlite` 在原生库 `node-native.wasmlib`。JS 可执行文件不在沙箱内，默认关（`jsExecutables`）。
 - 用户态：默认系统是 BusyBox（`/bin/sh` 是 ash，自带命令 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载的
@@ -44,8 +45,8 @@
   Linux 比对，`docs/compat.md`）。
 - 测试：共用用例 `tests/integration/*-cases.ts`（Node 和浏览器都跑），环境 `http-box.ts`；夹具 `tests/fixtures/<名>/`
   （lockfile 入库，`tools/nodejs/fetch-fixtures.mjs` 取，缺了就跳过）；对真实互联网的手工检查 `tests/e2e/demo-smoke.mjs`。
-- 运行环境：页面必须跨源隔离（COOP: same-origin、COEP: require-corp）。Chromium、Firefox 全过，WebKit（Linux 构建）
-  有不稳的组（矩阵见 architecture.md 的“浏览器差异”）；第十至十二波的新步骤只验过 Chromium；真 Safari 与移动版没测。
+- 运行环境：页面（或 frame）必须跨源隔离，没有共享内存时 boot() 当即以 `EOPNOTSUPP` 拒绝（按 `code` 判断）。Node、Chromium、
+  Firefox 全绿是合并的依据；WebKit（Linux 构建）只作记录（矩阵见 architecture.md 的“浏览器差异”）；真 Safari 与移动版没测。
 - 排查卡住：`boot({ trace: true })` 打印每个系统调用；`box.processes()` 的 `threads`（`request` 是内核没接手，`response`
   是线程没取走）；`dmesg` 的 `waitAsync:` 行；`KernelOptions.stats`（默认关）记每种调用的次数与耗时。
 - 仓库：`h5box/h5box`，默认分支 `main`；在工作分支开发，验证后再合入。

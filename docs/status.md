@@ -14,7 +14,7 @@
 | 出站网络：TCP 连接、UDP 数据报和域名解析。浏览器里两条路：免网关的 fetch 网络（HTTP、HTTPS、WebSocket 交给浏览器的 `fetch()` 与 `WebSocket`，受跨域规则约束；API 密钥由嵌入页面加，不进 box），或自托管的 Wisp 网关（任意 TCP，UDP 按端口放行）；Node 下可直连。出站白名单两条路都管，每个请求有记录；可配上游解析器取 MX、TXT 等记录 | ✅（fetch 网络只有 HTTP/1.1 与 WebSocket；不许跨域的站点要跨域代理或网关） |
 | Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base` | ✅（同源；`frame` 模式下在专用源上） |
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
-| 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定 | ✅ |
+| 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定；frame 页面带 `Document-Isolation-Policy` 时嵌入页面不必跨源隔离（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离），没有共享内存时 `boot()` 当即以 `EOPNOTSUPP` 拒绝 | ✅ |
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB） | ✅ |
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西 | ✅（Chromium；Firefox、WebKit 只能挂 OPFS 的目录句柄） |

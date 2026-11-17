@@ -398,7 +398,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 └─────────────────────┘              └──────────────────────────────────────────┘
 ```
 
-- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。iframe 加载完 5 秒还没有 hello（错误页、头不对）则 `boot()` 失败并说明需要的头。
+- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。iframe 加载完 5 秒还没有 hello（错误页、被策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW 时也要调用），事件只发给嵌入方，启动结果两边都告诉。
 - **控制端口**只有一个请求：`portals`（为某个 box id 注册 SW 并回答它）；frame 的回复只有成功与否和错误文本，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，最坏的结果只是拒绝服务。
 
@@ -429,13 +429,37 @@ object-src 'none'; base-uri 'none'; form-action 'none'
   - 中继的 WebSocket 在嵌入页面里，不受这个策略约束；访客只到达分享的端口。
   - 资源耗尽和侧信道：box 能让 frame 的进程忙死、耗尽内存或崩溃（JS 进程没有内存上限）；Spectre 类攻击由跨源隔离和站点隔离（frame 在另一个渲染进程里）缓解，不由 h5box 保证。
 
-**头和属性**：
+**头和属性**。box 要的共享内存（SharedArrayBuffer）在 frame 里，嵌入页面一侧不用它（`src/index.ts`、`src/api/`、`src/agent/` 里除了不用 frame 时的那道检查，没有用到 `SharedArrayBuffer`、`Atomics`、`crossOriginIsolated`；内核端口上的消息都是普通的结构化克隆）。frame 得到跨源隔离有两条路，部署方两样头都发：
 
-- 嵌入页面：`Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，与不用 frame 时相同（frame 的跨源隔离取决于顶层页面）。嵌入页面有 CSP 的话，`frame-src` 要放行 frame 的源；Permissions-Policy 不能禁 `cross-origin-isolated`。
-- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`，这个权限默认只给同源的 frame，必须委派；`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
-- `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`（frame 自己也要跨源隔离）和 `Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
-- frame 下载的脚本和镜像与它同源，不需要 CORP。`portal.sw.js` 不在源的根目录时要 `Service-Worker-Allowed: /`：Portal 的 URL 是 `/__portal__/…`，SW 的作用域必须覆盖它。Portal 的响应由 SW 加上 COEP 和 `CORP: cross-origin`（原有）。
-- 本地：`scripts/serve.mjs` 给 `frame.html` 发 `CORP: cross-origin`、给 `*.sw.js` 发 `Service-Worker-Allowed: /`。`http://127.0.0.1:<端口>` 和 `http://localhost:<端口>` 是两个源（也是两个站点），一个服务器同时服务两者：`http://127.0.0.1:8080/?frame=http://localhost:8080/dist/frame.html`（演示页加 `?node=1`、`?net=` 照常）。
+| | 嵌入页面 | `frame.html` | 浏览器 |
+| --- | --- | --- | --- |
+| frame 自己隔离 | 不要求 | `Document-Isolation-Policy: isolate-and-require-corp` | Chromium 137 起（Chrome 的公告：先是桌面版）；Firefox、Safari 不支持 |
+| 嵌入页面隔离 | `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp` | `Cross-Origin-Embedder-Policy: require-corp`，iframe 委派 `cross-origin-isolated` | 所有浏览器 |
+
+- `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
+- 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
+- iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- Chromium 153 实测（Playwright 的 headless shell 与完整 Chromium 结果相同，跨站的 iframe）：嵌入页面不隔离、frame 带 COEP 和 DIP 时，frame 的 `crossOriginIsolated` 为 true，有 SharedArrayBuffer；`allow` 去掉、写成 `cross-origin-isolated 'none'`、去掉 `sandbox` 都一样。嵌入页面隔离时，带 DIP 的 frame 没有 `allow` 也隔离，只带 COEP 的没有 `allow` 就不隔离。frame 里从 blob: 起的专用 Worker 继承隔离，Worker 里再起的也继承（内核与进程 Worker 就是这样起的）：`crossOriginIsolated`、SharedArrayBuffer、共享的 WebAssembly.Memory、`Atomics.wait`、把 SharedArrayBuffer 发给 Worker 都可用。Firefox、WebKit 没有测（本机只有 Chromium）。
+- frame 下载的脚本和镜像与它同源，不需要 CORP。`portal.sw.js` 不在源的根目录时要 `Service-Worker-Allowed: /`：Portal 的 URL 是 `/__portal__/…`，SW 的作用域必须覆盖它。Portal 的响应由 SW 加上 COEP 和 `CORP: cross-origin`（原有）；Portal 页面不需要隔离，不加 DIP。
+- 本地：`scripts/serve.mjs` 给 `frame.html` 发 `CORP: cross-origin` 和 `Document-Isolation-Policy: isolate-and-require-corp`、给 `*.sw.js` 发 `Service-Worker-Allowed: /`；测试用的 `createServer(dir, { isolated: false })` 不发 COOP、COEP，`{ documentIsolation: false }` 不发 DIP。`http://127.0.0.1:<端口>` 和 `http://localhost:<端口>` 是两个源（也是两个站点），一个服务器同时服务两者：`http://127.0.0.1:8080/?frame=http://localhost:8080/dist/frame.html`（演示页加 `?node=1`、`?net=` 照常）。
+
+**没有共享内存时**。`boot()` 先查 box 将要运行的地方：不用 frame 查嵌入页面，用 frame 只由 frame 查自己（`src/api/isolation.ts`）。三项任一不成立都算没有：`crossOriginIsolated`、`SharedArrayBuffer` 存在、能建出共享的 `WebAssembly.Memory`（Chromium 在不隔离的文档里也建得出，所以第一项是 Chromium 里起作用的那项）。错误是 `H5BoxError`，按 `code` 判断：
+
+| `code` | 什么时候 | 多快（Chromium 153） |
+| --- | --- | --- |
+| `EOPNOTSUPP` | 没有共享内存：不用 frame 时在嵌入页面，用 frame 时在 frame 里。消息以固定的 `EOPNOTSUPP: no shared memory for h5box` 开头，接着是在哪里（`in this page` 或 `in the frame <URL>`）、原因，和两条出路 | 不用 frame 0.3 ms；用 frame 时 frame 一加载完就回，调用到拒绝约 20 ms，frame 只下载了 `frame.html` 和 `frame.js` |
+| `ETIMEDOUT` | frame 页面加载了却没有开始：地址错（404）、被 CSP 或 COEP 拦成错误页、不是 h5box 的 `frame.html` | iframe 的 `load` 之后 5 秒 |
+
+```js
+try {
+  box = await boot({ frame: 'https://sandbox.example/h5box/frame.html', rootfs });
+} catch (err) {
+  if (err.code !== 'EOPNOTSUPP') throw err;
+  // 这个浏览器里 box 跑不起来：降级（不提供终端、改到服务器上执行……）
+}
+```
+
+iframe 一直不触发 `load`（服务器挂着不回）时没有这 5 秒，靠浏览器自己的网络超时。内核 Worker 自己还有一道检查（没有 SharedArrayBuffer 时报 `EIO`），正常走不到。
 
 **部署**：
 
@@ -458,13 +482,13 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | 终端输出 `seq 1 50000`（339 KB），BusyBox 的 seq | 454–812 ms | 507–629 ms |
 | 同上，toolbox 的 seq（没有 BusyBox 时） | 58–69 ms | 42–55 ms |
 
-启动多出的约 20–30 ms 是 iframe 文档、`frame.js` 和两个 Worker 脚本的下载（重新验证）以及从 blob: 启动内核 Worker。调用和终端输出看不出差别：端口直通内核 Worker（frame 在另一个渲染进程里，跨进程的 MessagePort）。演示页冷启动（新的浏览器上下文）状态栏显示约 200 ms。
+启动多出的约 20–30 ms 是 iframe 文档、`frame.js` 和两个 Worker 脚本的下载（重新验证）以及从 blob: 启动内核 Worker。调用和终端输出看不出差别：端口直通内核 Worker。上表是 `frame.html` 还不带 DIP 时测的：Playwright 默认的 Chromium（headless shell）不做站点隔离，那时 frame 与嵌入页面同在一个渲染进程（嵌入页面主线程忙 600 ms，frame 的定时器也停着）。带 DIP 的 frame 进自己的进程，同一步骤里 frame 的调用与回显中位数变成 0.11–0.16 ms（页面里仍是 0.05 ms），是跨进程的 MessagePort 的代价，不是 DIP 本身：完整的 Chromium（`channel: 'chromium'`，有站点隔离）里 frame 带不带 DIP 都在自己的进程，调用、回显都约 0.1 ms，与嵌入页面不隔离时一样。演示页冷启动（新的浏览器上下文）状态栏显示约 200 ms。
 
 **不用 frame 的嵌入方要知道**：box 的一切与嵌入页面同源。WebAssembly 程序仍只能调用内核，出站网络只经网关；但 JavaScript 可执行文件（默认关闭）能读写这个源的全部存储、带着 cookie 请求这个源、绕过网关直接联网；Portal 页面与嵌入页面同源，在 iframe 里预览它就等于让 box 的程序在嵌入页面里执行脚本（`parent.document`、页面上的全局对象都够得着）。所以不要开 `jsExecutables` 运行不可信的代码，不要在页面里加载不可信程序的 Portal 页面（取数据用 `box.fetch`，给人看用 `box.share`，它的每个分享是独立的源），或者把整个应用放到一个专用的源上。
 
-**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价。
+**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、没有共享内存的错误连同错误码经端口传到 `boot()`、由别处提供的 Portal）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；最后测上表的代价（嵌入页面隔离，`frame.html` 也带 DIP）。浏览器步骤 `tests/e2e/steps/56-frame-isolation.mjs`：嵌入页面不发 COOP/COEP（断言它的 `crossOriginIsolated` 为 false）；frame 带 DIP 时启动，frame 的 `crossOriginIsolated` 为 true，跑命令、四个线程的 `/opt/tests/threads`，Portal 经 `box.fetch` 和 iframe；frame 不带 DIP 时 `boot()` 以 `EOPNOTSUPP` 在 2 秒内拒绝（实测约 20 ms），frame 只下载了 `frame.html` 和 `frame.js`；不用 frame 时同样的错误码；frame 地址错时 `ETIMEDOUT`。Firefox、WebKit 下第一项接受“启动成功”或“当即 `EOPNOTSUPP`”两种结果（没有在这两家跑过）。
 
-**限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面仍要跨源隔离（Chromium 的 `Document-Isolation-Policy` 能让 frame 自己隔离、嵌入方不必发 COOP/COEP，未做）。
+**限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃时，等待中的调用不会结束（与内核 Worker 崩溃时一样）；嵌入页面不隔离只在支持 `Document-Isolation-Policy` 的浏览器里可行（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离，这两家的行为按文档推断，没有实测）。
 
 ## 信号送达不做系统调用的线程
 
@@ -960,6 +984,7 @@ WebCodecs，量出上面的数字。
 | 被 CSP 拒绝的 WebSocket：Chromium 触发 error 事件，Firefox 的构造函数抛 `NS_ERROR_CONTENT_BLOCKED`，WebKit 抛 `SecurityError` | Firefox、WebKit | 都是拒绝，请求都没离开浏览器；frame 步骤按浏览器给期望值 |
 | Worker 里被策略拒绝的请求不触发 `securitypolicyviolation` 事件 | WebKit | 请求同样被拒、没有离开浏览器（两台服务器都没收到）；frame 步骤在 WebKit 不查这个事件，只查服务器的记录 |
 | `<iframe allow="cross-origin-isolated">` 不认识（控制台警告），跨源隔离的顶层页面下跨源 iframe 照样隔离 | Firefox | 不用处理 |
+| 不支持 `Document-Isolation-Policy`：嵌入页面不隔离时 frame 也不隔离 | Firefox、WebKit（按文档，没有实测） | 那里嵌入页面仍要 COOP + COEP；否则 `boot({ frame })` 当即以 `EOPNOTSUPP` 拒绝（见“隔离的源”）。`56-frame-isolation.mjs` 在这两家接受启动成功或这个错误 |
 | Playwright 的浏览器上下文里，重载之后 Cache API 是空的，之后的 `put` 也存不住（持久上下文正常） | Playwright 的 WebKit | h5box 不用改（缓存不在时照常按块下载）；“重载走缓存”一步在 WebKit 另开 `launchPersistentContext` 验证 |
 | `page.route()` 收不到被 Service Worker 接管的页面发出的请求，页面拿到的是服务器的 404 | Playwright 的 WebKit | 往 box 里放夹具文件的步骤（Vite 的两个）不用路由，从测试自己起的服务器取（`tests/e2e/host-files.mjs`，每次 16 个：一次挂起几千个请求，Chromium 报 `ERR_INSUFFICIENT_RESOURCES`） |
 | 机器负载高时，经 Service Worker 加载的同源 iframe 在 Playwright 里一直是 about:blank（`frames()`、`frameLocator` 都进不去），而文档其实已经加载完（从页面里看 `contentDocument`，地址、内容都对；Service Worker 一侧的日志也是完整的一次响应） | Playwright 的 Firefox | Portal 预览一步从页面里检查 iframe 的文档，不经 Playwright 的 frame。同一类的另一种表现：预览里的文档在第一个脚本里换掉地址（前端路由）之后，Playwright 有时只收到新地址的提交，认为原来那次导航一直没完成，`frame.title()` 返回 `Loading <URL>`、`frame.evaluate` 不返回；真实站点检查里 Express 的预览每次如此（服务器只收到一次请求，页面里看文档是完整的），`demo-smoke.mjs` 在页面模式下因此也问页面自己的 iframe |

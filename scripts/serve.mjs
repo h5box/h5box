@@ -11,10 +11,14 @@
 // It also answers Range and If-None-Match requests, as production servers do:
 // root filesystem images (*.h5img) are read in ranges and revalidated.
 //
-// A box in a frame on another origin (boot({ frame })) needs two more: its
+// A box in a frame on another origin (boot({ frame })) needs three more: its
 // frame page (frame.html) is embedded by a page of another origin, so it says
-// "Cross-Origin-Resource-Policy: cross-origin"; and the portal service worker
-// next to it is allowed to control the whole origin ("Service-Worker-Allowed: /").
+// "Cross-Origin-Resource-Policy: cross-origin"; it also says
+// "Document-Isolation-Policy: isolate-and-require-corp" (the value that goes
+// with COEP's require-corp), which makes it cross-origin isolated by itself in
+// Chromium 137 and later, so that the embedding page need not be; and the
+// portal service worker next to it is allowed to control the whole origin
+// ("Service-Worker-Allowed: /").
 // http://127.0.0.1:<port> and http://localhost:<port> are two origins, so one
 // server serves both the embedding page and the frame: the demo with
 // ?frame=http://localhost:<port>/dist/frame.html, opened at http://127.0.0.1:<port>/.
@@ -60,11 +64,18 @@ function parseRange(header, size) {
   return first >= size ? 'unsatisfiable' : [first, Math.min(last, size - 1)];
 }
 
-export function createServer(rootDir) {
+/**
+ * A static server for `rootDir`. For tests: `isolated: false` leaves out COOP
+ * and COEP (pages that are not cross-origin isolated), `documentIsolation:
+ * false` the Document-Isolation-Policy of frame.html.
+ */
+export function createServer(rootDir, { isolated = true, documentIsolation = true } = {}) {
   return http.createServer((req, res) => {
     // Set one by one rather than passed to writeHead(), so that listeners can read them back.
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    if (isolated) {
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    }
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Cache-Control', 'no-cache');
     const fail = (status, text) => {
@@ -85,7 +96,10 @@ export function createServer(rootDir) {
       return;
     }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
-    if (path.basename(file) === 'frame.html') res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (path.basename(file) === 'frame.html') {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (documentIsolation) res.setHeader('Document-Isolation-Policy', 'isolate-and-require-corp');
+    }
     if (file.endsWith('.sw.js')) res.setHeader('Service-Worker-Allowed', '/');
     fs.stat(file, (err, st) => {
       if (err || !st.isFile()) {

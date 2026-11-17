@@ -1,12 +1,14 @@
 // A box on an origin of its own (src/frame, src/api/frame.ts): the frame's
 // Content-Security-Policy, the kernel link over a port that a frame hands
-// over, and portals served where the frame says. The browser side is
-// tests/e2e/steps/55-frame.mjs.
+// over, the error of a frame or page without shared memory, and portals
+// served where the frame says. The browser side is
+// tests/e2e/steps/55-frame.mjs and 56-frame-isolation.mjs.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
-import { WorkerLink, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
+import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
+import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
 import type { ServiceEvent } from '../../src/kernel/service.ts';
 
@@ -113,10 +115,35 @@ describe('kernel link over a port', () => {
   it('reports a kernel that could not boot', async () => {
     const { port1, port2 } = new MessageChannel();
     const link = new WorkerLink(port1 as unknown as MessagePort, null, () => port1.close());
-    port2.postMessage({ type: 'boot-error', error: { message: 'not cross-origin isolated' } } satisfies FromKernelWorker);
-    await assert.rejects(link.ready, /not cross-origin isolated/);
+    port2.postMessage({ type: 'boot-error', error: { message: 'cannot load kernel.worker.js' } } satisfies FromKernelWorker);
+    await assert.rejects(link.ready, { code: 'EIO', message: 'cannot load kernel.worker.js' });
     await link.close();
     port2.close();
+  });
+
+  it('passes on the error of a frame without shared memory, code and all', async () => {
+    // What the frame page sends when it is started without shared memory (src/frame/frame.ts).
+    const sent = noSharedMemory('it is not cross-origin isolated', 'http://box.example/frame.html');
+    assert.deepEqual(serializeError(sent), { message: sent.message, errno: 95 });
+    assert.equal(sent.code, 'EOPNOTSUPP');
+    assert.ok(sent.message.startsWith(`${NO_SHARED_MEMORY} in the frame http://box.example/frame.html: it is not cross-origin isolated. `));
+    assert.match(sent.message, /"Document-Isolation-Policy: isolate-and-require-corp" \(Chromium 137 and later/);
+    assert.match(sent.message, /"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp" \(every browser\)/);
+    const { port1, port2 } = new MessageChannel();
+    const link = new WorkerLink(port1 as unknown as MessagePort, null, () => port1.close());
+    port2.postMessage({ type: 'boot-error', error: serializeError(sent) } satisfies FromKernelWorker);
+    await assert.rejects(link.ready, (err: unknown) => isH5BoxError(err, 'EOPNOTSUPP') && err.message === sent.message);
+    await link.close();
+    port2.close();
+  });
+
+  it('a page without shared memory: the same code and start, its own ways out', () => {
+    // Node.js is not a cross-origin isolated document.
+    assert.equal(sharedMemoryMissing(), 'it is not cross-origin isolated');
+    const err = noSharedMemory('it is not cross-origin isolated');
+    assert.equal(err.code, 'EOPNOTSUPP');
+    assert.ok(err.message.startsWith(`${NO_SHARED_MEMORY} in this page: it is not cross-origin isolated. Serve this page with "Cross-Origin-Opener-Policy`));
+    assert.match(err.message, /boot\(\{ frame \}\)\) whose page is served with "Document-Isolation-Policy: isolate-and-require-corp"/);
   });
 });
 

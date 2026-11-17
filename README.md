@@ -41,6 +41,7 @@ await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 ```
 
 - 页面必须跨源隔离，响应头要带 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。
+  用 `boot({ frame })` 且 frame 页面带 `Document-Isolation-Policy` 时，Chromium 137 起嵌入页面可以不隔离；不满足时 `boot()` 以 `code === 'EOPNOTSUPP'` 拒绝。
 - `dist/` 里的 `h5box.js`、`kernel.worker.js`、`process.worker.js` 放在同一目录；`portal.sw.js` 放在站点根路径。
 - 站点的 Content-Security-Policy 如果不允许 `blob:` worker，给 `boot()` 传 `cacheWorkerScript: false`。
 - 完整示例见 [`demo/main.ts`](demo/main.ts)；Node 里的用法见 [`src/node/index.ts`](src/node/index.ts)。

@@ -40,7 +40,7 @@ export interface SerializedError {
 }
 
 export function serializeError(err: unknown): SerializedError {
-  if (err instanceof KError) return { message: err.message, errno: err.errno };
+  if (err instanceof KError || isH5BoxError(err)) return { message: err.message, errno: err.errno };
   return { message: String((err as Error)?.message ?? err) };
 }
 

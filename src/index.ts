@@ -8,6 +8,7 @@
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
+import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
 import { checkEmbedderHosts, type InjectRules } from './kernel/net/fetch-rules.ts';
 import type { NetRecord } from './kernel/net/backend.ts';
@@ -150,10 +151,16 @@ export interface BootOptions {
    * frame's origin) and `connect`. The API is the same; portal URLs are on
    * the frame's origin. Images
    * (`rootfs`, mountImage()) are read by the kernel, from within the frame:
-   * serve them from its origin, or list them in `connect`. This page must
-   * be cross-origin isolated, the frame page served with
-   * "Cross-Origin-Embedder-Policy: require-corp" and
-   * "Cross-Origin-Resource-Policy: cross-origin" (docs/architecture.md, 隔离的源).
+   * serve them from its origin, or list them in `connect`. Serve the frame
+   * page with "Cross-Origin-Embedder-Policy: require-corp",
+   * "Cross-Origin-Resource-Policy: cross-origin" and
+   * "Document-Isolation-Policy: isolate-and-require-corp": the last makes the
+   * frame cross-origin isolated by itself (Chromium 137 and later), so that
+   * this page need not be; in other browsers this page must be cross-origin
+   * isolated (docs/architecture.md, 隔离的源). A frame without shared memory
+   * makes boot() reject as soon as it has loaded, with an H5BoxError whose
+   * code is "EOPNOTSUPP" (as boot() without `frame` in a page without it);
+   * a frame page that does not start, with "ETIMEDOUT".
    */
   frame?: string | URL | FrameOptions;
   /**
@@ -258,7 +265,13 @@ export interface BootOptions {
   // --- host commands (end) ---
 }
 
-/** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
+/**
+ * Boots a box in the current page, or in a frame (`frame`). Needs shared
+ * memory where the box runs: this page cross-origin isolated, or the frame
+ * (BootOptions.frame). Without it, rejects at once with an H5BoxError whose
+ * code is "EOPNOTSUPP" and whose message starts with
+ * "EOPNOTSUPP: no shared memory for h5box".
+ */
 export function boot(options: BootOptions = {}): Promise<H5Box> {
   const images: (string | URL | Blob | Uint8Array)[] = [];
   if (options.rootfs) images.push(options.rootfs);
@@ -271,12 +284,9 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
   if (typeof Worker === 'undefined') {
     throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
   }
-  if (!(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) {
-    throw new H5BoxError(
-      'h5box needs a cross-origin isolated page. Serve it with the headers ' +
-        '"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".',
-    );
-  }
+  // A box in a frame shares memory there, not in this page: the frame checks (src/frame/frame.ts).
+  const missing = options.frame ? null : sharedMemoryMissing();
+  if (missing !== null) throw noSharedMemory(missing);
   const network = networkBoot(options.network);
   let link: WorkerLink;
   let portals: PortalHost | undefined;

@@ -11,6 +11,7 @@
 
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from '../frame/protocol.ts';
 import { PORTAL_PREFIX } from '../portal/protocol.ts';
+import { E } from '../shared/errno.ts';
 import type { PortalHost } from './h5box.ts';
 import { H5BoxError, WorkerLink } from './link.ts';
 
@@ -43,14 +44,18 @@ function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
       done();
       resolve();
     };
-    // An error page (wrong headers, no such page) loads too, but says nothing.
+    // An error page (wrong address or headers, refused by a policy) loads too, but says nothing. A frame
+    // page that runs says hello whether or not the box can run there: one without shared memory says so
+    // when it is started (src/frame/frame.ts), at once, with code EOPNOTSUPP.
     iframe.onload = () => {
       timer = setTimeout(() => {
         done();
         reject(
           new H5BoxError(
-            `the frame ${iframe.src} did not start: it must be h5box's frame.html, served with ` +
+            `ETIMEDOUT: the frame ${iframe.src} did not start within ${START_GRACE_MS / 1000} s of loading: ` +
+              "it must be h5box's frame.html, served with " +
               '"Cross-Origin-Embedder-Policy: require-corp" and "Cross-Origin-Resource-Policy: cross-origin"',
+            E.TIMEDOUT,
           ),
         );
       }, START_GRACE_MS);
@@ -63,7 +68,8 @@ function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
 export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost }> {
   const url = new URL(String(options.url), location.href);
   const iframe = document.createElement('iframe');
-  // Cross-origin isolation (SharedArrayBuffer) is not granted to other origins' frames unless delegated.
+  // Cross-origin isolation (SharedArrayBuffer) reaches another origin's frame of an isolated page only if
+  // delegated. A frame page isolated by its own Document-Isolation-Policy does not need it.
   iframe.allow = 'cross-origin-isolated';
   // The frame needs its origin (storage, service worker) and scripts, nothing else: no popups, no navigating this page.
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');

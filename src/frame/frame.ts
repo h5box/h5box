@@ -17,6 +17,7 @@
 // Everything h5box needs is next to this page: kernel.worker.js,
 // process.worker.js and portal.sw.js.
 
+import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { servePortals } from '../portal/client.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
@@ -32,8 +33,14 @@ async function download(url: string): Promise<string> {
   return res.text();
 }
 
+// Checked before anything else: without shared memory the box cannot run here,
+// nothing is downloaded and the embedder is told so as soon as it asks (boot()
+// rejects with code EOPNOTSUPP instead of waiting for a kernel).
+const missing = sharedMemoryMissing();
+const unsupported = missing === null ? null : noSharedMemory(missing, location.href);
+
 // Downloaded while the embedder gets ready: nothing runs before the policy is in force.
-const scripts = Promise.all([download(kernelUrl), download(processUrl)]);
+const scripts = unsupported ? Promise.reject(unsupported) : Promise.all([download(kernelUrl), download(processUrl)]);
 scripts.catch(() => {});
 
 /** Puts the frame's Content-Security-Policy in force; it can only be tightened from now on. */
@@ -45,12 +52,7 @@ function enforce(policy: string): void {
 }
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
-  if (!crossOriginIsolated) {
-    throw new Error(
-      'the frame is not cross-origin isolated: the embedding page needs "Cross-Origin-Opener-Policy: same-origin" and ' +
-        '"Cross-Origin-Embedder-Policy: require-corp", and this page "Cross-Origin-Embedder-Policy: require-corp"',
-    );
-  }
+  if (unsupported) throw unsupported;
   const wisp = boot.network?.wisp;
   enforce(framePolicy(serviceWorkerUrl, [...(wisp ? [wisp] : []), ...boot.connect], fetchSources(boot.network)));
   const [kernelSource, processSource] = await scripts;
