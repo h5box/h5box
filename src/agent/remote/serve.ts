@@ -107,6 +107,7 @@ const GROUP_TEXT: Record<ToolGroup, string> = {
   read: 'reading files',
   write: 'changing files',
   search: 'searching files',
+  snapshot: 'taking and restoring checkpoints',
 };
 
 function randomId(): string {
@@ -406,6 +407,10 @@ const str = (a: Args, k: string): string => {
   return a[k] as string;
 };
 const opt = <T>(a: Args, k: string): T | undefined => (a[k] === null ? undefined : (a[k] as T | undefined));
+const snapshotId = (a: Args): number => {
+  if (!Number.isSafeInteger(a.id)) throw new RemoteError('invalid', 'id must be an integer');
+  return a.id as number;
+};
 
 /** `path` resolved, if the box lets the server `mode` it: below an allowed directory, not through a symbolic link. */
 async function allowed(c: Ctx, path: unknown, mode: 'read' | 'write'): Promise<string> {
@@ -531,6 +536,17 @@ const OPS: Record<string, Op> = {
   'jobs.list': { group: 'jobs', run: async (c) => c.kit.jobs.list() },
   'jobs.forget': { group: 'jobs', run: async (c, a) => c.kit.jobs.forget(a.id as number) },
   'jobs.killAll': { group: 'jobs', run: (c, a) => c.kit.jobs.killAll(opt(a, 'graceMs')) },
+  'snapshot.take': { group: 'snapshot', run: (c) => c.kit.checkpoint() },
+  'snapshot.restore': {
+    group: 'snapshot',
+    async run(c, a) {
+      const processes = opt<string>(a, 'processes');
+      if (processes !== undefined && processes !== 'kill' && processes !== 'keep') throw new RemoteError('invalid', 'processes must be "kill" or "keep"');
+      return c.kit.rollback(snapshotId(a), { processes });
+    },
+  },
+  'snapshot.drop': { group: 'snapshot', run: (c, a) => c.kit.dropCheckpoint(snapshotId(a)) },
+  'snapshot.list': { group: 'snapshot', run: (c) => c.kit.checkpoints() },
   'files.resolve': { group: 'read', run: (c, a) => c.kit.files.resolve(a.path as string) },
   'files.info': { group: 'read', run: async (c, a) => c.kit.files.info(await allowed(c, a.path, 'read')) },
   'files.read': { group: 'read', run: async (c, a) => c.kit.files.read(await allowed(c, a.path, 'read'), { offset: opt(a, 'offset'), limit: opt(a, 'limit') }) },

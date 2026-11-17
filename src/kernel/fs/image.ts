@@ -4,7 +4,8 @@
 //
 // Layout (integers little-endian):
 //
-//   header  48 bytes: magic "\x89h5img\r\n", u32 version (1), u32 reserved (0),
+//   header  48 bytes: magic "\x89h5img\r\n", u32 version (1 or 2), u32 index CRC
+//           (version 2: CRC-32 of the stored index; version 1: 0, not checked),
 //           u64 index offset, u64 index length, u64 data offset, u64 data length
 //   index   raw deflate of the JSON ImageIndex below
 //   data    the chunks, one after the other
@@ -14,12 +15,33 @@
 // is its offset in that stream. The stream is cut into `chunkSize` pieces,
 // each stored raw-deflated, or as is when deflating does not make it smaller:
 // a chunk is deflated exactly when its stored length is below its raw length.
+//
+// Version 2 is a layer (a snapshot, snapshot.ts): what changed on top of the
+// images its index lists in `lower`, which must be mounted first. Its entries
+// replace those below at their paths and directories merge, as with any
+// image; besides, an entry may be a whiteout (`w`: what is below at this
+// path goes), a directory may be opaque (`q`: it replaces the one below
+// instead of merging with it) or be there only for what it holds (`k`: the
+// one below keeps its attributes), and a file's contents may be in an image
+// below (`b`: its index in `lower`; `o` is then the offset in that image).
+// A layer may also carry, in `local`, directories that were kept in the
+// box's memory under a mounted storage (LocalDirs, extfs.ts), by the path
+// they had in the box: plain trees, their contents in the same stream, put
+// back when a storage is mounted there again (imagefs.ts).
+//
+// What is checked: the file's length against the header, the index (its CRC
+// in version 2, then every field) before anything is mounted, and each chunk
+// against its CRC when it is read. CRC-32 finds damage (a truncated or
+// mangled download, a stale cache), not tampering: whoever can change the
+// file can change the CRCs (docs/snapshots.md, "完整性").
 
 import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 
 export const IMAGE_MAGIC = Uint8Array.of(0x89, 0x68, 0x35, 0x69, 0x6d, 0x67, 0x0d, 0x0a);
 export const IMAGE_VERSION = 1;
+/** The version of layers (snapshots): images over the images their index names. */
+export const LAYER_VERSION = 2;
 export const HEADER_SIZE = 48;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
 /**
@@ -34,6 +56,8 @@ const DEFAULT_MEMORY_BUDGET = 16 * 1024 * 1024;
 const CACHE_PATH = '/.h5box-image/';
 
 export interface ImageHeader {
+  /** CRC-32 of the stored index; version 2 only (0 in version 1). */
+  indexCrc?: number;
   indexOffset: number;
   indexLength: number;
   dataOffset: number;
@@ -65,6 +89,15 @@ export interface ImageEntry {
   i?: number;
   /** Directories: children, sorted by name. */
   c?: ImageEntry[];
+  // Layers only (version 2):
+  /** A whiteout: the entry below at this path is removed. Nothing else is set but `n`. */
+  w?: 1;
+  /** An opaque directory: replaces the directory below instead of merging with it. */
+  q?: 1;
+  /** A directory there for what is in it: the one below keeps its attributes. */
+  k?: 1;
+  /** Regular files: the contents are in `lower[b]`, at offset `o` of its content stream. */
+  b?: number;
 }
 
 export interface ImageIndex {
@@ -76,6 +109,14 @@ export interface ImageIndex {
   /** Per chunk: stored length and CRC-32 of the stored bytes. */
   chunks: [number, number][];
   root: ImageEntry;
+  /** Layers: the ids of the images it goes over, the first one lowest. */
+  lower?: string[];
+  /**
+   * Layers: directories kept in the box's memory under a mounted storage, by
+   * their absolute path in the box. Each is a directory entry named "" with
+   * plain entries in it (no whiteouts, no contents below).
+   */
+  local?: Record<string, ImageEntry>;
 }
 
 /** Persistent storage for parts of images: a Cache API cache. */
@@ -85,11 +126,12 @@ const corrupt = (detail: string): KError => new KError(E.INVAL, `not a valid h5i
 
 // --- header ----------------------------------------------------------------------
 
-export function encodeHeader(h: ImageHeader): Uint8Array {
+export function encodeHeader(h: ImageHeader, version = IMAGE_VERSION): Uint8Array {
   const bytes = new Uint8Array(HEADER_SIZE);
   const view = new DataView(bytes.buffer);
   bytes.set(IMAGE_MAGIC);
-  view.setUint32(8, IMAGE_VERSION, true);
+  view.setUint32(8, version, true);
+  view.setUint32(12, h.indexCrc ?? 0, true);
   view.setBigUint64(16, BigInt(h.indexOffset), true);
   view.setBigUint64(24, BigInt(h.indexLength), true);
   view.setBigUint64(32, BigInt(h.dataOffset), true);
@@ -97,18 +139,18 @@ export function encodeHeader(h: ImageHeader): Uint8Array {
   return bytes;
 }
 
-export function decodeHeader(bytes: Uint8Array): ImageHeader {
+export function decodeHeader(bytes: Uint8Array): ImageHeader & { version: number } {
   if (bytes.length < HEADER_SIZE) throw corrupt('too short');
   if (IMAGE_MAGIC.some((b, i) => bytes[i] !== b)) throw corrupt('bad magic');
   const view = new DataView(bytes.buffer, bytes.byteOffset, HEADER_SIZE);
   const version = view.getUint32(8, true);
-  if (version !== IMAGE_VERSION) throw corrupt(`unsupported version ${version}`);
+  if (version !== IMAGE_VERSION && version !== LAYER_VERSION) throw corrupt(`unsupported version ${version}`);
   const u64 = (at: number): number => {
     const v = view.getBigUint64(at, true);
     if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw corrupt('offset out of range');
     return Number(v);
   };
-  const h = { indexOffset: u64(16), indexLength: u64(24), dataOffset: u64(32), dataLength: u64(40) };
+  const h = { version, indexCrc: view.getUint32(12, true), indexOffset: u64(16), indexLength: u64(24), dataOffset: u64(32), dataLength: u64(40) };
   if (h.indexOffset < HEADER_SIZE || h.indexLength === 0 || h.indexOffset + h.indexLength > h.dataOffset) {
     throw corrupt('bad index position');
   }
@@ -117,20 +159,39 @@ export function decodeHeader(bytes: Uint8Array): ImageHeader {
 
 // --- checksums and decompression ---------------------------------------------------
 
-const CRC_TABLE = (() => {
-  const t = new Int32Array(256);
+/** CRC-32 tables for slicing by 8: table k gives the CRC of a byte followed by k zero bytes. */
+const CRC_TABLES = (() => {
+  const t = new Int32Array(256 * 8);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     t[n] = c;
+  }
+  for (let n = 0; n < 256; n++) {
+    for (let k = 1; k < 8; k++) t[k * 256 + n] = t[(t[(k - 1) * 256 + n] & 0xff)] ^ (t[(k - 1) * 256 + n] >>> 8);
   }
   return t;
 })();
 
 /** CRC-32 (as in zlib), unsigned. */
 export function crc32(bytes: Uint8Array): number {
+  const t = CRC_TABLES;
   let c = -1;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  let i = 0;
+  const end8 = bytes.length & ~7;
+  for (; i < end8; i += 8) {
+    const a = c ^ (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24));
+    c =
+      t[1792 + (a & 0xff)] ^
+      t[1536 + ((a >>> 8) & 0xff)] ^
+      t[1280 + ((a >>> 16) & 0xff)] ^
+      t[1024 + (a >>> 24)] ^
+      t[768 + bytes[i + 4]] ^
+      t[512 + bytes[i + 5]] ^
+      t[256 + bytes[i + 6]] ^
+      t[bytes[i + 7]];
+  }
+  for (; i < bytes.length; i++) c = t[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ -1) >>> 0;
 }
 
@@ -144,9 +205,15 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array> {
 const isUint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
 /** Checks everything mounting and reading rely on, so that a bad index fails before anything is touched. */
-function checkIndex(raw: unknown, dataLength: number): ImageIndex {
+function checkIndex(raw: unknown, dataLength: number, version: number): ImageIndex {
   const index = raw as ImageIndex;
   if (!index || typeof index !== 'object') throw corrupt('index is not an object');
+  const layer = version === LAYER_VERSION;
+  if (layer !== (index.lower !== undefined)) throw corrupt(layer ? 'a layer without lower images' : 'lower images in a plain image');
+  const lower = index.lower ?? [];
+  if (!Array.isArray(lower) || lower.some((id) => typeof id !== 'string' || !/^[0-9a-f]{16,64}$/.test(id))) {
+    throw corrupt('bad lower images');
+  }
   if (typeof index.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(index.id)) throw corrupt('bad id');
   const { chunkSize, size, chunks } = index;
   if (!isUint(chunkSize) || chunkSize === 0 || !isUint(size) || !Array.isArray(chunks)) throw corrupt('bad chunk table');
@@ -160,7 +227,8 @@ function checkIndex(raw: unknown, dataLength: number): ImageIndex {
   if (stored !== dataLength) throw corrupt('chunks do not fill the data region');
 
   const links = new Set<number>();
-  const check = (e: ImageEntry, depth: number): void => {
+  /** `plain`: the layer-only kinds of entry are not allowed (`local` trees). */
+  const check = (e: ImageEntry, depth: number, plain = !layer): void => {
     const isRoot = depth === 0;
     if (!e || typeof e !== 'object' || typeof e.n !== 'string') throw corrupt('bad entry');
     if (isRoot ? e.n !== '' : e.n === '' || e.n === '.' || e.n === '..' || /[/\0]/.test(e.n)) {
@@ -168,6 +236,12 @@ function checkIndex(raw: unknown, dataLength: number): ImageIndex {
     }
     // Deeper than any path Linux can name (PATH_MAX is 4096).
     if (depth > 2048) throw corrupt('tree too deep');
+    if (e.w !== undefined) {
+      if (plain || isRoot || e.w !== 1 || Object.keys(e).length !== 2) throw corrupt(`bad whiteout ${e.n}`);
+      return;
+    }
+    if (e.q !== undefined && (plain || e.q !== 1 || (e.m & S_IFMT) !== S_IFDIR || isRoot)) throw corrupt(`bad opaque directory ${e.n}`);
+    if (e.k !== undefined && (plain || e.k !== 1 || (e.m & S_IFMT) !== S_IFDIR || e.q !== undefined)) throw corrupt(`bad kept directory ${e.n}`);
     if (e.i !== undefined) {
       if (!isUint(e.i) || isRoot) throw corrupt(`bad link key in ${e.n}`);
       if (links.has(e.i)) return; // a further name for an inode seen before
@@ -185,14 +259,17 @@ function checkIndex(raw: unknown, dataLength: number): ImageIndex {
         if (!Array.isArray(e.c)) throw corrupt(`bad children of ${e.n}`);
         const names = new Set<string>();
         for (const child of e.c) {
-          check(child, depth + 1);
+          check(child, depth + 1, plain);
           if (names.has(child.n)) throw corrupt(`duplicate name ${child.n}`);
           names.add(child.n);
         }
         break;
       }
       case S_IFREG:
-        if (!isUint(e.s) || !isUint(e.o) || e.o + e.s > size) throw corrupt(`bad extent of ${e.n}`);
+        if (e.b !== undefined) {
+          // The extent is checked against the lower image when the layer is mounted.
+          if (plain || !isUint(e.b) || e.b >= lower.length || !isUint(e.s) || !isUint(e.o)) throw corrupt(`bad extent of ${e.n}`);
+        } else if (!isUint(e.s) || !isUint(e.o) || e.o + e.s > size) throw corrupt(`bad extent of ${e.n}`);
         break;
       case S_IFLNK:
         if (typeof e.l !== 'string' || e.l.length === 0 || e.l.length > 4095) throw corrupt(`bad target of ${e.n}`);
@@ -208,6 +285,18 @@ function checkIndex(raw: unknown, dataLength: number): ImageIndex {
     }
   };
   check(index.root, 0);
+  if (index.local !== undefined) {
+    const local = index.local;
+    if (!layer || !local || typeof local !== 'object' || Array.isArray(local)) throw corrupt('bad local directories');
+    for (const [path, e] of Object.entries(local)) {
+      if (!/^(\/[^/\0]+)+$/.test(path) || path.split('/').some((n) => n === '.' || n === '..')) {
+        throw corrupt(`bad local directory ${JSON.stringify(path)}`);
+      }
+      // Each tree has its own hard-link keys.
+      links.clear();
+      check(e, 0, true);
+    }
+  }
   return index;
 }
 
@@ -239,6 +328,32 @@ export class BytesSource implements ImageSource {
   async read(offset: number, length: number): Promise<Uint8Array> {
     const out = this.data.subarray(offset, offset + length);
     this.requests++;
+    this.bytes += out.length;
+    return out;
+  }
+}
+
+/** An image in a Blob (a File the page picked, one in OPFS or IndexedDB, a snapshot): read in slices, never whole. */
+export class BlobSource implements ImageSource {
+  readonly size: number;
+  requests = 0;
+  bytes = 0;
+  private readonly blob: Blob;
+
+  constructor(blob: Blob) {
+    this.blob = blob;
+    this.size = blob.size;
+  }
+
+  async read(offset: number, length: number): Promise<Uint8Array> {
+    this.requests++;
+    let out: Uint8Array;
+    try {
+      out = new Uint8Array(await this.blob.slice(offset, offset + length).arrayBuffer());
+    } catch (err) {
+      // A File whose file changed or went away on disk (NotReadableError).
+      throw new KError(E.IO, `cannot read the image: ${(err as Error)?.message ?? err}`);
+    }
     this.bytes += out.length;
     return out;
   }
@@ -534,6 +649,10 @@ export class ImageReader {
 export interface OpenedImage {
   /** The directory tree, for mounting; not kept by the reader. */
   root: ImageEntry;
+  /** A layer: the ids of the images it goes over (ImageIndex.lower). */
+  lower: string[] | null;
+  /** A layer: the directories kept in memory under storages it saved (ImageIndex.local). */
+  local: Record<string, ImageEntry> | null;
   reader: ImageReader;
 }
 
@@ -565,15 +684,18 @@ async function decodeHead(
   if (source.size !== null && source.size !== end) throw corrupt(`the file has ${source.size} bytes, its header says ${end}`);
   const indexEnd = header.indexOffset + header.indexLength;
   if (head.length < indexEnd) throw corrupt('truncated index');
+  const stored = head.subarray(header.indexOffset, indexEnd);
+  if (header.version === LAYER_VERSION && crc32(stored) !== header.indexCrc) throw corrupt('the index does not match its CRC');
   let json: unknown;
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(head.subarray(header.indexOffset, indexEnd)));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(stored));
     json = JSON.parse(text);
   } catch {
     throw corrupt('unreadable index');
   }
-  const index = checkIndex(json, header.dataLength);
-  return { root: index.root, reader: new ImageReader(source, header, index, options, prefix) };
+  const index = checkIndex(json, header.dataLength, header.version);
+  const reader = new ImageReader(source, header, index, options, prefix);
+  return { root: index.root, lower: index.lower ?? null, local: index.local ?? null, reader };
 }
 
 /** Opens an image: reads its header and index, and nothing else. */
@@ -624,4 +746,138 @@ async function dropChunks(cache: ImageCache, base: string, id: string): Promise<
   } catch {
     // Best effort.
   }
+}
+
+// --- writing (in the kernel: web APIs only; tools/mkimage.mjs writes images on the host) ---
+
+async function deflate(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** One file's contents in the content stream: its bytes, or what reads them. */
+export type ContentPiece = Uint8Array | (() => Promise<Uint8Array>);
+
+/** A chunk as stored: raw-deflated if that is smaller, else `raw` itself. */
+export type ChunkPacker = (raw: Uint8Array) => Promise<Uint8Array>;
+
+/** ChunkPacker on this thread. */
+export async function packChunk(raw: Uint8Array): Promise<Uint8Array> {
+  const packed = await deflate(raw);
+  return packed.length < raw.length ? packed : raw;
+}
+
+export interface EncodeOptions {
+  /** Makes a layer over these images (LAYER_VERSION). */
+  lower?: string[];
+  /** A layer's directories kept in memory under storages (ImageIndex.local); their contents follow the root's in `pieces`. */
+  local?: Record<string, ImageEntry>;
+  /** Deflates the chunks (default true); without, they are stored as they are, which is many times faster. */
+  compress?: boolean;
+  /** Deflates them elsewhere (Platform.packChunk: on other threads); default packChunk. */
+  pack?: ChunkPacker;
+  chunkSize?: number;
+}
+
+export interface EncodedImage {
+  blob: Blob;
+  id: string;
+  chunks: number;
+  /** Length of the content stream. */
+  size: number;
+}
+
+/** Chunks being deflated at once. */
+const DEFLATE_WINDOW = 8;
+/** Stored chunks are gathered into a Blob every so many bytes, so that memory holds no more than that. */
+const FOLD_BYTES = 16 << 20;
+
+/**
+ * Writes an image from its tree (the files' `o` and `s` set) and the
+ * contents of its content stream in order. The id is random: images written
+ * here are not reproducible builds, and a Blob is never hashed whole.
+ */
+export async function encodeImage(root: ImageEntry, pieces: ContentPiece[], options: EncodeOptions = {}): Promise<EncodedImage> {
+  const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
+  const compress = options.compress ?? true;
+  const pack = options.pack ?? packChunk;
+  const table: [number, number][] = [];
+  const parts: BlobPart[] = [];
+  let folded: Uint8Array[] = [];
+  let foldedBytes = 0;
+  let inflight: Promise<void>[] = [];
+  let size = 0;
+
+  const store = (index: number, raw: Uint8Array): Promise<void> => {
+    const done = (stored: Uint8Array): void => {
+      table[index] = [stored.length, crc32(stored)];
+      folded[index] = stored;
+    };
+    if (!compress) {
+      done(raw);
+      return Promise.resolve();
+    }
+    return pack(raw).then(done);
+  };
+  // Chunks are numbered from the start; `folded` holds those since the last fold, at their numbers.
+  let firstUnfolded = 0;
+  const fold = (upTo: number): void => {
+    const run = folded.slice(firstUnfolded, upTo) as Uint8Array<ArrayBuffer>[];
+    if (run.length > 0) parts.push(new Blob(run));
+    for (let i = firstUnfolded; i < upTo; i++) delete folded[i];
+    firstUnfolded = upTo;
+    foldedBytes = 0;
+  };
+
+  let chunk = new Uint8Array(chunkSize);
+  let fill = 0;
+  let next = 0;
+  const flush = async (): Promise<void> => {
+    if (fill === 0) return;
+    const raw = fill === chunkSize ? chunk : chunk.subarray(0, fill);
+    inflight.push(store(next++, raw));
+    foldedBytes += fill;
+    chunk = new Uint8Array(chunkSize);
+    fill = 0;
+    if (inflight.length >= DEFLATE_WINDOW || foldedBytes >= FOLD_BYTES) {
+      await Promise.all(inflight);
+      inflight = [];
+      if (foldedBytes >= FOLD_BYTES) fold(next);
+    }
+  };
+  for (const piece of pieces) {
+    const bytes = piece instanceof Uint8Array ? piece : await piece();
+    size += bytes.length;
+    for (let at = 0; at < bytes.length; ) {
+      const n = Math.min(chunkSize - fill, bytes.length - at);
+      chunk.set(bytes.subarray(at, at + n), fill);
+      fill += n;
+      at += n;
+      if (fill === chunkSize) await flush();
+    }
+  }
+  await flush();
+  await Promise.all(inflight);
+  fold(next);
+  folded = [];
+
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  const id = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
+  const index: ImageIndex = { id, chunkSize, size, chunks: table, root };
+  if (options.lower) index.lower = options.lower;
+  if (options.lower && options.local && Object.keys(options.local).length > 0) index.local = options.local;
+  const packedIndex = await deflate(new TextEncoder().encode(JSON.stringify(index)));
+  const data = new Blob(parts);
+  const header = encodeHeader(
+    {
+      indexCrc: options.lower ? crc32(packedIndex) : 0,
+      indexOffset: HEADER_SIZE,
+      indexLength: packedIndex.length,
+      dataOffset: HEADER_SIZE + packedIndex.length,
+      dataLength: data.size,
+    },
+    options.lower ? LAYER_VERSION : IMAGE_VERSION,
+  );
+  const blob = new Blob([header as Uint8Array<ArrayBuffer>, packedIndex as Uint8Array<ArrayBuffer>, data]);
+  return { blob, id, chunks: table.length, size };
 }

@@ -10,10 +10,11 @@ import { applyUpdate, createFromDiff, parsePatch } from '../../src/agent/patch.t
 import { ToolError, clip, insertAfterLine, looksBinary, numberLines, plainText, replaceExact, shq, splitLines } from '../../src/agent/text.ts';
 import { resolvePath } from '../../src/agent/files.ts';
 import { ordered } from '../../src/agent/walk.ts';
-import { GENERIC_TOOLS, runTool, toolDefinitions } from '../../src/agent/generic.ts';
-import { claudeTools } from '../../src/agent/claude.ts';
-import { OPENAI_APPLY_PATCH_TOOL, OPENAI_SHELL_TOOL } from '../../src/agent/openai.ts';
-import type { AgentToolkit } from '../../src/agent/toolkit.ts';
+import { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
+import { claudeTools, runClaudeTool } from '../../src/agent/claude.ts';
+import { OPENAI_APPLY_PATCH_TOOL, OPENAI_SHELL_TOOL, runOpenAIToolCalls } from '../../src/agent/openai.ts';
+import { Toolkit, type AgentToolkit, type FileOps, type JobOps, type ToolkitOptions } from '../../src/agent/toolkit.ts';
+import type { RestoreInfo, SnapshotInfo } from '../../src/kernel/snapshot.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -320,6 +321,45 @@ describe('tool definitions', () => {
     }
   });
 
+  it('offers the checkpoint tools only when the toolkit has options.checkpoints', async () => {
+    const off = new Checkpoints();
+    const on = new Checkpoints({ checkpoints: true });
+    assert.deepEqual(genericTools(off), GENERIC_TOOLS);
+    assert.deepEqual(genericTools(on).map((t) => t.name).slice(-2), ['checkpoint', 'restore_checkpoint']);
+    assert.deepEqual(claudeTools({ checkpoints: true }).slice(2), toolDefinitions('anthropic', CHECKPOINT_TOOLS));
+    // Off, a call by that name is the embedder's (Claude, OpenAI) or unknown (the generic tools).
+    assert.equal(await runClaudeTool(off, { type: 'tool_use', id: 't1', name: 'checkpoint', input: {} }), null);
+    const call = { type: 'function_call', call_id: 'c1', name: 'checkpoint', arguments: '{}' };
+    assert.equal((await runOpenAIToolCalls(off, [call])).unhandled.length, 1);
+    assert.deepEqual(await runTool(off, 'checkpoint', {}), { content: 'Error: unknown tool checkpoint', isError: true });
+    assert.deepEqual(off.taken, []);
+    assert.equal((await runClaudeTool(on, { type: 'tool_use', id: 't2', name: 'checkpoint', input: {} }))?.content.split('\n')[0], 'Checkpoint 1 saved: the files of the sandbox as they are now (42 files and directories; /tmp, /run and mounted directories are not in it, nor running processes).');
+    assert.equal((await runOpenAIToolCalls(on, [call])).items.length, 1);
+  });
+
+  it("keeps the model's checkpoints apart, at most `max`, and restores only those", async () => {
+    const kit = new Checkpoints({ checkpoints: { max: 2 } });
+    await kit.checkpoint(); // the embedder's own
+    assert.match((await runTool(kit, 'checkpoint', { label: 'tests pass' })).content, /^Checkpoint 2 saved.*\n.*id 2 puts them back.*\nYour checkpoints: 2 \(tests pass\)\.$/);
+    await runTool(kit, 'checkpoint', {});
+    const third = await runTool(kit, 'checkpoint', { label: 'after the upgrade' });
+    assert.match(third.content, /Your checkpoints: 3, 4 \(after the upgrade\)\.\nDropped, as at most 2 are kept: 2\.$/);
+    assert.deepEqual(kit.dropped, [2]);
+    for (const id of [1, 2]) {
+      assert.deepEqual(await runTool(kit, 'restore_checkpoint', { id }), { content: `Error: there is no checkpoint ${id}; yours are: 3, 4 (after the upgrade)`, isError: true });
+    }
+    const r = await runTool(kit, 'restore_checkpoint', { id: 4 });
+    assert.equal(r.isError, false);
+    assert.equal(
+      r.content,
+      'The files of the sandbox are back as they were at checkpoint 4 (after the upgrade): 3 change(s) undone.\n' +
+        'Every process in the sandbox was ended (2), servers and background jobs included: start again those you need. The shell starts again in its directory, with its exported variables.\n' +
+        '/tmp, /run and mounted directories were not changed. Your checkpoints are kept: 3, 4 (after the upgrade).',
+    );
+    assert.deepEqual(kit.restored, [4]);
+    assert.deepEqual(await runTool(kit, 'restore_checkpoint', { id: '4' }), { content: 'Error: id must be an integer', isError: true });
+  });
+
   it('rejects bad arguments before touching the box', async () => {
     const kit = {} as AgentToolkit;
     assert.deepEqual(await runTool(kit, 'read_file', '{}'), { content: 'Error: path is required', isError: true });
@@ -328,3 +368,38 @@ describe('tool definitions', () => {
     assert.deepEqual(await runTool(kit, 'nope', {}), { content: 'Error: unknown tool nope', isError: true });
   });
 });
+
+/** A toolkit with checkpoints and nothing else. */
+class Checkpoints extends Toolkit {
+  readonly files = {} as FileOps;
+  readonly jobs = {} as JobOps;
+  readonly taken: number[] = [];
+  readonly dropped: number[] = [];
+  readonly restored: number[] = [];
+
+  constructor(options: ToolkitOptions = {}) {
+    super(options);
+  }
+  shell(): never {
+    throw new Error('no shell here');
+  }
+  exec(): never {
+    throw new Error('no exec here');
+  }
+  async close(): Promise<void> {}
+  async checkpoint(): Promise<SnapshotInfo> {
+    const id = this.taken.length + 1;
+    this.taken.push(id);
+    return { id, time: 0, inodes: 42, recorded: 42, bytes: 0, ms: 1 };
+  }
+  async rollback(id: number): Promise<RestoreInfo> {
+    this.restored.push(id);
+    return { changed: 3, killed: [5, 6], ms: 1 };
+  }
+  async dropCheckpoint(id: number): Promise<void> {
+    this.dropped.push(id);
+  }
+  async checkpoints(): Promise<SnapshotInfo[]> {
+    return [];
+  }
+}

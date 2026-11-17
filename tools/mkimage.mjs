@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 // Builds a root filesystem image (*.h5img; the format is described in
 // src/kernel/fs/image.ts) from host directories and/or a list of entries.
-// The same input gives the same bytes (with the same zlib).
+// The same input gives the same bytes (with the same zlib). It writes
+// version 1, a whole tree; layers (version 2) are snapshots, which boxes
+// export themselves (docs/snapshots.md).
 //
 // Usage: node tools/mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]
 //          [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]
+//        node tools/mkimage.mjs --check <image.h5img>...
+//
+// --check reads images of either version as a box does, every chunk against
+// its CRC, and tells what each holds; it exits 1 if one is damaged.
 //
 // A list entry is { path, type, mode, uid, gid, mtime (ms), data | source, target, rdev } with
 // type file (data: a string, or source: a host file), dir, symlink (target), link (a hard link
@@ -16,7 +22,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { DEFAULT_CHUNK_SIZE, HEADER_SIZE, crc32, encodeHeader } from '../src/kernel/fs/image.ts';
+import {
+  BytesSource,
+  DEFAULT_CHUNK_SIZE,
+  HEADER_SIZE,
+  IMAGE_VERSION,
+  LAYER_VERSION,
+  crc32,
+  encodeHeader,
+  openImage,
+} from '../src/kernel/fs/image.ts';
 
 const TYPE_BITS = {
   file: 0o100000,
@@ -246,8 +261,62 @@ export function writeImage(file, options) {
   return { ...info, bytes: image.length };
 }
 
+/**
+ * Reads a whole image (either version) as a box would: header, index, and
+ * every chunk against its CRC. Throws on damage; returns what the image holds.
+ */
+export async function checkImage(bytes) {
+  const { root, lower, local, reader } = await openImage(new BytesSource(bytes), { memoryBudget: 0 });
+  const counts = { entries: 0, files: 0, whiteouts: 0, below: 0 };
+  const walk = (e) => {
+    for (const c of e.c ?? []) {
+      counts.entries++;
+      if (c.w) counts.whiteouts++;
+      else if (c.s !== undefined) {
+        counts.files++;
+        if (c.b !== undefined) counts.below++;
+      }
+      walk(c);
+    }
+  };
+  walk(root);
+  // Directories kept in memory under storages: their entries count with the rest.
+  const saved = Object.keys(local ?? {});
+  for (const path of saved) walk(local[path]);
+  const step = 4 * DEFAULT_CHUNK_SIZE;
+  for (let at = 0; at < reader.size; at += step) await reader.read(at, Math.min(step, reader.size - at));
+  return { version: lower ? LAYER_VERSION : IMAGE_VERSION, id: reader.id, lower, local: saved, size: reader.size, ...counts };
+}
+
+const mib = (n) => (n / 1048576).toFixed(2);
+
+async function checkCommand(files) {
+  let damaged = 0;
+  for (const file of files) {
+    try {
+      const i = await checkImage(new Uint8Array(fs.readFileSync(file)));
+      const kind = i.lower ? `version 2, a layer over ${i.lower.join(', ')}` : 'version 1';
+      const whiteouts = i.lower ? ` (${i.whiteouts} whiteouts)` : '';
+      const below = i.lower ? ` (${i.below} with contents in the images below)` : '';
+      const local = i.local.length ? `; directories kept in memory under storages: ${i.local.join(', ')}` : '';
+      console.log(`${file}: ${kind}; id ${i.id}; ${i.entries} entries${whiteouts}, ${i.files} files${below}, ${mib(i.size)} MiB of contents${local}: intact`);
+    } catch (err) {
+      damaged++;
+      console.error(`${file}: ${err.message}`);
+    }
+  }
+  process.exit(damaged ? 1 : 0);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
+  if (args[0] === '--check') {
+    if (args.length < 2) {
+      console.error('usage: mkimage.mjs --check <image.h5img>...');
+      process.exit(2);
+    }
+    await checkCommand(args.slice(1));
+  }
   const take = (flag) => {
     const i = args.indexOf(flag);
     return i < 0 ? undefined : args.splice(i, 2)[1];
@@ -260,6 +329,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!out || (dirs.length === 0 && !list) || dirs.some((d) => d.startsWith('--'))) {
     console.error('usage: mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]');
     console.error('         [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]');
+    console.error('       mkimage.mjs --check <image.h5img>...');
     process.exit(2);
   }
   const mtime = seconds === undefined ? undefined : Number(seconds) * 1000;
@@ -279,7 +349,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     mtime: mtime ?? 0,
     chunkSize: chunkKiB ? Number(chunkKiB) * 1024 : undefined,
   });
-  const mib = (n) => (n / 1048576).toFixed(2);
   console.log(
     `${out}: ${info.entries} entries, ${info.files} files, ${mib(info.size)} MiB of contents -> ` +
       `${mib(info.bytes)} MiB in ${info.chunks} chunks (id ${info.id})`,

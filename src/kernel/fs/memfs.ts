@@ -41,6 +41,17 @@ export interface FsQuota {
 
 export type LazyContent = () => Uint8Array | Promise<Uint8Array>;
 
+/**
+ * A file's contents as a snapshot keeps them (snapshot.ts): its bytes, or
+ * (`data` null) the loader that still provides them; `source`: what they
+ * have been unchanged since (MemFile.markSource), if anything.
+ */
+export interface FileContent {
+  data: Uint8Array | null;
+  size: number;
+  source: unknown;
+}
+
 export class MemFs extends SuperBlock {
   readonly fstype: string;
   readonly root: MemDir;
@@ -51,6 +62,11 @@ export class MemFs extends SuperBlock {
    * a file is charged in full when first changed). Unlinked files give theirs back.
    */
   usedBytes = 0;
+  /**
+   * Of usedBytes: file data that only snapshots hold (snapshot.ts), the
+   * contents files had before they were changed or removed.
+   */
+  retained = 0;
   /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
   capacityBytes = 4 * 1024 * 1024 * 1024;
   /** Invoked after any change, for persistence layers. */
@@ -70,10 +86,10 @@ export class MemFs extends SuperBlock {
     return q ? Math.min(own, q.fsLimit - q.fsUsed) : own;
   }
 
-  /** Charges `bytes` of file data (gives them back if negative): ENOSPC if there is no room. */
-  charge(bytes: number): void {
+  /** Charges `bytes` of file data (gives them back if negative): ENOSPC if there is no room, unless `force`. */
+  charge(bytes: number, force = false): void {
     const q = this.host.quota;
-    if (bytes > 0 && bytes > this.room()) {
+    if (!force && bytes > 0 && bytes > this.room()) {
       if (q && bytes > q.fsLimit - q.fsUsed) q.fsFull();
       throw new KError(E.NOSPC);
     }
@@ -277,6 +293,13 @@ export class MemFile extends Inode {
   private len = 0;
   private lazy: LazyContent | null = null;
   private loading: Promise<void> | null = null;
+  /** What the contents are, unchanged (a loader, or a mark the kernel set): forgotten at the first change. */
+  private source: unknown = null;
+  /**
+   * A snapshot holds `data` too (snapshot.ts): it is copied before it is
+   * changed, and what the file lets go of stays charged, as the snapshots'.
+   */
+  private shared = false;
   /** Bytes charged to the filesystem (MemFs.usedBytes): none for contents an image holds, until they change. */
   private charged = 0;
 
@@ -294,6 +317,65 @@ export class MemFile extends Inode {
     this.data = EMPTY;
     this.len = size;
     this.lazy = loader;
+    this.source = loader;
+    this.shared = false;
+  }
+
+  /** Records that the contents are, as they are now, those of `source` (until they change). */
+  markSource(source: unknown): void {
+    this.source = source;
+  }
+
+  /** Whether the contents are still an image's, loaded or not: not charged, and to be had from the image again. */
+  private get fromImage(): boolean {
+    return this.lazy !== null || typeof this.source === 'function';
+  }
+
+  /** The contents as they are (to compare with what a snapshot has); an image's are their loader. */
+  peek(): FileContent {
+    if (this.fromImage) return { data: null, size: this.len, source: this.lazy ?? this.source };
+    return { data: this.data, size: this.len, source: this.source };
+  }
+
+  /** The contents for a snapshot: the file shares its buffer until its next change, which copies it first. */
+  freeze(): FileContent {
+    const c = this.peek();
+    if (c.data && c.size > 0) this.shared = true;
+    return c;
+  }
+
+  /**
+   * Puts back what freeze() gave; contents the file holds unchanged since
+   * stay as they are. Charges nothing: the caller settles (settle(), MemFs.retained).
+   */
+  thaw(c: FileContent): void {
+    if (c.data === null) {
+      if (this.lazy === c.source || (this.lazy === null && this.source === c.source && this.len === c.size)) return;
+      this.lazy = c.source as LazyContent;
+      this.data = EMPTY;
+    } else {
+      if (this.data === c.data && this.len === c.size && this.lazy === null) {
+        this.source = c.source;
+        return;
+      }
+      this.lazy = null;
+      this.data = c.data;
+      this.shared = c.size > 0;
+    }
+    this.len = c.size;
+    this.source = c.source;
+  }
+
+  /** No snapshot holds the buffer any longer: changes need not copy it. */
+  unshare(): void {
+    this.shared = false;
+  }
+
+  /** Charges the file as it is now, whatever the limit (after a restore, which never needs more than there was). */
+  settle(): void {
+    const want = this.nlink > 0 && !this.fromImage ? this.len : 0;
+    this.sb.charge(want - this.charged, true);
+    this.charged = want;
   }
 
   get isLoaded(): boolean {
@@ -304,6 +386,8 @@ export class MemFile extends Inode {
   setContents(bytes: Uint8Array): void {
     this.chargeTo(bytes.byteLength);
     this.lazy = null;
+    this.source = null;
+    this.shared = false;
     this.data = bytes;
     this.len = bytes.byteLength;
     this.touchModified();
@@ -344,19 +428,33 @@ export class MemFile extends Inode {
     return this.data.subarray(pos, Math.min(this.len, pos + len));
   }
 
+  /** Makes room for `capacity` bytes in a buffer of the file's own (a snapshot's is copied first). */
   private reserve(capacity: number): void {
-    if (capacity <= this.data.byteLength) return;
-    let cap = Math.max(256, this.data.byteLength);
+    this.source = null;
+    if (capacity <= this.data.byteLength && !this.shared) return;
+    let cap = Math.max(256, this.shared ? this.len : this.data.byteLength);
     while (cap < capacity) cap = cap < 1 << 20 ? cap * 2 : Math.ceil(cap * 1.5);
     const next = new Uint8Array(cap);
     next.set(this.data.subarray(0, this.len));
     this.data = next;
+    this.shared = false;
   }
 
-  /** Charges the file as `size` bytes long, before it changes (ENOSPC). An unlinked file is not charged. */
+  /** Bytes a change keeps charged although the file lets go of them: its buffer, if a snapshot holds it. */
+  private kept(): number {
+    return this.shared && this.charged > 0 ? this.len : 0;
+  }
+
+  /**
+   * Charges the file as `size` bytes long, before it changes (ENOSPC). An
+   * unlinked file is not charged. A buffer a snapshot holds, which the
+   * change lets go of, stays charged as the snapshots' (MemFs.retained).
+   */
   private chargeTo(size: number): void {
     const want = this.nlink > 0 ? size : 0;
-    this.sb.charge(want - this.charged);
+    const kept = this.kept();
+    this.sb.charge(want - this.charged + kept);
+    this.sb.retained += kept;
     this.charged = want;
   }
 
@@ -365,10 +463,10 @@ export class MemFile extends Inode {
     let end = pos + bytes.byteLength;
     if (end > 0x7fffffff) throw new KError(E.FBIG);
     if (this.nlink > 0) {
-      // As much as there is room for (a short write), then ENOSPC.
-      const most = this.charged + this.sb.room();
+      // As much as there is room for (a short write), then ENOSPC; a snapshot's copy needs room too.
+      const most = this.charged - this.kept() + this.sb.room();
       if (Math.max(end, this.len) > most) {
-        if (this.len > most || pos >= most) this.sb.charge(Math.max(end, this.len) - this.charged);
+        if (this.len > most || pos >= most) this.sb.charge(Math.max(end, this.len) - this.charged + this.kept());
         bytes = bytes.subarray(0, most - pos);
         end = most;
       }
@@ -388,10 +486,12 @@ export class MemFile extends Inode {
     if (this.lazy) {
       if (size !== 0) throw new KError(E.IO, 'file contents not loaded');
       this.lazy = null;
+      this.source = null;
       this.len = 0;
       this.data = EMPTY;
     } else if (size < this.len) {
       this.chargeTo(size);
+      this.reserve(size);
       // Zero the tail so that growing the file again exposes zeros.
       this.data.fill(0, size, this.len);
       this.len = size;

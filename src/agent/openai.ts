@@ -4,7 +4,7 @@
 // API has them; and, for APIs without a built-in apply_patch (Chat
 // Completions), a function tool that takes a whole patch.
 
-import { GENERIC_TOOLS, runTool } from './generic.ts';
+import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runTool } from './generic.ts';
 import type { PatchOperation } from './patch.ts';
 import { clip } from './text.ts';
 import { connectionFailure, limitNote, type Toolkit } from './toolkit.ts';
@@ -117,7 +117,7 @@ export async function runOpenAIToolCalls(
       const call = item as unknown as { call_id: string; name: string; arguments: string };
       if (call.name === OPENAI_APPLY_PATCH_FUNCTION.name) {
         items.push({ type: 'function_call_output', call_id: call.call_id, output: (await applyPatchFunction(kit, call.arguments)).content });
-      } else if (GENERIC_TOOLS.some((t) => t.name === call.name)) {
+      } else if ([...GENERIC_TOOLS, ...(kit.options.checkpoints ? CHECKPOINT_TOOLS : [])].some((t) => t.name === call.name)) {
         items.push({ type: 'function_call_output', call_id: call.call_id, output: (await runTool(kit, call.name, call.arguments, options)).content });
       } else unhandled.push(item);
     } else if (item.type.endsWith('_call')) unhandled.push(item);

@@ -3,6 +3,7 @@
 import type { WaitAsync, WaitAsyncResult } from '../shared/wait-async.ts';
 import type { ThreadStats } from '../shared/kstats.ts';
 import type { ExtDriver } from './fs/extfs.ts';
+import type { ChunkPacker } from './fs/image.ts';
 import type { CodecHost } from './webcodecs.ts';
 
 export interface WorkerLike {
@@ -46,6 +47,10 @@ export interface Platform {
    * directory of the host under Node.
    */
   openStorage?(kind: 'opfs' | 'host', location: string, readOnly: boolean): Promise<ExtDriver>;
+  // --- snapshots (begin) ---
+  /** Deflates the chunks of images being written (snapshot exports), off the kernel's thread; default on it. */
+  packChunk?: ChunkPacker;
+  // --- snapshots (end) ---
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

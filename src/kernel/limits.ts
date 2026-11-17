@@ -155,6 +155,8 @@ export interface BoxUsage {
     processes: number;
     /** Bytes charged to the memory filesystems (fs/memfs.ts). */
     fsBytes: number;
+    /** Of fsBytes: what only snapshots hold, the old contents of files changed or removed since (snapshot.ts). */
+    snapshotBytes: number;
     limits: { memoryBytes: number | null; processes: number | null; tasks: number | null; fsBytes: number | null };
     hits: LimitHit[];
   };
@@ -525,6 +527,7 @@ export class Limits implements FsQuota {
         tasks,
         processes: processes.length,
         fsBytes: this.fsUsed,
+        snapshotBytes: this.k.rootfs.retained,
         limits: { memoryBytes: orNull(this.memoryBytes), processes: orNull(this.processes), tasks: orNull(this.tasks), fsBytes: orNull(this.fsLimit) },
         hits,
       },

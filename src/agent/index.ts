@@ -11,7 +11,8 @@ export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
 export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
-export { GENERIC_TOOLS, runTool, toolDefinitions, type FunctionTool, type ToolFormat } from './generic.ts';
+export { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runTool, toolDefinitions, type FunctionTool, type ToolFormat } from './generic.ts';
+export type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 export {
   CLAUDE_BASH_TOOL,
   claudeTextEditorTool,

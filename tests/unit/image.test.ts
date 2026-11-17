@@ -247,7 +247,7 @@ describe('filesystem images', () => {
     const open = (bytes: Uint8Array) => openImage(new BytesSource(bytes));
     await rejectsWith(open(new TextEncoder().encode('<!doctype html>\n<p>not found</p>\n'.repeat(4))), E.INVAL);
     const version = image.slice();
-    version[8] = 2;
+    version[8] = 3;
     await rejectsWith(open(version), E.INVAL);
     const { indexLength, dataOffset } = decodeHeader(image);
     for (const cut of [0, 20, HEADER_SIZE, HEADER_SIZE + (indexLength >> 1), dataOffset, image.length - 1]) {

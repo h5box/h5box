@@ -26,6 +26,8 @@
   `fs/localdir.ts`、`shared/dir-access.ts`，执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
+- 快照（`docs/snapshots.md`，`kernel/snapshot.ts`）：`box.snapshot()` 建内存检查点、就地回滚；导出为一层镜像，
+  `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
 - 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；TLS、crypto、
   Brotli、zstd、http2、`node:sqlite` 在原生库 `node-native.wasmlib`。JS 可执行文件不在沙箱内，默认关（`jsExecutables`）。
@@ -52,8 +54,8 @@ h5box/
 │   ├── api/          公共 API（H5Box、exec、Terminal、Process）、内核链路 link、fetch 注入、git 覆盖层、frame
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP → dist/agent.js
 │   │   └── remote/   远程通道：协议、页面一侧 serve、服务器一侧 client、传输
-│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量
-│   │   ├── fs/       VFS、memfs、procfs、镜像、外部存储（extfs、blobs、localdir）、文件锁 locks
+│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量、快照
+│   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
 │   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
 │   │       └── fetch*.ts、certs、route、backend-kernel：fetch 网络（分流、HTTP 桥、头的规则、页面代办）
@@ -146,6 +148,7 @@ flowchart TB
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、性能、各浏览器、给 agent 的说明。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
+- `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性、安全边界、数字与限制。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
@@ -184,8 +187,7 @@ flowchart TB
   Worker、Portal、frame 后在工作站镜像 `h5box-playwright:1.63-all` 里重跑三种浏览器并更新矩阵。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE。不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不写进提交、代码和文档。
-- 分工：子代理用独立 worktree、子会话用独立分支；主会话拆分、审查、合并到工作分支，收尾回归通过后快进 `main` 并推送。
-  子代理不改 AGENTS.md、README.md、NOTICE、docs/status.md（收尾时由一个子代理统一写）。
+- 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
 - 联网只经 `NetBackend`，内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用、版本钉死。不重复实现：
   Wisp 编解码只在 `shared/wisp.ts`，接入检查只在 `node/guard.ts`，ClientHello 与 WebSocket 帧的解析在 `shared/`。
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明（5xx 让 npm、pip 久久重试）；注入的值只在页面；
@@ -200,6 +202,7 @@ flowchart TB
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：对目录树的改动经 `ExtFs.run` 按序交驱动；存储查找要异步时抛 `Restart`（整个系统调用重跑），
   抛之前不得改动任何东西。e2e 用 OPFS 要开持久上下文；WebKit 的配额 1000 MB，每个文件至少占 1 MiB。
+- 快照：改 memfs 的写路径要保住 `MemFile.shared` 的写时复制与 retained 记账；易失文件只经 `persist.ts` 的 `isVolatile` 判断。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`），计量只读通道状态字、不进系统调用路径。
 - agent 层只依赖公共 API；MCP SDK 只用在 `src/agent/mcp.ts` 与 `examples/`（开发依赖，不进浏览器产物）。改远程协议
   两端一起改，版本号在 `remote/protocol.ts`；改 shell 会话的协议（标记、中断、换 shell）先在真实 bash 与 ash 上核对。
@@ -218,7 +221,7 @@ flowchart TB
   git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交两条都不做）。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
-  兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道。
+  兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十四 快照。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 8 个核、容器串行跑；WSL 的文件缓存不还给 Windows，临时目录和大文件用完即删。一切在 `~/h5box-toolchain/` 和
   Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环 8080/8090/8091），回归脚本在

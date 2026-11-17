@@ -4,7 +4,8 @@
 import * as A from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
-import type { ImageInfo } from '../kernel/fs/imagefs.ts';
+import type { ImageInfo, ImageSource } from '../kernel/fs/imagefs.ts';
+import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
@@ -28,6 +29,13 @@ import { Shares, type PortalShare, type ShareOptions, type ShareState } from '..
 // --- relay (end) ---
 
 const encoder = new TextEncoder();
+
+/**
+ * Starts the box clone() makes: the images to mount, in order, the snapshot
+ * to mount over them, and the caller's boot options. Given by boot() and
+ * bootH5Box().
+ */
+export type BoxStarter = (images: ImageSource[], snapshot: Blob, overrides: object) => Promise<H5Box>;
 
 export interface ExitStatus {
   /** Exit code, or null if the process was killed by a signal. */
@@ -416,9 +424,15 @@ export class H5Box {
   private readonly gitMounts = new Set<string>();
   private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** `portals` serves portals where they are not on this page's origin (a box in a frame). */
-  constructor(link: KernelLink, portals?: PortalHost) {
+  private readonly starter: BoxStarter | null;
+
+  /**
+   * `portals` serves portals where they are not on this page's origin (a box
+   * in a frame); `starter` starts the boxes clone() makes.
+   */
+  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter) {
     this.link = link;
+    this.starter = starter ?? null;
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     link.onEvent((event) => this.onEvent(event));
@@ -687,10 +701,58 @@ export class H5Box {
    * that are cached across page loads. The image's entries replace those at
    * the same paths; directories are merged.
    */
-  mountImage(image: string | URL | Uint8Array): Promise<ImageInfo> {
+  mountImage(image: string | URL | Uint8Array | Blob): Promise<ImageInfo> {
     const location = (globalThis as { location?: { href: string } }).location;
-    const source = image instanceof Uint8Array ? image : location ? new URL(String(image), location.href).href : String(image);
+    const source =
+      image instanceof Uint8Array || image instanceof Blob ? image : location ? new URL(String(image), location.href).href : String(image);
     return this.link.call<ImageInfo>('mountImage', source);
+  }
+
+  // --- snapshots (docs/snapshots.md) -------------------------------------------------------
+
+  /** Records the box's filesystem as it is now, in memory; see restoreSnapshot() and exportSnapshot(). */
+  snapshot(): Promise<SnapshotInfo> {
+    return this.link.call<SnapshotInfo>('snapshot');
+  }
+
+  listSnapshots(): Promise<SnapshotInfo[]> {
+    return this.link.call<SnapshotInfo[]>('listSnapshots');
+  }
+
+  /** Puts the filesystem back as snapshot `id` has it; by default ends every process first. */
+  restoreSnapshot(id: number, options: RestoreOptions = {}): Promise<RestoreInfo> {
+    return this.link.call<RestoreInfo>('restoreSnapshot', id, options);
+  }
+
+  dropSnapshot(id: number): Promise<void> {
+    return this.link.call('dropSnapshot', id);
+  }
+
+  /**
+   * Writes snapshot `id` (or the filesystem as it is now) as a layer over the
+   * box's image: a Blob to keep (OPFS, IndexedDB, a server) and to boot
+   * other boxes from (BootOptions.snapshot), which read it as they use it.
+   */
+  exportSnapshot(id: number | null = null, options: ExportOptions = {}): Promise<ExportInfo> {
+    return this.link.call<ExportInfo>('exportSnapshot', id, options);
+  }
+
+  /**
+   * Starts another box with this box's filesystem as it is now; from then on
+   * each has its own changes. The images below are mounted again (from the
+   * same URLs, cached once), the rest is a layer that both keep in memory
+   * (exportSnapshot(null, { compress: false })). `overrides`: the new box's
+   * boot options (boot()'s in a page, bootH5Box()'s under Node), by default
+   * this box's but storageKey and persistence; rootfs and snapshot are this
+   * box's. Processes, mounts and snapshots are not cloned.
+   */
+  async clone(overrides: object = {}): Promise<H5Box> {
+    if (!this.starter) throw new H5BoxError('this box cannot start others: it was not booted with boot() or bootH5Box()');
+    const [{ blob }, images] = await Promise.all([
+      this.exportSnapshot(null, { compress: false }),
+      this.link.call<ImageSource[]>('imageSources'),
+    ]);
+    return this.starter(images, blob, overrides);
   }
 
   // --- external storage (begin) ---

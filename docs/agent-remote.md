@@ -63,7 +63,7 @@ await server.ready;                                          // 第一次被接�
 |---|---|
 | `name` | box 在连接上的名字，默认 `box` |
 | `credential` | 字符串，或每次连接时调用的函数。原样放进 hello 交给服务器校验，这里不保存、不记日志 |
-| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`，默认全部 |
+| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`、`snapshot`（检查点，[snapshots.md](snapshots.md)），默认全部 |
 | `allow.read`、`allow.write` | 文件工具可读（含搜索）、可改的目录，默认 `/`（整个 box） |
 | `limits` | 本侧接受的帧、消息大小和额度（见“协议”） |
 | `maxCalls` | 同时在跑的调用数，默认 256，超出回 `busy` |
@@ -142,6 +142,7 @@ const { results } = await runClaudeTools(kit, response.content);
 - `upload(path, data)`：`data` 可以是字节、字符串、`ReadableStream` 或异步迭代器。文件先写在旁边，写完才改名过去，所以要么完整、要么不在。
 - `download(path)` 返回 `ReadableStream`，取消它就取消调用。`readBytes(path)` 一次读完。
 - `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务。
+- `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()`：box 的检查点（`snapshot` 组，[snapshots.md](snapshots.md)），与 `AgentToolkit` 的同名方法相同。页面不允许这组（或页面早于它，`tools` 里没有）时抛 `ToolError`，不发调用。
 - `call(op, args)` 是底层接口，发任意操作。
 
 格式化在服务器一侧做，用的是服务器自己的选项：超时默认值、`maxOutputChars` 都以服务器为准，调用时显式发给页面。
@@ -192,6 +193,7 @@ const { results } = await runClaudeTools(kit, response.content);
 - **工具**：通用的那七个，`bash`、`read_file`、`write_file`、`edit_file`、`list_dir`、`glob`、`grep`，JSON Schema 原样交给 SDK（`fromJsonSchema`）校验参数。
   - 只读的四个标了 `readOnlyHint`。
   - 页面没有允许的工具不会列出：比如只允许 `read`、`search` 时，只有 `read_file`、`list_dir`、`glob`、`grep`。
+  - `checkpoints: true`（或工具集有 `options.checkpoints`）时再加 `checkpoint`、`restore_checkpoint`，需要页面允许 `snapshot`；默认不给。
 - **资源**：`h5box://environment/agent.md`，内容是 box 的 `/etc/h5box/agent.md`。
 - **提示**：`sandbox`，一段说明加上环境说明。
 - **取消**：MCP 客户端取消请求时，经 `ctx.mcpReq.signal` 一直传到 box 里，命令会被中断。
@@ -399,7 +401,9 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `files.remove` | `path` |
 | `files.download`、`files.upload` | `path`、`bytes` |
 | `notes` | 字符串（可以为空） |
-| 其余（`shell.restart`、`shell.close`、`jobs.forget`、`jobs.killAll`、`close`） | `null` |
+| `snapshot.take`、`snapshot.list` | SnapshotInfo（数组）：`id`、`time`（毫秒时间戳）、`inodes`、`recorded`（新记下的，其余与上一个共用）、`bytes`、`ms` |
+| `snapshot.restore` | `changed`（放回的 inode 与目录项数）、`killed`（先结束的进程号数组）、`ms` |
+| 其余（`shell.restart`、`shell.close`、`jobs.forget`、`jobs.killAll`、`snapshot.drop`、`close`） | `null` |
 
 ### 错误
 
@@ -466,12 +470,17 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `files.remove` | write | `path`，`recursive` |
 | `files.download` | read | `path`：页面发 DATA 帧，最后一帧带 END（文件末尾可能是一个空帧），然后回 `result` |
 | `files.upload` | write | `path`，`mode`：服务器在 call 之后发 DATA，最后一帧带 END；页面写完、改名之后回 `result` |
+| `snapshot.take`、`snapshot.list` | snapshot | （无）：建一个检查点；列出已有的 |
+| `snapshot.restore` | snapshot | `id`（整数），`processes`（`"kill"` 默认，先结束全部进程；`"keep"`）。不受路径限制：整个根文件系统 |
+| `snapshot.drop` | snapshot | `id` |
 | `notes` | — | （无）：环境说明，不受路径限制 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |
 
 `limits`（可无）是一条命令的上限 `{ memoryBytes, tasks, cpuMs }`，各项可无，有就是正数（[limits.md](limits.md) 的“命令的上限”）。页面取它与自己的 `AgentToolkit` 的 `limits` 中逐项较小的那个，所以服务器只能收紧、不能放宽页面定的上限；不合规的值回 `invalid`。没有 `limits` 时用页面自己的。它是可选字段，协议版本仍是 1：旧页面忽略它，结果里也就没有 `limitsHit`（适配层按没有处理）。
 
 相对路径按默认会话的当前目录解析。
+
+`snapshot.*` 是协议版本 1 里后加的：早于它们的页面回 `unknown_op`，它的 `BoxInfo.tools` 里也没有 `snapshot`（参考实现的客户端据此不发）。导出快照（`snapshot.export`，二进制结果走 DATA）留待以后。
 
 ### 流式输出、取消、超时、排队
 

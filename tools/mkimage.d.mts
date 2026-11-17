@@ -39,3 +39,23 @@ export function entriesFromDirectory(
 ): ImageSpecEntry[];
 export function buildImage(options?: BuildOptions): ImageFigures & { image: Uint8Array };
 export function writeImage(file: string, options?: BuildOptions): ImageFigures & { bytes: number };
+
+export interface CheckedImage {
+  /** 1, or 2 for a layer. */
+  version: number;
+  id: string;
+  /** A layer's lower images, else null. */
+  lower: string[] | null;
+  /** A layer's directories kept in memory under storages, by their path in the box (ImageIndex.local). */
+  local: string[];
+  /** Length of the content stream. */
+  size: number;
+  entries: number;
+  files: number;
+  whiteouts: number;
+  /** Files whose contents are in a lower image. */
+  below: number;
+}
+
+/** Reads a whole image as a box would, every chunk against its CRC; throws on damage. */
+export function checkImage(bytes: Uint8Array): Promise<CheckedImage>;

@@ -1,13 +1,13 @@
 // The agent tools as an MCP server (the official SDK, v2): the seven generic
-// tools (bash, read_file, write_file, edit_file, list_dir, glob, grep) run
-// on a Toolkit (a box here, or one in a page across a connection), and the
+// tools (bash, read_file, write_file, edit_file, list_dir, glob, grep), and
+// checkpoint and restore_checkpoint if enabled, run on a Toolkit (a box here, or one in a page across a connection), and the
 // box's notes for a model (/etc/h5box/agent.md) as a resource and a prompt.
 // Any MCP transport serves it: stdio, Streamable HTTP (createMcpHandler),
 // in memory. For servers only: not part of the browser bundle (h5box/agent).
 // docs/agent-remote.md has the setup; examples/agent-remote runs one.
 
 import { McpServer, fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
-import { GENERIC_TOOLS, runTool } from './generic.ts';
+import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runCheckpointTool, runTool } from './generic.ts';
 import type { ToolGroup } from './remote/protocol.ts';
 import { withAgentNotes, type Toolkit } from './toolkit.ts';
 
@@ -17,6 +17,11 @@ export interface McpOptions {
   version?: string;
   /** Which of the generic tools to offer. Default: those the box allows (all of them for a local toolkit). */
   tools?: string[];
+  /**
+   * Offer checkpoint and restore_checkpoint too (docs/snapshots.md). Default:
+   * whether the toolkit has options.checkpoints (false for a function).
+   */
+  checkpoints?: boolean;
 }
 
 /** Where the box's notes for a model are, as a resource. */
@@ -31,9 +36,11 @@ const NEEDS: Record<string, ToolGroup[]> = {
   list_dir: ['read'],
   glob: ['search'],
   grep: ['search'],
+  checkpoint: ['snapshot'],
+  restore_checkpoint: ['snapshot'],
 };
 
-const READ_ONLY = new Set(['read_file', 'list_dir', 'glob', 'grep']);
+const READ_ONLY = new Set(['read_file', 'list_dir', 'glob', 'grep', 'checkpoint']);
 
 const INSTRUCTIONS =
   'These tools run in a Linux sandbox (an h5box box: WebAssembly programs in a browser tab). ' +
@@ -47,7 +54,8 @@ export function createMcpServer(toolkit: Toolkit | (() => Toolkit | Promise<Tool
   const kit = typeof toolkit === 'function' ? toolkit : () => toolkit;
   const allowed = typeof toolkit === 'function' ? null : (toolkit as { tools?: readonly ToolGroup[] }).tools;
   const server = new McpServer({ name: options.name ?? 'h5box', version: options.version ?? '1' }, { instructions: INSTRUCTIONS });
-  for (const tool of GENERIC_TOOLS) {
+  const checkpoints = options.checkpoints ?? (typeof toolkit !== 'function' && !!toolkit.options.checkpoints);
+  for (const tool of [...GENERIC_TOOLS, ...(checkpoints ? CHECKPOINT_TOOLS : [])]) {
     if (options.tools ? !options.tools.includes(tool.name) : allowed && !NEEDS[tool.name].every((g) => allowed.includes(g))) continue;
     server.registerTool(
       tool.name,
@@ -58,7 +66,9 @@ export function createMcpServer(toolkit: Toolkit | (() => Toolkit | Promise<Tool
       },
       async (args, ctx) => {
         try {
-          const out = await runTool(await kit(), tool.name, args, { signal: ctx.mcpReq.signal });
+          const out = NEEDS[tool.name].includes('snapshot')
+            ? await runCheckpointTool(await kit(), tool.name, args)
+            : await runTool(await kit(), tool.name, args, { signal: ctx.mcpReq.signal });
           return { content: [{ type: 'text' as const, text: out.content }], ...(out.isError ? { isError: true } : {}) };
         } catch (err) {
           // The box is not there (a dropped connection, a page reloaded): the model is told so.

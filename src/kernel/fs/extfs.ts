@@ -161,6 +161,13 @@ export interface LocalDirs {
   paths: string[];
   /** Where their files are. */
   fs: MemFs;
+  /**
+   * What a snapshot saved of them (imagefs.ts, savedLocalDirs): their paths
+   * from the storage's root ("a/b"), and, taking one, the directory. Each
+   * is put back where the box finds it first: listed by the storage, or
+   * else in its parent directory when that is read.
+   */
+  saved?: { paths(): string[]; take(path: string): MemDir | null };
 }
 
 /**
@@ -261,7 +268,7 @@ export class ExtFs extends SuperBlock {
   private closing = false;
   private trashed = 0;
   private nextTrash = 0;
-  private readonly local: { rules: { anywhere: boolean; path: string[] }[]; fs: MemFs } | null;
+  private readonly local: { rules: { anywhere: boolean; path: string[] }[]; fs: MemFs; saved?: LocalDirs['saved'] } | null;
   // --- shared storage ---
   /** Changes to the storage queued and not made yet. */
   private changing = 0;
@@ -290,6 +297,7 @@ export class ExtFs extends SuperBlock {
     this.execAll = true;
     this.local = local && {
       fs: local.fs,
+      saved: local.saved,
       rules: local.paths.map((p) => {
         const names = p.split('/').filter((n) => n !== '' && n !== '.');
         const anywhere = names[0] === '**';
@@ -342,6 +350,13 @@ export class ExtFs extends SuperBlock {
       if (dir.entry(e.name)) continue;
       dir.put(e.name, this.node(dir, e), true);
       this.learnCase(dir, e.name);
+    }
+    // Directories kept in memory that a snapshot saved here and the storage does not have.
+    const here = dir.path();
+    for (const path of this.local?.saved?.paths() ?? []) {
+      const names = path.split('/');
+      const name = names.pop()!;
+      if (names.join('/') === here.join('/') && !dir.entry(name) && this.isLocal(dir, name)) dir.put(name, this.localDir([...here, name]), true);
     }
     const key = dir.path().join('/');
     const pending = this.pending.get(key);
@@ -442,7 +457,7 @@ export class ExtFs extends SuperBlock {
 
   /** The node for what the storage listed in `dir`. */
   private node(dir: ExtDir, e: ExtEntry): ExtDir | ExtFile | MemDir {
-    if (e.dir) return this.isLocal(dir, e.name) ? this.localDir() : new ExtDir(this, dir, e.name);
+    if (e.dir) return this.isLocal(dir, e.name) ? this.localDir([...dir.path(), e.name]) : new ExtDir(this, dir, e.name);
     const file = new ExtFile(this, dir, e.name, e.size, e.mtime);
     file.disk = { size: e.size, mtime: e.mtime };
     return file;
@@ -458,10 +473,29 @@ export class ExtFs extends SuperBlock {
     );
   }
 
-  localDir(): MemDir {
-    const d = new MemDir(this.local!.fs, DIR_MODE);
+  /** The directories kept in memory that the box has here now, by their names from the storage's root (snapshot.ts). */
+  localDirs(): { path: string[]; dir: MemDir }[] {
+    const out: { path: string[]; dir: MemDir }[] = [];
+    if (!this.local) return out;
+    const walk = (d: ExtDir, path: string[]): void => {
+      for (const [name, node] of d.entries) {
+        if (node instanceof MemDir) out.push({ path: [...path, name], dir: node });
+        else if (node instanceof ExtDir) walk(node, [...path, name]);
+      }
+    };
+    walk(this.root, []);
+    return out;
+  }
+
+  /** Where the files of the directories kept in memory are (LocalDirs.fs). */
+  get localFs(): MemFs | null {
+    return this.local?.fs ?? null;
+  }
+
+  /** A directory kept in memory: what a snapshot saved of the one at `path`, if any, or a new one. */
+  localDir(path?: string[]): MemDir {
     this.local!.fs.clock = this.clock;
-    return d;
+    return (path && this.local!.saved?.take(path.join('/'))) || new MemDir(this.local!.fs, DIR_MODE);
   }
 
   /** Runs `op` once everything queued before it is done. */

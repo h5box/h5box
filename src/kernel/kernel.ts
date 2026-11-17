@@ -60,6 +60,7 @@ import { Tty, TtyFile, type TtyHost } from './tty.ts';
 import { sleepOn } from './wait.ts';
 // --- administration, kernel log, SysV IPC, signalfd (begin) ---
 import { createInit } from './init.ts';
+import { markBaseSystem } from './fs/imagefs.ts';
 import { IpcNamespace } from './ipc.ts';
 import { KernelLog, logToKernel } from './klog.ts';
 import { KernelStats } from './kstats.ts';
@@ -337,6 +338,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installWebCodecs(this);
     // --- webcodecs (end) ---
     if (opts.stats) this.timeCalls((this.stats = new KernelStats()));
+    // What every boot makes the same: snapshots are written as their difference from it.
+    markBaseSystem(this);
   }
 
   /** Routes every call through `stats`; with statistics off, dispatch() and complete() run as they are. */

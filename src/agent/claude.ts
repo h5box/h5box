@@ -4,6 +4,7 @@
 // schema; Claude's tool_use blocks go to runClaudeTool(), whose tool_result
 // blocks go back in the next user message.
 
+import { CHECKPOINT_TOOLS, runCheckpointTool, toolDefinitions } from './generic.ts';
 import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
 import { ToolError, numberLines, splitLines } from './text.ts';
 
@@ -18,9 +19,12 @@ export function claudeTextEditorTool(options: { maxCharacters?: number } = {}) {
   } as const;
 }
 
-/** Both tools, for the `tools` of a Messages API request. */
-export function claudeTools(options: { maxCharacters?: number } = {}) {
-  return [CLAUDE_BASH_TOOL, claudeTextEditorTool(options)];
+/**
+ * Both tools, for the `tools` of a Messages API request; with `checkpoints`
+ * (for a toolkit with options.checkpoints), the checkpoint tools as custom tools too.
+ */
+export function claudeTools(options: { maxCharacters?: number; checkpoints?: boolean } = {}): Record<string, unknown>[] {
+  return [CLAUDE_BASH_TOOL, claudeTextEditorTool(options), ...(options.checkpoints ? toolDefinitions('anthropic', CHECKPOINT_TOOLS) : [])];
 }
 
 export interface ClaudeToolUse {
@@ -93,6 +97,7 @@ export async function runClaudeTool(
   if (block.name === CLAUDE_BASH_TOOL.name) {
     return result(block.id, await kit.bash(input.command as string, { restart: input.restart === true, timeoutMs: options.timeoutMs, signal: options.signal }));
   }
+  if (kit.options.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === block.name)) return result(block.id, await runCheckpointTool(kit, block.name, input));
   if (block.name !== 'str_replace_based_edit_tool') return null;
   const out = await guard(async () => {
     switch (input.command) {

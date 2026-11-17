@@ -70,8 +70,8 @@ export function checkLimits(l: unknown): Limits {
  * What the server may do with a box, in groups of operations; the page
  * chooses (ServeOptions.allow.tools) and says in BoxInfo.tools.
  */
-export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search';
-export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search'];
+export type ToolGroup = 'exec' | 'shell' | 'jobs' | 'read' | 'write' | 'search' | 'snapshot';
+export const TOOL_GROUPS: readonly ToolGroup[] = ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot'];
 
 /** A box served on a connection. */
 export interface BoxInfo {

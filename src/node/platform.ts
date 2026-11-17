@@ -3,6 +3,7 @@
 
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
+import { deflateRaw } from 'node:zlib';
 import type { LimitingPlatform, TransferringWorker, WorkerLimits } from '../kernel/platform.ts';
 import { hostDirDriver } from './hostdir.ts';
 
@@ -80,5 +81,10 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
       if (kind !== 'host') throw new Error(`no ${kind} storage under Node`);
       return hostDirDriver(location, readOnly);
     },
+    // zlib's own threads (libuv's pool), not this one.
+    packChunk: (raw) =>
+      new Promise((resolve, reject) =>
+        deflateRaw(raw, (err, packed) => (err ? reject(err) : resolve(packed.length < raw.length ? new Uint8Array(packed) : raw))),
+      ),
   };
 }

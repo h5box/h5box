@@ -102,6 +102,36 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
   },
 ];
 
+/**
+ * Checkpoints of the sandbox's files for the model (docs/snapshots.md):
+ * offered only when the toolkit has options.checkpoints (genericTools()),
+ * and added to the others for Claude (claudeTools) and OpenAI the same way.
+ */
+export const CHECKPOINT_TOOLS: readonly FunctionTool[] = [
+  {
+    name: 'checkpoint',
+    description:
+      "Save a checkpoint of the sandbox's files (all of them but /tmp, /run and mounted directories) to go back to with " +
+      'restore_checkpoint: before a risky step, such as a large refactor, an upgrade or a migration, or once a state ' +
+      'works. It is quick, and only what changes afterwards takes room. Running processes are not saved.',
+    parameters: obj({ label: s('A few words on the state saved, such as "tests pass, before upgrading React".') }, []),
+  },
+  {
+    name: 'restore_checkpoint',
+    description:
+      "Put the sandbox's files back as they were at one of your checkpoints, undoing every change made since (git " +
+      'repositories included). It ends every process in the sandbox first, servers and background jobs too: start ' +
+      'again those you need. The shell starts again in its directory with its exported variables. The checkpoint is ' +
+      'kept: you can go back to it again.',
+    parameters: obj({ id: int('The number checkpoint gave.') }, ['id']),
+  },
+];
+
+/** The function tools `kit` offers: the generic ones, and the checkpoint tools if it has options.checkpoints. */
+export function genericTools(kit: Toolkit): FunctionTool[] {
+  return [...GENERIC_TOOLS, ...(kit.options.checkpoints ? CHECKPOINT_TOOLS : [])];
+}
+
 export type ToolFormat = 'openai-responses' | 'openai-chat' | 'anthropic';
 
 /** The generic tools in the shape `format` wants in a request's `tools`. */
@@ -140,8 +170,19 @@ function req<T>(a: Args, key: string, type: 'string' | 'number'): T {
   return v;
 }
 
-/** Runs a generic tool call; `rawArgs` is an object or a JSON string. */
+/** Runs checkpoint or restore_checkpoint, whatever the toolkit's options (for an adapter that offered them). */
+export function runCheckpointTool(kit: Toolkit, name: string, rawArgs: unknown): Promise<ToolOutput> {
+  return guard(async () => {
+    const a = args(rawArgs);
+    if (name === 'checkpoint') return kit.checkpointTool(opt<string>(a, 'label', 'string'));
+    if (name === 'restore_checkpoint') return kit.restoreCheckpointTool(req<number>(a, 'id', 'number'));
+    throw new ToolError(`unknown tool ${name}`);
+  });
+}
+
+/** Runs a generic tool call (a checkpoint tool too, if the toolkit has options.checkpoints); `rawArgs` is an object or a JSON string. */
 export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
+  if (kit.options?.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === name)) return runCheckpointTool(kit, name, rawArgs);
   return guard(async () => {
     const a = args(rawArgs);
     switch (name) {

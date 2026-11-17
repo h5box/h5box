@@ -12,7 +12,7 @@ import { blobDriver, type BlobFile } from './fs/blobs.ts';
 import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
-import { mountImage, type ImageInfo } from './fs/imagefs.ts';
+import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource } from './fs/imagefs.ts';
 import { MemFile, MemFs } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
@@ -26,6 +26,7 @@ import {
   type PersistStore,
 } from './persist.ts';
 import { Pipe, PipeEnd } from './pipe.ts';
+import { Snapshots, type ExportInfo, type ExportOptions, type RestoreInfo, type RestoreOptions, type SnapshotInfo } from './snapshot.ts';
 import { mountBusy } from './sys/mount.ts';
 import type { Mount } from './fs/vfs.ts';
 import type { Process } from './task.ts';
@@ -110,6 +111,16 @@ function storageWorkOf(change: () => void): Promise<void> | null {
 }
 
 /** mkdir -p, waiting for the levels on external storage. */
+/** `path` from the root, as the mount table spells it ("." and ".." taken out; symbolic links are not followed). */
+function absolute(path: string): string {
+  const names: string[] = [];
+  for (const name of path.split('/')) {
+    if (name === '..') names.pop();
+    else if (name !== '' && name !== '.') names.push(name);
+  }
+  return `/${names.join('/')}`;
+}
+
 async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
   const work: (Promise<void> | null)[] = [];
   let cur = '';
@@ -149,7 +160,11 @@ export async function mountStorage(k: Kernel, path: string, source: MountSource,
       throw err;
     }
     label = `directory:${access.name}`;
-    if (source.local?.length) local = { paths: source.local, fs: new MemFs(k, 'tmpfs') };
+    if (source.local?.length) {
+      const fs = new MemFs(k, 'tmpfs');
+      // What a snapshot saved of them under this path comes back (docs/snapshots.md, "local 子目录").
+      local = { paths: source.local, fs, saved: savedLocalDirs(k, absolute(path), fs) };
+    }
   } else {
     if (!k.platform.openStorage) throw new KError(E.NODEV, `no ${source.type} storage here`);
     driver = await k.platform.openStorage(source.type, source.directory, readOnly);
@@ -209,6 +224,7 @@ export class KernelService {
   private readonly stdins = new Map<number, PipeEnd>();
   private nextHandle = 1;
   private persistence: Persistence | null = null;
+  private snapshotStore: Snapshots | null = null;
   /** Creates the store for a storage key (IndexedDB unless overridden). */
   createPersistStore: (storageKey: string) => PersistStore = (key) => new IndexedDbPersistStore(key);
   /** Fetches the contents of lazily installed files. */
@@ -608,8 +624,41 @@ export class KernelService {
     }
   }
 
-  /** Mounts a root filesystem image from a URL (read in ranges as files are used) or from its bytes. */
-  async mountImage(image: string | Uint8Array): Promise<ImageInfo> {
+  // --- snapshots ---------------------------------------------------------------------
+
+  private get snapshots(): Snapshots {
+    return (this.snapshotStore ??= new Snapshots(this.kernel));
+  }
+
+  /** Records the root filesystem as it is now (snapshot.ts). */
+  snapshot(): SnapshotInfo {
+    return this.snapshots.take();
+  }
+
+  listSnapshots(): SnapshotInfo[] {
+    return this.snapshots.list();
+  }
+
+  restoreSnapshot(id: number, options: RestoreOptions = {}): RestoreInfo {
+    return this.snapshots.restore(id, options);
+  }
+
+  dropSnapshot(id: number): void {
+    this.snapshots.drop(id);
+  }
+
+  /** Writes a snapshot (or the filesystem now, for null) as a layer to boot other boxes from. */
+  exportSnapshot(id: number | null, options: ExportOptions = {}): Promise<ExportInfo> {
+    return this.snapshots.export(id, options);
+  }
+
+  /** What the plain images mounted were mounted from, in order: a clone mounts them below its snapshot. */
+  imageSources(): ImageSource[] {
+    return baseImageSources(this.kernel);
+  }
+
+  /** Mounts a root filesystem image (or a snapshot over it) from a URL (read in ranges as files are used), a Blob or its bytes. */
+  async mountImage(image: ImageSource): Promise<ImageInfo> {
     const platform = this.kernel.platform;
     const cache =
       typeof image === 'string' && platform.openCache ? await platform.openCache(IMAGE_CACHE).catch(() => null) : null;

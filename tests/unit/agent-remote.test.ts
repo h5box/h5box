@@ -70,6 +70,10 @@ function standIn(log: string[] = []): AgentToolkit {
     jobs: {},
     shell: async () => ({}),
     close: async () => void log.push('close'),
+    checkpoint: async () => (log.push('snapshot.take'), { id: 1, time: 0, inodes: 9, recorded: 9, bytes: 0, ms: 1 }),
+    rollback: async (id: number, o: { processes?: string }) => (log.push(`snapshot.restore ${id} ${o.processes}`), { changed: 2, killed: [], ms: 1 }),
+    dropCheckpoint: async (id: number) => void log.push(`snapshot.drop ${id}`),
+    checkpoints: async () => (log.push('snapshot.list'), []),
   };
   return kit as unknown as AgentToolkit;
 }
@@ -215,7 +219,7 @@ describe('handshake', () => {
     await page.ready;
     assert.equal(await accepted[0], 'run-1');
     const kit = await hub.toolkit('run-1');
-    assert.deepEqual([kit.name, kit.state, kit.tools], ['box', 'online', ['exec', 'shell', 'jobs', 'read', 'write', 'search']]);
+    assert.deepEqual([kit.name, kit.state, kit.tools], ['box', 'online', ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot']]);
     assert.equal((await kit.exec('true')).stdout, 'ran true\n');
     await page.close();
   });
@@ -300,6 +304,34 @@ describe('calls', () => {
     // The generic tools turn the refusal into text for the model.
     const { runTool } = await import('../../src/agent/generic.ts');
     assert.deepEqual(await runTool(kit, 'read_file', { path: 'nope' }), { content: 'Error: /root/nope: no such file or directory', isError: true });
+    await page.close();
+  });
+});
+
+describe('checkpoints', () => {
+  it('takes, restores, drops and lists them across the connection', async () => {
+    const log: string[] = [];
+    const { hub, page } = setup({ kit: standIn(log) });
+    const kit = await hub.toolkit('run-1');
+    assert.ok(kit.tools.includes('snapshot'));
+    assert.deepEqual(await kit.checkpoint(), { id: 1, time: 0, inodes: 9, recorded: 9, bytes: 0, ms: 1 });
+    assert.deepEqual(await kit.rollback(1, { processes: 'keep' }), { changed: 2, killed: [], ms: 1 });
+    await kit.dropCheckpoint(1);
+    assert.deepEqual(await kit.checkpoints(), []);
+    assert.deepEqual(log, ['snapshot.take', 'snapshot.restore 1 keep', 'snapshot.drop 1', 'snapshot.list']);
+    await assert.rejects(kit.call('snapshot.restore', { id: 'one' }), { code: 'invalid' });
+    await assert.rejects(kit.call('snapshot.restore', { id: 1, processes: 'pause' }), { code: 'invalid' });
+    await page.close();
+  });
+
+  it('are refused where the page does not allow them, as by a page older than them', async () => {
+    const { hub, page } = setup({ serve: { allow: { tools: ['read', 'exec'] } } });
+    const kit = await hub.toolkit('run-1');
+    // The server knows from the box's groups and does not ask.
+    await assert.rejects(kit.checkpoint(), (e: Error) => e instanceof ToolError && e.message === 'checkpoints are not allowed in this box');
+    await assert.rejects(kit.call('snapshot.take'), (e: Error) => e instanceof ToolError && e.message === 'taking and restoring checkpoints is not allowed in this box');
+    const { runCheckpointTool } = await import('../../src/agent/generic.ts');
+    assert.deepEqual(await runCheckpointTool(kit, 'checkpoint', {}), { content: 'Error: checkpoints are not allowed in this box', isError: true });
     await page.close();
   });
 });

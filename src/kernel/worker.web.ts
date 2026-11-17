@@ -19,6 +19,7 @@ import { PageFetch } from './net/fetch-page.ts';
 import { outboundBackend } from './net/route.ts';
 import { WispBackend } from './net/wisp.ts';
 import { opfsDriver } from './opfs.web.ts';
+import { createPacker } from './packer.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
 import { KernelService } from './service.ts';
 // --- webcodecs (begin) ---
@@ -116,6 +117,8 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
     threadReserveBytes: isWebKit(self.navigator?.userAgent) ? WEBKIT_THREAD_RESERVE_BYTES : undefined,
     openStorage: (kind, location, readOnly) =>
       kind === 'opfs' ? opfsDriver(location, readOnly) : Promise.reject(new Error(`no ${kind} storage in a browser`)),
+    // A thread of the machine's is the kernel's own.
+    packChunk: createPacker(Math.min(4, (self.navigator?.hardwareConcurrency || 1) - 1)),
   };
 }
 

@@ -20,6 +20,7 @@
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西 | ✅（Chromium；Firefox、WebKit 只能挂 OPFS 的目录句柄） |
 | 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话、后台进程、文件工具与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
 | 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
+| 快照：内存里的检查点与就地回滚（按文件写时复制）；导出为一层镜像、从它启动；`box.clone()` 克隆出另一个 box；agent 的 checkpoint 与 rollback、远程通道的 `snapshot.*` | ✅ |
 | 用户态：BusyBox 之外，GNU coreutils、grep、sed、findutils、gawk、diffutils、patch、tar、make，xz、zstd、jq、procps、file、tree、zip/unzip、less、rsync、ssh、ripgrep、fd 等，第一次用到才下载；`sudo`、`apt`、`docker` 一类给出说明；agent 常发的命令（参考端有工具的 477 条）435 条与 Ubuntu 完全一致 | ✅（91.2%，按权重 93.9%） |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
 | 事件：`epoll`（水平与边沿触发）、`eventfd`、`timerfd` | ✅ |
@@ -38,6 +39,8 @@
 **本地目录**（[local-dir.md](local-dir.md)）：嵌入页面把用户选中的项目目录（File System Access 的目录句柄）挂进 box，box 里的程序直接读写用户磁盘上的文件，用户在编辑器里改了，box 里约 20 ms 看得到（有 `FileSystemObserver` 时）。语义照 vfat（文件 0644、目录 0755），但 git 仓库的执行位与符号链接取自 git 索引、只在 box 的视图里，所以 `git status` 干净，`commit -a`、`add -A` 不会把它们提交成改动；box 自己 `chmod +x`、`ln -s` 的只进 git、不落盘。写入在关闭、`fsync`、攒到 8 MiB 时写回；删除打开着的文件、探测大小写都不在用户目录里留东西。`local` 列出的子目录（建议 `node_modules`）放在内存里：`npm ci`（1381 个文件）2.5 秒，放在目录上 10.3 秒。
 
 **资源上限**（[limits.md](limits.md)）：进程的 rlimit 照 Linux 生效（CPU、`FSIZE`、`AS`/`DATA`、`NOFILE`、`NPROC`，同一份测试程序先在真实 Linux 上通过）；`boot({ limits })` 管整个 box 的内存、进程数、任务数和内存文件系统里的文件字节，`box.exec`/`box.run` 与 agent 工具的 `limits` 管一条命令起的整个进程树（内存、任务数、CPU 时间，CPU 到顶时整组 `SIGKILL`，结果里说明命中了哪项）；`box.usage()` 查用量，`box.onLimit()` 收到顶事件。不做 OOM killer。默认最多 96 个进程、256 个任务：Chromium 里 bash 的 fork 炸弹止于 96 个进程，主线程最长停顿 10 ms，`terminate` 0.54 秒清空。CPU 按 10 ms 采样各线程的通道状态，不进系统调用路径（往返与 `git status` 的前后耗时在噪声内）。
+
+**快照**（[snapshots.md](snapshots.md)）：`box.snapshot()` 把根文件系统此刻的样子记在内存里，不复制文件内容（文件下次被改之前才复制自己那一份），`box.restoreSnapshot(id)` 就地回到那一刻，默认先结束所有进程（可选保留）；挂载的存储、`/tmp`、`/run` 与易失文件不在内。`box.exportSnapshot()` 把快照写成盖在基础镜像上的一层（只有差异，带校验，按需读取），`boot({ snapshot })` 从它启动，`box.clone()` 用它起另一个 box。给模型的 checkpoint 与 restore_checkpoint 工具默认关，模型只能回到自己建的检查点。检查点独占的旧内容计入文件字节上限。数字（约 2.8 万个 inode、200 MiB 的 `node_modules`，Node / Chromium）：建检查点 32–43 / 23–29 ms，回滚一次整个重装 41 / 27–32 ms，压缩导出 3.3 / 5.6 秒（在辅助线程里，不卡系统调用），从导出启动到 shell 约 0.2 秒，克隆 0.6–0.75 秒。限制：写时复制按整个文件；层不能链式叠加；`local` 子目录只随导出、不进检查点；目前只在 Node 与 Chromium 里验证过。
 
 已在 Chromium 中实际跑通的 WALI 项目预编译二进制（未做任何修改）：**Lua 5.4、Vim**，以及本仓库自带的 shell 和 30 多个核心工具。`sqlite3` 程序现在由本仓库的工具链自己编（SQLite 3.54.1，带 linenoise 行编辑，与 Python、`node:sqlite` 同一个 SQLite、同一个默认 VFS）。
 
@@ -154,7 +157,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 出站网络：DNS、可自托管的网关（TCP，UDP 按端口放行）、免网关的 fetch 网络 | 已完成：Wisp 网关；fetch 网络（密钥由页面注入、白名单、请求记录、跨域代理的参考实现）；经网关的密钥注入（网关解密）按项目所有者的决定暂不做 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈、http2（nghttp2，含 gRPC）、原生插件的 Wasm 版、开发者工具里调试、`node:sqlite` 与 better-sqlite3、AsyncLocalStorage 与 Next.js 16；还缺 JS 流上的 TLS 与 HTTP/2、`node --inspect` 的协议端点 | 约 1.4 份（之后的插件、sqlite、ALS 一轮未估） |
-| 给 AI agent 当执行沙箱：工具接口、远程通道与 MCP、命令兼容、资源上限 | 已完成；在做、未合入：快照（检查点、回滚、导出与克隆）、审计 | — |
+| 给 AI agent 当执行沙箱：工具接口、远程通道与 MCP、命令兼容、资源上限 | 已完成（含快照：检查点、回滚、导出与克隆）；在做、未合入：审计 | — |
 | 性能：进程启动、系统调用往返 | 已量（[compat.md](compat.md)：Node 宿主里连着 fork 每次约 50 ms，其中等 Worker 32–35 ms，Chromium 里 Worker 1–2 ms 就起来、往返占命令清单墙上时间的 32%）；`fstat`/`fstatat` 的结果已改定长（每次少约 2 µs），等回应的自旋怎么调都不快、没改；做完、未合入：进程 Worker 复用（连着起进程实测 Node 宿主里快 4–14 倍、Chromium 里 1.3–4 倍，等 Firefox、WebKit 的对照）；只读文件在进程一侧读（租约）排在其后 | — |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |

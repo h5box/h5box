@@ -97,6 +97,15 @@ export class IndexedDbPersistStore implements PersistStore {
  */
 export const VOLATILE_PATHS = ['/tmp', '/run'];
 
+/**
+ * Whether what is at `path` (null: not known) is this boot's only, so never
+ * kept: not persisted, not in a snapshot, not put back by a rollback
+ * (snapshot.ts). The places above, and files the kernel marks volatile.
+ */
+export function isVolatile(path: string | null, inode: Inode): boolean {
+  return (inode instanceof MemFile && inode.volatile) || (path !== null && VOLATILE_PATHS.includes(path));
+}
+
 interface Saved {
   kind: PersistRecord['kind'];
   mode: number;

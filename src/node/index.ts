@@ -24,6 +24,7 @@ export { MemoryPersistStore } from '../kernel/persist.ts';
 export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
+export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 export type { MountInfo, MountSource } from '../kernel/service.ts';
 export { createNodePlatform } from './platform.ts';
 export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption, type NodeFetchOptions } from './net.ts';
@@ -80,7 +81,18 @@ export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Ker
   const store = opts.persistStore ?? new MemoryPersistStore();
   service.createPersistStore = () => store;
   link.attach(service);
-  return { box: new H5Box(link), kernel };
+  // A clone (H5Box.clone()): these options but the persist store, the caller's, and this box's filesystem.
+  const cloneOf = async (images: (string | Blob | Uint8Array)[], snapshot: Blob, overrides: NodeBootOptions): Promise<H5Box> => {
+    const { box } = bootH5Box({ ...opts, persistStore: undefined, ...overrides });
+    try {
+      for (const image of [...images, snapshot]) await box.mountImage(image);
+    } catch (err) {
+      box.shutdown();
+      throw err;
+    }
+    return box;
+  };
+  return { box: new H5Box(link, undefined, cloneOf), kernel };
 }
 
 export interface RunResult {
@@ -129,7 +141,7 @@ export async function run(
  * Mounts a root filesystem image (*.h5img, see tools/mkimage.mjs) held in
  * memory: only its index is read now, each file when it is first opened.
  */
-export function mountImage(kernel: Kernel, image: Uint8Array): Promise<ImageInfo> {
+export function mountImage(kernel: Kernel, image: Uint8Array | Blob): Promise<ImageInfo> {
   return mountImageBytes(kernel, image);
 }
 

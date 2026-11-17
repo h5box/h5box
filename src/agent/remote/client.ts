@@ -16,6 +16,8 @@ import type { ExecOptions, ExecResult } from '../../api/exec.ts';
 import type { Entry, GrepOptions, GrepResult, ReadResult, SearchOptions } from '../files.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';
 import type { ShellResult, ShellRunOptions } from '../shell.ts';
+import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../../kernel/snapshot.ts';
+import { ToolError } from '../text.ts';
 import type { CommandLimits, FileStat } from '../../api/h5box.ts';
 import { Toolkit, type FileOps, type JobOps, type ShellOps, type ToolkitOptions } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
@@ -565,6 +567,28 @@ export class RemoteToolkit extends Toolkit {
   /** The box's notes for a model (the page's notes path), or ''. */
   notes(): Promise<string> {
     return this.call<string>('notes');
+  }
+
+  /** An operation of the snapshot group, which a page may not allow (or, older, not have). */
+  private snapshotCall<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
+    if (!this.tools.includes('snapshot')) return Promise.reject(new ToolError('checkpoints are not allowed in this box'));
+    return this.call<T>(op, args);
+  }
+
+  checkpoint(): Promise<SnapshotInfo> {
+    return this.snapshotCall('snapshot.take');
+  }
+
+  rollback(id: number, options: RestoreOptions = {}): Promise<RestoreInfo> {
+    return this.snapshotCall('snapshot.restore', { id, ...options });
+  }
+
+  dropCheckpoint(id: number): Promise<void> {
+    return this.snapshotCall('snapshot.drop', { id });
+  }
+
+  checkpoints(): Promise<SnapshotInfo[]> {
+    return this.snapshotCall('snapshot.list');
   }
 
   /** Ends the box's shell session (it starts again on next use), the shells opened here, and the background jobs. */

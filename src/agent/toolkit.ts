@@ -8,6 +8,7 @@ import type { ExecOptions, ExecResult } from '../api/exec.ts';
 import type { CommandLimits, H5Box } from '../api/h5box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
+import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 import { Files, type SearchOptions } from './files.ts';
 import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
 import { isRemoteError } from './remote/protocol.ts';
@@ -32,6 +33,12 @@ export interface ToolkitOptions extends ShellOptions {
   maxReadLines?: number;
   /** Where the environment notes for the model are. Default /etc/h5box/agent.md. */
   notesPath?: string;
+  /**
+   * Gives the model checkpoints of the box's files (the tools checkpoint and
+   * restore_checkpoint; docs/snapshots.md). Off by default. `max`: how many
+   * the model keeps (default 10); taking one more drops its oldest.
+   */
+  checkpoints?: boolean | { max?: number };
 }
 
 /** Where a box's image keeps notes on its environment for a model. */
@@ -149,6 +156,61 @@ export abstract class Toolkit {
   abstract exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
   /** Ends the shell session and the background jobs. */
   abstract close(): Promise<void>;
+
+  /** Records the box's files as they are now (H5Box.snapshot()), to go back to with rollback(). */
+  abstract checkpoint(): Promise<SnapshotInfo>;
+  /** Puts the box's files back as checkpoint `id` has them (H5Box.restoreSnapshot()); by default ends every process first. */
+  abstract rollback(id: number, options?: RestoreOptions): Promise<RestoreInfo>;
+  abstract dropCheckpoint(id: number): Promise<void>;
+  abstract checkpoints(): Promise<SnapshotInfo[]>;
+
+  /** The checkpoints the model took, oldest first, with what it called them. */
+  private readonly modelCheckpoints = new Map<number, string>();
+
+  private checkpointList(): string {
+    const list = [...this.modelCheckpoints].map(([id, label]) => (label ? `${id} (${label})` : `${id}`));
+    return list.length ? list.join(', ') : 'none';
+  }
+
+  /** The checkpoint tool: records the files for restore_checkpoint, dropping the model's oldest beyond the most it keeps. */
+  checkpointTool(label = ''): Promise<ToolOutput> {
+    return guard(async () => {
+      const info = await this.checkpoint();
+      this.modelCheckpoints.set(info.id, label.trim().slice(0, 200));
+      const max = Math.max(1, (typeof this.options.checkpoints === 'object' ? this.options.checkpoints.max : undefined) ?? 10);
+      const dropped: number[] = [];
+      for (const id of this.modelCheckpoints.keys()) {
+        if (this.modelCheckpoints.size <= max) break;
+        this.modelCheckpoints.delete(id);
+        dropped.push(id);
+        await this.dropCheckpoint(id).catch(() => {});
+      }
+      return [
+        `Checkpoint ${info.id} saved: the files of the sandbox as they are now (${info.inodes} files and directories; /tmp, /run and mounted directories are not in it, nor running processes).`,
+        `restore_checkpoint with id ${info.id} puts them back; it also ends every process in the sandbox.`,
+        `Your checkpoints: ${this.checkpointList()}.`,
+        ...(dropped.length ? [`Dropped, as at most ${max} are kept: ${dropped.join(', ')}.`] : []),
+      ].join('\n');
+    });
+  }
+
+  /** The restore_checkpoint tool: the model's own checkpoints only. */
+  restoreCheckpointTool(id: number): Promise<ToolOutput> {
+    return guard(async () => {
+      if (!this.modelCheckpoints.has(id)) throw new ToolError(`there is no checkpoint ${id}; yours are: ${this.checkpointList()}`);
+      const r = await this.rollback(id);
+      const label = this.modelCheckpoints.get(id);
+      return [
+        r.changed
+          ? `The files of the sandbox are back as they were at checkpoint ${id}${label ? ` (${label})` : ''}: ${r.changed} change(s) undone.`
+          : `Nothing had changed since checkpoint ${id}${label ? ` (${label})` : ''}.`,
+        r.killed.length
+          ? `Every process in the sandbox was ended (${r.killed.length}), servers and background jobs included: start again those you need. The shell starts again in its directory, with its exported variables.`
+          : 'No process was running.',
+        `/tmp, /run and mounted directories were not changed. Your checkpoints are kept: ${this.checkpointList()}.`,
+      ].join('\n');
+    });
+  }
 
   /** The box's notes for a model (options.notesPath, default /etc/h5box/agent.md), or ''. */
   notes(): Promise<string> {
@@ -380,5 +442,21 @@ export class AgentToolkit extends Toolkit {
     const s = this.session;
     this.session = null;
     await Promise.all([s?.then((sh) => sh.close()).catch(() => {}), this.jobs.killAll()]);
+  }
+
+  checkpoint(): Promise<SnapshotInfo> {
+    return this.box.snapshot();
+  }
+
+  rollback(id: number, options: RestoreOptions = {}): Promise<RestoreInfo> {
+    return this.box.restoreSnapshot(id, options);
+  }
+
+  dropCheckpoint(id: number): Promise<void> {
+    return this.box.dropSnapshot(id);
+  }
+
+  checkpoints(): Promise<SnapshotInfo[]> {
+    return this.box.listSnapshots();
   }
 }

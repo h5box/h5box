@@ -116,7 +116,7 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 | `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
 | `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
 | `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
-| `fsBytes` | 无 | 写 `ENOSPC`，`df` 相符 |
+| `fsBytes` | 无 | 写 `ENOSPC`，`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账” |
 
 **不杀进程。** 内存到顶时不做 OOM killer，只让分配失败：行为可预期（程序自己报 `MemoryError`、`Cannot allocate memory`），而杀掉“最大的”进程的启发式在 Linux 上也常常出人意料。嵌入方收到事件，可用 `box.usage()` 看谁占得多，自己决定是否 `box.terminate()`。
 
@@ -164,7 +164,7 @@ OpenAI 的 shell 工具把同样的话作为 `[note: …]` 附在 stderr 后面�
 const u = await box.usage();
 // u.processes: [{ pid, comm, memoryBytes, userMs, systemMs, threads, group }]
 // u.groups:    [{ id, pids, memoryBytes, tasks, cpuMs, limits, hits }]
-// u.box:       { memoryBytes, tasks, processes, fsBytes, limits, hits }
+// u.box:       { memoryBytes, tasks, processes, fsBytes, snapshotBytes, limits, hits }（snapshotBytes：fsBytes 里检查点独占的）
 const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, group, pid }
 ```
 

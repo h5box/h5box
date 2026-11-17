@@ -33,12 +33,12 @@
 
 **格式**（`src/kernel/fs/image.ts` 开头有完整说明）。三段，整数小端：
 
-- 头，48 字节：魔数 `\x89h5img\r\n`、版本 1、索引和数据区的位置与长度。
-- 索引：raw deflate 压缩的 JSON。`root` 是目录树，每项用短键（`n` 名字、`m` 含类型的 st_mode、`u`/`g` 属主、`t` mtime 毫秒、`s`/`o` 普通文件的大小和在内容流中的偏移、`l` 符号链接目标、`r` 设备号、`c` 子项按名字排序、`i` 硬链接键：同键的项是同一个 inode，只有树序第一项带属性）；`chunks` 是块表（每块存储长度和 CRC-32）；`id` 是内容的 SHA-256 前 128 位，用作缓存键。
+- 头，48 字节：魔数 `\x89h5img\r\n`、版本（1；快照导出的层为 2）、索引的 CRC-32（版本 2；版本 1 为 0）、索引和数据区的位置与长度。
+- 索引：raw deflate 压缩的 JSON。`root` 是目录树，每项用短键（`n` 名字、`m` 含类型的 st_mode、`u`/`g` 属主、`t` mtime 毫秒、`s`/`o` 普通文件的大小和在内容流中的偏移、`l` 符号链接目标、`r` 设备号、`c` 子项按名字排序、`i` 硬链接键：同键的项是同一个 inode，只有树序第一项带属性）；`chunks` 是块表（每块存储长度和 CRC-32）；`id` 用作缓存键：`mkimage` 写的是内容的 SHA-256 前 128 位，内核导出的层是随机的。
 - 数据区：所有普通文件内容按“目录先放自己的文件、再递归子目录”的顺序拼成内容流（同一目录的文件相邻，相同内容只存一次），切成 256 KiB 的块，每块单独 raw deflate，压缩后不更小就原样存放（存储长度等于原长即为未压缩）。
 - 支持普通文件、目录、符号链接、硬链接、字符/块设备、FIFO；套接字不入镜像。读入时校验全部字段（名字、类型、范围、深度 ≤ 2048、块表与数据区长度一致），损坏或截断的镜像在挂载前以 `EINVAL` 拒绝；块的 CRC 不符或解压失败时那次读以 `EIO` 失败。
 
-**构建**：`tools/mkimage.mjs`（库函数 `buildImage`/`writeImage`/`entriesFromDirectory` 加命令行），输入是宿主目录和/或条目列表，后者覆盖前者。同样的输入（且同一 zlib）得到逐字节相同的输出；宿主目录默认属主记为 0，`--mtime`（默认取 `SOURCE_DATE_EPOCH`）统一时间。`tools/mkrootfs.mjs` 用它生成演示用的 `demo/rootfs.h5img`，所有时间取 `SOURCE_DATE_EPOCH`（未设置时为 0），所以内容不变时镜像 id 不变，浏览器里缓存的块继续有效。
+**构建**：`tools/mkimage.mjs`（库函数 `buildImage`/`writeImage`/`entriesFromDirectory` 加命令行），输入是宿主目录和/或条目列表，后者覆盖前者。同样的输入（且同一 zlib）得到逐字节相同的输出；宿主目录默认属主记为 0，`--mtime`（默认取 `SOURCE_DATE_EPOCH`）统一时间。`node tools/mkimage.mjs --check <文件>...` 像 box 那样读两种版本的镜像、核对每一块，说明里面有什么，有损坏时退出码 1。`tools/mkrootfs.mjs` 用它生成演示用的 `demo/rootfs.h5img`，所有时间取 `SOURCE_DATE_EPOCH`（未设置时为 0），所以内容不变时镜像 id 不变，浏览器里缓存的块继续有效。
 
 **读取**（`image.ts`）：`ImageSource` 有两种实现：`HttpSource`（Range 请求；服务器忽略 Range 回 200 时改为整份下载后从内存读；每个响应都核对 ETag 和总长，文件在服务器上变了就报错要求刷新）和 `BytesSource`（内存中的字节，Node 与测试用）。`ImageReader`：
 
@@ -54,6 +54,8 @@
 **API**：浏览器 `boot({ rootfs: 'rootfs.h5img' })`；任意时刻 `box.mountImage(url | bytes)` 再挂一个镜像（返回 id、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes)`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
 
 **测量**：`npm run build && node tests/e2e/image-bench.mjs`（Chromium，`scripts/serve.mjs`）。演示镜像（26 个文件，10.6 MiB → 3.4 MiB）冷启动到提示符 2 个请求 78 KiB，刷新后 1 个 304、0 字节；生成的镜像（10 036 个文件、10 698 项，70 MiB → 36 MiB）挂载 53–75 ms（含取索引），冷启动 3 个请求 165 KiB，读树深处一个小文件 1 个请求（一个块），刷新后同样只有 1 个 304。
+
+**层（版本 2）**：快照导出成的镜像是一层，叠在它记下的镜像之上，多了 whiteout、不透明目录和对下层内容的引用，还可带本地目录挂载里 `local` 子目录的树（再挂同一路径时接回），头里带索引的 CRC-32；各种损坏怎样发现、CRC 防不了什么，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
 **限制**：文件第一次使用时整份读入并常驻内存（大文件没有部分读取）；没有独立的 overlay 文件系统，改动不会写回镜像。
 

@@ -69,8 +69,9 @@ const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputC
 - `kit.exec(command, options)`：同 `box.exec`。
 - `kit.notes()`：环境说明，见下文。
 - `kit.shell()`：取会话。会话被 `close()` 之后，下次使用时重开一个。
+- `kit.checkpoint()`、`kit.rollback(id, { processes })`、`kit.dropCheckpoint(id)`、`kit.checkpoints()`：给嵌入方的检查点，同 `box.snapshot()` 等（[snapshots.md](snapshots.md)）。回滚默认先结束全部进程；会话下一条命令时在原目录、带着导出的变量重开，后台进程的结局是被信号 9 结束。
 
-`AgentToolkit` 继承基类 `Toolkit`。给模型的文本都在基类里，它只要求子类提供 `files`、`jobs`、`shell()`、`exec()` 和 `close()`。
+`AgentToolkit` 继承基类 `Toolkit`。给模型的文本都在基类里，它只要求子类提供 `files`、`jobs`、`shell()`、`exec()`、`close()` 和上面四个检查点方法。
 
 - 适配层（Claude、OpenAI、通用工具、MCP）接受任何 `Toolkit`。
 - 跨连接使用远程 box 的 `RemoteToolkit` 也是一个 `Toolkit`（[agent-remote.md](agent-remote.md)），同样的调用给出逐字相同的结果。
@@ -320,6 +321,23 @@ for (;;) {
 - `'anthropic'`：`{ name, description, input_schema }`。
 
 `runTool(kit, name, args)` 执行一次调用。`args` 可以是对象或 JSON 字符串，先校验，参数不对时直接报错，不碰 box。返回 `{ content, isError }`。
+
+### 给模型的检查点（默认关）
+
+`new AgentToolkit(box, { checkpoints: true })`（或 `{ checkpoints: { max: 10 } }`）再给模型两个工具（`CHECKPOINT_TOOLS`）：
+
+- `checkpoint`（`label` 可选）：记下 box 的文件，回答编号、文件与目录数、模型现有的检查点。模型的检查点最多留 `max` 个（默认 10），多出来时放掉最早的并说明。
+- `restore_checkpoint`（`id`）：只能回到模型自己建的检查点。回答撤销了多少处改动、结束了几个进程（服务、后台任务要重新起）、shell 会在原目录带着导出的变量重开、`/tmp`、`/run` 与挂载没动。
+
+怎么交给模型：
+
+- 通用工具：`genericTools(kit)` 在开着时多出这两个，`toolDefinitions(format, genericTools(kit))`；`runTool` 只在开着时认这两个名字。
+- Claude：`claudeTools({ checkpoints: true })` 把它们作为自定义工具加在后面，`runClaudeTool` 认它们。
+- OpenAI：`runOpenAIToolCalls` 认这两个名字的 `function_call`；`tools` 里自己加上 `toolDefinitions('openai-responses', CHECKPOINT_TOOLS)`。
+- MCP：工具集开着（或 `createMcpServer(kit, { checkpoints: true })`）时列出。
+- 关着时这两个名字留给嵌入方自己的工具：Claude 与 OpenAI 的适配不接，通用工具答 unknown tool。
+
+默认关的理由：回滚会结束 box 里所有进程（嵌入方自己起的服务也在内），检查点也占内存（之后改过的文件的旧内容），交不交给模型由嵌入方决定。
 
 ## 已知限制
 

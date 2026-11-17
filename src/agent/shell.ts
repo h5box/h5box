@@ -338,7 +338,13 @@ export class ShellSession {
 
     const id = ++this.seq;
     const limit = options.maxOutputBytes ?? this.opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
-    const before = new Set(descendants(await this.box.processes(), this.shellPid));
+    let list = await this.box.processes();
+    if (!list.some((p) => p.pid === this.shellPid && p.state !== 'zombie')) {
+      // Ended (killed, a snapshot restored) before its exit was heard of: the command would wait for nothing.
+      restarted = await this.replace(this.lost ?? 'the shell was ended');
+      list = await this.box.processes();
+    }
+    const before = new Set(descendants(list, this.shellPid));
     await this.box.writeFile(`${this.root}/cmd.sh`, command.endsWith('\n') ? command : `${command}\n`);
     const cmd = this.begin(id, limit, options.onOutput);
     // Output of background jobs since the last command comes first.

@@ -42,6 +42,7 @@ export type { PortalShare, ShareOptions, ShareState } from './api/h5box.ts';
 // --- relay (end) ---
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
+export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from './kernel/snapshot.ts';
 export type { FrameOptions } from './api/frame.ts';
 export type { FetchHandler } from './api/fetchnet.ts';
 export type { InjectRules } from './kernel/net/fetch-rules.ts';
@@ -133,6 +134,11 @@ export interface BootOptions {
    */
   rootfs?: string | URL;
   /**
+   * A snapshot to start from (H5Box.exportSnapshot()): a Blob, its bytes or
+   * its URL, mounted over `rootfs`, read as it is used.
+   */
+  snapshot?: string | URL | Blob | Uint8Array;
+  /**
    * Keep user files across reloads under this key (IndexedDB). Without it
    * every boot starts from a fresh filesystem. One tab per key.
    */
@@ -202,7 +208,15 @@ export interface BootOptions {
 }
 
 /** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
-export async function boot(options: BootOptions = {}): Promise<H5Box> {
+export function boot(options: BootOptions = {}): Promise<H5Box> {
+  const images: (string | URL | Blob | Uint8Array)[] = [];
+  if (options.rootfs) images.push(options.rootfs);
+  if (options.snapshot) images.push(options.snapshot);
+  return start(options, images);
+}
+
+/** Boots a box with `images` mounted in order (the rootfs, a snapshot over it; a clone's). */
+async function start(options: BootOptions, images: (string | URL | Blob | Uint8Array)[]): Promise<H5Box> {
   if (typeof Worker === 'undefined') {
     throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
   }
@@ -236,9 +250,14 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
     link.close();
     throw err;
   }
-  const box = new H5Box(link, portals);
+  // A clone: this box's options but persistence (one tab per key), the caller's, and this box's filesystem.
+  const cloneOf = (sources: (string | Blob | Uint8Array)[], snapshot: Blob, overrides: BootOptions): Promise<H5Box> => {
+    const own: BootOptions = { ...options, storageKey: undefined, persist: undefined, ...overrides };
+    return start({ ...own, rootfs: undefined, snapshot: undefined }, [...sources, snapshot]);
+  };
+  const box = new H5Box(link, portals, cloneOf);
   try {
-    if (options.rootfs) await box.mountImage(options.rootfs);
+    for (const image of images) await box.mountImage(image);
     // Saved user files are restored on top of the system image.
     if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
   } catch (err) {
