@@ -15,7 +15,6 @@ import {
   createConfigBinding,
   createCredentialsBinding,
   createErrorsBinding,
-  createInspectorBinding,
   createMksnapshotBinding,
   createOsBinding,
   createPerformanceBinding,
@@ -33,6 +32,7 @@ import { createHistogramBinding } from './histogram.ts';
 import { createHttp2Bindings } from './http2.ts';
 import { createHttpParserBinding } from './http_parser.ts';
 import { createIcuBinding } from './icu.ts';
+import { createInspectorBinding } from './inspector.ts';
 import { Messaging, WakeTable } from './messaging.ts';
 import { createModuleBindings } from './modules.ts';
 import { createProcessWrapBinding, createSignalWrapBinding, createSpawnSyncBinding } from './process.ts';

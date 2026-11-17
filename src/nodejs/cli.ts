@@ -114,10 +114,17 @@ const WITH_VALUE = new Set([
   '--stack-trace-limit', '--max-http-header-size', '--title', '--redirect-warnings', '--watch-path',
   '--test-reporter', '--test-reporter-destination', '--test-name-pattern', '--test-skip-pattern',
   '--max-old-space-size', '--max-semi-space-size', '--stack-size', '--diagnostic-dir', '--icu-data-dir',
+  '--inspect-port', '--debug-port', '--inspect-publish-uid',
 ]);
 
 /** V8 options and others that only tune the native runtime: accepted and ignored. */
-const IGNORED = /^--(max-old-space-size|max-semi-space-size|stack-size|expose-gc|expose_gc|harmony.*|no-opt|jitless|trace-.*|inspect.*|debug-port|perf-.*|no-node-snapshot|v8-.*|zero-fill-buffers|abort-on-uncaught-exception|allow-natives-syntax|single-threaded)$/;
+const IGNORED = /^--(max-old-space-size|max-semi-space-size|stack-size|expose-gc|expose_gc|harmony.*|no-opt|jitless|trace-.*|inspect-port|inspect-publish-uid|debug-port|perf-.*|no-node-snapshot|v8-.*|zero-fill-buffers|abort-on-uncaught-exception|allow-natives-syntax|single-threaded)$/;
+
+/**
+ * Node's inspector switches, with or without =[host:]port (there is nothing to listen on): set, they say where
+ * to debug instead (bootstrap.ts), and --inspect-brk stops on the first line (bindings/inspector.ts).
+ */
+const INSPECT = /^--inspect(-brk|-wait)?$/;
 
 /** Options Node does not list above are flags: false unless given. */
 function withFlagDefaults(options: Record<string, unknown>): Record<string, unknown> {
@@ -150,6 +157,10 @@ export function parseCommandLine(argv: string[], env: string[]): CommandLine {
     if (name.startsWith('--no-')) {
       name = `--${name.slice(5)}`;
       on = false;
+    }
+    if (INSPECT.test(name)) {
+      options[name] = on;
+      return true;
     }
     if (IGNORED.test(name)) {
       if (value === undefined && WITH_VALUE.has(name) && at.i < list.length) {

@@ -5,7 +5,7 @@
 // URL, ...), so a program sees the box's Node.js and nothing of the host's.
 
 /** Globals that are part of the language (ECMAScript, Intl, WebAssembly): they stay. */
-const LANGUAGE_GLOBALS = new Set([
+export const LANGUAGE_GLOBALS: ReadonlySet<string> = new Set([
   'globalThis', 'Infinity', 'NaN', 'undefined', 'eval', 'isFinite', 'isNaN', 'parseFloat', 'parseInt',
   'decodeURI', 'decodeURIComponent', 'encodeURI', 'encodeURIComponent', 'escape', 'unescape',
   'Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'BigInt', 'Date', 'RegExp',

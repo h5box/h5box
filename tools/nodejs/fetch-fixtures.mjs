@@ -26,6 +26,18 @@
 //         above have, and esbuild itself (its install script). Tests serve
 //         them from a registry in the box.
 //   grpc  @grpc/grpc-js and @grpc/proto-loader (gRPC over node:http2).
+//   addons
+//         Packages with native addons that work in a box (docs/node-addons.md):
+//         @parcel/watcher, @swc/core, oxc-parser, sass-embedded, sharp; and
+//         better-sqlite3, which cannot (its stand-in says why).
+//   vite-tailwind
+//         Tailwind CSS 4 with its Vite plugin and Vite 8 (oxide's and rolldown's
+//         wasm32-wasi builds): tests serve them from a registry in the box and
+//         install them into a new project there.
+//   addons-standins
+//         What the box installs for them (src/nodejs/standins.cjs):
+//         @parcel/watcher-wasm, @swc/wasm, oxc-parser's wasm32-wasi build, with
+//         what those depend on.
 //
 // Usage: node tools/nodejs/fetch-fixtures.mjs [name...]   (needs the npm registry)
 
@@ -106,26 +118,39 @@ export function fetchFixture(name) {
 }
 
 /**
- * The packages fixture `name` installed (its package.json's dependencies), as
- * npm tarballs for REGISTRY: [{ name, version, tgz, json }] with host paths of
- * the tarball and of its package.json. Packed once, next to the fixture.
+ * Every package fixture `name` installed (its dependencies and theirs, each
+ * name and version once), as npm tarballs for REGISTRY: [{ name, version, tgz,
+ * json }] with host paths of the tarball and of its package.json. Packed
+ * once, next to the fixture.
  */
 export function packedFixture(name) {
   const dir = fixtureDir(name);
   if (!dir) return null;
-  const out = [];
+  const out = new Map();
   const packed = path.join(dir, '.packed');
   fs.mkdirSync(packed, { recursive: true });
-  for (const dep of Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies ?? {})) {
-    const pkgDir = path.join(dir, 'node_modules', dep);
-    const json = path.join(pkgDir, 'package.json');
-    const { version } = JSON.parse(fs.readFileSync(json, 'utf8'));
-    const tgz = path.join(packed, `${dep.replace('/', '__')}-${version}.tgz`);
-    // npm strips the first path component, whatever its name.
-    if (!fs.existsSync(tgz)) execFileSync('tar', ['-czf', tgz, '-C', path.dirname(pkgDir), path.basename(pkgDir)]);
-    out.push({ name: dep, version, tgz, json });
-  }
-  return out;
+  const walk = (modules) => {
+    if (!fs.existsSync(modules)) return;
+    for (const entry of fs.readdirSync(modules).sort()) {
+      if (entry.startsWith('.')) continue;
+      const deps = entry.startsWith('@') ? fs.readdirSync(path.join(modules, entry)).sort().map((n) => `${entry}/${n}`) : [entry];
+      for (const dep of deps) {
+        const pkgDir = path.join(modules, dep);
+        const json = path.join(pkgDir, 'package.json');
+        if (!fs.existsSync(json)) continue;
+        const { version } = JSON.parse(fs.readFileSync(json, 'utf8'));
+        const tgz = path.join(packed, `${dep.replace('/', '__')}-${version}.tgz`);
+        if (!out.has(`${dep}@${version}`)) {
+          // npm strips the first path component, whatever its name.
+          if (!fs.existsSync(tgz)) execFileSync('tar', ['-czf', tgz, '-C', path.dirname(pkgDir), path.basename(pkgDir)]);
+          out.set(`${dep}@${version}`, { name: dep, version, tgz, json });
+        }
+        walk(path.join(pkgDir, 'node_modules'));
+      }
+    }
+  };
+  walk(path.join(dir, 'node_modules'));
+  return [...out.values()];
 }
 
 /**

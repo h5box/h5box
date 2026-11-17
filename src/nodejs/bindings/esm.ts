@@ -21,6 +21,7 @@
 // to Node's loader with the referrer's host-defined option n.
 
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import { pausable } from './inspector.ts';
 
 const kUninstantiated = 0;
 const kInstantiating = 1;
@@ -284,7 +285,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     private status = kUninstantiated;
     private error: unknown = undefined;
     private readonly shape: ModuleShape | null;
-    private readonly run: ((...args: unknown[]) => Generator | AsyncGenerator) | null = null;
+    private run: ((...args: unknown[]) => Generator | AsyncGenerator) | null = null;
     /** The module's body, run up to its prologue at instantiation. */
     private generator: Generator | AsyncGenerator | null = null;
     private readonly syntheticNames: string[] | null = null;
@@ -310,8 +311,14 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       this.hasTopLevelAwait = this.shape.hasTopLevelAwait;
       this.sourceMapURL = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
       const kind = this.hasTopLevelAwait ? 'async function*' : 'function*';
-      this.run = (0, eval)(`(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${this.shape.body}\n})`);
+      const compile = (body: string) => (0, eval)(`(${kind} (__h5box_deps, __h5box_export, __h5box_meta) {${body}\n})`);
+      this.run = compile(this.shape.body);
       this[rt.privateSymbols.host_defined_option_symbol] = hostDefinedOption;
+      // The main module may pause on its first line (inspector.ts): a debugger statement after the prologue's yield.
+      if (rt.options['--inspect-brk']) {
+        const { body } = this.shape;
+        pausable.set(this, () => ((this.run = compile(body.replace('yield;', 'yield;debugger;'))), this.instantiate));
+      }
     }
 
     getModuleRequests(): ModuleShape['requests'] {
@@ -533,8 +540,20 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       // lib registers this right after it creates the loader: get it to give it the global folder.
       lookInGlobalFolder(rt.require('internal/modules/esm/loader').getOrInitializeCascadedLoader());
     },
+    /**
+     * What require() of an ES module with a default export gives (lib calls this unless the module exports
+     * __esModule itself): as module_wrap.cc's facade, `export * from 'original'; export { default } from
+     * 'original'; export const __esModule = true;`, so code that bundlers compiled to CommonJS finds the default.
+     */
     createRequiredModuleFacade(wrap: ModuleWrap) {
-      return wrap.getNamespace();
+      const ns = wrap.getNamespace();
+      const facade: AnyObject = Object.create(null);
+      for (const name of [...Object.keys(ns), '__esModule'].sort()) {
+        const get = name === '__esModule' ? () => true : () => ns[name];
+        Object.defineProperty(facade, name, { enumerable: true, get });
+      }
+      Object.defineProperty(facade, Symbol.toStringTag, { value: 'Module' });
+      return Object.preventExtensions(facade);
     },
     throwIfPromiseRejected() {},
     /** A script's or CommonJS module's source with its import() calls rewritten (see above). */

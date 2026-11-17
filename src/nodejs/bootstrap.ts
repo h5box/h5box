@@ -8,6 +8,7 @@ import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
 import { createVersions, sourceLineAt } from './bindings/core.ts';
 import { createBindings } from './bindings/index.ts';
+import { loadingWasmAddon } from './bindings/addons.ts';
 import { imageStandins } from './bindings/modules.ts';
 import { markLoopStart, recordExit, type ThreadStart } from './bindings/worker.ts';
 import { parseCommandLine, type CommandLine } from './cli.ts';
@@ -78,21 +79,23 @@ function calledFromWasmBinding(require: (id: string) => AnyObject): boolean {
 
 /**
  * lib/wasi.js, which warns that WASI is experimental unless it is loaded for a
- * napi-rs WebAssembly binding (from its code, or in one of its threads): in a
- * box those are what native addons are elsewhere, and each would warn once
- * per thread. Loaded by anything else, it warns as Node does.
+ * napi-rs WebAssembly binding (from its code, or in one of its threads) or an
+ * addon process.dlopen loads (bindings/addons.ts): in a box those are what
+ * native addons are elsewhere, and each would warn once per thread. Loaded by
+ * anything else, it warns as Node does.
  */
 function quietForWasmBindings(wasi: Compiled, thread: boolean, argv: () => string[]): Compiled {
   return function (this: unknown, exports: unknown, ...rest: unknown[]) {
     const require = rest.shift() as (id: string) => AnyObject;
-    if (!(thread && WASM_BINDING.test(argv()[1] ?? '')) && !calledFromWasmBinding(require)) return wasi.call(this, exports, require, ...rest);
-    const quiet = (id: string): AnyObject => {
+    const quiet = (thread && WASM_BINDING.test(argv()[1] ?? '')) || loadingWasmAddon() || calledFromWasmBinding(require);
+    if (!quiet) return wasi.call(this, exports, require, ...rest);
+    const quietRequire = (id: string): AnyObject => {
       const util = require(id);
       if (id !== 'internal/util') return util;
       const emit = (feature: string, ...args: unknown[]) => (feature === 'WASI' ? undefined : util.emitExperimentalWarning(feature, ...args));
       return Object.create(util, { emitExperimentalWarning: { value: emit } });
     };
-    return wasi.call(this, exports, quiet, ...rest);
+    return wasi.call(this, exports, quietRequire, ...rest);
   };
 }
 
@@ -279,6 +282,11 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
     sys.call(K.exit_group, 0);
   } else if (main === 'stdin-or-repl') {
     main = typeof sys.call(K.ioctl, 0, TCGETS, null) === 'object' ? 'internal/main/repl' : 'internal/main/eval_stdin';
+  }
+  // Where Node says that its inspector listens: where to debug instead (bindings/inspector.ts).
+  if (!thread && ['--inspect', '--inspect-brk', '--inspect-wait'].some((o) => cli.options[o])) {
+    const brk = cli.options['--inspect-brk'] ? '; --inspect-brk stops on the first line of the main module there' : '';
+    sys.call(K.write, 2, utf8Encode(`Debugger: a box has no inspector to listen on; debug with the browser's developer tools, where the program's files are listed by their paths${brk}.\n`));
   }
   startProgram();
   rt.call(() => compileBuiltin(main)(processObject, requireBuiltin, internalBinding, primordials));

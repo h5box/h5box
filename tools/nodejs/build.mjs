@@ -143,6 +143,32 @@ async function compileBuiltins(files, minify) {
   return Object.fromEntries(sources);
 }
 
+/**
+ * emnapi (MIT): Node-API in JavaScript, for addons built for WebAssembly, which process.dlopen loads in a box
+ * (src/nodejs/bindings/addons.ts). @emnapi/core (with its @emnapi/wasi-threads) and @emnapi/runtime, devDependencies
+ * pinned by the lockfile, bundled into one builtin like Node's own deps: data that is compiled on first use only.
+ */
+export const EMNAPI_ID = 'internal/deps/emnapi';
+async function emnapiBuiltin(minify) {
+  const contents = "module.exports = { ...require('@emnapi/core'), getDefaultContext: require('@emnapi/runtime').getDefaultContext };";
+  const out = await esbuild.build({
+    absWorkingDir: root,
+    stdin: { contents, resolveDir: root, loader: 'js' },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    // Its Node.js paths require worker_threads: Node's builtin, which the builtin's require gives.
+    platform: 'node',
+    // Each package's index.js picks its minified build by NODE_ENV: that one only.
+    define: { 'process.env.NODE_ENV': '"production"' },
+    target: 'es2022',
+    minify,
+    legalComments: 'none',
+    logLevel: 'error',
+  });
+  return `module.exports=(function(${parameters(EMNAPI_ID)}){${out.outputFiles[0].text}\n});//# sourceURL=node:${EMNAPI_ID}\n`;
+}
+
 /** Whether an expression's value is a call's result, so that a `return` of it is a tail call. */
 function isTailCall(node) {
   switch (node?.type) {
@@ -205,6 +231,7 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
     ? Object.fromEntries(ids.map((id) => [id, cached[id]]))
     : await compileBuiltins(files, minify);
   fs.writeFileSync(compiled, JSON.stringify(sources));
+  sources[EMNAPI_ID] = await emnapiBuiltin(minify);
   const license = fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8');
   // The first part of the file is Node's own licence, between the first two """ lines.
   const nodeLicense = license.split('"""')[1].trim();
@@ -235,7 +262,8 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   const header = [
     SCRIPT_MAGIC.trimEnd(),
     `// h5box Node.js runtime (experimental), built from Node.js v${NODE_VERSION}.`,
-    "// It contains Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
+    "// It contains emnapi (MIT licence, Copyright (c) 2021-present Toyobayashi), Node-API for addons built for WebAssembly,",
+    "// and Node.js's lib/ and some of its deps/ (acorn, minimatch, undici), under these terms:",
     ...nodeLicense.split('\n').map((l) => `// ${l}`.trimEnd()),
     // src/nodejs/bindings/wasi.ts follows uvwasi, which Node.js bundles for node:wasi.
     '// Its WASI binding follows uvwasi (MIT licence, Copyright (c) 2019 Colin Ihrig and Contributors).',

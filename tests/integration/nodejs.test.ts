@@ -136,6 +136,29 @@ describe('Node.js runtime', { skip }, () => {
     assert.equal(fromCjs.stdout, '1 function\n', fromCjs.stderr);
   });
 
+  it('requires ES modules as native Node does: a module with a default export gets __esModule (bundled configs)', async () => {
+    // Vite bundles a vite.config.js of a project without "type": "module" to CommonJS, which requires the plugins'
+    // .mjs files and reads .default only when __esModule says the default is one (Tailwind CSS's plugin).
+    const files: Record<string, string> = {
+      'def.mjs': 'export default function plugin() { return "plugin"; }\nexport const a = 1;\n',
+      'own.mjs': 'export const __esModule = "own";\nexport default 2;\n',
+      'none.mjs': 'export const b = 3;\n',
+      'main.cjs': "const interop = (m) => (m && m.__esModule ? m : { default: m });\nconst d = require('./def.mjs');\n" +
+        "console.log(interop(d).default(), d.a, d.__esModule, Object.keys(d).join(), Object.prototype.toString.call(d), Object.isExtensible(d));\n" +
+        "console.log(require('./own.mjs').__esModule, require('./none.mjs').__esModule, Object.keys(require('./none.mjs')).join());\n",
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-reqesm-'));
+    try {
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      const native = spawnSync(process.execPath, [join(dir, 'main.cjs')], { encoding: 'utf8' });
+      assert.equal(native.stdout, 'plugin 1 true __esModule,a,default [object Module] false\nown undefined b\n', native.stderr);
+      const r = await node(['/req/main.cjs'], Object.fromEntries(Object.entries(files).map(([name, text]) => [`/req/${name}`, text])));
+      assert.equal(r.stdout, native.stdout, r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('resolves packages without "exports" from ES modules as native Node does (main, its extensions, index)', async () => {
     const files: Record<string, string> = {
       'main.mjs': "import a from 'with-main';\nimport b from 'main-without-extension';\nimport c from 'main-is-a-directory';\n" +
@@ -193,11 +216,16 @@ describe('Node.js runtime', { skip }, () => {
     }
   });
 
-  it('gives a vm context\'s scripts the context as `this` (jsdom makes its window so)', async () => {
+  it('gives a vm context\'s scripts its global proxy as `this`: the context\'s properties, then the language\'s globals', async () => {
+    // jsdom takes its window's global proxy so; Node's internal/util takes RegExp from a new context's, and Next.js
+    // reads what its manifests' scripts put on globalThis from the context.
     const script = "const vm = require('vm');\nconst a = vm.createContext({ x: 1 });\nconst b = vm.createContext(vm.constants.DONT_CONTEXTIFY);\n" +
-      "console.log(vm.runInContext('this', b) === b, vm.runInContext('this.x', a), vm.runInContext('typeof this', b), vm.runInContext('this', b) === globalThis);\n";
+      "console.log(vm.runInContext('this', b) === b, vm.runInContext('this.x', a), vm.runInContext('typeof this', b), vm.runInContext('this', b) === globalThis);\n" +
+      "vm.runInContext('this.y = 2; globalThis.w = 3', a);\n" +
+      "console.log(vm.runInContext('this', a) === a, a.y, a.w, typeof vm.runInNewContext('this').RegExp, typeof b.Array, vm.runInContext('this.globalThis === this && globalThis === this', a));\n" +
+      "console.log(require('util').stripVTControlCharacters('\\u001b[31mred\\u001b[0m'), 'a-b'.split(/-/).length);\n";
     const native = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
-    assert.equal(native.stdout, 'true 1 object false\n', native.stderr);
+    assert.equal(native.stdout, 'true 1 object false\nfalse 2 3 function function true\nred 2\n', native.stderr);
     const r = await node(['-e', script]);
     assert.equal(r.stdout, native.stdout, r.stderr);
   });
@@ -334,6 +362,24 @@ describe('Node.js runtime', { skip }, () => {
     await s.waitFor(/true/);
     s.send('.exit\r');
     assert.equal(await s.exit, 0);
+  });
+
+  it('loads node:inspector, which says it is not available; --inspect-brk says where to debug and runs', async () => {
+    // Programs that only look whether they are being debugged load it (Next.js); opening an inspector throws, and a
+    // session answers each command with that error (the REPL's previews ask through one).
+    const r = await node(['-e', "const i = require('node:inspector');\n" +
+      "console.log(i.url(), typeof i.Session, process.features.inspector);\n" +
+      "for (const f of [() => i.open(), () => i.waitForDebugger()]) try { f(); } catch (e) { console.log(e.code); }\n" +
+      "const s = new i.Session(); s.connect(); let sync = true;\n" +
+      "s.post('Runtime.evaluate', { expression: '1' }, (err, res) => console.log(sync, err.code, /not available in a box/.test(err.message), res));\n" +
+      "sync = false; s.disconnect();\n"]);
+    assert.equal(r.stdout, 'undefined function true\nERR_INSPECTOR_NOT_AVAILABLE\nERR_INSPECTOR_NOT_ACTIVE\ntrue ERR_INSPECTOR_COMMAND true undefined\n', r.stderr);
+    const message = await node(['-e', "try { require('inspector').open(); } catch (e) { console.log(e.message); }"]);
+    assert.match(message.stdout, /^Node\.js's inspector is not available in a box: [^]*developer tools/);
+    // Without the browser's developer tools open, the debugger statement in front of the main module does nothing.
+    const brk = await node(['--inspect-brk', '/brk/main.js'], { '/brk/main.js': "console.log('ran', require('inspector').url());\n" });
+    assert.equal(brk.stdout, 'ran undefined\n');
+    assert.match(brk.stderr, /^Debugger: a box has no inspector to listen on; debug with the browser's developer tools[^]*--inspect-brk stops on the first line/);
   });
 
   it('sees only the box, not the Node.js host it runs on', async () => {

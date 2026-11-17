@@ -10,9 +10,11 @@ import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
 import { CJS_WRAPPER, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
 import type { Sys } from '../sys.ts';
+import { LANGUAGE_GLOBALS } from '../host.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
 import { createModuleWrapBinding } from './esm.ts';
+import { pausable } from './inspector.ts';
 
 const indirectEval = eval;
 /** Runs `code` with `scope`'s properties as the innermost variables (the emulated vm context). */
@@ -27,10 +29,10 @@ function stripHashbang(code: string): string {
   return code.startsWith('#!') ? `//${code.slice(2)}` : code;
 }
 
-/** File `path` as text, or null when it cannot be opened. */
-function readText(sys: Sys, path: string): string | null {
+/** File `path`'s bytes, or the error (a negative errno) when it cannot be opened. */
+export function readBytes(sys: Sys, path: string): Uint8Array | number {
   const fd = sys.n(K.openat, A.AT_FDCWD, path, A.O_RDONLY | A.O_CLOEXEC, 0);
-  if (fd < 0) return null;
+  if (fd < 0) return fd;
   const chunks: Uint8Array[] = [];
   for (;;) {
     const d = sys.call(K.read, fd, 1 << 20);
@@ -38,7 +40,13 @@ function readText(sys: Sys, path: string): string | null {
     chunks.push(d);
   }
   sys.call(K.close, fd);
-  return utf8Decode(concat(chunks));
+  return concat(chunks);
+}
+
+/** File `path` as text, or null when it cannot be opened. */
+function readText(sys: Sys, path: string): string | null {
+  const bytes = readBytes(sys, path);
+  return typeof bytes === 'number' ? null : utf8Decode(bytes);
 }
 
 /** What the image's stand-ins for native npm packages need from the runtime (see imageStandins). */
@@ -77,16 +85,19 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
 
   /**
    * A file the image has a stand-in for (a native binding's loader that throws on a platform it does not know)
-   * runs as it is, in a function of its own; if it throws, its module gets the stand-in's exports instead.
+   * runs as it is, in a function of its own; if it throws, its module gets the stand-in's exports instead. The
+   * stand-in's enter() comes first: one that only explains why the file cannot work (node-gyp) ends the process,
+   * and one that stands in for the whole file (sass-embedded's) gives the module its exports, and the file does not run.
+   * A file that loads gets the stand-in's wrap() of its exports (better-sqlite3's binding.js), mostly its own.
    */
   const withStandin = (code: string, filename: string): string => {
     const at = filename.lastIndexOf('/node_modules/');
     if (at < 0) return code;
     const { files, shared } = imageStandins(rt.sys, rt.execPath);
-    const name = filename.slice(at + '/node_modules/'.length);
-    if (!files.has(name)) return code;
-    const standin = `require(${JSON.stringify(shared)}).file(${JSON.stringify(name)}, module, error)`;
-    return `try { (function () {${code}\n}).call(this); } catch (error) { module.exports = ${standin}; }`;
+    const name = JSON.stringify(filename.slice(at + '/node_modules/'.length));
+    if (!files.has(JSON.parse(name))) return code;
+    const standin = `require(${JSON.stringify(shared)})`;
+    return `if (!${standin}.enter(${name}, module)) { try { (function () {${code}\n}).call(this); } catch (error) { module.exports = ${standin}.file(${name}, module, error); return; } module.exports = ${standin}.wrap(${name}, module); }`;
   };
 
   /** Whether `code` is an ES module, by acorn (Node's own copy). */
@@ -109,6 +120,25 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
   const contextify = (): Binding => {
     const contextSymbol = rt.privateSymbols.contextify_context_private_symbol;
     const hostDefinedOption = rt.privateSymbols.host_defined_option_symbol;
+    /**
+     * The global of a context, `this` and `globalThis` in its scripts: as V8's global proxy, the context's
+     * properties, and the language's globals where it has none (this realm's: Node's internal/util takes RegExp
+     * from a new context's `this`). Writes go to the context object (jsdom defines its window's properties
+     * through it). Other names a context does not have still resolve to this realm's globals.
+     */
+    const globalProxies = new WeakMap<AnyObject, AnyObject>();
+    const globalProxy = (context: AnyObject): AnyObject => {
+      let proxy = globalProxies.get(context);
+      if (!proxy) {
+        const fallback = (k: string | symbol) => typeof k === 'string' && !(k in context) && LANGUAGE_GLOBALS.has(k);
+        proxy = new Proxy(context, {
+          get: (t, k) => (fallback(k) ? (k === 'globalThis' ? proxy : (globalThis as AnyObject)[k as string]) : Reflect.get(t, k)),
+          has: (t, k) => fallback(k) || Reflect.has(t, k),
+        });
+        globalProxies.set(context, proxy);
+      }
+      return proxy;
+    };
     class ContextifyScript {
       [key: string | symbol]: any;
       readonly code: string;
@@ -125,8 +155,9 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       runInContext(sandbox: AnyObject | null): unknown {
         const code = imports(this.code, this.filename, this[hostDefinedOption]);
         if (sandbox === null || sandbox === undefined) return compile(code, this.filename);
-        // `this` at the top of the script is the context's global object, as in Node (jsdom takes its window so).
-        return evalInScope.call(sandbox, sandbox, `${code}\n//# sourceURL=${this.filename}`);
+        // Names resolve through the global proxy too: `globalThis.x = …` lands on the context (Next.js's manifests).
+        const global = globalProxy(sandbox);
+        return evalInScope.call(global, global, `${code}\n//# sourceURL=${this.filename}`);
       }
       createCachedData(): Uint8Array {
         return new Uint8Array(0);
@@ -136,14 +167,17 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       ContextifyScript,
       compileFunctionForCJSLoader(content: string, filename: string, _isSeaMain: boolean, shouldDetectModule: boolean) {
         let fn: unknown;
+        const source = (head: string) => `${CJS_WRAPPER}${head}${withStandin(imports(stripHashbang(content), filename), filename)}\n})`;
         try {
-          fn = compile(`${CJS_WRAPPER}${withStandin(imports(stripHashbang(content), filename), filename)}\n})`, filename);
+          fn = compile(source(''), filename);
         } catch (err) {
           if (shouldDetectModule && err instanceof SyntaxError && isModuleSyntax(content)) {
             return { cachedDataRejected: false, sourceMapURL: undefined, sourceURL: undefined, function: undefined, canParseAsESM: true };
           }
           throw err;
         }
+        // The main module may pause on its first line (bindings/inspector.ts): a debugger statement in front of it.
+        if (rt.options['--inspect-brk']) pausable.set(fn as object, () => compile(source('debugger;'), filename) as (...args: unknown[]) => unknown);
         return { cachedDataRejected: false, sourceMapURL: sourceMapURL(content), sourceURL: undefined, function: fn, canParseAsESM: false };
       },
       compileFunction(code: string, filename: string, _line: number, _col: number, _cached: unknown, _produce: boolean, parsingContext: unknown, extensions: AnyObject[] | undefined, params: string[] | undefined, hostDefinedOptionId?: symbol) {
@@ -161,9 +195,14 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         return { function: fn, sourceMapURL: sourceMapURL(code), cachedDataRejected: false };
       },
       containsModuleSyntax: (code: string) => isModuleSyntax(code),
-      // A "context" is the sandbox object itself, marked; code runs in a `with` scope over it.
+      // A "context" is the sandbox object itself, marked; code runs in a `with` scope over it. Without a sandbox
+      // (vm.constants.DONT_CONTEXTIFY) the context is its own global proxy, as in Node.
       makeContext(sandbox: AnyObject | symbol, ...rest: unknown[]) {
-        const context = typeof sandbox === 'symbol' ? Object.create(null) : sandbox;
+        let context = sandbox as AnyObject;
+        if (typeof sandbox === 'symbol') {
+          context = globalProxy(Object.create(null));
+          globalProxies.set(context, context);
+        }
         Object.defineProperty(context, contextSymbol, { value: context, configurable: true });
         context[hostDefinedOption] = rest[5];
         return context;

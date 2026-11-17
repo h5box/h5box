@@ -6,6 +6,7 @@ import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
 import { CJS_WRAPPER, EXIT, NODE_VERSION_STRING, type AnyObject, type Binding, type Runtime } from '../runtime.ts';
 import { errorAdopter, setPrepareStackTraceCallback } from '../stack.ts';
+import { dlopen } from './addons.ts';
 import { utf8Decode, utf8Encode } from './buffer.ts';
 
 // --- types: brand checks without V8's internals ----------------------------------------
@@ -552,9 +553,7 @@ export function createProcessMethodsBinding(rt: Runtime, argv: string[], execArg
       }
       return sys.n(K.umask, mask);
     },
-    dlopen() {
-      throw new Error('Native addons are not supported by this runtime');
-    },
+    dlopen: (module: AnyObject, filename: string) => dlopen(rt, module, filename),
     execve() {
       throw new Error('process.execve() is not supported by this runtime');
     },
@@ -727,7 +726,8 @@ export function createConfigBinding(): Binding {
     // TextDecoder, buffer.transcode and string widths through bindings/icu.ts (the host's decoders).
     hasIntl: true,
     hasSmallICU: false,
-    hasInspector: false,
+    // node:inspector loads; what would start an inspector says it is not available (inspector.ts).
+    hasInspector: true,
     hasNodeOptions: true,
     // crypto is there in part (bindings/crypto.ts); TLS is not.
     hasOpenSSL: true,
@@ -883,14 +883,3 @@ export function createV8Binding(rt: Runtime): Binding {
   };
 }
 
-export function createInspectorBinding(): Binding {
-  return {
-    isEnabled: () => false,
-    consoleCall() {},
-    setConsoleExtensionInstaller() {},
-    registerAsyncHook() {},
-    emitProtocolEvent() {},
-    setupNetworkTracking() {},
-    console: {},
-  };
-}

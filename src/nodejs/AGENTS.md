@@ -16,18 +16,24 @@
   缺的平台包在全局文件夹 `/usr/lib/node/<名>` 有同名小包；加载时抛错的文件由 `bindings/modules.ts`
   换成替身的导出；可执行文件由 `bootstrap.ts` 给每个 Node 进程设变量（进程自己的优先）。替代品
   首次用到时由盒内 npm 装进 `~/.cache/h5box/standins`。设计见 architecture.md“原生依赖的替身”。
+- 原生插件（`docs/node-addons.md`：调研表、各包状态）：npm 选中的 wasm32 平台包 → 替身（含 napi-rs 未列入的
+  wasm32-wasi 包、`instead` 整个替换、`wrap` 包住导出、`explain` 只说明如 node-gyp）→ `process.dlopen`（`addons.ts`：
+  Wasm 的 Node-API 插件经 emnapi 加载，机器码报原因与替代）。emnapi 由 build.mjs 打成 `internal/deps/emnapi`。
+- 调试：程序在浏览器开发者工具里按路径下断点（`//# sourceURL`）；`node:inspector` 能加载、说明不可用，
+  `--inspect-brk` 让入口模块带 debugger 重编（`bindings/inspector.ts`）。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
   （Mbed TLS + Brotli + zstd + nghttp2），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
   crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd 和 HTTP/2，相关测试靠 `nodeHasNative()` 跳过。
 - 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns、stack、http2 含 gRPC）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、
-  `55-nodejs-tls`、`57-node-stack`、`58-node-http2`、`60-vite`、`65-vite-react`；对真实 registry 的七个模板与
+  dns、stack、http2 含 gRPC、addons）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、
+  `55-nodejs-tls`、`57-node-stack`、`58-node-http2`、`59-node-debugger`、`60-vite`、`65-vite-react`、
+  `66-tailwind`；盒内 Node 工程的公共辅助在 `tests/integration/node-apps.ts`；对真实 registry 的七个模板与
   真实的 HTTP/2 站点在 `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`
   （默认 2 路、每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`、
   `node-http2-bench.mjs`。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
   取（`tests/fixtures/` 下各工程钉版本，清单在脚本的文件头），缺了
-  相关测试自己跳过；`packedFixture()` 把包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
+  相关测试自己跳过；`packedFixture()` 把夹具装下的全部包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
 
 ## 项目目录树
 ```text
@@ -52,7 +58,9 @@ src/nodejs/
     ├── mbedtls、der、keys、asym、x509、crypto   密码学：PSA 常量、DER/PEM、密钥、证书
     ├── tls                 SecureContext、根证书、TLSWrap（接管下层句柄的 onread）
     ├── cares、udp          自写的 DNS 客户端（UDP，截断转 TCP）；dgram 的 udp_wrap 与地址解析
-    └── zlib、nativezlib、brotli、zstd   pako 的 deflate/gzip；原生库的两种流共用 nativezlib
+    ├── zlib、nativezlib、brotli、zstd   pako 的 deflate/gzip；原生库的两种流共用 nativezlib
+    ├── addons              process.dlopen：Wasm 的 Node-API 插件（emnapi），机器码报原因
+    └── inspector           node:inspector 能加载、说明不可用；--inspect-brk 的入口重编
 ```
 
 ## 项目架构图
@@ -64,6 +72,8 @@ flowchart TB
   loop --> sys
   sys --> kernel["内核：fs、socket、spawn(230)、wait_events(231)、thread_create(240)、thread_kill(241)"]
   ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）、zstd（zs_*）、nghttp2（h2_*）"]
+  ib --> addons["addons.ts：process.dlopen → emnapi（internal/deps/emnapi）+ node:wasi → 插件的 Wasm 实例"]
+  addons -. "机器码：说明与替代" .-> standins["/usr/lib/h5box/standins.cjs（替身清单）"]
   ib --> msg["messaging.ts：每方向一个共享环；SAB、端口、大消息走宿主 MessagePort"]
   msg --> serdes["serdes.ts：V8 的值序列化格式（v8.serialize 也用它）"]
   msg -. "唤醒表：每线程一个字" .- loop
@@ -74,6 +84,7 @@ flowchart TB
 - `docs/architecture.md` 的“Node.js（原型）”：设计、能做什么、证据（Node 测试通过率、真实程序、
   对真实站点的验证、数字）、TLS 与原生库两小节、缺口与估算。
 - `docs/toolchain.md`：原生库的构建（版本、sha256、命令、体积）。
+- `docs/node-addons.md`：原生插件的调研表、机制、各包状态与证据、SQLite 与 Next.js 的路、调试、已知限制。
 
 ## 项目约束
 - 不改 Node 的 `lib/`；缺的东西在绑定里补。绑定里不得引用全局的 `TextDecoder`/`performance` 等：
@@ -88,6 +99,9 @@ flowchart TB
 - ES 模块找不到的裸说明符回退到全局文件夹 `$PREFIX/lib/node`（与原生 Node 有意的不同，替身靠它）；
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（crypto）用 `withStandIns`，模块能加载、用到才报错。
+- 原生插件按四层兜底，不另起一套：npm 自选 → 替身清单一行（被替的包同版本；@parcel/watcher-wasm 例外）→
+  dlopen 认 Wasm → 说明。项目的文件一律不动。`require('inspector')` 不得抛错（Next 等只看 `url()`）。
+- vm 上下文的 `this`、`globalThis` 与 `with` 作用域都是全局代理（modules.ts），不要换回沙箱对象本身。
 - JS 可执行文件不在沙箱内，内核默认拒绝执行（`EACCES`）；测试和工具都要显式传
   `jsExecutables: true`。`host.ts` 删全局对象只为避免误用宿主的东西，不得当作安全措施来依赖。
 - C 库只进原生库（`tools/toolchain/node-native/`），经 `bindings/native.ts` 加载，每个进程一个实例：
@@ -159,3 +173,9 @@ flowchart TB
   Portal 只说 HTTP/1.1。子代理取的默认（用户可改）：nghttp2 用 `-Os`；`process.versions` 不加 nghttp2。
 - 11-17 12:10 踩坑：`nodeHasNative()` 认 node.jsexe 文件头里的 `NATIVE_NOTE`：改了它而不重编 node.jsexe，依赖原生库的
   九个测试套件会静默跳过。Node 的管道句柄没有 getsockname（lib 的 `address()` 于是给出路径）。
+- 11-17 19:16 第十一波 A：用户决定 agent 的模型循环在 box 外、box 当执行沙箱，常见前端/Node 项目的原生插件要能装能用。
+  子代理取的默认（可改）：emnapi 进运行时数据段（约 180 KB）；inspector 会话的命令以错误应答（REPL 靠它）。
+- 11-17 19:16 踩坑：npm 11/12 跑安装脚本不读 `npm_config_node_gyp`（arborist 不传配置），node-gyp 的替身因此在
+  `bin/node-gyp.js` 这一层；@parcel/watcher-wasm 2.5.4 起的构建没导出函数表；@swc/core 1.16 顶层无保护地
+  `require('./binding')`；sass-embedded 在未知平台装的纯 JS 包不支持嵌入模式。
+- 11-17 19:16 踩坑：AsyncLocalStorage 过不了 await（浏览器引擎没有 promise 钩子），Next 的渲染卡在 workStore，待定。

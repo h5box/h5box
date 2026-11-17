@@ -12,13 +12,14 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, installTree, mountImage, type H5Box, type Kernel } from '../../src/node/index.ts';
-import { REGISTRY, fixtureDir, packedFixture } from '../../tools/nodejs/fetch-fixtures.mjs';
-import { APPS_DIR, hasApp, hasNode, rootfsImage } from './helpers.ts';
+import { installTree, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { fixtureDir } from '../../tools/nodejs/fetch-fixtures.mjs';
+import { APPS_DIR, hasApp, hasNode } from './helpers.ts';
+import { APP, ENV, appTools, bootApp, hostTree, nativeCopy } from './node-apps.ts';
 
 const missing = !hasNode()
   ? 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)'
@@ -27,10 +28,6 @@ const missing = !hasNode()
     : !hasApp('busybox')
       ? 'needs BusyBox in demo/apps (npm scripts run in /bin/sh)'
       : !fixtureDir('standins') && 'needs the standins fixture (node tools/nodejs/fetch-fixtures.mjs standins)';
-const APP = '/root/app';
-const REGISTRY_PORT = 4873;
-const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'dumb', npm_config_registry: `http://localhost:${REGISTRY_PORT}/` };
-const decoder = new TextDecoder();
 
 interface Framework {
   template: string;
@@ -46,109 +43,6 @@ const FRAMEWORKS: Framework[] = [
   { template: 'svelte-ts', component: 'src/lib/Counter.svelte', transformed: /import\.meta\.hot/ },
 ];
 
-/** The files under `dir` on this machine, by path relative to it, base64. */
-function hostTree(dir: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (e.isFile()) out.set(relative(dir, join(e.parentPath, e.name)), readFileSync(join(e.parentPath, e.name)).toString('base64'));
-  }
-  return out;
-}
-
-/**
- * A box booted from the demo's image with `fixture` in APP, and a registry in the box that serves the packages
- * of fixture `packages`, which the stand-ins install.
- */
-async function bootApp(fixture: string, packages: string): Promise<{ box: H5Box; kernel: Kernel }> {
-  const { box, kernel } = bootH5Box({ jsExecutables: true });
-  await mountImage(kernel, await rootfsImage());
-  installTree(kernel, fixture, APP);
-  kernel.mkdirp('/srv/registry');
-  for (const p of packedFixture(packages)!) {
-    const base = `/srv/registry/${basename(p.tgz, '.tgz')}`;
-    kernel.writeFile(`${base}.tgz`, new Uint8Array(readFileSync(p.tgz)), 0o644);
-    kernel.writeFile(`${base}.json`, new Uint8Array(readFileSync(p.json)), 0o644);
-  }
-  kernel.writeFile('/srv/registry.cjs', REGISTRY, 0o644);
-  await kernel.spawn({ path: '/usr/bin/node', argv: ['node', '/srv/registry.cjs', '/srv/registry', String(REGISTRY_PORT)], env: ENV, cwd: '/srv' });
-  for (let i = 0; i < 400 && !(await box.exists('/srv/registry/ready')); i++) await new Promise((r) => setTimeout(r, 25));
-  return { box, kernel };
-}
-
-/** Commands, servers and requests in the app of the box that `current` gives. */
-function appTools(current: () => { box: H5Box; kernel: Kernel }) {
-  /** Runs a shell script in the app; resolves with its exit code and output. */
-  const sh = async (script: string, env: Record<string, string> = {}) => {
-    const { kernel } = current();
-    let out = '';
-    const proc = await kernel.spawn({
-      path: '/bin/sh',
-      argv: ['sh', '-c', script],
-      env: { ...ENV, ...env },
-      cwd: APP,
-      stdout: (d) => (out += decoder.decode(d)),
-      stderr: (d) => (out += decoder.decode(d)),
-    });
-    const status = await kernel.waitExit(proc);
-    return { code: status >> 8, out };
-  };
-  /** Starts a server in the app; resolves once its output matches `ready`. */
-  const serve = async (script: string, ready: RegExp) => {
-    const { kernel } = current();
-    let out = '';
-    let exited: number | null = null;
-    const proc = await kernel.spawn({
-      path: '/bin/sh',
-      argv: ['sh', '-c', `exec ${script}`],
-      env: ENV,
-      cwd: APP,
-      stdout: (d) => (out += decoder.decode(d)),
-      stderr: (d) => (out += decoder.decode(d)),
-    });
-    const exit = kernel.waitExit(proc).then((s) => (exited = s));
-    const t0 = Date.now();
-    while (!ready.test(out) && exited === null && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 25));
-    assert.match(out, ready, out);
-    return {
-      ms: Date.now() - t0,
-      output: () => out,
-      stop: async () => {
-        if (exited === null) kernel.sendSignal(proc, 15);
-        await exit;
-      },
-    };
-  };
-  const get = async (port: number, path: string) => {
-    const r = await current().box.fetch(port, { path });
-    return { status: r.status, text: decoder.decode(r.body) };
-  };
-  /** The files under `dir` in the box, by path relative to it, base64. */
-  const boxTree = async (dir: string): Promise<Map<string, string>> => {
-    const { box, kernel } = current();
-    const out = new Map<string, string>();
-    const walk = async (d: string) => {
-      for (const entry of await box.readDirectory(d)) {
-        const p = `${d}/${entry.name}`;
-        if (entry.type === 'directory') await walk(p);
-        else out.set(relative(dir, p), Buffer.from(await kernel.readFile(p)).toString('base64'));
-      }
-    };
-    await walk(dir);
-    return out;
-  };
-  return { sh, serve, get, boxTree };
-}
-
-/** A copy of `fixture` on this machine with the packages `links` names replaced by links to other directories. */
-function nativeCopy(fixture: string, links: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'h5box-fe-'));
-  cpSync(fixture, dir, { recursive: true, verbatimSymlinks: true });
-  for (const [name, target] of Object.entries(links)) {
-    rmSync(join(dir, 'node_modules', name), { recursive: true });
-    symlinkSync(target, join(dir, 'node_modules', name));
-  }
-  return dir;
-}
 
 for (const fw of FRAMEWORKS) {
   const fixture = fixtureDir(`vite-${fw.template}`);
@@ -294,9 +188,12 @@ for (const fw of FRAMEWORKS) {
           npm_config_fetch_retries: '0',
         });
         assert.equal(offline.code, 1, offline.out);
-        assert.match(offline.out, /lightningcss 1\.33\.0 publishes no build for linux-wasm32 \(this box\), and lightningcss-wasm@1\.33\.0/);
-        assert.match(offline.out, /ECONNREFUSED/);
+        assert.match(offline.out, /lightningcss 1\.33\.0 publishes no build for linux-wasm32 \(this box\), so h5box installs lightningcss-wasm@1\.33\.0/);
+        // Which package, why, and how to have it ready: a sentence of npm's failure, not its error dump.
+        assert.match(offline.out, /that failed: the npm registry \(http:\/\/localhost:9\/\) could not be reached \(npm: ECONNREFUSED: /);
+        assert.match(offline.out, /npm install lightningcss-wasm@1\.33\.0 --prefix \/tmp\/empty-cache\/h5box\/standins\/lightningcss-wasm@1\.33\.0\n/);
         assert.match(offline.out, /"overrides": \{ "lightningcss": "npm:lightningcss-wasm@1\.33\.0" \}/);
+        assert.doesNotMatch(offline.out, /npm error/);
       });
     }
   });
@@ -397,13 +294,13 @@ describe('esbuild and Rollup 4 in the box: Vite 7, tsx, tsup, esbuild', {
     // Vite loads Rollup first.
     const vite = await sh('node node_modules/vite/bin/vite.js build', OFFLINE);
     assert.equal(vite.code, 1, vite.out);
-    assert.match(vite.out, /rollup 4\.68\.4 publishes no build for linux-wasm32 \(this box\), and @rollup\/wasm-node@4\.68\.4/);
+    assert.match(vite.out, /rollup 4\.68\.4 publishes no build for linux-wasm32 \(this box\), so h5box installs @rollup\/wasm-node@4\.68\.4/);
     assert.match(vite.out, /ECONNREFUSED/);
     assert.match(vite.out, /"overrides": \{ "rollup": "npm:@rollup\/wasm-node@4\.68\.4" \}/);
     // The JavaScript API: the stand-in's reason, then esbuild's own error.
     const esbuild = await sh(`node -e "require('esbuild').transform('let a').catch((e) => { console.log(e.message); process.exit(1); })"`, OFFLINE);
     assert.equal(esbuild.code, 1, esbuild.out);
-    assert.match(esbuild.out, /esbuild 0\.28\.2 publishes no build for linux-wasm32 \(this box\), and esbuild-wasm@0\.28\.2/);
+    assert.match(esbuild.out, /esbuild 0\.28\.2 publishes no build for linux-wasm32 \(this box\), so h5box installs esbuild-wasm@0\.28\.2/);
     assert.match(esbuild.out, /"overrides": \{ "esbuild": "npm:esbuild-wasm@0\.28\.2" \}/);
   });
 });

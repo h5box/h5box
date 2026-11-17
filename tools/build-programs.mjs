@@ -3,11 +3,15 @@
 //
 //   userland/*.c        -> userland/bin/*.wasm        (the default shell and utilities)
 //   tests/programs/*.c  -> tests/programs/bin/*.wasm  (syscall test programs)
+//   tests/programs/addons/*.c -> tests/programs/addons/bin/*.node
+//                       (Node-API addons built for WebAssembly, as emnapi builds them)
 //
 // The programs are freestanding (see userland/include/wali.h), so any clang
 // with the wasm32 target and wasm-ld will do. Every program then goes
 // through tools/prepare-wasm.mjs: Asyncify for those that fork or setjmp,
-// the signal poll at loop headers for all.
+// the signal poll at loop headers for all. Addons are no programs: Node.js
+// loads them into its process (process.dlopen), so they keep their own memory
+// and get neither.
 //
 // Usage: node tools/build-programs.mjs [name...]
 
@@ -18,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 import { prepareWasm } from './prepare-wasm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const groups = [path.join(root, 'userland'), path.join(root, 'tests/programs')];
+const groups = [path.join(root, 'userland'), path.join(root, 'tests/programs'), path.join(root, 'tests/programs/addons')];
+const isAddons = (dir) => dir.endsWith(`${path.sep}addons`);
 
 function findClang() {
   const candidates = [process.env.CLANG, 'clang-21', 'clang-20', 'clang-19', 'clang-18', 'clang'].filter(Boolean);
@@ -52,6 +57,12 @@ const flags = [
   '-Wl,-z,stack-size=262144',
   '-Wl,--export-table',
 ];
+const addonFlags = [
+  ...flags.filter((f) => !f.startsWith('-I') && !f.startsWith('-Wl,') && !f.startsWith('-m')),
+  '-Wl,--no-entry',
+  '-Wl,-z,stack-size=65536',
+  '-Wl,--export-table',
+];
 
 // clang runs wasm-opt after linking if it finds one. Always offer Binaryen's
 // (a devDependency), so that the output does not depend on how this script
@@ -68,6 +79,12 @@ for (const srcDir of groups) {
   if (sources.length) fs.mkdirSync(outDir, { recursive: true });
   for (const file of sources) {
     const name = file.replace(/\.c$/, '');
+    if (isAddons(srcDir)) {
+      const out = path.join(outDir, `${name}.node`);
+      execFileSync(clang, [...addonFlags, path.join(srcDir, file), '-o', out], { stdio: 'inherit', env });
+      console.log(`${path.relative(root, out)}  ${fs.statSync(out).size} bytes`);
+      continue;
+    }
     const out = path.join(outDir, `${name}.wasm`);
     execFileSync(clang, [...flags, path.join(srcDir, file), '-o', out], { stdio: 'inherit', env });
     const built = new Uint8Array(fs.readFileSync(out));

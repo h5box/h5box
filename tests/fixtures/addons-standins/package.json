@@ -1,0 +1,10 @@
+{
+  "name": "addons-standins",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@oxc-parser/binding-wasm32-wasi": "0.159.0",
+    "@parcel/watcher-wasm": "2.5.1",
+    "@swc/wasm": "1.16.22"
+  }
+}
