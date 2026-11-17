@@ -6,14 +6,30 @@
 // came from; a directory kept in memory under a mounted OPFS directory
 // (local) that the export carries and a box booted from it gets back when it
 // mounts the directory at the same path.
+// The steps run in a page of a persistent browser context of their own, as in 75-bigfile.mjs:
+// WebKit's temporary contexts have no OPFS (browser-quirks.mjs).
 // Needs BusyBox and git.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 export default async function ({ page, url, step, assert, has, requested }) {
   if (!(await has('/bin/busybox')) || !(await has('/usr/bin/git'))) return;
+  const browserType = page.context().browser().browserType();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-profile-'));
+  let persistent = null;
   const seen = requested.length;
   try {
-    await steps({ page, url, step, assert });
+    persistent = await browserType.launchPersistentContext(profile, { viewport: { width: 1280, height: 800 } });
+    const p = persistent.pages()[0] ?? (await persistent.newPage());
+    await p.goto(url);
+    await p.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+    await steps({ page: p, url, step, assert });
   } finally {
-    // Boxes of its own: run.mjs counts worker-script downloads per load of the page (as 10-clock.mjs).
+    await persistent?.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+    // Loads of another page and boxes of its own: run.mjs counts worker-script downloads for the first page's.
     for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
   }
 }
@@ -71,15 +87,17 @@ async function steps({ page, url, step, assert }) {
       out.trees.blob = await window.snapTree(fromBlob);
       await fromBlob.shutdown();
       // Kept in OPFS, as an embedder would between visits: booted from the File, read as it is used.
-      const dir = await navigator.storage.getDirectory();
-      const handle = await dir.getFileHandle('snapshot-e2e.h5img', { create: true });
-      const w = await handle.createWritable();
-      await w.write(blob);
-      await w.close();
-      const fromFile = await window.boot({ rootfs: 'rootfs.h5img', snapshot: await handle.getFile() });
-      out.trees.opfs = await window.snapTree(fromFile);
-      await fromFile.shutdown();
-      await dir.removeEntry('snapshot-e2e.h5img');
+      const dir = await navigator.storage.getDirectory().catch(() => null);
+      if (dir) {
+        const handle = await dir.getFileHandle('snapshot-e2e.h5img', { create: true });
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
+        const fromFile = await window.boot({ rootfs: 'rootfs.h5img', snapshot: await handle.getFile() });
+        out.trees.opfs = await window.snapTree(fromFile);
+        await fromFile.shutdown();
+        await dir.removeEntry('snapshot-e2e.h5img');
+      }
       const origin = new URL(frameUrl).origin;
       const framed = await window.boot({ frame: frameUrl, rootfs: `${origin}/rootfs.h5img`, snapshot: blob });
       out.trees.frame = await window.snapTree(framed);
@@ -88,7 +106,8 @@ async function steps({ page, url, step, assert }) {
     }, frameUrl);
     const expected = await page.evaluate(() => window.snapExpected);
     assert.equal(r.trees.blob, expected);
-    assert.equal(r.trees.opfs, expected);
+    if ('opfs' in r.trees) assert.equal(r.trees.opfs, expected);
+    else console.log('     (no OPFS in this browser context: the boot from a file in OPFS is left out)');
     assert.equal(r.trees.frame, expected);
     console.log(`    snapshot ${(r.size / 1024).toFixed(0)} KiB, ${r.entries} entries`);
   });
