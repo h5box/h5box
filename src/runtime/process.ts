@@ -342,18 +342,16 @@ export class ProcessRuntime implements WaliHost {
 
   // --- asyncify plumbing ------------------------------------------------------------
 
+  /** Memory for the runtime's own use: its address, or -errno. */
+  private tryMmap(len: number): number {
+    const r = this.sys.call(K.mmap, 0, len, A.PROT_READ | A.PROT_WRITE, A.MAP_PRIVATE | A.MAP_ANONYMOUS, -1, 0) as number;
+    if (r >= 0) this.mem.refresh();
+    return r;
+  }
+
   private mmap(len: number): number {
-    const r = this.sys.call(
-      K.mmap,
-      0,
-      len,
-      A.PROT_READ | A.PROT_WRITE,
-      A.MAP_PRIVATE | A.MAP_ANONYMOUS,
-      -1,
-      0,
-    ) as number;
+    const r = this.tryMmap(len);
     if (r < 0) throw new RuntimeFault('out of memory for runtime bookkeeping');
-    this.mem.refresh();
     return r;
   }
 
@@ -409,6 +407,13 @@ export class ProcessRuntime implements WaliHost {
       return -E.AGAIN;
     }
     this.forkPhase(null);
+    // The stack is saved in memory of the process's own: without room for it
+    // (a memory limit, limits.ts), fork fails as Linux's does.
+    if (this.asyData === 0) {
+      const r = this.tryMmap(ASYNCIFY_STACK_BYTES);
+      if (r < 0) return r;
+      this.asyData = r;
+    }
     this.pending = { kind: 'fork' };
     this.beginUnwind();
     return 0;

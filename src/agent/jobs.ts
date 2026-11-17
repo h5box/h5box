@@ -2,7 +2,8 @@
 // build. Their output is kept (start and end of what has not been read yet)
 // until it is read.
 
-import type { H5Box, Process } from '../api/h5box.ts';
+import type { CommandLimits, H5Box, Process } from '../api/h5box.ts';
+import type { LimitHit } from '../kernel/limits.ts';
 import { H5BoxError } from '../api/link.ts';
 import { OutputBuffer } from '../api/output.ts';
 import { signalName } from '../shared/abi.ts';
@@ -16,6 +17,8 @@ export interface JobInfo {
   /** The signal that ended it ("SIGTERM"), or null. */
   signal: string | null;
   startedAt: number;
+  /** Limits that took effect for it by the time it ended. */
+  limitsHit: LimitHit[];
 }
 
 export interface JobOutput extends JobInfo {
@@ -33,6 +36,8 @@ export interface JobOptions {
   env?: Record<string, string>;
   /** Bytes of unread output kept per job and stream. Default 256 KiB. */
   maxBufferBytes?: number;
+  /** Limits for each job and what it starts. */
+  limits?: CommandLimits;
 }
 
 interface Job {
@@ -62,13 +67,15 @@ export class Jobs {
       env: { ...this.opts.env, ...options.env },
       onStdout: (d) => job.out.push(d),
       onStderr: (d) => job.err.push(d),
+      limits: this.opts.limits,
     });
     const pid = await job.proc.started;
-    job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now() };
+    job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now(), limitsHit: [] };
     void job.proc.exited.then((s) => {
       job.info.running = false;
       job.info.exitCode = s.code;
       job.info.signal = s.signal ? signalName(s.signal) : null;
+      job.info.limitsHit = s.limitsHit ?? [];
     });
     this.jobs.set(job.info.id, job);
     return { ...job.info };

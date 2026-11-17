@@ -10,6 +10,7 @@ import {
   S_IFLNK,
   S_IFREG,
 } from '../../shared/abi.ts';
+import * as A from '../../shared/abi.ts';
 import { hostNow } from '../../shared/channel.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
@@ -174,6 +175,36 @@ function procState(proc: Process): string {
   return 'S';
 }
 
+/** /proc/<pid>/limits, as Linux lays it out. */
+const LIMIT_ROWS: [string, number, string][] = [
+  ['Max cpu time', A.RLIMIT_CPU, 'seconds'],
+  ['Max file size', A.RLIMIT_FSIZE, 'bytes'],
+  ['Max data size', A.RLIMIT_DATA, 'bytes'],
+  ['Max stack size', A.RLIMIT_STACK, 'bytes'],
+  ['Max core file size', A.RLIMIT_CORE, 'bytes'],
+  ['Max resident set', 5, 'bytes'],
+  ['Max processes', A.RLIMIT_NPROC, 'processes'],
+  ['Max open files', A.RLIMIT_NOFILE, 'files'],
+  ['Max locked memory', A.RLIMIT_MEMLOCK, 'bytes'],
+  ['Max address space', A.RLIMIT_AS, 'bytes'],
+  ['Max file locks', 10, 'locks'],
+  ['Max pending signals', A.RLIMIT_SIGPENDING, 'signals'],
+  ['Max msgqueue size', A.RLIMIT_MSGQUEUE, 'bytes'],
+  ['Max nice priority', A.RLIMIT_NICE, ''],
+  ['Max realtime priority', A.RLIMIT_RTPRIO, ''],
+  ['Max realtime timeout', 15, 'us'],
+];
+
+function formatLimits(k: Kernel, proc: Process): string {
+  const show = (v: bigint): string => (v === A.RLIM_INFINITY ? 'unlimited' : String(v));
+  let s = `${'Limit'.padEnd(26)}${'Soft Limit'.padEnd(21)}${'Hard Limit'.padEnd(21)}Units     \n`;
+  for (const [name, resource, unit] of LIMIT_ROWS) {
+    const r = k.limits.rlimit(proc, resource);
+    s += `${name.padEnd(26)}${show(r.cur).padEnd(21)}${show(r.max).padEnd(21)}${unit.padEnd(10)}\n`;
+  }
+  return s;
+}
+
 export class ProcFs extends SuperBlock {
   readonly fstype = 'proc';
   readonly root: Inode;
@@ -223,7 +254,7 @@ export class ProcFs extends SuperBlock {
       return s;
     }));
     m.set('meminfo', this.file(() => {
-      const mem = memInfo(k.memory, k.procs.values());
+      const mem = memInfo(k);
       const line = (name: string, bytes: number): string =>
         `${(name + ':').padEnd(16)}${String(Math.floor(bytes / 1024)).padStart(8)} kB\n`;
       const zero = ['Buffers', 'Cached', 'SwapCached', 'Active', 'Inactive', 'SwapTotal', 'SwapFree', 'Dirty',
@@ -231,11 +262,21 @@ export class ProcFs extends SuperBlock {
       return line('MemTotal', mem.total) + line('MemFree', mem.free) + line('MemAvailable', mem.free) + zero.map((n) => line(n, 0)).join('');
     }));
     m.set('stat', this.file(() => {
-      // CPU time is not accounted: every tick counts as idle.
+      // CPU time of the processes there are (acct.ts), as if on the first CPU; the rest is idle.
       const ticks = Math.floor((hostNow() - k.bootTime) / 10);
       const cpus = k.platform.cpuCount;
-      let s = `cpu  0 0 0 ${ticks * cpus} 0 0 0 0 0 0\n`;
-      for (let i = 0; i < cpus; i++) s += `cpu${i} 0 0 0 ${ticks} 0 0 0 0 0 0\n`;
+      let user = 0;
+      let system = 0;
+      for (const p of k.procs.values()) {
+        const t = k.acct.times(p);
+        user += Math.floor(t.user / 10);
+        system += Math.floor(t.system / 10);
+      }
+      const idle = Math.max(0, ticks * cpus - user - system);
+      let s = `cpu  ${user} 0 ${system} ${idle} 0 0 0 0 0 0\n`;
+      for (let i = 0; i < cpus; i++) {
+        s += i === 0 ? `cpu0 ${user} 0 ${system} ${Math.max(0, ticks - user - system)} 0 0 0 0 0 0\n` : `cpu${i} 0 0 0 ${ticks} 0 0 0 0 0 0\n`;
+      }
       let running = 0;
       for (const p of k.procs.values()) if (procState(p) === 'R') running++;
       const btime = Math.floor((k.clock.now() - (hostNow() - k.bootTime)) / 1000);
@@ -306,31 +347,37 @@ export class ProcFs extends SuperBlock {
       const tty = proc.ctty ? (136 << 8) | proc.ctty.index : 0;
       const tpgid = proc.ctty ? proc.ctty.fgPgid : -1;
       const start = Math.floor((proc.startTime - k.bootTime) / 10);
-      const vsize = proc.memory ? proc.memory.buffer.byteLength : 0;
-      const rss = proc.mm ? Math.floor((proc.mm.base + proc.mm.mappedBytes) / 4096) : 0;
+      // What the limits count (limits.ts), and CPU time in clock ticks (acct.ts).
+      const bytes = k.limits.memoryOf(proc);
+      const cpu = k.acct.times(proc);
+      const tick = (ms: number): number => Math.floor(ms / 10);
       const fields = [
         proc.pid, `(${proc.comm})`, state, ppid, proc.pgid, proc.sid, tty, tpgid,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 20 + proc.nice, proc.nice, Math.max(1, proc.threads.size), 0, start, vsize, rss,
+        0, 0, 0, 0, 0, tick(cpu.user), tick(cpu.system), tick(proc.cutime), tick(proc.cstime),
+        20 + proc.nice, proc.nice, Math.max(1, proc.threads.size), 0, start, bytes, Math.floor(bytes / 4096),
       ];
       while (fields.length < 52) fields.push(0);
       return fields.join(' ') + '\n';
     }));
     m.set('statm', this.file(() => {
-      const pages = proc.memory ? Math.floor(proc.memory.buffer.byteLength / 4096) : 0;
+      const pages = Math.floor(k.limits.memoryOf(proc) / 4096);
       return `${pages} ${pages} 0 0 0 ${pages} 0\n`;
     }));
     m.set('status', this.file(() => {
       const c = proc.cred;
-      const kb = proc.memory ? Math.floor(proc.memory.buffer.byteLength / 1024) : 0;
+      const kb = Math.floor(k.limits.memoryOf(proc) / 1024);
+      const peak = Math.max(kb, Math.floor(proc.peakBytes / 1024));
       return (
         `Name:\t${proc.comm}\n` +
         `State:\t${STATE_NAMES[procState(proc)]}\n` +
         `Tgid:\t${proc.pid}\nPid:\t${proc.pid}\nPPid:\t${proc.parent ? proc.parent.pid : 0}\n` +
         `Uid:\t${c.uid}\t${c.euid}\t${c.suid}\t${c.euid}\n` +
         `Gid:\t${c.gid}\t${c.egid}\t${c.sgid}\t${c.egid}\n` +
-        `VmSize:\t${kb} kB\nVmRSS:\t${kb} kB\nThreads:\t${Math.max(1, proc.threads.size)}\n`
+        `VmPeak:\t${peak} kB\nVmSize:\t${kb} kB\nVmHWM:\t${peak} kB\nVmRSS:\t${kb} kB\n` +
+        `Threads:\t${Math.max(1, proc.threads.size)}\n`
       );
     }));
+    m.set('limits', this.file(() => formatLimits(k, proc)));
     m.set('fd', () => new ProcDir(this, () => {
       const fds = new Map<string, () => Inode>();
       for (const [fd, entry] of proc.fds.entries()) {

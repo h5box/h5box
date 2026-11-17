@@ -10,7 +10,7 @@ export { Files, resolvePath, type Entry, type FilesOptions, type GrepMatch, type
 export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
-export { AgentToolkit, AGENT_NOTES, Toolkit, readAgentNotes, withAgentNotes, type FileOps, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
+export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
 export { GENERIC_TOOLS, runTool, toolDefinitions, type FunctionTool, type ToolFormat } from './generic.ts';
 export {
   CLAUDE_BASH_TOOL,

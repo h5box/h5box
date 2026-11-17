@@ -9,14 +9,16 @@ import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountSource } from '../kernel/service.ts';
 import { networkBackend, type NetworkOption } from './net.ts';
-import { createNodePlatform, type NodePlatformOptions } from './platform.ts';
+import { DEFAULT_MEMORY_LIMIT_MB, createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
 export { H5Box } from '../api/h5box.ts';
+export type { CommandLimits } from '../api/h5box.ts';
 // --- relay (begin) ---
 export type { PortalShare, ShareOptions, ShareState } from '../api/h5box.ts';
 // --- relay (end) ---
 export { H5BoxError } from '../api/link.ts';
 export type { ExecOptions, ExecResult } from '../api/exec.ts';
+export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from '../kernel/limits.ts';
 export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
@@ -49,7 +51,12 @@ export interface NodeKernelOptions extends Omit<KernelOptions, 'platform' | 'net
 
 /** Boots a kernel whose processes run in worker threads. */
 export function createKernel(opts: NodeKernelOptions = {}): Kernel {
-  const kernel = new Kernel({ ...opts, platform: createNodePlatform(opts), network: networkBackend(opts.network), dns: opts.dns ?? networkDns(opts.network) });
+  // A JavaScript program's heap is in no linear memory the kernel counts: with
+  // a memory limit for the box, no process worker's heap may outgrow it either.
+  const boxMb = opts.limits?.memoryBytes ? Math.ceil(opts.limits.memoryBytes / 2 ** 20) : 0;
+  const memoryLimitMb = opts.memoryLimitMb ?? (boxMb > 0 ? Math.min(DEFAULT_MEMORY_LIMIT_MB, boxMb) : undefined);
+  const platform = createNodePlatform({ ...opts, memoryLimitMb });
+  const kernel = new Kernel({ ...opts, platform, network: networkBackend(opts.network), dns: opts.dns ?? networkDns(opts.network) });
   kernel.start();
   return kernel;
 }

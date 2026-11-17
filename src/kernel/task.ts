@@ -10,6 +10,7 @@ import type { Tty } from './tty.ts';
 import { WaitQueue, type Sleeper, type Waiter } from './wait.ts';
 import type { ExecImage } from './loader.ts';
 import { recordLocks } from './fs/locks.ts';
+import type { ResourceGroup } from './limits.ts';
 
 export interface Cred {
   uid: number;
@@ -43,7 +44,8 @@ export interface FdEntry {
  */
 export class FdTable {
   private slots: (FdEntry | undefined)[] = [];
-  limit = 4096;
+  /** RLIMIT_NOFILE's soft limit (limits.ts). */
+  limit = 1024;
 
   /** Lets go of a descriptor's reference to its file. */
   private drop(file: File): void {
@@ -198,6 +200,22 @@ export class Process {
   itimerReal: IntervalTimer = { timer: null, deadline: 0, intervalMs: 0 };
   /** Set while a vfork()ed child borrows the parent (parent is suspended). */
   vforkDone: WaitQueue | null = null;
+  // --- limits (begin) ---
+  /** The group the host started this process, or an ancestor, in (limits.ts). */
+  group: ResourceGroup | null = null;
+  /** Where the processes it starts go instead, while the host says so (a command a shell runs; limits.ts). */
+  childGroup: ResourceGroup | null = null;
+  /** CPU time of its exited threads, and of its waited-for children (with theirs), ms (acct.ts). */
+  utime = 0;
+  stime = 0;
+  cutime = 0;
+  cstime = 0;
+  /** The last process CPU time read (it never goes back). */
+  cpuRead = 0;
+  /** Most memory its earlier images held (execve), and the most any waited-for child held, bytes. */
+  peakBytes = 0;
+  childPeakBytes = 0;
+  // --- limits (end) ---
 
   constructor(pid: number, fs: FsContext, cred: Cred) {
     this.pid = pid;
@@ -238,6 +256,15 @@ export class Task implements Sleeper {
   /** Kernel calls the thread has made: one more means it has been out of WebAssembly (sigpoll.ts growthSeen). */
   calls = 0;
   // --- signal poll (end) ---
+  // --- limits (begin) ---
+  /** CPU time sampled while the thread ran its own code, and while its calls waited for the kernel, ms (acct.ts). */
+  utime = 0;
+  stime = 0;
+  /** The last thread CPU time read. */
+  cpuRead = 0;
+  /** Its worker runs the image (CPU time is charged from then on, not while the worker starts). */
+  started = false;
+  // --- limits (end) ---
 
   constructor(tid: number, proc: Process) {
     this.tid = tid;

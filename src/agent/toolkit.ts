@@ -7,6 +7,7 @@
 import type { ExecOptions, ExecResult } from '../api/exec.ts';
 import type { H5Box } from '../api/h5box.ts';
 import { isH5BoxError } from '../api/link.ts';
+import type { LimitHit } from '../kernel/limits.ts';
 import { Files, type SearchOptions } from './files.ts';
 import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
 import { isRemoteError } from './remote/protocol.ts';
@@ -89,6 +90,28 @@ function seconds(ms: number): string {
   return `${Math.round(ms / 100) / 10} s`;
 }
 
+function size(bytes: number): string {
+  return bytes >= 1 << 30 ? `${Math.round((bytes / (1 << 30)) * 10) / 10} GiB` : `${Math.round(bytes / (1 << 20))} MiB`;
+}
+
+/** What a limit that took effect did, for the model, so it can adjust the command. */
+export function limitNote(hit: LimitHit): string {
+  const whose = hit.scope === 'command' ? 'its' : "the box's";
+  const times = hit.count > 1 ? ` (${hit.count} times)` : '';
+  switch (hit.kind) {
+    case 'cpu':
+      return `The command was killed: it used more CPU time than ${whose} limit of ${seconds(hit.limit)}.`;
+    case 'memory':
+      return `The command reached ${whose} memory limit of ${size(hit.limit)}: memory allocations failed with ENOMEM${times}.`;
+    case 'processes':
+      return `The command reached the box's limit of ${hit.limit} processes: fork failed with EAGAIN${times}.`;
+    case 'tasks':
+      return `The command reached ${whose} limit of ${hit.limit} processes and threads: starting more failed with EAGAIN${times}.`;
+    case 'fs':
+      return `The box's file system limit of ${size(hit.limit)} was reached: writes failed with ENOSPC (no space left on device)${times}.`;
+  }
+}
+
 /** The file operations the tools use (Files, or its remote counterpart). */
 export type FileOps = Pick<Files, 'resolve' | 'readText' | 'read' | 'write' | 'replace' | 'insert' | 'list' | 'info' | 'glob' | 'grep' | 'remove'>;
 
@@ -169,9 +192,13 @@ export abstract class Toolkit {
     if (r.exitCode !== null && r.exitCode !== 0) notes.push(`Exit code ${r.exitCode}.`);
     if (r.restarted) notes.push(`Note: ${r.restarted}`);
     if (r.truncated) notes.push(`The output was cut to its start and end; ${TO_FILE}.`);
+    // (A remote shell of an older page may not say.)
+    const hits = r.limitsHit ?? [];
+    for (const hit of hits) notes.push(limitNote(hit));
     const out = this.modelText(r.output).replace(/\n$/, '');
     const parts = out !== '' ? [out, ...notes] : notes.length ? notes : ['(no output)'];
-    return { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null };
+    const killed = hits.some((h) => h.kind === 'cpu' && h.scope === 'command');
+    return { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null || killed };
   }
 
   // --- files -------------------------------------------------------------------------
@@ -323,7 +350,7 @@ export class AgentToolkit extends Toolkit {
     super(options);
     this.box = box;
     this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
-    this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env });
+    this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
   }
 
   /** The shell session, started on first use (and again after it was closed). */

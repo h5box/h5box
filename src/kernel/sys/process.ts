@@ -10,16 +10,7 @@ import { memInfo } from '../meminfo.ts';
 import type { Process, Task } from '../task.ts';
 import { sleepOn } from '../wait.ts';
 
-const DEFAULT_LIMITS: Record<number, [bigint, bigint]> = {
-  [A.RLIMIT_STACK]: [8n << 20n, A.RLIM_INFINITY],
-  [A.RLIMIT_NOFILE]: [1024n, 4096n],
-  [A.RLIMIT_NPROC]: [4096n, 4096n],
-  [A.RLIMIT_CORE]: [0n, A.RLIM_INFINITY],
-};
-
-function zeroRusage(): KValue {
-  return { utime: 0, stime: 0, maxrss: 0 };
-}
+const NO_RUSAGE: KValue = { utime: 0, stime: 0, maxrss: 0 };
 
 export function installProcessSyscalls(k: Kernel): void {
   const h = k.handlers;
@@ -63,21 +54,22 @@ export function installProcessSyscalls(k: Kernel): void {
         candidates++;
         if (c.state === 'zombie') {
           const status = c.exitStatus;
+          const rusage = k.acct.ofChild(c);
           if (!(options & A.WNOWAIT)) k.reap(c);
-          return { pid: c.pid, status, rusage: zeroRusage() };
+          return { pid: c.pid, status, rusage };
         }
         if (options & A.WUNTRACED && c.stopReport !== null) {
           const status = A.wstatusStopped(c.stopReport);
           if (!(options & A.WNOWAIT)) c.stopReport = null;
-          return { pid: c.pid, status, rusage: zeroRusage() };
+          return { pid: c.pid, status, rusage: NO_RUSAGE };
         }
         if (options & A.WCONTINUED && c.continuedReport) {
           if (!(options & A.WNOWAIT)) c.continuedReport = false;
-          return { pid: c.pid, status: A.WSTATUS_CONTINUED, rusage: zeroRusage() };
+          return { pid: c.pid, status: A.WSTATUS_CONTINUED, rusage: NO_RUSAGE };
         }
       }
       if (candidates === 0) throw new KError(E.CHILD);
-      if (options & A.WNOHANG) return { pid: 0, status: 0, rusage: zeroRusage() };
+      if (options & A.WNOHANG) return { pid: 0, status: 0, rusage: NO_RUSAGE };
       await sleepOn(task, proc.childWait);
     }
   };
@@ -174,22 +166,15 @@ export function installProcessSyscalls(k: Kernel): void {
   };
 
   h[K.prlimit] = (task, pid: number, resource: number, newCur: bigint | null, newMax: bigint | null) => {
-    const proc = pid === 0 ? task.proc : k.findProcess(pid);
-    const cur = proc.rlimits.get(resource);
-    const dflt = DEFAULT_LIMITS[resource] ?? [A.RLIM_INFINITY, A.RLIM_INFINITY];
-    const old = { cur: cur ? cur.cur : dflt[0], max: cur ? cur.max : dflt[1] };
-    if (newCur !== null && newMax !== null) {
-      const c = BigInt.asUintN(64, newCur);
-      const m = BigInt.asUintN(64, newMax);
-      if (c > m) throw new KError(E.INVAL);
-      if (m > old.max && task.proc.cred.euid !== 0) throw new KError(E.PERM);
-      proc.rlimits.set(resource, { cur: c, max: m });
-      if (resource === A.RLIMIT_NOFILE) proc.fds.limit = Number(c > 1048576n ? 1048576n : c);
-    }
-    return old;
+    const next = newCur !== null && newMax !== null ? { cur: newCur, max: newMax } : null;
+    return k.limits.prlimit(task, pid, resource, next) as unknown as KValue;
   };
 
-  h[K.getrusage] = () => zeroRusage();
+  /** RUSAGE_SELF, RUSAGE_THREAD, RUSAGE_CHILDREN: { utime, stime } in ms, maxrss in bytes (acct.ts). */
+  h[K.getrusage] = (task, who: number) => {
+    if (who !== A.RUSAGE_SELF && who !== A.RUSAGE_THREAD && who !== A.RUSAGE_CHILDREN) throw new KError(E.INVAL);
+    return k.acct.rusage(task, who);
+  };
 
   h[K.uname] = () => ({
     sysname: 'Linux',
@@ -201,7 +186,7 @@ export function installProcessSyscalls(k: Kernel): void {
   });
 
   h[K.sysinfo] = () => {
-    const mem = memInfo(k.memory, k.procs.values());
+    const mem = memInfo(k);
     return {
       uptime: Math.floor((hostNow() - k.bootTime) / 1000),
       totalram: mem.total,

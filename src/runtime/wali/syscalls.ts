@@ -21,6 +21,13 @@ import { createWebCodecsIoctl } from './webcodecs.ts';
 import * as S from './structs.ts';
 
 /** What the syscall layer needs from the process runtime. */
+/** The kernel's getrusage(): CPU times in ms, the largest memory in bytes (kernel/acct.ts). */
+type Rusage = {
+  utime: number;
+  stime: number;
+  maxrss: number;
+};
+
 export interface WaliHost {
   readonly mem: Mem;
   readonly sys: SyscallClient;
@@ -211,11 +218,29 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.CLOCK_BOOTTIME:
         return monotonic();
       case A.CLOCK_PROCESS_CPUTIME_ID:
-      case A.CLOCK_THREAD_CPUTIME_ID:
-        return performance.now();
+      case A.CLOCK_THREAD_CPUTIME_ID: {
+        // The kernel samples CPU time (kernel/acct.ts).
+        const r = rusage(clk === A.CLOCK_THREAD_CPUTIME_ID ? A.RUSAGE_THREAD : A.RUSAGE_SELF);
+        return r ? r.utime + r.stime : 0;
+      }
       default:
         return null;
     }
+  };
+
+  /** The kernel's getrusage(): times in ms, maxrss in bytes; null if it failed. */
+  const rusage = (who: number): Rusage | null => {
+    const r = call(K.getrusage, who);
+    return typeof r === 'number' ? null : (r as unknown as Rusage);
+  };
+
+  /** Fills a struct rusage (zero where nothing is measured). */
+  const writeRusage = (p: number, r: Rusage | null): void => {
+    mem.zero(p, S.SIZEOF_RUSAGE);
+    if (!r) return;
+    S.writeTimeval(mem, p, r.utime);
+    S.writeTimeval(mem, p + 16, r.stime);
+    mem.setI64(p + 32, BigInt(Math.floor(r.maxrss / 1024)));
   };
 
   /** Sleeps until `deadline` (monotonic ms). Returns the ms left if interrupted. */
@@ -838,9 +863,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_wait4: (pid, statusPtr, options, rusage) => {
       const r = call(K.wait4, pid, options);
       if (typeof r === 'number') return r;
-      const res = r as { pid: number; status: number };
+      const res = r as { pid: number; status: number; rusage: Rusage };
       if (res.pid > 0 && statusPtr >>> 0 !== 0) mem.setI32(statusPtr >>> 0, res.status);
-      if (rusage >>> 0 !== 0) mem.zero(rusage >>> 0, S.SIZEOF_RUSAGE);
+      if (rusage >>> 0 !== 0) writeRusage(rusage >>> 0, res.pid > 0 ? res.rusage : null);
       return res.pid;
     },
     SYS_kill: (pid, sig) => n(K.kill, pid, sig),
@@ -877,25 +902,24 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       mem.setU32(p + 104, 1);
       return 0;
     },
+    // CPU time and the largest memory, as the kernel measures them (kernel/acct.ts).
     SYS_getrusage: (who, buf) => {
-      mem.zero(buf >>> 0, S.SIZEOF_RUSAGE);
-      // The process's own user time is approximated by its age; children's
-      // times are not tracked (RUSAGE_CHILDREN = -1), as in times(). Its
-      // largest resident size (ru_maxrss, KiB) is the size of its memory,
-      // which only grows (ffmpeg -benchmark reports it).
-      if (who !== -1) {
-        mem.refresh();
-        S.writeTimeval(mem, buf >>> 0, performance.now());
-        mem.setI64((buf >>> 0) + 32, BigInt(mem.size >>> 10));
-      }
+      const r = call(K.getrusage, who);
+      if (typeof r === 'number') return r;
+      writeRusage(buf >>> 0, r as unknown as Rusage);
       return 0;
     },
     SYS_times: (buf) => {
       const p = buf >>> 0;
-      const ticks = Math.floor(performance.now() / 10);
       if (p) {
-        mem.zero(p, 32);
-        mem.setI64(p, ticks);
+        const self = rusage(A.RUSAGE_SELF);
+        const children = rusage(A.RUSAGE_CHILDREN);
+        // Clock ticks of 10 ms (sysconf(_SC_CLK_TCK) is 100).
+        const ticks = (ms: number | undefined): bigint => BigInt(Math.floor((ms ?? 0) / 10));
+        mem.setI64(p, ticks(self?.utime));
+        mem.setI64(p + 8, ticks(self?.stime));
+        mem.setI64(p + 16, ticks(children?.utime));
+        mem.setI64(p + 24, ticks(children?.stime));
       }
       return Math.floor(monotonic() / 10);
     },
@@ -1110,7 +1134,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   impl.SYS_waitid = (idtype, id, infop, options, rusage) => {
     const r = call(K.waitid, idtype, id, options);
     if (typeof r === 'number') return r;
-    const res = r as { pid: number; uid: number; code: number; status: number };
+    const res = r as { pid: number; uid: number; code: number; status: number; rusage?: Rusage };
     const ip = infop >>> 0;
     if (ip !== 0) {
       mem.zero(ip, 128);
@@ -1122,7 +1146,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
         mem.setI32(ip + 24, res.status);
       }
     }
-    if (rusage >>> 0 !== 0) mem.zero(rusage >>> 0, S.SIZEOF_RUSAGE);
+    if (rusage >>> 0 !== 0) writeRusage(rusage >>> 0, res.rusage ?? null);
     return 0;
   };
   // --- python (end) ---

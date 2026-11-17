@@ -28,6 +28,15 @@ const EMPTY = new Uint8Array(0);
 export interface FsHost {
   openDevice(inode: Inode, flags: number, task: Task | null): File | Promise<File>;
   openFifo(inode: Inode, flags: number, task: Task | null): File | Promise<File>;
+  /** The bytes all of the kernel's memory filesystems may hold together (limits.ts). */
+  readonly quota?: FsQuota;
+}
+
+/** A limit shared by memory filesystems: what fills it up is reported with fsFull() before ENOSPC. */
+export interface FsQuota {
+  readonly fsLimit: number;
+  fsUsed: number;
+  fsFull(): void;
 }
 
 export type LazyContent = () => Uint8Array | Promise<Uint8Array>;
@@ -36,9 +45,13 @@ export class MemFs extends SuperBlock {
   readonly fstype: string;
   readonly root: MemDir;
   readonly host: FsHost;
-  /** Total bytes of file data currently held (for statfs). */
+  /**
+   * Bytes of file data charged to the filesystem: the contents of its files,
+   * except those of an image's files it still holds unchanged (the lower layer;
+   * a file is charged in full when first changed). Unlinked files give theirs back.
+   */
   usedBytes = 0;
-  /** Size statfs advertises (tmpfs size=); nothing enforces it. */
+  /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
   capacityBytes = 4 * 1024 * 1024 * 1024;
   /** Invoked after any change, for persistence layers. */
   onChange: ((inode: Inode) => void) | null = null;
@@ -50,15 +63,34 @@ export class MemFs extends SuperBlock {
     this.root = new MemDir(this, 0o755);
   }
 
+  /** Bytes that may still be written: the filesystem's own room, or the box's (FsQuota) if that is less. */
+  room(): number {
+    const q = this.host.quota;
+    const own = this.capacityBytes - this.usedBytes;
+    return q ? Math.min(own, q.fsLimit - q.fsUsed) : own;
+  }
+
+  /** Charges `bytes` of file data (gives them back if negative): ENOSPC if there is no room. */
+  charge(bytes: number): void {
+    const q = this.host.quota;
+    if (bytes > 0 && bytes > this.room()) {
+      if (q && bytes > q.fsLimit - q.fsUsed) q.fsFull();
+      throw new KError(E.NOSPC);
+    }
+    this.usedBytes += bytes;
+    if (q) q.fsUsed += bytes;
+  }
+
   statfs(): StatFs {
-    const total = Math.ceil(this.capacityBytes / 4096);
-    const used = Math.ceil(this.usedBytes / 4096);
+    const q = this.host.quota;
+    const total = Math.ceil(Math.min(this.capacityBytes, q ? q.fsLimit : Infinity) / 4096);
+    const free = Math.max(0, Math.floor(this.room() / 4096));
     return {
       type: TMPFS_MAGIC,
       bsize: 4096,
       blocks: total,
-      bfree: Math.max(0, total - used),
-      bavail: Math.max(0, total - used),
+      bfree: free,
+      bavail: free,
       files: 1 << 20,
       ffree: 1 << 19,
       namelen: 255,
@@ -67,6 +99,13 @@ export class MemFs extends SuperBlock {
 
   changed(inode: Inode): void {
     if (this.onChange) this.onChange(inode);
+  }
+
+  /** Unmounted for good: its files no longer count against the box's limit. */
+  release(): void {
+    const q = this.host.quota;
+    if (q) q.fsUsed -= this.usedBytes;
+    this.usedBytes = 0;
   }
 }
 
@@ -236,6 +275,8 @@ export class MemFile extends Inode {
   private len = 0;
   private lazy: LazyContent | null = null;
   private loading: Promise<void> | null = null;
+  /** Bytes charged to the filesystem (MemFs.usedBytes): none for contents an image holds, until they change. */
+  private charged = 0;
 
   constructor(sb: MemFs, mode: number, cred?: Cred) {
     super(sb, S_IFREG | (mode & 0o7777), cred);
@@ -247,7 +288,7 @@ export class MemFile extends Inode {
 
   /** Attaches contents that are fetched on first use. */
   setLazy(size: number, loader: LazyContent): void {
-    if (!this.lazy) this.sb.usedBytes -= this.len;
+    this.chargeTo(0);
     this.data = EMPTY;
     this.len = size;
     this.lazy = loader;
@@ -259,9 +300,8 @@ export class MemFile extends Inode {
 
   /** Replaces the contents, taking ownership of `bytes`. */
   setContents(bytes: Uint8Array): void {
-    if (!this.lazy) this.sb.usedBytes -= this.len;
+    this.chargeTo(bytes.byteLength);
     this.lazy = null;
-    this.sb.usedBytes += bytes.byteLength;
     this.data = bytes;
     this.len = bytes.byteLength;
     this.touchModified();
@@ -276,10 +316,10 @@ export class MemFile extends Inode {
       this.loading = Promise.resolve(loader()).then(
         (bytes) => {
           if (this.lazy === loader) {
+            // The image's contents: not charged until they change.
             this.lazy = null;
             this.data = bytes;
             this.len = bytes.byteLength;
-            this.sb.usedBytes += bytes.byteLength;
           }
           this.loading = null;
         },
@@ -311,16 +351,30 @@ export class MemFile extends Inode {
     this.data = next;
   }
 
+  /** Charges the file as `size` bytes long, before it changes (ENOSPC). An unlinked file is not charged. */
+  private chargeTo(size: number): void {
+    const want = this.nlink > 0 ? size : 0;
+    this.sb.charge(want - this.charged);
+    this.charged = want;
+  }
+
   write(pos: number, bytes: Uint8Array): number {
     this.requireLoaded();
-    const end = pos + bytes.byteLength;
+    let end = pos + bytes.byteLength;
     if (end > 0x7fffffff) throw new KError(E.FBIG);
+    if (this.nlink > 0) {
+      // As much as there is room for (a short write), then ENOSPC.
+      const most = this.charged + this.sb.room();
+      if (Math.max(end, this.len) > most) {
+        if (this.len > most || pos >= most) this.sb.charge(Math.max(end, this.len) - this.charged);
+        bytes = bytes.subarray(0, most - pos);
+        end = most;
+      }
+      this.chargeTo(Math.max(end, this.len));
+    }
     this.reserve(end);
     this.data.set(bytes, pos);
-    if (end > this.len) {
-      this.sb.usedBytes += end - this.len;
-      this.len = end;
-    }
+    if (end > this.len) this.len = end;
     this.touchModified();
     this.sb.changed(this);
     if (bytes.byteLength > 0) fsnotify(this, IN_MODIFY);
@@ -335,14 +389,14 @@ export class MemFile extends Inode {
       this.len = 0;
       this.data = EMPTY;
     } else if (size < this.len) {
+      this.chargeTo(size);
       // Zero the tail so that growing the file again exposes zeros.
       this.data.fill(0, size, this.len);
-      this.sb.usedBytes -= this.len - size;
       this.len = size;
       if (size === 0) this.data = EMPTY;
     } else if (size > this.len) {
+      this.chargeTo(size);
       this.reserve(size);
-      this.sb.usedBytes += size - this.len;
       this.len = size;
     }
     this.touchModified();
@@ -361,7 +415,9 @@ export class MemFile extends Inode {
   }
 
   evict(): void {
-    // Contents are released once the last open file drops its reference.
+    // The last name is gone: the space is the filesystem's again (an open
+    // file keeps the contents, uncharged, until its last reference drops).
+    this.chargeTo(0);
   }
 }
 

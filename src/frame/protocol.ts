@@ -10,6 +10,7 @@
 import type { NetworkBoot } from '../api/link.ts';
 
 /** Type of the frame's first message, and of the embedder's answer. */
+import type { BoxLimits } from '../kernel/limits.ts';
 export const FRAME_HELLO = 'h5box-frame';
 
 /** What the embedder tells the kernel at boot (api/link.ts BootMessage, less what the frame decides). */
@@ -19,6 +20,7 @@ export interface FrameBoot {
   network?: NetworkBoot;
   jsExecutables?: boolean;
   memory?: number;
+  limits?: BoxLimits;
   webcodecs?: boolean;
   /** More URLs that programs in the box may connect to (FrameOptions.connect). */
   connect: string[];

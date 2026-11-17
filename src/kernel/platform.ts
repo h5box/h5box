@@ -108,6 +108,8 @@ export type KernelToWorker = StartMessage | GoMessage;
 
 export type WorkerToKernel =
   | { type: 'instantiated' }
+  /** A new process or thread (not an exec or a fork) is about to run its image: its CPU time counts from now (acct.ts). */
+  | { type: 'started' }
   | { type: 'trap'; message: string; stack?: string }
   | { type: 'log'; message: string };
 

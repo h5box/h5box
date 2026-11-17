@@ -173,6 +173,7 @@ function boot(msg: BootMessage): void {
       // --- kernel gaps (begin) ---
       memory: msg.memory,
       // --- kernel gaps (end) ---
+      limits: msg.limits,
     });
     report = (message) => kernel.platform.log('info', message);
     for (const message of early) report(message);

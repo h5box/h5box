@@ -15,7 +15,8 @@
 // with the same exported variables, and the result says so.
 
 import { DEFAULT_MAX_OUTPUT, endProcesses } from '../api/exec.ts';
-import type { H5Box, Process } from '../api/h5box.ts';
+import type { CommandLimits, H5Box, Process } from '../api/h5box.ts';
+import type { LimitHit } from '../kernel/limits.ts';
 import { H5BoxError } from '../api/link.ts';
 import { OutputBuffer } from '../api/output.ts';
 import { MarkerScanner, type Piece } from './marker.ts';
@@ -38,6 +39,12 @@ export interface ShellOptions {
   maxOutputBytes?: number;
   /** Directory for the session's files (each session uses a directory below it). Default /tmp/.h5box-agent. */
   stateDir?: string;
+  /**
+   * Limits for each command: the processes it starts and what they start
+   * (box.startCommand). What runs in the shell itself (builtins) is held by
+   * the timeout instead.
+   */
+  limits?: CommandLimits;
 }
 
 export interface ShellRunOptions {
@@ -47,6 +54,8 @@ export interface ShellRunOptions {
   onOutput?: (data: Uint8Array, stream: 'stdout' | 'stderr') => void;
   /** Aborting interrupts the command as a timeout does. */
   signal?: AbortSignal;
+  /** Limits for this command, instead of the session's. */
+  limits?: CommandLimits;
 }
 
 export interface ShellResult {
@@ -62,6 +71,8 @@ export interface ShellResult {
   /** When the shell had to be replaced during the command: why, and what the new one kept. */
   restarted: string | null;
   durationMs: number;
+  /** Limits that took effect while the command ran: its own, and the box's. */
+  limitsHit: LimitHit[];
 }
 
 const SHELL_ENV: Record<string, string> = { TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat' };
@@ -336,6 +347,8 @@ export class ShellSession {
       if (b.byteLength) cmd.push(b, stream);
     }
     this.pending = new Command(-1, 64 * 1024);
+    const shellPid = this.shellPid;
+    await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {});
     await this.send(`. ${shq(`${this.root}/cmd.sh`)} </dev/null; __h5box_mark ${id} $?\n`);
 
     let timedOut = false;
@@ -368,6 +381,7 @@ export class ShellSession {
     flush('stdout');
     flush('stderr');
     if (this.current === cmd) this.current = null;
+    const limitsHit = await this.box.endCommand(shellPid).catch(() => []);
     return {
       output: cmd.all.text(),
       stdout: cmd.out.text(),
@@ -378,6 +392,7 @@ export class ShellSession {
       truncated: cmd.out.truncated || cmd.err.truncated || cmd.all.truncated,
       restarted,
       durationMs: Date.now() - t0,
+      limitsHit,
     };
   }
 

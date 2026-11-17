@@ -41,9 +41,10 @@ export function installWaitidSyscall(k: Kernel): void {
         if (options & WEXITED && c.state === 'zombie') {
           // The wait status: an exit code in bits 8-15, or a signal in bits 0-6 and core in bit 7.
           const status = c.exitStatus;
+          const rusage = k.acct.ofChild(c);
           if (!keep) k.reap(c);
-          if ((status & 0x7f) === 0) return { pid: c.pid, uid, code: CLD_EXITED, status: (status >> 8) & 0xff };
-          return { pid: c.pid, uid, code: status & 0x80 ? CLD_DUMPED : CLD_KILLED, status: status & 0x7f };
+          if ((status & 0x7f) === 0) return { pid: c.pid, uid, code: CLD_EXITED, status: (status >> 8) & 0xff, rusage };
+          return { pid: c.pid, uid, code: status & 0x80 ? CLD_DUMPED : CLD_KILLED, status: status & 0x7f, rusage };
         }
         if (options & A.WUNTRACED && c.stopReport !== null) {
           const sig = c.stopReport;

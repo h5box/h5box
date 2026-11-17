@@ -6,8 +6,9 @@ import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
+import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
-import { exec, endProcesses, processTree, type ExecOptions, type ExecResult } from './exec.ts';
+import { exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
@@ -33,7 +34,20 @@ export interface ExitStatus {
   code: number | null;
   /** Terminating signal number, or null. */
   signal: number | null;
+  /**
+   * Limits that took effect for the process and what it started, by the time
+   * it ended (RunOptions.limits, the box's); only there if one did.
+   */
+  limitsHit?: LimitHit[];
 }
+
+/**
+ * Limits of a command: the process and everything it starts, even what
+ * outlives its parent. Past memoryBytes allocations fail (ENOMEM), past
+ * tasks (processes and threads) fork and thread creation fail (EAGAIN), past
+ * cpuMs every process of it is killed. docs/limits.md.
+ */
+export type CommandLimits = GroupLimits;
 
 /** Minimal shape of an xterm.js terminal (or anything compatible). */
 export interface XtermLike {
@@ -95,6 +109,8 @@ export interface RunOptions {
   /** Without a terminal: receives stdout / stderr. */
   onStdout?: (data: Uint8Array) => void;
   onStderr?: (data: Uint8Array) => void;
+  /** Limits for the program and everything it starts. */
+  limits?: CommandLimits;
 }
 
 /**
@@ -377,9 +393,10 @@ export class H5Box {
   private readonly link: KernelLink;
   private readonly portalHost: PortalHost;
   private readonly terminals = new Map<number, Terminal>();
-  private readonly waiters = new Map<number, (status: number) => void>();
+  private readonly waiters = new Map<number, (status: number, limits: LimitHit[]) => void>();
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
-  private readonly earlyExit = new Map<number, number>();
+  private readonly earlyExit = new Map<number, [number, LimitHit[]]>();
+  private limitListeners: ((event: LimitEvent) => void)[] = [];
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
   // --- relay (begin) ---
@@ -421,10 +438,10 @@ export class H5Box {
         const resolve = this.waiters.get(event.pid);
         if (resolve) {
           this.waiters.delete(event.pid);
-          resolve(event.status);
+          resolve(event.status, event.limits);
         } else {
           // The exit arrived before spawn() returned the pid to us.
-          this.earlyExit.set(event.pid, event.status);
+          this.earlyExit.set(event.pid, [event.status, event.limits]);
         }
         this.stdio.delete(event.pid);
         break;
@@ -454,6 +471,9 @@ export class H5Box {
         );
         break;
       }
+      case 'limit':
+        for (const l of this.limitListeners) l(event.event);
+        break;
     }
   }
 
@@ -493,19 +513,21 @@ export class H5Box {
       tty: options.terminal?.id,
       stdin: typeof options.stdin === 'string' ? encoder.encode(options.stdin) : options.stdin,
       openStdin: options.openStdin,
+      limits: options.limits,
     };
     const started = this.link.call<number>('spawn', req);
     const exited = started.then(
       (pid) =>
         new Promise<ExitStatus>((resolve) => {
-          const finish = (status: number): void => {
+          const finish = (status: number, limitsHit: LimitHit[]): void => {
             const signal = status & 0x7f;
-            resolve({ code: signal === 0 ? (status >> 8) & 0xff : null, signal: signal === 0 ? null : signal });
+            const code = signal === 0 ? (status >> 8) & 0xff : null;
+            resolve({ code, signal: signal === 0 ? null : signal, ...(limitsHit.length > 0 ? { limitsHit } : {}) });
           };
           const early = this.earlyExit.get(pid);
           if (early !== undefined) {
             this.earlyExit.delete(pid);
-            finish(early);
+            finish(...early);
             return;
           }
           this.stdio.set(pid, { out: options.onStdout, err: options.onStderr });
@@ -539,12 +561,50 @@ export class H5Box {
   }
 
   /**
-   * Ends a process and everything it started (its descendants, and its process
-   * group if it leads one): SIGTERM, then SIGKILL to what is left after
-   * `graceMs` (default 2000). Resolves once they are gone.
+   * Ends a process and everything it started (its descendants, its process
+   * group, and if the host started it, every process started under it even
+   * when its parent is gone): SIGTERM, then SIGKILL to what is left after
+   * `graceMs` (default 2000), until none is left. Resolves once they are gone.
    */
-  async terminate(pid: number, options: { graceMs?: number } = {}): Promise<void> {
-    await endProcesses(this, processTree(await this.processes(), pid), options.graceMs);
+  terminate(pid: number, options: { graceMs?: number } = {}): Promise<void> {
+    return terminateTree(this, pid, options.graceMs);
+  }
+
+  /** @internal Sends `signal` (0: none) to the processes terminate() would end; resolves with how many were alive. */
+  signalTree(pid: number, signal: number): Promise<number> {
+    return this.link.call<number>('signalTree', pid, signal);
+  }
+
+  /**
+   * Memory, CPU time and threads of each process, of each group the host
+   * started (with its limits) and of the whole box, and the limits that took
+   * effect so far (docs/limits.md).
+   */
+  usage(): Promise<BoxUsage> {
+    return this.link.call<BoxUsage>('usage');
+  }
+
+  /**
+   * The processes `pid` (a shell) starts from now on, and what they start, go
+   * into a group of their own with `limits`: a command it runs. Until
+   * endCommand(pid), which says which limits took effect. Resolves with the
+   * group's id (usage().groups).
+   */
+  startCommand(pid: number, limits: CommandLimits): Promise<number> {
+    return this.link.call<number>('startCommand', pid, limits);
+  }
+
+  /** Ends startCommand(): resolves with the limits that took effect for that command. */
+  endCommand(pid: number): Promise<LimitHit[]> {
+    return this.link.call<LimitHit[]>('endCommand', pid);
+  }
+
+  /** Called when one of the box's limits or a command's takes effect: at once, then at most once a second for the same limit. */
+  onLimit(listener: (event: LimitEvent) => void): () => void {
+    this.limitListeners.push(listener);
+    return () => {
+      this.limitListeners = this.limitListeners.filter((l) => l !== listener);
+    };
   }
 
   // --- filesystem ------------------------------------------------------------------------

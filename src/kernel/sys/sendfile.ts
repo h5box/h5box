@@ -32,7 +32,7 @@ export function installSendfileSyscall(k: Kernel): void {
         if (data.byteLength === 0) break;
         let n: number;
         try {
-          n = await output.write(task, data);
+          n = await output.write(task, k.limits.fitWrite(task, output, -1, data));
         } catch (err) {
           if (done > 0) break;
           throw err;
@@ -82,7 +82,7 @@ export function installCopyFileRangeSyscall(k: Kernel): void {
       if (data.byteLength === 0) break;
       let n: number;
       try {
-        n = await output.pwriteAsync(data, outPos);
+        n = await output.pwriteAsync(k.limits.fitWrite(task, output, outPos, data), outPos);
       } catch (err) {
         if (done > 0) break;
         throw err;

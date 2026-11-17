@@ -80,7 +80,7 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.write] = (task, fd: number, data: Uint8Array) => {
     const file = task.proc.fds.get(fd);
     if (file.flags & A.O_PATH) throw new KError(E.BADF);
-    return file.write(task, data);
+    return file.write(task, k.limits.fitWrite(task, file, -1, data));
   };
 
   h[K.pread] = (task, fd: number, len: number, pos: number) => {
@@ -88,7 +88,8 @@ export function installFsSyscalls(k: Kernel): void {
   };
 
   h[K.pwrite] = (task, fd: number, data: Uint8Array, pos: number) => {
-    return task.proc.fds.get(fd).pwriteAsync(data, pos);
+    const file = task.proc.fds.get(fd);
+    return file.pwriteAsync(k.limits.fitWrite(task, file, pos, data), pos);
   };
 
   h[K.lseek] = (task, fd: number, offset: number, whence: number) => {
@@ -205,11 +206,13 @@ export function installFsSyscalls(k: Kernel): void {
     const file = task.proc.fds.get(fd);
     if (!file.writable) throw new KError(E.INVAL);
     if (size < 0) throw new KError(E.INVAL);
+    if (file.inode?.isRegular) k.limits.fileSizeTo(task, size);
     return settle(() => file.truncate(size));
   };
 
   h[K.truncate] = (task, path: string, size: number) => {
     const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
+    if (inode.isRegular) k.limits.fileSizeTo(task, size);
     return settle(() => vfs.truncate(inode, task.proc.cred, size));
   };
 
@@ -218,6 +221,7 @@ export function installFsSyscalls(k: Kernel): void {
     if (!file.writable || !file.inode || !file.inode.isRegular) throw new KError(E.BADF);
     if (mode & ~1) throw new KError(E.OPNOTSUPP);
     if (offset < 0 || len <= 0) throw new KError(E.INVAL);
+    k.limits.fileSizeTo(task, offset + len);
     // FALLOC_FL_KEEP_SIZE (1) preallocates without growing the file: nothing to do.
     if (!(mode & 1) && offset + len > file.inode.size) file.inode.truncate(offset + len);
     return 0;

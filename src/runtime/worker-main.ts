@@ -36,7 +36,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   const startScript = (msg: StartMessage, source: string): void => {
     try {
       // exec: the previous image's memory is free from now on.
-      if (msg.type === 'exec') port.post({ type: 'instantiated' });
+      port.post({ type: msg.type === 'exec' ? 'instantiated' : 'started' });
       const { pid, tid, argv, env, bootTime } = msg;
       script = {
         channel: channel!,
@@ -73,7 +73,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
       // exec: the previous image is gone for good, so the kernel may reuse
       // its memory. fork: our memory is initialised; wait for the kernel to
       // copy the parent's image over before touching anything.
-      if (msg.type === 'exec' || msg.type === 'fork') port.post({ type: 'instantiated' });
+      port.post({ type: msg.type === 'exec' || msg.type === 'fork' ? 'instantiated' : 'started' });
       if (msg.type === 'fork') {
         await new Promise<void>((resolve) => (go = resolve));
         runtime.resumeAsForkChild(msg.forkState as Parameters<ProcessRuntime['resumeAsForkChild']>[0]);

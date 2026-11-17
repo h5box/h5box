@@ -11,6 +11,7 @@ import { servePageFetch, type FetchHandler } from './api/fetchnet.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
 import type { InjectRules } from './kernel/net/fetch-rules.ts';
 import { wispUrl } from './shared/wisp.ts';
+import type { BoxLimits } from './kernel/limits.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -22,12 +23,14 @@ export type {
   PortalRequest,
   PortalResponse,
   RunOptions,
+  CommandLimits,
   TerminalOptions,
   XtermLike,
   MountInfo,
   StorageSource,
 } from './api/h5box.ts';
 export type { ExecOptions, ExecResult } from './api/exec.ts';
+export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
 export { H5BoxError } from './api/link.ts';
 // --- portals: streams and WebSockets (begin) ---
 export { BoxWebSocket } from './api/h5box.ts';
@@ -171,6 +174,14 @@ export interface BootOptions {
    */
   memory?: number;
   // --- kernel gaps (end) ---
+  /**
+   * What the box may use: memory of all its processes together, processes
+   * (96 unless given) and processes with their threads (256 unless given;
+   * Infinity for no limit), bytes of files it writes into memory. Past one,
+   * allocations fail with ENOMEM, fork with EAGAIN, writes with ENOSPC
+   * (docs/limits.md). Default: only the process and task limits.
+   */
+  limits?: BoxLimits;
   // --- webcodecs (begin) ---
   /**
    * The browser's media codecs (WebCodecs, often hardware-accelerated) as
@@ -199,8 +210,8 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, memory, webcodecs } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, webcodecs, connect }));
+    const { hostname, trace, jsExecutables, memory, limits, webcodecs } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, memory, limits, webcodecs, connect }));
   } else {
     const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
@@ -240,6 +251,7 @@ async function bootMessage(processUrl: URL, network: BootMessage['network'], opt
     // --- kernel gaps (begin) ---
     memory: options.memory,
     // --- kernel gaps (end) ---
+    limits: options.limits,
     webcodecs: options.webcodecs,
   };
 }

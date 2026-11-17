@@ -3,8 +3,9 @@
 
 import { SIG, signalName } from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
+import type { LimitHit } from '../kernel/limits.ts';
 import type { ProcessInfo } from '../kernel/service.ts';
-import type { H5Box, ExitStatus, RunOptions } from './h5box.ts';
+import type { CommandLimits, H5Box, ExitStatus, RunOptions } from './h5box.ts';
 import { H5BoxError, isH5BoxError } from './link.ts';
 import { OutputBuffer } from './output.ts';
 
@@ -35,6 +36,12 @@ export interface ExecOptions {
   shell?: string;
   /** 'buffer' gives stdout and stderr as bytes. Default 'utf-8'. */
   encoding?: 'utf-8' | 'buffer';
+  /**
+   * Limits for the command and everything it starts: memory (allocations fail
+   * past it), processes and threads (fork fails), CPU time (it is killed).
+   * The result's `limitsHit` says which took effect.
+   */
+  limits?: CommandLimits;
 }
 
 export interface ExecResult<T extends string | Uint8Array = string> {
@@ -50,6 +57,8 @@ export interface ExecResult<T extends string | Uint8Array = string> {
   truncated: boolean;
   pid: number;
   durationMs: number;
+  /** The limits that took effect while it ran: its own (`limits`) and the box's. Empty if none did. */
+  limitsHit: LimitHit[];
 }
 
 export const DEFAULT_MAX_OUTPUT = 1 << 20;
@@ -108,6 +117,23 @@ export async function endProcesses(box: H5Box, pids: number[], graceMs = 2000): 
   await waitGone(box, pids, 5000);
 }
 
+/**
+ * Ends `pid` and everything it started (H5Box.terminate): SIGTERM and SIGCONT,
+ * SIGKILL after `graceMs` to whatever is left, again until nothing is. Each
+ * signal goes to the whole tree in the kernel at once, so what a fork bomb
+ * starts in between is caught by the next.
+ */
+export async function terminateTree(box: H5Box, pid: number, graceMs = 2000): Promise<void> {
+  if ((await box.signalTree(pid, SIG.TERM)) === 0) return;
+  await box.signalTree(pid, SIG.CONT);
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    await sleep(20);
+    if ((await box.signalTree(pid, 0)) === 0) return;
+  }
+  for (let tries = 0; tries < 250 && (await box.signalTree(pid, SIG.KILL)) > 0; tries++) await sleep(20);
+}
+
 /** Finds `name` on `PATH` (a name with a slash is taken as it is). */
 async function which(box: H5Box, name: string, path: string): Promise<string> {
   if (name.includes('/')) return name;
@@ -142,6 +168,7 @@ export async function exec(box: H5Box, command: string | string[], options: Exec
       truncated: out.truncated || err.truncated,
       pid,
       durationMs: Date.now() - t0,
+      limitsHit: status?.limitsHit ?? [],
     };
   };
   if (options.signal?.aborted) return finish(null, 0, false, true);
@@ -168,6 +195,7 @@ export async function exec(box: H5Box, command: string | string[], options: Exec
       err.push(d);
       options.onStderr?.(d);
     },
+    limits: options.limits,
   };
   const proc = box.run(path, args, run);
   const pid = await proc.started;

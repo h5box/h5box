@@ -52,6 +52,11 @@ export class Mm {
   growthFence: Promise<void> | null = null;
   /** Highest address ever handed out: memory below it may hold stale data. */
   private highWater: number;
+  /**
+   * Called before the memory in use (usedBytes) grows to the given bytes: it may
+   * refuse with ENOMEM (limits.ts).
+   */
+  limit: ((bytes: number) => void) | null = null;
   /** Free ranges inside [base, end), sorted by address and coalesced. */
   private free: Range[] = [];
   private shared: SharedMapping[] = [];
@@ -73,6 +78,20 @@ export class Mm {
 
   get bytes(): Uint8Array {
     return new Uint8Array(this.memory.buffer);
+  }
+
+  /**
+   * Bytes of the memory the process holds: its image and every page it was
+   * ever given. A linear memory never shrinks, so what is unmapped stays held
+   * (and is handed out again first).
+   */
+  get usedBytes(): number {
+    return this.highWater;
+  }
+
+  /** The memory in use is about to reach `top` (limit). */
+  private mayGrowTo(top: number): void {
+    if (top > this.highWater && this.limit) this.limit(top);
   }
 
   get mappedBytes(): number {
@@ -172,6 +191,7 @@ export class Mm {
     if (flags & MAP_FIXED) {
       if (addr % PAGE_SIZE !== 0) throw new KError(E.INVAL);
       if (addr < this.base) throw new KError(E.NOMEM);
+      this.mayGrowTo(addr + size);
       at = addr;
       if (at + size > this.end) {
         if (at > this.end) this.addFreeRaw(this.end, at - this.end);
@@ -181,6 +201,7 @@ export class Mm {
       this.unmapShared(at, size);
       this.carve(at, size);
     } else {
+      if (!this.free.some((r) => r.len >= size)) this.mayGrowTo(this.end + size);
       const fromFree = this.takeFree(size);
       if (fromFree !== null) {
         at = fromFree;
@@ -292,6 +313,7 @@ export class Mm {
     const tail = oldAddr + oldSize;
     // Extend in place when the mapping is the last one or is followed by free space.
     if (tail === this.end) {
+      this.mayGrowTo(tail + grow);
       this.ensureBacked(tail + grow);
       this.end = tail + grow;
       this.zeroIfDirty(tail, grow);

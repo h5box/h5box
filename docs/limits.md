@@ -1,0 +1,213 @@
+# 资源上限与用量
+
+box 用来执行别人写的命令（例如 AI agent 写的），这些命令可能失控：fork 炸弹、死循环、把内存或磁盘写满。嵌入方可以给整个 box 和单条命令设上限；超了的时候行为与 Linux 一致，内核和页面照常应答；用量随时可查，上限起作用时有事件。
+
+| 层 | 怎么设 | 管什么 | 到顶时 |
+|---|---|---|---|
+| 进程的 rlimit | 程序自己（`setrlimit`、`prlimit`、shell 的 `ulimit`），子进程继承 | CPU 时间、内存、文件大小、描述符数、同一用户的任务数 | 同 Linux：`SIGXCPU`/`SIGKILL`、`ENOMEM`、`SIGXFSZ`+`EFBIG`、`EMFILE`、`EAGAIN` |
+| box | `boot({ limits })`、`bootH5Box({ limits })` | 全部进程的内存、进程数、进程与线程总数、内存文件系统里的文件字节 | 分配 `ENOMEM`，fork 与建线程 `EAGAIN`（内存不够时 `ENOMEM`），写 `ENOSPC` |
+| 命令 | `box.exec(…, { limits })`、`box.run(…, { limits })`、agent 工具的 `limits` | 这条命令起的整个进程树（含父进程已不在的）的内存、任务数、CPU 时间 | 内存与任务数同上返回错误；CPU 到顶时树上的进程全部被 `SIGKILL` |
+
+不设就和以前一样，只有一个例外：box 默认最多 96 个进程、256 个任务（进程加线程），挡住 fork 炸弹。
+
+## 怎么计量
+
+### CPU 时间：采样（`src/kernel/acct.ts`）
+
+进程的每个线程跑在一个 Worker 里，内核既不能抢占它，也问不到它跑了多久。内核随时看得到的是线程的系统调用通道的状态字（`src/shared/channel.ts`）：
+
+| 状态 | 线程在做什么 | 计作 |
+|---|---|---|
+| `IDLE` | 跑自己的代码（含 WALI 适配层） | 用户时间 |
+| `REQUEST`，内核还没接手 | 等内核（内核在忙别的） | 系统时间 |
+| `RESPONSE` | 结果已写好，线程还没取走 | 系统时间 |
+| `REQUEST`，内核已接手 | 在内核里睡（读管道、`wait`、等网络） | 不计 |
+| `WAITING` | 自己睡（futex、`nanosleep`） | 不计 |
+| 其他（`DEAD`，以及将来新增的值，如 Worker 复用的“已释放”） | 不在跑 | 不计 |
+
+于是内核像不带 `VIRT_CPU_ACCOUNTING` 的 Linux 那样按时钟节拍计：只要还可能有线程在跑，每 10 ms 一次（`TICK_MS`，也是 `times()` 和 `/proc/<pid>/stat` 的单位）读一遍各线程的状态字，把距上一次实际过去的时间记给正在跑的线程。所有线程都睡在内核里时节拍停下，内核回应下一个调用或起新线程时再开始（`complete()` 里一个布尔判断）；`tests/integration/limits.test.ts` 核对了这一点。系统调用的往返路径上没有任何新增的计时。账按任务（每个线程的通道）记，不按 Worker：Worker 复用之后同一个 Worker 先后承载的进程各算各的。
+
+节拍的开销（Node，内核线程上量 `tick` 本身，一个自旋的进程让节拍一直走，其余线程阻塞在 `read` 里）：每秒 97 次；1 个线程时每次 27 µs，32 个 22 µs，128 个 42 µs，256 个 87 µs，即内核线程每秒多花 2.6、2.2、4.1、8.4 ms（0.3%–0.8%）。
+
+精度与偏差：
+
+- 每次采样的误差不超过一个节拍；断断续续跑的线程按比例统计，平均是对的。节拍迟到（内核在做一件长的事，或页面在后台、浏览器把 Worker 的定时器拉长到 1 秒左右）时按实际间隔记，单次最多记 2 秒（页面被冻结时线程也停了，不该记）。
+- 记的是墙钟：线程在跑就记，不管宿主给没给它一个核。线程数多于核数时会多算（Linux 只记真正在 CPU 上的时间）。
+- 内核忙着处理别的进程时，排队等它的调用记作系统时间；Linux 里这段等待不算 CPU。所以负载高时系统时间偏多。
+- 线程的 Worker 启动、实例化映像之前不计（Worker 报告 `started`/`instantiated` 之后才计），所以小命令的时间与 Linux 同量级：`limits rusage` 里自旋 300 ms，box 报 310–316 ms，Linux 292–294 ms。
+- `getrusage(RUSAGE_SELF/THREAD)`、`clock_gettime(CLOCK_PROCESS_CPUTIME_ID/CLOCK_THREAD_CPUTIME_ID)` 读的时候，调用者此刻显然在跑，所以把距上一节拍的时间加到它的用户时间里，读数单调不减。CPU 时钟因此要进一次内核（Linux 的这两个时钟也不在 vDSO 里）。
+
+所有地方用同一套数：`getrusage`（含 `RUSAGE_CHILDREN`）、`times()`、`wait4`/`waitid` 的 `rusage`、CPU 时钟、`/proc/<pid>/stat` 的 utime/stime/cutime/cstime、`/proc/stat` 的 cpu 行、`box.usage()`。子进程的时间在父进程 `wait` 回收它时并入父进程的 children 时间（同 Linux）。
+
+**RLIMIT_CPU 的执行**也在节拍里：进程（全部线程，含已退出的）的 CPU 时间到软上限时发 `SIGXCPU`，并把软上限加 1 秒（`getrlimit` 看得到，同 Linux 的 `check_process_timers`），所以忽略或捕获它的进程每秒再收到一次；到硬上限时 `SIGKILL`。`ulimit -t 1` 同时设软硬上限，所以 bash 和 ash 里看到的是 `Killed`（137）；`ulimit -St 1` 才是 `CPU time limit exceeded`（152）——这两点在真实 Linux 上核对过。
+
+**没有循环头检查的二进制**（`--no-signal-poll` 构建的，或别处编的）：默认动作（终止）由内核直接执行，结束 Worker，所以 `SIGXCPU`、`SIGKILL` 照样结束它；装了 `SIGXCPU` handler 的，handler 要等它下一次进内核才运行，在那之前到硬上限的 `SIGKILL` 仍然有效。有检查的二进制（`tools/prepare-wasm.mjs` 默认加）在下一个循环头就进 handler。
+
+### 内存：进程持有的线性内存（`Mm.usedBytes`）
+
+一个进程持有的内存是它的映像（初始内存）加上交出过的最高地址（`src/kernel/mm.ts`）。WebAssembly 的线性内存只能增长，unmap 的页仍在进程手里（会被优先再分出去），所以照实计入。
+
+**JS 可执行文件**（Node.js 运行时）没有内核持有的线性内存，计 0；它的 JS 堆和原生库（`node-native.wasmlib`）自己建的那块线性内存都不在计量之内。能做到的：
+
+- Node 宿主：每个进程 Worker 本来就有 V8 堆上限（`memoryLimitMb`，默认 2048 MiB，到顶时进程被 `SIGKILL` 并在终端写明 out of memory）。box 设了 `memoryBytes` 时，这个上限取两者中较小的（`src/node/index.ts` 的 `createKernel`），超了算作 box 内存上限起作用（`limitsHit`、事件）。命令组的内存上限还没换算到堆上限：Worker 在 fork 或 spawn 时就从池里取定了，shell 里 `exec node` 换不了 Worker；等 Worker 复用的改动合入后在 exec 选 Worker 的地方接上。
+- Chromium：进程的 Worker 里没有 `performance.memory`，也没有 `measureUserAgentSpecificMemory`（Chromium 153 实测；页面上的 `performance.memory` 有，但是粗粒度的），所以 Worker 报不了自己的堆。只能由页面用 `measureUserAgentSpecificMemory()` 统计（异步、要等垃圾回收，几秒一次，不适合执行上限），留作后续。
+- Firefox、WebKit：没有这类接口。失控的 Node 脚本仍能把标签页的内存撑到浏览器自己的上限（标签页崩溃）；超时和 CPU 上限对它照常有效。
+
+RLIMIT_AS、RLIMIT_DATA、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）和新映像（spawn、execve、fork）上；并发的 fork 先预留字节，不会一起越过上限。
+
+### 任务数
+
+进程的每个线程算一个任务（同 Linux 的 threads-max、cgroup 的 pids）。fork、clone（线程）、posix_spawn、宿主的 spawn 在开始时就占一个名额（含要用的内存），失败或建成时放开，所以一次大量并发的 fork 也不会越过上限。
+
+### 文件字节（`src/kernel/fs/memfs.ts`）
+
+内存文件系统（根文件系统、`/dev`、tmpfs 挂载）里文件内容的字节数，各文件系统共用 box 的一个额度：
+
+- 镜像里的文件是下层，读进来但没改动的内容不计；第一次修改时整份计入（相当于 copy-up）。
+- 删除最后一个名字时归还（以前删了也不减）；卸载的 tmpfs 归还它的全部。
+- 嵌入方自己写进去的（`box.writeFile`、`installFile`、持久化恢复）同样计入。
+- 外部存储（OPFS、宿主目录、页面的文件）不在额度内，由浏览器或宿主管。
+- tmpfs 的 `size=` 现在真正生效（以前只是 `df` 上的数）。
+- 写不下时先写能写的部分（短写），下一次写 `ENOSPC`，同 Linux 的 tmpfs。
+- `statfs`/`df`：大小是 tmpfs 大小与 box 额度中较小的，可用是两者剩余中较小的。所以 `df` 报的数与上限相符：写满后 `df -k /tmp` 是 `size 16384 used 16384 avail 0`（16 MiB 的额度）。
+
+## 进程的 rlimit
+
+都在本容器的真实 Linux（6.18）上用同一份程序核对过：`tests/programs/limits.c` 用 `tests/programs/native/wali.h` 原生编译（见 `tests/programs/native/README.md`），在 Linux 上通过，再在 box 里通过；有意的差别在代码里用 `BOX_OR_LINUX` 标出。
+
+| 资源 | 默认（软/硬） | 行为 |
+|---|---|---|
+| `RLIMIT_CPU` | 无限 | 见上：软限 `SIGXCPU` 且软限 +1 秒，硬限 `SIGKILL`；设为 0 立即 `SIGXCPU`（读回仍是 0）；设得比已用的少同样立即触发 |
+| `RLIMIT_FSIZE` | 无限 | 只管普通文件：跨过上限的写被截短、不发信号；在上限处或之后写 `SIGXFSZ` + `EFBIG`（写 0 字节不算）；`truncate`/`ftruncate`/`fallocate` 超过 `SIGXFSZ` + `EFBIG`；`O_APPEND` 从文件尾算；`sendfile`、`copy_file_range` 同样截短；管道、设备不受影响；忽略 `SIGXFSZ` 时只得到 `EFBIG`，默认动作结束进程 |
+| `RLIMIT_DATA` | 无限 | `mmap`、`mremap` 使进程内存超过它时 `ENOMEM` |
+| `RLIMIT_AS` | 无限 | 同上；可以设得比已用的少，之后的映射都失败 |
+| `RLIMIT_NOFILE` | 1024 / 4096 | `open`、`pipe`、`dup`、`socket` 等 `EMFILE`；`dup2(fd, n)` 中 n 越界 `EBADF`；`F_DUPFD` 的下限越界 `EINVAL`；调低到已打开的描述符之下也允许，已打开的照常可用；硬上限超过 1048576（`fs.nr_open`）连 root 也 `EPERM` |
+| `RLIMIT_NPROC` | 256 / 256（box 的任务上限） | 按真实 uid 计同一用户的任务（线程算，僵尸也算，直到被回收）；fork、建线程 `EAGAIN`；root（uid 或 euid 为 0）不受限，同 Linux（INIT_USER 或有 `CAP_SYS_ADMIN`/`CAP_SYS_RESOURCE`）；不受限的 root 仍受 box 的任务上限约束 |
+| `RLIMIT_STACK` | 8 MiB / 无限 | 照存照报，不改变实际的栈（映像链接时定，线程由 `pthread_attr` 定） |
+| `RLIMIT_CORE` | 0 / 无限 | 照存照报；box 从不写 core 文件，所以等待状态里的 core 标志（`WCOREDUMP`）永不置位，shell 不再显示 “(core dumped)”——与 Linux 在默认的 0 下相同 |
+| 其他（MEMLOCK、SIGPENDING、MSGQUEUE、NICE、RTPRIO、RSS、LOCKS、RTTIME） | 同 Linux 的常见默认 | 照存照报，不起作用 |
+
+规则：资源号 ≥ 16 `EINVAL`；软限大于硬限 `EINVAL`；非 root 只能降低硬限、在硬限内调软限，抬高硬限 `EPERM`（root 可以，因为 box 里 root 有全部能力；本容器的 root 没有 `CAP_SYS_RESOURCE`，所以这一条依据的是内核源码 `kernel/sys.c` 的 `do_prlimit`）；对别的进程用 `prlimit`（读也算）要求对方的三个 uid、三个 gid 都等于调用者的真实 uid、gid，否则 `EPERM`（root 例外），没有这个进程 `ESRCH`。fork 继承，execve 保留，宿主新起的进程用默认值。`/proc/<pid>/limits` 按 Linux 的格式列出。
+
+与 Linux 的差别：
+
+- `RLIMIT_DATA` 在 Linux 里只计私有可写映射；box 里每个映射（只读的、`MAP_SHARED` 的）都是进程自己内存里的私有副本，所以都计入，同 `RLIMIT_AS`。
+- `RLIMIT_AS` 比的是进程持有的内存（unmap 的洞也算，见上），Linux 比的是映射了的地址空间。
+- execve 的新映像不检查 `RLIMIT_AS`（Linux 在映射段时失败）；box 与命令的内存上限照常检查，失败时 execve 返回 `ENOMEM`，原映像不受影响。
+- setuid 之后超过 `RLIMIT_NPROC` 的进程，下一次 execve 在 Linux 里会 `EAGAIN`（`PF_NPROC_EXCEEDED`），box 不做。
+- fork 时进程要在自己的内存里存一份展开的调用栈（Asyncify）：内存上限已到时 fork 返回 `ENOMEM`（以前是进程崩溃）。
+
+## box 的上限
+
+```ts
+const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsBytes: 256 << 20 } });
+```
+
+| 选项 | 默认 | 到顶时 |
+|---|---|---|
+| `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
+| `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
+| `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
+| `fsBytes` | 无 | 写 `ENOSPC`，`df` 相符 |
+
+**不杀进程。** 内存到顶时不做 OOM killer，只让分配失败：行为可预期（程序自己报 `MemoryError`、`Cannot allocate memory`），而杀掉“最大的”进程的启发式在 Linux 上也常常出人意料。嵌入方收到事件，可用 `box.usage()` 看谁占得多，自己决定是否 `box.terminate()`。
+
+**默认 96 个进程、256 个任务**的理由（以到顶时干净地 `EAGAIN`、不卡不崩为准）：
+
+- 每个任务是一个 Worker，有自己的 JS 堆（V8 约几 MiB）；每个进程还有一块线性内存（fork 出的 bash 约 20 MiB）。
+- Chromium 一页约 120 块共享内存：进程再多时 fork 要等 2 秒再 `ENOMEM`，内核在那时停顿上百毫秒。进程上限 96 低于它，多出的 fork 立即 `EAGAIN`。
+- 线程不要新内存，给更多余地。真实负载在本机 4 核上的峰值（`box.usage()` 每 30 ms 采一次）：两个并行的 ffmpeg（mpeg4，`-threads 0`）45 个任务、4 个进程；Python `ThreadPoolExecutor(32)` 33 个任务，默认的 `ThreadPoolExecutor()`（min(32, 核数+4)）9 个；`xargs -P 8` 起 16 个 sh+awk 作业 19 个进程；Node 起 3 个 worker_threads 和 4 个子进程 8 个任务。ffmpeg 的线程随核数增长（帧线程、滤镜线程各约一核一个），16 核上两个约 80 个任务，256 仍有余地。
+- Firefox 每个源最多同时 512 个 Worker（`dom.workers.maxPerDomain`），超过的排队不启动，fork 会永远等下去；256 个任务加上内核、内存 Worker、空闲池和辅助 Worker 仍在其下（未在 Firefox 上实测，待复验）。
+- `RLIMIT_NPROC`、`RLIMIT_SIGPENDING` 默认报任务上限 256。
+
+**内核自己起的辅助进程**（如出站网络的 tlsproxy）：`kernel.spawn({ …, rlimits: { [RLIMIT_AS]: { cur, max } } })` 在起进程时就设好 rlimit，子进程继承；也可以用 `limits`（整组的上限）。
+
+## 命令的上限
+
+```ts
+const r = await box.exec('make -j4', { timeoutMs: 600_000, limits: { memoryBytes: 512 << 20, tasks: 32, cpuMs: 120_000 } });
+r.limitsHit; // [{ kind: 'memory', scope: 'command', limit: 536870912, count: 3 }]
+```
+
+- 宿主启动的每个进程（`box.run`、`box.exec`）是一个**组**的第一个进程，它的后代都在这个组里，父进程不在了、被 init 收养的也在（像 cgroup）。组的 id 就是这个进程的 pid。
+- `limits`：`memoryBytes`（组内进程持有的内存之和）、`tasks`（组内进程与线程数）、`cpuMs`（组的 CPU 时间，已退出的成员也算）。
+- 到顶时：内存 `ENOMEM`、任务 `EAGAIN`，同 box 级；CPU 到顶时内核对组内每个进程发 `SIGKILL`（一次，在节拍里），结果里 `signal: 'SIGKILL'`。
+- box 的上限照样适用：两者都检查，哪个先到哪个起作用。
+- 结果的 `limitsHit` 列出起了作用的上限：命令自己的（`scope: 'command'`），以及它运行期间 box 的上限拒绝过的（`scope: 'box'`，按 box 的计数在这段时间里的增量，所以同时运行的别的命令碰到的也会算进来——那时 box 确实满了）。`box.run` 的 `ExitStatus.limitsHit` 同样，只在有内容时出现。
+- 命令正常结束后，留在后台的进程仍在组里、仍受组的上限约束。
+- `box.terminate(pid)` 在内核里一次性给整个组、它的后代和进程组发信号，再查一次，直到一个不剩：fork 炸弹在两次信号之间新生的进程也会被下一次带走。
+
+**shell 里的命令**：`box.startCommand(shellPid, limits)` 之后，这个 shell 起的进程进入一个新的组（id 为负数），直到 `box.endCommand(shellPid)`，后者返回这个组的 `limitsHit`。agent 的 shell 会话每条命令都这样做，所以 CPU 上限只杀这条命令起的进程，shell 本身和它的状态（目录、变量）保留。在 shell 自身里执行的部分（内建命令、只用内建命令的循环）不在命令的组里，由超时管。
+
+**给模型的说明**（`src/agent/`）：`AgentToolkit(box, { limits })` 把上限加在 bash 工具的每条命令和每个后台任务上；工具结果在输出之后写明起作用的上限，例如：
+
+- `The command was killed: it used more CPU time than its limit of 0.5 s.`（`is_error: true`）
+- `The command reached its memory limit of 64 MiB: memory allocations failed with ENOMEM (3 times).`
+- `The command reached its limit of 8 processes and threads: starting more failed with EAGAIN.`
+- `The box's file system limit of 256 MiB was reached: writes failed with ENOSPC (no space left on device).`
+
+OpenAI 的 shell 工具把同样的话作为 `[note: …]` 附在 stderr 后面；`limitNote(hit)` 可单独使用。
+
+## 用量与事件
+
+```ts
+const u = await box.usage();
+// u.processes: [{ pid, comm, memoryBytes, userMs, systemMs, threads, group }]
+// u.groups:    [{ id, pids, memoryBytes, tasks, cpuMs, limits, hits }]
+// u.box:       { memoryBytes, tasks, processes, fsBytes, limits, hits }
+const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, group, pid }
+```
+
+- 事件在某个上限第一次起作用时立即发出，之后同一个上限（box 的，或同一个组的）每秒至多一次，`count` 是累计次数；fork 炸弹不会淹没页面。
+- 进程自己的 rlimit 不发事件（那是程序的事）。
+- 在 box 里：`/proc/<pid>/stat`、`status`、`statm`、`limits`，`/proc/stat`、`/proc/meminfo`、`df`。
+
+## 开销
+
+不设上限的 box 没有可见的开销：系统调用往返路径上只多了 `complete()` 里一个布尔判断（节拍是否在走）；采样只在有线程可能在跑时进行，每 10 ms 对每个线程读一个原子字；内存与任务的检查只在增长、fork、spawn 时，且没有上限时直接返回。
+
+本机 4 核容器（同时没有别的负载），基线是上一个提交，交替运行取中位数（括号里是最小–最大）。`/opt/tests/bench` 每轮 3 次；`git status --porcelain` 在 1000 个文件、一次提交的仓库里连跑 30 次。“设了上限”是 box 的三项上限都设（内存 1 GiB、任务 256、文件 512 MiB；Chromium 里是页面上新起的第二个 box）。
+
+| | 基线 | 本改动 | 本改动，设了上限 |
+|---|---|---|---|
+| Node 22，5 轮：系统调用往返（ns） | 3788（3425–4562） | 3788（3390–4250） | 4087（3859–4480） |
+| Node：`write` 1 字节（ns） | 1565 | 1476 | 1382 |
+| Node：fork+exit+wait（µs） | 47971 | 49823 | 48842 |
+| Node：`git status` ×30（ms） | 4616（4309–4951） | 4752（4277–5000） | 4665（4280–5077） |
+| Chromium 153，3 轮：系统调用往返（ns） | 3528（2421–3680） | 3351（3213–3850） | 2950（2488–2995） |
+| Chromium：fork+exit+wait（µs） | 9264 | 9680 | 9514 |
+| Chromium：`git status` ×30（ms） | 2042（1965–2080） | 2086（2063–2132） | 1922（1899–1968） |
+
+差别都在轮与轮之间的波动之内（`git status` 的中位数 +2–3%，范围重叠）。
+
+## 测试与数字
+
+- `tests/programs/limits.c`：每一项 rlimit 一段，期望来自真实 Linux（同一文件原生编译后在 Linux 上通过）；另有只在点名时运行的 `forks`、`maps`、`fill`、`spin`，给 box 与命令的上限用。
+- `tests/integration/limits.test.ts`（Node）：rlimit 全部通过；`/proc/self/limits` 的默认值；ash 与 bash 的 `ulimit`（`-St`/`-t` 分别 152/137，`ulimit -f` 截短到 1024 字节后 153，与 Linux 上的 bash 相同）；box 的任务上限、fork 炸弹、内存上限与 meminfo、文件上限与 `df`、`dd`；命令的 CPU（含父进程已退出的后台进程）、内存、任务上限与 `usage()`、`/proc/<pid>/stat` 一致；Python 分配到 `MemoryError`；agent 工具结果里的说明。
+- `tests/e2e/steps/85-limits.mjs`（Chromium）：同样的失控场景在页面里的第二个 box 中运行（任务 64、内存 512 MiB、文件 32 MiB），同时记录页面主线程的最长停顿（MessageChannel 计时）、长任务数和内核调用（每 20 ms 一次 `usage()`）最慢的一次。
+
+Chromium 153 里的一次运行：
+
+| 场景 | 结果 | 主线程最长停顿 | 长任务 | 内核调用最慢 |
+|---|---|---|---|---|
+| `limits.c` 全部 rlimit | 通过；自旋 300 ms 计 313 ms，子进程 295 ms；CPU 硬限 1 s 时 1002 ms 被杀 | 10 ms | 0 | 5 ms |
+| 映射直到 box 的 512 MiB 上限 | 511 MiB 后 `ENOMEM`，fork `ENOMEM` | 8 ms | 0 | 10 ms |
+| 命令 CPU 上限 1 s 的自旋 | 1008 ms 后 `SIGKILL` | 6 ms | 0 | 7 ms |
+| `ulimit -St 1; yes > /dev/null` 与 CPU 上限 1 s 的 `yes` | 152；`limitsHit` cpu，两次共 2.1 s | 6 ms | 0 | 4 ms |
+| `dd` 写满 32 MiB | `No space left on device`，`df` 的可用为 0 | 4 ms | 0 | 6 ms |
+| bash 的 fork 炸弹 5 秒（上限 64） | 至多 64 个任务；`terminate()` 535 ms 清空 | 11 ms | 0 | 30 ms |
+| Python 分配到 128 MiB 的命令上限 | `MemoryError`，退出码 1 | 6 ms | 0 | 154 ms |
+
+fork 炸弹与默认值（8 秒，bash 的 `:(){ :|:& };:`）：
+
+| 宿主 | 上限 | 至多 | 主线程最长停顿 | 内核调用最慢 | `terminate()` | 内存 |
+|---|---|---|---|---|---|---|
+| Chromium | 默认：96 个进程、256 个任务 | 96 个进程（358 次 `EAGAIN`） | 10 ms | 32 ms | 0.54 s | 浏览器各进程 RSS 468 → 1410 MiB |
+| Chromium | 只有任务数 128 | 123 | 16 ms | 147 ms | 1.5 s | 466 → 1524 MiB |
+| Chromium | 只有任务数 256 | 123（先碰到一页约 120 块共享内存，fork 等 2 秒后 `ENOMEM`） | 21 ms | 677 ms | 1.1 s | 459 → 1538 MiB |
+| Node | 默认 | 96 个进程 | — | 9 ms | 0.55 s | 进程 RSS 340 → 2720 MiB |
+| Node | 只有任务数 128 | 128 | — | 16 ms | 0.56 s | 613 → 3394 MiB |
+
+Node 没有共享内存块数的限制，96 个 bash 各带约 20 MiB 的内存和一个 Worker：在意宿主内存的嵌入方应同时设 `memoryBytes`。
+
+在 Node 里测的（`tests/integration/limits.test.ts`）：`limits.c` 自旋 300 ms 计 310–366 ms（随前面几段的负载），子进程 295–310 ms；bash 的 fork 炸弹在上限 64 时 `usage()` 最慢 4 ms，`terminate()` 543 ms；`ulimit -St 1`、`ulimit -t 1` 各一次 `yes` 共 2.2 s。

@@ -15,6 +15,7 @@ import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
 import { MemFile, MemFs } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
+import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
 import {
@@ -39,6 +40,8 @@ export interface SpawnRequest {
   stdin?: Uint8Array;
   /** Without a terminal: keep stdin open after `stdin`, for stdinWrite() until stdinClose(). */
   openStdin?: boolean;
+  /** Limits for the process and everything it starts (limits.ts). */
+  limits?: GroupLimits;
 }
 
 export interface LazyFileSpec {
@@ -185,7 +188,9 @@ export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) 
 export type ServiceEvent =
   | { type: 'tty-output'; tty: number; data: Uint8Array }
   | { type: 'stdio'; pid: number; fd: 1 | 2; data: Uint8Array }
-  | { type: 'exit'; pid: number; status: number }
+  /** `limits`: those that took effect for the process's group by then (limits.ts). */
+  | { type: 'exit'; pid: number; status: number; limits: LimitHit[] }
+  | { type: 'limit'; event: LimitEvent }
   | { type: 'listen'; port: number; listening: boolean }
   | { type: 'log'; level: string; message: string }
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
@@ -218,12 +223,19 @@ export class KernelService {
     this.kernel = kernel;
     this.emit = emit;
     kernel.onListen = (port, listening) => emit({ type: 'listen', port, listening });
+    kernel.limits.onEvent = (event) => emit({ type: 'limit', event });
+    // What a group met, as its first process exits (the group may go with it).
+    kernel.exitHooks.push((proc) => {
+      if (this.procs.get(proc.pid) === proc && proc.group) this.exitLimits.set(proc.pid, kernel.limits.groupHits(proc.group));
+    });
   }
 
   /** The embedding page's answer to a request of the fetch network, one part at a time. */
   fetchReply(id: number, part: FetchReply): Promise<void> {
     return this.pageFetch?.reply(id, part) ?? Promise.resolve();
   }
+
+  private readonly exitLimits = new Map<number, LimitHit[]>();
 
   // --- terminals -------------------------------------------------------------------
 
@@ -273,6 +285,7 @@ export class KernelService {
         stdinPipe,
         stdout: (data) => this.emit({ type: 'stdio', pid, fd: 1, data }),
         stderr: (data) => this.emit({ type: 'stdio', pid, fd: 2, data }),
+        limits: req.limits,
       })
       .catch((err) => {
         writer?.unref();
@@ -284,7 +297,9 @@ export class KernelService {
     void k.waitExit(proc).then((status) => {
       this.procs.delete(pid);
       this.stdinClose(pid);
-      this.emit({ type: 'exit', pid, status });
+      const limits = this.exitLimits.get(pid) ?? [];
+      this.exitLimits.delete(pid);
+      this.emit({ type: 'exit', pid, status, limits });
     });
     return pid;
   }
@@ -313,6 +328,55 @@ export class KernelService {
     const proc = k.procs.get(pid);
     if (!proc) throw new KError(E.SRCH);
     k.sendSignal(proc, signal);
+  }
+
+  /**
+   * Sends `signal` (0: none) to `pid` and what it started: the processes of
+   * the group it started (even those whose parents are gone), its descendants,
+   * and its process group. Returns how many of them were alive (zombies are not).
+   */
+  signalTree(pid: number, signal: number): number {
+    const k = this.kernel;
+    const tree = new Set<Process>();
+    const root = k.procs.get(pid);
+    if (root) tree.add(root);
+    for (const p of k.limits.groups.get(pid)?.procs ?? []) tree.add(p);
+    for (const p of k.procs.values()) if (p.pgid === pid) tree.add(p);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of k.procs.values()) {
+        if (!tree.has(p) && p.parent && tree.has(p.parent)) {
+          tree.add(p);
+          grew = true;
+        }
+      }
+    }
+    let alive = 0;
+    for (const p of tree) {
+      if (p.state !== 'running' || p === k.init) continue;
+      alive++;
+      if (signal) k.sendSignal(p, signal);
+    }
+    return alive;
+  }
+
+  /**
+   * Processes that `pid` starts from now on go into a group of their own with
+   * `limits` (a command a shell runs), until endCommand(pid). Returns its id.
+   */
+  startCommand(pid: number, limits: GroupLimits): number {
+    return this.kernel.limits.startCommand(this.kernel.findProcess(pid), limits);
+  }
+
+  /** Ends startCommand(): returns the limits that took effect for the command's processes. */
+  endCommand(pid: number): LimitHit[] {
+    const proc = this.kernel.procs.get(pid);
+    return proc ? this.kernel.limits.endCommand(proc) : [];
+  }
+
+  /** Memory, CPU time and threads of each process, of each group and of the box; what its limits refused (limits.ts). */
+  usage(): BoxUsage {
+    return this.kernel.limits.usage();
   }
 
   ps(): ProcessInfo[] {

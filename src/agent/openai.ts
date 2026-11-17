@@ -7,7 +7,7 @@
 import { GENERIC_TOOLS, runTool } from './generic.ts';
 import type { PatchOperation } from './patch.ts';
 import { clip } from './text.ts';
-import { connectionFailure, type Toolkit } from './toolkit.ts';
+import { connectionFailure, limitNote, type Toolkit } from './toolkit.ts';
 
 export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' } } as const;
 export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
@@ -79,7 +79,11 @@ export async function runShellCall(kit: Toolkit, call: ShellCall, options: { max
       break;
     }
     const text = (s: string) => kit.modelText(s, max ?? kit.options.maxOutputChars ?? 30000);
-    const notes = [r.restarted ? `[note: ${r.restarted}]` : '', r.truncated ? '[note: the output was cut to its start and end; send it to a file and read that in parts to see all of it]' : ''];
+    const notes = [
+      r.restarted ? `[note: ${r.restarted}]` : '',
+      r.truncated ? '[note: the output was cut to its start and end; send it to a file and read that in parts to see all of it]' : '',
+      ...(r.limitsHit ?? []).map((hit) => `[note: ${limitNote(hit)}]`),
+    ];
     const stderr = [text(r.stderr), ...notes].filter(Boolean).join('\n');
     output.push({ stdout: text(r.stdout), stderr, outcome: r.timedOut ? { type: 'timeout' } : { type: 'exit', exit_code: r.exitCode } });
     if (r.timedOut || r.aborted) break;

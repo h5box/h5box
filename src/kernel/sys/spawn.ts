@@ -139,6 +139,8 @@ class ProcessWorker implements TransferringWorker {
     const text = `${proc.comm || 'process'}[${proc.pid}]: killed: out of memory (${message})\n`;
     proc.ctty?.write(null, new TextEncoder().encode(text));
     this.k.platform.log('warn', text.trim());
+    // Under Node the heap limit follows the box's memory limit (node/index.ts createKernel): that one took effect.
+    if (this.k.limits.memoryBytes !== Infinity) this.k.limits.refuse('memory', null, proc, 0);
     this.k.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));
   }
 }

@@ -55,7 +55,7 @@ import { installMiscSyscalls } from './sys/misc.ts';
 import { installNetSyscalls } from './sys/net.ts';
 import { installProcessSyscalls } from './sys/process.ts';
 import { installSignalSyscalls } from './sys/signal.ts';
-import { FdTable, Process, Task, rootCred, type Cred, type FsContext } from './task.ts';
+import { FdTable, Process, Task, rootCred, type Cred, type FsContext, type Rlimit } from './task.ts';
 import { Tty, TtyFile, type TtyHost } from './tty.ts';
 import { sleepOn } from './wait.ts';
 // --- administration, kernel log, SysV IPC, signalfd (begin) ---
@@ -85,6 +85,10 @@ import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
 // --- webcodecs (begin) ---
 import { installWebCodecs } from './webcodecs.ts';
 // --- webcodecs (end) ---
+// --- limits (begin) ---
+import { CpuAccounting } from './acct.ts';
+import { Limits, type BoxLimits, type GroupLimits, type ResourceGroup } from './limits.ts';
+// --- limits (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -129,6 +133,10 @@ export interface KernelOptions {
   // --- kernel gaps (end) ---
   /** Count and time every kernel call and program start (kstats.ts), at a small cost per call; read with `stats.snapshot()`. Default: off. */
   stats?: boolean;
+  // --- limits (begin) ---
+  /** What the box may use: memory, processes and threads, file data (limits.ts). */
+  limits?: BoxLimits;
+  // --- limits (end) ---
 }
 
 export interface SpawnOptions {
@@ -147,12 +155,22 @@ export interface SpawnOptions {
   stdinPipe?: Pipe;
   uid?: number;
   gid?: number;
+  // --- limits (begin) ---
+  /** The process starts a group of its own (limits.ts): it and what it starts, with these limits. */
+  limits?: GroupLimits;
+  /**
+   * Its rlimits (by resource, A.RLIMIT_*), which its children inherit: for
+   * helpers the kernel starts, such as a memory limit (RLIMIT_AS).
+   */
+  rlimits?: Record<number, Rlimit>;
+  // --- limits (end) ---
 }
 
 const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
 const UNBLOCKABLE = sigbit(A.SIG.KILL) | sigbit(A.SIG.STOP);
 const STOP_SIGNALS = sigbit(A.SIG.STOP) | sigbit(A.SIG.TSTP) | sigbit(A.SIG.TTIN) | sigbit(A.SIG.TTOU);
 
+/** 'core' ends a process as 'term' does: no core is dumped, so its wait status never says so (docs/limits.md). */
 type DefaultAction = 'term' | 'core' | 'ign' | 'stop' | 'cont';
 
 function defaultAction(sig: number): DefaultAction {
@@ -240,8 +258,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   // --- kernel gaps (end) ---
   /** Kernel-call statistics, when KernelOptions.stats is on. */
   readonly stats: KernelStats | null = null;
+  // --- limits (begin) ---
+  readonly limits: Limits;
+  /** CPU time (acct.ts). */
+  readonly acct = new CpuAccounting(this);
+  /** FsHost: the box's limit on file data, shared by its memory filesystems. */
+  get quota(): Limits {
+    return this.limits;
+  }
+  // --- limits (end) ---
 
   constructor(opts: KernelOptions) {
+    this.limits = new Limits(this, opts.limits);
     this.platform = logToKernel(opts.platform, this.klog);
     this.hostname = opts.hostname ?? 'h5box';
     this.trace = opts.trace ?? false;
@@ -563,6 +591,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   stop(): void {
     this.running = false;
+    this.acct.stop();
     for (const w of this.idleWorkers.splice(0)) w.terminate();
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
@@ -683,6 +712,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     // --- signal poll (end) ---
     task.inSyscall = false;
+    this.acct.wake();
     if (this.trace) {
       const shown = typeof value === 'number' && value < 0 ? errnoName(value) : traceArgs([value]);
       this.platform.log('debug', `[${task.tid}] ${kcallName(nr)} -> ${shown}`);
@@ -714,12 +744,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.tasks.set(task.tid, task);
     task.proc.threads.set(task.tid, task);
     this.taskList.push(task);
+    this.acct.wake();
   }
 
   private removeTask(task: Task): void {
     task.exited = true;
     // The record locks the thread owns (the Node.js runtime's native library: fs/locks.ts).
     recordLocks.release(task);
+    this.acct.retire(task);
     this.tasks.delete(task.tid);
     task.proc.threads.delete(task.tid);
     const i = this.taskList.indexOf(task);
@@ -754,7 +786,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
     switch (msg.type) {
+      case 'started':
+        task.started = true;
+        break;
       case 'instantiated': {
+        task.started = true;
         const pending = this.instantiated.get(task);
         const cb = pending?.shift();
         if (pending && pending.length === 0) this.instantiated.delete(task);
@@ -792,7 +828,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const text = `${proc.comm || 'process'}[${proc.pid}]: fatal: ${message}\n`;
     if (tty) tty.write(null, new TextEncoder().encode(text));
     this.platform.log('warn', text.trim() + (stack ? '\n' + stack : ''));
-    this.exitProcess(proc, A.wstatusSignaled(sig, true));
+    this.exitProcess(proc, A.wstatusSignaled(sig));
   }
 
   /** Linear memory for a new program image (see MemoryPool); none for a JavaScript executable. */
@@ -808,9 +844,13 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   }
 
   private setImage(proc: Process, image: ExecImage, memory: Pooled | null, argv: string[], env: string[]): void {
-    if (proc.mm) proc.mm.release();
+    if (proc.mm) {
+      proc.peakBytes = Math.max(proc.peakBytes, proc.mm.usedBytes);
+      proc.mm.release();
+    }
     proc.memory = memory && memory.memory;
     proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
+    if (proc.mm) proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
     proc.image = image;
     proc.exe = image.path;
     proc.argv = argv;
@@ -886,14 +926,24 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       ctx.cwd = cwd;
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
-    const memory = await this.allocMemory(loaded.image);
+    const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
+    let memory: Pooled | null;
+    try {
+      memory = await this.allocMemory(loaded.image);
+    } catch (err) {
+      release();
+      throw err;
+    }
 
     const proc = new Process(this.allocPid(), ctx, cred);
     this.procs.set(proc.pid, proc);
     proc.parent = this.init;
     this.init.children.add(proc);
+    this.limits.join(proc, this.limits.newGroup(proc.pid, opts.limits));
+    for (const [resource, limit] of Object.entries(opts.rlimits ?? {})) this.limits.set(proc, Number(resource), limit);
     const task = new Task(proc.pid, proc);
     this.addTask(task);
+    release();
 
     if (opts.tty) {
       const tty = opts.tty;
@@ -927,6 +977,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(proc.fs, proc.cred, proc.fs.cwd, path, argv, task);
     if (task.exited) return NO_REPLY;
     // Everything that can fail happens before the old image is torn down.
+    this.limits.checkMemory(proc, proc.group, imageBytes(loaded.image) - this.limits.memoryOf(proc));
     const memory = await this.allocMemory(loaded.image);
     if (task.exited) {
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
@@ -960,8 +1011,18 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     if (!parent.memory) throw new KError(E.NOSYS);
     const parentMem = parent.memory;
     const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
-    const { memory, maxPages } = await this.memoryPool.acquire(pages, image.maxPages, true);
+    const group = parent.childGroup ?? parent.group;
+    const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
+    let got: Pooled;
+    try {
+      got = await this.memoryPool.acquire(pages, image.maxPages, true);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    const { memory, maxPages } = got;
     if (task.exited) {
+      release();
       this.memoryPool.release(memory, maxPages, true);
       return NO_REPLY;
     }
@@ -980,13 +1041,16 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     child.comm = parent.comm;
     child.memory = memory;
     child.mm = parent.mm!.clone(memory, maxPages * A.WASM_PAGE_SIZE);
+    child.mm.limit = (bytes) => this.limits.grow(child, bytes);
 
     this.procs.set(child.pid, child);
     parent.children.add(child);
+    this.limits.join(child, group);
     const ctask = new Task(child.pid, child);
     ctask.sigmask = task.sigmask;
     ctask.altstack = { ...task.altstack };
     this.addTask(ctask);
+    release();
     for (const hook of this.forkHooks) hook(task, ctask);
 
     const channel = this.attachWorker(ctask);
@@ -1047,8 +1111,17 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const files = req.fds.map((fd) => (fd < 0 ? null : parent.fds.get(fd)));
     const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
-    const memory = await this.allocMemory(loaded.image);
+    const group = parent.childGroup ?? parent.group;
+    const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
+    let memory: Pooled | null;
+    try {
+      memory = await this.allocMemory(loaded.image);
+    } catch (err) {
+      release();
+      throw err;
+    }
     if (task.exited) {
+      release();
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
       return NO_REPLY;
     }
@@ -1066,8 +1139,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     files.forEach((file, fd) => file && child.fds.install(fd, file));
     this.procs.set(child.pid, child);
     parent.children.add(child);
+    this.limits.join(child, group);
     const ctask = new Task(child.pid, child);
     this.addTask(ctask);
+    release();
     this.setImage(child, loaded.image, memory, loaded.argv, req.env);
     const channel = this.attachWorker(ctask);
     ctask.worker!.postMessage(this.startMessage(ctask, 'start', channel));
@@ -1093,9 +1168,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Creates a new thread in the calling process. */
   spawnThread(task: Task, fn: number, arg: number): number {
     const proc = task.proc;
+    const release = this.limits.startTask(proc, proc.cred, proc.group, null);
     const t = new Task(this.allocPid(), proc);
     t.sigmask = task.sigmask;
     this.addTask(t);
+    release();
     const channel = this.attachWorker(t);
     const msg = this.startMessage(t, 'thread', channel);
     msg.threadFn = fn;
@@ -1139,10 +1216,12 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.stopped = false;
     for (const t of [...proc.threads.values()]) this.removeTask(t);
     for (const hook of this.exitHooks) hook(proc);
+    this.limits.leave(proc);
     if (proc.itimerReal.timer) clearTimeout(proc.itimerReal.timer);
     proc.itimerReal.timer = null;
     proc.fds.closeAll();
     if (proc.mm) {
+      proc.peakBytes = Math.max(proc.peakBytes, proc.mm.usedBytes);
       proc.mm.release();
       this.retireMemory(proc.mm);
     }
@@ -1191,6 +1270,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   reap(proc: Process): void {
     proc.state = 'dead';
     this.procs.delete(proc.pid);
+    if (proc.parent && proc.parent !== this.init) this.acct.reaped(proc.parent, proc);
     if (proc.parent) proc.parent.children.delete(proc);
     proc.parent = null;
   }
@@ -1299,7 +1379,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       const action = defaultAction(sig);
       if (action === 'ign' || action === 'cont') return;
       if (action === 'stop') this.stopProcess(proc, sig);
-      else this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
+      else this.exitProcess(proc, A.wstatusSignaled(sig));
       return;
     }
     if (target) {
@@ -1352,7 +1432,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
           this.stopProcess(proc, sig);
           continue;
         }
-        this.exitProcess(proc, A.wstatusSignaled(sig, action === 'core'));
+        this.exitProcess(proc, A.wstatusSignaled(sig));
         return NO_REPLY;
       }
       const oldMask = task.savedSigmask ?? task.sigmask;
@@ -1401,6 +1481,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   newFdTable(): FdTable {
     return new FdTable();
   }
+}
+
+/** Bytes of linear memory a new image starts with (none for a JavaScript program). */
+function imageBytes(image: ExecImage): number {
+  return image.script === undefined ? image.initialPages * A.WASM_PAGE_SIZE : 0;
 }
 
 function traceArgs(args: KValue[]): string {

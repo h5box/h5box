@@ -6,11 +6,13 @@
 // demand up to its own limit, and the browser decides when a tab has had
 // enough. Programs still size their work by the total they are told, so the
 // total is a boot option (KernelOptions.memory). The default, 2 GiB, is as
-// much as one program can address with the toolchain's memory limit. Free
-// memory is the total less the memories of the running processes (those of
-// finished ones wait to be reused, and count as free).
+// much as one program can address with the toolchain's memory limit. A box
+// booted with a memory limit (limits.ts) reports that, if it is less. Free
+// memory is the total less what the running processes hold (Mm.usedBytes, as
+// the limits count it; the memories of finished ones wait to be reused, and
+// count as free).
 
-import type { Process } from './task.ts';
+import type { Kernel } from './kernel.ts';
 
 /** The total memory a box reports unless it is booted with another. */
 export const DEFAULT_MEMORY = 2 * 1024 * 1024 * 1024;
@@ -21,8 +23,7 @@ export interface MemInfo {
   free: number;
 }
 
-export function memInfo(total: number, procs: Iterable<Process>): MemInfo {
-  let used = 0;
-  for (const p of procs) if (p.memory) used += p.memory.buffer.byteLength;
-  return { total, free: Math.max(0, total - used) };
+export function memInfo(k: Kernel): MemInfo {
+  const total = Math.min(k.memory, k.limits.memoryBytes);
+  return { total, free: Math.max(0, total - k.limits.boxMemory()) };
 }

@@ -71,6 +71,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     network: boot.network,
     jsExecutables: boot.jsExecutables,
     memory: boot.memory,
+    limits: boot.limits,
     webcodecs: boot.webcodecs,
     port,
   };
