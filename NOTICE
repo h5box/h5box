@@ -18,6 +18,15 @@ Third-party material in this repository:
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
 others) are not part of this repository and keep their own licences.
 
+curl as tools/toolchain/build-curl.sh builds it (the curl licence), and git's
+git-remote-http, which tools/toolchain/build-git.sh links against the same
+libcurl, link Mbed TLS with TF-PSA-Crypto (Apache License 2.0), nghttp2 (MIT
+licence, Copyright (c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and nghttp2
+contributors) and zlib (Zlib). The results (demo/apps/curl.wasm,
+demo/apps/git-remote-http.wasm) are not part of this repository or of the
+browser bundles; a root filesystem image built with them present contains
+them (the versions and sources are listed in docs/toolchain.md).
+
 FFmpeg as tools/toolchain/build-ffmpeg.sh builds it is LGPL-2.1-or-later and
 links openh264 (BSD-2-Clause), libvpx and libwebp (BSD-3-Clause, each with a
 patent grant), Opus, libogg and libvorbis (BSD-3-Clause), LAME
