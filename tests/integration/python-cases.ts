@@ -776,7 +776,9 @@ export const PY_HTTP_CASES: PyCase[] = [
               # A name or an address that the certificate does not have: "Hostname mismatch" or "IP address mismatch".
               print(what, type(e.reason).__name__, e.reason.verify_message.split(",")[0].replace("IP address", "Hostname"))
       # The default context trusts OpenSSL's default CA file: the system bundle, without the test CA ...
-      print(ssl.get_default_verify_paths().cafile)
+      # ... (not .cafile: with the fetch network SSL_CERT_FILE names the bundle that has this boot's CA)
+      paths = ssl.get_default_verify_paths()
+      print(paths.openssl_cafile, os.path.exists(paths.openssl_cafile))
       try:
           urllib.request.urlopen(f"{S}/hello.txt")
       except urllib.error.URLError as e:
@@ -796,7 +798,7 @@ export const PY_HTTP_CASES: PyCase[] = [
       '16777216 True',
       'wrong CA SSLCertVerificationError unable to get local issuer certificate',
       'wrong name SSLCertVerificationError Hostname mismatch',
-      '/etc/ssl/cert.pem',
+      '/etc/ssl/cert.pem True',
       'system bundle unable to get local issuer certificate',
       'hello from the box',
     ),
