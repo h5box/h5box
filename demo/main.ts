@@ -188,12 +188,17 @@ async function main(): Promise<void> {
   const net = params.get('net');
   // ?relay=<URL of a relay, token included> offers to share portals publicly (see relay/).
   const relay = params.get('relay');
-  // &dns=<host[:port]> gives the box's DNS server a resolver for MX, TXT, SRV and other records.
-  const network = net ? { wisp: net, dns: params.get('dns') ?? undefined } : undefined;
   // ?frame=<URL of dist/frame.html on another origin> runs the box in a frame there: its
   // programs, storage and portals belong to that origin, and its network is confined.
   const frameParam = params.get('frame');
   const frame = frameParam ? new URL(frameParam, location.href) : undefined;
+  // ?fetch=1|0: HTTP(S) through the browser's fetch(), as far as CORS allows (docs/fetch-network.md). On by
+  // default without a gateway and a frame (a frame's network stays confined unless asked); &proxy=<CORS proxy>.
+  const fetchOn = params.get('fetch') === '1' || (params.get('fetch') !== '0' && !net && !frame);
+  const proxy = params.get('proxy') ?? undefined;
+  // &dns=<host[:port]> gives the box's DNS server a resolver for MX, TXT, SRV and other records.
+  const network =
+    net || fetchOn ? { wisp: net ?? undefined, dns: params.get('dns') ?? undefined, fetch: fetchOn && { proxy } } : undefined;
   // ?node=1 lets JavaScript executables run: the experimental Node.js runtime (npm run build:node).
   // They are not sandboxed: what runs in the box can then act as the origin it runs on,
   // this page's unless the box is in a frame.
@@ -236,7 +241,8 @@ async function main(): Promise<void> {
   const busybox = await box.exists('/bin/busybox');
   const notes = [
     frame ? `isolated on ${frame.origin}` : '',
-    network ? 'network through a gateway' : '',
+    net ? 'network through a gateway' : '',
+    fetchOn ? `HTTP(S) through fetch()${net ? ' for listed hosts' : ''}` : '',
     jsExecutables ? `Node.js (experimental${frame ? '' : ', not sandboxed'})` : '',
     persistent ? '' : 'not persistent (open in another tab)',
   ];

@@ -7,6 +7,8 @@
 //         takes calls on it and sends results and events back (api/link.ts);
 //     [1] the frame's own: FrameRequest → FrameReply.
 
+import type { NetworkBoot } from '../api/link.ts';
+
 /** Type of the frame's first message, and of the embedder's answer. */
 export const FRAME_HELLO = 'h5box-frame';
 
@@ -14,7 +16,7 @@ export const FRAME_HELLO = 'h5box-frame';
 export interface FrameBoot {
   hostname?: string;
   trace?: boolean;
-  network?: { wisp: string };
+  network?: NetworkBoot;
   jsExecutables?: boolean;
   memory?: number;
   webcodecs?: boolean;
@@ -62,14 +64,28 @@ export function cspSource(url: string): string {
  * besides is the portal service worker's script, which the frame registers
  * and which does nothing when started as a dedicated worker.
  */
-export function framePolicy(serviceWorker: string, connect: string[]): string {
+export function framePolicy(serviceWorker: string, connect: string[], sources: string[] = []): string {
   return [
     "default-src 'self'",
     "script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'",
     `worker-src blob: ${cspSource(serviceWorker)}`,
-    ["connect-src 'self'", ...connect.map(cspSource)].join(' '),
+    ["connect-src 'self'", ...connect.map(cspSource), ...sources].join(' '),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');
+}
+
+/**
+ * What the fetch network needs the policy to allow (the requests the
+ * embedding page makes are not the frame's): the allowed hosts at any port,
+ * or every host; and the proxy. "http:" also matches https:, "ws:" wss:.
+ */
+export function fetchSources(net: NetworkBoot | undefined): string[] {
+  const f = net?.fetch;
+  if (!f || f.page) return [];
+  const proxy = f.proxy ? [cspSource(new URL(f.proxy).origin + '/')] : [];
+  if (!f.allow || f.allow.includes('*')) return ['http:', 'ws:', ...proxy];
+  const hosts = f.allow.map((h) => h.replace(/[^0-9A-Za-z.*-]/g, ''));
+  return [...hosts.flatMap((h) => [`http://${h}:*`, `ws://${h}:*`]), ...proxy];
 }

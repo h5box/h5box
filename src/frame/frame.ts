@@ -20,7 +20,7 @@
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { servePortals } from '../portal/client.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
-import { FRAME_HELLO, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
+import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
 const processUrl = new URL('process.worker.js', location.href).href;
@@ -51,7 +51,8 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
         '"Cross-Origin-Embedder-Policy: require-corp", and this page "Cross-Origin-Embedder-Policy: require-corp"',
     );
   }
-  enforce(framePolicy(serviceWorkerUrl, [...(boot.network ? [boot.network.wisp] : []), ...boot.connect]));
+  const wisp = boot.network?.wisp;
+  enforce(framePolicy(serviceWorkerUrl, [...(wisp ? [wisp] : []), ...boot.connect], fetchSources(boot.network)));
   const [kernelSource, processSource] = await scripts;
   const worker = new Worker(workerScriptUrl(kernelUrl, kernelSource), { name: 'h5box-kernel' });
   const link = new WorkerLink(worker, null, () => worker.terminate());

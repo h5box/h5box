@@ -16,10 +16,17 @@
 // write() takes only as many bytes as the backend can hold, announcing more
 // room with onWritable().
 //
+// A backend that needs more of the kernel than the network (the fetch
+// network starts a TLS terminator in the box) gets it in attach(), and gives
+// the programs the embedder starts what they need (trust in its certificate
+// authority) in environment().
+//
 // UDP is optional (datagram()): a backend without it leaves the box with
 // TCP only, and datagrams to other hosts fail with ENETUNREACH. Datagrams
 // are never queued without bound either: what the backend cannot send soon
 // it drops, as a full network queue does.
+
+import type { HostConnection } from './http.ts';
 
 /** Bytes a connection may deliver before the box reads them (the socket's receive buffer). */
 export const NET_WINDOW = 256 * 1024;
@@ -74,6 +81,29 @@ export interface NetBackend {
   datagram?(sink: DatagramSink): DatagramEndpoint;
   /** Drops connections and idle resources (the kernel is stopping). */
   close?(): void;
+  /** The kernel the backend serves, once it exists. */
+  attach?(kernel: BackendKernel): void;
+  /**
+   * Environment variables for every program the embedder starts (the
+   * caller's own take precedence); waits for what they name to exist.
+   */
+  environment?(): Promise<Record<string, string>>;
+}
+
+/** What the kernel offers a backend (backend-kernel.ts). */
+export interface BackendKernel {
+  /** Starts a program of the box as a helper of the kernel: no terminal, its output goes to the kernel log. */
+  spawnHelper(path: string, argv: string[]): Promise<{ exited: Promise<void>; kill(): void }>;
+  writeFile(path: string, data: string, mode: number): void;
+  exists(path: string): boolean;
+  /**
+   * A free TCP port for a helper to listen on, never announced to the
+   * embedder (portals); `listening` resolves once something listens there.
+   */
+  reservePort(): { port: number; listening: Promise<void>; release(): void };
+  /** A connection into a TCP port the box listens on, or null. */
+  connectInside(port: number): HostConnection | null;
+  log(level: 'info' | 'warn', message: string): void;
 }
 
 /** Receives what a UDP endpoint hears. `host` and `port` are a destination as send() was given it. */

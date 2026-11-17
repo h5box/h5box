@@ -14,6 +14,9 @@ import { nativeWaitAsyncWorks, reliableWaitAsync, scriptUrl } from '../shared/wa
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { Kernel } from './kernel.ts';
 import { newMemoryHere } from './mempool.ts';
+import { anyHostMatches } from './net/fetch-rules.ts';
+import { PageFetch } from './net/fetch-page.ts';
+import { outboundBackend } from './net/route.ts';
 import { WispBackend } from './net/wisp.ts';
 import { opfsDriver } from './opfs.web.ts';
 import type { Platform, WorkerLike } from './platform.ts';
@@ -179,6 +182,16 @@ function createWebPlatform(processWorkerUrl: string, log: Platform['log'], nativ
 
 let service: KernelService | null = null;
 
+/** The kernel's way out (BootMessage.network): requests the page must make go to it (`page`, `injected`). */
+function network(n: BootMessage['network'], page: PageFetch) {
+  const fetch = n?.fetch;
+  const viaPage = (url: string): boolean => !!fetch?.page || (!!fetch?.injected && anyHostMatches(fetch.injected, new URL(url).hostname));
+  return outboundBackend(
+    n?.wisp ? new WispBackend({ url: n.wisp }) : null,
+    fetch ? { ...fetch, fetch: (url, init) => (viaPage(url) ? page.fetch(url, init) : self.fetch(url, init)) } : null,
+  );
+}
+
 function serve(peer: Peer, { id, method, args }: CallMessage): void {
   const target = service as unknown as Record<string, (...a: unknown[]) => unknown> | null;
   Promise.resolve()
@@ -223,11 +236,12 @@ function boot(msg: BootMessage): void {
     // --- webcodecs (begin) ---
     if (msg.webcodecs !== false) platform.webcodecs = createWebCodecsHost();
     // --- webcodecs (end) ---
+    const pageFetch = new PageFetch((event) => post({ type: 'event', event }));
     const kernel = new Kernel({
       platform,
       hostname: msg.hostname,
       trace: msg.trace,
-      network: msg.network ? new WispBackend({ url: msg.network.wisp }) : undefined,
+      network: network(msg.network, pageFetch),
       dns: msg.network?.dns,
       jsExecutables: msg.jsExecutables,
       // --- kernel gaps (begin) ---
@@ -237,6 +251,7 @@ function boot(msg: BootMessage): void {
     report = (message) => kernel.platform.log('info', message);
     for (const message of early) report(message);
     service = new KernelService(kernel, (event) => post({ type: 'event', event }));
+    service.pageFetch = pageFetch;
     kernel.start();
     tell({ type: 'ready' });
   } catch (err) {

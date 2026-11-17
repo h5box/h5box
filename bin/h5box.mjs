@@ -11,7 +11,8 @@
 //   h5box --rootfs demo/rootfs.h5img      boot from an image alone, as the demo does (npm run build
 //                                         makes this one); without a command, a login shell
 //   h5box --net direct --add busybox.wasm busybox wget -O - http://example.com/
-//                                         reach the network (or --net wss://host/token/: a Wisp server)
+//                                         reach the network (or --net wss://host/token/: a Wisp server;
+//                                         --net fetch: HTTP(S) through Node's fetch(), docs/fetch-network.md)
 //
 // Needs Node 22.18+ (it runs h5box's TypeScript sources directly).
 
@@ -51,7 +52,7 @@ while (argv.length && argv[0].startsWith('--')) {
     console.log(
       'usage: h5box [--rootfs file.h5img] [--add file.wasm]... [--mount hostdir:/path[:ro]]... [--copy hostdir:/path]...\n' +
         '             [--image file.h5img]... [--trace]\n' +
-        '             [--net direct [--net-allow-private] | --net ws(s)://host/token/] [--dns host[:port]]\n' +
+        '             [--net direct [--net-allow-private] | --net fetch | --net ws(s)://host/token/] [--dns host[:port]]\n' +
         '             [--js-executables]\n' +
         '             [command [args...]]\n' +
         '  --rootfs FILE        boot from an image alone, as the demo does; without a command, a login shell\n' +
@@ -60,6 +61,7 @@ while (argv.length && argv[0].startsWith('--')) {
         '  --copy DIR:PATH      a copy of DIR in the box\'s memory (symlinks and modes included); the host\'s stays untouched\n' +
         '  --net direct         reach other hosts (TCP and UDP) with this machine\'s network (public addresses\n' +
         '                       only, unless --net-allow-private; 10.0.2.2 in the box is this machine\'s loopback)\n' +
+        '  --net fetch          HTTP, HTTPS and WebSocket only, made with Node\'s fetch() (the browser\'s way, without CORS)\n' +
         '  --net URL            connect through a Wisp server (such as gateway/main.ts; UDP where it allows it)\n' +
         '  --dns HOST[:PORT]    a resolver for the record types the box\'s DNS server does not answer itself\n' +
         '                       (MX, TXT, SRV, ...), asked over TCP through the network\n' +
@@ -75,6 +77,7 @@ while (argv.length && argv[0].startsWith('--')) {
 
 let network;
 if (net === 'direct') network = { direct: true, allowPrivate: netAllowPrivate, dns };
+else if (net === 'fetch') network = { fetch: true };
 else if (net) network = { wisp: net, dns };
 const kernel = createKernel({
   trace,

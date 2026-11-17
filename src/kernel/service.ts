@@ -14,6 +14,7 @@ import { mountImage, type ImageInfo } from './fs/imagefs.ts';
 import { MemFile } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
+import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
 import {
   DEFAULT_PERSIST_ROOTS,
   IndexedDbPersistStore,
@@ -162,7 +163,8 @@ export type ServiceEvent =
   | { type: 'stdio'; pid: number; fd: 1 | 2; data: Uint8Array }
   | { type: 'exit'; pid: number; status: number }
   | { type: 'listen'; port: number; listening: boolean }
-  | { type: 'log'; level: string; message: string };
+  | { type: 'log'; level: string; message: string }
+  | FetchEvent;
 
 export class KernelService {
   readonly kernel: Kernel;
@@ -183,10 +185,18 @@ export class KernelService {
     return new Uint8Array(await res.arrayBuffer());
   };
 
+  /** Requests of the fetch network that the embedding page makes (net/fetch-page.ts). */
+  pageFetch: PageFetch | null = null;
+
   constructor(kernel: Kernel, emit: (event: ServiceEvent) => void) {
     this.kernel = kernel;
     this.emit = emit;
     kernel.onListen = (port, listening) => emit({ type: 'listen', port, listening });
+  }
+
+  /** The embedding page's answer to a request of the fetch network, one part at a time. */
+  fetchReply(id: number, part: FetchReply): Promise<void> {
+    return this.pageFetch?.reply(id, part) ?? Promise.resolve();
   }
 
   // --- terminals -------------------------------------------------------------------

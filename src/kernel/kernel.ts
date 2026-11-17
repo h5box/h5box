@@ -41,6 +41,7 @@ import { Mm } from './mm.ts';
 import { NetStack, Socket, type NetHost } from './net/socket.ts';
 // --- outbound networking (begin) ---
 import type { NetBackend } from './net/backend.ts';
+import { backendKernel } from './net/backend-kernel.ts';
 import { DNS_ADDRESS } from './net/addr.ts';
 // --- outbound networking (end) ---
 import { Pipe, PipeEnd, openFifo } from './pipe.ts';
@@ -255,6 +256,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.hostCtx = this.vfs.rootContext();
     this.loader = new Loader(this.vfs, !!opts.jsExecutables);
     this.net = new NetStack(this, opts.network ?? null, opts.dns ?? null);
+    opts.network?.attach?.(backendKernel(this));
 
     this.populateBaseSystem();
     this.devfs = new MemFs(this, 'devtmpfs');
@@ -860,9 +862,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Starts a new process from the host side. */
   async spawn(opts: SpawnOptions): Promise<Process> {
     const argv = opts.argv && opts.argv.length > 0 ? opts.argv : [opts.path];
-    const env = Array.isArray(opts.env)
+    const given = Array.isArray(opts.env)
       ? opts.env
       : Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    // --- outbound networking (begin) ---
+    // What the network backend needs programs to know (the fetch network's CA), under the caller's own.
+    const extra = Object.entries((await this.net.backend?.environment?.()) ?? {});
+    const env = [...extra.filter(([k]) => !given.some((e) => e.startsWith(`${k}=`))).map(([k, v]) => `${k}=${v}`), ...given];
+    // --- outbound networking (end) ---
     const cred = rootCred();
     if (opts.uid !== undefined) cred.uid = cred.euid = cred.suid = opts.uid;
     if (opts.gid !== undefined) {

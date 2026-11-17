@@ -40,7 +40,7 @@ const CRLFCRLF = [13, 10, 13, 10];
 const encoder = new TextEncoder();
 
 /** Header bytes as characters U+0000-U+00FF, one each (what fetch's Headers accept). */
-function latin1(bytes: Uint8Array): string {
+export function latin1(bytes: Uint8Array): string {
   let text = '';
   for (let i = 0; i < bytes.byteLength; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return text;

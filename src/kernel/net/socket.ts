@@ -68,12 +68,20 @@ export class NetStack {
   readonly dns: DnsServer | null;
   /** Descriptors in flight over UNIX-domain sockets. */
   readonly scm = new Scm();
+  /** TCP ports the kernel's own helpers listen on (fetch.ts): not announced to the embedder. */
+  readonly internalPorts = new Map<number, (() => void) | null>();
 
   /** `dns`: the upstream resolver the DNS server sends other record types to (dns.ts). */
   constructor(host: NetHost, backend: NetBackend | null = null, dns: string | null = null) {
     this.host = host;
     this.backend = backend;
     this.dns = backend ? new DnsServer(backend, dns) : null;
+  }
+
+  /** A TCP port starts or stops listening: the embedder hears of it, unless a helper of the kernel's listens there. */
+  announce(port: number, on: boolean): void {
+    if (!this.internalPorts.has(port)) this.host.listening(port, on);
+    else if (on) this.internalPorts.get(port)?.();
   }
 
   /** The kernel is stopping: drop connections to the outside. */
@@ -284,7 +292,7 @@ export class Socket extends File implements ScmHolder {
       if (port) this.net.tcp.checkListen(port, this);
       const first = port !== 0 && !this.net.tcp.hasListener(port);
       this.state = 'listening';
-      if (first) this.net.host.listening(port, true);
+      if (first) this.net.announce(port, true);
     }
   }
 
@@ -941,7 +949,7 @@ export class Socket extends File implements ScmHolder {
     } else if (this.local?.port) {
       const port = this.local.port;
       const table = stream ? this.net.tcp : this.net.udp;
-      if (table.remove(port, this) && wasListening && !table.hasListener(port)) this.net.host.listening(port, false);
+      if (table.remove(port, this) && wasListening && !table.hasListener(port)) this.net.announce(port, false);
     }
     // Connections nobody accepted are reset.
     for (const pending of this.backlog) {

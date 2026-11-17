@@ -95,8 +95,11 @@ export interface BootMessage {
   hostname?: string;
   trace?: boolean;
   // --- outbound networking (begin) ---
-  /** The Wisp server the kernel reaches other hosts through (absolute ws: or wss: URL). */
-  network?: { wisp: string; dns?: string };
+  /**
+   * How the kernel reaches other hosts: a Wisp server (absolute ws: or wss:
+   * URL), the fetch network (kernel/net/fetch.ts), or both (kernel/net/route.ts).
+   */
+  network?: NetworkBoot;
   // --- outbound networking (end) ---
   /** Whether JavaScript executables may run in the box (BootOptions.jsExecutables). */
   jsExecutables?: boolean;
@@ -113,6 +116,17 @@ export interface BootMessage {
   /** false: no /dev/webcodecs (BootOptions.webcodecs). */
   webcodecs?: boolean;
   // --- webcodecs (end) ---
+}
+
+export interface NetworkBoot {
+  wisp?: string;
+  dns?: string;
+  /**
+   * The fetch network: with a gateway it takes `hosts` and `injected`;
+   * `injected` hosts' requests and, with `page`, all of them are made by the
+   * embedding page (api/fetchnet.ts), which alone knows the headers it adds.
+   */
+  fetch?: { hosts?: string[]; proxy?: string; allow?: string[]; injected?: string[]; page?: boolean };
 }
 
 export interface CallMessage {

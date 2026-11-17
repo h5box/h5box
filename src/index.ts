@@ -7,7 +7,9 @@
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
-import { H5BoxError, WorkerLink, type BootMessage } from './api/link.ts';
+import { servePageFetch, type FetchHandler } from './api/fetchnet.ts';
+import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
+import type { InjectRules } from './kernel/net/fetch-rules.ts';
 import { wispUrl } from './shared/wisp.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
@@ -37,6 +39,55 @@ export type { PortalShare, ShareOptions, ShareState } from './api/h5box.ts';
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { FrameOptions } from './api/frame.ts';
+export type { FetchHandler } from './api/fetchnet.ts';
+export type { InjectRules } from './kernel/net/fetch-rules.ts';
+
+/** The fetch network (BootOptions.network.fetch; docs/fetch-network.md). */
+export interface FetchOptions {
+  /**
+   * With a gateway (`wisp`): the hosts whose HTTP(S) goes through fetch()
+   * instead (names, "*.example.com"); every other connection goes through
+   * the gateway. Without one, fetch() takes all and this is not needed.
+   */
+  hosts?: string[];
+  /**
+   * A CORS proxy for servers that do not allow cross-origin requests: "{url}"
+   * in it is replaced by the encoded URL, else the URL is appended
+   * ("https://proxy.example/?url={url}", "https://proxy.example/"). Requests
+   * go direct first and through the proxy when the browser refuses them.
+   */
+  proxy?: string | URL;
+  /** Makes the requests instead of fetch(), on this page (a Request in, a Response out). */
+  handler?: FetchHandler;
+  /**
+   * Request headers this page adds, by host ("api.example.com",
+   * "*.example.com"): API keys for programs in the box that never reach the
+   * box, the kernel's worker or a frame. Added over HTTPS only; such requests
+   * do not follow redirects.
+   */
+  inject?: InjectRules;
+  /** The only hosts programs may reach through fetch() (names, "*.example.com"). Default: any. */
+  allow?: string[];
+}
+
+/** What the kernel is told of BootOptions.network (handler and header values stay on this page). */
+function networkBoot(n: BootOptions['network']): NetworkBoot | undefined {
+  if (!n || (!n.wisp && !n.fetch)) return undefined;
+  const f = n.fetch === true ? {} : n.fetch || null;
+  return {
+    wisp: n.wisp ? wispUrl(n.wisp, location.href) : undefined,
+    dns: n.dns,
+    fetch: f
+      ? {
+          hosts: f.hosts,
+          proxy: f.proxy ? new URL(String(f.proxy), location.href).href.replace(/%7Burl%7D/g, '{url}') : undefined,
+          allow: f.allow,
+          injected: f.inject ? Object.keys(f.inject) : undefined,
+          page: !!f.handler,
+        }
+      : undefined,
+  };
+}
 
 export interface BootOptions {
   /**
@@ -90,15 +141,18 @@ export interface BootOptions {
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
   /**
-   * Network outside the box, through a Wisp server (such as gateway/ in the
-   * h5box repository): its ws: or wss: URL, ending in "/", with any token in
-   * the path; relative URLs are resolved against the page. Programs in the
-   * box then open TCP connections to other hosts and resolve names (DNS
+   * Network outside the box. `wisp`: through a Wisp server (such as gateway/
+   * in the h5box repository), its ws: or wss: URL, ending in "/", with any
+   * token in the path; relative URLs are resolved against the page. Programs
+   * in the box then open TCP connections to other hosts and resolve names (DNS
    * server 10.0.2.3). `dns` ("host[:port]") is a resolver the DNS server asks,
    * over TCP through the gateway, for the record types it does not answer
-   * itself (MX, TXT, SRV, ...). Default: no network beyond the box itself.
+   * itself (MX, TXT, SRV, ...). `fetch`: HTTP, HTTPS and WebSocket through the
+   * browser's own fetch() and WebSocket, with no gateway, as far as CORS
+   * allows (FetchOptions; docs/fetch-network.md). Default: no network beyond
+   * the box itself.
    */
-  network?: { wisp: string | URL; dns?: string };
+  network?: { wisp?: string | URL; dns?: string; fetch?: boolean | FetchOptions };
   /**
    * Lets JavaScript executables run, such as the experimental Node.js
    * runtime. They are not sandboxed like the WebAssembly programs of a box:
@@ -139,7 +193,7 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
         '"Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".',
     );
   }
-  const network = options.network && { wisp: wispUrl(options.network.wisp, location.href), dns: options.network.dns };
+  const network = networkBoot(options.network);
   let link: WorkerLink;
   let portals: PortalHost | undefined;
   if (options.frame) {
@@ -153,6 +207,8 @@ export async function boot(options: BootOptions = {}): Promise<H5Box> {
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
   }
+  const fetchOpts = typeof options.network?.fetch === 'object' ? options.network.fetch : null;
+  if (fetchOpts?.handler || fetchOpts?.inject) servePageFetch(link, fetchOpts.handler, fetchOpts.inject);
   try {
     await link.ready;
   } catch (err) {

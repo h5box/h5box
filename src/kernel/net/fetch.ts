@@ -1,0 +1,1006 @@
+// The fetch network: HTTP, HTTPS and WebSocket out of the box through the
+// host's own fetch() and WebSocket, with no gateway (docs/fetch-network.md).
+//
+// Programs open TCP connections as usual; the bytes they send decide what
+// happens. A connection that starts with a TLS record (0x16) goes to a TLS
+// terminator: tlsproxy, a program of the box, run as the kernel's helper
+// (one per server name and port, in a worker of its own, so that no
+// cryptography runs on the kernel's thread). Its certificate for the name is
+// signed by this boot's authority (certs.ts), which programs trust through
+// environment(). It hands the decrypted bytes to FETCH_ADDRESS, port k, which
+// stands for "https://<that host>:<port>". A connection that starts with an
+// HTTP request line is HTTP itself. Either way HttpBridge reads the requests,
+// makes each one with fetch() (whole body first: browsers cannot stream a
+// request body over HTTP/1.1), and writes the response back as HTTP/1.1,
+// chunked again (the browser has decoded it). A WebSocket handshake opens a
+// WebSocket and relays messages as frames. Anything else is reset.
+//
+// The browser applies CORS: a server that does not allow cross-origin
+// requests is unreachable (a 403 that says why), cookies are never sent, and
+// which headers go out and come back is in fetch-rules.ts. A CORS proxy
+// (`proxy`) takes over the requests the browser may not make directly.
+
+import { parseClientHello } from '../../shared/tls-hello.ts';
+import {
+  OP_BINARY,
+  OP_CLOSE,
+  OP_CONTINUATION,
+  OP_PING,
+  OP_PONG,
+  OP_TEXT,
+  encodeFrame,
+  parseClientFrame,
+} from '../../shared/wsframe.ts';
+import { FETCH_ADDRESS, HOST_ADDRESS, HOST_LOOPBACK } from './addr.ts';
+import { NetError, type BackendKernel, type NetBackend, type NetConnection, type NetSink } from './backend.ts';
+import { CertAuthority } from './certs.ts';
+import {
+  CONTINUE,
+  RequestParser,
+  chunk,
+  hasBody,
+  header,
+  responseHead,
+  textResponse,
+  type Parsed,
+  type RequestHead,
+} from './fetch-http.ts';
+import { anyHostMatches, needsPreflight, proxied, requestHeaders, responseHeaders } from './fetch-rules.ts';
+import type { HostConnection } from './http.ts';
+
+/** What the bridge reads of a response: fetch()'s Response has it all. */
+export interface FetchResponse {
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: Iterable<[string, string]>;
+  readonly body: ReadableStream<Uint8Array> | null;
+  readonly url: string;
+  readonly redirected: boolean;
+  readonly type: string;
+}
+
+/** fetch() itself, or something with its signature (a CORS-checking stand-in in tests). */
+export type FetchFunction = (url: string, init: RequestInit) => Promise<FetchResponse>;
+
+/** The part of a WebSocket the bridge uses. */
+export interface WebSocketLike {
+  binaryType: string;
+  readonly protocol: string;
+  readonly bufferedAmount: number;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface FetchNetOptions {
+  /** Makes the requests. Default: the host's fetch(). */
+  fetch?: FetchFunction;
+  /** Opens WebSockets. Default: the host's WebSocket. */
+  webSocket?: (url: string, protocols: string[]) => WebSocketLike;
+  /**
+   * A CORS proxy for what the browser may not request directly: "{url}" is
+   * replaced by the encoded URL, else the URL is appended. Requests go
+   * direct first; a GET or HEAD, or one that a preflight stopped, is made
+   * again through the proxy, and the host's later requests go there at once.
+   */
+  proxy?: string;
+  /** Hosts (fetch-rules.ts hostMatches) whose requests get headers outside the box: never through the proxy. */
+  injected?: string[];
+  /** The only hosts reachable through fetch() (patterns as hostMatches); others are refused. Default: all. */
+  allow?: string[];
+  /** The TLS terminator in the box. Default: /usr/bin/tlsproxy. */
+  tlsproxy?: string;
+}
+
+/**
+ * What a request the browser refused or could not make is answered with, the reason in the body and in
+ * X-H5box-Fetch-Error. Not 502: npm retries a 5xx for about 70 s and pip for 10 s, and so they do a reset;
+ * a 403 fails them at once (docs/fetch-network.md, 失败时).
+ */
+export const FAILURE_STATUS = 403;
+/** Response header that says the answer comes from the fetch network, not from the server. */
+const FAILURE_HEADER = 'X-H5box-Fetch-Error';
+/** Largest request body taken (it is held whole before fetch()). */
+const MAX_BODY = 128 * 1024 * 1024;
+/** Request bytes taken ahead of the request being answered (pipelining). */
+const INPUT_LIMIT = 1024 * 1024;
+/** Most of a ClientHello waited for before it is given up on. */
+const MAX_HELLO = 64 * 1024;
+/** Largest WebSocket message from the box. */
+const MAX_MESSAGE = 64 * 1024 * 1024;
+/** WebSocket bytes waiting to be sent before the box is held back. */
+const WS_SEND_LIMIT = 4 * 1024 * 1024;
+const READ_SIZE = 64 * 1024;
+/** Server names (and ports) with a TLS terminator running; beyond this, the least recently used one stops. */
+const MAX_TERMINATORS = 32;
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+/** Where the trust in this boot's authority is put (never persisted: /run). */
+const RUN_DIR = '/run/h5box';
+export const CA_FILE = `${RUN_DIR}/fetch-ca.crt`;
+export const CA_DIR = `${RUN_DIR}/certs`;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const EMPTY = new Uint8Array(0);
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
+function message(err: unknown): string {
+  const e = err as { message?: string; cause?: { message?: string } } | null;
+  const cause = e?.cause?.message ? ` (${e.cause.message})` : '';
+  return `${e?.message ?? String(err)}${cause}`;
+}
+
+/** Whether a URL's host is this machine (which a secure page may still reach over plain HTTP). */
+function loopback(host: string): boolean {
+  return host === 'localhost' || host.endsWith('.localhost') || host.startsWith('127.') || host === '[::1]';
+}
+
+/** A URL as programs in the box name it: this machine's loopback is HOST_ADDRESS there. */
+function boxUrl(url: string): string {
+  const u = new URL(url);
+  if (loopback(u.hostname)) u.hostname = HOST_ADDRESS;
+  return u.href;
+}
+
+/**
+ * Bytes delivered to the box's socket no faster than it reads them: send()
+ * waits while `window` bytes are unread. Sends happen in the order asked.
+ */
+class Delivery {
+  private unread = 0;
+  private wake: (() => void) | null = null;
+  private chain: Promise<void> = Promise.resolve();
+  stopped = false;
+  private readonly sink: NetSink;
+  private readonly window: number;
+
+  constructor(sink: NetSink, window: number) {
+    this.sink = sink;
+    this.window = window;
+  }
+
+  send(data: Uint8Array): Promise<void> {
+    const next = this.chain.then(() => this.put(data));
+    this.chain = next.catch(() => {});
+    return next;
+  }
+
+  private async put(data: Uint8Array): Promise<void> {
+    for (let at = 0; at < data.byteLength; ) {
+      if (this.stopped) throw new Error('closed');
+      const room = this.window - this.unread;
+      if (room <= 0) {
+        await new Promise<void>((resolve) => (this.wake = resolve));
+        continue;
+      }
+      const part = data.subarray(at, at + room);
+      this.unread += part.byteLength;
+      at += part.byteLength;
+      this.sink.onData(part);
+    }
+  }
+
+  consumed(n: number): void {
+    this.unread = Math.max(0, this.unread - n);
+    const wake = this.wake;
+    this.wake = null;
+    wake?.();
+  }
+
+  /** Bytes the box may take now. */
+  get room(): number {
+    return Math.max(0, this.window - this.unread);
+  }
+
+  /** Room to deliver more: resolves once the box has read some. */
+  async waitRoom(): Promise<void> {
+    while (!this.stopped && this.room === 0) await new Promise<void>((resolve) => (this.wake = resolve));
+  }
+
+  /** Everything queued has been delivered. */
+  drained(): Promise<void> {
+    return this.chain;
+  }
+
+  stop(): void {
+    this.stopped = true;
+    const wake = this.wake;
+    this.wake = null;
+    wake?.();
+  }
+}
+
+/** What a connection's requests are for: fetch()'s scheme, host and port. */
+interface Origin {
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+}
+
+export class FetchBackend implements NetBackend {
+  private readonly opts: FetchNetOptions;
+  private kernel: BackendKernel | null = null;
+  private ca: Promise<CertAuthority> | null = null;
+  /** FETCH_ADDRESS ports: what each terminator's decrypted connections are for. */
+  private readonly endpoints = new Map<number, Origin>();
+  private nextEndpoint = 1;
+  private readonly terminators = new Map<string, Terminator>();
+  /** Origins whose requests needed the proxy: later ones go there at once. */
+  private readonly needProxy = new Set<string>();
+  private readonly connections = new Set<NetConnection>();
+  private warned = false;
+
+  constructor(opts: FetchNetOptions = {}) {
+    this.opts = opts;
+  }
+
+  attach(kernel: BackendKernel): void {
+    this.kernel = kernel;
+    this.ca = CertAuthority.create();
+    this.ca.catch((err) => kernel.log('warn', `fetch network: no certificate authority, HTTPS is unavailable: ${message(err)}`));
+  }
+
+  /** Programs trust this boot's authority: OpenSSL (Python, pip), curl and git by the directory, Node by the file. */
+  async environment(): Promise<Record<string, string>> {
+    const k = this.kernel;
+    const ca = await this.ca?.catch(() => null);
+    if (!k || !ca) return {};
+    if (!k.exists(CA_FILE)) k.writeFile(CA_FILE, ca.cert, 0o644);
+    if (!k.exists(`${CA_DIR}/${ca.hash}.0`)) k.writeFile(`${CA_DIR}/${ca.hash}.0`, ca.cert, 0o644);
+    return { SSL_CERT_DIR: CA_DIR, GIT_SSL_CAPATH: CA_DIR, NODE_EXTRA_CA_CERTS: CA_FILE };
+  }
+
+  allowed(host: string): boolean {
+    return !this.opts.allow || anyHostMatches(this.opts.allow, host);
+  }
+
+  async connect(host: string, port: number, sink: NetSink, window: number): Promise<NetConnection> {
+    let conn: NetConnection;
+    if (host === FETCH_ADDRESS) {
+      const origin = this.endpoints.get(port);
+      if (!origin) throw new NetError('ECONNREFUSED');
+      conn = new HttpBridge(this, sink, window, origin);
+    } else {
+      if (!this.allowed(host)) throw new NetError('EPERM', `${host} is not in the fetch network's allowlist`);
+      conn = new Sniffer(this, sink, window, host, port);
+    }
+    this.connections.add(conn);
+    return conn;
+  }
+
+  /** A connection is over. */
+  forget(conn: NetConnection): void {
+    this.connections.delete(conn);
+  }
+
+  close(): void {
+    for (const conn of [...this.connections]) conn.close();
+    for (const t of this.terminators.values()) t.stop();
+    this.terminators.clear();
+  }
+
+  // --- requests ---------------------------------------------------------------------------
+
+  /** Makes a request, through the proxy where the browser cannot (FetchNetOptions.proxy). */
+  async request(url: string, init: RequestInit & { headers: [string, string][] }): Promise<{ res: FetchResponse; proxied: boolean }> {
+    const fetch = this.opts.fetch ?? ((u, i) => globalThis.fetch(u, i));
+    const target = new URL(url);
+    const proxy = this.opts.proxy && !(this.opts.injected && anyHostMatches(this.opts.injected, target.hostname)) ? this.opts.proxy : null;
+    if (proxy && this.needProxy.has(target.origin)) return { res: await fetch(proxied(proxy, url), init), proxied: true };
+    try {
+      return { res: await fetch(url, init), proxied: false };
+    } catch (err) {
+      const method = init.method ?? 'GET';
+      // A request that reached the server (one without a preflight) is not made twice, but a GET or HEAD.
+      if (!proxy || init.signal?.aborted || !(method === 'GET' || method === 'HEAD' || needsPreflight(method, init.headers))) throw err;
+      try {
+        const res = await fetch(proxied(proxy, url), init);
+        this.needProxy.add(target.origin);
+        return { res, proxied: true };
+      } catch (again) {
+        throw new Error(`${message(err)}; through the proxy: ${message(again)}`);
+      }
+    }
+  }
+
+  webSocket(url: string, protocols: string[]): WebSocketLike {
+    if (this.opts.webSocket) return this.opts.webSocket(url, protocols);
+    const WS = (globalThis as { WebSocket?: new (url: string, protocols: string[]) => WebSocketLike }).WebSocket;
+    if (!WS) throw new Error('this host has no WebSocket');
+    return new WS(url, protocols);
+  }
+
+  // --- TLS ---------------------------------------------------------------------------------
+
+  /** A connection to the terminator for `name` (the certificate's) in front of `origin`. */
+  async terminate(name: string, origin: Origin): Promise<HostConnection> {
+    const key = `${name} ${origin.host} ${origin.port}`;
+    for (let attempt = 0; ; attempt++) {
+      let t = this.terminators.get(key);
+      if (!t) {
+        t = this.startTerminator(key, name, origin);
+        this.terminators.set(key, t);
+      }
+      t.used = Date.now();
+      const port = await t.ready;
+      const conn = this.kernel?.connectInside(port);
+      if (conn) return conn;
+      // It went away (a program in the box killed it): start another.
+      t.stop();
+      if (this.terminators.get(key) === t) this.terminators.delete(key);
+      if (attempt > 0) throw new Error('the TLS terminator does not accept connections');
+    }
+  }
+
+  private startTerminator(key: string, name: string, origin: Origin): Terminator {
+    const k = this.kernel;
+    const t = new Terminator();
+    t.ready = (async () => {
+      if (!k || !this.ca) throw new Error('no kernel');
+      const program = this.opts.tlsproxy ?? '/usr/bin/tlsproxy';
+      if (!k.exists(program)) {
+        if (!this.warned) k.log('warn', `fetch network: HTTPS needs ${program} (tlsproxy) in the box`);
+        this.warned = true;
+        throw new Error(`no ${program}`);
+      }
+      const { cert, key: privateKey } = await (await this.ca).issue(name);
+      const dir = `${RUN_DIR}/tls/${name.replace(/[^0-9A-Za-z.-]|^\./g, '_')}`;
+      k.writeFile(`${dir}/server.crt`, cert, 0o644);
+      k.writeFile(`${dir}/server.key`, privateKey, 0o600);
+      const endpoint = this.nextEndpoint++;
+      this.endpoints.set(endpoint, origin);
+      const listen = k.reservePort();
+      t.release = () => {
+        listen.release();
+        this.endpoints.delete(endpoint);
+      };
+      const proc = await k.spawnHelper(program, ['tlsproxy', 'serve', '-v', dir, `127.0.0.1:${listen.port}`, `${FETCH_ADDRESS}:${endpoint}`]);
+      let gone = false;
+      t.kill = () => {
+        if (!gone) proc.kill();
+      };
+      const exited = proc.exited.then(() => {
+        gone = true;
+        t.stop();
+        if (this.terminators.get(key) === t) this.terminators.delete(key);
+        return false;
+      });
+      if (!(await Promise.race([listen.listening.then(() => true), exited]))) throw new Error('tlsproxy exited');
+      this.evict();
+      return listen.port;
+    })();
+    t.ready.catch(() => {
+      t.stop();
+      if (this.terminators.get(key) === t) this.terminators.delete(key);
+    });
+    return t;
+  }
+
+  /** Stops the least recently used terminators beyond MAX_TERMINATORS. */
+  private evict(): void {
+    while (this.terminators.size > MAX_TERMINATORS) {
+      let oldest: [string, Terminator] | null = null;
+      for (const entry of this.terminators) if (!oldest || entry[1].used < oldest[1].used) oldest = entry;
+      if (!oldest) return;
+      oldest[1].stop();
+      this.terminators.delete(oldest[0]);
+    }
+  }
+}
+
+/** A tlsproxy run by the kernel. */
+class Terminator {
+  ready!: Promise<number>;
+  used = Date.now();
+  kill: () => void = () => {};
+  release: () => void = () => {};
+  private stopped = false;
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    try {
+      this.kill();
+    } catch {
+      // Gone already.
+    }
+    this.release();
+  }
+}
+
+/**
+ * A connection until its first bytes show what it is: a TLS ClientHello
+ * (spliced to a terminator), an HTTP request (HttpBridge), or neither (reset).
+ */
+class Sniffer implements NetConnection {
+  private readonly net: FetchBackend;
+  private readonly sink: NetSink;
+  private readonly window: number;
+  private readonly host: string;
+  private readonly port: number;
+  private target: NetConnection | null = null;
+  private held: Uint8Array[] = [];
+  private heldBytes = 0;
+  private ended = false;
+  private closed = false;
+  private deciding = false;
+
+  constructor(net: FetchBackend, sink: NetSink, window: number, host: string, port: number) {
+    this.net = net;
+    this.sink = sink;
+    this.window = window;
+    this.host = host;
+    this.port = port;
+  }
+
+  write(data: Uint8Array): number {
+    if (this.target) return this.target.write(data);
+    if (this.closed) return 0;
+    const n = Math.min(data.byteLength, MAX_HELLO - this.heldBytes);
+    if (n === 0) return 0;
+    this.held.push(data.slice(0, n));
+    this.heldBytes += n;
+    this.decide();
+    return n;
+  }
+
+  get writeRoom(): number {
+    return this.target ? this.target.writeRoom : MAX_HELLO - this.heldBytes;
+  }
+
+  consumed(n: number): void {
+    this.target?.consumed(n);
+  }
+
+  end(): void {
+    this.ended = true;
+    if (this.target) this.target.end();
+    else if (!this.deciding) this.become(new HttpBridge(this.net, this.sink, this.window, this.origin('http')));
+  }
+
+  close(): void {
+    this.closed = true;
+    this.target?.close();
+    this.net.forget(this);
+  }
+
+  reset(): void {
+    this.closed = true;
+    if (this.target?.reset) this.target.reset();
+    else this.target?.close();
+    this.net.forget(this);
+  }
+
+  private origin(scheme: 'http' | 'https'): Origin {
+    return { scheme, host: this.host, port: this.port };
+  }
+
+  private decide(): void {
+    if (this.deciding) return;
+    const bytes = concat(this.held);
+    if (bytes[0] !== 0x16) return this.become(new HttpBridge(this.net, this.sink, this.window, this.origin('http')));
+    const hello = parseClientHello(bytes);
+    if (hello === 'more') {
+      if (this.heldBytes >= MAX_HELLO) this.refuse();
+      return;
+    }
+    if (hello === null) return this.refuse();
+    this.deciding = true;
+    // The certificate is for the name the client asked for; without one, for the address it connected to.
+    const name = hello.servername ?? (this.host === HOST_LOOPBACK ? HOST_ADDRESS : this.host);
+    this.net.terminate(name, this.origin('https')).then(
+      (c) => {
+        if (this.closed) return c.close();
+        this.become(new Splice(this.sink, this.window, c));
+      },
+      () => {
+        if (!this.closed) this.refuse();
+      },
+    );
+  }
+
+  private refuse(): void {
+    this.closed = true;
+    this.sink.onClose('ECONNRESET');
+    this.net.forget(this);
+  }
+
+  private become(target: NetConnection): void {
+    this.target = target;
+    const held = concat(this.held);
+    this.held = [];
+    const taken = target.write(held);
+    if (taken < held.byteLength) {
+      // Cannot happen: every target takes at least MAX_HELLO bytes at first.
+      this.refuse();
+      return;
+    }
+    if (this.ended) target.end();
+    this.sink.onWritable();
+  }
+}
+
+/** Bytes both ways between the box's connection and a connection into the box (a TLS terminator). */
+class Splice implements NetConnection {
+  private readonly sink: NetSink;
+  private readonly out: Delivery;
+  private readonly conn: HostConnection;
+  private queue: Uint8Array[] = [];
+  private queued = 0;
+  private pumping = false;
+  private blocked = false;
+  private ended = false;
+  private closed = false;
+
+  constructor(sink: NetSink, window: number, conn: HostConnection) {
+    this.sink = sink;
+    this.out = new Delivery(sink, window);
+    this.conn = conn;
+    void this.receive();
+  }
+
+  private async receive(): Promise<void> {
+    try {
+      for (;;) {
+        await this.out.waitRoom();
+        if (this.closed) return;
+        const data = await this.conn.read(Math.min(READ_SIZE, this.out.room));
+        if (this.closed) return;
+        if (data.byteLength === 0) break;
+        await this.out.send(data);
+      }
+      await this.out.drained();
+      if (this.closed) return;
+      this.closed = true;
+      this.sink.onEnd();
+      this.sink.onClose(null);
+    } catch {
+      if (this.closed) return;
+      this.closed = true;
+      this.sink.onClose('ECONNRESET');
+    }
+  }
+
+  write(data: Uint8Array): number {
+    if (this.closed) return 0;
+    const n = Math.min(data.byteLength, this.writeRoom);
+    if (n < data.byteLength) this.blocked = true;
+    if (n > 0) {
+      this.queue.push(data.slice(0, n));
+      this.queued += n;
+      void this.pump();
+    }
+    return n;
+  }
+
+  get writeRoom(): number {
+    return Math.max(0, INPUT_LIMIT - this.queued);
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      while (this.queue.length && !this.closed) {
+        const data = this.queue.shift() as Uint8Array;
+        await this.conn.write(data);
+        this.queued -= data.byteLength;
+        if (this.blocked) {
+          this.blocked = false;
+          this.sink.onWritable();
+        }
+      }
+      if (this.ended && !this.closed) this.conn.shutdown();
+    } catch {
+      this.close();
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  consumed(n: number): void {
+    this.out.consumed(n);
+  }
+
+  end(): void {
+    this.ended = true;
+    if (!this.pumping) this.conn.shutdown();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.out.stop();
+    this.conn.close();
+  }
+}
+
+/** HTTP/1.1 requests from the box, answered through fetch() (and WebSocket). */
+class HttpBridge implements NetConnection {
+  private readonly net: FetchBackend;
+  private readonly sink: NetSink;
+  private readonly out: Delivery;
+  private readonly origin: Origin;
+  private readonly parser = new RequestParser();
+  private input: (() => void) | null = null;
+  private blocked = false;
+  private ended = false;
+  private closed = false;
+  private abort: AbortController | null = null;
+  // WebSocket mode
+  private ws: WebSocketLike | null = null;
+  private frames: Uint8Array = EMPTY;
+  private message: Uint8Array[] | null = null;
+  private messageType = 0;
+  private messageBytes = 0;
+  private wsPoll: ReturnType<typeof setInterval> | null = null;
+
+  constructor(net: FetchBackend, sink: NetSink, window: number, origin: Origin) {
+    this.net = net;
+    this.sink = sink;
+    this.out = new Delivery(sink, window);
+    this.origin = origin;
+    void this.serve();
+  }
+
+  // --- the box's side ----------------------------------------------------------------------
+
+  write(data: Uint8Array): number {
+    if (this.closed) return 0;
+    if (this.ws) return this.wsWrite(data);
+    const n = Math.min(data.byteLength, this.writeRoom);
+    if (n < data.byteLength) this.blocked = true;
+    if (n > 0) {
+      this.parser.push(data.slice(0, n));
+      this.wakeInput();
+    }
+    return n;
+  }
+
+  get writeRoom(): number {
+    if (this.closed) return 0;
+    if (this.ws) return Math.max(0, WS_SEND_LIMIT - this.ws.bufferedAmount - this.frames.byteLength);
+    return Math.max(0, INPUT_LIMIT - this.parser.buffered);
+  }
+
+  consumed(n: number): void {
+    this.out.consumed(n);
+  }
+
+  end(): void {
+    this.ended = true;
+    this.wakeInput();
+    if (this.ws) this.ws.close(1000);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.out.stop();
+    this.abort?.abort();
+    this.wakeInput();
+    if (this.wsPoll) clearInterval(this.wsPoll);
+    try {
+      this.ws?.close(1000);
+    } catch {
+      // Already closing.
+    }
+    this.net.forget(this);
+  }
+
+  private wakeInput(): void {
+    const wake = this.input;
+    this.input = null;
+    wake?.();
+  }
+
+  /** The next thing the box sent; null once it sends no more. */
+  private async next(): Promise<Parsed | null> {
+    for (;;) {
+      const ev = this.parser.next();
+      if (this.blocked && this.parser.buffered < INPUT_LIMIT) {
+        this.blocked = false;
+        this.sink.onWritable();
+      }
+      if (ev) return ev;
+      if (this.ended || this.closed) return null;
+      await new Promise<void>((resolve) => (this.input = resolve));
+    }
+  }
+
+  /** The connection is done: an orderly end, or a reset. */
+  private async finish(error: string | null = null): Promise<void> {
+    if (this.closed) return;
+    await this.out.drained();
+    if (this.closed) return;
+    this.closed = true;
+    this.out.stop();
+    if (this.wsPoll) clearInterval(this.wsPoll);
+    if (!error) this.sink.onEnd();
+    this.sink.onClose(error);
+    this.net.forget(this);
+  }
+
+  /** Answers a request the bridge cannot make, and closes the connection. */
+  private async fail(status: number, text: string): Promise<void> {
+    await this.out.send(textResponse(status, `h5box fetch network: ${text}`, [[FAILURE_HEADER, text.split('\n')[0].slice(0, 200)]])).catch(() => {});
+    await this.finish();
+  }
+
+  // --- requests ----------------------------------------------------------------------------
+
+  private async serve(): Promise<void> {
+    try {
+      for (;;) {
+        const ev = await this.next();
+        if (!ev) return await this.finish();
+        if (ev.kind === 'error') {
+          if (ev.status) return await this.fail(ev.status, ev.message);
+          return await this.finish('ECONNRESET');
+        }
+        if (ev.kind !== 'head') continue;
+        const head = ev.head;
+        if (head.upgrade) return await this.openWebSocket(head);
+        if (head.expectContinue && head.body !== 0) await this.out.send(CONTINUE);
+        const parts: Uint8Array[] = [];
+        let size = 0;
+        for (;;) {
+          const b = await this.next();
+          if (!b) return await this.finish();
+          if (b.kind === 'error') return await this.fail(b.status || 400, b.message);
+          if (b.kind === 'end') break;
+          if (b.kind !== 'body') continue;
+          size += b.data.byteLength;
+          if (size > MAX_BODY) return await this.fail(413, `request bodies are held whole, and at most ${MAX_BODY} bytes`);
+          parts.push(b.data);
+        }
+        if (!(await this.exchange(head, parts.length ? concat(parts) : null))) return await this.finish();
+      }
+    } catch {
+      await this.finish('ECONNRESET');
+    }
+  }
+
+  /** The URL a request of the box is for, or null if its target is not one. */
+  private url(target: string, ws = false): string | null {
+    const { scheme, host, port } = this.origin;
+    let path = target;
+    if (/^https?:\/\//i.test(target)) {
+      const u = new URL(target);
+      path = u.pathname + u.search;
+    }
+    if (!path.startsWith('/')) return null;
+    // A secure page cannot request plain HTTP (mixed content): the default port is asked over HTTPS instead.
+    const secure = (globalThis as { isSecureContext?: boolean }).isSecureContext === true;
+    const upgrade = scheme === 'http' && port === 80 && secure && !loopback(host);
+    const s = upgrade ? 'https' : scheme;
+    const name = host.includes(':') ? `[${host}]` : host;
+    const deflt = (scheme === 'http' && port === 80) || (scheme === 'https' && port === 443);
+    const base = `${ws ? (s === 'https' ? 'wss' : 'ws') : s}://${name}${deflt ? '' : `:${port}`}`;
+    return base + path;
+  }
+
+  /** Makes one request and writes its response; false if the connection must close after it. */
+  private async exchange(head: RequestHead, body: Uint8Array | null): Promise<boolean> {
+    const url = this.url(head.target);
+    if (!url) {
+      await this.fail(400, `cannot request ${head.target}`);
+      return false;
+    }
+    if (head.method === 'CONNECT') {
+      await this.fail(501, 'CONNECT is not supported');
+      return false;
+    }
+    const headers = requestHeaders(head.headers);
+    const withBody = head.method !== 'GET' && head.method !== 'HEAD';
+    this.abort = new AbortController();
+    let got: { res: FetchResponse; proxied: boolean };
+    try {
+      got = await this.net.request(url, {
+        method: head.method,
+        headers,
+        body: withBody && body ? (body as Uint8Array<ArrayBuffer>) : undefined,
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        cache: 'no-store',
+        signal: this.abort.signal,
+      });
+    } catch (err) {
+      if (this.closed) return false;
+      await this.fail(
+        FAILURE_STATUS,
+        `${head.method} ${url} failed in the browser: ${message(err)}\n` +
+          'The server may not allow cross-origin requests (CORS), or it cannot be reached. ' +
+          'A CORS proxy or a gateway reaches such servers (docs/fetch-network.md).',
+      );
+      return false;
+    }
+    const { res, proxied: viaProxy } = got;
+    if (res.type === 'opaqueredirect') {
+      await res.body?.cancel().catch(() => {});
+      await this.fail(FAILURE_STATUS, `${url} redirects, and redirects are not followed for a host whose requests get headers added`);
+      return false;
+    }
+    const final = res.redirected && res.url ? res.url : url;
+    if (final !== url) {
+      const to = new URL(final).hostname;
+      if (!this.net.allowed(to)) {
+        await res.body?.cancel().catch(() => {});
+        await this.fail(403, `${url} redirects to ${to}, which is not in the allowlist`);
+        return false;
+      }
+      // The browser followed redirects: tell the box where it ended, so that it asks there (relative links, git).
+      if (!viaProxy && (head.method === 'GET' || head.method === 'HEAD')) {
+        await res.body?.cancel().catch(() => {});
+        await this.out.send(responseHead(302, '', [['Location', boxUrl(final)]], 0, head.keepAlive));
+        return head.keepAlive;
+      }
+    }
+    const body2 = hasBody(head.method, res.status);
+    const framing = !body2 ? 'none' : head.minor === 1 ? 'chunked' : 'close';
+    const keep = head.keepAlive && framing !== 'close';
+    await this.out.send(responseHead(res.status, res.statusText, responseHeaders(res.headers), framing, keep));
+    if (!body2 || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      if (body2) await this.out.send(chunk(EMPTY));
+      return keep;
+    }
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength) await this.out.send(framing === 'chunked' ? chunk(value) : value);
+      }
+    } catch {
+      // The response broke off: so does the connection, as it would from the server.
+      reader.cancel().catch(() => {});
+      if (!this.closed) await this.finish('ECONNRESET');
+      return false;
+    }
+    if (framing === 'chunked') await this.out.send(chunk(EMPTY));
+    return keep;
+  }
+
+  // --- WebSocket -------------------------------------------------------------------------------
+
+  private async openWebSocket(head: RequestHead): Promise<void> {
+    const key = header(head.headers, 'sec-websocket-key');
+    if (!key || header(head.headers, 'sec-websocket-version') !== '13') return this.fail(400, 'not a WebSocket version 13 handshake');
+    const url = this.url(head.target, true);
+    if (!url) return this.fail(400, `cannot request ${head.target}`);
+    const protocols = (header(head.headers, 'sec-websocket-protocol') ?? '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const digest = await crypto.subtle.digest('SHA-1', encoder.encode(key + WS_GUID));
+    const accept = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    let ws: WebSocketLike;
+    try {
+      ws = this.net.webSocket(url, protocols);
+    } catch (err) {
+      return this.fail(FAILURE_STATUS, `cannot open a WebSocket to ${url}: ${message(err)}`);
+    }
+    ws.binaryType = 'arraybuffer';
+    // Messages may follow the opening at once: the 101 is queued in onopen, and every message after it.
+    ws.onmessage = (ev) => {
+      const data = ev.data;
+      const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data as ArrayBuffer);
+      this.out.send(encodeFrame(typeof data === 'string' ? OP_TEXT : OP_BINARY, bytes, false)).catch(() => {});
+    };
+    const opened = await new Promise<boolean>((resolve) => {
+      ws.onopen = () => {
+        const headers: [string, string][] = [
+          ['Upgrade', 'websocket'],
+          ['Connection', 'Upgrade'],
+          ['Sec-WebSocket-Accept', accept],
+        ];
+        if (ws.protocol) headers.push(['Sec-WebSocket-Protocol', ws.protocol]);
+        this.out.send(responseHead(101, '', headers, 'none', true)).catch(() => {});
+        resolve(true);
+      };
+      ws.onerror = () => resolve(false);
+      ws.onclose = () => resolve(false);
+    });
+    if (this.closed) return void ws.close(1000);
+    if (!opened) return this.fail(FAILURE_STATUS, `the browser could not open a WebSocket to ${url}`);
+    this.ws = ws;
+    ws.onerror = () => {};
+    ws.onclose = (ev) => {
+      const reason = encoder.encode(ev.reason ?? '').subarray(0, 123);
+      const payload = new Uint8Array(2 + reason.byteLength);
+      // 1005 and 1006 are never sent: no status, or none received.
+      const code = ev.code === 1005 || ev.code === 1006 ? 1000 : ev.code;
+      payload.set([code >> 8, code & 255]);
+      payload.set(reason, 2);
+      this.out.send(encodeFrame(OP_CLOSE, payload, false)).catch(() => {});
+      void this.finish();
+    };
+    // What came after the handshake is already frames.
+    const rest = this.parser.rest();
+    if (rest.byteLength) this.wsWrite(rest);
+    if (this.ended) ws.close(1000);
+  }
+
+  private wsWrite(data: Uint8Array): number {
+    const ws = this.ws as WebSocketLike;
+    const n = Math.min(data.byteLength, this.writeRoom);
+    if (n === 0) {
+      this.wsWait();
+      return 0;
+    }
+    this.frames = this.frames.byteLength ? concat([this.frames, data.subarray(0, n)]) : data.slice(0, n);
+    for (;;) {
+      const got = parseClientFrame(this.frames, MAX_MESSAGE);
+      if (got === null) break;
+      if (got === 'bad') {
+        this.protocolError();
+        return n;
+      }
+      this.frames = this.frames.subarray(got.size);
+      const { fin, opcode, payload } = got.frame;
+      if (opcode === OP_PING) {
+        this.out.send(encodeFrame(OP_PONG, payload, false)).catch(() => {});
+      } else if (opcode === OP_CLOSE) {
+        const code = payload.byteLength >= 2 ? (payload[0] << 8) | payload[1] : 1000;
+        const reason = decoder.decode(payload.subarray(2));
+        // The browser lets a page close with 1000 or 3000-4999 only.
+        try {
+          ws.close(code === 1000 || (code >= 3000 && code < 5000) ? code : 1000, reason);
+        } catch {
+          ws.close(1000);
+        }
+      } else if (opcode === OP_TEXT || opcode === OP_BINARY || opcode === OP_CONTINUATION) {
+        if ((opcode === OP_CONTINUATION) !== (this.message !== null)) return this.protocolError(), n;
+        if (opcode !== OP_CONTINUATION) {
+          this.message = [];
+          this.messageType = opcode;
+          this.messageBytes = 0;
+        }
+        (this.message as Uint8Array[]).push(payload);
+        this.messageBytes += payload.byteLength;
+        if (this.messageBytes > MAX_MESSAGE) return this.protocolError(), n;
+        if (fin) {
+          const whole = concat(this.message as Uint8Array[]);
+          this.message = null;
+          ws.send(this.messageType === OP_TEXT ? decoder.decode(whole) : whole);
+        }
+      }
+    }
+    if (n < data.byteLength) this.wsWait();
+    return n;
+  }
+
+  /** The box sends faster than the WebSocket does: tell it when there is room again. */
+  private wsWait(): void {
+    if (this.wsPoll) return;
+    this.wsPoll = setInterval(() => {
+      if (this.writeRoom > 0 || this.closed) {
+        clearInterval(this.wsPoll as ReturnType<typeof setInterval>);
+        this.wsPoll = null;
+        if (!this.closed) this.sink.onWritable();
+      }
+    }, 20);
+  }
+
+  private protocolError(): void {
+    const payload = new Uint8Array([1002 >> 8, 1002 & 255]);
+    this.out.send(encodeFrame(OP_CLOSE, payload, false)).catch(() => {});
+    this.ws?.close(1000);
+    void this.finish();
+  }
+}

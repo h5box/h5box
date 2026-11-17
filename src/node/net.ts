@@ -17,6 +17,8 @@ import {
   type NetSink,
 } from '../kernel/net/backend.ts';
 import { WispBackend } from '../kernel/net/wisp.ts';
+import { withInjection, type InjectRules } from '../kernel/net/fetch-rules.ts';
+import { outboundBackend, type FetchConfig } from '../kernel/net/route.ts';
 import { addressAllowed, type DestinationPolicy } from './netpolicy.ts';
 
 export { NetSet, PortSet } from './netpolicy.ts';
@@ -373,7 +375,18 @@ class TcpConnection implements NetConnection {
  * backend. `dns` names an upstream resolver for the box's DNS server
  * (KernelOptions.dns).
  */
-export type NetworkOption = NetBackend | 'direct' | ({ direct: true; dns?: string } & DirectOptions) | { wisp: string | URL; dns?: string };
+/** The fetch network under Node (kernel/net/fetch.ts): `fetch` defaults to Node's own, which knows no CORS. */
+export interface NodeFetchOptions extends Omit<FetchConfig, 'injected'> {
+  /** Request headers added outside the box, by host (FetchOptions.inject in the browser). */
+  inject?: InjectRules;
+}
+
+export type NetworkOption =
+  | NetBackend
+  | 'direct'
+  | ({ direct: true; dns?: string } & DirectOptions)
+  | { wisp: string | URL; dns?: string; fetch?: true | NodeFetchOptions }
+  | { fetch: true | NodeFetchOptions; wisp?: undefined; dns?: string };
 
 /** The upstream resolver a network option names, if any. */
 export function networkDns(opt: NetworkOption | undefined): string | undefined {
@@ -384,7 +397,13 @@ export function networkDns(opt: NetworkOption | undefined): string | undefined {
 export function networkBackend(opt: NetworkOption | undefined): NetBackend | undefined {
   if (!opt) return undefined;
   if (opt === 'direct') return new DirectBackend();
-  if ('wisp' in opt) return new WispBackend({ url: opt.wisp });
   if ('direct' in opt) return new DirectBackend(opt);
+  if ('wisp' in opt || 'fetch' in opt) {
+    const gateway = opt.wisp ? new WispBackend({ url: opt.wisp }) : null;
+    if (!opt.fetch) return gateway ?? undefined;
+    const { inject, ...f } = opt.fetch === true ? ({} as NodeFetchOptions) : opt.fetch;
+    const base = f.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
+    return outboundBackend(gateway, { ...f, fetch: inject ? withInjection(base, inject) : base, injected: inject && Object.keys(inject) });
+  }
   return opt;
 }

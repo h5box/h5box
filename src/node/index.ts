@@ -24,7 +24,8 @@ export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export type { MountInfo, MountSource } from '../kernel/service.ts';
 export { createNodePlatform } from './platform.ts';
-export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption } from './net.ts';
+export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption, type NodeFetchOptions } from './net.ts';
+export { FetchBackend, type FetchFunction, type FetchNetOptions } from '../kernel/net/fetch.ts';
 import { networkDns } from './net.ts';
 export { WispBackend, type WispOptions } from '../kernel/net/wisp.ts';
 export {

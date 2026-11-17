@@ -8,6 +8,7 @@
 // offers no extensions (no compression).
 
 import { headEnd, parseHead } from '../kernel/net/http.ts';
+import { encodeFrame } from '../shared/wsframe.ts';
 
 /** The two directions of a connection to the server. */
 export interface ByteDuplex {
@@ -58,21 +59,6 @@ function join(parts: Uint8Array[]): Uint8Array {
     off += p.byteLength;
   }
   return out;
-}
-
-/** A client frame: FIN set, masked with a fresh key. */
-function encodeFrame(opcode: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
-  const n = payload.byteLength;
-  const lengthBytes = n < 126 ? 0 : n < 65536 ? 2 : 8;
-  const frame = new Uint8Array(2 + lengthBytes + 4 + n);
-  frame[0] = 0x80 | opcode;
-  frame[1] = 0x80 | (n < 126 ? n : n < 65536 ? 126 : 127);
-  for (let i = 0, v = n; i < lengthBytes; i++, v = Math.floor(v / 256)) frame[1 + lengthBytes - i] = v % 256;
-  const mask = crypto.getRandomValues(new Uint8Array(4));
-  const at = 2 + lengthBytes;
-  frame.set(mask, at);
-  for (let i = 0; i < n; i++) frame[at + 4 + i] = payload[i] ^ mask[i & 3];
-  return frame;
 }
 
 /** Received bytes waiting to be parsed. */
@@ -376,7 +362,7 @@ export class BoxWebSocket extends EventTarget {
     this.#out = this.#out
       .then(async () => {
         const bytes = payload instanceof Blob ? new Uint8Array(await payload.arrayBuffer()) : payload;
-        await writer.write(encodeFrame(opcode, bytes));
+        await writer.write(encodeFrame(opcode, bytes, true));
       })
       .then(sent, sent);
   }
