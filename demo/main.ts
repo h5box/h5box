@@ -2,7 +2,7 @@
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
-import { boot, type H5Box, type PortalShare, type Terminal } from '../src/index.ts';
+import { boot, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
 import { setupActivity } from './activity.ts';
 import { setupFiles } from './files.ts';
 
@@ -209,18 +209,22 @@ async function main(): Promise<void> {
   const param = params.get('rootfs');
   const other = param ? new URL(param, site) : null;
   const rootfs = other?.origin === site.origin ? other : new URL('../rootfs.h5img', frame ?? import.meta.url);
+  // A command of the box that this page carries out (docs/host-commands.md): `notify hello` shows "hello" here.
+  const commands: HostCommands = {
+    notify: { description: "Shows its arguments in the status bar of the demo page.", run: (ctx) => setStatus(ctx.argv.slice(1).join(' '), 'ready') },
+  };
   let box: H5Box;
   let persistent = true;
   try {
     // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
     // saved, separately for each image.
     const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true });
+    box = await boot({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true, commands });
   } catch (err) {
     // Another tab holds the storage key: run this one without persistence.
     if ((err as { code?: string }).code !== 'EBUSY') throw err;
     persistent = false;
-    box = await boot({ rootfs, network, jsExecutables, frame, audit: true });
+    box = await boot({ rootfs, network, jsExecutables, frame, audit: true, commands });
   }
   // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
   // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.

@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, statSync, lstatSync, readlinkSync } from 'no
 import { join } from 'node:path';
 import { LocalLink } from '../api/link.ts';
 import { H5Box } from '../api/h5box.ts';
+import type { HostCommands } from '../api/hostcmd.ts';
 import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
@@ -21,6 +22,18 @@ export type { ExecOptions, ExecResult } from '../api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from '../kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from '../kernel/audit.ts';
 export type { BoxAudit } from '../api/audit.ts';
+// --- host commands (begin) ---
+export type {
+  HostCommand,
+  HostCommandContext,
+  HostCommandHandler,
+  HostCommandInfo,
+  HostCommandInput,
+  HostCommandOutput,
+  HostCommandResult,
+  HostCommands,
+} from '../api/hostcmd.ts';
+// --- host commands (end) ---
 export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
@@ -71,6 +84,12 @@ export function createKernel(opts: NodeKernelOptions = {}): Kernel {
 export interface NodeBootOptions extends NodeKernelOptions {
   /** Where persisted files are kept when enablePersistence() is used. */
   persistStore?: PersistStore;
+  // --- host commands (begin) ---
+  /** Commands of the box that functions of this process carry out (BootOptions.commands in h5box); on PATH when this returns. */
+  commands?: HostCommands;
+  /** Host command calls in progress at once, at most; one more fails (EAGAIN). Default 32. */
+  maxCommandCalls?: number;
+  // --- host commands (end) ---
 }
 
 /**
@@ -95,7 +114,13 @@ export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Ker
     }
     return box;
   };
-  return { box: new H5Box(link, undefined, cloneOf, !!opts.audit), kernel };
+  const box = new H5Box(link, undefined, cloneOf, !!opts.audit);
+  // --- host commands (begin) ---
+  if (opts.maxCommandCalls !== undefined) service.hostCommandMaxCalls(opts.maxCommandCalls);
+  // The kernel's part runs before this returns (a local link calls at once): the stubs are on PATH.
+  box.hostCommands.boot(opts.commands).catch((err) => kernel.platform.log('error', `host commands: ${(err as Error).message}`));
+  // --- host commands (end) ---
+  return { box, kernel };
 }
 
 export interface RunResult {

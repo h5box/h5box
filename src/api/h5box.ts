@@ -10,6 +10,9 @@ import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, S
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 import { BoxAudit } from './audit.ts';
+// --- host commands (begin) ---
+import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
+// --- host commands (end) ---
 import { exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { gitOverlay } from './git-overlay.ts';
@@ -441,8 +444,37 @@ export class H5Box {
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
+    // --- host commands (begin) ---
+    this.hostCommands = new HostCommandHost(link, this);
+    // --- host commands (end) ---
     link.onEvent((event) => this.onEvent(event));
   }
+
+  // --- host commands (begin) ---
+  // Commands of the box that functions of the embedder carry out (api/hostcmd.ts, docs/host-commands.md).
+  /** @internal */
+  readonly hostCommands: HostCommandHost;
+
+  /**
+   * Makes `name` a command of the box that `command` carries out here, on
+   * PATH as /usr/local/bin/<name> (ahead of the image's own commands of that
+   * name). Again for a registered name: a new handler and description. Fails
+   * (EEXIST) if a file that is not its stub is at that place.
+   */
+  async registerCommand(name: string, command: HostCommandHandler | HostCommand): Promise<void> {
+    await this.hostCommands.register(name, command);
+  }
+
+  /** Takes a host command away: calls in progress go on; a later one fails with exit code 127. Returns whether it was registered. */
+  unregisterCommand(name: string): Promise<boolean> {
+    return this.hostCommands.unregister(name);
+  }
+
+  /** The host commands registered. */
+  commands(): HostCommandInfo[] {
+    return this.hostCommands.list();
+  }
+  // --- host commands (end) ---
 
   private onEvent(event: ServiceEvent): void {
     switch (event.type) {
@@ -480,6 +512,12 @@ export class H5Box {
       case 'limit':
         for (const l of this.limitListeners) l(event.event);
         break;
+      // --- host commands (begin) ---
+      case 'hostcmd':
+      case 'hostcmd-end':
+        this.hostCommands.event(event);
+        break;
+      // --- host commands (end) ---
       case 'audit':
         this.audit.deliver(event.events);
         break;
@@ -968,6 +1006,7 @@ export class H5Box {
   /** Stops every process and releases the box; resolves once the box's workers are gone (a moment later in a browser). */
   shutdown(): Promise<void> {
     this.shares?.close(); // relay
+    this.hostCommands.close();
     return this.link.close();
   }
 }

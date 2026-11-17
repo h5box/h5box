@@ -289,6 +289,11 @@ export class MemFile extends Inode {
   declare readonly sb: MemFs;
   /** Never persisted (persist.ts): made by the kernel for this boot only, as the fetch network's CA bundle. */
   volatile = false;
+  /**
+   * Volatile only until its contents first change (a host command's stub, hostcmd.ts): what a program writes
+   * into it (cp over it, O_TRUNC) is an ordinary file, persisted and in snapshots. See touchModified().
+   */
+  volatileUntilChanged = false;
   private data: Uint8Array = EMPTY;
   private len = 0;
   private lazy: LazyContent | null = null;
@@ -380,6 +385,12 @@ export class MemFile extends Inode {
 
   get isLoaded(): boolean {
     return this.lazy === null;
+  }
+
+  /** Every change of the contents comes here (setContents, write, truncate): it ends volatileUntilChanged. */
+  touchModified(): void {
+    super.touchModified();
+    if (this.volatileUntilChanged) this.volatile = this.volatileUntilChanged = false;
   }
 
   /** Replaces the contents, taking ownership of `bytes`. */

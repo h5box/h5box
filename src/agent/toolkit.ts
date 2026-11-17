@@ -44,14 +44,33 @@ export interface ToolkitOptions extends ShellOptions {
 /** Where a box's image keeps notes on its environment for a model. */
 export const AGENT_NOTES = '/etc/h5box/agent.md';
 
-/** The box's notes for a model (`/etc/h5box/agent.md`), or '' if it has none; from a box or a toolkit (its own notes). */
+/**
+ * The box's notes for a model (`/etc/h5box/agent.md`) followed by its host
+ * commands that have a description (box.registerCommand); '' if there is
+ * neither. From a box, or a toolkit (its own notes).
+ */
 export async function readAgentNotes(from: H5Box | Toolkit, path = AGENT_NOTES): Promise<string> {
   if ('notes' in from) return from.notes();
+  let notes = '';
   try {
-    return (await from.readFile(path, 'utf-8')).trim();
+    notes = (await from.readFile(path, 'utf-8')).trim();
   } catch {
-    return '';
+    // No notes in the image.
   }
+  return [notes, hostCommandNotes(from)].filter(Boolean).join('\n\n');
+}
+
+/** What a model is told of the box's host commands: those registered with a description. */
+function hostCommandNotes(box: H5Box): string {
+  const described = box.commands().filter((c) => c.description);
+  if (described.length === 0) return '';
+  return [
+    '## Commands of the host application',
+    '',
+    'These run in the application around this sandbox, not in it; use them as any other command (arguments, pipes, redirections).',
+    '',
+    ...described.map((c) => `- \`${c.name}\`: ${c.description}`),
+  ].join('\n');
 }
 
 /** `systemPrompt` followed by the box's notes for a model, if it has any. */
@@ -474,6 +493,11 @@ export class AgentToolkit extends Toolkit {
     this.box = box;
     this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
     this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
+  }
+
+  /** The image's notes for a model and the box's host commands that have a description (readAgentNotes). */
+  notes(): Promise<string> {
+    return readAgentNotes(this.box, this.options.notesPath);
   }
 
   /** The shell session, started on first use (and again after it was closed). */

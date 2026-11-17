@@ -21,6 +21,7 @@
 | 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话、后台进程、文件工具与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
 | 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
 | 快照：内存里的检查点与就地回滚（按文件写时复制）；导出为一层镜像、从它启动；`box.clone()` 克隆出另一个 box；agent 的 checkpoint 与 rollback、远程通道的 `snapshot.*` | ✅ |
+| 宿主命令：嵌入方把自己的函数注册成 box 里的命令（`boot({ commands })`、`box.registerCommand`），脚本和 agent 的 shell 像调程序一样调；管道、重定向、退出码、Ctrl-C 与超时（页面一侧的 `AbortSignal`）都照常 | ✅ |
 | 审计记录：`boot({ audit })` 按进程与命令记下执行的程序、改动的文件（大目录汇总计数）、出网请求（HTTPS 也归到发起的程序）、监听与到顶，以及 agent 的工具调用；可读、订阅、导出 JSON Lines，远程通道要页面允许才能读；是可见性，不是安全边界（[audit.md](audit.md)） | ✅（只在页面内存里，刷新即无） |
 | 用户态：BusyBox 之外，GNU coreutils、grep、sed、findutils、gawk、diffutils、patch、tar、make，xz、zstd、jq、procps、file、tree、zip/unzip、less、rsync、ssh、ripgrep、fd 等，第一次用到才下载；`sudo`、`apt`、`docker` 一类给出说明；agent 常发的命令（参考端有工具的 477 条）435 条与 Ubuntu 完全一致 | ✅（91.2%，按权重 93.9%） |
 | JS API：`boot` / `run` / 终端 / 文件 / `fetch` / `onPortal` | ✅ |
@@ -40,6 +41,8 @@
 **本地目录**（[local-dir.md](local-dir.md)）：嵌入页面把用户选中的项目目录（File System Access 的目录句柄）挂进 box，box 里的程序直接读写用户磁盘上的文件，用户在编辑器里改了，box 里约 20 ms 看得到（有 `FileSystemObserver` 时）。语义照 vfat（文件 0644、目录 0755），但 git 仓库的执行位与符号链接取自 git 索引、只在 box 的视图里，所以 `git status` 干净，`commit -a`、`add -A` 不会把它们提交成改动；box 自己 `chmod +x`、`ln -s` 的只进 git、不落盘。写入在关闭、`fsync`、攒到 8 MiB 时写回；删除打开着的文件、探测大小写都不在用户目录里留东西。`local` 列出的子目录（建议 `node_modules`）放在内存里：`npm ci`（1381 个文件）2.5 秒，放在目录上 10.3 秒。
 
 **资源上限**（[limits.md](limits.md)）：进程的 rlimit 照 Linux 生效（CPU、`FSIZE`、`AS`/`DATA`、`NOFILE`、`NPROC`，同一份测试程序先在真实 Linux 上通过）；`boot({ limits })` 管整个 box 的内存、进程数、任务数和内存文件系统里的文件字节，`box.exec`/`box.run` 与 agent 工具的 `limits` 管一条命令起的整个进程树（内存、任务数、CPU 时间，CPU 到顶时整组 `SIGKILL`，结果里说明命中了哪项）；`box.usage()` 查用量，`box.onLimit()` 收到顶事件。不做 OOM killer。默认最多 96 个进程、256 个任务：Chromium 里 bash 的 fork 炸弹止于 96 个进程，主线程最长停顿 10 ms，`terminate` 0.54 秒清空。CPU 按 10 ms 采样各线程的通道状态，不进系统调用路径（往返与 `git status` 的前后耗时在噪声内）。
+
+**宿主命令**（[host-commands.md](host-commands.md)）：嵌入页面注册命令名和一个函数，box 里执行这个命令时函数拿到 `argv`、环境变量、`cwd`、按需读取的 `stdin`、带背压的 `stdout`/`stderr` 和一个 `AbortSignal`，返回退出码或要输出的文本。box 里它是 `/usr/local/bin` 下的一个真实的小程序（toolbox 的桩，经 `/dev/hostcmd` 与页面通信），所以 `which`、管道、`$(…)`、`timeout`、作业控制、资源上限与审计都自然成立；函数不读时桩也不读 stdin，提前敲给下一条命令的输入不会被吃掉。同名的用户文件不覆盖；带说明的命令会列进给模型的环境说明；同时进行的调用默认最多 32 个，超过即失败。frame 模式下函数跑在嵌入页面里，Node 宿主下跑在宿主进程里。这是从沙箱通到页面的口子：参数和输入都不可信，函数要自己鉴权与限流。数字（Chromium）：调一次约 10 ms（p95 不到 19 ms），与起一次 `/bin/true` 相当；8 MiB 经管道到 `wc` 约 0.13–0.18 秒。限制：远程一端不能注册（以后加，默认关）；不给窗口大小；目前只在 Node 与 Chromium 里验证过。
 
 **快照**（[snapshots.md](snapshots.md)）：`box.snapshot()` 把根文件系统此刻的样子记在内存里，不复制文件内容（文件下次被改之前才复制自己那一份），`box.restoreSnapshot(id)` 就地回到那一刻，默认先结束所有进程（可选保留）；挂载的存储、`/tmp`、`/run` 与易失文件不在内。`box.exportSnapshot()` 把快照写成盖在基础镜像上的一层（只有差异，带校验，按需读取），`boot({ snapshot })` 从它启动，`box.clone()` 用它起另一个 box。给模型的 checkpoint 与 restore_checkpoint 工具默认关，模型只能回到自己建的检查点。检查点独占的旧内容计入文件字节上限。数字（约 2.8 万个 inode、200 MiB 的 `node_modules`，Node / Chromium）：建检查点 32–43 / 23–29 ms，回滚一次整个重装 41 / 27–32 ms，压缩导出 3.3 / 5.6 秒（在辅助线程里，不卡系统调用），从导出启动到 shell 约 0.2 秒，克隆 0.6–0.75 秒。限制：写时复制按整个文件；层不能链式叠加；`local` 子目录只随导出、不进检查点；目前只在 Node 与 Chromium 里验证过。
 

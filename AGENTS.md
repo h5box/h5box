@@ -26,6 +26,8 @@
   `fs/localdir.ts`、`shared/dir-access.ts`，执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
+- 宿主命令（`docs/host-commands.md`）：`boot({ commands })`、`box.registerCommand` 把嵌入方的函数注册成 box 里的命令；
+  box 里是 `/usr/local/bin/<名字>` 的桩（toolbox 的 hostcmd），经 `/dev/hostcmd`（`kernel/hostcmd.ts`）到页面。
 - 快照（`docs/snapshots.md`，`kernel/snapshot.ts`）：`box.snapshot()` 建内存检查点、就地回滚；导出为一层镜像，
   `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
 - 审计（`docs/audit.md`，`kernel/audit.ts`）：`boot({ audit })` 按进程与命令记 exec、文件、出网、监听、上限、工具调用、回滚。
@@ -149,6 +151,7 @@ flowchart TB
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
 - `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、性能、各浏览器、给 agent 的说明。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
+- `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性、安全边界、数字与限制。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -182,11 +185,10 @@ flowchart TB
 - 墙上时钟一律经 `BoxRealtime`（`shared/channel.ts`：宿主时钟加偏移，不小于最后一次设的时间），宿主时钟用 `hostNow()`。
 - V8 对别的线程增长共享内存是懒通知：内核增长多线程进程的内存后，回应前等别的线程看见（`sigpoll.ts` 的 `growthSeen`），
   新线程实例化后 `memory.grow(0)`；改 `mm.ts` 与线程启动时保住这两点。新进程的内存由内核线程自己建。
-- 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出；
-  新建内存被拒时按较小的最大值重试（`mempool.ts`）。
+- 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - Portal 的 SW 认导航只看 URL 前缀和带前缀的 referrer，不看 `clientId`；Portal 文档里本服务器的地址都带前缀（`routing.ts`）。
-- 合并前 `typecheck`、`npm test`、`test:e2e` 带和不带 `demo/apps` 各一遍全绿（本机只有 Chromium）；改内核 Worker、进程
-  Worker、Portal、frame 后在工作站镜像 `h5box-playwright:1.63-all` 里重跑三种浏览器并更新矩阵。
+- 合并前 `typecheck`、`npm test`、`test:e2e` 带和不带 `demo/apps` 各一遍全绿（本机只有 Chromium）；改内核 Worker、进程 Worker、
+  Portal、frame 后在工作站（`h5box-playwright:1.63-all`）重跑：Node、Chromium、Firefox 全绿才合并，WebKit 只作记录。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE。不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不写进提交、代码和文档。
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
@@ -208,6 +210,7 @@ flowchart TB
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`），计量只读通道状态字、不进系统调用路径。
 - agent 层只依赖公共 API；MCP SDK 只用在 `src/agent/mcp.ts` 与 `examples/`（开发依赖，不进浏览器产物）。改远程协议
   两端一起改，版本号在 `remote/protocol.ts`；改 shell 会话的协议（标记、中断、换 shell）先在真实 bash 与 ash 上核对。
+- 宿主命令：桩只放 `/usr/local/bin`、不覆盖别的文件（`volatileUntilChanged`）；改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`，`note()` 拒内核类型。
 
 ## 项目记忆
@@ -222,9 +225,12 @@ flowchart TB
   22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时
   git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交两条都不做）。
 - 11-18 01:06 用户决定：远程默认不能读审计流（`audit` 不在 allow.tools 默认集合，读回 not_allowed），audit.note 不受影响。
+- 11-18 用户决定：02:32 要“注册命令”；03:28 fetch 的 `handler` 可按主机给；04:15 用了 frame 不查嵌入页面的隔离，frame 拿不到
+  共享内存立刻回固定的“不支持”；04:37 WebKit 能修就修，工程量大或影响别的浏览器性能的延后，不拦合并。宿主命令的取舍
+  （主会话定）：同名用户文件不覆盖、只列带说明的、字符串不补换行、调用上限 32 超过即失败。踩坑：浏览器的 TextDecoder 不收共享内存的视图。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
-  兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十四 快照。
+  兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十四 快照；十五 审计；十六 宿主命令。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 8 个核、容器串行跑；WSL 的文件缓存不还给 Windows，临时目录和大文件用完即删。一切在 `~/h5box-toolchain/` 和
   Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环 8080/8090/8091），回归脚本在

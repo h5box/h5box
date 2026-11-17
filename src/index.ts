@@ -14,6 +14,7 @@ import type { NetRecord } from './kernel/net/backend.ts';
 import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
 import type { AuditOptions } from './kernel/audit.ts';
+import type { HostCommands } from './api/hostcmd.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -35,6 +36,18 @@ export type { ExecOptions, ExecResult } from './api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
 export type { BoxAudit } from './api/audit.ts';
+// --- host commands (begin) ---
+export type {
+  HostCommand,
+  HostCommandContext,
+  HostCommandHandler,
+  HostCommandInfo,
+  HostCommandInput,
+  HostCommandOutput,
+  HostCommandResult,
+  HostCommands,
+} from './api/hostcmd.ts';
+// --- host commands (end) ---
 export { H5BoxError } from './api/link.ts';
 // --- portals: streams and WebSockets (begin) ---
 export { BoxWebSocket } from './api/h5box.ts';
@@ -228,6 +241,21 @@ export interface BootOptions {
    */
   webcodecs?: boolean;
   // --- webcodecs (end) ---
+  // --- host commands (begin) ---
+  /**
+   * Commands of the box that functions of this page carry out
+   * (docs/host-commands.md): each is on PATH as /usr/local/bin/<name>
+   * before the first process starts; the handler gets the call's argv,
+   * environment, working directory, stdin (read only when asked), stdout
+   * and stderr, and an AbortSignal. A name whose place a file of the box
+   * already takes (one persisted, say) is skipped, with a warning in the log.
+   * Everything in the box can run them: arguments, input and environment
+   * are untrusted. A box in a frame runs them on this page too.
+   */
+  commands?: HostCommands;
+  /** Host command calls in progress at once, at most; one more fails (EAGAIN). Default 32. */
+  maxCommandCalls?: number;
+  // --- host commands (end) ---
 }
 
 /** Boots a box in the current page, or in a frame (`frame`). Requires cross-origin isolation. */
@@ -283,6 +311,11 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
     for (const image of images) await box.mountImage(image);
     // Saved user files are restored on top of the system image.
     if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
+    // --- host commands (begin) ---
+    if (options.maxCommandCalls !== undefined) await link.call('hostCommandMaxCalls', options.maxCommandCalls);
+    // Over the files restored: before anything runs in the box.
+    await box.hostCommands.boot(options.commands);
+    // --- host commands (end) ---
   } catch (err) {
     box.shutdown();
     throw err;

@@ -213,6 +213,7 @@ WALI(SYS_listen) i64 sys_listen(int fd, int backlog);
 WALI(SYS_accept) i64 sys_accept(int fd, void *addr, usize *len);
 WALI(SYS_connect) i64 sys_connect(int fd, const void *addr, usize len);
 WALI(SYS_shutdown) i64 sys_shutdown(int fd, int how);
+WALI(SYS_prctl) i64 sys_prctl(int option, const char *arg2, u64 arg3, u64 arg4, u64 arg5);
 WALI(SYS_uname) i64 sys_uname(void *buf);
 WALI(SYS_getrandom) i64 sys_getrandom(void *buf, usize len, int flags);
 WALI(SYS_utimensat) i64 sys_utimensat(int dirfd, const char *path, const struct ktimespec *times, int flags);

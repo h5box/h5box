@@ -186,7 +186,7 @@ await sh.close();
 
 镜像可以带 `/etc/h5box/agent.md`，写给模型看的环境说明（有什么命令、网络情况等）：
 
-- `readAgentNotes(box)` 读出它，文件不存在时返回空串。
+- `readAgentNotes(box)` 读出它，文件不存在时返回空串；box 有带说明的宿主命令时，后面再附一节列出它们（见下）。
 - `withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
 - 两者都可以传一个 `Toolkit` 代替 box，这时读的是它的 `notes()`：本地的读 `options.notesPath`，远程的由页面读。
 
@@ -202,6 +202,22 @@ await sh.close();
 
 `boot({ audit: true })` 的 box 记下每条命令起的进程、改的文件、连的地方（[audit.md](audit.md)）。在这样的 box 上，适配器（Claude、OpenAI、通用工具、MCP）为模型的每个工具调用加两条事件：`tool`（编号、工具名、参数摘要）和 `tool-end`（耗时、成败、结果摘要、跑过的命令的 `cmd`）。凭 `cmd` 能找到这次调用起的进程和改的文件。摘要各截到 1 KiB。`kit.auditNote(event)` 写 agent 自己的事件（例如一轮对话），`source` 为 `'page'`；远程工具集写的为 `'remote'`。没开审计的 box 上这些都不做，没有开销。
 - **嵌入方看用量**：`box.usage()` 给出每个进程、每个命令组和整个 box 的用量；`box.onLimit(listener)` 在某个上限起作用时通知。
+
+### 嵌入方自己的命令（宿主命令）
+
+想让模型用上嵌入方的能力（问用户、在页面里打开预览、用页面持有的凭据调后端、调另一个模型），不必另加工具：把它注册成 box 里的命令（[host-commands.md](host-commands.md)），模型在 bash 工具里像调程序一样调用，管道、重定向、`$(…)`、超时都照常。
+
+```ts
+const box = await boot({ rootfs, commands: {
+  'ask-user': { description: 'Asks the user a question and prints the answer: ask-user QUESTION', run: async (ctx) => `${await ask(ctx.argv.slice(1).join(' '), ctx.signal)}\n` },
+} });
+const kit = new AgentToolkit(box);
+const system = await withAgentNotes(kit, 'You work in a Linux sandbox.'); // 列出带说明的命令
+```
+
+- 带 `description` 的命令写进给模型的环境说明（`readAgentNotes`、`withAgentNotes`、`kit.notes()`、远程与 MCP 的说明同样），不带的不宣传，适合拦下 `git`、`gh` 这类名字换成自己的实现。
+- bash 工具的超时、中止结束这条命令时，处理函数的 `ctx.signal` 触发；`ctx.cmd` 与审计事件的 `cmd`、这次工具调用的 `tool-end` 里的 `cmds` 相同，可以把一次调用和工具调用对上。
+- 参数、stdin、环境变量来自模型写的命令，是不可信输入：有副作用的处理函数要自己确认、鉴权、限流。
 
 ## 接到 Claude
 
@@ -368,4 +384,5 @@ for (;;) {
 - `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务、文件工具、两家适配层和通用工具。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
+- 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。
 - 跨连接的工具与 MCP 的测试（`tests/unit/agent-remote.test.ts`、`tests/integration/agent-remote.test.ts`、`tests/e2e/steps/81-agent-remote.mjs`）列在 [agent-remote.md](agent-remote.md) 的“测试”一节。

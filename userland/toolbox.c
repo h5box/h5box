@@ -2130,6 +2130,137 @@ static int cmd_sh(int argc, char **argv) {
   }
 }
 
+// --- host commands (begin) ---
+// hostcmd: what a command of the embedding application runs as
+// (docs/host-commands.md). Registering one puts "#!/bin/toolbox hostcmd" at
+// /usr/local/bin/<name>, so this runs as `toolbox hostcmd PATH ARG...`. It
+// hands the call to /dev/hostcmd (src/kernel/hostcmd.ts) and does what the
+// device says: read stdin, only when asked (input typed ahead for the next
+// command stays where it is), write stdout and stderr, exit. Records: u32
+// type, u32 length (little-endian), then the bytes.
+
+#define HC_HEADER 8
+#define HC_MAX_DATA 65536
+#define HC_CALL 1
+#define HC_STDIN 2
+#define HC_READ 1
+#define HC_OUT 2
+#define HC_ERR 3
+#define HC_EXIT 4
+#define PR_SET_NAME 15
+
+
+static u32 hc_get32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+static void hc_put32(u8 *p, u32 v) { p[0] = (u8)v, p[1] = (u8)(v >> 8), p[2] = (u8)(v >> 16), p[3] = (u8)(v >> 24); }
+
+/** All of `len` bytes, or the error. */
+static i64 hc_write(int fd, const u8 *buf, usize len) {
+  while (len) {
+    i64 n = sys_write(fd, buf, len);
+    if (n == -EINTR) continue;
+    if (n <= 0) return n < 0 ? n : -EIO;
+    buf += n;
+    len -= (usize)n;
+  }
+  return 0;
+}
+
+static u8 *hc_put_str(u8 *p, const char *str) {
+  usize n = strlen(str) + 1;
+  memcpy(p, str, n);
+  return p + n;
+}
+
+static i64 hc_call(int dev, int argc, char **argv) {
+  int envc = 0;
+  usize size = HC_HEADER + 12;
+  for (int i = 0; i < argc; i++) size += strlen(argv[i]) + 1;
+  for (char **e = environ; e && *e; e++, envc++) size += strlen(*e) + 1;
+  // Which of stdin, stdout and stderr are terminals (bits 1, 2, 4).
+  u32 tty = 0;
+  struct ktermios t;
+  for (int fd = 0; fd < 3; fd++)
+    if (sys_ioctl(fd, TCGETS, &t) == 0) tty |= 1u << fd;
+  u8 *rec = alloc(size), *p = rec + HC_HEADER + 12;
+  hc_put32(rec, HC_CALL);
+  hc_put32(rec + 4, (u32)(size - HC_HEADER));
+  hc_put32(rec + 8, (u32)argc);
+  hc_put32(rec + 12, (u32)envc);
+  hc_put32(rec + 16, tty);
+  for (int i = 0; i < argc; i++) p = hc_put_str(p, argv[i]);
+  for (int i = 0; i < envc; i++) p = hc_put_str(p, environ[i]);
+  return hc_write(dev, rec, size);
+}
+
+static int cmd_hostcmd(int argc, char **argv) {
+  if (argc < 2) {
+    eprint("usage: toolbox hostcmd COMMAND [ARG...]\n");
+    return 2;
+  }
+  // The command is what the script that ran this is called (argv[1]); ps shows that name.
+  const char *name = base_name(argv[1]);
+  prog = name;
+  sys_prctl(PR_SET_NAME, name, 0, 0, 0);
+  int dev = (int)sys_open("/dev/hostcmd", O_RDWR | O_CLOEXEC, 0);
+  if (dev < 0) {
+    eprint("%s: /dev/hostcmd: %s\n", name, errstr(dev));
+    return 127;
+  }
+  argv[1] = (char *)name;
+  i64 r = hc_call(dev, argc - 1, argv + 1);
+  if (r == -ENOENT) {
+    eprint("%s: not a command of this box's host application (any more)\n", name);
+    return 127;
+  }
+  if (r == -EAGAIN) {
+    eprint("%s: too many calls to the host application are in progress; try again later\n", name);
+    return 126;
+  }
+  if (r < 0) return fail("/dev/hostcmd", r), 126;
+  // One record each way; allocated here, so that other applets do not carry them.
+  u8 *hc_in = alloc(HC_HEADER + HC_MAX_DATA), *hc_out = alloc(HC_HEADER + HC_MAX_DATA);
+  u32 want = 0; // a READ waiting: read up to this much of stdin
+  for (;;) {
+    if (want) {
+      // What the device has comes first: the page may write while it waits for input (a prompt, progress).
+      struct kpollfd fds[2] = {{dev, POLLIN, 0}, {0, POLLIN, 0}};
+      r = sys_poll(fds, 2, -1);
+      if (r == -EINTR) continue;
+      if (r < 0 || !(fds[0].revents & POLLIN)) {
+        i64 n = sys_read(0, hc_out + HC_HEADER, want);
+        if (n == -EINTR) continue;
+        // An error reading stdin is its end, for the page.
+        if (n < 0) n = 0;
+        hc_put32(hc_out, HC_STDIN);
+        hc_put32(hc_out + 4, (u32)n);
+        r = hc_write(dev, hc_out, HC_HEADER + (usize)n);
+        if (r < 0) return fail("/dev/hostcmd", r), 126;
+        want = 0;
+        continue;
+      }
+    }
+    i64 n = sys_read(dev, hc_in, HC_HEADER + HC_MAX_DATA);
+    if (n == -EINTR) continue;
+    if (n < HC_HEADER) return fail("/dev/hostcmd", n < 0 ? n : -EIO), 126;
+    u32 type = hc_get32(hc_in), len = hc_get32(hc_in + 4);
+    const u8 *data = hc_in + HC_HEADER;
+    if (type == HC_OUT || type == HC_ERR) {
+      r = hc_write(type == HC_OUT ? 1 : 2, data, len);
+      if (r < 0) {
+        // As cat does when its output goes away (with SIGPIPE ignored; otherwise it killed us already).
+        if (type == HC_OUT) eprint("%s: write error: %s\n", name, errstr(r));
+        return 1;
+      }
+    } else if (type == HC_READ && len >= 4) {
+      want = hc_get32(data);
+      if (want == 0 || want > HC_MAX_DATA) want = HC_MAX_DATA;
+    } else if (type == HC_EXIT && len >= 4) {
+      return (int)(hc_get32(data) & 0xff);
+    }
+  }
+}
+// --- host commands (end) ---
+
 // --- dispatch ---------------------------------------------------------------------------
 
 struct applet {
@@ -2176,6 +2307,9 @@ static int run_applet(int argc, char **argv) {
   if (!strcmp(name, "clear")) return print("\033[H\033[2J\033[3J"), 0;
   if (!strcmp(name, "true")) return 0;
   if (!strcmp(name, "false")) return 1;
+  // --- host commands (begin) ---
+  if (!strcmp(name, "hostcmd")) return cmd_hostcmd(argc, argv);
+  // --- host commands (end) ---
   if (!strcmp(name, "toolbox")) {
     if (argc > 1) return run_applet(argc - 1, argv + 1);
     print("toolbox: multi-call binary. Applets:\n  sh echo cat ls mkdir rmdir rm cp mv ln touch chmod pwd head tail wc grep sort\n"

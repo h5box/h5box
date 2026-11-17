@@ -29,6 +29,9 @@ import {
 import { Pipe, PipeEnd } from './pipe.ts';
 import { Snapshots, type ExportInfo, type ExportOptions, type RestoreInfo, type RestoreOptions, type SnapshotInfo } from './snapshot.ts';
 import { mountBusy } from './sys/mount.ts';
+// --- host commands (begin) ---
+import { HostCommands, type HostCommandEvent, type HostCommandInfo } from './hostcmd.ts';
+// --- host commands (end) ---
 import type { Mount } from './fs/vfs.ts';
 import type { Process } from './task.ts';
 import type { Tty } from './tty.ts';
@@ -215,6 +218,9 @@ export type ServiceEvent =
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
   | { type: 'outside-change'; path: string }
   | FetchEvent
+  // --- host commands (begin) ---
+  | HostCommandEvent
+  // --- host commands (end) ---
   | { type: 'net'; record: NetRecord };
 
 export class KernelService {
@@ -249,7 +255,61 @@ export class KernelService {
     kernel.exitHooks.push((proc) => {
       if (this.procs.get(proc.pid) === proc && proc.group) this.exitLimits.set(proc.pid, kernel.limits.groupHits(proc.group));
     });
+    // --- host commands (begin) ---
+    this.hostCommands = new HostCommands(kernel, emit);
+    // --- host commands (end) ---
   }
+
+  // --- host commands (begin) ---
+  // Commands of the box that the embedder implements (hostcmd.ts, docs/host-commands.md).
+  private readonly hostCommands: HostCommands;
+
+  /**
+   * Puts `name` on PATH as a host command (again: a new description). Something
+   * else at its place is not replaced (EEXIST); `atBoot`: say so in the log
+   * and return false instead (a file the user keeps must not stop the box from booting).
+   */
+  hostCommandRegister(name: string, description?: string, atBoot = false): boolean {
+    try {
+      this.hostCommands.register(name, description);
+      return true;
+    } catch (err) {
+      if (!atBoot || !(err instanceof KError) || err.errno !== E.EXIST) throw err;
+      this.kernel.platform.log('warn', `host command ${name} is not registered: a file of the box is at /usr/local/bin/${name}`);
+      return false;
+    }
+  }
+
+  /** Takes `name` off PATH; calls in progress go on. */
+  hostCommandUnregister(name: string): boolean {
+    return this.hostCommands.unregister(name);
+  }
+
+  hostCommandList(): HostCommandInfo[] {
+    return this.hostCommands.list();
+  }
+
+  /** How many calls may be in progress at once (default 32); one more fails with EAGAIN. */
+  hostCommandMaxCalls(max: number): void {
+    if (!Number.isInteger(max) || max < 1) throw new KError(E.INVAL, `not a number of calls: ${max}`);
+    this.hostCommands.maxCalls = max;
+  }
+
+  /** Up to `max` bytes of call `id`'s stdin, read when asked; empty at its end. */
+  hostCommandRead(id: number, max: number): Promise<Uint8Array> {
+    return this.hostCommands.call(id).pageRead(max);
+  }
+
+  /** Output of call `id` to stdout (1) or stderr (2); resolves once the box has room for more. */
+  hostCommandWrite(id: number, fd: number, data: Uint8Array): Promise<void> {
+    return this.hostCommands.call(id).pageWrite(fd, data);
+  }
+
+  /** Call `id` is done: its process exits with `status` once its output is out. */
+  hostCommandExit(id: number, status: number): void {
+    this.hostCommands.call(id).pageExit(status);
+  }
+  // --- host commands (end) ---
 
   /** The embedding page's answer to a request of the fetch network, one part at a time. */
   fetchReply(id: number, part: FetchReply): Promise<void> {
