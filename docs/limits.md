@@ -47,10 +47,10 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 
 一个进程持有的内存是它的映像（初始内存）加上交出过的最高地址（`src/kernel/mm.ts`）。WebAssembly 的线性内存只能增长，unmap 的页仍在进程手里（会被优先再分出去），所以照实计入。
 
-**JS 可执行文件**（Node.js 运行时）没有内核持有的线性内存，计 0；它的 JS 堆和原生库（`node-native.wasmlib`）自己建的那块线性内存都不在计量之内。能做到的：
+**JS 可执行文件**（Node.js 运行时）没有内核持有的线性内存。它的原生库（`node-native.wasmlib`，TLS、crypto、Brotli、zstd、http2、sqlite）第一次用到时自己建一块线性内存，自己在里面映射：这块内存经 kcall `memory_held`（215）报给内核——实例化时报一次，之后每次增长之前报一次新的总量——内核把它算作这个进程的内存，与线性内存同样受 RLIMIT_AS/DATA、box 与命令的内存上限约束，超了就拒绝（原生库的映射得到 `ENOMEM`，`limitsHit` 里是 memory）。例如 Node 里第一次用 Brotli 后进程计约 2.5 MiB。JS 堆不在计量之内：
 
 - Node 宿主：每个进程 Worker 本来就有 V8 堆上限（`memoryLimitMb`，默认 2048 MiB，到顶时进程被 `SIGKILL` 并在终端写明 out of memory）。box 设了 `memoryBytes` 时，这个上限取两者中较小的（`src/node/index.ts` 的 `createKernel`），超了算作 box 内存上限起作用（`limitsHit`、事件）。命令组的内存上限还没换算到堆上限：Worker 在 fork 或 spawn 时就从池里取定了，shell 里 `exec node` 换不了 Worker；等 Worker 复用的改动合入后在 exec 选 Worker 的地方接上。
-- Chromium：进程的 Worker 里没有 `performance.memory`，也没有 `measureUserAgentSpecificMemory`（Chromium 153 实测；页面上的 `performance.memory` 有，但是粗粒度的），所以 Worker 报不了自己的堆。只能由页面用 `measureUserAgentSpecificMemory()` 统计（异步、要等垃圾回收，几秒一次，不适合执行上限），留作后续。
+- Chromium：进程的 Worker 里没有 `performance.memory`，也没有 `measureUserAgentSpecificMemory`（Chromium 153，跨源隔离的演示页里实测）；页面上的 `performance.memory` 有，但即使跨源隔离读数也是粗粒度的（读到整 10000000）。所以 Worker 报不了自己的堆，读一次的开销也就无从谈起。只能由页面用 `measureUserAgentSpecificMemory()` 统计（异步、要等垃圾回收，几秒一次，不适合执行上限），留作后续。
 - Firefox、WebKit：没有这类接口。失控的 Node 脚本仍能把标签页的内存撑到浏览器自己的上限（标签页崩溃）；超时和 CPU 上限对它照常有效。
 
 RLIMIT_AS、RLIMIT_DATA、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）和新映像（spawn、execve、fork）上；并发的 fork 先预留字节，不会一起越过上限。
@@ -98,6 +98,14 @@ RLIMIT_AS、RLIMIT_DATA、box 与命令的内存上限、`/proc/<pid>/status` �
 - fork 时进程要在自己的内存里存一份展开的调用栈（Asyncify）：内存上限已到时 fork 返回 `ENOMEM`（以前是进程崩溃）。
 
 ## box 的上限
+
+**跑不可信的负载时请同时设内存上限。** 默认只限进程和任务数，fork 炸弹的内存（每个 fork 出的 bash 约 20 MiB）在 Chromium 里由浏览器自己的共享内存块数兜底，在 Node 宿主里没有兜底（96 个进程约 2.7 GiB）。建议值：
+
+| 场景 | `memoryBytes` | `fsBytes` | 命令的 `limits` |
+|---|---|---|---|
+| 页面里的 agent 沙箱（一个标签页） | 1–2 GiB | 256–512 MiB | `cpuMs` 60000–300000，`memoryBytes` 512 MiB–1 GiB |
+| 服务器上的 Node 宿主，每个用户一个 box | 1 GiB（并发的 box 数 × 它不超过机器内存的一半） | 512 MiB | 同上 |
+| 构建、测试类的长任务 | 2 GiB 以上 | 1 GiB 以上 | `cpuMs` 按任务定，`tasks` 不必设 |
 
 ```ts
 const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsBytes: 256 << 20 } });
@@ -147,6 +155,8 @@ r.limitsHit; // [{ kind: 'memory', scope: 'command', limit: 536870912, count: 3 
 - `The box's file system limit of 256 MiB was reached: writes failed with ENOSPC (no space left on device).`
 
 OpenAI 的 shell 工具把同样的话作为 `[note: …]` 附在 stderr 后面；`limitNote(hit)` 可单独使用。
+
+**远程工具集**（agent 在服务器上、box 在页面里，[agent-remote.md](agent-remote.md)）：服务器一侧 `RemoteToolkit` 的 `limits` 选项和 `exec`、`shell.run`、`openShell`、`jobs.start` 的 `limits` 经协议的可选字段 `limits` 传到页面；页面取它与自己 `AgentToolkit` 的 `limits` 中逐项较小的，所以服务器只能收紧。`limitsHit` 随结果回到服务器，说明由服务器一侧的适配层写。
 
 ## 用量与事件
 

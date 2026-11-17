@@ -457,6 +457,9 @@ export class H5Box {
       case 'log':
         for (const l of this.logListeners) l(event.level, event.message);
         break;
+      case 'limit':
+        for (const l of this.limitListeners) l(event.event);
+        break;
       case 'outside-change': {
         // The index changed outside (a branch switched on the host): read it again, once things settle.
         const mount = event.path.endsWith('/.git/index') ? event.path.slice(0, -'/.git/index'.length) : null;
@@ -471,9 +474,6 @@ export class H5Box {
         );
         break;
       }
-      case 'limit':
-        for (const l of this.limitListeners) l(event.event);
-        break;
     }
   }
 

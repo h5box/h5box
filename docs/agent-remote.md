@@ -364,6 +364,7 @@ async def run_in_box(run_id: str, command: str) -> str:
   - `instance`：非空随机串，每次 `serveToolkit` 都是新的。
   - `tools`：允许的分组，取值见“操作”；不认识的值忽略。
 - **WireError**：`{ kind, code, message, errno? }`，取值见“错误”。
+- **LimitHit**：`{ kind, scope, limit, count }`：`kind` 是 `memory`、`processes`、`tasks`、`cpu`、`fs`，`scope` 是 `command`（这条命令自己的上限）或 `box`（box 的上限在它运行期间拒绝过），`limit` 是上限的值（字节、个数、毫秒），`count` 是次数。服务器一侧的适配层据此在给模型的结果里写一句说明（`limitNote`）。
 - **base64** 是 RFC 4648 第 4 节的标准字母表，带 `=` 填充。字节放进 JSON 时一律写成 `{"b64": "<base64>"}`（exec 的 `stdin` 和二进制结果）。
 - **调用 id**：整数，1 到 2³²−1，每条连接上不与还没结束的调用重复（参考实现从 1 递增）。重复了以 4400 断开。
 - 不认识的 `t` 忽略，后续版本可以借此加消息类型。不认识的 `op` 回 `unknown_op` 错误。
@@ -379,11 +380,11 @@ async def run_in_box(run_id: str, command: str) -> str:
 
 | 操作 | `value` 的字段 |
 |---|---|
-| `exec` | `stdout`、`stderr`（字符串；`binary` 时为 `{b64}`），`exitCode`（整数或 null：被信号结束），`signal`（如 `"SIGTERM"` 或 null），`timedOut`、`aborted`、`truncated`（布尔），`pid`、`durationMs`（整数） |
-| `shell.run` | `output`（stdout 与 stderr 按到达次序合在一起）、`stdout`、`stderr`，`exitCode`（整数或 null：shell 丢了），`timedOut`、`aborted`、`truncated`，`restarted`（字符串或 null：shell 被换掉的原因与保留了什么），`durationMs` |
+| `exec` | `stdout`、`stderr`（字符串；`binary` 时为 `{b64}`），`exitCode`（整数或 null：被信号结束），`signal`（如 `"SIGTERM"` 或 null），`timedOut`、`aborted`、`truncated`（布尔），`pid`、`durationMs`（整数），`limitsHit`（LimitHit 数组） |
+| `shell.run` | `output`（stdout 与 stderr 按到达次序合在一起）、`stdout`、`stderr`，`exitCode`（整数或 null：shell 丢了），`timedOut`、`aborted`、`truncated`，`restarted`（字符串或 null：shell 被换掉的原因与保留了什么），`durationMs`，`limitsHit` |
 | `shell.open` | `{ shell }`（会话编号，0 是默认会话） |
 | `shell.cwd` | 字符串 |
-| `jobs.start`、`jobs.list` | JobInfo（数组）：`id`、`pid`、`command`、`running`、`exitCode`（或 null）、`signal`（或 null）、`startedAt`（毫秒时间戳） |
+| `jobs.start`、`jobs.list` | JobInfo（数组）：`id`、`pid`、`command`、`running`、`exitCode`（或 null）、`signal`（或 null）、`startedAt`（毫秒时间戳）、`limitsHit`（结束时起了作用的上限） |
 | `jobs.read`、`jobs.wait`、`jobs.kill` | JobInfo 加 `stdout`、`stderr`（上次读之后的输出）、`omitted`（丢掉的字节数） |
 | `files.resolve` | 字符串（绝对路径） |
 | `files.info` | `path`、`type`（`file`、`directory`、`symlink`、`other`）、`size`、`mode`（权限位）、`mtimeMs` |
@@ -444,11 +445,11 @@ async def run_in_box(run_id: str, command: str) -> str:
 
 | `op` | 分组 | `args` |
 |---|---|---|
-| `exec` | exec | `command`（字符串用 `/bin/sh -c`；字符串数组按 PATH 找程序），`cwd`，`env`（对象或 `K=V` 数组），`stdin`（字符串或 `{b64}`），`timeoutMs`，`killGraceMs`，`maxOutputBytes`（每路，默认 1 MiB），`shell`，`binary`（为真时 stdout/stderr 是 `{b64}`） |
-| `shell.open` | shell | `cwd`，`env` |
-| `shell.run` | shell | `shell`（0 或省略为默认会话），`command`，`timeoutMs`（默认 120000），`maxOutputBytes` |
+| `exec` | exec | `command`（字符串用 `/bin/sh -c`；字符串数组按 PATH 找程序），`cwd`，`env`（对象或 `K=V` 数组），`stdin`（字符串或 `{b64}`），`timeoutMs`，`killGraceMs`，`maxOutputBytes`（每路，默认 1 MiB），`shell`，`binary`（为真时 stdout/stderr 是 `{b64}`），`limits` |
+| `shell.open` | shell | `cwd`，`env`，`limits`（这个会话每条命令的默认上限） |
+| `shell.run` | shell | `shell`（0 或省略为默认会话），`command`，`timeoutMs`（默认 120000），`maxOutputBytes`，`limits` |
 | `shell.restart`、`shell.cwd`、`shell.close` | shell | `shell` |
-| `jobs.start` | jobs | `command`，`cwd`，`env` |
+| `jobs.start` | jobs | `command`，`cwd`，`env`，`limits` |
 | `jobs.read`、`jobs.forget` | jobs | `id` |
 | `jobs.wait` | jobs | `id`，`timeoutMs`（默认 30000） |
 | `jobs.kill` | jobs | `id`，`graceMs` |
@@ -467,6 +468,8 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `files.upload` | write | `path`，`mode`：服务器在 call 之后发 DATA，最后一帧带 END；页面写完、改名之后回 `result` |
 | `notes` | — | （无）：环境说明，不受路径限制 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |
+
+`limits`（可无）是一条命令的上限 `{ memoryBytes, tasks, cpuMs }`，各项可无，有就是正数（[limits.md](limits.md) 的“命令的上限”）。页面取它与自己的 `AgentToolkit` 的 `limits` 中逐项较小的那个，所以服务器只能收紧、不能放宽页面定的上限；不合规的值回 `invalid`。没有 `limits` 时用页面自己的。它是可选字段，协议版本仍是 1：旧页面忽略它，结果里也就没有 `limitsHit`（适配层按没有处理）。
 
 相对路径按默认会话的当前目录解析。
 

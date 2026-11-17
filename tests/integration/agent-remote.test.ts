@@ -13,7 +13,7 @@ import { SignJWT } from 'jose';
 import { WebSocket as WsClient } from 'ws';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
-import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
+import { bootH5Box, mountImage, type CommandLimits, type H5Box } from '../../src/node/index.ts';
 import { AgentToolkit, type Toolkit } from '../../src/agent/toolkit.ts';
 import { runClaudeTools } from '../../src/agent/claude.ts';
 import { runOpenAIToolCalls } from '../../src/agent/openai.ts';
@@ -51,8 +51,13 @@ async function leftovers(box: H5Box): Promise<string[]> {
 }
 
 /** A hub, and `box` served to it over memory transports as `name`. */
-async function inMemory(box: H5Box, serve: ServeOptions = {}, hub = new ToolkitHub({ authenticate: (c) => (c === 'token' ? 'run' : false), toolkit: OPTIONS })) {
-  const local = new AgentToolkit(box, OPTIONS);
+async function inMemory(
+  box: H5Box,
+  serve: ServeOptions = {},
+  hub = new ToolkitHub({ authenticate: (c) => (c === 'token' ? 'run' : false), toolkit: OPTIONS }),
+  limits?: CommandLimits,
+) {
+  const local = new AgentToolkit(box, { ...OPTIONS, limits });
   const page = serveToolkit(
     local,
     () => {
@@ -173,6 +178,35 @@ describe('remote tools over a connection in memory', SKIP, () => {
     const long = await kit.jobs.start('sleep 30');
     const killed = await kit.jobs.kill(long.id, 200);
     assert.equal(killed.running, false);
+  });
+
+  it('holds commands to the limits the server asks for (or the page\'s own, if tighter), and says which took effect', async () => {
+    // The page's own: memory. The server's: CPU time, for one command, a shell of its own, a job.
+    const own = await inMemory(box, { name: 'limited' }, undefined, { memoryBytes: 64 << 20 });
+    try {
+      const shell = await own.kit.shell();
+      const cpu = await shell.run('/opt/tests/limits spin', { limits: { cpuMs: 500 } });
+      assert.deepEqual(cpu.limitsHit, [{ kind: 'cpu', scope: 'command', limit: 500, count: 1 }]);
+      const text = own.kit.describe(cpu);
+      assert.equal(text.isError, true);
+      assert.match(text.content, /The command was killed: it used more CPU time than its limit of 0\.5 s\./);
+      // Asking for more memory than the page allows gets the page's.
+      const mem = await shell.run('/opt/tests/limits maps', { limits: { memoryBytes: 1 << 30 } });
+      assert.equal(mem.limitsHit[0]?.limit, 64 << 20);
+      assert.match(own.kit.describe(mem).content, /memory limit of 64 MiB: memory allocations failed with ENOMEM/);
+      const exec = await own.kit.exec(['/opt/tests/limits', 'forks'], { limits: { tasks: 4 } });
+      assert.equal(exec.stdout, 'forked 3, then EAGAIN\n');
+      assert.deepEqual(exec.limitsHit, [{ kind: 'tasks', scope: 'command', limit: 4, count: 1 }]);
+      const job = await own.kit.jobs.start('/opt/tests/limits spin', { limits: { cpuMs: 300 } });
+      const done = await own.kit.jobs.wait(job.id, 10000);
+      assert.equal(done.signal, 'SIGKILL');
+      assert.deepEqual(done.limitsHit, [{ kind: 'cpu', scope: 'command', limit: 300, count: 1 }]);
+      await assert.rejects(shell.run('true', { limits: { cpuMs: -1 } }), /limits\.cpuMs must be a positive number/);
+    } finally {
+      await own.kit.close();
+      await own.page.close();
+      await own.local.close();
+    }
   });
 
   it('moves large files both ways in chunks, whole or not at all', async () => {

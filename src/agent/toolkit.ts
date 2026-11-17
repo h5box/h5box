@@ -5,7 +5,7 @@
 // across a connection.
 
 import type { ExecOptions, ExecResult } from '../api/exec.ts';
-import type { H5Box } from '../api/h5box.ts';
+import type { CommandLimits, H5Box } from '../api/h5box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import { Files, type SearchOptions } from './files.ts';
@@ -120,7 +120,7 @@ export type ShellOps = Pick<ShellSession, 'run' | 'restart' | 'cwd' | 'close'>;
 
 /** Background jobs (Jobs, whose reads are immediate, or its remote counterpart, whose are not). */
 export interface JobOps {
-  start(command: string, options?: { cwd?: string; env?: Record<string, string> }): Promise<JobInfo>;
+  start(command: string, options?: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits }): Promise<JobInfo>;
   read(id: number): JobOutput | Promise<JobOutput>;
   wait(id: number, timeoutMs?: number): Promise<JobOutput>;
   kill(id: number, graceMs?: number): Promise<JobOutput>;

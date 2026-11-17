@@ -749,9 +749,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   private removeTask(task: Task): void {
     task.exited = true;
+    this.acct.retire(task);
     // The record locks the thread owns (the Node.js runtime's native library: fs/locks.ts).
     recordLocks.release(task);
-    this.acct.retire(task);
     this.tasks.delete(task.tid);
     task.proc.threads.delete(task.tid);
     const i = this.taskList.indexOf(task);
@@ -848,6 +848,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       proc.peakBytes = Math.max(proc.peakBytes, proc.mm.usedBytes);
       proc.mm.release();
     }
+    // What the old image held besides its memory went with it.
+    proc.extraBytes = 0;
     proc.memory = memory && memory.memory;
     proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
     if (proc.mm) proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);

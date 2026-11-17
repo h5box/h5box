@@ -6,6 +6,7 @@
 // drops; the server learns from `instance` whether it is still the same box.
 
 import picomatch from 'picomatch/posix.js';
+import type { CommandLimits } from '../../api/h5box.ts';
 import { isH5BoxError } from '../../api/link.ts';
 import { resolvePath, type GrepOptions } from '../files.ts';
 import { ShellSession } from '../shell.ts';
@@ -431,6 +432,25 @@ async function shellOf(c: Ctx, id: unknown): Promise<ShellSession> {
   return sh;
 }
 
+/**
+ * The limits a call asks for (`limits`, as box.exec takes them), no looser
+ * than the page's own for its toolkit: each the smaller of the two.
+ */
+function limitsArg(c: Ctx, a: Args): CommandLimits | undefined {
+  const own = c.kit.options.limits;
+  const asked = a.limits;
+  if (asked === undefined || asked === null) return own;
+  if (typeof asked !== 'object' || Array.isArray(asked)) throw new RemoteError('invalid', 'limits must be an object');
+  const out: CommandLimits = { ...own };
+  for (const key of ['memoryBytes', 'tasks', 'cpuMs'] as const) {
+    const v = (asked as Record<string, unknown>)[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'number' || !(v > 0) || !Number.isFinite(v)) throw new RemoteError('invalid', `limits.${key} must be a positive number`);
+    out[key] = Math.min(out[key] ?? Infinity, v);
+  }
+  return out;
+}
+
 /** Resolves when `signal` aborts. */
 const aborted = (signal: AbortSignal) => new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })));
 
@@ -449,6 +469,7 @@ const OPS: Record<string, Op> = {
         killGraceMs: opt<number>(a, 'killGraceMs'),
         maxOutputBytes: opt<number>(a, 'maxOutputBytes'),
         shell: opt<string>(a, 'shell'),
+        limits: limitsArg(c, a),
         signal: c.signal,
         onStdout: c.stream ? (d: Uint8Array) => c.emit('stdout', d) : undefined,
         onStderr: c.stream ? (d: Uint8Array) => c.emit('stderr', d) : undefined,
@@ -461,7 +482,12 @@ const OPS: Record<string, Op> = {
   'shell.open': {
     group: 'shell',
     async run(c, a) {
-      const sh = await ShellSession.start(c.kit.box, { ...c.kit.options, cwd: opt(a, 'cwd') ?? c.kit.options.cwd, env: { ...c.kit.options.env, ...opt<Record<string, string>>(a, 'env') } });
+      const sh = await ShellSession.start(c.kit.box, {
+        ...c.kit.options,
+        cwd: opt(a, 'cwd') ?? c.kit.options.cwd,
+        env: { ...c.kit.options.env, ...opt<Record<string, string>>(a, 'env') },
+        limits: limitsArg(c, a),
+      });
       const id = c.served.nextShell++;
       c.served.shells.set(id, sh);
       return { shell: id };
@@ -475,6 +501,7 @@ const OPS: Record<string, Op> = {
       return sh.run(str(a, 'command'), {
         timeoutMs: opt(a, 'timeoutMs'),
         maxOutputBytes: opt(a, 'maxOutputBytes'),
+        limits: limitsArg(c, a),
         signal: c.signal,
         onOutput: c.stream ? (d, s) => c.emit(s, d) : undefined,
       });
@@ -490,7 +517,7 @@ const OPS: Record<string, Op> = {
       c.served.shells.delete(a.shell as number);
     },
   },
-  'jobs.start': { group: 'jobs', run: (c, a) => c.kit.jobs.start(str(a, 'command'), { cwd: opt(a, 'cwd'), env: opt(a, 'env') }) },
+  'jobs.start': { group: 'jobs', run: (c, a) => c.kit.jobs.start(str(a, 'command'), { cwd: opt(a, 'cwd'), env: opt(a, 'env'), limits: limitsArg(c, a) }) },
   'jobs.read': { group: 'jobs', run: async (c, a) => c.kit.jobs.read(a.id as number) },
   'jobs.wait': {
     group: 'jobs',

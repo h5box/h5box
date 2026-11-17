@@ -184,6 +184,12 @@ export const K = {
   thread_create: 240,
   thread_kill: 241,
   // --- node workers (end) ---
+  // --- limits (begin) ---
+  // Memory a process holds besides the linear memory the kernel gave it (the
+  // Node.js runtime's native library makes its own): the total it is about to
+  // hold, which the kernel counts and may refuse with ENOMEM (kernel/limits.ts).
+  memory_held: 215,
+  // --- limits (end) ---
 } as const;
 
 export type KCall = (typeof K)[keyof typeof K];

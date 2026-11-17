@@ -170,6 +170,11 @@ export function installProcessSyscalls(k: Kernel): void {
     return k.limits.prlimit(task, pid, resource, next) as unknown as KValue;
   };
 
+  h[K.memory_held] = (task, bytes: number) => {
+    k.limits.holdExtra(task.proc, bytes);
+    return 0;
+  };
+
   /** RUSAGE_SELF, RUSAGE_THREAD, RUSAGE_CHILDREN: { utime, stime } in ms, maxrss in bytes (acct.ts). */
   h[K.getrusage] = (task, who: number) => {
     if (who !== A.RUSAGE_SELF && who !== A.RUSAGE_THREAD && who !== A.RUSAGE_CHILDREN) throw new KError(E.INVAL);

@@ -10,7 +10,7 @@ import { after, before, describe, it } from 'node:test';
 import { bootH5Box, mountImage, run, type BoxLimits, type H5Box, type Kernel, type LimitEvent } from '../../src/node/index.ts';
 import { RLIMIT_AS, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { AgentToolkit } from '../../src/agent/toolkit.ts';
-import { boot, hasApp, hasNode, rootfsImage } from './helpers.ts';
+import { boot, hasApp, hasNode, nodeHasNative, rootfsImage } from './helpers.ts';
 
 const MiB = 1024 * 1024;
 const BUSYBOX = hasApp('busybox');
@@ -209,6 +209,29 @@ describe("the box's limits", () => {
       assert.ok(r.limitsHit.some((h) => h.kind === 'memory' && h.scope === 'box'), JSON.stringify(r.limitsHit));
       // The box carries on.
       assert.equal((await box.exec(['echo', 'ok'])).stdout, 'ok\n');
+    } finally {
+      await box.shutdown();
+    }
+  });
+
+  it("memory: the Node.js runtime's native library counts, and is refused past a limit", { skip: !(BUSYBOX && hasNode() && nodeHasNative()) && 'needs BusyBox and the Node.js runtime with its native library' }, async () => {
+    const { box, kernel } = bootH5Box({ jsExecutables: true });
+    await mountImage(kernel, await rootfsImage(true));
+    try {
+      // Brotli is in the native library, which makes a memory of its own on first use.
+      const script = "console.log(require('zlib').brotliCompressSync(Buffer.from('hello')).length); setTimeout(() => {}, 1500)";
+      const p = box.run('/usr/bin/node', ['-e', script]);
+      const pid = await p.started;
+      let held = 0;
+      for (let i = 0; i < 100 && held === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        held = (await box.usage()).processes.find((q) => q.pid === pid)?.memoryBytes ?? 0;
+      }
+      await p.exited;
+      assert.ok(held > 1 * MiB, `${held} bytes`);
+      const r = await box.exec(['node', '-e', script], { limits: { memoryBytes: 2 * MiB } });
+      assert.notEqual(r.exitCode, 0);
+      assert.deepEqual(r.limitsHit.map((h) => [h.kind, h.scope]), [['memory', 'command']]);
     } finally {
       await box.shutdown();
     }

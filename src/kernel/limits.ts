@@ -277,6 +277,8 @@ export class Limits implements FsQuota {
   /** A member has exited: its CPU time stays the group's; an empty group goes. */
   leave(proc: Process): void {
     this.endCommand(proc);
+    proc.peakBytes = Math.max(proc.peakBytes, this.memoryOf(proc));
+    proc.extraBytes = 0;
     const g = proc.group;
     if (!g) return;
     g.exitedCpuMs += this.k.acct.cpuMs(proc);
@@ -364,7 +366,14 @@ export class Limits implements FsQuota {
   // --- memory -------------------------------------------------------------------------
 
   memoryOf(proc: Process): number {
-    return proc.mm ? proc.mm.usedBytes : 0;
+    return (proc.mm ? proc.mm.usedBytes : 0) + proc.extraBytes;
+  }
+
+  /** K.memory_held: `proc` is about to hold `bytes` besides its linear memory (ENOMEM past a limit). */
+  holdExtra(proc: Process, bytes: number): void {
+    if (!(bytes >= 0)) throw new KError(E.INVAL);
+    if (bytes > proc.extraBytes) this.grow(proc, (proc.mm ? proc.mm.usedBytes : 0) + bytes);
+    proc.extraBytes = bytes;
   }
 
   private sum(procs: Iterable<Process>): number {

@@ -21,6 +21,7 @@
 // which the binding registers with setCallbacks().
 
 import type { SyscallClient } from '../../shared/channel.ts';
+import { K } from '../../shared/kcalls.ts';
 import { Mem } from '../../runtime/mem.ts';
 import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
 import type { Runtime } from '../runtime.ts';
@@ -169,6 +170,8 @@ function wali(rt: Runtime, mem: () => WebAssembly.Memory): Record<string, (...a:
     const at = top;
     const need = at + len - m.buffer.byteLength;
     if (need > 0) {
+      // The kernel counts this memory as the process's, and may refuse it (a memory limit).
+      if (held(rt, m.buffer.byteLength + Math.ceil(need / 65536) * 65536) < 0) return ENOMEM;
       try {
         m.grow(Math.ceil(need / 65536));
       } catch {
@@ -257,6 +260,14 @@ export function haveNative(): boolean {
   return typeof NODE_NATIVE_WASM === 'string';
 }
 
+/** Tells the kernel the library's memory is about to be `bytes` (kernel/limits.ts); negative: refused. */
+function held(rt: Runtime, bytes: number): number {
+  // (A runtime without a kernel, as the unit tests make one, has nothing to tell.)
+  if (typeof rt.sys?.call !== 'function') return 0;
+  const r = rt.sys.call(K.memory_held, bytes);
+  return typeof r === 'number' ? r : 0;
+}
+
 /** The library, instantiated on first use; throws where the runtime was built without it. */
 export function native(rt: Runtime): Lib {
   if (lib) return lib;
@@ -289,6 +300,7 @@ export function native(rt: Runtime): Lib {
   }
   const instance = new WebAssembly.Instance(module, imports as WebAssembly.Imports);
   memory = instance.exports.memory as WebAssembly.Memory;
+  if (held(rt, memory.buffer.byteLength) < 0) throw new RangeError('native library: out of memory (a memory limit)');
   try {
     (instance.exports._start as () => void)();
   } catch (e) {

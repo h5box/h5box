@@ -16,7 +16,7 @@ import type { ExecOptions, ExecResult } from '../../api/exec.ts';
 import type { Entry, GrepOptions, GrepResult, ReadResult, SearchOptions } from '../files.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';
 import type { ShellResult, ShellRunOptions } from '../shell.ts';
-import type { FileStat } from '../../api/h5box.ts';
+import type { CommandLimits, FileStat } from '../../api/h5box.ts';
 import { Toolkit, type FileOps, type JobOps, type ShellOps, type ToolkitOptions } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
 import {
@@ -536,8 +536,9 @@ export class RemoteToolkit extends Toolkit {
   }
 
   /** Another shell session in the box, of its own (closed with close(), or with the toolkit). */
-  async openShell(options: { cwd?: string; env?: Record<string, string> } = {}): Promise<RemoteShell> {
-    const { shell } = await this.call<{ shell: number }>('shell.open', options);
+  async openShell(options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits } = {}): Promise<RemoteShell> {
+    const limits = options.limits ?? this.options.limits;
+    const { shell } = await this.call<{ shell: number }>('shell.open', { ...options, ...(limits ? { limits } : {}) });
     return new RemoteShell(this, shell);
   }
 
@@ -640,7 +641,9 @@ export class RemoteShell implements ShellOps {
     const timeoutMs = options.timeoutMs ?? o.timeoutMs ?? 120000;
     const maxOutputBytes = options.maxOutputBytes ?? o.maxOutputBytes ?? Math.ceil((o.maxOutputChars ?? 30000) / 2);
     const onOutput = options.onOutput;
-    return this.kit.call<ShellResult>('shell.run', { shell: this.id, command, timeoutMs, maxOutputBytes }, {
+    // The page holds each command to these, or to its own if they are tighter (serve.ts).
+    const limits = options.limits ?? o.limits;
+    return this.kit.call<ShellResult>('shell.run', { shell: this.id, command, timeoutMs, maxOutputBytes, ...(limits ? { limits } : {}) }, {
       signal: options.signal,
       waitOnAbort: true,
       // Interrupting takes up to a few grace periods, and a new shell.
@@ -713,8 +716,9 @@ export class RemoteJobs implements JobOps {
     this.kit = kit;
   }
 
-  start(command: string, options: { cwd?: string; env?: Record<string, string> } = {}): Promise<JobInfo> {
-    return this.kit.call('jobs.start', { command, ...options });
+  start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits } = {}): Promise<JobInfo> {
+    const limits = options.limits ?? this.kit.options.limits;
+    return this.kit.call('jobs.start', { command, ...options, ...(limits ? { limits } : {}) });
   }
   read(id: number): Promise<JobOutput> {
     return this.kit.call('jobs.read', { id });

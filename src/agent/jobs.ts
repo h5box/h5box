@@ -59,7 +59,7 @@ export class Jobs {
   }
 
   /** Starts `command` in the background; stdin is empty. */
-  async start(command: string, options: { cwd?: string; env?: Record<string, string> } = {}): Promise<JobInfo> {
+  async start(command: string, options: { cwd?: string; env?: Record<string, string>; limits?: CommandLimits } = {}): Promise<JobInfo> {
     const limit = this.opts.maxBufferBytes ?? 256 * 1024;
     const job: Job = { info: null as unknown as JobInfo, proc: null as unknown as Process, out: new OutputBuffer(limit), err: new OutputBuffer(limit) };
     job.proc = this.box.run(this.opts.shell ?? '/bin/sh', ['-c', command], {
@@ -67,7 +67,7 @@ export class Jobs {
       env: { ...this.opts.env, ...options.env },
       onStdout: (d) => job.out.push(d),
       onStderr: (d) => job.err.push(d),
-      limits: this.opts.limits,
+      limits: options.limits ?? this.opts.limits,
     });
     const pid = await job.proc.started;
     job.info = { id: this.nextId++, pid, command, running: true, exitCode: null, signal: null, startedAt: Date.now(), limitsHit: [] };

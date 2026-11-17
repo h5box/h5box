@@ -9,8 +9,8 @@ import type { WorkerLike } from './platform.ts';
 import type { Tty } from './tty.ts';
 import { WaitQueue, type Sleeper, type Waiter } from './wait.ts';
 import type { ExecImage } from './loader.ts';
-import { recordLocks } from './fs/locks.ts';
 import type { ResourceGroup } from './limits.ts';
+import { recordLocks } from './fs/locks.ts';
 
 export interface Cred {
   uid: number;
@@ -212,6 +212,8 @@ export class Process {
   cstime = 0;
   /** The last process CPU time read (it never goes back). */
   cpuRead = 0;
+  /** Memory it holds besides the linear memory the kernel gave it (K.memory_held), bytes. */
+  extraBytes = 0;
   /** Most memory its earlier images held (execve), and the most any waited-for child held, bytes. */
   peakBytes = 0;
   childPeakBytes = 0;
