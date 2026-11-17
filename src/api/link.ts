@@ -161,7 +161,9 @@ const SHUTDOWN_GRACE_MS = 300;
 function ports(args: unknown[]): MessagePort[] {
   const out: MessagePort[] = [];
   for (const a of args) {
-    for (const v of a && typeof a === 'object' ? [a, ...Object.values(a)] : []) if (v instanceof MessagePort) out.push(v);
+    // Not the bytes of a file (a large one has more elements than an array can).
+    if (!a || typeof a !== 'object' || ArrayBuffer.isView(a) || a instanceof ArrayBuffer) continue;
+    for (const v of [a, ...Object.values(a)]) if (v instanceof MessagePort) out.push(v);
   }
   return out;
 }
