@@ -20,6 +20,7 @@ import {
   Persistence,
   type PersistStore,
 } from './persist.ts';
+import { Pipe, PipeEnd } from './pipe.ts';
 import { mountBusy } from './sys/mount.ts';
 import type { Mount } from './fs/vfs.ts';
 import type { Process } from './task.ts';
@@ -33,6 +34,8 @@ export interface SpawnRequest {
   /** Terminal id from createTty(); without one, stdio is reported as events. */
   tty?: number;
   stdin?: Uint8Array;
+  /** Without a terminal: keep stdin open after `stdin`, for stdinWrite() until stdinClose(). */
+  openStdin?: boolean;
 }
 
 export interface LazyFileSpec {
@@ -45,6 +48,9 @@ export interface LazyFileSpec {
 export interface ProcessInfo {
   pid: number;
   ppid: number;
+  /** Process group and session. */
+  pgid: number;
+  sid: number;
   comm: string;
   argv: string[];
   state: string;
@@ -164,6 +170,8 @@ export class KernelService {
   private readonly ttys = new Map<number, Tty>();
   private readonly handles = new Map<number, File>();
   private readonly procs = new Map<number, Process>();
+  /** The writing ends of the stdin of processes spawned with openStdin. */
+  private readonly stdins = new Map<number, PipeEnd>();
   private nextHandle = 1;
   private persistence: Persistence | null = null;
   /** Creates the store for a storage key (IndexedDB unless overridden). */
@@ -211,35 +219,72 @@ export class KernelService {
   async spawn(req: SpawnRequest): Promise<number> {
     const k = this.kernel;
     let pid = 0;
-    const proc = await k.spawn({
-      path: req.path,
-      argv: req.argv,
-      env: req.env,
-      cwd: req.cwd,
-      tty: req.tty !== undefined ? this.tty(req.tty) : undefined,
-      stdin: req.stdin,
-      stdout: (data) => this.emit({ type: 'stdio', pid, fd: 1, data }),
-      stderr: (data) => this.emit({ type: 'stdio', pid, fd: 2, data }),
-    });
+    let stdinPipe: Pipe | undefined;
+    let writer: PipeEnd | undefined;
+    if (req.openStdin && req.tty === undefined) {
+      stdinPipe = new Pipe(Math.max(65536, req.stdin?.byteLength ?? 0));
+      writer = new PipeEnd(stdinPipe, A.O_WRONLY, () => {});
+      writer.ref();
+    }
+    const proc = await k
+      .spawn({
+        path: req.path,
+        argv: req.argv,
+        env: req.env,
+        cwd: req.cwd,
+        tty: req.tty !== undefined ? this.tty(req.tty) : undefined,
+        stdin: req.stdin,
+        stdinPipe,
+        stdout: (data) => this.emit({ type: 'stdio', pid, fd: 1, data }),
+        stderr: (data) => this.emit({ type: 'stdio', pid, fd: 2, data }),
+      })
+      .catch((err) => {
+        writer?.unref();
+        throw err;
+      });
     pid = proc.pid;
     this.procs.set(pid, proc);
+    if (writer) this.stdins.set(pid, writer);
     void k.waitExit(proc).then((status) => {
       this.procs.delete(pid);
+      this.stdinClose(pid);
       this.emit({ type: 'exit', pid, status });
     });
     return pid;
   }
 
+  /** Writes to the stdin of a process spawned with openStdin; waits while the pipe is full. */
+  async stdinWrite(pid: number, data: Uint8Array): Promise<number> {
+    const writer = this.stdins.get(pid);
+    if (!writer) throw new KError(E.PIPE, `stdin of ${pid} is not open`);
+    return writer.write(null, data);
+  }
+
+  /** Closes the stdin of a process spawned with openStdin: it reads end-of-file. */
+  stdinClose(pid: number): void {
+    this.stdins.get(pid)?.unref();
+    this.stdins.delete(pid);
+  }
+
+  /** Sends a signal to a process, or with a negative pid to a process group, as kill(2). */
   kill(pid: number, signal: number): void {
-    const proc = this.kernel.procs.get(pid);
+    const k = this.kernel;
+    if (pid < 0) {
+      if (![...k.procs.values()].some((p) => p.pgid === -pid && p.state !== 'zombie')) throw new KError(E.SRCH);
+      k.signalProcessGroup(-pid, signal);
+      return;
+    }
+    const proc = k.procs.get(pid);
     if (!proc) throw new KError(E.SRCH);
-    this.kernel.sendSignal(proc, signal);
+    k.sendSignal(proc, signal);
   }
 
   ps(): ProcessInfo[] {
     return [...this.kernel.procs.values()].map((p) => ({
       pid: p.pid,
       ppid: p.parent ? p.parent.pid : 0,
+      pgid: p.pgid,
+      sid: p.sid,
       comm: p.comm,
       argv: p.argv,
       state: p.state === 'zombie' ? 'zombie' : p.stopped ? 'stopped' : 'running',

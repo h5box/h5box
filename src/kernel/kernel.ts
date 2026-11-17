@@ -138,6 +138,8 @@ export interface SpawnOptions {
   stderr?: (data: Uint8Array) => void;
   /** Without a tty: bytes available on stdin (default: empty). */
   stdin?: Uint8Array;
+  /** Without a tty: the pipe stdin reads from; its writer is the caller's (`stdin` is put into it first). */
+  stdinPipe?: Pipe;
   uid?: number;
   gid?: number;
 }
@@ -877,7 +879,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
         proc.fds.install(fd, f);
       }
     } else {
-      const stdin = new Pipe(Math.max(65536, opts.stdin?.byteLength ?? 0));
+      const stdin = opts.stdinPipe ?? new Pipe(Math.max(65536, opts.stdin?.byteLength ?? 0));
       if (opts.stdin) stdin.put(opts.stdin);
       proc.fds.install(0, new PipeEnd(stdin, A.O_RDONLY, () => {}));
       proc.fds.install(1, new HostSinkFile(A.O_WRONLY, opts.stdout ?? (() => {})));

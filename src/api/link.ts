@@ -16,6 +16,15 @@ export class H5BoxError extends Error {
   }
 }
 
+/**
+ * Whether `err` is an H5BoxError, also one made by another copy of this code
+ * (a module bundled on its own, such as h5box's agent module).
+ */
+export function isH5BoxError(err: unknown, code?: string): err is H5BoxError {
+  const ok = err instanceof H5BoxError || (err instanceof Error && err.name === 'H5BoxError' && typeof (err as H5BoxError).code === 'string');
+  return ok && (code === undefined || (err as H5BoxError).code === code);
+}
+
 export interface KernelLink {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
   onEvent(listener: (event: ServiceEvent) => void): void;

@@ -16,6 +16,7 @@ export { H5Box } from '../api/h5box.ts';
 export type { PortalShare, ShareOptions, ShareState } from '../api/h5box.ts';
 // --- relay (end) ---
 export { H5BoxError } from '../api/link.ts';
+export type { ExecOptions, ExecResult } from '../api/exec.ts';
 export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';

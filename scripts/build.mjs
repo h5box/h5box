@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js + kernel.worker.js + process.worker.js,
+//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js,
 //                        portal.sw.js, and frame.html + frame.js (a box on an origin of
 //                        its own: everything that origin serves is in this directory)
 //   demo/dist/           the demo app bundle (with its own copies of the above)
@@ -49,8 +49,9 @@ function targets(outdir, entry) {
 }
 
 const builds = [
-  ...targets('dist', { h5box: 'src/index.ts' }),
-  ...targets('demo/dist', { main: 'demo/main.ts' }),
+  // agent.js: the tools for AI agents (src/agent), a module of their own over the public API.
+  ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts' }),
+  ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts' }),
   // The portal service worker of the demo's own page. Its URL determines its
   // scope, so the demo serves it from the site root.
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },

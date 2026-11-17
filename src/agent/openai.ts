@@ -1,0 +1,126 @@
+// OpenAI's client tools, run in a box: the shell tool (environment "local":
+// the commands of a shell_call run here, in the shell session, one after
+// another) and apply_patch (V4A diffs, one file per call), as the Responses
+// API has them; and, for APIs without a built-in apply_patch (Chat
+// Completions), a function tool that takes a whole patch.
+
+import { GENERIC_TOOLS, runTool } from './generic.ts';
+import type { PatchOperation } from './patch.ts';
+import { clip } from './text.ts';
+import type { AgentToolkit } from './toolkit.ts';
+
+export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' } } as const;
+export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
+
+/** apply_patch as a function tool: the whole patch, "*** Begin Patch" to "*** End Patch", in `input`. */
+export const OPENAI_APPLY_PATCH_FUNCTION = {
+  name: 'apply_patch',
+  description:
+    'Edit files with a patch in the V4A format: "*** Begin Patch", then for each file "*** Add File: <path>" (every ' +
+    'line starting with "+"), "*** Delete File: <path>", or "*** Update File: <path>" followed by sections of ' +
+    'context lines (" "), removed lines ("-") and added lines ("+"), each section optionally after "@@ <a line ' +
+    'near it>"; then "*** End Patch".',
+  parameters: {
+    type: 'object',
+    properties: { input: { type: 'string', description: 'The whole patch.' } },
+    required: ['input'],
+    additionalProperties: false,
+  },
+} as const;
+
+export interface ShellCall {
+  type: 'shell_call';
+  call_id: string;
+  action: { commands: string[]; timeout_ms?: number | null; max_output_length?: number | null };
+}
+
+export interface ShellCallOutput {
+  type: 'shell_call_output';
+  call_id: string;
+  output: { stdout: string; stderr: string; outcome: { type: 'exit'; exit_code: number | null } | { type: 'timeout' } }[];
+  max_output_length?: number;
+}
+
+export interface ApplyPatchCall {
+  type: 'apply_patch_call';
+  call_id: string;
+  operation: PatchOperation & { diff?: string };
+}
+
+export interface ApplyPatchCallOutput {
+  type: 'apply_patch_call_output';
+  call_id: string;
+  status: 'completed' | 'failed';
+  output?: string;
+}
+
+/** Runs the commands of a shell_call in order; a command that times out ends the call. */
+export async function runShellCall(kit: AgentToolkit, call: ShellCall, options: { maxTimeoutMs?: number; signal?: AbortSignal } = {}): Promise<ShellCallOutput> {
+  const { commands = [], timeout_ms, max_output_length } = call.action ?? {};
+  const timeoutMs = Math.min(timeout_ms ?? kit.options.timeoutMs ?? 120000, options.maxTimeoutMs ?? Infinity);
+  const max = max_output_length ?? undefined;
+  const output: ShellCallOutput['output'] = [];
+  let shell;
+  try {
+    shell = await kit.shell();
+  } catch (err) {
+    output.push({ stdout: '', stderr: `Error: ${(err as Error).message}`, outcome: { type: 'exit', exit_code: null } });
+    return { type: 'shell_call_output', call_id: call.call_id, output };
+  }
+  for (const command of commands) {
+    const r = await shell.run(command, { timeoutMs, signal: options.signal });
+    const text = (s: string) => kit.modelText(s, max ?? kit.options.maxOutputChars ?? 30000);
+    const notes = [r.restarted ? `[note: ${r.restarted}]` : '', r.truncated ? '[note: the output was cut to its start and end; send it to a file and read that in parts to see all of it]' : ''];
+    const stderr = [text(r.stderr), ...notes].filter(Boolean).join('\n');
+    output.push({ stdout: text(r.stdout), stderr, outcome: r.timedOut ? { type: 'timeout' } : { type: 'exit', exit_code: r.exitCode } });
+    if (r.timedOut || r.aborted) break;
+  }
+  return { type: 'shell_call_output', call_id: call.call_id, output, ...(max !== undefined ? { max_output_length: max } : {}) };
+}
+
+/** Applies the operation of an apply_patch_call. */
+export async function runApplyPatchCall(kit: AgentToolkit, call: ApplyPatchCall): Promise<ApplyPatchCallOutput> {
+  const [r] = await kit.applyPatch([call.operation]);
+  return { type: 'apply_patch_call_output', call_id: call.call_id, status: r.isError ? 'failed' : 'completed', output: clip(r.content, 8000) };
+}
+
+/**
+ * Runs the tool calls in a Responses API `output`: shell_call,
+ * apply_patch_call, and function_call of the generic tools or of
+ * OPENAI_APPLY_PATCH_FUNCTION. Returns the items for the next request's
+ * `input` (one per call handled, in order) and the calls that were not ours.
+ */
+export async function runOpenAIToolCalls(
+  kit: AgentToolkit,
+  output: readonly { type: string }[],
+  options: { maxTimeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<{ items: Record<string, unknown>[]; unhandled: { type: string }[] }> {
+  const items: Record<string, unknown>[] = [];
+  const unhandled: { type: string }[] = [];
+  for (const item of output) {
+    if (item.type === 'shell_call') items.push({ ...(await runShellCall(kit, item as ShellCall, options)) });
+    else if (item.type === 'apply_patch_call') items.push({ ...(await runApplyPatchCall(kit, item as ApplyPatchCall)) });
+    else if (item.type === 'function_call') {
+      const call = item as unknown as { call_id: string; name: string; arguments: string };
+      if (call.name === OPENAI_APPLY_PATCH_FUNCTION.name) {
+        items.push({ type: 'function_call_output', call_id: call.call_id, output: (await applyPatchFunction(kit, call.arguments)).content });
+      } else if (GENERIC_TOOLS.some((t) => t.name === call.name)) {
+        items.push({ type: 'function_call_output', call_id: call.call_id, output: (await runTool(kit, call.name, call.arguments, options)).content });
+      } else unhandled.push(item);
+    } else if (item.type.endsWith('_call')) unhandled.push(item);
+  }
+  return { items, unhandled };
+}
+
+/** Runs OPENAI_APPLY_PATCH_FUNCTION with its arguments (an object or a JSON string). */
+export async function applyPatchFunction(kit: AgentToolkit, rawArgs: unknown): Promise<{ content: string; isError: boolean }> {
+  let input: unknown = rawArgs;
+  try {
+    if (typeof input === 'string') input = JSON.parse(input);
+  } catch {
+    return { content: 'Error: the arguments are not valid JSON', isError: true };
+  }
+  const patch = (input as { input?: unknown } | null)?.input;
+  if (typeof patch !== 'string') return { content: 'Error: input must be the patch text', isError: true };
+  return kit.applyPatchText(patch);
+}

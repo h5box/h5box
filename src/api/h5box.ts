@@ -7,6 +7,7 @@ import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo } from '../kernel/fs/imagefs.ts';
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
+import { exec, endProcesses, processTree, type ExecOptions, type ExecResult } from './exec.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
   fetchResponse,
@@ -83,6 +84,12 @@ export interface RunOptions {
   cwd?: string;
   /** Without a terminal: data to provide on stdin. */
   stdin?: string | Uint8Array;
+  /**
+   * Without a terminal: keep stdin open after `stdin`, for
+   * Process.writeStdin() until Process.closeStdin(). Otherwise the program
+   * reads end-of-file after `stdin` (at once without it).
+   */
+  openStdin?: boolean;
   /** Without a terminal: receives stdout / stderr. */
   onStdout?: (data: Uint8Array) => void;
   onStderr?: (data: Uint8Array) => void;
@@ -115,6 +122,17 @@ export class Process implements PromiseLike<number> {
 
   get pid(): number | undefined {
     return this.pidValue;
+  }
+
+  /** Writes to the program's stdin (RunOptions.openStdin); waits while the pipe is full. */
+  async writeStdin(data: string | Uint8Array): Promise<void> {
+    const pid = await this.started;
+    await this.link.call('stdinWrite', pid, typeof data === 'string' ? encoder.encode(data) : data);
+  }
+
+  /** Closes the program's stdin (RunOptions.openStdin): it reads end-of-file. */
+  async closeStdin(): Promise<void> {
+    await this.link.call('stdinClose', await this.started);
   }
 
   /** Sends a signal (default SIGTERM). */
@@ -437,6 +455,7 @@ export class H5Box {
       cwd: options.cwd,
       tty: options.terminal?.id,
       stdin: typeof options.stdin === 'string' ? encoder.encode(options.stdin) : options.stdin,
+      openStdin: options.openStdin,
     };
     const started = this.link.call<number>('spawn', req);
     const exited = started.then(
@@ -459,9 +478,36 @@ export class H5Box {
     return new Process(this.link, started, exited);
   }
 
+  /**
+   * Runs a command to completion and collects its output: a string runs with
+   * `/bin/sh -c`, an array is a program (looked up on PATH) and its arguments.
+   * A timeout or an abort ends the command with everything it started; output
+   * beyond the limit keeps its start and its end. A program that reads stdin
+   * gets end-of-file unless `stdin` is given.
+   */
+  exec(command: string | string[], options: ExecOptions & { encoding: 'buffer' }): Promise<ExecResult<Uint8Array>>;
+  exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
+  exec(command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
+    return exec(this, command, options);
+  }
+
   /** Lists the processes currently in the box. */
   processes(): Promise<ProcessInfo[]> {
     return this.link.call<ProcessInfo[]>('ps');
+  }
+
+  /** Sends a signal (default SIGTERM) to a process, or with a negative pid to a process group, as kill(2). */
+  kill(pid: number, signal: number = A.SIG.TERM): Promise<void> {
+    return this.link.call('kill', pid, signal);
+  }
+
+  /**
+   * Ends a process and everything it started (its descendants, and its process
+   * group if it leads one): SIGTERM, then SIGKILL to what is left after
+   * `graceMs` (default 2000). Resolves once they are gone.
+   */
+  async terminate(pid: number, options: { graceMs?: number } = {}): Promise<void> {
+    await endProcesses(this, processTree(await this.processes(), pid), options.graceMs);
   }
 
   // --- filesystem ------------------------------------------------------------------------

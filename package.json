@@ -9,7 +9,11 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./dist/h5box.js",
-    "./node": "./src/node/index.ts"
+    "./node": "./src/node/index.ts",
+    "./agent": {
+      "types": "./src/agent/index.ts",
+      "default": "./dist/agent.js"
+    }
   },
   "bin": {
     "h5box": "./bin/h5box.mjs"
@@ -38,11 +42,14 @@
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@types/node": "^26.6.6",
+    "@types/picomatch": "^4.0.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "binaryen": "^132.0.0",
     "esbuild": "^0.28.2",
+    "ignore": "7.0.14",
     "pako": "^2.2.0",
+    "picomatch": "^4.0.7",
     "typescript": "^7.0.2"
   }
 }

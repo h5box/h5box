@@ -1,0 +1,320 @@
+# 给 AI agent 用的执行沙箱
+
+agent 的模型循环跑在 box 外面（嵌入方的应用或后端），box 只负责执行：模型发来工具调用，嵌入方交给 box 执行，再把结果交回模型。h5box 不调用任何模型 API，也不需要凭据。
+
+分两层：
+
+- **公共 API 的补充**（`h5box`、`h5box/node`）：`box.exec()`、进程的标准输入流、`box.kill()`/`box.terminate()`。
+- **agent 模块**（`h5box/agent`，即 `dist/agent.js`，源码在 `src/agent/`，只依赖公共 API）：跨调用保持状态的 shell 会话、后台进程、文件工具，以及对接 Claude、OpenAI 和通用函数工具的适配层。
+
+## 公共 API
+
+### `box.exec(command, options)`
+
+运行到结束，收集输出。`command` 是字符串时用 `/bin/sh -c` 运行；是数组时按 `PATH` 找程序，参数不经过 shell。
+
+```ts
+const r = await box.exec('make test', { cwd: '/root/proj', timeoutMs: 60_000 });
+// { stdout, stderr, exitCode, signal, timedOut, aborted, truncated, pid, durationMs }
+```
+
+| 选项 | 说明 |
+|---|---|
+| `cwd`、`env` | 工作目录；`env` 叠加在 `box.env` 之上 |
+| `stdin` | 字符串或字节。不给时标准输入是空的，读它的程序立即读到 EOF，不会挂住 |
+| `timeoutMs` | 超时后结束这条命令起的整个进程树：先 SIGTERM（带 SIGCONT），`killGraceMs`（默认 2000）后对剩下的发 SIGKILL |
+| `signal` | `AbortSignal`。中止时的处理同超时，结果里 `aborted: true`，不抛错 |
+| `maxOutputBytes` | stdout、stderr 各自保留的字节数，默认 1 MiB。超出时保留前一半和后一半，中间换成一行 `[... N bytes omitted ...]`（按 UTF-8 字符边界切开） |
+| `onStdout`、`onStderr` | 输出一到就回调，给的是全部输出，不受上限截断 |
+| `encoding: 'buffer'` | stdout、stderr 以 `Uint8Array` 原样返回（二进制输出） |
+| `shell` | 字符串命令用的 shell，默认 `/bin/sh` |
+
+被信号结束时 `exitCode` 为 `null`，`signal` 是信号名（`'SIGKILL'`）。
+
+命令里用 `&` 放到后台的子进程：命令正常结束时它们继续运行，超时或中止时一并结束。
+
+### 进程控制
+
+- `box.run(path, args, { openStdin: true })`：标准输入保持打开，用 `process.writeStdin(data)` 写入（管道满时等待），`process.closeStdin()` 后程序读到 EOF。不加 `openStdin` 时，程序读完 `stdin` 给的数据就到 EOF。
+- `box.kill(pid, signal)`：同 kill(2)，pid 为负时发给进程组；没有这个进程时以 `ESRCH` 拒绝。
+- `box.terminate(pid, { graceMs })`：结束一个进程，连同它的后代以及它领头的进程组：先 TERM，宽限期后 KILL，全部消失才返回。从宿主启动的进程各自是新会话和新进程组的首进程。
+- `box.processes()` 的每一项多了 `pgid`、`sid`。
+
+## agent 模块
+
+```ts
+import { AgentToolkit } from 'h5box/agent';
+const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputChars: 30_000 });
+```
+
+`AgentToolkit` 持有一个 shell 会话（第一次用时启动）、后台进程和文件工具，把每个结果写成给模型看的文本（`{ content, isError }`）：
+
+- 去掉终端转义序列；`\r` 刷新的进度条只保留最后一次的内容。
+- 超过 `maxOutputChars`（默认 30000 字符，约 30 KB，可配置；公共 API 是每路 1 MiB）的输出保留头尾，注明省略了多少，并告诉模型怎样拿到其余部分：
+  - 命令输出：重定向到文件（`cmd > /tmp/out.txt 2>&1`），再分段读（`sed -n '1,200p' /tmp/out.txt`）。
+  - 读文件：用 offset 和 limit 分段读。
+  - 搜索：缩小路径或 glob。
+  - shell 会话每路只留一半，stdout 与 stderr 合起来不超过上限。
+- 二进制输出不原样给出，而是说明有多少字节，并建议用 `od` 查看。
+- 退出码不为 0 时在末尾写明 `Exit code N.`。
+- 超时写明多久、被中断了；shell 被换掉时写明原因和保留了什么。
+- 出错时以 `Error:` 开头说明原因，`isError: true`。
+
+`kit.close()` 结束会话和所有后台进程。
+
+### shell 会话（`ShellSession`）
+
+语义同 Claude 的 bash 工具：工作目录、环境变量、shell 变量、函数、别名和后台任务（`&`）都在调用之间保留。
+
+```ts
+const sh = await ShellSession.start(box, { cwd: '/root' });
+await sh.run('cd /tmp && export X=1 && f() { echo hi; }');
+const r = await sh.run('pwd; echo $X; f');   // { output, stdout, stderr, exitCode, timedOut, aborted, truncated, restarted, durationMs }
+await sh.restart();                          // 干净的新 shell
+await sh.close();
+```
+
+**实现方式**
+
+- 跑的是交互式 bash（`--norc --noprofile --noediting -i`），没有 bash 时用 BusyBox 的 `sh -i`，标准输入是一条管道。
+  - `--noediting` 关掉输入回显，`PS1`、`PS2`、`ENV` 置空。
+  - 默认环境另有 `TERM=dumb`、`PAGER=cat`、`GIT_PAGER=cat`。
+  - 只有 toolbox 的镜像起不了会话（toolbox 的 shell 没有 `.`、函数和 `trap`），`start()` 会报错说明。
+- 每条命令写进会话目录（`/tmp/.h5box-agent/<id>/cmd.sh`），向 shell 发送 `. cmd.sh </dev/null; __h5box_mark N $?`：
+  - 命令在 shell 自身里执行，所以状态保留。
+  - 读标准输入的命令拿到 EOF，不会吃掉后面的命令。
+  - 标记函数把带随机串的 `<<h5box:…:N:状态>>` 先打到 stdout、再打到 stderr。事件按序到达，见到 stderr 上的标记时 stdout 已经收齐；标记从输出里切掉。
+  - 标记函数 `return` 原状态，所以下一条命令里的 `$?` 不变。
+  - 每条命令结束时把 `export -p` 和 `$PWD` 存进会话目录。
+- **超时或中止**：
+  1. 先像终端上按 ^C 那样向 shell 的进程组发 SIGINT。交互式 shell 丢掉这一行、回到读命令，状态 130，会话不受影响；没有作业控制时，后台任务忽略 SIGINT。
+  2. 命令忽略 SIGINT 的，对这条命令新起的进程发 TERM，再发 KILL。
+  3. 仍不回应，或命令自己 `exit`、`exec` 掉了 shell 的，换一个新 shell：回到存下的目录、恢复导出的变量，并在 `restarted` 里说明缘由和丢掉了什么（未导出的变量、函数、别名、旧 shell 的后台任务）。
+- 两次命令之间后台任务的输出，归到下一条命令的输出开头，如同终端上看到的那样。
+- 调用排队串行，同一时刻只有一条命令在跑。
+
+### 后台进程（`Jobs`）
+
+`kit.jobs` 或 `new Jobs(box)`。适合起服务器、跑长时间构建，过一会儿再来看：
+
+- `start(command)`：启动后台进程，标准输入为空。
+- `read(id)`：读上次以来的新输出，未读部分每路保留头尾，默认 256 KiB。
+- `wait(id, timeoutMs)`：等到结束或超时，再读输出。
+- `kill(id)`：结束整棵进程树。
+- `list()`、`forget(id)`、`killAll()`。
+
+### 文件工具（`Files`）
+
+`kit.files` 或 `new Files(box, { cwd })`。相对路径按 shell 会话当前的目录解析（`AgentToolkit` 里如此）。
+
+| 方法 | 说明 |
+|---|---|
+| `read`、`readText` | 按行范围读（1 起算）。二进制文件和超过 16 MiB 的文件报错，并建议用命令读 |
+| `write` | 整个写入，缺的目录一并建 |
+| `replace` | 精确替换：匹配不到时报“没有匹配”，若去掉首尾空白能匹配也会指出；匹配多处时报次数和各处行号，除非 `replaceAll` |
+| `insert` | 在第 N 行之后插入（0 为开头），行号越界时说明文件共几行 |
+| `list` | 列目录，可指定深度和是否含隐藏项 |
+| `info` | stat |
+| `glob` | 按 glob 模式找文件（picomatch） |
+| `grep` | 用 JavaScript 正则搜内容，可加文件名 glob、忽略大小写、上下文行、只列文件 |
+
+**grep 和 glob 在宿主侧走树**，不加内核服务，也不调用 box 里的命令：
+
+- 适配层经公共 API 一次一个 `readDirectory`、`stat`、`readFile` 地走树，匹配在嵌入方的线程上做。
+- 内核只有一个线程。搜索若在内核里做，一次大搜索会卡住所有进程的系统调用；现在内核每次只处理一条很短的调用，进程的系统调用夹在中间照常得到服务。
+- 不依赖镜像里有哪个 `grep`、`find`（toolbox 的 grep 没有 `-r`）。
+- 正则是 JavaScript 语法，与 ripgrep 相近，模型熟悉。
+
+代价是文件内容要拷过 Worker 边界，因此：
+
+- 不进 `/proc`、`/sys`、`/dev`，也不跟随符号链接。
+- 跳过二进制文件和超过 4 MiB 的文件，结果数有上限（默认 200 条匹配、1000 个路径）。
+
+默认跳过的内容与代码搜索工具一致（`src/agent/walk.ts`）：
+
+- **`.gitignore`**：用 [ignore](https://github.com/kaelzhang/node-ignore)（git 的写法，含否定规则、只匹配目录的 `dir/`）解析。
+  - 各级目录自己的 `.gitignore` 对其下生效，深的覆盖浅的。
+  - 从仓库根（往上第一个含 `.git` 的目录）到搜索起点之间各级的 `.gitignore` 也生效。不在仓库里时，只用搜索范围内的。
+  - 点名要搜的路径即使被忽略也照搜（同 rg）。
+- **`node_modules`**：没有 `.gitignore` 时也跳过。
+- **隐藏文件**：名字以 `.` 开头的不搜。`.git` 无论如何都不进。
+
+开关：
+
+- `hidden: true` 搜隐藏文件。
+- `noIgnore: true` 不看 `.gitignore`，也不跳过 `node_modules`。
+- glob 的模式本身点名了隐藏目录或 `node_modules` 时（`.github/**`、`node_modules/x/**`），会自动进去。
+- 通用工具里两个开关叫 `hidden`、`no_ignore`。
+
+**代价的测量**：`tests/e2e/agent-bench.mjs`，Chromium 153，本机 4 核容器。
+
+- 测试树：每个目录 100 个文件，每个约 1 KB，1% 的文件含 `needle`，glob 的模式是 `**/*.ts`（四分之一的文件匹配）。
+- 主线程停顿：页面主线程用 MessageChannel 计时器量到的最长停顿，同时记录 Chromium 报的 longtask。
+- 内核调用：搜索进行期间每 20 ms 调一次由内核处理的 `box.processes()`，取最长的一次，看进程的系统调用要等多久。
+
+| 方式 | 文件数 | glob | grep | BusyBox `find`（box 里） | BusyBox `grep -rn`（box 里） |
+|---|---|---|---|---|---|
+| 页面 | 5 千 | 11 ms | 170 ms | 182 ms | 377 ms |
+| 页面 | 5 万 | 36 ms | 1590 ms | 659 ms | 2235 ms |
+| frame | 5 千 | 5 ms | 211 ms | 193 ms | 308 ms |
+| frame | 5 万 | 66 ms | 1854 ms | 692 ms | 2349 ms |
+
+- 所有情形都没有 longtask（≥ 50 ms），主线程最长停顿 12 ms。
+- 搜索期间内核调用最长 12 ms，空闲时 5–6 ms，BusyBox 搜索期间 6–10 ms：宿主侧的搜索没有卡住内核。
+- 宿主侧 glob 比 box 里的 `find` 快一个数量级，因为只读目录、不读文件；grep 比 BusyBox 快约 30%。
+- 所以 grep 和 glob 都留在宿主侧。
+
+镜像里有 `rg` 时，这个脚本会自动加测 `rg --files` 和 `rg -n`。如果 5 万个文件的树上 `rg` 明显更快（两倍以上），再给 grep 加一条走 `rg --json` 的路，结果格式保持不变；没有 `rg` 时仍用现在的实现。
+
+### 给模型读的环境说明
+
+镜像可以带 `/etc/h5box/agent.md`，写给模型看的环境说明（有什么命令、网络情况等）。`readAgentNotes(box)` 读出它，文件不存在时返回空串；`withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
+
+## 接到 Claude
+
+Claude 的 bash 工具和文本编辑工具是 Anthropic 定义的工具：请求里只写类型和名字，不带 schema。
+
+```ts
+import { claudeTools, runClaudeTools } from 'h5box/agent';
+claudeTools({ maxCharacters: 20000 });
+// [{ type: 'bash_20250124', name: 'bash' },
+//  { type: 'text_editor_20250728', name: 'str_replace_based_edit_tool', max_characters: 20000 }]
+```
+
+`runClaudeTools(kit, response.content)` 按顺序执行其中的 `tool_use`：
+
+- 返回 `{ results, unhandled }`。`results` 是 `tool_result` 块，下一条 user 消息里一并交回；`unhandled` 是不属于这两个工具的调用，由你自己执行。
+- 单个调用用 `runClaudeTool(kit, block)`；不是这两个工具时返回 `null`。
+
+bash 工具：
+
+- `{ command }` 在会话里执行，结果是 stdout 和 stderr 按到达次序合在一起。
+- `{ restart: true }` 换一个干净的 shell。
+- 超时、被中止或 shell 丢失时 `is_error: true`。非零退出码只写在文本里，不算出错。
+
+文本编辑工具：
+
+| 命令 | 说明 |
+|---|---|
+| `view` | 文件带 `cat -n` 式行号，`view_range` 为 `[起, 止]`，止为 -1 表示到文件末尾；`max_characters` 截断文件内容。目录列出两层，不含隐藏项 |
+| `create` | 覆盖已有文件 |
+| `str_replace` | `new_str` 可省略，省略即删除 |
+| `insert` | 用 `insert_line`、`insert_text` |
+
+文本编辑工具出错时 `is_error: true`。没有 `undo_edit`（这一版工具本来就没有）。
+
+最小的循环（Node，`@anthropic-ai/sdk`。`MODEL` 由你决定；凭据留在后端，不要放进页面）：
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+import { bootH5Box } from 'h5box/node';
+import { AgentToolkit, claudeTools, runClaudeTools, withAgentNotes } from 'h5box/agent';
+
+const { box } = bootH5Box();            // 再挂上镜像：mountImage(kernel, …)
+const kit = new AgentToolkit(box, { cwd: '/root' });
+const client = new Anthropic();
+const system = await withAgentNotes(box, 'You work in a Linux sandbox. Use the tools to complete the task.');
+const messages: Anthropic.MessageParam[] = [{ role: 'user', content: task }];
+for (;;) {
+  const res = await client.messages.create({ model: MODEL, max_tokens: 16000, system, tools: claudeTools(), messages });
+  messages.push({ role: 'assistant', content: res.content });
+  if (res.stop_reason !== 'tool_use') break;          // 也要处理 refusal、max_tokens
+  const { results } = await runClaudeTools(kit, res.content);
+  messages.push({ role: 'user', content: results });   // 全部结果放在同一条消息里
+}
+await kit.close();
+```
+
+## 接到 OpenAI
+
+Responses API 的工具声明：
+
+- `OPENAI_SHELL_TOOL`：`{ type: 'shell', environment: { type: 'local' } }`。
+- `OPENAI_APPLY_PATCH_TOOL`：`{ type: 'apply_patch' }`。
+
+`runOpenAIToolCalls(kit, response.output)` 依次执行 `output` 里的调用，返回 `{ items, unhandled }`，`items` 是下一次请求的 `input`：
+
+- `shell_call`：`action.commands` 在会话里依次执行，`timeout_ms` 作为每条命令的超时（可用 `maxTimeoutMs` 封顶）。每条命令给出 `{ stdout, stderr, outcome }`，`outcome` 是 `{ type: 'exit', exit_code }` 或 `{ type: 'timeout' }`；某条超时后，后面的命令不再执行。有 `max_output_length` 时按它截断，并在输出项里带回。
+- `apply_patch_call`：`create_file` 和 `update_file` 的 `diff` 是 V4A 格式；`delete_file` 删除文件。成功时 `status` 为 `completed`；失败时为 `failed`，`output` 说明原因（如 `Invalid Context …` 及找不到的那几行）。
+- `function_call`：执行通用工具，或 `OPENAI_APPLY_PATCH_FUNCTION`（Chat Completions 没有内置的 apply_patch，可用这个函数工具代替，参数 `input` 是整个补丁 `*** Begin Patch … *** End Patch`）。
+
+V4A 的应用（`src/agent/patch.ts`）按公开格式自己实现。理由：官方的参考实现在 OpenAI 的 Agents SDK 里，单独引用会带进 OpenAI 客户端、zod 等；独立的小包都是单人维护的早期版本。具体规则：
+
+对照的是两个公开实现的测试：
+
+- Codex 的 apply_patch（github.com/openai/codex，`codex-rs/apply-patch` 的场景夹具、`file_update_tests.rs`、`parser.rs`，Apache-2.0）。
+- Agents SDK 的 applyDiff（github.com/openai/openai-agents-js，`packages/agents-core/test/utils/applyDiff.test.ts`，MIT）。
+
+只读其文本，未运行它们的代码；其中的边界情形用我们自己的短例写成了单元测试，每条注明对应的编号。规则如下：
+
+- **新文件**：每行以 `+` 开头，写出的文件以换行结尾。文件已存在时覆盖，同 Codex。
+- **上下文定位**：上下文从上一段之后找，依次尝试四种比较：原样、忽略行尾空白、忽略首尾空白、把 Unicode 标点读作 ASCII（Codex 的第四种）。
+  - `*** End of File` 让上下文先在文件末尾找。
+  - 上下文重复出现、又没有锚点时，取光标之后的第一处。
+- **锚点**：
+  - 单个找不到的 `@@ 行` 略过，这样 `@@ -1,2 +1,2 @@` 这类统一 diff 的头不会出错。
+  - 叠在一起的多个锚点必须逐个找到，否则报 `Invalid Anchor`。第一个锚点可以是已经经过的行，用来在下一段重复写父级。
+- **没有上下文的新增行**：没有锚点时加在文件末尾（两个实现在这里不同：SDK 加在光标处，我们随 Codex）；有锚点时紧接锚点之后。
+- **行尾**：每行保留自己的行尾（`\r\n`、`\n`、`\r`）；新加的行用文件里最多的那种，持平时用 `\n`。文件末尾有无换行保持不变。
+- **补丁的解析**：
+  - 标记前后的空白、shell heredoc 包裹（`<<'EOF'`）、`*** Environment ID:` 都容忍。
+  - 空补丁报错；没有改动也没有 `*** Move to:` 的 Update File 报错。只有 `*** Move to:` 而没有改动的，就是改名。
+- **应用顺序**：多个文件依次应用，每个文件要么整个改成，要么不动；中途失败时前面的改动保留，结果里逐个说明（同 Codex 015）。
+
+最小的循环（`openai` SDK，`MODEL` 由你决定）：
+
+```ts
+import OpenAI from 'openai';
+import { OPENAI_APPLY_PATCH_TOOL, OPENAI_SHELL_TOOL, runOpenAIToolCalls, withAgentNotes } from 'h5box/agent';
+
+const client = new OpenAI();
+const instructions = await withAgentNotes(box, 'You work in a Linux sandbox.');
+let input: unknown[] = [{ role: 'user', content: task }];
+let previous: string | undefined;
+for (;;) {
+  const res = await client.responses.create({
+    model: MODEL, instructions, input, previous_response_id: previous,
+    tools: [OPENAI_SHELL_TOOL, OPENAI_APPLY_PATCH_TOOL],
+  });
+  const { items } = await runOpenAIToolCalls(kit, res.output);
+  if (items.length === 0) break;
+  previous = res.id;
+  input = items;
+}
+```
+
+## 通用函数工具
+
+`GENERIC_TOOLS` 共七个，每个带 JSON Schema：`bash`、`read_file`、`write_file`、`edit_file`、`list_dir`、`glob`、`grep`。`toolDefinitions(format)` 把它们转成各家要的形状：
+
+- `'openai-responses'`：`{ type: 'function', name, … }`。
+- `'openai-chat'`：`{ type: 'function', function: {…} }`。
+- `'anthropic'`：`{ name, description, input_schema }`。
+
+`runTool(kit, name, args)` 执行一次调用。`args` 可以是对象或 JSON 字符串，先校验，参数不对时直接报错，不碰 box。返回 `{ content, isError }`。
+
+## 已知限制
+
+- **不是终端。** 会话里的程序看到的 stdout 不是 tty，需要终端的程序（vim、less、top）不能在 bash 工具里用。stdio 全缓冲的程序，`output` 里 stdout 和 stderr 的先后可能与在终端上不同。
+- **会话需要 bash 或 BusyBox。** 只有 toolbox 的镜像里，`ShellSession` 起不来，但 `exec` 和文件工具可用。
+- **中断时的副作用。**
+  - 交互式 shell 收到 SIGINT 时往 stderr 打一个换行，这个换行会出现在被中断命令的输出里。
+  - 命令里 `trap '' INT` 之后，ash 有时等不回来，会话会被换掉；bash 正常。
+  - 命令如果把 shell 自己的 stdout 或 stderr 永久重定向（`exec >file`），这一路的标记就收不到：只丢 stdout 那一路时不受影响；只丢 stderr 那一路时，在 stdout 标记之后等 250 ms 结束这条命令；两路都丢时，要等到超时。
+- **grep 和 glob 的范围。**
+  - 不读 `.git/info/exclude` 和全局的 excludes 文件。
+  - 读的文件要拷到嵌入方的线程上：在页面里搜 5 万个文件（约 50 MB）大约要 2 秒，期间页面主线程最长停顿约 12 ms（见上面的测量）。
+  - 镜像里按需下载的文件被读到时会触发下载，所以默认只在当前目录下搜。
+- **文件工具只处理 UTF-8 文本。** 编辑会整文件重写（经 `writeFile`）。
+- **并发。** 一个会话同一时刻只跑一条命令，模型并行发来的多个 bash 调用会排队；文件工具可以并行。
+- **沙箱的边界仍是 box。** 模型给的路径不必再限制在某个目录（box 外的东西本来就碰不到），但 box 里的一切它都能读写。
+  - 出网与否由 `boot({ network })` 决定。
+  - JS 可执行文件默认关闭。
+  - 要隔离嵌入页面，用 `boot({ frame })`。
+
+## 测试
+
+- `tests/unit/agent.test.ts`：输出缓冲、标记扫描、精确替换与插入、V4A、给模型的文本、工具定义。
+- `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务、文件工具、两家适配层和通用工具。
+- `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
+- `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。

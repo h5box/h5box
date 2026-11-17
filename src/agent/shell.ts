@@ -1,0 +1,412 @@
+// A shell that lives across commands, as an agent's bash tool expects: the
+// working directory, variables, functions and background jobs of one command
+// are there for the next.
+//
+// The shell is an interactive bash (or BusyBox ash) reading commands from a
+// pipe. Each command goes into a file the shell sources with stdin from
+// /dev/null (a program that reads stdin gets end-of-file instead of the
+// commands that follow); then the shell prints a mark with the command's
+// status on stdout and on stderr. A command that runs too long is interrupted
+// as ^C would at a terminal: SIGINT to the shell's process group (an
+// interactive shell drops the rest of the command and goes on; background
+// jobs ignore it, as asynchronous commands do without job control), then
+// SIGTERM and SIGKILL to what the command started. A shell that still does
+// not answer, or that exits, is replaced by a new one in the same directory
+// with the same exported variables, and the result says so.
+
+import { DEFAULT_MAX_OUTPUT, endProcesses } from '../api/exec.ts';
+import type { H5Box, Process } from '../api/h5box.ts';
+import { H5BoxError } from '../api/link.ts';
+import { OutputBuffer } from '../api/output.ts';
+import { MarkerScanner, type Piece } from './marker.ts';
+import { shq } from './text.ts';
+
+const SIGINT = 2;
+const SIGKILL = 9;
+
+export interface ShellOptions {
+  /** The shell and its arguments. Default: bash (`--norc --noprofile --noediting -i`), else BusyBox ash (`sh -i`). */
+  shell?: string[];
+  cwd?: string;
+  /** More environment variables, over H5Box.env and TERM=dumb, PAGER=cat, GIT_PAGER=cat. */
+  env?: Record<string, string>;
+  /** Milliseconds a command may run unless run() says otherwise. Default 120000. */
+  timeoutMs?: number;
+  /** Milliseconds to wait at each step of interrupting a command. Default 1000. */
+  killGraceMs?: number;
+  /** Bytes of output kept per command and stream (start and end). Default 1 MiB. */
+  maxOutputBytes?: number;
+  /** Directory for the session's files (each session uses a directory below it). Default /tmp/.h5box-agent. */
+  stateDir?: string;
+}
+
+export interface ShellRunOptions {
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  /** Output as it arrives. */
+  onOutput?: (data: Uint8Array, stream: 'stdout' | 'stderr') => void;
+  /** Aborting interrupts the command as a timeout does. */
+  signal?: AbortSignal;
+}
+
+export interface ShellResult {
+  /** stdout and stderr as they arrived, as `2>&1` would give them. */
+  output: string;
+  stdout: string;
+  stderr: string;
+  /** The command's status ($?), or null if it is unknown (the shell went away). */
+  exitCode: number | null;
+  timedOut: boolean;
+  aborted: boolean;
+  truncated: boolean;
+  /** When the shell had to be replaced during the command: why, and what the new one kept. */
+  restarted: string | null;
+  durationMs: number;
+}
+
+const SHELL_ENV: Record<string, string> = { TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat' };
+/** Prompts would land on stderr; ENV would make ash read a startup file. */
+const PROTOCOL_ENV: Record<string, string> = { PS1: '', PS2: '', ENV: '' };
+
+class Command {
+  readonly out: OutputBuffer;
+  readonly err: OutputBuffer;
+  readonly all: OutputBuffer;
+  outDone = false;
+  errDone = false;
+  rc: number | null = null;
+  done = false;
+  private readonly waiters: (() => void)[] = [];
+  private lateErr: ReturnType<typeof setTimeout> | null = null;
+
+  readonly id: number;
+  readonly onOutput?: ShellRunOptions['onOutput'];
+
+  constructor(id: number, limit: number, onOutput?: ShellRunOptions['onOutput']) {
+    this.id = id;
+    this.onOutput = onOutput;
+    this.out = new OutputBuffer(limit);
+    this.err = new OutputBuffer(limit);
+    this.all = new OutputBuffer(limit * 2);
+  }
+
+  push(data: Uint8Array, stream: 'stdout' | 'stderr'): void {
+    (stream === 'stdout' ? this.out : this.err).push(data);
+    this.all.push(data);
+    this.onOutput?.(data, stream);
+  }
+
+  /** The shell printed its mark on `stream`. */
+  mark(stream: 'stdout' | 'stderr', rc: number): void {
+    this.rc = rc;
+    if (stream === 'stderr') {
+      // It comes after the one on stdout (if stdout still goes to us).
+      this.errDone = this.outDone = true;
+      this.finish();
+    } else {
+      this.outDone = true;
+      // The command may have sent the shell's stderr elsewhere for good.
+      this.lateErr ??= setTimeout(() => this.finish(), 250);
+    }
+  }
+
+  finish(): void {
+    if (this.lateErr) clearTimeout(this.lateErr);
+    this.done = this.outDone = this.errDone = true;
+    for (const w of this.waiters.splice(0)) w();
+  }
+
+  /** Resolves true once the command is done, false after `ms`. */
+  doneWithin(ms: number): Promise<boolean> {
+    if (this.done) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = ms === Infinity ? null : setTimeout(() => resolve(this.done), ms);
+      this.waiters.push(() => {
+        if (timer) clearTimeout(timer);
+        resolve(true);
+      });
+    });
+  }
+}
+
+/** Descendants of `pid` in a process list. */
+function descendants(list: { pid: number; ppid: number }[], pid: number): number[] {
+  const out = new Set<number>([pid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of list) if (!out.has(p.pid) && out.has(p.ppid)) (out.add(p.pid), (grew = true));
+  }
+  out.delete(pid);
+  return [...out];
+}
+
+export class ShellSession {
+  readonly box: H5Box;
+  private readonly opts: ShellOptions;
+  private readonly root: string;
+  private argv: string[] = [];
+  private proc: Process | null = null;
+  private shellPid = 0;
+  /** Bumped for each shell, so that a replaced shell's output and exit are ignored. */
+  private generation = 0;
+  private prefix = '';
+  private scanners: Record<'stdout' | 'stderr', MarkerScanner> | null = null;
+  private seq = 0;
+  private current: Command | null = null;
+  /** Output that arrived between commands (background jobs): it goes to the next command. */
+  private pending = new Command(-1, 64 * 1024);
+  /** Why the last shell went away, when it went away by itself. */
+  private lost: string | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  private closed = false;
+
+  private constructor(box: H5Box, opts: ShellOptions) {
+    this.box = box;
+    this.opts = opts;
+    this.root = `${opts.stateDir ?? '/tmp/.h5box-agent'}/${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  /** Starts a session; fails if the box has no shell that can hold one. */
+  static async start(box: H5Box, options: ShellOptions = {}): Promise<ShellSession> {
+    const s = new ShellSession(box, options);
+    await s.box.createDirectory(s.root, { recursive: true });
+    s.argv = options.shell ?? (await defaultShell(box));
+    await s.spawn(options.cwd, null);
+    return s;
+  }
+
+  /** The shell's process id. */
+  get pid(): number {
+    return this.shellPid;
+  }
+
+  /** The shell's current directory as of the last command. */
+  async cwd(): Promise<string> {
+    return this.box.readFile(`${this.root}/cwd`, 'utf-8').catch(() => this.opts.cwd ?? '/');
+  }
+
+  /** Runs a command in the shell (one at a time: calls queue up). */
+  run(command: string, options: ShellRunOptions = {}): Promise<ShellResult> {
+    return this.serial(() => this.runNow(command, options));
+  }
+
+  /** Ends the shell and everything it started, and starts a clean one in the first directory. */
+  restart(): Promise<void> {
+    return this.serial(async () => {
+      await this.kill();
+      await this.spawn(this.opts.cwd, null);
+    });
+  }
+
+  /** Ends the shell and everything it started. */
+  close(): Promise<void> {
+    return this.serial(async () => {
+      this.closed = true;
+      await this.kill();
+      await this.box.remove(this.root, { recursive: true }).catch(() => {});
+    });
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(() => {
+      if (this.closed) throw new H5BoxError('the shell session is closed');
+      return fn();
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  // --- the shell ---------------------------------------------------------------------
+
+  private async spawn(cwd: string | undefined, restoreFrom: string | null): Promise<void> {
+    const gen = ++this.generation;
+    const nonce = Math.random().toString(36).slice(2, 12);
+    this.prefix = `<<h5box:${nonce}:`;
+    this.scanners = { stdout: new MarkerScanner(this.prefix), stderr: new MarkerScanner(this.prefix) };
+    this.lost = null;
+    const route = (stream: 'stdout' | 'stderr') => (data: Uint8Array) => {
+      if (gen === this.generation) this.feed(stream, data);
+    };
+    const [path, ...args] = this.argv;
+    const proc = this.box.run(path, args, {
+      cwd,
+      env: { ...SHELL_ENV, ...this.opts.env, ...PROTOCOL_ENV },
+      openStdin: true,
+      onStdout: route('stdout'),
+      onStderr: route('stderr'),
+    });
+    this.proc = proc;
+    this.shellPid = await proc.started;
+    void proc.exited.then((status) => {
+      if (gen !== this.generation) return;
+      this.lost = status.code !== null ? `the shell exited with code ${status.code}` : `the shell was killed by signal ${status.signal}`;
+      this.proc = null;
+      this.current?.finish();
+    });
+
+    // Quiet the interactive shell, define the mark, and wait for it once.
+    const dir = shq(this.root);
+    const lines = [
+      'set +H 2>/dev/null; set +o history 2>/dev/null; unset PROMPT_COMMAND 2>/dev/null',
+      `__h5box_mark() { export -p >${dir}/env 2>/dev/null; printf '%s' "$PWD" >${dir}/cwd 2>/dev/null; ` +
+        `printf '${this.prefix}%s:%s>>' "$1" "$2"; printf '${this.prefix}%s:%s>>' "$1" "$2" >&2; return "$2"; }`,
+    ];
+    if (restoreFrom) lines.push(`. ${shq(restoreFrom)} >/dev/null 2>&1`);
+    const init = this.begin(0, 64 * 1024);
+    await this.send(`${lines.join('\n')}\n__h5box_mark 0 0\n`);
+    if (!(await init.doneWithin(10000)) || this.lost) {
+      const why = this.lost ?? 'it did not answer';
+      await this.kill();
+      throw new H5BoxError(`${this.argv.join(' ')} cannot hold a session (${why}): ${init.all.text().trim()}`);
+    }
+    this.current = null;
+  }
+
+  private begin(id: number, limit: number, onOutput?: ShellRunOptions['onOutput']): Command {
+    const cmd = new Command(id, limit, onOutput);
+    this.current = cmd;
+    return cmd;
+  }
+
+  private async send(text: string): Promise<void> {
+    await this.proc?.writeStdin(text);
+  }
+
+  private feed(stream: 'stdout' | 'stderr', data: Uint8Array): void {
+    for (const piece of this.scanners![stream].feed(data) as Piece[]) {
+      const cmd = this.current;
+      if ('data' in piece) {
+        const open = cmd && !cmd.done && !(stream === 'stdout' ? cmd.outDone : cmd.errDone);
+        (open ? cmd : this.pending).push(piece.data, stream);
+      } else if (cmd && piece.id === cmd.id) cmd.mark(stream, piece.rc);
+      // Marks of earlier commands (printed again after an interrupt) are dropped.
+    }
+  }
+
+  /** Ends the shell and everything in its process group or below it. */
+  private async kill(): Promise<void> {
+    const pid = this.shellPid;
+    this.generation++;
+    this.proc = null;
+    this.current?.finish();
+    if (!pid) return;
+    const list = await this.box.processes();
+    const group = list.filter((p) => p.pgid === pid).map((p) => p.pid);
+    const tree = [...new Set([pid, ...group, ...descendants(list, pid)])];
+    // An interactive shell ignores SIGTERM.
+    await this.box.kill(pid, SIGKILL).catch(() => {});
+    await endProcesses(this.box, tree, this.opts.killGraceMs ?? 1000);
+    this.shellPid = 0;
+  }
+
+  /** Replaces a shell that went away or does not answer; says what was kept. */
+  private async replace(reason: string): Promise<string> {
+    const saved = await this.box.readFile(`${this.root}/cwd`, 'utf-8').catch(() => this.opts.cwd ?? '');
+    const cwd = saved && (await this.box.exists(saved)) ? saved : this.opts.cwd;
+    const env = `${this.root}/env.restore`;
+    const hasEnv = await this.box.rename(`${this.root}/env`, env).then(
+      () => true,
+      () => false,
+    );
+    await this.kill();
+    await this.spawn(cwd, hasEnv ? env : null);
+    return (
+      `${reason}; a new shell was started in ${cwd ?? 'the first directory'}` +
+      `${hasEnv ? ' with the exported variables of the old one' : ''}. ` +
+      'Unexported variables, functions, aliases and background jobs of the old shell are gone.'
+    );
+  }
+
+  // --- commands ----------------------------------------------------------------------
+
+  private async runNow(command: string, options: ShellRunOptions): Promise<ShellResult> {
+    const t0 = Date.now();
+    let restarted: string | null = null;
+    if (!this.proc) restarted = await this.replace(this.lost ?? 'the shell went away');
+
+    const id = ++this.seq;
+    const limit = options.maxOutputBytes ?? this.opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
+    const before = new Set(descendants(await this.box.processes(), this.shellPid));
+    await this.box.writeFile(`${this.root}/cmd.sh`, command.endsWith('\n') ? command : `${command}\n`);
+    const cmd = this.begin(id, limit, options.onOutput);
+    // Output of background jobs since the last command comes first.
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const b = (stream === 'stdout' ? this.pending.out : this.pending.err).bytes();
+      if (b.byteLength) cmd.push(b, stream);
+    }
+    this.pending = new Command(-1, 64 * 1024);
+    await this.send(`. ${shq(`${this.root}/cmd.sh`)} </dev/null; __h5box_mark ${id} $?\n`);
+
+    let timedOut = false;
+    let aborted = false;
+    const timeoutMs = options.timeoutMs ?? this.opts.timeoutMs ?? 120000;
+    const stop = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, timeoutMs);
+      const onAbort = (): void => {
+        aborted = true;
+        resolve();
+      };
+      if (options.signal?.aborted) onAbort();
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      void cmd.doneWithin(Infinity).then(() => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+      });
+    });
+    await Promise.race([cmd.doneWithin(Infinity), stop]);
+    if (!cmd.done) restarted = (await this.interrupt(cmd, before)) ?? restarted;
+    else if (this.lost) restarted = await this.replace(`${this.lost} (the command ended it)`);
+
+    const flush = (stream: 'stdout' | 'stderr'): void => {
+      const rest = this.scanners?.[stream].flush();
+      if (rest?.byteLength && !this.proc) cmd.push(rest, stream);
+    };
+    flush('stdout');
+    flush('stderr');
+    if (this.current === cmd) this.current = null;
+    return {
+      output: cmd.all.text(),
+      stdout: cmd.out.text(),
+      stderr: cmd.err.text(),
+      exitCode: cmd.rc,
+      timedOut,
+      aborted,
+      truncated: cmd.out.truncated || cmd.err.truncated || cmd.all.truncated,
+      restarted,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  /**
+   * Stops a command that ran too long: ^C, then SIGTERM and SIGKILL to what
+   * it started, then a new shell. Returns what replacing the shell kept, if it had to.
+   */
+  private async interrupt(cmd: Command, before: Set<number>): Promise<string | null> {
+    const grace = this.opts.killGraceMs ?? 1000;
+    if (this.proc) {
+      await this.box.kill(-this.shellPid, SIGINT).catch(() => {});
+      // The interrupted line's own mark is lost with it: ask for another.
+      await this.send(`__h5box_mark ${cmd.id} $?\n`).catch(() => {});
+      if (await cmd.doneWithin(grace)) return this.lost ? this.replace(this.lost) : null;
+      const started = descendants(await this.box.processes(), this.shellPid).filter((p) => !before.has(p));
+      await endProcesses(this.box, started, grace);
+      if (await cmd.doneWithin(grace)) return this.lost ? this.replace(this.lost) : null;
+    }
+    return this.replace(this.lost ?? 'the shell did not come back after the command was interrupted');
+  }
+}
+
+/** bash if the box has it, else BusyBox's ash. */
+async function defaultShell(box: H5Box): Promise<string[]> {
+  for (const bash of ['/bin/bash', '/usr/bin/bash']) {
+    if (await box.exists(bash)) return [bash, '--norc', '--noprofile', '--noediting', '-i'];
+  }
+  for (const busybox of ['/bin/busybox', '/usr/bin/busybox']) {
+    if (await box.exists(busybox)) return [busybox, 'sh', '-i'];
+  }
+  throw new H5BoxError('a shell session needs bash or BusyBox in the box (the toolbox shell cannot hold one)');
+}
+

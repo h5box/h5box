@@ -25,6 +25,7 @@ export type {
   MountInfo,
   StorageSource,
 } from './api/h5box.ts';
+export type { ExecOptions, ExecResult } from './api/exec.ts';
 export { H5BoxError } from './api/link.ts';
 // --- portals: streams and WebSockets (begin) ---
 export { BoxWebSocket } from './api/h5box.ts';
