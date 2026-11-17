@@ -26,7 +26,7 @@
 | Python：CPython 3.14，带 ssl、sqlite3、pip | ✅ |
 | Node.js：npm、https、`fetch`、`worker_threads`、`node:wasi` 可用；Vite 8 和 create-vite 的 React、Vue、Svelte 模板能开发、热更新、构建；默认关闭，因为它不在 WebAssembly 沙箱内（见[已知限制](#性能与已知限制)） | 🧪 实验性 |
 | 媒体编解码：设备 `/dev/webcodecs` 让 box 里的程序用浏览器原生的编解码器（WebCodecs：H.264、VP8、VP9、AV1、Opus 等），帧数据在进程内存与浏览器之间只拷一次 | ✅（Chromium、Firefox；WebKit 的 VP9、AV1 有浏览器自己的毛病；ffmpeg 的封装在做） |
-| FFmpeg 9.0（`ffmpeg`、`ffprobe`）：软件编解码与常见的容器、滤镜；编码有 H.264（OpenH264）、VP8/VP9、Opus、MP3、Vorbis、AAC、WebP 等，解码另有 AV1（dav1d）；多线程、SIMD；默认版 LGPL，构建开关可编带 x264、x265 的 GPL 版 | ✅（三种浏览器；单线程约是原生的 1/2 到 1/4.5） |
+| FFmpeg 9.0（`ffmpeg`、`ffprobe`）：软件编解码与常见的容器、滤镜；编码有 H.264（OpenH264）、VP8/VP9、Opus、MP3、Vorbis、AAC、WebP 等，解码另有 AV1（dav1d）；多线程、SIMD；默认版 LGPL，构建开关可编带 x264、x265 的 GPL 版 | ✅（三种浏览器；单线程约是原生的 1/2 到 1/4.5；从挂载的 2 GiB 文件转码、结果写进 OPFS 时浏览器多占的内存不随文件变大） |
 | 浏览器：Chromium、Firefox 全部测试通过；WebKit（Playwright 的 Linux 构建）除多线程 git 与多个 box 并存的一组不稳外全部通过；真正的 Safari 和移动端没测 | ✅ / 部分 |
 
 已在 Chromium 中实际跑通的真实程序：**Lua 5.4、SQLite 3.45、Vim**（来自 WALI 项目的预编译二进制，未做任何修改），以及本仓库自带的 shell 和 30 多个核心工具。
@@ -109,9 +109,9 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **近似实现**：`epoll` 的边沿触发可能比 Linux 多报（不会漏报），`EPOLLEXCLUSIVE` 不做互斥唤醒；`inotify` 对多个硬链接的文件只向第一个链接所在的目录报事件，`IN_DELETE_SELF` 在 `unlink` 时就发出；pty 主端到从端方向没有流控，最多 256 个终端。
 - **挂载的近似**：bind 挂载的效果接近 rbind；只读 bind 只拦截创建文件和写方式打开；`nosuid`、`nodev`、`noexec` 只记录不生效。`signalfd` 读到的信号信息里没有发送者。
 - Portal：请求体仍整体缓冲；经 Service Worker 的 `fetch()`，Chromium 会把响应体整份读进内存（`box.fetch` 的流是有界的）；页面内的 WebSocket 垫片不覆盖页面创建的 Worker、非 HTML 入口，以及既不允许本源脚本又没有 nonce 的 CSP；公网分享（`box.share`）要求页面一直开着，只有 HTTP/1.1，单个连接的吞吐受每个往返 512 KiB 的限制（往返 50 ms 时约 10 MB/s），box 里看不到访客的地址。`frame` 模式下 Portal 的 URL 只在嵌入页面的 iframe 里有效（浏览器按顶层站点给存储和 Service Worker 分区），而且 Portal 页面是普通网页，不受 frame 的网络策略约束：嵌入方自动加载它，box 里的程序就能借它任意联网。
-- **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，共 128 步。Chromium、Firefox 全部通过。WebKit 的速度已与 Chromium 同级（git 的用例一步约 17 秒，原来约 100 秒：内核等待唤醒的方式被误判），npm 也能经 HTTPS 装包；剩下的问题在 WebKit 自己：多线程的程序（git 最常见）在共享内存增长时偶发让整个页面崩溃或卡死（盒内 curl/git 的一组约四分之一），一页能同时持有的共享内存按上限算额度，多个 box 并存或一个页面里长时间起很多进程时会内存不足；WebKit 里程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍）；机器负载高时 Firefox 的内容进程偶发崩溃（多在结束 Worker 的地方，上一轮的代码同样如此，原因没查清）。各 Worker 读到的时钟相差不到 1 毫秒，`clock_settime` 之后进程立刻读到的时间可能略早于刚设的时间。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。
+- **浏览器**：自动测试在 Playwright 自带的 Chromium、Firefox、WebKit（都是 Linux 构建）里跑，共 130 步。Chromium、Firefox 全部通过。WebKit 的速度已与 Chromium 同级（git 的用例一步约 17 秒，原来约 100 秒：内核等待唤醒的方式被误判），npm 也能经 HTTPS 装包；剩下的问题在 WebKit 自己：多线程的程序（git 最常见）在共享内存增长时偶发让整个页面崩溃或卡死（盒内 curl/git 的一组约四分之一），一页能同时持有的共享内存按上限算额度，多个 box 并存或一个页面里长时间起很多进程时会内存不足；WebKit 里程序自己代码的调用栈帧没有文件位置；WebCodecs 的 AV1 编码会让页面崩溃、VP9 画面不对。Firefox 的 `frame` 模式能用但终端输出慢（约 4 倍）；机器负载高时 Firefox 的内容进程偶发崩溃（多在结束 Worker 的地方，上一轮的代码同样如此，原因没查清）。各 Worker 读到的时钟相差不到 1 毫秒，`clock_settime` 之后进程立刻读到的时间可能略早于刚设的时间。真正的 Safari（macOS、iOS）和各家的移动版没有测，WebKit 的结论只对 Playwright 的构建成立。细节和数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 - 文件系统在内存里，单个文件上限 2 GiB（外部存储上的文件不在内存里，不受此限）；持久化是按文件整体保存的，不保存属主，硬链接恢复成各自独立的文件。来自镜像的文件第一次使用时整份读入内存。镜像更新后，用户改过或删掉的系统文件会一直盖住新版本。
-- **外部存储的限制**：挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
+- **外部存储的限制**：挂载时读整棵目录树，挂载期间外部对目录的改动 box 看不到；不存权限、属主和时间（`chmod`、`chown`、`utimensat` 成功但不改，同 vfat），没有符号链接和硬链接；`rename` 不是原子的；页面选中的文件只读；同一个 OPFS 目录同时只能挂进一个 box；WebKit 的 OPFS 配额约 1000 MB，每个文件至少占约 1 MiB、大文件最多按两倍计，删掉的文件不退还用量；Firefox、Chromium 在 OPFS 上建大量小文件慢（每个几到几十毫秒）。
 - **FFmpeg 的限制**：没有 AV1 的软件编码（留给浏览器的编码器，经 `/dev/webcodecs`）；不直接读 https 地址（`curl -sL … | ffmpeg -i -` 可用，`http://` 直接可用）；程序 26.9 MB（gzip 9.2 MB），第一次运行时下载；没有汇编优化，所以比原生慢（视频解码单线程约 2.2–2.8 倍，VP9 编码约 3.6–4.5 倍，音频 1.7–3.4 倍）；内存从 256 MiB 起算（启动时预先增长，规避引擎里多线程进程增长内存的竞态，内核一侧的根治在做）。
 
 ## 路线图

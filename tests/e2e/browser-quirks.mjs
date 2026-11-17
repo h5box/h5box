@@ -386,6 +386,29 @@ const checks = {
     const [before, , after] = r.split(' -> ');
     return [Number(after) < Number(before), r];
   },
+  // What files cost of the quota. WebKit seems to charge a file the capacity of its access handle: 100 MiB for
+  // 100 files of 100 bytes, 64 MiB for one of 37 MiB, and nothing back when they are removed. The steps of
+  // 75-bigfile.mjs write some 450 MB and use up 965 MB of its 1000 MB.
+  async 'OPFS: files cost more quota than their size, and still do once removed (persistent context)'(page) {
+    const r = await inPersistent(page, (p) =>
+      opfs(p, `const used = async () => Math.round((await navigator.storage.estimate()).usage / 2 ** 20);
+        const write = async (name, blocks, block) => {
+          const h = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
+          for (let i = 0; i < blocks; i++) h.write(block, { at: i * block.length });
+          h.flush(); h.close();
+        };
+        const base = await used();
+        for (let i = 0; i < 100; i++) await write('s' + i, 1, new Uint8Array(100));
+        const small = await used();
+        await write('big', 37 * 16, new Uint8Array(65536).fill(7));
+        const big = await used();
+        for (let i = 0; i < 100; i++) await dir.removeEntry('s' + i);
+        await dir.removeEntry('big');
+        return [small - base, big - small, await used() - base].join(' ');`),
+    );
+    const [small, big, left] = r.split(' ').map(Number);
+    return [small >= 4 || big >= 45 || left >= 16, `MiB used by 100 files of 100 bytes: ${small}; by a file of 37 MiB: ${big}; left after removing them: ${left}`];
+  },
   // --- external storage (end) ---
 };
 

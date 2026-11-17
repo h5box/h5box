@@ -366,7 +366,8 @@ export default async function ({ page, step, assert, capture, has, url, root, re
 
     if (await p.evaluate(() => window.h5box.exists('/usr/bin/ffmpeg'))) {
       await step('bigfile: ffmpeg transcodes a big video from a File into OPFS, and the page plays the result', async () => {
-        // Raw 720p frames and PCM, as much as the big file was; WebKit: a quarter of what its quota has left.
+        // Raw 720p frames and PCM, as much as the big file was, a quarter of what the quota has left at the most:
+        // WebKit's has no room by now (it charges files more than their size: browser-quirks.mjs).
         const { quota, usage } = await p.evaluate(() => navigator.storage.estimate());
         const seconds = Math.floor((Math.min(mib * MiB, (quota - usage) / 4)) / (25 * (1280 * 720 * 1.5 + 7680)));
         if (seconds < 2) return console.log(`     (no room in OPFS: ${Math.round((quota - usage) / MiB)} MiB left)`);
