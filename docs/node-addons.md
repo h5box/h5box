@@ -146,13 +146,14 @@ better-sqlite3 与 sqlite3 没有 Wasm 构建。sqlite3（有安装脚本）在 
 
 ## Next.js
 
-Next 16.4.6 在 box 里能走到：
+Next 16.4.6 在 box 里**能开发、能构建、能运行**（webpack 一路）：
 
-- `npm install next react react-dom` 通过（sharp 的 Wasm 构建）；Next 认出没有原生 SWC，自己下载 `@next/swc-wasm-nodejs` 到 `~/.cache/next-swc`，Wasm 绑定加载成功。
-- `next build` 默认用 Turbopack，Next 明确报“Turbopack 需要原生绑定”；`next build --webpack` 编译成功（约 6–10 秒），**预渲染失败**。
-- `next dev --webpack` 0.8 秒就绪，页面编译成功，**渲染失败**（500）。
+- `npm install next react react-dom` 通过（sharp 的 Wasm 构建）；Next 认出没有原生 SWC，自己下载 `@next/swc-wasm-nodejs`（包缓存在 `~/.cache/next-swc`，解到 `node_modules/next/wasm`），Wasm 绑定加载成功。项目里另装的 `@next/swc-wasm-nodejs` 它找不到（见下文“可上报的上游问题”），离线时把它拷到 `node_modules/next/wasm/@next/` 即可。
+- `next build` 默认用 Turbopack，Next 明确报“Turbopack 需要原生绑定”，要用 `--webpack`。
+- `next dev --webpack` 约 1.5 秒就绪，页面按需编译后渲染；`next build --webpack` 编译约 15 秒，静态页预渲染（`○ /`，与原生 Node 相同），`next start` 0.3 秒就绪。
+- 读请求的服务器组件与路由处理函数（`await headers()`、`cookies()`，中间夹着定时器与 `then`）在两路并发请求下各自拿到自己的请求头与 Cookie，dev 与 start 都是。
 
-两处失败都是 `Invariant: Expected workStore to be initialized`：Next 把请求的状态放在 AsyncLocalStorage 里，而运行时的 AsyncLocalStorage 过不了 `await`（也过不了 setTimeout、queueMicrotask：`--async-context-frame` 关着，async_hooks 一路的 promise 钩子是空桩）。Node 靠 V8 的 PromiseHook 或 ContinuationPreservedEmbedderData 在 promise 反应之间传递上下文，浏览器引擎没有对应的接口。可行的做法：实现 `async_context_frame` 绑定（当前帧是一个变量）并默认打开 `--async-context-frame`（lib 的定时器、AsyncResource、queueMicrotask 照它捕获与恢复），包装 `Promise.prototype.then/catch/finally` 的回调，再在编译用户代码（CommonJS、ES 模块、vm）时把 `await x` 改写成“先记下当前帧、恢复后再设回”的形式（运行时已有 acorn 的改写管线）。估计 0.5–1 个子代理的量，影响面是所有用 AsyncLocalStorage 的框架（Next、OpenTelemetry 等），需主会话定。
+此前卡在 `Invariant: Expected workStore to be initialized`：Next 把每个请求的状态放在 AsyncLocalStorage 里，运行时的 AsyncLocalStorage 原先过不了 `await`。现在过得了，做法、代价与限制见 [node-async-context.md](node-async-context.md)；顺带补上了 Next 预渲染要用的 `Blob`（`blob` 绑定）。
 
 ## 调试
 
@@ -169,9 +170,40 @@ Firefox 与 WebKit：本容器只有 Chromium，Playwright 也只在 Chromium �
 ## 已知限制
 
 - **线程**：`process.dlopen` 不加载要 WebAssembly 线程的插件（导入 `wasi.thread-spawn`）：每个线程要一个 Worker，napi-rs 的包自带的加载器会起，dlopen 直接报错并指向它。
-- **@parcel/watcher-wasm**：2.5.4 到当前的 2.6.0 的构建都没有导出函数表，第一个事件到来就在任何环境里崩溃；替身因此对所有版本都装 2.5.1（API 相同）。它报的事件比原生的多（一次写入是 create 加 update），与它在浏览器、StackBlitz 里的行为一致。上游修好后改回同版本即可。
+- **@parcel/watcher-wasm**：2.5.4 到当前的 2.6.0 的构建都没有导出函数表，在任何环境里一加载就崩溃（见下文“可上报的上游问题”）；替身因此对所有版本都装 2.5.1（API 相同）。它报的事件比原生的多（一次写入是 create 加 update），与它在浏览器、StackBlitz 里的行为一致。上游修好后改回同版本即可。
 - **SWC**：@swc/wasm 没有 `bundle`（spack，已弃用）、`analyze` 与名字缓存；`jsc.experimental.plugins`（Wasm 插件）要另给插件字节，适配层没做，用到时由 @swc/wasm 报错。Next 用的是它自己的 `@next/swc-wasm-nodejs`，不经 @swc/core。
 - **替身第一次要连 registry**（与已有的替身相同）：装好后 oxc-parser 的 Wasm 包约 1.8 MB，@swc/wasm 约 18 MB，@parcel/watcher-wasm 约 0.2 MB；之后在 `~/.cache`。sass-embedded 用的 sass 通常已由 npm 装在项目里。
 - **运行时错误**：替身只认得清单里的包（better-sqlite3 的 `getBinding` 已包住）。别的包在运行时才 `require` 一个不存在的 `.node`，报的仍是 Node 的 `Cannot find module …/x.node`；它有安装脚本时，npm 安装那一步已由 node-gyp 的替身说明过。替代写在本文与替身清单的 `ALTERNATIVES` 里。
 - **原生可执行文件**（turbo、biome、workerd、@sentry/cli、ripgrep、oxlint、Prisma 的 schema-engine）没有办法，除非上游发 Wasm 构建；biome 的 `@biomejs/wasm-nodejs` 只有 API，做一个命令行的替身工作量不小，未做。
-- **AsyncLocalStorage 过不了 await**：见上文“Next.js”，不只影响 Next。
+
+## 可上报的上游问题
+
+是否上报由项目负责人决定；以下复现都不用 box，在原生 Node 上即可。
+
+### @parcel/watcher-wasm 2.5.4 起一加载就崩溃
+
+- **现象**：`import { subscribe } from '@parcel/watcher-wasm'` 时抛 `TypeError: Cannot read properties of undefined (reading 'get')`，栈在 napi-wasm 的 `Environment.createFunction`（`env.table.get(cb)`）← `napi_create_function` ← 模块初始化。2.5.1 正常。
+- **原因**：包里的 napi-wasm 1.1.0 在 `new Environment(instance)` 里取 `instance.exports.__indirect_function_table` 作函数表，用它把 Wasm 函数指针变成函数。2.5.1 的 `watcher.wasm` 导出这张表；2.5.4、2.5.6、2.6.0 的 `watcher.wasm` 不导出任何表（也不导入），于是 `env.table` 是 undefined。看来是 2.5.4 起换了构建配置（链接时少了导出函数表的选项，如 wasm-ld 的 `--export-table`），JS 一侧没变。
+- **核对**（Node 22.23，Linux x64）：
+
+  ```sh
+  mkdir r && cd r && npm init -y >/dev/null && npm install @parcel/watcher-wasm@2.6.0
+  node -p "WebAssembly.Module.exports(new WebAssembly.Module(require('fs').readFileSync('node_modules/@parcel/watcher-wasm/watcher.wasm'))).filter((e) => e.kind === 'table')"
+  # 2.6.0：[]；2.5.1：[ { name: '__indirect_function_table', kind: 'table' } ]
+  cat > repro.mjs <<'EOF'
+  import { subscribe } from '@parcel/watcher-wasm';
+  import { writeFileSync } from 'node:fs';
+  await subscribe(process.cwd(), (err, events) => { console.log(err ?? events.map((e) => e.type)); process.exit(0); }, { ignore: ['node_modules'] });
+  setTimeout(() => writeFileSync('x.txt', '1'), 300);
+  EOF
+  node repro.mjs   # 2.6.0：上面的 TypeError；npm install @parcel/watcher-wasm@2.5.1 后：[ 'create' ]
+  ```
+
+- **建议上报到**：parcel-bundler/watcher（`wasm` 构建脚本），附版本对比与复现；修法是链接 `watcher.wasm` 时导出 `__indirect_function_table`。
+
+### Next.js 找不到 node_modules 里的 `@next/swc-wasm-nodejs`
+
+- **现象**：没有原生 SWC 的平台上，项目里装了 `@next/swc-wasm-nodejs`（同版本），Next 仍报 `Attempted to load @next/swc-wasm-nodejs, but it was not installed` 并去 registry 下载；离线则 `Failed to load SWC binary`。
+- **原因**：`next/dist/build/swc/index.js` 的 `loadWasmRawBindings('')` 对包名做 `import(pathToFileURL('@next/swc-wasm-nodejs').toString())`，得到的是当前目录下的 `file:///…/@next/swc-wasm-nodejs`，从不经 node_modules 解析（16.4.6）。原生平台先加载原生绑定，所以碰不到。
+- **核对**（原生 Node 即可）：在装了它的项目里 `node -e "import(require('url').pathToFileURL('@next/swc-wasm-nodejs').toString()).catch((e) => console.log(e.code))"` 打印 `ERR_MODULE_NOT_FOUND`，而 `import('@next/swc-wasm-nodejs/wasm.js')` 能加载。
+- **建议上报到**：vercel/next.js；修法是 `importPath` 为空时直接 ``import(`${pkg}/wasm.js`)``（或 `require.resolve` 之后再转 URL）。

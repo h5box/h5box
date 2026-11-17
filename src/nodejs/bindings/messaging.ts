@@ -274,9 +274,12 @@ const KIND_NATIVE = 2;
 /**
  * A binding's object that can be transferred (the fs binding's FileHandle):
  * its method returns how to make it again in another thread of the program,
- * new (internalBinding(binding)[ctor])(...args), and gives it up here.
+ * new (internalBinding(binding)[ctor])(...args), and gives it up here. One
+ * that can be cloned (the blob binding's handle) has a NATIVE_CLONE method,
+ * which returns the same and keeps it.
  */
 export const NATIVE_TRANSFER = Symbol('native transfer');
+export const NATIVE_CLONE = Symbol('native clone');
 export interface NativeTransfer {
   binding: string;
   ctor: string;
@@ -822,7 +825,8 @@ class Outgoing implements SerializeDelegate {
     return (
       this.states.has(obj) ||
       hasOwn(obj, this.rt.privateSymbols.transfer_mode_private_symbol) ||
-      typeof (obj as AnyObject)[NATIVE_TRANSFER] === 'function'
+      typeof (obj as AnyObject)[NATIVE_TRANSFER] === 'function' ||
+      typeof (obj as AnyObject)[NATIVE_CLONE] === 'function'
     );
   }
 
@@ -837,6 +841,11 @@ class Outgoing implements SerializeDelegate {
     }
     const { symbols, privateSymbols } = this.rt;
     const o = obj as AnyObject;
+    if (typeof o[NATIVE_CLONE] === 'function') {
+      ser.writeUint32(KIND_NATIVE);
+      ser.writeValue(o[NATIVE_CLONE]());
+      return;
+    }
     if (typeof o[NATIVE_TRANSFER] === 'function') {
       if (!this.transferables.has(obj)) throw this.cloneError(TRANSFER_NEEDED);
       ser.writeUint32(KIND_NATIVE);

@@ -23,6 +23,7 @@
 
 import * as A from '../../shared/abi.ts';
 import { K } from '../../shared/kcalls.ts';
+import { currentFrame, withFrame } from '../asynccontext.ts';
 import type { AnyObject, Binding } from '../runtime.ts';
 import { UV_EOF } from '../uv.ts';
 import { bytes, encodeString, encodingNumber } from './buffer.ts';
@@ -443,6 +444,8 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
     bytesWritten = 0;
     /** A StreamPipe feeding this stream wants to know when it can take more (EmitWantsWrite). */
     onWantsWrite: ((size: number) => void) | null = null;
+    /** The async context frame of its AsyncWrap: where it was made (a request's, for a client's stream). */
+    readonly frame = currentFrame();
     readonly stats = { start: hrtime(), end: 0, firstHeader: 0, firstByte: 0, firstByteSent: 0, sentBytes: 0, receivedBytes: 0 };
 
     constructor(session: Session, id: number, category: number, options: number) {
@@ -496,14 +499,16 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
     emitRead(nread: number, ab?: ArrayBuffer, offset = 0): void {
       if (nread > 0) this.bytesRead += nread;
       const handle = this.handle;
-      call(
-        function (this: AnyObject) {
-          state[kReadBytesOrError] = nread;
-          state[kArrayBufferOffset] = offset;
-          return typeof handle.onread === 'function' ? handle.onread(ab) : undefined;
-        },
-        handle,
-        [],
+      withFrame(this.frame, () =>
+        call(
+          function (this: AnyObject) {
+            state[kReadBytesOrError] = nread;
+            state[kArrayBufferOffset] = offset;
+            return typeof handle.onread === 'function' ? handle.onread(ab) : undefined;
+          },
+          handle,
+          [],
+        ),
       );
     }
 
@@ -583,7 +588,7 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
 
     onTrailers(): void {
       this.flags &= ~S_TRAILERS;
-      call(cb.streamTrailers, this.handle, []);
+      withFrame(this.frame, () => call(cb.streamTrailers, this.handle, []));
     }
 
     submitPriority(parent: number, weight: number, exclusive: boolean, silent: boolean): number {
@@ -1099,7 +1104,7 @@ export function createHttp2Bindings(streams: StreamContext): { http2: Binding; s
       if (!stream || stream.destroyed) return 0;
       stream.close(code);
       // false: the stream never reached JavaScript; destroy it now.
-      const answer = call(cb.streamClose, stream.handle, [code, !!(stream.flags & S_PEER_RESET)]);
+      const answer = withFrame(stream.frame, () => call(cb.streamClose, stream.handle, [code, !!(stream.flags & S_PEER_RESET)]));
       if (answer === FAILED || answer === false) stream.destroy();
       return 0;
     }

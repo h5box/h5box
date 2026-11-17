@@ -40,6 +40,7 @@
 //
 // V8 (Chromium, a Node.js host) needs none of this: nothing is installed.
 
+import { anyMoved, originalColumn } from './edits.ts';
 import type { Host } from './host.ts';
 
 /** One frame of an engine's stack text. */
@@ -91,7 +92,8 @@ export function parseFrames(text: string): Frame[] {
       else frame.file = file;
       if (m) {
         frame.line = Number(m[2]);
-        frame.column = Number(m[3]);
+        // The program's own column where the runtime rewrote the line (edits.ts).
+        frame.column = originalColumn(frame.file, frame.line, Number(m[3]));
       }
     }
     frames.push(frame);
@@ -325,6 +327,45 @@ export function builtinWrapper(id: string, source: string, tailEdits: string | u
     }
   }
   return new NativeFunction('module', source) as (module: object) => void;
+}
+
+/** What programColumnsInV8 asks of V8's call sites. */
+interface V8CallSite {
+  getLineNumber(): number | null;
+  getColumnNumber(): number | null;
+  getFileName(): string | null | undefined;
+  getScriptNameOrSourceURL?(): string | null | undefined;
+}
+
+/**
+ * In V8, which formats a stack through Error.prepareStackTrace (lib/'s, which Node's bootstrap sets; elsewhere the
+ * layer parses frames itself): the call sites in files the runtime rewrote give the program's own columns
+ * (edits.ts) before lib/'s function sees them. A program's own Error.prepareStackTrace gets the engine's.
+ */
+export function programColumnsInV8(): void {
+  const lib = Error.prepareStackTrace;
+  if (layer || typeof lib !== 'function') return;
+  const site = (s: V8CallSite): V8CallSite => {
+    const line = s.getLineNumber();
+    const column = s.getColumnNumber();
+    const original = originalColumn(s.getScriptNameOrSourceURL?.() || s.getFileName(), line, column);
+    if (original === column) return s;
+    const text = String(s).replace(new RegExp(`:${line}:${column}(\\)?)$`), `:${line}:${original}$1`);
+    return new Proxy(s, {
+      get(target, key) {
+        if (key === 'getColumnNumber') return () => original;
+        if (key === 'toString') return () => text;
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
+  const prepare = {
+    [lib.name](this: unknown, error: unknown, sites: V8CallSite[]) {
+      return Reflect.apply(lib, this, [error, anyMoved() && Array.isArray(sites) ? sites.map(site) : sites]);
+    },
+  }[lib.name];
+  Object.defineProperty(Error, 'prepareStackTrace', { value: prepare, writable: true, enumerable: false, configurable: true });
 }
 
 /** The errors binding's setPrepareStackTraceCallback: V8 calls Node's callback itself; elsewhere this layer does. */

@@ -329,7 +329,7 @@ const PROVIDERS = [
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((name, i) => [name, i])) as Record<string, number>;
 
-export function createAsyncWrapBinding(): Binding {
+export function createAsyncWrapBinding(rt: Runtime): Binding {
   const constants = {
     kInit: 0, kBefore: 1, kAfter: 2, kDestroy: 3, kPromiseResolve: 4, kTotals: 5, kCheck: 6, kStackLength: 7,
     kUsesExecutionAsyncResource: 8,
@@ -340,6 +340,13 @@ export function createAsyncWrapBinding(): Binding {
   asyncIdFields[constants.kAsyncIdCounter] = 1;
   asyncIdFields[constants.kDefaultTriggerAsyncId] = -1;
   asyncIdFields[constants.kExecutionAsyncId] = 1;
+  /** lib/'s hooks (setupHooks), and the ids whose destroy hooks are due. */
+  let hooks: AnyObject | null = null;
+  let destroyIds: number[] = [];
+  // An AsyncResource that lib/ destroys on collection (registerDestroyHook) and that was not destroyed by hand.
+  const collected = new FinalizationRegistry<{ asyncId: number; destroyed?: { destroyed: boolean } }>(({ asyncId, destroyed }) => {
+    if (!destroyed?.destroyed) binding.queueDestroyAsyncId(asyncId);
+  });
   const binding: Binding = {
     constants,
     Providers: PROVIDER,
@@ -347,11 +354,25 @@ export function createAsyncWrapBinding(): Binding {
     async_id_fields: asyncIdFields,
     async_ids_stack: new Float64Array(32),
     execution_async_resources: [],
-    setupHooks() {},
+    setupHooks(h: AnyObject) {
+      hooks = h;
+    },
     setCallbackTrampoline() {},
     setPromiseHooks() {},
-    registerDestroyHook() {},
-    queueDestroyAsyncId() {},
+    registerDestroyHook(resource: object, asyncId: number, destroyed?: { destroyed: boolean }) {
+      collected.register(resource, { asyncId, destroyed });
+    },
+    // As AsyncWrap::EmitDestroy: the destroy hooks run for the ids queued, in an immediate.
+    queueDestroyAsyncId(asyncId: number) {
+      if (destroyIds.length === 0) {
+        rt.loop.setImmediate(() => {
+          const ids = destroyIds;
+          destroyIds = [];
+          for (const id of ids) hooks?.destroy(id);
+        });
+      }
+      destroyIds.push(asyncId);
+    },
     clearAsyncIdStack() {
       asyncIdFields[constants.kExecutionAsyncId] = 0;
       asyncIdFields[constants.kTriggerAsyncId] = 0;

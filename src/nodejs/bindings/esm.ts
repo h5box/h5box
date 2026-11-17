@@ -21,6 +21,9 @@
 // to Node's loader with the referrer's host-defined option n.
 
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
+import { applyEdits, type Edit } from '../edits.ts';
+import { createAwaitCache } from './awaitcache.ts';
+import { awaitEdits, MAY_AWAIT } from './awaits.ts';
 import { pausable } from './inspector.ts';
 
 const kUninstantiated = 0;
@@ -31,24 +34,6 @@ const kEvaluated = 4;
 const kErrored = 5;
 // Import phases: source < defer < evaluation (module_job.js links from defer on).
 const kEvaluationPhase = 3;
-
-interface Edit {
-  start: number;
-  end: number;
-  text: string;
-}
-
-/** Applies non-overlapping edits to `src`. */
-function apply(src: string, edits: Edit[]): string {
-  edits.sort((a, b) => a.start - b.start);
-  let out = '';
-  let at = 0;
-  for (const e of edits) {
-    out += src.slice(at, e.start) + e.text;
-    at = e.end;
-  }
-  return out + src.slice(at);
-}
 
 /** What the transform found in a module. */
 interface ModuleShape {
@@ -67,6 +52,9 @@ interface ModuleShape {
 
 const DYNAMIC_IMPORT = /\bimport\s*\(/;
 export const IMPORT_HOOK = '__h5box_import';
+/** A direct eval's code: `eval(x)` becomes `eval(__h5box_eval(x, referrer, option))`, still a direct eval. */
+const DIRECT_EVAL = /\beval\s*\(/;
+const EVAL_HOOK = '__h5box_eval';
 
 /** The file of the code that called `fn` (V8's stack trace API, or src/nodejs/stack.ts's; undefined where frames have no file). */
 function callerFile(fn: Function): string | undefined {
@@ -86,7 +74,13 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   let importDynamically: ((symbol: unknown, specifier: string, phase: number, attributes: AnyObject, referrer: string) => Promise<unknown>) | null = null;
   /** Makes a module's import.meta.resolve from its URL (lib/ registers it with the cascaded loader). */
   let importMetaResolve: ((url: string) => (specifier: string, parentURL?: string) => string) | null = null;
-  const acorn =(): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
+  const acorn = (): AnyObject => rt.require('internal/deps/acorn/acorn/dist/acorn');
+  /**
+   * The image's npm, whose awaits are not rewritten: it runs no program code in its process, so no frame
+   * (asynccontext.ts) can matter to it, and it starts faster (docs/node-async-context.md).
+   */
+  const npmDir = `${rt.execPath.replace(/\/[^/]*\/[^/]*$/, '')}/lib/node_modules/npm/`;
+  const awaitCache = createAwaitCache(rt.sys, rt.execPath, () => rt.require('os').tmpdir());
   const walk = (): AnyObject => rt.require('internal/deps/acorn/acorn-walk/dist/walk');
   /** Host-defined options (symbols) by number, for the rewritten import() calls. */
   const options: unknown[] = [];
@@ -104,17 +98,35 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       }
     },
   });
+  // The code a direct eval runs, rewritten as the calling script is (its import() calls against the same
+  // referrer, as V8 gives eval code its caller's host-defined options; its awaits), with its own sourceURL.
+  Object.defineProperty(globalThis, EVAL_HOOK, {
+    value: (code: unknown, referrer: string | undefined, option: number): unknown =>
+      typeof code === 'string' ? rewriteScript(code, referrer, options[option], /.*\/\/[#@] sourceURL=(\S+)/s.exec(code)?.[1]) : code,
+  });
 
-  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown): string {
-    if (!DYNAMIC_IMPORT.test(src)) return src;
+  /**
+   * A script's or CommonJS module's source with its import() calls, direct evals and awaits rewritten; `file`
+   * (its sourceURL) gets its moved columns noted (edits.ts).
+   */
+  function rewriteScript(src: string, referrer: string | undefined, symbol: unknown, file?: string): string {
+    const imports = DYNAMIC_IMPORT.test(src) || DIRECT_EVAL.test(src);
+    const awaits = !file?.startsWith(npmDir) && MAY_AWAIT.test(src);
+    if (!imports && !awaits) return applyEdits(src, [], '', file);
+    // Only awaits to rewrite: their edits may be in the cache, and acorn need not even load.
+    const cached = imports ? null : awaitCache.get(src);
+    if (cached) return applyEdits(src, cached, '', file);
     let ast: AnyObject;
     try {
       ast = acorn().parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
     } catch {
-      return src; // The engine reports the syntax error.
+      return applyEdits(src, [], '', file); // The engine reports the syntax error.
     }
-    const edits = importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal);
-    return edits.length ? apply(src, edits.filter((e) => e.text !== '__h5box_meta')) : src;
+    const edits = imports ? importEdits(ast, referrer, symbol ?? rt.symbols.vm_dynamic_import_default_internal).filter((e) => e.text !== '__h5box_meta') : [];
+    if (!awaits) return applyEdits(src, edits, '', file);
+    const rewritten = awaitEdits(src, ast, walk());
+    if (!imports) awaitCache.set(src, rewritten);
+    return applyEdits(src, [...edits, ...rewritten], '', file);
   }
 
   /**
@@ -142,11 +154,11 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
   // `new Function('p', 'return import(p)')` (TypeScript's way to keep an import() in CommonJS output, used by
   // config loaders) would reach the engine's loader as well: Function compiles the body, rewritten as scripts
   // are, against the file of its caller (the function's active script, as the specification has it).
-  // A direct eval cannot be wrapped; it is left alone.
+  // A direct eval's code goes through EVAL_HOOK instead.
   const NativeFunction = Function;
   const BoxFunction = function Function(this: unknown, ...args: unknown[]) {
     const body = args.length ? String(args[args.length - 1]) : '';
-    if (DYNAMIC_IMPORT.test(body)) args[args.length - 1] = rewriteScript(body, callerFile(BoxFunction), undefined);
+    if (DYNAMIC_IMPORT.test(body) || MAY_AWAIT.test(body)) args[args.length - 1] = rewriteScript(body, callerFile(BoxFunction), undefined);
     return Reflect.construct(NativeFunction, args, new.target ?? NativeFunction);
   };
   Object.defineProperty(BoxFunction, 'prototype', { value: NativeFunction.prototype, writable: false });
@@ -160,13 +172,17 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     return out;
   };
 
-  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module). */
+  /** Rewrites the dynamic import() calls in `ast` (and import.meta, for a module), and direct evals' code. */
   const importEdits = (ast: AnyObject, referrer: string | undefined, symbol: unknown): Edit[] => {
     const edits: Edit[] = [];
-    const head = `${IMPORT_HOOK}(${JSON.stringify(referrer)}, ${optionIndex(symbol)}, `;
+    const where = `${JSON.stringify(referrer)}, ${optionIndex(symbol)}`;
     walk().full(ast, (n: AnyObject) => {
-      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: head });
+      if (n.type === 'ImportExpression') edits.push({ start: n.start, end: n.source.start, text: `${IMPORT_HOOK}(${where}, ` });
       if (n.type === 'MetaProperty' && n.meta.name === 'import') edits.push({ start: n.start, end: n.end, text: '__h5box_meta' });
+      const code = n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'eval' ? n.arguments[0] : null;
+      if (code && code.type !== 'SpreadElement') {
+        edits.push({ start: code.start, end: code.start, text: `${EVAL_HOOK}(` }, { start: code.end, end: code.end, text: `, ${where})` });
+      }
     });
     return edits;
   };
@@ -180,6 +196,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       return i;
     };
     const edits: Edit[] = importEdits(ast, url, symbol);
+    /** Locals that the module's top-level awaits need (bindings/awaits.ts), declared in its prologue. */
+    const awaitLocals = new Set<string>();
+    edits.push(...awaitEdits(src, ast, walk(), awaitLocals));
     const head: string[] = [];
     /** Imported local name -> the namespace read that replaces it. */
     const live = new Map<string, string>();
@@ -274,8 +293,9 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
     const getters = [...locals].map(([name, local]) => `${JSON.stringify(name)}: () => ${live.get(local) ?? local}`).join(', ');
     // The module stops after its prologue: when its graph is linked, so that its function
     // declarations are there (and its let, const and class in their dead zone) for a cycle.
-    const prologue = `'use strict';${head.join('')}__h5box_export({${getters}});yield;`;
-    const body = `${prologue}${apply(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits)}\n//# sourceURL=${url}`;
+    const awaitDecl = awaitLocals.size ? `let ${[...awaitLocals].join(', ')};` : '';
+    const prologue = `'use strict';${awaitDecl}${head.join('')}__h5box_export({${getters}});yield;`;
+    const body = `${applyEdits(src.startsWith('#!') ? `//${src.slice(2)}` : src, edits, prologue, url)}\n//# sourceURL=${url}`;
     return { body, requests, imports, locals, indirect, stars, hasTopLevelAwait };
   }
 
@@ -556,7 +576,7 @@ export function createModuleWrapBinding(rt: Runtime): Binding {
       return Object.preventExtensions(facade);
     },
     throwIfPromiseRejected() {},
-    /** A script's or CommonJS module's source with its import() calls rewritten (see above). */
+    /** A script's or CommonJS module's source with its import() calls, direct evals and awaits rewritten (see above). */
     rewriteDynamicImport: rewriteScript,
   };
 }

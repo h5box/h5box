@@ -20,6 +20,7 @@
 // runs promise jobs after every callback too: here those of one timer
 // callback run after the other timers due at the same time.
 
+import { inFrame, resetFrame } from './asynccontext.ts';
 import * as A from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
@@ -79,6 +80,8 @@ export class Loop {
   /** Work libuv's thread pool would do, done: reported in the poll phase, as uv_async is. */
   private readonly poolDone: (() => void)[] = [];
   private readonly signals = new Map<number, Set<(signo: number) => void>>();
+  /** A signal callback as it runs: in the frame of its registration. */
+  private readonly signalFrames = new WeakMap<(signo: number) => void, (signo: number) => void>();
   private readonly takenSignals: number[] = [];
   /**
    * Set in a worker thread while it has children: called each round, which waits
@@ -195,27 +198,30 @@ export class Loop {
 
   // --- callbacks ------------------------------------------------------------------------
 
+  // Each callback runs in the async context frame of its registration (asynccontext.ts), as an AsyncWrap's
+  // callbacks run in the frame it was made in.
+
   /** Runs `cb` in the next pending phase; the loop stays alive until then. */
   defer(cb: () => void): void {
-    this.pending.push(cb);
+    this.pending.push(inFrame(cb));
     this.wake();
   }
 
   /** Runs `cb` in the next poll phase: what libuv's thread pool completes (getaddrinfo) arrives there. */
   afterPool(cb: () => void): void {
-    this.poolDone.push(cb);
+    this.poolDone.push(inFrame(cb));
     this.wake();
   }
 
   /** Runs `cb` in the next check phase, before JavaScript's immediates; the loop stays alive until then. */
   setImmediate(cb: () => void): void {
-    this.immediates.push(cb);
+    this.immediates.push(inFrame(cb));
     this.wake();
   }
 
   /** Runs `cb` in the close phase (a handle's close callback). */
   closed(cb: () => void): void {
-    this.closing.push(cb);
+    this.closing.push(inFrame(cb));
     this.wake();
   }
 
@@ -223,6 +229,7 @@ export class Loop {
 
   /** Calls `cb` while `fd` is ready for `events` (level-triggered); events 0 stops watching. */
   watch(fd: number, events: number, cb: ReadyCallback): void {
+    cb = inFrame(cb);
     const old = this.watches.get(fd);
     if (events === 0) {
       if (old) {
@@ -254,6 +261,7 @@ export class Loop {
       this.signals.set(signo, set);
     }
     set.add(cb);
+    this.signalFrames.set(cb, inFrame(cb));
     return 0;
   }
 
@@ -283,7 +291,7 @@ export class Loop {
     if (this.sys.signalPending()) this.takeSignals();
     while (this.takenSignals.length > 0) {
       const signo = this.takenSignals.shift()!;
-      for (const cb of [...(this.signals.get(signo) ?? [])]) this.invoke(() => cb(signo));
+      for (const cb of [...(this.signals.get(signo) ?? [])]) this.invoke(() => (this.signalFrames.get(cb) ?? cb)(signo));
     }
   }
 
@@ -294,6 +302,8 @@ export class Loop {
 
   private invoke(fn: () => void): void {
     this.ran = true;
+    // None of the frame that promise jobs since the last callback left behind.
+    resetFrame();
     this.hooks.call(fn);
   }
 

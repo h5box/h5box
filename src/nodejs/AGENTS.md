@@ -21,16 +21,19 @@
   Wasm 的 Node-API 插件经 emnapi 加载，机器码报原因与替代）。emnapi 由 build.mjs 打成 `internal/deps/emnapi`。
 - 调试：程序在浏览器开发者工具里按路径下断点（`//# sourceURL`）；`node:inspector` 能加载、说明不可用，
   `--inspect-brk` 让入口模块带 debugger 重编（`bindings/inspector.ts`）。
+- 异步上下文（`docs/node-async-context.md`）：`asynccontext.ts` 存当前帧（`async_context_frame` 绑定）、包
+  `then`、给改写后的 await 的钩子；`bindings/awaits.ts` 编译前改写程序的 await（lib/ 的在 build.mjs 改写），
+  `edits.ts` 不增删换行并记列号映射；循环与绑定的回调在注册或 AsyncWrap 创建时的帧里跑。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
   （Mbed TLS + Brotli + zstd + nghttp2），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
   crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd 和 HTTP/2，相关测试靠 `nodeHasNative()` 跳过。
 - 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns、stack、http2 含 gRPC、addons）、`tests/unit/nodejs*.test.ts`、浏览器步骤 `50-nodejs`、`55-node-workers`、
-  `55-nodejs-tls`、`57-node-stack`、`58-node-http2`、`59-node-debugger`、`60-vite`、`65-vite-react`、
-  `66-tailwind`；盒内 Node 工程的公共辅助在 `tests/integration/node-apps.ts`；对真实 registry 的七个模板与
-  真实的 HTTP/2 站点在 `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`
-  （默认 2 路、每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `node tests/e2e/nodejs-bench.mjs`、
-  `node-http2-bench.mjs`。
+  dns、stack、http2 含 gRPC、addons、async-context 含 Next.js）、`tests/unit/nodejs*.test.ts`、
+  浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`57-node-stack`、`58-node-http2`、
+  `59-node-debugger`、`60-vite`、`65-vite-react`、`66-tailwind`；盒内 Node 工程的公共辅助在
+  `tests/integration/node-apps.ts`；对真实 registry 的七个模板与真实的 HTTP/2 站点在
+  `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、
+  每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `tests/e2e/nodejs-bench.mjs` 等。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
   取（`tests/fixtures/` 下各工程钉版本，清单在脚本的文件头），缺了
   相关测试自己跳过；`packedFixture()` 把夹具装下的全部包打成 tarball，由盒内的最小 registry（`REGISTRY`）提供。
@@ -42,24 +45,28 @@ src/nodejs/
 ├── host.ts                 取下宿主的 Web 原语后删掉非 ECMAScript 全局
 ├── lib.ts                  Node lib/ 的源码：文件尾部的数据段切片，按需编译
 ├── stack.ts                非 V8 引擎里与 V8 相容的调用栈：解析引擎的栈、CallSite、内置模块的编译
+├── asynccontext.ts         AsyncLocalStorage 的帧：绑定、带帧的 then、改写后 await 的钩子
+├── edits.ts                原处改写源码（不增删换行）与列号映射，栈追踪据此给原列
 ├── sys.ts                  内核调用：同步调用；可取消的异步 wait_events
 ├── loop.ts                 libuv 式事件循环：timers / pending / poll / check / close
 ├── cli.ts                  node 命令行与 NODE_OPTIONS → options 绑定、主脚本选择
 ├── runtime.ts / uv.ts      共享状态与类型；libuv 错误码
 ├── standins.cjs            原生 npm 依赖的替身（装进镜像，不进产物）
 └── bindings/               internalBinding 的实现
-    ├── core、buffer、fs、stream、process、url、modules、esm（活绑定、全局文件夹回退）
+    ├── core、buffer、fs、stream、process、url、modules、esm（活绑定、全局文件夹回退、eval 钩子）
+    ├── awaits、awaitcache、blob   编译时改写 await、改写结果按源码缓存；内存里的 Blob（可克隆）
     ├── icu                 TextDecoder 与 transcode 交给宿主的解码器；字符宽度
     ├── http_parser         llhttp（取自 undici 自带的 Wasm）
     ├── http2               http2 与 stream_pipe：照 node_http2.cc；nghttp2 在原生库（h2_*，回调 h2cb_*）
     ├── wasi                node:wasi 的 WASI 类：preview1 的 46 个函数，照 uvwasi 的语义
     ├── worker、messaging、serdes、histogram   worker_threads、端口与通道、V8 序列化格式
-    ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出
+    ├── native              原生库的加载器：实例化、WALI 垫片、内存拷入拷出；导出 nt_/br_/zs_/h2_/sq_*
     ├── mbedtls、der、keys、asym、x509、crypto   密码学：PSA 常量、DER/PEM、密钥、证书
     ├── tls                 SecureContext、根证书、TLSWrap（接管下层句柄的 onread）
     ├── cares、udp          自写的 DNS 客户端（UDP，截断转 TCP）；dgram 的 udp_wrap 与地址解析
     ├── zlib、nativezlib、brotli、zstd   pako 的 deflate/gzip；原生库的两种流共用 nativezlib
     ├── addons              process.dlopen：Wasm 的 Node-API 插件（emnapi），机器码报原因
+    ├── sqlite、diagnostics  node:sqlite（照 node_sqlite.cc，SQLite 在原生库）；原生诊断通道的订阅计数
     └── inspector           node:inspector 能加载、说明不可用；--inspect-brk 的入口重编
 ```
 
@@ -71,9 +78,12 @@ flowchart TB
   ib --> sys["sys.ts：kcall（SAB 通道）"]
   loop --> sys
   sys --> kernel["内核：fs、socket、spawn(230)、wait_events(231)、thread_create(240)、thread_kill(241)"]
-  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS（nt_*）、Brotli（br_*）、zstd（zs_*）、nghttp2（h2_*）"]
+  ib --> native["native.ts → 原生库（一个 Wasm 实例）：Mbed TLS、Brotli、zstd、nghttp2、SQLite"]
   ib --> addons["addons.ts：process.dlopen → emnapi（internal/deps/emnapi）+ node:wasi → 插件的 Wasm 实例"]
   addons -. "机器码：说明与替代" .-> standins["/usr/lib/h5box/standins.cjs（替身清单）"]
+  prog["程序代码：CJS、ESM、vm、Function、eval"] -- "编译前改写 await" --> ac["asynccontext.ts：当前帧"]
+  ib --> ac
+  loop -. "回调在注册时的帧里跑" .-> ac
   ib --> msg["messaging.ts：每方向一个共享环；SAB、端口、大消息走宿主 MessagePort"]
   msg --> serdes["serdes.ts：V8 的值序列化格式（v8.serialize 也用它）"]
   msg -. "唤醒表：每线程一个字" .- loop
@@ -84,13 +94,17 @@ flowchart TB
 - `docs/architecture.md` 的“Node.js（原型）”：设计、能做什么、证据（Node 测试通过率、真实程序、
   对真实站点的验证、数字）、TLS 与原生库两小节、缺口与估算。
 - `docs/toolchain.md`：原生库的构建（版本、sha256、命令、体积）。
-- `docs/node-addons.md`：原生插件的调研表、机制、各包状态与证据、SQLite 与 Next.js 的路、调试、已知限制。
+- `docs/node-addons.md`：原生插件的调研表、机制、各包状态与证据、SQLite 与 Next.js、调试、已知限制、
+  可上报的上游问题（@parcel/watcher-wasm）。
+- `docs/node-async-context.md`：AsyncLocalStorage 跨 await 的做法、验证、代价数字与限制。
+- `docs/node-sqlite.md`：node:sqlite 与 better-sqlite3 替身：文件与锁、WAL、覆盖面、数字与限制。
 
 ## 项目约束
-- 不改 Node 的 `lib/`；缺的东西在绑定里补。绑定里不得引用全局的 `TextDecoder`/`performance` 等：
-  Node 会替换它们，宿主的原语只经 `Host` 或模块加载时捕获。
-- 编译用户代码的地方（CJS、vm、ESM、`Function` 构造器）都要改写动态 `import()`，否则会落到宿主的
-  加载器；全局的 `Function` 因此被换掉，运行时自己要用原生的就在模块加载时取下。
+- 不手改 Node 的 `lib/`（build.mjs 只做机械变换：esbuild 降级、await 改写）；缺的在绑定里补。绑定里不得
+  引用全局的 `TextDecoder`/`performance` 等：Node 会替换它们，宿主的原语只经 `Host` 或模块加载时捕获。
+- 编译用户代码的地方（CJS、vm、ESM、`Function` 构造器、直接 eval 的参数）都要改写动态 `import()` 与 await，
+  否则落到宿主的加载器、丢帧；全局的 `Function` 因此被换掉。改写一律经 `edits.ts`，不增删换行。
+- 运行时注册、稍后才调的程序回调要在注册（或对应 AsyncWrap 创建）时的帧里跑（`inFrame`/`withFrame`）。
 - 取下宿主的 Web IDL 方法（`structuredClone` 等）要绑定全局对象，否则 Chromium 报 Illegal invocation。
 - 异步等待经 `sys.waitAsync`（来自 `ScriptContext`），不直接用 `Atomics.waitAsync`（WebKit 的不可靠）。
 - 调用栈 API 经 `stack.ts` 在三种引擎可用；JavaScriptCore 里程序代码的帧没有文件，按文件认调用者
@@ -108,7 +122,7 @@ flowchart TB
   不再起第二个 Wasm 库（Chromium 每页的 WebAssembly 内存有上限）。
 - 密码学的每种原语只有一处实现：Mbed TLS/PSA，它没有的（Ed25519、X25519、哈希与 KDF）用 noble；
   JavaScript 只做格式（PEM、DER、JWK、X.509 字段）和 Node 的 API。
-- ALPN 照 lib 给的列表（fetch 提供 `h2`，对两种都支持的服务器走 HTTP/2）。证书校验的结论认不出的一律当失败。
+- ALPN 照 lib 给的列表；证书校验的结论认不出的一律当失败。
 - 原生库回调进 JS（nghttp2 的 `h2cb_*`）时异常不得穿过 Wasm：先暂存，回到 JS 的调用者再抛（`http2.ts` 的
   `api()`/`call()`）；http2 会话的 nghttp2 在 Close 之后的 immediate 里释放，之后的调用要判空。
 - 事件循环的时序照 libuv：connect 的回调、本地答案的 `getaddrinfo` 一律在轮询阶段（`loop.afterPool`），绑定自己的
@@ -178,4 +192,6 @@ flowchart TB
 - 11-17 19:16 踩坑：npm 11/12 跑安装脚本不读 `npm_config_node_gyp`（arborist 不传配置），node-gyp 的替身因此在
   `bin/node-gyp.js` 这一层；@parcel/watcher-wasm 2.5.4 起的构建没导出函数表；@swc/core 1.16 顶层无保护地
   `require('./binding')`；sass-embedded 在未知平台装的纯 JS 包不支持嵌入模式。
-- 11-17 19:16 踩坑：AsyncLocalStorage 过不了 await（浏览器引擎没有 promise 钩子），Next 的渲染卡在 workStore，待定。
+- 11-17 21:10 踩坑：Next dev 的服务器代码经 webpack 的 eval-source-map 跑在直接 eval 里；lib 自己的 async 函数
+  （Readable.from）也要改写；await 要在操作数求值后记帧（enterWith 的语义）。没做的：改写挪到首次用 ALS 之后
+  （先加载的库丢帧）、引擎 AsyncContext（只有作用域式 run，接不上命令式设帧）。

@@ -3,8 +3,11 @@
 // builtin, as base64), compiled once per process. The glue follows
 // node_http_parser.cc: callbacks collect the start line and headers, which go
 // to lib/ when the headers are complete; header size is limited the same way;
-// errors carry llhttp's codes and reasons.
+// errors carry llhttp's codes and reasons. As the parser's AsyncWrap, a
+// parser runs lib/'s callbacks in the async context frame of its initialize()
+// (a reused socket's parser serves each request in that request's frame).
 
+import { currentFrame, withFrame } from '../asynccontext.ts';
 import { libSources } from '../lib.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { encodeString, encodingNumber } from './buffer.ts';
@@ -60,7 +63,10 @@ function instance(): Llhttp {
   const undici = libSources['internal/deps/undici/undici'];
   const base64 = /"([A-Za-z0-9+/]{1000,}=*)"/.exec(undici.slice(undici.indexOf('lib/llhttp/llhttp-wasm.js')))![1];
   const module = new WebAssembly.Module(encodeString(base64, encodingNumber('base64')) as Uint8Array<ArrayBuffer>);
-  const on = (name: string) => (p: number, a: number, b: number, c: number): number => parsers.get(p)?.callback(name, a, b, c) ?? 0;
+  const on = (name: string) => (p: number, a: number, b: number, c: number): number => {
+    const parser = parsers.get(p);
+    return parser ? withFrame(parser.frame, () => parser.callback(name, a, b, c)) : 0;
+  };
   const env: Record<string, (p: number, a: number, b: number, c: number) => number> = {};
   for (const name of ['message_begin', 'url', 'status', 'header_field', 'header_value', 'headers_complete', 'body', 'message_complete']) {
     env[`wasm_on_${name}`] = on(name);
@@ -130,9 +136,12 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     /** When the message being parsed began (0: between messages), and whether its headers are complete (the server's timeouts). */
     messageStart = 0;
     headersDone = false;
+    /** The async context frame lib/'s callbacks run in. */
+    frame: unknown;
 
     initialize(type: number, _resource: unknown, maxHeaderSize?: number, lenient?: number, connections?: ConnectionsList): void {
       const ll = instance();
+      this.frame = currentFrame();
       this.free();
       this.#ptr = ll.llhttp_alloc(type);
       parsers.set(this.#ptr, this);
@@ -347,7 +356,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
         // getCurrentBuffer() works in kOnExecute, as node_http_parser.cc's OnStreamRead lets it.
         this.#current = buf;
         try {
-          this[kOnExecute]?.(ret);
+          withFrame(this.frame, () => this[kOnExecute]?.(ret));
         } finally {
           this.#current = null;
         }

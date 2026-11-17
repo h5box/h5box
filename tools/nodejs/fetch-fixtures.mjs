@@ -38,6 +38,11 @@
 //         What the box installs for them (src/nodejs/standins.cjs):
 //         @parcel/watcher-wasm, @swc/wasm, oxc-parser's wasm32-wasi build, with
 //         what those depend on.
+//   nextjs
+//         Next.js 16 with React 19 and its WebAssembly SWC (which `next` would
+//         download into next/wasm; the test copies it there): its server keeps
+//         each request in an AsyncLocalStorage across awaits
+//         (docs/node-async-context.md).
 //   sqlite
 //         better-sqlite3 (over node:sqlite in a box: its stand-in) with Drizzle
 //         ORM and Kysely, and what better-sqlite3's own test suite runs with

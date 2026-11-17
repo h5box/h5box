@@ -72,7 +72,8 @@ function defaults(): Record<string, unknown> {
     '--deprecation': true,
     '--addons': true,
     '--global-search-paths': true,
-    '--async-context-frame': false,
+    // Node 24's default: AsyncLocalStorage keeps its stores in the frame that asynccontext.ts carries.
+    '--async-context-frame': true,
     '--diagnostic-dir': '',
     '--heapsnapshot-signal': '',
     '--localstorage-file': '',

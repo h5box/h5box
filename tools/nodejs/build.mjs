@@ -18,6 +18,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
+import { MAY_AWAIT, awaitEdits } from '../../src/nodejs/bindings/awaits.ts';
+import { applyEdits } from '../../src/nodejs/edits.ts';
 
 /** The pinned release: the active LTS line when this was written. */
 export const NODE_VERSION = '26.13.1';
@@ -272,12 +274,17 @@ export async function buildNode({ out = DEFAULT_OUT, tarball, minify = true } = 
   ].join('\n');
   const body = result.outputFiles[0].text;
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts). The public
-  // builtins list their tail calls, by Node's own acorn.
+  // Node's lib/ follows the program as data, which the engine never parses (src/nodejs/lib.ts). Its awaits
+  // resume in the async context frame of the code that awaited, as the program's do (src/nodejs/bindings/awaits.ts:
+  // rewritten here once, not each time a builtin loads). The public builtins list their tail calls. By Node's
+  // own acorn.
   const acorn = await import(pathToFileURL(path.join(dir, 'deps/acorn/acorn/dist/acorn.mjs')).href);
   const walk = await import(pathToFileURL(path.join(dir, 'deps/acorn/acorn-walk/dist/walk.mjs')).href);
+  const withAwaitsRewritten = (source) =>
+    MAY_AWAIT.test(source) ? applyEdits(source, awaitEdits(source, acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' }), walk)) : source;
   const lib = Object.entries(sources)
-    .map(([id, source]) => {
+    .map(([id, original]) => {
+      const source = withAwaitsRewritten(original);
       const tailCalls = id.startsWith('internal/') ? '' : tailCallEdits(source, acorn, walk);
       return `${id} ${source.length}${tailCalls ? ` ${tailCalls}` : ''}\n${source}`;
     })

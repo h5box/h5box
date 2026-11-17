@@ -3,6 +3,7 @@
 // scripts, the main script for the command line, then the event loop.
 
 import type { ScriptContext } from '../runtime/script.ts';
+import { installAsyncContext, nativeThenUntilCarrying } from './asynccontext.ts';
 import { AT_FDCWD, TCGETS } from '../shared/abi.ts';
 import { K } from '../shared/kcalls.ts';
 import { utf8Decode, utf8Encode } from './bindings/buffer.ts';
@@ -16,7 +17,7 @@ import type { Host } from './host.ts';
 import { libSources, libTailCalls, loadLib } from './lib.ts';
 import { Loop } from './loop.ts';
 import { EXIT, NODE_VERSION_STRING, type AnyObject, type Runtime } from './runtime.ts';
-import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, startProgram } from './stack.ts';
+import { adoptError, builtinWrapper, framesHaveFiles, installStackTraces, programColumnsInV8, startProgram } from './stack.ts';
 import { Sys } from './sys.ts';
 
 const PER_ISOLATE_SYMBOLS = [
@@ -121,6 +122,8 @@ function workerCommandLine(thread: ThreadStart): CommandLine {
 export function start(ctx: ScriptContext, host: Host): void {
   loadLib(ctx.data);
   installStackTraces(host);
+  // Before Node's primordials copy Promise.prototype.then: lib/'s reactions carry the frame too.
+  installAsyncContext();
   if (ctx.tid === ctx.pid) return boot(ctx, host, null);
   // A worker thread (bindings/worker.ts): it starts with what the thread that made it sends.
   ctx.onmessage = (_from, data) => {
@@ -254,6 +257,7 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   for (const id of ['internal/per_context/primordials', 'internal/per_context/domexception', 'internal/per_context/messageport']) {
     compileBuiltin(id)(exportsObject, primordials, rt.privateSymbols, rt.symbols);
   }
+  nativeThenUntilCarrying();
   bindings.setPerContextExports(exportsObject);
   compileBuiltin('internal/bootstrap/realm')(processObject, getInternalBinding, getInternalBinding, primordials);
   for (const id of [
@@ -269,6 +273,8 @@ function boot(ctx: ScriptContext, host: Host, thread: ThreadStart | null): void 
   // A JavaScript program cannot replace itself in its worker: without process.execve, callers that look for it
   // (TypeScript 7's tsc) spawn instead, and its experimental-feature warning is not printed for nothing.
   delete processObject.execve;
+  // lib/ set Error.prepareStackTrace in the realm's bootstrap: in V8, rewritten files' columns are mapped before it.
+  programColumnsInV8();
 
   // The main script, as node.cc's StartExecution picks it. The loop's time
   // starts now: the bootstrap is slower here than from Node's snapshot.

@@ -6,6 +6,8 @@ import * as A from '../../shared/abi.ts';
 import { splitNodeOptions, type CommandLine } from '../cli.ts';
 import type { AnyObject, Binding, Runtime } from '../runtime.ts';
 import { errmessage, errname, errorMap, uvConstants } from '../uv.ts';
+import { createAsyncContextFrameBinding } from '../asynccontext.ts';
+import { createBlobBinding } from './blob.ts';
 import { createBufferBinding, createEncodingBinding, createStringDecoderBinding } from './buffer.ts';
 import { createCaresBinding } from './cares.ts';
 import { createCryptoBinding } from './crypto.ts';
@@ -97,7 +99,8 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
       config: PROCESS_CONFIG,
       builtinCategories: { cannotBeRequired: [], canBeRequired: hooks.builtinIds },
     }),
-    async_wrap: createAsyncWrapBinding,
+    async_context_frame: createAsyncContextFrameBinding,
+    async_wrap: () => createAsyncWrapBinding(rt),
     buffer: createBufferBinding,
     cares_wrap: () => createCaresBinding(rt),
     config: createConfigBinding,
@@ -175,16 +178,7 @@ export function createBindings(rt: Runtime, hooks: BuiltinsHooks): Bindings {
     profiler: () => ({ setCoverageDirectory() {}, setSourceMapCacheGetter() {}, takeCoverage() {}, stopCoverage() {} }),
     diagnostics_channel: () => channels.binding,
     sqlite: () => createSqliteBinding(rt, channels),
-    blob: () => ({
-      createBlob() {
-        throw new Error('Blob is not supported by this runtime');
-      },
-      storeDataObject() {},
-      getDataObject() {},
-      revokeObjectURL() {},
-      concat() {},
-      createBlobFromFilePath() {},
-    }),
+    blob: createBlobBinding,
     udp_wrap: () => createUdpBinding(streams),
     http2: () => http2().http2,
     stream_pipe: () => http2().streamPipe,

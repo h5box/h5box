@@ -13,6 +13,7 @@ import type { Sys } from '../sys.ts';
 import { LANGUAGE_GLOBALS } from '../host.ts';
 import { utf8Decode } from './buffer.ts';
 import { concat } from './core.ts';
+import { shiftFirstLine } from '../edits.ts';
 import { createModuleWrapBinding } from './esm.ts';
 import { pausable } from './inspector.ts';
 
@@ -79,9 +80,12 @@ export function imageStandins(sys: Sys, execPath: string): ImageStandins {
 
 export function createModuleBindings(rt: Runtime): Record<string, () => Binding> {
   const compile = (code: string, filename: string): unknown => indirectEval(`${code}\n//# sourceURL=${filename}`);
-  /** Source with its dynamic import() calls going to the box's loader (esm.ts). */
-  const imports = (code: string, referrer: string, symbol?: unknown): string =>
-    rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol);
+  /**
+   * Source with its dynamic import() calls going to the box's loader and its awaits carrying the async context
+   * frame (esm.ts, awaits.ts); `file` gets its moved columns noted (edits.ts).
+   */
+  const imports = (code: string, referrer: string, symbol?: unknown, file?: string): string =>
+    rt.binding('module_wrap').rewriteDynamicImport(code, referrer, symbol, file);
 
   /**
    * A file the image has a stand-in for (a native binding's loader that throws on a platform it does not know)
@@ -90,14 +94,17 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
    * and one that stands in for the whole file (sass-embedded's) gives the module its exports, and the file does not run.
    * A file that loads gets the stand-in's wrap() of its exports (better-sqlite3's binding.js), mostly its own.
    */
-  const withStandin = (code: string, filename: string): string => {
+  const standinParts = (filename: string): [string, string] => {
     const at = filename.lastIndexOf('/node_modules/');
-    if (at < 0) return code;
+    if (at < 0) return ['', ''];
     const { files, shared } = imageStandins(rt.sys, rt.execPath);
     const name = JSON.stringify(filename.slice(at + '/node_modules/'.length));
-    if (!files.has(JSON.parse(name))) return code;
+    if (!files.has(JSON.parse(name))) return ['', ''];
     const standin = `require(${JSON.stringify(shared)})`;
-    return `if (!${standin}.enter(${name}, module)) { try { (function () {${code}\n}).call(this); } catch (error) { module.exports = ${standin}.file(${name}, module, error); return; } module.exports = ${standin}.wrap(${name}, module); }`;
+    return [
+      `if (!${standin}.enter(${name}, module)) { try { (function () {`,
+      `\n}).call(this); } catch (error) { module.exports = ${standin}.file(${name}, module, error); return; } module.exports = ${standin}.wrap(${name}, module); }`,
+    ];
   };
 
   /** Whether `code` is an ES module, by acorn (Node's own copy). */
@@ -153,7 +160,8 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
         this[hostDefinedOption] = rest[5];
       }
       runInContext(sandbox: AnyObject | null): unknown {
-        const code = imports(this.code, this.filename, this[hostDefinedOption]);
+        const named = this.filename !== 'evalmachine.<anonymous>' ? this.filename : undefined;
+        const code = imports(this.code, this.filename, this[hostDefinedOption], named);
         if (sandbox === null || sandbox === undefined) return compile(code, this.filename);
         // Names resolve through the global proxy too: `globalThis.x = …` lands on the context (Next.js's manifests).
         const global = globalProxy(sandbox);
@@ -167,7 +175,14 @@ export function createModuleBindings(rt: Runtime): Record<string, () => Binding>
       ContextifyScript,
       compileFunctionForCJSLoader(content: string, filename: string, _isSeaMain: boolean, shouldDetectModule: boolean) {
         let fn: unknown;
-        const source = (head: string) => `${CJS_WRAPPER}${head}${withStandin(imports(stripHashbang(content), filename), filename)}\n})`;
+        const source = (head: string): string => {
+          const [before, after] = standinParts(filename);
+          const prefix = `${CJS_WRAPPER}${head}${before}`;
+          const code = imports(stripHashbang(content), filename, undefined, filename);
+          // The wrapper is in front of the module's first line: its columns there are the module's own.
+          shiftFirstLine(filename, prefix.length);
+          return `${prefix}${code}${after}\n})`;
+        };
         try {
           fn = compile(source(''), filename);
         } catch (err) {
