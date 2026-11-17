@@ -809,7 +809,9 @@ try {
   await step('boot option cacheWorkerScript: false starts workers from the script URL', async () => {
     const before = downloads('/process.worker.js');
     const r = await page.evaluate(async () => {
-      const box = await window.boot({ rootfs: 'rootfs.h5img', cacheWorkerScript: false });
+      // Without reuse each process starts a worker of its own. With it, how many workers three short processes
+      // take depends on whether the pool tops itself up before the first ends (in WebKit, now and then it does not).
+      const box = await window.boot({ rootfs: 'rootfs.h5img', cacheWorkerScript: false, workerReuse: false });
       const chunks = [];
       const codes = [];
       for (let i = 0; i < 3; i++) {
