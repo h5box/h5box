@@ -35,9 +35,11 @@
 
 **bash 5.3** 已跑通：脚本特性（数组与关联数组、`[[ ]]`、进程替换、trap、`set -euo pipefail`、extglob、coproc）和终端上的 readline 编辑、历史搜索、补全、作业控制。
 
-**curl 8.23**（Mbed TLS 4.1，带 Mozilla 的 CA 证书包）已跑通：GET/POST、重定向、上传下载、HTTPS 证书校验（错的 CA 或主机名会被拒绝）。git 加上了 HTTP 传输，`http://` 和 `https://` 上的 `clone`、`fetch`、`pull`、`push` 可用。
+**curl 8.23**（Mbed TLS 4.1、nghttp2 1.71，带 Mozilla 的 CA 证书包）已跑通：GET/POST、重定向、上传下载、HTTPS 证书校验（错的 CA 或主机名会被拒绝）、HTTP/2（HTTPS 上默认协商，`--http1.1` 退回；明文用 `--http2-prior-knowledge` 或 `--http2` 升级；一条连接上并发多个请求）。git 加上了 HTTP 传输，`http://` 和 `https://` 上的 `clone`、`fetch`、`pull`、`push` 可用，服务器支持时走 HTTP/2（`http.version=HTTP/1.1` 退回）。没有 HTTP/3（要 QUIC，用的 TLS 库没有它要的接口）。
 
 同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
+
+**出站 UDP**：box 里的程序能向 box 之外收发 UDP 数据报，不改代码——BusyBox 的 `nslookup 名字 服务器`、`ntpd -q`，Python 的 `socket.SOCK_DGRAM`，Node 的 `dgram`。Node 宿主下经直连后端；浏览器里经网关，网关默认不转发 UDP，`--allow-udp 53,123` 按目的端口放行，每条连接每个方向限每秒 50 个数据报、32 KiB。错误照 Linux 对 ICMP 的规矩在已连接的套接字上报，被网关拒绝的目的地之后当场 `EPERM`。一次往返约 0.5–1.2 毫秒（三种浏览器，经本机网关）。
 
 **出站网络**接通后，box 里的 curl 和 git 能访问 box 之外的服务器：同一组 HTTP/HTTPS 用例（证书校验、16 MiB 上传下载、git 的智能协议与哑协议、`push`）分别经直连后端和 Wisp 网关跑通，Node 和 Chromium 里都有。对真实互联网手工试过两次（不在自动测试里）。一次经开发容器的 HTTPS 代理（TLS 由代理重签）：box 里的 git 从 GitHub 克隆了本仓库，curl 取回了 example.com 的页面，pip 从 PyPI 安装了 requests 及其依赖。一次在没有 TLS 拦截的机器上经 Wisp 网关：curl（mbedTLS 加镜像自带的 Mozilla 根证书）校验通过了 example.com、PyPI、npm 和 GitHub 的证书链，git 经 https 克隆了一个公开仓库，Python 的 ssl（OpenSSL）校验通过并用 pip 装了包。BusyBox 的 `wget` 也经 https 取回了 example.com、GitHub 和 PyPI 的内容（它自带的 TLS 不校验证书）。同一台机器上 box 里的 node：`https.get` 和 `fetch` 校验通过并取回了 example.com、npm registry、PyPI、GitHub、Google、Cloudflare、nodejs.org、Wikipedia 的页面（其中三个是 Brotli 压缩的），badssl.com 的错主机名、过期、自签、不可信根四种证书都被拒绝；`npm install express`（65 个包）约 4 秒，`npx cowsay` 能下载并运行。这些检查后来写成了脚本（`tests/e2e/demo-smoke.mjs`）：无头 Chromium 打开跑着的演示页，普通模式和 `frame` 模式各一遍，经网关对真实站点跑 curl、wget、node（`https.get`、`fetch`、过期证书被拒）、`npm install express`（约 5 秒）、`npx`、Python 的 https、`pip install`、`git clone`，并确认 box 里的 Express 服务器出现在页面的 Portal 预览里；两种模式都通过。之后脚本又加上对真实 registry 的前端工程：create-vite 的七个模板各自创建、安装、构建，其中三个再跑开发服务器（预览里显示、热更新、停止后 Portal 消失）和 `npm run preview`，另有 ESLint、svelte-check 和 vitest 的三种环境；共 72 项，全部通过。
 
@@ -47,7 +49,7 @@
 
 **前端工程**：`node:wasi` 已实现，napi-rs 发的 Wasm 绑定（rolldown、oxc、Tailwind 4 的 oxide）因此能加载，Vite 8 能用。`npm create vite@latest` 的 react-ts、react、vue-ts、vue、svelte-ts、svelte、vanilla-ts 七个模板照官方文档建好、装好依赖，`npm run dev`（页面出现在 Portal 预览里，改文件后热更新，React 与 Vue 保留组件状态）、`npm run build`（含模板的类型检查）、`npm run preview` 都能用，ESLint、svelte-check、vitest（node、happy-dom、jsdom 三种环境）也能跑。没有 wasm32 构建的原生依赖由镜像里的“替身”代劳，项目文件不用改：lightningcss 用同版本的 lightningcss-wasm，TypeScript 7（Go 写的原生编译器）的 `tsc` 用 TypeScript 6.0 代跑；替身第一次用到时从 registry 装进 `~/.cache`，并打印一行说明。无头 Chromium 对真实 registry 实测：创建加安装 3–14 秒，开发服务器 1–2 秒就绪，热更新约 0.1 秒，构建 1–5 秒。esbuild 与 Rollup 4 的原生绑定同样由替身代劳（同版本的 esbuild-wasm、`@rollup/wasm-node`），所以 Vite 5–7、tsx、tsup 也照文档可用（Vite 7 的 react-ts 模板：构建约 5 秒，开发服务器不到 1 秒就绪）。不能用的：oxlint、SWC、sass-embedded 没有可用的构建（分别用 ESLint、`@vitejs/plugin-react`、`sass`）。
 
-Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.8 MiB（gzip 1.6 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增约 4.8 MiB，带全部可选程序的镜像约 31 MiB（再带 FFmpeg 约 40 MiB），启动时的下载量不变。还没有：`http2`、出站 UDP、JS 流上的 TLS、原生插件（`.node`）、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli 和 Zstandard 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
+Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 个领域通过约 80%，另测 wasi 100%、dns 100%、dgram 85%、https 84%、zlib 73%、tls 52%、crypto 40%（多为没实现的算法和 OpenSSL 的错误文本）。CPU 密集代码与原生 Node 同速，TLS 的大块传输约 45 MB/s（原生的十分之一，握手约 12 ms）；运行时 5.8 MiB（gzip 1.6 MiB），只在第一次运行 node 时下载，`node -e 0` 约 0.07 秒；它和 npm 让演示镜像再增约 4.8 MiB，带全部可选程序的镜像约 31 MiB（再带 FFmpeg 约 40 MiB），启动时的下载量不变。还没有：`http2`、JS 流上的 TLS、原生插件（`.node`）、调试器。它不入库也不默认启用：先 `npm run build:node`（要 TLS、Brotli 和 Zstandard 还得先用工具链编出原生库，见 [toolchain.md](toolchain.md)），启动时再给 `jsExecutables: true`（演示页加 `?node=1`）。设计、证据和缺口清单在 [architecture.md](architecture.md) 的“Node.js（原型）”。
 
 ## 与 BrowserPod 的对照
 
@@ -96,11 +98,11 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **同时存在的进程数约 120 个。** Chromium 每个页面最多允许约 123 个 WebAssembly 内存（每个内存固定占用一大段地址空间，与大小无关）；Firefox 约 1000 个；WebKit 按内存的最大值算总额，默认上限 2 GiB 的进程只能同时有约 23 个。超过后 `fork`/`execve` 最多等 2 秒，仍不够就返回 `ENOMEM`，已有进程不受影响。进程一个接一个运行没有数量限制：退出进程的内存会被回收复用；只有在运行用户代码时被杀死的进程，内存要等浏览器垃圾回收。
 - **信号在系统调用边界和循环头取。** 经 `prepare-wasm` 处理的程序在计算中也能进 handler、被 `^Z` 停住、收到定时器信号，延迟约 0.2–0.7 ms；代价通常是 0–5% 的速度（解释器的分派循环最坏约 10%）和 2–4% 的体积。没有循环的长代码段和单条很慢的指令要执行完才取信号；没重新处理的旧二进制仍只在系统调用处取。
 - **`fork`/`setjmp` 需要预处理。** 没经过 `prepare-wasm` 的二进制调用 `fork` 会得到 `ENOSYS`，`longjmp` 会终止进程；在信号 handler 里 `fork`/`setjmp` 不支持。`vfork` 等同 `fork`：父进程不等子进程 `exec` 或退出就继续运行，子进程改的内存父进程看不到，靠这两点的程序会出错。
-- **出站网络只有 TCP，浏览器里必须有网关。** 没有外部 UDP、ICMP、IPv6（`ping`、`ntpd` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错；MX、TXT 这类记录要给内核配上游解析器（`network.dns`，查询经 TCP 走网关）才查得到，A 记录仍是替身地址。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
+- **出站网络在浏览器里必须有网关。** UDP 要网关显式放行目的端口（`--allow-udp`，默认关、有限速），端口没人听这类 ICMP 错误报不出来；没有 ICMP、IPv6（`ping` 不可用）；没配网络后端时 `connect()` 到 box 之外返回 `ENETUNREACH`。域名在网关一侧解析，box 里看到的是 198.18.0.0/15 的替身地址，不存在的名字要到连接时才报错；MX、TXT 这类记录要给内核配上游解析器（`network.dns`，查询经 TCP 走网关）才查得到，A 记录仍是替身地址。经 Wisp 时没有半关闭（`shutdown(SHUT_WR)` 对端收不到），连接是否成功要到读写时才知道；下行流量只有 Chromium 能反压，其他浏览器里读得慢的连接会占用内存。外部主机不能主动连进 box。
 - **进程之间不共享内存。** 各进程的内存相互独立：`MAP_SHARED` 映射是各进程自己的副本（可写的文件映射在 `msync`、`munmap` 和退出时把变了的字节写回文件，继承下来的匿名共享映射在 `fork` 后各自独立），`shmat` 返回 `EOPNOTSUPP`，`shm_open` 和 `sem_init(pshared)` 返回 `ENOSYS`，`PTHREAD_PROCESS_SHARED` 返回 `ENOTSUP`。命名信号量和经套接字传描述符由内核实现，不受影响。
 - **尚未实现**：`splice`/`tee`、`SO_PEERCRED`、`AF_NETLINK`、`capget`、`memfd_create`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它不限制什么，各进程的内存各自增长到自己的上限。
-- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 或外部 UDP 的 `ping`、`ntpd`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
+- **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
 - **Node.js 不在沙箱内。** WebAssembly 程序只能调用内核；JavaScript 可执行文件（Node 运行时就是一个）却在 Worker 里以它所在的源的权限运行，box 里任何程序都能写一个再执行，从而读写这个源的存储、绕过出站网络策略直接联网。所以默认关闭，执行它得到 `EACCES`；用 `jsExecutables: true` 开启前，要么信任 box 里的内容，要么用 `boot({ frame })` 把 box 放进专用的源（[architecture.md](architecture.md) 的“隔离的源”）。
@@ -122,11 +124,11 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 模块 | 进度 | 工作量 |
 | --- | --- | --- |
 | 内核补全：`epoll`、pty、`inotify`、内存回收，以及 BusyBox 暴露的缺口（`sendfile`、IPC、挂载、内核日志等） | 已完成 | 0.5 份 |
-| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 已完成；没有编 HTTP/2 | 1–1.5 份 |
+| 工具链与真实工具：LLVM ≥ 21 + wali-musl，BusyBox、bash、git、curl | 已完成（curl、git 含 HTTP/2；没有 HTTP/3） | 1–1.5 份 |
 | 文件系统：可按块加载的镜像、覆盖层、OPFS 持久化 | 镜像、按块加载、缓存、覆盖层和整盘持久化已完成；OPFS 可作为外部存储挂载，没有用作根文件系统的持久化后端 | 0.5–1 份 |
-| 出站网络：DNS、可自托管的 TCP 网关 | 已完成（Wisp 协议）；没有 UDP 和免网关的 `fetch` 网络 | 0.5–1 份 |
+| 出站网络：DNS、可自托管的网关（TCP，UDP 按端口放行） | 已完成（Wisp 协议）；没有免网关的 `fetch` 网络 | 0.5–1 份 |
 | Portal：流式响应、WebSocket、公网中继 | 已完成；中继要自己部署，没有托管服务 | 0.5–1 份 |
-| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 已做约 1.2 份：npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈；还缺 http2、出站 UDP、调试器、原生插件 | 还需约 0.4–0.6 份 |
+| Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | 已做约 1.2 份：npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈；还缺 http2、调试器、原生插件 | 还需约 0.4–0.6 份 |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）的速度和 npm 的 HTTPS 已补齐，剩多线程程序偶发崩溃与内存额度；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | 还需约 0.2 份 |

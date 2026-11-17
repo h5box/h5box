@@ -38,9 +38,9 @@ image built with it present contains it, and whoever distributes such an image
 distributes FFmpeg and these libraries under their licences (the versions and
 sources are listed in docs/toolchain.md).
 
-The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0), which
-is installed from npm and is not included in this repository or in the
-browser bundles.
+The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0) and on
+ws (MIT licence, see below), which are installed from npm and are not
+included in this repository or in the browser bundles.
 
 The relay (relay/) depends on ws (MIT licence, Copyright (c) 2011 Einar Otto
 Stangvik and contributors), which is installed from npm and is not included
