@@ -43,8 +43,8 @@ export default async function ({ page, step, assert, has, requested }) {
       console.log(`  frames of programs ${files ? 'name their files' : 'have no files (JavaScriptCore)'}`);
     });
   } finally {
-    await page.evaluate(() => {
-      window.stackbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.stackbox?.shutdown();
       delete window.stackbox;
     });
     // The runner checks one worker-script download per page load: the second box's is not one of those.

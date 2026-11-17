@@ -125,8 +125,8 @@ export default async function ({ page, step, assert, has, requested }) {
     });
   } finally {
     await served.close();
-    await page.evaluate(() => {
-      window.reactbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.reactbox?.shutdown();
       delete window.reactbox;
       // The click went into the preview: give the keyboard back to the terminal, as the next steps type there.
       window.xterm.focus();

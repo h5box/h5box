@@ -119,8 +119,8 @@ export default async function ({ page, step, assert, has, requested }) {
     });
   } finally {
     await served.close();
-    await page.evaluate(() => {
-      window.vitebox?.shutdown();
+    await page.evaluate(async () => {
+      await window.vitebox?.shutdown();
       delete window.vitebox;
     });
     // The runner checks one worker-script download per page load: the second box's is not one of those.

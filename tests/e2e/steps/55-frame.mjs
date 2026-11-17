@@ -380,7 +380,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
             const boots = [];
             let box;
             for (let i = 0; i < 4; i++) {
-              box?.shutdown();
+              await box?.shutdown();
               const t0 = performance.now();
               box = await window.boot(options);
               boots.push(performance.now() - t0);
@@ -408,7 +408,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
             const t0 = performance.now();
             await box.run('/bin/sh', ['-c', 'seq 1 50000'], { terminal: sink });
             const output = performance.now() - t0;
-            box.shutdown();
+            await box.shutdown();
             // The first boot fetches and compiles what later ones find cached.
             return {
               firstBoot: boots[0],

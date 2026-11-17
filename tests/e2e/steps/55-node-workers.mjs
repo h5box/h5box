@@ -84,8 +84,8 @@ if (!isMainThread) {
       );
     });
   } finally {
-    await page.evaluate(() => {
-      window.workerbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.workerbox?.shutdown();
       delete window.workerbox;
     });
     // The runner checks one worker-script download per page load: this box's is not one of those.

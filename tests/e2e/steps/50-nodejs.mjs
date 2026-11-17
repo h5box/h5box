@@ -72,8 +72,8 @@ export default async function ({ page, step, assert, has, capture, requested }) 
       assert.equal(body, 'node says /hello');
     });
   } finally {
-    await page.evaluate(() => {
-      window.nodebox?.shutdown();
+    await page.evaluate(async () => {
+      await window.nodebox?.shutdown();
       delete window.nodebox;
     });
     // The runner checks one worker-script download per page load: the second box's is not one of those.

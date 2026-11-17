@@ -112,7 +112,7 @@ async function measure(name, other, deepFile) {
       const t = performance.now();
       const info = await box.mountImage(url);
       times.push({ kernel: info.mountMs, page: performance.now() - t, entries: info.entries });
-      box.shutdown();
+      await box.shutdown();
     }
     return times;
   }, name);

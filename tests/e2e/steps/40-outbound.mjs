@@ -90,8 +90,8 @@ export default async function ({ page, step, assert, root, url, requested }) {
       });
     }
   } finally {
-    await page.evaluate(() => {
-      window.outbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.outbox?.shutdown();
       delete window.outbox;
     });
     await gateway.close();

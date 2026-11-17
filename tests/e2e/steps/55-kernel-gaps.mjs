@@ -40,8 +40,8 @@ export default async function ({ page, step, assert, has, capture, requested, ro
       assert.deepEqual(await run('/opt/tests/gaps', ['memory']), { code: 0, out: `memory ${3 * GiB}\n` });
     });
   } finally {
-    await page.evaluate(() => {
-      window.gapsbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.gapsbox?.shutdown();
       delete window.gapsbox;
     });
     // The runner checks one worker-script download per page load: the second box's is not one of those.

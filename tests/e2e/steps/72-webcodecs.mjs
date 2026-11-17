@@ -157,7 +157,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
       try {
         return await box.exists('/dev/webcodecs');
       } finally {
-        box.shutdown();
+        await box.shutdown();
       }
     });
     // The runner checks one worker-script download per page load: the second box's is not one of those.

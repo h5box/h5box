@@ -22,7 +22,7 @@ export default async function ({ page, step, assert, has, requested }) {
             const where = /CHECK failed: .*\((\S+:\d+)\)/.exec(out)?.[1] ?? `exit ${code}`;
             failures[where] = (failures[where] ?? 0) + 1;
           } finally {
-            box.shutdown();
+            await box.shutdown();
           }
         }
         return { failures, ms: performance.now() - t0 };

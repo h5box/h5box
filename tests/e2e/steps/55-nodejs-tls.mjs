@@ -195,8 +195,8 @@ export default async function ({ page, step, assert, has, root, url, requested }
       });
     }
   } finally {
-    await page.evaluate(() => {
-      window.tlsbox?.shutdown();
+    await page.evaluate(async () => {
+      await window.tlsbox?.shutdown();
       delete window.tlsbox;
     });
     await gateway.close();

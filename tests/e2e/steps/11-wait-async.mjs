@@ -21,7 +21,7 @@ export default async function ({ page, step, assert, has, browserName, requested
           }
           return lines;
         } finally {
-          box.shutdown();
+          await box.shutdown();
         }
       }, native ? "the host's own" : 'waiting workers');
       console.log(`  ${lines.replace(/\n/g, '\n  ')}`);
