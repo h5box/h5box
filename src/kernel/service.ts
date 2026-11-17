@@ -9,7 +9,7 @@ import { handleAccess, portAccess, type DirHandleLike } from '../shared/dir-acce
 import { E, KError } from '../shared/errno.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
 import { blobDriver, type BlobFile } from './fs/blobs.ts';
-import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs } from './fs/extfs.ts';
+import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { mountImage, type ImageInfo } from './fs/imagefs.ts';
@@ -188,6 +188,8 @@ export type ServiceEvent =
   | { type: 'exit'; pid: number; status: number }
   | { type: 'listen'; port: number; listening: boolean }
   | { type: 'log'; level: string; message: string }
+  /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
+  | { type: 'outside-change'; path: string }
   | FetchEvent;
 
 export class KernelService {
@@ -551,8 +553,28 @@ export class KernelService {
   // --- external storage (begin) ---
 
   /** See mountStorage(). */
-  mount(path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
-    return mountStorage(this.kernel, path, source, readOnly);
+  async mount(path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
+    const info = await mountStorage(this.kernel, path, source, readOnly);
+    const fs = this.extFs(path);
+    if (fs.shared) fs.onOutsideChange = (p) => this.emit({ type: 'outside-change', path: `${path.replace(/\/+$/, '')}/${p.join('/')}` });
+    return info;
+  }
+
+  /** The external storage mounted on `path`. */
+  private extFs(path: string): ExtFs {
+    const vfs = this.kernel.vfs;
+    const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
+    if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
+    return m.sb;
+  }
+
+  /**
+   * Sets the overlay of the directory mounted on `path` (fs/extfs.ts): files
+   * that may be executed and symbolic links, which the user's disk cannot
+   * hold for the box; kept in memory, never written (H5Box.readGitIndex).
+   */
+  overlay(path: string, entries: OverlayEntry[], replace = true): void {
+    this.extFs(path).seed(entries, replace);
   }
 
   /** Unmounts external storage mounted with mount(); EBUSY while something in the box uses it. */

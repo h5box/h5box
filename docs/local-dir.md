@@ -15,6 +15,7 @@ const info = await box.mount('/mnt/project', {
   local: ['**/node_modules'], // 这些子目录放在 box 的内存里，不碰磁盘
 });
 // info: { path, fstype: 'localdir', files, directories, bytes }，只计顶层（其余按需读）
+// 挂载根是 git 仓库时同时读它的索引（执行位、符号链接，见“覆盖层”）；不要就传 { git: false }
 await box.run('/bin/sh', ['-c', 'cd /mnt/project && git status && npm ci']);
 await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box 写的都已落盘
 ```
@@ -26,13 +27,7 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 - **演示页**：Files 栏的“open a folder”（浏览器有 `showDirectoryPicker` 时出现）挂到 `/mnt/project`，`node_modules` 留在 box 里。
 - **Node**：`mount(kernel, path, { type: 'directory', handle })`（`src/node/index.ts`）接受任何实现了所用那部分接口的对象；测试用 `tests/integration/dir-handle.ts` 的假句柄（宿主目录上，行为照 Chromium 实测）。真实的宿主目录在 Node 里用 `{ type: 'host' }`。
 
-> **注意：仓库里提交过的符号链接，在这种挂载上看不见。** API 不给符号链接（不列出、按名字打开是“不存在”），于是 `git status` 把它们报成已删除（` D link`），agent 一句 `git add -A && git commit` 就会把删除提交进去。挂载后、让 agent 动手之前，在每个仓库里运行一次（有测试）：
->
-> ```sh
-> git ls-files -s | while read -r mode object stage path; do [ "$mode" = 120000 ] && printf '%s\n' "$path"; done | git update-index --skip-worktree --stdin
-> ```
->
-> 之后 `git status` 不再提它们，`git add -A` 也不会记下删除，磁盘上的链接原样不动。嵌入方可以在 `mount()` 之后自己用 `box.run()` 跑这一句（对挂载点下的每个仓库）。切到一个符号链接不同的分支时，git 试着建链接、得到 `EPERM`，打印 “unable to create symlink … Operation not permitted”，磁盘上的链接仍是原样；那个分支新增的链接显示为 ` D`，不要提交，切回来就好。同样看不见的还有 Chromium 拒绝的名字（`desktop.ini`、`*.lnk` 等），仓库里有的话处理办法相同（按路径设 skip-worktree）。
+> **git 仓库：执行位与符号链接只存在于 box 的视图里。** 这个 API 不给磁盘上的符号链接，也不给权限位。挂载根是 git 工作区、镜像里有 git 时，`box.mount()` 用 box 里的 git 读一遍索引（`git ls-files -s -z`，链接的目标用 `git cat-file --batch`），把 `100755` 的文件显示成 `0755`、`120000` 的条目做成符号链接：都只在 box 的内存里（覆盖层），从不写盘。于是 `git status` 干净，`git commit -a`、`git add -A` 不会把可执行文件记成 `100644`、不会把链接记成删除。box 里 `chmod +x`、`ln -s` 也记在覆盖层里，git 照常记成 `100755`、`120000`；但磁盘上没有它们，宿主上的 git 会看到差异（见“覆盖层”）。不想要时 `mount(…, { git: false })`；宿主上切了分支而浏览器没有 `FileSystemObserver` 时，调 `box.readGitIndex(path)`。
 
 ## 结构
 
@@ -49,7 +44,8 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 
 - `src/shared/dir-access.ts`：`DirAccess` 把目录句柄变成按路径（名字数组）的异步操作：`list`（`entries()` 加每个文件的 `getFile()`，滤掉 Chromium 写入时的 `*.crswap` 交换文件）、`stat`、`file`（`getFile()` 快照）、`create`（先查不存在再建，`getFileHandle({ create })` 本身会打开已有的）、`remove`、`move`（`FileSystemFileHandle.move()`，引擎不支持时复制再删）、`writer`（`createWritable()`）、`foldsCase`（用已有的名字判断大小写，不建任何文件）、`watch`（`FileSystemObserver`）。DOMException 到 errno 的表也在这里（OPFS 驱动共用）。`serveAccess`/`portAccess` 把同一接口搬过 MessagePort。
 - `src/kernel/fs/localdir.ts`：驱动与写回句柄（见“写入”）。
-- `src/kernel/fs/extfs.ts`：驱动声明 `shared` 后，树按需读、过期后访问时核对（见“缓存与外部修改”）；`foldsCase`、`fileMode`、`LocalDirs` 也在这里。
+- `src/kernel/fs/extfs.ts`：驱动声明 `shared` 后，树按需读、过期后访问时核对（见“缓存与外部修改”）；`foldsCase`、`fileMode`、`LocalDirs`、覆盖层（`seed`、`ExtLink`，见“覆盖层”）也在这里。服务调用 `overlay` 设覆盖层，外面改了文件时发 `outside-change` 事件。
+- `src/api/git-overlay.ts`：从 git 索引算出覆盖层（API 层，`H5Box.readGitIndex`）。
 - 内核的配合：`Restart`（`src/shared/errno.ts`）——查找要先问存储时抛出，系统调用分派（`kernel.ts`）与服务调用（`worker.web.ts`、`LocalLink`）等它然后从头重跑这个调用；抛出点都在调用改动任何东西之前。`SuperBlock.execAll`（`vfs.ts` 的 `mayAccess`）。`close(2)` 等写回（`sys/fs.ts`）。
 
 ## 语义映射
@@ -58,13 +54,14 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 
 | 操作 | 本地目录（box 里） | Linux 的 vfat / exfat | 说明 |
 | --- | --- | --- | --- |
-| 模式位 | 文件 `0644`，目录 `0755`，属 root | 默认 `fmask`/`dmask` 取自 umask：一律 `0755`；udisks 挂 vfat 带 `showexec`：只有 `.exe`/`.com`/`.bat` 有执行位，其余 `0644` | 选 `0644`：用户已有的仓库多半是 `core.filemode=true`（Linux、macOS 上建的），全显示 `0755` 会让 git 把每个普通文件都报成模式变化，`git commit -a` 会改掉整个仓库的模式；`0644` 只影响本来就是 `100755` 的几个文件 |
+| 模式位 | 文件 `0644`，覆盖层说可执行的 `0755`；目录 `0755`；属 root | 默认 `fmask`/`dmask` 取自 umask：一律 `0755`；udisks 挂 vfat 带 `showexec`：只有 `.exe`/`.com`/`.bat` 有执行位，其余 `0644` | 选 `0644`：用户已有的仓库多半是 `core.filemode=true`（Linux、macOS 上建的），全显示 `0755` 会让 git 把每个普通文件都报成模式变化；可执行的那些由覆盖层（git 索引、box 的 `chmod`）补上 |
 | 执行 | 挂载上的任何普通文件都能执行，`access(X_OK)` 成功 | 要有执行位（默认都有） | 模式是编的，不拿它拦执行（`SuperBlock.execAll`），所以 `./build.sh`、`./configure` 照常跑。按 `st_mode` 自己判断的程序（BusyBox 的 `test -x`、bash 在 `PATH` 里找命令）看到的是不可执行 |
-| `chmod`、`chown` | 成功、不改 | 表示不了的改动 `EPERM`，带 `quiet` 时成功不改；只改写权限位会设/清只读属性 | 同 `quiet`：tar、`cp -p` 不因此失败；`git init` 由此判定 `core.filemode=false` |
+| `chmod`、`chown` | `chmod` 的执行位记进覆盖层（内存里，不写盘），其余位与 `chown` 成功、不改 | 表示不了的改动 `EPERM`，带 `quiet` 时成功不改；只改写权限位会设/清只读属性 | tar、`cp -p` 不因此失败；`git init` 判定 `core.filemode=true`（box 的视图里执行位改得了） |
 | `utimensat`（`touch -d`、`tar x`、`cp -p`） | 成功、不改；`mtime` 是磁盘上文件最后一次改变的时间（毫秒） | 能存 mtime（2 秒精度） | API 设不了时间。`touch 已有文件` 也不更新时间（见“限制”） |
-| 符号链接、硬链接 | `EPERM` | `EPERM` | `git init` 判定 `core.symlinks=false`（仓库里的链接检出成写着目标的普通文件）；`node_modules` 放在磁盘上时 npm 建 `.bin` 链接失败，要 `--no-bin-links`，所以 `node_modules` 应当留在本地 |
+| 符号链接 | 成功，记在覆盖层里（内存里，不写盘）：`lstat`、`readlink`、跟随、`rename`、`unlink`、列目录都认它；磁盘上同名的真实文件出现时以磁盘为准 | `EPERM` | box 里的程序（git、npm 的 `.bin`）照常用链接，但卸载就没了、宿主上看不到（见“覆盖层”） |
+| 硬链接 | `EPERM` | `EPERM` | |
 | 设备、FIFO、套接字 | `EPERM` | `EPERM` | 普通文件可以 `mknod` |
-| 宿主上的符号链接 | 看不到：不列出，按名字打开得 `ENOENT` | — | Chromium 实测（指向目录里、目录外、目录、不存在的都一样），所以 box 出不了所选目录 |
+| 宿主上的符号链接 | API 看不到：不列出，按名字打开得 `ENOENT`，也不会在它的名字上建文件；git 仓库里跟踪着的由覆盖层从索引补上（目标照索引） | — | Chromium 实测（指向目录里、目录外、目录、不存在的都一样）与源码（`LocalFileUtil` 对链接一律答“不存在”），所以 box 出不了所选目录 |
 | 宿主上的 FIFO | 一个空的普通文件 | — | Chromium 实测 |
 | 大小写 | 挂载时用已有的名字判断：从顶层起（最多看 200 项）找一个含字母的名字，换大小写再查；一个都没有（空目录）就等到第一个含字母的名字出现（box 建的或用户放进来的）再用它判断。从不为此建文件。Windows、macOS（默认的卷）上：查找不区分大小写、保留大小写，只改大小写的改名经一个临时名两步完成 | vfat、exfat：查找不区分大小写、保留大小写 | `git init` 由此判定 `core.ignorecase=true`。比较用 `normalize('NFC').toLowerCase()`（macOS 上同一名字的 NFC/NFD 两种写法也算一个） |
 | 名字 | 含 `\`：`EINVAL`；超过 255 字节：`ENAMETOOLONG`；Chromium 拒绝的名字（`desktop.ini`、`*.lnk` 等）：`EINVAL`，磁盘上这些名字也不列出 | 含 `\ : * ? " < > \|` 的名字 `EINVAL` | |
@@ -76,7 +73,20 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 | 只读挂载 | 写类操作 `EROFS` | 同左 | |
 | `mmap` | 同外部存储：映射时读进来，`MAP_SHARED` 写回在 `msync`/`munmap` | — | |
 
-在本容器的真实 Linux（ext4）上核对：一个 `core.filemode=true` 的仓库（5 个普通文件、一个 `100755` 的脚本），把所有文件改成 `0644` 后 `git status` 只报那个脚本，改成 `0755` 后报全部 5 个普通文件；`-c core.filemode=false` 时都不报。用户的仓库要是有可执行文件，在 box 里 `git config core.fileMode false` 一次（vfat、WSL 的 Windows 盘上 git 也是这样用的）。
+在本容器的真实 Linux（ext4）上核对：一个 `core.filemode=true` 的仓库（5 个普通文件、一个 `100755` 的脚本），把所有文件改成 `0644` 后 `git status` 只报那个脚本，改成 `0755` 后报全部 5 个普通文件。那个脚本由覆盖层补上执行位。不建议在用户的仓库里设 `core.fileMode false`：它写进用户的 `.git/config`，宿主上的 git 从此也不认执行位。
+
+OPFS、宿主目录、Blob 的挂载仍是一律 `0755`、没有覆盖层：那些是 box 自己的存储，按模式位判断能否执行的工具（npm 的 `isexe` 等）要看到执行位，在上面新建的仓库 git 自己判成 `filemode=false`；本地目录是宿主上已有的检出，要迁就它的索引。
+
+## 覆盖层（执行位与符号链接）
+
+每个本地目录挂载一张表，只在 box 的内存里，从不写盘（`ExtFs.seed`、`ExtLink`、`ExtFile.setExec`）：
+
+- **执行位**：`chmod` 的执行位（其余位照旧成功不改）、创建文件时模式里的执行位（git 检出 `100755` 的文件就这样）、索引里 `100755` 的文件。显示为 `0755`，否则 `0644`。挂载上任何普通文件本来就能执行（`execAll`，不是 git 仓库的目录没有地方知道执行位），覆盖层管的是显示出来的模式。
+- **符号链接**：`symlink()` 成功并记在表里；索引里 `120000` 的条目也做成链接（目标是索引里的内容）。路径解析跟随它，`lstat`、`readlink`、`unlink`、`rename`（在内存里移动，盖住的文件从磁盘上删掉）、列目录都认它；它所在的目录移动时一起走。磁盘上同名的真实文件、目录出现时（用户在宿主上建的），以磁盘为准，表项去掉。
+- **从 git 索引播种**（API 层，`src/api/git-overlay.ts`）：`box.mount()` 对目录挂载在挂载根有 `.git` 时做（`{ git: false }` 关掉），用的是 box 里的 git（`ls-files -s -z`、`cat-file --batch`，不写索引），挂载里没读过的目录等读到时再套上；Node 里 2 个链接、1 个脚本约 240 ms，Chromium 67 ms。宿主上换了分支（`.git/index` 在外面变了）时重新播种：有 `FileSystemObserver` 就自动（内核发 `outside-change` 事件，API 防抖 100 ms 后重读），没有就调 `box.readGitIndex(path)`。重新播种只换掉上次播种的，box 自己 `chmod`、`ln -s` 的留着。
+- **宿主上看到什么**（测试里实测）：box 提交之后，box 里新建的链接、新加的执行位在磁盘上都不存在，所以宿主上的 git 报 `D newlink`（链接“被删了”）和 `M new.sh`（`old mode 100755` / `new mode 100644`）。宿主上 `git checkout -- new.sh newlink` 就按仓库补上。box 里 `git init` 的新仓库是 `core.filemode=true`、链接照常，同样只在 box 的视图里成立。
+- **卸载即丢**：重新挂载时只有索引里的会回来；box 里建了没提交的链接、执行位就没了。
+
 
 ## 写入
 
@@ -94,9 +104,9 @@ API 只能整文件替换：`createWritable()` 在文件旁写一个交换文件
 ## 缓存与外部修改
 
 - **按需读**：挂载只读顶层；第一次查找某个目录里的名字时才列它。`node_modules` 这种几万个文件的目录不碰就不读。
-- **缓存**：目录项（名字、类型）和文件的大小、修改时间缓存在内存里，查找、列目录、`stat` 不等存储。
+- **缓存**：目录项（名字、类型）和文件的大小、修改时间缓存在内存里，查找、列目录、`stat` 不等存储。一个 5 万个文件的树（500 个目录各 100 个）：挂载只读顶层，5 ms、堆 +0.3 MiB；`find` 读完全部 1.8 s，堆 +17.7 MiB（每项约 370 字节），之后一直留着（挂载期间不淘汰）。
 - **核对**：浏览器有 `FileSystemObserver`（Chromium）时，缓存一直有效，直到它报告变化：报告“新增”“删除”时下一次访问重新列那个目录，报告“修改”时重新 `getFile()` 那个文件；box 自己的改动也会被报告回来，与缓存相符的（新增的已有、删除的已没有）直接忽略；它说“不知道哪里变了”时全部作废，说“出错、停了”时改为下面的定时核对。观察者报告的变化还会在约 50 ms 后在后台核对一遍，于是 `inotify` 也能报给 box 里的程序。没有观察者时缓存 1 秒，过期后访问时核对（目录：`entries()` 加每个文件的 `getFile()`；文件：`getFile()`）。
-- **访问时核对怎么做到**：VFS 的查找是同步的，问存储是异步的。查找发现要问时抛 `Restart`，调用暂停，问完从头再跑一遍这个系统调用（`restarting()`，最多 64 次）；抛出点都在调用改动任何东西之前（路径解析、`getdents`、`stat`）。这一条由测试守着：只在测试里用的开关 `injectRestarts`（`extfs.ts`）让每个调用在它的每一个核对点都先被重跑一次；一组宽的负载（建目录、追加写、改名、`rm -rf`、执行挂载上的脚本并由它给父进程发信号、分几次读的目录、git 的建库、提交、`git mv`、切分支、带 `local` 的 `npm ci`）在开关开着时重跑两万多次，输出、磁盘上的结果、对磁盘的每类改动的次数都与不开时相同（`localdir.test.ts`）。开关只覆盖调用同步部分里的核对（全部查找都在那里，只有 `execve` 读完文件头之后找解释器那一步在 `await` 之后，而它在任何改动之前）。
+- **访问时核对怎么做到**：VFS 的查找是同步的，问存储是异步的。查找发现要问时抛 `Restart`，调用暂停，问完从头再跑一遍这个系统调用（`restarting()`，最多 64 次）；抛出点都在调用改动任何东西之前（路径解析、`getdents`、`stat`）。这一条由测试守着：只在测试里用的开关 `injectRestarts`（`extfs.ts`）让每个调用在它的每一个核对点都先被重跑一次；一组宽的负载（建目录、追加写、改名、`rm -rf`、执行挂载上的脚本并由它给父进程发信号、分几次读的目录、git 的建库、提交、`git mv`、切分支、带 `local` 的 `npm ci`）在开关开着时重跑两万多次，输出、磁盘上的结果、对磁盘的改动（逐条，临时文件名归一）都与不开时相同；共用用例（读写改名删除、模式与链接、1000 个文件、`grep -r`、git）逐个在开关下再跑一遍（约一万五千次重跑），同样相同（`localdir.test.ts`）。查到的唯一差别不是重跑造成的：git 有时多重写一次 `.git/index`（它的 racy-index 检查看时间），不注入时两次运行之间也会这样（127 与 129 次改动），比较时把它除外。开关只覆盖调用同步部分里的核对（全部查找都在那里，只有 `execve` 读完文件头之后找解释器那一步在 `await` 之后，而它在任何改动之前）。
 - **打开文件时总拿新的快照**（close-to-open）；快照之后文件在外面变了，读快照会失败（`NotReadableError`），句柄重取再读，所以打开着的文件也读到新内容。
 - **box 自己在改磁盘时不核对**：有排着队的改动时以 box 自己的看法为准，改完再核对；核对期间 box 改了树，这次结果丢掉。
 - **外面删掉了 box 打开着的文件**：之后的读和写回得 `ENOENT`（Linux 上能继续读写那个已删除的文件）。
@@ -107,9 +117,9 @@ API 只能整文件替换：`createWritable()` 在文件旁写一个交换文件
 
 - 是另一个文件系统（`st_dev` 不同）：跨它改名 `EXDEV`；`rm -rf`、`rmdir` 后再 `mkdir`（`npm ci` 就这样）都行。
 - 卸载即丢，也不进持久化：刷新页面（或重新挂载）后要重新 `npm ci`。用户磁盘上的 `node_modules`（宿主上 npm 装的，可能带宿主平台的原生模块）原样保留。
-- 占多少内存：react-ts 模板（51 个包，1381 个文件）装完 `du` 是 41 MiB，就是内核 Worker 里多出的文件内容（tmpfs 把内容放在内存里）；大一些的项目（几百个包）是几百 MiB。
+- 占多少内存：react-ts 模板（51 个包，1381 个文件）装完 `du` 是 41 MiB；在内核里（Node 量的，强制回收之后）是约 57 MiB 的 ArrayBuffer（tmpfs 给文件留的余量）加不到 1 MiB 的堆，卸载后放掉。大一些的项目（几百个包）是几百 MiB。
 - 能不能放进 box 自己可持久化的那一层（没做，估计）：最省事的是让 `local` 的目录由 box 自己文件系统里的一个目录承担（例如 `/var/lib/h5box/local/<嵌入方给的键>/node_modules`，放在持久化的根下面），挂载时接上去，持久化已经会存它：约半天到一天（`LocalDirs` 改为指向一个已有目录、键由嵌入方给、重载后接回、Node 与浏览器重载的测试）。代价是每次同步把几十上百 MiB 写进 IndexedDB。
-- 为什么要它：`node_modules` 动辄上万个小文件，每个文件写回一次 `createWritable` 约 2 ms；npm 还要建 `.bin` 符号链接（磁盘上 `EPERM`）。实测见下。
+- 为什么要它：`node_modules` 动辄上万个小文件，每个文件写回一次 `createWritable` 约 2 ms；放在磁盘上时 npm 建的 `.bin` 链接只在覆盖层里（卸载即丢，宿主上没有）。实测见下。
 
 ## 性能
 
@@ -133,10 +143,10 @@ box 里（e2e `76-localdir.mjs`；“内存”是同一 box 的 `/tmp`）：
 | 做什么 | 本地目录 | 内存 |
 | --- | --- | --- |
 | 共用用例：建、追加、改名、删除 / 模式与链接 / grep -r | 218–236 / 126–150 / 105–137 ms | |
-| 建 1000 个小文件（shell 循环）、`ls`、删 | 5.5–5.7 s（每个约 5.5 ms：查、建、打开、写回各一次以上的调用；缓存文件句柄之前 6.7 s） | |
+| 建 1000 个小文件（shell 循环）、`ls`、删 | 5.5–6.3 s（每个约 6 ms：查、建、打开、写回各一次以上的调用；缓存文件句柄之前 6.7 s） | |
 | git：init、add、commit、status、log（2 个文件） | 1.6 s | |
-| git，300 个文件：建 / `add` / `commit` / `status` / 再 `status` | 1518–1725 / 2929–2973 / 186–225 / 71–97 / 85–113 ms | 59–77 / 136–144 / 79–97 / 49 / 38–52 ms |
-| `npm ci`（react-ts 模板，51 个包，1381 个文件，41 MiB，离线缓存） | `node_modules` 留在 box：2.5–3.0 s；放在目录上（`--no-bin-links`）：10.3–11.5 s | |
+| git，300 个文件：建 / `add` / `commit` / `status` / 再 `status` | 1518–1725 / 2929–3488 / 186–234 / 71–97 / 85–113 ms | 59–83 / 136–196 / 79–97 / 48–49 / 38–54 ms |
+| `npm ci`（react-ts 模板，51 个包，1381 个文件，41 MiB，离线缓存） | `node_modules` 留在 box：2.5–3.0 s；放在目录上：10.3–11.5 s | |
 | `grep -rl` 过 `node_modules/vite/dist` | 留在 box：59–80 ms；在目录上：116–136 ms | |
 | frame 模式（页面代做文件操作）：git init、add、commit | 633–730 ms | |
 
@@ -167,10 +177,19 @@ Chromium 153 实测：
 - box 能碰到的只有用户选的那个目录及其下：路径是名字数组，从所选句柄一级级 `getDirectoryHandle`/`getFileHandle` 下去，API 不接受 `..`、`/`；宿主上的符号链接在 API 里看不到，跟不出去。frame 模式下页面再校验一遍 frame 发来的每个名字。
 - 权限由用户在浏览器里给（选择器、权限提示），box 只能用、不能要；用户在地址栏收回权限后，box 的操作得 `EACCES`，不会卡住（假句柄上验证：收回写权限后写得 `EACCES`、读照常，收回全部后读写都 `EACCES`，命令几秒内结束；无头 Chromium 里没有写权限的真实目录上 `createWritable()` 立即以 `NotAllowedError` 失败，没有等待）。
 - box 里是 root，能读写、删除这个目录里的一切（包括 `.git`）。要防 agent 误删，挂只读，或者让它在副本上干。
-- box 不往目录里写用户没要求的东西：删除打开着的文件不用回收站（留在内存里），判断大小写不建探测文件。会短暂出现在用户目录里的只有这些中间产物：
+- box 不往目录里写用户没要求的东西：删除打开着的文件不用回收站（留在内存里），判断大小写不建探测文件，覆盖层（执行位、链接）不写盘。只读挂载什么都不建、不改：用一个拒绝一切写入的句柄测过（读文件、跟随链接、`git status`、`git log`、读索引播种都照常，建、写、移、删的调用一次也没有，整棵树包括 `.git` 逐字节不变）。读写挂载上会短暂出现在用户目录里的只有这些中间产物：
   - `<名字>.crswap`：Chromium 写回一个文件时的交换文件（`createWritable()` 到 `close()` 之间）。用户在写回的那几毫秒里看得到；大文件的 writer 一直开着时（攒满 8 MiB 之后，到关闭为止）一直看得到；浏览器在写回中途崩溃时可能残留（是 Chromium 的文件，box 不认也不删）。box 的列表里滤掉了它。
   - `.h5box-<8 个字母数字>`：只在大小写不敏感的盘上、只改大小写的改名（`mv readme README`）时，两步改名之间的临时名，几毫秒；页面在两步之间关掉会留下它（内容完整，改回原名即可）。
   - 目录改名逐个文件进行（Chromium 不能移目录）：改名期间新旧两个目录同时可见，页面中途关掉会各留一半。
+
+## 给 agent 的说明
+
+（收尾时接进 `/etc/h5box/agent.md`。）
+
+- 挂载点（如 `/mnt/project`）是用户磁盘上的真实项目，不是副本：改动在 `close` 时落到用户的文件上，用户也可能同时在编辑器里改；别人的改动 1 秒内可见（Chromium 里几十毫秒）。
+- 符号链接和执行位只存在于 box 的视图里：仓库里跟踪着的已由 git 索引补上，自己 `ln -s`、`chmod +x` 的也能用、能提交，但磁盘上没有，用户那边的 git 会看到差异；不要为了“修好”它们去改 git 的配置（`core.fileMode`、`core.symlinks`）。
+- `node_modules`（以及挂载时指定的目录）在 box 的内存里，不在磁盘上：卸载或刷新页面就没了，要重新安装。
+- 不要做：在挂载上 `rm -rf` 大目录前不先看清楚（删的是用户的文件）；把大文件或大量小文件写进挂载（慢，构建产物放 `/tmp` 或留在本地的目录）；依赖 `touch` 改时间。
 
 ## 限制
 
@@ -178,13 +197,13 @@ Chromium 153 实测：
 - 没有观察者时，外部改动最多 1 秒后、在下一次访问时才可见；box 正在大量写磁盘时外部改动要等它写完。
 - `touch 已有文件` 不更新修改时间（`utimensat` 成功不改），依赖 `touch` 触发重建的 `make` 要改用真的改写。
 - 建大量小文件慢（每个约 5–6 ms），追加写大文件每次关闭都复制整个文件。
-- 读目录时边读边删会跳过项（`rm -r` 一个几百项的目录删不干净）：内存文件系统也一样，是 `src/kernel/fs/file.ts` 里 `getdents` 的位置语义，另一条线在修；测试里暂用 `rm dir/*`。
 - 容量（`df`）显示 0；inode 号每次挂载都变；磁盘上的目录与 box 的 `/proc/mounts` 里的 `directory:<名字>` 只有名字，没有完整路径（API 不给）。
 - 磁盘上的写入在本容器里只在 OPFS 句柄上量过数字；真实磁盘（Windows、macOS 的大小写不敏感卷，`.crswap` 的去留，`move()` 是否支持本地文件，在看不见的符号链接的名字上新建文件）没测，假句柄按 Chromium 的行为（实测的，及源码里 `LocalFileUtil` 对符号链接一律答“不存在”）模拟了大小写折叠、没有 `move()` 时的复制、不在符号链接处建文件。
-- 仓库里的符号链接看不见（见“用法”下的注意）。
+- `local` 的目录不进持久化，刷新页面要重新安装；放进 box 可持久化的那一层是候选（估计半天到一天），没做：每次同步往 IndexedDB 写几十到几百 MiB 不划算。
+- 执行位与符号链接只在 box 的视图里（覆盖层）：box 提交了的新链接、新执行位，宿主上的 git 看到的是删除和模式变化；卸载后 box 自己加的、没进索引的就没了。
 
 ## 测试
 
-- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；经 MessagePort（含越界路径被拒）。
-- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载；仓库里的符号链接（skip-worktree 之后 `git add -A` 不记删除、宿主上链接原样、不在链接处建文件）。
-- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；卸载。
+- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；经 MessagePort（含越界路径被拒）。
+- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘。
+- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；卸载。

@@ -26,12 +26,15 @@ export interface FakeOptions {
   noMove?: boolean;
   /** Counts the calls the box makes, by name. */
   calls?: Map<string, number>;
+  /** The changes the box makes to the disk, in order: "<call> <path>". */
+  log?: string[];
 }
 
 const dom = (name: string, message = name): DOMException => new DOMException(message, name);
 
-function count(o: FakeOptions, call: string): void {
+function count(o: FakeOptions, call: string, at?: string): void {
   o.calls?.set(call, (o.calls.get(call) ?? 0) + 1);
+  if (at !== undefined) o.log?.push(`${call} ${at}`);
 }
 
 function allowed(o: FakeOptions, mode: 'read' | 'readwrite'): void {
@@ -68,7 +71,7 @@ class FakeFile implements FileHandleLike {
     this.o = o;
     if (!o.noMove) {
       this.move = async (dir, name) => {
-        count(o, 'move');
+        count(o, 'move', `${this.at} -> ${path.join((dir as FakeDir).at, name)}`);
         allowed(o, 'readwrite');
         checkName(name);
         const to = path.join((dir as FakeDir).at, name);
@@ -88,7 +91,7 @@ class FakeFile implements FileHandleLike {
   }
 
   async createWritable(options: { keepExistingData?: boolean } = {}): Promise<WritableLike> {
-    count(this.o, options.keepExistingData ? 'createWritable(keep)' : 'createWritable');
+    count(this.o, options.keepExistingData ? 'createWritable(keep)' : 'createWritable', this.at);
     allowed(this.o, 'readwrite');
     if (!fs.existsSync(this.at)) throw dom('NotFoundError');
     const swap = `${this.at}.crswap`;
@@ -144,7 +147,7 @@ class FakeDir implements DirHandleLike {
   }
 
   async getDirectoryHandle(name: string, options: { create?: boolean } = {}): Promise<DirHandleLike> {
-    count(this.o, options.create ? 'getDirectoryHandle(create)' : 'getDirectoryHandle');
+    count(this.o, options.create ? 'getDirectoryHandle(create)' : 'getDirectoryHandle', options.create ? path.join(this.at, name) : undefined);
     allowed(this.o, options.create ? 'readwrite' : 'read');
     const e = this.entry(name);
     if (e) {
@@ -157,7 +160,7 @@ class FakeDir implements DirHandleLike {
   }
 
   async getFileHandle(name: string, options: { create?: boolean } = {}): Promise<FileHandleLike> {
-    count(this.o, options.create ? 'getFileHandle(create)' : 'getFileHandle');
+    count(this.o, options.create ? 'getFileHandle(create)' : 'getFileHandle', options.create ? path.join(this.at, name) : undefined);
     allowed(this.o, options.create ? 'readwrite' : 'read');
     const e = this.entry(name);
     if (e) {
@@ -171,7 +174,7 @@ class FakeDir implements DirHandleLike {
   }
 
   async removeEntry(name: string, options: { recursive?: boolean } = {}): Promise<void> {
-    count(this.o, 'removeEntry');
+    count(this.o, 'removeEntry', path.join(this.at, name));
     allowed(this.o, 'readwrite');
     const e = this.entry(name);
     if (!e) throw dom('NotFoundError');

@@ -156,13 +156,38 @@ export default async function ({ page, step, assert, root, url, browserName, req
         const s = await git('git status --short');
         assert.equal(s.out, ' M src/f7.txt\n');
         const s2 = await git('git status --short');
-        times[where] = `make ${m.ms}, add ${a.ms}, commit ${c.ms}, status ${s.ms}, again ${s2.ms} ms`;
+        const r = await git('rm -rf src .git && ls -A | wc -l');
+        assert.equal(r.out.trim(), '0');
+        times[where] = `make ${m.ms}, add ${a.ms}, commit ${c.ms}, status ${s.ms}, again ${s2.ms}, rm -rf ${r.ms} ms`;
       }
-      // (Not rm -rf: removing while reading a directory skips entries, docs/local-dir.md.)
       await release(p, '/mnt/git');
       await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-git', { recursive: true })));
       console.log(`     on the directory: ${times.directory}`);
       console.log(`     in memory:        ${times.memory}`);
+    });
+
+    await step("localdir: a repository's index puts execute bits and links back into the box's view when mounted again", async () => {
+      if (!(await has('/usr/bin/git'))) return console.log('     (no git)');
+      await mountOpfs(p, 'localdir-repo', '/mnt/repo');
+      await ok(
+        p,
+        "cd /mnt/repo && git init -q && printf '#!/bin/sh\\necho ran\\n' > run.sh && chmod +x run.sh && echo t > target.txt && ln -s target.txt link && git add -A && git -c user.email=t@h5box.test -c user.name=t commit -qm one",
+      );
+      await release(p, '/mnt/repo');
+      // The folder has neither: no link, no modes.
+      const names = await p.evaluate(async () => {
+        const out = [];
+        for await (const [name] of window.dirs['localdir-repo'].entries()) out.push(name);
+        return out.sort();
+      });
+      assert.deepEqual(names, ['.git', 'run.sh', 'target.txt']);
+      const t0 = Date.now();
+      await p.evaluate(() => window.h5box.mount('/mnt/repo', { type: 'directory', handle: window.dirs['localdir-repo'] }));
+      console.log(`     mounted with the index read in ${Date.now() - t0} ms`);
+      const r = await ok(p, 'cd /mnt/repo && git status --porcelain && stat -c %a run.sh && readlink link && ./run.sh');
+      assert.equal(r.out, '755\ntarget.txt\nran\n');
+      await release(p, '/mnt/repo');
+      await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-repo', { recursive: true })));
     });
 
     await step('localdir: npm ci with node_modules in the box, against on the directory', async () => {
@@ -183,9 +208,8 @@ export default async function ({ page, step, assert, root, url, browserName, req
       await ok(p, 'mkdir -p /root/.npm && tar -xf /tmp/npm-cache.tar -C /root/.npm && rm /tmp/npm-cache.tar');
       for (const local of [true, false]) {
         await mountOpfs(p, 'localdir-app', '/mnt/app', { contents, local: local ? ['**/node_modules'] : [] });
-        // On the folder there are no symbolic links for node_modules/.bin (npm says EPERM, as on vfat): --no-bin-links.
-        const links = local ? '' : ' --no-bin-links';
-        const r = await ok(p, `cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error${links} >/dev/null && find node_modules -type f | wc -l`);
+        // node_modules/.bin's links are the overlay's when node_modules is on the folder (in the box's memory only).
+        const r = await ok(p, 'cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && find node_modules -type f | wc -l && test -L node_modules/.bin/vite');
         const g = await ok(p, 'cd /mnt/app && grep -rl "export" node_modules/vite/dist | wc -l');
         const onDisk = await p.evaluate(async () => {
           const names = [];

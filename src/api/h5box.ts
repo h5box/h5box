@@ -9,6 +9,7 @@ import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, S
 import { H5BoxError, type KernelLink } from './link.ts';
 import { exec, endProcesses, processTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
+import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
   fetchResponse,
@@ -277,7 +278,8 @@ export type StorageSource =
    * `local`: subdirectories that stay in the box's memory instead, hiding
    * what the disk has there (lost on unmount): paths from the directory
    * ("node_modules", "a/b"), or a name after "**" and a slash for a directory
-   * of that name at any depth. See docs/local-dir.md.
+   * of that name at any depth. A git repository at its root: see readGitIndex().
+   * See docs/local-dir.md.
    */
   | { type: 'directory'; handle: FileSystemDirectoryHandle; local?: string[] };
 
@@ -393,6 +395,9 @@ export class H5Box {
 
   /** A box in a frame on another origin (BootOptions.frame). */
   private readonly framed: boolean;
+  /** Directory mounts with a git repository whose index the overlay follows (readGitIndex), and their pending re-reads. */
+  private readonly gitMounts = new Set<string>();
+  private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** `portals` serves portals where they are not on this page's origin (a box in a frame). */
   constructor(link: KernelLink, portals?: PortalHost) {
@@ -435,6 +440,20 @@ export class H5Box {
       case 'log':
         for (const l of this.logListeners) l(event.level, event.message);
         break;
+      case 'outside-change': {
+        // The index changed outside (a branch switched on the host): read it again, once things settle.
+        const mount = event.path.endsWith('/.git/index') ? event.path.slice(0, -'/.git/index'.length) : null;
+        if (!mount || !this.gitMounts.has(mount)) break;
+        clearTimeout(this.gitRereads.get(mount));
+        this.gitRereads.set(
+          mount,
+          setTimeout(() => {
+            this.gitRereads.delete(mount);
+            void this.readGitIndex(mount).catch(() => {});
+          }, 100),
+        );
+        break;
+      }
     }
   }
 
@@ -623,34 +642,64 @@ export class H5Box {
    * (enablePersistence) leaves mounts alone. What differs from a Linux
    * filesystem: docs/architecture.md, 外部存储.
    */
-  async mount(path: string, source: StorageSource, options: { readOnly?: boolean } = {}): Promise<MountInfo> {
+  async mount(path: string, source: StorageSource, options: { readOnly?: boolean; git?: boolean } = {}): Promise<MountInfo> {
     const readOnly = options.readOnly ?? false;
+    if (source.type === 'directory') {
+      const info = await this.mountDirectory(path, source, readOnly);
+      // A repository at its root (and git in the box): its index says what the disk cannot hold for the box.
+      if (options.git !== false && (await this.readGitIndex(path).catch(() => null))) this.gitMounts.add(path);
+      return info;
+    }
     let spec: MountSource;
     if (source.type === 'files') {
       const files = Array.from(source.files, (f) =>
         f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
       );
       spec = { type: 'blobs', files };
-    } else if (source.type === 'directory' && this.framed) {
-      // The handle does not reach the frame's origin: this page does the box's file operations, over a port.
-      const access = await handleAccess(source.handle as unknown as DirHandleLike, readOnly);
-      const channel = new MessageChannel();
-      serveAccess(access, channel.port1);
-      spec = { type: 'directory', port: channel.port2, name: source.handle.name, local: source.local };
-      return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
-        access.close();
-        channel.port1.close();
-        throw err;
-      });
-    } else if (source.type === 'directory') {
-      spec = { type: 'directory', handle: source.handle as unknown as DirHandleLike, local: source.local };
     } else spec = source;
     return this.link.call<MountInfo>('mount', path, spec, readOnly);
   }
 
+  private async mountDirectory(path: string, source: StorageSource & { type: 'directory' }, readOnly: boolean): Promise<MountInfo> {
+    if (!this.framed) {
+      const spec: MountSource = { type: 'directory', handle: source.handle as unknown as DirHandleLike, local: source.local };
+      return this.link.call<MountInfo>('mount', path, spec, readOnly);
+    }
+    // The handle does not reach the frame's origin: this page does the box's file operations, over a port.
+    const access = await handleAccess(source.handle as unknown as DirHandleLike, readOnly);
+    const channel = new MessageChannel();
+    serveAccess(access, channel.port1);
+    const spec: MountSource = { type: 'directory', port: channel.port2, name: source.handle.name, local: source.local };
+    return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
+      access.close();
+      channel.port1.close();
+      throw err;
+    });
+  }
+
+  /**
+   * For a directory mounted at `path` with a git repository at its root:
+   * reads the index (with the box's git) into the mount's overlay, which the
+   * box keeps in memory and never writes to the disk: files the index has as
+   * executable show mode 0755, symbolic links it has are there (the disk
+   * holds neither for the box). mount() does this, and again when the index
+   * changes outside the box where the browser says so (FileSystemObserver);
+   * call it after switching branches outside otherwise. Resolves with how
+   * many of each, or null when there is no repository (or no git).
+   */
+  async readGitIndex(path: string): Promise<{ executables: number; links: number } | null> {
+    const found = await gitOverlay(this, path);
+    if (!found) return null;
+    await this.link.call('overlay', path, found.entries, true);
+    return { executables: found.executables, links: found.links };
+  }
+
   /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */
-  unmount(path: string): Promise<void> {
-    return this.link.call('unmount', path);
+  async unmount(path: string): Promise<void> {
+    await this.link.call('unmount', path);
+    this.gitMounts.delete(path);
+    clearTimeout(this.gitRereads.get(path));
+    this.gitRereads.delete(path);
   }
 
   /**

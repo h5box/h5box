@@ -11,21 +11,33 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { installTree, mount, run, unmount } from '../../src/node/index.ts';
+import { bootH5Box, installTree, mount, mountImage, run, unmount, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { fakeDirHandle, installFakeObserver } from './dir-handle.ts';
 import { LOCALDIR_CASES } from './localdir-cases.ts';
-import { APPS_DIR, bootRootfs, hasApp, hasNode, type TestKernel } from './helpers.ts';
+import { APPS_DIR, bootRootfs, hasApp, hasNode, rootfsImage, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin', TERM: 'dumb' };
 const NO_BUSYBOX = !hasApp('busybox') && 'needs BusyBox (demo/apps)';
 const root = join(import.meta.dirname, '..', '..');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** What docs/local-dir.md gives to run in a repository on such a mount: git leaves the symbolic links it cannot see alone. */
-const HIDE_LINKS =
-  "git ls-files -s | while read -r mode object stage path; do [ \"$mode\" = 120000 ] && printf '%s\\n' \"$path\"; done | git update-index --skip-worktree --stdin";
+/** git's dates, so that the same work makes the same objects. */
+const GIT_DATES = { GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+
+/**
+ * The changes a run made to the disk (dir-handle.ts's log), sorted, with the names of temporary files made the same,
+ * and without git rewriting its index: whether it does once more depends on time (its racy-index check), measured
+ * to vary between runs alike.
+ */
+function changes(log: string[], dir: string): string[] {
+  return log
+    .map((l) => l.split(dir).join('').replace(/tmp_obj_\w+/g, 'tmp_obj_X').replace(/\/t[A-Za-z0-9]{6}\b/g, '/tX'))
+    .filter((l) => !/\/\.git\/index(\.lock)?$/.test(l))
+    .sort();
+}
 
 describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }, () => {
   let t: TestKernel;
@@ -177,9 +189,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
       mkdirSync(join(dir, 'src'));
       writeFileSync(join(dir, 'src/main.js'), 'console.log(1)\n');
       await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(dir), local: local ? ['node_modules'] : [] });
-      // On the disk there are no symbolic links for node_modules/.bin (npm says EPERM, as on vfat): --no-bin-links.
-      const links = local ? '' : ' --no-bin-links';
-      const r = await sh(`cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error${links} >/dev/null && ls node_modules | wc -l && find node_modules -type f | wc -l`);
+      // node_modules/.bin's links are the overlay's when node_modules is on the disk (in the box's memory only).
+      const r = await sh('cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ls node_modules | wc -l && find node_modules -type f | wc -l && test -L node_modules/.bin/vite');
       assert.equal(r.code, 0, r.stderr);
       const [packages, files] = r.stdout.trim().split('\n').map(Number);
       assert.ok(packages > 30 && files > 1000, r.stdout);
@@ -194,6 +205,33 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     }
     for (const line of timings) console.log(`  ${line}`);
   });
+  it('runs the shared cases restarting every call at every check, with the same results and changes', async () => {
+    let restarts = 0;
+    for (const c of LOCALDIR_CASES) {
+      if (c.needs && !hasApp(c.needs)) continue;
+      const results = [];
+      for (const inject of [false, true]) {
+        const dir = temp();
+        const log: string[] = [];
+        await mount(t.kernel, '/mnt/inj', { type: 'directory', handle: fakeDirHandle(dir, { log }) });
+        const before = injectRestarts.count;
+        injectRestarts.on = inject;
+        let r;
+        try {
+          r = await sh(c.script, { P: '/mnt/inj', ...GIT_DATES });
+        } finally {
+          injectRestarts.on = false;
+        }
+        restarts += injectRestarts.count - before;
+        await release('/mnt/inj');
+        results.push({ out: r.stdout, code: r.code, changes: changes(log, dir) });
+      }
+      assert.equal(results[1].out, c.expected, c.name);
+      assert.deepEqual(results[1], results[0], c.name);
+    }
+    console.log(`  shared cases: ${restarts} restarts made, same output and the same changes to the disk`);
+  });
+
   // Lookups that must ask the disk throw a Restart and the call runs again from the start: safe only if no
   // call has changed anything before it throws. With injectRestarts, every check of every call throws once
   // first; the same work then must leave the same disk, print the same, and make the same changes to the
@@ -205,15 +243,19 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
       'cd "$P"',
       'mkdir -p a/b/c && echo one > a/b/c/f && echo two >> a/b/c/f && echo three >> a/b/c/f',
       'mv a/b/c/f a/g && cat a/g && cd a/b && pwd && cd ../..',
+      // Across directories, and O_CREAT|O_EXCL (noclobber) that must fail the second time.
+      'mkdir -p x/y && cp a/g x/g && mv x/g x/y/g2 && cat x/y/g2 | wc -l',
+      'set -C; echo once > excl; { echo twice > excl; } 2>/dev/null || echo exists >> errors.log; set +C; cat excl',
       // execve of a script on the mount, which signals its parent once.
       "printf '#!/bin/sh\\necho ran >> \"$P/ran.log\"\\nkill -USR1 $PPID\\n' > a/run.sh",
       'trap \'echo signalled >> "$P/sig.log"\' USR1',
       './a/run.sh',
-      'ln -s a/g link 2>/dev/null || echo no-link >> errors.log',
+      'ln a/g hard 2>/dev/null || echo no-hardlink >> errors.log',
+      'ln -s a/g link && readlink link >> errors.log && rm link',
       'for i in 1 2 3 4 5; do echo $i >> nums; done',
       // readdir in pieces (several getdents for one listing).
       'mkdir many && i=0; while [ $i -lt 300 ]; do : > many/f$i; i=$((i+1)); done; ls many | wc -l; ls -R a',
-      'rm -rf a/b && rm many/* && rmdir many',
+      'rm -rf a/b many',
       ...(hasApp('git')
         ? [
             'git init -q repo && cd repo && git config user.email t@h5box.test && git config user.name t',
@@ -226,7 +268,7 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
       ...(npm ? ['cd app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && find node_modules -type f | wc -l && cd ..'] : []),
       'cat ran.log sig.log errors.log nums',
     ].join('\n');
-    const env = { GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+    const env = GIT_DATES;
     /** What the disk holds, but for git's own files (its index has the times and inode numbers of the files). */
     const tree = (dir: string): Record<string, string> => {
       const out: Record<string, string> = {};
@@ -244,8 +286,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
         mkdirSync(join(dir, 'app'));
         for (const f of ['package.json', 'package-lock.json']) cpSync(join(root, 'tests/fixtures/vite-react-ts', f), join(dir, 'app', f));
       }
-      const calls = new Map<string, number>();
-      await mount(t.kernel, '/mnt/inj', { type: 'directory', handle: fakeDirHandle(dir, { calls }), local: ['**/node_modules'] });
+      const log: string[] = [];
+      await mount(t.kernel, '/mnt/inj', { type: 'directory', handle: fakeDirHandle(dir, { log }), local: ['**/node_modules'] });
       const before = injectRestarts.count;
       injectRestarts.on = inject;
       let r;
@@ -255,7 +297,8 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
         injectRestarts.on = false;
       }
       await release('/mnt/inj');
-      return { ...r, restarts: injectRestarts.count - before, writes: WRITES.map((k) => `${k} ${calls.get(k) ?? 0}`), tree: tree(dir) };
+      const done = changes(log, dir);
+      return { ...r, restarts: injectRestarts.count - before, changes: done, writes: WRITES.map((k) => `${k} ${done.filter((l) => l.startsWith(`${k} `)).length}`), tree: tree(dir) };
     };
     const plain = await work(false);
     assert.equal(plain.code, 0, plain.stderr);
@@ -263,41 +306,144 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     assert.equal(injected.code, 0, injected.stderr);
     assert.equal(injected.stdout, plain.stdout);
     assert.equal(injected.stderr, plain.stderr);
-    assert.match(plain.stdout, /\nran\nsignalled\nno-link\n1\n2\n3\n4\n5\n$/);
+    assert.match(plain.stdout, /\nran\nsignalled\nexists\nno-hardlink\na\/g\n1\n2\n3\n4\n5\n$/);
     assert.deepEqual(injected.tree, plain.tree);
-    assert.deepEqual(injected.writes, plain.writes);
+    assert.deepEqual(injected.changes, plain.changes);
     assert.equal(plain.restarts, 0);
     assert.ok(injected.restarts > 500, `${injected.restarts} restarts`);
     console.log(`  ${injected.restarts} restarts made (${injected.ms} ms against ${plain.ms} ms, npm ${npm ? 'included' : 'left out'}); changes to the disk, both times: ${plain.writes.join(', ')}`);
   });
-  // Symbolic links the repository has are not there on such a mount (the API shows none): git would call them
-  // deleted, and `git add -A` would commit that. The remedy (docs/local-dir.md): skip-worktree on them.
-  it('keeps git from taking the symbolic links it cannot see for deleted (skip-worktree)', { skip: !hasApp('git') && 'needs git' }, async () => {
-    const dir = temp();
-    const host = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+});
+
+// The overlay (src/kernel/fs/extfs.ts, src/api/git-overlay.ts) against git on this machine: a repository made
+// here (core.filemode=true) with an executable script and links to a file and to a directory, mounted through
+// H5Box.mount(), which reads its index into the box's view.
+describe('a git repository on such a mount: execute bits and links from the index (Node)', { skip: NO_BUSYBOX || (!hasApp('git') && 'needs git') }, () => {
+  let box: H5Box;
+  let kernel: Kernel;
+  let dir: string;
+  const env = { HOME: '/root', PATH: '/usr/bin:/bin', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@h5box.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@h5box.test' };
+  const sh = async (script: string): Promise<string> => {
+    const r = await box.exec(script, { cwd: '/mnt/repo', env });
+    assert.equal(r.exitCode, 0, `${script}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
+    return r.stdout;
+  };
+  const host = (...args: string[]): string =>
+    execFileSync('git', ['-C', dir, '-c', 'user.email=t@h5box.test', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+
+  before(async () => {
+    ({ box, kernel } = bootH5Box());
+    await mountImage(kernel, await rootfsImage());
+    dir = mkdtempSync(join(tmpdir(), 'h5box-overlay-'));
     host('init', '-q');
+    writeFileSync(join(dir, 'run.sh'), '#!/bin/sh\necho ran\n', { mode: 0o755 });
     writeFileSync(join(dir, 'target.txt'), 'target\n');
     mkdirSync(join(dir, 'docs'));
     writeFileSync(join(dir, 'docs/a.md'), 'a\n');
-    symlinkSync('target.txt', join(dir, 'link'));
-    symlinkSync('docs', join(dir, 'docs link'));
+    symlinkSync('target.txt', join(dir, 'link-file'));
+    symlinkSync('docs', join(dir, 'link-dir'));
     host('add', '-A');
-    host('-c', 'user.email=t@h5box.test', '-c', 'user.name=t', 'commit', '-qm', 'with links');
-    await mount(t.kernel, '/mnt/links', { type: 'directory', handle: fakeDirHandle(dir) });
-    const git = (s: string) => ok(`cd /mnt/links && ${s}`);
-    assert.equal(await git('git status --short'), ' D "docs link"\n D link\n');
-    await git(HIDE_LINKS);
-    assert.equal(await git('git status --short && git ls-files -v | grep "^S"'), 'S docs link\nS link\n');
-    // What an agent would do next commits its own change only.
-    await git('echo more >> target.txt && git add -A && git -c user.email=t@h5box.test -c user.name=t commit -qm edit && git show --stat --format= HEAD');
+    host('commit', '-qm', 'one');
+    // A branch that drops one link and adds another.
+    host('checkout', '-q', '-b', 'other');
+    rmSync(join(dir, 'link-file'));
+    symlinkSync('docs/a.md', join(dir, 'link-new'));
+    host('add', '-A');
+    host('commit', '-qm', 'other links');
+    host('checkout', '-q', '-');
+  });
+  after(() => {
+    kernel.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads the index on mount: git sees the repository as it is', async () => {
+    assert.equal(host('config', 'core.filemode'), 'true\n');
+    const t0 = performance.now();
+    await box.mount('/mnt/repo', { type: 'directory', handle: fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle });
+    console.log(`  mount with the index read: ${Math.round(performance.now() - t0)} ms`);
+    assert.equal(await sh('git status --porcelain'), '');
+    assert.equal(await sh('stat -c "%a %n" run.sh target.txt && readlink link-file && readlink link-dir && cat link-file && ls link-dir/'), '755 run.sh\n644 target.txt\ntarget.txt\ndocs\ntarget\na.md\n');
+  });
+
+  it('commits what the box changes without changing modes or links', async () => {
+    const tree = host('ls-tree', '-r', 'HEAD').replace(/^.*target\.txt\n/m, '');
+    await sh('echo more >> target.txt && git commit -qam edit');
+    assert.equal(host('ls-tree', '-r', 'HEAD').replace(/^.*target\.txt\n/m, ''), tree);
     assert.equal(host('show', '--name-status', '--format=', 'HEAD'), 'M\ttarget.txt\n');
-    assert.match(host('ls-files', '-s', 'link'), /^120000 /);
-    assert.equal(execFileSync('readlink', [join(dir, 'link')], { encoding: 'utf8' }), 'target.txt\n');
-    assert.equal(host('status', '--short'), '');
-    // Nothing is made where a link is that the box cannot see: what is there stays a link.
-    assert.match((await sh('cd /mnt/links && echo x > link; echo x > "docs link"/new')).stderr, /can't create link: .*\n.*can't create docs link\/new/);
-    assert.equal(execFileSync('readlink', [join(dir, 'link')], { encoding: 'utf8' }), 'target.txt\n');
-    assert.deepEqual(readdirSync(join(dir, 'docs')), ['a.md']);
-    await release('/mnt/links');
+  });
+
+  it('records chmod +x as 100755 and ln -s as 120000', async () => {
+    assert.equal(
+      await sh("printf '#!/bin/sh\\n' > new.sh && chmod +x new.sh && ln -s docs/a.md newlink && git add new.sh newlink && git ls-files -s new.sh newlink | cut -d' ' -f1"),
+      '100755\n120000\n',
+    );
+    await sh('git commit -qm "new script and link" && test -z "$(git status --porcelain)"');
+  });
+
+  it('switches to a branch that adds and drops links, and back', async () => {
+    assert.equal(await sh('git checkout -q other && git status --porcelain && ls && readlink link-new'), 'docs\nlink-dir\nlink-new\nrun.sh\ntarget.txt\ndocs/a.md\n');
+    await sh('git checkout -q - && test -z "$(git status --porcelain)" && test -L link-file');
+  });
+
+  it('leaves the disk without what only the box can hold, which git on this machine then reports', () => {
+    // What the box committed is in the repository; the new link and the execute bit are not on the disk.
+    assert.equal(host('ls-files', '-s', 'new.sh', 'newlink').replace(/ [0-9a-f]{40} /g, ' '), '100755 0\tnew.sh\n120000 0\tnewlink\n');
+    assert.equal(host('status', '--porcelain'), ' M new.sh\n D newlink\n');
+    assert.equal(host('diff', 'new.sh'), 'diff --git a/new.sh b/new.sh\nold mode 100755\nnew mode 100644\n');
+  });
+
+  it('mounted read-only through a handle that refuses every write, changes nothing on the disk', async () => {
+    const snapshot = (): string => {
+      const h = createHash('sha256');
+      for (const e of readdirSync(dir, { recursive: true, withFileTypes: true }).sort((a, b) => join(a.parentPath, a.name).localeCompare(join(b.parentPath, b.name)))) {
+        const p = join(e.parentPath, e.name);
+        h.update(p);
+        if (e.isFile()) h.update(readFileSync(p));
+      }
+      return h.digest('hex');
+    };
+    const before = snapshot();
+    const calls = new Map<string, number>();
+    const handle = fakeDirHandle(dir, { calls, permission: (mode) => (mode === 'read' ? 'granted' : 'denied') });
+    await box.mount('/mnt/ro', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { readOnly: true });
+    const r = await box.exec('cat run.sh && readlink link-file && git status --porcelain && git log --oneline | wc -l; echo x > new.txt || echo refused; mkdir d || echo refused', { cwd: '/mnt/ro', env });
+    assert.match(r.stdout, /^#!\/bin\/sh\necho ran\ntarget\.txt\n/);
+    assert.match(r.stdout, /refused\nrefused\n$/);
+    await box.unmount('/mnt/ro');
+    assert.deepEqual(['getFileHandle(create)', 'getDirectoryHandle(create)', 'createWritable', 'createWritable(keep)', 'move', 'removeEntry'].map((k) => calls.get(k) ?? 0), [0, 0, 0, 0, 0, 0]);
+    assert.equal(snapshot(), before);
+  });
+
+  it('reads the index again when it changes outside: at once where the browser tells, or when asked', async () => {
+    await box.unmount('/mnt/repo');
+    host('checkout', '-q', '--', 'new.sh', 'newlink');
+    const uninstall = installFakeObserver();
+    try {
+      await box.mount('/mnt/repo', { type: 'directory', handle: fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle });
+    } finally {
+      uninstall();
+    }
+    assert.equal(await sh('git status --porcelain'), '');
+    // The user switches branches on this machine: the index, files and links change there.
+    host('checkout', '-q', 'other');
+    // (Told, then checked, then the index read with the box's git: well under a second, but give a loaded machine room.)
+    let status = '';
+    for (let i = 0; i < 200; i++) {
+      await sleep(50);
+      status = await sh('git status --porcelain; ls');
+      if (status === 'docs\nlink-dir\nlink-new\nrun.sh\ntarget.txt\n') break;
+    }
+    assert.equal(status, 'docs\nlink-dir\nlink-new\nrun.sh\ntarget.txt\n');
+    host('checkout', '-q', '-');
+    // Without telling (here: unmounted and mounted again without the observer, then switched): readGitIndex().
+    await box.unmount('/mnt/repo');
+    await box.mount('/mnt/repo', { type: 'directory', handle: fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle });
+    host('checkout', '-q', 'other');
+    await sleep(1100);
+    assert.deepEqual(await box.readGitIndex('/mnt/repo'), { executables: 1, links: 2 });
+    assert.equal(await sh('git status --porcelain'), '');
+    host('checkout', '-q', '-');
+    await box.unmount('/mnt/repo');
   });
 });

@@ -316,6 +316,16 @@ describe('external storage', () => {
     assert.deepEqual(t.errors, []);
   });
 
+  it('clears what a box that went away with files open left in the trash, when it mounts again', async () => {
+    const d = new StrictDriver();
+    d.root.set(TRASH, new Map([['1-abc', Object.assign(new Sparse(), { size: 3 })]]));
+    d.root.set('kept', Object.assign(new Sparse(), { size: 1 }));
+    const t = await setup(d);
+    assert.deepEqual(t.ls('/mnt'), ['kept']);
+    await idle(t.fs);
+    assert.deepEqual(d.names(), ['kept']);
+  });
+
   it('renames over an open file, and renames an open file', async () => {
     const d = new StrictDriver();
     const t = await setup(d);

@@ -622,7 +622,7 @@ export class Vfs {
   chmod(inode: Inode, cred: Cred, mode: number): void {
     if (cred.euid !== 0 && cred.euid !== inode.uid) throw new KError(E.PERM);
     if (inode.sb.readOnly) throw new KError(E.ROFS);
-    if (inode.sb.fixedAttrs) return;
+    if (inode.sb.fixedAttrs) return inode.sb.fixedChmod?.(inode, mode);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = inode.sb.clock.now();
     fsnotify(inode, IN_ATTRIB);

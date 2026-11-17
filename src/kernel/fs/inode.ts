@@ -43,6 +43,8 @@ export abstract class SuperBlock {
    * must still run.
    */
   execAll = false;
+  /** With fixedAttrs: what of a chmod the filesystem keeps all the same (the execute bits, in memory: fs/extfs.ts). */
+  fixedChmod?(inode: Inode, mode: number): void;
   /** Source of file timestamps: the box's wall clock once mounted (Vfs.mount). */
   clock: WallClock = HOST_CLOCK;
 

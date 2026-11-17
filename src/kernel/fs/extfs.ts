@@ -27,6 +27,7 @@
 
 import {
   IN_ACCESS,
+  IN_ATTRIB,
   IN_MODIFY,
   O_APPEND,
   RENAME_NOREPLACE,
@@ -34,6 +35,7 @@ import {
   SEEK_END,
   SEEK_SET,
   S_IFDIR,
+  S_IFLNK,
   S_IFMT,
   S_IFREG,
 } from '../../shared/abi.ts';
@@ -161,6 +163,19 @@ export interface LocalDirs {
   fs: MemFs;
 }
 
+/**
+ * What the box knows of an entry of a shared storage that the storage cannot
+ * hold (the overlay, in the box's memory only, never written): that a file
+ * may be executed, that a symbolic link is there (fs/localdir.ts; seeded from
+ * a git index by the API, H5Box.readGitIndex).
+ */
+export interface OverlayEntry {
+  /** Names from the storage's root. */
+  path: string[];
+  exec?: boolean;
+  link?: string;
+}
+
 /** f_type of statfs(): storage that something outside the kernel serves, as FUSE's. */
 const FUSE_SUPER_MAGIC = 0x65735546;
 /** At the storage's root, where files removed while open wait for their last close. Hidden from the box. */
@@ -255,6 +270,10 @@ export class ExtFs extends SuperBlock {
   /** How long what the box knows stands otherwise (ms). */
   recheckMs = RECHECK_MS;
   private looking: ReturnType<typeof setTimeout> | null = null;
+  /** Overlay entries (seed()) for directories not read yet, by the directory's path ("a/b"). */
+  private readonly pending = new Map<string, Map<string, OverlayEntry>>();
+  /** A file changed outside the box (its path from the storage's root): the service tells the embedder of some. */
+  onOutsideChange: ((path: string[]) => void) | null = null;
 
   private constructor(driver: ExtDriver, local: LocalDirs | null) {
     super();
@@ -322,6 +341,74 @@ export class ExtFs extends SuperBlock {
       dir.put(e.name, this.node(dir, e), true);
       this.learnCase(dir, e.name);
     }
+    const key = dir.path().join('/');
+    const pending = this.pending.get(key);
+    this.pending.delete(key);
+    for (const [name, e] of pending ?? []) this.apply(dir, name, e);
+  }
+
+  // --- the overlay: modes and links in the box's memory only -------------------------------
+
+  /**
+   * Sets what the overlay says of entries (seeded: from a git index).
+   * `replace`: what was seeded before and is not in `entries` goes; what the
+   * box itself made (chmod, symlink) stays.
+   */
+  seed(entries: OverlayEntry[], replace: boolean): void {
+    if (!this.shared) throw new KError(E.INVAL, "only a directory of the user's disk has an overlay");
+    const wanted = new Map(entries.map((e) => [e.path.join('/'), e]));
+    if (replace) {
+      this.pending.clear();
+      const walk = (d: ExtDir, rel: string[]): void => {
+        for (const [name, n] of [...d.entries]) {
+          const e = wanted.get([...rel, name].join('/'));
+          if (n instanceof ExtLink && n.seeded && e?.link !== n.target) d.drop(name);
+          else if (n instanceof ExtFile && n.execSeeded && !e?.exec) n.setExec(false, true);
+          else if (n instanceof ExtDir && n.checked !== -Infinity) walk(n, [...rel, name]);
+        }
+      };
+      walk(this.root, []);
+    }
+    for (const e of entries) {
+      if (e.path.length === 0) continue;
+      const name = e.path[e.path.length - 1];
+      let dir: ExtDir | null = this.root;
+      for (const n of e.path.slice(0, -1)) {
+        const next: Entry | null = dir.checked === -Infinity ? null : dir.entry(n);
+        dir = next instanceof ExtDir ? next : null;
+        if (!dir) break;
+      }
+      if (dir && dir.checked !== -Infinity) this.apply(dir, name, e);
+      else {
+        // Its directory is read later (or comes later): then.
+        const key = e.path.slice(0, -1).join('/');
+        let m = this.pending.get(key);
+        if (!m) this.pending.set(key, (m = new Map()));
+        m.set(name, e);
+      }
+    }
+  }
+
+  /** Puts a seeded overlay entry on what `dir` has (what the storage has wins over a link). */
+  private apply(dir: ExtDir, name: string, e: OverlayEntry): void {
+    const cur = dir.entry(name);
+    if (e.link !== undefined) {
+      if (cur instanceof ExtLink) {
+        if (cur.target === e.link) return void (cur.seeded = true);
+        dir.drop(name);
+      } else if (cur) return;
+      const link = new ExtLink(this, dir, name, e.link);
+      link.seeded = true;
+      dir.put(name, link, true);
+    } else if (e.exec && cur instanceof ExtFile) cur.setExec(true, true);
+  }
+
+  /** chmod on a file: its execute bits are kept in the overlay (the rest of the mode stays). */
+  fixedChmod(inode: Inode, mode: number): void {
+    if (!this.shared || !(inode instanceof ExtFile)) return;
+    inode.setExec((mode & 0o111) !== 0, false);
+    inode.ctime = this.clock.now();
+    fsnotify(inode, IN_ATTRIB);
   }
 
   /**
@@ -514,7 +601,7 @@ export class ExtFs extends SuperBlock {
       listed.add(e.name);
       const cur = dir.entries.get(e.name);
       if (cur instanceof ExtFile && !e.dir) this.update(cur, e);
-      // A directory kept in memory is the box's, whatever the storage has there.
+      // A directory kept in memory is the box's, whatever the storage has there (a link of the overlay is not).
       else if (cur instanceof MemDir || (cur instanceof ExtDir && e.dir)) continue;
       else {
         if (cur) dir.drop(e.name);
@@ -523,7 +610,7 @@ export class ExtFs extends SuperBlock {
       }
     }
     // What the storage no longer has (directories kept in memory stay as long as the box wants them).
-    for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir)) dir.drop(name);
+    for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir || node instanceof ExtLink)) dir.drop(name);
   }
 
   /** What the storage says of a file now: if it changed outside, the box sees it so. */
@@ -536,6 +623,7 @@ export class ExtFs extends SuperBlock {
     file.atime = file.mtime = file.ctime = e.mtime;
     file.handle?.changed?.();
     fsnotify(file, IN_MODIFY);
+    if (file.parent) this.onOutsideChange?.(file.path());
   }
 
   /** The storage told what changed outside (ExtDriver.watch). */
@@ -560,6 +648,11 @@ export class ExtFs extends SuperBlock {
         if (i < c.path.length - 1 || dir.checked === -Infinity) continue;
         const node = dir.entry(c.path[c.path.length - 1]);
         if (node instanceof MemDir) continue;
+        // Something real where the overlay has a link: the storage wins (merge()).
+        if (node instanceof ExtLink && c.type === 'appeared') {
+          dir.stale = true;
+          continue;
+        }
         // The box's own changes come back too: those it knows of already are no news.
         if (c.type === 'modified') {
           if (node instanceof ExtFile && !node.handle?.busy?.()) node.stale = true;
@@ -732,6 +825,9 @@ export class ExtFs extends SuperBlock {
   }
 }
 
+/** What a directory of external storage holds: its storage's entries, directories kept in memory, links of the overlay. */
+type Entry = ExtDir | ExtFile | MemDir | ExtLink;
+
 function checkName(dir: ExtDir, name: string): void {
   // vfat refuses it too; OPFS in Chromium does (and it separates paths on Windows).
   if (name.includes('\\')) throw new KError(E.INVAL, 'names on external storage cannot contain "\\"');
@@ -744,7 +840,7 @@ export class ExtDir extends Inode {
   parent: ExtDir | null;
   name: string;
   /** Directories kept in the box's memory (LocalDirs) are MemDirs. */
-  readonly entries = new Map<string, ExtDir | ExtFile | MemDir>();
+  readonly entries = new Map<string, Entry>();
   /** foldsCase: the names of the entries by their folded form. */
   folded: Map<string, string> | null;
   /** When the box last read the directory from the storage; -Infinity: never, its entries are not known yet. */
@@ -778,7 +874,7 @@ export class ExtDir extends Inode {
     const out: { rel: string[]; node: ExtDir | ExtFile }[] = [];
     const walk = (d: ExtDir, rel: string[]): void => {
       for (const [name, node] of d.entries) {
-        if (node instanceof MemDir) continue;
+        if (node instanceof MemDir || node instanceof ExtLink) continue;
         out.push({ rel: [...rel, name], node });
         if (node instanceof ExtDir) walk(node, [...rel, name]);
       }
@@ -793,13 +889,13 @@ export class ExtDir extends Inode {
     return this.folded?.get(fold(name)) ?? null;
   }
 
-  entry(name: string): ExtDir | ExtFile | MemDir | null {
+  entry(name: string): Entry | null {
     const key = this.actual(name);
     return key === null ? null : this.entries.get(key)!;
   }
 
   /** Adds an entry: a change the box made (`box`), one seen on the storage, or one read from it (`quiet`). */
-  put(name: string, node: ExtDir | ExtFile | MemDir, quiet: boolean, box = false): void {
+  put(name: string, node: Entry, quiet: boolean, box = false): void {
     if (!this.entries.has(name) && node.isDir) this.nlink++;
     this.entries.set(name, node);
     this.folded?.set(fold(name), name);
@@ -810,7 +906,7 @@ export class ExtDir extends Inode {
   }
 
   /** Takes an entry out (the caller does the rest). */
-  drop(name: string, box = false): ExtDir | ExtFile | MemDir {
+  drop(name: string, box = false): Entry {
     const node = this.entries.get(name)!;
     this.entries.delete(name);
     if (this.folded?.get(fold(name)) === name) this.folded.delete(fold(name));
@@ -838,7 +934,7 @@ export class ExtDir extends Inode {
     return out;
   }
 
-  private add(name: string, node: ExtDir | ExtFile | MemDir): string[] {
+  private add(name: string, node: Entry): string[] {
     checkName(this, name);
     if (this.entry(name)) throw new KError(E.EXIST);
     this.put(name, node, false, true);
@@ -858,8 +954,10 @@ export class ExtDir extends Inode {
     if (this.sb.shared && dir.checked === -Infinity) throw new Restart(this.sb.load(dir));
   }
 
-  create(name: string): Inode {
+  create(name: string, mode = 0): Inode {
     const file = new ExtFile(this.sb, this, name, 0, this.sb.clock.now());
+    // Made executable (git checks out a script so): the overlay remembers.
+    if (this.sb.shared && mode & 0o111) file.setExec(true, false);
     const path = this.add(name, file);
     this.sb.change(async () => {
       try {
@@ -896,6 +994,14 @@ export class ExtDir extends Inode {
     return dir;
   }
 
+  /** On a shared storage, a link of the overlay: in the box's memory only. Elsewhere none (EPERM, as vfat). */
+  symlink(name: string, target: string): Inode {
+    if (!this.sb.shared) throw new KError(E.PERM);
+    const link = new ExtLink(this.sb, this, name, target);
+    this.add(name, link);
+    return link;
+  }
+
   /** No hard links (EPERM, as vfat), after the check Linux makes first. */
   link(_name: string, inode: Inode): void {
     throw new KError(inode.sb === this.sb ? E.PERM : E.XDEV);
@@ -905,13 +1011,21 @@ export class ExtDir extends Inode {
   mknod(name: string, mode: number): Inode {
     const type = mode & S_IFMT;
     if (type !== 0 && type !== S_IFREG) throw new KError(E.PERM);
-    return this.create(name);
+    return this.create(name, mode);
   }
 
   unlink(name: string): void {
     const key = this.actual(name);
     const node = key === null ? null : this.entries.get(key)!;
     if (!node) throw new KError(E.NOENT);
+    if (node instanceof ExtLink) {
+      this.drop(key!, true);
+      node.parent = null;
+      node.nlink = 0;
+      this.touchModified();
+      fsnotifyDelete(this, key!, node);
+      return;
+    }
     if (!(node instanceof ExtFile)) throw new KError(E.ISDIR);
     this.sb.mayRemove(node);
     const path = [...this.path(), key!];
@@ -928,7 +1042,7 @@ export class ExtDir extends Inode {
     const key = this.actual(name);
     const node = key === null ? null : this.entries.get(key)!;
     if (!node) throw new KError(E.NOENT);
-    if (node instanceof ExtFile) throw new KError(E.NOTDIR);
+    if (node instanceof ExtFile || node instanceof ExtLink) throw new KError(E.NOTDIR);
     if (node instanceof ExtDir) this.mustRead(node);
     if (node instanceof MemDir ? node.readdir().length > 0 : node.entries.size > 0) throw new KError(E.NOTEMPTY);
     this.drop(key!, true);
@@ -965,7 +1079,7 @@ export class ExtDir extends Inode {
         this.mustRead(existing);
         if (existing.entries.size > 0) throw new KError(E.NOTEMPTY);
       } else if (node instanceof ExtDir) throw new KError(E.NOTDIR);
-      else fs.mayRemove(existing);
+      else if (existing instanceof ExtFile) fs.mayRemove(existing);
     }
     if (node instanceof ExtDir) {
       for (let d: ExtDir | null = newDir; d; d = d.parent) if (d === node) throw new KError(E.INVAL);
@@ -979,6 +1093,10 @@ export class ExtDir extends Inode {
     let replace: (() => Promise<void>) | null = null;
     if (existing === node) {
       // Only the case changes.
+    } else if (existing instanceof ExtLink) {
+      // In memory only: nothing of it on the storage.
+      existing.parent = null;
+      existing.nlink = 0;
     } else if (existing instanceof ExtFile) {
       existing.parent = null;
       existing.nlink = 0;
@@ -999,8 +1117,11 @@ export class ExtDir extends Inode {
     this.touchModified();
     newDir.touchModified();
     fsnotifyMove(this, oldKey!, newDir, newName, node, existing && existing !== node ? existing : null);
+    // A link of the overlay moves in memory only; what it replaces goes from the storage.
+    if (node instanceof ExtLink && !replace) return;
     fs.change(async () => {
       if (replace) await replace();
+      if (node instanceof ExtLink) return;
       await fs.move(node, from, to, inside);
       fs.learnCase(newDir, newName);
     });
@@ -1031,6 +1152,8 @@ export class ExtFile extends Inode {
   /** shared: the storage said the file changed. */
   stale = false;
   checking: Promise<void> | null = null;
+  /** The overlay's execute bits came from a seed (a git index), not from the box's chmod. */
+  execSeeded = false;
 
   constructor(sb: ExtFs, parent: ExtDir, name: string, size: number, mtime: number) {
     super(sb, S_IFREG | sb.fileMode);
@@ -1047,6 +1170,12 @@ export class ExtFile extends Inode {
   /** The storage has the file at a size the box did not make. */
   resize(size: number): void {
     this.len = size;
+  }
+
+  /** The overlay says the file may be executed, or not (`seeded`: a seed says so). */
+  setExec(on: boolean, seeded: boolean): void {
+    this.mode = S_IFREG | (on ? 0o755 : this.sb.fileMode);
+    this.execSeeded = on && seeded;
   }
 
   stat(): KStat {
@@ -1230,6 +1359,39 @@ export class ExtFile extends Inode {
         await h.close();
       }
     });
+  }
+}
+
+/**
+ * A symbolic link of the overlay (shared storage): the box made it, or a
+ * seed (git's index) says it is there. Nothing of it is on the storage, which
+ * has none; what the storage has under its name wins (ExtFs.merge).
+ */
+export class ExtLink extends Inode {
+  declare readonly sb: ExtFs;
+  parent: ExtDir | null;
+  name: string;
+  readonly target: string;
+  /** From a seed (ExtFs.seed), which a later seed may take back. */
+  seeded = false;
+
+  constructor(sb: ExtFs, parent: ExtDir, name: string, target: string) {
+    super(sb, S_IFLNK | 0o777);
+    this.parent = parent;
+    this.name = name;
+    this.target = target;
+  }
+
+  get size(): number {
+    return encoder.encode(this.target).byteLength;
+  }
+
+  readlink(): string {
+    return this.target;
+  }
+
+  open(): File {
+    throw new KError(E.LOOP);
   }
 }
 

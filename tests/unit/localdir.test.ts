@@ -181,7 +181,10 @@ describe('a directory of the user\'s disk', () => {
     const inode = t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/a.txt', true, null);
     t.vfs.mayAccess(inode, t.cred, A.X_OK);
     t.vfs.mayAccess(inode, { ...t.cred, euid: 1000, uid: 1000 }, A.X_OK);
-    t.vfs.chmod(inode, t.cred, 0o755);
+    // chmod keeps the execute bits only, in the overlay (memory).
+    t.vfs.chmod(inode, t.cred, 0o700);
+    assert.equal(inode.mode & 0o7777, 0o755);
+    t.vfs.chmod(inode, t.cred, 0o600);
     assert.equal(inode.mode & 0o7777, 0o644);
     assert.deepEqual(t.errors, []);
   });
@@ -313,15 +316,19 @@ describe('a directory of the user\'s disk', () => {
     assert.equal((await t.stat('/mnt/a.txt')).size, 3);
   });
 
-  it('refuses links, special files and names the disk would not take', async () => {
+  it('keeps symbolic links in memory; refuses hard links, special files and names the disk would not take', async () => {
     const dir = tempDir();
     const t = await setup(dir);
     await t.write('/mnt/f', 'x');
-    await fails(t.call(() => t.vfs.symlink(t.ctx, t.cred, 'f', t.vfs.root, '/mnt/l', null)), E.PERM);
+    await t.call(() => t.vfs.symlink(t.ctx, t.cred, 'f', t.vfs.root, '/mnt/l', null));
+    assert.equal(await t.read('/mnt/l'), 'x');
+    assert.deepEqual(await t.ls('/mnt'), ['f', 'l']);
     await fails(t.call(() => t.vfs.link(t.ctx, t.cred, t.vfs.root, '/mnt/f', t.vfs.root, '/mnt/h', true, null)), E.PERM);
     await fails(t.call(() => t.vfs.mknod(t.ctx, t.cred, t.vfs.root, '/mnt/p', A.S_IFIFO | 0o644, 0, null)), E.PERM);
     await fails(t.write('/mnt/a\\b', 'x'), E.INVAL);
     assert.deepEqual(t.hostNames(), ['f']);
+    await t.unlink('/mnt/l');
+    assert.deepEqual(await t.ls('/mnt'), ['f']);
   });
 
   it('renames, removes and moves directories one file at a time', async () => {
@@ -408,6 +415,49 @@ describe('a directory of the user\'s disk', () => {
     await t.close(b);
     await t.unlink('/mnt/big');
     assert.deepEqual(t.hostNames(), ['target.txt']);
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('keeps an overlay of execute bits and links in memory, seeded, and the disk wins', async () => {
+    const dir = tempDir({ 'run.sh': '#!/bin/sh\n', 'a.txt': 'a', 'deep/er/tool': 'bin', 'deep/x.txt': 'x', 'real': 'on disk' });
+    const t = await setup(dir);
+    const seed = (entries: { path: string[]; exec?: boolean; link?: string }[], replace = true) => t.ext.seed(entries, replace);
+    // Into a directory not read yet too (applied when it is read); a link where the disk has a file does not hide it.
+    seed([
+      { path: ['run.sh'], exec: true },
+      { path: ['deep', 'er', 'tool'], exec: true },
+      { path: ['link'], link: 'a.txt' },
+      { path: ['deep', 'er', 'up'], link: '../x.txt' },
+      { path: ['real'], link: 'a.txt' },
+    ]);
+    assert.equal((await t.stat('/mnt/run.sh')).mode & 0o777, 0o755);
+    assert.equal((await t.stat('/mnt/a.txt')).mode & 0o777, 0o644);
+    assert.equal((await t.stat('/mnt/deep/er/tool')).mode & 0o777, 0o755);
+    assert.equal(await t.read('/mnt/link'), 'a');
+    assert.equal(await t.read('/mnt/deep/er/up'), 'x');
+    assert.equal(await t.read('/mnt/real'), 'on disk');
+    // The box's own: a link and an execute bit, which a later seed leaves alone; what the seed no longer says goes.
+    await t.call(() => t.vfs.symlink(t.ctx, t.cred, 'x.txt', t.vfs.root, '/mnt/mine', null));
+    t.vfs.chmod(t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/a.txt', true, null), t.cred, 0o755);
+    seed([{ path: ['deep', 'er', 'tool'], exec: true }]);
+    assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'deep', 'mine', 'real', 'run.sh']);
+    assert.equal((await t.stat('/mnt/run.sh')).mode & 0o777, 0o644);
+    assert.equal((await t.stat('/mnt/a.txt')).mode & 0o777, 0o755);
+    assert.deepEqual(await t.ls('/mnt/deep/er'), ['tool']);
+    // Links move in memory, also inside a directory that moves; one put over a file removes the file from the disk.
+    await t.rename('/mnt/mine', '/mnt/deep/moved');
+    await t.rename('/mnt/deep', '/mnt/deep2');
+    assert.equal(await t.read('/mnt/deep2/moved'), 'x', 'a relative link resolves where it now is');
+    await fails(t.rmdir('/mnt/deep2/er'), E.NOTEMPTY);
+    await t.rename('/mnt/deep2/moved', '/mnt/run.sh');
+    assert.deepEqual(t.hostNames(), ['a.txt', 'deep2', 'real']);
+    assert.deepEqual(t.hostNames('deep2'), ['er', 'x.txt']);
+    // Nothing of the overlay is on the disk; something real that appears under a link's name wins.
+    t.ext.recheckMs = 50;
+    await t.call(() => t.vfs.symlink(t.ctx, t.cred, 'a.txt', t.vfs.root, '/mnt/soon', null));
+    fs.writeFileSync(path.join(dir, 'soon'), 'real now');
+    await sleep(60);
+    assert.equal(await t.read('/mnt/soon'), 'real now');
     assert.deepEqual(t.errors, []);
   });
 
