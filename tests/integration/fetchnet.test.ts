@@ -72,9 +72,8 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
   let releaseStream = (): void => {};
   const streaming = { held: false, release: new Promise<void>((resolve) => (releaseStream = resolve)) };
 
-  const sh = async (script: string, timeoutMs = 180000): Promise<string> => {
-    const r = await t.exec(['/bin/sh', '-c', script], { env: ENV, cwd: '/root' });
-    void timeoutMs;
+  const sh = async (script: string, timeoutMs?: number): Promise<string> => {
+    const r = await t.exec(['/bin/sh', '-c', script], { env: ENV, cwd: '/root', timeoutMs });
     assert.equal(r.code, 0, `exit ${r.code}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
     return r.stdout;
   };
@@ -210,11 +209,16 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
   }
 
   after(async () => {
+    // Whatever failed, nothing may be left running (an endless response included): the process must end.
     releaseStream();
     t?.stop();
+    for (const ws of wss?.clients ?? []) ws.terminate();
     wss?.close();
     await outside?.stop();
-    for (const s of servers) s.close();
+    for (const s of servers) {
+      s.closeAllConnections();
+      s.close();
+    }
   });
 
   it('curl: HTTP and HTTPS, request bodies, keep-alive, compression, redirects', async () => {
@@ -393,6 +397,9 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
     }
     // The bridge reads from fetch() no faster than the box reads from it: what the host holds stays flat
     // (measured after a collection: every piece is copied a few times on its way, and that is garbage).
+    // Sampled every 100 ms, the level it stays at is the median: about 5 MiB here, and 223 MiB when the
+    // bridge was made to read the whole response first. Single samples reach 8–20 MiB now and then (Node's
+    // own socket and fetch() hand over a burst), so the highest sample only has to stay far from 256 MiB.
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc') as () => void;
     const held = (): number => {
@@ -401,16 +408,26 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
       return m.arrayBuffers + m.heapUsed;
     };
     const base = held();
-    let peak = 0;
-    const watch = setInterval(() => (peak = Math.max(peak, held() - base)), 100);
+    const samples: number[] = [];
+    const watch = setInterval(() => samples.push(held() - base), 100);
     const t0 = Date.now();
-    const size = await sh('curl -sS -o /dev/null -w "%{size_download}" https://site.test/huge');
-    clearInterval(watch);
+    let size: string;
+    try {
+      // 8–14 s on an idle machine, over 20 s with other test files running.
+      size = await sh('curl -sS -o /dev/null -w "%{size_download}" https://site.test/huge', 180000);
+    } finally {
+      clearInterval(watch);
+    }
     assert.equal(size, String(256 * 1024 * 1024));
-    console.log(`  256 MiB over HTTPS: ${Date.now() - t0} ms, the host held at most ${(peak / 1048576).toFixed(1)} MiB more than at the start`);
-    assert.ok(peak < 16 * 1048576, `memory grew by ${peak} bytes`);
+    const sorted = samples.toSorted((a, b) => a - b);
+    const level = sorted[sorted.length >> 1] ?? 0;
+    const peak = sorted.at(-1) ?? 0;
+    const mib = (n: number): string => `${(n / 1048576).toFixed(1)} MiB`;
+    console.log(`  256 MiB over HTTPS: ${Date.now() - t0} ms; the host held ${mib(level)} more than at the start (median of ${samples.length} samples), at most ${mib(peak)}`);
+    assert.ok(level < 16 * 1048576, `the host held ${mib(level)} more for most of the download`);
+    assert.ok(peak < 64 * 1048576, `the host held up to ${mib(peak)} more`);
     // curl stops after 100 kB (head exits, curl gets SIGPIPE): the server sees the request go away.
-    await sh('curl -sS https://site.test/slow 2>/dev/null | head -c 100000 | wc -c');
+    await sh('curl -sS https://site.test/slow 2>/dev/null | head -c 100000 | wc -c', 60000);
     for (let i = 0; i < 100 && !aborted.includes('/slow'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(aborted.includes('/slow'), 'the browser side was cancelled');
   });

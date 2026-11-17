@@ -63,7 +63,8 @@ export interface TestKernel {
   logs: string[];
   /** Starts a program on a fresh terminal. */
   session(argv: string[], opts?: { env?: Record<string, string>; cwd?: string }): Promise<Session>;
-  exec(argv: string[], opts?: { stdin?: string; env?: Record<string, string>; cwd?: string }): Promise<RunResult>;
+  /** Runs a program to the end; it is killed after `timeoutMs` (20 s unless given). */
+  exec(argv: string[], opts?: { stdin?: string; env?: Record<string, string>; cwd?: string; timeoutMs?: number }): Promise<RunResult>;
   stop(): void;
 }
 
@@ -193,7 +194,7 @@ function testKernel(kernel: Kernel, logs: string[]): TestKernel {
         env: { ...DEFAULT_ENV, ...(o.env ?? {}) },
         cwd: o.cwd,
         stdin: o.stdin,
-        timeoutMs: 20000,
+        timeoutMs: o.timeoutMs ?? 20000,
       }),
     stop: () => kernel.stop(),
   };
