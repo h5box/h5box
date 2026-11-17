@@ -187,7 +187,7 @@ box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件�
 - **jemalloc**（tikv-jemallocator）：rg、fd 只在 64 位 musl 上用它，这个目标不链。
 - **libc crate 的 `SIG_IGN`**：它给这个目标的 `SIG_IGN` 是 Linux 的 1，wali-musl 和 h5box 用 -2（1 可以是函数表下标）。
   std 启动时用它忽略 SIGPIPE；h5box 的 `rt_sigaction` 在程序的函数表 1 号没有函数时把 1 当作忽略（Linux 本来就是 1），
-  所以 Rust 程序在 `| head` 之后正常退出。这是 libc crate 的问题，值得报给上游。
+  所以 Rust 程序在 `| head` 之后正常退出。这是 libc crate 的问题（上游），绕法就是这条运行时规则。
 
 ## 坑
 
@@ -208,7 +208,7 @@ box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件�
 5. **std 认为 wasm 上不能复制描述符**。std 对 `all(target_family = "wasm", not(target_os = "emscripten"))` 一律让
    `try_clone_to_owned` 返回 Unsupported（本意是 WASI），WALI 也算 wasm：`File::try_clone`、`TcpStream::try_clone`、
    `OwnedFd::try_clone` 都失败，ripgrep 因此认不出管道来的 stdin，一直搜当前目录。`patches/rust-std-wali-fd.patch` 按 std
-   别处（`sys/env_consts.rs`）的写法排除 `target_os = "linux"`，四处。这是 std 的问题，值得报给上游。
+   别处（`sys/env_consts.rs`）的写法排除 `target_os = "linux"`，四处。这是 std 的问题（上游），绕法就是这个补丁。
 6. **`RUSTFLAGS` 盖掉目标的参数**：见上文“编译自己的程序”。
 7. **rg 读 stdin**：stdin 是管道或文件时 rg 搜 stdin 而不是当前目录（原生也是）。从宿主起的程序拿到的 stdin 是一个空管道，
    测试脚本里先 `exec </dev/null`。

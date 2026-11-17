@@ -5,7 +5,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party material in this repository:
 
-- tests/programs/bin/musl-hello.wasm and tests/programs/bin/musl-sjlj.wasm are
+- tests/programs/bin/musl-hello.wasm, musl-sjlj.wasm and musl-spawn.wasm are
   statically linked against wali-musl (a fork of musl; MIT licence, Copyright
   (c) 2005-2020 Rich Felker, et al.) and against LLVM compiler-rt builtins
   (Apache License 2.0 with LLVM Exceptions).
@@ -13,10 +13,15 @@ Third-party material in this repository:
   software. Each is licensed under the licence of the software it modifies
   (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH
   Linux-syscall-note; curl: the curl licence; CPython: PSF-2.0; FFmpeg:
-  LGPL-2.1-or-later).
+  LGPL-2.1-or-later; findutils and make: GPL-3.0-or-later; procps-ng and
+  tree: GPL-2.0-or-later; Oniguruma, as bundled with jq: BSD-2-Clause).
+  The file under tools/toolchain/rust/patches/ is a patch to Rust's standard
+  library (MIT OR Apache-2.0).
 
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
-others) are not part of this repository and keep their own licences.
+others) are not part of this repository and keep their own licences. The
+kernel and the browser bundles contain no copyleft code: copyleft programs
+are only ever separate programs in a root filesystem image.
 
 curl as tools/toolchain/build-curl.sh builds it (the curl licence), and git's
 git-remote-http, which tools/toolchain/build-git.sh links against the same
@@ -38,6 +43,53 @@ image built with it present contains it, and whoever distributes such an image
 distributes FFmpeg and these libraries under their licences (the versions and
 sources are listed in docs/toolchain.md).
 
+The command-line programs that tools/userland.mjs registers (versions,
+sources and checksums in docs/userland.md), as the tools/toolchain/build-*.sh
+scripts build them: GNU coreutils, grep, sed, findutils, gawk, diffutils,
+patch, tar and make, and gettext's envsubst (GPL-3.0-or-later; grep links
+PCRE2, BSD-3-Clause WITH PCRE2-exception); procps-ng (GPL-2.0-or-later, its
+libproc2 LGPL-2.1-or-later); tree (GPL-2.0-or-later); rsync
+(GPL-3.0-or-later, with its bundled zlib and popt: Zlib, MIT); less
+(GPL-3.0-or-later or the Less License) and ncurses, which less links and
+whose tput and terminfo entries are installed (X11 licence); XZ Utils
+(0BSD); Zstandard (dual-licensed BSD and GPLv2, used under the BSD licence);
+jq (MIT) with Oniguruma (BSD-2-Clause); file with its magic database
+(BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches (Info-ZIP
+licence); OpenSSH's ssh, scp and ssh-keygen, without OpenSSL (BSD-style
+licences); util-linux's column (BSD-3-Clause) with libsmartcols
+(LGPL-2.1-or-later); and the IANA time zone database (public domain). Each
+is statically linked against wali-musl (MIT) and LLVM compiler-rt builtins.
+The results are not part of this repository or of the browser bundles; a
+root filesystem image built with them present contains them as separate
+programs, and whoever distributes such an image distributes them under their
+licences.
+
+ripgrep (Unlicense OR MIT) and fd (MIT OR Apache-2.0), as
+tools/toolchain/rust/build-ripgrep.sh and build-fd.sh build them, link the
+crates their Cargo.lock names, all under permissive licences (MIT OR
+Apache-2.0, Unlicense OR MIT, or MIT; encoding_rs is (Apache-2.0 OR MIT) AND
+BSD-3-Clause, unicode-ident (MIT OR Apache-2.0) AND Unicode-3.0; each build
+lists them in crates.txt), Rust's standard library and its dependencies (MIT
+OR Apache-2.0 and similar permissive licences) and wali-musl (MIT); ripgrep
+also links PCRE2 (BSD-3-Clause WITH PCRE2-exception). The results
+(demo/apps/rg.wasm, demo/apps/fd.wasm) are not part of this repository or of
+the browser bundles. tools/toolchain/rust/unwind.c is this project's own
+code.
+
+SQLite (public domain) is compiled into the Node.js runtime's native library
+(below), into Python (tools/toolchain/build-python.sh) and into the sqlite3
+program, which tools/toolchain/build-sqlite3.sh builds from the same SQLite
+release with linenoise (BSD-2-Clause, Copyright (c) 2010-2014 Salvatore
+Sanfilippo, Copyright (c) 2010-2013 Pieter Noordhuis) for line editing.
+tools/toolchain/sqlite-noshm.c, linked into all three, is this project's own
+code. The result (demo/apps/sqlite3.wasm) is not part of this repository or
+of the browser bundles.
+
+The agent tools (src/agent/) are bundled as dist/agent.js with picomatch
+(MIT licence, Copyright (c) 2017-present, Jon Schlinkert) and ignore (MIT
+licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
+npm.
+
 The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0) and on
 ws (MIT licence, see below), which are installed from npm and are not
 included in this repository or in the browser bundles.
@@ -54,18 +106,21 @@ into the output) and from @noble/hashes (MIT), @noble/curves (MIT) and pako
 (src/nodejs/bindings/wasi.ts) follows uvwasi (MIT licence, Copyright (c) 2019
 Colin Ihrig and Contributors) and ports its path normalization; its ICU
 binding (src/nodejs/bindings/icu.ts) takes the East Asian width ranges of
-Node.js's lib/internal/util/inspect.js (MIT). When
-tools/toolchain/build-node-native.sh
-was run, it also embeds that script's output, demo/apps/node-native.wasmlib:
-Mbed TLS with TF-PSA-Crypto (Apache License 2.0), Brotli (MIT licence,
-Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors), Zstandard
-(Copyright (c) Meta Platforms, Inc. and affiliates; dual-licensed BSD and
-GPLv2, used under the BSD licence) and nghttp2 (MIT licence, Copyright (c)
-2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and nghttp2 contributors),
-statically linked against wali-musl (MIT) and LLVM compiler-rt builtins.
-build.mjs also packs
-the release's npm (Artistic License 2.0) as demo/apps/npm.tar.gz for the
-demo's root filesystem image. The results, demo/apps/node.jsexe,
+Node.js's lib/internal/util/inspect.js (MIT); its sqlite binding
+(src/nodejs/bindings/sqlite.ts) is a port of Node.js's src/node_sqlite.cc
+(MIT). It embeds emnapi (@emnapi/core, @emnapi/runtime and
+@emnapi/wasi-threads; MIT licence, Copyright (c) 2021-present Toyobayashi),
+installed from npm, to load Node-API addons built for WebAssembly. When
+tools/toolchain/build-node-native.sh was run, it also embeds that script's
+output, demo/apps/node-native.wasmlib: Mbed TLS with TF-PSA-Crypto (Apache
+License 2.0), Brotli (MIT licence, Copyright (c) 2009, 2010, 2013-2016 by the
+Brotli Authors), Zstandard (Copyright (c) Meta Platforms, Inc. and
+affiliates; dual-licensed BSD and GPLv2, used under the BSD licence), nghttp2
+(MIT licence, Copyright (c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and
+nghttp2 contributors) and SQLite (public domain), statically linked against
+wali-musl (MIT) and LLVM compiler-rt builtins. build.mjs also packs the
+release's npm (Artistic License 2.0) as demo/apps/npm.tar.gz for the demo's
+root filesystem image. The results, demo/apps/node.jsexe,
 demo/apps/node-native.wasmlib and demo/apps/npm.tar.gz, are not part of this
 repository or of the browser bundles.
 
@@ -75,13 +130,28 @@ Rolldown, React, Vue, Svelte, vitest and their dependencies; create-vite 7's
 react-ts template with Vite 7, Rollup and esbuild; tsx and tsup;
 @grpc/grpc-js and @grpc/proto-loader with their dependencies;
 lightningcss-wasm, TypeScript 6, esbuild-wasm and @rollup/wasm-node for the
-stand-ins) are named by a package.json and a lockfile
+stand-ins; Tailwind CSS 4 with Vite 8; Next.js with React and
+@next/swc-wasm-nodejs; better-sqlite3, Kysely, Drizzle ORM, mocha, chai and
+fs-extra for the SQLite tests; sharp, @swc/core, oxc-parser, sass-embedded,
+@parcel/watcher and the WebAssembly packages their stand-ins use for the
+native addon tests) are named by a package.json and a lockfile
 only; tools/nodejs/fetch-fixtures.mjs installs them from npm into a cache, and
-they keep their own licences.
+they keep their own licences. Neither they nor anything they build is part of
+this repository or of the browser bundles.
+
+Development dependencies installed from npm and not included in this
+repository or in the browser bundles: the MCP SDK
+(@modelcontextprotocol/server, @modelcontextprotocol/node and
+@modelcontextprotocol/client, with @modelcontextprotocol/core; Apache License
+2.0), which only src/agent/mcp.ts and examples/agent-remote/ use, on a server,
+together with its dependencies such as zod and hono (MIT); jose (MIT) and ws
+(MIT), used by the examples and the tests.
 
 The stand-ins for native npm packages (src/nodejs/standins.cjs, installed in
 the root filesystem image) are this project's own code. What they stand in
 with is not distributed: a box installs lightningcss-wasm (MPL-2.0),
 TypeScript (Apache License 2.0), esbuild-wasm (MIT) and @rollup/wasm-node
-(MIT) from the npm registry into the user's cache
-directory when a project first needs them.
+(MIT), and for native addons the WebAssembly builds that docs/node-addons.md
+lists (such as @swc/wasm, sass and oxc's and napi-rs's wasm32-wasi
+packages, each under its own licence), from the npm registry into the user's
+cache directory when a project first needs them.

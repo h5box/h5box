@@ -2,6 +2,8 @@
 
 用真正的 libc（musl）把 C 程序编译成 h5box 能跑的 WALI 二进制。工具链全部在 Docker 镜像里，
 宿主只需要 Docker；预处理（Asyncify 和循环头的信号检查）和运行在有 Node 的 h5box 仓库里做。
+Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolchain-rust.md)；GNU 用户态等按需下载的程序怎样交付、
+与 Debian 有哪些不同，见 [userland.md](userland.md)。
 
 ## 组成
 
@@ -31,6 +33,24 @@ iostream，**不带异常**（`-fno-exceptions`，会 throw 的代码编不过�
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
+### 现在的镜像：`h5box-toolchain:w10`
+
+工作站上最终的标签是 `h5box-toolchain:w10`（id `sha256:187715ff8e8e…`），按仓库里的 Dockerfile 建。与 `w7-ffmpeg` 相比 libc 有
+四处修正，另加一个可选的库（细节见 [userland.md](userland.md) 的“工具链”）：
+
+- `patches/wali-musl-ldbl128.patch`：wasm32 的 `long double` 是 binary128，`float.h` 与 52 个 `*l` 数学函数原来按 x86-64 的
+  80 位处理（`frexpl` 一直递归）。
+- `patches/wali-musl-progname.patch`：启动时设 `__progname`，`err()`、`warn()`、gnulib 的 `getprogname()` 不再打印 `(null):`。
+- `patches/wali-musl-timer-create-enosys.patch`：`timer_create()` 回 `ENOSYS`（原来 `EINVAL`），GNU `timeout` 据此改用 `alarm()`。
+- `patches/wali-musl-posix-spawn-fork.patch`（扩充）：`posix_spawn()`、`vfork()` 的子进程复位线程号（见“坑”）。
+- `libc-printscan-long-double.a`（可选）：带 long double 的 printf、scanf、`strtold`（wali-musl 的遇到 long double 就中止），
+  要它的程序链接时加 `-lc-printscan-long-double`（同 wasi-sdk；coreutils 用它）。
+
+`__main_void.o` 每个程序都链，所以在 w10 上重编的程序会差几十字节，没重编的照常可用。已发布的 BusyBox、bash、git、curl
+按项目所有者的决定暂不在 w10 上重编，libc 的修正随它们下次因别的原因重编时带上；Python 与 sqlite3 在 `w5` 上编，FFmpeg 与
+Node 的原生库在 `w7-ffmpeg` 上编（见各自一节）；GNU 用户态在 w10 上编（见“GNU 用户态与常用工具”），Rust 的镜像
+`h5box-toolchain-rust:w10` 以它为底（[toolchain-rust.md](toolchain-rust.md)）。
+
 ### Linux UAPI 头文件
 
 `linux/*.h`、`asm/*.h`、`asm-generic/*.h`、`mtd/*.h`、`scsi/*.h`、`sound/*.h` 等内核用户态头文件装在 sysroot 的
@@ -56,6 +76,8 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
 
@@ -260,7 +282,7 @@ HTTP/2 缓冲多的拷贝没细查。
 ### Node.js 运行时的原生库
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-node-native.sh out/node-native   # Mbed TLS、Brotli、zstd 与 nghttp2，约 9 秒
+tools/toolchain/run.sh tools/toolchain/build-node-native.sh out/node-native   # Mbed TLS、Brotli、zstd、nghttp2 与 SQLite
 cp out/node-native/node-native.wasm demo/apps/node-native.wasmlib              # 不是程序：不叫 .wasm，免得装进 /usr/bin
 npm run build:node                                                             # 以 base64 嵌进 demo/apps/node.jsexe
 ```
@@ -271,8 +293,9 @@ npm run build:node                                                             #
 | Brotli | 1.2.1（2026-10，与 Node v26 自带的同版本） | GitHub 的 `v1.2.1` 源码包，sha256 `98d35d11…bf7e8f` |
 | Zstandard | 1.5.7（与 Node v26 的 `deps/zstd` 同版本；BSD 与 GPLv2 双许可，按 BSD 用） | GitHub 发布页的 `zstd-1.5.7.tar.gz`，sha256 `eb33e51f…ee09e6fa3` |
 | nghttp2 | 1.71.0（2026-11-02 的最新稳定版；Node v26 自带 1.70.0；MIT） | GitHub 发布页的 `nghttp2-1.71.0.tar.xz`，sha256 `c0f55121…29f52116`（与 curl、git 的构建同一个包） |
+| SQLite | 3.54.1（与 Node v26 的 `deps/sqlite` 同版本；公有领域） | sqlite.org 的 `sqlite-autoconf-3540100.tar.gz`，sha256 `926ef8d3…87f4f6d64e`（与 Python、sqlite3 同一个包） |
 
-版本和完整的 sha256 在脚本开头，`MBEDTLS_VERSION`/`MBEDTLS_SHA256`、`BROTLI_VERSION`/`BROTLI_SHA256`、`ZSTD_VERSION`/`ZSTD_SHA256`、`NGHTTP2_VERSION`/`NGHTTP2_SHA256` 可换。
+版本和完整的 sha256 在脚本开头，`MBEDTLS_VERSION`/`MBEDTLS_SHA256`、`BROTLI_VERSION`/`BROTLI_SHA256`、`ZSTD_VERSION`/`ZSTD_SHA256`、`NGHTTP2_VERSION`/`NGHTTP2_SHA256`、`SQLITE_VERSION`/`SQLITE_SHA256` 可换。
 `tools/toolchain/node-native/` 里是导出层：`native.c`（musl 的启动、`native_alloc`/`native_free`）、`tls.c`（`nt_*`：PSA 密钥与运算、
 RSA 的 PSS 与裸运算、证书链与私钥、记录走内存缓冲的 TLS 连接、会话的保存与恢复、服务器的票据）、`brotli.c`（`br_*`：解码器与编码器的流）、
 `zstd.c`（`zs_*`：压缩与解压的上下文、参数、字典、承诺大小、错误名）、`http2.c`（`h2_*`：nghttp2 的会话、提交各种帧、设置与状态；nghttp2 的回调经导入 `h2cb_*` 回到运行时）。Mbed TLS 与 Brotli 用 CMake 构建，zstd 的 `lib/`（common、
@@ -284,8 +307,10 @@ compress、decompress，按名字排序）直接用 wali-cc 编进归档（它�
 zstd 的压缩部分用 `-Os -DZSTD_NO_INLINE`（115 KB；`-O2` 时 353 KB，输出相同，这里速度测不出差别），解压部分用 `-O2`（75 KB）。
 nghttp2 的 `lib/` 也直接编进归档（它的构建探测的东西由命令行给出：POSIX、单调钟），用 `-Os`：比 `-O2` 小 16 KB，盒内的小请求与 32 MiB 响应测不出差别（DATA 的正文不经过它）。
 
-产物 1,126,318 字节（Mbed TLS 部分 393 KB，Brotli 解码器 164 KB、编码器 275 KB，zstd 解码器 75 KB、编码器 115 KB，nghttp2 与胶水 104 KB），sha256
-`64b751e7…4c5b8786`，同样的输入两次构建逐字节相同；不经
+加 SQLite 之前的产物 1,126,318 字节（Mbed TLS 部分 393 KB，Brotli 解码器 164 KB、编码器 275 KB，zstd 解码器 75 KB、编码器 115 KB，nghttp2 与胶水 104 KB），sha256
+`64b751e7…4c5b8786`。加上 SQLite 3.54.1（`node-native/sqlite.c` 是它的回调与导出，`sq_*`；默认 VFS 来自与 Python、sqlite3
+共用的 `sqlite-noshm.c`；`-Os`）之后 2,275,615 字节（gzip -9 919,524），sha256 `4a6b9cf8…`，仍在 `h5box-toolchain:w7-ffmpeg`
+上编；SQLite 的版本、编译选项与数字见 [node-sqlite.md](node-sqlite.md)。同样的输入两次构建逐字节相同；不经
 prepare-wasm（它不是进程，不 fork、不收信号）。运行时怎样实例化它、它的系统调用由谁实现，见 `docs/architecture.md` 的
 “原生库、Brotli 与 Zstandard”。
 
@@ -551,6 +576,34 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 **测原生的对照**：`tools/toolchain/ffmpeg/build-native.sh` 用同样的版本和源码编原生 FFmpeg（带汇编与不带汇编），
 `tests/e2e/ffmpeg-bench.mjs` 在原生、Node 宿主和浏览器里跑同样的命令。
 
+## GNU 用户态与常用工具
+
+每个程序一个 `tools/toolchain/build-<名>.sh`（用法写在脚本开头），共用被 source 的 `gnu.sh`：下载并核对 sha256、解出新的
+一份、按包名打 `patches/<包名>-*.patch`、以交叉编译方式跑 configure（`--prefix=/usr --disable-nls`，并给出 configure 在 musl
+上跑不了的答案）、make，日志进输出目录，链接时出现 wasm-ld 的 `signature mismatch` 警告就失败。都在 `h5box-toolchain:w10`
+上编，产物经 prepare-wasm 放进 `demo/apps/`，再在 `tools/userland.mjs` 登记一行（命令的链接、包着它的脚本、数据包）：
+
+| 脚本 | 程序 |
+| --- | --- |
+| `build-coreutils.sh` | GNU coreutils（一个多调用程序，101 个命令，链 `libc-printscan-long-double.a`） |
+| `build-grep.sh` | GNU grep（带 PCRE2） |
+| `build-sed.sh`、`build-findutils.sh`、`build-gawk.sh`、`build-diffutils.sh`、`build-patch.sh`、`build-tar.sh`、`build-make.sh` | 同名的 GNU 程序 |
+| `build-xz.sh`、`build-zstd.sh` | XZ Utils、Zstandard 的命令行 |
+| `build-jq.sh` | jq（带 Oniguruma） |
+| `build-procps.sh` | procps-ng 的 `ps`、`pgrep`/`pkill`、`free`、`uptime` |
+| `build-file.sh` | file 与 magic 数据库（`file-magic.tar.gz`） |
+| `build-tree.sh` | tree |
+| `build-ncurses.sh`、`build-less.sh` | ncurses 的库、`tput` 与 terminfo；链 ncurses 的 less |
+| `build-infozip.sh` | Info-ZIP 的 zip、unzip（加 Debian 的补丁） |
+| `build-rsync.sh`、`build-openssh.sh` | rsync（自带的 zlib、popt）；OpenSSH 的 ssh、scp、ssh-keygen（不带 OpenSSL） |
+| `build-column.sh`、`build-envsubst.sh` | util-linux 的 column；gettext 的 envsubst |
+| `build-tzdata.sh` | IANA tzdata（`tzdata.tar.gz`，数据包不预处理） |
+
+包补丁：`findutils-long-wider-than-size_t.patch`、`jq-oniguruma-pointer-width.patch`、`tree-size_t-format.patch`、
+`procps-ng-end-sentinel.patch` 都源于 `long` 比指针宽；`make-main-two-args.patch` 是三参数的 `main` 链接不上（同 bash）。
+版本、许可、大小、各包的要点与 Debian 的不同见 [userland.md](userland.md)；Rust 写的 rg、fd 用 `tools/toolchain/rust/` 的
+配方（[toolchain-rust.md](toolchain-rust.md)）。
+
 ## 坑
 
 - **LLVM 要 ≥ 21**。LLVM 20 没有 muslwali 目标，wasm32 的 `long` 是 32 位，编不了 wali-musl。
@@ -570,7 +623,10 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
   `patches/wali-musl-ssize-max.patch` 改为指针宽度（`__INTPTR_MAX__`）。改后要重建镜像。
 - **`posix_spawn()`、`system()`、`popen()` 总是失败**。musl 用 `clone(CLONE_VM|CLONE_VFORK)` 起子进程，WALI 没有；
   `patches/wali-musl-posix-spawn-fork.patch` 改为 fork（同 vfork，不跑 atfork 回调）。用到它们的程序因此导入 `SYS_fork`，
-  要过 prepare-wasm。
+  要过 prepare-wasm。这样起的子进程原来在线程结构里留着父进程的线程号，子进程里的 `abort()`、`raise()` 发给了父进程
+  （vfork 的子进程死于非法指令、父进程收到它的 SIGABRT）；`w10` 起这个补丁让 `posix_spawn()`、`vfork()` 的子进程像 `_Fork`
+  一样复位（`__fork_child()`，三处共用），`tests/programs/musl/spawn.c`（`musl-spawn.wasm`）在 box 里与真实 Linux 输出相同。
+  在旧镜像上编的程序（已发布的 BusyBox、bash、git 等）仍有这个问题，只影响“exec 之前子进程给自己发信号”的情形。
 - **分离线程退出时在 stdout 打印并泄漏栈**。musl 的 `__unmapself` 要切换到另一个栈，wali-musl 做不到，改成打印
   `== Detached Thread End: unmapself TBD`，线程的栈和 TLS 不释放（CPython 的 http.server 每个请求一个分离线程，每次漏
   1 MiB）。`patches/wali-musl-detached-thread-exit.patch` 直接 munmap 再 exit：wasm 里此后不再访问内存。

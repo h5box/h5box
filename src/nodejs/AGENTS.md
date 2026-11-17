@@ -25,12 +25,14 @@
   `then`、给改写后的 await 的钩子；`bindings/awaits.ts` 编译前改写程序的 await（lib/ 的在 build.mjs 改写），
   `edits.ts` 不增删换行并记列号映射；循环与绑定的回调在注册或 AsyncWrap 创建时的帧里跑。
 - 原生库：`tools/toolchain/build-node-native.sh`（在工具链镜像里跑）→ `demo/apps/node-native.wasmlib`
-  （Mbed TLS + Brotli + zstd + nghttp2），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常构建：
-  crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd 和 HTTP/2，相关测试靠 `nodeHasNative()` 跳过。
+  （Mbed TLS + Brotli + zstd + nghttp2 + SQLite），build.mjs 找到就嵌进 node.jsexe 并在文件头注明。没有它照常
+  构建：crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd、HTTP/2 和 node:sqlite，相关测试靠 `nodeHasNative()` 跳过。
+- node:sqlite（`docs/node-sqlite.md`）：`bindings/sqlite.ts` 照 node_sqlite.cc，原生库导出 `sq_*`；
+  better-sqlite3 由替身的 `betterSqlite3Addon` 落到 `DatabaseSync`（内部符号 `h5box.sqlite.internals`）。
 - 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns、stack、http2 含 gRPC、addons、async-context 含 Next.js）、`tests/unit/nodejs*.test.ts`、
+  dns、stack、http2 含 gRPC、addons、async-context 含 Next.js、sqlite）、`tests/unit/nodejs*.test.ts`、
   浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`57-node-stack`、`58-node-http2`、
-  `59-node-debugger`、`60-vite`、`65-vite-react`、`66-tailwind`；盒内 Node 工程的公共辅助在
+  `59-node-debugger`、`60-vite`、`61-node-sqlite`、`65-vite-react`、`66-tailwind`；盒内 Node 工程的公共辅助在
   `tests/integration/node-apps.ts`；对真实 registry 的七个模板与真实的 HTTP/2 站点在
   `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、
   每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `tests/e2e/nodejs-bench.mjs` 等。
@@ -95,7 +97,7 @@ flowchart TB
   对真实站点的验证、数字）、TLS 与原生库两小节、缺口与估算。
 - `docs/toolchain.md`：原生库的构建（版本、sha256、命令、体积）。
 - `docs/node-addons.md`：原生插件的调研表、机制、各包状态与证据、SQLite 与 Next.js、调试、已知限制、
-  可上报的上游问题（@parcel/watcher-wasm）。
+  已知的上游问题与绕法（@parcel/watcher-wasm、Next 找不到 `@next/swc-wasm-nodejs`）。
 - `docs/node-async-context.md`：AsyncLocalStorage 跨 await 的做法、验证、代价数字与限制。
 - `docs/node-sqlite.md`：node:sqlite 与 better-sqlite3 替身：文件与锁、WAL、覆盖面、数字与限制。
 
@@ -187,7 +189,7 @@ flowchart TB
   Portal 只说 HTTP/1.1。子代理取的默认（用户可改）：nghttp2 用 `-Os`；`process.versions` 不加 nghttp2。
 - 11-17 12:10 踩坑：`nodeHasNative()` 认 node.jsexe 文件头里的 `NATIVE_NOTE`：改了它而不重编 node.jsexe，依赖原生库的
   九个测试套件会静默跳过。Node 的管道句柄没有 getsockname（lib 的 `address()` 于是给出路径）。
-- 11-17 19:16 第十一波 A：用户决定 agent 的模型循环在 box 外、box 当执行沙箱，常见前端/Node 项目的原生插件要能装能用。
+- 11-17 19:16 第十一波 A：原生插件与调试器要做（用户 11-17 18:15），常见前端/Node 项目的原生插件要能装能用。
   子代理取的默认（可改）：emnapi 进运行时数据段（约 180 KB）；inspector 会话的命令以错误应答（REPL 靠它）。
 - 11-17 19:16 踩坑：npm 11/12 跑安装脚本不读 `npm_config_node_gyp`（arborist 不传配置），node-gyp 的替身因此在
   `bin/node-gyp.js` 这一层；@parcel/watcher-wasm 2.5.4 起的构建没导出函数表；@swc/core 1.16 顶层无保护地

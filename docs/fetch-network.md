@@ -150,7 +150,9 @@ npm 对 5xx 和网络错误重试（`fetch-retries`），pip 对 500/502/503 和
 - 失败时 403 的说明按站点类别写（`fetch-rules.ts` 的 `refusalHint`，有单元测试）：git 端点说四家都不许跨域、REST API 可以，要代理或网关；github.com 与它的下载域名指向 raw 与 jsDelivr；api.anthropic.com 缺那个头时说怎么加（含放进 `inject`）；其余是一般的说法。演示页状态栏的悬停文字是上面的结论一句话。
 - Anthropic 的头可以和密钥一起放进 `inject`：`{ 'api.anthropic.com': { 'x-api-key': key, 'anthropic-dangerous-direct-browser-access': 'true' } }`。这个头的名字说的是“密钥暴露给浏览器里的代码”；用 `inject` 时密钥只在嵌入页面里，风险在嵌入方。
 
-### git 托管：三条不用网关的路
+### git 托管：用跨域代理
+
+**结论**（项目所有者 2026-11-18 定）：没有网关时，git 走 HTTPS 就经无状态的跨域代理 (c)，代理由用户自己部署（`tools/cors-proxy.mjs`）；(a)、(b) 都不做。原因：四家托管的智能 HTTP 端点（`info/refs`、`git-upload-pack`、`git-receive-pack`）都不带跨域头，浏览器里的 `fetch()` 读不到，只有经代理才保持 git 的全部语义。下表是当时比较过的三条路，留作记录。
 
 | | (a) 基于 REST API 的 git remote helper | (b) 只取快照、改动用 API 提交 | (c) 无状态的跨域代理 |
 | --- | --- | --- | --- |
@@ -159,7 +161,7 @@ npm 对 5xx 和网络错误重试（`fetch-retries`），pip 对 500/502/503 和
 | 限制 | 历史深度 1，拉取上游要重做快照再变基；GitHub 的 API 额度（带令牌 5000 次/小时，不带 60 次），逐个 blob 走 API 时一个 2000 个文件的仓库不带令牌克隆不了（文件内容可改走 raw.githubusercontent.com，不占 API 额度）；`git/trees` 超过 10 万项或 7 MB 被截断；单个 blob 经 API 至多 100 MB；LFS 只拿到指针文件（LFS 的批量接口在 github.com 这类域名上，未实测跨域） | 同 (a) 的额度与大小；没有历史、只对一个分支；冲突靠服务器拒绝（GitHub 更新 ref 时不是快进就 422，GitLab 每个动作带 `last_commit_id`）；Gitee、Bitbucket 的提交接口各不相同（未逐一核对） | 它是要部署的东西（虽然无状态、可免费托管）；令牌经过它，要部署在自己信任的地方；必须限定来源与目标主机，否则是开放代理（参考实现缺省只许四家 git 托管与 GitHub 的下载域名，`ALLOW_ORIGINS` 必填）；重定向多一次往返（浏览器经代理跟随，box 再请求最终地址）；LFS 要把存储的域名也加进去 |
 | 工作量（估） | GitHub 一家约一周（helper 协议、对象读写、推送、测试），其余每家 2–3 天 | GitHub 加 GitLab 2–4 天，其余每家 1–2 天 | 已有：参考实现在本仓库，三家的 clone 实测通过；部署是几分钟的事 |
 
-**建议**：要 git 本身就用 (c)：只有它保持 git 的全部语义，代码量最小，fetch 网络已经支持（先直连，被拒的源才走代理，注入密钥的主机从不走代理）。“一样都不部署”是硬要求时做 (b)，先做 GitHub 与 GitLab，覆盖“agent 改仓库再提交回去”这个最常见的用法；(a) 工作量最大而历史仍是残缺的，不建议。公开的跨域代理（例如 isomorphic-git 项目的 cors.isomorphic-git.org）只适合试用：令牌会经过别人的服务器，也有额度限制。
+(c) 只有它保持 git 的全部语义，代码量最小，fetch 网络已经支持（`proxy` 选项：先直连，被拒的源才走代理，注入密钥的主机从不走代理）；(b) 只覆盖“改仓库再提交回去”，(a) 工作量最大而历史仍是残缺的。公开的跨域代理（例如 isomorphic-git 项目的 cors.isomorphic-git.org）只适合试用：令牌会经过别人的服务器，也有额度限制。
 
 跨域代理的两个细节（fetch 网络与参考实现都已照做）：代理不替客户端跟随重定向，而是把 `Location` 改写成经代理的地址——git 靠 `info/refs` 最终落在哪里来确定仓库的地址（GitLab 把不带 `.git` 的地址 301 到带 `.git` 的，被代理悄悄跟随时后面的 POST 打到旧地址，得到 422）；fetch 网络把经代理的最终 URL 还原成真实地址（`unproxied`）再告诉 box，并记住那个源也要走代理。
 

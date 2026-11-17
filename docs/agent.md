@@ -189,6 +189,15 @@ await sh.close();
 - `withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
 - 两者都可以传一个 `Toolkit` 代替 box，这时读的是它的 `notes()`：本地的读 `options.notesPath`，远程的由页面读。
 
+### 资源上限
+
+模型写的命令可能失控（fork 炸弹、死循环、写满内存或磁盘）。上限分两层，怎样计量、默认值的依据、建议值和数字都在 [limits.md](limits.md)：
+
+- **box 的上限**：`boot({ limits: { memoryBytes, processes, tasks, fsBytes } })`（Node 的 `bootH5Box` 同样）管全部进程的内存、进程数、进程加线程数和内存文件系统里的文件字节；到顶时只让分配、fork、写入失败，不杀进程。不设时只有进程 96、任务 256 两项，跑 agent 时请同时设 `memoryBytes`。
+- **每条命令的上限**：`new AgentToolkit(box, { limits: { memoryBytes, tasks, cpuMs } })` 加在 bash 工具的每条命令和每个后台任务上（`box.exec` 的 `limits` 同样）；CPU 到顶时只杀这条命令起的进程，shell 和它的状态保留。远程工具集的 `limits` 只能收紧页面一侧的设置。
+- **告诉模型**：上限起了作用时，工具结果在输出之后加一句说明（`limitNote`，例如 `The command was killed: it used more CPU time than its limit of 0.5 s.`），模型据此改命令；`box.exec` 的结果里是 `limitsHit`。
+- **嵌入方看用量**：`box.usage()` 给出每个进程、每个命令组和整个 box 的用量；`box.onLimit(listener)` 在某个上限起作用时通知。
+
 ## 接到 Claude
 
 Claude 的 bash 工具和文本编辑工具是 Anthropic 定义的工具：请求里只写类型和名字，不带 schema。

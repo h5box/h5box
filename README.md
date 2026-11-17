@@ -4,6 +4,8 @@
 
 目标是做一个与 [BrowserPod](https://browserpod.io) 功能对等的独立实现。一个 **box** 就是一个内核实例，连同它的文件系统、进程和终端。
 
+box 也可以当外部 AI agent 的执行沙箱：模型循环跑在别处，命令和文件操作交给 box 执行（`box.exec`、`h5box/agent` 的 shell 会话与文件工具，或经页面发起的远程通道、MCP 从服务器调用），见 [`docs/agent.md`](docs/agent.md)。
+
 ![演示页面：shell、管道、box 内的 HTTP 服务器以及它的 Portal 预览](docs/demo.png)
 
 ## 快速开始

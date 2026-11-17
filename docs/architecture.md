@@ -19,9 +19,11 @@
 - **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把整块内存复制给新 Worker，父子双方再各自“倒带”回到调用点。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
+- **嵌入方管进程**（`src/kernel/service.ts`）。`spawn` 带 `openStdin` 时服务持有标准输入管道的写端（`writeStdin` 在管道满时等，`closeStdin` 后程序读到 EOF）；`kill` 的 pid 为负时发给进程组（同 kill(2)）；进程列表带 `pgid`、`sid`。宿主启动的进程各自是新会话和新进程组的首进程，连同它的后代成一个**命令组**（后代被 init 收养仍在组内）；`terminate`（`signalTree`）一次给组、后代和它领头的进程组发信号，循环到全部消失；`startCommand`/`endCommand` 让常驻 shell 的每条命令各成一组。组上可设资源上限（`src/kernel/limits.ts`：上限只在增长入口检查，CPU 时间由 `acct.ts` 每 10 ms 采样各线程通道的状态字，不进系统调用路径；见 [limits.md](limits.md)）。`box.exec` 与给 agent 的一层（`src/agent/`，只用公共 API，单独打包为 `dist/agent.js`；见 [agent.md](agent.md)、[agent-remote.md](agent-remote.md)）都建在这些之上。
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB），清零后给下一次 spawn、execve、fork 用（`maximum` 相同才复用；fork 的子进程大小与父进程一致）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就永久阻塞。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
-- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS 和宿主目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)）。
+- **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
+- **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
 
@@ -73,9 +75,13 @@
    node tools/prepare-wasm.mjs in.wasm out.wasm
    ```
 
-   预处理用 Binaryen 给用到 `fork` 或 `setjmp` 的程序做 Asyncify，并在所有程序的循环头加信号检查（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）。注意：编写本仓库时所用的环境装不了 LLVM 21，这条路径本身没有在这里验证过；验证过的是用它产出的二进制（见下一条）。
+   预处理用 Binaryen 给用到 `fork` 或 `setjmp` 的程序做 Asyncify，并在所有程序的循环头加信号检查（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）。工具链的镜像与各程序的构建脚本在 `tools/toolchain/`，在 Docker 里运行（[toolchain.md](toolchain.md)）；BusyBox、bash、git、curl、Python、FFmpeg、sqlite3 和 GNU 用户态（[userland.md](userland.md)）都是这样编的。
 
 3. **现成的二进制**：`npm run fetch:apps` 拉取 WALI 项目预编译的 lua、vim、bash（它的 sqlite3 不再用：sqlite3 由 `tools/toolchain/build-sqlite3.sh` 自己编，与 Python、Node 同一个 SQLite）。lua、vim 已在 Chromium 里验证；**bash 尚未验证**。
+
+4. **Rust 程序**：上游 Rust 的 `wasm32-wali-linux-musl` 目标配上镜像里的 wali-musl，在派生的镜像 `h5box-toolchain-rust` 里编，预处理与运行同 C 程序（[toolchain-rust.md](toolchain-rust.md)）；镜像里的 ripgrep、fd 是这样来的。
+
+按需下载的程序在 `tools/userland.mjs` 一行一个登记，`tools/mkrootfs.mjs` 据此装进镜像、加命令的链接（[userland.md](userland.md)）。
 
 ## 开发与测试
 
@@ -96,6 +102,8 @@ npm run test:e2e
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。程序卡住时看 `box.processes()`：每个进程的 `threads` 给出各线程所在的内核调用和系统调用通道的状态（`idle`：在跑自己的代码；`request`：请求发出了、内核还没接手；`response`：内核答了、线程还没取走），由此分得出是哪一侧没动。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
+- `npm run test:compat`：agent 常发的 494 条 shell 命令在跑脚本的 Linux 与 box 里各跑一遍，比较退出码与输出（约 5 分钟，`-- --save` 存基线）；`npm run profile:compat`：系统调用与进程启动的画像（约 45 分钟）。都不进 `npm test`，见 [compat.md](compat.md)。内核的统计开关 `KernelOptions.stats`（默认关）记每种调用的次数与内核处理时间。
+- 期望必须来自 Linux 的测试程序（如 `tests/programs/limits.c`）用 `tests/programs/native/` 里 `wali.h` 的 Linux 版在真实 Linux 上编、跑，再在 box 里跑同一份（见那里的 README）。
 - 跑在 box 里的第三方 npm 包不入库，是测试夹具：`node tools/nodejs/fetch-fixtures.mjs` 按 `tests/fixtures/<名字>/` 的 package.json 和 package-lock.json 把它装进 `node_modules/.cache/h5box-fixtures/<名字>/`，装法与 box 里一样（`npm ci --cpu=wasm32 --os=linux`，于是装上原生包的 Wasm 版）；要访问 npm registry。现有：`vite`（create-vite 9.3.4 的 vanilla 模板）、`vite-react-ts`（react-ts 模板加 `npm install -D vitest`）、`vite-vue-ts`、`vite-svelte-ts`、`standins`（镜像的替身要装的 lightningcss-wasm 与 TypeScript 6，测试用 `packedFixture()` 打成 tarball，由 box 里的最小 registry `REGISTRY` 提供，不连互联网）。缺夹具时用它的测试（`nodejs-vite.test.ts`、`nodejs-frontend.test.ts`、浏览器步骤 `60-vite`、`65-vite-react`）自己跳过。
 
 ## 参考与说明
@@ -103,6 +111,7 @@ npm run test:e2e
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库以 Apache-2.0 许可发布（见 `LICENSE` 和 `NOTICE`）。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
+- 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；GNU 用户态与按需程序 [userland.md](userland.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。
 
 ## Portal：流式响应、原始连接与 WebSocket
 
@@ -169,6 +178,8 @@ shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket�
 ## 外部存储：大文件挂进 box
 
 box 的文件原来都在内存里（memfs）或来自只读镜像，单个文件到几百 MB 就到头了。外部存储把内存之外的存储挂进 box，程序就地按块读写，偏移一路 64 位（JS 数，到 2^53）：页面选的本地文件（`File`/`Blob`，只读）、浏览器的私有文件系统（OPFS，读写，刷新后还在）、Node 下的宿主目录（读写，语义同 OPFS，所以同一套测试在 Node 里跑）。
+
+**本地目录**（用户电脑上的项目目录，File System Access 的目录句柄）是建在同一个 `ExtFs` 上的又一种驱动（`src/kernel/fs/localdir.ts`），不同在于它声明 `shared`：树按需读、过期后在访问时核对（有 `FileSystemObserver` 时外面的改动约 20 ms 可见），而不是像下文的三种那样挂载时读整棵树。目录句柄经 `src/shared/dir-access.ts` 变成按路径的异步操作（frame 模式下句柄留在嵌入页面，经 MessagePort 代理）。查找要先问存储时内核抛 `Restart`（`src/shared/errno.ts`），等存储答复后从头重跑这个系统调用，抛出点都在改动任何东西之前；git 仓库的执行位与符号链接放在只在内存里的覆盖层（`ExtLink`、`SuperBlock.fixedChmod`），由 `src/api/git-overlay.ts` 从 git 索引播种。语义、写回、覆盖层与数字见 [local-dir.md](local-dir.md)。
 
 **结构**（`src/kernel/fs/extfs.ts`）：
 
@@ -248,11 +259,14 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 
 ## 出站网络
 
-box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup`、`ntpd`）不改代码就能连外部主机、解析域名、收发 UDP 数据报。浏览器开不了 TCP，所以内核不直接联网，而是把连接交给创建内核时给定的**网络后端**（`src/kernel/net/backend.ts`：按主机名或地址加端口建 TCP 连接，带双向的量控；可选的数据报一面见下文“出站 UDP”）。三种实现：
+box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup`、`ntpd`）不改代码就能连外部主机、解析域名、收发 UDP 数据报。浏览器开不了 TCP，所以内核不直接联网，而是把连接交给创建内核时给定的**网络后端**（`src/kernel/net/backend.ts`：按主机名或地址加端口建 TCP 连接，带双向的量控；可选的数据报一面见下文“出站 UDP”）。四种实现：
 
 - **Wisp 客户端**（`src/kernel/net/wisp.ts`，浏览器和 Node 通用）：线上协议是 [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) v1.2，内核的全部 TCP 连接和 UDP 流复用一个 WebSocket。照规范自己实现（报文很小）；`@mercuryworkshop/wisp-js` 是 LGPL，不进内核产物。能对接任何符合 v1 的服务器。
 - **直连**（`src/node/net.ts`，Node 宿主）：`node:net` 建连接、`node:dgram` 收发数据报、`node:dns` 解析名字，按同一套目的地策略过滤，命令行和测试不用网关也能联网。
+- **fetch 网络**（`src/kernel/net/fetch.ts` 等，浏览器与 Node 通用，不要网关）：`FetchBackend` 的每个连接先由 `Sniffer` 看程序发出的第一批字节：HTTP 请求行交 `HttpBridge`（明文；头按 `fetch-rules.ts` 的表取舍）；TLS 记录交内核起的 tlsproxy 辅助进程（box 里的一个进程，用本次启动的 CA 现签的证书终结 TLS，`certs.ts`），它解出的明文再连回 `HttpBridge`；别的协议重置连接。`HttpBridge` 用浏览器的 `fetch()`（WebSocket 握手用 `WebSocket`）发出，响应重新分帧写回；要加注入的头、或嵌入方给了 `handler` 的请求，经 `PageFetch`（`fetch-page.ts`）交给嵌入页面去做（`src/api/fetchnet.ts` 回答），密钥因此不进内核、frame 和 box。只有 HTTP(S) 与 WebSocket，受浏览器的跨域规则约束。设计、信任、头的规则、能到哪里与限制见 [fetch-network.md](fetch-network.md)。
 - **无**：默认，与以前一样，只有 box 自己的地址可达，`connect()` 到别处、发往别处的数据报都返回 `ENETUNREACH`。
+
+**组合与记录**（`src/kernel/net/route.ts` 的 `outboundBackend`）：只有网关时是 `AllowedBackend(Wisp)`；只有 fetch 时是 `FetchBackend`；两者都有时是 `RouteBackend(FetchBackend, AllowedBackend(Wisp))`，按主机分：`hosts` 与 `inject` 的主机走 fetch，其余 TCP 和全部 UDP 走网关（不按协议分：HTTPS 要在知道服务器许不许跨域之前就定下由谁解密）。出站白名单 `allow` 两条路都管：fetch 路径在连接时与浏览器跟随重定向之后查，`AllowedBackend` 在每个连接与数据报上按程序要的名字查（不在名单里的 `connect()` 得到 `EPERM`），网关再用 `--allow-host` 在服务器一侧查一次；名字的匹配规则在 `src/shared/hosts.ts`，内核与网关共用。每个请求或连接的结局（主机、方法、状态、字节数、走的是直连、代理、注入、网关、被拒还是失败、耗时）是一条 `NetRecord`，经 `NetStack.onRecord`（`kernel.net.onRecord`）交给订阅者（页面的 `onRequest`、Node 的 `network.onRequest`）。内核辅助进程（tlsproxy）监听的端口登记在 `NetStack.internalPorts`，不通告给嵌入方，它的内存由 `SpawnOptions.rlimits`（`RLIMIT_AS` 32 MiB）限住。
 
 **地址**（沿用 QEMU 用户态网络的布局，`addr.ts`）：box 是 10.0.2.15；10.0.2.2 是后端所在的机器，连它等于连那台机器的 127.0.0.1（网关默认拒绝回环）；10.0.2.3 是 box 的 DNS 服务器（只听 53 端口，TCP 与 UDP）。回环和 box 自己的地址留在 box 内。只有 IPv4：AF_INET6 连外部、发往外部都返回 `ENETUNREACH`，AAAA 查询回答空记录。不支持 ICMP（`ping` 不可用）。
 
@@ -281,7 +295,7 @@ box 里的程序（curl、git，BusyBox 的 `wget`、`nc`、`telnet`、`nslookup
 - 限制：同时打开的 WebSocket 总数（256）和每个客户端地址的数目（16），每个 WebSocket 的流数（64，TCP 与 UDP 合计），WebSocket 和连接空闲 10 分钟关闭（不发保活 ping），UDP 流空闲 2 分钟关闭。
 - wisp-js 的已知问题与处理：流数上限少算一个（已加一）；它自带的 TCP 套接字在对端关闭时会清空尚未转发的数据（已用自己的套接字类代替）；连接失败一律报 0x03，对端重置也报 0x02（box 里看到的是 EOF）。它的设置是进程级的，一个进程只能跑一种配置的网关。
 
-**API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/', dns?: '1.1.1.1' } })`（相对 URL 按页面解析；frame 模式同样传过去）；Node `createKernel({ network, dns? })`，`network` 可以是 `{ wisp, dns? }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup, dns? }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`，加 `--dns 主机[:端口]` 给上游解析器；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443] [--allow-udp 53,123]`；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络，再加 `&dns=<解析器>` 给上游。内核停止时关闭后端的 WebSocket。
+**API**：浏览器 `boot({ network: { wisp: 'wss://主机/令牌/', dns?: '1.1.1.1' } })`（相对 URL 按页面解析；frame 模式同样传过去），fetch 网络与两条路共用的选项是 `network: { fetch, allow, onRequest }`（[fetch-network.md](fetch-network.md) 的“配置”；Node 的 `network.fetch`，命令行 `h5box --net fetch`）；Node `createKernel({ network, dns? })`，`network` 可以是 `{ wisp, dns? }`、`'direct'`、`{ direct: true, allowPrivate, ports, lookup, dns? }` 或任何 `NetBackend`；命令行 `h5box --net direct [--net-allow-private]` 或 `h5box --net wss://主机/令牌/`，加 `--dns 主机[:端口]` 给上游解析器；网关 `node gateway/main.ts --origin https://… [--allow-private] [--ports 80,443] [--allow-udp 53,123] [--allow-host 主机]`（`--allow-host` 在解析之前按客户端给的名字放行，不在其中的流以 `WISP_BLOCKED` 拒绝）；演示页加 `?net=<网关 URL，含令牌>` 就给 box 接上网络，再加 `&dns=<解析器>` 给上游。内核停止时关闭后端的 WebSocket。
 
 **测试**：`tests/unit/wisp.test.ts`（客户端对手工报文：握手、额度、关闭原因、多流交错、接收窗口、延迟 CLOSE、重连、`WebSocketStream` 停读）、`tests/unit/gateway.test.ts`（令牌路径、来源、策略、解析后检查、流数与连接数、空闲）、`tests/unit/netpolicy.test.ts`、`tests/unit/dns.test.ts`；`tests/integration/outnet.test.ts` 分别经进程内 wisp-js 网关和直连后端跑 `tests/programs/outnet.c`（阻塞与非阻塞连接、双向大流量、背压、本地半关闭、重置、错误码、手工 DNS 查询与按名字连接），有 BusyBox 时跑 `wget`、`nc`、`nslookup`；`tests/integration/outnet-http.test.ts` 让 box 里的 curl 和 git 经两种后端跑 `http-cases.ts` 的全部用例，服务器在另一个 box 里，端口桥接到本机回环（`http-box.ts` 的 `outsideServers`）；浏览器步骤 `tests/e2e/steps/40-outbound.mjs` 另起一个连 Wisp 网关的 box，两类检查都做。HTTP/2：`tests/integration/outnet-h2.test.ts` 让 curl 和 git 经两种后端对测试进程里原生 Node 的 http2 服务器（`h2-cases.ts`：TLS 上的 ALPN、明文的 h2c 与 `Upgrade: h2c`）跑 `CURL_H2_CASES`、`GIT_H2_CASES`（默认协商与退回、一条连接上的并发流、32 MiB 上传下载与慢的接收方、`RST_STREAM`/`REFUSED_STREAM`/`GOAWAY`、trailers、gzip；git 的 clone、push、fetch，超过 `http.postBuffer` 的推送），git 的请求由它转给 `outsideServers` 里的 `git http-backend`；浏览器步骤 `tests/e2e/steps/43-curl-h2.mjs` 经 Wisp 网关跑同样的用例并记下 HTTP/2 与 HTTP/1.1 的耗时。慢的接收方一项也说明：经 Wisp 而 WebSocket 不能反压时（Node、Firefox、WebKit），HTTP/2 的流量窗口（curl 每连接 10 MiB）照样让服务器停下来等，box 里暂存的未读数据不超过窗口；HTTP/1.1 在这条路上没有这道限制。上游解析器：`tests/unit/dns.test.ts` 用假后端后面手写的上游测转发、UDP 截断、分段到达、NXDOMAIN、上游超时与连不上；`tests/integration/nodejs-dns.test.ts` 让 box 里的 node 经 box 的 DNS 服务器问测试里手写的上游（UDP 与 TCP 同一端口），与本机 Node（c-ares）直接问它的结果逐项相同。box 内 UDP：`tests/integration/nodejs-dgram.test.ts`；出站 UDP 见下文“出站 UDP”。
 
@@ -510,6 +524,10 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 **命名信号量**（`src/kernel/sys/psem.ts`，kcall 181–183）：musl 的 `sem_open` 把信号量放在 `/dev/shm/sem.名字` 文件里，各进程 `MAP_SHARED` 映射它，在里面用原子操作和 futex，这里行不通。`patches/wali-musl-process-shared.patch` 让 `sem_open` 照旧建文件、写入初值、映射（不重名的创建、`O_EXCL`、权限和 `sem_unlink` 都由文件系统负责），`sem_wait`、`sem_trywait`、`sem_timedwait`、`sem_post`、`sem_getvalue` 遇到进程共享的 `sem_t` 改调导入 `wali.SYS_h5box_sem_wait`、`_post`、`_getvalue`，以 `sem_t` 的地址为名。内核由地址找到这个进程的共享文件映射，以（inode，偏移）为键保管计数和等待队列，初值取自映射里 `sem_open` 写入的值。引用就是映射本身：`fork` 继承，`exec` 和 `sem_close`（`munmap`）丢弃，计数与文件同在。等待可被信号打断（`EINTR`；`SA_RESTART` 的 handler 之后自动重来）。
 
 **做不到的，明确失败**：未命名的进程共享信号量和互斥量只能放在共享内存里，所以 `sem_init(pshared=1)` 得到 `ENOSYS`，`pthread_{mutex,cond,rwlock,barrier}attr_setpshared(PTHREAD_PROCESS_SHARED)` 得到 `ENOTSUP`，`shm_open` 得到 `ENOSYS`（POSIX 共享内存对象只为在进程间共享内存而存在），System V 的 `shmat` 仍是 `EOPNOTSUPP`。`MAP_SHARED` 映射是各进程自己的副本，`fork` 的子进程拿到父进程的副本；可写的文件映射在 `msync`、`munmap` 和退出时只写回自上次写回以来变了的字节（只读的不写回），所以几个进程改同一个文件的不同部分，改动都留在文件里。保留这种写回是因为单个进程用映射改文件（Python 的 `mmap`、SQLite 的 WAL）和各进程写互不相交的区段都靠它；它不让进程看到彼此的改动。所以一个进程要 `MAP_SHARED` 映射某文件，而另一个活着的进程已经共享映射着它、且两边至少一方可写时，`mmap` 得到 `ENODEV`（`src/kernel/mm.ts`；只读对只读照常，对方 `munmap` 或退出后放开）：否则 SQLite 的 WAL（`-shm` 里的索引）会让后提交的一方覆盖先提交的，静默丢事务，现在第二个进程得到 `disk I/O error`（`SQLITE_IOERR_SHMMAP`，与真实 Linux 上 mmap 失败时相同，见 `docs/node-sqlite.md`）。`/dev/shm` 里的文件不受这条约束：musl 的命名信号量在那里（`sem_open` 先建临时文件再改名），计数在内核里。`fork` 继承来的共享映射拒绝不了，保持原样。继承下来的匿名共享映射在各进程里各自变化，这无法察觉，也就无法报错：`multiprocessing.Barrier` 的状态在这样的内存里，跨进程等待会超时。
+
+**文件锁**（`src/kernel/fs/locks.ts`）：fcntl 的记录锁、OFD 锁与 `flock` 照 Linux 实现（原先 `F_SETLK` 与 `flock` 一律成功）：关闭即放锁、fork 与 exec 后的归属、被杀时释放、拆分与合并、升级、`l_len` 为 0 与负数、`F_GETLK` 报的 pid、`F_SETLKW` 遇信号、`EDEADLK`，OFD 锁与经典锁互不相认；每种情形先用不带 libc 的 `tests/programs/locks.c` 在 Linux 上核对再在 box 里通过。Node 原生库里的 SQLite 的锁按线程记账。box 里的 Node、Python、`sqlite3` 程序因此能同时读写一个库（[node-sqlite.md](node-sqlite.md)）。
+
+**冲突的共享映射**（`src/kernel/mm.ts`）：`MAP_SHARED` 是各进程自己的副本，两个进程同时共享映射同一个文件、至少一方可写时结果必然不对（带 `-shm` 的 SQLite WAL 会悄悄丢事务）。所以请求某文件的共享映射时，如果另一个活着的进程已有它的共享映射，并且这次请求可写或那边有可写的，就以 `ENODEV` 拒绝；只读对只读照常，对方解除映射或退出后放开；`/dev/shm` 整个豁免（musl 的命名信号量在那里，计数在内核里）；`fork` 继承来的拒绝不了。box 里的三个 SQLite 另用没有共享内存的默认 VFS（`tools/toolchain/sqlite-noshm.c`），这条规则是给别的程序的兜底。
 
 **套接字选项**（同一轮补上，Node 自己的测试会查）：`SO_LINGER` 为 0 时 `close` 重置连接，box 里的对端先读完已到的数据，再读到一次 `ECONNRESET`，之后是 EOF，写得到 `EPIPE`；出站连接经直连后端发 RST（Wisp 不能，照常关闭）；没被 accept 的连接在监听者关闭时也被重置。端口的共享按 Linux 的规则（`src/kernel/net/ports.ts`）：都设了 `SO_REUSEADDR` 的套接字可以绑同一端口，但其中只能有一个监听；同一用户都设了 `SO_REUSEPORT` 的可以同时监听，连接（UDP 是数据报）按对方端口分给它们。`SO_RCVTIMEO`、`SO_SNDTIMEO` 限定阻塞的收、发和 `accept`，到时得到 `EAGAIN`。accept 出来的连接继承监听者的选项。
 
@@ -1209,7 +1227,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 
 ### 原生库、Brotli 与 Zstandard
 
-**原生库**：绑定下面用到的 C 库编成一个 WebAssembly 模块：`tools/toolchain/node-native/`（`native.c` 启动与内存分配，`tls.c` Mbed TLS，`brotli.c` Brotli，`zstd.c` Zstandard，`http2.c` nghttp2），`build-node-native.sh` 在工具链镜像里编出 `node-native.wasm`，放 `demo/apps/node-native.wasmlib`（扩展名不是 `.wasm`，测试和 mkrootfs 才不会把它装进 `/usr/bin`）。`tools/nodejs/build.mjs` 找到它就以 base64 嵌进 `node.jsexe`（文件头注明），找不到照常构建：那样没有 TLS、Brotli、Zstandard 和 HTTP/2，crypto 只剩哈希、KDF 和随机数，用到的地方报 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`。`bindings/native.ts` 是唯一的加载器：进程第一次用到时同步实例化（Worker 里的 `new WebAssembly.Module` 不限大小），之后 crypto、tls、zlib 和 http2 共用这一个实例和它的（共享）内存，拷入拷出（`Lib`）也在这里；库回调绑定（nghttp2 的回调）经模块 `env` 的导入，由绑定登记（`setCallbacks`）。只要一个库、每进程一个实例，是因为 Chromium 每页约 120 个 WebAssembly 内存，全部进程共用。它是链接了 wali-musl 的 WALI 程序，`_start` 只为跑 musl 的初始化，经 `exit()` 返回；它的几个系统调用（malloc 的匿名 mmap、证书有效期要的时钟）由加载器在这块内存上就地实现，不进内核。
+**原生库**：绑定下面用到的 C 库编成一个 WebAssembly 模块：`tools/toolchain/node-native/`（`native.c` 启动与内存分配，`tls.c` Mbed TLS，`brotli.c` Brotli，`zstd.c` Zstandard，`http2.c` nghttp2，`sqlite.c` SQLite 的回调与 `node:sqlite` 的导出，见 [node-sqlite.md](node-sqlite.md)），`build-node-native.sh` 在工具链镜像里编出 `node-native.wasm`，放 `demo/apps/node-native.wasmlib`（扩展名不是 `.wasm`，测试和 mkrootfs 才不会把它装进 `/usr/bin`）。`tools/nodejs/build.mjs` 找到它就以 base64 嵌进 `node.jsexe`（文件头注明），找不到照常构建：那样没有 TLS、Brotli、Zstandard 和 HTTP/2，crypto 只剩哈希、KDF 和随机数，用到的地方报 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`。`bindings/native.ts` 是唯一的加载器：进程第一次用到时同步实例化（Worker 里的 `new WebAssembly.Module` 不限大小），之后 crypto、tls、zlib 和 http2 共用这一个实例和它的（共享）内存，拷入拷出（`Lib`）也在这里；库回调绑定（nghttp2 的回调）经模块 `env` 的导入，由绑定登记（`setCallbacks`）。只要一个库、每进程一个实例，是因为 Chromium 每页约 120 个 WebAssembly 内存，全部进程共用。它是链接了 wali-musl 的 WALI 程序，`_start` 只为跑 musl 的初始化，经 `exit()` 返回；它的几个系统调用（malloc 的匿名 mmap、证书有效期要的时钟）由加载器在这块内存上就地实现，不进内核。
 
 **Brotli**：Google 的 brotli 1.2.1（MIT，与 Node v26 自带的同一版本），解码器和编码器都有。`bindings/brotli.ts` 照 `node_zlib.cc` 的 `BrotliDecoderContext`/`BrotliEncoderContext` 实现 `BrotliDecoder`/`BrotliEncoder`：`init(params, writeState, callback, dictionary)`（参数设不上报 `ERR_ZLIB_INITIALIZATION_FAILED`；原始字典）、`write`/`writeSync`（剩下的输入与输出空间写进 `writeState`，异步的在下一个 pending 阶段回调）、`reset`（重放参数；写入进行中时抛错）、`close`（写入进行中时推迟）；错误经 `onerror` 给 Node 的码：`ERR__ERROR_FORMAT_*`（解码器的错误保留到 `reset`）、`ERR_BROTLI_COMPRESSION_FAILED`，`FINISH` 时输入停在流中间是 `Z_BUF_ERROR`。于是 `lib/zlib.js` 的用法都照常：`brotliDecompress*`、`createBrotliDecompress`、`brotliCompress*`、`createBrotliCompress`、`flush()`，以及 undici 对 `Content-Encoding: br` 的用法（`flush`、`finishFlush` 都是 `BROTLI_OPERATION_FLUSH`，到一块解一块）。和 Node 一样一次 write 调一次 `BrotliDecoderDecompressStream`/`BrotliEncoderCompressStream`。`lib/zlib.js` 每当输出缓冲（默认 16 KiB）写满就带着剩下的输入重发这次 write，每次都把输入全拷进库会是平方级的：解码器每次拷入至多 64 KiB，结果不变、内存有界；编码器拿到这次 write 的全部输入，只拷一次（重发时认得出是同一段的剩余），因为它的大小提示、进而参数取自其中（切片会让大输入多出约 15%），这样输出与本机 Node（brotli 1.1.0）的相同。编码器的静态字典索引（约 290 KB 的表）在第一个编码器创建时才算（`BROTLI_STATIC_INIT_LAZY`，约 3 ms），不占库的体积，只解码的进程也不算它。Brotli 用 `-Os` 编：比 `-O3` 小 89 KB，速度测不出差别。库里的流在 `close()` 或对象被回收时释放。
 
@@ -1316,8 +1334,7 @@ Node 自己的测试（`run-node-tests.mjs --areas crypto,tls,https`，v26.13.1 
 | TypeScript 7 | Go 的原生二进制，没有 Wasm 版 | 替身跑 TypeScript 6.0（已做） | — |
 | esbuild（Vite 5–7、tsx、tsup） | 没有 wasm32 的包，安装脚本与 JS API 识别平台时就抛错 | 替身（已做）：`npm install` 照常，命令行、JS API、tsx、tsup、Vite 5、6、7 的开发服务器与构建都可用 | — |
 | Rollup 4 的原生绑定（Vite 5–7、tsup） | `dist/native.js` 对不认识的平台直接抛错并建议 `@rollup/wasm-node` | 替身（已做） | — |
-| SWC（`@vitejs/plugin-react-swc`） | `@swc/core` 1.16 的加载器认 `@swc/core-wasm32-wasi`，但 npm 上没有这个包；`@swc/wasm` 的 API 不同（没有原生绑定的那套函数） | 用 `@vitejs/plugin-react`（模板默认的就是它） | 适配层约 0.05 份，不建议 |
-| sass-embedded | 装上的是它为未知平台准备的纯 JS 包，那个包不支持嵌入模式，编译失败（`sass --embedded is unavailable in pure JS mode`） | 装 `sass`（纯 JS，Vite 两者都认，可用） | — |
+| SWC（`@swc/core`）、sass-embedded，以及 oxc、`@node-rs/*`、`@napi-rs/image`、`@parcel/watcher` 等带原生插件的包 | 第十一波起由替身接管（SWC 接到同版本的 `@swc/wasm`，sass-embedded 换成 `sass`），见 [node-addons.md](node-addons.md) 的调研表与各包状态 | 替身（已做） | — |
 | oxlint | 1.94 仍只发原生二进制 | 用 ESLint（可用） | 要自己编 wasm32-wasi 的 napi 包，不在本项目范围 |
 | Tailwind 3、PostCSS、autoprefixer、postcss-cli | 纯 JavaScript，可用 | 不用做 | — |
 
@@ -1393,11 +1410,11 @@ JavaScriptCore 另有两处：
 | http2 | 可用（nghttp2 进原生库，见上文“HTTP/2（node:http2）”），Node 测试 92%，`@grpc/grpc-js` 能跑 | 剩下的多是 JS 流上的 HTTP/2（`JSStream`，14）、V8 内部（`--expose-gc`、堆快照，4）、async_hooks 与异步上下文（3）、FIFO 的同步 `fs.open`（2） | 低 | 0.03 |
 | HTTP/1 | llhttp，Node 测试 93% | 剩下的是 TLS、`--expose-gc`、chunk 扩展回调（llhttp 自己编 Wasm 可补） | 低 | 0.02 |
 | cluster | 72%：多为传递句柄和 dgram | 内核已有 SCM_RIGHTS（见“进程之间”），绑定接上 `sendto` 的 `rights` 后做 `cluster` 的 round-robin | 低中 | 0.03 |
-| 原生插件 | 不可能（`.node` 是本机代码） | 只能改用 Wasm：N-API 的 Wasm 实现（emnapi，MIT）加用 WALI 工具链编插件 | 高：生态大多只发原生二进制 | 0.3 |
-| inspector | 没有 | 浏览器 DevTools 本就能调试每个进程 Worker；要 `node --inspect` 得自己做一个 CDP 端点 | 中 | 0.1 |
+| 原生插件 | Wasm 版可用：npm 自选的 wasm32 包、替身、`process.dlopen` 经 emnapi 加载 Wasm 的 Node-API 插件；机器码的 `.node` 报原因与替代（[node-addons.md](node-addons.md)） | 剩下的是只发原生二进制的包（oxlint、turbo、biome 等），要上游发 Wasm 构建 | 中 | — |
+| inspector | 用浏览器的开发者工具调试：脚本以真实路径出现，断点可命中，`--inspect-brk` 停在入口；`node:inspector` 能加载、`open()` 说明不可用（[node-addons.md](node-addons.md) 的“调试”） | 要 `node --inspect` 得自己做一个 CDP 端点 | 中 | 0.1 |
 | 启动 | Node.js 宿主下 `node -e 0` 中位数约 76 ms，浏览器见上 | 剩下的大头是编译 Node 的 lib（每次约 120 个模块）：给常用模块做代码缓存要能把编译结果存下来再喂给引擎，Web 平台上只有经 HTTP 缓存或 Service Worker 的脚本 URL 能享受 Chromium 的代码缓存 | 中 | 0.05 |
 
-另有几处是引擎层面的限制，只能近似：微任务不能同步排空（见上；Node 的定时器测试里有可见差异）；没有 promise hook 和 continuation-preserved embedder data，所以 `AsyncLocalStorage` 跨 `await` 不传递；`util.inspect` 看不到 Promise 状态、Proxy 目标和 Map 迭代器内容；async_hooks 不报告句柄的创建，`why-is-node-running` 一类工具看不到它们。
+另有几处是引擎层面的限制，只能近似：微任务不能同步排空（见上；Node 的定时器测试里有可见差异）；没有 promise hook 和 continuation-preserved embedder data，`AsyncLocalStorage` 跨 `await` 靠运行时改写 `await` 与包住 `then`（[node-async-context.md](node-async-context.md)），间接 eval 与 `AsyncFunction` 构造器里的不改写；`util.inspect` 看不到 Promise 状态、Proxy 目标和 Map 迭代器内容；async_hooks 不报告句柄的创建，`why-is-node-running` 一类工具看不到它们。
 
 **与其他做法比较**：
 

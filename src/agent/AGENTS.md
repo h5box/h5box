@@ -1,0 +1,57 @@
+# AGENTS.md（src/agent：给外部 AI agent 的工具）
+
+## 项目导航
+- 简介：模型循环在 box 外（嵌入方的页面或后端），这里把 box 变成它的执行沙箱：shell 会话、后台进程、文件
+  工具，以及 Claude、OpenAI、通用函数工具与 MCP 的适配。不调用任何模型 API，不需要凭据。
+- 导出：`h5box/agent`（`index.ts`，构建为 `dist/agent.js`，页面与服务器同一个包）；`h5box/agent/mcp`（`mcp.ts`，
+  只在服务器上用，不进浏览器包）。
+- 核心：`Toolkit`（`toolkit.ts`）把每个结果写成给模型看的文字（截断与取其余的办法、退出码、超时、换 shell、上限的
+  说明 `limitNote`、断线与重置 `connectionFailure`）；`AgentToolkit` 在本地 box 上跑，`RemoteToolkit` 跨连接跑。
+- 远程：页面 `serveToolkit`（`remote/serve.ts`）发起 WebSocket，按 `allow` 执行；服务器 `ToolkitHub`（`client.ts`）用
+  嵌入方的 `authenticate` 校验凭据、按 box 的 `instance` 认重连；帧与额度 `channel.ts`，传输 `transport.ts`。
+- 示例：`examples/agent-remote/server.ts`（页面、WebSocket、MCP 的 Streamable HTTP 或 `--stdio`）、`sidecar.ts`
+  （后端不是 Node 时的多用户 MCP 边车：一次性 JWT 鉴权页面，`/mcp/<身份>/<box>`，Bearer 密钥）。
+- 验证：`tests/unit/agent*.test.ts`；`tests/integration/agent*.test.ts`（演示镜像；三种适配在本地与远程逐项比对；
+  真实 WebSocket、MCP、边车）；浏览器步骤 `80-agent`、`81-agent-remote`；宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
+
+## 项目目录树
+```text
+src/agent/
+├── index.ts         h5box/agent 的导出
+├── toolkit.ts       Toolkit（给模型的文字）、AgentToolkit、readAgentNotes（/etc/h5box/agent.md）
+├── shell.ts         跨调用的 shell 会话：交互式 bash/ash 按文件 source，标记收尾（marker.ts）
+├── jobs.ts          后台进程：输出留头尾，直到读走
+├── files.ts         按行读、写、精确替换、插入、列目录、stat、glob、grep（宿主侧走树 walk.ts）
+├── patch.ts         V4A 补丁（OpenAI 的 apply_patch）
+├── text.ts          纯文本工具：引号、行号、替换、裁剪；ToolError
+├── claude.ts、openai.ts、generic.ts   三种适配
+├── mcp.ts           MCP 服务器（官方 SDK v2）：7 个通用工具、环境说明的资源与提示
+└── remote/          protocol（版本、帧、错误、关闭码）、channel、serve（页面）、client（服务器）、transport
+```
+
+## 项目架构图
+```mermaid
+flowchart TB
+  loop["模型循环（嵌入方的页面或后端）"] --> ad["适配：claude / openai / generic / mcp"]
+  ad --> tk["Toolkit：给模型的文字"]
+  tk --> local["AgentToolkit：ShellSession、Jobs、Files"]
+  tk --> remote["RemoteToolkit（client.ts，服务器上）"]
+  remote -- "协议版本 1：JSON 文本帧 + PART / DATA 二进制帧" --> serve["serveToolkit（serve.ts，页面里）"]
+  serve --> local
+  local -- "公共 API：exec、run + openStdin、readDirectory、readFile、kill" --> box["box（h5box）"]
+```
+
+## 项目文档
+- `docs/agent.md`：公共 API 的补充、会话与文件工具的实现、各适配的用法、宿主侧 grep/glob 的测量、已知限制。
+- `docs/agent-remote.md`：部署、两端用法、断线与刷新语义、MCP、后端不是 Node 时、协议表与抓包、安全边界、限制。
+
+## 项目约束
+- 给模型的文字只写在 `Toolkit` 里：适配层不另写，本地与远程的结果逐字相同（集成测试逐项比对）。
+- grep、glob 在宿主侧一次一个调用地走树，不加内核服务、不调 box 里的命令（内核只有一个线程，长调用会卡住所有进程）。
+- 断线、box 重置时照实告诉模型（结局未知、环境已重置）并建议先核对，不静默重发。
+- 协议版本 1 之内只加可选字段；服务器一侧的 `limits` 只能收紧（页面取逐项较小者），不合规的值回 `invalid`。
+- 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs 时不构成边界，文档里照实写。
+- 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
+
+## 项目记忆
+- 11-17 21:16 主会话的决定：`dist/agent.js` 页面与服务器同一个包（74 → 108 KiB），暂不拆，发布 npm 时再看。

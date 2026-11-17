@@ -209,8 +209,8 @@ npm run profile:browser                  # Chromium 页面模式的画像；原�
 | `fileops/rm-rf-many` | 目录里条目超过约 60 个时 `rm -rf` 失败，`Directory not empty`，留下约一半文件（100 个留 35 个，500 个留 249 个） | `src/kernel/fs/file.ts` 的目录 `readdir` 把位置记成“第几项”：边读边删时后面的项前移，下一批从删过之后的下标读起，跳过一半 | 大：`rm -rf node_modules`、删 venv、`git clean -fdx`、任何“读一批删一批”的程序。**已修**（c6636cd）：流在开头时记下名字列表，位置是其中的下标，每批只返回仍在的名字；语义与 Linux 的 tmpfs 核对过（仍在的项恰好一次，读到前被删的不返回，打开后新加的不返回，`d_off` 在删掉前面的项后仍有效，回到 0 看到当时的目录），`tests/programs/dirscan.c` 与 BusyBox 的 500 项 `rm -rf` 守着 |
 | `net/ping` | `ping: can't create raw socket: Protocol not supported` | `socket(AF_INET, SOCK_RAW)` 回 EPROTONOSUPPORT | 小：agent 偶尔用 ping 探网络 |
 
-另有一处不计入“内核”的差异与内核有关：`du` 的数字比 GNU 小。`du` 按 `st_blocks` 算，box 报的是字节数按 512 向上取整（63 893
-字节记 125 块、37 字节记 1 块），Linux 的 tmpfs、ext4 按 4 KiB 分配（128 块、8 块）；只影响磁盘占用的估计。
+`du` 的数字原来比 GNU 小（`st_blocks` 是字节数按 512 向上取整），现在 `st_blocks` 按 4 KiB 整页计，同 Linux 的 tmpfs、ext4
+（63 893 字节记 128 块、37 字节记 8 块），清单里三条 `du` 都与参考端一致。
 
 ### 按设计就不同的
 
