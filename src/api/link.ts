@@ -3,7 +3,7 @@
 import type { BoxLimits } from '../kernel/limits.ts';
 import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { AuditOptions } from '../kernel/audit.ts';
-import { KError, errnoName, restarting } from '../shared/errno.ts';
+import { E, KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
 import type { LiteBootMessage, LiteInfo } from '../lite/protocol.ts';
 
@@ -300,7 +300,7 @@ export class WorkerLink implements KernelLink {
       } catch (err) {
         // An argument that does not clone (DataCloneError): no call was made.
         this.pending.delete(id);
-        reject(new H5BoxError(`EINVAL: ${method}: ${(err as Error)?.name}: ${(err as Error)?.message}`, 22));
+        reject(new H5BoxError(`EINVAL: ${method}: ${(err as Error)?.name}: ${(err as Error)?.message}`, E.INVAL));
       }
     });
   }
