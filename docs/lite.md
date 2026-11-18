@@ -178,7 +178,10 @@ the browser could not give the full sandbox what it needs, so this limited shell
 
 模拟的 shell 跑在一个专用的普通 Worker 里（`dist/lite.worker.js`），不用跨源隔离：
 
-- 不用 frame 时，Worker 由 `boot()` 在嵌入页面里起，脚本和 `h5box.js` 放在一起。
+- 不用 frame 时，Worker 由 `boot()` 在嵌入页面里起，脚本和 `h5box.js` 放在一起（`baseUrl`，默认 `h5box.js` 所在的目录）。
+  - 与页面同源：直接用这个 URL 起。
+  - 与页面**不同源**（h5box 从嵌入方自己的源加载进别人的网站，见下面的“跨源部署”）：浏览器不许用别的源的脚本起 Worker，所以先用 `fetch` 取回脚本（CORS，不带凭据），再从 blob: 地址起；Worker 回了话（就绪或失败）就释放这个地址（`src/api/lite-worker.ts`）。
+  - `lite.worker.js` 是一个自包含的经典脚本（esbuild 的 iife），里面没有相对自身地址的加载（没有 `importScripts`、`import()`、`import.meta.url`、`self.location`），所以从 blob: 起不缺东西。唯一相对的是末尾的 source map 注释，复制时换成绝对地址并加上 `sourceURL`（与 frame 起 Worker 同一个函数）。
 - 用 frame 时，frame 页面在**自己的源上**下载 `lite.worker.js`，以 blob: 起 Worker，Worker 受 frame 的 CSP 约束；嵌入方交给 frame 的内核端口直接交给这个 Worker。
   - 这样 box 的代码仍跑在沙箱的源上，嵌入方选 frame 要的就是这层隔离。
   - 宿主命令的处理函数照旧在嵌入页面里跑。
@@ -198,6 +201,46 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 万一模型的命令找到办法跳出解释器，在这里也够不着网络和本源的存储。just-bash 自己的纵深防御（`defenseInDepth`，执行期间封住 `Function`、`eval` 等）不开：它要 `node:async_hooks`，浏览器版里是空的（`activate()` 直接放行，状态是 `unsupported`），开了也不起作用。
 
 这个 Worker 说的是内核 Worker 的协议（`api/link.ts` 的 `WorkerLink`：`call`、`result`、`event`；`ready` 消息带 `lite`）。它没有的服务方法一律以 `EOPNOTSUPP` 回答。
+
+### 跨源部署：h5box 在嵌入方的源上，页面是别人的网站
+
+嵌进别人网站的浮窗，脚本从自己的源（如 `https://saydo.example/box/`）加载进宿主网站的页面。宿主的 CSP 放行 iframe（`frame-src`）时优先用 frame（box 的代码不在宿主的源上跑）；不放行时只有这条路：不用 frame、`fallback: 'lite'`，`h5box.js`、`lite.js`、`lite.worker.js` 都从嵌入方的源加载。
+
+```js
+const { boot } = await import('https://saydo.example/box/h5box.js');
+const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就是 h5box.js 所在的目录
+```
+
+宿主网站的 CSP 要放行（它没有 CSP 就什么也不用做）：
+
+| 指令 | 放行 | 为什么 |
+| --- | --- | --- |
+| `script-src` | 嵌入方的源（或这三个文件） | `h5box.js`、`lite.js` 是模块脚本（`import()`） |
+| `connect-src` | 嵌入方的源（或 `lite.worker.js`） | 用 `fetch` 取 `lite.worker.js` |
+| `worker-src`（没有它看 `script-src`，再没有看 `default-src`） | `blob:` | 从 blob: 地址起 Worker |
+
+- 不需要 `'unsafe-eval'`、`'wasm-unsafe-eval'`：Worker 里的代码不 `eval`、不编译 WebAssembly。
+- blob: 起的 Worker 继承宿主页面的 CSP，又在自己身上删掉联网与存储的全局对象（上面）。它跑在**宿主网站的源**上：与 frame 不同，这里 box 的代码与宿主页面同源，模拟的 shell 万一被跳出，够得着的是宿主的源（只是 Worker，没有 DOM）。
+
+嵌入方的源上的响应头：
+
+- 三个文件都要 `Access-Control-Allow-Origin`（`*` 或宿主网站的源）：模块脚本和 `fetch` 都是 CORS 请求，不带凭据，所以 `*` 可以。
+- `Content-Type` 是 JavaScript（模块脚本按 MIME 类型严格检查）。
+- 不需要 COOP、COEP、CORP。
+
+不成时 `boot()` 当即拒绝（`H5BoxError`，按 `code` 分；Chromium 153 实测每种都在 150 ms 内，`tests/e2e/steps/56-lite.mjs`）：
+
+| `code` | 情形 | 消息开头 |
+| --- | --- | --- |
+| `ECONNREFUSED` | 取不到 `lite.worker.js`：服务器没发 CORS 头、宿主 CSP 的 `connect-src` 不放行、网络不通（浏览器不告诉页面是哪一种，控制台里有） | `ECONNREFUSED: cannot download <URL> (<浏览器的说法>). …` |
+| `ENOENT`、`EIO` | 服务器回 404，或别的错误状态 | `ENOENT: cannot download <URL>: HTTP 404` |
+| `EACCES` | 宿主 CSP 不许从 blob: 起 Worker（Chromium 不抛，Worker 的 `error` 事件没有消息；按规范有的浏览器在 `new Worker` 时抛 `SecurityError`，两种都报这个） | `EACCES: this page may not start a worker from a blob: URL …` |
+| `ECONNREFUSED` | 加载不了 `lite.js`：不在、没有 CORS 头、宿主 CSP 的 `script-src` 不放行 | `ECONNREFUSED: cannot load <URL> (…)` |
+| `EIO` | `lite.worker.js` 自己出错 | `the lite box's worker failed: <错误>` |
+
+服务器一直不回答时靠浏览器自己的网络超时。
+
+完整 box 的 `kernel.worker.js` 不这样起（不在这次的范围）：不同源时它照旧直接起，浏览器不许。照样做要多的是：内核 Worker 也从下载的文本以 blob: 起（frame 页面就是这样起的，`workerScriptUrl`），它再起的进程 Worker 本来就从 blob: 起（`cacheWorkerScript` 默认开；关掉时按 URL 起，跨源也不行）；镜像（`rootfs`）的 Range 请求要 CORS 并暴露 `Content-Range`；而宿主页面还得跨源隔离（COOP + COEP），这一点嵌入别人网站的脚本做不到，所以这条路实际只剩精简 box。
 
 ## 限制
 
@@ -324,10 +367,12 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
     - 第一眼之后、第二眼之前得到回答，box 照常可用；
     - 两眼都没有回答才 `EIO`，时刻在最晚的截止加两个判定时长之后。
   - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
+- `tests/unit/lite-worker.test.ts`（假的页面）：同源按 URL 起、跨源取回后从 blob: 起并在就绪后释放；各种失败的 `code`，含 `new Worker` 就抛的浏览器。
 - `tests/e2e/steps/56-lite.mjs`（三种浏览器）：
   - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。
   - 不支持的接口报 `EOPNOTSUPP`；空转时页面的定时器；只下载两个 lite 产物。
   - 不带 fallback 仍拒绝。
   - frame 不隔离时由 frame 在自己的源上起 Worker。
+  - h5box 从另一个源（带 CORS）加载、`baseUrl` 指到那里：从 blob: 起 Worker、跑命令；宿主 CSP 的 `connect-src`、`worker-src`、`script-src`，服务器没有 CORS、404、脚本出错，各以自己的 `code` 当即拒绝。
   - 隔离的页面带 fallback 仍是完整的 box，且不下载 lite 产物。
 - 工作站上的结果：5cb8b92 的整套回归里 `56-lite` 的 6 步在 Chromium、Firefox、WebKit 全过，frame 不隔离时回退的一步 400 / 391 / 358 ms（Firefox、WebKit 不支持 `Document-Isolation-Policy`，那里这正是真实发生回退的情形）；2b6d549 上三种浏览器各 8 步（6 步加启动与控制台检查）全过，单元 399/399。

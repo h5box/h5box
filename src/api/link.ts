@@ -236,9 +236,9 @@ export class WorkerLink implements KernelLink {
     if (boot) Promise.resolve(boot).then((message) => port.postMessage(message), this.failBoot);
   }
 
-  /** The kernel's worker reported an error (it could not load, or threw): booting and pending calls fail. */
-  fail(message: string): void {
-    const err = new H5BoxError(`kernel worker failed: ${message || 'could not load'}`);
+  /** The kernel's worker reported an error (it could not load, or threw): booting and pending calls fail (with `reason`, if an error). */
+  fail(reason: string | H5BoxError): void {
+    const err = typeof reason === 'string' ? new H5BoxError(`kernel worker failed: ${reason || 'could not load'}`) : reason;
     this.failBoot(err);
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();

@@ -9,6 +9,8 @@ import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
+import { liteWorker } from './api/lite-worker.ts';
+import { E } from './shared/errno.ts';
 import { H5BoxError, WorkerLink, type BootMessage, type NetworkBoot } from './api/link.ts';
 import type { WorkerReuse } from './kernel/workerpool.ts';
 import { checkEmbedderHosts, type InjectRules } from './kernel/net/fetch-rules.ts';
@@ -281,7 +283,9 @@ export interface BootOptions {
    * files in memory, which runs command lines, keeps files and the host
    * commands, and refuses the rest with EOPNOTSUPP. Its script, lite.worker.js,
    * is served next to h5box.js (with `frame`, next to frame.html, which starts
-   * it). Default: none, boot() rejects.
+   * it). On another origin than this page (`baseUrl`), it is downloaded, which
+   * needs CORS, and started from a blob: URL, which this page's
+   * Content-Security-Policy must allow (docs/lite.md). Default: none, boot() rejects.
    */
   fallback?: 'lite';
 }
@@ -322,7 +326,15 @@ async function lite(link: WorkerLink, options: BootOptions, loading: Promise<typ
 
 /** The page's side of a lite box (dist/lite.js), from where h5box's scripts are. */
 function loadLite(base: URL): Promise<typeof import('./lite/box.ts')> {
-  const loading = import(/* @vite-ignore */ new URL('lite.js', base).href) as Promise<typeof import('./lite/box.ts')>;
+  const url = new URL('lite.js', base).href;
+  const loading = (import(/* @vite-ignore */ url) as Promise<typeof import('./lite/box.ts')>).catch((err: unknown) => {
+    // The browser does not say why: not there, or (from another origin) refused by CORS or this page's script-src.
+    throw new H5BoxError(
+      `ECONNREFUSED: cannot load ${url} (${(err as Error)?.message ?? err}): it must be next to h5box.js; on another origin than this page, ` +
+        "its server must allow this page's origin by CORS and this page's Content-Security-Policy must allow it in script-src (docs/lite.md)",
+      E.CONNREFUSED,
+    );
+  });
   loading.catch(() => {}); // whoever awaits it hears of a failure
   return loading;
 }
@@ -337,11 +349,10 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
   const missing = options.frame ? null : sharedMemoryMissing();
   if (missing !== null) {
     if (options.fallback !== 'lite') throw noSharedMemory(missing);
-    const worker = new Worker(new URL('lite.worker.js', base), { name: 'h5box-lite' });
+    const loading = loadLite(base);
     const message: LiteBootMessage = { type: 'lite-boot', reason: noSharedMemory(missing).message, hostname: options.hostname, fsBytes: options.limits?.fsBytes };
-    const link = new WorkerLink(worker, message, () => worker.terminate());
-    worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
-    return lite(link, options, loadLite(base));
+    // From another origin than this page, its script is downloaded and started from a blob: URL (api/lite-worker.ts).
+    return lite(await liteWorker(base, message), options, loading);
   }
   const network = networkBoot(options.network);
   let link: WorkerLink;

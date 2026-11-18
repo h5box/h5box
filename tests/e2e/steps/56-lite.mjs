@@ -5,12 +5,19 @@
 // what needs the kernel is refused with EOPNOTSUPP; the page stays smooth
 // while a command spins. A frame without shared memory starts the lite box's
 // worker on its own origin. In a page that is isolated the same options give
-// a full box, and nothing of the lite box is downloaded.
+// a full box, and nothing of the lite box is downloaded. h5box served from
+// another origin than the page (with CORS) starts the lite box's worker from
+// a blob: URL; what the page's Content-Security-Policy or that server do not
+// allow fails boot() at once, each with a code of its own.
 //
 // Servers of its own, as 56-frame-isolation does: the repository without COOP
-// and COEP at 127.0.0.1 (h5box at /dist/), the repository with them, and the
-// demo's files at localhost without Document-Isolation-Policy on frame.html.
+// and COEP at 127.0.0.1 (h5box at /dist/), the repository with them, the
+// demo's files at localhost without Document-Isolation-Policy on frame.html,
+// the repository with CORS (at localhost, another origin), and with CORS a
+// directory whose lite.worker.js throws.
 
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -25,8 +32,19 @@ export default async function ({ page, step, assert, root }) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     return { port: server.address().port, asked };
   };
-  const servers = [createServer(root, { isolated: false }), createServer(root), createServer(path.join(root, 'demo'), { documentIsolation: false })];
-  const [plain, isolated, frames] = await Promise.all(servers.map(listen));
+  /** A server that lets any origin read what it serves (CORS). */
+  const withCors = (server) => server.prependListener('request', (_req, res) => res.setHeader('Access-Control-Allow-Origin', '*'));
+  const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-lite-broken-'));
+  fs.writeFileSync(path.join(brokenDir, 'lite.worker.js'), "throw new Error('broken on purpose');\n");
+  fs.copyFileSync(path.join(root, 'dist/lite.js'), path.join(brokenDir, 'lite.js'));
+  const servers = [
+    createServer(root, { isolated: false }),
+    createServer(root),
+    createServer(path.join(root, 'demo'), { documentIsolation: false }),
+    withCors(createServer(root, { isolated: false })),
+    withCors(createServer(brokenDir, { isolated: false })),
+  ];
+  const [plain, isolated, frames, cors, broken] = await Promise.all(servers.map(listen));
   const frameUrl = `http://localhost:${frames.port}/dist/frame.html`;
 
   const context = await page.context().browser().newContext();
@@ -241,6 +259,84 @@ export default async function ({ page, step, assert, root }) {
       assert.ok(!plain.asked.slice(before).includes('/dist/lite.worker.js'), plain.asked.slice(before).join());
     });
 
+    const corsDist = `http://localhost:${cors.port}/dist/`;
+    await step('lite box: h5box from another origin starts its worker from a blob: URL, and it runs commands', async () => {
+      const before = plain.asked.length;
+      const r = await p.evaluate(async (dist) => {
+        const { boot } = await import(`${dist}h5box.js`);
+        const box = await boot({ fallback: 'lite', baseUrl: dist, commands: { where: () => `${location.origin}\n` } });
+        try {
+          const r = await box.exec('echo across | tr a-z A-Z; where', { stdin: '' });
+          return { mode: box.mode, out: r.stdout, err: r.stderr };
+        } finally {
+          await box.shutdown();
+        }
+      }, corsDist);
+      assert.deepEqual([r.mode, r.err], ['lite', '']);
+      assert.match(r.out, /^ACROSS\nhttp:\/\/127\.0\.0\.1:\d+\n$/);
+      assert.ok(cors.asked.includes('/dist/lite.worker.js') && cors.asked.includes('/dist/lite.js'), cors.asked.join());
+      assert.ok(!plain.asked.slice(before).some((u) => u.startsWith('/dist/')), plain.asked.slice(before).join());
+    });
+
+    await step("lite box: across origins, what the page's policy or the script's server do not allow fails boot() at once, by code", async () => {
+      const fromHere = errors.length;
+      const cases = [
+        // [the page's Content-Security-Policy, baseUrl]
+        ["connect-src 'self'", corsDist],
+        ['', `http://localhost:${plain.port}/dist/`], // no CORS
+        ["worker-src 'self'", corsDist],
+        ["script-src 'self' http://localhost:* 'unsafe-inline'", corsDist], // no worker-src: script-src's
+        ['', `http://localhost:${cors.port}/nowhere/`],
+        ['', `http://localhost:${broken.port}/`],
+        // Only h5box.js may be loaded as a script: the page's side of the lite box (lite.js) may not.
+        ['script-src http://localhost:*/dist/h5box.js; worker-src blob:', corsDist],
+      ];
+      const results = [];
+      for (const [policy, dist] of cases) {
+        await p.goto(`http://127.0.0.1:${plain.port}/lite-csp`);
+        results.push(
+          await p.evaluate(
+            async ([policy, dist, h5box]) => {
+              if (policy) {
+                const meta = document.createElement('meta');
+                meta.httpEquiv = 'Content-Security-Policy';
+                meta.content = policy;
+                document.head.append(meta);
+              }
+              const { boot } = await import(h5box);
+              const t0 = performance.now();
+              return boot({ fallback: 'lite', baseUrl: dist }).then(
+                async (box) => (await box.shutdown(), 'booted'),
+                (err) => ({ code: err.code, message: err.message, ms: Math.round(performance.now() - t0) }),
+              );
+            },
+            [policy, dist, `${corsDist}h5box.js`],
+          ),
+        );
+      }
+      for (const [i, r] of results.entries()) console.log(`  ${cases[i][0] || 'no policy'}, ${cases[i][1]}: ${r.code} in ${r.ms} ms`);
+      const [connect, noCors, worker, script, missing, thrown, pageSide] = results;
+      assert.equal(pageSide.code, 'ECONNREFUSED');
+      assert.match(pageSide.message, /^ECONNREFUSED: cannot load http:\/\/localhost:\d+\/dist\/lite\.js \(.+\): .*script-src/);
+      assert.equal(connect.code, 'ECONNREFUSED');
+      assert.match(connect.message, /^ECONNREFUSED: cannot download http:\/\/localhost:\d+\/dist\/lite\.worker\.js \(.+\)\. .*Access-Control-Allow-Origin.*connect-src/);
+      assert.equal(noCors.code, 'ECONNREFUSED');
+      for (const r of [worker, script]) {
+        assert.equal(r.code, 'EACCES');
+        assert.match(r.message, /^EACCES: this page may not start a worker from a blob: URL.*worker-src/);
+      }
+      assert.deepEqual([missing.code, missing.message.replace(/\d+/, 'P')], ['ENOENT', 'ENOENT: cannot download http://localhost:P/nowhere/lite.worker.js: HTTP 404']);
+      assert.equal(thrown.code, 'EIO');
+      assert.match(thrown.message, /^the lite box's worker failed: .*broken on purpose/);
+      // None waits for a timeout.
+      assert.ok(results.every((r) => r.ms < 3000), JSON.stringify(results));
+      // What the browser says of each refusal, and nothing else.
+      await p.waitForTimeout(200);
+      const said = errors.splice(fromHere);
+      const expected = /violates the following Content Security Policy|Refused to connect|blocked by CORS policy|net::ERR_FAILED|status of 404|broken on purpose/;
+      assert.deepEqual(said.filter((e) => !expected.test(e)), []);
+    });
+
     await step('lite box: an isolated page with fallback still gets a full box, and downloads nothing of the lite one', async () => {
       await p.goto(`http://127.0.0.1:${isolated.port}/lite-isolated`);
       const r = await p.evaluate(async () => {
@@ -265,5 +361,6 @@ export default async function ({ page, step, assert, root }) {
     await p.evaluate(() => window.liteBox?.shutdown()).catch(() => {});
     await context.close();
     await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
+    fs.rmSync(brokenDir, { recursive: true, force: true });
   }
 }
