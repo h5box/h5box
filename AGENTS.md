@@ -244,7 +244,7 @@ flowchart TB
   程序包（二进制附各组件的许可文本与清单，对应源码与当时的构建脚本放在同一个 release，旧程序不重编）；17:45 会链接进
   第三方程序的自有源文件按 `Apache-2.0 OR MIT` 双许可；18:05 vim（WALI 用未修改的 Vim 9.0 源码编的预编译产物）带上。
 - 11-18 架构变动：00:35 ffmpeg 去掉预增长，WebKit 里由内核在第一个线程启动时预留（`threadReserveBytes`：映射末尾之后 256 MiB）；
-  专用 Worker 建内存已撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a；之后精简 box、时限改单调时钟合入，`main` 到 a182912。
+  专用 Worker 建内存撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a。`main` 到 6440998，`v0.1.0` 打在其后的文档提交上。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
