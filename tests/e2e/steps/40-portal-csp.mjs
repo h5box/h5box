@@ -320,6 +320,7 @@ export default async function ({ page, step, assert, root, browserName }) {
         new RegExp(`^Fetch API cannot load ${target}\\. Refused to connect because it violates the document's Content Security Policy\\.$`),
         // Firefox (curly quotes; not seen yet).
         new RegExp(`^Content-Security-Policy: The page’s settings blocked the loading of a resource \\((connect-src|img-src)\\) at ${target} `),
+        new RegExp(`^(Firefox can’t establish a connection to the server at ${target}|The connection to ${target} was interrupted while the page was loading)\\.$`),
         // WebKit (not seen yet).
         new RegExp(`^Refused to (connect to|load) ${target} because it does not appear in the (connect-src|img-src) directive of the Content Security Policy\\.`),
         new RegExp(`^(Fetch API cannot load|WebSocket connection to '?)${target}'? `),

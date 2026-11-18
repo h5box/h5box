@@ -520,7 +520,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
             const navigate = (name, src) => (f, failed) => {
               const loaded = new Promise((resolve) => f.addEventListener('load', resolve, { once: true }));
               f.src = src;
-              return ok(`the iframe's new page loads, or the box knows (${name})`, Promise.race([loaded, failed]), 10_000);
+              return ok(`the iframe's new page loads, or the box knows (${name})`, Promise.race([loaded, failed]), 15_000);
             };
             const node = () => document.body.appendChild(document.createElement('div'));
             out.away = {

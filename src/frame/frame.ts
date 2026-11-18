@@ -48,6 +48,19 @@ const unsupported = missing === null ? null : noSharedMemory(missing, location.h
 const scripts = unsupported ? Promise.reject(unsupported) : Promise.all([download(kernelUrl), download(processUrl)]);
 scripts.catch(() => {});
 
+/**
+ * A worker of the script `source` downloaded from `url`, started from a blob: URL (it inherits this page's
+ * policy). The URL is let go once the worker has said something or failed: it has loaded its script by then.
+ */
+function startWorker(url: string, source: string, name: string): Worker {
+  const script = workerScriptUrl(url, source);
+  const worker = new Worker(script, { name });
+  const free = (): void => URL.revokeObjectURL(script);
+  worker.addEventListener('message', free, { once: true });
+  worker.addEventListener('error', free, { once: true });
+  return worker;
+}
+
 /** Puts the frame's Content-Security-Policy in force; it can only be tightened from now on. */
 function enforce(policy: string): void {
   const meta = document.createElement('meta');
@@ -62,7 +75,7 @@ function enforce(policy: string): void {
  */
 async function startLite(boot: FrameBoot, reason: string, port: MessagePort, control: MessagePort): Promise<void> {
   enforce(framePolicy(serviceWorkerUrl, []));
-  const worker = new Worker(workerScriptUrl(liteWorkerUrl, await download(liteWorkerUrl)), { name: 'h5box-lite' });
+  const worker = startWorker(liteWorkerUrl, await download(liteWorkerUrl), 'h5box-lite');
   worker.onerror = (ev: ErrorEvent) => control.postMessage({ type: 'failed', message: ev.message } satisfies FrameReply);
   const message: LiteBootMessage = { type: 'lite-boot', reason, hostname: boot.hostname, fsBytes: boot.limits?.fsBytes, port };
   worker.postMessage(message, [port]);
@@ -79,7 +92,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   const wisp = boot.network?.wisp;
   enforce(framePolicy(serviceWorkerUrl, [...(wisp ? [wisp] : []), ...boot.connect], fetchSources(boot.network)));
   const [kernelSource, processSource] = await scripts;
-  const worker = new Worker(workerScriptUrl(kernelUrl, kernelSource), { name: 'h5box-kernel' });
+  const worker = startWorker(kernelUrl, kernelSource, 'h5box-kernel');
   const link = new WorkerLink(worker, null, () => worker.terminate());
   link.ready.catch(() => {}); // the embedder hears of it
   const tell = (reply: FrameReply): void => control.postMessage(reply);

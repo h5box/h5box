@@ -130,10 +130,10 @@ export const MISSES = 10;
  * is lost. The page's main thread answers, not its kernel (which may be busy for minutes), from a message event,
  * which browsers do not throttle. Looks are counted, not timed: in a background tab this page's timers run once a
  * second or once a minute, and after the tab (or the computer) slept they come due at once; neither makes looks
- * come faster than the pong does, so neither makes a live frame look gone. Only stop() ends the timer.
+ * come faster than the pong does, so neither makes a live frame look gone. No look comes after `lost` or stop().
  */
 export function watchFrame(connected: () => boolean, ping: () => void, lost: (why: string) => void): { answered(): void; stop(): void } {
-  // Looks since the ping that is not answered yet (0: none is owed). The first goes now.
+  // 1 + the looks since the ping that is not answered yet (0: none is owed). The first goes now.
   let owed = 1;
   ping();
   const look = (): void => {

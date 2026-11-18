@@ -367,9 +367,14 @@ export default async function ({ page, step, assert, root }) {
         new RegExp(String.raw`Content-Security-Policy: The page’s settings blocked a worker script \(worker-src\) at ${blob}`),
         new RegExp(String.raw`Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at ${lite}\. \(Reason: CORS (header ‘Access-Control-Allow-Origin’ missing|request did not succeed)\)`),
         new RegExp(String.raw`Loading module from “${lite}” was blocked because of a disallowed MIME type`),
-        // WebKit (not seen yet: its usual words).
+        // WebKit (its usual words).
         new RegExp(String.raw`Refused to load (${blob}|${lite}) because it does not appear in the (worker|script)-src directive`),
         new RegExp(String.raw`${lite}.* due to access control checks|Origin http://127\.0\.0\.1:\d+ is not allowed by Access-Control-Allow-Origin`),
+        // WebKit, seen: the page's side of h5box from the origin without CORS refused by its CORP (same-origin), the
+        // download of its worker's script (the address as WebKit writes it, "http: /"), and this page's blob: worker.
+        new RegExp(String.raw`^(Failed to load resource: )?Cancelled load to http://localhost:${plain.port}/dist/lite\.js because it violates the resource's Cross-Origin-Resource-Policy response header\.$`),
+        new RegExp(String.raw`^Fetch API cannot load http: /localhost:${plain.port}/dist/lite\.worker\.js due to access control checks\.$`),
+        new RegExp(String.raw`^Refused to load blob:http://127\.0\.0\.1:${plain.port}/[0-9a-f-]{36} because it does not appear in the worker-src directive of the Content Security Policy\.$`),
       ];
       assert.deepEqual(said.filter((e) => !expected.some((x) => x.test(e))), []);
     });
