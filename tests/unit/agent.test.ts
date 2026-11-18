@@ -12,12 +12,12 @@ import { SIG } from '../../src/shared/abi.ts';
 import { MarkerScanner, type Piece } from '../../src/agent/marker.ts';
 import { applyUpdate, createFromDiff, parsePatch } from '../../src/agent/patch.ts';
 import { ToolError, clip, insertAfterLine, looksBinary, numberLines, plainText, replaceExact, shq, splitLines } from '../../src/agent/text.ts';
-import { Files, resolvePath } from '../../src/agent/files.ts';
-import { ordered } from '../../src/agent/walk.ts';
+import { Files, globShape, resolvePath } from '../../src/agent/files.ts';
+import { ordered, walk } from '../../src/agent/walk.ts';
 import { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
 import { claudeTools, runClaudeTool } from '../../src/agent/claude.ts';
 import { OPENAI_APPLY_PATCH_TOOL, OPENAI_SHELL_TOOL, runOpenAIToolCalls } from '../../src/agent/openai.ts';
-import { Toolkit, type AgentToolkit, type FileOps, type JobOps, type ToolkitOptions } from '../../src/agent/toolkit.ts';
+import { AgentToolkit, Toolkit, type FileOps, type JobOps, type ToolkitOptions } from '../../src/agent/toolkit.ts';
 import type { RestoreInfo, SnapshotInfo } from '../../src/kernel/snapshot.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -485,16 +485,146 @@ describe("a model's glob patterns", () => {
     assert.deepEqual(await glob(`${'?'.repeat(1020)}*.ts`), []);
     assert.deepEqual(await grep(`${'?'.repeat(1019)}{a,b}`), []);
   });
+
+  // Names of 255 characters and a path 300 levels deep, as a box's programs can make them.
+  const hostile = new Files(
+    memoryBox({
+      ...Object.fromEntries(['', 'c', 'cc', 'cc'].map((s, i) => [`/s/${'a'.repeat(255 - s.length - i)}${s}${'d'.repeat(i)}`, 'needle\n'])),
+      [`/s${'/a'.repeat(300)}/f`]: 'needle\n',
+    }),
+  );
+
+  it('refuses a glob whose shape backtracks: more than 2 repeating wildcards, or overlapping braces before one', async () => {
+    const refused = (re: RegExp) => (e: Error) => e instanceof ToolError && re.test(e.message);
+    // Without the limits, each took 0.1-5 s on those names (picomatch's regular expression backtracking).
+    for (const [pattern, re] of [
+      ['*a*a*a*b', /^the glob pattern has 3 repeating wildcards, at most 2 are taken \(each \*\*, and each \* after the first in a path segment, counts one\): split it/],
+      ['**/a/**/a/**/b', /^the glob pattern has 3 repeating wildcards/],
+      ['*a*/**/*a*b', /^the glob pattern has 3 repeating wildcards/],
+      ['{a,aa}*a*a*b', /^the glob pattern's braces can match the same text 2 ways before a wildcard .*, and with 2 repeating wildcard\(s\) at most 1 can: drop/],
+    ] as const) {
+      const t0 = performance.now();
+      await assert.rejects(hostile.glob(pattern, { path: '/s' }), refused(re));
+      await assert.rejects(hostile.grep('needle', { path: '/s', glob: pattern }), refused(re));
+      assert.ok(performance.now() - t0 < 200, pattern);
+    }
+  });
+
+  it('takes alternatives that the character after the braces tells apart ({test,tests}/), not those it does not', async () => {
+    const v = new Files(
+      memoryBox({
+        '/v/test/a.ts': 'needle\n', '/v/tests/b.ts': 'needle\n', '/v/x/__tests__/c.ts': 'needle\n', '/v/x/tests/d.js': 'needle\n',
+        '/v/testsuite/e.ts': 'needle\n', '/v/x/test.ts': 'needle\n',
+      }),
+      { cwd: '/v' },
+    );
+    const paths = async (p: string) => (await v.glob(p)).paths.map((x) => x.slice(3));
+    assert.deepEqual(await paths('**/{test,tests}/**/*.ts'), ['test/a.ts', 'tests/b.ts']);
+    assert.deepEqual(await paths('**/{test,tests,__tests__}/**'), [
+      'test', 'test/a.ts', 'tests', 'tests/b.ts', 'x/__tests__', 'x/__tests__/c.ts', 'x/tests', 'x/tests/d.js',
+    ]);
+    assert.deepEqual((await v.grep('needle', { glob: '**/{test,tests}/**/*.ts' })).files, ['/v/test/a.ts', '/v/tests/b.ts']);
+    assert.deepEqual(globShape('**/{test,tests}/**/*.ts'), { repeats: 2, ways: 1 });
+    // The same text, followed alike: {a,a}, {a,a/b} before "/", {a,aa} before "*", braces after braces.
+    for (const p of ['{a,a}/**/*a*b', '**/{a,a/b}/c*/**', '**/{a,aa}*/**', '**/{x,xy}{y,z}/**/*']) {
+      await assert.rejects(v.glob(p), (e: Error) => e instanceof ToolError && /^the glob pattern's braces can match the same text 2 ways/.test(e.message), p);
+    }
+  });
+
+  it('takes the usual patterns; those at the limits end quickly on the worst names', async () => {
+    for (const p of [
+      '**/*.ts', 'src/**/*.{ts,tsx}', '*.test.*', '**/node_modules/**', '**/*.{js,jsx,ts,tsx}', '**/*.test.{ts,js}',
+      'src/**/__tests__/**/*.ts', '**/.github/**/*.y{a,}ml', '**/{src,lib}/**/*.{ts,tsx}', '**/*config*.{js,ts}', '**/*.{test,spec}.*',
+      '{a,b}/{c,d}/*.md', '[!.]*.ts', '\\*\\*\\*/x*y*z',
+    ]) {
+      await files.glob(p);
+      await files.grep('needle', { glob: p });
+    }
+    assert.deepEqual(globShape('**/*.ts'), { repeats: 1, ways: 1 });
+    assert.deepEqual(globShape('*.test.*'), { repeats: 1, ways: 1 });
+    assert.deepEqual(globShape('**/node_modules/**'), { repeats: 2, ways: 1 });
+    assert.deepEqual(globShape('**/{src,lib}/**/*.{ts,tsx}'), { repeats: 2, ways: 1 });
+    assert.deepEqual(globShape('{ts,tsx}*'), { repeats: 0, ways: 2 });
+    assert.deepEqual(globShape('{*.ts,x*}/*'), { repeats: 1, ways: 2 });
+    assert.deepEqual(globShape('a**b/[*]*/\\*?'), { repeats: 1, ways: 1 });
+    for (const p of ['*a*a*b', '*?*?*b', '**/a/**/*b', '**/*/**/*b', '**/*a*b']) {
+      const t0 = performance.now();
+      await hostile.glob(p, { path: '/s' });
+      assert.ok(performance.now() - t0 < 1000, p);
+    }
+  });
+
+  it('stops at its time limit and gives what it found, saying so', async () => {
+    // /t/sub is listed, and /u/b.txt read, only after 300 ms: past the limit of 100.
+    const box = memoryBox({ '/t/a.txt': 'needle\n', '/t/b.txt': 'needle\n', '/t/sub/c.txt': 'needle\n', '/u/a.txt': 'needle\n', '/u/b.txt': 'needle\n', '/u/c.txt': 'needle\n' }, { '/t/sub': 300, '/u/b.txt': 300 });
+    const kit = new AgentToolkit(box, { cwd: '/t', searchTimeMs: 100 });
+    assert.deepEqual(await kit.files.glob('**/*.txt'), { paths: ['/t/a.txt', '/t/b.txt'], truncated: false, stoppedAfterMs: 100 });
+    assert.equal((await kit.glob('**/*.txt')).content, '/t/a.txt\n/t/b.txt\n[stopped after 0.1 s, so the list is incomplete; narrow the pattern or the path]');
+    const r = await kit.files.grep('needle', { path: '/u' });
+    assert.deepEqual([r.files, r.filesSearched, r.stoppedAfterMs], [['/u/a.txt'], 1, 100]);
+    assert.equal((await kit.grep('needle', { path: '/u' })).content, '/u/a.txt:1:needle\n[stopped after 0.1 s, so the results are incomplete; narrow the search (path, glob)]');
+    const none = new AgentToolkit(box, { cwd: '/u', searchTimeMs: 0 });
+    assert.equal((await none.glob('*.txt')).content, 'No files matched *.txt before the search stopped.\n[stopped after 0 s, so the list is incomplete; narrow the pattern or the path]');
+    assert.equal((await none.grep('needle')).content, 'No matches in the 0 file(s) searched before the search stopped.\n[stopped after 0 s, so the results are incomplete; narrow the search (path, glob)]');
+    // Within its time, nothing is said.
+    assert.deepEqual(await new Files(box, { cwd: '/u' }).glob('*.txt'), { paths: ['/u/a.txt', '/u/b.txt', '/u/c.txt'], truncated: false });
+  });
+
+  it('lets the event loop run while it walks and matches for long', async () => {
+    const box = memoryBox(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`/y/f${i}`, ''])));
+    const busy = () => {
+      for (const end = performance.now() + 2; performance.now() < end; );
+    };
+    for (const search of [() => walk(box, '/y', {}, busy), () => ordered([...Array(200).keys()], 16, async () => null, busy)]) {
+      let fired = -1;
+      const t0 = performance.now();
+      setTimeout(() => (fired = performance.now() - t0), 0);
+      await search();
+      const total = performance.now() - t0;
+      assert.ok(fired >= 0 && fired < total / 2, `timer at ${fired.toFixed(0)} ms, search ${total.toFixed(0)} ms`);
+    }
+  });
+
+  it('lets it run with a new task, not a timer (a hidden page runs timers once a second): setImmediate, else a channel', async () => {
+    const box = memoryBox(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`/y/f${i}`, ''])));
+    const busy = () => {
+      for (const end = performance.now() + 2; performance.now() < end; );
+    };
+    const g = globalThis as Record<string, unknown>;
+    const saved = { setTimeout: g.setTimeout, setImmediate: g.setImmediate, MessageChannel: g.MessageChannel };
+    const Channel = saved.MessageChannel as typeof MessageChannel;
+    let timers = 0;
+    let immediates = 0;
+    let channels = 0;
+    try {
+      g.setTimeout = (...args: Parameters<typeof setTimeout>) => (timers++, (saved.setTimeout as typeof setTimeout)(...args));
+      g.setImmediate = (cb: () => void) => (immediates++, (saved.setImmediate as typeof setImmediate)(cb));
+      await walk(box, '/y', {}, busy);
+      // As on a page: no setImmediate.
+      g.setImmediate = undefined;
+      g.MessageChannel = class extends Channel {
+        constructor() {
+          super();
+          channels++;
+        }
+      };
+      await ordered([...Array(100).keys()], 16, async () => null, busy);
+    } finally {
+      Object.assign(g, saved);
+    }
+    assert.deepEqual({ timers, sliced: immediates >= 2 && channels >= 2 }, { timers: 0, sliced: true }, `${immediates} immediates, ${channels} channels`);
+  });
 });
 
-/** A box with files in memory, as much of one as Files and walk() read. */
-function memoryBox(files: Record<string, string>): H5Box {
+/** A box with files in memory, as much of one as Files and walk() read; `slow`: paths answered after so many ms. */
+function memoryBox(files: Record<string, string>, slow: Record<string, number> = {}): H5Box {
   const nodes = new Map<string, string | null>([['/', null]]); // null: a directory
   for (const [path, text] of Object.entries(files)) {
     nodes.set(path, text);
     for (let d = path.slice(0, path.lastIndexOf('/')); d; d = d.slice(0, d.lastIndexOf('/'))) nodes.set(d, null);
   }
-  const node = (path: string) => {
+  const node = async (path: string) => {
+    if (slow[path]) await new Promise((resolve) => setTimeout(resolve, slow[path]));
     const n = nodes.get(path);
     if (n === undefined) throw Object.assign(new Error(`${path}: no such file`), { name: 'H5BoxError', code: 'ENOENT' });
     return n;
@@ -502,18 +632,19 @@ function memoryBox(files: Record<string, string>): H5Box {
   const box = {
     exists: async (path: string) => nodes.has(path),
     stat: async (path: string) => {
-      const n = node(path);
+      const n = nodes.get(path);
+      if (n === undefined) throw Object.assign(new Error(`${path}: no such file`), { name: 'H5BoxError', code: 'ENOENT' });
       return { type: n === null ? 'directory' : 'file', size: n?.length ?? 0, mode: 0o644, mtimeMs: 0 };
     },
     readDirectory: async (dir: string) => {
-      node(dir);
+      await node(dir);
       const prefix = dir === '/' ? '/' : `${dir}/`;
       return [...nodes]
         .filter(([p]) => p.startsWith(prefix) && p !== '/' && !p.slice(prefix.length).includes('/'))
         .map(([p, n]) => ({ name: p.slice(prefix.length), type: n === null ? 'directory' : 'file' }));
     },
     readFile: async (path: string, encoding?: string) => {
-      const n = node(path);
+      const n = await node(path);
       if (n === null) throw Object.assign(new Error(`${path}: is a directory`), { name: 'H5BoxError', code: 'EISDIR' });
       return encoding ? n : enc(n);
     },

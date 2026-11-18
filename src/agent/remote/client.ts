@@ -13,7 +13,7 @@
 // box is gone, and its toolkit says so on every call (box_lost).
 
 import type { ExecOptions, ExecResult } from '../../api/exec.ts';
-import type { Entry, GrepOptions, GrepResult, ReadResult, SearchOptions } from '../files.ts';
+import type { Entry, GlobResult, GrepOptions, GrepResult, ReadResult, SearchOptions } from '../files.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';
 import type { ShellResult, ShellRunOptions } from '../shell.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../../kernel/snapshot.ts';
@@ -759,7 +759,7 @@ export class RemoteFiles implements FileOps {
   info(path: string): Promise<FileStat & { path: string }> {
     return this.kit.call('files.info', { path });
   }
-  glob(pattern: string, options: SearchOptions & { path?: string; limit?: number } = {}): Promise<{ paths: string[]; truncated: boolean }> {
+  glob(pattern: string, options: SearchOptions & { path?: string; limit?: number } = {}): Promise<GlobResult> {
     return this.kit.call('files.glob', { pattern, ...options });
   }
   grep(pattern: string, options: GrepOptions = {}): Promise<GrepResult> {

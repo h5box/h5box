@@ -6,7 +6,7 @@
 
 export { ShellSession, type ShellOptions, type ShellResult, type ShellRunOptions } from './shell.ts';
 export { Jobs, type JobInfo, type JobOptions, type JobOutput } from './jobs.ts';
-export { Files, resolvePath, type Entry, type FilesOptions, type GrepMatch, type GrepOptions, type GrepResult, type ReadResult, type SearchOptions } from './files.ts';
+export { Files, resolvePath, type Entry, type FilesOptions, type GlobResult, type GrepMatch, type GrepOptions, type GrepResult, type ReadResult, type SearchOptions } from './files.ts';
 export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';

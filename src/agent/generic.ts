@@ -69,10 +69,14 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
     name: 'glob',
     description:
       'Find files by glob pattern (such as "src/**/*.ts"). Leaves out hidden files, .git, node_modules and what ' +
-      '.gitignore files ignore, unless the pattern names them or hidden / no_ignore is set.',
+      '.gitignore files ignore, unless the pattern names them or hidden / no_ignore is set. A search that runs out of ' +
+      'time stops and lists what it found, saying so.',
     parameters: obj(
       {
-        pattern: s('Glob pattern, relative to path: ripgrep\'s syntax (*, **, ?, [...], {a,b}), no extglobs such as +(...).'),
+        pattern: s(
+          'Glob pattern, relative to path: ripgrep\'s syntax (*, **, ?, [...], {a,b}), no extglobs such as +(...); ' +
+            'at most 2 repeating wildcards (each **, and each * after the first in a path segment).',
+        ),
         path: s('Directory to search from (default: the current one).'),
         hidden: bool('Include hidden files and directories.'),
         no_ignore: bool('Include what .gitignore ignores, and node_modules.'),
@@ -85,12 +89,12 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
     description:
       'Search file contents with a regular expression (JavaScript syntax). Prints path:line:text for each matching line. ' +
       'Leaves out binary files, hidden files, .git, node_modules and what .gitignore files ignore (unless path is inside ' +
-      'them, or hidden / no_ignore is set).',
+      'them, or hidden / no_ignore is set). A search that runs out of time stops and gives what it found, saying so.',
     parameters: obj(
       {
         pattern: s('Regular expression.'),
         path: s('File or directory to search (default: the current directory).'),
-        glob: s('Only files matching this glob (ripgrep\'s syntax), such as "*.py".'),
+        glob: s('Only files matching this glob (ripgrep\'s syntax, limits as for the glob tool), such as "*.py".'),
         ignore_case: bool('Match case-insensitively.'),
         context: int('Lines to show around each match.'),
         files_only: bool('List only the files that match.'),

@@ -32,6 +32,37 @@ interface Rules {
 export const VIRTUAL = new Set(['/proc', '/sys', '/dev']);
 export const DEFAULT_SKIP: ReadonlySet<string> = new Set(['.git', 'node_modules']);
 
+/** How long walking or matching keeps the thread before it lets the event loop run (timers, input, painting). */
+const SLICE_MS = 50;
+
+/**
+ * A new macrotask, not a timer: a hidden page runs timers at most once a
+ * second (Chromium, after five minutes hidden, once a minute), and a page
+ * serving its box to a remote agent is often hidden. setImmediate where there
+ * is one (Node), else a message on a channel of its own, closed once it has
+ * come (an open port keeps some hosts running). As src/nodejs/host.ts's hop and
+ * the kernel's yieldMacrotask do; neither is the public API this layer uses.
+ */
+function macrotask(): Promise<void> {
+  return new Promise((resolve) => {
+    const immediate = (globalThis as { setImmediate?: (cb: () => void) => unknown }).setImmediate;
+    if (typeof immediate === 'function') return void immediate(resolve);
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => (port1.close(), resolve());
+    port2.postMessage(null);
+  });
+}
+
+/**
+ * A pause for the event loop once the caller has had the thread SLICE_MS
+ * since the last one, else null: on a page, a search's callbacks would
+ * otherwise run back to back on resolved promises alone.
+ */
+function breather(): () => Promise<void> | null {
+  let since = performance.now();
+  return () => (performance.now() - since < SLICE_MS ? null : macrotask().then(() => void (since = performance.now())));
+}
+
 const parentOf = (p: string): string => (p.lastIndexOf('/') > 0 ? p.slice(0, p.lastIndexOf('/')) : '/');
 const join = (dir: string, name: string): string => (dir === '/' ? `/${name}` : `${dir}/${name}`);
 
@@ -102,6 +133,7 @@ export async function walk(box: TreeBox, root: string, options: WalkOptions, vis
   };
 
   let level: { dir: string; rules: Rules[] }[] = [{ dir: root, rules: options.noIgnore ? [] : await rulesAbove(box, root) }];
+  const breathe = breather();
   while (level.length) {
     const next: typeof level = [];
     for (let i = 0; i < level.length; i += concurrency) {
@@ -110,6 +142,8 @@ export async function walk(box: TreeBox, root: string, options: WalkOptions, vis
         for (const e of entries) {
           if (visit(e.path, e.type) === false) return;
           if (e.type === 'directory' && !VIRTUAL.has(e.path)) next.push({ dir: e.path, rules });
+          const pause = breathe();
+          if (pause) await pause;
         }
       }
     }
@@ -128,9 +162,12 @@ export async function ordered<T, R>(items: readonly T[], concurrency: number, wo
     while (started < items.length && pending.length < concurrency) pending.push(work(items[started++]));
   };
   fill();
+  const breathe = breather();
   for (let i = 0; i < items.length; i++) {
     const r = await pending.shift()!;
     if (take(r, items[i]) === false) return;
     fill();
+    const pause = breathe();
+    if (pause) await pause;
   }
 }

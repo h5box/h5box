@@ -32,6 +32,12 @@ export interface ToolkitOptions extends ShellOptions {
   maxOutputChars?: number;
   /** Lines read_file gives without a limit. Default 2000. */
   maxReadLines?: number;
+  /**
+   * How long glob and grep may walk and match, in ms, before they stop and
+   * give what they found, saying it is incomplete. Default 10000. For a
+   * RemoteToolkit the page's toolkit's applies (the search runs there).
+   */
+  searchTimeMs?: number;
   /** Where the environment notes for the model are. Default /etc/h5box/agent.md. */
   notesPath?: string;
   /**
@@ -108,6 +114,11 @@ export async function guard(fn: () => Promise<string | ToolOutput>): Promise<Too
     if (failure) return { content: failure, isError: true };
     throw err;
   }
+}
+
+/** The note on a search that stopped at its time limit (FilesOptions.searchTimeMs), or '' if it did not. */
+function stoppedNote(ms: number | undefined, what: string): string {
+  return ms === undefined ? '' : `[stopped after ${ms / 1000} s, so ${what}]`;
 }
 
 /** Characters of a tool call's arguments and result kept in the audit record. */
@@ -419,15 +430,18 @@ export abstract class Toolkit {
   glob(pattern: string, path?: string, options: SearchOptions = {}): Promise<ToolOutput> {
     return guard(async () => {
       const r = await this.files.glob(pattern, { path, ...options });
-      if (r.paths.length === 0) return `No files match ${pattern}.`;
-      return clip(r.paths.join('\n') + (r.truncated ? `\n[stopped at ${r.paths.length} paths; narrow the pattern]` : ''), this.maxChars, 'narrow the pattern');
+      const late = stoppedNote(r.stoppedAfterMs, 'the list is incomplete; narrow the pattern or the path');
+      if (r.paths.length === 0) return late ? `No files matched ${pattern} before the search stopped.\n${late}` : `No files match ${pattern}.`;
+      const notes = [r.truncated ? `[stopped at ${r.paths.length} paths; narrow the pattern]` : '', late];
+      return clip([r.paths.join('\n'), ...notes].filter(Boolean).join('\n'), this.maxChars, 'narrow the pattern');
     });
   }
 
   grep(pattern: string, options: SearchOptions & { path?: string; glob?: string; ignoreCase?: boolean; context?: number; filesOnly?: boolean } = {}): Promise<ToolOutput> {
     return guard(async () => {
       const r = await this.files.grep(pattern, options);
-      if (r.matches.length === 0) return `No matches in ${r.filesSearched} file(s).`;
+      const late = stoppedNote(r.stoppedAfterMs, 'the results are incomplete; narrow the search (path, glob)');
+      if (r.matches.length === 0) return late ? `No matches in the ${r.filesSearched} file(s) searched before the search stopped.\n${late}` : `No matches in ${r.filesSearched} file(s).`;
       let body: string;
       if (options.filesOnly) body = r.files.join('\n');
       else {
@@ -441,7 +455,7 @@ export abstract class Toolkit {
         }
         body = lines.join('\n');
       }
-      const notes = [r.truncated ? `[stopped at ${r.matches.length} matches; narrow the search]` : '', r.skipped ? `[${r.skipped} binary or large file(s) skipped]` : ''];
+      const notes = [r.truncated ? `[stopped at ${r.matches.length} matches; narrow the search]` : '', r.skipped ? `[${r.skipped} binary or large file(s) skipped]` : '', late];
       return clip([body, ...notes].filter(Boolean).join('\n'), this.maxChars, 'narrow the search (path, glob) or list only the files');
     });
   }
@@ -509,7 +523,10 @@ export class AgentToolkit extends Toolkit {
   constructor(box: H5Box | LiteBox, options: ToolkitOptions = {}) {
     super(options);
     this.box = box;
-    this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
+    this.files = new Files(box, {
+      cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')),
+      searchTimeMs: this.options.searchTimeMs,
+    });
     this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
   }
 

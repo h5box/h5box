@@ -14,7 +14,7 @@ import { WebSocket as WsClient } from 'ws';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import { bootH5Box, mountImage, type CommandLimits, type H5Box } from '../../src/node/index.ts';
-import { AgentToolkit, type Toolkit } from '../../src/agent/toolkit.ts';
+import { AgentToolkit, type Toolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
 import { runClaudeTools } from '../../src/agent/claude.ts';
 import { runOpenAIToolCalls } from '../../src/agent/openai.ts';
 import { runTool } from '../../src/agent/generic.ts';
@@ -56,8 +56,9 @@ async function inMemory(
   serve: ServeOptions = {},
   hub = new ToolkitHub({ authenticate: (c) => (c === 'token' ? 'run' : false), toolkit: OPTIONS }),
   limits?: CommandLimits,
+  options: ToolkitOptions = {},
 ) {
-  const local = new AgentToolkit(box, { ...OPTIONS, limits });
+  const local = new AgentToolkit(box, { ...OPTIONS, limits, ...options });
   const page = serveToolkit(
     local,
     () => {
@@ -153,6 +154,17 @@ describe('remote tools over a connection in memory', SKIP, () => {
     const there = await run(kit);
     assert.deepEqual(there, here);
     assert.match(JSON.stringify(here), /hello, world/);
+
+    // A search past its time limit (0 ms: at once) gives what it found and says so, the same way remotely.
+    const late = await inMemory(box, { name: 'late' }, undefined, undefined, { searchTimeMs: 0 });
+    const searches = async (k: Toolkit) => [await runTool(k, 'glob', { pattern: '**/*.py', path: dir }), await runTool(k, 'grep', { pattern: 'hello', path: dir })];
+    const lateHere = await searches(late.local);
+    assert.deepEqual(await searches(late.kit), lateHere);
+    assert.match(lateHere[0].content, /^No files matched \*\*\/\*\.py before the search stopped\.\n\[stopped after 0 s, so the list is incomplete/);
+    assert.match(lateHere[1].content, /^No matches in the 0 file\(s\) searched before the search stopped\.\n\[stopped after 0 s/);
+    await late.kit.close();
+    await late.page.close();
+    await late.local.close();
   });
 
   it('keeps each shell session\'s state, and opens more of them', async () => {
