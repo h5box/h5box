@@ -25,8 +25,9 @@ const encoder = new TextEncoder();
 /** How long a command line may run unless it says (a full box's has no limit; here the shell needs one). */
 export const LITE_TIMEOUT_MS = 10 * 60_000;
 /**
- * How long past the latest deadline of the command lines in flight the worker may go unanswered before it is
- * taken for hung: a command line queued behind another that legitimately runs on is not.
+ * How long past the latest deadline of the command lines in flight the worker may go unanswered before the
+ * hang check looks twice (a command line queued behind another that legitimately runs on is not hung), and
+ * how long it then waits for any answer before it takes the worker for hung.
  */
 const HUNG_MS = 5000;
 /** The longest deadline a timer can wait for (longer ones fire at once), less HUNG_MS. */
@@ -247,9 +248,14 @@ export class LiteBox {
   private nextId = 1;
   /** Set when the worker stopped answering: every call fails with it. */
   private failure: H5BoxError | null = null;
-  /** The deadlines (Date.now() time) of the command lines in flight, by id: what the hang check waits for. */
+  /**
+   * The deadlines of the command lines in flight, by id, in performance.now() time: what the hang check waits
+   * for, on a clock that does not jump when the wall clock is set.
+   */
   private readonly deadlines = new Map<number, number>();
   private watchdog: ReturnType<typeof setTimeout> | null = null;
+  /** The hang check found every command line in flight overdue once: one more look, hungMs later, decides. */
+  private suspect = false;
   private readonly hungMs: number;
 
   /** `options.hungMs`: HUNG_MS, for tests only. */
@@ -308,25 +314,28 @@ export class LiteBox {
     if (typeof command === 'string') argv = { command };
     else if (command.length === 0) throw new H5BoxError('exec: empty command', E.INVAL);
     else argv = { command: command[0], args: command.slice(1) };
-    // From now: a command line that waits in the worker behind another still ends at its own deadline.
-    const deadline = Date.now() + Math.min(options.timeoutMs ?? LITE_TIMEOUT_MS, MAX_TIMEOUT_MS);
+    const timeoutMs = Math.min(options.timeoutMs ?? LITE_TIMEOUT_MS, MAX_TIMEOUT_MS);
     const req: LiteExecRequest = {
       id,
       ...argv,
       cwd: from.cwd,
       env: from.vars,
       stdin: options.stdin,
-      deadline,
+      // From now: a command line that waits in the worker behind another still ends at its own deadline.
+      deadline: Date.now() + timeoutMs,
+      timeoutMs,
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
       binary,
       state: keepState,
     };
     const onAbort = (): void => void this.call('abort', id).catch(() => {});
     options.signal?.addEventListener('abort', onAbort, { once: true });
-    this.deadlines.set(id, deadline);
+    this.deadlines.set(id, performance.now() + timeoutMs);
     this.watch();
+    let answered = false;
     try {
       const r = await this.call<LiteExecReply>('exec', req);
+      answered = true;
       const ended = r.timedOut || r.aborted;
       const result: ExecResult<string | Uint8Array> = {
         stdout: r.stdout,
@@ -341,28 +350,43 @@ export class LiteBox {
         limitsHit: [],
       };
       return { result, state: r.cwd !== undefined ? { cwd: r.cwd, vars: r.vars ?? {} } : undefined };
+    } catch (err) {
+      // An error from the worker is an answer too (a refusal, a bad directory); a failed link is not.
+      answered = !this.failure;
+      throw err;
     } finally {
       this.deadlines.delete(id);
+      // The worker answers: whatever the check suspected, it is not hung.
+      if (answered) this.suspect = false;
       this.watch();
       options.signal?.removeEventListener('abort', onAbort);
     }
   }
 
   /**
-   * (Re)arms the hang check: the shell stops itself at a command line's deadline, even in a loop, so a worker
-   * that has answered none of those in flight by hungMs past the latest of their deadlines is hung. One that
+   * (Re)arms the hang check. The shell stops itself at a command line's deadline, even in a loop, so a worker
+   * that has answered none of those in flight by hungMs past the latest of their deadlines may be hung; one that
    * runs a command line legitimately (before its deadline) keeps the others waiting behind it, not failing.
+   * Overdue once, it looks again hungMs later and takes the worker for hung only if nothing was answered in
+   * between: after a sleep, this page's timers and the worker's come due together, in either order.
    */
   private watch(): void {
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = null;
-    if (this.deadlines.size === 0 || this.failure) return;
-    const latest = Math.max(...this.deadlines.values());
-    this.watchdog = setTimeout(() => {
-      this.watchdog = null;
-      if (Date.now() < Math.max(...this.deadlines.values()) + this.hungMs) this.watch();
-      else this.fail(`no command line in flight was answered within ${this.hungMs / 1000} s of its deadline`);
-    }, Math.max(0, latest + this.hungMs - Date.now()));
+    if (this.deadlines.size === 0 || this.failure) {
+      this.suspect = false;
+      return;
+    }
+    const due = Math.max(...this.deadlines.values()) + this.hungMs - performance.now();
+    if (due > 0) {
+      this.suspect = false;
+      this.watchdog = setTimeout(() => this.watch(), due);
+    } else if (!this.suspect) {
+      this.suspect = true;
+      this.watchdog = setTimeout(() => this.watch(), this.hungMs);
+    } else {
+      this.fail(`no command line in flight was answered within ${(2 * this.hungMs) / 1000} s of its deadline`);
+    }
   }
 
   /** The worker stopped answering: it is ended, and this box with it (every call fails with EIO). */

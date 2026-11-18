@@ -110,11 +110,6 @@ interface HostCall {
   exit(code: number): void;
 }
 
-export interface LiteServiceOptions {
-  /** just-bash's defense in depth (blocks Function, eval, ... while a command runs). On in the browser's worker. */
-  defenseInDepth?: boolean;
-}
-
 export class LiteService {
   readonly info: LiteInfo;
   /** Mountable, so that directories can be mounted into it later (docs/lite.md, 以后): memory under all of it for now. */
@@ -122,7 +117,6 @@ export class LiteService {
   private readonly commands: CommandName[];
   private readonly hostname: string;
   private readonly emit: (event: HostCommandEvent) => void;
-  private readonly options: LiteServiceOptions;
   private readonly runs = new Map<number, Run>();
   /** Host commands: names and descriptions (the page holds the handlers: api/hostcmd.ts). */
   private readonly registered = new Map<string, string | undefined>();
@@ -131,9 +125,8 @@ export class LiteService {
   private maxCalls = DEFAULT_MAX_COMMAND_CALLS;
   private closed = false;
 
-  constructor(boot: LiteBootMessage, emit: (event: HostCommandEvent) => void, options: LiteServiceOptions = {}) {
+  constructor(boot: LiteBootMessage, emit: (event: HostCommandEvent) => void) {
     this.emit = emit;
-    this.options = options;
     this.hostname = boot.hostname ?? 'h5box';
     this.commands = (getCommandNames() as CommandName[]).filter((c) => !UNAVAILABLE.has(c)).sort();
     const memory = new InMemoryFs(undefined, { maxTotalBytes: boot.fsBytes ?? LITE_FS_BYTES });
@@ -152,14 +145,17 @@ export class LiteService {
     if (this.closed) throw new H5BoxError('the box was shut down', E.CANCELED);
     const st = await this.fs.stat(req.cwd).catch(() => null);
     if (!st?.isDirectory) throw new H5BoxError(`${req.cwd}: no such directory`, E.NOENT);
-    const t0 = Date.now();
-    // What is left of its time: it may have waited here behind a command line that ran on.
-    const timeoutMs = req.deadline - t0;
+    const started = performance.now();
+    // What is left of its time: it may have waited here behind a command line that ran on. Never more than it
+    // was given, though the wall clock be set back meanwhile.
+    const timeoutMs = Math.min(req.deadline - Date.now(), req.timeoutMs);
     if (timeoutMs <= 0) {
       const none = req.binary ? new Uint8Array(0) : '';
       const reply: LiteExecReply = { stdout: none, stderr: none, exitCode: null, timedOut: true, aborted: false, truncated: false, durationMs: 0 };
       return req.state ? { ...reply, cwd: req.cwd, vars: req.env } : reply;
     }
+    // Its end on a clock the wall clock's jumps do not move.
+    const end = started + timeoutMs;
     const run: Run = { abort: new AbortController(), timedOut: false, aborted: false };
     this.runs.set(req.id, run);
     // The shell's own deadline stops it even in a loop that never yields; this ends it while it waits (sleep, a host command).
@@ -176,7 +172,6 @@ export class LiteService {
         customCommands: this.ownCommands(req.id, run),
         executionLimits: { maxExecutionTimeMs: timeoutMs, maxOutputSize: LITE_MAX_OUTPUT },
         processInfo: { pid: req.id, ppid: 1, uid: 0, gid: 0 },
-        defenseInDepth: this.options.defenseInDepth ?? false,
       });
       // Text: just-bash keeps text in strings, and bytes that are not UTF-8 would not come out as they went in anyway.
       const stdin = req.stdin instanceof Uint8Array ? decoder.decode(req.stdin) : req.stdin;
@@ -191,7 +186,7 @@ export class LiteService {
         env: { PWD: req.cwd } as Record<string, string>,
       }));
       // just-bash's own deadline may stop it a moment before this worker's timer (exit 124 and its words on it).
-      if (!run.aborted && !run.timedOut && (Date.now() >= req.deadline || (r.exitCode === 124 && /execution deadline/.test(r.stderr)))) run.timedOut = true;
+      if (!run.aborted && !run.timedOut && (performance.now() >= end || (r.exitCode === 124 && /execution deadline/.test(r.stderr)))) run.timedOut = true;
       const ended = run.timedOut || run.aborted;
       const out = new OutputBuffer(req.maxOutputBytes);
       const err = new OutputBuffer(req.maxOutputBytes);
@@ -205,7 +200,7 @@ export class LiteService {
         timedOut: run.timedOut,
         aborted: run.aborted && !run.timedOut,
         truncated: out.truncated || err.truncated,
-        durationMs: Date.now() - t0,
+        durationMs: Math.round(performance.now() - started),
       };
       if (req.state) {
         reply.cwd = r.env.PWD || req.cwd;
@@ -412,7 +407,7 @@ interface Endpoint extends Peer {
  * a LiteBootMessage, then answers calls; a method it does not have fails
  * with EOPNOTSUPP.
  */
-export function serveLite(scope: Endpoint, options: LiteServiceOptions = {}, prepare?: () => void): void {
+export function serveLite(scope: Endpoint, prepare?: () => void): void {
   let service: LiteService | null = null;
   const serve = (peer: Peer, { id, method, args }: CallMessage): void => {
     const target = service as unknown as Record<string, (...a: unknown[]) => unknown> | null;
@@ -444,7 +439,7 @@ export function serveLite(scope: Endpoint, options: LiteServiceOptions = {}, pre
     };
     try {
       prepare?.();
-      service = new LiteService(msg, (event) => events.postMessage({ type: 'event', event }), options);
+      service = new LiteService(msg, (event) => events.postMessage({ type: 'event', event }));
       tell({ type: 'ready', lite: service.info });
     } catch (err) {
       tell({ type: 'boot-error', error: serializeError(err) });

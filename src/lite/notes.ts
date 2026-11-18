@@ -18,7 +18,8 @@ export function liteNotes(commands: string[]): string {
     '  define them in the same call, or write them to a file and `source` it.',
     '- Pipes are not streamed: each command runs to its end before the next one gets its output.',
     '- Files are kept in memory, from /root (your home) and /tmp; they are gone when the page closes.',
-    '- A call stops after 100,000 commands or loop iterations, or when its time is up; its output is cut at 16 MiB.',
+    '- A call stops after 100,000 commands or loop iterations (seq gives at most 100,000 numbers), or when its time is up;',
+    '  its output is cut at 16 MiB.',
     '',
   ].join('\n');
 }

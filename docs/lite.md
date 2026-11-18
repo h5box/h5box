@@ -169,7 +169,8 @@ the browser could not give the full sandbox what it needs, so this limited shell
   define them in the same call, or write them to a file and `source` it.
 - Pipes are not streamed: each command runs to its end before the next one gets its output.
 - Files are kept in memory, from /root (your home) and /tmp; they are gone when the page closes.
-- A call stops after 100,000 commands or loop iterations, or when its time is up; its output is cut at 16 MiB.
+- A call stops after 100,000 commands or loop iterations (seq gives at most 100,000 numbers), or when its time is up;
+  its output is cut at 16 MiB.
 ```
 
 ## 跑在哪里
@@ -193,27 +194,32 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 - 本源的存储：`indexedDB`、`caches`、`cookieStore`、`navigator`；
 - 再起 Worker：`Worker`、`SharedWorker`、`BroadcastChannel`。
 
-另外打开 just-bash 的纵深防御 `defenseInDepth`：命令执行期间封住 `Function`、`eval` 等。万一模型的命令找到办法跳出解释器，在这里也够不着网络和本源的存储。
+万一模型的命令找到办法跳出解释器，在这里也够不着网络和本源的存储。just-bash 自己的纵深防御（`defenseInDepth`，执行期间封住 `Function`、`eval` 等）不开：它要 `node:async_hooks`，浏览器版里是空的（`activate()` 直接放行，状态是 `unsupported`），开了也不起作用。
 
 这个 Worker 说的是内核 Worker 的协议（`api/link.ts` 的 `WorkerLink`：`call`、`result`、`event`；`ready` 消息带 `lite`）。它没有的服务方法一律以 `EOPNOTSUPP` 回答。
 
 ## 限制
 
 - **命令数与循环。**
-  - 用 just-bash 默认（normal 档）的限制：一次执行至多 10 万条命令、每个循环至多 10 万次、函数递归至多 100 层；`seq`、`yes` 等也按 10 万行截止。超过时这一次执行以 126 结束，stderr 说明是哪一项（`too many commands executed (>100000)`）。
+  - 用 just-bash 默认（normal 档）的限制：一次执行至多 10 万条命令、每个循环至多 10 万次、函数递归至多 100 层。超过时这一次执行以 126 结束，stderr 说明是哪一项（`too many commands executed (>100000)`）。
+  - 生成数据的命令也按 10 万截止：`seq` 至多给 10 万个数，再多就失败（`seq 1 300000` 得到 `bash: seq: iteration limit exceeded (100000)`，退出码 126，一个数也不给；与别的上限一样，整条命令行随之结束，后面的命令不再执行，`||` 也接不住）；`yes` 给满 10 万行后悄悄停下，退出码 0。
   - 所以死循环自己会停：Chromium 里约 0.3 s，Node 里约 0.5 s。
 - **截止时间。**
   - 每条命令行都有截止时间（`timeoutMs`，默认 10 分钟），交给 just-bash 自己的 `maxExecutionTimeMs`。不让出的循环也在那时停下。
   - Worker 另有一个定时器，在命令等待时（`sleep`、宿主命令）结束它。
   - 截止时刻从页面发出命令时算起：排在别的命令后面等过的，到 Worker 手里只剩余下的时间；已经过了截止的，不再运行，直接给超时的结果（`timedOut: true`）。
+  - 截止随请求以墙上时刻传给 Worker（跨线程只能用它），Worker 取“到截止的剩余时间”与原始时长中较小的一个：墙上时钟往回拨时，命令也不会比给它的时长跑得更久。
+  - just-bash 自己的截止是按墙上时钟算的（每条语句前比较 `Date.now()`）：墙上时钟往前跳时，在途的命令可能提前以超时结束。这只让那条命令超时，不会让 box 失效。
 - **中止。**
   - 中止的消息要等 shell 下一次停顿才处理：`sleep`、宿主命令、一次执行结束。
   - 一直空转的命令要等到命令数上限或截止时间，默认限制下不超过约 1 s。
 - **超时或中止的命令不给输出。** just-bash 在被中止时丢掉这次执行已有的输出，所以结果里 stdout、stderr 是空的（完整 box 会给出结束前的输出）。
 - **卡死。**
-  - 页面记着每条在途命令行的截止时刻。只有当**所有**在途命令行都过了各自的截止 5 s 还没有回答时，才当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。
-  - 只要还有一条命令行没到截止（可能还在合法地跑），排在它后面的命令就只是等着，不算卡死：判定推迟到在途命令里最晚的截止之后 5 s 再看。Worker 腾出手来以后，等着的命令照常拿到自己的结果，过了截止的就是 `timedOut`，box 照常可用。
-  - 剩下的误报只有一种：一条命令自己过了截止 5 s 以上还不让出。shell 在截止时会自己停下，所以正常情况下只有 just-bash 自己出 bug 才会这样。
+  - 页面记着每条在途命令行的截止时刻，用单调时钟（`performance.now()`）记，墙上时钟被调（虚拟机恢复、对时）不影响判定。
+  - 判定定时器定在在途命令里最晚的截止之后 5 s。到点时只要还有一条命令行没到截止（可能还在合法地跑），排在它后面的命令就只是等着，不算卡死，判定推迟再看。Worker 腾出手来以后，等着的命令照常拿到自己的结果，过了截止的就是 `timedOut`，box 照常可用。
+  - 所有在途命令行都过了各自的截止 5 s 还没有回答时，也不立刻判，而是再等 5 s 看第二眼：这期间只要有任何一条在途命令行得到回答，就不算卡死、照常重设。机器休眠后唤醒时，页面的判定定时器和 Worker 的截止定时器同时到期、先后不定，第二眼让 Worker 有机会先回答。
+  - 第二眼仍没有任何回答，才当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。真正卡死时，从最晚的截止算起约 10 s 判定。
+  - 剩下的误报只有一种：一条命令自己过了截止 10 s 以上还不让出。shell 在截止时会自己停下，所以正常情况下只有 just-bash 自己出 bug 才会这样。
   - 不悄悄换一个新的 Worker：那等于默默丢掉所有文件。
 - **输出。**
   - 一次执行的输出合计至多 16 MiB（含管道中间的数据和重定向到文件的数据）；超过时以 126 结束，stderr 是 `total output size exceeded`。
@@ -229,6 +235,28 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - `ls` 的报错是 `ls: x: No such file or directory`；
   - 报错里偶尔带 just-bash 自己的提示（如 `increase executionLimits.maxCommandCount`）。
 - **一个 box 一个 Worker。** 命令行可以同时跑（异步交错），但都在这一个线程里：一条空转的命令会让别的命令和文件调用排在它后面，最多等到它触到上限或截止；排在后面的命令过了截止就是超时（见上面的“卡死”），不会让 box 失效。
+
+## 速度
+
+工作站实测（Playwright 1.63：Chromium 153、Firefox 155、WebKit 26.6；提交 5cb8b92，3 遍取中位数）：
+
+| 项目 | Chromium | Firefox | WebKit |
+| --- | --: | --: | --: |
+| `boot()` 到拿到 box | 70 ms | 73 ms | 31 ms |
+| 空转 `while true; do :; done` 到命令上限 | 185 ms | 3632 ms | 267 ms |
+| 5000 次循环（每轮一次 `[ ]` 加一次算术赋值） | 76 ms | 1651 ms | 117 ms |
+| 连续 200 次 `box.exec('echo hi')` 合计 | 117 ms | 154 ms | 127 ms |
+| `grep -c 7`（30 万行、约 2 MB 的文件） | 120 ms | 119 ms | 78 ms |
+| `sort -r … \| head -1`（同一文件） | 104 ms | 338 ms | 97 ms |
+| `wc -l`（同一文件） | 36 ms | 63 ms | 30 ms |
+| `sed -n '$p'`（同一文件） | 37 ms | 129 ms | 72 ms |
+
+- 一次 `exec` 的固定开销三家接近，约 0.6–0.8 ms。
+- 处理大文本的单条命令，Firefox 慢 1–3.5 倍。
+- 逐条执行 shell 语句（循环）差得最多，且随次数线性增长：Firefox 每轮约 0.32 ms，是 Chromium（约 0.009 ms）的二十多倍、WebKit（约 0.016 ms）的十几倍。
+- Firefox 的这个差距约三分之二是自动化环境的代价：Playwright 的 Firefox 经调试器驱动，页面与 Worker 都算调试对象，引擎给每个 Promise 任务抓异步调用栈。关掉 `javascript.options.asyncstack` 后，空转 3653 → 1307 ms，5000 次循环 1619 → 519 ms。真实用户的 Firefox 不开开发者工具时不抓异步栈，应接近后一组数字。
+- 剩下的部分（约为 Chromium 的 7 倍、WebKit 的 5 倍）是 Firefox 执行解释器每条语句的开销，没有再往下定位；推测与 just-bash 给每条注册的命令建上下文、起一次定时器有关（内建命令不走这条路），未验证。
+- just-bash 的 `defenseInDepth` 开与不开，三家都测不出差别：它在浏览器版里本来就不起作用（见“跑在哪里”），所以精简 box 不开它。
 
 ## 体积
 
@@ -271,7 +299,11 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - 宿主命令：参数、环境、stdin、返回值与抛错、运行时注册与注销、超时时 `signal` 触发、调用数上限。
   - `H5Box` 的每个方法：要么有，要么以 `EOPNOTSUPP` 拒绝。
   - `ignoredOptions`；会话的状态。
-  - 卡死的判定：Worker 在另一个线程（`worker_threads`）里空转时，排在后面、截止很短的命令得到超时结果，box 照常可用；所有在途命令都过了截止加判定时长仍不回答时才 `EIO`（判定时长在测试里注入为 50 ms）。
+  - 卡死的判定（判定时长在测试里注入为 50 ms）：
+    - Worker 在另一个线程（`worker_threads`）里空转时，排在后面、截止很短的命令得到超时结果，box 照常可用；
+    - 页面的墙上时钟往前拨一小时，在途命令照常完成，之后发出的命令仍按给它的时长超时，box 照常可用；
+    - 第一眼之后、第二眼之前得到回答，box 照常可用；
+    - 两眼都没有回答才 `EIO`，时刻在最晚的截止加两个判定时长之后。
   - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
 - `tests/e2e/steps/56-lite.mjs`（Chromium）：
   - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。

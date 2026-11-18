@@ -39,6 +39,47 @@ async function lite(options: BootOptions = {}, boot: Partial<LiteBootMessage> = 
   return box;
 }
 
+/**
+ * A lite box whose worker runs in a thread of its own, as in a browser: the page's hang check runs while the
+ * shell spins, and the page's clock is not the worker's. `hungMs` is the hang check's HUNG_MS.
+ */
+async function threadBox(hungMs: number): Promise<LiteBox> {
+  const { port1, port2 } = new MessageChannel();
+  const service = new URL('../../src/lite/service.ts', import.meta.url).href;
+  const thread = new Worker(`import(${JSON.stringify(service)}).then((m) => m.serveLite(require('node:worker_threads').workerData.port))`, {
+    eval: true,
+    workerData: { port: port2 },
+    transferList: [port2 as never],
+  });
+  const link = new WorkerLink(port1 as never, { type: 'lite-boot', reason: REASON }, () => {
+    port1.close();
+    void thread.terminate();
+  });
+  await link.ready;
+  const box = new LiteBox(link, link.lite!, [], { hungMs });
+  boxes.push(box);
+  return box;
+}
+
+/** A link to a worker that answers exec only when the test says (`answer`), and everything else at once. */
+function heldLink() {
+  const held: { resolve: (r: unknown) => void; reject: (err: Error) => void }[] = [];
+  const state = { closed: false, failed: false };
+  const link = {
+    call: (method: string) => (method === 'exec' ? new Promise((resolve, reject) => held.push({ resolve, reject })) : Promise.resolve(true)),
+    onEvent() {},
+    close: async () => void (state.closed = true),
+    fail: (message: string) => {
+      state.failed = true;
+      held.splice(0).forEach((h) => h.reject(new Error(message)));
+    },
+  } as unknown as KernelLink & Pick<WorkerLink, 'fail'>;
+  const answer = () => held.shift()!.resolve({ stdout: 'ok\n', stderr: '', exitCode: 0, timedOut: false, aborted: false, truncated: false, durationMs: 1 });
+  return { link, state, answer };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const failure = (p: Promise<unknown>) =>
   p.then(
     () => 'did not fail',
@@ -282,21 +323,7 @@ describe('lite box: what it has not', () => {
   });
 
   it('does not take a worker that runs a long command line for hung: one waiting behind it ends timed out', async () => {
-    // The worker in a thread of its own, as in a browser: the page's hang check runs while the shell spins.
-    const { port1, port2 } = new MessageChannel();
-    const service = new URL('../../src/lite/service.ts', import.meta.url).href;
-    const thread = new Worker(`import(${JSON.stringify(service)}).then((m) => m.serveLite(require('node:worker_threads').workerData.port))`, {
-      eval: true,
-      workerData: { port: port2 },
-      transferList: [port2 as never],
-    });
-    const link = new WorkerLink(port1 as never, { type: 'lite-boot', reason: REASON }, () => {
-      port1.close();
-      void thread.terminate();
-    });
-    await link.ready;
-    const box = new LiteBox(link, link.lite!, [], { hungMs: 50 });
-    boxes.push(box);
+    const box = await threadBox(50);
     const t0 = Date.now();
     // Spins until the shell's command limit, far longer than the next one's deadline and the check's 50 ms.
     const long = box.exec('while true; do :; done', { timeoutMs: 30_000 });
@@ -316,24 +343,61 @@ describe('lite box: what it has not', () => {
     assert.equal((await sh.run('pwd; echo $KEEP')).stdout, '/tmp\nk\n');
   });
 
-  it('fails for good when no command line in flight is answered past every deadline', async () => {
-    const pending: ((err: Error) => void)[] = [];
-    let closed = false;
-    const link = {
-      call: (method: string) => (method === 'exec' ? new Promise((_, reject) => pending.push(reject)) : Promise.resolve(true)),
-      onEvent() {},
-      close: async () => void (closed = true),
-      fail: (message: string) => pending.splice(0).forEach((reject) => reject(new Error(message))),
-    } as unknown as KernelLink & Pick<WorkerLink, 'fail'>;
+  it('keeps its hang check on a clock that does not jump: the wall clock set an hour ahead fails nothing', async () => {
+    const box = await threadBox(50);
+    const realNow = Date.now;
+    const a = box.exec('sleep 0.4; echo a', { timeoutMs: 5000 });
+    const b = box.exec('sleep 0.2; echo b', { timeoutMs: 5000 });
+    await sleep(50);
+    // This page's wall clock (not the worker's) jumps ahead, as a resumed machine's may: by Date.now(), every
+    // deadline is long past when b is answered and the check is armed again.
+    Date.now = () => realNow() + 3_600_000;
+    try {
+      assert.equal((await b).stdout, 'b\n');
+      const ra = await a;
+      assert.deepEqual([ra.stdout, ra.exitCode, ra.timedOut], ['a\n', 0, false]);
+      // Sent now, its deadline is an hour beyond the worker's clock: the worker still gives it no more than its 200 ms.
+      const t0 = performance.now();
+      const capped = await box.exec('sleep 5', { timeoutMs: 200 });
+      assert.equal(capped.timedOut, true);
+      assert.ok(performance.now() - t0 < 2000, `${performance.now() - t0} ms`);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal((await box.exec('echo still here')).stdout, 'still here\n');
+  });
+
+  it('looks twice before it takes the worker for hung: an answer in between keeps the box', async () => {
+    const { link, state, answer } = heldLink();
     const box = new LiteBox(link, { reason: REASON, commands: [] }, [], { hungMs: 50 });
-    const t0 = Date.now();
+    // Due 10 ms + 50 ms from now: overdue at the first look, decided at the second, 50 ms later.
+    const r = box.exec('true', { timeoutMs: 10 });
+    await sleep(85);
+    assert.equal(state.failed, false);
+    answer();
+    assert.equal((await r).stdout, 'ok\n');
+    await sleep(100);
+    assert.deepEqual(state, { closed: false, failed: false });
+    assert.equal(await box.exists('/x'), true);
+    // And the check starts afresh for the next one.
+    const next = box.exec('true', { timeoutMs: 10 });
+    await sleep(20);
+    answer();
+    assert.equal((await next).exitCode, 0);
+    assert.equal(state.failed, false);
+  });
+
+  it('fails for good when no command line in flight is answered at both looks', async () => {
+    const { link, state } = heldLink();
+    const box = new LiteBox(link, { reason: REASON, commands: [] }, [], { hungMs: 50 });
+    const t0 = performance.now();
     const first = assert.rejects(box.exec('while :; do :; done', { timeoutMs: 20 }), /stopped responding/);
     const second = assert.rejects(box.exec('sleep 1', { timeoutMs: 200 }), /stopped responding/);
     await Promise.all([first, second]);
-    // Not at the first one's deadline: at the latest one's, plus the 50 ms.
-    const ms = Date.now() - t0;
-    assert.ok(ms >= 240 && ms < 2000, `${ms} ms`);
-    assert.equal(closed, true);
+    // Not at the first one's deadline: at the latest one's, plus 50 ms to the first look, plus 50 ms to the second.
+    const ms = performance.now() - t0;
+    assert.ok(ms >= 290 && ms < 2000, `${ms} ms`);
+    assert.deepEqual(state, { closed: true, failed: true });
     await assert.rejects(box.readFile('/x'), (err: Error) => isH5BoxError(err, 'EIO') && /stopped responding and was shut down/.test(err.message));
   });
 });

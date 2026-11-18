@@ -44,4 +44,4 @@ function strip(g: object, names: string[]): void {
   }
 }
 
-serveLite(self, { defenseInDepth: true }, () => strip(self, UNNEEDED));
+serveLite(self, () => strip(self, UNNEEDED));

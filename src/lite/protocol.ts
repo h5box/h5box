@@ -41,6 +41,8 @@ export interface LiteExecRequest {
    * sent it, so that a command line that waited behind another gets no more time than it was given.
    */
   deadline: number;
+  /** Milliseconds it was given: it never runs longer, even when the wall clock is set back while it waits. */
+  timeoutMs: number;
   /** Bytes of stdout and of stderr kept, each (start and end). */
   maxOutputBytes: number;
   /** Output as bytes rather than text. */
