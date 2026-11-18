@@ -445,7 +445,7 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
   - 带 `getMetadata()` 的句柄：`ls -laR`、`find`、通配、`stat`、`du`、`test -s` 一个文件也不读，每个目录只列一次；外面的修改 1 秒后可见；不带时列目录对每个文件 `getFile()`。
   - 追加只交出尾部；写入失败后缓存与存储一致；只读挂载上 shell 与文件接口的写入都是 `EROFS`、句柄一次写调用也没收到；句柄拒绝的 errno 原样；没有权限、收回权限 `EACCES`。
   - 21 MiB 的文件读得出，超过 64 MiB 的 `EFBIG` 且不读；挂载点的规则；卸载时 `EBUSY` 的两种情形；不支持的来源；agent 的文件工具、grep、glob、list_dir 在挂载上；卸载与关掉 box 后放开句柄。
-- `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读、页面在外面改了 1 秒后可见、卸载。
+- `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读、页面在外面改了 1 秒后可见、卸载。Playwright 的 WebKit 在非持久的浏览器上下文里没有 OPFS（`UnknownError`），那里 OPFS 的部分写明原因后跳过，自己写的句柄照跑。
 
 - `tests/unit/lite.test.ts`（Node，页面一侧与 Worker 一侧经 MessageChannel 相连）：
   - 命令行：语法与常用命令，argv、stdin、环境、目录、字节输出，截头尾与 16 MiB，计数上限、截止时间、中止。

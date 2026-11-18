@@ -4,7 +4,8 @@
 // embedder's own DirHandleLike over its own storage, in memory here: getFile() stands for a download,
 // getMetadata() tells sizes without one; a subdirectory that refuses writes; a write the user must
 // confirm first), and a directory of OPFS, the browser's own handle. Read, write, list, remove, rename,
-// read-only, unmount; scripts of the mount run; a walk of the tree reads no file.
+// read-only, unmount; scripts of the mount run; a walk of the tree reads no file. Playwright's WebKit has no
+// OPFS in a browser context that is not persistent: there the part on OPFS is left out, and the log says why.
 //
 // Servers of their own, as 56-lite's: the repository without COOP and COEP at 127.0.0.1, the demo's files
 // at localhost without Document-Isolation-Policy on frame.html (so that the frame falls back too).
@@ -224,13 +225,37 @@ async function scenario(frame) {
     const t0 = performance.now();
     out.slow = await sh('echo out > out.txt && cat in.txt out.txt', '/mnt/slow');
     out.slowMs = performance.now() - t0;
-    // A directory of OPFS: the browser's handle (the embedding page's; the worker never has it).
-    const top = await navigator.storage.getDirectory();
-    await top.removeEntry('lite-mount-e2e', { recursive: true }).catch(() => {});
-    const opfs = await top.getDirectoryHandle('lite-mount-e2e', { create: true });
-    const w = await (await opfs.getFileHandle('page.txt', { create: true })).createWritable();
-    await w.write('written by the page\n');
-    await w.close();
+    // A directory of OPFS: the browser's handle (the embedding page's; the worker never has it). Playwright's WebKit
+    // has none in a browser context that is not persistent (UnknownError): that part is then left out, saying why.
+    let top = null;
+    let opfs = null;
+    try {
+      top = await navigator.storage.getDirectory();
+      await top.removeEntry('lite-mount-e2e', { recursive: true }).catch(() => {});
+      opfs = await top.getDirectoryHandle('lite-mount-e2e', { create: true });
+      const w = await (await opfs.getFileHandle('page.txt', { create: true })).createWritable();
+      await w.write('written by the page\n');
+      await w.close();
+    } catch (err) {
+      out.noOpfs = `${err.name}: ${err.message}`;
+    }
+    if (!out.noOpfs) await withOpfs(opfs);
+    // Unmounting: what the box had there is back; the handles are let go of.
+    const sleeping = box.exec('sleep 0.5', { cwd: '/mnt/slow' });
+    await new Promise((r) => setTimeout(r, 100));
+    out.busy = await code(box.unmount('/mnt/slow'));
+    await sleeping;
+    for (const at of ['/home/user', '/skills', '/mnt/slow', ...(out.noOpfs ? [] : ['/mnt/opfs', '/mnt/opfs-ro'])]) await box.unmount(at);
+    out.unmounted = await sh('ls; ls /mnt; ls /skills');
+    out.notMounted = await code(box.unmount('/home/user'));
+    if (!out.noOpfs) await top.removeEntry('lite-mount-e2e', { recursive: true });
+    return out;
+  } finally {
+    await box.shutdown();
+  }
+
+  /** The part on a directory of OPFS. */
+  async function withOpfs(opfs) {
     out.opfsInfo = await box.mount('/mnt/opfs', { type: 'directory', handle: opfs });
     out.opfs = await sh('cat page.txt && echo box > box.txt && mkdir d && mv box.txt d/moved.txt && cp page.txt d/copy.txt && rm page.txt && ls -R', '/mnt/opfs');
     const d = await opfs.getDirectoryHandle('d');
@@ -247,18 +272,6 @@ async function scenario(frame) {
     out.opfsRoNames = [];
     for await (const [name] of opfs.entries()) out.opfsRoNames.push(name);
     out.opfsRoNames.sort();
-    // Unmounting: what the box had there is back; the handles are let go of.
-    const sleeping = box.exec('sleep 0.5', { cwd: '/mnt/slow' });
-    await new Promise((r) => setTimeout(r, 100));
-    out.busy = await code(box.unmount('/mnt/slow'));
-    await sleeping;
-    for (const at of ['/home/user', '/skills', '/mnt/slow', '/mnt/opfs', '/mnt/opfs-ro']) await box.unmount(at);
-    out.unmounted = await sh('ls; ls /mnt; ls /skills');
-    out.notMounted = await code(box.unmount('/home/user'));
-    await top.removeEntry('lite-mount-e2e', { recursive: true });
-    return out;
-  } finally {
-    await box.shutdown();
   }
 }
 
@@ -339,15 +352,19 @@ export default async function ({ page, step, assert, root }) {
     assert.deepEqual(r.skillsTree, { 'a/': '', 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n' });
     assert.equal(r.slow, 'slow\nout\n');
     assert.ok(r.slowMs >= 1500, `${r.slowMs} ms`);
-    assert.deepEqual(r.opfsInfo, { path: '/mnt/opfs', fstype: 'localdir', files: 1, directories: 0, bytes: 20 });
-    assert.equal(r.opfs, 'written by the page\n.:\nd\n\n./d:\ncopy.txt\nmoved.txt\n');
-    assert.equal(r.opfsBack, 'box\n');
-    assert.equal(r.opfsLater, 'later\n');
-    assert.equal(r.opfsRo[0], 'later\n');
-    assert.equal(r.opfsRo[1], '[err] bash: x.txt: Read-only file system\n[exit 1]');
-    assert.deepEqual(r.opfsRoNames, ['d', 'later.txt']);
+    if (r.noOpfs) {
+      console.log(`  (no OPFS in this browser context, ${r.noOpfs}: its part left out)`);
+    } else {
+      assert.deepEqual(r.opfsInfo, { path: '/mnt/opfs', fstype: 'localdir', files: 1, directories: 0, bytes: 20 });
+      assert.equal(r.opfs, 'written by the page\n.:\nd\n\n./d:\ncopy.txt\nmoved.txt\n');
+      assert.equal(r.opfsBack, 'box\n');
+      assert.equal(r.opfsLater, 'later\n');
+      assert.equal(r.opfsRo[0], 'later\n');
+      assert.equal(r.opfsRo[1], '[err] bash: x.txt: Read-only file system\n[exit 1]');
+      assert.deepEqual(r.opfsRoNames, ['d', 'later.txt']);
+    }
     assert.equal(r.busy, 'H5BoxError EBUSY');
-    assert.equal(r.unmounted, 'old.txt\nopfs\nopfs-ro\nslow\n');
+    assert.equal(r.unmounted, r.noOpfs ? 'old.txt\nslow\n' : 'old.txt\nopfs\nopfs-ro\nslow\n');
     assert.equal(r.notMounted, 'H5BoxError EINVAL');
   };
 
