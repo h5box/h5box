@@ -44,11 +44,31 @@ const START_GRACE_MS = 5000;
  */
 const LOAD_TIMEOUT_MS = 20_000;
 
+/** The directives of a Content-Security-Policy that decide on iframes, in the order they apply (frame-src falls back). */
+const FRAME_DIRECTIVES = ['frame-src', 'child-src', 'default-src'];
+
+/**
+ * If `ev` is this page's policy refusing to load `url` in an iframe (an enforced policy, not a report-only
+ * one; by one of FRAME_DIRECTIVES; of that URL or of its origin, as browsers report a cross-origin one
+ * differently): the directive of the policy that did, with its value. Otherwise null.
+ */
+function refusedBy(ev: SecurityPolicyViolationEvent, url: URL): string | null {
+  const directive = ev.effectiveDirective || ev.violatedDirective?.split(' ')[0];
+  if (ev.disposition !== 'enforce' || !FRAME_DIRECTIVES.includes(directive)) return null;
+  const blocked = ev.blockedURI;
+  if (![url.href, url.href.replace(/#.*/, ''), url.origin, `${url.origin}/`].includes(blocked)) return null;
+  // The one the policy has: frame-src, else child-src, else default-src.
+  const directives = new Map((ev.originalPolicy ?? '').split(';').map((d) => [d.trim().split(/\s+/)[0].toLowerCase(), d.trim()]));
+  return FRAME_DIRECTIVES.map((name) => directives.get(name)).find(Boolean) ?? directive;
+}
+
 /** Waits for the frame page in `iframe` to say it runs. */
-function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
+function started(iframe: HTMLIFrameElement, url: URL): Promise<void> {
+  const origin = url.origin;
   return new Promise((resolve, reject) => {
     const done = (): void => {
       removeEventListener('message', onMessage);
+      removeEventListener('securitypolicyviolation', onRefused, true);
       iframe.onload = null;
       clearTimeout(timer);
     };
@@ -70,6 +90,15 @@ function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
       done();
       resolve();
     };
+    // This page's policy refused the frame: no need to wait for a load that may never come. The event goes to
+    // the iframe (in a shadow root too: it is composed) or to the document, and on to this window either way.
+    const onRefused = (ev: Event): void => {
+      const directive = refusedBy(ev as SecurityPolicyViolationEvent, url);
+      if (!directive) return;
+      done();
+      reject(new H5BoxError(`EACCES: this page's Content-Security-Policy refuses the frame ${iframe.src}: its "${directive}" must allow ${origin}`, E.ACCES));
+    };
+    addEventListener('securitypolicyviolation', onRefused, true);
     // An error page (wrong address or headers, refused by a policy) loads too in Chromium, but says nothing. A
     // frame page that runs says hello whether or not the box can run there: one without shared memory says so
     // when it is started (src/frame/frame.ts), at once, with code EOPNOTSUPP.
@@ -103,7 +132,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   iframe.hidden = true;
   iframe.title = 'h5box';
   iframe.src = url.href;
-  const ready = started(iframe, url.origin);
+  const ready = started(iframe, url);
   // In a shadow root too: the frame's messages come from its window wherever the element is.
   parent.append(iframe);
   try {

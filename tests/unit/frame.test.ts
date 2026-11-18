@@ -203,14 +203,14 @@ describe('the frame in the embedding page (openFrame)', () => {
   }
   /** Just enough of a page: its document's body, the iframes made, and the window's messages. */
   function page() {
-    const listeners = new Set<(ev: unknown) => void>();
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
     const iframes: FakeIframe[] = [];
     const body = new FakeNode();
     const globals = {
       location: { href: 'http://app.example/' },
       document: { body, documentElement: body, createElement: () => iframes[iframes.push(new FakeIframe()) - 1] },
-      addEventListener: (_type: string, l: (ev: unknown) => void) => listeners.add(l),
-      removeEventListener: (_type: string, l: (ev: unknown) => void) => listeners.delete(l),
+      addEventListener: (type: string, l: (ev: unknown) => void) => (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(l),
+      removeEventListener: (type: string, l: (ev: unknown) => void) => listeners.get(type)?.delete(l),
     };
     const saved = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
     for (const [k, v] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
@@ -220,11 +220,17 @@ describe('the frame in the embedding page (openFrame)', () => {
         else delete (globalThis as Record<string, unknown>)[k];
       }
     };
-    /** A message to the page's window, as from `source`. */
-    const message = (source: unknown, origin = BOX) => {
-      for (const l of [...listeners]) l({ source, origin, data: { type: FRAME_HELLO } });
+    const dispatch = (type: string, ev: unknown) => {
+      for (const l of [...(listeners.get(type) ?? [])]) l(ev);
     };
-    return { body, iframes, message };
+    /** A message to the page's window, as from `source`. */
+    const message = (source: unknown, origin = BOX) => dispatch('message', { source, origin, data: { type: FRAME_HELLO } });
+    /** A securitypolicyviolation event of this page's policy (by default: its frame-src refused the frame's URL). */
+    const violation = (init: Partial<SecurityPolicyViolationEvent>) =>
+      dispatch('securitypolicyviolation', { disposition: 'enforce', effectiveDirective: 'frame-src', violatedDirective: 'frame-src', originalPolicy: "frame-src 'self'", ...init });
+    /** How many listeners of `type` the page has. */
+    const listening = (type: string) => listeners.get(type)?.size ?? 0;
+    return { body, iframes, message, violation, listening };
   }
   let restore = () => {};
   afterEach(() => {
@@ -289,6 +295,39 @@ describe('the frame in the embedding page (openFrame)', () => {
       message: `ETIMEDOUT: the frame ${BOX}/refused.html neither loaded nor started within 20 s: a policy may refuse it (this page's Content-Security-Policy frame-src, the frame's Cross-Origin-Embedder-Policy or Cross-Origin-Resource-Policy), or its address cannot be reached`,
     });
     assert.deepEqual(parent.children, []);
+  });
+
+  it("this page's policy refuses the frame: EACCES at once, naming the directive, and removed; report-only and other refusals do not count", async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { iframes, message, violation, listening } = page();
+    const url = `${BOX}/h5box/frame.html`;
+    const cases: [Partial<SecurityPolicyViolationEvent>, string][] = [
+      [{ blockedURI: url }, `its "frame-src 'self'" must allow ${BOX}`],
+      // Falling back: some browsers report the origin alone, the directive of their own, or one with its value.
+      [{ blockedURI: BOX, effectiveDirective: 'frame-src', violatedDirective: 'default-src', originalPolicy: "script-src 'self'; default-src 'self' https://cdn.example" }, `its "default-src 'self' https://cdn.example" must allow ${BOX}`],
+      [{ blockedURI: `${BOX}/`, effectiveDirective: '', violatedDirective: "child-src 'none'", originalPolicy: "child-src 'none'; img-src *" }, `its "child-src 'none'" must allow ${BOX}`],
+    ];
+    for (const [init, says] of cases) {
+      const parent = new FakeNode();
+      const opening = openFrame({ url, parent: parent as unknown as Element }, boot);
+      violation(init);
+      await assert.rejects(opening, { code: 'EACCES', message: `EACCES: this page's Content-Security-Policy refuses the frame ${url}: ${says}` });
+      assert.deepEqual([parent.children, listening('securitypolicyviolation'), listening('message')], [[], 0, 0]);
+    }
+    // Not this frame's refusal: a report-only policy, another directive, another address. It still boots.
+    const parent = new FakeNode();
+    const opening = openFrame({ url, parent: parent as unknown as Element }, boot);
+    violation({ blockedURI: url, disposition: 'report' });
+    violation({ blockedURI: url, effectiveDirective: 'img-src', violatedDirective: 'img-src' });
+    violation({ blockedURI: 'http://other.example/frame.html' });
+    violation({ blockedURI: `${BOX}/elsewhere.html` });
+    assert.equal(await settled(opening), false);
+    message(iframes.at(-1)!.contentWindow);
+    const { link } = await opening;
+    assert.equal(listening('securitypolicyviolation'), 0);
+    const closed = link.close();
+    mock.timers.tick(300);
+    await closed;
   });
 
   it('a frame that loads late still has 5 s from its load', async () => {

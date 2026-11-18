@@ -31,6 +31,8 @@ import { pathToFileURL } from 'node:url';
 
 const PORT = 8086;
 const CANARY = 'embedder-canary';
+/** `text` as a regular expression that matches it alone. */
+const esc = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export default async function ({ page, step, assert, root, url, requested, browserName }) {
   const { startGateway } = await import(pathToFileURL(path.join(root, 'gateway/server.ts')).href);
@@ -522,6 +524,97 @@ export default async function ({ page, step, assert, root, url, requested, brows
       assert.deepEqual([r.failed, r.afterFailure, r.detached], ['ETIMEDOUT', 0, 'EINVAL'], where);
       assert.match(r.failedWhy, /did not start within 5 s of loading|neither loaded nor started within 20 s: a policy may refuse it/);
       assert.ok(r.failedMs < 25_000, where);
+    });
+
+    await step("frame: this page's Content-Security-Policy refuses the frame: boot() rejects at once with EACCES; report-only does not", async () => {
+      // A server of its own: /frame-csp is an isolated page (as the demo) whose ?csp= and ?report-only= become its
+      // policy headers; the rest is the repository (h5box at /dist/). A refusal fires no load in Firefox and WebKit:
+      // without the policy's event, boot() would wait the 20 s of LOAD_TIMEOUT_MS (the ETIMEDOUT the log then shows).
+      const { createServer } = await import(pathToFileURL(path.join(root, 'scripts/serve.mjs')).href);
+      const files = createServer(root);
+      const server = http.createServer((req, res) => {
+        const u = new URL(req.url, 'http://x');
+        if (u.pathname !== '/frame-csp') return files.emit('request', req, res);
+        const headers = { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
+        if (u.searchParams.has('csp')) headers['Content-Security-Policy'] = u.searchParams.get('csp');
+        if (u.searchParams.has('report-only')) headers['Content-Security-Policy-Report-Only'] = u.searchParams.get('report-only');
+        res.writeHead(200, headers).end('<!doctype html><title>frame-csp</title>');
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const pageAt = (query) => `http://127.0.0.1:${server.address().port}/frame-csp?${new URLSearchParams(query)}`;
+      const fromHere = errors.length;
+      // [this page's policy: headers, or a <meta> the page adds; where the iframe goes]
+      const cases = [
+        [{ csp: "frame-src 'self'" }, null, 'body'],
+        [{}, "default-src 'self'", 'a closed shadow root'],
+        [{ 'report-only': "frame-src 'none'" }, null, 'body'],
+      ];
+      const q = await newPage();
+      const results = [];
+      try {
+        for (const [query, meta, where] of cases) {
+          await q.goto(pageAt(query));
+          results.push(
+            await q.evaluate(
+              async ([frameUrl, meta, where]) => {
+                if (meta) {
+                  const m = document.createElement('meta');
+                  m.httpEquiv = 'Content-Security-Policy';
+                  m.content = meta;
+                  document.head.append(m);
+                }
+                const { boot } = await import('/dist/h5box.js');
+                let parent = document.body;
+                if (where !== 'body') {
+                  const host = document.createElement('div');
+                  document.body.append(host);
+                  parent = host.attachShadow({ mode: 'closed' });
+                }
+                const t0 = performance.now();
+                let timer;
+                const r = await Promise.race([
+                  boot({ frame: { url: frameUrl, parent } }).then(
+                    async (box) => {
+                      const ms = Math.round(performance.now() - t0);
+                      const call = await box.exists('/');
+                      await box.shutdown();
+                      return { booted: ms, call };
+                    },
+                    (err) => ({ code: err.code, message: err.message, ms: Math.round(performance.now() - t0) }),
+                  ),
+                  new Promise((resolve) => (timer = setTimeout(() => resolve({ stuck: 'boot() did not end within 30 s' }), 30_000))),
+                ]);
+                clearTimeout(timer);
+                return { ...r, iframes: parent.querySelectorAll('iframe').length };
+              },
+              [frameUrl, meta, where],
+            ),
+          );
+        }
+      } finally {
+        await within(q.close());
+        await new Promise((resolve) => server.close(resolve));
+      }
+      for (const [i, r] of results.entries()) console.log(`  ${JSON.stringify(cases[i][0])}${cases[i][1] ? ` <meta> ${cases[i][1]}` : ''}, in ${cases[i][2]}: ${r.stuck ?? (r.code ? `${r.code} in ${r.ms} ms` : `booted in ${r.booted} ms`)}`);
+      const [header, shadow, reportOnly] = results;
+      for (const [r, directive] of [[header, "frame-src 'self'"], [shadow, "default-src 'self'"]]) {
+        assert.deepEqual([r.code, r.message, r.iframes], ['EACCES', `EACCES: this page's Content-Security-Policy refuses the frame ${frameUrl}: its "${directive}" must allow ${frameOrigin}`, 0], JSON.stringify(r));
+        assert.ok(r.ms < 2000, JSON.stringify(r));
+      }
+      assert.deepEqual([reportOnly.call, reportOnly.iframes], [true, 0], JSON.stringify(reportOnly));
+      // What the browser says of the refusals: each of this frame's address.
+      await p.waitForTimeout(200);
+      const at = `(${esc(frameUrl)}|${esc(frameOrigin)}/?)`;
+      const said = errors.splice(fromHere);
+      const expected = [
+        // Chromium (also of the report-only policy).
+        new RegExp(`^Framing '${at}' violates the following (report-only )?Content Security Policy directive: "(frame-src 'self'|default-src 'self'|frame-src 'none')"`),
+        // Firefox (curly quotes).
+        new RegExp(`^Content-Security-Policy: The page’s settings (blocked|observed) the loading of a resource (\\(frame-src\\) )?at ${at} `),
+        // WebKit.
+        new RegExp(`^(\\[Report Only\\] )?Refused to load ${at} because it does not appear in the (frame|child|default)-src directive of the Content Security Policy`),
+      ];
+      assert.deepEqual(said.filter((e) => !expected.some((x) => x.test(e))), []);
     });
 
     await step('frame: nothing unexpected in the console', async () => {
