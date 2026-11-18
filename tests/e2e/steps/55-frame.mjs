@@ -444,6 +444,31 @@ export default async function ({ page, step, assert, root, url, requested, brows
     await step('frame: the iframe goes into the node the embedder gives, also in a shadow root', async () => {
       const r = await p.evaluate(
         async ([frameUrl, frameOrigin]) => {
+          /** Every wait of this round, by name: how it ended, and when. */
+          const log = [];
+          const out = { log };
+          /**
+           * `promise`, given `ms` at most: { value } or { err }, and how long it took. One that does not end within
+           * them stops the round (`stuck`), which then says where it waited.
+           */
+          const wait = async (name, promise, ms) => {
+            const t0 = performance.now();
+            let timer;
+            const r = await Promise.race([
+              Promise.resolve(promise).then((value) => ({ value }), (err) => ({ err })),
+              new Promise((resolve) => (timer = setTimeout(() => resolve(null), ms))),
+            ]);
+            clearTimeout(timer);
+            const took = Math.round(performance.now() - t0);
+            log.push(`${name}: ${!r ? `no end within ${ms / 1000} s` : r.err ? `${r.err.code ?? r.err.name} after ${took} ms` : `${took} ms`}`);
+            if (!r) throw Object.assign(new Error(`no end within ${ms / 1000} s`), { stuck: name });
+            return { ...r, ms: took };
+          };
+          const ok = async (name, promise, ms) => {
+            const r = await wait(name, promise, ms);
+            if (r.err) throw r.err;
+            return r.value;
+          };
           const iframes = () => document.querySelectorAll('iframe').length;
           const light = iframes();
           // The embedder's own root: a node in a closed shadow root.
@@ -452,42 +477,58 @@ export default async function ({ page, step, assert, root, url, requested, brows
           const shadow = host.attachShadow({ mode: 'closed' });
           const inner = document.createElement('div');
           shadow.append(inner);
-          const out = {};
-          for (const [name, parent] of [['node', inner], ['shadowRoot', shadow]]) {
-            const box = await window.boot({ frame: { url: frameUrl, parent } });
-            out[name] = { inParent: parent.querySelectorAll('iframe').length, inLightDom: iframes() - light, call: await box.exists('/') };
-            await box.shutdown();
-            out[name].afterShutdown = parent.querySelectorAll('iframe').length;
+          try {
+            for (const [name, parent] of [['node', inner], ['shadowRoot', shadow]]) {
+              const box = await ok(`boot() into the ${name}`, window.boot({ frame: { url: frameUrl, parent } }), 30_000);
+              out[name] = { inParent: parent.querySelectorAll('iframe').length, inLightDom: iframes() - light, call: await ok(`a call of the box in the ${name}`, box.exists('/'), 10_000) };
+              await ok(`shutdown() of the box in the ${name}`, box.shutdown(), 10_000);
+              out[name].afterShutdown = parent.querySelectorAll('iframe').length;
+            }
+            // A frame page that does not start: rejected, and its iframe taken out again. Chromium loads an error page
+            // (5 s after its load); Firefox and WebKit fire no load for what a policy refuses (the 20 s without one).
+            const failed = await wait('boot() of a frame page that does not start (missing.html)', window.boot({ frame: { url: `${frameOrigin}/dist/missing.html`, parent: inner } }), 40_000);
+            [out.failed, out.failedMs, out.failedWhy] = [failed.err?.code ?? 'booted', failed.ms, failed.err?.message];
+            out.afterFailure = inner.querySelectorAll('iframe').length;
+            out.detached = (await wait('boot() into a node outside the document', window.boot({ frame: { url: frameUrl, parent: document.createElement('div') } }), 5_000)).err?.code ?? 'booted';
+            // The embedder takes its root out of the document while the box runs (not handled: docs/architecture.md).
+            const box = await ok('boot() of the box whose root is then taken out', window.boot({ frame: { url: frameUrl, parent: inner } }), 30_000);
+            host.remove();
+            const ask = (name) =>
+              wait(name, box.exists('/'), 1_000).then(
+                (r) => (r.err ? `rejected ${r.err.code}` : `answered ${r.value}`),
+                () => 'no answer within 1 s',
+              );
+            out.taken = [await ask('a call right after the root was taken out')];
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            out.taken.push(await ask('a call a second later'));
+            // Recorded, not asserted: whether shutdown() ends here is for later (it may not in some browsers).
+            out.shutdownTaken = await wait('shutdown() after the root was taken out', box.shutdown(), 10_000).then(
+              (r) => (r.err ? `rejected ${r.err.code}` : `${r.ms} ms`),
+              () => 'no end within 10 s',
+            );
+          } catch (err) {
+            if (err.stuck) out.stuck = err.stuck;
+            else out.error = `${err.code ?? err.name}: ${err.message}`;
           }
-          // A frame page that does not start: rejected, and its iframe taken out again.
-          out.failed = await window.boot({ frame: { url: `${frameOrigin}/dist/missing.html`, parent: inner } }).then(() => 'booted', (err) => err.code);
-          out.afterFailure = inner.querySelectorAll('iframe').length;
-          out.detached = await window.boot({ frame: { url: frameUrl, parent: document.createElement('div') } }).then(() => 'booted', (err) => err.code);
-          // The embedder takes its root out of the document while the box runs (not handled: docs/architecture.md).
-          const box = await window.boot({ frame: { url: frameUrl, parent: inner } });
-          host.remove();
-          const t0 = performance.now();
-          const ask = () =>
-            Promise.race([
-              box.exists('/').then((v) => `answered ${v}`, (err) => `rejected ${err.code}: ${err.message}`),
-              new Promise((resolve) => setTimeout(() => resolve('no answer within 1 s'), 1000)),
-            ]).then((what) => `${what} at ${Math.round(performance.now() - t0)} ms`);
-          out.taken = [await ask()];
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          out.taken.push(await ask());
-          await box.shutdown();
           return out;
         },
         [frameUrl, frameOrigin],
       );
-      console.log(`  root taken out of the document while the box runs, a call: ${r.taken.join('; ')}`);
+      for (const line of r.log) console.log(`  ${line}`);
+      const where = `(${r.log.join('; ')})`;
+      assert.equal(r.stuck, undefined, `waited without end at: ${r.stuck} ${where}`);
+      assert.equal(r.error, undefined, where);
       for (const name of ['node', 'shadowRoot']) assert.deepEqual(r[name], { inParent: 1, inLightDom: 0, call: true, afterShutdown: 0 }, name);
-      assert.deepEqual([r.failed, r.afterFailure, r.detached], ['ETIMEDOUT', 0, 'EINVAL']);
+      assert.deepEqual([r.failed, r.afterFailure, r.detached], ['ETIMEDOUT', 0, 'EINVAL'], where);
+      assert.match(r.failedWhy, /did not start within 5 s of loading|neither loaded nor started within 20 s: a policy may refuse it/);
+      assert.ok(r.failedMs < 25_000, where);
     });
 
     await step('frame: nothing unexpected in the console', async () => {
-      // Refused on purpose: the probe's requests, and the canary page.
-      const expected = /Content Security Policy|violates the following|Refused to connect|WebSocket connection to .* failed|Failed to fetch|status of 404/;
+      // Refused on purpose: the probe's requests, the canary page, and the frame page that is not there (missing.html:
+      // a 404 without CORP, which WebKit, and maybe Firefox, report as refused by Cross-Origin-Resource-Policy).
+      const expected =
+        /Content Security Policy|violates the following|Refused to connect|WebSocket connection to .* failed|Failed to fetch|status of 404|missing\.html.*Cross-Origin-Resource-Policy|Cross-Origin-Resource-Policy.*missing\.html/;
       assert.deepEqual(errors.filter((e) => !expected.test(e)), []);
     });
   } finally {

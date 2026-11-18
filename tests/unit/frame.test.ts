@@ -250,6 +250,7 @@ describe('the frame in the embedding page (openFrame)', () => {
   });
 
   it('goes into the body by default; refuses a parent outside the document; removes a frame that does not start', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
     const { body, iframes } = page();
     void openFrame({ url: `${BOX}/frame.html` }, boot).catch(() => {});
     assert.deepEqual(body.children, [iframes[0]]);
@@ -259,12 +260,48 @@ describe('the frame in the embedding page (openFrame)', () => {
       message: 'EINVAL: frame.parent is not in the document',
     });
     assert.equal(iframes.length, 1);
-    mock.timers.enable({ apis: ['setTimeout'] });
     const parent = new FakeNode();
     const opening = openFrame({ url: `${BOX}/missing.html`, parent: parent as unknown as Element }, boot);
     iframes[1].onload?.();
     mock.timers.tick(5000);
-    await assert.rejects(opening, { code: 'ETIMEDOUT' });
+    await assert.rejects(opening, { code: 'ETIMEDOUT', message: /did not start within 5 s of loading/ });
+    assert.deepEqual(parent.children, []);
+  });
+
+  /** Whether `p` has settled, once what is queued has run. */
+  const settled = async (p: Promise<unknown>) => {
+    let done = false;
+    p.then(() => (done = true), () => (done = true));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    return done;
+  };
+
+  it('a frame that never loads (a policy refused it, in Firefox and WebKit): ETIMEDOUT 20 s after it was added, and removed', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    page();
+    const parent = new FakeNode();
+    const opening = openFrame({ url: `${BOX}/refused.html`, parent: parent as unknown as Element }, boot);
+    mock.timers.tick(19_999);
+    assert.deepEqual([await settled(opening), parent.children.length], [false, 1]);
+    mock.timers.tick(1);
+    await assert.rejects(opening, {
+      code: 'ETIMEDOUT',
+      message: `ETIMEDOUT: the frame ${BOX}/refused.html neither loaded nor started within 20 s: a policy may refuse it (this page's Content-Security-Policy frame-src, the frame's Cross-Origin-Embedder-Policy or Cross-Origin-Resource-Policy), or its address cannot be reached`,
+    });
+    assert.deepEqual(parent.children, []);
+  });
+
+  it('a frame that loads late still has 5 s from its load', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { iframes } = page();
+    const parent = new FakeNode();
+    const opening = openFrame({ url: `${BOX}/slow.html`, parent: parent as unknown as Element }, boot);
+    mock.timers.tick(18_000);
+    iframes[0].onload?.();
+    mock.timers.tick(4_999);
+    assert.equal(await settled(opening), false);
+    mock.timers.tick(1);
+    await assert.rejects(opening, { code: 'ETIMEDOUT', message: /did not start within 5 s of loading/ });
     assert.deepEqual(parent.children, []);
   });
 });

@@ -399,7 +399,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 └─────────────────────┘              └──────────────────────────────────────────┘
 ```
 
-- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。iframe 加载完 5 秒还没有 hello（错误页、被策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头。
+- **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。iframe 加载完 5 秒还没有 hello（错误页、被策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW 时也要调用），事件只发给嵌入方，启动结果两边都告诉。
 - **控制端口**只有一个请求：`portals`（为某个 box id 注册 SW 并回答它）；frame 的回复只有成功与否和错误文本，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，最坏的结果只是拒绝服务。
 
@@ -454,7 +454,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 | `code` | 什么时候 | 多快（Chromium 153） |
 | --- | --- | --- |
 | `EOPNOTSUPP` | 没有共享内存：不用 frame 时在嵌入页面，用 frame 时在 frame 里。消息以固定的 `EOPNOTSUPP: no shared memory for h5box` 开头，接着是在哪里（`in this page` 或 `in the frame <URL>`）、原因，和两条出路 | 不用 frame 0.3 ms；用 frame 时 frame 一加载完就回，调用到拒绝约 20 ms，frame 只下载了 `frame.html` 和 `frame.js` |
-| `ETIMEDOUT` | frame 页面加载了却没有开始：地址错（404）、被 CSP 或 COEP 拦成错误页、不是 h5box 的 `frame.html` | iframe 的 `load` 之后 5 秒 |
+| `ETIMEDOUT` | frame 页面没有开始：地址错（404）、被 CSP、COEP 或 CORP 拦下、不是 h5box 的 `frame.html`、服务器不回 | iframe 的 `load` 之后 5 秒（Chromium 给被拦下的加载一个错误页，也触发 `load`）；一直没有 `load` 时，加进页面 20 秒（Firefox、WebKit 里被策略拦下的加载不触发 `load`） |
 
 ```js
 try {
@@ -465,7 +465,7 @@ try {
 }
 ```
 
-iframe 一直不触发 `load`（服务器挂着不回）时没有这 5 秒，靠浏览器自己的网络超时。内核 Worker 自己还有一道检查（没有 SharedArrayBuffer 时报 `EIO`），正常走不到。
+20 秒是这样定的：`frame.html` 加 `frame.js` 约 10 KB，hello 在下载内核之前就发，慢的移动网络上也只是几个来回；再长，嵌入方回退（如改用不带 frame 的精简 box）要等得太久。内核 Worker 自己还有一道检查（没有 SharedArrayBuffer 时报 `EIO`），正常走不到。
 
 **回退到精简 box**：`boot({ fallback: 'lite' })` 在上面会报 `EOPNOTSUPP` 的情形下不拒绝，而是给一个精简 box（`LiteBox`，`mode` 为 `'lite'`，[lite.md](lite.md)）。
 

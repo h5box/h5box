@@ -37,36 +37,52 @@ export interface FrameOptions {
 
 /** How long the frame page may take to start once it has loaded. */
 const START_GRACE_MS = 5000;
+/**
+ * How long it may take to load, or to start without a load event: a load that a policy refuses fires none in
+ * Firefox and WebKit (Chromium loads an error page). frame.html and frame.js are some 10 KB, and the hello goes
+ * before anything else is downloaded, so this is many round trips of a slow network, not a busy one's wait.
+ */
+const LOAD_TIMEOUT_MS = 20_000;
 
 /** Waits for the frame page in `iframe` to say it runs. */
 function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const done = (): void => {
       removeEventListener('message', onMessage);
       iframe.onload = null;
       clearTimeout(timer);
     };
+    const fail = (why: string): void => {
+      done();
+      reject(new H5BoxError(`ETIMEDOUT: the frame ${iframe.src} ${why}`, E.TIMEDOUT));
+    };
+    let timer = setTimeout(
+      () =>
+        fail(
+          `neither loaded nor started within ${LOAD_TIMEOUT_MS / 1000} s: a policy may refuse it (this page's ` +
+            "Content-Security-Policy frame-src, the frame's Cross-Origin-Embedder-Policy or Cross-Origin-Resource-Policy), " +
+            'or its address cannot be reached',
+        ),
+      LOAD_TIMEOUT_MS,
+    );
     const onMessage = (ev: MessageEvent): void => {
       if (ev.source !== iframe.contentWindow || ev.origin !== origin || (ev.data as { type?: unknown })?.type !== FRAME_HELLO) return;
       done();
       resolve();
     };
-    // An error page (wrong address or headers, refused by a policy) loads too, but says nothing. A frame
-    // page that runs says hello whether or not the box can run there: one without shared memory says so
+    // An error page (wrong address or headers, refused by a policy) loads too in Chromium, but says nothing. A
+    // frame page that runs says hello whether or not the box can run there: one without shared memory says so
     // when it is started (src/frame/frame.ts), at once, with code EOPNOTSUPP.
     iframe.onload = () => {
-      timer = setTimeout(() => {
-        done();
-        reject(
-          new H5BoxError(
-            `ETIMEDOUT: the frame ${iframe.src} did not start within ${START_GRACE_MS / 1000} s of loading: ` +
-              "it must be h5box's frame.html, served with " +
+      clearTimeout(timer);
+      timer = setTimeout(
+        () =>
+          fail(
+            `did not start within ${START_GRACE_MS / 1000} s of loading: it must be h5box's frame.html, served with ` +
               '"Cross-Origin-Embedder-Policy: require-corp" and "Cross-Origin-Resource-Policy: cross-origin"',
-            E.TIMEDOUT,
           ),
-        );
-      }, START_GRACE_MS);
+        START_GRACE_MS,
+      );
     };
     addEventListener('message', onMessage);
   });
