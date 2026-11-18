@@ -23,8 +23,8 @@
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
   `enablePortals({ csp })` 给响应追加嵌入方的 CSP（不是边界）；公网分享 `box.share(port, { relay })` 连中继子项目 `relay/`。
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
-- 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、用户的本地目录（目录句柄：
-  `fs/localdir.ts`、`shared/dir-access.ts`，执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写。
+- 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
+  `shared/dir-access.ts`；执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写；页面改了之后调 `box.invalidate`。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
 - 宿主命令（`docs/host-commands.md`）：`boot({ commands })`、`box.registerCommand` 把嵌入方的函数注册成 box 里的命令；
@@ -206,13 +206,13 @@ flowchart TB
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
   真实主机选路；本次的 CA 只写易失文件；辅助进程端口登记 `internalPorts`、内存走 `rlimits`；请求记录只经 `onRecord`。
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
-- 工具链镜像以仓库里的 Dockerfile 为准（Rust 镜像以 C 镜像为底）：合并改动后在工作站重建并重编受影响的程序。wasm-ld 的
-  “signature mismatch” 警告当错误查；strip 时保留 `target_features`。
-- 自带的 C 程序只用 `tools/build-programs.mjs` 构建（产物与检出目录无关）：改 `userland/`、`tests/programs/` 后重跑并
-  提交产物，合并后由主会话在工作站统一重编核对。按需下载的程序在 `tools/userland.mjs` 一行一个，GNU 的在 PATH 上优先。
+- 工具链镜像以仓库里的 Dockerfile 为准（Rust 镜像以 C 镜像为底）：合并改动后在工作站重建并重编受影响的程序；wasm-ld 的
+  “signature mismatch” 警告当错误查，strip 时保留 `target_features`。自带的 C 程序只用 `tools/build-programs.mjs` 构建：
+  改 `userland/`、`tests/programs/` 后重跑并提交产物，合并后在工作站统一重编核对；按需下载的程序在 `tools/userland.mjs` 一行一个。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
-- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西。
+- 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
+  `stale`（后台）、`doubted`（下次访问）、`RECHECK_MS` 三种。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。
 - 快照：改 memfs 的写路径要保住 `MemFile.shared` 的写时复制与 retained 记账；易失文件只经 `persist.ts` 的 `isVolatile` 判断。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`），计量只读通道状态字、不进系统调用路径。
 - 宿主命令：桩只放 `/usr/local/bin`、不覆盖别的文件（`volatileUntilChanged`）；改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
@@ -225,8 +225,7 @@ flowchart TB
 
 ## 项目记忆
 - 11-16 用户决定：03:55 项目叫 h5box（实例叫 box，自带程序叫 toolbox）；04:45 README 精简、不随功能更新。
-- 11-17 用户决定：02:54 ffmpeg 默认 LGPL、开关可编 GPL 版；04:24 发布到 npm 以后再说；06:20 演示镜像的 git 不改成
-  默认单线程，`/dev/webcodecs` 默认开，工作站旧目录以后再清。
+- 11-17 用户决定：04:24 发布到 npm 以后再说；06:20 演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开，工作站旧目录以后再清。
 - 11-17 用户决定（工作方式）：17:30 具体活儿都交给子代理/子会话，主会话只做规划、关键步骤、审查与合并；18:20 可以另开
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
@@ -234,7 +233,6 @@ flowchart TB
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:30 同意重编 Python 与 sqlite3 程序（已重编，1578a8d）；
   22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；11-18 00:42 需要 git 时用户自己搭跨域代理（无网关时
   git 走 `tools/cors-proxy.mjs`；REST 的远程助手、快照加 API 提交两条都不做）。
-- 11-18 01:06 用户决定：远程默认不能读审计流（`audit` 不在 allow.tools 默认集合，读回 not_allowed），audit.note 不受影响。
 - 11-18 用户决定：02:32 要“注册命令”；03:27 fetch 的 `handler` 可按主机给；04:30 用了 frame 不查嵌入页面的隔离；04:37 WebKit
   能修就修，工程量大或影响别的浏览器性能的延后，不拦合并；04:38 frame 拿不到共享内存立刻回固定的“不支持”。宿主命令的
   取舍（主会话定）：同名用户文件不覆盖、只列带说明的、字符串不补换行、调用上限 32 超过即失败。
@@ -244,7 +242,9 @@ flowchart TB
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 11-18 23:10 用户决定：SayDo 九期要的 17 件（清单由 SayDo 统筹会话发来，挡着它的是 1、3、6、9、10）随 v0.2.0 发；各批不并行。
 - 11-19 SayDo 九期合入 `main`：01:45 挡着的 5 件（3d84256：精简 box 的挂载与 `#!`、跨源起 Worker、frame 的 `parent`）；03:31
-  frame 一批（7a10dbe：被嵌入页 CSP 拦下 `EACCES`、frame 没了 `EIO` 与 `box.onFailure`、`enablePortals({ csp })`）。
+  frame 一批（7a10dbe：被嵌入页 CSP 拦下 `EACCES`、frame 没了 `EIO` 与 `box.onFailure`、`enablePortals({ csp })`）；
+  06:03 挂载一批（2442298：自己写的目录句柄两种 box 都能挂、只读错误报 `EROFS`、`box.invalidate`、`writeFile` 等写回）。
+- 踩坑：Chromium 克隆类的实例不报错、只丢掉原型上的方法（带函数的字段才抛 DataCloneError）；单元测试里 MessageChannel 不关，test runner 不退出。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
@@ -271,5 +271,5 @@ flowchart TB
   与同源预览页共用事件循环（会被占住）；后台标签页的链式定时器会降到每分钟一次；同源的非 Portal 文档放进子 iframe 能绕过预览页的 CSP。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令会被 worktree
   检查拦下；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
-  核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。
+  核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。读日志时含 ws:// 的行替换掉地址再看，整行滤掉会漏报。
 - 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；报错带地址和步骤。
