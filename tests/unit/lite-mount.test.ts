@@ -125,6 +125,30 @@ describe('lite box: mounted directories', () => {
     assert.equal((await t.sh('ls -l run.sh; stat -c %a run.sh bin')).out.split('\n').slice(1).join('\n'), '755\n755\n');
   });
 
+  it("runs a script of the mount whose #! names a host command: by its path, through PATH, and with bash", async () => {
+    const dir = tempDir({ 'skills/demo/scripts/run': '#!/bin/skill run\necho "bash ran $0 with $1"\nexit 4\n' });
+    const t = await mounted(dir, { metadata: true });
+    const seen: { argv: string[]; cwd: string; stdin: string }[] = [];
+    await t.box.registerCommand('skill', async (ctx) => {
+      seen.push({ argv: ctx.argv, cwd: ctx.cwd, stdin: await ctx.stdin.text() });
+      // The interpreter reads the script by the path it was given: an absolute one, of the mount.
+      const script = await ctx.box.readFile(ctx.argv[2], 'utf-8');
+      return { stdout: `skill ${ctx.argv.slice(3).join(' ')}: ${script.split('\n')[1]}\n`, exitCode: 7 };
+    });
+    const script = '/home/user/skills/demo/scripts/run';
+    const byPath = await t.sh('echo in | ./skills/demo/scripts/run a b; echo "status $?"');
+    const byPathEnv = await t.sh('cd skills/demo && PATH="$PWD/scripts:$PATH" run c; echo "status $?"');
+    const withBash = await t.sh('bash skills/demo/scripts/run d; echo "status $?"');
+    assert.deepEqual(byPath, { out: 'skill a b: echo "bash ran $0 with $1"\nstatus 7\n', err: '', code: 0 });
+    assert.deepEqual(byPathEnv, { out: 'skill c: echo "bash ran $0 with $1"\nstatus 7\n', err: '', code: 0 });
+    // bash reads the file as a shell script, its #! line a comment: the host command is not run.
+    assert.deepEqual(withBash, { out: 'bash ran skills/demo/scripts/run with d\nstatus 4\n', err: '', code: 0 });
+    assert.deepEqual(seen, [
+      { argv: ['skill', 'run', script, 'a', 'b'], cwd: '/home/user', stdin: 'in\n' },
+      { argv: ['skill', 'run', script, 'c'], cwd: '/home/user/skills/demo', stdin: '' },
+    ]);
+  });
+
   it('lists a directory once while what it knows stands, reads no file to walk the tree, and asks again after that', async () => {
     const files: Record<string, string> = {};
     for (let d = 0; d < 10; d++) for (let f = 0; f < 20; f++) files[`d${d}/sub/f${f}.txt`] = `file ${d} ${f}\n`;

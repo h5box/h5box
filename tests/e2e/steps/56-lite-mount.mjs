@@ -71,11 +71,22 @@ async function scenario(frame) {
     await box.remove('/home/user/build', { recursive: true });
     out.afterApi = Object.keys(home.dump()).filter((k) => !k.startsWith('skills/') && !k.startsWith('proj/'));
     // /skills: read-only.
-    const skills = window.memoryDir({ 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n' }, { name: 'skills' });
+    const run = '#!/bin/skill run\necho "bash ran $0 with $1"\nexit 4\n';
+    const skills = window.memoryDir({ 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n', 'x/run': run }, { name: 'skills' });
     await box.mount('/skills', { type: 'directory', handle: skills.handle }, { readOnly: true });
     out.skills = [await sh('cat a/SKILL.md; ./run.sh', '/skills'), await sh('echo x > b.txt', '/skills'), await sh('rm run.sh; mkdir d', '/skills')];
     out.skillsApi = await code(box.writeFile('/skills/c.txt', 'x'));
     out.skillsTree = skills.dump();
+    // A script of the mount whose #! names a host command: by its path, through PATH, and with bash (which reads it as a shell script).
+    await box.registerCommand('skill', async (ctx) => {
+      const text = await ctx.box.readFile(ctx.argv[2], 'utf-8');
+      return { stdout: `${ctx.argv.join(' ')}: ${text.split('\n')[1]}\n`, exitCode: 7 };
+    });
+    out.hostScript = [
+      await sh('./x/run a; echo "status $?"', '/skills'),
+      await sh('cd /tmp && PATH=/skills/x:$PATH run b; echo "status $?"', '/skills'),
+      await sh('bash x/run c; echo "status $?"', '/skills'),
+    ];
     // /mnt/name: a handle whose first write waits for the user, longer than any short timeout would.
     const slow = window.memoryDir({ 'in.txt': 'slow\n' }, { confirmMs: 1500 });
     await box.mount('/mnt/slow', { type: 'directory', handle: slow.handle });
@@ -212,7 +223,13 @@ export default async function ({ page, step, assert, root }) {
     assert.equal(r.skills[1], '[err] bash: b.txt: Read-only file system\n[exit 1]');
     assert.match(r.skills[2], /^\[err\] rm: cannot remove 'run\.sh': .*EROFS[\s\S]*mkdir: cannot create directory 'd': .*EROFS/);
     assert.equal(r.skillsApi, 'H5BoxError EROFS');
-    assert.deepEqual(r.skillsTree, { 'a/': '', 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n' });
+    assert.deepEqual(r.skillsTree, { 'a/': '', 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n', 'x/': '', 'x/run': '#!/bin/skill run\necho "bash ran $0 with $1"\nexit 4\n' });
+    // The host command gets the script's absolute path; bash runs the file itself.
+    assert.deepEqual(r.hostScript, [
+      'skill run /skills/x/run a: echo "bash ran $0 with $1"\nstatus 7\n',
+      'skill run /skills/x/run b: echo "bash ran $0 with $1"\nstatus 7\n',
+      'bash ran x/run with c\nstatus 4\n',
+    ]);
     assert.equal(r.slow, 'slow\nout\n');
     assert.ok(r.slowMs >= 1500, `${r.slowMs} ms`);
     if (r.noOpfs) {
