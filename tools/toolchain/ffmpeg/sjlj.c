@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
+// Written after wasi-libc's libsetjmp run time,
+// libc-top-half/musl/src/setjmp/wasm32/rt.c (YAMAMOTO Takashi, 2024, with
+// the tag definition added in 2026; github.com/WebAssembly/wasi-libc): the
+// same jmp_buf layout, the same three functions and checks, the same tag.
+// wasi-libc is licensed under the Apache License 2.0 with LLVM Exceptions,
+// the Apache License 2.0 or the MIT licence; this file takes the latter two.
+//
 // The run-time half of LLVM's setjmp/longjmp lowering for WebAssembly
 // (clang -mexception-handling -mllvm -wasm-enable-sjlj). Code compiled that
 // way calls these three functions instead of setjmp() and longjmp(), and

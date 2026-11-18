@@ -33,8 +33,14 @@ says so in its first line):
 - tools/toolchain/git-http.c (git-remote-http, with git)
 - tools/toolchain/sqlite-noshm.c (Python, the sqlite3 program and the
   Node.js runtime's native library)
-- tools/toolchain/rust/unwind.c (ripgrep and fd)
-- tools/toolchain/ffmpeg/sjlj.c, startup.c and multicall.c (FFmpeg)
+- tools/toolchain/rust/unwind.c (ripgrep and fd), except its UNWIND_THROW
+  part, which follows LLVM libunwind's src/Unwind-wasm.c and is under the
+  Apache License 2.0 with LLVM Exceptions
+- tools/toolchain/ffmpeg/sjlj.c, startup.c and multicall.c (FFmpeg); sjlj.c
+  is written after wasi-libc's libsetjmp run time
+  (libc-top-half/musl/src/setjmp/wasm32/rt.c, YAMAMOTO Takashi), which
+  wasi-libc licenses under the Apache License 2.0 with LLVM Exceptions, the
+  Apache License 2.0 or the MIT licence
 The same holds for the instructions that tools/prepare-wasm.mjs adds to a
 program (the signal poll); the tool itself stays under the Apache License
 2.0. tools/toolchain/wali_rt.c, which the toolchain image adds to the
@@ -93,7 +99,8 @@ OR Apache-2.0 and similar permissive licences) and wali-musl (MIT); ripgrep
 also links PCRE2 (BSD-3-Clause WITH PCRE2-exception). The results
 (demo/apps/rg.wasm, demo/apps/fd.wasm) are not part of this repository or of
 the browser bundles. tools/toolchain/rust/unwind.c is this project's own
-code (Apache-2.0 OR MIT, see above).
+code (Apache-2.0 OR MIT) apart from its throwing part, which follows LLVM
+libunwind (see above).
 
 SQLite (public domain) is compiled into the Node.js runtime's native library
 (below), into Python (tools/toolchain/build-python.sh) and into the sqlite3
