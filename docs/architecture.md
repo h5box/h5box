@@ -109,6 +109,35 @@ npm run test:e2e
 - 期望必须来自 Linux 的测试程序（如 `tests/programs/limits.c`）用 `tests/programs/native/` 里 `wali.h` 的 Linux 版在真实 Linux 上编、跑，再在 box 里跑同一份（见那里的 README）。
 - 跑在 box 里的第三方 npm 包不入库，是测试夹具：`node tools/nodejs/fetch-fixtures.mjs` 按 `tests/fixtures/<名字>/` 的 package.json 和 package-lock.json 把它装进 `node_modules/.cache/h5box-fixtures/<名字>/`，装法与 box 里一样（`npm ci --cpu=wasm32 --os=linux`，于是装上原生包的 Wasm 版）；要访问 npm registry。现有：`vite`（create-vite 9.3.4 的 vanilla 模板）、`vite-react-ts`（react-ts 模板加 `npm install -D vitest`）、`vite-vue-ts`、`vite-svelte-ts`、`standins`（镜像的替身要装的 lightningcss-wasm 与 TypeScript 6，测试用 `packedFixture()` 打成 tarball，由 box 里的最小 registry `REGISTRY` 提供，不连互联网）。缺夹具时用它的测试（`nodejs-vite.test.ts`、`nodejs-frontend.test.ts`、浏览器步骤 `60-vite`、`65-vite-react`）自己跳过。
 
+### 构建与发布件
+
+`npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
+回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`frame.html` 与 `frame.js`（frame 模式的
+专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+
+**发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
+（版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。
+
+- 包里是一个目录 `h5box-dist-<版本>/`：构建实际写出的全部文件，加 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.txt`、`MANIFEST.json`。
+- `THIRD-PARTY-LICENSES.txt`：从各 `.map` 的 `sources` 认出打进去的 npm 包（另加 just-bash 自己的构建里带着的 re2js、ieee754，
+  源码映射看不到它们），逐个写版本、许可、在哪些文件里，附上它安装时带的许可文件全文。现在是 `agent.js` 的 picomatch、ignore，
+  `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown。这些
+  在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
+- `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
+  有改动时带 `-dirty`（并在 stderr 警告）。
+- `SHA256SUMS`：第一行是包本身，其后是包里每个文件（`h5box-dist-<版本>/…`），即 `sha256sum` 的格式。下载后
+  `sha256sum -c --ignore-missing SHA256SUMS` 核包，`tar -xzf` 解开后 `sha256sum -c SHA256SUMS` 逐个核文件。
+- 可复现：条目按名字排序，属主 0:0、不带用户名与组名，时间都取 `$SOURCE_DATE_EPOCH`（没有就是提交的时间），gzip 头不带时间、
+  系统字节固定为 Unix；tar 由 `tools/tar.mjs` 写（快照测量的夹具也用它），gzip 用 Node 自带的 zlib，不加依赖。同一个提交、同一套
+  依赖（`package-lock.json`）下两次打包逐字节相同；不同版本的 Node 里 zlib 可能压得不同，那时包本身的 sha256 会变，里面每个
+  文件的不变。本机 v0.1.0 的包 21 个文件、约 2.2 MiB（解开 8.2 MiB，其中 `.map` 约 6.2 MiB）。
+- `--out <目录>` 换输出目录；`--no-build` 打现成的 `dist/`（浏览器测试在自己构建之后用）。退出码 0 写好，1 打不出（构建失败、
+  `dist/` 是空的、缺许可），2 用法不对。
+- 测试：`tests/integration/pack-dist.test.ts` 构建并打包两次，比较包与 `SHA256SUMS`，解开后 `sha256sum -c`，核清单、许可文件、
+  tar 头（顺序、属主、时间）与 gzip 头；浏览器步骤 `tests/e2e/steps/88-dist-package.mjs` 打这一轮构建出的包、`sha256sum -c`、
+  解开后只用 `scripts/serve.mjs` 托管它（演示镜像放在旁边），页面里用包里的文件起完整的 box 并经 `agent.js` 跑命令、起 frame
+  模式的 box、在没有跨源隔离的页面上起精简 box。
+
 ## 参考与说明
 
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)

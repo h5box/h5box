@@ -27,6 +27,7 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/build.mjs --watch --serve",
     "serve": "node scripts/serve.mjs",
+    "pack:dist": "node scripts/pack-dist.mjs",
     "typecheck": "tsc --noEmit",
     "build:programs": "node tools/build-programs.mjs",
     "build:rootfs": "node tools/mkrootfs.mjs",

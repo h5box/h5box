@@ -8,6 +8,8 @@
 // node_modules: `files` files (default 20,000) of `bytes` in all (default 200 MiB),
 // sizes log-normal (median ~3 KiB, a few MiB at most), text that deflates about 4:1.
 
+import { ustarFile, ustarHeader } from '../../tools/tar.mjs';
+
 let seed = 0x9e3779b9;
 const random = () => {
   seed ^= seed << 13;
@@ -35,32 +37,8 @@ function textPool(size) {
 }
 
 const encoder = new TextEncoder();
-
-function header(name, size, type, mode) {
-  const h = new Uint8Array(512);
-  const put = (text, at, len) => h.set(encoder.encode(text).subarray(0, len), at);
-  let prefix = '';
-  if (name.length > 100) {
-    const cut = name.lastIndexOf('/', 155);
-    prefix = name.slice(0, cut);
-    name = name.slice(cut + 1);
-  }
-  put(name, 0, 100);
-  put(mode.toString(8).padStart(7, '0'), 100, 8);
-  put('0000000', 108, 8);
-  put('0000000', 116, 8);
-  put(size.toString(8).padStart(11, '0'), 124, 12);
-  put((1_700_000_000).toString(8).padStart(11, '0'), 136, 12);
-  h.fill(0x20, 148, 156);
-  h[156] = type.charCodeAt(0);
-  put('ustar', 257, 6);
-  put('00', 263, 2);
-  put(prefix, 345, 155);
-  let sum = 0;
-  for (const b of h) sum += b;
-  put(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8);
-  return h;
-}
+/** The entries' time (tools/tar.mjs). */
+const MTIME = 1_700_000_000;
 
 export function projectTar({ files = 20000, bytes = 200 * 1024 * 1024 } = {}) {
   seed = 0x9e3779b9;
@@ -71,13 +49,8 @@ export function projectTar({ files = 20000, bytes = 200 * 1024 * 1024 } = {}) {
     parts.push(b);
     total += b.length;
   };
-  const dir = (name) => push(header(`${name}/`, 0, '5', 0o755));
-  const file = (name, data, mode = 0o644) => {
-    push(header(name, data.length, '0', mode));
-    push(data);
-    const pad = (512 - (data.length % 512)) % 512;
-    if (pad) push(new Uint8Array(pad));
-  };
+  const dir = (name) => push(ustarHeader(`${name}/`, 0, '5', 0o755, MTIME));
+  const file = (name, data, mode = 0o644) => ustarFile(name, data, mode, MTIME).forEach(push);
   const slice = (n, tag) => {
     const head = encoder.encode(`// ${tag}\n`);
     const out = new Uint8Array(n);
