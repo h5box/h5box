@@ -67,7 +67,7 @@ const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputC
   - shell 会话每路只留一半，stdout 与 stderr 合起来不超过上限。
 - 二进制输出不原样给出，而是说明有多少字节，并建议用 `od` 查看。
 - 退出码不为 0 时在末尾写明 `Exit code N.`。
-- 超时写明多久、被中断了；shell 被换掉时写明原因和保留了什么。
+- 超时写明多久、被中断了；被中止时写明它起的进程都已结束、共几个（含后台的）；shell 被换掉时写明原因和保留了什么。
 - 出错时以 `Error:` 开头说明原因，`isError: true`。
 
 `kit.close()` 结束会话和所有后台进程。
@@ -92,7 +92,7 @@ const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputC
 ```ts
 const sh = await ShellSession.start(box, { cwd: '/root' });
 await sh.run('cd /tmp && export X=1 && f() { echo hi; }');
-const r = await sh.run('pwd; echo $X; f');   // { output, stdout, stderr, exitCode, timedOut, aborted, truncated, restarted, durationMs }
+const r = await sh.run('pwd; echo $X; f');   // { output, stdout, stderr, exitCode, timedOut, aborted, truncated, restarted, durationMs, ended }
 await sh.restart();                          // 干净的新 shell
 await sh.close();
 ```
@@ -109,10 +109,20 @@ await sh.close();
   - 标记函数把带随机串的 `<<h5box:…:N:状态>>` 先打到 stdout、再打到 stderr。事件按序到达，见到 stderr 上的标记时 stdout 已经收齐；标记从输出里切掉。
   - 标记函数 `return` 原状态，所以下一条命令里的 `$?` 不变。
   - 每条命令结束时把 `export -p` 和 `$PWD` 存进会话目录。
-- **超时或中止**：
-  1. 先像终端上按 ^C 那样向 shell 的进程组发 SIGINT。交互式 shell 丢掉这一行、回到读命令，状态 130，会话不受影响；没有作业控制时，后台任务忽略 SIGINT。
-  2. 命令忽略 SIGINT 的，对这条命令新起的进程发 TERM，再发 KILL。
+- **这条命令起的进程**：每条命令开始时 `box.startCommand(shell)` 开一个组（结果里的 `cmd`），命令执行期间 shell 起的进程、
+  以及它们再起的，都进这个组，之后怎样都不出组：放到后台的、`setsid` 另开会话的、双重 fork 后被 1 号进程收养的、`nohup` 的
+  都在；别的命令、别的会话、`box.exec()`、`kit.jobs` 起的进程各在自己的组里，不会算进来。
+- **超时**：
+  1. 先像终端上按 ^C 那样向 shell 的进程组发 SIGINT。交互式 shell 丢掉这一行、回到读命令，状态 130，会话不受影响；没有作业控制时，后台任务忽略 SIGINT，**照样活着**（模型常把服务器放到后台再在前台等它，超时不该把服务器一起停掉）。
+  2. shell 在 `killGraceMs`（默认 1000）内没回来（命令忽略 SIGINT）的，对这条命令的组发 TERM，再发 KILL。
   3. 仍不回应，或命令自己 `exit`、`exec` 掉了 shell 的，换一个新 shell：回到存下的目录、恢复导出的变量，并在 `restarted` 里说明缘由和丢掉了什么（未导出的变量、函数、别名、旧 shell 的后台任务）。
+- **中止**（调用方的 `signal`，用户点了“停止”）：同样先发 ^C（等 shell 回来期间每 50 ms 对组里的进程再发一次，正在 fork 与 exec
+  之间的进程会漏掉第一次），然后**无论 shell 回没回来**都结束这条命令的整个组：前台的、后台的、孙进程、脱离了 shell 的。
+  shell 不换：工作目录、变量、函数、更早的命令留下的后台任务都在，下一条命令里 `$?` 是 130。随后让 shell 读两行（`jobs >/dev/null`
+  和一个标记），它收掉这些进程、从作业表里删去（不然 ash 的 `jobs` 会在之后的命令里列出 “Terminated”），这期间的输出归到被中止的
+  这条命令。本机 Node 里结束 7 个进程（bash）或 5 个（ash）约 30–90 ms。
+- 结果的 `ended`：停止这条命令时被结束的、它起的进程（`{ pid, comm }`）。中止时是全部；超时时只有前台的，后台的不在其中。
+- `restart()`、`close()` 和换 shell 时，除了 shell 的进程组和后代，也结束它各条命令的组里还剩的进程（脱离了 shell 的也在内）。
 - 两次命令之间后台任务的输出，归到下一条命令的输出开头，如同终端上看到的那样。
 - 调用排队串行，同一时刻只有一条命令在跑。
 
@@ -407,7 +417,9 @@ for (;;) {
 - **不是终端。** 会话里的程序看到的 stdout 不是 tty，需要终端的程序（vim、less、top）不能在 bash 工具里用。stdio 全缓冲的程序，`output` 里 stdout 和 stderr 的先后可能与在终端上不同。
 - **会话需要 bash 或 BusyBox。** 只有 toolbox 的镜像里，`ShellSession` 起不来，但 `exec` 和文件工具可用。
 - **中断时的副作用。**
-  - 交互式 shell 收到 SIGINT 时往 stderr 打一个换行，这个换行会出现在被中断命令的输出里。
+  - 交互式 shell 收到 SIGINT 时往 stderr 打一个换行，这个换行会出现在被中断命令的输出里。前台进程不是死于 SIGINT 时
+    （忽略了 ^C、被 TERM 结束），bash 还会多打一行 `tcsetattr: Not a tty`（它想恢复终端，可这里没有终端），也只在这条命令的输出里。
+  - 中止时 ash 作业表里已结束的记录一并删去：之后对更早、已自行结束的后台任务 `wait $pid` 拿不到它的状态。
   - 命令里 `trap '' INT` 之后，ash 有时等不回来，会话会被换掉；bash 正常。
   - 命令如果把 shell 自己的 stdout 或 stderr 永久重定向（`exec >file`），这一路的标记就收不到：只丢 stdout 那一路时不受影响；只丢 stderr 那一路时，在 stdout 标记之后等 250 ms 结束这条命令；两路都丢时，要等到超时。
 - **grep 和 glob 的范围。**
@@ -425,7 +437,7 @@ for (;;) {
 ## 测试
 
 - `tests/unit/agent.test.ts`：输出缓冲、标记扫描、精确替换与插入、V4A、给模型的文本、工具定义、模型给的通配（读法、回溯、长度与形状上限）、搜索的时间上限与让出事件循环。
-- `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务、文件工具、两家适配层和通用工具。
+- `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响，bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。

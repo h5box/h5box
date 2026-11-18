@@ -387,7 +387,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | 操作 | `value` 的字段 |
 |---|---|
 | `exec` | `stdout`、`stderr`（字符串；`binary` 时为 `{b64}`），`exitCode`（整数或 null：被信号结束），`signal`（如 `"SIGTERM"` 或 null），`timedOut`、`aborted`、`truncated`（布尔），`pid`、`durationMs`（整数），`limitsHit`（LimitHit 数组） |
-| `shell.run` | `output`（stdout 与 stderr 按到达次序合在一起）、`stdout`、`stderr`，`exitCode`（整数或 null：shell 丢了），`timedOut`、`aborted`、`truncated`，`restarted`（字符串或 null：shell 被换掉的原因与保留了什么），`durationMs`，`limitsHit` |
+| `shell.run` | `output`（stdout 与 stderr 按到达次序合在一起）、`stdout`、`stderr`，`exitCode`（整数或 null：shell 丢了），`timedOut`、`aborted`、`truncated`，`restarted`（字符串或 null：shell 被换掉的原因与保留了什么），`durationMs`，`limitsHit`，`ended`（`{ pid, comm }` 的数组：停止这条命令时结束的它起的进程；旧页面不给） |
 | `shell.open` | `{ shell }`（会话编号，0 是默认会话） |
 | `shell.cwd` | 字符串 |
 | `jobs.start`、`jobs.list` | JobInfo（数组）：`id`、`pid`、`command`、`running`、`exitCode`（或 null）、`signal`（或 null）、`startedAt`（毫秒时间戳）、`limitsHit`（结束时起了作用的上限） |

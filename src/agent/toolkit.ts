@@ -158,6 +158,12 @@ export function limitNote(hit: LimitHit): string {
   }
 }
 
+/** What cancelling a command did, for the model: everything it started was ended (ShellResult.ended). */
+export function cancelNote(r: Pick<ShellResult, 'ended'>): string {
+  const n = r.ended?.length ?? 0;
+  return n ? `The command was cancelled. Everything it started was ended (${n} process${n === 1 ? '' : 'es'}), background jobs included.` : 'The command was cancelled.';
+}
+
 /** The file operations the tools use (Files, or its remote counterpart). */
 export type FileOps = Pick<Files, 'resolve' | 'readText' | 'read' | 'write' | 'replace' | 'insert' | 'list' | 'info' | 'glob' | 'grep' | 'remove'>;
 
@@ -353,7 +359,7 @@ export abstract class Toolkit {
   describe(r: ShellResult, timeoutMs?: number): ToolOutput {
     const notes: string[] = [];
     if (r.timedOut) notes.push(`The command did not finish within ${seconds(timeoutMs ?? this.options.timeoutMs ?? 120000)} and was interrupted.`);
-    if (r.aborted) notes.push('The command was cancelled.');
+    if (r.aborted) notes.push(cancelNote(r));
     if (r.exitCode !== null && r.exitCode !== 0) notes.push(`Exit code ${r.exitCode}.`);
     if (r.restarted) notes.push(`Note: ${r.restarted}`);
     if (r.truncated) notes.push(`The output was cut to its start and end; ${TO_FILE}.`);

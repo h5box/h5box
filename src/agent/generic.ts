@@ -24,8 +24,9 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
     description:
       'Run a command in a persistent bash shell in the Linux sandbox. The working directory, variables, functions and ' +
       'background jobs stay from one call to the next. Commands get no input on stdin. Returns stdout and stderr as they ' +
-      'came, then the exit code if it is not 0. A command that runs past the timeout is interrupted (as with Ctrl-C); ' +
-      'run long-lived programs such as servers in the background with & and their output redirected to a file.',
+      'came, then the exit code if it is not 0. A command that runs past the timeout is interrupted (as with Ctrl-C) and ' +
+      'the background jobs it started keep running; one the user cancels is ended with everything it started. Run ' +
+      'long-lived programs such as servers in the background with & and their output redirected to a file.',
     parameters: obj(
       {
         command: s('The command line to run.'),

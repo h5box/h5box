@@ -6,15 +6,24 @@
 // pipe. Each command goes into a file the shell sources with stdin from
 // /dev/null (a program that reads stdin gets end-of-file instead of the
 // commands that follow); then the shell prints a mark with the command's
-// status on stdout and on stderr. A command that runs too long is interrupted
-// as ^C would at a terminal: SIGINT to the shell's process group (an
-// interactive shell drops the rest of the command and goes on; background
-// jobs ignore it, as asynchronous commands do without job control), then
-// SIGTERM and SIGKILL to what the command started. A shell that still does
-// not answer, or that exits, is replaced by a new one in the same directory
-// with the same exported variables, and the result says so.
+// status on stdout and on stderr.
+//
+// What a command started is its group in the box (box.startCommand): every
+// process the shell starts while the command runs, and what those start, stay
+// in it whatever becomes of them (background jobs, setsid, a double fork that
+// leaves them to init, nohup); other commands, other sessions and box.exec()
+// have groups of their own. A command that runs too long is interrupted as ^C
+// would at a terminal: SIGINT to the shell's process group (an interactive
+// shell drops the rest of the command and goes on; background jobs ignore it,
+// as asynchronous commands do without job control, and keep running), then,
+// only if the shell does not come back, SIGTERM and SIGKILL to the command's
+// group. An abort (the caller's signal) does the same but always ends the whole
+// group, background jobs included, and keeps the shell: its directory,
+// variables, functions and the jobs of earlier commands. A shell that still
+// does not answer, or that exits, is replaced by a new one in the same
+// directory with the same exported variables, and the result says so.
 
-import { DEFAULT_MAX_OUTPUT, endProcesses } from '../api/exec.ts';
+import { DEFAULT_MAX_OUTPUT, endProcesses, terminateTree } from '../api/exec.ts';
 import type { CommandLimits, H5Box, Process } from '../api/h5box.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import { H5BoxError } from '../api/link.ts';
@@ -52,7 +61,7 @@ export interface ShellRunOptions {
   maxOutputBytes?: number;
   /** Output as it arrives. */
   onOutput?: (data: Uint8Array, stream: 'stdout' | 'stderr') => void;
-  /** Aborting interrupts the command as a timeout does. */
+  /** Aborting interrupts the command and ends everything it started, background jobs included; the shell stays. */
   signal?: AbortSignal;
   /** Limits for this command, instead of the session's. */
   limits?: CommandLimits;
@@ -75,6 +84,18 @@ export interface ShellResult {
   limitsHit: LimitHit[];
   /** The command's id in the box (box.startCommand(); `cmd` in the audit record). */
   cmd?: number;
+  /**
+   * Processes the command had started that stopping it (a timeout or an abort)
+   * ended. An abort ends them all; a timeout leaves the background ones
+   * running. Empty when it was not stopped; missing from a remote page of an
+   * older version.
+   */
+  ended?: EndedProcess[];
+}
+
+export interface EndedProcess {
+  pid: number;
+  comm: string;
 }
 
 const SHELL_ENV: Record<string, string> = { TERM: 'dumb', PAGER: 'cat', GIT_PAGER: 'cat' };
@@ -170,6 +191,8 @@ export class ShellSession {
   private pending = new Command(-1, 64 * 1024);
   /** Why the last shell went away, when it went away by itself. */
   private lost: string | null = null;
+  /** The groups of this shell's commands (box.startCommand): ending the shell ends what is left in them. */
+  private groups: number[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   /** Whether close() was called. */
   closed = false;
@@ -297,16 +320,18 @@ export class ShellSession {
     }
   }
 
-  /** Ends the shell and everything in its process group or below it. */
+  /** Ends the shell and everything in its process group, below it, or in the groups of its commands. */
   private async kill(): Promise<void> {
     const pid = this.shellPid;
     this.generation++;
     this.proc = null;
     this.current?.finish();
     if (!pid) return;
-    const list = await this.box.processes();
+    const [list, usage] = await Promise.all([this.box.processes(), this.box.usage()]);
+    const groups = new Set(this.groups.splice(0));
     const group = list.filter((p) => p.pgid === pid).map((p) => p.pid);
-    const tree = [...new Set([pid, ...group, ...descendants(list, pid)])];
+    const started = usage.processes.filter((p) => p.group !== null && groups.has(p.group)).map((p) => p.pid);
+    const tree = [...new Set([pid, ...group, ...descendants(list, pid), ...started])];
     // An interactive shell ignores SIGTERM.
     await this.box.kill(pid, SIGKILL).catch(() => {});
     await endProcesses(this.box, tree, this.opts.killGraceMs ?? 1000);
@@ -340,13 +365,10 @@ export class ShellSession {
 
     const id = ++this.seq;
     const limit = options.maxOutputBytes ?? this.opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
-    let list = await this.box.processes();
-    if (!list.some((p) => p.pid === this.shellPid && p.state !== 'zombie')) {
+    if (!(await this.box.processes()).some((p) => p.pid === this.shellPid && p.state !== 'zombie')) {
       // Ended (killed, a snapshot restored) before its exit was heard of: the command would wait for nothing.
       restarted = await this.replace(this.lost ?? 'the shell was ended');
-      list = await this.box.processes();
     }
-    const before = new Set(descendants(list, this.shellPid));
     await this.box.writeFile(`${this.root}/cmd.sh`, command.endsWith('\n') ? command : `${command}\n`);
     const cmd = this.begin(id, limit, options.onOutput);
     // Output of background jobs since the last command comes first.
@@ -357,6 +379,7 @@ export class ShellSession {
     this.pending = new Command(-1, 64 * 1024);
     const shellPid = this.shellPid;
     const group = await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {});
+    this.groups.push(group);
     await this.send(`. ${shq(`${this.root}/cmd.sh`)} </dev/null; __h5box_mark ${id} $?\n`);
 
     let timedOut = false;
@@ -379,8 +402,12 @@ export class ShellSession {
       });
     });
     await Promise.race([cmd.doneWithin(Infinity), stop]);
-    if (!cmd.done) restarted = (await this.interrupt(cmd, before)) ?? restarted;
-    else if (this.lost) restarted = await this.replace(`${this.lost} (the command ended it)`);
+    let ended: EndedProcess[] = [];
+    if (!cmd.done) {
+      const stopped = await this.interrupt(cmd, group, aborted);
+      restarted = stopped.restarted ?? restarted;
+      ended = stopped.ended;
+    } else if (this.lost) restarted = await this.replace(`${this.lost} (the command ended it)`);
 
     const flush = (stream: 'stdout' | 'stderr'): void => {
       const rest = this.scanners?.[stream].flush();
@@ -402,25 +429,61 @@ export class ShellSession {
       durationMs: Math.round(performance.now() - t0),
       limitsHit,
       cmd: group,
+      ended,
     };
   }
 
+  /** The running processes of a command's group. */
+  private async members(group: number): Promise<EndedProcess[]> {
+    return (await this.box.usage()).processes.filter((p) => p.group === group).map(({ pid, comm }) => ({ pid, comm }));
+  }
+
   /**
-   * Stops a command that ran too long: ^C, then SIGTERM and SIGKILL to what
-   * it started, then a new shell. Returns what replacing the shell kept, if it had to.
+   * Stops a command (a timeout, or an abort when `all`): ^C; then SIGTERM and
+   * SIGKILL to its group, if the shell does not come back or `all`; then a
+   * new shell, if it still does not. Returns which of the command's processes
+   * were ended, and what replacing the shell kept if it had to.
    */
-  private async interrupt(cmd: Command, before: Set<number>): Promise<string | null> {
+  private async interrupt(cmd: Command, group: number, all: boolean): Promise<{ restarted: string | null; ended: EndedProcess[] }> {
     const grace = this.opts.killGraceMs ?? 1000;
+    const members = await this.members(group);
+    let restarted: string | null = null;
     if (this.proc) {
       await this.box.kill(-this.shellPid, SIGINT).catch(() => {});
       // The interrupted line's own mark is lost with it: ask for another.
       await this.send(`__h5box_mark ${cmd.id} $?\n`).catch(() => {});
-      if (await cmd.doneWithin(grace)) return this.lost ? this.replace(this.lost) : null;
-      const started = descendants(await this.box.processes(), this.shellPid).filter((p) => !before.has(p));
-      await endProcesses(this.box, started, grace);
-      if (await cmd.doneWithin(grace)) return this.lost ? this.replace(this.lost) : null;
-    }
-    return this.replace(this.lost ?? 'the shell did not come back after the command was interrupted');
+      let back = false;
+      if (all) {
+        // A process between fork and exec misses ^C (it still has the shell's handler): an abort repeats it.
+        const deadline = performance.now() + grace;
+        while (!(back = await cmd.doneWithin(Math.min(50, deadline - performance.now()))) && performance.now() < deadline) {
+          await this.box.signalTree(group, SIGINT);
+        }
+      } else back = await cmd.doneWithin(grace);
+      if (!back || all) {
+        await terminateTree(this.box, group, grace);
+        back = (back || (await cmd.doneWithin(grace))) && (await this.settle(cmd));
+      }
+      if (!back || this.lost) restarted = await this.replace(this.lost ?? `the shell did not come back after the command was ${all ? 'cancelled' : 'interrupted'}`);
+    } else restarted = await this.replace(this.lost ?? 'the shell went away');
+    const left = new Set((await this.members(group)).map((p) => p.pid));
+    return { restarted, ended: members.filter((p) => !left.has(p.pid)) };
+  }
+
+  /**
+   * After the session ended processes of the shell's jobs: has the shell reap
+   * them and drop them from its job table (or ash's `jobs` would list them as
+   * Terminated in a later command), and gives what came out meanwhile (their
+   * last words, the shell's notes on them) to `cmd`, not to the next command.
+   * Resolves false if the shell does not answer.
+   */
+  private async settle(cmd: Command): Promise<boolean> {
+    const drain = this.begin(++this.seq, 64 * 1024, (data, stream) => cmd.push(data, stream));
+    // Two lines: shells note finished jobs before they read a line. The mark keeps $? as the command left it.
+    await this.send(`jobs >/dev/null 2>&1\n__h5box_mark ${drain.id} ${cmd.rc ?? 130}\n`).catch(() => {});
+    const done = await drain.doneWithin(this.opts.killGraceMs ?? 1000);
+    if (this.current === drain) this.current = null;
+    return done;
   }
 }
 

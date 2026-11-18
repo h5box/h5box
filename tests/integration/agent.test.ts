@@ -179,6 +179,68 @@ describe('shell session', { skip: !BUSYBOX && 'needs bash or BusyBox in demo/app
     assert.equal((await sh.run('trap - INT; echo $FOO')).output, 'bar\n');
   });
 
+  it('leaves the background jobs of a command that times out running', async () => {
+    const r = await sh.run('sleep 310 & BG=$!; sleep 30', { timeoutMs: 400 });
+    assert.equal(r.timedOut, true);
+    assert.equal(r.restarted, null);
+    assert.deepEqual(r.ended?.length, 1);
+    assert.equal((await sh.run('kill -0 $BG && echo running; kill $BG; wait $BG')).output, 'running\n');
+  });
+
+  // ash runs sleep, a BusyBox applet, in the process that would exec it: in the shell itself in the foreground.
+  for (const [name, shell, count, skip] of [
+    ['bash', undefined, 7, !BASH && 'needs bash'],
+    ['BusyBox ash', ['/bin/busybox', 'sh', '-i'], 5, false],
+  ] as const) {
+    it(`ends everything an aborted command started and keeps the shell (${name})`, { skip }, async () => {
+      const own = await ShellSession.start(box, { cwd: '/root', killGraceMs: 500, ...(shell ? { shell: [...shell] } : {}) });
+      const other = await ShellSession.start(box, { cwd: '/root' });
+      const abort = new AbortController();
+      const execAbort = new AbortController();
+      try {
+        await own.run('cd /tmp; V=kept; f() { echo "f $V"; }; sleep 301 & EARLY=$!');
+        await other.run('sleep 302 & THEIRS=$!');
+        const exec = box.exec(['sleep', '303'], { signal: execAbort.signal });
+        const pid = own.pid;
+        // A foreground command, a background job, a grandchild, and three ways to leave the shell.
+        const run = own.run('sleep 304 & (sleep 305; echo never) & setsid sleep 306 & (sleep 307 &); nohup sleep 308 >/dev/null 2>&1 & sleep 309', {
+          signal: abort.signal,
+        });
+        // All of them there: one left to init, one in a session of its own.
+        const ready = async () => {
+          const { pids } = (await box.usage()).groups.reduce((a, b) => (b.id < a.id ? b : a));
+          const mine = (await box.processes()).filter((p) => pids.includes(p.pid));
+          return mine.length === count && mine.some((p) => p.ppid === 1) && mine.some((p) => p.sid !== pid) ? pids : null;
+        };
+        let started: number[] | null = null;
+        for (let i = 0; i < 500 && !(started = await ready()); i++) await new Promise((r) => setTimeout(r, 20));
+        assert.ok(started, 'the command started its processes');
+        const t0 = performance.now();
+        abort.abort();
+        const r = await run;
+        const ms = Math.round(performance.now() - t0);
+        assert.equal(r.aborted, true);
+        assert.equal(r.restarted, null);
+        assert.deepEqual(r.ended?.map((p) => p.pid).sort(), [...started].sort());
+        const after = await box.processes();
+        assert.deepEqual(after.filter((p) => started.includes(p.pid)), [], 'none of them is left, not even as a zombie');
+        console.log(`  ${name}: an abort ended ${started.length} processes in ${ms} ms`);
+        assert.equal(own.pid, pid);
+        const next = await own.run('echo "$? $PWD"; f; kill -0 $EARLY && echo early; jobs | wc -l');
+        assert.equal(next.output, '130 /tmp\nf kept\nearly\n1\n');
+        assert.equal((await other.run('kill -0 $THEIRS && echo theirs')).output, 'theirs\n');
+        assert.ok(after.some((p) => p.argv.join(' ') === 'sleep 303'), "box.exec()'s command is left alone");
+        execAbort.abort();
+        assert.equal((await exec).aborted, true);
+      } finally {
+        abort.abort();
+        execAbort.abort();
+        await own.close();
+        await other.close();
+      }
+    });
+  }
+
   it('keeps background jobs across commands', async () => {
     await sh.run('(sleep 0.3; echo from the background) & sleep 30 &');
     const later = await sh.run('sleep 0.6; jobs | wc -l');

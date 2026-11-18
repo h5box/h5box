@@ -7,7 +7,7 @@
 import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runTool } from './generic.ts';
 import type { PatchOperation } from './patch.ts';
 import { clip } from './text.ts';
-import { connectionFailure, limitNote, type Toolkit } from './toolkit.ts';
+import { cancelNote, connectionFailure, limitNote, type Toolkit } from './toolkit.ts';
 
 export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' } } as const;
 export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
@@ -90,6 +90,7 @@ async function shellCall(kit: Toolkit, call: ShellCall, options: { maxTimeoutMs?
     if (r.cmd !== undefined) cmds.push(r.cmd);
     const text = (s: string) => kit.modelText(s, max ?? kit.options.maxOutputChars ?? 30000);
     const notes = [
+      r.aborted ? `[note: ${cancelNote(r)}]` : '',
       r.restarted ? `[note: ${r.restarted}]` : '',
       r.truncated ? '[note: the output was cut to its start and end; send it to a file and read that in parts to see all of it]' : '',
       ...(r.limitsHit ?? []).map((hit) => `[note: ${limitNote(hit)}]`),

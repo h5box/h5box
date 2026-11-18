@@ -4,7 +4,7 @@
 // a vendor-neutral set of function tools. Nothing here calls a model API.
 // docs/agent.md has the guide.
 
-export { ShellSession, type ShellOptions, type ShellResult, type ShellRunOptions } from './shell.ts';
+export { ShellSession, type EndedProcess, type ShellOptions, type ShellResult, type ShellRunOptions } from './shell.ts';
 export { Jobs, type JobInfo, type JobOptions, type JobOutput } from './jobs.ts';
 export { Files, resolvePath, type Entry, type FilesOptions, type GlobResult, type GrepMatch, type GrepOptions, type GrepResult, type ReadResult, type SearchOptions } from './files.ts';
 export { walk, type WalkOptions } from './walk.ts';

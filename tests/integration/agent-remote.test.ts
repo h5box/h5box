@@ -350,7 +350,7 @@ describe('remote tools over a WebSocket on this machine', SKIP, () => {
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 300);
     const out = await kit.bash('sleep 30; echo never', { signal: ac.signal });
-    assert.deepEqual(out, { content: 'The command was cancelled.\nExit code 130.', isError: true });
+    assert.deepEqual(out, { content: 'The command was cancelled. Everything it started was ended (1 process), background jobs included.\nExit code 130.', isError: true });
     assert.equal((await kit.bash('echo $KEEP')).content, 'kept');
   });
 
