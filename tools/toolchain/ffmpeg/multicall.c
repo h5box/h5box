@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 // ffmpeg and ffprobe in one program, chosen by the name it was started
 // under (argv[0]), the way BusyBox picks its applets. Each tool links all of
 // FFmpeg's libraries, 26 MB apiece, and shares all but its own few files

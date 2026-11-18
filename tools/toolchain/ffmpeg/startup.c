@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 // Run before main() in ffmpeg (build-ffmpeg.sh links this object in).
 //
 // The threads' stacks. Every thread ffmpeg and its libraries create gets

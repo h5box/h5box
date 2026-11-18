@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 // The run-time half of LLVM's setjmp/longjmp lowering for WebAssembly
 // (clang -mexception-handling -mllvm -wasm-enable-sjlj). Code compiled that
 // way calls these three functions instead of setjmp() and longjmp(), and

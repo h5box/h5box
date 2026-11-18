@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 /*
  * SQLite as h5box's programs build it (the Node.js runtime's native library,
  * Python, the sqlite3 program): compiled with -DSQLITE_EXTRA_INIT=sq_init,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 /*
  * Git's HTTP programs as one binary for h5box (built by build-git.sh): the
  * name it is started under picks the program, as with BusyBox. Each

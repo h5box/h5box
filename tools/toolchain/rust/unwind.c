@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
 // The libunwind that Rust's std links on wasm32-wali-linux-musl (-lunwind).
 //
 // std's unwind crate treats the target like any Linux and calls the Itanium

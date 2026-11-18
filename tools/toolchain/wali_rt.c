@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024 Arjun Ramesh (the code: WALI's toolchains/rt_builtins/wali_rt.c)
+// Copyright 2026 The h5box Authors (the comments)
+// The MIT licence text is in LICENSES/MIT.txt.
+//
 // The WALI runtime helpers that WALI's toolchain adds to the compiler-rt
 // builtins (WALI: toolchains/rt_builtins/wali_rt.c). They let a runtime grow
 // and measure the module's memory through exports. h5box manages memory in
