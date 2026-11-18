@@ -128,12 +128,13 @@ applet 照旧是 BusyBox 的，`busybox <applet>` 总是 BusyBox。产物不在�
 
 **办不到的习惯**：`sudo` 照常运行命令（box 里一切以 root 运行；`-u`、`-E` 等选项丢掉，`VAR=值` 保留）；`apt`、`apt-get`、
 `apt-cache`、`aptitude`、`yum`、`dnf`、`apk`、`pacman`、`zypper`、`brew`、`snap`、`docker`、`docker-compose`、`podman`、
-`systemctl`、`service` 是两行说明（这里没有什么、该用什么：pip、npm、已装的工具、后台运行）加退出码 1。它们也在登记表的文件里
-（`SHIMS`），每个镜像都有。
+`systemctl`、`service` 是两行说明（这里没有什么、该用什么：已装的工具、后台运行；镜像里有 python3、node、sqlite3 时才提 pip、npm、
+sqlite3）加退出码 1。它们由登记表的 `shims(apps)` 按镜像里的程序生成，每个镜像都有。
 
 **`/etc/h5box/agent.md`**：给模型读的说明（工具接口原样放进系统提示），由 mkrootfs 按镜像里实际有的程序生成，约 30 行：这是什么、命令
 怎样运行（不是终端、`TERM=dumb`、`PAGER=cat`、标准输入为空、长时间运行的程序放后台并把输出写进文件、端口的预览）、与 Linux 的不同、
-装了什么（运行时与版本、完整版工具按包列出、其余是 BusyBox）。
+装了什么（运行时与版本、完整版工具按包列出、其余是 BusyBox）。只有工具箱时写明 shell 工具在这里会失败、文件工具可用；没有 python3、
+node 时不提 pip、npm；node 一项注明只在宿主开了 JS 可执行文件时可用，否则 `Permission denied`。
 
 ## 与 Debian 的不同
 

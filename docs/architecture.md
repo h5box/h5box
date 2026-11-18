@@ -158,7 +158,7 @@ shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket�
 - 其余程序装到 `/usr/bin/<名字>`；另有 `/usr/bin/busybox -> /bin/busybox`，所以每个可选程序都能在 `/usr/bin` 找到。
 - bash：`/bin/bash -> /usr/bin/bash`、`/etc/bash.bashrc`（提示符等）、`/root/.bashrc`（只转读 bash.bashrc：本仓库编译的 bash 没有定义 `SYS_BASHRC`，交互式非登录 shell 只读 `~/.bashrc`）。
 - git：`/usr/libexec/git-core/git-{upload-pack,receive-pack,upload-archive} -> /usr/bin/git` 和空的 `/usr/share/git-core/templates`，即 `tools/toolchain/build-git.sh` 开头说的最小布局；`/bin/sh` 是 BusyBox，所以 `"$@"` 能正确传递。
-- 登录文件：`/etc/profile`（含 sbin 的 PATH、`PAGER=less`、`umask 022`、彩色提示符 `root@h5box:~# `、bash 登录时转读 bash.bashrc、`/etc/profile.d/*.sh`）；`/etc/shells` 按实际有的 shell 生成。`/etc/motd` 与演示页的快捷命令随配置变化（BusyBox 时是 `httpd -fvv -p 8080 -h /srv/www &` 和 `wget -qO- localhost:8080`）。`/etc/passwd`、`hosts` 等仍由内核在启动时生成。
+- 登录文件：`/etc/profile`（含 sbin 的 PATH、`PAGER=less`、`umask 022`、彩色提示符 `root@h5box:~# `、bash 登录时转读 bash.bashrc、`/etc/profile.d/*.sh`）；`/etc/shells` 按实际有的 shell 生成。`/etc/motd` 与演示页的快捷命令随配置变化（BusyBox 时是 `httpd -fvv -p 8080 -h /srv/www &` 和 `wget -qO- localhost:8080`）；演示页没开 JS 可执行文件时，把欢迎文本里的 `node` 显示成 `node (?node=1)`（镜像里的 motd 不变）。`/etc/passwd`、`hosts` 等仍由内核在启动时生成。
 
 **谁从它启动**：演示页的终端运行登录 shell：有 BusyBox 时是 `/bin/sh -l`（ash），带 `?shell=bash` 时是 `/bin/bash -l`，否则是 toolbox 的 `sh`（它不接受选项）。`h5box --rootfs demo/rootfs.h5img` 只用这个镜像启动（不再预装 toolbox），没有命令时同样进入登录 shell。集成测试用 `tests/integration/helpers.ts` 的 `bootRootfs()`（`apps: false` 得到只有 toolbox 的镜像），原有的 `boot()` 行为不变。
 

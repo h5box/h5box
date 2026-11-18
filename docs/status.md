@@ -37,7 +37,7 @@
 | FFmpeg 9.0（`ffmpeg`、`ffprobe`）：软件编解码与常见的容器、滤镜；编码有 H.264（OpenH264）、VP8/VP9、Opus、MP3、Vorbis、AAC、WebP 等，解码另有 AV1（dav1d）；多线程、SIMD；另有用浏览器编解码器的 `*_webcodecs`（H.264、HEVC、VP8、VP9、AV1、AAC、Opus 的编码与解码，MP3、FLAC、Vorbis 的解码），按名字选，浏览器没有时打开就失败、命令可以退回软件；默认版 LGPL，构建开关可编带 x264、x265 的 GPL 版 | ✅（三种浏览器；软件编解码单线程约是原生的 1/2 到 1/4.5；720p 的 VP8、VP9 编码用浏览器的编码器在 Chromium 里比软件快约 8 倍和 27 倍，H.264 与 OpenH264 相当，AV1 只有浏览器的编码器；从挂载的 2 GiB 文件转码、结果写进 OPFS 时浏览器多占的内存不随文件变大） |
 | 浏览器：Chromium、Firefox 全部测试通过（连同 Node 宿主是合并的依据）；WebKit（Playwright 的 Linux 构建）只作记录，最近一轮 254 步过 253，没过的是 600 个进程一步的内存吃紧，没有页面崩溃与卡死；真正的 Safari 和移动端没测（见[回归与各浏览器](#回归与各浏览器)） | ✅ / 部分 |
 
-**给外部 agent 当执行沙箱**（[agent.md](agent.md)、[agent-remote.md](agent-remote.md)）：agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任何模型 API。公共 API 有 `box.exec`（运行到结束并收集输出；超时或 `AbortSignal` 结束这条命令起的整个进程树，先 TERM 后 KILL；输出每路保留头尾并注明省略了多少）、进程的标准输入流、`box.kill`（负数发给进程组）、`box.terminate`。`h5box/agent`（`dist/agent.js`）在其上给出跨调用保持状态的 shell 会话（交互式 bash 或 ash；超时依次 ^C、TERM、KILL，救不回来才换 shell 并恢复目录与导出的变量）、后台进程、文件工具和 V4A 补丁，接上 Claude 的 bash 与文本编辑工具、OpenAI 的 shell 与 apply_patch，以及七个通用函数工具；给模型的结果默认至多 30000 字符，截断时说明怎样取其余部分。grep、glob 在宿主侧走树、守 `.gitignore`：Chromium 里 5 万个文件 glob 36 ms、grep 1.6 秒，主线程没有长任务。agent 在服务器上、box 在用户的浏览器里时，页面发起 WebSocket 把工具提供给服务器（协议有完整的表，可用别的语言实现另一端），断线和页面刷新时如实告诉模型结局未知或环境已重置；同一套工具也以 MCP 服务器提供（stdio 或 Streamable HTTP），后端不是 Node 时用多用户边车。镜像里的 `/etc/h5box/agent.md` 告诉模型环境里有什么、没有什么。命令兼容清单（[compat.md](compat.md)）拿 494 条 agent 常发的命令在 box 与 Ubuntu 里各跑一遍比对。
+**给外部 agent 当执行沙箱**（[agent.md](agent.md)、[agent-remote.md](agent-remote.md)）：agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任何模型 API。公共 API 有 `box.exec`（运行到结束并收集输出；超时或 `AbortSignal` 结束这条命令起的整个进程树，先 TERM 后 KILL；输出每路保留头尾并注明省略了多少）、进程的标准输入流、`box.kill`（负数发给进程组）、`box.terminate`。`h5box/agent`（`dist/agent.js`）在其上给出跨调用保持状态的 shell 会话（交互式 bash 或 ash；超时依次 ^C、TERM、KILL，救不回来才换 shell 并恢复目录与导出的变量）、后台进程、文件工具和 V4A 补丁，接上 Claude 的 bash 与文本编辑工具、OpenAI 的 shell 与 apply_patch，以及七个通用函数工具；给模型的结果默认至多 30000 字符，截断时说明怎样取其余部分。grep、glob 在宿主侧走树、守 `.gitignore`：Chromium 里 5 万个文件 glob 36 ms、grep 1.6 秒，主线程没有长任务；模型给的通配按 ripgrep 的读法、有长度与形状上限，一次搜索至多 10 秒（到点交回已找到的部分），走树时每 50 ms 让出一次事件循环。agent 在服务器上、box 在用户的浏览器里时，页面发起 WebSocket 把工具提供给服务器（协议有完整的表，可用别的语言实现另一端），断线和页面刷新时如实告诉模型结局未知或环境已重置；同一套工具也以 MCP 服务器提供（stdio 或 Streamable HTTP），后端不是 Node 时用多用户边车。镜像里的 `/etc/h5box/agent.md` 告诉模型环境里有什么、没有什么。命令兼容清单（[compat.md](compat.md)）拿 494 条 agent 常发的命令在 box 与 Ubuntu 里各跑一遍比对。
 
 **本地目录**（[local-dir.md](local-dir.md)）：嵌入页面把用户选中的项目目录（File System Access 的目录句柄）挂进 box，box 里的程序直接读写用户磁盘上的文件，用户在编辑器里改了，box 里约 20 ms 看得到（有 `FileSystemObserver` 时）。语义照 vfat（文件 0644、目录 0755），但 git 仓库的执行位与符号链接取自 git 索引、只在 box 的视图里，所以 `git status` 干净，`commit -a`、`add -A` 不会把它们提交成改动；box 自己 `chmod +x`、`ln -s` 的只进 git、不落盘。写入在关闭、`fsync`、攒到 8 MiB 时写回；删除打开着的文件、探测大小写都不在用户目录里留东西。`local` 列出的子目录（建议 `node_modules`）放在内存里：`npm ci`（1381 个文件）2.5 秒，放在目录上 10.3 秒。
 
@@ -109,22 +109,22 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 ## 与 BrowserPod 的对照
 
-BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载，许可禁止自托管和逆向）。下表按它公开的博客和文档整理；本项目是独立实现，没有使用它的任何代码。
+BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，运行时由其托管。下表按它公开的博客和文档整理（2.0 的发布说明 2026-04、深入介绍 2026-05、Rust 支持 2026-08、文档的概览页；截至 2026-11，可能已过时，链接在 [architecture.md](architecture.md) 的“参考与说明”）；本项目是独立实现，没有使用它的任何代码。
 
 | | BrowserPod | h5box（本仓库） |
 | --- | --- | --- |
-| 内核 | Wasm 写的内核（CheerpOS），加载进每个 Worker，系统调用是直接函数调用 | TypeScript 内核，独立 Worker，共享内存通道 |
+| 内核 | WebAssembly 写的内核，每个 Worker 里一份，系统调用是导入进程序的函数 | TypeScript 内核，独立 Worker，共享内存通道 |
 | 用户态 ABI | 自有编译目标 `wasm32-browserpod-linux(-musl)` | WALI 开放规范，上游 LLVM / Rust 工具链 |
 | 进程与线程 | 每个进程/线程一个 Worker | 每个进程/线程一个 Worker；进程干净结束后 Worker 留给下一个进程（复用） |
 | fork | 编译器插桩 + 异常展开 + 内嵌 Wasm 解释器 | Binaryen Asyncify（预处理步骤） |
 | 文件系统 | ext2 块设备镜像，按块流式加载，OPFS/IndexedDB 缓存 | 内存 FS + 按块加载并缓存的镜像 + IndexedDB 持久化（只存差异）；可挂页面的文件、OPFS、用户电脑上的项目目录（读写）；内存里的检查点与回滚，导出为一层镜像、从它启动或克隆 |
-| 出站网络 | fetch 网络（受 CORS 限制）/ Edge 网络（付费代理，支持 TCP） | fetch 网络（受 CORS 限制；密钥由页面注入、出站白名单、请求记录；不许跨域的站点可配跨域代理）/ Wisp 网关（开放协议，自己部署，支持 TCP，UDP 按端口放行） |
-| Portal | 公网随机域名（Cloudflare）+ 本地 | 同源 Service Worker，加可自托管的中继（每个分享一个子域名）；没有托管服务 |
-| Node.js | 有：Node 的 C++ 编译成 Wasm，JS 跑在浏览器自己的引擎上 | 实验性：Node 自己的 JS 库跑在浏览器引擎上，绑定实现在本内核之上；npm、https、worker_threads、Vite 8 与 create-vite 的模板、Next.js 16、http2（含 gRPC）、`node:sqlite` 可用，原生插件用 Wasm 版；与页面的隔离靠把 box 放进专用源的 iframe |
+| 出站网络 | 经浏览器（HTTP、HTTPS、WebSocket，受 CORS 限制）；或经它的 Edge 网络服务（不受 CORS 限制，任意 TCP，按用量计、有免费额度） | fetch 网络（受 CORS 限制；密钥由页面注入、出站白名单、请求记录；不许跨域的站点可配跨域代理）/ Wisp 网关（开放协议，自己部署，支持 TCP，UDP 按端口放行） |
+| Portal | 自动生成的公网随机域名，入站经 Cloudflare Workers | 同源 Service Worker，加可自托管的中继（每个分享一个子域名）；没有托管服务 |
+| Node.js | 有：JS 跑在浏览器自己的引擎上 | 实验性：Node 自己的 JS 库跑在浏览器引擎上，绑定实现在本内核之上；npm、https、worker_threads、Vite 8 与 create-vite 的模板、Next.js 16、http2（含 gRPC）、`node:sqlite` 可用，原生插件用 Wasm 版；与页面的隔离靠把 box 放进专用源的 iframe |
 | Shell 与工具 | bash、git、BusyBox、curl 等 | BusyBox、bash、git、curl、sqlite3、GNU 用户态（coreutils、grep、sed、findutils、gawk、tar、make 等）、jq、rsync、ssh、ripgrep、fd 自己编译并验证；另有 Lua / Vim |
-| Python / Rust / Go | Rust 已支持，Python 预览，Go 计划中 | Python 已跑通（CPython 3.14）；Rust 程序在盒外用上游目标编（ripgrep、fd），盒内没有编译器；Go 未做 |
+| Python / Rust / Go | Rust 已支持、Python 初步支持（2026-08）；Go 在 2026-04 的路线图上 | Python 已跑通（CPython 3.14）；Rust 程序在盒外用上游目标编（ripgrep、fd），盒内没有编译器；Go 未做 |
 | 给 AI agent 用 | （未对照） | `box.exec`、`h5box/agent` 的会话与文件工具，接 Claude、OpenAI、通用函数工具；页面发起的远程通道与 MCP；资源上限；快照与回滚；审计记录；嵌入方注册的宿主命令 |
-| 源码 | 闭源 | 全部在本仓库 |
+| 许可与源码 | 按其文档：Community Licence 可免费使用（含商用），自托管需 Enterprise Licence | Apache-2.0，源码全部在本仓库 |
 
 ## 性能与已知限制
 
@@ -141,16 +141,16 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 页面连着起 `/bin/true`（50 次 123 ms） | 每个约 2.5 ms（复用之前约 10 ms） |
 | 信号送达正在计算的线程 | 约 0.2–0.7 ms |
 
-下载体积（精简 box 合入之后，`npm run build` 的产物已 minify，括号里是 gzip -6 之后的大小；“启动到 shell 就绪”是脚本的原始大小加镜像的读取量，镜像本身按块压缩）：
+下载体积（提交 f678d45，`npm run build` 的产物已 minify，括号里是 gzip -6 之后的大小；“启动到 shell 就绪”是脚本的原始大小加镜像的读取量，镜像本身按块压缩）：
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本（`h5box.js` 56.3 KiB、`kernel.worker.js` 395.8 KiB、`process.worker.js` 58.3 KiB） | 510.3 KiB（177.4 KiB） |
+| 运行时的三个脚本（`h5box.js` 56.3 KiB、`kernel.worker.js` 396.0 KiB、`process.worker.js` 58.3 KiB） | 510.6 KiB（177.4 KiB） |
 | 启动到 shell 就绪（只有自带 toolbox）：再加整个镜像 233 KiB，一个请求读完 | 约 743 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个 Range 请求约 910 KiB，主要是 shell 本身 | 约 1.39 MiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个 Range 请求约 910 KiB（7ff9a5b 上量的），主要是 shell 本身 | 约 1.39 MiB |
 | `frame` 模式另加的页面与脚本（`frame.html`、`frame.js`） | 10.3 KiB（4.8 KiB） |
 | Portal 的 Service Worker（`portal.sw.js`） | 18.3 KiB（8.1 KiB） |
-| agent 层（`dist/agent.js`，嵌入方用到才加载） | 120.0 KiB（42.0 KiB） |
+| agent 层（`dist/agent.js`，嵌入方用到才加载） | 123.5 KiB（43.4 KiB） |
 | 精简 box（只在回退时下载：`lite.js` 13.2 KiB、`lite.worker.js` 1.23 MiB） | 1.24 MiB（362.0 KiB） |
 
 比上一版的表（三个脚本 328 KiB；两种启动约 385 KiB、1.19 MiB）大，来自 `kernel.worker.js` 的增长与镜像第一次读取从 64 KiB 变成 256 KiB（一个块）。带 `demo/apps` 全部产物的演示镜像 50.5 MiB，启动时只读其中约 910 KiB。
@@ -168,7 +168,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 - **尚未实现**：`splice`/`tee`、`SO_PEERCRED`、`AF_NETLINK`、`capget`、`memfd_create`、实时调度类、WASI 程序（加载时明确拒绝）。未实现的系统调用返回 `ENOSYS`。
 - **报告的内存是个设定值。** `free`、`/proc/meminfo`、`sysinfo` 报告的总量默认 2 GiB，可用启动选项 `memory` 改；它本身不限制什么，要真的限制用 `boot({ limits: { memoryBytes } })`（报告的总量取两者较小的）。
 - **资源上限的限制**：内存到顶时只让分配失败，不杀进程；默认只限进程数和任务数，跑不可信的负载要同时设 `memoryBytes`（Node 宿主下 fork 炸弹的内存没有别的兜底）；浏览器里量不到 JS 可执行文件（Node）的堆，只有 Node 宿主能给它设堆上限；文件字节只计内存文件系统里 box 自己写的。
-- **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；广域网上没量过。
+- **agent 工具的限制**：shell 会话的输出不是终端（vim、less、top 不能在 bash 工具里用），要 bash 或 BusyBox 的 shell；远程通道拥塞时输出事件会丢一部分（最终结果完整），断线时被打断的调用结局未知；开着 exec、shell 或 jobs 时，路径限制不构成边界；grep 的正则是 JavaScript 的，没有防回溯，构造的行或很长的行会让一次匹配算上数秒，时间上限要等这一行算完才生效（见 [agent.md](agent.md) 的已知限制）；超过形状上限的通配被拒绝，要模型拆开重试；广域网上没量过。
 - **BusyBox 里还不能用的**：`logread` 和 `syslogd -C`（要共享内存）、`ip` 系列（要 netlink）、`ifconfig`、`init`；需要设备的 `hwclock`、`lspci`、`fdisk`；需要 ICMP 的 `ping`。`wget` 访问 https 用的是 BusyBox 自带的 TLS，不校验证书（要校验用 curl）。另有 58 个选项没有编进去（硬件、控制台、网卡相关）。
 - **bash 的限制**：`time` 的 user 时间是近似值；`printf` 内建命令用 double 而不是 long double。
 - **Python 的限制**：`multiprocessing` 里要共享内存的 `Value`、`Array`、`shared_memory`、`Barrier` 不能用，其余（三种启动方式下的 `Pool`、`Queue`、锁、`Manager`）可用；经 C 代码的深递归（很深的嵌套 JSON、递归的 `__repr__`）在浏览器里几百层就以 `SIGSEGV` 结束进程而不是抛 `RecursionError`，纯 Python 递归不受影响；没有 `ctypes`。
@@ -186,7 +186,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 
 ## 路线图
 
-目标是功能与 BrowserPod 对等，并给外部 AI agent 当执行沙箱（项目所有者 2026-11-17 定的方向：agent 的模型循环跑在外面，box 只负责执行）。现状：能跑真实命令行程序的沙箱已经成形；Node.js 能装包、联网、开线程，能照官方文档建 Vite、Next.js 项目；agent 需要的工具接口、命令兼容、不要网关的出站网络、本地目录、资源上限、快照、审计和宿主命令都有了，连着起进程的开销靠 Worker 复用降了下来。
+目标是功能与 BrowserPod 对等，并给外部 AI agent 当执行沙箱（项目所有者 2026-11-17 定的方向：agent 的模型循环跑在外面，box 只负责执行）。现状：能跑真实命令行程序的沙箱已经成形；Node.js 能装包、联网、开线程，能照官方文档建 Vite、Next.js 项目；agent 需要的工具接口、命令兼容、不要网关的出站网络、本地目录、资源上限、快照、审计和宿主命令都有了，连着起进程的开销靠 Worker 复用降了下来。第一个版本 v0.1.0 只发 GitHub release、不发 npm；release 附带预编译的第三方程序包与对应的源码（清单在 [third-party-programs.md](third-party-programs.md)）。
 
 | 模块 | 进度 | 工作量（已完成部分的估计） |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | 没有共享内存时的精简回退：`boot({ fallback: 'lite' })` 给一个纯 JavaScript 的模拟 shell（just-bash，按需加载） | 已完成（[lite.md](lite.md)；Chromium、Firefox、WebKit 都验证过）；用 Service Worker 给页面补隔离响应头的办法不做；把所有进程挤进内核线程的“同线程内核”先不做（项目所有者 2026-11-18 定的） | — |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；frame 页面带 `Document-Isolation-Policy` 时 Chromium 里嵌入页面不必隔离，没有共享内存时当即报 `EOPNOTSUPP`；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
-| Firefox / Safari 验证、打包发布 | Firefox 全部通过，与 Node、Chromium 一起是合并的依据（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）只作记录、不拦合并（项目所有者 2026-11-18 定的）：速度、npm 的 HTTPS、rg/fd 连跑的卡死已解决，剩共享内存增长时的崩溃与一页的内存额度（[architecture.md](architecture.md) 的缺口 2、3）；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | — |
+| Firefox / Safari 验证、打包发布 | Firefox 全部通过，与 Node、Chromium 一起是合并的依据（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）只作记录、不拦合并（项目所有者 2026-11-18 定的）：速度、npm 的 HTTPS、rg/fd 连跑的卡死已解决，剩共享内存增长时的崩溃与一页的内存额度（[architecture.md](architecture.md) 的缺口 2、3）；真正的 Safari、移动端没测；发布：v0.1.0 只发 GitHub release（附预编译的程序包与对应源码），发布到 npm 按项目所有者的决定以后再说 | — |
 | 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）、FFmpeg 的移植和它里面由 WebCodecs 支撑的编解码器都已完成 | 约 0.5 份 |
 
 - 盒内不做 C、Rust 编译器：要把整个编译器搬进浏览器（clang 与 wasm-ld 编成 Wasm 估计 30–60 MB，是单独的项目）。程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。

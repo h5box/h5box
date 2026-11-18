@@ -17,6 +17,8 @@
   `restore_checkpoint` 默认关（`checkpoints` 选项），模型只看得到自己建的，超过 `max`（默认 10）丢最旧的。
 - 审计：box 开着审计时，适配器经 `Toolkit.recordCall` 为每个工具调用记 `tool`/`tool-end`（摘要各 1 KiB、命令 id）；
   远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
+- 搜索：模型给的通配经 `files.ts` 的 `globPattern`（长度 1024、`globShape` 的形状上限），glob 与 grep 至多
+  `searchTimeMs`（默认 10 秒，到点给部分结果与 `stoppedAfterMs`），`walk.ts` 每 50 ms 让出一次事件循环。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
   没有后台进程与检查点；给模型的说明是精简 box 自己写进 `/etc/h5box/agent.md` 的那份。
 - 验证：`tests/unit/agent*.test.ts`；`tests/integration/agent*.test.ts`（演示镜像；三种适配在本地与远程逐项比对；
@@ -30,7 +32,8 @@ src/agent/
 ├── toolkit.ts       Toolkit（给模型的文字）、AgentToolkit、readAgentNotes（/etc/h5box/agent.md）
 ├── shell.ts         跨调用的 shell 会话：交互式 bash/ash 按文件 source，标记收尾（marker.ts）
 ├── jobs.ts          后台进程：输出留头尾，直到读走
-├── files.ts         按行读、写、精确替换、插入、列目录、stat、glob、grep（宿主侧走树 walk.ts）
+├── files.ts         按行读、写、精确替换、插入、列目录、stat、glob、grep；通配的读法与上限（globPattern）
+├── walk.ts          宿主侧走树：守 .gitignore，每 50 ms 让出一次事件循环
 ├── patch.ts         V4A 补丁（OpenAI 的 apply_patch）
 ├── text.ts          纯文本工具：引号、行号、替换、裁剪；ToolError
 ├── claude.ts、openai.ts、generic.ts   三种适配
@@ -69,7 +72,14 @@ flowchart TB
 - box 做不到的工具不交给模型：适配层看 `kit.offersCheckpoints`（Claude 用 `claudeTools({ checkpoints: kit })`）；远程页面对
   精简 box 去掉 jobs、snapshot、audit 三组，`BoxInfo.mode` 告诉服务器一侧。
 - 只依赖公共 API；MCP SDK 只用在 `mcp.ts` 与 `examples/`（开发依赖，不进浏览器产物）。
+- 模型给的通配先过 `files.ts` 的 `globPattern`（ripgrep 读法、长度与形状上限）再交给 picomatch，远程的访问检查也走它；
+  嵌入方给的模式（审计）原样使用。
+- 长时间的搜索让出事件循环用新的宏任务（`setImmediate` / MessageChannel），不用 `setTimeout(0)`：隐藏页面的定时器
+  被限到每秒一次。
 
 ## 项目记忆
 - 11-17 21:16 主会话的决定：`dist/agent.js` 页面与服务器同一个包（74 → 108 KiB），暂不拆，发布 npm 时再看。
+- 11-18 16:45 用户决定：grep 的正则保护先不加（不引 re2js，也不做 Worker 加超时），已知限制照实写；量到的风险：
+  `(a+)+$` 配 28 个字符约 10 秒，`\s+$` 这类在 10 万字符的行上 4–5 秒。
+- 11-18 踩坑：WebKit 里通配匹配比 Node、Chromium、Firefox 慢 4–5 倍（上限以内热约 32 ms、冷 45–47 ms）。
 - 11-18 行为变化（随精简 box）：页面不放开 snapshot 组时，`RemoteToolkit` 不再把检查点工具列给模型（以前列出、调用时报错）。
