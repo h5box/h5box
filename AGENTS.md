@@ -187,7 +187,7 @@ flowchart TB
   的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
 - 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）默认关闭；`boot()` 默认也没有网络（演示页开 fetch 网络）。
 - frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，令牌、密钥、凭据都留在嵌入方。
-- 精简 box：just-bash 只用浏览器入口、版本钉死，解释器只在 Worker 里跑；做不到的接口一律 `EOPNOTSUPP`；原生可选依赖指到空包。
+- 精简 box：just-bash 只用浏览器入口、版本钉死、只在 Worker 里跑；改它只经构建时补丁 `lite/just-bash-patch.ts`（对不上即失败）；原生可选依赖指空包。
 - 网络协议类功能的测试要有不是自家实现的对端（原生 Node/OpenSSL；HTTP/2 的在 `h2-cases.ts`），合并前在工作站对真实站点
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
@@ -240,9 +240,9 @@ flowchart TB
   取舍（主会话定）：同名用户文件不覆盖、只列带说明的、字符串不补换行、调用上限 32 超过即失败。
 - 11-18 06:43 用户决定：没有共享内存时回退到纯 JS 的模拟 shell（`boot({ fallback: 'lite' })`，已合入：just-bash、按需加载，frame 时
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
-- 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0（用户自己在网页上建）；17:35 release 带预编译的第三方
-  程序包（二进制附各组件的许可文本与清单，对应源码与当时的构建脚本放在同一个 release，旧程序不重编）；17:45 会链接进
-  第三方程序的自有源文件按 `Apache-2.0 OR MIT` 双许可；18:05 vim（WALI 用未修改的 Vim 9.0 源码编的预编译产物）带上。
+- 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
+  构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
+- 11-18 23:10 用户决定：SayDo 九期要的 17 件（清单由 SayDo 统筹会话发来，挡着它的是 1、3、6、9、10）随 v0.2.0 发；各批不并行。
 - 11-18 架构变动：00:35 ffmpeg 去掉预增长，WebKit 里由内核在第一个线程启动时预留（`threadReserveBytes`：映射末尾之后 256 MiB）；
   专用 Worker 建内存撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a。`main` 到 6440998，`v0.1.0` 打在其后的文档提交上。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
@@ -259,7 +259,7 @@ flowchart TB
   欢迎文本列了默认关闭的 node、只有工具箱时 agent.md 写了不存在的程序）。
 - 11-18 踩坑：Node 的递归 `fs.watch` 在文件被改名替换后不再报告；TextDecoder 不收共享内存的视图（WebKit 的 `write()` 等见兼容表）。
 - 11-18 踩坑（精简 box）：just-bash 空转时外部中止要等计数上限或截止才生效，中止或超时时丢掉已有输出；npm overrides 指本地包
-  要写 `$名字` 引根依赖，直接写 `file:` 会按依赖方的目录解析成悬空链接。
+  要写 `$名字` 引根依赖，否则成悬空链接。Node 跑源码要 `--import ./src/lite/just-bash-register.ts`（`test:unit` 已带）。
 - 踩坑：WSL 的墙上时钟会往前跳，按 `Date.now()` 计时的用例偶发“不到时限就超时”；Playwright 的 Firefox 经调试器驱动、给每个
   Promise 任务抓异步调用栈，await 密集的代码比关掉它慢约 3 倍。
 - 踩坑：Playwright 自身的限制复现在 `browser-quirks.mjs`、列在 architecture.md 的兼容表。box 之间进程号重复，临时文件名
