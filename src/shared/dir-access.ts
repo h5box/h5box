@@ -58,6 +58,13 @@ export interface FileHandleLike {
   getFile(): Promise<File>;
   createWritable(options?: { keepExistingData?: boolean }): Promise<WritableLike>;
   move?(dir: DirHandleLike, name: string): Promise<void>;
+  /**
+   * Not the File System API's: the file's size and when it last changed
+   * (ms), without its contents. A handle of the embedder's own whose
+   * getFile() costs a download (remote storage) has it, so that listing a
+   * directory and stat() read no file; getFile() stands in otherwise.
+   */
+  getMetadata?(): Promise<{ size: number; lastModified: number }>;
 }
 
 export interface DirHandleLike {
@@ -234,6 +241,9 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
         throw err;
       },
     );
+  /** A file's size and time: without reading it where the handle can say (getMetadata()), from a snapshot otherwise. */
+  const metadata = (h: FileHandleLike): Promise<{ size: number; lastModified: number }> =>
+    typeof h.getMetadata === 'function' ? h.getMetadata() : h.getFile();
   let stop: (() => void) | null = null;
 
   return {
@@ -244,7 +254,7 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
       const stat = async (batch: FileHandleLike[]): Promise<void> => {
         await Promise.all(
           batch.map((h) =>
-            h.getFile().then(
+            metadata(h).then(
               (f) => void out.push({ name: h.name, dir: false, size: f.size, mtime: f.lastModified }),
               (err: { name?: string }) => {
                 // Gone meanwhile.
@@ -271,7 +281,7 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
     stat: guard(async (path) => {
       const name = last(path);
       try {
-        const f = await withFile(path, (h) => h.getFile());
+        const f = await withFile(path, metadata);
         return { name, dir: false, size: f.size, mtime: f.lastModified };
       } catch (err) {
         const why = (err as { name?: string })?.name;

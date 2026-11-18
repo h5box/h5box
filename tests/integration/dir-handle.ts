@@ -12,7 +12,9 @@
 // - errors are DOMExceptions of the same names.
 // `foldCase` makes it behave as the disk of a Windows or macOS host (names
 // that differ in case only are one entry); `permission` says what the user
-// granted, as queryPermission() would, and can change meanwhile.
+// granted, as queryPermission() would, and can change meanwhile. `metadata`
+// makes it an embedder's own handle instead, one that tells a file's size
+// without reading it (getMetadata()).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,6 +32,8 @@ export interface FakeOptions {
   log?: string[];
   /** Called once entries() has read the directory at `at`, before it gives what it read: the disk can change meanwhile. */
   listed?: (at: string) => Promise<void> | void;
+  /** File handles have getMetadata() (not the File System API's: an embedder's own handle; shared/dir-access.ts). */
+  metadata?: boolean;
 }
 
 const dom = (name: string, message = name): DOMException => new DOMException(message, name);
@@ -66,11 +70,21 @@ class FakeFile implements FileHandleLike {
   readonly at: string;
   private readonly o: FakeOptions;
   move?: (dir: DirHandleLike, name: string) => Promise<void>;
+  getMetadata?: () => Promise<{ size: number; lastModified: number }>;
 
   constructor(at: string, name: string, o: FakeOptions) {
     this.at = at;
     this.name = name;
     this.o = o;
+    if (o.metadata) {
+      this.getMetadata = async () => {
+        count(o, 'getMetadata');
+        allowed(o, 'read');
+        const st = fs.statSync(this.at, { throwIfNoEntry: false });
+        if (!st?.isFile() && !st?.isFIFO()) throw dom('NotFoundError');
+        return { size: st.isFIFO() ? 0 : st.size, lastModified: Math.floor(st.mtimeMs) };
+      };
+    }
     if (!o.noMove) {
       this.move = async (dir, name) => {
         count(o, 'move', `${this.at} -> ${path.join((dir as FakeDir).at, name)}`);

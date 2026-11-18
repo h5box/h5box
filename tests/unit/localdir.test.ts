@@ -224,6 +224,22 @@ describe('a directory of the user\'s disk', () => {
     assert.deepEqual(t.errors, []);
   });
 
+  it("takes sizes and times from a handle of the embedder's own without reading its files (getMetadata())", async () => {
+    const dir = tempDir({ 'a.txt': 'hello\n', 'src/y.c': 'int y;\n' });
+    const t = await setup(dir, { metadata: true });
+    t.ext.recheckMs = 50;
+    assert.deepEqual(await t.ls('/mnt/src'), ['y.c']);
+    assert.equal((await t.stat('/mnt/src/y.c')).size, 7);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'changed!\n');
+    tick(60);
+    assert.equal((await t.stat('/mnt/a.txt')).size, 9);
+    assert.equal(t.calls.get('getFile') ?? 0, 0);
+    assert.ok((t.calls.get('getMetadata') ?? 0) >= 3);
+    // Its contents, when they are read.
+    assert.equal(await t.read('/mnt/a.txt'), 'changed!\n');
+    assert.equal(t.calls.get('getFile'), 1);
+  });
+
   it('writes a file back whole when it is closed, without copying what a write replaces', async () => {
     const dir = tempDir({ 'old.txt': 'old contents\n' });
     const t = await setup(dir);
