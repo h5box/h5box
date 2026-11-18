@@ -14,6 +14,7 @@ import type { HostCommandEvent } from '../kernel/hostcmd.ts';
 import { E } from '../shared/errno.ts';
 import { DEFAULT_MAX_COMMAND_CALLS, HOST_COMMAND_NAME } from '../shared/hostcmd.ts';
 import { liteNotes } from './notes.ts';
+import './shell-hooks.ts';
 import type { FileEntry, FileStat, LiteBootMessage, LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
 
 /** Bytes of output one command line may produce (stdout and stderr together), and one host command call. */
@@ -176,14 +177,15 @@ export class LiteService {
       // Text: just-bash keeps text in strings, and bytes that are not UTF-8 would not come out as they went in anyway.
       const stdin = req.stdin instanceof Uint8Array ? decoder.decode(req.stdin) : req.stdin;
       const command = req.args ? quoted(req.command) : req.command;
-      // A failure the shell does not turn into a status (a full file system under a redirection) fails the command line, as in a shell.
+      // A failure the shell does not turn into a status (the file system filling up as a redirection writes) ends the
+      // command line. Where the shell was then is lost: a session goes on from where it was before this command line.
       const r = await bash.exec(command, { signal: run.abort.signal, args: req.args, stdin, rawScript: true }).catch((err: unknown) => ({
         stdout: '',
         stdoutKind: undefined,
         stdoutEncoding: undefined,
         stderr: `bash: ${fsError(err).message}\n`,
         exitCode: 1,
-        env: { PWD: req.cwd } as Record<string, string>,
+        env: { ...req.env, PWD: req.cwd },
       }));
       // just-bash's own deadline may stop it a moment before this worker's timer (exit 124 and its words on it).
       if (!run.aborted && !run.timedOut && (performance.now() >= end || (r.exitCode === 124 && /execution deadline/.test(r.stderr)))) run.timedOut = true;

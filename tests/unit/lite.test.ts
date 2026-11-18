@@ -4,10 +4,12 @@
 // host commands served by the same code as a full box's; a session's state
 // between commands; every method of H5Box either there or refused with
 // EOPNOTSUPP; a worker that stops answering; the agent's tools on a lite box,
-// here and across a connection.
+// here and across a connection; h5box's patch of just-bash.
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { H5Box } from '../../src/api/h5box.ts';
 import { isH5BoxError, WorkerLink, type KernelLink } from '../../src/api/link.ts';
@@ -18,7 +20,9 @@ import { AgentToolkit, claudeTools, genericTools, runClaudeTool, runTool, withAg
 import type { BootOptions } from '../../src/index.ts';
 import { ignoredOptions, LITE_UNSUPPORTED, LiteBox, startLite } from '../../src/lite/box.ts';
 import type { LiteBootMessage } from '../../src/lite/protocol.ts';
-import { serveLite } from '../../src/lite/service.ts';
+import { LiteService, serveLite } from '../../src/lite/service.ts';
+import { JUST_BASH_BROWSER, patchJustBash } from '../../src/lite/just-bash-patch.ts';
+import { InMemoryFs, type MountableFs } from 'just-bash/browser';
 
 const REASON = 'EOPNOTSUPP: no shared memory for h5box in this page: it is not cross-origin isolated. (test)';
 const boxes: LiteBox[] = [];
@@ -45,8 +49,9 @@ async function lite(options: BootOptions = {}, boot: Partial<LiteBootMessage> = 
  */
 async function threadBox(hungMs: number): Promise<LiteBox> {
   const { port1, port2 } = new MessageChannel();
-  const service = new URL('../../src/lite/service.ts', import.meta.url).href;
-  const thread = new Worker(`import(${JSON.stringify(service)}).then((m) => m.serveLite(require('node:worker_threads').workerData.port))`, {
+  const [patch, service] = ['just-bash-register.ts', 'service.ts'].map((f) => JSON.stringify(new URL(`../../src/lite/${f}`, import.meta.url).href));
+  // A worker thread does not run the modules of --import: it patches just-bash itself.
+  const thread = new Worker(`import(${patch}).then(() => import(${service})).then((m) => m.serveLite(require('node:worker_threads').workerData.port))`, {
     eval: true,
     workerData: { port: port2 },
     transferList: [port2 as never],
@@ -167,6 +172,18 @@ describe('lite box: command lines', () => {
   });
 });
 
+describe('lite box: the patched just-bash', () => {
+  it('patches the bundle where its text fits, and fails loudly where it does not', async () => {
+    const file = fileURLToPath(import.meta.resolve('just-bash/browser'));
+    assert.match(file, JUST_BASH_BROWSER);
+    const source = await readFile(file, 'utf8');
+    const patched = patchJustBash(source);
+    assert.match(patched, /\nvar h5boxHooks=\{\};export\{h5boxHooks\};\n$/);
+    assert.throws(() => patchJustBash(source.replace('catch(l){if(!s)throw l;', 'catch(e){if(!s)throw e;')), /does not fit: its text occurs nowhere\. It is written for just-bash 3\.6\.0/);
+    assert.throws(() => patchJustBash(patched), /patched twice/);
+  });
+});
+
 describe('lite box: files', () => {
   it('reads and writes what the shell sees, with errors by errno', async () => {
     const box = await lite();
@@ -202,6 +219,47 @@ describe('lite box: files', () => {
     assert.equal(await failure(box.writeFile('/tmp/big', 'x'.repeat(8000))), 'H5BoxError ENOSPC');
     const r = await box.exec("printf '%8000s' x > /tmp/big2; echo not reached");
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], ['', 'bash: ENOSPC: in-memory filesystem byte limit exceeded (4096 bytes)\n', 1]);
+  });
+
+  it('a redirection the file system refuses fails only its command, as in bash; the shell goes on', async () => {
+    // A home whose skills/ is read-only (a mounted directory's handle says so), as an embedder has it.
+    const service = new LiteService({ type: 'lite-boot', reason: REASON }, () => {});
+    const skills = new InMemoryFs();
+    skills.writeFileSync('/s.sh', 'echo s\n');
+    const refuse = async (path: string) => {
+      throw new Error(`EROFS: read-only file system, open '${path}'`);
+    };
+    const readOnly = new Proxy(skills, { get: (fs, name) => (['writeFile', 'appendFile', 'mkdir', 'rm', 'cp', 'mv', 'chmod'].includes(String(name)) ? refuse : Reflect.get(fs, name, fs)) });
+    const fs = (service as unknown as { fs: MountableFs }).fs;
+    await fs.mkdir('/home/user/skills', { recursive: true });
+    fs.mount('/home/user/skills', readOnly);
+    const run = (command: string, env: Record<string, string> = { HOME: '/home/user' }) =>
+      service.exec({ id: 1, command, cwd: '/', env, deadline: Date.now() + 10_000, timeoutMs: 10_000, maxOutputBytes: 1 << 20, state: true });
+    const r = await run('export A=1; cd; echo x > skills/f; echo "rc=$?"; echo y >> ~/skills/s.sh || echo fallback; cat skills/s.sh 2>&1 > skills/g; B=2');
+    // The words go where fd 2 is when the redirection fails: after 2>&1, to stdout.
+    assert.equal(r.stdout, 'rc=1\nfallback\nbash: skills/g: Read-only file system\n');
+    assert.equal(r.stderr, 'bash: skills/f: Read-only file system\nbash: /home/user/skills/s.sh: Read-only file system\n');
+    assert.deepEqual([r.exitCode, r.cwd, r.vars?.A, r.vars?.B, r.vars?.HOME], [0, '/home/user', '1', '2', '/home/user']);
+    // Commands that write report it themselves, as before.
+    assert.match(String((await run('touch ~/skills/t; mkdir ~/skills/d')).stderr), /^touch: .*EROFS[\s\S]*mkdir: .*EROFS/);
+  });
+
+  it('a command line that fails as a whole leaves a session where it was before it', async () => {
+    const box = await lite({}, { fsBytes: 4096 });
+    const sh = box.openShell({ cwd: '/root' });
+    await sh.run('export A=1; cd /tmp');
+    // A redirection that fills the file system as it writes ends the command line.
+    const full = await sh.run("export B=2; cd /; printf '%8000s' x > /tmp/big; echo not reached");
+    assert.deepEqual([full.stdout, full.exitCode], ['', 1]);
+    assert.match(full.stderr, /ENOSPC/);
+    assert.equal((await sh.run('echo "$A [$B] $HOME"; pwd')).stdout, '1 [] /root\n/tmp\n');
+    // The agent's bash tool is such a session.
+    const kit = new AgentToolkit(box, { cwd: '/root' });
+    const bash = (command: string) => runTool(kit, 'bash', { command });
+    await bash('export STAGE=one; cd /tmp');
+    assert.match((await bash("printf '%8000s' x > /tmp/big")).content, /ENOSPC[\s\S]*Exit code 1/);
+    assert.deepEqual(await bash('echo "$STAGE $HOME $PWD"'), { content: 'one /root /tmp', isError: false });
+    await kit.close();
   });
 });
 

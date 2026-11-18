@@ -103,6 +103,7 @@ timeout touch tr tree true unalias unexpand uniq wc which whoami xargs yes
 
 - `run(command)` 的结果与 agent 模块的 `ShellSession` 同形（`output`、`stdout`、`stderr`、`exitCode`、`timedOut`、`aborted`、`truncated`、`restarted`、`durationMs`、`limitsHit`）。另有 `cwd()`、`restart()`、`close()`。
 - **保留**工作目录和变量：每条命令结束时取 shell 的 `PWD` 和全部变量，下一条从它们开始。
+- 整条命令行失败时（上限、超时、中止，或下面“限制”里“文件系统的错误”说的那一种），下一条从这条命令行**开始之前**的目录和变量开始：just-bash 每次执行的状态是隔离的，失败时拿不到那一刻的状态，这一行里先做了的 `export`、`cd` 都不算。
 - **不保留**函数和别名：just-bash 的每次执行都从干净的 shell 开始，只能带回变量。
 - 带回来的变量在下一条命令里都成了导出的变量。
 - `output` 是 stdout 后接 stderr：两路之间的先后保留不了。
@@ -228,6 +229,12 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - 管道的每一段跑完才把输出交给下一段，所以 `yes | head` 能结束，是因为 `yes` 有上限。
   - `exec` 的 `onStdout`、`onStderr` 和宿主命令都在结束时一次给。
 - **以文本为主。** just-bash 用字符串存数据：非 UTF-8 的字节经过 `printf`、管道、stdin 不一定原样保留；`exec` 的字节 stdin 按 UTF-8 解成文本。
+- **文件系统的错误。** 文件系统（含挂载的目录）报错时要以 errno 的名字开头（`EROFS: read-only file system, open '…'`），下面的判断都按它：
+  - 重定向（`>`、`>>`、`>|`、`&>`、`2>`、`exec 3>`、`{fd}>`）打不开文件（只读、没有权限、不是目录……）：同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system` 这样一行（报在出错时 fd 2 所指的地方：`2>&1 >只读/f` 报到 stdout），后面的命令照常执行，`||` 接得住。just-bash 3.6.0 本来让这种错误结束整条命令行，靠 h5box 的补丁（见“依赖与许可”）。不以 errno 名字开头的错误（程序的毛病）照旧结束整条命令行。
+  - 自己写文件的命令（`touch`、`mkdir`、`cp`、`mv`、`tee`、`sed -i` 等）自己报错，退出码 1，也只是这一条命令失败；just-bash 的说法不一定对（`tee` 写只读位置报 `No such file or directory`）。
+  - 输入重定向 `<`、`<>` 读不到：退出码 1，一律报 `No such file or directory`。
+  - 重定向打开之后**写的时候**出错（写满时的 `ENOSPC`）：just-bash 不转成状态，整条命令行以 1 结束，stderr 是 `bash: ENOSPC: …`，后面的命令不再执行；shell 会话停在这条命令行开始之前（见“shell 会话”）。
+  - 重定向到不存在的目录里（`echo x > /无/f`）不报错：内存文件系统顺手建出目录（just-bash 的 `InMemoryFs`）。
 - **与 bash 的差异**（just-bash 3.6.0 实测）：
   - `&` 在前台顺序执行；
   - 没有 `trap`、`jobs`、`kill`、`ps`、`uname`、`id`；
@@ -286,6 +293,16 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - npm 只在全新安装时应用新加的 overrides，已经装过的检出要删掉 lock 里这两项、重装。
 - 浏览器版用不到的普通依赖（`typescript` 5、`sql.js`、`run` 等）照常装进 `node_modules`，不进任何产物。
 
+### 补丁
+
+just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/bundle/browser.js`）时打补丁，不 fork、不拷贝：
+
+- 补丁在 `src/lite/just-bash-patch.ts`：每处是“一段原文 → 替换”，原文在文件里必须恰好出现一次；再在末尾加一个导出 `h5boxHooks`。替换只把事交给 `h5boxHooks` 上的函数，做法写在 TypeScript 里（`src/lite/shell-hooks.ts`，Worker 的服务导入它时装上）。
+- 现在一处：重定向打不开文件时问 `openFailure`，只让这一条命令失败（见“限制”里的“文件系统的错误”）。
+- 打包与直接跑源码走同一份：`scripts/build.mjs` 给 `lite.worker.js` 的 esbuild 加一个 onLoad 插件；Node 用 `node --import ./src/lite/just-bash-register.ts`（`module.registerHooks` 的 load 钩子，`npm run test:unit` 带着它）。Node 的 worker 线程不跑 `--import` 的模块，要先 `import` 这个文件（`tests/unit/lite.test.ts` 的 `threadBox`）。
+- 对不上时明确失败：原文找不到或不止一处，构建和导入都以 `… h5box's patch (…) does not fit … written for just-bash 3.6.0` 失败；没打补丁就加载了 just-bash（如单独跑测试文件忘了 `--import`），`shell-hooks.ts` 以 `just-bash/browser is not patched for h5box …` 失败。
+- 升级 just-bash 时：先看补丁的每段原文还在不在、意思变没变（压缩后的变量名会变），改 `just-bash-patch.ts` 里的版本号。
+
 ## 以后
 
 - **把用户的本地目录挂进精简 box。** 文件系统已经是可挂载的（just-bash 的 `MountableFs`，现在整棵树是内存）。把目录句柄包成 just-bash 的文件系统接口挂上去即可，`box.mount` 那时再放开。
@@ -296,10 +313,11 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 
 - `tests/unit/lite.test.ts`（Node，页面一侧与 Worker 一侧经 MessageChannel 相连）：
   - 命令行：语法与常用命令，argv、stdin、环境、目录、字节输出，截头尾与 16 MiB，计数上限、截止时间、中止。
-  - 文件：错误的 errno、`fsBytes`、重定向写满时的状态。
+  - 文件：错误的 errno、`fsBytes`、重定向写满时的状态；重定向写只读的挂载只让那一条命令失败（变量、目录照常带下去）。
+  - 补丁：原文对得上才打，对不上、打两次都明确失败。
   - 宿主命令：参数、环境、stdin、返回值与抛错、运行时注册与注销、超时时 `signal` 触发、调用数上限。
   - `H5Box` 的每个方法：要么有，要么以 `EOPNOTSUPP` 拒绝。
-  - `ignoredOptions`；会话的状态。
+  - `ignoredOptions`；会话的状态，整条命令行失败后（会话与 agent 的 bash 工具）从它之前的状态接着走。
   - 卡死的判定（判定时长在测试里注入为 50 ms）：
     - Worker 在另一个线程（`worker_threads`）里空转时，排在后面、截止很短的命令得到超时结果，box 照常可用；
     - 页面的墙上时钟往前拨一小时，在途命令照常完成，之后发出的命令仍按给它的时长超时，box 照常可用；

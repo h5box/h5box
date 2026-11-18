@@ -32,7 +32,7 @@
     "fetch:apps": "node tools/fetch-wali-apps.mjs",
     "build:node": "node tools/nodejs/build.mjs",
     "test": "npm run test:unit && npm run test:integration",
-    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:unit": "node --import ./src/lite/just-bash-register.ts --test \"tests/unit/*.test.ts\"",
     "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.ts\"",
     "test:e2e": "node scripts/build.mjs && node tests/e2e/run.mjs",
     "test:compat": "node tests/compat/run.mjs",

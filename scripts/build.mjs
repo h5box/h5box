@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
 import { buildRootfs } from '../tools/mkrootfs.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,6 +29,14 @@ const common = {
   sourcemap: true,
   logLevel: 'info',
   absWorkingDir: root,
+};
+
+/** just-bash's browser bundle as h5box patches it (src/lite/just-bash-patch.ts; a patch that does not fit fails the build). */
+const justBashPatch = {
+  name: 'just-bash-patch',
+  setup(build) {
+    build.onLoad({ filter: JUST_BASH_BROWSER }, async (args) => ({ contents: patchJustBash(await fs.promises.readFile(args.path, 'utf8'), args.path), loader: 'js' }));
+  },
 };
 
 /** One library/app module plus the scripts it needs next to it: workers, portal service worker, frame page. */
@@ -46,13 +55,14 @@ function targets(outdir, entry) {
       outdir,
       format: 'iife',
     },
-    // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out.
+    // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.
     {
       ...common,
       entryPoints: { 'lite.worker': 'src/lite/worker.web.ts' },
       outdir,
       format: 'iife',
       alias: { 'node:zlib': './src/lite/zlib.ts' },
+      plugins: [justBashPatch],
     },
   ];
 }
