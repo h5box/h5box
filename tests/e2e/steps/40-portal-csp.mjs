@@ -1,8 +1,12 @@
 // The embedder's Content-Security-Policy on portal responses
 // (PortalOptions.csp, src/portal/client.ts): a page of the box, previewed in
 // an iframe of the embedding page, may reach the hosts the policy allows and
-// no others, by fetch, image and WebSocket; the policy of the box's server
-// holds besides; a box without one is served as before; a bad value fails
+// no others, by fetch, image and WebSocket; a WebSocket to the box's own
+// server goes through the shim all the same (it never leaves the browser, so
+// connect-src has no say; the shim is a script of the same origin, which
+// script-src lets in with 'self'), and fails once script-src leaves 'self'
+// out; the policy of the box's server holds besides; a box without one is
+// served as before; a bad value fails
 // with EINVAL; and (Chromium, which lets a test stop service workers) the
 // policy is still there once the portal's service worker has been stopped
 // and started again.
@@ -81,7 +85,20 @@ const PROBE = `(async () => {
     ws.onopen = () => (ws.close(), resolve('open'));
     ws.onerror = () => resolve('refused');
   });
-  const r = { tag };
+  // A WebSocket to the box's own server (its /echo), on this page's own host: the shim's, unless the policy kept it out.
+  const echo = () => new Promise((resolve) => {
+    let ws;
+    try {
+      ws = new WebSocket('ws://' + location.host + '/echo?' + tag);
+    } catch (e) {
+      return resolve('refused (' + e.name + ')');
+    }
+    const timer = setTimeout(() => (ws.close(), resolve('no echo within 5 s')), 5000);
+    ws.onopen = () => ws.send('ping ' + tag);
+    ws.onmessage = (e) => (clearTimeout(timer), ws.close(), resolve(String(e.data)));
+    ws.onerror = () => (clearTimeout(timer), resolve('refused'));
+  });
+  const r = { tag, shimmed: !/\\[native code\\]/.test(String(WebSocket)) };
   if (q.has('escape')) {
     // A document of the same origin that is no portal response (the frame origin's own server: a 404, without a
     // policy): this page can script it, and what it fetches there its own policy does not bind.
@@ -104,7 +121,8 @@ const PROBE = `(async () => {
     parent.postMessage({ portalCsp: r }, '*');
     return;
   }
-  for (const name of ['allowed', 'other']) {
+  // (?boxonly: only the box's own server, not the hosts outside.)
+  for (const name of q.has('boxonly') ? [] : ['allowed', 'other']) {
     const origin = q.get(name);
     r[name] = {
       fetch: await fetched(origin + '/fetch?' + tag),
@@ -112,6 +130,7 @@ const PROBE = `(async () => {
       webSocket: await socket(origin.replace(/^http/, 'ws') + '/ws?' + tag),
     };
   }
+  r.box = await echo();
   r.policy = (await fetch(location.pathname)).headers.get('content-security-policy');
   // Same-origin windows it could script, which its policy would not bind: the embedder's, the box's frame, other previews.
   r.windows = [];
@@ -184,9 +203,12 @@ export default async function ({ page, step, assert, root, browserName }) {
   const wsRefused = { chromium: 'refused', firefox: 'refused (NS_ERROR_CONTENT_BLOCKED)', webkit: 'refused (SecurityError)' }[browserName];
   const refused = { fetch: 'refused (TypeError)', image: 'refused', webSocket: wsRefused };
   /** What a probe of a box with the policy reports, of /plain or /strict. */
+  /** The shim's WebSocket to the box's own server: it never leaves the browser, so connect-src has no say (script-src lets the shim in). */
+  const echoed = (r, what) => assert.deepEqual([r.shimmed, r.box], [true, `echo: ping ${r.tag}`], `${what}: ${JSON.stringify(r)}`);
   const withPolicy = (r, strict, what) => {
     assert.deepEqual(r.allowed, { fetch: 'reached', image: strict ? 'refused' : 'loaded', webSocket: 'open' }, `${what}: ${JSON.stringify(r)}`);
     assert.deepEqual(r.other, refused, `${what}: ${JSON.stringify(r)}`);
+    echoed(r, what);
     // The headers: the embedder's first, the server's after it as it sent it.
     assert.equal(r.policy, strict ? `${CSP}, ${OWN}` : CSP, what);
     if (browserName !== 'webkit') {
@@ -235,6 +257,8 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.deepEqual([r['bare-plain'].allowed, r['bare-plain'].other, r['bare-plain'].policy], [{ fetch: 'reached', image: 'loaded', webSocket: 'open' }, { fetch: 'reached', image: 'loaded', webSocket: 'open' }, null]);
       const reached = { fetch: 'reached', image: 'refused', webSocket: 'open' };
       assert.deepEqual([r['bare-strict'].allowed, r['bare-strict'].other, r['bare-strict'].policy], [reached, reached, OWN]);
+      for (const tag of ['bare-plain', 'bare-strict']) echoed(r[tag], tag);
+      for (const [tag, probe] of Object.entries(r)) console.log(`  ${tag}: a WebSocket to the box's own server, through the shim: ${probe.box}`);
       // None of what the policy refused left the browser; what it allows reached its host.
       const tags = (log) => [...new Set(log.map((u) => u.split('?')[1]))].sort();
       assert.deepEqual(tags(other.log), ['bare-plain', 'bare-strict']);
@@ -291,6 +315,36 @@ export default async function ({ page, step, assert, root, browserName }) {
       assert.ok(!other.log.some((u) => u.endsWith('-again')), other.log.join());
     });
 
+    await step("portal csp: a script-src that leaves out 'self' keeps the WebSocket shim out: a WebSocket to the box's own server fails", async () => {
+      // The page's own script inline ('unsafe-inline'), the shim (portal.sw.js, a script of the same origin) not allowed.
+      const set = (csp) =>
+        q.evaluate(async (csp) => {
+          const { page, framed } = window.portalCsp;
+          await page.box.enablePortals({ serviceWorkerUrl: '/dist/portal.sw.js', csp });
+          await framed.box.enablePortals({ csp });
+        }, csp);
+      await set(CSP.replace("script-src 'self'", "script-src 'unsafe-inline'"));
+      let r;
+      try {
+        r = await preview(['page', 'framed'], ['inline'], '-noself', { boxonly: 1 });
+      } finally {
+        await set(CSP);
+      }
+      assert.equal(r.missing, undefined, `no report from ${r.missing}`);
+      for (const box of ['page', 'framed']) {
+        const p = r[`${box}-inline-noself`];
+        // How it fails, as the browser has it: the browser's own WebSocket tries the portal's origin, whose server is no box's.
+        console.log(`  ${box}: the shim ${p.shimmed ? 'is there' : 'is not there'}; a WebSocket to the box's own server: ${p.box}; violations: ${p.violations.join(', ') || 'none'}`);
+        // (The shim's refusal comes before the page's script listens for violations: the console has it, checked below.)
+        assert.equal(p.shimmed, false, JSON.stringify(p));
+        assert.match(p.box, /^refused/, JSON.stringify(p));
+      }
+      for (const e of errors.filter((e) => /portal\.sw\.js|\/echo\?/.test(e))) console.log(`  console: ${e}`);
+      // Back to the policy that lets it in: through the shim again.
+      const again = await preview(['page'], ['plain'], '-restored', { boxonly: 1 });
+      echoed(again['page-plain-restored'], 'page-plain-restored');
+    });
+
     await step("portal csp: what it does not hold back: a document of the same origin outside the portal; frame-src 'none' closes that way", async () => {
       // Recorded and asserted as it is now (docs/architecture.md, Portal: 嵌入方追加的 CSP): the page loads a
       // same-origin document that no portal response is, which has no policy, and fetches from it.
@@ -310,7 +364,15 @@ export default async function ({ page, step, assert, root, browserName }) {
       // What the policies refused on purpose: requests to the two hosts, of the probes' tags.
       const target = `(${ws(other.origin)}|${other.origin}|${allowed.origin})/(fetch|img|ws)\\?(page|framed|bare)-(plain|strict)(-again|-escape-closed)?`;
       const frameOrigin = `http://localhost:${pages.port}`;
+      // The shim refused by a script-src without 'self', and the browser's own WebSocket then trying the portal's origin.
+      const shim = `[^'" ]*/portal\\.sw\\.js[^'" ]*`;
+      const echo = `ws://[^'" ]*/echo\\?(page|framed)-inline-noself`;
       const expected = [
+        new RegExp(`^(Loading the script|Refused to load the script) '${shim}' (because it )?violates the following Content Security Policy directive: "script-src 'unsafe-inline'"`),
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\(script-src(-elem)?\\) at ${shim} `),
+        new RegExp(`^Refused to load ${shim} because it does not appear in the script-src directive of the Content Security Policy\\.`),
+        new RegExp(`^WebSocket connection to '${echo}' failed`),
+        new RegExp(`^Firefox can’t establish a connection to the server at ${echo}\\.$`),
         // The document outside the portal: a 404 on purpose, refused once frame-src is 'none'.
         new RegExp(`^Failed to load resource: the server responded with a status of 404 \\(Not Found\\) \\[${frameOrigin}/h5box-not-a-portal\\]$`),
         new RegExp(`^Framing '${frameOrigin}/h5box-not-a-portal' violates the following Content Security Policy directive: "frame-src 'none'"\\. The request has been blocked\\.\\n?$`),
