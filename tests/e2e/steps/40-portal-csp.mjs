@@ -369,7 +369,8 @@ export default async function ({ page, step, assert, root, browserName }) {
       const echo = `ws://[^'" ]*/echo\\?(page|framed)-inline-noself`;
       const expected = [
         new RegExp(`^(Loading the script|Refused to load the script) '${shim}' (because it )?violates the following Content Security Policy directive: "script-src 'unsafe-inline'"`),
-        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\(script-src(-elem)?\\) at ${shim} `),
+        // Firefox: "blocked a script (script-src-elem) at ... from being executed".
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked (the loading of a resource|a script) \\(script-src(-elem)?\\) at ${shim} `),
         new RegExp(`^Refused to load ${shim} because it does not appear in the script-src directive of the Content Security Policy\\.`),
         new RegExp(`^WebSocket connection to '${echo}' failed`),
         new RegExp(`^Firefox can’t establish a connection to the server at ${echo}\\.$`),

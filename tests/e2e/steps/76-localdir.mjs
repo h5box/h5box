@@ -85,6 +85,9 @@ async function ownHandle() {
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  // The page lets go when the box's end of the handle's port says so: another channel than unmount()'s own answer,
+  // which Firefox and WebKit deliver first. Nothing is asked of the handle meanwhile (callsAfter, below).
+  for (const t0 = performance.now(); box.served?.size && performance.now() - t0 < 1000; ) await new Promise((resolve) => setTimeout(resolve, 10));
   out.servedAfter = box.served?.size;
   const calls = total(own.calls);
   out.unmounted = await sh('ls -A /mnt/own | wc -l');

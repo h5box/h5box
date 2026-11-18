@@ -130,7 +130,7 @@ await box.invalidate('/root/uploads/photo.png');
 
 - 判别同“句柄报的错”：`browserHandle()`（是不是本 realm 的 `FileSystemHandle`）。以前不用 frame 的完整 box 把任何句柄都放进 `mount` 调用去克隆：对象字面量带函数时 `postMessage` 以 `DataCloneError` 失败（Chromium 153 实测：“`async () => {}` could not be cloned”），类的实例克隆过去只剩字段、没有方法，内核报 `ENOTDIR: not a FileSystemDirectoryHandle`。现在 `WorkerLink.call` 遇到克隆不了的参数以 `H5BoxError`（`EINVAL`，消息里带 `DataCloneError`）拒绝，不再留下永远不回的调用。
 - 经端口时与 frame 模式是同一段代码：`git` 选项（box 里的 git 读索引）、`local` 子目录、`readOnly`（页面一侧的 `handleAccess` 就以 `EROFS` 拒绝写入，句柄不会被调用）、卸载、快照导出 `local` 子目录，行为都相同。权限检查（`queryPermission`）在页面里做，不成时以 `H5BoxError`（`EACCES`）拒绝。
-- 收尾：卸载时内核一端关掉端口，页面一端随之放开句柄（`access.close()`、关端口），之后句柄不再被调用；挂载被内核拒绝（如那里已经挂着）时当即放开；`box.shutdown()` 在内核结束之后（进程结束时关的文件先写回）放开还在服务的；box 自己停止（`onFailure`）时当即放开。
+- 收尾：卸载时内核一端关掉端口，页面一端随之放开句柄（`access.close()`、关端口；这走的是句柄的端口，可能比 `unmount()` 的返回晚一瞬），`unmount()` 返回之后句柄不再被调用；挂载被内核拒绝（如那里已经挂着）时当即放开；`box.shutdown()` 在内核结束之后（进程结束时关的文件先写回）放开还在服务的；box 自己停止（`onFailure`）时当即放开。
 - 代价：每次文件操作多一次页面与内核 Worker 之间的消息往返，并且要页面主线程有空（页面忙时文件操作跟着等）。
 
 ### box 会调用的方法
