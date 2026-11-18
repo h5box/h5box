@@ -373,7 +373,8 @@ export default async function ({ page, step, assert, root, browserName }) {
         new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked (the loading of a resource|a script) \\(script-src(-elem)?\\) at ${shim} `),
         new RegExp(`^Refused to load ${shim} because it does not appear in the script-src directive of the Content Security Policy\\.`),
         new RegExp(`^WebSocket connection to '${echo}' failed`),
-        new RegExp(`^Firefox can’t establish a connection to the server at ${echo}\\.$`),
+        // Firefox reports it as a page error: wrapped, with the file and line after it.
+        new RegExp(`^(\\[JavaScript Error: ")?Firefox can’t establish a connection to the server at ${echo}\\.("|$)`),
         // The document outside the portal: a 404 on purpose, refused once frame-src is 'none'.
         new RegExp(`^Failed to load resource: the server responded with a status of 404 \\(Not Found\\) \\[${frameOrigin}/h5box-not-a-portal\\]$`),
         new RegExp(`^Framing '${frameOrigin}/h5box-not-a-portal' violates the following Content Security Policy directive: "frame-src 'none'"\\. The request has been blocked\\.\\n?$`),
@@ -385,7 +386,7 @@ export default async function ({ page, step, assert, root, browserName }) {
         new RegExp(`^Fetch API cannot load ${target}\\. Refused to connect because it violates the document's Content Security Policy\\.$`),
         // Firefox (curly quotes; an image's comes as a page error, wrapped).
         new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\((connect-src|img-src)\\) at ${target} `),
-        new RegExp(`^(Firefox can’t establish a connection to the server at ${target}|The connection to ${target} was interrupted while the page was loading)\\.$`),
+        new RegExp(`^(\\[JavaScript Error: ")?(Firefox can’t establish a connection to the server at ${target}|The connection to ${target} was interrupted while the page was loading)\\.("|$)`),
         // WebKit (the fetch of the document that frame-src 'none' left empty is refused by connect-src).
         new RegExp(`^Refused to (connect to|load) ${target} because it does not appear in the (connect-src|img-src) directive of the Content Security Policy\\.`),
         new RegExp(`^(Fetch API cannot load|WebSocket connection to '?)${target}'? `),
