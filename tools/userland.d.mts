@@ -21,6 +21,6 @@ export function onDemandEntries(
   entries: ImageSpecEntry[],
   unpack?: (name: string) => ImageSpecEntry[] | null,
 ): ImageSpecEntry[];
-export const SHIMS: Record<string, string>;
-export function shimEntries(has: (path: string) => boolean): ImageSpecEntry[];
+export function shims(apps: { has(app: string): boolean }): Record<string, string>;
+export function shimEntries(has: (path: string) => boolean, apps: { has(app: string): boolean }): ImageSpecEntry[];
 export function agentNotes(apps: { has(app: string): boolean }): string;

@@ -5,7 +5,7 @@
 // second box for this (the demo's own box refuses to run node; the demo
 // enables it with ?node=1). Skipped without /usr/bin/node in the demo's
 // image (demo/apps/node.jsexe, built by tools/nodejs/build.mjs).
-export default async function ({ page, step, assert, has, capture, requested }) {
+export default async function ({ page, step, assert, has, capture, requested, url }) {
   if (!(await has('/usr/bin/node'))) return;
   const seen = requested.length;
   // Runs a program in the second box (window.nodebox) and returns its exit code and output.
@@ -33,6 +33,39 @@ export default async function ({ page, step, assert, has, capture, requested }) 
         await window.nodebox.enablePortals({ serviceWorkerUrl: new URL('portal.sw.js', location.href) });
       });
       assert.deepEqual(await run('/bin/sh', ['-c', 'node -p "[1, 2, 3].map((x) => x * 7).join()"']), { code: 0, out: '7,14,21\n' });
+    });
+
+    await step('Node.js: the welcome text says how to turn it on where the page has it off', async () => {
+      // The Languages row of the demo's terminal, as a page opened with `query` prints it (a context of its
+      // own, as wide as the demo's page).
+      const context = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 } });
+      const p = await context.newPage();
+      const languages = async (query) => {
+        await p.goto(url + query);
+        const row = await p.waitForFunction(
+          () => {
+            const b = window.xterm?.buffer.active;
+            for (let i = 0; b && i < b.length; i++) {
+              const line = b.getLine(i).translateToString(true);
+              if (/^\s*Languages\s/.test(line)) return line;
+            }
+            return null;
+          },
+          null,
+          { timeout: 60000 },
+        );
+        return row.jsonValue();
+      };
+      try {
+        const off = await languages('');
+        assert.match(off, /\bnode \(\?node=1\)/, off);
+        assert.ok(off.trimEnd().length <= 56, off);
+        const on = await languages('?node=1');
+        assert.match(on, /\bnode\b/, on);
+        assert.doesNotMatch(on, /\?node=1/, on);
+      } finally {
+        await context.close();
+      }
     });
 
     await step('Node.js: scripts, modules and child processes (box.run)', async () => {

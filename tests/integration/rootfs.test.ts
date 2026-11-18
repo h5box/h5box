@@ -198,6 +198,10 @@ describe('the default system', () => {
       assert.deepEqual(lines.slice(0, 2), ['', '  Welcome to h5box']);
       // Beside the demo's side panel a terminal can be as narrow as this; a wider line would wrap there.
       for (const line of lines) assert.ok(line.length <= 56, `${line.length} columns: ${line}`);
+      // A demo page without JavaScript executables adds " (?node=1)" after node (demo/main.ts).
+      for (const line of lines.filter((l) => /^  Languages .*\bnode\b/.test(l))) {
+        assert.ok(line.length + ' (?node=1)'.length <= 56, `${line.length} columns: ${line}`);
+      }
       // The last paragraph: a short label, then what to type, all starting in one column.
       const rows = lines.slice(lines.lastIndexOf('', lines.length - 3) + 1, -2);
       assert.ok(rows.length >= 4, rows.join('\n'));

@@ -110,14 +110,26 @@ export function onDemandEntries(apps, entries, unpack = () => null) {
 
 // Lines for stderr, in single quotes: nothing in them is expanded.
 const say = (...lines) => lines.map((l) => `echo '${l.replaceAll("'", "'\\''")}' >&2`).join('\n');
-const noPackages = (name) =>
+// They point to pip, npm and sqlite3 only where the image has python3, node or sqlite3.
+const noPackages = (name, apps) =>
   `${say(
     `${name}: there is no system package manager here: this is h5box, a Linux in WebAssembly that runs no native binaries.`,
-    'Use the programs already installed (see /etc/h5box/agent.md), pip install for Python packages, npm install for Node.js ones.',
+    `Use the programs already installed (see /etc/h5box/agent.md)${apps.has('python3') ? ', pip install for Python packages' : ''}${apps.has('node') ? ', npm install for Node.js ones' : ''}.`,
   )}\nexit 1\n`;
+const noContainers = (name, apps) => {
+  const kinds = [apps.has('python3') && 'Python', apps.has('node') && 'Node.js'].filter(Boolean);
+  const instead = [apps.has('sqlite3') && 'sqlite3', kinds.length > 0 && `a ${kinds.join(' or ')} package`].filter(Boolean);
+  return `${say(
+    `${name}: there is no container runtime here: this box is itself a sandbox (h5box, Linux in WebAssembly).`,
+    `Run the program directly in this shell${instead.length ? `; for a database use ${instead.join(', or ')}` : ''}.`,
+  )}\nexit 1\n`;
+};
 
-/** /usr/bin/<name> -> body after #!/bin/sh, in every image. */
-export const SHIMS = {
+/**
+ * /usr/bin/<name> -> body after #!/bin/sh, in every image; what they suggest instead is among `apps` (a set
+ * or map of app names, with 'node' for the Node.js runtime).
+ */
+export const shims = (apps) => ({
   // Everything in a box runs as root: sudo runs the command as it is (options dropped, VAR=value kept).
   sudo: [
     'shell=',
@@ -139,16 +151,8 @@ export const SHIMS = {
     'exec env "$@"',
     '',
   ].join('\n'),
-  ...Object.fromEntries(['apt', 'apt-get', 'apt-cache', 'aptitude', 'yum', 'dnf', 'apk', 'pacman', 'zypper', 'brew', 'snap'].map((n) => [n, noPackages(n)])),
-  ...Object.fromEntries(
-    ['docker', 'docker-compose', 'podman'].map((n) => [
-      n,
-      `${say(
-        `${n}: there is no container runtime here: this box is itself a sandbox (h5box, Linux in WebAssembly).`,
-        'Run the program directly in this shell; for a database use sqlite3, or a Python or Node.js package.',
-      )}\nexit 1\n`,
-    ]),
-  ),
+  ...Object.fromEntries(['apt', 'apt-get', 'apt-cache', 'aptitude', 'yum', 'dnf', 'apk', 'pacman', 'zypper', 'brew', 'snap'].map((n) => [n, noPackages(n, apps)])),
+  ...Object.fromEntries(['docker', 'docker-compose', 'podman'].map((n) => [n, noContainers(n, apps)])),
   ...Object.fromEntries(
     ['systemctl', 'service'].map((n) => [
       n,
@@ -158,11 +162,11 @@ export const SHIMS = {
       )}\nexit 1\n`,
     ]),
   ),
-};
+});
 
-/** The image entries of the shims, where no program of the name is (`has(path)`). */
-export function shimEntries(has) {
-  return Object.entries(SHIMS)
+/** The image entries of the shims for an image of `apps`, where no program of the name is (`has(path)`). */
+export function shimEntries(has, apps) {
+  return Object.entries(shims(apps))
     .filter(([name]) => !has(`/usr/bin/${name}`))
     .map(([name, body]) => ({ path: `/usr/bin/${name}`, data: `#!/bin/sh\n${body}`, mode: 0o755 }));
 }
@@ -171,7 +175,8 @@ export function shimEntries(has) {
 
 /** Runtimes and tools of their own (demo/apps) as the agent should know them: app -> description. */
 const RUNTIMES = {
-  bash: 'bash 5.3', python3: 'python3 3.14 with pip', node: 'node 26 with npm and npx', git: 'git',
+  bash: 'bash 5.3', python3: 'python3 3.14 with pip',
+  node: 'node 26 with npm and npx (only if the host enables it, else "Permission denied")', git: 'git',
   curl: 'curl (HTTPS, HTTP/2)', sqlite3: 'sqlite3', lua: 'lua 5.4', vim: 'vim', ffmpeg: 'ffmpeg and ffprobe',
 };
 
@@ -186,24 +191,44 @@ export function agentNotes(apps) {
   const tools = ON_DEMAND.filter(({ app }) => app && app !== 'ffmpeg' && apps.has(app)).map(({ app, commands = [app], scripts = {} }) =>
     commands.length > 8 ? `${app} (GNU)` : [...commands, ...Object.keys(scripts)].join(' '),
   );
+  const [bash, busybox, python, node] = ['bash', 'busybox', 'python3', 'node'].map((app) => apps.has(app));
+  // The tool interface's shell session is bash, else BusyBox's ash (src/agent/shell.ts); the toolbox's
+  // shell cannot hold one.
+  const session = bash || busybox
+    ? [
+        `- In one persistent ${bash ? 'bash' : 'ash'} session, in /root. There is no terminal: TERM=dumb, PAGER=cat, and standard`,
+        '  input is empty, so anything that prompts reads end of file: pass -y, --yes, --non-interactive.',
+        '- Start long-running programs (dev servers, watchers) in the background with their output in a file,',
+        `  e.g. \`${node ? 'npm run dev > /tmp/dev' : 'cmd > /tmp/cmd'}.log 2>&1 &\`, then read that file; never wait for them in the foreground.`,
+      ]
+    : [
+        '- Only the bundled toolbox is installed. Its small shell cannot hold a session, so the shell tool fails',
+        '  here; the file tools work. `sh` runs one command line at a time: pipes, redirection, ; && || and &,',
+        '  but no if, for or $(...); `help` lists its commands.',
+      ];
+  const packages = [
+    `- No system package manager (apt, yum, apk, brew, snap answer with a hint and fail).${python || node ? ` Use ${python ? 'pip' : 'npm'} for` : ''}`,
+    ...(python && node
+      ? ['  Python packages (pure-Python wheels only) and npm for Node.js packages (no native addons unless they', '  ship a WebAssembly build).']
+      : python
+        ? ['  Python packages (pure-Python wheels only).']
+        : node
+          ? ['  Node.js packages (no native addons unless they ship a WebAssembly build).']
+          : []),
+  ];
   const lines = [
     '# This machine: h5box',
     'A Linux-compatible system that runs entirely in WebAssembly inside a web browser (or Node.js): a sandbox,',
     'apart from the user\'s computer. Programs are WebAssembly; `uname -m` is wasm32. You are root.',
     '',
     '## How your commands run',
-    '- In one persistent bash session, in /root. There is no terminal: TERM=dumb, PAGER=cat, and standard',
-    '  input is empty, so anything that prompts reads end of file: pass -y, --yes, --non-interactive.',
-    '- Start long-running programs (dev servers, watchers) in the background with their output in a file,',
-    '  e.g. `npm run dev > /tmp/dev.log 2>&1 &`, then read that file; never wait for them in the foreground.',
+    ...session,
     '- A server listening on a TCP port is previewed for the user (the page shows it); check it from here',
     '  with `curl -s http://localhost:PORT/`. Name the port to the user.',
     '',
     '## What differs from a normal Linux',
     '- Native executables (x86_64, arm64), shared libraries and prebuilt release binaries cannot run.',
-    '- No system package manager (apt, yum, apk, brew, snap answer with a hint and fail). Use pip for',
-    '  Python packages (pure-Python wheels only) and npm for Node.js packages (no native addons unless they',
-    '  ship a WebAssembly build).',
+    ...packages,
     '- No containers, no service manager: docker, systemctl and service do not work; sudo just runs the',
     '  command. No C/C++ compiler, no Perl, Go, Rust or Java.',
     '- Programs are downloaded on their first run: the first use of a tool can take a moment.',
@@ -215,6 +240,11 @@ export function agentNotes(apps) {
   ];
   if (runtimes.length) lines.push(`- ${runtimes.join('; ')}.`);
   if (tools.length) lines.push(`- Full versions (GNU where GNU has one) of: ${tools.join(', ')}.`);
-  lines.push('- BusyBox provides the other usual commands (`busybox --list`); `busybox <command>` runs its version.', '');
+  lines.push(
+    busybox
+      ? '- BusyBox provides the other usual commands (`busybox --list`); `busybox <command>` runs its version.'
+      : '- The bundled toolbox provides the basic commands (`toolbox` lists them); `toolbox <command>` runs one.',
+    '',
+  );
   return lines.join('\n');
 }

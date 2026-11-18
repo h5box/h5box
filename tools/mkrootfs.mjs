@@ -182,10 +182,11 @@ export async function rootfsEntries({ appsDir } = {}) {
     const file = appsDir ? path.join(appsDir, `${name}.tar.gz`) : null;
     return file && fs.existsSync(file) ? unpackEntries(file, '/') : null;
   };
-  entries.push(...onDemandEntries(apps, entries, archive));
-  entries.push(...shimEntries((p) => entries.some((e) => e.path === p)));
-  // What an AI agent working in the box should know (the tool interface hands it to models).
+  // The programs of the image, with node for the Node.js runtime: what the shims and the notes may point to.
   const programs = new Set([...apps.keys(), ...(fs.existsSync(nodeRuntimePath(appsDir)) ? ['node'] : [])]);
+  entries.push(...onDemandEntries(apps, entries, archive));
+  entries.push(...shimEntries((p) => entries.some((e) => e.path === p), programs));
+  // What an AI agent working in the box should know (the tool interface hands it to models).
   addFile('/etc/h5box/agent.md', agentNotes(programs));
   // --- nodejs (begin) ---
   // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
@@ -245,7 +246,8 @@ export async function rootfsEntries({ appsDir } = {}) {
   // The welcome text, which the demo's terminal prints: a label, then what to type. The labels are short
   // and what follows them is at most 40 characters, so no line is wider than 56 columns whatever programs
   // the image has (tests/integration/rootfs.test.ts): a terminal that narrow still shows the columns
-  // unbroken. The colours are the terminal's own.
+  // unbroken; that includes the " (?node=1)" the demo page adds after node when it runs no JavaScript
+  // executables (demo/main.ts). The colours are the terminal's own.
   const sgr = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
   const here = (names) => names.filter((name) => programs.has(name)).join('  ');
   const rows = [

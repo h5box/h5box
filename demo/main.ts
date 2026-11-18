@@ -271,8 +271,14 @@ async function main(): Promise<void> {
   }
   const term = await box.createTerminal(xterm);
   // The welcome text; where it would wrap (a phone), its heading only: wrapped columns read worse than none.
-  const motd = (await box.readFile('/etc/motd', 'utf-8').catch(() => '')).split('\n');
-  const fits = motd.every((line) => line.replace(/\x1b\[[\d;]*m/g, '').length <= xterm.cols);
+  // Its Languages row names node where the image has the runtime, which this page runs only with ?node=1.
+  const plain = (line: string): string => line.replace(/\x1b\[[\d;]*m/g, '');
+  const motd = (await box.readFile('/etc/motd', 'utf-8').catch(() => ''))
+    .split('\n')
+    .map((line) =>
+      !jsExecutables && /^\s*Languages\s/.test(plain(line)) ? line.replace(/(\s|\x1b\[[\d;]*m)node(?=\s|\x1b|$)/, '$1node (?node=1)') : line,
+    );
+  const fits = motd.every((line) => plain(line).length <= xterm.cols);
   xterm.write((fits ? motd : [...motd.slice(0, 2), '', '']).join('\r\n'));
   const busybox = await box.exists('/bin/busybox');
   const notes = [

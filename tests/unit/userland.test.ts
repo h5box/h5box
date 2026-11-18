@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ImageSpecEntry } from '../../tools/mkimage.mjs';
-import { agentNotes, ON_DEMAND, onDemandCommands, onDemandEntries, SHIMS, shimEntries } from '../../tools/userland.mjs';
+import { agentNotes, ON_DEMAND, onDemandCommands, onDemandEntries, shimEntries, shims } from '../../tools/userland.mjs';
 
 const busybox = (...paths: string[]): ImageSpecEntry[] => paths.map((p) => ({ path: p, type: 'symlink', target: '/bin/busybox' }));
 
@@ -46,22 +46,42 @@ describe('the on-demand userland registry', () => {
   });
 
   it('shims sudo, package managers, containers and service managers, unless a program has the name', () => {
-    const all = shimEntries(() => false).map((e) => e.path);
+    const all = shimEntries(() => false, new Set()).map((e) => e.path);
     for (const name of ['sudo', 'apt', 'apt-get', 'yum', 'apk', 'brew', 'snap', 'docker', 'systemctl', 'service']) {
       assert.ok(all.includes(`/usr/bin/${name}`), name);
     }
-    assert.ok(!shimEntries((p) => p === '/usr/bin/docker').some((e) => e.path === '/usr/bin/docker'));
-    assert.ok(Object.values(SHIMS).every((body) => !/^#!/.test(body)));
+    assert.ok(!shimEntries((p) => p === '/usr/bin/docker', new Set()).some((e) => e.path === '/usr/bin/docker'));
+    assert.ok(Object.values(shims(new Set())).every((body) => !/^#!/.test(body)));
+  });
+
+  it('the shims point to pip, npm and sqlite3 only where the image has them', () => {
+    const full = shims(new Set(['python3', 'node', 'sqlite3']));
+    assert.match(full.apt, /pip install for Python packages, npm install for Node\.js ones\./);
+    assert.match(full.docker, /for a database use sqlite3, or a Python or Node\.js package\./);
+    const bare = shims(new Set());
+    for (const name of ['apt', 'brew', 'docker']) assert.doesNotMatch(bare[name], /pip|npm|sqlite3|Python|Node\.js/, name);
+    assert.match(shims(new Set(['python3'])).apt, /agent\.md\), pip install for Python packages\.'/);
   });
 
   it('agent.md: the tool interface\'s conditions, what differs, what is installed; well under 60 lines', () => {
     const text = agentNotes(new Set(['bash', 'python3', 'coreutils', 'grep', 'xz', 'jq']));
     assert.ok(text.split('\n').length < 45, `${text.split('\n').length} lines`);
-    for (const fact of ['TERM=dumb', 'PAGER=cat', 'input is empty', '2>&1 &', 'wasm32', 'pip', 'npm', 'sudo', 'localhost:PORT']) {
+    for (const fact of ['bash session', 'TERM=dumb', 'PAGER=cat', 'input is empty', '2>&1 &', 'wasm32', 'pip', 'sudo', 'localhost:PORT']) {
       assert.ok(text.includes(fact), fact);
     }
     assert.match(text, /coreutils \(GNU\), grep egrep fgrep, xz unxz xzcat lzma unlzma lzcat, jq\./);
     assert.match(text, /python3 3\.14 with pip/);
-    assert.doesNotMatch(text, /node 26/);
+    assert.doesNotMatch(text, /node 26|npm/);
+    const node = agentNotes(new Set(['busybox', 'node']));
+    assert.match(node, /node 26 with npm and npx \(only if the host enables it, else "Permission denied"\)/);
+    assert.match(node, /ash session/);
+    assert.doesNotMatch(node, /pip|Python/);
+  });
+
+  it('agent.md with the toolbox alone: no shell session, and nothing about bash, BusyBox, pip or npm', () => {
+    const text = agentNotes(new Set());
+    assert.match(text, /cannot hold a session, so the shell tool fails/);
+    assert.match(text, /`toolbox <command>` runs one\.\n$/);
+    assert.doesNotMatch(text, /\b(bash|BusyBox|busybox|pip|npm)\b/i);
   });
 });
