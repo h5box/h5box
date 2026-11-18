@@ -300,28 +300,30 @@ export default async function ({ page, step, assert, root, browserName }) {
       console.log(`  a same-origin document outside the portal: ${open['framed-plain-escape']?.child}; with frame-src 'none': ${closed['framed-plain-escape-closed']?.child}`);
       assert.equal(open['framed-plain-escape']?.child, 'reached', JSON.stringify(open));
       assert.ok(other.log.includes('/fetch?framed-plain-escape'), other.log.join());
-      assert.match(closed['framed-plain-escape-closed']?.child ?? '', /^refused \(SecurityError\)$|^no load/, JSON.stringify(closed));
+      // Chromium: the refused frame is an error page of another origin (SecurityError). Firefox: it never loads. WebKit: it
+      // loads empty, under this page's policy, whose connect-src then refuses the fetch (TypeError). No request either way.
+      assert.match(closed['framed-plain-escape-closed']?.child ?? '', /^refused \((SecurityError|TypeError)\)$|^no load/, JSON.stringify(closed));
       assert.ok(!other.log.includes('/fetch?framed-plain-escape-closed'), other.log.join());
     });
 
     await step('portal csp: nothing unexpected in the console', async () => {
       // What the policies refused on purpose: requests to the two hosts, of the probes' tags.
-      const target = `(${ws(other.origin)}|${other.origin}|${allowed.origin})/(fetch|img|ws)\\?(page|framed|bare)-(plain|strict)(-again)?`;
+      const target = `(${ws(other.origin)}|${other.origin}|${allowed.origin})/(fetch|img|ws)\\?(page|framed|bare)-(plain|strict)(-again|-escape-closed)?`;
       const frameOrigin = `http://localhost:${pages.port}`;
       const expected = [
         // The document outside the portal: a 404 on purpose, refused once frame-src is 'none'.
         new RegExp(`^Failed to load resource: the server responded with a status of 404 \\(Not Found\\) \\[${frameOrigin}/h5box-not-a-portal\\]$`),
         new RegExp(`^Framing '${frameOrigin}/h5box-not-a-portal' violates the following Content Security Policy directive: "frame-src 'none'"\\. The request has been blocked\\.\\n?$`),
-        new RegExp(`^Content-Security-Policy: The page’s settings blocked the loading of a resource \\(frame-src\\) at ${frameOrigin}/h5box-not-a-portal `),
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\(frame-src\\) at ${frameOrigin}/h5box-not-a-portal `),
         new RegExp(`^Refused to load ${frameOrigin}/h5box-not-a-portal because it does not appear in the frame-src directive of the Content Security Policy\\.`),
         // Chromium (153; before, "Refused to connect to" and "Refused to load the image").
         new RegExp(`^(Connecting to|Loading the image) '${target}' violates the following Content Security Policy directive: "(connect-src|img-src) [^"]*"\\. The action has been blocked\\.$`),
         new RegExp(`^Refused to (connect to|load the image) '${target}' because it violates the following Content Security Policy directive: "(connect-src|img-src) [^"]*"`),
         new RegExp(`^Fetch API cannot load ${target}\\. Refused to connect because it violates the document's Content Security Policy\\.$`),
-        // Firefox (curly quotes; not seen yet).
-        new RegExp(`^Content-Security-Policy: The page’s settings blocked the loading of a resource \\((connect-src|img-src)\\) at ${target} `),
+        // Firefox (curly quotes; an image's comes as a page error, wrapped).
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\((connect-src|img-src)\\) at ${target} `),
         new RegExp(`^(Firefox can’t establish a connection to the server at ${target}|The connection to ${target} was interrupted while the page was loading)\\.$`),
-        // WebKit (not seen yet).
+        // WebKit (the fetch of the document that frame-src 'none' left empty is refused by connect-src).
         new RegExp(`^Refused to (connect to|load) ${target} because it does not appear in the (connect-src|img-src) directive of the Content Security Policy\\.`),
         new RegExp(`^(Fetch API cannot load|WebSocket connection to '?)${target}'? `),
       ];

@@ -638,7 +638,8 @@ export default async function ({ page, step, assert, root, url, requested, brows
       );
       assert.equal(booted, 'booted');
       try {
-        const held = await (await p.$('#held-root iframe'))?.contentFrame();
+        // Firefox's Playwright throws for a frame of another origin that it does not reach, where the others give it or null.
+        const held = await (await p.$('#held-root iframe'))?.contentFrame().catch(() => null);
         if (!held || !(await within(held.evaluate(() => location.pathname), 5000))) {
           console.log(`  skipped: Playwright does not reach the frame's document in ${browserName}`);
           return;
@@ -768,10 +769,11 @@ export default async function ({ page, step, assert, root, url, requested, brows
       const expected = [
         // Chromium (also of the report-only policy).
         new RegExp(`^Framing '${at}' violates the following (report-only )?Content Security Policy directive: "(frame-src 'self'|default-src 'self'|frame-src 'none')"`),
-        // Firefox (curly quotes).
-        new RegExp(`^Content-Security-Policy: The page’s settings (blocked|observed) the loading of a resource (\\(frame-src\\) )?at ${at} `),
-        // WebKit.
-        new RegExp(`^(\\[Report Only\\] )?Refused to load ${at} because it does not appear in the (frame|child|default)-src directive of the Content Security Policy`),
+        // Firefox (curly quotes; as a page error it comes wrapped; of the report-only policy, "would block").
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: (\\(Report-Only policy\\) )?The page’s settings (blocked|observed|would block) the loading of a resource (\\(frame-src\\) )?at ${at} `),
+        // WebKit (a <meta> default-src: "appears in neither"; and what it says of a report-only policy without report-to).
+        new RegExp(`^(\\[Report Only\\] )?Refused to load ${at} because it (does not appear in the (frame|child|default)-src directive|appears in neither the frame-src directive nor the default-src directive) of the Content Security Policy`),
+        /^The Content Security Policy 'frame-src 'none'' was delivered in report-only mode, but does not specify a 'report-to'; the policy will have no effect\./,
       ];
       assert.deepEqual(said.filter((e) => !expected.some((x) => x.test(e))), []);
     });
