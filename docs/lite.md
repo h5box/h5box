@@ -121,7 +121,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 目录的修改时间是 box 第一次看到它的时刻（存储不给目录的时间）。
 - 目录改名（`mv dir other`）逐个移动文件（存储只能移文件，同完整 box），不是原子的：中途失败时已移过去的在新处、其余在原处，不会有两份。
 - 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的（如 `NoModificationAllowedError`、`NotAllowedError`）按换算表给出 errno，原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
-- just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向写入失败时整条命令行结束，stderr 是 `bash: EROFS: read-only file system, open '/skills/x'`，退出码 1（just-bash 抛出的错，同内存写满时）。
+- just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向打不开文件（只读的挂载、句柄拒绝写入）时同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system`、`bash: 文件: Permission denied` 这样一行（见“限制”里“文件系统的错误”）。
 
 缓存：
 

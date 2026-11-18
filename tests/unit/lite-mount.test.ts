@@ -165,10 +165,9 @@ describe('lite box: mounted directories', () => {
     assert.equal(fs.statSync(path.join(dir, 'big.log')).size, 100_005);
     assert.equal((await t.sh('stat -c %s big.log')).out, '100005\n');
     refused = true;
-    // The storage's refusal, its errno as it is (NotAllowedError: EACCES), for the shell and for the page.
-    const r = await t.sh('echo new > new.txt');
-    assert.equal(r.code, 1);
-    assert.match(r.err, /EACCES/);
+    // The storage's refusal (NotAllowedError: EACCES): the shell says it as bash does, and goes on; the page gets its errno.
+    const r = await t.sh('echo new > new.txt; echo after');
+    assert.deepEqual([r.code, r.out, r.err], [0, 'after\n', 'bash: new.txt: Permission denied\n']);
     assert.equal(await failure(t.box.writeFile('/home/user/keep.txt', 'changed')), 'H5BoxError EACCES');
     assert.equal(await failure(t.box.rename('/home/user/keep.txt', '/home/user/k.txt')), 'H5BoxError EACCES');
     // Nothing half done is known: the files are as the storage has them.

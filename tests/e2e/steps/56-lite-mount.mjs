@@ -333,7 +333,7 @@ export default async function ({ page, step, assert, root }) {
     assert.deepEqual(r.api, { read: 'hi\nmore\n', entries: ['out:directory', 'src:directory'], stat: ['file', 8, '755'] });
     assert.deepEqual(r.afterApi, ['api/', 'api/v.txt', 'new.txt']);
     assert.equal(r.skills[0], 'a skill\nskill ran\n');
-    assert.match(r.skills[1], /^\[err\] bash: EROFS: read-only file system/);
+    assert.equal(r.skills[1], '[err] bash: b.txt: Read-only file system\n[exit 1]');
     assert.match(r.skills[2], /^\[err\] rm: cannot remove 'run\.sh': .*EROFS[\s\S]*mkdir: cannot create directory 'd': .*EROFS/);
     assert.equal(r.skillsApi, 'H5BoxError EROFS');
     assert.deepEqual(r.skillsTree, { 'a/': '', 'a/SKILL.md': 'a skill\n', 'run.sh': 'echo skill ran\n' });
@@ -344,7 +344,7 @@ export default async function ({ page, step, assert, root }) {
     assert.equal(r.opfsBack, 'box\n');
     assert.equal(r.opfsLater, 'later\n');
     assert.equal(r.opfsRo[0], 'later\n');
-    assert.match(r.opfsRo[1], /^\[err\] bash: EROFS: read-only file system/);
+    assert.equal(r.opfsRo[1], '[err] bash: x.txt: Read-only file system\n[exit 1]');
     assert.deepEqual(r.opfsRoNames, ['d', 'later.txt']);
     assert.equal(r.busy, 'H5BoxError EBUSY');
     assert.equal(r.unmounted, 'old.txt\nopfs\nopfs-ro\nslow\n');
