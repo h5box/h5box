@@ -122,7 +122,9 @@ describe('remote tools over a connection in memory', SKIP, () => {
         ['read_file', { path: 'app.py', offset: 2 }],
         ['list_dir', { path: dir }],
         ['glob', { pattern: '**/*.py' }],
+        ['glob', { pattern: `${'+(a)'.repeat(16)}b` }],
         ['grep', { pattern: 'hel+o', context: 1 }],
+        ['grep', { pattern: 'hel+o', glob: `{a,b}${'*'.repeat(1020)}` }],
         ['bash', { command: 'pwd; echo $STAGE; ls missing' }],
         ['bash', { command: 'sleep 30', timeout_ms: 300 }],
       ] as const) out.push(await runTool(k, name, args));

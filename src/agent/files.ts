@@ -76,6 +76,37 @@ export interface GrepResult {
 
 const decoder = new TextDecoder();
 
+/** Longest glob pattern taken, in characters: far past any path a model types (a name is at most 255). */
+const MAX_GLOB_LENGTH = 1024;
+
+/**
+ * picomatch's options for a model's glob, read as ripgrep reads one (*, **,
+ * ?, [...], [!...], {a,b}, backslash escapes). The matching runs on the
+ * embedder's thread, and these would backtrack for seconds on a crafted
+ * name: extglobs (+(a)+(a)...: GHSA-fc5q-39xc-vjpf), and "+" as a quantifier
+ * on a group or a class ({{a,aa}+,c}+b), so "+" is a plain character. ( ) |
+ * and " are escaped (globPattern): not a regular expression's group, nor quotes.
+ */
+const GLOB_OPTIONS = { dot: true, noextglob: true, regex: false, posix: true } as const;
+
+/** A model's glob pattern for picomatch (GLOB_OPTIONS), or a ToolError if too long. */
+function globPattern(pattern: string): string {
+  if (pattern.length > MAX_GLOB_LENGTH) throw new ToolError(`the glob pattern is too long: ${pattern.length} characters, at most ${MAX_GLOB_LENGTH}`);
+  return pattern.replace(/\\[\s\S]|[()|"]/g, (m) => (m.length > 1 ? m : `\\${m}`));
+}
+
+/**
+ * A glob pattern relative to `base` made absolute, and where walking it
+ * starts: the longest leading part without wildcards (the whole path when
+ * it has none, isGlob false). `base` is a path, all of it taken literally.
+ */
+export function absoluteGlob(pattern: string, base: string): { glob: string; root: string; isGlob: boolean } {
+  const rel = globPattern(pattern);
+  const glob = rel.startsWith('/') ? rel : `${base === '/' ? '' : base.replace(/[\\*?[\]{}()|"]/g, '\\$&')}/${rel}`;
+  const scan = picomatch.scan(glob, { unescape: true });
+  return { glob, root: resolvePath('/', scan.base || '/'), isGlob: scan.isGlob };
+}
+
 /** Joins and normalizes a path against `cwd` (no symlinks resolved). */
 export function resolvePath(cwd: string, path: string): string {
   const parts: string[] = [];
@@ -225,17 +256,14 @@ export class Files {
    */
   async glob(pattern: string, options: SearchOptions & { path?: string; limit?: number } = {}): Promise<{ paths: string[]; truncated: boolean }> {
     if (!pattern) throw new ToolError('a glob pattern is required');
-    const base = await this.resolve(options.path ?? '.');
-    const abs = pattern.startsWith('/') ? pattern : `${base === '/' ? '' : base}/${pattern}`;
-    const scan = picomatch.scan(abs);
-    const root = resolvePath('/', scan.base || '/');
+    const { glob, root, isGlob } = absoluteGlob(pattern, await this.resolve(options.path ?? '.'));
     const paths: string[] = [];
-    if (!scan.isGlob) {
+    if (!isGlob) {
       if (await this.box.exists(root)) paths.push(root);
       return { paths, truncated: false };
     }
     if (!(await this.box.exists(root))) return { paths, truncated: false };
-    const isMatch = picomatch(abs, { dot: true });
+    const isMatch = picomatch(glob, GLOB_OPTIONS);
     const limit = options.limit ?? 1000;
     let truncated = false;
     const named = (name: string) => new RegExp(`(^|/)${name.replace('.', '\\.')}(/|$)`).test(pattern);
@@ -265,11 +293,9 @@ export class Files {
     } catch (err) {
       throw new ToolError(`invalid regular expression: ${(err as Error).message}`);
     }
+    const filter = options.glob ? picomatch(globPattern(options.glob), { ...GLOB_OPTIONS, basename: !options.glob.includes('/') }) : null;
     const root = await this.resolve(options.path ?? '.');
     const top = await this.stat(root);
-    const filter = options.glob
-      ? picomatch(options.glob, { dot: true, basename: !options.glob.includes('/') })
-      : null;
     const maxMatches = options.maxMatches ?? 200;
     const maxFileBytes = options.maxFileBytes ?? 4 << 20;
     const context = Math.max(0, options.context ?? 0);

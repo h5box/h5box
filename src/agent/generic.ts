@@ -72,7 +72,7 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
       '.gitignore files ignore, unless the pattern names them or hidden / no_ignore is set.',
     parameters: obj(
       {
-        pattern: s('Glob pattern, relative to path.'),
+        pattern: s('Glob pattern, relative to path: ripgrep\'s syntax (*, **, ?, [...], {a,b}), no extglobs such as +(...).'),
         path: s('Directory to search from (default: the current one).'),
         hidden: bool('Include hidden files and directories.'),
         no_ignore: bool('Include what .gitignore ignores, and node_modules.'),
@@ -90,7 +90,7 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
       {
         pattern: s('Regular expression.'),
         path: s('File or directory to search (default: the current directory).'),
-        glob: s('Only files matching this glob, such as "*.py".'),
+        glob: s('Only files matching this glob (ripgrep\'s syntax), such as "*.py".'),
         ignore_case: bool('Match case-insensitively.'),
         context: int('Lines to show around each match.'),
         files_only: bool('List only the files that match.'),

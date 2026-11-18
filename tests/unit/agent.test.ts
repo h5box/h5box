@@ -1,6 +1,7 @@
 // Pure parts of the agent tools: output limits, the shell session's marks,
 // exact replacement and insertion, V4A patches, text for models, tool shapes;
-// the grace period before SIGKILL, against a stand-in box.
+// the grace period before SIGKILL, against a stand-in box; a model's glob
+// patterns, against a box in memory.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -11,7 +12,7 @@ import { SIG } from '../../src/shared/abi.ts';
 import { MarkerScanner, type Piece } from '../../src/agent/marker.ts';
 import { applyUpdate, createFromDiff, parsePatch } from '../../src/agent/patch.ts';
 import { ToolError, clip, insertAfterLine, looksBinary, numberLines, plainText, replaceExact, shq, splitLines } from '../../src/agent/text.ts';
-import { resolvePath } from '../../src/agent/files.ts';
+import { Files, resolvePath } from '../../src/agent/files.ts';
 import { ordered } from '../../src/agent/walk.ts';
 import { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
 import { claudeTools, runClaudeTool } from '../../src/agent/claude.ts';
@@ -418,6 +419,107 @@ describe('tool definitions', () => {
     assert.deepEqual(await runTool(kit, 'nope', {}), { content: 'Error: unknown tool nope', isError: true });
   });
 });
+
+describe("a model's glob patterns", () => {
+  const files = new Files(
+    memoryBox({
+      '/w/odd/+(a)': '', '/w/odd/a': '', '/w/odd/aa': '', '/w/odd/a+': '', '/w/odd/a|b': '',
+      '/w/odd/@(a|b).ts': '', '/w/odd/a.ts': '', '/w/odd/Copy (1).ts': '', '/w/odd/Copy 1.ts': '', '/w/odd/"q".txt': '', '/w/odd/q.txt': '',
+      '/w/b[1]/f.ts': '', '/w/b1/f.ts': '', '/w/p(1)/f.ts': '',
+      '/w/proj/README.md': 'needle\n', '/w/proj/a.ts': 'needle\n', '/w/proj/b.ts': 'needle\n', '/w/proj/c.ts': 'needle\n',
+      '/w/proj/src/main.py': 'needle\n', '/w/proj/src/util.py': 'needle\n', '/w/proj/src/lib/x.ts': 'needle\n', '/w/proj/src/lib/y.js': 'needle\n',
+      [`/w/slow/${'a'.repeat(28)}c`]: 'needle\n', [`/w/slow/${'a'.repeat(20)}c`]: 'needle\n',
+    }),
+    { cwd: '/w/proj' },
+  );
+  const glob = async (pattern: string, path = '/w/proj') => (await files.glob(pattern, { path })).paths.map((p) => p.slice(path.length + 1));
+  const grep = async (pattern: string, path = '/w/proj') => (await files.grep('needle', { path, glob: pattern })).files.map((p) => p.slice(path.length + 1));
+
+  it('ends at once on patterns that backtrack in picomatch (GHSA-fc5q-39xc-vjpf and its kin)', async () => {
+    // Each took 1-4 s on one of those names with picomatch's defaults; extglobs off alone left the other two.
+    for (const pattern of ['+(a)'.repeat(16) + 'b', '(a+)+b', '{{a,aa}+,c}+b']) {
+      for (const search of [() => glob(pattern, '/w/slow'), () => grep(pattern, '/w/slow')]) {
+        const t0 = performance.now();
+        assert.deepEqual(await search(), []);
+        const ms = performance.now() - t0;
+        assert.ok(ms < 500, `${pattern}: ${ms.toFixed(0)} ms`);
+      }
+    }
+  });
+
+  it('reads ( ) | + and quotes as plain characters, as ripgrep does', async () => {
+    assert.deepEqual(await glob('+(a)', '/w/odd'), ['+(a)']);
+    assert.deepEqual(await glob('@(a|b).ts', '/w/odd'), ['@(a|b).ts']);
+    assert.deepEqual(await glob('*(1).ts', '/w/odd'), ['Copy (1).ts']);
+    assert.deepEqual(await glob('{a,b}+', '/w/odd'), ['a+']);
+    assert.deepEqual(await glob('[ab]+', '/w/odd'), ['a+']);
+    assert.deepEqual(await glob('a|*', '/w/odd'), ['a|b']);
+    assert.deepEqual(await glob('"q"*', '/w/odd'), ['"q".txt']);
+    assert.deepEqual(await grep('@(main|util).py'), []);
+    assert.deepEqual(await grep('!(main).py'), ['README.md', 'a.ts', 'b.ts', 'c.ts', 'src/main.py', 'src/util.py', 'src/lib/x.ts', 'src/lib/y.js']);
+    // [!...] is a negated class, not one with "!" in it.
+    assert.deepEqual(await glob('[!ab].ts'), ['c.ts']);
+    // The directory searched from is a path, not a pattern.
+    assert.deepEqual(await glob('*.ts', '/w/b[1]'), ['f.ts']);
+    assert.deepEqual(await glob('*.ts', '/w/p(1)'), ['f.ts']);
+  });
+
+  it('keeps the usual patterns: **, {a,b}, [...], ?, ! and a basename for grep', async () => {
+    assert.deepEqual(await glob('**/*.py'), ['src/main.py', 'src/util.py']);
+    assert.deepEqual(await glob('src/**/*.{ts,js}'), ['src/lib/x.ts', 'src/lib/y.js']);
+    assert.deepEqual(await glob('src/*'), ['src/lib', 'src/main.py', 'src/util.py']);
+    assert.deepEqual(await glob('/w/proj/[ab].ts'), ['a.ts', 'b.ts']);
+    assert.deepEqual(await glob('?.ts'), ['a.ts', 'b.ts', 'c.ts']);
+    assert.deepEqual(await glob('\\*.ts', '/w/odd'), []);
+    assert.deepEqual(await glob('a.ts', '/w/odd'), ['a.ts']);
+    assert.deepEqual(await grep('*.py'), ['src/main.py', 'src/util.py']);
+    assert.deepEqual(await grep('src/lib/*'), ['src/lib/x.ts', 'src/lib/y.js']);
+    assert.deepEqual(await grep('*.{md,js}'), ['README.md', 'src/lib/y.js']);
+    assert.deepEqual(await grep('!*.{py,ts,js}'), ['README.md']);
+  });
+
+  it('refuses a pattern longer than 1024 characters', async () => {
+    const refused = (e: Error) => e instanceof ToolError && e.message === 'the glob pattern is too long: 1025 characters, at most 1024';
+    await assert.rejects(files.glob('*'.repeat(1025)), refused);
+    await assert.rejects(files.grep('needle', { glob: '?'.repeat(1025) }), refused);
+    assert.deepEqual(await glob(`${'?'.repeat(1020)}*.ts`), []);
+    assert.deepEqual(await grep(`${'?'.repeat(1019)}{a,b}`), []);
+  });
+});
+
+/** A box with files in memory, as much of one as Files and walk() read. */
+function memoryBox(files: Record<string, string>): H5Box {
+  const nodes = new Map<string, string | null>([['/', null]]); // null: a directory
+  for (const [path, text] of Object.entries(files)) {
+    nodes.set(path, text);
+    for (let d = path.slice(0, path.lastIndexOf('/')); d; d = d.slice(0, d.lastIndexOf('/'))) nodes.set(d, null);
+  }
+  const node = (path: string) => {
+    const n = nodes.get(path);
+    if (n === undefined) throw Object.assign(new Error(`${path}: no such file`), { name: 'H5BoxError', code: 'ENOENT' });
+    return n;
+  };
+  const box = {
+    exists: async (path: string) => nodes.has(path),
+    stat: async (path: string) => {
+      const n = node(path);
+      return { type: n === null ? 'directory' : 'file', size: n?.length ?? 0, mode: 0o644, mtimeMs: 0 };
+    },
+    readDirectory: async (dir: string) => {
+      node(dir);
+      const prefix = dir === '/' ? '/' : `${dir}/`;
+      return [...nodes]
+        .filter(([p]) => p.startsWith(prefix) && p !== '/' && !p.slice(prefix.length).includes('/'))
+        .map(([p, n]) => ({ name: p.slice(prefix.length), type: n === null ? 'directory' : 'file' }));
+    },
+    readFile: async (path: string, encoding?: string) => {
+      const n = node(path);
+      if (n === null) throw Object.assign(new Error(`${path}: is a directory`), { name: 'H5BoxError', code: 'EISDIR' });
+      return encoding ? n : enc(n);
+    },
+  };
+  return box as unknown as H5Box;
+}
 
 /** A toolkit with checkpoints and nothing else. */
 class Checkpoints extends Toolkit {

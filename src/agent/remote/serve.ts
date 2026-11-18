@@ -5,11 +5,10 @@
 // (allow: groups of operations, paths), and reconnects when the connection
 // drops; the server learns from `instance` whether it is still the same box.
 
-import picomatch from 'picomatch/posix.js';
 import type { CommandLimits } from '../../api/h5box.ts';
 import { H5BoxError, isH5BoxError } from '../../api/link.ts';
 import { concat as concatBytes } from '../../api/output.ts';
-import { resolvePath, type GrepOptions } from '../files.ts';
+import { absoluteGlob, resolvePath, type GrepOptions } from '../files.ts';
 import { ToolError } from '../text.ts';
 import { readAgentNotes, type AgentToolkit, type ShellOps } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
@@ -647,11 +646,8 @@ const OPS: Record<string, Op> = {
       const pattern = str(a, 'pattern');
       const base = await c.kit.files.resolve(opt<string>(a, 'path') ?? '.');
       const limited = !c.served.read.includes('/');
-      if (limited) {
-        // The walk starts at the pattern's fixed part: it must be inside.
-        const abs = pattern.startsWith('/') ? pattern : `${base === '/' ? '' : base}/${pattern}`;
-        await allowed(c, resolvePath('/', picomatch.scan(abs).base || '/'), 'read');
-      }
+      // The walk starts at the pattern's fixed part: it must be inside.
+      if (limited) await allowed(c, absoluteGlob(pattern, base).root, 'read');
       const r = await c.kit.files.glob(pattern, { path: base, hidden: opt(a, 'hidden'), noIgnore: opt(a, 'noIgnore'), limit: opt(a, 'limit') });
       return limited ? { ...r, paths: r.paths.filter((p) => under(p, c.served.read)) } : r;
     },
