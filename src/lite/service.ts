@@ -153,13 +153,20 @@ export class LiteService {
     const st = await this.fs.stat(req.cwd).catch(() => null);
     if (!st?.isDirectory) throw new H5BoxError(`${req.cwd}: no such directory`, E.NOENT);
     const t0 = Date.now();
+    // What is left of its time: it may have waited here behind a command line that ran on.
+    const timeoutMs = req.deadline - t0;
+    if (timeoutMs <= 0) {
+      const none = req.binary ? new Uint8Array(0) : '';
+      const reply: LiteExecReply = { stdout: none, stderr: none, exitCode: null, timedOut: true, aborted: false, truncated: false, durationMs: 0 };
+      return req.state ? { ...reply, cwd: req.cwd, vars: req.env } : reply;
+    }
     const run: Run = { abort: new AbortController(), timedOut: false, aborted: false };
     this.runs.set(req.id, run);
     // The shell's own deadline stops it even in a loop that never yields; this ends it while it waits (sleep, a host command).
     const timer = setTimeout(() => {
       run.timedOut = true;
       run.abort.abort();
-    }, req.timeoutMs);
+    }, timeoutMs);
     try {
       const bash = new Bash({
         fs: this.fs,
@@ -167,7 +174,7 @@ export class LiteService {
         env: req.env,
         commands: this.commands,
         customCommands: this.ownCommands(req.id, run),
-        executionLimits: { maxExecutionTimeMs: req.timeoutMs, maxOutputSize: LITE_MAX_OUTPUT },
+        executionLimits: { maxExecutionTimeMs: timeoutMs, maxOutputSize: LITE_MAX_OUTPUT },
         processInfo: { pid: req.id, ppid: 1, uid: 0, gid: 0 },
         defenseInDepth: this.options.defenseInDepth ?? false,
       });
@@ -183,7 +190,8 @@ export class LiteService {
         exitCode: 1,
         env: { PWD: req.cwd } as Record<string, string>,
       }));
-      if (!run.aborted && !run.timedOut && Date.now() - t0 >= req.timeoutMs) run.timedOut = true;
+      // just-bash's own deadline may stop it a moment before this worker's timer (exit 124 and its words on it).
+      if (!run.aborted && !run.timedOut && (Date.now() >= req.deadline || (r.exitCode === 124 && /execution deadline/.test(r.stderr)))) run.timedOut = true;
       const ended = run.timedOut || run.aborted;
       const out = new OutputBuffer(req.maxOutputBytes);
       const err = new OutputBuffer(req.maxOutputBytes);
@@ -240,7 +248,8 @@ export class LiteService {
       const signals = [run.abort.signal, ctx.signal].filter((s): s is AbortSignal => !!s);
       const ended = (): void => {
         if (!this.calls.delete(id)) return;
-        const how = run.timedOut ? 'its command timed out' : this.closed ? 'the box was shut down' : 'its command was aborted';
+        // Nothing but the page, a shutdown or the deadline (this worker's timer or just-bash's own, a moment apart) ends one early.
+        const how = this.closed ? 'the box was shut down' : run.aborted ? 'its command was aborted' : 'its command timed out';
         this.emit({ type: 'hostcmd-end', id, reason: `${name} ended before its handler did: ${how}` });
         resolve({ stdout: '', stderr: '', exitCode: 130 });
       };

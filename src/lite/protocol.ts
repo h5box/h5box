@@ -36,8 +36,11 @@ export interface LiteExecRequest {
   /** The whole environment: the shell's variables at the start. */
   env: Record<string, string>;
   stdin?: string | Uint8Array;
-  /** Milliseconds it may run. */
-  timeoutMs: number;
+  /**
+   * When it must have ended (Date.now() time, the page's and the worker's alike): counted from when the page
+   * sent it, so that a command line that waited behind another gets no more time than it was given.
+   */
+  deadline: number;
   /** Bytes of stdout and of stderr kept, each (start and end). */
   maxOutputBytes: number;
   /** Output as bytes rather than text. */

@@ -8,6 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { H5Box } from '../../src/api/h5box.ts';
 import { isH5BoxError, WorkerLink, type KernelLink } from '../../src/api/link.ts';
 import { ToolkitHub } from '../../src/agent/remote/client.ts';
@@ -280,7 +281,42 @@ describe('lite box: what it has not', () => {
     ]);
   });
 
-  it('fails for good when its worker stops answering past a deadline', async () => {
+  it('does not take a worker that runs a long command line for hung: one waiting behind it ends timed out', async () => {
+    // The worker in a thread of its own, as in a browser: the page's hang check runs while the shell spins.
+    const { port1, port2 } = new MessageChannel();
+    const service = new URL('../../src/lite/service.ts', import.meta.url).href;
+    const thread = new Worker(`import(${JSON.stringify(service)}).then((m) => m.serveLite(require('node:worker_threads').workerData.port))`, {
+      eval: true,
+      workerData: { port: port2 },
+      transferList: [port2 as never],
+    });
+    const link = new WorkerLink(port1 as never, { type: 'lite-boot', reason: REASON }, () => {
+      port1.close();
+      void thread.terminate();
+    });
+    await link.ready;
+    const box = new LiteBox(link, link.lite!, [], { hungMs: 50 });
+    boxes.push(box);
+    const t0 = Date.now();
+    // Spins until the shell's command limit, far longer than the next one's deadline and the check's 50 ms.
+    const long = box.exec('while true; do :; done', { timeoutMs: 30_000 });
+    const short = await box.exec('echo never', { timeoutMs: 10 });
+    const spun = await long;
+    assert.ok(Date.now() - t0 > 100, `the loop ended after only ${Date.now() - t0} ms`);
+    assert.deepEqual([short.stdout, short.exitCode, short.signal, short.timedOut, short.aborted], ['', null, 'SIGTERM', true, false]);
+    assert.equal(spun.exitCode, 126);
+    assert.match(spun.stderr, /too many commands executed/);
+    // Not failed: the box goes on.
+    assert.equal((await box.exec('echo still here')).stdout, 'still here\n');
+    // A session's command that ran out of time while it waited keeps the session where it was.
+    const sh = box.openShell({ cwd: '/tmp', env: { KEEP: 'k' } });
+    const busy = box.exec('while true; do :; done', { timeoutMs: 30_000 });
+    assert.equal((await sh.run('cd /; KEEP=lost', { timeoutMs: 10 })).timedOut, true);
+    await busy;
+    assert.equal((await sh.run('pwd; echo $KEEP')).stdout, '/tmp\nk\n');
+  });
+
+  it('fails for good when no command line in flight is answered past every deadline', async () => {
     const pending: ((err: Error) => void)[] = [];
     let closed = false;
     const link = {
@@ -289,10 +325,14 @@ describe('lite box: what it has not', () => {
       close: async () => void (closed = true),
       fail: (message: string) => pending.splice(0).forEach((reject) => reject(new Error(message))),
     } as unknown as KernelLink & Pick<WorkerLink, 'fail'>;
-    const box = new LiteBox(link, { reason: REASON, commands: [] });
+    const box = new LiteBox(link, { reason: REASON, commands: [] }, [], { hungMs: 50 });
     const t0 = Date.now();
-    await assert.rejects(box.exec('while :; do :; done', { timeoutMs: 50 }), /stopped responding/);
-    assert.ok(Date.now() - t0 >= 5000);
+    const first = assert.rejects(box.exec('while :; do :; done', { timeoutMs: 20 }), /stopped responding/);
+    const second = assert.rejects(box.exec('sleep 1', { timeoutMs: 200 }), /stopped responding/);
+    await Promise.all([first, second]);
+    // Not at the first one's deadline: at the latest one's, plus the 50 ms.
+    const ms = Date.now() - t0;
+    assert.ok(ms >= 240 && ms < 2000, `${ms} ms`);
     assert.equal(closed, true);
     await assert.rejects(box.readFile('/x'), (err: Error) => isH5BoxError(err, 'EIO') && /stopped responding and was shut down/.test(err.message));
   });

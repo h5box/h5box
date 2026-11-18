@@ -205,13 +205,15 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 - **截止时间。**
   - 每条命令行都有截止时间（`timeoutMs`，默认 10 分钟），交给 just-bash 自己的 `maxExecutionTimeMs`。不让出的循环也在那时停下。
   - Worker 另有一个定时器，在命令等待时（`sleep`、宿主命令）结束它。
+  - 截止时刻从页面发出命令时算起：排在别的命令后面等过的，到 Worker 手里只剩余下的时间；已经过了截止的，不再运行，直接给超时的结果（`timedOut: true`）。
 - **中止。**
   - 中止的消息要等 shell 下一次停顿才处理：`sleep`、宿主命令、一次执行结束。
   - 一直空转的命令要等到命令数上限或截止时间，默认限制下不超过约 1 s。
 - **超时或中止的命令不给输出。** just-bash 在被中止时丢掉这次执行已有的输出，所以结果里 stdout、stderr 是空的（完整 box 会给出结束前的输出）。
 - **卡死。**
-  - 一条命令行过了截止时间 5 s 还没有回答，就当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。
-  - 正常情况下只有 just-bash 自己出 bug 才会这样。
+  - 页面记着每条在途命令行的截止时刻。只有当**所有**在途命令行都过了各自的截止 5 s 还没有回答时，才当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。
+  - 只要还有一条命令行没到截止（可能还在合法地跑），排在它后面的命令就只是等着，不算卡死：判定推迟到在途命令里最晚的截止之后 5 s 再看。Worker 腾出手来以后，等着的命令照常拿到自己的结果，过了截止的就是 `timedOut`，box 照常可用。
+  - 剩下的误报只有一种：一条命令自己过了截止 5 s 以上还不让出。shell 在截止时会自己停下，所以正常情况下只有 just-bash 自己出 bug 才会这样。
   - 不悄悄换一个新的 Worker：那等于默默丢掉所有文件。
 - **输出。**
   - 一次执行的输出合计至多 16 MiB（含管道中间的数据和重定向到文件的数据）；超过时以 126 结束，stderr 是 `total output size exceeded`。
@@ -226,7 +228,7 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - `xargs` 不认 `-I`，也不认 `-n1` 这种连写（`-n 1` 可以）；
   - `ls` 的报错是 `ls: x: No such file or directory`；
   - 报错里偶尔带 just-bash 自己的提示（如 `increase executionLimits.maxCommandCount`）。
-- **一个 box 一个 Worker。** 命令行可以同时跑（异步交错），但都在这一个线程里：一条空转的命令会让别的命令和文件调用排在它后面，最多等到它触到上限。
+- **一个 box 一个 Worker。** 命令行可以同时跑（异步交错），但都在这一个线程里：一条空转的命令会让别的命令和文件调用排在它后面，最多等到它触到上限或截止；排在后面的命令过了截止就是超时（见上面的“卡死”），不会让 box 失效。
 
 ## 体积
 
@@ -238,8 +240,8 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 | `agent.js` | 122,189 B | 122,891 B（+702） | 42,926 → 43,158 |
 | `frame.js` | 9,566 B | 9,961 B（+395） | 4,411 → 4,540 |
 | `kernel.worker.js`、`process.worker.js` | 不变 | 不变 | 不变 |
-| `lite.js`（页面一侧，回退时 `import()`） | — | 12,863 B | 5,367（br 4,780） |
-| `lite.worker.js`（Worker，回退时下载） | — | 1,290,251 B | 364,210（br 291,729） |
+| `lite.js`（页面一侧，回退时 `import()`） | — | 13,341 B | 5,509（br 4,916） |
+| `lite.worker.js`（Worker，回退时下载） | — | 1,290,478 B | 364,286（br 291,960） |
 
 - `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
 - 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
@@ -268,7 +270,8 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
   - 文件：错误的 errno、`fsBytes`、重定向写满时的状态。
   - 宿主命令：参数、环境、stdin、返回值与抛错、运行时注册与注销、超时时 `signal` 触发、调用数上限。
   - `H5Box` 的每个方法：要么有，要么以 `EOPNOTSUPP` 拒绝。
-  - `ignoredOptions`；Worker 不回答时的 `EIO`；会话的状态。
+  - `ignoredOptions`；会话的状态。
+  - 卡死的判定：Worker 在另一个线程（`worker_threads`）里空转时，排在后面、截止很短的命令得到超时结果，box 照常可用；所有在途命令都过了截止加判定时长仍不回答时才 `EIO`（判定时长在测试里注入为 50 ms）。
   - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
 - `tests/e2e/steps/56-lite.mjs`（Chromium）：
   - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。
