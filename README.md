@@ -30,6 +30,22 @@ npm run serve
 node bin/h5box.mjs
 ```
 
+## 附带的程序包
+
+不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（在 shell 里输入 `help` 列出）。GitHub release 附带预编译的程序包 `h5box-apps-<版本>.tar.gz`，装上后有 BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make 等）、git、curl、Python 3.14 与 pip、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua 和 OpenSSH 客户端。各程序的许可与对应源码（同一个 release 的 `h5box-apps-<版本>-source.tar`）见附件里的 `THIRD-PARTY.md` 与 [`docs/third-party-programs.md`](docs/third-party-programs.md)。
+
+把附件放在仓库根目录，解进 `demo/apps/`（原有的文件保留，同名的替换），再重新构建：
+
+```bash
+tar -xzf h5box-apps-0.1.0.tar.gz -C demo --strip-components=1 h5box-apps-0.1.0/apps
+```
+
+```bash
+npm run build
+```
+
+包里的 Node.js 运行时（`node`、`npm`）是实验性的，默认关闭：演示页的地址加 `?node=1` 才能运行（原因见下文“浏览器与安全”）。
+
 ## 在页面里使用
 
 ```ts
@@ -40,11 +56,17 @@ const term = await box.createTerminal(xterm);            // 接上一个 xterm.j
 await box.run('/bin/sh', [], { terminal: term, cwd: '/root' });
 ```
 
+- `rootfs` 是根文件系统镜像，`npm run build` 生成 `demo/rootfs.h5img`。
 - 页面必须跨源隔离，响应头要带 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。
   用 `boot({ frame })` 且 frame 页面带 `Document-Isolation-Policy` 时，Chromium 137 起嵌入页面可以不隔离；不满足时 `boot()` 以 `code === 'EOPNOTSUPP'` 拒绝。
-- `dist/` 里的 `h5box.js`、`kernel.worker.js`、`process.worker.js` 放在同一目录；`portal.sw.js` 放在站点根路径。
+- `dist/` 里的文件放在同一目录（`lite.*` 只在回退时加载，`frame.*` 只在 `boot({ frame })` 时用）；`portal.sw.js` 放在站点根路径。
 - 站点的 Content-Security-Policy 如果不允许 `blob:` worker，给 `boot()` 传 `cacheWorkerScript: false`。
 - 完整示例见 [`demo/main.ts`](demo/main.ts)；Node 里的用法见 [`src/node/index.ts`](src/node/index.ts)。
+
+## 浏览器与安全
+
+- Chromium、Firefox 上全部测试通过；WebKit（Playwright 的 Linux 构建）只作记录；真正的 Safari 与移动端没测过。已知限制见 [`docs/status.md`](docs/status.md)。
+- 沙箱的边界是 WebAssembly：box 里的 WebAssembly 程序只能调用内核给它的导入，碰不到页面。不在这条边界内的有 JavaScript 可执行文件（Node.js 运行时，所以默认关闭）和经 Portal 交付、与嵌入页面同源的页面；要把 box 与嵌入页面隔开，用 `boot({ frame })`（见 [`docs/architecture.md`](docs/architecture.md) 的“隔离的源”）。
 
 ## 文档
 
