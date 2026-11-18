@@ -12,6 +12,28 @@ export const JUST_BASH_VERSION = '3.6.0';
 /** The file patched: just-bash/browser. */
 export const JUST_BASH_BROWSER = /[\\/]node_modules[\\/]just-bash[\\/]dist[\\/]bundle[\\/]browser\.js$/;
 
+import type { ExecResult, IFileSystem } from 'just-bash/browser';
+
+/** A script file the shell is about to run (JustBashHooks.script). */
+export interface ScriptCall {
+  fs: IFileSystem;
+  /** The shell's working directory. */
+  cwd: string;
+  /** The commands the shell has (its own and the custom ones), by name. */
+  commands: ReadonlyMap<string, unknown>;
+  /** The script, absolute, and its arguments. */
+  path: string;
+  args: string[];
+  /** How many interpreters that are scripts themselves led here: 0 for the script that was run. */
+  depth: number;
+  /** just-bash's own way: the file as a bash script, its first line, if `#!`, dropped. */
+  shell(): Promise<ExecResult>;
+  /** Runs command `name` (not a function of the shell) with `args`, and the script's stdin, environment and directory. */
+  run(name: string, args: string[]): Promise<ExecResult>;
+  /** Runs `path` as a script with `args` (an interpreter that is a script): `depth` one more. */
+  script(path: string, args: string[]): Promise<ExecResult>;
+}
+
 /** What the patched bundle asks of h5box (`h5boxHooks`, exported from just-bash/browser). */
 export interface JustBashHooks {
   /**
@@ -21,6 +43,12 @@ export interface JustBashHooks {
    * which an error of the file system ends the whole command line.
    */
   openFailure?: (err: unknown) => string | undefined;
+  /**
+   * A script file is run (`./x`, `x` on PATH; not `bash x`, which reads it):
+   * just-bash would run any as a bash script; this may run the interpreter
+   * of its `#!` line instead. Undefined: just-bash's own way.
+   */
+  script?: (call: ScriptCall) => Promise<ExecResult>;
 }
 
 declare module 'just-bash/browser' {
@@ -39,6 +67,14 @@ const PATCHES: Patch[] = [
     why: 'a redirection that cannot open its file fails that command, not the command line (openFailure)',
     find: 'catch(l){if(!s)throw l;return{error:X("",`bash: ${t}: cannot open redirect target\n`,1)}}',
     replace: 'catch(l){let h=h5boxHooks.openFailure?.(l);if(!s&&!h)throw l;return{error:X("",`bash: ${t}: ${h??"cannot open redirect target"}\n`,1)}}',
+  },
+  {
+    why: 'a script file runs the interpreter its #! line names (script)',
+    find: 'async executeUserScript(t,n,r=""){return f8(this.ctx,t,n,r,s=>this.executeScript(s))}',
+    replace:
+      'async executeUserScript(t,n,r="",d=0){let f=()=>f8(this.ctx,t,n,r,s=>this.executeScript(s)),h=h5boxHooks.script;' +
+      'return h?h({fs:this.ctx.fs,cwd:this.ctx.state.cwd,commands:this.ctx.commands,path:t,args:n,depth:d,shell:f,' +
+      'run:(c,a)=>this.runCommand(c,a,a.map(()=>!0),r,!0,!0),script:(p,a)=>this.executeUserScript(p,a,r,d+1)}):f()}',
   },
 ];
 

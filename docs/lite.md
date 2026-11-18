@@ -66,7 +66,7 @@ timeout touch tr tree true unalias unexpand uniq wc which whoami xargs yes
 ```
 
 - shell 的内建命令另算：`cd`、`export`、`set`、`read`、`test`/`[`、`[[ ]]`、`source`、`eval`、`local`、`declare`、`shift`、`getopts`、`type`、`command` 等。
-- 语法覆盖常见的写法：管道；`>`、`>>`、`2>&1`、`<`、here-doc、`<<<`；`&&`、`||`、`;`；`${x:-d}` 一类展开；算术；数组；`[[ =~ ]]`；if、for、while、until、case；函数；`$(…)`、`<(…)`；花括号展开；通配符；`bash`/`sh` 跑脚本、执行 `./s.sh`。
+- 语法覆盖常见的写法：管道；`>`、`>>`、`2>&1`、`<`、here-doc、`<<<`；`&&`、`||`、`;`；`${x:-d}` 一类展开；算术；数组；`[[ =~ ]]`；if、for、while、until、case；函数；`$(…)`、`<(…)`；花括号展开；通配符；`bash`/`sh` 跑脚本、执行 `./s.sh`（认 `#!`，见下面的“脚本文件与 `#!`”）。
 - 去掉了四个在浏览器里用不了的命令：`gzip`、`gunzip`、`zcat` 要 node:zlib，`html-to-markdown` 要 DOM。
 - just-bash 浏览器版本来就没有的命令（`tar`、`yq`、`xan`、`sqlite3`、`python3`、`js-exec`）以 127 退出，报的是它自己的原话 `command not available in browser environments`。
 - `git`、`node`、`curl` 等报 `command not found`。
@@ -154,6 +154,27 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 没有终端：`isTTY` 都是 false。
 - `ctx.pid` 与 `ctx.cmd` 都是这条命令行的编号，即 `exec` 结果里的 `pid`。
 - 命令行超时或被中止时，进行中的调用的 `ctx.signal` 触发，`reason` 是 `ECANCELED`，消息如 `hang ended before its handler did: its command timed out`。
+
+### 脚本文件与 `#!`
+
+执行一个脚本文件时（按路径 `/skills/x/scripts/run a`、`./run`、`"$(dirname "$0")/run"`，或按 PATH 找到的），照 Linux 和 bash 看第一行：`#!解释器 [一个参数]` 执行 `解释器 [参数] 脚本路径 实参…`。精简 box 里没有真的程序，解释器这样找：
+
+- 按路径的最后一段找**命令**：宿主命令、just-bash 自己的命令（`#!/bin/browser run` 是宿主命令 `browser`，argv 为 `['browser', 'run', 脚本路径, 实参…]`）。按命令自己的桩（`/usr/bin/名字`）去执行，所以同名的内建命令（`wait`、`test`……）和 shell 函数不会顶替它。
+- `#!/usr/bin/env 名字 [参数…]` 按 `名字` 找，后面的词是它的参数（同 `env -S`；`-S` 写不写都行）。
+- 解释器是 `sh`、`bash`（含 `#!/usr/bin/env bash`）：照旧当 bash 脚本跑（去掉第一行；`#!/bin/sh -e` 的选项不起作用）。没有 `#!` 的文件也一样。
+- 找不到命令时，解释器若是文件系统里一个带 `#!` 的可执行脚本，就照它再来一层：一条链上至多 4 个脚本（同 Linux 的“4 levels of binfmt rewrites”），再多报 `Too many levels of symbolic links`。解释器是没有 `#!` 的文件时，同 bash（内核报 `ENOEXEC` 后 bash 自己来），把原来的脚本当 shell 脚本跑。
+- 都不成：`bash: 脚本: 解释器: bad interpreter: No such file or directory`，退出码 126（不可执行的解释器是 `Permission denied`）。精简 box 里除宿主命令和 just-bash 的命令外没有解释器：`#!/usr/bin/env python3` 就是这样。
+
+传给解释器命令的：
+
+- 脚本路径是绝对路径（just-bash 找到的那个，`./run` 也给 `/skills/x/scripts/run`），解释器能凭它再读到这个文件（宿主命令里 `ctx.box.readFile(ctx.argv[2])`）；shell 脚本里的 `$0` 也是它。
+- 标准输入（管道、`<`）、导出的变量、工作目录、超时与中止，都与直接执行这个命令一样。
+
+`bash x`、`sh x`、`source x` 照 bash：不看 `#!`，当 shell 脚本读，也不要执行位。
+
+**执行位。** just-bash 按路径执行文件之前查执行位（三个 x 位有一个就行，不分属主），没有的报 `Permission denied`、退出码 126；按 PATH 找命令时跳过没有执行位的文件（找不到就是 `command not found`、127）；`type`、`command -v`、`which` 同样。目录按路径执行也报 `Permission denied`。解释器是脚本时也要执行位。所以挂载进来的目录里，要能执行的脚本得报带 x 位的模式（如 `0o755`）。`/bin/名字`、`/usr/bin/名字` 的命令桩不看模式。
+
+与 bash 的不同：报错里的脚本路径是绝对路径；解释器链中间一层出错时，报的是那一层（bash 报最外层的脚本和它的解释器）。
 
 ### shell 会话与 agent 的工具
 
@@ -291,7 +312,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 
 | `code` | 情形 | 消息开头 |
 | --- | --- | --- |
-| `ECONNREFUSED` | 取不到 `lite.worker.js`：服务器没发 CORS 头、宿主 CSP 的 `connect-src` 不放行、网络不通（浏览器不告诉页面是哪一种，控制台里有） | `ECONNREFUSED: cannot download <URL> (<浏览器的说法>). …` |
+| `ECONNREFUSED` | 取不到 `lite.worker.js`：服务器没发 CORS 头、宿主 CSP 的 `connect-src` 不放行、网络不通（浏览器不告诉页面是哪一种，控制台里有） | `ECONNREFUSED: cannot download <URL> (<浏览器的说法>): …` |
 | `ENOENT`、`EIO` | 服务器回 404，或别的错误状态 | `ENOENT: cannot download <URL>: HTTP 404` |
 | `EACCES` | 宿主 CSP 不许从 blob: 起 Worker（Chromium 不抛，Worker 的 `error` 事件没有消息；按规范有的浏览器在 `new Worker` 时抛 `SecurityError`，两种都报这个） | `EACCES: this page may not start a worker from a blob: URL …` |
 | `ECONNREFUSED` | 加载不了 `lite.js`：不在、没有 CORS 头、宿主 CSP 的 `script-src` 不放行 | `ECONNREFUSED: cannot load <URL> (…)` |
@@ -401,7 +422,10 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/bundle/browser.js`）时打补丁，不 fork、不拷贝：
 
 - 补丁在 `src/lite/just-bash-patch.ts`：每处是“一段原文 → 替换”，原文在文件里必须恰好出现一次；再在末尾加一个导出 `h5boxHooks`。替换只把事交给 `h5boxHooks` 上的函数，做法写在 TypeScript 里（`src/lite/shell-hooks.ts`，Worker 的服务导入它时装上）。
-- 现在一处：重定向打不开文件时问 `openFailure`，只让这一条命令失败（见“限制”里的“文件系统的错误”）。
+- 现在两处：
+  - 重定向打不开文件时问 `openFailure`，只让这一条命令失败（见“限制”里的“文件系统的错误”）。
+  - 解释器方法 `executeUserScript`（执行脚本文件的唯一入口：按路径、按 PATH、hash 表里的都经它；`bash x`、`source x` 不经它）整个交给 `script`，带上文件系统、工作目录、命令表、层数，和三个办法：照 just-bash 原样跑（`shell`）、执行一个命令（解释器的 `runCommand`，带这个脚本的 stdin）、再执行一个脚本（层数加一）。`#!` 的解读全在 `shell-hooks.ts`（见“脚本文件与 `#!`”）。
+- 为什么打补丁：just-bash 3.6.0 与 3.6.1 都没有接管“执行一个脚本文件”的扩展点（`.d.ts`、README、`AGENTS.md` 里都没有；3.6.1 的这个函数没变，同样一律当 bash 跑）。在这一层不改它的办法都站不住：包一层文件系统分不清读文件的是 `cat` 还是执行；自定义命令只能按命令名接管，脚本是按路径找到的；AST 变换插件看不到运行时才定下来的命令词（`"$(dirname "$0")/x"`、PATH 里的名字）；重定向的打开失败 just-bash 不看错误的形式，任何错误都抛出（只认它自己不导出的错误类）。
 - 打包与直接跑源码走同一份：`scripts/build.mjs` 给 `lite.worker.js` 的 esbuild 加一个 onLoad 插件；Node 用 `node --import ./src/lite/just-bash-register.ts`（`module.registerHooks` 的 load 钩子，`npm run test:unit` 带着它）。Node 的 worker 线程不跑 `--import` 的模块，要先 `import` 这个文件（`tests/unit/lite.test.ts` 的 `threadBox`）。
 - 对不上时明确失败：原文找不到或不止一处，构建和导入都以 `… h5box's patch (…) does not fit … written for just-bash 3.6.0` 失败；没打补丁就加载了 just-bash（如单独跑测试文件忘了 `--import`），`shell-hooks.ts` 以 `just-bash/browser is not patched for h5box …` 失败。
 - 升级 just-bash 时：先看补丁的每段原文还在不在、意思变没变（压缩后的变量名会变），改 `just-bash-patch.ts` 里的版本号。
@@ -435,10 +459,12 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
     - 第一眼之后、第二眼之前得到回答，box 照常可用；
     - 两眼都没有回答才 `EIO`，时刻在最晚的截止加两个判定时长之后。
   - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
+- `tests/unit/lite-scripts.test.ts`：`#!` 的解读；宿主命令作解释器（按路径、`./`、`"$(dirname "$0")/x"`、PATH 里自己的脚本）；stdin、导出的变量、目录、退出码；`env` 形式（含 `-S` 和参数）、shell 解释器、没有 `#!`、`bash x`/`sh x`；找不到或不能执行的解释器（126）、没有执行位的脚本；解释器是脚本（两层、shell 包装、没有 `#!` 的解释器、4 个脚本的上限）；超时与中止传到解释器命令（命令名与内建命令同名）。
 - `tests/unit/lite-worker.test.ts`（假的页面）：同源按 URL 起、跨源取回后从 blob: 起并在就绪后释放；各种失败的 `code`，含 `new Worker` 就抛的浏览器。
 - `tests/e2e/steps/56-lite.mjs`（三种浏览器）：
   - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。
   - 不支持的接口报 `EOPNOTSUPP`；空转时页面的定时器；只下载两个 lite 产物。
+  - `#!/bin/browser run` 的脚本执行宿主命令 `browser`，argv 是 `['browser', 'run', 脚本路径, 实参…]`，stdin、目录照传，处理函数读得到脚本。
   - 不带 fallback 仍拒绝。
   - frame 不隔离时由 frame 在自己的源上起 Worker。
   - h5box 从另一个源（带 CORS）加载、`baseUrl` 指到那里：从 blob: 起 Worker、跑命令；宿主 CSP 的 `connect-src`、`worker-src`、`script-src`，服务器没有 CORS、404、脚本出错，各以自己的 `code` 当即拒绝。

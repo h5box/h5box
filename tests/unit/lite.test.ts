@@ -179,6 +179,8 @@ describe('lite box: the patched just-bash', () => {
     const source = await readFile(file, 'utf8');
     const patched = patchJustBash(source);
     assert.match(patched, /\nvar h5boxHooks=\{\};export\{h5boxHooks\};\n$/);
+    // Both patches: the redirection's open, the script file.
+    assert.deepEqual(patched.match(/h5boxHooks\.\w+/g), ['h5boxHooks.openFailure', 'h5boxHooks.script']);
     assert.throws(() => patchJustBash(source.replace('catch(l){if(!s)throw l;', 'catch(e){if(!s)throw e;')), /does not fit: its text occurs nowhere\. It is written for just-bash 3\.6\.0/);
     assert.throws(() => patchJustBash(patched), /patched twice/);
   });

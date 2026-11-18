@@ -227,6 +227,30 @@ export default async function ({ page, step, assert, root }) {
       await p.evaluate(() => window.liteBox.shutdown());
     });
 
+    await step('lite box: a script whose #! line names a host command runs it, with the script and its arguments', async () => {
+      const r = await p.evaluate(async () => {
+        const { boot } = await import('/dist/h5box.js');
+        const calls = [];
+        const browser = async (ctx) => {
+          calls.push({ argv: ctx.argv, stdin: await ctx.stdin.text(), script: await ctx.box.readFile(ctx.argv[2], 'utf-8'), cwd: ctx.cwd });
+          return 'done\n';
+        };
+        const box = await boot({ fallback: 'lite', commands: { browser } });
+        try {
+          await box.writeFile('/skills/web/scripts/open', '#!/bin/browser run\nopen https://example.com\n', { mode: 0o755 });
+          const r = await box.exec('echo in | /skills/web/scripts/open --tab "a b"; cd /skills/web/scripts && ./open; echo "rc=$?"');
+          return { out: r.stdout, err: r.stderr, calls };
+        } finally {
+          await box.shutdown();
+        }
+      });
+      assert.deepEqual([r.out, r.err], ['done\ndone\nrc=0\n', '']);
+      assert.deepEqual(r.calls, [
+        { argv: ['browser', 'run', '/skills/web/scripts/open', '--tab', 'a b'], stdin: 'in\n', script: '#!/bin/browser run\nopen https://example.com\n', cwd: '/' },
+        { argv: ['browser', 'run', '/skills/web/scripts/open'], stdin: '', script: '#!/bin/browser run\nopen https://example.com\n', cwd: '/skills/web/scripts' },
+      ]);
+    });
+
     await step('lite box: without fallback, boot() still rejects with EOPNOTSUPP', async () => {
       const r = await p.evaluate(async () => {
         const { boot } = await import('/dist/h5box.js');
@@ -319,7 +343,7 @@ export default async function ({ page, step, assert, root }) {
       assert.equal(pageSide.code, 'ECONNREFUSED');
       assert.match(pageSide.message, /^ECONNREFUSED: cannot load http:\/\/localhost:\d+\/dist\/lite\.js \(.+\): .*script-src/);
       assert.equal(connect.code, 'ECONNREFUSED');
-      assert.match(connect.message, /^ECONNREFUSED: cannot download http:\/\/localhost:\d+\/dist\/lite\.worker\.js \(.+\)\. .*Access-Control-Allow-Origin.*connect-src/);
+      assert.match(connect.message, /^ECONNREFUSED: cannot download http:\/\/localhost:\d+\/dist\/lite\.worker\.js \(.+\): .*Access-Control-Allow-Origin.*connect-src/);
       assert.equal(noCors.code, 'ECONNREFUSED');
       for (const r of [worker, script]) {
         assert.equal(r.code, 'EACCES');

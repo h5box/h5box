@@ -331,8 +331,8 @@ function loadLite(base: URL): Promise<typeof import('./lite/box.ts')> {
   const loading = (import(/* @vite-ignore */ url) as Promise<typeof import('./lite/box.ts')>).catch((err: unknown) => {
     // The browser does not say why: not there, or (from another origin) refused by CORS or this page's script-src.
     throw new H5BoxError(
-      `ECONNREFUSED: cannot load ${url} (${(err as Error)?.message ?? err}): it must be next to h5box.js; on another origin than this page, ` +
-        "its server must allow this page's origin by CORS and this page's Content-Security-Policy must allow it in script-src (docs/lite.md)",
+      `ECONNREFUSED: cannot load ${url} (${(err as Error)?.message ?? err}): it goes next to h5box.js; on another origin than ` +
+        "this page, it needs CORS and this page's script-src (docs/lite.md)",
       E.CONNREFUSED,
     );
   });
