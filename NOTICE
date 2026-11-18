@@ -24,6 +24,19 @@ others) are not part of this repository and keep their own licences. The
 kernel and the browser bundles contain no copyleft code: copyleft programs
 are only ever separate programs in a root filesystem image.
 
+Each GitHub release of h5box may come with a package of such programs,
+prebuilt: h5box-apps-<version>.tar.gz (the files of demo/apps/), with their
+corresponding source in h5box-apps-<version>-source.tar in the same release.
+Neither is part of this repository or of the browser bundles. Each program
+keeps its own licence: the package's THIRD-PARTY.md lists, for every file,
+the components it is made of, their licences, their source packages and the
+commit of this repository they were built with, and its LICENSES/ directory
+holds each component's licence files as its source tree has them
+(docs/third-party-programs.md sums the list up). Its lua.wasm and vim.wasm
+are the WALI project's prebuilt Lua 5.4.6 (MIT licence) and Vim 9.0 (the Vim
+licence), built from unmodified sources, which h5box only runs through
+tools/prepare-wasm.mjs.
+
 Some of this project's own source files are compiled into those programs,
 among them programs licensed under GPL-2.0-only (BusyBox and git), with which
 the Apache License 2.0 is not compatible. These files are therefore licensed
@@ -33,8 +46,14 @@ says so in its first line):
 - tools/toolchain/git-http.c (git-remote-http, with git)
 - tools/toolchain/sqlite-noshm.c (Python, the sqlite3 program and the
   Node.js runtime's native library)
-- tools/toolchain/rust/unwind.c (ripgrep and fd)
-- tools/toolchain/ffmpeg/sjlj.c, startup.c and multicall.c (FFmpeg)
+- tools/toolchain/rust/unwind.c (ripgrep and fd), except its UNWIND_THROW
+  part, which follows LLVM libunwind's src/Unwind-wasm.c and is under the
+  Apache License 2.0 with LLVM Exceptions
+- tools/toolchain/ffmpeg/sjlj.c, startup.c and multicall.c (FFmpeg); sjlj.c
+  is written after wasi-libc's libsetjmp run time
+  (libc-top-half/musl/src/setjmp/wasm32/rt.c, YAMAMOTO Takashi), which
+  wasi-libc licenses under the Apache License 2.0 with LLVM Exceptions, the
+  Apache License 2.0 or the MIT licence
 The same holds for the instructions that tools/prepare-wasm.mjs adds to a
 program (the signal poll); the tool itself stays under the Apache License
 2.0. tools/toolchain/wali_rt.c, which the toolchain image adds to the
@@ -44,12 +63,23 @@ Ramesh) with this project's comments, and is licensed under the MIT licence.
 
 curl as tools/toolchain/build-curl.sh builds it (the curl licence), and git's
 git-remote-http, which tools/toolchain/build-git.sh links against the same
-libcurl, link Mbed TLS with TF-PSA-Crypto (Apache License 2.0), nghttp2 (MIT
-licence, Copyright (c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and nghttp2
-contributors) and zlib (Zlib). The results (demo/apps/curl.wasm,
+libcurl, link Mbed TLS with TF-PSA-Crypto, nghttp2 (MIT licence, Copyright
+(c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and nghttp2 contributors) and
+zlib (Zlib). Mbed TLS and TF-PSA-Crypto are licensed under Apache-2.0 OR
+GPL-2.0-or-later (their LICENSE files): curl, tlsproxy and the Node.js
+runtime's native library use them under the Apache License 2.0;
+git-remote-http, which combines them with GPL-2.0-only git code, uses them
+under GPL-2.0-or-later. The results (demo/apps/curl.wasm,
 demo/apps/git-remote-http.wasm) are not part of this repository or of the
 browser bundles; a root filesystem image built with them present contains
 them (the versions and sources are listed in docs/toolchain.md).
+
+CPython (PSF-2.0) as tools/toolchain/build-python.sh builds it links OpenSSL
+3.5.9 (Apache License 2.0), SQLite (below) and zlib (Zlib), without GNU
+readline, gdbm or curses, and installs pip (MIT) with the libraries pip
+bundles, each under its own licence. The results (demo/apps/python3.wasm,
+demo/apps/python3-lib.tar.gz) are not part of this repository or of the
+browser bundles.
 
 FFmpeg as tools/toolchain/build-ffmpeg.sh builds it is LGPL-2.1-or-later and
 links openh264 (BSD-2-Clause), libvpx and libwebp (BSD-3-Clause, each with a
@@ -93,7 +123,8 @@ OR Apache-2.0 and similar permissive licences) and wali-musl (MIT); ripgrep
 also links PCRE2 (BSD-3-Clause WITH PCRE2-exception). The results
 (demo/apps/rg.wasm, demo/apps/fd.wasm) are not part of this repository or of
 the browser bundles. tools/toolchain/rust/unwind.c is this project's own
-code (Apache-2.0 OR MIT, see above).
+code (Apache-2.0 OR MIT) apart from its throwing part, which follows LLVM
+libunwind (see above).
 
 SQLite (public domain) is compiled into the Node.js runtime's native library
 (below), into Python (tools/toolchain/build-python.sh) and into the sqlite3
@@ -109,6 +140,13 @@ The agent tools (src/agent/) are bundled as dist/agent.js with picomatch
 licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
 npm. picomatch is also bundled into dist/kernel.worker.js, where the audit
 record (src/kernel/audit.ts) matches paths with it.
+
+The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
+(@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
+Copyright (c) 2014-2016, SourceLair Private Company, Copyright (c) 2012-2013,
+Christopher Jeffrey) and @xterm/addon-fit (MIT licence, Copyright (c) 2019,
+The xterm.js authors), installed from npm; demo/dist/xterm.css is xterm.js's
+stylesheet.
 
 A lite box (src/lite/, docs/lite.md), which boot() falls back to where there
 is no shared memory, is bundled as dist/lite.worker.js with just-bash 3.6.0
@@ -145,10 +183,11 @@ Node.js's lib/internal/util/inspect.js (MIT); its sqlite binding
 @emnapi/wasi-threads; MIT licence, Copyright (c) 2021-present Toyobayashi),
 installed from npm, to load Node-API addons built for WebAssembly. When
 tools/toolchain/build-node-native.sh was run, it also embeds that script's
-output, demo/apps/node-native.wasmlib: Mbed TLS with TF-PSA-Crypto (Apache
-License 2.0), Brotli (MIT licence, Copyright (c) 2009, 2010, 2013-2016 by the
-Brotli Authors), Zstandard (Copyright (c) Meta Platforms, Inc. and
-affiliates; dual-licensed BSD and GPLv2, used under the BSD licence), nghttp2
+output, demo/apps/node-native.wasmlib: Mbed TLS with TF-PSA-Crypto (used
+under the Apache License 2.0, see above), Brotli (MIT licence, Copyright (c)
+2009, 2010, 2013-2016 by the Brotli Authors), Zstandard (Copyright (c) Meta
+Platforms, Inc. and affiliates; dual-licensed BSD and GPLv2, used under the
+BSD licence), nghttp2
 (MIT licence, Copyright (c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa and
 nghttp2 contributors) and SQLite (public domain), statically linked against
 wali-musl (MIT) and LLVM compiler-rt builtins. build.mjs also packs the

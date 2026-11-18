@@ -1,5 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0 OR MIT
+// SPDX-License-Identifier: (Apache-2.0 OR MIT) AND Apache-2.0 WITH LLVM-exception
 // The libunwind that Rust's std links on wasm32-wali-linux-musl (-lunwind).
+//
+// The UNWIND_THROW part (the __cpp_exception tag, _Unwind_RaiseException and
+// _Unwind_DeleteException) follows LLVM libunwind's src/Unwind-wasm.c (part
+// of the LLVM Project, Apache License 2.0 with LLVM Exceptions; see
+// https://llvm.org/LICENSE.txt) and is under that licence. The rest of this
+// file is licensed under the Apache License 2.0 or the MIT licence.
 //
 // std's unwind crate treats the target like any Linux and calls the Itanium
 // unwinding ABI. WebAssembly unwinds by itself, so only this is left:
