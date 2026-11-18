@@ -17,9 +17,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const PORT = 8090;
 
 async function until(what: string, test: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   while (!(await test())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await sleep(10);
   }
 }
@@ -89,12 +89,12 @@ describe('portals: streams and WebSockets', () => {
     (await box.processes()).filter((p) => p.argv[1] === 'httpd' && p.state !== 'zombie').length;
 
   it('streams a chunked response as the server writes it', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const res = await box.fetch(PORT, { path: '/_stream?n=4&ms=200', stream: true });
     assert.equal(res.status, 200);
     assert.equal(res.headers.find(([n]) => /transfer-encoding/i.test(n)), undefined);
     const arrivals: { at: number; text: string }[] = [];
-    for await (const chunk of res.body) arrivals.push({ at: Date.now() - t0, text: decoder.decode(chunk) });
+    for await (const chunk of res.body) arrivals.push({ at: Math.round(performance.now() - t0), text: decoder.decode(chunk) });
     assert.equal(arrivals.map((a) => a.text).join(''), 'chunk 0\nchunk 1\nchunk 2\nchunk 3\n');
     assert.ok(arrivals.length >= 4, JSON.stringify(arrivals));
     // The first chunk came long before the last one was written.

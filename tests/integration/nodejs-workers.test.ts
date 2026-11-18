@@ -176,8 +176,8 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         new Worker('console.log("inherited stdout")', { eval: true });
         const spin = new Worker('require("worker_threads").parentPort.postMessage("go"); for (;;);', { eval: true });
         await once(spin, 'message');
-        const t0 = Date.now();
-        console.log('terminated', await spin.terminate(), Date.now() - t0 < 5000);
+        const t0 = performance.now();
+        console.log('terminated', await spin.terminate(), performance.now() - t0 < 5000);
       })();`,
     );
     assert.equal(

@@ -24,9 +24,9 @@ function withCodecs(): { kernel: Kernel; fake: FakeCodecs; exec: (args: string[]
 
 /** Waits for `cond`, failing after a while instead of hanging the suite. */
 async function until(cond: () => boolean, what: string): Promise<void> {
-  const deadline = Date.now() + 20000;
+  const deadline = performance.now() + 20000;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 5));
   }
 }

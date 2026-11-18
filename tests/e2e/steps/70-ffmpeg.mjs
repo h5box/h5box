@@ -36,14 +36,14 @@ export default async function ({ page, step, assert, has, capture, server }) {
     try {
       const times = [];
       for (let i = 0; i < 2; i++) {
-        const t0 = Date.now();
+        const t0 = performance.now();
         const r = await capture('/usr/bin/ffprobe', ['-hide_banner', '-version']);
-        times.push(Date.now() - t0);
+        times.push(performance.now() - t0);
         assert.equal(r.code, 0, r.out);
         assert.match(r.out, /^ffprobe version \d/);
       }
       const size = (await page.evaluate(() => window.h5box.stat('/usr/bin/ffmpeg'))).size;
-      console.log(`  ffprobe -version: first start ${times[0]} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${times[1]} ms`);
+      console.log(`  ffprobe -version: first start ${Math.round(times[0])} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${Math.round(times[1])} ms`);
       assert.ok(bytes < size + 4 * 262144, `${bytes} bytes for a ${size}-byte program`);
     } finally {
       server.off('request', count);
@@ -52,11 +52,11 @@ export default async function ({ page, step, assert, has, capture, server }) {
 
   for (const c of FF_CASES.filter((c) => !c.name.startsWith('http://'))) {
     await step(`ffmpeg: ${c.name}`, async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await sh(FF_VARS + c.script);
       assert.equal(r.code, 0, r.out);
       assert.equal(r.out, c.expected);
-      if (process.env.VERBOSE) console.log(`  ${Date.now() - t0} ms`);
+      if (process.env.VERBOSE) console.log(`  ${Math.round(performance.now() - t0)} ms`);
     });
   }
 

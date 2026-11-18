@@ -54,10 +54,10 @@ export default async function ({ page, step, assert, has, capture, requested, ro
   if (!(await has('/usr/bin/python3')) || !(await has('/bin/busybox'))) return;
   if (!fs.readFileSync(python).includes(KERNEL_SEMAPHORES_IMPORT)) return;
   await step('python: multiprocessing (Pool with fork and forkserver, Queue, Lock, Event, pipes, SCM_RIGHTS)', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await capture('/bin/busybox', ['sh', '-c', PY_VARS + PY_MP_CASE.script]);
     assert.equal(r.code, 0, r.out);
     assert.equal(r.out, PY_MP_CASE.expected);
-    console.log(`  multiprocessing case: ${Date.now() - t0} ms`);
+    console.log(`  multiprocessing case: ${Math.round(performance.now() - t0)} ms`);
   });
 }

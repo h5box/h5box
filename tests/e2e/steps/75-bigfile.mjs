@@ -82,11 +82,11 @@ async function kernelHeap(context, page) {
     });
   /** The session of a kernel worker that answers now. */
   const answering = async () => {
-    for (const deadline = Date.now() + 10000; ; await new Promise((r) => setTimeout(r, 200))) {
+    for (const deadline = performance.now() + 10000; ; await new Promise((r) => setTimeout(r, 200))) {
       for (const sessionId of [...sessions].reverse()) {
         if (await ask(sessionId, 'Runtime.getHeapUsage', 2000).then(() => true, () => false)) return sessionId;
       }
-      if (Date.now() > deadline) throw new Error(`none of the page's ${sessions.length} kernel workers answers its inspector`);
+      if (performance.now() > deadline) throw new Error(`none of the page's ${sessions.length} kernel workers answers its inspector`);
     }
   };
   let session = await answering();
@@ -200,8 +200,8 @@ export default async function ({ page, step, assert, capture, has, url, root, re
       [script, env],
     );
   const until = async (what, check, ms = 30000) => {
-    for (const end = Date.now() + ms; !(await check()); await new Promise((r) => setTimeout(r, 100))) {
-      if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    for (const end = performance.now() + ms; !(await check()); await new Promise((r) => setTimeout(r, 100))) {
+      if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
     }
   };
   const mounted = (p, fstype, at) => p.evaluate(([f, a]) => window.h5box.readFile('/proc/mounts', 'utf-8').then((m) => m.includes(` ${a} ${f} `)), [fstype, at]);
@@ -434,14 +434,14 @@ export default async function ({ page, step, assert, capture, has, url, root, re
          * the memory. Null where ffmpeg has not got the browser's encoders (it says so when it opens them).
          */
         const transcode = async (encoders, before = '') => {
-          const t0 = Date.now();
+          const t0 = performance.now();
           const [r, grew] = await sampled('ffmpeg', () =>
             sh(p, `${before}${ff} -i /mnt/media/in.mkv -vf scale=640:360 ${encoders} /mnt/work/out.webm || exit
 ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 /mnt/work/out.webm | tr '\\n' ' '
 ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 /mnt/work/out.webm
 stat -c %s /mnt/work/out.webm`),
           );
-          const took = Date.now() - t0;
+          const took = performance.now() - t0;
           if (r.code !== 0 && /_webcodecs/.test(encoders) && /WebCodecs cannot encode|no WebCodecs in this box|Unknown encoder/.test(r.err)) return null;
           assert.equal(r.code, 0, r.err);
           const out = r.out.trim().split('\n');

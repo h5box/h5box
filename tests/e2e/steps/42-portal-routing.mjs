@@ -127,7 +127,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
    * must have reached the server that served the document.
    */
   async function next(id, what) {
-    const deadline = Date.now() + 15000;
+    const deadline = performance.now() + 15000;
     for (;;) {
       const now = await shows(id, true);
       if (now?.id) {
@@ -135,7 +135,7 @@ export default async function ({ page, step, assert, has, capture, url, requeste
         assert.deepEqual(reached, { api: now.server, worker: now.server, lazy: 'lazy' }, `${what}: the requests of the document`);
       }
       if (now) return now;
-      if (Date.now() > deadline) throw new Error(`${what}: the frame shows ${JSON.stringify(await shows(id))}`);
+      if (performance.now() > deadline) throw new Error(`${what}: the frame shows ${JSON.stringify(await shows(id))}`);
       await page.waitForTimeout(50);
     }
   }

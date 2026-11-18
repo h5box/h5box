@@ -82,8 +82,8 @@ export default async function ({ page, step, assert, root, url, requested, brows
       return lines.join('\n');
     });
   const onScreen = async (pattern) => {
-    for (const deadline = Date.now() + 20000; !pattern.test(await screen()); await p.waitForTimeout(50)) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}\n${await screen()}`);
+    for (const deadline = performance.now() + 20000; !pattern.test(await screen()); await p.waitForTimeout(50)) {
+      if (performance.now() > deadline) throw new Error(`timed out waiting for ${pattern}\n${await screen()}`);
     }
   };
   const capture = (cmd, args) =>

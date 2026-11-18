@@ -313,9 +313,9 @@ class FakeSink implements NetSink {
     return dec(Buffer.concat(this.data));
   }
   async until(test: () => boolean, ms = 5000): Promise<void> {
-    const deadline = Date.now() + ms;
+    const deadline = performance.now() + ms;
     while (!test()) {
-      if (Date.now() > deadline) throw new Error(`timed out; received:\n${this.text()}`);
+      if (performance.now() > deadline) throw new Error(`timed out; received:\n${this.text()}`);
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
         setTimeout(resolve, 50);

@@ -89,11 +89,11 @@ export function appTools(current: () => { box: H5Box; kernel: Kernel }) {
       stderr: (d) => (out += decoder.decode(d)),
     });
     const exit = kernel.waitExit(proc).then((s) => (exited = s));
-    const t0 = Date.now();
-    while (!ready.test(out) && exited === null && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 25));
+    const t0 = performance.now();
+    while (!ready.test(out) && exited === null && performance.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 25));
     assert.match(out, ready, out);
     return {
-      ms: Date.now() - t0,
+      ms: performance.now() - t0,
       output: () => out,
       stop: async () => {
         if (exited === null) kernel.sendSignal(proc, 15);

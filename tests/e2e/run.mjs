@@ -88,13 +88,13 @@ const report = (line) => {
 let wholeFile = false;
 /** Steps in progress, and when the code between steps last got somewhere (see outsideSteps). */
 let inStep = 0;
-let betweenSteps = Date.now();
+let betweenSteps = performance.now();
 async function step(name, fn, { always = false } = {}) {
   if (only && !always && !wholeFile && !only.test(name)) {
     report(`skip ${name}`);
     return;
   }
-  const t0 = Date.now();
+  const t0 = performance.now();
   let timer;
   inStep++;
   lastStep = `during "${name}"`;
@@ -104,7 +104,7 @@ async function step(name, fn, { always = false } = {}) {
       timer = setTimeout(() => reject(new Error(`the step took longer than ${stepTimeout / 1000} s`)), stepTimeout);
     });
     await Promise.race([fn(), timeout]);
-    report(`ok   ${name} (${Date.now() - t0} ms)`);
+    report(`ok   ${name} (${Math.round(performance.now() - t0)} ms)`);
   } catch (err) {
     failed = true;
     report(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
@@ -112,7 +112,7 @@ async function step(name, fn, { always = false } = {}) {
     clearTimeout(timer);
     inStep--;
     lastStep = `after "${name}"`;
-    betweenSteps = Date.now();
+    betweenSteps = performance.now();
   }
 }
 
@@ -126,10 +126,10 @@ class Stuck extends Error {}
  * saying what of the page still answers.
  */
 async function outsideSteps(file, done) {
-  betweenSteps = Date.now();
+  betweenSteps = performance.now();
   let timer;
   const stuck = new Promise((_, reject) => {
-    timer = setInterval(() => !inStep && Date.now() - betweenSteps > stepTimeout && reject(new Stuck()), 1000);
+    timer = setInterval(() => !inStep && performance.now() - betweenSteps > stepTimeout && reject(new Stuck()), 1000);
   });
   try {
     await Promise.race([done, stuck]);
@@ -168,7 +168,7 @@ const screen = () =>
 let mark = 0;
 /** Waits for `pattern` to appear in terminal output produced after the last match. */
 async function expectOutput(pattern, timeout = 20000) {
-  const deadline = Date.now() + timeout;
+  const deadline = performance.now() + timeout;
   for (;;) {
     const text = await screen();
     const m = pattern.exec(text.slice(mark));
@@ -176,7 +176,7 @@ async function expectOutput(pattern, timeout = 20000) {
       mark += m.index + m[0].length;
       return m;
     }
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}\n--- terminal ---\n${text}`);
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${pattern}\n--- terminal ---\n${text}`);
     await page.waitForTimeout(50);
   }
 }
@@ -613,11 +613,11 @@ try {
       await step('Git performance: 1,000 files, 50 commits', async () => {
         const times = [];
         for (const [name, script, expected] of GIT_PERF_STEPS) {
-          const t0 = Date.now();
+          const t0 = performance.now();
           const r = await capture('/bin/sh', ['-c', env + script]);
           assert.equal(r.code, 0, `${name}: ${r.out}`);
           assert.equal(r.out, expected, name);
-          times.push(`${name} ${Date.now() - t0} ms`);
+          times.push(`${name} ${Math.round(performance.now() - t0)} ms`);
         }
         console.log(`git timings in Chromium: ${times.join(', ')}`);
       });

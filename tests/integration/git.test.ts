@@ -78,9 +78,9 @@ describe('git (built with tools/toolchain/build-git.sh)', { skip: !(hasApp('git'
   it('performance: 1,000 files and 50 commits', async (ctx) => {
     const timings: string[] = [];
     for (const [name, script, expected] of GIT_PERF_STEPS) {
-      const t0 = Date.now();
+      const t0 = performance.now();
       assert.equal(await sh(script, 600000), expected, name);
-      timings.push(`${name} ${Date.now() - t0} ms`);
+      timings.push(`${name} ${Math.round(performance.now() - t0)} ms`);
     }
     ctx.diagnostic(timings.join(', '));
   });

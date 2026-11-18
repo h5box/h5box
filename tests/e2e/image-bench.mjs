@@ -86,18 +86,18 @@ async function measure(name, other, deepFile) {
   let ctx = await browser.newContext();
   let page = await ctx.newPage();
   let mark = log.length;
-  let t0 = Date.now();
+  let t0 = performance.now();
   await page.goto(`${base}?rootfs=${name}`);
   await prompt(page);
-  out.cold = `${traffic(name, mark)}, ${Date.now() - t0} ms to the prompt`;
+  out.cold = `${traffic(name, mark)}, ${Math.round(performance.now() - t0)} ms to the prompt`;
   mark = log.length;
   const size = await page.evaluate((f) => window.h5box.readFile(f).then((d) => d.length), deepFile);
   out.deep = `${traffic(name, mark)} (${deepFile}, ${size} bytes)`;
   mark = log.length;
-  t0 = Date.now();
+  t0 = performance.now();
   await page.reload();
   await prompt(page);
-  out.warm = `${traffic(name, mark)}, ${Date.now() - t0} ms to the prompt`;
+  out.warm = `${traffic(name, mark)}, ${Math.round(performance.now() - t0)} ms to the prompt`;
   await ctx.close();
 
   // Mount time: the page boots the other image; this one is new to the browser.
@@ -127,9 +127,9 @@ try {
   const demo = buildImage({ entries: await rootfsEntries({ appsDir }) });
   const demoFile = path.join(demoDir, 'rootfs.h5img');
   if (!fs.existsSync(demoFile)) throw new Error('run `npm run build` first');
-  const t = Date.now();
+  const t = performance.now();
   const gen = writeImage(path.join(demoDir, 'bench.h5img'), { entries: await generatedEntries() });
-  console.log(`generated image built in ${Date.now() - t} ms`);
+  console.log(`generated image built in ${Math.round(performance.now() - t)} ms`);
   const mib = (n) => `${(n / 1048576).toFixed(2)} MiB`;
   results.push(['demo', `${demo.files} files, ${mib(demo.size)} -> ${mib(fs.statSync(demoFile).size)}`, await measure('rootfs.h5img', 'bench.h5img', '/srv/www/app.js')]);
   results.push(['generated', `${gen.files} files, ${mib(gen.size)} -> ${mib(gen.bytes)}`, await measure('bench.h5img', 'rootfs.h5img', '/usr/share/gen/d7/s3/t4/f2.txt')]);

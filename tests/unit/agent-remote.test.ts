@@ -35,9 +35,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Waits until `fn()` is true. */
 async function until(fn: () => boolean, ms = 3000): Promise<void> {
-  const t0 = Date.now();
+  const t0 = performance.now();
   while (!fn()) {
-    if (Date.now() - t0 > ms) throw new Error('timed out waiting');
+    if (performance.now() - t0 > ms) throw new Error('timed out waiting');
     await sleep(5);
   }
 }

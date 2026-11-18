@@ -45,10 +45,10 @@ export default async function ({ page, step, assert, has, capture, requested }) 
           "const out = cp.execFileSync('/bin/echo', ['child']).toString().trim();\n" +
           "setTimeout(() => console.log(require('./lib')(21), require('dep').name, out, process.argv[2]), 1);\n",
       );
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await run('/usr/bin/node', ['/tmp/njs/main.js', 'arg']);
       assert.deepEqual(r, { code: 0, out: '42 dep child arg\n' });
-      console.log(`  node script with a child process: ${Date.now() - t0} ms`);
+      console.log(`  node script with a child process: ${Math.round(performance.now() - t0)} ms`);
     });
 
     await step('Node.js: an http.createServer in the box, reached through its portal', async () => {

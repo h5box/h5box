@@ -84,7 +84,7 @@ describe('Node.js runtime', { skip }, () => {
   });
 
   it('goes on after handled exceptions, and does not wait for unreferenced timers', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await node(['/tmp/handled.js'], {
       '/tmp/handled.js': "process.on('uncaughtException', (e) => console.log('caught', e.message));\n" +
         "setTimeout(() => { throw new Error('a'); }, 1);\nsetTimeout(() => console.log('next timer'), 1);\n" +
@@ -92,7 +92,7 @@ describe('Node.js runtime', { skip }, () => {
         "setTimeout(() => console.log('unreferenced'), 20000).unref();",
     });
     assert.deepEqual(r.stdout.split('\n').sort(), ['', 'caught a', 'caught b', 'next immediate', 'next timer'], r.stderr);
-    assert.ok(Date.now() - t0 < 10000);
+    assert.ok(performance.now() - t0 < 10000);
   });
 
   it('works with files synchronously, with callbacks and with promises', async () => {

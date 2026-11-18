@@ -63,7 +63,7 @@ export default async function ({ page, step, assert, has, requested }) {
       }, REGISTRY));
       await within(120000, 'write the app', page.evaluate(fillBox, { box: 'reactbox', origin: served.origin, files, links }));
 
-      const t0 = Date.now();
+      const t0 = performance.now();
       const started = await within(120000, 'npm run dev', page.evaluate(async ({ port, env }) => {
         window.reactOut = '';
         const add = (d) => (window.reactOut += new TextDecoder().decode(d));
@@ -74,7 +74,7 @@ export default async function ({ page, step, assert, has, requested }) {
         return { ready: /ready in/.test(window.reactOut), out: window.reactOut };
       }, { port: PORT, env: ENV }));
       assert.ok(started.ready, started.out);
-      const ready = Date.now() - t0;
+      const ready = performance.now() - t0;
 
       await page.evaluate((port) => {
         const frame = document.createElement('iframe');
@@ -89,16 +89,16 @@ export default async function ({ page, step, assert, has, requested }) {
       await frame.waitForFunction(() => document.querySelector('button.counter').textContent === 'Count is 2');
       await frame.evaluate(() => (window.notReloaded = true));
 
-      const t1 = Date.now();
+      const t1 = performance.now();
       await page.evaluate(async () => {
         const app = await window.reactbox.readFile('/root/app/src/App.tsx', 'utf-8');
         await window.reactbox.writeFile('/root/app/src/App.tsx', app.replace('Count is', 'Clicked'));
       });
       await frame.waitForFunction(() => document.querySelector('button.counter').textContent.startsWith('Clicked'), null, { timeout: 20000 });
-      const updated = Date.now() - t1;
+      const updated = performance.now() - t1;
       assert.equal(await frame.textContent('button.counter'), 'Clicked 2', 'Fast Refresh lost the state');
       assert.equal(await frame.evaluate(() => window.notReloaded), true, 'the page was reloaded instead of refreshed');
-      console.log(`  React dev server ready in ${ready} ms; Fast Refresh in the page ${updated} ms after the edit`);
+      console.log(`  React dev server ready in ${Math.round(ready)} ms; Fast Refresh in the page ${Math.round(updated)} ms after the edit`);
 
       await within(60000, 'stop the dev server', page.evaluate(async () => {
         document.getElementById('react-preview').remove();
@@ -111,7 +111,7 @@ export default async function ({ page, step, assert, has, requested }) {
     });
 
     await step('Vite + React: npm run build as the template has it (tsc -b, CSS minified through the stand-ins)', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await within(180000, 'npm run build', sh(`node /srv/registry.cjs /srv/registry 4873 </dev/null >/dev/null 2>&1 &
         i=0; until [ -e /srv/registry/ready ]; do i=$((i + 1)); [ $i -lt 400 ] || exit 9; sleep 0.05; done
         npm run build 2>&1; status=$?; kill %1; [ $status = 0 ] && echo "css lines: $(cat dist/assets/index-*.css | wc -l)"`));
@@ -121,7 +121,7 @@ export default async function ({ page, step, assert, has, requested }) {
       assert.match(r.out, /✓ built in/);
       // Minified: the stylesheet is one line (the template's has about 200).
       assert.match(r.out, /css lines: [01]\n$/);
-      console.log(`  npm run build (React, stand-ins installed): ${Date.now() - t0} ms`);
+      console.log(`  npm run build (React, stand-ins installed): ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     await served.close();

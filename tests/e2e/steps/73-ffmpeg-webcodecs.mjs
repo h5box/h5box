@@ -54,10 +54,10 @@ export default async function ({ page, step, assert, has, capture, url, browserN
   const sh = (script) => capture('/bin/busybox', ['sh', '-c', VARS + script]);
   /** Runs a script, failing on a non-zero exit, and how long it took. */
   const timed = async (script) => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await sh(script);
     assert.equal(r.code, 0, r.out);
-    return [r.out, Date.now() - t0];
+    return [r.out, Math.round(performance.now() - t0)];
   };
   const encoders = (await capture('/usr/bin/ffmpeg', ['-hide_banner', '-encoders'])).out;
   const decoders = (await capture('/usr/bin/ffmpeg', ['-hide_banner', '-decoders'])).out;

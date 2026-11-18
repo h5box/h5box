@@ -393,12 +393,12 @@ describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!
   it('downloads and uploads 16 MiB over TLS', async () => {
     const out = await node(`
       const https = require('https'); const crypto = require('crypto'); const { HTTPS } = process.env;
-      const t0 = Date.now();
+      const t0 = performance.now();
       https.get(HTTPS + '/big.bin', (res) => {
         const h = crypto.createHash('sha256'); let n = 0; const chunks = [];
         res.on('data', (d) => { h.update(d); n += d.length; chunks.push(d); });
         res.on('end', () => {
-          const sum = h.digest('hex'); const body = Buffer.concat(chunks); const t1 = Date.now();
+          const sum = h.digest('hex'); const body = Buffer.concat(chunks); const t1 = performance.now();
           https.get(HTTPS + '/big.bin.sha256', (r) => {
             let want = ''; r.on('data', (d) => (want += d)).on('end', () => {
               console.log(n, sum === want.trim() ? 'download-ok' : 'download-bad');
@@ -406,7 +406,7 @@ describe('Node.js runtime: HTTPS to servers outside the box', { skip: skip || (!
                 let s = ''; res2.on('data', (d) => (s += d)).on('end', () => {
                   console.log(s.trim() === body.length + ' ' + sum ? 'upload-ok' : 'upload-bad ' + s);
                   console.error = () => {}; process.stdout.write('');
-                  require('fs').writeFileSync('/tmp/net/timing', JSON.stringify({ download: t1 - t0, upload: Date.now() - t1 }));
+                  require('fs').writeFileSync('/tmp/net/timing', JSON.stringify({ download: Math.round(t1 - t0), upload: Math.round(performance.now() - t1) }));
                 });
               });
               req.end(body);
@@ -881,12 +881,12 @@ except Exception as e:
       echo $! > /srv/registry.pid
       i=0; until [ -e /srv/registry-ready ]; do i=$((i + 1)); [ $i -lt 200 ] || { cat /srv/registry.log; exit 1; }; sleep 0.05; done`);
     try {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const out = await sh(`cd /tmp/app
         NODE_EXTRA_CA_CERTS=/srv/tls/ca.crt node /usr/lib/node_modules/npm/bin/npm-cli.js install tiny-pkg --registry https://registry.test:4873/ --no-audit --no-fund --loglevel=error >/tmp/npm.log 2>&1 || { cat /tmp/npm.log; exit 1; }
         node -p "require('tiny-pkg') + ' ' + JSON.stringify(require('./package.json').dependencies)"`);
       assert.equal(out, 'tiny over https {"tiny-pkg":"^1.0.0"}\n');
-      console.log(`  npm install over HTTPS: ${Date.now() - t0} ms`);
+      console.log(`  npm install over HTTPS: ${Math.round(performance.now() - t0)} ms`);
     } finally {
       await sh('kill $(cat /srv/registry.pid) 2>/dev/null || true');
     }

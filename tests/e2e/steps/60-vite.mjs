@@ -48,7 +48,7 @@ export default async function ({ page, step, assert, has, requested }) {
       }));
       await within(120000, 'write the app', page.evaluate(fillBox, { box: 'vitebox', origin: served.origin, files, links }));
 
-      const t0 = Date.now();
+      const t0 = performance.now();
       const started = await within(120000, 'npm run dev', page.evaluate(async (port) => {
         window.viteOut = '';
         const add = (d) => (window.viteOut += new TextDecoder().decode(d));
@@ -59,7 +59,7 @@ export default async function ({ page, step, assert, has, requested }) {
         return { ready: /ready in/.test(window.viteOut), out: window.viteOut };
       }, PORT));
       assert.ok(started.ready, started.out);
-      const ready = Date.now() - t0;
+      const ready = performance.now() - t0;
 
       const fetched = await page.evaluate(async (port) => {
         const text = async (path) => new TextDecoder().decode((await window.vitebox.fetch(port, { path })).body);
@@ -74,7 +74,7 @@ export default async function ({ page, step, assert, has, requested }) {
         const onConsole = (msg) => {
           if (!msg.text().includes('[vite] connected.')) return;
           page.off('console', onConsole);
-          resolve(Date.now());
+          resolve(performance.now());
         };
         page.on('console', onConsole);
       });
@@ -88,16 +88,16 @@ export default async function ({ page, step, assert, has, requested }) {
       await frame.waitForSelector('#app h1', { timeout: 30000 });
       assert.equal(await frame.textContent('#app h1'), 'Get started');
       await frame.evaluate(() => (window.notReloaded = true));
-      const rendered = Date.now();
+      const rendered = performance.now();
       const client = (await within(30000, "Vite's client to connect", connected)) - rendered;
 
-      const t1 = Date.now();
+      const t1 = performance.now();
       await page.evaluate(async () => {
         const css = await window.vitebox.readFile('/root/app/src/style.css', 'utf-8');
         await window.vitebox.writeFile('/root/app/src/style.css', `${css}\n#app h1 { color: rgb(1, 2, 3); }\n`);
       });
       await frame.waitForFunction(() => getComputedStyle(document.querySelector('#app h1')).color === 'rgb(1, 2, 3)', null, { timeout: 20000 });
-      const updated = Date.now() - t1;
+      const updated = performance.now() - t1;
       assert.equal(await frame.evaluate(() => window.notReloaded), true, 'the page was reloaded instead of updated');
 
       const threads = await page.evaluate(async () => {
@@ -106,7 +106,7 @@ export default async function ({ page, step, assert, has, requested }) {
         return Number(/Threads:\s*(\d+)/.exec(status)?.[1]);
       });
       console.log(
-        `  vite dev server ready in ${ready} ms (${threads} threads); its client connected ${client} ms after the page showed; hot update in the page ${updated} ms after the edit`,
+        `  vite dev server ready in ${Math.round(ready)} ms (${threads} threads); its client connected ${Math.round(client)} ms after the page showed; hot update in the page ${Math.round(updated)} ms after the edit`,
       );
 
       // The page goes first: its client would keep asking the stopped server (502 in the console).
@@ -123,12 +123,12 @@ export default async function ({ page, step, assert, has, requested }) {
 
     await step('Vite: vite build (CSS left unminified: 65-vite-react builds with the stand-in for lightningcss)', async () => {
       await page.evaluate(() => window.vitebox.writeFile('/root/app/vite.config.js', 'export default { build: { cssMinify: false } };\n'));
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await sh('npm run build 2>&1 && ls dist/assets');
       assert.equal(r.code, 0, r.out);
       assert.match(r.out, /✓ built in/);
       assert.match(r.out, /index-[\w-]+\.js\n/);
-      console.log(`  vite build: ${Date.now() - t0} ms`);
+      console.log(`  vite build: ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     await served.close();

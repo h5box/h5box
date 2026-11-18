@@ -293,18 +293,18 @@ describe('the audit record across the agent channel', () => {
       await box.audit.note({ type: 'first' });
       const { events: got, last } = await kit.auditRead();
       assert.equal(got.at(-1)!.type, 'first');
-      let t0 = Date.now();
+      let t0 = performance.now();
       const empty = await kit.auditRead({ since: last, waitMs: 300 });
       assert.deepEqual(empty.events, []);
-      assert.ok(Date.now() - t0 >= 250);
-      t0 = Date.now();
+      assert.ok(performance.now() - t0 >= 250);
+      t0 = performance.now();
       const waiting = kit.auditRead({ since: last, waitMs: 10000 });
       await sleep(100);
       await assert.rejects(kit.auditRead({ since: last, waitMs: 1000 }), code('busy'));
       setTimeout(() => void box.audit.note({ type: 'later' }), 200);
       const woke = await waiting;
       assert.equal(woke.events[0].type, 'later');
-      assert.ok(Date.now() - t0 < 5000);
+      assert.ok(performance.now() - t0 < 5000);
     } finally {
       await page.close();
       hub.close();

@@ -28,11 +28,11 @@ export default async function ({ step, assert, has, capture }) {
 
   for (const c of RUST_CASES) {
     await step(c.name, async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await sh(c.script);
       assert.equal(r.code, 0, r.out);
       assert.equal(r.out, c.expected);
-      if (process.env.VERBOSE) console.log(`  ${Date.now() - t0} ms`);
+      if (process.env.VERBOSE) console.log(`  ${Math.round(performance.now() - t0)} ms`);
     });
   }
 }

@@ -50,7 +50,7 @@ export default async function ({ page, step, assert, has, requested }) {
       }, { registry: REGISTRY, app: APP }));
       await within(120000, 'write the registry', page.evaluate(fillBox, { box: 'twbox', origin: served.origin, files, links: [] }));
 
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await within(300000, 'npm install and vite build', sh(`node /srv/registry.cjs /srv/registry 4873 </dev/null >/dev/null 2>&1 &
         i=0; until [ -e /srv/registry/ready ]; do i=$((i + 1)); [ $i -lt 400 ] || exit 9; sleep 0.05; done
         npm install tailwindcss @tailwindcss/vite vite --no-audit --no-fund 2>&1 && ls node_modules/@tailwindcss node_modules/@rolldown &&
@@ -62,7 +62,7 @@ export default async function ({ page, step, assert, has, requested }) {
       assert.match(r.out, /✓ built in/);
       const css = await sh('cat dist/assets/index-*.css');
       for (const rule of ['.p-4{padding:calc(var(--spacing) * 4)}', '.text-3xl{', '.font-bold{', '.underline{']) assert.ok(css.out.includes(rule), `${rule} in ${css.out.slice(0, 300)}`);
-      console.log(`  Tailwind CSS 4 + Vite: npm install and vite build ${Date.now() - t0} ms`);
+      console.log(`  Tailwind CSS 4 + Vite: npm install and vite build ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     await served.close();

@@ -22,9 +22,9 @@ const TOKEN = 'integration';
 const decoder = new TextDecoder();
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 async function until(what: string, test: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   while (!(await test())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await sleep(10);
   }
 }
@@ -48,8 +48,8 @@ function send(relay: Relay, share: PortalShare, path: string, opts: { method?: s
 /** The chunks of a response body with the time each arrived (ms after the first). */
 async function arrivals(res: IncomingMessage): Promise<{ at: number; text: string }[]> {
   const out: { at: number; text: string }[] = [];
-  const t0 = Date.now();
-  for await (const chunk of res) out.push({ at: Date.now() - t0, text: decoder.decode(chunk as Buffer) });
+  const t0 = performance.now();
+  for await (const chunk of res) out.push({ at: Math.round(performance.now() - t0), text: decoder.decode(chunk as Buffer) });
   return out;
 }
 
@@ -148,10 +148,10 @@ describe('public portals through a relay', () => {
     await sleep(1500);
     // Buffers along the way are full: the server waits.
     assert.doesNotMatch(log, /\/_bytes: sent/);
-    const t0 = Date.now();
+    const t0 = performance.now();
     res.resume();
     await once(res, 'end');
-    console.log(`  64 MiB through the relay in ${Date.now() - t0} ms after the pause`);
+    console.log(`  64 MiB through the relay in ${Math.round(performance.now() - t0)} ms after the pause`);
     assert.equal(received, size);
     assert.equal(wrong, 0);
     await until('the server to finish', () => log.includes(`/_bytes: sent ${size} bytes`));

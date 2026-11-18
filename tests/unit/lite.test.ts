@@ -145,17 +145,17 @@ describe('lite box: command lines', () => {
 
   it('stops a loop at the shell\'s limits, and a command at its deadline or abort', async () => {
     const box = await lite();
-    let t0 = Date.now();
+    let t0 = performance.now();
     const spin = await box.exec('while true; do :; done');
     assert.equal(spin.exitCode, 126);
     assert.match(spin.stderr, /too many commands executed \(>100000\)/);
-    assert.ok(Date.now() - t0 < 10_000);
+    assert.ok(performance.now() - t0 < 10_000);
     const deep = await box.exec('f() { f; }; f');
     assert.match(deep.stderr, /maximum recursion depth/);
-    t0 = Date.now();
+    t0 = performance.now();
     const slow = await box.exec('sleep 10; echo late', { timeoutMs: 300 });
     assert.deepEqual([slow.stdout, slow.stderr, slow.exitCode, slow.signal, slow.timedOut, slow.aborted], ['', '', null, 'SIGTERM', true, false]);
-    assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+    assert.ok(performance.now() - t0 < 3000, `${Math.round(performance.now() - t0)} ms`);
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 200);
     // What a command wrote before it was ended does not come back (just-bash drops it).
@@ -324,12 +324,12 @@ describe('lite box: what it has not', () => {
 
   it('does not take a worker that runs a long command line for hung: one waiting behind it ends timed out', async () => {
     const box = await threadBox(50);
-    const t0 = Date.now();
+    const t0 = performance.now();
     // Spins until the shell's command limit, far longer than the next one's deadline and the check's 50 ms.
     const long = box.exec('while true; do :; done', { timeoutMs: 30_000 });
     const short = await box.exec('echo never', { timeoutMs: 10 });
     const spun = await long;
-    assert.ok(Date.now() - t0 > 100, `the loop ended after only ${Date.now() - t0} ms`);
+    assert.ok(performance.now() - t0 > 100, `the loop ended after only ${Math.round(performance.now() - t0)} ms`);
     assert.deepEqual([short.stdout, short.exitCode, short.signal, short.timedOut, short.aborted], ['', null, 'SIGTERM', true, false]);
     assert.equal(spun.exitCode, 126);
     assert.match(spun.stderr, /too many commands executed/);

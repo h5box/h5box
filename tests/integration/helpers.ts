@@ -161,14 +161,14 @@ function testKernel(kernel: Kernel, logs: string[]): TestKernel {
       send: (text) => tty.input(new TextEncoder().encode(text)),
       resize: (cols, rows) => tty.resize(cols, rows),
       waitFor: async (pattern, timeoutMs = 10000) => {
-        const deadline = Date.now() + timeoutMs;
+        const deadline = performance.now() + timeoutMs;
         for (;;) {
           const m = pattern.exec(output.slice(searchFrom));
           if (m) {
             searchFrom += m.index + m[0].length;
             return searchFrom;
           }
-          const left = deadline - Date.now();
+          const left = deadline - performance.now();
           if (left <= 0) throw new Error(`timed out waiting for ${pattern}; terminal output so far:\n${output}`);
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, left);

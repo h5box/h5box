@@ -124,12 +124,12 @@ export default async function ({ page, step, assert, root, url, browserName, req
           await w.close();
         }
       });
-      const t0 = Date.now();
+      const t0 = performance.now();
       let r;
       do r = await sh(p, 'cat /mnt/proj/README.md /mnt/proj/outside.txt 2>/dev/null');
-      while (r.out !== 'changed outside\nmade outside\n' && Date.now() - t0 < 5000);
+      while (r.out !== 'changed outside\nmade outside\n' && performance.now() - t0 < 5000);
       assert.equal(r.out, 'changed outside\nmade outside\n');
-      console.log(`     seen in the box after ${Date.now() - t0} ms`);
+      console.log(`     seen in the box after ${Math.round(performance.now() - t0)} ms`);
       // What the box writes is the page's to read once the program closed it.
       await ok(p, 'echo "from the box" > /mnt/proj/box.txt && rm /mnt/proj/outside.txt');
       const back = await p.evaluate(async () => {
@@ -181,9 +181,9 @@ export default async function ({ page, step, assert, root, url, browserName, req
         return out.sort();
       });
       assert.deepEqual(names, ['.git', 'run.sh', 'target.txt']);
-      const t0 = Date.now();
+      const t0 = performance.now();
       await p.evaluate(() => window.h5box.mount('/mnt/repo', { type: 'directory', handle: window.dirs['localdir-repo'] }));
-      console.log(`     mounted with the index read in ${Date.now() - t0} ms`);
+      console.log(`     mounted with the index read in ${Math.round(performance.now() - t0)} ms`);
       const r = await ok(p, 'cd /mnt/repo && git status --porcelain && stat -c %a run.sh && readlink link && ./run.sh');
       assert.equal(r.out, '755\ntarget.txt\nran\n');
       await release(p, '/mnt/repo');
@@ -254,12 +254,12 @@ export default async function ({ page, step, assert, root, url, browserName, req
       assert.match(r.err, /Read-only file system/);
       fs.writeFileSync(path.join(folder, 'a.txt'), 'changed on the disk\n');
       fs.writeFileSync(path.join(folder, 'new.txt'), 'new\n');
-      const t0 = Date.now();
+      const t0 = performance.now();
       let seen;
       do seen = await sh(p, 'cat /mnt/host/a.txt /mnt/host/new.txt 2>/dev/null');
-      while (seen.out !== 'changed on the disk\nnew\n' && Date.now() - t0 < 5000);
+      while (seen.out !== 'changed on the disk\nnew\n' && performance.now() - t0 < 5000);
       assert.equal(seen.out, 'changed on the disk\nnew\n');
-      console.log(`     a change on the disk seen in the box after ${Date.now() - t0} ms`);
+      console.log(`     a change on the disk seen in the box after ${Math.round(performance.now() - t0)} ms`);
       await release(p, '/mnt/host');
     });
 

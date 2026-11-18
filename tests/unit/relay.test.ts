@@ -20,9 +20,9 @@ import { WISP_DATA, WISP_INFO, decodePacket, encodePacket } from '../../src/shar
 const TOKEN = 'relay-token';
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 async function until(what: string, cond: () => boolean, ms = 5000): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await sleep(5);
   }
 }
@@ -32,16 +32,16 @@ async function until(what: string, cond: () => boolean, ms = 5000): Promise<void
  * gives fewer turns per second, cannot pass for one where nothing moves any more.
  */
 async function steady(what: string, value: () => number, turns = 50, ms = 500, limit = 10000): Promise<number> {
-  const deadline = Date.now() + limit;
+  const deadline = performance.now() + limit;
   let last = value();
   let same = 0;
-  let since = Date.now();
+  let since = performance.now();
   for (;;) {
     await sleep(1);
     const now = value();
-    if (now !== last) [last, same, since] = [now, 0, Date.now()];
-    else if (++same >= turns && Date.now() - since >= ms) return now;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (now !== last) [last, same, since] = [now, 0, performance.now()];
+    else if (++same >= turns && performance.now() - since >= ms) return now;
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
   }
 }
 const secret = (n: number): string => `test-secret-${String(n).padStart(12, '0')}`;
@@ -362,9 +362,9 @@ describe('relay: malformed requests and limits on public connections', () => {
     const big = `GET / HTTP/1.1\r\nHost: a\r\nX: ${'y'.repeat(1100)}`;
     assert.match(await new Visitor(relay.port, `${big}\r\n\r\n`).response(), /^HTTP\/1\.1 431 /);
     assert.match(await new Visitor(relay.port, big).response(), /^HTTP\/1\.1 431 /);
-    const t0 = Date.now();
+    const t0 = performance.now();
     assert.match(await new Visitor(relay.port, 'GET / HTTP/1.1\r\nHost: a\r\n').response(), /^HTTP\/1\.1 408 /);
-    assert.ok(Date.now() - t0 >= 250);
+    assert.ok(performance.now() - t0 >= 250);
   });
 
   it('limits public connections in all, those still sending their first request too', async () => {

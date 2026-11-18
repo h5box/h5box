@@ -201,9 +201,9 @@ describe('Node.js runtime: dns.resolve*() through the box\'s DNS server and an u
         await new Promise((resolve) => silent.bind(0, '127.0.0.1', resolve));
         const timing = new dns.promises.Resolver({ timeout: 100, tries: 2 });
         timing.setServers(['127.0.0.1:' + silent.address().port]);
-        const t0 = Date.now();
+        const t0 = performance.now();
         out.timeout = await timing.resolveTxt('mail.test').catch((e) => e.code);
-        out.waited = Date.now() - t0;
+        out.waited = Math.round(performance.now() - t0);
         const gone = silent.address().port;
         silent.close();
         const refused = new dns.promises.Resolver({ timeout: 100, tries: 1 });

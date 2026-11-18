@@ -87,9 +87,9 @@ export default async function ({ page, step, assert, root, url, requested }) {
       assert.match(await p.textContent('#status'), /HTTP\(S\) through fetch\(\)/);
       const plain = await run(`curl -sS http://10.0.2.2:${port(open)}/hello`);
       assert.deepEqual(plain, { code: 0, out: 'hello through fetch\n' });
-      const t0 = Date.now();
+      const t0 = performance.now();
       const tls = await run(`curl -sS https://10.0.2.2:${port(secure)}/hello && curl -sS https://10.0.2.2:${port(secure)}/hello`);
-      console.log(`    two curls over HTTPS (the first starts the TLS terminator): ${Date.now() - t0} ms`);
+      console.log(`    two curls over HTTPS (the first starts the TLS terminator): ${Math.round(performance.now() - t0)} ms`);
       assert.deepEqual(tls, { code: 0, out: 'hello through fetch\n'.repeat(2) });
       // This boot's authority is in the usual bundle: a program with an empty environment trusts it.
       const bare = await run(`env -i /usr/bin/curl -sS https://10.0.2.2:${port(secure)}/hello`);

@@ -216,9 +216,9 @@ describe('bash', { skip: !hasApp('bash') && 'demo/apps/bash.wasm is not there' }
 
     /** Waits for the prompt at the end of the output. */
     const prompt = async () => {
-      const deadline = Date.now() + 10000;
+      const deadline = performance.now() + 10000;
       while (!PROMPT.test(s.output)) {
-        if (Date.now() > deadline) throw new Error(`no prompt; terminal output:\n${s.output}`);
+        if (performance.now() > deadline) throw new Error(`no prompt; terminal output:\n${s.output}`);
         await new Promise((r) => setTimeout(r, 20));
       }
     };

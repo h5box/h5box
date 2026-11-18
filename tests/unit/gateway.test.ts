@@ -33,9 +33,9 @@ class Client {
   }
 
   async until(cond: () => boolean, ms = 5000): Promise<void> {
-    const deadline = Date.now() + ms;
+    const deadline = performance.now() + ms;
     while (!cond()) {
-      if (Date.now() > deadline) throw new Error(`timed out; got ${JSON.stringify(this.packets.map((p) => [p.type, p.stream]))}`);
+      if (performance.now() > deadline) throw new Error(`timed out; got ${JSON.stringify(this.packets.map((p) => [p.type, p.stream]))}`);
       await new Promise((r) => setTimeout(r, 10));
     }
   }

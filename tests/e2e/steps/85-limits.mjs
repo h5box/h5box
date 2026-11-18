@@ -103,19 +103,19 @@ export default async function ({ page, step, assert, has, requested }) {
 
     await step('limits: a command past its CPU limit is killed; ulimit -St gives SIGXCPU', async () => {
       const r = await timed(`
-        const t0 = Date.now();
+        const t0 = performance.now();
         const spin = await box.exec(['/opt/tests/limits', 'spin'], { limits: { cpuMs: 1000 } });
-        return { spin, ms: Date.now() - t0 };`);
+        return { spin, ms: Math.round(performance.now() - t0) };`);
       assert.equal(r.result.spin.signal, 'SIGKILL');
       assert.deepEqual(r.result.spin.limitsHit, [{ kind: 'cpu', scope: 'command', limit: 1000, count: 1 }]);
       assert.ok(r.result.ms >= 900 && r.result.ms < 5000, `${r.result.ms} ms`);
       report(`spin killed after ${r.result.ms} ms`, r);
       if (!busybox) return;
       const y = await timed(`
-        const t0 = Date.now();
+        const t0 = performance.now();
         const soft = await box.exec('ulimit -St 1; yes > /dev/null; echo "status $?"');
         const capped = await box.exec('yes > /dev/null', { limits: { cpuMs: 1000 } });
-        return { soft: soft.stdout, capped, ms: Date.now() - t0 };`);
+        return { soft: soft.stdout, capped, ms: Math.round(performance.now() - t0) };`);
       assert.equal(y.result.soft, 'status 152\n');
       assert.equal(y.result.capped.limitsHit[0]?.kind, 'cpu');
       report(`yes > /dev/null twice, ${y.result.ms} ms`, y);
@@ -141,8 +141,8 @@ export default async function ({ page, step, assert, has, requested }) {
           const bomb = box.run(...shell);
           const pid = await bomb.started;
           let most = 0;
-          const until = Date.now() + 5000;
-          while (Date.now() < until) {
+          const until = performance.now() + 5000;
+          while (performance.now() < until) {
             most = Math.max(most, (await box.usage()).box.tasks);
             await new Promise((r) => setTimeout(r, 100));
           }

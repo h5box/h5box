@@ -83,13 +83,13 @@ describe('rlimits, as Linux has them', () => {
       assert.equal((await box.exec('ulimit -n 4096 && ulimit -n')).stdout, '4096\n');
       // CPU time: past the soft limit SIGXCPU (128 + 24); `ulimit -t` sets the hard one too, and at the hard limit
       // it is SIGKILL (128 + 9), as bash on Linux shows.
-      const t0 = Date.now();
+      const t0 = performance.now();
       const soft = await box.exec('ulimit -St 1; yes > /dev/null; echo "status $?"');
       assert.equal(soft.stdout, 'status 152\n');
       const hard = await box.exec('ulimit -t 1; yes > /dev/null; echo "status $?"');
       assert.equal(hard.stdout, 'status 137\n');
-      console.log(`# yes > /dev/null under ulimit -t 1, twice: ${Date.now() - t0} ms`);
-      assert.ok(Date.now() - t0 < 8000);
+      console.log(`# yes > /dev/null under ulimit -t 1, twice: ${Math.round(performance.now() - t0)} ms`);
+      assert.ok(performance.now() - t0 < 8000);
       if (BASH) {
         const b = await box.exec(['bash', '-c', 'ulimit -f 1; head -c 4096 /dev/zero > /tmp/f; echo "status $? size $(stat -c %s /tmp/f)"']);
         // RLIMIT_FSIZE is in 1024-byte blocks for ulimit: the write is cut at 1024 bytes, the next one gets SIGXFSZ.
@@ -168,8 +168,8 @@ describe("the box's limits", () => {
       // Watch until the bomb has met the limit and grown to most of it, then a while
       // longer at the top: no fixed wall time, which a busy machine stretches.
       let atTop = 0;
-      const deadline = Date.now() + 60_000;
-      while (atTop < 20 && Date.now() < deadline) {
+      const deadline = performance.now() + 60_000;
+      while (atTop < 20 && performance.now() < deadline) {
         const t0 = performance.now();
         const u = await box.usage();
         slowest = Math.max(slowest, performance.now() - t0);
@@ -287,9 +287,9 @@ describe("a command's limits (box.exec)", () => {
   after(() => box.shutdown());
 
   it('CPU: everything of it is killed, and limitsHit says why', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await box.exec([LIMITS, 'spin'], { limits: { cpuMs: 500 } });
-    const took = Date.now() - t0;
+    const took = Math.round(performance.now() - t0);
     assert.equal(r.signal, 'SIGKILL');
     assert.deepEqual(r.limitsHit, [{ kind: 'cpu', scope: 'command', limit: 500, count: 1 }]);
     assert.ok(took >= 450 && took < 3000, `took ${took} ms`);
@@ -297,12 +297,12 @@ describe("a command's limits (box.exec)", () => {
   });
 
   it('CPU: the limit is for the whole tree, orphans included', { skip: !BUSYBOX && 'needs BusyBox' }, async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     // Two spinners in the background of a shell that exits at once: their parent is gone.
     const r = await box.exec(`${LIMITS} spin & ${LIMITS} spin & exit 0`, { limits: { cpuMs: 1000 } });
     assert.equal(r.exitCode, 0);
     for (let i = 0; i < 100 && (await alive(box)) > 0; i++) await new Promise((res) => setTimeout(res, 50));
-    const took = Date.now() - t0;
+    const took = Math.round(performance.now() - t0);
     assert.equal(await alive(box), 0);
     // Two of them share the second: about half a second each.
     assert.ok(took < 3000, `took ${took} ms`);

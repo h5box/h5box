@@ -24,9 +24,9 @@ import {
 
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const until = async (cond: () => boolean, ms = 3000): Promise<void> => {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error('timed out');
+    if (performance.now() > deadline) throw new Error('timed out');
     await new Promise((r) => setTimeout(r, 5));
   }
 };
@@ -269,14 +269,14 @@ describe('Wisp client', () => {
     await until(() => server.of(WISP_CONNECT).length === 2);
     const [iq, ib] = server.of(WISP_CONNECT).map((p) => p.stream);
     busy.conn?.write(text('request'));
-    const t0 = Date.now();
+    const t0 = performance.now();
     quiet.conn?.close();
     busy.conn?.close();
     await until(() => server.of(WISP_CLOSE, iq).length === 1);
-    assert.ok(Date.now() - t0 < LINGER_MS / 2);
+    assert.ok(performance.now() - t0 < LINGER_MS / 2);
     assert.equal(server.of(WISP_CLOSE, ib).length, 0);
     await until(() => server.of(WISP_CLOSE, ib).length === 1, LINGER_MS + 1000);
-    assert.ok(Date.now() - t0 >= LINGER_MS - 100);
+    assert.ok(performance.now() - t0 >= LINGER_MS - 100);
     assert.deepEqual([...server.of(WISP_CLOSE, ib)[0].payload], [0x02]);
     be.close();
   });

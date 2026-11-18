@@ -97,7 +97,7 @@ async function udp(sh, report) {
     ['nslookup asks a public DNS server over UDP', nslookup, /Name:\s+example\.com\nAddress:\s+\d+\.\d+\.\d+\.\d+/],
     ['ntpd asks the NTP pool over UDP', 'ntpd -d -n -q -p pool.ntp.org 2>&1 | grep -m 1 "reply from"', /^ntpd: reply from [\d.]+: offset:[-+]\d/],
   ]) {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await within(60000, sh(script), name).catch((err) => ({ code: -1, out: String(err) }));
     report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
@@ -149,7 +149,7 @@ async function nodeHttp2(p, sh, report) {
       console.log(out.concat(r.status, seen.join(',')).join(' '));
     });`);
   for (const site of ['https://www.google.com/', 'https://www.cloudflare.com/', 'https://nghttp2.org/']) {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await within(60000, sh(`node h2.js ${site}`), site).catch((err) => ({ code: -1, out: String(err) }));
     report(`http2.connect and fetch speak h2 to ${site}`, /^[23]\d\d h2 200 h2(,h2)*$/m.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
@@ -186,33 +186,33 @@ async function templates(p, sh, report) {
 
   for (const [template, opts] of TEMPLATES) {
     const dir = `t-${template}`;
-    let t0 = Date.now();
+    let t0 = performance.now();
     const created = await run('create', 300000, `rm -rf ${dir} && npm create --yes vite@latest ${dir} -- --template ${template}${opts.eslint ? ' --eslint' : ''} --no-interactive >/dev/null 2>&1; cd ${dir} && npm install --no-audit --no-fund --loglevel=error 2>&1 | tail -3 && ls node_modules/.bin/vite`);
     report(`${template}: npm create vite, npm install`, created.code === 0, t0, `exit ${created.code}: ${created.out}`);
     if (created.code !== 0) continue;
-    t0 = Date.now();
+    t0 = performance.now();
     const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
     report(`${template}: npm run build`, builtCleanly(built.out), t0, `exit ${built.code}: ${built.out}`);
     if (opts.eslint) {
-      t0 = Date.now();
+      t0 = performance.now();
       const lint = await run('lint', 120000, `cd ${dir} && npm run lint 2>&1 | tail -5`);
       report(`${template}: npm run lint (ESLint)`, lint.code === 0 && /eslint \./.test(lint.out), t0, `exit ${lint.code}: ${lint.out}`);
     }
     if (opts.check) {
-      t0 = Date.now();
+      t0 = performance.now();
       const check = await run('check', 180000, `cd ${dir} && npm run check 2>&1 | tail -4`);
       report(`${template}: npm run check (svelte-check, tsc)`, /svelte-check found 0 errors/.test(check.out), t0, `exit ${check.code}: ${check.out}`);
     }
     if (opts.component) {
       await p.evaluate((dir) => (window.feDir = `/root/smoke/${dir}`), dir);
-      t0 = Date.now();
+      t0 = performance.now();
       const dev = await serve('npm run dev -- --port 5180', /ready in/);
       report(`${template}: npm run dev`, /ready in/.test(dev), t0, dev);
-      t0 = Date.now();
+      t0 = performance.now();
       const frame = await counter(/count is 0/i);
       report(`${template}: the preview shows the counter`, typeof frame === 'object', t0, frame);
       if (typeof frame === 'object') {
-        t0 = Date.now();
+        t0 = performance.now();
         const hot = await within(30000, (async () => {
           await frame.click('button.counter');
           await frame.waitForFunction(() => /1/.test(document.querySelector('button.counter').textContent));
@@ -228,16 +228,16 @@ async function templates(p, sh, report) {
         const expected = opts.resetsState ? 'Clicked 0 true' : 'Clicked 1 true';
         report(`${template}: an edited component updates in place${opts.resetsState ? '' : ', its state kept'}`, hot === expected, t0, hot);
       }
-      t0 = Date.now();
+      t0 = performance.now();
       report(`${template}: the portal goes when the dev server stops`, (await stop(5180)) === true, t0, 'still listed');
-      t0 = Date.now();
+      t0 = performance.now();
       const preview = await serve('npm run preview -- --port 4180', /Local:/);
       const built = /Local:/.test(preview) ? await counter(/count is 0/i) : preview;
       report(`${template}: npm run preview shows the build`, typeof built === 'object', t0, built);
       await stop(4180);
     }
     if (opts.vitest) {
-      t0 = Date.now();
+      t0 = performance.now();
       await p.evaluate(async (dir) => {
         await window.h5box.writeFile(`${dir}/src/sum.test.ts`, "import { expect, test } from 'vitest';\ntest('adds', () => { expect(1 + 2).toBe(3); });\n");
         await window.h5box.writeFile(`${dir}/src/App.test.tsx`, "import { expect, test } from 'vitest';\nimport { render, screen, fireEvent } from '@testing-library/react';\nimport App from './App';\n" +
@@ -246,7 +246,7 @@ async function templates(p, sh, report) {
       const node = await run('vitest', 300000, `cd ${dir} && npm install -D vitest --no-audit --no-fund --loglevel=error 2>&1 | tail -2; npx vitest run src/sum.test.ts 2>&1 | tail -6`);
       report(`${template}: npm install -D vitest, npx vitest run (node)`, /Tests\s+1 passed/.test(node.out), t0, node.out);
       for (const env of ['happy-dom', 'jsdom']) {
-        t0 = Date.now();
+        t0 = performance.now();
         const dom = await run('vitest', 300000, `cd ${dir} && npm install -D ${env} @testing-library/react --no-audit --no-fund --loglevel=error 2>&1 | tail -2; npx vitest run --environment=${env} src/App.test.tsx 2>&1 | tail -12`);
         report(`${template}: vitest with ${env} and Testing Library`, /Tests\s+1 passed/.test(dom.out), t0, dom.out);
       }
@@ -267,15 +267,15 @@ async function bundlers(p, sh, report) {
   for (const [vite, template, component] of [[7, 'react-ts', 'src/App.tsx'], [7, 'vue-ts', 'src/components/HelloWorld.vue'], [5, 'vue-ts']]) {
     const name = `vite@${vite} ${template}`;
     const dir = `v${vite}-${template}`;
-    let t0 = Date.now();
+    let t0 = performance.now();
     const created = await run('create', 300000, `rm -rf ${dir} && npm create --yes vite@${vite} ${dir} -- --template ${template} --no-interactive >/dev/null 2>&1; cd ${dir} && npm install --no-audit --no-fund --loglevel=error 2>&1 | tail -3 && ls node_modules/.bin/vite`);
     report(`${name}: npm create, npm install (esbuild's install script)`, created.code === 0, t0, `exit ${created.code}: ${created.out}`);
     if (created.code !== 0) continue;
-    t0 = Date.now();
+    t0 = performance.now();
     const built = await run('build', 300000, `cd ${dir} && npm run build 2>&1 | tail -12`);
     report(`${name}: npm run build`, builtCleanly(built.out), t0, `exit ${built.code}: ${built.out}`);
     if (!component) continue;
-    t0 = Date.now();
+    t0 = performance.now();
     const dev = await within(120000, p.evaluate(async (dir) => {
       window.bundlerOut = '';
       const add = (d) => (window.bundlerOut += new TextDecoder().decode(d));
@@ -284,7 +284,7 @@ async function bundlers(p, sh, report) {
       return window.bundlerOut;
     }, dir), 'dev').catch(String);
     report(`${name}: npm run dev`, /ready in/.test(dev), t0, dev);
-    t0 = Date.now();
+    t0 = performance.now();
     // The templates' only button: "count is {count}".
     const frame = await within(60000, (async () => {
       for (;;) {
@@ -294,7 +294,7 @@ async function bundlers(p, sh, report) {
     })(), 'the preview').catch(String);
     report(`${name}: the preview shows the counter`, typeof frame === 'object', t0, frame);
     if (typeof frame === 'object') {
-      t0 = Date.now();
+      t0 = performance.now();
       const hot = await within(30000, (async () => {
         await frame.click('button');
         await frame.waitForFunction(() => /1/.test(document.querySelector('button').textContent));
@@ -307,7 +307,7 @@ async function bundlers(p, sh, report) {
       })(), 'hot update').catch(String);
       report(`${name}: an edited component updates in place, its state kept`, hot === 'Clicked 1 true', t0, hot);
     }
-    t0 = Date.now();
+    t0 = performance.now();
     const stopped = await within(30000, p.evaluate(async () => {
       await window.bundlerProc.kill();
       await window.bundlerProc.exited;
@@ -317,7 +317,7 @@ async function bundlers(p, sh, report) {
     report(`${name}: the portal goes when the dev server stops`, stopped === true, t0, stopped);
   }
 
-  let t0 = Date.now();
+  let t0 = performance.now();
   const tools = await run('install', 300000, `rm -rf /root/smoke/esb && mkdir -p /root/smoke/esb/src && cd /root/smoke/esb && npm init -y >/dev/null &&
     printf 'export const add = (a: number, b: number): number => a + b;\\n' > src/index.ts &&
     printf 'import { add } from "./src/index.ts";\\nconsole.log("tsx", add(2, 3));\\n' > main.ts &&
@@ -329,7 +329,7 @@ async function bundlers(p, sh, report) {
     ['npx tsup', `npx tsup src/index.ts --format esm,cjs 2>&1 | tail -6; node -p "require('./dist/index.js').add(1, 2)"`, /Build success[^]*Build success[^]*\n3\n$/],
   ];
   for (const [what, script, expect] of commands) {
-    t0 = Date.now();
+    t0 = performance.now();
     const r = await run(what, 180000, `cd /root/smoke/esb && ${script}`);
     report(what, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
@@ -354,12 +354,12 @@ export default function App() {
   );
 }
 `;
-  let t0 = Date.now();
+  let t0 = performance.now();
   const created = await within(300000, sh(`rm -rf router && npm create --yes vite@latest router -- --template react-ts --no-interactive >/dev/null 2>&1; cd router && npm install --no-audit --no-fund --loglevel=error react-router-dom 2>&1 | tail -3 && ls node_modules/react-router-dom/package.json`), 'create').catch((err) => ({ code: -1, out: String(err) }));
   report('react-ts with react-router-dom: npm create vite, npm install', created.code === 0, t0, `exit ${created.code}: ${created.out}`);
   if (created.code !== 0) return;
   await p.evaluate((text) => window.h5box.writeFile('/root/smoke/router/src/App.tsx', text), app);
-  t0 = Date.now();
+  t0 = performance.now();
   const dev = await within(120000, p.evaluate(async () => {
     window.routerOut = '';
     const add = (d) => (window.routerOut += new TextDecoder().decode(d));
@@ -379,7 +379,7 @@ export default function App() {
         await p.waitForTimeout(100);
       }
     })(), `the preview at ${path}`).catch(String);
-  t0 = Date.now();
+  t0 = performance.now();
   const routes = await (async () => {
     const home = await shown('home', '/');
     if (typeof home !== 'object') return `first screen: ${home}`;
@@ -391,7 +391,7 @@ export default function App() {
     return typeof again === 'object' ? 'home, about, about after a reload' : `after the reload: ${again}`;
   })().catch(String);
   report('react-router: the preview matches "/", switches to "/about" and reloads there', routes === 'home, about, about after a reload', t0, routes);
-  t0 = Date.now();
+  t0 = performance.now();
   const beforeStop = errors.length;
   const stopped = await within(30000, p.evaluate(async () => {
     await window.routerProc.kill();
@@ -412,18 +412,18 @@ export default function App() {
  */
 async function curlHttp2(sh, report) {
   const run = (what, script) => within(120000, sh(script), what).catch((err) => ({ code: -1, out: String(err) }));
-  let t0 = Date.now();
+  let t0 = performance.now();
   const heads = await run('curl -sI', `for u in https://github.com/ https://www.google.com/ https://curl.se/; do curl -sSI -o /tmp/h2h "$u" && head -1 /tmp/h2h | cut -d' ' -f1,2; done`);
   report('curl -sI to github.com, www.google.com, curl.se: HTTP/2 200', heads.out === 'HTTP/2 200\n'.repeat(3), t0, `exit ${heads.code}: ${heads.out}`);
-  t0 = Date.now();
+  t0 = performance.now();
   const clone = await run('git clone', 'rm -rf h2w && GIT_TRACE_CURL=/tmp/h2w.trace git clone -q --depth 1 https://github.com/octocat/Hello-World h2w && ls h2w && grep -c "Recv header: HTTP/2 200" /tmp/h2w.trace');
   report('git clone --depth 1 over HTTP/2 (GIT_TRACE_CURL)', /^README\n[1-9]\d*\n$/.test(clone.out), t0, `exit ${clone.code}: ${clone.out}`);
   const time = async (flags) => {
-    const t = Date.now();
+    const t = performance.now();
     const r = await run('20 requests', `curl -sS ${flags} 'https://github.com/favicon.ico?i=[1-20]' > /dev/null`);
-    return r.code === 0 ? `${Date.now() - t} ms` : `failed: ${r.out}`;
+    return r.code === 0 ? `${Math.round(performance.now() - t)} ms` : `failed: ${r.out}`;
   };
-  t0 = Date.now();
+  t0 = performance.now();
   const [one, two] = [await time('--http1.1'), await time('--parallel')];
   report(`20 requests to github.com: HTTP/1.1 in turn ${one}, HTTP/2 --parallel ${two}`, !/failed/.test(one + two), t0, `${one}\n${two}`);
 }
@@ -436,11 +436,11 @@ async function check(browser, mode) {
   p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   p.on('pageerror', (e) => errors.push(String(e)));
   const report = (name, ok, since, detail) => {
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${mode}: ${name} (${Date.now() - since} ms)`);
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${mode}: ${name} (${Math.round(performance.now() - since)} ms)`);
     if (!ok) console.log(`     ${String(detail).trim().split('\n').join('\n     ')}`);
     if (!ok) failed++;
   };
-  let t0 = Date.now();
+  let t0 = performance.now();
   await p.goto(MODES[mode]);
   await p.waitForSelector('#status[data-state="ready"]', { timeout: 60000 });
   report(`boots, cross-origin isolated, ${p.frames().length} frames`, await p.evaluate(() => crossOriginIsolated), t0, 'not isolated');
@@ -457,7 +457,7 @@ async function check(browser, mode) {
     }, script);
   for (const [name, script, expect, modes] of CHECKS) {
     if (modes && !modes.includes(mode)) continue;
-    t0 = Date.now();
+    t0 = performance.now();
     const r = await within(240000, sh(script), name).catch((err) => ({ code: -1, out: String(err) }));
     report(name, expect.test(r.out), t0, `exit ${r.code}: ${r.out}`);
   }
@@ -467,7 +467,7 @@ async function check(browser, mode) {
 
   // An Express server in the box: through box.fetch, in the page's preview, and (not in a frame, whose
   // portals only load inside the embedding page) by its portal URL.
-  t0 = Date.now();
+  t0 = performance.now();
   const answer = await within(
     60000,
     p.evaluate(async (byUrl) => {
@@ -489,7 +489,7 @@ async function check(browser, mode) {
   ).catch(String);
   const hello = (name) => `\\{"hello":"${name}","node":"v[\\d.]+"\\}`;
   report('an Express server through its portal', new RegExp(`^200 ${hello('box')} ${mode === 'page' ? hello('page') : ''}$`).test(answer), t0, answer);
-  t0 = Date.now();
+  t0 = performance.now();
   const preview = await within(30000, (async () => {
     for (;;) {
       for (const f of p.frames()) if ((await f.title().catch(() => '')) === 'express in the box') return true;
@@ -504,14 +504,14 @@ async function check(browser, mode) {
 
   // Vite 8 as `npm create vite` sets it up: npm picks rolldown's WebAssembly binding (process.arch is
   // wasm32), the dev server's page shows in the preview, an edited stylesheet updates it without a reload.
-  t0 = Date.now();
+  t0 = performance.now();
   const created = await within(
     300000,
     sh('rm -rf app && npm create --yes vite@latest app -- --template vanilla --no-interactive >/dev/null 2>&1; cd app && npm install --no-audit --no-fund --loglevel=error 2>&1 && ls node_modules/@rolldown'),
     'create-vite',
   ).catch((err) => ({ code: -1, out: String(err) }));
   report('npm create vite, npm install (rolldown for wasm32)', /binding-wasm32-wasi/.test(created.out), t0, `exit ${created.code}: ${created.out}`);
-  t0 = Date.now();
+  t0 = performance.now();
   // Vite's client in the preview says when its WebSocket is open: an update sent before that reaches nobody.
   const viteClient = new Promise((resolve) => {
     const onConsole = (msg) => {
@@ -533,7 +533,7 @@ async function check(browser, mode) {
     'vite dev',
   ).catch(String);
   report('vite dev server starts', /ready in/.test(dev), t0, dev);
-  t0 = Date.now();
+  t0 = performance.now();
   const viteFrame = await within(60000, (async () => {
     for (;;) {
       for (const f of p.frames()) {
@@ -544,7 +544,7 @@ async function check(browser, mode) {
   })(), 'vite preview').catch(String);
   report("the preview shows Vite's page", typeof viteFrame === 'object', t0, viteFrame);
   if (typeof viteFrame === 'object') {
-    t0 = Date.now();
+    t0 = performance.now();
     const hot = await within(30000, (async () => {
       await viteFrame.evaluate(() => (window.notReloaded = true));
       await viteClient;
@@ -557,7 +557,7 @@ async function check(browser, mode) {
     })(), 'hot update').catch(String);
     report('an edited stylesheet updates the preview without a reload', hot === true, t0, hot);
   }
-  t0 = Date.now();
+  t0 = performance.now();
   // Vite's client in the preview may ask the stopped server once before the preview moves on (a 502).
   const beforeStop = errors.length;
   const stopped = await within(30000, p.evaluate(async () => {
@@ -572,7 +572,7 @@ async function check(browser, mode) {
   await routing(p, sh, report, errors);
   if (mode === 'page') {
     // lightningcss (Vite's CSS minifier) has no wasm32 build: the image's stand-in installs lightningcss-wasm.
-    t0 = Date.now();
+    t0 = performance.now();
     const built = await within(300000, sh('cd app && npm run build 2>&1 | grep -E "h5box|built in|rror"'), 'vite build').catch((err) => ({ code: -1, out: String(err) }));
     report('vite build (the stand-in for lightningcss)', /✓ built in/.test(built.out) && /lightningcss-wasm/.test(built.out), t0, `exit ${built.code}: ${built.out}`);
     await templates(p, sh, report);
@@ -582,7 +582,7 @@ async function check(browser, mode) {
   // leaving the page of a server that stopped) as an error of the service worker (docs/architecture.md, 浏览器差异).
   const cancelled = /A ServiceWorker intercepted the request and encountered an unexpected error/;
   const unexpected = errors.filter((e) => !(browserName === 'firefox' && cancelled.test(e)));
-  report('nothing in the console', unexpected.length === 0, Date.now(), unexpected.map((e) => e.slice(0, 300)).join('\n'));
+  report('nothing in the console', unexpected.length === 0, performance.now(), unexpected.map((e) => e.slice(0, 300)).join('\n'));
   await p.context().close();
   return failed;
 }

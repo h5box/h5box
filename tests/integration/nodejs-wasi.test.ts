@@ -210,10 +210,10 @@ describe('node:wasi in the box against native Node', { skip }, () => {
   });
 
   it('polls stdio and sleeps (poll_oneoff)', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     assert.equal((await same('poll')).status, 0);
     // Natively and in the box, each run sleeps 1 s and waits 2 s for a timeout.
-    assert.ok(Date.now() - t0 >= 6000);
+    assert.ok(performance.now() - t0 >= 6000);
   });
 
   it('runs a program with threads: one shared memory, a worker per thread', async () => {

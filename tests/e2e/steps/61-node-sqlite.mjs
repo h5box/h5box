@@ -41,11 +41,11 @@ export default async function ({ page, step, assert, has, requested }) {
     });
     for (const p of ['/usr/bin/python3', '/usr/bin/sqlite3', '/bin/busybox']) if (!(await has(p))) return;
     await step('Node.js: node:sqlite, Python and sqlite3 write one database at once, and recover a killed writer\'s hot journal', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await run(['/bin/busybox', 'sh', '-c', INTEROP_SCRIPT]);
       assert.equal(r.code, 0, r.out);
       assert.equal(r.out, INTEROP_EXPECTED);
-      console.log(`  3 × 150 concurrent transactions and 3 hot-journal recoveries in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      console.log(`  3 × 150 concurrent transactions and 3 hot-journal recoveries in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     });
     await step('Node.js: WAL across processes (Python, sqlite3, node:sqlite): nothing lost, exclusive WAL one at a time', async () => {
       const r = await run(['/bin/busybox', 'sh', '-c', SHARING_SCRIPT]);

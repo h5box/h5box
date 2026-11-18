@@ -70,10 +70,10 @@ describe('Vite 8 in the box', { skip }, () => {
       assert.equal(n.status, 0, n.stdout + n.stderr);
 
       kernel.writeFile(`${APP}/vite.config.js`, BUILD_CONFIG);
-      const t0 = Date.now();
+      const t0 = performance.now();
       const b = await node(['node_modules/vite/bin/vite.js', 'build']);
       assert.equal(await b.exit, 0, b.output());
-      console.log(`  vite build: ${Date.now() - t0} ms in the box`);
+      console.log(`  vite build: ${Math.round(performance.now() - t0)} ms in the box`);
       assert.match(b.output(), /✓ built in/);
 
       const nativeFiles = hostTree(join(native, 'dist'));
@@ -88,15 +88,15 @@ describe('Vite 8 in the box', { skip }, () => {
   });
 
   it('serves the page, transforms modules and pushes hot updates (dev server)', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     // As a page shared through a relay would need: the relay's domain is allowed, others are not (server.allowedHosts).
     const dev = await node(['node_modules/vite/bin/vite.js', '--port', String(PORT)], { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: '.relay.test' });
     let exited: number | null = null;
     void dev.exit.then((s) => (exited = s));
     try {
-      while (!/ready in/.test(dev.output()) && exited === null && Date.now() - t0 < 60000) await new Promise((r) => setTimeout(r, 25));
+      while (!/ready in/.test(dev.output()) && exited === null && performance.now() - t0 < 60000) await new Promise((r) => setTimeout(r, 25));
       assert.match(dev.output(), /ready in/, dev.output());
-      console.log(`  vite dev server ready in ${Date.now() - t0} ms`);
+      console.log(`  vite dev server ready in ${Math.round(performance.now() - t0)} ms`);
 
       const get = async (path: string) => {
         const r = await box.fetch(PORT, { path });
@@ -129,9 +129,9 @@ describe('Vite 8 in the box', { skip }, () => {
         ws.onerror = reject;
       });
       const until = async (what: string, test: () => boolean) => {
-        const deadline = Date.now() + 15000;
+        const deadline = performance.now() + 15000;
         while (!test()) {
-          if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}: ${messages.join('\n')}\n${dev.output()}`);
+          if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}: ${messages.join('\n')}\n${dev.output()}`);
           await new Promise((r) => setTimeout(r, 25));
         }
       };
@@ -139,12 +139,12 @@ describe('Vite 8 in the box', { skip }, () => {
 
       // A stylesheet changes in place; a module that accepts no update reloads the page.
       const style = decoder.decode(await kernel.readFile(`${APP}/src/style.css`));
-      let t1 = Date.now();
+      let t1 = performance.now();
       await box.writeFile(`${APP}/src/style.css`, `${style}\n#app h1 { color: rgb(1, 2, 3); }\n`);
       await until('the CSS update', () => messages.some((m) => /"type":"update".*"path":"\/src\/style\.css"/.test(m)));
-      console.log(`  hot update ${Date.now() - t1} ms after the file changed`);
+      console.log(`  hot update ${Math.round(performance.now() - t1)} ms after the file changed`);
       assert.match((await get('/src/style.css')).text, /rgb\(1, 2, 3\)/);
-      t1 = Date.now();
+      t1 = performance.now();
       const counter = decoder.decode(await kernel.readFile(`${APP}/src/counter.js`));
       await box.writeFile(`${APP}/src/counter.js`, counter.replace('Count is', 'Clicked'));
       await until('the reload', () => messages.some((m) => JSON.parse(m).type === 'full-reload'));

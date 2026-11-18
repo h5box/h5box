@@ -32,9 +32,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const OPTIONS = { cwd: '/root', timeoutMs: 20000, killGraceMs: 500 };
 
 async function until(fn: () => boolean | Promise<boolean>, ms = 10000): Promise<void> {
-  const t0 = Date.now();
+  const t0 = performance.now();
   while (!(await fn())) {
-    if (Date.now() - t0 > ms) throw new Error('timed out waiting');
+    if (performance.now() - t0 > ms) throw new Error('timed out waiting');
     await sleep(20);
   }
 }
@@ -103,10 +103,10 @@ describe('remote tools over a connection in memory', SKIP, () => {
     assert.deepEqual([slow.timedOut, slow.signal], [true, 'SIGTERM']);
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 300);
-    const t0 = Date.now();
+    const t0 = performance.now();
     const aborted = await kit.exec('sleep 30', { signal: ac.signal });
     assert.equal(aborted.aborted, true);
-    assert.ok(Date.now() - t0 < 5000);
+    assert.ok(performance.now() - t0 < 5000);
   });
 
   it('gives the adapters the same results as the box itself', async () => {
@@ -211,12 +211,12 @@ describe('remote tools over a connection in memory', SKIP, () => {
 
   it('moves large files both ways in chunks, whole or not at all', async () => {
     const data = randomBytes(20 << 20);
-    const t0 = Date.now();
+    const t0 = performance.now();
     assert.deepEqual(await kit.upload('/tmp/big/in.bin', data, { mode: 0o600 }), { path: '/tmp/big/in.bin', bytes: data.byteLength });
-    const up = Date.now() - t0;
+    const up = performance.now() - t0;
     assert.equal((await box.stat('/tmp/big/in.bin')).mode, 0o600);
     const back = await kit.readBytes('/tmp/big/in.bin');
-    console.log(`  20 MiB in memory: up ${up} ms, down ${Date.now() - t0 - up} ms`);
+    console.log(`  20 MiB in memory: up ${Math.round(up)} ms, down ${Math.round(performance.now() - t0 - up)} ms`);
     assert.equal(createHash('sha256').update(back).digest('hex'), createHash('sha256').update(data).digest('hex'));
     // In chunks from a stream; a failing source leaves no file.
     async function* parts() {
@@ -328,11 +328,11 @@ describe('remote tools over a WebSocket on this machine', SKIP, () => {
     assert.deepEqual(await runTool(kit, 'bash', { command: 'mkdir -p /tmp/ws && cd /tmp/ws && echo needle > a.txt && export KEEP=kept' }), { content: '(no output)', isError: false });
     assert.equal((await runTool(kit, 'grep', { pattern: 'need' })).content, '/tmp/ws/a.txt:1:needle');
     const data = randomBytes(8 << 20);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await kit.upload('/tmp/ws/data.bin', data);
-    const up = Date.now() - t0;
+    const up = performance.now() - t0;
     assert.ok(Buffer.from(await kit.readBytes('/tmp/ws/data.bin')).equals(data));
-    console.log(`  8 MiB over a WebSocket on this machine: up ${up} ms, down ${Date.now() - t0 - up} ms`);
+    console.log(`  8 MiB over a WebSocket on this machine: up ${Math.round(up)} ms, down ${Math.round(performance.now() - t0 - up)} ms`);
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 300);
     const out = await kit.bash('sleep 30; echo never', { signal: ac.signal });

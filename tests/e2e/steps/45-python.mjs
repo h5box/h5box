@@ -30,14 +30,14 @@ export default async function ({ page, step, assert, has, capture, type, expectO
     try {
       const times = [];
       for (let i = 0; i < 2; i++) {
-        const t0 = Date.now();
+        const t0 = performance.now();
         const r = await capture('/usr/bin/python3', ['-c', 'import sys; print(sys.platform, sys.version_info[0])']);
-        times.push(Date.now() - t0);
+        times.push(performance.now() - t0);
         assert.equal(r.code, 0, r.out);
         assert.equal(r.out, 'linux 3\n');
       }
       const size = (await page.evaluate(() => window.h5box.stat('/usr/bin/python3'))).size;
-      console.log(`  python3 -c: first start ${times[0]} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${times[1]} ms`);
+      console.log(`  python3 -c: first start ${Math.round(times[0])} ms (${requests} requests, ${(bytes / 1048576).toFixed(2)} MiB), then ${Math.round(times[1])} ms`);
       // The interpreter, and the start of its library: some 256 KiB chunks.
       assert.ok(bytes < size + 8 * 262144, `${bytes} bytes for a ${size}-byte interpreter`);
     } finally {
@@ -51,11 +51,11 @@ export default async function ({ page, step, assert, has, capture, type, expectO
   const cases = PY_CASES.filter((c) => /^(the interpreter|the standard library|subprocess|threads|asyncio|signals|sockets)/.test(c.name));
   await step('python: the integration cases (standard library, subprocess, threads, asyncio, signals, sockets)', async () => {
     for (const c of cases) {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const r = await sh(PY_VARS + c.script);
       assert.equal(r.code, 0, `${c.name}\n${r.out}`);
       assert.equal(r.out, c.expected, c.name);
-      if (process.env.VERBOSE) console.log(`  ${c.name}: ${Date.now() - t0} ms`);
+      if (process.env.VERBOSE) console.log(`  ${c.name}: ${Math.round(performance.now() - t0)} ms`);
     }
   });
 

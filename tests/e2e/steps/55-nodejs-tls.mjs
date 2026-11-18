@@ -105,13 +105,13 @@ export default async function ({ page, step, assert, has, root, url, requested }
             console.log(await get(HTTPS + '/hello.txt', { ca: fs.readFileSync(OTHER_CA) }));
             console.log(await get(WRONG_NAME + '/hello.txt', { ca: fs.readFileSync(CA) }));
             console.log((await (await fetch(HTTPS + '/hello.txt')).text()).trim());
-            const t0 = Date.now();
+            const t0 = performance.now();
             const big = await get(HTTPS + '/big.bin', {});
             const sum = crypto.createHash('sha256').update(big).digest('hex');
-            const t1 = Date.now();
+            const t1 = performance.now();
             console.log(big.length, sum === String(await get(HTTPS + '/big.bin.sha256', {})).trim());
             const res = await fetch(HTTPS + '/cgi-bin/sum', { method: 'POST', body: big });
-            console.log((await res.text()).trim() === big.length + ' ' + sum, 'down', t1 - t0, 'ms, up', Date.now() - t1, 'ms');
+            console.log((await res.text()).trim() === big.length + ' ' + sum, 'down', Math.round(t1 - t0), 'ms, up', Math.round(performance.now() - t1), 'ms');
           })();`);
         const out = await sh(`${netVars(servers.target)}NODE_EXTRA_CA_CERTS="$CA" HTTPS="$HTTPS" WRONG_NAME="$WRONG_NAME" CA="$CA" OTHER_CA="$OTHER_CA" node ${NET_DIR}/case.js`);
         const lines = out.split('\n');
@@ -177,7 +177,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
             if (req.url === '/tiny-pkg/-/tiny-pkg-1.0.0.tgz') return res.end(tgz);
             res.statusCode = 404; res.end('{}');
           }).listen(4873, () => fs.writeFileSync('/srv/registry-ready', ''));`);
-        const t0 = Date.now();
+        const t0 = performance.now();
         await sh(`mkdir -p /usr/lib/node_modules /srv/pkg/package /tmp/app && tar -xzf /tmp/tls/npm.tgz -C /usr/lib/node_modules
           cd /srv/pkg && printf '{"name":"tiny-pkg","version":"1.0.0"}' > package/package.json && echo "module.exports = 'tiny';" > package/index.js && tar -czf tiny-pkg-1.0.0.tgz package
           echo '{"name":"app","version":"1.0.0"}' > /tmp/app/package.json
@@ -188,7 +188,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
           const out = await sh(`cd /tmp/app && NODE_EXTRA_CA_CERTS=/srv/tls/server.crt node /usr/lib/node_modules/npm/bin/npm-cli.js install tiny-pkg --registry https://box.test:4873/ --no-audit --no-fund --loglevel=error >/tmp/npm.log 2>&1 || { cat /tmp/npm.log; exit 1; }
             node -p "require('tiny-pkg')"`);
           assert.equal(out, 'tiny\n');
-          console.log(`  npm install over HTTPS in Chromium: ${Date.now() - t0} ms (with unpacking npm)`);
+          console.log(`  npm install over HTTPS in Chromium: ${Math.round(performance.now() - t0)} ms (with unpacking npm)`);
         } finally {
           await sh('kill $(cat /srv/registry.pid) 2>/dev/null || true');
         }

@@ -50,10 +50,10 @@ describe('exec and process control', () => {
   });
 
   it('gives a program that reads stdin end-of-file, or the given bytes', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r = await box.exec('cat; echo done');
     assert.equal(r.stdout, 'done\n');
-    assert.ok(Date.now() - t0 < 5000);
+    assert.ok(performance.now() - t0 < 5000);
     assert.equal((await box.exec('cat', { stdin: 'line 1\nline 2\n' })).stdout, 'line 1\nline 2\n');
   });
 

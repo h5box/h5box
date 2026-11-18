@@ -295,7 +295,7 @@ function h2Handler(upstream: URL): (req: Req, res: Res) => void {
           let longest = 0;
           for (let at = 0; at < H2_BIG && !closed; at += 65536) {
             if (!res.write(big.subarray(at, at + 65536))) {
-              const t0 = Date.now();
+              const t0 = performance.now();
               await new Promise<void>((resolve) => {
                 const done = (): void => {
                   res.off('drain', done).off('close', done);
@@ -303,7 +303,7 @@ function h2Handler(upstream: URL): (req: Req, res: Res) => void {
                 };
                 res.on('drain', done).on('close', done);
               });
-              longest = Math.max(longest, Date.now() - t0);
+              longest = Math.max(longest, performance.now() - t0);
             }
           }
           res.end();
@@ -316,7 +316,7 @@ function h2Handler(upstream: URL): (req: Req, res: Res) => void {
       case '/h2/waited': {
         // Whether the server had to wait at least `ms` for the client to read on (flow control).
         const longest = waits.get(url.searchParams.get('watch') ?? '');
-        return send(longest === undefined ? 'unknown\n' : longest >= Number(url.searchParams.get('ms')) ? 'waited\n' : `${longest} ms\n`);
+        return send(longest === undefined ? 'unknown\n' : longest >= Number(url.searchParams.get('ms')) ? 'waited\n' : `${Math.round(longest)} ms\n`);
       }
       case '/h2/sum':
         return void body(req).then((b) => send(`${b.length} ${createHash('sha256').update(b).digest('hex')}\n`));

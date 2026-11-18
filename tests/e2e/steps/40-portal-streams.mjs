@@ -66,9 +66,9 @@ export default async function ({ page, step, assert }) {
       PORT,
     );
   async function until(what, test, timeout = 10000) {
-    const deadline = Date.now() + timeout;
+    const deadline = performance.now() + timeout;
     while (!(await test())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; server log:\n${await log()}`);
+      if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}; server log:\n${await log()}`);
       await page.waitForTimeout(25);
     }
   }

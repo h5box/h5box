@@ -128,7 +128,7 @@ async function toolOrigins(box, env, tools) {
 
 // --- main ------------------------------------------------------------------------------------------
 
-const t0 = Date.now();
+const t0 = performance.now();
 prepareFixture();
 const server = await startServer();
 const box = await bootBox();
@@ -221,7 +221,7 @@ for (const r of gaps) {
 }
 const summary = {
   generated: new Date().toISOString(),
-  minutes: +((Date.now() - t0) / 60000).toFixed(1),
+  minutes: +((performance.now() - t0) / 60000).toFixed(1),
   overall: tally(results),
   byCat,
   byOrigin: Object.fromEntries(['busybox', 'program', 'builtin', 'missing', 'kernel'].map((o) => [o, tally(results.filter((r) => r.origin === o))]).filter(([, t]) => t.n > 0)),

@@ -222,7 +222,7 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
   });
 
   it('curl: HTTP and HTTPS, request bodies, keep-alive, compression, redirects', async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     assert.equal(await sh('curl -sS http://site.test/hello https://site.test/hello'), 'hello from outside\nhello from outside\n');
     const echo = JSON.parse(await sh(`curl -sS -H 'X-Api-Key: k1' -H 'Content-Type: application/json' -d '{"a":1}' https://site.test/echo`));
     assert.equal(echo.method, 'POST');
@@ -237,7 +237,7 @@ describe('fetch network: programs reach servers through a browser-like fetch()',
     assert.equal(await sh('curl -sS -o /dev/null -w "%{http_code} %{redirect_url}" https://site.test/moved'), '302 https://site.test/hello');
     assert.equal(await sh('curl -sSL https://site.test/moved'), 'hello from outside\n');
     assert.equal(await sh('curl -sS https://site.test/big | sha256sum | cut -c1-16'), createHash('sha256').update(Buffer.from(Array.from({ length: 4 << 20 }, (_, i) => (i * 7) & 0xff))).digest('hex').slice(0, 16) + '\n');
-    console.log(`  curl over the fetch network: ${Date.now() - t0} ms`);
+    console.log(`  curl over the fetch network: ${Math.round(performance.now() - t0)} ms`);
   });
 
   it('curl: a server that does not allow other origins gets a 403 that says why', async () => {
@@ -278,17 +278,17 @@ EOF`);
     const sha = createHash('sha256').update(wheel).digest('hex');
     files.set('/packages/h5box_fetch-1.0-py3-none-any.whl', wheel);
     files.set('/simple/h5box-fetch/', new TextEncoder().encode(`<!doctype html><a href="https://files.test/packages/h5box_fetch-1.0-py3-none-any.whl#sha256=${sha}">h5box_fetch-1.0-py3-none-any.whl</a>\n`));
-    const t0 = Date.now();
+    const t0 = performance.now();
     const out = await sh(`pip3 install -q --disable-pip-version-check --no-cache-dir --index-url https://pypi.test/simple/ h5box-fetch 2>&1
       python3 -c 'import h5box_fetch; print(h5box_fetch.hello())'`);
     assert.equal(out, 'hello from a wheel over fetch\n');
-    console.log(`  pip install over the fetch network: ${Date.now() - t0} ms`);
+    console.log(`  pip install over the fetch network: ${Math.round(performance.now() - t0)} ms`);
     // A refused index is a 403: pip does not retry it, and finds nothing there.
-    const t1 = Date.now();
+    const t1 = performance.now();
     const r = await shAll('pip3 install --disable-pip-version-check --no-cache-dir --index-url https://closed.test/simple/ h5box-other 2>&1; echo "exit=$?"');
     assert.match(r.stdout, /No matching distribution found for h5box-other\nexit=1\n$/);
     assert.ok(log.refused.some((l) => l.startsWith('GET https://closed.test/simple/h5box-other/')));
-    console.log(`  pip against an index that refuses other origins: ${Date.now() - t1} ms`);
+    console.log(`  pip against an index that refuses other origins: ${Math.round(performance.now() - t1)} ms`);
   });
 
   it('trusts this boot\'s authority where programs look by default: a program with an empty environment, Python, requests', async () => {
@@ -410,7 +410,7 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
     const base = held();
     const samples: number[] = [];
     const watch = setInterval(() => samples.push(held() - base), 100);
-    const t0 = Date.now();
+    const t0 = performance.now();
     let size: string;
     try {
       // 8–14 s on an idle machine, over 20 s with other test files running.
@@ -423,7 +423,7 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
     const level = sorted[sorted.length >> 1] ?? 0;
     const peak = sorted.at(-1) ?? 0;
     const mib = (n: number): string => `${(n / 1048576).toFixed(1)} MiB`;
-    console.log(`  256 MiB over HTTPS: ${Date.now() - t0} ms; the host held ${mib(level)} more than at the start (median of ${samples.length} samples), at most ${mib(peak)}`);
+    console.log(`  256 MiB over HTTPS: ${Math.round(performance.now() - t0)} ms; the host held ${mib(level)} more than at the start (median of ${samples.length} samples), at most ${mib(peak)}`);
     assert.ok(level < 16 * 1048576, `the host held ${mib(level)} more for most of the download`);
     assert.ok(peak < 64 * 1048576, `the host held up to ${mib(peak)} more`);
     // curl stops after 100 kB (head exits, curl gets SIGPIPE): the server sees the request go away.
@@ -458,10 +458,10 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
 
   it('git: clone through the CORS proxy (a server without CORS)', { skip: !hasApp('git') && 'needs git in demo/apps' }, async () => {
     if (!outside) return;
-    const t0 = Date.now();
+    const t0 = performance.now();
     const out = await sh(`rm -rf /tmp/clone && git clone -q https://git.test/cgi-bin/git/repo.git /tmp/clone 2>&1 && git -C /tmp/clone log --format=%s | tail -1`);
     assert.equal(out, 'initial\n');
-    console.log(`  git clone through the proxy: ${Date.now() - t0} ms`);
+    console.log(`  git clone through the proxy: ${Math.round(performance.now() - t0)} ms`);
     assert.ok(log.refused.some((l) => l.startsWith('GET https://git.test/cgi-bin/git/repo.git/info/refs')), 'the direct request was refused first');
   });
 
@@ -513,17 +513,17 @@ print(len(seen), seen[0][0], seen[-1][0], round(seen[-1][1] - seen[0][1], 1) >= 
     files.set('/tiny-pkg', new TextEncoder().encode(JSON.stringify(doc)));
     files.set('/tiny-pkg/-/tiny-pkg-1.0.0.tgz', tgz);
     const before = log.preflights.length;
-    const t0 = Date.now();
+    const t0 = performance.now();
     const out = await sh(`cd /tmp/app && npm install tiny-pkg --registry https://registry.test/ --no-audit --no-fund --loglevel=error 2>&1
       node -p "require('tiny-pkg')"`);
     assert.match(out, /added 1 package[^]*\ntiny over fetch\n$/);
-    console.log(`  npm install over the fetch network: ${Date.now() - t0} ms`);
+    console.log(`  npm install over the fetch network: ${Math.round(performance.now() - t0)} ms`);
     assert.deepEqual(log.preflights.slice(before), [], 'npm asked nothing that costs a preflight');
     // A refused registry is a 403: npm does not retry it (a 5xx it retries for a minute).
-    const t1 = Date.now();
+    const t1 = performance.now();
     const r = await shAll('cd /tmp/app && npm install other-pkg --registry https://closed.test/ --no-audit --no-fund 2>&1; echo "exit=$?"');
     assert.match(r.stdout, /npm error 403 403 Forbidden - GET https:\/\/closed\.test\/other-pkg[^]*exit=1\n$/);
-    assert.ok(Date.now() - t1 < 15000, 'npm gave up at once');
+    assert.ok(performance.now() - t1 < 15000, 'npm gave up at once');
   });
 });
 

@@ -57,11 +57,11 @@ for (const fw of FRAMEWORKS) {
 
     it('builds as the template says (type check included) and as native Node does, the project untouched', async () => {
       const before = { pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') };
-      const t0 = Date.now();
+      const t0 = performance.now();
       const check = fw.template === 'svelte-ts' ? 'npm run check && ' : '';
       const b = await sh(`${check}npm run build`);
       assert.equal(b.code, 0, b.out);
-      console.log(`  ${check}npm run build: ${Date.now() - t0} ms in the box (stand-ins installed from the registry)`);
+      console.log(`  ${check}npm run build: ${Math.round(performance.now() - t0)} ms in the box (stand-ins installed from the registry)`);
       assert.match(b.out, /installing lightningcss-wasm@1\.33\.0 in its place/);
       if (fw.template === 'react-ts') assert.match(b.out, /installing typescript@~6\.0\.3 in its place/);
       assert.doesNotMatch(b.out, /ExperimentalWarning/);
@@ -107,7 +107,7 @@ for (const fw of FRAMEWORKS) {
 
     it('runs the dev server and updates an edited component in place (hot update)', async () => {
       const dev = await serve('node node_modules/vite/bin/vite.js --port 5173', /ready in/);
-      console.log(`  dev server ready in ${dev.ms} ms`);
+      console.log(`  dev server ready in ${Math.round(dev.ms)} ms`);
       try {
         const page = await get(5173, '/');
         assert.match(page.text, /<script type="module" src="\/@vite\/client"><\/script>/);
@@ -124,16 +124,16 @@ for (const fw of FRAMEWORKS) {
           ws.onerror = reject;
         });
         const until = async (what: string, test: () => boolean) => {
-          const deadline = Date.now() + 20000;
+          const deadline = performance.now() + 20000;
           while (!test()) {
-            if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}: ${messages.join('\n')}\n${dev.output()}`);
+            if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}: ${messages.join('\n')}\n${dev.output()}`);
             await new Promise((r) => setTimeout(r, 25));
           }
         };
         await until('connected', () => messages.some((m) => JSON.parse(m).type === 'connected'));
         const file = `${APP}/${fw.component}`;
         const source = (await box.readFile(file, 'utf-8')) as string;
-        const t1 = Date.now();
+        const t1 = performance.now();
         await box.writeFile(file, source.replace('Count is', 'Clicked'));
         // The component accepts its own update: no full reload.
         const update = (m: string) => {
@@ -141,7 +141,7 @@ for (const fw of FRAMEWORKS) {
           return msg.type === 'update' && msg.updates.some((u: { type: string; path: string }) => u.type === 'js-update' && u.path === `/${fw.component}`);
         };
         await until('the hot update', () => messages.some(update));
-        console.log(`  hot update ${Date.now() - t1} ms after the edit`);
+        console.log(`  hot update ${Math.round(performance.now() - t1)} ms after the edit`);
         assert.ok(!messages.some((m) => JSON.parse(m).type === 'full-reload'), messages.join('\n'));
         assert.match((await get(5173, `/${fw.component}?t=${Date.now()}`)).text, /Clicked/);
         ws.close();
@@ -156,11 +156,11 @@ for (const fw of FRAMEWORKS) {
         await box.writeFile(`${APP}/src/sum.ts`, 'export const sum = (a: number, b: number) => a + b;\n');
         await box.writeFile(`${APP}/src/sum.test.ts`, "import { expect, test } from 'vitest';\nimport { sum } from './sum';\n\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n");
         for (const pool of ['forks', 'threads']) {
-          const t0 = Date.now();
+          const t0 = performance.now();
           const r = await sh(`npx vitest run --pool=${pool}`);
           assert.equal(r.code, 0, r.out);
           assert.match(r.out, /Tests\s+1 passed/);
-          console.log(`  vitest run --pool=${pool}: ${Date.now() - t0} ms`);
+          console.log(`  vitest run --pool=${pool}: ${Math.round(performance.now() - t0)} ms`);
         }
         await box.writeFile(`${APP}/src/sum.test.ts`, "import { expect, test } from 'vitest';\ntest('fails', () => { expect(1).toBe(2); });\n");
         const failing = await sh('npx vitest run');
@@ -220,10 +220,10 @@ describe('esbuild and Rollup 4 in the box: Vite 7, tsx, tsup, esbuild', {
 
   it("builds Vite 7's react-ts template as the template says, and as native Node with the overrides does", async () => {
     const before = { pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') };
-    const t0 = Date.now();
+    const t0 = performance.now();
     const b = await sh('npm run build');
     assert.equal(b.code, 0, b.out);
-    console.log(`  npm run build: ${Date.now() - t0} ms in the box (stand-ins installed from the registry)`);
+    console.log(`  npm run build: ${Math.round(performance.now() - t0)} ms in the box (stand-ins installed from the registry)`);
     assert.match(b.out, /esbuild publishes no build for linux-wasm32 \(this box\); installing esbuild-wasm@0\.28\.2 in its place/);
     assert.match(b.out, /rollup publishes no build for linux-wasm32 \(this box\); installing @rollup\/wasm-node@4\.68\.4 in its place/);
     assert.deepEqual({ pkg: await box.readFile(`${APP}/package.json`, 'utf-8'), lock: await box.readFile(`${APP}/package-lock.json`, 'utf-8') }, before);
@@ -250,7 +250,7 @@ describe('esbuild and Rollup 4 in the box: Vite 7, tsx, tsup, esbuild', {
 
   it("runs Vite 7's dev server: esbuild transforms the TypeScript and pre-bundles the dependencies", async () => {
     const dev = await serve('node node_modules/vite/bin/vite.js --port 5173', /ready in/);
-    console.log(`  dev server ready in ${dev.ms} ms`);
+    console.log(`  dev server ready in ${Math.round(dev.ms)} ms`);
     try {
       const main = await get(5173, '/src/main.tsx');
       assert.equal(main.status, 200);

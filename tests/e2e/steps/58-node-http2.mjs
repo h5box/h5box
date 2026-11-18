@@ -80,7 +80,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
     await write('/tmp/h2/cert.pem', BOX_CERT);
 
     await step('Node.js HTTP/2: a server and a client in the box, plaintext and TLS (ALPN), 4 MiB each way, trailers, push', async () => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const out = await node(`
         const http2 = require('http2'); const net = require('net'); const tls = require('tls'); const fs = require('fs'); const crypto = require('crypto');
         const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -133,12 +133,12 @@ export default async function ({ page, step, assert, has, root, url, requested }
         plain: [true, true, 'h2c', 'last', '/pushed pushed'],
         secure: [true, true, 'h2', 'last', '/pushed pushed'],
       });
-      console.log(`  4 MiB up and down, push and trailers, plaintext and TLS: ${Date.now() - t0} ms`);
+      console.log(`  4 MiB up and down, push and trailers, plaintext and TLS: ${Math.round(performance.now() - t0)} ms`);
     });
 
     await step('Node.js HTTP/2: http2.connect and fetch to a server outside the box (Wisp) negotiate h2; https.get stays on HTTP/1.1', async () => {
       const port = outside.address().port;
-      const t0 = Date.now();
+      const t0 = performance.now();
       const out = await node(
         `
         const http2 = require('http2'); const https = require('https'); const crypto = require('crypto');
@@ -168,7 +168,7 @@ export default async function ({ page, step, assert, has, root, url, requested }
         fetch: { version: '2.0', alpn: 'h2' },
         https: { version: '1.1', alpn: false },
       });
-      console.log(`  through Wisp, with 4 MiB over HTTP/2: ${Date.now() - t0} ms`);
+      console.log(`  through Wisp, with 4 MiB over HTTP/2: ${Math.round(performance.now() - t0)} ms`);
     });
   } finally {
     // The box first, then what it was connected to (an interrupted WebSocket is a console error in Firefox).

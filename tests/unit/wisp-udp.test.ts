@@ -25,9 +25,9 @@ const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const str = (b: Uint8Array): string => new TextDecoder().decode(b);
 const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 3000): Promise<void> => {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error('timed out');
+    if (performance.now() > deadline) throw new Error('timed out');
     await tick(5);
   }
 };
@@ -217,13 +217,13 @@ describe('Wisp client: UDP', () => {
   it('closes a stream a moment after its last datagram', async () => {
     const { ws, ep } = await opened(backend());
     const first = ws.streamOf('first.test', 9);
-    const t0 = Date.now();
+    const t0 = performance.now();
     ep.close();
     assert.equal(ws.of(WISP_CLOSE, first).length, 0);
     // Closed: nothing more is sent or heard.
     assert.equal(ep.send('first.test', 9, text('x')), false);
     await until(() => ws.of(WISP_CLOSE, first).length === 1, LINGER_MS + 1000);
-    assert.ok(Date.now() - t0 >= LINGER_MS - 50);
+    assert.ok(performance.now() - t0 >= LINGER_MS - 50);
   });
 
   it('holds a few datagrams while the WebSocket opens, and reports a gateway that cannot be reached', async () => {
