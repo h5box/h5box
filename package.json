@@ -29,6 +29,7 @@
     "serve": "node scripts/serve.mjs",
     "typecheck": "tsc --noEmit",
     "build:programs": "node tools/build-programs.mjs",
+    "build:rootfs": "node tools/mkrootfs.mjs",
     "fetch:apps": "node tools/fetch-wali-apps.mjs",
     "build:node": "node tools/nodejs/build.mjs",
     "test": "npm run test:unit && npm run test:integration",

@@ -5,9 +5,11 @@
 // it; the BusyBox, bash and git parts skip themselves without those programs.
 
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { MemDir, MemFile, MemFs, MemSymlink } from '../../src/kernel/fs/memfs.ts';
@@ -289,5 +291,114 @@ describe('the default system', () => {
       assert.equal(r.stdout, '/usr/libexec/git-core\n1\n');
       assert.equal(r.stderr, '');
     });
+  });
+});
+
+describe('an image of some programs (docs/images.md)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'h5box-apps-'));
+  after(() => rmSync(tmp, { recursive: true, force: true }));
+  let n = 0;
+  /** A directory of stand-in files: name -> contents, or for a .tar.gz the files it holds. */
+  const dir = (files: Record<string, string | Record<string, string>>): string => {
+    const d = join(tmp, String(n++));
+    mkdirSync(d);
+    for (const [name, body] of Object.entries(files)) {
+      if (typeof body === 'string') {
+        writeFileSync(join(d, name), body);
+        continue;
+      }
+      const src = join(tmp, `${n}-${name}.d`);
+      for (const [p, text] of Object.entries(body)) {
+        mkdirSync(dirname(join(src, p)), { recursive: true });
+        writeFileSync(join(src, p), text);
+      }
+      execFileSync('tar', ['-czf', join(d, name), '-C', src, '.']);
+    }
+    return d;
+  };
+  const NPM = { 'npm/bin/npm-cli.js': '', 'npm/bin/npx-cli.js': '' };
+  const build = async (appsDir: string, programs?: string[]) => {
+    const warnings: string[] = [];
+    const entries = await rootfsEntries({ appsDir, programs, onWarning: (w) => warnings.push(w) });
+    return { paths: new Set(entries.map((e) => e.path)), warnings };
+  };
+  const NO_SHELL = "neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, and an agent's shell session cannot start";
+  const NO_CA = 'without ca-certificates.crt: HTTPS over a gateway or the direct network cannot verify servers (the fetch network brings its own authority)';
+
+  it('what the directory has, the image has; what cannot run is left out, with a warning', async () => {
+    const node = await build(dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem' }));
+    for (const p of ['/usr/bin/node', '/usr/bin/npm', '/usr/bin/npx', '/usr/lib/node_modules/npm/bin/npm-cli.js', '/etc/ssl/certs/ca-certificates.crt']) {
+      assert.ok(node.paths.has(p), p);
+    }
+    assert.deepEqual(node.warnings, [NO_SHELL]);
+
+    const npmAlone = await build(dir({ 'npm.tar.gz': NPM, 'bash.wasm': 'b' }));
+    assert.ok(!npmAlone.paths.has('/usr/bin/npm') && !npmAlone.paths.has('/usr/lib/node_modules/npm/bin/npm-cli.js'));
+    assert.deepEqual(npmAlone.warnings, ['npm.tar.gz is left out: it needs node.jsexe']);
+
+    const python = await build(dir({ 'python3.wasm': 'p', 'bash.wasm': 'b' }));
+    assert.ok(!python.paths.has('/usr/bin/python3'));
+    assert.deepEqual(python.warnings, ['python3.wasm is left out: it needs python3-lib.tar.gz']);
+    const lib = await build(dir({ 'python3-lib.tar.gz': { 'bin/pip3': '' }, 'bash.wasm': 'b' }));
+    assert.ok(!lib.paths.has('/usr/bin/pip3') && !lib.paths.has('/usr/bin/pip'));
+    assert.deepEqual(lib.warnings, ['python3-lib.tar.gz is left out: it needs python3.wasm']);
+
+    // Without the certificate authorities, or the HTTP transport, the programs are there all the same.
+    const clients = await build(dir({ 'curl.wasm': 'c', 'git.wasm': 'g', 'bash.wasm': 'b' }));
+    for (const p of ['/usr/bin/curl', '/usr/bin/git', '/usr/libexec/git-core/git-upload-pack']) assert.ok(clients.paths.has(p), p);
+    assert.ok(!clients.paths.has('/etc/ssl/certs/ca-certificates.crt') && !clients.paths.has('/usr/libexec/git-core/git-remote-https'));
+    assert.deepEqual(clients.warnings, [
+      `curl.wasm ${NO_CA}`,
+      'git.wasm without git-remote-http.wasm: git has no HTTP(S) transport',
+      `git.wasm ${NO_CA}`,
+    ]);
+    assert.deepEqual((await build(dir({ 'file.wasm': 'f', 'bash.wasm': 'b' }))).warnings, ['file.wasm without file-magic.tar.gz: file misses its data']);
+  });
+
+  it('programs: by name, with what they need and want; unknown names and missing needs are errors', async () => {
+    const d = dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem', 'curl.wasm': 'c', 'python3.wasm': 'p', 'bash.wasm': 'b' });
+    const npm = await build(d, ['bash', 'npm']);
+    for (const p of ['/usr/bin/bash', '/usr/bin/node', '/usr/bin/npm', '/etc/ssl/certs/ca-certificates.crt']) assert.ok(npm.paths.has(p), p);
+    assert.ok(!npm.paths.has('/usr/bin/curl') && !npm.paths.has('/usr/bin/python3'));
+    assert.deepEqual(npm.warnings, []);
+    await assert.rejects(build(d, ['node', 'ffmpeg', 'rg']), { message: `no ffmpeg, rg in ${d}; it has: bash ca-certificates curl node npm python3` });
+    await assert.rejects(build(d, ['python3']), { message: `python3 needs python3-lib.tar.gz, which ${d} does not have` });
+  });
+
+  it('the command line: --help, the options, exit status', () => {
+    const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
+    const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+    const help = run('--help');
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^usage: node tools\/mkrootfs\.mjs <out\.h5img> \[--apps <dir>\] \[--programs <name,\.\.\.>\]\n/);
+    for (const wrong of [[], [join(tmp, 'x.h5img'), '--programs', 'node'], [join(tmp, 'x.h5img'), '--bogus'], ['a.h5img', 'b.h5img']]) {
+      assert.equal(run(...wrong).status, 2, wrong.join(' '));
+    }
+    const d = dir({ 'curl.wasm': 'c' });
+    const unknown = run(join(tmp, 'x.h5img'), '--apps', d, '--programs', 'node');
+    assert.equal(unknown.status, 1);
+    assert.equal(unknown.stderr, `mkrootfs: no node in ${d}; it has: curl\n`);
+    const out = join(tmp, 'curl.h5img');
+    const ok = run(out, '--apps', d, '--programs', 'curl');
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stderr, `mkrootfs: warning: curl.wasm ${NO_CA}\nmkrootfs: warning: ${NO_SHELL}\n`);
+    assert.match(ok.stdout, /^rootfs: \d+ entries, \d+ KiB -> \d+ KiB /);
+    assert.ok(statSync(out).size > 0);
+  });
+
+  it('the same files give the same image, byte for byte, picked by name or copied', { skip: !hasApp('busybox') && 'demo/apps/busybox.wasm is not there' }, async () => {
+    const node = existsSync(join(APPS_DIR, 'node.jsexe')) && existsSync(join(APPS_DIR, 'npm.tar.gz'));
+    const picked = ['busybox', ...(node ? ['node', 'npm'] : [])];
+    const sha = async (options: Parameters<typeof rootfsEntries>[0]) =>
+      createHash('sha256').update(buildImage({ entries: await rootfsEntries(options) }).image).digest('hex');
+    const once = await sha({ appsDir: APPS_DIR, programs: picked });
+    assert.equal(await sha({ appsDir: APPS_DIR, programs: picked }), once);
+    // A directory of just those files (links to them), with the certificate authorities node brings along.
+    const copy = join(tmp, 'copy');
+    mkdirSync(copy);
+    for (const f of ['busybox.wasm', ...(node ? ['node.jsexe', 'npm.tar.gz', 'ca-certificates.crt'] : [])]) {
+      if (existsSync(join(APPS_DIR, f))) symlinkSync(join(APPS_DIR, f), join(copy, f));
+    }
+    assert.equal(await sha({ appsDir: copy }), once);
   });
 });

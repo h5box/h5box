@@ -85,7 +85,10 @@ async function copyAssets() {
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
     path.join(root, 'demo/dist/xterm.css'),
   );
-  const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), { appsDir: path.join(root, 'demo/apps') });
+  const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), {
+    appsDir: path.join(root, 'demo/apps'),
+    onWarning: (w) => console.warn(`demo rootfs: warning: ${w}`),
+  });
   console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image`);
 }
 

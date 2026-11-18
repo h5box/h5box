@@ -1,9 +1,23 @@
-// Types of tools/mkrootfs.mjs, for TypeScript callers (tests).
+// Types of tools/mkrootfs.mjs, for TypeScript callers (tests, embedders that build their own image).
 
 import type { ImageFigures, ImageSpecEntry } from './mkimage.mjs';
 
+export interface RootfsOptions {
+  /** The programs to put in the image: every file of the directory (docs/images.md); without it, the toolbox alone. */
+  appsDir?: string;
+  /** Only these of them, by file name without its extension (busybox, node, npm), with what they need and want. */
+  programs?: string[];
+  /** What falls short: a file left out for lack of another, a program without a part (HTTPS, its data). */
+  onWarning?: (message: string) => void;
+}
+
+/** Files that cannot work without others (left out without them), and files without which a part does not work. */
+export const NEEDS: Record<string, string[]>;
+export const WANTS: Record<string, string[]>;
+/** The files of `appsDir` an image takes (file name -> host path) and the warnings; throws on an unknown name or a missing need. */
+export function appFiles(appsDir: string | undefined, programs?: string[]): { files: Map<string, string>; warnings: string[] };
 export function busyboxApplets(binary: string): Promise<string[]>;
-export function rootfsEntries(options?: { appsDir?: string }): Promise<ImageSpecEntry[]>;
-export function buildRootfs(outFile: string, options?: { appsDir?: string }): Promise<ImageFigures & { bytes: number }>;
+export function rootfsEntries(options?: RootfsOptions): Promise<ImageSpecEntry[]>;
+export function buildRootfs(outFile: string, options?: RootfsOptions): Promise<ImageFigures & { bytes: number; warnings: string[] }>;
 /** The stand-ins for native packages without a wasm32 build, as image entries (src/nodejs/standins.cjs). */
 export function standinEntries(): ImageSpecEntry[];

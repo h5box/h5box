@@ -114,7 +114,7 @@ npm run test:e2e
 - BrowserPod：[发布说明](https://labs.leaningtech.com/blog/browserpod-annoucement)、[1.0](https://labs.leaningtech.com/blog/browserpod-10)、[2.0](https://labs.leaningtech.com/blog/browserpod-20)、[架构深入](https://labs.leaningtech.com/blog/browserpod-deep-dive)、[Rust 支持](https://labs.leaningtech.com/blog/browserpod-rust)、[文档](https://browserpod.io/docs/overview)
 - WALI：[仓库](https://github.com/arjunr2/WALI)、[规范](https://wasm-thin-kernel-interfaces.github.io/WALI/specification/)
 - 本仓库以 Apache-2.0 许可发布（见 `LICENSE` 和 `NOTICE`）。构建工具依赖 Binaryen、esbuild、TypeScript；演示页面使用 xterm.js。
-- 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；宿主命令 [host-commands.md](host-commands.md)；快照 [snapshots.md](snapshots.md)；审计记录 [audit.md](audit.md)；进程启动与 Worker 复用 [process-start.md](process-start.md)；GNU 用户态与按需程序 [userland.md](userland.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。
+- 本仓库的其他文档：现状与路线图 [status.md](status.md)；给外部 agent 的执行沙箱 [agent.md](agent.md)、跨连接与 MCP [agent-remote.md](agent-remote.md)；免网关的出站网络 [fetch-network.md](fetch-network.md)；本地目录 [local-dir.md](local-dir.md)；资源上限 [limits.md](limits.md)；宿主命令 [host-commands.md](host-commands.md)；快照 [snapshots.md](snapshots.md)；审计记录 [audit.md](audit.md)；进程启动与 Worker 复用 [process-start.md](process-start.md)；GNU 用户态与按需程序 [userland.md](userland.md)；按清单打镜像 [images.md](images.md)；命令兼容与系统调用画像 [compat.md](compat.md)；工具链 [toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)；Node.js 的原生插件与调试 [node-addons.md](node-addons.md)、异步上下文 [node-async-context.md](node-async-context.md)、`node:sqlite` [node-sqlite.md](node-sqlite.md)。
 
 ## Portal：流式响应、原始连接与 WebSocket
 
@@ -184,7 +184,8 @@ await box.enablePortals({
 
 ## 默认系统与持久化覆盖层
 
-**镜像里的系统**（`tools/mkrootfs.mjs`，`npm run build` 写出 `demo/rootfs.h5img`）随 `demo/apps` 里有什么而定：
+**镜像里的系统**（`tools/mkrootfs.mjs`，`npm run build` 写出 `demo/rootfs.h5img`）随 `demo/apps` 里有什么而定（只挑一部分程序、
+缺了文件会怎样、命令行与例子见 [images.md](images.md)）：
 
 - 每个镜像都有 `/bin/toolbox`。没有 BusyBox 时 toolbox 就是整个用户态：`/bin/<applet> -> toolbox`，与以前相同，新克隆的仓库照样能构建、启动、通过全部测试。
 - 有 BusyBox 时：二进制在 `/bin/busybox`；构建时在 Node 里起一个内核运行 `busybox --list-full`（约 0.3 秒），得到每个 applet 及其目录，不保存列表副本；每个 applet 像 `busybox --install -s` 那样成为 `/bin`、`/sbin`、`/usr/bin`、`/usr/sbin` 下指向 `/bin/busybox` 的符号链接（1.36.1 共 350 个），`/bin/sh` 是 ash。toolbox 只保留自己的名字，它的命令用 `/bin/toolbox httpd …` 调用。

@@ -20,7 +20,10 @@
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //
-// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir of extra .wasm programs>]
+// The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
+// `programs` the files named and what they need.
+//
+// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>]  (--help says more)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,20 +32,90 @@ import { writeImage } from './mkimage.mjs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
+import { parseArgs } from 'node:util';
 import { entriesFromDirectory } from './mkimage.mjs';
-import { agentNotes, onDemandEntries, shimEntries } from './userland.mjs';
+import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const nodeRuntimePath = (appsDir) => (appsDir ? path.join(appsDir, 'node.jsexe') : '');
 
-/** The programs in `appsDir` (name -> host file), in name order. */
-function listApps(appsDir) {
-  const apps = new Map();
-  if (!appsDir || !fs.existsSync(appsDir)) return apps;
-  for (const f of fs.readdirSync(appsDir).sort()) {
-    if (f.endsWith('.wasm')) apps.set(f.slice(0, -'.wasm'.length), path.join(appsDir, f));
+/** The files of an apps directory an image is made from; a program's name is its file's name without this. */
+const APP_FILE = /^(.+)\.(wasm|jsexe|tar\.gz|crt)$/;
+const CA = 'ca-certificates.crt';
+
+/** Files that cannot work without others: the image leaves them out when those are missing. */
+export const NEEDS = {
+  'npm.tar.gz': ['node.jsexe'],
+  'python3.wasm': ['python3-lib.tar.gz'],
+  'python3-lib.tar.gz': ['python3.wasm'],
+  'git-remote-http.wasm': ['git.wasm'],
+};
+
+/** Files without which a part of a program does not work: the image has the program all the same. */
+export const WANTS = {
+  'git.wasm': ['git-remote-http.wasm', CA],
+  'curl.wasm': [CA],
+  'python3.wasm': [CA],
+  'node.jsexe': [CA],
+  ...Object.fromEntries(ON_DEMAND.filter((l) => l.app && l.data).map((l) => [`${l.app}.wasm`, [`${l.data}.tar.gz`]])),
+};
+
+const WHY = {
+  [CA]: 'HTTPS over a gateway or the direct network cannot verify servers (the fetch network brings its own authority)',
+  'git-remote-http.wasm': 'git has no HTTP(S) transport',
+};
+
+const programName = (file) => APP_FILE.exec(file)[1];
+
+/**
+ * The files of `appsDir` an image is made of (file name -> host path, in name order) and warnings about
+ * what falls short: every file of the directory, or with `programs` (names: file names without their
+ * extension) those and the files they need or want, transitively. A file whose needs are missing is left
+ * out. Throws on a name the directory has no file for, and on a named program whose needs it lacks.
+ */
+export function appFiles(appsDir, programs) {
+  const all = new Map();
+  if (appsDir && fs.existsSync(appsDir)) {
+    for (const f of fs.readdirSync(appsDir).sort()) if (APP_FILE.test(f)) all.set(f, path.join(appsDir, f));
   }
-  return apps;
+  let files = all;
+  if (programs) {
+    const byName = new Map([...all.keys()].map((f) => [programName(f), f]));
+    const unknown = programs.filter((name) => !byName.has(name));
+    if (unknown.length) {
+      throw new Error(`no ${unknown.join(', ')} in ${appsDir ?? '(no apps directory)'}; it has: ${[...byName.keys()].sort().join(' ') || 'nothing'}`);
+    }
+    for (const name of programs) {
+      const missing = (NEEDS[byName.get(name)] ?? []).filter((f) => !all.has(f));
+      if (missing.length) throw new Error(`${name} needs ${missing.join(', ')}, which ${appsDir} does not have`);
+    }
+    const chosen = new Set();
+    const take = (f) => {
+      if (chosen.has(f) || !all.has(f)) return;
+      chosen.add(f);
+      for (const g of [...(NEEDS[f] ?? []), ...(WANTS[f] ?? [])]) take(g);
+    };
+    for (const name of programs) take(byName.get(name));
+    files = new Map([...all].filter(([f]) => chosen.has(f)));
+  }
+  const warnings = [];
+  for (let again = true; again; ) {
+    again = false;
+    for (const f of files.keys()) {
+      const missing = (NEEDS[f] ?? []).filter((g) => !files.has(g));
+      if (missing.length === 0) continue;
+      if (files === all) files = new Map(all);
+      files.delete(f);
+      warnings.push(`${f} is left out: it needs ${missing.join(', ')}`);
+      again = true;
+    }
+  }
+  for (const f of files.keys()) {
+    for (const g of WANTS[f] ?? []) if (!files.has(g)) warnings.push(`${f} without ${g}: ${WHY[g] ?? `${programName(f)} misses its data`}`);
+  }
+  if (files.size && !files.has('busybox.wasm') && !files.has('bash.wasm')) {
+    warnings.push("neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, and an agent's shell session cannot start");
+  }
+  return { files, warnings };
 }
 
 /**
@@ -114,13 +187,19 @@ export function standinEntries() {
 // The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
 const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
 
-/** The entries of the demo's root filesystem, for tools/mkimage.mjs. */
-export async function rootfsEntries({ appsDir } = {}) {
+/**
+ * The entries of the demo's root filesystem, for tools/mkimage.mjs: with the files of `appsDir` (all, or
+ * the `programs` among them; appFiles), passing what falls short to `onWarning`.
+ */
+export async function rootfsEntries({ appsDir, programs: only, onWarning } = {}) {
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
   const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
   const addLink = (guestPath, target) => entries.push({ path: guestPath, type: 'symlink', target });
-  const apps = listApps(appsDir);
+  const { files, warnings } = appFiles(appsDir, only);
+  for (const w of warnings) onWarning?.(w);
+  // The programs (name -> host file), in name order.
+  const apps = new Map([...files].filter(([f]) => f.endsWith('.wasm')).map(([f, host]) => [programName(f), host]));
   const busybox = apps.has('busybox');
   const bash = apps.has('bash');
 
@@ -179,11 +258,12 @@ export async function rootfsEntries({ appsDir } = {}) {
   // ffmpeg), the GNU programs in place of BusyBox's applets of the same name, the files they read
   // (demo/apps/<name>.tar.gz), and answers for sudo, apt, docker, systemctl and the like.
   const archive = (name) => {
-    const file = appsDir ? path.join(appsDir, `${name}.tar.gz`) : null;
-    return file && fs.existsSync(file) ? unpackEntries(file, '/') : null;
+    const file = files.get(`${name}.tar.gz`);
+    return file ? unpackEntries(file, '/') : null;
   };
   // The programs of the image, with node for the Node.js runtime: what the shims and the notes may point to.
-  const programs = new Set([...apps.keys(), ...(fs.existsSync(nodeRuntimePath(appsDir)) ? ['node'] : [])]);
+  const nodeRuntime = files.get('node.jsexe');
+  const programs = new Set([...apps.keys(), ...(nodeRuntime ? ['node'] : [])]);
   entries.push(...onDemandEntries(apps, entries, archive));
   entries.push(...shimEntries((p) => entries.some((e) => e.path === p), programs));
   // What an AI agent working in the box should know (the tool interface hands it to models).
@@ -191,11 +271,10 @@ export async function rootfsEntries({ appsDir } = {}) {
   // --- nodejs (begin) ---
   // The experimental Node.js runtime (tools/nodejs/build.mjs), a JavaScript executable, and the
   // npm of the same Node.js release as that script packs it (npm.tar.gz: one directory, npm/).
-  const nodeRuntime = appsDir ? path.join(appsDir, 'node.jsexe') : null;
-  if (nodeRuntime && fs.existsSync(nodeRuntime)) {
+  if (nodeRuntime) {
     addHostFile('/usr/bin/node', nodeRuntime, 0o755);
-    const npm = path.join(appsDir, 'npm.tar.gz');
-    if (fs.existsSync(npm)) {
+    const npm = files.get('npm.tar.gz');
+    if (npm) {
       entries.push(...unpackEntries(npm, '/usr/lib/node_modules'));
       for (const name of ['npm', 'npx']) addLink(`/usr/bin/${name}`, `../lib/node_modules/npm/bin/${name}-cli.js`);
       // The global configuration: no notices about newer versions of npm (it comes with the image).
@@ -205,13 +284,13 @@ export async function rootfsEntries({ appsDir } = {}) {
   }
   // --- nodejs (end) ---
   // Certificate authorities for TLS clients (curl, git): the bundle fetched by tools/toolchain/build-curl.sh.
-  const caBundle = appsDir ? path.join(appsDir, 'ca-certificates.crt') : null;
-  if (caBundle && fs.existsSync(caBundle)) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);
+  const caBundle = files.get(CA);
+  if (caBundle) addHostFile('/etc/ssl/certs/ca-certificates.crt', caBundle, 0o644);
   // --- python (begin) ---
   // CPython (tools/toolchain/build-python.sh): /usr/bin/python3 is python3.wasm, installed above;
   // python3-lib.tar.gz is the rest of /usr (the standard library, pip, scripts and links).
-  const pythonLib = appsDir ? path.join(appsDir, 'python3-lib.tar.gz') : null;
-  if (apps.has('python3') && pythonLib && fs.existsSync(pythonLib)) {
+  const pythonLib = files.get('python3-lib.tar.gz');
+  if (pythonLib) {
     entries.push(...unpackEntries(pythonLib, '/usr'));
     // The archive has python, pip3 and pip3.x; models write `pip install`.
     const has = (p) => entries.some((e) => e.path === p);
@@ -219,7 +298,7 @@ export async function rootfsEntries({ appsDir } = {}) {
     // Everything in a box runs as root, as in a container; pip asks PyPI for a newer pip only when told.
     addFile('/etc/pip.conf', '[global]\nroot-user-action = ignore\ndisable-pip-version-check = true\n');
     // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).
-    if (fs.existsSync(caBundle)) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
+    if (caBundle) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
   }
   // --- python (end) ---
 
@@ -332,23 +411,58 @@ export async function rootfsEntries({ appsDir } = {}) {
 }
 
 /**
- * Writes the demo's root filesystem image. Every entry gets the same time
- * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the
- * same image, and a browser that has its chunks cached keeps them.
+ * Writes the demo's root filesystem image (options as rootfsEntries). Every entry gets the same time
+ * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the same image, and a browser
+ * that has its chunks cached keeps them. The result says what fell short (`warnings`).
  */
 export async function buildRootfs(outFile, options = {}) {
   const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
-  return writeImage(outFile, { entries: await rootfsEntries(options), mtime });
+  const warnings = [];
+  const onWarning = (w) => (warnings.push(w), options.onWarning?.(w));
+  return { ...writeImage(outFile, { entries: await rootfsEntries({ ...options, onWarning }), mtime }), warnings };
 }
 
+const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>]
+
+Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md).
+
+  --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
+                        <name>.tar.gz, ca-certificates.crt); without it, only the bundled toolbox
+  --programs <names>    only these of them (a name is a file name without its extension, e.g.
+                        busybox,node,npm), with the files they need (npm: node; python3: its library;
+                        git: its HTTP transport; HTTPS clients: ca-certificates)
+  -h, --help            this text
+
+Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage.`;
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const args = process.argv.slice(2);
-  const out = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--apps');
-  const appsIndex = args.indexOf('--apps');
-  if (!out) {
-    console.error('usage: mkrootfs.mjs <out.h5img> [--apps <dir>]');
+  let args;
+  try {
+    args = parseArgs({ allowPositionals: true, options: { apps: { type: 'string' }, programs: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  } catch (err) {
+    console.error(`mkrootfs: ${err.message}\n\n${USAGE}`);
     process.exit(2);
   }
-  const info = await buildRootfs(path.resolve(out), { appsDir: appsIndex >= 0 ? path.resolve(args[appsIndex + 1]) : undefined });
-  console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}`);
+  const { values, positionals } = args;
+  if (values.help) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  if (positionals.length !== 1 || (values.programs !== undefined && values.apps === undefined)) {
+    console.error(`mkrootfs: ${positionals.length !== 1 ? 'one output file is needed' : '--programs needs --apps'}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  const [out] = positionals;
+  const programs = values.programs?.split(',').map((p) => p.trim()).filter(Boolean);
+  try {
+    const info = await buildRootfs(path.resolve(out), {
+      appsDir: values.apps && path.resolve(values.apps),
+      programs,
+      onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
+    });
+    console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}`);
+  } catch (err) {
+    console.error(`mkrootfs: ${err.message}`);
+    process.exit(1);
+  }
 }
