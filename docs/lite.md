@@ -306,7 +306,8 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 
 - 三个文件都要 `Access-Control-Allow-Origin`（`*` 或宿主网站的源）：模块脚本和 `fetch` 都是 CORS 请求，不带凭据，所以 `*` 可以。
 - `Content-Type` 是 JavaScript（模块脚本按 MIME 类型严格检查）。
-- 不需要 COOP、COEP、CORP。
+- `Cross-Origin-Resource-Policy` 要么不发，要么发 `cross-origin`：WebKit（Safari）对 CORS 请求也查它（规范只管 no-cors 的），发 `same-origin`、`same-site` 时它拦下这三个文件（控制台 `Cancelled load to … because it violates the resource's Cross-Origin-Resource-Policy response header`，`import()` 以 `TypeError` 失败；Playwright 的 WebKit 26.6 实测）。Chromium、Firefox 不看它。
+- 不需要 COOP、COEP。
 
 不成时 `boot()` 当即拒绝（`H5BoxError`，按 `code` 分；Chromium 153 实测每种都在 150 ms 内，`tests/e2e/steps/56-lite.mjs`）：
 

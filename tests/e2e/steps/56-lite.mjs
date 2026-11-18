@@ -32,17 +32,16 @@ export default async function ({ page, step, assert, root }) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     return { port: server.address().port, asked };
   };
-  /** A server that lets any origin read what it serves (CORS). */
-  const withCors = (server) => server.prependListener('request', (_req, res) => res.setHeader('Access-Control-Allow-Origin', '*'));
   const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-lite-broken-'));
   fs.writeFileSync(path.join(brokenDir, 'lite.worker.js'), "throw new Error('broken on purpose');\n");
   fs.copyFileSync(path.join(root, 'dist/lite.js'), path.join(brokenDir, 'lite.js'));
+  // The other origins serve with CORS as an embedder's origin must (with CORP cross-origin: WebKit checks it on CORS requests too).
   const servers = [
     createServer(root, { isolated: false }),
     createServer(root),
     createServer(path.join(root, 'demo'), { documentIsolation: false }),
-    withCors(createServer(root, { isolated: false })),
-    withCors(createServer(brokenDir, { isolated: false })),
+    createServer(root, { isolated: false, cors: true }),
+    createServer(brokenDir, { isolated: false, cors: true }),
   ];
   const [plain, isolated, frames, cors, broken] = await Promise.all(servers.map(listen));
   const frameUrl = `http://localhost:${frames.port}/dist/frame.html`;
@@ -357,8 +356,22 @@ export default async function ({ page, step, assert, root }) {
       // What the browser says of each refusal, and nothing else.
       await p.waitForTimeout(200);
       const said = errors.splice(fromHere);
-      const expected = /violates the following Content Security Policy|Refused to connect|blocked by CORS policy|net::ERR_FAILED|status of 404|broken on purpose/;
-      assert.deepEqual(said.filter((e) => !expected.test(e)), []);
+      // The lite box's two scripts on the test's origins, and the blob: worker of this page.
+      const lite = String.raw`http://localhost:\d+/(dist|nowhere)/lite(\.worker)?\.js`;
+      const blob = String.raw`blob:http://127\.0\.0\.1:\d+/`;
+      const expected = [
+        // Chromium.
+        /violates the following Content Security Policy|Refused to connect|blocked by CORS policy|net::ERR_FAILED|status of 404|broken on purpose/,
+        // Firefox (its quotes are curly): the page's CSP, CORS, a 404's MIME type for the module.
+        new RegExp(String.raw`Content-Security-Policy: The page’s settings blocked (the loading of a resource \(connect-src\)|a script \(script-src-elem\)) at ${lite} `),
+        new RegExp(String.raw`Content-Security-Policy: The page’s settings blocked a worker script \(worker-src\) at ${blob}`),
+        new RegExp(String.raw`Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at ${lite}\. \(Reason: CORS (header ‘Access-Control-Allow-Origin’ missing|request did not succeed)\)`),
+        new RegExp(String.raw`Loading module from “${lite}” was blocked because of a disallowed MIME type`),
+        // WebKit (not seen yet: its usual words).
+        new RegExp(String.raw`Refused to load (${blob}|${lite}) because it does not appear in the (worker|script)-src directive`),
+        new RegExp(String.raw`${lite}.* due to access control checks|Origin http://127\.0\.0\.1:\d+ is not allowed by Access-Control-Allow-Origin`),
+      ];
+      assert.deepEqual(said.filter((e) => !expected.some((x) => x.test(e))), []);
     });
 
     await step('lite box: an isolated page with fallback still gets a full box, and downloads nothing of the lite one', async () => {

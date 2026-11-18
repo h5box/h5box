@@ -67,16 +67,21 @@ function parseRange(header, size) {
 /**
  * A static server for `rootDir`. For tests: `isolated: false` leaves out COOP
  * and COEP (pages that are not cross-origin isolated), `documentIsolation:
- * false` the Document-Isolation-Policy of frame.html.
+ * false` the Document-Isolation-Policy of frame.html; `cors: true` lets pages
+ * of any origin load what it serves, as h5box's files on an embedder's own
+ * origin are served to a site's page (docs/lite.md, 跨源部署):
+ * "Access-Control-Allow-Origin: *" and "Cross-Origin-Resource-Policy:
+ * cross-origin" (WebKit applies CORP to CORS requests too).
  */
-export function createServer(rootDir, { isolated = true, documentIsolation = true } = {}) {
+export function createServer(rootDir, { isolated = true, documentIsolation = true, cors = false } = {}) {
   return http.createServer((req, res) => {
     // Set one by one rather than passed to writeHead(), so that listeners can read them back.
     if (isolated) {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
       res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     }
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', cors ? 'cross-origin' : 'same-origin');
+    if (cors) res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-cache');
     const fail = (status, text) => {
       res.statusCode = status;
