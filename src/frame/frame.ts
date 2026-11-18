@@ -23,6 +23,7 @@ import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { servePortals } from '../portal/client.ts';
+import { portalPolicyError } from '../portal/protocol.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
@@ -102,11 +103,14 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     port,
   };
   worker.postMessage(message, [port]);
-  servePortalRequest = (req) =>
-    servePortals(link, String(req.box), serviceWorkerUrl).then(
-      () => tell({ type: 'done', id: req.id }),
+  servePortalRequest = (req) => {
+    const bad = req.csp === undefined ? null : portalPolicyError(req.csp);
+    const serving = bad ? Promise.reject(new Error(`EINVAL: csp ${bad}`)) : servePortals(link, String(req.box), serviceWorkerUrl, req.csp);
+    serving.then(
+      () => tell({ type: 'done', id: req.id, csp: req.csp }),
       (err) => tell({ type: 'done', id: req.id, error: String((err as Error)?.message ?? err) }),
     );
+  };
 }
 
 // The embedder answers the hello with FrameStart, once.

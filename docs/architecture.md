@@ -147,7 +147,40 @@ shim 不覆盖的情况：文档创建的 Worker（里面仍是原生 WebSocket�
 
 **测试**：浏览器步骤 `tests/e2e/steps/42-portal-routing.mjs`（box 里两个 Python 写的单页应用服务器，任何路径回同一个页面，没有 Python 时跳过）：首屏按 `/` 匹配；`pushState` 后重载仍是应用、仍在该路由；点链接、`location.href`、后退、深链接、`target=_blank` 都到同一台服务器；每个文档的样式表、模块、`fetch`、Worker、`import()` 按绝对路径都到它自己的服务器；两个 Portal 同在 `/about` 不串；普通静态页的相对链接、服务器的目录重定向、GET 与 POST 表单；演示页自己的 `/about`（预览里演示页的链接、iframe、标签页）到演示页的服务器；顶层标签页保留前缀，点链接与刷新仍到 box；Chromium 里停掉 SW 后（DevTools 协议）去了前缀的文档仍认得出。`tests/e2e/demo-smoke.mjs` 的 `routing()`：create-vite 的 react-ts 模板加 `react-router-dom`，开发服务器在预览里首屏、切路由、重载后仍在该路由。
 
-**测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。
+**嵌入方追加的 CSP**（`box.enablePortals({ csp })`，`PortalOptions.csp`；frame 模式与不用 frame 都有，不用 frame 时照旧再给 `serviceWorkerUrl`）。
+
+```js
+await box.enablePortals({
+  csp: "default-src 'self'; connect-src 'self' https://api.example wss://api.example; img-src 'self' data:; " +
+    "worker-src 'none'; frame-src 'none'; form-action 'self'; base-uri 'self'",
+});
+```
+
+- **做什么**：这个 box 的每个 Portal 响应多一条 `Content-Security-Policy`，排在 box 里服务器的头之前，服务器的头原样不动（它自己的 CSP 照常生效）。浏览器对一个响应的每条策略都执行，所以只能收紧：预览页的 fetch、XHR、`sendBeacon`、WebSocket、EventSource、图片、脚本、样式、字体、媒体、Worker（从 URL 起的 Worker 的策略来自它的响应，也带着这条；blob: 的继承创建者的）只能去它放行的地方。经 WebSocket shim 连 box 自己服务器的连接不出浏览器，不归 `connect-src` 管。
+- **怎样传到追加它的地方**：值留在 box 的拥有者那里（不用 frame 时是嵌入页面；用 frame 时随 `portals` 请求交给 frame 页面的主线程），拥有者把它放进交给 SW 的每个响应的头列表的第一位（`src/portal/client.ts`）；SW 只是按序照抄头，自己不存任何 CSP。
+- **SW 重启后**：浏览器结束空闲的 SW、有请求时再起，内存清空；它照样对每个请求重新问“谁拥有 box X”，拿到的响应里已经有这条 CSP。拥有者不在（box 关了、页面没了）就是 SW 自己的 502 纯文本错误页，不会是不带 CSP 的 box 页面。所以失效只会是“回错误”，不会是“没有 CSP”。浏览器步骤里经 DevTools 协议停掉两个 SW（嵌入页面源上的与 frame 源上的，`runningStatus` 先 `stopped` 再 `running`）再打开预览，CSP 仍在、仍生效。
+- **同一个源上的多个 box**：按 box id 各用各的（测试里嵌入页面的源上一个带、一个不带）；同一个 box 再调 `enablePortals()` 以最后一次为准。
+- **版本**：frame 的回复里说它用哪条 CSP，与要的不一致（`frame.js` 比 `h5box.js` 旧，会不带 CSP 地服务）时 `enablePortals()` 以 `EOPNOTSUPP` 拒绝；旧的 `portal.sw.js` 也按序照抄头，照样带上。
+- **校验**（`portalPolicyError`）：不是字符串、空、超过 4096 字符、含不可打印的或非 ASCII 字符（CR、LF、NUL、制表符……：能注入别的头）、含逗号（变成两条策略）或双引号（浏览器按逗号拆头列表时双引号里的逗号不拆，会把后面服务器的策略并进来）都以 `EINVAL` 拒绝，什么也不注册。
+
+**信任模型**：这条 CSP 是给写得不小心或被诱导（比如模型被提示注入）的预览页加的一道限制，挡住它常见的出网方式；它不是边界，存心绕过的页面绕得过去。核对过的事实与绕法（“实测”是 Chromium 153 的浏览器步骤，其余是按规范与文档的判断）：
+
+- 预览页与 box 的 frame 同源（Portal 的 URL 在 frame 的源上），同一个嵌入页面下同一分区；不用 frame 时与嵌入页面同源。
+- 同源的窗口互相能脚本访问，访问到的窗口用它自己的策略：实测 frame 模式下预览页能访问同一 box 的别的预览页，访问不了 frame 页面（`frame.html` 带 DIP，在自己的 agent cluster 里，抛 `SecurityError`）；Firefox、WebKit 不支持 DIP，按规范预览页能操纵 frame 页面（未实测，浏览器步骤的日志里记着每个预览页能访问哪些窗口），借它的 `fetch` 就能去 frame 的策略放行的地方（网关、`connect`、fetch 网络的主机，即 box 本来能去的地方），也能篡改它交给 SW 的响应、去掉这条 CSP。不用 frame 时预览页能操纵嵌入页面本身（实测）。
+- 能读写这个源的 IndexedDB、Cache、localStorage，能 `navigator.serviceWorker.getRegistration()` 再 `unregister()`：这些不归 CSP 管。注销后新的导航都到 frame 的源的服务器，Portal 停摆（拒绝服务）。
+- `worker-src 'none'` 挡住预览页注册新的 SW（CSP 的 `worker-src` 管 `serviceWorker.register`）和起 Worker。另外 SW 脚本的请求不经 SW，只能来自 frame 的源的服务器（上面只有 h5box 的静态文件），预览页本来也注册不了自己写的 SW；Worker 如上也在策略内，所以它是双保险。
+- **我们这边堵上的**：SW 重启后失效（CSP 不在 SW 里）；注入别的头（校验）；服务器的头削弱或吞掉这条（排在最前、没有逗号与双引号；服务器的策略只能再收紧）；`frame.js` 旧于 `h5box.js`（回报不一致即拒绝）；同源多个 box 互相覆盖（按 box id）。
+- **嵌入方用这条 CSP 能堵的**：
+  - 同源但不是 Portal 响应的文档（frame 的源上的 404、静态文件）没有这条 CSP，预览页把它放进子 iframe、借它的窗口 `fetch`，就到了别的主机：实测能到；带上 `frame-src 'none'`（或 `child-src 'none'`）就挡住（实测）。`about:blank`、`srcdoc`、`blob:` 的子文档继承这条，不算。
+  - 弹窗：`window.open` 一个同源地址得到顶层页面（第一方分区，没有这个 SW），同样不带 CSP；CSP 管不了 `window.open`，在策略里写 `sandbox allow-scripts allow-same-origin`（不给 `allow-popups`），或者给预览的 iframe 加同样的 `sandbox` 属性（未实测）。
+  - 表单：`form-action`、`base-uri` 不回落到 `default-src`，要单写。
+- **堵不上的**：
+  - 导航本身：页面把自己导航走（`location = 'https://x/?<数据>'`、链接、`<meta http-equiv=refresh>`），数据在 URL 里带走；CSP 没有管导航的指令（`navigate-to` 没有实现），嵌入方只能事后从 iframe 的 `load` 看出来。
+  - CSP 管不到的出口：WebRTC（`RTCPeerConnection` 连任意 STUN/TURN 主机）、DNS 预解析（未实测）。
+  - 违规报告：box 里服务器自己的 CSP 可以带 `report-uri`、`report-to`（和 `Reporting-Endpoints` 头），报告发往那里，不受这条的 `connect-src` 管，页面自己制造违规、把数据放进被拦的地址就送出去了。要堵得删服务器的报告指令，与“只追加、不改服务器的头”相违，所以不做。
+  - 存心的页面：先注销 SW 再造同源文档；Firefox、WebKit 里操纵 frame 页面；同一个源上不带 CSP 的 box 的页面能操纵带 CSP 的 box 的页面（一个源上的 box 要么都带，要么分到不同的子域名，见“隔离的源”的部署）；不用 frame 时与嵌入页面同源，这条 CSP 对它毫无意义。
+
+**测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置；嵌入方的 CSP：校验、排在最前且服务器的头原样、每次重新找拥有者都带着、同源两个 box 各自的、再调以最后一次为准）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。嵌入方的 CSP 的浏览器步骤 `tests/e2e/steps/40-portal-csp.mjs`：嵌入页面的源上两个 box（一个带、一个不带）、frame 里一个带，各跑一个自己发头的服务器（JavaScript 可执行文件 `tests/e2e/portal-csp-server.ts`：`/strict` 带它自己的 `img-src 'self'`，`/plain` 不带）；预览页对放行的主机 fetch、图片、WebSocket 照常，对另一台主机都被拦（那台主机一个请求也没收到），`/strict` 上放行的主机的图片也被服务器自己的策略拦下，响应的 CSP 头是“嵌入方的, 服务器的”；不带的 box 与以前一样（头里只有服务器的）；不合法的值 `EINVAL`；Chromium 里停掉 SW 后仍在；同源的 404 文档放进子 iframe 能绕过、`frame-src 'none'` 挡住；控制台只有这些拒绝，都绑定到具体的地址。
 
 ## 默认系统与持久化覆盖层
 
@@ -401,7 +434,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 
 - **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。嵌入页面自己的 CSP 不放行 frame（`frame-src`，没有它时 `child-src`、`default-src`）：等待期间收到这个页面的 `securitypolicyviolation`（只算强制执行的策略，report-only 的不算；被拦的地址是 frame 的 URL 或它的源，各浏览器报的不同；事件是 composed 的，iframe 在 shadow root 里也收得到）就当即以 `EACCES` 拒绝，消息里是拦下它的那条指令连同取值（`EACCES: this page's Content-Security-Policy refuses the frame <URL>: its "frame-src 'self'" must allow <frame 的源>`），不必等 load。iframe 加载完 5 秒还没有 hello（错误页、被别的策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通；浏览器没报上面的事件时）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW 时也要调用），事件只发给嵌入方，启动结果两边都告诉。
-- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它）和 `ping`（见下面的“frame 没了”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”，最坏的结果只是拒绝服务。
+- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）和 `ping`（见下面的“frame 没了”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”，最坏的结果只是拒绝服务。
 - **frame 没了**（`src/api/frame.ts` 的 `watchFrame`）：iframe 被摘出文档、被导航走或重新加载，frame 的渲染进程崩溃（box 里的 JS 程序吃光内存时会这样）或主线程卡住。嵌入方从握手起（启动期间也算）每秒看一眼（`WATCH_MS`）：
   - iframe 不在文档里（`isConnected`）当即判定；此后发出的调用不出门、当即失败，不必等下一眼。
   - 同源的页面又发 hello（重新加载、iframe 在 DOM 里被挪动）当即判定。
@@ -433,7 +466,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - **嵌入方怎样放行**：`network.wisp` 自动加入（完整 URL，路径以 `/` 结尾按前缀匹配，令牌在路径里）；`boot({ frame: { url, connect: [...] } })` 再加：路径以 `/` 结尾放行它下面的一切，否则只放行这一个资源；只收 http(s) 和 ws(s)，`;`、`,`、`'` 百分号编码，没有查询和片段。注意 CSP 的协议匹配：`ws:` 的源也匹配同一主机的 `wss:`、`http:`、`https:`。
 - `'self'` 是 frame 的源本身：静态文件、Portal、镜像。所以 frame 的源上不能有别的东西。镜像由 frame 里的内核按 Range 读，放在 frame 的源上（推荐），或者列进 `connect` 并让服务器允许 CORS（`Range`、`If-None-Match` 要预检，`Content-Range` 要 `Access-Control-Expose-Headers`）；`installFiles()` 的 URL 同理。
 - **不覆盖**：
-  - **box 的程序经 Portal 交付的页面**。它是普通网页，不在这个策略下：能任意联网（文档的图片、脚本、导航、表单、WebRTC 本来就拦不住），与 frame 同源（同一分区），能读写这个源的存储、操纵 frame 页面。用户打开它是这样，嵌入方自动打开它也是这样：演示页把每个 Portal 预览在 iframe 里，所以 box 里的程序只要监听一个端口、给出一个页面，就能越过网络限制。要网络限制对 box 的程序也成立，嵌入方不要自动加载 Portal 页面。它够不着嵌入方：跨源，DOM、存储、cookie 都隔开（浏览器测试验证）。
+  - **box 的程序经 Portal 交付的页面**。它是普通网页，不在这个策略下：能任意联网（文档的图片、脚本、导航、表单、WebRTC 本来就拦不住），与 frame 同源（同一分区），能读写这个源的存储、操纵 frame 页面（Firefox、WebKit，按规范推断；Chromium 里 frame 页面带 DIP，实测访问不了）。用户打开它是这样，嵌入方自动打开它也是这样：演示页把每个 Portal 预览在 iframe 里，所以 box 里的程序只要监听一个端口、给出一个页面，就能越过网络限制。要网络限制对 box 的程序也成立，嵌入方不要自动加载 Portal 页面；`enablePortals({ csp })` 能给这些页面加一条策略（见“Portal”的“嵌入方追加的 CSP”），挡得住写得不小心的页面，挡不住存心绕过的。它够不着嵌入方：跨源，DOM、存储、cookie 都隔开（浏览器测试验证）。
   - **网关**：box 的程序（JavaScript 的也一样）能直接连网关，用它的令牌，这与内核的网络等价；目的地由网关的策略把关。策略文本里有网关的 URL（含令牌），程序看得到。连网关的是 frame 里的内核，网关的 `--origin` 要写 frame 的源；连中继的是嵌入页面，中继的写嵌入方的源。
   - 中继的 WebSocket 在嵌入页面里，不受这个策略约束；访客只到达分享的端口。
   - 资源耗尽和侧信道：box 能让 frame 的进程忙死、耗尽内存或崩溃（JS 进程没有内存上限）；Spectre 类攻击由跨源隔离和站点隔离（frame 在另一个渲染进程里）缓解，不由 h5box 保证。

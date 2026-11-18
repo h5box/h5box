@@ -179,7 +179,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
 
   const kernel = new MessageChannel();
   const control = new MessageChannel();
-  const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+  const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void; csp?: string }>();
   /**
    * The frame went away (src/api/frame.ts watchFrame; the iframe out of the document, its page gone or hung,
    * loaded again): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears of it
@@ -219,8 +219,11 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     } else if (reply?.type === 'done') {
       const p = pending.get(reply.id);
       pending.delete(reply.id);
-      if (reply.error === undefined) p?.resolve();
-      else p?.reject(new H5BoxError(String(reply.error)));
+      if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error)));
+      // A frame page that does not say it serves with the policy asked for (one older than this script) is not
+      // used: its portals would go out without it.
+      else if (reply.csp !== p?.csp) p?.reject(new H5BoxError(`EOPNOTSUPP: the frame ${url.href} does not add the portals' csp: it is older than h5box.js`, E.OPNOTSUPP));
+      else p?.resolve();
     }
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
@@ -230,11 +233,11 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   addEventListener('message', onHello);
 
   let nextId = 1;
-  const portals: PortalHost = async (box) => {
+  const portals: PortalHost = async (box, { csp }) => {
     const id = nextId++;
     await new Promise<void>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      control.port1.postMessage({ type: 'portals', id, box } satisfies FrameRequest);
+      pending.set(id, { resolve, reject, csp });
+      control.port1.postMessage({ type: 'portals', id, box, csp } satisfies FrameRequest);
     });
     return new URL(`${PORTAL_PREFIX}${box}/`, url).href;
   };

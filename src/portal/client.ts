@@ -235,41 +235,63 @@ export async function openConnection(link: KernelLink, port: number): Promise<Bo
 
 // --- answering the portal service worker ---------------------------------------------
 
+/** The boxes this context serves to the portal service worker, by id: their link, and the policy their responses carry. */
+const served = new Map<string, { link: KernelLink; csp?: string }>();
+
 /**
  * Registers the portal service worker of this origin (scope "/") and serves
  * box `box` to it: what it asks of the box goes through `link`. This runs in
- * the page that owns the box, or for a box in a frame, in the frame.
+ * the page that owns the box, or for a box in a frame, in the frame. With
+ * `csp` (checked: portalPolicyError), every response carries that policy
+ * besides the server's own; called again, the box is served with what this
+ * call says.
+ *
+ * The policy travels with each response, from here: the service worker keeps
+ * nothing of it. Browsers stop an idle service worker and start it again on
+ * the next request, with nothing in memory; it then asks again which window
+ * owns the box, and that window puts the policy into the very response it
+ * hands over. So no response of a box that has a policy goes out without it:
+ * a box whose owner does not answer gets the worker's 502, not the server's
+ * page (docs/architecture.md, Portal: 嵌入方追加的 CSP).
  */
-export async function servePortals(link: KernelLink, box: string, serviceWorkerUrl: string | URL): Promise<void> {
+export async function servePortals(link: KernelLink, box: string, serviceWorkerUrl: string | URL, csp?: string): Promise<void> {
   const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
   if (!sw) throw new H5BoxError('portals need Service Workers, which this context does not provide');
   await sw.register(String(serviceWorkerUrl), { scope: '/' });
   await sw.ready;
-  sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(link, box, event));
+  if (!served.has(box)) sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(box, event));
+  served.set(box, { link, csp });
 }
 
 /**
  * Handles a message from the portal service worker: if it asks for box
  * `box`, claims the request and serves it.
  */
-function answerPortalWorker(link: KernelLink, box: string, event: MessageEvent): void {
+function answerPortalWorker(box: string, event: MessageEvent): void {
   const query = event.data as OwnerQuery | null;
   const port = event.ports[0];
-  if (!query || query.type !== OWNER_QUERY || query.box !== box || !port) return;
+  const serving = served.get(box);
+  if (!query || query.type !== OWNER_QUERY || query.box !== box || !port || !serving) return;
+  const { link, csp } = serving;
   const abort = new AbortController();
   port.onmessage = (ev: MessageEvent) => {
     const op = ev.data as FetchOp | ConnectOp | { type: 'cancel' };
     if (op.type === 'cancel') abort.abort(new DOMException('The request was cancelled.', 'AbortError'));
-    else if (op.type === 'fetch') serveFetch(link, port, op, abort.signal);
+    else if (op.type === 'fetch') serveFetch(link, port, op, abort.signal, csp);
     else if (op.type === 'connect' && ev.ports[0]) serveConnect(link, op, ev.ports[0]);
   };
   port.postMessage({ type: 'owner' });
 }
 
-function serveFetch(link: KernelLink, port: MessagePort, op: FetchOp, signal: AbortSignal): void {
+function serveFetch(link: KernelLink, port: MessagePort, op: FetchOp, signal: AbortSignal, csp: string | undefined): void {
   const fail = (err: unknown): void => port.postMessage({ type: 'error', message: message(err) } satisfies FetchReply);
   openResponse(link, op.port, op.request, signal).then((res) => {
-    const reply: FetchReply = { type: 'response', status: res.status, statusText: res.statusText, headers: res.headers, body: res.body };
+    // The embedder's policy goes first, the server's headers after it as they are: browsers enforce every
+    // policy, so it only tightens what the server's own allow; first, a server's header cannot run into it
+    // (a double quote that is not closed takes in what follows it when the list is split at commas). The
+    // service worker copies the list in order: one older than this page does too.
+    const headers: [string, string][] = csp === undefined ? res.headers : [['Content-Security-Policy', csp], ...res.headers];
+    const reply: FetchReply = { type: 'response', status: res.status, statusText: res.statusText, headers, body: res.body };
     try {
       port.postMessage(reply, [res.body as unknown as Transferable]);
     } catch {

@@ -25,7 +25,7 @@ import {
   type BoxConnection,
   type StreamedResponse,
 } from '../portal/client.ts';
-import { PORTAL_PREFIX } from '../portal/protocol.ts';
+import { PORTAL_PREFIX, portalPolicyError } from '../portal/protocol.ts';
 import { BoxWebSocket } from '../portal/websocket.ts';
 // --- portals: streams and WebSockets (end) ---
 // --- relay (begin) ---
@@ -358,6 +358,22 @@ export interface PortalOptions {
   serviceWorkerUrl?: string | URL;
   /** URL path prefix that portals live under. Default: "/__portal__/". */
   prefix?: string;
+  /**
+   * A Content-Security-Policy that every response of the box's portals
+   * carries, besides the headers of the box's server, which are left as
+   * they are: browsers enforce every policy a response has, so this can only
+   * tighten what a page of the box may load and connect to (fetch, images,
+   * WebSockets, workers, ...). One policy of printable ASCII, without commas
+   * or double quotes, at most 4096 characters; anything else fails with
+   * EINVAL. It holds back a page written carelessly, or led to load what it
+   * should not; it is no boundary for a page that sets out to get around it:
+   * a page of the box shares its origin with the box's frame (or with this
+   * page, without a frame), and can reach other documents of that origin,
+   * its storage and its service worker (docs/architecture.md, Portal:
+   * 嵌入方追加的 CSP). Called again, enablePortals() serves with what that
+   * call says.
+   */
+  csp?: string;
 }
 
 /**
@@ -370,7 +386,7 @@ export type PortalHost = (box: string, options: PortalOptions) => Promise<string
 function pagePortals(link: KernelLink): PortalHost {
   return async (box, options) => {
     if (!options.serviceWorkerUrl) throw new H5BoxError('portals need the URL of portal.sw.js (serviceWorkerUrl)', E.INVAL);
-    await servePortals(link, box, options.serviceWorkerUrl);
+    await servePortals(link, box, options.serviceWorkerUrl, options.csp);
     return new URL(`${options.prefix ?? PORTAL_PREFIX}${box}/`, location.href).href;
   };
 }
@@ -970,6 +986,8 @@ export class H5Box {
    * (Chromium among them) do not serve it in a tab of its own.
    */
   async enablePortals(options: PortalOptions = {}): Promise<void> {
+    const bad = options.csp === undefined ? null : portalPolicyError(options.csp);
+    if (bad) throw new H5BoxError(`EINVAL: enablePortals: csp ${bad}`, E.INVAL);
     const base = await this.portalHost(this.id, options);
     this.portalUrl = (port) => `${base}${port}/`;
     // Servers that were already listening before portals were enabled.

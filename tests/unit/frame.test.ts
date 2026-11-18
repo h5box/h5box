@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { MISSES, WATCH_MS, openFrame, watchFrame } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
-import { FRAME_HELLO, type FrameBoot } from '../../src/frame/protocol.ts';
+import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
 import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
@@ -364,11 +364,17 @@ describe('the frame in the embedding page (openFrame)', () => {
     const opening = openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot);
     const iframe = iframes.at(-1)!;
     message(iframe.contentWindow);
-    const { link } = await opening;
+    const { link, portals } = await opening;
     const [kernel, control] = iframe.posted[0].ports;
-    const frame = { answering: true, pings: 0, calls: [] as string[] };
+    // `old`: a frame.js that does not know of the portals' csp (it serves without, and does not say with what).
+    const frame = { answering: true, pings: 0, calls: [] as string[], portals: [] as FrameRequest[], old: false };
     control.onmessage = (ev: MessageEvent) => {
-      if (ev.data?.type !== 'ping') return;
+      const req = ev.data as FrameRequest;
+      if (req.type === 'portals') {
+        frame.portals.push(req);
+        control.postMessage({ type: 'done', id: req.id, ...(frame.old ? {} : { csp: req.csp }) } satisfies FrameReply);
+      }
+      if (req.type !== 'ping') return;
       frame.pings++;
       if (frame.answering) control.postMessage({ type: 'pong' });
     };
@@ -389,7 +395,7 @@ describe('the frame in the embedding page (openFrame)', () => {
       await flush();
     };
     await flush();
-    return { link, box, iframe, frame, heard, look, message, ports: [kernel, control] };
+    return { link, box, portals, iframe, frame, heard, look, message, ports: [kernel, control] };
   }
   const gone = (why: string) => `EIO the box's frame stopped responding and was shut down (${why}); boot a new one`;
 
@@ -469,6 +475,28 @@ describe('the frame in the embedding page (openFrame)', () => {
     // The frame is ended: its iframe goes.
     assert.equal(iframe.isConnected, false);
     await link.close();
+    for (const p of ports) p.close();
+  });
+
+  it("portals: the box's csp goes to the frame, which must say it serves with it; one older than h5box.js is not used", async () => {
+    const { link, portals, frame, ports } = await started();
+    const csp = "img-src 'self'; worker-src 'none'";
+    const asking = portals('b1', { csp });
+    await flush();
+    assert.equal(await asking, `${BOX}/__portal__/b1/`);
+    frame.old = true;
+    const old = portals('b2', { csp });
+    old.catch(() => {});
+    await flush();
+    await assert.rejects(old, { code: 'EOPNOTSUPP', message: `EOPNOTSUPP: the frame ${BOX}/frame.html does not add the portals' csp: it is older than h5box.js` });
+    // Without a policy, an older frame serves as it did.
+    const plain = portals('b3', {});
+    await flush();
+    assert.equal(await plain, `${BOX}/__portal__/b3/`);
+    assert.deepEqual(frame.portals.map((r) => r.type === 'portals' && [r.box, r.csp]), [['b1', csp], ['b2', csp], ['b3', undefined]]);
+    const closed = link.close();
+    mock.timers.tick(300);
+    await closed;
     for (const p of ports) p.close();
   });
 

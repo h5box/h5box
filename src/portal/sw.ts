@@ -274,6 +274,8 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
       return failure(502, reply.message);
     }
 
+    // In order, as they are: the first Content-Security-Policy may be the embedder's (PortalOptions.csp), which
+    // the owner puts in every response it hands over; this worker keeps none of it, so a restart loses none.
     const headers = new Headers();
     for (const [name, value] of reply.headers) {
       // The body arrives without its transfer coding (and was asked for uncompressed).

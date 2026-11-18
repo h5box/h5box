@@ -28,6 +28,7 @@ import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { serveEmbedders } from '../embedders.mjs';
 
 const PORT = 8086;
 const CANARY = 'embedder-canary';
@@ -106,27 +107,8 @@ export default async function ({ page, step, assert, root, url, requested, brows
     await p.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
     await onScreen(/root@h5box.*# $/m);
   };
-  /**
-   * Embedding pages of a server of their own: /embedder is an isolated page (as the demo) whose ?csp= and
-   * ?report-only= become its policy headers; the rest is the repository (h5box at /dist/).
-   */
-  const embedders = async () => {
-    const { createServer } = await import(pathToFileURL(path.join(root, 'scripts/serve.mjs')).href);
-    const files = createServer(root);
-    const server = http.createServer((req, res) => {
-      const u = new URL(req.url, 'http://x');
-      if (u.pathname !== '/embedder') return files.emit('request', req, res);
-      const headers = { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
-      if (u.searchParams.has('csp')) headers['Content-Security-Policy'] = u.searchParams.get('csp');
-      if (u.searchParams.has('report-only')) headers['Content-Security-Policy-Report-Only'] = u.searchParams.get('report-only');
-      res.writeHead(200, headers).end('<!doctype html><title>embedder</title>');
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    return {
-      pageAt: (query = {}) => `http://127.0.0.1:${server.address().port}/embedder?${new URLSearchParams(query)}`,
-      close: () => new Promise((resolve) => server.close(resolve)),
-    };
-  };
+  /** Embedding pages of a server of their own (../embedders.mjs), whose policy headers their query gives. */
+  const embedders = () => serveEmbedders(root);
 
   try {
     await step('frame: the demo with ?frame= boots its box in an iframe on another origin', async () => {

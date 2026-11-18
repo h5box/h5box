@@ -38,13 +38,14 @@ export interface FrameStart {
 }
 
 export type FrameRequest =
-  /** Serve the portals of box `box` (H5Box.id) with the frame's service worker. */
-  | { type: 'portals'; id: number; box: string }
+  /** Serve the portals of box `box` (H5Box.id) with the frame's service worker; with `csp`, in every response (PortalOptions.csp). */
+  | { type: 'portals'; id: number; box: string; csp?: string }
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
   | { type: 'ping' };
 
 export type FrameReply =
-  | { type: 'done'; id: number; error?: string }
+  /** `csp`: the policy the frame serves the box's portals with, which the embedder checks (a frame.js older than h5box.js has none). */
+  | { type: 'done'; id: number; error?: string; csp?: string }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }
   | { type: 'pong' };
