@@ -239,7 +239,7 @@ flowchart TB
 - 11-18 06:43 用户决定：没有共享内存时回退到纯 JS 的模拟 shell（`boot({ fallback: 'lite' })`，已合入：just-bash、按需加载，frame 时
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
 - 11-18 架构变动：00:35 ffmpeg 去掉预增长，WebKit 里由内核在第一个线程启动时预留（`threadReserveBytes`：映射末尾之后 256 MiB）；
-  专用 Worker 建内存已撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a；之后精简 box 合入，`main` 已到 2b6d549。
+  专用 Worker 建内存已撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a；之后精简 box、时限改单调时钟合入，`main` 到 54940d5。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；

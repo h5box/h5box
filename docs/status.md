@@ -85,25 +85,25 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 ## 回归与各浏览器
 
-合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。最近一轮整套回归：工作站（WSL，8 个核，Playwright 1.63），提交 5cb8b92（精简 box 合入的提交）。其后的 89fc033、2b6d549 只动精简 box 的两个脚本（`lite.js`、`lite.worker.js`）、它的单元测试与文档，完整 box 的七个产物（`h5box.js`、`kernel.worker.js`、`process.worker.js`、`agent.js`、`frame.js`、`frame.html`、`portal.sw.js`）与 5cb8b92 的构建逐字节相同；在 2b6d549 上定向复跑了类型检查、单元 399/399 与三种浏览器的 `56-lite`（各 8 步：6 步加启动与控制台检查），都过。`main` 已快进到 2b6d549。
+合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。最近一轮整套回归：工作站（WSL，8 个核，Playwright 1.63），提交 54940d5（精简 box 与“时限改用单调时钟”都已合入），`main` 已快进到它。
 
 | 项目 | 步骤 | 通过 | 失败 | 整轮用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps` | 258 | 258 | 0 | 265 s |
+| Chromium 153，带 `demo/apps` | 258 | 258 | 0 | 270 s |
 | Chromium 153，不带 `demo/apps` | 88 | 88 | 0 | 70 s |
-| Firefox 155，带 `demo/apps` | 256 | 256 | 0 | 440 s |
+| Firefox 155，带 `demo/apps` | 256 | 256 | 0 | 450 s |
 | WebKit 26.6，25 组，默认复用（只作记录） | 254 | 253 | 1 | 各组合计约 490 s |
 | Node 宿主：类型检查 | — | 通过 | — | — |
-| Node 宿主：单元 | 396 | 396 | 0 | 约 35 s |
+| Node 宿主：单元 | 405 | 405 | 0 | 约 36 s |
 | Node 宿主：集成 | 885 | 883 | 0（跳过 2） | 699 s |
 
-- Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 按设计不跑调试器的 2 步、AV1 的 2 步和 VP9 帧率的 1 步。集成测试跳过的 2 项：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
+- Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它分 25 组跑，启动与控制台检查两步每组都跑，总数按步骤名去重。集成测试跳过的 2 项：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
 - WebKit 只有一步没过：Worker 复用一组里 600 个进程的一步 `ENOMEM`（页面内存吃紧），与上一轮相同；没有页面崩溃、没有卡死，fetch 网络、rg 与 fd 等其余 24 组全过。上一轮（7ff9a5b，248 步过 238）另外两组这一轮都过了：`cacheWorkerScript: false` 一步“每个 Worker 下载一次”的断言（开着复用时 3 个短进程可能只用到 2 个 Worker，改成这一步关掉复用，8b37fa5，只改测试），盒内 curl/git 一组（`^40-`）13 步全过（上一轮那 8 步是内存吃紧，单独连跑 6 遍也没再出现，记为偶发）。
 - `56-lite`（精简 box，6 步）在三种浏览器全过；“frame 拿不到共享内存时在自己的源上起精简 box”一步 Chromium 400 ms、Firefox 391 ms、WebKit 358 ms——Firefox、WebKit 不支持 `Document-Isolation-Policy`，那里这正是真实发生回退的情形。
 - `frame` 不要求嵌入页面隔离：Chromium 里嵌入页面不隔离也启动成功；Firefox 不支持 `Document-Isolation-Policy`，`boot()` 当即以 `EOPNOTSUPP` 拒绝（13 ms）。
-- 单元测试第一遍是 394/396：两条按墙上时间计时的 Wisp 用例（`wisp.test.ts`、`wisp-udp.test.ts` 各一条）同一时刻“不到时限就超时”（时限 2000 ms，约 988 ms 就报），原因是工作站（WSL）的墙上时钟往前跳了约 1 秒；整套重跑 396/396，这两个文件单跑 21/21。测试里按墙上时间做时限的写法之后统一改成单调时钟。
+- 上一轮（5cb8b92）单元测试第一遍是 394/396：两条按墙上时间计时的 Wisp 用例（`wisp.test.ts`、`wisp-udp.test.ts` 各一条）同一时刻“不到时限就超时”（时限 2000 ms，约 988 ms 就报），原因是工作站（WSL）的墙上时钟往前跳了约 1 秒。之后测试里用于时限、量耗时的地方（55 个文件）和产品代码里的时限（结束进程的宽限期、Wisp 关闭前的等待与 UDP 空闲清扫、心跳与中继的静默判断、审计备注的限流、Node 的 HTTP 超时）都改用单调时钟（ff9a770、54940d5），这一轮单元测试一次全过。
 - 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建。
-- 演示已更新到 2b6d549（`/` 与 `/dist/frame.html` 的响应头正常，`/dist/lite.js`、`/dist/lite.worker.js` 可取；终端的欢迎文本在 1280 宽下 15 行、不折行）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）：Chromium 的页面模式 86 项全过（含 UDP：向公网 DNS 查询、向 NTP 池对时；第一遍 85/86，“node refuses an expired certificate” 经网关连 expired.badssl.com 被拒（`ECONNREFUSED`），重跑 1.1 s 通过，判为外部站点偶发），frame 模式 25 项全过；Firefox 的页面模式 86 项全过。上一版（7ff9a5b）的演示上另做过新功能的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit），Chromium、Firefox 都过。
+- 演示已更新到 54940d5（`/` 与 `/dist/frame.html` 的响应头正常，`/dist/lite.js`、`/dist/lite.worker.js` 可取；终端的欢迎文本在 1280 宽下 15 行、不折行）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）：Chromium 的页面模式 86 项全过（含 UDP：向公网 DNS 查询、向 NTP 池对时），frame 模式 25 项全过；Firefox 的页面模式 86 项全过，三遍都是一次通过（上一版 2b6d549 的演示上，Chromium 页面第一遍有一项经网关连 expired.badssl.com 被拒、重跑通过，是外部站点偶发）。上一版（7ff9a5b）的演示上另做过新功能的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit），Chromium、Firefox 都过。
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
