@@ -37,7 +37,7 @@ export class Channel {
   private nextPart = 1;
   /** Sends of PART messages, one at a time. */
   private partQueue: Promise<void> = Promise.resolve();
-  private heard = Date.now();
+  private heard = performance.now();
   private pinger: ReturnType<typeof setInterval> | null = null;
 
   constructor(transport: Transport, handlers: ChannelHandlers) {
@@ -50,7 +50,7 @@ export class Channel {
   heartbeat(pingMs: number, silenceMs = pingMs * 3): void {
     if (this.pinger || this.closed) return;
     this.pinger = setInterval(() => {
-      if (Date.now() - this.heard > silenceMs) this.close(CLOSE.TIMEOUT, 'the other side stopped answering');
+      if (performance.now() - this.heard > silenceMs) this.close(CLOSE.TIMEOUT, 'the other side stopped answering');
       else this.sendNow({ t: 'ping' });
     }, pingMs);
     unref(this.pinger);
@@ -140,7 +140,7 @@ export class Channel {
 
   private receive(data: string | Uint8Array): void {
     if (this.closed) return;
-    this.heard = Date.now();
+    this.heard = performance.now();
     try {
       if (typeof data === 'string') {
         if (utf8Length(data) > this.local.frame) return this.fail(`a frame over ${this.local.frame} bytes`);

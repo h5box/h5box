@@ -281,6 +281,28 @@ describe('Wisp client', () => {
     be.close();
   });
 
+  it('keeps that moment though the wall clock jumps an hour ahead after the last write', async () => {
+    server.packets.length = 0;
+    const be = new WispBackend({ url: server.url });
+    const busy = await open(be);
+    await until(() => server.of(WISP_CONNECT).length === 1);
+    const id = server.of(WISP_CONNECT)[0].stream;
+    busy.conn?.write(text('request'));
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3_600_000;
+    try {
+      const t0 = performance.now();
+      busy.conn?.close();
+      await new Promise((r) => setTimeout(r, LINGER_MS / 2));
+      assert.equal(server.of(WISP_CLOSE, id).length, 0, 'CLOSE went at once');
+      await until(() => server.of(WISP_CLOSE, id).length === 1, LINGER_MS + 1000);
+      assert.ok(performance.now() - t0 >= LINGER_MS - 100);
+    } finally {
+      Date.now = realNow;
+    }
+    be.close();
+  });
+
   it('opens a new WebSocket after the server closed the last one', async () => {
     const be = new WispBackend({ url: server.url });
     const a = await open(be);

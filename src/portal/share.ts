@@ -241,14 +241,14 @@ class RelayConnection {
     this.ws = ws;
     this.tunnel = tunnel;
     ws.onopen = () => {
-      this.heard = Date.now();
+      this.heard = performance.now();
       tunnel.start();
       for (const share of this.shares.values()) this.register(share);
       this.pingTimer = setInterval(() => this.ping(), PING_MS);
       unref(this.pingTimer);
     };
     ws.onmessage = (ev: MessageEvent) => {
-      this.heard = Date.now();
+      this.heard = performance.now();
       try {
         if (typeof ev.data === 'string') this.control(JSON.parse(ev.data) as ControlMessage);
         else tunnel.receive(new Uint8Array(ev.data as ArrayBuffer));
@@ -261,7 +261,7 @@ class RelayConnection {
   }
 
   private ping(): void {
-    if (Date.now() - this.heard > SILENCE_MS) this.dropped('the relay stopped answering');
+    if (performance.now() - this.heard > SILENCE_MS) this.dropped('the relay stopped answering');
     else this.send({ type: 'ping' });
   }
 

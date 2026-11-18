@@ -214,6 +214,21 @@ describe('Wisp client: UDP', () => {
     ep.close();
   });
 
+  it('does not take a stream for idle when the wall clock jumps an hour ahead', async () => {
+    const { ws, ep } = await opened(backend(2000));
+    const first = ws.streamOf('first.test', 9);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3_600_000;
+    try {
+      // Two sweeps (every udpIdleMs / 4) at least.
+      await new Promise((r) => setTimeout(r, 1200));
+      assert.equal(ws.of(WISP_CLOSE, first).length, 0);
+    } finally {
+      Date.now = realNow;
+    }
+    ep.close();
+  });
+
   it('closes a stream a moment after its last datagram', async () => {
     const { ws, ep } = await opened(backend());
     const first = ws.streamOf('first.test', 9);

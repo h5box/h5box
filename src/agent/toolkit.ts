@@ -218,14 +218,14 @@ export abstract class Toolkit {
     const call = `${this.callPrefix}-${++this.calls}`;
     const note = (event: { type: string; [field: string]: unknown }): void => void this.auditNote(event).catch(() => {});
     note({ type: 'tool', call, name, args: summary(args) });
-    const t0 = Date.now();
+    const t0 = performance.now();
     try {
       const r = await run();
       const o = outcome(r);
-      note({ type: 'tool-end', call, ms: Date.now() - t0, ok: o.ok, result: summary(o.result), ...(o.cmds?.length ? { cmds: o.cmds } : {}) });
+      note({ type: 'tool-end', call, ms: Math.round(performance.now() - t0), ok: o.ok, result: summary(o.result), ...(o.cmds?.length ? { cmds: o.cmds } : {}) });
       return r;
     } catch (err) {
-      note({ type: 'tool-end', call, ms: Date.now() - t0, ok: false, result: summary(String((err as Error)?.message ?? err)) });
+      note({ type: 'tool-end', call, ms: Math.round(performance.now() - t0), ok: false, result: summary(String((err as Error)?.message ?? err)) });
       throw err;
     }
   }

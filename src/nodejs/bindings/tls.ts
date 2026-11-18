@@ -917,7 +917,7 @@ export function createTlsWrapBinding(streams: StreamContext): Binding {
         this.fail(e as Error);
         return;
       }
-      this.onhandshakestart?.(Date.now());
+      this.onhandshakestart?.(rt.host.now());
       const buffered = concat(this.hello);
       this.hello = [];
       this.onCipher(buffered);

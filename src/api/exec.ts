@@ -95,11 +95,11 @@ export async function signalAll(box: H5Box, pids: number[], signal: number): Pro
 
 /** Waits until none of `pids` is alive (zombies count as gone); false if `ms` passed first. */
 export async function waitGone(box: H5Box, pids: number[], ms: number): Promise<boolean> {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   for (;;) {
     const alive = new Set((await box.processes()).filter((p) => p.state !== 'zombie').map((p) => p.pid));
     if (!pids.some((p) => alive.has(p))) return true;
-    if (Date.now() >= deadline) return false;
+    if (performance.now() >= deadline) return false;
     await sleep(20);
   }
 }
@@ -126,8 +126,8 @@ export async function endProcesses(box: H5Box, pids: number[], graceMs = 2000): 
 export async function terminateTree(box: H5Box, pid: number, graceMs = 2000): Promise<void> {
   if ((await box.signalTree(pid, SIG.TERM)) === 0) return;
   await box.signalTree(pid, SIG.CONT);
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + graceMs;
+  while (performance.now() < deadline) {
     await sleep(20);
     if ((await box.signalTree(pid, 0)) === 0) return;
   }
@@ -152,7 +152,7 @@ function envValue(env: ExecOptions['env'], name: string): string | undefined {
 }
 
 export async function exec(box: H5Box, command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
-  const t0 = Date.now();
+  const t0 = performance.now();
   const limit = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   const out = new OutputBuffer(limit);
   const err = new OutputBuffer(limit);
@@ -167,7 +167,7 @@ export async function exec(box: H5Box, command: string | string[], options: Exec
       aborted,
       truncated: out.truncated || err.truncated,
       pid,
-      durationMs: Date.now() - t0,
+      durationMs: Math.round(performance.now() - t0),
       limitsHit: status?.limitsHit ?? [],
     };
   };

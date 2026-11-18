@@ -405,7 +405,7 @@ export class FetchBackend implements NetBackend {
         t = this.startTerminator(key, name, origin);
         this.terminators.set(key, t);
       }
-      t.used = Date.now();
+      t.used = performance.now();
       const port = await t.ready;
       const conn = this.kernel?.connectInside(port, sink);
       if (conn) return conn;
@@ -475,7 +475,7 @@ export class FetchBackend implements NetBackend {
 /** A tlsproxy run by the kernel. */
 class Terminator {
   ready!: Promise<number>;
-  used = Date.now();
+  used = performance.now();
   kill: () => void = () => {};
   release: () => void = () => {};
   private stopped = false;
@@ -881,10 +881,11 @@ class HttpBridge implements NetConnection {
   private async exchange(head: RequestHead, body: Uint8Array | null): Promise<boolean> {
     const { host, port } = this.origin;
     const rec: NetRecord = { kind: 'http', time: Date.now(), host, port, method: head.method, route: this.net.route(host), bytes: 0 };
+    const t0 = performance.now();
     try {
       return await this.respond(head, body, rec);
     } finally {
-      rec.ms = Date.now() - rec.time;
+      rec.ms = Math.round(performance.now() - t0);
       if (this.closed && rec.status !== undefined && rec.route !== 'failed' && rec.route !== 'refused') rec.cut ||= !this.done;
       this.net.record(rec, this.sink);
     }

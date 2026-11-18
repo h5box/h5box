@@ -334,7 +334,7 @@ export class ShellSession {
   // --- commands ----------------------------------------------------------------------
 
   private async runNow(command: string, options: ShellRunOptions): Promise<ShellResult> {
-    const t0 = Date.now();
+    const t0 = performance.now();
     let restarted: string | null = null;
     if (!this.proc) restarted = await this.replace(this.lost ?? 'the shell went away');
 
@@ -399,7 +399,7 @@ export class ShellSession {
       aborted,
       truncated: cmd.out.truncated || cmd.err.truncated || cmd.all.truncated,
       restarted,
-      durationMs: Date.now() - t0,
+      durationMs: Math.round(performance.now() - t0),
       limitsHit,
       cmd: group,
     };

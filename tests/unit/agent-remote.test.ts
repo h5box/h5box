@@ -211,6 +211,23 @@ describe('channel', () => {
     for (let i = 0; i < 3; i++) input.push(new Uint8Array(1), false);
     assert.equal(input.push(new Uint8Array(1), false), false, 'a fifth chunk is beyond the credit');
   });
+
+  it('keeps its heartbeat on a clock the wall clock\'s jumps do not move: an hour ahead closes nothing', async () => {
+    const { ca, cb, got } = pair();
+    ca.heartbeat(20, 100);
+    cb.heartbeat(20, 100);
+    await sleep(50);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3_600_000;
+    try {
+      await sleep(200);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.deepEqual(got.closed, []);
+    ca.close();
+    await until(() => got.closed.length === 2);
+  });
 });
 
 describe('handshake', () => {
@@ -304,6 +321,22 @@ describe('calls', () => {
     // The generic tools turn the refusal into text for the model.
     const { runTool } = await import('../../src/agent/generic.ts');
     assert.deepEqual(await runTool(kit, 'read_file', { path: 'nope' }), { content: 'Error: /root/nope: no such file or directory', isError: true });
+    await page.close();
+  });
+
+  it("keeps audit.note's allowance on a clock the wall clock's jumps do not move: an hour back refuses nothing", async () => {
+    const kit = standIn();
+    (kit as unknown as { box: unknown }).box = { audit: { enabled: true, noteFrom: async () => 1 } };
+    const { hub, page } = setup({ kit });
+    const remote = await hub.toolkit('run-1');
+    assert.equal(await remote.auditNote({ type: 'turn' }), 1);
+    const realNow = Date.now;
+    Date.now = () => realNow() - 3_600_000;
+    try {
+      assert.equal(await remote.auditNote({ type: 'turn' }), 1);
+    } finally {
+      Date.now = realNow;
+    }
     await page.close();
   });
 });

@@ -408,7 +408,7 @@ class WispSession {
 
   /** Closes the UDP streams idle for too long (the set is in order of use). */
   private sweep(): void {
-    const now = Date.now();
+    const now = performance.now();
     for (const s of this.udp) {
       if (now - s.lastUsed < this.udpIdleMs) break;
       s.expire();
@@ -469,7 +469,8 @@ class WispStream implements NetConnection {
   private wantWritable = false;
   /** How the server closed the stream (undefined: it has not). */
   private serverClose: string | null | undefined = undefined;
-  private lastSend = 0;
+  /** When it last sent (performance.now(), as every time here); never: -Infinity, so that its CLOSE need not wait. */
+  private lastSend = -Infinity;
   private lingerTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(session: WispSession, id: number, sink: NetSink, window: number, credit: number) {
@@ -565,7 +566,7 @@ class WispStream implements NetConnection {
       this.credit--;
       off += n;
     }
-    if (off > 0) this.lastSend = Date.now();
+    if (off > 0) this.lastSend = performance.now();
     if (off < data.byteLength) this.wantWritable = true;
     return off;
   }
@@ -590,7 +591,7 @@ class WispStream implements NetConnection {
       this.session.send(encodeClose(this.id, WISP_VOLUNTARY));
       this.session.remove(this.id);
     };
-    const wait = this.lastSend + LINGER_MS - Date.now();
+    const wait = this.lastSend + LINGER_MS - performance.now();
     if (wait <= 0) return sendClose();
     this.lingerTimer = setTimeout(sendClose, wait);
     unrefTimer(this.lingerTimer);
@@ -641,13 +642,14 @@ class WispUdpStream {
   readonly port: number;
   /** The stream's id (0 while the WebSocket opens). */
   id = 0;
-  lastUsed = Date.now();
+  lastUsed = performance.now();
   private state: 'waiting' | 'open' | 'closed' = 'waiting';
   private readonly endpoint: WispDatagrams;
   private session: WispSession | null = null;
   /** Datagrams sent while the WebSocket opens. */
   private waiting: Uint8Array[] = [];
-  private lastSend = 0;
+  /** When it last sent (performance.now(), as every time here); never: -Infinity, so that its CLOSE need not wait. */
+  private lastSend = -Infinity;
   private lingerTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(endpoint: WispDatagrams, key: string, host: string, port: number) {
@@ -696,7 +698,7 @@ class WispUdpStream {
     const session = this.session!;
     if (this.state !== 'open' || session.gone || session.backlog > UDP_BACKLOG) return false;
     session.send(encodePacket(WISP_DATA, this.id, data));
-    this.lastSend = this.lastUsed = Date.now();
+    this.lastSend = this.lastUsed = performance.now();
     session.touch(this);
     return true;
   }
@@ -705,7 +707,7 @@ class WispUdpStream {
 
   data(payload: Uint8Array): void {
     if (this.state !== 'open') return;
-    this.lastUsed = Date.now();
+    this.lastUsed = performance.now();
     this.session!.touch(this);
     this.endpoint.sink.onDatagram(this.host, this.port, payload);
   }
@@ -758,7 +760,7 @@ class WispUdpStream {
       session.send(encodeClose(this.id, WISP_VOLUNTARY));
       session.remove(this.id);
     };
-    const wait = this.lastSend + LINGER_MS - Date.now();
+    const wait = this.lastSend + LINGER_MS - performance.now();
     if (now || wait <= 0) return sendClose();
     this.lingerTimer = setTimeout(sendClose, wait);
     unrefTimer(this.lingerTimer);

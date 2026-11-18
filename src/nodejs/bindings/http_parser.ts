@@ -91,6 +91,8 @@ function latin1(ll: Llhttp, at: number, len: number): string {
 
 export function createHttpParserBinding(rt: Runtime): Binding {
   const Buffer = (): AnyObject => rt.require('buffer').Buffer;
+  /** The clock of the server's timeouts: the host's monotonic one, as node_http_parser.cc's uv_hrtime(). */
+  const now = (): number => rt.host.now();
 
   class HTTPParser {
     static REQUEST = REQUEST;
@@ -153,7 +155,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
       this.#flushed = false;
       this.#url = this.#statusMessage = '';
       // A connection counts as a message from the start, for headersTimeout: one that never sends must not stay.
-      this.messageStart = connections ? Date.now() : 0;
+      this.messageStart = connections ? now() : 0;
       this.headersDone = false;
       this.#connections = connections ?? null;
       this.#connections?.push(this);
@@ -178,7 +180,7 @@ export function createHttpParserBinding(rt: Runtime): Binding {
             this.#flushed = false;
             this.headersDone = false;
             this.#url = this.#statusMessage = '';
-            this.messageStart = Date.now();
+            this.messageStart = now();
             this[kOnMessageBegin]?.();
             return 0;
           case 'url':
@@ -394,12 +396,26 @@ export function createHttpParserBinding(rt: Runtime): Binding {
     }
   }
 
-  return { HTTPParser, ConnectionsList, methods: HTTP_METHODS, allMethods: ALL_METHODS };
+  return {
+    HTTPParser,
+    ConnectionsList: class extends ConnectionsList {
+      constructor() {
+        super(now);
+      }
+    },
+    methods: HTTP_METHODS,
+    allMethods: ALL_METHODS,
+  };
 }
 
 /** A server's connections, by their parsers: for closeIdleConnections() and the request timeouts. */
 class ConnectionsList {
   private readonly set = new Set<AnyObject>();
+  /** The clock of the parsers' messageStart. */
+  private readonly now: () => number;
+  constructor(now: () => number) {
+    this.now = now;
+  }
   push(p: AnyObject): void {
     this.set.add(p);
   }
@@ -417,7 +433,7 @@ class ConnectionsList {
   }
   /** Connections whose headers or whole request took too long (and stop being tracked). */
   expired(headersTimeout: number, requestTimeout: number): AnyObject[] {
-    const now = Date.now();
+    const now = this.now();
     const out: AnyObject[] = [];
     for (const p of this.set) {
       if (p.idle) continue;

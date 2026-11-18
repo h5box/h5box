@@ -197,7 +197,7 @@ export class ToolkitServer {
     // What a lite box cannot do is not offered at all.
     const tools = lite ? asked.filter((t) => !LITE_LACKS.includes(t)) : asked;
     const info: BoxInfo = { name, instance: randomId(), tools: [...tools], ...(toolkit.box.audit?.enabled ? { audit: true } : {}), ...(lite ? { mode: 'lite' as const } : {}) };
-    const notes = { left: NOTE_BURST, at: Date.now() };
+    const notes = { left: NOTE_BURST, at: performance.now() };
     const read = roots(options.allow?.read);
     this.boxes.set(name, { info, kit: toolkit, read, write: roots(options.allow?.write), shells: new Map(), nextShell: 1, notes, checkpoints: new Set() });
     if (this.state === 'online') this.channel?.sendNow({ t: 'box', box: info });
@@ -506,7 +506,7 @@ const auditWaiting = new WeakSet<Channel>();
 
 /** Takes one of a box's audit.note allowance; false if none is left. */
 function takeNote(s: Served): boolean {
-  const now = Date.now();
+  const now = performance.now();
   s.notes.left = Math.min(NOTE_BURST, s.notes.left + ((now - s.notes.at) / 1000) * NOTE_RATE);
   s.notes.at = now;
   if (s.notes.left < 1) return false;

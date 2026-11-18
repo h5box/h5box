@@ -1,10 +1,13 @@
 // Pure parts of the agent tools: output limits, the shell session's marks,
-// exact replacement and insertion, V4A patches, text for models, tool shapes.
+// exact replacement and insertion, V4A patches, text for models, tool shapes;
+// the grace period before SIGKILL, against a stand-in box.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { OutputBuffer } from '../../src/api/output.ts';
-import { processTree } from '../../src/api/exec.ts';
+import { endProcesses, processTree, terminateTree } from '../../src/api/exec.ts';
+import type { H5Box } from '../../src/api/h5box.ts';
+import { SIG } from '../../src/shared/abi.ts';
 import { MarkerScanner, type Piece } from '../../src/agent/marker.ts';
 import { applyUpdate, createFromDiff, parsePatch } from '../../src/agent/patch.ts';
 import { ToolError, clip, insertAfterLine, looksBinary, numberLines, plainText, replaceExact, shq, splitLines } from '../../src/agent/text.ts';
@@ -166,6 +169,53 @@ describe('text helpers', () => {
     ];
     assert.deepEqual(processTree(ps as never, 5).sort(), [5, 6, 7, 8]);
     assert.deepEqual(processTree(ps as never, 6).sort(), [6, 7]);
+  });
+});
+
+describe('ending processes: the grace period', () => {
+  /**
+   * A box whose one process ignores SIGTERM and goes at SIGKILL. At the first look whether it is still
+   * there, after the grace period's deadline was set, the wall clock jumps an hour ahead (a resumed machine).
+   */
+  function stubborn() {
+    const t0 = performance.now();
+    const sent: [number, number][] = [];
+    let alive = true;
+    const realNow = Date.now;
+    const look = (): boolean => {
+      if (Date.now === realNow) Date.now = () => realNow() + 3_600_000;
+      return alive;
+    };
+    const signal = (sig: number): void => {
+      sent.push([sig, performance.now() - t0]);
+      if (sig === SIG.KILL) alive = false;
+    };
+    const box = {
+      signalTree: async (_pid: number, sig: number) => (sig === 0 ? Number(look()) : (signal(sig), Number(alive))),
+      processes: async () => (look() ? [{ pid: 7, state: 'S' }] : []),
+      kill: async (_pid: number, sig: number) => signal(sig),
+    } as unknown as H5Box;
+    return { box, killedAt: () => sent.find(([s]) => s === SIG.KILL)?.[1], restore: () => (Date.now = realNow) };
+  }
+
+  it('terminate() sends SIGKILL no sooner, though the wall clock jumps ahead meanwhile', async () => {
+    const { box, killedAt, restore } = stubborn();
+    try {
+      await terminateTree(box, 7, 300);
+    } finally {
+      restore();
+    }
+    assert.ok(killedAt()! >= 250, `SIGKILL after ${killedAt()} ms`);
+  });
+
+  it('nor does a shell session ending its commands', async () => {
+    const { box, killedAt, restore } = stubborn();
+    try {
+      await endProcesses(box, [7], 300);
+    } finally {
+      restore();
+    }
+    assert.ok(killedAt()! >= 250, `SIGKILL after ${killedAt()} ms`);
   });
 });
 
