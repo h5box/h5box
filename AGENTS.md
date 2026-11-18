@@ -33,9 +33,9 @@
   `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
 - 审计（`docs/audit.md`，`kernel/audit.ts`）：`boot({ audit })` 按进程与命令记 exec、文件、出网、监听、上限、工具调用、回滚。
 - 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定；
-  frame.html 同时发 COEP 与 `Document-Isolation-Policy`，Chromium 137 起嵌入页面不必隔离（`api/isolation.ts`）。
+  frame.html 发 COEP 与 DIP（Chromium 137 起嵌入页面不必隔离）；iframe 可放进 `parent`，20 秒起不来即 `ETIMEDOUT`。
 - 精简 box（`docs/lite.md`、`src/lite/`）：没有共享内存时 `boot({ fallback: 'lite' })` 给 `LiteBox`（看 `mode`）：
-  just-bash 模拟的 bash 加内存文件，跑在专用 Worker（`lite.worker.js`，frame 模式在 frame 的源上）；要内核的接口报 `EOPNOTSUPP`。
+  just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；TLS、crypto、
   Brotli、zstd、http2、`node:sqlite` 在原生库 `node-native.wasmlib`。JS 可执行文件不在沙箱内，默认关（`jsExecutables`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
@@ -72,7 +72,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── lite/         精简 box：页面一侧 LiteBox（→ lite.js）、Worker 一侧的服务（→ lite.worker.js）、给模型的说明
+│   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载、just-bash 补丁
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
 │   └── node/         Node 宿主：worker_threads 平台、直连网络、宿主目录、目的地策略、guard
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
@@ -243,8 +243,8 @@ flowchart TB
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 11-18 23:10 用户决定：SayDo 九期要的 17 件（清单由 SayDo 统筹会话发来，挡着它的是 1、3、6、9、10）随 v0.2.0 发；各批不并行。
-- 11-18 架构变动：00:35 ffmpeg 去掉预增长，WebKit 里由内核在第一个线程启动时预留（`threadReserveBytes`：映射末尾之后 256 MiB）；
-  专用 Worker 建内存撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a。`main` 到 6440998，`v0.1.0` 打在其后的文档提交上。
+- 11-18 架构变动：ffmpeg 去掉预增长，WebKit 由内核在首个线程启动时预留（`threadReserveBytes`）；Worker 复用合入 0792e7a。
+- 11-19 01:45 挡着 SayDo 的 5 件合入 `main` 3d84256：精简 box 的挂载与 `#!`、跨源起 Worker、frame 的 `parent`。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
@@ -258,8 +258,8 @@ flowchart TB
 - 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍（查出过
   欢迎文本列了默认关闭的 node、只有工具箱时 agent.md 写了不存在的程序）。
 - 11-18 踩坑：Node 的递归 `fs.watch` 在文件被改名替换后不再报告；TextDecoder 不收共享内存的视图（WebKit 的 `write()` 等见兼容表）。
-- 11-18 踩坑（精简 box）：just-bash 空转时外部中止要等计数上限或截止才生效，中止或超时时丢掉已有输出；npm overrides 指本地包
-  要写 `$名字` 引根依赖，否则成悬空链接。Node 跑源码要 `--import ./src/lite/just-bash-register.ts`（`test:unit` 已带）。
+- 踩坑（精简 box）：just-bash 空转时外部中止要等计数上限才生效；它的 `MountableFs` 不许嵌套，通配逐项 `stat`（所以要走缓存）；
+  npm overrides 指本地包写 `$名字`；Node 跑源码要 `--import ./src/lite/just-bash-register.ts`（`test:unit` 已带）。
 - 踩坑：WSL 的墙上时钟会往前跳，按 `Date.now()` 计时的用例偶发“不到时限就超时”；Playwright 的 Firefox 经调试器驱动、给每个
   Promise 任务抓异步调用栈，await 密集的代码比关掉它慢约 3 倍。
 - 踩坑：Playwright 自身的限制复现在 `browser-quirks.mjs`、列在 architecture.md 的兼容表。box 之间进程号重复，临时文件名
@@ -267,8 +267,8 @@ flowchart TB
 - 踩坑：Firefox 回收没有引用的 Worker（哪怕在运行），Firefox、WebKit 起 Worker 要经页面主线程；Firefox 的内容进程在负载高时
   偶发崩溃（缺口 9），`await box.shutdown()` 之后才停网关。判断回归或修好，要两棵树在同样负载下轮流各跑几十遍。
 - 踩坑：`helpers.boot()` 的裸环境先 `busybox --install -s`，git 还要 `git-core` 下的链接；测 REPL 等屏幕不变再按键；内核也写内核日志。
-- 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断；跨站 iframe 的存储和 SW
-  按顶层站点分区，127.0.0.1 与 localhost 是两个站点。浏览器自带编解码器的毛病列在 architecture.md 的 FFmpeg 一节。
+- 踩坑：被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠（用 Web Lock）；被策略拦下的 iframe 在 Firefox、WebKit 不触发 load；
+  WebKit 对 CORS 请求也查 CORP；跨站 iframe 的存储和 SW 按顶层站点分区（127.0.0.1 与 localhost 是两个站点）。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令会被 worktree
   检查拦下；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
   核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。
