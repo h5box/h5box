@@ -36,6 +36,8 @@ export interface KernelLink {
   close(): Promise<void>;
   /** Where the box can stop on its own (WorkerLink.stop): `listener` hears of it, once. Returns what unsubscribes. */
   onFailure?(listener: (err: H5BoxError) => void): () => void;
+  /** The kernel is in this thread: arguments reach it as they are, not as structured clones (LocalLink). */
+  readonly local?: boolean;
 }
 
 export interface SerializedError {
@@ -54,6 +56,7 @@ export function deserializeError(e: SerializedError): H5BoxError {
 
 /** Calls a kernel service living in the same thread. */
 export class LocalLink implements KernelLink {
+  readonly local = true;
   private service: KernelService | null = null;
   private listeners: ((event: ServiceEvent) => void)[] = [];
 
@@ -292,7 +295,13 @@ export class WorkerLink implements KernelLink {
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       const msg: CallMessage = { type: 'call', id, method, args };
-      this.port.postMessage(msg, ports(args));
+      try {
+        this.port.postMessage(msg, ports(args));
+      } catch (err) {
+        // An argument that does not clone (DataCloneError): no call was made.
+        this.pending.delete(id);
+        reject(new H5BoxError(`EINVAL: ${method}: ${(err as Error)?.name}: ${(err as Error)?.message}`, 22));
+      }
     });
   }
 

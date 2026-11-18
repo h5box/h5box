@@ -13,7 +13,11 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
 import { E, KError, restarting } from '../../src/shared/errno.ts';
-import { handleAccess, portAccess, serveAccess } from '../../src/shared/dir-access.ts';
+import { handleAccess, portAccess, serveAccess, type DirHandleLike } from '../../src/shared/dir-access.ts';
+import { H5Box } from '../../src/api/h5box.ts';
+import { serializeError, WorkerLink } from '../../src/api/link.ts';
+import { KernelService } from '../../src/kernel/service.ts';
+import { createKernel, type Kernel } from '../../src/node/index.ts';
 import { ExtFs, checkClock, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { Extents, HOLD, KEEP_REMOVED, localDirDriver } from '../../src/kernel/fs/localdir.ts';
@@ -853,5 +857,111 @@ describe('a directory of the user\'s disk', () => {
     await fails(evil.file(['a/../../secret.txt']), E.INVAL);
     evil.close();
     channel.port1.close();
+  });
+
+  it("answers a handle's getFile() that gives no File over the port with EIO, instead of never", async () => {
+    const notFound = async (): Promise<never> => {
+      throw new DOMException('no', 'NotFoundError');
+    };
+    const odd: DirHandleLike = {
+      kind: 'directory',
+      name: 'odd',
+      getDirectoryHandle: notFound,
+      getFileHandle: async (name) => ({ kind: 'file', name, getFile: async () => ({ size: 1, text: async () => 'a' }) as unknown as globalThis.File, createWritable: notFound }),
+      removeEntry: notFound,
+      async *entries() {},
+    };
+    const channel = new MessageChannel();
+    try {
+      serveAccess(await handleAccess(odd, false), channel.port1);
+      const access = portAccess(channel.port2, 'x');
+      await assert.rejects(access.file(['a.txt']), (err: KError) => err.errno === E.IO && /cannot go to the box \(DataCloneError/.test(err.message));
+      access.close();
+    } finally {
+      channel.port1.close();
+    }
+  });
+});
+
+describe("H5Box.mount() of a directory: where the handle goes", () => {
+  const kernels: Kernel[] = [];
+  const ports: MessagePort[] = [];
+  const boxes: H5Box[] = [];
+  // Whatever happened: a port left open keeps the test runner waiting.
+  after(async () => {
+    await Promise.all(boxes.map((b) => b.shutdown().catch(() => {})));
+    for (const k of kernels) k.stop();
+    for (const p of ports) p.close();
+  });
+  /** A box whose kernel is behind a port, as in a browser (its calls are structured clones), without a frame. */
+  const workerBox = (): H5Box => {
+    const kernel = createKernel({ log: () => {} });
+    kernels.push(kernel);
+    const { port1, port2 } = new MessageChannel();
+    ports.push(port1 as unknown as MessagePort, port2 as unknown as MessagePort);
+    const service = new KernelService(kernel, (event) => port2.postMessage({ type: 'event', event }));
+    port2.onmessage = (ev: MessageEvent) => {
+      const { id, method, args } = ev.data as { id: number; method: string; args: unknown[] };
+      Promise.resolve()
+        .then(() => restarting(() => (service as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...args)))
+        .then(
+          (result) => port2.postMessage({ type: 'result', id, result }),
+          (err) => port2.postMessage({ type: 'result', id, error: serializeError(err) }),
+        );
+    };
+    const box = new H5Box(new WorkerLink(port1 as never, null, () => port1.close()));
+    boxes.push(box);
+    return box;
+  };
+
+  it("serves a handle of the embedder's own over a port from the page where the kernel is in a worker, the browser's own going there", async () => {
+    const dir = tempDir({ 'a.txt': 'from the page\n', 'ro/b.txt': 'b' });
+    const calls = new Map<string, number>();
+    const handle = fakeDirHandle(dir, { calls, metadata: true, refuse: (at) => (at.includes(`${path.sep}ro`) ? 'NoModificationAllowedError' : undefined) });
+    const box = workerBox();
+    const served = (box as unknown as { served: Set<unknown> }).served;
+    const info = await box.mount('/mnt/own', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { git: false });
+    assert.deepEqual(info, { path: '/mnt/own', fstype: 'localdir', files: 1, directories: 1, bytes: 14 });
+    assert.equal(served.size, 1);
+    assert.equal(new TextDecoder().decode(await box.readFile('/mnt/own/a.txt')), 'from the page\n');
+    await box.writeFile('/mnt/own/new.txt', 'from the box\n');
+    assert.equal(fs.readFileSync(path.join(dir, 'new.txt'), 'utf8'), 'from the box\n');
+    await box.rename('/mnt/own/new.txt', '/mnt/own/moved.txt');
+    await box.remove('/mnt/own/a.txt');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['moved.txt', 'ro']);
+    await assert.rejects(box.writeFile('/mnt/own/ro/b.txt', 'x'), { code: 'EROFS' });
+    fs.writeFileSync(path.join(dir, 'later.txt'), 'l');
+    await box.invalidate('/mnt/own/later.txt');
+    assert.deepEqual((await box.readDirectory('/mnt/own')).map((e) => e.name).sort(), ['later.txt', 'moved.txt', 'ro']);
+    // Unmounted: the kernel's end of the port ends the page's, which lets go of the handle.
+    await box.unmount('/mnt/own');
+    await until(() => served.size === 0, 'the page to let go of the handle');
+    const before = [...calls.values()].reduce((a, b) => a + b, 0);
+    await sleep(20);
+    assert.equal([...calls.values()].reduce((a, b) => a + b, 0), before);
+    // A permission the page has not: refused in the page, as an H5BoxError, nothing left served.
+    await assert.rejects(box.mount('/mnt/no', { type: 'directory', handle: fakeDirHandle(dir, { permission: () => 'prompt' }) as unknown as FileSystemDirectoryHandle }), (err: Error & { code?: string }) => err.name === 'H5BoxError' && err.code === 'EACCES');
+    // Refused by the kernel (mounted there already): the page's end goes too.
+    await box.mount('/mnt/again', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { git: false });
+    await assert.rejects(box.mount('/mnt/again', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { git: false }), { code: 'EBUSY' });
+    assert.equal(served.size, 1);
+    // Shut down: what is still served ends once the kernel is gone.
+    await box.shutdown();
+    assert.equal(served.size, 0);
+    // The browser's own handle (here: its class a FileSystemHandle) goes into the kernel's worker, cloned: not served here.
+    const g = globalThis as { FileSystemHandle?: unknown };
+    g.FileSystemHandle = Object.getPrototypeOf(handle).constructor;
+    try {
+      const other = workerBox();
+      // (This one does not clone, being no browser's: what an object of the embedder's met there before.)
+      await assert.rejects(
+        other.mount('/mnt/native', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { git: false }),
+        (err: Error & { code?: string }) => err.name === 'H5BoxError' && err.code === 'EINVAL' && /DataCloneError/.test(err.message),
+      );
+      assert.equal((other as unknown as { served: Set<unknown> }).served.size, 0);
+      await other.shutdown();
+    } finally {
+      delete g.FileSystemHandle;
+    }
   });
 });

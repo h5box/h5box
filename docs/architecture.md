@@ -215,7 +215,7 @@ await box.enablePortals({
 
 box 的文件原来都在内存里（memfs）或来自只读镜像，单个文件到几百 MB 就到头了。外部存储把内存之外的存储挂进 box，程序就地按块读写，偏移一路 64 位（JS 数，到 2^53）：页面选的本地文件（`File`/`Blob`，只读）、浏览器的私有文件系统（OPFS，读写，刷新后还在）、Node 下的宿主目录（读写，语义同 OPFS，所以同一套测试在 Node 里跑）。
 
-**本地目录**（用户电脑上的项目目录，File System Access 的目录句柄）是建在同一个 `ExtFs` 上的又一种驱动（`src/kernel/fs/localdir.ts`），不同在于它声明 `shared`：树按需读、过期后在访问时核对（有 `FileSystemObserver` 时外面的改动约 20 ms 可见），而不是像下文的三种那样挂载时读整棵树。目录句柄经 `src/shared/dir-access.ts` 变成按路径的异步操作（frame 模式下句柄留在嵌入页面，经 MessagePort 代理）。查找要先问存储时内核抛 `Restart`（`src/shared/errno.ts`），等存储答复后从头重跑这个系统调用，抛出点都在改动任何东西之前；git 仓库的执行位与符号链接放在只在内存里的覆盖层（`ExtLink`、`SuperBlock.fixedChmod`），由 `src/api/git-overlay.ts` 从 git 索引播种。语义、写回、覆盖层与数字见 [local-dir.md](local-dir.md)。
+**本地目录**（用户电脑上的项目目录，File System Access 的目录句柄）是建在同一个 `ExtFs` 上的又一种驱动（`src/kernel/fs/localdir.ts`），不同在于它声明 `shared`：树按需读、过期后在访问时核对（有 `FileSystemObserver` 时外面的改动约 20 ms 可见），而不是像下文的三种那样挂载时读整棵树。目录句柄经 `src/shared/dir-access.ts` 变成按路径的异步操作（frame 模式下、以及嵌入方自己写的句柄，句柄留在嵌入页面，经 MessagePort 代理；页面经句柄改了之后调 `box.invalidate()`）。查找要先问存储时内核抛 `Restart`（`src/shared/errno.ts`），等存储答复后从头重跑这个系统调用，抛出点都在改动任何东西之前；git 仓库的执行位与符号链接放在只在内存里的覆盖层（`ExtLink`、`SuperBlock.fixedChmod`），由 `src/api/git-overlay.ts` 从 git 索引播种。语义、写回、覆盖层与数字见 [local-dir.md](local-dir.md)。
 
 **结构**（`src/kernel/fs/extfs.ts`）：
 

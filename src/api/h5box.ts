@@ -14,7 +14,7 @@ import { BoxAudit } from './audit.ts';
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
 import { exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
-import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
+import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
@@ -307,9 +307,12 @@ export type StorageSource =
    * what the disk has there (lost on unmount): paths from the directory
    * ("node_modules", "a/b"), or a name after "**" and a slash for a directory
    * of that name at any depth. A git repository at its root: see readGitIndex().
+   * `handle` may also be an object of the embedder's own with the interface
+   * (DirHandleLike: its files in storage of its own), which this page then
+   * serves to the box (after a change it makes through it: invalidate()).
    * See docs/local-dir.md.
    */
-  | { type: 'directory'; handle: FileSystemDirectoryHandle; local?: string[] };
+  | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[] };
 
 export type { MountInfo };
 // --- external storage (end) ---
@@ -448,6 +451,8 @@ export class H5Box {
   private readonly gitMounts = new Set<string>();
   private readonly gitRereads = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly gitReading = new Map<string, Promise<void>>();
+  /** What ends each directory this page serves to the kernel (mountDirectory()), until it is unmounted. */
+  private readonly served = new Set<() => void>();
 
   private readonly starter: BoxStarter | null;
 
@@ -472,6 +477,7 @@ export class H5Box {
       this.waiters.clear();
       this.shares?.close(); // relay
       this.hostCommands.close();
+      for (const end of this.served) end();
     });
   }
 
@@ -863,18 +869,28 @@ export class H5Box {
   }
 
   private async mountDirectory(path: string, source: StorageSource & { type: 'directory' }, readOnly: boolean): Promise<MountInfo> {
-    if (!this.framed) {
-      const spec: MountSource = { type: 'directory', handle: source.handle as unknown as DirHandleLike, local: source.local };
+    const handle = source.handle as unknown as DirHandleLike;
+    // The browser's own handle goes to the kernel's worker (cloned) and is used there, with no hop through this page;
+    // under Node any object does, the kernel being in this thread.
+    if (!this.framed && (this.link.local || browserHandle(handle))) {
+      const spec: MountSource = { type: 'directory', handle, local: source.local };
       return this.link.call<MountInfo>('mount', path, spec, readOnly);
     }
-    // The handle does not reach the frame's origin: this page does the box's file operations, over a port.
-    const access = await handleAccess(source.handle as unknown as DirHandleLike, readOnly);
+    // Neither a handle to a frame on another origin (it does not deserialize there) nor an object of the embedder's
+    // (it does not clone) gets there: this page keeps it and does the box's file operations, over a port, until the
+    // box unmounts it (its end of the port ends this one), shuts down or stops.
+    const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
     const channel = new MessageChannel();
-    serveAccess(access, channel.port1);
-    const spec: MountSource = { type: 'directory', port: channel.port2, name: source.handle.name, local: source.local };
-    return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
+    const end = (): void => {
+      this.served.delete(end);
       access.close();
       channel.port1.close();
+    };
+    this.served.add(end);
+    serveAccess({ ...access, close: end }, channel.port1);
+    const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, local: source.local };
+    return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
+      end();
       throw err;
     });
   }
@@ -1057,6 +1073,9 @@ export class H5Box {
   shutdown(): Promise<void> {
     this.shares?.close(); // relay
     this.hostCommands.close();
-    return this.link.close();
+    // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
+    return this.link.close().finally(() => {
+      for (const end of this.served) end();
+    });
   }
 }

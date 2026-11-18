@@ -97,7 +97,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 接口与完整 box 相同（[local-dir.md](local-dir.md)），来源只认 `{ type: 'directory', handle }`。
 
 - **句柄一律留在页面。** 页面 `handleAccess` 包好（权限检查在页面：不是 `granted` 就 `EACCES`），经一个 MessagePort 代做 Worker 要的文件操作（`serveAccess`/`portAccess`，同完整 box 的 frame 模式）。所以自己写的句柄与浏览器的句柄一样能用，Worker 在页面里、在 frame 的源上都一样；Worker 删掉了 `navigator`，本来也拿不到 OPFS。
-- **自己写的句柄**：实现 `DirHandleLike`（`import type { DirHandleLike, FileHandleLike, WritableLike } from 'h5box'`）。用到 `getDirectoryHandle`、`getFileHandle`（带 `create`）、`removeEntry`（带 `recursive`）、`entries()`、`getFile()`、`createWritable({ keepExistingData })` 给的 `write`/`truncate`/`close`/`abort`；可选 `queryPermission`、`move`。出错时抛 File System API 的 DOMException（`NotFoundError` 等，换算表在 `shared/dir-access.ts`）。
+- **自己写的句柄**：实现 `DirHandleLike`（`import type { DirHandleLike, FileHandleLike, WritableLike } from 'h5box'`）。box 调用哪些方法、什么时候、能抛哪些错、并发与时限、`getFile()` 要给真正的 `File`，见 [local-dir.md](local-dir.md) 的“自己写的目录句柄”（两种 box 相同，差别也列在那里）。
 - **`getMetadata()`**（可选，不是 File System API 的）：给出 `{ size, lastModified }` 而不读内容。`getFile()` 等于下载的句柄（远程存储）要实现它，否则列目录要对每个文件 `getFile()` 一次（File System API 没有别的办法取大小，浏览器的句柄这样做不读内容）。完整 box 的本地目录也认它。给出的不是非负的安全整数和有限的数时改用 `getFile()`，浏览器自己的句柄不问它，它抛的错就是这个文件的错（[local-dir.md](local-dir.md) 的“可选的 getMetadata()”）。
 - **挂载点**：不存在就在内存里建；存在就要是目录（否则 `ENOTDIR`）。挂上就盖住内存里原有的内容，卸载后露出来。不能挂 `/`、不能在同一处挂两次（`EBUSY`，同完整 box）；不能挂在另一个挂载里面、也不能把别的挂载包在里面（`EOPNOTSUPP`：just-bash 的 `MountableFs` 不支持，完整 box 可以）。
 - **卸载**：不是挂载点 `EINVAL`；有在这个挂载里开始的命令行在跑、或有文件操作正在进行时 `EBUSY`（命令行中途 `cd` 进来的不算）。写入都是整次完成的，返回时没有写了一半的。之后关掉端口，页面放开句柄；box 关掉时也一样。

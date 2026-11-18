@@ -536,12 +536,20 @@ export function serveAccess(access: DirAccess, port: MessagePort): void {
         return fn(args);
       })
       .then(
-        (result) => port.postMessage({ id, result } satisfies Reply),
-        (err) => {
-          const e = err as { name?: string; message?: string; errno?: number };
-          port.postMessage({ id, error: { name: e?.name, message: String(e?.message ?? err), errno: err instanceof KError ? err.errno : undefined } } satisfies Reply);
+        (result) => {
+          try {
+            port.postMessage({ id, result } satisfies Reply);
+          } catch (err) {
+            // What a handle of the embedder's gave does not clone (a getFile() that is no File or Blob): an error, not a call that never ends.
+            fail(new KError(E.IO, `what the directory handle gave cannot go to the box (${(err as Error)?.name}: ${(err as Error)?.message})`));
+          }
         },
+        (err) => fail(err),
       );
+    function fail(err: unknown): void {
+      const e = err as { name?: string; message?: string; errno?: number };
+      port.postMessage({ id, error: { name: e?.name, message: String(e?.message ?? err), errno: err instanceof KError ? err.errno : undefined } } satisfies Reply);
+    }
   };
 }
 

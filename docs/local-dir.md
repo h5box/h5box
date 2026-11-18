@@ -25,8 +25,9 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 - **`local`**：`"node_modules"`、`"a/b"` 是从目录根起的路径，`"**/name"` 是任意深度叫这个名字的目录。见下文“留在本地的子目录”。
 - **卸载**：`box.unmount(path)` 或 box 里的 `umount`；打开着的文件全部写回后才放手。
 - **演示页**：Files 栏的“open a folder”（浏览器有 `showDirectoryPicker` 时出现）挂到 `/mnt/project`，`node_modules` 留在 box 里。
-- **精简 box**（没有共享内存时）：同一个 `box.mount` 也能挂目录，句柄留在页面、经端口代做，自己写的 `DirHandleLike` 也行；语义的差别见 [lite.md](lite.md) 的“挂载目录”。
-- **Node**：`mount(kernel, path, { type: 'directory', handle })`（`src/node/index.ts`）接受任何实现了所用那部分接口的对象；测试用 `tests/integration/dir-handle.ts` 的假句柄（宿主目录上，行为照 Chromium 实测）。真实的宿主目录在 Node 里用 `{ type: 'host' }`。
+- **自己写的句柄**：`handle` 也可以是嵌入方自己写的对象（`DirHandleLike`，文件在它自己的存储里），两种 box、用不用 frame 都行，见下文“自己写的目录句柄”。
+- **精简 box**（没有共享内存时）：同一个 `box.mount` 也能挂目录，句柄留在页面、经端口代做；语义的差别见 [lite.md](lite.md) 的“挂载目录”。
+- **Node**：`mount(kernel, path, { type: 'directory', handle })`（`src/node/index.ts`）与 `bootH5Box()` 的 `box.mount` 接受任何实现了所用那部分接口的对象，原样交给同一线程里的内核（`LocalLink.local`，不经端口）；测试用 `tests/integration/dir-handle.ts` 的假句柄（宿主目录上，行为照 Chromium 实测）。真实的宿主目录在 Node 里用 `{ type: 'host' }`。
 
 > **git 仓库：执行位与符号链接只存在于 box 的视图里。** 这个 API 不给磁盘上的符号链接，也不给权限位。挂载根是 git 工作区、镜像里有 git 时，`box.mount()` 用 box 里的 git 读一遍索引（`git ls-files -s -z`，链接的目标用 `git cat-file --batch`），把 `100755` 的文件显示成 `0755`、`120000` 的条目做成符号链接：都只在 box 的内存里（覆盖层），从不写盘。于是 `git status` 干净，`git commit -a`、`git add -A` 不会把可执行文件记成 `100644`、不会把链接记成删除。box 里 `chmod +x`、`ln -s` 也记在覆盖层里，git 照常记成 `100755`、`120000`；但磁盘上没有它们，宿主上的 git 会看到差异（见“覆盖层”）。不想要时 `mount(…, { git: false })`；宿主上切了分支而浏览器没有 `FileSystemObserver` 时，调 `box.readGitIndex(path)`。
 
@@ -34,16 +35,17 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 
 ```
  页面                      内核 Worker（或 frame 里的内核 Worker）
- ┌──────────────┐ 句柄（同源可结构化克隆）┌─────────────────────────────────────────────┐
+ ┌──────────────┐ 浏览器的句柄（克隆）    ┌─────────────────────────────────────────────┐
  │ box.mount()  │─────────────────────►│ ExtFs（shared）：树按需读、过期核对、        │
  │              │                      │   大小写折叠、local 子目录（memfs）          │
- │ frame 模式：  │  MessagePort 代理     │ localdir.ts：每个打开的文件一个写回句柄      │
- │ serveAccess  │◄────────────────────►│ dir-access.ts：路径式访问（handleAccess /     │
- └──────────────┘ （句柄留在页面）       │   portAccess），只用异步接口                │
+ │ frame 模式、  │  MessagePort 代理     │ localdir.ts：每个打开的文件一个写回句柄      │
+ │ 自己写的句柄： │◄────────────────────►│ dir-access.ts：路径式访问（handleAccess /     │
+ │ serveAccess  │ （句柄留在页面）       │   portAccess），只用异步接口                │
+ └──────────────┘                      │                                             │
                                        └─────────────────────────────────────────────┘
 ```
 
-- `src/shared/dir-access.ts`：`DirAccess` 把目录句柄变成按路径（名字数组）的异步操作：`list`（`entries()` 加每个文件的 `getFile()`，句柄有 `getMetadata()`（嵌入方自己的句柄，不读内容就给大小和时间）时用它；滤掉 Chromium 写入时的 `*.crswap` 交换文件）、`stat`（同）、`file`（`getFile()` 快照）、`create`（先查不存在再建，`getFileHandle({ create })` 本身会打开已有的）、`remove`、`move`（`FileSystemFileHandle.move()`，引擎不支持时复制再删）、`writer`（`createWritable()`）、`foldsCase`（用已有的名字判断大小写，不建任何文件）、`watch`（`FileSystemObserver`）。DOMException 到 errno 的表也在这里（OPFS 驱动共用）。`serveAccess`/`portAccess` 把同一接口搬过 MessagePort。
+- `src/shared/dir-access.ts`：`DirAccess` 把目录句柄变成按路径（名字数组）的异步操作：`list`（`entries()` 加每个文件的 `getFile()`，句柄有 `getMetadata()`（嵌入方自己的句柄，不读内容就给大小和时间）时用它；滤掉 Chromium 写入时的 `*.crswap` 交换文件）、`stat`（同）、`file`（`getFile()` 快照）、`create`（先查不存在再建，`getFileHandle({ create })` 本身会打开已有的）、`remove`、`move`（`FileSystemFileHandle.move()`，引擎不支持时复制再删）、`writer`（`createWritable()`）、`foldsCase`（用已有的名字判断大小写，不建任何文件）、`watch`（`FileSystemObserver`）。DOMException 到 errno 的表也在这里（OPFS 驱动共用，见“句柄报的错”）。`serveAccess`/`portAccess` 把同一接口搬过 MessagePort（frame 模式、精简 box、嵌入方自己写的句柄）。
 - `src/kernel/fs/localdir.ts`：驱动与写回句柄（见“写入”）。
 - `src/kernel/fs/extfs.ts`：驱动声明 `shared` 后，树按需读、过期后访问时核对（见“缓存与外部修改”）；`foldsCase`、`fileMode`、`LocalDirs`、覆盖层（`seed`、`ExtLink`，见“覆盖层”）也在这里。服务调用 `overlay` 设覆盖层，外面改了文件时发 `outside-change` 事件。
 - `src/api/git-overlay.ts`：从 git 索引算出覆盖层（API 层，`H5Box.readGitIndex`）。
@@ -104,6 +106,69 @@ OPFS、宿主目录、Blob 的挂载仍是一律 `0755`、没有覆盖层：那�
 - **包着浏览器句柄的自写句柄**按自己写的算：把里面浏览器句柄的锁冲突原样抛出来，box 里就是 `EROFS`。要 `EBUSY`，把它换成 `InvalidStateError` 再抛（两种句柄都是 `EBUSY`）。从另一个 realm（同源的别的 frame）拿来的浏览器句柄 `instanceof` 不认，也按自己写的算。
 
 ## 自己写的目录句柄
+
+`box.mount(path, { type: 'directory', handle })` 的 `handle` 可以是嵌入方自己写的对象：文件在它自己的存储里（服务器上，按需取），只要实现 File System API 里 box 用到的那一部分。类型从 `h5box` 导入（`src/index.ts` 导出，定义在 `src/shared/dir-access.ts`）：
+
+```ts
+import type { DirHandleLike, FileHandleLike, WritableLike } from 'h5box';
+
+const home: DirHandleLike = new RemoteDir(api, '/');      // 嵌入方自己的类
+await box.mount('/root', { type: 'directory', handle: home }, { git: false });
+await box.mount('/skills', { type: 'directory', handle: skills }, { readOnly: true });
+// 页面经句柄写了文件之后（box 看不到这种变化）：
+await box.invalidate('/root/uploads/photo.png');
+```
+
+### 走哪条路
+
+| | 浏览器自己的句柄 | 自己写的句柄 |
+| --- | --- | --- |
+| 完整 box，不用 frame | 克隆进内核 Worker，在那里直接用 | 留在页面，页面经端口代做（`handleAccess` + `serveAccess`，内核一侧 `portAccess`） |
+| 完整 box，frame 模式 | 留在页面，经端口（句柄到不了别的源） | 同左 |
+| 精简 box | 留在页面，经端口 | 同左 |
+| Node（`bootH5Box`、`mount(kernel, …)`） | — | 原样交给同一线程里的内核 |
+
+- 判别同“句柄报的错”：`browserHandle()`（是不是本 realm 的 `FileSystemHandle`）。以前不用 frame 的完整 box 把任何句柄都放进 `mount` 调用去克隆：对象字面量带函数时 `postMessage` 以 `DataCloneError` 失败（Chromium 153 实测：“`async () => {}` could not be cloned”），类的实例克隆过去只剩字段、没有方法，内核报 `ENOTDIR: not a FileSystemDirectoryHandle`。现在 `WorkerLink.call` 遇到克隆不了的参数以 `H5BoxError`（`EINVAL`，消息里带 `DataCloneError`）拒绝，不再留下永远不回的调用。
+- 经端口时与 frame 模式是同一段代码：`git` 选项（box 里的 git 读索引）、`local` 子目录、`readOnly`（页面一侧的 `handleAccess` 就以 `EROFS` 拒绝写入，句柄不会被调用）、卸载、快照导出 `local` 子目录，行为都相同。权限检查（`queryPermission`）在页面里做，不成时以 `H5BoxError`（`EACCES`）拒绝。
+- 收尾：卸载时内核一端关掉端口，页面一端随之放开句柄（`access.close()`、关端口），之后句柄不再被调用；挂载被内核拒绝（如那里已经挂着）时当即放开；`box.shutdown()` 在内核结束之后（进程结束时关的文件先写回）放开还在服务的；box 自己停止（`onFailure`）时当即放开。
+- 代价：每次文件操作多一次页面与内核 Worker 之间的消息往返，并且要页面主线程有空（页面忙时文件操作跟着等）。
+
+### box 会调用的方法
+
+以 `src/shared/dir-access.ts` 的 `handleAccess` 为准（两种 box 都经它；完整 box 的驱动 `localdir.ts`、精简 box 的 `dirfs.ts` 只用它给的接口）：
+
+| 方法 | 什么时候 |
+| --- | --- |
+| `kind`、`name`、`getFileHandle` 是否为函数 | 挂载时核对根句柄（不是目录句柄就 `ENOTDIR`）；`name` 也是 `/proc/mounts` 里的 `directory:<名字>` |
+| `queryPermission({ mode })`（可选） | 挂载时一次：`'read'`（只读挂载）或 `'readwrite'`，不是 `'granted'` 就 `EACCES`；没有这个方法或它抛错时当作有权限 |
+| `getDirectoryHandle(name)` | 第一次用到一个目录的路径时一级一级往下（按路径缓存，同一个路径不再调；目录被删、被移、卸载时忘掉） |
+| `getDirectoryHandle(name, { create: true })` | `mkdir`（先用 `getFileHandle(name)` 查那里没有东西） |
+| `getFileHandle(name)` | 第一次用到一个文件时（按路径缓存）；建文件、建目录前查那里有没有东西（`NotFoundError` 是没有，`TypeMismatchError` 是有一个目录）；完整 box 判断大小写时用换了大小写的名字查 |
+| `getFileHandle(name, { create: true })` | 建文件（先查过没有：`create` 本身会打开已有的）；`move()` 不成时复制的目标 |
+| `entries()` | 列目录：第一次用到它时、过期后（没有观察者时 1 秒）的下一次访问、`invalidate()` 之后的下一次访问；完整 box 挂载时为判断大小写从顶层起看至多 200 项。给出的文件句柄的 `name` 要与项的名字相同（列目录记的是它） |
+| 文件的 `getMetadata()`（可选） | 列目录时每个文件一次、`stat` 一个文件（见下） |
+| 文件的 `getFile()` | 没有 `getMetadata()` 时同上；读内容：完整 box 打开一个文件（还没打开着时）取一次快照，快照读不了（`NotReadableError`）时、写回之后、外面改了之后再取；精简 box 每次读整个文件；`box.getFile()`；`move()` 不成时复制 |
+| 文件的 `createWritable({ keepExistingData })`，写入器的 `write({ type: 'write', position, data })`、`truncate(size)`、`close()`、`abort()` | 写：完整 box 在写回时（最后一次 `close`、`fsync`、改名或删除之前、攒满 8 MiB，见“写入”），`data` 是 `Uint8Array`；精简 box 每次写整个文件（`>>` 用 `keepExistingData` 只交出追加的部分）。出错时 `abort()` |
+| 文件的 `move(dir, name)`（可选） | 改名一个文件（`dir` 是同一棵树里的目录句柄）；没有这个方法、或它抛 `NotSupportedError`、`TypeError`、`InvalidModificationError` 时，改为 `getFile()` + `createWritable()` 复制，再 `removeEntry` 原文件。目录改名是建新目录、逐个移文件、删旧目录 |
+| `removeEntry(name, { recursive })` | 删文件、删空目录；精简 box 的 `rm -r` 带 `recursive: true` 一次删整棵（完整 box 逐项删）；`move()` 不成时删原文件 |
+
+`FileSystemObserver` 只观察浏览器自己的句柄：自己写的句柄说不出外面的变化，外面（或页面自己经句柄）改了的要等 1 秒的核对，或由页面调 `box.invalidate()`。
+
+### 调用的并发与时限
+
+- **并发**：列一个目录时，`entries()` 之后至多 256 个 `getMetadata()`（或 `getFile()`）同时在等；不同目录的列表、不同文件的读写可以同时进行。完整 box 对一个挂载的树的改动（建、删、移、写回）以及目录的第一次列表，按发生的顺序一个一个交给句柄（`ExtFs.run`），核对（再列、`stat`）不排队；同一个打开着的文件的写回按序。精简 box 不排队：同时在跑的命令行和 box 的文件调用各自调句柄。经端口时页面一端收到就做，也不排队。
+- **不设时限**：句柄的调用 h5box 一概不设超时（`dir-access.ts`、端口、两种 box 的驱动里都没有定时器；frame 的探活看的是 frame 页面与内核 Worker 回不回 ping，不看句柄），所以第一次写要等用户确认很久的句柄照样能用（`56-lite-mount` 里等 1.5 s 的那个）。管时限的是命令自己的：`box.exec` 的 `timeoutMs`（精简 box 默认 10 分钟）、agent 工具的时限；到时命令照常结束（完整 box 结束进程，内核丢掉那次系统调用的结果；精简 box 结束命令行），已经交给句柄的那次调用不取消，句柄回答后结果被丢掉。等着的时候：完整 box 里同一挂载排在它后面的改动和第一次列目录都等它，box 有排队的改动时这个挂载也不核对（以 box 自己的看法为准）；别的挂载不受影响。精简 box 里只有等着的那条命令等。
+- 句柄的调用一直不回答，box 也一直等。卸载时：精简 box 有文件操作在进行就 `EBUSY`；完整 box 有进程开着里面的文件、在里面工作就 `EBUSY`，否则从挂载表里拿掉，等排着的调用（如进程退出时关的文件的写回）回答之后 `unmount()` 才返回。
+
+### 读文件：给出真正的 `File`
+
+- `getFile()` 要给出真正的 `File`（或 `Blob`，没有修改时间）：经端口时它被结构化克隆送进 Worker，不是 `Blob` 的对象（带方法的普通对象）克隆不了，那次读以 `EIO` 失败（`what the directory handle gave cannot go to the box (DataCloneError: …)`），不会挂着。`lastModified` 要与 `getMetadata()` 给的一致。
+- 代价：读一个文件就是取整个文件。完整 box 第一次打开一个文件就 `getFile()`，哪怕程序只读几个字节（`head -c1`、`file`、执行一个脚本先读文件头）；之后从这份快照里按块读，直到关掉（下次打开再取）。精简 box 每次读都取整个文件（至多 64 MiB）。所以 `grep -r` 走一棵一万个文件的树就是一万次下载；只要大小与时间的地方（`ls -l`、`find`、通配、`stat`、`du`）有 `getMetadata()` 就一个文件也不取。
+- 快照之后文件变了：浏览器的快照会读不了（`NotReadableError`），box 据此重取；自己写的句柄给的多半是内存里的副本，一直读得出旧内容，box 要等核对（1 秒，或 `invalidate()`）发现大小、时间变了才重取。
+
+### 两种 box 的差别
+
+精简 box 整文件读写（单个文件至多 64 MiB，再大 `EFBIG`）、不折叠大小写、模式一律 `0755`、没有符号链接与覆盖层、没有 inotify，见 [lite.md](lite.md) 的“挂载目录”。完整 box 按块读、每个打开的文件一个写回句柄（见“写入”）。两者的缓存（1 秒、`invalidate()`）、出错的换算、`getMetadata()` 的规则相同。
 
 ### 可选的 `getMetadata()`
 
@@ -213,7 +278,7 @@ Chromium 153 实测：
 
 所以 frame 模式下句柄留在嵌入页面：`box.mount()` 在页面里建 `DirAccess`（权限检查也在页面），开一个 MessageChannel，页面一端由 `serveAccess` 执行文件操作，另一端随挂载调用转给 frame 里的内核。frame 只能发名字数组（每个名字都校验：非空，不是 `.`、`..`，不含 `/`、`\`、NUL）和数据；读文件时页面把快照 `File` 传过去，frame 自己按块读，不用每次往返。代价是每次元数据操作多一次跨进程消息，且依赖页面主线程（页面忙时文件操作跟着等）。frame 页面关掉（嵌入页面也就关了）时，没完成的操作不会结束，同 frame 崩溃时的其他调用。
 
-非 frame 模式下句柄直接克隆给内核 Worker，文件操作不经页面主线程。注意：同源的 JavaScript 可执行文件（默认关闭）能读这个源的 IndexedDB，如果页面把句柄存在那里，它们也拿得到（同“隔离的源”里说的同源风险）。
+非 frame 模式下浏览器自己的句柄直接克隆给内核 Worker，文件操作不经页面主线程；自己写的句柄克隆不过去，同 frame 模式由页面经端口代做（见“自己写的目录句柄”）。注意：同源的 JavaScript 可执行文件（默认关闭）能读这个源的 IndexedDB，如果页面把句柄存在那里，它们也拿得到（同“隔离的源”里说的同源风险）。
 
 ## 各浏览器
 
@@ -253,7 +318,7 @@ Chromium 153 实测：
 
 ## 测试
 
-- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒）。
+- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒，`getFile()` 给的克隆不了时 `EIO` 而不是挂着）；`H5Box` 的内核在端口后面（同浏览器里不用 frame）时自己写的句柄由页面经端口代做：读、写、改名、删、只读子树 `EROFS`、`invalidate()`，卸载、被内核拒绝、关掉 box 后放开，权限不足以 `H5BoxError` 拒绝，（冒充的）浏览器句柄照旧交进去克隆。
 - `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
 - `tests/unit/localdir.test.ts` 里的 `invalidate`：返回后立刻 `ls`、`stat`、读到新内容（打开着的、快照是副本的文件也是）；目录与 `recursive` 的范围；box 不认识的深处路径；目录变成文件；50 与 2000 个文件时之后的一次查找都只列三次、取十次大小，标记本身与其后 150 ms 内零次调用；inotify 看着的目录不经访问就收到创建与修改；box 正在写的文件照旧以 box 的为准；正在列的目录在 `invalidate()` 之后再访问时重列。
-- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；卸载。
+- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；自己写的句柄（`tests/e2e/memory-dir.mjs`，与 `56-lite-mount` 共用）在不用 frame 与 frame 模式下各一遍：页面经端口代做（`served` 为 1，卸载后 0）、列目录与 `stat` 不读文件（`getFile` 0 次）、读、写、追加、改名、删、只读子树 `EROFS`（shell 与 `writeFile`）、页面写的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，记下用时）、卸载后句柄不再被调用；卸载。Chromium 153 本容器：`invalidate()` 加 `cat` 7–12 ms，整轮不用 frame 1.3 s、frame 1.5 s。

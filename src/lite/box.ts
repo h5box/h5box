@@ -82,11 +82,8 @@ const UNSUPPORTED_SYNC = ['run', 'webSocket', 'onLimit', 'onPortal', 'onPortalCl
 /** The names of H5Box's methods a lite box refuses (EOPNOTSUPP). */
 export const LITE_UNSUPPORTED: readonly string[] = [...UNSUPPORTED_ASYNC, ...UNSUPPORTED_SYNC];
 
-/**
- * What LiteBox.mount() takes: a directory the page has, as H5Box.mount()'s, whose handle may also be any
- * object with the interface (DirHandleLike: the embedder's own, over storage of its own).
- */
-export type LiteMountSource = StorageSource | { type: 'directory'; handle: DirHandleLike; local?: string[] };
+/** What LiteBox.mount() takes: H5Box.mount()'s sources (of which a lite box mounts directories only). */
+export type LiteMountSource = StorageSource;
 
 /** The error of a method a lite box has not. */
 function unsupported(name: string): H5BoxError {

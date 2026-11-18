@@ -8,8 +8,10 @@
 // box's back; git on a few hundred files; npm ci with node_modules in the box's memory and on the
 // directory (from the npm cache tests/integration/localdir.test.ts fills); a folder of this
 // machine dropped on the page (Chromium hands the page a handle of it: read only), changed on the
-// disk while mounted; and a box in a frame, whose page does the file operations over a port.
-// Each prints how long it took.
+// disk while mounted; a box in a frame, whose page does the file operations over a port; and a handle of
+// the embedder's own (../memory-dir.mjs), which the page serves over a port with a frame and without:
+// read, write, rename, remove, a read-only subtree (EROFS), listing without reading (getMetadata()),
+// invalidate() after the page writes, unmount. Each prints how long it took.
 //
 // OPFS runs in a persistent browser context of its own, as in 75-bigfile.mjs.
 
@@ -19,6 +21,76 @@ import os from 'node:os';
 import path from 'node:path';
 import { LOCALDIR_CASES } from '../../integration/localdir-cases.ts';
 import { serveHostFiles } from '../host-files.mjs';
+import { installMemoryDir } from '../memory-dir.mjs';
+
+/**
+ * In the page: a directory handle of the embedder's own (../memory-dir.mjs) mounted in its full box
+ * (window.h5box, with a frame or without): this page serves it over a port either way. Every wait is named
+ * and has its time limit.
+ */
+async function ownHandle() {
+  const box = window.h5box;
+  const limit = (what, p, ms = 30_000) => {
+    let timer;
+    return Promise.race([p, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms)))]).finally(() => clearTimeout(timer));
+  };
+  const sh = (script) => {
+    let out = '';
+    let err = '';
+    const decode = (d) => new TextDecoder().decode(d);
+    const run = box.run('/bin/sh', ['-c', script], {
+      cwd: '/root',
+      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/root' },
+      onStdout: (d) => (out += decode(d)),
+      onStderr: (d) => (err += decode(d)),
+    });
+    return limit(script, run).then((code) => ({ code, out, err }));
+  };
+  const code = (p) => p.then(() => 'ok', (e) => `${e.name} ${e.code}`);
+  const total = (calls) => Object.values(calls).reduce((a, b) => a + b, 0);
+  const own = window.memoryDir(
+    { 'README.md': '# own\n', 'src/a.c': 'int a;\n', 'skills/s/SKILL.md': 'skill\n' },
+    { name: 'own', refuse: (at) => at === 'skills' || at.startsWith('skills/') },
+  );
+  const out = {};
+  out.info = await limit('mount', box.mount('/mnt/own', { type: 'directory', handle: own.handle }));
+  // Served by this page (not cloned into the kernel's worker, which an object of the page's cannot be).
+  out.served = box.served?.size;
+  out.walk = await sh('cd /mnt/own && ls -laR >/dev/null && find . -type f | sort && stat -c %s src/a.c');
+  out.walkReads = own.calls.getFile ?? 0;
+  out.walkSizes = own.calls.getMetadata ?? 0;
+  out.read = await sh('cat /mnt/own/README.md');
+  out.write = await sh('cd /mnt/own && echo hi > new.txt && echo more >> new.txt && mkdir -p d/e && mv new.txt d/e/moved.txt && cat d/e/moved.txt && rm src/a.c && ls');
+  out.tree = own.dump();
+  out.refused = await sh('echo x > /mnt/own/skills/s/new.md');
+  out.refusedApi = await limit('writeFile', code(box.writeFile('/mnt/own/skills/s/SKILL.md', 'x')));
+  // The page adds a file through the handle: seen at once after invalidate(); one added without it, a second later.
+  own.put('up/one.txt', 'one\n');
+  const ti = performance.now();
+  await limit('invalidate()', box.invalidate('/mnt/own/up/one.txt'));
+  out.invalidated = await sh('cat /mnt/own/up/one.txt');
+  out.invalidateMs = performance.now() - ti;
+  own.put('up/two.txt', 'two\n');
+  const tw = performance.now();
+  out.notYet = await sh('ls /mnt/own/up');
+  out.notYetMs = performance.now() - tw;
+  await limit('a second and a bit', new Promise((r) => setTimeout(r, 1100)), 5000);
+  out.later = await sh('ls /mnt/own/up');
+  // Unmounted (once the shell's processes have let go): the page lets go of the handle, which is asked nothing more.
+  for (let i = 0; ; i++) {
+    const r = await limit('unmount', code(box.unmount('/mnt/own')));
+    if (r === 'ok' || i > 100 || !r.endsWith('EBUSY')) {
+      out.unmount = r;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  out.servedAfter = box.served?.size;
+  const calls = total(own.calls);
+  out.unmounted = await sh('ls -A /mnt/own | wc -l');
+  out.callsAfter = total(own.calls) - calls;
+  return out;
+}
 
 export default async function ({ page, step, assert, root, url, browserName, requested }) {
   const browserType = page.context().browser().browserType();
@@ -281,6 +353,49 @@ export default async function ({ page, step, assert, root, url, browserName, req
           console.log(`     git init, add, commit through the page: ${g.ms} ms`);
         }
         await release(fp, '/mnt/framed');
+      } finally {
+        await fp.close();
+      }
+    });
+
+    await step("localdir: a handle of the embedder's own (DirHandleLike), with a frame and without: the page serves it", async () => {
+      const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
+      const fp = await persistent.newPage();
+      try {
+        await fp.goto(`${url}?frame=${encodeURIComponent(frameUrl)}`);
+        await fp.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+        for (const [where, pg] of [
+          ['without a frame', p],
+          ['in a frame', fp],
+        ]) {
+          await pg.evaluate(installMemoryDir);
+          const t0 = Date.now();
+          const r = await pg.evaluate(ownHandle);
+          console.log(
+            `     ${where}: ${Date.now() - t0} ms in all; invalidate() and cat ${r.invalidateMs.toFixed(1)} ms; ls without it, ${r.notYetMs.toFixed(1)} ms later: ${JSON.stringify(r.notYet.out)}`,
+          );
+          const what = `${where}: ${JSON.stringify(r)}`;
+          assert.deepEqual(r.info, { path: '/mnt/own', fstype: 'localdir', files: 1, directories: 2, bytes: 6 }, what);
+          assert.equal(r.served, 1, what);
+          assert.deepEqual(r.walk, { code: 0, out: './README.md\n./skills/s/SKILL.md\n./src/a.c\n7\n', err: '' }, what);
+          // Sizes from getMetadata(): listing and stat read no file.
+          assert.equal(r.walkReads, 0, what);
+          assert.ok(r.walkSizes >= 3, what);
+          assert.deepEqual(r.read, { code: 0, out: '# own\n', err: '' }, what);
+          assert.deepEqual(r.write, { code: 0, out: 'hi\nmore\nREADME.md\nd\nskills\nsrc\n', err: '' }, what);
+          assert.deepEqual(
+            r.tree,
+            { 'README.md': '# own\n', 'd/': '', 'd/e/': '', 'd/e/moved.txt': 'hi\nmore\n', 'skills/': '', 'skills/s/': '', 'skills/s/SKILL.md': 'skill\n', 'src/': '' },
+            what,
+          );
+          // NoModificationAllowedError from a handle of the embedder's own: EROFS.
+          assert.notEqual(r.refused.code, 0, what);
+          assert.match(r.refused.err, /Read-only file system/, what);
+          assert.equal(r.refusedApi, 'H5BoxError EROFS', what);
+          assert.deepEqual([r.invalidated.out, r.notYet.out, r.later.out], ['one\n', 'one.txt\n', 'one.txt\ntwo.txt\n'], what);
+          assert.ok(r.notYetMs < 1000, what);
+          assert.deepEqual([r.unmount, r.servedAfter, r.unmounted.out, r.callsAfter], ['ok', 0, '0\n', 0], what);
+        }
       } finally {
         await fp.close();
       }

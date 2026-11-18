@@ -662,7 +662,8 @@ export class KernelService {
       await file.write(null, data);
       if (file.audit) file.audit.bytes += data.byteLength;
     } finally {
-      file.unref();
+      // As close(2): a directory mount's file is written back by then, and its error is this call's.
+      await storageWorkOf(() => file.unref());
     }
   }
 
