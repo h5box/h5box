@@ -97,11 +97,20 @@ OPFS、宿主目录、Blob 的挂载仍是一律 `0755`、没有覆盖层：那�
 | `NotReadableError` | `EIO` | 快照过期：读文件时先重取一次快照，再失败才报 |
 | 别的名字、不是 DOMException 的错误 | `EIO` | 消息里带原来的名字和消息 |
 
-**`NoModificationAllowedError` 看句柄是谁的**，挂载时 `handleAccess` 看根句柄判一次（`browserHandle()`：是不是这个页面或 Worker 的 `FileSystemDirectoryHandle` 的实例），整棵树都按它：
+**`NoModificationAllowedError` 看句柄是谁的**，挂载时 `handleAccess` 看根句柄判一次（`browserHandle()`：是不是这个页面或 Worker 的 `FileSystemHandle` 的实例），整棵树都按它：
 
 - **浏览器自己的句柄**只在“别处占着这个文件”时抛它。规范（File System Standard）里是取锁失败：`createWritable()` 取共享锁、`createSyncAccessHandle()` 取独占锁，有同步访问句柄或写入器开着时失败；规范的 `removeEntry()` 不取锁，但 Chromium 153 实测 `removeEntry()`（含 `recursive` 删一个里面有这样的文件的目录）、`move()`、`remove()` 遇到开着同步访问句柄或写入器的文件也抛它（`getFile()` 不受影响）。驱动在 `createWritable()`（写回）、`removeEntry()`（删除；`move()` 不成时复制后删原文件）、`move()`（改名）上会碰到；`createSyncAccessHandle()` 只有 OPFS 驱动（`{ type: 'opfs' }`）用。所以是 `EBUSY`（“Device or resource busy”），例如另一个标签页的 box 以 `{ type: 'opfs' }` 挂着、开着同一个文件。
 - **自己写的句柄**（任何别的对象）抛它，就是 DOM 里“不许改”的意思：嵌入方只读的子树（如读写的 `~` 里只读的 `~/skills`）。是 `EROFS`（“Read-only file system”），与只读挂载的写入一样。
 - **包着浏览器句柄的自写句柄**按自己写的算：把里面浏览器句柄的锁冲突原样抛出来，box 里就是 `EROFS`。要 `EBUSY`，把它换成 `InvalidStateError` 再抛（两种句柄都是 `EBUSY`）。从另一个 realm（同源的别的 frame）拿来的浏览器句柄 `instanceof` 不认，也按自己写的算。
+
+## 自己写的目录句柄
+
+### 可选的 `getMetadata()`
+
+- `FileHandleLike.getMetadata?(): Promise<{ size: number; lastModified: number }>` 不是 File System API 的：不读内容就给出文件的大小（字节）和修改时间（毫秒）。`getFile()` 等于一次下载的句柄（文件在嵌入方的服务器上）要实现它：列目录（`entries()` 之后每个文件一次）和 `stat` 用它，读内容时才 `getFile()`。没有它时，列目录要对每个文件 `getFile()` 一次（File System API 没有别的办法取大小；浏览器的句柄这样做不读内容）。
+- **返回值的形状**：`size` 是非负的安全整数，`lastModified` 是有限的数（`number`；`Date`、字符串、`bigint`、`NaN`、`Infinity` 都不算）。不是这样（含 `null`、不是对象）时不报错，这一次改用 `getFile()`。
+- **浏览器自己的句柄不问**：`browserHandle()` 认出的（`FileSystemHandle` 的实例）一律用 `getFile()`，将来浏览器的句柄长出同名而含义不同的方法也碰不到它。
+- **抛错**：是这个文件的错，与 `getFile()` 抛的一样换成 errno（上一节的表），box 怎样对待也一样：`NotFoundError` 是文件已经不在（列目录时跳过它，`stat` 时不存在），别的（`NotAllowedError` → `EACCES`，`TimeoutError` → `ETIMEDOUT`……）让这次列目录或 `stat` 失败。不改用 `getFile()`：那要多一次下载，后端出了问题时多半也一样失败。（引入它的 d269237 起就是这样，现在写定并有测试。）
 
 ## 覆盖层（执行位与符号链接）
 
@@ -230,6 +239,6 @@ Chromium 153 实测：
 
 ## 测试
 
-- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；经 MessagePort（含越界路径被拒）。
+- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒）。
 - `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘。
 - `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；卸载。

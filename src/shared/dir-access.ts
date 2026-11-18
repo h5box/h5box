@@ -57,12 +57,13 @@ export function fsError(err: unknown, how: { busy?: string; own?: boolean } = {}
 }
 
 /**
- * Whether `handle` is the browser's own FileSystemDirectoryHandle (of this realm: the page's, or that of the
- * kernel's worker it was cloned into), not an object of the embedder's with its interface (DirHandleLike).
- * Only the browser's can be cloned into a worker, and its errors mean what fsError() says of them.
+ * Whether `handle` is the browser's own FileSystemHandle, of a directory or a file (of this realm: the
+ * page's, or that of the kernel's worker it was cloned into), not an object of the embedder's with its
+ * interface (DirHandleLike, FileHandleLike). Only the browser's can be cloned into a worker, its errors mean
+ * what fsError() says of them, and it is not asked for getMetadata().
  */
 export function browserHandle(handle: unknown): boolean {
-  const Native = (globalThis as { FileSystemDirectoryHandle?: abstract new () => unknown }).FileSystemDirectoryHandle;
+  const Native = (globalThis as { FileSystemHandle?: abstract new () => unknown }).FileSystemHandle;
   return typeof Native === 'function' && handle instanceof Native;
 }
 
@@ -82,10 +83,13 @@ export interface FileHandleLike {
   createWritable(options?: { keepExistingData?: boolean }): Promise<WritableLike>;
   move?(dir: DirHandleLike, name: string): Promise<void>;
   /**
-   * Not the File System API's: the file's size and when it last changed
-   * (ms), without its contents. A handle of the embedder's own whose
-   * getFile() costs a download (remote storage) has it, so that listing a
-   * directory and stat() read no file; getFile() stands in otherwise.
+   * Not the File System API's: the file's size (a safe integer, not
+   * negative) and when it last changed (ms, a finite number), without its
+   * contents. A handle of the embedder's own whose getFile() costs a download
+   * (remote storage) has it, so that listing a directory and stat() read no
+   * file. getFile() stands in where it is not there, where it gives anything
+   * else, and for the browser's own handles (never asked); what it throws is
+   * the file's error, as getFile()'s would be.
    */
   getMetadata?(): Promise<{ size: number; lastModified: number }>;
 }
@@ -272,9 +276,22 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
         throw err;
       },
     );
-  /** A file's size and time: without reading it where the handle can say (getMetadata()), from a snapshot otherwise. */
-  const metadata = (h: FileHandleLike): Promise<{ size: number; lastModified: number }> =>
-    typeof h.getMetadata === 'function' ? h.getMetadata() : h.getFile();
+  /**
+   * A file's size and time: without reading it where a handle of the embedder's says them (getMetadata()),
+   * from a snapshot otherwise (which reads nothing of the browser's). Not asked of the browser's handles (a
+   * method of that name they may have one day need not mean this), and what does not look like a size and a
+   * time is not taken: getFile() then, without an error. What getMetadata() throws is the file's error.
+   */
+  const metadata = async (h: FileHandleLike): Promise<{ size: number; lastModified: number }> => {
+    if (typeof h.getMetadata === 'function' && !browserHandle(h)) {
+      const m = (await h.getMetadata()) as { size?: unknown; lastModified?: unknown } | null | undefined;
+      const { size, lastModified } = m ?? {};
+      if (typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 && typeof lastModified === 'number' && Number.isFinite(lastModified)) {
+        return { size, lastModified };
+      }
+    }
+    return h.getFile();
+  };
   let stop: (() => void) | null = null;
 
   return {

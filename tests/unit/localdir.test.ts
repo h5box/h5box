@@ -240,6 +240,76 @@ describe('a directory of the user\'s disk', () => {
     assert.equal(t.calls.get('getFile'), 1);
   });
 
+  it('takes from getMetadata() only a size and a time, falls back to getFile() for anything else, and never asks the browser\'s handles', async () => {
+    const answers: Record<string, unknown> = {
+      'neg.txt': { size: -1, lastModified: 1 },
+      'frac.txt': { size: 1.5, lastModified: 1 },
+      'str.txt': { size: '4', lastModified: 1 },
+      'big.txt': { size: 2 ** 53, lastModified: 1 },
+      'nan.txt': { size: 4, lastModified: Number.NaN },
+      'inf.txt': { size: 4, lastModified: Number.POSITIVE_INFINITY },
+      'date.txt': { size: 4, lastModified: new Date(1) },
+      'bigint.txt': { size: 4n, lastModified: 1 },
+      'null.txt': null,
+      'none.txt': undefined,
+      'num.txt': 4,
+    };
+    const files: Record<string, string> = { 'ok.txt': 'okay' };
+    for (const name of Object.keys(answers)) files[`d/${name}`] = 'four';
+    const dir = tempDir(files);
+    const pick = (real: { size: number; lastModified: number }, at: string) => {
+      const name = path.basename(at);
+      return name in answers ? answers[name] : real;
+    };
+    const t = await setup(dir, { metadata: pick });
+    // Each file of d: a snapshot instead, its size and time right, no error.
+    const before = t.calls.get('getFile') ?? 0;
+    assert.deepEqual(await t.ls('/mnt/d'), Object.keys(answers).sort());
+    assert.equal((t.calls.get('getFile') ?? 0) - before, Object.keys(answers).length);
+    for (const name of Object.keys(answers)) {
+      const st = await t.stat(`/mnt/d/${name}`);
+      assert.deepEqual([st.size, st.mtime], [4, Math.floor(fs.statSync(path.join(dir, 'd', name)).mtimeMs)], name);
+    }
+    // A good answer: no snapshot.
+    const snapshots = t.calls.get('getFile');
+    assert.equal((await t.stat('/mnt/ok.txt')).size, 4);
+    assert.equal(t.calls.get('getFile'), snapshots);
+    // What it throws is the file's error, as getFile()'s would be, and no snapshot is taken instead: a file gone
+    // meanwhile is left out of a listing (and is not there for stat), a refusal fails them.
+    let why = 'NotFoundError';
+    const calls = new Map<string, number>();
+    const access = await handleAccess(
+      fakeDirHandle(tempDir({ 'a.txt': 'a', 'b.txt': 'b' }), {
+        calls,
+        metadata: (real, at) => {
+          if (at.endsWith('b.txt')) throw new DOMException(why, why);
+          return real;
+        },
+      }),
+      false,
+    );
+    assert.deepEqual((await access.list([])).map((e) => e.name), ['a.txt']);
+    assert.equal(await access.stat(['b.txt']), null);
+    why = 'NotAllowedError';
+    await fails(access.list([]), E.ACCES);
+    await fails(access.stat(['b.txt']), E.ACCES);
+    why = 'TimeoutError';
+    await fails(access.stat(['b.txt']), E.TIMEDOUT);
+    assert.equal(calls.get('getFile') ?? 0, 0);
+    access.close();
+    // The browser's own file handles (FileSystemHandle) are not asked: their getFile() reads nothing.
+    const g = globalThis as { FileSystemHandle?: unknown };
+    const native = await setup(tempDir({ 'n/c.txt': 'cc' }), { metadata: true });
+    g.FileSystemHandle = Object.getPrototypeOf(await (await fakeDirHandle(dir).getFileHandle('ok.txt'))).constructor;
+    try {
+      assert.deepEqual(await native.ls('/mnt/n'), ['c.txt']);
+      assert.equal((await native.stat('/mnt/n/c.txt')).size, 2);
+      assert.deepEqual([native.calls.get('getMetadata') ?? 0, native.calls.get('getFile')], [0, 1]);
+    } finally {
+      delete g.FileSystemHandle;
+    }
+  });
+
   it('writes a file back whole when it is closed, without copying what a write replaces', async () => {
     const dir = tempDir({ 'old.txt': 'old contents\n' });
     const t = await setup(dir);
@@ -633,25 +703,25 @@ describe('a directory of the user\'s disk', () => {
   it("answers a handle's NoModificationAllowedError with EROFS from the embedder's own, EBUSY (a lock) from the browser's", async () => {
     const dir = tempDir({ 'a.txt': 'a', 'ro/b.txt': 'b' });
     const refuse = (at: string) => (at.includes(`${path.sep}ro`) ? 'NoModificationAllowedError' : undefined);
-    // Node has no FileSystemDirectoryHandle: every handle is an object of the embedder's.
+    // Node has no FileSystemHandle: every handle is an object of the embedder's.
     const own = await setup(dir, { refuse });
     await fails(own.write('/mnt/ro/b.txt', 'x'), E.ROFS);
     await fails(own.unlink('/mnt/ro/b.txt'), E.ROFS);
     await fails(own.mkdir('/mnt/ro/d'), E.ROFS);
     await own.write('/mnt/a.txt', 'written');
     assert.equal(own.host('a.txt'), 'written');
-    // The same, as if the handle were the browser's (its class is FileSystemDirectoryHandle): a lock, EBUSY.
-    const g = globalThis as { FileSystemDirectoryHandle?: unknown };
-    g.FileSystemDirectoryHandle = Object.getPrototypeOf(fakeDirHandle(dir)).constructor;
+    // InvalidStateError (WebKit's name for a lock) is EBUSY from either.
+    const busy = await setup(dir, { refuse: (at) => (at.endsWith('a.txt') ? 'InvalidStateError' : undefined) });
+    await fails(busy.write('/mnt/a.txt', 'x'), E.BUSY);
+    // The same, as if the handle were the browser's (its class a FileSystemHandle): a lock, EBUSY.
+    const g = globalThis as { FileSystemHandle?: unknown };
+    g.FileSystemHandle = Object.getPrototypeOf(fakeDirHandle(dir)).constructor;
     try {
       const native = await setup(dir, { refuse });
       await fails(native.write('/mnt/ro/b.txt', 'x'), E.BUSY);
       await fails(native.unlink('/mnt/ro/b.txt'), E.BUSY);
-      // The browser's InvalidStateError (WebKit's name for it) is EBUSY too, and the embedder's own: no other meaning to it.
-      const busy = await setup(dir, { refuse: (at) => (at.endsWith('a.txt') ? 'InvalidStateError' : undefined) });
-      await fails(busy.write('/mnt/a.txt', 'x'), E.BUSY);
     } finally {
-      delete g.FileSystemDirectoryHandle;
+      delete g.FileSystemHandle;
     }
     assert.equal(own.host('ro/b.txt'), 'b');
   });

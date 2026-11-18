@@ -33,8 +33,11 @@ export interface FakeOptions {
   log?: string[];
   /** Called once entries() has read the directory at `at`, before it gives what it read: the disk can change meanwhile. */
   listed?: (at: string) => Promise<void> | void;
-  /** File handles have getMetadata() (not the File System API's: an embedder's own handle; shared/dir-access.ts). */
-  metadata?: boolean;
+  /**
+   * File handles have getMetadata() (not the File System API's: an embedder's own handle; shared/dir-access.ts);
+   * a function gives what it answers instead of the file's size and time (`real`).
+   */
+  metadata?: boolean | ((real: { size: number; lastModified: number }, at: string) => unknown);
   /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
   refuse?: (at: string) => string | undefined;
 }
@@ -81,13 +84,15 @@ class FakeFile implements FileHandleLike {
     this.at = at;
     this.name = name;
     this.o = o;
-    if (o.metadata) {
+    const metadata = o.metadata;
+    if (metadata) {
       this.getMetadata = async () => {
         count(o, 'getMetadata');
         allowed(o, 'read');
         const st = fs.statSync(this.at, { throwIfNoEntry: false });
         if (!st?.isFile() && !st?.isFIFO()) throw dom('NotFoundError');
-        return { size: st.isFIFO() ? 0 : st.size, lastModified: Math.floor(st.mtimeMs) };
+        const real = { size: st.isFIFO() ? 0 : st.size, lastModified: Math.floor(st.mtimeMs) };
+        return (metadata === true ? real : metadata(real, this.at)) as typeof real;
       };
     }
     if (!o.noMove) {
