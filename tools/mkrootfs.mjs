@@ -15,7 +15,7 @@
 //   /usr/bin/sudo, apt, docker, ...   shims: sudo runs the command, the others say what to do instead
 //   /bin/bash, /etc/bash.bashrc       with bash
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
-//   /usr/lib/python3.*, pip           with python3 (python3-lib.tar.gz)
+//   /usr/lib/python3.*, python, pip    with python3 (python3-lib.tar.gz; pip -> pip3 added here)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
@@ -213,6 +213,9 @@ export async function rootfsEntries({ appsDir } = {}) {
   const pythonLib = appsDir ? path.join(appsDir, 'python3-lib.tar.gz') : null;
   if (apps.has('python3') && pythonLib && fs.existsSync(pythonLib)) {
     entries.push(...unpackEntries(pythonLib, '/usr'));
+    // The archive has python, pip3 and pip3.x; models write `pip install`.
+    const has = (p) => entries.some((e) => e.path === p);
+    if (has('/usr/bin/pip3') && !has('/usr/bin/pip')) addLink('/usr/bin/pip', 'pip3');
     // Everything in a box runs as root, as in a container; pip asks PyPI for a newer pip only when told.
     addFile('/etc/pip.conf', '[global]\nroot-user-action = ignore\ndisable-pip-version-check = true\n');
     // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).

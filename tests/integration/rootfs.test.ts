@@ -191,6 +191,12 @@ describe('the default system', () => {
     }
   });
 
+  it('pip is a link to pip3 where the image has Python, and missing where it has none', async () => {
+    const pip = async (appsDir?: string) => (await rootfsEntries({ appsDir })).find((e) => e.path === '/usr/bin/pip');
+    assert.equal(await pip(), undefined);
+    if (hasApp('python3')) assert.deepEqual(await pip(APPS_DIR), { path: '/usr/bin/pip', type: 'symlink', target: 'pip3' });
+  });
+
   it('the welcome text fits a narrow terminal, with the programs of demo/apps and without', async () => {
     for (const appsDir of [undefined, APPS_DIR]) {
       const motd = (await rootfsEntries({ appsDir })).find((e) => e.path === '/etc/motd');

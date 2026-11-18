@@ -434,7 +434,8 @@ Asyncify 本身约占 30–60%（未预处理的二进制在 Node 里 fib 21 ms�
 给 1 MiB（musl 默认 128 KiB）。但引擎自己的栈可能先用完：经 C 的深递归（深层嵌套的 `json.loads`、递归的 `__repr__`）在
 Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不是抛 RecursionError。纯 Python 的递归不占 C 栈，不受影响。
 
-**pip**：`python3 -m pip`、`pip3`。`/etc/pip.conf`（mkrootfs 写入）关掉以 root 运行的警告和对新版 pip 的检查。盒内连 PyPI
+**pip**：`pip`、`pip3`、`pip3.14`、`python3 -m pip`。程序包里只有 `pip3`、`pip3.14`（`python` 指向 `python3` 也在包里），
+模型习惯写的 `pip` 由 mkrootfs 加（`/usr/bin/pip -> pip3`，不必重编程序包）。`/etc/pip.conf`（mkrootfs 写入）关掉以 root 运行的警告和对新版 pip 的检查。盒内连 PyPI
 走出站网络；TLS 按系统证书包校验，私有 CA 用 `--cert` 或 `SSL_CERT_FILE`。`python3 -m venv` 可用（`--without-pip` 最快；
 带 pip 时 ensurepip 在子进程里装）。
 

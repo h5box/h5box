@@ -40,6 +40,7 @@ export const PY_CASES: PyCase[] = [
       python3 -c 'import sys; sys.exit("bye")' 2>&1 || echo "status=$?"
       v=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
       test "$(readlink /usr/bin/python$v)" = python3 && test -x /usr/bin/pip$v && echo layout-ok
+      test "$(readlink /usr/bin/pip)" = pip3 && pip --version | grep -q "^pip .* (python $v)$" && echo pip-ok
       python3 -c 'import sys, sysconfig; print(sys.prefix, sys.executable, sysconfig.get_paths()["purelib"] in sys.path)'
       echo '{ "a": [1, 2], "b": null }' | python3 -m json.tool --compact
     `,
@@ -51,6 +52,7 @@ export const PY_CASES: PyCase[] = [
       'bye',
       'status=1',
       'layout-ok',
+      'pip-ok',
       '/usr /usr/bin/python3 True',
       '{"a":[1,2],"b":null}',
     ),
