@@ -154,6 +154,83 @@ describe('lite box: mounted directories', () => {
     assert.deepEqual([plain.count('entries'), plain.count('getFile')], [2, 2]);
   });
 
+  it('forgets what it knows of a path when the page says so (invalidate): every look that starts after asks again', async () => {
+    const dir = tempDir({ 'a.txt': 'one\n', 'up/b.txt': 'b', 'd/x.txt': 'x', 'd/e/y.txt': 'y' });
+    const t = await mounted(dir, { metadata: true });
+    await t.sh('ls up d d/e >/dev/null');
+    // The page writes through the handle; what the box knows stands (the clock stands still here).
+    fs.writeFileSync(path.join(dir, 'up/new.png'), 'png');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
+    assert.deepEqual([(await t.sh('ls up')).out, (await t.box.stat('/home/user/a.txt')).size], ['b.txt\n', 4]);
+    // A file the box does not know yet, at once: by the shell and by the box's calls.
+    const t0 = performance.now();
+    await t.box.invalidate('/home/user/up/new.png');
+    assert.deepEqual(await t.sh('ls up; cat up/new.png'), { out: 'b.txt\nnew.png\npng', err: '', code: 0 });
+    console.log(`  invalidate, then ls and cat: ${(performance.now() - t0).toFixed(1)} ms`);
+    await t.box.invalidate('/home/user/a.txt');
+    assert.equal((await t.box.stat('/home/user/a.txt')).size, 12);
+    // A directory: its list; what is below it only with recursive.
+    fs.writeFileSync(path.join(dir, 'd/new1'), '1');
+    fs.writeFileSync(path.join(dir, 'd/e/new2'), '2');
+    await t.box.invalidate('/home/user/d');
+    assert.equal((await t.sh('ls d d/e')).out, 'd:\ne\nnew1\nx.txt\n\nd/e:\ny.txt\n');
+    await t.box.invalidate('/home/user/d', { recursive: true });
+    assert.equal((await t.sh('ls d/e')).out, 'new2\ny.txt\n');
+    // Not there yet at all, a few levels down: the nearest listing that lacks it is asked again.
+    fs.mkdirSync(path.join(dir, 'made/deep'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'made/deep/m.txt'), 'm');
+    await t.box.invalidate('/home/user/made/deep/m.txt');
+    assert.equal((await t.sh('cat made/deep/m.txt')).out, 'm');
+    // Off the mount: nothing to forget, and nothing asked.
+    const calls = [...t.calls.values()].reduce((a, b) => a + b, 0);
+    for (const p of ['/tmp/x', '/home', '/nowhere/at/all', '/']) assert.equal(await t.box.invalidate(p), undefined);
+    assert.equal([...t.calls.values()].reduce((a, b) => a + b, 0), calls);
+    // With recursive, a path above mounts: all of them.
+    const other = tempDir({ 'o.txt': 'o' });
+    const o = fakeDirHandle(other, { metadata: true });
+    await t.box.mount('/mnt/o', { type: 'directory', handle: o });
+    await t.sh('ls /mnt/o');
+    fs.writeFileSync(path.join(other, 'p.txt'), 'p');
+    fs.writeFileSync(path.join(dir, 'top.txt'), 't');
+    await t.box.invalidate('/', { recursive: true });
+    assert.equal((await t.sh('ls /mnt/o; ls | grep top')).out, 'o.txt\np.txt\ntop.txt\n');
+  });
+
+  it('asks the handle nothing to invalidate, nor more than a look asks however many files it knows; nor keeps a list from before', async () => {
+    const after = async (dirs: number) => {
+      const files: Record<string, string> = {};
+      for (let d = 0; d < dirs; d++) for (let i = 0; i < 10; i++) files[`s${d}/f${i}.md`] = `${d}.${i}`;
+      const t = await mounted(tempDir(files), { metadata: true }, '/skills', true);
+      await t.sh('ls -R >/dev/null');
+      t.calls.clear();
+      await t.box.invalidate('/skills', { recursive: true });
+      await new Promise((r) => setTimeout(r, 50));
+      const meanwhile = [...t.calls.values()].reduce((a, b) => a + b, 0);
+      assert.equal((await t.box.stat('/skills/s3/f1.md')).size, 3);
+      return { meanwhile, look: Object.fromEntries(t.calls) };
+    };
+    const small = await after(5);
+    const large = await after(200);
+    assert.deepEqual([small.meanwhile, large.meanwhile], [0, 0]);
+    // The top and s3 listed again: s3's ten sizes, nothing of the other directories.
+    assert.deepEqual(small.look, { entries: 2, getMetadata: 10 });
+    assert.deepEqual(large.look, small.look);
+    // A listing under way when invalidate() is called is not kept: the next look lists again.
+    let release!: () => void;
+    let holding = false;
+    const dir = tempDir({ 'sub/a.txt': 'a' });
+    const t = await mounted(dir, { metadata: true, listed: (at) => (holding && at.endsWith('sub') ? new Promise<void>((r) => (release = r)) : undefined) });
+    holding = true;
+    const under = t.box.readDirectory('/home/user/sub');
+    while (!release) await new Promise((r) => setTimeout(r, 5));
+    holding = false;
+    fs.writeFileSync(path.join(dir, 'sub/b.txt'), 'b');
+    await t.box.invalidate('/home/user/sub/b.txt');
+    release();
+    assert.deepEqual((await under).map((e) => e.name), ['a.txt']);
+    assert.deepEqual((await t.box.readDirectory('/home/user/sub')).map((e) => e.name).sort(), ['a.txt', 'b.txt']);
+  });
+
   it('keeps what it knows as the storage has it after writing, and after a write that fails', async () => {
     const dir = tempDir({ 'keep.txt': 'kept\n', 'big.log': 'x'.repeat(100_000) });
     let refused = false;

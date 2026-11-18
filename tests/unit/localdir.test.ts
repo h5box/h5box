@@ -516,6 +516,114 @@ describe('a directory of the user\'s disk', () => {
     assert.equal((await t.stat('/mnt/a.txt')).size, 3);
   });
 
+  it('forgets what it knows of a path when the embedder says so (invalidate): the next look asks the disk', async () => {
+    const dir = tempDir({ 'a.txt': 'one\n', 'sub/b.txt': 'b', 'd/x.txt': 'x', 'd/e/y.txt': 'y', 'd/e/f/z.txt': 'z' });
+    // A handle whose snapshot is a copy (storage elsewhere): what it gave reads as it was, whatever changes since.
+    const t = await setup(dir, { copy: true });
+    const invalidate = (p: string, recursive = false) => t.ext.invalidate(t.ext.root, p.split('/').filter((n) => n !== ''), recursive);
+    for (const d of ['/mnt/sub', '/mnt/d', '/mnt/d/e', '/mnt/d/e/f']) await t.ls(d);
+    const f = await t.open('/mnt/a.txt', A.O_RDONLY);
+    assert.equal(str(await f.preadAsync(20, 0)), 'one\n');
+    // The page writes through the handle (it cannot tell the box). The clock stands still: what the box knows stands.
+    fs.writeFileSync(path.join(dir, 'sub/new.txt'), 'new\n');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'two, longer\n');
+    assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt']);
+    assert.equal((await t.stat('/mnt/a.txt')).size, 4);
+    assert.equal(str(await f.preadAsync(20, 0)), 'one\n');
+    // A file the box does not know yet: its directory is asked again at the next look.
+    invalidate('/sub/new.txt');
+    assert.deepEqual(await t.ls('/mnt/sub'), ['b.txt', 'new.txt']);
+    assert.equal(await t.read('/mnt/sub/new.txt'), 'new\n');
+    // A file it knows: its size, time and contents, an open one's too.
+    invalidate('/a.txt');
+    assert.equal((await t.stat('/mnt/a.txt')).size, 12);
+    assert.equal(str(await f.preadAsync(20, 0)), 'two, longer\n');
+    await t.close(f);
+    // A directory: its list; what is below it only with recursive.
+    for (const p of ['d/new1', 'd/e/new2', 'd/e/f/new3']) fs.writeFileSync(path.join(dir, p), p);
+    invalidate('/d');
+    assert.deepEqual(await t.ls('/mnt/d'), ['e', 'new1', 'x.txt']);
+    assert.deepEqual(await t.ls('/mnt/d/e'), ['f', 'y.txt']);
+    invalidate('/d', true);
+    assert.deepEqual(await t.ls('/mnt/d/e'), ['f', 'new2', 'y.txt']);
+    assert.deepEqual(await t.ls('/mnt/d/e/f'), ['new3', 'z.txt']);
+    // Paths the box does not know at all: the nearest directory it has read says.
+    fs.mkdirSync(path.join(dir, 'made/deep'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'made/deep/m.txt'), 'm');
+    invalidate('/made/deep/m.txt');
+    assert.equal(await t.read('/mnt/made/deep/m.txt'), 'm');
+    // Something gone, a directory become a file: seen too.
+    fs.rmSync(path.join(dir, 'd/e'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'd/e'), 'a file now');
+    invalidate('/d/e', true);
+    assert.equal((await t.stat('/mnt/d/e')).mode & A.S_IFMT, A.S_IFREG);
+    assert.deepEqual(t.errors, []);
+  });
+
+  it('asks the disk nothing to invalidate, nor more than a look asks however many files it knows', async () => {
+    /** The calls after invalidating everything and looking at one file, in a tree of `dirs` directories of 10 files. */
+    const after = async (dirs: number) => {
+      const files: Record<string, string> = {};
+      for (let d = 0; d < dirs; d++) for (let i = 0; i < 10; i++) files[`skills/s${d}/f${i}.md`] = `${d}.${i}`;
+      const t = await setup(tempDir(files), { metadata: true });
+      for (let d = 0; d < dirs; d++) await t.ls(`/mnt/skills/s${d}`);
+      t.calls.clear();
+      t.ext.invalidate(t.ext.root, [], true);
+      // Nothing is listed now, nor soon (no program watches).
+      await sleep(150);
+      const meanwhile = [...t.calls.values()].reduce((a, b) => a + b, 0);
+      assert.equal((await t.stat('/mnt/skills/s3/f1.md')).size, 3);
+      return { meanwhile, look: Object.fromEntries(t.calls) };
+    };
+    const small = await after(5);
+    const large = await after(200);
+    assert.deepEqual([small.meanwhile, large.meanwhile], [0, 0]);
+    // The top, skills, and s3 listed again: s3's ten files' sizes; nothing of the other directories.
+    assert.deepEqual(small.look, { entries: 3, getMetadata: 10 });
+    assert.deepEqual(large.look, small.look);
+  });
+
+  it('tells a program watching a directory (inotify) of what invalidate() finds, without a look; leaves what the box writes alone', async () => {
+    const dir = tempDir({ 'sub/b.txt': 'b', 'w.txt': '' });
+    const t = await setup(dir);
+    const sub = t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/sub', true, null);
+    await t.ls('/mnt/sub');
+    const events: string[] = [];
+    const ino = new InotifyGroup();
+    ino.enqueue = (_wd, mask, _cookie, name) => void events.push(`${mask & A.IN_CREATE ? 'create' : mask & A.IN_DELETE ? 'delete' : 'modify'} ${name}`);
+    ino.addWatch(sub, A.IN_CREATE | A.IN_DELETE | A.IN_MODIFY);
+    fs.writeFileSync(path.join(dir, 'sub/new.txt'), 'new');
+    fs.writeFileSync(path.join(dir, 'sub/b.txt'), 'b, longer');
+    t.ext.invalidate(t.ext.root, ['sub', 'new.txt'], false);
+    await until(() => events.length >= 2, 'inotify');
+    assert.deepEqual(events.sort(), ['create new.txt', 'modify b.txt']);
+    // What the box is writing is the box's until it is written back.
+    const f = await t.open('/mnt/w.txt', A.O_WRONLY);
+    await f.write(null, text('box'));
+    fs.writeFileSync(path.join(dir, 'w.txt'), 'from outside, longer');
+    t.ext.invalidate(t.ext.root, ['w.txt'], false);
+    assert.equal((await t.stat('/mnt/w.txt')).size, 3);
+    await t.close(f);
+    assert.equal(t.host('w.txt'), 'box');
+  });
+
+  it('checks again after invalidate() even what a look under way was reading then', async () => {
+    const dir = tempDir({ 'sub/a.txt': 'a' });
+    const g = gate(path.join(dir, 'sub'));
+    const t = await setup(dir, { listed: g.listed });
+    assert.deepEqual(await t.ls('/mnt/sub'), ['a.txt']);
+    t.ext.invalidate(t.ext.root, ['sub'], false);
+    const held = g.hold();
+    const under = t.ls('/mnt/sub');
+    // The list is read (a.txt only) and held when the page writes and says so.
+    await held;
+    fs.writeFileSync(path.join(dir, 'sub/b.txt'), 'b');
+    t.ext.invalidate(t.ext.root, ['sub', 'b.txt'], false);
+    g.open();
+    await under;
+    assert.deepEqual(await t.ls('/mnt/sub'), ['a.txt', 'b.txt']);
+  });
+
   it('keeps symbolic links in memory; refuses hard links, special files and names the disk would not take', async () => {
     const dir = tempDir();
     const t = await setup(dir);

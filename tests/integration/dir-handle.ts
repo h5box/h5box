@@ -38,6 +38,11 @@ export interface FakeOptions {
    * a function gives what it answers instead of the file's size and time (`real`).
    */
   metadata?: boolean | ((real: { size: number; lastModified: number }, at: string) => unknown);
+  /**
+   * getFile() gives a copy in memory, as a handle over storage elsewhere does (downloaded): it reads as it was
+   * however the file changes since, never failing (NotReadableError) as the browser's snapshot does.
+   */
+  copy?: boolean;
   /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
   refuse?: (at: string) => string | undefined;
 }
@@ -113,7 +118,7 @@ class FakeFile implements FileHandleLike {
     allowed(this.o, 'read');
     const st = fs.statSync(this.at, { throwIfNoEntry: false });
     if (!st?.isFile() && !st?.isFIFO()) throw dom('NotFoundError');
-    const blob = st.isFIFO() ? new Blob([]) : await fs.openAsBlob(this.at);
+    const blob = st.isFIFO() ? new Blob([]) : this.o.copy ? new Blob([fs.readFileSync(this.at)]) : await fs.openAsBlob(this.at);
     return new File([blob], this.name, { lastModified: Math.floor(st.mtimeMs) });
   }
 

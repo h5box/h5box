@@ -896,6 +896,18 @@ export class H5Box {
     return { executables: found.executables, links: found.links };
   }
 
+  /**
+   * For a directory mounted with mount(): the box forgets what it knows of `path` there (whether it is
+   * there, its size, time and contents; a directory's list, and with `recursive` all below it), as when the
+   * page has just changed it through the handle, which cannot tell the box (no FileSystemObserver). Every look
+   * that starts once this resolves asks the storage again; a program watching (inotify) hears of what changed
+   * without waiting for one. Asks the storage nothing itself. `path` need not exist yet; one that is on no
+   * directory mount has nothing to forget (resolves all the same). See docs/local-dir.md.
+   */
+  invalidate(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+    return this.link.call('invalidate', path, options.recursive === true);
+  }
+
   /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */
   async unmount(path: string): Promise<void> {
     // The index is followed no more, and a re-read under way ends first: its git would hold the mount.

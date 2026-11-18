@@ -452,3 +452,63 @@ describe('a git repository on such a mount: execute bits and links from the inde
     await box.unmount('/mnt/repo');
   });
 });
+
+describe('box.invalidate() of directory mounts (Node)', { skip: NO_BUSYBOX }, () => {
+  let box: H5Box;
+  let kernel: Kernel;
+  const dirs: string[] = [];
+  const dir = (files: Record<string, string>): string => {
+    const d = mkdtempSync(join(tmpdir(), 'h5box-invalidate-'));
+    dirs.push(d);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(d, name, '..'), { recursive: true });
+      writeFileSync(join(d, name), text);
+    }
+    return d;
+  };
+  const sh = async (script: string): Promise<string> => {
+    const r = await box.exec(script, { env: ENV });
+    assert.equal(r.exitCode, 0, `${script}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}`);
+    return r.stdout;
+  };
+  const handle = (d: string) => fakeDirHandle(d, { metadata: true, copy: true }) as unknown as FileSystemDirectoryHandle;
+
+  before(async () => {
+    ({ box, kernel } = bootH5Box());
+    await mountImage(kernel, await rootfsImage());
+  });
+  after(() => {
+    kernel.stop();
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  it('shows what the page wrote through the handle at once, on the mounts it names, through every box call', async () => {
+    const home = dir({ 'a.txt': 'a\n', 'up/x': 'x' });
+    const skills = dir({ 's/SKILL.md': 'one\n' });
+    await box.mount('/root/home', { type: 'directory', handle: handle(home), local: ['node_modules'] }, { git: false });
+    await box.mount('/skills', { type: 'directory', handle: handle(skills) }, { readOnly: true, git: false });
+    assert.equal(await sh('ls /root/home/up; cat /skills/s/SKILL.md'), 'x\none\n');
+    writeFileSync(join(home, 'up/new.png'), 'png');
+    writeFileSync(join(skills, 's/SKILL.md'), 'two, longer\n');
+    // What the box knows stands for a second: not yet (a file opened is read as it is now, as always).
+    assert.equal(await sh('ls /root/home/up; stat -c %s /skills/s/SKILL.md'), 'x\n4\n');
+    const t0 = performance.now();
+    await box.invalidate('/root/home/up/new.png');
+    assert.equal(await sh('ls /root/home/up; cat /root/home/up/new.png'), 'new.png\nx\npng');
+    console.log(`  invalidate, then ls and cat in the box: ${Math.round(performance.now() - t0)} ms`);
+    await box.invalidate('/skills/s/SKILL.md');
+    assert.equal((await box.stat('/skills/s/SKILL.md')).size, 12);
+    assert.equal(new TextDecoder().decode(await box.readFile('/skills/s/SKILL.md')), 'two, longer\n');
+    // Off the directory mounts, or in what such a mount keeps in memory: nothing to forget, and no error.
+    await sh('mkdir -p /root/home/node_modules/m');
+    for (const p of ['/tmp/x', '/nowhere/at/all', '/', '/root', '/root/home/node_modules/m', 'relative/path']) assert.equal(await box.invalidate(p), undefined);
+    assert.equal(await box.invalidate('/', { recursive: false }), undefined);
+    // With recursive, a path above mounts: each of them, all through.
+    writeFileSync(join(home, 'up/later.txt'), 'l');
+    writeFileSync(join(skills, 's/more.md'), 'm');
+    await box.invalidate('/', { recursive: true });
+    assert.equal(await sh('ls /root/home/up /skills/s'), '/root/home/up:\nlater.txt\nnew.png\nx\n\n/skills/s:\nSKILL.md\nmore.md\n');
+    await box.unmount('/root/home');
+    await box.unmount('/skills');
+  });
+});

@@ -145,6 +145,20 @@ API 只能整文件替换：`createWritable()` 在文件旁写一个交换文件
 - **打开文件时总拿新的快照**（close-to-open）；快照之后文件在外面变了，读快照会失败（`NotReadableError`），句柄重取再读，所以打开着的文件也读到新内容。
 - **box 自己在改磁盘时不核对**：有排着队的改动时以 box 自己的看法为准，改完再核对；核对期间 box 改了树，这次结果丢掉。
 - **外面删掉了 box 打开着的文件**：之后的读和写回得 `ENOENT`（Linux 上能继续读写那个已删除的文件）。
+- **嵌入方说变了：`box.invalidate(path, { recursive })`**（两种 box 接口相同，frame 模式也一样）。页面自己经句柄改了目录（把上传的文件写了进去），而句柄说不出变化（自己写的句柄，或没有 `FileSystemObserver` 的浏览器）时调它，box 不必等 1 秒：
+
+  ```js
+  await writeUpload(handle, 'uploads/photo.png', blob);         // 页面自己经句柄写
+  await box.invalidate('/root/uploads/photo.png');               // 一个文件：box 还不知道它也行
+  await box.invalidate('/skills', { recursive: true });          // 一整棵树（例如技能更新了）
+  ```
+
+  - **丢掉什么**：这一项本身（它在上级目录里有没有、大小、时间、内容：打开着的文件下次读时重取快照），是目录的话还有它的列表；`recursive` 时连同下面 box 读过的全部目录与打开着的文件，下面还有别的目录挂载时也整个算上（`invalidate('/', { recursive: true })` 是全部目录挂载）。
+  - **保证**：`invalidate()` 返回之后才发起的访问（box 里的程序的系统调用、box 的文件接口、命令）一定重新核对：查找、列目录、`stat` 先问存储（打开文件本来就拿新快照）。正在进行的访问不保证（它可能已经拿着之前的列表）。完整 box 照旧有两处以 box 自己的看法为准：box 对这个挂载有排着队的改动时（改完后的下一次访问再核对，标记一直留着），和 box 正在写、还没写回的文件。精简 box 没有这两处（它的写入整次完成，一次 `invalidate()` 之后的访问总是重新列）。
+  - **代价**：`invalidate()` 本身不调句柄、不列目录，只做标记（在内存里走一遍 box 读过的那部分树）；之后用到的目录在下一次访问时列一次（与 1 秒过期后的核对相同），没用到的不列。所以 `invalidate('/skills', { recursive: true })` 之后 `cat /skills/a/SKILL.md` 只列根、`skills`、`skills/a` 这几级，与 `/skills` 有多少个文件无关（单元测试对照 50 个与 2000 个文件：两种 box 都是同样几次 `entries()` 加 `skills/a` 里每个文件一次 `getMetadata()`）。
+  - **在看着的程序**（完整 box）：标记的目录（或其中的文件）有 inotify 在看着时，不等访问，约 50 ms 后在后台核对一次（同观察者报来的变化），于是程序收到 `IN_CREATE`、`IN_DELETE`、`IN_MODIFY`。精简 box 没有 inotify。
+  - **路径**：从根起（相对路径也按根算），去掉 `.`、`..`，不跟随符号链接，按挂载表的写法（挂载时给的路径）。不存在（页面刚建的，box 还不知道）是正常用法：丢掉 box 认识的、离它最近的那一级目录的列表。不在任何目录挂载里（内存、镜像、OPFS 与 Blob 的挂载、`local` 子目录）时什么也不做，照常返回：那里没有会过期的认识（OPFS、Blob 只有 box 自己改），嵌入方也不必先弄清一个路径在不在挂载里（`~` 下面可能只有一部分是）。
+  - **什么时候调**：页面经句柄改了内容之后、把结果交给模型之前。用户在别处（编辑器、别的标签页）改的照旧靠观察者或 1 秒的核对。
 
 ## 留在本地的子目录
 
@@ -229,7 +243,7 @@ Chromium 153 实测：
 ## 限制
 
 - 外面同时改同一个文件：后写回的整文件覆盖先写回的；没有锁（不加 Web Lock：用户的编辑器本来就在改）。
-- 没有观察者时，外部改动最多 1 秒后、在下一次访问时才可见；box 正在大量写磁盘时外部改动要等它写完。
+- 没有观察者时，外部改动最多 1 秒后、在下一次访问时才可见（页面自己经句柄改的，`box.invalidate()` 之后立刻可见）；box 正在大量写磁盘时外部改动要等它写完。
 - `touch 已有文件` 不更新修改时间（`utimensat` 成功不改），依赖 `touch` 触发重建的 `make` 要改用真的改写。
 - 建大量小文件慢（每个约 5–6 ms），追加写大文件每次关闭都复制整个文件。
 - 容量（`df`）显示 0；inode 号每次挂载都变；磁盘上的目录与 box 的 `/proc/mounts` 里的 `directory:<名字>` 只有名字，没有完整路径（API 不给）。
@@ -240,5 +254,6 @@ Chromium 153 实测：
 ## 测试
 
 - `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒）。
-- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘。
+- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
+- `tests/unit/localdir.test.ts` 里的 `invalidate`：返回后立刻 `ls`、`stat`、读到新内容（打开着的、快照是副本的文件也是）；目录与 `recursive` 的范围；box 不认识的深处路径；目录变成文件；50 与 2000 个文件时之后的一次查找都只列三次、取十次大小，标记本身与其后 150 ms 内零次调用；inotify 看着的目录不经访问就收到创建与修改；box 正在写的文件照旧以 box 的为准；正在列的目录在 `invalidate()` 之后再访问时重列。
 - `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；frame 模式经页面代理；卸载。

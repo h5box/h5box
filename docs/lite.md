@@ -130,6 +130,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - box 自己写完一个文件后问一次它现在的大小和时间；改动失败时忘掉涉及的目录，下次重新列。box 正在改这个挂载时，以 box 的看法为准，改完再核对（同完整 box）。
 - 缓存是按路径的一张表（`src/lite/dirfs.ts` 的 `DirFs.forget(路径, 递归)` 丢掉某处及其下）。
 - 不用 `FileSystemObserver`：外面（别的标签页、用户的编辑器）的修改最多 1 秒后、在下一次访问时可见。
+- 页面自己经句柄改了之后调 `box.invalidate(路径, { recursive })`（同完整 box，[local-dir.md](local-dir.md) 的“缓存与外部修改”）：`DirFs.invalidate` 丢掉这一项所在的列表（是目录还有它自己的，`recursive` 连同下面的；box 不认识的路径，连同缺它的最近一级），正在列的列表回来后也不留，所以返回之后才发起的每次访问都重新列。不调句柄；不在挂载里的路径什么也不做。
 
 用量与代价：
 
@@ -446,7 +447,8 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
   - 带 `getMetadata()` 的句柄：`ls -laR`、`find`、通配、`stat`、`du`、`test -s` 一个文件也不读，每个目录只列一次；外面的修改 1 秒后可见；不带时列目录对每个文件 `getFile()`。
   - 追加只交出尾部；写入失败后缓存与存储一致；只读挂载上 shell 与文件接口的写入都是 `EROFS`、句柄一次写调用也没收到；句柄拒绝的 errno 原样；没有权限、收回权限 `EACCES`。
   - 21 MiB 的文件读得出，超过 64 MiB 的 `EFBIG` 且不读；挂载点的规则；卸载时 `EBUSY` 的两种情形；不支持的来源；agent 的文件工具、grep、glob、list_dir 在挂载上；卸载与关掉 box 后放开句柄。
-- `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读、页面在外面改了 1 秒后可见、卸载。Playwright 的 WebKit 在非持久的浏览器上下文里没有 OPFS（`UnknownError`），那里 OPFS 的部分写明原因后跳过，自己写的句柄照跑。
+  - `box.invalidate()`：返回后立刻 `ls`、`cat`、`stat` 看到页面写的（box 还不知道的文件、深处新建的目录）；目录与 `recursive` 的范围；挂载外的路径不调句柄；`/` 加 `recursive` 覆盖每个挂载；50 与 2000 个文件时之后的一次 `stat` 都只列两次、取十次大小，标记本身零次调用；正在列的列表回来后不留，之后的访问重列。
+- `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读（自己写的句柄拒绝写入是 `EROFS`）、页面在外面改了 1 秒后可见、页面经句柄加的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，日志里记着用时）、卸载。Playwright 的 WebKit 在非持久的浏览器上下文里没有 OPFS（`UnknownError`），那里 OPFS 的部分写明原因后跳过，自己写的句柄照跑。
 
 - `tests/unit/lite.test.ts`（Node，页面一侧与 Worker 一侧经 MessageChannel 相连）：
   - 命令行：语法与常用命令，argv、stdin、环境、目录、字节输出，截头尾与 16 MiB，计数上限、截止时间、中止。

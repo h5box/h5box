@@ -386,6 +386,11 @@ export class LiteService {
     return fsCall(async () => this.mounts.unmount(path, (at) => [...this.runs.values()].some((r) => within(r.cwd, at))));
   }
 
+  /** box.invalidate(): what the box knows of `path` on a mount is asked again at the next look. */
+  invalidate(path: string, recursive = false): void {
+    this.mounts.invalidate(String(path), recursive === true);
+  }
+
   /** Ends every command line; the page ends the worker a moment later. */
   shutdown(): void {
     this.mounts.close();

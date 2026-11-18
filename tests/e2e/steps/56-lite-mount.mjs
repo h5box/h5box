@@ -4,7 +4,9 @@
 // embedder's own DirHandleLike over its own storage, in memory here: getFile() stands for a download,
 // getMetadata() tells sizes without one; a subdirectory that refuses writes; a write the user must
 // confirm first), and a directory of OPFS, the browser's own handle. Read, write, list, remove, rename,
-// read-only, unmount; scripts of the mount run; a walk of the tree reads no file. Playwright's WebKit has no
+// read-only (EROFS from the own handle's refusal too), unmount; what the page writes through its handle, seen
+// at once after box.invalidate() and only a second later without; scripts of the mount run; a walk of the
+// tree reads no file. Playwright's WebKit has no
 // OPFS in a browser context that is not persistent: there the part on OPFS is left out, and the log says why.
 //
 // Servers of their own, as 56-lite's: the repository without COOP and COEP at 127.0.0.1, the demo's files
@@ -198,6 +200,23 @@ async function scenario(frame) {
     out.walkReads = home.calls.getFile ?? 0;
     out.listing = await sh('ls; cat notes.md');
     out.scripts = await sh('./proj/app.sh one; PATH=$PWD/proj:$PATH app.sh two; bash proj/app.sh three');
+    // The page adds a file through its handle (an upload): seen at once after box.invalidate(); one added without it,
+    // only once what the box knows is a second old (so this measures invalidate(), not the clock).
+    const limit = (what, p, ms = 10_000) => {
+      let timer;
+      return Promise.race([p, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms)))]).finally(() => clearTimeout(timer));
+    };
+    home.put('up/one.txt', 'one\n');
+    const ti = performance.now();
+    await limit('invalidate()', box.invalidate('/home/user/up/one.txt'));
+    out.invalidated = await limit('cat after invalidate()', sh('cat up/one.txt'));
+    out.invalidateMs = performance.now() - ti;
+    home.put('up/two.txt', 'two\n');
+    const tw = performance.now();
+    out.notYet = await limit('ls without invalidate()', sh('ls up'));
+    out.notYetMs = performance.now() - tw;
+    await limit('a second and a bit', new Promise((r) => setTimeout(r, 1100)), 5000);
+    out.later = await limit('ls a second later', sh('ls up'));
     out.changes = await sh(
       'echo hi > new.txt && echo more >> new.txt && mkdir -p build/out && cp new.txt build/out/ && mv proj/src build/ && rm notes.md && ls; cat new.txt',
     );
@@ -324,7 +343,12 @@ export default async function ({ page, step, assert, root }) {
     assert.equal(r.walk, './notes.md\n./proj/app.sh\n./proj/src/main.c\n./skills/s1/SKILL.md\nproj/src/main.c skills/s1/SKILL.md\n10\n');
     assert.equal(r.walkReads, 0);
     assert.equal(r.scripts, 'app ran: one\napp ran: two\napp ran: three\n');
-    assert.equal(r.changes, 'build\nnew.txt\nproj\nskills\nhi\nmore\n');
+    console.log(`  invalidate() and cat of the file the page wrote: ${r.invalidateMs.toFixed(1)} ms; ls without it, ${r.notYetMs.toFixed(1)} ms later: ${JSON.stringify(r.notYet)}`);
+    assert.equal(r.invalidated, 'one\n');
+    assert.equal(r.notYet, 'one.txt\n');
+    assert.equal(r.later, 'one.txt\ntwo.txt\n');
+    assert.ok(r.notYetMs < 1000, `${r.notYetMs} ms`);
+    assert.equal(r.changes, 'build\nnew.txt\nproj\nskills\nup\nhi\nmore\n');
     assert.deepEqual(r.tree, {
       'build/': '',
       'build/out/': '',
@@ -337,12 +361,15 @@ export default async function ({ page, step, assert, root }) {
       'skills/': '',
       'skills/s1/': '',
       'skills/s1/SKILL.md': 'skill one\n',
+      'up/': '',
+      'up/one.txt': 'one\n',
+      'up/two.txt': 'two\n',
     });
     // What the handle refused (NoModificationAllowedError, from a handle of the embedder's own): EROFS, for the shell and the page.
     assert.equal(r.refused, '[err] bash: skills/s1/new.md: Read-only file system\n[exit 1]');
     assert.equal(r.refusedApi, 'H5BoxError EROFS');
     assert.deepEqual(r.api, { read: 'hi\nmore\n', entries: ['out:directory', 'src:directory'], stat: ['file', 8, '755'] });
-    assert.deepEqual(r.afterApi, ['api/', 'api/v.txt', 'new.txt']);
+    assert.deepEqual(r.afterApi, ['api/', 'api/v.txt', 'new.txt', 'up/', 'up/one.txt', 'up/two.txt']);
     assert.equal(r.skills[0], 'a skill\nskill ran\n');
     assert.equal(r.skills[1], '[err] bash: b.txt: Read-only file system\n[exit 1]');
     assert.match(r.skills[2], /^\[err\] rm: cannot remove 'run\.sh': .*EROFS[\s\S]*mkdir: cannot create directory 'd': .*EROFS/);

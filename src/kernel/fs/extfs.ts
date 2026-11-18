@@ -546,7 +546,7 @@ export class ExtFs extends SuperBlock {
     if (dir.checked === -Infinity) throw new Restart(this.load(dir));
     // What the box is writing is the box's until it is written back.
     const file = node instanceof ExtFile && !node.handle?.busy?.() ? node : null;
-    const dirOld = dir.stale || dir.checking !== null || checkClock.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
+    const dirOld = dir.stale || dir.doubted || dir.checking !== null || checkClock.now() - dir.checked >= (this.watching ? Infinity : this.recheckMs);
     if (!dirOld && !file?.stale && !file?.checking) return;
     // While the box changes the storage, its own idea of it stands: it is checked once the changes are made.
     if (this.changing > 0) return;
@@ -590,19 +590,22 @@ export class ExtFs extends SuperBlock {
   private recheck(dir: ExtDir): Promise<void> {
     if (!dir.checking) {
       const epoch = this.epoch;
-      // What the storage said is taken in by this listing, unless the box changes the storage meanwhile.
+      // What the storage (or the embedder) said is taken in by this listing, unless the box changes the storage meanwhile.
       const told = dir.stale;
-      dir.stale = false;
+      const doubted = dir.doubted;
+      dir.stale = dir.doubted = false;
       dir.checking = this.driver
         .list(dir.path())
         .then(
           (entries) => {
-            if (this.epoch === epoch && this.changing === 0) this.merge(dir, entries);
-            else if (told) dir.stale = true;
+            if (this.epoch === epoch && this.changing === 0) return this.merge(dir, entries);
+            if (told) dir.stale = true;
+            if (doubted) dir.doubted = true;
           },
           (err) => {
-            // Gone: the directory above lists it no more.
-            if (storageError(err).errno === E.NOENT && dir.parent) dir.parent.stale = true;
+            // Gone (or a file now): the directory above lists it no more.
+            const errno = storageError(err).errno;
+            if ((errno === E.NOENT || errno === E.NOTDIR) && dir.parent) dir.parent.stale = true;
             else this.log(`reading /${dir.path().join('/')}: ${storageError(err).message}`);
           },
         )
@@ -739,6 +742,59 @@ export class ExtFs extends SuperBlock {
       };
       walk(this.root);
     }, LOOK_MS);
+  }
+
+  /**
+   * The embedder says that what the box knows of `names` (below `top`, a directory of this storage) may be out
+   * of date (H5Box.invalidate): the entry, whether its directory has it, its size, time and contents, and a
+   * directory's list; with `recursive`, all that is below too. Asks the storage nothing: the directories
+   * concerned are checked again at the next look (as when RECHECK_MS is over, fresh()), and those a program
+   * watches (inotify, on them or a file of theirs) soon, as news from watch() is, so that it hears of the
+   * changes. What the box is writing stays the box's (busy), as with that news; a path the box does not know
+   * (made outside meanwhile) has the nearest directory it knows checked.
+   */
+  invalidate(top: Inode, names: string[], recursive: boolean): void {
+    if (!this.shared || !(top instanceof ExtDir)) return;
+    let soon = false;
+    const doubt = (d: ExtDir): void => {
+      // Not read yet: nothing to forget, unless a listing from before is under way.
+      if (d.checked === -Infinity && !d.loading) return;
+      const watched = !!d.watches?.length || [...d.entries.values()].some((n) => n instanceof ExtFile && !!n.watches?.length);
+      if (watched) soon = d.stale = true;
+      else d.doubted = true;
+    };
+    /** A file's contents: read afresh, unless they are the box's (busy). */
+    const reread = (f: ExtFile): void => {
+      if (!f.handle?.busy?.()) f.handle?.changed?.();
+    };
+    let dir = top;
+    let node: Entry | null = top;
+    let i = 0;
+    for (; i < names.length && node instanceof ExtDir; i++) {
+      dir = node;
+      node = dir.checked === -Infinity ? null : dir.entry(names[i]);
+    }
+    // Kept in the box's memory (LocalDirs): the box's own, nothing to forget.
+    if (node instanceof MemDir) return;
+    if (i < names.length) node = null;
+    if (node instanceof ExtDir) {
+      if (node.parent) doubt(node.parent);
+      doubt(node);
+      const below = (d: ExtDir): void => {
+        for (const n of d.entries.values()) {
+          if (n instanceof ExtDir) {
+            doubt(n);
+            below(n);
+          } else if (n instanceof ExtFile) reread(n);
+        }
+      };
+      if (recursive) below(node);
+    } else {
+      // A file or a link of the overlay, or nothing the box knows (or a path through a file): its directory says.
+      if (node instanceof ExtFile) reread(node);
+      doubt(dir);
+    }
+    if (soon) this.lookSoon();
   }
 
   // --- the rest ----------------------------------------------------------------------------
@@ -906,8 +962,10 @@ export class ExtDir extends Inode {
   folded: Map<string, string> | null;
   /** When the box last read the directory from the storage; -Infinity: never, its entries are not known yet. */
   checked = -Infinity;
-  /** shared: the storage said that the directory changed. */
+  /** shared: the storage said that the directory changed (looked at soon: ExtFs.lookSoon). */
   stale = false;
+  /** shared: the embedder said it may have changed (ExtFs.invalidate): looked at when it is next used. */
+  doubted = false;
   loading: Promise<void> | null = null;
   checking: Promise<void> | null = null;
   /** shared: what the storage said of the entries while the directory was read (ExtFs.heardLater). */
@@ -963,7 +1021,11 @@ export class ExtDir extends Inode {
     this.entries.set(name, node);
     this.folded?.set(fold(name), name);
     if (box) this.sb.epoch++;
-    if (quiet) return;
+    if (quiet) {
+      // Read from the storage, no news: still this directory names it, whose watches hear of its changes (inotify).
+      node.dentry ??= { dir: this, name };
+      return;
+    }
     this.touchModified();
     fsnotifyCreate(this, name, node);
   }

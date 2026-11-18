@@ -132,6 +132,8 @@ export class DirFs implements IFileSystem {
   private readonly loading = new Map<string, Promise<Listing>>();
   /** Counts the box's changes: a listing that started before one is not taken over what the box knows. */
   private epoch = 0;
+  /** Counts invalidate(): a listing that started before one may be from before what the page changed. */
+  private invalidated = 0;
   /** Changes under way: until they are made, what the box knows of the storage stands. */
   private changing = 0;
   private readonly mounted = Date.now();
@@ -162,6 +164,23 @@ export class DirFs implements IFileSystem {
   forget(names: string[], below = true): void {
     if (names.length > 0) this.listings.delete(names.slice(0, -1).join('/'));
     this.drop(names, below);
+  }
+
+  /**
+   * The page says the storage may have changed at `names` (LiteBox.invalidate): what the box knows of it is
+   * forgotten (forget()), and where the box does not know it (made outside meanwhile), the nearest listing
+   * that lacks it too. Every look that starts from now on asks the storage: listings under way are not kept.
+   * Asks the storage nothing itself.
+   */
+  invalidate(names: string[], below: boolean): void {
+    this.invalidated++;
+    this.loading.clear();
+    this.forget(names, below);
+    for (let i = names.length - 1; i > 0; i--) {
+      const up = names.slice(0, i - 1).join('/');
+      if (this.listings.get(up)?.entries.get(names[i - 1])?.dir) break;
+      this.listings.delete(up);
+    }
   }
 
   /** Drops the listing of `names`, and (`below`) those under it. */
@@ -202,6 +221,7 @@ export class DirFs implements IFileSystem {
     let p = this.loading.get(key);
     if (!p) {
       const epoch = this.epoch;
+      const invalidated = this.invalidated;
       p = this.access.list(names).then(
         (items) => {
           const cur = this.listings.get(key);
@@ -212,9 +232,12 @@ export class DirFs implements IFileSystem {
             const was = cur?.entries.get(i.name);
             entries.set(i.name, i.dir ? { dir: true, size: 0, mtime: was?.dir ? was.mtime : Date.now() } : { dir: false, size: i.size, mtime: i.mtime });
           }
+          const listing = { entries, checked: dirClock.now() };
+          // The box changed the storage (with nothing known to stand), or the page said it changed: what asked
+          // gets it, but the box does not keep a list that may be from before.
+          if (this.epoch !== epoch || this.invalidated !== invalidated) return listing;
           // Directories that went (or are files now): what the box knows below them goes too.
           for (const [name, e] of cur?.entries ?? []) if (e.dir && !entries.get(name)?.dir) this.forget([...names, name]);
-          const listing = { entries, checked: dirClock.now() };
           this.listings.set(key, listing);
           return listing;
         },
@@ -224,7 +247,8 @@ export class DirFs implements IFileSystem {
           throw storageError(err, op, this.shown(full));
         },
       );
-      const done = (): void => void this.loading.delete(key);
+      const listed = p;
+      const done = (): void => void (this.loading.get(key) === listed && this.loading.delete(key));
       p.then(done, done);
       this.loading.set(key, p);
     }
@@ -666,6 +690,18 @@ export class DirMounts {
     this.fs.unmount(at);
     this.mounted.delete(at);
     dir.close();
+  }
+
+  /**
+   * What the box knows of `path` on a mount is asked again at the next look (DirFs.invalidate); `recursive`,
+   * all below it too, mounts there included. Off the mounts there is nothing to forget.
+   */
+  invalidate(path: string, recursive: boolean): void {
+    const at = absolute(path);
+    for (const [m, dir] of this.mounted) {
+      if (within(at, m)) dir.invalidate(at.slice(m.length).split('/').filter((n) => n !== ''), recursive);
+      else if (recursive && (at === '/' || within(m, at))) dir.invalidate([], true);
+    }
   }
 
   /** The box is shut down: every port to the page closes. */

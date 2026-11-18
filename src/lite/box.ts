@@ -500,6 +500,14 @@ export class LiteBox {
     return this.call('unmount', path);
   }
 
+  /**
+   * As H5Box.invalidate: the box forgets what it knows of `path` on a mount (and, `recursive`, below it);
+   * every look that starts once this resolves asks the page's handle again. Off the mounts, nothing to forget.
+   */
+  invalidate(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+    return this.call('invalidate', path, options.recursive === true);
+  }
+
   // --- host commands (api/hostcmd.ts, docs/host-commands.md) --------------------------------
 
   /** As H5Box.registerCommand: the shell runs `name` by calling `command` here. */

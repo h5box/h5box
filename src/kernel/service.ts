@@ -798,6 +798,25 @@ export class KernelService {
     this.extFs(path).seed(entries, replace);
   }
 
+  /**
+   * Forgets what the box knows of `path` on a directory mount (ExtFs.invalidate) and, with `recursive`, of
+   * all below it, directory mounts there too: the next look asks the storage. Asks it nothing now. Elsewhere
+   * there is nothing that could be out of date (memory, images, OPFS and Blobs, which only the box changes):
+   * nothing happens. `path` as the mount table spells it ("." and ".." taken out, symbolic links not
+   * followed); it need not exist (made outside, the box does not know of it yet).
+   */
+  invalidate(path: string, recursive = false): void {
+    const at = absolute(String(path));
+    const within = (p: string, m: string): boolean => m === '/' || p === m || p.startsWith(`${m}/`);
+    const mounts = this.kernel.vfs.listMounts();
+    // The mount it lies on: the deepest mount point at or above it, the last of those stacked there.
+    let on = mounts[0];
+    for (const m of mounts) if (within(at, m.path) && m.path.length >= on.path.length) on = m;
+    if (on.sb instanceof ExtFs) on.sb.invalidate(on.root, at.slice(on.path.length).split('/').filter((n) => n !== ''), recursive === true);
+    if (recursive !== true) return;
+    for (const m of mounts) if (m.path !== at && within(m.path, at) && m.sb instanceof ExtFs) m.sb.invalidate(m.root, [], true);
+  }
+
   /** Unmounts external storage mounted with mount(); EBUSY while something in the box uses it. */
   unmount(path: string): Promise<void> {
     const vfs = this.kernel.vfs;
