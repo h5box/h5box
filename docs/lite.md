@@ -255,7 +255,7 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 - 处理大文本的单条命令，Firefox 慢 1–3.5 倍。
 - 逐条执行 shell 语句（循环）差得最多，且随次数线性增长：Firefox 每轮约 0.32 ms，是 Chromium（约 0.009 ms）的二十多倍、WebKit（约 0.016 ms）的十几倍。
 - Firefox 的这个差距约三分之二是自动化环境的代价：Playwright 的 Firefox 经调试器驱动，页面与 Worker 都算调试对象，引擎给每个 Promise 任务抓异步调用栈。关掉 `javascript.options.asyncstack` 后，空转 3653 → 1307 ms，5000 次循环 1619 → 519 ms。真实用户的 Firefox 不开开发者工具时不抓异步栈，应接近后一组数字。
-- 剩下的部分（约为 Chromium 的 7 倍、WebKit 的 5 倍）是 Firefox 执行解释器每条语句的开销，没有再往下定位；推测与 just-bash 给每条注册的命令建上下文、起一次定时器有关（内建命令不走这条路），未验证。
+- 剩下的部分（约为 Chromium 的 7 倍、WebKit 的 5 倍）不在“注册的命令”那条路径上：关掉 `javascript.options.asyncstack` 的 Firefox 里，`while true; do :; done` 与只用内建命令的 `while :; do :; done` 到命令上限分别是 1236 ms 与 1294 ms（各 3 遍中位数），Chromium 默认配置是 195 ms 与 185 ms。两条一样慢，所以是 Firefox 执行解释器逐条语句本身的开销，没有再往下定位。
 - just-bash 的 `defenseInDepth` 开与不开，三家都测不出差别：它在浏览器版里本来就不起作用（见“跑在哪里”），所以精简 box 不开它。
 
 ## 体积
@@ -268,9 +268,10 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
 | `agent.js` | 122,189 B | 122,891 B（+702） | 42,926 → 43,158 |
 | `frame.js` | 9,566 B | 9,961 B（+395） | 4,411 → 4,540 |
 | `kernel.worker.js`、`process.worker.js` | 不变 | 不变 | 不变 |
-| `lite.js`（页面一侧，回退时 `import()`） | — | 13,341 B | 5,509（br 4,916） |
-| `lite.worker.js`（Worker，回退时下载） | — | 1,290,478 B | 364,286（br 291,960） |
+| `lite.js`（页面一侧，回退时 `import()`） | — | 13,496 B | 5,509（br 4,916） |
+| `lite.worker.js`（Worker，回退时下载） | — | 1,290,477 B | 364,286（br 291,960） |
 
+- 两个 lite 产物的原始字节数是 2b6d549 的构建（工作站核对；5cb8b92 时是 12,863 B 与 1,290,251 B）；gzip 与 br 两列是更早的分支构建量的，没有随之重量。2b6d549 上 gzip -6 是 5,525 B 与 365,119 B（status.md 的口径）。
 - `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
 - 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
 
@@ -305,10 +306,10 @@ Worker 收到启动消息、开始服务之前，先从全局对象及其原型�
     - 第一眼之后、第二眼之前得到回答，box 照常可用；
     - 两眼都没有回答才 `EIO`，时刻在最晚的截止加两个判定时长之后。
   - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
-- `tests/e2e/steps/56-lite.mjs`（Chromium）：
+- `tests/e2e/steps/56-lite.mjs`（三种浏览器）：
   - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。
   - 不支持的接口报 `EOPNOTSUPP`；空转时页面的定时器；只下载两个 lite 产物。
   - 不带 fallback 仍拒绝。
   - frame 不隔离时由 frame 在自己的源上起 Worker。
   - 隔离的页面带 fallback 仍是完整的 box，且不下载 lite 产物。
-- Firefox、WebKit 还没跑过（本机只有 Chromium）。
+- 工作站上的结果：5cb8b92 的整套回归里 `56-lite` 的 6 步在 Chromium、Firefox、WebKit 全过，frame 不隔离时回退的一步 400 / 391 / 358 ms（Firefox、WebKit 不支持 `Document-Isolation-Policy`，那里这正是真实发生回退的情形）；2b6d549 上三种浏览器各 8 步（6 步加启动与控制台检查）全过，单元 399/399。

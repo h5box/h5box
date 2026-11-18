@@ -191,8 +191,8 @@ flowchart TB
 - 异步等待不直接用 `Atomics.waitAsync`（WebKit 的不可靠）：内核用 `waitAsync(platform, …)`，JS 可执行文件用
   `ScriptContext.waitAsync`，判据在 `shared/wait-async.ts`。辅助 Worker 等待期间留着引用；叫醒对方要改字的值，不能只 notify。
 - 墙上时钟一律经 `BoxRealtime`（`shared/channel.ts`：宿主时钟加偏移，不小于最后一次设的时间），宿主时钟用 `hostNow()`。
-- V8 对别的线程增长共享内存是懒通知：内核增长多线程进程的内存后，回应前等别的线程看见（`sigpoll.ts` 的 `growthSeen`），
-  新线程实例化后 `memory.grow(0)`；改 `mm.ts` 与线程启动时保住这两点。新进程的内存由内核线程自己建。
+- 时限与卡死判定一类逻辑用单调时钟（`performance.now()`），只有跨线程的截止用墙上时刻。
+- V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合并前 `typecheck`、`npm test`、`test:e2e` 带和不带 `demo/apps` 各一遍全绿（本机只有 Chromium）；改内核 Worker、进程 Worker、
   Portal、frame 后在工作站（`h5box-playwright:1.63-all`）重跑：Node、Chromium、Firefox 全绿才合并，WebKit 只作记录。
@@ -239,7 +239,7 @@ flowchart TB
 - 11-18 06:43 用户决定：没有共享内存时回退到纯 JS 的模拟 shell（`boot({ fallback: 'lite' })`，已合入：just-bash、按需加载，frame 时
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
 - 11-18 架构变动：00:35 ffmpeg 去掉预增长，WebKit 里由内核在第一个线程启动时预留（`threadReserveBytes`：映射末尾之后 256 MiB）；
-  专用 Worker 建内存已撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a，`main` 由 a8b5f6f 快进到它（42 个提交）。
+  专用 Worker 建内存已撤回（54cd2f1）。06:29 Worker 复用合入 0792e7a；之后精简 box 合入，`main` 已到 2b6d549。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
@@ -257,17 +257,17 @@ flowchart TB
   `fs.watch` 在文件被改名替换后不再报告；Chromium 在不隔离的文档里也建得出共享的 `WebAssembly.Memory`；TextDecoder 不收共享内存的视图。
 - 11-18 踩坑（精简 box）：just-bash 空转时外部中止要等计数上限或截止才生效，中止或超时时丢掉已有输出；npm overrides 指本地包
   要写 `$名字` 引根依赖，直接写 `file:` 会按依赖方的目录解析成悬空链接。
+- 踩坑：WSL 的墙上时钟会往前跳，按 `Date.now()` 计时的用例偶发“不到时限就超时”；Playwright 的 Firefox 经调试器驱动、给每个
+  Promise 任务抓异步调用栈，await 密集的代码比关掉它慢约 3 倍。
 - 踩坑：Playwright 自身的限制复现在 `tests/e2e/browser-quirks.mjs`；它的 WebKit 临时上下文没有 OPFS（用 OPFS 的步骤开持久
   上下文），默认的 headless shell 不做站点隔离。box 之间进程号重复，临时文件名别用 `$$`；`curl … | head -1` 在 Firefox、
   WebKit 里让 curl 报写失败；工作站到 8.8.8.8 的 UDP 丢约两成（223.5.5.5 不丢）。
 - 踩坑：Firefox 回收没有引用的 Worker（哪怕在运行），Firefox、WebKit 起 Worker 要经页面主线程；Firefox 的内容进程在负载高时
   偶发崩溃（缺口 9），`await box.shutdown()` 之后才停网关。判断回归或修好，要两棵树在同样负载下轮流各跑几十遍。
-- 踩坑：`helpers.boot()` 的裸环境要先 `busybox --install -s`，git 还要 `/usr/libexec/git-core` 下的链接；测 REPL 要等屏幕
-  不再变化再按键。内核自己也写内核日志，测试别假设日志此刻没有别人写。
+- 踩坑：`helpers.boot()` 的裸环境先 `busybox --install -s`，git 还要 `git-core` 下的链接；测 REPL 等屏幕不变再按键；内核也写内核日志。
 - 踩坑：Chromium 里被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠，用 Web Lock 判断；跨站 iframe 的存储和 SW
   按顶层站点分区，127.0.0.1 与 localhost 是两个站点。浏览器自带编解码器的毛病列在 architecture.md 的 FFmpeg 一节。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令可能被
   worktree 检查拦下；scratchpad 各放各的子目录；主会话不 `cd` 进它们的 worktree，一律 `git -C`。合并时核对报告里的
   “没查清”“偶发”，合并后必须整体复测；子代理只跑相关分组，留下的测试进程由主会话核对 PID 后停掉（不按名字匹配）。
-- 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；
-  控制台报错带上地址和所在步骤才查得动。Node 的测试对不上时对照 libuv 的做法。
+- 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；报错带地址和步骤。

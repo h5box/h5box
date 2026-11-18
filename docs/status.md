@@ -15,7 +15,7 @@
 | Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base` | ✅（同源；`frame` 模式下在专用源上） |
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
 | 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定；frame 页面带 `Document-Isolation-Policy` 时嵌入页面不必跨源隔离（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离），没有共享内存时 `boot()` 当即以 `EOPNOTSUPP` 拒绝 | ✅ |
-| 没有共享内存时的回退：`boot({ fallback: 'lite' })` 不拒绝，给一个精简 box（JavaScript 模拟的 bash 加内存里的文件，够 agent 干轻活；见下面的“精简 box”） | ✅（Chromium 验证；Firefox、WebKit 待工作站复验） |
+| 没有共享内存时的回退：`boot({ fallback: 'lite' })` 不拒绝，给一个精简 box（JavaScript 模拟的 bash 加内存里的文件，够 agent 干轻活；见下面的“精简 box”） | ✅（Chromium、Firefox、WebKit 都验证过） |
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB） | ✅ |
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西 | ✅（Chromium；Firefox、WebKit 只能挂 OPFS 的目录句柄） |
@@ -35,7 +35,7 @@
 | Node.js：npm、https、`fetch`、`worker_threads`、`node:wasi`、`node:http2`、`node:sqlite` 可用；Vite 8 和 create-vite 的 React、Vue、Svelte 模板能开发、热更新、构建，Tailwind 4 与 Next.js 16（webpack）能开发、构建、运行；原生插件用 Wasm 版；`AsyncLocalStorage` 跨 `await`；能在浏览器的开发者工具里下断点；默认关闭，因为它不在 WebAssembly 沙箱内（见[已知限制](#性能与已知限制)） | 🧪 实验性 |
 | 媒体编解码：设备 `/dev/webcodecs` 让 box 里的程序用浏览器原生的编解码器（WebCodecs：H.264、VP8、VP9、AV1、Opus 等），帧数据在进程内存与浏览器之间只拷一次 | ✅（Chromium、Firefox；WebKit 的 VP9、AV1 有浏览器自己的毛病） |
 | FFmpeg 9.0（`ffmpeg`、`ffprobe`）：软件编解码与常见的容器、滤镜；编码有 H.264（OpenH264）、VP8/VP9、Opus、MP3、Vorbis、AAC、WebP 等，解码另有 AV1（dav1d）；多线程、SIMD；另有用浏览器编解码器的 `*_webcodecs`（H.264、HEVC、VP8、VP9、AV1、AAC、Opus 的编码与解码，MP3、FLAC、Vorbis 的解码），按名字选，浏览器没有时打开就失败、命令可以退回软件；默认版 LGPL，构建开关可编带 x264、x265 的 GPL 版 | ✅（三种浏览器；软件编解码单线程约是原生的 1/2 到 1/4.5；720p 的 VP8、VP9 编码用浏览器的编码器在 Chromium 里比软件快约 8 倍和 27 倍，H.264 与 OpenH264 相当，AV1 只有浏览器的编码器；从挂载的 2 GiB 文件转码、结果写进 OPFS 时浏览器多占的内存不随文件变大） |
-| 浏览器：Chromium、Firefox 全部测试通过（连同 Node 宿主是合并的依据）；WebKit（Playwright 的 Linux 构建）只作记录，最近一轮 248 步过 238，没过的是内存吃紧一类和一步下载次数的断言，没有页面崩溃与卡死；真正的 Safari 和移动端没测（见[回归与各浏览器](#回归与各浏览器)） | ✅ / 部分 |
+| 浏览器：Chromium、Firefox 全部测试通过（连同 Node 宿主是合并的依据）；WebKit（Playwright 的 Linux 构建）只作记录，最近一轮 254 步过 253，没过的是 600 个进程一步的内存吃紧，没有页面崩溃与卡死；真正的 Safari 和移动端没测（见[回归与各浏览器](#回归与各浏览器)） | ✅ / 部分 |
 
 **给外部 agent 当执行沙箱**（[agent.md](agent.md)、[agent-remote.md](agent-remote.md)）：agent 的模型循环跑在 box 外，box 只负责执行，h5box 不调用任何模型 API。公共 API 有 `box.exec`（运行到结束并收集输出；超时或 `AbortSignal` 结束这条命令起的整个进程树，先 TERM 后 KILL；输出每路保留头尾并注明省略了多少）、进程的标准输入流、`box.kill`（负数发给进程组）、`box.terminate`。`h5box/agent`（`dist/agent.js`）在其上给出跨调用保持状态的 shell 会话（交互式 bash 或 ash；超时依次 ^C、TERM、KILL，救不回来才换 shell 并恢复目录与导出的变量）、后台进程、文件工具和 V4A 补丁，接上 Claude 的 bash 与文本编辑工具、OpenAI 的 shell 与 apply_patch，以及七个通用函数工具；给模型的结果默认至多 30000 字符，截断时说明怎样取其余部分。grep、glob 在宿主侧走树、守 `.gitignore`：Chromium 里 5 万个文件 glob 36 ms、grep 1.6 秒，主线程没有长任务。agent 在服务器上、box 在用户的浏览器里时，页面发起 WebSocket 把工具提供给服务器（协议有完整的表，可用别的语言实现另一端），断线和页面刷新时如实告诉模型结局未知或环境已重置；同一套工具也以 MCP 服务器提供（stdio 或 Streamable HTTP），后端不是 Node 时用多用户边车。镜像里的 `/etc/h5box/agent.md` 告诉模型环境里有什么、没有什么。命令兼容清单（[compat.md](compat.md)）拿 494 条 agent 常发的命令在 box 与 Ubuntu 里各跑一遍比对。
 
@@ -85,24 +85,26 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 ## 回归与各浏览器
 
-合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。最近一轮整套回归：工作站（WSL，8 个核，Playwright 1.63），提交 7ff9a5b（与 0792e7a 的代码相同，只差两行文档）。
+合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。最近一轮整套回归：工作站（WSL，8 个核，Playwright 1.63），提交 5cb8b92（精简 box 合入的提交）。其后的 89fc033、2b6d549 只动精简 box 的两个脚本（`lite.js`、`lite.worker.js`）、它的单元测试与文档，完整 box 的七个产物（`h5box.js`、`kernel.worker.js`、`process.worker.js`、`agent.js`、`frame.js`、`frame.html`、`portal.sw.js`）与 5cb8b92 的构建逐字节相同；在 2b6d549 上定向复跑了类型检查、单元 399/399 与三种浏览器的 `56-lite`（各 8 步：6 步加启动与控制台检查），都过。`main` 已快进到 2b6d549。
 
 | 项目 | 步骤 | 通过 | 失败 | 整轮用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps` | 252 | 252 | 0 | 275 s |
-| Chromium 153，不带 `demo/apps` | 82 | 82 | 0 | 70 s |
-| Firefox 155，带 `demo/apps` | 250 | 250 | 0 | 450 s |
-| WebKit 26.6，25 组，默认复用（只作记录） | 248 | 238 | 10 | 各组合计 480 s |
+| Chromium 153，带 `demo/apps` | 258 | 258 | 0 | 265 s |
+| Chromium 153，不带 `demo/apps` | 88 | 88 | 0 | 70 s |
+| Firefox 155，带 `demo/apps` | 256 | 256 | 0 | 440 s |
+| WebKit 26.6，25 组，默认复用（只作记录） | 254 | 253 | 1 | 各组合计约 490 s |
 | Node 宿主：类型检查 | — | 通过 | — | — |
-| Node 宿主：单元 | 382 | 382 | 0 | 约 7 s |
-| Node 宿主：集成 | 884 | 882 | 0（跳过 2） | 691 s |
+| Node 宿主：单元 | 396 | 396 | 0 | 约 35 s |
+| Node 宿主：集成 | 885 | 883 | 0（跳过 2） | 699 s |
 
 - Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 按设计不跑调试器的 2 步、AV1 的 2 步和 VP9 帧率的 1 步。集成测试跳过的 2 项：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
-- WebKit 没过的三组，没有页面崩溃、没有卡死：`cacheWorkerScript: false` 一步“每个 Worker 下载一次”的断言（开着复用时 3 个短进程可能只用到 2 个 Worker；已改成这一步关掉复用，只改测试，8b37fa5，已在 WebKit 复验：修之前默认配置 3/3 失败、关掉复用 3/3 通过，带上修改后默认 3/3 通过）；Worker 复用一组里 600 个进程的一步 `ENOMEM`；盒内 curl/git 一组（`^40-`）7 步加控制台检查，套接字缓冲区分配失败、`ENOEXEC: Out of memory`、`DataCloneError`、预览流失败，都是页面内存吃紧一类，之后单独连跑这一组 6 遍没有再出现（默认复用 6/6 干净、各步合计中位数 26.5 s，关掉复用 6/6、27.2 s），记为偶发，WebKit 的默认仍是默认复用。其余 22 组全过，包括 fetch 网络、frame 免隔离、本地目录、rg 与 fd、快照、资源上限、审计、宿主命令。
-- `frame` 不要求嵌入页面隔离：Chromium 里嵌入页面不隔离也启动成功（278 ms）；Firefox 不支持 `Document-Isolation-Policy`，`boot()` 当即以 `EOPNOTSUPP` 拒绝（13 ms）。
-- 精简 box 合入之后（云端 4 核容器，只有 Chromium）：类型检查通过；单元 397 全过；集成 852 项里 850 过、2 跳过；端到端带 `demo/apps` 253/253、不带 88/88（新增 `56-lite` 一组 6 步）。上表是合入之前的那一轮；工作站的整套回归与 Firefox、WebKit 上的 `56-lite` 待跑。
-- 演示已更新到这一版。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）：Chromium 的页面模式 86 项全过（含 UDP：向公网 DNS 查询、向 NTP 池对时），frame 模式 25 项全过；Firefox 的页面模式 86 项全过。新功能在演示里的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit）在 Chromium、Firefox 都过。
-- 免网关的 fetch 网络对真实站点（[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
+- WebKit 只有一步没过：Worker 复用一组里 600 个进程的一步 `ENOMEM`（页面内存吃紧），与上一轮相同；没有页面崩溃、没有卡死，fetch 网络、rg 与 fd 等其余 24 组全过。上一轮（7ff9a5b，248 步过 238）另外两组这一轮都过了：`cacheWorkerScript: false` 一步“每个 Worker 下载一次”的断言（开着复用时 3 个短进程可能只用到 2 个 Worker，改成这一步关掉复用，8b37fa5，只改测试），盒内 curl/git 一组（`^40-`）13 步全过（上一轮那 8 步是内存吃紧，单独连跑 6 遍也没再出现，记为偶发）。
+- `56-lite`（精简 box，6 步）在三种浏览器全过；“frame 拿不到共享内存时在自己的源上起精简 box”一步 Chromium 400 ms、Firefox 391 ms、WebKit 358 ms——Firefox、WebKit 不支持 `Document-Isolation-Policy`，那里这正是真实发生回退的情形。
+- `frame` 不要求嵌入页面隔离：Chromium 里嵌入页面不隔离也启动成功；Firefox 不支持 `Document-Isolation-Policy`，`boot()` 当即以 `EOPNOTSUPP` 拒绝（13 ms）。
+- 单元测试第一遍是 394/396：两条按墙上时间计时的 Wisp 用例（`wisp.test.ts`、`wisp-udp.test.ts` 各一条）同一时刻“不到时限就超时”（时限 2000 ms，约 988 ms 就报），原因是工作站（WSL）的墙上时钟往前跳了约 1 秒；整套重跑 396/396，这两个文件单跑 21/21。测试里按墙上时间做时限的写法之后统一改成单调时钟。
+- 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建。
+- 演示已更新到 2b6d549（`/` 与 `/dist/frame.html` 的响应头正常，`/dist/lite.js`、`/dist/lite.worker.js` 可取；终端的欢迎文本在 1280 宽下 15 行、不折行）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）：Chromium 的页面模式 86 项全过（含 UDP：向公网 DNS 查询、向 NTP 池对时；第一遍 85/86，“node refuses an expired certificate” 经网关连 expired.badssl.com 被拒（`ECONNREFUSED`），重跑 1.1 s 通过，判为外部站点偶发），frame 模式 25 项全过；Firefox 的页面模式 86 项全过。上一版（7ff9a5b）的演示上另做过新功能的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit），Chromium、Firefox 都过。
+- 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
 ## 与 BrowserPod 的对照
@@ -149,7 +151,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | `frame` 模式另加的页面与脚本（`frame.html`、`frame.js`） | 10.3 KiB（4.8 KiB） |
 | Portal 的 Service Worker（`portal.sw.js`） | 18.3 KiB（8.1 KiB） |
 | agent 层（`dist/agent.js`，嵌入方用到才加载） | 120.0 KiB（42.0 KiB） |
-| 精简 box（只在回退时下载：`lite.js` 13.2 KiB、`lite.worker.js` 1.23 MiB） | 1.24 MiB（361.9 KiB） |
+| 精简 box（只在回退时下载：`lite.js` 13.2 KiB、`lite.worker.js` 1.23 MiB） | 1.24 MiB（362.0 KiB） |
 
 比上一版的表（三个脚本 328 KiB；两种启动约 385 KiB、1.19 MiB）大，来自 `kernel.worker.js` 的增长与镜像第一次读取从 64 KiB 变成 256 KiB（一个块）。带 `demo/apps` 全部产物的演示镜像 50.5 MiB，启动时只读其中约 910 KiB。
 
@@ -196,7 +198,7 @@ BrowserPod 是 Leaning Technologies 的闭源产品（运行时从其 CDN 加载
 | Node.js：用户的 JS 跑在浏览器引擎上，内置模块实现在本内核之上 | npm（真实 registry）、https 与 crypto、fetch（含 Brotli、Zstandard）、worker_threads、`node:wasi`、Vite 8 与 create-vite 的七个模板、vitest、dgram 与 `dns.resolve*`、TLS 会话复用、esbuild 与 Rollup 的替身（Vite 5–7、tsx、tsup）、预览里的前端路由、Firefox 与 WebKit 里与 V8 相容的调用栈、http2（nghttp2，含 gRPC）、原生插件的 Wasm 版、开发者工具里调试、`node:sqlite` 与 better-sqlite3、AsyncLocalStorage 与 Next.js 16；还缺 JS 流上的 TLS 与 HTTP/2、`node --inspect` 的协议端点 | 约 1.4 份（之后的插件、sqlite、ALS 一轮未估） |
 | 给 AI agent 当执行沙箱：工具接口、远程通道与 MCP、命令兼容、资源上限、快照、审计记录、宿主命令 | 已完成（快照：检查点、回滚、导出与克隆；审计记录；宿主命令：嵌入方的函数注册成 box 里的命令，远程一端注册以后再做） | — |
 | 性能：进程启动、系统调用往返 | 已量（复用之前，[compat.md](compat.md)：Node 宿主里连着 fork 每次约 50 ms，其中等 Worker 32–35 ms，Chromium 里 Worker 1–2 ms 就起来、往返占命令清单墙上时间的 32%）；`fstat`/`fstatat` 的结果已改定长（每次少约 2 µs），等回应的自旋怎么调都不快、没改；进程 Worker 复用已合入（[process-start.md](process-start.md)）：进程结束后它的 Worker 留给下一个进程，连着起进程 Node 宿主里快 2–14 倍、Chromium 里 1.3–4 倍（从页面连起 50 个 `/bin/true`：Node 2196 → 152 ms、Chromium 492 → 123 ms；命令清单在 box 里的总耗时 72 → 36 秒）；Firefox、WebKit 也量了（工作站，bash 里 `/bin/true` ×200：487、388 ms）；只读文件在进程一侧读（租约）排在其后 | — |
-| 没有共享内存时的精简回退：`boot({ fallback: 'lite' })` 给一个纯 JavaScript 的模拟 shell（just-bash，按需加载） | 已完成（[lite.md](lite.md)；Chromium 验证，Firefox、WebKit 待工作站复验）；用 Service Worker 给页面补隔离响应头的办法不做；把所有进程挤进内核线程的“同线程内核”先不做（项目所有者 2026-11-18 定的） | — |
+| 没有共享内存时的精简回退：`boot({ fallback: 'lite' })` 给一个纯 JavaScript 的模拟 shell（just-bash，按需加载） | 已完成（[lite.md](lite.md)；Chromium、Firefox、WebKit 都验证过）；用 Service Worker 给页面补隔离响应头的办法不做；把所有进程挤进内核线程的“同线程内核”先不做（项目所有者 2026-11-18 定的） | — |
 | 隔离：把 box 放进专用源的 iframe，网络由 CSP 限定 | 已完成（三种浏览器都验证过）；frame 页面带 `Document-Isolation-Policy` 时 Chromium 里嵌入页面不必隔离，没有共享内存时当即报 `EOPNOTSUPP`；Portal 页面不受网络策略约束 | 约 0.2 份 |
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过，与 Node、Chromium 一起是合并的依据（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）只作记录、不拦合并（项目所有者 2026-11-18 定的）：速度、npm 的 HTTPS、rg/fd 连跑的卡死已解决，剩共享内存增长时的崩溃与一页的内存额度（[architecture.md](architecture.md) 的缺口 2、3）；真正的 Safari、移动端没测；打包发布到 npm 按项目所有者的决定以后再说 | — |

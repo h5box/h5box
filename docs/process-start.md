@@ -300,7 +300,8 @@ bash 循环里平均每次 4.3 MiB、1.6 ms，占内核 `execve` 的九成。现
   `cacheWorkerScript` 一步的下载次数断言随后改成关掉复用（8b37fa5，已在 WebKit 复验）；没有页面崩溃与卡死
   （[architecture.md](architecture.md) 的“浏览器差异”与缺口 2、3）。Firefox 的 `12-worker-reuse` 另跑 3 遍全过（`pinned` 最多
   13–14，`reused` 850–858，没有 `ENOMEM`），`^4[0-6]-` 默认配置 5 遍全干净。WebKit 的 `^40-` 之后另跑 6 遍对照：默认复用
-  6/6 干净、各步合计中位数 26.5 s（25.8–27.7），关掉复用 6/6、27.2 s（25.8–30.2）；整套那一遍的内存吃紧没再出现，记为偶发。
+  6/6 干净、各步合计中位数 26.5 s（25.8–27.7），关掉复用 6/6、27.2 s（25.8–30.2）；整套那一遍的内存吃紧没再出现，记为偶发。下一轮整套（5cb8b92）WebKit 254 步过 253，
+  只剩 600 个进程那一步 `ENOMEM`，`cacheWorkerScript` 一步与 `^40-` 一组都过了。
 - Firefox、WebKit 的数字（工作站，`procstart-bench.mjs --modes page`，默认配置，ms，Firefox / WebKit）：新建 Worker 到处理完
   第一条消息 12.3–23.2 / 4.3–7.6；宿主连着起 `/bin/true` ×50 67.5 / 54.6，每次前空闲 250 ms ×10 29.6 / 22.3；bash 里
   `/bin/true` ×200 487 / 387.7；五段管道 17.8 / 13.1，连着 ×20 320.5 / 287.6；`git status --short` ×30 273.8 / 196.6；
