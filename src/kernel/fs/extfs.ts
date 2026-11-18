@@ -39,6 +39,7 @@ import {
   S_IFMT,
   S_IFREG,
 } from '../../shared/abi.ts';
+import { RECHECK_MS } from '../../shared/dir-access.ts';
 import { E, KError, Restart, runningCall } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyMove } from '../inotify.ts';
@@ -192,8 +193,6 @@ const DIR_MODE = 0o755;
 const FILE_MODE = 0o755;
 const EMPTY = new Uint8Array(0);
 const encoder = new TextEncoder();
-/** How long what the box knows of a shared storage stands before it is checked again, when the storage cannot say what changes. */
-export const RECHECK_MS = 1000;
 /** How soon after the storage says something changed the box looks (for inotify), and again while it is busy. */
 const LOOK_MS = 50;
 /** Where the time for those checks comes from (ms): a test keeps a clock of its own, so that how busy the machine is changes nothing. */

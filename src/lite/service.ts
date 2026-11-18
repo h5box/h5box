@@ -13,9 +13,10 @@ import { OutputBuffer } from '../api/output.ts';
 import type { HostCommandEvent } from '../kernel/hostcmd.ts';
 import { E } from '../shared/errno.ts';
 import { DEFAULT_MAX_COMMAND_CALLS, HOST_COMMAND_NAME } from '../shared/hostcmd.ts';
+import { DirMounts, latin1Bytes, latin1String, within, type DirSpec } from './dirfs.ts';
 import { liteNotes } from './notes.ts';
 import './shell-hooks.ts';
-import type { FileEntry, FileStat, LiteBootMessage, LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
+import type { FileEntry, FileStat, LiteBootMessage, LiteExecReply, LiteExecRequest, LiteInfo, MountInfo } from './protocol.ts';
 
 /** Bytes of output one command line may produce (stdout and stderr together), and one host command call. */
 export const LITE_MAX_OUTPUT = 16 << 20;
@@ -35,20 +36,6 @@ const SHELL_OWN = new Set(['?', 'IFS', 'OPTIND', 'SHELLOPTS', 'BASHOPTS', 'OSTYP
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-/** A byte string (one char a byte, as just-bash gives stdin) as bytes. */
-function latin1Bytes(s: string): Uint8Array {
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
-
-/** Bytes as a byte string. */
-function latin1String(b: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < b.byteLength; i += 0x2000) s += String.fromCharCode(...b.subarray(i, i + 0x2000));
-  return s;
-}
 
 function concat(parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
@@ -90,9 +77,10 @@ function quoted(name: string): string {
   return `'${name.replace(/'/g, `'\\''`)}'`;
 }
 
-/** A command line that is running: what ends it. */
+/** A command line that is running: what ends it, and where it started (a mount there is in use). */
 interface Run {
   readonly abort: AbortController;
+  readonly cwd: string;
   timedOut: boolean;
   aborted: boolean;
 }
@@ -113,8 +101,9 @@ interface HostCall {
 
 export class LiteService {
   readonly info: LiteInfo;
-  /** Mountable, so that directories can be mounted into it later (docs/lite.md, 以后): memory under all of it for now. */
+  /** Memory, with the page's directories mounted into it (dirfs.ts). */
   private readonly fs: MountableFs;
+  private readonly mounts: DirMounts;
   private readonly commands: CommandName[];
   private readonly hostname: string;
   private readonly emit: (event: HostCommandEvent) => void;
@@ -136,6 +125,7 @@ export class LiteService {
     const commands = [...new Set([...this.commands, 'hostname', 'whoami'])].sort();
     memory.writeFileSync(NOTES, liteNotes(commands));
     this.fs = new MountableFs({ base: memory });
+    this.mounts = new DirMounts(this.fs);
     this.info = { reason: boot.reason, commands };
   }
 
@@ -157,7 +147,7 @@ export class LiteService {
     }
     // Its end on a clock the wall clock's jumps do not move.
     const end = started + timeoutMs;
-    const run: Run = { abort: new AbortController(), timedOut: false, aborted: false };
+    const run: Run = { abort: new AbortController(), cwd: req.cwd, timedOut: false, aborted: false };
     this.runs.set(req.id, run);
     // The shell's own deadline stops it even in a loop that never yields; this ends it while it waits (sleep, a host command).
     const timer = setTimeout(() => {
@@ -384,8 +374,21 @@ export class LiteService {
     return fsCall(() => this.fs.chmod(path, mode));
   }
 
+  // --- mounts (dirfs.ts) --------------------------------------------------------------
+
+  /** box.mount() of a directory, which the page serves on `spec.port`. */
+  mount(path: string, spec: DirSpec, readOnly = false): Promise<MountInfo> {
+    return fsCall(() => this.mounts.mount(path, spec, readOnly));
+  }
+
+  /** EBUSY while a file operation on it is under way, or a command line started in it runs. */
+  unmount(path: string): Promise<void> {
+    return fsCall(async () => this.mounts.unmount(path, (at) => [...this.runs.values()].some((r) => within(r.cwd, at))));
+  }
+
   /** Ends every command line; the page ends the worker a moment later. */
   shutdown(): void {
+    this.mounts.close();
     this.closed = true;
     for (const run of this.runs.values()) {
       run.aborted = true;

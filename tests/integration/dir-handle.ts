@@ -13,8 +13,9 @@
 // `foldCase` makes it behave as the disk of a Windows or macOS host (names
 // that differ in case only are one entry); `permission` says what the user
 // granted, as queryPermission() would, and can change meanwhile. `metadata`
-// makes it an embedder's own handle instead, one that tells a file's size
-// without reading it (getMetadata()).
+// and `refuse` make it an embedder's own handle instead: one that tells a
+// file's size without reading it (getMetadata()), and refuses writes below
+// some directories with an error of its choosing.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +35,8 @@ export interface FakeOptions {
   listed?: (at: string) => Promise<void> | void;
   /** File handles have getMetadata() (not the File System API's: an embedder's own handle; shared/dir-access.ts). */
   metadata?: boolean;
+  /** The name of the DOMException that a change at `at` (made, written, moved, removed) fails with; none if it says none. */
+  refuse?: (at: string) => string | undefined;
 }
 
 const dom = (name: string, message = name): DOMException => new DOMException(message, name);
@@ -43,8 +46,10 @@ function count(o: FakeOptions, call: string, at?: string): void {
   if (at !== undefined) o.log?.push(`${call} ${at}`);
 }
 
-function allowed(o: FakeOptions, mode: 'read' | 'readwrite'): void {
+function allowed(o: FakeOptions, mode: 'read' | 'readwrite', at?: string): void {
   if ((o.permission?.(mode) ?? 'granted') !== 'granted') throw dom('NotAllowedError', 'The request is not allowed by the user agent or the platform in the current context.');
+  const refused = at === undefined ? undefined : o.refuse?.(at);
+  if (refused) throw dom(refused, `${refused} (test): ${at}`);
 }
 
 function checkName(name: string): void {
@@ -88,7 +93,8 @@ class FakeFile implements FileHandleLike {
     if (!o.noMove) {
       this.move = async (dir, name) => {
         count(o, 'move', `${this.at} -> ${path.join((dir as FakeDir).at, name)}`);
-        allowed(o, 'readwrite');
+        allowed(o, 'readwrite', this.at);
+        allowed(o, 'readwrite', path.join((dir as FakeDir).at, name));
         checkName(name);
         const to = path.join((dir as FakeDir).at, name);
         if (!fs.existsSync(this.at)) throw dom('NotFoundError');
@@ -108,7 +114,7 @@ class FakeFile implements FileHandleLike {
 
   async createWritable(options: { keepExistingData?: boolean } = {}): Promise<WritableLike> {
     count(this.o, options.keepExistingData ? 'createWritable(keep)' : 'createWritable', this.at);
-    allowed(this.o, 'readwrite');
+    allowed(this.o, 'readwrite', this.at);
     if (!fs.existsSync(this.at)) throw dom('NotFoundError');
     const swap = `${this.at}.crswap`;
     if (options.keepExistingData) fs.copyFileSync(this.at, swap);
@@ -173,6 +179,7 @@ class FakeDir implements DirHandleLike {
       return new FakeDir(e.at, name, this.o);
     }
     if (!options.create || isLink(path.join(this.at, name))) throw dom('NotFoundError');
+    allowed(this.o, 'readwrite', path.join(this.at, name));
     fs.mkdirSync(path.join(this.at, name));
     return new FakeDir(path.join(this.at, name), name, this.o);
   }
@@ -187,13 +194,14 @@ class FakeDir implements DirHandleLike {
     }
     // Nor is anything made where a symbolic link is (Chromium's LocalFileUtil answers NOT_FOUND for links).
     if (!options.create || isLink(path.join(this.at, name))) throw dom('NotFoundError');
+    allowed(this.o, 'readwrite', path.join(this.at, name));
     fs.writeFileSync(path.join(this.at, name), '');
     return new FakeFile(path.join(this.at, name), name, this.o);
   }
 
   async removeEntry(name: string, options: { recursive?: boolean } = {}): Promise<void> {
     count(this.o, 'removeEntry', path.join(this.at, name));
-    allowed(this.o, 'readwrite');
+    allowed(this.o, 'readwrite', path.join(this.at, name));
     const e = this.entry(name);
     if (!e) throw dom('NotFoundError');
     if (e.st.isDirectory() && !options.recursive && fs.readdirSync(e.at).length > 0) throw dom('InvalidModificationError');

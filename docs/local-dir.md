@@ -25,6 +25,7 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 - **`local`**：`"node_modules"`、`"a/b"` 是从目录根起的路径，`"**/name"` 是任意深度叫这个名字的目录。见下文“留在本地的子目录”。
 - **卸载**：`box.unmount(path)` 或 box 里的 `umount`；打开着的文件全部写回后才放手。
 - **演示页**：Files 栏的“open a folder”（浏览器有 `showDirectoryPicker` 时出现）挂到 `/mnt/project`，`node_modules` 留在 box 里。
+- **精简 box**（没有共享内存时）：同一个 `box.mount` 也能挂目录，句柄留在页面、经端口代做，自己写的 `DirHandleLike` 也行；语义的差别见 [lite.md](lite.md) 的“挂载目录”。
 - **Node**：`mount(kernel, path, { type: 'directory', handle })`（`src/node/index.ts`）接受任何实现了所用那部分接口的对象；测试用 `tests/integration/dir-handle.ts` 的假句柄（宿主目录上，行为照 Chromium 实测）。真实的宿主目录在 Node 里用 `{ type: 'host' }`。
 
 > **git 仓库：执行位与符号链接只存在于 box 的视图里。** 这个 API 不给磁盘上的符号链接，也不给权限位。挂载根是 git 工作区、镜像里有 git 时，`box.mount()` 用 box 里的 git 读一遍索引（`git ls-files -s -z`，链接的目标用 `git cat-file --batch`），把 `100755` 的文件显示成 `0755`、`120000` 的条目做成符号链接：都只在 box 的内存里（覆盖层），从不写盘。于是 `git status` 干净，`git commit -a`、`git add -A` 不会把可执行文件记成 `100644`、不会把链接记成删除。box 里 `chmod +x`、`ln -s` 也记在覆盖层里，git 照常记成 `100755`、`120000`；但磁盘上没有它们，宿主上的 git 会看到差异（见“覆盖层”）。不想要时 `mount(…, { git: false })`；宿主上切了分支而浏览器没有 `FileSystemObserver` 时，调 `box.readGitIndex(path)`。

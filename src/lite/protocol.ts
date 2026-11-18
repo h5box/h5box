@@ -4,7 +4,7 @@
 // commands of a lite box are served by the same code as a full box's
 // (api/hostcmd.ts): the worker answers the same service calls.
 
-import type { FileEntry, FileStat } from '../api/h5box.ts';
+import type { FileEntry, FileStat, MountInfo } from '../api/h5box.ts';
 
 /** Starts a lite box's worker: from the page (boot()) or, for a box in a frame, from the frame (src/frame/frame.ts). */
 export interface LiteBootMessage {
@@ -64,4 +64,4 @@ export interface LiteExecReply {
   vars?: Record<string, string>;
 }
 
-export type { FileEntry, FileStat };
+export type { FileEntry, FileStat, MountInfo };

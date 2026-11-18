@@ -5,7 +5,7 @@ h5box 的每个进程在自己的 Worker 里跑，靠共享内存同步等内核
 `boot({ fallback: 'lite' })` 让这种情形下仍能拿到一个**精简 box**（`LiteBox`）：
 
 - 里面不跑真实程序，而是一个用 JavaScript 写的 bash 模拟器（[just-bash](https://github.com/vercel-labs/just-bash)），配一个内存里的文件系统。
-- 够 AI agent 干点轻活：跑命令行（管道、重定向、变量、简单脚本、常用文本命令），读写文件，用 agent 的工具和嵌入方的宿主命令。
+- 够 AI agent 干点轻活：跑命令行（管道、重定向、变量、简单脚本、常用文本命令），读写文件，用 agent 的工具和嵌入方的宿主命令，读写页面挂进来的目录。
 - 拿得到共享内存时，`boot()` 照常返回完整的 box，带不带这个选项都一样；不带这个选项时，行为也和以前一样。
 
 ## 什么时候会回退
@@ -79,7 +79,65 @@ timeout touch tr tree true unalias unexpand uniq wc which whoami xargs yes
 
 - 开始时只有骨架：`/root`（`HOME`）、`/home`、`/tmp`、`/etc/h5box/agent.md`，加上 just-bash 自己的 `/bin`、`/usr/bin` 桩和 `/dev/null` 等。
 - 其余都是嵌入方写进去的或命令写出来的。都在 Worker 的内存里，box 关掉就没了。
+- 页面挂进来的目录除外（见下一节），那些在页面的句柄里。
 - 总字节受 `limits.fsBytes` 约束，没给时 256 MiB；写满时以 `ENOSPC` 失败。
+
+### 挂载目录：`box.mount`、`box.unmount`
+
+```js
+const box = await boot({ fallback: 'lite' });
+// handle：浏览器的 FileSystemDirectoryHandle（选择器、拖放、OPFS），或嵌入方自己写的 DirHandleLike
+const info = await box.mount('/home/user', { type: 'directory', handle });
+// info: { path, fstype: 'localdir', files, directories, bytes }，只计顶层（其余用到时再列）
+await box.mount('/skills', { type: 'directory', handle: skills }, { readOnly: true });
+await box.mount('/mnt/project', { type: 'directory', handle: project });
+await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
+```
+
+接口与完整 box 相同（[local-dir.md](local-dir.md)），来源只认 `{ type: 'directory', handle }`。
+
+- **句柄一律留在页面。** 页面 `handleAccess` 包好（权限检查在页面：不是 `granted` 就 `EACCES`），经一个 MessagePort 代做 Worker 要的文件操作（`serveAccess`/`portAccess`，同完整 box 的 frame 模式）。所以自己写的句柄与浏览器的句柄一样能用，Worker 在页面里、在 frame 的源上都一样；Worker 删掉了 `navigator`，本来也拿不到 OPFS。
+- **自己写的句柄**：实现 `DirHandleLike`（`import type { DirHandleLike, FileHandleLike, WritableLike } from 'h5box'`）。用到 `getDirectoryHandle`、`getFileHandle`（带 `create`）、`removeEntry`（带 `recursive`）、`entries()`、`getFile()`、`createWritable({ keepExistingData })` 给的 `write`/`truncate`/`close`/`abort`；可选 `queryPermission`、`move`。出错时抛 File System API 的 DOMException（`NotFoundError` 等，换算表在 `shared/dir-access.ts`）。
+- **`getMetadata()`**（可选，不是 File System API 的）：给出 `{ size, lastModified }` 而不读内容。`getFile()` 等于下载的句柄（远程存储）要实现它，否则列目录要对每个文件 `getFile()` 一次（File System API 没有别的办法取大小，浏览器的句柄这样做不读内容）。完整 box 的本地目录也认它。
+- **挂载点**：不存在就在内存里建；存在就要是目录（否则 `ENOTDIR`）。挂上就盖住内存里原有的内容，卸载后露出来。不能挂 `/`、不能在同一处挂两次（`EBUSY`，同完整 box）；不能挂在另一个挂载里面、也不能把别的挂载包在里面（`EOPNOTSUPP`：just-bash 的 `MountableFs` 不支持，完整 box 可以）。
+- **卸载**：不是挂载点 `EINVAL`；有在这个挂载里开始的命令行在跑、或有文件操作正在进行时 `EBUSY`（命令行中途 `cd` 进来的不算）。写入都是整次完成的，返回时没有写了一半的。之后关掉端口，页面放开句柄；box 关掉时也一样。
+
+语义照完整 box 的本地目录，下面是不同的地方：
+
+| 项目 | 精简 box | 完整 box 的本地目录 |
+| --- | --- | --- |
+| 模式 | 文件、目录一律 `0755` | 文件 `0644`（执行位来自覆盖层），目录 `0755` |
+| 执行 | 挂载里的脚本按路径、按 `PATH` 都能跑 | 同（`execAll`，模式显示 `0644` 也不拦） |
+| `chmod`、`touch -d` | 成功、不改（只读挂载上 `EROFS`） | 执行位记进覆盖层，其余成功不改 |
+| 符号链接、硬链接 | `EPERM`（只读挂载上 `EROFS`） | 符号链接记进覆盖层；硬链接 `EPERM` |
+| 大小写不敏感的盘 | 不折叠，按区分大小写处理 | 折叠 |
+| 外面的修改 | 下面的“缓存”：1 秒后的下一次访问 | 有 `FileSystemObserver` 时立刻，否则同左 |
+| 读 | 整个文件读进 Worker，至多 64 MiB，再大 `EFBIG` | 按块读，不限 |
+| 写 | 整文件写回；`>>` 只交出追加的部分（`keepExistingData`，浏览器复制原文件） | 每个打开的文件一个写回句柄 |
+| 父目录不存在时写文件 | `ENOENT`（内存里的部分会顺手建父目录，那是 just-bash 自己的做法） | `ENOENT` |
+| `local`、`git` 覆盖层 | 不支持（`EOPNOTSUPP`；`git: false` 照收） | 支持 |
+
+- 模式选 `0755`：just-bash 按模式位决定能不能执行（`./x.sh`、`PATH` 里找命令），完整 box 选 `0644` 是为了迁就宿主上 git 的 `core.filemode`，精简 box 没有 git。
+- 目录的修改时间是 box 第一次看到它的时刻（存储不给目录的时间）。
+- 目录改名（`mv dir other`）逐个移动文件（存储只能移文件，同完整 box），不是原子的：中途失败时已移过去的在新处、其余在原处，不会有两份。
+- 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的（如 `NoModificationAllowedError`、`NotAllowedError`）按换算表给出 errno，原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
+- just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向写入失败时整条命令行结束，stderr 是 `bash: EROFS: read-only file system, open '/skills/x'`，退出码 1（just-bash 抛出的错，同内存写满时）。
+
+缓存：
+
+- 挂载时只列顶层，不读任何文件。
+- 目录的列表（名字、类型，文件的大小和修改时间）缓存 1 秒（`RECHECK_MS`，与完整 box 没有观察者时相同），过期后的下一次访问重新列。所以 `ls -R`、`find`、通配、`ls -la`、`stat` 每个目录只列一次，不为取大小读文件（浏览器的句柄，以及带 `getMetadata()` 的句柄）；文件内容只在读它时取（每次读都取最新的）。
+- box 自己写完一个文件后问一次它现在的大小和时间；改动失败时忘掉涉及的目录，下次重新列。box 正在改这个挂载时，以 box 的看法为准，改完再核对（同完整 box）。
+- 缓存是按路径的一张表（`src/lite/dirfs.ts` 的 `DirFs.forget(路径, 递归)` 丢掉某处及其下）。
+- 不用 `FileSystemObserver`：外面（别的标签页、用户的编辑器）的修改最多 1 秒后、在下一次访问时可见。
+
+用量与代价：
+
+- 挂载里的内容不算进 `limits.fsBytes`。
+- 读一个文件整份进 Worker 的内存，至多 64 MiB（与 just-bash 字符串的上限相同，更大的它本来也处理不了）。一条命令行的输出合计 16 MiB 的上限照旧，重定向写进挂载的也算。
+- 每次列目录一次到页面的往返（页面里是 `entries()` 加每个文件的 `getMetadata()` 或 `getFile()`）；读一个文件一次；写一个新文件五次（建、开 writer、写、关、问大小）。`>` 先清空再写，是两次写回。
+- 端口上的调用没有超时：要等用户确认的句柄可以等任意久，命令自己的时限照常管。
+- 数字（Chromium 153，本容器，`56-lite-mount.mjs`；页面里内存中的句柄，带 `getMetadata()`，一万个文件分在 100 个目录）：挂载 2–3 ms；`find . -type f` 150–180 ms、`ls -laR` 320–450 ms、通配 30–40 ms，都不读文件；`grep -rl` 读全部一万个文件 3.7–4.9 s（逐个读，每个约 0.4 ms 的往返）。Worker 在页面里与在 frame 的源上差不多。
 
 ### 宿主命令
 
@@ -127,7 +185,8 @@ agent 模块（[agent.md](agent.md)）：
   - 进程与终端：`processes`、`kill`、`terminate`、`signalTree`、`startCommand`、`endCommand`、`createTerminal`、`createCustomTerminal`。
   - 上限与用量：`usage`。
   - 流式文件与 Blob：`openFile`、`createFile`、`getFile`。
-  - 镜像、挂载、持久化：`installFiles`、`mountImage`、`mount`、`unmount`、`readGitIndex`、`enablePersistence`、`sync`。
+  - 镜像、覆盖层、持久化：`installFiles`、`mountImage`、`readGitIndex`、`enablePersistence`、`sync`。
+  - `mount` 只认目录（上一节）：Blob（`files`）、OPFS 的路径（`opfs`；要挂 OPFS 就把 `navigator.storage.getDirectory()` 下的目录句柄当 `directory` 给）、Node 的宿主目录（`host`）、`local` 子目录、`git: true` 都以 `EOPNOTSUPP` 拒绝，消息说明是哪一项。
   - 快照：`snapshot`、`listSnapshots`、`restoreSnapshot`、`dropSnapshot`、`exportSnapshot`、`clone`。
   - Portal 与网络：`fetch`、`connect`、`enablePortals`、`share`。
 - 不返回 Promise 的方法同步抛出：`run`、`webSocket`、`onLimit`、`onPortal`、`onPortalClosed`、`onLog`。
@@ -324,6 +383,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
 - 两个 lite 产物的原始字节数是 2b6d549 的构建（工作站核对；5cb8b92 时是 12,863 B 与 1,290,251 B）；gzip 与 br 两列是更早的分支构建量的，没有随之重量。2b6d549 上 gzip -6 是 5,525 B 与 365,119 B（status.md 的口径）。
 - `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
 - 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
+- 挂载目录（`dirfs.ts`、页面一侧的 `handleAccess`/`serveAccess`）加了这些（不带 source map 的构建，对 62b0aa1）：`lite.js` 13,463 → 20,703 B（gzip -9 5,539 → 8,242），`lite.worker.js` 1,290,437 → 1,303,187 B（gzip -9 364,274 → 368,167）；`h5box.js` +51 B。
 
 ## 依赖与许可
 
@@ -348,11 +408,19 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
 
 ## 以后
 
-- **把用户的本地目录挂进精简 box。** 文件系统已经是可挂载的（just-bash 的 `MountableFs`，现在整棵树是内存）。把目录句柄包成 just-bash 的文件系统接口挂上去即可，`box.mount` 那时再放开。
+- **挂载目录的余项**：大小写不敏感的盘上折叠大小写；有 `FileSystemObserver` 时用它代替定时核对；挂载套挂载（要换掉 `MountableFs` 的路由）；`/etc/h5box/agent.md` 写上挂了哪些目录。
 - **读镜像里的文本文件。** 用 just-bash 的惰性文件，在 Worker 里按 Range 读 `rootfs` 或导出的快照层，只暴露文本文件。代价有三：要把镜像读取代码搬进 lite 包；要多下载一次索引；镜像里的程序在这里跑不了。
 - **后台任务的最小版本。** 用 exec 的 promise 实现，输出要等结束才拿得到。
 
 ## 测试
+
+- `tests/unit/lite-mount.test.ts`（Node，页面一侧、Worker 一侧和句柄的端口都是 MessageChannel；句柄是 `tests/integration/dir-handle.ts` 的假句柄）：
+  - 读写、列、删、改名、复制、建目录，经 shell 与 box 的文件接口；盖住内存里原有的、卸载后露出来；`MountInfo`。
+  - 挂载里的脚本按路径、按 `PATH`、`bash`、`.` 都能跑。
+  - 带 `getMetadata()` 的句柄：`ls -laR`、`find`、通配、`stat`、`du`、`test -s` 一个文件也不读，每个目录只列一次；外面的修改 1 秒后可见；不带时列目录对每个文件 `getFile()`。
+  - 追加只交出尾部；写入失败后缓存与存储一致；只读挂载上 shell 与文件接口的写入都是 `EROFS`、句柄一次写调用也没收到；句柄拒绝的 errno 原样；没有权限、收回权限 `EACCES`。
+  - 21 MiB 的文件读得出，超过 64 MiB 的 `EFBIG` 且不读；挂载点的规则；卸载时 `EBUSY` 的两种情形；不支持的来源；agent 的文件工具、grep、glob、list_dir 在挂载上；卸载与关掉 box 后放开句柄。
+- `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读、页面在外面改了 1 秒后可见、卸载。
 
 - `tests/unit/lite.test.ts`（Node，页面一侧与 Worker 一侧经 MessageChannel 相连）：
   - 命令行：语法与常用命令，argv、stdin、环境、目录、字节输出，截头尾与 16 MiB，计数上限、截止时间、中止。

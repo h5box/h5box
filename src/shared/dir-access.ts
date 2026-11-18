@@ -11,7 +11,9 @@
 // for a box in a frame on another origin: the page's handle cannot go there
 // (it does not deserialize in another origin), so the page keeps it and
 // does the box's file operations, and the frame never sees more than the
-// directory it was given.
+// directory it was given. A lite box's worker always takes a directory so
+// (lite/dirfs.ts), which is how a handle of the embedder's own (an object
+// with the interface, not one to clone) reaches it.
 
 import { E, KError } from './errno.ts';
 
@@ -133,6 +135,12 @@ export interface DirAccess {
   close(): void;
 }
 
+/**
+ * How long what a box knows of a directory (its entries, their sizes and times) stands before it is checked
+ * again, where the directory cannot say what changes: a full box's (kernel/fs/extfs.ts) and a lite box's
+ * (lite/dirfs.ts).
+ */
+export const RECHECK_MS = 1000;
 /** Swap files Chromium writes beside a file while a writer is open on it. */
 const SWAP_SUFFIX = '.crswap';
 /** getFile() calls at once when listing a directory. */

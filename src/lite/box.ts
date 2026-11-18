@@ -1,21 +1,23 @@
 // The page's side of a lite box (dist/lite.js; docs/lite.md): what boot({
 // fallback: 'lite' }) gives where there is no shared memory. Its shell is a
 // bash emulator in JavaScript (just-bash) in a worker (service.ts), over a
-// file system in memory: command lines, files, and the embedder's host
-// commands work as in a full box; everything that needs the kernel (processes,
-// terminals, mounts, snapshots, portals, the network, limits, the audit
+// file system in memory: command lines, files, the embedder's host commands
+// and directories the page mounts (this page serves their handles: dirfs.ts)
+// work as in a full box; everything that needs the kernel (processes,
+// terminals, other storage, snapshots, portals, the network, limits, the audit
 // record) is refused with EOPNOTSUPP, under the same names as H5Box's.
 //
 // boot() loads this module only when it falls back, so a full box downloads
 // none of it, nor the worker's script.
 
 import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/exec.ts';
-import type { CommandLimits, FileEntry, FileStat, H5Box } from '../api/h5box.ts';
+import type { CommandLimits, FileEntry, FileStat, H5Box, MountInfo, StorageSource } from '../api/h5box.ts';
 import { BoxAudit } from '../api/audit.ts';
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { ServiceEvent } from '../kernel/service.ts';
+import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { E } from '../shared/errno.ts';
 import type { BootOptions } from '../index.ts';
 import type { LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
@@ -62,9 +64,7 @@ const UNSUPPORTED_ASYNC = [
   'dropSnapshot',
   'exportSnapshot',
   'clone',
-  'mount',
   'readGitIndex',
-  'unmount',
   'enablePersistence',
   'sync',
   'fetch',
@@ -78,6 +78,12 @@ const UNSUPPORTED_SYNC = ['run', 'webSocket', 'onLimit', 'onPortal', 'onPortalCl
 
 /** The names of H5Box's methods a lite box refuses (EOPNOTSUPP). */
 export const LITE_UNSUPPORTED: readonly string[] = [...UNSUPPORTED_ASYNC, ...UNSUPPORTED_SYNC];
+
+/**
+ * What LiteBox.mount() takes: a directory the page has, as H5Box.mount()'s, whose handle may also be any
+ * object with the interface (DirHandleLike: the embedder's own, over storage of its own).
+ */
+export type LiteMountSource = StorageSource | { type: 'directory'; handle: DirHandleLike; local?: string[] };
 
 /** The error of a method a lite box has not. */
 function unsupported(name: string): H5BoxError {
@@ -257,6 +263,8 @@ export class LiteBox {
   /** The hang check found every command line in flight overdue once: one more look, hungMs later, decides. */
   private suspect = false;
   private readonly hungMs: number;
+  /** What ends each directory this page serves to the worker (mount()), until it is unmounted. */
+  private readonly served = new Set<() => void>();
 
   /** `options.hungMs`: HUNG_MS, for tests only. */
   constructor(link: KernelLink & Pick<WorkerLink, 'fail'>, info: LiteInfo, ignored: string[] = [], options: { hungMs?: number } = {}) {
@@ -396,6 +404,7 @@ export class LiteBox {
     this.failure = new H5BoxError(`the lite box stopped responding and was shut down (${why}); boot a new one`, E.IO);
     this.link.fail(this.failure.message);
     this.hostCommands.close();
+    for (const end of this.served) end();
     void this.link.close();
   }
 
@@ -445,6 +454,48 @@ export class LiteBox {
     return this.call('chmod', path, mode);
   }
 
+  // --- mounts (dirfs.ts, docs/lite.md) -----------------------------------------------------
+
+  /**
+   * As H5Box.mount(), for a directory only: its handle stays in this page, which does the box's file
+   * operations on it over a port (a FileSystemDirectoryHandle, or the embedder's own DirHandleLike, in
+   * the page and in a frame alike). Mounted at `path` (made if missing; not "/", nor inside another
+   * mount or over one), it hides what the box's memory has there until it is unmounted. Resolves with
+   * what its top holds; the rest is read as the box uses it.
+   */
+  async mount(path: string, source: LiteMountSource, options: { readOnly?: boolean; git?: boolean } = {}): Promise<MountInfo> {
+    const why =
+      source?.type !== 'directory'
+        ? `a lite box mounts directories only ({ type: 'directory', handle }), not ${JSON.stringify(source?.type)}`
+        : source.local?.length
+          ? 'a lite box keeps no subdirectories of a mount in its memory (local)'
+          : options.git === true
+            ? 'a lite box has no git to read an index with (git)'
+            : null;
+    if (why) throw new H5BoxError(`EOPNOTSUPP: ${why} (docs/lite.md)`, E.OPNOTSUPP);
+    const handle = (source as { handle: DirHandleLike }).handle;
+    const readOnly = options.readOnly ?? false;
+    const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
+    const channel = new MessageChannel();
+    const end = (): void => {
+      this.served.delete(end);
+      access.close();
+      channel.port1.close();
+    };
+    this.served.add(end);
+    // The worker ends it as it unmounts.
+    serveAccess({ ...access, close: end }, channel.port1);
+    return this.call<MountInfo>('mount', path, { type: 'directory', port: channel.port2, name: access.name }, readOnly).catch((err) => {
+      end();
+      throw err;
+    });
+  }
+
+  /** Unmounts what mount() mounted at `path`; EBUSY while a command line started in it runs, or a file operation on it is under way. */
+  unmount(path: string): Promise<void> {
+    return this.call('unmount', path);
+  }
+
   // --- host commands (api/hostcmd.ts, docs/host-commands.md) --------------------------------
 
   /** As H5Box.registerCommand: the shell runs `name` by calling `command` here. */
@@ -470,6 +521,7 @@ export class LiteBox {
   /** Ends every command line and the worker. */
   shutdown(): Promise<void> {
     this.hostCommands.close();
+    for (const end of this.served) end();
     return this.link.close();
   }
 }

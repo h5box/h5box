@@ -358,7 +358,8 @@ describe('lite box: what it has not', () => {
       }
       assert.ok(how === 'H5BoxError EOPNOTSUPP' || how === 'throws EOPNOTSUPP', `${name}: ${how}`);
     }
-    await assert.rejects(box.mount('/mnt', { kind: 'opfs' } as never), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP') && /box\.mount\(\) is not available in a lite box/.test(err.message));
+    // Directories only (lite-mount.test.ts).
+    await assert.rejects(box.mount('/mnt', { kind: 'opfs' } as never), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP') && /a lite box mounts directories only/.test(err.message));
     assert.throws(() => box.run('/bin/sh'), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP'));
     // As a box booted without an audit record.
     assert.equal(box.audit.enabled, false);
