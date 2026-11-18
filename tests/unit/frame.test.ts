@@ -5,8 +5,10 @@
 // tests/e2e/steps/55-frame.mjs and 56-frame-isolation.mjs.
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
+import { openFrame } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
+import { FRAME_HELLO, type FrameBoot } from '../../src/frame/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
 import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
@@ -169,5 +171,100 @@ describe('portals of a box whose origin is elsewhere', () => {
     assert.equal(seen[1].url, `http://box.example/__portal__/${box.id}/3000/`);
     // Without a host, portals are this page's: they need the service worker's URL.
     await assert.rejects(new H5Box(link).enablePortals(), { code: 'EINVAL' });
+  });
+});
+
+describe('the frame in the embedding page (openFrame)', () => {
+  const BOX = 'http://box.example';
+  const boot: FrameBoot = { connect: [] };
+  /** A node of the document (or not in it): what is appended to it. */
+  class FakeNode {
+    readonly children: FakeIframe[] = [];
+    readonly isConnected: boolean;
+    constructor(isConnected = true) {
+      this.isConnected = isConnected;
+    }
+    append(el: FakeIframe): void {
+      this.children.push(el);
+      el.parentNode = this;
+    }
+  }
+  class FakeIframe {
+    parentNode: FakeNode | null = null;
+    onload: (() => void) | null = null;
+    src = '';
+    readonly posted: { message: unknown; origin: string; ports: MessagePort[] }[] = [];
+    readonly contentWindow = { postMessage: (message: unknown, origin: string, ports: MessagePort[]) => void this.posted.push({ message, origin, ports }) };
+    setAttribute(): void {}
+    remove(): void {
+      this.parentNode?.children.splice(this.parentNode.children.indexOf(this), 1);
+      this.parentNode = null;
+    }
+  }
+  /** Just enough of a page: its document's body, the iframes made, and the window's messages. */
+  function page() {
+    const listeners = new Set<(ev: unknown) => void>();
+    const iframes: FakeIframe[] = [];
+    const body = new FakeNode();
+    const globals = {
+      location: { href: 'http://app.example/' },
+      document: { body, documentElement: body, createElement: () => iframes[iframes.push(new FakeIframe()) - 1] },
+      addEventListener: (_type: string, l: (ev: unknown) => void) => listeners.add(l),
+      removeEventListener: (_type: string, l: (ev: unknown) => void) => listeners.delete(l),
+    };
+    const saved = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+    for (const [k, v] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+    restore = () => {
+      for (const [k, d] of Object.entries(saved)) {
+        if (d) Object.defineProperty(globalThis, k, d);
+        else delete (globalThis as Record<string, unknown>)[k];
+      }
+    };
+    /** A message to the page's window, as from `source`. */
+    const message = (source: unknown, origin = BOX) => {
+      for (const l of [...listeners]) l({ source, origin, data: { type: FRAME_HELLO } });
+    };
+    return { body, iframes, message };
+  }
+  let restore = () => {};
+  afterEach(() => {
+    restore();
+    mock.timers.reset();
+  });
+
+  it('puts the iframe where the embedder says, talks to its window only, and takes it out at shutdown', async () => {
+    const { body, iframes, message } = page();
+    const parent = new FakeNode();
+    const opening = openFrame({ url: `${BOX}/h5box/frame.html`, parent: parent as unknown as Element }, boot);
+    const [iframe] = iframes;
+    assert.deepEqual([parent.children, body.children, iframe.src], [[iframe], [], `${BOX}/h5box/frame.html`]);
+    // Hello from another window, or from the iframe's window on another origin, is not the frame's.
+    message({ postMessage() {} });
+    message(iframe.contentWindow, 'http://app.example');
+    message(iframe.contentWindow);
+    const { link } = await opening;
+    assert.equal(iframe.posted.length, 1);
+    assert.deepEqual([iframe.posted[0].origin, iframe.posted[0].ports.length, (iframe.posted[0].message as { type: string }).type], [BOX, 2, FRAME_HELLO]);
+    await link.close();
+    assert.deepEqual(parent.children, []);
+  });
+
+  it('goes into the body by default; refuses a parent outside the document; removes a frame that does not start', async () => {
+    const { body, iframes } = page();
+    void openFrame({ url: `${BOX}/frame.html` }, boot).catch(() => {});
+    assert.deepEqual(body.children, [iframes[0]]);
+    // Detached: an iframe there would never load, and boot() never end.
+    await assert.rejects(openFrame({ url: `${BOX}/frame.html`, parent: new FakeNode(false) as unknown as ShadowRoot }, boot), {
+      code: 'EINVAL',
+      message: 'EINVAL: frame.parent is not in the document',
+    });
+    assert.equal(iframes.length, 1);
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const parent = new FakeNode();
+    const opening = openFrame({ url: `${BOX}/missing.html`, parent: parent as unknown as Element }, boot);
+    iframes[1].onload?.();
+    mock.timers.tick(5000);
+    await assert.rejects(opening, { code: 'ETIMEDOUT' });
+    assert.deepEqual(parent.children, []);
   });
 });

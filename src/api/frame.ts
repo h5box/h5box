@@ -25,6 +25,14 @@ export interface FrameOptions {
    * whose path ends in "/" allows everything below it, any other just itself.
    */
   connect?: (string | URL)[];
+  /**
+   * Where the (hidden) iframe goes: an element or a shadow root in the
+   * document, such as the embedder's own root node, so that nothing is added
+   * to the body of the site it is embedded in. Default: the document's body.
+   * The iframe is removed from it when boot() fails and when the box is shut
+   * down. Taking it out of the document ends the box (docs/architecture.md, 隔离的源).
+   */
+  parent?: Element | ShadowRoot;
 }
 
 /** How long the frame page may take to start once it has loaded. */
@@ -67,6 +75,9 @@ function started(iframe: HTMLIFrameElement, origin: string): Promise<void> {
 /** Boots a kernel in a frame page on another origin. */
 export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost }> {
   const url = new URL(String(options.url), location.href);
+  const parent = options.parent ?? document.body ?? document.documentElement;
+  // An iframe outside the document never loads: boot() would wait for it forever.
+  if (!parent.isConnected) throw new H5BoxError('EINVAL: frame.parent is not in the document', E.INVAL);
   const iframe = document.createElement('iframe');
   // Cross-origin isolation (SharedArrayBuffer) reaches another origin's frame of an isolated page only if
   // delegated. A frame page isolated by its own Document-Isolation-Policy does not need it.
@@ -77,7 +88,8 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   iframe.title = 'h5box';
   iframe.src = url.href;
   const ready = started(iframe, url.origin);
-  (document.body ?? document.documentElement).append(iframe);
+  // In a shadow root too: the frame's messages come from its window wherever the element is.
+  parent.append(iframe);
   try {
     await ready;
   } catch (err) {

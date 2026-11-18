@@ -13,8 +13,9 @@
 // WebSockets to the page's origin and to a third host (the requests never
 // reach those servers) but lets it reach the gateway. A page served by a
 // program in the box, in an iframe of the embedding page, reaches neither the
-// page's DOM nor its storage. Last, what the frame costs: boot time and the
-// latency of a call and of terminal echo, with and without it.
+// page's DOM nor its storage. Then what the frame costs: boot time and the
+// latency of a call and of terminal echo, with and without it. Last, the
+// iframe in a node the embedder gives (FrameOptions.parent), in a shadow root.
 //
 // Playwright's Firefox cannot reach a cross-origin iframe of a cross-origin
 // isolated page, and loses the page itself after it navigates (see 浏览器差异
@@ -438,6 +439,50 @@ export default async function ({ page, step, assert, root, url, requested, brows
       }
       // Generous bounds: the frame is a port's hop, not a relay through another thread.
       assert.ok(m.frame.call < 5 && m.frame.echo < 5, JSON.stringify(m));
+    });
+
+    await step('frame: the iframe goes into the node the embedder gives, also in a shadow root', async () => {
+      const r = await p.evaluate(
+        async ([frameUrl, frameOrigin]) => {
+          const iframes = () => document.querySelectorAll('iframe').length;
+          const light = iframes();
+          // The embedder's own root: a node in a closed shadow root.
+          const host = document.createElement('div');
+          document.body.append(host);
+          const shadow = host.attachShadow({ mode: 'closed' });
+          const inner = document.createElement('div');
+          shadow.append(inner);
+          const out = {};
+          for (const [name, parent] of [['node', inner], ['shadowRoot', shadow]]) {
+            const box = await window.boot({ frame: { url: frameUrl, parent } });
+            out[name] = { inParent: parent.querySelectorAll('iframe').length, inLightDom: iframes() - light, call: await box.exists('/') };
+            await box.shutdown();
+            out[name].afterShutdown = parent.querySelectorAll('iframe').length;
+          }
+          // A frame page that does not start: rejected, and its iframe taken out again.
+          out.failed = await window.boot({ frame: { url: `${frameOrigin}/dist/missing.html`, parent: inner } }).then(() => 'booted', (err) => err.code);
+          out.afterFailure = inner.querySelectorAll('iframe').length;
+          out.detached = await window.boot({ frame: { url: frameUrl, parent: document.createElement('div') } }).then(() => 'booted', (err) => err.code);
+          // The embedder takes its root out of the document while the box runs (not handled: docs/architecture.md).
+          const box = await window.boot({ frame: { url: frameUrl, parent: inner } });
+          host.remove();
+          const t0 = performance.now();
+          const ask = () =>
+            Promise.race([
+              box.exists('/').then((v) => `answered ${v}`, (err) => `rejected ${err.code}: ${err.message}`),
+              new Promise((resolve) => setTimeout(() => resolve('no answer within 1 s'), 1000)),
+            ]).then((what) => `${what} at ${Math.round(performance.now() - t0)} ms`);
+          out.taken = [await ask()];
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          out.taken.push(await ask());
+          await box.shutdown();
+          return out;
+        },
+        [frameUrl, frameOrigin],
+      );
+      console.log(`  root taken out of the document while the box runs, a call: ${r.taken.join('; ')}`);
+      for (const name of ['node', 'shadowRoot']) assert.deepEqual(r[name], { inParent: 1, inLightDom: 0, call: true, afterShutdown: 0 }, name);
+      assert.deepEqual([r.failed, r.afterFailure, r.detached], ['ETIMEDOUT', 0, 'EINVAL']);
     });
 
     await step('frame: nothing unexpected in the console', async () => {
