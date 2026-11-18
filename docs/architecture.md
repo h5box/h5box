@@ -156,7 +156,7 @@ await box.enablePortals({
 });
 ```
 
-- **做什么**：这个 box 的每个 Portal 响应多一条 `Content-Security-Policy`，排在 box 里服务器的头之前，服务器的头原样不动（它自己的 CSP 照常生效）。浏览器对一个响应的每条策略都执行，所以只能收紧：预览页的 fetch、XHR、`sendBeacon`、WebSocket、EventSource、图片、脚本、样式、字体、媒体、Worker（从 URL 起的 Worker 的策略来自它的响应，也带着这条；blob: 的继承创建者的）只能去它放行的地方。经 WebSocket shim 连 box 自己服务器的连接不出浏览器，不归 `connect-src` 管。
+- **做什么**：这个 box 的每个 Portal 响应多一条 `Content-Security-Policy`，排在 box 里服务器的头之前，服务器的头原样不动（它自己的 CSP 照常生效）。浏览器对一个响应的每条策略都执行，所以只能收紧：预览页的 fetch、XHR、`sendBeacon`、WebSocket、EventSource、图片、脚本、样式、字体、媒体、Worker（从 URL 起的 Worker 的策略来自它的响应，也带着这条；blob: 的继承创建者的）只能去它放行的地方。经 WebSocket shim 连 box 自己服务器的连接不出浏览器，不归 `connect-src` 管；shim 是同源的外部脚本（`portal.sw.js` 自己），策略的 `script-src`（没有时 `default-src`）要放行 `'self'`，否则它加载不了，预览页里连 box 自己服务器的 WebSocket 就不通。
 - **怎样传到追加它的地方**：值留在 box 的拥有者那里（不用 frame 时是嵌入页面；用 frame 时随 `portals` 请求交给 frame 页面的主线程），拥有者把它放进交给 SW 的每个响应的头列表的第一位（`src/portal/client.ts`）；SW 只是按序照抄头，自己不存任何 CSP。
 - **SW 重启后**：浏览器结束空闲的 SW、有请求时再起，内存清空；它照样对每个请求重新问“谁拥有 box X”，拿到的响应里已经有这条 CSP。拥有者不在（box 关了、页面没了）就是 SW 自己的 502 纯文本错误页，不会是不带 CSP 的 box 页面。所以失效只会是“回错误”，不会是“没有 CSP”。浏览器步骤里经 DevTools 协议停掉两个 SW（嵌入页面源上的与 frame 源上的，`runningStatus` 先 `stopped` 再 `running`）再打开预览，CSP 仍在、仍生效。
 - **同一个源上的多个 box**：按 box id 各用各的（测试里嵌入页面的源上一个带、一个不带）；同一个 box 再调 `enablePortals()` 以最后一次为准。

@@ -20,8 +20,8 @@
   放行）；Node 直连（`--net direct`）；免网关的 fetch 网络（`network: { fetch }`，`net/fetch*.ts`：TLS 由 tlsproxy
   辅助进程终结，`certs.ts` 每次启动的 CA，`inject` 与按主机的 `handler` 在页面，`allow` 白名单，`route.ts` 分流）；
   不许跨域的站点（git）经无状态跨域代理 `tools/cors-proxy.mjs`（用户自己部署）。
-- Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；公网分享
-  `box.share(port, { relay })`（`share.ts`、`tunnel.ts`）连中继子项目 `relay/`。
+- Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
+  `enablePortals({ csp })` 给响应追加嵌入方的 CSP（不是边界）；公网分享 `box.share(port, { relay })` 连中继子项目 `relay/`。
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
 - 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、用户的本地目录（目录句柄：
   `fs/localdir.ts`、`shared/dir-access.ts`，执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写。
@@ -32,8 +32,8 @@
 - 快照（`docs/snapshots.md`，`kernel/snapshot.ts`）：`box.snapshot()` 建内存检查点、就地回滚；导出为一层镜像，
   `boot({ snapshot })` 从它启动，`box.clone()` 克隆；agent 的 checkpoint/rollback 与远程的 `snapshot.*`。
 - 审计（`docs/audit.md`，`kernel/audit.ts`）：`boot({ audit })` 按进程与命令记 exec、文件、出网、监听、上限、工具调用、回滚。
-- 隔离的源：`boot({ frame })`（`src/api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe，出网由 CSP 限定；
-  frame.html 发 COEP 与 DIP（Chromium 137 起嵌入页面不必隔离）；iframe 可放进 `parent`，20 秒起不来即 `ETIMEDOUT`。
+- 隔离的源：`boot({ frame })`（`api/frame.ts`、`src/frame/`）把内核、存储、Portal 放进专用源的 iframe（可放进 `parent`），出网由
+  CSP 限定；frame 页带 DIP（Chromium 137 起嵌入页不必隔离）；起不来 `ETIMEDOUT`，被嵌入页 CSP 拦下 `EACCES`，frame 没了 `EIO`。
 - 精简 box（`docs/lite.md`、`src/lite/`）：没有共享内存时 `boot({ fallback: 'lite' })` 给 `LiteBox`（看 `mode`）：
   just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
 - Node.js：`src/nodejs/`（子项目）。`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；TLS、crypto、
@@ -178,15 +178,15 @@ flowchart TB
 - `src/kernel` 与宿主无关：不直接用 DOM 或 Node API，宿主差异全部走 `platform.ts`。
 - 内核只处理 ABI 中立的 kcall，指针与结构体布局只在 `src/runtime/wali`。例外：`read` 返回的定长记录流（inotify_event）
   在内核里打包；`/dev/webcodecs` 的帧区段由内核直接读写进程内存（同 mmap），异步写期间置 `Mm.reusable = false`。
-- 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试。并行的线新增 kcall 前由
-  主会话分配号段：已用 124–126、140–142、150–178、180–184、195–196（stat 定长）、215、230–231、240–241；预留
-  190–194（工具接口）、197–199（兼容线）。通道头第 15 字是 `CH_CANCEL`，再用头部先协调。
+- 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行时号段由主会话分配（已用 124–126、
+  140–142、150–178、180–184、195–196、215、230–231、240–241，预留 190–194、197–199）；通道头第 15 字是 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核（命名信号量、文件锁），做不到的明确失败（冲突的共享映射 `ENODEV`）。
   三个 SQLite（Node 原生库、Python、sqlite3）共用 `tools/toolchain/sqlite-noshm.c`（默认 VFS 没有共享内存）。
 - 程序都要过 `tools/prepare-wasm.mjs`（Asyncify 与循环头信号检查，可原地重跑）；Binaryen 不开 `Features.All`。无 libc
   的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
 - 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）默认关闭；`boot()` 默认也没有网络（演示页开 fetch 网络）。
-- frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，令牌、密钥、凭据都留在嵌入方。
+- frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，令牌、密钥、凭据都留在嵌入方；box 自己停止只走
+  `WorkerLink.stop` 与 `onFailure`；探活看 frame 主线程与 box 的 Worker，回过且都不回才判定；Portal 的 CSP 留在拥有者处、不进 SW。
 - 精简 box：just-bash 只用浏览器入口、版本钉死、只在 Worker 里跑；改它只经构建时补丁 `lite/just-bash-patch.ts`（对不上即失败）；原生可选依赖指空包。
 - 网络协议类功能的测试要有不是自家实现的对端（原生 Node/OpenSSL；HTTP/2 的在 `h2-cases.ts`），合并前在工作站对真实站点
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
@@ -243,8 +243,8 @@ flowchart TB
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 11-18 23:10 用户决定：SayDo 九期要的 17 件（清单由 SayDo 统筹会话发来，挡着它的是 1、3、6、9、10）随 v0.2.0 发；各批不并行。
-- 11-18 架构变动：ffmpeg 去掉预增长，WebKit 由内核在首个线程启动时预留（`threadReserveBytes`）；Worker 复用合入 0792e7a。
-- 11-19 01:45 挡着 SayDo 的 5 件合入 `main` 3d84256：精简 box 的挂载与 `#!`、跨源起 Worker、frame 的 `parent`。
+- 11-19 SayDo 九期合入 `main`：01:45 挡着的 5 件（3d84256：精简 box 的挂载与 `#!`、跨源起 Worker、frame 的 `parent`）；03:31
+  frame 一批（7a10dbe：被嵌入页 CSP 拦下 `EACCES`、frame 没了 `EIO` 与 `box.onFailure`、`enablePortals({ csp })`）。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
@@ -255,8 +255,7 @@ flowchart TB
   `w11-regress/`（WebKit 分 25 组），产物包 `w10/apps-w11.tgz`（给子会话发一次性链接）。DNS 是 fake-IP，网关带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，重的回归不与子代理并行；会被平台重启（文件在、
   后台进程没了）。它出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
-- 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍（查出过
-  欢迎文本列了默认关闭的 node、只有工具箱时 agent.md 写了不存在的程序）。
+- 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍。
 - 11-18 踩坑：Node 的递归 `fs.watch` 在文件被改名替换后不再报告；TextDecoder 不收共享内存的视图（WebKit 的 `write()` 等见兼容表）。
 - 踩坑（精简 box）：just-bash 空转时外部中止要等计数上限才生效；它的 `MountableFs` 不许嵌套，通配逐项 `stat`（所以要走缓存）；
   npm overrides 指本地包写 `$名字`；Node 跑源码要 `--import ./src/lite/just-bash-register.ts`（`test:unit` 已带）。
@@ -268,7 +267,8 @@ flowchart TB
   偶发崩溃（缺口 9），`await box.shutdown()` 之后才停网关。判断回归或修好，要两棵树在同样负载下轮流各跑几十遍。
 - 踩坑：`helpers.boot()` 的裸环境先 `busybox --install -s`，git 还要 `git-core` 下的链接；测 REPL 等屏幕不变再按键；内核也写内核日志。
 - 踩坑：被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠（用 Web Lock）；被策略拦下的 iframe 在 Firefox、WebKit 不触发 load；
-  WebKit 对 CORS 请求也查 CORP；跨站 iframe 的存储和 SW 按顶层站点分区（127.0.0.1 与 localhost 是两个站点）。
+  WebKit 对 CORS 请求也查 CORP；跨站 iframe 的存储和 SW 按顶层站点分区（127.0.0.1 与 localhost 是两个站点）；没有 DIP 时 frame 主线程
+  与同源预览页共用事件循环（会被占住）；后台标签页的链式定时器会降到每分钟一次；同源的非 Portal 文档放进子 iframe 能绕过预览页的 CSP。
 - 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令会被 worktree
   检查拦下；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
   核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。
