@@ -338,11 +338,9 @@ export default async function ({ page, step, assert, root }) {
       'skills/s1/': '',
       'skills/s1/SKILL.md': 'skill one\n',
     });
-    // What the handle refused, its errno as the File System API's name maps (not EIO), for the shell and the page.
-    assert.match(r.refused, /^\[err\] bash: E[A-Z]+: NoModificationAllowedError: skills\/s1\/new\.md is read-only/);
-    assert.ok(!/EIO/.test(r.refused), r.refused);
-    assert.match(r.refusedApi, /^H5BoxError E[A-Z]+$/);
-    assert.notEqual(r.refusedApi, 'H5BoxError EIO');
+    // What the handle refused (NoModificationAllowedError, from a handle of the embedder's own): EROFS, for the shell and the page.
+    assert.equal(r.refused, '[err] bash: skills/s1/new.md: Read-only file system\n[exit 1]');
+    assert.equal(r.refusedApi, 'H5BoxError EROFS');
     assert.deepEqual(r.api, { read: 'hi\nmore\n', entries: ['out:directory', 'src:directory'], stat: ['file', 8, '755'] });
     assert.deepEqual(r.afterApi, ['api/', 'api/v.txt', 'new.txt']);
     assert.equal(r.skills[0], 'a skill\nskill ran\n');

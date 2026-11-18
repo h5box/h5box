@@ -17,10 +17,10 @@
 
 import { E, KError } from './errno.ts';
 
-/** What the File System API's errors (DOMException names) mean as errnos. */
+/** What the File System API's errors (DOMException names) mean as errnos; any other name is EIO. */
 const ERRNO: Record<string, number> = {
   NotFoundError: E.NOENT,
-  // Something else holds the file: a sync access handle elsewhere, a writer (WebKit says InvalidStateError).
+  // The browser's handles: something else holds the file, a lock (fsError()). WebKit says InvalidStateError.
   NoModificationAllowedError: E.BUSY,
   InvalidStateError: E.BUSY,
   QuotaExceededError: E.NOSPC,
@@ -35,14 +35,35 @@ const ERRNO: Record<string, number> = {
   SecurityError: E.ACCES,
   // The file changed or went since it was read (a stale snapshot).
   NotReadableError: E.IO,
+  // A handle of the embedder's own, over storage elsewhere (docs/local-dir.md, 自己写的目录句柄).
+  TimeoutError: E.TIMEDOUT,
+  NotSupportedError: E.OPNOTSUPP,
 };
 
-/** An error of the File System API as the kernel reports it; `busy` says why for EBUSY. */
-export function fsError(err: unknown, busy?: string): KError {
+/**
+ * An error of the File System API as the kernel reports it. `busy` says why for EBUSY. `own`: an error of a
+ * handle of the embedder's own (not the browser's: browserHandle()), whose NoModificationAllowedError is the
+ * DOM's word for what may not be changed (a subtree it keeps read-only): EROFS. The browser's handles throw
+ * it only where something else holds the file, a lock: createWritable() and createSyncAccessHandle() (the File
+ * System spec's shared and exclusive locks), and move(), removeEntry(), remove() of a file a sync access
+ * handle or a writer is open on, or of a directory with one inside (Chromium 153): EBUSY. Which it is is
+ * told by the root handle, once, as handleAccess() takes it.
+ */
+export function fsError(err: unknown, how: { busy?: string; own?: boolean } = {}): KError {
   if (err instanceof KError) return err;
   const e = err as { name?: string; message?: string };
-  const errno = ERRNO[e?.name ?? ''] ?? E.IO;
-  return new KError(errno, errno === E.BUSY && busy ? busy : `${e?.name}: ${e?.message}`);
+  const errno = how.own && e?.name === 'NoModificationAllowedError' ? E.ROFS : (ERRNO[e?.name ?? ''] ?? E.IO);
+  return new KError(errno, errno === E.BUSY && how.busy ? how.busy : `${e?.name}: ${e?.message}`);
+}
+
+/**
+ * Whether `handle` is the browser's own FileSystemDirectoryHandle (of this realm: the page's, or that of the
+ * kernel's worker it was cloned into), not an object of the embedder's with its interface (DirHandleLike).
+ * Only the browser's can be cloned into a worker, and its errors mean what fsError() says of them.
+ */
+export function browserHandle(handle: unknown): boolean {
+  const Native = (globalThis as { FileSystemDirectoryHandle?: abstract new () => unknown }).FileSystemDirectoryHandle;
+  return typeof Native === 'function' && handle instanceof Native;
 }
 
 // --- the parts of the File System API used here (a test can make its own) ------------------
@@ -193,8 +214,10 @@ export async function handleAccess(root: DirHandleLike, readOnly: boolean): Prom
   if (state !== undefined && state !== 'granted') {
     throw new KError(E.ACCES, `no ${mode} permission for ${root.name}: call requestPermission({ mode: '${mode}' }) in a user gesture first`);
   }
+  // The embedder's own: its NoModificationAllowedError, anywhere below, is EROFS (fsError()).
+  const own = !browserHandle(root);
   const guard = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
-    (...args: A): Promise<R> => fn(...args).catch((err) => Promise.reject(fsError(err)));
+    (...args: A): Promise<R> => fn(...args).catch((err) => Promise.reject(fsError(err, { own })));
   const writing = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
     readOnly ? (): Promise<R> => Promise.reject(new KError(E.ROFS)) : guard(fn);
 

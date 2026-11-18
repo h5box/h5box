@@ -15,8 +15,7 @@ import { AgentToolkit, runClaudeTool, runTool } from '../../src/agent/index.ts';
 import { LiteBox, startLite } from '../../src/lite/box.ts';
 import { dirClock, READ_MAX } from '../../src/lite/dirfs.ts';
 import { serveLite } from '../../src/lite/service.ts';
-import { fsError, RECHECK_MS } from '../../src/shared/dir-access.ts';
-import { errnoName } from '../../src/shared/errno.ts';
+import { RECHECK_MS } from '../../src/shared/dir-access.ts';
 import { fakeDirHandle, type FakeOptions } from '../integration/dir-handle.ts';
 
 const boxes: LiteBox[] = [];
@@ -202,15 +201,29 @@ describe('lite box: mounted directories', () => {
     }
     assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), before);
     assert.equal(ro.count('createWritable') + ro.count('getFileHandle(create)') + ro.count('removeEntry') + ro.count('move'), 0);
-    // A read-write handle whose subdirectory refuses writes (an embedder's own: ~/skills in ~): its errno, as it maps.
-    const refusal = 'NoModificationAllowedError';
-    const rw = await mounted(dir, { refuse: (at) => (at.includes(`${path.sep}skills`) ? refusal : undefined) });
-    const code = errnoName(fsError({ name: refusal }).errno);
-    assert.equal(await failure(rw.box.writeFile('/home/user/skills/s.md', 'x')), `H5BoxError ${code}`);
-    assert.equal(await failure(rw.box.remove('/home/user/skills/s.md')), `H5BoxError ${code}`);
-    assert.match((await rw.sh('echo x > skills/new.md')).err, new RegExp(`^bash: ${code}: ${refusal}`));
+    // A read-write handle whose subdirectory refuses writes (an embedder's own: ~/skills in ~): NoModificationAllowedError,
+    // which is EROFS from a handle of the embedder's (the browser's say it of a lock only: EBUSY, tests/unit/localdir.test.ts).
+    const rw = await mounted(dir, { refuse: (at) => (at.includes(`${path.sep}skills`) ? 'NoModificationAllowedError' : undefined) });
+    assert.equal(await failure(rw.box.writeFile('/home/user/skills/s.md', 'x')), 'H5BoxError EROFS');
+    assert.equal(await failure(rw.box.remove('/home/user/skills/s.md')), 'H5BoxError EROFS');
+    // The shell says it as bash does, and goes on.
+    assert.deepEqual(await rw.sh('echo x > skills/new.md; echo on'), { out: 'on\n', err: 'bash: skills/new.md: Read-only file system\n', code: 0 });
+    assert.match((await rw.sh('rm skills/s.md')).err, /EROFS: NoModificationAllowedError/);
     assert.equal((await rw.sh('echo y > mine/m.txt && cat mine/m.txt')).out, 'y\n');
     assert.equal(rw.host('skills/s.md'), 'skill\n');
+    // Every errno a mount gives is one a redirection can fail with, and only that command fails.
+    for (const [name, words] of [
+      ['InvalidStateError', 'Device or resource busy'],
+      ['InvalidModificationError', 'Directory not empty'],
+      ['TypeError', 'Invalid argument'],
+      ['QuotaExceededError', 'No space left on device'],
+      ['TimeoutError', 'Connection timed out'],
+      ['NotSupportedError', 'Operation not supported'],
+      ['SomethingElse', 'Input/output error'],
+    ]) {
+      const t = await mounted(tempDir(), { refuse: () => name }, `/mnt/${name}`);
+      assert.deepEqual(await t.sh('echo x > f; echo on'), { out: 'on\n', err: `bash: f: ${words}\n`, code: 0 }, name);
+    }
   });
 
   it('fails with EACCES without the permission, at the mount and once it is taken back', async () => {

@@ -7,19 +7,31 @@ import * as justBash from 'just-bash/browser';
 import type { ExecResult } from 'just-bash/browser';
 import type { ScriptCall } from './just-bash-patch.ts';
 
-/** strerror's words for the errors of opening a file, and of running one, by name. */
+/**
+ * strerror's words (Linux's, as toolbox.c has them) for the errors of opening a file and of running one, by
+ * name: every errno the file systems here give, a mounted directory's too (dirfs.ts, shared/dir-access.ts).
+ */
 const STRERROR: Record<string, string> = {
-  EACCES: 'Permission denied',
   EPERM: 'Operation not permitted',
-  EROFS: 'Read-only file system',
   ENOENT: 'No such file or directory',
+  EIO: 'Input/output error',
+  EBADF: 'Bad file descriptor',
+  EACCES: 'Permission denied',
+  EBUSY: 'Device or resource busy',
+  EEXIST: 'File exists',
+  EXDEV: 'Invalid cross-device link',
   ENOTDIR: 'Not a directory',
   EISDIR: 'Is a directory',
-  EEXIST: 'File exists',
+  EINVAL: 'Invalid argument',
+  EFBIG: 'File too large',
   ENOSPC: 'No space left on device',
-  ELOOP: 'Too many levels of symbolic links',
+  EROFS: 'Read-only file system',
   ENAMETOOLONG: 'File name too long',
-  EIO: 'Input/output error',
+  ENOSYS: 'Function not implemented',
+  ENOTEMPTY: 'Directory not empty',
+  ELOOP: 'Too many levels of symbolic links',
+  EOPNOTSUPP: 'Operation not supported',
+  ETIMEDOUT: 'Connection timed out',
 };
 
 /** The errno name a file system's error starts with (just-bash's own say "ENOENT: no such file ..."). */

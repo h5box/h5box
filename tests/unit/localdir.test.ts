@@ -630,6 +630,32 @@ describe('a directory of the user\'s disk', () => {
     assert.equal(await r.read('/mnt/a.txt'), 'a');
   });
 
+  it("answers a handle's NoModificationAllowedError with EROFS from the embedder's own, EBUSY (a lock) from the browser's", async () => {
+    const dir = tempDir({ 'a.txt': 'a', 'ro/b.txt': 'b' });
+    const refuse = (at: string) => (at.includes(`${path.sep}ro`) ? 'NoModificationAllowedError' : undefined);
+    // Node has no FileSystemDirectoryHandle: every handle is an object of the embedder's.
+    const own = await setup(dir, { refuse });
+    await fails(own.write('/mnt/ro/b.txt', 'x'), E.ROFS);
+    await fails(own.unlink('/mnt/ro/b.txt'), E.ROFS);
+    await fails(own.mkdir('/mnt/ro/d'), E.ROFS);
+    await own.write('/mnt/a.txt', 'written');
+    assert.equal(own.host('a.txt'), 'written');
+    // The same, as if the handle were the browser's (its class is FileSystemDirectoryHandle): a lock, EBUSY.
+    const g = globalThis as { FileSystemDirectoryHandle?: unknown };
+    g.FileSystemDirectoryHandle = Object.getPrototypeOf(fakeDirHandle(dir)).constructor;
+    try {
+      const native = await setup(dir, { refuse });
+      await fails(native.write('/mnt/ro/b.txt', 'x'), E.BUSY);
+      await fails(native.unlink('/mnt/ro/b.txt'), E.BUSY);
+      // The browser's InvalidStateError (WebKit's name for it) is EBUSY too, and the embedder's own: no other meaning to it.
+      const busy = await setup(dir, { refuse: (at) => (at.endsWith('a.txt') ? 'InvalidStateError' : undefined) });
+      await fails(busy.write('/mnt/a.txt', 'x'), E.BUSY);
+    } finally {
+      delete g.FileSystemDirectoryHandle;
+    }
+    assert.equal(own.host('ro/b.txt'), 'b');
+  });
+
   it('goes through a MessagePort for a box in a frame, which can reach nothing but the directory', async () => {
     const outside = tempDir({ 'secret.txt': 'secret' });
     const dir = tempDir({ 'a.txt': 'a' });

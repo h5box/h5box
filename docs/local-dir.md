@@ -78,6 +78,31 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 
 OPFS、宿主目录、Blob 的挂载仍是一律 `0755`、没有覆盖层：那些是 box 自己的存储，按模式位判断能否执行的工具（npm 的 `isexe` 等）要看到执行位，在上面新建的仓库 git 自己判成 `filemode=false`；本地目录是宿主上已有的检出，要迁就它的索引。
 
+## 句柄报的错
+
+句柄的调用以 DOMException 失败时，按名字换成 errno（`fsError`，`src/shared/dir-access.ts`；OPFS 驱动与精简 box 共用），原样到 box 里的程序（系统调用的返回值）、box 的文件接口（`H5BoxError` 的 `code`）和精简 box 的 shell 的报错里，不变成 `EIO`：
+
+| 名字 | errno | 说明 |
+| --- | --- | --- |
+| `NotFoundError` | `ENOENT` | 列目录时一个文件在中途没了：跳过；`stat` 时：不存在 |
+| `TypeMismatchError` | `ENOTDIR` | 要目录得到文件、要文件得到目录（`stat` 时据此知道是目录） |
+| `InvalidModificationError` | `ENOTEMPTY` | 不带 `recursive` 删非空目录 |
+| `NotAllowedError`、`SecurityError` | `EACCES` | 没有权限、权限被收回 |
+| `NoModificationAllowedError` | 浏览器的句柄 `EBUSY`，自己写的 `EROFS` | 见下 |
+| `InvalidStateError` | `EBUSY` | WebKit 对“别处占着”的叫法 |
+| `QuotaExceededError`（Firefox：`NS_ERROR_FILE_NO_DEVICE_SPACE`） | `ENOSPC` | |
+| `TypeError` | `EINVAL` | 引擎不收的名字 |
+| `TimeoutError` | `ETIMEDOUT` | 自己写的句柄：它的后端超时 |
+| `NotSupportedError` | `EOPNOTSUPP` | `move()` 抛它时改为复制再删，不报错 |
+| `NotReadableError` | `EIO` | 快照过期：读文件时先重取一次快照，再失败才报 |
+| 别的名字、不是 DOMException 的错误 | `EIO` | 消息里带原来的名字和消息 |
+
+**`NoModificationAllowedError` 看句柄是谁的**，挂载时 `handleAccess` 看根句柄判一次（`browserHandle()`：是不是这个页面或 Worker 的 `FileSystemDirectoryHandle` 的实例），整棵树都按它：
+
+- **浏览器自己的句柄**只在“别处占着这个文件”时抛它。规范（File System Standard）里是取锁失败：`createWritable()` 取共享锁、`createSyncAccessHandle()` 取独占锁，有同步访问句柄或写入器开着时失败；规范的 `removeEntry()` 不取锁，但 Chromium 153 实测 `removeEntry()`（含 `recursive` 删一个里面有这样的文件的目录）、`move()`、`remove()` 遇到开着同步访问句柄或写入器的文件也抛它（`getFile()` 不受影响）。驱动在 `createWritable()`（写回）、`removeEntry()`（删除；`move()` 不成时复制后删原文件）、`move()`（改名）上会碰到；`createSyncAccessHandle()` 只有 OPFS 驱动（`{ type: 'opfs' }`）用。所以是 `EBUSY`（“Device or resource busy”），例如另一个标签页的 box 以 `{ type: 'opfs' }` 挂着、开着同一个文件。
+- **自己写的句柄**（任何别的对象）抛它，就是 DOM 里“不许改”的意思：嵌入方只读的子树（如读写的 `~` 里只读的 `~/skills`）。是 `EROFS`（“Read-only file system”），与只读挂载的写入一样。
+- **包着浏览器句柄的自写句柄**按自己写的算：把里面浏览器句柄的锁冲突原样抛出来，box 里就是 `EROFS`。要 `EBUSY`，把它换成 `InvalidStateError` 再抛（两种句柄都是 `EBUSY`）。从另一个 realm（同源的别的 frame）拿来的浏览器句柄 `instanceof` 不认，也按自己写的算。
+
 ## 覆盖层（执行位与符号链接）
 
 每个本地目录挂载一张表，只在 box 的内存里，从不写盘（`ExtFs.seed`、`ExtLink`、`ExtFile.setExec`）：

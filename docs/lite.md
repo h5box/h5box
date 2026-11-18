@@ -120,8 +120,8 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 模式选 `0755`：just-bash 按模式位决定能不能执行（`./x.sh`、`PATH` 里找命令），完整 box 选 `0644` 是为了迁就宿主上 git 的 `core.filemode`，精简 box 没有 git。
 - 目录的修改时间是 box 第一次看到它的时刻（存储不给目录的时间）。
 - 目录改名（`mv dir other`）逐个移动文件（存储只能移文件，同完整 box），不是原子的：中途失败时已移过去的在新处、其余在原处，不会有两份。
-- 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的（如 `NoModificationAllowedError`、`NotAllowedError`）按换算表给出 errno，原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
-- just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向打不开文件（只读的挂载、句柄拒绝写入）时同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system`、`bash: 文件: Permission denied` 这样一行（见“限制”里“文件系统的错误”）。
+- 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的按换算表给出 errno（[local-dir.md](local-dir.md) 的“句柄报的错”：自己写的句柄的 `NoModificationAllowedError` 是 `EROFS`，`NotAllowedError` 是 `EACCES`），原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
+- just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向打不开文件（只读的挂载、句柄拒绝写入）时同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system`、`bash: 文件: Permission denied` 这样一行（见“限制”里“文件系统的错误”）。挂载给得出的每个 errno（`EBUSY`、`EFBIG`、`ENOTEMPTY`、`EINVAL`、`EOPNOTSUPP`、`EXDEV`、`ETIMEDOUT` 等）都有 Linux 的 strerror 说法（`shell-hooks.ts` 的 `STRERROR`），都只让这一条命令失败。
 
 缓存：
 

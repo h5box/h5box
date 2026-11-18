@@ -23,7 +23,7 @@ import type { ExtDriver, ExtEntry, ExtHandle } from './fs/extfs.ts';
 
 /** An error of the File System API as the kernel reports it. */
 function opfsError(err: unknown): KError {
-  return fsError(err, 'the file is open in another tab or box');
+  return fsError(err, { busy: 'the file is open in another tab or box' });
 }
 
 /** FileSystemHandle.move(), which the DOM types do not have yet. */
