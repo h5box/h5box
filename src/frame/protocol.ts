@@ -37,13 +37,17 @@ export interface FrameStart {
   boot: FrameBoot;
 }
 
-/** Serve the portals of box `box` (H5Box.id) with the frame's service worker. */
-export type FrameRequest = { type: 'portals'; id: number; box: string };
+export type FrameRequest =
+  /** Serve the portals of box `box` (H5Box.id) with the frame's service worker. */
+  | { type: 'portals'; id: number; box: string }
+  /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
+  | { type: 'ping' };
 
 export type FrameReply =
   | { type: 'done'; id: number; error?: string }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
-  | { type: 'failed'; message: string };
+  | { type: 'failed'; message: string }
+  | { type: 'pong' };
 
 /**
  * A URL as a CSP source expression: http(s) and ws(s) only, without query

@@ -344,6 +344,7 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
   - 判定定时器定在在途命令里最晚的截止之后 5 s。到点时只要还有一条命令行没到截止（可能还在合法地跑），排在它后面的命令就只是等着，不算卡死，判定推迟再看。Worker 腾出手来以后，等着的命令照常拿到自己的结果，过了截止的就是 `timedOut`，box 照常可用。
   - 所有在途命令行都过了各自的截止 5 s 还没有回答时，也不立刻判，而是再等 5 s 看第二眼：这期间只要有任何一条在途命令行得到回答，就不算卡死、照常重设。机器休眠后唤醒时，页面的判定定时器和 Worker 的截止定时器同时到期、先后不定，第二眼让 Worker 有机会先回答。
   - 第二眼仍没有任何回答，才当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。真正卡死时，从最晚的截止算起约 10 s 判定。
+  - 嵌入方经 `box.onFailure(listener)` 得知（与完整 box 相同，`WorkerLink.stop`）；frame 里的精简 box，frame 没了时也一样（architecture.md“隔离的源”的“frame 没了”）。
   - 剩下的误报只有一种：一条命令自己过了截止 10 s 以上还不让出。shell 在截止时会自己停下，所以正常情况下只有 just-bash 自己出 bug 才会这样。
   - 不悄悄换一个新的 Worker：那等于默默丢掉所有文件。
 - **输出。**

@@ -106,6 +106,27 @@ export default async function ({ page, step, assert, root, url, requested, brows
     await p.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
     await onScreen(/root@h5box.*# $/m);
   };
+  /**
+   * Embedding pages of a server of their own: /embedder is an isolated page (as the demo) whose ?csp= and
+   * ?report-only= become its policy headers; the rest is the repository (h5box at /dist/).
+   */
+  const embedders = async () => {
+    const { createServer } = await import(pathToFileURL(path.join(root, 'scripts/serve.mjs')).href);
+    const files = createServer(root);
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      if (u.pathname !== '/embedder') return files.emit('request', req, res);
+      const headers = { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
+      if (u.searchParams.has('csp')) headers['Content-Security-Policy'] = u.searchParams.get('csp');
+      if (u.searchParams.has('report-only')) headers['Content-Security-Policy-Report-Only'] = u.searchParams.get('report-only');
+      res.writeHead(200, headers).end('<!doctype html><title>embedder</title>');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+      pageAt: (query = {}) => `http://127.0.0.1:${server.address().port}/embedder?${new URLSearchParams(query)}`,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  };
 
   try {
     await step('frame: the demo with ?frame= boots its box in an iframe on another origin', async () => {
@@ -443,7 +464,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
       assert.ok(m.frame.call < 5 && m.frame.echo < 5, JSON.stringify(m));
     });
 
-    await step('frame: the iframe goes into the node the embedder gives, also in a shadow root', async () => {
+    await step('frame: the iframe goes into the node the embedder gives, also in a shadow root; a box whose frame goes away knows it', async () => {
       const r = await p.evaluate(
         async ([frameUrl, frameOrigin]) => {
           /** Every wait of this round, by name: how it ended, and when. */
@@ -492,22 +513,39 @@ export default async function ({ page, step, assert, root, url, requested, brows
             [out.failed, out.failedMs, out.failedWhy] = [failed.err?.code ?? 'booted', failed.ms, failed.err?.message];
             out.afterFailure = inner.querySelectorAll('iframe').length;
             out.detached = (await wait('boot() into a node outside the document', window.boot({ frame: { url: frameUrl, parent: document.createElement('div') } }), 5_000)).err?.code ?? 'booted';
-            // The embedder takes its root out of the document while the box runs (not handled: docs/architecture.md).
-            const box = await ok('boot() of the box whose root is then taken out', window.boot({ frame: { url: frameUrl, parent: inner } }), 30_000);
-            host.remove();
-            const ask = (name) =>
-              wait(name, box.exists('/'), 1_000).then(
-                (r) => (r.err ? `rejected ${r.err.code}` : `answered ${r.value}`),
-                () => 'no answer within 1 s',
-              );
-            out.taken = [await ask('a call right after the root was taken out')];
-            await new Promise((resolve) => setTimeout(resolve, 1_000));
-            out.taken.push(await ask('a call a second later'));
-            // Recorded, not asserted: whether shutdown() ends here is for later (it may not in some browsers).
-            out.shutdownTaken = await wait('shutdown() after the root was taken out', box.shutdown(), 10_000).then(
-              (r) => (r.err ? `rejected ${r.err.code}` : `${r.ms} ms`),
-              () => 'no end within 10 s',
-            );
+            // The frame goes away while the box runs a process: the embedder takes its root out of the document, or
+            // the iframe is navigated away, or loaded again. The box knows (onFailure); the process's exit, a call
+            // made once the frame is gone and a later one end with its error; shutdown() still ends (api/frame.ts).
+            const away = async (name, parent, go) => {
+              const box = await ok(`boot() of the box whose frame is then ${name}`, window.boot({ frame: { url: frameUrl, parent }, rootfs: `${frameOrigin}/rootfs.h5img` }), 30_000);
+              const heard = [];
+              const failed = new Promise((resolve) => box.onFailure((err) => resolve(heard.push(`${err.code} ${err.message}`))));
+              const sleeper = box.run('/bin/sleep', ['100']);
+              await ok(`a process of the box whose frame is then ${name}`, sleeper.started, 10_000);
+              const exit = wait(`the exit of that process, once the frame was ${name}`, sleeper.exited, 20_000);
+              await go(parent.querySelector('iframe'), failed);
+              const call = await wait(`a call once the frame was ${name}`, box.exists('/'), 20_000);
+              const exited = await exit;
+              const later = await wait(`a call once the box knew its frame was ${name}`, box.exists('/'), 1_000);
+              const shut = await wait(`shutdown() once the frame was ${name}`, box.shutdown(), 10_000);
+              const said = (r) => (r.err ? `${r.err.code} ${r.err.message}` : `${r.value}`);
+              return { exit: said(exited), exitMs: exited.ms, call: said(call), callMs: call.ms, later: said(later), laterMs: later.ms, heard, shutdownMs: shut.ms, iframes: parent.querySelectorAll('iframe').length };
+            };
+            /**
+             * Navigates the iframe `f` to `src`; resolves once its new page has loaded (the old one is gone by then), or
+             * the box knows (`failed`: a new page of the frame's says hello before its load, and the iframe goes).
+             */
+            const navigate = (name, src) => (f, failed) => {
+              const loaded = new Promise((resolve) => f.addEventListener('load', resolve, { once: true }));
+              f.src = src;
+              return ok(`the iframe's new page loads, or the box knows (${name})`, Promise.race([loaded, failed]), 10_000);
+            };
+            const node = () => document.body.appendChild(document.createElement('div'));
+            out.away = {
+              takenOut: await away('taken out', inner, () => host.remove()),
+              navigated: await away('navigated away', node(), navigate('navigated away', 'about:blank')),
+              reloaded: await away('loaded again', node(), navigate('loaded again', `${frameUrl}?again`)),
+            };
           } catch (err) {
             if (err.stuck) out.stuck = err.stuck;
             else out.error = `${err.code ?? err.name}: ${err.message}`;
@@ -524,24 +562,79 @@ export default async function ({ page, step, assert, root, url, requested, brows
       assert.deepEqual([r.failed, r.afterFailure, r.detached], ['ETIMEDOUT', 0, 'EINVAL'], where);
       assert.match(r.failedWhy, /did not start within 5 s of loading|neither loaded nor started within 20 s: a policy may refuse it/);
       assert.ok(r.failedMs < 25_000, where);
+      // A box whose frame went away: everything ends with one error. Taken out of the document, or a new page of
+      // the frame's in the iframe, it knows at once; another page, once the frame has not answered for 10 s (MISSES
+      // looks of WATCH_MS): its process ends 10 to 11 s after the navigation, the call made after it a little less.
+      const lost = (why) => `EIO the box's frame stopped responding and was shut down (${why}); boot a new one`;
+      for (const [name, why, [from, to]] of [
+        ['takenOut', 'its iframe was taken out of the document', [0, 100]],
+        ['navigated', 'its page has not answered for 10 s', [9000, 13_000]],
+        ['reloaded', 'its page was loaded again', [0, 5000]],
+      ]) {
+        const a = r.away[name];
+        // Navigated away, the kernel of the page being left may still answer a call for a moment after the new
+        // page's load (seen once in a few runs of Chromium): then it is that call's answer.
+        const call = name === 'navigated' && a.call === 'true' ? lost(why) : a.call;
+        assert.deepEqual([a.exit, call, a.later, a.heard, a.iframes], [lost(why), lost(why), lost(why), [lost(why)], 0], `${name} ${where}`);
+        assert.ok(a.exitMs >= from && a.exitMs < to && a.callMs <= a.exitMs && a.laterMs < 50 && a.shutdownMs < 50, `${name}: ${JSON.stringify(a)} ${where}`);
+      }
+    });
+
+    await step("frame: a box whose frame's process crashed knows it, once the frame has not answered for 10 s (Chromium)", async () => {
+      // Only Chromium lets a test crash a frame's renderer (DevTools protocol, Page.crash on the out-of-process
+      // frame's target). In a context of its own: other frames of the frame's site would share the process.
+      if (browserName !== 'chromium') {
+        console.log(`  skipped: ${browserName} has no way for a test to crash a frame's process`);
+        return;
+      }
+      const { pageAt, close } = await embedders();
+      const crashContext = await browser.newContext();
+      try {
+        const q = await crashContext.newPage();
+        q.on('console', (msg) => msg.type() === 'error' && errors.push(msg.text()));
+        await q.goto(pageAt());
+        await q.evaluate(
+          async ([frameUrl, frameOrigin]) => {
+            const { boot } = await import('/dist/h5box.js');
+            const parent = document.body.appendChild(document.createElement('div'));
+            parent.id = 'crash-root';
+            const box = await boot({ frame: { url: frameUrl, parent }, rootfs: `${frameOrigin}/rootfs.h5img` });
+            const sleeper = box.run('/bin/sleep', ['100']);
+            await sleeper.started;
+            const t0 = { at: 0 };
+            window.crashing = () => (t0.at = performance.now());
+            const since = () => Math.round(performance.now() - t0.at);
+            const heard = new Promise((resolve) => box.onFailure((err) => resolve(`${err.code} ${err.message} after ${since()} ms`)));
+            const exit = sleeper.exited.then(() => 'exited', (err) => `${err.code} ${err.message} after ${since()} ms`);
+            let timer;
+            window.crashed = Promise.race([
+              Promise.all([heard, exit]),
+              new Promise((resolve) => (timer = setTimeout(() => resolve(['no failure within 30 s of the crash']), 30_000))),
+            ]).then(async (r) => (clearTimeout(timer), [...r, await box.exists('/').catch((err) => err.code), await box.shutdown().then(() => 'shut down')]));
+          },
+          [frameUrl, frameOrigin],
+        );
+        const frame = await (await q.$('#crash-root iframe')).contentFrame();
+        const cdp = await crashContext.newCDPSession(frame);
+        await q.evaluate(() => window.crashing());
+        // The answer may never come from a renderer that crashed.
+        await Promise.race([cdp.send('Page.crash').catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2000))]);
+        const r = await q.evaluate(() => window.crashed);
+        console.log(`  onFailure: ${r[0]}; the process's exit: ${r[1]}; a later call: ${r[2]}; ${r[3]}`);
+        const m = /^EIO the box's frame stopped responding and was shut down \(its page has not answered for 10 s\); boot a new one after (\d+) ms$/.exec(r[0]);
+        assert.ok(m && Number(m[1]) >= 9000 && Number(m[1]) < 13_000, r[0]);
+        assert.match(r[1], /^EIO the box's frame stopped responding/);
+        assert.deepEqual(r.slice(2), ['EIO', 'shut down']);
+      } finally {
+        await within(crashContext.close());
+        await close();
+      }
     });
 
     await step("frame: this page's Content-Security-Policy refuses the frame: boot() rejects at once with EACCES; report-only does not", async () => {
-      // A server of its own: /frame-csp is an isolated page (as the demo) whose ?csp= and ?report-only= become its
-      // policy headers; the rest is the repository (h5box at /dist/). A refusal fires no load in Firefox and WebKit:
-      // without the policy's event, boot() would wait the 20 s of LOAD_TIMEOUT_MS (the ETIMEDOUT the log then shows).
-      const { createServer } = await import(pathToFileURL(path.join(root, 'scripts/serve.mjs')).href);
-      const files = createServer(root);
-      const server = http.createServer((req, res) => {
-        const u = new URL(req.url, 'http://x');
-        if (u.pathname !== '/frame-csp') return files.emit('request', req, res);
-        const headers = { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
-        if (u.searchParams.has('csp')) headers['Content-Security-Policy'] = u.searchParams.get('csp');
-        if (u.searchParams.has('report-only')) headers['Content-Security-Policy-Report-Only'] = u.searchParams.get('report-only');
-        res.writeHead(200, headers).end('<!doctype html><title>frame-csp</title>');
-      });
-      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const pageAt = (query) => `http://127.0.0.1:${server.address().port}/frame-csp?${new URLSearchParams(query)}`;
+      // A refusal fires no load in Firefox and WebKit: without the policy's event, boot() would wait the 20 s of
+      // LOAD_TIMEOUT_MS (the ETIMEDOUT the log then shows).
+      const { pageAt, close } = await embedders();
       const fromHere = errors.length;
       // [this page's policy: headers, or a <meta> the page adds; where the iframe goes]
       const cases = [
@@ -593,7 +686,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
         }
       } finally {
         await within(q.close());
-        await new Promise((resolve) => server.close(resolve));
+        await close();
       }
       for (const [i, r] of results.entries()) console.log(`  ${JSON.stringify(cases[i][0])}${cases[i][1] ? ` <meta> ${cases[i][1]}` : ''}, in ${cases[i][2]}: ${r.stuck ?? (r.code ? `${r.code} in ${r.ms} ms` : `booted in ${r.booted} ms`)}`);
       const [header, shadow, reportOnly] = results;

@@ -12,7 +12,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { H5Box } from '../../src/api/h5box.ts';
-import { isH5BoxError, WorkerLink, type KernelLink } from '../../src/api/link.ts';
+import { isH5BoxError, WorkerLink, type H5BoxError, type KernelLink } from '../../src/api/link.ts';
 import { ToolkitHub } from '../../src/agent/remote/client.ts';
 import { serveToolkit } from '../../src/agent/remote/serve.ts';
 import { memoryTransports } from '../../src/agent/remote/transport.ts';
@@ -70,15 +70,19 @@ async function threadBox(hungMs: number): Promise<LiteBox> {
 function heldLink() {
   const held: { resolve: (r: unknown) => void; reject: (err: Error) => void }[] = [];
   const state = { closed: false, failed: false };
+  const listeners: ((err: H5BoxError) => void)[] = [];
   const link = {
     call: (method: string) => (method === 'exec' ? new Promise((resolve, reject) => held.push({ resolve, reject })) : Promise.resolve(true)),
     onEvent() {},
     close: async () => void (state.closed = true),
-    fail: (message: string) => {
-      state.failed = true;
-      held.splice(0).forEach((h) => h.reject(new Error(message)));
+    // As WorkerLink.stop: what is pending fails, the worker is ended, the listeners hear of it.
+    stop: (err: H5BoxError) => {
+      Object.assign(state, { failed: true, closed: true });
+      held.splice(0).forEach((h) => h.reject(err));
+      listeners.forEach((l) => l(err));
     },
-  } as unknown as KernelLink & Pick<WorkerLink, 'fail'>;
+    onFailure: (l: (err: H5BoxError) => void) => (listeners.push(l), () => {}),
+  } as unknown as KernelLink & Pick<WorkerLink, 'stop' | 'onFailure'>;
   const answer = () => held.shift()!.resolve({ stdout: 'ok\n', stderr: '', exitCode: 0, timedOut: false, aborted: false, truncated: false, durationMs: 1 });
   return { link, state, answer };
 }
@@ -451,6 +455,9 @@ describe('lite box: what it has not', () => {
   it('fails for good when no command line in flight is answered at both looks', async () => {
     const { link, state } = heldLink();
     const box = new LiteBox(link, { reason: REASON, commands: [] }, [], { hungMs: 50 });
+    // The embedder hears of it too, not only from its calls (as with a box whose frame went away).
+    const heard: string[] = [];
+    box.onFailure((err) => heard.push(`${err.code} ${err.message}`));
     const t0 = performance.now();
     const first = assert.rejects(box.exec('while :; do :; done', { timeoutMs: 20 }), /stopped responding/);
     const second = assert.rejects(box.exec('sleep 1', { timeoutMs: 200 }), /stopped responding/);
@@ -460,6 +467,8 @@ describe('lite box: what it has not', () => {
     assert.ok(ms >= 290 && ms < 2000, `${ms} ms`);
     assert.deepEqual(state, { closed: true, failed: true });
     await assert.rejects(box.readFile('/x'), (err: Error) => isH5BoxError(err, 'EIO') && /stopped responding and was shut down/.test(err.message));
+    assert.deepEqual(heard, ['EIO the lite box stopped responding and was shut down (no command line in flight was answered within 0.1 s of its deadline); boot a new one']);
+    await box.shutdown();
   });
 });
 

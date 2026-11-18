@@ -34,6 +34,8 @@ export interface KernelLink {
   onEvent(listener: (event: ServiceEvent) => void): void;
   /** Stops the kernel; resolves once it is gone. */
   close(): Promise<void>;
+  /** Where the box can stop on its own (WorkerLink.stop): `listener` hears of it, once. Returns what unsubscribes. */
+  onFailure?(listener: (err: H5BoxError) => void): () => void;
 }
 
 export interface SerializedError {
@@ -195,6 +197,9 @@ export class WorkerLink implements KernelLink {
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private listeners: ((event: ServiceEvent) => void)[] = [];
   private failBoot!: (err: Error) => void;
+  /** Set once the box stopped on its own (stop()): every call fails with it. */
+  failure: H5BoxError | null = null;
+  private failureListeners = new Set<(err: H5BoxError) => void>();
   readonly ready: Promise<void>;
   /** Once ready: what a lite box's worker said of itself (src/lite), or null for a kernel. */
   lite: LiteInfo | null = null;
@@ -244,7 +249,30 @@ export class WorkerLink implements KernelLink {
     this.pending.clear();
   }
 
+  /**
+   * The box stopped on its own (its frame went away, a lite box's worker hung): booting and every call, pending
+   * or later, fail with `err`; the kernel's worker (or frame) is ended at once, and onFailure's listeners hear of
+   * it. Once only, and not after close(): a box shut down has not failed.
+   */
+  stop(err: H5BoxError): void {
+    if (this.failure || this.closed) return;
+    this.failure = err;
+    this.fail(err);
+    this.terminate();
+    for (const l of this.failureListeners) l(err);
+    this.failureListeners.clear();
+  }
+
+  /** `listener` hears of stop(), once (at once if it has happened). Returns what unsubscribes. */
+  onFailure(listener: (err: H5BoxError) => void): () => void {
+    const failure = this.failure;
+    if (failure) queueMicrotask(() => listener(failure));
+    else this.failureListeners.add(listener);
+    return () => void this.failureListeners.delete(listener);
+  }
+
   call<T>(method: string, ...args: unknown[]): Promise<T> {
+    if (this.failure) return Promise.reject(this.failure);
     if (this.closed) return Promise.reject(new H5BoxError('the box was shut down'));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -260,14 +288,16 @@ export class WorkerLink implements KernelLink {
 
   close(): Promise<void> {
     if (this.closed) return this.closed;
-    const stop: CallMessage = { type: 'call', id: this.nextId++, method: 'shutdown', args: [] };
-    this.port.postMessage(stop);
+    // Stopped on its own: already ended.
+    if (this.failure) return (this.closed = Promise.resolve());
     this.closed = new Promise((resolve) =>
       setTimeout(() => {
         this.terminate();
         resolve();
       }, SHUTDOWN_GRACE_MS),
     );
+    const stop: CallMessage = { type: 'call', id: this.nextId++, method: 'shutdown', args: [] };
+    this.port.postMessage(stop);
     const err = new H5BoxError('the box was shut down');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();

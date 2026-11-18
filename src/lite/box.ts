@@ -35,6 +35,9 @@ const HUNG_MS = 5000;
 /** The longest deadline a timer can wait for (longer ones fire at once), less HUNG_MS. */
 const MAX_TIMEOUT_MS = 0x7fffffff - HUNG_MS;
 
+/** What a lite box talks to its worker over (a WorkerLink). */
+type LiteLink = KernelLink & Pick<WorkerLink, 'stop' | 'onFailure'>;
+
 const LITE_ENV: Record<string, string> = {
   PATH: '/usr/local/bin:/usr/bin:/bin',
   HOME: '/root',
@@ -250,9 +253,9 @@ export class LiteBox {
   env: Record<string, string> = { ...LITE_ENV };
   /** @internal */
   readonly hostCommands: HostCommandHost;
-  private readonly link: KernelLink & Pick<WorkerLink, 'fail'>;
+  private readonly link: LiteLink;
   private nextId = 1;
-  /** Set when the worker stopped answering: every call fails with it. */
+  /** Set when the box stopped on its own (its worker stopped answering, or its frame went away): every call fails with it. */
   private failure: H5BoxError | null = null;
   /**
    * The deadlines of the command lines in flight, by id, in performance.now() time: what the hang check waits
@@ -267,7 +270,7 @@ export class LiteBox {
   private readonly served = new Set<() => void>();
 
   /** `options.hungMs`: HUNG_MS, for tests only. */
-  constructor(link: KernelLink & Pick<WorkerLink, 'fail'>, info: LiteInfo, ignored: string[] = [], options: { hungMs?: number } = {}) {
+  constructor(link: LiteLink, info: LiteInfo, ignored: string[] = [], options: { hungMs?: number } = {}) {
     this.link = link;
     this.hungMs = options.hungMs ?? HUNG_MS;
     this.reason = info.reason;
@@ -277,6 +280,13 @@ export class LiteBox {
     this.hostCommands = new HostCommandHost(link, this);
     link.onEvent((event: ServiceEvent) => {
       if (event.type === 'hostcmd' || event.type === 'hostcmd-end') this.hostCommands.event(event);
+    });
+    link.onFailure((err) => {
+      this.failure = err;
+      this.deadlines.clear();
+      this.watch();
+      this.hostCommands.close();
+      for (const end of this.served) end();
     });
   }
 
@@ -397,15 +407,9 @@ export class LiteBox {
     }
   }
 
-  /** The worker stopped answering: it is ended, and this box with it (every call fails with EIO). */
+  /** The worker stopped answering: it is ended, and this box with it (every call fails with EIO; onFailure). */
   private fail(why: string): void {
-    if (this.failure) return;
-    this.deadlines.clear();
-    this.failure = new H5BoxError(`the lite box stopped responding and was shut down (${why}); boot a new one`, E.IO);
-    this.link.fail(this.failure.message);
-    this.hostCommands.close();
-    for (const end of this.served) end();
-    void this.link.close();
+    this.link.stop(new H5BoxError(`the lite box stopped responding and was shut down (${why}); boot a new one`, E.IO));
   }
 
   // --- files ------------------------------------------------------------------------------
@@ -516,6 +520,11 @@ export class LiteBox {
   /** A shell that lives across commands (what an agent's bash tool runs in: src/agent). */
   openShell(options: LiteShellOptions = {}): LiteShell {
     return new LiteShell(this, options);
+  }
+
+  /** As H5Box.onFailure: called once if the box stops on its own (its worker stopped answering, its frame went away). */
+  onFailure(listener: (err: H5BoxError) => void): () => void {
+    return this.link.onFailure(listener);
   }
 
   /** Ends every command line and the worker. */

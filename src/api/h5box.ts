@@ -407,7 +407,7 @@ export class H5Box {
   private readonly link: KernelLink;
   private readonly portalHost: PortalHost;
   private readonly terminals = new Map<number, Terminal>();
-  private readonly waiters = new Map<number, (status: number, limits: LimitHit[]) => void>();
+  private readonly waiters = new Map<number, { exit: (status: number, limits: LimitHit[]) => void; fail: (err: Error) => void }>();
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
   private readonly earlyExit = new Map<number, [number, LimitHit[]]>();
   private limitListeners: ((event: LimitEvent) => void)[] = [];
@@ -450,6 +450,13 @@ export class H5Box {
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---
     link.onEvent((event) => this.onEvent(event));
+    // Stopped on its own (onFailure): the processes it ran end with its error, and what this page serves for it ends too.
+    link.onFailure?.((err) => {
+      for (const w of this.waiters.values()) w.fail(err);
+      this.waiters.clear();
+      this.shares?.close(); // relay
+      this.hostCommands.close();
+    });
   }
 
   // --- host commands (begin) ---
@@ -489,10 +496,10 @@ export class H5Box {
         break;
       }
       case 'exit': {
-        const resolve = this.waiters.get(event.pid);
-        if (resolve) {
+        const waiter = this.waiters.get(event.pid);
+        if (waiter) {
           this.waiters.delete(event.pid);
-          resolve(event.status, event.limits);
+          waiter.exit(event.status, event.limits);
         } else {
           // The exit arrived before spawn() returned the pid to us.
           this.earlyExit.set(event.pid, [event.status, event.limits]);
@@ -589,7 +596,7 @@ export class H5Box {
     const started = this.link.call<number>('spawn', req);
     const exited = started.then(
       (pid) =>
-        new Promise<ExitStatus>((resolve) => {
+        new Promise<ExitStatus>((resolve, reject) => {
           const finish = (status: number, limitsHit: LimitHit[]): void => {
             const signal = status & 0x7f;
             const code = signal === 0 ? (status >> 8) & 0xff : null;
@@ -602,7 +609,7 @@ export class H5Box {
             return;
           }
           this.stdio.set(pid, { out: options.onStdout, err: options.onStderr });
-          this.waiters.set(pid, finish);
+          this.waiters.set(pid, { exit: finish, fail: reject });
         }),
     );
     return new Process(this.link, started, exited);
@@ -1003,6 +1010,17 @@ export class H5Box {
   /** Kernel diagnostics (crashes, unimplemented syscalls, ...). */
   onLog(listener: (level: string, message: string) => void): void {
     this.logListeners.push(listener);
+  }
+
+  /**
+   * Called once if the box stops on its own: for a box in a frame (BootOptions.frame), when the frame went
+   * away (its iframe was taken out of the document, its page crashed, hung or was navigated away). Every call
+   * then fails with the same error (code EIO); shutdown() still resolves. Boot a new box. Not called for
+   * shutdown(); for a box that has already stopped, called at once. Returns what unsubscribes. A lite box's
+   * (LiteBox.onFailure) is the same.
+   */
+  onFailure(listener: (err: H5BoxError) => void): () => void {
+    return this.link.onFailure?.(listener) ?? (() => {});
   }
 
   /** Stops every process and releases the box; resolves once the box's workers are gone (a moment later in a browser). */

@@ -67,6 +67,9 @@ async function startLite(boot: FrameBoot, reason: string, port: MessagePort, con
   worker.postMessage(message, [port]);
 }
 
+/** Serves the embedder's requests for portals once the kernel has been started (start()). */
+let servePortalRequest: ((req: Extract<FrameRequest, { type: 'portals' }>) => void) | null = null;
+
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
   if (unsupported) {
     if (boot.fallback === 'lite') return startLite(boot, unsupported.message, port, control);
@@ -99,14 +102,11 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
     port,
   };
   worker.postMessage(message, [port]);
-  control.onmessage = (ev: MessageEvent) => {
-    const req = ev.data as FrameRequest;
-    if (req?.type !== 'portals') return;
+  servePortalRequest = (req) =>
     servePortals(link, String(req.box), serviceWorkerUrl).then(
       () => tell({ type: 'done', id: req.id }),
       (err) => tell({ type: 'done', id: req.id, error: String((err as Error)?.message ?? err) }),
     );
-  };
 }
 
 // The embedder answers the hello with FrameStart, once.
@@ -115,6 +115,12 @@ addEventListener('message', function onStart(ev: MessageEvent) {
   if (ev.source !== parent || parent === window || msg?.type !== FRAME_HELLO || ev.ports.length !== 2) return;
   removeEventListener('message', onStart);
   const [port, control] = ev.ports;
+  // From the start, booting included: the embedder takes a frame that stops answering its pings for gone.
+  control.onmessage = (ev: MessageEvent) => {
+    const req = ev.data as FrameRequest;
+    if (req?.type === 'ping') control.postMessage({ type: 'pong' } satisfies FrameReply);
+    else if (req?.type === 'portals') servePortalRequest?.(req);
+  };
   start(msg.boot, port, control).catch((err) =>
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),
   );

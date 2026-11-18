@@ -13,7 +13,7 @@ import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type F
 import { PORTAL_PREFIX } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
 import type { PortalHost } from './h5box.ts';
-import { H5BoxError, WorkerLink } from './link.ts';
+import { H5BoxError, WorkerLink, type KernelPort } from './link.ts';
 
 export interface FrameOptions {
   /** URL of frame.html (from h5box's dist/) on the box's origin. */
@@ -30,7 +30,8 @@ export interface FrameOptions {
    * document, such as the embedder's own root node, so that nothing is added
    * to the body of the site it is embedded in. Default: the document's body.
    * The iframe is removed from it when boot() fails and when the box is shut
-   * down. Taking it out of the document ends the box (docs/architecture.md, 隔离的源).
+   * down. Taking it out of the document ends the box, which then fails every call (H5Box.onFailure;
+   * docs/architecture.md, 隔离的源).
    */
   parent?: Element | ShadowRoot;
 }
@@ -117,6 +118,40 @@ function started(iframe: HTMLIFrameElement, url: URL): Promise<void> {
   });
 }
 
+/** How often the embedder looks at a frame that has started: whether its iframe is in the document, and whether its page answered. */
+export const WATCH_MS = 1000;
+/** Looks in a row at which the frame's page has not answered the ping it was sent, after which it is taken for gone. */
+export const MISSES = 10;
+
+/**
+ * Watches a frame that has started, until `lost` is called (once) or stop(). Each look, a timer of this page:
+ * the iframe out of the document is lost at once (`connected`); otherwise the frame's page is sent a ping
+ * (`ping`) unless it still owes one, and answered() is what its pong calls. One owed for MISSES looks in a row
+ * is lost. The page's main thread answers, not its kernel (which may be busy for minutes), from a message event,
+ * which browsers do not throttle. Looks are counted, not timed: in a background tab this page's timers run once a
+ * second or once a minute, and after the tab (or the computer) slept they come due at once; neither makes looks
+ * come faster than the pong does, so neither makes a live frame look gone. Only stop() ends the timer.
+ */
+export function watchFrame(connected: () => boolean, ping: () => void, lost: (why: string) => void): { answered(): void; stop(): void } {
+  // Looks since the ping that is not answered yet (0: none is owed). The first goes now.
+  let owed = 1;
+  ping();
+  const look = (): void => {
+    if (!connected()) return lost('its iframe was taken out of the document');
+    if (owed && ++owed > MISSES) return lost(`its page has not answered for ${(MISSES * WATCH_MS) / 1000} s`);
+    if (!owed) {
+      owed = 1;
+      ping();
+    }
+    timer = setTimeout(look, WATCH_MS);
+  };
+  let timer = setTimeout(look, WATCH_MS);
+  return {
+    answered: () => void (owed = 0),
+    stop: () => clearTimeout(timer),
+  };
+}
+
 /** Boots a kernel in a frame page on another origin. */
 export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost }> {
   const url = new URL(String(options.url), location.href);
@@ -145,17 +180,41 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const kernel = new MessageChannel();
   const control = new MessageChannel();
   const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+  /**
+   * The frame went away (src/api/frame.ts watchFrame; the iframe out of the document, its page gone or hung,
+   * loaded again): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears of it
+   * (WorkerLink.stop, H5Box.onFailure). The frame's word is never needed for it: a frame can only hasten it.
+   */
+  const lost = (why: string): void => link.stop(new H5BoxError(`the box's frame stopped responding and was shut down (${why}); boot a new one`, E.IO));
+  // A page of the frame's origin that says hello again is a new page in the iframe (reloaded, or the iframe moved).
+  const onHello = (ev: MessageEvent): void => {
+    if (ev.source === iframe.contentWindow && ev.origin === url.origin && (ev.data as { type?: unknown })?.type === FRAME_HELLO) lost('its page was loaded again');
+  };
   const close = (): void => {
+    watch.stop();
+    removeEventListener('message', onHello);
     iframe.remove();
     kernel.port1.close();
     control.port1.close();
-    for (const p of pending.values()) p.reject(new H5BoxError('the box was shut down'));
+    for (const p of pending.values()) p.reject(link.failure ?? new H5BoxError('the box was shut down'));
     pending.clear();
   };
-  const link = new WorkerLink(kernel.port1, null, close);
+  // Nothing goes to a frame out of the document: a call then fails at once, without waiting for the next look.
+  const port: KernelPort = {
+    postMessage: (message, transfer) => (iframe.isConnected ? kernel.port1.postMessage(message, transfer ?? []) : lost('its iframe was taken out of the document')),
+    get onmessage() {
+      return kernel.port1.onmessage;
+    },
+    set onmessage(handler) {
+      kernel.port1.onmessage = handler;
+    },
+  };
+  const link = new WorkerLink(port, null, close);
   control.port1.onmessage = (ev: MessageEvent) => {
     const reply = ev.data as FrameReply;
-    if (reply?.type === 'failed') {
+    // Only a sign of life: the frame's page says nothing this page acts on.
+    if (reply?.type === 'pong') watch.answered();
+    else if (reply?.type === 'failed') {
       link.fail(String(reply.message));
     } else if (reply?.type === 'done') {
       const p = pending.get(reply.id);
@@ -166,6 +225,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
   iframe.contentWindow?.postMessage(start, url.origin, [kernel.port2, control.port2]);
+  // From now, booting included: a frame that goes away while its kernel boots fails boot().
+  const watch = watchFrame(() => iframe.isConnected, () => control.port1.postMessage({ type: 'ping' } satisfies FrameRequest), lost);
+  addEventListener('message', onHello);
 
   let nextId = 1;
   const portals: PortalHost = async (box) => {
