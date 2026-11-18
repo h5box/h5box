@@ -13,7 +13,7 @@ import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type F
 import { PORTAL_PREFIX } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
 import type { PortalHost } from './h5box.ts';
-import { H5BoxError, WorkerLink, type KernelPort } from './link.ts';
+import { H5BoxError, WorkerLink, type KernelPort, type ToKernelWorker } from './link.ts';
 
 export interface FrameOptions {
   /** URL of frame.html (from h5box's dist/) on the box's origin. */
@@ -118,36 +118,57 @@ function started(iframe: HTMLIFrameElement, url: URL): Promise<void> {
   });
 }
 
-/** How often the embedder looks at a frame that has started: whether its iframe is in the document, and whether its page answered. */
+/** How often the embedder looks at a frame that has started: whether its iframe is in the document, and whether the frame answered. */
 export const WATCH_MS = 1000;
-/** Looks in a row at which the frame's page has not answered the ping it was sent, after which it is taken for gone. */
-export const MISSES = 10;
+/** Looks at which a ping was found unanswered, at the least, before the frame is taken for gone... */
+export const MISSES = 3;
+/** ...and the least time since that ping (performance.now()). */
+export const SILENCE_MS = 10_000;
 
 /**
  * Watches a frame that has started, until `lost` is called (once) or stop(). Each look, a timer of this page:
- * the iframe out of the document is lost at once (`connected`); otherwise the frame's page is sent a ping
- * (`ping`) unless it still owes one, and answered() is what its pong calls. One owed for MISSES looks in a row
- * is lost. The page's main thread answers, not its kernel (which may be busy for minutes), from a message event,
- * which browsers do not throttle. Looks are counted, not timed: in a background tab this page's timers run once a
- * second or once a minute, and after the tab (or the computer) slept they come due at once; neither makes looks
- * come faster than the pong does, so neither makes a live frame look gone. No look comes after `lost` or stop().
+ * the iframe out of the document is lost at once (`connected`); otherwise a ping goes out (`ping`: to the
+ * frame's page and to the box's worker) unless one is owed, and answered() is what a pong of either calls.
+ *
+ * Both are signs of life of their own: the page's main thread may be held up for long (a page of the box on
+ * the same origin shares its event loop where the frame has no Document-Isolation-Policy: a loop, a breakpoint,
+ * an alert()) while calls go straight to the worker; the worker may be busy (a long synchronous step, a
+ * breakpoint in it) while the page answers. Only when neither answers is the frame gone: a crash, a page
+ * navigated away. And only once one has answered: a frame.js older than this script answers no ping, and is
+ * then watched as before there were pings (its iframe in the document, its hello), not taken for gone.
+ *
+ * A ping owed is lost once it was found unanswered at MISSES looks and SILENCE_MS have gone by since it went:
+ * 10 to 11 s in a tab in front, or a background tab whose timers run once a second; 3 to 4 minutes where they
+ * run once a minute (Chromium, hidden for 5 minutes). Answers come by message events, which are not throttled.
+ * After the tab or the computer slept, the timer that is due comes at once, but it is one look: the next two
+ * are a second apart at least, and the pong long there by then. No look comes after `lost` or stop().
  */
 export function watchFrame(connected: () => boolean, ping: () => void, lost: (why: string) => void): { answered(): void; stop(): void } {
-  // 1 + the looks since the ping that is not answered yet (0: none is owed). The first goes now.
-  let owed = 1;
-  ping();
+  /** A pong has come: from now on, silence counts. */
+  let heard = false;
+  /** When the ping that is not answered yet went (-1: none is owed), and the looks since that found it so. */
+  let owedAt = -1;
+  let misses = 0;
+  const send = (): void => {
+    owedAt = performance.now();
+    misses = 0;
+    ping();
+  };
   const look = (): void => {
     if (!connected()) return lost('its iframe was taken out of the document');
-    if (owed && ++owed > MISSES) return lost(`its page has not answered for ${(MISSES * WATCH_MS) / 1000} s`);
-    if (!owed) {
-      owed = 1;
-      ping();
+    if (owedAt < 0) send();
+    else if (heard && ++misses >= MISSES && performance.now() - owedAt >= SILENCE_MS) {
+      return lost(`neither its page nor the box's worker has answered for ${SILENCE_MS / 1000} s`);
     }
     timer = setTimeout(look, WATCH_MS);
   };
+  send();
   let timer = setTimeout(look, WATCH_MS);
   return {
-    answered: () => void (owed = 0),
+    answered: () => {
+      heard = true;
+      owedAt = -1;
+    },
     stop: () => clearTimeout(timer),
   };
 }
@@ -181,9 +202,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const control = new MessageChannel();
   const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void; csp?: string }>();
   /**
-   * The frame went away (src/api/frame.ts watchFrame; the iframe out of the document, its page gone or hung,
-   * loaded again): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears of it
-   * (WorkerLink.stop, H5Box.onFailure). The frame's word is never needed for it: a frame can only hasten it.
+   * The frame went away (watchFrame: the iframe out of the document, neither its page nor its worker answering,
+   * a new page in it): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears
+   * of it (WorkerLink.stop, H5Box.onFailure). The frame's word is never needed for it: a frame can only hasten it.
    */
   const lost = (why: string): void => link.stop(new H5BoxError(`the box's frame stopped responding and was shut down (${why}); boot a new one`, E.IO));
   // A page of the frame's origin that says hello again is a new page in the iframe (reloaded, or the iframe moved).
@@ -212,7 +233,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const link = new WorkerLink(port, null, close);
   control.port1.onmessage = (ev: MessageEvent) => {
     const reply = ev.data as FrameReply;
-    // Only a sign of life: the frame's page says nothing this page acts on.
+    // Only a sign of life (as the worker's, link.onPong): the frame's page says nothing this page acts on.
     if (reply?.type === 'pong') watch.answered();
     else if (reply?.type === 'failed') {
       link.fail(String(reply.message));
@@ -228,8 +249,17 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
   iframe.contentWindow?.postMessage(start, url.origin, [kernel.port2, control.port2]);
-  // From now, booting included: a frame that goes away while its kernel boots fails boot().
-  const watch = watchFrame(() => iframe.isConnected, () => control.port1.postMessage({ type: 'ping' } satisfies FrameRequest), lost);
+  // From now, booting included: a frame that goes away while its kernel boots fails boot(). The worker answers
+  // once it has started (until then the page does); its port takes the ping as it is, in the document or not.
+  const watch = watchFrame(
+    () => iframe.isConnected,
+    () => {
+      control.port1.postMessage({ type: 'ping' } satisfies FrameRequest);
+      kernel.port1.postMessage({ type: 'ping' } satisfies ToKernelWorker);
+    },
+    lost,
+  );
+  link.onPong = () => watch.answered();
   addEventListener('message', onHello);
 
   let nextId = 1;

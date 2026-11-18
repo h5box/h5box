@@ -156,8 +156,10 @@ function boot(msg: BootMessage): void {
   const port = msg.port;
   if (port) {
     port.onmessage = (ev: MessageEvent) => {
-      const call = ev.data as CallMessage | null;
-      if (call?.type === 'call') serve(port, call);
+      const msg = ev.data as ToKernelWorker | null;
+      if (msg?.type === 'call') serve(port, msg);
+      // A sign of life, not a call: whatever the kernel's calls wait for (api/frame.ts watchFrame).
+      else if (msg?.type === 'ping') port.postMessage({ type: 'pong' } satisfies FromKernelWorker);
     };
   }
   const events: Peer = port ?? self;
@@ -216,4 +218,5 @@ self.onmessage = (ev: MessageEvent) => {
   const msg = ev.data as ToKernelWorker;
   if (msg.type === 'boot') boot(msg);
   else if (msg.type === 'call') serve(self, msg);
+  else if (msg.type === 'ping') self.postMessage({ type: 'pong' } satisfies FromKernelWorker);
 };

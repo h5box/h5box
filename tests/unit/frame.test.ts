@@ -6,11 +6,11 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { MISSES, WATCH_MS, openFrame, watchFrame } from '../../src/api/frame.ts';
+import { MISSES, SILENCE_MS, WATCH_MS, openFrame, watchFrame } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
-import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink } from '../../src/api/link.ts';
+import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
 import type { ServiceEvent } from '../../src/kernel/service.ts';
 
@@ -241,6 +241,7 @@ describe('the frame in the embedding page (openFrame)', () => {
   afterEach(() => {
     restore();
     mock.timers.reset();
+    mock.restoreAll();
   });
 
   it('puts the iframe where the embedder says, talks to its window only, and takes it out at shutdown', async () => {
@@ -354,11 +355,15 @@ describe('the frame in the embedding page (openFrame)', () => {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   /**
-   * A frame that has started, under a fake clock: the frame's page answers pings while `frame.answering`, and its
-   * kernel answers no call (`frame.calls` are those it got). `look()` is one look of the watch, messages flushed.
+   * A frame that has started, under a fake clock (timers and performance.now()): the frame's page answers pings
+   * while `frame.answering`, the box's worker while `frame.workerAnswering` (both from the start unless `silent`),
+   * and its kernel answers no call but spawn (`frame.calls` are those it got). `look()` is one look of the
+   * watch, `ms` later, messages flushed.
    */
-  async function started() {
+  async function started({ silent = false } = {}) {
     mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = { now: 0 };
+    mock.method(performance, 'now', () => clock.now);
     const { iframes, message } = page();
     const parent = new FakeNode();
     const opening = openFrame({ url: `${BOX}/frame.html`, parent: parent as unknown as Element }, boot);
@@ -367,7 +372,7 @@ describe('the frame in the embedding page (openFrame)', () => {
     const { link, portals } = await opening;
     const [kernel, control] = iframe.posted[0].ports;
     // `old`: a frame.js that does not know of the portals' csp (it serves without, and does not say with what).
-    const frame = { answering: true, pings: 0, calls: [] as string[], portals: [] as FrameRequest[], old: false };
+    const frame = { answering: !silent, workerAnswering: !silent, pings: 0, workerPings: 0, calls: [] as string[], portals: [] as FrameRequest[], old: false };
     control.onmessage = (ev: MessageEvent) => {
       const req = ev.data as FrameRequest;
       if (req.type === 'portals') {
@@ -379,7 +384,13 @@ describe('the frame in the embedding page (openFrame)', () => {
       if (frame.answering) control.postMessage({ type: 'pong' });
     };
     kernel.onmessage = (ev: MessageEvent) => {
-      const call = ev.data as CallMessage;
+      const call = ev.data as ToKernelWorker;
+      if (call.type === 'ping') {
+        frame.workerPings++;
+        if (frame.workerAnswering) kernel.postMessage({ type: 'pong' } satisfies FromKernelWorker);
+        return;
+      }
+      if (call.type !== 'call') return;
       frame.calls.push(call.method);
       // A process starts (and runs for good); nothing else is answered.
       if (call.method === 'spawn') kernel.postMessage({ type: 'result', id: call.id, result: 7 } satisfies FromKernelWorker);
@@ -391,6 +402,7 @@ describe('the frame in the embedding page (openFrame)', () => {
     const box = new H5Box(link, async (id) => `${BOX}/__portal__/${id}/`);
     box.onFailure((err) => heard.push(`${err.code} ${err.message}`));
     const look = async (ms = WATCH_MS) => {
+      clock.now += ms;
       mock.timers.tick(ms);
       await flush();
     };
@@ -409,7 +421,7 @@ describe('the frame in the embedding page (openFrame)', () => {
     await look(3_600_000);
     for (let i = 0; i < 2 * MISSES; i++) await look();
     assert.deepEqual([heard, await settled(busy), frame.calls], [[], false, ['wait']]);
-    assert.ok(frame.pings > 3600, String(frame.pings));
+    assert.ok(frame.pings > 3600 && frame.workerPings === frame.pings, `${frame.pings} ${frame.workerPings}`);
     // Calls still go out.
     void link.call('exists', '/').catch(() => {});
     await flush();
@@ -459,17 +471,37 @@ describe('the frame in the embedding page (openFrame)', () => {
     for (const p of ports) p.close();
   });
 
-  it("the frame's page stops answering (crashed, navigated away): gone after MISSES looks unanswered, not before", async () => {
+  it("the page's main thread held up while the worker answers, or the worker busy while the page answers: never gone", async () => {
+    const { link, frame, heard, look, ports } = await started();
+    // A loop or a breakpoint in a page of the box on the frame's origin, for an hour: calls go to the worker.
+    frame.answering = false;
+    for (let i = 0; i < 3600; i++) await look();
+    // The worker in a long synchronous step (or stopped at a breakpoint) for an hour, the page answering.
+    [frame.answering, frame.workerAnswering] = [true, false];
+    for (let i = 0; i < 3600; i++) await look();
+    // In turn, a look at a time.
+    for (let i = 0; i < 600; i++) {
+      [frame.answering, frame.workerAnswering] = [i % 2 === 0, i % 2 === 1];
+      await look();
+    }
+    assert.deepEqual(heard, []);
+    const closed = link.close();
+    mock.timers.tick(300);
+    await closed;
+    for (const p of ports) p.close();
+  });
+
+  it("neither answers any more (crashed, navigated away): gone 10 s after the ping not answered, not before", async () => {
     const { link, iframe, frame, heard, look, ports } = await started();
     for (let i = 0; i < 5; i++) await look();
-    frame.answering = false;
+    [frame.answering, frame.workerAnswering] = [false, false];
     const inFlight = link.call('wait', 1);
     inFlight.catch(() => {}); // looked at below
-    // The ping sent at the last look answered; the next one is not.
-    for (let i = 0; i < MISSES; i++) await look();
+    // The ping sent at the last look answered; the next one (one look on) is not.
+    for (let i = 0; i < 1 + SILENCE_MS / WATCH_MS - 1; i++) await look();
     assert.deepEqual([heard, await settled(inFlight), iframe.isConnected], [[], false, true]);
     await look();
-    const why = gone(`its page has not answered for ${(MISSES * WATCH_MS) / 1000} s`);
+    const why = gone(`neither its page nor the box's worker has answered for ${SILENCE_MS / 1000} s`);
     await assert.rejects(inFlight, (err: Error) => `EIO ${err.message}` === why);
     assert.deepEqual(heard, [why]);
     // The frame is ended: its iframe goes.
@@ -500,6 +532,27 @@ describe('the frame in the embedding page (openFrame)', () => {
     for (const p of ports) p.close();
   });
 
+  it('a frame that never answered a ping (a frame.js older than this script) is not taken for gone by silence; out of the document or loaded again, it is', async () => {
+    const quiet = await started({ silent: true });
+    for (let i = 0; i < 3600; i++) await quiet.look();
+    await quiet.look(86_400_000);
+    for (let i = 0; i < 100; i++) await quiet.look(60_000);
+    // One ping went to each, and was never answered: none more.
+    assert.deepEqual([quiet.heard, quiet.frame.pings, quiet.frame.workerPings], [[], 1, 1]);
+    quiet.message(quiet.iframe.contentWindow);
+    assert.deepEqual(quiet.heard, [gone('its page was loaded again')]);
+    for (const p of quiet.ports) p.close();
+    restore();
+    mock.timers.reset();
+    mock.restoreAll();
+    const removed = await started({ silent: true });
+    await removed.look();
+    removed.iframe.remove();
+    await removed.look();
+    assert.deepEqual(removed.heard, [gone('its iframe was taken out of the document')]);
+    for (const p of removed.ports) p.close();
+  });
+
   it("a new page in the iframe (it said hello again: reloaded, or the iframe was moved) is gone at once; another window's hello is not", async () => {
     const { link, iframe, heard, message, ports } = await started();
     message({ postMessage() {} });
@@ -513,71 +566,118 @@ describe('the frame in the embedding page (openFrame)', () => {
 });
 
 describe('watching a frame (watchFrame)', () => {
-  afterEach(() => mock.timers.reset());
-  /** A watch whose pings the test answers (answer()); `lost` notes why it ended. */
+  afterEach(() => {
+    mock.timers.reset();
+    mock.restoreAll();
+  });
+  /** A watch under a fake clock (timers and performance.now()), whose pings the test answers; `lost` notes why it ended. */
   function watched() {
     mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = { now: 0 };
+    mock.method(performance, 'now', () => clock.now);
     const state = { connected: true, pings: 0, lost: [] as string[] };
     const watch = watchFrame(
       () => state.connected,
       () => void state.pings++,
       (why) => void state.lost.push(why),
     );
-    return { state, watch };
+    /** One look, `ms` after the last (timers that come due later run later: one look at a time). */
+    const look = (ms = WATCH_MS) => {
+      clock.now += ms;
+      mock.timers.tick(ms);
+    };
+    return { state, watch, look, clock };
   }
+  const silence = `neither its page nor the box's worker has answered for ${SILENCE_MS / 1000} s`;
 
   it('pings at once and at each look the frame owes none; an answer at any time clears what it owes', () => {
-    const { state, watch } = watched();
+    const { state, watch, look } = watched();
     assert.equal(state.pings, 1);
     // Owed: no new ping until answered, however many looks.
-    for (let i = 0; i < MISSES - 1; i++) mock.timers.tick(WATCH_MS);
-    assert.deepEqual([state.pings, state.lost], [1, []]);
     watch.answered();
-    mock.timers.tick(WATCH_MS);
-    assert.equal(state.pings, 2);
+    look();
+    for (let i = 0; i < 5; i++) look();
+    assert.deepEqual([state.pings, state.lost], [2, []]);
+    watch.answered();
+    look();
+    assert.equal(state.pings, 3);
     // Answered at each look, it goes on for good.
     for (let i = 0; i < 10_000; i++) {
       watch.answered();
-      mock.timers.tick(WATCH_MS);
+      look();
     }
-    assert.deepEqual([state.pings, state.lost], [10_002, []]);
+    assert.deepEqual([state.pings, state.lost], [10_003, []]);
     watch.stop();
   });
 
-  it('counts looks, not time: one after a long sleep, or looks a minute apart, are no more than looks', () => {
-    const { state, watch } = watched();
-    // After a sleep of a day: one look, though the ping has been owed all that time.
-    mock.timers.tick(86_400_000);
+  it('silence counts only once an answer came: never answered, never gone by it; answered once, then silent, gone', () => {
+    const { state, watch, look } = watched();
+    for (let i = 0; i < 3600; i++) look();
+    look(86_400_000);
+    assert.deepEqual([state.pings, state.lost], [1, []]);
+    // The answer comes, then nothing more: gone SILENCE_MS after the ping that was not answered.
+    watch.answered();
+    look();
+    for (let i = 0; i < SILENCE_MS / WATCH_MS - 1; i++) look();
     assert.deepEqual(state.lost, []);
-    // A background tab: looks a minute apart, the frame answering in between.
-    for (let i = 0; i < 60; i++) {
-      watch.answered();
-      mock.timers.tick(60_000);
-    }
-    assert.deepEqual([state.lost, state.pings], [[], 61]);
-    // Not answered, the ping is owed for MISSES - 1 of those looks (9 minutes), and is not gone yet.
-    for (let i = 0; i < MISSES - 1; i++) mock.timers.tick(60_000);
-    assert.deepEqual(state.lost, []);
-    watch.stop();
-    mock.timers.tick(MISSES * 60_000);
-    assert.deepEqual(state.lost, []);
-  });
-
-  it('gone after MISSES looks without an answer, once; the iframe out of the document at the next look', () => {
-    const { state } = watched();
-    for (let i = 0; i < MISSES - 1; i++) mock.timers.tick(WATCH_MS);
-    assert.deepEqual(state.lost, []);
-    mock.timers.tick(WATCH_MS);
-    assert.deepEqual(state.lost, [`its page has not answered for ${(MISSES * WATCH_MS) / 1000} s`]);
-    mock.timers.tick(100 * WATCH_MS);
+    look();
+    assert.deepEqual(state.lost, [silence]);
+    look(100 * WATCH_MS);
     assert.equal(state.lost.length, 1);
+  });
 
+  it(`both: at least MISSES looks and SILENCE_MS: in front 10 s after the ping, a minute apart at the MISSES-th look`, () => {
+    // Looks a second apart: the time decides (look 10).
+    const front = watched();
+    front.watch.answered();
+    front.look();
+    const sent = front.clock.now;
+    for (let i = 0; i < 9; i++) front.look();
+    assert.deepEqual(front.state.lost, []);
+    front.look();
+    assert.deepEqual([front.state.lost, front.clock.now - sent], [[silence], SILENCE_MS]);
     mock.timers.reset();
-    const other = watched();
-    mock.timers.tick(WATCH_MS - 1);
-    other.state.connected = false;
-    assert.deepEqual(other.state.lost, []);
-    mock.timers.tick(1);
-    assert.deepEqual(other.state.lost, ['its iframe was taken out of the document']);
+    mock.restoreAll();
+    // Looks a minute apart (a background tab in Chromium): the looks decide, 3 minutes after the ping.
+    const back = watched();
+    back.watch.answered();
+    back.look(60_000);
+    const at = back.clock.now;
+    for (let i = 0; i < MISSES - 1; i++) back.look(60_000);
+    assert.deepEqual(back.state.lost, []);
+    back.look(60_000);
+    assert.deepEqual([back.state.lost, back.clock.now - at], [[silence], MISSES * 60_000]);
+  });
+
+  it('after a sleep of a day: the look that is due is one look; the answer that comes then keeps the frame', () => {
+    const { state, watch, look } = watched();
+    watch.answered();
+    look();
+    // The ping went just before the sleep; the timer comes at once when it ends, then one a second.
+    look(86_400_000);
+    look();
+    assert.deepEqual(state.lost, []);
+    watch.answered();
+    for (let i = 0; i < 3600; i++) {
+      look();
+      watch.answered();
+    }
+    assert.deepEqual(state.lost, []);
+    // Had nothing come after the sleep: gone at the MISSES-th look, two seconds on.
+    look();
+    look(86_400_000);
+    for (let i = 0; i < MISSES - 2; i++) look();
+    assert.deepEqual(state.lost, []);
+    look();
+    assert.deepEqual(state.lost, [silence]);
+  });
+
+  it('the iframe out of the document: gone at the next look, answered or not', () => {
+    const { state, look } = watched();
+    look(WATCH_MS - 1);
+    state.connected = false;
+    assert.deepEqual(state.lost, []);
+    look(1);
+    assert.deepEqual(state.lost, ['its iframe was taken out of the document']);
   });
 });

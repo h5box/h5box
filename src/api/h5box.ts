@@ -1032,7 +1032,7 @@ export class H5Box {
 
   /**
    * Called once if the box stops on its own: for a box in a frame (BootOptions.frame), when the frame went
-   * away (its iframe was taken out of the document, its page crashed, hung or was navigated away). Every call
+   * away (its iframe was taken out of the document, its process crashed or its page was navigated away). Every call
    * then fails with the same error (code EIO); shutdown() still resolves. Boot a new box. Not called for
    * shutdown(); for a box that has already stopped, called at once. Returns what unsubscribes. A lite box's
    * (LiteBox.onFailure) is the same.

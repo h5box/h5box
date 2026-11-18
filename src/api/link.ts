@@ -155,14 +155,23 @@ export interface CallMessage {
   args: unknown[];
 }
 
-export type ToKernelWorker = BootMessage | CallMessage;
+/**
+ * Are you there? The worker (a kernel's or a lite box's) answers `pong` at once on the port it came on, from
+ * its message handler and not through its calls: a sign of life of its own (api/frame.ts watchFrame).
+ */
+export interface PingMessage {
+  type: 'ping';
+}
+
+export type ToKernelWorker = BootMessage | CallMessage | PingMessage;
 
 export type FromKernelWorker =
   /** `lite`: the worker is a lite box's (src/lite), not a kernel's: a frame without shared memory started one. */
   | { type: 'ready'; lite?: LiteInfo }
   | { type: 'boot-error'; error: SerializedError }
   | { type: 'result'; id: number; result?: unknown; error?: SerializedError }
-  | { type: 'event'; event: ServiceEvent };
+  | { type: 'event'; event: ServiceEvent }
+  | { type: 'pong' };
 
 /** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
 export interface KernelPort {
@@ -203,6 +212,8 @@ export class WorkerLink implements KernelLink {
   readonly ready: Promise<void>;
   /** Once ready: what a lite box's worker said of itself (src/lite), or null for a kernel. */
   lite: LiteInfo | null = null;
+  /** Called when the worker answers a ping (PingMessage): a box in a frame watches it (api/frame.ts watchFrame). */
+  onPong: (() => void) | null = null;
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is
@@ -234,6 +245,9 @@ export class WorkerLink implements KernelLink {
           }
           case 'event':
             for (const l of this.listeners) l(msg.event);
+            break;
+          case 'pong':
+            this.onPong?.();
             break;
         }
       };

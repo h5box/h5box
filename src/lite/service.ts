@@ -8,7 +8,7 @@
 // the page.
 
 import { Bash, defineCommand, getCommandNames, InMemoryFs, MountableFs, type CommandName, type CustomCommand, type FsStat, type ResolvedCommandContext } from 'just-bash/browser';
-import { H5BoxError, serializeError, type CallMessage, type FromKernelWorker } from '../api/link.ts';
+import { H5BoxError, serializeError, type CallMessage, type FromKernelWorker, type PingMessage } from '../api/link.ts';
 import { OutputBuffer } from '../api/output.ts';
 import type { HostCommandEvent } from '../kernel/hostcmd.ts';
 import { E } from '../shared/errno.ts';
@@ -429,14 +429,14 @@ export function serveLite(scope: Endpoint, prepare?: () => void): void {
         (err) => peer.postMessage({ type: 'result', id, error: serializeError(err) }),
       );
   };
+  /** Calls, and pings: a sign of life answered at once, whatever the shell's command lines wait for (api/frame.ts watchFrame). */
+  const take = (peer: Peer, msg: CallMessage | PingMessage | null): void => {
+    if (msg?.type === 'call') serve(peer, msg);
+    else if (msg?.type === 'ping') peer.postMessage({ type: 'pong' });
+  };
   const boot = (msg: LiteBootMessage): void => {
     const port = msg.port;
-    if (port) {
-      port.onmessage = (ev: MessageEvent) => {
-        const call = ev.data as CallMessage | null;
-        if (call?.type === 'call') serve(port, call);
-      };
-    }
+    if (port) port.onmessage = (ev: MessageEvent) => take(port, ev.data);
     const events: Peer = port ?? scope;
     const tell = (m: FromKernelWorker): void => {
       scope.postMessage(m);
@@ -451,8 +451,8 @@ export function serveLite(scope: Endpoint, prepare?: () => void): void {
     }
   };
   scope.onmessage = (ev: MessageEvent) => {
-    const msg = ev.data as LiteBootMessage | CallMessage | null;
+    const msg = ev.data as LiteBootMessage | CallMessage | PingMessage | null;
     if (msg?.type === 'lite-boot') boot(msg);
-    else if (msg?.type === 'call') serve(scope, msg);
+    else take(scope, msg);
   };
 }

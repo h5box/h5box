@@ -545,12 +545,13 @@ export default async function ({ page, step, assert, root, url, requested, brows
       assert.match(r.failedWhy, /did not start within 5 s of loading|neither loaded nor started within 20 s: a policy may refuse it/);
       assert.ok(r.failedMs < 25_000, where);
       // A box whose frame went away: everything ends with one error. Taken out of the document, or a new page of
-      // the frame's in the iframe, it knows at once; another page, once the frame has not answered for 10 s (MISSES
-      // looks of WATCH_MS): its process ends 10 to 11 s after the navigation, the call made after it a little less.
+      // the frame's in the iframe, it knows at once; another page, once neither the frame's page nor the box's
+      // worker has answered the ping for 10 s (SILENCE_MS, and MISSES looks): its process ends 10 to 11 s after
+      // the navigation, the call made after it a little less.
       const lost = (why) => `EIO the box's frame stopped responding and was shut down (${why}); boot a new one`;
       for (const [name, why, [from, to]] of [
         ['takenOut', 'its iframe was taken out of the document', [0, 100]],
-        ['navigated', 'its page has not answered for 10 s', [9000, 13_000]],
+        ['navigated', "neither its page nor the box's worker has answered for 10 s", [9000, 13_000]],
         ['reloaded', 'its page was loaded again', [0, 5000]],
       ]) {
         const a = r.away[name];
@@ -562,7 +563,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
       }
     });
 
-    await step("frame: a box whose frame's process crashed knows it, once the frame has not answered for 10 s (Chromium)", async () => {
+    await step("frame: a box whose frame's process crashed knows it, once neither the page nor the worker answered for 10 s (Chromium)", async () => {
       // Only Chromium lets a test crash a frame's renderer (DevTools protocol, Page.crash on the out-of-process
       // frame's target). In a context of its own: other frames of the frame's site would share the process.
       if (browserName !== 'chromium') {
@@ -603,13 +604,96 @@ export default async function ({ page, step, assert, root, url, requested, brows
         await Promise.race([cdp.send('Page.crash').catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2000))]);
         const r = await q.evaluate(() => window.crashed);
         console.log(`  onFailure: ${r[0]}; the process's exit: ${r[1]}; a later call: ${r[2]}; ${r[3]}`);
-        const m = /^EIO the box's frame stopped responding and was shut down \(its page has not answered for 10 s\); boot a new one after (\d+) ms$/.exec(r[0]);
+        const m = /^EIO the box's frame stopped responding and was shut down \(neither its page nor the box's worker has answered for 10 s\); boot a new one after (\d+) ms$/.exec(r[0]);
         assert.ok(m && Number(m[1]) >= 9000 && Number(m[1]) < 13_000, r[0]);
         assert.match(r[1], /^EIO the box's frame stopped responding/);
         assert.deepEqual(r.slice(2), ['EIO', 'shut down']);
       } finally {
         await within(crashContext.close());
         await close();
+      }
+    });
+
+    await step("frame: the frame page's main thread held up for 15 s: the box's calls go on, and it is not taken for gone", async () => {
+      // Held by a synchronous loop, as a page of the box on the frame's origin holds it where the two share an event
+      // loop (no Document-Isolation-Policy: Firefox, WebKit) or a breakpoint does. The box's worker answers the
+      // watch's pings meanwhile (api/frame.ts watchFrame), and its calls. Playwright reaches the frame's document
+      // where it reaches frames of an isolated page (not Firefox's).
+      const booted = await p.evaluate(
+        async ([frameUrl, frameOrigin]) => {
+          const parent = document.body.appendChild(document.createElement('div'));
+          parent.id = 'held-root';
+          let timer;
+          const box = await Promise.race([
+            window.boot({ frame: { url: frameUrl, parent }, rootfs: `${frameOrigin}/rootfs.h5img` }),
+            new Promise((resolve) => (timer = setTimeout(() => resolve(null), 30_000))),
+          ]);
+          clearTimeout(timer);
+          if (!box) return 'boot() did not end within 30 s';
+          window.held = { box, heard: [] };
+          box.onFailure((err) => window.held.heard.push(`${err.code} ${err.message}`));
+          return 'booted';
+        },
+        [frameUrl, frameOrigin],
+      );
+      assert.equal(booted, 'booted');
+      try {
+        const held = await (await p.$('#held-root iframe'))?.contentFrame();
+        if (!held || !(await within(held.evaluate(() => location.pathname), 5000))) {
+          console.log(`  skipped: Playwright does not reach the frame's document in ${browserName}`);
+          return;
+        }
+        // A call a second from the embedding page, through the hold and after it (each given 5 s).
+        const calls = p.evaluate(async () => {
+          const out = [];
+          const t0 = performance.now();
+          while (performance.now() - t0 < 19_000) {
+            const at = performance.now();
+            let timer;
+            const r = await Promise.race([
+              window.held.box.exists('/').then(String, (err) => err.code),
+              new Promise((resolve) => (timer = setTimeout(() => resolve('no answer within 5 s'), 5000))),
+            ]);
+            clearTimeout(timer);
+            out.push({ at: Math.round(at - t0), r, ms: Math.round(performance.now() - at) });
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+          return out;
+        });
+        await p.waitForTimeout(1500);
+        const t0 = Date.now();
+        const spun = await Promise.race([
+          held.evaluate(() => {
+            const end = performance.now() + 15_000;
+            while (performance.now() < end);
+            return 'held';
+          }),
+          new Promise((resolve) => setTimeout(() => resolve('the hold did not end within 30 s'), 30_000)),
+        ]);
+        const heldMs = Date.now() - t0;
+        const answered = await calls;
+        const after = await p.evaluate(async () => {
+          // A few more looks; then a command, which the kernel runs.
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          let timer;
+          const r = await Promise.race([
+            window.held.box.exec('echo after the hold').then((x) => x.stdout, (err) => err.code),
+            new Promise((resolve) => (timer = setTimeout(() => resolve('no end within 10 s'), 10_000))),
+          ]);
+          clearTimeout(timer);
+          return { exec: r, heard: window.held.heard };
+        });
+        const during = answered.filter((c) => c.at >= 1500 && c.at < 1500 + heldMs);
+        console.log(`  ${spun} ${heldMs} ms; calls during it: ${during.map((c) => `${c.r} in ${c.ms} ms`).join(', ')}; after: ${JSON.stringify(after)}`);
+        assert.equal(spun, 'held');
+        assert.deepEqual([after.exec, after.heard], ['after the hold\n', []]);
+        assert.ok(answered.every((c) => c.r === 'true'), JSON.stringify(answered));
+        // Where the frame has a process of its own (Chromium, with DIP), the embedding page went on meanwhile: its
+        // calls were answered by the worker in the hold, at once. Elsewhere the page waited with the frame.
+        const pageWent = answered.every((c, i) => i === 0 || c.at - answered[i - 1].at < 4000);
+        if (browserName === 'chromium') assert.ok(pageWent && during.length >= 10 && during.every((c) => c.ms < 1000), JSON.stringify(answered));
+      } finally {
+        await within(p.evaluate(() => window.held?.box.shutdown().then(() => document.getElementById('held-root')?.remove())));
       }
     });
 

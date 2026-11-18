@@ -96,6 +96,25 @@ const failure = (p: Promise<unknown>) =>
   );
 
 describe('lite box: command lines', () => {
+  it("answers a ping at once on the port it came on, while a command line runs (the watch of a box in a frame)", async () => {
+    const { port1, port2 } = new MessageChannel();
+    serveLite(port2 as never);
+    const link = new WorkerLink(port1 as never, { type: 'lite-boot', reason: REASON }, () => {
+      port1.close();
+      port2.close();
+    });
+    await link.ready;
+    let pongs = 0;
+    link.onPong = () => pongs++;
+    const box = await startLite(link, {});
+    const running = box.exec('sleep 0.3; echo done');
+    port1.postMessage({ type: 'ping' });
+    await sleep(100);
+    assert.equal(pongs, 1);
+    assert.equal((await running).stdout, 'done\n');
+    await box.shutdown();
+  });
+
   it('runs the shell: pipes, redirections, variables, here-documents, functions, loops', async () => {
     const box = await lite();
     assert.equal(box.mode, 'lite');
