@@ -6,6 +6,7 @@
 
 import type { ExecOptions, ExecResult } from '../api/exec.ts';
 import type { CommandLimits, H5Box } from '../api/h5box.ts';
+import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
@@ -49,7 +50,7 @@ export const AGENT_NOTES = '/etc/h5box/agent.md';
  * commands that have a description (box.registerCommand); '' if there is
  * neither. From a box, or a toolkit (its own notes).
  */
-export async function readAgentNotes(from: H5Box | Toolkit, path = AGENT_NOTES): Promise<string> {
+export async function readAgentNotes(from: H5Box | LiteBox | Toolkit, path = AGENT_NOTES): Promise<string> {
   if ('notes' in from) return from.notes();
   let notes = '';
   try {
@@ -61,7 +62,7 @@ export async function readAgentNotes(from: H5Box | Toolkit, path = AGENT_NOTES):
 }
 
 /** What a model is told of the box's host commands: those registered with a description. */
-function hostCommandNotes(box: H5Box): string {
+function hostCommandNotes(box: H5Box | LiteBox): string {
   const described = box.commands().filter((c) => c.description);
   if (described.length === 0) return '';
   return [
@@ -74,7 +75,7 @@ function hostCommandNotes(box: H5Box): string {
 }
 
 /** `systemPrompt` followed by the box's notes for a model, if it has any. */
-export async function withAgentNotes(from: H5Box | Toolkit, systemPrompt: string, path = AGENT_NOTES): Promise<string> {
+export async function withAgentNotes(from: H5Box | LiteBox | Toolkit, systemPrompt: string, path = AGENT_NOTES): Promise<string> {
   const notes = await readAgentNotes(from, path);
   return notes ? `${systemPrompt.trimEnd()}\n\n${notes}\n` : systemPrompt;
 }
@@ -179,6 +180,19 @@ export abstract class Toolkit {
 
   constructor(options: ToolkitOptions = {}) {
     this.options = { cwd: '/root', ...options };
+  }
+
+  /** The box's kind: 'lite' (docs/lite.md) has no checkpoints and no background processes. */
+  get mode(): 'full' | 'lite' {
+    return 'full';
+  }
+
+  /**
+   * Whether the model gets the checkpoint tools: options.checkpoints, and a
+   * box that can take them. The adapters offer them and run them only then.
+   */
+  get offersCheckpoints(): boolean {
+    return !!this.options.checkpoints && this.mode !== 'lite';
   }
 
   /**
@@ -481,18 +495,26 @@ export abstract class Toolkit {
 
 }
 
-/** The tools, run in a box in this thread's reach (a page's, or one under Node). */
+/**
+ * The tools, run in a box in this thread's reach (a page's, or one under
+ * Node): a full box, or a lite one (docs/lite.md), whose shell is its own
+ * (LiteShell) and which has no background jobs or checkpoints.
+ */
 export class AgentToolkit extends Toolkit {
-  readonly box: H5Box;
+  readonly box: H5Box | LiteBox;
   readonly files: Files;
   readonly jobs: Jobs;
-  private session: Promise<ShellSession> | null = null;
+  private session: Promise<ShellOps & { readonly closed: boolean }> | null = null;
 
-  constructor(box: H5Box, options: ToolkitOptions = {}) {
+  constructor(box: H5Box | LiteBox, options: ToolkitOptions = {}) {
     super(options);
     this.box = box;
     this.files = new Files(box, { cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')) });
     this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
+  }
+
+  override get mode(): 'full' | 'lite' {
+    return this.box.mode;
   }
 
   /** The image's notes for a model and the box's host commands that have a description (readAgentNotes). */
@@ -500,13 +522,16 @@ export class AgentToolkit extends Toolkit {
     return readAgentNotes(this.box, this.options.notesPath);
   }
 
+  /** A new shell session in the box, with `options` (ShellSession, or a lite box's LiteShell). */
+  openShell(options: ShellOptions): Promise<ShellOps & { readonly closed: boolean }> {
+    const box = this.box;
+    return box.mode === 'lite' ? Promise.resolve(box.openShell(options)) : ShellSession.start(box, options);
+  }
+
   /** The shell session, started on first use (and again after it was closed). */
-  shell(): Promise<ShellSession> {
-    const session = (this.session ??= ShellSession.start(this.box, {
-      // Per stream: stdout and stderr together stay within maxOutputChars.
-      maxOutputBytes: Math.ceil(this.maxChars / 2),
-      ...this.options,
-    }).catch((err) => {
+  shell(): Promise<ShellOps> {
+    // Per stream: stdout and stderr together stay within maxOutputChars.
+    const session = (this.session ??= this.openShell({ maxOutputBytes: Math.ceil(this.maxChars / 2), ...this.options }).catch((err) => {
       if (this.session === session) this.session = null;
       throw err;
     }));

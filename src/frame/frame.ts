@@ -15,9 +15,12 @@
 // this origin, the Wisp gateway and what the embedder listed, nothing else.
 //
 // Everything h5box needs is next to this page: kernel.worker.js,
-// process.worker.js and portal.sw.js.
+// process.worker.js and portal.sw.js, and lite.worker.js, which a frame
+// without shared memory starts instead of the kernel when the embedder asks
+// for a lite box (BootOptions.fallback, docs/lite.md).
 
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
+import type { LiteBootMessage } from '../lite/protocol.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { servePortals } from '../portal/client.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
@@ -26,6 +29,7 @@ import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
 const processUrl = new URL('process.worker.js', location.href).href;
 const serviceWorkerUrl = new URL('portal.sw.js', location.href).href;
+const liteWorkerUrl = new URL('lite.worker.js', location.href).href;
 
 async function download(url: string): Promise<string> {
   const res = await fetch(url);
@@ -51,8 +55,23 @@ function enforce(policy: string): void {
   document.head.append(meta);
 }
 
+/**
+ * A lite box's worker in place of the kernel (docs/lite.md): on this origin, from a blob: URL and under this
+ * frame's policy, which lets it reach nothing but this origin (and the worker drops even that).
+ */
+async function startLite(boot: FrameBoot, reason: string, port: MessagePort, control: MessagePort): Promise<void> {
+  enforce(framePolicy(serviceWorkerUrl, []));
+  const worker = new Worker(workerScriptUrl(liteWorkerUrl, await download(liteWorkerUrl)), { name: 'h5box-lite' });
+  worker.onerror = (ev: ErrorEvent) => control.postMessage({ type: 'failed', message: ev.message } satisfies FrameReply);
+  const message: LiteBootMessage = { type: 'lite-boot', reason, hostname: boot.hostname, fsBytes: boot.limits?.fsBytes, port };
+  worker.postMessage(message, [port]);
+}
+
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
-  if (unsupported) throw unsupported;
+  if (unsupported) {
+    if (boot.fallback === 'lite') return startLite(boot, unsupported.message, port, control);
+    throw unsupported;
+  }
   const wisp = boot.network?.wisp;
   enforce(framePolicy(serviceWorkerUrl, [...(wisp ? [wisp] : []), ...boot.connect], fetchSources(boot.network)));
   const [kernelSource, processSource] = await scripts;

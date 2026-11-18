@@ -1,0 +1,449 @@
+// The worker of a lite box (docs/lite.md): a bash emulator in JavaScript
+// (just-bash) over a file system in memory, behind the same transport as a
+// kernel worker (api/link.ts). It runs nothing but just-bash's own commands
+// and the embedder's host commands; anything else a page asks of it fails
+// with EOPNOTSUPP. The interpreter does not yield between commands, which is
+// why it lives in a worker of its own: a busy loop stops at the shell's limits
+// (commands, loop iterations) or at the command's deadline, never blocking
+// the page.
+
+import { Bash, defineCommand, getCommandNames, InMemoryFs, MountableFs, type CommandName, type CustomCommand, type FsStat, type ResolvedCommandContext } from 'just-bash/browser';
+import { H5BoxError, serializeError, type CallMessage, type FromKernelWorker } from '../api/link.ts';
+import { OutputBuffer } from '../api/output.ts';
+import type { HostCommandEvent } from '../kernel/hostcmd.ts';
+import { E } from '../shared/errno.ts';
+import { DEFAULT_MAX_COMMAND_CALLS, HOST_COMMAND_NAME } from '../shared/hostcmd.ts';
+import { liteNotes } from './notes.ts';
+import type { FileEntry, FileStat, LiteBootMessage, LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
+
+/** Bytes of output one command line may produce (stdout and stderr together), and one host command call. */
+export const LITE_MAX_OUTPUT = 16 << 20;
+/** Bytes of files a lite box keeps unless BootOptions.limits.fsBytes says otherwise. */
+export const LITE_FS_BYTES = 256 << 20;
+/** Where the notes for a model are (as in every box's image: src/agent/toolkit.ts AGENT_NOTES). */
+const NOTES = '/etc/h5box/agent.md';
+
+/**
+ * just-bash's commands that cannot work here: compression needs node:zlib
+ * (bundled as a stub, src/lite/zlib.ts), html-to-markdown a DOM.
+ */
+const UNAVAILABLE = new Set(['gzip', 'gunzip', 'zcat', 'html-to-markdown']);
+
+/** Variables the shell sets itself, which a session does not carry to its next command. */
+const SHELL_OWN = new Set(['?', 'IFS', 'OPTIND', 'SHELLOPTS', 'BASHOPTS', 'OSTYPE', 'MACHTYPE', 'HOSTTYPE', 'PWD', 'PPID', 'UID', 'EUID']);
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** A byte string (one char a byte, as just-bash gives stdin) as bytes. */
+function latin1Bytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/** Bytes as a byte string. */
+function latin1String(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.byteLength; i += 0x2000) s += String.fromCharCode(...b.subarray(i, i + 0x2000));
+  return s;
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
+/** just-bash's file system errors say their errno first ("ENOENT: no such file ..."): as an H5BoxError. */
+function fsError(err: unknown): H5BoxError {
+  const message = String((err as Error)?.message ?? err);
+  const name = /^E([A-Z]+)\b/.exec(message)?.[1];
+  const errno = name ? (E as Record<string, number>)[name] : undefined;
+  return new H5BoxError(message, errno ?? E.IO);
+}
+
+async function fsCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw fsError(err);
+  }
+}
+
+function entryType(st: Pick<FsStat, 'isFile' | 'isDirectory' | 'isSymbolicLink'>): FileEntry['type'] {
+  return st.isSymbolicLink ? 'symlink' : st.isDirectory ? 'directory' : st.isFile ? 'file' : 'other';
+}
+
+/** The parent directory of an absolute path. */
+function parentOf(path: string): string {
+  return path.slice(0, path.replace(/\/+$/, '').lastIndexOf('/')) || '/';
+}
+
+/** A command line that runs `name` itself (an argv command's first word, quoted for the shell). */
+function quoted(name: string): string {
+  return `'${name.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A command line that is running: what ends it. */
+interface Run {
+  readonly abort: AbortController;
+  timedOut: boolean;
+  aborted: boolean;
+}
+
+/** What a host command gives just-bash: its stdout as bytes (one char a byte). */
+type HostResult = { stdout: string; stderr: string; exitCode: number; stdoutKind?: 'bytes' };
+
+/** A host command call: its stdin, given whole, and the output its handler wrote. */
+interface HostCall {
+  name: string;
+  stdin: Uint8Array;
+  at: number;
+  out: Uint8Array[];
+  err: Uint8Array[];
+  size: number;
+  exit(code: number): void;
+}
+
+export interface LiteServiceOptions {
+  /** just-bash's defense in depth (blocks Function, eval, ... while a command runs). On in the browser's worker. */
+  defenseInDepth?: boolean;
+}
+
+export class LiteService {
+  readonly info: LiteInfo;
+  /** Mountable, so that directories can be mounted into it later (docs/lite.md, 以后): memory under all of it for now. */
+  private readonly fs: MountableFs;
+  private readonly commands: CommandName[];
+  private readonly hostname: string;
+  private readonly emit: (event: HostCommandEvent) => void;
+  private readonly options: LiteServiceOptions;
+  private readonly runs = new Map<number, Run>();
+  /** Host commands: names and descriptions (the page holds the handlers: api/hostcmd.ts). */
+  private readonly registered = new Map<string, string | undefined>();
+  private readonly calls = new Map<number, HostCall>();
+  private nextCall = 1;
+  private maxCalls = DEFAULT_MAX_COMMAND_CALLS;
+  private closed = false;
+
+  constructor(boot: LiteBootMessage, emit: (event: HostCommandEvent) => void, options: LiteServiceOptions = {}) {
+    this.emit = emit;
+    this.options = options;
+    this.hostname = boot.hostname ?? 'h5box';
+    this.commands = (getCommandNames() as CommandName[]).filter((c) => !UNAVAILABLE.has(c)).sort();
+    const memory = new InMemoryFs(undefined, { maxTotalBytes: boot.fsBytes ?? LITE_FS_BYTES });
+    for (const dir of ['/root', '/home', '/tmp', '/etc/h5box']) memory.mkdirSync(dir, { recursive: true });
+    // hostname and whoami are just-bash's names too: this box answers them itself (ownCommands).
+    const commands = [...new Set([...this.commands, 'hostname', 'whoami'])].sort();
+    memory.writeFileSync(NOTES, liteNotes(commands));
+    this.fs = new MountableFs({ base: memory });
+    this.info = { reason: boot.reason, commands };
+  }
+
+  // --- command lines ----------------------------------------------------------------
+
+  /** Runs a command line to its end (or its deadline, or an abort). */
+  async exec(req: LiteExecRequest): Promise<LiteExecReply> {
+    if (this.closed) throw new H5BoxError('the box was shut down', E.CANCELED);
+    const st = await this.fs.stat(req.cwd).catch(() => null);
+    if (!st?.isDirectory) throw new H5BoxError(`${req.cwd}: no such directory`, E.NOENT);
+    const t0 = Date.now();
+    const run: Run = { abort: new AbortController(), timedOut: false, aborted: false };
+    this.runs.set(req.id, run);
+    // The shell's own deadline stops it even in a loop that never yields; this ends it while it waits (sleep, a host command).
+    const timer = setTimeout(() => {
+      run.timedOut = true;
+      run.abort.abort();
+    }, req.timeoutMs);
+    try {
+      const bash = new Bash({
+        fs: this.fs,
+        cwd: req.cwd,
+        env: req.env,
+        commands: this.commands,
+        customCommands: this.ownCommands(req.id, run),
+        executionLimits: { maxExecutionTimeMs: req.timeoutMs, maxOutputSize: LITE_MAX_OUTPUT },
+        processInfo: { pid: req.id, ppid: 1, uid: 0, gid: 0 },
+        defenseInDepth: this.options.defenseInDepth ?? false,
+      });
+      // Text: just-bash keeps text in strings, and bytes that are not UTF-8 would not come out as they went in anyway.
+      const stdin = req.stdin instanceof Uint8Array ? decoder.decode(req.stdin) : req.stdin;
+      const command = req.args ? quoted(req.command) : req.command;
+      // A failure the shell does not turn into a status (a full file system under a redirection) fails the command line, as in a shell.
+      const r = await bash.exec(command, { signal: run.abort.signal, args: req.args, stdin, rawScript: true }).catch((err: unknown) => ({
+        stdout: '',
+        stdoutKind: undefined,
+        stdoutEncoding: undefined,
+        stderr: `bash: ${fsError(err).message}\n`,
+        exitCode: 1,
+        env: { PWD: req.cwd } as Record<string, string>,
+      }));
+      if (!run.aborted && !run.timedOut && Date.now() - t0 >= req.timeoutMs) run.timedOut = true;
+      const ended = run.timedOut || run.aborted;
+      const out = new OutputBuffer(req.maxOutputBytes);
+      const err = new OutputBuffer(req.maxOutputBytes);
+      out.push(r.stdoutKind === 'bytes' || r.stdoutEncoding === 'binary' ? latin1Bytes(r.stdout) : encoder.encode(r.stdout));
+      // The shell's own words on the deadline or the abort: the result says it.
+      err.push(encoder.encode(ended ? r.stderr.replace(/^bash: .*(?:deadline|aborted).*\n?$/m, '') : r.stderr));
+      const reply: LiteExecReply = {
+        stdout: req.binary ? out.bytes() : out.text(),
+        stderr: req.binary ? err.bytes() : err.text(),
+        exitCode: ended ? null : r.exitCode,
+        timedOut: run.timedOut,
+        aborted: run.aborted && !run.timedOut,
+        truncated: out.truncated || err.truncated,
+        durationMs: Date.now() - t0,
+      };
+      if (req.state) {
+        reply.cwd = r.env.PWD || req.cwd;
+        reply.vars = Object.fromEntries(Object.entries(r.env).filter(([name]) => !SHELL_OWN.has(name) && !name.startsWith('BASH')));
+      }
+      return reply;
+    } finally {
+      clearTimeout(timer);
+      this.runs.delete(req.id);
+    }
+  }
+
+  /** Ends command line `id` (box.exec's signal): at the shell's next pause, or at its limits. */
+  abort(id: number): void {
+    const run = this.runs.get(id);
+    if (!run || run.abort.signal.aborted) return;
+    run.aborted = true;
+    run.abort.abort();
+  }
+
+  /** The commands this box adds to just-bash's: hostname and whoami as a box has them, and the host commands. */
+  private ownCommands(pid: number, run: Run): CustomCommand[] {
+    const own: CustomCommand[] = [
+      defineCommand('hostname', async () => ({ stdout: `${this.hostname}\n`, stderr: '', exitCode: 0 })),
+      defineCommand('whoami', async () => ({ stdout: 'root\n', stderr: '', exitCode: 0 })),
+    ];
+    for (const name of this.registered.keys()) own.push(defineCommand(name, (args, ctx) => this.hostCall(name, args, ctx, pid, run)));
+    return own;
+  }
+
+  // --- host commands (served as the kernel serves them: api/hostcmd.ts calls these) ---------------
+
+  private hostCall(name: string, args: string[], ctx: ResolvedCommandContext, pid: number, run: Run): Promise<HostResult> {
+    if (!this.registered.has(name)) return Promise.resolve<HostResult>({ stdout: '', stderr: `${name}: not a command of this box's host application (any more)\n`, exitCode: 127 });
+    if (this.calls.size >= this.maxCalls) {
+      return Promise.resolve<HostResult>({ stdout: '', stderr: `${name}: too many calls to the host application are in progress; try again later\n`, exitCode: 126 });
+    }
+    return new Promise<HostResult>((resolve) => {
+      const id = this.nextCall++;
+      const signals = [run.abort.signal, ctx.signal].filter((s): s is AbortSignal => !!s);
+      const ended = (): void => {
+        if (!this.calls.delete(id)) return;
+        const how = run.timedOut ? 'its command timed out' : this.closed ? 'the box was shut down' : 'its command was aborted';
+        this.emit({ type: 'hostcmd-end', id, reason: `${name} ended before its handler did: ${how}` });
+        resolve({ stdout: '', stderr: '', exitCode: 130 });
+      };
+      const call: HostCall = {
+        name,
+        stdin: latin1Bytes(ctx.stdin as unknown as string), // a ByteString: one char a byte
+        at: 0,
+        out: [],
+        err: [],
+        size: 0,
+        exit: (code) => {
+          for (const s of signals) s.removeEventListener('abort', ended);
+          resolve({ stdout: latin1String(concat(call.out)), stdoutKind: 'bytes', stderr: decoder.decode(concat(call.err)), exitCode: code });
+        },
+      };
+      this.calls.set(id, call);
+      for (const s of signals) s.addEventListener('abort', ended, { once: true });
+      const env = ctx.exportedEnv ?? Object.fromEntries(ctx.env);
+      this.emit({
+        type: 'hostcmd',
+        id,
+        name,
+        argv: [name, ...args],
+        env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
+        cwd: ctx.cwd,
+        pid,
+        cmd: pid,
+        tty: { stdin: false, stdout: false, stderr: false },
+      });
+      if (signals.some((s) => s.aborted)) ended();
+    });
+  }
+
+  private call(id: number): HostCall {
+    const call = this.calls.get(id);
+    if (!call) throw new H5BoxError('the call has ended', E.CANCELED);
+    return call;
+  }
+
+  hostCommandRegister(name: string, description: string | undefined): boolean {
+    if (!HOST_COMMAND_NAME.test(name)) throw new H5BoxError(`not a valid command name: ${JSON.stringify(name)}`, E.INVAL);
+    this.registered.set(name, description);
+    return true;
+  }
+
+  hostCommandUnregister(name: string): boolean {
+    return this.registered.delete(name);
+  }
+
+  hostCommandList(): { name: string; description?: string }[] {
+    return [...this.registered].map(([name, description]) => (description ? { name, description } : { name }));
+  }
+
+  hostCommandMaxCalls(n: number): void {
+    if (!Number.isInteger(n) || n < 1) throw new H5BoxError(`not a number of calls: ${n}`, E.INVAL);
+    this.maxCalls = n;
+  }
+
+  /** The next piece of the call's stdin, at most `max` bytes; none at its end. */
+  hostCommandRead(id: number, max: number): Uint8Array {
+    const call = this.call(id);
+    const piece = call.stdin.slice(call.at, call.at + max);
+    call.at += piece.byteLength;
+    return piece;
+  }
+
+  hostCommandWrite(id: number, fd: 1 | 2, data: Uint8Array): void {
+    const call = this.call(id);
+    call.size += data.byteLength;
+    if (call.size > LITE_MAX_OUTPUT) {
+      throw new H5BoxError(`${call.name}: a host command of a lite box writes at most ${LITE_MAX_OUTPUT >> 20} MiB`, E.FBIG);
+    }
+    (fd === 2 ? call.err : call.out).push(data);
+  }
+
+  hostCommandExit(id: number, code: number): void {
+    const call = this.call(id);
+    this.calls.delete(id);
+    call.exit(code);
+  }
+
+  // --- files ------------------------------------------------------------------------
+
+  readFile(path: string): Promise<Uint8Array> {
+    return fsCall(() => this.fs.readFileBuffer(path));
+  }
+
+  /** Writes a whole file, creating parent directories as needed. */
+  writeFile(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+    return fsCall(async () => {
+      await this.fs.mkdir(parentOf(path), { recursive: true });
+      await this.fs.writeFile(path, data);
+      await this.fs.chmod(path, mode);
+    });
+  }
+
+  readdir(path: string): Promise<FileEntry[]> {
+    return fsCall(async () => {
+      const names = await this.fs.readdir(path);
+      return Promise.all(names.map(async (name) => ({ name, type: entryType(await this.fs.lstat(`${path.replace(/\/$/, '')}/${name}`)) })));
+    });
+  }
+
+  stat(path: string): Promise<FileStat> {
+    return fsCall(async () => {
+      const st = await this.fs.stat(path);
+      return { type: entryType(st), size: st.size, mode: st.mode & 0o7777, mtimeMs: st.mtime.getTime() };
+    });
+  }
+
+  exists(path: string): Promise<boolean> {
+    return this.fs.exists(path);
+  }
+
+  mkdir(path: string, recursive: boolean, mode = 0o755): Promise<void> {
+    return fsCall(async () => {
+      await this.fs.mkdir(path, { recursive });
+      await this.fs.chmod(path, mode);
+    });
+  }
+
+  remove(path: string, recursive: boolean): Promise<void> {
+    return fsCall(() => this.fs.rm(path, { recursive }));
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return fsCall(() => this.fs.mv(from, to));
+  }
+
+  symlink(target: string, path: string): Promise<void> {
+    return fsCall(() => this.fs.symlink(target, path));
+  }
+
+  chmod(path: string, mode: number): Promise<void> {
+    return fsCall(() => this.fs.chmod(path, mode));
+  }
+
+  /** Ends every command line; the page ends the worker a moment later. */
+  shutdown(): void {
+    this.closed = true;
+    for (const run of this.runs.values()) {
+      run.aborted = true;
+      run.abort.abort();
+    }
+  }
+}
+
+/** Where results and events go: the worker's own scope, or the embedder's port (a box in a frame). */
+interface Peer {
+  postMessage(message: FromKernelWorker): void;
+}
+
+interface Endpoint extends Peer {
+  onmessage: ((ev: MessageEvent) => void) | null;
+}
+
+/**
+ * Serves a lite box on `scope` (a worker's global, or a port in tests), as
+ * the kernel's worker serves a kernel (kernel/worker.web.ts): it waits for
+ * a LiteBootMessage, then answers calls; a method it does not have fails
+ * with EOPNOTSUPP.
+ */
+export function serveLite(scope: Endpoint, options: LiteServiceOptions = {}, prepare?: () => void): void {
+  let service: LiteService | null = null;
+  const serve = (peer: Peer, { id, method, args }: CallMessage): void => {
+    const target = service as unknown as Record<string, (...a: unknown[]) => unknown> | null;
+    Promise.resolve()
+      .then(() => {
+        if (!target) throw new H5BoxError('the lite box has not started', E.IO);
+        if (typeof target[method] !== 'function' || method === 'constructor') {
+          throw new H5BoxError(`EOPNOTSUPP: ${method} is not available in a lite box`, E.OPNOTSUPP);
+        }
+        return target[method](...args);
+      })
+      .then(
+        (result) => peer.postMessage({ type: 'result', id, result }),
+        (err) => peer.postMessage({ type: 'result', id, error: serializeError(err) }),
+      );
+  };
+  const boot = (msg: LiteBootMessage): void => {
+    const port = msg.port;
+    if (port) {
+      port.onmessage = (ev: MessageEvent) => {
+        const call = ev.data as CallMessage | null;
+        if (call?.type === 'call') serve(port, call);
+      };
+    }
+    const events: Peer = port ?? scope;
+    const tell = (m: FromKernelWorker): void => {
+      scope.postMessage(m);
+      port?.postMessage(m);
+    };
+    try {
+      prepare?.();
+      service = new LiteService(msg, (event) => events.postMessage({ type: 'event', event }), options);
+      tell({ type: 'ready', lite: service.info });
+    } catch (err) {
+      tell({ type: 'boot-error', error: serializeError(err) });
+    }
+  };
+  scope.onmessage = (ev: MessageEvent) => {
+    const msg = ev.data as LiteBootMessage | CallMessage | null;
+    if (msg?.type === 'lite-boot') boot(msg);
+    else if (msg?.type === 'call') serve(scope, msg);
+  };
+}

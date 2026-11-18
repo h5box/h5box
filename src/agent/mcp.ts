@@ -19,7 +19,8 @@ export interface McpOptions {
   tools?: string[];
   /**
    * Offer checkpoint and restore_checkpoint too (docs/snapshots.md). Default:
-   * whether the toolkit has options.checkpoints (false for a function).
+   * whether the toolkit offers them (Toolkit.offersCheckpoints: not in a lite
+   * box; false for a function).
    */
   checkpoints?: boolean;
 }
@@ -54,7 +55,7 @@ export function createMcpServer(toolkit: Toolkit | (() => Toolkit | Promise<Tool
   const kit = typeof toolkit === 'function' ? toolkit : () => toolkit;
   const allowed = typeof toolkit === 'function' ? null : (toolkit as { tools?: readonly ToolGroup[] }).tools;
   const server = new McpServer({ name: options.name ?? 'h5box', version: options.version ?? '1' }, { instructions: INSTRUCTIONS });
-  const checkpoints = options.checkpoints ?? (typeof toolkit !== 'function' && !!toolkit.options.checkpoints);
+  const checkpoints = options.checkpoints ?? (typeof toolkit !== 'function' && toolkit.offersCheckpoints);
   for (const tool of [...GENERIC_TOOLS, ...(checkpoints ? CHECKPOINT_TOOLS : [])]) {
     if (options.tools ? !options.tools.includes(tool.name) : allowed && !NEEDS[tool.name].every((g) => allowed.includes(g))) continue;
     server.registerTool(

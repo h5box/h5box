@@ -9,6 +9,14 @@ agent 的模型循环跑在 box 外面（嵌入方的应用或后端），box �
 
 本文讲模型循环和 box 在同一个页面或同一个 Node 进程里的情形。模型循环在所有者的后端、box 在最终用户的浏览器里，或者要用 MCP 接入，见 [agent-remote.md](agent-remote.md)。
 
+**页面拿不到共享内存时**（Firefox、Safari 里嵌入页面不能跨源隔离）：`boot({ fallback: 'lite' })` 给一个精简 box（[lite.md](lite.md)）。它是 JavaScript 模拟的 bash 加内存里的文件，没有真实程序，`box.mode` 为 `'lite'`。
+
+- 下面的工具照常用：`new AgentToolkit(box)` 不用分支，bash 工具、文件工具、grep 与 glob、宿主命令、环境说明都在。
+- 给模型的说明写明这是受限的 shell：有哪些命令，没有 git、python、node，不能联网、不能起服务。
+- 检查点工具不交给模型：`genericTools(kit)`、MCP 自动去掉，Claude 用 `claudeTools({ checkpoints: kit })`；判断用 `kit.offersCheckpoints`。
+- 后台任务（`kit.jobs`）以 `EOPNOTSUPP` 拒绝。
+- 会话保留工作目录和变量，不保留函数和别名。
+
 ## 公共 API
 
 ### `box.exec(command, options)`
@@ -73,7 +81,7 @@ const kit = new AgentToolkit(box, { cwd: '/root', timeoutMs: 120_000, maxOutputC
 
 `AgentToolkit` 继承基类 `Toolkit`。给模型的文本都在基类里，它只要求子类提供 `files`、`jobs`、`shell()`、`exec()`、`close()` 和上面四个检查点方法。
 
-- 适配层（Claude、OpenAI、通用工具、MCP）接受任何 `Toolkit`。
+- 适配层（Claude、OpenAI、通用工具、MCP）接受任何 `Toolkit`。检查点工具只在 `kit.offersCheckpoints` 时给出：`options.checkpoints` 开着，而且 box 能建检查点（精简 box 不能，[lite.md](lite.md)）。
 - 跨连接使用远程 box 的 `RemoteToolkit` 也是一个 `Toolkit`（[agent-remote.md](agent-remote.md)），同样的调用给出逐字相同的结果。
 - 工具出错时抛 `ToolError`。判断要用 `isToolError(err)`，`instanceof` 不行：`dist/agent.js` 与源码各有一份类，`isToolError` 两份都认。
 
@@ -352,7 +360,7 @@ for (;;) {
 怎么交给模型：
 
 - 通用工具：`genericTools(kit)` 在开着时多出这两个，`toolDefinitions(format, genericTools(kit))`；`runTool` 只在开着时认这两个名字。
-- Claude：`claudeTools({ checkpoints: true })` 把它们作为自定义工具加在后面，`runClaudeTool` 认它们。
+- Claude：`claudeTools({ checkpoints: kit })` 在工具集提供它们时把它们作为自定义工具加在后面（写 `true` 则总是加），`runClaudeTool` 认它们。
 - OpenAI：`runOpenAIToolCalls` 认这两个名字的 `function_call`；`tools` 里自己加上 `toolDefinitions('openai-responses', CHECKPOINT_TOOLS)`。
 - MCP：工具集开着（或 `createMcpServer(kit, { checkpoints: true })`）时列出。
 - 关着时这两个名字留给嵌入方自己的工具：Claude 与 OpenAI 的适配不接，通用工具答 unknown tool。

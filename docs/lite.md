@@ -1,0 +1,279 @@
+# 精简 box：没有共享内存时的模拟 shell
+
+h5box 的每个进程在自己的 Worker 里跑，靠共享内存同步等内核。页面（或 frame）拿不到共享内存时，完整的 box 跑不起来，`boot()` 当即以 `EOPNOTSUPP` 拒绝（[architecture.md](architecture.md) 的“没有共享内存时”）。
+
+`boot({ fallback: 'lite' })` 让这种情形下仍能拿到一个**精简 box**（`LiteBox`）：
+
+- 里面不跑真实程序，而是一个用 JavaScript 写的 bash 模拟器（[just-bash](https://github.com/vercel-labs/just-bash)），配一个内存里的文件系统。
+- 够 AI agent 干点轻活：跑命令行（管道、重定向、变量、简单脚本、常用文本命令），读写文件，用 agent 的工具和嵌入方的宿主命令。
+- 拿得到共享内存时，`boot()` 照常返回完整的 box，带不带这个选项都一样；不带这个选项时，行为也和以前一样。
+
+## 什么时候会回退
+
+| 情形 | 不带 `fallback` | 带 `fallback: 'lite'` |
+| --- | --- | --- |
+| 页面跨源隔离（COOP + COEP） | 完整的 box | 完整的 box |
+| 页面不隔离、不用 frame | `EOPNOTSUPP` | 精简 box，跑在页面的 Worker 里 |
+| 用 frame，frame 隔离（Chromium 137 起靠 `Document-Isolation-Policy`；或嵌入页面隔离） | 完整的 box | 完整的 box |
+| 用 frame，frame 不隔离（Firefox、Safari 里嵌入页面不隔离时） | frame 加载完即 `EOPNOTSUPP` | 精简 box，跑在 frame 的源上的 Worker 里 |
+
+```js
+const box = await boot({ rootfs, fallback: 'lite', commands });
+if (box.mode === 'lite') {
+  // box.reason：为什么回退（原本那条 EOPNOTSUPP 错误的消息）
+  // box.ignoredOptions：没照办的 boot 选项，如 ['rootfs', 'storageKey']
+}
+const kit = new AgentToolkit(box);   // 两种 box 都一样用
+```
+
+TypeScript 里：
+
+- `boot({ fallback: 'lite' })` 的类型是 `Promise<H5Box | LiteBox>`；不带的仍是 `Promise<H5Box>`。
+- 两者都有 `mode`（`'full'` 或 `'lite'`），按它区分。类型从 `h5box` 导入（`import type { LiteBox } from 'h5box'`）。
+- `LiteBox` 保留了 `H5Box` 的全部方法名，所以按 `H5Box | LiteBox` 写的代码照常编译。精简 box 没有的方法在运行时拒绝（见下）。
+
+## 能做什么
+
+### 跑命令行：`box.exec`
+
+结果的形状与完整 box 相同：
+
+```ts
+{ stdout, stderr, exitCode, signal, timedOut, aborted, truncated, pid, durationMs, limitsHit }
+```
+
+| 选项 | 精简 box 里 |
+| --- | --- |
+| 字符串命令 | 交给模拟的 bash |
+| argv 数组 | 第一个词是命令，其余参数原样交给它，不经 shell 解析 |
+| `cwd` | 支持，默认 `/`；目录不存在时以 `ENOENT` 拒绝 |
+| `env` | 叠加在 `box.env` 之上 |
+| `stdin` | 支持字符串或字节；字节按 UTF-8 解成文本再给 |
+| `timeoutMs` | 默认 10 分钟（完整 box 没有默认值）。到时 `timedOut: true`，`exitCode: null`，`signal: 'SIGTERM'` |
+| `signal` | 中止后 `aborted: true`，在 shell 下一次停顿时生效（见“限制”） |
+| `maxOutputBytes` | 每路保留头尾，默认 1 MiB，与完整 box 相同；在 Worker 里截好再交回页面 |
+| `encoding: 'buffer'` | 支持 |
+| `onStdout`、`onStderr` | **只在命令结束时调用一次**，给的是截过的输出，不是边跑边给 |
+| `limits`、`killGraceMs`、`shell` | 不起作用 |
+
+可用的命令：`box.shellCommands` 列出 just-bash 3.6.0 浏览器版里能用的 77 个。其中 `hostname`、`whoami` 换成了本 box 自己的，分别给出 box 的主机名和 `root`：
+
+```
+alias awk base64 basename bash cat chmod clear column comm cp cut date diff dirname du echo egrep env expand expr
+false fgrep file find fold grep head help history hostname join jq ln ls md5sum mkdir mktemp mv nl od paste printenv
+printf pwd readlink rev rg rm rmdir sed seq sh sha1sum sha256sum sleep sort split stat strings tac tail tee time
+timeout touch tr tree true unalias unexpand uniq wc which whoami xargs yes
+```
+
+- shell 的内建命令另算：`cd`、`export`、`set`、`read`、`test`/`[`、`[[ ]]`、`source`、`eval`、`local`、`declare`、`shift`、`getopts`、`type`、`command` 等。
+- 语法覆盖常见的写法：管道；`>`、`>>`、`2>&1`、`<`、here-doc、`<<<`；`&&`、`||`、`;`；`${x:-d}` 一类展开；算术；数组；`[[ =~ ]]`；if、for、while、until、case；函数；`$(…)`、`<(…)`；花括号展开；通配符；`bash`/`sh` 跑脚本、执行 `./s.sh`。
+- 去掉了四个在浏览器里用不了的命令：`gzip`、`gunzip`、`zcat` 要 node:zlib，`html-to-markdown` 要 DOM。
+- just-bash 浏览器版本来就没有的命令（`tar`、`yq`、`xan`、`sqlite3`、`python3`、`js-exec`）以 127 退出，报的是它自己的原话 `command not available in browser environments`。
+- `git`、`node`、`curl` 等报 `command not found`。
+
+### 文件
+
+`writeFile`、`readFile`、`readDirectory`、`stat`、`exists`、`createDirectory`、`remove`、`rename`、`symlink`、`chmod`，签名与 `H5Box` 相同，读写的就是 shell 看到的那个文件系统。出错时是 `H5BoxError`，`code` 取自 just-bash 的报错（`ENOENT`、`EEXIST`、`ENOSPC` 等）。
+
+文件系统：
+
+- 开始时只有骨架：`/root`（`HOME`）、`/home`、`/tmp`、`/etc/h5box/agent.md`，加上 just-bash 自己的 `/bin`、`/usr/bin` 桩和 `/dev/null` 等。
+- 其余都是嵌入方写进去的或命令写出来的。都在 Worker 的内存里，box 关掉就没了。
+- 总字节受 `limits.fsBytes` 约束，没给时 256 MiB；写满时以 `ENOSPC` 失败。
+
+### 宿主命令
+
+`boot({ commands, maxCommandCalls })`、`registerCommand`、`unregisterCommand`、`commands()` 与完整 box 相同（[host-commands.md](host-commands.md)）：
+
+- 处理函数在嵌入页面里跑，拿到的 `ctx` 字段相同：`argv`、`env`（只有导出的变量）、`cwd`、`stdin`、`stdout`、`stderr`、`signal`、`box`。
+- 返回值与抛错的处理、调用数上限及其文字，都与完整 box 相同。
+- 走的是同一份代码（`api/hostcmd.ts`）：精简 box 的 Worker 回答内核回答的那几个服务调用（`hostCommandRead`、`hostCommandWrite`、`hostCommandExit`）。
+
+不同之处：
+
+- **不流式。** stdin 是命令开始时就一次给全的（管道前面的命令已经跑完）；处理函数写的输出攒到它返回，才交给 shell。
+- 一次调用至多写 16 MiB。
+- 没有终端：`isTTY` 都是 false。
+- `ctx.pid` 与 `ctx.cmd` 都是这条命令行的编号，即 `exec` 结果里的 `pid`。
+- 命令行超时或被中止时，进行中的调用的 `ctx.signal` 触发，`reason` 是 `ECANCELED`，消息如 `hang ended before its handler did: its command timed out`。
+
+### shell 会话与 agent 的工具
+
+`box.openShell({ cwd, env, timeoutMs, maxOutputBytes })` 给一个跨命令保持状态的会话（`LiteShell`）：
+
+- `run(command)` 的结果与 agent 模块的 `ShellSession` 同形（`output`、`stdout`、`stderr`、`exitCode`、`timedOut`、`aborted`、`truncated`、`restarted`、`durationMs`、`limitsHit`）。另有 `cwd()`、`restart()`、`close()`。
+- **保留**工作目录和变量：每条命令结束时取 shell 的 `PWD` 和全部变量，下一条从它们开始。
+- **不保留**函数和别名：just-bash 的每次执行都从干净的 shell 开始，只能带回变量。
+- 带回来的变量在下一条命令里都成了导出的变量。
+- `output` 是 stdout 后接 stderr：两路之间的先后保留不了。
+
+agent 模块（[agent.md](agent.md)）：
+
+- `new AgentToolkit(box)` 认得精简 box：bash 工具用这个会话，文件工具与宿主侧的 grep、glob 照常，环境说明照常。
+- Claude、OpenAI、通用工具、MCP 四种适配，以及远程通道（`serveToolkit`），都不用改。
+- **精简 box 没有的工具不交给模型**：
+  - 检查点工具（`checkpoint`、`restore_checkpoint`）：即使 `checkpoints: true`，`genericTools(kit)`、`claudeTools({ checkpoints: kit })`、MCP 都不列出，模型调了也按未知工具处理。判断用 `kit.offersCheckpoints`。
+  - 后台任务（`kit.jobs.start`）本来就不是模型的工具，在精简 box 上以 `EOPNOTSUPP` 拒绝。
+- 远程通道：
+  - 页面的 `BoxInfo` 带 `mode: 'lite'`，`tools` 里去掉 `jobs`、`snapshot`、`audit`；服务器一侧的 `RemoteToolkit.mode` 是 `'lite'`。
+  - `files.download` 退回整个读，`files.upload` 先攒齐再整个写。
+
+## 不能做什么
+
+需要内核的接口都不支持，统一以 `H5BoxError`（`code` 为 `EOPNOTSUPP`）拒绝，消息如 `EOPNOTSUPP: box.mount() is not available in a lite box, which has no kernel (docs/lite.md)`：
+
+- 返回 Promise 的方法以它拒绝：
+  - 进程与终端：`processes`、`kill`、`terminate`、`signalTree`、`startCommand`、`endCommand`、`createTerminal`、`createCustomTerminal`。
+  - 上限与用量：`usage`。
+  - 流式文件与 Blob：`openFile`、`createFile`、`getFile`。
+  - 镜像、挂载、持久化：`installFiles`、`mountImage`、`mount`、`unmount`、`readGitIndex`、`enablePersistence`、`sync`。
+  - 快照：`snapshot`、`listSnapshots`、`restoreSnapshot`、`dropSnapshot`、`exportSnapshot`、`clone`。
+  - Portal 与网络：`fetch`、`connect`、`enablePortals`、`share`。
+- 不返回 Promise 的方法同步抛出：`run`、`webSocket`、`onLimit`、`onPortal`、`onPortalClosed`、`onLog`。
+- `box.portalUrl` 是 `null`。
+- `box.audit` 与没开审计的 box 一样：`enabled` 为 false，`note()` 给 0，`read()` 以 `EOPNOTSUPP` 拒绝，`subscribe()` 抛 `EINVAL`。
+
+boot 选项里精简 box 照办的：
+
+- `commands`、`maxCommandCalls`；
+- `hostname`（`hostname` 命令和 `HOSTNAME`）；
+- `limits.fsBytes`；
+- `baseUrl`；
+- `frame`（frame 的 URL；`connect` 用不上）。
+
+别的选项给了也不起作用，但不会因此拒绝启动：
+
+- `rootfs`、`snapshot`、`storageKey`、`persist`、`network`、`jsExecutables`、`memory`、`audit`、`trace`、`stats`、`webcodecs`、`limits.memoryBytes`、`limits.processes`、`limits.tasks`。
+- 给了的列在 `box.ignoredOptions` 里，控制台另有一条 warn：`[h5box] a lite box does not honor these boot options: …`。
+- `workerReuse`、`cacheWorkerScript` 只调完整 box 的性能，不列。
+
+## 给模型的说明
+
+精简 box 启动时写 `/etc/h5box/agent.md`（`src/lite/notes.ts`）。这正是 agent 模块读每个 box 的说明的地方，所以下面这些都照常给出它，并照常附上带说明的宿主命令：
+
+- `readAgentNotes`、`withAgentNotes`、`kit.notes()`；
+- 远程通道与 MCP 的说明。
+
+内容（英文）：
+
+```
+# This sandbox: a limited shell
+
+This is a lite sandbox: a bash emulator written in JavaScript, running in a web page. It is not Linux, and it runs no programs:
+the browser could not give the full sandbox what it needs, so this limited shell stands in for it.
+
+- Commands: alias, awk, base64, … (all 77). The shell's builtins (cd, export, set, read, test, [[ ]], source, eval, ...) work as in bash.
+- Not available: git, python, node, npm, pip, compilers, package managers, curl and any network access. Nothing can be installed.
+- No servers and no background processes: `&` runs the command in the foreground; there is no job control, kill, ps or trap.
+- Each bash call starts where the last one ended (working directory and variables), but functions and aliases do not carry over:
+  define them in the same call, or write them to a file and `source` it.
+- Pipes are not streamed: each command runs to its end before the next one gets its output.
+- Files are kept in memory, from /root (your home) and /tmp; they are gone when the page closes.
+- A call stops after 100,000 commands or loop iterations, or when its time is up; its output is cut at 16 MiB.
+```
+
+## 跑在哪里
+
+模拟的 shell 跑在一个专用的普通 Worker 里（`dist/lite.worker.js`），不用跨源隔离：
+
+- 不用 frame 时，Worker 由 `boot()` 在嵌入页面里起，脚本和 `h5box.js` 放在一起。
+- 用 frame 时，frame 页面在**自己的源上**下载 `lite.worker.js`，以 blob: 起 Worker，Worker 受 frame 的 CSP 约束；嵌入方交给 frame 的内核端口直接交给这个 Worker。
+  - 这样 box 的代码仍跑在沙箱的源上，嵌入方选 frame 要的就是这层隔离。
+  - 宿主命令的处理函数照旧在嵌入页面里跑。
+  - **部署要求**：frame 的源上要多托管 `lite.worker.js`（`dist/` 原样放上去就有）。
+
+不能放在页面主线程：just-bash 的解释器在两条命令之间不让出事件循环。实测（Node 与 Chromium）：
+
+- 忙循环期间定时器一次也没跑，页面会卡到命令结束。
+- 放进 Worker 后，页面在命令空转时照常：Chromium 157 里 `while true; do :; done` 跑约 0.3 s，页面每 5 ms 的定时器最多晚 8 ms（`tests/e2e/steps/56-lite.mjs`）。
+
+Worker 收到启动消息、开始服务之前，先从全局对象及其原型上删掉 shell 用不着的东西：
+
+- 联网：`fetch`、`XMLHttpRequest`、`WebSocket`、`WebSocketStream`、`WebTransport`、`EventSource`、`importScripts`；
+- 本源的存储：`indexedDB`、`caches`、`cookieStore`、`navigator`；
+- 再起 Worker：`Worker`、`SharedWorker`、`BroadcastChannel`。
+
+另外打开 just-bash 的纵深防御 `defenseInDepth`：命令执行期间封住 `Function`、`eval` 等。万一模型的命令找到办法跳出解释器，在这里也够不着网络和本源的存储。
+
+这个 Worker 说的是内核 Worker 的协议（`api/link.ts` 的 `WorkerLink`：`call`、`result`、`event`；`ready` 消息带 `lite`）。它没有的服务方法一律以 `EOPNOTSUPP` 回答。
+
+## 限制
+
+- **命令数与循环。**
+  - 用 just-bash 默认（normal 档）的限制：一次执行至多 10 万条命令、每个循环至多 10 万次、函数递归至多 100 层；`seq`、`yes` 等也按 10 万行截止。超过时这一次执行以 126 结束，stderr 说明是哪一项（`too many commands executed (>100000)`）。
+  - 所以死循环自己会停：Chromium 里约 0.3 s，Node 里约 0.5 s。
+- **截止时间。**
+  - 每条命令行都有截止时间（`timeoutMs`，默认 10 分钟），交给 just-bash 自己的 `maxExecutionTimeMs`。不让出的循环也在那时停下。
+  - Worker 另有一个定时器，在命令等待时（`sleep`、宿主命令）结束它。
+- **中止。**
+  - 中止的消息要等 shell 下一次停顿才处理：`sleep`、宿主命令、一次执行结束。
+  - 一直空转的命令要等到命令数上限或截止时间，默认限制下不超过约 1 s。
+- **超时或中止的命令不给输出。** just-bash 在被中止时丢掉这次执行已有的输出，所以结果里 stdout、stderr 是空的（完整 box 会给出结束前的输出）。
+- **卡死。**
+  - 一条命令行过了截止时间 5 s 还没有回答，就当 Worker 卡死：页面终止它，这个 box 从此每个调用都以 `EIO` 拒绝（`the lite box stopped responding and was shut down …`），由嵌入方重新 `boot()`。
+  - 正常情况下只有 just-bash 自己出 bug 才会这样。
+  - 不悄悄换一个新的 Worker：那等于默默丢掉所有文件。
+- **输出。**
+  - 一次执行的输出合计至多 16 MiB（含管道中间的数据和重定向到文件的数据）；超过时以 126 结束，stderr 是 `total output size exceeded`。
+  - 交回页面之前再按 `maxOutputBytes` 截头尾。
+- **不流式。**
+  - 管道的每一段跑完才把输出交给下一段，所以 `yes | head` 能结束，是因为 `yes` 有上限。
+  - `exec` 的 `onStdout`、`onStderr` 和宿主命令都在结束时一次给。
+- **以文本为主。** just-bash 用字符串存数据：非 UTF-8 的字节经过 `printf`、管道、stdin 不一定原样保留；`exec` 的字节 stdin 按 UTF-8 解成文本。
+- **与 bash 的差异**（just-bash 3.6.0 实测）：
+  - `&` 在前台顺序执行；
+  - 没有 `trap`、`jobs`、`kill`、`ps`、`uname`、`id`；
+  - `xargs` 不认 `-I`，也不认 `-n1` 这种连写（`-n 1` 可以）；
+  - `ls` 的报错是 `ls: x: No such file or directory`；
+  - 报错里偶尔带 just-bash 自己的提示（如 `increase executionLimits.maxCommandCount`）。
+- **一个 box 一个 Worker。** 命令行可以同时跑（异步交错），但都在这一个线程里：一条空转的命令会让别的命令和文件调用排在它后面，最多等到它触到上限。
+
+## 体积
+
+正常启动下载的东西几乎不变。精简 box 的两个产物只在回退时下载。数字是压缩后的产物（gzip 9 级），本分支构建：
+
+| 产物 | 以前 | 现在 | gzip（以前 → 现在） |
+| --- | --- | --- | --- |
+| `h5box.js` | 57,037 B | 57,600 B（+563） | 21,052 → 21,248 |
+| `agent.js` | 122,189 B | 122,891 B（+702） | 42,926 → 43,158 |
+| `frame.js` | 9,566 B | 9,961 B（+395） | 4,411 → 4,540 |
+| `kernel.worker.js`、`process.worker.js` | 不变 | 不变 | 不变 |
+| `lite.js`（页面一侧，回退时 `import()`） | — | 12,863 B | 5,367（br 4,780） |
+| `lite.worker.js`（Worker，回退时下载） | — | 1,290,251 B | 364,210（br 291,729） |
+
+- `lite.worker.js` 的绝大部分是 just-bash 浏览器版本身：它已经打成一个压缩过的文件（1.26 MB），摇树不起作用，只导出 `InMemoryFs` 也有 909 KB。所以页面一侧不引用它，全放在 Worker 里。
+- 浏览器测试断言：隔离的页面带 `fallback` 时，一个 `lite*.js` 也不请求。
+
+## 依赖与许可
+
+- just-bash 3.6.0（npm，Apache-2.0，Vercel 维护）。按“至少发布两周”的规则，没有用 11-16 刚发的 3.6.1：3.6.1 的改动都不是回退要用的。
+- 它是 devDependency、版本钉死，由 esbuild 打进 `lite.worker.js`（与 picomatch、ignore 一样）。
+- 浏览器版只 import `sprintf-js`（BSD-3-Clause）、`diff`（BSD-3-Clause）、`turndown`（MIT）和 `node:zlib`；最后一个在构建时别名到 `src/lite/zlib.ts` 的桩。
+- just-bash 的可选依赖里有两个 Node 原生插件：`node-liblzma`（LGPL-3.0）和 `@mongodb-js/zstd`。
+  - `package.json` 的 `overrides` 用 `$名字` 把它们指到 `tools/empty-package`（同名的根 devDependency，一个空包）。
+  - 它们不进 `node_modules`，安装时也不跑原生构建脚本。
+  - npm 只在全新安装时应用新加的 overrides，已经装过的检出要删掉 lock 里这两项、重装。
+- 浏览器版用不到的普通依赖（`typescript` 5、`sql.js`、`run` 等）照常装进 `node_modules`，不进任何产物。
+
+## 以后
+
+- **把用户的本地目录挂进精简 box。** 文件系统已经是可挂载的（just-bash 的 `MountableFs`，现在整棵树是内存）。把目录句柄包成 just-bash 的文件系统接口挂上去即可，`box.mount` 那时再放开。
+- **读镜像里的文本文件。** 用 just-bash 的惰性文件，在 Worker 里按 Range 读 `rootfs` 或导出的快照层，只暴露文本文件。代价有三：要把镜像读取代码搬进 lite 包；要多下载一次索引；镜像里的程序在这里跑不了。
+- **后台任务的最小版本。** 用 exec 的 promise 实现，输出要等结束才拿得到。
+
+## 测试
+
+- `tests/unit/lite.test.ts`（Node，页面一侧与 Worker 一侧经 MessageChannel 相连）：
+  - 命令行：语法与常用命令，argv、stdin、环境、目录、字节输出，截头尾与 16 MiB，计数上限、截止时间、中止。
+  - 文件：错误的 errno、`fsBytes`、重定向写满时的状态。
+  - 宿主命令：参数、环境、stdin、返回值与抛错、运行时注册与注销、超时时 `signal` 触发、调用数上限。
+  - `H5Box` 的每个方法：要么有，要么以 `EOPNOTSUPP` 拒绝。
+  - `ignoredOptions`；Worker 不回答时的 `EIO`；会话的状态。
+  - agent 的工具与说明；远程通道上的 bash、上传下载，以及 `BoxInfo` 的 `mode` 与分组。
+- `tests/e2e/steps/56-lite.mjs`（Chromium）：
+  - 不隔离的页面带 fallback 得到精简 box，经 `dist/agent.js` 跑 Claude 与通用工具的调用（含宿主命令、超时、空转、不提供检查点）。
+  - 不支持的接口报 `EOPNOTSUPP`；空转时页面的定时器；只下载两个 lite 产物。
+  - 不带 fallback 仍拒绝。
+  - frame 不隔离时由 frame 在自己的源上起 Worker。
+  - 隔离的页面带 fallback 仍是完整的 box，且不下载 lite 产物。
+- Firefox、WebKit 还没跑过（本机只有 Chromium）。

@@ -17,6 +17,8 @@
   `restore_checkpoint` 默认关（`checkpoints` 选项），模型只看得到自己建的，超过 `max`（默认 10）丢最旧的。
 - 审计：box 开着审计时，适配器经 `Toolkit.recordCall` 为每个工具调用记 `tool`/`tool-end`（摘要各 1 KiB、命令 id）；
   远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
+- 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
+  没有后台进程与检查点；给模型的说明是精简 box 自己写进 `/etc/h5box/agent.md` 的那份。
 - 验证：`tests/unit/agent*.test.ts`；`tests/integration/agent*.test.ts`（演示镜像；三种适配在本地与远程逐项比对；
   真实 WebSocket、MCP、边车）与 `audit.test.ts` 的工具与远程部分；浏览器步骤 `80-agent`、`81-agent-remote`；
   宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
@@ -64,6 +66,10 @@ flowchart TB
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
 - 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。
 - 远程一端只能列出、回滚、放掉它经远程建的检查点（`serve.ts` 按被服务的 box 记）；页面建的对它等同不存在。
+- box 做不到的工具不交给模型：适配层看 `kit.offersCheckpoints`（Claude 用 `claudeTools({ checkpoints: kit })`）；远程页面对
+  精简 box 去掉 jobs、snapshot、audit 三组，`BoxInfo.mode` 告诉服务器一侧。
+- 只依赖公共 API；MCP SDK 只用在 `mcp.ts` 与 `examples/`（开发依赖，不进浏览器产物）。
 
 ## 项目记忆
 - 11-17 21:16 主会话的决定：`dist/agent.js` 页面与服务器同一个包（74 → 108 KiB），暂不拆，发布 npm 时再看。
+- 11-18 行为变化（随精简 box）：页面不放开 snapshot 组时，`RemoteToolkit` 不再把检查点工具列给模型（以前列出、调用时报错）。

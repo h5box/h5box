@@ -462,6 +462,13 @@ try {
 
 iframe 一直不触发 `load`（服务器挂着不回）时没有这 5 秒，靠浏览器自己的网络超时。内核 Worker 自己还有一道检查（没有 SharedArrayBuffer 时报 `EIO`），正常走不到。
 
+**回退到精简 box**：`boot({ fallback: 'lite' })` 在上面会报 `EOPNOTSUPP` 的情形下不拒绝，而是给一个精简 box（`LiteBox`，`mode` 为 `'lite'`，[lite.md](lite.md)）。
+
+- 它是 JavaScript 模拟的 bash（just-bash）加内存里的文件，跑在一个普通 Worker 里，不需要共享内存。
+- 用 frame 时由 frame 在自己的源上起这个 Worker，脚本是 `lite.worker.js`。
+- 命令行、文件、宿主命令、agent 的工具照常用，需要内核的接口统一以 `EOPNOTSUPP` 拒绝。
+- 页面一侧的 `lite.js` 和 Worker 的 `lite.worker.js` 只在回退时下载：隔离的页面带这个选项仍得到完整的 box，一个也不下载。
+
 **部署**：
 
 - 把 `dist/`（`frame.html`、`frame.js`、`kernel.worker.js`、`process.worker.js`、`portal.sw.js`）原样放到一个**专用的域名**上，与嵌入方是不同的可注册域名（不要用主站的子域名：同站的子域名能设置主站域名的 cookie，Portal 页面的表单和导航是带 SameSite cookie 的同站请求）。上面只有 h5box 的静态文件和镜像，不设 cookie，不跑别的服务：box 的程序能读它上面的一切。

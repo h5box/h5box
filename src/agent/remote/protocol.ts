@@ -88,6 +88,8 @@ export interface BoxInfo {
   tools: ToolGroup[];
   /** The box keeps an audit record: audit.note is recorded (reading it needs the `audit` group). Absent: no. */
   audit?: boolean;
+  /** 'lite': a lite box (docs/lite.md), a shell emulated in the page, without jobs, checkpoints or an audit record. Absent: a full box. */
+  mode?: 'lite';
 }
 
 /** An error as it crosses the connection. */

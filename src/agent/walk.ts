@@ -7,6 +7,9 @@
 import ignore, { type Ignore } from 'ignore';
 import type { FileStat, H5Box } from '../api/h5box.ts';
 
+/** What walking a tree reads of a box (a full or a lite one). */
+type TreeBox = Pick<H5Box, 'exists' | 'readDirectory' | 'readFile'>;
+
 export interface WalkOptions {
   /** Hidden files and directories (names starting with "."), .git still excepted. Default false. */
   hidden?: boolean;
@@ -45,7 +48,7 @@ function ignored(rules: readonly Rules[], path: string, isDir: boolean): boolean
   return out;
 }
 
-async function loadRules(box: H5Box, dir: string): Promise<Rules | null> {
+async function loadRules(box: TreeBox, dir: string): Promise<Rules | null> {
   const text = await box.readFile(join(dir, '.gitignore'), 'utf-8').catch(() => '');
   return text.trim() ? { dir, ig: ignore().add(text) } : null;
 }
@@ -56,7 +59,7 @@ async function loadRules(box: H5Box, dir: string): Promise<Rules | null> {
  * down. None if `root` is not in a repository, or is itself ignored (a path
  * asked for by name is searched).
  */
-async function rulesAbove(box: H5Box, root: string): Promise<Rules[]> {
+async function rulesAbove(box: TreeBox, root: string): Promise<Rules[]> {
   const above: string[] = [];
   let repo: string | null = null;
   for (let d = root; ; d = parentOf(d)) {
@@ -76,7 +79,7 @@ async function rulesAbove(box: H5Box, root: string): Promise<Rules[]> {
  * Calls `visit` for each entry below `root` (not into symbolic links or the
  * skipped and ignored directories); `visit` returning false ends the walk.
  */
-export async function walk(box: H5Box, root: string, options: WalkOptions, visit: (path: string, type: EntryType) => boolean | void): Promise<void> {
+export async function walk(box: TreeBox, root: string, options: WalkOptions, visit: (path: string, type: EntryType) => boolean | void): Promise<void> {
   const skip = options.skip ?? (options.noIgnore ? new Set(['.git']) : DEFAULT_SKIP);
   const concurrency = options.concurrency ?? 16;
   const read = async (dir: string, rules: Rules[]) => {

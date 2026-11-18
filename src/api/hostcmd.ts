@@ -8,6 +8,7 @@ import type { HostCommandEvent } from '../kernel/hostcmd.ts';
 import { E } from '../shared/errno.ts';
 import { HOST_COMMAND_NAME, HOST_COMMAND_PIECE } from '../shared/hostcmd.ts';
 import type { H5Box } from './h5box.ts';
+import type { LiteBox } from '../lite/box.ts';
 import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
 
 const encoder = new TextEncoder();
@@ -61,8 +62,8 @@ export interface HostCommandContext {
    * reads are refused and what the handler returns is ignored.
    */
   readonly signal: AbortSignal;
-  /** The box, to run commands in or read and write its files while the call goes on. */
-  readonly box: H5Box;
+  /** The box, to run commands in or read and write its files while the call goes on (a lite box's too: docs/lite.md). */
+  readonly box: H5Box | LiteBox;
 }
 
 /**
@@ -143,7 +144,7 @@ class Call {
   private readonly link: KernelLink;
   readonly ev: CallEvent;
 
-  constructor(link: KernelLink, ev: CallEvent, box: H5Box) {
+  constructor(link: KernelLink, ev: CallEvent, box: H5Box | LiteBox) {
     this.link = link;
     this.ev = ev;
     const out = (fd: 1 | 2, isTTY: boolean): HostCommandOutput => {
@@ -280,9 +281,9 @@ export class HostCommandHost {
   private readonly handlers = new Map<string, HostCommand>();
   private readonly calls = new Map<number, Call>();
   private readonly link: KernelLink;
-  private readonly box: H5Box;
+  private readonly box: H5Box | LiteBox;
 
-  constructor(link: KernelLink, box: H5Box) {
+  constructor(link: KernelLink, box: H5Box | LiteBox) {
     this.link = link;
     this.box = box;
   }

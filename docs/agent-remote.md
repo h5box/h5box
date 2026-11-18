@@ -141,7 +141,7 @@ const { results } = await runClaudeTools(kit, response.content);
 - `openShell({ cwd, env })` 再开一个会话，状态与默认会话互不相干。
 - `upload(path, data)`：`data` 可以是字节、字符串、`ReadableStream` 或异步迭代器。文件先写在旁边，写完才改名过去，所以要么完整、要么不在。
 - `download(path)` 返回 `ReadableStream`，取消它就取消调用。`readBytes(path)` 一次读完。
-- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务；`audit` 表示 box 开着审计。
+- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务；`audit` 表示 box 开着审计；`mode` 为 `'lite'` 时是精简 box（[lite.md](lite.md)）。
 - `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()`：box 的检查点（`snapshot` 组，[snapshots.md](snapshots.md)），与 `AgentToolkit` 的同名方法相同，但只涉及服务器自己建的（见操作表）。页面不允许这组（或页面早于它，`tools` 里没有）时抛 `ToolError`，不发调用。
 - `auditRead({ since, limit, waitMs })` 读 box 的审计流（页面须允许 `audit`，长轮询最多等 30 秒）；`auditNote(event)` 写一条远程一方的事件（`source: 'remote'`，每秒最多 50 条）。适配器跑工具调用时也经它记 `tool`/`tool-end`（[audit.md](audit.md)）。
 - `call(op, args)` 是底层接口，发任意操作。
@@ -363,11 +363,12 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `credit` | 双向 | `id`，`n`（正整数） |
 | `ping` | 双向 | （无） |
 
-- **BoxInfo**：`{ name, instance, tools, audit? }`。
+- **BoxInfo**：`{ name, instance, tools, audit?, mode? }`。
   - `name`：非空字符串，同一条连接上不重复。
   - `instance`：非空随机串，每次 `serveToolkit` 都是新的。
   - `tools`：允许的分组，取值见“操作”；不认识的值忽略。
   - `audit`：为 `true` 时 box 开着审计（可无，即没开）。
+  - `mode`：为 `"lite"` 时是精简 box（[lite.md](lite.md)），`tools` 里不会有 `jobs`、`snapshot`、`audit`（可无，即完整的 box）。
 - **WireError**：`{ kind, code, message, errno? }`，取值见“错误”。
 - **LimitHit**：`{ kind, scope, limit, count }`：`kind` 是 `memory`、`processes`、`tasks`、`cpu`、`fs`，`scope` 是 `command`（这条命令自己的上限）或 `box`（box 的上限在它运行期间拒绝过），`limit` 是上限的值（字节、个数、毫秒），`count` 是次数。服务器一侧的适配层据此在给模型的结果里写一句说明（`limitNote`）。
 - **base64** 是 RFC 4648 第 4 节的标准字母表，带 `=` 填充。字节放进 JSON 时一律写成 `{"b64": "<base64>"}`（exec 的 `stdin` 和二进制结果）。

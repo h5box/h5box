@@ -91,6 +91,19 @@ licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
 npm. picomatch is also bundled into dist/kernel.worker.js, where the audit
 record (src/kernel/audit.ts) matches paths with it.
 
+A lite box (src/lite/, docs/lite.md), which boot() falls back to where there
+is no shared memory, is bundled as dist/lite.worker.js with just-bash 3.6.0
+(Apache License 2.0, Copyright 2025 Vercel Inc.), installed from npm, and
+with what its browser build carries: re2js (MIT licence, Copyright (c) 2023
+Alexey Vasiliev) and ieee754 (BSD-3-Clause, Copyright 2008 Fair Oaks Labs,
+Inc.), which it includes, and sprintf-js (BSD-3-Clause, Copyright (c)
+2007-present, Alexandru Mărășteanu), diff (BSD-3-Clause, Copyright (c)
+2009-2015, Kevin Decker) and turndown (MIT licence, Copyright (c) 2017 Dom
+Christie), which it imports. just-bash's optional native dependencies,
+node-liblzma (LGPL-3.0) and @mongodb-js/zstd, are replaced by an empty package
+of this repository (tools/empty-package, through package.json overrides):
+neither is installed, nor in any bundle.
+
 The gateway (gateway/) depends on @mercuryworkshop/wisp-js (LGPL-3.0) and on
 ws (MIT licence, see below), which are installed from npm and are not
 included in this repository or in the browser bundles.

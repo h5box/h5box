@@ -1,0 +1,377 @@
+// A lite box (src/lite, docs/lite.md) in Node: its page side (LiteBox) and
+// its worker's (LiteService) over a MessageChannel, as a page and its worker
+// are. Command lines and the shell's limits, deadlines and aborts; files;
+// host commands served by the same code as a full box's; a session's state
+// between commands; every method of H5Box either there or refused with
+// EOPNOTSUPP; a worker that stops answering; the agent's tools on a lite box,
+// here and across a connection.
+
+import assert from 'node:assert/strict';
+import { after, describe, it } from 'node:test';
+import { H5Box } from '../../src/api/h5box.ts';
+import { isH5BoxError, WorkerLink, type KernelLink } from '../../src/api/link.ts';
+import { ToolkitHub } from '../../src/agent/remote/client.ts';
+import { serveToolkit } from '../../src/agent/remote/serve.ts';
+import { memoryTransports } from '../../src/agent/remote/transport.ts';
+import { AgentToolkit, claudeTools, genericTools, runClaudeTool, runTool, withAgentNotes } from '../../src/agent/index.ts';
+import type { BootOptions } from '../../src/index.ts';
+import { ignoredOptions, LITE_UNSUPPORTED, LiteBox, startLite } from '../../src/lite/box.ts';
+import type { LiteBootMessage } from '../../src/lite/protocol.ts';
+import { serveLite } from '../../src/lite/service.ts';
+
+const REASON = 'EOPNOTSUPP: no shared memory for h5box in this page: it is not cross-origin isolated. (test)';
+const boxes: LiteBox[] = [];
+after(() => Promise.all(boxes.map((b) => b.shutdown())));
+
+/** A lite box whose worker is served on the other end of a MessageChannel. */
+async function lite(options: BootOptions = {}, boot: Partial<LiteBootMessage> = {}): Promise<LiteBox> {
+  const { port1, port2 } = new MessageChannel();
+  serveLite(port2 as never);
+  const message: LiteBootMessage = { type: 'lite-boot', reason: REASON, ...boot };
+  const link = new WorkerLink(port1 as never, message, () => {
+    port1.close();
+    port2.close();
+  });
+  await link.ready;
+  const box = await startLite(link, options);
+  boxes.push(box);
+  return box;
+}
+
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => 'did not fail',
+    (err) => `${err.name} ${err.code}`,
+  );
+
+describe('lite box: command lines', () => {
+  it('runs the shell: pipes, redirections, variables, here-documents, functions, loops', async () => {
+    const box = await lite();
+    assert.equal(box.mode, 'lite');
+    assert.equal(box.reason, REASON);
+    const script = [
+      "printf 'b\\na\\nb\\n' | sort | uniq -c | sed 's/^ *//' > /tmp/count.txt",
+      'cat /tmp/count.txt',
+      'X=${MISSING:-default}; echo "$X ${#X}"',
+      'arr=(one two three); echo "${arr[1]} ${#arr[@]}"',
+      'f() { local n=$1; echo $((n * 2)); }; f 21',
+      'for i in 1 2 3; do echo -n "$i "; done; echo',
+      'case abc in a*) echo matched;; esac',
+      'cat <<EOF\n  kept: $X\nEOF',
+      'echo err >&2; false || echo "or $?"',
+      'echo $(echo nested) | wc -c',
+      '[[ hello =~ l+ ]] && echo "${BASH_REMATCH[0]}"',
+    ].join('\n');
+    const r = await box.exec(script, { cwd: '/root' });
+    assert.equal(r.stdout, '1 a\n2 b\ndefault 7\ntwo 3\n42\n1 2 3 \nmatched\n  kept: default\nor 1\n7\nll\n');
+    assert.equal(r.stderr, 'err\n');
+    assert.deepEqual([r.exitCode, r.signal, r.timedOut, r.aborted, r.truncated, r.limitsHit], [0, null, false, false, false, []]);
+    assert.ok(r.pid > 0 && r.durationMs >= 0);
+  });
+
+  it('takes argv without the shell, stdin, the environment, a directory, and gives bytes', async () => {
+    const box = await lite();
+    assert.equal((await box.exec(['printf', '%s|', 'a b', '$HOME', '*'])).stdout, 'a b|$HOME|*|');
+    assert.equal((await box.exec('tr a-z A-Z', { stdin: 'from stdin\n' })).stdout, 'FROM STDIN\n');
+    assert.equal((await box.exec('wc -c', { stdin: new TextEncoder().encode('héllo') })).stdout.trim(), '6');
+    assert.equal((await box.exec('echo "$GREETING $HOME"; pwd', { env: { GREETING: 'hi' }, cwd: '/tmp' })).stdout, 'hi /root\n/tmp\n');
+    assert.equal((await box.exec(['sh', '-c', 'echo $0 $1', 'zero', 'one'])).stdout, 'zero one\n');
+    const bytes = await box.exec('printf hi', { encoding: 'buffer' });
+    assert.ok(bytes.stdout instanceof Uint8Array);
+    assert.deepEqual([...bytes.stdout], [104, 105]);
+    assert.equal(await failure(box.exec('pwd', { cwd: '/nowhere' })), 'H5BoxError ENOENT');
+    assert.equal(await failure(box.exec([])), 'H5BoxError EINVAL');
+    // What the box is: its hostname, a root user, no programs of a real system.
+    assert.equal((await box.exec('hostname; echo $HOSTNAME; whoami; cd; pwd')).stdout, 'h5box\nh5box\nroot\n/root\n');
+    const lost = await box.exec('git status; node -v');
+    assert.equal(lost.exitCode, 127);
+    assert.match(lost.stderr, /git: command not found/);
+  });
+
+  it('keeps the start and end of long output, and hands it over once', async () => {
+    const box = await lite();
+    const seen: string[] = [];
+    const r = await box.exec('seq 1 20000', { maxOutputBytes: 64, onStdout: (d) => seen.push(new TextDecoder().decode(d)) });
+    assert.equal(r.truncated, true);
+    assert.match(r.stdout, /^1\n2\n[\s\S]*\[\.\.\. \d+ bytes omitted \.\.\.\]\n[\s\S]*19999\n20000\n$/);
+    assert.deepEqual(seen, [r.stdout]);
+    // The whole output of a command line is bounded too (16 MiB).
+    const huge = await box.exec("for i in $(seq 1 20); do printf '%1000000s' x; done | wc -c", { maxOutputBytes: 1000 });
+    assert.equal(huge.exitCode, 126);
+    assert.match(huge.stderr, /total output size exceeded \(>16777216 bytes\)/);
+  });
+
+  it('stops a loop at the shell\'s limits, and a command at its deadline or abort', async () => {
+    const box = await lite();
+    let t0 = Date.now();
+    const spin = await box.exec('while true; do :; done');
+    assert.equal(spin.exitCode, 126);
+    assert.match(spin.stderr, /too many commands executed \(>100000\)/);
+    assert.ok(Date.now() - t0 < 10_000);
+    const deep = await box.exec('f() { f; }; f');
+    assert.match(deep.stderr, /maximum recursion depth/);
+    t0 = Date.now();
+    const slow = await box.exec('sleep 10; echo late', { timeoutMs: 300 });
+    assert.deepEqual([slow.stdout, slow.stderr, slow.exitCode, slow.signal, slow.timedOut, slow.aborted], ['', '', null, 'SIGTERM', true, false]);
+    assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 200);
+    // What a command wrote before it was ended does not come back (just-bash drops it).
+    const stopped = await box.exec('echo before; sleep 10; echo after', { signal: ac.signal });
+    assert.deepEqual([stopped.stdout, stopped.exitCode, stopped.signal, stopped.timedOut, stopped.aborted], ['', null, 'SIGTERM', false, true]);
+    const early = new AbortController();
+    early.abort();
+    assert.equal((await box.exec('echo never', { signal: early.signal })).aborted, true);
+  });
+});
+
+describe('lite box: files', () => {
+  it('reads and writes what the shell sees, with errors by errno', async () => {
+    const box = await lite();
+    await box.writeFile('/root/new/dir/a.txt', 'from the page\n');
+    assert.equal((await box.exec('cat /root/new/dir/a.txt; echo more >> /root/new/dir/a.txt')).stdout, 'from the page\n');
+    assert.equal(await box.readFile('/root/new/dir/a.txt', 'utf-8'), 'from the page\nmore\n');
+    assert.deepEqual([...(await box.readFile('/root/new/dir/a.txt')).slice(0, 4)], [102, 114, 111, 109]);
+    await box.createDirectory('/root/new/sub');
+    await box.symlink('dir/a.txt', '/root/new/link');
+    assert.deepEqual(await box.readDirectory('/root/new'), [
+      { name: 'dir', type: 'directory' },
+      { name: 'link', type: 'symlink' },
+      { name: 'sub', type: 'directory' },
+    ]);
+    const st = await box.stat('/root/new/link');
+    assert.deepEqual([st.type, st.size, st.mode], ['file', 19, 0o644]);
+    await box.chmod('/root/new/dir/a.txt', 0o600);
+    assert.equal((await box.stat('/root/new/dir/a.txt')).mode, 0o600);
+    await box.rename('/root/new/dir/a.txt', '/root/new/b.txt');
+    assert.equal(await box.exists('/root/new/dir/a.txt'), false);
+    assert.equal(await box.exists('/root/new/b.txt'), true);
+    assert.equal(await failure(box.readFile('/root/none')), 'H5BoxError ENOENT');
+    assert.equal(await failure(box.createDirectory('/root/new/sub')), 'H5BoxError EEXIST');
+    await box.remove('/root/new', { recursive: true });
+    assert.equal(await box.exists('/root/new'), false);
+    // The notes for a model are a file of the box.
+    assert.match(await box.readFile('/etc/h5box/agent.md', 'utf-8'), /^# This sandbox: a limited shell/);
+  });
+
+  it('keeps no more file bytes than limits.fsBytes', async () => {
+    const box = await lite({}, { fsBytes: 4096 });
+    await box.writeFile('/tmp/small', 'x'.repeat(1000));
+    assert.equal(await failure(box.writeFile('/tmp/big', 'x'.repeat(8000))), 'H5BoxError ENOSPC');
+    const r = await box.exec("printf '%8000s' x > /tmp/big2; echo not reached");
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ['', 'bash: ENOSPC: in-memory filesystem byte limit exceeded (4096 bytes)\n', 1]);
+  });
+});
+
+describe('lite box: host commands', () => {
+  it('runs them with argv, environment, directory and stdin, as a full box does', async () => {
+    const calls: unknown[] = [];
+    const box = await lite({
+      commands: {
+        echo2: (ctx) => {
+          calls.push({ argv: ctx.argv, cwd: ctx.cwd, env: ctx.env.ONLY, pid: ctx.pid === ctx.cmd, box: ctx.box === box2(), tty: ctx.stdout.isTTY });
+          return `${ctx.argv.slice(1).join('+')}\n`;
+        },
+        upper: { description: 'Upper-cases stdin', run: async (ctx) => (await ctx.stdin.text()).toUpperCase() },
+        code: (ctx) => Number(ctx.argv[1]),
+        both: () => ({ stdout: 'out\n', stderr: 'err\n', exitCode: 4 }),
+        boom: () => {
+          throw Object.assign(new Error('it broke'), { exitCode: 9 });
+        },
+        writes: async (ctx) => {
+          await ctx.stdout.write('one ');
+          await ctx.stderr.write(new TextEncoder().encode('two\n'));
+          await ctx.stdout.write('three\n');
+        },
+      },
+    });
+    let theBox: LiteBox | null = box;
+    function box2() {
+      return theBox;
+    }
+    const r = await box.exec('export ONLY=yes; cd /tmp; echo2 a "b c"; echo in | upper; code 7; echo "rc=$?"; both; echo "rc=$?"; boom; echo "rc=$?"; writes; X=$(echo2 sub); echo "[$X]"');
+    assert.equal(r.stdout, 'a+b c\nIN\nrc=7\nout\nrc=4\nrc=9\none three\n[sub]\n');
+    assert.equal(r.stderr, 'err\nboom: it broke\ntwo\n');
+    assert.deepEqual(calls[0], { argv: ['echo2', 'a', 'b c'], cwd: '/tmp', env: 'yes', pid: true, box: true, tty: false });
+    assert.deepEqual(box.commands(), [
+      { name: 'echo2' },
+      { name: 'upper', description: 'Upper-cases stdin' },
+      { name: 'code' },
+      { name: 'both' },
+      { name: 'boom' },
+      { name: 'writes' },
+    ]);
+    theBox = null;
+    // Registered and taken away while the box runs.
+    await box.registerCommand('later', () => 'later\n');
+    assert.equal((await box.exec('later')).stdout, 'later\n');
+    assert.equal(await box.unregisterCommand('later'), true);
+    assert.equal((await box.exec('later')).exitCode, 127);
+  });
+
+  it('ends a call when its command ends, and refuses more calls than maxCommandCalls', async () => {
+    const reasons: string[] = [];
+    let release = (): void => {};
+    const box = await lite({
+      maxCommandCalls: 1,
+      commands: {
+        hang: (ctx) =>
+          new Promise((resolve) => {
+            ctx.signal.addEventListener('abort', () => {
+              reasons.push(`${(ctx.signal.reason as { code?: string }).code}: ${(ctx.signal.reason as Error).message}`);
+              resolve();
+            });
+          }),
+        hold: () => new Promise<string>((resolve) => (release = () => resolve('held\n'))),
+      },
+    });
+    const r = await box.exec('hang', { timeoutMs: 200 });
+    assert.equal(r.timedOut, true);
+    for (let i = 0; i < 50 && reasons.length === 0; i++) await new Promise((res) => setTimeout(res, 10));
+    assert.deepEqual(reasons, ['ECANCELED: hang ended before its handler did: its command timed out']);
+    const first = box.exec('hold');
+    await new Promise((res) => setTimeout(res, 100));
+    const second = await box.exec('hold');
+    assert.equal(second.exitCode, 126);
+    assert.equal(second.stderr, 'hold: too many calls to the host application are in progress; try again later\n');
+    release();
+    assert.equal((await first).stdout, 'held\n');
+  });
+});
+
+describe('lite box: what it has not', () => {
+  it('has each of H5Box\'s methods, or refuses it with EOPNOTSUPP', async () => {
+    const box = await lite();
+    const methods = Object.getOwnPropertyNames(H5Box.prototype).filter((n) => n !== 'constructor' && typeof (H5Box.prototype as never)[n] === 'function');
+    const own = Object.getOwnPropertyNames(LiteBox.prototype);
+    // H5Box's private methods are not part of its API.
+    const missing = methods.filter((n) => !own.includes(n) && !['onEvent', 'mountDirectory'].includes(n));
+    assert.deepEqual(missing, []);
+    for (const name of LITE_UNSUPPORTED) {
+      const method = (box as unknown as Record<string, () => unknown>)[name];
+      let how: string;
+      try {
+        const r = method.call(box);
+        how = r instanceof Promise ? await failure(r) : 'returned';
+      } catch (err) {
+        how = `throws ${(err as { code?: string }).code}`;
+      }
+      assert.ok(how === 'H5BoxError EOPNOTSUPP' || how === 'throws EOPNOTSUPP', `${name}: ${how}`);
+    }
+    await assert.rejects(box.mount('/mnt', { kind: 'opfs' } as never), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP') && /box\.mount\(\) is not available in a lite box/.test(err.message));
+    assert.throws(() => box.run('/bin/sh'), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP'));
+    // As a box booted without an audit record.
+    assert.equal(box.audit.enabled, false);
+    assert.equal(await box.audit.note({ type: 'x' }), 0);
+    assert.equal(await failure(box.audit.read()), 'H5BoxError EOPNOTSUPP');
+    assert.equal(box.portalUrl, null);
+  });
+
+  it('names the boot options it does not honor', () => {
+    assert.deepEqual(ignoredOptions({}), []);
+    assert.deepEqual(ignoredOptions({ fallback: 'lite', hostname: 'x', commands: {}, limits: { fsBytes: 1 }, jsExecutables: false, persist: [] }), []);
+    assert.deepEqual(ignoredOptions({ rootfs: '/r.h5img', storageKey: 'k', network: { fetch: true }, audit: true, limits: { memoryBytes: 1, tasks: 2 } }), [
+      'rootfs',
+      'storageKey',
+      'network',
+      'audit',
+      'limits.memoryBytes',
+      'limits.tasks',
+    ]);
+  });
+
+  it('fails for good when its worker stops answering past a deadline', async () => {
+    const pending: ((err: Error) => void)[] = [];
+    let closed = false;
+    const link = {
+      call: (method: string) => (method === 'exec' ? new Promise((_, reject) => pending.push(reject)) : Promise.resolve(true)),
+      onEvent() {},
+      close: async () => void (closed = true),
+      fail: (message: string) => pending.splice(0).forEach((reject) => reject(new Error(message))),
+    } as unknown as KernelLink & Pick<WorkerLink, 'fail'>;
+    const box = new LiteBox(link, { reason: REASON, commands: [] });
+    const t0 = Date.now();
+    await assert.rejects(box.exec('while :; do :; done', { timeoutMs: 50 }), /stopped responding/);
+    assert.ok(Date.now() - t0 >= 5000);
+    assert.equal(closed, true);
+    await assert.rejects(box.readFile('/x'), (err: Error) => isH5BoxError(err, 'EIO') && /stopped responding and was shut down/.test(err.message));
+  });
+});
+
+describe('lite box: sessions and the agent tools', () => {
+  it('a session keeps the directory and variables between commands, not functions', async () => {
+    const box = await lite();
+    const sh = box.openShell({ cwd: '/root', env: { START: 's' } });
+    await sh.run('mkdir -p /tmp/w && cd /tmp/w && export E=1 && N=2 && f() { echo fn; }');
+    const r = await sh.run('pwd; echo "$START $E $N"; f');
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode, r.restarted], ['/tmp/w\ns 1 2\n', 'bash: f: command not found\n', 127, null]);
+    assert.equal(r.output, '/tmp/w\ns 1 2\nbash: f: command not found\n');
+    assert.equal(await sh.cwd(), '/tmp/w');
+    const slow = await sh.run('cd /; sleep 5', { timeoutMs: 100 });
+    assert.equal(slow.timedOut, true);
+    await sh.restart();
+    assert.equal((await sh.run('pwd; echo "[$E]"')).stdout, '/root\n[]\n');
+    // One command at a time, in order.
+    const order = await Promise.all([sh.run('sleep 0.1; echo a'), sh.run('echo b')]);
+    assert.deepEqual(order.map((o) => o.stdout), ['a\n', 'b\n']);
+    await sh.close();
+    await assert.rejects(sh.run('echo'), /closed/);
+  });
+
+  it('runs the agent tools, tells the model what it is, and offers no checkpoints', async () => {
+    const box = await lite({ commands: { 'ask-user': { description: 'Asks the user: ask-user QUESTION', run: () => 'yes\n' } } });
+    const kit = new AgentToolkit(box, { cwd: '/root', checkpoints: true, timeoutMs: 20000 });
+    assert.equal(kit.mode, 'lite');
+    assert.equal(kit.offersCheckpoints, false);
+    assert.deepEqual(genericTools(kit).map((t) => t.name), ['bash', 'read_file', 'write_file', 'edit_file', 'list_dir', 'glob', 'grep']);
+    assert.deepEqual(claudeTools({ checkpoints: kit }).map((t) => t.name), ['bash', 'str_replace_based_edit_tool']);
+    const bash = (command: string) => runTool(kit, 'bash', { command });
+    assert.deepEqual(await bash('mkdir -p proj && cd proj && export STAGE=two && echo ok'), { content: 'ok', isError: false });
+    assert.deepEqual(await runTool(kit, 'write_file', { path: 'app.py', content: 'print("hi")\n' }), { content: 'Created /root/proj/app.py (1 lines, 12 bytes).', isError: false });
+    assert.deepEqual(await bash('echo $STAGE; cat app.py | wc -l; ask-user ok?; ls nothing'), {
+      content: 'two\n1\nyes\nls: nothing: No such file or directory\nExit code 2.',
+      isError: false,
+    });
+    assert.match((await runTool(kit, 'grep', { pattern: 'hi', path: '/root/proj' })).content, /app\.py:1:print\("hi"\)/);
+    assert.match((await runTool(kit, 'glob', { pattern: '**/*.py' })).content, /\/root\/proj\/app\.py/);
+    const edit = await runClaudeTool(kit, { type: 'tool_use', id: 't', name: 'str_replace_based_edit_tool', input: { command: 'str_replace', path: 'app.py', old_str: 'hi', new_str: 'hello' } });
+    assert.match(String(edit?.content), /^Replaced 1 occurrence/);
+    assert.equal((await runTool(kit, 'checkpoint', {})).content, 'Error: unknown tool checkpoint');
+    assert.equal(await failure(kit.jobs.start('sleep 1')), 'H5BoxError EOPNOTSUPP');
+    const notes = await withAgentNotes(kit, 'System.');
+    assert.match(notes, /^System\.\n\n# This sandbox: a limited shell\n/);
+    assert.match(notes, /Commands: alias, awk, base64, basename, bash, cat, /);
+    assert.match(notes, /Not available: git, python, node/);
+    assert.match(notes, /## Commands of the host application[\s\S]*`ask-user`: Asks the user/);
+    await kit.close();
+  });
+
+  it('serves the agent tools across a connection, without jobs, checkpoints or the audit record', async () => {
+    const box = await lite();
+    const kit = new AgentToolkit(box, { cwd: '/root' });
+    const hub = new ToolkitHub({ authenticate: (c) => (c === 'good' ? 'user' : false) });
+    const page = serveToolkit(kit, () => {
+      const [a, b] = memoryTransports();
+      void hub.accept(b).catch(() => {});
+      return a;
+    }, { credential: 'good', allow: { tools: ['exec', 'shell', 'jobs', 'read', 'write', 'search', 'snapshot', 'audit'] } });
+    try {
+      const remote = await hub.toolkit('user');
+      assert.equal(remote.mode, 'lite');
+      assert.deepEqual([...remote.tools], ['exec', 'shell', 'read', 'write', 'search']);
+      assert.deepEqual(await remote.bash('cd /tmp && echo far'), { content: 'far', isError: false });
+      assert.deepEqual(await remote.bash('pwd'), { content: '/tmp', isError: false });
+      await remote.upload('/root/up.bin', new Uint8Array([1, 2, 3]));
+      assert.deepEqual([...(await box.readFile('/root/up.bin'))], [1, 2, 3]);
+      assert.deepEqual([...(await remote.readBytes('/root/up.bin'))], [1, 2, 3]);
+      assert.match(await remote.notes(), /a limited shell/);
+      const shell = await remote.openShell({ cwd: '/root' });
+      assert.equal((await shell.run('export Q=1; echo $Q')).stdout, '1\n');
+      await remote.close();
+    } finally {
+      await page.close();
+      hub.close();
+      await kit.close();
+    }
+  });
+});

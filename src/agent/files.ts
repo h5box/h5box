@@ -10,6 +10,7 @@
 // enough). What it costs is measured in docs/agent.md.
 
 import type { FileStat, H5Box } from '../api/h5box.ts';
+import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import picomatch from 'picomatch/posix.js';
 import { ToolError, insertAfterLine, looksBinary, replaceExact, splitLines } from './text.ts';
@@ -87,10 +88,10 @@ export function resolvePath(cwd: string, path: string): string {
 }
 
 export class Files {
-  readonly box: H5Box;
+  readonly box: H5Box | LiteBox;
   private readonly opts: FilesOptions;
 
-  constructor(box: H5Box, options: FilesOptions = {}) {
+  constructor(box: H5Box | LiteBox, options: FilesOptions = {}) {
     this.box = box;
     this.opts = options;
   }

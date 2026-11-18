@@ -33,7 +33,8 @@ const common = {
 /** One library/app module plus the scripts it needs next to it: workers, portal service worker, frame page. */
 function targets(outdir, entry) {
   return [
-    { ...common, entryPoints: entry, outdir, format: 'esm' },
+    // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back.
+    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts' }, outdir, format: 'esm' },
     {
       ...common,
       entryPoints: {
@@ -44,6 +45,14 @@ function targets(outdir, entry) {
       },
       outdir,
       format: 'iife',
+    },
+    // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out.
+    {
+      ...common,
+      entryPoints: { 'lite.worker': 'src/lite/worker.web.ts' },
+      outdir,
+      format: 'iife',
+      alias: { 'node:zlib': './src/lite/zlib.ts' },
     },
   ];
 }

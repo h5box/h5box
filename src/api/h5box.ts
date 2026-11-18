@@ -402,6 +402,8 @@ const DEFAULT_ENV: Record<string, string> = {
  * depends on a KernelLink, so it works the same in a browser and in Node.
  */
 export class H5Box {
+  /** A box with its kernel; boot({ fallback: 'lite' }) may give a lite one instead (LiteBox, docs/lite.md). */
+  readonly mode = 'full' as const;
   private readonly link: KernelLink;
   private readonly portalHost: PortalHost;
   private readonly terminals = new Map<number, Terminal>();

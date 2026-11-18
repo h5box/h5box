@@ -5,6 +5,7 @@ import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { AuditOptions } from '../kernel/audit.ts';
 import { KError, errnoName, restarting } from '../shared/errno.ts';
 import type { KernelService, ServiceEvent } from '../kernel/service.ts';
+import type { LiteBootMessage, LiteInfo } from '../lite/protocol.ts';
 
 export class H5BoxError extends Error {
   /** Symbolic errno, e.g. "ENOENT" (or "EIO" for non-kernel failures). */
@@ -155,7 +156,8 @@ export interface CallMessage {
 export type ToKernelWorker = BootMessage | CallMessage;
 
 export type FromKernelWorker =
-  | { type: 'ready' }
+  /** `lite`: the worker is a lite box's (src/lite), not a kernel's: a frame without shared memory started one. */
+  | { type: 'ready'; lite?: LiteInfo }
   | { type: 'boot-error'; error: SerializedError }
   | { type: 'result'; id: number; result?: unknown; error?: SerializedError }
   | { type: 'event'; event: ServiceEvent };
@@ -194,13 +196,15 @@ export class WorkerLink implements KernelLink {
   private listeners: ((event: ServiceEvent) => void)[] = [];
   private failBoot!: (err: Error) => void;
   readonly ready: Promise<void>;
+  /** Once ready: what a lite box's worker said of itself (src/lite), or null for a kernel. */
+  lite: LiteInfo | null = null;
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is
    * attached right away. Without one, whoever handed over the port boots the
    * kernel (a frame). `terminate` stops the kernel.
    */
-  constructor(port: KernelPort, boot: BootMessage | Promise<BootMessage> | null, terminate: () => void) {
+  constructor(port: KernelPort, boot: BootMessage | LiteBootMessage | Promise<BootMessage> | null, terminate: () => void) {
     this.port = port;
     this.terminate = terminate;
     this.ready = new Promise<void>((resolve, reject) => {
@@ -209,6 +213,7 @@ export class WorkerLink implements KernelLink {
         const msg = ev.data as FromKernelWorker;
         switch (msg.type) {
           case 'ready':
+            this.lite = msg.lite ?? null;
             resolve();
             break;
           case 'boot-error':

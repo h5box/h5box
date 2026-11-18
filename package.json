@@ -48,6 +48,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
+    "@mongodb-js/zstd": "file:tools/empty-package",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@types/node": "^26.6.6",
@@ -59,9 +60,15 @@
     "esbuild": "^0.28.2",
     "ignore": "7.0.14",
     "jose": "^6.2.17",
+    "just-bash": "3.6.0",
+    "node-liblzma": "file:tools/empty-package",
     "pako": "^2.2.0",
     "picomatch": "^4.0.7",
     "typescript": "^7.0.2",
     "ws": "^8.23.0"
+  },
+  "overrides": {
+    "node-liblzma": "$node-liblzma",
+    "@mongodb-js/zstd": "$@mongodb-js/zstd"
   }
 }

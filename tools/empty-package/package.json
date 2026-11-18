@@ -1,0 +1,7 @@
+{
+  "name": "h5box-empty-package",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stands in, through package.json overrides, for optional native dependencies of just-bash that h5box never loads (node-liblzma, @mongodb-js/zstd): nothing to build or install.",
+  "license": "Apache-2.0"
+}

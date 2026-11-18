@@ -8,10 +8,10 @@
 import picomatch from 'picomatch/posix.js';
 import type { CommandLimits } from '../../api/h5box.ts';
 import { H5BoxError, isH5BoxError } from '../../api/link.ts';
+import { concat as concatBytes } from '../../api/output.ts';
 import { resolvePath, type GrepOptions } from '../files.ts';
-import { ShellSession } from '../shell.ts';
 import { ToolError } from '../text.ts';
-import { readAgentNotes, type AgentToolkit } from '../toolkit.ts';
+import { readAgentNotes, type AgentToolkit, type ShellOps } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
 import {
   AUDIT_WAIT_MAX_MS,
@@ -76,7 +76,7 @@ interface Served {
   read: string[];
   write: string[];
   /** Shells the server opened (shell.open); 0 is the toolkit's own. */
-  shells: Map<number, ShellSession>;
+  shells: Map<number, ShellOps>;
   nextShell: number;
   /** audit.note's allowance (a token bucket): notes left, and when it was last topped up. */
   notes: { left: number; at: number };
@@ -101,6 +101,8 @@ interface Running {
   flushTimer: ReturnType<typeof setTimeout> | null;
 }
 
+/** What a lite box (docs/lite.md) has not: background jobs, checkpoints, an audit record to read. */
+const LITE_LACKS: readonly ToolGroup[] = ['jobs', 'snapshot', 'audit'];
 /** Output bytes in one event; output held for a call while the connection is congested. */
 const EVENT_BYTES = 32 * 1024;
 const EVENT_HOLD = 256 * 1024;
@@ -189,9 +191,12 @@ export class ToolkitServer {
   add(toolkit: AgentToolkit, options: { name?: string; allow?: AllowOptions } = {}): BoxInfo {
     const name = options.name ?? 'box';
     if (this.boxes.has(name)) throw new RemoteError('invalid', `a box named ${name} is served already`);
-    const tools = options.allow?.tools ?? [...DEFAULT_TOOL_GROUPS];
-    for (const t of tools) if (!TOOL_GROUPS.includes(t)) throw new RemoteError('invalid', `no tool group ${t}`);
-    const info: BoxInfo = { name, instance: randomId(), tools: [...tools], ...(toolkit.box.audit?.enabled ? { audit: true } : {}) };
+    const lite = toolkit.mode === 'lite';
+    const asked = options.allow?.tools ?? [...DEFAULT_TOOL_GROUPS];
+    for (const t of asked) if (!TOOL_GROUPS.includes(t)) throw new RemoteError('invalid', `no tool group ${t}`);
+    // What a lite box cannot do is not offered at all.
+    const tools = lite ? asked.filter((t) => !LITE_LACKS.includes(t)) : asked;
+    const info: BoxInfo = { name, instance: randomId(), tools: [...tools], ...(toolkit.box.audit?.enabled ? { audit: true } : {}), ...(lite ? { mode: 'lite' as const } : {}) };
     const notes = { left: NOTE_BURST, at: Date.now() };
     const read = roots(options.allow?.read);
     this.boxes.set(name, { info, kit: toolkit, read, write: roots(options.allow?.write), shells: new Map(), nextShell: 1, notes, checkpoints: new Set() });
@@ -470,7 +475,7 @@ async function allowed(c: Ctx, path: unknown, mode: 'read' | 'write'): Promise<s
   return abs;
 }
 
-async function shellOf(c: Ctx, id: unknown): Promise<ShellSession> {
+async function shellOf(c: Ctx, id: unknown): Promise<ShellOps> {
   if (id === undefined || id === null || id === 0) return c.kit.shell();
   const sh = c.served.shells.get(id as number);
   if (!sh) throw new RemoteError('invalid', `no shell ${id}`);
@@ -546,7 +551,7 @@ const OPS: Record<string, Op> = {
   'shell.open': {
     group: 'shell',
     async run(c, a) {
-      const sh = await ShellSession.start(c.kit.box, {
+      const sh = await c.kit.openShell({
         ...c.kit.options,
         cwd: opt(a, 'cwd') ?? c.kit.options.cwd,
         env: { ...c.kit.options.env, ...opt<Record<string, string>>(a, 'env') },
@@ -686,8 +691,8 @@ const OPS: Record<string, Op> = {
       const step = 1 << 20;
       let bytes = 0;
       const file = await box.openFile(path, 'binary').catch((err) => {
-        // Read-only files (a page's Blob, a read-only mount) cannot be opened for writing: read them whole.
-        if (isH5BoxError(err, 'EROFS') || isH5BoxError(err, 'EACCES')) return null;
+        // Read-only files (a page's Blob, a read-only mount) cannot be opened for writing, nor any in a lite box: read them whole.
+        if (isH5BoxError(err, 'EROFS') || isH5BoxError(err, 'EACCES') || isH5BoxError(err, 'EOPNOTSUPP')) return null;
         throw err;
       });
       try {
@@ -721,19 +726,27 @@ const OPS: Record<string, Op> = {
       // Written beside it and renamed at the end: the file is whole or not there.
       const tmp = `${dir === '/' ? '' : dir}/.${path.slice(slash + 1)}.upload-${randomId()}`;
       await box.createDirectory(dir, { recursive: true }).catch(() => {});
-      const file = await box.createFile(tmp, 'binary');
+      // A lite box has no open files: what comes is kept here and written whole.
+      const file = box.mode === 'lite' ? null : await box.createFile(tmp, 'binary');
+      const kept: Uint8Array[] = [];
       let bytes = 0;
       try {
         for (;;) {
           const chunk = await input.next();
           if (chunk === null) break;
-          if (chunk.byteLength) bytes += await file.write(chunk);
+          if (!chunk.byteLength) continue;
+          if (file) bytes += await file.write(chunk);
+          else {
+            kept.push(chunk);
+            bytes += chunk.byteLength;
+          }
         }
-        await file.close();
+        if (file) await file.close();
+        else await box.writeFile(tmp, concatBytes(kept));
         if (typeof a.mode === 'number') await box.chmod(tmp, a.mode);
         await box.rename(tmp, path);
       } catch (err) {
-        await file.close().catch(() => {});
+        await file?.close().catch(() => {});
         await box.remove(tmp).catch(() => {});
         throw err;
       }

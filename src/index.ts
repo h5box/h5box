@@ -17,6 +17,8 @@ import { wispUrl } from './shared/wisp.ts';
 import type { BoxLimits } from './kernel/limits.ts';
 import type { AuditOptions } from './kernel/audit.ts';
 import type { HostCommands } from './api/hostcmd.ts';
+import type { LiteBox } from './lite/box.ts';
+import type { LiteBootMessage } from './lite/protocol.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -62,6 +64,7 @@ export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from './kernel/snapshot.ts';
 export type { FrameOptions } from './api/frame.ts';
+export type { LiteBox, LiteShell, LiteShellOptions, LiteShellResult, LiteShellRunOptions } from './lite/box.ts';
 export type { FetchHandler, FetchHandlers } from './api/fetchnet.ts';
 export type { InjectRules } from './kernel/net/fetch-rules.ts';
 export type { NetRecord } from './kernel/net/backend.ts';
@@ -271,6 +274,16 @@ export interface BootOptions {
   /** Host command calls in progress at once, at most; one more fails (EAGAIN). Default 32. */
   maxCommandCalls?: number;
   // --- host commands (end) ---
+  /**
+   * What to do where the box cannot run for want of shared memory (where
+   * boot() would reject with EOPNOTSUPP): 'lite' gives a lite box instead
+   * (LiteBox, `mode` 'lite'; docs/lite.md): a bash emulated in JavaScript over
+   * files in memory, which runs command lines, keeps files and the host
+   * commands, and refuses the rest with EOPNOTSUPP. Its script, lite.worker.js,
+   * is served next to h5box.js (with `frame`, next to frame.html, which starts
+   * it). Default: none, boot() rejects.
+   */
+  fallback?: 'lite';
 }
 
 /**
@@ -278,33 +291,67 @@ export interface BootOptions {
  * memory where the box runs: this page cross-origin isolated, or the frame
  * (BootOptions.frame). Without it, rejects at once with an H5BoxError whose
  * code is "EOPNOTSUPP" and whose message starts with
- * "EOPNOTSUPP: no shared memory for h5box".
+ * "EOPNOTSUPP: no shared memory for h5box"; or, with `fallback: 'lite'`,
+ * resolves with a lite box instead (docs/lite.md).
  */
-export function boot(options: BootOptions = {}): Promise<H5Box> {
+export function boot(options?: BootOptions & { fallback?: undefined }): Promise<H5Box>;
+/** With `fallback: 'lite'`: a lite box (`mode` 'lite') where a full one cannot run (docs/lite.md). */
+export function boot(options: BootOptions & { fallback: 'lite' }): Promise<H5Box | LiteBox>;
+export function boot(options?: BootOptions): Promise<H5Box | LiteBox>;
+export function boot(options: BootOptions = {}): Promise<H5Box | LiteBox> {
   const images: (string | URL | Blob | Uint8Array)[] = [];
   if (options.rootfs) images.push(options.rootfs);
   if (options.snapshot) images.push(options.snapshot);
   return start(options, images);
 }
 
+/**
+ * A lite box over `link` (docs/lite.md): its page side is a module of its
+ * own, loaded only now; `loading` is it, asked for as soon as the fallback
+ * was decided.
+ */
+async function lite(link: WorkerLink, options: BootOptions, loading: Promise<typeof import('./lite/box.ts')>): Promise<LiteBox> {
+  try {
+    await link.ready;
+    return await (await loading).startLite(link, options);
+  } catch (err) {
+    link.close();
+    throw err;
+  }
+}
+
+/** The page's side of a lite box (dist/lite.js), from where h5box's scripts are. */
+function loadLite(base: URL): Promise<typeof import('./lite/box.ts')> {
+  const loading = import(/* @vite-ignore */ new URL('lite.js', base).href) as Promise<typeof import('./lite/box.ts')>;
+  loading.catch(() => {}); // whoever awaits it hears of a failure
+  return loading;
+}
+
 /** Boots a box with `images` mounted in order (the rootfs, a snapshot over it; a clone's). */
-async function start(options: BootOptions, images: (string | URL | Blob | Uint8Array)[]): Promise<H5Box> {
+async function start(options: BootOptions, images: (string | URL | Blob | Uint8Array)[]): Promise<H5Box | LiteBox> {
   if (typeof Worker === 'undefined') {
     throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
   }
+  const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
   // A box in a frame shares memory there, not in this page: the frame checks (src/frame/frame.ts).
   const missing = options.frame ? null : sharedMemoryMissing();
-  if (missing !== null) throw noSharedMemory(missing);
+  if (missing !== null) {
+    if (options.fallback !== 'lite') throw noSharedMemory(missing);
+    const worker = new Worker(new URL('lite.worker.js', base), { name: 'h5box-lite' });
+    const message: LiteBootMessage = { type: 'lite-boot', reason: noSharedMemory(missing).message, hostname: options.hostname, fsBytes: options.limits?.fsBytes };
+    const link = new WorkerLink(worker, message, () => worker.terminate());
+    worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
+    return lite(link, options, loadLite(base));
+  }
   const network = networkBoot(options.network);
   let link: WorkerLink;
   let portals: PortalHost | undefined;
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
-    const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect }));
+    const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs, fallback } = options;
+    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect, fallback }));
   } else {
-    const base = new URL(String(options.baseUrl ?? new URL('.', import.meta.url)), location.href);
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
@@ -319,10 +366,13 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
     link.close();
     throw err;
   }
+  // A frame without shared memory that was told to fall back started a lite box's worker instead (src/frame/frame.ts).
+  if (link.lite) return lite(link, options, loadLite(base));
   // A clone: this box's options but persistence (one tab per key), the caller's, and this box's filesystem.
   const cloneOf = (sources: (string | Blob | Uint8Array)[], snapshot: Blob, overrides: BootOptions): Promise<H5Box> => {
     const own: BootOptions = { ...options, storageKey: undefined, persist: undefined, ...overrides };
-    return start({ ...own, rootfs: undefined, snapshot: undefined }, [...sources, snapshot]);
+    // Where this box runs, so does its clone: no fallback.
+    return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, snapshot]) as Promise<H5Box>;
   };
   const box = new H5Box(link, portals, cloneOf, !!options.audit);
   try {

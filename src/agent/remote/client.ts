@@ -419,7 +419,8 @@ function checkBoxes(list: unknown): BoxInfo[] {
     const ok = b && typeof b.name === 'string' && b.name !== '' && typeof b.instance === 'string' && b.instance !== '' && Array.isArray(b.tools);
     if (!ok || names.has(b.name!)) throw new RemoteError('protocol', `a bad box ${JSON.stringify(b)}`);
     names.add(b.name!);
-    return { name: b.name!, instance: b.instance!, tools: b.tools!.filter((t): t is ToolGroup => TOOL_GROUPS.includes(t)), audit: b.audit === true };
+    const tools = b.tools!.filter((t): t is ToolGroup => TOOL_GROUPS.includes(t));
+    return { name: b.name!, instance: b.instance!, tools, audit: b.audit === true, ...(b.mode === 'lite' ? { mode: 'lite' as const } : {}) };
   });
 }
 
@@ -433,6 +434,8 @@ export class RemoteToolkit extends Toolkit {
   readonly tools: readonly ToolGroup[];
   /** The box keeps an audit record (BoxInfo.audit): the tool calls run here are written to it. */
   readonly audit: boolean;
+  /** A lite box (BoxInfo.mode, docs/lite.md): no jobs, no checkpoints. */
+  private readonly lite: boolean;
   readonly files: RemoteFiles;
   readonly jobs: RemoteJobs;
   state: RemoteState = 'offline';
@@ -453,9 +456,19 @@ export class RemoteToolkit extends Toolkit {
     this.instance = info.instance;
     this.tools = Object.freeze([...info.tools]);
     this.audit = info.audit === true;
+    this.lite = info.mode === 'lite';
     this.files = new RemoteFiles(this);
     this.jobs = new RemoteJobs(this);
     this.own = new RemoteShell(this, 0);
+  }
+
+  override get mode(): 'full' | 'lite' {
+    return this.lite ? 'lite' : 'full';
+  }
+
+  /** Checkpoints are offered when the options ask for them and the page allows them (a lite box's never does). */
+  override get offersCheckpoints(): boolean {
+    return super.offersCheckpoints && this.tools.includes('snapshot');
   }
 
   /** @internal The connection the box is on now, if any. */

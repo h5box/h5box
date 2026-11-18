@@ -127,9 +127,9 @@ export const CHECKPOINT_TOOLS: readonly FunctionTool[] = [
   },
 ];
 
-/** The function tools `kit` offers: the generic ones, and the checkpoint tools if it has options.checkpoints. */
+/** The function tools `kit` offers: the generic ones, and the checkpoint tools if it offers them (Toolkit.offersCheckpoints). */
 export function genericTools(kit: Toolkit): FunctionTool[] {
-  return [...GENERIC_TOOLS, ...(kit.options.checkpoints ? CHECKPOINT_TOOLS : [])];
+  return [...GENERIC_TOOLS, ...(kit.offersCheckpoints ? CHECKPOINT_TOOLS : [])];
 }
 
 export type ToolFormat = 'openai-responses' | 'openai-chat' | 'anthropic';
@@ -180,9 +180,9 @@ export function runCheckpointTool(kit: Toolkit, name: string, rawArgs: unknown):
   });
 }
 
-/** Runs a generic tool call (a checkpoint tool too, if the toolkit has options.checkpoints); `rawArgs` is an object or a JSON string. */
+/** Runs a generic tool call (a checkpoint tool too, if the toolkit offers them); `rawArgs` is an object or a JSON string. */
 export function runTool(kit: Toolkit, name: string, rawArgs: unknown, options: { signal?: AbortSignal } = {}): Promise<ToolOutput> {
-  return kit.recordCall(name, rawArgs, () => kit.options?.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === name) ? runCheckpointTool(kit, name, rawArgs) : guard(async () => {
+  return kit.recordCall(name, rawArgs, () => kit.offersCheckpoints && CHECKPOINT_TOOLS.some((t) => t.name === name) ? runCheckpointTool(kit, name, rawArgs) : guard(async () => {
     const a = args(rawArgs);
     switch (name) {
       case 'bash':

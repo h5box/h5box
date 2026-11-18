@@ -235,7 +235,7 @@ async function main(): Promise<void> {
   // false, or e.g. {"shareHeld":false,"pinned":2} (docs/process-start.md).
   const reuse = params.get('reuse');
   const workerReuse = reuse ? (JSON.parse(reuse) as BootOptions['workerReuse']) : undefined;
-  const bootWith = (o: BootOptions): Promise<H5Box> => boot({ ...o, workerReuse: o.workerReuse ?? workerReuse });
+  const bootWith = (o: BootOptions): Promise<H5Box> => boot({ ...o, fallback: undefined, workerReuse: o.workerReuse ?? workerReuse });
   // A command of the box that this page carries out (docs/host-commands.md): `notify hello` shows "hello" here.
   const commands: HostCommands = {
     notify: { description: "Shows its arguments in the status bar of the demo page.", run: (ctx) => setStatus(ctx.argv.slice(1).join(' '), 'ready') },

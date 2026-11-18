@@ -1,0 +1,458 @@
+// The page's side of a lite box (dist/lite.js; docs/lite.md): what boot({
+// fallback: 'lite' }) gives where there is no shared memory. Its shell is a
+// bash emulator in JavaScript (just-bash) in a worker (service.ts), over a
+// file system in memory: command lines, files, and the embedder's host
+// commands work as in a full box; everything that needs the kernel (processes,
+// terminals, mounts, snapshots, portals, the network, limits, the audit
+// record) is refused with EOPNOTSUPP, under the same names as H5Box's.
+//
+// boot() loads this module only when it falls back, so a full box downloads
+// none of it, nor the worker's script.
+
+import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/exec.ts';
+import type { CommandLimits, FileEntry, FileStat, H5Box } from '../api/h5box.ts';
+import { BoxAudit } from '../api/audit.ts';
+import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
+import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
+import type { LimitHit } from '../kernel/limits.ts';
+import type { ServiceEvent } from '../kernel/service.ts';
+import { E } from '../shared/errno.ts';
+import type { BootOptions } from '../index.ts';
+import type { LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
+
+const encoder = new TextEncoder();
+
+/** How long a command line may run unless it says (a full box's has no limit; here the shell needs one). */
+export const LITE_TIMEOUT_MS = 10 * 60_000;
+/** How long past its deadline a command line may go unanswered before the worker is taken for hung. */
+const HUNG_MS = 5000;
+/** The longest deadline a timer can wait for (longer ones fire at once), less HUNG_MS. */
+const MAX_TIMEOUT_MS = 0x7fffffff - HUNG_MS;
+
+const LITE_ENV: Record<string, string> = {
+  PATH: '/usr/local/bin:/usr/bin:/bin',
+  HOME: '/root',
+  USER: 'root',
+  LANG: 'C.UTF-8',
+};
+
+/** H5Box's methods that return a promise and that a lite box has not: they reject with EOPNOTSUPP. */
+const UNSUPPORTED_ASYNC = [
+  'createCustomTerminal',
+  'createTerminal',
+  'processes',
+  'kill',
+  'terminate',
+  'signalTree',
+  'usage',
+  'startCommand',
+  'endCommand',
+  'createFile',
+  'openFile',
+  'getFile',
+  'installFiles',
+  'mountImage',
+  'snapshot',
+  'listSnapshots',
+  'restoreSnapshot',
+  'dropSnapshot',
+  'exportSnapshot',
+  'clone',
+  'mount',
+  'readGitIndex',
+  'unmount',
+  'enablePersistence',
+  'sync',
+  'fetch',
+  'connect',
+  'enablePortals',
+  'share',
+] as const;
+
+/** Those that return no promise: they throw EOPNOTSUPP. */
+const UNSUPPORTED_SYNC = ['run', 'webSocket', 'onLimit', 'onPortal', 'onPortalClosed', 'onLog'] as const;
+
+/** The names of H5Box's methods a lite box refuses (EOPNOTSUPP). */
+export const LITE_UNSUPPORTED: readonly string[] = [...UNSUPPORTED_ASYNC, ...UNSUPPORTED_SYNC];
+
+/** The error of a method a lite box has not. */
+function unsupported(name: string): H5BoxError {
+  return new H5BoxError(`EOPNOTSUPP: box.${name}() is not available in a lite box, which has no kernel (docs/lite.md)`, E.OPNOTSUPP);
+}
+
+/** Boot options a lite box does not honor, among those given (BootOptions; docs/lite.md). */
+export function ignoredOptions(options: BootOptions): string[] {
+  const given = (['rootfs', 'snapshot', 'storageKey', 'persist', 'network', 'jsExecutables', 'memory', 'audit', 'trace', 'stats', 'webcodecs'] as const).filter((name) => {
+    const v = options[name];
+    return v !== undefined && v !== false && !(Array.isArray(v) && v.length === 0);
+  });
+  const limits = (['memoryBytes', 'processes', 'tasks'] as const).filter((name) => options.limits?.[name] !== undefined).map((name) => `limits.${name}`);
+  return [...given, ...limits];
+}
+
+function envRecord(env: ExecOptions['env']): Record<string, string> {
+  if (!Array.isArray(env)) return { ...env };
+  const out: Record<string, string> = {};
+  for (const entry of env) {
+    const eq = entry.indexOf('=');
+    if (eq > 0) out[entry.slice(0, eq)] = entry.slice(eq + 1);
+  }
+  return out;
+}
+
+/** Where a session is between commands: its working directory and variables. */
+interface ShellState {
+  cwd: string;
+  vars: Record<string, string>;
+}
+
+export interface LiteShellOptions {
+  /** Default: the box's HOME. */
+  cwd?: string;
+  /** More environment variables, over the box's. */
+  env?: Record<string, string>;
+  /** Milliseconds a command may run unless run() says otherwise. Default 120000. */
+  timeoutMs?: number;
+  /** Bytes of stdout and of stderr kept per command (start and end). Default 1 MiB. */
+  maxOutputBytes?: number;
+}
+
+export interface LiteShellRunOptions {
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  /** The output, once the command has ended (it is not streamed). */
+  onOutput?: (data: Uint8Array, stream: 'stdout' | 'stderr') => void;
+  signal?: AbortSignal;
+  /** Not applied: a lite box has no limits but its shell's own (docs/lite.md). */
+  limits?: CommandLimits;
+}
+
+/** A command's result, as the agent module's ShellSession gives it (src/agent/shell.ts ShellResult). */
+export interface LiteShellResult {
+  /** stdout, then stderr (the order between them is not kept). */
+  output: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  aborted: boolean;
+  truncated: boolean;
+  restarted: null;
+  durationMs: number;
+  limitsHit: LimitHit[];
+}
+
+/**
+ * A shell that lives across commands (as the agent module's ShellSession):
+ * each command starts in the working directory, and with the variables, the
+ * last one ended with. Functions and aliases do not carry over.
+ */
+export class LiteShell {
+  private readonly box: LiteBox;
+  private readonly options: LiteShellOptions;
+  private state: ShellState;
+  /** One command at a time, in order. */
+  private queue: Promise<unknown> = Promise.resolve();
+  closed = false;
+
+  constructor(box: LiteBox, options: LiteShellOptions = {}) {
+    this.box = box;
+    this.options = options;
+    this.state = this.fresh();
+  }
+
+  private fresh(): ShellState {
+    const vars = { ...this.box.env, ...this.options.env };
+    return { cwd: this.options.cwd ?? vars.HOME ?? '/', vars };
+  }
+
+  async cwd(): Promise<string> {
+    return this.state.cwd;
+  }
+
+  run(command: string, options: LiteShellRunOptions = {}): Promise<LiteShellResult> {
+    const next = this.queue.then(() => this.runNow(command, options));
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  private async runNow(command: string, options: LiteShellRunOptions): Promise<LiteShellResult> {
+    if (this.closed) throw new H5BoxError('the shell session is closed');
+    const r = await this.box.execShell(command, this.state, {
+      timeoutMs: options.timeoutMs ?? this.options.timeoutMs ?? 120_000,
+      maxOutputBytes: options.maxOutputBytes ?? this.options.maxOutputBytes,
+      signal: options.signal,
+    });
+    if (r.state) this.state = r.state;
+    const { stdout, stderr } = r.result;
+    if (stdout) options.onOutput?.(encoder.encode(stdout), 'stdout');
+    if (stderr) options.onOutput?.(encoder.encode(stderr), 'stderr');
+    const sep = stdout && stderr && !stdout.endsWith('\n') ? '\n' : '';
+    return {
+      output: stdout + sep + stderr,
+      stdout,
+      stderr,
+      exitCode: r.result.exitCode,
+      timedOut: r.result.timedOut,
+      aborted: r.result.aborted,
+      truncated: r.result.truncated,
+      restarted: null,
+      durationMs: r.result.durationMs,
+      limitsHit: [],
+    };
+  }
+
+  /** Starts over: the session's first directory and variables. */
+  async restart(): Promise<void> {
+    await this.queue;
+    this.state = this.fresh();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+}
+
+/** H5Box's methods a lite box has under the same names, though only to refuse them (EOPNOTSUPP). */
+type Refused = Pick<H5Box, (typeof UNSUPPORTED_ASYNC)[number] | (typeof UNSUPPORTED_SYNC)[number]>;
+
+export interface LiteBox extends Refused {}
+
+/**
+ * A box without the kernel: a shell emulated in JavaScript over files in
+ * memory (docs/lite.md). `mode` tells it from a full box (H5Box).
+ */
+export class LiteBox {
+  readonly mode = 'lite' as const;
+  /** Identifies this box, as H5Box.id. */
+  readonly id: string = Math.random().toString(36).slice(2, 10);
+  /** Why the box is a lite one: the message of the error a full box's boot() rejected with. */
+  readonly reason: string;
+  /** Options given to boot() that this box does not honor (docs/lite.md). */
+  readonly ignoredOptions: string[];
+  /** The shell's commands (its builtins aside), the embedder's own not among them. */
+  readonly shellCommands: string[];
+  /** As a box booted without `audit`: notes give 0, reading the record fails. */
+  readonly audit: BoxAudit;
+  /** A lite box has no portals. */
+  readonly portalUrl: null = null;
+  /** Default environment of command lines; merged under the caller's variables. */
+  env: Record<string, string> = { ...LITE_ENV };
+  /** @internal */
+  readonly hostCommands: HostCommandHost;
+  private readonly link: KernelLink & Pick<WorkerLink, 'fail'>;
+  private nextId = 1;
+  /** Set when the worker stopped answering: every call fails with it. */
+  private failure: H5BoxError | null = null;
+
+  constructor(link: KernelLink & Pick<WorkerLink, 'fail'>, info: LiteInfo, ignored: string[] = []) {
+    this.link = link;
+    this.reason = info.reason;
+    this.shellCommands = info.commands;
+    this.ignoredOptions = ignored;
+    this.audit = new BoxAudit(link, false);
+    this.hostCommands = new HostCommandHost(link, this);
+    link.onEvent((event: ServiceEvent) => {
+      if (event.type === 'hostcmd' || event.type === 'hostcmd-end') this.hostCommands.event(event);
+    });
+  }
+
+  private call<T>(method: string, ...args: unknown[]): Promise<T> {
+    if (this.failure) return Promise.reject(this.failure);
+    return this.link.call<T>(method, ...args);
+  }
+
+  // --- command lines ----------------------------------------------------------------------
+
+  /**
+   * Runs a command line to its end in the box's shell (box.exec of a full
+   * box): a string through the shell, an argv without it. Output comes once
+   * the command has ended (onStdout and onStderr are called then, with what
+   * was kept); a command runs at most `timeoutMs` (default 10 minutes). Not
+   * applied: `limits`, `killGraceMs`, `shell`.
+   */
+  exec(command: string | string[], options: ExecOptions & { encoding: 'buffer' }): Promise<ExecResult<Uint8Array>>;
+  exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
+  async exec(command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
+    const { result } = await this.execute(command, { cwd: options.cwd ?? '/', vars: { ...this.env, ...envRecord(options.env) } }, options, false);
+    const bytes = (data: string | Uint8Array): Uint8Array => (typeof data === 'string' ? encoder.encode(data) : data);
+    if (result.stdout.length) options.onStdout?.(bytes(result.stdout));
+    if (result.stderr.length) options.onStderr?.(bytes(result.stderr));
+    return result;
+  }
+
+  /** @internal A shell session's command (LiteShell): from `state`, with the state it ends in. */
+  execShell(command: string, state: ShellState, options: Pick<ExecOptions, 'timeoutMs' | 'maxOutputBytes' | 'signal'>): Promise<{ result: ExecResult<string>; state?: ShellState }> {
+    return this.execute(command, state, options, true) as Promise<{ result: ExecResult<string>; state?: ShellState }>;
+  }
+
+  private async execute(command: string | string[], from: ShellState, options: ExecOptions, keepState: boolean): Promise<{ result: ExecResult<string | Uint8Array>; state?: ShellState }> {
+    if (this.failure) throw this.failure;
+    const id = this.nextId++;
+    const binary = options.encoding === 'buffer';
+    const empty = binary ? new Uint8Array(0) : '';
+    if (options.signal?.aborted) {
+      const result = { stdout: empty, stderr: empty, exitCode: null, signal: null, timedOut: false, aborted: true, truncated: false, pid: 0, durationMs: 0, limitsHit: [] };
+      return { result };
+    }
+    let argv: { command: string; args?: string[] };
+    if (typeof command === 'string') argv = { command };
+    else if (command.length === 0) throw new H5BoxError('exec: empty command', E.INVAL);
+    else argv = { command: command[0], args: command.slice(1) };
+    const timeoutMs = Math.min(options.timeoutMs ?? LITE_TIMEOUT_MS, MAX_TIMEOUT_MS);
+    const req: LiteExecRequest = {
+      id,
+      ...argv,
+      cwd: from.cwd,
+      env: from.vars,
+      stdin: options.stdin,
+      timeoutMs,
+      maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
+      binary,
+      state: keepState,
+    };
+    const onAbort = (): void => void this.call('abort', id).catch(() => {});
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    // The shell stops itself at the deadline, even in a loop; a worker that does not answer by then is hung.
+    const hung = setTimeout(() => this.fail(`a command line went ${HUNG_MS / 1000} s past its deadline of ${timeoutMs} ms`), timeoutMs + HUNG_MS);
+    try {
+      const r = await this.call<LiteExecReply>('exec', req);
+      const ended = r.timedOut || r.aborted;
+      const result: ExecResult<string | Uint8Array> = {
+        stdout: r.stdout,
+        stderr: r.stderr,
+        exitCode: r.exitCode,
+        signal: ended ? 'SIGTERM' : null,
+        timedOut: r.timedOut,
+        aborted: r.aborted,
+        truncated: r.truncated,
+        pid: id,
+        durationMs: r.durationMs,
+        limitsHit: [],
+      };
+      return { result, state: r.cwd !== undefined ? { cwd: r.cwd, vars: r.vars ?? {} } : undefined };
+    } finally {
+      clearTimeout(hung);
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** The worker stopped answering: it is ended, and this box with it (every call fails with EIO). */
+  private fail(why: string): void {
+    if (this.failure) return;
+    this.failure = new H5BoxError(`the lite box stopped responding and was shut down (${why}); boot a new one`, E.IO);
+    this.link.fail(this.failure.message);
+    this.hostCommands.close();
+    void this.link.close();
+  }
+
+  // --- files ------------------------------------------------------------------------------
+
+  /** Writes a whole file, creating parent directories as needed. */
+  writeFile(path: string, data: string | Uint8Array, options: { mode?: number } = {}): Promise<void> {
+    return this.call('writeFile', path, typeof data === 'string' ? encoder.encode(data) : data, options.mode ?? 0o644);
+  }
+
+  readFile(path: string): Promise<Uint8Array>;
+  readFile(path: string, encoding: 'utf-8'): Promise<string>;
+  async readFile(path: string, encoding?: 'utf-8'): Promise<Uint8Array | string> {
+    const bytes = await this.call<Uint8Array>('readFile', path);
+    return encoding ? new TextDecoder().decode(bytes) : bytes;
+  }
+
+  readDirectory(path: string): Promise<FileEntry[]> {
+    return this.call('readdir', path);
+  }
+
+  stat(path: string): Promise<FileStat> {
+    return this.call('stat', path);
+  }
+
+  exists(path: string): Promise<boolean> {
+    return this.call('exists', path);
+  }
+
+  createDirectory(path: string, options: { recursive?: boolean; mode?: number } = {}): Promise<void> {
+    return this.call('mkdir', path, options.recursive ?? false, options.mode ?? 0o755);
+  }
+
+  remove(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+    return this.call('remove', path, options.recursive ?? false);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return this.call('rename', from, to);
+  }
+
+  symlink(target: string, path: string): Promise<void> {
+    return this.call('symlink', target, path);
+  }
+
+  chmod(path: string, mode: number): Promise<void> {
+    return this.call('chmod', path, mode);
+  }
+
+  // --- host commands (api/hostcmd.ts, docs/host-commands.md) --------------------------------
+
+  /** As H5Box.registerCommand: the shell runs `name` by calling `command` here. */
+  async registerCommand(name: string, command: HostCommandHandler | HostCommand): Promise<void> {
+    await this.hostCommands.register(name, command);
+  }
+
+  unregisterCommand(name: string): Promise<boolean> {
+    return this.hostCommands.unregister(name);
+  }
+
+  commands(): HostCommandInfo[] {
+    return this.hostCommands.list();
+  }
+
+  // --- the rest ---------------------------------------------------------------------------
+
+  /** A shell that lives across commands (what an agent's bash tool runs in: src/agent). */
+  openShell(options: LiteShellOptions = {}): LiteShell {
+    return new LiteShell(this, options);
+  }
+
+  /** Ends every command line and the worker. */
+  shutdown(): Promise<void> {
+    this.hostCommands.close();
+    return this.link.close();
+  }
+}
+
+for (const name of UNSUPPORTED_ASYNC) {
+  Object.defineProperty(LiteBox.prototype, name, {
+    value() {
+      return Promise.reject(unsupported(name));
+    },
+  });
+}
+for (const name of UNSUPPORTED_SYNC) {
+  Object.defineProperty(LiteBox.prototype, name, {
+    value() {
+      throw unsupported(name);
+    },
+  });
+}
+
+/**
+ * A lite box over `link` once its worker is ready: with the host commands
+ * of `options` registered, and a word in the console on the options it does
+ * not honor. boot() calls this.
+ */
+export async function startLite(link: WorkerLink, options: BootOptions): Promise<LiteBox> {
+  if (!link.lite) throw new H5BoxError('not a lite box');
+  const ignored = ignoredOptions(options);
+  if (ignored.length) console.warn(`[h5box] a lite box does not honor these boot options: ${ignored.join(', ')} (docs/lite.md)`);
+  const box = new LiteBox(link, link.lite, ignored);
+  box.env.HOSTNAME = options.hostname ?? 'h5box';
+  try {
+    if (options.maxCommandCalls !== undefined) await link.call('hostCommandMaxCalls', options.maxCommandCalls);
+    await box.hostCommands.boot(options.commands);
+  } catch (err) {
+    void box.shutdown();
+    throw err;
+  }
+  return box;
+}

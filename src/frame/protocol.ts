@@ -28,6 +28,8 @@ export interface FrameBoot {
   webcodecs?: boolean;
   /** More URLs that programs in the box may connect to (FrameOptions.connect). */
   connect: string[];
+  /** 'lite': without shared memory, the frame starts a lite box's worker instead of refusing (BootOptions.fallback). */
+  fallback?: 'lite';
 }
 
 export interface FrameStart {

@@ -3,6 +3,7 @@
 // until it is read.
 
 import type { CommandLimits, H5Box, Process } from '../api/h5box.ts';
+import type { LiteBox } from '../lite/box.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import { H5BoxError } from '../api/link.ts';
 import { OutputBuffer } from '../api/output.ts';
@@ -48,12 +49,13 @@ interface Job {
 }
 
 export class Jobs {
-  readonly box: H5Box;
+  /** A lite box has no background processes: start() fails there (EOPNOTSUPP). */
+  readonly box: H5Box | LiteBox;
   private readonly opts: JobOptions;
   private readonly jobs = new Map<number, Job>();
   private nextId = 1;
 
-  constructor(box: H5Box, options: JobOptions = {}) {
+  constructor(box: H5Box | LiteBox, options: JobOptions = {}) {
     this.box = box;
     this.opts = options;
   }

@@ -20,11 +20,14 @@ export function claudeTextEditorTool(options: { maxCharacters?: number } = {}) {
 }
 
 /**
- * Both tools, for the `tools` of a Messages API request; with `checkpoints`
- * (for a toolkit with options.checkpoints), the checkpoint tools as custom tools too.
+ * Both tools, for the `tools` of a Messages API request; with `checkpoints`,
+ * the checkpoint tools as custom tools too: `true`, or the toolkit, which has
+ * them if it offers them (Toolkit.offersCheckpoints: its options say so and
+ * its box can take them, which a lite box cannot).
  */
-export function claudeTools(options: { maxCharacters?: number; checkpoints?: boolean } = {}): Record<string, unknown>[] {
-  return [CLAUDE_BASH_TOOL, claudeTextEditorTool(options), ...(options.checkpoints ? toolDefinitions('anthropic', CHECKPOINT_TOOLS) : [])];
+export function claudeTools(options: { maxCharacters?: number; checkpoints?: boolean | Toolkit } = {}): Record<string, unknown>[] {
+  const checkpoints = typeof options.checkpoints === 'object' ? options.checkpoints.offersCheckpoints : options.checkpoints;
+  return [CLAUDE_BASH_TOOL, claudeTextEditorTool(options), ...(checkpoints ? toolDefinitions('anthropic', CHECKPOINT_TOOLS) : [])];
 }
 
 export interface ClaudeToolUse {
@@ -98,7 +101,7 @@ export async function runClaudeTool(
     const run = () => kit.bash(input.command as string, { restart: input.restart === true, timeoutMs: options.timeoutMs, signal: options.signal });
     return result(block.id, await kit.recordCall(block.name, input, run));
   }
-  if (kit.options.checkpoints && CHECKPOINT_TOOLS.some((t) => t.name === block.name)) return result(block.id, await kit.recordCall(block.name, input, () => runCheckpointTool(kit, block.name, input)));
+  if (kit.offersCheckpoints && CHECKPOINT_TOOLS.some((t) => t.name === block.name)) return result(block.id, await kit.recordCall(block.name, input, () => runCheckpointTool(kit, block.name, input)));
   if (block.name !== 'str_replace_based_edit_tool') return null;
   const out = await kit.recordCall(block.name, input, () => guard(async () => {
     switch (input.command) {
