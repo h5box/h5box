@@ -68,6 +68,8 @@ export const DEFAULT_IGNORE: readonly string[] = ['/proc', '/dev', '/sys', '/run
 const DEFAULT_CAPACITY = 20000;
 const DEFAULT_CAPACITY_BYTES = 8 * 1024 * 1024;
 const DEFAULT_PER_DIR = 16;
+/** Directories whose classification (ignored, summarized, listed) is kept. */
+const DIRS_KNOWN = 4096;
 /** How long a `files` count gathers before it is reported (also at the command's end and on read). */
 const FOLD_MS = 1000;
 /** How long live events gather before a batch goes to the reader. */
@@ -384,25 +386,35 @@ export class Audit {
 
   // --- files ---------------------------------------------------------------------------------
 
-  /** Whether changes under `dir` are ignored (null), counted (the summarized directory) or listed (''). */
+  /**
+   * Whether changes under `dir` are ignored (null), counted (the summarized
+   * directory) or listed (''): as the first of its prefixes (up to each "/"
+   * after the first character, then `dir` itself) that the ignore, else the
+   * summarize patterns match says. That is its parent's answer unless the
+   * parent's is '', so only prefixes not known yet are tested, each once:
+   * testing all of them again for each new directory was cubic in the depth
+   * (mkdir -p of 2047 levels: 35 s of the kernel's thread). An answer depends
+   * on nothing but the path and the patterns, fixed for the record's life, so
+   * renames and removals leave it right; at most DIRS_KNOWN, oldest out first.
+   */
   private classify(dir: string): string | null {
     const known = this.dirs.get(dir);
     if (known !== undefined) return known;
+    const todo = [dir];
     let result: string | null = '';
-    for (let i = 1; i <= dir.length; i++) {
-      if (i < dir.length && dir.charCodeAt(i) !== 47) continue;
-      const prefix = dir.slice(0, i);
-      if (this.ignored(prefix)) {
-        result = null;
+    for (let cut = dir.lastIndexOf('/'); cut > 0; cut = dir.lastIndexOf('/', cut - 1)) {
+      const above = this.dirs.get(dir.slice(0, cut));
+      if (above !== undefined) {
+        result = above;
         break;
       }
-      if (this.summarized(prefix)) {
-        result = prefix;
-        break;
-      }
+      todo.push(dir.slice(0, cut));
     }
-    if (this.dirs.size >= 4096) this.dirs.clear();
-    this.dirs.set(dir, result);
+    for (let i = todo.length - 1; i >= 0; i--) {
+      if (result === '') result = this.ignored(todo[i]) ? null : this.summarized(todo[i]) ? todo[i] : '';
+      if (this.dirs.size >= DIRS_KNOWN) this.dirs.delete(this.dirs.keys().next().value!);
+      this.dirs.set(todo[i], result);
+    }
     return result;
   }
 

@@ -1,11 +1,13 @@
 // The audit record's buffer and the embedder's events (src/kernel/audit.ts),
 // without a kernel running: eviction by count and by bytes, what a read says
 // was dropped, the kernel's own types refused to note(), where a note came
-// from, and the kernel's marks.
+// from, and the kernel's marks; which directories' changes are ignored,
+// counted or listed.
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Audit, KERNEL_TYPES, type AuditOptions } from '../../src/kernel/audit.ts';
+import picomatch from 'picomatch/posix.js';
+import { Audit, DEFAULT_IGNORE, DEFAULT_SUMMARIZE, KERNEL_TYPES, type AuditOptions } from '../../src/kernel/audit.ts';
 import type { Kernel } from '../../src/kernel/kernel.ts';
 import { E } from '../../src/shared/errno.ts';
 
@@ -89,5 +91,64 @@ describe('the embedder’s events and the kernel’s marks', () => {
         { seq: 2, type: 'rollback', id: 1, killed: 2, changed: 5, pid: 0 },
       ],
     );
+  });
+});
+
+/** The classification as first written: every prefix of the directory tested afresh, each time. */
+function reference(opts: AuditOptions): (dir: string) => string | null {
+  const matcher = (patterns: readonly string[]) => (patterns.length ? picomatch([...patterns], { dot: true }) : () => false);
+  const ignored = matcher(opts.ignore ?? DEFAULT_IGNORE);
+  const summarized = matcher(opts.summarize ?? DEFAULT_SUMMARIZE);
+  return (dir) => {
+    for (let i = 1; i <= dir.length; i++) {
+      if (i < dir.length && dir.charCodeAt(i) !== 47) continue;
+      const prefix = dir.slice(0, i);
+      if (ignored(prefix)) return null;
+      if (summarized(prefix)) return prefix;
+    }
+    return '';
+  };
+}
+
+const classify = (a: Audit, dir: string) => (a as unknown as { classify(dir: string): string | null }).classify(dir);
+
+describe('which directories’ changes are ignored, counted or listed', () => {
+  it('answers as testing every prefix afresh does, whatever was asked before (random paths, several pattern sets)', () => {
+    let seed = 2463534242;
+    const random = (n: number) => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % n;
+    };
+    const names = ['a', 'b', 'x', 'node_modules', '.git', 'build', 'dist', '.cache', 'mycache', 'tmp', 'proc', 'run', 'site-packages'];
+    const paths = ['/', '//x', '/a/', '/a//b', '/proc', '/run/x'];
+    for (let i = 0; i < 6000; i++) paths.push(`/${Array.from({ length: 1 + random(9) }, () => names[random(names.length)]).join('/')}`);
+    for (const opts of [
+      {},
+      { ignore: ['/'], summarize: [] },
+      { ignore: ['**/tmp', '/a'], summarize: ['/a/**', '**/b'] },
+      { ignore: [], summarize: ['**/+(build|dist)', '**/*cache*', '/x/*/b'] },
+      { ignore: ['/x/**/b'], summarize: ['**/node_modules/**', '/b/x'] },
+      { ignore: ['**'], summarize: ['**'] },
+    ]) {
+      const a = audit(opts);
+      const expected = reference(opts);
+      // In a random order, many twice; more directories (with their parents) than the 4096 kept.
+      for (let i = 0; i < 9000; i++) {
+        const p = paths[random(paths.length)];
+        const got = classify(a, p);
+        if (got !== expected(p)) assert.fail(`${JSON.stringify(opts)}: ${p} is ${JSON.stringify(got)}, not ${JSON.stringify(expected(p))}`);
+      }
+    }
+  });
+
+  it('classifies a chain 2047 directories deep, one level after another as mkdir -p makes it, in about linear time', () => {
+    const a = audit();
+    const t0 = performance.now();
+    for (let d = 1; d <= 2047; d++) classify(a, '/a'.repeat(d));
+    const ms = performance.now() - t0;
+    // 66-98 ms on the 4-core container; testing every prefix again for each directory took 35 s.
+    assert.ok(ms < 700, `${ms.toFixed(0)} ms`);
   });
 });
