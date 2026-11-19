@@ -387,7 +387,8 @@ export default async function ({ page, step, assert, root, url, browserName, req
             for (const [from, to] of [['docs', '.swap'], ['next', 'docs'], ['.swap', 'next']]) {
               const d = await window.swapDir.getDirectoryHandle(from);
               if (typeof d.move !== 'function') throw new Error('this browser cannot move a directory of OPFS (no move())');
-              await d.move(to);
+              // Into the same directory under another name: WebKit (26.6) takes only this form, move(directory, name).
+              await d.move(window.swapDir, to);
             }
           });
       }
