@@ -101,13 +101,33 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 - 比 v0.1.0 那轮多的：三种浏览器各 27 步（不带 `demo/apps` 时 26 步：`76-localdir` 要 BusyBox，整组不跑），即 `12-image-integrity` 2 步、`40-portal-csp` 7 步、`55-frame` 5 步、`56-lite` 3 步、`56-lite-mount` 4 步、`76-localdir` 1 步、`88-dist-package` 5 步；单元 67 条，集成 17 条。各步验证什么、在 Firefox 与 WebKit 上的结果见 [architecture.md](architecture.md) 的“浏览器差异”。
 - 集成测试那 1 条失败不是产品问题：`tests/integration/rootfs.test.ts` 里 “a later file replaces …” 要把宿主文件 `chown` 成别的用户，要 root，而工作站以 uid 1000 跑（`EPERM`）。d8b2de7 把它改成不是 root 时不 chown、断言这个文件不属于 root，要证明的“镜像里属主一律 0”不变；本机以 uid 1000、gid 115 复跑这一组，6 项全过。跳过的 2 项同前：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
 - 发布的树（b4f5652，v0.2.0 的标签）在同一台工作站上定向复跑，没有失败：类型检查通过；单元 486 条；集成 902 条里 900 条通过、2 条跳过（同上），上面那条也过了（784 s）；`88-dist-package` 在 Chromium、Firefox、WebKit 各 7 步全过（含开机与控制台检查两步）；发布件在这个提交上打了两遍，逐字节相同。
-- 单元在工作站是 486 条、本机 487 条（全过）：差的是 `relay over TLS` 一组，它靠 `openssl` 命令行造证书，`h5box-node:22` 里没有这个命令，整组跳过（汇总的“跳过”里不计）。
+- 单元在工作站是 486 条、本机 487 条（全过）：差的是 `relay over TLS` 一组，它靠 `openssl` 命令行造证书，`h5box-node:22` 里没有这个命令，整组跳过（汇总的“跳过”里不计）。发版之后这一组改成用测试里写好的证书，两边条数相同了。
 - WebKit 没过的仍是照例的一步：Worker 复用一组里 600 个进程的一步（`ENOMEM`，页面内存吃紧，缺口 3）。第 1 组首轮因内存吃紧另败 3 步（Git 并行检出时写文件失败、bash `ENOEXEC: Out of memory`、控制台多一条 `kernel bug in write`），复跑 36/36 全过：属于 WebKit 内存压力下的偶发，旧日志里有同类。没有页面崩溃。
 - 步数的差别：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它分 25 组跑，启动与控制台检查两步每组都跑，总数按步骤名去重。
 - 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建（依赖自 v0.1.0 没有变，`package-lock.json` 只改了根包的版本号）。
 - 演示仍是 v0.1.0 的构建（f678d45），没有随这一版更新（镜像是版本 1，带程序包 50.5 MiB）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）也是那时在它上面跑的：Chromium 页面模式 86/86（273 s）、frame 模式 25/25（63 s），Firefox 页面模式 86/86（310 s），都是一次通过（更早的 2b6d549 那版有过一次外部站点偶发：经网关连 expired.badssl.com 被拒、重跑通过）。
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
+
+**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，整轮 537 秒）：
+
+| 项目 | 步骤 | 通过 | 失败 | 用时 |
+| --- | --: | --: | --: | --: |
+| Chromium 153，带 `demo/apps`（2 个页面） | 286 | 286 | 0 | 295 s |
+| Chromium 153，不带 `demo/apps` | 114 | 114 | 0 | 169 s |
+| Firefox 155，带 `demo/apps`（2 个页面） | 284 | 284 | 0 | 525 s |
+| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 282 | 281 | 1 | 417 s |
+| Node 宿主：类型检查 | — | 通过 | — | 1 s |
+| Node 宿主：单元 | 535 | 535 | 0 | 30 s |
+| Node 宿主：集成（3 个文件同时） | 902 | 900 | 0（另跳过 2） | 460 s |
+
+- 单元比发版时多 49 条：`relay over TLS` 1 条，回归命令自己的测试 48 条。浏览器与集成的条数没有变；分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的仍是 600 个进程那一步。
+- 各道同时跑之后机器负载高，一批以前碰不上的偶发失败露了出来（定配置的试验里，和定下之后连跑的 14 轮里：门槛 10 轮、整套 4 轮）。这 14 轮里 8 轮门槛的几道全过，6 轮各有一两条失败，都在集成或 Chromium 里；最后的代码上跑的 7 轮里 4 轮全过，另 3 轮败的是下面“还没修”里的 3 种。
+  - 测试自己的竞争，已修（5 种）：ffmpeg 的信号用例按固定 2 秒发信号、它的 `http://` 用例不等服务器监听、make 用例比 `-j2` 两行输出的先后、worker 里在子进程的 `exit` 而不是 `close` 时读输出、列树时碰上浏览器步骤的临时文件。
+  - 还没修（4 种，各出现 1–2 次）：agent 的 shell 会话中止 ash 里的命令后，下一条命令的输出多一个开头的换行（2 次，推测是产品问题：只等了 250 毫秒的收尾）；本地目录挂载在 git 索引被盒外换掉、盒里的 git 又正在跑时，没有重读索引里的链接与执行位（1 次，推测是产品问题）；`/dev/webcodecs` 协议检查靠时序碰一个状态（1 次，测试的问题）；worker 里 `Atomics.notify` 唤醒的一条 20 秒没结束（1 次，没查清）。
+  - 只在核更紧的试验配置下出现、默认配置的 14 轮里没有出现：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时多出 832 个样本（3 次，推测是 ffmpeg 补丁里末尾填充的认领时机）；Next.js 的开发服务器在时限内没起来（1 次）。
+- 这些偶发失败的处理办法（不自动重试、已知的单独复跑并记一次）与逐轮的表在 [testing.md](testing.md)。
+- 顺带查到的一个产品缺陷（有确定的复现，待修）：挂载的本地目录在盒外被换成另一个目录（两次改名互换）之后，浏览器会通知变化时盒子里一直显示旧目录的内容。
 
 ## 与 BrowserPod 的对照
 

@@ -41,9 +41,9 @@
 - 工具链：C/C++ `tools/toolchain/`（镜像 `h5box-toolchain:w10`：LLVM 23、wali-musl、libc++；FFmpeg 默认 LGPL）；
   Rust `tools/toolchain/rust/`（`h5box-toolchain-rust:w10`）；都在工作站的 Docker 里。自带测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
-- 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑测试；`-- --plan` 只看计划，`-- full` 整套，`-- --lane <道>`
-  单跑一道；手册 `docs/testing.md`）。单个文件换 `test:unit`、`test:integration` 的通配；浏览器 `npm run test:e2e`
-  （`BROWSER=`、`STEPS=<正则>`、`STEP_FILES=`）。程序包 `h5box-apps-<版本>` 解进 `demo/apps/`，不带时用例跳过；跑到哪级见约束。
+- 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
+  有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
+  单个文件换 `test:unit`、`test:integration` 的通配或 `test:e2e` 的 `STEPS=`、`STEP_FILES=`；程序包解进 `demo/apps/`。
 - 测试：共用用例 `tests/integration/*-cases.ts`（Node 和浏览器都跑），环境 `http-box.ts`；夹具 `tests/fixtures/<名>/`
   （lockfile 入库，`tools/nodejs/fetch-fixtures.mjs` 取，缺了就跳过）；对真实互联网的手工检查 `tests/e2e/demo-smoke.mjs`。
 - 运行环境：页面（或 frame）要跨源隔离；没有共享内存时 boot() 当即以 `EOPNOTSUPP` 拒绝（按 `code` 判断）或回退到精简 box。
@@ -200,8 +200,9 @@ flowchart TB
 - V8 对别的线程增长共享内存是懒通知：回应前等别的线程看见（`growthSeen`），新线程实例化后 `memory.grow(0)`（改 `mm.ts` 时保住）；新进程的内存由内核线程建。
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
-  `npm run regress -- full` 全绿，WebKit 只作记录；换了 `demo/apps` 或浏览器镜像也跑 full。测试读不经导入的文件时路径写成
-  字面量或在 `RULES` 加一条；自己起 box 的浏览器步骤从 `requested` 去掉它的 worker 脚本（`regress.test.ts` 与收尾检查守着）。
+  `npm run regress -- full` 全绿，WebKit 只作记录；换了 `demo/apps` 或浏览器镜像也跑 full。失败不自动重试：先归类，只有
+  `docs/testing.md` 列为已知偶发的才单独复跑那一道并记一次。测试读不经导入的文件时路径写成字面量或在 `RULES` 加一条；
+  自己起 box 的浏览器步骤从 `requested` 去掉它的 worker 脚本（`regress.test.ts` 与收尾检查守着）。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单、对应源码放同一个 release，链接进第三方程序的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
@@ -243,16 +244,16 @@ flowchart TB
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 11-19 19:42 v0.2.0 已发布（标签在 `main` b4f5652）：SayDo 九期要的 17 件（11-18 23:10 定的，各批不并行）加 `--extra`、
   持久化只放回树里的；镜像格式版本 3（v0.1.0 读不了）；只带 dist 发布件，程序包沿用 v0.1.0 的附件；演示仍是 v0.1.0 的构建。
-- 11-19 19:36 用户决定（回归太慢）：平时按改动只跑相关的，整套与 WebKit、不带程序包的一遍只在发版前跑（`npm run regress`）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
   十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十七 frame 不要求嵌入页面隔离；十九 精简 box。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
-  合计最多 16 个核、容器可同时跑（11-19 放宽，原 8 核串行）；WSL 的文件缓存不还给 Windows，临时目录和大文件用完即删。一切在 `~/h5box-toolchain/` 和
-  Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环 8080/8090/8091），回归脚本在
-  `w11-regress/`（WebKit 分 25 组），产物包 `w10/apps-w11.tgz`（给子会话发一次性链接）。DNS 是 fake-IP，网关带 `--allow-net`。
+  合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
+  用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
+  8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
+  产物包 `w10/apps-w11.tgz`（给子会话发一次性链接）。DNS 是 fake-IP，网关带 `--allow-net`。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，重的回归不与子代理并行；会被平台重启（文件在、
   后台进程没了）。它出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
 - 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍。
@@ -265,4 +266,5 @@ flowchart TB
   检查拦下（写成文件再跑）；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
   核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。读日志时含 ws:// 的行替换掉地址再看，整行滤掉会漏报。
 - 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；报错带地址和步骤。
+  各道同时跑之后这类问题成批露出，也有产品自己的竞争（清单与归类在 `docs/testing.md`）；缺夹具时有的步骤文件不登记步骤，要核对条数。
 - 踩坑：工作站跑测试不是 root，本机是。
