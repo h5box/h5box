@@ -20,6 +20,7 @@ import {
   filesUnder,
   laneContainer,
   pagesOf,
+  pairUp,
   parseCpus,
   parseOptions,
   parseSlots,
@@ -59,13 +60,41 @@ describe('regress:docker: the cores', () => {
     const slots = check(parseCpus('0-15'), [...LANES]);
     const of = (lane: Lane) => slots.find((s) => s.lanes.includes(lane))?.cpus.length ?? 0;
     assert.equal(slots.length, LAYOUT.length);
-    assert.ok(of('integration') > of('e2e:chromium'), JSON.stringify(slots));
-    assert.equal(of('unit'), of('e2e-noapps:chromium'), 'unit and the run without programs share their cores');
+    assert.ok(of('e2e:firefox') > of('e2e:chromium'), JSON.stringify(slots));
+    assert.equal(of('unit'), of('integration'), 'unit before integration, on its cores');
+    assert.equal(of('e2e-noapps:chromium'), of('e2e:chromium'), 'the run without programs after Chromium, on its cores');
+  });
+
+  // The two threads of a core: next to each other (0-1, 2-3, …, as on the workstation) or half the list apart (0 and 8, …).
+  const adjacent = (c: number) => [c - (c % 2), c - (c % 2) + 1];
+  const apart = (c: number) => [c % 8, (c % 8) + 8];
+  const GATE: Lane[] = ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:firefox'];
+
+  it('whole cores to each slot where the threads pair up: 4 each for full, 6, 4 and 6 for the gate', () => {
+    for (const siblings of [adjacent, apart]) {
+      const sizes = (lanes: Lane[]) => slotsFor(parseCpus('0-15'), lanes, LAYOUT, false, siblings).map((s) => [s.lanes[0], s.cpus.length, s.cpus.every((c) => s.cpus.includes(siblings(c).find((x) => x !== c) as number))]);
+      assert.deepEqual(sizes([...LANES]), [
+        ['typecheck', 4, true],
+        ['e2e:chromium', 4, true],
+        ['e2e:firefox', 4, true],
+        ['e2e:webkit', 4, true],
+      ]);
+      assert.deepEqual(sizes(GATE), [
+        ['typecheck', 6, true],
+        ['e2e:chromium', 4, true],
+        ['e2e:firefox', 6, true],
+      ]);
+    }
+    assert.deepEqual(pairUp([0, 1, 2, 3], apart), null, 'a list that splits cores');
+    assert.deepEqual(pairUp([0, 8, 1, 9], apart), [0, 8, 1, 9]);
+    assert.equal(cpuList(slotsFor(parseCpus('0-15'), GATE, LAYOUT, false, apart)[0].cpus), '0-2,8-10');
+    // Without SMT (a core is its own sibling) the split is by threads.
+    assert.equal(slotsFor(parseCpus('0-15'), GATE, LAYOUT, false, (c) => [c]).reduce((t, s) => t + s.cpus.length, 0), 16);
   });
 
   it('gives the cores of lanes that do not run to the others', () => {
     const slots = check(parseCpus('0-15'), ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:firefox']);
-    assert.equal(slots.length, 4);
+    assert.equal(slots.length, 3);
   });
 
   it('--slot: the cores as given, from the first of --cpus; slots without lanes to run take none', () => {

@@ -42,24 +42,24 @@ export const LANES = ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:f
 export type Lane = (typeof LANES)[number];
 
 /**
- * Which lanes share cores (one after another on them) and how the cores are split: by `share`, measured on 16 cores
- * (docs/testing.md): the integration run is the longest and scales with cores; a browser page uses about two.
+ * Which lanes share cores (one after another on them) and how the cores are split, by `share` (measured on 16 threads
+ * of 8 cores, docs/testing.md): 4 each for full; for the gate, without WebKit, integration and Firefox (the longest)
+ * get 6 and Chromium 4. A browser page keeps about two threads busy; an integration file one and a half.
  */
 export const LAYOUT: { lanes: Lane[]; share: number }[] = [
-  { lanes: ['integration'], share: 6 },
-  { lanes: ['e2e:chromium'], share: 3 },
-  { lanes: ['e2e:firefox'], share: 3 },
-  { lanes: ['typecheck', 'unit', 'e2e-noapps:chromium'], share: 2 },
-  { lanes: ['e2e:webkit'], share: 2 },
+  { lanes: ['typecheck', 'unit', 'integration'], share: 4 },
+  { lanes: ['e2e:chromium', 'e2e-noapps:chromium'], share: 3 },
+  { lanes: ['e2e:firefox'], share: 5 },
+  { lanes: ['e2e:webkit'], share: 4 },
 ];
 
-/** The regress options of a lane on `n` cores (measured: docs/testing.md). */
+/** The regress options of a lane on `n` cores (measured: docs/testing.md; more jobs or pages than that were slower or failed). */
 export function laneOptions(lane: Lane, n: number): string[] {
-  if (lane === 'integration') return ['--jobs', String(Math.max(1, n - 2))];
+  if (lane === 'integration') return ['--jobs', String(Math.max(1, Math.round((n * 2) / 3)))];
   // WebKit: a page holds its shared memory up to a quota (docs/architecture.md, gap 3): after the 600 processes of
   // 12-worker-reuse no process starts in that page (ENOMEM). So a page for each step file (more shards than files), a few at once.
   if (lane === 'e2e:webkit') return ['--shards', '99', '--pages', String(Math.max(1, Math.floor(n / 2)))];
-  if (lane === 'e2e:chromium' || lane === 'e2e:firefox') return ['--shards', String(Math.max(1, Math.floor(n / 2)))];
+  if (lane === 'e2e:chromium' || lane === 'e2e:firefox') return ['--shards', String(Math.max(1, Math.ceil(n / 2)))];
   return [];
 }
 
@@ -99,22 +99,26 @@ export interface Slot {
   cpus: number[];
 }
 
-/** The slots of `lanes`: LAYOUT's shares of all of `cores`, or a --slot layout's numbers of cores exactly. */
-export function slotsFor(cores: number[], lanes: readonly Lane[], layout: typeof LAYOUT, exact: boolean): Slot[] {
+/** The slots of `lanes`: LAYOUT's shares of all of `cores` (whole cores when they pair up), or a --slot layout's numbers of cores exactly. */
+export function slotsFor(cores: number[], lanes: readonly Lane[], layout: typeof LAYOUT, exact: boolean, siblings: (core: number) => number[] = hostSiblings): Slot[] {
   const unplaced = lanes.filter((l) => !layout.some((s) => s.lanes.includes(l)));
   if (unplaced.length) throw new Usage(`--slot: no slot for ${unplaced.join(', ')}`);
   const wanted = layout.filter((s) => s.lanes.some((l) => lanes.includes(l))).reduce((t, s) => t + s.share, 0);
   if (exact && wanted > cores.length) throw new Usage(`--slot: ${wanted} cores, more than the ${cores.length} of --cpus`);
-  return allocate(exact ? cores.slice(0, wanted) : cores, lanes, layout);
+  if (exact) return allocate(cores.slice(0, wanted), lanes, layout);
+  const paired = pairUp(cores, siblings);
+  return paired ? allocate(paired, lanes, layout, 2) : allocate(cores, lanes, layout);
 }
 
 /**
  * Splits `cores` over the slots of `layout` that have lanes to run: each gets cores of its own (at least one),
  * in proportion to its share; with fewer cores than slots, the slots with the least shares run together.
  */
-export function allocate(cores: number[], lanes: readonly Lane[], layout = LAYOUT): Slot[] {
+export function allocate(cores: number[], lanes: readonly Lane[], layout = LAYOUT, step: 1 | 2 = 1): Slot[] {
   const slots = layout.map((s) => ({ lanes: s.lanes.filter((l) => lanes.includes(l)), share: s.share })).filter((s) => s.lanes.length);
   if (!cores.length) throw new Usage('no cores to run on');
+  // In twos (the two threads of a core, next to each other in `cores`: pairUp) when there are two for each slot.
+  const unit = step === 2 && cores.length % 2 === 0 && cores.length >= 2 * slots.length ? 2 : 1;
   while (slots.length > cores.length) {
     slots.sort((a, b) => b.share - a.share);
     const last = slots.pop() as (typeof slots)[number];
@@ -123,14 +127,39 @@ export function allocate(cores: number[], lanes: readonly Lane[], layout = LAYOU
     into.share += last.share;
   }
   const total = slots.reduce((t, s) => t + s.share, 0);
-  const exact = slots.map((s) => (s.share / total) * cores.length);
+  const exact = slots.map((s) => (s.share / total) * (cores.length / unit));
   const counts = exact.map((x) => Math.max(1, Math.floor(x)));
-  let left = cores.length - counts.reduce((a, b) => a + b, 0);
+  let left = cores.length / unit - counts.reduce((a, b) => a + b, 0);
   const byRemainder = exact.map((x, i) => ({ r: x - Math.floor(x), i })).sort((a, b) => b.r - a.r);
   for (let k = 0; left > 0; k++, left--) counts[byRemainder[k % byRemainder.length].i]++;
   for (; left < 0; left++) counts[counts.indexOf(Math.max(...counts))]--;
   let at = 0;
-  return slots.map((s, i) => ({ lanes: s.lanes, cpus: cores.slice(at, (at += counts[i])) }));
+  return slots.map((s, i) => ({ lanes: s.lanes, cpus: cores.slice(at, (at += counts[i] * unit)).sort((a, b) => a - b) }));
+}
+
+/**
+ * `cores` with the two threads of each core next to each other (`siblings` gives a core's threads, as the
+ * kernel's thread_siblings_list), or null when some core of the list has no sibling in it (no SMT, or a list that
+ * splits a core): two lanes on the two threads of one core slow each other down.
+ */
+export function pairUp(cores: number[], siblings: (core: number) => number[]): number[] | null {
+  const out: number[] = [];
+  for (const c of cores) {
+    if (out.includes(c)) continue;
+    const pair = siblings(c);
+    if (pair.length !== 2 || !pair.every((x) => cores.includes(x))) return null;
+    out.push(...[...pair].sort((a, b) => a - b));
+  }
+  return out;
+}
+
+/** This machine's threads of `core` (Linux), else just it. */
+function hostSiblings(core: number): number[] {
+  try {
+    return parseCpus(fs.readFileSync(`/sys/devices/system/cpu/cpu${core}/topology/thread_siblings_list`, 'utf8').trim());
+  } catch {
+    return [core];
+  }
 }
 
 /** "0-5,8,10-11" → [0, 1, 2, 3, 4, 5, 8, 10, 11]. */
