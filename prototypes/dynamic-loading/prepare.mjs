@@ -93,6 +93,7 @@ const SJ = ['setjmp', '_setjmp', 'sigsetjmp'].flatMap((n) => [`wali.${n}`, `env.
 export function prepareSideAsync(bytes, optimize, unwindList) {
   const mod = read(bytes);
   try {
+    bindOwnWeak(mod);
     const args = { 'asyncify-import-globals': '1' };
     if (unwindList) args['asyncify-imports'] = [...SJ, ...unwindList.map((n) => `env.${n}`)].join(',');
     const changing = asyncify(mod, args, optimize);
@@ -103,9 +104,112 @@ export function prepareSideAsync(bytes, optimize, unwindList) {
   }
 }
 
+// Child expressions by id, enough for what C and C++ compile to (as tools/prepare-wasm.mjs).
+const CHILDREN = (() => {
+  const get = (w, ...names) => (e) => names.map((n) => w[n](e));
+  const operands = (w) => (e) => Array.from({ length: w.getNumOperands(e) }, (_, i) => w.getOperandAt(e, i));
+  const none = () => [];
+  return new Map([
+    [B.BlockId, (e) => Array.from({ length: B.Block.getNumChildren(e) }, (_, i) => B.Block.getChildAt(e, i))],
+    [B.IfId, get(B.If, 'getCondition', 'getIfTrue', 'getIfFalse')],
+    [B.LoopId, get(B.Loop, 'getBody')],
+    [B.BreakId, get(B.Break, 'getCondition', 'getValue')],
+    [B.SwitchId, get(B.Switch, 'getCondition', 'getValue')],
+    [B.CallId, operands(B.Call)],
+    [B.CallIndirectId, (e) => [B.CallIndirect.getTarget(e), ...operands(B.CallIndirect)(e)]],
+    [B.LocalSetId, get(B.LocalSet, 'getValue')],
+    [B.GlobalSetId, get(B.GlobalSet, 'getValue')],
+    [B.LoadId, get(B.Load, 'getPtr')],
+    [B.StoreId, get(B.Store, 'getPtr', 'getValue')],
+    [B.UnaryId, get(B.Unary, 'getValue')],
+    [B.BinaryId, get(B.Binary, 'getLeft', 'getRight')],
+    [B.SelectId, get(B.Select, 'getIfTrue', 'getIfFalse', 'getCondition')],
+    [B.DropId, get(B.Drop, 'getValue')],
+    [B.ReturnId, get(B.Return, 'getValue')],
+    [B.MemoryGrowId, get(B.MemoryGrow, 'getDelta')],
+    [B.AtomicRMWId, get(B.AtomicRMW, 'getPtr', 'getValue')],
+    [B.AtomicCmpxchgId, get(B.AtomicCmpxchg, 'getPtr', 'getExpected', 'getReplacement')],
+    [B.AtomicWaitId, get(B.AtomicWait, 'getPtr', 'getExpected', 'getTimeout')],
+    [B.AtomicNotifyId, get(B.AtomicNotify, 'getPtr', 'getNotifyCount')],
+    [B.SIMDExtractId, get(B.SIMDExtract, 'getVec')],
+    [B.SIMDReplaceId, get(B.SIMDReplace, 'getVec', 'getValue')],
+    [B.SIMDShuffleId, get(B.SIMDShuffle, 'getLeft', 'getRight')],
+    [B.SIMDTernaryId, get(B.SIMDTernary, 'getA', 'getB', 'getC')],
+    [B.SIMDShiftId, get(B.SIMDShift, 'getVec', 'getShift')],
+    [B.SIMDLoadId, get(B.SIMDLoad, 'getPtr')],
+    [B.SIMDLoadStoreLaneId, get(B.SIMDLoadStoreLane, 'getPtr', 'getVec')],
+    [B.MemoryInitId, get(B.MemoryInit, 'getDest', 'getOffset', 'getSize')],
+    [B.MemoryCopyId, get(B.MemoryCopy, 'getDest', 'getSource', 'getSize')],
+    [B.MemoryFillId, get(B.MemoryFill, 'getDest', 'getValue', 'getSize')],
+    [B.RefIsNullId, get(B.RefIsNull, 'getValue')],
+    [B.TableGetId, get(B.TableGet, 'getIndex')],
+    [B.TableSetId, get(B.TableSet, 'getIndex', 'getValue')],
+    [B.TableGrowId, get(B.TableGrow, 'getValue', 'getDelta')],
+    [B.TryId, (e) => [B.Try.getBody(e), ...B.Try.getCatchBodies(e)]],
+    [B.ThrowId, operands(B.Throw)],
+    [B.TupleMakeId, operands(B.TupleMake)],
+    [B.TupleExtractId, get(B.TupleExtract, 'getTuple')],
+    ...[
+      B.LocalGetId, B.GlobalGetId, B.ConstId, B.MemorySizeId, B.NopId, B.UnreachableId, B.AtomicFenceId,
+      B.DataDropId, B.RefNullId, B.RefFuncId, B.TableSizeId, B.RethrowId, B.PopId,
+    ].map((id) => [id, none]),
+  ]);
+})();
+
+/**
+ * wasm-ld imports and exports every weak definition of a shared library, so
+ * that another module's definition can win (lld/wasm/Writer.cpp, LLVM 23; even
+ * with -Bsymbolic): C++ inline functions, libc++abi's operator new. Nothing else
+ * defines them here, so the calls go to the library's own definition: the
+ * import is dropped. Returns how many imports went.
+ */
+export function bindOwnWeak(mod) {
+  const own = new Map(); // export name -> internal name of a defined function
+  for (const e of exportsOf(mod)) {
+    if (e.kind !== B.ExternalFunction) continue;
+    const f = B.getFunctionInfo(mod.getFunction(e.value));
+    if (!f.module) own.set(e.name, e.value);
+  }
+  const redirect = new Map(); // internal name of the import -> internal name of the definition
+  for (let i = 0; i < mod.getNumFunctions(); i++) {
+    const f = B.getFunctionInfo(mod.getFunctionByIndex(i));
+    if (f.module === 'env' && own.has(f.base)) redirect.set(f.name, own.get(f.base));
+  }
+  if (!redirect.size) return 0;
+  const visit = (expr) => {
+    if (!expr) return;
+    const id = B.getExpressionId(expr);
+    const children = CHILDREN.get(id);
+    if (!children) throw new Error(`bindOwnWeak: expression id ${id}`);
+    if (id === B.CallId) {
+      const t = redirect.get(B.Call.getTarget(expr));
+      if (t) B.Call.setTarget(expr, t);
+    } else if (id === B.RefFuncId) {
+      const t = redirect.get(B.RefFunc.getFunc(expr));
+      if (t) B.RefFunc.setFunc(expr, t);
+    }
+    for (const c of children(expr)) visit(c);
+  };
+  for (let i = 0; i < mod.getNumFunctions(); i++) {
+    const f = B.getFunctionInfo(mod.getFunctionByIndex(i));
+    if (!f.module) visit(f.body);
+  }
+  for (let i = 0; i < mod.getNumElementSegments(); i++) {
+    const info = B.getElementSegmentInfo(mod.getElementSegmentByIndex(i));
+    if (!info.data.some((n) => redirect.has(n))) continue;
+    const offset = mod.copyExpression(info.offset);
+    mod.removeElementSegment(info.name);
+    mod.addActiveElementSegment(info.table, info.name, info.data.map((n) => redirect.get(n) ?? n), offset);
+    i = -1; // the segments were reordered: start over
+  }
+  for (const name of redirect.keys()) mod.removeFunction(name);
+  return redirect.size;
+}
+
 export function prepareSidePlain(bytes, optimize) {
   const mod = read(bytes);
   try {
+    bindOwnWeak(mod);
     const DEPTH = '__h5box_side_depth';
     mod.addGlobalImport(DEPTH, 'h5box', 'side_depth', B.i32, true);
     const targets = new Set();
