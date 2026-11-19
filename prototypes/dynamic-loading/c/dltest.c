@@ -16,6 +16,7 @@
 //   dltest rust LIB             a Rust cdylib built as a side module (rust/probe.sh)
 //   dltest cxx LIB              a C++ side module (libc++ in it, or from libc++.so)
 //   dltest ld LIB               long double and __int128 (compiler-rt) in LIB (libld*.so)
+//   dltest vm LIB               the process's memory (/proc/self/status) before and after loading LIB
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -355,8 +356,27 @@ static int ldlib(const char *lib) {
   printf("ld_mix %.17g i128_mix %lld ld_sqrt %.17g\n", a, b, c);
   CHECK("long double arithmetic: 6.5", a == 6.5);
   CHECK("__int128 arithmetic", b == (long long)((__int128)123456789012LL * 987654321098LL / 7 % 1000000007));
-  CHECK("sqrtl", c > 1.4142135623730950 && c < 1.4142135623730952);
+  CHECK("sqrtl", c == 1.4142135623730951);
   return failures;
+}
+
+static void vmlines(const char *when) {
+  FILE *f = fopen("/proc/self/status", "r");
+  char line[256];
+  while (f && fgets(line, sizeof line, f))
+    if (!strncmp(line, "VmSize:", 7) || !strncmp(line, "VmRSS:", 6)) printf("%s %s", when, line);
+  if (f) fclose(f);
+}
+
+static int vm(const char *lib) {
+  vmlines("before");
+  void *h = dlopen(lib, RTLD_NOW);
+  if (!h) {
+    printf("FAIL dlopen %s: %s\n", lib, dlerror());
+    return 1;
+  }
+  vmlines("after");
+  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -380,6 +400,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(c, "rust")) r = rustlib(argv[2]);
   else if (!strcmp(c, "cxx")) r = cxxlib(argv[2]);
   else if (!strcmp(c, "ld")) r = ldlib(argv[2]);
+  else if (!strcmp(c, "vm")) r = vm(argv[2]);
   else {
     fprintf(stderr, "dltest: unknown command %s\n", c);
     return 2;

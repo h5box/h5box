@@ -42,9 +42,10 @@ fetch "https://files.pythonhosted.org/packages/b8/17/ef8c46a9e7cf2304968eb260f59
 rm -rf "$out/regex-$regex"
 tar -xzf "$src/regex-$regex.tar.gz" -C "$out"
 r=$(dirname "$(find "$out/regex-$regex" -name _regex.c | head -1)")
-echo "regex sources: ${r#$out/}" | tee -a "$out/ext.log"
+pkg=$(dirname "$(find "$out/regex-$regex" -name _regex_core.py | head -1)")
+echo "regex sources: ${r#$out/}, package: ${pkg#$out/}" | tee -a "$out/ext.log"
 mkdir -p "$sp/regex"
-cp "$r"/*.py "$sp/regex/"
+cp "$pkg"/*.py "$sp/regex/"
 for f in _regex _regex_unicode; do "$cc" -O2 -fPIC $inc -c "$r/$f.c" -o "$out/$f.o"; done
 "$cc" -shared -o "$sp/regex/_regex$ext" "$out/_regex.o" "$out/_regex_unicode.o"
 echo "regex $regex: $(wc -c <"$sp/regex/_regex$ext") bytes" | tee -a "$out/ext.log"
@@ -55,9 +56,9 @@ fetch "https://files.pythonhosted.org/packages/38/9b/e422a865e1d5d57d0e509b4e0bf
   "$src/markupsafe-$ms.tar.gz" 2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6
 rm -rf "$out/markupsafe-$ms"
 tar -xzf "$src/markupsafe-$ms.tar.gz" -C "$out"
-m="$out/markupsafe-$ms"
+m=$(dirname "$(find "$out/markupsafe-$ms" -name _speedups.c | head -1)")
 mkdir -p "$sp/markupsafe"
-cp "$m"/src/markupsafe/*.py "$m"/src/markupsafe/py.typed "$sp/markupsafe/" 2>/dev/null || cp "$m"/src/markupsafe/*.py "$sp/markupsafe/"
-"$cc" -O2 -fPIC $inc -c "$m/src/markupsafe/_speedups.c" -o "$out/_speedups.o"
+cp "$m"/*.py "$sp/markupsafe/"
+"$cc" -O2 -fPIC $inc -c "$m/_speedups.c" -o "$out/_speedups.o"
 "$cc" -shared -o "$sp/markupsafe/_speedups$ext" "$out/_speedups.o"
 ls -lR "$sp" | tee -a "$out/ext.log"

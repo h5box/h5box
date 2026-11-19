@@ -253,7 +253,7 @@ rm -rf "$stage"
 make -C "$build" install LINKFORSHARED="$linkforshared" DESTDIR="$stage" COMPILEALL_OPTS="-j0 --invalidation-mode unchecked-hash" \
   >"$out/install.log" 2>&1 || { tail -30 "$out/install.log" >&2; exit 1; }
 # dl: the headers and config-<ver>/ are kept aside for building extensions (python-dev.tar.gz).
-tar -C "$usr" -czf "$out/python3-dev.tar.gz" include lib/python$pyver/config-$pyver* $(cd "$usr" && ls lib/python$pyver/_sysconfigdata_*.py)
+(cd "$usr" && tar -czf "$out/python3-dev.tar.gz" include lib/python$pyver/config-$pyver* lib/python$pyver/_sysconfigdata_*.py)
 rm -rf "$usr/include" "$usr/share" "$usr/lib/pkgconfig" "$lib"/config-"$pyver"* \
   "$lib/tkinter" "$lib/idlelib" "$lib/turtledemo" "$lib/turtle.py" "$lib/__pycache__"/turtle.*
 find "$lib" -name '*.opt-[12].pyc' -delete

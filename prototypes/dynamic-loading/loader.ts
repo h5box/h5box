@@ -25,7 +25,9 @@
 
 import * as A from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
+import { E } from '../../src/shared/errno.ts';
 import { K } from '../../src/shared/kcalls.ts';
+import { createWaliSyscalls } from '../../src/runtime/wali/syscalls.ts';
 import { VAL_I32, parseWasm, prepareModule, type WasmInfo } from '../../src/wasm/module.ts';
 import { DylinkError, parseDylink, type Dylink } from './dylink.ts';
 
@@ -123,6 +125,8 @@ interface Compiled {
   imports: WebAssembly.ModuleImportDescriptor[];
   exports: WebAssembly.ModuleExportDescriptor[];
   mutableGlobals: string[];
+  /** Result types of the function imports ("module.name"), which the JS API does not tell. */
+  results: Map<string, number[]>;
 }
 
 /** Compiled libraries of this worker, by size and hash: a thread or child that loads one again does not recompile. */
@@ -183,6 +187,7 @@ export class Linker {
   private mainFuncs: string[] = [];
   private err = '';
   private syncing = false;
+  private wali: Record<string, unknown> | null = null;
 
   constructor(rt: Rt) {
     this.rt = rt;
@@ -631,6 +636,11 @@ export class Linker {
       imports: WebAssembly.Module.imports(module),
       exports: WebAssembly.Module.exports(module),
       mutableGlobals: prepared.globalExports.map((g) => g.name),
+      results: new Map(
+        prepared.info.imports
+          .filter((i) => i.kind === 'func')
+          .map((i) => [`${i.module}.${i.name}`, prepared.info.types[i.typeIndex ?? -1]?.results ?? []]),
+      ),
     };
     compiled.set(key, c);
     return c;
@@ -769,7 +779,8 @@ export class Linker {
         // <setjmp.h> declares these as imports of the runtime: as in the main program.
         imports.wali[imp.name] = this.jmpImport(imp.name);
       } else if (imp.module === 'wali') {
-        throw new LoadError(`${path}: makes system calls itself (wali.${imp.name}): a libc linked into a shared library?`);
+        // System calls straight from the library (Rust's std gets argv this way): the runtime's own.
+        imports.wali[imp.name] = this.waliImport(imp.name, c.results.get(`wali.${imp.name}`) ?? []);
       } else {
         undefinedSyms.push(`${imp.module}.${imp.name}`);
       }
@@ -863,6 +874,13 @@ export class Linker {
     const r = this.rt.tryMmap((len + 4095) & ~4095);
     if (r < 0) throw new LoadError(`no memory for a TLS block (errno ${-r})`);
     return r;
+  }
+
+  private waliImport(name: string, results: number[]): unknown {
+    const rt = this.rt;
+    this.wali ??= createWaliSyscalls(rt as never);
+    const impl = this.wali[name] ?? ((): number => -E.NOSYS);
+    return rt.wrap(name, impl as (...a: number[]) => number, results);
   }
 
   private jmpImport(name: string): unknown {

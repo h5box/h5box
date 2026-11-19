@@ -83,7 +83,11 @@ endian = 'little'
 longdouble_format = 'IEEE_QUAD_LE'
 needs_exe_wrapper = true
 EOF
-export PATH="$buildpy/bin:$PATH"
+# meson's checks (Cython's included) look for python3 on PATH: it has to be the target's.
+mkdir -p "$out/bin"
+ln -sf "$out/target-python.sh" "$out/bin/python3"
+ln -sf "$out/target-python.sh" "$out/bin/python"
+export PATH="$out/bin:$buildpy/bin:$PATH"
 step meson setup "$out/build" "$out/numpy-$np" --cross-file "$out/wali.ini" --prefix=/usr \
   -Dbuildtype=release -Db_ndebug=if-release -Dallow-noblas=true -Dblas=none -Dlapack=none \
   -Ddisable-optimization=true -Dcpu-baseline=none -Dcpu-dispatch=none

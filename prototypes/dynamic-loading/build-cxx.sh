@@ -74,8 +74,16 @@ side() {
 }
 pic="$llvm/clang++ $T -O2 -pthread -fPIC -fvisibility=default -fno-exceptions -nostdinc++ -isystem $out/cxx-pic/include/c++/v1"
 try libcxx.o $pic -c "$c/libcxx.cpp" -o "$out/obj/libcxx-pic.o"
-try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a"
-try libc++.so side -o "$out/lib/libc++.so" -Wl,--whole-archive "$out/cxx-pic/lib/libc++.a" -Wl,--no-whole-archive
+# libc++abi is a separate archive here (operator new and delete, the C++ ABI).
+try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a"
+try libc++.so side -o "$out/lib/libc++.so" -Wl,--whole-archive "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a" \
+  -Wl,--no-whole-archive
+# Where the symbols libcxx.o needs are defined, and with what visibility.
+for s in __init_copy_ctor_external __emplace_back_slow_path _Znwj; do
+  echo "== $s" >>"$out/probe/libcxx-symbols.txt"
+  $llvm/llvm-objdump -t "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a" 2>/dev/null | grep -- "$s" >>"$out/probe/libcxx-symbols.txt"
+  $llvm/llvm-objdump -t "$out/obj/libcxx-pic.o" | grep -- "$s" >>"$out/probe/libcxx-symbols.txt"
+done
 try libcxx-dyn.so side -o "$out/lib/libcxx-dyn.so" "$out/obj/libcxx-pic.o" "$out/lib/libc++.so" -Wl,-rpath,'$ORIGIN'
 
 # 2. WebAssembly exceptions: libunwind's Unwind-wasm.c, libc++abi's personality and __cxa_throw.
