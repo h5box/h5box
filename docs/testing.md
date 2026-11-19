@@ -122,8 +122,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 `fetch-fixtures.mjs` 不取它）；整组跳过为 0；`e2e-noapps:chromium` 另有一条说明（没有 `demo/apps`）。多出来的跳过或整组跳过
 说明夹具、程序包或 `node.jsexe` 没备齐。步骤文件缺夹具时登记带原因的跳过（`65-vite-react`、`66-tailwind` 用 `ctx.skip(步骤名, 原因)`，
 汇总的“skipped”里列出原因，同集成的“needs the … fixture”）；只缺程序包时这两个文件不登记步骤（不带程序包的那一道本来就没有它们）。
-条数：带程序包时 Chromium 287、Firefox 285、WebKit 283（不登记调试器 2 步、AV1 2 步），不带时 Chromium 114；
-单元 541，集成 905（903 过、2 跳过）。
+条数：带程序包时 Chromium 292、Firefox 290、WebKit 288（不登记调试器 2 步、AV1 2 步），不带时 Chromium 119；
+单元 549，集成 905（903 过、2 跳过）。（`40-portal-csp` 从 7 步加到 12 步、`portal.test.ts` 加 7 条之后；下面各表是当时的数。）
 
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
 带同样的 `--import`（`regress.test.ts` 核对两边一致），条数与 `npm test` 打印的相同；浏览器不分片时就是不带
