@@ -19,21 +19,22 @@
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
+//   wherever `extra` puts them        the embedder's own files (Node.js modules, fonts), last
 //
 // The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
 // `programs` the files named and what they need.
 //
-// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>]  (--help says more)
+// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>[:<path>]]...
+//        (--help says more)
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeImage } from './mkimage.mjs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
-import { entriesFromDirectory } from './mkimage.mjs';
+import { entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
 import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -184,14 +185,28 @@ export function standinEntries() {
   return out;
 }
 
+/** Throws, naming it, on an `extra` whose host directory is not one or whose path in the image is not absolute. */
+function checkExtra(extra) {
+  for (const { from, to } of extra) {
+    const st = fs.statSync(from, { throwIfNoEntry: false });
+    if (!st) throw new Error(`extra: ${from}: no such directory`);
+    if (!st.isDirectory()) throw new Error(`extra: ${from} is not a directory`);
+    if (typeof to !== 'string' || !to.startsWith('/') || to.split('/').includes('..')) {
+      throw new Error(`extra: ${to} (for ${from}) is not an absolute path in the image (without "..")`);
+    }
+  }
+}
+
 // The prompt of login shells: root@h5box:~# in colour (ash and bash read the same escapes).
 const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
 
 /**
  * The entries of the demo's root filesystem, for tools/mkimage.mjs: with the files of `appsDir` (all, or
- * the `programs` among them; appFiles), passing what falls short to `onWarning`.
+ * the `programs` among them; appFiles), then the embedder's own (`extra`: each host directory `from` at
+ * `to` in the image), passing what falls short, and their files that replace the system's, to `onWarning`.
  */
-export async function rootfsEntries({ appsDir, programs: only, onWarning } = {}) {
+export async function rootfsEntries({ appsDir, programs: only, extra = [], onWarning } = {}) {
+  checkExtra(extra);
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
   const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
@@ -407,6 +422,28 @@ export async function rootfsEntries({ appsDir, programs: only, onWarning } = {})
     "document.getElementById('clock').textContent = 'Script loaded through the portal at ' + new Date().toLocaleTimeString() + '.';\n",
   );
 
+  // The embedder's own files, last, as tools/mkimage.mjs puts directories together: a later file replaces
+  // what is at its path, directories merge (their attributes are the later one's). Each file that replaces
+  // the system's is a warning: a wrong path in the image would quietly replace /bin/sh. Owned by root, with
+  // the image's time, as the rest; the same as appending entriesFromDirectory(from, to, { mtime }).
+  const system = new Map(); // path -> type of every entry so far, and of the directories they are in
+  if (extra.length) {
+    for (const e of entries) {
+      system.set(e.path, e.type ?? 'file');
+      for (let p = e.path; (p = p.slice(0, p.lastIndexOf('/'))); ) if (!system.has(p)) system.set(p, 'dir');
+    }
+  }
+  for (const { from, to } of extra) {
+    for (const { mtime, ...e } of entriesFromDirectory(from, to)) {
+      const was = system.get(e.path);
+      if (was && (was !== 'dir' || e.type !== 'dir')) {
+        const what = was === 'dir' ? 'directory' : was === 'symlink' ? 'symlink' : 'file';
+        const host = path.join(from, path.relative(to, e.path));
+        onWarning?.(`extra: ${host} replaces the system's ${what} ${e.path}${was === 'dir' ? ' and everything in it' : ''}`);
+      }
+      entries.push(e);
+    }
+  }
   return entries;
 }
 
@@ -423,7 +460,7 @@ export async function buildRootfs(outFile, options = {}) {
   return { ...writeImage(outFile, { entries: await rootfsEntries({ ...options, onWarning }), mtime }), warnings };
 }
 
-const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>]
+const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>[:<path>]]...
 
 Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
@@ -433,26 +470,41 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
                         git: its HTTP transport; HTTPS clients: ca-certificates)
+  --extra <dir>[:<path>]
+                        your own files: the host directory <dir> at <path> in the image (absolute;
+                        / if left out), after the system. Repeatable; a later file replaces what is at
+                        its path (a warning where that is the system's), directories merge
   -h, --help            this text
 
-Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage.`;
+Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage
+(also: an --extra directory that is not one, a path in the image that is not absolute).`;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  const usage = (message) => {
+    console.error(`mkrootfs: ${message}\n\n${USAGE}`);
+    process.exit(2);
+  };
   let args;
   try {
-    args = parseArgs({ allowPositionals: true, options: { apps: { type: 'string' }, programs: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    args = parseArgs({
+      allowPositionals: true,
+      options: { apps: { type: 'string' }, programs: { type: 'string' }, extra: { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' } },
+    });
   } catch (err) {
-    console.error(`mkrootfs: ${err.message}\n\n${USAGE}`);
-    process.exit(2);
+    usage(err.message);
   }
   const { values, positionals } = args;
   if (values.help) {
     console.log(USAGE);
     process.exit(0);
   }
-  if (positionals.length !== 1 || (values.programs !== undefined && values.apps === undefined)) {
-    console.error(`mkrootfs: ${positionals.length !== 1 ? 'one output file is needed' : '--programs needs --apps'}\n\n${USAGE}`);
-    process.exit(2);
+  if (positionals.length !== 1) usage('one output file is needed');
+  if (values.programs !== undefined && values.apps === undefined) usage('--programs needs --apps');
+  const extra = (values.extra ?? []).map(splitDirSpec);
+  try {
+    checkExtra(extra);
+  } catch (err) {
+    usage(err.message);
   }
   const [out] = positionals;
   const programs = values.programs?.split(',').map((p) => p.trim()).filter(Boolean);
@@ -460,6 +512,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const info = await buildRootfs(path.resolve(out), {
       appsDir: values.apps && path.resolve(values.apps),
       programs,
+      extra,
       onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
     });
     console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}\nsha256 ${info.sha256}`);

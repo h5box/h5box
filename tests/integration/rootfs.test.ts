@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -15,7 +15,7 @@ import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { MemDir, MemFile, MemFs, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
 import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
-import { buildImage } from '../../tools/mkimage.mjs';
+import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { buildRootfs, busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { V010_LAYER, V010_PLAIN, digestOf } from '../unit/image-forge.ts';
 import { ON_DEMAND, onDemandCommands } from '../../tools/userland.mjs';
@@ -371,7 +371,7 @@ describe('an image of some programs (docs/images.md)', () => {
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
     const help = run('--help');
     assert.equal(help.status, 0);
-    assert.match(help.stdout, /^usage: node tools\/mkrootfs\.mjs <out\.h5img> \[--apps <dir>\] \[--programs <name,\.\.\.>\]\n/);
+    assert.match(help.stdout, /^usage: node tools\/mkrootfs\.mjs <out\.h5img> \[--apps <dir>\] \[--programs <name,\.\.\.>\] \[--extra <dir>\[:<path>\]\]\.\.\.\n/);
     for (const wrong of [[], [join(tmp, 'x.h5img'), '--programs', 'node'], [join(tmp, 'x.h5img'), '--bogus'], ['a.h5img', 'b.h5img']]) {
       assert.equal(run(...wrong).status, 2, wrong.join(' '));
     }
@@ -435,5 +435,145 @@ describe('an image of some programs (docs/images.md)', () => {
       if (existsSync(join(APPS_DIR, f))) symlinkSync(join(APPS_DIR, f), join(copy, f));
     }
     assert.equal(await sha({ appsDir: copy }), once);
+  });
+});
+
+describe("an embedder's own files: extra (docs/images.md)", () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'h5box-extra-'));
+  after(() => rmSync(tmp, { recursive: true, force: true }));
+  /** A host directory: path -> contents, or { link } for a symlink. */
+  const tree = (name: string, files: Record<string, string | { link: string }>): string => {
+    const d = join(tmp, name);
+    mkdirSync(d, { recursive: true });
+    for (const [p, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(d, p)), { recursive: true });
+      if (typeof body === 'string') writeFileSync(join(d, p), body);
+      else symlinkSync(body.link, join(d, p));
+    }
+    return d;
+  };
+  const modules = tree('modules', {
+    'cjs-pkg/package.json': '{"name":"cjs-pkg","main":"index.js"}',
+    'cjs-pkg/index.js': 'module.exports = 1;\n',
+    'esm-pkg/package.json': '{"name":"esm-pkg","type":"module","exports":"./index.js"}',
+    'esm-pkg/index.js': 'export default 2;\n',
+    'esm-pkg/latest.js': { link: 'index.js' },
+  });
+  const fonts = tree('fonts', { 'truetype/own/a.ttf': 'font a', 'truetype/own/b.ttf': 'font b' });
+  const MTIME = 1_700_000_000_000;
+  const extra = [
+    { from: modules, to: '/usr/lib/node_modules' },
+    { from: fonts, to: '/usr/share/fonts' },
+  ];
+
+  it('a later file replaces what is at its path, directories merge, owned by root with the image time; each system file replaced is a warning', async () => {
+    const over = tree('over', { 'cjs-pkg/index.js': 'module.exports = 3;\n', 'cjs-pkg/more.js': '' });
+    chownSync(join(over, 'cjs-pkg/index.js'), 1000, 1000);
+    const etc = tree('etc', { profile: 'replaced\n', 'motd/inside': 'a directory where a file was\n', 'h5box/own.md': 'mine\n' });
+    const bin = tree('bin', { sh: 'not a shell\n' });
+    const srv = tree('srv', { www: 'a file where a directory was\n' });
+    const warnings: string[] = [];
+    const entries = await rootfsEntries({
+      extra: [
+        { from: modules, to: '/usr/lib/node_modules' },
+        { from: over, to: '/usr/lib/node_modules/' },
+        { from: etc, to: '/etc' },
+        { from: bin, to: '/bin' },
+        { from: srv, to: '/srv' },
+      ],
+      onWarning: (w) => warnings.push(w),
+    });
+    assert.deepEqual(warnings, [
+      `extra: ${etc}/motd replaces the system's file /etc/motd`,
+      `extra: ${etc}/profile replaces the system's file /etc/profile`,
+      `extra: ${bin}/sh replaces the system's symlink /bin/sh`,
+      `extra: ${srv}/www replaces the system's directory /srv/www and everything in it`,
+    ]);
+    const { box, kernel } = bootH5Box({ log: () => {} });
+    try {
+      await box.mountImage(buildImage({ entries, mtime: MTIME }).image);
+      const read = (p: string) => box.readFile(p, 'utf-8');
+      const inode = (p: string) => kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, p, false, null);
+      assert.equal(await read('/usr/lib/node_modules/cjs-pkg/index.js'), 'module.exports = 3;\n');
+      assert.equal(await read('/usr/lib/node_modules/cjs-pkg/package.json'), '{"name":"cjs-pkg","main":"index.js"}');
+      assert.equal(await read('/usr/lib/node_modules/cjs-pkg/more.js'), '');
+      assert.equal(await read('/usr/lib/node_modules/esm-pkg/latest.js'), 'export default 2;\n');
+      assert.equal((inode('/usr/lib/node_modules/esm-pkg/latest.js') as MemSymlink).target, 'index.js');
+      assert.equal(await read('/etc/profile'), 'replaced\n');
+      assert.equal(await read('/etc/motd/inside'), 'a directory where a file was\n');
+      assert.equal(await read('/etc/h5box/own.md'), 'mine\n');
+      assert.match(await read('/etc/h5box/agent.md'), /\S/, 'the system files beside them are there');
+      assert.equal(await read('/bin/sh'), 'not a shell\n');
+      assert.equal(await read('/srv/www'), 'a file where a directory was\n');
+      const own = inode('/usr/lib/node_modules/cjs-pkg/index.js');
+      assert.deepEqual([own.uid, own.gid, own.mtime], [0, 0, MTIME]);
+    } finally {
+      box.shutdown();
+    }
+  });
+
+  it('buildRootfs({ extra }) and rootfsEntries + entriesFromDirectory + writeImage give the same image, byte for byte', async () => {
+    const saved = process.env.SOURCE_DATE_EPOCH;
+    process.env.SOURCE_DATE_EPOCH = String(MTIME / 1000);
+    try {
+      const byOption = await buildRootfs(join(tmp, 'option.h5img'), { extra });
+      assert.deepEqual(byOption.warnings, []);
+      // As docs/images.md has it.
+      const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
+      const entries = [
+        ...(await rootfsEntries()),
+        ...entriesFromDirectory(modules, '/usr/lib/node_modules', { mtime }),
+        ...entriesFromDirectory(fonts, '/usr/share/fonts', { mtime }),
+      ];
+      const byHand = writeImage(join(tmp, 'hand.h5img'), { entries, mtime });
+      assert.equal(byHand.sha256, byOption.sha256);
+      assert.ok(readFileSync(join(tmp, 'option.h5img')).equals(readFileSync(join(tmp, 'hand.h5img'))));
+      // With the host files' own times it would be another image.
+      const hostTimes = buildImage({ entries: [...(await rootfsEntries()), ...extra.flatMap((e) => entriesFromDirectory(e.from, e.to))], mtime });
+      assert.notEqual(hostTimes.sha256, byOption.sha256);
+    } finally {
+      if (saved === undefined) delete process.env.SOURCE_DATE_EPOCH;
+      else process.env.SOURCE_DATE_EPOCH = saved;
+    }
+  });
+
+  it('a host directory that is not one, or a path in the image that is not absolute: an error that names it', async () => {
+    const out = join(tmp, 'never.h5img');
+    const missing = join(tmp, 'missing');
+    const file = join(modules, 'cjs-pkg/index.js');
+    await assert.rejects(buildRootfs(out, { extra: [{ from: missing, to: '/x' }] }), { message: `extra: ${missing}: no such directory` });
+    await assert.rejects(buildRootfs(out, { extra: [{ from: file, to: '/x' }] }), { message: `extra: ${file} is not a directory` });
+    for (const to of ['usr/lib', '', '/usr/../etc']) {
+      await assert.rejects(rootfsEntries({ extra: [{ from: modules, to }] }), { message: `extra: ${to} (for ${modules}) is not an absolute path in the image (without "..")` });
+    }
+    assert.equal(existsSync(out), false);
+  });
+
+  it('the command line: --extra <dir>[:<path>], repeatable; warnings on stderr with exit status 0; mistakes exit with 2', async () => {
+    const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
+    const env = { ...process.env, SOURCE_DATE_EPOCH: String(MTIME / 1000) };
+    const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env });
+    const specs = extra.flatMap(({ from, to }) => ['--extra', `${from}:${to}`]);
+    const same = run(join(tmp, 'cli.h5img'), ...specs);
+    assert.equal(same.status, 0, same.stderr);
+    assert.match(same.stdout, /^rootfs: \d+ entries, \d+ KiB -> \d+ KiB .*\nsha256 [0-9a-f]{64}\n$/);
+    assert.equal(same.stderr, '');
+    const byHand = buildImage({ entries: [...(await rootfsEntries()), ...extra.flatMap((e) => entriesFromDirectory(e.from, e.to, { mtime: MTIME }))], mtime: MTIME });
+    assert.equal(same.stdout.split('\n')[1], `sha256 ${byHand.sha256}`);
+    const bin = tree('cli-bin', { sh: 'not a shell\n' });
+    const warned = run(join(tmp, 'warned.h5img'), ...specs, '--extra', `${bin}:/bin`);
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.equal(warned.stderr, `mkrootfs: warning: extra: ${bin}/sh replaces the system's symlink /bin/sh\n`);
+    const missing = join(tmp, 'missing');
+    for (const [spec, message] of [
+      [`${missing}:/x`, `extra: ${missing}: no such directory`],
+      [`${join(bin, 'sh')}:/x`, `extra: ${join(bin, 'sh')} is not a directory`],
+      [`${modules}:usr/lib`, `extra: usr/lib (for ${modules}) is not an absolute path in the image (without "..")`],
+    ]) {
+      const r = run(join(tmp, 'wrong.h5img'), '--extra', spec);
+      assert.equal(r.status, 2, spec);
+      assert.ok(r.stderr.startsWith(`mkrootfs: ${message}\n\nusage: `), r.stderr);
+    }
+    assert.equal(existsSync(join(tmp, 'wrong.h5img')), false);
   });
 });

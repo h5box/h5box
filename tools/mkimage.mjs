@@ -71,6 +71,12 @@ export function entriesFromDirectory(hostDir, guestDir = '/', { mtime, keepOwner
   return entries;
 }
 
+/** Splits `<host dir>[:<guest dir>]` as the command lines take it, at the first colon: { from, to } (to: / when left out). */
+export function splitDirSpec(spec) {
+  const colon = spec.indexOf(':');
+  return colon < 0 ? { from: spec, to: '/' } : { from: spec.slice(0, colon), to: spec.slice(colon + 1) };
+}
+
 function normalize(p) {
   if (typeof p !== 'string' || !p.startsWith('/')) throw new Error(`not an absolute path: ${p}`);
   const parts = p.split('/').filter((s) => s !== '' && s !== '.');
@@ -344,9 +350,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const mtime = seconds === undefined ? undefined : Number(seconds) * 1000;
   const entries = [];
   for (const d of dirs) {
-    const colon = d.indexOf(':');
-    const [host, guest] = colon < 0 ? [d, '/'] : [d.slice(0, colon), d.slice(colon + 1)];
-    entries.push(...entriesFromDirectory(host, guest, { mtime, keepOwners }));
+    const { from, to } = splitDirSpec(d);
+    entries.push(...entriesFromDirectory(from, to, { mtime, keepOwners }));
   }
   if (list) {
     for (const e of JSON.parse(fs.readFileSync(list, 'utf8'))) {

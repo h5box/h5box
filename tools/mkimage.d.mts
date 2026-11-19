@@ -1,4 +1,7 @@
-// Types of tools/mkimage.mjs, for TypeScript callers (tests).
+// Types of tools/mkimage.mjs, for embedders that build their own image and for tests. Putting
+// rootfsEntries() (tools/mkrootfs.mjs) and entriesFromDirectory() together and writing them with
+// writeImage() or buildImage() is a supported way (docs/images.md, "放自己的文件"): the signatures of
+// these functions do not change unannounced; a change is written down there.
 
 export interface ImageSpecEntry {
   path: string;
@@ -34,6 +37,8 @@ export interface ImageFigures {
   chunks: number;
 }
 
+/** Splits `<host dir>[:<guest dir>]` at the first colon, as the command lines take it; `to` is / when left out. */
+export function splitDirSpec(spec: string): { from: string; to: string };
 export function entriesFromDirectory(
   hostDir: string,
   guestDir?: string,

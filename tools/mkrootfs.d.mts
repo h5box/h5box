@@ -7,7 +7,14 @@ export interface RootfsOptions {
   appsDir?: string;
   /** Only these of them, by file name without its extension (busybox, node, npm), with what they need and want. */
   programs?: string[];
-  /** What falls short: a file left out for lack of another, a program without a part (HTTPS, its data). */
+  /**
+   * The embedder's own files (docs/images.md, "放自己的文件"): each host directory `from` at `to` (absolute) in
+   * the image, after the system and in this order. A later file replaces what is at its path, directories merge;
+   * owned by root, with the image's time. Throws on a `from` that is not a directory or a `to` that is not absolute.
+   */
+  extra?: { from: string; to: string }[];
+  /** What falls short (a file left out for lack of another, a program without a part: HTTPS, its data), and each
+   * file of `extra` that replaces one of the system's. */
   onWarning?: (message: string) => void;
 }
 

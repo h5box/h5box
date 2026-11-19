@@ -3,22 +3,23 @@
 `boot({ rootfs })` 和 `h5box --rootfs` 用的根文件系统镜像由 `tools/mkrootfs.mjs` 打出。镜像里有哪些程序，由一个**程序目录**
 决定：release 的程序包 `h5box-apps-<版本>` 解开就是一个，仓库里是 `demo/apps/`（不入库）。镜像的格式见
 [architecture.md](architecture.md) 的“根文件系统镜像”，默认系统的布局（BusyBox 的链接、登录文件等）见同一文件的
-“默认系统与持久化覆盖层”；这里只讲怎样挑程序、缺了文件会怎样。
+“默认系统与持久化覆盖层”；这里只讲怎样挑程序、缺了文件会怎样，以及怎样放进自己的文件。
 
 ## 用法
 
 命令行（`npm run build:rootfs -- …` 相同）：
 
 ```sh
-node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>]
+node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>[:<镜像里的路径>]]…
 node tools/mkrootfs.mjs --help
 ```
 
 - 只给输出文件：只有自带的 toolbox（约 230 KiB）。
 - `--apps <目录>`：目录里的每个文件都进镜像。
 - `--programs a,b,c`：只挑这几个（连同它们要的文件，见下），不必先拷一个只放了部分程序的目录。要和 `--apps` 一起给。
+- `--extra <目录>[:<镜像里的路径>]`：自己的文件，可重复，见“放自己的文件”。
 - 退出码：0 写好了（有警告时打在 stderr，`mkrootfs: warning: …`）；1 打不出来（名字不认识、点名的程序缺它离不开的文件，
-  stderr 一行说明）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 没有 `--apps`）。
+  stderr 一行说明）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 没有 `--apps`、`--extra` 的目录或路径不对）。
 
 Node 里，在仓库的检出里（`tools/` 不随 `dist/` 发布；类型在 `tools/mkrootfs.d.mts`）：
 
@@ -28,7 +29,8 @@ const r = await buildRootfs('box.h5img', { appsDir: 'h5box-apps-0.1.0', programs
 // r: { entries, size, bytes, warnings, ... }；onWarning: (message) => … 可以边打边收
 ```
 
-`rootfsEntries(options)` 只给条目（交给 `tools/mkimage.mjs` 的 `buildImage`）；`appFiles(appsDir, programs)` 只给挑中的文件和警告。
+`rootfsEntries(options)` 只给条目（交给 `tools/mkimage.mjs` 的 `buildImage`、`writeImage`，见“放自己的文件”的第二种做法）；
+`appFiles(appsDir, programs)` 只给挑中的文件和警告。
 
 ## 镜像的摘要：交给 `boot()`
 
@@ -111,7 +113,8 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 
 ## 可复现
 
-同样的输入得到逐字节相同的镜像：条目按路径排序，时间都取 `$SOURCE_DATE_EPOCH`（没有就是 0），宿主上的路径不进镜像。
+同样的输入得到逐字节相同的镜像：条目按路径排序，时间都取 `$SOURCE_DATE_EPOCH`（没有就是 0；`--extra` 的文件也是），宿主上的
+路径与属主不进镜像。
 `--programs` 挑出来的，与把同样的文件（连同带上的）放进一个目录再打，结果也逐字节相同。浏览器按块缓存，换一个只差几个程序的
 镜像，没变的块仍可能命中。
 
@@ -140,11 +143,103 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 `busybox,node,npm` 是 3112 个条目、内容 25.0 MiB、镜像 6.6 MiB（6,880,093 字节），`/usr/bin` 191 项，`/bin`、`/sbin`、
 `/usr/sbin` 共 187 项（BusyBox 的 applet）；`node --version` 是 v26.13.1，`npm --version` 是 11.20.0。
 
+## 放自己的文件
+
+嵌入方自己的文件（Node 模块、字体、配置）有两种放法，同样的输入打出的镜像逐字节相同。两种都是正式支持的用法。
+
+**一、`--extra` 或 `buildRootfs` 的 `extra`**：
+
+```sh
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,node,npm \
+  --extra box-files/node_modules:/node_modules --extra box-files/fonts:/usr/share/fonts/truetype/saydo
+```
+
+```js
+import { buildRootfs } from './tools/mkrootfs.mjs';
+const r = await buildRootfs('box.h5img', {
+  appsDir: 'h5box-apps-0.1.0',
+  programs: ['busybox', 'node', 'npm'],
+  extra: [
+    { from: 'box-files/node_modules', to: '/node_modules' },
+    { from: 'box-files/fonts', to: '/usr/share/fonts/truetype/saydo' },
+  ],
+  onWarning: (w) => console.warn(w),
+});
+// r.sha256 交给 boot({ rootfsSha256 })；r.warnings 同 onWarning 收到的
+```
+
+- `<目录>[:<镜像里的路径>]` 的拆法与 `tools/mkimage.mjs` 的 `<hostdir>[:<guest dir>]` 相同（共用 `splitDirSpec`）：在第一个
+  冒号处拆，省略路径即 `/`。
+- 放在系统之后，多个按给的顺序：同一路径上后来的文件替换先前的，目录合并（目录的权限位取后来的，宿主目录用 0755）。替换了
+  系统里已有的东西时逐条警告，免得写错的路径悄悄盖掉 `/bin` 里的程序；命令行打在 stderr，退出码仍是 0：
+
+  ```
+  mkrootfs: warning: extra: box-files/etc/profile replaces the system's file /etc/profile
+  mkrootfs: warning: extra: box-files/bin/sh replaces the system's symlink /bin/sh
+  mkrootfs: warning: extra: box-files/srv/www replaces the system's directory /srv/www and everything in it
+  ```
+
+- 属主一律 0（与 `entriesFromDirectory` 相同），时间与系统其余条目一样取 `SOURCE_DATE_EPOCH`；权限位、符号链接、硬链接照宿主。
+- 宿主目录不存在或不是目录、镜像里的路径不是绝对路径（或带 `..`）：命令行退出码 2，函数抛错，什么都不写。消息写明是哪一个：
+  `extra: box-files/fonts: no such directory`、`extra: box-files/a.ttf is not a directory`、
+  `extra: usr/share/fonts (for box-files/fonts) is not an absolute path in the image (without "..")`。
+
+**二、自己拼：`rootfsEntries` + `entriesFromDirectory` + `writeImage`**。要在条目上多做些什么（过滤、改权限、生成文件）时用；
+不做这些时与上面逐字节相同（`tests/integration/rootfs.test.ts` 核对），但没有替换系统文件的警告：
+
+```js
+import { entriesFromDirectory, writeImage } from './tools/mkimage.mjs';
+import { rootfsEntries } from './tools/mkrootfs.mjs';
+const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000; // buildRootfs 也这样取
+const entries = [
+  ...(await rootfsEntries({ appsDir: 'h5box-apps-0.1.0', programs: ['busybox', 'node', 'npm'], onWarning: console.warn })),
+  ...entriesFromDirectory('box-files/node_modules', '/node_modules', { mtime }),
+  ...entriesFromDirectory('box-files/fonts', '/usr/share/fonts/truetype/saydo', { mtime }),
+  { path: '/etc/saydo.json', data: '{"lang":"zh"}\n', mode: 0o644 }, // 条目的写法见 tools/mkimage.mjs 开头
+];
+const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildImage({ entries, mtime }).image
+```
+
+- `{ mtime }` 两处都要给：`entriesFromDirectory` 不给时条目带宿主文件自己的时间，换一台机器或重新检出，镜像和摘要就变了。
+- 这些函数的签名与条目的写法不随意改：`rootfsEntries`、`appFiles`、`buildRootfs`（`tools/mkrootfs.d.mts`），`entriesFromDirectory`、
+  `splitDirSpec`、`buildImage`、`writeImage`（`tools/mkimage.d.mts`）。要改会写在这一节。`tools/` 不随 `dist/` 发布，在仓库的检出里用。
+
+**Node 模块放哪里**（box 里实测：Node v26.13.1，演示镜像加 `--extra`，`h5box --rootfs <镜像> --js-executables` 的登录 shell，
+`/etc/profile` 不设 `NODE_PATH`）：
+
+| 放在 | `require('名字')` | `import` / `import()` |
+| --- | --- | --- |
+| `/node_modules/<名字>` | 任何目录下都找到 | 任何目录下都找到 |
+| `/usr/lib/node_modules/<名字>` | 要 `NODE_PATH=/usr/lib/node_modules` | 找不到，给了 `NODE_PATH` 也一样（`ERR_MODULE_NOT_FOUND`） |
+| `/usr/lib/node/<名字>`（Node 的全局文件夹 `$PREFIX/lib/node`） | 找到 | box 里找到（为原生包的替身加的兜底，原生 Node 不找）。替身放在这里，别放 |
+
+- 测的是只有 CommonJS 的包、只有 ES 模块的包（`"type": "module"`）和真实的 `yaml`、`diff`、`pako`；脚本放在 `/opt/probe` 与
+  `/home/user/deep/er/dir`，`node -e` 在 `/root`、`/tmp`、`/` 下；静态 `import` 与 `import()` 结果相同。`require` 一个 ES 模块也行。
+- 用 `/node_modules`：它是任何目录往上找 `node_modules` 的最后一站，项目自己的 `node_modules` 里有同名包时用项目的。
+  放 `/usr/lib/node_modules` 就只能 `require`，并且跑 node 的环境要带 `NODE_PATH`（`box.exec` 的 `env`，或登录 shell 读的
+  `/etc/profile.d/*.sh`，它也可以用 `--extra` 放进去）。
+
+**字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
+用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。没验证渲染。
+
+**下载多少**：box 按块按需下载（块 256 KiB）：启动时取头和索引，之后读到哪块取哪块，加进去的文件不读就不下，只让索引变大。
+实测：Chromium、`scripts/serve.mjs`，照 `tests/e2e/image-bench.mjs` 的做法从空缓存启动演示页到 shell 的提示符，各三次，数字三次相同：
+
+| 镜像 | 条目 | 镜像大小 | 启动到 shell 下载的 |
+| --- | --- | --- | --- |
+| `demo/apps` 的全部程序 | 6126 | 50.6 MiB | 930.7 KiB（3 个 Range 请求） |
+| 同上，加 7.3 MiB：`yaml`、`diff`、`pako` 共 2.7 MiB 放 `/usr/lib/node_modules`，两个各 2.4 MB 的字体（不可压缩） | 6606 | 55.7 MiB | 936.3 KiB（3 个） |
+
+多出的 5.7 KiB 全在索引里（多 480 个条目）；取数据块的那个请求两边都是 140,705 字节。字体等到被读时才下，各约 2.3 MiB。
+
 ## 测试
 
 `tests/integration/rootfs.test.ts` 的 “an image of some programs”：用假文件的目录逐条核对上表（装与不装、警告的原文）、
 `programs` 带上依赖、不认识的名字与缺需要时的错误；命令行的 `--help`、各种用法错误的退出码 2、打不出时的 1 与 stderr、
 成功时的警告与摘要的一行；有 `demo/apps` 时，`busybox,node,npm` 打两次、与只放了这些文件（符号链接）的目录打出的镜像
-sha256 相同。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
+sha256 相同。“an embedder's own files: extra”：后来的文件替换先前的、目录合并（与系统的目录也是）、属主 0、时间取镜像的，
+替换系统里的文件、符号链接、目录各一条警告的原文；`buildRootfs({ extra })` 与 `rootfsEntries` + `entriesFromDirectory` +
+`writeImage` 打出的镜像逐字节相同（用宿主文件自己的时间则不同）；目录不存在、不是目录、路径不是绝对路径的错误原文；命令行的
+`--extra` 重复给、与函数同样的摘要、警告在 stderr 而退出码 0、三种错误退出码 2。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
 对版本 3 与 v0.1.0 写的版本 1、2 的输出；`--sha256` 对上、对不上（退出码 1，stderr 带两个值）、钉版本 1（`EINVAL`）、写法
 不对、缺值（退出码 2）。
