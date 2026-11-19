@@ -16,7 +16,8 @@ import { MemDir, MemFile, MemFs, MemSymlink } from '../../src/kernel/fs/memfs.ts
 import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
 import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
-import { busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { buildRootfs, busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { V010_LAYER, V010_PLAIN, digestOf } from '../unit/image-forge.ts';
 import { ON_DEMAND, onDemandCommands } from '../../tools/userland.mjs';
 import { APPS_DIR, bootRootfs, hasApp, USERLAND_DIR, type Session, type TestKernel } from './helpers.ts';
 
@@ -382,8 +383,42 @@ describe('an image of some programs (docs/images.md)', () => {
     const ok = run(out, '--apps', d, '--programs', 'curl');
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(ok.stderr, `mkrootfs: warning: curl.wasm ${NO_CA}\nmkrootfs: warning: ${NO_SHELL}\n`);
-    assert.match(ok.stdout, /^rootfs: \d+ entries, \d+ KiB -> \d+ KiB /);
+    assert.match(ok.stdout, /^rootfs: \d+ entries, \d+ KiB -> \d+ KiB .*\nsha256 [0-9a-f]{64}\n$/);
     assert.ok(statSync(out).size > 0);
+  });
+
+  it("the image's digest: printed, in the result, found the same by sha256sum; mkimage --check reads the three versions and checks it", async () => {
+    const out = join(tmp, 'pinned.h5img');
+    const r = await buildRootfs(out, { appsDir: dir({ 'bash.wasm': 'b' }) });
+    assert.match(r.sha256, /^[0-9a-f]{64}$/);
+    // Without our tools (docs/images.md): N, where the index ends, is the sum of the two u64 at offset 16 of the header.
+    const shell = execFileSync('sh', ['-c', `N=$(od -An -tu8 --endian=little -j16 -N16 "$1" | awk '{print $1 + $2}'); head -c "$N" "$1" | sha256sum`, 'sh', out], { encoding: 'utf8' });
+    assert.equal(shell, `${r.sha256}  -\n`);
+    const mkimage = join(import.meta.dirname, '../../tools/mkimage.mjs');
+    const check = (...args: string[]) => spawnSync(process.execPath, [mkimage, '--check', ...args], { encoding: 'utf8' });
+    const v1 = join(tmp, 'v1.h5img');
+    const v2 = join(tmp, 'v2.h5img');
+    writeFileSync(v1, V010_PLAIN);
+    writeFileSync(v2, V010_LAYER);
+    const all = check(out, v1, v2);
+    assert.equal(all.status, 0, all.stderr);
+    const [three, one, two] = all.stdout.split('\n');
+    assert.match(three, new RegExp(`^${out}: version 3; id ${r.id}; sha256 ${r.sha256}; \\d+ entries, \\d+ files, [\\d.]+ MiB of contents: intact$`));
+    assert.equal(one, `${v1}: version 1; id ad401e4e597dcbf3d6c53775ae1536ee; CRC-32 only, a SHA-256 cannot pin it; 5 entries, 2 files, 0.29 MiB of contents: intact`);
+    assert.equal(
+      two,
+      `${v2}: version 2, a layer over ad401e4e597dcbf3d6c53775ae1536ee; id eec578ade8dc45afe7348d5b8a2b5f67; CRC-32 only, a SHA-256 cannot pin it; ` +
+        '4 entries (1 whiteouts), 1 files (0 with contents in the images below), 0.00 MiB of contents: intact',
+    );
+    const pinned = check('--sha256', r.sha256.toUpperCase(), out);
+    assert.equal(pinned.status, 0, pinned.stderr);
+    assert.match(pinned.stdout, /: intact, the image pinned\n$/);
+    const other = check('--sha256', '0'.repeat(64), out);
+    assert.equal(other.status, 1);
+    assert.equal(other.stderr, `${out}: EIO: the SHA-256 of the image's header and index is ${r.sha256}, not ${'0'.repeat(64)} as given\n`);
+    assert.match(check('--sha256', digestOf(V010_PLAIN), v1).stderr, /EINVAL: the image is of version 1, whose chunks have no SHA-256: a SHA-256 cannot pin it/);
+    assert.equal(check('--sha256', 'f00', out).status, 1);
+    assert.equal(check('--sha256').status, 2);
   });
 
   it('the same files give the same image, byte for byte, picked by name or copied', { skip: !hasApp('busybox') && 'demo/apps/busybox.wasm is not there' }, async () => {

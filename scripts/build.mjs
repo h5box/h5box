@@ -89,7 +89,7 @@ async function copyAssets() {
     appsDir: path.join(root, 'demo/apps'),
     onWarning: (w) => console.warn(`demo rootfs: warning: ${w}`),
   });
-  console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image`);
+  console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image, sha256 ${m.sha256}`);
 }
 
 await copyAssets();

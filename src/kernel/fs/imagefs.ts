@@ -22,11 +22,13 @@ import type { Kernel } from '../kernel.ts';
 import {
   BlobSource,
   BytesSource,
+  IMAGE_VERSION,
   openImage,
   openImageUrl,
   type ImageCache,
   type ImageEntry,
   type ImageReader,
+  type OpenOptions,
   type OpenedImage,
 } from './image.ts';
 import type { LocalDirs } from './extfs.ts';
@@ -36,6 +38,13 @@ import { MemDir, MemFile, MemNode, MemSymlink, type LazyContent, type MemFs } fr
 export interface ImageInfo {
   /** Content hash of the image (a random id for a snapshot). */
   id: string;
+  /** Format version: 3, or 1 and 2 of images written before (their chunks have CRC-32s; image.ts). */
+  version: number;
+  /**
+   * The image's digest: the SHA-256 of its header and index as read (hex), what
+   * `sha256` pins it by. Of version 3 only it pins the chunks as well.
+   */
+  sha256: string;
   /** Entries added to the filesystem. */
   entries: number;
   /** Total size of the file contents. */
@@ -44,6 +53,26 @@ export interface ImageInfo {
   mountMs: number;
   /** A layer (a snapshot): the ids of the images it goes over. */
   lower?: string[];
+}
+
+export interface MountImageOptions {
+  /** Keeps the header, index and chunks of an image read from a URL across page loads. */
+  cache?: ImageCache | null;
+  /**
+   * The image's digest (hex): every byte read must trace back to it (image.ts).
+   * A copy in the cache that does not match goes and is read again; read
+   * from the source, a header and index that do not fail with EIO, a chunk
+   * that does not fails its read with EIO. A layer's lower images must be of
+   * version 3 and those its index names by digest. EINVAL for an image of
+   * version 1 or 2, or a value that is not a SHA-256.
+   */
+  sha256?: string | null;
+}
+
+/** An image mounted, as a clone mounts it again: from where, pinned by what digest if any. */
+export interface MountedImage {
+  image: ImageSource;
+  sha256: string | null;
 }
 
 /** Where an entry of an image (or of the kernel's base system) was put, and its attributes back then. */
@@ -76,8 +105,15 @@ const contentOf = new WeakMap<object, { id: string; offset: number }>();
 /** What an image is mounted from: a URL, a Blob, or its bytes. */
 export type ImageSource = string | Uint8Array | Blob;
 
-/** The images mounted in a kernel, by id; `layer`: a snapshot rather than a plain image. */
-const mounted = new WeakMap<Kernel, Map<string, { reader: ImageReader; layer: boolean; source: ImageSource }>>();
+/**
+ * The images mounted in a kernel, by id; `layer`: a snapshot rather than a
+ * plain image; `sha256`: its digest as read; `pinned`: the digest it was
+ * mounted with, if any.
+ */
+const mounted = new WeakMap<
+  Kernel,
+  Map<string, { reader: ImageReader; layer: boolean; source: ImageSource; version: number; sha256: string; pinned: string | null }>
+>();
 
 /** Whether `inode` came from a mounted image. */
 export function isImageFile(inode: Inode): boolean {
@@ -116,14 +152,14 @@ export function imageContent(source: unknown): { id: string; offset: number } | 
   return (typeof source === 'function' && contentOf.get(source)) || null;
 }
 
-/** The plain images mounted in `kernel`, in the order they were: what a snapshot goes over. */
-export function baseImages(kernel: Kernel): string[] {
-  return [...(mounted.get(kernel) ?? [])].filter(([, m]) => !m.layer).map(([id]) => id);
+/** The plain images mounted in `kernel`, in the order they were, with their digests: what a snapshot goes over. */
+export function baseImages(kernel: Kernel): { id: string; sha256: string }[] {
+  return [...(mounted.get(kernel) ?? [])].filter(([, m]) => !m.layer).map(([id, m]) => ({ id, sha256: m.sha256 }));
 }
 
-/** What the plain images were mounted from, in the same order: for another kernel to mount them too (a clone). */
-export function baseImageSources(kernel: Kernel): ImageSource[] {
-  return [...(mounted.get(kernel)?.values() ?? [])].filter((m) => !m.layer).map((m) => m.source);
+/** What the plain images were mounted from, in the same order: for another kernel to mount them too (a clone), as pinned. */
+export function baseImageSources(kernel: Kernel): MountedImage[] {
+  return [...(mounted.get(kernel)?.values() ?? [])].filter((m) => !m.layer).map((m) => ({ image: m.source, sha256: m.pinned }));
 }
 
 /**
@@ -158,31 +194,45 @@ function attributesOf(inode: Inode): { mode: number; mtime: number; size: number
  * in `cache`, if given), from a Blob, read in slices, or from its bytes. Only
  * the header and the index are read now. Entries of the image replace those
  * already at their paths; directories are merged. A layer needs the images
- * it goes over mounted first.
+ * it goes over mounted first, and those its index names by digest (version 3).
  */
-export async function mountImage(kernel: Kernel, image: ImageSource, cache: ImageCache | null = null): Promise<ImageInfo> {
+export async function mountImage(kernel: Kernel, image: ImageSource, options: MountImageOptions = {}): Promise<ImageInfo> {
   const started = performance.now();
+  const open: OpenOptions = { sha256: options.sha256, warn: (message) => kernel.platform.log('warn', message) };
   let opened: OpenedImage;
-  if (typeof image === 'string') opened = await openImageUrl(image, cache);
-  else if (image instanceof Uint8Array) opened = await openImage(new BytesSource(image));
-  else opened = await openImage(new BlobSource(image));
-  const { root, reader, lower, local } = opened;
+  if (typeof image === 'string') opened = await openImageUrl(image, { ...open, cache: options.cache });
+  else if (image instanceof Uint8Array) opened = await openImage(new BytesSource(image), open);
+  else opened = await openImage(new BlobSource(image), open);
+  const { root, reader, lower, lowerSha256, local, version, sha256 } = opened;
+  // Checked against it: the image is the one given.
+  const pinned = options.sha256 ? sha256 : null;
   let images = mounted.get(kernel);
   if (!images) mounted.set(kernel, (images = new Map()));
-  const below = (lower ?? []).map((id) => {
+  const below = (lower ?? []).map((id, i) => {
     const m = images.get(id);
     if (!m) throw new KError(E.INVAL, `the snapshot goes over image ${id}, which is not mounted`);
+    const want = lowerSha256?.[i];
+    if (want !== undefined && m.sha256 !== want) {
+      throw new KError(
+        E.INVAL,
+        `the snapshot goes over image ${id} of SHA-256 ${want}; the one mounted has ${m.sha256}` +
+          (m.pinned ? '' : ' (mount it with its SHA-256, so that a copy in the cache that is not it is read again)'),
+      );
+    }
+    if (pinned && m.version !== IMAGE_VERSION) {
+      throw new KError(E.INVAL, `the snapshot is pinned by its SHA-256, but image ${id} below it is of version ${m.version}, whose chunks have none`);
+    }
     return m.reader;
   });
   if (lower) checkExtents(root, below);
   const entries = populate(kernel, root, reader, lower ? below : null);
-  images.set(reader.id, { reader, layer: lower !== null, source: image });
+  images.set(reader.id, { reader, layer: lower !== null, source: image, version, sha256, pinned });
   if (local) {
     let saved = savedLocal.get(kernel);
     if (!saved) savedLocal.set(kernel, (saved = new Map()));
     for (const [path, entry] of Object.entries(local)) saved.set(path, { entry, reader });
   }
-  const info: ImageInfo = { id: reader.id, entries, size: reader.size, mountMs: performance.now() - started };
+  const info: ImageInfo = { id: reader.id, version, sha256, entries, size: reader.size, mountMs: performance.now() - started };
   if (lower) info.lower = lower;
   return info;
 }

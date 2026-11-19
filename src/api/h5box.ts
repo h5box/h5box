@@ -4,7 +4,7 @@
 import * as A from '../shared/abi.ts';
 import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
-import type { ImageInfo, ImageSource } from '../kernel/fs/imagefs.ts';
+import type { ImageInfo, MountedImage } from '../kernel/fs/imagefs.ts';
 import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
@@ -39,7 +39,7 @@ const encoder = new TextEncoder();
  * to mount over them, and the caller's boot options. Given by boot() and
  * bootH5Box().
  */
-export type BoxStarter = (images: ImageSource[], snapshot: Blob, overrides: object) => Promise<H5Box>;
+export type BoxStarter = (images: MountedImage[], snapshot: Blob, overrides: object) => Promise<H5Box>;
 
 export interface ExitStatus {
   /** Exit code, or null if the process was killed by a signal. */
@@ -786,12 +786,21 @@ export class H5Box {
    * contents are read when it is first opened, from a URL in Range requests
    * that are cached across page loads. The image's entries replace those at
    * the same paths; directories are merged.
+   *
+   * `sha256`: the image's digest (64 hex digits, as tools/mkimage.mjs and
+   * exportSnapshot() give it), kept where nothing in the box's origin can
+   * write it. Every byte read then traces back to it: a copy in the cache
+   * that does not match is read again, a header and index from the source
+   * that do not match fail the mount (EIO, both values in the message), a
+   * chunk that does not fails that read (EIO). An image of version 1 or 2
+   * cannot be pinned (EINVAL); nor a layer over one. Without it, chunks are
+   * checked too, against damage only (docs/snapshots.md, 格式与完整性).
    */
-  mountImage(image: string | URL | Uint8Array | Blob): Promise<ImageInfo> {
+  mountImage(image: string | URL | Uint8Array | Blob, options: { sha256?: string } = {}): Promise<ImageInfo> {
     const location = (globalThis as { location?: { href: string } }).location;
     const source =
       image instanceof Uint8Array || image instanceof Blob ? image : location ? new URL(String(image), location.href).href : String(image);
-    return this.link.call<ImageInfo>('mountImage', source);
+    return this.link.call<ImageInfo>('mountImage', source, options.sha256 ?? null);
   }
 
   // --- snapshots (docs/snapshots.md) -------------------------------------------------------
@@ -836,7 +845,7 @@ export class H5Box {
     if (!this.starter) throw new H5BoxError('this box cannot start others: it was not booted with boot() or bootH5Box()');
     const [{ blob }, images] = await Promise.all([
       this.exportSnapshot(null, { compress: false }),
-      this.link.call<ImageSource[]>('imageSources'),
+      this.link.call<MountedImage[]>('imageSources'),
     ]);
     return this.starter(images, blob, overrides);
   }

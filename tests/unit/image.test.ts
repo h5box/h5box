@@ -7,13 +7,18 @@ import {
   BytesSource,
   HEAD_PROBE,
   HEADER_SIZE,
+  crc32,
   decodeHeader,
   encodeHeader,
+  indexCheck,
   openImage,
+  openImageUrl,
   type ImageCache,
   type ImageEntry,
+  type OpenedImage,
 } from '../../src/kernel/fs/image.ts';
 import { buildImage, type ImageSpecEntry } from '../../tools/mkimage.mjs';
+import { V010_PLAIN, asOldVersion, chunkOf, digestOf, forgeCrc, imageServer, indexOf, sha256 } from './image-forge.ts';
 
 const CHUNK = 4096;
 
@@ -87,10 +92,11 @@ async function rejectsWith(p: Promise<unknown>, errno: number): Promise<void> {
   await assert.rejects(p, (err) => err instanceof KError && err.errno === errno);
 }
 
-/** An image whose index is `index` as given (a string: as is), around `data`. */
-function craft(index: unknown, data = new Uint8Array(0)): Uint8Array {
+/** An image of version 3 whose index is `index` as given (a string: as is), around `data`. */
+async function craft(index: unknown, data = new Uint8Array(0)): Promise<Uint8Array> {
   const packed = deflateRawSync(typeof index === 'string' ? index : JSON.stringify(index));
   const header = encodeHeader({
+    indexCheck: await indexCheck(packed),
     indexOffset: HEADER_SIZE,
     indexLength: packed.length,
     dataOffset: HEADER_SIZE + packed.length,
@@ -99,23 +105,32 @@ function craft(index: unknown, data = new Uint8Array(0)): Uint8Array {
   return Buffer.concat([header, packed, data]);
 }
 
-/** A Cache API stand-in. */
-function memoryCache(): ImageCache & { entries: Map<string, Uint8Array> } {
+/** A Cache API stand-in; what anything on the origin can do to the cache, tests do to `entries` and `headers`. */
+function memoryCache(): ImageCache & { entries: Map<string, Uint8Array>; headers: Map<string, Record<string, string>> } {
   const entries = new Map<string, Uint8Array>();
+  const headers = new Map<string, Record<string, string>>();
   const key = (req: RequestInfo | URL): string => (typeof req === 'string' ? req : req instanceof URL ? req.href : req.url);
   return {
     entries,
+    headers,
     match: async (req: RequestInfo | URL) => {
       const data = entries.get(key(req));
-      return data ? new Response(data.slice()) : undefined;
+      return data ? new Response(data.slice(), { headers: headers.get(key(req)) }) : undefined;
     },
     put: async (req: RequestInfo | URL, res: Response) => {
+      headers.set(key(req), Object.fromEntries(res.headers));
       entries.set(key(req), new Uint8Array(await res.arrayBuffer()));
     },
-    delete: async (req: RequestInfo | URL) => entries.delete(key(req)),
+    delete: async (req: RequestInfo | URL) => {
+      headers.delete(key(req));
+      return entries.delete(key(req));
+    },
     keys: async () => [...entries.keys()].map((k) => new Request(k)),
-  } as ImageCache & { entries: Map<string, Uint8Array> };
+  } as ImageCache & { entries: Map<string, Uint8Array>; headers: Map<string, Record<string, string>> };
 }
+
+/** Cache writes are not awaited. */
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe('filesystem images', () => {
   it('round-trips a tree: contents, types, modes, owners, times, links', async () => {
@@ -241,13 +256,12 @@ describe('filesystem images', () => {
   });
 
   it('rejects images that are not images, or not whole', async () => {
-    // A short pad, so that the chunk table is short too: a changed digit of a chunk's CRC is only noticed
-    // when the chunk is read, and the damage below is sampled across the whole index.
+    // A short pad, so that the damage below, sampled across the whole index, hits the chunk table too.
     const { image } = build(sampleEntries().map((e) => (e.path === '/a/pad.bin' ? { ...e, data: noise(11, 80_000) } : e)));
     const open = (bytes: Uint8Array) => openImage(new BytesSource(bytes));
     await rejectsWith(open(new TextEncoder().encode('<!doctype html>\n<p>not found</p>\n'.repeat(4))), E.INVAL);
     const version = image.slice();
-    version[8] = 3;
+    version[8] = 4;
     await rejectsWith(open(version), E.INVAL);
     const { indexLength, dataOffset } = decodeHeader(image);
     for (const cut of [0, 20, HEADER_SIZE, HEADER_SIZE + (indexLength >> 1), dataOffset, image.length - 1]) {
@@ -263,7 +277,11 @@ describe('filesystem images', () => {
 
   it('rejects indexes that do not describe a sane tree', async () => {
     const good = { id: '0123456789abcdef', chunkSize: CHUNK, size: 0, chunks: [], root: { n: '', m: A.S_IFDIR | 0o755, t: 0 } };
-    await openImage(new BytesSource(craft(good)));
+    await openImage(new BytesSource(await craft(good)));
+    const one = { ...good, size: 1, chunks: [[1, sha256('x')]] };
+    await openImage(new BytesSource(await craft(one, new TextEncoder().encode('x'))));
+    const layer = { ...good, lower: ['0'.repeat(16)], lowerSha256: ['0'.repeat(64)] };
+    await openImage(new BytesSource(await craft(layer)));
     const file = (e: Partial<ImageEntry>) => ({ n: 'f', m: A.S_IFREG | 0o644, t: 0, s: 0, o: 0, ...e });
     // Written out by hand: JSON.stringify gives up long before JSON.parse does.
     const dir = `"n":"d","m":${A.S_IFDIR | 0o755},"t":0`;
@@ -283,9 +301,18 @@ describe('filesystem images', () => {
       ['chunks that do not cover the content', { ...good, size: 10 }],
       ['a link before its inode', { ...good, root: { ...good.root, c: [{ n: 'x', i: 0 }] } }],
       ['not JSON', 'nope'],
+      // Version 3: a SHA-256 per chunk, the digests of the images below a layer.
+      ['a chunk with a CRC-32', { ...one, chunks: [[1, crc32(new TextEncoder().encode('x'))]] }],
+      ['a chunk with an uppercase SHA-256', { ...one, chunks: [[1, sha256('x').toUpperCase()]] }],
+      ['a chunk with a short SHA-256', { ...one, chunks: [[1, sha256('x').slice(1)]] }],
+      ['a layer without the digests below', { ...layer, lowerSha256: undefined }],
+      ['a layer with a digest too few', { ...layer, lowerSha256: [] }],
+      ['a layer with a digest that is not one', { ...layer, lowerSha256: ['0'.repeat(63)] }],
+      ['digests below a plain image', { ...good, lowerSha256: [] }],
     ];
     for (const [what, index] of bad) {
-      await assert.rejects(openImage(new BytesSource(craft(index))), (err) => err instanceof KError && err.errno === E.INVAL, what);
+      const data = (index as { size?: number }).size === 1 ? new TextEncoder().encode('x') : undefined;
+      await assert.rejects(openImage(new BytesSource(await craft(index, data))), (err) => err instanceof KError && err.errno === E.INVAL, what);
     }
   });
 
@@ -302,5 +329,138 @@ describe('filesystem images', () => {
     const last = t.o! + t.s! - 100;
     assert.ok(last > CHUNK);
     assert.equal((await reader.read(last, 100)).length, 100);
+  });
+});
+
+describe('images pinned by SHA-256', () => {
+  const read = async (image: OpenedImage, path: string): Promise<Uint8Array> => {
+    const e = flatten(image.root).get(path)!;
+    return image.reader.read(e.o!, e.s!);
+  };
+
+  it('writes version 3: each chunk with its SHA-256, the header with a check of the index, and a digest of both', async () => {
+    const { image, sha256: digest } = build();
+    const h = decodeHeader(image);
+    const index = indexOf(image);
+    assert.equal(h.version, 3);
+    index.chunks.forEach(([, sum], i) => assert.equal(sum, sha256(chunkOf(image, i)), `chunk ${i}`));
+    assert.equal(h.indexCheck, await indexCheck(image.subarray(h.indexOffset, h.indexOffset + h.indexLength)));
+    // The digest: everything before the data, header included (it says where the index and the data are).
+    assert.equal(h.indexOffset + h.indexLength, h.dataOffset);
+    assert.equal(digest, sha256(image.subarray(0, h.dataOffset)));
+    assert.equal(digest, digestOf(image));
+    const opened = await openImage(new BytesSource(image), { sha256: digest.toUpperCase() });
+    assert.deepEqual([opened.version, opened.sha256, opened.lowerSha256], [3, digest, null]);
+    assert.deepEqual(await read(opened, '/big/noise.bin'), noise(7, CHUNK * 3 + 7));
+  });
+
+  it('reads versions 1 and 2: what v0.1.0 wrote, and images written again as they were', async () => {
+    const old = await openImage(new BytesSource(V010_PLAIN));
+    assert.equal(old.version, 1);
+    assert.deepEqual(await read(old, '/usr/bin/tool'), Uint8Array.from({ length: 300_000 }, (_, i) => (i * 31) & 0xff));
+    const spec = sampleEntries();
+    const again = await openImage(new BytesSource(asOldVersion(build(spec).image)));
+    assert.equal(again.version, 1);
+    for (const e of spec) if (!e.type || e.type === 'file') assert.deepEqual(await read(again, e.path), bytesOf(e.data), e.path);
+  });
+
+  it('finds a chunk changed in the cache though its CRC-32 was kept, and reads it again; versions 1 and 2 do not', async () => {
+    const options = { cacheBase: 'https://example.test/rootfs.h5img' };
+    const original = noise(7, CHUNK * 3 + 7);
+    /** Fills a cache with the chunks of noise.bin, then changes one of them as anyone on the origin can: its CRC-32 kept. */
+    const tampered = async (image: Uint8Array) => {
+      const cache = memoryCache();
+      await read(await openImage(new BytesSource(image), { ...options, cache }), '/big/noise.bin');
+      await settled();
+      const e = flatten((await openImage(new BytesSource(image))).root).get('/big/noise.bin')!;
+      const key = `https://example.test/.h5box-image/${indexOf(image).id}/${Math.floor(e.o! / CHUNK) + 1}`;
+      const stored = cache.entries.get(key)!;
+      assert.equal(stored.length, CHUNK, 'incompressible: stored as it is');
+      const changed = stored.slice().fill(0x41, 0, 64);
+      forgeCrc(changed, CHUNK - 4, crc32(stored));
+      assert.equal(crc32(changed), crc32(stored), 'what a CRC-32 in the index would still take');
+      cache.entries.set(key, changed);
+      return { cache, key, stored };
+    };
+
+    const { image } = build();
+    const { cache, key, stored } = await tampered(image);
+    const warnings: string[] = [];
+    const again = await openImage(new BytesSource(image), { ...options, cache, warn: (m) => warnings.push(m) });
+    assert.deepEqual(await read(again, '/big/noise.bin'), original);
+    assert.deepEqual(again.reader.stats, { fetched: 1, cached: 3, discarded: 1 });
+    assert.match(warnings.join('\n'), /^image [0-9a-f]+: chunk \d+ in the cache does not match the image; read again$/);
+    await settled();
+    assert.deepEqual(cache.entries.get(key), stored, 'the copy read again replaced it');
+
+    // The same change in a cache of a version 1 image: its reader takes it.
+    const old = asOldVersion(image);
+    const oldCache = (await tampered(old)).cache;
+    const taken = await openImage(new BytesSource(old), { ...options, cache: oldCache });
+    const bytes = await read(taken, '/big/noise.bin');
+    assert.notDeepEqual(bytes, original);
+    assert.equal(taken.reader.stats.discarded, 0);
+    assert.ok(bytes.includes(0x41) && bytes.length === original.length);
+  });
+
+  it('pins the header and index: a changed copy in the cache goes and is read again; one from the server fails, saying both digests', async () => {
+    const server = await imageServer();
+    try {
+      const spec = sampleEntries();
+      const real = build(spec);
+      // What someone who can write the cache makes: the same tree, /bin/tool theirs.
+      const evil = build(spec.map((e) => (e.path === '/bin/tool' ? { ...e, data: 'echo owned\n' } : e)));
+      server.serve(real.image);
+      const cache = memoryCache();
+      const warnings: string[] = [];
+      const open = (sha256?: string) => openImageUrl(server.url, { cache, sha256, warn: (m) => warnings.push(m) });
+      const tool = async (image: OpenedImage) => new TextDecoder().decode(await read(image, '/bin/tool'));
+      assert.deepEqual(await read(await open(), '/bin/tool'), noise(3, 900));
+      await settled();
+      const headKey = [...cache.entries.keys()].find((k) => k.includes('/.h5box-image/head?'))!;
+      const realHead = cache.entries.get(headKey)!;
+      // The copy of the header and index becomes the other image's (its ETag kept: the server says 304); its chunks go under its id.
+      const origin = new URL(server.url).origin;
+      cache.entries.set(headKey, evil.image.subarray(0, decodeHeader(evil.image).dataOffset));
+      cache.headers.set(headKey, { ...cache.headers.get(headKey), 'x-image-id': evil.id });
+      indexOf(evil.image).chunks.forEach((_, i) => cache.entries.set(`${origin}/.h5box-image/${evil.id}/${i}`, chunkOf(evil.image, i)));
+
+      // Without a digest: the box runs what was put there, and asks the server for nothing but whether the image changed.
+      const sent = server.sent.bytes;
+      assert.equal(await tool(await open()), 'echo owned\n');
+      assert.equal(server.sent.bytes, sent);
+      // With it: the copy goes, with the chunks under its id, and the image is read again.
+      const pinned = await open(real.sha256);
+      assert.deepEqual(await read(pinned, '/bin/tool'), noise(3, 900));
+      assert.equal(pinned.sha256, real.sha256);
+      assert.ok(server.sent.bytes > sent, 'read from the server');
+      assert.ok(![...cache.entries.keys()].some((k) => k.includes(evil.id)), "the other image's chunks are gone");
+      assert.match(warnings[0], /: the copy of its header and index in the cache is not the image pinned \(EIO: .*\); read again$/);
+      await settled();
+      assert.deepEqual(cache.entries.get(headKey), realHead);
+
+      // From the server, a header and index that are not the image pinned fail the mount, saying both digests.
+      server.serve(evil.image);
+      const both = (err: unknown) =>
+        err instanceof KError && err.errno === E.IO && err.message.includes(`is ${evil.sha256}, not ${real.sha256} as given`);
+      await assert.rejects(openImageUrl(server.url, { sha256: real.sha256 }), both);
+      await assert.rejects(open(real.sha256), both, 'with the cache as well');
+
+      // An image of version 1 cannot be pinned, not even by the digest of its own header and index.
+      const old = asOldVersion(real.image);
+      server.serve(old);
+      await assert.rejects(openImageUrl(server.url, { sha256: digestOf(old) }), /EINVAL: .*the image is of version 1, whose chunks have no SHA-256/);
+
+      // What is not a SHA-256: EINVAL, before anything is asked of the server. Either case is the same digest.
+      const responses = server.sent.responses;
+      for (const bad of ['', 'abc', real.sha256.slice(1), `${real.sha256}0`, ` ${real.sha256}`, `${real.sha256}\n`, `g${real.sha256.slice(1)}`, 42]) {
+        await rejectsWith(openImageUrl(server.url, { sha256: bad as string }), E.INVAL);
+      }
+      assert.equal(server.sent.responses, responses);
+      server.serve(real.image);
+      assert.equal((await openImageUrl(server.url, { sha256: real.sha256.toUpperCase() })).sha256, real.sha256);
+    } finally {
+      await server.close();
+    }
   });
 });

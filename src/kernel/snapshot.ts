@@ -18,10 +18,11 @@
 // it does not fit; a restore or a drop counts it again and gives back what
 // nothing holds any longer.
 //
-// Written out, a snapshot is a layer (image.ts, version 2): what differs from
-// the base (the kernel's base system and the plain images mounted, which
-// every boot recreates the same), with whiteouts for what the base has and
-// the snapshot does not. Mounted over the same images, it gives the same tree.
+// Written out, a snapshot is a layer (image.ts): what differs from the base
+// (the kernel's base system and the plain images mounted, which every boot
+// recreates the same), with whiteouts for what the base has and the snapshot
+// does not, and the digests of the images below. Mounted over the same
+// images, it gives the same tree.
 // It also carries the directories kept in memory under mounted storages
 // (LocalDirs, extfs.ts), as they are when it is written, whichever snapshot
 // it is: they are not in checkpoints; a storage mounted at the same path in
@@ -92,6 +93,12 @@ export interface ExportOptions extends Pick<EncodeOptions, 'compress'> {}
 export interface ExportInfo {
   blob: Blob;
   id: string;
+  /**
+   * The layer's digest (the SHA-256 of its header and index, hex): kept where
+   * nothing in the box's origin can write it, it pins the layer and, through
+   * the digests its index lists, the images below (BootOptions.snapshotSha256).
+   */
+  sha256: string;
   /** Entries in the layer (whiteouts included), and bytes of file contents it holds itself. */
   entries: number;
   bytes: number;
@@ -412,7 +419,7 @@ export class Snapshots {
   private async write(root: Rec, options: ExportOptions, started: number): Promise<ExportInfo> {
 
     const lower = baseImages(this.kernel);
-    const lowerIndex = new Map(lower.map((imageId, i) => [imageId, i]));
+    const lowerIndex = new Map(lower.map(({ id }, i) => [id, i]));
     const pieces: ContentPiece[] = [];
     let size = 0;
     let entries = 0;
@@ -565,7 +572,7 @@ export class Snapshots {
 
     try {
       const out = await encodeImage(top, pieces, { lower, local, compress: options.compress, pack: this.kernel.platform.packChunk });
-      return { blob: out.blob, id: out.id, entries, bytes: out.size, ms: performance.now() - started };
+      return { blob: out.blob, id: out.id, sha256: out.sha256, entries, bytes: out.size, ms: performance.now() - started };
     } finally {
       for (const fs of held) this.letGo(fs);
     }

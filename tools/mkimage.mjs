@@ -2,15 +2,18 @@
 // Builds a root filesystem image (*.h5img; the format is described in
 // src/kernel/fs/image.ts) from host directories and/or a list of entries.
 // The same input gives the same bytes (with the same zlib). It writes
-// version 1, a whole tree; layers (version 2) are snapshots, which boxes
-// export themselves (docs/snapshots.md).
+// version 3, a whole tree; layers are snapshots, which boxes export
+// themselves (docs/snapshots.md). It prints the image's digest, the SHA-256
+// of its header and index, which pins every byte of it (boot({ rootfsSha256 })).
 //
 // Usage: node tools/mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]
 //          [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]
-//        node tools/mkimage.mjs --check <image.h5img>...
+//        node tools/mkimage.mjs --check [--sha256 <hex>] <image.h5img>...
 //
-// --check reads images of either version as a box does, every chunk against
-// its CRC, and tells what each holds; it exits 1 if one is damaged.
+// --check reads images of any version as a box does, every chunk against its
+// SHA-256 (versions 1 and 2: its CRC-32), tells what each holds and prints
+// its digest; with --sha256, the image must have that digest, as a box given
+// it checks. It exits 1 if one is damaged or not the one pinned.
 //
 // A list entry is { path, type, mode, uid, gid, mtime (ms), data | source, target, rdev } with
 // type file (data: a string, or source: a host file), dir, symlink (target), link (a hard link
@@ -22,16 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import {
-  BytesSource,
-  DEFAULT_CHUNK_SIZE,
-  HEADER_SIZE,
-  IMAGE_VERSION,
-  LAYER_VERSION,
-  crc32,
-  encodeHeader,
-  openImage,
-} from '../src/kernel/fs/image.ts';
+import { BytesSource, DEFAULT_CHUNK_SIZE, HEADER_SIZE, IMAGE_VERSION, encodeHeader, openImage } from '../src/kernel/fs/image.ts';
 
 const TYPE_BITS = {
   file: 0o100000,
@@ -86,9 +80,11 @@ function normalize(p) {
 
 const newDir = (mode, mtime) => ({ type: 'dir', mode, uid: 0, gid: 0, mtime, children: new Map() });
 
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes);
+
 /**
  * Builds an image. Returns its bytes and figures about it:
- * { image, id, entries, files, size (file contents), stored (contents after dedup), chunks }.
+ * { image, id, sha256 (its digest), entries, files, size (file contents), stored (contents after dedup), chunks }.
  */
 export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0 } = {}) {
   if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096) throw new Error(`bad chunk size ${chunkSize}`);
@@ -191,7 +187,7 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
     const raw = content.subarray(at, Math.min(size, at + chunkSize));
     const packed = zlib.deflateRawSync(raw, { level: 9 });
     const chunk = packed.length < raw.length ? packed : raw;
-    chunks.push([chunk.length, crc32(chunk)]);
+    chunks.push([chunk.length, sha256(chunk).digest('hex')]);
     stored.push(chunk);
   }
   const data = Buffer.concat(stored);
@@ -234,23 +230,24 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
     return e;
   };
   const tree = emit('', root);
-  const id = crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ chunkSize, size, chunks, root: tree }))
+  const id = sha256(JSON.stringify({ chunkSize, size, chunks, root: tree }))
     .update(data)
     .digest('hex')
     .slice(0, 32);
   const index = zlib.deflateRawSync(Buffer.from(JSON.stringify({ id, chunkSize, size, chunks, root: tree })), { level: 9 });
 
   const header = encodeHeader({
+    indexCheck: sha256(index).digest().readUInt32LE(0),
     indexOffset: HEADER_SIZE,
     indexLength: index.length,
     dataOffset: HEADER_SIZE + index.length,
     dataLength: data.length,
   });
+  const head = Buffer.concat([header, index]);
   // A plain Uint8Array: Buffer's slice() does not copy.
-  const image = new Uint8Array(Buffer.concat([header, index, data]));
-  return { image, id, entries: entryCount, files: fileCount, size: total, stored: size, chunks: chunks.length };
+  const image = new Uint8Array(Buffer.concat([head, data]));
+  const digest = sha256(head).digest('hex');
+  return { image, id, sha256: digest, entries: entryCount, files: fileCount, size: total, stored: size, chunks: chunks.length };
 }
 
 /** Builds an image into `file`; returns what buildImage() does, without the bytes. */
@@ -262,11 +259,14 @@ export function writeImage(file, options) {
 }
 
 /**
- * Reads a whole image (either version) as a box would: header, index, and
- * every chunk against its CRC. Throws on damage; returns what the image holds.
+ * Reads a whole image (any version) as a box would: header, index, and every
+ * chunk against its SHA-256 (versions 1 and 2: its CRC-32); with `sha256`, the
+ * image must have that digest (and be of version 3). Throws on damage;
+ * returns what the image holds.
  */
-export async function checkImage(bytes) {
-  const { root, lower, local, reader } = await openImage(new BytesSource(bytes), { memoryBudget: 0 });
+export async function checkImage(bytes, options = {}) {
+  const opened = await openImage(new BytesSource(bytes), { memoryBudget: 0, sha256: options.sha256 });
+  const { root, lower, local, reader } = opened;
   const counts = { entries: 0, files: 0, whiteouts: 0, below: 0 };
   const walk = (e) => {
     for (const c of e.c ?? []) {
@@ -285,21 +285,28 @@ export async function checkImage(bytes) {
   for (const path of saved) walk(local[path]);
   const step = 4 * DEFAULT_CHUNK_SIZE;
   for (let at = 0; at < reader.size; at += step) await reader.read(at, Math.min(step, reader.size - at));
-  return { version: lower ? LAYER_VERSION : IMAGE_VERSION, id: reader.id, lower, local: saved, size: reader.size, ...counts };
+  const { version, sha256: digest, lowerSha256 } = opened;
+  return { version, id: reader.id, sha256: digest, lower, lowerSha256, local: saved, size: reader.size, ...counts };
 }
 
 const mib = (n) => (n / 1048576).toFixed(2);
 
-async function checkCommand(files) {
+async function checkCommand(files, pinned) {
   let damaged = 0;
   for (const file of files) {
     try {
-      const i = await checkImage(new Uint8Array(fs.readFileSync(file)));
-      const kind = i.lower ? `version 2, a layer over ${i.lower.join(', ')}` : 'version 1';
+      const i = await checkImage(new Uint8Array(fs.readFileSync(file)), { sha256: pinned });
+      const below = i.lower?.map((id, k) => (i.lowerSha256 ? `${id} (sha256 ${i.lowerSha256[k]})` : id)).join(', ');
+      const kind = `version ${i.version}${i.lower ? `, a layer over ${below}` : ''}`;
+      // What a SHA-256 can pin: an image of version 3; of the others, the header and index only, which boot() refuses.
+      const digest = i.version === IMAGE_VERSION ? `sha256 ${i.sha256}` : 'CRC-32 only, a SHA-256 cannot pin it';
       const whiteouts = i.lower ? ` (${i.whiteouts} whiteouts)` : '';
-      const below = i.lower ? ` (${i.below} with contents in the images below)` : '';
+      const inBelow = i.lower ? ` (${i.below} with contents in the images below)` : '';
       const local = i.local.length ? `; directories kept in memory under storages: ${i.local.join(', ')}` : '';
-      console.log(`${file}: ${kind}; id ${i.id}; ${i.entries} entries${whiteouts}, ${i.files} files${below}, ${mib(i.size)} MiB of contents${local}: intact`);
+      console.log(
+        `${file}: ${kind}; id ${i.id}; ${digest}; ${i.entries} entries${whiteouts}, ${i.files} files${inBelow}, ` +
+          `${mib(i.size)} MiB of contents${local}: intact${pinned ? ', the image pinned' : ''}`,
+      );
     } catch (err) {
       damaged++;
       console.error(`${file}: ${err.message}`);
@@ -311,11 +318,13 @@ async function checkCommand(files) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   if (args[0] === '--check') {
-    if (args.length < 2) {
-      console.error('usage: mkimage.mjs --check <image.h5img>...');
+    const at = args.indexOf('--sha256');
+    const pinned = at < 0 ? undefined : args.splice(at, 2)[1];
+    if (args.length < 2 || (at >= 0 && !pinned)) {
+      console.error('usage: mkimage.mjs --check [--sha256 <hex>] <image.h5img>...');
       process.exit(2);
     }
-    await checkCommand(args.slice(1));
+    await checkCommand(args.slice(1), pinned);
   }
   const take = (flag) => {
     const i = args.indexOf(flag);
@@ -329,7 +338,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!out || (dirs.length === 0 && !list) || dirs.some((d) => d.startsWith('--'))) {
     console.error('usage: mkimage.mjs <out.h5img> [<hostdir>[:<guest dir>]]... [--entries <list.json>]');
     console.error('         [--chunk-size <KiB>] [--mtime <seconds>] [--keep-owners]');
-    console.error('       mkimage.mjs --check <image.h5img>...');
+    console.error('       mkimage.mjs --check [--sha256 <hex>] <image.h5img>...');
     process.exit(2);
   }
   const mtime = seconds === undefined ? undefined : Number(seconds) * 1000;
@@ -351,6 +360,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   });
   console.log(
     `${out}: ${info.entries} entries, ${info.files} files, ${mib(info.size)} MiB of contents -> ` +
-      `${mib(info.bytes)} MiB in ${info.chunks} chunks (id ${info.id})`,
+      `${mib(info.bytes)} MiB in ${info.chunks} chunks (id ${info.id})\nsha256 ${info.sha256}`,
   );
 }

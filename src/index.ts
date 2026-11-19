@@ -21,6 +21,8 @@ import type { AuditOptions } from './kernel/audit.ts';
 import type { HostCommands } from './api/hostcmd.ts';
 import type { LiteBox } from './lite/box.ts';
 import type { LiteBootMessage } from './lite/protocol.ts';
+import type { MountedImage } from './kernel/fs/imagefs.ts';
+import { sha256Option } from './shared/sha256.ts';
 
 export { H5Box, Terminal, Process, BinaryFile, TextFile } from './api/h5box.ts';
 export type {
@@ -177,10 +179,27 @@ export interface BootOptions {
    */
   rootfs?: string | URL;
   /**
+   * The SHA-256 of `rootfs`'s header and index (64 hex digits, as
+   * tools/mkimage.mjs prints it; docs/images.md), which pins every byte of
+   * it: what the box reads from the image cache, which anything running on
+   * the box's origin can write, or from the server must trace back to it
+   * (H5Box.mountImage()'s `sha256`). Keep it where nothing on that origin
+   * can change it: in this page's code, or with `frame`, anywhere on this
+   * page's origin. An image of version 1 or 2 cannot be pinned (EINVAL).
+   */
+  rootfsSha256?: string;
+  /**
    * A snapshot to start from (H5Box.exportSnapshot()): a Blob, its bytes or
    * its URL, mounted over `rootfs`, read as it is used.
    */
   snapshot?: string | URL | Blob | Uint8Array;
+  /**
+   * The snapshot's SHA-256 (ExportInfo.sha256), as `rootfsSha256`: it pins
+   * the layer and, through the digests its index lists, the images below.
+   * Give `rootfsSha256` too, so that a changed copy of `rootfs` in the cache
+   * is read again rather than refused.
+   */
+  snapshotSha256?: string;
   /**
    * Keep user files across reloads under this key (IndexedDB). Without it
    * every boot starts from a fresh filesystem. One tab per key.
@@ -303,11 +322,27 @@ export function boot(options?: BootOptions & { fallback?: undefined }): Promise<
 /** With `fallback: 'lite'`: a lite box (`mode` 'lite') where a full one cannot run (docs/lite.md). */
 export function boot(options: BootOptions & { fallback: 'lite' }): Promise<H5Box | LiteBox>;
 export function boot(options?: BootOptions): Promise<H5Box | LiteBox>;
-export function boot(options: BootOptions = {}): Promise<H5Box | LiteBox> {
-  const images: (string | URL | Blob | Uint8Array)[] = [];
-  if (options.rootfs) images.push(options.rootfs);
-  if (options.snapshot) images.push(options.snapshot);
+export async function boot(options: BootOptions = {}): Promise<H5Box | LiteBox> {
+  const images: BootImage[] = [];
+  for (const [image, sha] of [
+    [options.rootfs, 'rootfsSha256'],
+    [options.snapshot, 'snapshotSha256'],
+  ] as const) {
+    const given = options[sha];
+    const sha256 = given === undefined ? null : sha256Option(given);
+    if (given !== undefined && (sha256 === null || !image)) {
+      const why = sha256 === null ? `is not a SHA-256 (64 hex digits): ${JSON.stringify(given)?.slice(0, 80)}` : `is given without ${sha.slice(0, -6)}`;
+      throw new H5BoxError(`EINVAL: ${sha} ${why}`, E.INVAL);
+    }
+    if (image) images.push({ image, sha256 });
+  }
   return start(options, images);
+}
+
+/** An image to mount at boot, and the digest that pins it, if any. */
+interface BootImage {
+  image: string | URL | Blob | Uint8Array;
+  sha256: string | null;
 }
 
 /**
@@ -341,7 +376,7 @@ function loadLite(base: URL): Promise<typeof import('./lite/box.ts')> {
 }
 
 /** Boots a box with `images` mounted in order (the rootfs, a snapshot over it; a clone's). */
-async function start(options: BootOptions, images: (string | URL | Blob | Uint8Array)[]): Promise<H5Box | LiteBox> {
+async function start(options: BootOptions, images: BootImage[]): Promise<H5Box | LiteBox> {
   if (typeof Worker === 'undefined') {
     throw new H5BoxError('boot() needs Web Workers; use h5box/node under Node.js');
   }
@@ -381,14 +416,15 @@ async function start(options: BootOptions, images: (string | URL | Blob | Uint8A
   // A frame without shared memory that was told to fall back started a lite box's worker instead (src/frame/frame.ts).
   if (link.lite) return lite(link, options, loadLite(base));
   // A clone: this box's options but persistence (one tab per key), the caller's, and this box's filesystem.
-  const cloneOf = (sources: (string | Blob | Uint8Array)[], snapshot: Blob, overrides: BootOptions): Promise<H5Box> => {
+  const cloneOf = (sources: MountedImage[], snapshot: Blob, overrides: BootOptions): Promise<H5Box> => {
     const own: BootOptions = { ...options, storageKey: undefined, persist: undefined, ...overrides };
     // Where this box runs, so does its clone: no fallback.
-    return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, snapshot]) as Promise<H5Box>;
+    const layer = { image: snapshot, sha256: null };
+    return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
   };
   const box = new H5Box(link, portals, cloneOf, !!options.audit);
   try {
-    for (const image of images) await box.mountImage(image);
+    for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
     // Saved user files are restored on top of the system image.
     if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
     // --- host commands (begin) ---

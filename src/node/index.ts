@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { LocalLink } from '../api/link.ts';
 import { H5Box } from '../api/h5box.ts';
 import type { HostCommands } from '../api/hostcmd.ts';
-import { mountImage as mountImageBytes, type ImageInfo } from '../kernel/fs/imagefs.ts';
+import { mountImage as mountImageBytes, type ImageInfo, type MountedImage } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountSource } from '../kernel/service.ts';
@@ -104,10 +104,11 @@ export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Ker
   service.createPersistStore = () => store;
   link.attach(service);
   // A clone (H5Box.clone()): these options but the persist store, the caller's, and this box's filesystem.
-  const cloneOf = async (images: (string | Blob | Uint8Array)[], snapshot: Blob, overrides: NodeBootOptions): Promise<H5Box> => {
+  const cloneOf = async (images: MountedImage[], snapshot: Blob, overrides: NodeBootOptions): Promise<H5Box> => {
     const { box } = bootH5Box({ ...opts, persistStore: undefined, ...overrides });
     try {
-      for (const image of [...images, snapshot]) await box.mountImage(image);
+      for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
+      await box.mountImage(snapshot);
     } catch (err) {
       box.shutdown();
       throw err;
@@ -168,9 +169,11 @@ export async function run(
 /**
  * Mounts a root filesystem image (*.h5img, see tools/mkimage.mjs) held in
  * memory: only its index is read now, each file when it is first opened.
+ * `sha256`: its digest, which every byte read must then trace back to
+ * (H5Box.mountImage()).
  */
-export function mountImage(kernel: Kernel, image: Uint8Array | Blob): Promise<ImageInfo> {
-  return mountImageBytes(kernel, image);
+export function mountImage(kernel: Kernel, image: Uint8Array | Blob, options: { sha256?: string } = {}): Promise<ImageInfo> {
+  return mountImageBytes(kernel, image, { sha256: options.sha256 });
 }
 
 /**

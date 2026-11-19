@@ -92,7 +92,7 @@ function unsupported(name: string): H5BoxError {
 
 /** Boot options a lite box does not honor, among those given (BootOptions; docs/lite.md). */
 export function ignoredOptions(options: BootOptions): string[] {
-  const given = (['rootfs', 'snapshot', 'storageKey', 'persist', 'network', 'jsExecutables', 'memory', 'audit', 'trace', 'stats', 'webcodecs'] as const).filter((name) => {
+  const given = (['rootfs', 'rootfsSha256', 'snapshot', 'snapshotSha256', 'storageKey', 'persist', 'network', 'jsExecutables', 'memory', 'audit', 'trace', 'stats', 'webcodecs'] as const).filter((name) => {
     const v = options[name];
     return v !== undefined && v !== false && !(Array.isArray(v) && v.length === 0);
   });

@@ -15,8 +15,10 @@ import { E, restarting } from '../../src/shared/errno.ts';
 import { ExtFs, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import { mountStorage } from '../../src/kernel/service.ts';
 import { fakeDirHandle } from '../integration/dir-handle.ts';
-import { createKernel, mountImage, type Kernel } from '../../src/node/index.ts';
-import { openImage, BlobSource, crc32, decodeHeader, type ImageEntry } from '../../src/kernel/fs/image.ts';
+import { bootH5Box, createKernel, mountImage, type Kernel } from '../../src/node/index.ts';
+import { isH5BoxError } from '../../src/api/link.ts';
+import { openImage, BlobSource, decodeHeader, indexCheck, type ImageEntry } from '../../src/kernel/fs/image.ts';
+import { V010_LAYER, V010_PLAIN, asOldVersion, digestOf, indexOf, reindex } from './image-forge.ts';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { baseOrigin, mountImage as mountSource } from '../../src/kernel/fs/imagefs.ts';
 import { MemDir, MemFile, MemSymlink } from '../../src/kernel/fs/memfs.ts';
@@ -491,22 +493,22 @@ describe('a snapshot from a URL', () => {
     const data = noise(600_000);
     const good = await exported({ '/root/data.bin': data });
     const header = decodeHeader(good);
-    assert.equal(header.version, 2);
-    assert.equal(header.indexCrc, crc32(good.subarray(header.indexOffset, header.indexOffset + header.indexLength)));
-    assert.equal(decodeHeader(base).indexCrc, 0, 'version 1 leaves the field 0, and is read as before');
+    assert.equal(header.version, 3);
+    assert.equal(header.indexCheck, await indexCheck(good.subarray(header.indexOffset, header.indexOffset + header.indexLength)));
+    assert.equal(decodeHeader(asOldVersion(base)).indexCheck, 0, 'version 1 leaves the field 0, and is read as before');
 
     const k = await mounted(good);
     assert.deepEqual(await k.readFile('/root/data.bin'), data);
     await assert.rejects(k.readFile('/usr/lib/a.txt'), /ENOENT/);
     const checked = await checkImage(good);
-    assert.deepEqual([checked.version, checked.files, checked.whiteouts], [2, 1, 1]);
+    assert.deepEqual([checked.version, checked.files, checked.whiteouts], [3, 1, 1]);
 
     // Cut short: in the data, the length no longer matches the header; in the index, the index is cut.
     await assert.rejects(mounted(good.subarray(0, good.length - 1)), /EINVAL: not a valid h5img image: the file has \d+ bytes, its header says \d+/);
     await assert.rejects(mounted(good.subarray(0, header.indexOffset + 10)), /EINVAL: not a valid h5img image: truncated index/);
-    // One byte of the index changed: refused by its CRC, whatever it inflates to.
+    // One byte of the index changed: refused by its check in the header, whatever it inflates to.
     for (const at of [header.indexOffset, header.indexOffset + Math.floor(header.indexLength / 2), header.dataOffset - 1]) {
-      await assert.rejects(mounted(changed(good, at)), /EINVAL: not a valid h5img image: the index does not match its CRC/);
+      await assert.rejects(mounted(changed(good, at)), /EINVAL: not a valid h5img image: the index does not match its SHA-256/);
     }
     // One byte of a chunk changed: the box starts, and reading that chunk fails.
     const k2 = await mounted(changed(good, header.dataOffset + 300_000));
@@ -523,6 +525,93 @@ describe('a snapshot from a URL', () => {
     const other = kernel();
     await mountImage(other, buildImage({ entries: [{ path: '/etc/conf', data: 'other\n' }] }).image);
     await assert.rejects(mountSource(other, url()), /EINVAL: the snapshot goes over image [0-9a-f]+, which is not mounted/);
+  });
+
+  it('is pinned by its SHA-256, and pins the images below by theirs: another image below of the same id, one of version 1, a layer changed on the server are refused', async () => {
+    seed = 4242;
+    const baseSha = digestOf(base);
+    const { id } = indexOf(base);
+    const data = noise(400_000);
+    const k = kernel();
+    await mountImage(k, base, { sha256: baseSha });
+    k.writeFile('/root/data.bin', data);
+    const out = await new Snapshots(k).export(null);
+    const layer = new Uint8Array(await out.blob.arrayBuffer());
+    assert.equal(out.sha256, digestOf(layer));
+    assert.deepEqual([indexOf(layer).lower, indexOf(layer).lowerSha256], [[id], [baseSha]]);
+
+    // From a URL, pinned, over the image pinned or not: as written.
+    serve(layer);
+    for (const below of [{ sha256: baseSha }, {}]) {
+      const ok = kernel();
+      await mountImage(ok, base, below);
+      const info = await mountSource(ok, url(), { sha256: out.sha256 });
+      assert.deepEqual([info.version, info.sha256, info.lower], [3, out.sha256, [id]]);
+      assert.deepEqual(await ok.readFile('/root/data.bin'), data);
+    }
+    // Changed on the server: the mount fails with both digests.
+    const header = decodeHeader(layer);
+    serve(changed(layer, header.indexOffset + 7));
+    const pinned = kernel();
+    await mountImage(pinned, base, { sha256: baseSha });
+    await assert.rejects(mountSource(pinned, url(), { sha256: out.sha256 }), new RegExp(`EIO: .*: the SHA-256 of the image's header and index is [0-9a-f]{64}, not ${out.sha256} as given$`));
+
+    // Below, another image that says it is this one (a copy in the cache with its index rewritten): refused, pinned or not.
+    const forged = reindex(base, (index) => ({ ...index, root: { ...index.root, c: index.root.c!.filter((e) => e.n !== 'etc') } }));
+    assert.equal(indexOf(forged).id, id);
+    serve(layer);
+    for (const sha256 of [out.sha256, null]) {
+      const k2 = kernel();
+      await mountImage(k2, forged);
+      await assert.rejects(
+        mountSource(k2, url(), { sha256 }),
+        new RegExp(`EINVAL: the snapshot goes over image ${id} of SHA-256 ${baseSha}; the one mounted has ${digestOf(forged)} \\(mount it with its SHA-256`),
+      );
+    }
+
+    // Over an image of version 1: written and mounted, but not pinned through it.
+    const old = asOldVersion(base);
+    const k3 = kernel();
+    await mountImage(k3, old);
+    k3.writeFile('/root/x.txt', 'x\n');
+    const over = await new Snapshots(k3).export(null);
+    assert.deepEqual(indexOf(new Uint8Array(await over.blob.arrayBuffer())).lowerSha256, [digestOf(old)]);
+    const k4 = kernel();
+    await mountImage(k4, old);
+    await assert.rejects(mountImage(k4, over.blob, { sha256: over.sha256 }), /EINVAL: the snapshot is pinned by its SHA-256, but image [0-9a-f]+ below it is of version 1, whose chunks have none$/);
+    await mountImage(k4, over.blob);
+    assert.equal(new TextDecoder().decode(await k4.readFile('/root/x.txt')), 'x\n');
+
+    // What v0.1.0 wrote, a layer of version 2 over an image of version 1: read as before; it cannot be pinned.
+    const k5 = kernel();
+    await mountImage(k5, V010_PLAIN);
+    assert.equal((await mountImage(k5, V010_LAYER)).version, 2);
+    assert.equal(new TextDecoder().decode(await k5.readFile('/root/note.txt')), 'from a box before version 3\n');
+    await assert.rejects(k5.readFile('/etc/conf'), /ENOENT/);
+    assert.equal((await k5.readFile('/usr/bin/tool')).length, 300_000);
+    const k6 = kernel();
+    await mountImage(k6, V010_PLAIN);
+    await assert.rejects(mountImage(k6, V010_LAYER, { sha256: digestOf(V010_LAYER) }), /EINVAL: the image is of version 2, whose chunks have no SHA-256/);
+  });
+
+  it('keeps the pins in a clone; through the API, what is not a SHA-256 is EINVAL', async () => {
+    const { box } = bootH5Box(quiet);
+    try {
+      await assert.rejects(box.mountImage(base, { sha256: 'nope' }), (err) => isH5BoxError(err, 'EINVAL') && /64 hex digits/.test(err.message));
+      const info = await box.mountImage(base, { sha256: digestOf(base).toUpperCase() });
+      assert.deepEqual([info.version, info.sha256], [3, digestOf(base)]);
+      await box.writeFile('/root/c.txt', 'cloned\n');
+      const clone = await box.clone();
+      try {
+        const sources = await clone['link'].call<{ sha256: string | null }[]>('imageSources');
+        assert.deepEqual(sources.map((s) => s.sha256), [digestOf(base)]);
+        assert.equal(await clone.readFile('/root/c.txt', 'utf-8'), 'cloned\n');
+      } finally {
+        await clone.shutdown();
+      }
+    } finally {
+      await box.shutdown();
+    }
   });
 });
 
@@ -663,7 +752,7 @@ describe('directories kept in memory under a storage (local)', () => {
     const layer = async (index: Record<string, unknown>): Promise<Blob> => {
       // A layer written by hand: an empty content stream, this index.
       const { encodeImage } = await import('../../src/kernel/fs/image.ts');
-      return (await encodeImage({ n: '', m: 0o40755, t: 0, c: [] }, [], { lower: ['0'.repeat(16)], local: index as never })).blob;
+      return (await encodeImage({ n: '', m: 0o40755, t: 0, c: [] }, [], { lower: [{ id: '0'.repeat(16), sha256: '0'.repeat(64) }], local: index as never })).blob;
     };
     const bad = [
       { 'root/project/node_modules': { ...tree, c: [] } },

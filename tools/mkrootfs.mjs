@@ -413,7 +413,8 @@ export async function rootfsEntries({ appsDir, programs: only, onWarning } = {})
 /**
  * Writes the demo's root filesystem image (options as rootfsEntries). Every entry gets the same time
  * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the same image, and a browser
- * that has its chunks cached keeps them. The result says what fell short (`warnings`).
+ * that has its chunks cached keeps them. The result says what fell short (`warnings`) and gives the
+ * image's digest (`sha256`), which boot({ rootfsSha256 }) pins it by.
  */
 export async function buildRootfs(outFile, options = {}) {
   const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
@@ -424,7 +425,8 @@ export async function buildRootfs(outFile, options = {}) {
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>]
 
-Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md).
+Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
+its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
                         <name>.tar.gz, ca-certificates.crt); without it, only the bundled toolbox
@@ -460,7 +462,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       programs,
       onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
     });
-    console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}`);
+    console.log(`rootfs: ${info.entries} entries, ${(info.size / 1024).toFixed(0)} KiB -> ${(info.bytes / 1024).toFixed(0)} KiB ${out}\nsha256 ${info.sha256}`);
   } catch (err) {
     console.error(`mkrootfs: ${err.message}`);
     process.exit(1);

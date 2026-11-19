@@ -12,7 +12,7 @@ import { blobDriver, type BlobFile } from './fs/blobs.ts';
 import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
-import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource } from './fs/imagefs.ts';
+import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
 import { MemFile, MemFs } from './fs/memfs.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import type { Kernel } from './kernel.ts';
@@ -759,17 +759,20 @@ export class KernelService {
     return this.snapshots.export(id, options);
   }
 
-  /** What the plain images mounted were mounted from, in order: a clone mounts them below its snapshot. */
-  imageSources(): ImageSource[] {
+  /** What the plain images mounted were mounted from, in order, and the digests they were pinned by: a clone mounts them below its snapshot. */
+  imageSources(): MountedImage[] {
     return baseImageSources(this.kernel);
   }
 
-  /** Mounts a root filesystem image (or a snapshot over it) from a URL (read in ranges as files are used), a Blob or its bytes. */
-  async mountImage(image: ImageSource): Promise<ImageInfo> {
+  /**
+   * Mounts a root filesystem image (or a snapshot over it) from a URL (read in ranges as files are used), a Blob or its bytes;
+   * `sha256`: its digest, which every byte read must trace back to (imagefs.ts, MountImageOptions).
+   */
+  async mountImage(image: ImageSource, sha256: string | null = null): Promise<ImageInfo> {
     const platform = this.kernel.platform;
     const cache =
       typeof image === 'string' && platform.openCache ? await platform.openCache(IMAGE_CACHE).catch(() => null) : null;
-    return mountImage(this.kernel, image, cache);
+    return mountImage(this.kernel, image, { cache, sha256 });
   }
 
   // --- external storage (begin) ---

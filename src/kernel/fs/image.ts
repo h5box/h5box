@@ -4,9 +4,11 @@
 //
 // Layout (integers little-endian):
 //
-//   header  48 bytes: magic "\x89h5img\r\n", u32 version (1 or 2), u32 index CRC
-//           (version 2: CRC-32 of the stored index; version 1: 0, not checked),
-//           u64 index offset, u64 index length, u64 data offset, u64 data length
+//   header  48 bytes: magic "\x89h5img\r\n", u32 version (3; 1 and 2 are read),
+//           4 bytes that check the stored index (version 3: the first 4 bytes
+//           of its SHA-256; version 2: its CRC-32, a u32; version 1: 0, not
+//           checked), u64 index offset, u64 index length, u64 data offset,
+//           u64 data length
 //   index   raw deflate of the JSON ImageIndex below
 //   data    the chunks, one after the other
 //
@@ -15,9 +17,22 @@
 // is its offset in that stream. The stream is cut into `chunkSize` pieces,
 // each stored raw-deflated, or as is when deflating does not make it smaller:
 // a chunk is deflated exactly when its stored length is below its raw length.
+// The chunk table gives each chunk's stored length and, in version 3, the
+// SHA-256 of its stored bytes (hex); versions 1 and 2, written before, give a
+// CRC-32 and are still read (caches, snapshots of older boxes).
 //
-// Version 2 is a layer (a snapshot, snapshot.ts): what changed on top of the
-// images its index lists in `lower`, which must be mounted first. Its entries
+// The image's digest is the SHA-256 of its bytes from the start to the end of
+// the index: header and stored index. It covers the header too, because the
+// header says where the index and the data are. An embedder that pins an
+// image by its digest (BootOptions.rootfsSha256) gets every byte read checked
+// against it: the header and index before anything is mounted, each chunk
+// against its SHA-256 in the index when it is read, and a layer's lower
+// images against the digests the layer lists. A digest pins nothing of
+// versions 1 and 2, which are refused with one.
+//
+// A layer (a snapshot, snapshot.ts) is what changed on top of the images its
+// index lists in `lower` (version 3: with their digests in `lowerSha256`;
+// version 2 is always a layer, version 1 never), which must be mounted first. Its entries
 // replace those below at their paths and directories merge, as with any
 // image; besides, an entry may be a whiteout (`w`: what is below at this
 // path goes), a directory may be opaque (`q`: it replaces the one below
@@ -29,24 +44,28 @@
 // they had in the box: plain trees, their contents in the same stream, put
 // back when a storage is mounted there again (imagefs.ts).
 //
-// What is checked: the file's length against the header, the index (its CRC
-// in version 2, then every field) before anything is mounted, and each chunk
-// against its CRC when it is read. CRC-32 finds damage (a truncated or
-// mangled download, a stale cache), not tampering: whoever can change the
-// file can change the CRCs (docs/snapshots.md, "完整性").
+// What is checked, with or without a digest: the file's length against the
+// header, the index (its check in the header, then every field) before
+// anything is mounted, and each chunk against its checksum when it is read.
+// Without a digest that finds damage (a truncated or mangled download, a
+// stale cache), not tampering: whoever can change the cached copy can change
+// the index's checksums with it (docs/snapshots.md, "格式与完整性").
 
 import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
+import { sha256, sha256Hex, sha256Option } from '../../shared/sha256.ts';
 
 export const IMAGE_MAGIC = Uint8Array.of(0x89, 0x68, 0x35, 0x69, 0x6d, 0x67, 0x0d, 0x0a);
-export const IMAGE_VERSION = 1;
-/** The version of layers (snapshots): images over the images their index names. */
-export const LAYER_VERSION = 2;
+/** The version written, plain images and layers alike: chunks pinned by SHA-256. */
+export const IMAGE_VERSION = 3;
+/** Read only: a plain image, and a layer, with CRC-32s. */
+const OLD_IMAGE_VERSION = 1;
+const OLD_LAYER_VERSION = 2;
 export const HEADER_SIZE = 48;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
 /**
  * What the first request of an image asks for: the header and the whole index, unless the index is
- * longer (then one more request brings the rest). One chunk: the demo's index is over 60 KiB, and what
+ * longer (then one more request brings the rest). One chunk: the demo's index is about 90 KiB, and what
  * follows it is the start of the first files (/bin: the shell), which a boot reads next anyway.
  */
 export const HEAD_PROBE = DEFAULT_CHUNK_SIZE;
@@ -56,8 +75,8 @@ const DEFAULT_MEMORY_BUDGET = 16 * 1024 * 1024;
 const CACHE_PATH = '/.h5box-image/';
 
 export interface ImageHeader {
-  /** CRC-32 of the stored index; version 2 only (0 in version 1). */
-  indexCrc?: number;
+  /** Checks the stored index: the first 4 bytes of its SHA-256 (version 3), its CRC-32 (version 2), 0 (version 1). */
+  indexCheck?: number;
   indexOffset: number;
   indexLength: number;
   dataOffset: number;
@@ -89,7 +108,7 @@ export interface ImageEntry {
   i?: number;
   /** Directories: children, sorted by name. */
   c?: ImageEntry[];
-  // Layers only (version 2):
+  // Layers only:
   /** A whiteout: the entry below at this path is removed. Nothing else is set but `n`. */
   w?: 1;
   /** An opaque directory: replaces the directory below instead of merging with it. */
@@ -106,11 +125,13 @@ export interface ImageIndex {
   chunkSize: number;
   /** Length of the content stream. */
   size: number;
-  /** Per chunk: stored length and CRC-32 of the stored bytes. */
-  chunks: [number, number][];
+  /** Per chunk: stored length, and the SHA-256 of the stored bytes in hex (versions 1 and 2: their CRC-32). */
+  chunks: [number, string | number][];
   root: ImageEntry;
   /** Layers: the ids of the images it goes over, the first one lowest. */
   lower?: string[];
+  /** Layers of version 3: the digests of those images (see the top of this file), in the same order. */
+  lowerSha256?: string[];
   /**
    * Layers: directories kept in the box's memory under a mounted storage, by
    * their absolute path in the box. Each is a directory entry named "" with
@@ -123,6 +144,12 @@ export interface ImageIndex {
 export type ImageCache = Pick<Cache, 'match' | 'put' | 'delete' | 'keys'>;
 
 const corrupt = (detail: string): KError => new KError(E.INVAL, `not a valid h5img image: ${detail}`);
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** What the header holds of version 3 to check the stored index: the first 4 bytes of its SHA-256. */
+export async function indexCheck(storedIndex: Uint8Array): Promise<number> {
+  return new DataView((await sha256(storedIndex)).buffer).getUint32(0, true);
+}
 
 // --- header ----------------------------------------------------------------------
 
@@ -131,7 +158,7 @@ export function encodeHeader(h: ImageHeader, version = IMAGE_VERSION): Uint8Arra
   const view = new DataView(bytes.buffer);
   bytes.set(IMAGE_MAGIC);
   view.setUint32(8, version, true);
-  view.setUint32(12, h.indexCrc ?? 0, true);
+  view.setUint32(12, h.indexCheck ?? 0, true);
   view.setBigUint64(16, BigInt(h.indexOffset), true);
   view.setBigUint64(24, BigInt(h.indexLength), true);
   view.setBigUint64(32, BigInt(h.dataOffset), true);
@@ -144,13 +171,13 @@ export function decodeHeader(bytes: Uint8Array): ImageHeader & { version: number
   if (IMAGE_MAGIC.some((b, i) => bytes[i] !== b)) throw corrupt('bad magic');
   const view = new DataView(bytes.buffer, bytes.byteOffset, HEADER_SIZE);
   const version = view.getUint32(8, true);
-  if (version !== IMAGE_VERSION && version !== LAYER_VERSION) throw corrupt(`unsupported version ${version}`);
+  if (version !== IMAGE_VERSION && version !== OLD_IMAGE_VERSION && version !== OLD_LAYER_VERSION) throw corrupt(`unsupported version ${version}`);
   const u64 = (at: number): number => {
     const v = view.getBigUint64(at, true);
     if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw corrupt('offset out of range');
     return Number(v);
   };
-  const h = { version, indexCrc: view.getUint32(12, true), indexOffset: u64(16), indexLength: u64(24), dataOffset: u64(32), dataLength: u64(40) };
+  const h = { version, indexCheck: view.getUint32(12, true), indexOffset: u64(16), indexLength: u64(24), dataOffset: u64(32), dataLength: u64(40) };
   if (h.indexOffset < HEADER_SIZE || h.indexLength === 0 || h.indexOffset + h.indexLength > h.dataOffset) {
     throw corrupt('bad index position');
   }
@@ -159,7 +186,7 @@ export function decodeHeader(bytes: Uint8Array): ImageHeader & { version: number
 
 // --- checksums and decompression ---------------------------------------------------
 
-/** CRC-32 tables for slicing by 8: table k gives the CRC of a byte followed by k zero bytes. */
+/** CRC-32 (versions 1 and 2 only), sliced by 8: table k gives the CRC of a byte followed by k zero bytes. */
 const CRC_TABLES = (() => {
   const t = new Int32Array(256 * 8);
   for (let n = 0; n < 256; n++) {
@@ -208,11 +235,20 @@ const isUint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as num
 function checkIndex(raw: unknown, dataLength: number, version: number): ImageIndex {
   const index = raw as ImageIndex;
   if (!index || typeof index !== 'object') throw corrupt('index is not an object');
-  const layer = version === LAYER_VERSION;
+  const pinned = version === IMAGE_VERSION;
+  const layer = pinned ? index.lower !== undefined : version === OLD_LAYER_VERSION;
   if (layer !== (index.lower !== undefined)) throw corrupt(layer ? 'a layer without lower images' : 'lower images in a plain image');
   const lower = index.lower ?? [];
   if (!Array.isArray(lower) || lower.some((id) => typeof id !== 'string' || !/^[0-9a-f]{16,64}$/.test(id))) {
     throw corrupt('bad lower images');
+  }
+  const digests = index.lowerSha256;
+  if (
+    pinned && layer
+      ? !Array.isArray(digests) || digests.length !== lower.length || digests.some((d) => typeof d !== 'string' || !SHA256_HEX.test(d))
+      : digests !== undefined
+  ) {
+    throw corrupt('bad digests of the lower images');
   }
   if (typeof index.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(index.id)) throw corrupt('bad id');
   const { chunkSize, size, chunks } = index;
@@ -221,7 +257,8 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
   let stored = 0;
   chunks.forEach((c, i) => {
     const raw = Math.min(chunkSize, size - i * chunkSize);
-    if (!Array.isArray(c) || !isUint(c[0]) || c[0] === 0 || c[0] > raw || !isUint(c[1])) throw corrupt(`bad chunk ${i}`);
+    const sum = Array.isArray(c) && (pinned ? typeof c[1] === 'string' && SHA256_HEX.test(c[1]) : isUint(c[1]));
+    if (!sum || !isUint(c[0]) || c[0] === 0 || c[0] > raw) throw corrupt(`bad chunk ${i}`);
     stored += c[0];
   });
   if (stored !== dataLength) throw corrupt('chunks do not fill the data region');
@@ -450,6 +487,10 @@ class ChunkCache {
   put(chunk: number, stored: Uint8Array): void {
     this.cache.put(this.prefix + chunk, new Response(stored.slice())).catch(() => {});
   }
+
+  drop(chunk: number): void {
+    this.cache.delete(this.prefix + chunk).catch(() => {});
+  }
 }
 
 export interface ReaderOptions {
@@ -459,6 +500,8 @@ export interface ReaderOptions {
   cacheBase?: string;
   /** Bytes of decompressed chunks kept in memory (LRU). Default 16 MiB. */
   memoryBudget?: number;
+  /** Hears of copies in the cache that did not match the image and were read again (a header and index; a reader's first chunk). */
+  warn?: (message: string) => void;
 }
 
 /**
@@ -471,14 +514,16 @@ export class ImageReader {
   /** Total size of the file contents. */
   readonly size: number;
   readonly source: ImageSource;
-  /** Chunks fetched from the source, and found in the persistent cache. */
-  readonly stats = { fetched: 0, cached: 0 };
+  /** Chunks fetched from the source, found in the persistent cache, and found there not matching their checksum (then fetched). */
+  readonly stats = { fetched: 0, cached: 0, discarded: 0 };
   private readonly chunkSize: number;
   private readonly dataOffset: number;
   /** Chunk i is stored at data[starts[i], starts[i + 1]). */
   private readonly starts: number[];
-  private readonly crcs: number[];
+  /** Per chunk: its SHA-256 (hex), or its CRC-32 (versions 1 and 2). */
+  private readonly sums: (string | number)[];
   private readonly persistent: ChunkCache | null;
+  private readonly warn: ((message: string) => void) | undefined;
   private readonly budget: number;
   /** Decompressed chunks, least recently used first. */
   private readonly memory = new Map<number, Uint8Array>();
@@ -501,16 +546,23 @@ export class ImageReader {
     this.chunkSize = index.chunkSize;
     this.dataOffset = header.dataOffset;
     this.starts = [0];
-    this.crcs = [];
-    for (const [len, crc] of index.chunks) {
+    this.sums = [];
+    for (const [len, sum] of index.chunks) {
       this.starts.push(this.starts[this.starts.length - 1] + len);
-      this.crcs.push(crc);
+      this.sums.push(sum);
     }
     this.budget = options.memoryBudget ?? DEFAULT_MEMORY_BUDGET;
     this.persistent =
       options.cache && options.cacheBase
         ? new ChunkCache(options.cache, new URL(`${CACHE_PATH}${this.id}/`, options.cacheBase).href)
         : null;
+    this.warn = options.warn;
+  }
+
+  /** Whether `stored` is chunk i as the index has it. */
+  private async intact(i: number, stored: Uint8Array): Promise<boolean> {
+    const sum = this.sums[i];
+    return typeof sum === 'string' ? (await sha256Hex(stored)) === sum : crc32(stored) === sum;
   }
 
   /** Bytes [offset, offset + length) of the content stream. */
@@ -565,10 +617,17 @@ export class ImageReader {
         await Promise.all(
           chunks.map(async (i, k) => {
             const stored = found[k];
-            if (stored && crc32(stored) === this.crcs[i]) {
+            if (stored && (await this.intact(i, stored))) {
               settle(i, await this.decode(i, stored));
               this.stats.cached++;
-            } else remote.push(i);
+              return;
+            }
+            if (stored) {
+              // Damaged, or changed by someone who can write the cache: gone, and read from the source.
+              cache.drop(i);
+              if (this.stats.discarded++ === 0) this.warn?.(`image ${this.id}: chunk ${i} in the cache does not match the image; read again`);
+            }
+            remote.push(i);
           }),
         );
         remote.sort((a, b) => a - b);
@@ -608,9 +667,9 @@ export class ImageReader {
       }
     }
     const decoded = await Promise.all(
-      run.map((i) => {
+      run.map(async (i) => {
         const stored = bytes.subarray(this.starts[i] - start, this.starts[i + 1] - start);
-        if (crc32(stored) !== this.crcs[i]) throw new KError(E.IO, `image chunk ${i} is corrupt`);
+        if (!(await this.intact(i, stored))) throw new KError(E.IO, `image chunk ${i} is corrupt`);
         this.persistent?.put(i, stored);
         return this.decode(i, stored);
       }),
@@ -651,9 +710,31 @@ export interface OpenedImage {
   root: ImageEntry;
   /** A layer: the ids of the images it goes over (ImageIndex.lower). */
   lower: string[] | null;
+  /** A layer of version 3: the digests of those images (ImageIndex.lowerSha256). */
+  lowerSha256: string[] | null;
   /** A layer: the directories kept in memory under storages it saved (ImageIndex.local). */
   local: Record<string, ImageEntry> | null;
   reader: ImageReader;
+  version: number;
+  /** The image's digest: the SHA-256 of its header and stored index, as read (hex). */
+  sha256: string;
+}
+
+export interface OpenOptions extends ReaderOptions {
+  /**
+   * The image's digest (hex; tools/mkimage.mjs prints it): the header and
+   * index must have it, which pins every chunk; one of version 1 or 2 is
+   * refused (EINVAL), as is a value that is not a SHA-256.
+   */
+  sha256?: string | null;
+}
+
+/** The digest an image must have, if one is given (lowercase); EINVAL if what is given is not a SHA-256. */
+function expectedDigest(options: OpenOptions): string | null {
+  if (options.sha256 === undefined || options.sha256 === null) return null;
+  const sha = sha256Option(options.sha256);
+  if (sha === null) throw new KError(E.INVAL, `an image's SHA-256 is 64 hex digits, not ${JSON.stringify(options.sha256).slice(0, 80)}`);
+  return sha;
 }
 
 /**
@@ -673,19 +754,34 @@ async function readHead(source: ImageSource, probe?: Uint8Array): Promise<{ head
   return { head, prefix: new Uint8Array(0) };
 }
 
+/** Header and index (`head`: the image's bytes up to the end of its index) checked and decoded; `sha`: the digest they must have. */
 async function decodeHead(
   source: ImageSource,
   head: Uint8Array,
   options: ReaderOptions,
+  sha: string | null,
+  url: string | null,
   prefix?: Uint8Array,
 ): Promise<OpenedImage> {
   const header = decodeHeader(head);
-  const end = header.dataOffset + header.dataLength;
-  if (source.size !== null && source.size !== end) throw corrupt(`the file has ${source.size} bytes, its header says ${end}`);
   const indexEnd = header.indexOffset + header.indexLength;
   if (head.length < indexEnd) throw corrupt('truncated index');
+  const digest = await sha256Hex(head.subarray(0, indexEnd));
+  const at = url ? `${url}: ` : '';
+  if (sha !== null && digest !== sha) throw new KError(E.IO, `${at}the SHA-256 of the image's header and index is ${digest}, not ${sha} as given`);
+  const end = header.dataOffset + header.dataLength;
+  if (source.size !== null && source.size !== end) throw corrupt(`the file has ${source.size} bytes, its header says ${end}`);
+  if (sha !== null && header.version !== IMAGE_VERSION) {
+    throw new KError(
+      E.INVAL,
+      `${at}the image is of version ${header.version}, whose chunks have no SHA-256: a SHA-256 cannot pin it; ` +
+        'write it again (tools/mkimage.mjs, or export the snapshot again)',
+    );
+  }
   const stored = head.subarray(header.indexOffset, indexEnd);
-  if (header.version === LAYER_VERSION && crc32(stored) !== header.indexCrc) throw corrupt('the index does not match its CRC');
+  const check =
+    header.version === IMAGE_VERSION ? await indexCheck(stored) : header.version === OLD_LAYER_VERSION ? crc32(stored) : header.indexCheck;
+  if (check !== header.indexCheck) throw corrupt(`the index does not match its ${header.version === IMAGE_VERSION ? 'SHA-256' : 'CRC'}`);
   let json: unknown;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await inflate(stored));
@@ -695,51 +791,78 @@ async function decodeHead(
   }
   const index = checkIndex(json, header.dataLength, header.version);
   const reader = new ImageReader(source, header, index, options, prefix);
-  return { root: index.root, lower: index.lower ?? null, local: index.local ?? null, reader };
+  return {
+    root: index.root,
+    lower: index.lower ?? null,
+    lowerSha256: index.lowerSha256 ?? null,
+    local: index.local ?? null,
+    reader,
+    version: header.version,
+    sha256: digest,
+  };
 }
 
 /** Opens an image: reads its header and index, and nothing else. */
-export async function openImage(source: ImageSource, options: ReaderOptions = {}): Promise<OpenedImage> {
+export async function openImage(source: ImageSource, options: OpenOptions = {}): Promise<OpenedImage> {
+  const sha = expectedDigest(options);
   const { head, prefix } = await readHead(source);
-  return decodeHead(source, head, options, prefix);
+  return decodeHead(source, head, options, sha, null, prefix);
 }
 
 /**
  * Opens an image on a web server. With a cache, its header and index are kept
  * there and revalidated with If-None-Match, so that opening the same image
  * again costs one empty response; the chunks read are kept there as well.
+ * With its digest given, a copy in the cache that does not have it goes, and
+ * the image is read again from the server, which must have it; then the
+ * chunks kept under the copy's id go too (those under the image's own id are
+ * checked one by one as they are read).
  */
-export async function openImageUrl(url: string, cache: ImageCache | null, memoryBudget?: number): Promise<OpenedImage> {
+export async function openImageUrl(url: string, options: OpenOptions = {}): Promise<OpenedImage> {
+  const sha = expectedDigest(options);
+  const cache = options.cache ?? null;
   const source = new HttpSource(url);
-  const options: ReaderOptions = { cache, cacheBase: url, memoryBudget };
+  const reading: ReaderOptions = { ...options, cache, cacheBase: url };
   const headKey = new URL(`${CACHE_PATH}head?${encodeURIComponent(url)}`, url).href;
   const saved = cache ? await cache.match(headKey).catch(() => undefined) : undefined;
   const savedTag = saved?.headers.get('ETag');
   let probe: Uint8Array | null = null;
-  if (saved && savedTag) {
+  /** The copy was not the image pinned (or damaged: the same to us). */
+  let stale = false;
+  if (cache && saved && savedTag) {
     probe = await source.readIfChanged(0, HEAD_PROBE, savedTag);
     if (probe === null) {
       try {
-        return await decodeHead(source, new Uint8Array(await saved.arrayBuffer()), options);
-      } catch {
-        // A damaged copy: read the image afresh.
+        return await decodeHead(source, new Uint8Array(await saved.arrayBuffer()), reading, sha, url);
+      } catch (err) {
+        // A damaged copy: read the image afresh. One that is not the image pinned goes first.
+        if (sha !== null) {
+          stale = true;
+          options.warn?.(`${url}: the copy of its header and index in the cache is not the image pinned (${(err as Error).message}); read again`);
+          await cache.delete(headKey).catch(() => {});
+        }
       }
     }
   }
   const { head, prefix } = await readHead(source, probe ?? undefined);
-  const image = await decodeHead(source, head, options, prefix);
+  const image = await decodeHead(source, head, reading, sha, url, prefix);
   if (cache && source.etag) {
     const id = image.reader.id;
     const headers = { ETag: source.etag, 'X-Image-Id': id };
     cache.put(headKey, new Response(head.slice(), { headers })).catch(() => {});
-    // The chunks of the version this one replaces are of no further use.
+    // The chunks of the version this one replaces, or of the copy that was not it, are of no further use.
     const old = saved?.headers.get('X-Image-Id');
-    if (old && old !== id) void dropChunks(cache, url, old);
+    if (old && old !== id) {
+      const dropping = dropChunks(cache, url, old);
+      if (stale) await dropping;
+    }
   }
   return image;
 }
 
 async function dropChunks(cache: ImageCache, base: string, id: string): Promise<void> {
+  // The id comes from the cache: a key of anything else would make a prefix of other keys.
+  if (!/^[0-9a-f]{16,64}$/.test(id)) return;
   const prefix = new URL(`${CACHE_PATH}${id}/`, base).href;
   try {
     for (const req of await cache.keys()) if (req.url.startsWith(prefix)) await cache.delete(req);
@@ -768,8 +891,8 @@ export async function packChunk(raw: Uint8Array): Promise<Uint8Array> {
 }
 
 export interface EncodeOptions {
-  /** Makes a layer over these images (LAYER_VERSION). */
-  lower?: string[];
+  /** Makes a layer over these images (their ids and digests, the lowest first). */
+  lower?: { id: string; sha256: string }[];
   /** A layer's directories kept in memory under storages (ImageIndex.local); their contents follow the root's in `pieces`. */
   local?: Record<string, ImageEntry>;
   /** Deflates the chunks (default true); without, they are stored as they are, which is many times faster. */
@@ -785,6 +908,8 @@ export interface EncodedImage {
   chunks: number;
   /** Length of the content stream. */
   size: number;
+  /** The image's digest (its header and index): what boots from it pin it by. */
+  sha256: string;
 }
 
 /** Chunks being deflated at once. */
@@ -801,23 +926,17 @@ export async function encodeImage(root: ImageEntry, pieces: ContentPiece[], opti
   const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
   const compress = options.compress ?? true;
   const pack = options.pack ?? packChunk;
-  const table: [number, number][] = [];
+  const table: [number, string][] = [];
   const parts: BlobPart[] = [];
   let folded: Uint8Array[] = [];
   let foldedBytes = 0;
   let inflight: Promise<void>[] = [];
   let size = 0;
 
-  const store = (index: number, raw: Uint8Array): Promise<void> => {
-    const done = (stored: Uint8Array): void => {
-      table[index] = [stored.length, crc32(stored)];
-      folded[index] = stored;
-    };
-    if (!compress) {
-      done(raw);
-      return Promise.resolve();
-    }
-    return pack(raw).then(done);
+  const store = async (index: number, raw: Uint8Array): Promise<void> => {
+    const stored = compress ? await pack(raw) : raw;
+    table[index] = [stored.length, await sha256Hex(stored)];
+    folded[index] = stored;
   };
   // Chunks are numbered from the start; `folded` holds those since the last fold, at their numbers.
   let firstUnfolded = 0;
@@ -864,20 +983,23 @@ export async function encodeImage(root: ImageEntry, pieces: ContentPiece[], opti
   const random = crypto.getRandomValues(new Uint8Array(16));
   const id = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
   const index: ImageIndex = { id, chunkSize, size, chunks: table, root };
-  if (options.lower) index.lower = options.lower;
-  if (options.lower && options.local && Object.keys(options.local).length > 0) index.local = options.local;
+  if (options.lower) {
+    index.lower = options.lower.map((l) => l.id);
+    index.lowerSha256 = options.lower.map((l) => l.sha256);
+    if (options.local && Object.keys(options.local).length > 0) index.local = options.local;
+  }
   const packedIndex = await deflate(new TextEncoder().encode(JSON.stringify(index)));
   const data = new Blob(parts);
-  const header = encodeHeader(
-    {
-      indexCrc: options.lower ? crc32(packedIndex) : 0,
-      indexOffset: HEADER_SIZE,
-      indexLength: packedIndex.length,
-      dataOffset: HEADER_SIZE + packedIndex.length,
-      dataLength: data.size,
-    },
-    options.lower ? LAYER_VERSION : IMAGE_VERSION,
-  );
-  const blob = new Blob([header as Uint8Array<ArrayBuffer>, packedIndex as Uint8Array<ArrayBuffer>, data]);
-  return { blob, id, chunks: table.length, size };
+  const header = encodeHeader({
+    indexCheck: await indexCheck(packedIndex),
+    indexOffset: HEADER_SIZE,
+    indexLength: packedIndex.length,
+    dataOffset: HEADER_SIZE + packedIndex.length,
+    dataLength: data.size,
+  });
+  const head = new Uint8Array(HEADER_SIZE + packedIndex.length);
+  head.set(header);
+  head.set(packedIndex, HEADER_SIZE);
+  const blob = new Blob([head as Uint8Array<ArrayBuffer>, data]);
+  return { blob, id, chunks: table.length, size, sha256: await sha256Hex(head) };
 }
