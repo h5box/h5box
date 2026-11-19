@@ -100,6 +100,8 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 - 比 v0.1.0 那轮多的：三种浏览器各 27 步（不带 `demo/apps` 时 26 步：`76-localdir` 要 BusyBox，整组不跑），即 `12-image-integrity` 2 步、`40-portal-csp` 7 步、`55-frame` 5 步、`56-lite` 3 步、`56-lite-mount` 4 步、`76-localdir` 1 步、`88-dist-package` 5 步；单元 67 条，集成 17 条。各步验证什么、在 Firefox 与 WebKit 上的结果见 [architecture.md](architecture.md) 的“浏览器差异”。
 - 集成测试那 1 条失败不是产品问题：`tests/integration/rootfs.test.ts` 里 “a later file replaces …” 要把宿主文件 `chown` 成别的用户，要 root，而工作站以 uid 1000 跑（`EPERM`）。d8b2de7 把它改成不是 root 时不 chown、断言这个文件不属于 root，要证明的“镜像里属主一律 0”不变；本机以 uid 1000、gid 115 复跑这一组，6 项全过。跳过的 2 项同前：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
+- 发布的树（b4f5652，v0.2.0 的标签）在同一台工作站上定向复跑，没有失败：类型检查通过；单元 486 条；集成 902 条里 900 条通过、2 条跳过（同上），上面那条也过了（784 s）；`88-dist-package` 在 Chromium、Firefox、WebKit 各 7 步全过（含开机与控制台检查两步）；发布件在这个提交上打了两遍，逐字节相同。
+- 单元在工作站是 486 条、本机 487 条（全过）：差的是 `relay over TLS` 一组，它靠 `openssl` 命令行造证书，`h5box-node:22` 里没有这个命令，整组跳过（汇总的“跳过”里不计）。
 - WebKit 没过的仍是照例的一步：Worker 复用一组里 600 个进程的一步（`ENOMEM`，页面内存吃紧，缺口 3）。第 1 组首轮因内存吃紧另败 3 步（Git 并行检出时写文件失败、bash `ENOEXEC: Out of memory`、控制台多一条 `kernel bug in write`），复跑 36/36 全过：属于 WebKit 内存压力下的偶发，旧日志里有同类。没有页面崩溃。
 - 步数的差别：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它分 25 组跑，启动与控制台检查两步每组都跑，总数按步骤名去重。
 - 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建（依赖自 v0.1.0 没有变，`package-lock.json` 只改了根包的版本号）。
