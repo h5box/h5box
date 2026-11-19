@@ -1,20 +1,23 @@
 // The browser's image loader (HttpSource, Cache API) with indexes well over
 // 64 KiB: one Range request while the index fits the first read (one chunk),
 // one more for the rest when it does not. The images (tests/integration/
-// image-cases.ts) are written next to the demo's for the step and removed after.
+// image-cases.ts) are written next to the demo's for the step and removed after,
+// under names of this run (another browser's run may share the tree).
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { manyFiles } from '../../integration/image-cases.ts';
 
 export default async function ({ page, step, assert, root, server, requested }) {
   const seen = requested.length;
+  const run = randomBytes(4).toString('hex');
   await step('image loader: an index of 150 KiB in one request, one of 300 KiB in two', async () => {
     for (const [count, requests] of [
       [12000, 1],
       [24000, 2],
     ]) {
       const { image, indexLength } = manyFiles(count);
-      const name = `e2e-index-${count}.h5img`;
+      const name = `e2e-index-${count}-${run}.h5img`;
       const file = path.join(root, 'demo', name);
       fs.writeFileSync(file, image);
       const ranges = [];

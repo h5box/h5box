@@ -6,8 +6,9 @@
 // the copies go and the box reads the image again from the server: what it runs is the image as built,
 // and the server's log says what was read again. A server whose image is not the one pinned fails the
 // mount with both digests; a snapshot changed in OPFS fails the boot. The step's images are written next
-// to the demo's and removed after. Every wait in the page has a named time limit.
-import { createHash } from 'node:crypto';
+// to the demo's under names of this run (another browser's run may share the tree) and removed after.
+// Every wait in the page has a named time limit.
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildImage } from '../../../tools/mkimage.mjs';
@@ -42,7 +43,8 @@ export default async function ({ page, step, assert, root, server, requested }) 
   assert.equal(stored.length, CHUNK);
   const forged = stored.slice().fill(0x41, 0, 4096);
   forgeCrc(forged, forged.length - 4, crc32(stored));
-  const names = { real: 'e2e-integrity.h5img', evil: 'e2e-integrity-other.h5img', forged: 'e2e-integrity-chunk.bin' };
+  const tag = randomBytes(4).toString('hex');
+  const names = { real: `e2e-integrity-${tag}.h5img`, evil: `e2e-integrity-other-${tag}.h5img`, forged: `e2e-integrity-chunk-${tag}.bin` };
   fs.writeFileSync(path.join(root, 'demo', names.real), real.image);
   fs.writeFileSync(path.join(root, 'demo', names.evil), evil.image);
   fs.writeFileSync(path.join(root, 'demo', names.forged), forged);

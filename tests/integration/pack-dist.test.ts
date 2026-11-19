@@ -1,6 +1,7 @@
 // The release package of the built files (scripts/pack-dist.mjs): two builds of one tree give the same
 // bytes; once unpacked, sha256sum -c passes; the manifest, the licences and the archive's headers are as
-// docs/architecture.md (构建与发布件) says. It builds dist/ twice (about 15 s each).
+// docs/architecture.md (构建与发布件) says. It builds dist/ twice (about 15 s each), in a copy of the tree:
+// a build rewrites dist/, demo/dist and demo/rootfs.h5img, which browser tests beside it may be serving.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -10,13 +11,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { gunzipSync } from 'node:zlib';
+import { copyTree } from '../../scripts/tree.ts';
 
-const repo = join(import.meta.dirname, '../..');
 const EPOCH = 1_700_000_000;
 
 describe('the dist package (scripts/pack-dist.mjs)', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'h5box-pack-'));
   after(() => rmSync(tmp, { recursive: true, force: true }));
+  const repo = join(tmp, 'tree');
+  copyTree(join(import.meta.dirname, '../..'), repo);
 
   it('two builds give the same package; its sums, manifest, licences and entries check out', () => {
     const pack = (out: string) => {
