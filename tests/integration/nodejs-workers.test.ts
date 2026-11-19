@@ -266,6 +266,19 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     assert.equal(out, '42\nack hello\n');
   });
 
+  it('delivers what threads post just before they end (BroadcastChannel)', async () => {
+    // Each thread posts and ends at once: the kernel may hear of its end before its message, which still arrives.
+    const out = await run(
+      'last-words.js',
+      `const { Worker, BroadcastChannel } = require('worker_threads');
+      const bc = new BroadcastChannel('bye');
+      let got = 0;
+      bc.onmessage = () => { if (++got === 50) { console.log('all', got); bc.close(); } };
+      for (let i = 0; i < 50; i++) new Worker("const bc = new (require('worker_threads').BroadcastChannel)('bye'); bc.postMessage(1); bc.close();", { eval: true });`,
+    );
+    assert.equal(out, 'all 50\n');
+  });
+
   it('ends a worker over its heap limit, and kills a process over the box memory limit', async () => {
     const out = await run(
       'oom.js',

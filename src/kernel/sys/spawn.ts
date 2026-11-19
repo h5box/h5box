@@ -115,10 +115,15 @@ class ProcessWorker implements TransferringWorker {
     ended?.(how);
   }
 
+  /**
+   * Passes a message on to the thread it is for, if that one is still there. The sender may have ended by now: it
+   * posted the message while it ran, and its end (a kernel call) can come in before the message does (a message
+   * of its worker's); what it posted before it ended still arrives, as in Node.js.
+   */
   private relay(msg: RelayMessage): void {
     const from = this.task;
     const to = this.k.tasks.get(msg.tid);
-    if (!from || from.exited || !to || to.proc !== from.proc || !to.worker) return;
+    if (!from || !to || to.proc !== from.proc || !to.worker) return;
     (to.worker as TransferringWorker).postMessage({ type: 'relay', tid: from.tid, data: msg.data, transfer: msg.transfer }, msg.transfer);
   }
 

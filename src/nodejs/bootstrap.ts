@@ -125,8 +125,11 @@ export function start(ctx: ScriptContext, host: Host): void {
   // Before Node's primordials copy Promise.prototype.then: lib/'s reactions carry the frame too.
   installAsyncContext();
   if (ctx.tid === ctx.pid) return boot(ctx, host, null);
-  // A worker thread (bindings/worker.ts): it starts with what the thread that made it sends.
+  // A worker thread (bindings/worker.ts): it starts with what the thread that made it sends. Another thread of the
+  // program can reach it first, with a BroadcastChannel message (bindings/messaging.ts): it is in the program's table
+  // from thread_create on. That is for no channel of it (it has none yet, and a channel gets what is posted once it is).
   ctx.onmessage = (_from, data) => {
+    if ((data as { type?: unknown })?.type === 'broadcast') return;
     ctx.onmessage = null;
     boot(ctx, host, data as ThreadStart);
   };
