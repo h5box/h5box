@@ -55,7 +55,7 @@ name=$(basename "$(ls "$sysdir"/_sysconfigdata_*.py | head -1)" .py)
 echo "target sysconfig: $name ($sysdir)" | tee -a "$log"
 cat >"$out/target-python.sh" <<EOF
 #!/bin/sh
-exec env _PYTHON_HOST_PLATFORM=linux-wasm32 _PYTHON_SYSCONFIGDATA_NAME=$name PYTHONPATH=$sysdir "$fake/bin/python$pyver" "\$@"
+exec env _PYTHON_HOST_PLATFORM=linux-wasm32 _PYTHON_SYSCONFIGDATA_NAME=$name PYTHONPATH=$sysdir\${PYTHONPATH:+:\$PYTHONPATH} "$fake/bin/python$pyver" "\$@"
 EOF
 chmod +x "$out/target-python.sh"
 step "$out/target-python.sh" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'), sysconfig.get_platform(), sysconfig.get_paths()['include'], sysconfig.get_config_var('SIZEOF_VOID_P'), sysconfig.get_config_var('SIZEOF_LONG'))"
