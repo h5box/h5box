@@ -225,15 +225,20 @@ export const FF_CASES: FfmpegCase[] = [
   },
   {
     name: 'signals: SIGINT and q stop an endless encode, and the file is finished',
+    // Stopped once ffmpeg says it has encoded more than a second (-progress): a fixed sleep stopped it after one frame
+    // when the machine was busy, and the file was then shorter than the check below.
     script: String.raw`
-      ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i testsrc2=size=320x240:rate=25 -c:v mpeg4 int.mp4 &
+      frames() { if [ -f "$1" ]; then awk -F= '$1 == "frame" { n = $2 } END { print n + 0 }' "$1"; else echo 0; fi; }
+      past() { i=0; until [ "$(frames "$1")" -gt 30 ] || [ $i -ge 1200 ]; do sleep 0.1; i=$((i + 1)); done; }
+      rm -f int.txt q.txt
+      ffmpeg -hide_banner -loglevel error -nostdin -y -progress int.txt -f lavfi -i testsrc2=size=320x240:rate=25 -c:v mpeg4 int.mp4 &
       pid=$!
-      sleep 2
+      past int.txt
       kill -INT $pid
       s=0; wait $pid || s=$?
       echo "SIGINT: exit $s"
       probe -show_entries format=duration -of csv=p=0 int.mp4 | awk '{ print ($1 > 1) ? "int.mp4 is complete" : "int.mp4: " $0 }'
-      (sleep 2; echo q) | ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=25 -c:v mpeg4 q.mp4
+      (past q.txt; echo q) | ffmpeg -hide_banner -loglevel error -y -progress q.txt -f lavfi -i testsrc2=size=320x240:rate=25 -c:v mpeg4 q.mp4
       echo "q: exit $?"
       probe -show_entries format=duration -of csv=p=0 q.mp4 | awk '{ print ($1 > 1) ? "q.mp4 is complete" : "q.mp4: " $0 }'
     `,
