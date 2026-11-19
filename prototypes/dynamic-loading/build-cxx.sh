@@ -68,7 +68,7 @@ try libcxx-pic runtimes /tmp/b-pic "$out/cxx-pic" "-fPIC -fvisibility=default" \
   -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
   -DLIBCXXABI_SILENT_TERMINATE=ON -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
-side() { $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
+side() { $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
 pic="$llvm/clang++ $T -O2 -pthread -fPIC -fvisibility=default -fno-exceptions -nostdinc++ -isystem $out/cxx-pic/include/c++/v1"
 try libcxx.o $pic -c "$c/libcxx.cpp" -o "$out/obj/libcxx-pic.o"
 try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a"
@@ -80,7 +80,7 @@ eh="-fwasm-exceptions -mllvm -wasm-use-legacy-eh"
 try libcxx-eh runtimes /tmp/b-eh "$out/cxx-eh" "$eh" \
   -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
   -DLIBCXX_ENABLE_EXCEPTIONS=ON -DLIBCXXABI_ENABLE_EXCEPTIONS=ON -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
-  -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_THREADS=ON -DLIBUNWIND_USE_COMPILER_RT=ON \
+  -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_THREADS=ON -DLIBUNWIND_USE_COMPILER_RT=ON -DLIBUNWIND_HIDE_SYMBOLS=ON \
   -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
 ls -l "$out/cxx-eh/lib" >>"$log" 2>&1
 try cxxexc.wasm $llvm/clang++ $T -O2 -pthread $eh -nostdinc++ -isystem "$out/cxx-eh/include/c++/v1" \

@@ -12,9 +12,17 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 src=/tmp/wali-musl-vis
 rm -rf "$src"
-git clone --quiet https://github.com/arjunr2/wali-musl "$src"
-cd "$src"
-git checkout --quiet --detach 243ec00c3ffb910375db487d7eb24ea76d1e2c9f
+if [ -n "${WALI_MUSL_TARBALL:-}" ]; then
+  # A tar of the same commit (git archive), where the container cannot reach GitHub.
+  mkdir -p "$src"
+  tar -xzf "$WALI_MUSL_TARBALL" -C "$src"
+  cd "$src"
+  git init --quiet && git add -A >/dev/null
+else
+  git clone --quiet https://github.com/arjunr2/wali-musl "$src"
+  cd "$src"
+  git checkout --quiet --detach 243ec00c3ffb910375db487d7eb24ea76d1e2c9f
+fi
 for p in /work/tools/toolchain/patches/wali-musl-*.patch; do git apply "$p"; done
 printf '%s\n' \
   'SHARED_LIBS =' \

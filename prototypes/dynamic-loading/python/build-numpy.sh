@@ -1,0 +1,90 @@
+#!/bin/sh
+# numpy without BLAS, cross-compiled for the dynamic-loading Python (question
+# 8, best effort). In the C toolchain image, from the repository root, after
+# build-python-dl.sh (same PYTHON_SRC) and build-cxx.sh (WALI_CXX_PIC):
+#
+#   PYTHON_SRC=/work/src-py WALI_CXX_PIC=/work/prototypes/dynamic-loading/out/cxx-pic \
+#     tools/toolchain/run.sh prototypes/dynamic-loading/python/build-numpy.sh <out-dir>
+#
+# How: meson with a cross file (wali-cc-dl, wali-c++-dl), and for the "host"
+# Python the build machine's interpreter dressed as the target one: a copy of
+# its prefix whose include/ holds the target's headers, run with the target's
+# sysconfig data (_PYTHON_SYSCONFIGDATA_NAME), as crossenv does. Cython and
+# meson run on the build machine. out-dir gets numpy-root/ (meson install) and
+# numpy.log; every step's output is in the log.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+log="$out/numpy.log"
+: >"$log"
+src=$(cd "${PYTHON_SRC:-src}" && pwd)
+v=3.14.10
+pyver=3.14
+buildpy="$src/python-$v-build"
+build="$src/python-wali"
+pysrc="$src/Python-$v"
+tools=$(cd "$here/../tools" && pwd)
+step() {
+  echo "== $*" | tee -a "$log"
+  "$@" >>"$log" 2>&1 || { echo "   FAILED: $*" | tee -a "$log"; tail -40 "$log"; exit 1; }
+}
+fetch() {
+  [ -f "$2" ] || curl -fsSL -o "$2" "$1"
+  echo "$3  $2" | sha256sum -c --quiet -
+}
+
+# Build tools in the build machine's Python.
+step "$buildpy/bin/python$pyver" -m ensurepip
+step "$buildpy/bin/python$pyver" -m pip install --quiet meson==1.12.1 meson-python==0.22.1 cython==3.3.1 \
+  pyproject-metadata==0.12.1 packaging==26.3
+
+# The target Python as seen from the build machine.
+fake="$out/target-python"
+rm -rf "$fake"
+cp -a "$buildpy" "$fake"
+rm -rf "$fake/include/python$pyver"
+mkdir -p "$fake/include/python$pyver"
+cp -r "$pysrc"/Include/* "$fake/include/python$pyver/"
+cp "$build/pyconfig.h" "$fake/include/python$pyver/"
+sysdir="$build/$(cat "$build/pybuilddir.txt")"
+name=$(basename "$(ls "$sysdir"/_sysconfigdata_*.py | head -1)" .py)
+echo "target sysconfig: $name ($sysdir)" | tee -a "$log"
+cat >"$out/target-python.sh" <<EOF
+#!/bin/sh
+exec env _PYTHON_HOST_PLATFORM=linux-wasm32 _PYTHON_SYSCONFIGDATA_NAME=$name PYTHONPATH=$sysdir "$fake/bin/python$pyver" "\$@"
+EOF
+chmod +x "$out/target-python.sh"
+step "$out/target-python.sh" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'), sysconfig.get_platform(), sysconfig.get_paths()['include'], sysconfig.get_config_var('SIZEOF_VOID_P'), sysconfig.get_config_var('SIZEOF_LONG'))"
+
+np=2.5.5
+fetch "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-$np.tar.gz" \
+  "$src/numpy-$np.tar.gz" 5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf
+rm -rf "$out/numpy-$np" "$out/build" "$out/numpy-root"
+tar -xzf "$src/numpy-$np.tar.gz" -C "$out"
+cat >"$out/wali.ini" <<EOF
+[binaries]
+c = '$tools/wali-cc-dl'
+cpp = '$tools/wali-c++-dl'
+ar = 'llvm-ar'
+strip = 'llvm-strip'
+python = '$out/target-python.sh'
+cython = '$buildpy/bin/cython'
+
+[host_machine]
+system = 'linux'
+cpu_family = 'wasm32'
+cpu = 'wasm32'
+endian = 'little'
+
+[properties]
+longdouble_format = 'IEEE_QUAD_LE'
+needs_exe_wrapper = true
+EOF
+export PATH="$buildpy/bin:$PATH"
+step meson setup "$out/build" "$out/numpy-$np" --cross-file "$out/wali.ini" --prefix=/usr \
+  -Dbuildtype=release -Db_ndebug=if-release -Dallow-noblas=true -Dblas=none -Dlapack=none \
+  -Ddisable-optimization=true -Dcpu-baseline=none -Dcpu-dispatch=none
+step ninja -C "$out/build" -j"${JOBS:-16}"
+step meson install -C "$out/build" --destdir "$out/numpy-root"
+find "$out/numpy-root" -name '*.so' -exec ls -l {} + | tee -a "$log"

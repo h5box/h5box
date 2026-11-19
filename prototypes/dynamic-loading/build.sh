@@ -62,12 +62,15 @@ wali-cc -O2 -fPIC -c "$c/libbasic.c" -o "$out/obj/libbasic-hidden.o"
 # _initialize for -shared, so --no-entry and -nostdlib (the libc is the main program's).
 try link-wali-cc-shared wali-cc -shared -o "$out/obj/libbasic-a.so" "$out/obj/libbasic.o"
 try link-clang-no-entry $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--shared-memory \
+  -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-0.so" "$out/obj/libbasic.o"
+# Undefined symbols are an error even with -shared unless they are to be imported.
+try link-clang-import-dynamic $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-b.so" "$out/obj/libbasic.o"
-try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--experimental-pic \
+try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--experimental-pic \
   -Wl,--shared-memory -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-c.so" "$out/obj/libbasic.o"
 side_flags=
 if [ ! -f "$out/obj/libbasic-b.so" ] && [ -f "$out/obj/libbasic-c.so" ]; then side_flags="-Wl,--experimental-pic"; fi
-side() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
+side() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
 echo "side link: clang -shared -nostdlib -pthread --no-entry $side_flags --shared-memory --max-memory=4GiB" | tee -a "$log"
 try hidden-visibility side -o "$out/obj/libbasic-hidden.so" "$out/obj/libbasic-hidden.o"
 try bsymbolic side -o "$out/obj/libbasic-bsymbolic.so" "$out/obj/libbasic.o" -Wl,-Bsymbolic
@@ -87,9 +90,9 @@ done
 
 note "side module without -pthread (no atomics, no shared memory)"
 $llvm/clang $T -O2 -fPIC -fvisibility=default -c "$c/libdep.c" -o "$out/obj/libdep-nothreads.o"
-try nothreads-shared-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry $side_flags -Wl,--shared-memory \
+try nothreads-shared-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libdep-nothreads.so" "$out/obj/libdep-nothreads.o"
-try nothreads-plain-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry $side_flags \
+try nothreads-plain-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags \
   -o "$out/obj/libdep-nothreads2.so" "$out/obj/libdep-nothreads.o"
 
 note "long double and 128-bit integers (compiler-rt)"
@@ -109,7 +112,7 @@ try libsj-eh.so side -o "$out/lib/libsj-eh.so" "$out/obj/libsj-eh.o" "$out/obj/s
 
 note "C++ with the image's libc++ (not position-independent)"
 try libcxx.o wali-c++ -O2 -fPIC -fvisibility=default -c "$c/libcxx.cpp" -o "$out/obj/libcxx.o"
-try libcxx-static-libcxx $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--shared-memory \
+try libcxx-static-libcxx $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libcxx-image.so" "$out/obj/libcxx.o" "$sysroot/lib/libc++.a"
 try libcxx-imports side -o "$out/lib/libcxx-imports.so" "$out/obj/libcxx.o"
 
@@ -140,8 +143,9 @@ dlstubs() {
 wholeable() {
   : >"$1.removed"
   for _ in $(seq 1 40); do
-    if wali-cc -O2 -o "$out/obj/whole-try.wasm" "$c/empty.c" -Wl,--export-dynamic \
-      -Wl,--whole-archive "$1" -Wl,--no-whole-archive 2>"$out/obj/whole-try.err"; then
+    # Without the default libc behind it: a member that needs one left out has to go too.
+    if wali-cc -O2 -nostdlib -o "$out/obj/whole-try.wasm" "$sysroot/lib/crt1-command.o" "$c/empty.c" \
+      -Wl,--export-dynamic -Wl,--whole-archive "$1" -Wl,--no-whole-archive "$rt" 2>"$out/obj/whole-try.err"; then
       return 0
     fi
     bad=$(grep -o "$(basename "$1")([^)]*)" "$out/obj/whole-try.err" | sed 's/.*(\(.*\))/\1/' | sort -u)

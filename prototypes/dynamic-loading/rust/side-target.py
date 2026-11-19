@@ -8,7 +8,7 @@ import sys
 spec = json.load(open(sys.argv[1]))
 spec.pop("is-builtin", None)
 spec["relocation-model"] = "pic"
-spec["pre-link-args"] = {"wasm-lld": ["--no-demangle", "-shared", "--no-entry", "--shared-memory", "--max-memory=4294967296"]}
+spec["pre-link-args"] = {"wasm-lld": ["--no-demangle", "-shared", "--no-entry", "--unresolved-symbols=import-dynamic", "--shared-memory", "--max-memory=4294967296"]}
 spec["pre-link-objects-fallback"] = {}
 spec["crt-objects-fallback"] = "false"
 json.dump(spec, open(sys.argv[2], "w"), indent=2)

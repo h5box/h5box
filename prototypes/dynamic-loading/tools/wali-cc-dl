@@ -1,0 +1,57 @@
+#!/bin/sh
+# wali-cc with a mode for shared libraries (prototype of what wali-cc would
+# do; docs/dynamic-loading.md): with -shared it links a side module, otherwise
+# it is wali-cc. Called as wali-c++-dl it is the C++ one.
+#
+#   wali-cc-dl -O2 -fPIC -c ext.c && wali-cc-dl -shared -o ext.so ext.o
+#
+# A side module shares the main program's memory and function table, so it
+# imports them instead of exporting its own (wasm-ld refuses --export-table,
+# --export-memory with -shared), has no entry point (the driver would link
+# crt1-reactor.o) and no libc of its own (-nostdlib: the main program's libc
+# serves it, its symbols are imports; wasm-ld makes undefined symbols imports
+# only when told, even with -shared). Its memory import must allow what the
+# main program's memory may grow to: 4 GiB. Position-independent code with
+# default visibility (the WebAssembly driver's default is hidden, which would
+# export nothing).
+llvm=${WALI_LLVM:-/opt/llvm}
+sysroot=${WALI_SYSROOT:-/opt/wali/sysroot}
+cc=wali-cc
+driver=clang
+case "${0##*/}" in
+  *++*) cc=wali-c++ driver=clang++ ;;
+esac
+shared=
+for arg in "$@"; do
+  case "$arg" in
+    -shared) shared=1 ;;
+  esac
+done
+if [ -z "$shared" ]; then
+  # Compiling for a library (-fPIC): default visibility, as on Linux.
+  for arg in "$@"; do
+    case "$arg" in
+      -fPIC | -fpic) exec "$cc" -fvisibility=default "$@" ;;
+    esac
+  done
+  exec "$cc" "$@"
+fi
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    -Wl,--start-group | -Wl,--end-group | -Wl,-\( | -Wl,-\) | -Wl,--warn-common) continue ;;
+    -lc | -lm | -lpthread | -ldl | -lrt | -lutil) continue ;; # the main program's
+  esac
+  set -- "$@" "$arg"
+done
+cxx=
+post=
+if [ "$driver" = clang++ ]; then
+  cxx="-nostdlib++ -fno-exceptions"
+  # libc++ goes into each C++ library, position-independent (build-cxx.sh).
+  [ -n "${WALI_CXX_PIC:-}" ] && post="$WALI_CXX_PIC/lib/libc++.a $WALI_CXX_PIC/lib/libc++abi.a"
+fi
+# shellcheck disable=SC2086
+exec "$llvm/bin/$driver" --target=wasm32-unknown-linux-muslwali --sysroot="$sysroot" $cxx \
+  -fPIC -fvisibility=default -pthread -nostdlib --no-wasm-opt \
+  -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@" $post
