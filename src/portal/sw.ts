@@ -19,17 +19,31 @@
 // loads this same file as a page script. It installs a WebSocket replacement
 // (shim.ts), since WebSockets never reach a service worker, and keeps
 // front-end routes at the root (routing.ts).
+//
+// The embedder's Content-Security-Policy (PortalOptions.csp) is in the URL
+// the worker was registered with (protocol.ts portalWorkerUrl), so a worker
+// that browsers stopped and started again has it too. Every response this
+// worker gives for a box, whoever answered for the box, leaves through
+// boxResponse() with the policy of the registration's newest installed
+// worker: this one's, or that of the one waiting to take its place (another
+// call registered it with another policy; browsers let it wait while this one
+// has requests in flight, Chromium up to minutes under a steady stream).
 
 import {
   CONNECT_REQUEST,
   OWNER_QUERY,
+  POLICY,
+  POLICY_QUERY,
   PORTAL_PREFIX,
   SHIM_ATTRIBUTE,
+  portalWorkerPolicy,
   type ConnectOp,
   type ConnectRequest,
   type FetchOp,
   type FetchReply,
   type OwnerQuery,
+  type Policy,
+  type PolicyQuery,
 } from './protocol.ts';
 import { installRouting } from './routing.ts';
 import { installWebSocketShim } from './shim.ts';
@@ -84,17 +98,6 @@ export function portalLocation(value: string, target: Target, origin: string): s
   }
   if (url.origin !== server) return value;
   return `${origin}${PORTAL_PREFIX}${target.box}/${target.port}${url.pathname}${url.search}${url.hash}`;
-}
-
-function failure(status: number, message: string): Response {
-  return new Response(message + '\n', {
-    status,
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-    },
-  });
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -173,10 +176,45 @@ function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
-  // This script, which documents load as the shim: never routed to a box.
-  const script = new URL(sw.location.href);
+/** The worker (exported for tests: it starts in the global scope of a service worker, below). */
+export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
+  // The embedder's policy, and this script, which documents load as the shim (without the policy: theirs decide on
+  // it, and the address stays short): never routed to a box.
+  const { csp: own, script } = portalWorkerPolicy(sw.location.href);
   const shimSrc = script.pathname + script.search;
+  /**
+   * The policy of the portals from now on: that of the worker waiting to take this one's place, if one is (the latest
+   * registration, one policy per origin), else this one's. Only the registration says either: a page of the box can
+   * register a worker only where its own policy lets it (docs/architecture.md, Portal: 信任模型).
+   */
+  const policyNow = (): string | null => {
+    const waiting = sw.registration?.waiting;
+    return waiting ? portalWorkerPolicy(waiting.scriptURL).csp : own;
+  };
+
+  /**
+   * Every response this worker gives for a box, the server's or its own error, is made here: the embedder's policy
+   * first, `headers` after it. First, so that a header of the server cannot run into it (a double quote that is not
+   * closed takes in what follows it when the list is split at commas); browsers enforce every policy, so the
+   * server's own can only tighten it.
+   */
+  function boxResponse(body: BodyInit | null, init: { status: number; statusText?: string; headers: Iterable<[string, string]> }): Response {
+    const headers = new Headers();
+    const policy = policyNow();
+    if (policy) headers.append('Content-Security-Policy', policy);
+    for (const [name, value] of init.headers) headers.append(name, value);
+    return new Response(body, { status: init.status, statusText: init.statusText, headers });
+  }
+
+  const failure = (status: number, message: string): Response =>
+    boxResponse(message + '\n', {
+      status,
+      headers: [
+        ['Content-Type', 'text/plain; charset=utf-8'],
+        ['Cross-Origin-Embedder-Policy', 'require-corp'],
+        ['Cross-Origin-Resource-Policy', 'cross-origin'],
+      ],
+    });
 
   /** Documents loaded through a portal and the workers they started, by client id. */
   const portalClients = new Map<string, Portal>();
@@ -244,9 +282,9 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     });
   }
 
+  /** `csp`: the server's policies. One with a nonce, the embedder's first, lets the shim run with the same nonce. */
   function shimTag(target: Target, csp: string | null): Uint8Array {
-    // A policy with a nonce lets the shim run with the same nonce.
-    const nonce = /'nonce-([^']+)'/.exec(csp ?? '')?.[1];
+    const nonce = /'nonce-([^']+)'/.exec(`${policyNow() ?? ''} ${csp ?? ''}`)?.[1];
     const attrs = `src="${escapeAttribute(shimSrc)}" ${SHIM_ATTRIBUTE}="${escapeAttribute(`${target.box}/${target.port}`)}"`;
     return encoder.encode(`<script ${attrs}${nonce ? ` nonce="${escapeAttribute(nonce)}"` : ''}></script>`);
   }
@@ -274,8 +312,7 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
       return failure(502, reply.message);
     }
 
-    // In order, as they are: the first Content-Security-Policy may be the embedder's (PortalOptions.csp), which
-    // the owner puts in every response it hands over; this worker keeps none of it, so a restart loses none.
+    // In order, as they are (boxResponse puts the embedder's policy before them).
     const headers = new Headers();
     for (const [name, value] of reply.headers) {
       // The body arrives without its transfer coding (and was asked for uncompressed).
@@ -294,7 +331,7 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     // server sent for "/app.js", or with a worker script, whose worker this
     // worker then never learns (resultingClientId).
     if (request.mode !== 'navigate') headers.append('Cache-Control', 'no-store');
-    const source = reply.body instanceof ReadableStream ? reply.body : (new Response(reply.body as Uint8Array<ArrayBuffer>).body as ReadableStream<Uint8Array>);
+    const source = reply.body instanceof ReadableStream ? reply.body : (new Blob([reply.body as Uint8Array<ArrayBuffer>]).stream() as ReadableStream<Uint8Array>);
     const { status, statusText } = reply;
     const nullBody = status === 204 || status === 205 || status === 304 || request.method === 'HEAD';
     const html = !nullBody && request.mode === 'navigate' && /^\s*text\/html\b/i.test(headers.get('content-type') ?? '');
@@ -303,7 +340,7 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     const relayed = nullBody ? null : relay(source, shim);
     const drop = (body: ReadableStream<Uint8Array>): void => void body.cancel().catch(() => {}).then(() => owner.close());
     try {
-      const response = new Response(relayed ? relayed.body : null, { status, statusText, headers });
+      const response = boxResponse(relayed ? relayed.body : null, { status, statusText, headers });
       // Keep the worker alive while the body flows.
       if (relayed) event.waitUntil(relayed.done.then(() => owner.close()));
       else drop(source);
@@ -327,8 +364,16 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     owner.close();
   }
 
-  sw.addEventListener('install', () => {
+  sw.addEventListener('install', (event) => {
     void sw.skipWaiting();
+    // The policy of this origin's portals from now on (the worker there adds it once this one waits): the pages whose
+    // boxes asked for another hear of it.
+    event.waitUntil(
+      (async () => {
+        const notice: Policy = { type: POLICY, csp: own };
+        for (const client of await sw.clients.matchAll({ type: 'window', includeUncontrolled: true })) client.postMessage(notice);
+      })(),
+    );
   });
 
   sw.addEventListener('activate', (event) => {
@@ -336,8 +381,11 @@ function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   });
 
   sw.addEventListener('message', (event) => {
-    const request = event.data as ConnectRequest | null;
-    if (request?.type === CONNECT_REQUEST && event.ports[0]) event.waitUntil(connect(request, event.ports[0]));
+    const request = event.data as ConnectRequest | PolicyQuery | null;
+    const port = event.ports[0];
+    if (!port) return;
+    if (request?.type === CONNECT_REQUEST) event.waitUntil(connect(request, port));
+    else if (request?.type === POLICY_QUERY) port.postMessage({ type: POLICY, csp: policyNow() } satisfies Policy);
   });
 
   /** Where a request for `url` without the prefix goes: the portal that its requester is in, if any. */

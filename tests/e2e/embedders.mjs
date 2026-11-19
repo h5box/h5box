@@ -4,12 +4,15 @@
 // demo's) that takes its policy headers from its query: ?csp= becomes its
 // Content-Security-Policy, ?report-only= its Content-Security-Policy-Report-Only.
 // On 127.0.0.1; http://localhost:<port> is another origin of the same server.
+// `requested` is the URL of every request it got.
 import http from 'node:http';
 import { createServer } from '../../scripts/serve.mjs';
 
 export async function serveEmbedders(root) {
   const files = createServer(root);
+  const requested = [];
   const server = http.createServer((req, res) => {
+    requested.push(req.url);
     const u = new URL(req.url, 'http://x');
     if (u.pathname !== '/embedder') return files.emit('request', req, res);
     const headers = { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
@@ -21,6 +24,7 @@ export async function serveEmbedders(root) {
   const port = server.address().port;
   return {
     port,
+    requested,
     /** The page, with `query` ({ csp, 'report-only' }). */
     pageAt: (query = {}) => `http://127.0.0.1:${port}/embedder?${new URLSearchParams(query)}`,
     close: () => new Promise((resolve) => server.close(resolve)),

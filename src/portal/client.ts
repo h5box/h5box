@@ -11,16 +11,28 @@ import { H5BoxError, type KernelLink } from '../api/link.ts';
 import type { HttpHead, HttpRequest } from '../kernel/net/http.ts';
 import {
   OWNER_QUERY,
+  POLICY,
+  POLICY_QUERY,
+  portalWorkerUrl,
   type ConnectOp,
   type ConnectReply,
   type FetchOp,
   type FetchReply,
   type OwnerQuery,
+  type Policy,
+  type PolicyQuery,
 } from './protocol.ts';
 
 const READ_SIZE = 64 * 1024;
 /** How long a buffered fetch may take, as before responses streamed. */
 const FETCH_TIMEOUT_MS = 30000;
+/** How long the portal service worker registered with a policy may take to be the one that serves, and to say so. */
+const POLICY_TIMEOUT_MS = 10_000;
+/** How often the worker that serves is asked again until it says so; how long one is waited for (it may have just gone). */
+const POLICY_POLL_MS = 50;
+const POLICY_ASK_MS = 1000;
+/** How long a new worker is given to take over before the one there is asked (taking over takes Chromium a second). */
+const POLICY_TAKEOVER_MS = 3000;
 
 export interface StreamedResponse extends HttpHead {
   /** The body as the server sends it; cancel it to close the connection. */
@@ -235,63 +247,155 @@ export async function openConnection(link: KernelLink, port: number): Promise<Bo
 
 // --- answering the portal service worker ---------------------------------------------
 
-/** The boxes this context serves to the portal service worker, by id: their link, and the policy their responses carry. */
-const served = new Map<string, { link: KernelLink; csp?: string }>();
+/**
+ * The boxes this context serves to the portal service worker, by id: their link; the policy they asked for (null:
+ * none), and what hears that the worker adds another one instead (a later call on this origin gave it).
+ */
+const served = new Map<string, { link: KernelLink; csp: string | null; replaced?: (csp: string | null) => void }>();
+/** This context's registrations, one after another: two calls of this context do not race to be the last. */
+let registering: Promise<unknown> = Promise.resolve();
+/** The containers whose messages this context answers (one: navigator.serviceWorker). */
+const listening = new WeakSet<ServiceWorkerContainer>();
 
 /**
- * Registers the portal service worker of this origin (scope "/") and serves
- * box `box` to it: what it asks of the box goes through `link`. This runs in
- * the page that owns the box, or for a box in a frame, in the frame. With
- * `csp` (checked: portalPolicyError), every response carries that policy
- * besides the server's own; called again, the box is served with what this
- * call says.
+ * Registers the portal service worker of this origin (scope "/") and serves box `box` to it: what it asks of the box
+ * goes through `link`. This runs in the page that owns the box, or for a box in a frame, in the frame. Resolves with
+ * the policy the worker adds to the portals' responses (null: none) once it is the one that serves.
  *
- * The policy travels with each response, from here: the service worker keeps
- * nothing of it. Browsers stop an idle service worker and start it again on
- * the next request, with nothing in memory; it then asks again which window
- * owns the box, and that window puts the policy into the very response it
- * hands over. So no response of a box that has a policy goes out without it:
- * a box whose owner does not answer gets the worker's 502, not the server's
- * page (docs/architecture.md, Portal: 嵌入方追加的 CSP).
+ * The policy (`csp`, checked: portalPolicyError) is in the URL the worker is registered with: the worker adds it to
+ * every response it gives for a box, whoever answers for the box, and has it again when browsers start it again.
+ * It is one per origin: every box this worker serves gets the latest call's, which registers the worker again
+ * (with another policy, or none) unless the URL is the same; boxes that asked for another hear of it (`replaced`).
+ * Called again for `box`, it is served with what this call says (docs/architecture.md, Portal: 嵌入方追加的 CSP).
  */
-export async function servePortals(link: KernelLink, box: string, serviceWorkerUrl: string | URL, csp?: string): Promise<void> {
-  const sw = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
-  if (!sw) throw new H5BoxError('portals need Service Workers, which this context does not provide');
-  await sw.register(String(serviceWorkerUrl), { scope: '/' });
-  await sw.ready;
-  if (!served.has(box)) sw.addEventListener('message', (event: MessageEvent) => answerPortalWorker(box, event));
-  served.set(box, { link, csp });
+export async function servePortals(
+  link: KernelLink,
+  box: string,
+  serviceWorkerUrl: string | URL,
+  csp?: string,
+  replaced?: (csp: string | null) => void,
+): Promise<string | null> {
+  const container = (globalThis as { navigator?: Navigator }).navigator?.serviceWorker;
+  if (!container) throw new H5BoxError('portals need Service Workers, which this context does not provide');
+  if (!listening.has(container)) {
+    listening.add(container);
+    container.addEventListener('message', answerPortalWorker);
+  }
+  const url = portalWorkerUrl(new URL(String(serviceWorkerUrl), globalThis.location?.href), csp);
+  const wanted = csp ?? null;
+  // Before the worker starts: its notice is then no news for this box.
+  const before = served.get(box);
+  served.set(box, { link, csp: wanted, replaced });
+  const serving = registering.then(() => inForce(container, url, wanted));
+  registering = serving.catch(() => {});
+  try {
+    return await serving;
+  } catch (err) {
+    if (before) served.set(box, before);
+    else served.delete(box);
+    throw err;
+  }
 }
 
 /**
- * Handles a message from the portal service worker: if it asks for box
- * `box`, claims the request and serves it.
+ * Registers the worker of `url` and waits until the portals get `wanted`: the worker that serves (the registration's
+ * active one) must say it adds it. A new worker takes over at once where the one there has no request in flight;
+ * where it has, browsers let the new one wait, and the one there adds the waiting one's policy meanwhile (sw.ts), so
+ * this does not wait for the browser to let it take over. A portal.sw.js older than this script says nothing (and
+ * adds nothing: the owner did).
  */
-function answerPortalWorker(box: string, event: MessageEvent): void {
-  const query = event.data as OwnerQuery | null;
+async function inForce(container: ServiceWorkerContainer, url: string, wanted: string | null): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let over = false;
+  const expired = new Promise<'expired'>((resolve) => (timer = setTimeout(() => resolve('expired'), POLICY_TIMEOUT_MS)));
+  void expired.then(() => (over = true));
+  try {
+    const registration = await container.register(url, { scope: '/' });
+    const wait = (ms: number): Promise<'expired'> => Promise.race([new Promise<'expired'>((resolve) => setTimeout(() => resolve('expired'), ms)), expired]);
+    // First without a word to the worker there: one that has a message in flight as the new one is installed makes
+    // Chromium keep the new one waiting until a navigation of the origin, which it then loses (browser-quirks.mjs).
+    await Promise.race([started(registration.installing ?? registration.waiting ?? registration.active), wait(POLICY_TAKEOVER_MS)]);
+    /** What the serving worker said last; undefined: nothing yet. */
+    let said: string | null | undefined;
+    while (!over) {
+      // The registration's active one each time: the one asked may have been replaced meanwhile.
+      const active = registration.active;
+      const answer = active ? await policyOf(active, wait(POLICY_ASK_MS)) : 'expired';
+      if (answer !== 'expired') said = answer;
+      if (said === wanted) return wanted;
+      // Not yet installed (or not yet seen as installed by the worker there): again in a moment.
+      if (!over && (answer !== 'expired' || !active)) await wait(POLICY_POLL_MS);
+    }
+    if (!registration.active) {
+      throw new H5BoxError(`ETIMEDOUT: the portal service worker ${url} did not start within ${POLICY_TIMEOUT_MS / 1000} s`, E.TIMEDOUT);
+    }
+    if (said === undefined) {
+      throw new H5BoxError(`EOPNOTSUPP: the portal service worker ${registration.active.scriptURL} does not say which policy it adds: it is older than h5box.js`, E.OPNOTSUPP);
+    }
+    // Ours not installed in time, or another call on this origin registered its own at the same time.
+    const what = said === null ? 'no policy' : `"${said}"`;
+    throw new H5BoxError(`ETIMEDOUT: the portal service worker of ${new URL(url).origin} adds ${what} ${POLICY_TIMEOUT_MS / 1000} s after it was registered with this one (one policy per origin)`, E.TIMEDOUT);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Resolves once `worker` has been activated, or has gone (replaced, or it failed to install). */
+function started(worker: ServiceWorker | null): Promise<void> {
+  return new Promise((resolve) => {
+    const settled = (): boolean => !worker || worker.state === 'activated' || worker.state === 'redundant';
+    if (settled()) return resolve();
+    const onChange = (): void => {
+      if (!settled()) return;
+      worker?.removeEventListener('statechange', onChange);
+      resolve();
+    };
+    worker?.addEventListener('statechange', onChange);
+  });
+}
+
+/** What `worker` says it adds to the portals' responses, or 'expired' if it has said nothing by then. */
+function policyOf(worker: ServiceWorker, expired: Promise<'expired'>): Promise<string | null | 'expired'> {
+  const { port1, port2 } = new MessageChannel();
+  const said = new Promise<string | null>((resolve) => {
+    port1.onmessage = (ev: MessageEvent) => {
+      const reply = ev.data as Policy | null;
+      if (reply?.type === POLICY) resolve(reply.csp);
+    };
+  });
+  worker.postMessage({ type: POLICY_QUERY } satisfies PolicyQuery, [port2]);
+  return Promise.race([said, expired]).finally(() => port1.close());
+}
+
+/**
+ * Handles a message from the portal service worker: a query for a box this context serves, which it claims and
+ * serves; or the policy it adds from now on, which the boxes that asked for another hear of.
+ */
+function answerPortalWorker(event: MessageEvent): void {
+  const message = event.data as OwnerQuery | Policy | null;
+  if (message?.type === POLICY) {
+    for (const serving of served.values()) if (serving.csp !== message.csp) serving.replaced?.(message.csp);
+    return;
+  }
   const port = event.ports[0];
-  const serving = served.get(box);
-  if (!query || query.type !== OWNER_QUERY || query.box !== box || !port || !serving) return;
-  const { link, csp } = serving;
+  const serving = message?.type === OWNER_QUERY ? served.get(message.box) : undefined;
+  if (!port || !serving) return;
+  const { link } = serving;
   const abort = new AbortController();
   port.onmessage = (ev: MessageEvent) => {
     const op = ev.data as FetchOp | ConnectOp | { type: 'cancel' };
     if (op.type === 'cancel') abort.abort(new DOMException('The request was cancelled.', 'AbortError'));
-    else if (op.type === 'fetch') serveFetch(link, port, op, abort.signal, csp);
+    else if (op.type === 'fetch') serveFetch(link, port, op, abort.signal);
     else if (op.type === 'connect' && ev.ports[0]) serveConnect(link, op, ev.ports[0]);
   };
   port.postMessage({ type: 'owner' });
 }
 
-function serveFetch(link: KernelLink, port: MessagePort, op: FetchOp, signal: AbortSignal, csp: string | undefined): void {
+function serveFetch(link: KernelLink, port: MessagePort, op: FetchOp, signal: AbortSignal): void {
   const fail = (err: unknown): void => port.postMessage({ type: 'error', message: message(err) } satisfies FetchReply);
   openResponse(link, op.port, op.request, signal).then((res) => {
-    // The embedder's policy goes first, the server's headers after it as they are: browsers enforce every
-    // policy, so it only tightens what the server's own allow; first, a server's header cannot run into it
-    // (a double quote that is not closed takes in what follows it when the list is split at commas). The
-    // service worker copies the list in order: one older than this page does too.
-    const headers: [string, string][] = csp === undefined ? res.headers : [['Content-Security-Policy', csp], ...res.headers];
-    const reply: FetchReply = { type: 'response', status: res.status, statusText: res.statusText, headers, body: res.body };
+    // The server's headers as they are: the worker puts the embedder's policy before them.
+    const reply: FetchReply = { type: 'response', status: res.status, statusText: res.statusText, headers: res.headers, body: res.body };
     try {
       port.postMessage(reply, [res.body as unknown as Transferable]);
     } catch {

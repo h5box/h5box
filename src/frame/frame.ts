@@ -117,11 +117,17 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   };
   worker.postMessage(message, [port]);
   servePortalRequest = (req) => {
+    const box = String(req.box);
     const bad = req.csp === undefined ? null : portalPolicyError(req.csp);
-    const serving = bad ? Promise.reject(new Error(`EINVAL: csp ${bad}`)) : servePortals(link, String(req.box), serviceWorkerUrl, req.csp);
+    const serving = bad
+      ? Promise.reject(new Error(`EINVAL: csp ${bad}`))
+      : servePortals(link, box, serviceWorkerUrl, req.csp, (csp) => tell({ type: 'replaced', box, csp }));
     serving.then(
-      () => tell({ type: 'done', id: req.id, csp: req.csp }),
-      (err) => tell({ type: 'done', id: req.id, error: String((err as Error)?.message ?? err) }),
+      (csp) => tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true }),
+      (err) => {
+        const { message, errno } = serializeError(err);
+        tell({ type: 'done', id: req.id, error: message, errno });
+      },
     );
   };
 }

@@ -38,14 +38,23 @@ export interface FrameStart {
 }
 
 export type FrameRequest =
-  /** Serve the portals of box `box` (H5Box.id) with the frame's service worker; with `csp`, in every response (PortalOptions.csp). */
+  /**
+   * Serve the portals of box `box` (H5Box.id) with the frame's service worker; with `csp`, which the worker adds to
+   * every response (PortalOptions.csp: in its URL, one per origin, the latest call's).
+   */
   | { type: 'portals'; id: number; box: string; csp?: string }
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
   | { type: 'ping' };
 
 export type FrameReply =
-  /** `csp`: the policy the frame serves the box's portals with, which the embedder checks (a frame.js older than h5box.js has none). */
-  | { type: 'done'; id: number; error?: string; csp?: string }
+  /**
+   * `csp`: the policy the frame's service worker says it adds to the portals' responses, which the embedder checks;
+   * `worker`: it is the worker's word. A frame.js older than h5box.js has neither, or adds the policy itself (no
+   * `worker`), which a page of the box gets around (docs/architecture.md, Portal: 信任模型). `errno`: the error's.
+   */
+  | { type: 'done'; id: number; error?: string; errno?: number; csp?: string; worker?: true }
+  /** The frame's service worker adds `csp` (null: none) instead of what box `box` asked for: a later call on its origin gave it. */
+  | { type: 'replaced'; box: string; csp: string | null }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }
   | { type: 'pong' };

@@ -371,13 +371,25 @@ describe('the frame in the embedding page (openFrame)', () => {
     message(iframe.contentWindow);
     const { link, portals } = await opening;
     const [kernel, control] = iframe.posted[0].ports;
-    // `old`: a frame.js that does not know of the portals' csp (it serves without, and does not say with what).
-    const frame = { answering: !silent, workerAnswering: !silent, pings: 0, workerPings: 0, calls: [] as string[], portals: [] as FrameRequest[], old: false };
+    // `old`: a frame.js older than h5box.js: 'none' knows nothing of the portals' csp (it serves without, and does
+    // not say with what); 'owner' adds it itself, where a page of the box gets around it (it says so, not its worker).
+    // `reply`: what the frame says instead, if anything.
+    const frame = {
+      answering: !silent,
+      workerAnswering: !silent,
+      pings: 0,
+      workerPings: 0,
+      calls: [] as string[],
+      portals: [] as FrameRequest[],
+      old: false as false | 'none' | 'owner',
+      reply: null as Record<string, unknown> | null,
+    };
     control.onmessage = (ev: MessageEvent) => {
       const req = ev.data as FrameRequest;
       if (req.type === 'portals') {
         frame.portals.push(req);
-        control.postMessage({ type: 'done', id: req.id, ...(frame.old ? {} : { csp: req.csp }) } satisfies FrameReply);
+        const said = frame.old === 'none' ? {} : frame.old === 'owner' ? { csp: req.csp } : { csp: req.csp, worker: true as const };
+        control.postMessage({ type: 'done', id: req.id, ...said, ...frame.reply } as FrameReply);
       }
       if (req.type !== 'ping') return;
       frame.pings++;
@@ -510,22 +522,50 @@ describe('the frame in the embedding page (openFrame)', () => {
     for (const p of ports) p.close();
   });
 
-  it("portals: the box's csp goes to the frame, which must say it serves with it; one older than h5box.js is not used", async () => {
+  it("portals: the box's csp goes to the frame, whose service worker must say it adds it; a frame older than h5box.js is not used", async () => {
     const { link, portals, frame, ports } = await started();
     const csp = "img-src 'self'; worker-src 'none'";
-    const asking = portals('b1', { csp });
+    const replaced: [string, string | null][] = [];
+    const asking = portals('b1', { csp }, (said) => replaced.push(['b1', said]));
     await flush();
     assert.equal(await asking, `${BOX}/__portal__/b1/`);
-    frame.old = true;
-    const old = portals('b2', { csp });
-    old.catch(() => {});
+    const refused = `EOPNOTSUPP: the frame ${BOX}/frame.html does not add the portals' csp in its service worker: it is older than h5box.js`;
+    // Older frames: one that knows nothing of the csp, one that adds it itself (in the frame, not in its worker).
+    for (const old of ['none', 'owner'] as const) {
+      frame.old = old;
+      const asked = portals(`b2-${old}`, { csp }, () => {});
+      asked.catch(() => {});
+      await flush();
+      await assert.rejects(asked, { code: 'EOPNOTSUPP', message: refused }, old);
+    }
+    frame.old = false;
+    // The worker's word for another policy than the one asked for is no better.
+    frame.reply = { csp: "img-src 'none'" };
+    const other = portals('b2-other', { csp }, () => {});
+    other.catch(() => {});
     await flush();
-    await assert.rejects(old, { code: 'EOPNOTSUPP', message: `EOPNOTSUPP: the frame ${BOX}/frame.html does not add the portals' csp: it is older than h5box.js` });
+    await assert.rejects(other, { code: 'EOPNOTSUPP', message: refused });
+    // The frame's error, with its code.
+    frame.reply = { error: 'ETIMEDOUT: the portal service worker did not start within 10 s', errno: 110 };
+    const failed = portals('b2-failed', { csp }, () => {});
+    failed.catch(() => {});
+    await flush();
+    await assert.rejects(failed, { code: 'ETIMEDOUT', message: 'ETIMEDOUT: the portal service worker did not start within 10 s' });
+    frame.reply = null;
     // Without a policy, an older frame serves as it did.
-    const plain = portals('b3', {});
+    frame.old = 'none';
+    const plain = portals('b3', {}, () => {});
     await flush();
     assert.equal(await plain, `${BOX}/__portal__/b3/`);
-    assert.deepEqual(frame.portals.map((r) => r.type === 'portals' && [r.box, r.csp]), [['b1', csp], ['b2', csp], ['b3', undefined]]);
+    assert.deepEqual(
+      frame.portals.map((r) => r.type === 'portals' && [r.box, r.csp]),
+      [['b1', csp], ['b2-none', csp], ['b2-owner', csp], ['b2-other', csp], ['b2-failed', csp], ['b3', undefined]],
+    );
+    // The frame's worker now adds another policy (a later call on its origin): the box that asked for this one hears of it.
+    ports[1].postMessage({ type: 'replaced', box: 'b1', csp: null } satisfies FrameReply);
+    ports[1].postMessage({ type: 'replaced', box: 'no-such-box', csp: null } satisfies FrameReply);
+    await flush();
+    assert.deepEqual(replaced, [['b1', null]]);
     const closed = link.close();
     mock.timers.tick(300);
     await closed;

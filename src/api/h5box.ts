@@ -25,7 +25,7 @@ import {
   type BoxConnection,
   type StreamedResponse,
 } from '../portal/client.ts';
-import { PORTAL_PREFIX, portalPolicyError } from '../portal/protocol.ts';
+import { PORTAL_PREFIX, portalPolicyError, portalPolicyLeak } from '../portal/protocol.ts';
 import { BoxWebSocket } from '../portal/websocket.ts';
 // --- portals: streams and WebSockets (end) ---
 // --- relay (begin) ---
@@ -373,8 +373,17 @@ export interface PortalOptions {
    * a page of the box shares its origin with the box's frame (or with this
    * page, without a frame), and can reach other documents of that origin,
    * its storage and its service worker (docs/architecture.md, Portal:
-   * 嵌入方追加的 CSP). Called again, enablePortals() serves with what that
-   * call says.
+   * 嵌入方追加的 CSP).
+   *
+   * It goes into the URL the portal service worker is registered with, and
+   * that worker serves every box of its origin: the policy is one per origin,
+   * the latest enablePortals() call's (with a policy, another one or none),
+   * and boxes of that origin that asked for another get a "warn" log of it
+   * (onLog). Give every box of an origin the same. It holds only while it
+   * keeps the box's pages from registering a service worker of their origin:
+   * with worker-src 'none' (or blob:), or where worker-src is missing,
+   * child-src, script-src or default-src the same; enablePortals() logs a
+   * "warn" (onLog) for a policy that does not.
    */
   csp?: string;
 }
@@ -382,14 +391,16 @@ export interface PortalOptions {
 /**
  * @internal Serves the portals of box `box` where its origin is (this page,
  * or the box's frame); resolves with the URL that "<port>/" is appended to.
+ * `replaced` hears that the portals of that origin get another policy than
+ * `options.csp` (null: none) from now on: a later call on the origin gave it.
  */
-export type PortalHost = (box: string, options: PortalOptions) => Promise<string>;
+export type PortalHost = (box: string, options: PortalOptions, replaced: (csp: string | null) => void) => Promise<string>;
 
 /** Portals on this page's origin. */
 function pagePortals(link: KernelLink): PortalHost {
-  return async (box, options) => {
+  return async (box, options, replaced) => {
     if (!options.serviceWorkerUrl) throw new H5BoxError('portals need the URL of portal.sw.js (serviceWorkerUrl)', E.INVAL);
-    await servePortals(link, box, options.serviceWorkerUrl, options.csp);
+    await servePortals(link, box, options.serviceWorkerUrl, options.csp, replaced);
     return new URL(`${options.prefix ?? PORTAL_PREFIX}${box}/`, location.href).href;
   };
 }
@@ -1025,7 +1036,19 @@ export class H5Box {
   async enablePortals(options: PortalOptions = {}): Promise<void> {
     const bad = options.csp === undefined ? null : portalPolicyError(options.csp);
     if (bad) throw new H5BoxError(`EINVAL: enablePortals: csp ${bad}`, E.INVAL);
-    const base = await this.portalHost(this.id, options);
+    const leak = options.csp === undefined ? null : portalPolicyLeak(options.csp);
+    if (leak) {
+      this.warn(
+        `enablePortals: the csp lets the box's pages register a service worker of their origin (${leak}): ` +
+          "one can register the portal service worker again with another policy, or none; add worker-src 'none' (or blob:)",
+      );
+    }
+    const base = await this.portalHost(this.id, options, (csp) =>
+      this.warn(
+        `enablePortals: the portals of this box now carry ${csp === null ? 'no policy' : `the policy "${csp}"`}, not the one it was ` +
+          'given: a later enablePortals() on their origin gave it (one policy per origin)',
+      ),
+    );
     this.portalUrl = (port) => `${base}${port}/`;
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) {
@@ -1062,10 +1085,15 @@ export class H5Box {
     this.portalCloseListeners.push(listener);
   }
 
-  /** Kernel diagnostics (crashes, unimplemented syscalls, ...). */
+  /** Kernel diagnostics (crashes, unimplemented syscalls, ...), and warnings of this page about the box (enablePortals: its csp). */
   onLog(listener: (level: string, message: string) => void): void {
     this.logListeners.push(listener);
   }
+
+  /** A warning of this page about the box, to the log's listeners (onLog). */
+  private readonly warn = (message: string): void => {
+    for (const l of this.logListeners) l('warn', message);
+  };
 
   /**
    * Called once if the box stops on its own: for a box in a frame (BootOptions.frame), when the frame went

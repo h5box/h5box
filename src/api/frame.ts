@@ -240,11 +240,14 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     } else if (reply?.type === 'done') {
       const p = pending.get(reply.id);
       pending.delete(reply.id);
-      if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error)));
-      // A frame page that does not say it serves with the policy asked for (one older than this script) is not
-      // used: its portals would go out without it.
-      else if (reply.csp !== p?.csp) p?.reject(new H5BoxError(`EOPNOTSUPP: the frame ${url.href} does not add the portals' csp: it is older than h5box.js`, E.OPNOTSUPP));
-      else p?.resolve();
+      if (reply.error !== undefined) p?.reject(new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined));
+      // A frame page whose service worker does not say it adds the policy asked for (one older than this script) is
+      // not used: its portals would go out without it, or with it added where a page of the box gets around it.
+      else if (reply.csp !== p?.csp || (p?.csp !== undefined && reply.worker !== true)) {
+        p?.reject(new H5BoxError(`EOPNOTSUPP: the frame ${url.href} does not add the portals' csp in its service worker: it is older than h5box.js`, E.OPNOTSUPP));
+      } else p?.resolve();
+    } else if (reply?.type === 'replaced') {
+      replaced.get(String(reply.box))?.(typeof reply.csp === 'string' ? reply.csp : null);
     }
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
@@ -263,7 +266,10 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   addEventListener('message', onHello);
 
   let nextId = 1;
-  const portals: PortalHost = async (box, { csp }) => {
+  /** What hears, for a box, that the frame's service worker adds another policy than the box asked for. */
+  const replaced = new Map<string, (csp: string | null) => void>();
+  const portals: PortalHost = async (box, { csp }, onReplaced) => {
+    replaced.set(box, onReplaced);
     const id = nextId++;
     await new Promise<void>((resolve, reject) => {
       pending.set(id, { resolve, reject, csp });
