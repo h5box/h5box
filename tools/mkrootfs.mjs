@@ -24,7 +24,7 @@
 // The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
 // `programs` the files named and what they need.
 //
-// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>[:<path>]]...
+// Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
 //        (--help says more)
 
 import fs from 'node:fs';
@@ -422,11 +422,12 @@ export async function rootfsEntries({ appsDir, programs: only, extra = [], onWar
     "document.getElementById('clock').textContent = 'Script loaded through the portal at ' + new Date().toLocaleTimeString() + '.';\n",
   );
 
-  // The embedder's own files, last, as tools/mkimage.mjs puts directories together: a later file replaces
-  // what is at its path, directories merge (their attributes are the later one's). Each file that replaces
-  // the system's is a warning: a wrong path in the image would quietly replace /bin/sh. Owned by root, with
-  // the image's time, as the rest; the same as appending entriesFromDirectory(from, to, { mtime }).
-  const system = new Map(); // path -> type of every entry so far, and of the directories they are in
+  // The embedder's own files, last, put together as cp -r would: a later file replaces what is at its path,
+  // directories merge, and one the system has keeps its attributes (a host directory made by mktemp is
+  // 0700, and would make /usr one). Each file that replaces the system's is a warning: a wrong path in
+  // the image would quietly replace /bin/sh. Owned by root, with the image's time, as the rest; but for
+  // the directories kept, the same as appending entriesFromDirectory(from, to, { mtime }).
+  const system = new Map([['/', 'dir']]); // path -> type of what the system has: its entries and the directories they are in
   if (extra.length) {
     for (const e of entries) {
       system.set(e.path, e.type ?? 'file');
@@ -436,10 +437,13 @@ export async function rootfsEntries({ appsDir, programs: only, extra = [], onWar
   for (const { from, to } of extra) {
     for (const { mtime, ...e } of entriesFromDirectory(from, to)) {
       const was = system.get(e.path);
-      if (was && (was !== 'dir' || e.type !== 'dir')) {
+      if (was === 'dir' && e.type === 'dir') continue;
+      if (was) {
         const what = was === 'dir' ? 'directory' : was === 'symlink' ? 'symlink' : 'file';
         const host = path.join(from, path.relative(to, e.path));
         onWarning?.(`extra: ${host} replaces the system's ${what} ${e.path}${was === 'dir' ? ' and everything in it' : ''}`);
+        // Gone from the system, with what was in it: what comes there next replaces the embedder's own.
+        for (const p of system.keys()) if (p === e.path || p.startsWith(`${e.path}/`)) system.delete(p);
       }
       entries.push(e);
     }
@@ -460,7 +464,7 @@ export async function buildRootfs(outFile, options = {}) {
   return { ...writeImage(outFile, { entries: await rootfsEntries({ ...options, onWarning }), mtime }), warnings };
 }
 
-const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>[:<path>]]...
+const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
 
 Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
@@ -470,14 +474,14 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
                         git: its HTTP transport; HTTPS clients: ca-certificates)
-  --extra <dir>[:<path>]
-                        your own files: the host directory <dir> at <path> in the image (absolute;
-                        / if left out), after the system. Repeatable; a later file replaces what is at
-                        its path (a warning where that is the system's), directories merge
+  --extra <dir>:<path>  your own files: the host directory <dir> at <path> in the image (absolute; / for
+                        the root), after the system. Repeatable; a later file replaces what is at its
+                        path (a warning where that is the system's), directories merge, those of the
+                        system keeping their mode
   -h, --help            this text
 
 Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage
-(also: an --extra directory that is not one, a path in the image that is not absolute).`;
+(also: an --extra without a path in the image or with one that is not absolute, or whose directory is not one).`;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const usage = (message) => {
@@ -500,6 +504,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   if (positionals.length !== 1) usage('one output file is needed');
   if (values.programs !== undefined && values.apps === undefined) usage('--programs needs --apps');
+  // The path in the image is to be said: left out, a directory of fonts would be spread over /.
+  const bare = (values.extra ?? []).find((spec) => !spec.includes(':'));
+  if (bare !== undefined) usage(`extra: ${bare} names no path in the image (write <dir>:<path>)`);
   const extra = (values.extra ?? []).map(splitDirSpec);
   try {
     checkExtra(extra);

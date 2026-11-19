@@ -202,10 +202,10 @@ export class Persistence {
   /** Puts one record in place of what the fresh system has at its path. */
   private apply(r: PersistRecord): Inode | null {
     const k = this.kernel;
-    // Not through a symlink in the tree (one restored just before, say): it would lead out of it. Where the
-    // whole root is persisted, it leads nowhere else.
+    // Not through a symlink in the tree (one restored just before, say), the tree's own top included: it
+    // would lead out of it. Where the whole root is persisted, it leads nowhere else.
     const root = this.treeOf(r.path) as string;
-    for (let at = parentOf(r.path); root !== '/' && at.length > root.length; at = parentOf(at)) {
+    for (let at = parentOf(r.path); root !== '/' && at.length >= root.length; at = parentOf(at)) {
       if (this.lookup(at) instanceof MemSymlink) throw new KError(E.LOOP, `${at} is a symlink`);
     }
     const existing = this.lookup(r.path);

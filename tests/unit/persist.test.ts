@@ -99,6 +99,9 @@ describe('persistence restores only the persisted trees', () => {
         // A symlink of the tree to /etc, and a record below it.
         { path: '/root/etc', kind: 'symlink', mode: 0o777, mtime: MTIME, target: '/etc' },
         file('/root/etc/profile', 'replaced\n'),
+        // The top of a tree itself turned into one, and a record below it.
+        { path: '/home', kind: 'symlink', mode: 0o777, mtime: MTIME, target: '/etc' },
+        file('/home/profile', 'replaced\n'),
       ],
       [],
     );
@@ -109,15 +112,17 @@ describe('persistence restores only the persisted trees', () => {
       assert.equal(await b.box.exists('/root/x'), false);
       assert.equal(await b.box.exists('/tmp/t'), false);
       assert.equal(b.kernel.vfs.readlink(b.kernel.hostCtx, b.kernel.vfs.root, '/root/etc', null), '/etc');
+      assert.equal(b.kernel.vfs.readlink(b.kernel.hostCtx, b.kernel.vfs.root, '/home', null), '/etc');
       assert.deepEqual(b.warnings, [
         'persistence: skipped 7 saved entries outside the persisted trees (/root, /home), dropping them from the store: ' +
           '/opt/a, /opt/b, /root/../bin/sh, /root/./x, /root//x and 2 more',
+        'persistence: could not restore /home/profile: ELOOP: /home is a symlink',
         'persistence: could not restore /root/etc/profile: ELOOP: /root/etc is a symlink',
       ]);
-      // The record below the symlink leaves the store with the next sync, as one that could not be restored does.
-      assert.deepEqual([...store.records.keys()].sort(), ['/root/etc', '/root/etc/profile']);
+      // The records below the symlinks leave the store with the next sync, as one that could not be restored does.
+      assert.deepEqual([...store.records.keys()].sort(), ['/home', '/home/profile', '/root/etc', '/root/etc/profile']);
       await b.box.sync();
-      assert.deepEqual([...store.records.keys()].sort(), ['/root', '/root/etc']);
+      assert.deepEqual([...store.records.keys()].sort(), ['/home', '/root', '/root/etc']);
     } finally {
       b.box.shutdown();
     }

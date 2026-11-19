@@ -10,14 +10,14 @@
 命令行（`npm run build:rootfs -- …` 相同）：
 
 ```sh
-node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>[:<镜像里的路径>]]…
+node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>:<镜像里的路径>]…
 node tools/mkrootfs.mjs --help
 ```
 
 - 只给输出文件：只有自带的 toolbox（约 230 KiB）。
 - `--apps <目录>`：目录里的每个文件都进镜像。
 - `--programs a,b,c`：只挑这几个（连同它们要的文件，见下），不必先拷一个只放了部分程序的目录。要和 `--apps` 一起给。
-- `--extra <目录>[:<镜像里的路径>]`：自己的文件，可重复，见“放自己的文件”。
+- `--extra <目录>:<镜像里的路径>`：自己的文件，可重复，见“放自己的文件”。
 - 退出码：0 写好了（有警告时打在 stderr，`mkrootfs: warning: …`）；1 打不出来（名字不认识、点名的程序缺它离不开的文件，
   stderr 一行说明）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 没有 `--apps`、`--extra` 的目录或路径不对）。
 
@@ -145,13 +145,13 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## 放自己的文件
 
-嵌入方自己的文件（Node 模块、字体、配置）有两种放法，同样的输入打出的镜像逐字节相同。两种都是正式支持的用法。
+嵌入方自己的文件（Node 模块、字体、配置）有两种放法，都是正式支持的用法；同样的输入打出的镜像逐字节相同（唯一的差别见第二种）。
 
 **一、`--extra` 或 `buildRootfs` 的 `extra`**：
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,node,npm \
-  --extra box-files/node_modules:/node_modules --extra box-files/fonts:/usr/share/fonts/truetype/saydo
+  --extra box-files/node_modules:/node_modules --extra box-files/fonts:/usr/share/fonts/truetype/myapp
 ```
 
 ```js
@@ -161,17 +161,18 @@ const r = await buildRootfs('box.h5img', {
   programs: ['busybox', 'node', 'npm'],
   extra: [
     { from: 'box-files/node_modules', to: '/node_modules' },
-    { from: 'box-files/fonts', to: '/usr/share/fonts/truetype/saydo' },
+    { from: 'box-files/fonts', to: '/usr/share/fonts/truetype/myapp' },
   ],
   onWarning: (w) => console.warn(w),
 });
 // r.sha256 交给 boot({ rootfsSha256 })；r.warnings 同 onWarning 收到的
 ```
 
-- `<目录>[:<镜像里的路径>]` 的拆法与 `tools/mkimage.mjs` 的 `<hostdir>[:<guest dir>]` 相同（共用 `splitDirSpec`）：在第一个
-  冒号处拆，省略路径即 `/`。
-- 放在系统之后，多个按给的顺序：同一路径上后来的文件替换先前的，目录合并（目录的权限位取后来的，宿主目录用 0755）。替换了
-  系统里已有的东西时逐条警告，免得写错的路径悄悄盖掉 `/bin` 里的程序；命令行打在 stderr，退出码仍是 0：
+- `<目录>:<镜像里的路径>` 在第一个冒号处拆（与 `tools/mkimage.mjs` 的 `<hostdir>[:<guest dir>]` 共用 `splitDirSpec`）。这里路径
+  必须写，漏了是用法错误（退出码 2）：`mkimage` 那样默认放到 `/`，一个字体目录就摊在根下了。真要放到根下写 `:/`。
+- 放在系统之后，多个按给的顺序，合并的规则同 `cp -r`：同一路径上后来的文件替换先前的；目录合并，系统里已有的目录保留
+  自己的权限位，新目录取宿主目录的（`mktemp -d` 建的目录是 0700，放进去之后 box 里不是 root 的进程进不去，先 `chmod 755`）。
+  替换了系统里已有的东西时逐条警告，免得写错的路径悄悄盖掉 `/bin` 里的程序；命令行打在 stderr，退出码仍是 0：
 
   ```
   mkrootfs: warning: extra: box-files/etc/profile replaces the system's file /etc/profile
@@ -182,10 +183,12 @@ const r = await buildRootfs('box.h5img', {
 - 属主一律 0（与 `entriesFromDirectory` 相同），时间与系统其余条目一样取 `SOURCE_DATE_EPOCH`；权限位、符号链接、硬链接照宿主。
 - 宿主目录不存在或不是目录、镜像里的路径不是绝对路径（或带 `..`）：命令行退出码 2，函数抛错，什么都不写。消息写明是哪一个：
   `extra: box-files/fonts: no such directory`、`extra: box-files/a.ttf is not a directory`、
-  `extra: usr/share/fonts (for box-files/fonts) is not an absolute path in the image (without "..")`。
+  `extra: usr/share/fonts (for box-files/fonts) is not an absolute path in the image (without "..")`，命令行漏了路径是
+  `extra: box-files/fonts names no path in the image (write <dir>:<path>)`。
 
 **二、自己拼：`rootfsEntries` + `entriesFromDirectory` + `writeImage`**。要在条目上多做些什么（过滤、改权限、生成文件）时用；
-不做这些时与上面逐字节相同（`tests/integration/rootfs.test.ts` 核对），但没有替换系统文件的警告：
+不做这些时与上面逐字节相同（`tests/integration/rootfs.test.ts` 核对），但没有替换系统文件的警告，合并进系统已有的目录时
+目录的权限位也取后来的（宿主目录的），所以只在这些宿主目录的权限位与系统的相同（通常都是 0755）时才逐字节相同：
 
 ```js
 import { entriesFromDirectory, writeImage } from './tools/mkimage.mjs';
@@ -194,8 +197,8 @@ const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000; // buildRootfs 
 const entries = [
   ...(await rootfsEntries({ appsDir: 'h5box-apps-0.1.0', programs: ['busybox', 'node', 'npm'], onWarning: console.warn })),
   ...entriesFromDirectory('box-files/node_modules', '/node_modules', { mtime }),
-  ...entriesFromDirectory('box-files/fonts', '/usr/share/fonts/truetype/saydo', { mtime }),
-  { path: '/etc/saydo.json', data: '{"lang":"zh"}\n', mode: 0o644 }, // 条目的写法见 tools/mkimage.mjs 开头
+  ...entriesFromDirectory('box-files/fonts', '/usr/share/fonts/truetype/myapp', { mtime }),
+  { path: '/etc/myapp.json', data: '{"lang":"zh"}\n', mode: 0o644 }, // 条目的写法见 tools/mkimage.mjs 开头
 ];
 const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildImage({ entries, mtime }).image
 ```
@@ -238,8 +241,8 @@ const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildIm
 `programs` 带上依赖、不认识的名字与缺需要时的错误；命令行的 `--help`、各种用法错误的退出码 2、打不出时的 1 与 stderr、
 成功时的警告与摘要的一行；有 `demo/apps` 时，`busybox,node,npm` 打两次、与只放了这些文件（符号链接）的目录打出的镜像
 sha256 相同。“an embedder's own files: extra”：后来的文件替换先前的、目录合并（与系统的目录也是）、属主 0、时间取镜像的，
-替换系统里的文件、符号链接、目录各一条警告的原文；`buildRootfs({ extra })` 与 `rootfsEntries` + `entriesFromDirectory` +
+替换系统里的文件、符号链接、目录各一条警告的原文；0700 的宿主目录合并进 `/`、`/etc` 时它们的权限位不变而新目录是 0700；`buildRootfs({ extra })` 与 `rootfsEntries` + `entriesFromDirectory` +
 `writeImage` 打出的镜像逐字节相同（用宿主文件自己的时间则不同）；目录不存在、不是目录、路径不是绝对路径的错误原文；命令行的
-`--extra` 重复给、与函数同样的摘要、警告在 stderr 而退出码 0、三种错误退出码 2。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
+`--extra` 重复给、与函数同样的摘要、警告在 stderr 而退出码 0、四种错误（含漏了路径）退出码 2。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
 对版本 3 与 v0.1.0 写的版本 1、2 的输出；`--sha256` 对上、对不上（退出码 1，stderr 带两个值）、钉版本 1（`EINVAL`）、写法
 不对、缺值（退出码 2）。

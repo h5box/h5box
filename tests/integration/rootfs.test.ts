@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -371,7 +371,7 @@ describe('an image of some programs (docs/images.md)', () => {
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
     const help = run('--help');
     assert.equal(help.status, 0);
-    assert.match(help.stdout, /^usage: node tools\/mkrootfs\.mjs <out\.h5img> \[--apps <dir>\] \[--programs <name,\.\.\.>\] \[--extra <dir>\[:<path>\]\]\.\.\.\n/);
+    assert.match(help.stdout, /^usage: node tools\/mkrootfs\.mjs <out\.h5img> \[--apps <dir>\] \[--programs <name,\.\.\.>\] \[--extra <dir>:<path>\]\.\.\.\n/);
     for (const wrong of [[], [join(tmp, 'x.h5img'), '--programs', 'node'], [join(tmp, 'x.h5img'), '--bogus'], ['a.h5img', 'b.h5img']]) {
       assert.equal(run(...wrong).status, 2, wrong.join(' '));
     }
@@ -512,6 +512,59 @@ describe("an embedder's own files: extra (docs/images.md)", () => {
     }
   });
 
+  it('a directory the system has keeps its mode (as with cp -r); a new one takes the host directory\'s', async () => {
+    // What mktemp -d makes: 0700, at the top and below.
+    const closed = tree('closed', { 'etc/own.conf': 'mine\n', 'own/file': 'mine\n' });
+    for (const d of [closed, join(closed, 'etc'), join(closed, 'own')]) chmodSync(d, 0o700);
+    const modes = async (extra: { from: string; to: string }[]): Promise<(number | null)[]> => {
+      const warnings: string[] = [];
+      const entries = await rootfsEntries({ extra, onWarning: (w) => warnings.push(w) });
+      assert.deepEqual(warnings, []);
+      const { box, kernel } = bootH5Box({ log: () => {} });
+      try {
+        await box.mountImage(buildImage({ entries, mtime: MTIME }).image);
+        if (extra.length) assert.equal(await box.readFile('/etc/own.conf', 'utf-8'), 'mine\n');
+        return ['/', '/etc', '/own'].map((p) => {
+          try {
+            return kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, p, false, null).mode & 0o7777;
+          } catch {
+            return null;
+          }
+        });
+      } finally {
+        box.shutdown();
+      }
+    };
+    const [root, etc] = await modes([]);
+    assert.deepEqual(await modes([{ from: closed, to: '/' }]), [root, etc, 0o700]);
+    // Put together by hand, the later directory's mode is the one: the difference docs/images.md names.
+    const byHand = buildImage({ entries: [...(await rootfsEntries()), ...entriesFromDirectory(closed, '/', { mtime: MTIME })], mtime: MTIME });
+    const byOption = buildImage({ entries: await rootfsEntries({ extra: [{ from: closed, to: '/' }] }), mtime: MTIME });
+    assert.notEqual(byHand.sha256, byOption.sha256);
+  });
+
+  it('a system directory an extra replaced by a file is the embedder\'s from then on: a later extra makes it a directory again', async () => {
+    const first = tree('srv-file', { www: 'a file where a directory was\n' });
+    const second = tree('srv-dir', { 'www/index.html': 'mine\n' });
+    const warnings: string[] = [];
+    const entries = await rootfsEntries({
+      extra: [
+        { from: first, to: '/srv' },
+        { from: second, to: '/srv' },
+      ],
+      onWarning: (w) => warnings.push(w),
+    });
+    assert.deepEqual(warnings, [`extra: ${first}/www replaces the system's directory /srv/www and everything in it`]);
+    const { box } = bootH5Box({ log: () => {} });
+    try {
+      await box.mountImage(buildImage({ entries, mtime: MTIME }).image);
+      assert.equal(await box.readFile('/srv/www/index.html', 'utf-8'), 'mine\n');
+      assert.deepEqual((await box.readDirectory('/srv/www')).map((e) => e.name), ['index.html']);
+    } finally {
+      box.shutdown();
+    }
+  });
+
   it('buildRootfs({ extra }) and rootfsEntries + entriesFromDirectory + writeImage give the same image, byte for byte', async () => {
     const saved = process.env.SOURCE_DATE_EPOCH;
     process.env.SOURCE_DATE_EPOCH = String(MTIME / 1000);
@@ -549,7 +602,7 @@ describe("an embedder's own files: extra (docs/images.md)", () => {
     assert.equal(existsSync(out), false);
   });
 
-  it('the command line: --extra <dir>[:<path>], repeatable; warnings on stderr with exit status 0; mistakes exit with 2', async () => {
+  it('the command line: --extra <dir>:<path>, repeatable; warnings on stderr with exit status 0; mistakes exit with 2', async () => {
     const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
     const env = { ...process.env, SOURCE_DATE_EPOCH: String(MTIME / 1000) };
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env });
@@ -569,6 +622,8 @@ describe("an embedder's own files: extra (docs/images.md)", () => {
       [`${missing}:/x`, `extra: ${missing}: no such directory`],
       [`${join(bin, 'sh')}:/x`, `extra: ${join(bin, 'sh')} is not a directory`],
       [`${modules}:usr/lib`, `extra: usr/lib (for ${modules}) is not an absolute path in the image (without "..")`],
+      // The path is to be said: left out, the directory would be spread over /.
+      [modules, `extra: ${modules} names no path in the image (write <dir>:<path>)`],
     ]) {
       const r = run(join(tmp, 'wrong.h5img'), '--extra', spec);
       assert.equal(r.status, 2, spec);
