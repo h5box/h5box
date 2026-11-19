@@ -39,7 +39,7 @@ box 里的 `process.arch` 是 `wasm32`：用户的 JavaScript 跑在浏览器自
 | @biomejs/biome | 27.9 | @biomejs/wasm-nodejs（只有 API，没有命令行） | 无 | ❌ | 它自己说明；用 Prettier/ESLint |
 | prisma（@prisma/engines） | 26.5 | 7.x 的客户端与 schema 工具是 Wasm | — | ⚠ | `prisma generate` ✅；`migrate` 要 schema-engine 原生二进制（ENOEXEC） |
 | cpu-features | 20.9 | 无 | node-gyp 失败 | ➖ | ssh2 不用它也行 |
-| better-sqlite3 | 17.0 | 无 | 包内只有六种平台的 prebuild | ❌ | 见下文“SQLite” |
+| better-sqlite3 | 17.0 | 无 | 包内只有六种平台的 prebuild | ✅ | 替身落在 `node:sqlite` 上（它自己的测试 361 项过 303），见下文“SQLite” |
 | @rspack/core | 11.9 | @rspack/binding-wasm32-wasi（列入） | 该包 | ✅ | npm 自己选中，构建通过 |
 | bufferutil | 11.8 | 无 | node-gyp 失败 | ➖ | ws 用纯 JS |
 | canvas（node-canvas） | 11.1 | 无 | node-gyp 失败 | ❌ | node-gyp 的说明 |
@@ -133,16 +133,10 @@ npm 按 `process.platform`/`process.arch`（linux、wasm32）挑可选依赖：�
 
 ## SQLite
 
-better-sqlite3 与 sqlite3 没有 Wasm 构建。sqlite3（有安装脚本）在 `npm install` 时由 node-gyp 的替身说明原因与替代；better-sqlite3 13 没有安装脚本（包里带六种平台的 prebuild），打开数据库时它的 `lib/binding.js` 的 `getBinding()` 找不到绑定：替身包住这个函数（FILES 的 `wrap`），抛出 `H5BOX_NO_WASM_BUILD` 说明原因与现在能用的替代，原错误作 `cause`；程序自己传了 `nativeBinding` 选项的照常用它。现在可行的路：
+box 里的 Node 有 `node:sqlite`，better-sqlite3 由替身落在它上面，数据库是 box 文件系统里的真实文件（[node-sqlite.md](node-sqlite.md)）。`sqlite3` 包（异步 API，有安装脚本）还不支持：`npm install` 时由 node-gyp 的替身说明原因与替代。另有两个不靠原生库的选择：
 
 - **node-sqlite3-wasm**（MIT）：SQLite 编成 Wasm，同步 API，数据库是 box 文件系统里的真实文件（实测建表、插入、查询，文件 8 KiB）。
 - **sql.js**（MIT）：内存数据库，可导出到文件（实测通过）。
-- **Node 自带的 `node:sqlite`**：要做（主会话已定，排在本轮之后，因为要在工作站重编原生库）。需要的东西：
-  - **SQLite**：3.54.1，与 Node 26.13.1 的 `deps/sqlite` 同版本；工具链的 `build-python.sh` 已在取同一个源码包（`sqlite-autoconf-3540100`，sha256 `926ef8d3…6d64e`）。只编合并后的 `sqlite3.c`，进 `node-native.wasmlib`（与 Mbed TLS、nghttp2 同一个实例，约多 600–700 KB）。
-  - **编译选项**：Node 的那一组（`deps/sqlite/sqlite.gyp`）：`SQLITE_DEFAULT_MEMSTATUS=0`、`SQLITE_ENABLE_COLUMN_METADATA`、`_DBSTAT_VTAB`、`_FTS3`、`_FTS3_PARENTHESIS`、`_FTS5`、`_GEOPOLY`、`_MATH_FUNCTIONS`、`_PERCENTILE`、`_PREUPDATE_HOOK`、`_RBU`、`_RTREE`、`_SESSION`；box 另加 `SQLITE_THREADSAFE=0`（每个线程一个原生库实例）、`SQLITE_OMIT_LOAD_EXTENSION`（box 里没有 dlopen 机器码）、`SQLITE_OS_OTHER=1` 加一个自己的 VFS。原生库现在不碰 box（只自己处理 mmap 与时钟），SQLite 要读写文件：VFS 的 xOpen/xRead/xWrite/xTruncate/xSync/xFileSize/xDelete/xAccess/xFullPathname/xLock/xUnlock/xCheckReservedLock 写成导入函数，由 TypeScript 经内核调用实现（与 nghttp2 的 `h2cb_*` 回调同一个做法）；锁先按进程内实现，跨进程的锁看内核是否有 fcntl 记录锁再定。xRandomness、xCurrentTime 用宿主的。
-  - **原生库要导出的函数**：`sqlite3_` 的 open_v2、close_v2、exec、prepare_v3、step、reset、finalize、clear_bindings、bind_blob64/double/int64/null/text64、bind_parameter_count/index/name、column_count/name/type/int64/double/text/blob/bytes/decltype/database_name/table_name/origin_name、changes64、last_insert_rowid、errcode、extended_errcode、errmsg、errstr、busy_timeout、get_autocommit、db_filename、db_config、limit、sql、expanded_sql、stmt_busy、stmt_status、create_function_v2、create_window_function、aggregate_context、user_data、result_*、value_*（含 dup、free）、set_authorizer、serialize、deserialize、backup_init/step/remaining/pagecount/finish、create_module_v2、declare_vtab、vtab_config，`sqlite3session_` 的 create、attach、changeset、patchset、delete，`sqlite3changeset_apply`；再加回调的蹦床（自定义函数与聚合、窗口函数、授权、changeset 的冲突与过滤、虚表模块）与内存的 alloc/free（原生库已有）。
-  - **绑定**：照 `src/node_sqlite.cc`（5430 行）移植 `internalBinding('sqlite')`：`Database`（open/close、exec、prepare、function、aggregate、createModule、setAuthorizer、serialize/deserialize、createSession、applyChangeset、createTagStore、limits、location、isOpen、isTransaction；loadExtension 报不支持）、`Statement`（run/get/all/iterate、columns、expandedSQL、sourceSQL、stat、各种 set*）、`Session`、`SQLTagStore`、`backup()`（Node 在线程池里分步，box 在事件循环里分步）、`constants`，类型转换与错误（`ERR_SQLITE_ERROR` 带 errcode、errstr）照文档；`process.versions.sqlite`。估计 TypeScript 2000–2500 行加 C 胶水 300–500 行，比第八波的 http2（1890 行加 531 行 C）大一些。验证用 Node 自己的 `test/parallel/test-sqlite-*.js`（`run-node-tests.mjs` 加一个领域）。
-  - **better-sqlite3 的替身**：接口已留好，就是上面 `getBinding` 失败后调用的 `betterSqlite3(error)`（`standins.cjs`）。有了 `node:sqlite` 后在那里返回一个对象，实现 better-sqlite3 的插件接口（`initialize(SqliteError, …)`、`Database`、`Statement`、`Backup` 等 `lib/methods` 用到的方法），落到 `DatabaseSync` 上；better-sqlite3 自己的 JavaScript 照常跑。估计 300–400 行。Drizzle、Kysely 等用 better-sqlite3 的库随之可用。
 
 ## Next.js
 
