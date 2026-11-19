@@ -1130,6 +1130,7 @@ WebCodecs，量出上面的数字。
 | 临时上下文里没有 OPFS（`getDirectory()` 报 `UnknownError`） | Playwright 的 WebKit | 演示页的 `/mnt/work` 写出原因；e2e 的 OPFS 用例在持久上下文里跑，快照的浏览器步骤也挪了进去（cda6fde，之前 `82-snapshots` 在 WebKit 失败的就是这个） |
 | `FileSystemWritableFileStream.write()` 收到 `Uint8Array` 视图时写进整个底层缓冲区，视图的偏移与长度被忽略（三次 7 字节的写入得到 28 字节，再改名后文件末尾多一截 NUL） | WebKit | 交给 `write()` 之前，不是整块缓冲区的视图先复制成完整的一份（`shared/dir-access.ts` 的 `wholeView()`，f26458b）；测试的假目录句柄照 WebKit 的样子写整个缓冲区，没有这个修复时本机就有 11 项失败 |
 | `crypto.subtle.digest` 不收共享内存（SharedArrayBuffer）上的视图，抛 `TypeError`：规范的行为（WebIDL 的 `BufferSource` 不带 `[AllowShared]`），不是哪家的缺陷 | Node 与三种浏览器（Node 22、Chromium 153 的说法：“must not be shared”“is a view on a SharedArrayBuffer, which is not allowed”） | 算 SHA-256 前，不在普通 ArrayBuffer 上的视图先复制一份（`src/shared/sha256.ts`）：`box.mountImage(字节)` 给的可能就是这种视图，不复制时带摘要打开就失败（`tests/unit/image.test.ts` 有这一项） |
+| `TextDecoder.decode` 不收共享内存上的视图，抛 `TypeError`（“The provided ArrayBufferView value must not be shared”） | Chromium 153（实测；Node 22 收） | 通道与进程内存里的字节解码成字符串前先复制（`src/shared/codec.ts` 的 `utf8Decode` 与消息解码）；只在 Node 里跑的测试看不出这一条 |
 
 **已知缺口**（找到原因的写原因，没找到的如实写）：
 
