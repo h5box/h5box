@@ -14,7 +14,7 @@
   exec、线程用，`KernelOptions.workerReuse` 默认开；内存池 `mempool.ts` 空闲时只清写过的部分（`Mm.dirtyBytes`）。
 - 进程间不共享内存：描述符 `net/scm.ts`、命名信号量 `sys/psem.ts`、文件锁 `fs/locks.ts`；`MAP_SHARED` 是副本，冲突得 `ENODEV`。
 - agent 接口：`box.exec`（超时、AbortSignal 结束整棵进程树，输出截头尾）、`writeStdin`、`kill`、`terminate`；
-  `src/agent/`（`h5box/agent` = `dist/agent.js`）：shell 会话、后台进程、文件工具、Claude/OpenAI/通用适配；
+  `src/agent/`（`h5box/agent` = `dist/agent.js`）：shell 会话（中止即结束这条命令起的全部进程）、后台进程、文件工具、三种适配；
   远程通道 `src/agent/remote/`（页面发起连接）与 MCP（`h5box/agent/mcp`），见 `src/agent/AGENTS.md`。
 - 出站网络（`NetBackend`，`kernel/net/backend.ts`）：Wisp 网关 `gateway/`（`network: { wisp, dns }`，UDP 按端口
   放行）；Node 直连（`--net direct`）；免网关的 fetch 网络（`network: { fetch }`，`net/fetch*.ts`：TLS 由 tlsproxy
@@ -43,7 +43,7 @@
 - 工具链：C/C++ `tools/toolchain/`（镜像 `h5box-toolchain:w10`：LLVM 23、wali-musl、libc++；FFmpeg 默认 LGPL）；
   Rust `tools/toolchain/rust/`（`h5box-toolchain-rust:w10`）；都在工作站的 Docker 里。自带测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`typecheck`、`test`（单元 + 集成）、`test:e2e`（Chromium；`BROWSER=firefox|webkit`、
-  `STEPS=<正则>`、`STEP_TIMEOUT=<秒>`）、`serve`、`build:programs`（改 C 后）、`test:compat`（与真实 Linux 比对）。
+  `STEPS=<正则>`）、`serve`、`build:programs`、`test:compat`（与真实 Linux 比对）、`build:rootfs`、`pack:dist`。
 - 测试：共用用例 `tests/integration/*-cases.ts`（Node 和浏览器都跑），环境 `http-box.ts`；夹具 `tests/fixtures/<名>/`
   （lockfile 入库，`tools/nodejs/fetch-fixtures.mjs` 取，缺了就跳过）；对真实互联网的手工检查 `tests/e2e/demo-smoke.mjs`。
 - 运行环境：页面（或 frame）要跨源隔离；没有共享内存时 boot() 当即以 `EOPNOTSUPP` 拒绝（按 `code` 判断）或回退到精简 box。
@@ -156,7 +156,8 @@ flowchart TB
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件工具与三种适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
-- `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、性能、各浏览器、给 agent 的说明。
+- `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的目录句柄、各浏览器。
+- `docs/images.md`：按清单打镜像：程序目录里有什么镜像里就有什么、`--programs`、依赖的两张表、例子与大小。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性、安全边界、数字与限制。
@@ -198,8 +199,8 @@ flowchart TB
 - 合并前 `typecheck`、`npm test`、`test:e2e` 带和不带 `demo/apps` 各一遍全绿（本机只有 Chromium）；改内核 Worker、进程 Worker、
   Portal、frame 后在工作站（`h5box-playwright:1.63-all`）重跑：Node、Chromium、Firefox 全绿才合并，WebKit 只作记录。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
-  NOTICE；随 release 分发的程序附许可文本与清单、对应源码放同一个 release，链接进第三方程序的自有源文件 `Apache-2.0 OR MIT`。
-  不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不写进提交、代码和文档。
+  NOTICE（打进浏览器产物的 npm 包不在其中，`pack:dist` 即失败）；随 release 分发的程序附许可文本与清单、对应源码放同一个
+  release，链接进第三方程序的自有源文件 `Apache-2.0 OR MIT`。不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
 - 联网只经 `NetBackend`，内核不直接用宿主的网络 API；wisp-js（LGPL）只在 `gateway/` 里用、版本钉死。不重复实现：
   Wisp 编解码只在 `shared/wisp.ts`，接入检查只在 `node/guard.ts`，ClientHello 与 WebSocket 帧的解析在 `shared/`。
@@ -208,7 +209,7 @@ flowchart TB
 - 包装或转发对象（如给 Platform 加日志）时用展开保留未知成员，别的分支新增的可选接口才不会丢。
 - 工具链镜像以仓库里的 Dockerfile 为准（Rust 镜像以 C 镜像为底）：合并改动后在工作站重建并重编受影响的程序；wasm-ld 的
   “signature mismatch” 警告当错误查，strip 时保留 `target_features`。自带的 C 程序只用 `tools/build-programs.mjs` 构建：
-  改 `userland/`、`tests/programs/` 后重跑并提交产物，合并后在工作站统一重编核对；按需下载的程序在 `tools/userland.mjs` 一行一个。
+  改 `userland/`、`tests/programs/` 后重跑并提交产物；按需下载的程序在 `tools/userland.mjs` 一行一个，镜像装什么由 mkrootfs 两张表定。
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
@@ -241,10 +242,10 @@ flowchart TB
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 11-18 23:10 用户决定：SayDo 九期要的 17 件（清单由 SayDo 统筹会话发来，挡着它的是 1、3、6、9、10）随 v0.2.0 发；各批不并行。
-- 11-19 SayDo 九期合入 `main`：01:45 挡着的 5 件（3d84256：精简 box 的挂载与 `#!`、跨源起 Worker、frame 的 `parent`）；03:31
-  frame 一批（7a10dbe：被嵌入页 CSP 拦下 `EACCES`、frame 没了 `EIO` 与 `box.onFailure`、`enablePortals({ csp })`）；
-  06:03 挂载一批（2442298：自己写的目录句柄两种 box 都能挂、只读错误报 `EROFS`、`box.invalidate`、`writeFile` 等写回）。
+- 11-19 SayDo 九期各批合入 `main`：01:45 挡着的 5 件（3d84256）；03:31 frame 一批（7a10dbe）；06:03 挂载一批（2442298）；
+  08:00 会话与发布件（8561901：中止结束命令起的全部进程而超时不变、镜像带 `pip`、`--programs`、`pack:dist`）。
 - 踩坑：Chromium 克隆类的实例不报错、只丢掉原型上的方法（带函数的字段才抛 DataCloneError）；单元测试里 MessageChannel 不关，test runner 不退出。
+- 踩坑：box 里在 fork 与 exec 之间的进程会漏掉 ^C（中止时补发）；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
   兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
@@ -269,7 +270,7 @@ flowchart TB
 - 踩坑：被移除的 iframe，MessagePort 关闭和 pagehide 都不可靠（用 Web Lock）；被策略拦下的 iframe 在 Firefox、WebKit 不触发 load；
   WebKit 对 CORS 请求也查 CORP；跨站 iframe 的存储和 SW 按顶层站点分区（127.0.0.1 与 localhost 是两个站点）；没有 DIP 时 frame 主线程
   与同源预览页共用事件循环（会被占住）；后台标签页的链式定时器会降到每分钟一次；同源的非 Portal 文档放进子 iframe 能绕过预览页的 CSP。
-- 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的 heredoc、很长的复合命令会被 worktree
-  检查拦下；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
+- 踩坑（子代理）：worktree 可能从 `main` 起头，任务书写明先对齐工作分支；带 git 字样的参数或 heredoc、多行 heredoc 会被 worktree
+  检查拦下（写成文件再跑）；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
   核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。读日志时含 ws:// 的行替换掉地址再看，整行滤掉会漏报。
 - 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；报错带地址和步骤。
