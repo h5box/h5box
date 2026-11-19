@@ -8,7 +8,9 @@
 // last saved, and writes the differences to a store (IndexedDB in a browser):
 // entries that are new or changed, and whiteouts for entries of the lower
 // layer that are gone. On boot, the saved records are applied on top of the
-// fresh system, so removals, renames and type changes last as well.
+// fresh system, so removals, renames and type changes last as well. Only
+// records in the persisted trees are: the store is writable by any JavaScript
+// of the origin, and a record of /bin/sh would otherwise replace the shell.
 
 import { E, KError } from '../shared/errno.ts';
 import { isImageFile, isImageOriginal, isImagePlaced } from './fs/imagefs.ts';
@@ -147,9 +149,25 @@ export class Persistence {
     };
   }
 
-  /** Applies the saved records on top of the current filesystem. Returns their number. */
+  /**
+   * Applies the saved records of the persisted trees on top of the current filesystem. Returns their
+   * number. The others (saved under a wider `persist`, or written by other JavaScript of the origin) are
+   * not applied but dropped from the store, as the next sync would: one warning names them.
+   */
   async restore(): Promise<number> {
-    const records = await this.store.load();
+    const records: PersistRecord[] = [];
+    const outside: string[] = [];
+    for (const r of await this.store.load()) {
+      if (this.treeOf(r.path) !== null) records.push(r);
+      else outside.push(r.path);
+    }
+    if (outside.length) {
+      const log = (message: string) => this.kernel.platform.log('warn', `persistence: ${message}`);
+      outside.sort();
+      const some = outside.length > 5 ? `${outside.slice(0, 5).join(', ')} and ${outside.length - 5} more` : outside.join(', ');
+      log(`skipped ${outside.length} saved entries outside the persisted trees (${this.roots.join(', ')}), dropping them from the store: ${some}`);
+      await this.store.write([], outside).catch((err: Error) => log(`could not drop them: ${err.message}`));
+    }
     // Parents before children; directory times last, once their entries are in place.
     records.sort((a, b) => a.path.length - b.path.length);
     const times: [Inode, number][] = [];
@@ -168,9 +186,28 @@ export class Persistence {
     return records.length;
   }
 
+  /**
+   * The persisted tree `path` is in, or null: outside them all, in a volatile place the scan leaves out
+   * (one inside a tree, not a tree itself), or not a path as the scan writes them (absolute, without "."
+   * and "..", which could lead out of the tree).
+   */
+  private treeOf(path: string): string | null {
+    if (typeof path !== 'string' || !path.startsWith('/')) return null;
+    if (path !== '/' && path.slice(1).split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
+    const under = (dir: string): boolean => dir === '/' || path === dir || path.startsWith(`${dir}/`);
+    const root = this.roots.find(under);
+    return root === undefined || VOLATILE_PATHS.some((v) => v.length > root.length && under(v)) ? null : root;
+  }
+
   /** Puts one record in place of what the fresh system has at its path. */
   private apply(r: PersistRecord): Inode | null {
     const k = this.kernel;
+    // Not through a symlink in the tree (one restored just before, say): it would lead out of it. Where the
+    // whole root is persisted, it leads nowhere else.
+    const root = this.treeOf(r.path) as string;
+    for (let at = parentOf(r.path); root !== '/' && at.length > root.length; at = parentOf(at)) {
+      if (this.lookup(at) instanceof MemSymlink) throw new KError(E.LOOP, `${at} is a symlink`);
+    }
     const existing = this.lookup(r.path);
     // What the fresh system has there makes way, except a directory that stays one (the records
     // below it say what changed in it) and a file that stays one: it is rewritten in place, which

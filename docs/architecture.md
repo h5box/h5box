@@ -233,6 +233,7 @@ await box.enablePortals({
 - 下层是启用持久化那一刻文件系统里已有的一切：内核生成的基础系统和已挂载的镜像（`boot()` 先挂镜像、再启用持久化、再恢复）。按路径记下每一项的 inode 及其 mode、mtime、size。每次启动都会先重建出同样的下层。
 - 同步时遍历持久化的树：与下层同一路径上是同一个 inode 且属性未变的项跳过；启用之后才挂载的镜像里，位置没变（父目录也在原位）且未改的项也跳过；其余的与上次保存的状态比较，变了才写。下层有、现在没有的路径记一条 whiteout（`kind: 'whiteout'`）；父目录也不在、或已不是目录时不记，由父目录那一条覆盖。
 - 恢复时记录按路径长度排序。每条记录先移走新系统在该路径上的东西（目录仍是目录、文件仍是单链接文件时除外，文件原地改写，不动父目录的时间），whiteout 只做删除；目录的时间最后统一设置，所以恢复后马上同步不会写任何东西。
+- 只放回持久化的树里的记录：路径要像扫描写的那样（绝对、不带 `.`、`..` 与空段）、在某棵树里、不在树里跳过的 `/tmp`、`/run`。树外的（`persist` 从宽改窄之后的旧记录，或同源的 JS 塞进 IndexedDB 的 `/bin/sh`）不放回，当即从存储里删掉（与以前“放回一次、下次同步再删”结果相同），内核日志记一条 warn：`persistence: skipped 2 saved entries outside the persisted trees (/root, /home), dropping them from the store: /bin/sh, /etc/profile`（最多举 5 个，其余写“and N more”）。树里经符号链接往下的记录（一条把 `~/etc` 记成指向 `/etc` 的链接、一条 `~/etc/profile`）也不放回：`could not restore …: ELOOP: … is a symlink`，下次同步删掉。根是 `/` 时树外没有东西，只有 `/tmp`、`/run` 里的不放回（以前也是放回一次、下次同步再删），符号链接也不查。
 - 于是删除、改名（旧路径一条 whiteout、新路径一条普通记录）、文件、目录、符号链接之间的类型变化、删掉目录再建一个同名目录，都能跨重启保留。
 - `persist: ['/']` 持久化整棵树，只存与下层的差异：跳过其他挂载（`/dev`、`/proc`、tmpfs、bind）和 `/tmp`、`/run`（`VOLATILE_PATHS`；显式列为根时照常保存），嵌套的根合并成一个。没动过的系统同步出 0 条记录，也不加载任何镜像文件。在 Node 里测得：带 BusyBox 的演示系统一次同步约 0.5 ms，再加一个一万个文件的镜像约 10 ms，启用时记下层分别约 1 ms 和 9 ms。演示页用的是 `['/']`。
 - `boot()` 的默认仍是 `/root`、`/home`：嵌入方会发布新镜像，整树覆盖层会让用户碰过或删掉的系统文件一直盖住新版本，而这里没有包管理器来调和；家目录就像容器的数据卷，最符合“镜像 + 用户数据”的预期。演示页的镜像和页面一起发布，访客可以清除站点数据重来，所以选择整树，让它表现得像一台机器。
@@ -581,7 +582,7 @@ try {
 | 镜像缓存里的头和索引（Cache API `h5box-images`，`/.h5box-image/head?<URL>`） | 带 `If-None-Match` 重新验证，304 时直接用 | 换成另一个镜像的（配上它的块），box 跑被换的程序 | 给了摘要（`rootfsSha256`、`snapshotSha256`、`mountImage(…, { sha256 })`）：**堵上**，对不上就丢掉、从服务器重取，服务器的也对不上就 `EIO`。没给：堵不上 |
 | 镜像缓存里的块（`/.h5box-image/<id>/<块号>`） | 读到哪块取哪块 | 程序的字节被改 | 版本 3：按索引里的 SHA-256 核对，对不上丢掉重取（给没给摘要都这样，但没给摘要时索引本身可能也被换了）。版本 1、2 只有 CRC-32，补 4 个字节就对上 |
 | 嵌入方存在这个源上的快照（OPFS、IndexedDB 里的导出，`boot({ snapshot })`） | 按 slice 读 | 同上 | 给了 `snapshotSha256`：**堵上**（层的索引还钉住下层的摘要）。条件见下面“摘要放在哪里” |
-| 持久化（IndexedDB `h5box:<storageKey>`） | 启动时把存的记录全部放回去：`persist.ts` 的 `restore()` 按记录里的路径放，不看它在不在 `persist` 的树里 | 任意路径的文件被换（`/bin/sh`、`/etc/profile`）；就算只放回 `persist` 的树，`~/.profile`、`~/.bashrc` 也在登录时执行 | **堵不上**：它是 box 不断在变的状态，没有能钉住它的值。靠别的手段：不信任的 JS 不与持久化共用一个源（frame 的子域名分开，见“部署”），或者不开持久化、改成导出快照并带 `snapshotSha256` 启动 |
+| 持久化（IndexedDB `h5box:<storageKey>`） | 启动时 `persist.ts` 的 `restore()` 只放回 `persist` 的树里的记录（不经 `..` 与树里的符号链接）；树外的不放回、从存储里删掉，内核日志记一条 warn | 树里的文件被换：`~/.profile`、`~/.bashrc` 在登录 shell 里执行（演示页的终端；agent 的 shell 会话不读），`~` 下的配置照用（`~/.npmrc`、`~/.gitconfig`），在 `~` 下跑的 node 先找 `~/node_modules`；`persist: ['/']` 时整个系统都在树里 | **堵不上**：它是 box 不断在变的状态，没有能钉住它的值，而树里总有登录时执行的文件，换不掉 `/bin/sh` 也换得了登录后跑什么。对策：按 box 分源，不信任的 JS 不与持久化共用一个源（frame 的子域名分开，见“部署”）；或者不开持久化、改成导出快照并带 `snapshotSha256` 启动 |
 | Portal 的 Service Worker 的注册 | 浏览器按注册把 Portal 的请求交给它 | 注销：Portal 停摆（拒绝服务）。重新注册只能用这个源的服务器上已有的脚本（SW 脚本的请求不经 SW，也不能是 `blob:`），推荐的部署里那只有 h5box 的文件 | 靠别的手段：`enablePortals({ csp })` 带 `worker-src 'none'`，Portal 页面就注册不了；专用 Worker 里没有 `navigator.serviceWorker`（Chromium 153 实测），frame 里 CSP 的 `worker-src` 也只放行 `portal.sw.js`。注销堵不上 |
 | SW 脚本本身 | 浏览器自己存，不在 Cache API 里 | — | JS 写不到 |
 | Portal SW 的客户端表（Cache `h5box-portal-clients`） | SW 重启后读回 | 把一个文档的子资源导到同一个源上别的 box 或端口 | 堵不上；只影响已经打开的文档（客户端 id 每个文档随机），不进以后起的 box |
