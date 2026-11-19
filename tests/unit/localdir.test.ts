@@ -656,6 +656,36 @@ describe('a directory of the user\'s disk', () => {
     }
   });
 
+  it('reads a directory it made again when another is moved over it, though the news of its own making was lost', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'next/b.txt': 'b', 'next/sub/y.txt': 'y' });
+      const t = await setup(dir);
+      assert.deepEqual(await t.ls('/mnt'), ['next']);
+      // The box makes a directory and fills it. That it appeared is never told: the observer's records overflowed,
+      // which it does say. Everything is listed again, and the box no longer waits for news of its own.
+      await t.mkdir('/mnt/out');
+      await t.write('/mnt/out/a.txt', 'a');
+      fs.writeFileSync(path.join(dir, 'out/more.txt'), 'm');
+      tell([{ type: 'unknown', relativePathComponents: [] }]);
+      await until(async () => (await t.ls('/mnt/out')).join() === 'a.txt,more.txt', 'out listed again');
+      // Outside: mv out out.old && mv next out. Told of the directories only: not the box's own doing.
+      fs.renameSync(path.join(dir, 'out'), path.join(dir, 'out.old'));
+      fs.renameSync(path.join(dir, 'next'), path.join(dir, 'out'));
+      tell([
+        { type: 'moved', relativePathComponents: ['out.old'], relativePathMovedFrom: ['out'] },
+        { type: 'moved', relativePathComponents: ['out'], relativePathMovedFrom: ['next'] },
+      ]);
+      await until(async () => (await t.ls('/mnt')).join() === 'out,out.old', 'the top listed again');
+      assert.deepEqual(await t.ls('/mnt/out'), ['b.txt', 'sub']);
+      assert.equal(await t.read('/mnt/out/sub/y.txt'), 'y');
+      assert.deepEqual(await t.ls('/mnt/out.old'), ['a.txt', 'more.txt']);
+      assert.deepEqual(t.errors, []);
+    } finally {
+      uninstall();
+    }
+  });
+
   it('keeps its own idea of a file while it writes it', async () => {
     const dir = tempDir({ 'a.txt': '' });
     const t = await setup(dir);

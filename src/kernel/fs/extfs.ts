@@ -694,8 +694,10 @@ export class ExtFs extends SuperBlock {
   private heard(changes: ExtChange[] | 'unknown' | 'stopped'): void {
     if (changes === 'stopped') this.watching = false;
     if (typeof changes === 'string') {
+      // News was lost, the box's own with it: a directory it made no longer waits to hear that it appeared.
       const all = (d: ExtDir): void => {
         d.stale = true;
+        d.made = false;
         for (const n of d.entries.values()) if (n instanceof ExtDir) all(n);
       };
       all(this.root);
