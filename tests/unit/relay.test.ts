@@ -4,12 +4,8 @@
 // id, slow readers on either side, connections that break mid-stream, TLS.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { connect as tcpConnect, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
 import { WebSocket, type ClientOptions } from 'ws';
@@ -454,27 +450,40 @@ describe('relay: slow readers and broken connections', () => {
   });
 });
 
-describe('relay over TLS', { skip: !hasOpenssl() && 'no openssl' }, () => {
+/**
+ * A wildcard certificate for relay.test and *.relay.test, as an operator would get one, and its key: for
+ * this test only, self-signed, valid until 2126. Made with OpenSSL 3.0 by
+ *   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=relay.test \
+ *     -addext subjectAltName=DNS:relay.test,DNS:*.relay.test -keyout key.pem -out cert.pem
+ * (the fetch network's CertAuthority issues a certificate for one name only).
+ */
+const CERT = `-----BEGIN CERTIFICATE-----
+MIIBpjCCAUygAwIBAgIUFX5ZGOvLv8ZE82QFqFqXvZfEiNkwCgYIKoZIzj0EAwIw
+FTETMBEGA1UEAwwKcmVsYXkudGVzdDAgFw0yNjExMTkxMjE5MDRaGA8yMTI2MTAy
+NjEyMTkwNFowFTETMBEGA1UEAwwKcmVsYXkudGVzdDBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABKKP5bT2xnQ52MG56iUsJcv+bqa29kLcr8QlgMkr0fTVqKSkCd+v
+KecVL0ZXmF7DBjYYgxdEyJK6LhIdsARCo5+jeDB2MB0GA1UdDgQWBBSI9NpMma5A
+qmyHn/JB5zUEB2OstTAfBgNVHSMEGDAWgBSI9NpMma5AqmyHn/JB5zUEB2OstTAP
+BgNVHRMBAf8EBTADAQH/MCMGA1UdEQQcMBqCCnJlbGF5LnRlc3SCDCoucmVsYXku
+dGVzdDAKBggqhkjOPQQDAgNIADBFAiANoV3bHnmVZX7il1dBsixRbcWs7How5D0q
+quOHs1ye7gIhAMy6ijEGFwc+rfRhiW51kks+SFrns6LNSRVLYsaftybE
+-----END CERTIFICATE-----
+`;
+const KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgqV7eGlbNomEaMTL7
+EQqg9cvyZdabboKFVxTkRnwIv5WhRANCAASij+W09sZ0OdjBueolLCXL/m6mtvZC
+3K/EJYDJK9H01aikpAnfrynnFS9GV5hewwY2GIMXRMiSui4SHbAEQqOf
+-----END PRIVATE KEY-----
+`;
+
+describe('relay over TLS', () => {
   let relay: Relay;
-  let dir = '';
-  let ca: Buffer;
+  const ca = CERT;
   before(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'relay-tls-'));
-    // A wildcard certificate, as an operator would get one.
-    execFileSync(
-      'openssl',
-      [
-        ...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=relay.test'],
-        ...['-addext', 'subjectAltName=DNS:relay.test,DNS:*.relay.test', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')],
-      ],
-      { stdio: 'ignore' },
-    );
-    ca = readFileSync(join(dir, 'cert.pem'));
-    relay = await startRelay({ port: 0, token: TOKEN, publicUrl: 'https://relay.test', tls: { cert: ca, key: readFileSync(join(dir, 'key.pem')) } });
+    relay = await startRelay({ port: 0, token: TOKEN, publicUrl: 'https://relay.test', tls: { cert: CERT, key: KEY } });
   });
   after(async () => {
     await relay.close();
-    rmSync(dir, { recursive: true, force: true });
   });
 
   it('serves pages and shares on one port, with HTTP/1.1 only', async () => {
@@ -509,12 +518,3 @@ describe('relay over TLS', { skip: !hasOpenssl() && 'no openssl' }, () => {
     ws.terminate();
   });
 });
-
-function hasOpenssl(): boolean {
-  try {
-    execFileSync('openssl', ['version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
