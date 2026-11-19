@@ -1,6 +1,6 @@
 // The release package of the built files (scripts/pack-dist.mjs): two builds of one tree give the same
 // bytes; once unpacked, sha256sum -c passes; the manifest, the licences and the archive's headers are as
-// docs/architecture.md (构建与发布件) says. It builds dist/ twice (about 15 s each), in a copy of the tree:
+// docs/architecture.md (构建与发布件) says. It builds dist/ twice, in a copy of the tree (a commit of its own):
 // a build rewrites dist/, demo/dist and demo/rootfs.h5img, which browser tests beside it may be serving.
 
 import assert from 'node:assert/strict';
@@ -20,6 +20,11 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
   after(() => rmSync(tmp, { recursive: true, force: true }));
   const repo = join(tmp, 'tree');
   copyTree(join(import.meta.dirname, '../..'), repo);
+  // The copy is a checkout of one commit, whether the tree is one or not: the manifest names it.
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@h5box.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'the tree');
 
   it('two builds give the same package; its sums, manifest, licences and entries check out', () => {
     const pack = (out: string) => {
@@ -57,7 +62,7 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     assert.deepEqual(sums.slice(1).map((l) => l.slice(66)), names.map((n) => `${top}/${n}`));
     const manifest = JSON.parse(readFileSync(join(dir, 'MANIFEST.json'), 'utf8'));
     assert.equal(manifest.version, version);
-    assert.match(String(manifest.commit), /^[0-9a-f]{40}(-dirty)?$|^null$/);
+    assert.equal(manifest.commit, git('rev-parse', 'HEAD'));
     assert.deepEqual(
       manifest.files.map((f: { path: string }) => f.path),
       names.filter((n) => n !== 'MANIFEST.json'),
