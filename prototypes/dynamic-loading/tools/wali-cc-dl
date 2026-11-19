@@ -11,7 +11,9 @@
 # crt1-reactor.o) and no libc of its own (-nostdlib: the main program's libc
 # serves it, its symbols are imports; wasm-ld makes undefined symbols imports
 # only when told, even with -shared). Its memory import must allow what the
-# main program's memory may grow to: 4 GiB. Position-independent code with
+# main program's memory may grow to: 4 GiB. The constructors and the TLS
+# set-up are exported for the loader (unexported, wasm-ld drops the
+# constructors); compiler-rt is linked in (long double, __int128). Position-independent code with
 # default visibility (the WebAssembly driver's default is hidden, which would
 # export nothing).
 llvm=${WALI_LLVM:-/opt/llvm}
@@ -54,4 +56,6 @@ fi
 # shellcheck disable=SC2086
 exec "$llvm/bin/$driver" --target=wasm32-unknown-linux-muslwali --sysroot="$sysroot" $cxx \
   -fPIC -fvisibility=default -pthread -nostdlib --no-wasm-opt \
-  -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@" $post
+  -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 \
+  -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align -Wl,--export-if-defined=__tls_base \
+  "$@" $post "$("$llvm/bin/clang" --target=wasm32-unknown-linux-muslwali -print-libgcc-file-name)"

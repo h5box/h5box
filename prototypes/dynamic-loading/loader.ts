@@ -26,7 +26,7 @@
 import * as A from '../../src/shared/abi.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { K } from '../../src/shared/kcalls.ts';
-import { VAL_I32, prepareModule } from '../../src/wasm/module.ts';
+import { VAL_I32, parseWasm, prepareModule, type WasmInfo } from '../../src/wasm/module.ts';
 import { DylinkError, parseDylink, type Dylink } from './dylink.ts';
 
 // --- the registry's layout (c/h5dl.h) ---------------------------------------------------
@@ -65,6 +65,8 @@ const MAX_DEPS = 15;
 const PATH_MAX = 256;
 const REGISTRY_BYTES = R_LIBS + L_SIZE * MAX_LIBS;
 const KIND_MAIN = 1;
+/** The runtime's setjmp/longjmp family (imports of module wali, or env when a toolchain renames them). */
+const JMP = /^(_|sig)?setjmp$|^(_|sig)?longjmp$/;
 const KIND_LIB = 2;
 const RTLD_GLOBAL = 0x100;
 /** The largest library file it reads. */
@@ -602,9 +604,11 @@ export class Linker {
     const hit = compiled.get(key);
     if (hit) return hit;
     const dylink = parseDylink(bytes);
-    let prepared;
+    let prepared: { bytes: Uint8Array; info: WasmInfo; globalExports: { name: string }[] };
     try {
-      prepared = prepareModule(bytes);
+      const info = parseWasm(bytes);
+      // A library that touches no memory imports none (and has no data, TLS or globals to carry over).
+      prepared = info.memory ? prepareModule(bytes) : { bytes, info, globalExports: [] };
     } catch (err) {
       throw new LoadError(`${path}: invalid module: ${(err as Error).message}`);
     }
@@ -614,7 +618,7 @@ export class Linker {
       throw new LoadError(`${path}: no start function to initialise its data`);
     }
     const mem = prepared.info.memory;
-    if (!mem || !mem.imported || !mem.shared) throw new LoadError(`${path}: does not import a shared memory`);
+    if (mem && (!mem.imported || !mem.shared)) throw new LoadError(`${path}: does not import a shared memory`);
     let module: WebAssembly.Module;
     try {
       module = new WebAssembly.Module(prepared.bytes as BufferSource);
@@ -702,12 +706,14 @@ export class Linker {
     const env: Record<string, unknown> = {};
     const got: Record<string, Record<string, unknown>> = { 'GOT.mem': {}, 'GOT.func': {} };
     const h5box: Record<string, unknown> = {};
+    const imports = { env, ...got, h5box, wali: {} as Record<string, unknown> };
     const created: WebAssembly.Global[] = [];
     let asyncify = false;
     let counted = false;
     const undefinedSyms: string[] = [];
     for (const imp of c.imports) {
-      const weak = d.weakImports.has(`${imp.module}.${imp.name}`);
+      // import-info names the symbol as env.<name>, whether it is imported as a function or through the GOT.
+      const weak = d.weakImports.has(`${imp.module}.${imp.name}`) || d.weakImports.has(`env.${imp.name}`);
       if (imp.module === 'env') {
         const n = imp.name;
         if (imp.kind === 'memory' && n === 'memory') env[n] = rt.mem.memory;
@@ -725,7 +731,7 @@ export class Linker {
           }
           env[n] = rt.exports[n];
           asyncify = true;
-        } else if (imp.kind === 'function' && /^(_|sig)?setjmp$|^(_|sig)?longjmp$/.test(n)) {
+        } else if (imp.kind === 'function' && JMP.test(n)) {
           env[n] = this.jmpImport(n);
         } else if (imp.kind === 'function') {
           const f = this.findFunc(n, scope);
@@ -759,6 +765,9 @@ export class Linker {
           h5box[imp.name] = this.sideDepth;
           counted = true;
         } else undefinedSyms.push(`h5box.${imp.name}`);
+      } else if (imp.module === 'wali' && JMP.test(imp.name)) {
+        // <setjmp.h> declares these as imports of the runtime: as in the main program.
+        imports.wali[imp.name] = this.jmpImport(imp.name);
       } else if (imp.module === 'wali') {
         throw new LoadError(`${path}: makes system calls itself (wali.${imp.name}): a libc linked into a shared library?`);
       } else {
@@ -766,17 +775,16 @@ export class Linker {
       }
     }
     if (undefinedSyms.length) throw new LoadError(`${path}: undefined symbol: ${undefinedSyms.slice(0, 5).join(', ')}`);
-    const usesJmp = c.imports.some((i) => i.module === 'env' && /setjmp$/.test(i.name));
+    const usesJmp = c.imports.some((i) => (i.module === 'env' || i.module === 'wali') && /setjmp$/.test(i.name));
     if (usesJmp && !asyncify) throw new LoadError(`${path}: uses setjmp() but did not go through Asyncify`);
     let instance: WebAssembly.Instance;
     try {
-      instance = new WebAssembly.Instance(c.module, { env, ...got, h5box } as WebAssembly.Imports);
+      instance = new WebAssembly.Instance(c.module, imports as WebAssembly.Imports);
     } catch (err) {
       throw new LoadError(`${path}: ${(err as Error).message}`);
     }
     const ex = instance.exports as Record<string, any>;
     rt.mem.refresh();
-    if (how === 'new' && typeof ex.__wasm_apply_data_relocs === 'function') ex.__wasm_apply_data_relocs();
     // Table slots for every exported function: its own entry if it has one, else one after its range.
     const own = new Map<unknown, number>();
     for (let i = tableBase; i < tableBase + d.tableSize; i++) {
@@ -807,6 +815,8 @@ export class Linker {
     for (const [name, g] of Object.entries(got['GOT.mem'])) {
       if ((g as WebAssembly.Global).value === 0 && data.has(name)) (g as WebAssembly.Global).value = data.get(name)!;
     }
+    // Data that holds addresses: once per process (the memory is shared, and a forked child has it relocated).
+    if (how === 'new' && typeof ex.__wasm_apply_data_relocs === 'function') ex.__wasm_apply_data_relocs();
     // This thread's TLS block.
     let tlsBase = 0;
     const globals = [...c.mutableGlobals.map((n) => ex[n] as WebAssembly.Global), ...created];
@@ -815,6 +825,9 @@ export class Linker {
       if (!saved || saved.length !== globals.length) throw new LoadError(`${path}: fork state does not match`);
       globals.forEach((g, k) => (g.value = saved[k]));
       tlsBase = fork!.tls[index] ?? 0;
+    } else if (how === 'new' && ex.__tls_base instanceof WebAssembly.Global && ex.__tls_base.value) {
+      // The first instance's start function gave it the block in the library's own data.
+      tlsBase = ex.__tls_base.value as number;
     } else if (typeof ex.__wasm_init_tls === 'function') {
       const size = (ex.__tls_size?.value as number) ?? 0;
       const align = Math.max(16, (ex.__tls_align?.value as number) ?? 16);

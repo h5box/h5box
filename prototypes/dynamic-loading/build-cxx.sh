@@ -68,7 +68,10 @@ try libcxx-pic runtimes /tmp/b-pic "$out/cxx-pic" "-fPIC -fvisibility=default" \
   -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
   -DLIBCXXABI_SILENT_TERMINATE=ON -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
-side() { $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
+side() {
+  $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory \
+    -Wl,--max-memory=4294967296 -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align -Wl,--export-if-defined=__tls_base "$@" "$($llvm/clang $T -print-libgcc-file-name)"
+}
 pic="$llvm/clang++ $T -O2 -pthread -fPIC -fvisibility=default -fno-exceptions -nostdinc++ -isystem $out/cxx-pic/include/c++/v1"
 try libcxx.o $pic -c "$c/libcxx.cpp" -o "$out/obj/libcxx-pic.o"
 try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a"

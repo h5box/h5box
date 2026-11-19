@@ -20,7 +20,7 @@ export interface Dylink {
 }
 
 const SYM_BINDING_WEAK = 1;
-const SYM_TLS = 0x400;
+const SYM_TLS = 0x100;
 /** Reasonable bounds: a library asks for no more than this (the process memory is at most 4 GiB). */
 export const MAX_LIB_MEMORY = 1 << 30;
 export const MAX_LIB_TABLE = 1 << 20;

@@ -51,6 +51,11 @@ try wasm-ld-version $llvm/wasm-ld --version
 # driver passes -fvisibility=hidden); a shared library's symbols must be
 # default, or nothing is exported.
 pic() { wali-cc -O2 -fPIC -fvisibility=default "$@"; }
+# compiler-rt (long double, __int128): the main program does not export it, so each side module links it in.
+rt=$($llvm/clang $T -print-libgcc-file-name)
+# What the loader needs exported: the constructors (otherwise wasm-ld drops them
+# and __wasm_call_ctors is empty) and TLS set-up for threads after the first.
+side_exports="-Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align -Wl,--export-if-defined=__tls_base"
 
 note "side module: how the driver links -shared"
 try driver-shared $llvm/clang $T -shared -fPIC -### -o "$out/obj/x.so" "$c/libdep.c"
@@ -70,7 +75,8 @@ try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--
   -Wl,--shared-memory -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-c.so" "$out/obj/libbasic.o"
 side_flags=
 if [ ! -f "$out/obj/libbasic-b.so" ] && [ -f "$out/obj/libbasic-c.so" ]; then side_flags="-Wl,--experimental-pic"; fi
-side() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
+side0() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 $side_exports "$@"; }
+side() { side0 "$@" "$rt"; }
 echo "side link: clang -shared -nostdlib -pthread --no-entry $side_flags --shared-memory --max-memory=4GiB" | tee -a "$log"
 try hidden-visibility side -o "$out/obj/libbasic-hidden.so" "$out/obj/libbasic-hidden.o"
 try bsymbolic side -o "$out/obj/libbasic-bsymbolic.so" "$out/obj/libbasic.o" -Wl,-Bsymbolic
@@ -97,10 +103,9 @@ try nothreads-plain-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry -Wl,-
 
 note "long double and 128-bit integers (compiler-rt)"
 pic -c "$c/libld.c" -o "$out/obj/libld.o"
-rt=$($llvm/clang $T -print-libgcc-file-name)
 echo "builtins: $rt" >>"$log"
-try libld-imports side -o "$out/lib/libld.so" "$out/obj/libld.o"
-try libld-static-builtins side -o "$out/lib/libld-rt.so" "$out/obj/libld.o" "$rt"
+try libld-imports side0 -o "$out/lib/libld.so" "$out/obj/libld.o"
+try libld-static-builtins side -o "$out/lib/libld-rt.so" "$out/obj/libld.o"
 
 note "setjmp in a side module: through Asyncify, or with WebAssembly exceptions"
 pic -c "$c/libsj.c" -o "$out/obj/libsj.o"
@@ -114,7 +119,7 @@ note "C++ with the image's libc++ (not position-independent)"
 try libcxx.o wali-c++ -O2 -fPIC -fvisibility=default -c "$c/libcxx.cpp" -o "$out/obj/libcxx.o"
 try libcxx-static-libcxx $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libcxx-image.so" "$out/obj/libcxx.o" "$sysroot/lib/libc++.a"
-try libcxx-imports side -o "$out/lib/libcxx-imports.so" "$out/obj/libcxx.o"
+try libcxx-imports side0 -o "$out/lib/libcxx-imports.so" "$out/obj/libcxx.o"
 
 note "the bench module: SQLite"
 if [ -n "${SQLITE_TARBALL:-}" ] && [ -f "$SQLITE_TARBALL" ]; then
@@ -171,12 +176,20 @@ if [ -f "$out/libc-vis/libc.a" ] || try libc-vis sh "$here/build-libc.sh" "$out/
   mkdir -p "$out/sysroot-vis"
   cp "$out/libc-vis/libc.a" "$out/sysroot-vis/libc.a"
   try libc-vis-dl dlstubs "$out/sysroot-vis/libc.a"
+  # Exported, every public function is kept, and with it references a program
+  # never reaches (c/libc-gaps.c); without them, whole-archive linking fails.
+  wali-cc -O2 -c "$c/libc-gaps.c" -o "$out/obj/libc-gaps.o"
+  try libc-vis-gaps $llvm/llvm-ar rs "$out/sysroot-vis/libc.a" "$out/obj/libc-gaps.o"
   try libc-vis-whole wholeable "$out/sysroot-vis/libc.a"
-  cat "$out/sysroot-vis/libc.a.removed" >>"$log"
+  echo "removed from the default-visibility libc: $(cat "$out/sysroot-vis/libc.a.removed")" | tee -a "$log"
   # The same static program against both: does default visibility change it?
   wali-cc -O2 -o "$out/obj/hello-image.wasm" tests/programs/musl/hello.c
   wali-cc -O2 -L"$out/libc-vis" -o "$out/obj/hello-vis.wasm" tests/programs/musl/hello.c
   try hello-same-bytes cmp "$out/obj/hello-image.wasm" "$out/obj/hello-vis.wasm"
+  for v in image vis; do
+    $llvm/llvm-strip --strip-all --keep-section=target_features -o "$out/obj/hello-$v-stripped.wasm" "$out/obj/hello-$v.wasm"
+  done
+  try hello-same-code cmp "$out/obj/hello-image-stripped.wasm" "$out/obj/hello-vis-stripped.wasm"
 fi
 
 # --- the main program ---------------------------------------------------------------

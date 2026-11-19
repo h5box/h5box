@@ -60,7 +60,7 @@ function prepare(mode: string, input: string, output: string, extra: string[] = 
 const lib = (n: string): string => join(out, 'lib', n);
 const mainPath = prepare('main', join(out, 'dltest.wasm'), 'dltest.wasm');
 const unwindList = `${mainPath}.unwind`;
-const LIBS = ['libbasic.so', 'libdep.so', 'libuse.so', 'libmaintls.so', 'libld.so', 'libld-rt.so', 'libcxx.so', 'libcxx-imports.so'];
+const LIBS = ['libbasic.so', 'libdep.so', 'libuse.so', 'libmaintls.so', 'libld.so', 'libld-rt.so', 'libcxx.so', 'libcxx-imports.so', 'libc++.so', 'libcxx-dyn.so'];
 for (const n of LIBS) {
   prepare('side-plain', lib(n), `plain/${n}`);
   prepare('side-async', lib(n), `async/${n}`, [unwindList]);
@@ -72,6 +72,7 @@ prepare('side-async', lib('libsqlbench.so'), 'bench/async-all.so');
 prepare('side-async', lib('libsqlbench.so'), 'bench/async-listed.so', [unwindList]);
 prepare('program', join(out, 'benchmain.wasm'), 'benchmain.wasm');
 for (const n of ['libunres.so', 'libsig.so']) prepare('side-plain', lib(n), `plain/${n}`);
+prepare('side-plain', join(out, 'rust', 'librsprobe.so'), 'rust/librsprobe.so');
 
 // --- the box ----------------------------------------------------------------------------
 
@@ -127,7 +128,7 @@ function boot(): Kernel {
 
 /** A module whose dylink.0 asks for 2 GiB of memory. */
 function hugeDylink(): Uint8Array {
-  const sub = [1, 6, 0x80, 0x80, 0x80, 0x80, 0x08, 0];
+  const sub = [1, 8, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0];
   const name = [...new TextEncoder().encode('dylink.0')];
   const payload = [name.length, ...name, ...sub];
   return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, payload.length, ...payload]);
@@ -147,6 +148,8 @@ interface Case {
   argv: string[];
   expect: (r: RunResult) => string | null;
   limits?: { memoryBytes?: number };
+  /** A file under prepared/ the case needs: without it (the toolchain could not build it) the case is skipped. */
+  needs?: string;
 }
 
 const noFail = (r: RunResult): string | null =>
@@ -170,8 +173,13 @@ for (const v of ['plain', 'async']) {
   cases.push({ name: `threads (${v})`, argv: [D, 'threads', `/opt/dl/${v}`], expect: noFail });
   cases.push({ name: `fork (${v})`, argv: [D, 'fork', `/opt/dl/${v}`], expect: noFail });
   cases.push({ name: `exec (${v})`, argv: [D, 'exec', `/opt/dl/${v}`], expect: has(/exec after dlopen: ok/) });
-  cases.push({ name: `maintls (${v})`, argv: [D, 'maintls', `/opt/dl/${v}`], expect: noFail });
+  cases.push({ name: `maintls (${v})`, argv: [D, 'maintls', `/opt/dl/${v}`], expect: noFail, needs: `${v}/libmaintls.so` });
+  cases.push({ name: `long double, compiler-rt from the program (${v})`, argv: [D, 'ld', `/opt/dl/${v}/libld.so`], expect: noFail });
+  cases.push({ name: `long double, compiler-rt linked in (${v})`, argv: [D, 'ld', `/opt/dl/${v}/libld-rt.so`], expect: noFail });
+  cases.push({ name: `C++ with libc++ linked in (${v})`, argv: [D, 'cxx', `/opt/dl/${v}/libcxx.so`], expect: noFail });
+  cases.push({ name: `C++ needing libc++.so (${v})`, argv: [D, 'cxx', `/opt/dl/${v}/libcxx-dyn.so`], expect: noFail });
 }
+cases.push({ name: 'Rust cdylib as a side module', argv: [D, 'rust', '/opt/dl/rust/librsprobe.so'], expect: noFail });
 cases.push({
   name: 'forkcb: Asyncify library on the stack',
   argv: [D, 'forkcb', '/opt/dl/sj/libsj-async.so'],
@@ -218,8 +226,10 @@ if (benchToo) {
 let failed = 0;
 for (const c of cases) {
   if (only && !only.test(c.name)) continue;
-  if (!existsSync(join(prepared, c.argv[0].replace('/opt/dl/', '')))) {
-    console.log(`SKIP ${c.name}: ${c.argv[0]} not built`);
+  const need = [c.argv[0].replace('/opt/dl/', ''), ...c.argv.filter((a) => a.endsWith('.so') && a.startsWith('/opt/dl/')).map((a) => a.replace('/opt/dl/', '')), ...(c.needs ? [c.needs] : [])];
+  const missing = need.find((n) => !existsSync(join(prepared, n)));
+  if (missing) {
+    console.log(`SKIP ${c.name}: ${missing} not built`);
     continue;
   }
   const kernel = boot();

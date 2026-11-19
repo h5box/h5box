@@ -38,16 +38,27 @@ function asyncify(mod, args, optimize) {
   B.clearPassArguments();
   for (const [k, v] of Object.entries(args)) B.setPassArgument(k, v);
   B.setPassArgument('asyncify-verbose', '1');
+  // Binaryen prints its decisions to stdout (it holds on to console.log): read them off the stream.
   const changing = new Set();
-  const log = console.log;
-  console.log = (...a) => {
-    const m = /^\[asyncify\] (.+?) (can change the state|is an import that can change the state)/.exec(String(a[0]));
-    if (m) changing.add(m[1]);
+  const write = process.stdout.write;
+  let pending = '';
+  process.stdout.write = (chunk, ...rest) => {
+    pending += String(chunk);
+    const lines = pending.split('\n');
+    pending = lines.pop();
+    for (const line of lines) {
+      const m = /^\[asyncify\] (.+?) (can change the state|is an import that can change the state)/.exec(line);
+      if (m) changing.add(m[1]);
+      else if (line) write.call(process.stdout, line + '\n');
+    }
+    const cb = rest.find((r) => typeof r === 'function');
+    if (cb) cb();
+    return true;
   };
   try {
     mod.runPasses(['asyncify']);
   } finally {
-    console.log = log;
+    process.stdout.write = write;
   }
   B.clearPassArguments();
   if (optimize) mod.optimize();
@@ -76,13 +87,14 @@ export function prepareMain(bytes, optimize) {
   }
 }
 
-const SJ = ['setjmp', '_setjmp', 'sigsetjmp'];
+// <setjmp.h> declares the setjmp family as imports of module wali.
+const SJ = ['setjmp', '_setjmp', 'sigsetjmp'].flatMap((n) => [`wali.${n}`, `env.${n}`]);
 
 export function prepareSideAsync(bytes, optimize, unwindList) {
   const mod = read(bytes);
   try {
     const args = { 'asyncify-import-globals': '1' };
-    if (unwindList) args['asyncify-imports'] = [...SJ, ...unwindList].map((n) => `env.${n}`).join(',');
+    if (unwindList) args['asyncify-imports'] = [...SJ, ...unwindList.map((n) => `env.${n}`)].join(',');
     const changing = asyncify(mod, args, optimize);
     if (!mod.validate()) throw new Error('invalid module after asyncify');
     return { bytes: mod.emitBinary(), instrumented: changing.size };

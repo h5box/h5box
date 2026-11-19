@@ -34,10 +34,12 @@ fetch() {
   echo "$3  $2" | sha256sum -c --quiet -
 }
 
-# Build tools in the build machine's Python.
+# Build tools in the build machine's Python, from wheels fetched beforehand
+# (WHEELS, default $PYTHON_SRC/wheels): that Python has no ssl module.
+wheels=${WHEELS:-$src/wheels}
 step "$buildpy/bin/python$pyver" -m ensurepip
-step "$buildpy/bin/python$pyver" -m pip install --quiet meson==1.12.1 meson-python==0.22.1 cython==3.3.1 \
-  pyproject-metadata==0.12.1 packaging==26.3
+step "$buildpy/bin/python$pyver" -m pip install --quiet --no-index --find-links "$wheels" meson==1.12.1 \
+  meson-python==0.22.1 cython==3.3.1 pyproject-metadata==0.12.1 packaging==26.3
 
 # The target Python as seen from the build machine.
 fake="$out/target-python"

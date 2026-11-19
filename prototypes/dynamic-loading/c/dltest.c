@@ -15,6 +15,7 @@
 //   dltest maintls DIR          a side module using a TLS variable of the main program
 //   dltest rust LIB             a Rust cdylib built as a side module (rust/probe.sh)
 //   dltest cxx LIB              a C++ side module (libc++ in it, or from libc++.so)
+//   dltest ld LIB               long double and __int128 (compiler-rt) in LIB (libld*.so)
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -342,6 +343,22 @@ static int cxxlib(const char *lib) {
   return failures;
 }
 
+static int ldlib(const char *lib) {
+  void *h = dlopen(lib, RTLD_NOW);
+  if (!h) {
+    printf("FAIL dlopen %s: %s\n", lib, dlerror());
+    return 1;
+  }
+  double a = FN(double (*)(double, double), h, "ld_mix")(3.0, 2.0);
+  long long b = FN(long long (*)(long long, long long), h, "i128_mix")(123456789012LL, 987654321098LL);
+  double c = FN(double (*)(double), h, "ld_sqrt")(2.0);
+  printf("ld_mix %.17g i128_mix %lld ld_sqrt %.17g\n", a, b, c);
+  CHECK("long double arithmetic: 6.5", a == 6.5);
+  CHECK("__int128 arithmetic", b == (long long)((__int128)123456789012LL * 987654321098LL / 7 % 1000000007));
+  CHECK("sqrtl", c > 1.4142135623730950 && c < 1.4142135623730952);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, 0, _IOLBF, 0);
   if (argc < 3) {
@@ -362,6 +379,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(c, "maintls")) r = maintls(argv[2]);
   else if (!strcmp(c, "rust")) r = rustlib(argv[2]);
   else if (!strcmp(c, "cxx")) r = cxxlib(argv[2]);
+  else if (!strcmp(c, "ld")) r = ldlib(argv[2]);
   else {
     fprintf(stderr, "dltest: unknown command %s\n", c);
     return 2;

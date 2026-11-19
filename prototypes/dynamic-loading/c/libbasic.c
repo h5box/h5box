@@ -30,9 +30,10 @@ _Thread_local int lib_tls = 7;
 _Thread_local int lib_tls_bss;
 static _Atomic int lib_atomic;
 
+// It calls into the main program, so the compiler cannot fold it into the initial data.
 __attribute__((constructor)) static void lib_ctor(void) {
   lib_ctor_runs++;
-  lib_bss = 100;
+  lib_bss = main_func(10);
 }
 
 int lib_add(int a, int b) { return a + b + lib_data; }
