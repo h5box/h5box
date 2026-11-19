@@ -5,9 +5,14 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { kcallName } from '../../src/shared/kcalls.ts';
 import { boot, hasNode, type TestKernel } from './helpers.ts';
 
 const skip = hasNode() ? false : 'needs demo/apps/node.jsexe (node tools/nodejs/build.mjs)';
+/** How long a script may run (TestKernel.exec), and when one that has not ended is looked at, before it is killed. */
+const RUN_MS = 20000;
+const LOOK_MS = 18000;
+const CHANNEL = ['idle', 'request', 'response', 'waiting', 'dead', 'released'];
 
 describe('Node.js runtime: worker_threads', { skip }, () => {
   let t: TestKernel;
@@ -16,12 +21,26 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
   });
   after(() => t.stop());
 
-  /** Runs `script` (a CommonJS module at /tmp/<name>) with node; resolves with its output. */
+  /** What each thread of the box's processes is doing: the call it is in, and its channel to the kernel. */
+  const threads = (): string =>
+    [...t.kernel.procs.values()]
+      .filter((p) => p.pid !== 1)
+      .flatMap((p) => [...p.threads.values()].map((th) => `${p.pid} ${p.comm} tid ${th.tid}: ${th.inSyscall ? kcallName(th.call) : '-'}, channel ${th.server ? (CHANNEL[th.server.state()] ?? th.server.state()) : 'none'}`))
+      .join('\n');
+
+  /**
+   * Runs `script` (a CommonJS module at /tmp/<name>) with node; resolves with its output. One that fails says how far
+   * it got: its output, and for one that did not end, what its threads were doing before it was killed.
+   */
   const run = async (name: string, script: string, args: string[] = []) => {
     t.kernel.writeFile(`/tmp/${name}`, script, 0o644);
-    const r = await t.exec(['/usr/bin/node', ...args, `/tmp/${name}`], { cwd: '/tmp' });
-    assert.equal(r.stderr, '');
-    assert.equal(r.code, 0);
+    let stuck = '';
+    const look = setTimeout(() => (stuck = threads()), LOOK_MS);
+    const r = await t.exec(['/usr/bin/node', ...args, `/tmp/${name}`], { cwd: '/tmp', timeoutMs: RUN_MS });
+    clearTimeout(look);
+    const what = `exit ${r.code}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr}${stuck && `\n--- threads ${LOOK_MS} ms in\n${stuck}\n--- kernel log\n${t.logs.slice(-20).join('\n')}`}`;
+    assert.equal(r.stderr, '', what);
+    assert.equal(r.code, 0, what);
     return r.stdout;
   };
 
