@@ -9,11 +9,15 @@
 - 运行：`node relay/main.ts --public-url https://relay.example --origin https://app.example`，打印含
   令牌的控制 URL；本地 `--origin http://127.0.0.1:8080`，分享地址是 `http://<id>.localhost:8091/`。
 - TLS：`--tls-cert/--tls-key`（覆盖域名和 `*.域名` 的证书）直接提供，或放在按 TCP 转发的 TLS 代理后面。
+- 核心验证命令：单元 `node --test tests/unit/{relay,tunnel,share}.test.ts`；集成
+  `node --test tests/integration/share.test.ts`（有 `demo/apps` 时多测 BusyBox 的 httpd）；浏览器
+  `STEPS=45-relay npm run test:e2e`。
 
 ## 项目目录树
 ```text
 relay/
 ├── server.ts     监听、读第一个请求头、按 Host 路由；控制 WebSocket（guard 检查）；访客端点 Visitor
+│                 禁：另写隧道协议（与页面一侧共用 src/portal/tunnel.ts）
 ├── main.ts       命令行参数，未给令牌时生成随机令牌
 └── package.json  依赖 ws
 ```
@@ -43,13 +47,9 @@ flowchart TB
 - TLS 只协商 http/1.1：HTTP/2 会把多个分享合并到一条连接上，而路由按连接。
 - 默认安全：必须有令牌（`token: null` 要显式给出）；浏览器来源默认全拒；各项连接数有上限。
 - 日志不得包含完整 id（只记前 6 个字符）和令牌（只在启动时打印一次控制 URL）。
-- 隧道两端都在 `src/portal/tunnel.ts`：改协议时页面和中继一起改，Wisp 编解码不另写一份。
-- 测试：`tests/unit/relay.test.ts`、`tunnel.test.ts`、`share.test.ts`，`tests/integration/share.test.ts`，
-  浏览器步骤 `tests/e2e/steps/45-relay.mjs`。
+- 改隧道协议时页面（`src/portal/share.ts`）和中继一起改。
 
 ## 项目记忆
-- 11-16 09:55 架构决定：额度用 Wisp 的“剩余缓冲”语义，只在对方用完额度后补发；提前补发（例如用掉
-  一半就补）会让在途数据逐轮翻倍、没有上界。
 - 踩坑：Node 暂停读取的套接字看不到对端的 RST，只有恢复读取或空闲超时销毁时才知道；所以访客连接
   不带 FIN 就断开时由中继主动 `tunnel.reset()` 这个流，否则等额度的流会一直挂着。
 - 踩坑：`ws` 的选项写 `autoPong: undefined` 会覆盖默认值、不再自动回 pong（测试里只在为 false 时传）。

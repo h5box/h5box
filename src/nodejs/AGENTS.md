@@ -29,11 +29,11 @@
   构建：crypto 只剩哈希、KDF、随机数，没有 TLS、Brotli、zstd、HTTP/2 和 node:sqlite，相关测试靠 `nodeHasNative()` 跳过。
 - node:sqlite（`docs/node-sqlite.md`）：`bindings/sqlite.ts` 照 node_sqlite.cc，原生库导出 `sq_*`；
   better-sqlite3 由替身的 `betterSqlite3Addon` 落到 `DatabaseSync`（内部符号 `h5box.sqlite.internals`）。
-- 验证：`tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、
-  dns、stack、http2 含 gRPC、addons、async-context 含 Next.js、sqlite）、`tests/unit/nodejs*.test.ts`、
-  浏览器步骤 `50-nodejs`、`55-node-workers`、`55-nodejs-tls`、`57-node-stack`、`58-node-http2`、
-  `59-node-debugger`、`60-vite`、`61-node-sqlite`、`65-vite-react`、`66-tailwind`；盒内 Node 工程的公共辅助在
-  `tests/integration/node-apps.ts`；对真实 registry 的七个模板与真实的 HTTP/2 站点在
+- 核心验证命令：单元 `node --test tests/unit/nodejs*.test.ts`；集成 `node --test --test-concurrency=1`
+  跑 `tests/integration/nodejs*.test.ts`（基本、workers、tls、zlib、wasi、vite、frontend、dgram、dns、stack、
+  http2 含 gRPC、addons、async-context 含 Next.js、sqlite；要 `demo/apps/node.jsexe`，缺则跳过）；浏览器
+  `STEPS='nodejs|node-|vite|tailwind' npm run test:e2e`（`50-nodejs` 到 `66-tailwind` 十个文件）；盒内 Node
+  工程的公共辅助在 `tests/integration/node-apps.ts`；对真实 registry 的七个模板与真实的 HTTP/2 站点在
   `tests/e2e/demo-smoke.mjs`（手工）；Node 自己的测试 `node tools/nodejs/run-node-tests.mjs`（默认 2 路、
   每进程 1 GiB 堆，很吃内存；`--areas wasi` 跑 test/wasi）；数字 `tests/e2e/nodejs-bench.mjs` 等。
 - 夹具：wasi 的测试程序取自 Node 源码包的缓存；npm 工程用 `node tools/nodejs/fetch-fixtures.mjs`
@@ -46,6 +46,7 @@ src/nodejs/
 ├── main.ts / bootstrap.ts  启动：取宿主原语、建 process 对象、跑 Node 的 bootstrap 与主脚本
 ├── host.ts                 取下宿主的 Web 原语后删掉非 ECMAScript 全局
 ├── lib.ts                  Node lib/ 的源码：文件尾部的数据段切片，按需编译
+│                           禁：手改 lib/（build.mjs 只做机械变换：esbuild 降级、await 改写），缺的在绑定里补
 ├── stack.ts                非 V8 引擎里与 V8 相容的调用栈：解析引擎的栈、CallSite、内置模块的编译
 ├── asynccontext.ts         AsyncLocalStorage 的帧：绑定、带帧的 then、改写后 await 的钩子
 ├── edits.ts                原处改写源码（不增删换行）与列号映射，栈追踪据此给原列
@@ -54,7 +55,8 @@ src/nodejs/
 ├── cli.ts                  node 命令行与 NODE_OPTIONS → options 绑定、主脚本选择
 ├── runtime.ts / uv.ts      共享状态与类型；libuv 错误码
 ├── standins.cjs            原生 npm 依赖的替身（装进镜像，不进产物）
-└── bindings/               internalBinding 的实现
+└── bindings/               internalBinding 的实现。禁：引用全局的 TextDecoder、performance 等（Node 会替换它们），
+    │                       宿主的原语只经 Host 或在模块加载时捕获
     ├── core、buffer、fs、stream、process、url、modules、esm（活绑定、全局文件夹回退、eval 钩子）
     ├── awaits、awaitcache、blob   编译时改写 await、改写结果按源码缓存；内存里的 Blob（可克隆）
     ├── icu                 TextDecoder 与 transcode 交给宿主的解码器；字符宽度
@@ -102,13 +104,10 @@ flowchart TB
 - `docs/node-sqlite.md`：node:sqlite 与 better-sqlite3 替身：文件与锁、WAL、覆盖面、数字与限制。
 
 ## 项目约束
-- 不手改 Node 的 `lib/`（build.mjs 只做机械变换：esbuild 降级、await 改写）；缺的在绑定里补。绑定里不得
-  引用全局的 `TextDecoder`/`performance` 等：Node 会替换它们，宿主的原语只经 `Host` 或模块加载时捕获。
 - 编译用户代码的地方（CJS、vm、ESM、`Function` 构造器、直接 eval 的参数）都要改写动态 `import()` 与 await，
   否则落到宿主的加载器、丢帧；全局的 `Function` 因此被换掉。改写一律经 `edits.ts`，不增删换行。
 - 运行时注册、稍后才调的程序回调要在注册（或对应 AsyncWrap 创建）时的帧里跑（`inFrame`/`withFrame`）。
 - 取下宿主的 Web IDL 方法（`structuredClone` 等）要绑定全局对象，否则 Chromium 报 Illegal invocation。
-- 异步等待经 `sys.waitAsync`（来自 `ScriptContext`），不直接用 `Atomics.waitAsync`（WebKit 的不可靠）。
 - 调用栈 API 经 `stack.ts` 在三种引擎可用；JavaScriptCore 里程序代码的帧没有文件，按文件认调用者
   的地方要有不靠栈的退路。内置模块一律经 `builtinWrapper` 编译；不要把每次加载代码都放到 URL 上：
   WebKit 里 Worker 的 `importScripts`（Firefox 的 `URL.createObjectURL`）要经页面主线程往返。
@@ -116,10 +115,10 @@ flowchart TB
   项目里的同名包优先。worker 线程收不到 SIGCHLD，有子进程时每轮循环最多等 20 ms 查一次退出。
 - 只实现了一部分的绑定（crypto）用 `withStandIns`，模块能加载、用到才报错。
 - 原生插件按四层兜底，不另起一套：npm 自选 → 替身清单一行（被替的包同版本；@parcel/watcher-wasm 例外）→
-  dlopen 认 Wasm → 说明。项目的文件一律不动。`require('inspector')` 不得抛错（Next 等只看 `url()`）。
+  dlopen 认 Wasm → 说明。项目的文件一律不动。
 - vm 上下文的 `this`、`globalThis` 与 `with` 作用域都是全局代理（modules.ts），不要换回沙箱对象本身。
-- JS 可执行文件不在沙箱内，内核默认拒绝执行（`EACCES`）；测试和工具都要显式传
-  `jsExecutables: true`。`host.ts` 删全局对象只为避免误用宿主的东西，不得当作安全措施来依赖。
+- 内核默认拒绝执行 JS 可执行文件（`EACCES`），测试和工具都要显式传 `jsExecutables: true`；`host.ts` 删全局对象
+  只为避免误用宿主的东西，不得当作安全措施来依赖。
 - C 库只进原生库（`tools/toolchain/node-native/`），经 `bindings/native.ts` 加载，每个进程一个实例：
   不再起第二个 Wasm 库（Chromium 每页的 WebAssembly 内存有上限）。
 - 密码学的每种原语只有一处实现：Mbed TLS/PSA，它没有的（Ed25519、X25519、哈希与 KDF）用 noble；
@@ -152,37 +151,17 @@ flowchart TB
 - `sys.ts` 的通道不认 `ST_RELEASED`、`host.ts` 改了 Worker 的全局：要让 JS 程序的 Worker 进内核的复用池，先补这两处。
 
 ## 项目记忆
-- 11-16 11:10 踩坑：微任务不能同步排空，同一阶段多个定时器回调之间的 promise 任务推迟到阶段末尾。
-- 11-16 11:10 踩坑：Node 22 的 V8 没有 `Float16Array`、不认 `using`：占位类与 esbuild 降级。
-- 11-16 11:30 踩坑：Node.js 宿主与程序共用全局对象，宿主任务跳转用宿主 `setImmediate`。
-- 11-16 16:40 踩坑：Node.js 宿主下 worker 的 `resourceLimits` 太小（如 2 MiB）时 V8 连快照都
-  反序列化不了，直接以致命 OOM 结束整个宿主进程：`src/node/platform.ts` 给下限（16 MiB）。
 - 11-16 16:40 踩坑：`HTTPParser.getCurrentBuffer()` 要在 `kOnExecute` 回调期间可用（服务器的
   upgrade 头、`rawPacket`）；解析器内部字段用 `#私有`，测试和 lib/ 会在解析器对象上放属性。
 - 11-16 16:40 踩坑：异步 `fs.read` 读管道/终端不能同步阻塞（esbuild-wasm 的服务模式因此死锁）：
   先在循环里等可读。NODE_OPTIONS 里的双引号要按 Node 的规则解析。
 - 11-16 16:40 踩坑：取消内核里的等待（`CH_CANCEL`）要同时敲门铃，否则内核约 150 ms 后才看到；
   唤醒字要先置位再检查，不然丢唤醒。
-- 11-16 17:30 踩坑：Mbed TLS 的记录走内存缓冲时，`WANT_READ` 不一定是“缺数据”：握手后的
-  NewSessionTicket 让它返回 `WANT_READ` 并停在待处理状态，要再调一次（读或写）才继续。真实
-  服务器都发票据，自家的 Mbed TLS 服务器不发，所以测试要有原生 Node（OpenSSL）的服务器。
 - 11-16 17:30 踩坑：Node 26 的 `Readable.read()` 不带参数只返回第一块，TLS 明文要像 OpenSSL 那样
   合并上交；Chromium 的 `getRandomValues` 不接受共享内存的视图；`mbedtls_strerror` 不认 PSA 的
   状态码。
-- 11-16 18:20 踩坑：lib/zlib.js 在输出缓冲写满时会带着剩余输入重发 write，绑定不能每次重拷全部
-  输入；Brotli 编码器的大小提示取自第一次调用能看到的输入，输入要整段给。
-- 11-16 20:40 踩坑：napi-rs 的 Wasm 包（rolldown 等）靠 `process.arch === 'wasm32'` 被 npm 选中，
-  加载要 `node:wasi`、共享内存和 worker 线程；每个 Wasm 线程是一个完整的运行时 Worker。没有
-  wasm32 平台包的原生依赖要么有替身（lightningcss、TypeScript 7、esbuild、Rollup 4），要么没有
-  办法（oxlint、SWC；sass-embedded 退回的纯 JS 版不支持嵌入模式）。
-- 11-17 00:30 踩坑：替身不能放 `/node_modules`（npm 把最近的有 node_modules 的上级目录当项目根，
-  空目录里 `npm install` 会装到 `/`）。Svelte 5 的热更新本来就不保留组件状态。jsdom 要 ICU 的
-  `TextDecoder('utf-16le', { fatal: true })`，还要 `vm.runInContext('this', ctx)` 给出上下文对象。
 - 11-17 04:00 踩坑：JavaScriptCore 构造 `Error` 时略去构造器的帧，`RangeError` 等不略（包装函数自己
-  占几帧要实测）；SpiderMonkey 的 `stackTraceLimit` 定义成访问器时引擎不读；给导出函数加 `displayName`
-  救不了尾调用消除掉的帧。WebKit 里 JS 可执行文件拿到 `nativeWaitAsync=false`，事件循环走辅助 Worker。
-- 11-16 21:10 踩坑：Mbed TLS 握手结束后不留“是否复用”，`tls.c` 因此逐步握手，没经过服务器的
-  Certificate 那一步就算复用；它的 TLS 1.3 会话既不存证书也不存校验结果，所以要自己包信封。
+  占几帧要实测）。WebKit 里 JS 可执行文件拿到 `nativeWaitAsync=false`，事件循环走辅助 Worker。
 - 11-16 21:10 踩坑：undici 的 `fetch` 对 https 声明 `br, gzip, deflate, zstd`，对端选哪个就得会
   哪个（四种现在都有）。
 - 11-17 12:10 第八波：http2 用 nghttp2 进原生库、照 node_http2.cc 移植（Node 的 http2 测试 92%，gRPC 能跑）。
@@ -192,11 +171,5 @@ flowchart TB
   九个测试套件会静默跳过。Node 的管道句柄没有 getsockname（lib 的 `address()` 于是给出路径）。
 - 11-17 19:16 第十一波 A：原生插件与调试器要做（用户 11-17 18:15），常见前端/Node 项目的原生插件要能装能用。
   子代理取的默认（可改）：emnapi 进运行时数据段（约 180 KB）；inspector 会话的命令以错误应答（REPL 靠它）。
-- 11-17 19:16 踩坑：npm 11/12 跑安装脚本不读 `npm_config_node_gyp`（arborist 不传配置），node-gyp 的替身因此在
-  `bin/node-gyp.js` 这一层；@parcel/watcher-wasm 2.5.4 起的构建没导出函数表；@swc/core 1.16 顶层无保护地
-  `require('./binding')`；sass-embedded 在未知平台装的纯 JS 包不支持嵌入模式。
-- 11-17 21:10 踩坑：Next dev 的服务器代码经 webpack 的 eval-source-map 跑在直接 eval 里；lib 自己的 async 函数
-  （Readable.from）也要改写；await 要在操作数求值后记帧（enterWith 的语义）。没做的：改写挪到首次用 ALS 之后
-  （先加载的库丢帧）、引擎 AsyncContext（只有作用域式 run，接不上命令式设帧）。
-- 踩坑（由根文件移来）：npm 只在全新安装时应用新加的 overrides；npm 11 不跑全局安装的脚本，嵌套的 npm 会继承
+- 踩坑（由根文件移来）：npm 11 不跑全局安装的脚本，嵌套的 npm 会继承
   `npm_config_global`。与原生 Node 互验时跑测试的是 Node 22、box 里是 26（按 26 断言）；起着服务器时用 spawn 调原生程序。
