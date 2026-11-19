@@ -468,7 +468,9 @@ describe("an embedder's own files: extra (docs/images.md)", () => {
 
   it('a later file replaces what is at its path, directories merge, owned by root with the image time; each system file replaced is a warning', async () => {
     const over = tree('over', { 'cjs-pkg/index.js': 'module.exports = 3;\n', 'cjs-pkg/more.js': '' });
-    chownSync(join(over, 'cjs-pkg/index.js'), 1000, 1000);
+    // A host file that is not root's: one of another user where the test may make it so, else the test user's own.
+    if (process.getuid?.() === 0) chownSync(join(over, 'cjs-pkg/index.js'), 1000, 1000);
+    assert.notEqual(statSync(join(over, 'cjs-pkg/index.js')).uid, 0);
     const etc = tree('etc', { profile: 'replaced\n', 'motd/inside': 'a directory where a file was\n', 'h5box/own.md': 'mine\n' });
     const bin = tree('bin', { sh: 'not a shell\n' });
     const srv = tree('srv', { www: 'a file where a directory was\n' });
