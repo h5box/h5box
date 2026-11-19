@@ -551,7 +551,10 @@ async function main(): Promise<number> {
     if (run.stopping) return;
     run.stopping = true;
     console.error(`regress:docker: ${sig}: stopping ${[...run.running].join(', ') || 'nothing'}`);
-    for (const name of run.running) stop(name);
+    const names = [...run.running];
+    for (const name of names) stop(name);
+    // docker run --rm removes a stopped container a moment later: the lock goes once they are gone (30 s at most).
+    for (let i = 0; i < 30 && names.some((n) => docker(['ps', '-a', '-q', '--filter', `name=^/${n}$`]).out); i++) spawnSync('sleep', ['1']);
     release();
     process.exit(130);
   };
