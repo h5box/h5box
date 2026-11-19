@@ -663,15 +663,29 @@ export class ExtFs extends SuperBlock {
     for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir || node instanceof ExtLink)) dir.drop(name);
   }
 
-  /** What the storage says of a file now: if it changed outside, the box sees it so. */
+  /** What the storage says of a file now (a listing, a stat): if it changed outside, the box sees it so. */
   private update(file: ExtFile, e: ExtEntry): void {
     if (file.handle?.busy?.()) return;
+    this.saw(file, e.size, e.mtime, false);
+  }
+
+  /**
+   * What the storage has of `file` now, however the box came to see it: a listing, a stat, or its handle as it
+   * opens or closes (`byHandle`: the handle read it as it is, nothing to read afresh). A change the box did not
+   * make is news whichever of them sees it first: the file shows it, inotify tells the box's programs, and the
+   * embedder hears of it (onOutsideChange: the API reads a git index again). Not news: the first sight of a file
+   * the box made, and what the box wrote since it last saw the file (ExtFile.boxWrote).
+   */
+  saw(file: ExtFile, size: number, mtime: number, byHandle: boolean): void {
     const d = file.disk;
-    if (d && d.size === e.size && d.mtime === e.mtime) return;
-    file.disk = { size: e.size, mtime: e.mtime };
-    file.resize(e.size);
-    file.atime = file.mtime = file.ctime = e.mtime;
-    file.handle?.changed?.();
+    const news = d !== null && !file.boxWrote;
+    file.boxWrote = false;
+    if (d && d.size === size && d.mtime === mtime) return;
+    file.disk = { size, mtime };
+    file.atime = file.mtime = file.ctime = mtime;
+    if (!news) return;
+    file.resize(size);
+    if (!byHandle) file.handle?.changed?.();
     fsnotify(file, IN_MODIFY);
     if (file.parent) this.onOutsideChange?.(file.path());
   }
@@ -1272,8 +1286,10 @@ export class ExtFile extends Inode {
   trash: string[] | null = null;
   /** Why the storage would not create the file. */
   failed: KError | null = null;
-  /** shared: the size and time the storage last gave for the file. */
+  /** shared: the size and time the storage last gave for the file (null: made by the box, not seen there yet). */
   disk: { size: number; mtime: number } | null = null;
+  /** shared: the box wrote or truncated the file since it last saw what the storage has (ExtFs.saw). */
+  boxWrote = false;
   /** shared: the storage said the file changed. */
   stale = false;
   checking: Promise<void> | null = null;
@@ -1315,14 +1331,10 @@ export class ExtFile extends Inode {
     return [...this.parent.path(), this.name];
   }
 
-  /** What the storage says the file is now, from its handle (shared). */
+  /** What the storage has of the file now, from its handle (shared): news if it changed outside (ExtFs.saw). */
   private settle(h: ExtHandle): void {
     const mtime = h.mtime?.();
-    if (mtime === undefined) return;
-    const size = h.size();
-    if (this.disk && this.disk.size === size && this.disk.mtime === mtime) return;
-    this.disk = { size, mtime };
-    this.atime = this.mtime = this.ctime = mtime;
+    if (mtime !== undefined) this.sb.saw(this, h.size(), mtime, true);
   }
 
   async open(flags: number): Promise<File> {
@@ -1406,6 +1418,7 @@ export class ExtFile extends Inode {
   }
 
   private wrote(end: number, modified: boolean): void {
+    this.boxWrote = true;
     if (end > this.len) this.len = end;
     this.touchModified();
     if (modified) fsnotify(this, IN_MODIFY);
@@ -1450,6 +1463,7 @@ export class ExtFile extends Inode {
       });
     }
     this.len = size;
+    this.boxWrote = true;
     this.touchModified();
     fsnotify(this, IN_MODIFY);
   }

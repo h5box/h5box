@@ -463,6 +463,39 @@ describe('a directory of the user\'s disk', () => {
     }
   });
 
+  it('tells of a file changed outside however the box sees it first: opening it, or told (a git index)', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ '.git/index': 'old index' });
+      const t = await setup(dir);
+      const told: string[] = [];
+      t.ext.onOutsideChange = (p) => void told.push(p.join('/'));
+      const replace = (text: string): void => {
+        fs.writeFileSync(path.join(dir, '.git/index.lock'), text);
+        fs.renameSync(path.join(dir, '.git/index.lock'), path.join(dir, '.git/index'));
+      };
+      const moved = { type: 'moved', relativePathComponents: ['.git', 'index'], relativePathMovedFrom: ['.git', 'index.lock'] };
+      assert.equal(await t.read('/mnt/.git/index'), 'old index');
+      // Outside (git checkout on the host): a new index moved over the old one. The box's git opens it before
+      // the news is in, and rewrites it as git status does (its own index.lock moved over it); the news comes after.
+      replace('the new index, longer');
+      assert.equal(await t.read('/mnt/.git/index'), 'the new index, longer');
+      assert.deepEqual(told, ['.git/index']);
+      await t.write('/mnt/.git/index.lock', 'the new index, refreshed');
+      await t.rename('/mnt/.git/index.lock', '/mnt/.git/index');
+      tell([moved]);
+      assert.equal((await t.stat('/mnt/.git/index')).size, 24);
+      assert.deepEqual(told, ['.git/index'], 'what the box wrote itself is no news');
+      // Told before the box looks: as before.
+      replace('another branch');
+      tell([moved]);
+      assert.equal(await t.read('/mnt/.git/index'), 'another branch');
+      assert.deepEqual(told, ['.git/index', '.git/index']);
+    } finally {
+      uninstall();
+    }
+  });
+
   it('reads a file again when another is moved over it, as git moves index.lock over its index', async () => {
     const { tell, uninstall } = installFakeObserver({ watch: false });
     try {
