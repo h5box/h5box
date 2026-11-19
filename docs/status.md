@@ -102,7 +102,7 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 - 集成测试那 1 条失败不是产品问题：`tests/integration/rootfs.test.ts` 里 “a later file replaces …” 要把宿主文件 `chown` 成别的用户，要 root，而工作站以 uid 1000 跑（`EPERM`）。d8b2de7 把它改成不是 root 时不 chown、断言这个文件不属于 root，要证明的“镜像里属主一律 0”不变；本机以 uid 1000、gid 115 复跑这一组，6 项全过。跳过的 2 项同前：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
 - WebKit 没过的仍是照例的一步：Worker 复用一组里 600 个进程的一步（`ENOMEM`，页面内存吃紧，缺口 3）。第 1 组首轮因内存吃紧另败 3 步（Git 并行检出时写文件失败、bash `ENOEXEC: Out of memory`、控制台多一条 `kernel bug in write`），复跑 36/36 全过：属于 WebKit 内存压力下的偶发，旧日志里有同类。没有页面崩溃。
 - 步数的差别：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它分 25 组跑，启动与控制台检查两步每组都跑，总数按步骤名去重。
-- 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建（`package-lock.json` 自 v0.1.0 没有变）。
+- 依赖安装核对：`npm ci` 之后 `node_modules/node-liblzma` 与 `node_modules/@mongodb-js/zstd` 都是指向 `tools/empty-package` 的链接，没有原生构建（依赖自 v0.1.0 没有变，`package-lock.json` 只改了根包的版本号）。
 - 演示仍是 v0.1.0 的构建（f678d45），没有随这一版更新（镜像是版本 1，带程序包 50.5 MiB）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）也是那时在它上面跑的：Chromium 页面模式 86/86（273 s）、frame 模式 25/25（63 s），Firefox 页面模式 86/86（310 s），都是一次通过（更早的 2b6d549 那版有过一次外部站点偶发：经网关连 expired.badssl.com 被拒、重跑通过）。
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
