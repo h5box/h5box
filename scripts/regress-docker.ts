@@ -56,8 +56,9 @@ export const LAYOUT: { lanes: Lane[]; share: number }[] = [
 /** The regress options of a lane on `n` cores (measured: docs/testing.md). */
 export function laneOptions(lane: Lane, n: number): string[] {
   if (lane === 'integration') return ['--jobs', String(Math.max(1, n - 2))];
-  // WebKit: a page holds its shared memory up to a quota (docs/architecture.md, gap 3), so many short pages, a few at once.
-  if (lane === 'e2e:webkit') return ['--shards', '12', '--pages', String(Math.max(1, Math.floor(n / 2)))];
+  // WebKit: a page holds its shared memory up to a quota (docs/architecture.md, gap 3): after the 600 processes of
+  // 12-worker-reuse no process starts in that page (ENOMEM). So a page for each step file (more shards than files), a few at once.
+  if (lane === 'e2e:webkit') return ['--shards', '99', '--pages', String(Math.max(1, Math.floor(n / 2)))];
   if (lane === 'e2e:chromium' || lane === 'e2e:firefox') return ['--shards', String(Math.max(1, Math.floor(n / 2)))];
   return [];
 }

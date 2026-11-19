@@ -104,7 +104,10 @@ describe('regress:docker: the containers', () => {
     const { c, options } = laneContainer('e2e:webkit', [10, 11, 12, 13], run);
     assert.equal(c.image, 'b:1');
     assert.equal(c.name, 'h5box-regress-1-e2e-webkit');
-    assert.deepEqual(options.slice(0, 1), ['--shards']);
+    // A page for each step file: after the 600 processes of 12-worker-reuse a WebKit page starts no process (ENOMEM).
+    const units = fs.readdirSync(path.join(root, 'tests/e2e/steps')).filter((f) => f.endsWith('.mjs')).length + 1;
+    assert.equal(options[0], '--shards');
+    assert.ok(Number(options[1]) >= units, `${options[1]} shards for ${units} step files`);
     assert.equal(c.shm, `${pagesOf(options) + 1}g`);
     assert.deepEqual(c.cmd.slice(0, 6), ['node', 'scripts/regress.ts', '--plan-file', '/res/plan.json', '--lane', 'e2e:webkit']);
     assert.ok(c.cmd.includes('--no-build') && c.cmd.includes('/times'));
