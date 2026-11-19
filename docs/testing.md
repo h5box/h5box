@@ -19,9 +19,10 @@
 
 ```sh
 npm run regress -- --plan                    # 只打印计划（相对 origin/main）
-npm run regress -- --plan --json > plan.json # 给外层脚本用的计划
+npm run --silent regress -- --plan --json > plan.json   # 给外层脚本用的计划（不加 --silent，npm 的横幅会混进 JSON）
 npm run regress                              # affected：按计划依次跑完各道，打印汇总
 npm run regress -- full --jobs 4 --shards 2  # 整套：集成 4 个文件同时跑，每个浏览器分两个页面
+npm run regress -- full --lane e2e:webkit --shards 12 --pages 3   # 分 12 片、同时只开 3 个页面
 npm run regress -- --since HEAD~3            # 换一个基准
 npm run regress -- --changed changed.txt     # 没有 .git 的树：改动的路径一行一个
 npm run regress -- full --lane unit,integration          # 只跑计划里的这几道
@@ -29,13 +30,17 @@ npm run regress -- --plan-file plan.json --lane e2e:firefox --out /results   # �
 npm run regress -- summary /results          # 把若干结果文件汇成表；有道失败或缺结果时退出码 1
 npm run regress -- compare a.json b.json     # 两个结果文件里跑过的用例是否相同
 npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected 的计划，按上一轮用时估时间
+npm run regress:docker -- full               # 有 Docker 的机器：备好树，各道各占一组核同时跑（最后一节）
 ```
 
 - 道：`typecheck`、`unit`、`integration`、`e2e:chromium`、`e2e:firefox`、`e2e:webkit`、`e2e-noapps:chromium`。
 - `--jobs <n>`：集成同时跑的测试文件数，默认与单元一样是核数减一（`node --test` 的默认；容器里核数按
   `--cpuset-cpus` 算，`--cpus` 限额它看不见，那时显式给 `--jobs`）。
-- `--shards <n>`：浏览器一道把步骤文件分给 n 个页面同时跑。`--parallel`：各道同时跑（默认一道接一道）。
-- `--out <dir>`：结果文件的目录，默认 `.regress/`（不入库）；上一轮的结果也从这里读，用来分片。
+- `--shards <n>`：浏览器一道把步骤文件分给 n 个页面同时跑。`--pages <m>`：其中最多 m 片同时跑（默认与片数相同），每片
+  都是一个新浏览器：WebKit 一页能持有的共享内存按上限计额度（`docs/architecture.md` 缺口 3），要分很多片、同时只跑几片。
+  `--parallel`：各道同时跑（默认一道接一道）。
+- `--out <dir>`：结果文件的目录，默认 `.regress/`（不入库）；上一轮的结果默认也从这里读，用来排集成文件的先后与分片；
+  `--times <dir>` 改从别处读（每轮一个新结果目录时）。
 - 浏览器的道先 `node scripts/build.mjs` 一次；`--no-build` 用已有的构建（外层脚本先建好时）。
 - `e2e-noapps:chromium` 在没有 `demo/apps` 的树里跑：这棵树有 `demo/apps` 时，它把树（git 看得见的文件，没有 `.git` 时按
   `.gitignore`）复制到临时目录、链上 `node_modules`、在那里构建再跑，跑完删掉。
@@ -112,6 +117,13 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 指错了目录不会被当成通过。浏览器分了片时，按“步骤文件 + 步骤名”合并：每片都跑的 `always`
 步骤只算一次，任何一片失败就算失败。
 
+发版前 `full` 的汇总里“skipped”只该有集成的两条：`bigfile.test.ts` 的 GiB 级文件（要设 `H5BOX_BIGFILE_GIB`）、
+`fetchnet.test.ts` 的 pip（要 `demo/apps` 的 python3 和手备的 wheel 夹具 `node_modules/.cache/h5box-fixtures/pip-http`，
+`fetch-fixtures.mjs` 不取它）；整组跳过为 0；`e2e-noapps:chromium` 另有一条说明（没有 `demo/apps`）。多出来的跳过或整组跳过
+说明夹具、程序包或 `node.jsexe` 没备齐。有的步骤文件缺夹具时干脆不登记步骤（`66-tailwind` 缺 `vite-tailwind`），汇总里看不出，
+所以还要核对条数：带程序包时 Chromium 286、Firefox 284、WebKit 282（不登记调试器 2 步、AV1 2 步），不带时 Chromium 114；
+单元 535，集成 902（900 过、2 跳过）。
+
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
 带同样的 `--import`（`regress.test.ts` 核对两边一致），条数与 `npm test` 打印的相同；浏览器不分片时就是不带
 `STEPS`/`STEP_FILES` 的 `node tests/e2e/run.mjs`，分片时用 `compare` 比一次分片与不分片的结果文件，应输出“the same tests ran”。
@@ -129,7 +141,8 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 ## 并行与分片
 
 - 集成测试之间没有共用宿主上的固定端口（宿主一侧都 `listen(0)`，box 里的端口在各自的内核里）；`pack-dist.test.ts`
-  在树的副本里构建，不动 `dist/`、`demo/`；浏览器步骤写到 `demo/` 的镜像文件名带本次运行的随机后缀。
+  在树的副本里构建，不动 `dist/`、`demo/`；浏览器步骤写到 `demo/` 的临时文件名带本次运行的随机后缀、都叫 `e2e-…`
+  （`.gitignore` 盖住：同时在列树里文件的单元一道看不见它们）。
 - 有上一轮同一道的结果文件时，单元与集成按它的用时从长到短开跑（没有记录的新文件当最长），浏览器的分片按它分
   （最长的先放进最空的一片）；没有就按名字的顺序、按个数均分。`run.mjs` 自己的步骤总在第 1 片。
 
@@ -137,9 +150,9 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 
 | 部分 | 以前 | `npm run regress` |
 | --- | --: | --: |
-| 单元 519 条 | 50 s（`npm run test:unit`） | 52 s |
+| 单元 535 条 | 50 s（`npm run test:unit`，519 条时） | 51 s |
 | 集成 899 条（897 过、2 跳过、2 组整组跳过） | 1249 s（`--test-concurrency=1`） | 2 路 768 / 743 s，3 路 665 / 647 s，4 路 629 / 620 s；3 路按上一轮用时排 609 s |
-| Chromium 带 `demo/apps`，285 步 | 560 s（不挑步骤） | 1 片 560 s；2 片 349 s（合并后 285 步，与 1 片的用例相同） |
+| Chromium 带 `demo/apps`，285 步（工作站 286：本机的缓存里没有 `vite-tailwind` 夹具，`66-tailwind` 不登记它的一步） | 560 s（不挑步骤） | 1 片 560 / 604 s；2 片 349 s（合并后 285 步，与 1 片的用例相同） |
 | Chromium 不带 `demo/apps`，114 步 | — | 187 s（含复制树、构建） |
 | `affected`：只改 `src/lite/worker.web.ts` | — | 类型检查 2 s，单元 1 个文件 4 s，集成 1 个文件 5 s，Chromium 3 个步骤文件 21 步 33 s |
 
@@ -147,21 +160,123 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 最长的一个文件（`nodejs-frontend.test.ts`，负载下 260 s 上下）定了下限，按用时从长到短开跑就是为此。浏览器分 2 片时
 两片各 177、111 步（合计多出的 3 步是每片都跑的 `always` 步骤）。
 
+工作站实测（WSL 里的 Docker，Ryzen 9 7900：给回归的 16 个“核”是 8 个物理核的 16 个线程，62 GiB；Node 22.23.5，
+Chromium 153、Firefox 155、WebKit 26.6；带程序包；`npm run regress:docker`，以前的整套是一道接一道、一个容器一个容器跑）。
+门槛的几道同时跑，集成 6 个线程、Chromium 4、Firefox 4、类型检查与单元 2，各档 2 遍（秒）：
+
+| 集成 `--jobs` | 浏览器 `--shards` | 集成 | Chromium | Firefox | 单元 | 整轮（含准备） | 失败 |
+| --: | --: | --: | --: | --: | --: | --: | --- |
+| 4 | 1 | 282 / 284 | 417 / 416 | 651 / 639 | 85 / 86 | 662 / 650 | 0 / 0 |
+| 6 | 2 | 295 / 298 | 291 / 289 | 445 / 432 | 90 / 89 | 456 / 443 | 0 / 0 |
+| 8 | 3 | 312 / 319 | 260 / 261 | 435 / 460 | 92 / 94 | 446 / 471 | 3 / 1 |
+
+- 集成在 6 个线程上 4 路最快，再多反而慢（文件之间抢 CPU），8 路时负载下的失败露出来（下面“失败”）。浏览器 2 片比 1 片快
+  三成到四成，3 片不再快（Firefox 435 / 460 s 对 445 / 432 s）。Firefox 最慢，定了门槛的整轮用时。
+- 单独跑与同时跑（同样的线程与参数）：集成 6 路 239 s 对 295 / 298 s，Chromium 2 片 241 s 对 291 / 289 s，
+  Firefox 2 片 364 s 对 445 / 432 s：同时跑各慢两成左右（8 个物理核都在忙）。
+- WebKit 一页的共享内存按上限计额度：12 片（每片约 4 个步骤文件）时 `12-worker-reuse` 的 600 个进程之后同一页里再起进程都是
+  `ENOMEM`，另有 6 步跟着失败；每个步骤文件一个页面（`--shards 99`，47 片）、同时 2 页、4 个线程：435 / 443 s，282 步过 281，
+  没过的只是照例的 600 个进程那一步。
+- full（16 个线程，各组奇数个线程，与邻组共用物理核）：集成 5 线程 4 路、Chromium 3 线程 2 片、Firefox 3 线程 2 片、WebKit 4、
+  其余 1：581 s；集成 4 线程 3 路、Firefox 4 线程：554 s（集成 476 s、Firefox 543 s）。于是按整核分（`LAYOUT`、`pairUp`）。
+
+定下来的配置（`regress:docker` 的默认，`--cpus 0-15`）：门槛是类型检查、单元、集成 6 线程 4 路，Chromium 4 线程 2 片，Firefox
+6 线程 3 片；full 是类型检查、单元、集成 4 线程 3 路，Chromium 2 片接不带程序包的 Chromium 共 4 线程，Firefox 4 线程 2 片，
+WebKit 4 线程每个步骤文件一页、同时 2 页。连跑（秒；条数是通过 / 失败，集成另有 2 条跳过；WebKit 只作记录）：
+
+| 轮 | 类型检查 | 单元 | 集成 | Chromium | Firefox | WebKit | 不带程序包 | 整轮 | 失败（归类见下） |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: | --- |
+| 门槛 1 | 2 | 31：535/0 | 339：899/1 | 319：286/0 | 389：284/0 | — | — | 400 | ffmpeg 的 http:// 用例（已修） |
+| 门槛 2 | 2 | 31：535/0 | 353：899/1 | 297：286/0 | 352：284/0 | — | — | 397 | worker 的 Atomics 与 BroadcastChannel（没查清） |
+| full 1 | 2 | 31：535/0 | 472：900/0 | 317：286/0 | 521：284/0 | 419：279/3 | 171：114/0 | 533 | WebKit：600 个进程、40-http、控制台 |
+| 门槛 3 | 2 | 31：535/0 | 354：900/0 | 317：286/0 | 366：284/0 | — | — | 399 | — |
+| 门槛 4 | 2 | 31：535/0 | 351：900/0 | 306：285/1 | 352：284/0 | — | — | 396 | make 的 -j2 输出顺序（已修） |
+| full 2 | 2 | 32：535/0 | 476：900/0 | 320：286/0 | 519：284/0 | 436：281/1 | 170：114/0 | 532 | WebKit：600 个进程 |
+| 门槛 5 | 2 | 31：535/0 | 334：900/0 | 308：286/0 | 382：284/0 | — | — | 394 | — |
+| 门槛 6 | 2 | 31：535/0 | 332：898/2 | 296：286/0 | 347：284/0 | — | — | 378 | agent 中止后多一个换行；/dev/webcodecs 协议的 EBUSY |
+| 门槛 7 | 2 | 31：535/0 | 333：899/1 | 298：286/0 | 331：284/0 | — | — | 377 | localdir 重读索引（没查清） |
+| full 3 | 2 | 31：535/0 | 460：900/0 | 296：286/0 | 527：284/0 | 418：281/1 | 171：114/0 | 538 | WebKit：600 个进程 |
+| 门槛 8 | 2 | 31：535/0 | 319：899/1 | 302：286/0 | 374：284/0 | — | — | 385 | agent 中止后多一个换行 |
+| 门槛 9 | 5 | 31：535/0 | 344：900/0 | 306：286/0 | 366：284/0 | — | — | 397 | — |
+| full 4 | 2 | 31：535/0 | 543：900/0 | 339：286/0 | 646：284/0 | 481：281/1 | 180：114/0 | 658 | WebKit：600 个进程 |
+| 门槛 10 | 2 | 31：535/0 | 401：900/0 | 361：286/0 | 435：284/0 | — | — | 448 | — |
+
+前 7 轮在 http:// 与 make 两处测试修正之前的提交上（ad39d5d），后 7 轮在这一批最后的代码上。full 4 与门槛 10 各道慢了两成，
+随后看到工作站上别的程序在用 16 号以后的核（16、19 号各约一半），是不是它没有查清。门槛每轮 6.3–7.5 分钟，full 8.9–11 分钟；
+条数每轮都与上面“结果文件与汇总”列的相同。
+
+失败的归类：
+
+- 测试自己的竞争，已修：ffmpeg 的 SIGINT 用例按固定 2 秒发信号（集成 8 路时 2 遍都失败）、http:// 用例不等 httpd 监听、
+  make 用例比 `-j2` 的输出顺序、worker 里在子进程的 `exit` 读输出（集成单独跑 6 路时 1 次）、单元列树时碰上浏览器步骤的临时文件。
+- 测试自己的时限，负载过高才露、没改：集成 8 路跑在 6 个线程上时 Next.js 的 `next dev` 在时限内没起来（1 次）；
+  `/dev/webcodecs` 协议检查靠假编解码器每帧 5 ms 让 FLUSH 之后的 send 还碰得上排空（`EBUSY`），负载下排空先完了（1 次）。
+- 产品的问题（推测，没改）：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时多出 832 个样本（3 次，都在核较紧时；末尾的填充
+  在 FLUSH 之前就取走最后一个输出时没被认领，`ffmpeg-webcodecs.patch` 的 `attach_last_skips` 只在排空时调）；
+  agent 的 shell 会话中止 ash 里的命令后，下一条命令的输出多一个开头的换行（2 次：stdout 的标记之后只等 stderr 的标记
+  250 ms，ash 在 SIGINT 后往 stderr 写的换行晚到就算给了下一条）；WebKit 一页的内存额度（缺口 3）：600 个进程一步每轮都败，
+  `40-http` 在每页一个步骤文件、同时 2 页时 9 轮里败 3 轮（curl 段错误或 I/O 错误，控制台 `kernel bug in write/recvfrom`），
+  同时只开 1 页时过了（1 次；这样整道要慢一倍多，没有改默认）。
+- 没查清：`localdir.test.ts` 的“reads the index again when it changes outside”（门槛 7，集成 4 路、负载 15–27：10 秒里
+  box 看到的仍是切换分支之前的目录）；`nodejs-workers.test.ts` 的“wakes threads with Atomics.notify …”（门槛 2，脚本 20 秒没结束
+  被杀，本机满负载 12 遍没复现）。
+
+以前一个容器接一个容器跑：门槛约 31 分钟，整套约 43 分钟（WebKit 25 组合计 10 分 37 秒）。
+
 对最近十来批合入的回放（`replay`）：多数批次改到内核或镜像，`affected` 也几乎是集成与浏览器的全套（集成文件都经
 `helpers.ts` 导入整个内核）；只改文档的批次什么都不跑，只动步骤文件的只跑那一个文件加 `always` 步骤。所以平时的快主要靠
 各道并行、浏览器分片和 WebKit 与不带程序包的一遍挪到发版前。
 
-## 在有 Docker 的机器上把各道放进容器同时跑
+## 在有 Docker 的机器上：`npm run regress:docker`
 
-镜像：`tests/e2e/Dockerfile`（`h5box-playwright:1.63-all`，三种浏览器；Node 一侧用 `h5box-node:22` 或同一个镜像）。
+一条命令（`scripts/regress-docker.ts`）：备好树，各道一个容器、各占一组核同时跑，结果进同一个目录，最后 `summary`，
+退出码就是结论（0 通过，1 有道失败或缺结果，2 用法或环境的错，130 被中断）。它在有 Docker 的机器上直接用 Node 跑，不导入树里
+任何东西（`npm ci` 之前就能用），没有 `.git` 的树也行：
 
-1. 准备树：`git archive <提交> | tar -x -C <树>`；依赖按 `package-lock.json` 的摘要缓存（摘要相同就复用上次 `npm ci`
-   出来的 `node_modules`，放在卷里挂进各容器）；`node_modules/.cache` 里的夹具（`node tools/nodejs/fetch-fixtures.mjs`）、
-   Node 源码包与 npm 缓存要先备齐，缺了的测试整组跳过（汇总里会列出原因）；程序包解进 `<树>/demo/apps`。另备一棵不带
-   `demo/apps` 的树给 `e2e-noapps:chromium`（同一提交再解一份），或者让这一道自己复制。
-2. 计划与构建各一次：`npm run regress -- full --plan --json > plan.json`（`affected` 时没有 `.git` 用 `--changed`），
-   `npm run build`（不带程序包的那棵树也建一次）。
-3. 每道一个容器，用 `docker run --cpuset-cpus` 分核（单元的并发数按它算），结果写进同一个目录（文件名按道，不重）：
-   `npm run regress -- --plan-file plan.json --lane <道> --no-build --out /results [--jobs n | --shards n]`。
-   各容器共用一棵树时，浏览器步骤与 `pack-dist` 不会互相写坏文件（见上）；树放在容器里各自一份也可以。
-4. 把 `plan.json` 也放进 `/results`，全部结束后 `npm run regress -- summary /results`：哪道没写出结果也算失败，退出码即结论。
+```sh
+npm run regress:docker -- full --apps h5box-apps.tgz --cpus 0-15             # 发版前：整套
+npm run regress:docker -- full --lane typecheck,unit,integration,e2e:chromium,e2e:firefox   # 门槛的几道
+npm run --silent regress -- --plan --json > plan.json                         # affected：在检出里算计划，
+npm run regress:docker -- --plan-file plan.json                               # 再照它跑
+npm run regress:docker -- affected --changed changed.txt                      # 没有 .git：改动的路径一行一个
+npm run regress:docker -- full --dry-run --cpus 0-15                          # 只看各道的核与 docker 命令
+```
+
+准备（每一步按需）：
+
+- 依赖：按 `package-lock.json`、根与各工作区（`file:` 包）的 `package.json`、Node 镜像的摘要，`npm ci` 一次放进缓存，只读挂到
+  各容器的 `node_modules`；树里的 `node_modules` 只是挂载点（是链接时报错）。缓存留最近用过的两份。
+- `node_modules/.cache`（夹具、Node 源码包、npm 缓存）：缓存里一个目录挂进去；先在集成镜像里跑 `tools/nodejs/fetch-fixtures.mjs`
+  （缺的才取，要 npm registry；顺带核对这个镜像有 git：`localdir.test.ts`、`pack-dist.test.ts` 在宿主一侧用它）。
+- 程序包：`--apps` 给目录或 `.tgz`（`.tgz` 解一次）；不给就用树里的 `demo/apps`，都没有时要它的用例跳过。它的程序加上按
+  输入摘要打的 `node.jsexe`、`npm.tar.gz`（输入：`src/`、`tools/nodejs/`、`package-lock.json`、程序包里的 `node-native.wasmlib`、
+  Node 镜像；没变就用缓存里的）拼成 `demo/apps`，只读挂进各容器，树里的不动。
+- 构建一次（`scripts/build.mjs`），算计划（`full`、`affected --changed` 或 `--plan-file`），写进 `<out>/plan.json`。
+
+然后按 `LAYOUT` 的份额把 `--cpus` 分成几组、互不重叠（同组的道一个接一个；能配成对时按物理核分，同一个核的两个线程
+在同一组，见 `thread_siblings_list`），每道一个容器 `--cpuset-cpus`，
+`--plan-file /res/plan.json --lane <道> --no-build --out /res --times /times` 加 `laneOptions` 按核数给的 `--jobs`、`--shards`、
+`--pages`；浏览器的 `/dev/shm` 按同时开的页面数给。这一轮的结果文件留在缓存里，给下一轮排集成文件的先后、分片。
+
+- 只停自己起的容器（起时记下的名字 `h5box-regress-<pid>-<道>`）；收到 INT、TERM、HUP 时先停它们再退出；某道超过 `--timeout`
+  （默认 3600 s）按名字停，没写出结果的道在汇总里算失败。
+- 同一台机器同时起两轮：缓存里的 `run.lock`（进程还在）或有 `h5box-regress-` 开头的容器在跑，就以退出码 2 报错；`--wait` 排队。
+- `<out>`（默认 `.regress/docker`）每轮清空重写：各道的 `.json`、`.log`、容器输出 `.out`，`prepare.log`，`summary.txt`，
+  `docker.json`（每步与每道的核、参数、秒数、退出码）。不是本命令建的非空目录不碰。
+
+每台机器不同的走参数或环境变量（`--cpus` 即 `H5BOX_REGRESS_CPUS`，其余同理）：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--cpus` | 本进程能用的核 | 留给别的程序的核不要列进来 |
+| `--cache` | `~/.cache/h5box-regress` | 依赖、`node_modules/.cache`、程序包、`node.jsexe`、上一轮用时、锁 |
+| `--apps` | 树里的 `demo/apps` | 程序包目录或 `.tgz` |
+| `--user` | 运行者的 uid:gid | 容器里的用户 |
+| `--node-image`、`--browser-image`、`--integration-image` | `h5box-node:22`、`h5box-playwright:1.63-all`、同 node | 后两个对着 `tests/e2e/Dockerfile`；集成的镜像要有 git |
+| `--node-dir` | 无 | 一个 Node（`<dir>/bin/node`），挂进每个容器、放在 PATH 最前（给没有 Node 的镜像） |
+| `--slot <道>[+<道>]=<核数>`、`--options <道>=<参数>` | `LAYOUT`、`laneOptions` | 逐次改分组与各道的参数（试验或核数很不同的机器） |
+| `--lane`、`--timeout`、`--wait`、`--dry-run` | | 见上 |
+
+工作站（16 个线程即 8 个物理核；集成要 git，`h5box-node:22` 没有）的入口脚本只放源码包、核对摘要，再这样调：
+`--cpus 0-15 --cache <缓存目录> --apps <程序包.tgz> --integration-image h5box-toolchain:w10 --node-dir <放 Node 的目录>
+--user 1000:115`。用时、各档的比较与失败见上面“并行与分片”的工作站实测。
