@@ -30,6 +30,33 @@ const r = await buildRootfs('box.h5img', { appsDir: 'h5box-apps-0.1.0', programs
 
 `rootfsEntries(options)` 只给条目（交给 `tools/mkimage.mjs` 的 `buildImage`）；`appFiles(appsDir, programs)` 只给挑中的文件和警告。
 
+## 镜像的摘要：交给 `boot()`
+
+打出的镜像是格式版本 3：每块带 SHA-256。镜像的**摘要**是它的头和索引（文件开头到索引结束）的 SHA-256，嵌入方把它交给
+`boot()`，box 读到的每个字节就都追得到它：缓存在浏览器里的头、索引和块，box 所在的源上的 JS（box 里的 JavaScript 程序、
+Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改过的程序；给了摘要，改过的会被发现、丢掉、从服务器重取，服务器上的
+也不是这个镜像就启动失败（[snapshots.md](snapshots.md)“格式与完整性”）。
+
+- 命令行：`mkrootfs` 写好后多打一行 `sha256 <64 个十六进制数字>`（`tools/mkimage.mjs` 也是）；Node 里 `buildRootfs()` 的结果有
+  `sha256`。`npm run build` 打演示镜像时也打出它。
+- 事后核对：`node tools/mkimage.mjs --check box.h5img` 读整份、核对每一块并打印摘要；`--check --sha256 <摘要> box.h5img`
+  像给了摘要的 box 那样核对，不是这个镜像就退出码 1。
+- 不用我们的工具：摘要盖住的长度 N 是头里偏移 16 与 24 的两个 u64（小端，索引的位置与长度）之和，
+  `N=$(od -An -tu8 --endian=little -j16 -N16 box.h5img | awk '{print $1 + $2}'); head -c "$N" box.h5img | sha256sum`
+  （集成测试里与工具算出的逐字核对）。我们写的镜像里 N 也等于数据区的起点。
+- 交给 box：
+
+  ```js
+  const box = await boot({ rootfs: 'https://sandbox.example/box.h5img', rootfsSha256: 'e032018d…', frame });
+  // 再挂一个：await box.mountImage(url, { sha256 });  快照：boot({ rootfs, rootfsSha256, snapshot, snapshotSha256 })
+  ```
+
+  摘要写在嵌入方的代码里或向自己的服务器要，**不要**存在 box 所在的源上（那里的 JS 能把它连同镜像一起换掉）；用 frame 时
+  嵌入页面在另一个源上，它的存储也行。64 个十六进制数字，大小写都收，别的写法 `EINVAL`。
+- 版本 1、2 的镜像（v0.1.0 的 `mkimage` 打的）块只有 CRC-32，给了摘要就以 `EINVAL` 拒绝：用这里的工具重打一遍。反过来，
+  v0.1.0 的 box 读不了版本 3 的镜像（`unsupported version 3`），镜像与 `dist/` 要一起换。
+- 同样的输入仍得到逐字节相同的镜像（见“可复现”），所以摘要也一样：同一套程序目录在哪里打都是同一个值。
+
 ## 名字与依赖
 
 **名字就是程序目录里文件名去掉扩展名**：`node`（`node.jsexe`）、`npm`（`npm.tar.gz`）、`python3`（`python3.wasm`）、
@@ -93,11 +120,12 @@ const r = await buildRootfs('box.h5img', { appsDir: 'h5box-apps-0.1.0', programs
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs node,npm
 # mkrootfs: warning: neither busybox.wasm nor bash.wasm: /bin/sh is the toolbox's small shell, ...
-# rootfs: 2795 entries, 23376 KiB -> 5909 KiB box.h5img
+# rootfs: 2795 entries, 23376 KiB -> 5912 KiB box.h5img
+# sha256 aec4cde1…（64 个十六进制数字，随目录里的文件而定）
 ```
 
-- 带上了 `node.jsexe`、`npm.tar.gz` 和 `ca-certificates.crt`（node 想要）。内容 22.8 MiB，镜像 5.8 MiB（6,051,231 字节），
-  打一次约 2 秒；box 按块按需下载，用不到的不下。
+- 带上了 `node.jsexe`、`npm.tar.gz` 和 `ca-certificates.crt`（node 想要）。内容 22.8 MiB，镜像 5.8 MiB（6,054,382 字节，
+  版本 3 的块表比 v0.1.0 打的多约 3 KiB），打一次约 2 秒；box 按块按需下载，用不到的不下。
 - box 里的命令：`/usr/bin` 下 `node`、`npm`、`npx`，以及给模型的提示桩（`sudo`、`apt`、`apt-get`、`apt-cache`、`aptitude`、
   `yum`、`dnf`、`apk`、`pacman`、`zypper`、`brew`、`snap`、`docker`、`docker-compose`、`podman`、`systemctl`、`service`）；
   `/bin` 下 toolbox 与它的 37 个命令（`sh`、`ls`、`cat`、`grep`、`curl`、`httpd` 等）。`/etc/h5box/agent.md` 按这些写。
@@ -109,11 +137,14 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs node,npm
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,node,npm,tlsproxy
 ```
 
-`busybox,node,npm` 是 3112 个条目、内容 25.0 MiB、镜像 6.6 MiB（6,876,681 字节），`/usr/bin` 191 项，`/bin`、`/sbin`、
+`busybox,node,npm` 是 3112 个条目、内容 25.0 MiB、镜像 6.6 MiB（6,880,093 字节），`/usr/bin` 191 项，`/bin`、`/sbin`、
 `/usr/sbin` 共 187 项（BusyBox 的 applet）；`node --version` 是 v26.13.1，`npm --version` 是 11.20.0。
 
 ## 测试
 
 `tests/integration/rootfs.test.ts` 的 “an image of some programs”：用假文件的目录逐条核对上表（装与不装、警告的原文）、
 `programs` 带上依赖、不认识的名字与缺需要时的错误；命令行的 `--help`、各种用法错误的退出码 2、打不出时的 1 与 stderr、
-成功时的警告；有 `demo/apps` 时，`busybox,node,npm` 打两次、与只放了这些文件（符号链接）的目录打出的镜像 sha256 相同。
+成功时的警告与摘要的一行；有 `demo/apps` 时，`busybox,node,npm` 打两次、与只放了这些文件（符号链接）的目录打出的镜像
+sha256 相同。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
+对版本 3 与 v0.1.0 写的版本 1、2 的输出；`--sha256` 对上、对不上（退出码 1，stderr 带两个值）、钉版本 1（`EINVAL`）、写法
+不对、缺值（退出码 2）。

@@ -225,7 +225,7 @@ boot 选项里精简 box 照办的：
 
 别的选项给了也不起作用，但不会因此拒绝启动：
 
-- `rootfs`、`snapshot`、`storageKey`、`persist`、`network`、`jsExecutables`、`memory`、`audit`、`trace`、`stats`、`webcodecs`、`limits.memoryBytes`、`limits.processes`、`limits.tasks`。
+- `rootfs`、`rootfsSha256`、`snapshot`、`snapshotSha256`、`storageKey`、`persist`、`network`、`jsExecutables`、`memory`、`audit`、`trace`、`stats`、`webcodecs`、`limits.memoryBytes`、`limits.processes`、`limits.tasks`。
 - 给了的列在 `box.ignoredOptions` 里，控制台另有一条 warn：`[h5box] a lite box does not honor these boot options: …`。
 - `workerReuse`、`cacheWorkerScript` 只调完整 box 的性能，不列。
 

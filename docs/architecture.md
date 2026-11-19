@@ -34,29 +34,30 @@
 
 **格式**（`src/kernel/fs/image.ts` 开头有完整说明）。三段，整数小端：
 
-- 头，48 字节：魔数 `\x89h5img\r\n`、版本（1；快照导出的层为 2）、索引的 CRC-32（版本 2；版本 1 为 0）、索引和数据区的位置与长度。
-- 索引：raw deflate 压缩的 JSON。`root` 是目录树，每项用短键（`n` 名字、`m` 含类型的 st_mode、`u`/`g` 属主、`t` mtime 毫秒、`s`/`o` 普通文件的大小和在内容流中的偏移、`l` 符号链接目标、`r` 设备号、`c` 子项按名字排序、`i` 硬链接键：同键的项是同一个 inode，只有树序第一项带属性）；`chunks` 是块表（每块存储长度和 CRC-32）；`id` 用作缓存键：`mkimage` 写的是内容的 SHA-256 前 128 位，内核导出的层是随机的。
+- 头，48 字节：魔数 `\x89h5img\r\n`、版本（3；1、2 是以前写的，照常读）、核对索引的 4 字节（版本 3：存储形式的索引的 SHA-256 的前 4 字节；版本 2：它的 CRC-32；版本 1 为 0）、索引和数据区的位置与长度。
+- 索引：raw deflate 压缩的 JSON。`root` 是目录树，每项用短键（`n` 名字、`m` 含类型的 st_mode、`u`/`g` 属主、`t` mtime 毫秒、`s`/`o` 普通文件的大小和在内容流中的偏移、`l` 符号链接目标、`r` 设备号、`c` 子项按名字排序、`i` 硬链接键：同键的项是同一个 inode，只有树序第一项带属性）；`chunks` 是块表（每块 `[存储长度, 存储形式的 SHA-256（小写十六进制）]`，版本 1、2 是 CRC-32）；`id` 用作缓存键：`mkimage` 写的是内容的 SHA-256 前 128 位，内核导出的层是随机的。
+- **镜像的摘要**：文件开头到索引结束这一段（头 + 存储形式的索引）的 SHA-256。嵌入方给了它（`boot({ rootfsSha256 })`、`box.mountImage(url, { sha256 })`），读到的每个字节都追得到它：头和索引直接比，每块按索引里的 SHA-256 比。盖住头是因为数据区的位置也在头里。怎样拿到、各种改法何时发现，见 [images.md](images.md) 与 [snapshots.md](snapshots.md)“格式与完整性”。v0.1.0 的 box 读不了版本 3（`unsupported version 3`）。
 - 数据区：所有普通文件内容按“目录先放自己的文件、再递归子目录”的顺序拼成内容流（同一目录的文件相邻，相同内容只存一次），切成 256 KiB 的块，每块单独 raw deflate，压缩后不更小就原样存放（存储长度等于原长即为未压缩）。
-- 支持普通文件、目录、符号链接、硬链接、字符/块设备、FIFO；套接字不入镜像。读入时校验全部字段（名字、类型、范围、深度 ≤ 2048、块表与数据区长度一致），损坏或截断的镜像在挂载前以 `EINVAL` 拒绝；块的 CRC 不符或解压失败时那次读以 `EIO` 失败。
+- 支持普通文件、目录、符号链接、硬链接、字符/块设备、FIFO；套接字不入镜像。读入时校验全部字段（名字、类型、范围、深度 ≤ 2048、块表与数据区长度一致），损坏或截断的镜像在挂载前以 `EINVAL` 拒绝；块的 SHA-256（版本 1、2：CRC）不符或解压失败时那次读以 `EIO` 失败。
 
-**构建**：`tools/mkimage.mjs`（库函数 `buildImage`/`writeImage`/`entriesFromDirectory` 加命令行），输入是宿主目录和/或条目列表，后者覆盖前者。同样的输入（且同一 zlib）得到逐字节相同的输出；宿主目录默认属主记为 0，`--mtime`（默认取 `SOURCE_DATE_EPOCH`）统一时间。`node tools/mkimage.mjs --check <文件>...` 像 box 那样读两种版本的镜像、核对每一块，说明里面有什么，有损坏时退出码 1。`tools/mkrootfs.mjs` 用它生成演示用的 `demo/rootfs.h5img`，所有时间取 `SOURCE_DATE_EPOCH`（未设置时为 0），所以内容不变时镜像 id 不变，浏览器里缓存的块继续有效。
+**构建**：`tools/mkimage.mjs`（库函数 `buildImage`/`writeImage`/`entriesFromDirectory` 加命令行），输入是宿主目录和/或条目列表，后者覆盖前者，写版本 3 并打印镜像的摘要（`sha256 <十六进制>` 一行；库函数的结果里是 `sha256`）。同样的输入（且同一 zlib）得到逐字节相同的输出；宿主目录默认属主记为 0，`--mtime`（默认取 `SOURCE_DATE_EPOCH`）统一时间。`node tools/mkimage.mjs --check [--sha256 <十六进制>] <文件>...` 像 box 那样读三种版本的镜像、核对每一块，说明里面有什么并打印摘要（版本 1、2 写“CRC-32 only”：摘要钉不住它们的块）；给了 `--sha256` 时还像给了摘要的 box 那样核对它；有损坏或对不上时退出码 1。`tools/mkrootfs.mjs` 用它生成演示用的 `demo/rootfs.h5img`，所有时间取 `SOURCE_DATE_EPOCH`（未设置时为 0），所以内容不变时镜像 id 与摘要都不变，浏览器里缓存的块继续有效。
 
 **读取**（`image.ts`）：`ImageSource` 有两种实现：`HttpSource`（Range 请求；服务器忽略 Range 回 200 时改为整份下载后从内存读；每个响应都核对 ETag 和总长，文件在服务器上变了就报错要求刷新）和 `BytesSource`（内存中的字节，Node 与测试用）。`ImageReader`：
 
 - 第一次读取 256 KiB（一个块，`HEAD_PROBE`）：头和（通常）整个索引；索引更大时再读一次剩余部分。这次读到的数据区开头留着（演示镜像里紧接索引的是 shell 的开头），后面读块时不再请求这部分。
 - 读文件时算出覆盖的块；内存里有的直接用，正在取的等同一个 Promise，其余的先查持久缓存，再把相邻的缺块合成一个 Range 请求。解压用 `DecompressionStream('deflate-raw')`。
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
-- 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引连同 ETag 存在 `…/head?<镜像 URL>`，下次用 `If-None-Match` 重新验证，304 时直接用缓存的索引。镜像换了版本时，旧 id 的块在后台删除。
+- 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引连同 ETag 存在 `…/head?<镜像 URL>`，下次用 `If-None-Match` 重新验证，304 时直接用缓存的索引。镜像换了版本时，旧 id 的块在后台删除。这个缓存在 box 所在的源上，那里的 JS 都写得到：缓存里的块与索引里的 SHA-256 对不上就丢掉、从源重取；头和索引只有给了摘要才核对得了（对不上就丢掉、从源重取，源的对上之后再丢掉旧副本那个 id 下的块），见 [snapshots.md](snapshots.md)“格式与完整性”。
 
 **挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size。
 
 **持久化**：同步时跳过位置和这三项都没变的镜像项（下次启动会随镜像回来），所以没改过的镜像文件既不写进 IndexedDB，也不会因为同步而被加载；改名、chmod、touch 或改写过的镜像文件照常保存（必要时先加载）。删除和改名用 whiteout 记住，见[默认系统与持久化覆盖层](#默认系统与持久化覆盖层)。
 
-**API**：浏览器 `boot({ rootfs: 'rootfs.h5img' })`；任意时刻 `box.mountImage(url | bytes)` 再挂一个镜像（返回 id、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes)`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
+**API**：浏览器 `boot({ rootfs: 'rootfs.h5img', rootfsSha256 })`；任意时刻 `box.mountImage(url | bytes | Blob, { sha256 })` 再挂一个镜像（返回 id、版本、摘要 `sha256`、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes, { sha256 })`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。摘要是 64 个十六进制数字，大小写都收，别的写法 `EINVAL`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
 
-**测量**：`npm run build && node tests/e2e/image-bench.mjs`（Chromium，`scripts/serve.mjs`）。演示镜像（26 个文件，10.6 MiB → 3.4 MiB）冷启动到提示符 2 个请求 78 KiB，刷新后 1 个 304、0 字节；生成的镜像（10 036 个文件、10 698 项，70 MiB → 36 MiB）挂载 53–75 ms（含取索引），冷启动 3 个请求 165 KiB，读树深处一个小文件 1 个请求（一个块），刷新后同样只有 1 个 304。
+**测量**：`npm run build && node tests/e2e/image-bench.mjs`（Chromium，`scripts/serve.mjs`）。演示镜像（26 个文件，10.6 MiB → 3.4 MiB）冷启动到提示符 2 个请求 78 KiB，刷新后 1 个 304、0 字节；生成的镜像（10 036 个文件、10 698 项，70 MiB → 36 MiB）挂载 53–75 ms（含取索引），冷启动 3 个请求 165 KiB，读树深处一个小文件 1 个请求（一个块），刷新后同样只有 1 个 304。按 SHA-256 核对的代价（`tests/e2e/integrity-bench.mjs`，改前改后）见 [snapshots.md](snapshots.md)“格式与完整性”。
 
-**层（版本 2）**：快照导出成的镜像是一层，叠在它记下的镜像之上，多了 whiteout、不透明目录和对下层内容的引用，还可带本地目录挂载里 `local` 子目录的树（再挂同一路径时接回），头里带索引的 CRC-32；各种损坏怎样发现、CRC 防不了什么，见 [snapshots.md](snapshots.md)“格式与完整性”。
+**层**：快照导出成的镜像是一层（版本 3；v0.1.0 导出的是版本 2），叠在它记下的镜像之上（按 id，版本 3 还记下它们的摘要 `lowerSha256`），多了 whiteout、不透明目录和对下层内容的引用，还可带本地目录挂载里 `local` 子目录的树（再挂同一路径时接回）；各种损坏与改动怎样发现，见 [snapshots.md](snapshots.md)“格式与完整性”。
 
 **限制**：文件第一次使用时整份读入并常驻内存（大文件没有部分读取）；没有独立的 overlay 文件系统，改动不会写回镜像。
 
@@ -572,6 +573,25 @@ try {
 | 同上，toolbox 的 seq（没有 BusyBox 时） | 58–69 ms | 42–55 ms |
 
 启动多出的约 20–30 ms 是 iframe 文档、`frame.js` 和两个 Worker 脚本的下载（重新验证）以及从 blob: 启动内核 Worker。调用和终端输出看不出差别：端口直通内核 Worker。上表是 `frame.html` 还不带 DIP 时测的：Playwright 默认的 Chromium（headless shell）不做站点隔离，那时 frame 与嵌入页面同在一个渲染进程（嵌入页面主线程忙 600 ms，frame 的定时器也停着）。带 DIP 的 frame 进自己的进程，同一步骤里 frame 的调用与回显中位数变成 0.11–0.16 ms（页面里仍是 0.05 ms），是跨进程的 MessagePort 的代价，不是 DIP 本身：完整的 Chromium（`channel: 'chromium'`，有站点隔离）里 frame 带不带 DIP 都在自己的进程，调用、回显都约 0.1 ms，与嵌入页面不隔离时一样。演示页冷启动（新的浏览器上下文）状态栏显示约 200 ms。
+
+**启动时读、同源 JS 写得到的东西**。box 所在的源（不用 frame 时是嵌入页面的源，用 frame 时是 frame 的源）上，写得到这个源的存储的 JS 有：JavaScript 可执行文件（`jsExecutables`，Node.js 运行时就是这个源的 Worker 里的 JS）、Portal 页面（预览在 iframe 里的也是）、不用 frame 时嵌入页面上的一切脚本。下表是启动时会读的、它们写得到的东西：一次越界改了它们，以后起的 box 读进来，就成了长期驻留。
+
+| 东西 | 启动时怎么读 | 被改之后 | 现在 |
+| --- | --- | --- | --- |
+| 镜像缓存里的头和索引（Cache API `h5box-images`，`/.h5box-image/head?<URL>`） | 带 `If-None-Match` 重新验证，304 时直接用 | 换成另一个镜像的（配上它的块），box 跑被换的程序 | 给了摘要（`rootfsSha256`、`snapshotSha256`、`mountImage(…, { sha256 })`）：**堵上**，对不上就丢掉、从服务器重取，服务器的也对不上就 `EIO`。没给：堵不上 |
+| 镜像缓存里的块（`/.h5box-image/<id>/<块号>`） | 读到哪块取哪块 | 程序的字节被改 | 版本 3：按索引里的 SHA-256 核对，对不上丢掉重取（给没给摘要都这样，但没给摘要时索引本身可能也被换了）。版本 1、2 只有 CRC-32，补 4 个字节就对上 |
+| 嵌入方存在这个源上的快照（OPFS、IndexedDB 里的导出，`boot({ snapshot })`） | 按 slice 读 | 同上 | 给了 `snapshotSha256`：**堵上**（层的索引还钉住下层的摘要）。条件见下面“摘要放在哪里” |
+| 持久化（IndexedDB `h5box:<storageKey>`） | 启动时把存的记录全部放回去：`persist.ts` 的 `restore()` 按记录里的路径放，不看它在不在 `persist` 的树里 | 任意路径的文件被换（`/bin/sh`、`/etc/profile`）；就算只放回 `persist` 的树，`~/.profile`、`~/.bashrc` 也在登录时执行 | **堵不上**：它是 box 不断在变的状态，没有能钉住它的值。靠别的手段：不信任的 JS 不与持久化共用一个源（frame 的子域名分开，见“部署”），或者不开持久化、改成导出快照并带 `snapshotSha256` 启动 |
+| Portal 的 Service Worker 的注册 | 浏览器按注册把 Portal 的请求交给它 | 注销：Portal 停摆（拒绝服务）。重新注册只能用这个源的服务器上已有的脚本（SW 脚本的请求不经 SW，也不能是 `blob:`），推荐的部署里那只有 h5box 的文件 | 靠别的手段：`enablePortals({ csp })` 带 `worker-src 'none'`，Portal 页面就注册不了；专用 Worker 里没有 `navigator.serviceWorker`（Chromium 153 实测），frame 里 CSP 的 `worker-src` 也只放行 `portal.sw.js`。注销堵不上 |
+| SW 脚本本身 | 浏览器自己存，不在 Cache API 里 | — | JS 写不到 |
+| Portal SW 的客户端表（Cache `h5box-portal-clients`） | SW 重启后读回 | 把一个文档的子资源导到同一个源上别的 box 或端口 | 堵不上；只影响已经打开的文档（客户端 id 每个文档随机），不进以后起的 box |
+| h5box 的脚本（`frame.html`、`frame.js`、各 Worker 脚本） | 每次向服务器要（HTTP 缓存） | — | JS 写不进 HTTP 缓存；换得了它们的只有 SW（注册那一行）和服务器。嵌入方核对部署的文件用 `pack:dist` 的 `SHA256SUMS`，嵌入页面里的 `h5box.js` 可加 SRI |
+| localStorage、cookie | h5box 不读 | — | — |
+| 挂进 box 的 OPFS 目录、页面给的目录 | 嵌入方挂载时 | box 里的程序读到被改的文件 | 不是 box 启动的输入，是嵌入方给的数据；OPFS 同源的 JS 写得到 |
+
+- **摘要放在哪里**：摘要不能存在 box 的源上，那里的 JS 能把它连同镜像一起换掉。用 frame 时嵌入页面在另一个源上，存在嵌入方的代码、存储、服务器都行；不用 frame 时只能写在嵌入方的代码里（打包进去）或向服务器要。不用 frame 时还有一层：Portal 页面在 iframe 里预览时能直接操纵嵌入页面（见下一段），它活着的时候改什么都行；摘要防的是“改了缓存、等以后的 box”这一种。
+- **`pack:dist` 的 `SHA256SUMS` 与镜像的摘要各管什么**：前者是 h5box 的代码（`dist/`），嵌入方部署前核对，上线后靠服务器和 TLS，浏览器里没有东西按它核对 Worker 脚本（`new Worker` 没有 integrity）；后者是 box 跑的数据（镜像），浏览器每次读都按它核对，因为数据缓存在同源 JS 写得到的地方。两样都要：代码被换了，核对摘要的代码本身也就不可信了。
+- **都堵不上的**：同源的 JS 删掉缓存（只是多下载）、注销 SW、用掉存储配额，都是拒绝服务；没给摘要时，头、索引与块一起换掉。
 
 **不用 frame 的嵌入方要知道**：box 的一切与嵌入页面同源。WebAssembly 程序仍只能调用内核，出站网络只经网关；但 JavaScript 可执行文件（默认关闭）能读写这个源的全部存储、带着 cookie 请求这个源、绕过网关直接联网；Portal 页面与嵌入页面同源，在 iframe 里预览它就等于让 box 的程序在嵌入页面里执行脚本（`parent.document`、页面上的全局对象都够得着）。所以不要开 `jsExecutables` 运行不可信的代码，不要在页面里加载不可信程序的 Portal 页面（取数据用 `box.fetch`，给人看用 `box.share`，它的每个分享是独立的源），或者把整个应用放到一个专用的源上。
 
