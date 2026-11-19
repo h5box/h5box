@@ -118,6 +118,13 @@ export const RULES: Rule[] = [
     why: 'benches, manual checks, command lines and the CORS proxy embedders deploy: run by hand (the type check covers the .ts ones)',
     select: [],
   },
+  {
+    id: 'prototypes',
+    match: /^prototypes\//,
+    why: 'research prototypes off the product path (docs/dynamic-loading.md): run by hand, with their own type check',
+    select: [],
+    follow: false,
+  },
   { id: 'declarations', match: /\.d\.(m|c)?ts$/, why: 'types only: the type check', select: [] },
   { id: 'docs', match: /\.md$|^docs\/|^LICENSES\/|(^|\/)\.gitignore$/, why: 'documentation', select: [] },
 ];

@@ -2,7 +2,7 @@
 
 > 状态：调研与原型（分支 `d0-dynamic-loading`），不在产品路径上。原型在 `prototypes/dynamic-loading/`，
 > 怎样重跑见文末“重跑原型”。数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，Binaryen 132）与本机的
-> Node 22.23，除特别说明外都是 Node 宿主；浏览器里没有跑过原型。
+> Node 22.23，除特别说明外都是 Node 宿主；装载器原型没在浏览器里跑过（第 10 条的探测除外）。
 
 ## 结论
 
@@ -17,10 +17,11 @@
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
   异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、比 (ii) 慢 68–76%（第 3 条）。
-- **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB），解释器速度不变、启动多约 8 ms；
+- **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB），解释器速度不变、启动多 4–8 ms；
   CPython 自己的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条）。C 扩展常见的
   “函数指针强转成多一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），要照 CPython 在 Emscripten 上的做法加调用跳板（原型做了，见第 7 条）。
-  numpy 的交叉编译见第 8 条。
+  **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random` 都对（第 8 条；原型里 C++ 的 throw
+  改成了 abort，libc 要打开 long double 的格式化）。把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。要由我们（或用户）编出本平台的
   wheel 并找地方放（平台标签、索引的地址、谁来编）——这是要拍板的事，见“要拍板的事”。
 
@@ -148,7 +149,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | 地方 | 改什么 | 为什么（证据） |
 | --- | --- | --- |
 | `wali-cc` | 加 `-shared` 模式：`-nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296`，导出 `__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，链入 compiler-rt，`-Bsymbolic`；`-fPIC` 时 `-fvisibility=default` | 现在的 `wali-cc -shared`：`--export-table`、`--export-memory` 与 `-shared` 不相容、找不到 `crt1-reactor.o`；其余见第 1 条 |
-| wali-musl | 用 `-fvisibility=default` 编；dlopen 那组换成 `h5dl.c`；`pthread_cancel.o` 要的汇编标签与 `__init_tls.c` 里走不到的 `SYS_mmap2` 去掉或给桩（原型 `c/libc-gaps.c`） | 镜像的 libc 全是隐藏符号；默认可见性后静态程序的代码逐字节不变（去掉名字段后 `cmp` 相同） |
+| wali-musl | 用 `-fvisibility=default` 编；定义 `__wali_printscan_enable_long_double`；dlopen 那组换成 `h5dl.c`；`pthread_cancel.o` 要的汇编标签与 `__init_tls.c` 里走不到的 `SYS_mmap2` 去掉或给桩（原型 `c/libc-gaps.c`） | 镜像的 libc 全是隐藏符号；默认可见性后静态程序的代码逐字节不变（去掉名字段后 `cmp` 相同）；不定义那个宏时 `%Lg`、`strtold` 一调就 abort，numpy 一 import 就撞上（第 8 条） |
 | `prepare-wasm.mjs` | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）先把库自己的弱定义就地绑定，再加帧计数或 `asyncify-import-globals`；保留 `dylink.0` | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`）；弱定义见第 1 条 |
 | libc++ | 再编一份位置无关的 libc++ 与 libc++abi（26 秒），或做成 `libc++.so` | 镜像的 `libc++.a` 不是 PIC：`relocation R_WASM_MEMORY_ADDR_SLEB cannot be used against symbol .L.str; recompile with -fPIC` |
 | Rust | 侧模块用的目标定义（`rust/side-target.py`）、PIC 的 `unwind.c`、空的 `libc.a` | 内置目标的 cdylib 是独立的 reactor 模块，不是侧模块 |
@@ -290,8 +291,9 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 | `python3 -c pass`（同一个 box 里 3 轮各 3 次的最好，模块已编译） | 23.2 ms | 30.3–31.2 ms |
 | fib(25) / json / re / sort 200k | 16.7 / 64.2 / 48.7 / 9.7 ms | 17.2 / 64.8–66.2 / 48.1–49.0 / 9.7–9.8 ms |
 
-（工作站 Node，`run-python.ts --bench`；两份解释器同一镜像、同一源码目录编，只差动态装载的改动。）解释器本身的速度没变；启动多约 8 ms，
-是更大的模块实例化与导出（没细分）。
+（工作站 Node，`run-python.ts --bench`；两份解释器同一镜像、同一源码目录编，只差动态装载的改动。）解释器本身的速度没变；启动多 4–8 ms（几批之间），
+是更大的模块实例化与导出（没细分）。第十批把 libc 换成打开 long double 的那份后：13,282,038 / 19,700,697 字节（+3.7 KB），
+`-c pass` 28.7 ms，其余在误差内（几批之间 `-c pass` 有 ±3 ms 的出入）。
 
 扩展模块（`python/build-ext.sh`，`wali-cc-dl` 直接从源码编）：CPython 的 `xxlimited`（5 KB）、`regex` 2026.11.19（`_regex.c` 与
 `_regex_unicode.c`，772 KB，预处理后 754 KB）、`markupsafe` 3.0.4 的 `_speedups`（5 KB），在 box 里（Node）：
@@ -302,7 +304,47 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 ### 8. numpy
 
-【待补】
+结论：**numpy 2.5.5 能从 sdist 交叉编成侧模块，在 box 里 import 并算对**，plain（(ii)）与 Asyncify（(i)）两种都过。配置是不带 BLAS（用自带的
+lapack_lite）、不做 SIMD 分派；原型里有两处不能直接上线的改动：C++ 的 throw 改成 abort，libc 打开 long double 的格式化。配方是
+`python/build-numpy.sh`，第五到第十批一步步走通，撞到的：
+
+- **构建工具离线装**：构建机的 Python（镜像里编的那份）没有 `ssl`，pip 连不上 PyPI；numpy 的构建依赖（meson、meson-python、Cython、
+  pyproject-metadata、packaging，版本见文末）先下载 wheel，`pip install --no-index --find-links`，装进构建机 Python 的**一份拷贝**
+  （装进原件，解释器自己的 `make install` 就不再装 pip——第六批踩到）。
+- **meson 在“目标解释器”里跑**：`target-python.sh` 是构建机 Python 加目标的 sysconfig 与头文件（第 7 条）。meson 本身、`PATH` 上的
+  `python3` 都用它，因为 Cython 的检查与 `py.extension_module` 照 meson 所在的 Python 取头文件与 `SIZEOF_*`；包装要保留调用方的
+  `PYTHONPATH`（numpy 的代码生成器靠它找 `code_generators`）。
+- **用 numpy 自带的 meson**（`vendored-meson`）：SIMD 分派用到它的 `features` 模块，PyPI 上的 meson 没有。
+- **交叉文件与选项**：`cpu_family = 'wasm32'`、`longdouble_format = 'IEEE_QUAD_LE'`（wasm32 的 `long double` 是 128 位 IEEE 四精度；
+  交叉编译时 meson 不能跑程序去探测）、`needs_exe_wrapper = true`；`-Dblas=none -Dlapack=none -Dallow-noblas=true`、
+  `-Dcpu-baseline=none -Dcpu-dispatch=none`，关掉 highway、svml、intel-sort。C++ 部分链入位置无关的 libc++。
+- **C++ 异常**：numpy 有两处要：`unique.cpp`（`np.unique` 的哈希路径）与 numpy.fft（只有头文件的 pocketfft 有 19 处 throw，包装里的
+  try/catch 把它们转成 Python 异常）。原型的 `numpy-noexcept.py` 把 throw 改成 abort、去掉 try/catch：出错的输入（比如长度 0 的 FFT，
+  Python 一层先挡了）会让进程中止而不是抛异常。上线要么做成正经补丁（返回错误码），要么等第 5 步的 C++ 异常。
+- **libc 的 long double**：第一次 import 时进程中止，输出 “Support for formatting long double values is currently disabled”：wali-musl
+  不定义 `__wali_printscan_enable_long_double` 时，`printf`/`scanf` 的 `L` 与 `strtold` 一调就 abort（`include/private/printscan.h`；
+  提示说“去掉这个定义”，其实要的是加上），镜像的 libc 就是这样编的。原型的 libc 加上它（`build-libc.sh` 的 `libc-ld.a`）：`libc.a`
+  大 3.4 KB，`python3.wasm` 大 3.7 KB，原型其余用例照过（`run.ts` 只有两条按设计失败的）。
+
+产物（numpy 的 meson setup 加 331 步 ninja，工作站 16 线程 21 秒；预处理是 `run-python.ts` 做的，单线程）：
+
+| | 链接产物（字节） | 预处理后，(ii) | 预处理后，(i) |
+| --- | --- | --- | --- |
+| 19 个 `.so` 合计 | 9,421,624 | 8,234,638 | 11,859,857（比 (ii) 大 44%） |
+| 其中 `_core/_multiarray_umath` | 4,479,989 | 3,821,770 | 5,449,456 |
+| `linalg/_umath_linalg`（含 lapack_lite 的 C 代码） | 1,543,347 | 1,449,790 | 1,837,445 |
+| `random` 的 9 个 | 2,434,741 | 2,097,386 | 3,520,653 |
+| 预处理耗时合计 | — | 51 秒 | 120 秒 |
+
+其余是 `fft` 0.47 MB、`lapack_lite` 0.29 MB 与 6 个测试用的小模块。连同 407 个 `.py`（带 `.pyc`），装好的 numpy 目录 34 MB。
+
+在 box 里（Node）：`run-python.ts` 的 numpy 用例——`arange`/`reshape`/`sum`/`mean`、矩阵乘、`sort`、`linspace`、`random.default_rng`、
+`linalg.inv`、`fft.fft`——结果都对；本机另跑了 `np.longdouble(1)/3` 的 repr（34 位有效数字）、`finfo(longdouble).eps`（1.93e-34，四精度）、
+`np.unique`（含 `StringDType`，走改过的哈希路径）、`rfft`、`svd`、`einsum`，都对。
+
+import 的时间（本机 4 核，Node 22.23，在 box 里由 Python 起子进程计时）：`python3 -c pass` 62–72 ms；`python3 -c "import numpy"` 同一个
+box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与引擎第一次编用到的函数，没细分）。`-X importtime`：170 个模块；
+`_multiarray_umath`（dlopen 加初始化）36 ms、`_umath_linalg` 11 ms，其余是 Python 代码。
 
 ### 9. Rust 扩展
 
@@ -371,11 +413,26 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 ### 12. 退路：把常用扩展静态编进更大的解释器
 
-【待补数字】
+实测一个（第十批）：同一个带动态装载的解释器，经 `Modules/Setup.local` 再把 `regex` 的 C 部分静态编进去（`build-python-dl.sh` 的
+`H5DL_SETUP_LOCAL`），与把它当侧模块装比：
 
-- 能做到的：CPython 的 `Modules/Setup.local` 能静态加单文件的扩展（像 `regex`、`markupsafe`）。
-- 代价：每多一个包，所有 Python 进程的下载、编译、实例化与初始内存都变大（numpy 一个就【待补】）；包的版本随解释器固定，升级要重编解释器；
-  `pip install` 别的带 C 的包仍然不行；用 meson、CMake 构建的包（numpy、pandas、scipy）没有 Setup 那样的静态入口，要逐个写构建胶水。
+| | 链接产物（字节） | 预处理后（字节） | `python3 -c pass` | `regex` 的同一段匹配 |
+| --- | --- | --- | --- | --- |
+| 带动态装载的解释器 | 13,282,038 | 19,700,697 | 28.7 ms | — |
+| 同上，静态编入 `regex` | 14,011,952（+729,914） | 20,554,750（+854,053，+4.3%） | 31.3 ms | 63.3 ms |
+| `regex` 作侧模块，(ii) | 766,794 | 750,747 | — | 44.4 ms |
+| `regex` 作侧模块，(i) | 766,794 | 904,920 | — | 60.5 ms |
+
+（工作站 Node，`run-python.ts --bench`，同一个 box 里轮流 3 轮取最好；`-c pass` 几批之间有 ±3 ms 的出入。）
+
+- **不更快，反而慢**：编进主程序的代码跟着主程序过 Asyncify（预处理报告的“能展开的函数”从 17,245 个变成 17,453 个），慢得和 (i) 的
+  侧模块差不多，比 (ii) 的侧模块慢 43%（是不是全因 Asyncify 没细分）。体积也多：预处理后 +854 KB，比侧模块本身还大，每个 Python 进程都带着，不 import 也一样。
+- **能做到的**：单文件的 C 扩展可以（原型里 `import _regex` 是 built-in，`regex` 的用例照过）。但 makesetup 只认 `Modules/` 下的相对路径
+  （绝对路径会被拼进目标文件名，第九批踩到）；子模块（`regex._regex`）不能直接做内建模块，原型是在 `sys.modules` 里挂上的，真用要改包。
+- **numpy 没有静态编**：它用 meson，没有 Setup 那样的入口，要另写胶水。按 `regex` 的比例估（没实测）：解释器预处理后从 19.7 MB 涨到
+  约 30 MB，numpy 的代码也要过 Asyncify。
+- 其余代价：包的版本随解释器固定，升级要重编解释器；`pip install` 别的带 C 的包仍然不行。所以退路只适合极少几个人人都要的纯 C 小包，
+  代替不了动态装载。
 
 ## 分步计划
 
@@ -383,7 +440,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 | 步 | 改哪些文件 | 怎样验收 | 估量 |
 | --- | --- | --- | --- |
-| 1 工具链 | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；重编 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；已发布程序不必重编 | 2 天 |
+| 1 工具链 | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
 | 2 运行时装载器 | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载 | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
@@ -397,7 +454,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | regex | C | 3 | 原型里已 import；一个 getter 的签名不对，要第 3 步的调用跳板 |
 | markupsafe | C | 3 | 原型里已 import（`_speedups`） |
 | pyyaml | C（Cython 生成）+ libyaml | 4 | libyaml 位置无关编进扩展；没试 |
-| numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4 | 见第 8 条 |
+| numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4 | 原型里已 import 并算对（第 8 条）；要第 1 步的 long double；第 5 步之前两处 C++ 的 throw 先改 abort |
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
 | pandas | Cython 的 C/C++ + numpy | 4 或 5 | Cython 的 C++ 代码里 `except +` 要 C++ 异常；哪些模块用了没查 |
@@ -438,9 +495,11 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - **陷阱错误对象穿过 `catch_all` 是否有规范依据**：四个引擎行为一致（第 10 条），但没找到规范里写明它的地方。
 - **Asyncify 与 C++ 异常同在一个模块**：Binaryen 132 的 Asyncify 对含 `try`/`catch` 的函数能做到哪一步（只知道它不支持从 catch 块里展开），
   没有编“既 fork 又抛异常”的程序去试。
-- **numpy 能否编过、能否在 box 里跑**：见第 8 条的结果。
+- **numpy 的测试集**：只跑了几段用法（第 8 条），没跑 numpy 自己的测试（box 里没有 pytest），也没和原生的比速度；是哪一处调用要 long double
+  的格式化没查。BLAS、SIMD 分派都关着，打开它们要的工作没估。
 - **libc++ 在 wasm 上比较 type_info 的方式**，因而跨库的 RTTI 与异常匹配是否成立。
-- **大库的同步编译**：numpy 规模（数 MB）的库在 Worker 里 `new WebAssembly.Module` 要多久、三种浏览器有没有大小限制，没量。
+- **大库在浏览器里的编译**：Node 里同步 `new WebAssembly.Module` 编 3.8 MB 的 `_multiarray_umath` 只要 3–11 ms（快得像只做了校验，
+  V8 多半是函数第一次被调时才编，没核对）；Firefox、WebKit 要多久、Worker 里有没有大小限制，没量。
 - **内核持有库的方案**（第 2 步）只是设计，原型是“按路径重读、核对哈希”。
 - **`dlopen` 的锁与 fork**：dlopen 进行中另一个线程 fork，子进程里锁的状态（musl 的 fork 处理器是否覆盖到 `h5dl.c` 的锁）没有试。
 - **PIE 主程序**、`dladdr`、`dl_iterate_phdr`：没做。
@@ -460,7 +519,9 @@ PYTHON_SRC=/work/src-py H5DL_LIBC=/work/prototypes/dynamic-loading/out/sysroot-v
   tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl            # 约 45 秒（构建机 Python 另 1 分钟）
 PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext
 PYTHON_SRC=/work/src-py WALI_CXX_PIC=/work/prototypes/dynamic-loading/out/cxx-pic \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy                 # 16 线程约 20 秒
+PYTHON_SRC=/work/src-py-rx H5DL_LIBC=/work/prototypes/dynamic-loading/out/sysroot-vis H5DL_SETUP_LOCAL=/work/<Setup.local 与 regex 源码的目录> \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录
 node prototypes/dynamic-loading/prepare.mjs main out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O   # 约 3 分钟
 ```
 
@@ -476,7 +537,8 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
 ```
 
 `run.ts` 在 `out/prepared/` 里预处理（SQLite 侧模块过 Asyncify 约 50 秒），然后每个用例起一个新的 box（Node 宿主，进程 Worker 是 `worker.ts`）。
-原型的 TypeScript 用 `npx tsc -p prototypes/dynamic-loading` 检查（仓库的 `tsconfig.json` 不含 `prototypes/`，现有的类型检查与测试不受影响）。
+原型的 TypeScript 用 `npx tsc -p prototypes/dynamic-loading` 检查（仓库的 `tsconfig.json` 不含 `prototypes/`，现有的类型检查与测试不受影响；
+回归计划 `scripts/regress-plan.ts` 给 `prototypes/` 一条什么都不跑的规则，不然单元测试里“每个文件都有归属”那条不过）。
 
 ## 参考与许可
 
