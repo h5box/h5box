@@ -6,7 +6,9 @@
 // Usage: node tests/e2e/run.mjs            (after `npm run build`)
 //        BROWSER=firefox node tests/e2e/run.mjs     (chromium, firefox or webkit; default chromium)
 //        STEPS=portal node tests/e2e/run.mjs        (only some steps, see `only` below)
+//        STEP_FILES=45-relay.mjs,run.mjs node tests/e2e/run.mjs   (only some step files, see `picked` below)
 //        STEP_TIMEOUT=600 node tests/e2e/run.mjs    (seconds a step, or a step file between its steps, may take; default 300)
+//        RESULTS=/path/to.json node tests/e2e/run.mjs  (also writes each step's outcome and time there)
 //        SCREENSHOT=/path/to.png node tests/e2e/run.mjs
 
 import assert from 'node:assert/strict';
@@ -25,11 +27,22 @@ const browserName = process.env.BROWSER || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error(`BROWSER=${browserName}: chromium, firefox or webkit`);
 // STEPS=<regular expression, case-insensitive>: the steps of this file whose
 // names match, and the step files (tests/e2e/steps) whose file names match,
-// all of their steps; the first step (booting) and the console check always run.
+// all of their steps. STEP_FILES=<names, comma-separated>: those step files,
+// all of their steps, and with run.mjs among them the steps of this file (how
+// npm run regress picks and shards). Either way the steps marked `always` run:
+// booting, and the checks at the end that hold whatever else ran.
 const only = process.env.STEPS ? new RegExp(process.env.STEPS, 'i') : null;
 const stepTimeout = Number(process.env.STEP_TIMEOUT || 300) * 1000;
+const started = performance.now();
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const stepsDir = path.join(root, 'tests/e2e/steps');
+const picked = process.env.STEP_FILES ? new Set(process.env.STEP_FILES.split(',').filter(Boolean)) : null;
+for (const name of picked ?? []) {
+  if (name !== 'run.mjs' && !fs.existsSync(path.join(stepsDir, name))) throw new Error(`STEP_FILES: no step file ${name} in tests/e2e/steps`);
+}
+/** Whether the steps written in this file run. */
+const ownSteps = picked === null || picked.has('run.mjs');
 const server = createServer(path.join(root, 'demo'));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
@@ -78,20 +91,27 @@ let pageLoads = 0;
 page.on('load', () => page.url().startsWith(url) && pageLoads++);
 
 const results = [];
+/** Each step's outcome and the time of each step file, for RESULTS. */
+const outcomes = [];
+const fileTimes = [];
 let failed = false;
 /** Notes how a step went, as it ends. */
-const report = (line) => {
+const report = (line, outcome) => {
   results.push(line);
+  outcomes.push(outcome);
   console.log(line);
 };
-/** Set while a step file whose name STEPS matched runs: all of its steps run. */
+/** The step file running, or run.mjs. */
+let currentFile = 'run.mjs';
+/** Set while a step file that STEPS or STEP_FILES picked runs: all of its steps run. */
 let wholeFile = false;
 /** Steps in progress, and when the code between steps last got somewhere (see outsideSteps). */
 let inStep = 0;
 let betweenSteps = performance.now();
 async function step(name, fn, { always = false } = {}) {
-  if (only && !always && !wholeFile && !only.test(name)) {
-    report(`skip ${name}`);
+  const file = currentFile;
+  if (!always && !wholeFile && (!ownSteps || (only && !only.test(name)))) {
+    report(`skip ${name}`, { file, name, status: 'skip' });
     return;
   }
   const t0 = performance.now();
@@ -104,10 +124,12 @@ async function step(name, fn, { always = false } = {}) {
       timer = setTimeout(() => reject(new Error(`the step took longer than ${stepTimeout / 1000} s`)), stepTimeout);
     });
     await Promise.race([fn(), timeout]);
-    report(`ok   ${name} (${Math.round(performance.now() - t0)} ms)`);
+    const ms = Math.round(performance.now() - t0);
+    report(`ok   ${name} (${ms} ms)`, { file, name, status: 'ok', ms, always });
   } catch (err) {
     failed = true;
-    report(`FAIL ${name}\n     ${String(err?.stack ?? err).split('\n').join('\n     ')}`);
+    const error = String(err?.stack ?? err);
+    report(`FAIL ${name}\n     ${error.split('\n').join('\n     ')}`, { file, name, status: 'fail', ms: Math.round(performance.now() - t0), always, error });
   } finally {
     clearTimeout(timer);
     inStep--;
@@ -141,15 +163,14 @@ async function outsideSteps(file, done) {
         new Promise((resolve) => setTimeout(() => resolve(`${what}: no answer in 5 s`), 5000)),
       ]);
     failed = true;
-    report(
-      [
-        `FAIL ${file}: outside its steps, no progress for ${stepTimeout / 1000} s; the run ends here`,
-        await ask('the page computes 1 + 1', page.evaluate(() => 1 + 1)),
-        await ask("the first box's kernel answers exists('/')", page.evaluate(() => window.h5box.exists('/'))),
-        await ask("the first box's processes", page.evaluate(async () => (await window.h5box.processes()).map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}/${x.channel}`).join(' ')}`))),
-        `workers of the page: ${page.workers().length}`,
-      ].join('\n     '),
-    );
+    const name = `${file}: outside its steps, no progress for ${stepTimeout / 1000} s; the run ends here`;
+    const answers = [
+      await ask('the page computes 1 + 1', page.evaluate(() => 1 + 1)),
+      await ask("the first box's kernel answers exists('/')", page.evaluate(() => window.h5box.exists('/'))),
+      await ask("the first box's processes", page.evaluate(async () => (await window.h5box.processes()).map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}/${x.channel}`).join(' ')}`))),
+      `workers of the page: ${page.workers().length}`,
+    ];
+    report([`FAIL ${name}`, ...answers].join('\n     '), { file, name, status: 'fail', error: answers.join('\n') });
     throw err;
   } finally {
     clearInterval(timer);
@@ -681,16 +702,19 @@ try {
   // Steps that live in their own files: tests/e2e/steps/*.mjs, each exporting
   // `default async function (ctx)`. They run here in name order, on a booted
   // page with the shell at its prompt, before the steps that reload the page.
-  const stepsDir = path.join(root, 'tests/e2e/steps');
   if (fs.existsSync(stepsDir)) {
     const ctx = { page, step, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads, browserName };
     for (const file of fs.readdirSync(stepsDir).sort()) {
-      if (!file.endsWith('.mjs') || (only && !only.test(file))) continue;
-      wholeFile = only !== null;
+      if (!file.endsWith('.mjs') || (picked && !picked.has(file)) || (only && !only.test(file))) continue;
+      wholeFile = only !== null || picked !== null;
+      currentFile = file;
+      const t0 = performance.now();
       try {
         await outsideSteps(file, (await import(`./steps/${file}`)).default(ctx));
       } finally {
+        fileTimes.push({ file, ms: Math.round(performance.now() - t0) });
         wholeFile = false;
+        currentFile = 'run.mjs';
       }
     }
   }
@@ -799,12 +823,17 @@ try {
   });
   // --- end root filesystem image ---
 
-  await step('the process worker script is downloaded once per boot, not once per process', async () => {
-    // Every page load boots once; dozens of processes have run since, from a
-    // server that forbids caching.
-    assert.ok(pageLoads >= 1);
-    assert.equal(downloads('/process.worker.js'), pageLoads);
-  });
+  await step(
+    'the process worker script is downloaded once per boot, not once per process',
+    async () => {
+      // Every page load boots once; dozens of processes have run since, from a
+      // server that forbids caching. Steps that boot boxes of their own leave
+      // those boxes' downloads out of `requested`, so this holds for any of them.
+      assert.ok(pageLoads >= 1);
+      assert.equal(downloads('/process.worker.js'), pageLoads);
+    },
+    { always: true },
+  );
 
   await step('boot option cacheWorkerScript: false starts workers from the script URL', async () => {
     const before = downloads('/process.worker.js');
@@ -867,6 +896,10 @@ try {
   if (failed) console.log(`--- failed steps ---\n${results.filter((r) => r.startsWith('FAIL')).join('\n')}`);
   console.log(`${browserName} ${browser.version()}: ${count('ok')} passed, ${count('FAIL')} failed, ${count('skip')} skipped`);
   if (failed && consoleErrors.length) console.log('--- browser console errors ---\n' + consoleErrors.map((e, i) => `${e} (${consoleSteps[i]})`).join('\n'));
+  if (process.env.RESULTS) {
+    const run = { browser: browserName, version: browser.version(), ms: Math.round(performance.now() - started), steps: outcomes, files: fileTimes, consoleErrors };
+    fs.writeFileSync(process.env.RESULTS, `${JSON.stringify(run, null, 1)}\n`);
+  }
   // A browser that is stuck may not close either.
   await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10000))]);
   server.close();
