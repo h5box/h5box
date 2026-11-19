@@ -463,6 +463,122 @@ describe('a directory of the user\'s disk', () => {
     }
   });
 
+  it('reads a directory again when another is moved over it, and what it read below; inotify hears the difference', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'docs/a.txt': 'a', 'docs/sub/x.txt': 'x', 'next/b.txt': 'b', 'next/sub/y.txt': 'y' });
+      const t = await setup(dir);
+      assert.deepEqual(await t.ls('/mnt/docs'), ['a.txt', 'sub']);
+      assert.deepEqual(await t.ls('/mnt/docs/sub'), ['x.txt']);
+      const events: string[] = [];
+      const ino = new InotifyGroup();
+      ino.enqueue = (_wd, mask, _cookie, name) => void events.push(`${mask & A.IN_CREATE ? 'create' : 'delete'} ${name}`);
+      ino.addWatch(t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/docs', true, null), A.IN_CREATE | A.IN_DELETE);
+      // Outside: mv docs docs.old && mv next docs. What the box is told: two moves, nothing of what they hold.
+      fs.renameSync(path.join(dir, 'docs'), path.join(dir, 'docs.old'));
+      fs.renameSync(path.join(dir, 'next'), path.join(dir, 'docs'));
+      tell([
+        { type: 'moved', relativePathComponents: ['docs.old'], relativePathMovedFrom: ['docs'] },
+        { type: 'moved', relativePathComponents: ['docs'], relativePathMovedFrom: ['next'] },
+      ]);
+      // A program watching docs hears of it without a look of its own.
+      await until(() => events.length >= 2, 'inotify');
+      assert.deepEqual(events.sort(), ['create b.txt', 'delete a.txt']);
+      assert.deepEqual(await t.ls('/mnt'), ['docs', 'docs.old']);
+      assert.deepEqual(await t.ls('/mnt/docs'), ['b.txt', 'sub']);
+      assert.deepEqual(await t.ls('/mnt/docs/sub'), ['y.txt']);
+      assert.equal(await t.read('/mnt/docs/sub/y.txt'), 'y');
+      assert.deepEqual(await t.ls('/mnt/docs.old/sub'), ['x.txt']);
+      assert.deepEqual(t.errors, []);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('reads a directory again when told only that it appeared, though the box has read it (filled meanwhile)', async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'a.txt': 'a' });
+      const t = await setup(dir);
+      assert.deepEqual(await t.ls('/mnt'), ['a.txt']);
+      // Outside: docs is made and one file written; the box hears of something else and lists the top.
+      fs.mkdirSync(path.join(dir, 'docs'));
+      fs.writeFileSync(path.join(dir, 'docs/one.txt'), '1');
+      fs.writeFileSync(path.join(dir, 'z.txt'), 'z');
+      tell([{ type: 'appeared', relativePathComponents: ['z.txt'] }]);
+      await until(async () => (await t.ls('/mnt')).includes('docs'), 'docs listed');
+      assert.deepEqual(await t.ls('/mnt/docs'), ['one.txt']);
+      // More is written there before the browser watches docs: all the box is told is that docs appeared.
+      fs.writeFileSync(path.join(dir, 'docs/two.txt'), '2');
+      tell([{ type: 'appeared', relativePathComponents: ['docs'] }]);
+      assert.deepEqual(await t.ls('/mnt/docs'), ['one.txt', 'two.txt']);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("hears the directories it makes and moves come back without listing them, however many (npm install on the mount)", async () => {
+    const { tell, uninstall } = installFakeObserver({ watch: false });
+    try {
+      const dir = tempDir({ 'package.json': '{}' });
+      const t = await setup(dir);
+      assert.deepEqual(await t.ls('/mnt'), ['package.json']);
+      const before = { entries: t.calls.get('entries')!, getFile: t.calls.get('getFile') ?? 0 };
+      // As npm extracts packages: 100 of them, three directories deep, two files in each directory (300 and 600),
+      // then one moved; each change comes back as the browser reports it, once the box made it.
+      const appeared = (p: string) => tell([{ type: 'appeared', relativePathComponents: p.split('/') }]);
+      await t.mkdir('/mnt/m');
+      appeared('m');
+      const dirs = (p: string) => [`m/${p}`, `m/${p}/lib`, `m/${p}/lib/x`];
+      for (let p = 0; p < 100; p++) {
+        for (const d of dirs(`p${p}`)) {
+          await t.mkdir(`/mnt/${d}`);
+          appeared(d);
+          for (const f of ['a.js', 'package.json']) {
+            await t.write(`/mnt/${d}/${f}`, d);
+            appeared(`${d}/${f}`);
+          }
+        }
+      }
+      await t.rename('/mnt/m/p0', '/mnt/m/q0');
+      for (const d of dirs('q0')) {
+        appeared(d);
+        for (const f of ['a.js', 'package.json']) tell([{ type: 'moved', relativePathComponents: `${d}/${f}`.split('/'), relativePathMovedFrom: `${d.replace('q0', 'p0')}/${f}`.split('/') }]);
+      }
+      // Then all of it used: every directory listed, every file looked at.
+      for (const p of ['q0', ...Array.from({ length: 99 }, (_, i) => `p${i + 1}`)]) {
+        for (const d of dirs(p)) {
+          assert.equal((await t.ls(`/mnt/${d}`)).length, d.endsWith('/x') ? 2 : 3);
+          for (const f of ['a.js', 'package.json']) assert.equal((await t.stat(`/mnt/${d}/${f}`)).size, d.length);
+        }
+      }
+      const calls = { entries: t.calls.get('entries')! - before.entries, getFile: (t.calls.get('getFile') ?? 0) - before.getFile };
+      console.log(`  300 directories and 600 files the box made, one moved, then used: ${calls.entries} listings, ${calls.getFile} snapshots`);
+      // Not a directory listed for it. (Each file is asked once more as it comes back: another may have been moved over it.)
+      assert.equal(calls.entries, 0);
+      assert.deepEqual(t.errors, []);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('sees a directory swapped for another by the clock where nothing tells it (no FileSystemObserver)', async () => {
+    const dir = tempDir({ 'docs/a.txt': 'a', 'docs/sub/x.txt': 'x', 'next/b.txt': 'b', 'next/sub/y.txt': 'y' });
+    const t = await setup(dir);
+    assert.equal(t.ext.watching, false);
+    assert.deepEqual(await t.ls('/mnt/docs'), ['a.txt', 'sub']);
+    assert.deepEqual(await t.ls('/mnt/docs/sub'), ['x.txt']);
+    fs.renameSync(path.join(dir, 'docs'), path.join(dir, 'docs.old'));
+    fs.renameSync(path.join(dir, 'next'), path.join(dir, 'docs'));
+    // Within the interval what the box knows stands; once it is over each directory is listed again as it is used.
+    assert.deepEqual(await t.ls('/mnt/docs'), ['a.txt', 'sub']);
+    tick(t.ext.recheckMs);
+    assert.deepEqual(await t.ls('/mnt'), ['docs', 'docs.old']);
+    assert.deepEqual(await t.ls('/mnt/docs'), ['b.txt', 'sub']);
+    assert.deepEqual(await t.ls('/mnt/docs/sub'), ['y.txt']);
+    assert.deepEqual(await t.ls('/mnt/docs.old/sub'), ['x.txt']);
+  });
+
   it('tells of a file changed outside however the box sees it first: opening it, or told (a git index)', async () => {
     const { tell, uninstall } = installFakeObserver({ watch: false });
     try {

@@ -8,7 +8,9 @@
 // box's back; git on a few hundred files; npm ci with node_modules in the box's memory and on the
 // directory (from the npm cache tests/integration/localdir.test.ts fills); a folder of this
 // machine dropped on the page (Chromium hands the page a handle of it: read only), changed on the
-// disk while mounted; a box in a frame, whose page does the file operations over a port; and a handle of
+// disk while mounted; two directories swapped by renames outside the box (that folder in Chromium, whose
+// FileSystemObserver reports them; OPFS renamed by the page elsewhere, looked at again by the clock);
+// a box in a frame, whose page does the file operations over a port; and a handle of
 // the embedder's own (../memory-dir.mjs), which the page serves over a port with a frame and without:
 // read, write, rename, remove, a read-only subtree (EROFS), listing without reading (getMetadata()),
 // invalidate() after the page writes, unmount. Each prints how long it took.
@@ -145,6 +147,26 @@ export default async function ({ page, step, assert, root, url, browserName, req
       },
       [name, at, options],
     );
+  /** Drops `folder` (of this machine) on page `p`, which takes its handle as window.dropped, as a page would do with a dropped folder (Chromium). */
+  const drop = async (p, folder) => {
+    // Taken before the demo takes the drop.
+    await p.evaluate(() => {
+      window.dropped = new Promise((resolve) => {
+        addEventListener(
+          'drop',
+          (ev) => {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            resolve(ev.dataTransfer.items[0].getAsFileSystemHandle());
+          },
+          { capture: true, once: true },
+        );
+      });
+    });
+    const cdp = await persistent.newCDPSession(p);
+    const data = { items: [], files: [folder], dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: 20, y: 20, data });
+  };
   /** Unmounts once nothing uses it (git leaves a process behind for a moment). */
   const release = (p, at) =>
     p.evaluate(async (at) => {
@@ -305,23 +327,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
       fs.writeFileSync(path.join(folder, 'a.txt'), 'on the disk\n');
       fs.writeFileSync(path.join(folder, 'sub/b.txt'), 'b\n');
       fs.symlinkSync('/etc/passwd', path.join(folder, 'leak'));
-      // What the page would do with a dropped folder: take its handle (before the demo takes the drop).
-      await p.evaluate(() => {
-        window.dropped = new Promise((resolve) => {
-          addEventListener(
-            'drop',
-            (ev) => {
-              ev.preventDefault();
-              ev.stopImmediatePropagation();
-              resolve(ev.dataTransfer.items[0].getAsFileSystemHandle());
-            },
-            { capture: true, once: true },
-          );
-        });
-      });
-      const cdp = await persistent.newCDPSession(p);
-      const data = { items: [], files: [folder], dragOperationsMask: 1 };
-      for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: 20, y: 20, data });
+      await drop(p, folder);
       const info = await p.evaluate(async () => window.h5box.mount('/mnt/host', { type: 'directory', handle: await window.dropped }, { readOnly: true }));
       assert.equal(info.fstype, 'localdir');
       const r = await sh(p, 'cd /mnt/host && ls && cat a.txt sub/b.txt && echo x > a.txt');
@@ -336,6 +342,80 @@ export default async function ({ page, step, assert, root, url, browserName, req
       assert.equal(seen.out, 'changed on the disk\nnew\n');
       console.log(`     a change on the disk seen in the box after ${Math.round(performance.now() - t0)} ms`);
       await release(p, '/mnt/host');
+    });
+
+    await step('localdir: two directories swapped by renaming them outside: the box reads the ones there now', async () => {
+      // Chromium: a folder of this machine (dropped on the page) that this process renames in, FileSystemObserver
+      // telling the box. Firefox, WebKit: a directory of OPFS that the page renames with move(); no observer there:
+      // the box looks again once a second is over.
+      const files = { 'docs/a.txt': 'a\n', 'docs/sub/x.txt': 'x\n', 'next/b.txt': 'b\n', 'next/sub/y.txt': 'y\n' };
+      let swap;
+      if (browserName === 'chromium') {
+        const folder = path.join(work, 'swap');
+        for (const [f, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(folder, f)), { recursive: true });
+          fs.writeFileSync(path.join(folder, f), text);
+        }
+        await drop(p, folder);
+        await p.evaluate(async () => {
+          window.swapDir = await window.dropped;
+          await window.h5box.mount('/mnt/swap', { type: 'directory', handle: window.swapDir }, { readOnly: true });
+        });
+        swap = async () => {
+          fs.renameSync(path.join(folder, 'docs'), path.join(folder, '.swap'));
+          fs.renameSync(path.join(folder, 'next'), path.join(folder, 'docs'));
+          fs.renameSync(path.join(folder, '.swap'), path.join(folder, 'next'));
+        };
+      } else {
+        await p.evaluate(async (files) => {
+          const top = await navigator.storage.getDirectory();
+          await top.removeEntry('localdir-swap', { recursive: true }).catch(() => {});
+          const root = await top.getDirectoryHandle('localdir-swap', { create: true });
+          for (const [f, text] of Object.entries(files)) {
+            const names = f.split('/');
+            let d = root;
+            for (const n of names.slice(0, -1)) d = await d.getDirectoryHandle(n, { create: true });
+            const w = await (await d.getFileHandle(names[names.length - 1], { create: true })).createWritable();
+            await w.write(text);
+            await w.close();
+          }
+          window.swapDir = root;
+          await window.h5box.mount('/mnt/swap', { type: 'directory', handle: root });
+        }, files);
+        swap = () =>
+          p.evaluate(async () => {
+            for (const [from, to] of [['docs', '.swap'], ['next', 'docs'], ['.swap', 'next']]) {
+              const d = await window.swapDir.getDirectoryHandle(from);
+              if (typeof d.move !== 'function') throw new Error('this browser cannot move a directory of OPFS (no move())');
+              await d.move(to);
+            }
+          });
+      }
+      const look = 'cd /mnt/swap && ls docs docs/sub next next/sub && cat docs/sub/*';
+      assert.equal((await ok(p, look)).out, 'docs:\na.txt\nsub\n\ndocs/sub:\nx.txt\n\nnext:\nb.txt\nsub\n\nnext/sub:\ny.txt\nx\n');
+      // What the browser reports of it, as an observer of the page's own hears it.
+      await p.evaluate(async () => {
+        window.swapRecords = [];
+        if (typeof FileSystemObserver !== 'function') return;
+        window.swapObserver = new FileSystemObserver((records) => {
+          for (const r of records) window.swapRecords.push(`${r.type} ${r.relativePathComponents.join('/')}${r.relativePathMovedFrom ? ` from ${r.relativePathMovedFrom.join('/')}` : ''}`);
+        });
+        await window.swapObserver.observe(window.swapDir, { recursive: true });
+      });
+      await swap();
+      const swapped = 'docs:\nb.txt\nsub\n\ndocs/sub:\ny.txt\n\nnext:\na.txt\nsub\n\nnext/sub:\nx.txt\ny\n';
+      const t0 = performance.now();
+      let r;
+      do r = await sh(p, look);
+      while (r.out !== swapped && performance.now() - t0 < 5000);
+      assert.equal(r.out, swapped, r.err);
+      const records = await p.evaluate(() => {
+        window.swapObserver?.disconnect();
+        return window.swapRecords;
+      });
+      console.log(`     seen in the box after ${Math.round(performance.now() - t0)} ms; the browser reported: ${JSON.stringify(records)}`);
+      await release(p, '/mnt/swap');
+      if (browserName !== 'chromium') await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-swap', { recursive: true })));
     });
 
     await step('localdir: a box in a frame mounts a directory, the page doing its file operations', async () => {

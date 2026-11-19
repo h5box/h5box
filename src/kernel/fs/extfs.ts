@@ -725,7 +725,12 @@ export class ExtFs extends SuperBlock {
         }
         // The box's own changes come back too: those it knows of already are no news. A file that
         // appears where the box has one may be another moved over it (git's index.lock): asked again.
-        if (c.type === 'modified' || (c.type === 'appeared' && node instanceof ExtFile)) {
+        // So may a directory (moved over it, made again outside): what the box read of it and below goes,
+        // unless it is the box's own mkdir or move coming back.
+        if (c.type === 'appeared' && node instanceof ExtDir) {
+          if (node.made) node.made = false;
+          else this.doubt(node, true);
+        } else if (c.type === 'modified' || (c.type === 'appeared' && node instanceof ExtFile)) {
           if (node instanceof ExtFile && !node.handle?.busy?.()) node.stale = true;
         } else if ((c.type === 'appeared') !== !!node) dir.stale = true;
       }
@@ -769,18 +774,6 @@ export class ExtFs extends SuperBlock {
    */
   invalidate(top: Inode, names: string[], recursive: boolean): void {
     if (!this.shared || !(top instanceof ExtDir)) return;
-    let soon = false;
-    const doubt = (d: ExtDir): void => {
-      // Not read yet: nothing to forget, unless a listing from before is under way.
-      if (d.checked === -Infinity && !d.loading) return;
-      const watched = !!d.watches?.length || [...d.entries.values()].some((n) => n instanceof ExtFile && !!n.watches?.length);
-      if (watched) soon = d.stale = true;
-      else d.doubted = true;
-    };
-    /** A file's contents: read afresh, unless they are the box's (busy). */
-    const reread = (f: ExtFile): void => {
-      if (!f.handle?.busy?.()) f.handle?.changed?.();
-    };
     let dir = top;
     let node: Entry | null = top;
     let i = 0;
@@ -791,24 +784,40 @@ export class ExtFs extends SuperBlock {
     // Kept in the box's memory (LocalDirs): the box's own, nothing to forget.
     if (node instanceof MemDir) return;
     if (i < names.length) node = null;
+    let soon: boolean;
     if (node instanceof ExtDir) {
-      if (node.parent) doubt(node.parent);
-      doubt(node);
-      const below = (d: ExtDir): void => {
-        for (const n of d.entries.values()) {
-          if (n instanceof ExtDir) {
-            doubt(n);
-            below(n);
-          } else if (n instanceof ExtFile) reread(n);
-        }
-      };
-      if (recursive) below(node);
+      const above = node.parent ? this.doubt(node.parent, false) : false;
+      soon = this.doubt(node, recursive) || above;
     } else {
       // A file or a link of the overlay, or nothing the box knows (or a path through a file): its directory says.
-      if (node instanceof ExtFile) reread(node);
-      doubt(dir);
+      if (node instanceof ExtFile && !node.handle?.busy?.()) node.handle?.changed?.();
+      soon = this.doubt(dir, false);
     }
     if (soon) this.lookSoon();
+  }
+
+  /**
+   * What the box read of `d` may be out of date (invalidate(), or a directory moved there outside): its list is
+   * asked again at the next look, or soon where a program watches it or a file of it (inotify), so that the
+   * program hears of the changes; `below`, so is what the box read below it, and the contents of its files
+   * (unless they are the box's: busy). Returns whether some is to be looked at soon (lookSoon()).
+   */
+  private doubt(d: ExtDir, below: boolean): boolean {
+    let soon = false;
+    const one = (x: ExtDir): void => {
+      // Not read yet: nothing to forget, unless a listing from before is under way.
+      if (x.checked === -Infinity && !x.loading) return;
+      const watched = !!x.watches?.length || [...x.entries.values()].some((n) => n instanceof ExtFile && !!n.watches?.length);
+      if (watched) soon = x.stale = true;
+      else x.doubted = true;
+      if (!below) return;
+      for (const n of x.entries.values()) {
+        if (n instanceof ExtDir) one(n);
+        else if (n instanceof ExtFile && !n.handle?.busy?.()) n.handle?.changed?.();
+      }
+    };
+    one(d);
+    return soon;
   }
 
   // --- the rest ----------------------------------------------------------------------------
@@ -984,6 +993,8 @@ export class ExtDir extends Inode {
   checking: Promise<void> | null = null;
   /** shared: what the storage said of the entries while the directory was read (ExtFs.heardLater). */
   later: ExtChange[] | null = null;
+  /** shared: the box made it here (mkdir) or moved it here: the news that it appeared is the box's own, once (ExtFs.heard). */
+  made = false;
 
   constructor(sb: ExtFs, parent: ExtDir | null, name: string) {
     super(sb, S_IFDIR | DIR_MODE);
@@ -1120,6 +1131,7 @@ export class ExtDir extends Inode {
     }
     const dir = new ExtDir(this.sb, this, name);
     dir.checked = checkClock.now();
+    dir.made = true;
     const path = this.add(name, dir);
     this.sb.change(async () => {
       try {
@@ -1229,6 +1241,11 @@ export class ExtDir extends Inode {
     const to = [...newDir.path(), newName];
     // What the directory holds now is what the storage will hold when this change's turn comes.
     const inside = node instanceof ExtDir ? node.inside() : [];
+    if (node instanceof ExtDir) {
+      node.made = true;
+      // Moved one entry at a time, the directories below are made anew there too.
+      if (!fs.driver.movesDirectories) for (const e of inside) if (e.node instanceof ExtDir) e.node.made = true;
+    }
     let replace: (() => Promise<void>) | null = null;
     if (existing === node) {
       // Only the case changes.

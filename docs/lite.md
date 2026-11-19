@@ -129,7 +129,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 目录的列表（名字、类型，文件的大小和修改时间）缓存 1 秒（`RECHECK_MS`，与完整 box 没有观察者时相同），过期后的下一次访问重新列。所以 `ls -R`、`find`、通配、`ls -la`、`stat` 每个目录只列一次，不为取大小读文件（浏览器的句柄，以及带 `getMetadata()` 的句柄）；文件内容只在读它时取（每次读都取最新的）。
 - box 自己写完一个文件后问一次它现在的大小和时间；改动失败时忘掉涉及的目录，下次重新列。box 正在改这个挂载时，以 box 的看法为准，改完再核对（同完整 box）。
 - 缓存是按路径的一张表（`src/lite/dirfs.ts` 的 `DirFs.forget(路径, 递归)` 丢掉某处及其下）。
-- 不用 `FileSystemObserver`：外面（别的标签页、用户的编辑器）的修改最多 1 秒后、在下一次访问时可见。
+- 不用 `FileSystemObserver`：外面（别的标签页、用户的编辑器）的修改最多 1 秒后、在下一次访问时可见。列表按路径缓存、各自过期，所以外面整个换掉的目录（`mv docs docs.old && mv next docs`）连同读过的下级也是 1 秒后看到新的（`lite-mount.test.ts` 确认；完整 box 有观察者时为此另有处理，见 [local-dir.md](local-dir.md) 的“目录被换掉”）。
 - 页面自己经句柄改了之后调 `box.invalidate(路径, { recursive })`（同完整 box，[local-dir.md](local-dir.md) 的“缓存与外部修改”）：`DirFs.invalidate` 丢掉这一项所在的列表（是目录还有它自己的，`recursive` 连同下面的；box 不认识的路径，连同缺它的最近一级），正在列的列表回来后也不留，所以返回之后才发起的每次访问都重新列。不调句柄；不在挂载里的路径什么也不做。
 
 用量与代价：

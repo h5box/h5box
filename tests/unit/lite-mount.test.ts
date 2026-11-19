@@ -178,6 +178,19 @@ describe('lite box: mounted directories', () => {
     assert.deepEqual([plain.count('entries'), plain.count('getFile')], [2, 2]);
   });
 
+  it('sees a directory another was moved over once what it knows is RECHECK_MS old, and what it read below', async () => {
+    const dir = tempDir({ 'docs/a.txt': 'a', 'docs/sub/x.txt': 'x', 'next/b.txt': 'b', 'next/sub/y.txt': 'y' });
+    const t = await mounted(dir, { metadata: true });
+    assert.equal((await t.sh('ls docs docs/sub')).out, 'docs:\na.txt\nsub\n\ndocs/sub:\nx.txt\n');
+    // Outside: mv docs docs.old && mv next docs. Each listing is the directory's at that path, checked by its clock.
+    fs.renameSync(path.join(dir, 'docs'), path.join(dir, 'docs.old'));
+    fs.renameSync(path.join(dir, 'next'), path.join(dir, 'docs'));
+    assert.equal((await t.sh('ls docs')).out, 'a.txt\nsub\n');
+    tick();
+    assert.equal((await t.sh('ls; ls docs docs/sub docs.old/sub; cat docs/sub/y.txt')).out, 'docs\ndocs.old\ndocs:\nb.txt\nsub\n\ndocs.old/sub:\nx.txt\n\ndocs/sub:\ny.txt\ny');
+  });
+
+
   it('forgets what it knows of a path when the page says so (invalidate): every look that starts after asks again', async () => {
     const dir = tempDir({ 'a.txt': 'one\n', 'up/b.txt': 'b', 'd/x.txt': 'x', 'd/e/y.txt': 'y' });
     const t = await mounted(dir, { metadata: true });
