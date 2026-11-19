@@ -47,6 +47,12 @@ __attribute__((used, visibility("default"))) struct h5dl_registry __h5box_dl_reg
   .max_threads = H5DL_MAX_THREADS,
 };
 
+// The first function-table slot of a loaded library (the loader sets it; until
+// then no slot is one). CPython's call sites test it to call a library's
+// functions through the runtime, which tolerates a wrong argument count
+// (python/build-python-dl.sh: the call trampoline).
+__attribute__((used, visibility("default"))) uintptr_t __h5box_dl_side_start = UINTPTR_MAX;
+
 static pthread_mutex_t lock;
 static pthread_once_t lock_once = PTHREAD_ONCE_INIT;
 

@@ -75,7 +75,7 @@ try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--
   -Wl,--shared-memory -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-c.so" "$out/obj/libbasic.o"
 side_flags=
 if [ ! -f "$out/obj/libbasic-b.so" ] && [ -f "$out/obj/libbasic-c.so" ]; then side_flags="-Wl,--experimental-pic"; fi
-side0() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 $side_exports "$@"; }
+side0() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,-Bsymbolic $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 $side_exports "$@"; }
 side() { side0 "$@" "$rt"; }
 echo "side link: clang -shared -nostdlib -pthread --no-entry $side_flags --shared-memory --max-memory=4GiB" | tee -a "$log"
 try hidden-visibility side -o "$out/obj/libbasic-hidden.so" "$out/obj/libbasic-hidden.o"

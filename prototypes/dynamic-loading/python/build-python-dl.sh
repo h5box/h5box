@@ -121,6 +121,8 @@ rm -rf "$pysrc"
 tar -xJf "$pysrc.tar.xz" -C "$src"
 # h5box's changes (patches/python-*.patch).
 for p in "$here"/patches/python-*.patch; do patch -s -p1 -d "$pysrc" <"$p"; done
+# dl: the call trampoline for functions of loaded libraries (trampoline.py).
+python3 "$(dirname "$dlcc")/../python/trampoline.py" "$pysrc"
 # The build date in sys.version (clang's __DATE__ and __TIME__): the
 # release's, so that the same sources give the same binary.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$pysrc/configure")}

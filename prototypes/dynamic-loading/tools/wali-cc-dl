@@ -56,6 +56,6 @@ fi
 # shellcheck disable=SC2086
 exec "$llvm/bin/$driver" --target=wasm32-unknown-linux-muslwali --sysroot="$sysroot" $cxx \
   -fPIC -fvisibility=default -pthread -nostdlib --no-wasm-opt \
-  -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296 \
+  -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,-Bsymbolic -Wl,--shared-memory -Wl,--max-memory=4294967296 \
   -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align -Wl,--export-if-defined=__tls_base \
   "$@" $post "$("$llvm/bin/clang" --target=wasm32-unknown-linux-muslwali -print-libgcc-file-name)"

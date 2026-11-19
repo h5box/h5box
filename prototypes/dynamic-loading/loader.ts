@@ -433,6 +433,9 @@ export class Linker {
     m[this.l(0, L_TABLE_BASE)] = base;
     m[this.l(0, L_TABLE_END)] = t.length;
     m[(this.reg + R_TABLE_TOP) >> 2] = t.length;
+    // From here on table slots belong to libraries (c/h5dl.c: __h5box_dl_side_start).
+    const side = this.rt.exports.__h5box_dl_side_start;
+    if (side instanceof WebAssembly.Global) Atomics.store(m, (side.value as number) >> 2, t.length);
     this.libs[0] = null as unknown as Lib;
     Atomics.store(m, (this.reg + R_GEN) >> 2, 1);
     this.gen = 1;

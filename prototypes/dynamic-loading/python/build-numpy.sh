@@ -37,14 +37,15 @@ fetch() {
 # Build tools in the build machine's Python, from wheels fetched beforehand
 # (WHEELS, default $PYTHON_SRC/wheels): that Python has no ssl module.
 wheels=${WHEELS:-$src/wheels}
-step "$buildpy/bin/python$pyver" -m ensurepip
-step "$buildpy/bin/python$pyver" -m pip install --quiet --no-index --find-links "$wheels" meson==1.12.1 \
-  meson-python==0.22.1 cython==3.3.1 pyproject-metadata==0.12.1 packaging==26.3
-
-# The target Python as seen from the build machine.
+# The target Python as seen from the build machine: a copy of the build
+# machine's (the tools go into the copy; pip in the original would stop the
+# interpreter's own `make install` from installing pip).
 fake="$out/target-python"
 rm -rf "$fake"
 cp -a "$buildpy" "$fake"
+step "$fake/bin/python$pyver" -m ensurepip
+step "$fake/bin/python$pyver" -m pip install --quiet --no-index --find-links "$wheels" meson==1.12.1 \
+  meson-python==0.22.1 cython==3.3.1 pyproject-metadata==0.12.1 packaging==26.3
 rm -rf "$fake/include/python$pyver"
 mkdir -p "$fake/include/python$pyver"
 cp -r "$pysrc"/Include/* "$fake/include/python$pyver/"
@@ -71,7 +72,7 @@ cpp = '$tools/wali-c++-dl'
 ar = 'llvm-ar'
 strip = 'llvm-strip'
 python = '$out/target-python.sh'
-cython = '$buildpy/bin/cython'
+cython = '$fake/bin/cython'
 
 [host_machine]
 system = 'linux'
@@ -87,7 +88,10 @@ EOF
 mkdir -p "$out/bin"
 ln -sf "$out/target-python.sh" "$out/bin/python3"
 ln -sf "$out/target-python.sh" "$out/bin/python"
-export PATH="$out/bin:$buildpy/bin:$PATH"
+export PATH="$out/bin:$fake/bin:$PATH"
+# meson itself runs in the dressed-up interpreter too: its own checks (Cython's sanity check compiles
+# against the Python meson runs in) then see the target's headers and sizes.
+meson() { "$out/target-python.sh" -m mesonbuild.mesonmain "$@"; }
 step meson setup "$out/build" "$out/numpy-$np" --cross-file "$out/wali.ini" --prefix=/usr \
   -Dbuildtype=release -Db_ndebug=if-release -Dallow-noblas=true -Dblas=none -Dlapack=none \
   -Ddisable-optimization=true -Dcpu-baseline=none -Dcpu-dispatch=none

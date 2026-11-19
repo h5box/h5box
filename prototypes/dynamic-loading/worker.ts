@@ -35,6 +35,16 @@ P.buildImports = function (this: any, msg: any) {
     add('h5box_dlerror', (buf, cap) => dl.dlerror(buf >>> 0, cap));
     add('h5box_dlclose', (index) => dl.dlclose(index));
   }
+  // CPython's call trampoline (python/build-python-dl.sh): a library function called with the
+  // argument count of its pointer type, which may not be its own (a getter written with one
+  // parameter). From JavaScript a missing argument is 0 and an extra one is dropped.
+  if (imports.h5box && 'call_side' in imports.h5box) {
+    imports.h5box.call_side = (f: number, a: number, b: number, c: number): unknown => {
+      const fn = this.table?.get(f >>> 0) as ((...x: number[]) => unknown) | null;
+      if (!fn) throw new Error(`call_side: no function at table slot ${f >>> 0}`);
+      return fn(a, b, c);
+    };
+  }
   return imports;
 };
 

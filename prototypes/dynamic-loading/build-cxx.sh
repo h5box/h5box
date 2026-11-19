@@ -69,16 +69,17 @@ try libcxx-pic runtimes /tmp/b-pic "$out/cxx-pic" "-fPIC -fvisibility=default" \
   -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
   -DLIBCXXABI_SILENT_TERMINATE=ON -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
 side() {
-  $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory \
+  $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,-Bsymbolic -Wl,--shared-memory \
     -Wl,--max-memory=4294967296 -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align -Wl,--export-if-defined=__tls_base "$@" "$($llvm/clang $T -print-libgcc-file-name)"
 }
 pic="$llvm/clang++ $T -O2 -pthread -fPIC -fvisibility=default -fno-exceptions -nostdinc++ -isystem $out/cxx-pic/include/c++/v1"
 try libcxx.o $pic -c "$c/libcxx.cpp" -o "$out/obj/libcxx-pic.o"
-# libc++abi is a separate archive here (operator new and delete, the C++ ABI).
-try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a"
-try libc++.so side -o "$out/lib/libc++.so" -Wl,--whole-archive "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a" \
-  -Wl,--no-whole-archive
+# libc++.a has libc++abi merged in (both archives define __cxa_bad_cast). Without -Bsymbolic the weak
+# definitions in the module (inline functions, operator new) became imports and stayed unresolved.
+try libcxx.so side -o "$out/lib/libcxx.so" "$out/obj/libcxx-pic.o" "$out/cxx-pic/lib/libc++.a"
+try libc++.so side -o "$out/lib/libc++.so" -Wl,--whole-archive "$out/cxx-pic/lib/libc++.a" -Wl,--no-whole-archive
 # Where the symbols libcxx.o needs are defined, and with what visibility.
+: >"$out/probe/libcxx-symbols.txt"
 for s in __init_copy_ctor_external __emplace_back_slow_path _Znwj; do
   echo "== $s" >>"$out/probe/libcxx-symbols.txt"
   $llvm/llvm-objdump -t "$out/cxx-pic/lib/libc++.a" "$out/cxx-pic/lib/libc++abi.a" 2>/dev/null | grep -- "$s" >>"$out/probe/libcxx-symbols.txt"

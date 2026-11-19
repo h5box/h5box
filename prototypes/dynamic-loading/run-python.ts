@@ -165,7 +165,7 @@ const cases: Case[] = [
       'pat = regex.compile(r"(\\w)\\1")',
       'pid = os.fork()',
       'if pid == 0:',
-      '    print("child:", pat.findall("aabbcd")); os._exit(0)',
+      '    print("child:", pat.findall("aabbcd"), flush=True); os._exit(0)',
       'os.waitpid(pid, 0)',
       'print("parent:", pat.findall("xxyz"))',
       'print(subprocess.run(["/bin/echo", "subprocess ok"], capture_output=True, text=True).stdout.strip())',
@@ -186,6 +186,8 @@ const cases: Case[] = [
   },
 ];
 for (const c of [...cases]) if (c.site !== 'async') cases.push({ ...c, name: `${c.name} [Asyncify]`, site: 'async' });
+// --code <python>: run just that (for poking at a failure), in the plain site.
+if (args.includes('--code')) cases.splice(0, cases.length, { name: 'code', code: args[args.indexOf('--code') + 1], expect: [] });
 
 const BENCH = `
 import time, json, re, sys
@@ -233,25 +235,31 @@ for (const c of cases) {
 }
 
 if (benchToo) {
+  // Three rounds, the configurations taking turns; the best of each.
   const kernel = await boot();
   kernel.writeFile('/tmp/bench.py', new TextEncoder().encode(BENCH), 0o644);
-  for (const [label, py, site, extra] of [
+  const configs = [
     ['static python', '/opt/static/python3', 'plain', []],
     ['dl python', PY, 'plain', ['regex']],
     ['dl python, Asyncify extensions', PY, 'async', ['regex']],
-  ] as [string, string, string, string[]][]) {
-    if (!existsSync(staticPy) && py.startsWith('/opt/static')) continue;
-    const starts: number[] = [];
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      await run(kernel, { path: py, argv: ['python3', '-c', 'pass'], env: env(site), timeoutMs: 60000 });
-      starts.push(performance.now() - t0);
+  ].filter(([, py]) => existsSync(staticPy) || !(py as string).startsWith('/opt/static')) as [string, string, string, string[]][];
+  const best = new Map<string, number>();
+  const note = (k: string, v: number): void => {
+    best.set(k, Math.min(best.get(k) ?? Infinity, v));
+  };
+  for (let round = 0; round < 3; round++) {
+    for (const [label, py, site, extra] of configs) {
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        await run(kernel, { path: py, argv: ['python3', '-c', 'pass'], env: env(site), timeoutMs: 60000 });
+        if (round > 0 || i > 0) note(`${label}: python3 -c pass`, performance.now() - t0);
+      }
+      const r = await run(kernel, { path: py, argv: ['python3', '/tmp/bench.py', ...extra], env: env(site), timeoutMs: 600000 });
+      for (const m of r.stdout.matchAll(/^bench (.+): ([\d.]+) ms$/gm)) note(`${label}: ${m[1]}`, Number(m[2]));
+      if (r.code !== 0) console.log(`${label}: bench failed\n${r.stdout}${r.stderr}`);
     }
-    starts.sort((a, b) => a - b);
-    console.log(`${label}: python3 -c pass ${starts.map((s) => s.toFixed(0)).join(' ')} ms (median ${starts[2].toFixed(0)})`);
-    const r = await run(kernel, { path: py, argv: ['python3', '/tmp/bench.py', ...extra], env: env(site), timeoutMs: 600000 });
-    console.log((r.stdout + r.stderr).trim().replace(/^/gm, `    ${label}: `));
   }
+  for (const [k, v] of best) console.log(`bench ${k}: ${v.toFixed(1)} ms`);
   kernel.stop();
 }
 console.log(failed ? `\n${failed} case(s) failed` : '\nall cases passed');

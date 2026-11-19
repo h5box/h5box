@@ -71,6 +71,7 @@ prepare('side-plain', lib('libsqlbench.so'), 'bench/plain.so');
 prepare('side-async', lib('libsqlbench.so'), 'bench/async-all.so');
 prepare('side-async', lib('libsqlbench.so'), 'bench/async-listed.so', [unwindList]);
 prepare('program', join(out, 'benchmain.wasm'), 'benchmain.wasm');
+prepare('program', join(out, 'cxxexc.wasm'), 'cxxexc.wasm');
 for (const n of ['libunres.so', 'libsig.so']) prepare('side-plain', lib(n), `plain/${n}`);
 prepare('side-plain', join(out, 'rust', 'librsprobe.so'), 'rust/librsprobe.so');
 
@@ -180,6 +181,14 @@ for (const v of ['plain', 'async']) {
   cases.push({ name: `C++ needing libc++.so (${v})`, argv: [D, 'cxx', `/opt/dl/${v}/libcxx-dyn.so`], expect: noFail });
 }
 cases.push({ name: 'Rust cdylib as a side module', argv: [D, 'rust', '/opt/dl/rust/librsprobe.so'], expect: noFail });
+cases.push({ name: 'C++ exceptions: throw and catch', argv: ['/opt/dl/cxxexc.wasm'], expect: all(noFail, has(/ok: 3 of 3/)) });
+// What runs while execve unwinds the old image with a JavaScript exception: the
+// destructors (cleanup handlers are catch_all), not catch (...) (it catches C++ exceptions only).
+cases.push({
+  name: 'C++ exceptions: execve with destructors on the stack',
+  argv: ['/opt/dl/cxxexc.wasm', 'exec'],
+  expect: has(/exec done/),
+});
 cases.push({
   name: 'forkcb: Asyncify library on the stack',
   argv: [D, 'forkcb', '/opt/dl/sj/libsj-async.so'],
@@ -210,12 +219,7 @@ cases.push({
   ],
   expect: all(noFail, has(/still alive/)),
 });
-cases.push({
-  name: 'memory limit: the library data counts',
-  argv: [D, 'bench', '/opt/dl/bench/plain.so', '200', '1'],
-  limits: { memoryBytes: 24 << 20 },
-  expect: (r) => (/no memory|Cannot allocate|ENOMEM|errno 12/.test(r.stdout + r.stderr) ? null : 'dlopen did not fail for lack of memory'),
-});
+cases.push({ name: 'memory: VmSize and VmRSS around dlopen', argv: [D, 'vm', '/opt/dl/bench/plain.so'], expect: has(/after VmRSS/) });
 if (benchToo) {
   for (const v of ['plain', 'async-all', 'async-listed']) {
     cases.push({ name: `bench ${v}`, argv: [D, 'bench', `/opt/dl/bench/${v}.so`, '20000', '5'], expect: noFail });
@@ -252,8 +256,24 @@ for (const c of cases) {
     if (r.stderr) console.log(r.stderr.replace(/^/gm, '    ! '));
     for (const l of logs) console.log(`    ${l}`);
   } else {
-    for (const line of r.stdout.split('\n')) if (/^bench:|^forkcb:|dlerror|ok refused/.test(line)) console.log(`    ${line}`);
+    for (const line of r.stdout.split('\n')) if (/^bench:|^forkcb:|dlerror|ok refused|^before|^after|^ld_mix|^cxx_words/.test(line)) console.log(`    ${line}`);
   }
+}
+// The library's data counts against the memory limit: with a limit just above what the program uses
+// before dlopen(), dlopen() fails with a message and the program goes on.
+if ((!only || only.test('memory limit')) && existsSync(join(prepared, 'bench', 'plain.so'))) {
+  const probe = async (limits?: { memoryBytes: number }): Promise<RunResult> => {
+    const k = boot();
+    const r = await run(k, { path: D, argv: ['dltest', 'vm', '/opt/dl/bench/plain.so'], env: { PATH: '/bin' }, timeoutMs: 60000, limits } as never);
+    k.stop();
+    return r;
+  };
+  const before = Number(/before VmSize:\s+(\d+) kB/.exec((await probe()).stdout)?.[1] ?? 0);
+  const limit = before * 1024 + (16 << 10);
+  const r = await probe({ memoryBytes: limit });
+  const ok = /no memory for its data/.test(r.stdout) && r.code === 1;
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} memory limit of ${limit} bytes (VmSize before dlopen + 16 KiB): ${r.stdout.trim().split('\n').join(' | ')}`);
 }
 console.log('\nsizes (bytes, linked -> prepared):');
 for (const [n, [a, b]] of Object.entries(sizes)) console.log(`  ${n.padEnd(28)} ${String(a).padStart(9)} -> ${String(b).padStart(9)}`);
