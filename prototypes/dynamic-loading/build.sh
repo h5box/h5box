@@ -172,9 +172,9 @@ try libc-whole wholeable "$out/sysroot-whole/libc.a"
 cat "$out/sysroot-whole/libc.a.removed" >>"$log"
 
 note "libc rebuilt with default visibility (public symbols exportable)"
-if [ -f "$out/libc-vis/libc.a" ] || try libc-vis sh "$here/build-libc.sh" "$out/libc-vis"; then
+if [ -f "$out/libc-vis/libc-ld.a" ] || try libc-vis sh "$here/build-libc.sh" "$out/libc-vis"; then
   mkdir -p "$out/sysroot-vis"
-  cp "$out/libc-vis/libc.a" "$out/sysroot-vis/libc.a"
+  cp "$out/libc-vis/libc-ld.a" "$out/sysroot-vis/libc.a"
   try libc-vis-dl dlstubs "$out/sysroot-vis/libc.a"
   # Exported, every public function is kept, and with it references a program
   # never reaches (c/libc-gaps.c); without them, whole-archive linking fails.

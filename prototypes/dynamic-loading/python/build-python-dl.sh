@@ -219,8 +219,14 @@ ac_cv_func_dlopen=yes
 ac_cv_lib_dl_dlopen=yes
 ac_cv_broken_sem_getvalue=no
 EOF
-# dl: extension modules to build in as well (question 12, the static fallback), as Modules/Setup.local.
-[ -z "${H5DL_SETUP_LOCAL:-}" ] || { mkdir -p "$build/Modules" && cp "$H5DL_SETUP_LOCAL" "$build/Modules/Setup.local"; }
+# dl: extension modules to build in as well (question 12, the static fallback): a directory with a
+# Setup.local and the sources it names, which go next to CPython's own in Modules/ (makesetup takes
+# source paths relative to it; an absolute one ends up inside the object file's name).
+if [ -n "${H5DL_SETUP_LOCAL:-}" ]; then
+  mkdir -p "$build/Modules"
+  cp "$H5DL_SETUP_LOCAL/Setup.local" "$build/Modules/"
+  find "$H5DL_SETUP_LOCAL" -maxdepth 1 -name '*.[ch]' -exec cp {} "$pysrc/Modules/" \;
+fi
 set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
   --disable-shared --without-static-libpython --disable-test-modules --with-ensurepip=install \
   --without-mimalloc --without-readline --enable-ipv6 \

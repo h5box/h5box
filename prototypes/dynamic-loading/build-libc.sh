@@ -4,7 +4,7 @@
 # WebAssembly driver compiles with hidden visibility unless told otherwise,
 # so the image's libc.a has every public function hidden and a program linked
 # --export-dynamic exports none of them. musl marks its internal symbols
-# hidden itself. Usage, in the C toolchain image from the repository root:
+# hidden itself. libc-ld.a is the same with long double formatting (below). Usage:
 #   sh prototypes/dynamic-loading/build-libc.sh <out-dir>      -> <out-dir>/libc.a
 set -eu
 out=$1
@@ -42,6 +42,12 @@ if cmp -s "$out/libc-control.a" /opt/wali/sysroot/lib/libc.a; then echo "control
 rm -rf obj lib
 make -j"${JOBS:-16}" CFLAGS="--target=wasm32-linux-muslwali -mbulk-memory -matomics -fvisibility=default" lib/libc.a >/dev/null
 cp lib/libc.a "$out/libc.a"
+# And with long double in printf, scanf and strtold: wali-musl leaves it out (they abort) unless
+# __wali_printscan_enable_long_double is defined (include/private/printscan.h). numpy needs it.
+rm -rf obj lib
+make -j"${JOBS:-16}" CFLAGS="--target=wasm32-linux-muslwali -mbulk-memory -matomics -fvisibility=default -D__wali_printscan_enable_long_double" \
+  lib/libc.a >/dev/null
+cp lib/libc.a "$out/libc-ld.a"
 cd /
 rm -rf "$src"
-ls -l "$out/libc.a"
+ls -l "$out/libc.a" "$out/libc-ld.a"

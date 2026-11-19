@@ -16,7 +16,7 @@
   而且把库里每个弱定义（C++ 的内联函数、`operator new`）都做成导入。这几处都在 `wali-cc`、libc 的构建与 `prepare-wasm` 上改（见“工具链”）。
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
-  异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、慢约 70%（第 3 条）。
+  异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、比 (ii) 慢 68–76%（第 3 条）。
 - **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB），解释器速度不变、启动多约 8 ms；
   CPython 自己的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条）。C 扩展常见的
   “函数指针强转成多一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），要照 CPython 在 Emscripten 上的做法加调用跳板（原型做了，见第 7 条）。
@@ -136,7 +136,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | fork 穿过侧模块的帧 | 能（实测：回调里 fork，子进程返回 7） | `side_depth > 0` 时 fork 得到 `ENOSYS`（实测）；主程序里的 setjmp 同样拒绝（写了，没有单测） |
 | 侧模块里的 setjmp/longjmp | 用运行时的 setjmp（实测通过） | WebAssembly 异常（实测通过）；只能在本库内跳 |
 | 体积 | SQLite 侧模块 1.12 MB → 1.90 MB（+70%） | 几乎不变（每个入口两条全局读写） |
-| 速度 | 见第 3 条（SQLite：比 (ii) 慢约 70%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢约 13%（第 3 条） |
+| 速度 | 见第 3 条（SQLite：比 (ii) 慢 68–76%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢 4–13%（第 3 条） |
 | 与 execve 的 JS 异常 | 无冲突（没有 catch_all） | sjlj 的降级只有 `catch $__c_longjmp`，不接 JS 异常（反汇编核对） |
 | 不能做的 | 侧模块里有 C++ 异常（Binaryen 的 Asyncify 不支持从 catch 里展开） | 侧模块帧在栈上时的 fork（例如 numpy 的回调里 `subprocess`）；跨库的 longjmp |
 
@@ -229,8 +229,8 @@ TLS 初值与写、原子操作、库里的 `printf`、`dlopen(NULL)`、`RTLD_LO
 | 侧模块，(i)：Asyncify，只列主程序里会展开的导出（约 340 个） | 1,878,683（+68%） | 56.9 / 59.6 | 11.8 |
 
 两个数是第五、第六批各一遍（工作站，Node 22.23，`run.ts --bench`）。(ii) 比编进主程序慢 4–13%（位置无关代码：地址经
-`__memory_base`、对 libc 的调用经导入），(i) 慢约 80%。只列会展开的导出几乎不省：SQLite 的大部分函数经函数指针调用，间接调用本来
-就都要插桩。Python 层面同样的比例：`regex` 模块的同一段匹配 45.4 ms（(ii)）对 61.0 ms（(i)），+34%（第 7 条）。
+`__memory_base`、对 libc 的调用经导入），(i) 比 (ii) 再慢 68–76%（比编进主程序慢 84–91%）。只列会展开的导出几乎不省：SQLite 的大部分
+函数经函数指针调用，间接调用本来就都要插桩。Python 层面：`regex` 模块的同一段匹配 45.4 ms（(ii)）对 61.0 ms（(i)），+34%（第 7 条）。
 
 - **与 execve 的 JS 异常**：两条路都不冲突。(i) 没有异常指令；(ii) 的 sjlj 只有 `catch $__c_longjmp`（`probe/libsj-eh.txt`），JS 异常
   （`ExecUnwind`、`LongjmpUnwind`）直接穿过，帧计数在 longjmp 回到主程序的 setjmp 时清零（那时一定是 0，因为计数非 0 时 setjmp 被拒）。
@@ -423,12 +423,12 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - **函数指针类型不符**：WebAssembly 的间接调用逐个比对签名，C 扩展里“把少一个参数的函数强转成多一个参数的指针”在 x86 上无害、在这里陷入
   （原型里 `regex` 就碰上了）。CPython 在 Emscripten 上用调用跳板挡住了最常见的几处（`PyCFunction`、getter、setter），我们照样做（第 3 步）；
   但跳板之外的地方（类型槽、库之间的回调）只能逐个包修。Pyodide 维护的补丁是可参考的线索（只看说明，不抄代码）。
-- **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢约 13%，第 3 条）；过 Asyncify 的再慢约 70%。
+- **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢 4–13%，第 3 条）；过 Asyncify 的再慢 68–76%。
 - **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
   产品里由内核下发编好的模块）。
 - **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本，跨库的 `dynamic_cast`、异常按类型捕获可能对不上（libc++ 在 wasm 上怎样比较
   type_info 没查）；每个 C++ 库带一份 libc++（约 50 KB 起）或共用 `libc++.so`。
-- **浏览器**：原型只在 Node（V8）里跑过。Firefox、WebKit 的表增长、`WebAssembly.Module` 同步编译的大小限制（Chromium 主线程有，Worker 里没有）、
+- **浏览器**：装载器原型只在 Node（V8）里跑过（浏览器里只跑了第 10 条的 `catch_all` 探测）。Firefox、WebKit 的表增长、`WebAssembly.Module` 同步编译的大小限制（Chromium 主线程有，Worker 里没有）、
   异常与陷阱的行为都要在第 2 步的浏览器测试里核对。
 - **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
   `build.sh` 的探测。
@@ -471,6 +471,7 @@ node prototypes/dynamic-loading/prepare.mjs main out-py-dl/python3.wasm out-py-d
 node prototypes/dynamic-loading/run.ts prototypes/dynamic-loading/out [--bench] [--only <正则>]   # 第 1–6、9–11 条的用例
 node prototypes/dynamic-loading/run-python.ts . [--bench] [--code '<python>']                     # 第 7、8 条
 node prototypes/dynamic-loading/probes/catch-all.mjs                                              # 第 10 条：catch_all 接住什么
+docker run --rm -v "$PWD:/work" -w /work <Playwright 1.63 的镜像> node prototypes/dynamic-loading/probes/catch-all-browsers.mjs  # 三种浏览器
 node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxexc.wasm             # 第 10 条：带异常的程序能否预处理
 ```
 
@@ -481,9 +482,12 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
 
 - WebAssembly tool-conventions 的 DynamicLinking.md（`dylink.0`、`GOT.*`、`__memory_base`、`__wasm_apply_data_relocs` 的约定）。
 - Binaryen 132 的 `src/passes/Asyncify.cpp`、`src/wasm/wasm-binary.cpp`（Apache-2.0；只读了说明与参数，没有拷代码）。
-- CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`（读）。
+- CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`、`Include/internal/pycore_emscripten_trampoline.h`（读；`python/trampoline.py`
+  在构建时改写这个头文件的非 Emscripten 一支，写进去的代码是自己写的）。
+- LLVM 23.1.4 的 `lld/wasm/Writer.cpp`（读，弱定义的处理）；`build-cxx.sh` 在工作站上用 LLVM 的源码包编 libc++（Apache-2.0 WITH LLVM-exception）。
 - Emscripten 的 musl 头文件（`bits/errno.h`、`bits/alltypes.h`）与 WASI 的 `wasip1.h`（读，用来核对 ABI 的差别）。
 - 原型没有借用 Emscripten、Pyodide 的代码；它们的做法里用到的只有公开约定本身（同上）。新的第三方材料（PyPI 上声明的许可）：regex 2026.11.19
   （Apache-2.0 AND CNRI-Python）、markupsafe 3.0.4（BSD-3-Clause）、numpy 2.5.5（BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0）、
   meson 1.12.1（Apache-2.0）、meson-python 0.22.1（MIT）、Cython 3.3.1（Apache-2.0）、pyproject-metadata 0.12.1（MIT）、packaging 26.3
-  （Apache-2.0 OR BSD-2-Clause），以及 wali-musl 的源码包（MIT，与镜像同一提交）：都只在工作站上用来试编，不进仓库与产物，`NOTICE` 未动。
+  （Apache-2.0 OR BSD-2-Clause），以及 wali-musl 的源码包（MIT，与镜像同一提交）、Playwright 1.63 的镜像（Apache-2.0，跑浏览器探测）：
+  都只在工作站上用来试编、试跑，不进仓库与产物，`NOTICE` 未动。SQLite（公有领域）是 Python 构建本来就用的那份。
