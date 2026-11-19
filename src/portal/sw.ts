@@ -335,7 +335,10 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     // server sent for "/app.js", or with a worker script, whose worker this
     // worker then never learns (resultingClientId).
     if (request.mode !== 'navigate') headers.append('Cache-Control', 'no-store');
-    const source = reply.body instanceof ReadableStream ? reply.body : (new Blob([reply.body as Uint8Array<ArrayBuffer>]).stream() as ReadableStream<Uint8Array>);
+    // The whole body, from an owner that cannot transfer streams: as a stream of one chunk (a Blob's stream fails in a
+    // worker of a third-party frame in WebKit, NotFoundError).
+    const bytes = reply.body;
+    const source = bytes instanceof ReadableStream ? bytes : new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(bytes), c.close()) });
     const { status, statusText } = reply;
     const nullBody = status === 204 || status === 205 || status === 304 || request.method === 'HEAD';
     const html = !nullBody && request.mode === 'navigate' && /^\s*text\/html\b/i.test(headers.get('content-type') ?? '');
