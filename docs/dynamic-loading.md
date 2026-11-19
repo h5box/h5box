@@ -12,13 +12,15 @@
   函数指针在模块间相等、弱符号、侧模块自己的 TLS、构造函数、`DT_NEEDED` 与 `$ORIGIN`、`RTLD_GLOBAL`/`RTLD_LOCAL`、
   `dlerror`，以及线程（A 装、B 与 S 用，含只在算不做系统调用的线程）、fork（子进程看到改过的数据）、execve 都过了。
 - **要动的是工具链的“默认值”，不是编译器**：WALI 的 clang 驱动默认 `-fvisibility=hidden`，镜像里的 libc 因此一个公开符号都导不出；
-  wasm-ld 在 `-shared` 时默认仍把未定义符号当错误、不导出 `__wasm_call_ctors`（构造函数被悄悄丢掉）、不导出新线程要的 TLS 设置函数。
-  这几处都要在 `wali-cc`、libc 的构建上改（见“工具链”）。
+  wasm-ld 在 `-shared` 时默认仍把未定义符号当错误、不导出 `__wasm_call_ctors`（构造函数被悄悄丢掉）、不导出新线程要的 TLS 设置函数，
+  而且把库里每个弱定义（C++ 的内联函数、`operator new`）都做成导入。这几处都在 `wali-cc`、libc 的构建与 `prepare-wasm` 上改（见“工具链”）。
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
   异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、慢约 70%（第 3 条）。
-- **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB）；CPython 自己的
-  `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后能在 box 里 import（结果见第 7 条）。numpy 的交叉编译见第 8 条。
+- **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB），解释器速度不变、启动多约 8 ms；
+  CPython 自己的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条）。C 扩展常见的
+  “函数指针强转成多一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），要照 CPython 在 Emscripten 上的做法加调用跳板（原型做了，见第 7 条）。
+  numpy 的交叉编译见第 8 条。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。要由我们（或用户）编出本平台的
   wheel 并找地方放（平台标签、索引的地址、谁来编）——这是要拍板的事，见“要拍板的事”。
 
@@ -147,7 +149,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | --- | --- | --- |
 | `wali-cc` | 加 `-shared` 模式：`-nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296`，导出 `__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，链入 compiler-rt，`-Bsymbolic`；`-fPIC` 时 `-fvisibility=default` | 现在的 `wali-cc -shared`：`--export-table`、`--export-memory` 与 `-shared` 不相容、找不到 `crt1-reactor.o`；其余见第 1 条 |
 | wali-musl | 用 `-fvisibility=default` 编；dlopen 那组换成 `h5dl.c`；`pthread_cancel.o` 要的汇编标签与 `__init_tls.c` 里走不到的 `SYS_mmap2` 去掉或给桩（原型 `c/libc-gaps.c`） | 镜像的 libc 全是隐藏符号；默认可见性后静态程序的代码逐字节不变（去掉名字段后 `cmp` 相同） |
-| `prepare-wasm.mjs` | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）加帧计数或 `asyncify-import-globals`；保留 `dylink.0` | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`） |
+| `prepare-wasm.mjs` | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）先把库自己的弱定义就地绑定，再加帧计数或 `asyncify-import-globals`；保留 `dylink.0` | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`）；弱定义见第 1 条 |
 | libc++ | 再编一份位置无关的 libc++ 与 libc++abi（26 秒），或做成 `libc++.so` | 镜像的 `libc++.a` 不是 PIC：`relocation R_WASM_MEMORY_ADDR_SLEB cannot be used against symbol .L.str; recompile with -fPIC` |
 | Rust | 侧模块用的目标定义（`rust/side-target.py`）、PIC 的 `unwind.c`、空的 `libc.a` | 内置目标的 cdylib 是独立的 reactor 模块，不是侧模块 |
 
@@ -177,10 +179,13 @@ int h5box_dlclose(int index);                               // 只减引用计�
 - **函数指针相等**：`GOT.func.printf`、`GOT.func.main_func` 与主程序里 `&printf`、`&main_func` 相等；`dlsym` 得到的与库里取的地址相等（实测）。
 - **数据符号的地址**：`GOT.mem.main_counter` 与主程序的 `&main_counter` 相等；数据里存的地址（指向自己的字符串、导入的数据）经
   `__wasm_apply_data_relocs` 正确（实测）。
-- **`-Bsymbolic`**：不加时，默认可见性的符号可被别的模块顶替（同 ELF），库对自己符号的引用也走 GOT 与导入；**弱定义**（C++ 的内联函数、
-  libc++abi 的 `operator new`）则干脆成了导入，装载时解析不到（`libcxx.so`：`undefined symbol: …__init_copy_ctor_external…, _Znwj`，
-  而 `llvm-objdump -t` 显示这几个符号就弱定义在 `libcxx.o` 里）。加 `-Bsymbolic` 后库内的引用就地绑定（`libbasic-bsymbolic.so` 的 GOT 导入只剩主程序的）。
-  Python 扩展不需要被别的模块顶替，侧模块一律加。
+- **`-Bsymbolic` 与弱定义**：不加 `-Bsymbolic` 时，默认可见性的符号可被别的模块顶替（同 ELF），库对自己符号的引用也走 GOT；加了以后
+  就地绑定（`libbasic-bsymbolic.so` 的 GOT 导入只剩主程序的）。但**弱定义**（C++ 的内联函数、libc++abi 的 `operator new`）加不加都既导入又
+  导出：`lld/wasm/Writer.cpp`（23.1.4）写明“When a symbol is weakly defined in a shared library we need to allow it to be overridden by
+  another module so need to both import and export the symbol”。装载器若找不到别的定义，就得把导入接回库自己的导出，而导入要在实例化之前
+  给出——只能用 JS 转一手（每次调用都过 JS）。原型改在预处理时做：`prepare.mjs` 的 `bindOwnWeak` 把对这些导入的调用改指库里自己的定义、
+  删掉导入（`libcxx.so` 原来解析不到 `…__init_copy_ctor_external…, _Znwj`，改后装上、静态构造与析构都跑）。代价是这些符号不能被别的模块
+  顶替（ELF 上第一个定义胜出）；Python 扩展不需要。侧模块一律 `-Bsymbolic` 加这一步。
 - **`long double` 等编译器运行库函数**：主程序不导出 compiler-rt（`libld.so`：`undefined symbol: __extenddftf2, __divtf3, __multf3,
   __addtf3, __subtf3`）。把镜像里的 `libclang_rt.builtins.a`（wasi-sdk 34 的，不是 PIC）链进侧模块可以（这些函数不引用数据），`long double`、
   `__int128` 结果正确（`libld-rt.so`，加 48 KB）。
@@ -188,7 +193,10 @@ int h5box_dlclose(int index);                               // 只减引用计�
   shared memory`；带了以后侧模块里的 `atomic_fetch_add` 与经主程序的 `pthread_mutex_*` 都正常（实测）。侧模块的内存导入声明的最大值要不小于主程序
   内存可能的最大值（取 4 GiB）。
 - **PIE 主程序**：没走通（`wali-cc -pie` 撞上 `--export-table`），也不需要：非 PIE 的主程序可以。
-- **C++**：镜像的 `libc++.a` 不是 PIC，链不进侧模块（见上表）。另编了位置无关的 libc++/libc++abi（`build-cxx.sh`，26 秒）；见第 10 条。
+- **C++**：镜像的 `libc++.a` 不是 PIC，链不进侧模块（见上表）。另编了位置无关的 libc++/libc++abi（`build-cxx.sh`，两套运行库共 26 秒；
+  `LIBCXX_ENABLE_STATIC_ABI_LIBRARY` 已把 libc++abi 并进 `libc++.a`，再同链 `libc++abi.a` 会重复定义 `__cxa_bad_cast`）。实测两种用法都通：
+  静态链进库（`libcxx.so`，`std::map`/`vector`/`string`、静态对象的构造与析构）；做成 `libc++.so`（整份 1.54 MB）由库经 `DT_NEEDED` 带上
+  （`libcxx-dyn.so`，17 KB）。C++ 异常见第 10 条。
 
 ### 2. 最小装载器
 
@@ -197,7 +205,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 构造函数只跑一次、bss 由构造函数设、`lib_add`、经 `dlsym` 读写数据、三种数据重定位、`GOT.mem`/`GOT.func` 的地址相等、弱符号、
 TLS 初值与写、原子操作、库里的 `printf`、`dlopen(NULL)`、`RTLD_LOCAL` 的库不进 `RTLD_DEFAULT`、再次 dlopen 同一句柄且不重跑构造函数、
 缺符号与缺文件的 `dlerror`、`DT_NEEDED`（`libuse.so` 经 `$ORIGIN` 带出 `libdep.so`，只装一次）、`RTLD_GLOBAL`、跨库的 `GOT.func`。
-装 1.1 MB 的 SQLite 侧模块约 17 ms（Node，含编译）。
+装 1.1 MB 的 SQLite 侧模块 9–12 ms（工作站，Node，含读文件与编译）。
 
 接口草案见“设计”的“C 一侧”。
 
@@ -213,7 +221,16 @@ TLS 初值与写、原子操作、库里的 `printf`、`dlopen(NULL)`、`RTLD_LO
   `-38`（`ENOSYS`），库自己 fork 得到 “Function not implemented”；库里的 longjmp 照样 4210。
 - **代价**（SQLite 侧模块 `libsqlbench.so`：链接 1,206,671 字节）：
 
-【待补：体积与速度表】
+| 同一份 `sqlbench(20000)` | 预处理后体积（字节） | 一次的耗时（5 次里最好的，ms） | dlopen（ms） |
+| --- | --- | --- | --- |
+| 编进主程序（`benchmain.wasm`，不过 Asyncify） | 1,160,077（整个程序） | 31.6 / 31.0 | — |
+| 侧模块，(ii)：帧计数 | 1,116,369 | 33.0 / 35.2 | 9.4 |
+| 侧模块，(i)：Asyncify，每个导入都可能展开 | 1,901,873（+70%） | 58.2 / 59.1 | 10.9 |
+| 侧模块，(i)：Asyncify，只列主程序里会展开的导出（约 340 个） | 1,878,683（+68%） | 56.9 / 59.6 | 11.8 |
+
+两个数是第五、第六批各一遍（工作站，Node 22.23，`run.ts --bench`）。(ii) 比编进主程序慢 4–13%（位置无关代码：地址经
+`__memory_base`、对 libc 的调用经导入），(i) 慢约 80%。只列会展开的导出几乎不省：SQLite 的大部分函数经函数指针调用，间接调用本来
+就都要插桩。Python 层面同样的比例：`regex` 模块的同一段匹配 45.4 ms（(ii)）对 61.0 ms（(i)），+34%（第 7 条）。
 
 - **与 execve 的 JS 异常**：两条路都不冲突。(i) 没有异常指令；(ii) 的 sjlj 只有 `catch $__c_longjmp`（`probe/libsj-eh.txt`），JS 异常
   （`ExecUnwind`、`LongjmpUnwind`）直接穿过，帧计数在 longjmp 回到主程序的 setjmp 时清零（那时一定是 0，因为计数非 0 时 setjmp 被拒）。
@@ -235,7 +252,9 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 - 库的数据经 `mmap` 要来，与别的匿名映射一样计入 `Mm.usedBytes`，受 RLIMIT_AS/DATA、box 与命令的内存上限约束（检查都在 `Mm.limit`
   这一个入口）；超了 dlopen 失败、`dlerror` 写明 `no memory for its data (… errno 12)`，进程不受影响。TLS 块每线程每库一页（原型），
-  同样经 `mmap`。【待补：vm 子命令的读数】
+  同样经 `mmap`。实测（`dltest vm`，SQLite 侧模块的 `memorySize` 是 57,784 字节）：dlopen 前 VmSize/VmRSS 1300 kB，之后 1360 kB
+  （正好按页取整的那段数据）；把命令的内存上限设成“dlopen 之前的用量加 16 KiB”，dlopen 失败、`dlerror` 是
+  `no memory for its data (57784 bytes, errno 12)`，程序照常往下走。
 - **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）与 JS 一侧的登记，同主程序的模块一样不计。
 - **dlclose 不卸载**：musl 自己的 `dlclose` 也不卸载；WebAssembly 里实例的函数仍在别的线程的表里、可能还在栈上，卸载要所有线程配合，
   得不偿失。只减引用计数，`RTLD_NODELETE` 等于默认行为。
@@ -257,7 +276,29 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
   同版本的原生 Python 加 `_PYTHON_SYSCONFIGDATA_NAME`/`PYTHONPATH` 指向目标的 sysconfig，再给它一个 `include/` 换成目标头文件的前缀副本
   （crossenv 的做法；`python/build-numpy.sh` 的 `target-python.sh`）：`EXT_SUFFIX`、`get_platform()`、头文件都是目标的。
 
-体积、启动与基准【待补】。扩展模块【待补】。
+- **调用跳板**（`python/trampoline.py`）：`regex` 的 `pattern_groupindex(PyObject *self)` 只有一个参数，却登记成 getter（两个参数）；
+  x86 上无害，这里 `call_indirect` 比对签名失败，进程以 `null function or function signature mismatch` 结束（陷在 `getset_get`，用没去名字的
+  `python3.wasm` 查到的）。CPython 对这类强转在 Emscripten 上有调用跳板（`Include/internal/pycore_emscripten_trampoline.h`，只在
+  `__EMSCRIPTEN__ && PY_CALL_TRAMPOLINE` 时启用，盖住 `PyCFunction` 调用与 getter、setter）。原型改写了这个头文件的另一支：表下标在
+  `__h5box_dl_side_start`（装载器设的“库的第一个表格”）之后的函数经运行时的导入 `h5box.call_side` 从 JS 调（JS 调用时少的参数补 0、多的丢掉），
+  解释器自己的函数照旧直接调。改后 `regex` 全部用例通过。代价：调用库函数时多一次 JS 往返；栈上有 JS 帧，所以只适用于 (ii) 的库。
+
+| | 静态（现在的） | 带动态装载 |
+| --- | --- | --- |
+| `python3.wasm` 链接产物 | 12,608,236 | 13,278,210（+5.3%：整份 libc 与导出） |
+| 预处理后 | 18,938,831 | 19,697,785（+4.0%；1,595 个导出会展开，记在 `.unwind`） |
+| `python3 -c pass`（同一个 box 里 3 轮各 3 次的最好，模块已编译） | 23.2 ms | 30.3–31.2 ms |
+| fib(25) / json / re / sort 200k | 16.7 / 64.2 / 48.7 / 9.7 ms | 17.2 / 64.8–66.2 / 48.1–49.0 / 9.7–9.8 ms |
+
+（工作站 Node，`run-python.ts --bench`；两份解释器同一镜像、同一源码目录编，只差动态装载的改动。）解释器本身的速度没变；启动多约 8 ms，
+是更大的模块实例化与导出（没细分）。
+
+扩展模块（`python/build-ext.sh`，`wali-cc-dl` 直接从源码编）：CPython 的 `xxlimited`（5 KB）、`regex` 2026.11.19（`_regex.c` 与
+`_regex_unicode.c`，772 KB，预处理后 754 KB）、`markupsafe` 3.0.4 的 `_speedups`（5 KB），在 box 里（Node）：
+
+- `import xxlimited`、`xxlimited.foo(2, 3)`、建 `Xxo` 对象；`regex` 的 Unicode 属性、命名组替换；`markupsafe.escape` 走 C 实现（`_speedups.__file__`）。
+- 一个线程里 `import regex`，主线程和之后新建的 4 个线程都能用它；`regex` 编好的模式在 fork 的子进程里照用（子进程重放了库），`subprocess` 照常。
+- 以上 plain（(ii)）与 Asyncify（(i)）两种预处理都过。
 
 ### 8. numpy
 
@@ -294,11 +335,12 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 然后才是新程序的 `exec done`：exec 时旧映像里的析构函数会跑（Linux 不会）。一般无害，但析构函数可能写文件、`std::thread` 的析构
 在线程还可 join 时调 `std::terminate`。与 Asyncify：Binaryen 不支持从 catch 块里展开，C++ 异常的代码最好不过 Asyncify（即走 (ii)）。
 
-一个可能的解法（只在 V8 上看过）：`probes/catch-all.mjs` 显示，JS 抛出的普通对象、`Error`、JS 造的 `WebAssembly.Exception` 都被
-`catch_all` 接住，而**陷阱的 `RuntimeError` 被 JS 接住再抛出后仍穿过 `catch_all`**（Node 22.23）。按 JS-API 规范它此时只是一个普通 JS 值、
-应当能被接住，这是 V8 的实现细节；如果 Firefox、WebKit 也这样，execve 与 longjmp 改用“一个陷阱的错误对象”展开就不会触发 C++ 的清理块。
-没有在 Firefox、WebKit 上试，见“没查清”。另一条与引擎无关的路是 execve 不展开：新映像在新 Worker 里起，旧 Worker 停在系统调用里由内核结束
-（进程号不变），代价是每次 exec 换一个 Worker（池子能接住）。
+一个可能的解法：`probes/catch-all.mjs`（Node）与 `probes/catch-all-browsers.mjs`（Playwright 1.63 的镜像）显示，JS 抛出的普通对象、
+`Error`、JS 造的 `WebAssembly.Exception` 都被 `catch_all` 接住，而**陷阱的 `RuntimeError` 被 JS 接住、再抛出后仍穿过 `catch_all`**——
+Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所以 execve 与 longjmp 改用“一个陷阱造出来的错误对象”展开（原因记在
+运行时自己的变量里），就不会触发 C++ 的清理块与 Rust 的展开。但按 JS-API 规范，被 JS 再抛出的值是普通 JS 值、似乎应当能被接住，
+这一致的行为可能是实现上的巧合，要在第 5 步写成测试守着。另一条与引擎无关的路是 execve 不展开：新映像在新 Worker 里起，旧 Worker
+停在系统调用里由内核结束（进程号不变），代价是每次 exec 换一个 Worker（池子能接住）；longjmp 仍要展开，只能靠前一条。
 
 ### 11. 安全与健壮
 
@@ -393,7 +435,7 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 ## 没查清
 
-- **Firefox、WebKit 上的陷阱错误对象**：被 JS 接住再抛出的陷阱 `RuntimeError` 能否穿过 `catch_all`，只在 Node 22（V8）上看过。
+- **陷阱错误对象穿过 `catch_all` 是否有规范依据**：四个引擎行为一致（第 10 条），但没找到规范里写明它的地方。
 - **Asyncify 与 C++ 异常同在一个模块**：Binaryen 132 的 Asyncify 对含 `try`/`catch` 的函数能做到哪一步（只知道它不支持从 catch 块里展开），
   没有编“既 fork 又抛异常”的程序去试。
 - **numpy 能否编过、能否在 box 里跑**：见第 8 条的结果。

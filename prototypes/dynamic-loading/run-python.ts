@@ -4,9 +4,10 @@
 //
 // <dir> holds what the workstation built (build-python-dl.sh, build-python.sh,
 // build-ext.sh, build-numpy.sh): out-py-dl/, out-py-static/, out-ext/,
-// out-numpy/. The interpreters must be prepared already (python3.prepared.wasm,
-// and the dl one's .unwind list); the extension modules are prepared here,
-// without Asyncify (plain/) and with it (async/).
+// out-numpy/, and out-py-regex-in/ for question 12 if it was built. The
+// interpreters must be prepared already (python3.prepared.wasm, and the dl
+// one's .unwind list); the extension modules are prepared here, without
+// Asyncify (plain/) and with it (async/).
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -98,6 +99,10 @@ addTree(join(staged, 'plain'), '/opt/py/plain');
 addTree(join(staged, 'async'), '/opt/py/async');
 const staticPy = join(dir, 'out-py-static', 'python3.prepared.wasm');
 if (existsSync(staticPy)) extra.push({ path: '/opt/static/python3', source: staticPy, mode: 0o755 });
+// Question 12: the dl interpreter again with regex built in (H5DL_SETUP_LOCAL), when there is one.
+const regexInPy = join(dir, 'out-py-regex-in', 'python3.prepared.wasm');
+const REGEX_IN = '/opt/regex-in/python3';
+if (existsSync(regexInPy)) extra.push({ path: REGEX_IN, source: regexInPy, mode: 0o755 });
 const image = (await buildImage({ entries: [...(await rootfsEntries({ appsDir: apps })), ...extra] })).image;
 
 const logs: string[] = [];
@@ -182,10 +187,21 @@ const cases: Case[] = [
       'print(np.linspace(0, 1, 5).tolist(), np.random.default_rng(1).integers(0, 100, 5).tolist())',
       'print(np.linalg.inv(np.array([[2.0, 0], [0, 4.0]])).tolist(), np.fft.fft(np.ones(4)).real.tolist())',
     ].join('\n'),
-    expect: [/numpy 2\./, /66\.0 \[4\.0, 5\.0, 6\.0, 7\.0\] 1\d\d\.0 \[1, 2, 3\]/],
+    expect: [
+      /numpy 2\./,
+      /66\.0 \[4\.0, 5\.0, 6\.0, 7\.0\] 506\.0 \[1, 2, 3\]/,
+      /\[0\.0, 0\.25, 0\.5, 0\.75, 1\.0\]/,
+      /\[\[0\.5, 0\.0\], \[0\.0, 0\.25\]\] \[4\.0, 0\.0, 0\.0, 0\.0\]/,
+    ],
+  },
+  {
+    name: 'regex built into the interpreter',
+    py: REGEX_IN,
+    code: 'import sys, _regex; sys.modules["regex._regex"] = _regex; import regex; print(_regex); print(regex.findall(r"\\p{Lu}\\w+", "Hello Wörld ÉTÉ und Ärger"))',
+    expect: [/built-in/, /\['Hello', 'Wörld', 'ÉTÉ', 'Ärger'\]/],
   },
 ];
-for (const c of [...cases]) if (c.site !== 'async') cases.push({ ...c, name: `${c.name} [Asyncify]`, site: 'async' });
+for (const c of [...cases]) if (c.site !== 'async' && !c.py) cases.push({ ...c, name: `${c.name} [Asyncify]`, site: 'async' });
 // --code <python>: run just that (for poking at a failure), in the plain site.
 if (args.includes('--code')) cases.splice(0, cases.length, { name: 'code', code: args[args.indexOf('--code') + 1], expect: [] });
 
@@ -203,6 +219,8 @@ t("json", lambda: json.loads(json.dumps(data)))
 text = "lorem ipsum dolor sit amet 12345 " * 20000
 t("re", lambda: len(re.findall(r"\\b\\w+\\b", text)))
 t("sort 200k", lambda: sorted(range(200000, 0, -1)))
+if sys.argv[1:] == ["builtin"]:
+    import _regex; sys.modules["regex._regex"] = _regex
 if len(sys.argv) > 1:
     import regex
     t("regex module", lambda: len(regex.findall(r"\\b\\w+\\b", text)))
@@ -226,6 +244,10 @@ for (const c of cases) {
     console.log(`SKIP ${c.name}: numpy was not built`);
     continue;
   }
+  if (c.py === REGEX_IN && !existsSync(regexInPy)) {
+    console.log(`SKIP ${c.name}: no interpreter with regex built in`);
+    continue;
+  }
   const kernel = await boot();
   logs.length = 0;
   const t0 = performance.now();
@@ -242,7 +264,8 @@ if (benchToo) {
     ['static python', '/opt/static/python3', 'plain', []],
     ['dl python', PY, 'plain', ['regex']],
     ['dl python, Asyncify extensions', PY, 'async', ['regex']],
-  ].filter(([, py]) => existsSync(staticPy) || !(py as string).startsWith('/opt/static')) as [string, string, string, string[]][];
+    ['dl python, regex built in', REGEX_IN, 'plain', ['builtin']],
+  ].filter(([, py]) => existsSync(py === REGEX_IN ? regexInPy : staticPy) || py === PY) as [string, string, string, string[]][];
   const best = new Map<string, number>();
   const note = (k: string, v: number): void => {
     best.set(k, Math.min(best.get(k) ?? Infinity, v));

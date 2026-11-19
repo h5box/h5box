@@ -219,6 +219,8 @@ ac_cv_func_dlopen=yes
 ac_cv_lib_dl_dlopen=yes
 ac_cv_broken_sem_getvalue=no
 EOF
+# dl: extension modules to build in as well (question 12, the static fallback), as Modules/Setup.local.
+[ -z "${H5DL_SETUP_LOCAL:-}" ] || { mkdir -p "$build/Modules" && cp "$H5DL_SETUP_LOCAL" "$build/Modules/Setup.local"; }
 set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
   --disable-shared --without-static-libpython --disable-test-modules --with-ensurepip=install \
   --without-mimalloc --without-readline --enable-ipv6 \
