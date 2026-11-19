@@ -25,7 +25,8 @@ const noise = (n) =>
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const CHUNK = 256 * 1024;
 
-export default async function ({ page, step, assert, root, server }) {
+export default async function ({ page, step, assert, root, server, requested }) {
+  const seen = requested.length;
   const demo = fs.readFileSync(path.join(root, 'demo/rootfs.h5img'));
   if (demo.readUInt32LE(8) !== 3) throw new Error('demo/rootfs.h5img is not of version 3: run `npm run build`');
   const data = noise(1 << 20);
@@ -105,6 +106,8 @@ export default async function ({ page, step, assert, root, server }) {
   } finally {
     server.off('request', count);
     for (const name of Object.values(names)) fs.rmSync(path.join(root, 'demo', name), { force: true });
+    // Boxes of its own: run.mjs counts worker-script downloads per load of the page (as 10-clock.mjs).
+    for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
   }
 }
 
