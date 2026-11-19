@@ -165,7 +165,7 @@ export const USERLAND_CASES: UserlandCase[] = [
 ];
 
 // Runs every case on this host (Linux with the GNU tools) and reports the ones whose output differs.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const { spawnSync } = await import('node:child_process');
   const fs = await import('node:fs');
   const os = await import('node:os');

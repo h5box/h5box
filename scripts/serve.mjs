@@ -140,7 +140,7 @@ export function createServer(rootDir, { isolated = true, documentIsolation = tru
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const argv = process.argv.slice(2);
   const opt = (name, fallback) => {
     const i = argv.indexOf(name);

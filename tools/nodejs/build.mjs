@@ -308,7 +308,7 @@ export async function packNpm({ out = path.join(path.dirname(DEFAULT_OUT), 'npm.
 }
 // --- npm (end) ---
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   const opt = (name) => {
     const i = args.indexOf(name);

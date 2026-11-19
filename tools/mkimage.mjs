@@ -321,7 +321,7 @@ async function checkCommand(files, pinned) {
   process.exit(damaged ? 1 : 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args[0] === '--check') {
     const at = args.indexOf('--sha256');

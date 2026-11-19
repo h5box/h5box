@@ -254,7 +254,7 @@ function hasExport(buf, wanted) {
 
 // --- CLI -------------------------------------------------------------------
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('-')));
   const [inp, out] = args.filter((a) => !a.startsWith('-'));

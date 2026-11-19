@@ -41,6 +41,8 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
   `.gitignore`）复制到临时目录、链上 `node_modules`、在那里构建再跑，跑完删掉。
 - 浏览器的道跑的是 `tests/e2e/run.mjs`：挑步骤用 `STEP_FILES=<步骤文件,...>`（`run.mjs` 表示写在 run.mjs 里的步骤），
   结果用 `RESULTS=<文件>`；手动的 `STEPS=<正则>` 照旧可用。
+- 退出码：0 通过（或没有要跑的）；1 有道失败、缺结果或构建失败；2 用法或环境的错（不是 git 检出又没给 `--changed`、
+  `summary` 的目录里既没有结果文件也没有 `plan.json`）。外层脚本只认退出码，不要从输出里猜。
 
 ## 选择的规则
 
@@ -106,7 +108,8 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 （`cases`），以及 Node 版本、核数、`demo/apps` 里的文件数、浏览器版本、并发数、片数。
 
 `summary` 把一个目录或若干结果文件汇成一张表，列出失败、跳过的原因（整组跳过的单列）、`plan.json` 里有而没有结果文件的道；
-有道失败或缺结果（只作记录的道除外）时退出码为 1。浏览器分了片时，按“步骤文件 + 步骤名”合并：每片都跑的 `always`
+有道失败或缺结果（只作记录的道除外）时退出码为 1；目录里既没有结果文件也没有 `plan.json` 时报错（退出码 2），
+指错了目录不会被当成通过。浏览器分了片时，按“步骤文件 + 步骤名”合并：每片都跑的 `always`
 步骤只算一次，任何一片失败就算失败。
 
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
@@ -134,7 +137,7 @@ npm run regress -- replay 0ce0fa1..a9be03d   # 对一段历史提交算 affected
 
 | 部分 | 以前 | `npm run regress` |
 | --- | --: | --: |
-| 单元 516 条 | 50 s（`npm run test:unit`） | 52 s |
+| 单元 519 条 | 50 s（`npm run test:unit`） | 52 s |
 | 集成 899 条（897 过、2 跳过、2 组整组跳过） | 1249 s（`--test-concurrency=1`） | 2 路 768 / 743 s，3 路 665 / 647 s，4 路 629 / 620 s；3 路按上一轮用时排 609 s |
 | Chromium 带 `demo/apps`，285 步 | 560 s（不挑步骤） | 1 片 560 s；2 片 349 s（合并后 285 步，与 1 片的用例相同） |
 | Chromium 不带 `demo/apps`，114 步 | — | 187 s（含复制树、构建） |

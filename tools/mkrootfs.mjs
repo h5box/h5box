@@ -483,7 +483,7 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
 Exit status: 0 written (warnings, if any, on stderr), 1 the image cannot be made, 2 wrong usage
 (also: an --extra without a path in the image or with one that is not absolute, or whose directory is not one).`;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const usage = (message) => {
     console.error(`mkrootfs: ${message}\n\n${USAGE}`);
     process.exit(2);

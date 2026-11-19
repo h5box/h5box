@@ -93,7 +93,7 @@ async function copyAssets() {
   console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image, sha256 ${m.sha256}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   await copyAssets();
   if (watch) {
     for (const b of builds) {

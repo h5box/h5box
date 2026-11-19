@@ -124,7 +124,7 @@ export function packDist({ out = path.join(root, 'release'), build = true } = {}
   return { package: pkg, sums: sumsFile, files: names.length, bytes: gz.length, sha256: sha256(gz), commit: id };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   let values;
   try {
     ({ values } = parseArgs({ options: { out: { type: 'string' }, 'no-build': { type: 'boolean' } } }));

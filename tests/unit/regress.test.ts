@@ -3,7 +3,9 @@
 // every step file can be selected, that shards split the step files, and how shards' outcomes merge.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
@@ -241,6 +243,40 @@ describe('regress plan: the rules against the tree', () => {
       assert.ok(scripts[`test:${l}`].includes(`"${NODE_TESTS[l].dir}/*.test.ts"`), scripts[`test:${l}`]);
       const files = fs.readdirSync(path.join(root, NODE_TESTS[l].dir)).filter((f) => f.endsWith('.test.ts'));
       assert.deepEqual(graph.tests[l], files.map((f) => `${NODE_TESTS[l].dir}/${f}`).sort());
+    }
+  });
+});
+
+describe('regress: the command itself', () => {
+  const regress = (script: string, ...args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+
+  it('runs when it is started through a link and a path with a space (it once did nothing there, and exited with 0)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-regress-'));
+    try {
+      fs.symlinkSync(root, path.join(dir, 'a tree'));
+      fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ tier: 'affected', changed: ['README.md'], unknown: [], quiet: [], lanes: [] }));
+      const r = regress(path.join(dir, 'a tree/scripts/regress.ts'), 'summary', dir);
+      assert.match(r.stdout, /result: nothing ran/, r.stderr);
+      assert.equal(r.status, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('no script of the tree tells that it is the one started by comparing its URL with argv', () => {
+    // import.meta.main is right where that comparison is not: a path with a space, a non-ASCII letter or a link.
+    const old = [...graph.files].filter((f) => /\.(ts|mjs)$/.test(f) && f !== PLANNER_TEST && /import\.meta\.url\s*===\s*`file:\/\//.test(fs.readFileSync(path.join(root, f), 'utf8')));
+    assert.deepEqual(old, [], 'use `if (import.meta.main)`');
+  });
+
+  it('a summary of a directory with no results and no plan is an error, not a pass', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-regress-'));
+    try {
+      const r = regress(path.join(root, 'scripts/regress.ts'), 'summary', dir);
+      assert.equal(r.status, 2, r.stdout);
+      assert.match(r.stderr, /no result files and no plan\.json/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

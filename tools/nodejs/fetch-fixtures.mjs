@@ -210,7 +210,7 @@ http.createServer((req, res) => {
 }).listen(Number(port), () => fs.writeFileSync(path.join(dir, 'ready'), ''));
 `;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const names = process.argv.slice(2);
   for (const name of names.length > 0 ? names : fs.readdirSync(sources)) {
     const t0 = Date.now();

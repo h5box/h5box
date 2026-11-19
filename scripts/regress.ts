@@ -489,7 +489,10 @@ async function main(): Promise<number> {
   const shards = Number(o.shards ?? 1);
   const [command, ...rest] = positionals;
   if (command === 'summary') {
-    const { results, planned } = readResults(rest.length ? rest.map(given) : [out]);
+    const from = rest.length ? rest.map(given) : [out];
+    const { results, planned } = readResults(from);
+    // A wrong directory must not read as a run that passed.
+    if (!results.length && !planned) throw new Error(`no result files and no plan.json in ${from.join(', ')}`);
     return summarize(results, planned) ? 0 : 1;
   }
   if (command === 'compare') {
@@ -575,7 +578,7 @@ async function main(): Promise<number> {
   return summarize(results.filter((r) => lanes.some((l) => l.lane === r.lane)), { ...p, lanes }) ? 0 : 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   process.chdir(root);
   try {
     process.exitCode = await main();
