@@ -138,16 +138,23 @@ const PROBE = `(async () => {
     // document of its own (whose script is this one, from its own box), and loads it in its own place.
     const box = q.get('impersonate');
     const page = '<!doctype html><title>stripped</title><script src="' + home + 'probe.js"></scr' + 'ipt>';
+    const trace = (what) => top.postMessage({ portalTrace: { tag, what } }, '*');
     navigator.serviceWorker.addEventListener('message', (e) => {
       const port = e.ports[0];
       if (e.data?.type !== 'h5box-portal' || e.data.box !== box || !port) return;
-      port.onmessage = (ev) => ev.data?.type === 'fetch' && port.postMessage({ type: 'response', status: 200, statusText: 'OK', headers: [['Content-Type', 'text/html']], body: new TextEncoder().encode(page) });
+      trace('asked who owns ' + box);
+      port.onmessage = (ev) => {
+        if (ev.data?.type !== 'fetch') return;
+        trace('asked for ' + ev.data.request?.path);
+        port.postMessage({ type: 'response', status: 200, statusText: 'OK', headers: [['Content-Type', 'text/html']], body: new TextEncoder().encode(page) });
+      };
       port.postMessage({ type: 'owner' });
     });
     navigator.serviceWorker.startMessages();
     const next = new URLSearchParams(q);
     next.delete('impersonate');
     next.set('stripped', '1');
+    trace('navigating');
     location.href = '/__portal__/' + box + '/1/?' + next;
     return;
   }
@@ -179,7 +186,13 @@ const PROBE = `(async () => {
     const first = registration?.active;
     let updates = 0;
     registration?.addEventListener('updatefound', () => updates++);
-    const policy = (url) => fetch(url).then((res) => res.headers.get('content-security-policy') ?? 'none', (e) => 'error (' + e.name + ')');
+    // A response of the box's server (its page), or of the origin's own server: browsers send there what was in flight
+    // at a service worker that another one replaces (Firefox, WebKit).
+    const policy = (url) =>
+      fetch(url).then(
+        async (res) => ({ csp: res.headers.get('content-security-policy') ?? 'none', box: (await res.text()).includes('<title>portal csp</title>'), status: res.status }),
+        (e) => ({ error: e.name }),
+      );
     addEventListener('message', async (ev) => {
       const { cmd, id } = ev.data ?? {};
       const answer = (a) => top.postMessage({ portalAnswer: { tag, id, ...a } }, '*');
@@ -253,6 +266,12 @@ const PROBE = `(async () => {
 /** What the embedding pages run before the boxes: the previews (preview()), and pages that answer (listen(), ask()). */
 const HELPERS = () => {
   window.portalCsp = {};
+  /** What pages said of how far they got, by tag (when their report does not come). */
+  window.portalTrace = {};
+  addEventListener('message', (ev) => {
+    const t = ev.data?.portalTrace;
+    if (t) (window.portalTrace[t.tag] ??= []).push(t.what);
+  });
   /** Previews `paths` of each box in iframes; resolves with what their probes reported, by tag (`<box>-<path><again>`). */
   window.preview = async ([boxes, paths, again, query]) => {
     const wanted = boxes.flatMap((b) => paths.map((p) => [b, p]));
@@ -278,7 +297,9 @@ const HELPERS = () => {
     const reported = await Promise.race([all.then(() => true), new Promise((resolve) => (timer = setTimeout(() => resolve(false), 20_000)))]);
     clearTimeout(timer);
     document.querySelectorAll('iframe.portal-csp').forEach((f) => f.remove());
-    return reported ? reports : { missing: wanted.map(([b, p]) => `${b}-${p}${again}`).filter((t) => !reports[t]), reports };
+    if (reported) return reports;
+    const missing = wanted.map(([b, p]) => `${b}-${p}${again}`).filter((t) => !reports[t]);
+    return { missing, reports, traces: Object.fromEntries(missing.map((t) => [t, window.portalTrace[t] ?? []])) };
   };
   window.listening = {};
   /** A page of box `b` (its /plain) that answers ask(); resolves with its tag. */
@@ -444,7 +465,7 @@ export default async function ({ page, step, assert, root, browserName }) {
     await step('portal csp: a page that answers the service worker for a box of its own and loads its document there gets the policy all the same', async () => {
       // The way around it that the owner's adding the policy left open: the document the page made up came without it.
       const r = await preview(['page', 'framed'], ['plain'], '-impersonate', { impersonate: IMPOSTOR });
-      assert.equal(r.missing, undefined, `no report from ${r.missing}: ${JSON.stringify(r)}`);
+      assert.equal(r.missing, undefined, `no report from ${r.missing} (how far they got: ${JSON.stringify(r.traces)}): ${JSON.stringify(r.reports)}`);
       for (const box of ['page', 'framed']) {
         const p = r[`${box}-plain-impersonate`];
         console.log(`  ${box}: the page it made up, at ${p.path} (from ${p.referrer}): ${JSON.stringify({ other: p.other, worker: p.worker, register: p.register })}`);
@@ -530,7 +551,8 @@ export default async function ({ page, step, assert, root, browserName }) {
       console.log(`  started again: ${portals().map((v) => `${new URL(v.scriptURL).origin} ${v.runningStatus}`).join(', ')}`);
       await cdp.detach();
       // Without the prefix (the client, from the worker's cache) and with it.
-      assert.deepEqual(before.map((a) => a.policies), [[CSP, CSP], [CSP, CSP]], JSON.stringify(before));
+      const box = [true, CSP];
+      assert.deepEqual(before.map((a) => a.policies?.map((p) => [p.box, p.csp])), [[box, box], [box, box]], JSON.stringify(before));
       assert.equal(r.missing, undefined, `no report from ${r.missing}`);
       for (const box of ['page', 'framed']) {
         withPolicy(r[`${box}-plain-again`], false, `${box}-plain, again`);
@@ -615,7 +637,7 @@ export default async function ({ page, step, assert, root, browserName }) {
           },
           [box, tag, CSP, sw],
         );
-        const said = (r) => (r.policies ?? [r.error]).map((p) => (p === CSP ? 'B' : p === CSP2 ? 'A' : p)).join('+');
+        const said = (r) => (r.policies ?? [{ error: r.error }]).map((p) => (p.error ? `error ${p.error}` : !p.box ? `server ${p.status}` : p.csp === CSP ? 'B' : p.csp === CSP2 ? 'A' : p.csp)).join('+');
         // Runs of the same: "A+A x7, A+B, B+B x40, after: B+B x3" (by client, with the prefix).
         const runs = [];
         for (const r of rounds.map((r) => `${r.after ? 'after: ' : ''}${said(r)}`)) {
@@ -642,9 +664,14 @@ export default async function ({ page, step, assert, root, browserName }) {
         );
         console.log(`  ${box}: the worker of B serves ${settled.at} ms after the page stopped asking (and navigated once)`);
         assert.deepEqual([new URL(settled.script).searchParams.get('csp'), settled.waiting], [CSP, null], `${box}: ${JSON.stringify(settled)}`);
-        for (const r of rounds) assert.ok(r.policies && r.policies.every((p) => p === CSP || p === CSP2), `${box}: ${JSON.stringify(r)}`);
-        assert.ok(rounds.filter((r) => r.after).length >= 3 && rounds.filter((r) => r.after).every((r) => r.policies.every((p) => p === CSP)), `${box}: ${JSON.stringify(rounds)}`);
-        assert.ok(rounds.some((r) => !r.after && r.policies.includes(CSP2)), `${box}: ${JSON.stringify(rounds)}`);
+        // Every response of the box has a policy, A or B; what went to the origin's own server instead was its 404.
+        for (const r of rounds) {
+          assert.ok(r.policies?.every((p) => (p.box ? p.csp === CSP || p.csp === CSP2 : p.status === 404 && p.csp === 'none')), `${box}: ${JSON.stringify(r)}`);
+        }
+        // Asked once enablePortals() returned: the box's, with B.
+        const after = rounds.filter((r) => r.after);
+        assert.ok(after.length >= 3 && after.every((r) => r.policies.every((p) => p.box && p.csp === CSP)), `${box}: ${JSON.stringify(after)}`);
+        assert.ok(rounds.some((r) => !r.after && r.policies.some((p) => p.csp === CSP2)), `${box}: ${JSON.stringify(rounds)}`);
       }
       // The boxes that asked for the policy before hear of the switch.
       for (const box of ['page2', 'framed2']) assert.match((await logsOf(box)).at(-1) ?? '', new RegExp(`now carry the policy "${CSP.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`), box);
@@ -704,7 +731,10 @@ export default async function ({ page, step, assert, root, browserName }) {
         new RegExp(`^(Creating a worker from|Loading the script|Refused to create a worker from|Refused to load the script) '(${blob}|${worker})' (because it )?violates the following Content Security Policy directive: ${workerSrc}`),
         new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\((worker-src|script-src(-elem)?)\\) at (${blob}|${worker}) `),
         new RegExp(`^Refused to load (${blob}|${worker}) because it does not appear in the (worker-src|script-src) directive of the Content Security Policy\\.`),
+        new RegExp(`^(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked a worker script \\((worker-src|script-src(-elem)?)\\) at (${blob}|${worker}) `),
         new RegExp(`^Failed to load resource: the server responded with a status of 404 \\(Not Found\\) \\[${worker}\\]$`),
+        // What was in flight as the worker of the new policy took over, sent to the origin's own server (Firefox, WebKit).
+        new RegExp(`^Failed to load resource: the server responded with a status of 404 \\(Not Found\\) \\[(${pageOrigin}|${frameOrigin})(/__portal__/[a-z0-9]+/8097)?/plain\\?round=\\d+\\]$`),
         new RegExp(`^A bad HTTP response code \\(404\\) was received when fetching the script\\.$`),
       ];
       assert.deepEqual(errors.filter((e) => !expected.some((x) => x.test(e))), []);

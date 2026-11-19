@@ -433,7 +433,7 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
     assert.match(gone.text, /not running/);
   });
 
-  it("a window that answers for a box it does not own gets the policy all the same: the owner adds nothing to what it hands over", async () => {
+  it("a window that answers for a box it does not own gets the policy all the same (a window gone meanwhile in the way); the owner adds nothing to what it hands over", async () => {
     const o = world();
     await servePortals(server(own), 'b2', SW, POLICY);
     // As a page of the box can: it answers the worker for a box id of its own, with a page without any policy.
@@ -445,6 +445,8 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
         ports[0].postMessage({ type: 'response', status: 200, statusText: 'OK', headers: [['Content-Type', 'text/html']], body: encoder.encode('<p>mine') } satisfies FetchReply);
       ports[0].postMessage({ type: 'owner' });
     });
+    // A window that went away since the worker listed them (WebKit throws on posting to it): the others are asked.
+    o.windows.unshift({ id: 'gone', postMessage: () => { throw new DOMException('The object can not be found here.', 'NotFoundError'); } });
     const r = handled(await o.request('/__portal__/mine/1/', { mode: 'navigate' }));
     assert.equal(r.headers.get('content-security-policy'), POLICY);
     assert.ok(r.text.endsWith('<p>mine'), r.text);
@@ -456,7 +458,7 @@ describe("portals: the embedder's Content-Security-Policy (PortalOptions.csp)", 
         resolve(ev.data);
       };
     });
-    o.windows[0].postMessage({ type: OWNER_QUERY, box: 'b2' }, [port2]);
+    o.windows[1].postMessage({ type: OWNER_QUERY, box: 'b2' }, [port2]);
     const answered = await reply;
     port1.close();
     assert.deepEqual(answered.type === 'response' && answered.headers, own);

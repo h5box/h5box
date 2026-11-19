@@ -277,7 +277,11 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
           if ((event.data as { type?: string } | null)?.type === 'owner') settle(channel.port1);
         };
         const query: OwnerQuery = { type: OWNER_QUERY, box };
-        client.postMessage(query, [channel.port2]);
+        try {
+          client.postMessage(query, [channel.port2]);
+        } catch {
+          // Gone since matchAll() (WebKit throws NotFoundError): the others are asked all the same.
+        }
       }
     });
   }
