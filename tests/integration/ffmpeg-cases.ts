@@ -250,6 +250,8 @@ export const FF_CASES: FfmpegCase[] = [
       [ -f seek.mp4 ] || ff -i src.y4m -c:v libopenh264 -g 10 -b:v 800k seek.mp4
       busybox httpd -f -p 127.0.0.1:18090 -h /tmp/ff &
       httpd=$!
+      # Used once it answers: right after the start it may not listen yet (Connection refused when the machine was busy).
+      i=0; until wget -q -O /dev/null http://127.0.0.1:18090/seek.mp4 2> /dev/null || [ $i -ge 300 ]; do sleep 0.1; i=$((i + 1)); done
       info http://127.0.0.1:18090/seek.mp4
       [ "$(ff -ss 1.2 -i http://127.0.0.1:18090/seek.mp4 -frames:v 1 -f md5 -)" = "$(ff -ss 1.2 -i seek.mp4 -frames:v 1 -f md5 -)" ] && echo 'seek over HTTP'
       wget -q -O - http://127.0.0.1:18090/src.wav | ff -i - -c:a flac fetched.flac && same 'fetched with wget into ffmpeg' src.wav fetched.flac
