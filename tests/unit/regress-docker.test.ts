@@ -21,6 +21,9 @@ import {
   laneContainer,
   pagesOf,
   parseCpus,
+  parseOptions,
+  parseSlots,
+  slotsFor,
   type Lane,
 } from '../../scripts/regress-docker.ts';
 import { LANES as PLAN_LANES } from '../../scripts/regress-plan.ts';
@@ -63,6 +66,29 @@ describe('regress:docker: the cores', () => {
   it('gives the cores of lanes that do not run to the others', () => {
     const slots = check(parseCpus('0-15'), ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:firefox']);
     assert.equal(slots.length, 4);
+  });
+
+  it('--slot: the cores as given, from the first of --cpus; slots without lanes to run take none', () => {
+    const layout = parseSlots(['integration=5', 'e2e:chromium=4', 'e2e:firefox=4', 'typecheck+unit+e2e-noapps:chromium=2', 'e2e:webkit=1']);
+    const slots = slotsFor(parseCpus('0-15'), ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:firefox'], layout, true);
+    assert.deepEqual(
+      slots.map((s) => [s.lanes.join('+'), cpuList(s.cpus)]),
+      [
+        ['integration', '0-4'],
+        ['e2e:chromium', '5-8'],
+        ['e2e:firefox', '9-12'],
+        ['typecheck+unit', '13-14'],
+      ],
+    );
+    assert.throws(() => slotsFor(parseCpus('0-7'), ['integration', 'e2e:chromium'], layout, true), /9 cores, more than the 8/);
+    assert.throws(() => slotsFor(parseCpus('0-15'), ['unit'], parseSlots(['integration=4']), true), /no slot for unit/);
+    assert.throws(() => parseSlots(['integration=4', 'integration+unit=2']), /in two slots/);
+    assert.throws(() => parseSlots(['e2e:safari=2']), /--slot/);
+    assert.deepEqual([...parseOptions(['integration=--jobs 6', 'e2e:webkit=--shards 12 --pages 3'])], [
+      ['integration', ['--jobs', '6']],
+      ['e2e:webkit', ['--shards', '12', '--pages', '3']],
+    ]);
+    assert.throws(() => parseOptions(['--jobs 6']), /--options/);
   });
 
   it('runs slots together when there are fewer cores than slots, still on cores of their own', () => {

@@ -21,6 +21,8 @@
 //   --integration-image <image>  integration and the fixtures: it needs git (default: the node image)
 //   --node-dir <dir>           a Node.js (<dir>/bin/node) to put first on PATH in every container
 //   --lane <lane>[,<lane>]     only these lanes of the plan
+//   --slot <lane>[+<lane>]=<n> instead of LAYOUT: these lanes, one after another, on n cores (repeat it for each slot)
+//   --options <lane>=<options> instead of laneOptions: the regress options of that lane, e.g. 'integration=--jobs 6'
 //   --timeout <s>              stop a lane's container after this long (default 3600)
 //   --wait                     when another run holds the machine, wait for it instead of failing
 //   --dry-run                  print the cores and the docker commands of the lanes; prepare and run nothing
@@ -31,6 +33,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+
+/** A wrong command line or environment: exit code 2. */
+class Usage extends Error {}
 
 /** The lanes of scripts/regress-plan.ts (tests/unit/regress-docker.test.ts keeps the two lists the same). */
 export const LANES = ['typecheck', 'unit', 'integration', 'e2e:chromium', 'e2e:firefox', 'e2e:webkit', 'e2e-noapps:chromium'] as const;
@@ -63,9 +68,43 @@ export function pagesOf(options: string[]): number {
   return at('--pages') ?? at('--shards') ?? 1;
 }
 
+/** --slot <lane>[+<lane>...]=<cores>, each: a layout in place of LAYOUT, the cores as given (see slotsFor). */
+export function parseSlots(specs: string[]): typeof LAYOUT {
+  const layout = specs.map((spec) => {
+    const m = /^([^=]+)=(\d+)$/.exec(spec);
+    const lanes = (m?.[1].split('+') ?? []) as Lane[];
+    if (!m || Number(m[2]) < 1 || lanes.some((l) => !LANES.includes(l))) throw new Usage(`--slot ${spec}: <lane>[+<lane>...]=<cores>, lanes of ${LANES.join(', ')}`);
+    return { lanes, share: Number(m[2]) };
+  });
+  const lanes = layout.flatMap((s) => s.lanes);
+  if (new Set(lanes).size !== lanes.length) throw new Usage(`--slot: a lane in two slots (${lanes.join(', ')})`);
+  return layout;
+}
+
+/** --options <lane>=<options>, each: the regress options of those lanes in place of laneOptions. */
+export function parseOptions(specs: string[]): Map<Lane, string[]> {
+  return new Map(
+    specs.map((spec) => {
+      const at = spec.indexOf('=');
+      const lane = spec.slice(0, at) as Lane;
+      if (at < 0 || !LANES.includes(lane)) throw new Usage(`--options ${spec}: <lane>=<regress options>`);
+      return [lane, spec.slice(at + 1).split(/\s+/).filter(Boolean)];
+    }),
+  );
+}
+
 export interface Slot {
   lanes: Lane[];
   cpus: number[];
+}
+
+/** The slots of `lanes`: LAYOUT's shares of all of `cores`, or a --slot layout's numbers of cores exactly. */
+export function slotsFor(cores: number[], lanes: readonly Lane[], layout: typeof LAYOUT, exact: boolean): Slot[] {
+  const unplaced = lanes.filter((l) => !layout.some((s) => s.lanes.includes(l)));
+  if (unplaced.length) throw new Usage(`--slot: no slot for ${unplaced.join(', ')}`);
+  const wanted = layout.filter((s) => s.lanes.some((l) => lanes.includes(l))).reduce((t, s) => t + s.share, 0);
+  if (exact && wanted > cores.length) throw new Usage(`--slot: ${wanted} cores, more than the ${cores.length} of --cpus`);
+  return allocate(exact ? cores.slice(0, wanted) : cores, lanes, layout);
 }
 
 /**
@@ -74,7 +113,7 @@ export interface Slot {
  */
 export function allocate(cores: number[], lanes: readonly Lane[], layout = LAYOUT): Slot[] {
   const slots = layout.map((s) => ({ lanes: s.lanes.filter((l) => lanes.includes(l)), share: s.share })).filter((s) => s.lanes.length);
-  if (!cores.length) throw new Error('no cores to run on');
+  if (!cores.length) throw new Usage('no cores to run on');
   while (slots.length > cores.length) {
     slots.sort((a, b) => b.share - a.share);
     const last = slots.pop() as (typeof slots)[number];
@@ -98,7 +137,7 @@ export function parseCpus(list: string): number[] {
   const cores = new Set<number>();
   for (const part of list.split(',').map((p) => p.trim()).filter(Boolean)) {
     const m = /^(\d+)(?:-(\d+))?$/.exec(part);
-    if (!m || Number(m[2] ?? m[1]) < Number(m[1])) throw new Error(`--cpus ${list}: not a list of cores like 0-7,12`);
+    if (!m || Number(m[2] ?? m[1]) < Number(m[1])) throw new Usage(`--cpus ${list}: not a list of cores like 0-7,12`);
     for (let c = Number(m[1]); c <= Number(m[2] ?? m[1]); c++) cores.add(c);
   }
   return [...cores].sort((a, b) => a - b);
@@ -138,7 +177,7 @@ const NODE_IN = '/opt/h5box-node';
 /** The arguments of `docker run` for `c`. */
 export function dockerArgs(c: Container): string[] {
   const mounts = c.nodeDir ? [...c.mounts, [c.nodeDir, NODE_IN, true] as Container['mounts'][number]] : c.mounts;
-  for (const [from, to] of mounts) if (/[:,]/.test(from + to)) throw new Error(`a path with ':' or ',' cannot be mounted: ${from}`);
+  for (const [from, to] of mounts) if (/[:,]/.test(from + to)) throw new Usage(`a path with ':' or ',' cannot be mounted: ${from}`);
   const cmd = c.nodeDir ? ['sh', '-c', `PATH=${NODE_IN}/bin:$PATH exec "$@"`, 'sh', ...c.cmd] : c.cmd;
   return [
     'run',
@@ -207,7 +246,6 @@ const NODE_OUTPUTS = ['node.jsexe', 'npm.tar.gz'];
 /** Marks a directory this command owns: it may empty it. */
 const MARK = '.regress-docker';
 
-class Usage extends Error {}
 
 interface Run {
   tree: string;
@@ -428,6 +466,8 @@ async function main(): Promise<number> {
       'integration-image': { type: 'string', default: env('integration-image') },
       'node-dir': { type: 'string', default: env('node-dir') },
       lane: { type: 'string', multiple: true },
+      slot: { type: 'string', multiple: true },
+      options: { type: 'string', multiple: true },
       timeout: { type: 'string', default: env('timeout') ?? '3600' },
       wait: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -444,12 +484,14 @@ async function main(): Promise<number> {
   const images = { node: o['node-image'] as string, browser: o['browser-image'] as string, integration: o['integration-image'] ?? (o['node-image'] as string) };
   const nodeDir = o['node-dir'] ? given(o['node-dir']) : undefined;
   const prefix = 'h5box-regress';
+  const layout = o.slot ? parseSlots(o.slot) : LAYOUT;
+  const options = parseOptions(o.options ?? []);
 
   if (o['dry-run']) {
     const lanes = only ?? (o['plan-file'] ? (JSON.parse(fs.readFileSync(given(o['plan-file']), 'utf8')).lanes as { lane: Lane }[]).map((l) => l.lane) : [...LANES]);
-    for (const s of allocate(cores, lanes as Lane[])) {
+    for (const s of slotsFor(cores, lanes as Lane[], layout, !!o.slot)) {
       for (const lane of s.lanes) {
-        const { c } = laneContainer(lane, s.cpus, { prefix, user: o.user as string, images, nodeDir, mounts: [[root, WORK], [out, '/res']] });
+        const { c } = laneContainer(lane, s.cpus, { prefix, user: o.user as string, images, nodeDir, mounts: [[root, WORK], [out, '/res']] }, options.get(lane));
         console.log(`docker ${dockerArgs(c).map((a) => (/[\s$"]/.test(a) ? `'${a}'` : a)).join(' ')}`);
       }
     }
@@ -518,19 +560,19 @@ async function main(): Promise<number> {
     if (only) fs.writeFileSync(path.join(out, 'plan.json'), JSON.stringify({ ...plan, lanes: plan.lanes.filter((l) => lanes.includes(l.lane)) }, null, 1));
     report.prepareSeconds = secs(t0);
 
-    const slots = allocate(cores, lanes);
+    const slots = slotsFor(cores, lanes, layout, !!o.slot);
     report.slots = slots.map((s) => ({ lanes: s.lanes, cpus: cpuList(s.cpus) }));
     const t1 = now();
     await Promise.all(
       slots.map(async (s) => {
         for (const lane of s.lanes) {
           if (run.stopping) return;
-          const { c, options } = laneContainer(lane, s.cpus, run);
-          console.log(`[${lane}] cores ${cpuList(s.cpus)}${options.length ? ` (${options.join(' ')})` : ''}`);
+          const { c, options: opts } = laneContainer(lane, s.cpus, run, options.get(lane));
+          console.log(`[${lane}] cores ${cpuList(s.cpus)}${opts.length ? ` (${opts.join(' ')})` : ''}`);
           const t = now();
           const r = await container(run, c, path.join(out, laneFile(lane, 'out')), Number(o.timeout));
           const seconds = secs(t);
-          (report.lanes as unknown[]).push({ lane, cpus: cpuList(s.cpus), options, seconds, exit: r.code, stopped: r.stopped });
+          (report.lanes as unknown[]).push({ lane, cpus: cpuList(s.cpus), options: opts, seconds, exit: r.code, stopped: r.stopped });
           console.log(`[${lane}] exit ${r.code}${r.stopped ? `, stopped after ${o.timeout} s` : ''}, ${seconds} s`);
         }
       }),
@@ -559,9 +601,9 @@ async function main(): Promise<number> {
 }
 
 /** The container of a lane: its image, its cores, its regress options; a browser's /dev/shm grows with its pages. */
-export function laneContainer(lane: Lane, cpus: number[], run: Pick<Run, 'prefix' | 'user' | 'images' | 'nodeDir' | 'mounts'>): { c: Container; options: string[] } {
+export function laneContainer(lane: Lane, cpus: number[], run: Pick<Run, 'prefix' | 'user' | 'images' | 'nodeDir' | 'mounts'>, given?: string[]): { c: Container; options: string[] } {
   const browser = lane.startsWith('e2e');
-  const options = laneOptions(lane, cpus.length);
+  const options = given ?? laneOptions(lane, cpus.length);
   const c: Container = {
     name: `${run.prefix}-${lane.replace(':', '-')}`,
     image: browser ? run.images.browser : lane === 'integration' ? run.images.integration : run.images.node,
