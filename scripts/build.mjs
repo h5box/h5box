@@ -67,7 +67,8 @@ function targets(outdir, entry) {
   ];
 }
 
-const builds = [
+/** The bundles, as esbuild options; npm run regress reads what goes into each (scripts/regress-plan.ts). */
+export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts' }),
   ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts' }),
@@ -92,17 +93,18 @@ async function copyAssets() {
   console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image, sha256 ${m.sha256}`);
 }
 
-await copyAssets();
-if (watch) {
-  for (const b of builds) {
-    const ctx = await esbuild.context(b);
-    await ctx.watch();
+if (import.meta.url === `file://${process.argv[1]}`) {
+  await copyAssets();
+  if (watch) {
+    for (const b of builds) {
+      const ctx = await esbuild.context(b);
+      await ctx.watch();
+    }
+    console.log('watching for changes...');
+  } else {
+    await Promise.all(builds.map((b) => esbuild.build(b)));
   }
-  console.log('watching for changes...');
-} else {
-  await Promise.all(builds.map((b) => esbuild.build(b)));
-}
-
-if (args.has('--serve')) {
-  spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });
+  if (args.has('--serve')) {
+    spawn(process.execPath, [path.join(root, 'scripts/serve.mjs')], { stdio: 'inherit' });
+  }
 }

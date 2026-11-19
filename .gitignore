@@ -9,3 +9,4 @@ demo/*.h5img
 demo/apps/
 demo/portal.sw.js
 .claude/worktrees/
+.regress/

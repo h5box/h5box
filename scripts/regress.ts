@@ -1,0 +1,586 @@
+#!/usr/bin/env node
+// The regression in one command (docs/testing.md): plans what a change needs (scripts/regress-plan.ts),
+// prints the plan, runs it lane by lane, writes a result file per lane and sums them up.
+//
+//   npm run regress                              affected: the changes since origin/main (committed or not)
+//   npm run regress -- full                      everything, as before a release
+//   npm run regress -- --plan [--json]           print the plan only (--json: for scripts)
+//   npm run regress -- --since <rev>             the changes since the merge base with <rev>
+//   npm run regress -- --changed <file>          the changed paths, one a line (a tree without .git)
+//   npm run regress -- --plan-file <plan.json>   run a plan --plan --json wrote (one lane a container)
+//   npm run regress -- --lane <lane>[,<lane>]    only these lanes of the plan
+//   npm run regress -- --jobs <n>                integration test files at once (default: cores less one)
+//   npm run regress -- --shards <n>              pages a browser lane splits its step files over (default 1)
+//   npm run regress -- --parallel                the lanes at once instead of one after another
+//   npm run regress -- --out <dir>               result files (default .regress/); an earlier run's times shard
+//   npm run regress -- --no-build                browser lanes use the build that is there
+//   npm run regress -- summary [<dir|file>...]   the table of result files and the verdict (exit code)
+//   npm run regress -- compare <a.json> <b.json> the tests or steps that ran in one result file and not the other
+//   npm run regress -- replay <from>..<to>...    the affected plan of each range of commits, with estimates
+
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { run } from 'node:test';
+import { parseArgs } from 'node:util';
+import {
+  LANES,
+  NODE_TESTS,
+  OWN_STEPS,
+  RECORD_ONLY,
+  STEPS_DIR,
+  buildGraph,
+  plan,
+  planWithoutGraph,
+  shard,
+  type Lane,
+  type NodeLane,
+  type Plan,
+  type Tier,
+} from './regress-plan.ts';
+import { copyTree } from './tree.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
+/** Paths on the command line are relative to where it was typed (npm run starts in the root). */
+const typedIn = process.env.INIT_CWD ?? process.cwd();
+const given = (p: string) => path.resolve(typedIn, p);
+
+/** A lane's result file. */
+export interface LaneResult {
+  lane: Lane;
+  ok: boolean;
+  recordOnly: boolean;
+  ms: number;
+  counts: { passed: number; failed: number; skipped: number; todo: number; cancelled: number; skippedGroups: number };
+  /** Test files or step units, with their time and counts. */
+  files: { file: string; ms: number; passed: number; failed: number; skipped: number }[];
+  failures: { file: string; name: string; error: string }[];
+  skips: { file: string; name: string; reason: string; group: boolean }[];
+  /** Every test or step and how it went: two runs of a lane compare by these (regress compare). */
+  cases: { file: string; name: string; status: string }[];
+  notes: string[];
+  env: { node: string; cpus: number; apps: number; browser?: string; jobs?: number; shards?: number };
+}
+
+/** Integration files at once, as many as node --test runs unit files (docs/testing.md: what 2 to 4 took on 4 cores). */
+const DEFAULT_JOBS = Math.max(1, os.availableParallelism() - 1);
+const laneFile = (lane: string) => `${lane.replace(':', '.')}.json`;
+const short = (text: string, lines = 30) => text.split('\n').slice(0, lines).join('\n').slice(0, 4000);
+const apps = (tree: string) => (fs.existsSync(path.join(tree, 'demo/apps')) ? fs.readdirSync(path.join(tree, 'demo/apps')).length : 0);
+const env = (tree = root) => ({ node: process.version, cpus: os.availableParallelism(), apps: apps(tree) });
+const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+const emptyCounts = () => ({ passed: 0, failed: 0, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 });
+
+function git(...args: string[]): string {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).trim();
+}
+const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+
+/** The paths changed since the merge base of HEAD and `since`, committed or not, untracked ones too. */
+function changedSince(since: string): string[] {
+  if (!fs.existsSync(path.join(root, '.git'))) throw new Error('not a git checkout: give the changed paths with --changed <file>');
+  const base = git('merge-base', since, 'HEAD');
+  // Untracked links to directories (demo/apps, node_modules linked from another checkout) are not changes.
+  const untracked = lines(git('ls-files', '--others', '--exclude-standard')).filter((f) => !fs.statSync(f, { throwIfNoEntry: false })?.isDirectory());
+  return [...new Set([...lines(git('diff', '--name-only', '--no-renames', base)), ...untracked])].sort();
+}
+
+/** Times of an earlier run of a lane, by file or step unit. */
+function earlierTimes(out: string, lane: string): Map<string, number> | undefined {
+  try {
+    const r = JSON.parse(fs.readFileSync(path.join(out, laneFile(lane)), 'utf8')) as LaneResult;
+    return new Map(r.files.map((f) => [f.file, f.ms]));
+  } catch {
+    return undefined;
+  }
+}
+
+// --- printing a plan ---
+
+function printPlan(p: Plan, source: string): void {
+  console.log(`plan: ${p.tier}, ${p.changed.length} changed path(s) ${source}`);
+  for (const q of p.quiet) console.log(`  ${q.path}: runs nothing (${q.why})`);
+  if (p.unknown.length) console.log(`  not covered by imports, names or rules, so the full Node, Chromium and Firefox lanes: ${p.unknown.join(', ')}`);
+  if (!p.lanes.length) console.log('  nothing to run');
+  for (const l of p.lanes) {
+    const tag = l.recordOnly ? ' (record only)' : '';
+    if (l.files === null) {
+      console.log(`  ${l.lane}${tag}: all (${l.why['*'].slice(0, 3).join('; ')}${l.why['*'].length > 3 ? '; …' : ''})`);
+      continue;
+    }
+    const what = l.lane.startsWith('e2e') ? 'step file(s), with the steps marked always' : 'file(s)';
+    console.log(`  ${l.lane}${tag}: ${l.files.length} ${what}`);
+    for (const f of l.files.slice(0, 10)) console.log(`    ${f}  ← ${l.why[f].slice(0, 2).join('; ')}${l.why[f].length > 2 ? '; …' : ''}`);
+    if (l.files.length > 10) console.log(`    … ${l.files.length - 10} more (--plan --json lists them all)`);
+  }
+}
+
+// --- the lanes ---
+
+function typecheck(): Promise<LaneResult> {
+  const t0 = performance.now();
+  return new Promise((resolve) => {
+    const child = spawn('npm', ['run', '--silent', 'typecheck'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.on('data', (d) => (output += d));
+    child.stderr.on('data', (d) => (output += d));
+    child.on('close', (code) => {
+      const ok = code === 0;
+      if (!ok) process.stdout.write(output);
+      resolve({
+        lane: 'typecheck',
+        ok,
+        recordOnly: false,
+        ms: Math.round(performance.now() - t0),
+        counts: { ...emptyCounts(), passed: ok ? 1 : 0, failed: ok ? 0 : 1 },
+        files: [],
+        failures: ok ? [] : [{ file: 'tsconfig.json', name: 'npm run typecheck', error: short(output, 40) }],
+        skips: [],
+        cases: [{ file: 'tsconfig.json', name: 'npm run typecheck', status: ok ? 'ok' : 'fail' }],
+        notes: [],
+        env: env(),
+      });
+    });
+  });
+}
+
+/** A Node lane through node:test's run(), with the flags of its npm script. */
+async function nodeLane(lane: NodeLane, files: string[], jobs: number, times: Map<string, number> | undefined, log: fs.WriteStream): Promise<LaneResult> {
+  const t0 = performance.now();
+  const preload = NODE_TESTS[lane].preload;
+  const concurrency = lane === 'integration' ? jobs : Math.max(1, os.availableParallelism() - 1);
+  const result: LaneResult = {
+    lane,
+    ok: false,
+    recordOnly: false,
+    ms: 0,
+    counts: emptyCounts(),
+    files: [],
+    failures: [],
+    skips: [],
+    cases: [],
+    notes: [],
+    env: { ...env(), jobs: concurrency },
+  };
+  /** The names of the tests running in each file, by nesting. */
+  const names = new Map<string, string[]>();
+  /** Each file's time from the start of its process to its end, and its counts. */
+  const walls = new Map<string, number>();
+  const counted = new Map<string, Omit<LaneResult['files'][number], 'file'>>();
+  const rel = (file: string | undefined) => (file ? path.relative(root, file) : '');
+  // The longest first (by an earlier run's times; new files count as long), so that no long file starts last.
+  const order = times ? [...files].sort((a, b) => (times.get(b) ?? Infinity) - (times.get(a) ?? Infinity) || a.localeCompare(b)) : files;
+  const stream = run({ files: order.map((f) => path.join(root, f)), concurrency, execArgv: preload ? ['--import', `./${preload}`] : [] });
+  for await (const ev of stream) {
+    const data = ev.data as Record<string, any>;
+    const file = rel(data.file);
+    if (ev.type === 'test:stdout' || ev.type === 'test:stderr') log.write(`${file}: ${data.message}`);
+    else if (ev.type === 'test:diagnostic') log.write(`${file ? `${file}: ` : ''}# ${data.message}\n`);
+    else if (ev.type === 'test:start') {
+      const stack = names.get(file) ?? [];
+      stack.length = data.nesting;
+      stack.push(data.name);
+      names.set(file, stack);
+    } else if (ev.type === 'test:pass' || ev.type === 'test:fail') {
+      const suite = data.details?.type === 'suite';
+      const name = [...(names.get(file) ?? []).slice(0, data.nesting), data.name].join(' > ');
+      const skipped = data.skip !== undefined && data.skip !== false;
+      if (skipped) result.skips.push({ file, name, reason: data.skip === true ? '' : String(data.skip), group: suite });
+      const error = data.details?.error;
+      if (!suite) result.cases.push({ file, name, status: ev.type === 'test:fail' ? 'fail' : skipped ? 'skip' : data.todo ? 'todo' : 'ok' });
+      if (ev.type === 'test:fail' && !(suite && error?.failureType === 'subtestsFailed') && error?.failureType !== 'cancelledByParent') {
+        const text = short(String(error?.cause?.stack ?? error?.cause ?? error?.stack ?? error));
+        result.failures.push({ file, name, error: text });
+        log.write(`${file}: not ok ${name}\n${text}\n`);
+      }
+    } else if (ev.type === 'test:complete' && data.nesting === 0 && data.name === data.file) {
+      // A file's own test ends as its process does (the tests in it are reported later, in file order).
+      walls.set(file, Math.round(data.details.duration_ms));
+      console.log(`[${lane}] ${data.details.passed ? 'ok  ' : 'FAIL'} ${file}  ${seconds(data.details.duration_ms)}`);
+    } else if (ev.type === 'test:summary') {
+      const c = data.counts;
+      if (data.file) counted.set(file, { ms: Math.round(data.duration_ms), passed: c.passed, failed: c.failed, skipped: c.skipped });
+      else {
+        result.ok = data.success;
+        result.counts = { passed: c.passed, failed: c.failed, skipped: c.skipped, todo: c.todo, cancelled: c.cancelled, skippedGroups: 0 };
+      }
+    }
+  }
+  result.files = [...counted].map(([file, c]) => ({ ...c, file, ms: walls.get(file) ?? c.ms })).sort((a, b) => a.file.localeCompare(b.file));
+  result.counts.skippedGroups = result.skips.filter((s) => s.group).length;
+  result.ms = Math.round(performance.now() - t0);
+  return result;
+}
+
+export interface RunFile {
+  browser: string;
+  version: string;
+  ms: number;
+  steps: { file: string; name: string; status: 'ok' | 'fail' | 'skip'; ms?: number; always?: boolean; error?: string }[];
+  files: { file: string; ms: number }[];
+}
+
+/** Runs tests/e2e/run.mjs once: in `tree`, with STEP_FILES unless `units` is null. */
+function runSteps(tree: string, browser: string, units: string[] | null, label: string, log: fs.WriteStream): Promise<{ code: number | null; run: RunFile | null; tail: string[] }> {
+  const results = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-steps-')), 'run.json');
+  // The plan says what runs: not a STEPS or STEP_FILES of the caller's.
+  const { STEPS: _s, STEP_FILES: _f, ...inherited } = process.env;
+  const childEnv = { ...inherited, BROWSER: browser, RESULTS: results, ...(units ? { STEP_FILES: units.join(',') } : {}) };
+  const child = spawn(process.execPath, ['tests/e2e/run.mjs'], { cwd: tree, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const tail: string[] = [];
+  let partial = '';
+  const out = (d: Buffer) => {
+    const text = partial + d;
+    const parts = text.split('\n');
+    partial = parts.pop() as string;
+    for (const line of parts) {
+      log.write(`${label} ${line}\n`);
+      if (/^(ok|FAIL|chromium|firefox|webkit) /.test(line)) console.log(`${label} ${line}`);
+      tail.push(line);
+      if (tail.length > 40) tail.shift();
+    }
+  };
+  child.stdout.on('data', out);
+  child.stderr.on('data', out);
+  return new Promise((resolve) =>
+    child.on('close', (code) => {
+      let r: RunFile | null = null;
+      try {
+        r = JSON.parse(fs.readFileSync(results, 'utf8')) as RunFile;
+      } catch {}
+      fs.rmSync(path.dirname(results), { recursive: true, force: true });
+      resolve({ code, run: r, tail });
+    }),
+  );
+}
+
+/** A tree for the lane without demo/apps: this one when it has none, else a copy of it, built. */
+async function treeWithoutApps(log: fs.WriteStream): Promise<string> {
+  if (!apps(root)) return root;
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-noapps-'));
+  copyTree(root, tree);
+  if (!(await build(tree, log))) throw new Error(`the build in ${tree} failed`);
+  return tree;
+}
+
+function build(tree: string, log: fs.WriteStream): Promise<boolean> {
+  console.log(`build: node scripts/build.mjs (${tree === root ? 'this tree' : tree})`);
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['scripts/build.mjs'], { cwd: tree, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', (d) => log.write(d));
+    child.stderr.on('data', (d) => log.write(d));
+    child.on('close', (code) => resolve(code === 0));
+  });
+}
+
+/** A browser lane: its step units in `shards` pages at once, the shards' outcomes merged. */
+async function browserLane(lane: Lane, units: string[] | null, shards: number, times: Map<string, number> | undefined, log: fs.WriteStream): Promise<LaneResult> {
+  const t0 = performance.now();
+  const browser = lane.split(':')[1];
+  const tree = lane.startsWith('e2e-noapps') ? await treeWithoutApps(log) : root;
+  try {
+    const all = [...fs.readdirSync(path.join(tree, STEPS_DIR)).filter((f) => f.endsWith('.mjs')), OWN_STEPS].sort();
+    const lists = shards <= 1 ? [units] : shard(units ?? all, shards, times);
+    const runs = await Promise.all(lists.map((list, i) => runSteps(tree, browser, list, `[${lane}${lists.length > 1 ? ` ${i + 1}/${lists.length}` : ''}]`, log)));
+    return mergeRuns(lane, runs, Math.round(performance.now() - t0), { ...env(tree), browser, shards: lists.length });
+  } finally {
+    if (tree !== root) fs.rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+/** One result of a browser lane's runs: each step by its file and name (the `always` ones ran in every shard). */
+export function mergeRuns(lane: Lane, runs: { code: number | null; run: RunFile | null; tail: string[] }[], ms: number, laneEnv: LaneResult['env']): LaneResult {
+  const steps = new Map<string, RunFile['steps'][number]>();
+  const files = new Map<string, number>();
+  const crashes: LaneResult['failures'] = [];
+  const notes: string[] = [];
+  const rank = { fail: 2, ok: 1, skip: 0 };
+  runs.forEach((r, i) => {
+    const seen = new Map<string, number>();
+    for (const s of r.run?.steps ?? []) {
+      // A name can come twice in a file: its n-th time is the same step in every shard.
+      const base = `${s.file}\0${s.name}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      const key = `${base}\0${n}`;
+      const before = steps.get(key);
+      if (!before || rank[s.status] > rank[before.status]) steps.set(key, s);
+      if (s.file === OWN_STEPS && !s.always && s.status !== 'skip') files.set(OWN_STEPS, (files.get(OWN_STEPS) ?? 0) + (s.ms ?? 0));
+    }
+    for (const f of r.run?.files ?? []) files.set(f.file, f.ms);
+    const failedSteps = (r.run?.steps ?? []).some((s) => s.status === 'fail');
+    if (r.code !== 0 && !failedSteps) crashes.push({ file: OWN_STEPS, name: `run ${i + 1}: exited with ${r.code} and no failed step`, error: r.tail.slice(-20).join('\n') });
+  });
+  const failures = [...[...steps.values()].filter((s) => s.status === 'fail').map((s) => ({ file: s.file, name: s.name, error: short(s.error ?? '') })), ...crashes];
+  const count = (status: string) => [...steps.values()].filter((s) => s.status === status).length;
+  if (!laneEnv.apps) notes.push('demo/apps is not there: the steps that need its programs did not run');
+  return {
+    lane,
+    ok: failures.length === 0,
+    recordOnly: RECORD_ONLY.includes(lane),
+    ms,
+    counts: { ...emptyCounts(), passed: count('ok'), failed: count('fail'), skipped: count('skip') },
+    files: [...files].map(([file, t]) => {
+      const own = [...steps.values()].filter((s) => s.file === file);
+      return { file, ms: t, passed: own.filter((s) => s.status === 'ok').length, failed: own.filter((s) => s.status === 'fail').length, skipped: own.filter((s) => s.status === 'skip').length };
+    }),
+    failures,
+    skips: [],
+    cases: [...steps.values()].map((s) => ({ file: s.file, name: s.name, status: s.status })),
+    notes,
+    env: { ...laneEnv, browser: `${runs[0]?.run?.browser ?? lane.split(':')[1]} ${runs[0]?.run?.version ?? ''}`.trim() },
+  };
+}
+
+// --- results ---
+
+/** Prints the tests or steps that ran (passed or failed) in one result file and not in the other. */
+function compare(a: string, b: string): boolean {
+  const ran = (f: string) => {
+    const r = JSON.parse(fs.readFileSync(f, 'utf8')) as LaneResult;
+    const keys = r.cases.filter((c) => c.status === 'ok' || c.status === 'fail').map((c) => `${c.file}: ${c.name}`);
+    return { lane: r.lane, keys: new Set(keys), n: keys.length };
+  };
+  const [x, y] = [ran(a), ran(b)];
+  const only = (p: typeof x, q: typeof x) => [...p.keys].filter((k) => !q.keys.has(k));
+  const [onlyA, onlyB] = [only(x, y), only(y, x)];
+  console.log(`${a} (${x.lane}): ${x.n} ran; ${b} (${y.lane}): ${y.n} ran`);
+  for (const k of onlyA) console.log(`  only in the first: ${k}`);
+  for (const k of onlyB) console.log(`  only in the second: ${k}`);
+  console.log(onlyA.length + onlyB.length ? 'they differ' : 'the same tests ran');
+  return onlyA.length + onlyB.length === 0;
+}
+
+function readResults(paths: string[]): { results: LaneResult[]; planned: Plan | null } {
+  const results: LaneResult[] = [];
+  let planned: Plan | null = null;
+  for (const p of paths) {
+    const files = fs.statSync(p).isDirectory() ? fs.readdirSync(p).filter((f) => f.endsWith('.json')).map((f) => path.join(p, f)) : [p];
+    for (const f of files) {
+      const data = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (path.basename(f) === 'plan.json') planned = data as Plan;
+      else if (LANES.includes(data.lane)) results.push(data as LaneResult);
+    }
+  }
+  results.sort((a, b) => LANES.indexOf(a.lane) - LANES.indexOf(b.lane));
+  return { results, planned };
+}
+
+/** Prints the table of `results` and returns whether the run passed (record-only lanes aside). */
+export function summarize(results: LaneResult[], planned: Plan | null): boolean {
+  const pad = (s: string | number, n: number) => String(s).padStart(n);
+  console.log(`\n${'lane'.padEnd(22)}${pad('passed', 8)}${pad('failed', 8)}${pad('skipped', 9)}${pad('groups skipped', 16)}${pad('time', 9)}  result`);
+  for (const r of results) {
+    const c = r.counts;
+    const verdict = r.ok ? 'ok' : r.recordOnly ? 'failed (record only)' : 'FAILED';
+    const extra = [r.env.jobs ? `${r.env.jobs} jobs` : '', r.env.shards && r.env.shards > 1 ? `${r.env.shards} shards` : '', r.env.browser ?? ''].filter(Boolean).join(', ');
+    console.log(`${r.lane.padEnd(22)}${pad(c.passed, 8)}${pad(c.failed, 8)}${pad(c.skipped, 9)}${pad(c.skippedGroups, 16)}${pad(seconds(r.ms), 9)}  ${verdict}${extra ? ` (${extra})` : ''}`);
+  }
+  const missing = (planned?.lanes ?? []).filter((l) => !results.some((r) => r.lane === l.lane));
+  for (const m of missing) console.log(`${m.lane.padEnd(22)}${'no result file'.padStart(41)}${m.recordOnly ? '  (record only)' : '  FAILED'}`);
+  for (const r of results) {
+    for (const f of r.failures) console.log(`\n${r.lane}: FAIL ${f.file}: ${f.name}\n    ${f.error.split('\n').join('\n    ')}`);
+  }
+  const reasons = new Map<string, number>();
+  for (const r of results) {
+    for (const s of r.skips) {
+      const key = `${r.lane}: ${s.group ? `group "${s.name}"` : 'test'} skipped: ${s.reason || '(no reason)'}`;
+      reasons.set(key, (reasons.get(key) ?? 0) + 1);
+    }
+  }
+  if (reasons.size) console.log(`\nskipped:\n${[...reasons].map(([k, n]) => `  ${k}${n > 1 ? ` (${n})` : ''}`).join('\n')}`);
+  for (const r of results) for (const n of r.notes) console.log(`note: ${r.lane}: ${n}`);
+  const failed = [...results.filter((r) => !r.ok && !r.recordOnly).map((r) => r.lane), ...missing.filter((m) => !m.recordOnly).map((m) => m.lane)];
+  console.log(`\nresult: ${failed.length ? `FAILED (${failed.join(', ')})` : results.length ? 'passed' : 'nothing ran'}`);
+  return failed.length === 0;
+}
+
+// --- replay ---
+
+/** Estimated time of a lane's files: the sum, and the longest of `parallel` queues. */
+function estimate(times: Map<string, number> | undefined, files: string[] | null, parallel: number): { sum: number; wall: number } | null {
+  if (!times) return null;
+  const chosen = files ?? [...times.keys()];
+  const ts = chosen.map((f) => times.get(f) ?? 0).sort((a, b) => b - a);
+  const queues = Array(Math.max(1, parallel)).fill(0);
+  for (const t of ts) queues[queues.indexOf(Math.min(...queues))] += t;
+  return { sum: ts.reduce((a, b) => a + b, 0), wall: Math.max(...queues) };
+}
+
+async function replay(ranges: string[], out: string, jobs: number, json: boolean): Promise<void> {
+  const times = Object.fromEntries(LANES.map((l) => [l, earlierTimes(out, l)])) as Record<Lane, Map<string, number> | undefined>;
+  // A page's start, boot and the steps every shard runs: what a browser lane takes besides its step units.
+  let pageCost = 0;
+  try {
+    const r = JSON.parse(fs.readFileSync(path.join(out, laneFile('e2e:chromium')), 'utf8')) as LaneResult;
+    pageCost = r.ms - r.files.reduce((t, f) => t + f.ms, 0);
+  } catch {}
+  const rows = [];
+  for (const range of ranges) {
+    const [from, to] = range.split('..');
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-replay-'));
+    try {
+      execFileSync('sh', ['-c', 'git archive "$1" | tar -x -C "$2"', 'sh', to, tree], { cwd: root });
+      fs.symlinkSync(fs.realpathSync(path.join(root, 'node_modules')), path.join(tree, 'node_modules'));
+      const graph = await buildGraph(tree);
+      const changed = lines(git('diff', '--name-only', '--no-renames', from, to));
+      const p = plan(graph, changed, 'affected');
+      const lane = (l: Lane) => p.lanes.find((x) => x.lane === l);
+      const count = (l: Lane) => {
+        const x = lane(l);
+        return x === undefined ? 0 : x.files === null ? (l.startsWith('e2e') ? graph.steps.length : graph.tests[l as NodeLane].length) : x.files.length;
+      };
+      const est = (l: Lane, parallel: number) => {
+        if (!lane(l)) return { sum: 0, wall: 0 };
+        const e = estimate(times[l], lane(l)?.files ?? null, parallel);
+        return e && l.startsWith('e2e') ? { sum: e.sum + pageCost, wall: e.wall + pageCost } : e;
+      };
+      rows.push({
+        range,
+        changed: changed.length,
+        unknown: p.unknown,
+        typecheck: !!lane('typecheck'),
+        unit: count('unit'),
+        integration: count('integration'),
+        steps: count('e2e:chromium'),
+        stepsAll: lane('e2e:chromium')?.files === null,
+        estimate: { unit: est('unit', os.availableParallelism() - 1), integration: est('integration', jobs), chromium: est('e2e:chromium', 1) },
+        plan: p,
+      });
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  }
+  if (json) {
+    console.log(JSON.stringify(rows, null, 1));
+    return;
+  }
+  const s = (e: { sum: number; wall: number } | null) => (e ? `${Math.round(e.wall / 1000)} s` : '?');
+  console.log(`range                 changed  unit  integration  steps   est. unit  integration (${jobs} jobs)  chromium (1 page)  not covered`);
+  for (const r of rows) {
+    console.log(
+      `${r.range.padEnd(22)}${String(r.changed).padStart(7)}${String(r.unit).padStart(6)}${String(r.integration).padStart(13)}${`${r.steps}${r.stepsAll ? ' (all)' : ''}`.padStart(11)}${s(r.estimate.unit).padStart(12)}${s(r.estimate.integration).padStart(25)}${s(r.estimate.chromium).padStart(19)}  ${r.unknown.join(' ')}`,
+    );
+  }
+}
+
+// --- the command ---
+
+async function main(): Promise<number> {
+  const { values: o, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      plan: { type: 'boolean' },
+      json: { type: 'boolean' },
+      since: { type: 'string' },
+      changed: { type: 'string' },
+      'plan-file': { type: 'string' },
+      lane: { type: 'string', multiple: true },
+      jobs: { type: 'string' },
+      shards: { type: 'string' },
+      parallel: { type: 'boolean' },
+      out: { type: 'string' },
+      'no-build': { type: 'boolean' },
+    },
+  });
+  const out = o.out ? given(o.out) : path.join(root, '.regress');
+  const jobs = Number(o.jobs ?? DEFAULT_JOBS);
+  const shards = Number(o.shards ?? 1);
+  const [command, ...rest] = positionals;
+  if (command === 'summary') {
+    const { results, planned } = readResults(rest.length ? rest.map(given) : [out]);
+    return summarize(results, planned) ? 0 : 1;
+  }
+  if (command === 'compare') {
+    if (rest.length !== 2) throw new Error('compare <result.json> <result.json>');
+    return compare(given(rest[0]), given(rest[1])) ? 0 : 1;
+  }
+  if (command === 'replay') {
+    await replay(rest, out, jobs, !!o.json);
+    return 0;
+  }
+  if (command !== undefined && command !== 'affected' && command !== 'full') throw new Error(`unknown command ${command}: affected, full, summary, compare or replay`);
+  const tier: Tier = command === 'full' ? 'full' : 'affected';
+
+  let p: Plan;
+  let source: string;
+  if (o['plan-file']) {
+    p = JSON.parse(fs.readFileSync(given(o['plan-file']), 'utf8')) as Plan;
+    source = `from ${o['plan-file']}`;
+  } else {
+    let changed: string[];
+    if (o.changed) [changed, source] = [lines(fs.readFileSync(given(o.changed), 'utf8')), `listed in ${o.changed}`];
+    else if (tier === 'full') [changed, source] = [[], ''];
+    else {
+      const since = o.since ?? 'origin/main';
+      [changed, source] = [changedSince(since), `since ${since}`];
+    }
+    try {
+      p = plan(await buildGraph(root), changed, tier);
+    } catch (err) {
+      const why = `the import graph failed: ${String(err).split('\n')[0]}`;
+      console.error(`regress: ${why}`);
+      p = planWithoutGraph(changed, tier, why);
+    }
+  }
+  const only = o.lane?.flatMap((l) => l.split(',')) ?? null;
+  for (const l of only ?? []) if (!LANES.includes(l as Lane)) throw new Error(`--lane ${l}: one of ${LANES.join(', ')}`);
+  const lanes = p.lanes.filter((l) => !only || only.includes(l.lane));
+  if (o.plan) {
+    if (o.json) console.log(JSON.stringify(p, null, 1));
+    else printPlan(p, source);
+    return 0;
+  }
+  printPlan(p, source);
+  fs.mkdirSync(out, { recursive: true });
+  // With --plan-file each lane may run elsewhere into the same directory: the plan file is the caller's to put there.
+  if (!o['plan-file']) fs.writeFileSync(path.join(out, 'plan.json'), `${JSON.stringify({ ...p, lanes }, null, 1)}\n`);
+  // An earlier run's times split the shards: read before this run's results replace them.
+  const times = new Map(lanes.map((l) => [l.lane, earlierTimes(out, l.lane)]));
+  for (const l of lanes) fs.rmSync(path.join(out, laneFile(l.lane)), { force: true });
+  const logOf = (name: string) => fs.createWriteStream(path.join(out, `${name.replace(':', '.')}.log`));
+  // Every browser lane that runs in this tree needs its build (e2e-noapps builds a copy when this tree has demo/apps).
+  const here = lanes.some((l) => l.lane.startsWith('e2e:') || (l.lane.startsWith('e2e-noapps') && !apps(root)));
+  if (here && !o['no-build']) {
+    const log = logOf('build');
+    const built = await build(root, log);
+    log.end();
+    if (!built) {
+      console.error(`regress: the build failed (${path.join(out, 'build.log')})`);
+      return 1;
+    }
+  }
+  const runLane = async (l: (typeof lanes)[number]): Promise<void> => {
+    const log = logOf(l.lane);
+    let r: LaneResult;
+    try {
+      if (l.lane === 'typecheck') r = await typecheck();
+      else if (l.lane === 'unit' || l.lane === 'integration') {
+        const dir = NODE_TESTS[l.lane].dir;
+        r = await nodeLane(l.lane, l.files ?? fs.readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => `${dir}/${f}`).sort(), jobs, times.get(l.lane), log);
+      } else r = await browserLane(l.lane, l.files, shards, times.get(l.lane), log);
+    } catch (err) {
+      const error = short(String((err as Error)?.stack ?? err));
+      r = { lane: l.lane, ok: false, recordOnly: l.recordOnly, ms: 0, counts: { ...emptyCounts(), failed: 1 }, files: [], failures: [{ file: '', name: 'the lane did not run', error }], skips: [], cases: [], notes: [], env: env() };
+    } finally {
+      log.end();
+    }
+    fs.writeFileSync(path.join(out, laneFile(l.lane)), `${JSON.stringify(r, null, 1)}\n`);
+    console.log(`[${l.lane}] ${r.ok ? 'passed' : 'FAILED'}: ${r.counts.passed} passed, ${r.counts.failed} failed, ${r.counts.skipped} skipped in ${seconds(r.ms)}`);
+  };
+  if (o.parallel) await Promise.all(lanes.map(runLane));
+  else for (const l of lanes) await runLane(l);
+  const { results } = readResults([out]);
+  return summarize(results.filter((r) => lanes.some((l) => l.lane === r.lane)), { ...p, lanes }) ? 0 : 1;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  process.chdir(root);
+  try {
+    process.exitCode = await main();
+  } catch (err) {
+    console.error(`regress: ${(err as Error).message}`);
+    process.exitCode = 2;
+  }
+}
