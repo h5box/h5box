@@ -138,6 +138,11 @@ async function step(name, fn, { always = false } = {}) {
   }
 }
 
+/** A step that cannot run here, and why (a fixture is missing): the result file and the regression's summary say so. */
+function skip(name, reason) {
+  report(`skip ${name} (${reason})`, { file: currentFile, name, status: 'skip', reason });
+}
+
 /** Ends the run: what a step file does outside its steps did not come back. */
 class Stuck extends Error {}
 
@@ -703,7 +708,7 @@ try {
   // `default async function (ctx)`. They run here in name order, on a booted
   // page with the shell at its prompt, before the steps that reload the page.
   if (fs.existsSync(stepsDir)) {
-    const ctx = { page, step, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads, browserName };
+    const ctx = { page, step, skip, assert, has, capture, type, expectOutput, screen, root, url, server, requested, downloads, browserName };
     for (const file of fs.readdirSync(stepsDir).sort()) {
       if (!file.endsWith('.mjs') || (picked && !picked.has(file)) || (only && !only.test(file))) continue;
       wholeFile = only !== null || picked !== null;

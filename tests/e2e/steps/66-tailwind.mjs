@@ -5,8 +5,8 @@
 // `@import "tailwindcss"`, then `vite build`. npm picks the wasm32-wasi
 // builds of Tailwind's oxide and of rolldown (napi-rs over node:wasi, threads
 // in workers); lightningcss's stand-in installs lightningcss-wasm
-// (docs/node-addons.md). Skipped without /usr/bin/node, the stand-ins or the
-// fixtures.
+// (docs/node-addons.md). Not there without /usr/bin/node or the stand-ins (no program package); without the
+// fixtures its step is skipped, saying which (the summary of npm run regress lists it).
 import path from 'node:path';
 import { REGISTRY, packedFixture } from '../../../tools/nodejs/fetch-fixtures.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
@@ -22,9 +22,13 @@ const APP = {
   'index.html': '<!doctype html>\n<html><head><link rel="stylesheet" href="/style.css"></head>\n<body><h1 class="text-3xl font-bold underline p-4">Hello</h1></body></html>\n',
 };
 
-export default async function ({ page, step, assert, has, requested }) {
+const STEP = 'Tailwind CSS 4 + Vite: a new project, npm install (wasm32-wasi builds), vite build';
+
+export default async function ({ page, step, skip, assert, has, requested }) {
+  // Without the program package (Node.js and the stand-ins) the run has none of these steps.
+  if (!(await has('/usr/bin/node')) || !(await has('/usr/lib/h5box/standins.cjs'))) return;
   const packages = [packedFixture('vite-tailwind'), packedFixture('standins')];
-  if (packages.includes(null) || !(await has('/usr/bin/node')) || !(await has('/usr/lib/h5box/standins.cjs'))) return;
+  if (packages.includes(null)) return skip(STEP, 'needs the vite-tailwind and standins fixtures (node tools/nodejs/fetch-fixtures.mjs vite-tailwind standins)');
   const seen = requested.length;
   // The registry's packages, written into the box by the page.
   const hostFiles = new Map();
@@ -42,7 +46,7 @@ export default async function ({ page, step, assert, has, requested }) {
     }, { script, env: ENV });
 
   try {
-    await step('Tailwind CSS 4 + Vite: a new project, npm install (wasm32-wasi builds), vite build', async () => {
+    await step(STEP, async () => {
       await within(60000, 'boot', page.evaluate(async ({ registry, app }) => {
         window.twbox = await window.boot({ rootfs: new URL('rootfs.h5img', location.href).href, jsExecutables: true });
         await window.twbox.writeFile('/srv/registry.cjs', registry);

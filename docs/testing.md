@@ -120,8 +120,9 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 发版前 `full` 的汇总里“skipped”只该有集成的两条：`bigfile.test.ts` 的 GiB 级文件（要设 `H5BOX_BIGFILE_GIB`）、
 `fetchnet.test.ts` 的 pip（要 `demo/apps` 的 python3 和手备的 wheel 夹具 `node_modules/.cache/h5box-fixtures/pip-http`，
 `fetch-fixtures.mjs` 不取它）；整组跳过为 0；`e2e-noapps:chromium` 另有一条说明（没有 `demo/apps`）。多出来的跳过或整组跳过
-说明夹具、程序包或 `node.jsexe` 没备齐。有的步骤文件缺夹具时干脆不登记步骤（`66-tailwind` 缺 `vite-tailwind`），汇总里看不出，
-所以还要核对条数：带程序包时 Chromium 286、Firefox 284、WebKit 282（不登记调试器 2 步、AV1 2 步），不带时 Chromium 114；
+说明夹具、程序包或 `node.jsexe` 没备齐。步骤文件缺夹具时登记带原因的跳过（`65-vite-react`、`66-tailwind` 用 `ctx.skip(步骤名, 原因)`，
+汇总的“skipped”里列出原因，同集成的“needs the … fixture”）；只缺程序包时这两个文件不登记步骤（不带程序包的那一道本来就没有它们）。
+条数：带程序包时 Chromium 286、Firefox 284、WebKit 282（不登记调试器 2 步、AV1 2 步），不带时 Chromium 114；
 单元 535，集成 902（900 过、2 跳过）。
 
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
@@ -135,7 +136,8 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
   `join(import.meta.dirname, '../../x')`）；读整个目录或 `.md` 的，在 `RULES` 里加一条并写明理由。
 - 浏览器：新步骤写成 `tests/e2e/steps/NN-名字.mjs`。Node 一侧用到的模块照上面导入或写出路径（起网关就是
   `path.join(root, 'gateway/server.ts')`）；页面一侧用了边缘包就在源码里照常写（`fallback: 'lite'`、`frame`、`agent.js`），
-  `USES` 的模式认得出。新的包要在 `CORE_BUNDLES` 或 `USES` 里登记，`regress.test.ts` 会提醒。
+  `USES` 的模式认得出。新的包要在 `CORE_BUNDLES` 或 `USES` 里登记，`regress.test.ts` 会提醒。缺了夹具之类的前提跑不了的步骤，
+  用 `ctx.skip(步骤名, 原因)` 登记（结果文件的 `reason`，汇总里列出），不要不声不响地 `return`。
 - 新目录、新种类的文件：`regress.test.ts` 的一致性测试要求树里每个文件都落在导入、名字、规则或文档之一，否则失败并列出来。
 
 ## 并行与分片
@@ -152,7 +154,7 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 | --- | --: | --: |
 | 单元 535 条 | 50 s（`npm run test:unit`，519 条时） | 51 s |
 | 集成 899 条（897 过、2 跳过、2 组整组跳过） | 1249 s（`--test-concurrency=1`） | 2 路 768 / 743 s，3 路 665 / 647 s，4 路 629 / 620 s；3 路按上一轮用时排 609 s |
-| Chromium 带 `demo/apps`，285 步（工作站 286：本机的缓存里没有 `vite-tailwind` 夹具，`66-tailwind` 不登记它的一步） | 560 s（不挑步骤） | 1 片 560 / 604 s；2 片 349 s（合并后 285 步，与 1 片的用例相同） |
+| Chromium 带 `demo/apps`，285 步（工作站 286：本机的缓存里没有 `vite-tailwind` 夹具，`66-tailwind` 的一步登记为跳过、写明原因） | 560 s（不挑步骤） | 1 片 560 / 604 s；2 片 349 s（合并后 285 步，与 1 片的用例相同） |
 | Chromium 不带 `demo/apps`，114 步 | — | 187 s（含复制树、构建） |
 | `affected`：只改 `src/lite/worker.web.ts` | — | 类型检查 2 s，单元 1 个文件 4 s，集成 1 个文件 5 s，Chromium 3 个步骤文件 21 步 33 s |
 

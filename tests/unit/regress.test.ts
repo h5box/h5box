@@ -337,11 +337,21 @@ describe('regress shards', () => {
       browser: 'chromium',
       version: '1',
       ms: 100,
-      steps: [step(OWN_STEPS, 'boots', 'ok', true), step(OWN_STEPS, 'own step', 'skip'), step('b.mjs', 'b', 'fail'), step('b.mjs', 'b', 'ok'), step(OWN_STEPS, 'the end', 'fail', true)],
+      steps: [
+        step(OWN_STEPS, 'boots', 'ok', true),
+        step(OWN_STEPS, 'own step', 'skip'),
+        step('b.mjs', 'b', 'fail'),
+        step('b.mjs', 'b', 'ok'),
+        // A step file that cannot run a step here says why (skip()).
+        { ...step('c.mjs', 'c', 'skip'), reason: 'needs the c fixture' },
+        step(OWN_STEPS, 'the end', 'fail', true),
+      ],
       files: [{ file: 'b.mjs', ms: 50 }],
     };
     const r = mergeRuns('e2e:chromium', [{ code: 0, run: one, tail: [] }, { code: 1, run: two, tail: [] }, { code: 1, run: null, tail: ['crashed'] }], 200, { node: 'v', cpus: 1, apps: 1 });
-    assert.deepEqual(r.counts, { passed: 4, failed: 2, skipped: 0, todo: 0, cancelled: 0, skippedGroups: 0 });
+    assert.deepEqual(r.counts, { passed: 4, failed: 2, skipped: 1, todo: 0, cancelled: 0, skippedGroups: 0 });
+    // Its reason is in the result (the summary lists it); a step another shard ran is no skip of anyone's.
+    assert.deepEqual(r.skips, [{ file: 'c.mjs', name: 'c', reason: 'needs the c fixture', group: false }]);
     assert.deepEqual(r.failures.map((f) => f.name), ['the end', 'b', 'run 3: exited with 1 and no failed step']);
     assert.deepEqual(new Map(r.files.map((f) => [f.file, f.ms])), new Map([[OWN_STEPS, 10], ['a.mjs', 40], ['b.mjs', 50]]));
     assert.equal(r.ok, false);

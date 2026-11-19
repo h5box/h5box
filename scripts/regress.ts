@@ -219,7 +219,8 @@ export interface RunFile {
   browser: string;
   version: string;
   ms: number;
-  steps: { file: string; name: string; status: 'ok' | 'fail' | 'skip'; ms?: number; always?: boolean; error?: string }[];
+  /** `reason`: why a step file could not run the step here (its skip(); a step another run picks has none). */
+  steps: { file: string; name: string; status: 'ok' | 'fail' | 'skip'; ms?: number; always?: boolean; error?: string; reason?: string }[];
   files: { file: string; ms: number }[];
 }
 
@@ -342,7 +343,7 @@ export function mergeRuns(lane: Lane, runs: { code: number | null; run: RunFile 
       return { file, ms: t, passed: own.filter((s) => s.status === 'ok').length, failed: own.filter((s) => s.status === 'fail').length, skipped: own.filter((s) => s.status === 'skip').length };
     }),
     failures,
-    skips: [],
+    skips: [...steps.values()].filter((s) => s.status === 'skip' && s.reason).map((s) => ({ file: s.file, name: s.name, reason: s.reason!, group: false })),
     cases: [...steps.values()].map((s) => ({ file: s.file, name: s.name, status: s.status })),
     notes,
     env: { ...laneEnv, browser: `${runs[0]?.run?.browser ?? lane.split(':')[1]} ${runs[0]?.run?.version ?? ''}`.trim() },
