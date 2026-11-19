@@ -11,8 +11,10 @@
 //   npm run regress -- --lane <lane>[,<lane>]    only these lanes of the plan
 //   npm run regress -- --jobs <n>                integration test files at once (default: cores less one)
 //   npm run regress -- --shards <n>              pages a browser lane splits its step files over (default 1)
+//   npm run regress -- --pages <n>               at most n of those pages at once, each a new browser (default: all)
 //   npm run regress -- --parallel                the lanes at once instead of one after another
 //   npm run regress -- --out <dir>               result files (default .regress/); an earlier run's times shard
+//   npm run regress -- --times <dir>             the result files of an earlier run to order and shard by (default: --out)
 //   npm run regress -- --no-build                browser lanes use the build that is there
 //   npm run regress -- summary [<dir|file>...]   the table of result files and the verdict (exit code)
 //   npm run regress -- compare <a.json> <b.json> the tests or steps that ran in one result file and not the other
@@ -60,7 +62,7 @@ export interface LaneResult {
   /** Every test or step and how it went: two runs of a lane compare by these (regress compare). */
   cases: { file: string; name: string; status: string }[];
   notes: string[];
-  env: { node: string; cpus: number; apps: number; browser?: string; jobs?: number; shards?: number };
+  env: { node: string; cpus: number; apps: number; browser?: string; jobs?: number; shards?: number; pages?: number };
 }
 
 /** Integration files at once, as many as node --test runs unit files (docs/testing.md: what 2 to 4 took on 4 cores). */
@@ -274,16 +276,30 @@ function build(tree: string, log: fs.WriteStream): Promise<boolean> {
   });
 }
 
-/** A browser lane: its step units in `shards` pages at once, the shards' outcomes merged. */
-async function browserLane(lane: Lane, units: string[] | null, shards: number, times: Map<string, number> | undefined, log: fs.WriteStream): Promise<LaneResult> {
+/** Runs `fn` on each of `items`, at most `n` at once; the results in the order of `items`. */
+export async function inPool<T, R>(items: T[], n: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+  return results;
+}
+
+/** A browser lane: its step units in `shards` pages, `pages` of them at once (a new browser each), the shards' outcomes merged. */
+async function browserLane(lane: Lane, units: string[] | null, shards: number, pages: number, times: Map<string, number> | undefined, log: fs.WriteStream): Promise<LaneResult> {
   const t0 = performance.now();
   const browser = lane.split(':')[1];
   const tree = lane.startsWith('e2e-noapps') ? await treeWithoutApps(log) : root;
   try {
     const all = [...fs.readdirSync(path.join(tree, STEPS_DIR)).filter((f) => f.endsWith('.mjs')), OWN_STEPS].sort();
     const lists = shards <= 1 ? [units] : shard(units ?? all, shards, times);
-    const runs = await Promise.all(lists.map((list, i) => runSteps(tree, browser, list, `[${lane}${lists.length > 1 ? ` ${i + 1}/${lists.length}` : ''}]`, log)));
-    return mergeRuns(lane, runs, Math.round(performance.now() - t0), { ...env(tree), browser, shards: lists.length });
+    const runs = await inPool(lists, pages, (list, i) => runSteps(tree, browser, list, `[${lane}${lists.length > 1 ? ` ${i + 1}/${lists.length}` : ''}]`, log));
+    return mergeRuns(lane, runs, Math.round(performance.now() - t0), { ...env(tree), browser, shards: lists.length, pages: Math.min(pages, lists.length) });
   } finally {
     if (tree !== root) fs.rmSync(tree, { recursive: true, force: true });
   }
@@ -374,7 +390,7 @@ export function summarize(results: LaneResult[], planned: Plan | null): boolean 
   for (const r of results) {
     const c = r.counts;
     const verdict = r.ok ? 'ok' : r.recordOnly ? 'failed (record only)' : 'FAILED';
-    const extra = [r.env.jobs ? `${r.env.jobs} jobs` : '', r.env.shards && r.env.shards > 1 ? `${r.env.shards} shards` : '', r.env.browser ?? ''].filter(Boolean).join(', ');
+    const extra = [r.env.jobs ? `${r.env.jobs} jobs` : '', r.env.shards && r.env.shards > 1 ? `${r.env.shards} shards${r.env.pages && r.env.pages < r.env.shards ? `, ${r.env.pages} at once` : ''}` : '', r.env.browser ?? ''].filter(Boolean).join(', ');
     console.log(`${r.lane.padEnd(22)}${pad(c.passed, 8)}${pad(c.failed, 8)}${pad(c.skipped, 9)}${pad(c.skippedGroups, 16)}${pad(seconds(r.ms), 9)}  ${verdict}${extra ? ` (${extra})` : ''}`);
   }
   const missing = (planned?.lanes ?? []).filter((l) => !results.some((r) => r.lane === l.lane));
@@ -479,6 +495,8 @@ async function main(): Promise<number> {
       lane: { type: 'string', multiple: true },
       jobs: { type: 'string' },
       shards: { type: 'string' },
+      pages: { type: 'string' },
+      times: { type: 'string' },
       parallel: { type: 'boolean' },
       out: { type: 'string' },
       'no-build': { type: 'boolean' },
@@ -487,6 +505,8 @@ async function main(): Promise<number> {
   const out = o.out ? given(o.out) : path.join(root, '.regress');
   const jobs = Number(o.jobs ?? DEFAULT_JOBS);
   const shards = Number(o.shards ?? 1);
+  const pages = Number(o.pages ?? shards);
+  const timesFrom = o.times ? given(o.times) : out;
   const [command, ...rest] = positionals;
   if (command === 'summary') {
     const from = rest.length ? rest.map(given) : [out];
@@ -500,7 +520,7 @@ async function main(): Promise<number> {
     return compare(given(rest[0]), given(rest[1])) ? 0 : 1;
   }
   if (command === 'replay') {
-    await replay(rest, out, jobs, !!o.json);
+    await replay(rest, timesFrom, jobs, !!o.json);
     return 0;
   }
   if (command !== undefined && command !== 'affected' && command !== 'full') throw new Error(`unknown command ${command}: affected, full, summary, compare or replay`);
@@ -540,7 +560,7 @@ async function main(): Promise<number> {
   // With --plan-file each lane may run elsewhere into the same directory: the plan file is the caller's to put there.
   if (!o['plan-file']) fs.writeFileSync(path.join(out, 'plan.json'), `${JSON.stringify({ ...p, lanes }, null, 1)}\n`);
   // An earlier run's times split the shards: read before this run's results replace them.
-  const times = new Map(lanes.map((l) => [l.lane, earlierTimes(out, l.lane)]));
+  const times = new Map(lanes.map((l) => [l.lane, earlierTimes(timesFrom, l.lane)]));
   for (const l of lanes) fs.rmSync(path.join(out, laneFile(l.lane)), { force: true });
   const logOf = (name: string) => fs.createWriteStream(path.join(out, `${name.replace(':', '.')}.log`));
   // Every browser lane that runs in this tree needs its build (e2e-noapps builds a copy when this tree has demo/apps).
@@ -562,7 +582,7 @@ async function main(): Promise<number> {
       else if (l.lane === 'unit' || l.lane === 'integration') {
         const dir = NODE_TESTS[l.lane].dir;
         r = await nodeLane(l.lane, l.files ?? fs.readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => `${dir}/${f}`).sort(), jobs, times.get(l.lane), log);
-      } else r = await browserLane(l.lane, l.files, shards, times.get(l.lane), log);
+      } else r = await browserLane(l.lane, l.files, shards, pages, times.get(l.lane), log);
     } catch (err) {
       const error = short(String((err as Error)?.stack ?? err));
       r = { lane: l.lane, ok: false, recordOnly: l.recordOnly, ms: 0, counts: { ...emptyCounts(), failed: 1 }, files: [], failures: [{ file: '', name: 'the lane did not run', error }], skips: [], cases: [], notes: [], env: env() };

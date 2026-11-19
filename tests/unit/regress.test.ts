@@ -23,7 +23,7 @@ import {
   type Lane,
   type Plan,
 } from '../../scripts/regress-plan.ts';
-import { mergeRuns, type RunFile } from '../../scripts/regress.ts';
+import { inPool, mergeRuns, type RunFile } from '../../scripts/regress.ts';
 
 const root = path.join(import.meta.dirname, '../..');
 let graph: Graph;
@@ -303,6 +303,22 @@ describe('regress shards', () => {
       }
     });
   }
+
+  it('many shards, a few pages at once: never more at once, the outcomes in shard order', async () => {
+    for (const [items, n] of [[12, 3], [5, 1], [2, 4]]) {
+      let running = 0;
+      let most = 0;
+      const out = await inPool([...Array(items).keys()], n, async (x) => {
+        most = Math.max(most, ++running);
+        // The later ones end first: the order of the results is still the order of the shards.
+        await new Promise((r) => setTimeout(r, (items - x) * 2));
+        running--;
+        return x * 10;
+      });
+      assert.equal(most, Math.min(n, items), `${items} shards, ${n} at once`);
+      assert.deepEqual(out, [...Array(items).keys()].map((x) => x * 10));
+    }
+  });
 
   it('a few step files: no empty shards', () => {
     assert.deepEqual(shard(['45-relay.mjs', '55-frame.mjs'], 4), [['45-relay.mjs'], ['55-frame.mjs']]);
