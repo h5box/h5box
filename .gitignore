@@ -6,6 +6,8 @@ release/
 .DS_Store
 demo/dist/
 demo/*.h5img
+# What tests/e2e/steps/12-image-*.mjs write next to the demo's image while they run (another lane may list the tree then).
+demo/e2e-*
 demo/apps/
 demo/portal.sw.js
 .claude/worktrees/
