@@ -43,27 +43,34 @@ note "toolchain"
 try version $llvm/clang --version
 try wasm-ld-version $llvm/wasm-ld --version
 
+
 # --- compiling and linking side modules ----------------------------------------
 # Position-independent code: wali-cc in compile mode (-pthread: atomics and
-# bulk memory, which a module sharing the main program's memory needs).
-pic() { wali-cc -O2 -fPIC "$@"; }
+# bulk memory, which a module sharing the main program's memory needs). The
+# WALI target compiles with hidden visibility by default (clang's wasm
+# driver passes -fvisibility=hidden); a shared library's symbols must be
+# default, or nothing is exported.
+pic() { wali-cc -O2 -fPIC -fvisibility=default "$@"; }
 
 note "side module: how the driver links -shared"
 try driver-shared $llvm/clang $T -shared -fPIC -### -o "$out/obj/x.so" "$c/libdep.c"
 $llvm/clang $T -shared -fPIC -### -o "$out/obj/x.so" "$c/libdep.c" >"$out/probe/driver-shared.txt" 2>&1
 
 pic -c "$c/libbasic.c" -o "$out/obj/libbasic.o"
-# Three ways to link a side module; the first that works is used below.
+wali-cc -O2 -fPIC -c "$c/libbasic.c" -o "$out/obj/libbasic-hidden.o"
+# wali-cc as it is, and clang: the driver links crt1-reactor.o and --entry
+# _initialize for -shared, so --no-entry and -nostdlib (the libc is the main program's).
 try link-wali-cc-shared wali-cc -shared -o "$out/obj/libbasic-a.so" "$out/obj/libbasic.o"
-try link-clang-nostdlib $llvm/clang $T -shared -nostdlib -pthread -Wl,--shared-memory \
+try link-clang-no-entry $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-b.so" "$out/obj/libbasic.o"
-try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--experimental-pic \
+try link-clang-experimental-pic $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--experimental-pic \
   -Wl,--shared-memory -Wl,--max-memory=4294967296 -o "$out/obj/libbasic-c.so" "$out/obj/libbasic.o"
 side_flags=
-if [ -f "$out/obj/libbasic-c.so" ]; then side_flags="-Wl,--experimental-pic"; fi
-if [ -f "$out/obj/libbasic-b.so" ]; then side_flags=; fi
-side() { $llvm/clang $T -shared -nostdlib -pthread $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
-echo "side link: clang -shared -nostdlib -pthread $side_flags --shared-memory --max-memory=4GiB" | tee -a "$log"
+if [ ! -f "$out/obj/libbasic-b.so" ] && [ -f "$out/obj/libbasic-c.so" ]; then side_flags="-Wl,--experimental-pic"; fi
+side() { $llvm/clang $T -shared -nostdlib -pthread -Wl,--no-entry $side_flags -Wl,--shared-memory -Wl,--max-memory=4294967296 "$@"; }
+echo "side link: clang -shared -nostdlib -pthread --no-entry $side_flags --shared-memory --max-memory=4GiB" | tee -a "$log"
+try hidden-visibility side -o "$out/obj/libbasic-hidden.so" "$out/obj/libbasic-hidden.o"
+try bsymbolic side -o "$out/obj/libbasic-bsymbolic.so" "$out/obj/libbasic.o" -Wl,-Bsymbolic
 
 note "side modules"
 try libbasic side -o "$out/lib/libbasic.so" "$out/obj/libbasic.o"
@@ -79,10 +86,10 @@ for m in maintls unres sig; do
 done
 
 note "side module without -pthread (no atomics, no shared memory)"
-$llvm/clang $T -O2 -fPIC -c "$c/libdep.c" -o "$out/obj/libdep-nothreads.o"
-try nothreads-shared-memory $llvm/clang $T -shared -nostdlib $side_flags -Wl,--shared-memory \
+$llvm/clang $T -O2 -fPIC -fvisibility=default -c "$c/libdep.c" -o "$out/obj/libdep-nothreads.o"
+try nothreads-shared-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry $side_flags -Wl,--shared-memory \
   -Wl,--max-memory=4294967296 -o "$out/obj/libdep-nothreads.so" "$out/obj/libdep-nothreads.o"
-try nothreads-plain-memory $llvm/clang $T -shared -nostdlib $side_flags \
+try nothreads-plain-memory $llvm/clang $T -shared -nostdlib -Wl,--no-entry $side_flags \
   -o "$out/obj/libdep-nothreads2.so" "$out/obj/libdep-nothreads.o"
 
 note "long double and 128-bit integers (compiler-rt)"
@@ -100,17 +107,11 @@ pic $sjlj -c "$c/libsj.c" -o "$out/obj/libsj-eh.o"
 pic $sjlj -c tools/toolchain/ffmpeg/sjlj.c -o "$out/obj/sjlj-pic.o"
 try libsj-eh.so side -o "$out/lib/libsj-eh.so" "$out/obj/libsj-eh.o" "$out/obj/sjlj-pic.o"
 
-note "C++"
-try libcxx.o wali-c++ -O2 -fPIC -c "$c/libcxx.cpp" -o "$out/obj/libcxx.o"
-try libcxx-static-libcxx $llvm/clang++ $T -shared -nostdlib -pthread $side_flags -Wl,--shared-memory \
-  -Wl,--max-memory=4294967296 -o "$out/lib/libcxx.so" "$out/obj/libcxx.o" "$sysroot/lib/libc++.a"
+note "C++ with the image's libc++ (not position-independent)"
+try libcxx.o wali-c++ -O2 -fPIC -fvisibility=default -c "$c/libcxx.cpp" -o "$out/obj/libcxx.o"
+try libcxx-static-libcxx $llvm/clang++ $T -shared -nostdlib -pthread -Wl,--no-entry -Wl,--shared-memory \
+  -Wl,--max-memory=4294967296 -o "$out/obj/libcxx-image.so" "$out/obj/libcxx.o" "$sysroot/lib/libc++.a"
 try libcxx-imports side -o "$out/lib/libcxx-imports.so" "$out/obj/libcxx.o"
-try cxxeh-compile $llvm/clang++ $T -O2 -pthread -fPIC -fwasm-exceptions -c "$c/cxxeh.cpp" -o "$out/obj/cxxeh.o"
-try cxxeh-compile-exnref $llvm/clang++ $T -O2 -pthread -fPIC -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
-  -c "$c/cxxeh.cpp" -o "$out/obj/cxxeh-exnref.o"
-try cxxeh-disasm sh -c "$llvm/llvm-objdump -d '$out/obj/cxxeh.o' >'$out/probe/cxxeh.txt'"
-try cxxeh-disasm-exnref sh -c "$llvm/llvm-objdump -d '$out/obj/cxxeh-exnref.o' >'$out/probe/cxxeh-exnref.txt'"
-try sjlj-disasm sh -c "$llvm/llvm-objdump -d '$out/obj/libsj-eh.o' >'$out/probe/libsj-eh.txt'"
 
 note "the bench module: SQLite"
 if [ -n "${SQLITE_TARBALL:-}" ] && [ -f "$SQLITE_TARBALL" ]; then
@@ -118,9 +119,8 @@ if [ -n "${SQLITE_TARBALL:-}" ] && [ -f "$SQLITE_TARBALL" ]; then
   mkdir -p "$out/obj/sqlite"
   tar -xzf "$SQLITE_TARBALL" -C "$out/obj/sqlite" --strip-components=1
   sq="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0 -I$out/obj/sqlite"
-  try sqlite-pic wali-cc -O2 -fPIC $sq -c "$out/obj/sqlite/sqlite3.c" -o "$out/obj/sqlite3-pic.o" &
-  try sqlite-static wali-cc -O2 $sq -c "$out/obj/sqlite/sqlite3.c" -o "$out/obj/sqlite3.o" &
-  wait
+  [ -f "$out/obj/sqlite3-pic.o" ] || try sqlite-pic wali-cc -O2 -fPIC $sq -c "$out/obj/sqlite/sqlite3.c" -o "$out/obj/sqlite3-pic.o"
+  [ -f "$out/obj/sqlite3.o" ] || try sqlite-static wali-cc -O2 $sq -c "$out/obj/sqlite/sqlite3.c" -o "$out/obj/sqlite3.o"
   pic $sq -c "$c/libsqlbench.c" -o "$out/obj/libsqlbench-pic.o"
   wali-cc -O2 $sq -c "$c/libsqlbench.c" -o "$out/obj/libsqlbench.o"
   try libsqlbench.so side -o "$out/lib/libsqlbench.so" "$out/obj/libsqlbench-pic.o" "$out/obj/sqlite3-pic.o"
@@ -129,23 +129,69 @@ else
   echo "SQLITE_TARBALL not set: no bench module" | tee -a "$log"
 fi
 
-# --- the main program ---------------------------------------------------------------
+# --- the libc ---------------------------------------------------------------------
+# dlstubs LIBC: the libc archive with h5dl.c in place of wali-musl's stubs.
+dlstubs() {
+  $llvm/llvm-ar d "$1" dlopen.o __dlsym.o dlsym.o dlclose.o dlerror.o dladdr.o dlinfo.o &&
+    $llvm/llvm-ar rs "$1" "$out/obj/h5dl.o"
+}
+# wholeable LIBC: drops the members that cannot be linked whole (found by
+# trial), listing them in LIBC.removed.
+wholeable() {
+  : >"$1.removed"
+  for _ in $(seq 1 40); do
+    if wali-cc -O2 -o "$out/obj/whole-try.wasm" "$c/empty.c" -Wl,--export-dynamic \
+      -Wl,--whole-archive "$1" -Wl,--no-whole-archive 2>"$out/obj/whole-try.err"; then
+      return 0
+    fi
+    bad=$(grep -o "$(basename "$1")([^)]*)" "$out/obj/whole-try.err" | sed 's/.*(\(.*\))/\1/' | sort -u)
+    [ -n "$bad" ] || { cat "$out/obj/whole-try.err" >>"$log"; return 1; }
+    echo $bad >>"$1.removed"
+    # shellcheck disable=SC2086
+    $llvm/llvm-ar d "$1" $bad
+  done
+  return 1
+}
 note "libc with dlopen (h5dl.c in place of the stubs)"
-mkdir -p "$out/sysroot-dl"
+wali-cc -O2 -I"$c" -c "$c/h5dl.c" -o "$out/obj/h5dl.o"
+mkdir -p "$out/sysroot-dl" "$out/sysroot-whole"
 cp "$sysroot/lib/libc.a" "$out/sysroot-dl/libc.a"
 $llvm/llvm-ar t "$out/sysroot-dl/libc.a" | grep -E '^(dl|__dl)' >"$out/probe/libc-dl-members.txt"
-try libc-remove-stubs $llvm/llvm-ar d "$out/sysroot-dl/libc.a" dlopen.o __dlsym.o dlsym.o dlclose.o dlerror.o dladdr.o dlinfo.o
-wali-cc -O2 -I"$c" -c "$c/h5dl.c" -o "$out/obj/h5dl.o"
-try libc-add-h5dl $llvm/llvm-ar rs "$out/sysroot-dl/libc.a" "$out/obj/h5dl.o"
+try libc-dl dlstubs "$out/sysroot-dl/libc.a"
+cp "$out/sysroot-dl/libc.a" "$out/sysroot-whole/libc.a"
+try libc-whole wholeable "$out/sysroot-whole/libc.a"
+cat "$out/sysroot-whole/libc.a.removed" >>"$log"
 
+note "libc rebuilt with default visibility (public symbols exportable)"
+if [ -f "$out/libc-vis/libc.a" ] || try libc-vis sh "$here/build-libc.sh" "$out/libc-vis"; then
+  mkdir -p "$out/sysroot-vis"
+  cp "$out/libc-vis/libc.a" "$out/sysroot-vis/libc.a"
+  try libc-vis-dl dlstubs "$out/sysroot-vis/libc.a"
+  try libc-vis-whole wholeable "$out/sysroot-vis/libc.a"
+  cat "$out/sysroot-vis/libc.a.removed" >>"$log"
+  # The same static program against both: does default visibility change it?
+  wali-cc -O2 -o "$out/obj/hello-image.wasm" tests/programs/musl/hello.c
+  wali-cc -O2 -L"$out/libc-vis" -o "$out/obj/hello-vis.wasm" tests/programs/musl/hello.c
+  try hello-same-bytes cmp "$out/obj/hello-image.wasm" "$out/obj/hello-vis.wasm"
+fi
+
+# --- the main program ---------------------------------------------------------------
 note "main program: dltest"
-main_flags="-L$out/sysroot-dl -Wl,--export-dynamic -Wl,--growable-table"
-try dltest-export-sp wali-cc -O2 -I"$c" -o "$out/obj/dltest-sp.wasm" "$c/dltest.c" $main_flags -Wl,--export=__stack_pointer
-try dltest wali-cc -O2 -I"$c" -o "$out/dltest.wasm" "$c/dltest.c" $main_flags -Wl,--trace
-grep -E 'libc\.a|h5dl' "$log" | tail -3 >"$out/probe/dltest-libc.txt"
-try dltest-whole-libc wali-cc -O2 -I"$c" -o "$out/obj/dltest-whole.wasm" "$c/dltest.c" -Wl,--export-dynamic \
-  -Wl,--growable-table -Wl,--whole-archive "$out/sysroot-dl/libc.a" -Wl,--no-whole-archive
+main() { # out sysroot extra...
+  o=$1 s=$2
+  shift 2
+  wali-cc -O2 -fvisibility=default -I"$c" -o "$o" "$c/dltest.c" -Wl,--export-dynamic -Wl,--growable-table \
+    -Wl,--whole-archive "$s/libc.a" -Wl,--no-whole-archive "$@"
+}
 try dltest-plain wali-cc -O2 -I"$c" -o "$out/obj/dltest-plain.wasm" "$c/dltest.c" -L"$out/sysroot-dl"
+try dltest-export-dynamic wali-cc -O2 -fvisibility=default -I"$c" -o "$out/obj/dltest-dynamic.wasm" "$c/dltest.c" \
+  -L"$out/sysroot-dl" -Wl,--export-dynamic -Wl,--growable-table
+try dltest-export-all main "$out/obj/dltest-exportall.wasm" "$out/sysroot-whole" -Wl,--export-all
+if [ -f "$out/sysroot-vis/libc.a" ]; then
+  try dltest-vis main "$out/dltest.wasm" "$out/sysroot-vis"
+else
+  cp "$out/obj/dltest-exportall.wasm" "$out/dltest.wasm"
+fi
 try dltest-pie wali-cc -O2 -fPIC -I"$c" -o "$out/obj/dltest-pie.wasm" "$c/dltest.c" -L"$out/sysroot-dl" -Wl,-pie \
   -Wl,--export-dynamic
 ls -l "$out"/*.wasm "$out"/obj/*.wasm "$out"/lib/*.so | tee -a "$log"

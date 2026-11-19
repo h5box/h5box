@@ -65,4 +65,21 @@ export CARGO_TARGET_WASM32_WALI_LINUX_MUSL_DYN_LINKER="$CARGO_TARGET_WASM32_WALI
 try cdylib-dyn-target cargo build --release --target "$proj/$t-dyn.json" -Zbuild-std=std,panic_abort -Zjson-target-spec
 ls -l target/$t-dyn/release/ >>"$log" 2>&1
 cp target/$t-dyn/release/*.wasm "$out/cdylib-dyn.wasm" 2>/dev/null
+
+# 4. A side module: a target definition without the program's link arguments
+#    (memory export, stack first, crt1-reactor.o), PIC, linked -shared; the
+#    libc is the main program's (an empty libc.a satisfies -lc), libunwind
+#    (unwind.c, PIC) goes into the module.
+rm -rf target
+side="$out/side-libs"
+mkdir -p "$side"
+wali-cc -O2 -fPIC -c /work/tools/toolchain/rust/unwind.c -o "$side/unwind.o"
+llvm-ar rcs "$side/libunwind.a" "$side/unwind.o"
+llvm-ar rc "$side/libc.a"
+python3 "$here/side-target.py" "$out/target-spec.json" "$proj/$t-side.json"
+export CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_RUSTFLAGS="-L native=$side -C strip=debuginfo"
+export CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_LINKER="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_LINKER"
+try cdylib-side cargo build --release --target "$proj/$t-side.json" -Zbuild-std=std,panic_abort -Zjson-target-spec
+ls -l target/$t-side/release/ >>"$log" 2>&1
+cp target/$t-side/release/dlprobe.wasm "$out/librsprobe.so" 2>/dev/null && llvm-objdump -h "$out/librsprobe.so" >>"$log" 2>&1
 ls -l "$out" | tee -a "$log"

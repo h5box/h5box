@@ -13,6 +13,8 @@
 //   dltest errors FILE...       dlopen() each FILE: it must fail with a message, the process lives
 //   dltest bench LIB N REPS     time LIB's sqlbench(N), REPS times
 //   dltest maintls DIR          a side module using a TLS variable of the main program
+//   dltest rust LIB             a Rust cdylib built as a side module (rust/probe.sh)
+//   dltest cxx LIB              a C++ side module (libc++ in it, or from libc++.so)
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -313,6 +315,33 @@ static int maintls(const char *dir) {
   return failures;
 }
 
+static int rustlib(const char *lib) {
+  void *h = dlopen(lib, RTLD_NOW);
+  if (!h) {
+    printf("FAIL dlopen %s: %s\n", lib, dlerror());
+    return 1;
+  }
+  CHECK("rs_add", FN(int (*)(int, int), h, "rs_add")(2, 3) == 5);
+  CHECK("rs_bump twice", FN(int (*)(void), h, "rs_bump")() == 1 && FN(int (*)(void), h, "rs_bump")() == 2);
+  CHECK("rs_vec (allocation)", FN(int (*)(int), h, "rs_vec")(100) == 4950);
+  CHECK("rs_tls", FN(int (*)(void), h, "rs_tls")() == 6);
+  CHECK("rs_fmt", FN(int (*)(double), h, "rs_fmt")(3.14159) == 5);
+  FN(void (*)(void), h, "rs_hello")();
+  return failures;
+}
+
+static int cxxlib(const char *lib) {
+  void *h = dlopen(lib, RTLD_NOW);
+  if (!h) {
+    printf("FAIL dlopen %s: %s\n", lib, dlerror());
+    return 1;
+  }
+  int r = FN(int (*)(const char *), h, "cxx_words")("a b  c a");
+  printf("cxx_words: %d\n", r);
+  CHECK("C++: 4 words, 4 distinct keys (ctor + a b c)", r == 404);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, 0, _IOLBF, 0);
   if (argc < 3) {
@@ -331,6 +360,8 @@ int main(int argc, char **argv) {
   else if (!strcmp(c, "errors")) r = errors(argc - 2, argv + 2);
   else if (!strcmp(c, "bench")) r = bench(argv[2], argc > 3 ? atoi(argv[3]) : 20000, argc > 4 ? atoi(argv[4]) : 3);
   else if (!strcmp(c, "maintls")) r = maintls(argv[2]);
+  else if (!strcmp(c, "rust")) r = rustlib(argv[2]);
+  else if (!strcmp(c, "cxx")) r = cxxlib(argv[2]);
   else {
     fprintf(stderr, "dltest: unknown command %s\n", c);
     return 2;

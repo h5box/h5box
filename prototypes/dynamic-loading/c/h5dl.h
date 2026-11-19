@@ -59,7 +59,8 @@ struct h5dl_registry {
   int32_t ack;             // bumped (and notified) by a thread when it has caught up
   int32_t max_libs;
   int32_t max_threads;
-  int32_t pad[2];
+  int32_t table_top;       // the longest any thread's function table has been: new libraries start past it
+  int32_t pad;
   struct h5dl_thread threads[H5DL_MAX_THREADS];
   struct h5dl_lib libs[H5DL_MAX_LIBS];
 };

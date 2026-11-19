@@ -1,0 +1,39 @@
+#!/bin/sh
+# wali-musl as the image builds it (tools/toolchain/Dockerfile: the pinned
+# commit and patches/wali-musl-*.patch), but with -fvisibility=default: clang's
+# WebAssembly driver compiles with hidden visibility unless told otherwise,
+# so the image's libc.a has every public function hidden and a program linked
+# --export-dynamic exports none of them. musl marks its internal symbols
+# hidden itself. Usage, in the C toolchain image from the repository root:
+#   sh prototypes/dynamic-loading/build-libc.sh <out-dir>      -> <out-dir>/libc.a
+set -eu
+out=$1
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+src=/tmp/wali-musl-vis
+rm -rf "$src"
+git clone --quiet https://github.com/arjunr2/wali-musl "$src"
+cd "$src"
+git checkout --quiet --detach 243ec00c3ffb910375db487d7eb24ea76d1e2c9f
+for p in /work/tools/toolchain/patches/wali-musl-*.patch; do git apply "$p"; done
+printf '%s\n' \
+  'SHARED_LIBS =' \
+  'COMPILER_BIN = /opt/llvm/bin' \
+  'AR = $(COMPILER_BIN)/$(CROSS_COMPILE)ar' \
+  'RANLIB = $(COMPILER_BIN)/$(CROSS_COMPILE)ranlib' \
+  'CC = $(COMPILER_BIN)/clang' \
+  'ARCH = wasm32' \
+  'CROSS_COMPILE = llvm-' \
+  "prefix = $out/prefix" \
+  "bindir = $out/prefix/bin" \
+  >config.mak
+# First as the image does (a control: it should equal the image's libc.a), then with default visibility.
+make -j"${JOBS:-16}" lib/libc.a >/dev/null
+cp lib/libc.a "$out/libc-control.a"
+if cmp -s "$out/libc-control.a" /opt/wali/sysroot/lib/libc.a; then echo "control libc.a: same bytes as the image's"; else echo "control libc.a: differs from the image's"; fi
+rm -rf obj lib
+make -j"${JOBS:-16}" CFLAGS="--target=wasm32-linux-muslwali -mbulk-memory -matomics -fvisibility=default" lib/libc.a >/dev/null
+cp lib/libc.a "$out/libc.a"
+cd /
+rm -rf "$src"
+ls -l "$out/libc.a"
