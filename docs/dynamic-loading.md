@@ -329,28 +329,107 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 - 能做到的：CPython 的 `Modules/Setup.local` 能静态加单文件的扩展（像 `regex`、`markupsafe`）。
 - 代价：每多一个包，所有 Python 进程的下载、编译、实例化与初始内存都变大（numpy 一个就【待补】）；包的版本随解释器固定，升级要重编解释器；
-  `pip install` 别的带 C 的包仍然不行；用 meson、CMake 构建的包（numpy、pandas、scipy）没有 Setup 那样的静态入口，要逐个写构建胶水
-  （Pyodide 早年即如此，后来改成动态装载）。
+  `pip install` 别的带 C 的包仍然不行；用 meson、CMake 构建的包（numpy、pandas、scipy）没有 Setup 那样的静态入口，要逐个写构建胶水。
 
 ## 分步计划
 
-【待补】
+估量按“一个人/一个子代理的工作日”，含测试与文档；每步都能单独合入、单独验收，前一步不依赖后一步。
+
+| 步 | 改哪些文件 | 怎样验收 | 估量 |
+| --- | --- | --- | --- |
+| 1 工具链 | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；重编 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；已发布程序不必重编 | 2 天 |
+| 2 运行时装载器 | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
+| 3 Python 带动态装载 | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
+| 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
+| 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
+| 6 Rust 扩展 | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
+
+### 各包在哪一步之后可用
+
+| 包 | 用到什么 | 哪一步之后 | 说明 |
+| --- | --- | --- | --- |
+| regex | C | 3 | 原型里已 import；一个 getter 的签名不对，要第 3 步的调用跳板 |
+| markupsafe | C | 3 | 原型里已 import（`_speedups`） |
+| pyyaml | C（Cython 生成）+ libyaml | 4 | libyaml 位置无关编进扩展；没试 |
+| numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4 | 见第 8 条 |
+| pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
+| lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
+| pandas | Cython 的 C/C++ + numpy | 4 或 5 | Cython 的 C++ 代码里 `except +` 要 C++ 异常；哪些模块用了没查 |
+| matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
+| pydantic-core、jiter | Rust（PyO3） | 6 | |
+| cryptography | Rust + OpenSSL | 6 | OpenSSL 已有交叉编译的做法（`build-python.sh`） |
+| scipy | C、C++、Fortran、BLAS/LAPACK | 不在计划里 | 工具链没有到 wasm32 的 Fortran 编译器；也要 BLAS |
 
 ## 要拍板的事
 
-【待补】
+1. **wheel 从哪里来、放在哪里**。box 里没有编译器，`pip install numpy` 只能下载编好的 wheel。选择：(a) 我们编常用的包、发一个
+   静态的索引（GitHub release 或嵌入方自己的地址），镜像的 `pip.conf` 加 `extra-index-url`；(b) 只提供配方（第 4 步的脚本），嵌入方
+   自己编；(c) 只把几个包预装进镜像。建议 (a)+(b)：我们编一小组（numpy、pyyaml、regex、markupsafe、pillow），配方公开。
+2. **平台标签与 `EXT_SUFFIX`**。现在是 `linux_wasm32`、`.cpython-314.so`：前者会被别的 wasm32 Linux 平台误用，后者没有平台部分。
+   建议 `EXT_SUFFIX=.cpython-314-wasm32-linux-muslwali.so`，wheel 用一个独有的平台标签（例如 `linux_wasm32_wali`），pip 的平台判断
+   靠打补丁的 `sysconfig.get_platform()` 给出。
+3. **(i)/(ii) 的默认**：建议 (ii)（不过 Asyncify）为默认，个别包按需 (i)。
+4. **libc 的默认可见性**：要重建镜像（静态程序的代码不变，只是名字段里的可见性），之后编的 Rust 镜像随之重建。
+5. **execve 的展开方式**（第 5 步前定）：陷阱错误对象（依赖引擎行为，要三种浏览器都验）还是 exec 换 Worker（与引擎无关，每次 exec 多起或多取一个 Worker）。
 
 ## 风险
 
-【待补】
+- **函数指针类型不符**：WebAssembly 的间接调用逐个比对签名，C 扩展里“把少一个参数的函数强转成多一个参数的指针”在 x86 上无害、在这里陷入
+  （原型里 `regex` 就碰上了）。CPython 在 Emscripten 上用调用跳板挡住了最常见的几处（`PyCFunction`、getter、setter），我们照样做（第 3 步）；
+  但跳板之外的地方（类型槽、库之间的回调）只能逐个包修。Pyodide 维护的补丁是可参考的线索（只看说明，不抄代码）。
+- **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢约 13%，第 3 条）；过 Asyncify 的再慢约 70%。
+- **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
+  产品里由内核下发编好的模块）。
+- **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本，跨库的 `dynamic_cast`、异常按类型捕获可能对不上（libc++ 在 wasm 上怎样比较
+  type_info 没查）；每个 C++ 库带一份 libc++（约 50 KB 起）或共用 `libc++.so`。
+- **浏览器**：原型只在 Node（V8）里跑过。Firefox、WebKit 的表增长、`WebAssembly.Module` 同步编译的大小限制（Chromium 主线程有，Worker 里没有）、
+  异常与陷阱的行为都要在第 2 步的浏览器测试里核对。
+- **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
+  `build.sh` 的探测。
 
 ## 没查清
 
-【待补】
+- **Firefox、WebKit 上的陷阱错误对象**：被 JS 接住再抛出的陷阱 `RuntimeError` 能否穿过 `catch_all`，只在 Node 22（V8）上看过。
+- **Asyncify 与 C++ 异常同在一个模块**：Binaryen 132 的 Asyncify 对含 `try`/`catch` 的函数能做到哪一步（只知道它不支持从 catch 块里展开），
+  没有编“既 fork 又抛异常”的程序去试。
+- **numpy 能否编过、能否在 box 里跑**：见第 8 条的结果。
+- **libc++ 在 wasm 上比较 type_info 的方式**，因而跨库的 RTTI 与异常匹配是否成立。
+- **大库的同步编译**：numpy 规模（数 MB）的库在 Worker 里 `new WebAssembly.Module` 要多久、三种浏览器有没有大小限制，没量。
+- **内核持有库的方案**（第 2 步）只是设计，原型是“按路径重读、核对哈希”。
+- **`dlopen` 的锁与 fork**：dlopen 进行中另一个线程 fork，子进程里锁的状态（musl 的 fork 处理器是否覆盖到 `h5dl.c` 的锁）没有试。
+- **PIE 主程序**、`dladdr`、`dl_iterate_phdr`：没做。
 
 ## 重跑原型
 
-【待补】
+工作站（工具链镜像，从仓库根）：
+
+```sh
+SQLITE_TARBALL=/work/<路径>/sqlite-autoconf-3540100.tar.gz WALI_MUSL_TARBALL=/work/<路径>/wali-musl-243ec00.tar.gz \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/build.sh prototypes/dynamic-loading/out        # 约 10 秒（libc 第一次另要约 10 秒）
+LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 约 25 秒
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 约 40 秒
+PYTHON_SRC=/work/src-py H5DL_LIBC=/work/prototypes/dynamic-loading/out/sysroot-vis \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl            # 约 45 秒（构建机 Python 另 1 分钟）
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext
+PYTHON_SRC=/work/src-py WALI_CXX_PIC=/work/prototypes/dynamic-loading/out/cxx-pic \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy
+node prototypes/dynamic-loading/prepare.mjs main out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O   # 约 3 分钟
+```
+
+源码包（`PYTHON_SRC` 里放 Python、OpenSSL、SQLite、zlib 的发布包与 regex、markupsafe、numpy 的 sdist，`wheels/` 里放 numpy 的构建工具）
+按脚本开头的地址与 sha256 预先下载：容器里连不上 GitHub 的时候也能编。之后在有 Node 的机器上（不需要编译器）：
+
+```sh
+node prototypes/dynamic-loading/run.ts prototypes/dynamic-loading/out [--bench] [--only <正则>]   # 第 1–6、9–11 条的用例
+node prototypes/dynamic-loading/run-python.ts . [--bench] [--code '<python>']                     # 第 7、8 条
+node prototypes/dynamic-loading/probes/catch-all.mjs                                              # 第 10 条：catch_all 接住什么
+node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxexc.wasm             # 第 10 条：带异常的程序能否预处理
+```
+
+`run.ts` 在 `out/prepared/` 里预处理（SQLite 侧模块过 Asyncify 约 50 秒），然后每个用例起一个新的 box（Node 宿主，进程 Worker 是 `worker.ts`）。
+原型的 TypeScript 用 `npx tsc -p prototypes/dynamic-loading` 检查（仓库的 `tsconfig.json` 不含 `prototypes/`，现有的类型检查与测试不受影响）。
 
 ## 参考与许可
 
@@ -358,6 +437,7 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 - Binaryen 132 的 `src/passes/Asyncify.cpp`、`src/wasm/wasm-binary.cpp`（Apache-2.0；只读了说明与参数，没有拷代码）。
 - CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`（读）。
 - Emscripten 的 musl 头文件（`bits/errno.h`、`bits/alltypes.h`）与 WASI 的 `wasip1.h`（读，用来核对 ABI 的差别）。
-- 原型没有借用 Emscripten、Pyodide 的代码；它们的做法里用到的只有公开约定本身（同上）。新的第三方材料：regex 2026.11.19（Apache-2.0）、
-  markupsafe 3.0.4（BSD-3-Clause）、numpy 2.5.5（BSD-3-Clause）、meson 1.12.1（Apache-2.0）、meson-python 0.22.1（MIT）、Cython 3.3.1（Apache-2.0），
-  都只在工作站上用来试编，不进仓库与产物。
+- 原型没有借用 Emscripten、Pyodide 的代码；它们的做法里用到的只有公开约定本身（同上）。新的第三方材料（PyPI 上声明的许可）：regex 2026.11.19
+  （Apache-2.0 AND CNRI-Python）、markupsafe 3.0.4（BSD-3-Clause）、numpy 2.5.5（BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0）、
+  meson 1.12.1（Apache-2.0）、meson-python 0.22.1（MIT）、Cython 3.3.1（Apache-2.0）、pyproject-metadata 0.12.1（MIT）、packaging 26.3
+  （Apache-2.0 OR BSD-2-Clause），以及 wali-musl 的源码包（MIT，与镜像同一提交）：都只在工作站上用来试编，不进仓库与产物，`NOTICE` 未动。
