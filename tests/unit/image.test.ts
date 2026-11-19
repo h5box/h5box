@@ -354,6 +354,15 @@ describe('images pinned by SHA-256', () => {
     assert.deepEqual(await read(opened, '/big/noise.bin'), noise(7, CHUNK * 3 + 7));
   });
 
+  it('pins an image held in shared memory, which crypto.subtle does not hash as is', async () => {
+    const { image, sha256: digest } = build();
+    const shared = new Uint8Array(new SharedArrayBuffer(image.length));
+    shared.set(image);
+    const opened = await openImage(new BytesSource(shared), { sha256: digest });
+    assert.equal(opened.sha256, digest);
+    assert.deepEqual(await read(opened, '/big/noise.bin'), noise(7, CHUNK * 3 + 7));
+  });
+
   it('reads versions 1 and 2: what v0.1.0 wrote, and images written again as they were', async () => {
     const old = await openImage(new BytesSource(V010_PLAIN));
     assert.equal(old.version, 1);

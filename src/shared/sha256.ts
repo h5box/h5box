@@ -3,7 +3,9 @@
 // secure context gets, and crypto.subtle is there in exactly those), and Node.
 
 export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+  // crypto.subtle takes no view of shared memory (an image's bytes may be one): a copy then.
+  const data = bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>));
 }
 
 export function hex(bytes: Uint8Array): string {
