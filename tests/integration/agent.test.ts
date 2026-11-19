@@ -241,6 +241,37 @@ describe('shell session', { skip: !BUSYBOX && 'needs bash or BusyBox in demo/app
     });
   }
 
+  // What stopping a command brings out (its jobs' last words, what the shell says as they end) comes once the
+  // command's own mark is in: it is that command's all the same, by the marks, and never the next command's.
+  for (const [name, shell, skip] of [
+    ['bash', undefined, !BASH && 'needs bash'],
+    ['BusyBox ash', ['/bin/busybox', 'sh', '-i'], false],
+  ] as const) {
+    it(`gives what stopping a command brings out to that command, not to the next (${name})`, { skip }, async () => {
+      const own = await ShellSession.start(box, { cwd: '/root', killGraceMs: 2000, ...(shell ? { shell: [...shell] } : {}) });
+      const abort = new AbortController();
+      try {
+        let out = '';
+        // A job that, ended, takes a moment before its last words: by then the shell has given the command's mark.
+        const run = own.run("(trap 'sleep 0.2; echo last words; exit 0' TERM; echo started; sleep 300) & sleep 301", {
+          signal: abort.signal,
+          onOutput: (d) => void (out += new TextDecoder().decode(d)),
+        });
+        for (let i = 0; i < 500 && !out.includes('started'); i++) await new Promise((r) => setTimeout(r, 20));
+        abort.abort();
+        const r = await run;
+        assert.deepEqual([r.aborted, r.restarted], [true, null]);
+        assert.match(r.output, /^started\n/);
+        assert.match(r.output, /last words\n/);
+        assert.equal((await own.run('echo next')).output, 'next\n');
+      } finally {
+        abort.abort();
+        await own.close();
+      }
+    });
+  }
+
+
   it('keeps background jobs across commands', async () => {
     await sh.run('(sleep 0.3; echo from the background) & sleep 30 &');
     const later = await sh.run('sleep 0.6; jobs | wc -l');

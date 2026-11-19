@@ -70,6 +70,8 @@ flowchart TB
 - 改 shell 会话的协议（标记、中断、换 shell）先在真实 bash 与 ash 上核对。
 - “这条命令起的进程”只按它的组认（`box.startCommand` 的 id，`usage()` 的 `group`），不按进程树或 pid 差集：中止结束整组、
   超时只在 shell 不回来时；结束了组里的进程后让 shell 读一次 `jobs` 再读标记，它们的输出与作业记录不进下一条命令。
+- 会话的输出只按标记归属，不加按时间的等待：先到的标记结束命令；停止一条命令时，从它的标记到 `settle()` 的标记之间到的都归它
+  （`ShellSession.stopping`；ash 被 SIGCHLD 打断读时往 stdout 写的换行就在这里）。
 - 路径限制（`allow.read`、`allow.write`）只约束文件工具：开着 exec、shell、jobs 时不构成边界，文档里照实写。
 - 凭据只交给嵌入方的 `authenticate`，随即从消息里删掉，不保存、不写日志；页面只连嵌入方写定的地址。
 - 工具调用的审计只在 `recordCall` 记，每个适配入口包一次、不叠加；写审计失败不影响调用，没开审计时不碰 box。

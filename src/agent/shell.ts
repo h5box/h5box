@@ -6,7 +6,11 @@
 // pipe. Each command goes into a file the shell sources with stdin from
 // /dev/null (a program that reads stdin gets end-of-file instead of the
 // commands that follow); then the shell prints a mark with the command's
-// status on stdout and on stderr.
+// status on stdout and on stderr. Output goes by the marks, never by time:
+// the first mark to arrive ends the command (the box delivers writes in the
+// order they are made, so all of the command's output came before it); what
+// arrives between commands goes to the next one, except while the session
+// stops a command (below), when it is that command's until the next mark.
 //
 // What a command started is its group in the box (box.startCommand): every
 // process the shell starts while the command runs, and what those start, stay
@@ -106,12 +110,9 @@ class Command {
   readonly out: OutputBuffer;
   readonly err: OutputBuffer;
   readonly all: OutputBuffer;
-  outDone = false;
-  errDone = false;
   rc: number | null = null;
   done = false;
   private readonly waiters: (() => void)[] = [];
-  private lateErr: ReturnType<typeof setTimeout> | null = null;
 
   readonly id: number;
   readonly onOutput?: ShellRunOptions['onOutput'];
@@ -130,23 +131,18 @@ class Command {
     this.onOutput?.(data, stream);
   }
 
-  /** The shell printed its mark on `stream`. */
-  mark(stream: 'stdout' | 'stderr', rc: number): void {
+  /**
+   * The shell printed its mark, on stdout or on stderr: the command is done. The box delivers what each of
+   * the shell's processes writes in the order it is written, so all that the command wrote came before
+   * either mark; the other one (if that stream still goes to the session) comes after, and is dropped.
+   */
+  mark(rc: number): void {
     this.rc = rc;
-    if (stream === 'stderr') {
-      // It comes after the one on stdout (if stdout still goes to us).
-      this.errDone = this.outDone = true;
-      this.finish();
-    } else {
-      this.outDone = true;
-      // The command may have sent the shell's stderr elsewhere for good.
-      this.lateErr ??= setTimeout(() => this.finish(), 250);
-    }
+    this.finish();
   }
 
   finish(): void {
-    if (this.lateErr) clearTimeout(this.lateErr);
-    this.done = this.outDone = this.errDone = true;
+    this.done = true;
     for (const w of this.waiters.splice(0)) w();
   }
 
@@ -189,6 +185,12 @@ export class ShellSession {
   private current: Command | null = null;
   /** Output that arrived between commands (background jobs): it goes to the next command. */
   private pending = new Command(-1, 64 * 1024);
+  /**
+   * A command the session is stopping (interrupt()): what the shell writes once its mark is in and until
+   * settle() asks for the next one is its own, not the next command's: its jobs' last words, and what the
+   * shell says as they end (ash, waiting for a line, writes a newline to stdout when a signal interrupts it).
+   */
+  private stopping: Command | null = null;
   /** Why the last shell went away, when it went away by itself. */
   private lost: string | null = null;
   /** The groups of this shell's commands (box.startCommand): ending the shell ends what is left in them. */
@@ -312,11 +314,9 @@ export class ShellSession {
   private feed(stream: 'stdout' | 'stderr', data: Uint8Array): void {
     for (const piece of this.scanners![stream].feed(data) as Piece[]) {
       const cmd = this.current;
-      if ('data' in piece) {
-        const open = cmd && !cmd.done && !(stream === 'stdout' ? cmd.outDone : cmd.errDone);
-        (open ? cmd : this.pending).push(piece.data, stream);
-      } else if (cmd && piece.id === cmd.id) cmd.mark(stream, piece.rc);
-      // Marks of earlier commands (printed again after an interrupt) are dropped.
+      if ('data' in piece) (cmd && !cmd.done ? cmd : (this.stopping ?? this.pending)).push(piece.data, stream);
+      else if (cmd && piece.id === cmd.id) cmd.mark(piece.rc);
+      // Marks of earlier commands (the second of each, or printed again after an interrupt) are dropped.
     }
   }
 
@@ -461,8 +461,13 @@ export class ShellSession {
         }
       } else back = await cmd.doneWithin(grace);
       if (!back || all) {
-        await terminateTree(this.box, group, grace);
-        back = (back || (await cmd.doneWithin(grace))) && (await this.settle(cmd));
+        this.stopping = cmd;
+        try {
+          await terminateTree(this.box, group, grace);
+          back = (back || (await cmd.doneWithin(grace))) && (await this.settle(cmd));
+        } finally {
+          this.stopping = null;
+        }
       }
       if (!back || this.lost) restarted = await this.replace(this.lost ?? `the shell did not come back after the command was ${all ? 'cancelled' : 'interrupted'}`);
     } else restarted = await this.replace(this.lost ?? 'the shell went away');
@@ -479,6 +484,8 @@ export class ShellSession {
    */
   private async settle(cmd: Command): Promise<boolean> {
     const drain = this.begin(++this.seq, 64 * 1024, (data, stream) => cmd.push(data, stream));
+    // What comes out until its mark is the stopped command's by way of the drain; after it, the next command's.
+    this.stopping = null;
     // Two lines: shells note finished jobs before they read a line. The mark keeps $? as the command left it.
     await this.send(`jobs >/dev/null 2>&1\n__h5box_mark ${drain.id} ${cmd.rc ?? 130}\n`).catch(() => {});
     const done = await drain.doneWithin(this.opts.killGraceMs ?? 1000);
