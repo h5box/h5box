@@ -25,9 +25,13 @@ case "${0##*/}" in
 esac
 shared=
 for arg in "$@"; do
+  shift
   case "$arg" in
     -shared) shared=1 ;;
+    # The libc++ here has no exceptions: a build that asks for them (numpy's unique.cpp) gets -fno-exceptions.
+    -fexceptions | -fcxx-exceptions) [ "$driver" = clang++ ] && continue ;;
   esac
+  set -- "$@" "$arg"
 done
 if [ -z "$shared" ]; then
   # Compiling for a library (-fPIC): default visibility, as on Linux.

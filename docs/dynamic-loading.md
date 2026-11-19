@@ -8,7 +8,7 @@
 
 - **能做，而且不用改编译器**：LLVM 23 的 wasm-ld 能为 WALI 目标链出位置无关的侧模块（带 `dylink.0` 的
   `-shared`）；主程序不必改成 PIC，非 PIC 的可执行文件加 `--export-dynamic --growable-table` 就能把自己的符号给侧模块用。
-  原型（约 900 行 TypeScript 加 150 行 C）在运行着的 box 进程里装进侧模块：调用、数据、数据重定位、`GOT.mem`/`GOT.func`、
+  原型（约 1200 行 TypeScript：装载器、`dylink.0` 解析、对进程运行时的挂钩；约 230 行 C：libc 一侧）在运行着的 box 进程里装进侧模块：调用、数据、数据重定位、`GOT.mem`/`GOT.func`、
   函数指针在模块间相等、弱符号、侧模块自己的 TLS、构造函数、`DT_NEEDED` 与 `$ORIGIN`、`RTLD_GLOBAL`/`RTLD_LOCAL`、
   `dlerror`，以及线程（A 装、B 与 S 用，含只在算不做系统调用的线程）、fork（子进程看到改过的数据）、execve 都过了。
 - **要动的是工具链的“默认值”，不是编译器**：WALI 的 clang 驱动默认 `-fvisibility=hidden`，镜像里的 libc 因此一个公开符号都导不出；
@@ -16,7 +16,7 @@
   这几处都要在 `wali-cc`、libc 的构建上改（见“工具链”）。
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
-  异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约 70%，性能见“各问题”第 3 条。
+  异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、慢约 70%（第 3 条）。
 - **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB）；CPython 自己的
   `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后能在 box 里 import（结果见第 7 条）。numpy 的交叉编译见第 8 条。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。要由我们（或用户）编出本平台的
@@ -43,7 +43,7 @@
 | 运行时导入 | 无 | `invoke_*`（JS 异常与 setjmp）、`emscripten_*` 等 |
 
 所以 Pyodide 的 wheel（平台标签 `pyodide_*_wasm32`/`emscripten_*_wasm32`）在这里不能用：凡是经 C API 传 `long` 的地方
-（`PyLong_AsLong`、`PyArg_ParseTuple` 的 `l`）宽度就不对，errno 与结构体也不对，还导入 box 里没有的 Emscripten 函数。原生包得自己编。
+（`PyLong_AsLong`、`PyArg_ParseTuple` 的 `l`）宽度就不对，errno 与结构体也不对；按 Emscripten 的做法它们还导入 Emscripten 运行时的函数（没有逐个核对某个 wheel）。原生包得自己编。
 动态链接的约定（`dylink.0`、`GOT.mem`/`GOT.func`、`__memory_base`）倒是同一份（WebAssembly tool-conventions 的 DynamicLinking.md）。
 
 ## 设计
@@ -131,10 +131,10 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | | (i) 侧模块过 Asyncify | (ii) 侧模块不过 Asyncify（推荐默认） |
 | --- | --- | --- |
 | 怎么做 | 主程序 `asyncify-export-globals`，侧模块 `asyncify-import-globals`，共用 `__asyncify_state`/`__asyncify_data`；侧模块的每个导入都可能展开（或只列主程序里会展开的导出） | 侧模块每个可从外面进入的函数（导出与表项）包一层，进出时加减 `h5box.side_depth`（每线程一个可变全局）；侧模块里的 setjmp 用 `-mexception-handling -mllvm -wasm-enable-sjlj`（同 libvpx） |
-| fork 穿过侧模块的帧 | 能（实测：回调里 fork，子进程返回 7） | `side_depth > 0` 时 fork 得到 `ENOSYS`、主程序里的 setjmp 直接报错（实测） |
+| fork 穿过侧模块的帧 | 能（实测：回调里 fork，子进程返回 7） | `side_depth > 0` 时 fork 得到 `ENOSYS`（实测）；主程序里的 setjmp 同样拒绝（写了，没有单测） |
 | 侧模块里的 setjmp/longjmp | 用运行时的 setjmp（实测通过） | WebAssembly 异常（实测通过）；只能在本库内跳 |
 | 体积 | SQLite 侧模块 1.12 MB → 1.90 MB（+70%） | 几乎不变（每个入口两条全局读写） |
-| 速度 | 见第 3 条 | 同静态 |
+| 速度 | 见第 3 条（SQLite：比 (ii) 慢约 70%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢约 13%（第 3 条） |
 | 与 execve 的 JS 异常 | 无冲突（没有 catch_all） | sjlj 的降级只有 `catch $__c_longjmp`，不接 JS 异常（反汇编核对） |
 | 不能做的 | 侧模块里有 C++ 异常（Binaryen 的 Asyncify 不支持从 catch 里展开） | 侧模块帧在栈上时的 fork（例如 numpy 的回调里 `subprocess`）；跨库的 longjmp |
 
@@ -145,7 +145,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 
 | 地方 | 改什么 | 为什么（证据） |
 | --- | --- | --- |
-| `wali-cc` | 加 `-shared` 模式：`-nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296`，导出 `__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，链入 compiler-rt；`-fPIC` 时 `-fvisibility=default` | 现在的 `wali-cc -shared`：`--export-table`、`--export-memory` 与 `-shared` 不相容、找不到 `crt1-reactor.o`；其余见第 1 条 |
+| `wali-cc` | 加 `-shared` 模式：`-nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296`，导出 `__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，链入 compiler-rt，`-Bsymbolic`；`-fPIC` 时 `-fvisibility=default` | 现在的 `wali-cc -shared`：`--export-table`、`--export-memory` 与 `-shared` 不相容、找不到 `crt1-reactor.o`；其余见第 1 条 |
 | wali-musl | 用 `-fvisibility=default` 编；dlopen 那组换成 `h5dl.c`；`pthread_cancel.o` 要的汇编标签与 `__init_tls.c` 里走不到的 `SYS_mmap2` 去掉或给桩（原型 `c/libc-gaps.c`） | 镜像的 libc 全是隐藏符号；默认可见性后静态程序的代码逐字节不变（去掉名字段后 `cmp` 相同） |
 | `prepare-wasm.mjs` | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）加帧计数或 `asyncify-import-globals`；保留 `dylink.0` | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`） |
 | libc++ | 再编一份位置无关的 libc++ 与 libc++abi（26 秒），或做成 `libc++.so` | 镜像的 `libc++.a` 不是 PIC：`relocation R_WASM_MEMORY_ADDR_SLEB cannot be used against symbol .L.str; recompile with -fPIC` |
@@ -176,7 +176,11 @@ int h5box_dlclose(int index);                               // 只减引用计�
   不管它实际是函数导入还是 `GOT.*` 导入。
 - **函数指针相等**：`GOT.func.printf`、`GOT.func.main_func` 与主程序里 `&printf`、`&main_func` 相等；`dlsym` 得到的与库里取的地址相等（实测）。
 - **数据符号的地址**：`GOT.mem.main_counter` 与主程序的 `&main_counter` 相等；数据里存的地址（指向自己的字符串、导入的数据）经
-  `__wasm_apply_data_relocs` 正确（实测）。`-Bsymbolic` 让库对自己导出符号的引用不走 GOT（可选，Python 扩展不需要被插入）。
+  `__wasm_apply_data_relocs` 正确（实测）。
+- **`-Bsymbolic`**：不加时，默认可见性的符号可被别的模块顶替（同 ELF），库对自己符号的引用也走 GOT 与导入；**弱定义**（C++ 的内联函数、
+  libc++abi 的 `operator new`）则干脆成了导入，装载时解析不到（`libcxx.so`：`undefined symbol: …__init_copy_ctor_external…, _Znwj`，
+  而 `llvm-objdump -t` 显示这几个符号就弱定义在 `libcxx.o` 里）。加 `-Bsymbolic` 后库内的引用就地绑定（`libbasic-bsymbolic.so` 的 GOT 导入只剩主程序的）。
+  Python 扩展不需要被别的模块顶替，侧模块一律加。
 - **`long double` 等编译器运行库函数**：主程序不导出 compiler-rt（`libld.so`：`undefined symbol: __extenddftf2, __divtf3, __multf3,
   __addtf3, __subtf3`）。把镜像里的 `libclang_rt.builtins.a`（wasi-sdk 34 的，不是 PIC）链进侧模块可以（这些函数不引用数据），`long double`、
   `__int128` 结果正确（`libld-rt.so`，加 48 KB）。
@@ -306,11 +310,11 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 | 文本文件 | `not a WebAssembly module` |
 | 普通程序（无 `dylink.0`） | `not a shared library (no dylink.0 section)` |
 | 截短到 1000 字节 | `invalid module: section out of bounds` |
-| `dylink.0` 要 2 GiB 内存 | 【待补】 |
-| 代码段里翻了 22 个字节 | `invalid module: WebAssembly.Module(): section was shorter than expected size …` |
-| 没过预处理、却调 setjmp 的库 | （批次 4 前）`makes system calls itself`；现在：`uses setjmp() but did not go through Asyncify` 【待核】 |
+| `dylink.0` 要 2 GiB 内存 | `asks for 2147483648 bytes of memory` |
+| 代码段里每 3 个字节翻一个、共 22 个 | `invalid module: WebAssembly.Module(): expected 14 bytes, fell off end @+2412`（引擎的校验） |
+| 没过 Asyncify、却调 setjmp 的库 | `uses setjmp() but did not go through Asyncify` |
 | 导入没人定义的符号 | `undefined symbol: does_not_exist_anywhere` |
-| 导入的签名与主程序的导出不同 | `WebAssembly.Instance(): Import #… "env" "main_func": imported function does not match the expected type` 【待核】 |
+| 导入的签名与主程序的导出不同 | `WebAssembly.Instance(): Import #2 module="env" function="main_func": imported function does not match the expected type` |
 | C++ 库没带 libc++ | `undefined symbol: …basic_string…, _Znwj …`（列前 5 个） |
 
 装载路径上的边界：

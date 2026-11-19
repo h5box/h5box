@@ -65,6 +65,7 @@ fetch "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e
   "$src/numpy-$np.tar.gz" 5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf
 rm -rf "$out/numpy-$np" "$out/build" "$out/numpy-root"
 tar -xzf "$src/numpy-$np.tar.gz" -C "$out"
+step python3 "$here/numpy-noexcept.py" "$out/numpy-$np"
 cat >"$out/wali.ini" <<EOF
 [binaries]
 c = '$tools/wali-cc-dl'
@@ -91,10 +92,12 @@ ln -sf "$out/target-python.sh" "$out/bin/python"
 export PATH="$out/bin:$fake/bin:$PATH"
 # meson itself runs in the dressed-up interpreter too: its own checks (Cython's sanity check compiles
 # against the Python meson runs in) then see the target's headers and sizes.
-meson() { "$out/target-python.sh" -m mesonbuild.mesonmain "$@"; }
+# numpy builds with its own copy of meson (vendored-meson: the `features` module of its SIMD dispatch).
+meson() { "$out/target-python.sh" "$out/numpy-$np/vendored-meson/meson/meson.py" "$@"; }
 step meson setup "$out/build" "$out/numpy-$np" --cross-file "$out/wali.ini" --prefix=/usr \
   -Dbuildtype=release -Db_ndebug=if-release -Dallow-noblas=true -Dblas=none -Dlapack=none \
-  -Ddisable-optimization=true -Dcpu-baseline=none -Dcpu-dispatch=none
+  -Ddisable-optimization=true -Dcpu-baseline=none -Dcpu-dispatch=none -Ddisable-highway=true -Ddisable-svml=true \
+  -Ddisable-intel-sort=true
 step ninja -C "$out/build" -j"${JOBS:-16}"
 step meson install -C "$out/build" --destdir "$out/numpy-root"
 find "$out/numpy-root" -name '*.so' -exec ls -l {} + | tee -a "$log"
