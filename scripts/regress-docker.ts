@@ -268,8 +268,8 @@ interface Run {
   mounts: Container['mounts'];
 }
 
-function docker(args: string[], opts: { input?: string } = {}): { code: number | null; out: string } {
-  const r = spawnSync('docker', args, { encoding: 'utf8', input: opts.input, maxBuffer: 16 << 20 });
+function docker(args: string[]): { code: number | null; out: string } {
+  const r = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 16 << 20 });
   if (r.error) throw new Usage(`docker: ${r.error.message}`);
   return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
 }
@@ -393,7 +393,7 @@ function appsSource(run: Run, apps: string | undefined): string | null {
 /** demo/apps for the run: the package's programs with node.jsexe and npm.tar.gz built from the tree (once per digest). */
 async function programs(run: Run, source: string, cpus: number[]): Promise<string> {
   const native = path.join(source, 'node-native.wasmlib');
-  const appsKey = digest(fs.readdirSync(source).filter((f) => !NODE_OUTPUTS.includes(f)).sort().map((f): [string, string] => [f, String(fs.statSync(path.join(source, f)).size)]));
+  const appsKey = digest(filesUnder(source, fs.readdirSync(source).filter((f) => !NODE_OUTPUTS.includes(f))));
   const nodeKey = digest([...filesUnder(run.tree, NODE_INPUTS), ['native', fs.existsSync(native) ? fs.readFileSync(native) : ''], ['image', run.nodeImageId]]);
   const dir = path.join(run.cache, 'programs', `${appsKey}-${nodeKey}`);
   if (!fs.existsSync(dir)) {
