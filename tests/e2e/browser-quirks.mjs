@@ -27,6 +27,7 @@ const server = http.createServer((req, res) => {
   for (const [k, v] of Object.entries(isolated)) res.setHeader(k, v);
   if (u.pathname === '/sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SW);
   if (u.pathname === '/nav-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(NAV_SW);
+  if (u.pathname === '/swap-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SWAP_SW);
   res.setHeader('Content-Type', 'text/html');
   if (u.pathname === '/with-iframe') {
     // A cross-origin iframe (localhost vs 127.0.0.1).
@@ -51,6 +52,7 @@ const headers = (type) => ({ 'Content-Type': type, ${Object.entries(isolated).ma
 self.addEventListener('fetch', (e) => {
   const path = new URL(e.request.url).pathname;
   if (path === '/navs') return e.respondWith(Response.json(navs));
+  if (path === '/clients') return e.respondWith(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((all) => Response.json(all.map((c) => new URL(c.url).pathname))));
   if (path === '/w/doc') return e.respondWith(new Response("<script>window.result = new Promise((r) => ((window.worker = new Worker('/w/worker.js')).onmessage = (e) => r(e.data)))</script>", { headers: headers('text/html') }));
   if (path === '/w/worker.js') {
     workers.add(e.resultingClientId);
@@ -61,6 +63,19 @@ self.addEventListener('fetch', (e) => {
   navs.push({ path, client: e.clientId ? docs.get(e.clientId) ?? 'another client' : '' });
   docs.set(e.resultingClientId, path);
   e.respondWith(new Response('<!doctype html><title>' + path + '</title>', { headers: headers('text/html') }));
+});`;
+// A service worker that answers /swap/ as the portal's does: it asks the page (the window at /) on a MessageChannel
+// first. Registered again with another ?v=, it takes the place of the one there (skipWaiting).
+const SWAP_SW = `const v = new URL(location).searchParams.get('v');
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  if (!new URL(e.request.url).pathname.startsWith('/swap/')) return;
+  e.respondWith(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((all) => new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => (channel.port1.close(), resolve(new Response('<title>' + v + '</title>', { headers: { 'Content-Type': 'text/html', ${Object.entries(isolated).map(([k, v]) => `'${k}': '${v}'`).join(', ')} } })));
+    all.find((c) => new URL(c.url).pathname === '/').postMessage('ask', [channel.port2]);
+  })));
 });`;
 const navWorker = (page) =>
   page.evaluate(async () => {
@@ -414,6 +429,50 @@ const checks = {
     const navs = await page.evaluate(async () => (await fetch('/navs')).json());
     const named = navs.filter((n) => n.path !== '/nav/a').map((n) => `${n.path}: ${n.client || "''"}`);
     return [navs.every((n) => n.client === ''), `${named.join(', ')} (/nav/c started by the parent page)`];
+  },
+  // What a service worker's clients.matchAll() gives as the Client.url of a document whose address it changed with
+  // history.replaceState(): its address then (it shows), or the one it was loaded at. The portal worker does not
+  // go by it (portal/routing.ts drops the prefix that way; the worker keeps the clients it knows in a cache).
+  async 'Client.url keeps the address a document was loaded at after history.replaceState()'(page) {
+    await navFrame(page, '/nav/loaded');
+    await page.evaluate(() => navFrame.contentWindow.history.replaceState(null, '', '/nav/replaced'));
+    const urls = await page.evaluate(async () => (await fetch('/clients')).json());
+    const frame = urls.find((u) => u.startsWith('/nav/')) ?? 'none';
+    return [frame === '/nav/loaded', `the frame's Client.url: ${frame} (all: ${urls.join(', ')})`];
+  },
+  // Chromium: a worker registered (skipWaiting) while the one there has requests in flight waits, also once they are
+  // done, until a navigation of the origin; that navigation goes to the worker there, which is stopped as the new one
+  // takes over, and never ends if it was answered asynchronously, as the portal worker answers. The portal worker
+  // adds the policy of the one waiting (PortalOptions.csp), and enablePortals() first waits quietly for it to take
+  // over (portal/client.ts), which leaves less of a chance to it. Timing decides it: run it a few times.
+  async 'a navigation that lets a waiting service worker take over is lost'(page) {
+    const r = await page.evaluate(async () => {
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      navigator.serviceWorker.addEventListener('message', (e) => e.ports[0]?.postMessage('!'));
+      navigator.serviceWorker.startMessages();
+      await navigator.serviceWorker.register('/swap-sw.js?v=1', { scope: '/' });
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+      let stop = false;
+      const loop = (async () => {
+        while (!stop) await (await fetch('/swap/q')).text();
+      })();
+      await sleep(300);
+      const registration = await navigator.serviceWorker.register('/swap-sw.js?v=2', { scope: '/' });
+      const worker = registration.installing ?? registration.waiting;
+      await sleep(1500);
+      stop = true;
+      await loop;
+      await sleep(2000);
+      const waited = worker.state;
+      const f = document.createElement('iframe');
+      const loaded = new Promise((resolve) => (f.onload = () => resolve(`answered by ${f.contentDocument.title}`)));
+      f.src = '/swap/doc';
+      document.body.append(f);
+      const nav = await Promise.race([loaded, sleep(10000).then(() => 'no load in 10 s')]);
+      return { waited, nav, now: worker.state };
+    });
+    return [r.waited === 'activated' ? null : r.nav === 'no load in 10 s', `the new worker ${r.waited} 2 s after the requests ended; a navigation then: ${r.nav}; the new worker then ${r.now}`];
   },
   // WebKit: history.replaceState() in pagehide does not change the session history entry being left when the
   // document goes away by going back (it does when the document navigates): going forward again loads the address
