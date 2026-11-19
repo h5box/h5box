@@ -118,7 +118,9 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
         const child = spawn('/bin/sh', ['-c', 'echo out; exit 3']);
         let out = '';
         child.stdout.on('data', (d) => (out += d));
-        child.on('exit', (code) => { console.log('child', JSON.stringify(out), code); Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); });\`,
+        // The main thread waits for 'exit'; the output is all there at 'close' (Node gives 'exit' no order with stdout's data).
+        child.on('exit', () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); });
+        child.on('close', (code) => console.log('child', JSON.stringify(out), code));\`,
         { eval: true, workerData: flag });
       // Blocked until the worker has seen the exit, as sass-embedded blocks for its compiler.
       console.log('main', Atomics.wait(flag, 0, 0, 20000));`;
