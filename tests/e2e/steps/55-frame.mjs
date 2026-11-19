@@ -25,9 +25,11 @@
 // the frame's own document is checked directly where Playwright can reach it.
 
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { digestOf } from '../../unit/image-forge.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
 const PORT = 8086;
@@ -696,6 +698,43 @@ export default async function ({ page, step, assert, root, url, requested, brows
       } finally {
         await within(p.evaluate(() => window.held?.box.shutdown().then(() => document.getElementById('held-root')?.remove())));
       }
+    });
+
+    await step("frame: an image pinned by its SHA-256 is checked by the frame's kernel: it boots; with another digest boot() is EIO", async () => {
+      // The digest is the embedder's, kept on its origin, where nothing of the frame's origin can change it; it goes
+      // into the frame with the mount, and what it guards against is that origin's image cache (12-image-integrity).
+      const sha = digestOf(fs.readFileSync(path.join(root, 'demo/rootfs.h5img')));
+      const r = await p.evaluate(
+        async ([frameUrl, frameOrigin, sha]) => {
+          const limit = (what, promise, ms = 30_000) => {
+            let timer;
+            const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no end within ${ms / 1000} s`)), ms)));
+            return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+          };
+          const frames = () => document.querySelectorAll('iframe').length;
+          const before = frames();
+          const options = (rootfsSha256) => ({ frame: frameUrl, rootfs: `${frameOrigin}/rootfs.h5img`, rootfsSha256 });
+          const box = await limit('boot() with the digest', window.boot(options(sha)));
+          let pinned;
+          try {
+            pinned = (await limit('exec()', box.exec('echo pinned'))).stdout;
+          } finally {
+            await limit('shutdown()', box.shutdown());
+          }
+          const other = (sha[0] === '0' ? '1' : '0') + sha.slice(1);
+          const refused = await limit('boot() with another digest', window.boot(options(other))).then(
+            (b) => (b.shutdown(), 'booted'),
+            (err) => `${err.code} ${err.message}`,
+          );
+          // The frame of the box that did not boot goes with it.
+          for (let i = 0; i < 40 && frames() !== before; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+          return { pinned, refused, other, left: frames() - before };
+        },
+        [frameUrl, frameOrigin, sha],
+      );
+      assert.equal(r.pinned, 'pinned\n');
+      assert.equal(r.refused, `EIO EIO: ${frameOrigin}/rootfs.h5img: the SHA-256 of the image's header and index is ${sha}, not ${r.other} as given`);
+      assert.equal(r.left, 0);
     });
 
     await step("frame: this page's Content-Security-Policy refuses the frame: boot() rejects at once with EACCES; report-only does not", async () => {
