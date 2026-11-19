@@ -11,6 +11,9 @@
 //             puts pictures back in timestamp order
 //   slowcopy  copying a decoded picture out takes 300 ms
 //   failN     the codec fails after N inputs
+//   holdflush a flush ends no sooner than an output is copied out after it
+//             began: until the program receives again, the device is still
+//             draining, however long the program took to get there
 
 import { audioPlanes, type CodecConfig, type CodecHost, type CodecSink, type HostCodec, type HostInput, type HostOutput, type Plane } from '../../src/kernel/webcodecs.ts';
 import type { CodecKind } from '../../src/shared/webcodecs.ts';
@@ -24,15 +27,16 @@ interface Options {
   stall: boolean;
   reorder: boolean;
   slowcopy: boolean;
+  holdflush: boolean;
   fail: number;
 }
 
 function options(codec: string): Options {
-  const o: Options = { delay: 0, stall: false, reorder: false, slowcopy: false, fail: Infinity };
+  const o: Options = { delay: 0, stall: false, reorder: false, slowcopy: false, holdflush: false, fail: Infinity };
   for (const part of codec.split('+').slice(1)) {
     if (part.startsWith('delay')) o.delay = Number(part.slice(5));
     else if (part.startsWith('fail')) o.fail = Number(part.slice(4));
-    else if (part === 'stall' || part === 'reorder' || part === 'slowcopy') o[part] = true;
+    else if (part === 'stall' || part === 'reorder' || part === 'slowcopy' || part === 'holdflush') o[part] = true;
   }
   return o;
 }
@@ -94,6 +98,8 @@ export function createFakeCodecs(): FakeCodecs {
     private held: HostOutput[] = [];
     /** Encoder with reorder: a packet waiting for the next one. */
     private swap: HostOutput | null = null;
+    /** Outputs copied out so far (holdflush). */
+    private copied = 0;
 
     constructor(kind: CodecKind, config: CodecConfig, sink: CodecSink) {
       this.kind = kind;
@@ -163,6 +169,11 @@ export function createFakeCodecs(): FakeCodecs {
 
     private emit(out: HostOutput): void {
       if (this.closed) return out.close();
+      const copyTo = out.copyTo.bind(out);
+      out.copyTo = (...args) => {
+        this.copied++;
+        return copyTo(...args);
+      };
       this.sink.output(out);
     }
 
@@ -235,10 +246,12 @@ export function createFakeCodecs(): FakeCodecs {
     }
 
     flush(): Promise<void> {
+      const copied = this.copied;
       return new Promise((resolve, reject) => {
         const check = (): void => {
           if (this.closed) return reject(Object.assign(new Error('closed'), { name: 'AbortError' }));
-          if (this.pending.length || this.busy || this.opts.stall) return void setTimeout(check, Math.max(1, this.opts.delay));
+          const held = this.opts.holdflush && this.copied === copied;
+          if (this.pending.length || this.busy || this.opts.stall || held) return void setTimeout(check, Math.max(1, this.opts.delay));
           this.flushSwap();
           for (const out of this.held.splice(0)) this.emit(out);
           this.keyNeeded = true;

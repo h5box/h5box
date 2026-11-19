@@ -52,8 +52,9 @@ describe('/dev/webcodecs', () => {
   it('keeps to its protocol: errors, poll, back-pressure, timestamps, drain, reset, key frames', async () => {
     const { kernel, fake, exec } = withCodecs();
     try {
-      // delay5: draining takes long enough to see EBUSY from a send.
-      const r = await exec(['protocol', 'fake+delay5', 'slow']);
+      // holdflush: draining lasts until the program receives again, so the send it makes right after FLUSH meets
+      // it (EBUSY) however long it takes to get there.
+      const r = await exec(['protocol', 'fake+holdflush', 'slow']);
       assert.equal(r.code, 0, r.stderr + r.stdout);
       assert.equal(r.stdout, 'protocol ok\n');
       assert.equal((await exec(['query', '1', 'codec=fake width=64 height=48'])).stdout, 'supported\n');
