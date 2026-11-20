@@ -38,8 +38,8 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs` 按清单、`--extra` 放嵌入方自己的文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`（镜像 `h5box-toolchain:w10`：LLVM 23、wali-musl、libc++；FFmpeg 默认 LGPL）；
-  Rust `tools/toolchain/rust/`（`h5box-toolchain-rust:w10`）；都在工作站的 Docker 里。自带测试程序是无 libc 的 C。
+- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`w12`（LLVM 23、
+  wali-musl 带 dlopen、能编共享库；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
   有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的调研、原型（`prototypes/dynamic-loading/`，不在产品路径上）与分步计划。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1 步工具链已做；原型不在产品路径上）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -184,7 +184,7 @@ flowchart TB
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
 - 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象时用展开保留未知成员。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行时号段由主会话分配（已用 124–126、
-  140–142、150–178、180–184、195–196、215、230–231、240–241，预留 190–194、197–199）；通道头第 15 字是 `CH_CANCEL`。
+  140–142、150–178、180–184、195–196、215、230–231、240–241、190–194，预留 197–199）；通道头第 15 字是 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
 - 程序都要过 `tools/prepare-wasm.mjs`（Asyncify 与循环头信号检查，可原地重跑）；Binaryen 不开 `Features.All`。无 libc
   的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
@@ -202,8 +202,7 @@ flowchart TB
 - 浏览器里内核做完事空转 0.5 ms 再等门铃（`Platform.idleSpinMs`），改主循环要在三种浏览器各量 `git status` 与终端输出。
 - 合入 `main` 前 `npm run regress`（按改动）在 Node、Chromium、Firefox 全绿（本机只有 Chromium，其余在工作站）；发版前
   `npm run regress -- full` 全绿，WebKit 只作记录；换了 `demo/apps` 或浏览器镜像也跑 full。失败不自动重试：先归类，只有
-  `docs/testing.md` 列为已知偶发的才单独复跑那一道并记一次。测试读不经导入的文件时路径写成字面量或在 `RULES` 加一条；
-  自己起 box 的浏览器步骤从 `requested` 去掉它的 worker 脚本（`regress.test.ts` 与收尾检查守着）。
+  `docs/testing.md` 列为已知偶发的才单独复跑那一道并记一次。测试读不经导入的文件：路径写成字面量或在 `RULES` 加一条。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
   NOTICE；随 release 分发的程序附许可文本与清单、对应源码放同一个 release，链接进第三方程序的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
@@ -218,6 +217,7 @@ flowchart TB
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
   `stale`（后台）、`doubted`（下次访问）、`RECHECK_MS` 三种。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。
   存储里文件的样子只经 `ExtFs.saw()` 记下（盒子自己写的不算外部修改）；目录报“新增”即作废读过的子树，盒子自建的靠 `made` 消一次。
+  写要授予的挂载：进程能不能改只问 `SuperBlock.ungranted()`，新的改动入口必须经它；收回走 `Limits.revoke`（先写回）。
 - 快照：易失文件只经 `persist.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里；持久化只放回树里的记录（`treeOf`）。
@@ -256,7 +256,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-w11.tgz`（给子会话发一次性链接）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
+  产物包 `w10/apps-w11.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

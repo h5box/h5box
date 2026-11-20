@@ -19,6 +19,8 @@
   远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
 - 搜索：模型给的通配经 `files.ts` 的 `globPattern`（长度 1024、`globShape` 的形状上限），glob 与 grep 至多
   `searchTimeMs`（默认 10 秒，到点给部分结果与 `stoppedAfterMs`），`walk.ts` 每 50 ms 让出一次事件循环。
+- 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
+  远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
   没有后台进程与检查点；给模型的说明是精简 box 自己写进 `/etc/h5box/agent.md` 的那份。
 - 核心验证命令：`node --test tests/unit/agent*.test.ts`；`node --test --test-concurrency=1` 跑

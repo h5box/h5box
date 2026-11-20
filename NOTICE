@@ -54,6 +54,10 @@ says so in its first line):
   (libc-top-half/musl/src/setjmp/wasm32/rt.c, YAMAMOTO Takashi), which
   wasi-libc licenses under the Apache License 2.0 with LLVM Exceptions, the
   Apache License 2.0 or the MIT licence
+- src/ldso/h5box_dl.c and src/internal/h5box_dl.h, which
+  tools/toolchain/patches/wali-musl-dlopen.patch adds to wali-musl (dlopen()
+  and its family; in the C library of the w12 toolchain image, linked into
+  the programs built with it that call one of them)
 The same holds for the instructions that tools/prepare-wasm.mjs adds to a
 program (the signal poll); the tool itself stays under the Apache License
 2.0. tools/toolchain/wali_rt.c, which the toolchain image adds to the
