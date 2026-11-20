@@ -62,7 +62,20 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `pyyaml-6.0.3-cp314-cp314-linux_wasm32_wali.whl` | PyYAML 6.0.3；静态链入 libyaml 0.2.5 | MIT（`LICENSE`）；libyaml MIT（`License`） |
   | `regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl` | regex 2026.11.19 | Apache-2.0 AND CNRI-Python（`LICENSE.txt`：源自 CPython 的 `re`，CNRI 的 Python 1.6 许可；其余 Apache-2.0） |
   | `markupsafe-3.0.4-cp314-cp314-linux_wasm32_wali.whl` | MarkupSafe 3.0.4 | BSD-3-Clause（`LICENSE.txt`） |
+  | `pandas-3.1.1-cp314-cp314-linux_wasm32_wali.whl` | pandas 3.1.1 与它捆绑的部分（下一段）；h5box 的两个补丁 `pandas-noexcept.patch`、`pandas-lazy-ctypes.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause（`LICENSE`）AND 捆绑件的许可；libc++ Apache-2.0 WITH LLVM-exception |
+  | `python_dateutil-2.9.0.post0-py2.py3-none-any.whl` | python-dateutil 2.9.0.post0（纯 Python，PyPI 上发布的 wheel 原样；带一份 IANA 时区数据 `dateutil-zoneinfo.tar.gz`，公有领域） | BSD-3-Clause AND Apache-2.0（`LICENSE`：全部代码 BSD-3-Clause，2017-12-01 之后的贡献与改授权的另按 Apache-2.0） |
+  | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
+
+  pandas 的捆绑件（sdist 的 `LICENSES/` 与 `subprojects/fast_float-8.2.10/`，wheel 的 `.dist-info/licenses/` 带着其中 `pyproject.toml`
+  列出的那些）：khash（klib，MIT）、ujson（BSD-3-Clause，其中数字解码源自 TCL 的许可、ASCII 变换源自 MODP_ASCII 的 BSD-3-Clause）、
+  NumPy 的 datetime 代码（BSD-3-Clause）、musl 的片段（MIT）、Bottleneck 的滚动窗口算法（BSD-2-Clause）、dateutil 的解析代码（同 python-dateutil 的 `LICENSE`）、
+  packaging 的版本比较（Apache-2.0）、CPython 的片段（PSF-2.0）、pyperclip（BSD-3-Clause）、SAS 读取的 sas7bdat 与 haven（MIT）、
+  StatsBase.jl（MIT）、pyupgrade（MIT）、xsimd（BSD-3-Clause；wasm32 上不编，只在 x86-64、aarch64 上用）、fast_float 8.2.10
+  （Apache-2.0 OR BSL-1.0 OR MIT 任选）。`np_datetime.c` 里的日期换算改编自 Neri 与 Schneider 的算法（MIT），许可文本在 sdist 的
+  `LICENSES/NERI_SCHNEIDER_LICENSE`，但上游的 `license-files` 没列它、wheel 里没有：发布时随程序包的许可文本另附。
 
   每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
-  源码附件要带 sdist 与 libyaml 的发布包（地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`。
+  源码附件要带 sdist 与 libyaml 的发布包（地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`；python-dateutil 与 six 是 PyPI
+  上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
+  `ff70335d…932a81`）。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。

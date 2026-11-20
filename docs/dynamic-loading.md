@@ -3,8 +3,9 @@
 > 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）、第 2 步（运行时装载器：`src/runtime/dl.ts`、
 > `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）与第 3 步（盒里的 Python 能 import 编成共享库的 C 扩展：`build-python.sh`、
 > 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
-> 的“共享库”和 Python 的“C 扩展”。第 4 步的第一部分也已做：regex、markupsafe、PyYAML、numpy 从钉死的 sdist 一条命令编成盒里 pip
-> 能装的 wheel（`tools/toolchain/wheels/`），`mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。`prototypes/dynamic-loading/`
+> 的“共享库”和 Python 的“C 扩展”。第 4 步的两部分也已做：regex、markupsafe、PyYAML、numpy，再是 pandas（带纯 Python 的
+> python-dateutil、six），从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），`mkrootfs --wheels` 按清单把
+> 它们装进镜像，见“第 4 步”。`prototypes/dynamic-loading/`
 > 剩下 C++ 异常、Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
@@ -27,6 +28,8 @@
   盖住的调用点加了调用跳板；wheel 的平台标签是 `linux_wasm32_wali`。
   **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random`、long double、线程、fork 都对，
   numpy 自己的测试跑过的子集全过（第 8 条、“第 4 步”；C++ 的 throw 由钉在版本上的补丁处理，Python 一层挡住了能走到它们的输入）。
+  **pandas 3.1.1** 编成 45 个侧模块，两个钉在版本上的补丁（C++ 异常的容器声明、顶层的 `import ctypes`），各块原生代码在盒里都对；
+  一个进程 `import pandas` 之后装 54 个库（numpy 的 11 个在内），离每进程 63 个的上限还有 9 个（“第 4 步”的 pandas 一段）。
   把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。已定（11-21）：我们编、预装进镜像，由
   嵌入方按清单挑装哪些（`mkrootfs --wheels`）；配方公开，盒里 pip 离线装与经索引装也都能用（“第 4 步”）。
@@ -768,7 +771,7 @@ plain 与 Asyncify 两种）。
   类型检查过；单元 619/0；集成 1006/0（跳过的 2 条与 `main` 相同）；Chromium 317/0；Firefox 315/0；不带程序包的 Chromium 140/0；
   WebKit 311/2（照例的 600 个进程一步 `ENOMEM`，另有 `75-bigfile` 等下载事件 30 s 超时一次，与 Python 无关、没复跑，只作记录）。
 
-### 第 4 步：wheel（regex、markupsafe、PyYAML、numpy 已做）
+### 第 4 步：wheel（regex、markupsafe、PyYAML、numpy、pandas 已做）
 
 一条命令从钉死版本的 sdist 出盒里 pip 直接能装的 wheel，嵌入方按清单把它们装进镜像。用法在 [toolchain.md](toolchain.md) 的“C 扩展”
 与 [images.md](images.md) 的“Python 包”。
@@ -777,16 +780,20 @@ plain 与 Asyncify 两种）。
   sha256；`asyncify`；`build()`；装好后在盒里跑的 `check()`）。`c` 步在 `h5box-toolchain:w13` 里：缺的源码下载、全部核对 sha256，
   `python-cross.sh` 做目标解释器、构建工具 `--no-index --no-deps` 装进去，`build()` 经 `pip wheel --no-build-isolation` 出 wheel（输出全进
   `pip-wheel.log`，wasm-ld 报 signature mismatch 即失败）；`prepare` 步在宿主上（只要 Node）重打、校验。meson 的 cross file 是模板
-  `meson-cross.ini`。
+  `meson-cross.ini`。纯 Python 的包（python-dateutil、six）配方只写 `wheel="<地址> <sha256>"`：取项目在 PyPI 上发布的 wheel 原样
+  （各平台同一个，自己编只多出构建工具、产物不变），下载、核对、拷进输出目录、`check`，不起镜像。
 - **重打与校验**（`tools/wheels.mjs`，zip 的读写只用 Node 自带的 zlib）：`repack` 把每个 `.so` 过 `prepare-wasm -O`（配方说 `asyncify=yes`
   时加 `--side-asyncify`），只重写这些 `.so` 与 `RECORD`，别的条目连压缩后的字节、次序、时间、属性都照抄：同一个 wheel 两次重打逐字节
-  相同。`check` 查标签（盒里 pip 认的 48 个）、`RECORD`（每个文件的 sha256 与大小，不多不少）、每个 `.so` 是预处理过的侧模块（用运行时
-  同一份 `dylink.0` 与导入的解析）、平台 wheel 带扩展。`index` 出 PEP 503 的静态 `simple/`。
-- **可复现**：wheel 里的时间取 sdist 的 `PKG-INFO`（`SOURCE_DATE_EPOCH`）；四个包各编两次逐字节相同（numpy 的 `__config__.py` 记着构建时
-  解释器的路径：换输出目录只差这一处）。
+  相同。`check` 查标签（有一个是盒里 pip 认的 48 个之一：`py2.py3-none-any` 展开成两个，pip 认一个就装）、`RECORD`（每个文件的
+  sha256 与大小，不多不少）、每个 `.so` 是预处理过的侧模块（用运行时同一份 `dylink.0` 与导入的解析）、平台 wheel 带扩展。`index` 出
+  PEP 503 的静态 `simple/`。
+- **可复现**：wheel 里的时间取 sdist 的 `PKG-INFO`（`SOURCE_DATE_EPOCH`）；五个包各编两次逐字节相同（numpy 的 `__config__.py` 记着构建时
+  解释器的路径：换输出目录只差这一处；pandas 换了输出目录也相同）。
 - **装进镜像**（`mkrootfs --wheels`，`tools/wheels.mjs` 的 `installEntries`）：照 pip 装——`site-packages`、`.data/` 的各个 scheme、
   `console_scripts` 的脚本，`.dist-info` 加 `INSTALLER`（mkrootfs）、`REQUESTED`，`RECORD` 改成装好的文件；盒里 `pip list -v` 列出它们、
   `pip install` 认得已装、`pip uninstall` 卸得干净。只认 `check` 过的 wheel，坏的打镜像时就报错。不给清单时镜像与之前逐字节相同。
+  包要的别的包（`Requires-Dist`，带条件的按盒里的环境求值：`python_version`、`sys_platform`、`platform_machine` 等，`extra` 一律不成立）
+  镜像里没有时警告。
 - **numpy 的配方与原型的差别**：目标解释器换成 `python-cross.sh`，在第 3 步的解释器上编；不再直接调 meson，而是经 pip 与
   meson-python（`-Csetup-args=` 给 meson 的选项，仍用 numpy 自带的 meson）；C++ 不再靠包装脚本去掉 `-fexceptions`，而是补丁把
   `unique.cpp` 的编译选项改成 `-fno-exceptions`；throw 的处理见下表；产物是 wheel 而不是 `meson install` 的目录。
@@ -806,9 +813,14 @@ plain 与 Asyncify 两种）。
 | markupsafe | 3.0.4 | 10,642 | `_speedups` 4,041 → 3,815 | 14,781、16 |
 | PyYAML（带 libyaml 0.2.5） | 6.0.3 | 123,877 | `_yaml` 325,876 → 276,039 | 121,077、30 |
 | numpy | 2.5.5 | 5,276,651 | 19 个 9,257,991 → 8,007,694 | 4,988,314、1,044（内容 20.8 MB） |
+| pandas | 3.1.1 | 8,867,198 | 45 个 17,273,914 → 14,406,825 | 连同下两行 8,435,298、1,763（内容 39.8 MB） |
+| python-dateutil（纯 Python） | 2.9.0.post0 | 229,892 | — | 见上一行 |
+| six（纯 Python） | 1.17.0 | 11,050 | — | 见上一行 |
 
-（工作站 16 线程：numpy 编 16 s、预处理 25 s；regex、markupsafe、PyYAML 各几秒。镜像是演示的那份，apps-w15 的程序，47,738,268 字节、
-3,441 个条目；四个一起多 5,377,663 字节、1,106 个条目；镜像的数字是 intp 补丁之前的 numpy wheel 量的，wheel 只差 9 字节。）
+（工作站 16 线程：numpy 编 16 s、预处理 25 s；pandas 编 27 s、连预处理 57 s；regex、markupsafe、PyYAML 各几秒。镜像是演示的那份，
+apps-w15 的程序，47,738,268 字节、3,441 个条目；四个一起多 5,377,663 字节、1,106 个条目；numpy 的数字是 intp 补丁之前的 wheel 量的，
+wheel 只差 9 字节，补丁之后 4,988,371、1,044。numpy、pandas、python-dateutil、six 一起多 13,423,669 字节、2,807 个条目，七个一起多
+13,815,649 字节、2,869 个条目。）
 
 **numpy 的 C++ 异常**（`numpy-noexcept.patch`，`--fuzz=0`）。上游有两处用异常：`unique.cpp`（`np.unique` 的哈希路径）与 numpy.fft
 （只有头文件的 pocketfft 的 19 处 throw 与包装里的 try/catch）。逐处：
@@ -871,21 +883,70 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 | --- | --- | --- |
 | 静态索引 | `wheels.mjs index` 出 `simple/`，放在嵌入方的地址；盒里 `pip install --index-url …`（http 要 `--trusted-host`） | Node 里经本机的 HTTP 服务装 numpy 并跑完 `check()` 16.3 s；要给盒放行那个主机 |
 | 镜像里放 wheel、盒里离线装 | wheel 放进镜像或盒里，`pip install --no-index --find-links <目录>` | `pip install` numpy：Chromium 6.8 s、Firefox 10.7 s、WebKit 13.6 s；盒里两份（wheel 5.7 MB + 装好的 33.1 MB） |
-| 预装进镜像 | `mkrootfs --wheels numpy,…` | 镜像多 4,988,314 字节（numpy），按需取：只 `import numpy` 取约 5.04 MiB；启动不变；盒里只多第一次写的 `.pyc`（2.04 MB） |
+| 预装进镜像 | `mkrootfs --wheels numpy,…` | 镜像多 4,988,314 字节（numpy；再加 pandas、python-dateutil、six 共多 13,423,669），按需取：只 `import numpy` 取约 5.04 MiB，`import pandas` 约 11.3 MiB；启动不变；盒里只多第一次写的 `.pyc`（numpy 2.04 MB） |
 
-**测试**：`tests/integration/wheels.test.ts`（每个包装进盒里、跑 `check()`、卸干净；装进镜像的四个包；经索引、`--find-links`；pip 拒绝
-别的平台的标签、`RECORD` 对不上时 pip 照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签、`check`
-的 11 种毛病、`installEntries`、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤
-`46-wheels.mjs`。wheel 不入库：工作站的程序包 `w10/apps-d4b.tgz`（= apps-w15 加 `wheels/` 与 `SHA256SUMS`；`apps-d4.tgz` 是 intp 补丁之前的）
-带着，没有时这些用例带原因跳过。
+**pandas**（第 4 步其二，配方 `pandas.sh`）：
+
+- **构建**：pandas 3.1.1（2026-11-04 发布，要 numpy ≥ 2.3.3；sdist sha256 `05fed3e3…b859`），构建工具同 numpy，另加 versioneer 0.29
+  （`generate_version.py` 在顶层 import 它，meson 的 `project()` 一开头就跑），全部钉 sha256、离线装；用 PyPI 上的 meson 1.12.1（pandas
+  不要 numpy 那份带 `features` 的 meson），`cpp_std=c++20` 用镜像里 LLVM 23 的 libc++。wasm32 上 pandas 自己选 `scalar` 的 moments，xsimd
+  不编。出 45 个扩展：`_libs` 26 个、`_libs/tslibs` 16 个、`_libs/window` 2 个、Cython 的共享工具模块 `_cyutility`。编译告警 30 条：
+  13 条 khash 的有符号与无符号比较、8 条 `%lld` 配 `int64_t`（WALI 上 `int64_t` 是 `long`，同为 64 位，无害）、9 条 Cython 的
+  critical_section 提示；没有 signature mismatch。
+- **构建时的 numpy 替身**：pandas 的 meson 在目标解释器里 `import numpy` 取头文件目录，Cython 要 `cimport numpy` 的 `.pxd`；盒里的 numpy
+  在构建机上 import 不了（扩展是 WebAssembly）。配方从同一输出目录里 numpy 的 wheel 取出 `numpy/_core/include/` 与两个 `.pxd`，加一个只有
+  `get_include()` 的 `__init__.py`，放在 `PYTHONPATH` 上；所以先编 numpy，头文件就是盒里那份（`long` 64 位、intp 32 位）。
+- **两个补丁**（`--fuzz=0`）：
+
+  | 补丁 | 改了什么 | 与原生的差别 |
+  | --- | --- | --- |
+  | `pandas-noexcept.patch` | `window/aggregations.pyx`（Cython 的 C++）自己声明用到的 `deque`、`stack`、`unordered_map` 成员与 `signbit`，不带 `except +`（Cython 的声明有，生成的代码每处一层 try/catch，`-fno-exceptions` 编不过；摸底时漏了 `signbit`，`libcpp/cmath.pxd` 的数学函数都是 `except +`）；`bisect_left` 的 `at(mid)` 换成 `[mid]`（下标本来在界内） | 滚动 max/min/nunique 的容器长不动时进程中止，原生是 `MemoryError`，同 numpy；手写的 C++（tokenizer、fast_float 的包装、moments）与 fast_float 本来就不抛不接 |
+  | `pandas-lazy-ctypes.patch` | `pandas.errors`、`pandas.core.interchange.from_dataframe` 在顶层 `import ctypes`，改到用到它的地方（摸底时没看到：盒里的 python3 没有 ctypes，`import pandas` 原来就是 `ModuleNotFoundError: No module named '_ctypes'`） | 只有 Windows 的剪贴板异常与经交换协议从别的库转来的 frame 要 ctypes（盒里 `ModuleNotFoundError`）；`read_clipboard` 本来就是用到时才 import |
+
+- **依赖**：python-dateutil 2.9.0.post0 与 six 1.17.0，取 PyPI 上发布的 wheel（见上面的“入口与配方”）。不用 python-dateutil 3.0.0、4.0.0
+  （2026 年 10、11 月）：它们在所有平台都要 tzdata 包，pandas 要的是 ≥ 2.9.0。`mkrootfs --wheels numpy,pandas,python-dateutil,six` 不报
+  缺依赖。顺带修了两处：`check` 原来要求展开的每个标签都认得，`py2.py3-none-any` 的两个 wheel 被拒；缺依赖的警告原来丢掉所有带条件的
+  `Requires-Dist`，而 pandas 对 numpy 的要求就带 `python_version >= "3.14"`（单独的提交，先写的测试）。
+- **时区**：pandas 3 默认用标准库的 zoneinfo，读盒里的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`，用 `--programs` 挑程序时要把
+  `tzdata` 写上），不需要 tzdata 包（`check()` 核对 `find_spec("tzdata") is None`、纽约 2026-03-08 那天 23 小时）。dateutil 的
+  `tz.gettz()` 却不对：盒里是 zic 默认的 slim 文件，转换时刻在 TZif 第 2 版之后的部分与末尾的 TZ 串里，dateutil 2.9 只读第 1 版那一段
+  （slim 文件里是空的），每个时区都当成 UTC（本机拿同一份文件复现：纽约 2006–2040 年的 7 月都是 +0）。dateutil 自带的数据（2024a，
+  `dateutil.zoneinfo`）读得对，`check()` 用它测 pandas 的 dateutil 时区。要 `tz.gettz()` 对，tzdata 得用 `zic -b fat` 编（“要拍板的事”）。
+- **库数**：一个进程 `import pandas` 之后装 54 个库（pandas 43 个，numpy 11 个：`import numpy` 自己的 2 个加 `random` 的 9 个），跑完
+  `check()` 也是 54；`read_sas` 再加 `sas`、`byteswap`，`numpy.fft` 再加 1 个，是 57；两个包除去 numpy 只供测试的 6 个（`_multiarray_tests`、
+  `_umath_tests`、`_simd` 等）一共 58 个，离 63 还有 5 个。两个包的 64 个扩展逐个 import，第 64 个（这一轮是 `pandas._libs.sas`）得
+  `ImportError: … more than 63 libraries are loaded`，解释器照常（`wheels.test.ts`）。所以没有放宽上限。
+- **数字**（Node 是本机，浏览器是工作站的回归一道里的 `46-wheels`；镜像里装了 numpy、pandas、python-dateutil、six；`import pandas` 在
+  解释器里量；VmSize 是 import 后）：
+
+  | | 第一次 / 之后 | 第一次取了多少 | VmSize 第一次 / 之后 |
+  | --- | --- | --- | --- |
+  | Node，盒里 pip 装（pip 装 numpy 等四个 34.9 s，编了 `.pyc`） | 1,618 / 1,139 ms | — | 62,595 kB |
+  | Node，镜像里装好（新盒，没有 `.pyc`；两次） | 6,840–7,492 / 1,090–1,170 ms | — | 75,063 / 62,595 kB |
+  | Chromium（工作站；本机） | 9,280 / 1,376 ms（6,256 / 841 ms） | 115 个请求、11.25 MiB | 74,843 / 62,683 kB |
+  | Firefox（工作站） | 9,099 / 1,530 ms | 同上 | 75,375 / 62,683 kB |
+  | WebKit（工作站，只作记录） | 10,013 / 1,907 ms | 同上 | 75,303 / 62,683 kB |
+
+  镜像路第一次慢在编 `.pyc`（pip 路装的时候编过了）；盒里 pip 装、跑 `check()`、卸掉（本机 Node）51 s，镜像里直接跑 `check()` 8.3 s。
+- **没做的**：pandas 自带的测试（“没查清”）；pyarrow（pandas 的可选依赖，C++，等第 5 步）与别的可选依赖（openpyxl、lxml 等）；`read_clipboard`
+  与经交换协议从别的库转来的 frame（要 ctypes）。
+
+**测试**：`tests/integration/wheels.test.ts`（每个包连同它要的、从同一目录装进盒里，跑 `check()`，卸干净；装进镜像的七个包；numpy、
+pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64 个库；经索引、`--find-links`；pip 拒绝别的平台的标签、`RECORD` 对不上时 pip
+照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签与标签组、`check` 的 12 种毛病、`installEntries`、
+依赖的条件、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤 `46-wheels.mjs`（numpy 的两条路；
+装了 numpy 与 pandas 的镜像里 import pandas 并算一个结果）。wheel 不入库：工作站的程序包 `w10/apps-d4p.tgz`（= `apps-d4b.tgz` 加 pandas、
+python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，没有时这些用例带原因跳过。
 工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
 `results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
 程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
 （控制台 `kernel bug in read`，WebKit 一页的内存额度）与它带出的控制台一步，和 `45-python` 的 asyncio 用例里“5 个 0.3 s 的 sleep 并发在 1 s 内
 完成”这一时限断言（纯 Python、与扩展无关；那一轮 WebKit 很慢，`46-wheels` 里第一次 import numpy 用了 10.8 s，前一轮 3.4 s），没有复跑。
+pandas 之后的 d4fdcff（程序包 `w10/apps-d4p.tgz`，`results/d4p-d4fdcff-1121-023936`，694 s）：类型检查过；单元 640/0；集成 1034/0（跳过的
+2 条与 `main` 相同）；Chromium 321/0；Firefox 319/0；不带程序包的 Chromium 141/0；WebKit 316/1（照例的 600 个进程一步 `ENOMEM`，只作记录）。
 
-没做的：pillow、lxml、pandas（下一批；pandas 的摸底见下表）；wheel 里的 `.pyc`（上面的数字）；Asyncify 的 wheel（四个包都用默认的
-(ii)，配方的 `asyncify=yes` 没有包用到）；把 wheel 发成索引（第一条路的脚本有了，地址没有）。
+没做的：pillow、lxml；wheel 里的 `.pyc`（上面的数字）；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
+把 wheel 发成索引（第一条路的脚本有了，地址没有）。
 
 ### 各包在哪一步之后可用
 
@@ -897,28 +958,13 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 | numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4（已做） | 配方 `wheels/numpy.sh`；C++ 的 throw 由补丁处理（“第 4 步”的表），只有内存不够时中止而不是 `MemoryError`；测试子集见“第 4 步” |
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
-| pandas | Cython 的 C/C++ + numpy；meson-python | 4（下一批） | 摸底（3.1.1，2026-11-04，要 numpy ≥ 2.3.3，sdist sha256 `05fed3e3…b859`）见下 |
+| pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，两个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用 |
 | matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
 | pydantic-core、jiter | Rust（PyO3） | 6 | |
 | cryptography | Rust + OpenSSL | 6 | OpenSSL 已有交叉编译的做法（`build-python.sh`） |
 | scipy | C、C++、Fortran、BLAS/LAPACK | 不在计划里 | 工具链没有到 wasm32 的 Fortran 编译器；也要 BLAS |
 
-**pandas 的摸底**（读 3.1.1 的源码与构建文件，没有编）：
-
-- **不等第 5 步的 C++ 异常就能编。** 手写的 C++（`_libs/src/parser/tokenizer.cpp`、`fast_float_wrappers.cpp`、`simd/moments_scalar.cpp`）
-  与捆绑的 fast_float 不抛不接；xsimd 只在 x86-64 与 aarch64 上用（wasm32 走 `scalar`）。要 C++ 异常的只有 `_libs/window/aggregations.pyx`
-  （`cython_language=cpp`）：它 `cimport` 的 `libcpp` 的 `deque`、`stack`、`unordered_map` 在 Cython 的声明里构造函数、`at`、`push_back`、
-  `push` 带 `except +`，生成的代码就有 try/catch。要改的：在这个文件里自己声明这三个容器（只声明用到的成员、不带 `except +`，`bisect_left`
-  里的 `at(mid)` 换成 `[mid]`，下标本来就在界内），约 30 行、做成钉在版本上的补丁；内存不够时从 abort 而不是 `MemoryError`，同 numpy。
-- **构建**：meson-python ≥ 0.19、meson ≥ 1.2.3、Cython > 3.1（3.3.1 合）、versioneer、wheel，C++20（`cpp_std=c++20`，LLVM 23 的 libc++ 有）；
-  meson 在目标解释器里 `import numpy` 取头文件目录（`pandas/meson.build`）：交叉时目标的 numpy 不能在构建机上 import，配方里放一个只给
-  `get_include()`（指向 numpy wheel 里的 `numpy/_core/include`）的替身包。
-- **扩展模块 45 个**（`_libs` 26 个、`_libs/tslibs` 16 个、`_libs/window` 2 个、Cython 的共享工具模块 `_cyutility`），加上 numpy 的 19 个共 64 个，
-  超过每进程 63 个的上限。`import pandas` 实际装多少没量（numpy 自己 `import` 后 2 个，用过 linalg、fft、random 后 12 个）；若接近上限，要
-  放宽 libc 里的 `H5BOX_DL_MAX_LIBS`（`wali-musl-dlopen.patch`）与 `dl.ts` 的 `MAX_LIBS`：新的工具链镜像、重编 python3.wasm 与回归。
-- **别的依赖**：`python-dateutil`（纯 Python，带 `six`）；`tzdata` 只在 win32 与 emscripten 上要（盒里有 IANA 的时区数据）；没有别的原生包。
-- **估量**：配方与 aggregations 的补丁、构建时的 numpy 替身、`check()` 与 pandas 测试的子集 2–3 天；若库数要放宽，另加 1–2 天（镜像、
-  python3.wasm、整套回归）。
+python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方只是钉住版本与 sha256）。
 
 ## 要拍板的事
 
@@ -930,6 +976,10 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 3. **(i)/(ii) 的默认**（已定）：(ii)（不过 Asyncify）为默认，个别包按需 (i)。
 4. **libc 的默认可见性**：要重建镜像（静态程序的代码不变，只是名字段里的可见性），之后编的 Rust 镜像随之重建。
 5. **execve 的展开方式**（第 5 步前定）：陷阱错误对象（依赖引擎行为，要三种浏览器都验）还是 exec 换 Worker（与引擎无关，每次 exec 多起或多取一个 Worker）。
+6. **tzdata 编成 fat**：`build-tzdata.sh` 用 zic 默认的 slim，dateutil 2.9 的 `tz.gettz()` 读它每个时区都是 UTC（“第 4 步”的 pandas 一段）。
+   `zic -b fat`（Debian 的做法）让每个文件再带一份 32 位的转换表：本机用 2026f 量，时区文件 206,112 → 407,989 字节，打成 tar.gz
+   74,866 → 140,746 字节；dateutil 到 2037 年都对（2038 年起又成了标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧。要换就重编
+   `tzdata.tar.gz`、换程序包；不换就记成已知限制（现在的做法）。
 
 ## 风险
 
@@ -975,8 +1025,8 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
 - **wheel 里带不带 `.pyc`**：量了（“第 4 步”：第一次 `import numpy` 快约 0.6 s，镜像多 4 MB），还没做；做法要定（构建机的 Python 出
   unchecked-hash 的 `.pyc` 放进 wheel，还是放在 wheel 之外给 mkrootfs）。
-- **pandas 之后的库数**：numpy 加 pandas 的扩展模块共 64 个，超过每进程 63 个的上限；一个进程实际 import 到多少个没量（numpy 自己
-  `import` 后是 2 个、用过 linalg、fft、random 后 12 个）。上限在 libc 里（`wali-musl-dlopen.patch` 的 `H5BOX_DL_MAX_LIBS`）与 `dl.ts`。
+- **pandas 的测试集**：pandas 自带的测试没在盒里跑（只跑了 `check()`），`long` 比 `Py_ssize_t` 宽、没有浮点异常位之类的平台差异在 pandas
+  里还有多少没查。
 
 ## 重跑原型
 
@@ -1022,3 +1072,7 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
   meson 1.12.1（Apache-2.0）、meson-python 0.22.1（MIT）、Cython 3.3.1（Apache-2.0）、pyproject-metadata 0.12.1（MIT）、packaging 26.3
   （Apache-2.0 OR BSD-2-Clause），以及 wali-musl 的源码包（MIT，与镜像同一提交）、Playwright 1.63 的镜像（Apache-2.0，跑浏览器探测）：
   都只在工作站上用来试编、试跑，不进仓库与产物，`NOTICE` 未动。SQLite（公有领域）是 Python 构建本来就用的那份。
+- 第 4 步其二：pandas 3.1.1（BSD-3-Clause 与它捆绑件的许可，逐个见 [third-party-programs.md](third-party-programs.md)）、python-dateutil
+  2.9.0.post0（BSD-3-Clause AND Apache-2.0）、six 1.17.0（MIT），编出与取来的 wheel 随程序包发、不入库；构建工具另加 versioneer 0.29
+  （Unlicense，只在构建机上用）。两个 pandas 补丁改的是 pandas 的文件（仍是它的许可），补丁里自己写的部分 `Apache-2.0 OR MIT`。
+  IANA 的 tzdata 2026f（公有领域）只在本机用来量 slim 与 fat 的大小。

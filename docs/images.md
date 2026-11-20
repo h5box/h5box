@@ -148,11 +148,13 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## Python 包
 
-程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、PyYAML、regex、MarkupSafe：[toolchain.md](toolchain.md) 的“C 扩展”）
-不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进 `/usr/lib/python3.14/site-packages`：
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、PyYAML、regex、MarkupSafe 与纯 Python 的 python-dateutil、six：
+[toolchain.md](toolchain.md) 的“C 扩展”）不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进
+`/usr/lib/python3.14/site-packages`：
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python-dateutil,six   # pandas 连同它要的
 ```
 
 - 名字按 pip 的规则比较（`PyYAML`、`pyyaml`、`py_yaml` 是一个）；每个名字在 `wheels/` 里要恰好有一个 wheel。用 `--programs` 挑程序时
@@ -169,6 +171,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
   上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
+- pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
+  不要 tzdata 包。python-dateutil 的 `tz.gettz()` 读不了这份 slim 格式的数据、每个时区都当成 UTC，用 `dateutil.zoneinfo` 或标准库的
+  zoneinfo（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。
 
 各包让演示的镜像（`demo/apps` 是 apps-w15 的程序）大多少（压缩后的镜像字节、条目；内容是解开的字节）：
 
@@ -179,10 +184,13 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
 | pyyaml | 121,077 | 30 | 500,503 |
 | numpy | 4,988,314 | 1,044 | 20,785,947 |
 | 四个 | 5,377,663 | 1,106 | — |
+| numpy、pandas、python-dateutil、six | 13,423,669 | 2,807 | 60,603,773 |
+| 七个 | 13,815,649 | 2,869 | — |
 
 镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
 启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次
-`import numpy` 取 45 个请求、5.03 MiB，之后不再取（`tests/e2e/steps/46-wheels.mjs`）。
+`import numpy` 取 45 个请求、5.03 MiB，之后不再取（`tests/e2e/steps/46-wheels.mjs`）。带 numpy 与 pandas 的镜像同样（启动 2 个请求、
+0.95 MiB，第一个请求不变），第一次 `import pandas` 取 115 个请求、11.25 MiB。
 
 ## 放自己的文件
 

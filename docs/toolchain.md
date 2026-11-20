@@ -571,17 +571,22 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
 - 函数类型与 CPython 调它的指针类型不符（getter 少 closure、`METH_NOARGS` 只声明一个参数、`METH_VARARGS | METH_KEYWORDS`
   的函数少一个参数、`tp_call` 少参数）：x86 上无害，WebAssembly 里会陷入；调用跳板盖住的调用点上照常（清单见 dynamic-loading.md
   的“第 3 步”），跳板之外的（类型槽、库之间的回调）仍会陷入，只能逐包改。
-- 不能用或要改的：要 C++ 异常的（第 5 步）；Rust/PyO3（第 6 步）；以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、
-  `Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
+- 不能用或要改的：要 C++ 异常的（第 5 步；只经 Cython 的 `libcpp` 声明用到的可以像 `pandas-noexcept.patch` 那样自己声明成员）；
+  要 ctypes 的（解释器不带它；在顶层 `import ctypes` 的包连 import 都不行，pandas 是改成用到时才 import）；Rust/PyO3（第 6 步）；
+  以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、`Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
   fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
 
 **PyPI 上的包：一条命令出 wheel**（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。`tools/toolchain/wheels/` 每个包一个配方
-（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`：版本、sdist 与构建工具的地址和 sha256、要不要第三方 C 库、预处理的方式、
-`build()` 怎样编、`check()` 装好后在盒里跑什么），入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
+（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`、`pandas.sh`：版本、sdist 与构建工具的地址和 sha256、要不要第三方 C 库、预处理的
+方式、`build()` 怎样编、`check()` 装好后在盒里跑什么；纯 Python 的 `python-dateutil.sh`、`six.sh` 只钉 PyPI 上发布的 wheel 与它的 sha256），
+入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
 
 ```sh
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站 16 线程：编 16 s、预处理 25 s
 # out/wheels/numpy-2.5.5-cp314-cp314-linux_wasm32_wali.whl：.so 已预处理、RECORD 对得上
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pandas out/wheels  # 要 out/wheels 里已有 numpy 的 wheel；编 27 s、连预处理 57 s
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh python-dateutil out/wheels   # 纯 Python：下载、核对、check，不起镜像
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh six out/wheels
 ```
 
 - 两步：`c` 在工具链镜像里交叉编译（源码与构建工具的 wheel 缺了才下载，都核对 sha256；`python-cross.sh` 做目标解释器，构建工具
@@ -593,8 +598,9 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站
 - 同一份源码、同一个输出目录编两次，wheel 逐字节相同（zip 里的时间取 sdist 的 `PKG-INFO`；numpy 的 `__config__.py` 记着构建时
   解释器的路径，换输出目录只差这一处）。
 - 加一个包：照抄最像的配方。纯 setuptools 的（regex、markupsafe）`build()` 两行；带 C 库的照 pyyaml（库以 `-fPIC -fvisibility=hidden`
-  编成静态库、链进扩展，不导出）；meson-python 的照 numpy（`meson_cross` 写出 `meson-cross.ini`，`-Csetup-args=` 给 meson 的选项）。
-  要改上游源码就做成钉在版本上的补丁（`patch --fuzz=0`，上游一变当场失败）。
+  编成静态库、链进扩展，不导出）；meson-python 的照 numpy（`meson_cross` 写出 `meson-cross.ini`，`-Csetup-args=` 给 meson 的选项）；
+  编译时要 numpy 的头文件的照 pandas（`$out` 里 numpy 的 wheel 做成只有 `get_include()` 的替身，放在 `PYTHONPATH` 上）；纯 Python 的照
+  six（`wheel=`）。要改上游源码就做成钉在版本上的补丁（`patch --fuzz=0`，上游一变当场失败）。
 
 `tools/wheels.mjs`（只要 Node）：
 
@@ -639,7 +645,7 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载；大于 2^31 的整数求和。C 扩展在
 `tests/integration/python-ext.test.ts`（Chromium、Firefox 跑其中的跳板、线程与 fork）：跳板的每个调用点、线程、fork、subprocess、
 multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。PyPI 上的包在 `tests/integration/wheels.test.ts`
-（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy）与浏览器步骤 `46-wheels.mjs`。
+（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy；pandas 一个进程的库数）与浏览器步骤 `46-wheels.mjs`。
 
 ## sqlite3
 
