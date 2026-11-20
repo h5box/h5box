@@ -173,8 +173,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python
   上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 - pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
-  不要 tzdata 包。python-dateutil 的 `tz.gettz()` 读不了这份 slim 格式的数据、每个时区都当成 UTC，用 `dateutil.zoneinfo` 或标准库的
-  zoneinfo（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。
+  不要 tzdata 包。python-dateutil 的 `tz.gettz()`（pandas 的 `"dateutil/…"` 时区）也读这份数据：`tzdata.tar.gz` 是 `zic -b fat` 编的，
+  到 2037 年都对，2038 年起它给全年标准时间（只读 32 位的那一段）；标准库的 zoneinfo 没有这个年限（[dynamic-loading.md](dynamic-loading.md)
+  的“第 4 步”）。用 slim 数据的旧程序包（`apps-d4p-pyc.tgz` 及以前）里 `tz.gettz()` 把每个时区都当成 UTC。
 
 各包让演示的镜像（`demo/apps` 是 apps-w15 的程序）大多少（压缩后的镜像字节、条目；内容是解开的字节）：
 

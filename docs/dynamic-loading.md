@@ -36,7 +36,8 @@
 
 ## 现状
 
-- `python3.wasm`（`tools/toolchain/build-python.sh`）：标准库的 88 个扩展模块仍编在里面，别的经 dlopen 装（`-rdynamic` 链接，第 3 步）。
+- `python3.wasm`（`tools/toolchain/build-python.sh`）：标准库的 91 个扩展模块仍编在里面（第 3 步时 88 个，之后加了 `_bz2`、`_lzma`、
+  `_zstd`），别的经 dlopen 装（`-rdynamic` 链接，第 3 步）。
 - w12 起 wali-musl 的 dlopen 一族经四个导入问运行时（第 1 步），第 2 步起运行时真的装：`-rdynamic` 链、预处理过的主程序能 dlopen
   预处理过的侧模块（`tests/programs/dl/`、`tests/integration/dl.test.ts`）。
 - 进程运行时（`src/runtime/process.ts`）：一个线程一个 Worker、各自实例化同一个模块、共用一块内存；每个实例**有自己的函数表**
@@ -651,7 +652,8 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 ### 第 3 步：Python 带动态装载（已做）
 
-发布的 `python3.wasm` 能 `import` 编成侧模块的 C 扩展；标准库的 88 个模块仍编在解释器里，启动时不装任何库。用法（怎样的扩展能用、
+发布的 `python3.wasm` 能 `import` 编成侧模块的 C 扩展；标准库的模块仍编在解释器里（那时 88 个，加了 bz2、lzma、zstd 之后 91 个），
+启动时不装任何库。用法（怎样的扩展能用、
 怎样交叉编译一个）写在 [toolchain.md](toolchain.md) Python 一节的“C 扩展”。
 
 - **构建**（`tools/toolchain/build-python.sh`，镜像 `h5box-toolchain:w13`）：`ac_cv_func_dlopen=yes`、`ac_cv_lib_dl_dlopen=yes`
@@ -803,6 +805,19 @@ plain 与 Asyncify 两种）。
   `PyArray_PyIntAsIntp` 对精确的 int 走的快路径把 C long 直接转成 `npy_intp`，跳过了一般路径里“long 比 intp 宽”时的范围检查——主流平台
   没有这种组合，盒里有（long 64 位、intp 32 位）：`np.empty(2**32 + 5)` 得 5 个元素、`np.arange(5)[2**32 + 1]` 得第 1 个元素、
   `np.dtype((np.int8, (2**32 + 2,)))` 的形状是 `(2,)`。快路径改走同一个检查，得 `OverflowError`；numpy 的 `check()` 核对这几种。
+  同一个补丁后来又加两处（也是单独的提交、先写的测试）：一元 ufunc 对单个标量的快路径（`ufunc_object.c` 的 `try_trivial_scalar_call`，
+  分派缓存里已有 intp 那一项、即这个 ufunc 对小的 Python int 调过一次之后才走）把 `PyLong_AsLongAndOverflow` 返回的 `long` 直接赋给
+  `npy_intp`，`overflow` 只管超出 `long` 的：`np.abs(5)` 之后 `np.abs(2**40 + 7)` 得 `np.int32(7)`、`np.abs(2**31)` 得 `-2147483648`，
+  `negative`、`square`、`sign` 同样。现在放不进 `npy_intp` 的退回主路径，按 int64 算，同第一次调用。`nditer` 的 `multi_index`、`index`、
+  `iterindex` 的设置与 `nested_iters` 的 `axes`（`nditer_pywrap.c` 四处 `PyLong_AsLong` 直接进 `npy_intp`）把 2³² + 1 当成位置 1、轴 1，
+  现在得 `OverflowError`（轴得它原有的 `ValueError`）。`check()` 核对四个一元 ufunc 先小后大的值与 dtype 和 nditer 的四种输入。
+  不归这里的：二元 ufunc 对这样的 int（`np.add(2**40, 1)`）得 `OverflowError`，是 NEP 50 的规则（Python int 按默认整数，这里是 int32），
+  报错而不是截断。
+  同类写法的核对：`multiarray/common.c` 取子数组 dtype 的形状（约 422、426 行）读的是构造 dtype 时已按 intp 换算、核对过的元组，
+  不会截断（经 `__setstate__` 能塞进别的元组，那在任何平台都不核对，pickle 本来就等于执行代码）；`umath/scalarmath.c.src` 的
+  `IS_SAFE(NPY_LONG, …)` 让 `long` 放不进的类型不走 `PyLong_AsLongAndOverflow`。pandas 手写的 C（tokenizer、ujson、np_datetime、
+  pd_datetime）里没有把 `long` 当 `npy_intp`/`Py_ssize_t` 用的地方：`PyLong_AsLong` 进 `int`、`npy_int32` 的几处（时区偏移的秒数、
+  年月日时分秒）与 64 位 Linux 上的行为相同，值也都有 Python 的 datetime 限着。
 - **装载器的缺陷，修了**（单独的提交，先写的测试）：wali-musl 的 `<fenv.h>` 把 `fetestexcept` 等声明成 wali 模块的导入，静态程序用 libc
   自己的定义，侧模块里却留成 `wali.fetestexcept`，运行时给的是返回 `-ENOSYS` 的桩（numpy 每次运算后都调）。现在 wali 的导入运行时
   没有实现时，用程序或已装的库里同名的定义（`tests/programs/dl/libbasic.c` 的 `lib_fenv`）。
@@ -812,15 +827,17 @@ plain 与 Asyncify 两种）。
 | regex | 2026.11.19 | 353,583（264,414） | `_regex` 779,740 → 763,754 | 351,364、20（261,021、16） |
 | markupsafe | 3.0.4 | 21,252（10,642） | `_speedups` 4,041 → 3,815 | 21,675、19（14,781、16） |
 | PyYAML（带 libyaml 0.2.5） | 6.0.3 | 219,101（123,877） | `_yaml` 325,876 → 276,039 | 208,013、50（121,077、30） |
-| numpy | 2.5.5 | 6,813,094（5,276,651） | 19 个 9,257,991 → 8,007,694 | 6,451,384、1,242（4,988,371、1,044；内容 20.8 MB） |
-| pandas | 3.1.1 | 12,881,212（8,867,198） | 45 个 17,273,914 → 14,406,825 | 连同下两行 12,300,636、2,111（8,435,298、1,763；内容 39.8 MB） |
+| numpy | 2.5.5 | 6,813,219（5,276,651） | 19 个 9,258,344 → 8,007,955 | 6,451,384、1,242（4,988,371、1,044；内容 20.8 MB） |
+| pandas | 3.1.1 | 12,882,172（8,867,198） | 45 个 17,273,914 → 14,406,825 | 连同下两行 12,300,636、2,111（8,435,298、1,763；内容 39.8 MB） |
 | python-dateutil（纯 Python） | 2.9.0.post0 | 229,892 | — | 见上一行 |
 | six（纯 Python） | 1.17.0 | 11,050 | — | 见上一行 |
 
 （工作站 16 线程：numpy 编 16 s、预处理 25 s；pandas 编 27 s、连预处理 57 s；regex、markupsafe、PyYAML 各几秒。镜像是演示的那份，
 apps-w15 的程序，47,738,268 字节、3,441 个条目；四个一起多 5,377,663 字节、1,106 个条目；numpy 的数字是 intp 补丁之前的 wheel 量的，
 wheel 只差 9 字节，补丁之后 4,988,371、1,044。numpy、pandas、python-dateutil、six 一起多 13,423,669 字节、2,807 个条目，七个一起多
-13,815,649 字节、2,869 个条目。）
+13,815,649 字节、2,869 个条目。wheel 与扩展两列是后来重编的：numpy 的补丁多了两处、pandas 多带一个许可文件，wheel 各大 125、960 字节，
+numpy 的扩展预处理后大 261 字节、pandas 的不变；镜像一列是重编之前量的。重编之后各编两次：pandas 逐字节相同，numpy 只差 `__config__.py`
+记的输出目录。）
 
 **numpy 的 C++ 异常**（`numpy-noexcept.patch`，`--fuzz=0`）。上游有两处用异常：`unique.cpp`（`np.unique` 的哈希路径）与 numpy.fft
 （只有头文件的 pocketfft 的 19 处 throw 与包装里的 try/catch）。逐处：
@@ -852,7 +869,10 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
   - 测试的假设：`TestLdexp.test_ldexp_overflow` 把 `np.iinfo("l").max` 当 Python int 传给 `ldexp`，以为默认整数放得下；这里 `long` 是 int64、
     默认整数 intp 是 int32，按 NEP 50 得 `OverflowError`（32 位 Linux 的 `long` 本身是 32 位，64 位的 `long` 就是 intp）。
   - 我们的缺陷，已修：`TestRavelUnravelIndex.test_big_indices`（上面的 intp 补丁；修后 `test_index_tricks` 全过）。
-- 没跑的：`_core/tests` 的其余模块（`test_datetime`、`test_ufunc`、`test_regression`、`test_api`、`test_nditer` 等）、`f2py`、`typing`、`testing`、
+- 一元 ufunc 与 nditer 的补丁前后（同上，另加一个 pytest 插件在 import numpy 之后放一个空的 `ctypes` 模块，让顶层 `import ctypes` 的
+  `test_ufunc` 收集得起来，用到 ctypes 的那一条跳过）：`test_ufunc` 858 过、9 跳过、7 xfail，`test_scalarmath` 357 过、7 跳过，
+  `test_nep50_promotions` 441 过、2 跳过，`test_nditer` 929 过、1 跳过、1 xfail，前后相同（这几个模块都没有测到这处截断）。
+- 没跑的：`_core/tests` 的其余模块（`test_datetime`、`test_regression`、`test_api` 等）、`f2py`、`typing`、`testing`、
   `matrixlib`、`ctypeslib`；567 条跳过多是 numpy 按平台条件跳的，没逐条看。
 
 **数字**（numpy；Node 是本机的 Node 22.23，浏览器是工作站的回归一道里的 `46-wheels`，Chromium 另有本机）：
@@ -896,22 +916,24 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 - **构建时的 numpy 替身**：pandas 的 meson 在目标解释器里 `import numpy` 取头文件目录，Cython 要 `cimport numpy` 的 `.pxd`；盒里的 numpy
   在构建机上 import 不了（扩展是 WebAssembly）。配方从同一输出目录里 numpy 的 wheel 取出 `numpy/_core/include/` 与两个 `.pxd`，加一个只有
   `get_include()` 的 `__init__.py`，放在 `PYTHONPATH` 上；所以先编 numpy，头文件就是盒里那份（`long` 64 位、intp 32 位）。
-- **两个补丁**（`--fuzz=0`）：
+- **三个补丁**（`--fuzz=0`）：
 
   | 补丁 | 改了什么 | 与原生的差别 |
   | --- | --- | --- |
   | `pandas-noexcept.patch` | `window/aggregations.pyx`（Cython 的 C++）自己声明用到的 `deque`、`stack`、`unordered_map` 成员与 `signbit`，不带 `except +`（Cython 的声明有，生成的代码每处一层 try/catch，`-fno-exceptions` 编不过；摸底时漏了 `signbit`，`libcpp/cmath.pxd` 的数学函数都是 `except +`）；`bisect_left` 的 `at(mid)` 换成 `[mid]`（下标本来在界内） | 滚动 max/min/nunique 的容器长不动时进程中止，原生是 `MemoryError`，同 numpy；手写的 C++（tokenizer、fast_float 的包装、moments）与 fast_float 本来就不抛不接 |
   | `pandas-lazy-ctypes.patch` | `pandas.errors`、`pandas.core.interchange.from_dataframe` 在顶层 `import ctypes`，改到用到它的地方（摸底时没看到：盒里的 python3 没有 ctypes，`import pandas` 原来就是 `ModuleNotFoundError: No module named '_ctypes'`） | 只有 Windows 的剪贴板异常与经交换协议从别的库转来的 frame 要 ctypes（盒里 `ModuleNotFoundError`）；`read_clipboard` 本来就是用到时才 import |
+  | `pandas-neri-schneider-license.patch` | `pyproject.toml` 的 `license-files` 加上 `LICENSES/NERI_SCHNEIDER_LICENSE`（`np_datetime.c` 的日期换算改编自那份 MIT 代码，sdist 里有它，上游没列，wheel 里原来没有）；`check()` 核对装好的 pandas 带着它 | wheel 的 `.dist-info/licenses/` 多这一个文件、`METADATA` 多一行 `License-File`，代码不变 |
 
 - **依赖**：python-dateutil 2.9.0.post0 与 six 1.17.0，取 PyPI 上发布的 wheel（见上面的“入口与配方”）。不用 python-dateutil 3.0.0、4.0.0
   （2026 年 10、11 月）：它们在所有平台都要 tzdata 包，pandas 要的是 ≥ 2.9.0。`mkrootfs --wheels numpy,pandas,python-dateutil,six` 不报
   缺依赖。顺带修了两处：`check` 原来要求展开的每个标签都认得，`py2.py3-none-any` 的两个 wheel 被拒；缺依赖的警告原来丢掉所有带条件的
   `Requires-Dist`，而 pandas 对 numpy 的要求就带 `python_version >= "3.14"`（单独的提交，先写的测试）。
 - **时区**：pandas 3 默认用标准库的 zoneinfo，读盒里的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`，用 `--programs` 挑程序时要把
-  `tzdata` 写上），不需要 tzdata 包（`check()` 核对 `find_spec("tzdata") is None`、纽约 2026-03-08 那天 23 小时）。dateutil 的
-  `tz.gettz()` 却不对：盒里是 zic 默认的 slim 文件，转换时刻在 TZif 第 2 版之后的部分与末尾的 TZ 串里，dateutil 2.9 只读第 1 版那一段
-  （slim 文件里是空的），每个时区都当成 UTC（本机拿同一份文件复现：纽约 2006–2040 年的 7 月都是 +0）。dateutil 自带的数据（2024a，
-  `dateutil.zoneinfo`）读得对，`check()` 用它测 pandas 的 dateutil 时区。要 `tz.gettz()` 对，tzdata 得用 `zic -b fat` 编（“要拍板的事”）。
+  `tzdata` 写上），不需要 tzdata 包（`check()` 核对 `find_spec("tzdata") is None`、纽约 2026-03-08 那天 23 小时）。dateutil 2.9 的
+  `tz.gettz()` 只读 TZif 第 1 版（32 位）那一段：zic 默认的 slim 文件里那一段是空的，它把每个时区都当成 UTC（悄悄算错）；所以
+  `build-tzdata.sh` 改成 `zic -b fat`（“要拍板的事”第 6 条），每个文件再带一份到 2037 年的 32 位转换表，dateutil 到 2037 年都对（2038 年起
+  它给全年标准时间），musl、标准库 zoneinfo 读的 64 位部分不变。python-dateutil 的 `check()` 核对 `tz.gettz()` 读系统的数据（纽约、柏林、
+  上海、悉尼、2037 年、1990 年），pandas 的 `check()` 用 `"dateutil/Europe/Berlin"` 与 dateutil 自带的数据（2024a，`dateutil.zoneinfo`）。
 - **库数**：一个进程 `import pandas` 之后装 54 个库（pandas 43 个，numpy 11 个：`import numpy` 自己的 2 个加 `random` 的 9 个），跑完
   `check()` 也是 54；`read_sas` 再加 `sas`、`byteswap`，`numpy.fft` 再加 1 个，是 57；两个包除去 numpy 只供测试的 6 个（`_multiarray_tests`、
   `_umath_tests`、`_simd` 等）一共 58 个，离 63 还有 5 个。两个包的 64 个扩展逐个 import，第 64 个（这一轮是 `pandas._libs.sas`）得
@@ -936,19 +958,19 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
   | --- | --: | --: | --: | --: |
   | `tests/window`（补丁改的 aggregations） | 8,724 | 0 | 340 | 55 s |
   | `tests/groupby` | 22,631 | 0 | 871 | 200 s |
-  | `tests/io/parser` | 4,832 | 10 | 404 | 62 s |
-  | `tests/io/json` | 1,101 | 21 | 130 | 38 s |
-  | `tests/tslibs` | 736 | 4 | 29 | 7 s |
+  | `tests/io/parser` | 4,842（4,832） | 0（10） | 404 | 57 s |
+  | `tests/io/json` | 1,122（1,101） | 0（21） | 130 | 30 s |
+  | `tests/tslibs` | 740（736） | 0（4） | 29 | 6 s |
   | `tests/libs`、`tests/reshape/merge`、`tests/tseries/offsets` | 1,134、1,404、5,194 | 0 | 9、33、377 | 4、14、23 s |
-  | `tests/scalar`、`tests/indexes/datetimes`（`--continue-on-collection-errors`） | 3,646、2,552 | 52、73 | 119、179 | 23、23 s |
+  | `tests/scalar`、`tests/indexes/datetimes`（`--continue-on-collection-errors`） | 3,698、2,625（3,646、2,552） | 0、0（52、73） | 119、179 | 16、17 s |
 
-  逐条归类，没有我们的缺陷：
-  - 平台差异，解释器没带 `_bz2`、`_lzma`（toolchain.md 的“编进去的模块”）：parser 的 10 条、json 的 21 条都是 bz2、xz、tar.xz 的压缩。
-  - 平台差异，盒里的 tzdata 是 slim、dateutil 2.9 读不出（上面的“时区”）：tslibs 的 4 条（`test_dateutil_tzfile_matches_zoneinfo`，
-    pandas 自己对另一种写法已标了同样的原因跳过）、scalar 的 52 条与 datetimes 的 71 条，都是 `dateutil/…` 或 `gettz(…)` 的时区。
-  - 测试的假设：盒里没有 `locale` 命令，`tm.get_locales()` 在收集时就 `FileNotFoundError`（scalar、datetimes 各一个模块没收集）。
-  - numpy 在 intp 32 位上的缺陷，没修（“没查清”）：datetimes 的 `test_date_range_multiplication_overflow`、
-    `test_date_range_int64_overflow_non_recoverable` 得 `FloatingPointError` 而不是 `OutOfBoundsDatetime`。
+  括号里是合入时的结果，没括号的是修了下面前三类之后（时区数据 fat、解释器带 bz2 与 lzma、numpy 的补丁）。前三类都是：
+  - 解释器没带 `_bz2`、`_lzma`：parser 的 10 条、json 的 21 条都是 bz2、xz、tar.xz 的压缩。解释器带上之后全过。
+  - 盒里的 tzdata 是 slim、dateutil 2.9 读不出（上面的“时区”）：tslibs 的 4 条（`test_dateutil_tzfile_matches_zoneinfo`）、scalar 的
+    52 条与 datetimes 的 71 条，都是 `dateutil/…` 或 `gettz(…)` 的时区。编成 fat 之后全过。
+  - numpy 的一元 ufunc 对宽的 Python int 截断（上面“numpy 的缺陷”）：datetimes 的 `test_date_range_multiplication_overflow`、
+    `test_date_range_int64_overflow_non_recoverable` 得 `FloatingPointError` 而不是 `OutOfBoundsDatetime`。修了之后过。
+  - 仍在的（测试的假设）：盒里没有 `locale` 命令，`tm.get_locales()` 在收集时就 `FileNotFoundError`（scalar、datetimes 各一个模块没收集）。
 - **没做的**：pyarrow（pandas 的可选依赖，C++，等第 5 步）与别的可选依赖（openpyxl、lxml 等）；`read_clipboard` 与经交换协议从别的库转来的
   frame（要 ctypes）；pandas 别的测试模块（`tests/frame`、`tests/series`、`tests/arithmetic`、`tests/io` 的其余等）。
 
@@ -980,7 +1002,8 @@ pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64
 依赖的条件、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤 `46-wheels.mjs`（numpy 的两条路；
 装了 numpy 与 pandas 的镜像里 import pandas 并算一个结果）。wheel 不入库：工作站的程序包 `w10/apps-d4p.tgz`（= `apps-d4b.tgz` 加 pandas、
 python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，`w10/apps-d4p-pyc.tgz` 是它的五个编出的
-wheel 换成带 `.pyc` 的，没有时这些用例带原因跳过。
+wheel 换成带 `.pyc` 的，`w10/apps-d5.tgz` 再换上重编的 numpy、pandas 的 wheel（与 fat 的 `tzdata.tar.gz`、改了版本行的 `zip.wasm`、`unzip.wasm`、
+带 bz2/lzma/zstd 的 `python3.wasm` 与 `python3-lib.tar.gz`），没有时这些用例带原因跳过。
 工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
 `results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
 程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
@@ -990,6 +1013,10 @@ pandas 之后的 d4fdcff（程序包 `w10/apps-d4p.tgz`，`results/d4p-d4fdcff-1
 2 条与 `main` 相同）；Chromium 321/0；Firefox 319/0；不带程序包的 Chromium 141/0；WebKit 316/1（照例的 600 个进程一步 `ENOMEM`，只作记录）。
 wheel 带 `.pyc` 之后的 9af82bc（程序包 `w10/apps-d4p-pyc.tgz`，`results/d4p-9af82bc-1121-033732`，667 s）：类型检查过；单元 642/0；集成 1035/0
 （跳过的同上）；Chromium 321/0；Firefox 319/0；不带程序包的 Chromium 141/0；WebKit 316/1（同上）。
+numpy 的 ufunc 与 nditer、fat 的时区数据、pandas 的许可文本、Info-ZIP 的版本行、Python 的 bz2/lzma/zstd 之后的 82909c7（程序包
+`w10/apps-d5.tgz`，`results/d5-82909c7-1121-050651`，703 s）：类型检查过；单元 656/0；集成 1050/0（跳过的同上）；Chromium 322/0；
+Firefox 320/0；不带程序包的 Chromium 141/0；WebKit 313/5（只作记录：照例的 600 个进程一步 `ENOMEM`；`77-rust` 的页面在 fd 的三步里崩了
+（`Target crashed`）；`10-clock` 的 sysmisc 在 20 个盒子里有 1 个读到两次 `clock_gettime` 没有变大，没查清）。
 
 没做的：pillow、lxml；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
 把 wheel 发成索引（第一条路的脚本有了，地址没有）。
@@ -1004,7 +1031,7 @@ wheel 带 `.pyc` 之后的 9af82bc（程序包 `w10/apps-d4p-pyc.tgz`，`results
 | numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4（已做） | 配方 `wheels/numpy.sh`；C++ 的 throw 由补丁处理（“第 4 步”的表），只有内存不够时中止而不是 `MemoryError`；测试子集见“第 4 步” |
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
-| pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，两个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用 |
+| pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，三个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用；`compression="zstd"` 要 zstandard 包（没编；经 `compression.zstd` 的文件对象读写可以） |
 | matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
 | pydantic-core、jiter | Rust（PyO3） | 6 | |
 | cryptography | Rust + OpenSSL | 6 | OpenSSL 已有交叉编译的做法（`build-python.sh`） |
@@ -1022,10 +1049,10 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 3. **(i)/(ii) 的默认**（已定）：(ii)（不过 Asyncify）为默认，个别包按需 (i)。
 4. **libc 的默认可见性**：要重建镜像（静态程序的代码不变，只是名字段里的可见性），之后编的 Rust 镜像随之重建。
 5. **execve 的展开方式**（第 5 步前定）：陷阱错误对象（依赖引擎行为，要三种浏览器都验）还是 exec 换 Worker（与引擎无关，每次 exec 多起或多取一个 Worker）。
-6. **tzdata 编成 fat**：`build-tzdata.sh` 用 zic 默认的 slim，dateutil 2.9 的 `tz.gettz()` 读它每个时区都是 UTC（“第 4 步”的 pandas 一段）。
-   `zic -b fat`（Debian 的做法）让每个文件再带一份 32 位的转换表：本机用 2026f 量，时区文件 206,112 → 407,989 字节，打成 tar.gz
-   74,866 → 140,746 字节；dateutil 到 2037 年都对（2038 年起又成了标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧。要换就重编
-   `tzdata.tar.gz`、换程序包；不换就记成已知限制（现在的做法）。
+6. **tzdata 编成 fat**（已定，改了）：`build-tzdata.sh` 原来用 zic 默认的 slim，dateutil 2.9 的 `tz.gettz()` 读它每个时区都是 UTC
+   （“第 4 步”的 pandas 一段）。现在 `zic -b fat`（Debian 的做法），每个文件再带一份 32 位的转换表：2026f 在 `h5box-toolchain:w10` 上编，
+   时区文件 353,326 → 552,152 字节（602 个，名字不变），`tzdata.tar.gz` 114,476 → 178,811 字节；dateutil 到 2037 年都对（2038 年起又成了
+   标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧（userland 的 `date` 与时区用例、Python 的用例都过）。程序包 `w10/apps-d5.tgz` 带着。
 
 ## 风险
 
@@ -1070,14 +1097,6 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
 - **pandas 的测试集**：跑了十组（“第 4 步”的 pandas 一段），`tests/frame`、`tests/series`、`tests/arithmetic` 等没跑。
-- **numpy 的 ufunc 对宽的 Python int**：盒里 intp 32 位、`long` 64 位，`np.array(2**40)` 是 int64。`np.abs(2**40 + 7)` 第一次得 int64，
-  但同一个进程里先有过 `np.abs(5)`（ufunc 对 Python int 的分派选定了 int32 的循环）之后得 `np.int32(7)`，悄悄截断；`np.add(2**40, 1)`
-  则是 `OverflowError`（NEP 50：Python int 按默认整数，这里是 int32）。pandas 的 `date_range` 用 `np.abs` 取步长（纳秒），只在本来就要溢出
-  的边界上走错（上面两条测试），普通的日期序列是对的（`check()`、`tests/tseries/offsets` 等）。试过把 `convert_ufunc_arguments` 里
-  “不是默认整数就换成 0 维默认整数”的比较从 `NPY_LONG` 改成 `NPY_DEFAULT_INT`，行为不变，补丁撤回；根因在分派的缓存与 Python int 的
-  转换之间，没再往下查；别的 32 位平台上是否一样没试。范围（合入时在盒里实测）：只有一元 ufunc 直接作用于 2³¹ 到 2⁶³ 之间的
-  Python int（`abs`、`negative`、`square`、`sign`；`np.abs(2**31)` 得 `-2147483648`），同一个进程里那个 ufunc 对小的 Python int
-  调过一次之后都截断（先宽后窄再宽也是）；数组、numpy 标量、二元 ufunc、超出 64 位的整数（`2**63` 是 uint64，`2**70` 走对象）不受影响。
 
 ## 重跑原型
 
@@ -1126,4 +1145,6 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
 - 第 4 步其二：pandas 3.1.1（BSD-3-Clause 与它捆绑件的许可，逐个见 [third-party-programs.md](third-party-programs.md)）、python-dateutil
   2.9.0.post0（BSD-3-Clause AND Apache-2.0）、six 1.17.0（MIT），编出与取来的 wheel 随程序包发、不入库；构建工具另加 versioneer 0.29
   （Unlicense，只在构建机上用）。两个 pandas 补丁改的是 pandas 的文件（仍是它的许可），补丁里自己写的部分 `Apache-2.0 OR MIT`。
-  IANA 的 tzdata 2026f（公有领域）只在本机用来量 slim 与 fat 的大小。
+  盒里的时区数据（IANA tzdata 2026f，公有领域）编成 fat 的那一份随程序包发（`tzdata.tar.gz`，见 third-party-programs.md）。
+  `pandas-neri-schneider-license.patch` 只改 pandas 的 `pyproject.toml`（仍是 pandas 的许可），让 wheel 带上 sdist 里已有的
+  `LICENSES/NERI_SCHNEIDER_LICENSE`（MIT）。数 numpy 自带测试时放进盒里的空 `ctypes` 插件只在本机的盒里用，不入库。

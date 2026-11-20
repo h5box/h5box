@@ -482,6 +482,9 @@ cp out/python/python3-lib.tar.gz demo/apps/
 | OpenSSL | 3.5.9（长期支持版，到 2030-04） | GitHub 发布包，校验 sha256 |
 | SQLite | 3.54.1 | sqlite.org 的 autoconf 包（只用其中的 amalgamation），校验 sha256 |
 | zlib | 1.4 | 同 `build-curl.sh` |
+| bzip2（libbz2） | 1.0.8 | sourceware.org 的发布包，校验 sha256（核对过维护者 Mark Wielaard 的签名）；`bz2` 模块 |
+| XZ Utils 的 liblzma | 5.8.4 | 同 `build-xz.sh`（只编库，带线程）；`lzma` 模块 |
+| Zstandard 的 libzstd | 1.5.7 | 同 `build-zstd.sh`（多线程的静态库，不用 x86-64 的汇编）；`compression.zstd` 模块 |
 | pip | 26.2.2 | CPython 自带的 wheel（`ensurepip`） |
 
 版本和 sha256 在脚本开头，可用环境变量换。需要镜像里有 `patches/wali-musl-ssize-max.patch`（见“坑”）：旧镜像编出的
@@ -502,16 +505,23 @@ box 里进程之间不共享内存，要 WAL 时保持回滚日志，独占锁�
 
 **怎样编出来的**：带动态装载的产物（还没有发布，见 [third-party-programs.md](third-party-programs.md)）在 `h5box-toolchain:w13` 上编出，
 源码目录 `/work/src-py`，预处理后的 `python3.wasm` 19,688,321 字节（sha256 `a9d7931c…737ab1fae`），`python3-lib.tar.gz`
-12,468,400 字节（`48c95017…c75ac5f`）。之前发布的静态产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
+12,468,400 字节（`48c95017…c75ac5f`）；加了 bz2、lzma、zstd 之后（同一镜像、同一目录）链接产物 13,284,397 → 14,180,458 字节，
+预处理后 20,730,826 字节（多 5.3%，sha256 `d736a15b…5efeec2c`），`python3-lib.tar.gz` 12,469,093 字节（`2c4874c0…14d55d02b`，只差
+sysconfig 数据）；`python3-dev.tar.gz` 只差 sysconfig 数据与 `config-3.14-*/` 里的模块清单，头文件不变，编好的 wheel 不用重编（五个包的
+`check()` 在新解释器上都过）。之前发布的静态产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
 库里的 sysconfig 数据，换个目录 `python3-lib.tar.gz` 就差这几处）。在同一镜像、同一目录上用改动前的脚本原样重编，预处理后的
 `python3.wasm`（sha256 `93e70aba…0d72923`）与 `python3-lib.tar.gz`（`a1e87b3b…4a9249c`）都逐字节相同；只加 SQLite 这一处改动，
 两次构建相同：`python3.wasm` 预处理后 18,938,272 字节（多 4,676 字节），sha256 `93ca1637…0c6c0a24e`，`python3-lib.tar.gz` 不变。
 
-**编进去的模块**：wasm32 上 CPython 把标准库的扩展模块全部静态编入（88 个），启动时不装任何库；别的扩展模块经 dlopen 装
+**编进去的模块**：wasm32 上 CPython 把标准库的扩展模块全部静态编入（91 个），启动时不装任何库；别的扩展模块经 dlopen 装
 （`ac_cv_func_dlopen=yes`，`LINKFORSHARED=-rdynamic`：导出解释器与整份 libc 的符号、函数表能长；见下面的“C 扩展”）。OpenSSL 以
-`-fvisibility=hidden` 编，不导出。链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
+`-fvisibility=hidden` 编，不导出；bzip2、liblzma、libzstd 不是 `-fPIC` 编的，符号本来就隐藏。链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。
+`bz2`、`lzma`、`compression.zstd` 连同 `tarfile` 的 `.tar.bz2`/`.tar.xz`/`.tar.zst`、`zipfile` 的 BZIP2/LZMA/ZSTANDARD、`shutil` 的对应归档
+都能用（`python-cases.ts`；与盒里的 `xz`、`zstd`、BusyBox 的 `bzip2` 互通）；`compression.zstd` 的多线程压缩（`nb_workers`）也行。
+脚本编完核对这三个模块与 `_ssl`、`_sqlite3`、`zlib` 确实编进去了（configure 找不到库时会悄悄不编）。
+没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
 （连同 turtle、turtledemo 从库里删掉）、curses、readline、`dbm.gnu`/`dbm.ndbm`（`dbm` 默认用 `dbm.sqlite3`）、uuid 的
-C 部分、bz2、lzma、zstd（库没编，可以补）、测试用的扩展模块和 `test` 包。`out/python/python.config` 记着清单。
+C 部分、测试用的扩展模块和 `test` 包。`out/python/python.config` 记着清单。
 
 **库的布局**：`/usr/lib/python3.14` 下的文件树：`.py` 源码和 `__pycache__` 里预编译的 pyc。pyc 是 unchecked-hash 形式：
 镜像里所有文件的时间都是 `SOURCE_DATE_EPOCH`，按时间戳校验的 pyc 会全部失效、每次启动重编并往可写层写；unchecked-hash
@@ -521,8 +531,10 @@ sqlite3、subprocess 再下 2.53 MiB；zip 首次就要下 14.47 MiB（镜像整
 启动都更慢（zipimport 读目录、解压：207 → 362 ms）。库 39 MiB、2020 个文件，打成 `python3-lib.tar.gz` 12.5 MB；
 演示镜像因此从 9.4 MB 涨到约 27.7 MB，索引仍在第一次读的 64 KiB 里（31 KiB）。
 
-**体积与速度**：链接产物 13.28 MB，预处理（`-O`）后 19.69 MB（约 5–6 分钟）；动态装载让它比静态时大 3.9%、启动多约 2–3 ms，解释器的
-速度不变（[dynamic-loading.md](dynamic-loading.md) 的“第 3 步”）。下表是静态时量的：在 box 里（Node 与 Chromium）
+**体积与速度**：链接产物 14.18 MB，预处理（`-O`）后 20.73 MB（约 5–6 分钟，工作站 16 线程 3 分 15 秒）；动态装载让它比静态时大 3.9%、
+启动多约 2–3 ms，解释器的速度不变（[dynamic-loading.md](dynamic-loading.md) 的“第 3 步”）；bz2、lzma、zstd 的三个库再大 5.3%（1.04 MB），
+启动不变：Node 里新盒第一次 `python3 -c pass` 432–469 ms、之后中位数 61–75 ms，加之前 411–480 ms、65–70 ms（各三轮、每轮 10 次）。
+下表是静态时量的：在 box 里（Node 与 Chromium）
 比同一台机器上同样配置（gcc -O3，无 PGO）的原生 CPython 3.14.10 慢 2–4 倍，sha256 慢约 5.5 倍（OpenSSL 无汇编）：
 
 | 微基准 | 原生 | box（Node） | box（Chromium） |
@@ -788,10 +800,10 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 | `build-file.sh` | file 与 magic 数据库（`file-magic.tar.gz`） |
 | `build-tree.sh` | tree |
 | `build-ncurses.sh`、`build-less.sh` | ncurses 的库、`tput` 与 terminfo；链 ncurses 的 less |
-| `build-infozip.sh` | Info-ZIP 的 zip、unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集与标明改过的版本行，见 userland.md） |
+| `build-infozip.sh` | Info-ZIP 的 zip、unzip（加 Debian 的补丁与 h5box 标明改过的版本行的补丁，原作者的署名留着；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集，见 userland.md） |
 | `build-rsync.sh`、`build-openssh.sh` | rsync（自带的 zlib、popt）；OpenSSH 的 ssh、scp、ssh-keygen（不带 OpenSSL） |
 | `build-column.sh`、`build-envsubst.sh` | util-linux 的 column；gettext 的 envsubst |
-| `build-tzdata.sh` | IANA tzdata（`tzdata.tar.gz`，数据包不预处理） |
+| `build-tzdata.sh` | IANA tzdata（`tzdata.tar.gz`，`zic -b fat`，数据包不预处理） |
 
 包补丁：`findutils-long-wider-than-size_t.patch`、`jq-oniguruma-pointer-width.patch`、`tree-size_t-format.patch`、
 `procps-ng-end-sentinel.patch` 都源于 `long` 比指针宽；`make-main-two-args.patch` 是三参数的 `main` 链接不上（同 bash）。

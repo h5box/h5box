@@ -23,7 +23,7 @@ box 的默认系统是 BusyBox（350 个 applet）。AI 代理写的是 Debian �
 | procps-ng | 4.0.7 | GPL-2.0-or-later（libproc2 LGPL-2.1-or-later） | `ps`、`pgrep`、`pkill`、`free`、`uptime` | 284,037 等四个 | 260,667 等 | 90,201 等 | 190,592 等 |
 | file（含 magic 数据库） | 5.48 | BSD-2-Clause | `file` | 318,751 | 398,403 | 148,092 | 219,468 + 464,345 |
 | tree | 2.3.2 | GPL-2.0-or-later | `tree` | 137,044 | 130,819 | 52,602 | 99,473 |
-| Info-ZIP zip / unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集与版本行，见下） | 3.0 / 6.0 | Info-ZIP（BSD 式） | `zip`、`unzip`、`zipinfo` | 266,553 / 383,419 | 352,204 / 371,368 | 127,334 / 210,190 | 265,092 / 271,143 |
+| Info-ZIP zip / unzip（加 Debian 的补丁与 h5box 的版本行；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集，见下） | 3.0 / 6.0 | Info-ZIP（BSD 式） | `zip`、`unzip`、`zipinfo` | 266,319 / 383,451 | 351,833 / 371,400 | 126,636 / 210,243 | 265,092 / 271,143（改版本行之前量的） |
 | less | 710 | GPL-3.0-or-later 或 less 许可（BSD-2-Clause 式） | `less` | 409,263 | 557,409 | 191,527 | 280,703 |
 | ncurses（less 链它） | 6.6 | X11（MIT 式） | `tput`，terminfo 13 种终端 | 121,012 | 144,638 | 57,030 | 210,380 + 6,563 |
 | rsync（自带 zlib、popt） | 3.5.2 | GPL-3.0-or-later | `rsync` | 846,252 | 1,082,825 | 470,995 | 555,180 |
@@ -32,7 +32,7 @@ box 的默认系统是 BusyBox（350 个 applet）。AI 代理写的是 Debian �
 | GNU gettext 的 envsubst | 1.0 | GPL-3.0-or-later | `envsubst` | 62,532 | 58,250 | 24,378 | 124,383 |
 | ripgrep（含 PCRE2 10.49，没有 JIT） | 15.2.0 | Unlicense 或 MIT | `rg` | 4,383,200 | 5,492,242 | 1,712,861 | 1,820,949 |
 | fd | 10.5.2 | MIT 或 Apache-2.0 | `fd` | 3,295,464 | 4,137,395 | 1,312,709 | 1,490,769 |
-| IANA tzdata | 2026f | 公有领域 | `/usr/share/zoneinfo`（`tzdata.tar.gz`） | | | 114,476 | 按时区一个文件 |
+| IANA tzdata（fat） | 2026f | 公有领域 | `/usr/share/zoneinfo`（`tzdata.tar.gz`） | | | 178,811（slim 时 114,476） | 按时区一个文件 |
 
 字节数是工作站的构建（镜像 `h5box-toolchain:w10`；rg、fd 用以它为底的 `h5box-toolchain-rust:w10`，见 `docs/toolchain-rust.md`）；
 “首次使用下载”是演示镜像里覆盖该文件的块按存储长度相加，含与相邻文件共用
@@ -80,10 +80,14 @@ cp out/tzdata/tzdata.tar.gz demo/apps/                                  # 数据
   iconv 补丁（`-O`、`-I`，取自 Ubuntu 6.0-31ubuntu1 的 debian/ 包，它就打在同一个 Debian 系列之上；包与补丁的 sha256 都钉在脚本里）
   和 h5box 的 `patches/infozip-unzip-default-charset.patch`（见下“unzip 与别的字符集的文件名”）。转码表是 musl 的，unzip 因此大了
   约 150 KB。这样的 unzip 既不是 Info-ZIP 的发布也不是 Debian 的，Info-ZIP 许可第 3 条要求标明：最后打的
-  `patches/infozip-unzip-this-is-h5box-unzip.patch` 照 Debian 改版本行的那个补丁，把 `unzip -v` 第一行、用法页头与 `zipinfo` 的
-  页头换成 `UnZip 6.00 of 20 April 2009, modified by h5box (Debian 6.0-31, ALT -O/-I patches). Original by Info-ZIP.`（ZipInfo 同样），
-  `-v` 里 Info-ZIP 站点的两行换成“向分发这个构建的一方报告问题”（不带地址），编译选项一段末尾列出所带的补丁；别的输出与行为不变。
-  zip 只有 Debian 的补丁，`zip -v`、`zip -h` 与 Debian 的一样仍写 Info-ZIP（Debian 不改 zip 的版本行，这里照它）。
+  `patches/infozip-unzip-this-is-h5box-unzip.patch` 照 Debian 改版本行的那个补丁，把 `unzip -v` 第一行与用法页头换成
+  `UnZip 6.00 of 20 April 2009, modified by h5box (Debian 6.0-31, ALT -O/-I patches). Original by Info-ZIP.`，`zipinfo` 的页头换成
+  `ZipInfo 3.00 of 20 April 2009, modified by h5box (Debian 6.0-31, ALT -O/-I patches).`、下一行留着原作者的署名
+  `Original by Greg Roelofs and the Info-ZIP group.`，`-v` 里 Info-ZIP 站点的两行换成“向分发这个构建的一方报告问题”（不带地址），
+  编译选项一段末尾列出所带的补丁；别的输出与行为不变。zip 也不是 Info-ZIP 或 Debian 的构建（Debian 发它时不改版本行），
+  `patches/infozip-zip-this-is-h5box-zip.patch` 照 unzip 的做法：`zip -v` 是 `This is Zip 3.0 (July 5th 2008), modified by h5box
+  (Debian 3.0-16 patches). Original by Info-ZIP.`，经 Info-ZIP 网站报告问题、取最新源码的四行换成同样的“向分发方报告”，编译选项末尾列出
+  补丁，`zip -h` 的页头同样标明；版权行与 `zip -L` 的许可原样。
 
 ### unzip 与别的字符集的文件名
 
@@ -113,8 +117,9 @@ zip 的文件名没有 UTF-8 标志（通用位 11）时是什么编码，包里
   mlkem768x25519，加密 chacha20-poly1305 与 aes-ctr；没有 RSA、ECDSA 密钥和 aes-gcm，不压缩。只连支持这些的服务器（OpenSSH 8.5 以后
   的默认都在内）。**rsync** 用自带的 zlib、popt，不要 OpenSSL、xxhash、zstd、lz4、libidn2。**column** 没有自己的 `--enable` 开关，
   `--disable-all-programs` 之后由脚本按 Makefile 的做法编、链 libsmartcols 与 libtcolors。**envsubst** 只编 gettext-runtime。
-- **tzdata** 用同一发布的 `zic`（给构建机编）编出 zic 默认的 slim 文件，地区同 Debian 的 tzdata 包，旧名字是硬链接，附 `zone.tab`、
-  `zone1970.tab`、`iso3166.tab`、`tzdata.zi`。
+- **tzdata** 用同一发布的 `zic`（给构建机编）以 `-b fat` 编（同 Debian 的 tzdata 包：每个文件除了 musl、Python 的 zoneinfo 读的
+  64 位数据，还有到 2037 年的 32 位转换表，只读这一段的程序如 python-dateutil 2.9 的 `tz.gettz()` 才对；zic 默认的 slim 里那一段是空的），
+  地区同 Debian 的 tzdata 包，旧名字是硬链接，附 `zone.tab`、`zone1970.tab`、`iso3166.tab`、`tzdata.zi`。
 
 ### 工具链：`h5box-toolchain:w10`
 

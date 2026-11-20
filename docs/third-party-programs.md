@@ -50,7 +50,17 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 
 - 每个 C 程序都静态链接 wali-musl（MIT）、compiler-rt builtins（Apache-2.0 WITH LLVM-exception）与 `wali_rt.c`（MIT）；每个 `.wasm` 都经 `tools/prepare-wasm.mjs` 预处理。`lua.wasm`、`vim.wasm` 是 WALI 项目的预编译程序（`tools/fetch-wali-apps.mjs` 取，钉了提交）。
 - 相对 0.1.0 换掉的三个。`node.jsexe` 是 v0.3.0 的回归测试在 1eb313c 的树上生成并使用的那一份（`npm run build:node`；`src/nodejs` 自 0.1.0 以来改过，例如 worker_threads 里线程临结束发出的消息不再丢），同时生成的 `npm.tar.gz` 与 0.1.0 的逐字节相同。另两个在镜像 `h5box-toolchain:w10` 上重编：`unzip.wasm` 在 Debian 的补丁之上加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）、h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，认 GBK 等非 UTF-8 的文件名）与标明改过的版本行的补丁（`infozip-unzip-this-is-h5box-unzip.patch`，Info-ZIP 许可第 3 条），两个 h5box 补丁里自有的部分 `Apache-2.0 OR MIT`；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变），构建时的提交 3582087 是这次修复合入 `main` 之前的那个（合入后是 85e3625；源码附件里是 3582087 的 `tools/toolchain/`，它的 Dockerfile 与 w10 镜像一致）。`zip.wasm` 不变（只带 Debian 的补丁；随 unzip 在 w10 上再编一次，预处理后与包里的逐字节相同）。
-- 还没有发布的改动（下一个带程序包的 release 更新上表与附件）：`python3.wasm`、`python3-lib.tar.gz` 带上动态装载（能 import 编成共享库的 C 扩展，[dynamic-loading.md](dynamic-loading.md) 的第 3 步）：h5box 的三个补丁 `python-wali-trampoline.patch`、`python-wali-platform.patch`、`python-sum-long-wider-than-ssize_t.patch`（h5box 的部分 `Apache-2.0 OR MIT`，文件仍是 PSF-2.0），`-rdynamic` 链入整份 wali-musl（MIT，许可不变）；组件与许可同上表，在镜像 `h5box-toolchain:w13` 上重编。
+- 还没有发布的改动（下一个带程序包的 release 更新上表与附件）：`python3.wasm`、`python3-lib.tar.gz` 带上动态装载（能 import 编成共享库的 C 扩展，[dynamic-loading.md](dynamic-loading.md) 的第 3 步）：h5box 的三个补丁 `python-wali-trampoline.patch`、`python-wali-platform.patch`、`python-sum-long-wider-than-ssize_t.patch`（h5box 的部分 `Apache-2.0 OR MIT`，文件仍是 PSF-2.0），`-rdynamic` 链入整份 wali-musl（MIT，许可不变）；在镜像 `h5box-toolchain:w13` 上重编。之后又静态链入 `bz2`、`lzma`、`compression.zstd`
+  的三个库（[toolchain.md](toolchain.md) 的 Python 一节）：bzip2 1.0.8 的 libbz2（bzip2-1.0.6 许可，即源码包的 `LICENSE`：Julian Seward 的
+  BSD 式许可；sourceware.org 的 `bzip2-1.0.8.tar.gz`，sha256 `ab5a0317…0c4a2269`，有维护者的签名）、XZ Utils 5.8.4 的 liblzma（0BSD，
+  `COPYING.0BSD`；源码包同 `xz.wasm`）、Zstandard 1.5.7 的 libzstd（BSD-3-Clause OR GPL-2.0-only，按 BSD-3-Clause 用，`LICENSE`；源码包同
+  `zstd.wasm`）。这一行于是是“CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2、liblzma、libzstd”，源码附件要加 `bzip2-1.0.8.tar.gz`
+  （xz、zstd 的源码包已在），`LICENSES/` 加 bzip2 的 `LICENSE`。
+- 还没有发布的改动（续）：`tzdata.tar.gz` 改用 `zic -b fat` 编（同一份 2026f 数据，许可不变）；`unzip.wasm` 的版本行补丁改成
+  ZipInfo 的页头留着原作者的署名（“Original by Greg Roelofs and the Info-ZIP group.”），`zip.wasm` 加 h5box 的
+  `infozip-zip-this-is-h5box-zip.patch`（照 unzip 的做法标明是 h5box 改过的构建，Info-ZIP 许可第 3 条；补丁里自有的部分 `Apache-2.0 OR MIT`，
+  文件仍是 Info-ZIP 许可），两者在 `h5box-toolchain:w10` 上重编。上表的 `zip.wasm` 一行于是是“Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、
+  h5box 的版本行补丁”，`unzip.wasm` 一行不变。
 - 还没有发布的改动（续）：程序包加一个目录 `wheels/`（盒里 Python 的 C 扩展包，[dynamic-loading.md](dynamic-loading.md) 的第 4 步；
   不是程序，`mkrootfs --wheels` 按清单装进镜像，见 [images.md](images.md) 的“Python 包”），每个 wheel 由
   `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 在 `h5box-toolchain:w13` 上编出，扩展经 `tools/prepare-wasm.mjs` 预处理，
@@ -62,7 +72,7 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `pyyaml-6.0.3-cp314-cp314-linux_wasm32_wali.whl` | PyYAML 6.0.3；静态链入 libyaml 0.2.5 | MIT（`LICENSE`）；libyaml MIT（`License`） |
   | `regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl` | regex 2026.11.19 | Apache-2.0 AND CNRI-Python（`LICENSE.txt`：源自 CPython 的 `re`，CNRI 的 Python 1.6 许可；其余 Apache-2.0） |
   | `markupsafe-3.0.4-cp314-cp314-linux_wasm32_wali.whl` | MarkupSafe 3.0.4 | BSD-3-Clause（`LICENSE.txt`） |
-  | `pandas-3.1.1-cp314-cp314-linux_wasm32_wali.whl` | pandas 3.1.1 与它捆绑的部分（下一段）；h5box 的两个补丁 `pandas-noexcept.patch`、`pandas-lazy-ctypes.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause（`LICENSE`）AND 捆绑件的许可；libc++ Apache-2.0 WITH LLVM-exception |
+  | `pandas-3.1.1-cp314-cp314-linux_wasm32_wali.whl` | pandas 3.1.1 与它捆绑的部分（下一段）；h5box 的三个补丁 `pandas-noexcept.patch`、`pandas-lazy-ctypes.patch`、`pandas-neri-schneider-license.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause（`LICENSE`）AND 捆绑件的许可；libc++ Apache-2.0 WITH LLVM-exception |
   | `python_dateutil-2.9.0.post0-py2.py3-none-any.whl` | python-dateutil 2.9.0.post0（纯 Python，PyPI 上发布的 wheel 原样；带一份 IANA 时区数据 `dateutil-zoneinfo.tar.gz`，公有领域） | BSD-3-Clause AND Apache-2.0（`LICENSE`：全部代码 BSD-3-Clause，2017-12-01 之后的贡献与改授权的另按 Apache-2.0） |
   | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
 
@@ -71,8 +81,8 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   NumPy 的 datetime 代码（BSD-3-Clause）、musl 的片段（MIT）、Bottleneck 的滚动窗口算法（BSD-2-Clause）、dateutil 的解析代码（同 python-dateutil 的 `LICENSE`）、
   packaging 的版本比较（Apache-2.0）、CPython 的片段（PSF-2.0）、pyperclip（BSD-3-Clause）、SAS 读取的 sas7bdat 与 haven（MIT）、
   StatsBase.jl（MIT）、pyupgrade（MIT）、xsimd（BSD-3-Clause；wasm32 上不编，只在 x86-64、aarch64 上用）、fast_float 8.2.10
-  （Apache-2.0 OR BSL-1.0 OR MIT 任选）。`np_datetime.c` 里的日期换算改编自 Neri 与 Schneider 的算法（MIT），许可文本在 sdist 的
-  `LICENSES/NERI_SCHNEIDER_LICENSE`，但上游的 `license-files` 没列它、wheel 里没有：发布时随程序包的许可文本另附。
+  （Apache-2.0 OR BSL-1.0 OR MIT 任选）、`np_datetime.c` 里日期换算所改编的 Neri 与 Schneider 的算法（MIT，sdist 的
+  `LICENSES/NERI_SCHNEIDER_LICENSE`；上游的 `license-files` 没列它，`pandas-neri-schneider-license.patch` 把它列进去，wheel 里带着）。
 
   每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
   编出的 wheel 里的 `.pyc` 是 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的，许可同那些源文件。
