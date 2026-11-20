@@ -189,7 +189,7 @@ const processes = (site: ExtSite): PyCase => ({
     def work(i):
         return h5ext.meth_o(i)[1] * 10
     with multiprocessing.get_context("fork").Pool(2) as p:
-        print("pool:", p.map(work, range(4)))
+        print("pool:", p.map(work, range(4)), flush=True)
     # fork() with the module's frame on the stack: refused without Asyncify (ENOSYS), done with it.
     try:
         pid = h5ext.call(os.fork)
