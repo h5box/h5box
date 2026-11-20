@@ -401,7 +401,7 @@ describe('an image of some programs (docs/images.md)', () => {
     const bad = forgeWheel({ files: { [`demo/_c${EXT_SUFFIX}`]: UNPREPARED } });
     await assert.rejects(rootfsEntries({ appsDir: withWheels(bad), wheels: ['demo'] }), { message: `${bad.file}: demo/_c${EXT_SUFFIX} did not go through tools/prepare-wasm.mjs` });
     const tagged = forgeWheel({ tag: 'cp314-cp314-manylinux_2_17_x86_64' });
-    await assert.rejects(rootfsEntries({ appsDir: withWheels(tagged), wheels: ['demo'] }), /tag cp314-cp314-manylinux_2_17_x86_64 is not one the box's pip takes/);
+    await assert.rejects(rootfsEntries({ appsDir: withWheels(tagged), wheels: ['demo'] }), /no tag the box's pip takes \(cp314-cp314-manylinux_2_17_x86_64\)/);
     const clash = forgeWheel({ name: 'clash', files: { 'demo/__init__.py': '', [`clash/_c${EXT_SUFFIX}`]: PREPARED } });
     await assert.rejects(rootfsEntries({ appsDir: withWheels(demo, clash), wheels: ['demo', 'clash'] }), { message: `wheels: ${clash.file} has ${SITE}/demo/__init__.py, which ${demo.file} has too` });
     const noPython = dir({ 'bash.wasm': 'b' });

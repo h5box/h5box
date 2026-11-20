@@ -85,6 +85,10 @@ describe('wheels: what the box takes', () => {
     assert.deepEqual(problems(forgeWheel()), []);
     assert.equal(checkWheel(forgeWheel().file, forgeWheel().bytes).summary, `${BOX_TAG}, 5 files, 1 .so (plain)`);
     assert.deepEqual(problems(forgeWheel({ tag: 'py3-none-any', files: { 'p/__init__.py': '' } })), []);
+    // A compressed tag set (six's, python-dateutil's): pip takes a wheel when it takes one of its tags.
+    const both = forgeWheel({ name: 'six', version: '1.17.0', tag: 'py2.py3-none-any', files: { 'six.py': '' } });
+    assert.deepEqual(problems(both), []);
+    assert.equal(checkWheel(both.file, both.bytes).summary, 'py2-none-any.py3-none-any, 4 files, 0 .so');
     const asyncified = sideModule(['env.__asyncify_state', 'h5box.signal_poll']);
     assert.match(checkWheel('d-1-cp314-cp314-linux_wasm32_wali.whl', forgeWheel({ name: 'd', version: '1', files: { [`d${EXT_SUFFIX}`]: asyncified } }).bytes).summary, /1 \.so \(--side-asyncify\)$/);
   });
@@ -92,7 +96,8 @@ describe('wheels: what the box takes', () => {
   it('checkWheel: what keeps the box from installing a wheel or loading its modules', () => {
     const so = `demo/_c${EXT_SUFFIX}`;
     const cases: [ReturnType<typeof forgeWheel>, RegExp][] = [
-      [forgeWheel({ tag: 'cp314-cp314-linux_x86_64' }), /tag cp314-cp314-linux_x86_64 is not one the box's pip takes/],
+      [forgeWheel({ tag: 'cp314-cp314-linux_x86_64' }), /no tag the box's pip takes \(cp314-cp314-linux_x86_64\)/],
+      [forgeWheel({ tag: 'py2.cp27-none-any', files: { 'p.py': '' } }), /no tag the box's pip takes \(py2-none-any cp27-none-any\)/],
       [forgeWheel({ wheelTag: 'cp314-abi3-linux_wasm32_wali' }), /WHEEL says the tags cp314-abi3-linux_wasm32_wali, the name cp314-cp314-linux_wasm32_wali/],
       [forgeWheel({ tamper: (rows) => (rows[0][1] = recordHash(new Uint8Array(1))) }), /RECORD says sha256=\S+,6 for demo\/__init__.py, which is sha256=\S+,6/],
       [forgeWheel({ tamper: (rows) => rows.splice(0, 1) }), /demo\/__init__.py is not in RECORD/],

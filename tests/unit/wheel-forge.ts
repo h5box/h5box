@@ -2,7 +2,7 @@
 // layout of a wheel (PEP 427) whose extension modules are side modules of nothing but the sections
 // checkWheel reads (a dylink.0 section and function imports).
 
-import { csvText, EXT_SUFFIX, recordHash, writeZip } from '../../tools/wheels.mjs';
+import { csvText, EXT_SUFFIX, recordHash, wheelName, writeZip } from '../../tools/wheels.mjs';
 
 const enc = (d: string | Uint8Array): Uint8Array => (typeof d === 'string' ? new TextEncoder().encode(d) : d);
 /** The tags of a wheel for the box's CPython. */
@@ -64,7 +64,9 @@ export function forgeWheel(o: Forge = {}): { file: string; bytes: Uint8Array } {
   );
   files.push([`${info}/METADATA`, enc(`Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n${o.metadata ?? ''}`)]);
   const pure = tag.endsWith('-any');
-  files.push([`${info}/WHEEL`, enc(`Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: ${pure}\nTag: ${o.wheelTag ?? tag}\n`)]);
+  // One Tag line per tag of a compressed tag set (py2.py3-none-any: py2-none-any and py3-none-any), as wheels have them.
+  const tags = wheelName(`x-1-${o.wheelTag ?? tag}.whl`).tags.map((t) => `Tag: ${t}\n`).join('');
+  files.push([`${info}/WHEEL`, enc(`Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: ${pure}\n${tags}`)]);
   if (o.entryPoints) files.push([`${info}/entry_points.txt`, enc(o.entryPoints)]);
   const rows = files.map(([p, d]) => [p, recordHash(d), String(d.length)]);
   o.tamper?.(rows);

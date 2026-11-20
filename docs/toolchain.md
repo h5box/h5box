@@ -604,7 +604,7 @@ node tools/wheels.mjs repack in.whl out.whl [--side-asyncify]   # 每个 .so 过
 node tools/wheels.mjs index site out/wheels/*.whl [--url <放 wheel 的地址>]   # PEP 503 的静态 simple/ 索引
 ```
 
-`check` 查：名字与 `WHEEL` 里的标签是盒里 pip 认的（上面那些）、`RECORD` 列了每个文件且 sha256 与大小都对、每个 `.so` 是过了
+`check` 查：名字与 `WHEEL` 里的标签一致、其中有盒里 pip 认的（上面那些；`py2.py3-none-any` 这样的标签组有一个认得就装）、`RECORD` 列了每个文件且 sha256 与大小都对、每个 `.so` 是过了
 `prepare-wasm` 的侧模块（带信号检查）、没有为别的解释器编的 `.so`、平台 wheel 至少有一个扩展（PyYAML 编不出扩展时会悄悄退回
 纯 Python）。没预处理的扩展 pip 照装，`import` 时得 `ImportError: …/_regex.cpython-314-wasm32-linux-muslwali.so: not prepared for
 h5box (tools/prepare-wasm.mjs)`，进程不陷入；`RECORD` 对不上的 wheel pip 26.2.2 也照装（它不核对本地 wheel 的 `RECORD`）：所以发布

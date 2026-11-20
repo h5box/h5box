@@ -7,7 +7,7 @@
 //   node tools/wheels.mjs index <out-dir> <wheel>... [--url <base>]
 //
 // check: whether each wheel is one that the box's pip installs and whose extension modules its python3
-//   loads (checkWheel): its tags, in its name and in WHEEL, are among those pip takes in a box; RECORD
+//   loads (checkWheel): its name and WHEEL say the same tags, one of which pip takes in a box; RECORD
 //   lists every file of it with its sha256 and size; every .so is a side module that went through
 //   tools/prepare-wasm.mjs, and none is named for another interpreter; a wheel for the box's platform
 //   has extension modules, one for any platform none. One line per wheel; exit status 1 when one fails.
@@ -246,7 +246,8 @@ export function checkWheel(file, bytes) {
     return { problems: [err.message], summary: '' };
   }
   const problems = [];
-  for (const t of w.tags) if (!supportedTag(t)) problems.push(`tag ${t} is not one the box's pip takes`);
+  // pip takes a wheel when it takes one of its tags (py2.py3-none-any is two).
+  if (!w.tags.some(supportedTag)) problems.push(`no tag the box's pip takes (${w.tags.join(' ')})`);
   const declared = new Set(w.wheel.get('Tag') ?? []);
   if ([...declared].sort().join() !== [...new Set(w.tags)].sort().join()) {
     problems.push(`WHEEL says the tags ${[...declared].join(' ')}, the name ${w.tags.join(' ')}`);
