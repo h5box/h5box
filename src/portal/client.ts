@@ -14,6 +14,8 @@ import {
   POLICY,
   POLICY_QUERY,
   portalWorkerUrl,
+  type CaptureReply,
+  type CaptureRequest,
   type ConnectOp,
   type ConnectReply,
   type FetchOp,
@@ -256,11 +258,32 @@ const served = new Map<string, { link: KernelLink; csp: string | null; replaced?
 let registering: Promise<unknown> = Promise.resolve();
 /** The containers whose messages this context answers (one: navigator.serviceWorker). */
 const listening = new WeakSet<ServiceWorkerContainer>();
+/**
+ * This context's portal service worker once servePortals() has it serve: its registration, and whether the one that
+ * serves said it forwards capture requests (a portal.sw.js older than this script does not).
+ */
+let portalWorker: { registration: ServiceWorkerRegistration; capture: boolean } | null = null;
+
+/** Whether this context's portal service worker takes capture requests (requestCapture()). */
+export function workerCaptures(): boolean {
+  return portalWorker?.capture === true;
+}
+
+/**
+ * Hands a capture request (box.capturePortal()) to this context's portal service worker, with the port its document
+ * answers on: on to the document of the box that holds the request's mark, which answers there.
+ */
+export function requestCapture(request: CaptureRequest, reply: MessagePort): void {
+  const worker = portalWorker?.registration.active;
+  if (worker) worker.postMessage(request, [reply]);
+  else reply.postMessage({ type: 'error', code: 'EIO', message: 'the portal service worker is not running here' } satisfies CaptureReply);
+}
 
 /**
  * Registers the portal service worker of this origin (scope "/") and serves box `box` to it: what it asks of the box
  * goes through `link`. This runs in the page that owns the box, or for a box in a frame, in the frame. Resolves with
- * the policy the worker adds to the portals' responses (null: none) once it is the one that serves.
+ * the policy the worker adds to the portals' responses (null: none) once it is the one that serves (whether it takes
+ * capture requests: workerCaptures()).
  *
  * The policy (`csp`, checked: portalPolicyError) is in the URL the worker is registered with: the worker adds it to
  * every response it gives for a box, whoever answers for the box, and has it again when browsers start it again.
@@ -321,8 +344,11 @@ async function inForce(container: ServiceWorkerContainer, url: string, wanted: s
       // The registration's active one each time: the one asked may have been replaced meanwhile.
       const active = registration.active;
       const answer = active ? await policyOf(active, wait(POLICY_ASK_MS)) : 'expired';
-      if (answer !== 'expired') said = answer;
-      if (said === wanted) return wanted;
+      if (answer !== 'expired') said = answer.csp;
+      if (said === wanted) {
+        portalWorker = { registration, capture: answer !== 'expired' && answer.capture === true };
+        return wanted;
+      }
       // Not yet installed (or not yet seen as installed by the worker there): again in a moment.
       if (!over && (answer !== 'expired' || !active)) await wait(POLICY_POLL_MS);
     }
@@ -355,12 +381,12 @@ function started(worker: ServiceWorker | null): Promise<void> {
 }
 
 /** What `worker` says it adds to the portals' responses, or 'expired' if it has said nothing by then. */
-function policyOf(worker: ServiceWorker, expired: Promise<'expired'>): Promise<string | null | 'expired'> {
+function policyOf(worker: ServiceWorker, expired: Promise<'expired'>): Promise<Policy | 'expired'> {
   const { port1, port2 } = new MessageChannel();
-  const said = new Promise<string | null>((resolve) => {
+  const said = new Promise<Policy>((resolve) => {
     port1.onmessage = (ev: MessageEvent) => {
       const reply = ev.data as Policy | null;
-      if (reply?.type === POLICY) resolve(reply.csp);
+      if (reply?.type === POLICY) resolve(reply);
     };
   });
   worker.postMessage({ type: POLICY_QUERY } satisfies PolicyQuery, [port2]);

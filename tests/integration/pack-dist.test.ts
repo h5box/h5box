@@ -53,7 +53,7 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
     // What it holds: every file of the build, the licences and the manifest.
     const dir = join(a, top);
     const built = readdirSync(join(repo, 'dist')).sort();
-    for (const f of ['h5box.js', 'agent.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js']) {
+    for (const f of ['h5box.js', 'agent.js', 'lite.js', 'kernel.worker.js', 'process.worker.js', 'lite.worker.js', 'frame.js', 'portal.sw.js', 'portal.capture.js']) {
       assert.ok(built.includes(f) && built.includes(`${f}.map`), f);
     }
     assert.ok(built.includes('frame.html'));
@@ -73,7 +73,7 @@ describe('the dist package (scripts/pack-dist.mjs)', () => {
       if (built.includes(f.path)) assert.ok(readFileSync(join(repo, 'dist', f.path)).equals(data), f.path);
     }
     const licences = readFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), 'utf8');
-    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js, kernel.worker.js'], ['ignore', 'agent.js']]) {
+    for (const [name, file] of [['just-bash', 'lite.worker.js'], ['re2js', 'lite.worker.js'], ['ieee754', 'lite.worker.js'], ['picomatch', 'agent.js, kernel.worker.js'], ['ignore', 'agent.js'], ['@zumer/snapdom', 'portal.capture.js']]) {
       assert.match(licences, new RegExp(`\\n${name} \\S+ \\([^)]+\\), in ${file}\\n`), name);
     }
 

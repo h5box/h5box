@@ -30,6 +30,10 @@
 // has requests in flight, Chromium up to minutes under a steady stream).
 
 import {
+  CAPTURE_MARK_PATTERN,
+  CAPTURE_QUERY,
+  CAPTURE_REQUEST,
+  CAPTURE_SCRIPT,
   CONNECT_REQUEST,
   OWNER_QUERY,
   POLICY,
@@ -37,6 +41,10 @@ import {
   PORTAL_PREFIX,
   SHIM_ATTRIBUTE,
   portalWorkerPolicy,
+  type CaptureOp,
+  type CaptureQuery,
+  type CaptureReply,
+  type CaptureRequest,
   type ConnectOp,
   type ConnectRequest,
   type FetchOp,
@@ -45,6 +53,7 @@ import {
   type Policy,
   type PolicyQuery,
 } from './protocol.ts';
+import { installCapture } from './capture.ts';
 import { installRouting } from './routing.ts';
 import { installWebSocketShim } from './shim.ts';
 
@@ -182,6 +191,8 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   // it, and the address stays short): never routed to a box.
   const { csp: own, script } = portalWorkerPolicy(sw.location.href);
   const shimSrc = script.pathname + script.search;
+  /** The script that documents load to draw themselves (capture.ts): never routed to a box either. */
+  const captureScript = new URL(CAPTURE_SCRIPT, script).pathname;
   /**
    * The policy of the portals from now on: that of the worker waiting to take this one's place, if one is (the latest
    * registration, one policy per origin), else this one's. Only the registration says either: a page of the box can
@@ -256,34 +267,45 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     }
   }
 
-  /** Asks every window whether it owns `box`; resolves with a port to the one that does. */
-  async function findOwner(box: string): Promise<MessagePort | null> {
-    const windows = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  /**
+   * Sends `query` to each of `windows`, with a MessagePort of its own; resolves with the port of the first that
+   * answers `yes` on it, or null once every one has answered something else or `ms` have gone by.
+   */
+  function firstToSay(windows: readonly Client[], query: OwnerQuery | CaptureQuery, yes: string, ms: number): Promise<MessagePort | null> {
     return new Promise((resolve) => {
       const ports: MessagePort[] = [];
       let settled = false;
-      const settle = (owner: MessagePort | null): void => {
+      let refused = 0;
+      const settle = (claimer: MessagePort | null): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        for (const p of ports) if (p !== owner) p.close();
-        resolve(owner);
+        for (const p of ports) if (p !== claimer) p.close();
+        resolve(claimer);
       };
-      const timer = setTimeout(() => settle(null), windows.length ? OWNER_TIMEOUT_MS : 0);
+      const timer = setTimeout(() => settle(null), windows.length ? ms : 0);
       for (const client of windows) {
         const channel = new MessageChannel();
         ports.push(channel.port1);
         channel.port1.onmessage = (event: MessageEvent) => {
-          if ((event.data as { type?: string } | null)?.type === 'owner') settle(channel.port1);
+          if ((event.data as { type?: string } | null)?.type === yes) settle(channel.port1);
+          else if (++refused === windows.length) settle(null);
         };
-        const query: OwnerQuery = { type: OWNER_QUERY, box };
         try {
           client.postMessage(query, [channel.port2]);
         } catch {
           // Gone since matchAll() (WebKit throws NotFoundError): the others are asked all the same.
+          if (++refused === windows.length) settle(null);
         }
       }
     });
+  }
+
+  const windowClients = (): Promise<readonly Client[]> => sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
+
+  /** Asks every window whether it owns `box`; resolves with a port to the one that does. */
+  async function findOwner(box: string): Promise<MessagePort | null> {
+    return firstToSay(await windowClients(), { type: OWNER_QUERY, box }, 'owner', OWNER_TIMEOUT_MS);
   }
 
   /** `csp`: the server's policies. One with a nonce, the embedder's first, lets the shim run with the same nonce. */
@@ -371,6 +393,34 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
     owner.close();
   }
 
+  /**
+   * Hands a capture request to the document of box `request.box` (of its port, unless 0) that holds its mark: the
+   * documents this worker served for it are asked, from the clients it knows (also once it was stopped: they are in
+   * the cache). That document answers the requester directly; this worker is out of the way.
+   */
+  async function capture(request: CaptureRequest, requester: MessagePort): Promise<void> {
+    const fail = (code: string, message: string): void => {
+      requester.postMessage({ type: 'error', code, message } satisfies CaptureReply);
+      requester.close();
+    };
+    if (typeof request.box !== 'string' || !Number.isInteger(request.port) || typeof request.mark !== 'string' || !CAPTURE_MARK_PATTERN.test(request.mark)) {
+      return fail('EINVAL', 'a capture request names a box, a port and a mark');
+    }
+    await restoring;
+    const theirs = (await windowClients()).filter((c) => {
+      const portal = portalClients.get(c.id);
+      return portal?.box === request.box && (!request.port || portal.port === request.port);
+    });
+    const query: CaptureQuery = { type: CAPTURE_QUERY, mark: request.mark };
+    const holder = await firstToSay(theirs, query, 'mine', OWNER_TIMEOUT_MS);
+    if (!holder) {
+      const which = request.port ? `port ${request.port} of box ${request.box}` : `box ${request.box}`;
+      return fail('ENOENT', `no document of ${which} that this service worker served holds the mark (${theirs.length} asked): it went away, or it is not a portal document`);
+    }
+    holder.postMessage({ type: 'capture', settings: request.settings } satisfies CaptureOp, [requester]);
+    holder.close();
+  }
+
   sw.addEventListener('install', (event) => {
     void sw.skipWaiting();
     // The policy of this origin's portals from now on (the worker there adds it once this one waits): the pages whose
@@ -388,11 +438,12 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
   });
 
   sw.addEventListener('message', (event) => {
-    const request = event.data as ConnectRequest | PolicyQuery | null;
+    const request = event.data as ConnectRequest | PolicyQuery | CaptureRequest | null;
     const port = event.ports[0];
     if (!port) return;
     if (request?.type === CONNECT_REQUEST) event.waitUntil(connect(request, port));
-    else if (request?.type === POLICY_QUERY) port.postMessage({ type: POLICY, csp: policyNow() } satisfies Policy);
+    else if (request?.type === CAPTURE_REQUEST) event.waitUntil(capture(request, port));
+    else if (request?.type === POLICY_QUERY) port.postMessage({ type: POLICY, csp: policyNow(), capture: true } satisfies Policy);
   });
 
   /** Where a request for `url` without the prefix goes: the portal that its requester is in, if any. */
@@ -414,7 +465,7 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
 
   sw.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
-    if (url.origin !== sw.location.origin || url.pathname === script.pathname) return;
+    if (url.origin !== sw.location.origin || url.pathname === script.pathname || url.pathname === captureScript) return;
 
     const target = parse(url.pathname, url.search);
     if (target) return route(event, target);
@@ -436,9 +487,13 @@ export function startServiceWorker(sw: ServiceWorkerGlobalScope): void {
 if (typeof ServiceWorkerGlobalScope === 'function' && globalThis instanceof ServiceWorkerGlobalScope) {
   startServiceWorker(globalThis as unknown as ServiceWorkerGlobalScope);
 } else if (typeof document === 'object') {
-  const home = portalOf(document.currentScript?.getAttribute(SHIM_ATTRIBUTE));
-  if (home) {
+  const shim = document.currentScript as HTMLScriptElement | null;
+  const home = portalOf(shim?.getAttribute(SHIM_ATTRIBUTE));
+  if (shim && home) {
     installWebSocketShim(home);
     installRouting(home.box, home.port);
+    // Its drawing script, next to this one (with its query, a version say), with this one's nonce (a policy that lets
+    // this one in by it).
+    installCapture(new URL(CAPTURE_SCRIPT + new URL(shim.src).search, shim.src).href, shim.nonce);
   }
 }

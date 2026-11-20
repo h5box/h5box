@@ -1,0 +1,164 @@
+// portal.capture.js: draws the portal document it is loaded in (box.capturePortal(); docs/architecture.md, Portal:
+// 截图). The portal shim loads it, from the document's own origin, only when a capture is asked for (capture.ts):
+// the shim is in every document and stays small.
+//
+// The DOM is redrawn by SnapDOM (MIT, the version pinned in package.json): it inlines what an SVG image cannot load
+// (styles, images, fonts: an SVG image loads nothing it names), and makes up for what serializing loses (a canvas's
+// drawing, typed input values, scroll positions), then draws the SVG <foreignObject> as a data: image on a canvas (a
+// blob: one taints the canvas in Chromium and WebKit; tests/e2e/browser-quirks.mjs). It takes resources with this
+// document's own fetch(), under this document's policy. What it cannot draw is counted (`missing`).
+
+import { snapdom } from '@zumer/snapdom';
+import {
+  CAPTURE_GLOBAL,
+  CAPTURE_MAX_BYTES,
+  CAPTURE_MAX_PIXELS,
+  CAPTURE_MAX_SIDE,
+  CAPTURE_VERSION,
+  type CaptureReply,
+  type CaptureScript,
+  type CaptureSettings,
+} from './protocol.ts';
+import { captureError } from './capture.ts';
+
+/** SnapDOM's warnings for something it left out, one each (an image that failed is counted by its address instead). */
+const LEFT_OUT = new Set(['canvas-tainted', 'iframe-cross-origin', 'iframe-failed', 'embed-fallback']);
+
+/**
+ * What of the document's policy keeps out the data: image the capture is drawn through (null: nothing): one is
+ * loaded, and the policy says so with a violation event before the load fails.
+ */
+async function imagesRefused(): Promise<string | null> {
+  let refused: string | null = null;
+  const violation = (ev: SecurityPolicyViolationEvent): void => {
+    if (ev.blockedURI === 'data' || ev.blockedURI.startsWith('data:')) refused = `"${ev.effectiveDirective}"`;
+  };
+  addEventListener('securitypolicyviolation', violation);
+  try {
+    const loaded = await new Promise<boolean>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221%22%20height%3D%221%22%2F%3E';
+    });
+    // The event comes before the error (the same task source); a turn more, for a browser that queues it after.
+    if (!loaded) await new Promise((resolve) => setTimeout(resolve));
+    return loaded ? null : (refused ?? 'image source');
+  } finally {
+    removeEventListener('securitypolicyviolation', violation);
+  }
+}
+
+/** The colour the browser paints the document's canvas with: the root's background, else the body's (it propagates), else white. */
+function canvasColor(): string {
+  for (const el of [document.documentElement, document.body]) {
+    const color = el && getComputedStyle(el).backgroundColor;
+    if (color && color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color)) return color;
+  }
+  return '#ffffff';
+}
+
+/** The area drawn, in CSS pixels of the page: the viewport where it is scrolled to, or the whole document (cut to fit). */
+function area(settings: CaptureSettings): { x: number; y: number; width: number; height: number } {
+  const root = document.documentElement;
+  const s = settings.scale;
+  if (!settings.fullPage) return { x: scrollX, y: scrollY, width: innerWidth, height: innerHeight };
+  const width = Math.max(root.scrollWidth, document.body?.scrollWidth ?? 0, innerWidth);
+  const height = Math.max(root.scrollHeight, document.body?.scrollHeight ?? 0, innerHeight);
+  // A long page is cut at the most an image may have.
+  const most = Math.floor(Math.min(CAPTURE_MAX_SIDE / s, CAPTURE_MAX_PIXELS / (width * s * s)));
+  return { x: 0, y: 0, width, height: Math.max(1, Math.min(height, most)) };
+}
+
+/** <video> elements whose picture this document may not read (another origin's): drawn without it. */
+function unreadableVideos(): number {
+  let n = 0;
+  const probe = document.createElement('canvas').getContext('2d');
+  for (const video of document.querySelectorAll('video')) {
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !probe) continue;
+    try {
+      probe.drawImage(video, 0, 0, 1, 1);
+      probe.getImageData(0, 0, 1, 1);
+    } catch {
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Draws the document as `settings` say: its picture, and what of it could not be drawn. */
+async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ blob: Blob; missing: number }> {
+  const refused = await imagesRefused();
+  if (refused) {
+    throw new Error(`EACCES: the document's Content-Security-Policy refuses data: images, through which the capture is drawn: its ${refused} must allow data:`);
+  }
+  const clip = area(settings);
+  const width = Math.round(clip.width * settings.scale);
+  const height = Math.round(clip.height * settings.scale);
+  if (width > CAPTURE_MAX_SIDE || height > CAPTURE_MAX_SIDE || width * height > CAPTURE_MAX_PIXELS) {
+    throw new Error(`EFBIG: ${width} x ${height} pixels is more than an image may have (${CAPTURE_MAX_SIDE} a side, ${CAPTURE_MAX_PIXELS} in all)`);
+  }
+  // What the capture asked of the document's fetch() and did not get, by address: an image, a font, a style sheet.
+  const failed = new Set<string>();
+  const own = globalThis.fetch;
+  globalThis.fetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const url = input instanceof Request ? input.url : String(input);
+    try {
+      const res = await own.call(this, input, init);
+      if (!res.ok && res.type !== 'opaque') failed.add(url);
+      return res;
+    } catch (err) {
+      failed.add(url);
+      throw err;
+    }
+  };
+  let canvas: HTMLCanvasElement;
+  let left = 0;
+  try {
+    const result = await snapdom(document.documentElement, {
+      clip: settings.fullPage ? clip : 'viewport',
+      scale: settings.scale,
+      dpr: 1,
+      backgroundColor: canvasColor(),
+      // Every capture afresh: what the page changed since the last one, and what failed then is asked again.
+      cache: 'disabled',
+      invalidate: true,
+      fallbackURL: ({ src }) => (src && failed.add(src), ''),
+    });
+    signal.throwIfAborted();
+    canvas = await result.toCanvas();
+    left = result.warnings.filter((w) => LEFT_OUT.has(w.code)).length;
+  } finally {
+    globalThis.fetch = own;
+  }
+  signal.throwIfAborted();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, settings.type, settings.quality));
+  if (!blob) throw new Error(`EIO: the browser did not encode the ${canvas.width} x ${canvas.height} picture as ${settings.type}`);
+  if (blob.type !== settings.type) throw new Error(`EOPNOTSUPP: this browser does not encode ${settings.type} (it gave ${blob.type})`);
+  if (blob.size > CAPTURE_MAX_BYTES) throw new Error(`EFBIG: the picture is ${blob.size} bytes as ${settings.type}, more than ${CAPTURE_MAX_BYTES}`);
+  return { blob, missing: failed.size + left + unreadableVideos() };
+}
+
+/** Draws the document once it has loaded, and answers on `reply`, unless the requester cancelled first. */
+async function capture(settings: CaptureSettings, reply: MessagePort): Promise<void> {
+  const abort = new AbortController();
+  reply.onmessage = (ev: MessageEvent) => void ((ev.data as { type?: string } | null)?.type === 'cancel' && abort.abort());
+  let answer: CaptureReply;
+  try {
+    if (document.readyState !== 'complete') await new Promise((resolve) => addEventListener('load', resolve, { once: true }));
+    await document.fonts?.ready;
+    // Two frames: what the page changed last is laid out and painted. A frame the browser does not paint (the
+    // document is out of sight) is not waited for long.
+    const frame = (): Promise<unknown> => new Promise((resolve) => (requestAnimationFrame(resolve), setTimeout(resolve, 100)));
+    if (settings.delayMs === null) await frame().then(frame);
+    else await new Promise((resolve) => setTimeout(resolve, settings.delayMs as number));
+    abort.signal.throwIfAborted();
+    answer = { type: 'captured', ...(await draw(settings, abort.signal)) };
+  } catch (err) {
+    answer = captureError(err);
+  }
+  if (!abort.signal.aborted) reply.postMessage(answer);
+  reply.close();
+}
+
+(globalThis as Record<symbol, CaptureScript>)[Symbol.for(CAPTURE_GLOBAL)] = { version: CAPTURE_VERSION, capture: (settings, reply) => void capture(settings, reply) };

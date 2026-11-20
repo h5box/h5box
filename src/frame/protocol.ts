@@ -9,6 +9,7 @@
 
 import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { NetworkBoot } from '../api/link.ts';
+import type { CaptureRequest } from '../portal/protocol.ts';
 
 /** Type of the frame's first message, and of the embedder's answer. */
 import type { BoxLimits } from '../kernel/limits.ts';
@@ -43,6 +44,11 @@ export type FrameRequest =
    * every response (PortalOptions.csp: in its URL, one per origin, the latest call's).
    */
   | { type: 'portals'; id: number; box: string; csp?: string }
+  /**
+   * Hand `request` (box.capturePortal()) to the frame's service worker, with the MessagePort that comes with this
+   * message: the document of the box holding its mark answers the embedder there (CaptureReply).
+   */
+  | { type: 'capture'; request: CaptureRequest }
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
   | { type: 'ping' };
 
@@ -51,8 +57,9 @@ export type FrameReply =
    * `csp`: the policy the frame's service worker says it adds to the portals' responses, which the embedder checks;
    * `worker`: it is the worker's word. A frame.js older than h5box.js has neither, or adds the policy itself (no
    * `worker`), which a page of the box gets around (docs/architecture.md, Portal: 信任模型). `errno`: the error's.
+   * `capture`: the frame and its service worker take capture requests (older ones do not say so).
    */
-  | { type: 'done'; id: number; error?: string; errno?: number; csp?: string; worker?: true }
+  | { type: 'done'; id: number; error?: string; errno?: number; csp?: string; worker?: true; capture?: true }
   /** The frame's service worker adds `csp` (null: none) instead of what box `box` asked for: a later call on its origin gave it. */
   | { type: 'replaced'; box: string; csp: string | null }
   /** The kernel worker reported an error (as a Worker's "error" event does). */

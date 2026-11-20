@@ -2,8 +2,9 @@
 // Builds h5box.
 //
 //   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js,
-//                        portal.sw.js, and frame.html + frame.js (a box on an origin of
-//                        its own: everything that origin serves is in this directory)
+//                        portal.sw.js with portal.capture.js (what a portal document loads to
+//                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
+//                        an origin of its own: everything that origin serves is in this directory)
 //   demo/dist/           the demo app bundle (with its own copies of the above)
 //   demo/rootfs.h5img    the demo's root filesystem image
 //
@@ -50,6 +51,8 @@ function targets(outdir, entry) {
         'kernel.worker': 'src/kernel/worker.web.ts',
         'process.worker': 'src/runtime/worker.web.ts',
         'portal.sw': 'src/portal/sw.ts',
+        // Next to portal.sw.js, which portal documents load it from when asked for a picture (not in every document).
+        'portal.capture': 'src/portal/capture-draw.ts',
         frame: 'src/frame/frame.ts',
       },
       outdir,
@@ -72,9 +75,9 @@ export const builds = [
   // agent.js: the tools for AI agents (src/agent), a module of their own over the public API.
   ...targets('dist', { h5box: 'src/index.ts', agent: 'src/agent/index.ts' }),
   ...targets('demo/dist', { main: 'demo/main.ts', agent: 'src/agent/index.ts' }),
-  // The portal service worker of the demo's own page. Its URL determines its
-  // scope, so the demo serves it from the site root.
-  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
+  // The portal service worker of the demo's own page, with the script its documents draw themselves with. Its URL
+  // determines its scope, so the demo serves it from the site root.
+  { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
 async function copyAssets() {

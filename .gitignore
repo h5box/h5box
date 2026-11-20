@@ -10,5 +10,6 @@ demo/*.h5img
 demo/e2e-*
 demo/apps/
 demo/portal.sw.js
+demo/portal.capture.js
 .claude/worktrees/
 .regress/

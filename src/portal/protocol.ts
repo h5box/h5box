@@ -69,16 +69,39 @@ const NO_SCRIPT_URL = /^('none'|'unsafe-inline'|'unsafe-eval'|'wasm-unsafe-eval'
  * source is taken to name the document's origin.
  */
 export function portalPolicyLeak(csp: string): string | null {
-  const directives = new Map<string, string[]>();
-  for (const part of csp.split(';')) {
-    const [name, ...sources] = part.trim().split(/\s+/);
-    // The first of a name counts.
-    if (name && !directives.has(name.toLowerCase())) directives.set(name.toLowerCase(), sources);
-  }
+  const directives = policyDirectives(csp);
   const name = WORKER_DIRECTIVES.find((d) => directives.has(d));
   if (!name) return `it has none of ${WORKER_DIRECTIVES.join(', ')}`;
   const lets = (directives.get(name) as string[]).filter((source) => !NO_SCRIPT_URL.test(source));
   return lets.length ? `${name} allows ${lets.join(' ')}` : null;
+}
+
+/** The directives of a policy, by lower-case name: the first of a name counts. */
+function policyDirectives(csp: string): Map<string, string[]> {
+  const directives = new Map<string, string[]>();
+  for (const part of csp.split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name && !directives.has(name.toLowerCase())) directives.set(name.toLowerCase(), sources);
+  }
+  return directives;
+}
+
+/** Sources that let in no script of the document's origin that a script of it adds (with its nonce): portal.capture.js. */
+const NO_ADDED_SCRIPT = /^('none'|'unsafe-inline'|'unsafe-eval'|'wasm-unsafe-eval'|'unsafe-hashes'|'report-sample'|'inline-speculation-rules'|'sha(256|384|512)-[^']*'|blob:|data:)$/i;
+
+/**
+ * What in `csp` (a valid PortalOptions.csp) keeps a capture out of the portals' documents (null: nothing): the script
+ * that draws (portal.capture.js, of their origin: script-src-elem, else script-src, else default-src must let it in,
+ * as the shim) and the data: image it is drawn through (img-src, else default-src). A host source is taken to name
+ * the documents' origin.
+ */
+export function capturePolicyError(csp: string): string | null {
+  const directives = policyDirectives(csp);
+  const [script, scriptSources] = (['script-src-elem', 'script-src', 'default-src'] as const).map((d) => [d, directives.get(d)] as const).find(([, s]) => s) ?? [];
+  if (script && scriptSources && !scriptSources.some((s) => !NO_ADDED_SCRIPT.test(s))) return `${script} must allow 'self'`;
+  const [image, imageSources] = (['img-src', 'default-src'] as const).map((d) => [d, directives.get(d)] as const).find(([, s]) => s) ?? [];
+  if (image && imageSources && !imageSources.some((s) => s.toLowerCase() === 'data:')) return `${image} must allow data:`;
+  return null;
 }
 
 export const POLICY_QUERY = 'h5box-portal-policy-query';
@@ -93,6 +116,92 @@ export interface PolicyQuery {
 export interface Policy {
   type: typeof POLICY;
   csp: string | null;
+  /** It forwards capture requests (CaptureRequest); a portal.sw.js older than h5box.js says nothing of it. */
+  capture?: true;
+}
+
+// --- capture: box.capturePortal() (docs/architecture.md, Portal: 截图) ---
+//
+//   embedder → document (window.postMessage):  CaptureMark, a one-time random mark: no request
+//   document → that window:                     CaptureMarked: it holds the mark
+//   owner → service worker, with a MessagePort: CaptureRequest
+//   service worker → each window of the box (of the port), with a MessagePort of its own: CaptureQuery
+//   the document holding the mark → on it:      { type: 'mine' } (any other: { type: 'not-mine' })
+//   service worker → that document, on it:      CaptureOp, with the requester's MessagePort
+//   document → requester, on that port:         CaptureReply
+//
+// Only the service worker hands a document a request: only pages of its origin can message it.
+
+export const CAPTURE_MARK = 'h5box-portal-capture-mark';
+export const CAPTURE_MARKED = 'h5box-portal-capture-marked';
+export const CAPTURE_REQUEST = 'h5box-portal-capture';
+export const CAPTURE_QUERY = 'h5box-portal-capture-query';
+/** The script that draws a document (dist/portal.capture.js), next to portal.sw.js. */
+export const CAPTURE_SCRIPT = 'portal.capture.js';
+/** Where portal.capture.js leaves what it gives (Symbol.for), and the version of it that the shim of this build takes. */
+export const CAPTURE_GLOBAL = 'h5box-portal-capture';
+export const CAPTURE_VERSION = 1;
+/** The image types a capture is encoded as. */
+export const CAPTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type CaptureType = (typeof CAPTURE_TYPES)[number];
+/** The most device pixels a captured image has per side (a full page is cut there) and in all. */
+export const CAPTURE_MAX_SIDE = 16384;
+export const CAPTURE_MAX_PIXELS = 64 * 1024 * 1024;
+/** The largest image a capture hands back (bytes). */
+export const CAPTURE_MAX_BYTES = 64 * 1024 * 1024;
+/** A mark: 32 hexadecimal digits. */
+export const CAPTURE_MARK_PATTERN = /^[0-9a-f]{32}$/;
+
+export interface CaptureMark {
+  type: typeof CAPTURE_MARK | typeof CAPTURE_MARKED;
+  mark: string;
+}
+
+/** What the document draws. */
+export interface CaptureSettings {
+  /** The whole document (to CAPTURE_MAX_SIDE), not the viewport at its scroll position. */
+  fullPage: boolean;
+  scale: number;
+  type: CaptureType;
+  /** JPEG and WebP: 0 to 1. */
+  quality?: number;
+  /** How long it waits once loaded; null: two frames. */
+  delayMs: number | null;
+}
+
+/** Comes with the requester's MessagePort, on which the document holding `mark` answers (CaptureReply). */
+export interface CaptureRequest {
+  type: typeof CAPTURE_REQUEST;
+  box: string;
+  /** The port of the documents asked; 0: any of the box's. */
+  port: number;
+  mark: string;
+  settings: CaptureSettings;
+}
+
+/** Comes with a MessagePort of the service worker: the document holding `mark` answers { type: 'mine' }. */
+export interface CaptureQuery {
+  type: typeof CAPTURE_QUERY;
+  mark: string;
+}
+
+/** On the port of a CaptureQuery, with the requester's MessagePort. */
+export interface CaptureOp {
+  type: 'capture';
+  settings: CaptureSettings;
+}
+
+export type CaptureReply =
+  /** `missing`: what could not be drawn (docs/architecture.md, Portal: 截图). */
+  | { type: 'captured'; blob: Blob; missing: number }
+  /** `code`: an errno name (EACCES, EOPNOTSUPP, EFBIG, ...). */
+  | { type: 'error'; code: string; message: string };
+
+/** What portal.capture.js leaves at Symbol.for(CAPTURE_GLOBAL). */
+export interface CaptureScript {
+  version: number;
+  /** Draws this document once it has loaded, and answers on `reply` (CaptureReply), unless a { type: 'cancel' } came first. */
+  capture(settings: CaptureSettings, reply: MessagePort): void;
 }
 
 export interface OwnerQuery {

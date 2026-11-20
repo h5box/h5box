@@ -21,13 +21,16 @@ import {
   fetchResponse,
   openConnection,
   openResponse,
+  requestCapture,
   servePortals,
+  workerCaptures,
   type BoxConnection,
   type StreamedResponse,
 } from '../portal/client.ts';
-import { PORTAL_PREFIX, portalPolicyError, portalPolicyLeak } from '../portal/protocol.ts';
+import { PORTAL_PREFIX, portalPolicyError, portalPolicyLeak, type CaptureRequest } from '../portal/protocol.ts';
 import { BoxWebSocket } from '../portal/websocket.ts';
 // --- portals: streams and WebSockets (end) ---
+import { capturePortal, type CaptureOptions, type PortalCapture } from './capture.ts';
 // --- relay (begin) ---
 import { Shares, type PortalShare, type ShareOptions, type ShareState } from '../portal/share.ts';
 // --- relay (end) ---
@@ -365,6 +368,7 @@ export { BoxWebSocket };
 // --- relay (begin) ---
 export type { PortalShare, ShareOptions, ShareState };
 // --- relay (end) ---
+export type { CaptureOptions, PortalCapture };
 
 export interface WebSocketOptions {
   /** More handshake headers, such as Origin or Cookie. */
@@ -420,15 +424,24 @@ export interface PortalOptions {
  * `replaced` hears that the portals of that origin get another policy than
  * `options.csp` (null: none) from now on: a later call on the origin gave it.
  */
-export type PortalHost = (box: string, options: PortalOptions, replaced: (csp: string | null) => void) => Promise<string>;
+export interface PortalHost {
+  (box: string, options: PortalOptions, replaced: (csp: string | null) => void): Promise<string>;
+  /**
+   * Hands a capture request (capturePortal()) to the portal service worker, with the port its document answers on;
+   * set by a call, null (or not there) where that worker, or the frame, takes none: it is older than h5box.js.
+   */
+  capture?: ((request: CaptureRequest, reply: MessagePort) => void) | null;
+}
 
 /** Portals on this page's origin. */
 function pagePortals(link: KernelLink): PortalHost {
-  return async (box, options, replaced) => {
+  const host: PortalHost = async (box, options, replaced) => {
     if (!options.serviceWorkerUrl) throw new H5BoxError('portals need the URL of portal.sw.js (serviceWorkerUrl)', E.INVAL);
     await servePortals(link, box, options.serviceWorkerUrl, options.csp, replaced);
+    host.capture = workerCaptures() ? requestCapture : null;
     return new URL(`${options.prefix ?? PORTAL_PREFIX}${box}/`, location.href).href;
   };
+  return host;
 }
 
 function envList(env: RunOptions['env']): string[] {
@@ -481,6 +494,8 @@ export class H5Box {
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
+  /** What capturePortal() goes by: where the portals are (null: not enabled), and their policy in force. */
+  private portals: { base: string | null; policy: string | null } = { base: null, policy: null };
   /** Default environment for run(); merged under the caller's variables. */
   env: Record<string, string> = { ...DEFAULT_ENV };
 
@@ -1091,12 +1106,15 @@ export class H5Box {
           "one can register the portal service worker again with another policy, or none; add worker-src 'none' (or blob:)",
       );
     }
-    const base = await this.portalHost(this.id, options, (csp) =>
+    const policy = options.csp ?? null;
+    const base = await this.portalHost(this.id, options, (csp) => {
+      this.portals.policy = csp;
       this.warn(
         `enablePortals: the portals of this box now carry ${csp === null ? 'no policy' : `the policy "${csp}"`}, not the one it was ` +
           'given: a later enablePortals() on their origin gave it (one policy per origin)',
-      ),
-    );
+      );
+    });
+    this.portals = { base, policy };
     this.portalUrl = (port) => `${base}${port}/`;
     // Servers that were already listening before portals were enabled.
     for (const port of await this.link.call<number[]>('listeningPorts')) this.announcePortal(port);
@@ -1130,6 +1148,32 @@ export class H5Box {
     if (!left.listening) return pids;
     const held = left.holders.length ? `held by ${left.holders.map((h) => `${h.pid} (${h.comm})`).join(', ')}` : 'no process of the box holds it';
     throw new H5BoxError(`EBUSY: stopPortal(${port}): port ${port} still listens after ${pids.length} process${pids.length === 1 ? '' : 'es'} ended: ${held}`, E.BUSY);
+  }
+
+  /**
+   * A picture of a page of the box, as the page itself draws it (its DOM redrawn; what it cannot draw is counted in
+   * `missing`). `target`: an iframe of this page that shows a page of the box (as it is now: its scroll position, what
+   * was typed into it), or a port: its `path` loaded afresh in an iframe that is not seen, `width` x `height`
+   * (default 1280 x 800), taken out again afterwards. Needs enablePortals() first. The picture is the box's page's
+   * word: an image of `type` only (no SVG), at most 64 MiB; use it as an image (createImageBitmap(), <img>), never as
+   * HTML or SVG. EACCES where a policy keeps the drawing out (the portals' csp must let in scripts and data: images of
+   * their origin), ETIMEDOUT after `timeoutMs` (default 15000). docs/architecture.md, Portal: 截图.
+   */
+  capturePortal(target: HTMLIFrameElement | number, options?: CaptureOptions): Promise<PortalCapture> {
+    const { base, policy } = this.portals;
+    const send = this.portalHost.capture;
+    return capturePortal(
+      {
+        box: this.id,
+        base,
+        policy,
+        supported: !!send,
+        listening: () => this.link.call<number[]>('listeningPorts'),
+        send: (request, reply) => send?.(request, reply),
+      },
+      target,
+      options,
+    );
   }
 
   // --- relay (begin) ---

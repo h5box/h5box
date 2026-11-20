@@ -65,6 +65,7 @@ export type { BoxConnection, PortalStreamResponse, WebSocketOptions } from './ap
 // --- relay (begin) ---
 export type { PortalShare, ShareOptions, ShareState } from './api/h5box.ts';
 // --- relay (end) ---
+export type { CaptureOptions, PortalCapture } from './api/h5box.ts';
 export type { LazyFileSpec, ProcessInfo } from './kernel/service.ts';
 export type { ImageInfo } from './kernel/fs/imagefs.ts';
 export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from './kernel/snapshot.ts';

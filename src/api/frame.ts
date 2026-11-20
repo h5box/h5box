@@ -53,7 +53,7 @@ const FRAME_DIRECTIVES = ['frame-src', 'child-src', 'default-src'];
  * one; by one of FRAME_DIRECTIVES; of that URL or of its origin, as browsers report a cross-origin one
  * differently): the directive of the policy that did, with its value. Otherwise null.
  */
-function refusedBy(ev: SecurityPolicyViolationEvent, url: URL): string | null {
+export function refusedBy(ev: SecurityPolicyViolationEvent, url: URL): string | null {
   const directive = ev.effectiveDirective || ev.violatedDirective?.split(' ')[0];
   if (ev.disposition !== 'enforce' || !FRAME_DIRECTIVES.includes(directive)) return null;
   const blocked = ev.blockedURI;
@@ -200,7 +200,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
 
   const kernel = new MessageChannel();
   const control = new MessageChannel();
-  const pending = new Map<number, { resolve: () => void; reject: (err: Error) => void; csp?: string }>();
+  const pending = new Map<number, { resolve: (capture: boolean) => void; reject: (err: Error) => void; csp?: string }>();
   /**
    * The frame went away (watchFrame: the iframe out of the document, neither its page nor its worker answering,
    * a new page in it): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears
@@ -245,7 +245,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       // not used: its portals would go out without it, or with it added where a page of the box gets around it.
       else if (reply.csp !== p?.csp || (p?.csp !== undefined && reply.worker !== true)) {
         p?.reject(new H5BoxError(`EOPNOTSUPP: the frame ${url.href} does not add the portals' csp in its service worker: it is older than h5box.js`, E.OPNOTSUPP));
-      } else p?.resolve();
+      } else p?.resolve(reply.capture === true);
     } else if (reply?.type === 'replaced') {
       replaced.get(String(reply.box))?.(typeof reply.csp === 'string' ? reply.csp : null);
     }
@@ -271,10 +271,12 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const portals: PortalHost = async (box, { csp }, onReplaced) => {
     replaced.set(box, onReplaced);
     const id = nextId++;
-    await new Promise<void>((resolve, reject) => {
+    const capture = await new Promise<boolean>((resolve, reject) => {
       pending.set(id, { resolve, reject, csp });
       control.port1.postMessage({ type: 'portals', id, box, csp } satisfies FrameRequest);
     });
+    // The frame passes a capture request to its service worker; the answer comes from the document, on `reply`.
+    portals.capture = capture ? (request, reply) => control.port1.postMessage({ type: 'capture', request } satisfies FrameRequest, [reply]) : null;
     return new URL(`${PORTAL_PREFIX}${box}/`, url).href;
   };
   return { link, portals };

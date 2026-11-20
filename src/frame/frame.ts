@@ -22,7 +22,7 @@
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
-import { servePortals } from '../portal/client.ts';
+import { requestCapture, servePortals, workerCaptures } from '../portal/client.ts';
 import { portalPolicyError } from '../portal/protocol.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
@@ -123,7 +123,7 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
       ? Promise.reject(new Error(`EINVAL: csp ${bad}`))
       : servePortals(link, box, serviceWorkerUrl, req.csp, (csp) => tell({ type: 'replaced', box, csp }));
     serving.then(
-      (csp) => tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true }),
+      (csp) => tell({ type: 'done', id: req.id, ...(csp === null ? {} : { csp }), worker: true, ...(workerCaptures() ? { capture: true as const } : {}) }),
       (err) => {
         const { message, errno } = serializeError(err);
         tell({ type: 'done', id: req.id, error: message, errno });
@@ -143,6 +143,8 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     const req = ev.data as FrameRequest;
     if (req?.type === 'ping') control.postMessage({ type: 'pong' } satisfies FrameReply);
     else if (req?.type === 'portals') servePortalRequest?.(req);
+    // Passed on as it is: the worker checks it, the document answers the embedder on the port.
+    else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
   };
   start(msg.boot, port, control).catch((err) =>
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),

@@ -9,6 +9,7 @@ import { afterEach, describe, it, mock } from 'node:test';
 import { MISSES, SILENCE_MS, WATCH_MS, openFrame, watchFrame } from '../../src/api/frame.ts';
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
+import { CAPTURE_REQUEST, type CaptureRequest } from '../../src/portal/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
 import { H5BoxError, LocalLink, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
@@ -625,6 +626,38 @@ describe('the frame in the embedding page (openFrame)', () => {
     ports[1].postMessage({ type: 'replaced', box: 'no-such-box', csp: null } satisfies FrameReply);
     await flush();
     assert.deepEqual(replaced, [['b1', null]]);
+    const closed = link.close();
+    mock.timers.tick(300);
+    await closed;
+    for (const p of ports) p.close();
+  });
+
+  it('captures: a frame whose service worker takes them gets the request with the port the document answers on; an older frame is not asked', async () => {
+    const { link, portals, frame, ports } = await started();
+    // A frame.js (or its portal.sw.js) older than h5box.js: it says nothing of captures.
+    assert.equal(await portals('b1', {}, () => {}), `${BOX}/__portal__/b1/`);
+    assert.equal(portals.capture, null);
+    frame.reply = { capture: true };
+    await portals('b1', {}, () => {});
+    // (Read again: the assertion above has TypeScript take it for null for good.)
+    const send: ((request: CaptureRequest, reply: MessagePort) => void) | null | undefined = Reflect.get(portals, 'capture');
+    assert.equal(typeof send, 'function');
+    const request: CaptureRequest = { type: CAPTURE_REQUEST, box: 'b1', port: 8080, mark: 'a'.repeat(32), settings: { fullPage: false, scale: 1, type: 'image/png', delayMs: null } };
+    const passed = new Promise<[FrameRequest, MessagePort]>((resolve) => {
+      ports[1].onmessage = (ev: MessageEvent) => resolve([ev.data, ev.ports[0]]);
+    });
+    const { port1, port2 } = new MessageChannel();
+    send?.(request, port2);
+    await flush();
+    const [got, port] = await passed;
+    // The request as it is, with the port: the frame's worker checks it, the document answers there.
+    assert.deepEqual(got, { type: 'capture', request });
+    const answered = new Promise((resolve) => (port1.onmessage = (ev) => resolve(ev.data)));
+    port.postMessage({ type: 'error', code: 'ENOENT', message: 'none' });
+    await flush();
+    assert.deepEqual(await answered, { type: 'error', code: 'ENOENT', message: 'none' });
+    port1.close();
+    port.close();
     const closed = link.close();
     mock.timers.tick(300);
     await closed;
