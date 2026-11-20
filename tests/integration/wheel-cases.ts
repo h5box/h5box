@@ -34,6 +34,7 @@ export const RECIPES: Record<string, string> = {
   pydantic: join(import.meta.dirname, '../../tools/toolchain/wheels/pydantic.sh'),
   'rpds-py': join(import.meta.dirname, '../../tools/toolchain/wheels/rpds-py.sh'),
   pillow: join(import.meta.dirname, '../../tools/toolchain/wheels/pillow.sh'),
+  lxml: join(import.meta.dirname, '../../tools/toolchain/wheels/lxml.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
