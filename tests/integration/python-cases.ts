@@ -108,6 +108,18 @@ export const PY_CASES: PyCase[] = [
     ),
   },
   {
+    // C long is 64 bits and Py_ssize_t 32 on the WALI target (patches/python-sum-long-wider-than-ssize_t.patch).
+    name: 'ints from 2**31 on where C long is wider than Py_ssize_t: sum(), math.prod(), math.dist()',
+    script: `
+      python3 -c 'import math; U = 2**32 - 1; print(sum([U] * 4), sum([2**31, 2**31]), sum([2**40]), sum([3, 2**33]), sum([-2**31, -1]), sum([], 2**40), sum([2**31 - 1, 1]))'
+      python3 -c 'import math; print(math.prod([2**31, 2**31]), math.prod([3, 2**40]), math.dist([2**40], [0]), max([2**33, 1]) + 1)'
+    `,
+    expected: lines(
+      '17179869180 4294967296 1099511627776 8589934595 -2147483649 1099511627776 2147483648',
+      '4611686018427387904 3298534883328 1099511627776.0 8589934593',
+    ),
+  },
+  {
     name: 'files: os, shutil, pathlib, tempfile, glob',
     script: `
       python3 - <<'EOF'

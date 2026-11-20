@@ -1,0 +1,36 @@
+sum() adds ints in a C accumulator while they fit, and takes each from
+PyLong_AsLongAndOverflow() into a Py_ssize_t: where long is wider than
+Py_ssize_t (on the WALI target 64 bits and 32), every int from 2**31 on
+was cut to 32 bits without an overflow (sum([2**31, 2**31]) gave 0;
+regex's compiler, which sums widths up to 2**32 - 1, broke). Take it as a
+long and count what does not fit in a Py_ssize_t as an overflow: those
+sums go the general way, as larger ints always did.
+
+--- a/Python/bltinmodule.c
++++ b/Python/bltinmodule.c
+@@ -2835,7 +2835,11 @@
+     */
+     if (PyLong_CheckExact(result)) {
+         int overflow;
+-        Py_ssize_t i_result = PyLong_AsLongAndOverflow(result, &overflow);
++        long l_result = PyLong_AsLongAndOverflow(result, &overflow);
++        Py_ssize_t i_result = (Py_ssize_t)l_result;
++        if (i_result != l_result) {
++            overflow = 1;
++        }
+         /* If this already overflowed, don't even enter the loop. */
+         if (overflow == 0) {
+             Py_SETREF(result, NULL);
+@@ -2856,7 +2860,11 @@
+                     b = _PyLong_CompactValue((PyLongObject *)item);
+                 }
+                 else {
+-                    b = PyLong_AsLongAndOverflow(item, &overflow);
++                    long l = PyLong_AsLongAndOverflow(item, &overflow);
++                    b = (Py_ssize_t)l;
++                    if (b != l) {
++                        overflow = 1;
++                    }
+                 }
+                 if (overflow == 0 &&
+                     (i_result >= 0 ? (b <= PY_SSIZE_T_MAX - i_result)
