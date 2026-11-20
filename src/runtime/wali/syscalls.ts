@@ -1189,6 +1189,34 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   impl.SYS_h5box_sem_post = (sem) => n(K.psem_post, sem >>> 0, semInit(sem));
   impl.SYS_h5box_sem_getvalue = (sem) => n(K.psem_getvalue, sem >>> 0, semInit(sem));
   // --- kernel gaps (end) ---
+  // --- dynamic loading (begin) ---
+  // dlopen() and its family (tools/toolchain/patches/wali-musl-dlopen.patch)
+  // ask the runtime through these four; there is no loader yet, so every
+  // dlopen() fails, with an error dlerror() reports (docs/dynamic-loading.md).
+  // The last error is this thread's: every thread has its own instance.
+  let dlError = '';
+  const dlFail = (what: string): number => {
+    dlError = `${what}: dynamic loading is not supported yet`;
+    return -1;
+  };
+  // h5box_dlopen(file, mode, search, registry): the entry it loaded, or -1.
+  impl.h5box_dlopen = (file) => dlFail(str(file));
+  // h5box_dlsym(index, name, void **out): 0, or -1.
+  impl.h5box_dlsym = (_index, name) => dlFail(str(name));
+  impl.h5box_dlclose = () => dlFail('dlclose');
+  // h5box_dlerror(buf, cap): copies at most cap - 1 bytes and a NUL, clears
+  // the error; its length, 0 if there is none.
+  impl.h5box_dlerror = (buf, cap) => {
+    const bytes = utf8Encode(dlError);
+    dlError = '';
+    if (cap > 0) {
+      const len = Math.min(bytes.byteLength, cap - 1);
+      mem.u8.set(bytes.subarray(0, len), buf >>> 0);
+      mem.u8[(buf >>> 0) + len] = 0;
+    }
+    return bytes.byteLength;
+  };
+  // --- dynamic loading (end) ---
 
   return impl;
 }
