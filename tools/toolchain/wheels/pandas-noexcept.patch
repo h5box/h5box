@@ -1,0 +1,80 @@
+pandas 3.1.1 without C++ exceptions: the toolchain's libc++ has none (C++
+exceptions are step 5 of docs/dynamic-loading.md). Of pandas' C++, only
+pandas/_libs/window/aggregations.pyx (built as Cython's C++) uses them, and
+only through Cython's libcpp declarations: std::deque and std::stack (rolling
+min and max), std::unordered_map (rolling nunique) and std::signbit (rolling
+sum and mean), which are `except +` there. Cython wraps each call of one in a
+try/catch that turns a C++ exception into a Python one, and that does not
+compile with -fno-exceptions. The file declares what it uses of them itself,
+without `except +`; bisect_left reads the deque with [] where it called at(),
+with an index that is always inside it. What changes: a container that
+cannot grow ends the process (libc++ aborts) where it was a MemoryError. The
+hand-written C++ (the CSV tokenizer, the fast_float wrappers, the scalar
+moments) and the bundled fast_float neither throw nor catch.
+
+Applied with --fuzz=0 by tools/toolchain/wheels/pandas.sh: another release
+of pandas fails here instead of building something else.
+
+--- a/pandas/_libs/window/aggregations.pyx
++++ b/pandas/_libs/window/aggregations.pyx
+@@ -1,10 +1,47 @@
+ # cython: boundscheck=False, wraparound=False, cdivision=True
+
+ from libc.math cimport fabs
+-from libcpp.cmath cimport signbit
+-from libcpp.deque cimport deque
+-from libcpp.stack cimport stack
+-from libcpp.unordered_map cimport unordered_map
++
++# h5box: built without C++ exceptions. Cython's libcpp declarations mark these
++# members `except +`, which wraps each call in a try/catch that does not compile
++# with -fno-exceptions; declared here without it, only what this file uses. What
++# could throw is running out of memory (libc++ aborts), and at(), which was only
++# used with an index inside the deque.
++
++
++cdef extern from "<cmath>" namespace "std" nogil:
++    bint signbit(double x)
++
++
++cdef extern from "<deque>" namespace "std" nogil:
++    cdef cppclass deque[T]:
++        deque()
++        T& operator[](size_t)
++        T& front()
++        T& back()
++        bint empty()
++        size_t size()
++        void push_back(T&)
++        void pop_back()
++        void pop_front()
++
++
++cdef extern from "<stack>" namespace "std" nogil:
++    cdef cppclass stack[T]:
++        stack()
++        T& top()
++        bint empty()
++        void push(T&)
++        void pop()
++
++
++cdef extern from "<unordered_map>" namespace "std" nogil:
++    cdef cppclass unordered_map[T, U]:
++        unordered_map()
++        U& operator[](const T&)
++        size_t erase(const T&)
++        void clear()
++        size_t size()
+
+ from pandas._libs.algos cimport (
+     TiebreakEnumType,
+@@ -1378,7 +1415,7 @@
+         hi = a.size()
+     while lo < hi:
+         mid = (lo + hi) // 2
+-        if a.at(mid) < x:
++        if a[mid] < x:  # h5box: lo <= mid < hi <= a.size()
+             lo = mid + 1
+         else:
+             hi = mid

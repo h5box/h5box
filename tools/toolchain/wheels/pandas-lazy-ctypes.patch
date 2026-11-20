@@ -1,0 +1,50 @@
+pandas 3.1.1 imported by a Python without ctypes: the box's python3 has
+none (no libffi, and WebAssembly cannot make code at run time). Two of the
+modules that `import pandas` loads import ctypes at their top, for code that
+is not run then: pandas.errors for PyperclipWindowsException (the clipboard
+on Windows) and pandas.core.interchange.from_dataframe for buffer_to_ndarray
+(the dataframe interchange protocol: a frame from another library). Each now
+imports it where it uses it, so `import pandas` works and only those two
+uses need ctypes (ModuleNotFoundError in the box).
+
+Applied with --fuzz=0 by tools/toolchain/wheels/pandas.sh.
+
+--- a/pandas/errors/__init__.py
++++ b/pandas/errors/__init__.py
+@@ -5,7 +5,6 @@
+ from __future__ import annotations
+
+ import abc
+-import ctypes
+
+ from pandas._config.config import OptionError
+
+@@ -823,6 +822,9 @@
+     """
+
+     def __init__(self, message: str) -> None:
++        # h5box: imported here, on Windows only (a Python without ctypes imports pandas)
++        import ctypes
++
+         # attr only exists on Windows, so typing fails on other platforms
+         message += f" ({ctypes.WinError()})"  # type: ignore[attr-defined]
+         super().__init__(message)
+--- a/pandas/core/interchange/from_dataframe.py
++++ b/pandas/core/interchange/from_dataframe.py
+@@ -1,6 +1,5 @@
+ from __future__ import annotations
+
+-import ctypes
+ import re
+ from typing import (
+     Any,
+@@ -504,6 +503,9 @@
+     if column_dtype is None:
+         raise NotImplementedError(f"Conversion for {dtype} is not yet supported.")
+
++    # h5box: imported here (a Python without ctypes imports pandas)
++    import ctypes
++
+     # TODO: No DLPack yet, so need to construct a new ndarray from the data pointer
+     # and size in the buffer plus the dtype on the column. Use DLPack as NumPy supports
+     # it since https://github.com/numpy/numpy/pull/19083
