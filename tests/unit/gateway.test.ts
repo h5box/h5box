@@ -13,6 +13,7 @@ import {
   WISP_CLOSE,
   WISP_CONTINUE,
   WISP_DATA,
+  decodeContinue,
   decodePacket,
   encodeConnect,
   encodePacket,
@@ -154,6 +155,47 @@ describe('gateway with private destinations allowed', () => {
     await c.until(() => c.data(1) === '1' && c.data(2) === '2');
     assert.equal(c.packets.filter((p) => p.type === WISP_CLOSE).length, 1);
     c.ws.close();
+  });
+
+  it('gives credit that a client keeping to the protocol cannot overrun, with its DATA still on the way', async () => {
+    // What reaches the destination, in order.
+    const got: number[] = [];
+    const sink = createServer((s) => s.on('data', (d: Buffer) => got.push(...d)).on('error', () => {}));
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve));
+    const c = new Client(gw.url);
+    try {
+      let credit = await c.ready();
+      c.connect(1, '127.0.0.1', (sink.address() as AddressInfo).port);
+      // The client keeps to the protocol: it sends DATA while it has credit, and a CONTINUE sets its
+      // credit to the value given. Between it and the gateway, a slow link: what it sent and the
+      // gateway has not received yet. A few times the link lets half the gateway's buffer through
+      // (the gateway writes it out, and sends the CONTINUEs it is going to), then all it holds at once.
+      const total = 1024;
+      const link: Uint8Array[] = [];
+      const closed = (): boolean => c.packets.some((p) => p.type === WISP_CLOSE && p.stream === 1);
+      let sent = 0;
+      let delivered = 0;
+      let seen = 0;
+      for (let wave = 0; (sent < total || link.length > 0) && !closed(); wave++) {
+        for (const p of c.packets.slice(seen)) if (p.type === WISP_CONTINUE && p.stream === 1) credit = decodeContinue(p.payload) as number;
+        seen = c.packets.length;
+        for (; credit > 0 && sent < total; credit--, sent++) link.push(encodePacket(WISP_DATA, 1, Uint8Array.of(sent & 0xff)));
+        for (const p of link.splice(0, wave < 6 ? 64 : link.length)) {
+          c.ws.send(p);
+          delivered++;
+        }
+        await c.until(() => got.length === delivered || closed());
+        // A CONTINUE the gateway sent for what it wrote is in before the answer to a ping.
+        c.ws.ping();
+        await once(c.ws, 'pong');
+      }
+      const close = c.packets.find((p) => p.type === WISP_CLOSE && p.stream === 1);
+      assert.equal(close, undefined, `the gateway closed the stream (reason 0x${close?.payload[0].toString(16)}) after ${got.length} of ${delivered} DATA`);
+      assert.deepEqual(got, Array.from({ length: total }, (_, i) => i & 0xff));
+    } finally {
+      c.ws.close();
+      await new Promise<void>((resolve) => sink.close(() => resolve()));
+    }
   });
 
   it('refuses UDP; a name that does not resolve is a network error', async () => {
