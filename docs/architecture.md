@@ -1078,7 +1078,7 @@ WebCodecs，量出上面的数字。
 
 **怎样跑**：`BROWSER=chromium|firefox|webkit`（默认 chromium）；`STEPS=<正则，不分大小写>` 只跑名字匹配的步骤和文件名匹配的步骤文件（例如 `STEPS=55-frame`、`STEPS='sysmisc|40-portal'`），启动和最后的控制台检查总跑；`STEP_TIMEOUT=<秒>`（默认 300）：`page.evaluate` 自己不超时，一步挂住就记失败、接着跑下一步；步骤文件在步骤之外的代码（查程序在不在、关 box）挂住同样的时间，这次运行就此结束，并报出页面是否还能求值、第一个 box 的内核是否还应答、它的每个线程在哪个内核调用里（`box.processes()` 的 `threads`）。步骤文件经 `ctx.browserName` 区分浏览器。结果逐步打印，最后一行是浏览器版本和通过、失败、跳过的数目。`tests/e2e/browser-quirks.mjs` 是下表里浏览器和 Playwright 行为的最小复现，不依赖 h5box，浏览器或 Playwright 升级后跑一遍就知道哪些还在。
 
-**支持矩阵**（最近一轮整套回归，v0.2.0 发版用：工作站 WSL 里的 Docker，`h5box-playwright:1.63-all`，与 v0.1.0 那轮同一个镜像，提交 5ad3112；之后到发版只多了一个测试的修正 d8b2de7 与文档、版本号。括号里是 v0.1.0 那轮（f678d45）的步数。合并与推进 `main` 的依据是 Node、Chromium、Firefox 全绿，WebKit 只作记录——项目所有者 11-18 定的，能小修的就修，其余记为下面的缺口。Chromium、Firefox 一个页面跑完全部；WebKit 分 25 组、每组一个新页面，用默认的 Worker 复用）：
+**支持矩阵**（v0.3.0 发版用的一轮在 [status.md](status.md) 的“回归与各浏览器”：各道同时跑，Chromium 306 步、Firefox 304 步全过，WebKit 302 步过 299。下面的表与各条是 v0.2.0 发版用的一轮，那时一个容器接一个容器跑：工作站 WSL 里的 Docker，`h5box-playwright:1.63-all`，与 v0.1.0 那轮同一个镜像，提交 5ad3112；之后到发版只多了一个测试的修正 d8b2de7 与文档、版本号。括号里是 v0.1.0 那轮（f678d45）的步数。合并与推进 `main` 的依据是 Node、Chromium、Firefox 全绿，WebKit 只作记录——项目所有者 11-18 定的，能小修的就修，其余记为下面的缺口。Chromium、Firefox 一个页面跑完全部；WebKit 分 25 组、每组一个新页面，用默认的 Worker 复用）：
 
 | 项目 | 步骤 | 通过 | 失败 | 整轮用时 |
 | --- | --: | --: | --: | --: |
@@ -1105,7 +1105,7 @@ WebCodecs，量出上面的数字。
 
 早先各轮（第八波，148 步）的分组表里记下的几处测试自己的竞争已经改掉，现在的步骤照此写：Vite 的热更新要先等客户端在控制台说 `[vite] connected.` 再改文件（不然服务器发出的更新没人收；WebKit 里它可能在页面显示之后十来毫秒才连上）；盒内 TLS 代理的端口要等 `httpd` 应答之后才起 `tlsproxy`，演示页在预览的服务器停掉时先清空预览、300 ms 后再切（否则控制台多出 502）；量内核 Worker 堆的辅助函数从页面的内核 Worker 里挑一个应答的来问。控制台报错带地址和所在的步骤。
 
-对真实互联网（`tests/e2e/demo-smoke.mjs`，工作站，经网关，对 f678d45 的演示，即 v0.1.0 的构建；演示没有随 v0.2.0 更新）：Chromium 页面模式 86/86（273 s）、frame 模式 25/25（63 s），Firefox 页面模式 86/86（310 s），都是一次通过。早先的演示上：2b6d549 那版 Chromium 页面第一遍 “page: node refuses an expired certificate” 经网关连 expired.badssl.com 被拒（`ECONNREFUSED`），重跑通过，是外部站点偶发；7ff9a5b 那版另做过新功能的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit），Chromium、Firefox 都过。同在 7ff9a5b 的演示上，免网关的 fetch 网络对真实站点的三项复验见 [fetch-network.md](fetch-network.md)“不部署任何服务器时能做什么”：页面注入 OpenAI 密钥的路走通；GitLab 的 REST 归档接口跨域通过但回 406；codeload 与 github.com 的归档链接被工作站的出口代理拦下，测不了。WebKit 只在更早的一轮跑过这份检查（页面模式）：一个页面连续跑到第 67 项（又一个 Vite 工程的构建）300 秒没有结果，分不清是缺口 2 的卡死还是缺口 3 的额度；换新页面、不跑七个模板那一段，44 项里 43 项通过，剩下的是一条来源没查清的 `Cannot load blob: … due to access control checks` 控制台报错。
+对真实互联网（`tests/e2e/demo-smoke.mjs`，工作站，经网关，对 f678d45 的演示，即 v0.1.0 的构建；演示没有随 v0.2.0、v0.3.0 更新）：Chromium 页面模式 86/86（273 s）、frame 模式 25/25（63 s），Firefox 页面模式 86/86（310 s），都是一次通过。早先的演示上：2b6d549 那版 Chromium 页面第一遍 “page: node refuses an expired certificate” 经网关连 expired.badssl.com 被拒（`ECONNREFUSED`），重跑通过，是外部站点偶发；7ff9a5b 那版另做过新功能的冒烟（终端里 `notify hello` 在状态栏显示，活动面板列出对应的 exec 与 exit），Chromium、Firefox 都过。同在 7ff9a5b 的演示上，免网关的 fetch 网络对真实站点的三项复验见 [fetch-network.md](fetch-network.md)“不部署任何服务器时能做什么”：页面注入 OpenAI 密钥的路走通；GitLab 的 REST 归档接口跨域通过但回 406；codeload 与 github.com 的归档链接被工作站的出口代理拦下，测不了。WebKit 只在更早的一轮跑过这份检查（页面模式）：一个页面连续跑到第 67 项（又一个 Vite 工程的构建）300 秒没有结果，分不清是缺口 2 的卡死还是缺口 3 的额度；换新页面、不跑七个模板那一段，44 项里 43 项通过，剩下的是一条来源没查清的 `Cannot load blob: … due to access control checks` 控制台报错。
 
 **数字**（第八波那一轮：工作站，24 核；最多三个容器同时跑，Chromium、Firefox 取自一个页面跑完全部的那一遍，WebKit 取自各组；单次运行，作量级参考；Worker 复用之前）：
 
