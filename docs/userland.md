@@ -23,7 +23,7 @@ box 的默认系统是 BusyBox（350 个 applet）。AI 代理写的是 Debian �
 | procps-ng | 4.0.7 | GPL-2.0-or-later（libproc2 LGPL-2.1-or-later） | `ps`、`pgrep`、`pkill`、`free`、`uptime` | 284,037 等四个 | 260,667 等 | 90,201 等 | 190,592 等 |
 | file（含 magic 数据库） | 5.48 | BSD-2-Clause | `file` | 318,751 | 398,403 | 148,092 | 219,468 + 464,345 |
 | tree | 2.3.2 | GPL-2.0-or-later | `tree` | 137,044 | 130,819 | 52,602 | 99,473 |
-| Info-ZIP zip / unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁与 h5box 的默认字符集，见下） | 3.0 / 6.0 | Info-ZIP（BSD 式） | `zip`、`unzip`、`zipinfo` | 266,553 / 383,253 | 352,204 / 371,218 | 127,334 / 210,178 | 265,092 / 271,143 |
+| Info-ZIP zip / unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集与版本行，见下） | 3.0 / 6.0 | Info-ZIP（BSD 式） | `zip`、`unzip`、`zipinfo` | 266,553 / 383,419 | 352,204 / 371,368 | 127,334 / 210,190 | 265,092 / 271,143 |
 | less | 710 | GPL-3.0-or-later 或 less 许可（BSD-2-Clause 式） | `less` | 409,263 | 557,409 | 191,527 | 280,703 |
 | ncurses（less 链它） | 6.6 | X11（MIT 式） | `tput`，terminfo 13 种终端 | 121,012 | 144,638 | 57,030 | 210,380 + 6,563 |
 | rsync（自带 zlib、popt） | 3.5.2 | GPL-3.0-or-later | `rsync` | 846,252 | 1,082,825 | 470,995 | 555,180 |
@@ -79,7 +79,11 @@ cp out/tzdata/tzdata.tar.gz demo/apps/                                  # 数据
   CVE-2022-0530、zip 炸弹、`zip -TT` 的命令注入）与 Debian 编 unzip 用的宏（`unzip -l` 的 ISO 日期等）。unzip 再加 ALT Linux 的
   iconv 补丁（`-O`、`-I`，取自 Ubuntu 6.0-31ubuntu1 的 debian/ 包，它就打在同一个 Debian 系列之上；包与补丁的 sha256 都钉在脚本里）
   和 h5box 的 `patches/infozip-unzip-default-charset.patch`（见下“unzip 与别的字符集的文件名”）。转码表是 musl 的，unzip 因此大了
-  约 150 KB。
+  约 150 KB。这样的 unzip 既不是 Info-ZIP 的发布也不是 Debian 的，Info-ZIP 许可第 3 条要求标明：最后打的
+  `patches/infozip-unzip-this-is-h5box-unzip.patch` 照 Debian 改版本行的那个补丁，把 `unzip -v` 第一行、用法页头与 `zipinfo` 的
+  页头换成 `UnZip 6.00 of 20 April 2009, modified by h5box (Debian 6.0-31, ALT -O/-I patches). Original by Info-ZIP.`（ZipInfo 同样），
+  `-v` 里 Info-ZIP 站点的两行换成“向分发这个构建的一方报告问题”（不带地址），编译选项一段末尾列出所带的补丁；别的输出与行为不变。
+  zip 只有 Debian 的补丁，`zip -v`、`zip -h` 与 Debian 的一样仍写 Info-ZIP（Debian 不改 zip 的版本行，这里照它）。
 
 ### unzip 与别的字符集的文件名
 
@@ -185,7 +189,8 @@ node 时不提 pip、npm；node 一项注明只在宿主开了 JS 可执行文�
 - 浏览器步骤 `tests/e2e/steps/46-userland.mjs`：各程序第一次运行从镜像取了多少、`PATH`，以及全部用例；`12-image-index.mjs`：浏览器
   的镜像读取对 157 KB、312 KB 的索引分别一次、两次请求。
 - `tests/integration/unzip-charset.test.ts`：按字节造的 zip（GBK、Shift_JIS、Big5、EUC-KR 的名字，有无 UTF-8 标志，Unicode Path
-  字段，转码前后的 `../` 与绝对路径），`unzip -l`、`zipinfo`、解出来的文件与内容；盒里的 `zip` 置 UTF-8 标志。没有带 `-O` 的
+  字段，转码前后的 `../` 与绝对路径），`unzip -l`、`zipinfo`、解出来的文件与内容；盒里的 `zip` 置 UTF-8 标志；版本行、用法页与
+  `zipinfo` 的页头、`-v` 的报告一行与补丁一行，用法页、`-v`、`-hh`、`zipinfo` 里没有 Info-ZIP、Debian 的地址。没有带 `-O` 的
   unzip.wasm 时跳过。
 - `tests/integration/rust.test.ts` 与浏览器步骤 `77-rust.mjs`：rg、fd 的用例（`docs/toolchain-rust.md`），并核对它们在登记表里、
   `PATH` 找到 `/usr/bin/rg`、`/usr/bin/fd`、`agent.md` 列出它们。

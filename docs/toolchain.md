@@ -679,7 +679,7 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 | `build-file.sh` | file 与 magic 数据库（`file-magic.tar.gz`） |
 | `build-tree.sh` | tree |
 | `build-ncurses.sh`、`build-less.sh` | ncurses 的库、`tput` 与 terminfo；链 ncurses 的 less |
-| `build-infozip.sh` | Info-ZIP 的 zip、unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁与 h5box 的默认字符集，见 userland.md） |
+| `build-infozip.sh` | Info-ZIP 的 zip、unzip（加 Debian 的补丁；unzip 另有 ALT Linux 的 iconv 补丁、h5box 的默认字符集与标明改过的版本行，见 userland.md） |
 | `build-rsync.sh`、`build-openssh.sh` | rsync（自带的 zlib、popt）；OpenSSH 的 ssh、scp、ssh-keygen（不带 OpenSSL） |
 | `build-column.sh`、`build-envsubst.sh` | util-linux 的 column；gettext 的 envsubst |
 | `build-tzdata.sh` | IANA tzdata（`tzdata.tar.gz`，数据包不预处理） |
