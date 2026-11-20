@@ -667,6 +667,29 @@ describe('one directory mounted at more than one place: a file is one file which
     for (const path of ['/mnt/x', '/mnt/y', '/mnt/s']) await box.unmount(path);
   });
 
+  it('what one mount writes, makes, moves or removes is so at the others at once', async () => {
+    const d = hostDir({ 'a.txt': 'a\n', 'c.txt': 'c\n', 'log': 'line0\n', 't.txt': 't\n', 'sub/s.txt': 's\n' });
+    await at('/mnt/x', d);
+    await at('/mnt/y', d);
+    await at('/mnt/s', join(d, 'sub'));
+    // Each has read its directories and files (what it knows is fresh for a second).
+    assert.equal(await sh('cat /mnt/y/log /mnt/y/t.txt /mnt/x/t.txt /mnt/s/s.txt /mnt/x/sub/s.txt > /dev/null; ls /mnt/x /mnt/y /mnt/y/sub /mnt/s > /dev/null'), '[exit 0]');
+    // A file closed at one is as it was left when another opens it: appended to after it, cut and written over it.
+    assert.equal(await sh('echo line1 >> /mnt/x/log; echo line2 >> /mnt/y/log; cat /mnt/x/log'), 'line0\nline1\nline2\n[exit 0]');
+    assert.equal(await sh('echo 0123456789 > /mnt/x/t.txt; printf ab > /mnt/y/t.txt; cat /mnt/x/t.txt; stat -c %s /mnt/x/t.txt /mnt/y/t.txt'), 'ab2\n2\n[exit 0]');
+    // A file just made at one is the same file at the other: mv and cp do not take it for another (nor fail to make it).
+    assert.equal(await sh('echo new > /mnt/x/new.txt; mv /mnt/x/new.txt /mnt/y/new.txt'), "[err] mv: '/mnt/x/new.txt' and '/mnt/y/new.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('busybox mv /mnt/y/new.txt /mnt/x/new.txt; busybox cp /mnt/x/new.txt /mnt/y/new.txt; cat /mnt/y/new.txt'), "new\n[err] cp: '/mnt/x/new.txt' and '/mnt/y/new.txt' are the same file\n[exit 0]");
+    // ... so is one just renamed, whose old name is gone at the other, and can be made again there.
+    assert.equal(await sh('mv /mnt/x/a.txt /mnt/x/b.txt; busybox mv /mnt/x/b.txt /mnt/y/b.txt; cat /mnt/y/a.txt; echo again > /mnt/y/a.txt; cat /mnt/x/a.txt /mnt/x/b.txt'), 'again\na\n[err] cat: /mnt/y/a.txt: No such file or directory\n[exit 0]');
+    // ... in the directory inside, from either side.
+    assert.equal(await sh('echo in > /mnt/x/sub/in.txt; cat /mnt/s/in.txt; echo up > /mnt/s/up.txt; cat /mnt/y/sub/up.txt; rm /mnt/s/s.txt; ls /mnt/x/sub'), 'in\nup\nin.txt\nup.txt\n[exit 0]');
+    // What one removes is gone at the others; a directory one makes can be written in at the others.
+    assert.equal(await sh('rm /mnt/y/c.txt; ls /mnt/x; mkdir /mnt/s/d; echo deep > /mnt/y/sub/d/f.txt; cat /mnt/x/sub/d/f.txt'), 'a.txt\nb.txt\nlog\nnew.txt\nsub\nt.txt\ndeep\n[exit 0]');
+    assert.deepEqual(tree(d), { 'a.txt': 'again\n', 'b.txt': 'a\n', 'log': 'line0\nline1\nline2\n', 'new.txt': 'new\n', 't.txt': 'ab', 'sub/': '', 'sub/d/': '', 'sub/d/f.txt': 'deep\n', 'sub/in.txt': 'in\n', 'sub/up.txt': 'up\n' });
+    for (const path of ['/mnt/x', '/mnt/y', '/mnt/s']) await box.unmount(path);
+  });
+
   it("keeps read-only and writable: 'granted' each mount's own", async () => {
     const d = hostDir({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
     const infos = [await at('/mnt/w', d), await at('/mnt/r', d, { readOnly: true }), await at('/mnt/g', d, { writable: 'granted' })];
@@ -751,4 +774,41 @@ describe('one directory mounted at more than one place: a file is one file which
     assert.deepEqual(tree(d), { 'a.txt': 'a\n', 'sub/': '', 'sub/c.txt': 'c\n' });
     for (const path of ['/mnt/h', '/mnt/l', '/mnt/k']) await box.unmount(path);
   });
+
+  it("what one mount of a host's directory makes, moves, removes or writes is so at the others at once (a tree read whole when mounted)", async () => {
+    const d = hostDir({ 'a.txt': 'a\n', 'c.txt': 'c\n', 'log': 'line0\n', 'sub/s.txt': 's\n' });
+    await mountAt('/mnt/h', { type: 'host', directory: d });
+    await mountAt('/mnt/k', { type: 'host', directory: d });
+    await mountAt('/mnt/l', { type: 'host', directory: join(d, 'sub') });
+    // A file just made at one is the same file at the other, and one renamed there too.
+    assert.equal(await sh('echo new > /mnt/h/new.txt; ls /mnt/k; mv /mnt/h/new.txt /mnt/k/new.txt'), "a.txt\nc.txt\nlog\nnew.txt\nsub\n[err] mv: '/mnt/h/new.txt' and '/mnt/k/new.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('mv /mnt/h/a.txt /mnt/h/b.txt; busybox mv /mnt/h/b.txt /mnt/k/b.txt; cat /mnt/k/b.txt; echo again > /mnt/k/a.txt; cat /mnt/h/a.txt'), 'a\nagain\n[exit 0]');
+    // What is written in place shows its size at the others once it is closed; a file open there reads on.
+    assert.equal(await sh('echo line1 >> /mnt/h/log; stat -c %s /mnt/k/log; echo line2 >> /mnt/k/log; cat /mnt/h/log'), '12\nline0\nline1\nline2\n[exit 0]');
+    assert.equal(await sh('exec 3< /mnt/k/log; cat <&3 > /dev/null; echo line3 >> /mnt/h/log; cat <&3'), 'line3\n[exit 0]');
+    // The directory inside, from either side: files, directories with what they hold, what is removed.
+    assert.equal(await sh('mkdir -p /mnt/h/sub/d/e; echo deep > /mnt/h/sub/d/e/f.txt; cat /mnt/l/d/e/f.txt; echo up > /mnt/l/up.txt; rm /mnt/l/s.txt; ls /mnt/k/sub'), 'deep\nd\nup.txt\n[exit 0]');
+    assert.equal(await sh('mv /mnt/l/d /mnt/l/moved; cat /mnt/k/sub/moved/e/f.txt; rm -r /mnt/k/sub/moved /mnt/k/c.txt; ls /mnt/l /mnt/h'), 'deep\n/mnt/h:\na.txt\nb.txt\nlog\nnew.txt\nsub\n\n/mnt/l:\nup.txt\n[exit 0]');
+    assert.deepEqual(tree(d), { 'a.txt': 'again\n', 'b.txt': 'a\n', 'log': 'line0\nline1\nline2\nline3\n', 'new.txt': 'new\n', 'sub/': '', 'sub/up.txt': 'up\n' });
+    for (const path of ['/mnt/h', '/mnt/k', '/mnt/l']) await box.unmount(path);
+  });
+
+  for (const kind of ['handle', 'host'] as const) {
+    it(`two programs making files in one directory through two mounts of it at once lose none (${kind})`, async () => {
+      const d = hostDir({});
+      const source = (): Parameters<H5Box['mount']>[1] => (kind === 'handle' ? { type: 'directory', handle: handle(d) } : { type: 'host', directory: d });
+      await mountAt('/mnt/p', source());
+      await mountAt('/mnt/q', source());
+      const N = 40;
+      const make = (at: string, tag: string) => sh(`i=0; while [ $i -lt ${N} ]; do echo ${tag}$i > ${at}/${tag}$i.txt || exit 1; i=$((i+1)); done`);
+      assert.deepEqual(await Promise.all([make('/mnt/p', 'p'), make('/mnt/q', 'q')]), ['[exit 0]', '[exit 0]']);
+      const names = [...Array(N).keys()].flatMap((i) => [`p${i}.txt`, `q${i}.txt`]).sort();
+      // Each mount has all of them, with what was written, and so has the disk.
+      for (const at of ['/mnt/p', '/mnt/q']) {
+        assert.equal(await sh(`ls ${at} | sort | tr '\\n' ' '; cat ${at}/p7.txt ${at}/q7.txt`), `${names.join(' ')} p7\nq7\n[exit 0]`, at);
+      }
+      assert.deepEqual(Object.keys(tree(d)).sort(), names);
+      for (const path of ['/mnt/p', '/mnt/q']) await box.unmount(path);
+    });
+  }
 });

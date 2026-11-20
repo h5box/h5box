@@ -133,6 +133,8 @@ export class DirFs implements IFileSystem {
   /** The key the page serves the directory under (ServedDirs); the mounts of the same directory, by their keys (DirMounts.join()). */
   key: number | null = null;
   group: DirGroup<number> | null = null;
+  /** Hears of each change the box makes here, once it is made (its names from the root): DirMounts tells the group. */
+  onChange: ((names: string[]) => void) | null = null;
   /** How long a listing stands (ms). */
   recheckMs = RECHECK_MS;
   private readonly access: DirAccess;
@@ -330,6 +332,7 @@ export class DirFs implements IFileSystem {
     } finally {
       this.changing--;
       this.epoch++;
+      for (const p of paths) this.onChange?.(p);
     }
   }
 
@@ -742,6 +745,11 @@ export class DirMounts {
       return (d.group ??= new DirGroup<number>(++groups, k));
     });
     if (joined) for (const k of [key, ...joined.moved]) byKey.get(k)!.group = joined.group;
+    // What the box changes through one of a group, the others ask the storage of again: a listing of theirs from
+    // before would hide a file just made here, and mv of it onto itself there would copy it and remove it.
+    dir.onChange = (names) => {
+      for (const o of dir.group?.others(key, names) ?? []) for (const d of this.mounted.values()) if (d.key === o.member) d.invalidate(o.names, true);
+    };
   }
 
   /** Whether a directory can be mounted at `at` (EBUSY, EOPNOTSUPP otherwise). */

@@ -4,7 +4,8 @@
 // the one reached by another: cp and mv onto the file itself, at the other mount, emptied or removed it. Mounts
 // that overlap are put in one group (DirGroup), in which a file has one identity whichever of them reaches it:
 // a full box's device and inode number (kernel/fs/extfs.ts), a lite box's FsStat.identity (lite/dirfs.ts).
-// What each knows of the tree stays its own: another mount sees the box's changes as it sees those made outside.
+// What each knows of the tree stays its own, so what the box changes through one, the others are told
+// (DirGroup.others()) and ask the storage of again.
 //
 // Whoever holds the handles tells which directories overlap (isSameEntry(), resolve()): the kernel those it has
 // (the browser's, cloned into its worker; any under Node; a directory of the host by its real path), the page
@@ -133,10 +134,29 @@ export class DirGroup<M> {
     }
   }
 
+  /** The mounts in it. */
+  members(): M[] {
+    return [...this.at.keys()];
+  }
+
   /** `names` below `member`'s root, from the group's top; null if it is no member. */
   path(member: M, names: string[]): string[] | null {
     const at = this.at.get(member);
     return at ? [...at, ...names] : null;
+  }
+
+  /**
+   * The other members that reach what is at `names` below `member`'s root, each with its names below that one's
+   * root ([] for that root itself, and for what holds it): what one of them changes, the others are told
+   * (kernel/fs/extfs.ts, lite/dirfs.ts), since each keeps what it knows of the tree to itself.
+   */
+  others(member: M, names: string[]): { member: M; names: string[] }[] {
+    const at = this.path(member, names);
+    const out: { member: M; names: string[] }[] = [];
+    for (const [m, root] of at ? this.at : []) {
+      if (m !== member && root.slice(0, at!.length).every((name, i) => name === at![i])) out.push({ member: m, names: at!.slice(root.length) });
+    }
+    return out;
   }
 
   /** The number of what is at `names` below `member`'s root: the one given there, or a new one. */

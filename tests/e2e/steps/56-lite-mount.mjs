@@ -158,6 +158,9 @@ async function scenario(frame) {
     await box.mount('/mnt/opfs-d', { type: 'directory', handle: await again.getDirectoryHandle('d') });
     out.overlap = await sh('cp /mnt/opfs/d/moved.txt /mnt/opfs-d/moved.txt; mv /mnt/opfs-d/copy.txt /mnt/opfs/d/copy.txt && mv /mnt/opfs-ro/later.txt /mnt/opfs/later.txt && cat /mnt/opfs-d/moved.txt', '/tmp');
     out.overlapApi = await code(box.rename('/mnt/opfs/d/moved.txt', '/mnt/opfs-d/moved.txt'));
+    // What one of them makes or removes, the others have at once (their listings are not a second old): a file
+    // just made is moved onto itself and left.
+    out.overlapNew = await sh('echo fresh > /mnt/opfs/d/fresh.txt && mv /mnt/opfs/d/fresh.txt /mnt/opfs-d/fresh.txt && cat /mnt/opfs-ro/d/fresh.txt && rm /mnt/opfs-d/fresh.txt && ls /mnt/opfs/d', '/tmp');
     out.overlapFiles = {};
     for (const [prefix, d] of [['', opfs], ['d/', await opfs.getDirectoryHandle('d')]]) {
       for await (const [name, h] of d.entries()) out.overlapFiles[`${prefix}${name}`] = h.kind === 'file' ? await (await h.getFile()).text() : '/';
@@ -268,6 +271,7 @@ export default async function ({ page, step, assert, root }) {
       assert.deepEqual([r.linkedBack, r.linkedApi, r.linkedNames], ['by a link\nshell\n', 'H5BoxError EROFS', ['d', 'later.txt', 'linked.txt']]);
       assert.match(r.overlap, /^box\n\[err\] cp: .*are the same file\n$/);
       assert.equal(r.overlapApi, 'ok');
+      assert.equal(r.overlapNew, 'fresh\ncopy.txt\nmoved.txt\n');
       assert.deepEqual(r.overlapFiles, { d: '/', 'd/copy.txt': 'written by the page\n', 'd/moved.txt': 'box\n', 'later.txt': 'by a link\nshell\n', 'linked.txt': 'by a link\nshell\n' });
     }
     assert.equal(r.busy, 'H5BoxError EBUSY');

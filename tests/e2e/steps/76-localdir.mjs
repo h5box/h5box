@@ -138,6 +138,9 @@ async function overlap() {
   if (out.gnu) out.gnuRun = await sh('mv /mnt/ox/a.txt /mnt/oy/a.txt; cp /mnt/ox/b.txt /mnt/oy/b.txt; cp /mnt/os/f.txt /mnt/ox/sub/f.txt');
   out.busybox = await sh('busybox mv /mnt/ox/c.txt /mnt/oy/c.txt && busybox mv /mnt/os/g.txt /mnt/oy/sub/g.txt && busybox cp /mnt/oy/d.txt /mnt/ox/d.txt');
   out.rename = await box.rename('/mnt/oy/e.txt', '/mnt/ox/e.txt').then(() => 'ok', (e) => `${e.name} ${e.code}`);
+  // What one mount makes, appends or removes is so at the others at once: a file just made is the same file there,
+  // and what is appended through two of them one after the other is all there.
+  out.fresh = await sh('echo n > /mnt/ox/new.txt && busybox mv /mnt/ox/new.txt /mnt/oy/new.txt && cat /mnt/oy/new.txt && echo f2 >> /mnt/os/f.txt && echo f3 >> /mnt/oy/sub/f.txt && cat /mnt/ox/sub/f.txt && rm /mnt/oy/new.txt && ls /mnt/ox');
   for (const at of ['/mnt/ox', '/mnt/os', '/mnt/oy']) await box.unmount(at);
   out.tree = {};
   for (const [prefix, d] of [['', dir], ['sub/', sub]]) {
@@ -564,9 +567,10 @@ export default async function ({ page, step, assert, root, url, browserName, req
           } else console.log(`     ${where}: (no GNU coreutils in the image)`);
           assert.deepEqual(r.busybox, { code: 1, out: '', err: "cp: '/mnt/oy/d.txt' and '/mnt/ox/d.txt' are the same file\n" }, what);
           assert.equal(r.rename, 'ok', what);
+          assert.deepEqual(r.fresh, { code: 0, out: 'n\nf.txt\nf2\nf3\na.txt\nb.txt\nc.txt\nd.txt\ne.txt\nsub\n', err: '' }, what);
           assert.deepEqual(
             r.tree,
-            { 'a.txt': 'a.txt\n', 'b.txt': 'b.txt\n', 'c.txt': 'c.txt\n', 'd.txt': 'd.txt\n', 'e.txt': 'e.txt\n', sub: '/', 'sub/f.txt': 'f.txt\n', 'sub/g.txt': 'g.txt\n' },
+            { 'a.txt': 'a.txt\n', 'b.txt': 'b.txt\n', 'c.txt': 'c.txt\n', 'd.txt': 'd.txt\n', 'e.txt': 'e.txt\n', sub: '/', 'sub/f.txt': 'f.txt\nf2\nf3\n', 'sub/g.txt': 'g.txt\n' },
             what,
           );
         }

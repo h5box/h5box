@@ -71,9 +71,12 @@ class StrictDriver implements ExtDriver {
   readonly fstype = 'test';
   readonly readOnly = false;
   movesDirectories = false;
-  readonly root: Map<string, Node> = new Map();
+  readonly root: Map<string, Node>;
   /** Files with a handle open (by this kernel or "another tab"). */
-  readonly locked = new Set<Sparse>();
+  readonly locked: Set<Sparse>;
+  /** list() says that it is asked, and waits for this. */
+  onList: (() => void) | null = null;
+  holdList: Promise<void> | null = null;
   opens = 0;
   closed = false;
   /** Bytes the storage takes before it is full (pages count whole). */
@@ -81,6 +84,12 @@ class StrictDriver implements ExtDriver {
   readonly log: string[] = [];
   /** Answer reads later, as Blobs do. */
   asyncReads = false;
+
+  /** `of`: the same storage as that driver has, reached once more. */
+  constructor(of?: StrictDriver) {
+    this.root = of?.root ?? new Map();
+    this.locked = of?.locked ?? new Set();
+  }
 
   private used(): number {
     let n = 0;
@@ -109,6 +118,8 @@ class StrictDriver implements ExtDriver {
     return false;
   }
   async list(path: string[]): Promise<ExtEntry[]> {
+    this.onList?.();
+    if (this.holdList) await this.holdList;
     return [...this.dirAt(path)].map(([name, n]) => (n instanceof Sparse ? { name, dir: false, size: n.size, mtime: n.mtime } : { name, dir: true, size: 0, mtime: 0 }));
   }
   async open(path: string[]): Promise<ExtHandle> {
@@ -484,5 +495,87 @@ describe('Blob storage', () => {
     assert.throws(() => t.vfs.mkdir(t.ctx, t.cred, t.vfs.root, '/mnt/d', 0o755, null), /EROFS/);
     const st = t.fs.statfs();
     assert.equal(st.bfree, 0);
+  });
+});
+
+describe('external storage read whole when mounted: two mounts of one directory', () => {
+  /** The storage of `a` mounted at /mnt/a, and once more (through `b`) at /mnt/b: one group. */
+  async function two() {
+    const a = new StrictDriver();
+    a.root.set('docs', new Map([['old.txt', new Sparse()]]));
+    const b = new StrictDriver(a);
+    const vfs = new Vfs(new MemFs(host));
+    const ctx = vfs.rootContext();
+    const cred = rootCred();
+    const errors: string[] = [];
+    const mounted: ExtFs[] = [];
+    vfs.mkdir(ctx, cred, vfs.root, '/mnt', 0o755, null);
+    for (const [at, driver] of [['/mnt/a', a], ['/mnt/b', b]] as const) {
+      vfs.mkdir(ctx, cred, vfs.root, at, 0o755, null);
+      const fs = await ExtFs.mount(driver);
+      fs.log = (m) => errors.push(m);
+      vfs.mount(at, fs, { source: 'test', fstype: fs.fstype });
+      mounted.push(fs);
+    }
+    mounted[1].join([{ other: mounted[0], overlap: { names: [], holds: false } }]);
+    const settle = async (change: () => unknown): Promise<void> => {
+      takeStorageWork();
+      change();
+      await takeStorageWork();
+    };
+    const write = async (path: string, data: string, flags = A.O_WRONLY | A.O_CREAT | A.O_TRUNC): Promise<void> => {
+      const f = (await vfs.open(ctx, cred, vfs.root, path, flags, 0o644, null)).ref();
+      await f.write(null, text(data));
+      await settle(() => f.unref());
+    };
+    return {
+      a,
+      b,
+      fs: mounted,
+      vfs,
+      ctx,
+      cred,
+      errors,
+      settle,
+      write,
+      make: (path: string) => settle(() => vfs.mknod(ctx, cred, vfs.root, path, A.S_IFREG | 0o644, 0, null)),
+      ls: (p: string) => vfs.resolveInode(ctx, vfs.root, p, true, null).readdir(null).map((e) => e.name).sort(),
+      size: (p: string) => vfs.stat(ctx, vfs.root, p, 0, null).size,
+    };
+  }
+
+  it('what one makes, writes, moves or removes, the other has once the call is back', async () => {
+    const t = await two();
+    await t.make('/mnt/a/docs/new.txt');
+    assert.deepEqual(t.ls('/mnt/b/docs'), ['new.txt', 'old.txt']);
+    await t.write('/mnt/b/docs/new.txt', 'hello');
+    assert.equal(t.size('/mnt/a/docs/new.txt'), 5);
+    await t.write('/mnt/a/docs/new.txt', ' there', A.O_WRONLY | A.O_APPEND);
+    assert.equal(t.size('/mnt/b/docs/new.txt'), 11);
+    await t.settle(() => t.vfs.mkdir(t.ctx, t.cred, t.vfs.root, '/mnt/b/deep', 0o755, null));
+    await t.write('/mnt/b/deep/f.txt', 'f');
+    await t.settle(() => t.vfs.rename(t.ctx, t.cred, t.vfs.root, '/mnt/a/docs/old.txt', t.vfs.root, '/mnt/a/deep/moved.txt', 0, null));
+    assert.deepEqual([t.ls('/mnt/b'), t.ls('/mnt/b/docs'), t.ls('/mnt/b/deep'), t.ls('/mnt/a/deep')], [['deep', 'docs'], ['new.txt'], ['f.txt', 'moved.txt'], ['f.txt', 'moved.txt']]);
+    await t.settle(() => t.vfs.unlink(t.ctx, t.cred, t.vfs.root, '/mnt/b/deep/f.txt', null));
+    assert.deepEqual([t.ls('/mnt/a/deep'), t.a.names(['deep']), t.errors], [['moved.txt'], ['moved.txt'], []]);
+  });
+
+  it('a list taken for what the other made leaves what this one is making meanwhile', async () => {
+    const t = await two();
+    // /mnt/b lists its directory again for what /mnt/a made; while the storage answers, /mnt/b makes a file there.
+    let open!: () => void;
+    t.b.holdList = new Promise((r) => (open = r));
+    const asked = new Promise<void>((r) => (t.b.onList = r));
+    const first = t.make('/mnt/a/docs/a.txt');
+    await asked;
+    const second = t.make('/mnt/b/docs/b.txt');
+    t.b.holdList = null;
+    open();
+    await Promise.all([first, second]);
+    assert.deepEqual(t.ls('/mnt/b/docs'), ['b.txt', 'old.txt'].concat(t.ls('/mnt/b/docs').includes('a.txt') ? ['a.txt'] : []).sort());
+    // ... and has what the other made once that is asked again, after its own.
+    await idle(t.fs[1]);
+    const all = ['a.txt', 'b.txt', 'old.txt'];
+    assert.deepEqual([t.ls('/mnt/b/docs'), t.ls('/mnt/a/docs'), t.a.names(['docs']), t.errors], [all, all, all, []]);
   });
 });

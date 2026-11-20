@@ -571,6 +571,33 @@ describe('lite box: mounted directories', () => {
     });
   }
 
+  it('one directory mounted at more places: what one makes, moves or removes the others know at once', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n', 'c.txt': 'c\n', 'sub/s.txt': 's\n' });
+    const box = await lite();
+    for (const [at, d] of [['/mnt/x', dir], ['/mnt/y', dir], ['/mnt/s', path.join(dir, 'sub')]]) await box.mount(at, { type: 'directory', handle: fakeDirHandle(d) });
+    const sh = async (command: string) => {
+      const r = await box.exec(command);
+      return `${r.stdout}${r.stderr}[exit ${r.exitCode}]`;
+    };
+    // Each has listed its directories (the clock stands still: no listing grows old).
+    assert.equal(await sh('ls /mnt/y /mnt/y/sub /mnt/s /mnt/x > /dev/null'), '[exit 0]');
+    // A file just made at one is the same file at the other: mv leaves it, cp refuses.
+    assert.equal(await sh('echo new > /mnt/x/new.txt && mv /mnt/x/new.txt /mnt/y/new.txt && cat /mnt/y/new.txt'), 'new\n[exit 0]');
+    assert.match(await sh('cp /mnt/x/new.txt /mnt/y/new.txt'), /are the same file\n\[exit 1\]$/);
+    // ... so is one just renamed, and its old name is gone at the other.
+    assert.equal(await sh('mv /mnt/x/a.txt /mnt/x/b.txt && mv /mnt/x/b.txt /mnt/y/b.txt && ls /mnt/y'), 'b.txt\nc.txt\nnew.txt\nsub\n[exit 0]');
+    assert.match(await sh('cat /mnt/y/a.txt'), /No such file or directory\n\[exit 1\]$/);
+    // ... in a directory inside, from either side, and through the API.
+    assert.equal(await sh('echo in > /mnt/x/sub/in.txt && mv /mnt/x/sub/in.txt /mnt/s/in.txt && echo up > /mnt/s/up.txt && mv /mnt/s/up.txt /mnt/y/sub/up.txt && ls /mnt/s'), 'in.txt\ns.txt\nup.txt\n[exit 0]');
+    await box.writeFile('/mnt/y/api.txt', 'api\n');
+    await box.rename('/mnt/y/api.txt', '/mnt/x/api.txt');
+    assert.deepEqual((await box.readDirectory('/mnt/x')).map((e) => e.name).sort(), ['api.txt', 'b.txt', 'c.txt', 'new.txt', 'sub']);
+    // What one removes is gone at the others; a directory one makes can be written in at the others.
+    assert.match(await sh('rm /mnt/y/c.txt /mnt/s/s.txt && cat /mnt/x/c.txt'), /No such file or directory\n\[exit 1\]$/);
+    assert.equal(await sh('ls /mnt/x/sub && mkdir /mnt/s/d && echo deep > /mnt/y/sub/d/f.txt && cat /mnt/x/sub/d/f.txt'), 'in.txt\nup.txt\ndeep\n[exit 0]');
+    assert.deepEqual(files(dir), { 'api.txt': 'api\n', 'b.txt': 'a\n', 'new.txt': 'new\n', 'sub/d/f.txt': 'deep\n', 'sub/in.txt': 'in\n', 'sub/up.txt': 'up\n' });
+  });
+
   it('one directory mounted read-only and writable: the file itself is left, and each mount stays as it was mounted', async () => {
     const dir = tempDir({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
     const box = await lite();

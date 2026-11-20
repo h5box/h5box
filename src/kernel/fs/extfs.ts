@@ -29,7 +29,8 @@
 // (shared/dir-overlap.ts, join()): their files take the group's device and inode numbers, which go by where
 // the files are from the group's top, so that a file is one file to the box's programs whichever mount reaches
 // it (cp and mv onto the file itself at the other mount no longer empty or remove it). Each keeps its own tree
-// and caches.
+// and caches, so they tell one another what they change (tell()) and do their work with the storage in one
+// order (join()): what one made, removed or wrote and closed is so at the others when they next look.
 //
 // On a mount whose changes need a grant (SuperBlock.grants), only processes
 // that hold one get to change it: the checks are the kernel's (Vfs, Limits,
@@ -284,7 +285,8 @@ export class ExtFs extends SuperBlock {
   /** Resolves once the storage is let go of, after the last mount went (release). */
   readonly closed: Promise<void>;
   private resolveClosed!: () => void;
-  private tail: Promise<unknown> = Promise.resolve();
+  /** What is queued for the storage (run()); the mounts of one directory share it (join()). */
+  private queue: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private space = { total: 0, free: 0, at: -Infinity };
   private refreshing = false;
   /** Files that are open, or have a handle still to close. */
@@ -533,20 +535,27 @@ export class ExtFs extends SuperBlock {
 
   /** Runs `op` once everything queued before it is done. */
   run<T>(op: () => T | Promise<T>): Promise<T> {
-    const p = this.tail.then(op);
-    this.tail = p.catch(() => {});
+    const queue = this.queue;
+    const p = queue.tail.then(op);
+    queue.tail = p.catch(() => {});
     return p;
   }
 
-  /** Queues the storage's side of a change; the syscall that made it waits for it (takeStorageWork). */
-  change(op: () => Promise<void>): Promise<void> {
+  /**
+   * Queues the storage's side of a change; the syscall that made it waits for it (takeStorageWork). Once it is
+   * made (or failed, perhaps in part), the other mounts of the directory hear of what it `touched` (tell()).
+   */
+  change(op: () => Promise<void>, touched: string[][] = []): Promise<void> {
     this.changing++;
     this.epoch++;
     const p = this.run(op)
       .catch((err) => {
         throw storageError(err);
       })
-      .finally(() => this.changing--);
+      .finally(() => {
+        this.changing--;
+        return this.tell(touched);
+      });
     p.catch(() => {});
     storageWork = p;
     return p;
@@ -866,6 +875,55 @@ export class ExtFs extends SuperBlock {
       fs.group = joined.group;
       fs.dev = joined.group.id;
     }
+    // One order for what they do with the storage, after what each has queued: a file one of them is writing
+    // back as it closes is as it was left when another opens it.
+    const members = joined.group.members();
+    const queue = { tail: Promise.all(members.map((fs) => fs.queue.tail)) as Promise<unknown> };
+    for (const fs of members) fs.queue = queue;
+  }
+
+  /**
+   * The storage has what this mount changed at `paths` (names from its root): the other mounts of the directory
+   * that reach them bring what they know up to date. Each keeps its own tree, and would go on by what it read
+   * before: not see a file made here, take one removed here for there, or write over what was written here.
+   * Storage that others change looks again when it next uses the place, as when the embedder says it changed
+   * (invalidate()); storage read whole when mounted reads the directory again now (the promise: when it has).
+   */
+  tell(paths: string[][]): void | Promise<void> {
+    const reading: Promise<void>[] = [];
+    for (const names of this.group ? paths : []) {
+      for (const { member, names: there } of this.group!.others(this, names)) {
+        if (member.shared) member.invalidate(member.root, there, true);
+        else reading.push(member.readAgain(there));
+      }
+    }
+    if (reading.length > 0) return Promise.all(reading).then(() => {});
+  }
+
+  /**
+   * Storage read whole when mounted: lists again the directory that holds `names` (the nearest this tree has)
+   * and takes in what another mount of it changed there, with the trees of directories that came. In turn.
+   */
+  private readAgain(names: string[]): Promise<void> {
+    return this.run(async () => {
+      if (this.released) return;
+      let dir = this.root;
+      for (const name of names.slice(0, -1)) {
+        const next = dir.entry(name);
+        if (!(next instanceof ExtDir)) break;
+        dir = next;
+      }
+      const path = dir.path();
+      try {
+        const entries = await this.driver.list(path);
+        // What this mount is changing meanwhile is its turn after this one, and not in the list: once more, after it.
+        if (this.changing > 0) return void this.readAgain(names);
+        this.merge(dir, entries);
+        for (const [name, node] of dir.entries) if (node instanceof ExtDir && node.checked === -Infinity) await this.loadTree(node, [...path, name]);
+      } catch (err) {
+        this.log(`reading /${path.join('/')} again: ${storageError(err).message}`);
+      }
+    });
   }
 
   /** This mount, alone until now, as the first of a group: its device and its files' numbers stay. */
@@ -930,6 +988,7 @@ export class ExtFs extends SuperBlock {
     this.released = true;
     this.group?.leave(this);
     this.group = null;
+    this.queue = { tail: this.queue.tail };
     if (this.looking) clearTimeout(this.looking);
     this.looking = null;
     this.finish();
@@ -1040,10 +1099,9 @@ export class ExtFs extends SuperBlock {
     const failed: string[] = [];
     for (const file of [...this.active]) {
       if (file.parking) await file.parking;
-      const h = file.handle;
-      if (!h?.busy?.()) continue;
+      if (!file.handle?.busy?.()) continue;
       try {
-        await h.flush();
+        await file.flush();
       } catch (err) {
         failed.push(`${file.parent ? file.path().join('/') : file.name}: ${storageError(err).message}`);
       }
@@ -1174,11 +1232,11 @@ export class ExtDir extends Inode {
   }
 
   /** Takes an entry out (the caller does the rest). */
-  drop(name: string, box = false): Entry {
+  drop(name: string, box = false, never = false): Entry {
     const node = this.entries.get(name)!;
     this.entries.delete(name);
-    // In a group, its number goes with it: what comes there next is another file.
-    const at = this.sb.group && this.sb.where(this);
+    // In a group, its number goes with it: what comes there next is another file (`never`: it never was there).
+    const at = !never && this.sb.group && this.sb.where(this);
     if (at) this.sb.group!.removed(this.sb, [...at, name]);
     if (this.folded?.get(fold(name)) === name) this.folded.delete(fold(name));
     if (node.isDir) this.nlink--;
@@ -1215,7 +1273,8 @@ export class ExtDir extends Inode {
   /** The storage would not make `node`: it goes from the tree again. */
   private undo(name: string, node: ExtDir | ExtFile): void {
     if (this.entries.get(name) !== node) return;
-    this.drop(name, true);
+    // (Its number stays the path's: what is there, if the storage refused because something is, is another mount's file.)
+    this.drop(name, true, true);
     node.nlink = 0;
     fsnotifyDelete(this, name, node);
   }
@@ -1239,7 +1298,7 @@ export class ExtDir extends Inode {
         this.undo(name, file);
         throw err;
       }
-    });
+    }, [path]);
     return file;
   }
 
@@ -1262,7 +1321,7 @@ export class ExtDir extends Inode {
         this.undo(name, dir);
         throw err;
       }
-    });
+    }, [path]);
     return dir;
   }
 
@@ -1307,7 +1366,7 @@ export class ExtDir extends Inode {
     node.ctime = this.sb.clock.now();
     this.touchModified();
     fsnotifyDelete(this, key!, node);
-    this.sb.change(this.sb.disposal(node, path));
+    this.sb.change(this.sb.disposal(node, path), [path]);
   }
 
   rmdir(name: string): void {
@@ -1324,7 +1383,7 @@ export class ExtDir extends Inode {
     if (node instanceof MemDir) return;
     node.parent = null;
     const path = [...this.path(), key!];
-    this.sb.change(() => this.sb.driver.remove(path, false));
+    this.sb.change(() => this.sb.driver.remove(path, false), [path]);
   }
 
   rename(oldName: string, newDirInode: Inode, newName: string, flags: number): void {
@@ -1405,7 +1464,7 @@ export class ExtDir extends Inode {
       if (node instanceof ExtLink) return;
       await fs.move(node, from, to, inside);
       fs.learnCase(newDir, newName);
-    });
+    }, [from, to]);
   }
 
   open(): File {
@@ -1504,6 +1563,21 @@ export class ExtFile extends Inode {
     return new ExtOpenFile(this, flags);
   }
 
+  /** Where the storage has the file, for the other mounts of the directory to hear that it changed (ExtFs.tell): nowhere once it is removed. */
+  private told(): string[][] {
+    return this.parent && !this.trash ? [this.path()] : [];
+  }
+
+  /** Has the handle write back what it holds (fsync, a Blob of the file, a grant's end); the other mounts of the directory hear of it. */
+  async flush(): Promise<void> {
+    const h = this.handle;
+    if (!h || this.parking) return;
+    const held = h.busy?.() ?? false;
+    await h.flush();
+    // (Not waited for: this may be the storage's turn already, as for a Blob.)
+    if (held) void this.sb.tell(this.told());
+  }
+
   /** A description of the file was released: the last one closes the handle. */
   closeOne(): void {
     if (--this.opens > 0) return;
@@ -1527,8 +1601,11 @@ export class ExtFile extends Inode {
       }
     };
     const log = (err: unknown): void => fs.log(`closing ${this.name}: ${storageError(err).message}`);
+    // A handle that holds nothing back wrote in place: other mounts of the directory hear of it as the file closes.
+    const wrote = this.handle?.busy?.() ?? (fs.group !== null && this.boxWrote);
+    if (!fs.shared) this.boxWrote = false;
     // close(2) waits for what is written back, and gets its error (as on NFS).
-    if (this.handle?.busy?.()) fs.change(close).catch(log);
+    if (wrote) fs.change(close, this.told()).catch(log);
     else void fs.run(close).catch(log);
   }
 
@@ -1606,7 +1683,7 @@ export class ExtFile extends Inode {
         } finally {
           if (own !== this.handle) await own.close();
         }
-      });
+      }, [path]);
     }
     this.len = size;
     this.boxWrote = true;
@@ -1625,7 +1702,7 @@ export class ExtFile extends Inode {
   blob(): Promise<Blob> {
     const path = this.path();
     return this.sb.run(async () => {
-      if (this.handle && !this.parking) await this.handle.flush();
+      await this.flush();
       return this.sb.driver.blob(path);
     });
   }
@@ -1792,12 +1869,10 @@ export class ExtOpenFile extends File {
   /** Writes what the handle holds back, and waits for the changes to the tree queued so far. */
   async fsync(): Promise<void> {
     const inode = this.inode;
-    if (inode.handle && !inode.parking) {
-      try {
-        await inode.handle.flush();
-      } catch (err) {
-        throw storageError(err);
-      }
+    try {
+      await inode.flush();
+    } catch (err) {
+      throw storageError(err);
     }
     return inode.sb.drain();
   }
