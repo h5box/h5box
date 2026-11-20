@@ -121,7 +121,7 @@ export const RULES: Rule[] = [
   {
     id: 'prototypes',
     match: /^prototypes\//,
-    why: 'what is left of the dynamic-loading research (Python, numpy, Rust, probes; docs/dynamic-loading.md, 重跑原型): run by hand on the product runtime, with their own type check',
+    why: 'what is left of the dynamic-loading research (C++ exceptions, Rust, probes; docs/dynamic-loading.md, 重跑原型): run by hand on the product runtime',
     select: [],
     follow: false,
   },
