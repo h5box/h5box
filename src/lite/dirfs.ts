@@ -387,7 +387,10 @@ export class DirFs implements IFileSystem {
     const names = this.names(path);
     return this.use(async () => {
       const e = await this.existing(names, 'stat');
-      return { isFile: !e.dir, isDirectory: e.dir, isSymbolicLink: false, mode: MODE, size: e.size, mtime: new Date(e.mtime) };
+      // Which file it is, for just-bash's cp and mv: they refuse to write over a file they cannot tell from the one
+      // they read. A mount has no links: a file is the one its path names (another mount of the same directory is
+      // another directory to the box).
+      return { isFile: !e.dir, isDirectory: e.dir, isSymbolicLink: false, mode: MODE, size: e.size, mtime: new Date(e.mtime), identity: `mount:${this.shown(names)}` };
     });
   }
 

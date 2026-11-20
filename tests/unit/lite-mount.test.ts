@@ -504,6 +504,24 @@ describe('lite box: mounted directories', () => {
     await t.box.shutdown();
     assert.equal(await failure(t.box.readFile('/mnt/again/a.txt')), 'H5BoxError EIO');
   });
+
+  it('cp and mv write over a file that is there: into a mount, out of one, inside one, from one to another; never over the file itself', async () => {
+    const one = tempDir({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
+    const two = tempDir({ 'a.txt': 'other\n' });
+    const box = await lite();
+    await box.mount('/mnt/one', { type: 'directory', handle: fakeDirHandle(one) });
+    await box.mount('/mnt/two', { type: 'directory', handle: fakeDirHandle(two) });
+    const cp = await box.exec('cd /tmp && echo mem > mem.txt && echo old > old.txt && cp /mnt/one/a.txt old.txt && cp mem.txt /mnt/one/b.txt && cp /mnt/one/a.txt /mnt/one/c.txt && cp /mnt/one/b.txt /mnt/two/a.txt && cat old.txt');
+    assert.deepEqual([cp.exitCode, cp.stderr, cp.stdout], [0, '', 'a\n']);
+    assert.deepEqual([hostText(one, 'b.txt'), hostText(one, 'c.txt'), hostText(two, 'a.txt')], ['mem\n', 'a\n', 'mem\n']);
+    const mv = await box.exec('cd /tmp && mv /mnt/one/c.txt old.txt && mv mem.txt /mnt/one/b.txt && mv /mnt/one/a.txt /mnt/one/b.txt && mv /mnt/one/b.txt /mnt/two/a.txt && ls /tmp /mnt/one && cat old.txt');
+    assert.deepEqual([mv.exitCode, mv.stderr, mv.stdout], [0, '', '/mnt/one:\n\n/tmp:\nold.txt\na\n']);
+    assert.deepEqual([fs.readdirSync(one), fs.readdirSync(two), hostText(two, 'a.txt')], [[], ['a.txt'], 'a\n']);
+    // The file itself, by its name or through a link to its directory: cp refuses, mv leaves it; it is as it was.
+    const same = await box.exec('ln -s /mnt/two /tmp/l; cp /mnt/two/a.txt /mnt/two/a.txt; cp /mnt/two/a.txt /tmp/l/a.txt; mv /tmp/l/a.txt /mnt/two/a.txt; test /tmp/l/a.txt -ef /mnt/two/a.txt && cat /mnt/two/a.txt');
+    assert.deepEqual([same.exitCode, same.stdout, same.stderr.match(/are the same file/g)?.length], [0, 'a\n', 2], same.stderr);
+    assert.deepEqual([fs.readdirSync(two), hostText(two, 'a.txt')], [['a.txt'], 'a\n']);
+  });
 });
 
 describe('lite box: symbolic links', () => {
@@ -597,10 +615,10 @@ describe('lite box: symbolic links', () => {
     assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, '', '/mnt/orders\na.txt\napi.txt\nsub\na\nB\n/tmp/link:\napi.txt\nd\nsub\n\n/tmp/link/d:\nsh.txt\n']);
     assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), ['api.txt', 'd', path.join('d', 'sh.txt'), 'sub', path.join('sub', 'b.txt')]);
     assert.equal(hostText(dir, 'sub/b.txt'), 'B\nmore\n');
-    // cp of a link to a file copies the file: into the mount and out of it.
-    const cp = await box.exec('cp /tmp/b /tmp/link/copy.txt && cp /tmp/b /tmp/out.txt && cat /tmp/out.txt');
-    assert.deepEqual([cp.exitCode, cp.stderr, cp.stdout], [0, '', 'B\nmore\n']);
-    assert.deepEqual([hostText(dir, 'copy.txt'), (await box.stat('/tmp/out.txt')).type], ['B\nmore\n', 'file']);
+    // cp of a link to a file copies the file: into the mount, over a file of it through a link, and out of it.
+    const cp = await box.exec('cp /tmp/b /tmp/link/copy.txt && cp /tmp/link/api.txt /tmp/b && cp /tmp/b /tmp/out.txt && cat /tmp/out.txt');
+    assert.deepEqual([cp.exitCode, cp.stderr, cp.stdout], [0, '', 'page\n']);
+    assert.deepEqual([hostText(dir, 'copy.txt'), hostText(dir, 'sub/b.txt'), (await box.stat('/tmp/out.txt')).type], ['B\nmore\n', 'page\n', 'file']);
     // With -r the link is copied as a link, which the mount does not hold.
     const linked = await box.exec('cp -r /tmp/b /tmp/link/b.link');
     assert.deepEqual([linked.exitCode, /EPERM/.test(linked.stderr), fs.existsSync(path.join(dir, 'b.link'))], [1, true, false], linked.stderr);
