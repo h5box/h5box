@@ -79,15 +79,15 @@ build() {
 # Each format's round trip (PNG, JPEG, WebP, GIF, BMP; animations), resizing with each filter and
 # the other geometry, filters, conversions between modes, drawing, text with FreeType (and a colour
 # glyph that libpng decodes), frombytes and tobytes, numpy arrays both ways: the same pixels as
-# Pillow 13.0.0 gives on x86-64 Linux, or near enough for the lossy codecs. Broken files are Python
-# exceptions, among them the JPEG and PNG errors that libjpeg and libpng longjmp() out of, and the
-# process goes on decoding. A 4096x4096 picture (its time and memory on the line before the last),
-# threads and a fork()ed child.
+# Pillow 13.0.0 gives on x86-64 Linux, or near enough for the lossy codecs; an encoder's tile too
+# large an error, as there. Broken files are Python exceptions, among them the JPEG and PNG errors
+# that libjpeg and libpng longjmp() out of, and the process goes on decoding. A 4096x4096 picture
+# (its time and memory on the line before the last), threads and a fork()ed child.
 check() {
   python3 - <<'EOF'
 import hashlib, importlib.metadata, io, os, struct, sys, threading, time, zlib
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageSequence, features
+from PIL import Image, ImageDraw, ImageFile, ImageFilter, ImageFont, ImageOps, ImageSequence, features
 from PIL import _imaging, _imagingft, _webp
 
 def libraries():  # the extension modules loaded: a library each
@@ -200,6 +200,14 @@ for mode, dtype in (("L", np.uint8), ("I;16", np.uint16), ("I", np.int32), ("F",
     assert arr.dtype == dtype and arr.shape[:2] == (240, 320), (mode, arr.dtype, arr.shape)
     assert Image.fromarray(arr).convert(mode).tobytes() == im.tobytes(), mode
 assert Image.fromarray(np.linspace(0, 1, 12, dtype=np.float64).reshape(3, 4).astype(np.float32)).mode == "F"
+# An encoder's tile that reaches past 2**31 is an error, as on x86-64 Linux; long being wider than
+# Py_ssize_t here, its low 32 bits must not make another, valid tile.
+for box in ((0, 0, 2**32 + 16, 16), (2**32, 0, 16, 16), (0, 0, 16, 2**32 + 16), (0, 0, 2**31 + 16, 16)):
+    try:
+        ImageFile._save(Image.new("L", (16, 16)), io.BytesIO(), [ImageFile._Tile("raw", box, 0, ("L", 0, 1))])
+        raise AssertionError(f"a tile {box} saved")
+    except SystemError as e:
+        assert str(e) == "tile cannot extend outside image", e
 
 # Broken files: Python exceptions, the process going on. The JPEG ones go through libjpeg's error
 # handler and longjmp(); a colour glyph whose PNG is broken through libpng's, in FreeType.
