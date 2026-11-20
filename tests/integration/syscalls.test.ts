@@ -9,6 +9,30 @@ describe('syscall behaviour', () => {
   });
   after(() => t.stop());
 
+  it("the wall clock follows the host's, the monotonic clock does not (the host's clock set ahead and back)", async () => {
+    const uptime = async () => Number((await t.exec(['cat', '/proc/uptime'])).stdout.split(' ')[0]);
+    const realNow = Date.now;
+    const up0 = await uptime();
+    assert.ok(Math.abs(t.kernel.clock.now() - Date.now()) < 50, `${t.kernel.clock.now() - Date.now()} ms from the host's clock`);
+    try {
+      // The machine slept for an hour, or its clock was set: Date.now() went on, performance.now() did not.
+      Date.now = () => realNow() + 3_600_000;
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      // With no thread running: the kernel compares when it reads the clock (a file the page writes is stamped).
+      t.kernel.writeFile('/tmp/stamped', '');
+      const mtime = t.kernel.vfs.resolveInode(t.kernel.hostCtx, t.kernel.vfs.root, '/tmp/stamped', true, null).mtime;
+      assert.ok(Math.abs(mtime - Date.now()) < 50, `a file written an hour ahead: ${mtime - Date.now()} ms from the host's clock`);
+      const up1 = await uptime();
+      assert.ok(Math.abs(t.kernel.clock.now() - Date.now()) < 50, `an hour ahead: ${t.kernel.clock.now() - Date.now()} ms from the host's clock`);
+      assert.ok(up1 - up0 > 1 && up1 - up0 < 30, `uptime went from ${up0} to ${up1}`);
+    } finally {
+      Date.now = realNow;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await uptime();
+    assert.ok(Math.abs(t.kernel.clock.now() - Date.now()) < 50, `back: ${t.kernel.clock.now() - Date.now()} ms from the host's clock`);
+  });
+
   it('filesystem: files, directories, links, cwd, devices, /proc', async () => {
     const r = await t.exec(['fs']);
     assert.equal(r.code, 0, r.stderr + r.stdout);

@@ -52,6 +52,7 @@ export class CpuAccounting {
   /** Some thread may run from now on (a call answered, a thread started): tick until none does. */
   wake(): void {
     if (this.timer !== null) return;
+    this.k.clock.sync();
     this.last = performance.now();
     this.timer = setTimeout(this.tick, TICK_MS);
   }
@@ -96,6 +97,8 @@ export class CpuAccounting {
       }
     }
     this.enforce();
+    // A process reads the wall clock without the kernel (BoxRealtime).
+    this.k.clock.sync();
     this.timer = running ? setTimeout(this.tick, TICK_MS) : null;
   };
 

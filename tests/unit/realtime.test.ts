@@ -142,3 +142,100 @@ describe('the host clock (hostClock)', () => {
     assert.ok(Math.abs(now() - host.wall()) < 0.01, `${now() - host.wall()} ms from the host's wall clock`);
   });
 });
+
+describe("the box wall clock follows the host's (BoxRealtime.follow)", () => {
+  it('moves with a host wall clock that time synchronisation or a sleep has moved, for every reader', () => {
+    const doorbell = createDoorbell();
+    const kernelHost = hostClock(T);
+    const procHost = hostClock(T - 0.02);
+    const kernel = new BoxRealtime(doorbell, kernelHost.now);
+    const proc = new BoxRealtime(doorbell, procHost.now);
+    let wall = T; // Date.now()
+    assert.equal(kernel.follow(wall), false);
+    assert.equal(kernel.now(), T);
+    // 40 s on, the host's wall clock is 1.5 s ahead of the clock that only counts (a busy virtual machine).
+    for (const host of [kernelHost, procHost]) host.advance(40 * SECOND);
+    wall += 40 * SECOND + 1500;
+    assert.equal(kernel.follow(wall), true);
+    assert.equal(kernel.now(), wall);
+    assert.equal(proc.now(), wall, 'a worker whose host clock is behind reads the time followed to, not an earlier one');
+    // A night's sleep: the wall clock went on, the other did not.
+    wall += 8 * 3600 * SECOND;
+    assert.equal(kernel.follow(wall), true);
+    assert.equal(kernel.now(), wall);
+    for (const host of [kernelHost, procHost]) host.advance(SECOND);
+    wall += SECOND;
+    assert.equal(kernel.follow(wall), false);
+    assert.equal(kernel.now(), wall);
+    assert.ok(Math.abs(proc.now() - wall) < 0.05, `${proc.now() - wall} ms`);
+  });
+
+  it('leaves the clock alone while the two are within a tenth of a second of each other', () => {
+    const doorbell = createDoorbell();
+    const host = hostClock(T);
+    const kernel = new BoxRealtime(doorbell, host.now);
+    for (const ahead of [0.9, -1.2, 60, -99, 99]) {
+      host.advance(SECOND);
+      assert.equal(kernel.follow(host.now() + ahead), false, `${ahead} ms`);
+      assert.equal(kernel.now(), host.now());
+    }
+    host.advance(SECOND);
+    assert.equal(kernel.follow(host.now() + 100), true);
+    assert.equal(kernel.now(), host.now() + 100);
+    // From there on it is the distance to the time followed to that counts.
+    assert.equal(kernel.follow(host.now() + 199), false);
+    assert.equal(kernel.follow(host.now() + 1), false);
+    assert.equal(kernel.follow(host.now()), true);
+    assert.equal(kernel.now(), host.now());
+  });
+
+  it("follows the host's clock back, and keeps a clock that was set as far from it as it was set", () => {
+    const doorbell = createDoorbell();
+    const host = hostClock(T);
+    const proc = new BoxRealtime(doorbell, hostClock(T - 0.02).now);
+    const kernel = new BoxRealtime(doorbell, host.now);
+    let wall = T;
+    kernel.follow(wall);
+    kernel.set(T + 365 * DAY); // date -s, a year ahead
+    host.advance(10 * SECOND);
+    wall += 10 * SECOND;
+    assert.equal(kernel.follow(wall), false);
+    assert.equal(kernel.now(), T + 365 * DAY + 10 * SECOND);
+    wall -= 3600 * SECOND; // the host's clock is set back an hour
+    assert.equal(kernel.follow(wall), true);
+    assert.equal(kernel.now(), T + 365 * DAY + 10 * SECOND - 3600 * SECOND);
+    assert.equal(proc.now(), kernel.now(), 'not held at the time set before');
+  });
+
+  it('compares the two when the kernel reads its clock, at most once a second; a process leaves it to the kernel', () => {
+    const doorbell = createDoorbell();
+    const host = hostClock(T);
+    let wall = T;
+    const kernel = new BoxRealtime(doorbell, host.now, () => wall);
+    const proc = new BoxRealtime(doorbell, host.now);
+    assert.equal(kernel.now(), T);
+    wall += 3600 * SECOND; // the host's clock is set an hour ahead
+    for (const _ of [1, 2]) {
+      host.advance(499);
+      wall += 499;
+      assert.equal(kernel.now(), host.now(), 'less than a second after the last comparison: not yet');
+    }
+    host.advance(2);
+    wall += 2;
+    assert.equal(proc.now(), host.now(), 'a process reads the clock as it is');
+    kernel.sync(); // the accounting tick, while threads run
+    assert.equal(proc.now(), wall);
+    assert.equal(kernel.now(), wall);
+  });
+
+  it('asks the host clock for a fresh reading: one that follows the wall clock itself, a little late, is not followed twice', () => {
+    // WebKit: the host clock is the wall clock, read anew every 100 ms (hostClock).
+    const doorbell = createDoorbell();
+    let wall = T;
+    let seen = T; // what the host clock last read
+    const kernel = new BoxRealtime(doorbell, (fresh) => (fresh ? (seen = wall) : seen));
+    wall += 750; // stepped; the host clock has not read it yet
+    assert.equal(kernel.follow(wall), false);
+    assert.equal(kernel.now(), wall);
+  });
+});

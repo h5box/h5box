@@ -81,6 +81,9 @@ const DOORBELL_REALTIME = 8;
 /** How long a reading of the time origin serves, in ms. */
 const ORIGIN_MS = 100;
 
+/** The host's clock in ms, as one worker reads it; `fresh`: with the time origin read now. */
+export type HostClock = (fresh?: boolean) => number;
+
 /**
  * hostNow() over `perf`: the global, or a stand-in in a test.
  *
@@ -93,12 +96,12 @@ const ORIGIN_MS = 100;
  * 8 s of reading). A reading can only be late, so the smaller of two is the
  * one that is not; and a host clock that is set is still followed.
  */
-export function hostClock(perf: Pick<Performance, 'now' | 'timeOrigin'>): () => number {
+export function hostClock(perf: Pick<Performance, 'now' | 'timeOrigin'>): HostClock {
   let origin = 0;
   let readAt = Number.NEGATIVE_INFINITY;
-  return () => {
+  return (fresh) => {
     const t = perf.now();
-    if (t - readAt >= ORIGIN_MS) {
+    if (fresh || t - readAt >= ORIGIN_MS) {
       origin = Math.min(perf.timeOrigin, perf.timeOrigin);
       readAt = t;
     }
@@ -123,6 +126,11 @@ export function createDoorbell(): SharedArrayBuffer {
 /** Words of BoxRealtime: Float64 bit patterns (Atomics has no Float64Array). */
 const RT_OFFSET = 0;
 const RT_FLOOR = 1;
+
+/** How far the host's wall clock gets from the host clock before the box's clock is moved after it, in ms. */
+const FOLLOW_MS = 100;
+/** How often the kernel compares the two, in ms. */
+const FOLLOW_EVERY_MS = 1000;
 
 /**
  * CLOCK_REALTIME of a box, as the kernel and every process read it: the
@@ -150,17 +158,35 @@ const RT_FLOOR = 1;
  * when it moves back, as if the read had come just after or just before the
  * set. A reader ordered after the set (the caller of clock_settime once it has
  * returned, anyone it told through the kernel since) sees both new values.
+ *
+ * The host clock counts from a fixed origin (Chromium, Firefox, Node.js): it
+ * does not see the host's wall clock set, stepped by time synchronisation,
+ * or carried on through the machine's sleep. The kernel compares the two
+ * (follow) whenever it reads the clock, at most once in FOLLOW_EVERY_MS, and
+ * sets the box's clock as much further on, or back, as the host's wall clock
+ * has moved: Date.now() is not read for the time (see hostNow), only for how
+ * far it has moved. A process reads the clock without the kernel: while
+ * threads run, the kernel's accounting tick has it compared (sync).
  */
 export class BoxRealtime {
   private readonly words: BigInt64Array;
-  private readonly host: () => number;
+  private readonly host: HostClock;
+  private readonly wall: (() => number) | undefined;
   private readonly bits = new BigInt64Array(1);
   private readonly value = new Float64Array(this.bits.buffer);
+  /** How far ahead of the host clock the host's wall clock was when it was last followed. */
+  private ahead = 0;
+  /** When the two were last compared (the host clock). */
+  private comparedAt = Number.NEGATIVE_INFINITY;
 
-  /** `host` reads the host's clock in ms as this worker sees it: hostNow, where the global is at hand. */
-  constructor(doorbell: SharedArrayBuffer, host: () => number) {
+  /**
+   * `host` reads the host's clock in ms as this worker sees it: hostNow, where the global is at hand.
+   * `wall` is the kernel's alone: the host's wall clock (Date.now()), which its box's clock follows.
+   */
+  constructor(doorbell: SharedArrayBuffer, host: HostClock, wall?: () => number) {
     this.words = new BigInt64Array(doorbell, DOORBELL_REALTIME, 2);
     this.host = host;
+    this.wall = wall;
   }
 
   private load(word: number): number {
@@ -175,15 +201,40 @@ export class BoxRealtime {
 
   /** Milliseconds since the epoch. */
   now(): number {
-    const host = this.host();
+    let host = this.host();
+    if (this.wall !== undefined && Math.abs(host - this.comparedAt) >= FOLLOW_EVERY_MS) {
+      this.comparedAt = host;
+      this.follow(this.wall());
+      host = this.host();
+    }
     const offset = this.load(RT_OFFSET);
     return Math.max(host + offset, this.load(RT_FLOOR));
+  }
+
+  /** The kernel, while threads run and it may read no time itself: has the clock compared with the host's when it is due. */
+  sync(): void {
+    this.now();
   }
 
   /** Sets the clock to `ms` since the epoch (the kernel, for clock_settime). */
   set(ms: number): void {
     this.store(RT_FLOOR, ms);
     this.store(RT_OFFSET, ms - this.host());
+  }
+
+  /**
+   * `wall` is the host's wall clock (Date.now()): where that has moved FOLLOW_MS or more from the
+   * host clock since the last time, the box's clock is set as much further on or back (a clock set
+   * with clock_settime stays as far from the host's as it was set). Whether it moved.
+   * The host clock is read afresh: WebKit's follows the wall clock by itself, some 100 ms late (hostClock).
+   */
+  follow(wall: number): boolean {
+    const ahead = wall - this.host(true);
+    const by = ahead - this.ahead;
+    if (Math.abs(by) < FOLLOW_MS) return false;
+    this.ahead = ahead;
+    this.set(this.now() + by);
+    return true;
   }
 }
 
