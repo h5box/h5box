@@ -133,10 +133,11 @@ describe('box.stopPortal', SERVERS, () => {
   it('in a shell session, ends a background job with what it runs; the shell and its other jobs stay', async () => {
     const s = await ShellSession.start(box);
     try {
-      await s.run('sh /tmp/dev.sh 3101 & httpd -f -p 3102 -h /srv/www &');
+      await s.run('sh /tmp/dev.sh 3101 &');
+      await s.run('httpd -f -p 3102 -h /srv/www &');
       await portal(3101);
       await portal(3102);
-      // The job's three processes: the script, its `sh -c`, the server; all in the shell's process group, as the other server.
+      // The job's three processes: the script, its `sh -c`, the server; in the shell's process group, as the other command's server.
       const [job, other] = [await pidsOf('3101'), await pidsOf('3102')];
       assert.equal(job.length, 3, JSON.stringify([...(await alive())]));
       const group = (await box.processes()).filter((p) => p.pgid === s.pid).map((p) => p.pid);
