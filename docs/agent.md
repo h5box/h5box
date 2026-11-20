@@ -149,7 +149,7 @@ await sh.close();
 
 | 方法 | 说明 |
 |---|---|
-| `read`、`readText` | 按行范围读（1 起算）。二进制文件和超过 16 MiB 的文件报错，并建议用命令读 |
+| `read`、`readText` | 按行范围读（1 起算）。二进制文件和超过 16 MiB 的文件报错，并建议用命令读；`read` 带 `image` 时图片读成给模型的图（见“读图片”） |
 | `write` | 整个写入，缺的目录一并建 |
 | `replace` | 精确替换：匹配不到时报“没有匹配”，若去掉首尾空白能匹配也会指出；匹配多处时报次数和各处行号，除非 `replaceAll` |
 | `insert` | 在第 N 行之后插入（0 为开头），行号越界时说明文件共几行 |
@@ -242,6 +242,98 @@ await sh.close();
 
 镜像里有 `rg` 时，这个脚本会自动加测 `rg --files` 和 `rg -n`。如果 5 万个文件的树上 `rg` 明显更快（两倍以上），再给 grep 加一条走 `rg --json` 的路，结果格式保持不变；没有 `rg` 时仍用现在的实现。
 
+### 读图片
+
+模型做网页、处理图片时要看自己产出的图（截图、画的图表、素材）。读文件的工具（通用的 `read_file`、Claude 的 `view`）读到
+PNG、JPEG、WebP、GIF 时把图交给模型（`ToolOutput.images`），配一行文字；嵌入方不必另写读图的工具。实现在 `src/agent/image.ts`。
+
+- **认图按文件开头的字节**，不看扩展名。SVG 是文本，照旧按行读；PDF 等别的二进制文件照旧报 `… is a binary file`。
+  文字文件恰好以 `GIF89a` 之类开头的（看起来不像二进制），照旧当文本读。
+- **宽高从文件头读**（PNG 的 IHDR，JPEG 的各种 SOF，WebP 的 VP8、VP8L、VP8X 三种，GIF 的逻辑屏幕），不信任别处给的数：
+  缩出来的图、嵌入方 `resize` 给的图、远程页面传来的图，类型与宽高都从它们自己的字节读。
+- **结构走一遍**：PNG 逐块核 CRC 到 IEND，JPEG 走到 EOI，GIF 走到尾块（只缺尾块字节的照收，浏览器也照显示），WebP 按 RIFF
+  块走、VP8X 的画布须与图一致。截断或伪造文件头的报清楚的错，不把坏图交给模型的 API（坏图会让整个请求失败）：
+  `Error: /root/a.png starts like a PNG image but is damaged (it is cut short); check it with a command such as file`。
+- **那一行文字**（英文，同别的工具结果的风格）：路径、原图的类型与宽高、字节数；缩放、转换过的写明成了什么：
+  - `/root/shot.png: a PNG image, 1280x800 pixels, 53412 bytes. The image is attached.`
+  - `/root/big.png: a PNG image, 3200x2000 pixels, 3793644 bytes. It is attached scaled down to 1600x1000 pixels (PNG, 871769 bytes), to fit within 1600 pixels a side and 3750000 bytes.`
+  - `/root/a.gif: a GIF image, 26x14 pixels, 1122 bytes, animated (3 frames). Its first frame is attached (GIF, 1053 bytes).`
+  - `offset`、`limit`（Claude 是 `view_range`）对图片没有意义：给了就忽略，文字末尾说一句 `offset and limit do not apply to images and were ignored.`，不报错。
+- **动图**：GIF 只给第一帧，按字节切（头、全局色表、第一帧连同它的图形控制块、尾块；去掉循环块），不用解码，Node 里也行。
+  Claude 对动图只用第一帧，OpenAI 只收不动的 GIF。动图 WebP、少见的 JPEG（无损、分层、算术编码、非 8 位）模型的 API
+  未必解得了，按“要转换”处理（见下）。
+
+**选项**（`ToolkitOptions.images`）：
+
+```ts
+new AgentToolkit(box, { images: { maxSide: 1600, maxBytes: 3_750_000, resize } });   // 都可省
+new AgentToolkit(box, { images: false });   // 完全照旧：图片也是 binary file
+```
+
+| 选项 | 默认 | 依据 |
+|---|---|---|
+| `maxSide` | 1600 | 长边像素。Claude 的长边上限 1568（4.7 起 2576），OpenAI 的 high 约 2048；再大也被模型一侧缩小，只多花字节。超过 20 张图的 Claude 请求每张限 3000 以内 |
+| `maxBytes` | 3750000 | 一张图的字节；其 base64 为 5000000 字节，在最严的单图上限之内（Claude 在 Amazon Bedrock、Google Cloud 上是 base64 后 5 MB，Claude API 自己是 10 MB；OpenAI 只限整个请求） |
+| `resize` | 无 | `(bytes, { maxSide, maxBytes }) => Promise<{ data, mimeType, width, height }>`：没有画布时（Node）由嵌入方缩图 |
+
+**缩放**：长边超过 `maxSide`、字节超过 `maxBytes`，或要转换的，交给缩放器：
+
+- 页面里（有 `createImageBitmap` 与 `OffscreenCanvas` 时）用浏览器自己的：整张解码（在浏览器的解码线程，按 EXIF 的方向转正），
+  按位图的宽高缩到长边不超过 `maxSide`，先存成原类型（GIF 存 PNG；缩了或要转换时才存这一遍），仍超过字节数的改存 JPEG
+  （先铺白底，透明处成白色；质量 0.85，再 0.7），还不行就每次缩到七成再存 JPEG，直到放得下。
+- 解码前先看像素数：超过 `MAX_PIXELS`（8192×8192，约 6700 万；4800 万像素的手机照片放得下，解成 RGBA 不超过 256 MiB）的不解码，按“太大”处理，
+  嵌入方的 `resize` 也不调。
+- 浏览器解不了的（无损 JPEG 在 Chromium 153 里就是）报原因：`…, but it could not be converted here: the browser could not decode it (…); it may be damaged, or of a kind the browser cannot read`。
+- 缩出来的图再核一遍（类型、宽高、字节都在上限内，静图），不合就报错，不交给模型。
+- 页面没有这两样时（较旧的浏览器）同 Node：不超限的原样给，其余用 `resize` 或回文字。
+
+**Node 宿主**没有画布：
+
+- 不超限的原样给（动图 GIF 给第一帧）。
+- 超限或要转换的回一段文字（`isError: true`），说多大、怎样用盒里的程序做一份能看的再读，命令按上限算好：
+  `Error: /root/big.png: a PNG image, 3200x2000 pixels, 3793644 bytes: more than can be shown (at most 1600 pixels a side and 3750000 bytes), and this host cannot scale images. To see it, make a copy that can be shown with a program in the sandbox, if it has one (such as: ffmpeg -i '/root/big.png' -frames:v 1 -vf scale=1600:1000 '/tmp/big-view.png'), and read that.`
+  镜像里有 ffmpeg 时这条命令能用（集成测试照它跑过）。
+- 给了 `resize` 就用它。
+
+**审计**：`tool`/`tool-end` 的摘要只有那一行文字，不放图片的字节。
+
+**各适配怎样带图**（它们只产出结构，不调用模型的接口）：
+
+- Claude（`runClaudeTool(s)`）：`tool_result.content` 在有图时是块数组，`view` 读到图片同样：
+  ```ts
+  { type: 'tool_result', tool_use_id, content: [
+    { type: 'text', text: '/root/shot.png: a PNG image, …. The image is attached.' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: '<base64>' } } ] }
+  ```
+- OpenAI Responses（`runOpenAIToolCalls` 的 `function_call`）：`output` 在有图时是数组（`functionCallOutput()` 也可单独用）：
+  ```ts
+  { type: 'function_call_output', call_id, output: [
+    { type: 'input_text', text: '/root/shot.png: …' }, { type: 'input_image', image_url: 'data:image/png;base64,…' } ] }
+  ```
+  依据：Responses API 参考的 `function_call_output.output`：字符串或 `input_text`、`input_image`、`input_file` 的数组
+  （developers.openai.com/api/reference/resources/responses/methods/create）；函数调用指南“Formatting results”：返回图片或文件的函数
+  可以给图片或文件对象的数组（developers.openai.com/api/docs/guides/function-calling）。`detail` 省略即 `auto`。
+- 通用函数工具（Chat Completions 一类）：工具消息只能放文字（Chat Completions 参考：“For tool messages, only type `text` is
+  supported”）。`runTool` 返回 `{ content, isError, images }`，`content` 照常放进 `role: 'tool'` 的消息；一轮的工具消息之后，
+  `toolImagesMessage()` 把这一轮各个结果的图拼成紧随其后的一条 user 消息，每组图前写明是哪次调用、哪个文件（那一行文字）：
+  ```ts
+  const results = [];
+  for (const call of msg.tool_calls) {
+    const output = await runTool(kit, call.function.name, call.function.arguments);
+    messages.push({ role: 'tool', tool_call_id: call.id, content: output.content });
+    results.push({ id: call.id, output });
+  }
+  const images = toolImagesMessage(results);   // 没有图时为 null
+  if (images) messages.push(images);           // { role: 'user', content: [text, text, image_url, …] }
+  ```
+- MCP（`createMcpServer`）：结果里在文字项后加 `{ type: 'image', data: '<base64>', mimeType: 'image/png' }`。
+
+**远程**（[agent-remote.md](agent-remote.md)）：图在页面一侧读、缩（页面的浏览器解码），上限用服务器一侧 `RemoteToolkit` 的
+`images`；字节经 DATA 帧传，服务器一侧按自己的上限从字节核对。页面不给图（旧版本，或页面 `images: false`）时，读图片照旧报
+binary file，并加一句说明这个页面不给图、看不到。服务器一侧的 `resize` 不用（页面的 toolkit 自己有 `resize`）。
+
+**精简 box**（`LiteBox`）同样可用：读文件走的是同一套公共 API。
+
 ### 给模型读的环境说明
 
 镜像可以带 `/etc/h5box/agent.md`，写给模型看的环境说明（有什么命令、网络情况等）：
@@ -326,7 +418,7 @@ bash 工具：
 
 | 命令 | 说明 |
 |---|---|
-| `view` | 文件带 `cat -n` 式行号，`view_range` 为 `[起, 止]`，止为 -1 表示到文件末尾；`max_characters` 截断文件内容。目录列出两层，不含隐藏项 |
+| `view` | 文件带 `cat -n` 式行号，`view_range` 为 `[起, 止]`，止为 -1 表示到文件末尾；`max_characters` 截断文件内容。目录列出两层，不含隐藏项。图片给图（上面的“读图片”） |
 | `create` | 覆盖已有文件 |
 | `str_replace` | `new_str` 可省略，省略即删除 |
 | `insert` | 用 `insert_line`、`insert_text` |
@@ -421,7 +513,7 @@ for (;;) {
 - `'openai-chat'`：`{ type: 'function', function: {…} }`。
 - `'anthropic'`：`{ name, description, input_schema }`。
 
-`runTool(kit, name, args)` 执行一次调用。`args` 可以是对象或 JSON 字符串，先校验，参数不对时直接报错，不碰 box。返回 `{ content, isError }`。
+`runTool(kit, name, args)` 执行一次调用。`args` 可以是对象或 JSON 字符串，先校验，参数不对时直接报错，不碰 box。返回 `{ content, isError }`，读到图片时另有 `images`（工具消息放不了图的 API 用 `toolImagesMessage()`，见“读图片”）。
 
 ### 给模型的检查点（默认关）
 
@@ -457,7 +549,9 @@ for (;;) {
   - 读的文件要拷到嵌入方的线程上：在页面里搜 5 万个文件（约 50 MB）大约要 2 秒，期间页面主线程最长停顿约 12 ms（见上面的测量）。
   - grep 的正则是 JavaScript 的，没有防回溯：`(a+)+$` 这类在构造的行上、`\s+$` 这类在很长的行上会算很久，时间上限要等这一行算完才生效。
   - 镜像里按需下载的文件被读到时会触发下载，所以默认只在当前目录下搜。
-- **文件工具只处理 UTF-8 文本。** 编辑会整文件重写（经 `writeFile`）。
+- **文件工具只处理 UTF-8 文本**，读还认 PNG、JPEG、WebP、GIF 四种图。编辑会整文件重写（经 `writeFile`）。
+- **图片的限制。** 超过 16 MiB 的图片与文本一样报太大（先看大小，不读开头）。动图 WebP 在 Node 里没有 `resize` 时不能给。
+  浏览器解不了的 JPEG 种类（无损等）报错。
 - **并发。** 一个会话同一时刻只跑一条命令，模型并行发来的多个 bash 调用会排队；文件工具可以并行。
 - **沙箱的边界仍是 box。** 模型给的路径不必再限制在某个目录（box 外的东西本来就碰不到），但 box 里的一切它都能读写。
   - 出网与否由 `boot({ network })` 决定。
@@ -469,6 +563,10 @@ for (;;) {
 - `tests/unit/agent.test.ts`：输出缓冲、标记扫描、精确替换与插入、V4A、给模型的文本、工具定义、模型给的通配（读法、回溯、长度与形状上限）、搜索的时间上限与让出事件循环。
 - `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响；停止时被结束的后台任务最后的输出归被中止的命令、不进下一条；bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
 - 写要授予的挂载上的会话、`box.exec` 与 bash 工具：`tests/integration/mount-grants.test.ts`、`tests/e2e/steps/76-mount-grants.mjs`（[local-dir.md](local-dir.md) 的“测试”）。
+- 读图片：`tests/unit/agent-images.test.ts`（四种格式各两种以上真实编码器写的样图 `tests/images/`、各种 SOF、截断与伪造的文件头、像素数上限、
+  `images: false`、offset/limit 的说明、动图第一帧、嵌入方的 `resize`；各适配的结构与 user 消息；审计摘要；远程的逐项比对、DATA 帧、旧页面的退路），
+  `tests/integration/agent-images.test.ts`（真内核：Node 下原样、超限的文字与其中的 ffmpeg 命令、`resize`；本地与内存连接、本机 WebSocket 逐项比对；旧页面），
+  `tests/unit/lite.test.ts` 的精简 box 一条，`tests/e2e/steps/83-agent-images.mjs`（页面里缩图、透明 PNG 变白底 JPEG、动图，不用 frame 与 frame 模式各一遍）。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。

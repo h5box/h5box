@@ -141,12 +141,22 @@ const { results } = await runClaudeTools(kit, response.content);
 - `openShell({ cwd, env })` 再开一个会话，状态与默认会话互不相干。
 - `upload(path, data)`：`data` 可以是字节、字符串、`ReadableStream` 或异步迭代器。文件先写在旁边，写完才改名过去，所以要么完整、要么不在。
 - `download(path)` 返回 `ReadableStream`，取消它就取消调用。`readBytes(path)` 一次读完。
-- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务；`audit` 表示 box 开着审计；`mode` 为 `'lite'` 时是精简 box（[lite.md](lite.md)）。
+- `state`：`online` / `offline` / `lost`，用 `onStatus` 监听；`tools` 是页面允许的分组；`instance` 标识这一次服务；`audit` 表示 box 开着审计；`mode` 为 `'lite'` 时是精简 box（[lite.md](lite.md)）；`images` 表示页面给图（下面的“图片”）。
 - `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()`：box 的检查点（`snapshot` 组，[snapshots.md](snapshots.md)），与 `AgentToolkit` 的同名方法相同，但只涉及服务器自己建的（见操作表）。页面不允许这组（或页面早于它，`tools` 里没有）时抛 `ToolError`，不发调用。
 - `auditRead({ since, limit, waitMs })` 读 box 的审计流（页面须允许 `audit`，长轮询最多等 30 秒）；`auditNote(event)` 写一条远程一方的事件（`source: 'remote'`，每秒最多 50 条）。适配器跑工具调用时也经它记 `tool`/`tool-end`（[audit.md](audit.md)）。
 - `call(op, args)` 是底层接口，发任意操作。
 
 格式化在服务器一侧做，用的是服务器自己的选项：超时默认值、`maxOutputChars` 都以服务器为准，调用时显式发给页面。
+
+**图片**（[agent.md](agent.md) 的“读图片”）：
+
+- 图在页面一侧读、缩：页面的 `AgentToolkit` 读文件、认图、用浏览器（或它自己的 `resize`）缩放。上限（`maxSide`、`maxBytes`）用服务器一侧
+  `RemoteToolkit` 的 `images`，随调用发给页面；服务器一侧的 `resize` 不用。
+- 字节不进 JSON：走 DATA 帧（同 `files.download`，按额度），服务器一侧边收边取，收完按自己的上限从字节读出类型与宽高再交给模型，
+  页面说的不算；超出上限或不是静图的报错。`allow.read` 照样管着路径。
+- 页面不给图时（`BoxInfo.images` 没有：旧版本的页面，或页面 `images: false`），服务器不要图，读到图片照旧报 binary file，
+  末尾加一句 `The page serving this sandbox does not give images (an older version, or images turned off there): if this is an image, it cannot be shown to you.`
+  旧服务器不要图，新页面照旧回答。都不出错，也不悄悄丢图。
 
 **错误**
 
@@ -363,12 +373,13 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `credit` | 双向 | `id`，`n`（正整数） |
 | `ping` | 双向 | （无） |
 
-- **BoxInfo**：`{ name, instance, tools, audit?, mode? }`。
+- **BoxInfo**：`{ name, instance, tools, audit?, mode?, images? }`。
   - `name`：非空字符串，同一条连接上不重复。
   - `instance`：非空随机串，每次 `serveToolkit` 都是新的。
   - `tools`：允许的分组，取值见“操作”；不认识的值忽略。
   - `audit`：为 `true` 时 box 开着审计（可无，即没开）。
   - `mode`：为 `"lite"` 时是精简 box（[lite.md](lite.md)），`tools` 里不会有 `jobs`、`snapshot`、`audit`（可无，即完整的 box）。
+  - `images`：为 `true` 时页面给图：`files.read` 认 `image` 参数（可无，即不给，读图片报 binary file）。
 - **WireError**：`{ kind, code, message, errno? }`，取值见“错误”。
 - **LimitHit**：`{ kind, scope, limit, count }`：`kind` 是 `memory`、`processes`、`tasks`、`cpu`、`fs`，`scope` 是 `command`（这条命令自己的上限）或 `box`（box 的上限在它运行期间拒绝过），`limit` 是上限的值（字节、个数、毫秒），`count` 是次数。服务器一侧的适配层据此在给模型的结果里写一句说明（`limitNote`）。
 - **base64** 是 RFC 4648 第 4 节的标准字母表，带 `=` 填充。字节放进 JSON 时一律写成 `{"b64": "<base64>"}`（exec 的 `stdin` 和二进制结果）。
@@ -395,7 +406,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `files.resolve` | 字符串（绝对路径） |
 | `files.info` | `path`、`type`（`file`、`directory`、`symlink`、`other`）、`size`、`mode`（权限位）、`mtimeMs` |
 | `files.readText` | `path`、`text` |
-| `files.read` | `path`、`lines`（字符串数组）、`startLine`（从 1 起）、`totalLines` |
+| `files.read` | `path`、`lines`（字符串数组）、`startLine`（从 1 起）、`totalLines`；带 `image` 而读到图片时是 `path`、`image`（原图：`mimeType`、`width`、`height`、`bytes`、`frames`，`odd` 可无）、`given`（给模型的：`mimeType`、`width`、`height`、`bytes`），图的字节在这之前以 DATA 帧发出 |
 | `files.list` | 数组：`path`、`type`、`size` |
 | `files.glob` | `paths`（排序后的绝对路径）、`truncated` |
 | `files.grep` | `matches`（`path`、`line`、`text`，可有 `before`、`after`）、`files`、`filesSearched`、`truncated`、`skipped` |
@@ -466,7 +477,7 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `jobs.list`、`jobs.killAll` | jobs | （`killAll` 可加 `graceMs`） |
 | `files.resolve` | read | `path` |
 | `files.info`、`files.readText` | read | `path` |
-| `files.read` | read | `path`，`offset`（从 1 起），`limit` |
+| `files.read` | read | `path`，`offset`（从 1 起），`limit`，`image`（`{ maxSide, maxBytes }`，正整数，可无：读到 PNG、JPEG、WebP、GIF 时给图，缩到这个上限；页面不给图时忽略） |
 | `files.list` | read | `path`，`depth`（默认 1），`hidden` |
 | `files.glob` | search | `pattern`，`path`，`hidden`，`noIgnore`，`limit`（默认 1000） |
 | `files.grep` | search | `pattern`（JavaScript 正则），`path`，`glob`，`ignoreCase`，`context`，`maxMatches`（默认 200），`maxFileBytes`，`hidden`，`noIgnore` |
@@ -591,6 +602,8 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
 ## 测试
 
 - `tests/unit/agent-remote.test.ts`：帧与 UTF-8 长度、base64、错误跨线；大消息分段与小消息穿插、超限断开、额度；握手（凭据、版本、静默）；输出事件、取消、截止时间、权限；断线后继续、刷新后丢失、宽限期、多个 box。页面一侧用替身，不启动 box。
+- 图片：`tests/unit/agent-images.test.ts`（远程与本地逐项相同、超过额度的图走 DATA、服务器按自己的上限核对页面给的图、路径限制、旧页面与旧服务器）、
+  `tests/integration/agent-images.test.ts`（真内核上四种适配在内存连接与本机 WebSocket 上逐项相同；旧页面的退路）。
 - `tests/integration/agent-remote.test.ts`：在 Node 里启动演示镜像，覆盖：
   - 经内存连接：exec、会话、后台进程、20 MiB 传输；三种适配在远程和本地的结果逐项相同；路径与分组的限制。
   - 经本机的真实 WebSocket（`ws` 服务器，Node 自带的 WebSocket 客户端）：exec、搜索、取消、断线后接着用、刷新后丢失、错误凭据。
