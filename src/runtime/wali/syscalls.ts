@@ -820,6 +820,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_mlockall: () => 0,
     SYS_munlockall: () => 0,
     SYS_mincore: () => -E.NOSYS,
+    // No membarrier, as on a Linux built without it: a program linked with the whole libc (wali-cc -rdynamic, a
+    // python3 that loads extension modules) registers for it at its first pthread_create() and goes on without it.
+    SYS_membarrier: () => -E.NOSYS,
 
     // --- processes -------------------------------------------------------------------
     SYS_getpid: () => host.pid,
