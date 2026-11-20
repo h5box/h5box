@@ -878,8 +878,11 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 的 11 种毛病、`installEntries`、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤
 `46-wheels.mjs`。wheel 不入库：工作站的程序包 `w10/apps-d4b.tgz`（= apps-w15 加 `wheels/` 与 `SHA256SUMS`；`apps-d4.tgz` 是 intp 补丁之前的）
 带着，没有时这些用例带原因跳过。
-工作站整套回归（b880068，程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与
-`main` 相同）；Chromium 319/0；Firefox 317/0；不带程序包的 Chromium 140/0；WebKit 314/1（照例的 600 个进程一步 `ENOMEM`，只作记录）。
+工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
+`results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
+程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
+（控制台 `kernel bug in read`，WebKit 一页的内存额度）与它带出的控制台一步，和 `45-python` 的 asyncio 用例里“5 个 0.3 s 的 sleep 并发在 1 s 内
+完成”这一时限断言（纯 Python、与扩展无关；那一轮 WebKit 很慢，`46-wheels` 里第一次 import numpy 用了 10.8 s，前一轮 3.4 s），没有复跑。
 
 没做的：pillow、lxml、pandas（下一批；pandas 的摸底见下表）；wheel 里的 `.pyc`（上面的数字）；Asyncify 的 wheel（四个包都用默认的
 (ii)，配方的 `asyncify=yes` 没有包用到）；把 wheel 发成索引（第一条路的脚本有了，地址没有）。
