@@ -35,7 +35,7 @@
   just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
 - Node.js（`src/nodejs/`）：`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；默认关（`jsExecutables`）。
 - 镜像（`fs/image.ts`，`.h5img` 版本 3：每块带 SHA-256）：`boot({ rootfs, rootfsSha256 })` 按嵌入方给的摘要
-  核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs` 按清单、`--extra` 放嵌入方自己的文件，`docs/images.md`）。
+  核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单，`--extra` 放自己的文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
 - 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`w13`（LLVM 23、
@@ -88,9 +88,9 @@ h5box/
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像（不进 npm test）
 │   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/ 的夹具不进）；native/ 在真实 Linux 上编
-├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、userland.mjs（按需程序登记表）、
+├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（fetch 网络的跨域代理）、empty-package/（npm overrides 的空包）。禁：被 src/ 导入
-│   ├── toolchain/    C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/
+│   ├── toolchain/    C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/、wheels/（包的配方）
 │   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg 与 fd 的配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–3 步已做，wheel 是第 4 步）。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–4 步其一已做：wheel 预装进镜像；接着 pandas）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -234,7 +234,7 @@ flowchart TB
 - 11-17 06:20 用户决定：演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开，工作站旧目录以后再清。
 - 11-17 用户决定（工作方式）：17:30 具体活儿都交给子代理/子会话，主会话只做规划、关键步骤、审查与合并；18:20 可以另开
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
-- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–3 步已合入）；23:20 网关额度的
+- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–4 步其一已合入）；23:20 网关额度的
   修复随后续版本发、不单发补丁版（现在只在内部用），演示更新到 v0.3.0；11-21 00:17 Python 的原生包预装进镜像、由嵌入方
   按清单挑（不发索引、不改 pip 配置），numpy 之后先做 pandas；下游要的缩图函数 `toolImage` 导出。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。

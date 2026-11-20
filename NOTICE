@@ -32,7 +32,10 @@ Third-party material in this repository:
   LGPL-2.1-or-later; findutils and make: GPL-3.0-or-later; procps-ng and
   tree: GPL-2.0-or-later; Oniguruma, as bundled with jq: BSD-2-Clause).
   The file under tools/toolchain/rust/patches/ is a patch to Rust's standard
-  library (MIT OR Apache-2.0).
+  library (MIT OR Apache-2.0). The patches under tools/toolchain/wheels/ are
+  patches to NumPy 2.5.5 (BSD-3-Clause, Copyright (c) 2005-2026, NumPy
+  Developers); numpy-noexcept.patch also changes the pocketfft that NumPy
+  bundles (BSD-3-Clause, numpy/fft/pocketfft/LICENSE.md in NumPy's sources).
 
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
 others) are not part of this repository and keep their own licences. The
@@ -99,6 +102,17 @@ readline, gdbm or curses, and installs pip (MIT) with the libraries pip
 bundles, each under its own licence. The results (demo/apps/python3.wasm,
 demo/apps/python3-lib.tar.gz) are not part of this repository or of the
 browser bundles.
+
+The Python packages that tools/toolchain/wheels/build.sh builds as wheels
+for the box's Python keep their own licences, and each wheel carries its
+licence files: NumPy (BSD-3-Clause, with what it bundles under 0BSD, MIT,
+Zlib and CC0-1.0; built with the two patches named above, and with LLVM's
+libc++ and libc++abi, Apache License 2.0 with LLVM Exceptions, linked in),
+PyYAML (MIT) with libyaml (MIT) linked in, regex (Apache-2.0 AND
+CNRI-Python) and MarkupSafe (BSD-3-Clause). The wheels (demo/apps/wheels/)
+are not part of this repository or of the browser bundles; a root
+filesystem image built with tools/mkrootfs.mjs --wheels contains the
+packages it names (docs/third-party-programs.md lists versions and sources).
 
 FFmpeg as tools/toolchain/build-ffmpeg.sh builds it is LGPL-2.1-or-later and
 links openh264 (BSD-2-Clause), libvpx and libwebp (BSD-3-Clause, each with a
