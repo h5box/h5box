@@ -20,10 +20,21 @@
 // file's content as it was then (dl_open, dl_read) and the compiled module.
 // So threads and forked children get the same library whatever has happened
 // to the file since, and new threads and children get the module with their
-// StartMessage instead of compiling it again. Fields the libc does not use:
-// an entry's `pad` holds the kernel's id of its content (`hash` is 0), and
-// the registry's `ack` is the lock for committing entry 0 (dlsym() may do
-// that, without the libc's lock).
+// StartMessage instead of compiling it again.
+//
+// Where a library's imports are looked up is fixed when it is loaded: the
+// main program, the libraries that were RTLD_GLOBAL then (in the order they
+// became so), its own dependencies. Making a library RTLD_GLOBAL later
+// changes what dlsym(RTLD_DEFAULT) and libraries loaded after that see, not
+// what is bound already (as with ELF); every thread and forked child binds a
+// library as the thread that loaded it did, whenever it catches up.
+//
+// Fields the libc does not use: an entry's `pad` holds the kernel's id of its
+// content; its `hash` its RTLD_GLOBAL rank (low half, 0 while it is not) and
+// how many libraries had one when it was loaded (high half); the registry's
+// `pad` how many have one; the registry's `ack` is the lock for committing
+// entry 0 (dlsym() may do that, without the libc's lock). Ranks are given
+// under the libc's lock (dlopen()).
 
 import * as A from '../shared/abi.ts';
 import { MAX_IO_BYTES, type SyscallClient } from '../shared/channel.ts';
@@ -44,6 +55,8 @@ const R_MAX_LIBS = 16;
 const R_MAX_THREADS = 20;
 /** The longest any thread's table has been (a failed load may have grown one): new libraries start past it. */
 const R_TABLE_TOP = 24;
+/** `pad`: how many libraries have become RTLD_GLOBAL (the ranks given out). */
+const R_GLOBALS = 28;
 const R_THREADS = 32;
 const T_SIZE = 16;
 const MAX_THREADS = 64;
@@ -53,6 +66,8 @@ const L_SIZE = 112 + 256;
 const L_KIND = 0;
 const L_MODE = 4;
 const L_FILE_SIZE = 8;
+/** `hash`: the library's RTLD_GLOBAL rank (low half; 0: not global), and R_GLOBALS when it was loaded (high half). */
+const L_SCOPE = 12;
 const L_MEMORY_BASE = 16;
 const L_MEMORY_SIZE = 20;
 const L_TABLE_BASE = 24;
@@ -124,7 +139,6 @@ interface Compiled {
 interface Lib {
   index: number;
   path: string;
-  mode: number;
   memoryBase: number;
   tableBase: number;
   tableEnd: number;
@@ -350,7 +364,9 @@ export class DynamicLinker {
       const dirs = search ? m.cstr(search >>> 0).split(':').filter(Boolean) : [];
       before = this.committed();
       this.ensureMain(false);
-      return this.open(name, mode, dirs, [], 0, attempt);
+      const index = this.open(name, mode, dirs, [], 0, attempt);
+      if (mode & RTLD_GLOBAL) this.promote(index);
+      return index;
     } catch (err) {
       for (const id of attempt.held) this.host.sys.call(K.dl_drop, id);
       this.err = err instanceof LoadError || err instanceof DylinkError ? err.message : `dlopen: ${(err as Error)?.message ?? err}`;
@@ -374,7 +390,9 @@ export class DynamicLinker {
     if (index === -1) {
       if (this.reg) {
         v = this.mainSymbol(name);
-        for (const lib of this.libs) if (v === null && lib && lib.mode & RTLD_GLOBAL) v = this.libSymbol(lib, name);
+        for (const lib of this.globalLibs(Atomics.load(this.host.mem.i32, (this.reg + R_GLOBALS) >> 2))) {
+          if (v === null) v = this.libSymbol(lib, name);
+        }
       }
     } else if (index > 0 && index < this.libs.length && this.libs[index]) {
       for (const lib of this.handleScope(this.libs[index]!)) if (v === null) v = this.libSymbol(lib, name);
@@ -562,16 +580,41 @@ export class DynamicLinker {
     return -1;
   }
 
-  /** An entry that is there already: one more reference, and RTLD_GLOBAL if asked. */
-  private reuse(i: number, mode: number): number {
-    const i32 = this.host.mem.i32;
-    Atomics.add(i32, this.l(i, L_REFCOUNT), 1);
-    if (mode & RTLD_GLOBAL) {
-      Atomics.or(i32, this.l(i, L_MODE), RTLD_GLOBAL);
-      const lib = this.libs[i];
-      if (lib) lib.mode |= RTLD_GLOBAL;
-    }
+  /** An entry that is there already: one more reference (dlopen() makes it RTLD_GLOBAL if asked). */
+  private reuse(i: number): number {
+    Atomics.add(this.host.mem.i32, this.l(i, L_REFCOUNT), 1);
     return i;
+  }
+
+  /**
+   * dlopen(RTLD_GLOBAL) succeeded: the library, then its dependencies
+   * (breadth first), become RTLD_GLOBAL, each with the next rank unless it
+   * has one (as musl adds them to its global list). Under the libc's lock.
+   */
+  private promote(index: number): void {
+    const i32 = this.host.mem.i32;
+    const lib = this.libs[index];
+    if (!lib) return;
+    for (const l of this.handleScope(lib)) {
+      const at = this.l(l.index, L_SCOPE);
+      const word = Atomics.load(i32, at);
+      if (word & 0xffff) continue;
+      const rank = Atomics.add(i32, (this.reg + R_GLOBALS) >> 2, 1) + 1;
+      Atomics.store(i32, at, (word & ~0xffff) | rank);
+    }
+  }
+
+  /** The libraries with an RTLD_GLOBAL rank of at most `upto`, by rank: the RTLD_GLOBAL ones when that many had one. */
+  private globalLibs(upto: number): Lib[] {
+    const i32 = this.host.mem.i32;
+    const ranked: [number, Lib][] = [];
+    const n = this.committed();
+    for (let i = 1; i < n; i++) {
+      const rank = Atomics.load(i32, this.l(i, L_SCOPE)) & 0xffff;
+      const lib = this.libs[i];
+      if (rank > 0 && rank <= upto && lib) ranked.push([rank, lib]);
+    }
+    return ranked.sort((a, b) => a[0] - b[0]).map(([, lib]) => lib);
   }
 
   private open(name: string, mode: number, search: string[], runPath: string[], depth: number, attempt: Attempt): number {
@@ -582,7 +625,7 @@ export class DynamicLinker {
     let size: number;
     try {
       const known = this.findLoaded(path);
-      if (known >= 0) return this.reuse(known, mode);
+      if (known >= 0) return this.reuse(known);
       const r = sys.call(K.dl_open, fd);
       if (typeof r === 'number') {
         if (r === -E.FBIG) throw new LoadError(`${path}: file too large`);
@@ -597,7 +640,7 @@ export class DynamicLinker {
     }
     // The same file under another name.
     const same = this.findLoaded(path, id);
-    if (same >= 0) return this.reuse(same, mode);
+    if (same >= 0) return this.reuse(same);
     attempt.held.push(id);
     const c = this.compiled(id, size, path, attempt);
     const dir = path.slice(0, path.lastIndexOf('/')) || '/';
@@ -629,6 +672,8 @@ export class DynamicLinker {
     i32[e(L_KIND)] = KIND_LIB;
     i32[e(L_MODE)] = mode;
     i32[e(L_FILE_SIZE)] = size;
+    // Its imports see the libraries that are RTLD_GLOBAL now, whoever loads it again (instantiate()).
+    i32[e(L_SCOPE)] = Atomics.load(i32, (this.reg + R_GLOBALS) >> 2) << 16;
     i32[e(L_MEMORY_BASE)] = memoryBase;
     i32[e(L_MEMORY_SIZE)] = d.memorySize;
     i32[e(L_REFCOUNT)] = 1;
@@ -638,7 +683,7 @@ export class DynamicLinker {
     m.u8.set(pathBytes, this.reg + R_LIBS + index * L_SIZE + L_PATH);
     let lib: Lib;
     try {
-      lib = this.instantiate(index, path, c, mode, memoryBase, deps, 'new');
+      lib = this.instantiate(index, path, c, memoryBase, deps, 'new');
     } catch (err) {
       if (mapLen) sys.call(K.munmap, mapAddr, mapLen);
       throw err;
@@ -669,7 +714,7 @@ export class DynamicLinker {
     if (ndeps < 0 || ndeps > MAX_NEEDED) throw new LoadError(`the registry is corrupt (entry ${i})`);
     const deps = Array.from({ length: ndeps }, (_, k) => i32[this.l(i, L_DEPS) + k]);
     if (deps.some((dep) => dep <= 0 || dep >= i)) throw new LoadError(`the registry is corrupt (entry ${i})`);
-    const lib = this.instantiate(i, path, c, i32[this.l(i, L_MODE)], i32[this.l(i, L_MEMORY_BASE)] >>> 0, deps, how, fork);
+    const lib = this.instantiate(i, path, c, i32[this.l(i, L_MEMORY_BASE)] >>> 0, deps, how, fork);
     if (lib.tableBase !== i32[this.l(i, L_TABLE_BASE)] || lib.tableEnd !== i32[this.l(i, L_TABLE_END)]) {
       throw new LoadError(`${path}: its table slots differ between threads`);
     }
@@ -736,17 +781,15 @@ export class DynamicLinker {
     return out;
   }
 
-  /** The libraries whose symbols a library's imports see after the main program's: RTLD_GLOBAL ones, then its dependencies. */
-  private importScope(deps: number[]): Lib[] {
-    const out: Lib[] = [];
-    const seen = new Set<number>();
-    for (const l of this.libs) {
-      if (l && l.mode & RTLD_GLOBAL && !seen.has(l.index)) {
-        seen.add(l.index);
-        out.push(l);
-      }
-    }
-    this.addDeps(deps, out, seen);
+  /**
+   * The libraries whose symbols entry `index`'s imports see after the main
+   * program's: those that were RTLD_GLOBAL when it was loaded (the registry
+   * says how many), then its dependencies. The same in every thread and
+   * forked child, whatever has become RTLD_GLOBAL since.
+   */
+  private importScope(index: number, deps: number[]): Lib[] {
+    const out = this.globalLibs(this.host.mem.i32[this.l(index, L_SCOPE)] >>> 16);
+    this.addDeps(deps, out, new Set(out.map((l) => l.index)));
     return out;
   }
 
@@ -800,7 +843,6 @@ export class DynamicLinker {
     index: number,
     path: string,
     c: Compiled,
-    mode: number,
     memoryBase: number,
     deps: number[],
     how: 'new' | 'thread' | 'fork',
@@ -809,7 +851,7 @@ export class DynamicLinker {
     const host = this.host;
     const t = host.table();
     const d = c.dylink;
-    const scope = this.importScope(deps);
+    const scope = this.importScope(index, deps);
     let tableBase: number;
     if (how === 'new') {
       const top = Math.max(t.length, Atomics.load(host.mem.i32, (this.reg + R_TABLE_TOP) >> 2));
@@ -946,7 +988,6 @@ export class DynamicLinker {
     const lib: Lib = {
       index,
       path,
-      mode,
       memoryBase,
       tableBase,
       tableEnd: t.length,
