@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–4 步其一已做：wheel 预装进镜像；接着 pandas）。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–4 步已做：numpy、pandas 等的 wheel 预装进镜像）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -234,9 +234,9 @@ flowchart TB
 - 11-17 06:20 用户决定：演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开，工作站旧目录以后再清。
 - 11-17 用户决定（工作方式）：17:30 具体活儿都交给子代理/子会话，主会话只做规划、关键步骤、审查与合并；18:20 可以另开
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
-- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–4 步其一已合入）；23:20 网关额度的
+- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–4 步已合入）；23:20 网关额度的
   修复随后续版本发、不单发补丁版（现在只在内部用），演示更新到 v0.3.0；11-21 00:17 Python 的原生包预装进镜像、由嵌入方
-  按清单挑（不发索引、不改 pip 配置），numpy 之后先做 pandas；下游要的缩图函数 `toolImage` 导出。
+  按清单挑（不发索引、不改 pip 配置），numpy、pandas 已做；下游要的缩图函数 `toolImage` 导出。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
@@ -261,7 +261,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-d4b.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
+  产物包 `w10/apps-d4p-pyc.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

@@ -1075,7 +1075,9 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   则是 `OverflowError`（NEP 50：Python int 按默认整数，这里是 int32）。pandas 的 `date_range` 用 `np.abs` 取步长（纳秒），只在本来就要溢出
   的边界上走错（上面两条测试），普通的日期序列是对的（`check()`、`tests/tseries/offsets` 等）。试过把 `convert_ufunc_arguments` 里
   “不是默认整数就换成 0 维默认整数”的比较从 `NPY_LONG` 改成 `NPY_DEFAULT_INT`，行为不变，补丁撤回；根因在分派的缓存与 Python int 的
-  转换之间，没再往下查；别的 32 位平台上是否一样没试。
+  转换之间，没再往下查；别的 32 位平台上是否一样没试。范围（合入时在盒里实测）：只有一元 ufunc 直接作用于 2³¹ 到 2⁶³ 之间的
+  Python int（`abs`、`negative`、`square`、`sign`；`np.abs(2**31)` 得 `-2147483648`），同一个进程里那个 ufunc 对小的 Python int
+  调过一次之后都截断（先宽后窄再宽也是）；数组、numpy 标量、二元 ufunc、超出 64 位的整数（`2**63` 是 uint64，`2**70` 走对象）不受影响。
 
 ## 重跑原型
 
