@@ -50,9 +50,10 @@ PY
 
 # Each part of its native code, against what plain Python (or pandas on x86-64 Linux) gives:
 # Series and DataFrame, groupby, rolling and expanding (the patched aggregations, with windows of
-# any bounds), merge and join, read_csv and to_csv (the C tokenizer), to_json and read_json,
-# timestamps, time zones from the system's data, offsets, periods, sorting, hash tables and
-# hashing, missing values; in threads and in a fork()ed child. The line before the last says how
+# any bounds), merge and join, read_csv and to_csv (the C tokenizer; bz2, xz and zstd files),
+# to_json and read_json, timestamps, time zones from the system's data, offsets, periods, sorting,
+# hash tables and hashing, missing values, the license files; in threads and in a fork()ed child.
+# The line before the last says how
 # many libraries the process has loaded (at most 63: docs/dynamic-loading.md).
 check() {
   python3 - <<'EOF'
@@ -160,6 +161,20 @@ back = pd.read_csv("/tmp/pandas-check.csv")
 pd.testing.assert_frame_equal(back, big)
 assert sum(len(chunk) for chunk in pd.read_csv("/tmp/pandas-check.csv", chunksize=3000)) == 20000
 os.remove("/tmp/pandas-check.csv")
+# Compressed: .bz2 and .xz by the name (the interpreter's bz2 and lzma); zstd through the standard library's
+# compression.zstd as a file object (pandas' own compression="zstd" wants the zstandard package, which is not here).
+from compression import zstd
+small = big.head(1000)
+for ext, magic in (("bz2", b"BZh"), ("xz", b"\xfd7zXZ\x00")):
+    small.to_csv(f"/tmp/pandas-check.csv.{ext}", index=False)
+    assert open(f"/tmp/pandas-check.csv.{ext}", "rb").read(len(magic)) == magic, ext
+    pd.testing.assert_frame_equal(pd.read_csv(f"/tmp/pandas-check.csv.{ext}"), small)
+    os.remove(f"/tmp/pandas-check.csv.{ext}")
+with zstd.open("/tmp/pandas-check.csv.zst", "wt") as f:
+    small.to_csv(f, index=False)
+with zstd.open("/tmp/pandas-check.csv.zst") as f:
+    pd.testing.assert_frame_equal(pd.read_csv(f), small)
+os.remove("/tmp/pandas-check.csv.zst")
 
 # to_json and read_json (the bundled ujson).
 j = pd.DataFrame({"a": [1, 2**53 + 1, None], "b": ["x", "é", None], "c": [0.1, 1e-300, -2.5], "d": pd.to_datetime(["2026-11-21", None, "1970-01-01"])})

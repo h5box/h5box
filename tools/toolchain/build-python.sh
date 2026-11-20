@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds CPython for h5box: one python3.wasm with the standard library's
-# extension modules, OpenSSL, SQLite and zlib built in, that loads other
+# extension modules, OpenSSL, SQLite, zlib, bzip2, liblzma (XZ Utils) and
+# libzstd built in, that loads other
 # extension modules as shared libraries (dlopen; docs/dynamic-loading.md),
 # and its library (the standard library, compiled, and pip). Runs inside the
 # toolchain image (h5box-toolchain:w13 or later: its libc has dlopen, and
@@ -18,8 +19,9 @@
 # build machine, tools/toolchain/python-cross.sh; not for the box), python.config
 # (the configure arguments and which modules were built) and the build logs. PYTHON_VERSION and PYTHON_SHA256, OPENSSL_VERSION and
 # OPENSSL_SHA256, SQLITE_VERSION (as in the file name, 3540100 = 3.54.1),
-# SQLITE_YEAR and SQLITE_SHA256, ZLIB_VERSION and ZLIB_SHA256 select other
-# releases. The libc needs patches/wali-musl-ssize-max.patch (an image built
+# SQLITE_YEAR and SQLITE_SHA256, ZLIB_VERSION and ZLIB_SHA256, BZIP2_VERSION
+# and BZIP2_SHA256, XZ_VERSION and XZ_SHA256, ZSTD_VERSION and ZSTD_SHA256
+# select other releases. The libc needs patches/wali-musl-ssize-max.patch (an image built
 # before it gives a python3 that fails at start-up with "too many digits in
 # integer").
 #
@@ -59,8 +61,9 @@
 # REPL of 3.14 reads terminal capabilities itself), readline (GNU readline
 # is GPL; the REPL does its own line editing), dbm.gnu and dbm.ndbm (dbm
 # uses dbm.sqlite3), uuid's C part (libuuid; the module works without it),
-# bz2, lzma and zstd (libraries not built here), and the test extension
-# modules. None of these is loaded dynamically: a start loads no library.
+# and the test extension modules. None of the modules is loaded
+# dynamically: a start loads no library. bz2, lzma and compression.zstd
+# have their libraries built here, static, as OpenSSL, SQLite and zlib.
 #
 # Extension modules from elsewhere are side modules (wali-cc -fPIC, -shared;
 # prepare-wasm), named <name>.cpython-314-wasm32-linux-muslwali.so (the
@@ -87,6 +90,14 @@ sqlite_sha256=${SQLITE_SHA256:-926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdad
 # The same zlib as build-curl.sh.
 zlib_version=${ZLIB_VERSION:-1.4}
 zlib_sha256=${ZLIB_SHA256:-4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c}
+# bzip2 from sourceware.org (the tarball whose signature by its maintainer, Mark Wielaard, was checked); the
+# same XZ Utils and Zstandard as build-xz.sh and build-zstd.sh.
+bzip2_version=${BZIP2_VERSION:-1.0.8}
+bzip2_sha256=${BZIP2_SHA256:-ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269}
+xz_version=${XZ_VERSION:-5.8.4}
+xz_sha256=${XZ_SHA256:-0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9}
+zstd_version=${ZSTD_VERSION:-1.5.7}
+zstd_sha256=${ZSTD_SHA256:-eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3}
 out=${1:-out/python}
 src=${PYTHON_SRC:-src}
 jobs=${JOBS:-$(nproc)}
@@ -114,6 +125,11 @@ fetch "https://sqlite.org/$sqlite_year/sqlite-autoconf-$sqlite_version.tar.gz" \
   "$src/sqlite-autoconf-$sqlite_version.tar.gz" "$sqlite_sha256"
 fetch "https://github.com/madler/zlib/releases/download/v$zlib_version/zlib-$zlib_version.tar.xz" \
   "$src/zlib-$zlib_version.tar.xz" "$zlib_sha256"
+fetch "https://sourceware.org/pub/bzip2/bzip2-$bzip2_version.tar.gz" "$src/bzip2-$bzip2_version.tar.gz" "$bzip2_sha256"
+fetch "https://github.com/tukaani-project/xz/releases/download/v$xz_version/xz-$xz_version.tar.gz" \
+  "$src/xz-$xz_version.tar.gz" "$xz_sha256"
+fetch "https://github.com/facebook/zstd/releases/download/v$zstd_version/zstd-$zstd_version.tar.gz" \
+  "$src/zstd-$zstd_version.tar.gz" "$zstd_sha256"
 
 start=$(date +%s)
 pysrc="$src/Python-$python_version"
@@ -197,6 +213,43 @@ tar -xzf "$sqlite.tar.gz" -C "$src"
   cp sqlite3.h sqlite3ext.h "$prefix/include/"
 ) >"$out/sqlite.log" 2>&1 || { tail -30 "$out/sqlite.log" >&2; exit 1; }
 
+# The compression libraries of bz2, lzma and compression.zstd, static (not exported: wali-cc
+# compiles code that is not -fPIC with hidden symbols). bzip2: libbz2's seven sources, as its
+# Makefile compiles them.
+bzip2="$src/bzip2-$bzip2_version"
+rm -rf "$bzip2"
+tar -xzf "$bzip2.tar.gz" -C "$src"
+(
+  cd "$bzip2"
+  set -- blocksort huffman crctable randtable compress decompress bzlib
+  for f in "$@"; do wali-cc -O2 -D_FILE_OFFSET_BITS=64 -c "$f.c" -o "$f.o"; done
+  llvm-ar rcs "$prefix/lib/libbz2.a" $(printf '%s.o ' "$@")
+  cp bzlib.h "$prefix/include/"
+) >"$out/bzip2.log" 2>&1 || { tail -30 "$out/bzip2.log" >&2; exit 1; }
+# liblzma alone (none of XZ Utils' programs), with threads (lzma's multithreaded .xz encoder). C17
+# for the reason build-xz.sh gives.
+xz="$src/xz-$xz_version"
+rm -rf "$xz"
+tar -xzf "$xz.tar.gz" -C "$src"
+(
+  cd "$xz"
+  CFLAGS='-O2 -std=gnu17' wali-configure ./configure --prefix="$prefix" --disable-shared --enable-threads=posix \
+    --disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo --disable-lzma-links --disable-scripts \
+    --disable-doc --disable-nls
+  make -C src/liblzma -j"$jobs" install
+) >"$out/liblzma.log" 2>&1 || { tail -30 "$out/liblzma.log" >&2; exit 1; }
+# libzstd: the static library, multithreaded (compression.zstd's nb_workers), without its x86-64
+# assembly.
+zstd="$src/zstd-$zstd_version"
+rm -rf "$zstd"
+tar -xzf "$zstd.tar.gz" -C "$src"
+(
+  cd "$zstd/lib"
+  make -j"$jobs" libzstd.a-mt CC=wali-cc AR=llvm-ar CFLAGS=-O2 ZSTD_NO_ASM=1
+  cp libzstd.a "$prefix/lib/"
+  cp zstd.h zstd_errors.h zdict.h "$prefix/include/"
+) >"$out/zstd.log" 2>&1 || { tail -30 "$out/zstd.log" >&2; exit 1; }
+
 # CPython. Answers for the checks configure cannot run when cross-compiling,
 # and dlopen (configure cannot link against libdl when cross-compiling): the
 # standard library's modules are built in all the same (wasm32 builds them
@@ -233,6 +286,9 @@ set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
     CPPFLAGS="-D_Py_LINKER_THREAD_STACK_SIZE=1048576 -DTHREAD_STACK_SIZE=1048576" LDFLAGS=-Wl,--strip-debug \
     ZLIB_CFLAGS="-I$prefix/include" ZLIB_LIBS="-L$prefix/lib -lz" \
     LIBSQLITE3_CFLAGS="-I$prefix/include" LIBSQLITE3_LIBS="-L$prefix/lib -lsqlite3 -lm" \
+    BZIP2_CFLAGS="-I$prefix/include" BZIP2_LIBS="-L$prefix/lib -lbz2" \
+    LIBLZMA_CFLAGS="-I$prefix/include" LIBLZMA_LIBS="-L$prefix/lib -llzma" \
+    LIBZSTD_CFLAGS="-I$prefix/include" LIBZSTD_LIBS="-L$prefix/lib -lzstd" \
     wali-configure "$pysrc/configure" "$@"
 ) >"$out/configure.log" 2>&1 || { tail -30 "$out/configure.log" >&2; exit 1; }
 # Extension modules need the interpreter's symbols and the libc's: Linux
@@ -242,9 +298,14 @@ if ! make -C "$build" -j"$jobs" LINKFORSHARED=-rdynamic >"$out/build.log" 2>&1; 
   tail -40 "$out/build.log" >&2
   exit 1
 fi
+# The modules of the libraries built above are in (configure leaves out a module whose library it cannot find).
+for m in _bz2 _lzma _zstd _ssl _sqlite3 zlib; do
+  grep -q "PyInit_$m\b" "$build/Modules/config.c" || { echo "build-python.sh: $m is not built in (see $out/configure.log)" >&2; exit 1; }
+done
 cp "$build/python" "$out/python3.wasm"
 {
-  echo "# CPython $python_version, OpenSSL $openssl_version, SQLite $sqlite_version, zlib $zlib_version"
+  echo "# CPython $python_version, OpenSSL $openssl_version, SQLite $sqlite_version, zlib $zlib_version," \
+    "bzip2 $bzip2_version, liblzma $xz_version, libzstd $zstd_version"
   echo "# configure $*"
   sed -n '/^The necessary bits/,$p' "$out/build.log"
 } >"$out/python.config"

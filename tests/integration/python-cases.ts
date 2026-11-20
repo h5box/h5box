@@ -166,6 +166,88 @@ export const PY_CASES: PyCase[] = [
     ),
   },
   {
+    name: "bz2, lzma and compression.zstd: round trips, streams, tarfile, zipfile, shutil; with the box's xz, zstd and bzip2",
+    script: `
+      python3 - <<'EOF'
+      import bz2, hashlib, io, lzma, os, shutil, tarfile, zipfile
+      from compression import zstd
+      data = b"".join(b"line %d of a file to compress\\n" % i for i in range(20000))
+      for name, mod in (("bz2", bz2), ("lzma", lzma), ("zstd", zstd)):
+          packed = mod.compress(data)
+          print(name, mod.decompress(packed) == data, len(packed) < len(data) // 10, packed[:4].hex())
+      with bz2.open("t.bz2", "wt") as f:
+          f.write("bz2 text\\n" * 100)
+      with lzma.open("t.xz", "wb", preset=9 | lzma.PRESET_EXTREME, check=lzma.CHECK_SHA256) as f:
+          f.write(data)
+      with zstd.open("t.zst", "wb", level=19) as f:
+          f.write(data)
+      print(bz2.open("t.bz2", "rt").read().count("bz2 text"), lzma.open("t.xz").read() == data, zstd.open("t.zst").read() == data)
+      alone = lzma.compress(data, format=lzma.FORMAT_ALONE)
+      raw = [{"id": lzma.FILTER_DELTA, "dist": 4}, {"id": lzma.FILTER_LZMA2, "preset": 1}]
+      print(lzma.decompress(alone) == data, lzma.decompress(lzma.compress(data, format=lzma.FORMAT_RAW, filters=raw), format=lzma.FORMAT_RAW, filters=raw) == data)
+      d = bz2.BZ2Decompressor()
+      parts = [d.decompress(c) for c in (lambda p: [p[i:i + 1000] for i in range(0, len(p), 1000)])(bz2.compress(data))]
+      print(b"".join(parts) == data, d.eof, lzma.is_check_supported(lzma.CHECK_SHA256))
+      # Threads (libzstd built multithreaded), a trained dictionary, a frame's content size.
+      threaded = zstd.compress(data, options={zstd.CompressionParameter.nb_workers: 2})
+      samples = [b'{"id": %d, "name": "item %d", "tags": ["a", "b"]}' % (i, i) for i in range(2000)]
+      zd = zstd.train_dict(samples, 4096)
+      small = zstd.compress(samples[7], zstd_dict=zd)
+      print(zstd.decompress(threaded) == data, zstd.decompress(small, zstd_dict=zd) == samples[7], len(small) < len(samples[7]), zstd.get_frame_size(threaded) == len(threaded))
+      os.makedirs("tree/sub", exist_ok=True)
+      for p, text in (("tree/a.txt", "alpha\\n"), ("tree/sub/b.txt", "beta\\n" * 1000)):
+          with open(p, "w") as f:
+              f.write(text)
+      for mode in ("bz2", "xz", "zst"):
+          with tarfile.open(f"t.tar.{mode}", f"w:{mode}") as t:
+              t.add("tree")
+          with tarfile.open(f"t.tar.{mode}") as t:
+              print(mode, sorted(t.getnames()), t.extractfile("tree/sub/b.txt").read().count(b"beta"))
+      for kind in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA, zipfile.ZIP_ZSTANDARD):
+          with zipfile.ZipFile("t.zip", "w", compression=kind) as z:
+              z.write("tree/sub/b.txt")
+              z.writestr("data.bin", data)
+          with zipfile.ZipFile("t.zip") as z:
+              print(kind, z.testzip(), [i.compress_type for i in z.infolist()], hashlib.sha256(z.read("data.bin")).hexdigest() == hashlib.sha256(data).hexdigest())
+      for fmt in ("bztar", "xztar", "zstdtar"):
+          shutil.unpack_archive(shutil.make_archive(f"arch-{fmt}", fmt, "tree"), f"out-{fmt}")
+          print(fmt, sorted(os.listdir(f"out-{fmt}")), open(f"out-{fmt}/sub/b.txt").read().count("beta"))
+      EOF
+      xz -t t.xz && xz -dc t.xz | md5sum | cut -c1-8
+      zstd -qt t.zst && zstd -qdc t.zst | md5sum | cut -c1-8
+      bzcat t.bz2 | uniq -c | tr -s ' '
+      echo "xz's" | xz | python3 -c 'import lzma, sys; print(lzma.decompress(sys.stdin.buffer.read()).decode().strip())'
+      echo "zstd's" | zstd -q | python3 -c 'from compression import zstd; import sys; print(zstd.decompress(sys.stdin.buffer.read()).decode().strip())'
+      echo "bzip2's" | bzip2 | python3 -c 'import bz2, sys; print(bz2.decompress(sys.stdin.buffer.read()).decode().strip())'
+    `,
+    // The magic numbers of the three formats; zipfile's method numbers (12 bzip2, 14 LZMA, 93 Zstandard); the data's
+    // MD5 as native Python gives it.
+    expected: lines(
+      'bz2 True True 425a6839',
+      'lzma True True fd377a58',
+      'zstd True True 28b52ffd',
+      '100 True True',
+      'True True',
+      'True True True',
+      'True True True True',
+      "bz2 ['tree', 'tree/a.txt', 'tree/sub', 'tree/sub/b.txt'] 1000",
+      "xz ['tree', 'tree/a.txt', 'tree/sub', 'tree/sub/b.txt'] 1000",
+      "zst ['tree', 'tree/a.txt', 'tree/sub', 'tree/sub/b.txt'] 1000",
+      '12 None [12, 12] True',
+      '14 None [14, 14] True',
+      '93 None [93, 93] True',
+      "bztar ['a.txt', 'sub'] 1000",
+      "xztar ['a.txt', 'sub'] 1000",
+      "zstdtar ['a.txt', 'sub'] 1000",
+      '741e4a4f',
+      '741e4a4f',
+      ' 100 bz2 text',
+      "xz's",
+      "zstd's",
+      "bzip2's",
+    ),
+  },
+  {
     name: 'sqlite3 and dbm',
     script: `
       rm -f t.db kv.db
