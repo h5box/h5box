@@ -140,6 +140,18 @@ async function scenario(frame) {
     out.opfsRoNames = [];
     for await (const [name] of opfs.entries()) out.opfsRoNames.push(name);
     out.opfsRoNames.sort();
+    // By symbolic links, which the box's memory holds: what is written by a link into the mount is in the storage
+    // (the page's own call, the shell's redirection), cp writes over a file that is there, and the read-only mount
+    // of the same directory stays read-only by a link to it.
+    await box.symlink('/mnt/opfs', '/tmp/to-opfs');
+    await box.symlink('/mnt/opfs-ro', '/tmp/to-ro');
+    await box.writeFile('/tmp/to-opfs/linked.txt', 'by a link\n');
+    out.linked = await sh('echo shell >> /tmp/to-opfs/linked.txt && cp /tmp/to-opfs/linked.txt /tmp/to-opfs/later.txt && cat /mnt/opfs/later.txt && ls /mnt/opfs; echo x > /tmp/to-ro/refused.txt');
+    out.linkedBack = await (await (await opfs.getFileHandle('later.txt')).getFile()).text();
+    out.linkedApi = await code(box.writeFile('/tmp/to-ro/refused.txt', 'x'));
+    out.linkedNames = [];
+    for await (const [name] of opfs.entries()) out.linkedNames.push(name);
+    out.linkedNames.sort();
   }
 }
 
@@ -242,6 +254,8 @@ export default async function ({ page, step, assert, root }) {
       assert.equal(r.opfsRo[0], 'later\n');
       assert.equal(r.opfsRo[1], '[err] bash: x.txt: Read-only file system\n[exit 1]');
       assert.deepEqual(r.opfsRoNames, ['d', 'later.txt']);
+      assert.equal(r.linked, 'by a link\nshell\nd\nlater.txt\nlinked.txt\n[err] bash: /tmp/to-ro/refused.txt: Read-only file system\n[exit 1]');
+      assert.deepEqual([r.linkedBack, r.linkedApi, r.linkedNames], ['by a link\nshell\n', 'H5BoxError EROFS', ['d', 'later.txt', 'linked.txt']]);
     }
     assert.equal(r.busy, 'H5BoxError EBUSY');
     assert.equal(r.unmounted, r.noOpfs ? 'old.txt\nslow\n' : 'old.txt\nopfs\nopfs-ro\nslow\n');
