@@ -205,8 +205,8 @@ node tools/prepare-wasm.mjs main.wasm main.wasm -O                             #
 - 主程序自己的代码要默认可见性才导出（`-fvisibility=default`，或在声明上加 `visibility("default")`：CPython 的 `PyAPI_FUNC` 就是）。
   `-rdynamic` 只管链接。
 - 用 `-fPIC` 编的静态库也是默认可见性（同 Linux）：普通链接的程序不导出它们，`-rdynamic` 的主程序全部导出。OpenSSL 的
-  `linux-generic32` 配置就用 `-fPIC` 编：w12 上带动态装载的 `python3.wasm`（原型的 `build-python-dl.sh`）因此多导出约 3500 个
-  函数、比原型时大 723,507 字节（14,005,545 对 13,282,038）。不想导出的库，编它时在后面加 `-fvisibility=hidden`。
+  `linux-generic32` 配置就用 `-fPIC` 编：原型的带动态装载的 `python3.wasm` 因此多导出约 3500 个函数、大 0.7 MB；`build-python.sh`
+  给 OpenSSL 加了 `-fvisibility=hidden`（链接产物小 721,980 字节，预处理后小 1,268,941 字节）。不想导出的库都这样编。
 - `-rdynamic` 链入整份 libc：程序自己定义了 libc 也有的函数（自带的 `malloc` 之类）会重复定义。导出的 libc 约 1600 个函数，
   `__h5box_dl_registry`（已装的库的登记表，运行时靠这个导出找到它）也在其中。
 - 侧模块不能用别的模块定义的 TLS 变量（`R_WASM_MEMORY_ADDR_TLS_SLEB cannot be used against an undefined symbol`，链接时就失败）。
@@ -468,10 +468,13 @@ H5BOX_NET_WRONG_NAME=https://服务器IP:8443 H5BOX_NET_CA=/srv/ca/ca.crt npm te
 ## Python
 
 ```sh
-tools/toolchain/run.sh tools/toolchain/build-python.sh out/python   # 约 45 秒；第一次另要约 1 分钟编构建机用的 Python
-node tools/prepare-wasm.mjs out/python/python3.wasm demo/apps/python3.wasm -O   # 约 5–6 分钟
+tools/toolchain/run.sh tools/toolchain/build-python.sh out/python   # 约 50 秒；第一次另要约 1 分钟编构建机用的 Python
+node tools/prepare-wasm.mjs out/python/python3.wasm demo/apps/python3.wasm -O   # 约 5–6 分钟（工作站 16 个线程 3 分钟）
 cp out/python/python3-lib.tar.gz demo/apps/
 ```
+
+另出 `out/python/python3-dev.tar.gz`（头文件、`config-3.14-wasm32-linux-muslwali/`、`_sysconfigdata_*.py`，相对 `/usr`）：给构建机
+交叉编译 C 扩展用（下面的“C 扩展”），不进盒里的镜像。
 
 | 部件 | 版本 | 来源 |
 | --- | --- | --- |
@@ -497,13 +500,16 @@ HACL* 实现）。`linux-generic32`、无汇编、无引擎、无动态加载。
 box 里进程之间不共享内存，要 WAL 时保持回滚日志，独占锁模式下 WAL 可用，已是 WAL 的库自动独占（`docs/node-sqlite.md`
 的“WAL”）。原来是带共享内存的 unix VFS：跨进程用 WAL 时，后提交的一方覆盖先提交的，事务静默丢失。
 
-**怎样编出来的**：现在的产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
+**怎样编出来的**：带动态装载的产物（还没有发布，见 [third-party-programs.md](third-party-programs.md)）在 `h5box-toolchain:w13` 上编出，
+源码目录 `/work/src-py`，预处理后的 `python3.wasm` 19,688,321 字节（sha256 `a9d7931c…737ab1fae`），`python3-lib.tar.gz`
+12,468,400 字节（`48c95017…c75ac5f`）。之前发布的静态产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
 库里的 sysconfig 数据，换个目录 `python3-lib.tar.gz` 就差这几处）。在同一镜像、同一目录上用改动前的脚本原样重编，预处理后的
 `python3.wasm`（sha256 `93e70aba…0d72923`）与 `python3-lib.tar.gz`（`a1e87b3b…4a9249c`）都逐字节相同；只加 SQLite 这一处改动，
 两次构建相同：`python3.wasm` 预处理后 18,938,272 字节（多 4,676 字节），sha256 `93ca1637…0c6c0a24e`，`python3-lib.tar.gz` 不变。
 
-**编进去的模块**：wasm32 上 CPython 把扩展模块全部静态编入（88 个），不做动态加载（`ac_cv_func_dlopen=no`，
-`LINKFORSHARED` 置空，不导出全部符号），链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
+**编进去的模块**：wasm32 上 CPython 把标准库的扩展模块全部静态编入（88 个），启动时不装任何库；别的扩展模块经 dlopen 装
+（`ac_cv_func_dlopen=yes`，`LINKFORSHARED=-rdynamic`：导出解释器与整份 libc 的符号、函数表能长；见下面的“C 扩展”）。OpenSSL 以
+`-fvisibility=hidden` 编，不导出。链接时去掉调试信息（CPython 默认带 `-g`，否则 35.8 MB）。没有的：ctypes（libffi，且不能动态生成代码）、tkinter 和 IDLE
 （连同 turtle、turtledemo 从库里删掉）、curses、readline、`dbm.gnu`/`dbm.ndbm`（`dbm` 默认用 `dbm.sqlite3`）、uuid 的
 C 部分、bz2、lzma、zstd（库没编，可以补）、测试用的扩展模块和 `test` 包。`out/python/python.config` 记着清单。
 
@@ -515,7 +521,8 @@ sqlite3、subprocess 再下 2.53 MiB；zip 首次就要下 14.47 MiB（镜像整
 启动都更慢（zipimport 读目录、解压：207 → 362 ms）。库 39 MiB、2020 个文件，打成 `python3-lib.tar.gz` 12.5 MB；
 演示镜像因此从 9.4 MB 涨到约 27.7 MB，索引仍在第一次读的 64 KiB 里（31 KiB）。
 
-**体积与速度**：链接产物 12.6 MB，预处理（`-O`）后 18.93 MB（约 5–6 分钟）。在 box 里（Node 与 Chromium）
+**体积与速度**：链接产物 13.28 MB，预处理（`-O`）后 19.69 MB（约 5–6 分钟）；动态装载让它比静态时大 3.9%、启动多约 2–3 ms，解释器的
+速度不变（[dynamic-loading.md](dynamic-loading.md) 的“第 3 步”）。下表是静态时量的：在 box 里（Node 与 Chromium）
 比同一台机器上同样配置（gcc -O3，无 PGO）的原生 CPython 3.14.10 慢 2–4 倍，sha256 慢约 5.5 倍（OpenSSL 无汇编）：
 
 | 微基准 | 原生 | box（Node） | box（Chromium） |
@@ -548,13 +555,55 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
 `ENOSYS`），`Barrier`（状态在共享内存里，各进程各有一份，`wait` 超时）。旧镜像编出的 python3 的锁跨进程不起作用，
 `fork` 和 `forkserver` 的 `Pool` 会卡住：改了补丁要重建镜像，再重编 Python。
 
+### C 扩展
+
+解释器能 `import` 编成侧模块的 C 扩展（[dynamic-loading.md](dynamic-loading.md) 的“第 3 步”）：`<名字>.cpython-314-wasm32-linux-muslwali.so`
+（或 limited API 的 `<名字>.abi3.so`），过了 `tools/prepare-wasm.mjs`，放在 `sys.path` 上（`site-packages` 或 `PYTHONPATH`）。
+`sysconfig.get_platform()` 是 `linux-wasm32-wali`，pip 认的 wheel 平台只有 `linux_wasm32_wali` 和 `any`：
+`cp314-cp314-linux_wasm32_wali`、`cp3x-abi3-linux_wasm32_wali` 的 wheel 能 `pip install`；`linux_x86_64`、`manylinux_*`、
+`musllinux_*`、`emscripten_*`、`pyodide_*` 的 wheel pip 拒绝（`… is not a supported wheel on this platform.`）。Pyodide 的 wheel
+本来也不能用（`long` 的宽度、errno、结构体都不同，见 dynamic-loading.md）。
+
+能用的扩展：
+
+- 照 CPython C API 写的 C 扩展：单阶段或多阶段初始化、模块状态、静态或堆类型、PyCapsule、limited API、自己起线程并经
+  `PyGILState_Ensure` 回调解释器（`tests/programs/py/h5ext.c` 逐样都有）。线程、`os.fork()`、`subprocess`、`multiprocessing` 照常。
+- 函数类型与 CPython 调它的指针类型不符（getter 少 closure、`METH_NOARGS` 只声明一个参数、`METH_VARARGS | METH_KEYWORDS`
+  的函数少一个参数、`tp_call` 少参数）：x86 上无害，WebAssembly 里会陷入；调用跳板盖住的调用点上照常（清单见 dynamic-loading.md
+  的“第 3 步”），跳板之外的（类型槽、库之间的回调）仍会陷入，只能逐包改。
+- 不能用或要改的：要 C++ 异常的（第 5 步）；Rust/PyO3（第 6 步）；以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、
+  `Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
+  fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
+
+交叉编译一个扩展：在工具链镜像里、`build-python.sh` 之后，用 `tools/toolchain/python-cross.sh` 做一个“目标解释器”（构建机的同版本
+Python 加目标的 sysconfig、平台与头文件），setuptools、meson-python 照常用它；setuptools 不在镜像里，从 PyPI 装（或先下好 wheel、
+核对 sha256，用 `--no-index --find-links`）。得到的 wheel 已带 `linux_wasm32_wali` 标签，里面的 `.so` 还要预处理：
+
+```sh
+tools/toolchain/run.sh sh -c '
+  set -e
+  tools/toolchain/python-cross.sh out/cross out/python/python3-dev.tar.gz src/python-3.14.10-build/bin/python3.14
+  out/cross/bin/python3 -m pip install setuptools==84.2.1
+  out/cross/bin/python3 -m pip wheel --no-build-isolation --no-deps -w out/wheels <项目目录或 sdist>'
+python3 -m zipfile -e out/wheels/<名字>-<版本>-cp314-cp314-linux_wasm32_wali.whl out/site      # 解开
+for f in $(find out/site -name '*.so'); do node tools/prepare-wasm.mjs "$f" "$f" -O; done   # 预处理（--side-asyncify 可选）
+# out/site 的内容放进 box 的 /usr/lib/python3.14/site-packages（或 PYTHONPATH 上的目录）
+```
+
+meson-python 要一个 cross file（`c = 'wali-cc'`、`python = '<dir>/bin/python3'`，`<dir>/bin` 放在 PATH 前面；
+`prototypes/dynamic-loading/python/build-numpy.sh` 是这样编 numpy 的）。把预处理好的 `.so` 打回 wheel（重写 `RECORD`）、发索引是
+第 4 步。box 里没有编译器：`pip install` 只有 sdist 的 C 扩展包会失败，离线时在装构建依赖那一步（`Failed to build … when
+installing build dependencies`），能下到 setuptools 时在编译那一步（`error: [Errno 2] No such file or directory: 'wali-cc'`）。
+
 在 box 里验证过的（`tests/integration/python.test.ts`，Node；Chromium 跑其中大部分）：`-c`、脚本、stdin、退出码、标准库
 （json、re、hashlib、zlib、struct、datetime、decimal、unicodedata、大整数、浮点，与原生输出逐字相同）、文件操作、sqlite3
 与 FTS5、traceback（引用标准库源码）、subprocess（BusyBox 程序、管道、超时、`os.system`、fork）、`os.waitid`、线程与
 ThreadPoolExecutor、multiprocessing（`fork` 与 `forkserver` 的 `Pool`、`Queue`、`Lock`、`Event`、管道、`socket.send_fds`）、asyncio（子进程、UNIX 套接字上的流、信号）、signal（alarm、itimer、`time.sleep()` 与 `input()` 里的
 KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll）、venv；终端上的 REPL（提示符、多行、历史、行编辑、
 `^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
-后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载。
+后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载；大于 2^31 的整数求和。C 扩展在
+`tests/integration/python-ext.test.ts`（Chromium、Firefox 跑其中的跳板、线程与 fork）：跳板的每个调用点、线程、fork、subprocess、
+multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。
 
 ## sqlite3
 

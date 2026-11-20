@@ -1,10 +1,11 @@
 # 动态装载（dlopen）：方案、证据与进度
 
-> 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）与第 2 步（运行时装载器：`src/runtime/dl.ts`、
-> `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）已做，见“分步计划”下的“第 1 步”“第 2 步”与 [toolchain.md](toolchain.md)
-> 的“共享库”。带动态装载的 Python、wheel 等（第 3 步起）还在原型里：`prototypes/dynamic-loading/` 剩下的 Python、numpy、Rust
-> 与探测脚本已改到产品的运行时上跑，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
-> Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2 步的数字写在“第 2 步”一节。
+> 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）、第 2 步（运行时装载器：`src/runtime/dl.ts`、
+> `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）与第 3 步（盒里的 Python 能 import 编成共享库的 C 扩展：`build-python.sh`、
+> 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
+> 的“共享库”和 Python 的“C 扩展”。wheel 的构建与发布（第 4 步起）还在原型里：`prototypes/dynamic-loading/` 剩下的 numpy、Rust
+> 与探测脚本跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
+> Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
 ## 结论
 
@@ -19,9 +20,10 @@
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
   异常实现，侧模块的帧在栈上时 fork 得到 `ENOSYS`。**推荐 (ii) 为默认、(i) 按包可选**：(i) 让侧模块大约大 70%、比 (ii) 慢 68–76%（第 3 条）。
-- **Python**：带动态装载的 `python3.wasm` 编出来了，比现在的静态版大 4%（预处理后 19.70 MB 对 18.94 MB），解释器速度不变、启动多 4–8 ms；
-  CPython 自己的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条）。C 扩展常见的
-  “函数指针强转成多一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），要照 CPython 在 Emscripten 上的做法加调用跳板（原型做了，见第 7 条）。
+- **Python**（第 3 步已做）：发布的 `python3.wasm` 带动态装载，比静态版大 3.9%（预处理后 19.69 MB 对 18.95 MB），解释器速度不变；
+  自己写的夹具扩展、CPython 的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条、
+  “第 3 步”）。C 扩展常见的“函数指针强转成多一个或少一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），照 CPython 在 Emscripten 上
+  盖住的调用点加了调用跳板；wheel 的平台标签是 `linux_wasm32_wali`。
   **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random` 都对（第 8 条；原型里 C++ 的 throw
   改成了 abort，libc 要打开 long double 的格式化）。把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。要由我们（或用户）编出本平台的
@@ -29,7 +31,7 @@
 
 ## 现状
 
-- `python3.wasm` 全静态：88 个扩展模块编在里面，`ac_cv_func_dlopen=no`，链接时 `LINKFORSHARED=`（`tools/toolchain/build-python.sh`）。
+- `python3.wasm`（`tools/toolchain/build-python.sh`）：标准库的 88 个扩展模块仍编在里面，别的经 dlopen 装（`-rdynamic` 链接，第 3 步）。
 - w12 起 wali-musl 的 dlopen 一族经四个导入问运行时（第 1 步），第 2 步起运行时真的装：`-rdynamic` 链、预处理过的主程序能 dlopen
   预处理过的侧模块（`tests/programs/dl/`、`tests/integration/dl.test.ts`）。
 - 进程运行时（`src/runtime/process.ts`）：一个线程一个 Worker、各自实例化同一个模块、共用一块内存；每个实例**有自己的函数表**
@@ -332,7 +334,7 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 ### 7. CPython
 
-改动（`python/build-python-dl.sh`，相对 `tools/toolchain/build-python.sh`）：
+调研时原型的改动（`python/build-python-dl.sh`、`trampoline.py`，第 3 步做成产品后删掉；产品的做法、与原型的差别和数字见“第 3 步”）：
 
 - `ac_cv_func_dlopen=yes`、`ac_cv_lib_dl_dlopen=yes`：`DYNLOADFILE=dynload_shlib.o`，`import` 能装 `.so`。
 - `LINKFORSHARED=-Wl,--export-dynamic -Wl,--growable-table -Wl,--whole-archive <默认可见性的 libc> -Wl,--no-whole-archive`（w12 起就是
@@ -342,17 +344,21 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 - **后缀与平台**：`EXT_SUFFIX=.cpython-314.so`、`sysconfig.get_platform()` 是 `linux-wasm32`、`SIZEOF_VOID_P` 4、`SIZEOF_LONG` 8
   （configure 的 `Misc/platform_triplet.c` 对 wasm32 Linux 给不出三元组，所以 SOABI 没有平台部分）。没有平台部分的 SOABI 不安全：
   同一台机器上不同 ABI 的扩展会互相顶替。建议给 configure 补一个三元组（例如 `wasm32-linux-muslwali`，`EXT_SUFFIX` 成
-  `.cpython-314-wasm32-linux-muslwali.so`），wheel 的平台标签也要单独一个（见“要拍板的事”）。
+  `.cpython-314-wasm32-linux-muslwali.so`），wheel 的平台标签也要单独一个（见“要拍板的事”）。第 3 步照此做了。
 - **给交叉编译用的 sysconfig**：构建产出 `python3-dev.tar.gz`（头文件、`config-3.14`、`_sysconfigdata_*.py`）。编扩展时在构建机上用
   同版本的原生 Python 加 `_PYTHON_SYSCONFIGDATA_NAME`/`PYTHONPATH` 指向目标的 sysconfig，再给它一个 `include/` 换成目标头文件的前缀副本
-  （crossenv 的做法；`python/build-numpy.sh` 的 `target-python.sh`）：`EXT_SUFFIX`、`get_platform()`、头文件都是目标的。
+  （crossenv 的做法；`python/build-numpy.sh` 的 `target-python.sh`）：`EXT_SUFFIX`、`get_platform()`、头文件都是目标的。第 3 步做成了
+  `tools/toolchain/python-cross.sh`。
 
 - **调用跳板**（`python/trampoline.py`）：`regex` 的 `pattern_groupindex(PyObject *self)` 只有一个参数，却登记成 getter（两个参数）；
   x86 上无害，这里 `call_indirect` 比对签名失败，进程以 `null function or function signature mismatch` 结束（陷在 `getset_get`，用没去名字的
   `python3.wasm` 查到的）。CPython 对这类强转在 Emscripten 上有调用跳板（`Include/internal/pycore_emscripten_trampoline.h`，只在
   `__EMSCRIPTEN__ && PY_CALL_TRAMPOLINE` 时启用，盖住 `PyCFunction` 调用与 getter、setter）。原型改写了这个头文件的另一支：表下标在
   `__h5box_dl_side_start`（装载器设的“库的第一个表格”）之后的函数经运行时的导入 `h5box.call_side` 从 JS 调（JS 调用时少的参数补 0、多的丢掉），
-  解释器自己的函数照旧直接调。改后 `regex` 全部用例通过。代价：调用库函数时多一次 JS 往返；栈上有 JS 帧，所以只适用于 (ii) 的库。
+  解释器自己的函数照旧直接调。改后原型的 `regex` 用例通过。代价：调用库函数时多一次 JS 往返；栈上有 JS 帧（(i) 的库要主程序把
+  `h5box.call_side` 当成可展开的导入，第 3 步补上）。原型只改对了 getter、setter：`pycore_object.h` 对非 Emscripten 又定义了一遍
+  `_PyCFunction_TrampolineCall` 与 `_PyCFunctionWithKeywords_TrampolineCall`（后定义的直接调用生效），`PyCFunction` 的调用点其实没盖住；
+  第 3 步的补丁两处一起改，每个调用点都有测试。
 
 | | 静态（现在的） | 带动态装载 |
 | --- | --- | --- |
@@ -489,8 +495,9 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 ### 12. 退路：把常用扩展静态编进更大的解释器
 
-实测一个（第十批）：同一个带动态装载的解释器，经 `Modules/Setup.local` 再把 `regex` 的 C 部分静态编进去（`build-python-dl.sh` 的
-`H5DL_SETUP_LOCAL`），与把它当侧模块装比：
+实测一个（第十批）：同一个带动态装载的解释器，经 `Modules/Setup.local` 再把 `regex` 的 C 部分静态编进去（原型 `build-python-dl.sh` 的
+`H5DL_SETUP_LOCAL`：把一个目录里的 `Setup.local` 与源码拷进 `Modules/`；脚本随第 3 步删了，要重做就在 `build-python.sh` 的 configure 前
+加这几行），与把它当侧模块装比：
 
 | | 链接产物（字节） | 预处理后（字节） | `python3 -c pass` | `regex` 的同一段匹配 |
 | --- | --- | --- | --- | --- |
@@ -518,7 +525,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | --- | --- | --- | --- |
 | 1 工具链（已做，见下） | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
 | 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
-| 3 Python 带动态装载 | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
+| 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展 | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
@@ -635,12 +642,134 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - 包装的开销：工作站上每次从外面进库多 4–6 ns，本机约 1 ns（同一版 V8，CPU 不同；原因没查）。一来一回调很小的库函数时看得出，
   库里的循环、库调 libc 不受影响。
 
+### 第 3 步：Python 带动态装载（已做）
+
+发布的 `python3.wasm` 能 `import` 编成侧模块的 C 扩展；标准库的 88 个模块仍编在解释器里，启动时不装任何库。用法（怎样的扩展能用、
+怎样交叉编译一个）写在 [toolchain.md](toolchain.md) Python 一节的“C 扩展”。
+
+- **构建**（`tools/toolchain/build-python.sh`，镜像 `h5box-toolchain:w13`）：`ac_cv_func_dlopen=yes`、`ac_cv_lib_dl_dlopen=yes`
+  （`dynload_shlib.c`），`LINKFORSHARED=-rdynamic`，另出 `python3-dev.tar.gz`（头文件、`config-3.14-wasm32-linux-muslwali/`、
+  `_sysconfigdata__linux_wasm32-linux-muslwali.py`，给构建机用，不进盒里）。
+- **平台**（`patches/python-wali-platform.patch`）：`Misc/platform_triplet.c` 给 wasm32 Linux 一个三元组 `wasm32-linux-muslwali`
+  （与 `wali-cc --print-multiarch` 相同，configure 两者要一致），于是 SOABI 是 `cpython-314-wasm32-linux-muslwali`，
+  `importlib.machinery.EXTENSION_SUFFIXES` 是 `['.cpython-314-wasm32-linux-muslwali.so', '.abi3.so', '.so']`，`sys.implementation._multiarch`
+  同三元组；`sysconfig.get_platform()` 在盒里（`os.uname()` 说 `wasm32`、`_multiarch` 是这个三元组时）给 `linux-wasm32-wali`，交叉编译时
+  由 `_PYTHON_HOST_PLATFORM` 给同一个值。pip 26.2.2 自带的 packaging 算出 48 个标签，平台只有 `linux_wasm32_wali` 与 `any`，
+  前三个是 `cp314-cp314-linux_wasm32_wali`、`cp314-abi3-linux_wasm32_wali`、`cp314-none-linux_wasm32_wali`（manylinux、musllinux
+  的判断读解释器的 ELF 头，Wasm 文件读不出，一个也不给）。setuptools 84.2.1 经 `python-cross.sh` 打出的 wheel：
+  `h5ext-1.0-cp314-cp314-linux_wasm32_wali.whl`、`xxlimited-3.14.10-cp313-abi3-linux_wasm32_wali.whl`、
+  `regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl`、`markupsafe-3.0.4-cp314-cp314-linux_wasm32_wali.whl`。
+- **调用跳板**（`patches/python-wali-trampoline.patch`）：做成补丁而不是构建时的改写脚本：同别的 `python-*.patch` 由同一个循环打上，审的是
+  diff，上游改了上下文时 `patch` 当场失败（改写脚本得自己写断言），而且要改两个文件。`pycore_emscripten_trampoline.h` 加 WALI 一支：
+  四个调用宏换成 static inline 函数（参数有类型、函数指针不求值两次），函数的表下标不小于 `__h5box_dl_side_start` 时经
+  `h5box.call_side` 从 JS 调（少的参数补 0、多的丢掉、没有返回值当 0），否则直接调；`pycore_object.h` 对非 Emscripten 的重复定义
+  对这个目标去掉。盖住的调用点与 Emscripten 上相同，每个都有一个类型不对的函数在测（`tests/programs/py/h5ext.c`，
+  `python-ext-cases.ts` 的“every call site”一组，plain 与 Asyncify 两种）：
+
+| 调用点（CPython 3.14.10） | 调的是 | 测试里类型不对的写法与调法 |
+| --- | --- | --- |
+| `cfunction_vectorcall_NOARGS`（`Objects/methodobject.c`） | 模块函数，`METH_NOARGS` | `noargs` 只声明 `self`；`operator.call(h5ext.noargs)` |
+| `cfunction_vectorcall_O`（同上） | 模块函数，`METH_O` | `meth_o` 声明三个参数；`operator.call(h5ext.meth_o, 1)`（缺的第三个是 NULL） |
+| `cfunction_call`（同上），`METH_VARARGS` | 模块函数 | `varargs` 声明三个参数 |
+| `cfunction_call`，`METH_VARARGS \| METH_KEYWORDS` | 模块函数 | `keywords` 只声明两个参数（关键字参数丢掉） |
+| `method_vectorcall_NOARGS`（`Objects/descrobject.c`） | 方法 | 静态类型 `Static`、堆类型 `Heap` 的 `noargs`；`operator.call(T.noargs, o)` |
+| `method_vectorcall_O`、`_VARARGS`、`_VARARGS_KEYWORDS`（同上） | 方法 | 两种类型的 `meth_o`、`varargs`、`keywords` |
+| `getset_get`（同上） | getter | `value` 的 getter 少 closure（`regex` 的 `Pattern.groupindex` 就是这样） |
+| `getset_set`（同上） | setter | `value` 的 setter 少 closure；`o.value = 41`、`o.value += 1` |
+| `_PyObject_MakeTpCall`（`Objects/call.c`） | `tp_call` | 两种类型的 `tp_call` 少关键字参数；`o(1, k=2)` |
+| `_CALL_BUILTIN_O`（`Python/bytecodes.c`，特化的指令） | 模块函数，`METH_O` | 循环里 `h5ext.meth_o(i)`，`dis.get_instructions(…, adaptive=True)` 核对特化成了 `CALL_BUILTIN_O` |
+| `_CALL_METHOD_DESCRIPTOR_O`（同上） | 方法，`METH_O` | 循环里 `o.meth_o(i)`，核对 `CALL_METHOD_DESCRIPTOR_O` |
+| `_CALL_METHOD_DESCRIPTOR_NOARGS`（同上） | 方法，`METH_NOARGS` | 循环里 `o.noargs()`，核对 `CALL_METHOD_DESCRIPTOR_NOARGS` |
+
+  不在跳板里（Emscripten 上也不在）：`METH_FASTCALL`（含 `| METH_KEYWORDS`、`METH_METHOD`）、类型槽（`tp_repr`、`nb_*` 等）、模块槽、
+  库之间经 PyCapsule 的调用：类型要对（夹具里 `add`、`module_counter`、PyCapsule 都是对的，照常）。
+- **交叉编译**：`tools/toolchain/python-cross.sh` 是原型 `build-numpy.sh` 里 `target-python.sh` 的产品版：复制构建机的同版本 Python，
+  换上目标的头文件，以目标的 sysconfig 数据（其中 `/usr/…` 的路径改成副本里的，setuptools 按 `INCLUDEPY` 找头文件）与平台运行；
+  另有 `build-python3`（构建机自己的样子）给要原生代码的工具。夹具（`tests/programs/py/build.sh`）就是用它加 setuptools 编的 wheel。
+- **夹具**：`tests/programs/py/` 的 `h5ext.c`（上表的写法，另有模块状态与多阶段初始化、静态与堆类型、PyCapsule（另一个库也能经它调）、
+  第二个名字 `h5ext_alias`、扩展自己起线程经 `PyGILState_Ensure` 回调解释器）、`h5abi.c`（为 32 位 `long` 的 ABI 写的，导入
+  `PyLong_AsLong` 的类型与解释器的导出不符）与 CPython 的 `Modules/xxlimited.c`（limited API，`xxlimited.abi3.so`）；产物
+  `tests/programs/bin/py/plain/`（默认，不过 Asyncify）与 `async/`（`--side-asyncify`）。
+
+与原型和计划不同的地方：
+
+- **跳板盖住了全部调用点**：原型只改了 `pycore_emscripten_trampoline.h`，而 `pycore_object.h` 对非 Emscripten 又定义了
+  `_PyCFunction_TrampolineCall` 与 `_PyCFunctionWithKeywords_TrampolineCall`（直接调用，后定义的生效），原型其实只盖住了 getter、setter。
+- **Asyncify 的扩展经跳板**：`h5box.call_side` 加进 `tools/prepare-wasm.mjs` 的 `ASYNCIFY_IMPORTS`（原型没有）：(i) 的扩展回调 Python 再
+  fork 时，展开要穿过跳板的 JS 帧，主程序的这个调用点原来不当它会展开，进程以 `unreachable` 结束；现在父子进程都照常（(ii) 照旧
+  `OSError: [Errno 38] Function not implemented`）。只有导入它的程序（带动态装载的 python3）受影响。
+- **OpenSSL 以 `-fvisibility=hidden` 编**：`linux-generic32` 用 `-fPIC` 编，`-rdynamic` 的解释器原来把它的约 3500 个函数都导出
+  （原型多出的 0.7 MB 就是它）；隐藏后链接产物小 721,980 字节、预处理后小 1,268,941 字节。
+- **`SYS_membarrier` 回 `ENOSYS`**（`src/runtime/wali/syscalls.ts`）：`-rdynamic` 链进整份 libc，musl 的 `__membarrier_init` 在第一次
+  `pthread_create` 时注册，运行时原来记一行“unimplemented import”（`python.test.ts` 的“no process … unimplemented”因此不过）。
+- **`sum()` 的补丁**（`patches/python-sum-long-wider-than-ssize_t.patch`，与动态装载无关，静态的解释器同样有）：快路径把
+  `PyLong_AsLongAndOverflow()` 的结果放进 `Py_ssize_t`，WALI 的 `long` 64 位、`Py_ssize_t` 32 位，`sum([2**31, 2**31])` 得 0；`regex` 的
+  编译器把宽度加到 `2**32 - 1`，它自带的 103 个测试因此 3 个不过。改后全过；CPython 里 `PyLong_AsLong` 一族赋给更窄变量的只有这两处。
+- 原型的 `build-python-dl.sh`、`trampoline.py` 删掉；`build-ext.sh`、`build-numpy.sh`、`run-python.ts` 用产品的构建照旧能跑。
+- 计划里 `regex`、`markupsafe` 也进夹具：入库的只有自己写的扩展与 CPython 的 `xxlimited`，第三方的源码与产物不入库，它们在工作站上
+  编、在盒里试（下段）。
+
+`regex` 2026.11.19 与 `markupsafe` 3.0.4（sdist 钉了 sha256，同第 7 条）在工作站上经 `python-cross.sh` 与 setuptools 编成 wheel、预处理
+`.so` 后重打 wheel（产物不入库），盒里离线 `pip install`：`regex` 的 Unicode 属性、命名组、`Pattern.groupindex`（类型不对的 getter）、
+`markupsafe.escape` 走 C 实现，线程里、fork 的子进程里照用；`python3 -m unittest regex.tests.test_regex` 103 个全过（本机 Node 7–8 s，
+plain 与 Asyncify 两种）。
+
+数字（工作站 Node 22.23.5，限 16 个线程；改动前是 d72c4e8 的 `build-python.sh` 在同一镜像、同一源码上编的静态解释器；同一个 box 里
+三种配置轮流 3 轮取最好，同 `run-python.ts --bench`）：
+
+| | 改动前（静态） | 带动态装载 |
+| --- | --- | --- |
+| `python3.wasm` 链接产物 | 12,621,964 | 13,284,397（+5.2%；OpenSSL 不隐藏时 14,006,374） |
+| 预处理后 | 18,950,990 | 19,688,321（+3.9%；OpenSSL 不隐藏时 20,957,241） |
+| `python3-lib.tar.gz` | 12,467,753 | 12,468,400 |
+| `python3 -c pass`（模块已编译） | 21.0 ms | 23.7 ms（另一组 23.0 ms） |
+| fib(25) / json / re / sort 200k | 16.7 / 65.6 / 51.5 / 9.6 ms | 17.2 / 64.8 / 51.6 / 9.8 ms |
+
+| import（在解释器里量，含包的 Python 部分） | plain | Asyncify |
+| --- | --- | --- |
+| `h5ext`（8 KB）：这个 box 里第一次（含编译）/ 之后的进程（模块从内核来） | 14.9 / 6.8 ms | 11.6 / 7.8 ms |
+| `regex`（`_regex` 764 KB / 923 KB）：第一次 / 之后 | 40.2 / 31.5 ms | 46.2 / 29.0 ms |
+| `markupsafe._speedups`（4 KB）：第一次 / 之后 | 22.8 / 21.4 ms | 21.6 / 19.1 ms |
+| `regex.findall(r"\b\w+\b", …)`（660 KB 文本；标准库 `re` 同样的活 51.6 ms） | 48.6 ms | 64.8 ms |
+
+扩展的大小（链接产物 → plain / Asyncify）：`h5ext` 8,232 → 6,684 / 12,308，`xxlimited.abi3.so` 5,172 → 4,173 / 8,459，`regex` 的
+`_regex` 779,740 → 763,754 / 922,569，`markupsafe` 的 `_speedups` 4,041 → 3,815 / 4,506。解释器的速度不变；启动多约 2–3 ms（原型时 4–8 ms），
+是更大的模块与导出。`regex` 作侧模块仍比标准库的 `re` 快，过 Asyncify 慢约三分之一（第 3 条）。
+
+已知的限制：
+
+- 库个数：一个进程至多 63 个（第 11 条）；第 64 个 `import` 得 `ImportError: … more than 63 libraries are loaded`，解释器与已装的模块照常
+  （`python-ext-cases.ts` 的 `PY_EXT_MANY`）。numpy 一个包就有十几个 `.so`。
+- 每个线程、每个库一份实例与 TLS（“设计”的“线程”）：线程多、扩展多时内存与新线程的启动按乘积涨；扩展自己起的线程同样先重放。
+- 扩展的帧在栈上时 fork：默认的 (ii) 得 `ENOSYS`（回调里的 `os.fork()`、在扩展的回调里起 `subprocess`）；要的包用 (i)。
+- 跳板只盖上表的调用点；每次经跳板调扩展的函数多一次 JS 往返。别处类型不对的函数指针仍会陷入。
+- `long` 比 `Py_ssize_t` 宽（见“风险”）：以为两者一样宽的扩展会静默截断，`sum()` 是 CPython 自己的一例。
+- 盒里没有编译器：只有 sdist 的 C 扩展 `pip install` 不了（离线时缺构建依赖；能下到 setuptools 时
+  `error: [Errno 2] No such file or directory: 'wali-cc'`）；wheel 要我们或用户先编好（第 4 步）。
+- 坏文件（不是 Wasm、不是侧模块、截短、缺符号、为别的 ABI 编的）都是 `ImportError`，进程不陷入；Emscripten 后缀的 `.so` 根本不在
+  后缀表里（`ModuleNotFoundError`）。内存上限下装不下的扩展是 `ImportError: … no memory to hold the file (errno 12)`（文件内容由内核持有、
+  计入进程的内存；Python 自己先撞上时是 `MemoryError`）。
+
+验收：
+
+- `tests/integration/python-ext.test.ts` 16 条（Node）：平台与后缀；plain 与 Asyncify 各 5 组（跳板的每个调用点；模块状态、两种类型、
+  PyCapsule（另一个库经它调）、同一个 `.so` 两个名字（同一个库、各自的模块状态）、扩展自己的线程；在一个线程里 import、主线程、
+  当时在跑的线程与之后的线程都能用；fork 的子进程、subprocess、multiprocessing（fork）、回调里 fork；`xxlimited`）；坏文件与别的 ABI；
+  库数上限；内存上限；pip 装 `linux_wasm32_wali` 的 wheel、拒绝 `linux_x86_64`、manylinux、emscripten、pyodide 的；外加没有进程陷入、
+  没有未实现的系统调用。`python.test.ts` 原有的 27 条不变、全过，加一条大整数的 `sum()`。
+- 浏览器：`45-python` 加一步（跳板的调用点、线程、fork 与回调里 fork；import 的用时），三家都过。`import h5ext` 在解释器里量
+  （这个 box 里第一次 / 之后的进程；括号里是整个 `python3 -c` 进程）：Chromium 13.7 / 8.6 ms（55 / 55 ms），Firefox 16.7 / 34.0 ms
+  （84 / 109 ms），WebKit 15.9 / 11.1 ms（54 / 59 ms）。WebKit 那一片里解释器的首次启动下载 6.15 MiB（改动前 5.82 MiB）。
+- 工作站整套回归（cfcf09d，程序包 `w10/apps-d3.tgz` = `apps-w13.tgz` 换上这两个文件，`results/d3-python-dl-cfcf09d-1120-232057`）：
+  类型检查过；单元 619/0；集成 1006/0（跳过的 2 条与 `main` 相同）；Chromium 317/0；Firefox 315/0；不带程序包的 Chromium 140/0；
+  WebKit 311/2（照例的 600 个进程一步 `ENOMEM`，另有 `75-bigfile` 等下载事件 30 s 超时一次，与 Python 无关、没复跑，只作记录）。
+
 ### 各包在哪一步之后可用
 
 | 包 | 用到什么 | 哪一步之后 | 说明 |
 | --- | --- | --- | --- |
-| regex | C | 3 | 原型里已 import；一个 getter 的签名不对，要第 3 步的调用跳板 |
-| markupsafe | C | 3 | 原型里已 import（`_speedups`） |
+| regex | C | 3（已做） | `python-cross.sh` 编 wheel、盒里 `pip install` 后能用；一个 getter 的签名不对，靠调用跳板；自带的 103 个测试全过（要 `sum()` 的补丁，见“第 3 步”） |
+| markupsafe | C | 3（已做） | 同上（`_speedups`） |
 | pyyaml | C（Cython 生成）+ libyaml | 4 | libyaml 位置无关编进扩展；没试 |
 | numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4 | 原型里已 import 并算对（第 8 条）；要第 1 步的 long double；第 5 步之前两处 C++ 的 throw 先改 abort |
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
@@ -656,18 +785,19 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 1. **wheel 从哪里来、放在哪里**。box 里没有编译器，`pip install numpy` 只能下载编好的 wheel。选择：(a) 我们编常用的包、发一个
    静态的索引（GitHub release 或嵌入方自己的地址），镜像的 `pip.conf` 加 `extra-index-url`；(b) 只提供配方（第 4 步的脚本），嵌入方
    自己编；(c) 只把几个包预装进镜像。建议 (a)+(b)：我们编一小组（numpy、pyyaml、regex、markupsafe、pillow），配方公开。
-2. **平台标签与 `EXT_SUFFIX`**。现在是 `linux_wasm32`、`.cpython-314.so`：前者会被别的 wasm32 Linux 平台误用，后者没有平台部分。
-   建议 `EXT_SUFFIX=.cpython-314-wasm32-linux-muslwali.so`，wheel 用一个独有的平台标签（例如 `linux_wasm32_wali`），pip 的平台判断
-   靠打补丁的 `sysconfig.get_platform()` 给出。
-3. **(i)/(ii) 的默认**：建议 (ii)（不过 Asyncify）为默认，个别包按需 (i)。
+2. **平台标签与 `EXT_SUFFIX`**（已定，第 3 步做了）：`EXT_SUFFIX=.cpython-314-wasm32-linux-muslwali.so`，wheel 的平台标签
+   `linux_wasm32_wali`（盒里打过补丁的 `sysconfig.get_platform()` 给 `linux-wasm32-wali`）。
+3. **(i)/(ii) 的默认**（已定）：(ii)（不过 Asyncify）为默认，个别包按需 (i)。
 4. **libc 的默认可见性**：要重建镜像（静态程序的代码不变，只是名字段里的可见性），之后编的 Rust 镜像随之重建。
 5. **execve 的展开方式**（第 5 步前定）：陷阱错误对象（依赖引擎行为，要三种浏览器都验）还是 exec 换 Worker（与引擎无关，每次 exec 多起或多取一个 Worker）。
 
 ## 风险
 
 - **函数指针类型不符**：WebAssembly 的间接调用逐个比对签名，C 扩展里“把少一个参数的函数强转成多一个参数的指针”在 x86 上无害、在这里陷入
-  （原型里 `regex` 就碰上了）。CPython 在 Emscripten 上用调用跳板挡住了最常见的几处（`PyCFunction`、getter、setter），我们照样做（第 3 步）；
+  （`regex` 就碰上了）。CPython 在 Emscripten 上用调用跳板挡住了最常见的几处（`PyCFunction`、getter、setter、`tp_call`），第 3 步照样做了；
   但跳板之外的地方（类型槽、库之间的回调）只能逐个包修。Pyodide 维护的补丁是可参考的线索（只看说明，不抄代码）。
+- **`long` 比 `Py_ssize_t` 宽**：WALI 的 `long` 64 位、指针与 `size_t` 32 位，别的平台没有这种组合；把 `long` 赋给 `Py_ssize_t`、以为
+  两者一样宽的代码静默截断（CPython 自己的 `sum()` 就是，第 3 步）。第三方扩展里还会有，只能跑它们的测试逐个找。
 - **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢 4–13%，第 3 条）；过 Asyncify 的再慢 68–76%。
 - **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
   产品里由内核下发编好的模块）。
@@ -700,11 +830,17 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   性能）；是导入的可变全局变量的读写、多出的一层调用还是没被内联，没拆开量。
 - **几个进程同时第一次装同一个库**：模块在内核拿到之前起的进程各自编一次（之后的进程不再编）。
 - **没过信号检查的主程序**：线程只在发调用时进来，dlopen 等它们可能等满 2 秒（预处理过的程序都有信号检查）。
+- **`regex` 在浏览器里**：三家只量了夹具 `h5ext` 的 import；`regex`（764 KB）在浏览器里 import 与匹配的用时没量（第 3 步）。
+- **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
+  `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
+- **numpy 在产品构建上**：`build-numpy.sh` 仍用原型的 `target-python.sh` 写法，没换成 `python-cross.sh`、没在第 3 步的解释器上重跑
+  （第 4 步的事）。
 
 ## 重跑原型
 
-第 1–6、9–11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`）。原型剩下的是
-Python、numpy、C++ 异常、Rust 与几个探测，跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
+第 1–6、9–11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`），第 7 条的是
+`tests/programs/py/` 与 `tests/integration/python-ext.test.ts`（第 3 步）。原型剩下的是 numpy、C++ 异常、Rust 与几个探测（另有
+`run-python.ts` 与 `build-ext.sh`，用产品的 `build-python.sh` 编出的解释器），跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
 
 ```sh
 export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13
@@ -712,11 +848,9 @@ LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 18 秒（带异常的 libc++）
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 10 秒（crate 已下载）
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl   # 47 秒（构建机 Python 另 1 分钟）
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh tools/toolchain/build-python.sh out-py-dl                       # 48 秒（构建机 Python 另 1 分钟）
 PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext # 2 秒
 PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy       # 21 秒
-PYTHON_SRC=/work/src-py-rx H5DL_SETUP_LOCAL=/work/<Setup.local 与 regex 源码的目录> \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录（w12 起没重跑）
 node tools/prepare-wasm.mjs out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O                # 本机 4 核约 5 分钟
 ```
 
@@ -738,8 +872,9 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
 
 - WebAssembly tool-conventions 的 DynamicLinking.md（`dylink.0`、`GOT.*`、`__memory_base`、`__wasm_apply_data_relocs` 的约定）。
 - Binaryen 132 的 `src/passes/Asyncify.cpp`、`src/wasm/wasm-binary.cpp`（Apache-2.0；只读了说明与参数，没有拷代码）。
-- CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`、`Include/internal/pycore_emscripten_trampoline.h`（读；`python/trampoline.py`
-  在构建时改写这个头文件的非 Emscripten 一支，写进去的代码是自己写的）。
+- CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`、`Include/internal/pycore_emscripten_trampoline.h`（读；第 3 步的
+  `patches/python-wali-trampoline.patch` 在这个头文件里加 WALI 一支，写进去的代码是自己写的，`Apache-2.0 OR MIT`，文件仍是 PSF 许可）。
+  `tests/programs/bin/py/` 里的 `xxlimited.abi3.so` 由 CPython 3.14.10 的 `Modules/xxlimited.c`（PSF-2.0）编成，入库。
 - LLVM 23.1.4 的 `lld/wasm/Writer.cpp`（读，弱定义的处理）；`build-cxx.sh` 在工作站上用 LLVM 的源码包编 libc++（Apache-2.0 WITH LLVM-exception）。
 - Emscripten 的 musl 头文件（`bits/errno.h`、`bits/alltypes.h`）与 WASI 的 `wasip1.h`（读，用来核对 ABI 的差别）。
 - 原型没有借用 Emscripten、Pyodide 的代码；它们的做法里用到的只有公开约定本身（同上）。新的第三方材料（PyPI 上声明的许可）：regex 2026.11.19
