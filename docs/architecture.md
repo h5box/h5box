@@ -128,11 +128,12 @@ npm run test:e2e
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。
 - `SHA256SUMS`：第一行是包本身，其后是包里每个文件（`h5box-dist-<版本>/…`），即 `sha256sum` 的格式。下载后
-  `sha256sum -c --ignore-missing SHA256SUMS` 核包，`tar -xzf` 解开后 `sha256sum -c SHA256SUMS` 逐个核文件。
+  `sha256sum -c --ignore-missing SHA256SUMS` 核包，`tar -xzf` 解开后 `sha256sum -c SHA256SUMS` 逐个核文件。release 附件里的那一份
+  在后面另接同一个 release 的其他附件（程序包与它的源码）各一行；没下载它们时，解开后也带 `--ignore-missing`。
 - 可复现：条目按名字排序，属主 0:0、不带用户名与组名，时间都取 `$SOURCE_DATE_EPOCH`（没有就是提交的时间），gzip 头不带时间、
   系统字节固定为 Unix；tar 由 `tools/tar.mjs` 写（快照测量的夹具也用它），gzip 用 Node 自带的 zlib，不加依赖。同一个提交、同一套
   依赖（`package-lock.json`）下两次打包逐字节相同；不同版本的 Node 里 zlib 可能压得不同，那时包本身的 sha256 会变，里面每个
-  文件的不变。v0.2.0 发布的包（提交 b4f5652，Node 22）21 个文件、2,282,754 字节（约 2.2 MiB；解开 8,645,781 字节、约 8.2 MiB，其中 `.map` 约 6.3 MiB），两次打包逐字节相同，解开后 `sha256sum -c SHA256SUMS` 全部 OK。
+  文件的不变。v0.3.0 发布的包（提交 6f3c907，Node 22）23 个文件、2,661,825 字节（约 2.5 MiB；解开 9,949,198 字节、约 9.5 MiB，其中 `.map` 约 7.2 MiB），两次打包逐字节相同，解开后 `sha256sum -c --ignore-missing SHA256SUMS` 全部 OK（v0.2.0 的是 21 个文件、2,282,754 字节，多的是 `portal.capture.js` 与它的 `.map`）。
 - `--out <目录>` 换输出目录；`--no-build` 打现成的 `dist/`（浏览器测试在自己构建之后用）。退出码 0 写好，1 打不出（构建失败、
   `dist/` 是空的、缺许可），2 用法不对。
 - 测试：`tests/integration/pack-dist.test.ts` 构建并打包两次，比较包与 `SHA256SUMS`，解开后 `sha256sum -c`，核清单、许可文件、
