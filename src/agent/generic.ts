@@ -40,7 +40,9 @@ export const GENERIC_TOOLS: readonly FunctionTool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file, with line numbers. Reads up to 2000 lines unless a limit is given; use offset to read on.',
+    description:
+      'Read a text file, with line numbers. Reads up to 2000 lines unless a limit is given; use offset to read on.' +
+      ' A PNG, JPEG, WebP or GIF image is given to you as an image, where the sandbox can (scaled down if it is large).',
     parameters: obj({ path: s('Absolute path, or relative to the shell\'s current directory.'), offset: int('First line to read (1-based).'), limit: int('Number of lines to read.') }, ['path']),
   },
   {
