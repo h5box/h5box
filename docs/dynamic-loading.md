@@ -576,8 +576,11 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   `prepare-side.test.ts` 10 条。`musl.test.ts` 的 `musl-dl` 改成装载器在了之后的输出。
 - 体积：`tests/programs/bin/dltest.wasm` 链接产物 768,119 字节、预处理后 804,071；18 个库预处理后合计 2,136,492（SQLite 1,104,174、
   Rust 956,080、其余 16 个合计 76,238）；`musl-dl.wasm` 在 w13 上重编，743,789。
-- 浏览器步骤 `78-dl`（装库并调用、依赖、线程、fork、fork 的拒绝、库内的 longjmp、SQLite、坏文件表，另量 Worker 里同步编大模块与表增长）：
-  Chromium、WebKit 全过（工作站回归 `results/d2-dl-loader-3b23d6c-1120-103321`）；本机 Chromium 过。
+- 浏览器步骤 `78-dl`（装库并调用、依赖、线程、fork、fork 的拒绝、库内的 longjmp、SQLite、坏文件表，另量 Worker 里同步编大模块与表增长）
+  三家全过，数字与差别在 [architecture.md](architecture.md) 的“浏览器差异”。
+- 工作站整套回归（53ff5b2，`results/d2-dl-loader-53ff5b2-1120-201921`）：类型检查过；单元 569/0；集成 950/0（跳过的 2 条与 `main` 相同）；
+  Chromium 305/0；Firefox 303/0；不带程序包的 Chromium 129/0；WebKit 300/1（照例的 600 个进程一步，`ENOMEM`，只作记录）。上一轮
+  （3b23d6c）Firefox 的内容进程在 `12-worker-reuse` 崩过一次（缺口 9，见 [testing.md](testing.md) 的失败归类），其余各道相同。
 - `prototypes/dynamic-loading/run-python.ts` 跑在产品的运行时上（w13 重编的 Python、三个扩展与 numpy）：14 条过，numpy 在 plain 与
   `--side-asyncify` 两种预处理下都 import 并算对。
 
@@ -651,7 +654,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   type_info 没查）；每个 C++ 库带一份 libc++（约 50 KB 起）或共用 `libc++.so`。
 - **浏览器**：dlopen 在进程的 Worker 里同步编译（`new WebAssembly.Module`），三家的 Worker 里都没有大小限制，但编大库要几十毫秒
   （16 MB 的模块 22–72 ms，各家的数字在 [architecture.md](architecture.md) 的“浏览器差异”），dlopen 时已在跑的线程还要每个各编一次；
-  表长到 2^20 格要 45–117 ms。库多、线程多的程序（numpy）在浏览器里装的用时要到第 3、4 步实测。
+  表长到 2^20 格 Firefox 4 ms、Chromium 45–52 ms、WebKit 117–153 ms。库多、线程多的程序（numpy）在浏览器里装的用时要到第 3、4 步实测。
 - **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
   `tools/toolchain/check-dl.py`（它的 `default` 几行记着这些默认值）。
 
