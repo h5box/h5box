@@ -168,13 +168,17 @@ tar -xJf "$zlib.tar.xz" -C "$src"
 # OpenSSL: the generic 32-bit Linux target without assembly. WALI's long is
 # 64 bits, but linux-generic32 does its bignum arithmetic in unsigned int
 # (THIRTY_TWO_BIT), which fits wasm32. No engines, no dynamic loading.
+# Hidden symbols: the target compiles with -fPIC, which wali-cc takes for
+# code of a shared library (default visibility), and the interpreter is
+# linked -rdynamic: OpenSSL's some 3500 functions would be exported, for no
+# extension module (one that wants OpenSSL brings its own), at some 0.7 MB.
 openssl="$src/openssl-$openssl_version"
 rm -rf "$openssl"
 tar -xzf "$openssl.tar.gz" -C "$src"
 (
   cd "$openssl"
   ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-async no-afalgeng no-tests no-docs \
-    --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl -O2
+    --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl -O2 -fvisibility=hidden
   make -j"$jobs" build_libs
   make install_dev
 ) >"$out/openssl.log" 2>&1 || { tail -30 "$out/openssl.log" >&2; exit 1; }
