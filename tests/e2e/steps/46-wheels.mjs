@@ -1,6 +1,7 @@
-// numpy, pandas and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the program package brings them in
-// demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import numpy and compute;
-// boxes booted from images with numpy, with numpy and pandas, and with pydantic (its core in Rust) installed
+// numpy, pandas, pillow, lxml and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the program
+// package brings them in demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import
+// numpy and compute; boxes booted from images with numpy, with numpy and pandas, with pillow, with lxml, and with
+// pydantic (its core in Rust) installed
 // (mkrootfs --wheels), which import them right away. It reports the times of the import (the first in a box, then again), the memory of the
 // process, how many libraries it loads, and what the image sends for booting and for the import. Skipped
 // without python3 that loads extension modules, or without the wheels.
@@ -60,6 +61,43 @@ status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlin
 print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {libs()} libraries with a model")
 `;
 const RESULT_PYDANTIC = /^9223372036854775808 True greater_than\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries with a model\n$/;
+/** The same for pillow: a picture drawn with text (FreeType), through JPEG (libjpeg-turbo) and lossless WebP. */
+const USE_PILLOW = `
+import io, sys, time
+t = time.perf_counter()
+from PIL import Image
+ms = (time.perf_counter() - t) * 1000
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
+loaded = libs()
+from PIL import ImageDraw, ImageFont
+im = Image.radial_gradient("L").resize((96, 64)).convert("RGB")
+ImageDraw.Draw(im).text((4, 4), "h5box", font=ImageFont.load_default(size=24), fill=(255, 0, 0))
+def through(im, fmt, **kw):
+    b = io.BytesIO()
+    im.save(b, fmt, **kw)
+    return Image.open(b)
+jpeg = through(im, "JPEG", quality=90)
+print(jpeg.format, jpeg.size, through(jpeg, "WEBP", lossless=True).tobytes() == jpeg.tobytes(), im.getpixel((48, 63)))
+status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
+print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with FreeType, JPEG and WebP")
+`;
+const RESULT_PILLOW = /^JPEG \(96, 64\) True \(177, 177, 177\)\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with FreeType, JPEG and WebP\n$/;
+/** The same for lxml: XML parsed, XPath, XSLT. */
+const USE_LXML = `
+import sys, time
+t = time.perf_counter()
+from lxml import etree
+ms = (time.perf_counter() - t) * 1000
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
+loaded = libs()
+root = etree.fromstring(b"<r>" + b"".join(b"<i>%d</i>" % k for k in range(1000)) + b"</r>")
+xslt = etree.XSLT(etree.XML(b'<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/>'
+                            b'<xsl:template match="/">max <xsl:value-of select="//i[not(. &lt; //i)]"/></xsl:template></xsl:stylesheet>'))
+print(root.xpath("sum(//i)"), str(xslt(root)), etree.LIBXML_VERSION)
+status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
+print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with XPath and XSLT")
+`;
+const RESULT_LXML = /^499500\.0 max 999 \(2, 15, 4\)\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with XPath and XSLT\n$/;
 
 export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');
@@ -173,15 +211,29 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
 
   const PANDAS = 'pandas: a box booted from an image with numpy and pandas installed imports pandas right away and computes; what the image sends';
   const missing = ['pandas', 'python_dateutil', 'six'].filter((p) => !wheelOf(p));
-  if (missing.length) return skip(PANDAS, `no wheel of ${missing.join(', ')} in demo/apps/wheels (a program package before apps-d4p)`);
-  await step(PANDAS, async () => {
-    const figures = await imageBoxes({ pandas: ['numpy', 'pandas', 'python-dateutil', 'six'] }, { pandas: { code: USE_PANDAS, result: RESULT_PANDAS } });
-    if (plain) assert.equal(figures.pandas.first, plain.first);
-  });
+  if (missing.length) skip(PANDAS, `no wheel of ${missing.join(', ')} in demo/apps/wheels (a program package before apps-d4p)`);
+  else {
+    await step(PANDAS, async () => {
+      const figures = await imageBoxes({ pandas: ['numpy', 'pandas', 'python-dateutil', 'six'] }, { pandas: { code: USE_PANDAS, result: RESULT_PANDAS } });
+      if (plain) assert.equal(figures.pandas.first, plain.first);
+    });
+  }
+
+  const PILLOW_LXML = 'pillow and lxml: boxes booted from images with each installed import it right away and use it; what the image sends';
+  if (!wheelOf('pillow') || !wheelOf('lxml')) skip(PILLOW_LXML, 'no wheel of pillow or lxml in demo/apps/wheels (a program package before apps-d6)');
+  else {
+    await step(PILLOW_LXML, async () => {
+      const figures = await imageBoxes(
+        { pillow: ['pillow'], lxml: ['lxml'] },
+        { pillow: { code: USE_PILLOW, result: RESULT_PILLOW }, lxml: { code: USE_LXML, result: RESULT_LXML } },
+      );
+      if (plain) assert.equal(figures.pillow.first, plain.first);
+    });
+  }
 
   const PYDANTIC = 'pydantic: a box booted from an image with pydantic and pydantic-core (Rust) installed imports it right away and validates; what the image sends';
   const without = ['pydantic', 'pydantic_core', 'annotated_types', 'typing_extensions', 'typing_inspection'].filter((p) => !wheelOf(p));
-  if (without.length) return skip(PYDANTIC, `no wheel of ${without.join(', ')} in demo/apps/wheels (a program package before apps-d6r)`);
+  if (without.length) return skip(PYDANTIC, `no wheel of ${without.join(', ')} in demo/apps/wheels (a program package before apps-d6)`);
   await step(PYDANTIC, async () => {
     const figures = await imageBoxes(
       { pydantic: ['pydantic', 'pydantic-core', 'annotated-types', 'typing-extensions', 'typing-inspection'] },

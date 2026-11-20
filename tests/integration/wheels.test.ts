@@ -136,6 +136,40 @@ EOF`,
     assert.match(out, /^64 modules, 63 loaded; refused: \['[\w.]+: [^']*more than 63 libraries are loaded'\]\ngoes on 45\n$/m);
   });
 
+  it('numpy, pandas, pillow and lxml in one process: what each part loads; their usual parts fit in the 63 libraries, all of them do not', { skip: !['pandas', 'pillow', 'lxml'].every((p) => wheels.has(p)) && 'no wheel of pandas, pillow or lxml' }, async () => {
+    const out = await sh(
+      t,
+      `python3 - <<'EOF'
+import json, sys
+def libraries():
+    return len({f for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None) or "").endswith(".so")})
+seen = []
+def step(name, code):
+    try:
+        exec(code, {})
+        seen.append([name, libraries()])
+    except ImportError as e:
+        seen.append([name, str(e).rsplit(": ", 1)[-1]])
+step("numpy, pandas", "import numpy, pandas")
+step("PIL.Image, ImageFont, WebP", "from PIL import Image, ImageFont, WebPImagePlugin; ImageFont.load_default(size=12)")
+step("lxml.etree, objectify, html", "import lxml.etree, lxml.objectify, lxml.html")
+for m in ("PIL.ImageMath", "PIL.ImageMorph", "lxml.builder", "lxml.sax", "lxml.html.diff"):
+    step(m, f"import {m}")
+print(json.dumps(seen))
+print("goes on", sum(range(10)))
+EOF`,
+    );
+    console.log(`    ${out.trim()}`);
+    const [seen, rest] = [JSON.parse(out.split('\n')[0]) as [string, number | string][], out.split('\n').slice(1).join('\n')];
+    // pillow's three, lxml's three (etree with _elementpath, objectify): 60 with pandas' 54.
+    const [pandas, pillow, lxml] = seen.map(([, n]) => n as number);
+    assert.ok(pandas >= 54 && pillow === pandas + 3 && lxml === pillow + 3 && lxml <= 63, out);
+    // The other five of their 12 modules: up to the 63rd, then an ImportError each, and the interpreter goes on.
+    const more = seen.slice(3).map(([, n]) => n);
+    assert.deepEqual(more, more.map((_, i) => (lxml + i + 1 <= 63 ? lxml + i + 1 : 'more than 63 libraries are loaded')), out);
+    assert.equal(rest, 'goes on 45\n');
+  });
+
   // build.sh puts the modules' unchecked-hash .pyc into the wheels it builds (add_pyc); a program package from
   // before has none.
   // The packages (top-level directories) that have them.
