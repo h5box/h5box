@@ -22,9 +22,25 @@ self.addEventListener('fetch', (e) => {
   const body = new ReadableStream({ async pull(c) { await new Promise((r) => setTimeout(r, 20)); c.enqueue(new Uint8Array(100)); } }, { highWaterMark: 0 });
   e.respondWith(new Response(body));
 });`;
+/** The requests for what an SVG image's <foreignObject> names (/fo/…): does the image load any? */
+const foreignRequests = [];
+// A document that counts its animation frames for a second and tells its parent (/raf#<name>).
+const RAF = `<!doctype html><title>raf</title><script>
+let n = 0;
+const t0 = performance.now();
+const frame = () => (n++, performance.now() - t0 < 1000 && requestAnimationFrame(frame));
+requestAnimationFrame(frame);
+setTimeout(() => parent.postMessage({ raf: location.hash.slice(1), frames: n }, '*'), 1500);
+</script>`;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   for (const [k, v] of Object.entries(isolated)) res.setHeader(k, v);
+  if (u.pathname.startsWith('/fo/')) {
+    foreignRequests.push(u.pathname);
+    if (u.pathname.endsWith('.css')) return res.setHeader('Content-Type', 'text/css'), res.end('.sheet { width: 20px; height: 20px; background: #f00; }');
+    return res.setHeader('Content-Type', 'image/svg+xml'), res.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#f0f"/></svg>');
+  }
+  if (u.pathname === '/raf') return res.setHeader('Content-Type', 'text/html'), res.end(RAF);
   if (u.pathname === '/sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SW);
   if (u.pathname === '/nav-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(NAV_SW);
   if (u.pathname === '/swap-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SWAP_SW);
@@ -581,6 +597,149 @@ const checks = {
   },
   // --- external storage (end) ---
 };
+
+// --- portal capture (begin) ---
+// box.capturePortal() redraws a portal document: its DOM in an SVG <foreignObject>, as an image drawn on a canvas,
+// then encoded (src/portal/capture.ts, docs/architecture.md: 截图). What the browsers do with such an image, without
+// a library: what the library has to make up for, and what it cannot.
+/** In the page: draws the SVG `svg` (its markup) on a canvas of its size by a data: or blob: URL; the canvas, or why not. */
+const DRAW_SVG = `async (svg, how) => {
+  const url = how === 'blob' ? URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) : 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  const img = new Image();
+  await new Promise((resolve, reject) => ((img.onload = resolve), (img.onerror = () => reject(new Error('the image does not load'))), (img.src = url)));
+  const c = document.createElement('canvas');
+  c.width = img.width;
+  c.height = img.height;
+  c.getContext('2d').drawImage(img, 0, 0);
+  return c;
+}`;
+/** In the page: the colour at (x, y) of canvas `c`, "#rrggbb" ("none" where nothing is drawn), or why it cannot be read. */
+const PIXEL = `(c, x, y) => {
+  try {
+    const d = c.getContext('2d').getImageData(x, y, 1, 1).data;
+    return d[3] === 0 ? 'none' : '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+  } catch (e) {
+    return e.name;
+  }
+}`;
+Object.assign(checks, {
+  // WebKit used to taint a canvas once an SVG image with a <foreignObject> was drawn on it (no getImageData, no
+  // toBlob): the capture could then hand back nothing.
+  async 'a canvas that an SVG image with a <foreignObject> was drawn on is tainted (data: and blob: URLs)'(page) {
+    const r = await page.evaluate(
+      async ([draw, pixel]) => {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><foreignObject width="20" height="20"><div xmlns="http://www.w3.org/1999/xhtml" style="width:20px;height:20px;background:#f00"></div></foreignObject></svg>';
+        const said = [];
+        for (const how of ['data', 'blob']) {
+          const c = await eval(draw)(svg, how).catch((e) => e.message);
+          if (typeof c === 'string') said.push(`${how}: ${c}`);
+          else said.push(`${how}: ${eval(pixel)(c, 10, 10)}, toBlob ${await new Promise((resolve) => c.toBlob((b) => resolve(b ? `${b.size} bytes` : 'null'))).catch((e) => e.name)}`);
+        }
+        return said;
+      },
+      [DRAW_SVG, PIXEL],
+    );
+    return [r.some((s) => /SecurityError/.test(s)), r.join('; ')];
+  },
+  // An SVG image loads nothing: a stylesheet, an image, a background image or a font that its <foreignObject> names
+  // is not there (asked of the server: none of them is), so a capture inlines them (data: URLs, <style> text).
+  async 'an SVG image loads none of the stylesheets, images and fonts its <foreignObject> names'(page) {
+    foreignRequests.length = 0;
+    const r = await page.evaluate(
+      async ([draw, pixel]) => {
+        const xhtml =
+          `<div xmlns="http://www.w3.org/1999/xhtml"><link rel="stylesheet" href="${location.origin}/fo/sheet.css"/>` +
+          `<style>@font-face { font-family: q; src: url(${location.origin}/fo/font.woff2); } div { width: 20px; height: 20px; } .bg { background: url(${location.origin}/fo/bg.svg); } .t { font-family: q; }</style>` +
+          `<img src="${location.origin}/fo/img.svg" width="20" height="20" style="display:block"/><div class="bg"></div><div class="sheet"></div><span class="t">x</span></div>`;
+        const c = await eval(draw)(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="80"><foreignObject width="20" height="80">${xhtml}</foreignObject></svg>`, 'data');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        return ['image', 'background', 'stylesheet'].map((what, i) => `${what} ${eval(pixel)(c, 10, 10 + 20 * i)}`).join(', ');
+      },
+      [DRAW_SVG, PIXEL],
+    );
+    return [foreignRequests.length === 0, `requests: ${foreignRequests.join(', ') || 'none'}; drawn: ${r}`];
+  },
+  // The DOM serialized as it is (XMLSerializer) loses what is not markup: a canvas's drawing, the value typed into an
+  // input (a property, not the attribute), an element's scroll position; ::before is drawn where the rule is in a
+  // <style> inside; a video shows its poster or nothing. Live, each shows its colour (or the typed text).
+  async 'serialized into a <foreignObject>: a canvas, a typed input value and a scroll position are lost'(page) {
+    const r = await page.evaluate(
+      async ([draw, pixel]) => {
+        const poster = Object.assign(document.createElement('canvas'), { width: 4, height: 4 });
+        const pc = poster.getContext('2d');
+        pc.fillStyle = '#00f';
+        pc.fillRect(0, 0, 4, 4);
+        const q = document.createElement('div');
+        q.id = 'q';
+        q.innerHTML =
+          '<style>#q { position: relative; width: 300px; height: 40px; } #q > * { position: absolute; top: 0; width: 40px; height: 40px; margin: 0; padding: 0; border: 0; } ' +
+          "#q .p::before { content: ''; display: block; width: 40px; height: 40px; background: #0f0; } #q input { width: 80px; font: 30px monospace; background: #fff; color: #000; }</style>" +
+          '<canvas width="40" height="40" style="left:0"></canvas><input style="left:50px"><div style="left:140px;overflow:hidden"><div style="height:40px;background:#f80"></div><div style="height:40px;background:#08f"></div></div>' +
+          `<div class="p" style="left:190px"></div><video style="left:240px;object-fit:fill" poster="${poster.toDataURL()}"></video>`;
+        document.body.append(q);
+        const live = q.querySelector('canvas').getContext('2d');
+        live.fillStyle = '#f00';
+        live.fillRect(0, 0, 40, 40);
+        q.querySelector('input').value = 'MM';
+        q.children[3].scrollTop = 40;
+        const c = await eval(draw)(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40"><foreignObject width="300" height="40">${new XMLSerializer().serializeToString(q)}</foreignObject></svg>`, 'data');
+        const px = eval(pixel);
+        let ink = 0;
+        const d = c.getContext('2d').getImageData(50, 0, 80, 40).data;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] && d[i] + d[i + 1] + d[i + 2] < 200) ink++;
+        return { canvas: px(c, 20, 20), input: ink ? `${ink} dark pixels` : 'no text', scrolled: px(c, 160, 20), before: px(c, 210, 20), video: px(c, 260, 20) };
+      },
+      [DRAW_SVG, PIXEL],
+    );
+    // Live: canvas #ff0000, input text, the scrolled box #0088ff, ::before #00ff00, the video's poster #0000ff.
+    return [r.canvas !== '#ff0000' && r.input === 'no text' && r.scrolled !== '#0088ff', `canvas ${r.canvas}, input ${r.input}, scrolled box ${r.scrolled}, ::before ${r.before}, video ${r.video}`];
+  },
+  // WebKit encodes no WebP: canvas.toBlob() falls back to PNG for it (as the specification says for a type it does
+  // not support), and a capture asked for image/webp would hand back another type.
+  async 'canvas.toBlob("image/webp") gives a PNG'(page) {
+    const r = await page.evaluate(async () => {
+      const c = Object.assign(document.createElement('canvas'), { width: 4, height: 4 });
+      c.getContext('2d').fillRect(0, 0, 4, 4);
+      const types = [];
+      for (const type of ['image/webp', 'image/jpeg', 'image/png']) types.push(`${type}: ${(await new Promise((resolve) => c.toBlob(resolve, type)))?.type}`);
+      return types.join(', ');
+    });
+    return [/image\/webp: image\/png/.test(r), r];
+  },
+  // Where a capture puts the invisible iframe of a port (box.capturePortal(port)): browsers may stop painting an
+  // iframe that is not on the screen (no animation frames), cross-origin ones (a box in a frame) in particular.
+  async 'requestAnimationFrame does not run in an iframe out of the viewport'(page) {
+    return [...(await rafIn(page, 'position:fixed;left:-10000px;top:0'))];
+  },
+  async 'requestAnimationFrame does not run in an iframe with opacity 0 in the viewport'(page) {
+    return [...(await rafIn(page, 'position:fixed;left:0;top:0;opacity:0;pointer-events:none'))];
+  },
+});
+
+/** The animation frames, in a second, of a same-origin and a cross-origin iframe (300 x 200) with the style `css`. */
+async function rafIn(page, css) {
+  const counts = await page.evaluate(
+    ([css, other]) =>
+      new Promise((resolve) => {
+        const seen = {};
+        addEventListener('message', (e) => {
+          if (e.data?.raf === undefined) return;
+          seen[e.data.raf] = e.data.frames;
+          if (Object.keys(seen).length === 2) resolve(seen);
+        });
+        for (const [name, base] of [['same-origin', ''], ['cross-origin', other]]) {
+          const f = document.createElement('iframe');
+          f.style.cssText = `${css};width:300px;height:200px;border:0`;
+          f.src = `${base}/raf#${name}`;
+          document.body.append(f);
+        }
+      }),
+    [css, `http://localhost:${server.address().port}`],
+  );
+  // A frame or two: the first paint, then nothing.
+  return [counts['same-origin'] < 10 || counts['cross-origin'] < 10, `frames in a second: same-origin ${counts['same-origin']}, cross-origin ${counts['cross-origin']}`];
+}
+// --- portal capture (end) ---
 
 // --- webcodecs (begin) ---
 // WebCodecs behind /dev/webcodecs (src/kernel/webcodecs.web.ts): each check builds or decodes in the page itself.
