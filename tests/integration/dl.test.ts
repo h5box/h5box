@@ -11,12 +11,21 @@ import { SYNC_MS } from '../../src/kernel/dl.ts';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import type { WorkerLike } from '../../src/kernel/platform.ts';
 import { installTree, run } from '../../src/node/index.ts';
+import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
-import { BAD_DIR, DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused, syntheticLibrary, type DlCase } from './dl-cases.ts';
+import { BAD_DIR, DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused, padded, syntheticLibrary, type DlCase } from './dl-cases.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
 const LIBS = join(import.meta.dirname, '../programs/bin/dl');
 const PROG = '/bin/dltest';
+const MIB = 1 << 20;
+
+/** The kB of a line `<when> VmSize: N kB` dltest prints (/proc/self/status). */
+function vmKb(out: string, when: string): number {
+  const m = new RegExp(`^${when} VmSize:\\s+(\\d+) kB$`, 'm').exec(out);
+  assert.ok(m, `no "${when} VmSize" in\n${out}`);
+  return Number(m[1]);
+}
 
 function setUp(t: TestKernel): void {
   installTree(t.kernel, LIBS, LIB_DIR);
@@ -78,6 +87,16 @@ describe('dynamic loading', () => {
   it('resolves imports in the main program, then RTLD_GLOBAL libraries, then dependencies; dlsym(handle) and RTLD_DEFAULT', async () => {
     const out = await runCase(t, { name: 'order', args: ['order', LIB_DIR], expect: [/^ {2}ord_report: MAb$/m, /^order: 0 failure\(s\)$/m] });
     assert.match(out, /^ok dlopen RTLD_GLOBAL of a loaded library makes it global$/m);
+  });
+
+  it("a library's imports keep the scope of when it was loaded: in later threads, in catching-up threads and in forked children", async () => {
+    // libdupa.so (local), then libdupi.so (bound to its dependency libdupb.so), then another thread makes libdupa.so
+    // global: libdupi.so still calls and points at libdupb.so's everywhere; dlsym(RTLD_DEFAULT) and libraries loaded
+    // since see libdupa.so in every thread.
+    const out = await runCase(t, { name: 'scope', args: ['scope', LIB_DIR], expect: [/^scope: 0 failure\(s\)$/m] });
+    for (const what of ['in a thread that was running then and catches up now', 'in a thread started now', 'in a forked child']) {
+      assert.match(out, new RegExp(`^ok \\.\\.\\. ${what}$`, 'm'));
+    }
   });
 
   it('dlopen(), dlsym(RTLD_NEXT), dlerror() and dlclose() say what a program sees', async () => {
@@ -194,10 +213,85 @@ describe('dynamic loading', () => {
     const beforeKb = Number(/^before VmSize:\s+(\d+) kB$/m.exec(free.stdout)?.[1]);
     const afterKb = Number(/^after VmSize:\s+(\d+) kB$/m.exec(free.stdout)?.[1]);
     assert.ok(afterKb > beforeKb, free.stdout);
-    const limited = await vm({ memoryBytes: beforeKb * 1024 + (16 << 10) });
+    // Room for the file's content the kernel holds (it counts too, see below), not for the data.
+    const file = readFileSync(join(LIBS, 'libsqlite.so')).length;
+    const limited = await vm({ memoryBytes: beforeKb * 1024 + file + (16 << 10) });
     assert.equal(limited.code, 1, limited.stdout);
     assert.match(limited.stdout, /^dlopen failed: \/opt\/dl\/libsqlite\.so: no memory for its data \(\d+ bytes, errno 12\)$/m);
     assert.match(limited.stdout, /^still alive$/m);
+  });
+
+  it("the file's content the kernel holds counts as the process's memory: in a forked child too, given back by a failed load and at exit", async () => {
+    t.kernel.mkdirp('/tmp/dlhold');
+    t.kernel.writeFile('/tmp/dlhold/big.so', padded(new Uint8Array(readFileSync(join(LIBS, 'libbasic.so'))), 4 * MIB), 0o644);
+    t.kernel.writeFile('/tmp/dlhold/bad.so', padded(new Uint8Array(readFileSync(join(LIBS, 'libunres.so'))), 4 * MIB), 0o644);
+    const base = t.kernel.limits.boxMemory();
+    const r = await dltest(t, ['hold', '/tmp/dlhold/big.so', '/tmp/dlhold/bad.so']);
+    assert.equal(r.code, 0, r.out);
+    const before = vmKb(r.stdout, 'before');
+    const loaded = vmKb(r.stdout, 'loaded');
+    assert.ok(loaded - before >= 4096, `the 4 MiB of the file count: ${before} → ${loaded} kB`);
+    assert.ok(vmKb(r.stdout, 'child') >= before + 4096, `... in the forked child too\n${r.stdout}`);
+    assert.match(r.stdout, /^refused: \/tmp\/dlhold\/bad\.so: undefined symbol: does_not_exist_anywhere/m);
+    // The child has what the parent had at fork() (fork() itself takes some memory, after "loaded"); the parent then
+    // has the 4 MiB of bad.so counted only while dlopen() reads it.
+    assert.ok(vmKb(r.stdout, 'refused') - vmKb(r.stdout, 'child') < 1024, `the file of a library that failed to load no longer counts\n${r.stdout}`);
+    assert.equal(t.kernel.limits.boxMemory(), base, 'nothing counts once the processes have exited');
+  });
+
+  it('with room for a library\'s data but not for its file as well, dlopen fails with errno 12 and the process goes on', async () => {
+    const vm = (path: string, limits?: { memoryBytes: number }) =>
+      run(t.kernel, { path: PROG, argv: ['dltest', 'vm', path], env: [], limits, timeoutMs: 60000 });
+    t.kernel.mkdirp('/tmp/dlhold');
+    t.kernel.writeFile('/tmp/dlhold/big.so', padded(new Uint8Array(readFileSync(join(LIBS, 'libbasic.so'))), 4 * MIB), 0o644);
+    const free = await vm(lib('libbasic.so'));
+    assert.equal(free.code, 0, free.stdout);
+    const room = vmKb(free.stdout, 'after') * 1024 + MIB;
+    assert.equal((await vm(lib('libbasic.so'), { memoryBytes: room })).code, 0, 'the library itself fits');
+    const limited = await vm('/tmp/dlhold/big.so', { memoryBytes: room });
+    assert.equal(limited.code, 1, limited.stdout);
+    assert.match(limited.stdout, /^dlopen failed: \/tmp\/dlhold\/big\.so: no memory to hold the file \(errno 12\)$/m);
+    assert.match(limited.stdout, /^still alive$/m);
+    // Written again and again under new names and loaded, each file removed: the files take no room, what the
+    // kernel holds of them does, up to the limit (and not to 63 libraries of 4 MiB).
+    t.kernel.writeFile('/tmp/dlhold/pad.so', syntheticLibrary({ padding: 4 * MIB }), 0o644);
+    const refill = await run(t.kernel, {
+      path: PROG,
+      argv: ['dltest', 'refill', '/tmp/dlhold/pad.so', '/tmp/dlhold', '70'],
+      env: [],
+      limits: { memoryBytes: room + 16 * MIB },
+      timeoutMs: 60000,
+    });
+    assert.equal(refill.code, 0, refill.stdout);
+    const n = Number(/^refill: (\d+) loaded$/m.exec(refill.stdout)?.[1]);
+    assert.ok(n >= 1 && n <= 5, refill.stdout);
+    assert.match(refill.stdout, /^refill: then \/tmp\/dlhold\/r\d+\.so: no memory to hold the file \(errno 12\)$/m);
+    assert.match(refill.stdout, /^still alive$/m);
+  });
+
+  it('a library that fails to load after its data was mapped gives the whole mapping back', async () => {
+    // libalign.so's data is aligned to 64 KiB, so the loader maps 64 KiB more than it asks for; an undefined symbol
+    // fails it after that. Each of 20 attempts gets the same place again: the process grows once, not 20 times.
+    const r = await dltest(t, ['again', lib('libalign.so'), '20']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.stdout, /^again: \/opt\/dl\/libalign\.so: undefined symbol: align_missing_everywhere$/m);
+    const grew = vmKb(r.stdout, 'after') - vmKb(r.stdout, 'before');
+    assert.ok(grew < 2 * 68, `${grew} kB for 20 attempts\n${r.stdout}`);
+  });
+
+  it('dl_read gives at most what fits in a channel, whatever it is asked for', async () => {
+    t.kernel.mkdirp('/tmp/dlhold');
+    t.kernel.writeFile('/tmp/dlhold/pad.so', syntheticLibrary({ padding: 4 * MIB }), 0o644);
+    const k = t.kernel;
+    const inode = k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/tmp/dlhold/pad.so', true, null);
+    const [id, size] = await k.libraries.open(k.init, inode);
+    try {
+      assert.ok(size > MAX_IO_BYTES);
+      assert.equal(k.libraries.read(k.init, id, 0, size).length, MAX_IO_BYTES);
+      assert.equal(k.libraries.read(k.init, id, size - 10, size).length, 10);
+    } finally {
+      k.libraries.drop(k.init, id);
+    }
   });
 
   it('at most 63 libraries; needed libraries at most 16 deep; paths shorter than 256 bytes', async () => {

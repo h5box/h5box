@@ -9,14 +9,15 @@
 // tests/programs/bin/dl/*.so (build.sh, from the repository root):
 //
 //   SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 \
-//     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl
+//     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl c
 //   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
 //     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl rust
-//   node tests/programs/dl/prepare.mjs out/dl
+//   sh tests/programs/dl/build.sh out/dl prepare
 //
 //   dltest basic DIR            symbols, data, relocations, pointers, TLS, weak, errors, dlclose
 //   dltest needed DIR           a library that needs another one (DT_NEEDED, $ORIGIN), RTLD_GLOBAL
 //   dltest order DIR            where imports and dlsym() find a symbol several modules define
+//   dltest scope DIR            imports keep the scope of when the library was loaded (threads, fork)
 //   dltest path NAME            dlopen(NAME) as LD_LIBRARY_PATH and the default directories find it
 //   dltest threads DIR          thread A loads, B (blocked) and S (spinning) call; a later thread D; TLS
 //   dltest busy DIR             dlopen while other threads compute, sleep and wait in a system call
@@ -38,6 +39,9 @@
 //   dltest errors FILE...       dlopen() each FILE: it must fail with a message, the process lives
 //   dltest open FILE...         dlopen() each FILE and say what happened
 //   dltest vm LIB               the process's memory (/proc/self/status) before and after loading LIB
+//   dltest hold LIB BAD         the same, with what the kernel holds of LIB: loaded, in a child, after BAD
+//   dltest refill SRC DIR N     N times: SRC copied to DIR, loaded, removed (until the memory limit)
+//   dltest again LIB N          N times dlopen(LIB), which fails after mapping its data: nothing stays
 //   dltest bench LIB N REPS     time LIB's sqlbench(N), REPS times
 //   dltest calls LIB N          what a call between the program, a library and the libc costs
 //   dltest rust LIB             a Rust cdylib built as a shared library
@@ -204,6 +208,86 @@ static int order(const char *dir) {
   snprintf(path, sizeof path, "%s/libordb.so", dir);
   dlopen(path, RTLD_NOW | RTLD_GLOBAL);
   CHECK("dlopen RTLD_GLOBAL of a loaded library makes it global", dlsym(RTLD_DEFAULT, "b_only") != NULL);
+  return failures;
+}
+
+// What libdupi.so's imports were bound to in the thread that loaded it.
+static struct {
+  int (*call)(void);
+  void *(*fn)(void);
+  int *(*data)(void);
+  int c;
+  void *f;
+  int *d;
+} dup_i;
+
+static int dup_same(void) {
+  return dup_i.call() == dup_i.c && dup_i.fn() == dup_i.f && dup_i.data() == dup_i.d;
+}
+
+static void *dup_waiter(void *fd) {
+  char x;
+  // Blocked here while the libraries are loaded and libdupa.so becomes global: it catches up on its way back.
+  if (read(*(int *)fd, &x, 1) != 1) return 0;
+  return (void *)(intptr_t)dup_same();
+}
+
+static void *dup_check(void *unused) {
+  (void)unused;
+  return (void *)(intptr_t)dup_same();
+}
+
+static void *dup_promote(void *path) {
+  return dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+}
+
+// A library's imports are bound in the scope of when it was loaded, the same in every thread and forked child.
+static int scope(const char *dir) {
+  char pa[512], pk[512];
+  snprintf(pa, sizeof pa, "%s/libdupa.so", dir);
+  snprintf(pk, sizeof pk, "%s/libdupk.so", dir);
+  int p[2];
+  if (pipe(p)) {
+    printf("FAIL pipe\n");
+    return 1;
+  }
+  pthread_t s, t;
+  pthread_create(&s, 0, dup_waiter, &p[0]);
+  void *j = open_or_die(dir, "libdupa.so", RTLD_NOW | RTLD_LOCAL);
+  void *i = open_or_die(dir, "libdupi.so", RTLD_NOW);
+  dup_i.call = FN(int (*)(void), i, "i_call");
+  dup_i.fn = FN(void *(*)(void), i, "i_fn");
+  dup_i.data = FN(int *(*)(void), i, "i_data");
+  dup_i.c = dup_i.call();
+  dup_i.f = dup_i.fn();
+  dup_i.d = dup_i.data();
+  CHECK("libdupi.so, loaded while libdupa.so is local, gets its dependency's dup_fn and dup_data",
+        dup_i.c == 'B' && *dup_i.d == 'B' && dup_i.f == dlsym(i, "dup_fn") && dup_i.d == dlsym(i, "dup_data"));
+  CHECK("RTLD_DEFAULT does not see a local library", dlsym(RTLD_DEFAULT, "dup_fn") == NULL);
+  void *again = 0;
+  pthread_create(&t, 0, dup_promote, pa);
+  pthread_join(t, &again);
+  CHECK("another thread's dlopen(RTLD_GLOBAL) of it gives the same handle", again == j);
+  CHECK("... and this thread's dlsym(RTLD_DEFAULT) sees it now",
+        dlsym(j, "dup_fn") && dlsym(RTLD_DEFAULT, "dup_fn") == dlsym(j, "dup_fn") && dlsym(RTLD_DEFAULT, "dup_data") == dlsym(j, "dup_data"));
+  void *k = dlopen(pk, RTLD_NOW);
+  if (!k) printf("  dlopen libdupk.so: %s\n", dlerror());
+  CHECK("a library this thread loads after that gets libdupa.so's",
+        k && FN(int (*)(void), k, "k_call")() == 'A' && FN(int *(*)(void), k, "k_data")() == dlsym(j, "dup_data"));
+  CHECK("libdupi.so keeps what it was bound to: in this thread", dup_same());
+  void *r = 0;
+  if (write(p[1], "x", 1) != 1) printf("FAIL write\n");
+  pthread_join(s, &r);
+  CHECK("... in a thread that was running then and catches up now", r == (void *)1);
+  r = 0;
+  pthread_create(&t, 0, dup_check, 0);
+  pthread_join(t, &r);
+  CHECK("... in a thread started now", r == (void *)1);
+  pid_t pid = fork();
+  if (pid == 0) _exit(dup_same() ? 0 : 1);
+  int st = 0;
+  waitpid(pid, &st, 0);
+  CHECK("... in a forked child", pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
   return failures;
 }
 
@@ -748,6 +832,81 @@ static int vm(const char *lib) {
   return 0;
 }
 
+// The file's content the kernel holds counts as the process's memory: after loading LIB, in a forked child,
+// and after BAD (a library the kernel reads, then the loader refuses) was refused.
+static int hold(const char *lib, const char *bad) {
+  vmlines("before");
+  if (!dlopen(lib, RTLD_NOW)) {
+    printf("dlopen failed: %s\n", dlerror());
+    return 1;
+  }
+  vmlines("loaded");
+  pid_t pid = fork();
+  if (pid == 0) {
+    vmlines("child");
+    _exit(0);
+  }
+  int st = 0;
+  waitpid(pid, &st, 0);
+  if (dlopen(bad, RTLD_NOW)) printf("FAIL %s was loaded\n", bad);
+  else printf("refused: %s\n", dlerror());
+  vmlines("refused");
+  return 0;
+}
+
+// N times: SRC written to DIR/r<i>.so, loaded and the file removed. The files take no room for long, what the
+// kernel holds of them does: dlopen() fails once that reaches the memory limit.
+static int refill(const char *src, const char *dir, int n) {
+  FILE *f = fopen(src, "rb");
+  if (!f) {
+    printf("FAIL open %s\n", src);
+    return 1;
+  }
+  fseek(f, 0, SEEK_END);
+  size_t len = (size_t)ftell(f);
+  fseek(f, 0, SEEK_SET);
+  char *buf = malloc(len);
+  if (!buf || fread(buf, 1, len, f) != len) {
+    printf("FAIL read %s\n", src);
+    return 1;
+  }
+  fclose(f);
+  int loaded = 0;
+  for (int i = 0; i < n; i++) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/r%d.so", dir, i);
+    FILE *o = fopen(path, "wb");
+    if (!o || fwrite(buf, 1, len, o) != len || fclose(o)) {
+      printf("FAIL write %s\n", path);
+      return 1;
+    }
+    void *h = dlopen(path, RTLD_NOW);
+    unlink(path);
+    if (!h) {
+      printf("refill: then %s\n", dlerror());
+      break;
+    }
+    loaded++;
+  }
+  printf("refill: %d loaded\n", loaded);
+  printf("still alive\n");
+  return 0;
+}
+
+// N times dlopen(LIB), which fails after its data was mapped: what was mapped goes back each time.
+static int again(const char *lib, int n) {
+  vmlines("before");
+  for (int i = 0; i < n; i++) {
+    if (dlopen(lib, RTLD_NOW)) {
+      printf("FAIL %s was loaded\n", lib);
+      return 1;
+    }
+    if (i == 0) printf("again: %s\n", dlerror());
+  }
+  vmlines("after");
+  return 0;
+}
+
 static int bench(const char *lib, int n, int reps) {
   double t0 = now_ms();
   void *h = open_lib(lib);
@@ -856,6 +1015,10 @@ int main(int argc, char **argv) {
   else if (!strcmp(c, "errors")) r = errors(argc - 2, argv + 2);
   else if (!strcmp(c, "open")) r = open_cmd(argc - 2, argv + 2);
   else if (!strcmp(c, "vm")) return vm(a);
+  else if (!strcmp(c, "hold")) return hold(a, argc > 3 ? argv[3] : "");
+  else if (!strcmp(c, "refill")) return refill(a, argc > 3 ? argv[3] : "/tmp", argc > 4 ? atoi(argv[4]) : 70);
+  else if (!strcmp(c, "again")) return again(a, argc > 3 ? atoi(argv[3]) : 20);
+  else if (!strcmp(c, "scope")) r = scope(a);
   else if (!strcmp(c, "bench")) r = bench(a, argc > 3 ? atoi(argv[3]) : 20000, argc > 4 ? atoi(argv[4]) : 3);
   else if (!strcmp(c, "calls")) r = calls(a, argc > 3 ? atoi(argv[3]) : 1000000);
   else if (!strcmp(c, "rust")) r = rustlib(a);

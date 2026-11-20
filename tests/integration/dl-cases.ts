@@ -70,7 +70,7 @@ const section = (id: number, body: number[]): number[] => [id, ...leb(body.lengt
  * imports only: h5box.side_depth unless `prepared` is false (what
  * prepare-wasm adds), wali.setjmp if `setjmp`.
  */
-export function syntheticLibrary(o: { needed?: string[]; memorySize?: number; prepared?: boolean; setjmp?: boolean } = {}): Uint8Array {
+export function syntheticLibrary(o: { needed?: string[]; memorySize?: number; prepared?: boolean; setjmp?: boolean; padding?: number } = {}): Uint8Array {
   const dylink = [...str('dylink.0'), ...section(1, [...leb(o.memorySize ?? 0), 0, 0, 0])];
   if (o.needed?.length) dylink.push(...section(2, [...leb(o.needed.length), ...o.needed.flatMap(str)]));
   const imports: number[][] = [];
@@ -79,7 +79,17 @@ export function syntheticLibrary(o: { needed?: string[]; memorySize?: number; pr
   const out = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(0, dylink)];
   if (o.setjmp) out.push(...section(1, [1, 0x60, 1, 0x7f, 1, 0x7f]));
   if (imports.length) out.push(...section(2, [imports.length, ...imports.flat()]));
-  return new Uint8Array(out);
+  return o.padding ? padded(new Uint8Array(out), o.padding) : new Uint8Array(out);
+}
+
+/** A module with a custom section of `bytes` zeros at its end: a larger file, the same library. */
+export function padded(module: Uint8Array, bytes: number): Uint8Array {
+  const head = [...str('h5box.padding')];
+  const size = leb(head.length + bytes);
+  const out = new Uint8Array(module.length + 1 + size.length + head.length + bytes);
+  out.set(module);
+  out.set([0, ...size, ...head], module.length);
+  return out;
 }
 
 /** The table of docs/dynamic-loading.md, 第 11 条: every file is refused with a message, the process goes on. */

@@ -21,7 +21,7 @@ case "$step" in
 c)
   pic() { wali-cc -O2 -fPIC "$@"; }
   side() { wali-cc -shared "$@"; }
-  for m in basic dep unres sig ld orda ordb slow; do
+  for m in basic dep unres sig ld orda ordb slow dupa dupb dupk align; do
     f=lib$m
     pic -c "$src/$f.c" -o "$out/obj/$f.o"
     side -o "$out/$f.so" "$out/obj/$f.o"
@@ -30,6 +30,8 @@ c)
   side -o "$out/libuse.so" "$out/obj/libuse.o" "$out/libdep.so" -Wl,-rpath,'$ORIGIN'
   pic -c "$src/libordc.c" -o "$out/obj/libordc.o"
   side -o "$out/libordc.so" "$out/obj/libordc.o" "$out/libordb.so" -Wl,-rpath,'$ORIGIN'
+  pic -c "$src/libdupi.c" -o "$out/obj/libdupi.o"
+  side -o "$out/libdupi.so" "$out/obj/libdupi.o" "$out/libdupb.so" -Wl,-rpath,'$ORIGIN'
   for v in 1 2; do
     pic -DVER=$v -c "$src/libver.c" -o "$out/obj/libver$v.o"
     side -o "$out/libver$v.so" "$out/obj/libver$v.o"
