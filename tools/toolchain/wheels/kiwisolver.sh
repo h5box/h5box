@@ -15,8 +15,10 @@ asyncify=no
 
 build() {
   unpack "kiwisolver-$version.tar.gz"
-  # setuptools compiles C++ with $CXX and $CXXFLAGS alone (no optimization of its own).
-  CFLAGS="-O2 -fwasm-exceptions" CXXFLAGS="-O2 -fwasm-exceptions" LDFLAGS=-fwasm-exceptions pip_wheel "kiwisolver-$version"
+  # setuptools compiles C++ with $CXX and $CXXFLAGS alone, without the interpreter's flags: no optimization, and
+  # without -DNDEBUG the asserts of Python's headers (with their paths in this build directory) go into the module.
+  flags="-O2 -DNDEBUG -fwasm-exceptions"
+  CFLAGS=$flags CXXFLAGS=$flags LDFLAGS=-fwasm-exceptions pip_wheel "kiwisolver-$version"
 }
 
 # A layout solved, an edit variable moved, and each conflict the C++ solver throws for, as the
