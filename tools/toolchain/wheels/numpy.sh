@@ -3,7 +3,8 @@
 # `features` module, which PyPI's meson does not have). Linear algebra uses the
 # bundled lapack_lite; no SIMD (the box has none to dispatch to). Its C++ is built
 # without exceptions (numpy-noexcept.patch says what that changes and
-# docs/dynamic-loading.md, 第 8 条, lists each place). A recipe for
+# docs/dynamic-loading.md, 第 4 步, lists each place); numpy-long-wider-than-intp.patch
+# makes a Python int too wide for intp an error where it was cut. A recipe for
 # tools/toolchain/wheels/build.sh, which says what each part is.
 # BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (LICENSE.txt and the files
 # it names; the bundled parts: lapack_lite, pocketfft, the PCG and SFC
@@ -22,6 +23,7 @@ asyncify=no
 build() {
   unpack "numpy-$version.tar.gz"
   patch -p1 --fuzz=0 -d "numpy-$version" <"$here/numpy-noexcept.patch"
+  patch -p1 --fuzz=0 -d "numpy-$version" <"$here/numpy-long-wider-than-intp.patch"
   meson_cross cross.ini
   # meson's options: no BLAS or LAPACK (lapack_lite instead), no CPU features to
   # build for or dispatch to.
@@ -79,6 +81,15 @@ for call in (lambda: np.fft.fft([]), lambda: np.fft.fft(x, n=0), lambda: np.fft.
     except ValueError:
         refused += 1
 assert refused == 8, refused
+# A Python int wider than intp (32 bits here, long 64): an error, not its low 32 bits
+# (numpy-long-wider-than-intp.patch).
+for cut in (lambda: np.empty(2**32 + 5, dtype=np.int8), lambda: np.arange(5)[2**32 + 1],
+            lambda: np.dtype((np.int8, (2**32 + 2,))), lambda: np.unravel_index(1, (2**32 - 1, 2**31 + 1))):
+    try:
+        r = cut()
+    except (OverflowError, ValueError, IndexError):
+        continue
+    raise AssertionError(f"cut to 32 bits: {r!r}")
 seen = []
 threads = [threading.Thread(target=lambda i=i: seen.append(work(i))) for i in range(4)]
 [t.start() for t in threads]; [t.join() for t in threads]

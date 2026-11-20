@@ -1,0 +1,29 @@
+numpy turns a Python int into an npy_intp (shapes, indices, dtype shapes)
+in PyArray_PyIntAsIntp, whose fast path for exact ints returns the C long
+cast to npy_intp without the range check its general path has for a long
+wider than intp. No mainstream platform has one; the box's wasm32 with WALI
+does (long 64 bits, intp 32): np.empty(2**32 + 5) gave an array of 5,
+np.arange(5)[2**32 + 1] the element at 1, np.dtype((np.int8, (2**32 + 2,)))
+a shape of (2,), np.zeros(2**32 - 1) "negative dimensions", and
+np.unravel_index(1, (2**32 - 1, 2**31 + 1)) an answer instead of the
+ValueError its test asks for. The fast path now goes through the same check:
+OverflowError "Python int too large to convert to C numpy.intp", as for an
+int that is no exact int.
+
+Applied with --fuzz=0 by tools/toolchain/wheels/numpy.sh.
+
+--- a/numpy/_core/src/multiarray/conversion_utils.c
++++ b/numpy/_core/src/multiarray/conversion_utils.c
+@@ -1047,6 +1047,12 @@
+ #else
+         long_value = PyLong_AsLong(o);
+ #endif
++#if (NPY_SIZEOF_LONG > NPY_SIZEOF_INTP)
++        /* A long wider than intp (64 and 32 bits on wasm32 with WALI): what does not fit is an error, not its low bits. */
++        if (!error_converting(long_value)) {
++            goto overflow_check;
++        }
++#endif
+         return (npy_intp)long_value;
+     }
+
