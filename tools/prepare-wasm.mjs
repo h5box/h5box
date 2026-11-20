@@ -142,6 +142,11 @@ function prepareSide(bytes, opts) {
   const counted = imports.includes(`${SIDE_DEPTH_MODULE}.${SIDE_DEPTH_IMPORT}`);
   const asyncified = imports.includes('env.__asyncify_state') || hasExport(bytes, 'asyncify_start_unwind');
   const poll = opts.signalPoll !== false && !imports.includes(`${SIGNAL_POLL_MODULE}.${SIGNAL_POLL_IMPORT}`);
+  // Asyncify cannot unwind from a catch block (code there goes on, then it traps), and the runtime refuses fork()
+  // and setjmp() in one by the program's libc++abi only, which knows nothing of a library's.
+  if (opts.sideAsyncify && !counted && !asyncified && (imports.includes(`env.${CPP_TAG}`) || hasExport(bytes, CPP_TAG))) {
+    throw new Error(`a library with C++ exceptions cannot go through Asyncify: prepare it without --side-asyncify`);
+  }
   const mod = readModule(bytes);
   try {
     binaryen.setOptimizeLevel(opts.optimize ? 2 : 1);

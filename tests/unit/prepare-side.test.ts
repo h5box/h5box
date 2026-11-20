@@ -190,6 +190,8 @@ describe('prepare-wasm on shared libraries', () => {
     assert.equal(ex.catches(), 41);
     assert.throws(() => ex.raise(7), (e: unknown) => e instanceof WebAssembly.Exception && e.is(tag) && e.getArg(tag, 0) === 7);
     assert.equal(prepareWasm(out, {}).changed, false);
+    // Asyncify cannot unwind from its catch blocks, and the runtime cannot see a library's: refused.
+    assert.throws(() => prepareWasm(own, { sideAsyncify: true }), /C\+\+ exceptions .* --side-asyncify/);
   });
 
   it('--side-asyncify: through Asyncify, sharing the program state, no frame count', () => {
