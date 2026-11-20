@@ -63,13 +63,14 @@ describe('Vite 8 in the box', { skip }, () => {
 
   it('builds the project as native Node does with the same binding', async () => {
     const native = mkdtempSync(join(tmpdir(), 'h5box-vite-'));
+    // Before anything that may fail: what is undone below is there to undo, and a failure is reported as it is.
+    kernel.writeFile(`${APP}/vite.config.js`, BUILD_CONFIG);
     try {
       cpSync(fixture!, native, { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(native, 'vite.config.js'), BUILD_CONFIG);
       const n = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { cwd: native, encoding: 'utf8', timeout: 120000 });
-      assert.equal(n.status, 0, n.stdout + n.stderr);
+      assert.equal(n.status, 0, `native vite build: status ${n.status}, signal ${n.signal}, ${n.error ?? 'no error'}\n${n.stdout}${n.stderr}`);
 
-      kernel.writeFile(`${APP}/vite.config.js`, BUILD_CONFIG);
       const t0 = performance.now();
       const b = await node(['node_modules/vite/bin/vite.js', 'build']);
       assert.equal(await b.exit, 0, b.output());
