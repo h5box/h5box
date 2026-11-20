@@ -116,6 +116,38 @@ describe('wheels: what the box takes', () => {
   });
 });
 
+describe('wheels: compiled modules in a wheel (.pyc)', () => {
+  // A .pyc's header: the magic number, the flags (1: hash-based, unchecked), the source's hash; then the code.
+  const pyc = (magic: number, flags: number) => {
+    const b = Buffer.alloc(24);
+    b.writeUInt16LE(magic, 0);
+    b.write('\r\n', 2, 'latin1');
+    b.writeUInt32LE(flags, 4);
+    return new Uint8Array(b);
+  };
+  const withPyc = (files: Record<string, Uint8Array>) =>
+    forgeWheel({ files: { 'demo/__init__.py': 'x = 1\n', [`demo/_c${EXT_SUFFIX}`]: PREPARED, ...files } });
+
+  it("unchecked-hash .pyc of python3.14 beside their sources are fine, and go into an image as they are", () => {
+    const w = withPyc({ 'demo/__pycache__/__init__.cpython-314.pyc': pyc(3627, 1) });
+    assert.deepEqual(problems(w), []);
+    const paths = installEntries(w.file, w.bytes, { site: SITE, python: 'python3.14' }).entries.map((e) => e.path);
+    assert.ok(paths.includes(`${SITE}/demo/__pycache__/__init__.cpython-314.pyc`), paths.join(' '));
+  });
+
+  it('a .pyc for another Python, a timestamp one, one without its source or out of __pycache__ is a problem', () => {
+    const cases: [Record<string, Uint8Array>, RegExp][] = [
+      [{ 'demo/__pycache__/__init__.cpython-314.pyc': pyc(3571, 1) }, /__init__\.cpython-314\.pyc is not python3\.14's bytecode/],
+      [{ 'demo/__pycache__/__init__.cpython-314.pyc': pyc(3627, 0) }, /is not an unchecked-hash \.pyc \(Python would compile the module again\)/],
+      [{ 'demo/__pycache__/__init__.cpython-314.pyc': pyc(3627, 3) }, /is not an unchecked-hash \.pyc/],
+      [{ 'demo/__pycache__/gone.cpython-314.pyc': pyc(3627, 1) }, /gone\.cpython-314\.pyc has no demo\/gone\.py beside it/],
+      [{ 'demo/__pycache__/__init__.cpython-313.pyc': pyc(3627, 1) }, /is not in __pycache__\/<module>\.cpython-314\.pyc/],
+      [{ 'demo/__init__.pyc': pyc(3627, 1) }, /demo\/__init__\.pyc is not in __pycache__/],
+    ];
+    for (const [files, why] of cases) assert.match(problems(withPyc(files)).join('; '), why);
+  });
+});
+
 describe('wheels: installing into an image (installEntries)', () => {
   it('the files in site-packages, scripts and entry points in /usr/bin, and the .dist-info that pip reads', () => {
     const w = forgeWheel({

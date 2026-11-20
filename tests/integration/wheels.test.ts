@@ -126,6 +126,25 @@ EOF`,
     assert.match(out, /^64 modules, 63 loaded; refused: \['[\w.]+: [^']*more than 63 libraries are loaded'\]\ngoes on 45\n$/m);
   });
 
+  // build.sh puts the modules' unchecked-hash .pyc into the wheels it builds (add_pyc); a program package from
+  // before has none.
+  // The packages (top-level directories) that have them.
+  const compiled = [
+    ...new Set(
+      projects.flatMap((p) =>
+        readZip(new Uint8Array(readFileSync(join(WHEELS_DIR, wheels.get(p)!))))
+          .map((e) => /^([a-z][\w]*)\/(.*\/)?__pycache__\/[^/]+\.pyc$/.exec(e.name)?.[1])
+          .filter((n): n is string => !!n),
+      ),
+    ),
+  ].sort();
+  it(`the wheels' .pyc serve the first import: Python compiles none of their modules (${compiled.join(', ') || 'no wheel has them'})`, { skip: !compiled.length && 'no wheel with .pyc' }, async () => {
+    // A .pyc that Python wrote (in this import or the checks before) is newer than the image's files.
+    const dirs = compiled.map((n) => `/usr/lib/python3.14/site-packages/${n}`);
+    const out = await sh(t, `python3 -c 'import ${compiled.join(', ')}' && find ${dirs.join(' ')} -name '*.pyc' -newer ${dirs[0]}/__init__.py | grep -v /tests/ | head -5; echo end`);
+    assert.equal(out, 'end\n');
+  });
+
   it("pip lists them as installed by mkrootfs, takes them for installed, and uninstalls one without a trace", async () => {
     const list = await sh(t, 'pip3 list -v --disable-pip-version-check 2>/dev/null');
     for (const [project, wheel] of wheels) {

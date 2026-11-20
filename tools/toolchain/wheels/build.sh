@@ -20,7 +20,8 @@
 # (default out/python/python3-dev.tar.gz) and PYTHON_BUILD (default
 # $PYTHON_SRC/python-3.14.10-build/bin/python3.14; both made by build-python.sh),
 # the recipe's wheels (its build tools) are installed into it offline, and the
-# recipe's build() leaves one wheel in <out-dir>/build/<package>/dist. JOBS
+# recipe's build() leaves one wheel in <out-dir>/build/<package>/dist, into which
+# its modules' .pyc go (add_pyc below; PYC=no leaves them out). JOBS
 # (default: the cores there) limits parallel compiles. Run as one command,
 # H5BOX_TOOLCHAIN_IMAGE (default h5box-toolchain:w13) and H5BOX_DOCKER_ARGS go to
 # run.sh, and these variables into the container.
@@ -100,7 +101,7 @@ all)
   # container gets none of this environment but what is passed on here.
   [ -f tools/toolchain/wheels/build.sh ] || { echo "build.sh: run it from the repository root" >&2; exit 2; }
   H5BOX_TOOLCHAIN_IMAGE=${H5BOX_TOOLCHAIN_IMAGE:-h5box-toolchain:w13} tools/toolchain/run.sh env ${PYTHON_SRC:+PYTHON_SRC="$PYTHON_SRC"} \
-    ${PYTHON_DEV:+PYTHON_DEV="$PYTHON_DEV"} ${PYTHON_BUILD:+PYTHON_BUILD="$PYTHON_BUILD"} ${JOBS:+JOBS="$JOBS"} \
+    ${PYTHON_DEV:+PYTHON_DEV="$PYTHON_DEV"} ${PYTHON_BUILD:+PYTHON_BUILD="$PYTHON_BUILD"} ${JOBS:+JOBS="$JOBS"} ${PYC:+PYC="$PYC"} \
     sh tools/toolchain/wheels/build.sh "$pkg" "$2" c
   exec sh tools/toolchain/wheels/build.sh "$pkg" "$2" prepare
   ;;
@@ -181,9 +182,67 @@ meson_cross() {
   sed "s|@BIN@|$work/cross/bin|g" "$here/meson-cross.ini" >"$1"
 }
 
+# add_pyc <wheel>: its modules compiled by the build machine's Python (the box's
+# version: the same bytecode) into unchecked-hash .pyc files, as
+# python3-lib.tar.gz has the standard library's: __pycache__/<module>.cpython-3x.pyc
+# next to each .py, listed in RECORD, put before the .dist-info directory; the
+# other entries keep their order and times. An image with the package installed
+# (mkrootfs --wheels) has them, and Python does not compile the modules on their
+# first import there (an image's files all have the same time, so a timestamp
+# .pyc would not do). Not the test suites' (a tests/ directory): they compile when
+# they run. pip in a box compiles every module again as it installs (its default).
+# The c step does it unless PYC=no (docs/dynamic-loading.md, 第 4 步, has the numbers).
+add_pyc() {
+  "$work/cross/bin/build-python3" -E - "$1" <<'PY'
+import base64, hashlib, io, os, posixpath, py_compile, re, sys, tempfile, zipfile
+wheel = sys.argv[1]
+with zipfile.ZipFile(wheel) as z:
+    infos = z.infolist()
+    data = {i.filename: z.read(i) for i in infos}
+record = next(n for n in data if re.fullmatch(r"[^/]+\.dist-info/RECORD", n))
+tag = sys.implementation.cache_tag
+pycs, failed = [], []
+with tempfile.TemporaryDirectory() as tmp:
+    for i in infos:
+        n = i.filename
+        if not n.endswith(".py") or re.search(r"(^|/)tests/|^[^/]+\.(data|dist-info)/", n):
+            continue
+        head, tail = posixpath.split(n)
+        source, cached = os.path.join(tmp, "m.py"), os.path.join(tmp, "m.pyc")
+        with open(source, "wb") as f:
+            f.write(data[n])
+        try:
+            py_compile.compile(source, cached, dfile=n, doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        except py_compile.PyCompileError:
+            failed.append(n)
+            continue
+        info = zipfile.ZipInfo(posixpath.join(head, "__pycache__", f"{tail[:-3]}.{tag}.pyc"), i.date_time)
+        info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o100644 << 16
+        with open(cached, "rb") as f:
+            pycs.append((info, f.read()))
+digest = lambda b: "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(b).digest()).rstrip(b"=").decode()
+lines = data[record].decode().splitlines(keepends=True)
+rows = [f"{info.filename},{digest(b)},{len(b)}\n" for info, b in pycs]
+own = next(k for k, l in enumerate(lines) if l.startswith(record + ","))
+data[record] = "".join(lines[:own] + rows + lines[own:]).encode()
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w") as z:
+    for k, i in enumerate(infos):
+        if ".dist-info/" in i.filename and not any(".dist-info/" in j.filename for j in infos[:k]):
+            for info, b in pycs:
+                z.writestr(info, b)
+        z.writestr(i, data[i.filename])
+with open(wheel, "wb") as f:
+    f.write(out.getvalue())
+print(f"build.sh: {len(pycs)} .pyc into {os.path.basename(wheel)} ({sum(len(b) for _, b in pycs)} bytes)"
+      + (f"; not compiled: {' '.join(failed)}" if failed else ""))
+PY
+}
+
 cd "$work"
 start=$(date +%s)
 build
 set -- "$dist"/*.whl
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: build() left $# files in $dist, not one wheel" >&2; exit 1; }
+[ "${PYC:-yes}" = no ] || add_pyc "$1"
 echo "build.sh $pkg: $(basename "$1") ($(wc -c <"$1") bytes, $(($(date +%s) - start)) s)"

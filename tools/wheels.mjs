@@ -10,7 +10,8 @@
 //   loads (checkWheel): its name and WHEEL say the same tags, one of which pip takes in a box; RECORD
 //   lists every file of it with its sha256 and size; every .so is a side module that went through
 //   tools/prepare-wasm.mjs, and none is named for another interpreter; a wheel for the box's platform
-//   has extension modules, one for any platform none. One line per wheel; exit status 1 when one fails.
+//   has extension modules, one for any platform none; every .pyc is the box's Python's, unchecked-hash,
+//   in __pycache__ beside its .py. One line per wheel; exit status 1 when one fails.
 // repack: the wheel again, every .so put through prepare-wasm -O (and --side-asyncify, given) and
 //   RECORD rewritten for them. Every other file keeps its bytes, compressed as they were, and every
 //   entry its place, time and attributes: the same wheel gives the same wheel, byte for byte.
@@ -39,6 +40,8 @@ export const PLATFORM = 'linux_wasm32_wali';
 export const EXT_SUFFIX = '.cpython-314-wasm32-linux-muslwali.so';
 /** The box's Python is 3.<PY_MINOR>. */
 const PY_MINOR = 14;
+/** The first 4 bytes of its .pyc files (importlib.util.MAGIC_NUMBER: 3627 and \r\n), little-endian. */
+const PYC_MAGIC = 3627 | (0x0a0d << 16);
 const PREPARE = path.join(import.meta.dirname, 'prepare-wasm.mjs');
 
 // --- zip files (wheels are zip files: PKZIP's APPNOTE, without zip64) ---
@@ -356,6 +359,16 @@ export function checkWheel(file, bytes) {
   }
   for (const n of w.entries.keys()) if (!listed.has(n) && !/\.dist-info\/RECORD\.(jws|p7s)$/.test(n)) problems.push(`${n} is not in RECORD`);
 
+  // Compiled modules: unchecked-hash .pyc of the box's Python, each beside its source (build.sh's add_pyc).
+  for (const n of [...w.entries.keys()].filter((n) => n.endsWith('.pyc'))) {
+    const m = /^((?:.*\/)?)__pycache__\/([^/]+)\.cpython-3\d+\.pyc$/.exec(n);
+    const d = data.get(n);
+    if (!m || !n.endsWith(`.cpython-3${PY_MINOR}.pyc`)) problems.push(`${n} is not in __pycache__/<module>.cpython-3${PY_MINOR}.pyc`);
+    else if (!w.entries.has(`${m[1]}${m[2]}.py`)) problems.push(`${n} has no ${m[1]}${m[2]}.py beside it`);
+    else if (d && (d.length < 16 || Buffer.from(d.subarray(0, 4)).readUInt32LE(0) !== PYC_MAGIC)) problems.push(`${n} is not python3.${PY_MINOR}'s bytecode`);
+    else if (d && Buffer.from(d.subarray(4, 8)).readUInt32LE(0) !== 1) problems.push(`${n} is not an unchecked-hash .pyc (Python would compile the module again)`);
+  }
+
   const libs = [...w.entries.keys()].filter((n) => n.endsWith('.so')).sort();
   if (native && !libs.length) problems.push(`tagged for ${PLATFORM}, but has no extension modules (.so)`);
   if (!native && libs.length) problems.push('has extension modules (.so), but is tagged for any platform');
@@ -440,7 +453,8 @@ export const INSTALLER = 'mkrootfs';
  * console and GUI entry point, written as pip writes them; in the .dist-info directory INSTALLER and
  * REQUESTED, and RECORD listing all of it with its hashes (paths relative to `site`), so that the box's
  * pip lists the package, uninstalls it and takes it for installed. Files keep their mode's execute
- * bits (as pip does). No compiled .pyc: Python writes those on the first import.
+ * bits (as pip does). The wheel's compiled modules (.pyc) go in as they are; Python compiles the others
+ * on their first import.
  *
  * Throws on a wheel that checkWheel finds fault with (one the box would not load is not put into an
  * image), and on one that is not for `python` (python3.<minor>).
