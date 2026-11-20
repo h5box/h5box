@@ -49,6 +49,8 @@ declare module '@mercuryworkshop/wisp-js/server' {
     /** One client's WebSocket (`ws` is a WebSocket of the ws package, open). */
     class ServerConnection {
       constructor(ws: unknown, path: string, options?: ConnectionOptions);
+      /** The library's wrapper of the WebSocket: send() takes a serialized packet. */
+      readonly ws: { send(packet: Uint8Array): Promise<void> };
       /** The open streams by id, those still connecting included. */
       readonly streams: Record<number, ServerStream>;
       /** Sends the first CONTINUE (after the v2 handshake). */
@@ -65,7 +67,18 @@ declare module '@mercuryworkshop/wisp-js/server' {
     /** A stream: moves DATA between the WebSocket and its socket once setup() connected the socket. */
     class ServerStream {
       constructor(conn: ServerConnection, stream_id: number, stream_type: number, socket: WispSocket);
+      readonly conn: ServerConnection;
+      readonly stream_id: number;
+      readonly socket: WispSocket;
+      /** The DATA waiting for the socket, send_buffer_size of them (an AsyncQueue: get() is undefined once closed). */
+      readonly send_buffer: { readonly size: number; get(): Promise<Uint8Array | undefined> };
+      /** Connects the socket, then runs tcp_to_ws() and ws_to_tcp() in the background. */
       setup(ip: string): Promise<void>;
+      /** Writes the DATA of send_buffer to the socket (and sends the CONTINUEs), then closes the stream. */
+      ws_to_tcp(): Promise<void>;
+      /** Queues the payload of a DATA (the connection calls it for each); closes the stream as throttled past a second buffer. */
+      put_data(data: Uint8Array): Promise<void>;
+      close(reason?: number): Promise<void>;
     }
   }
 

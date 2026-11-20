@@ -36,7 +36,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { Guard, checkToken } from '../src/node/guard.ts';
 import { addressAllowed, type DestinationPolicy, type NetSet, type PortSet } from '../src/node/netpolicy.ts';
 import { anyHostMatches } from '../src/shared/hosts.ts';
-import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE } from '../src/shared/wisp.ts';
+import { WISP_BLOCKED, WISP_INVALID, WISP_NETWORK_ERROR, WISP_THROTTLED, WISP_UDP, WISP_UNREACHABLE, encodeContinue } from '../src/shared/wisp.ts';
 
 export interface GatewayOptions {
   /** Address to listen on. Default 127.0.0.1 (put a TLS proxy in front, or give `tls`). */
@@ -356,6 +356,41 @@ interface UdpPolicy {
   log: (line: string) => void;
 }
 
+/**
+ * Credit for a TCP stream that a client keeping to the protocol cannot overrun, in place of the
+ * library's. A client sets its credit to the value of each CONTINUE and spends one per DATA. The
+ * library sends a CONTINUE every half buffer it writes out, worth the room its buffer has then: DATA
+ * the client sent before that CONTINUE reached it are not counted, so the credit runs ahead of the
+ * buffer, and when such a backlog is routed at once (the gateway busy for a moment) and more than a
+ * second buffer's worth waits, the library closes the stream as throttled (0x49), in the middle of
+ * an upload. Here a CONTINUE goes out only when the client has spent all the credit it was given (no
+ * DATA is on the way) and the buffer is at most half full, worth the room the buffer has: what waits
+ * never exceeds one buffer. The cost is a round trip for each half buffer or more.
+ */
+function creditWhenSpent(stream: wisp.ServerStream): void {
+  const size = wisp.options.send_buffer_size;
+  const buffer = stream.send_buffer;
+  let received = 0;
+  // Each stream starts with the credit of the first CONTINUE (on stream 0).
+  let granted = size;
+  const put = stream.put_data.bind(stream);
+  stream.put_data = (data) => {
+    received++;
+    return put(data);
+  };
+  stream.ws_to_tcp = async () => {
+    for (let data = await buffer.get(); data != null; data = await buffer.get()) {
+      await stream.socket.send(data);
+      if (received >= granted && buffer.size <= size / 2) {
+        const room = size - buffer.size;
+        granted = received + room;
+        void stream.conn.ws.send(encodeContinue(stream.stream_id, room));
+      }
+    }
+    await stream.close();
+  };
+}
+
 /** A Wisp connection whose UDP streams are opened here, with the gateway's checks (the top of this file). */
 class GatewayConnection extends wisp.ServerConnection {
   private readonly udp: UdpPolicy;
@@ -377,7 +412,13 @@ class GatewayConnection extends wisp.ServerConnection {
       this.hosts.log(`refused ${this.client} to ${hostname}:${port}: not an allowed host`);
       return void this.send_close_packet(id, WISP_BLOCKED);
     }
-    if (type !== WISP_UDP) return super.create_stream(id, type, hostname, port);
+    if (type !== WISP_UDP) {
+      super.create_stream(id, type, hostname, port);
+      // The library registers the stream at once and sets it up (ws_to_tcp) once connected.
+      const stream = this.streams[id];
+      if (stream) creditWhenSpent(stream);
+      return;
+    }
     const udp = this.udp;
     const refuse = (reason: number, why: string): void => {
       udp.log(`udp: refused ${this.client} to ${hostname}:${port}: ${why}`);
