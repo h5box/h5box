@@ -38,7 +38,7 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs` 按清单、`--extra` 放嵌入方自己的文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`w12`（LLVM 23、
+- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`w13`（LLVM 23、
   wali-musl 带 dlopen、能编共享库；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
@@ -62,12 +62,12 @@ h5box/
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts（例外：persist.ts 的 IndexedDB 默认存储）
 │   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
-│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits 与 acct、sigpoll、webcodecs
+│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits 与 acct、sigpoll、webcodecs、dl（装过的库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
-│   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem）
+│   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
 │   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
 │   │                 禁：box 的连接绕过 NetBackend（backend.ts）直接用宿主的 fetch、WebSocket
-│   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI 适配、fork / setjmp、信号、JS 程序
+│   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI 适配、fork / setjmp、信号、JS 程序、装库（dl）
 │   │   └── wali/     WALI 适配。禁：指针与结构体布局出这里（例外：内核打包 read 的定长记录流、直接读写 /dev/webcodecs 帧区段）
 │   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问、统计、hosts（主机名匹配）；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1 步工具链已做；原型不在产品路径上）。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1、2 步已做：工具链、运行时装载器）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -184,10 +184,10 @@ flowchart TB
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
 - 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象时用展开保留未知成员。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行时号段由主会话分配（已用 124–126、
-  140–142、150–178、180–184、195–196、215、230–231、240–241、190–194，预留 197–199）；通道头第 15 字是 `CH_CANCEL`。
+  140–142、150–178、180–184、190–193、195–196、215、230–231、240–241，余 194、197–199）；通道头第 15 字 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
-- 程序都要过 `tools/prepare-wasm.mjs`（Asyncify 与循环头信号检查，可原地重跑）；Binaryen 不开 `Features.All`。无 libc
-  的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
+- 程序与共享库都过 `tools/prepare-wasm.mjs`（Asyncify、循环头与 wait 后的信号检查；可重跑，没过的库不装）；Binaryen 不开
+  `Features.All`。无 libc 用线程要定义 `WALI_THREADS`；信号按 WALI（SIG_DFL 0，SIG_IGN -2，处理函数 1 且表里没有 1 号项当忽略）。
 - 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）默认关闭；`boot()` 默认也没有网络（演示页开 fetch 网络）。
 - frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，凭据都留在嵌入方；box 自己停止只走
   `WorkerLink.stop` 与 `onFailure`；探活两处都不回才判定。Portal 的 CSP 写在 SW 的注册地址里（一个源一条），SW 替 box 发的
@@ -224,7 +224,7 @@ flowchart TB
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
-- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像带异常标签段、在用户代码里被杀的 Worker 不复用；
+- Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像或装过的库带异常标签段、在用户代码里被杀的 Worker 不复用；
   `release()` 只在池子决定留下之后调（Node 运行时的通道不认 `ST_RELEASED`）；按状态字采样的把 RELEASED 当作不在跑；
   内核异步写进程内存期间（`/dev/webcodecs` 的帧区段）置 `Mm.reusable = false`。
 - 内存池：fork 的子进程内存不清零，先复制父映像（`Mm.dirtyBytes`）再实例化（带主动数据段的除外）；线程预留与按写过的
@@ -277,4 +277,3 @@ flowchart TB
   各道同时跑之后这类问题成批露出，也有产品自己的竞争（清单与归类在 `docs/testing.md`）。有的只在空载时露（线程临结束发的消息
   被丢，在回归快跑完、机器几乎空闲时出现）：压测除了加负载也要试空载串行；推测的原因要拿跟踪日志核实（这一批四条里三条推测不对）。
 - 踩坑：工作站跑测试不是 root，本机是。
-- 11-20 21:55 用户决定：动态装载第 2 步在 v0.3.0 发出之后再进 `main`。

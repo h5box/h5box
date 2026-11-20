@@ -117,6 +117,12 @@ v0.3.0 发版用的一轮整套（2026-11-20；工作站，WSL 里的 Docker，`
 - **文件个数上限与 unzip 的文件名**：`limits.fsFiles` 给内存文件系统的节点个数设上限（上文“资源上限”）；`unzip` 认 GBK 等非 UTF-8 的文件名（[userland.md](userland.md)）。重编的 unzip 与 ffmpeg 在随这一版发的程序包里（[third-party-programs.md](third-party-programs.md)）；unzip 的版本行与 `-v` 标明它是 h5box 改过的构建（Info-ZIP 许可第 3 条）。
 - **页面的共享内存用尽时**：WebKit 给一页的共享内存有额度，用尽时内核给新任务要系统调用通道（1 MiB）会失败。以前这没按 `ENOMEM` 处理：`fork` 的父进程得到 `EIO`，子进程却已登记，父进程等它等不完。现在按 `ENOMEM` 拒绝、不留下任何东西；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（[testing.md](testing.md)）。
 
+v0.3.0 之后已在 `main`、还没发版的（合并后的树 06694da 的整套回归，607 秒：单元 620、集成 992 过 990 跳过 2、Chromium 316、Firefox 314、不带程序包 140 全过，WebKit 312 过 311，没过的是 600 个进程一步）：
+
+- **动态装载的第 2 步**（[dynamic-loading.md](dynamic-loading.md)）：用 `-rdynamic` 编的 C 程序可以 `dlopen` 共享库（`wali-cc -shared` 编，过 `prepare-wasm`；没预处理的拒绝装）。装载器在进程的运行时里，装过的库由内核持有：之后起的线程、`fork` 的子进程、别的进程不再编译；`dlsym`、`RTLD_GLOBAL`、库的依赖（带 `$ORIGIN` 的 RUNPATH、`LD_LIBRARY_PATH`、`/lib`、`/usr/lib`）、线程局部变量、库内的 `setjmp`/`longjmp`、链了 libc++ 的 C++ 库（不含 C++ 异常）都接上。上限：每个进程 63 个库；库的数据与它的文件内容计入进程内存，超了 `dlopen` 失败、进程照常。还不做：`RTLD_NEXT`、`dladdr`、`dl_iterate_phdr`；库的帧在栈上时 `fork` 得 `ENOSYS`（库过 Asyncify 时可以）。三种浏览器里装 1.1 MB 的 SQLite 库 17–23 ms。Python 的 C 扩展是第 3 步，在做。
+- **网关的额度**（[architecture.md](architecture.md) 的“网关”）：wisp-js 每写出半个缓冲就补一次额度，不算客户端已发出、还在路上的包；网关一时忙过之后，照协议发送的上传会被它以 0x49 关掉，box 里是连接中途被重置，Node 的 fetch 还把这当成正文结束（上面那条“状态 200、正文为空”）。网关改成只在客户端用完额度、缓冲不过半时才补；有一条不靠负载、修之前必败的单元测试。v0.3.0 的网关还带着这个问题：经网关的大上传在网关忙时可能中途被重置。
+- 还没做完的一处：只供测试的两个程序 `/opt/tests/musl-dl`、`/opt/tests/dltest`（744 KB、813 KB）照“内核的测试程序进每个镜像”的老办法进了镜像，发下一版之前要挪出去（启动不读它们，只多占镜像）。
+
 门槛的稳定性、已知的偶发与演示：
 
 - **门槛现在是稳的**：各道同时跑之后机器负载高，一批以前碰不上的偶发失败露了出来，当时在最后的代码上连跑 7 轮只有 4 轮全过。逐条查到根因并修掉之后，工作站默认配置下门槛连跑 10 轮全过（每轮 6.1–7.1 分钟，轮与轮之间插着别的回归），整套 2 轮也过。修掉的是：
@@ -128,8 +134,8 @@ v0.3.0 发版用的一轮整套（2026-11-20；工作站，WSL 里的 Docker，`
     - Node 的 worker 线程发完消息随即结束时，内核可能先收到“结束”，把它之前发的消息丢掉。
     - 新线程起动之前收到别的线程的广播，会把它当成起动消息而起不来。
 - 后来修掉的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（共见到 7 次）。浏览器在输入到头之前就交出最后一个输出时，末尾的填充没人认领；改了补丁、重编了 ffmpeg，修之前同一步连跑 100 遍出 10 遍，修之后 0 遍（[testing.md](testing.md)）。
-- 新发现、还没查清的一条偶发：Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（工作站 1 次，本机高负载下约五分之一），记在 [testing.md](testing.md)，这一步已加上出错时的诊断输出。
-- 还留着的：Firefox 的内容进程在 600 个进程一步偶尔崩溃（已知的缺口，11-20 的十来轮整套里 2 次，那一道整道复跑通过）；Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（没查清）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 一页的内存额度（600 个进程一步每轮都败，`40-http` 偶发）。
+- v0.3.0 之后查清并修掉的：Node 经 TLS（Wisp 网关）上传 16 MiB 偶发“状态 200、正文为空”（工作站 Chromium、WebKit 各 1 次，本机高负载下约五分之一），见下面“v0.3.0 之后”的网关一条。
+- 还留着的：Firefox 的内容进程在 600 个进程一步偶尔崩溃（已知的缺口，11-20 的十来轮整套里 2 次，那一道整道复跑通过）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 一页的内存额度（600 个进程一步每轮都败，`40-http` 偶发）。
 - 目录互换那一条剩下的空子：浏览器悄悄丢了记录（也没有说自己漏了）时，盒子自己建的目录之后被外面换掉，要到下一次相关的通知才重读（[local-dir.md](local-dir.md)）。
 - 失败的处理办法（不自动重试、已知的单独复跑并记一次）、归类与逐轮的表在 [testing.md](testing.md)。缺夹具而没跑的浏览器步骤现在登记为带原因的跳过，汇总里看得到。
 - 演示仍是 v0.1.0 的构建（f678d45），没有随 v0.2.0、v0.3.0 更新（镜像是版本 1，带程序包 50.5 MiB）。对真实站点的检查（`tests/e2e/demo-smoke.mjs`，经网关）也是那时在它上面跑的：Chromium 页面模式 86/86（273 s）、frame 模式 25/25（63 s），Firefox 页面模式 86/86（310 s），都是一次通过（更早的 2b6d549 那版有过一次外部站点偶发：经网关连 expired.badssl.com 被拒、重跑通过）。
@@ -235,7 +241,7 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | Python | 已完成（CPython 3.14，含 pip 和 `multiprocessing`） | 约 0.5 份 |
 | Firefox / Safari 验证、打包发布 | Firefox 全部通过，与 Node、Chromium 一起是合并的依据（负载高时内容进程的偶发崩溃已缓解）；WebKit（Playwright 的构建）只作记录、不拦合并（项目所有者 2026-11-18 定的）：速度、npm 的 HTTPS、rg/fd 连跑的卡死已解决，剩共享内存增长时的崩溃与一页的内存额度（[architecture.md](architecture.md) 的缺口 2、3）；真正的 Safari、移动端没测；发布：只发 GitHub release，v0.1.0 附预编译的程序包与对应源码，v0.2.0 附 `pack:dist` 打的 `dist` 发布件与 `SHA256SUMS`（程序包沿用 v0.1.0 的附件），v0.3.0 两样都带；发布到 npm 按项目所有者的决定以后再说 | — |
 | 媒体：WebCodecs、ffmpeg、大文件 | `/dev/webcodecs`、外部存储的挂载（本地文件、OPFS）、FFmpeg 的移植和它里面由 WebCodecs 支撑的编解码器都已完成 | 约 0.5 份 |
-| 动态装载（`dlopen`）与 Python 的第三方原生模块 | 进行中（[dynamic-loading.md](dynamic-loading.md)）：方案与原型已做（numpy 在原型里 import 并算对）；第 1 步工具链已合入（`w12` 镜像：libc 的 `dlopen`、`wali-cc -shared` 编共享库、检查脚本）；第 2 步运行时装载器在做；之后是带动态装载的 Python、编好的 wheel、C++ 异常、Rust 扩展。没有 Fortran 编译器，scipy 不在计划里 | 估计共约三周 |
+| 动态装载（`dlopen`）与 Python 的第三方原生模块 | 进行中（[dynamic-loading.md](dynamic-loading.md)）：方案与原型已做（numpy 在原型里 import 并算对）；第 1 步工具链已合入（`w12` 镜像：libc 的 `dlopen`、`wali-cc -shared` 编共享库、检查脚本）；第 2 步运行时装载器已合入（v0.3.0 之后，`w13` 镜像）；第 3 步带动态装载的 Python 在做；之后是编好的 wheel、C++ 异常、Rust 扩展。没有 Fortran 编译器，scipy 不在计划里 | 估计共约三周 |
 
 - 盒内不做 C、Rust 编译器：要把整个编译器搬进浏览器（clang 与 wasm-ld 编成 Wasm 估计 30–60 MB，是单独的项目）。程序在盒外编好放进 box（[toolchain.md](toolchain.md)、[toolchain-rust.md](toolchain-rust.md)）。
 - 依赖网关的（经网关的密钥注入、HTTP/3、更多 UDP）往后放：项目所有者定了优先考虑不部署网关的场景。

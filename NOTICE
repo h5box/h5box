@@ -5,11 +5,20 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party material in this repository:
 
-- tests/programs/bin/musl-hello.wasm, musl-sjlj.wasm and musl-spawn.wasm are
-  statically linked against wali-musl (a fork of musl; MIT licence, Copyright
-  (c) 2005-2020 Rich Felker, et al.) and against LLVM compiler-rt builtins
-  (Apache License 2.0 with LLVM Exceptions) with WALI's wali_rt.c (MIT
-  licence, Copyright (c) 2024 Arjun Ramesh; see tools/toolchain/wali_rt.c).
+- tests/programs/bin/musl-hello.wasm, musl-sjlj.wasm, musl-spawn.wasm,
+  musl-dl.wasm and dltest.wasm are statically linked against wali-musl (a
+  fork of musl; MIT licence, Copyright (c) 2005-2020 Rich Felker, et al.)
+  and against LLVM compiler-rt builtins (Apache License 2.0 with LLVM
+  Exceptions) with WALI's wali_rt.c (MIT licence, Copyright (c) 2024 Arjun
+  Ramesh; see tools/toolchain/wali_rt.c).
+- The shared libraries under tests/programs/bin/dl/ are built from
+  tests/programs/dl/ (see build.sh there) and take their C library from the
+  program that loads them. Three contain third-party code: libsqlite.so
+  contains SQLite 3.54.1 (the amalgamation; public domain), libcxx.so
+  contains parts of LLVM's libc++ and libc++abi (Apache License 2.0 with
+  LLVM Exceptions), and librsprobe.so contains Rust's standard library and
+  the crates it is built from (MIT OR Apache-2.0, a few under other
+  permissive licences; built with tools/toolchain/rust/).
 - The files under tools/toolchain/patches/ are patches to third-party
   software. Each is licensed under the licence of the software it modifies
   (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH

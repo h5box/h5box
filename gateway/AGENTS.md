@@ -56,8 +56,10 @@ flowchart TB
   自己解析、过 `netpolicy.ts`、再连这个地址），不得在连接时再解析。
 - 网关继承 wisp-js 的内部类，所以版本钉死（0.5.3）。升级时核对：过滤逻辑、`stream_limit_total`
   的差一计数、`TCPSocket` 接口；`ServerConnection` 的 `create_stream`、`close_stream`、
-  `send_close_packet`、`streams`、`setup`、`run`，`ServerStream` 的构造与 `setup`，
-  `options.wisp_version` 的用法；然后跑导航里的验证命令。
+  `send_close_packet`、`streams`、`ws`、`setup`、`run`，`ServerStream` 的构造、`setup`、
+  `send_buffer`、`ws_to_tcp`、`put_data`，`options.wisp_version` 的用法；然后跑导航里的验证命令。
+- TCP 流的额度只由 `creditWhenSpent` 给：客户端用完额度（没有在途的包）且缓冲不过半时才补。库自己每写出
+  半个缓冲就补一次，不算在途的包，照协议发送的客户端会超额、被以 0x49 关流（上传中途被重置）：不要改回去。
 - 日志不得包含令牌。
 - 放在反向代理后面时所有客户端是同一个地址（不解析 `X-Forwarded-For`）：调大 `--max-per-client`。
 - box 配了上游解析器（`network.dns`）时，DNS 查询是到它 53 端口的普通 TCP 连接，受同一套目的地
