@@ -80,3 +80,23 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
   `ff70335d…932a81`）。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
+
+## 出附件：`tools/release/`
+
+```sh
+RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 的 stage/> RELEASE_APPS=<这一版回归所用的程序包.tgz> \
+  RELEASE_INPUTS=<node/、h5box-src/、dl/ 所在的目录> tools/release/release.sh <版本> [<日期 YYYY-MM-DD>]
+```
+
+- `release.sh` 依次跑 `stage.sh`（把两个附件摆在 `$RELEASE_OUT/stage/`：上一版没变的文件是硬链接，所以与 `RELEASE_PREV`
+  在同一个文件系统；换掉的程序、回归生成的 `node.jsexe`、文档、源码附件加的文件；核对重编的程序所用的源码包与补丁在源码附件里、
+  sha256 与构建脚本钉的一致）、`finalize.sh`（各附件的 `SHA256SUMS`，打包：属主 0、日期作每个成员的时间、硬链接存成文件，
+  再写两个附件的 `SHA256SUMS`）、`check.sh`（照下载者那样解开、`sha256sum -c`、核对清单与 `apps/`）。不上传；要 GNU tar、gzip、
+  xz、sha256sum。
+- `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`
+  （重编的程序所在提交的 `git archive --prefix=toolchain-<提交>/ <提交> tools/toolchain` 与整棵树的 `h5box-<提交>.tar.gz`）、`dl/`
+  （上一个源码附件里没有的上游文件）。
+- 附件里的三个文档是 `tools/release/THIRD-PARTY.md.in`、`README-bin.md.in`、`README-src.md.in`（每次发版手改，`@VERSION@`、
+  `@NFILES@` 由 `stage.sh` 填）；换了哪些程序、它们的提交、源码附件加什么、核对什么写在 `stage.sh` 里。现在的内容是 v0.3.0 的
+  （在 v0.1.0 上换 `unzip.wasm`、`ffmpeg.wasm`、`node.jsexe`）：拿 v0.1.0 的 `stage/`、v0.3.0 回归所用的程序包与输入、日期 2026-11-20 重跑，
+  两个附件与 release 上的逐字节相同。下一个带程序包的 release 要按它换的东西改 `stage.sh` 与这三个文档。

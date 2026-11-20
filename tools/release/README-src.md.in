@@ -1,0 +1,88 @@
+# h5box @VERSION@ 程序包的对应源码
+
+同一个 release 的 `h5box-apps-@VERSION@.tar.gz` 里那些程序的对应源码。哪个程序由哪些组件构成、每个源码包的 sha256 与构建记录，见该附件的 `THIRD-PARTY.md`；本附件的 `SHA256SUMS` 列出这里每个文件的 sha256。上游源码包都是原样（没有重新压缩），文件名与 sha256 同构建脚本里钉的一致。
+
+## 目录
+
+```text
+h5box-apps-@VERSION@-source/
+├── upstream/<组件>/   上游源码包（GNU 的另附签名）；lua、vim、ncurses 镜像、wali-musl 是 GitHub 对该提交的归档，
+│                      WALI-<提交>-build-files.tar.gz 是 WALI 那个提交的构建文件（Makefile、toolchains/）
+├── patches/           h5box 对第三方源码的补丁（tools/toolchain/patches 与 rust/patches，当前版本）
+├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
+│                      （aca413e：0.1.0 时的 prepare-wasm；1eb313c：这一版，node.jsexe 的源码与 package-lock.json）
+└── rust/              crates/：ripgrep、fd 与 Rust 标准库用到的 crate 原包（crates.tsv：名字、版本、Cargo.lock 的
+                       checksum、谁用到）；rg.crates.txt、fd.crates.txt：构建输出的链接清单
+```
+
+## 哪个源码对应哪个程序
+
+| 程序 | 源码（upstream/ 下） | 构建时的 tools/toolchain |
+| --- | --- | --- |
+| `busybox.wasm` | busybox、wali-musl | `h5box/toolchain-58df833.tar.gz` |
+| `bash.wasm` | bash、wali-musl | `h5box/toolchain-7651796.tar.gz` |
+| `git.wasm` | git、zlib、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
+| `git-remote-http.wasm` | git、curl、mbedtls、nghttp2、zlib、expat、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
+| `curl.wasm` | curl、mbedtls、nghttp2、zlib、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
+| `tlsproxy.wasm` | mbedtls、wali-musl | `h5box/toolchain-b5159b4.tar.gz` |
+| `ca-certificates.crt` | ca-certificates | `h5box/toolchain-b5159b4.tar.gz` |
+| `python3.wasm`、`python3-lib.tar.gz` | python、openssl、sqlite、zlib、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
+| `sqlite3.wasm` | sqlite、linenoise、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
+| `node-native.wasmlib` | mbedtls、brotli、zstd、nghttp2、sqlite、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
+| `node.jsexe` | nodejs、以及 `h5box/h5box-1eb313c.tar.gz` | —（`npm run build:node`） |
+| `npm.tar.gz` | nodejs（deps/npm） | —（`npm run build:node`） |
+| `ffmpeg.wasm` | ffmpeg、openh264、libvpx、opus、libogg、libvorbis、lame、libwebp、dav1d、zlib、llvm、wali-musl | `h5box/toolchain-3582087.tar.gz` |
+| `coreutils.wasm` | coreutils、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `grep.wasm` | grep、pcre2、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `sed.wasm` | sed、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `find.wasm`、`xargs.wasm` | findutils、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `gawk.wasm` | gawk、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `diff.wasm`、`cmp.wasm`、`diff3.wasm`、`sdiff.wasm` | diffutils、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `patch.wasm` | patch、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `tar.wasm` | tar、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `make.wasm` | make、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `xz.wasm` | xz、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `zstd.wasm` | zstd、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `jq.wasm` | jq、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `ps.wasm`、`pgrep.wasm`、`free.wasm`、`uptime.wasm` | procps-ng、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `file.wasm`、`file-magic.tar.gz` | file、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `tree.wasm` | tree、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `tput.wasm`、`terminfo.tar.gz` | ncurses、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `less.wasm` | less、ncurses、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `zip.wasm` | zip、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `unzip.wasm` | unzip（Info-ZIP 的源码包、Debian 与 Ubuntu 的 debian/ 包）、wali-musl | `h5box/toolchain-3532848.tar.gz` |
+| `rsync.wasm` | rsync、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `ssh.wasm`、`scp.wasm`、`ssh-keygen.wasm` | openssh、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `column.wasm` | util-linux、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `envsubst.wasm` | gettext、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `tzdata.tar.gz` | tzdata | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `rg.wasm` | ripgrep、pcre2、rust、wali-musl、以及 `rust/crates/` | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `fd.wasm` | fd、rust、wali-musl、以及 `rust/crates/` | `h5box/toolchain-ff4f2ae.tar.gz` |
+| `lua.wasm` | lua、wali-musl | —（WALI 编的，见 `upstream/wali/`） |
+| `vim.wasm` | vim、ncurses-for-vim、wali-musl | —（WALI 编的，见 `upstream/wali/`） |
+
+wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 `h5box/h5box-1eb313c.tar.gz`（`src/nodejs/`、`tools/nodejs/build.mjs`）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
+
+## 重编
+
+工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（或解开 `h5box/h5box-1eb313c.tar.gz`，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
+
+```sh
+tools/toolchain/build-image.sh                          # 工具链镜像（tools/toolchain/Dockerfile）
+docker build --build-arg BASE=h5box-toolchain -t h5box-toolchain-rust tools/toolchain/rust   # Rust 程序用
+mkdir -p src && cp -r upstream/*/* src/                  # 脚本先找 src/ 里的源码包，没有才下载（都核对 sha256）
+tools/toolchain/run.sh tools/toolchain/build-busybox.sh out/busybox
+node tools/prepare-wasm.mjs out/busybox/busybox.wasm demo/apps/busybox.wasm -O
+```
+
+每个程序一个 `tools/toolchain/build-<名>.sh`（Rust 的在 `tools/toolchain/rust/`），用法、输出与要不要 `-O` 写在脚本开头与 h5box 的 `docs/toolchain.md`、`docs/userland.md`、`docs/toolchain-rust.md`；Rust 程序依赖的 crate 由 cargo 按 `Cargo.lock` 从 crates.io 取（`--locked`），离线时把 `rust/crates/` 配成 cargo 的本地源即可。源码目录名会进一些程序（FFmpeg 的 configure 命令行、curl 与 git 的断言信息、Python 的 sysconfig），要逐字节复现时用构建记录里写的目录名。`lua.wasm`、`vim.wasm` 是 WALI 那两个提交里的预编译文件经 `node tools/prepare-wasm.mjs <in> <out>`（不加 -O）处理的结果；h5box @VERSION@ 的 `tools/fetch-wali-apps.mjs` 钉了这两个提交，取回时核对 sha256。
+
+`unzip.wasm`（3532848）与 `ffmpeg.wasm`（3582087）是在镜像 h5box-toolchain:w10 上编的，这个镜像按 `h5box/toolchain-ff4f2ae.tar.gz` 的 Dockerfile 与 wali-musl 补丁建（3582087 的与它相同；3532848 的 Dockerfile 已是之后的工具链）：重编 unzip 时用 ff4f2ae 的 `tools/toolchain/` 建镜像，再用 3532848 的 `build-infozip.sh` 与补丁编。`build-ffmpeg.sh` 用到的 `userland/include/h5box-webcodecs.h` 在 `h5box/h5box-aca413e.tar.gz` 里，与 3582087 的相同。
+
+## 工具链（不附源码）
+
+- clang、wasm-ld：LLVM 23.1.4 的官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（sha256 `25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3`），libc++、libc++abi 由同版本的源码包编（`upstream/llvm/`）；Dockerfile 在 `tools/toolchain/`。
+- compiler-rt builtins：wasi-sdk 34 的 `libclang_rt-34.0.tar.gz`（sha256 `eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1`），取其中 wasm32 的 `libclang_rt.builtins.a`，加 `wali_rt.o`（同 WALI 的 `toolchains/rt_builtins/update.sh`）。
+- Linux UAPI 头文件：`linux-6.18.63.tar.xz`（sha256 `81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71`），加 `patches/linux-uapi-*.patch`，`make headers`。
+- Rust：nightly 2026-11-17（static.rust-lang.org 的 rustc、cargo、rust-std、rust-src，sha256 在 `tools/toolchain/rust/Dockerfile`；`upstream/rust/` 有 rust-src 与当天的 channel 清单）。
+- 预处理：Binaryen 132.0.0（npm 的 `binaryen`，按 `package-lock.json`）。

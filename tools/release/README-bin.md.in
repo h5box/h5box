@@ -1,0 +1,32 @@
+# h5box @VERSION@ 程序包
+
+h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，以及实验性的 Node.js 运行时。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
+
+## 安装
+
+在 h5box 仓库的根目录（与 release 同一版本的检出）里，把 `apps/` 的内容解进 `demo/apps/`，再重新构建：
+
+```bash
+tar -xzf h5box-apps-@VERSION@.tar.gz -C demo --strip-components=1 h5box-apps-@VERSION@/apps
+```
+
+```bash
+npm run build
+```
+
+`npm run build` 把它们装进 `demo/rootfs.h5img`（程序在 `/usr/bin`）；`npm test`、`npm run test:e2e` 也会用到 `demo/apps/`。`demo/apps/` 里原有的文件留着，同名的被替换。要核对附件，把它整个解开后在 `h5box-apps-@VERSION@/` 里运行 `sha256sum -c SHA256SUMS`。
+
+## 内容
+
+- `apps/`：@NFILES@ 个文件。相对 0.1.0 的附件换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`（按这一版的源码重新生成），别的逐字节相同；全部与 h5box @VERSION@ 回归测试所用的逐字节相同（`node.jsexe`、`npm.tar.gz` 是回归测试时由被测的源码树生成的那两份）。
+- `THIRD-PARTY.md`：每个文件由哪些组件构成、许可、对应源码、构建时的仓库提交。
+- `LICENSES/<组件>/`：各组件源码树里的许可文件原样。
+- `SHA256SUMS`：本附件里每个文件的 sha256。
+
+## 源码
+
+对应源码在同一个 release 的 `h5box-apps-@VERSION@-source.tar`：各组件的上游源码包（原样）、h5box 的补丁、构建时的 `tools/toolchain/` 与重编的方法。GPL、LGPL 等许可给你的权利照常有效。
+
+## 反馈
+
+发现许可文件、源码或说明有缺漏，请在 h5box 的 GitHub 仓库提 issue，写明文件名和缺了什么。

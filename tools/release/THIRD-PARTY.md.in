@@ -1,0 +1,195 @@
+# h5box @VERSION@ 附带程序包的第三方组件
+
+本清单说明 `apps/` 里的 @NFILES@ 个文件各由哪些第三方组件构成、按什么许可分发、对应的源码在哪里。对应源码全部在同一个 release 的另一个附件 `h5box-apps-@VERSION@-source.tar` 里（下表“源码”一列是它里面的路径，sha256 与构建脚本里钉的相同）；各组件源码树里的许可文件原样放在本附件的 `LICENSES/<组件>/`。
+
+这些程序不属于 h5box 仓库，也不在 h5box 的浏览器 bundle 里：它们是独立的程序，由 `tools/mkrootfs.mjs` 装进 box 的根文件系统镜像。GPL、LGPL 等许可给你的权利（取得、修改、再分发源码）照常有效。
+
+## 共同的部分
+
+- **libc**：本项目工具链编的每个 C 程序都静态链接 wali-musl（musl 的 WALI 移植，MIT）与 compiler-rt builtins（wasi-sdk 34 发布的 wasm32 版，Apache-2.0 WITH LLVM-exception），以及 WALI 的 `wali_rt.c`（MIT）；wali-musl 加了 `patches/wali-musl-*.patch`（各构建所用的版本在对应提交的 `h5box/toolchain-<提交>.tar.gz` 里）。Linux UAPI 头文件（GPL-2.0-only WITH Linux-syscall-note）只在编译时用。
+
+- **预处理**：每个 `.wasm` 程序都经过 h5box 的 `tools/prepare-wasm.mjs`（Binaryen 132.0.0）：会 fork、setjmp 的程序加 Asyncify，并在每个循环头插入信号检查。插入的指令可按 Apache-2.0 OR MIT 使用；工具本身是 Apache-2.0，源码在 `h5box/h5box-aca413e.tar.gz`。
+
+- **许可注释**：除 `unzip.wasm`、`ffmpeg.wasm`、`node.jsexe` 外，这些二进制是在给 h5box 自己的几个源文件加许可注释（aca413e、90c7c90）之前编的；那几个源文件除注释外与构建时相同。`unzip.wasm`、`ffmpeg.wasm` 是之后重编的，`node.jsexe` 按这一版的源码重新生成：编进 `ffmpeg.wasm` 的 h5box 源文件已带注释，两者所用的工具链镜像里预先编好的 `wali_rt.c` 仍是加注释之前的。
+
+- **WALI 的两个程序**：`lua.wasm`、`vim.wasm` 不是本项目工具链编的，而是 WALI 项目用未修改的上游源码编出、发布在 WALI 仓库里的预编译程序，h5box 只做了上面的预处理（没有源码改动）；取自哪个提交、怎样核对见“构建记录”。
+
+## 文件
+
+第一个组件是程序本身，其余是静态链接（或打包在内）的部分。“构建”指下面“构建记录”里的一行。
+
+| 文件 | 是什么 | 组件 | 许可（程序本身） | 构建 |
+| --- | --- | --- | --- | --- |
+| `busybox.wasm` | BusyBox（350 个 applet） | BusyBox, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, Linux UAPI 头文件 | GPL-2.0-only | busybox |
+| `bash.wasm` | bash | GNU Bash, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, Linux UAPI 头文件 | GPL-3.0-or-later | bash |
+| `git.wasm` | git | Git, zlib, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | GPL-2.0-only（其中 compat/regex、xdiff 等为 LGPL-2.1-or-later，reftable 为 BSD-3-Clause，sha1dc 为 MIT） | git |
+| `git-remote-http.wasm` | git 的 HTTP 传输（git-remote-http(s)、git-http-fetch、git-http-push、git-http-backend 合一） | Git, curl / libcurl, Mbed TLS, nghttp2, zlib, Expat, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | GPL-2.0-only（其中 compat/regex、xdiff 等为 LGPL-2.1-or-later，reftable 为 BSD-3-Clause，sha1dc 为 MIT） | curl |
+| `curl.wasm` | curl | curl / libcurl, Mbed TLS, nghttp2, zlib, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | curl | curl |
+| `tlsproxy.wasm` | h5box 的测试用 TLS 服务器 | h5box 自己的代码, Mbed TLS, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | 见下文“h5box 自己的部分” | git |
+| `ca-certificates.crt` | CA 证书包（原样） | Mozilla 的 CA 证书包 | MPL-2.0 | cacert |
+| `python3.wasm`<br>`python3-lib.tar.gz` | CPython 解释器与标准库（含 pip） | CPython, OpenSSL, SQLite, zlib, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | PSF-2.0（自带的 expat、libmpdec、HACL* 等见 Doc/license.rst；pip 及其内置库见 python/pip/） | python |
+| `sqlite3.wasm` | sqlite3 命令行 | SQLite, linenoise, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | blessing（公有领域） | sqlite3 |
+| `node-native.wasmlib` | Node.js 运行时的原生库 | h5box 自己的代码, Mbed TLS, Brotli, Zstandard, nghttp2, SQLite, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | 见下文“h5box 自己的部分” | native |
+| `node.jsexe` | Node.js 运行时（实验性，JS 可执行文件；内嵌 node-native.wasmlib） | h5box 自己的代码, Node.js 的 lib/ 与 deps 里的 acorn、minimatch、undici, emnapi | 见下文“h5box 自己的部分” | node |
+| `npm.tar.gz` | npm | npm | Artistic-2.0（它带的包各自的许可在包里） | node |
+| `ffmpeg.wasm` | FFmpeg（以 ffprobe 的名字启动即 ffprobe） | FFmpeg, OpenH264, libvpx, Opus, libogg, libvorbis, LAME, libwebp, dav1d, zlib, LLVM 的 libc++、libc++abi, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c, h5box 自己的代码 | LGPL-2.1-or-later | ffmpeg |
+| `coreutils.wasm` | GNU coreutils（101 个命令） | GNU coreutils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `grep.wasm` | GNU grep | GNU grep, PCRE2, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `sed.wasm` | GNU sed | GNU sed, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `find.wasm`<br>`xargs.wasm` | GNU findutils | GNU findutils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `gawk.wasm` | GNU awk | GNU awk, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `diff.wasm`<br>`cmp.wasm`<br>`diff3.wasm`<br>`sdiff.wasm` | GNU diffutils | GNU diffutils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `patch.wasm` | GNU patch | GNU patch, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `tar.wasm` | GNU tar | GNU tar, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `make.wasm` | GNU make | GNU make, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `xz.wasm` | XZ Utils 的 xz | XZ Utils, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | 0BSD | userland |
+| `zstd.wasm` | Zstandard 命令行 | Zstandard, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | BSD-3-Clause OR GPL-2.0-only（按 BSD-3-Clause 用） | userland |
+| `jq.wasm` | jq | jq, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | MIT AND BSD-2-Clause（另有 dtoa.c 等的声明，见 COPYING） | userland |
+| `ps.wasm`<br>`pgrep.wasm`<br>`free.wasm`<br>`uptime.wasm` | procps-ng | procps-ng, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-2.0-or-later（libproc2 为 LGPL-2.1-or-later） | userland |
+| `file.wasm`<br>`file-magic.tar.gz` | file 与 magic 数据库 | file, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | BSD-2-Clause | userland |
+| `tree.wasm` | tree | tree, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-2.0-or-later | userland |
+| `tput.wasm`<br>`terminfo.tar.gz` | ncurses 的 tput 与 13 种终端的 terminfo | ncurses, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | X11-distribute-modifications-variant | userland |
+| `less.wasm` | less | less, ncurses, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later OR Less 许可（见 LICENSE） | userland |
+| `zip.wasm` | zip | Info-ZIP zip, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | Info-ZIP | userland |
+| `unzip.wasm` | unzip（也是 zipinfo；h5box 改过的构建，见“说明”） | Info-ZIP unzip, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | Info-ZIP | unzip |
+| `rsync.wasm` | rsync | rsync, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later（自带的 zlib 为 Zlib，popt 为 MIT） | userland |
+| `ssh.wasm`<br>`scp.wasm`<br>`ssh-keygen.wasm` | OpenSSH 客户端 | OpenSSH 客户端, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | SSH-OpenSSH（BSD 式，见 LICENCE） | userland |
+| `column.wasm` | column | util-linux 的 column, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | BSD-3-Clause（libsmartcols 为 LGPL-2.1-or-later） | userland |
+| `envsubst.wasm` | envsubst | GNU gettext 的 envsubst, wali-musl, compiler-rt builtins, WALI 的 wali_rt.c | GPL-3.0-or-later | userland |
+| `tzdata.tar.gz` | 时区数据（/usr/share/zoneinfo） | IANA 时区数据库 | 公有领域（tz 的 LICENSE） | userland |
+| `rg.wasm` | ripgrep | ripgrep, ripgrep、fd 链接的 crate, PCRE2, Rust 标准库, wali-musl, compiler-rt builtins, h5box 自己的代码 | Unlicense OR MIT | rust |
+| `fd.wasm` | fd | fd, ripgrep、fd 链接的 crate, Rust 标准库, wali-musl, compiler-rt builtins, h5box 自己的代码 | MIT OR Apache-2.0 | rust |
+| `lua.wasm` | Lua 解释器 | Lua, wali-musl, WALI 仓库里的 compiler-rt builtins | MIT | lua |
+| `vim.wasm` | Vim | Vim, ncurses, wali-musl, WALI 仓库里的 compiler-rt builtins | Vim | vim |
+
+## 组件
+
+| 组件 | 版本 | 许可（SPDX） | 上游 | 源码（源码附件里的路径与 sha256） | h5box 的补丁（`patches/`） | 许可文件 |
+| --- | --- | --- | --- | --- | --- | --- |
+| BusyBox | 1.36.1 | GPL-2.0-only | <https://busybox.net/> | `upstream/busybox/busybox-1.36.1.tar.bz2`<br>`b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314` | — | `LICENSES/busybox/` |
+| wali-musl（musl 的 WALI 移植） | 243ec00 | MIT | <https://github.com/arjunr2/wali-musl> | `upstream/wali-musl/wali-musl-243ec00c3ffb910375db487d7eb24ea76d1e2c9f.tar.gz`<br>`abc909cd96ef88ba01da29a29951f77e3ad97cdb2b4faa272f46fa154880d432` | `wali-musl-*.patch（各构建所用的版本见 h5box/toolchain-*.tar.gz）` | `LICENSES/wali-musl/` |
+| compiler-rt builtins（wasi-sdk 34 发布的 wasm32 版） | wasi-sdk 34 | Apache-2.0 WITH LLVM-exception | <https://github.com/WebAssembly/wasi-sdk> | 预编译库，不附源码：见源码附件 README 的“工具链” | — | `LICENSES/llvm/` |
+| WALI 的 wali_rt.c（h5box 的 tools/toolchain/wali_rt.c） | 与 WALI 0aed9c2 的相同 | MIT | <https://github.com/arjunr2/WALI> | h5box/toolchain-*.tar.gz | — | `LICENSES/wali/` |
+| Linux UAPI 头文件（只在编译时用） | 6.18.63 | GPL-2.0-only WITH Linux-syscall-note | <https://kernel.org/> | 不附：只有头文件里的常量、结构体与宏进程序；见源码附件 README 的“工具链” | `linux-uapi-musl.patch`<br>`linux-uapi-wali.patch` | `LICENSES/linux-uapi/` |
+| GNU Bash（含自带的 readline） | 5.3 + 官方补丁 001–020（5.3.20） | GPL-3.0-or-later | <https://www.gnu.org/software/bash/> | `upstream/bash/bash-5.3.tar.gz`<br>`0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`<br>upstream/bash/bash-5.3-patches/bash53-001 … 020 | `bash-main-no-env-arg.patch` | `LICENSES/bash/` |
+| Git | 2.56.1 | GPL-2.0-only（其中 compat/regex、xdiff 等为 LGPL-2.1-or-later，reftable 为 BSD-3-Clause，sha1dc 为 MIT） | <https://git-scm.com/> | `upstream/git/git-2.56.1.tar.xz`<br>`f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f` | — | `LICENSES/git/` |
+| zlib | 1.4 | Zlib | <https://zlib.net/> | `upstream/zlib/zlib-1.4.tar.xz`<br>`4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c` | — | `LICENSES/zlib/` |
+| h5box 自己的代码 | — | 见下文“h5box 自己的部分” | 本仓库 | h5box/ | — | `LICENSES/h5box/` |
+| curl / libcurl | 8.23.0 | curl | <https://curl.se/> | `upstream/curl/curl-8.23.0.tar.xz`<br>`8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5` | `curl-long-wider-than-size_t.patch` | `LICENSES/curl/` |
+| Mbed TLS（含 TF-PSA-Crypto） | 4.1.1 | Apache-2.0 OR GPL-2.0-or-later | <https://www.trustedfirmware.org/projects/mbed-tls/> | `upstream/mbedtls/mbedtls-4.1.1.tar.bz2`<br>`3359a349e23db3d5536fcee032ae7b2ecbfc08972fab643089b5cbf2a375c98c` | — | `LICENSES/mbedtls/` |
+| nghttp2（只有库） | 1.71.0 | MIT | <https://nghttp2.org/> | `upstream/nghttp2/nghttp2-1.71.0.tar.xz`<br>`c0f55121d88650e4b9227aec28cebaf664d2417ca60fe70be0f8d38829f52116` | — | `LICENSES/nghttp2/` |
+| Expat | 2.10.0 | MIT | <https://libexpat.github.io/> | `upstream/expat/expat-2.10.0.tar.xz`<br>`c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f` | — | `LICENSES/expat/` |
+| Mozilla 的 CA 证书包（curl 项目整理发布） | 2026-11-05 | MPL-2.0 | <https://curl.se/docs/caextract.html> | `upstream/ca-certificates/cacert-2026-11-05.pem`<br>`427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285` | — | `LICENSES/ca-certificates/` |
+| CPython（含 pip 26.2.2） | 3.14.10 | PSF-2.0（自带的 expat、libmpdec、HACL* 等见 Doc/license.rst；pip 及其内置库见 python/pip/） | <https://www.python.org/> | `upstream/python/Python-3.14.10.tar.xz`<br>`de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032` | `python-pointer-format.patch` | `LICENSES/python/` |
+| OpenSSL | 3.5.9 | Apache-2.0 | <https://openssl-library.org/> | `upstream/openssl/openssl-3.5.9.tar.gz`<br>`603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a` | — | `LICENSES/openssl/` |
+| SQLite | 3.54.1 | blessing（公有领域） | <https://sqlite.org/> | `upstream/sqlite/sqlite-autoconf-3540100.tar.gz`<br>`926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e` | — | `LICENSES/sqlite/` |
+| linenoise | a473823 | BSD-2-Clause | <https://github.com/antirez/linenoise> | upstream/linenoise/linenoise-a473823…/（linenoise.c、linenoise.h、LICENSE） | — | `LICENSES/linenoise/` |
+| Brotli | 1.2.1 | MIT | <https://github.com/google/brotli> | `upstream/brotli/brotli-1.2.1.tar.gz`<br>`98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f` | — | `LICENSES/brotli/` |
+| Zstandard | 1.5.7 | BSD-3-Clause OR GPL-2.0-only（按 BSD-3-Clause 用） | <https://facebook.github.io/zstd/> | `upstream/zstd/zstd-1.5.7.tar.gz`<br>`eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3` | — | `LICENSES/zstd/` |
+| Node.js 的 lib/ 与 deps 里的 acorn、minimatch、undici | 26.13.1 | MIT（minimatch 为 BlueOak-1.0.0；见 Node 的 LICENSE） | <https://nodejs.org/> | `upstream/nodejs/node-v26.13.1.tar.gz`<br>`60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e` | — | `LICENSES/nodejs/` |
+| emnapi（@emnapi/core、runtime、wasi-threads）、@noble/hashes、@noble/curves、pako | 1.11.3 / 1.2.3、1.8.0、1.9.7、2.2.0 | MIT（pako 为 MIT AND Zlib） | <https://www.npmjs.com/> | h5box/h5box-1eb313c.tar.gz 的 package-lock.json（从 npm 安装） | — | `LICENSES/npm-packages/` |
+| npm | 11.20.0（Node.js 26.13.1 自带） | Artistic-2.0（它带的包各自的许可在包里） | <https://github.com/npm/cli> | upstream/nodejs/node-v26.13.1.tar.gz 的 deps/npm | — | `LICENSES/npm/` |
+| FFmpeg（默认的 LGPL 构建） | 9.0.2 | LGPL-2.1-or-later | <https://ffmpeg.org/> | `upstream/ffmpeg/ffmpeg-9.0.2.tar.xz`<br>`8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e` | `ffmpeg-configure-pthread-cancel.patch`<br>`ffmpeg-webcodecs.patch`（3582087 的，比 0.1.0 的多了 Vorbis 末尾样本的修复；与 `patches/` 里的相同） | `LICENSES/ffmpeg/` |
+| OpenH264 | 2.7.0 | BSD-2-Clause | <https://www.openh264.org/> | `upstream/openh264/openh264-2.7.0.tar.gz`<br>`5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d` | — | `LICENSES/openh264/` |
+| libvpx | 1.17.0 | BSD-3-Clause（另有 PATENTS） | <https://chromium.googlesource.com/webm/libvpx> | `upstream/libvpx/libvpx-1.17.0.tar.gz`<br>`1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a` | — | `LICENSES/libvpx/` |
+| Opus | 1.6.1 | BSD-3-Clause | <https://opus-codec.org/> | `upstream/opus/opus-1.6.1.tar.gz`<br>`6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1` | — | `LICENSES/opus/` |
+| libogg | 1.3.6 | BSD-3-Clause | <https://xiph.org/ogg/> | `upstream/libogg/libogg-1.3.6.tar.xz`<br>`5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061` | — | `LICENSES/libogg/` |
+| libvorbis | 1.3.7 | BSD-3-Clause | <https://xiph.org/vorbis/> | `upstream/libvorbis/libvorbis-1.3.7.tar.xz`<br>`b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b` | — | `LICENSES/libvorbis/` |
+| LAME | 4.0 | LGPL-2.0-or-later | <https://lame.sourceforge.io/> | `upstream/lame/lame-4.0.tar.gz`<br>`3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb` | — | `LICENSES/lame/` |
+| libwebp（含 libwebpmux、libsharpyuv） | 1.6.0 | BSD-3-Clause（另有 PATENTS） | <https://chromium.googlesource.com/webm/libwebp> | `upstream/libwebp/libwebp-1.6.0.tar.gz`<br>`e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564` | — | `LICENSES/libwebp/` |
+| dav1d | 1.5.4 | BSD-2-Clause | <https://code.videolan.org/videolan/dav1d> | `upstream/dav1d/dav1d-1.5.4.tar.xz`<br>`686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5` | — | `LICENSES/dav1d/` |
+| LLVM 的 libc++、libc++abi | 23.1.4 | Apache-2.0 WITH LLVM-exception | <https://llvm.org/> | `upstream/llvm/llvm-project-23.1.4.src.tar.xz`<br>`819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2` | — | `LICENSES/llvm/` |
+| GNU coreutils | 9.12 | GPL-3.0-or-later | <https://www.gnu.org/software/coreutils/> | `upstream/coreutils/coreutils-9.12.tar.xz`<br>`a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210` | — | `LICENSES/coreutils/` |
+| GNU grep | 3.12 | GPL-3.0-or-later | <https://www.gnu.org/software/grep/> | `upstream/grep/grep-3.12.tar.xz`<br>`2649b27c0e90e632eadcd757be06c6e9a4f48d941de51e7c0f83ff76408a07b9` | — | `LICENSES/grep/` |
+| PCRE2（不带 JIT） | 10.49 | BSD-3-Clause WITH PCRE2-exception | <https://github.com/PCRE2Project/pcre2> | `upstream/pcre2/pcre2-10.49.tar.gz`<br>`929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae`<br>`upstream/pcre2/pcre2-10.49.tar.bz2`<br>`53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384` | — | `LICENSES/pcre2/` |
+| GNU sed | 4.10 | GPL-3.0-or-later | <https://www.gnu.org/software/sed/> | `upstream/sed/sed-4.10.tar.xz`<br>`b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7` | — | `LICENSES/sed/` |
+| GNU findutils | 4.11.0 | GPL-3.0-or-later | <https://www.gnu.org/software/findutils/> | `upstream/findutils/findutils-4.11.0.tar.xz`<br>`bfd19cb06cc71f3352d567e90284d8cdac02ac89774bbeadf0b533b0c11432fd` | `findutils-long-wider-than-size_t.patch` | `LICENSES/findutils/` |
+| GNU awk | 5.4.2 | GPL-3.0-or-later | <https://www.gnu.org/software/gawk/> | `upstream/gawk/gawk-5.4.2.tar.xz`<br>`b95e4909533b5f988c6b5e5539b3b3ddf76e7d7df02ca2e5b5b7d6f62db78e6a` | — | `LICENSES/gawk/` |
+| GNU diffutils | 3.12 | GPL-3.0-or-later | <https://www.gnu.org/software/diffutils/> | `upstream/diffutils/diffutils-3.12.tar.xz`<br>`7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd` | — | `LICENSES/diffutils/` |
+| GNU patch | 2.8.1 | GPL-3.0-or-later | <https://www.gnu.org/software/patch/> | `upstream/patch/patch-2.8.1.tar.xz`<br>`3240c7959c5347c8ed347e3c4201c0337bf4240d5cf09d68889e58eeaba30e17` | — | `LICENSES/patch/` |
+| GNU tar | 1.35 | GPL-3.0-or-later | <https://www.gnu.org/software/tar/> | `upstream/tar/tar-1.35.tar.xz`<br>`4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16` | — | `LICENSES/tar/` |
+| GNU make | 4.4.1 | GPL-3.0-or-later | <https://www.gnu.org/software/make/> | `upstream/make/make-4.4.1.tar.gz`<br>`dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3` | `make-main-two-args.patch` | `LICENSES/make/` |
+| XZ Utils | 5.8.4 | 0BSD | <https://tukaani.org/xz/> | `upstream/xz/xz-5.8.4.tar.gz`<br>`0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9` | — | `LICENSES/xz/` |
+| jq（含自带的 Oniguruma） | 1.8.2 | MIT AND BSD-2-Clause（另有 dtoa.c 等的声明，见 COPYING） | <https://jqlang.org/> | `upstream/jq/jq-1.8.2.tar.gz`<br>`71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af` | `jq-oniguruma-pointer-width.patch` | `LICENSES/jq/` |
+| procps-ng | 4.0.7 | GPL-2.0-or-later（libproc2 为 LGPL-2.1-or-later） | <https://gitlab.com/procps-ng/procps> | `upstream/procps-ng/procps-ng-4.0.7.tar.xz`<br>`9d2021f47a4501c667862c9942a92d1953694b21d11bcd1702e83eb594e3d67d` | `procps-ng-end-sentinel.patch` | `LICENSES/procps-ng/` |
+| file（含 magic 数据库） | 5.48 | BSD-2-Clause | <https://www.darwinsys.com/file/> | `upstream/file/file-5.48.tar.gz`<br>`ed14656883b23a364b4057c05595d93252da9bc473d30106519519d0da141283` | — | `LICENSES/file/` |
+| tree | 2.3.2 | GPL-2.0-or-later | <https://oldmanprogrammer.net/source.php?dir=projects/tree> | `upstream/tree/tree-2.3.2.tgz`<br>`6b941dd6cbecfb4d3250700e4d08d8e0c251488981dd4868b90d744234300e21` | `tree-size_t-format.patch` | `LICENSES/tree/` |
+| ncurses（库、tput、terminfo） | 6.6 | X11-distribute-modifications-variant | <https://invisible-island.net/ncurses/> | `upstream/ncurses/ncurses-6.6.tar.gz`<br>`355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11` | — | `LICENSES/ncurses/` |
+| less | 710 | GPL-3.0-or-later OR Less 许可（见 LICENSE） | <https://www.greenwoodsoftware.com/less/> | `upstream/less/less-710.tar.gz`<br>`d1008fb78dcae1323ddab664bcb352a61f022b1b131bd8018548e021d975ec7a` | — | `LICENSES/less/` |
+| Info-ZIP zip（加 Debian 3.0-16 的补丁） | 3.0 | Info-ZIP | <https://infozip.sourceforge.net/> | `upstream/zip/zip30.tar.gz`<br>`f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369`<br>`upstream/zip/zip_3.0-16.debian.tar.xz`<br>`fa79a0226f00f487b290489f62e1cd7f4a338df529a1e413fea4d168b8eee8f7` | — | `LICENSES/zip/` |
+| Info-ZIP unzip（加 Debian 6.0-31 的补丁、ALT Linux 的 iconv 补丁与 h5box 的补丁，见“说明”） | 6.0 | Info-ZIP（h5box 补丁里自有的部分另可按 Apache-2.0 OR MIT） | <https://infozip.sourceforge.net/> | `upstream/unzip/unzip60.tar.gz`<br>`036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37`<br>`upstream/unzip/unzip_6.0-31.debian.tar.xz`<br>`d7dc23f5254c6711dc05f467e70236cfd50a7931001c6152904474b19f295c38`<br>`upstream/unzip/unzip_6.0-31ubuntu1.debian.tar.xz`<br>`7a39f16123ec664073b997690bddd68f5e9d1c8cc36e8b2a249c3ba8b73b221c` | `infozip-unzip-default-charset.patch`<br>`57f744614301fb1e2654c3f4c5d9a7de16d0f2a694727910a914e3ec0959149a`<br>`infozip-unzip-this-is-h5box-unzip.patch`<br>`68a84481344d03237b3e4a4a0706055354b7a6b68d19c073f00e31b72ce901ef` | `LICENSES/unzip/` |
+| rsync（自带的 zlib、popt） | 3.5.2 | GPL-3.0-or-later（自带的 zlib 为 Zlib，popt 为 MIT） | <https://rsync.samba.org/> | `upstream/rsync/rsync-3.5.2.tar.gz`<br>`a10d591825251e070f74c98df3daad195def4ed81b4a2de16169026aea33f6c8` | — | `LICENSES/rsync/` |
+| OpenSSH 客户端（不带 OpenSSL） | 10.6p2 | SSH-OpenSSH（BSD 式，见 LICENCE） | <https://www.openssh.com/> | `upstream/openssh/openssh-10.6p2.tar.gz`<br>`9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b` | — | `LICENSES/openssh/` |
+| util-linux 的 column（含 libsmartcols） | 2.42.4 | BSD-3-Clause（libsmartcols 为 LGPL-2.1-or-later） | <https://github.com/util-linux/util-linux> | `upstream/util-linux/util-linux-2.42.4.tar.xz`<br>`fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec` | — | `LICENSES/util-linux/` |
+| GNU gettext 的 envsubst | 1.0 | GPL-3.0-or-later | <https://www.gnu.org/software/gettext/> | `upstream/gettext/gettext-1.0.tar.xz`<br>`71132a3fb71e68245b8f2ac4e9e97137d3e5c02f415636eb508ae607bc01add7` | — | `LICENSES/gettext/` |
+| IANA 时区数据库（用同版本的 zic 编） | 2026f | 公有领域（tz 的 LICENSE） | <https://www.iana.org/time-zones> | `upstream/tzdata/tzdata2026f.tar.gz`<br>`01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d`<br>`upstream/tzdata/tzcode2026f.tar.gz`<br>`5a18da01393679ef2559214dc687563f7f3d05691f6f58b7fbc0166f3e796cd6` | — | `LICENSES/tzdata/` |
+| ripgrep | 15.2.0 | Unlicense OR MIT | <https://github.com/BurntSushi/ripgrep> | `upstream/ripgrep/ripgrep-15.2.0.crate`<br>`a30750b6d0743bfdd2656ebbaf4555aa278c43144b84bc389bcbfa399485ec71` | — | `LICENSES/ripgrep/` |
+| ripgrep、fd 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate | — | `LICENSES/rust-crates/` |
+| Rust 标准库（-Zbuild-std 从源码编） | nightly 2026-11-17 | MIT OR Apache-2.0 | <https://www.rust-lang.org/> | `upstream/rust/rust-src-nightly.tar.xz`<br>`561818dcda0c40f665ddaa8a41e9c52508275569b0b63aae46e024c05a586bd2` | `rust-std-wali-fd.patch` | `LICENSES/rust/` |
+| fd | 10.5.2 | MIT OR Apache-2.0 | <https://github.com/sharkdp/fd> | `upstream/fd/fd-find-10.5.2.crate`<br>`f7e6acb754467c87dddb589ea068a0b07249da8b99231fec1c329419c9cfc72e` | — | `LICENSES/fd/` |
+| Lua（WALI 项目预编译） | 5.4.6（lua/lua 6baee9ef） | MIT | <https://www.lua.org/> | `upstream/lua/lua-6baee9ef9d5657ab582c8a4b9f885ec58ed502d0.tar.gz`<br>`5358498e8633695489ca4059f8063f609d6dbe71d6598c90bbb1f09816f6638c`<br>`upstream/wali/WALI-c8a7c99-build-files.tar.gz`<br>`d6d403bd27cacd1b2a9d8ef4b1349e3448cd25b883193e8ff1c18d00c377679f` | — | `LICENSES/lua/` |
+| WALI 仓库里的 compiler-rt builtins（llvm-22，含 WALI 的 wali_rt.c） | WALI c8a7c99 / a77af44 | Apache-2.0 WITH LLVM-exception（wali_rt.c 为 MIT） | <https://github.com/arjunr2/WALI> | upstream/wali/WALI-*-build-files.tar.gz 的 toolchains/rt_builtins/ | — | `LICENSES/llvm/` |
+| Vim（WALI 项目预编译，未改源码） | 9.0（vim/vim cc6be3e7） | Vim | <https://www.vim.org/> | `upstream/vim/vim-cc6be3e7557cba790c78812d8789f30596e09ecc.tar.gz`<br>`869abbcbc745564003ae6b1e2d7baa15dc0679c932df2ebe671c8a75a1c3ff6a`<br>`upstream/wali/WALI-a77af44-build-files.tar.gz`<br>`6fdfafef302bb2b38a2d95a53fbc0cb46f11c14b23dd271156e9dc413f6aa291` | — | `LICENSES/vim/` |
+| ncurses（vim 链接的，WALI 的子模块） | mirror/ncurses 87c2c84c | X11-distribute-modifications-variant | <https://github.com/mirror/ncurses> | `upstream/ncurses-for-vim/ncurses-87c2c84cbd2332d6d94b12a1dcaf12ad1a51a938.tar.gz`<br>`8523b733bed9c5d8bc97b9f9c843e15cc5ab8a6abb427f9d307684d062f28e09` | — | `LICENSES/ncurses-for-vim/` |
+| wali-musl（WALI 构建 vim 时的子模块） | e22819ef | MIT | <https://github.com/arjunr2/wali-musl> | `upstream/wali-musl/wali-musl-e22819efcca3b5232406231ebea09166bfa7609a.tar.gz`<br>`e57906d33393b71538968cede1826db3478e5bd5ced40ef7cbb8fb6946282097` | — | `LICENSES/wali-musl/` |
+
+## 构建记录
+
+“仓库提交”是构建时所用的 h5box 仓库提交；那时的 `tools/toolchain/` 在源码附件的 `h5box/toolchain-<提交>.tar.gz`。工具链镜像按该目录里的 Dockerfile 建（标签是构建机上的名字）。
+
+| 构建 | 仓库提交 | 工具链镜像与参数 | 依据 |
+| --- | --- | --- | --- |
+| busybox | 58df833（build-busybox.sh 自 ff7c7f8 未变） | h5box-toolchain:w5（推断，见右） | 程序里的版本串是“BusyBox v1.36.1 (2026-11-16 08:42:23 UTC)”，晚于 ff7c7f8（08:30）与 58df833（08:40），早于下一次改动；此后各个演示目录里都是这一份（demo-w6 起未变）。镜像里 libc 的补丁与 58df833 相同。 |
+| bash | 7651796（build-bash.sh 自 ab92ce9 未变） | 当时的镜像（Dockerfile 与补丁同 7651796，标签已不在） | 7651796 记“各程序用修过的 libc 重编”，所记大小（预处理后约 1.94 MB）与这一份（1,939,065 字节）相符；程序里没有 f1b2825 之前 libc 会打印的字串。demo-w6 起未变。 |
+| git | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh | 最初在 7651796 时编出；b5159b4 在这个镜像上按原样重编两次，git.wasm、tlsproxy.wasm 与这一份逐字节相同（见该提交的说明）。 |
+| curl | b5159b4 | h5box-toolchain:w7-ffmpeg，GIT_SRC=src-fresh（目录名进了断言信息） | 构建机的 w8-curlh2 的产物，sha256 与包里的相同；连编两次逐字节相同。 |
+| cacert | b5159b4（build-curl.sh 钉的文件，自 40fee62 未变） | — | 原样复制，未改动。 |
+| python | 1578a8d | h5box-toolchain:w5，PYTHON_SRC=/work/src-w5（这个路径写进了 sysconfig 数据） | 构建机的 w11-sqlite：两次构建逐字节相同；python3-lib.tar.gz 与改动前的构建也相同（标准库包没变）。 |
+| sqlite3 | 1578a8d | h5box-toolchain:w5 | 构建机的 w11-sqlite：两次构建逐字节相同。 |
+| native | 1578a8d | h5box-toolchain:w7-ffmpeg | 构建机的 w11-sqlite：两次构建逐字节相同；不经 prepare-wasm（它不是进程）。 |
+| node | 1eb313c | 无（npm run build:node，Node.js 22.18 以上） | node.jsexe 由 tools/nodejs/build.mjs 从 Node.js 26.13.1 的源码包与本仓库的 src/nodejs 生成，并以 base64 内嵌 node-native.wasmlib；npm.tar.gz 由同一脚本从该源码包的 deps/npm 打包。包里的两份就是 @VERSION@ 的回归测试在 1eb313c 的树上生成并使用的那两份：node.jsexe 与 0.1.0 包里的不同（src/nodejs 之后改过：worker_threads 里线程临结束发出的消息不再丢），npm.tar.gz 与 0.1.0 包里的逐字节相同。 |
+| ffmpeg | 3582087（Vorbis 末尾样本的修复合入 main 之前的提交，合入后是 85e3625；85e3625 的 tools/toolchain/ 里 Dockerfile、wali-cc 已是之后的工具链，所以附的是 3582087 的） | h5box-toolchain:w10（按 3582087 的 Dockerfile 建，与 ff4f2ae 的相同），FFMPEG_SRC=src-ff（configure 的命令行进了程序） | 构建机上那次构建的树：tools/toolchain/ 与 userland/include/ 逐个文件与 3582087 相同；链接产物经 tools/prepare-wasm.mjs（不加 -O）后与包里的逐字节相同。configure 印出“License: LGPL version 2.1 or later”。源码包与 0.1.0 的相同（build-ffmpeg.sh 自 5dc04dd 未变）。 |
+| userland | ff4f2ae | h5box-toolchain:w10 | 构建机的 w10-userland 的最后一轮构建；把它的链接产物按包里的做法（prepare-wasm -O）重新预处理，32 个程序都与 0.1.0 包里的逐字节相同；其中的 unzip.wasm 此后重编，见下一行。 |
+| unzip | 3532848 | h5box-toolchain:w10（按 h5box/toolchain-ff4f2ae.tar.gz 的 Dockerfile 建；3532848 的 Dockerfile 已是之后的工具链） | build-infozip.sh 核对每个源码包与 ALT 补丁的 sha256，再核对版本行写的 Debian、Ubuntu 版本；链接产物经 tools/prepare-wasm.mjs -O。同一次构建编出的 zip.wasm 预处理后与包里的逐字节相同，没有换。 |
+| rust | ff4f2ae（tools/toolchain/rust 自 4a72a0c 未变） | h5box-toolchain-rust:w10（以 h5box-toolchain:w10 为底） | 构建机的 w10-userland 的 rust-run1（两个源码目录各编一遍逐字节相同）；重新预处理后与包里逐字节相同。 |
+| lua | —（WALI 项目编的） | WALI 的工具链（c8a7c99：wali-musl 243ec00、llvm-22 的 builtins） | 取自 WALI 仓库 c8a7c99 的 examples/precompiled/lua/lua.wasm（blob 7519d680，与 WALI 现在的 HEAD 0aed9c2 相同），经 tools/prepare-wasm.mjs（不加 -O）处理后与包里逐字节相同。 |
+| vim | —（WALI 项目编的） | WALI 的工具链（a77af44：wali-musl e22819ef） | 取自 WALI 仓库 a77af44 的 examples/precompiled/vim.wasm（blob b5f6835b，到 HEAD 0aed9c2 未变），经 tools/prepare-wasm.mjs（不加 -O）处理后与包里逐字节相同。WALI 的 Makefile 直接编 vim 子模块（vim/vim cc6be3e7，即 9.0），不改源码。 |
+
+## 说明
+
+- **Mbed TLS**：源码树里的 LICENSE 是 `Apache-2.0 OR GPL-2.0-or-later`（TF-PSA-Crypto 相同）。curl、tlsproxy 与 Node.js 运行时的原生库按 Apache-2.0 使用；`git-remote-http.wasm` 把 GPL-2.0-only 的 git 与 libcurl、Mbed TLS 链在一起，按 GPL-2.0-or-later 那一支使用（Apache-2.0 与 GPL-2.0 不兼容）。
+
+- **FFmpeg** 是默认的 LGPL 构建：configure 印出“License: LGPL version 2.1 or later”，没有 `--enable-gpl`、`--enable-version3`、`--enable-nonfree`，不链 x264、x265。外部库是上表的 openh264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib，另有 iconv（wali-musl）与浏览器 WebCodecs 的编解码器（`ffmpeg-webcodecs.patch`，在 FFmpeg 的许可之下）。OpenH264 的代码许可是 BSD-2-Clause；Cisco 承担 H.264 专利许可费的只是它自己发布的二进制，这里是从源码编的。
+
+- **unzip** 既不是 Info-ZIP 的发布也不是 Debian 的（Info-ZIP 许可第 3 条要求改过的版本标明）：Info-ZIP 6.0 的源码包原样，按次序打 Debian 6.0-31 的补丁系列（`debian/patches/series` 的 34 个）、ALT Linux 的 iconv 补丁（`-O`、`-I`；取自 Ubuntu 6.0-31ubuntu1 的 debian/ 包里的 `debian/patches/unzip60-alt-iconv-utf8.patch`，sha256 `e76e6d6ec99cd2c839730051e841c2877a340a0de4a8fb1e4fa3d0667996a41c`，它就打在同一个 Debian 系列之上）、h5box 的 `infozip-unzip-default-charset.patch`（没给 `-O`、`-I` 时不是 UTF-8 的名字按 GB18030 解）与 `infozip-unzip-this-is-h5box-unzip.patch`（`unzip -v` 第一行、用法页头与 zipinfo 的页头写明是 h5box 改过的构建、带了哪些补丁、原作是 Info-ZIP；问题向分发方报告，不指向 Info-ZIP 或 Debian；`unzip -v` 的编译选项一段列出所带的补丁）。这些补丁都在 Info-ZIP 许可之下，h5box 两个补丁里自有的部分另可按 Apache-2.0 OR MIT。Ubuntu 的 `debian/copyright` 与 Debian 的逐字相同，ALT 补丁没有另外的版权或许可声明，所以 `LICENSES/unzip/` 照旧（Info-ZIP 的 LICENSE 与 Debian 的 copyright）。`zip.wasm` 只带 Debian 3.0-16 的补丁，版本信息与 Debian 的 zip 相同（Debian 不改它）。
+
+- **Python** 用 `--without-readline`，不链 GNU readline、gdbm、curses、libffi；链 OpenSSL 3.5.9、SQLite 3.54.1、zlib 1.4。`python3-lib.tar.gz` 是标准库与 pip 26.2.2（含它内置的库，各自的许可在包里的 `pip-26.2.2.dist-info/licenses/`）。
+
+- **sqlite3** 用 linenoise 做行编辑（不链 readline）；**jq** 用它自带的 Oniguruma；**lua** 不链 readline；**less** 链 ncurses。
+
+- **Rust 程序**：`LICENSES/rust-crates/crates.tsv` 列出 ripgrep、fd 链接的每个 crate（与构建输出的 crates.txt 相同）及 Rust 标准库 `Cargo.lock` 里的全部 crate（有些只用于别的目标），每个 crate 的许可文件在同目录下；源码附件的 `rust/crates/` 有这些 crate 的原包。`fortanix-sgx-abi`、`vex-sdk`、`wasip1` 只用于别的目标，包里没有许可文件，其许可见 crates.tsv。
+
+- **Node.js 运行时**（`node.jsexe`）是实验性的，默认关闭（JS 可执行文件不在 WebAssembly 沙箱里）。它的文件头写着它包含的部分及其许可；`npm.tar.gz` 是 Node.js 26.13.1 自带的 npm 11.20.0，它带的包各自的许可在包里。
+
+- **Vim** 按 Vim 许可分发：`LICENSES/vim/` 是许可全文（取自所用的那个上游提交）。这份 Vim 由 WALI 项目从未修改的源码编出，h5box 对二进制做了预处理（见“共同的部分”），预处理工具的源码与 WALI 的构建文件都在源码附件里。
+
+- **CA 证书包**：`ca-certificates.crt` 是 curl 项目发布的 `cacert-2026-11-05.pem` 原样，许可 MPL-2.0（全文在 `LICENSES/ca-certificates/MPL-2.0.txt`），源码就是这个文件本身。
+
+- **时区数据**由同一发布的 `zic` 编成（tzcode 也在源码附件里）。
+
+### h5box 自己的部分
+
+许可全文在 `LICENSES/h5box/`（Apache-2.0 在 `LICENSE`，MIT 在 `MIT.txt`）；源码在源码附件的 `h5box/`。
+
+| 文件（h5box 仓库） | 进了哪里 | 许可 |
+| --- | --- | --- |
+| `tools/toolchain/git-http.c` | `git-remote-http.wasm` | Apache-2.0 OR MIT |
+| `tools/toolchain/sqlite-noshm.c` | `python3.wasm`、`sqlite3.wasm`、`node-native.wasmlib` | Apache-2.0 OR MIT |
+| `tools/toolchain/ffmpeg/sjlj.c`、`startup.c`、`multicall.c` | `ffmpeg.wasm` | Apache-2.0 OR MIT（sjlj.c 照 wasi-libc 的 libsetjmp 运行时写，见 `LICENSES/wasi-libc/`） |
+| `tools/toolchain/rust/unwind.c` | `rg.wasm`、`fd.wasm` | (Apache-2.0 OR MIT) AND Apache-2.0 WITH LLVM-exception（抛出的部分照 LLVM libunwind 写） |
+| `tools/toolchain/patches/infozip-unzip-*.patch` | `unzip.wasm` | 改的是 Info-ZIP 的文件，仍在 Info-ZIP 许可下；h5box 自有的部分另可按 Apache-2.0 OR MIT |
+| `tools/toolchain/wali_rt.c` | 本项目工具链编的每个 C 程序 | MIT（即 WALI 的 wali_rt.c，Copyright (c) 2024 Arjun Ramesh） |
+| `tools/toolchain/tlsproxy.c` | `tlsproxy.wasm` | Apache-2.0 |
+| `tools/toolchain/node-native/*.c` | `node-native.wasmlib` | Apache-2.0 |
+| `src/nodejs/` 等 | `node.jsexe` | Apache-2.0 |
+| `tools/prepare-wasm.mjs` 插入的信号检查 | 每个 `.wasm` 程序 | Apache-2.0 OR MIT |
