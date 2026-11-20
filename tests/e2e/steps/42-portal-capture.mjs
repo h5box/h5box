@@ -76,15 +76,19 @@ html, body { margin: 0; background: #fff; font: 16px sans-serif; }
 <input id="inp" autocomplete="off"><div id="txt">WWW</div><div id="tall"></div><div id="far"></div>
 <script src="/page.js"></script>
 </body></html>`;
-// The page's script: paints its canvas, keeps a connection to its server; asked by its parent, focuses its input
-// (capFocus) or scrolls (to capScroll), and says where it is, what its input holds and what has the focus.
+// The page's script: paints its canvas, keeps a connection to its server; asked by its parent, types into its input
+// as the browser's editing does (capType: execCommand insertText) or scrolls (to capScroll), and says where it is,
+// what its input holds and what has the focus.
 const PAGE_JS = `const c = document.getElementById('cv').getContext('2d');
 c.fillStyle = '#ff0';
 c.fillRect(0, 0, 40, 40);
 new EventSource('/_events?n=100000&ms=200');
 addEventListener('message', (e) => {
   if (!e.data?.capAsk) return;
-  if (e.data.capFocus) document.getElementById('inp').focus();
+  if (e.data.capType) {
+    document.getElementById('inp').focus();
+    document.execCommand('insertText', false, e.data.capType);
+  }
   if (e.data.capScroll !== undefined) scrollTo(0, e.data.capScroll);
   const state = { y: scrollY, path: location.pathname, value: document.getElementById('inp').value, focused: document.hasFocus(), active: document.activeElement?.id ?? null };
   parent.postMessage({ capState: state }, '*');
@@ -144,8 +148,8 @@ const HELPERS = () => {
       f.src = window.cap[name].url;
       document.body.append(f);
     });
-  /** What the page in iframe `id` says of itself (PAGE_JS), once it has scrolled to `y` if given (or focused its input). */
-  window.askPreview = ([id, y, focus]) =>
+  /** What the page in iframe `id` says of itself (PAGE_JS), once it has scrolled to `y` if given (or typed `text`). */
+  window.askPreview = ([id, y, text]) =>
     new Promise((resolve) => {
       const win = document.getElementById(id).contentWindow;
       addEventListener('message', function on(e) {
@@ -153,7 +157,7 @@ const HELPERS = () => {
         removeEventListener('message', on);
         resolve(e.data.capState);
       });
-      win.postMessage({ capAsk: true, capScroll: y ?? undefined, capFocus: !!focus }, '*');
+      win.postMessage({ capAsk: true, capScroll: y ?? undefined, capType: text ?? undefined }, '*');
     });
 };
 
@@ -292,12 +296,15 @@ export default async function ({ page, step, assert, root, browserName }) {
         const empty = await shot(name, id, {}, previewed);
         assert.deepEqual([empty.error, empty.size, empty.dark.input], [undefined, [600, 380], 0], `${name}: ${JSON.stringify(empty)}`);
         for (const [k, [, , want]] of Object.entries(previewed)) assert.equal(empty.colours[k], want, `${name} ${k}: ${JSON.stringify(empty)}`);
-        // Typed as a user types, on the keyboard, into the input on the screen. A click there gives the frame the
-        // focus, and in Chromium and WebKit the input too; Firefox's first click into a frame of another origin
-        // leaves the input without it (measured: the body has it), so the page focuses it itself.
-        await on(name).mouse.click(INPUT[0] + 20, top + INPUT[1] + 20);
-        await on(name).evaluate((a) => window.askPreview(a), [id, null, true]);
-        await on(name).keyboard.type('MMMMM');
+        // Typed as a user types, on the keyboard, into the input on the screen. Playwright's keyboard does not reach a
+        // frame of another origin in Firefox (measured: a click focuses the frame, not the input; with the input
+        // focused by the page, the keys still go nowhere; frameLocator() does not get into the frame either): there
+        // the page types itself, through the browser's editing (execCommand insertText).
+        if (browserName === 'firefox' && name.endsWith('framed')) await on(name).evaluate((a) => window.askPreview(a), [id, null, 'MMMMM']);
+        else {
+          await on(name).mouse.click(INPUT[0] + 20, top + INPUT[1] + 20);
+          await on(name).keyboard.type('MMMMM');
+        }
         const after = await on(name).evaluate((a) => window.askPreview(a), [id, null]);
         assert.deepEqual([after.value, after.active], ['MMMMM', 'inp'], `${name}: the typing did not reach the input: ${JSON.stringify(after)}`);
         const typed = await shot(name, id, {}, {});
