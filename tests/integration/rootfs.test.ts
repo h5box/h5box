@@ -356,6 +356,19 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.deepEqual((await build(dir({ 'file.wasm': 'f', 'bash.wasm': 'b' }))).warnings, ['file.wasm without file-magic.tar.gz: file misses its data']);
   });
 
+  it('directories are no programs: the wheels of a program package (wheels/) change nothing, as does one named like a program', async () => {
+    const d = dir({ 'bash.wasm': 'b', 'python3.wasm': 'p', 'python3-lib.tar.gz': { 'bin/pip3': '' } });
+    const without = await rootfsEntries({ appsDir: d });
+    const picked = await rootfsEntries({ appsDir: d, programs: ['python3'] });
+    mkdirSync(join(d, 'wheels'));
+    writeFileSync(join(d, 'wheels/regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl'), 'w');
+    writeFileSync(join(d, 'wheels/SHA256SUMS'), 's');
+    mkdirSync(join(d, 'tools.wasm'));
+    assert.deepEqual(await rootfsEntries({ appsDir: d }), without);
+    assert.deepEqual(await rootfsEntries({ appsDir: d, programs: ['python3'] }), picked);
+    await assert.rejects(build(d, ['tools']), { message: `no tools in ${d}; it has: bash python3 python3-lib` });
+  });
+
   it('programs: by name, with what they need and want; unknown names and missing needs are errors', async () => {
     const d = dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem', 'curl.wasm': 'c', 'python3.wasm': 'p', 'bash.wasm': 'b' });
     const npm = await build(d, ['bash', 'npm']);

@@ -39,7 +39,10 @@ import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The files of an apps directory an image is made from; a program's name is its file's name without this. */
+/**
+ * The files of an apps directory an image is made from; a program's name is its file's name without this.
+ * Not its directories: a program package's wheels/ (Python packages, tools/wheels.mjs) is no program.
+ */
 const APP_FILE = /^(.+)\.(wasm|jsexe|tar\.gz|crt)$/;
 const CA = 'ca-certificates.crt';
 
@@ -76,7 +79,9 @@ const programName = (file) => APP_FILE.exec(file)[1];
 export function appFiles(appsDir, programs) {
   const all = new Map();
   if (appsDir && fs.existsSync(appsDir)) {
-    for (const f of fs.readdirSync(appsDir).sort()) if (APP_FILE.test(f)) all.set(f, path.join(appsDir, f));
+    for (const f of fs.readdirSync(appsDir).sort()) {
+      if (APP_FILE.test(f) && fs.statSync(path.join(appsDir, f)).isFile()) all.set(f, path.join(appsDir, f));
+    }
   }
   let files = all;
   if (programs) {
