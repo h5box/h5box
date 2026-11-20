@@ -247,9 +247,10 @@ flowchart TB
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
 - 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3，v0.1.0 读不了；只带 dist 发布件）；11-20 v0.3.0
   （`main` 6f3c907：Portal 的 CSP、写要授予的挂载、按端口停服务、读图片、截图、`fsFiles`；dist 发布件加重发的程序包）。
-  演示仍是 v0.1.0 的构建。发版附件：工作站 `release-next/work/release.sh <版本> [日期]` 出程序包与源码两个附件（脚本没入库），
-  包里的 `node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行；经用户
-  Windows 主机上登录的 `gh` 先建草稿、核对附件的 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
+  演示 11-20 更新到 v0.3.0（照 README 建，脚本 `w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
+  发版附件：工作站 `release-next/work/release.sh <版本> [日期]` 出程序包与源码两个附件（脚本没入库），包里的 `node.jsexe`
+  取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行；经用户 Windows 主机上登录的
+  `gh` 先建草稿、核对附件的 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
