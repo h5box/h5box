@@ -12,14 +12,14 @@
 | 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
 | 网络：box 内的 TCP / UNIX 套接字、`poll`/`select`，经 UNIX 套接字传描述符与凭据（`SCM_RIGHTS`） | ✅ |
 | 出站网络：TCP 连接、UDP 数据报和域名解析。浏览器里两条路：免网关的 fetch 网络（HTTP、HTTPS、WebSocket 交给浏览器的 `fetch()` 与 `WebSocket`，受跨域规则约束；API 密钥由嵌入页面加，不进 box），或自托管的 Wisp 网关（任意 TCP，UDP 按端口放行）；Node 下可直连。出站白名单两条路都管，每个请求有记录；可配上游解析器取 MX、TXT 等记录 | ✅（fetch 网络只有 HTTP/1.1 与 WebSocket；不许跨域的站点要跨域代理或网关） |
-| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base`；`enablePortals({ csp })` 由嵌入方给 Portal 的响应追加一条 CSP（写在 Service Worker 的注册地址里，由它给 box 的每个响应加上，一个源一条、后一次调用的生效；挡住写得不小心的预览页常见的出网方式，不是安全边界，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”）；`onPortal` 带上让端口开始监听的进程，`box.stopPortal(port)` 按端口停掉服务，连同起它的那条命令（`npm run dev` 的 npm、shell 脚本），会话的 shell 与别的端口的服务不受影响 | ✅（同源；`frame` 模式下在专用源上） |
+| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base`；`enablePortals({ csp })` 由嵌入方给 Portal 的响应追加一条 CSP（写在 Service Worker 的注册地址里，由它给 box 的每个响应加上，一个源一条、后一次调用的生效；挡住写得不小心的预览页常见的出网方式，不是安全边界，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”）；`onPortal` 带上让端口开始监听的进程，`box.stopPortal(port)` 按端口停掉服务，连同起它的那条命令（`npm run dev` 的 npm、shell 脚本），会话的 shell 与别的端口的服务不受影响；`box.capturePortal()` 给 box 的页面截图（页面自己把 DOM 重画成图：一个正在显示的 iframe，或按端口在看不见的 iframe 里新载入一页） | ✅（同源；`frame` 模式下在专用源上） |
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
 | 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定；frame 页面带 `Document-Isolation-Policy` 时嵌入页面不必跨源隔离（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离），没有共享内存时 `boot()` 当即以 `EOPNOTSUPP` 拒绝；iframe 可放进嵌入方给的节点（`frame: { url, parent }`，Shadow DOM 里的也行）；被嵌入页面的 CSP 拦下时当即以 `EACCES` 拒绝，iframe 一直不 load 时 20 秒以 `ETIMEDOUT` 失败；frame 没了（被移出文档、重新加载、导航走、进程崩溃）box 自己知道，调用以 `EIO` 结束，嵌入方经 `box.onFailure` 得知 | ✅ |
 | 没有共享内存时的回退：`boot({ fallback: 'lite' })` 不拒绝，给一个精简 box（JavaScript 模拟的 bash 加内存里的文件，够 agent 干轻活；见下面的“精简 box”）；能挂页面给的目录（`mount`、`unmount`、`invalidate`），执行脚本文件时认 `#!`（解释器可以是宿主命令），重定向打不开文件只让这一条命令失败；不用 frame 时 `lite.worker.js` 在别的源上也能起 | ✅（Chromium、Firefox、WebKit 都验证过） |
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB）；恢复时只放回 `persist` 的树里的记录，树外的从存储里删掉 | ✅ |
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西；也能挂嵌入方自己写的目录句柄（`DirHandleLike`，可选 `getMetadata()`；完整 box 与精简 box、用不用 frame 都行），页面经句柄改了之后调 `box.invalidate(path, { recursive })` | ✅（用户磁盘上的目录只有 Chromium 能挂；OPFS 的与自己写的句柄三种浏览器都能） |
-| 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话（中止一条命令即结束它起的全部进程，shell 留着）、后台进程、文件工具与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
+| 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话（中止一条命令即结束它起的全部进程，shell 留着）、后台进程、文件工具（读文件时 PNG、JPEG、WebP、GIF 作为图片交给模型，过大的先缩小）与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
 | 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节与文件个数上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
 | 快照：内存里的检查点与就地回滚（按文件写时复制）；导出为一层镜像、从它启动；`box.clone()` 克隆出另一个 box；agent 的 checkpoint 与 rollback、远程通道的 `snapshot.*` | ✅ |
 | 宿主命令：嵌入方把自己的函数注册成 box 里的命令（`boot({ commands })`、`box.registerCommand`），脚本和 agent 的 shell 像调程序一样调；管道、重定向、退出码、Ctrl-C 与超时（页面一侧的 `AbortSignal`）都照常 | ✅ |
@@ -109,22 +109,24 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
-**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 e5ff012，程序包是重编了 unzip 与 ffmpeg 的 `apps-w13.tgz`，整轮 539 秒）：
+**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 c3e3bff，程序包是重编了 unzip 与 ffmpeg 的 `apps-w13.tgz`，整轮 555 秒）：
 
 | 项目 | 步骤 | 通过 | 失败 | 用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps`（2 个页面） | 296 | 296 | 0 | 301 s |
-| Chromium 153，不带 `demo/apps` | 120 | 120 | 0 | 188 s |
-| Firefox 155，带 `demo/apps`（2 个页面） | 294 | 294 | 0 | 512 s |
-| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 292 | 291 | 1 | 426 s |
+| Chromium 153，带 `demo/apps`（2 个页面） | 306 | 306 | 0 | 326 s |
+| Chromium 153，不带 `demo/apps` | 130 | 130 | 0 | 203 s |
+| Firefox 155，带 `demo/apps`（2 个页面） | 304 | 304 | 0 | 516 s |
+| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 302 | 301 | 1 | 440 s |
 | Node 宿主：类型检查 | — | 通过 | — | 1 s |
-| Node 宿主：单元 | 556 | 556 | 0 | 30 s |
-| Node 宿主：集成（3 个文件同时） | 950 | 948 | 0（另跳过 2） | 467 s |
+| Node 宿主：单元 | 601 | 601 | 0 | 30 s |
+| Node 宿主：集成（3 个文件同时） | 957 | 955 | 0（另跳过 2） | 484 s |
 
-- 比发版时多的：单元 70 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条，文件个数上限 3 条）；集成 48 条（agent 会话 2 条、worker 线程 2 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条、共享内存用尽 1 条、文件个数上限 3 条、unzip 的文件名字符集 8 条、Vorbis 晚到的结尾 1 条）；三种浏览器各 10 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步），不带程序包的一遍 6 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的是 600 个进程那一步。
+- 比发版时多的：单元 115 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条，文件个数上限 3 条，agent 读图片 27 条，预览页截图 18 条）；集成 55 条（agent 会话 2 条、worker 线程 2 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条、共享内存用尽 1 条、文件个数上限 3 条、unzip 的文件名字符集 8 条、Vorbis 晚到的结尾 1 条、agent 读图片 7 条）；三种浏览器各 20 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步，`42-portal-capture` 8 步，`83-agent-images` 2 步），不带程序包的一遍 16 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的是 600 个进程那一步。
 - **Portal 的 CSP 加固**（这之后合入）：嵌入方用 `enablePortals({ csp })` 追加的策略以前由 box 的拥有者加进响应，预览页可以冒充一个自编 box 的拥有者、拿到不带策略的同源文档。现在策略写在 Service Worker 的注册地址里，由它给替 box 发出的每个响应加上（三种浏览器的步骤里那条绕法都被拦住）；代价是一个源一条策略、后一次调用的生效，`dist/` 里的 `h5box.js`、`frame.js`、`portal.sw.js` 要同一个版本（[architecture.md](architecture.md) 的“嵌入方追加的 CSP”与“信任模型”）。
 - **写要授予的挂载**（这之后合入）：把用户的项目目录交给 agent 时，嵌入方可以让挂载“谁都能读、只有带着授予的那一条命令能改”，命令结束即收回（上文“本地目录”一段）。把关只有一处（内核里按调用进程判），用记下存储每一次改动的驱动测过：没有授予时 23 种改动一种也到不了存储。
 - **按端口停服务**（这之后合入）：`box.stopPortal(port)` 给预览列表的每个端口一个“停止”：结束在这个端口监听的进程，连同起它的那条命令（会话里 `npm run dev &` 的 npm、`sh -c`、node 一起走，会话的 shell 和别的端口的服务不动），端口不再监听才返回；`onPortal` 带上监听进程的 pid。按“谁起的”（命令的组）找范围而不是按进程组：agent 的会话 shell 没有作业控制，后台任务都与它同一个进程组（[architecture.md](architecture.md) 的“按端口停服务”）。顺带修了 `enablePortals()` 把 fetch 网络内部辅助进程的端口也报成 Portal。
+- **agent 读图片**（这之后合入，[agent.md](agent.md) 的“读图片”）：读文件工具（`read_file`、Claude 的 `view`）读到 PNG、JPEG、WebP、GIF 时把图片交给模型（按文件开头的字节认，不看扩展名；截断或伪造文件头的报清楚的错）。超过上限（默认长边 1600 像素、3,750,000 字节，即 base64 后 5 MB）的在页面里用画布缩小，动图 GIF 给第一帧；Node 宿主没有画布，超限时告诉模型用盒里的 ffmpeg 做一份小的再读，或由嵌入方给 `resize`。Claude、OpenAI Responses、MCP 的适配自己带上图；通用函数工具的结果多一个 `images`，要调用方交给模型（`toolImagesMessage`），不接的设 `images: false`。远程通道里图片走二进制帧，对端是旧版本时照旧报 binary file 并告诉模型原因。三种浏览器里 3200×2000 的截图缩到 1600×1000 用时 52–249 ms。
+- **预览页截图**（这之后合入，[architecture.md](architecture.md) 的“截图”）：`box.capturePortal(iframe 或端口, 选项)` 得到 `{ blob, width, height, missing }`。图由被截的页面自己画（SnapDOM 把 DOM 重画进画布，脚本 `portal.capture.js` 只在截图时载入）：浏览器不让一个页面给别的源的 iframe 截图，所以只能这样。请求只经 Portal 的 Service Worker 交给持有一次性标记的那个文档，图直接回到嵌入方，按不可信内容核对（只收要求的那种图片、有大小上限）。画不进去的（别的源的图片、视频）计入 `missing`；嵌入方追加的 CSP 要放行本源脚本与 `data:` 图片，否则以 `EACCES` 说明缺哪一条。发布件多一个 `portal.capture.js`，要与 `portal.sw.js` 放在一起。三种浏览器、用不用 frame 都测过。
 - **动态装载的第 1 步**（这之后合入）：工具链镜像 `w12` 的 libc 带 `dlopen`、能编共享库与能装库的主程序，现在运行时对 `dlopen` 一律回答“还不支持”；真正装库是第 2 步（路线图）。
 - **文件个数上限与 unzip 的文件名**（这之后合入）：`limits.fsFiles` 给内存文件系统的节点个数设上限（上文“资源上限”）；`unzip` 认 GBK 等非 UTF-8 的文件名（[userland.md](userland.md)）。重编的 unzip 与 ffmpeg 在工作站的程序包 `apps-w13.tgz` 里，回归已换用它；发版附件里的程序包还是 v0.1.0 那一份，新包要等 unzip 标明是改过的版本之后再发。
 - **页面的共享内存用尽时**（这之后合入）：WebKit 给一页的共享内存有额度，用尽时内核给新任务要系统调用通道（1 MiB）会失败。以前这没按 `ENOMEM` 处理：`fork` 的父进程得到 `EIO`，子进程却已登记，父进程等它等不完。现在按 `ENOMEM` 拒绝、不留下任何东西；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（[testing.md](testing.md)）。
@@ -138,7 +140,7 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
     - Node 的 worker 线程发完消息随即结束时，内核可能先收到“结束”，把它之前发的消息丢掉。
     - 新线程起动之前收到别的线程的广播，会把它当成起动消息而起不来。
 - 后来修掉的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（共见到 7 次）。浏览器在输入到头之前就交出最后一个输出时，末尾的填充没人认领；改了补丁、重编了 ffmpeg，修之前同一步连跑 100 遍出 10 遍，修之后 0 遍（[testing.md](testing.md)）。
-- 还留着的：Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（没查清）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 的内存额度（600 个进程一步）。
+- 还留着的：Firefox 的内容进程在 600 个进程一步偶尔崩溃（已知的缺口，今天十来轮整套里 2 次，那一道整道复跑通过）；Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（没查清）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 的内存额度（600 个进程一步）。
 - 目录互换那一条剩下的空子：浏览器悄悄丢了记录（也没有说自己漏了）时，盒子自己建的目录之后被外面换掉，要到下一次相关的通知才重读（[local-dir.md](local-dir.md)）。
 - 失败的处理办法（不自动重试、已知的单独复跑并记一次）、归类与逐轮的表在 [testing.md](testing.md)。缺夹具而没跑的浏览器步骤现在登记为带原因的跳过，汇总里看得到。
 
@@ -187,6 +189,8 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | Portal 的 Service Worker（`portal.sw.js`） | 18.3 KiB（8.1 KiB） |
 | agent 层（`dist/agent.js`，嵌入方用到才加载） | 124.8 KiB（43.8 KiB） |
 | 精简 box（只在回退时下载：`lite.js` 20.9 KiB、`lite.worker.js` 1.25 MiB） | 1.27 MiB（369.7 KiB） |
+
+这之后（提交 d28c506 的构建，发版时整表重量）：`h5box.js` 75.4 KiB（27.6 KiB），`portal.sw.js` 22.1 KiB（9.6 KiB），`agent.js` 138.1 KiB（49.2 KiB）；新增 `portal.capture.js` 297.9 KiB（101.9 KiB），只在截图时由被截的页面载入一次。
 
 比 v0.1.0 的表（f678d45：三个脚本 510.6 KiB（177.4 KiB），两种启动约 743 KiB、1.39 MiB，精简 box 1.24 MiB）大的：`h5box.js` 56.3 → 62.9 KiB，`kernel.worker.js` 396.0 → 401.2 KiB，`lite.js` 13.2 → 20.9 KiB（多的主要是挂载目录，见 [lite.md](lite.md) 的“体积”）；BusyBox 启动多出的约 20 KiB 在索引里：版本 3 的块表每块记一个 SHA-256，演示镜像的索引从 71,602 字节（版本 1）变成 91,824 字节。带 `demo/apps` 全部程序的演示镜像 53,011,741 字节（50.6 MiB，6126 个条目），Chromium 冷缓存启动到 shell 的提示符只读其中 930.7 KiB（3 个 Range 请求，照 `tests/e2e/image-bench.mjs` 的做法量的，三次相同）。
 
