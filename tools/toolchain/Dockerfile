@@ -123,7 +123,10 @@ COPY --from=uapi /opt/uapi/include/ /opt/wali/sysroot/include/
 
 # compiler-rt builtins: WALI takes the wasm32 builtins of the wasi-sdk release
 # built with the same LLVM major (wasi-sdk 34 = LLVM 23) and adds wali_rt.o
-# (WALI: toolchains/rt_builtins/update.sh).
+# (WALI: toolchains/rt_builtins/update.sh). wasi-sdk's carry debug info (DWARF
+# with its build machine's paths), which a program that links one of them
+# kept, through prepare-wasm too: with long double in printf, about 23 KB in
+# every program that prints. It is stripped; the code is the same.
 ARG WASI_SDK_VERSION=34
 ARG WASI_SDK_RT_SHA256=eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1
 COPY wali_rt.c /tmp/wali_rt.c
@@ -136,6 +139,7 @@ RUN set -eux; \
     echo "${WASI_SDK_RT_SHA256}  /tmp/rt.tar.gz" | sha256sum -c -; \
     tar -xzOf /tmp/rt.tar.gz "libclang_rt-${WASI_SDK_VERSION}.0/wasm32-unknown-wasi/libclang_rt.builtins.a" \
       > "$dir/libclang_rt.builtins.a"; \
+    llvm-objcopy --strip-debug "$dir/libclang_rt.builtins.a"; \
     clang --target=wasm32-unknown-linux-muslwali --sysroot=/opt/wali/sysroot -pthread -O2 \
       -c /tmp/wali_rt.c -o /tmp/wali_rt.o; \
     llvm-ar rcs "$dir/libclang_rt.builtins.a" /tmp/wali_rt.o; \

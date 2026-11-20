@@ -28,7 +28,8 @@
 # to, 4 GiB. Its own references bind to its own definitions (-Bsymbolic). The
 # constructors and the TLS set-up are exported for the loader (unexported,
 # wasm-ld drops the constructors); compiler-rt (long double, __int128) and,
-# for C++, the position-independent libc++ (lib/pic) are linked in.
+# for C++, the position-independent libc++ (lib/pic; not with -nostdlib++) are
+# linked in.
 # -rdynamic links an executable that exports its symbols and the whole libc,
 # with a function table that can grow: what a loaded library may need.
 # Its own code must have default visibility to be exported (-fvisibility=default
@@ -48,11 +49,14 @@ esac
 # built-in.o) neither takes them nor -pthread, which implies --shared-memory.
 mode=link
 pic=
+cxxlib=
+[ "$driver" = clang ] || cxxlib="-lc++ -lc++abi"
 for arg in "$@"; do
   case "$arg" in
     -c | -S | -E | -M | -MM | -fsyntax-only) mode=compile ;;
     -r) mode=relocatable ;;
     -fPIC | -fpic) pic=1 ;;
+    -nostdlib++ | -nodefaultlibs) cxxlib= ;;
   esac
 done
 for arg in "$@"; do
@@ -120,8 +124,7 @@ case "$mode" in
       -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls
       -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align
       -Wl,--export-if-defined=__tls_base"
-    [ "$driver" = clang ] || post="-lc++ -lc++abi"
-    post="$post $("$llvm/bin/clang" --target=$target -print-libgcc-file-name)"
+    post="$cxxlib $("$llvm/bin/clang" --target=$target -print-libgcc-file-name)"
     ;;
 esac
 

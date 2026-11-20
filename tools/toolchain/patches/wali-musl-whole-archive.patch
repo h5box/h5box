@@ -1,13 +1,15 @@
 A main program that loads libraries links the whole libc
 (--whole-archive) and exports it, so that the libraries find any libc
-function they need. Two objects referred to symbols nothing defines, in code
-that WALI never runs, and made such a link fail:
+function they need. Some objects referred to symbols nothing defines, which
+made such a link fail; a program linked the usual way never got them:
 
 - pthread_cancel.c needs the labels of musl's assembly cancellation points
   (__cp_begin, __cp_end, __cp_cancel) and a __syscall_cp_asm import. WALI
-  has none of them and no cancellation points, and a program calling
-  pthread_cancel() never linked. An empty src/thread/wasm32/pthread_cancel.c
-  takes its place: such a program still does not link.
+  has none of them and no cancellation points, so a program calling
+  pthread_cancel() never linked; nor did one using aio (close() then calls
+  aio_cancel(), which calls pthread_cancel()) or mq_notify(). Empty files
+  under src/thread/wasm32, src/aio/wasm32 and src/mq/wasm32 take their
+  places: such a program still does not link.
 - __init_tls.c's static TLS set-up (reached only from __libc_start_main,
   which WALI's _start does not call) mapped memory with SYS_mmap2, which
   WALI's __syscall_cp() turns into the undefined __syscall_SYS_mmap2: it
@@ -36,15 +38,46 @@ diff --git a/src/env/__init_tls.c b/src/env/__init_tls.c
  			0, libc.tls_size, PROT_READ|PROT_WRITE,
  			MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
  		/* -4095...-1 cast to void * will crash on dereference anyway,
+diff --git a/src/aio/wasm32/aio.c b/src/aio/wasm32/aio.c
+new file mode 100644
+--- /dev/null
++++ b/src/aio/wasm32/aio.c
+@@ -0,0 +1,2 @@
++/* h5box: left out with pthread_cancel(), which it needs; see
++ * src/thread/wasm32/pthread_cancel.c. */
+diff --git a/src/aio/wasm32/aio_suspend.c b/src/aio/wasm32/aio_suspend.c
+new file mode 100644
+--- /dev/null
++++ b/src/aio/wasm32/aio_suspend.c
+@@ -0,0 +1,2 @@
++/* h5box: left out with pthread_cancel(), which it needs; see
++ * src/thread/wasm32/pthread_cancel.c. */
+diff --git a/src/aio/wasm32/lio_listio.c b/src/aio/wasm32/lio_listio.c
+new file mode 100644
+--- /dev/null
++++ b/src/aio/wasm32/lio_listio.c
+@@ -0,0 +1,2 @@
++/* h5box: left out with pthread_cancel(), which it needs; see
++ * src/thread/wasm32/pthread_cancel.c. */
+diff --git a/src/mq/wasm32/mq_notify.c b/src/mq/wasm32/mq_notify.c
+new file mode 100644
+--- /dev/null
++++ b/src/mq/wasm32/mq_notify.c
+@@ -0,0 +1,2 @@
++/* h5box: left out with pthread_cancel(), which it needs; see
++ * src/thread/wasm32/pthread_cancel.c. */
 diff --git a/src/thread/wasm32/pthread_cancel.c b/src/thread/wasm32/pthread_cancel.c
 new file mode 100644
 --- /dev/null
 +++ b/src/thread/wasm32/pthread_cancel.c
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +/* h5box: WALI has no thread cancellation. The generic pthread_cancel.c needs
 + * the labels of musl's assembly cancellation points (__cp_begin, __cp_end,
 + * __cp_cancel) and a __syscall_cp_asm import, none of which exists here
 + * (wali-musl's system calls are no cancellation points), so a program
-+ * calling pthread_cancel() never linked. This empty file takes its place:
-+ * such a program still does not link (pthread_cancel is undefined), and a
-+ * program that links the whole libc (wali-cc -rdynamic) can. */
++ * calling pthread_cancel() never linked; nor did one using aio (close()
++ * calls aio_cancel(), which cancels the worker threads) or mq_notify(). This
++ * empty file and the empty src/aio/wasm32/ and src/mq/wasm32/mq_notify.c
++ * take their places: such a program still does not link (the function is
++ * undefined now), and a program can link the whole libc (wali-cc -rdynamic),
++ * which would otherwise fail on them. */
