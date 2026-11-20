@@ -1,0 +1,53 @@
+// Wheels of C extensions for the box's python3 (tools/toolchain/wheels/, docs/toolchain.md,
+// Python 的 C 扩展): what Node (wheels.test.ts) and the browsers (tests/e2e/steps/46-wheels.mjs)
+// do with them. The wheels are third-party products, never committed: tools/toolchain/wheels/build.sh
+// makes them, the program package brings them (demo/apps/wheels/), and without one the cases that
+// need it are skipped. Each package's recipe says how its wheel is built and, in check(), what the box
+// runs once it is installed; a box gets the recipes in RECIPE_DIR.
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { normalizeName, wheelName } from '../../tools/wheels.mjs';
+import { APPS_DIR } from './helpers.ts';
+
+/** The wheels of the program package (demo/apps/wheels/*.whl). */
+export const WHEELS_DIR = join(APPS_DIR, 'wheels');
+/** Where a box gets them. */
+export const BOX_WHEELS = '/opt/wheels';
+/** Where a box gets the recipes. */
+export const RECIPE_DIR = '/opt/wheel-recipes';
+
+/** The recipes, by project name (PEP 503). */
+export const RECIPES: Record<string, string> = {
+  regex: join(import.meta.dirname, '../../tools/toolchain/wheels/regex.sh'),
+  markupsafe: join(import.meta.dirname, '../../tools/toolchain/wheels/markupsafe.sh'),
+};
+
+/** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
+export function packageWheels(): Map<string, string> {
+  const out = new Map<string, string>();
+  const files = existsSync(WHEELS_DIR) ? readdirSync(WHEELS_DIR).filter((f) => f.endsWith('.whl')).sort() : [];
+  for (const f of files) {
+    const project = normalizeName(wheelName(f).distribution);
+    if (project in RECIPES) out.set(project, f);
+  }
+  return out;
+}
+
+/** The recipes as files for a box (path -> content). */
+export const recipeFiles = (): { path: string; data: string }[] =>
+  Object.entries(RECIPES).map(([name, file]) => ({ path: `${RECIPE_DIR}/${name}.sh`, data: readFileSync(file, 'utf8') }));
+
+/**
+ * A BusyBox shell script: pip installs `wheel` offline, the recipe's check() runs, pip uninstalls the
+ * project, and what site-packages and /usr/bin hold then is what they held before.
+ */
+export const installCheckUninstall = (project: string, wheel: string): string => `set -e
+before=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
+pip3 install -q --no-index ${BOX_WHEELS}/${wheel}
+. ${RECIPE_DIR}/${project}.sh
+check
+pip3 uninstall -q -y ${project}
+after=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
+[ "$before" = "$after" ] || { echo "left after pip uninstall:"; echo "$after" | grep -vxF "$before"; exit 1; } >&2
+`;

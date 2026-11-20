@@ -1,0 +1,149 @@
+#!/bin/sh
+# Builds a wheel that the box's pip installs, from a pinned sdist; the recipe
+# tools/toolchain/wheels/<package>.sh says what goes in and how (docs/toolchain.md,
+# Python 的 C 扩展). From the repository root, on a machine with Docker and
+# Node, after tools/toolchain/build-python.sh:
+#
+#   tools/toolchain/wheels/build.sh <package> <out-dir>
+#   PYTHON_SRC=src-py tools/toolchain/wheels/build.sh regex out/wheels
+#
+# Paths are relative to the root (the container sees it as /work). It runs two
+# steps, which can also run apart:
+#
+#   tools/toolchain/run.sh env PYTHON_SRC=src-py sh tools/toolchain/wheels/build.sh regex out/wheels c
+#   sh tools/toolchain/wheels/build.sh regex out/wheels prepare      # on the host: Node
+#
+# c, in the toolchain image, cross-compiles. The recipe's sources are downloaded
+# into $PYTHON_SRC (default src/, as for build-python.sh; wheels into its
+# wheels/) unless they are there, and checked by sha256.
+# tools/toolchain/python-cross.sh makes the target interpreter from PYTHON_DEV
+# (default out/python/python3-dev.tar.gz) and PYTHON_BUILD (default
+# $PYTHON_SRC/python-3.14.10-build/bin/python3.14; both made by build-python.sh),
+# the recipe's wheels (its build tools) are installed into it offline, and the
+# recipe's build() leaves one wheel in <out-dir>/build/<package>/dist. JOBS
+# (default: the cores there) limits parallel compiles. Run as one command,
+# H5BOX_TOOLCHAIN_IMAGE (default h5box-toolchain:w13) and H5BOX_DOCKER_ARGS go to
+# run.sh, and these variables into the container.
+#
+# prepare writes that wheel to <out-dir>/ under the same name with every .so
+# put through tools/prepare-wasm.mjs (tools/wheels.mjs repack: RECORD written
+# anew, the other files as they were; --side-asyncify when the recipe says
+# asyncify=yes), then checks it (tools/wheels.mjs check). The box takes it as
+# it is: tools/mkrootfs.mjs installs it into an image, or pip in a box
+#
+#   pip install --no-index <out-dir>/<wheel>      # or --find-links <out-dir>, or an index (wheels.mjs index)
+#
+# A recipe is a sh file that sets
+#   version    the package's version, as in the sdist's name
+#   sources    lines of "<url> <sha256>": the sdist, the C libraries built into the
+#              extension, the build tools' wheels (installed with --no-deps: list
+#              what they need too)
+#   asyncify   yes: prepare-wasm --side-asyncify (fork() and setjmp() across the
+#              extension's frames, larger and slower); no: the default
+# and defines
+#   build()    in the image, in <out-dir>/build/<package>: leaves one wheel in $dist.
+#              It has $py (the target interpreter; its bin/ is first on PATH), $src
+#              (where the sources are), $work (its own directory), $dist, $jobs,
+#              and the helpers below: unpack, pip_wheel, meson_cross.
+#   check()    in the box after pip install (BusyBox sh, python3 on PATH): uses the
+#              package and fails (non-zero exit, a traceback on stderr) when
+#              something is wrong; its last line is "<package> ok".
+#              tests/integration/wheels.test.ts runs it.
+set -eu
+[ $# -ge 2 ] || { echo "usage: build.sh <package> <out-dir> [c|prepare]" >&2; exit 2; }
+pkg=$1
+here=$(cd "$(dirname "$0")" && pwd)
+recipe="$here/$pkg.sh"
+[ -f "$recipe" ] || { echo "no recipe $recipe" >&2; exit 2; }
+asyncify=no
+# shellcheck source=/dev/null
+. "$recipe"
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+work="$out/build/$pkg"
+
+case "${3:-all}" in
+all)
+  # In the container the repository is /work: paths are relative to its root, and the
+  # container gets none of this environment but what is passed on here.
+  [ -f tools/toolchain/wheels/build.sh ] || { echo "build.sh: run it from the repository root" >&2; exit 2; }
+  H5BOX_TOOLCHAIN_IMAGE=${H5BOX_TOOLCHAIN_IMAGE:-h5box-toolchain:w13} tools/toolchain/run.sh env ${PYTHON_SRC:+PYTHON_SRC="$PYTHON_SRC"} \
+    ${PYTHON_DEV:+PYTHON_DEV="$PYTHON_DEV"} ${PYTHON_BUILD:+PYTHON_BUILD="$PYTHON_BUILD"} ${JOBS:+JOBS="$JOBS"} \
+    sh tools/toolchain/wheels/build.sh "$pkg" "$2" c
+  exec sh tools/toolchain/wheels/build.sh "$pkg" "$2" prepare
+  ;;
+c) ;;
+prepare)
+  set -- "$work"/dist/*.whl
+  [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: no single wheel in $work/dist (run the c step first)" >&2; exit 1; }
+  flag=
+  [ "$asyncify" = yes ] && flag=--side-asyncify
+  # shellcheck disable=SC2086 # no flag, or one
+  node "$here/../../wheels.mjs" repack "$1" "$out/$(basename "$1")" $flag
+  exec node "$here/../../wheels.mjs" check "$out/$(basename "$1")"
+  ;;
+*)
+  echo "usage: build.sh <package> <out-dir> [c|prepare]" >&2
+  exit 2
+  ;;
+esac
+
+command -v wali-cc >/dev/null || { echo "build.sh c: run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
+mkdir -p "${PYTHON_SRC:-src}/wheels"
+src=$(cd "${PYTHON_SRC:-src}" && pwd)
+dev=${PYTHON_DEV:-out/python/python3-dev.tar.gz}
+buildpy=${PYTHON_BUILD:-$src/python-3.14.10-build/bin/python3.14}
+jobs=${JOBS:-$(nproc)}
+
+# The sources, each checked by its sha256.
+wheels=
+echo "$sources" | while read -r url sha; do
+  [ -n "$url" ] || continue
+  f=$(basename "$url")
+  case "$f" in *.whl) f="wheels/$f" ;; esac
+  if [ ! -f "$src/$f" ]; then
+    echo "build.sh $pkg: downloading $url"
+    curl -fsSL -o "$src/$f.part" "$url"
+    mv "$src/$f.part" "$src/$f"
+  fi
+  echo "$sha  $src/$f" | sha256sum -c --quiet - || { echo "build.sh $pkg: $src/$f is not the file the recipe names" >&2; exit 1; }
+done
+for url in $(echo "$sources" | awk '$1 ~ /\.whl$/ { print $1 }'); do wheels="$wheels $src/wheels/$(basename "$url")"; done
+
+rm -rf "$work"
+mkdir -p "$work"
+dist="$work/dist"
+mkdir "$dist"
+sh "$here/../python-cross.sh" "$work/cross" "$dev" "$buildpy"
+py="$work/cross/bin/python3"
+# shellcheck disable=SC2086 # one argument per wheel
+[ -z "$wheels" ] || "$py" -m pip install -q --no-index --no-deps $wheels
+PATH="$work/cross/bin:$PATH"
+export PATH
+
+# Helpers for build().
+# unpack <file in $src>: a tarball into $work.
+unpack() {
+  tar -xf "$src/$1" -C "$work"
+}
+# pip_wheel <unpacked sdist> [pip arguments]: its wheel into $dist, built with
+# the build tools installed (no isolation, no index, no dependencies). The
+# times in the wheel's zip are the sdist's (its PKG-INFO's): the same sources
+# give the same wheel.
+pip_wheel() {
+  project=$(cd "$1" && pwd)
+  shift
+  SOURCE_DATE_EPOCH=$(stat -c %Y "$project/PKG-INFO") "$py" -m pip wheel --no-build-isolation --no-index --no-deps -w "$dist" "$project" "$@"
+}
+# meson_cross <file>: meson's cross file for the box (meson-cross.ini, the
+# target interpreter filled in), for meson-python's --cross-file.
+meson_cross() {
+  sed "s|@PYTHON@|$py|g" "$here/meson-cross.ini" >"$1"
+}
+
+cd "$work"
+start=$(date +%s)
+build
+set -- "$dist"/*.whl
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: build() left $# files in $dist, not one wheel" >&2; exit 1; }
+echo "build.sh $pkg: $(basename "$1") ($(wc -c <"$1") bytes, $(($(date +%s) - start)) s)"
