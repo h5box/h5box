@@ -109,8 +109,10 @@ whose tput and terminfo entries are installed (X11 licence); XZ Utils
 jq (MIT) with Oniguruma (BSD-2-Clause); file with its magic database
 (BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches, unzip also
 with ALT Linux's iconv patch as Ubuntu ships it (Info-ZIP licence) and with
-tools/toolchain/patches/infozip-unzip-default-charset.patch (h5box's part
-Apache-2.0 OR MIT); OpenSSH's ssh, scp and ssh-keygen, without OpenSSL
+tools/toolchain/patches/infozip-unzip-default-charset.patch and
+infozip-unzip-this-is-h5box-unzip.patch (h5box's part Apache-2.0 OR MIT; the
+latter marks the build as altered, as the Info-ZIP licence asks); OpenSSH's
+ssh, scp and ssh-keygen, without OpenSSL
 (BSD-style licences); util-linux's column (BSD-3-Clause) with libsmartcols
 (LGPL-2.1-or-later); and the IANA time zone database (public domain). Each
 is statically linked against wali-musl (MIT) and LLVM compiler-rt builtins.

@@ -32,12 +32,12 @@ node bin/h5box.mjs
 
 ## 附带的程序包
 
-不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（在 shell 里输入 `help` 列出）。预编译的程序包 `h5box-apps-0.1.0.tar.gz` 是 [v0.1.0 的 GitHub release](https://github.com/h5box/h5box/releases/tag/v0.1.0) 的附件（之后的 release 没有重编程序，不再重复附带），装上后有 BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make 等）、git、curl、Python 3.14 与 pip、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua 和 OpenSSH 客户端。各程序的许可与对应源码（同一个 release 的 `h5box-apps-0.1.0-source.tar`）见附件里的 `THIRD-PARTY.md` 与 [`docs/third-party-programs.md`](docs/third-party-programs.md)。
+不装时，box 里只有自带的工具箱：一个简易 shell 加三十多个命令（在 shell 里输入 `help` 列出）。预编译的程序包 `h5box-apps-0.3.0.tar.gz` 是 [v0.3.0 的 GitHub release](https://github.com/h5box/h5box/releases/tag/v0.3.0) 的附件（没有重编程序的 release 不重复附带：v0.2.0 用的是 v0.1.0 的那一个），装上后有 BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make 等）、git、curl、Python 3.14 与 pip、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua 和 OpenSSH 客户端。各程序的许可与对应源码（同一个 release 的 `h5box-apps-0.3.0-source.tar`）见附件里的 `THIRD-PARTY.md` 与 [`docs/third-party-programs.md`](docs/third-party-programs.md)。
 
 把附件放在仓库根目录，解进 `demo/apps/`（原有的文件保留，同名的替换），再重新构建：
 
 ```bash
-tar -xzf h5box-apps-0.1.0.tar.gz -C demo --strip-components=1 h5box-apps-0.1.0/apps
+tar -xzf h5box-apps-0.3.0.tar.gz -C demo --strip-components=1 h5box-apps-0.3.0/apps
 ```
 
 ```bash
