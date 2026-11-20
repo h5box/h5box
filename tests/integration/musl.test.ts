@@ -58,6 +58,32 @@ describe('a program linked against wali-musl', () => {
     );
   });
 
+  // --- dynamic loading (begin) ---
+  it('starts a program that uses dlopen() before the runtime can load libraries: dlopen fails with a reason', async () => {
+    const r = await t.exec(['musl-dl']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(
+      r.stdout,
+      [
+        'dlopen: NULL',
+        'other thread: dlerror (null)',
+        'dlerror: libnothing.so: dynamic loading is not supported yet',
+        'dlerror again: (null)',
+        'dlopen(NULL): a handle',
+        'dlsym: NULL, printf: dynamic loading is not supported yet',
+        'dlsym with a bad handle: invalid library handle',
+        "dlclose(NULL's handle): 0",
+        'dlinfo: -1 dlinfo is not supported',
+        'dladdr: 0',
+        'long double: 1.18973e+4932 0.333333333333333333333333333333 1',
+        '',
+      ].join('\n'),
+    );
+    // The four imports are implemented: none of them is reported as missing.
+    assert.ok(!t.logs.some((l) => l.includes('h5box_dl')), t.logs.join('\n'));
+  });
+  // --- dynamic loading (end) ---
+
   it("ignores a signal set to wali-musl's SIG_IGN (-2)", async () => {
     const r = await t.exec(['musl-hello', 'sigign']);
     assert.equal(r.signal, null, t.logs.join('\n'));
