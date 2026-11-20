@@ -267,7 +267,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 测试自己的竞争，已修：ffmpeg 的 SIGINT 用例按固定 2 秒发信号（集成 8 路时 2 遍都失败）、http:// 用例不等 httpd 监听、
   make 用例比 `-j2` 的输出顺序、worker 里在子进程的 `exit` 读输出（集成单独跑 6 路时 1 次）、单元列树时碰上浏览器步骤的临时文件、
   `/dev/webcodecs` 协议检查靠假编解码器每帧 5 ms 让 FLUSH 之后的 send 碰上排空（改成排空要等程序再收一次才结束，`holdflush`）、
-  `workers.test.ts` 的 fork 炸弹在 1.5 秒后断言忙着的 Worker 多于 16 个（一批的门槛里见过 15 个；改成之后等到条件成立）。
+  `workers.test.ts` 的 fork 炸弹在 1.5 秒后断言忙着的 Worker 多于 16 个（一批的门槛里见过 15 个；改成之后等到条件成立）、
+  Python 的 `http.server` 用例在后台任务自己打开 `server.log` 之前就 `grep` 它（stderr 多一行 No such file，集成整套 1 次；先建好文件）。
 - 产品的问题，已修：WebKit 里 fork 炸弹一步的控制台多出 `kernel bug in fork`（1 次，d8351cf 那一轮）。页面的共享内存用尽时
   内核给子进程要系统调用通道（1 MiB）失败，没按 `ENOMEM` 处理，子进程却已登记：父进程得到 `EIO`，等这个子进程等不完。通道改在
   登记之前要，要不到即 `ENOMEM`；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（`limits.test.ts`、`nodejs-workers.test.ts`）。

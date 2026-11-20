@@ -119,7 +119,9 @@ describe('python (built with tools/toolchain/build-python.sh)', { skip: !ready }
   });
 
   it('python3 -m http.server is reachable through a portal', async () => {
-    await sh(t, `${PY_VARS}mkdir -p www && echo 'served by Python' > www/page.txt
+    // The log is there before the server starts: the shell opens it for the job in the job's own process, which may
+    // not have run yet when grep first looks (grep would say so on stderr).
+    await sh(t, `${PY_VARS}mkdir -p www && echo 'served by Python' > www/page.txt && : > server.log
       python3 -u -m http.server 8000 -d www > server.log 2>&1 &
       echo $! > server.pid
       until grep -q 'Serving HTTP' server.log; do sleep 0.1; done`);
