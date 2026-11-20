@@ -96,6 +96,16 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
     assert.deepEqual(warnings, ['wheels: needs numpy, which the image does not have', 'wheels: needs six, which the image does not have']);
   });
 
+  it('mkrootfs --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection warns of nothing: the image has all that pydantic needs', { skip: !wheels.has('pydantic') && 'no wheel of pydantic' }, async () => {
+    const warnings: string[] = [];
+    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w.replace(/ \S+\.whl /, ' '));
+    await rootfsEntries({ appsDir: APPS_DIR, wheels: ['pydantic', 'pydantic-core', 'annotated-types', 'typing-extensions', 'typing-inspection'], onWarning });
+    assert.deepEqual(warnings, []);
+    await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pydantic', 'annotated-types', 'typing-inspection'], onWarning });
+    // pydantic's two, then typing-inspection's.
+    assert.deepEqual(warnings, ['pydantic-core', 'typing-extensions', 'typing-extensions'].map((p) => `wheels: needs ${p}, which the image does not have`));
+  });
+
   it('pandas and numpy: the libraries a process loads; each of their 64 extension modules imported, the 64th library is an ImportError and the interpreter goes on', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
     const out = await sh(
       t,
@@ -149,7 +159,9 @@ EOF`,
     const list = await sh(t, 'pip3 list -v --disable-pip-version-check 2>/dev/null');
     for (const [project, wheel] of wheels) {
       const version = wheel.split('-')[1];
-      assert.match(list, new RegExp(`^${project}\\s+${version.replace(/\./g, '\\.')}\\s+/usr/lib/python3\\.14/site-packages\\s+mkrootfs$`, 'im'), list);
+      // pip lists the name its metadata gives (pydantic_core, typing_extensions): -, _ and . are one (PEP 503).
+      const name = project.replace(/-/g, '[-_.]');
+      assert.match(list, new RegExp(`^${name}\\s+${version.replace(/\./g, '\\.')}\\s+/usr/lib/python3\\.14/site-packages\\s+mkrootfs$`, 'im'), list);
     }
     const project = projects.includes('regex') ? 'regex' : projects[0];
     const again = await sh(t, `pip3 install --no-index ${project} 2>&1`);

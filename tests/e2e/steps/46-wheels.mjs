@@ -1,7 +1,7 @@
-// numpy and pandas in the browser, from their wheels (tools/toolchain/wheels/; the program package brings them in
+// numpy, pandas and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the program package brings them in
 // demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import numpy and compute;
-// boxes booted from images with numpy, and with numpy and pandas, installed (mkrootfs --wheels), which import
-// them right away. It reports the times of the import (the first in a box, then again), the memory of the
+// boxes booted from images with numpy, with numpy and pandas, and with pydantic (its core in Rust) installed
+// (mkrootfs --wheels), which import them right away. It reports the times of the import (the first in a box, then again), the memory of the
 // process, how many libraries it loads, and what the image sends for booting and for the import. Skipped
 // without python3 that loads extension modules, or without the wheels.
 import { randomBytes } from 'node:crypto';
@@ -40,6 +40,26 @@ status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlin
 print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with read_csv, groupby and rolling")
 `;
 const RESULT_PANDAS = /^\{'a': 199600, 'b': 200000, 'c': 99900\} 994\.5 2026-11-20 16:00:00\+00:00\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with read_csv, groupby and rolling\n$/;
+/** The same for pydantic (its core is written in Rust): a model, validation from JSON, a JSON round trip, an error. */
+const USE_PYDANTIC = `
+import sys, time
+t = time.perf_counter()
+from pydantic import BaseModel, Field, ValidationError
+ms = (time.perf_counter() - t) * 1000
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
+class Item(BaseModel):
+    n: int = Field(gt=0)
+    tags: list[str] = []
+item = Item.model_validate_json('{"n": 9223372036854775808, "tags": ["a"]}')
+try:
+    Item(n=0)
+except ValidationError as e:
+    error = e.errors()[0]["type"]
+print(item.n, Item.model_validate_json(item.model_dump_json()) == item, error)
+status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
+print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {libs()} libraries with a model")
+`;
+const RESULT_PYDANTIC = /^9223372036854775808 True greater_than\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries with a model\n$/;
 
 export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');
@@ -157,5 +177,16 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
   await step(PANDAS, async () => {
     const figures = await imageBoxes({ pandas: ['numpy', 'pandas', 'python-dateutil', 'six'] }, { pandas: { code: USE_PANDAS, result: RESULT_PANDAS } });
     if (plain) assert.equal(figures.pandas.first, plain.first);
+  });
+
+  const PYDANTIC = 'pydantic: a box booted from an image with pydantic and pydantic-core (Rust) installed imports it right away and validates; what the image sends';
+  const without = ['pydantic', 'pydantic_core', 'annotated_types', 'typing_extensions', 'typing_inspection'].filter((p) => !wheelOf(p));
+  if (without.length) return skip(PYDANTIC, `no wheel of ${without.join(', ')} in demo/apps/wheels (a program package before apps-d6r)`);
+  await step(PYDANTIC, async () => {
+    const figures = await imageBoxes(
+      { pydantic: ['pydantic', 'pydantic-core', 'annotated-types', 'typing-extensions', 'typing-inspection'] },
+      { pydantic: { code: USE_PYDANTIC, result: RESULT_PYDANTIC } },
+    );
+    if (plain) assert.equal(figures.pydantic.first, plain.first);
   });
 }

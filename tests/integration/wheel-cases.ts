@@ -27,6 +27,12 @@ export const RECIPES: Record<string, string> = {
   'python-dateutil': join(import.meta.dirname, '../../tools/toolchain/wheels/python-dateutil.sh'),
   pandas: join(import.meta.dirname, '../../tools/toolchain/wheels/pandas.sh'),
   jiter: join(import.meta.dirname, '../../tools/toolchain/wheels/jiter.sh'),
+  'typing-extensions': join(import.meta.dirname, '../../tools/toolchain/wheels/typing-extensions.sh'),
+  'pydantic-core': join(import.meta.dirname, '../../tools/toolchain/wheels/pydantic-core.sh'),
+  'annotated-types': join(import.meta.dirname, '../../tools/toolchain/wheels/annotated-types.sh'),
+  'typing-inspection': join(import.meta.dirname, '../../tools/toolchain/wheels/typing-inspection.sh'),
+  pydantic: join(import.meta.dirname, '../../tools/toolchain/wheels/pydantic.sh'),
+  'rpds-py': join(import.meta.dirname, '../../tools/toolchain/wheels/rpds-py.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
@@ -46,7 +52,7 @@ export const recipeFiles = (): { path: string; data: string }[] =>
 
 /**
  * A BusyBox shell script: pip installs `wheel` offline, with what it needs from the same directory
- * (pandas: numpy, python-dateutil, six), the recipe's check() runs, pip uninstalls all it installed,
+ * (pandas: numpy, python-dateutil, six; pydantic: pydantic-core and three more), the recipe's check() runs, pip uninstalls all it installed,
  * and what site-packages and /usr/bin hold then is what they held before.
  */
 export const installCheckUninstall = (project: string, wheel: string): string => `set -e
