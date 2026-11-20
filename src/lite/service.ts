@@ -7,13 +7,14 @@
 // (commands, loop iterations) or at the command's deadline, never blocking
 // the page.
 
-import { Bash, defineCommand, getCommandNames, InMemoryFs, MountableFs, type CommandName, type CustomCommand, type FsStat, type ResolvedCommandContext } from 'just-bash/browser';
+import { Bash, defineCommand, getCommandNames, InMemoryFs, type CommandName, type CustomCommand, type FsStat, type ResolvedCommandContext } from 'just-bash/browser';
 import { H5BoxError, serializeError, type CallMessage, type FromKernelWorker, type PingMessage } from '../api/link.ts';
 import { OutputBuffer } from '../api/output.ts';
 import type { HostCommandEvent } from '../kernel/hostcmd.ts';
 import { E } from '../shared/errno.ts';
 import { DEFAULT_MAX_COMMAND_CALLS, HOST_COMMAND_NAME } from '../shared/hostcmd.ts';
 import { DirMounts, latin1Bytes, latin1String, within, type DirSpec } from './dirfs.ts';
+import { LinkFs } from './linkfs.ts';
 import { liteNotes } from './notes.ts';
 import './shell-hooks.ts';
 import type { FileEntry, FileStat, LiteBootMessage, LiteExecReply, LiteExecRequest, LiteInfo, MountInfo } from './protocol.ts';
@@ -101,8 +102,8 @@ interface HostCall {
 
 export class LiteService {
   readonly info: LiteInfo;
-  /** Memory, with the page's directories mounted into it (dirfs.ts). */
-  private readonly fs: MountableFs;
+  /** Memory, with the page's directories mounted into it (dirfs.ts), its links followed into either (linkfs.ts). */
+  private readonly fs: LinkFs;
   private readonly mounts: DirMounts;
   private readonly commands: CommandName[];
   private readonly hostname: string;
@@ -124,7 +125,7 @@ export class LiteService {
     // hostname and whoami are just-bash's names too: this box answers them itself (ownCommands).
     const commands = [...new Set([...this.commands, 'hostname', 'whoami'])].sort();
     memory.writeFileSync(NOTES, liteNotes(commands));
-    this.fs = new MountableFs({ base: memory });
+    this.fs = new LinkFs({ base: memory });
     this.mounts = new DirMounts(this.fs);
     this.info = { reason: boot.reason, commands };
   }
@@ -156,9 +157,10 @@ export class LiteService {
     }, timeoutMs);
     try {
       // The mounts whose changes need a grant this command line has not got: read-only to it alone.
-      const front = this.mounts.withoutGrants(req.writable);
+      const front = await this.mounts.withoutGrants(req.writable);
       const bash = new Bash({
-        fs: front.length ? new MountableFs({ base: this.fs, mounts: front }) : this.fs,
+        // In front of the links too: a link into such a mount ends in what this command line sees of it.
+        fs: front.length ? new LinkFs({ base: this.fs, mounts: front }, (path) => this.fs.isMountPoint(path)) : this.fs,
         cwd: req.cwd,
         env: req.env,
         commands: this.commands,
@@ -386,7 +388,7 @@ export class LiteService {
 
   /** EBUSY while a file operation on it is under way, or a command line started in it runs. */
   unmount(path: string): Promise<void> {
-    return fsCall(async () => this.mounts.unmount(path, (at) => [...this.runs.values()].some((r) => within(r.cwd, at))));
+    return fsCall(() => this.mounts.unmount(path, (at) => [...this.runs.values()].some((r) => within(r.cwd, at))));
   }
 
   /** box.invalidate(): what the box knows of `path` on a mount is asked again at the next look. */

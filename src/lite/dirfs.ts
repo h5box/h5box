@@ -16,10 +16,11 @@
 // Unlike there: every file shows 0755 (just-bash runs a file only if its mode says it may; a full box
 // runs any and shows 0644), names do not fold case, and no observer tells of changes made outside.
 
-import type { CpOptions, CreateExclusiveOptions, FileContent, FsStat, IFileSystem, MkdirOptions, MountableFs, RmOptions } from 'just-bash/browser';
+import type { CpOptions, CreateExclusiveOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser';
 import type { MountInfo } from '../api/h5box.ts';
 import { portAccess, RECHECK_MS, type DirAccess } from '../shared/dir-access.ts';
 import { E, errnoName, KError } from '../shared/errno.ts';
+import type { LinkFs } from './linkfs.ts';
 
 /** The largest file a mount gives the shell: read whole into the worker (just-bash's strings go no longer). */
 export const READ_MAX = 64 << 20;
@@ -629,12 +630,12 @@ export interface DirSpec {
   name: string;
 }
 
-/** The directories mounted into a lite box's file system, by where. */
+/** The directories mounted into a lite box's file system, by where: the path of each with no link on it. */
 export class DirMounts {
-  private readonly fs: MountableFs;
+  private readonly fs: LinkFs;
   private readonly mounted = new Map<string, DirFs>();
 
-  constructor(fs: MountableFs) {
+  constructor(fs: LinkFs) {
     this.fs = fs;
   }
 
@@ -655,8 +656,9 @@ export class DirMounts {
       spec.port.close?.();
       throw new KError(E.INVAL, "a read-only mount cannot be writable: 'granted'");
     }
-    const at = absolute(path);
+    let at: string;
     try {
+      at = await this.fs.where(absolute(path));
       this.free(at);
       const st = await this.fs.stat(at).catch(() => null);
       if (st && !st.isDirectory) throw new KError(E.NOTDIR, `${at} is not a directory`);
@@ -695,11 +697,11 @@ export class DirMounts {
    * What a command line with grants for the mounts at `writable` (mount points; EINVAL for any other path) sees
    * in front of the box's file system: each mount whose changes need a grant it has not got, read-only.
    */
-  withoutGrants(writable: unknown): { mountPoint: string; filesystem: IFileSystem }[] {
+  async withoutGrants(writable: unknown): Promise<{ mountPoint: string; filesystem: IFileSystem }[]> {
     if (writable !== undefined && writable !== null && !Array.isArray(writable)) throw new KError(E.INVAL, 'writable must be a list of mount points');
     const granted = new Set<string>();
     for (const p of (writable as unknown[] | null | undefined) ?? []) {
-      const at = typeof p === 'string' && p !== '' ? absolute(p) : '';
+      const at = typeof p === 'string' && p !== '' ? await this.fs.where(absolute(p)) : '';
       if (!this.mounted.has(at)) throw new KError(E.INVAL, `writable: ${String(p)} is not where a directory is mounted`);
       granted.add(at);
     }
@@ -720,8 +722,8 @@ export class DirMounts {
   }
 
   /** Unmounts what mount() mounted at `path`: EBUSY while a file operation on it is under way or `inUse` says so. */
-  unmount(path: string, inUse: (at: string) => boolean): void {
-    const at = absolute(path);
+  async unmount(path: string, inUse: (at: string) => boolean): Promise<void> {
+    const at = await this.fs.where(absolute(path));
     const dir = this.mounted.get(at);
     if (!dir) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
     if (dir.busy > 0 || inUse(at)) throw new KError(E.BUSY, `${path} is in use`);

@@ -505,3 +505,174 @@ describe('lite box: mounted directories', () => {
     assert.equal(await failure(t.box.readFile('/mnt/again/a.txt')), 'H5BoxError EIO');
   });
 });
+
+describe('lite box: symbolic links', () => {
+  /** What the box has under `dirs`, as find lists it (a link by its name: find does not go into one). */
+  const found = async (box: LiteBox, dirs: string): Promise<string[]> => (await box.exec(`find ${dirs} | sort`)).stdout.trim().split('\n');
+
+  it('reads and changes what a link points to, through a link to a directory and through one to a file', async () => {
+    const box = await lite();
+    await box.createDirectory('/root/dir/sub', { recursive: true });
+    await box.symlink('/root/dir', '/tmp/abs');
+    await box.symlink('../root/dir/sub', '/tmp/rel');
+    // The box's own calls.
+    await box.writeFile('/tmp/abs/api.txt', 'page\n');
+    await box.writeFile('/tmp/rel/deep/api.txt', 'deep\n');
+    assert.equal(await box.readFile('/root/dir/api.txt', 'utf-8'), 'page\n');
+    assert.equal(await box.readFile('/tmp/abs/sub/deep/api.txt', 'utf-8'), 'deep\n');
+    assert.deepEqual((await box.readDirectory('/tmp/abs')).map((e) => e.name), ['api.txt', 'sub']);
+    assert.deepEqual((await box.readDirectory('/tmp/abs/sub/deep')).map((e) => e.name), ['api.txt']);
+    await box.createDirectory('/tmp/abs/made');
+    await box.rename('/tmp/abs/api.txt', '/tmp/rel/moved.txt');
+    await box.chmod('/tmp/rel/moved.txt', 0o600);
+    assert.deepEqual([(await box.stat('/root/dir/sub/moved.txt')).mode, (await box.stat('/root/dir/made')).type], [0o600, 'directory']);
+    await box.remove('/tmp/abs/made');
+    assert.equal(await box.exists('/root/dir/made'), false);
+    // The shell: redirections and the commands that change files.
+    const r = await box.exec('cd /tmp && echo one > abs/sh.txt && echo two >> abs/sh.txt && mkdir abs/d && cp abs/sh.txt rel/copy.txt && mv abs/d rel/d2 && touch abs/t && ln -s sh.txt abs/l && cat abs/l rel/copy.txt && cd rel && pwd && ls');
+    assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, '', 'one\ntwo\none\ntwo\n/tmp/rel\ncopy.txt\nd2\ndeep\nmoved.txt\n']);
+    // A link to a file: what is written goes where it points, and it stays a link; one to nothing yet makes the file.
+    await box.symlink('/root/dir/sh.txt', '/tmp/file');
+    await box.symlink('/root/dir/later.txt', '/tmp/later');
+    assert.equal(await box.exists('/tmp/later'), false);
+    await box.writeFile('/tmp/file', 'through\n');
+    await box.writeFile('/tmp/later', 'now\n');
+    assert.equal((await box.exec('echo more >> /tmp/file; cat /root/dir/sh.txt /root/dir/later.txt')).stdout, 'through\nmore\nnow\n');
+    assert.deepEqual((await box.readDirectory('/tmp')).map((e) => `${e.name} ${e.type}`), ['abs symlink', 'file symlink', 'later symlink', 'rel symlink']);
+    // Every file is where it was put, once: none under the name it was written by.
+    assert.deepEqual(await found(box, '/root/dir /tmp'), [
+      '/root/dir',
+      '/root/dir/l',
+      '/root/dir/later.txt',
+      '/root/dir/sh.txt',
+      '/root/dir/sub',
+      '/root/dir/sub/copy.txt',
+      '/root/dir/sub/d2',
+      '/root/dir/sub/deep',
+      '/root/dir/sub/deep/api.txt',
+      '/root/dir/sub/moved.txt',
+      '/root/dir/t',
+      '/tmp',
+      '/tmp/abs',
+      '/tmp/file',
+      '/tmp/later',
+      '/tmp/rel',
+    ]);
+    // cp without -r opens what it copies and what it writes over: a link gives way to its file at either end (a
+    // relative one would point nowhere from where the copy is); with -r a link is copied as a link.
+    const cp = await box.exec('cd /tmp && ln -s ../root/dir/sh.txt near && mkdir /root/cp && cp near /root/cp/copy.txt && cat /root/cp/copy.txt && echo new > new.txt && cp new.txt later && cat /root/dir/later.txt && cp -r near /root/cp/near && readlink later /root/cp/near');
+    assert.deepEqual([cp.exitCode, cp.stderr, cp.stdout], [0, '', 'through\nmore\nnew\n/root/dir/later.txt\n../root/dir/sh.txt\n']);
+    assert.deepEqual((await box.readDirectory('/root/cp')).map((e) => `${e.name} ${e.type}`), ['copy.txt file', 'near symlink']);
+    // Removing or renaming a link takes the link, not what it points to.
+    await box.remove('/tmp/abs');
+    await box.rename('/tmp/rel', '/tmp/other');
+    assert.equal(await box.readFile('/tmp/other/copy.txt', 'utf-8'), 'one\ntwo\n');
+    assert.deepEqual([await box.exists('/tmp/abs'), await box.exists('/root/dir/sh.txt')], [false, true]);
+    // Links in a circle.
+    await box.symlink('/tmp/b', '/tmp/a');
+    await box.symlink('/tmp/a', '/tmp/b');
+    assert.equal(await failure(box.writeFile('/tmp/a/x', '')), 'H5BoxError ELOOP');
+    assert.equal(await failure(box.readFile('/tmp/a')), 'H5BoxError ELOOP');
+    assert.equal(await box.exists('/tmp/a'), false);
+    assert.notEqual((await box.exec('echo x > /tmp/a/x')).exitCode, 0);
+  });
+
+  it('reaches a mounted directory through a link to it: what the handle has, and every change through the handle', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n', 'sub/b.txt': 'b\n' });
+    const box = await lite();
+    const calls = new Map<string, number>();
+    await box.mount('/mnt/orders', { type: 'directory', handle: fakeDirHandle(dir, { calls }) });
+    await box.symlink('/mnt/orders', '/tmp/link');
+    await box.symlink('/mnt/orders/sub/b.txt', '/tmp/b');
+    await box.symlink('link/sub', '/tmp/two');
+    assert.equal(await box.readFile('/tmp/link/a.txt', 'utf-8'), 'a\n');
+    assert.equal(await box.readFile('/tmp/two/b.txt', 'utf-8'), 'b\n');
+    assert.deepEqual((await box.readDirectory('/tmp/link')).map((e) => `${e.name} ${e.type}`), ['a.txt file', 'sub directory']);
+    assert.deepEqual([(await box.stat('/tmp/link')).type, (await box.stat('/tmp/b')).size], ['directory', 2]);
+    // The box's own calls, then the shell's.
+    await box.writeFile('/tmp/link/api.txt', 'page\n');
+    await box.writeFile('/tmp/b', 'B\n');
+    assert.deepEqual([hostText(dir, 'api.txt'), hostText(dir, 'sub/b.txt'), calls.get('createWritable')], ['page\n', 'B\n', 2]);
+    const r = await box.exec('cd /tmp/link && pwd -P && ls && cat a.txt /tmp/two/b.txt && echo sh > sh.txt && echo more >> /tmp/b && mkdir d && mv sh.txt d/ && rm a.txt && ls /tmp/link /tmp/link/d');
+    assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, '', '/mnt/orders\na.txt\napi.txt\nsub\na\nB\n/tmp/link:\napi.txt\nd\nsub\n\n/tmp/link/d:\nsh.txt\n']);
+    assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), ['api.txt', 'd', path.join('d', 'sh.txt'), 'sub', path.join('sub', 'b.txt')]);
+    assert.equal(hostText(dir, 'sub/b.txt'), 'B\nmore\n');
+    // cp of a link to a file copies the file: into the mount and out of it.
+    const cp = await box.exec('cp /tmp/b /tmp/link/copy.txt && cp /tmp/b /tmp/out.txt && cat /tmp/out.txt');
+    assert.deepEqual([cp.exitCode, cp.stderr, cp.stdout], [0, '', 'B\nmore\n']);
+    assert.deepEqual([hostText(dir, 'copy.txt'), (await box.stat('/tmp/out.txt')).type], ['B\nmore\n', 'file']);
+    // With -r the link is copied as a link, which the mount does not hold.
+    const linked = await box.exec('cp -r /tmp/b /tmp/link/b.link');
+    assert.deepEqual([linked.exitCode, /EPERM/.test(linked.stderr), fs.existsSync(path.join(dir, 'b.link'))], [1, true, false], linked.stderr);
+    // The mount holds no links, by whichever name.
+    assert.equal(await failure(box.symlink('a.txt', '/tmp/link/l')), 'H5BoxError EPERM');
+    // Nothing went into the memory the mount covers: unmounted, the links point at an empty directory.
+    await box.unmount('/mnt/orders');
+    assert.deepEqual(await found(box, '/mnt /tmp'), ['/mnt', '/mnt/orders', '/tmp', '/tmp/b', '/tmp/link', '/tmp/out.txt', '/tmp/two']);
+    assert.equal(await failure(box.readFile('/tmp/link/api.txt')), 'H5BoxError ENOENT');
+  });
+
+  it('keeps a mount read-only, or in need of a grant, through a link to it; what the handle refuses is refused', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n' });
+    const box = await lite();
+    const calls = new Map<string, number>();
+    let permission = 'granted';
+    const handle = () => fakeDirHandle(dir, { calls, permission: (mode) => (mode === 'readwrite' ? permission : 'granted') });
+    const changes = () => ['createWritable', 'createWritable(keep)', 'getFileHandle(create)', 'getDirectoryHandle(create)', 'removeEntry', 'move'].reduce((n, k) => n + (calls.get(k) ?? 0), 0);
+    await box.mount('/mnt/ro', { type: 'directory', handle: handle() }, { readOnly: true });
+    await box.mount('/mnt/g', { type: 'directory', handle: handle() }, { writable: 'granted' });
+    await box.symlink('/mnt/ro', '/tmp/ro');
+    await box.symlink('/mnt/g', '/tmp/g');
+    await box.symlink('/mnt/g/a.txt', '/tmp/ga');
+    // Read-only: by the box's own calls and by the shell.
+    assert.equal(await failure(box.writeFile('/tmp/ro/n.txt', 'x')), 'H5BoxError EROFS');
+    assert.equal(await failure(box.remove('/tmp/ro/a.txt')), 'H5BoxError EROFS');
+    for (const command of ['echo x > /tmp/ro/n.txt', 'echo x >> /tmp/ro/a.txt', 'mkdir /tmp/ro/d', 'rm /tmp/ro/a.txt', 'cp /tmp/ro/a.txt /tmp/ro/c.txt', 'mv /tmp/ro/a.txt /tmp/ro/c.txt']) {
+      const r = await box.exec(command);
+      assert.notEqual(r.exitCode, 0, command);
+      assert.match(r.stderr, /EROFS|[Rr]ead-only/, `${command}: ${r.stderr}`);
+    }
+    // In need of a grant: a command line without one is refused as on a read-only mount, by either link.
+    for (const command of ['echo x > /tmp/g/n.txt', 'echo x >> /tmp/ga', ': > /tmp/ga', 'rm /tmp/g/a.txt', 'mkdir /tmp/g/d', 'cd /tmp/g && echo x > n.txt']) {
+      const r = await box.exec(command);
+      assert.notEqual(r.exitCode, 0, command);
+      assert.match(r.stderr, /EROFS|[Rr]ead-only/, `${command}: ${r.stderr}`);
+    }
+    assert.equal((await box.exec('cat /tmp/ro/a.txt /tmp/g/a.txt /tmp/ga')).stdout, 'a\na\na\n');
+    assert.deepEqual([changes(), fs.readdirSync(dir), hostText(dir, 'a.txt')], [0, ['a.txt'], 'a\n']);
+    // With the grant, and the embedder's own calls.
+    const granted = await box.exec('echo x > /tmp/g/n.txt && echo more >> /tmp/ga', { writable: ['/mnt/g'] });
+    assert.equal(granted.exitCode, 0, granted.stderr);
+    await box.writeFile('/tmp/g/api.txt', 'page\n');
+    assert.deepEqual([hostText(dir, 'n.txt'), hostText(dir, 'a.txt'), hostText(dir, 'api.txt')], ['x\n', 'a\nmore\n', 'page\n']);
+    // The handle's own word (the embedder asks its user there): EACCES, as on a full box.
+    permission = 'denied';
+    tick();
+    assert.equal(await failure(box.writeFile('/tmp/g/refused.txt', 'x')), 'H5BoxError EACCES');
+    assert.equal(fs.existsSync(path.join(dir, 'refused.txt')), false);
+    // Nothing of all this is in the box's memory.
+    assert.deepEqual(await found(box, '/tmp'), ['/tmp', '/tmp/g', '/tmp/ga', '/tmp/ro']);
+  });
+
+  it('mounts a directory where the path given leads, by whichever name it is then reached, granted or unmounted', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n' });
+    const box = await lite();
+    await box.createDirectory('/root/real');
+    await box.symlink('/root/real', '/tmp/link');
+    const info = await box.mount('/tmp/link/proj', { type: 'directory', handle: fakeDirHandle(dir) }, { writable: 'granted' });
+    assert.deepEqual([info.path, info.files], ['/tmp/link/proj', 1]);
+    assert.equal(await box.readFile('/tmp/link/proj/a.txt', 'utf-8'), 'a\n');
+    assert.equal(await box.readFile('/root/real/proj/a.txt', 'utf-8'), 'a\n');
+    // A grant names the mount by either name; without one, neither name changes it.
+    assert.equal((await box.exec('echo x > /root/real/proj/n.txt', { writable: ['/tmp/link/proj'] })).exitCode, 0);
+    assert.equal((await box.exec('echo y > /tmp/link/proj/m.txt', { writable: ['/root/real/proj'] })).exitCode, 0);
+    for (const name of ['/tmp/link/proj', '/root/real/proj']) assert.match((await box.exec(`echo z > ${name}/z.txt`)).stderr, /Read-only/, name);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['a.txt', 'm.txt', 'n.txt']);
+    // The same place by its other name is taken; a link into the mount is inside it.
+    assert.equal(await failure(box.mount('/root/real/proj', { type: 'directory', handle: fakeDirHandle(tempDir()) })), 'H5BoxError EBUSY');
+    await box.symlink('/root/real/proj', '/tmp/in');
+    assert.equal(await failure(box.mount('/tmp/in/sub', { type: 'directory', handle: fakeDirHandle(tempDir()) })), 'H5BoxError EOPNOTSUPP');
+    await box.unmount('/root/real/proj');
+    assert.deepEqual([await box.exists('/tmp/link/proj/a.txt'), await failure(box.unmount('/tmp/link/proj'))], [false, 'H5BoxError EINVAL']);
+  });
+});
