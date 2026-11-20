@@ -18,7 +18,7 @@
   Node 用 `--net direct`；免网关 fetch 网络（`network: { fetch }`，`net/fetch*.ts`：tlsproxy 终结 TLS，`inject`、
   按主机的 `handler`、`allow` 白名单、`route.ts` 分流）；不许跨域的站点（git）经 `tools/cors-proxy.mjs`（用户自己部署）。
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
-  `enablePortals({ csp })` 追加嵌入方的 CSP（非边界）；`box.stopPortal(port)` 按端口停服务；`box.share` 经 `relay/` 分享。
+  `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
 - 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
   `shared/dir-access.ts`；执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写；页面改了之后调 `box.invalidate`。
@@ -72,7 +72,7 @@ h5box/
 │   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问、统计、hosts（主机名匹配）；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
-│   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、公网分享
+│   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
@@ -189,9 +189,9 @@ flowchart TB
 - 程序都要过 `tools/prepare-wasm.mjs`（Asyncify 与循环头信号检查，可原地重跑）；Binaryen 不开 `Features.All`。无 libc
   的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
 - 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）默认关闭；`boot()` 默认也没有网络（演示页开 fetch 网络）。
-- frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，令牌、密钥、凭据都留在嵌入方；box 自己停止只走
-  `WorkerLink.stop` 与 `onFailure`；探活看 frame 主线程与 box 的 Worker，回过且都不回才判定。Portal 的 CSP 写在 SW 的
-  注册地址里（一个源一条，后注册的生效），SW 替 box 发的响应只从 `sw.ts` 的 `boxResponse()` 出（单元测试守着）。
+- frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，凭据都留在嵌入方；box 自己停止只走
+  `WorkerLink.stop` 与 `onFailure`；探活两处都不回才判定。Portal 的 CSP 写在 SW 的注册地址里（一个源一条），SW 替 box 发的
+  响应只从 `boxResponse()` 出；截图的重画代码只在按需载入的 `portal.capture.js`，文档只认 SW 转来的请求，图当不可信内容核对。
 - 精简 box：just-bash 版本钉死（构建时补丁对不上即失败）；它的原生可选依赖经 overrides 指空包。
 - 网络协议类功能的测试要有不是自家实现的对端（原生 Node/OpenSSL；HTTP/2 的在 `h2-cases.ts`），合并前在工作站对真实站点
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。

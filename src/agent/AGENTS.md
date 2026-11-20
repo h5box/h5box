@@ -19,6 +19,9 @@
   远程经 `audit.note` 写（`source: 'remote'`，每 box 50/s），`audit.read` 分组要页面放开；`kit.auditNote` 公开。
 - 搜索：模型给的通配经 `files.ts` 的 `globPattern`（长度 1024、`globShape` 的形状上限），glob 与 grep 至多
   `searchTimeMs`（默认 10 秒，到点给部分结果与 `stoppedAfterMs`），`walk.ts` 每 50 ms 让出一次事件循环。
+- 读图片（`docs/agent.md` 的“读图片”）：`image.ts` 按字节认 PNG、JPEG、WebP、GIF，从文件头读宽高并核对结构；
+  `Files.read` 带 `image` 返回 `ImageRead`，`Toolkit.imageOutput` 写给模型的那一行，各适配按自己的 API 带上图；
+  页面里用 `canvasResizer` 缩放，Node 用嵌入方的 `resize`；`images: false` 时图片照旧是 binary file。
 - 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
   远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），
@@ -26,7 +29,8 @@
 - 核心验证命令：`node --test tests/unit/agent*.test.ts`；`node --test --test-concurrency=1` 跑
   `tests/integration/agent*.test.ts`（镜像按 `demo/apps` 现打，会话的用例缺 BusyBox 即跳过；三种适配在本地与远程
   逐项比对；真实 WebSocket、MCP、边车）与 `audit.test.ts` 的工具与远程部分；浏览器
-  `STEPS='80-agent|81-agent-remote' npm run test:e2e`；宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
+  `STEPS='80-agent|81-agent-remote|83-agent-images' npm run test:e2e`；
+  宿主侧搜索的代价 `tests/e2e/agent-bench.mjs`。
 
 ## 项目目录树
 ```text
@@ -38,6 +42,7 @@ src/agent/           禁：绕过公共 API 碰 box（从 src/kernel、src/lite 
 ├── files.ts         按行读、写、精确替换、插入、列目录、stat、glob、grep；通配的读法与上限（globPattern）
 ├── walk.ts          宿主侧走树：守 .gitignore，每 50 ms 让出一次事件循环
 │                    禁：grep、glob 加内核服务或调 box 里的命令（内核只有一个线程，长调用会卡住所有进程）
+├── image.ts         图片：认图、文件头与结构、GIF 第一帧、按上限缩放（页面里用画布）
 ├── patch.ts         V4A 补丁（OpenAI 的 apply_patch）
 ├── text.ts          纯文本工具：引号、行号、替换、裁剪；ToolError
 ├── claude.ts、openai.ts、generic.ts   三种适配
@@ -81,6 +86,8 @@ flowchart TB
   精简 box 去掉 jobs、snapshot、audit 三组，`BoxInfo.mode` 告诉服务器一侧。
 - 模型给的通配先过 `files.ts` 的 `globPattern`（ripgrep 读法、长度与形状上限）再交给 picomatch，远程的访问检查也走它；
   嵌入方给的模式（审计）原样使用。
+- 图片的类型与宽高只从字节读：缩出来的、嵌入方 `resize` 给的、远程页面传来的都再读一遍；解码前先过 `MAX_PIXELS`。
+- 远程的图片字节只走 DATA 帧；对端没有 `BoxInfo.images` 时服务器一侧不要图，并告诉模型原因。
 - 长时间的搜索让出事件循环用新的宏任务（`setImmediate` / MessageChannel），不用 `setTimeout(0)`：隐藏页面的定时器
   被限到每秒一次。
 
@@ -88,3 +95,5 @@ flowchart TB
 - 11-17 21:16 主会话的决定：`dist/agent.js` 页面与服务器同一个包（74 → 108 KiB），暂不拆，发布 npm 时再看。
 - 11-18 16:45 用户决定：grep 的正则保护先不加（不引 re2js，也不做 Worker 加超时），已知限制照实写；量到的风险：
   `(a+)+$` 配 28 个字符约 10 秒，`\s+$` 这类在 10 万字符的行上 4–5 秒。
+- 11-20 20:47 读图默认开：Claude、OpenAI Responses、MCP 的适配自己带图；通用函数工具（`runTool`）的调用方要把结果的
+  `images` 交给模型（`toolImagesMessage`），不接的设 `images: false`，否则模型被告知“已附上”却看不到图。

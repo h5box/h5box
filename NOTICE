@@ -147,6 +147,11 @@ licence, Copyright (c) 2013 Kael Zhang and contributors), installed from
 npm. picomatch is also bundled into dist/kernel.worker.js, where the audit
 record (src/kernel/audit.ts) matches paths with it.
 
+The script that portal documents load to draw themselves for
+box.capturePortal() (src/portal/capture-draw.ts) is bundled as
+dist/portal.capture.js with SnapDOM (@zumer/snapdom 3.7.1, MIT licence,
+Copyright (c) 2025 ZumerLab), installed from npm.
+
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
 Copyright (c) 2014-2016, SourceLair Private Company, Copyright (c) 2012-2013,
