@@ -97,7 +97,7 @@ export function ignoredOptions(options: BootOptions): string[] {
     const v = options[name];
     return v !== undefined && v !== false && !(Array.isArray(v) && v.length === 0);
   });
-  const limits = (['memoryBytes', 'processes', 'tasks'] as const).filter((name) => options.limits?.[name] !== undefined).map((name) => `limits.${name}`);
+  const limits = (['memoryBytes', 'processes', 'tasks', 'fsFiles'] as const).filter((name) => options.limits?.[name] !== undefined).map((name) => `limits.${name}`);
   return [...given, ...limits];
 }
 

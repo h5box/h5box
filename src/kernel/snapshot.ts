@@ -149,6 +149,7 @@ export class Snapshots {
     const record = (inode: Inode): Rec => {
       const done = memo.get(inode);
       if (done) return done;
+      this.kernel.rootfs.keepNode(inode);
       const prev = this.latest.get(inode);
       let rec: Rec;
       if (inode instanceof MemDir) {
@@ -243,9 +244,11 @@ export class Snapshots {
   private settle(): void {
     const held = new Map<Uint8Array, number>();
     const seen = new Set<Rec>();
+    const nodes = new Set<Inode>();
     const walk = (r: Rec): void => {
       if (seen.has(r)) return;
       seen.add(r);
+      nodes.add(r.inode);
       const c = r.content;
       if (c?.data && c.size > 0) held.set(c.data, c.size);
       for (const child of r.entries?.values() ?? []) walk(child);
@@ -270,6 +273,15 @@ export class Snapshots {
     for (const size of held.values()) bytes += size;
     fs.charge(bytes - fs.retained, true);
     fs.retained = bytes;
+    // Nodes (fsFiles): those in the tree, mount points and what lies under them included, and those only snapshots hold.
+    const live = new Set<Inode>();
+    const tree = (inode: Inode): void => {
+      if (live.has(inode)) return;
+      live.add(inode);
+      if (inode instanceof MemDir) for (const child of inode.entries.values()) if (child.sb === fs) tree(child);
+    };
+    tree(fs.root);
+    fs.settleNodes(live, nodes);
   }
 
   private walkLive(visit: (inode: Inode) => void): void {

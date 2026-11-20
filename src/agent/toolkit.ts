@@ -155,6 +155,8 @@ export function limitNote(hit: LimitHit): string {
       return `The command reached ${whose} limit of ${hit.limit} processes and threads: starting more failed with EAGAIN${times}.`;
     case 'fs':
       return `The box's file system limit of ${size(hit.limit)} was reached: writes failed with ENOSPC (no space left on device)${times}.`;
+    case 'files':
+      return `The box's file system limit of ${hit.limit} files and directories was reached: creating more failed with ENOSPC (no space left on device)${times}.`;
   }
 }
 

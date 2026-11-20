@@ -5,7 +5,7 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 | 层 | 怎么设 | 管什么 | 到顶时 |
 |---|---|---|---|
 | 进程的 rlimit | 程序自己（`setrlimit`、`prlimit`、shell 的 `ulimit`），子进程继承 | CPU 时间、内存、文件大小、描述符数、同一用户的任务数 | 同 Linux：`SIGXCPU`/`SIGKILL`、`ENOMEM`、`SIGXFSZ`+`EFBIG`、`EMFILE`、`EAGAIN` |
-| box | `boot({ limits })`、`bootH5Box({ limits })` | 全部进程的内存、进程数、进程与线程总数、内存文件系统里的文件字节 | 分配 `ENOMEM`，fork 与建线程 `EAGAIN`（内存不够时 `ENOMEM`），写 `ENOSPC` |
+| box | `boot({ limits })`、`bootH5Box({ limits })` | 全部进程的内存、进程数、进程与线程总数、内存文件系统里的文件字节与节点数 | 分配 `ENOMEM`，fork 与建线程 `EAGAIN`（内存不够时 `ENOMEM`），写与建文件 `ENOSPC` |
 | 命令 | `box.exec(…, { limits })`、`box.run(…, { limits })`、agent 工具的 `limits` | 这条命令起的整个进程树（含父进程已不在的）的内存、任务数、CPU 时间 | 内存与任务数同上返回错误；CPU 到顶时树上的进程全部被 `SIGKILL` |
 
 不设就和以前一样，只有一个例外：box 默认最多 96 个进程、256 个任务（进程加线程），挡住 fork 炸弹。
@@ -71,6 +71,24 @@ RLIMIT_AS、RLIMIT_DATA、box 与命令的内存上限、`/proc/<pid>/status` �
 - 写不下时先写能写的部分（短写），下一次写 `ENOSPC`，同 Linux 的 tmpfs。
 - `statfs`/`df`：大小是 tmpfs 大小与 box 额度中较小的，可用是两者剩余中较小的。所以 `df` 报的数与上限相符：写满后 `df -k /tmp` 是 `size 16384 used 16384 avail 0`（16 MiB 的额度）。
 
+### 节点数（`fsFiles`，`src/kernel/fs/memfs.ts`）
+
+内存文件系统里的节点（文件、目录、符号链接、设备节点、FIFO、套接字）个数，各文件系统共用 box 的一个额度，记法照文件字节：
+
+- 计的是 box 建的：每个内存文件系统的根（同 Linux 的 tmpfs，新挂上就用掉 1 个），内核启动时建的目录与文件、`/dev` 的节点，
+  程序建的（`open(O_CREAT)`、`mkdir`、`mknod`、`mkfifo`、`symlink`），嵌入方写进去的（`box.writeFile`、`installFile`、持久化恢复）。
+  镜像里的节点是下层，不计（演示镜像约 6000 个；从导出的层启动的 box，层里的同样不计）。启动后约 50 个。
+- 一个节点不管有几个名字（硬链接）只算一个；`link` 不要新节点，到顶时照样成功。
+- 检查只在建节点的入口（`MemDir` 的 `create`、`mkdir`、`mknod`、`symlink`，先看名字在不在，在就 `EEXIST`）：到顶时 `ENOSPC`
+  （Linux 的 inode 用尽也是它；GNU 工具报 `No space left on device`），`onLimit` 的 `kind` 是 `files`。
+- 删除最后一个名字时归还（打开着的也一样，同文件字节）；`rmdir`、被 `rename` 盖掉的同样；卸载的 tmpfs 归还它的全部。
+- 外部存储（OPFS、宿主目录、页面的目录）不在额度内。
+- `statfs`/`df -i`：设了 `fsFiles` 时节点总数是它，剩余是它减去已用（各挂载点相同，因为共用一个额度）；没设时同以前
+  （1048576 与 524288）。
+- 检查点（[snapshots.md](snapshots.md)）：同文件字节，检查点独占的节点（建检查点之后删掉的）照样计着，直到放掉那个检查点；
+  回滚、放掉时扫一遍树与所有检查点重新数（同 `fsBytes`，不因额度失败）。`usage().box.snapshotFiles` 是其中检查点独占的部分。
+  理由同字节：检查点持有的节点仍占内存，不计的话“建、打检查点、删、再建”就能绕过上限。导出层期间临时持有的只在导出结束时结算。
+
 ## 进程的 rlimit
 
 都在本容器的真实 Linux（6.18）上用同一份程序核对过：`tests/programs/limits.c` 用 `tests/programs/native/wali.h` 原生编译（见 `tests/programs/native/README.md`），在 Linux 上通过，再在 box 里通过；有意的差别在代码里用 `BOX_OR_LINUX` 标出。
@@ -117,6 +135,7 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 | `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
 | `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
 | `fsBytes` | 无 | 写 `ENOSPC`，`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账” |
+| `fsFiles` | 无 | 建文件、目录、链接、设备节点 `ENOSPC`，`df -i` 相符；镜像的节点不算，检查点独占的算（上面“节点数”） |
 
 **不杀进程。** 内存到顶时不做 OOM killer，只让分配失败：行为可预期（程序自己报 `MemoryError`、`Cannot allocate memory`），而杀掉“最大的”进程的启发式在 Linux 上也常常出人意料。嵌入方收到事件，可用 `box.usage()` 看谁占得多，自己决定是否 `box.terminate()`。
 
@@ -153,6 +172,7 @@ r.limitsHit; // [{ kind: 'memory', scope: 'command', limit: 536870912, count: 3 
 - `The command reached its memory limit of 64 MiB: memory allocations failed with ENOMEM (3 times).`
 - `The command reached its limit of 8 processes and threads: starting more failed with EAGAIN.`
 - `The box's file system limit of 256 MiB was reached: writes failed with ENOSPC (no space left on device).`
+- `The box's file system limit of 100000 files and directories was reached: creating more failed with ENOSPC (no space left on device).`
 
 OpenAI 的 shell 工具把同样的话作为 `[note: …]` 附在 stderr 后面；`limitNote(hit)` 可单独使用。
 
@@ -164,7 +184,8 @@ OpenAI 的 shell 工具把同样的话作为 `[note: …]` 附在 stderr 后面�
 const u = await box.usage();
 // u.processes: [{ pid, comm, memoryBytes, userMs, systemMs, threads, group }]
 // u.groups:    [{ id, pids, memoryBytes, tasks, cpuMs, limits, hits }]
-// u.box:       { memoryBytes, tasks, processes, fsBytes, snapshotBytes, limits, hits }（snapshotBytes：fsBytes 里检查点独占的）
+// u.box:       { memoryBytes, tasks, processes, fsBytes, snapshotBytes, fsFiles, snapshotFiles, limits, hits }
+//              （snapshotBytes、snapshotFiles：fsBytes、fsFiles 里检查点独占的）
 const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, group, pid }
 ```
 
@@ -193,7 +214,7 @@ const off = box.onLimit((e) => console.log(e)); // { kind, scope, limit, count, 
 ## 测试与数字
 
 - `tests/programs/limits.c`：每一项 rlimit 一段，期望来自真实 Linux（同一文件原生编译后在 Linux 上通过）；另有只在点名时运行的 `forks`、`maps`、`fill`、`spin`，给 box 与命令的上限用。
-- `tests/integration/limits.test.ts`（Node）：rlimit 全部通过；`/proc/self/limits` 的默认值；ash 与 bash 的 `ulimit`（`-St`/`-t` 分别 152/137，`ulimit -f` 截短到 1024 字节后 153，与 Linux 上的 bash 相同）；box 的任务上限、fork 炸弹、内存上限与 meminfo、文件上限与 `df`、`dd`；命令的 CPU（含父进程已退出的后台进程）、内存、任务上限与 `usage()`、`/proc/<pid>/stat` 一致；Python 分配到 `MemoryError`；agent 工具结果里的说明。
+- `tests/integration/limits.test.ts`（Node）：rlimit 全部通过；`/proc/self/limits` 的默认值；ash 与 bash 的 `ulimit`（`-St`/`-t` 分别 152/137，`ulimit -f` 截短到 1024 字节后 153，与 Linux 上的 bash 相同）；box 的任务上限、fork 炸弹、内存上限与 meminfo、文件上限与 `df`、`dd`，节点数上限（`touch`、`mkdir`、`ln -s`、`mkfifo` 到顶、硬链接、`df -i`、外部存储不计、检查点独占的节点）；命令的 CPU（含父进程已退出的后台进程）、内存、任务上限与 `usage()`、`/proc/<pid>/stat` 一致；Python 分配到 `MemoryError`；agent 工具结果里的说明。
 - `tests/e2e/steps/85-limits.mjs`（Chromium）：同样的失控场景在页面里的第二个 box 中运行（任务 64、内存 512 MiB、文件 32 MiB），同时记录页面主线程的最长停顿（MessageChannel 计时）、长任务数和内核调用（每 20 ms 一次 `usage()`）最慢的一次。
 
 Chromium 153 里的一次运行：

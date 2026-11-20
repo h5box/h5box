@@ -396,13 +396,14 @@ describe('lite box: what it has not', () => {
   it('names the boot options it does not honor', () => {
     assert.deepEqual(ignoredOptions({}), []);
     assert.deepEqual(ignoredOptions({ fallback: 'lite', hostname: 'x', commands: {}, limits: { fsBytes: 1 }, jsExecutables: false, persist: [] }), []);
-    assert.deepEqual(ignoredOptions({ rootfs: '/r.h5img', storageKey: 'k', network: { fetch: true }, audit: true, limits: { memoryBytes: 1, tasks: 2 } }), [
+    assert.deepEqual(ignoredOptions({ rootfs: '/r.h5img', storageKey: 'k', network: { fetch: true }, audit: true, limits: { memoryBytes: 1, tasks: 2, fsFiles: 3 } }), [
       'rootfs',
       'storageKey',
       'network',
       'audit',
       'limits.memoryBytes',
       'limits.tasks',
+      'limits.fsFiles',
     ]);
   });
 

@@ -37,6 +37,10 @@ export interface FsQuota {
   readonly fsLimit: number;
   fsUsed: number;
   fsFull(): void;
+  /** Nodes (MemFs.usedFiles) the memory filesystems may hold together; a node more is reported with filesFull() before ENOSPC. */
+  readonly filesLimit: number;
+  filesUsed: number;
+  filesFull(): void;
 }
 
 export type LazyContent = () => Uint8Array | Promise<Uint8Array>;
@@ -69,14 +73,79 @@ export class MemFs extends SuperBlock {
   retained = 0;
   /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
   capacityBytes = 4 * 1024 * 1024 * 1024;
+  /**
+   * Nodes charged to the filesystem (files, directories, symbolic links,
+   * device nodes, FIFOs, sockets; a node with several names once): its root
+   * and those made in it (MemDir.create, mkdir, mknod, symlink), not an
+   * image's (the lower layer, as for usedBytes). A node gives its back when
+   * its last name goes, unless a snapshot holds it.
+   */
+  usedFiles = 0;
+  /** Of usedFiles: nodes only snapshots hold (snapshot.ts), removed from the tree since. */
+  retainedFiles = 0;
   /** Invoked after any change, for persistence layers. */
   onChange: ((inode: Inode) => void) | null = null;
+  /** The nodes charged (usedFiles counts those of them in the tree and those kept). */
+  private madeNodes = new WeakSet<Inode>();
+  /** Nodes a snapshot holds: removed, they stay charged as retainedFiles. */
+  private keptNodes = new WeakSet<Inode>();
 
   constructor(host: FsHost, fstype = 'tmpfs') {
     super();
     this.host = host;
     this.fstype = fstype;
     this.root = new MemDir(this, 0o755);
+    this.chargeNode(this.root, true);
+  }
+
+  /** Charges a node made in the filesystem: ENOSPC past the box's limit of nodes, unless `force`. */
+  chargeNode(node: Inode, force = false): void {
+    const q = this.host.quota;
+    if (!force && q && q.filesUsed >= q.filesLimit) {
+      q.filesFull();
+      throw new KError(E.NOSPC);
+    }
+    this.madeNodes.add(node);
+    this.usedFiles++;
+    if (q) q.filesUsed++;
+  }
+
+  /** `node` has lost its last name: what it was charged is given back, or stays the snapshots'. */
+  releaseNode(node: Inode): void {
+    if (!this.madeNodes.has(node)) return;
+    if (this.keptNodes.has(node)) {
+      this.retainedFiles++;
+      return;
+    }
+    this.usedFiles--;
+    const q = this.host.quota;
+    if (q) q.filesUsed--;
+  }
+
+  /** A snapshot holds `node` (snapshot.ts, when it takes one). */
+  keepNode(node: Inode): void {
+    if (this.madeNodes.has(node)) this.keptNodes.add(node);
+  }
+
+  /**
+   * Counts the nodes exactly, whatever the limit (snapshot.ts, after a
+   * restore or a drop): those in the tree (`live`) and those only
+   * snapshots hold (`held`, the nodes of all their records).
+   */
+  settleNodes(live: ReadonlySet<Inode>, held: ReadonlySet<Inode>): void {
+    this.keptNodes = new WeakSet();
+    let used = 0;
+    let retained = 0;
+    for (const node of live) if (this.madeNodes.has(node)) used++;
+    for (const node of held) {
+      if (!this.madeNodes.has(node)) continue;
+      this.keptNodes.add(node);
+      if (!live.has(node)) retained++;
+    }
+    const q = this.host.quota;
+    if (q) q.filesUsed += used + retained - this.usedFiles;
+    this.usedFiles = used + retained;
+    this.retainedFiles = retained;
   }
 
   /** Bytes that may still be written: the filesystem's own room, or the box's (FsQuota) if that is less. */
@@ -101,14 +170,16 @@ export class MemFs extends SuperBlock {
     const q = this.host.quota;
     const total = Math.ceil(Math.min(this.capacityBytes, q ? q.fsLimit : Infinity) / 4096);
     const free = Math.max(0, Math.floor(this.room() / 4096));
+    // Nodes: the box's limit and what is left of it (df -i), as all memory filesystems share it.
+    const files = q && q.filesLimit !== Infinity ? q.filesLimit : null;
     return {
       type: TMPFS_MAGIC,
       bsize: 4096,
       blocks: total,
       bfree: free,
       bavail: free,
-      files: 1 << 20,
-      ffree: 1 << 19,
+      files: files ?? 1 << 20,
+      ffree: files === null ? 1 << 19 : Math.max(0, files - q!.filesUsed),
       namelen: 255,
     };
   }
@@ -122,6 +193,9 @@ export class MemFs extends SuperBlock {
     const q = this.host.quota;
     if (q) q.fsUsed -= this.usedBytes;
     this.usedBytes = 0;
+    if (q) q.filesUsed -= this.usedFiles;
+    this.usedFiles = this.retainedFiles = 0;
+    this.madeNodes = new WeakSet();
   }
 }
 
@@ -150,15 +224,20 @@ export class MemDir extends Inode {
     return this.entries.get(name) ?? null;
   }
 
+  /** A node made here as `name` (where nodes grow): EEXIST, then ENOSPC past the box's limit of nodes. */
+  private made<T extends Inode>(name: string, node: T): T {
+    if (this.entries.has(name)) throw new KError(E.EXIST);
+    this.sb.chargeNode(node);
+    this.add(name, node);
+    return node;
+  }
+
   create(name: string, mode: number, cred: Cred): Inode {
-    const f = new MemFile(this.sb, mode, cred);
-    this.add(name, f);
-    return f;
+    return this.made(name, new MemFile(this.sb, mode, cred));
   }
 
   mkdir(name: string, mode: number, cred: Cred): Inode {
-    const d = new MemDir(this.sb, mode, cred);
-    this.add(name, d);
+    const d = this.made(name, new MemDir(this.sb, mode, cred));
     this.nlink++;
     return d;
   }
@@ -170,14 +249,11 @@ export class MemDir extends Inode {
     else if (type === S_IFCHR || type === S_IFBLK || type === S_IFIFO || type === S_IFSOCK) {
       node = new MemNode(this.sb, mode, rdev, cred);
     } else throw new KError(E.INVAL);
-    this.add(name, node);
-    return node;
+    return this.made(name, node);
   }
 
   symlink(name: string, target: string, cred: Cred): Inode {
-    const l = new MemSymlink(this.sb, target, cred);
-    this.add(name, l);
-    return l;
+    return this.made(name, new MemSymlink(this.sb, target, cred));
   }
 
   link(name: string, inode: Inode): void {
@@ -196,7 +272,10 @@ export class MemDir extends Inode {
     this.entries.delete(name);
     inode.nlink--;
     inode.ctime = inode.sb.clock.now();
-    if (inode.nlink === 0) inode.evict();
+    if (inode.nlink === 0) {
+      inode.evict();
+      this.sb.releaseNode(inode);
+    }
     this.touchModified();
     this.sb.changed(this);
     fsnotifyDelete(this, name, inode);
@@ -209,6 +288,7 @@ export class MemDir extends Inode {
     if (inode.entries.size > 0) throw new KError(E.NOTEMPTY);
     this.entries.delete(name);
     inode.nlink = 0;
+    this.sb.releaseNode(inode);
     this.nlink--;
     this.touchModified();
     this.sb.changed(this);
@@ -237,10 +317,14 @@ export class MemDir extends Inode {
           if ((existing as MemDir).entries.size > 0) throw new KError(E.NOTEMPTY);
           newDir.nlink--;
           existing.nlink = 0;
+          this.sb.releaseNode(existing);
         } else {
           if (inode.isDir) throw new KError(E.NOTDIR);
           existing.nlink--;
-          if (existing.nlink === 0) existing.evict();
+          if (existing.nlink === 0) {
+            existing.evict();
+            this.sb.releaseNode(existing);
+          }
         }
       }
       if (inode.isDir) {

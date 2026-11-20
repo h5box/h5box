@@ -273,6 +273,7 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
     if (old) {
       old.nlink = old.isDir ? 0 : old.nlink - 1;
       if (old.isDir) dir.nlink--;
+      if (old.nlink === 0) fs.releaseNode(old);
     }
     dir.entries.set(name, inode);
     if (inode.isDir) dir.nlink++;
@@ -292,6 +293,7 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
             existing.nlink = 0;
             dir.nlink--;
           } else existing.nlink--;
+          if (existing.nlink === 0) fs.releaseNode(existing);
         }
         continue;
       }

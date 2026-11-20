@@ -44,6 +44,8 @@ export interface BoxLimits {
   tasks?: number;
   /** Bytes of file data the box keeps in memory filesystems: what it wrote, not what its images hold unchanged. */
   fsBytes?: number;
+  /** Nodes (files, directories, links, device nodes) the box keeps in memory filesystems: what it made, not its images'. */
+  fsFiles?: number;
 }
 
 /** Limits of a group of processes: a command and everything it starts. */
@@ -54,7 +56,7 @@ export interface GroupLimits {
   cpuMs?: number;
 }
 
-export type LimitKind = 'memory' | 'processes' | 'tasks' | 'cpu' | 'fs';
+export type LimitKind = 'memory' | 'processes' | 'tasks' | 'cpu' | 'fs' | 'files';
 
 /** A limit that took effect: how often it refused something (a group's CPU limit ends it once). */
 export interface LimitHit {
@@ -72,7 +74,7 @@ export interface LimitEvent extends LimitHit {
   pid: number | null;
 }
 
-const KINDS: LimitKind[] = ['memory', 'processes', 'tasks', 'cpu', 'fs'];
+const KINDS: LimitKind[] = ['memory', 'processes', 'tasks', 'cpu', 'fs', 'files'];
 const EVENT_INTERVAL_MS = 1000;
 
 /** The rlimits a process has unless it set others (inherited on fork, kept across execve). */
@@ -175,7 +177,11 @@ export interface BoxUsage {
     fsBytes: number;
     /** Of fsBytes: what only snapshots hold, the old contents of files changed or removed since (snapshot.ts). */
     snapshotBytes: number;
-    limits: { memoryBytes: number | null; processes: number | null; tasks: number | null; fsBytes: number | null };
+    /** Nodes charged to the memory filesystems (fs/memfs.ts). */
+    fsFiles: number;
+    /** Of fsFiles: nodes only snapshots hold, removed since. */
+    snapshotFiles: number;
+    limits: { memoryBytes: number | null; processes: number | null; tasks: number | null; fsBytes: number | null; fsFiles: number | null };
     hits: LimitHit[];
   };
 }
@@ -188,6 +194,8 @@ export class Limits implements FsQuota {
   readonly tasks: number;
   readonly fsLimit: number;
   fsUsed = 0;
+  readonly filesLimit: number;
+  filesUsed = 0;
   /** Groups by id, while they have members. */
   readonly groups = new Map<number, ResourceGroup>();
   /** How often each of the box's limits refused something. */
@@ -213,6 +221,7 @@ export class Limits implements FsQuota {
     this.processes = opts.processes === undefined ? DEFAULT_PROCESSES : positive(opts.processes, 'processes');
     this.tasks = opts.tasks === undefined ? DEFAULT_TASKS : positive(opts.tasks, 'tasks');
     this.fsLimit = positive(opts.fsBytes, 'fsBytes');
+    this.filesLimit = positive(opts.fsFiles, 'fsFiles');
     this.taskDefault = this.tasks === Infinity ? INF : BigInt(this.tasks);
   }
 
@@ -474,6 +483,10 @@ export class Limits implements FsQuota {
     this.refuse('fs', null, null, E.NOSPC);
   }
 
+  filesFull(): void {
+    this.refuse('files', null, null, E.NOSPC);
+  }
+
   /**
    * RLIMIT_FSIZE for writing `len` bytes at `pos` of a regular file: how many
    * may be written. Writing at or past the limit raises SIGXFSZ and fails with
@@ -536,7 +549,7 @@ export class Limits implements FsQuota {
 
   private limitOf(kind: LimitKind, group: ResourceGroup | null): number {
     if (group) return (kind === 'cpu' ? group.limits.cpuMs : kind === 'memory' ? group.limits.memoryBytes : group.limits.tasks) ?? Infinity;
-    return kind === 'memory' ? this.memoryBytes : kind === 'processes' ? this.processes : kind === 'tasks' ? this.tasks : kind === 'fs' ? this.fsLimit : Infinity;
+    return kind === 'memory' ? this.memoryBytes : kind === 'processes' ? this.processes : kind === 'tasks' ? this.tasks : kind === 'fs' ? this.fsLimit : kind === 'files' ? this.filesLimit : Infinity;
   }
 
   /** The limits that took effect for `group` so far: its own, and the box's since it started. */
@@ -587,7 +600,15 @@ export class Limits implements FsQuota {
         processes: processes.length,
         fsBytes: this.fsUsed,
         snapshotBytes: this.k.rootfs.retained,
-        limits: { memoryBytes: orNull(this.memoryBytes), processes: orNull(this.processes), tasks: orNull(this.tasks), fsBytes: orNull(this.fsLimit) },
+        fsFiles: this.filesUsed,
+        snapshotFiles: this.k.rootfs.retainedFiles,
+        limits: {
+          memoryBytes: orNull(this.memoryBytes),
+          processes: orNull(this.processes),
+          tasks: orNull(this.tasks),
+          fsBytes: orNull(this.fsLimit),
+          fsFiles: orNull(this.filesLimit),
+        },
         hits,
       },
     };

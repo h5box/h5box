@@ -12,13 +12,19 @@ import { Mm } from '../../src/kernel/mm.ts';
 import { rootCred } from '../../src/kernel/task.ts';
 import { limitNote } from '../../src/agent/toolkit.ts';
 
-function setup(fsLimit: number) {
-  const quota: FsQuota & { full: number } = {
+function setup(fsLimit: number, filesLimit = Infinity) {
+  const quota: FsQuota & { full: number; filesFullCount: number } = {
     fsLimit,
     fsUsed: 0,
     full: 0,
     fsFull() {
       this.full++;
+    },
+    filesLimit,
+    filesUsed: 0,
+    filesFullCount: 0,
+    filesFull() {
+      this.filesFullCount++;
     },
   };
   const host: FsHost = {
@@ -89,6 +95,70 @@ describe('file data and the quota', () => {
   });
 });
 
+describe('nodes and the quota (fsFiles)', () => {
+  const cred = rootCred();
+  const enospc = { errno: E.NOSPC } as never;
+
+  it('refuses a node past the limit with ENOSPC, whatever its type, and says so; a removal makes room', async () => {
+    const { quota, fs, vfs, ctx, open } = setup(Infinity, 6);
+    // The root is one, as on a fresh tmpfs.
+    assert.equal(quota.filesUsed, 1);
+    await open('/a');
+    vfs.mkdir(ctx, cred, vfs.root, '/d', 0o755, null);
+    vfs.symlink(ctx, cred, 'a', vfs.root, '/l', null);
+    vfs.mknod(ctx, cred, vfs.root, '/p', A.S_IFIFO | 0o644, 0, null);
+    await open('/d/b');
+    assert.equal(quota.filesUsed, 6);
+    assert.equal(fs.usedFiles, 6);
+    await assert.rejects(open('/c'), enospc);
+    assert.throws(() => vfs.mkdir(ctx, cred, vfs.root, '/e', 0o755, null), enospc);
+    assert.throws(() => vfs.symlink(ctx, cred, 'a', vfs.root, '/m', null), enospc);
+    assert.throws(() => vfs.mknod(ctx, cred, vfs.root, '/q', A.S_IFIFO | 0o644, 0, null), enospc);
+    assert.equal(quota.filesFullCount, 4);
+    // What is there already needs no node: opening it, a name that exists (EEXIST first), a hard link.
+    (await open('/a', A.O_WRONLY | A.O_CREAT)).unref();
+    assert.throws(() => vfs.mkdir(ctx, cred, vfs.root, '/d', 0o755, null), { errno: E.EXIST } as never);
+    vfs.link(ctx, cred, vfs.root, '/a', vfs.root, '/a2', false, null);
+    assert.equal(quota.filesUsed, 6);
+    vfs.unlink(ctx, cred, vfs.root, '/p', null);
+    assert.equal(quota.filesUsed, 5);
+    await open('/c');
+    assert.equal(quota.filesUsed, 6);
+  });
+
+  it('gives a node back when its last name goes: unlink, rmdir, rename over it', async () => {
+    const { quota, vfs, ctx, open } = setup(Infinity, 100);
+    await open('/a');
+    vfs.link(ctx, cred, vfs.root, '/a', vfs.root, '/b', false, null);
+    vfs.mkdir(ctx, cred, vfs.root, '/d', 0o755, null);
+    vfs.mkdir(ctx, cred, vfs.root, '/e', 0o755, null);
+    await open('/x');
+    assert.equal(quota.filesUsed, 5);
+    vfs.unlink(ctx, cred, vfs.root, '/a', null);
+    assert.equal(quota.filesUsed, 5, 'one name is left');
+    vfs.unlink(ctx, cred, vfs.root, '/b', null);
+    assert.equal(quota.filesUsed, 4);
+    vfs.rmdir(ctx, cred, vfs.root, '/d', null);
+    assert.equal(quota.filesUsed, 3);
+    await open('/y');
+    vfs.rename(ctx, cred, vfs.root, '/y', vfs.root, '/x', 0, null);
+    assert.equal(quota.filesUsed, 3, 'the file renamed over is gone');
+    vfs.mkdir(ctx, cred, vfs.root, '/f', 0o755, null);
+    vfs.rename(ctx, cred, vfs.root, '/f', vfs.root, '/e', 0, null);
+    assert.equal(quota.filesUsed, 3, 'and the empty directory');
+  });
+
+  it("statfs gives the limit and what is left of it (df -i); without one, the numbers as before", async () => {
+    const limited = setup(Infinity, 10);
+    await limited.open('/a');
+    assert.deepEqual([limited.fs.statfs().files, limited.fs.statfs().ffree], [10, 8]);
+    const plain = setup(Infinity);
+    await plain.open('/a');
+    assert.deepEqual([plain.fs.statfs().files, plain.fs.statfs().ffree], [1 << 20, 1 << 19]);
+    assert.equal(plain.quota.filesUsed, 2);
+  });
+});
+
 describe('memory a process holds', () => {
   it('is its image and the highest page handed out; the limit hook can refuse growth', () => {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 64, shared: true });
@@ -123,5 +193,9 @@ describe('what the agent tools say', () => {
       'The command reached its limit of 16 processes and threads: starting more failed with EAGAIN.',
     );
     assert.match(limitNote({ kind: 'fs', scope: 'box', limit: 64 << 20, count: 2 }), /64 MiB was reached: writes failed with ENOSPC/);
+    assert.equal(
+      limitNote({ kind: 'files', scope: 'box', limit: 100000, count: 1 }),
+      "The box's file system limit of 100000 files and directories was reached: creating more failed with ENOSPC (no space left on device).",
+    );
   });
 });

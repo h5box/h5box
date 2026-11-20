@@ -6,8 +6,11 @@
 // the file system; with demo/apps also BusyBox, bash and Python doing so.
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, mountImage, run, type BoxLimits, type H5Box, type Kernel, type LimitEvent } from '../../src/node/index.ts';
+import { bootH5Box, mount, mountImage, run, type BoxLimits, type H5Box, type Kernel, type LimitEvent } from '../../src/node/index.ts';
 import { RLIMIT_AS, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
 import { DEFAULT_CHANNEL_BYTES } from '../../src/shared/channel.ts';
 import { AgentToolkit } from '../../src/agent/toolkit.ts';
@@ -152,7 +155,7 @@ describe("the box's limits", () => {
     }
     const plain = await bootBox();
     try {
-      assert.deepEqual((await plain.box.usage()).box.limits, { memoryBytes: null, processes: 96, tasks: 256, fsBytes: null });
+      assert.deepEqual((await plain.box.usage()).box.limits, { memoryBytes: null, processes: 96, tasks: 256, fsBytes: null, fsFiles: null });
     } finally {
       await plain.box.shutdown();
     }
@@ -275,6 +278,82 @@ describe("the box's limits", () => {
       await box.exec('rm /tmp/big');
       const df2 = await box.exec('df -k /tmp | tail -1');
       assert.ok(+df2.stdout.trim().split(/\s+/)[3] > 15 * 1024);
+    } finally {
+      await box.shutdown();
+    }
+  });
+
+  it('files: making a node past the limit fails with ENOSPC; df -i and usage() agree; a hard link is none; removing makes room', { skip: !BUSYBOX && 'needs BusyBox' }, async () => {
+    const { box, events } = await bootBox({ fsFiles: 300 });
+    try {
+      const before = (await box.usage()).box;
+      assert.equal(before.limits.fsFiles, 300);
+      // The image's nodes are its lower layer, as for fsBytes: what the kernel made at boot is all.
+      assert.ok(before.fsFiles > 0 && before.fsFiles < 100, `${before.fsFiles} at boot`);
+      const r = await box.exec(
+        'mkdir /tmp/n && cd /tmp/n && i=0; while touch f$i 2>/dev/null; do i=$((i+1)); done; echo "made $i"; ' +
+          'touch more; mkdir dir; ln -s f0 link; mkfifo fifo; ln f0 hard && echo "hard link"; df -i /tmp | tail -1',
+      );
+      const made = 300 - before.fsFiles - 1;
+      const lines = r.stdout.trim().split('\n');
+      assert.equal(lines[0], `made ${made}`);
+      assert.equal(lines[1], 'hard link');
+      assert.deepEqual(lines[2].split(/\s+/).slice(1, 5), ['300', '300', '0', '100%']);
+      assert.equal(
+        r.stderr,
+        "touch: cannot touch 'more': No space left on device\nmkdir: cannot create directory ‘dir’: No space left on device\n" +
+          "ln: failed to create symbolic link 'link': No space left on device\nmkfifo: cannot create fifo 'fifo': No space left on device\n",
+      );
+      assert.deepEqual(r.limitsHit, [{ kind: 'files', scope: 'box', limit: 300, count: 5 }]);
+      assert.ok(events.some((e) => e.kind === 'files'));
+      assert.equal((await box.usage()).box.fsFiles, 300);
+      // f0 keeps its other name; f1 and f2 go, and two nodes fit again.
+      const again = await box.exec('cd /tmp/n && rm f0 f1 f2 && mkdir dir && touch more && df -i /tmp | tail -1');
+      assert.equal(again.stderr, '');
+      assert.deepEqual(again.stdout.trim().split(/\s+/).slice(1, 4), ['300', '300', '0']);
+      await box.exec('rm -r /tmp/n');
+      assert.equal((await box.usage()).box.fsFiles, before.fsFiles);
+    } finally {
+      await box.shutdown();
+    }
+  });
+
+  it('files: storage mounted from outside is not counted', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'h5box-files-'));
+    const { box, kernel } = await bootBox({ fsFiles: 100 });
+    try {
+      await mount(kernel, '/mnt/host', { type: 'host', directory: dir });
+      const used = (await box.usage()).box.fsFiles;
+      for (let i = 0; i < 150; i++) await box.writeFile(`/mnt/host/f${i}`, 'x');
+      await box.createDirectory('/mnt/host/sub');
+      assert.equal(readdirSync(dir).length, 151);
+      assert.equal((await box.usage()).box.fsFiles, used);
+      // Beside it, a file in the box's own memory counts.
+      await box.writeFile('/root/one', 'x');
+      assert.equal((await box.usage()).box.fsFiles, used + 1);
+    } finally {
+      await box.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('files: a node only a snapshot holds counts until the snapshot goes; a restore counts what came back', async () => {
+    const { box } = await bootBox({ fsFiles: 1000 });
+    try {
+      await box.createDirectory('/root/s');
+      for (let i = 0; i < 20; i++) await box.writeFile(`/root/s/f${i}`, 'x');
+      const full = (await box.usage()).box;
+      const snap = await box.snapshot();
+      for (let i = 0; i < 20; i++) await box.remove(`/root/s/f${i}`);
+      let u = (await box.usage()).box;
+      assert.deepEqual([u.fsFiles, u.snapshotFiles], [full.fsFiles, 20]);
+      await box.restoreSnapshot(snap.id);
+      u = (await box.usage()).box;
+      assert.deepEqual([u.fsFiles, u.snapshotFiles], [full.fsFiles, 0]);
+      for (let i = 0; i < 10; i++) await box.remove(`/root/s/f${i}`);
+      await box.dropSnapshot(snap.id);
+      u = (await box.usage()).box;
+      assert.deepEqual([u.fsFiles, u.snapshotFiles], [full.fsFiles - 10, 0]);
     } finally {
       await box.shutdown();
     }
