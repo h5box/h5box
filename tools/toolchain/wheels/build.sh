@@ -51,11 +51,15 @@
 #              $here (this directory: the recipes' patches), $out (the output
 #              directory, with the wheels built into it before: pandas compiles
 #              against numpy's), and the helpers below: unpack, pip_wheel,
-#              meson_cross, maturin_wheel.
+#              meson_cross, maturin_wheel, cmake_lib, linked_in.
 #   check()    in the box after pip install (BusyBox sh, python3 on PATH): uses the
 #              package and fails (non-zero exit, a traceback on stderr) when
 #              something is wrong; its last line is "<package> ok".
 #              tests/integration/wheels.test.ts runs it.
+# and may set
+#   check_needs  the projects that check() uses besides the package and what it
+#              requires (pillow's: numpy); the tests install them with it
+#              from the same directory of wheels.
 # A pure-Python package (no extension modules, the same wheel on every platform)
 # is taken as its project publishes it: its recipe sets
 #   wheel      "<url> <sha256>" of that wheel
@@ -236,6 +240,85 @@ PY
     return 1
   fi
   sed 's/ (\*)$//; s# (/[^)]*)|#|#; s/|/  /' "$work/cargo-tree.txt" | sort -u >"$work/crates.txt"
+}
+# cmake_lib <unpacked source> [CMake options]: a C library of the recipe's, built by
+# CMake for the box and installed into $work/deps: static, position-independent, its
+# symbols hidden (-fvisibility=hidden; linked into an extension module, not exported by
+# it), compiled with $LIB_CFLAGS besides. CMake finds the libraries and packages it
+# looks for there only (the ones built before), and so does pkg-config from then on
+# (PKG_CONFIG_LIBDIR). Everything the build printed is in $work/<source's name>.log.
+cmake_lib() {
+  lib=$(cd "$1" && pwd)
+  shift
+  PKG_CONFIG_LIBDIR="$work/deps/lib/pkgconfig"
+  export PKG_CONFIG_LIBDIR
+  if ! { cmake -S "$lib" -B "$lib/build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
+    -DCMAKE_C_COMPILER=wali-cc -DCMAKE_CXX_COMPILER=wali-c++ -DCMAKE_AR="$(command -v llvm-ar)" \
+    -DCMAKE_RANLIB="$(command -v llvm-ranlib)" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+    -DCMAKE_C_FLAGS="-fvisibility=hidden ${LIB_CFLAGS:-}" -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_INSTALL_PREFIX="$work/deps" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_FIND_ROOT_PATH="$work/deps" \
+    -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER "$@" &&
+    cmake --build "$lib/build" -j"$jobs" && cmake --install "$lib/build"; } >"$work/${lib##*/}.log" 2>&1; then
+    tail -n 30 "$work/${lib##*/}.log" >&2
+    echo "build.sh $pkg: ${lib##*/} failed (the whole output: $work/${lib##*/}.log)" >&2
+    return 1
+  fi
+}
+# linked_in <ERE>: the C libraries that the recipe links into the extension modules are
+# in them and hidden: no module of the wheel in $dist imports or exports a name that
+# matches. (A function left undefined, wasm-ld makes an import, which the interpreter
+# would serve with its own copy or not at all.)
+linked_in() {
+  "$work/cross/bin/build-python3" -E - "$1" "$dist"/*.whl <<'PY'
+import re, sys, zipfile
+
+def leb(b, i):
+    v = s = 0
+    while True:
+        v |= (b[i] & 0x7F) << s
+        s += 7
+        i += 1
+        if b[i - 1] < 0x80:
+            return v, i
+
+def names(b):  # the module's imports and exports, by name
+    out, i = [], 8
+    while i < len(b):
+        sid, size = b[i], 0
+        size, i = leb(b, i + 1)
+        end, j = i + size, i
+        if sid in (2, 7):
+            n, j = leb(b, j)
+            for _ in range(n):
+                if sid == 2:
+                    m, j = leb(b, j)
+                    j += m
+                k, j = leb(b, j)
+                name, kind = b[j:j + k].decode(), b[j + k]
+                j += k + 1
+                out.append(("import " if sid == 2 else "export ") + name)
+                if sid == 7 or kind == 0:
+                    _, j = leb(b, j)
+                elif kind == 1:
+                    j += 1
+                    j = leb(b, j + 1)[1] if b[j] & 1 == 0 else leb(b, leb(b, j + 1)[1])[1]
+                elif kind == 2:
+                    j = leb(b, j + 1)[1] if b[j] & 1 == 0 else leb(b, leb(b, j + 1)[1])[1]
+                elif kind == 3:
+                    j += 2
+                else:
+                    j = leb(b, j + 1)[1]
+        i = end
+    return out
+
+pattern, wheel = re.compile(sys.argv[1]), sys.argv[2]
+with zipfile.ZipFile(wheel) as z:
+    found = [f"{n}: {x}" for n in z.namelist() if n.endswith(".so")
+             for x in names(z.read(n)) if pattern.search(x.split(" ", 1)[1])]
+if found:
+    sys.exit(f"build.sh: {len(found)} names of the libraries meant to be linked in are not hidden in them: " + "; ".join(found[:8]))
+PY
 }
 
 # add_pyc <wheel>: its modules compiled by the build machine's Python (the box's

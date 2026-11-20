@@ -143,7 +143,7 @@ EOF`,
     ...new Set(
       projects.flatMap((p) =>
         readZip(new Uint8Array(readFileSync(join(WHEELS_DIR, wheels.get(p)!))))
-          .map((e) => /^([a-z][\w]*)\/(.*\/)?__pycache__\/[^/]+\.pyc$/.exec(e.name)?.[1])
+          .map((e) => /^([A-Za-z_]\w*)\/(.*\/)?__pycache__\/[^/]+\.pyc$/.exec(e.name)?.[1])
           .filter((n): n is string => !!n),
       ),
     ),
