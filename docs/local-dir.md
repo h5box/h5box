@@ -72,7 +72,7 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 | `rename` | 文件：`move()`；目录：Chromium 不能移目录，逐个建目录、移文件、删旧目录 | 原子 | 不是原子的：页面在目录改名中途关掉，磁盘上可能留下一半 |
 | `RENAME_EXCHANGE`、`RENAME_WHITEOUT` | `EINVAL` | 同左 | |
 | `statfs` | `f_type` 0x65735546（FUSE），容量与剩余 0 | 分区的真实数字 | API 不告诉磁盘有多大 |
-| inode 号、链接数 | 每次挂载重新编号；文件 1 | 由簇号算出，重挂不变 | git 的索引在重新挂载后重新比对一次内容 |
+| inode 号、链接数 | 每次挂载重新编号；文件 1。同一个目录挂在几处时，一个文件经哪处都是同一对设备号与 inode 号（见“同一个目录挂在两处”） | 由簇号算出，重挂不变；bind mount 的几处设备号与 inode 号相同 | git 的索引在重新挂载后重新比对一次内容 |
 | `inotify` | box 自己的改动；外面的改动在浏览器有 `FileSystemObserver` 时也报（创建、删除、修改） | 只报本机的改动 | 盒内的开发服务器（Vite 等）能看到用户在编辑器里的保存 |
 | 只读挂载 | 写类操作 `EROFS` | 同左 | |
 | 写要授予的挂载（`writable: 'granted'`） | 没有授予的进程：同只读挂载，写类操作 `EROFS`；读照常 | — | 见“写要授予” |
@@ -121,6 +121,8 @@ await box.mount('/skills', { type: 'directory', handle: skills }, { readOnly: tr
 await box.invalidate('/root/uploads/photo.png');
 ```
 
+同一个存储挂在几处（同一个目录两次，或一个目录和它里面的子目录，如 `~` 与 `~/skills` 的来源是一棵树）时，句柄要实现 `isSameEntry()` 与 `resolve()`，box 才认得出那是同一些文件，见“同一个目录挂在两处”。
+
 ### 走哪条路
 
 | | 浏览器自己的句柄 | 自己写的句柄 |
@@ -153,6 +155,7 @@ await box.invalidate('/root/uploads/photo.png');
 | 文件的 `createWritable({ keepExistingData })`，写入器的 `write({ type: 'write', position, data })`、`truncate(size)`、`close()`、`abort()` | 写：完整 box 在写回时（最后一次 `close`、`fsync`、改名或删除之前、攒满 8 MiB，见“写入”），`data` 是 `Uint8Array`；精简 box 每次写整个文件（`>>` 用 `keepExistingData` 只交出追加的部分）。出错时 `abort()` |
 | 文件的 `move(dir, name)`（可选） | 改名一个文件（`dir` 是同一棵树里的目录句柄）；没有这个方法、或它抛 `NotSupportedError`、`TypeError`、`InvalidModificationError` 时，改为 `getFile()` + `createWritable()` 复制，再 `removeEntry` 原文件。目录改名是建新目录、逐个移文件、删旧目录 |
 | `removeEntry(name, { recursive })` | 删文件、删空目录；精简 box 的 `rm -r` 带 `recursive: true` 一次删整棵（完整 box 逐项删）；`move()` 不成时删原文件 |
+| `isSameEntry(other)`、`resolve(possibleDescendant)`（可选） | 挂载时，与已经挂着的目录句柄各比一次（与哪些比、谁来比，见“同一个目录挂在两处”），看是不是同一个目录、谁在谁里面；抛错当作“不是”。没有这两个方法时只认得出同一个对象挂两次 |
 
 `FileSystemObserver` 只观察浏览器自己的句柄：自己写的句柄说不出外面的变化，外面（或页面自己经句柄）改了的要等 1 秒的核对，或由页面调 `box.invalidate()`。
 
@@ -279,6 +282,45 @@ r.writeBackErrors; // 授予期间写下、收回时没能写回存储的（"路
 - **怎么做到的**：判断只有一处，`SuperBlock.ungranted(proc)`（`src/kernel/fs/inode.ts`）：这个文件系统要授予、调用者是一个进程、它的组和它开着的命令组都不在授予里。每个改动在碰到 `ExtFs` 之前都问它：按路径的（建、删、改名、链接、打开来写）经 `Vfs.readOnlyAt`，属性的经 `Vfs.chmod`、`chown`、`utimes`、`access`，已打开的普通文件的写与改长短经 `Limits.fitWrite`、`fileSizeTo`（`RLIMIT_FSIZE` 本来就在那里按调用者判，write、pwrite、writev、sendfile、copy_file_range、ftruncate、truncate、fallocate 都过），共享映射的写回经 `Mm`。授予在命令组上（`ResourceGroup.grants`）与文件系统上（`SuperBlock.grants`），收回是 `Limits.revoke`，写回是 `ExtFs.writeBack()`。
 - **开销**：没有声明“写要授予”的挂载和内存文件系统，每次检查只多一次 `grants === null` 的判断。Node 22（本机 4 核容器）`dd if=/dev/zero bs=1M count=64` 各 7 次、两轮，中位数（ms）：改动前 tmpfs 275 / 301、宿主目录的挂载 172 / 175；改动后 tmpfs 294 / 274、宿主目录的挂载 175 / 174，写要授予的挂载（带着授予）170 / 171。差别在两轮之间的起伏之内。
 
+## 同一个目录挂在两处
+
+嵌入方可能把同一个目录挂在两处（用户选了两次同一个文件夹；一处只读给工具看、一处读写），或者把一个目录和它里面的子目录各挂一处（`~` 与 `~/skills`）。每个挂载在 box 里是一个自己的文件系统：自己的树和缓存，只读、写要授予各管各的。以前它们的设备号不同、inode 各编各的，程序认不出“经两处到的是同一个文件”：`mv /mnt/x/a.txt /mnt/y/a.txt` 删掉了文件（GNU 与 BusyBox 的 mv 都报 `cannot open … No such file`，退出码 1），`cp /mnt/x/b.txt /mnt/y/b.txt` 把内容写成等长的 0 字节、退出码 0；一处只读也挡不住（从只读那处往可写那处 cp、mv）。精简 box 里两处都可写时 mv 与 `box.rename()` 删掉文件。真 Linux 上同一目录的两个挂载点（bind mount）设备号与 inode 号相同，cp、mv 报 `are the same file`。
+
+**现在**：认出重叠的挂载放进一组（`src/shared/dir-overlap.ts`），组里一个文件一个身份。
+
+- **完整 box**：组里的挂载共用一个设备号（组里最早那个挂载的），inode 号按文件在组里的路径给（从组的最上一级算起：一张按路径的表，哪个挂载先问到哪个路径就在那时给号）。所以一个文件经哪处 `stat` 都是同一对 `st_dev`、`st_ino`，列目录的 `d_ino` 也一样；不同的文件号不同。box 改名一个文件，号跟着走（rename(2) 不改 inode 号）；box 删掉它、或列目录发现它不在了，号随之作废，那里再出现的是另一个号。
+- **跨这种挂载的 `rename(2)`**：新旧两个名字是同一个文件时什么也不做、返回成功（POSIX 对同一个文件的 rename 就是这样），在这之前照常查两处能不能改（只读、没有授予：`EROFS`），带 `RENAME_NOREPLACE` 是 `EEXIST`；不是同一个文件仍是 `EXDEV`（mv 退回复制再删，同任何两个挂载之间）。`box.rename()` 同样。BusyBox 的 mv 在 `rename()` 得 `EXDEV` 且目标存在时不比较就删掉目标，所以光有相同的设备号与 inode 号还不够，要靠这一条。
+- **精简 box**：组里文件的身份（just-bash 的 `FsStat.identity`）是组与组里的路径；just-bash 的 `cp` 报 `are the same file`，`mv` 什么也不做；`box.rename()` 在新旧两个名字分属两个挂载、身份相同时也什么也不做（`src/lite/linkfs.ts`）。
+
+各个程序看到的（`tests/integration/localdir.test.ts`，挂载 `/mnt/x`、`/mnt/y` 是同一个目录、`/mnt/s` 是它的 `sub`）：
+
+| 命令 | 结果 | 磁盘上 |
+| --- | --- | --- |
+| GNU `mv /mnt/x/a.txt /mnt/y/a.txt`、`cp /mnt/x/b.txt /mnt/y/b.txt`、`cp -r /mnt/x/sub /mnt/y/` | `'…' and '…' are the same file`，退出码 1 | 不动 |
+| BusyBox `cp`（含 `-r`） | 同上 | 不动 |
+| BusyBox `mv /mnt/x/c.txt /mnt/y/c.txt`、`mv /mnt/s/i.txt /mnt/y/sub/i.txt` | `rename()` 成功（什么也不做），退出码 0 | 不动 |
+| 从只读那处 `mv`、`cp` 到可写那处 | GNU 的 `mv`、`cp` 与 BusyBox 的 `cp` 报 same file；BusyBox 的 `mv` 得 `EROFS`（`can't rename`），退出码 1 | 不动 |
+| Python `os.path.samefile`、`shutil.copyfile`、`os.rename` | `True`；`SameFileError`；成功、什么也不做（另一个文件 `errno 18`） | 不动 |
+| Node `fs.renameSync`、`fs.cpSync` | 成功、什么也不做；本运行时的 `cpSync` 不比路径（`cpSyncCheckPaths` 是空的，Node 自己的会报 `ERR_FS_CP_EINVAL`），但先读整个文件再写回，内容不变 | 不动 |
+| `mv /mnt/x/j.txt /mnt/y/j2.txt`（另一个名字） | 复制再删，同任何两个挂载之间 | 移过去了 |
+
+**各挂载各算的**：只读、写要授予（`EROFS` 只看这个挂载与调用者，见“写要授予”）、缓存（box 经一处改了，另一处像看待外面的修改一样，最多 1 秒后、或 `invalidate()` 之后看到）、覆盖层（执行位与符号链接）、`local` 子目录。两处的缓存合一、同一个文件经两处同时写的一致性（各自整文件写回，后写回的覆盖先写回的）不在其内。
+
+**怎么认出重叠**：挂载一个目录时，与已经挂着的每个目录比一次：是同一个、在它里面、还是包着它。比的一方是握着句柄的一方：
+
+| 句柄 | 谁来比 | 怎么比 | 比不了的 |
+| --- | --- | --- | --- |
+| 浏览器自己的句柄，完整 box 不用 frame | 内核（句柄克隆进内核 Worker） | `isSameEntry()`、`resolve()`，与内核握着的其他句柄比：其他浏览器句柄、`{ type: 'opfs' }` 的目录 | 与页面服务的（自己写的）句柄之间不比 |
+| frame 模式（任何句柄）；完整 box 里自己写的句柄 | 页面（`ServedDirs`：页面正在服务的每个目录，挂载一个接一个） | 同上；结果随挂载调用交给内核（页面给每个目录一个号，说清与哪几个号的目录是什么关系） | 同上 |
+| 精简 box（任何句柄） | 页面，同上 | 同上；结果交给 Worker | — |
+| Node：`mount(kernel, …)`、`bootH5Box()` 的 `box.mount` | 内核（同一线程） | 句柄的 `isSameEntry()`、`resolve()`；`{ type: 'host' }` 按真实路径（链接解析之后）比 | 宿主目录与句柄之间不比 |
+
+- 句柄没有这两个方法（自己写的句柄可以不实现）时，只认得出**同一个对象**挂两次；同一个目录的两个不同对象、一个目录与它里面的子目录，就认不出：它们照旧是互不相干的两个文件系统，cp、mv 到文件自己在另一处的路径照旧会清空、删掉它。所以自己写的句柄要挂同一个存储的几处时，要实现它们，语义照 File System API：`isSameEntry(other)` 是不是同一个目录；`resolve(possibleDescendant)` 从这个目录到那个目录的名字数组（同一个目录是 `[]`，不在里面是 `null`）。抛错当作“不是”；给出的名字不像路径（空、`.`、`..`、含 `/`）也当作“不是”。
+- frame 里的内核（或精简 box 的 Worker）比页面的 `h5box.js`（`lite.js`）旧时，不认页面给的比较结果，照旧当作不重叠。
+- 挂载的先后不论：同一个挂两次、先父后子、先子后父都认；两个各自挂着、互不重叠的目录，后来挂上它们共同的上级时，三处并成一组，后一个原来那组的设备号与 inode 号改成新组的（如同重新挂载一次）。卸掉其中一个，其余照旧在一组。
+- 不重叠的挂载照旧：各自的设备号、按挂载各自编的 inode 号，`rename` 跨挂载 `EXDEV`；只多一次判断（组为空）。挂载时多出的是比较：与每个已经挂着的目录一次 `isSameEntry()`、至多两次 `resolve()`。
+- 完整 box 里 box 自己的程序 bind 出来的挂载（`mount --bind`）本来就是同一个文件系统，不在此列。
+
 ## 性能
 
 Chromium 153，本容器（4 核），持久配置里的 OPFS 目录句柄走异步接口（与本地目录同一条路；真实磁盘上的写入要不到权限，没量）。单次运行，作量级参考。
@@ -357,6 +399,7 @@ Chromium 153 实测：
 - 没有观察者时，外部改动最多 1 秒后、在下一次访问时才可见（页面自己经句柄改的，`box.invalidate()` 之后立刻可见）；box 正在大量写磁盘时外部改动要等它写完。
 - `touch 已有文件` 不更新修改时间（`utimensat` 成功不改），依赖 `touch` 触发重建的 `make` 要改用真的改写。
 - 建大量小文件慢（每个约 5–6 ms），追加写大文件每次关闭都复制整个文件。
+- 同一个目录挂在几处：各处的缓存各自（box 经一处改的，另一处最多 1 秒后看到），经两处同时写同一个文件时后写回的覆盖先写回的；句柄比不了的认不出（见“同一个目录挂在两处”）。
 - 容量（`df`）显示 0；inode 号每次挂载都变；磁盘上的目录与 box 的 `/proc/mounts` 里的 `directory:<名字>` 只有名字，没有完整路径（API 不给）。
 - 磁盘上的写入在本容器里只在 OPFS 句柄上量过数字；真实磁盘（Windows、macOS 的大小写不敏感卷，`.crswap` 的去留，`move()` 是否支持本地文件，在看不见的符号链接的名字上新建文件）没测，假句柄按 Chromium 的行为（实测的，及源码里 `LocalFileUtil` 对符号链接一律答“不存在”）模拟了大小写折叠、没有 `move()` 时的复制、不在符号链接处建文件。
 - `local` 的目录不进持久化，刷新页面要重新安装；放进 box 可持久化的那一层是候选（估计半天到一天），没做：每次同步往 IndexedDB 写几十到几百 MiB 不划算。
@@ -366,6 +409,7 @@ Chromium 153 实测：
 
 - `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；目录在外面被换掉（观察者报告的与按时钟的，读过的下级与 inotify 一起）、box 自己建和挪的几百个目录报回来时不列目录、文件在外面变了而 box 先打开了它（git 索引照样重读）；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒，`getFile()` 给的克隆不了时 `EIO` 而不是挂着）；`H5Box` 的内核在端口后面（同浏览器里不用 frame）时自己写的句柄由页面经端口代做：读、写、改名、删、只读子树 `EROFS`、`invalidate()`，卸载、被内核拒绝、关掉 box 后放开，权限不足以 `H5BoxError` 拒绝，（冒充的）浏览器句柄照旧交进去克隆。
 - `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
+- 同一个目录挂在两处：`tests/integration/localdir.test.ts`（Node）先父后子、先子后父、同一个挂两次各一遍：经各处 `stat` 的设备号与 inode 号（同一个文件相同，别的文件、另一个目录的挂载不同），box 新建与改名后（改名不改号），卸掉一处后其余照旧；两个各自挂着的目录、后来挂上它们的上级时并成一组；GNU 与 BusyBox 的 `cp`、`mv`（文件与目录）、`box.rename()` 到文件自己在另一处的路径，别的文件照常跨挂载移动；只读与写要授予各挂载各算；Python 的 `samefile`、`copyfile`、`os.rename`，Node 的 `cpSync`、`renameSync`；没有 `isSameEntry`/`resolve` 的句柄只认同一个对象；`{ type: 'host' }` 按真实路径。每个用例核对宿主目录里的内容（修之前这些用例全部失败）。`tests/unit/localdir.test.ts`：内核在端口后面时页面比较它服务的句柄、把结果交给内核，卸掉再挂照样认出。`tests/unit/dir-overlap.test.ts`：路径与句柄的比较（抛错、给错名字当作不是）、组的上移与合并、号随改名走与随删除作废、页面一个一个地挂。`tests/e2e/steps/76-localdir.mjs`（三种浏览器）：OPFS 的真句柄（分开取得的）挂两处加里面一处，不用 frame（内核比）与 frame 模式（页面比）各一遍，`stat`、GNU 与 BusyBox 的 `cp`、`mv`、`box.rename()`，核对 OPFS 里的内容。
 - `tests/unit/localdir.test.ts` 里的 `invalidate`：返回后立刻 `ls`、`stat`、读到新内容（打开着的、快照是副本的文件也是）；目录与 `recursive` 的范围；box 不认识的深处路径；目录变成文件；50 与 2000 个文件时之后的一次查找都只列三次、取十次大小，标记本身与其后 150 ms 内零次调用；inotify 看着的目录不经访问就收到创建与修改；box 正在写的文件照旧以 box 的为准；正在列的目录在 `invalidate()` 之后再访问时重列。
 - 写要授予（`tests/integration/mount-grants.test.ts`，Node）：两种存储各一遍（宿主目录，驱动记下收到的每个改动；用户磁盘的假句柄，记下落到磁盘上的每个改动）。没有授予的命令（`box.exec` 与会话）跑一整组改动：`touch`（新、旧、`-c -d`）、`>`、`>>`、`: >`、`exec 3>>`、`mkdir`、`rmdir`、`rm`、`mv`（内部、进、出）、`ln`、`ln -s`、`chmod`、`chown`、`truncate`、`dd conv=notrunc`、`cp`、`access(W_OK)`、`gaps map`（共享映射加 `msync`）、Python 的 `os.replace` 与 `open(..., 'r+')`：每一步 `EROFS`，记录里一次改动都没有，读、`ls`、`grep -r` 照常；带授予的同一组全部成功、存储与预期相符。收回：会话的命令、`box.exec`、`setsid`、双重 fork 各留下一个后台任务（留着的描述符、到那时才关的文件、再打开来追加、共享映射）：落定时授予期间写的已在存储上，之后每一种都失败、记录不再增加。会话 shell 的内建命令与重定向在授予的命令里能写，下一条不能（shell 自己写、外部程序继承了写 `exec 3>` 留下的描述符都是 `EROFS`），再下一条带授予的又能写。两个会话、会话加 `box.exec`、一个挂载同时授予两条命令（先结束的不影响另一条）。没有授予的 `httpd` 读挂载、经 Portal 取到。嵌入方的接口与 agent 的文件工具照常改；带 `git` 挂上仓库再读一遍索引，记录为空。`EINVAL`（`readOnly` 加 `granted`、不认的值、不是挂载点）、`'always'` 的挂载不受影响、命令开始后重挂的不在授予里；写回失败出现在 `box.exec`、`sh.run` 的结果与 bash 工具的输出里；审计的 `command` 事件带 `writable`。`tests/unit/localdir.test.ts`：比 h5box.js 旧的内核（把选项当 `readOnly`、不说 `writable`）上卸掉并 `EOPNOTSUPP`。`tests/e2e/steps/76-mount-grants.mjs`（三种浏览器）：OPFS 的目录句柄（不用 frame 与 frame 模式）和 `{ type: 'opfs' }`，`box.exec` 带与不带授予、留下的后台任务、agent 会话的 `sh.run`。
 - `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；两个目录在外面用改名互换后 box 读到新的（Chromium 是拖进来的真实目录，本进程改名、观察者报告；Firefox、WebKit 是页面用 move() 改名的 OPFS 目录，按时钟重查），记下浏览器报告的记录；frame 模式经页面代理；自己写的句柄（`tests/e2e/memory-dir.mjs`，与 `56-lite-mount` 共用）在不用 frame 与 frame 模式下各一遍：页面经端口代做（`served` 为 1，卸载后 0）、列目录与 `stat` 不读文件（`getFile` 0 次）、读、写、追加、改名、删、只读子树 `EROFS`（shell 与 `writeFile`）、页面写的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，记下用时）、卸载后句柄不再被调用；卸载。Chromium 153 本容器：`invalidate()` 加 `cat` 7–12 ms，整轮不用 frame 1.3 s、frame 1.5 s。
