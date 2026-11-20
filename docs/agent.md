@@ -287,6 +287,17 @@ new AgentToolkit(box, { images: false });   // 完全照旧：图片也是 binar
 - 缩出来的图再核一遍（类型、宽高、字节都在上限内，静图），不合就报错，不交给模型。
 - 页面没有这两样时（较旧的浏览器）同 Node：不超限的原样给，其余用 `resize` 或回文字。
 
+三种浏览器都有 `createImageBitmap` 与 `OffscreenCanvas`（2D、`convertToBlob` 存 PNG、JPEG、WebP），工作站（Playwright 1.63）
+`tests/e2e/steps/83-agent-images.mjs` 实测，`read_file` 一次的用时（含从 box 读文件），页面模式 / frame 模式，ms：
+
+| 图 | Chromium 153 | Firefox 155 | WebKit 26.6 |
+|---|--:|--:|--:|
+| 3200x2000 截图样 PNG（页面自己编的，0.8–3.8 MB）→ 1600x1000 PNG | 135 / 133（866394 B） | 57 / 52（425651 B） | 249 / 156（466399 B） |
+| 2400x1600 左半噪声、右半透明的 PNG（约 5.8 MB），`maxBytes` 1000000 → 1600x1067 白底 JPEG | 167 / 171（242809 B） | 162 / 169（270806 B） | 326 / 280（294718 B） |
+| 动图 GIF（3 帧）→ 第一帧（按字节切） | 1 / 2 | 1 / 2 | 1 / 4 |
+| 动图 WebP（2 帧）→ 静图（三者都存成 WebP） | 3 / 3 | 3 / 1 | 16 / 3 |
+| 无损 JPEG（SOF3） | 解不了，报原因 | 同 | 同 |
+
 **Node 宿主**没有画布：
 
 - 不超限的原样给（动图 GIF 给第一帧）。
