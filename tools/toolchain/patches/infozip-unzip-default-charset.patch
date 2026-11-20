@@ -1,0 +1,167 @@
+unzip's names without -O or -I, for h5box (applied by build-infozip.sh after
+Debian's series and ALT Linux's iconv patch, which add -O and -I):
+
+- a name flagged UTF-8 (general purpose bit 11) stays UTF-8, whatever made
+  it and whatever -O or -I say (unless -UU), also without an extra field;
+- a name whose kind has no charset given (-O: made on DOS, Windows, OS/2;
+  -I: elsewhere) that is valid UTF-8 stays as it is; anything else is
+  tried as GB18030; what is neither stays as it is, as without a charset
+  before (a Unicode Path extra field still replaces the result);
+- no guess of -O from the locale (ALT's: a UTF-8 locale, the only one in a
+  box, would mean CP866);
+- CP936 and CP932 (MS936, WINDOWS-936, MS932, WINDOWS-31J), which musl's
+  iconv does not know, are GBK and SHIFT_JIS.
+
+The conversion happens where Info-ZIP reads a name (do_string), before every
+check of it ("../", absolute paths). h5box's changes are
+SPDX-License-Identifier: Apache-2.0 OR MIT; the files stay under the Info-ZIP
+license.
+
+--- a/unix/unix.c
++++ b/unix/unix.c
+@@ -1918,24 +1918,39 @@
+     }
+ }
+ 
++/* h5box: musl's iconv has no names for Windows' Chinese and Japanese code
++ * pages, the ones -O is most often given: their closest charsets. */
++static ZCONST char *iconv_name(ZCONST char *charset)
++{
++    if (!strcasecmp(charset, "CP936") || !strcasecmp(charset, "MS936") ||
++        !strcasecmp(charset, "WINDOWS-936"))
++        return "GBK";
++    if (!strcasecmp(charset, "CP932") || !strcasecmp(charset, "MS932") ||
++        !strcasecmp(charset, "WINDOWS-31J"))
++        return "SHIFT_JIS";
++    return charset;
++}
++
+ /* Convert a string from one encoding to the current locale using iconv().
+  * Be as non-intrusive as possible. If error is encountered during covertion
+- * just leave the string intact. */
+-static void charset_to_intern(char *string, char *from_charset)
++ * just leave the string intact.
++ * h5box: returns whether it was converted. */
++static int charset_to_intern(char *string, ZCONST char *from_charset)
+ {
+     iconv_t cd;
+     char *s,*d, *buf;
+     size_t slen, dlen, buflen;
+     const char *local_charset;
++    int done = 0;
+ 
+     if(*from_charset == '\0')
+-    	return;
++    	return 0;
+ 
+     buf = NULL;
+     local_charset = nl_langinfo(CODESET);
+ 
+-    if((cd = iconv_open(local_charset, from_charset)) == (iconv_t)-1)
+-        return;
++    if((cd = iconv_open(local_charset, iconv_name(from_charset))) == (iconv_t)-1)
++        return 0;
+ 
+     slen = strlen(string);
+     s = string;
+@@ -1959,20 +1974,62 @@
+     if(iconv(cd, &s, &slen, &d, &dlen) == (size_t)-1)
+     	goto cleanup;
+     strncpy(string, buf, buflen);
++    done = 1;
+ 
+     cleanup:
+     free(buf);
+     iconv_close(cd);
++    return done;
++}
++
++/* h5box: whether string is valid UTF-8 (no overlong forms, surrogates or
++ * code points past U+10FFFF), whatever the locale. */
++static int valid_utf8(ZCONST char *string)
++{
++    ZCONST uch *p = (ZCONST uch *)string;
++    ulg c, least;
++    int n;
++
++    while (*p) {
++        if (*p < 0x80) {
++            p++;
++            continue;
++        }
++        if (*p >= 0xc2 && *p <= 0xdf) n = 1, c = *p & 0x1f, least = 0x80;
++        else if (*p >= 0xe0 && *p <= 0xef) n = 2, c = *p & 0x0f, least = 0x800;
++        else if (*p >= 0xf0 && *p <= 0xf4) n = 3, c = *p & 0x07, least = 0x10000;
++        else return 0;
++        for (p++; n > 0; n--, p++) {
++            if ((*p & 0xc0) != 0x80) return 0;
++            c = c << 6 | (*p & 0x3f);
++        }
++        if (c < least || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) return 0;
++    }
++    return 1;
++}
++
++/* h5box: a name (or comment) whose kind has no charset given (-O, -I). Valid
++ * UTF-8 (Linux, macOS) stays as it is; anything else is tried as GB18030
++ * (Chinese Windows' GBK and its superset); what is neither stays as it is, as
++ * without a charset before. Names flagged UTF-8 never come here
++ * (Ext_ASCII_TO_Native), and a Unicode Path extra field still replaces the
++ * result (fileio.c). */
++static void default_intern(char *string)
++{
++    if (!valid_utf8(string))
++        charset_to_intern(string, "GB18030");
+ }
+ 
+ /* Convert a string from OEM_CP to the current locale charset. */
+ inline void oem_intern(char *string)
+ {
+-    charset_to_intern(string, OEM_CP);
++    if (*OEM_CP) charset_to_intern(string, OEM_CP);
++    else default_intern(string);
+ }
+ 
+ /* Convert a string from ISO_CP to the current locale charset. */
+ inline void iso_intern(char *string)
+ {
+-    charset_to_intern(string, ISO_CP);
++    if (*ISO_CP) charset_to_intern(string, ISO_CP);
++    else default_intern(string);
+ }
+--- a/unzip.c
++++ b/unzip.c
+@@ -823,9 +823,9 @@
+ #endif /* UNICODE_SUPPORT */
+ 
+ 
+-#ifdef UNIX
+-    init_conversion_charsets();
+-#endif
++    /* h5box: no guess of OEM_CP from the locale (init_conversion_charsets():
++     * a UTF-8 locale, the only one, would mean CP866); without -O or -I a
++     * name goes by default_intern() (unix/unix.c). */
+ 
+ #if (defined(__IBMC__) && defined(__DEBUG_ALLOC__))
+     extern void DebugMalloc(void);
+--- a/unzpriv.h
++++ b/unzpriv.h
+@@ -3013,9 +3013,17 @@
+  *
+  * All other ports are assumed to code zip entry filenames in ISO 8859-1.
+  */
++#if (defined(UNIX) && defined(UNICODE_SUPPORT))
++   /* h5box: a name flagged UTF-8 (general purpose bit 11) is UTF-8, whatever
++    * made it and whatever -O or -I say, unless -UU says to ignore that. */
++#  define FLAGGED_UTF8 (G.pInfo->GPFIsUTF8 && uO.U_flag < 2)
++#else
++#  define FLAGGED_UTF8 0
++#endif
+ #ifndef Ext_ASCII_TO_Native
+ #  define Ext_ASCII_TO_Native(string, hostnum, hostver, isuxatt, islochdr) \
+-    if (((hostnum) == FS_FAT_ && \
++    if (FLAGGED_UTF8) { \
++    } else if (((hostnum) == FS_FAT_ && \
+          !(((islochdr) || (isuxatt)) && \
+            ((hostver) == 25 || (hostver) == 26 || (hostver) == 40))) || \
+         (hostnum) == FS_HPFS_ || \

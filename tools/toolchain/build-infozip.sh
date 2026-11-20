@@ -13,6 +13,13 @@
 # distribution ships them. Each is built with its own unix/Makefile and
 # configure, as C89 (the code has K&R definitions, which C23 rejects), without
 # bzip2.
+#
+# unzip also gets -O and -I (the charset of names in archives made on DOS,
+# Windows, OS/2, and elsewhere): ALT Linux's iconv patch, which Ubuntu, Fedora
+# and Arch ship, as Ubuntu's 6.0-31ubuntu1 has it on top of this same Debian
+# series (its debian/ tarball pinned here, and the patch in it); then h5box's
+# patches/infozip-unzip-default-charset.patch: without them a name that is not
+# UTF-8 is tried as GB18030 (docs/userland.md).
 set -eu
 
 zip_sha256=f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369
@@ -21,6 +28,10 @@ zip_debian_sha256=fa79a0226f00f487b290489f62e1cd7f4a338df529a1e413fea4d168b8eee8
 unzip_sha256=036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37
 unzip_debian=6.0-31
 unzip_debian_sha256=d7dc23f5254c6711dc05f467e70236cfd50a7931001c6152904474b19f295c38
+unzip_ubuntu=6.0-31ubuntu1
+unzip_ubuntu_sha256=7a39f16123ec664073b997690bddd68f5e9d1c8cc36e8b2a249c3ba8b73b221c
+unzip_iconv=debian/patches/unzip60-alt-iconv-utf8.patch
+unzip_iconv_sha256=e76e6d6ec99cd2c839730051e841c2877a340a0de4a8fb1e4fa3d0667996a41c
 out=${1:-out/infozip}
 . "$(dirname "$0")/gnu.sh"
 
@@ -48,6 +59,13 @@ z=$(build zip https://downloads.sourceforge.net/project/infozip/Zip%203.x%20%28l
 (cd "$z" && eval "make -f unix/Makefile zip $(cat flags)") >"$out/build-zip.log" 2>&1 || { tail -30 "$out/build-zip.log" >&2; exit 1; }
 u=$(build unzip https://downloads.sourceforge.net/project/infozip/UnZip%206.x%20%28latest%29/UnZip%206.0/unzip60.tar.gz \
   "$unzip_sha256" "$unzip_debian" "$unzip_debian_sha256" u)
+ubuntu="$src/unzip_$unzip_ubuntu.debian.tar.xz"
+fetch "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/unzip/$unzip_ubuntu/unzip_$unzip_ubuntu.debian.tar.xz" \
+  "$ubuntu" "$unzip_ubuntu_sha256"
+tar -xJOf "$ubuntu" "$unzip_iconv" >"$u/iconv.patch"
+echo "$unzip_iconv_sha256  $u/iconv.patch" | sha256sum -c --quiet -
+patch -s -p1 -d "$u" <"$u/iconv.patch"
+patch -s -p1 -d "$u" <"$here/patches/infozip-unzip-default-charset.patch"
 # unzip's defines are Debian's (debian/rules): ISO dates in listings, and the rest of its behaviour.
 (cd "$u" && sh unix/configure wali-cc "$cflags -DACORN_FTYPE_NFS -DWILD_STOP_AT_DIR -DUNICODE_SUPPORT -DUNICODE_WCHAR \
   -DUTF8_MAYBE_NATIVE -DNO_LCHMOD -DDATE_FORMAT=DF_YMD -DIZ_HAVE_UXUIDGID -DNOMEMCPY -DNO_WORKING_ISPRINT" \
@@ -58,4 +76,4 @@ u=$(build unzip https://downloads.sourceforge.net/project/infozip/UnZip%206.x%20
   { tail -30 "$out/build-unzip.log" >&2; exit 1; }
 cp "$z/zip" "$out/zip.wasm"
 cp "$u/unzip" "$out/unzip.wasm"
-echo "zip 3.0 ($zip_debian) and unzip 6.0 ($unzip_debian): $(cd "$out" && wc -c zip.wasm unzip.wasm | tr '\n' ' ')$(($(date +%s) - start)) s"
+echo "zip 3.0 ($zip_debian) and unzip 6.0 ($unzip_debian, iconv of $unzip_ubuntu): $(cd "$out" && wc -c zip.wasm unzip.wasm | tr '\n' ' ')$(($(date +%s) - start)) s"
