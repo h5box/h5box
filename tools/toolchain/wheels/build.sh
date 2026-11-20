@@ -44,12 +44,20 @@
 #   build()    in the image, in <out-dir>/build/<package>: leaves one wheel in $dist.
 #              It has $py (the target interpreter; its bin/ is first on PATH), $src
 #              (where the sources are), $work (its own directory), $dist, $jobs,
-#              $here (this directory: the recipes' patches), and the helpers
-#              below: unpack, pip_wheel, meson_cross.
+#              $here (this directory: the recipes' patches), $out (the output
+#              directory, with the wheels built into it before: pandas compiles
+#              against numpy's), and the helpers below: unpack, pip_wheel,
+#              meson_cross.
 #   check()    in the box after pip install (BusyBox sh, python3 on PATH): uses the
 #              package and fails (non-zero exit, a traceback on stderr) when
 #              something is wrong; its last line is "<package> ok".
 #              tests/integration/wheels.test.ts runs it.
+# A pure-Python package (no extension modules, the same wheel on every platform)
+# is taken as its project publishes it: its recipe sets
+#   wheel      "<url> <sha256>" of that wheel
+# instead of sources and build(), and defines check(). build.sh then downloads it
+# into $PYTHON_SRC/wheels (unless it is there), checks its sha256 and copies it to
+# <out-dir>/, checked as the others (wheels.mjs check); no image, no c or prepare.
 set -eu
 [ $# -ge 2 ] || { echo "usage: build.sh <package> <out-dir> [c|prepare]" >&2; exit 2; }
 pkg=$1
@@ -57,11 +65,34 @@ here=$(cd "$(dirname "$0")" && pwd)
 recipe="$here/$pkg.sh"
 [ -f "$recipe" ] || { echo "no recipe $recipe" >&2; exit 2; }
 asyncify=no
+wheel=
 # shellcheck source=/dev/null
 . "$recipe"
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 work="$out/build/$pkg"
+
+# get <url> <sha256> <file>: the file, downloaded unless it is there, checked by its sha256.
+get() {
+  if [ ! -f "$3" ]; then
+    echo "build.sh $pkg: downloading $1"
+    curl -fsSL -o "$3.part" "$1"
+    mv "$3.part" "$3"
+  fi
+  echo "$2  $3" | sha256sum -c --quiet - || { echo "build.sh $pkg: $3 is not the file the recipe names" >&2; exit 1; }
+}
+
+if [ -n "$wheel" ]; then
+  # A pure-Python package: its project's wheel as it is (see above).
+  [ "${3:-all}" = all ] || { echo "build.sh $pkg: a wheel to take as it is, nothing to build (no c or prepare)" >&2; exit 2; }
+  mkdir -p "${PYTHON_SRC:-src}/wheels"
+  # shellcheck disable=SC2086 # the url and the sha256
+  set -- $wheel
+  f="${PYTHON_SRC:-src}/wheels/$(basename "$1")"
+  get "$1" "$2" "$f"
+  cp "$f" "$out/"
+  exec node "$here/../../wheels.mjs" check "$out/$(basename "$f")"
+fi
 
 case "${3:-all}" in
 all)
@@ -102,12 +133,7 @@ echo "$sources" | while read -r url sha; do
   [ -n "$url" ] || continue
   f=$(basename "$url")
   case "$f" in *.whl) f="wheels/$f" ;; esac
-  if [ ! -f "$src/$f" ]; then
-    echo "build.sh $pkg: downloading $url"
-    curl -fsSL -o "$src/$f.part" "$url"
-    mv "$src/$f.part" "$src/$f"
-  fi
-  echo "$sha  $src/$f" | sha256sum -c --quiet - || { echo "build.sh $pkg: $src/$f is not the file the recipe names" >&2; exit 1; }
+  get "$url" "$sha" "$src/$f"
 done
 for url in $(echo "$sources" | awk '$1 ~ /\.whl$/ { print $1 }'); do wheels="$wheels $src/wheels/$(basename "$url")"; done
 
