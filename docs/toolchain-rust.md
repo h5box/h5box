@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | rustc、cargo、宿主（x86-64）的 std、rust-src | nightly 2026-11-17：rustc 1.102.0-nightly `5df8c02af`（LLVM 23.1.5），cargo `ede6cefea` | static.rust-lang.org 当天的四个发布包，sha256 取自当天的 `channel-rust-nightly.toml`；不装 rustup |
 | 目标 | `wasm32-wali-linux-musl`（上游 tier 3） | rustc 自带的目标定义；std 用 `-Zbuild-std` 随程序编 |
+| 共享库的目标 | `wasm32-wali-linux-musl-side`（w12 起） | 镜像构建时由 `tools/toolchain/rust/side-target.py` 从内置目标生成，见“共享库” |
 | libc | wali-musl（C 工具链镜像里的同一份 `libc.a`） | 放进目标的 self-contained 目录 |
 | 链接器 | rustc 自带的 rust-lld，经 `wali-rust-ld` | 见“坑”2 |
 | libunwind | `tools/toolchain/rust/unwind.c` | std 在 musl 上要链 `-lunwind`，见下文 |
@@ -22,12 +23,13 @@
 ## 构建镜像
 
 ```sh
-docker build --build-arg BASE=h5box-toolchain:w10 -t h5box-toolchain-rust:w10 tools/toolchain/rust
+docker build --build-arg BASE=h5box-toolchain:w12 -t h5box-toolchain-rust:w12 tools/toolchain/rust
 ```
 
-`BASE` 是 C 工具链镜像的标签（默认 `h5box-toolchain:w10`），必须与编 C 程序的那个镜像一致：Rust 程序链接它的 `libc.a`，
+`BASE` 是 C 工具链镜像的标签（默认 `h5box-toolchain:w12`），必须与编 C 程序的那个镜像一致：Rust 程序链接它的 `libc.a`，
 C 镜像换了 wali-musl 的补丁，Rust 镜像就要以新标签重建、程序重编（`__main_void.o` 等都在每个程序里，校验值随之改变）。
-在已有的 C 镜像上约 1 分钟（大头是下载 140 MB 的发布包），镜像多约 0.65 GB。
+在已有的 C 镜像上约 1 分钟（大头是下载 140 MB 的发布包；w12 在工作站上 42 秒），镜像多约 0.9 GB。工作站上 `w10` 的
+`h5box-toolchain-rust:w10` 留着（rg、fd 在它上编）。
 
 镜像做的事（都写在 `Dockerfile` 里）：
 
@@ -50,7 +52,7 @@ C 镜像换了 wali-musl 的补丁，Rust 镜像就要以新标签重建、程�
 在 Cargo 工程的目录里：
 
 ```sh
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
   tools/toolchain/run.sh cargo build --release --target wasm32-wali-linux-musl -Zbuild-std=std,panic_abort
 node tools/prepare-wasm.mjs target/wasm32-wali-linux-musl/release/foo.wasm foo.wasm -O
 node bin/h5box.mjs --add foo.wasm foo
@@ -91,7 +93,30 @@ thread-local、`Mutex`/`Condvar`、`RwLock`、`Barrier`、`OnceLock`、`park`、
 - **栈溢出**：wasm 没有保护页。主线程的栈在内存最前面（目标链接时 `--stack-first`），溢出时访存越界，进程以
   SIGSEGV 结束；线程的栈在堆里，溢出会悄悄改坏别的内存。std 给线程的默认栈 2 MiB（`RUST_MIN_STACK` 可改）。
 - 直接调用 wali-musl 没有的 libc 函数（例如 `libc::statx`）是链接错误（“坑”2）；std 自己用到的都在。
-- 没有动态库（`dlopen`），没有 `cdylib` 以外的动态链接。
+- 运行时还不能装共享库（`dlopen()`，[dynamic-loading.md](dynamic-loading.md) 的第 2 步）；`cdylib` 用下面的侧模块目标编。
+
+## 共享库（侧模块）
+
+内置目标的 `cdylib` 是一个自带内存的独立 reactor 模块（`relocation-model` 是 `static`，链接参数是程序的，还要 self-contained 目录里没有的
+`crt1-reactor.o`），不是能被 `dlopen()` 装的侧模块。镜像另有一个目标 `wasm32-wali-linux-musl-side`，`cdylib` 用它编，得到的就是侧模块
+（与 `wali-cc -shared` 的一样，见 [toolchain.md](toolchain.md) 的“共享库”；PyO3、maturin 的扩展就是这样的 `cdylib`）：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+  tools/toolchain/run.sh cargo build --release --target wasm32-wali-linux-musl-side -Zbuild-std=std,panic_abort
+# target/wasm32-wali-linux-musl-side/release/<名字>.wasm 就是侧模块，改名成 .so 用
+```
+
+- 目标定义由 `side-target.py` 在镜像构建时从内置目标的 JSON（`rustc -Z unstable-options --print target-spec-json`）生成：
+  `relocation-model` 改成 `pic`，链接参数换成 `wali-cc -shared` 的那组，去掉程序的链接参数与 `crt1-reactor.o`。放在 rustc 的 sysroot 里
+  （`lib/rustlib/wasm32-wali-linux-musl-side/target.json`），rustc 按名字就找得到；同目录 `lib/self-contained/` 放空的 `libc.a`（libc 用主程序的）
+  和位置无关的 `libunwind.a`（`unwind.c` 只取回溯那一半：panic 只能 abort）。
+- 不是内置的目标，rustc 只在 `-Z unstable-options` 下接受（“custom targets are unstable and require `-Zunstable-options`”）：镜像的
+  `CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_RUSTFLAGS` 带着它和 `-C strip=debuginfo`，链接器同样是 `wali-rust-ld`（环境变量的规矩同上）。
+- 每个侧模块带一份 std（`tools/toolchain/check-dl.py` 编的小库 1.29 MB）。std 直接导入 `wali.__cl_get_argc` 等取命令行参数，装载器要把
+  这些导入接到运行时自己的实现（第 2 步）。
+- `tools/toolchain/check-dl.py` 在这个镜像里跑时也编一个 Rust 侧模块并检查它（见 toolchain.md 的“检查脚本”）。
+- 没试过的：带 C 代码的 crate（cc crate 不认得这个目标名）、PyO3/maturin 的交叉编译（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
 
 ## ripgrep 与 fd
 

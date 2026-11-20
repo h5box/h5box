@@ -11,10 +11,10 @@ Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolch
 | --- | --- | --- |
 | 目标三元组 | `wasm32-unknown-linux-muslwali` | LLVM 上游（≥ 21）；`long` 64 位、指针 32 位，结构体布局同 x86-64 |
 | clang / wasm-ld | LLVM 23.1.4 | 官方发布包 `LLVM-23.1.4-Linux-X64.tar.xz`（校验 sha256），只解出编 C 要用的部分 |
-| libc | wali-musl `243ec00` + `tools/toolchain/patches/wali-musl-*.patch` | 与 WALI 仓库 `wali.toml`、`Makefile` 的做法相同 |
-| compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o` | 同 WALI 的 `toolchains/rt_builtins/update.sh` |
+| libc | wali-musl `243ec00` + `tools/toolchain/patches/wali-musl-*.patch` | 与 WALI 仓库 `wali.toml`、`Makefile` 的做法相同；w12 起以默认可见性编、打开 long double 的格式化 |
+| compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o` | 同 WALI 的 `toolchains/rt_builtins/update.sh`；w12 起去掉调试信息 |
 | Linux UAPI 头文件 | Linux 6.18.63（longterm）x86 + `patches/linux-uapi-*.patch` | kernel.org 发布包（校验 sha256），`make headers`，同 Alpine 的 linux-headers |
-| libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
+| libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常）；w12 起另有一份位置无关的（`lib/pic`，给共享库） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
 
 版本与 WALI 仓库（2026-10 的 `0aed9c2`，`toolchains/wali.toml`）推荐的一致。镜像约 1.5 GB，从零构建约
 4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
@@ -33,9 +33,35 @@ iostream，**不带异常**（`-fno-exceptions`，会 throw 的代码编不过�
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:w10`
+### 现在的镜像：`h5box-toolchain:w12`
 
-工作站上最终的标签是 `h5box-toolchain:w10`（id `sha256:187715ff8e8e…`），按仓库里的 Dockerfile 建。与 `w7-ffmpeg` 相比 libc 有
+工作站上的标签是 `h5box-toolchain:w12`（id `sha256:483b2e10aad9…`，1.69 GB），Rust 的是 `h5box-toolchain-rust:w12`（id `sha256:dbc809069147…`，2.59 GB；见
+[toolchain-rust.md](toolchain-rust.md)）。与 w10 相比，为动态装载（[dynamic-loading.md](dynamic-loading.md) 的第 1 步）改了这些：
+
+- **libc 以默认可见性编**（`config.mak` 的 `CFLAGS += -fvisibility=default`）：WebAssembly 的驱动默认 `-fvisibility=hidden`，
+  w10 的 `libc.a` 一个公开符号都导不出。musl 的内部符号自己标了 hidden，普通链接的程序不受影响。
+- **打开 long double 的格式化**（`CPPFLAGS = -D__wali_printscan_enable_long_double`）：printf、scanf 的 `L` 与 `strtold` 不再中止
+  （numpy 一 import 就撞上）。代价是用 printf 一族的程序都链进 binary128 的软件浮点：`tests/programs/musl/hello.c` 多了 17 个函数
+  （14 个是 compiler-rt 的，如 `__addtf3`、`__multf3`；3 个是 libc 的 `frexpl` 等）、少了 3 个（中止提示、`abort`、`frexp`），
+  `printf_core`、`pop_arg` 变大，导入导出不变；链接产物 49,624 → 54,866 字节，预处理后 53,093 → 56,865（+7%）。
+  `libc-printscan-long-double.a` 留作空库，`-lc-printscan-long-double`（coreutils 的构建）照样能链。
+- **compiler-rt 去掉调试信息**：wasi-sdk 的 builtins 带 DWARF（它构建机上的路径），链进哪个函数就带上哪段，prepare-wasm 也留着；
+  上一条之后每个用 printf 的程序多约 23 KB，所以构建时 `llvm-objcopy --strip-debug`，代码不变。链进 builtins 的程序
+  `target_features` 多一个 `+extended-const`（wasi-sdk 编 builtins 时的默认特性；w10 上链 builtins 的程序也有）。
+- `patches/wali-musl-dlopen.patch`：`dlopen`、`dlsym`、`dlclose`、`dlerror`、`dlinfo` 经四个导入 `wali.h5box_dl*` 问运行时（见下文
+  “共享库”）；运行时还不能装，一律答“不支持”。只有用到它们的程序才有这些导入，而且只有用到的那几个。
+- `patches/wali-musl-whole-archive.patch`：整份链入 libc（`-rdynamic`）时撞上的、普通链接本来就链不上的部分：`pthread_cancel`、
+  aio、`mq_notify` 换成空文件（调它们的程序照旧链不上），`__init_tls.c` 走不到的 `SYS_mmap2` 改成 `SYS_mmap`。
+- 另编一份**位置无关的 libc++、libc++abi**（`sysroot/lib/pic/`，默认可见性），给共享库用；构建时核对两份的头文件相同。
+- `wali-cc`：`-shared`、`-fPIC` 时默认可见性、`-rdynamic`（见“共享库”）。
+
+`libc.a`、普通的 `libc++.a`、`libc++abi.a` 与 w10 的比：`libc.a` 1,537,990 → 1,552,080 字节；`libc++.a`、`libc++abi.a` 逐字节相同。
+已发布的程序不在 w12 上重编（各程序一节记着它在哪个镜像上编）；用 w12 编 BusyBox、sqlite3 和（全静态的）Python 并跑与它们相关的
+集成测试，结果见 [dynamic-loading.md](dynamic-loading.md) 的第 1 步。
+
+### `h5box-toolchain:w10`
+
+`h5box-toolchain:w10`（id `sha256:187715ff8e8e…`）留着：回归的集成一道用它，在它上编的程序按原样重编时也用它。与 `w7-ffmpeg` 相比 libc 有
 四处修正，另加一个可选的库（细节见 [userland.md](userland.md) 的“工具链”）：
 
 - `patches/wali-musl-ldbl128.patch`：wasm32 的 `long double` 是 binary128，`float.h` 与 52 个 `*l` 数学函数原来按 x86-64 的
@@ -74,9 +100,13 @@ libc 头文件会告诉内核头文件哪些结构已经定义过。升级：改
 tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/toolchain
 ```
 
+与别的任务共用一台机器时限定核数：`H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w12 tools/toolchain/build-image.sh --cpuset-cpus 0-15`（BuildKit 也认
+`--cpuset-cpus`，`RUN` 里的 `nproc` 随之是 16）。w12 在 LLVM、UAPI 两个阶段有缓存时：编 wali-musl 的阶段 51 秒、两份 libc++ 44 秒、
+最后一层（apt 装 meson 等）160 秒；只改 `wali-cc` 或补丁时一两分钟。Rust 镜像在其上 42 秒。
+
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -134,6 +164,60 @@ npm run build   # 重新生成 demo/rootfs.h5img
 
 `tests/programs/musl/hello.c`（printf、malloc、fcntl、pthreads、setjmp、fork）就是这样编译的，预处理后的
 产物提交为 `tests/programs/bin/musl-hello.wasm`，测试不依赖工具链。
+
+## 共享库（动态装载）
+
+w12 起镜像能编侧模块（程序用 `dlopen()` 装的 `.so`）和能装侧模块的主程序，做法与 Linux 上一样。运行时的装载器还没有
+（[dynamic-loading.md](dynamic-loading.md) 的第 2 步）：现在 box 里 `dlopen()` 一律返回 NULL，`dlerror()` 是
+“<文件>: dynamic loading is not supported yet”；侧模块的预处理也是第 2 步的事。
+
+```sh
+wali-cc -O2 -fPIC -c ext.c && wali-cc -shared -o libext.so ext.o               # C 的侧模块
+wali-c++ -O2 -fPIC -c ext.cpp && wali-c++ -shared -o libext.so ext.o           # C++：链入 lib/pic 的 libc++
+wali-cc -shared -o libuse.so use.o libext.so -Wl,-rpath,'$ORIGIN'              # 依赖另一个库（dylink.0 记 needed 与 run path）
+wali-cc -O2 -fvisibility=default -rdynamic -o main.wasm main.c                 # 能装侧模块的主程序
+```
+
+| 写法 | `wali-cc` 加的 | 为什么 |
+| --- | --- | --- |
+| `-fPIC`（编译） | `-fvisibility=default`（调用方自己的 `-fvisibility` 在后，优先） | 驱动默认隐藏，库什么也导不出 |
+| `-shared`（链接） | `-fPIC -fvisibility=default -pthread -nostdlib`，`--no-entry`、`--unresolved-symbols=import-dynamic`、`-Bsymbolic`、`--shared-memory`、`--max-memory=4294967296`，`--export-if-defined` 五个（`__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`），最后链 compiler-rt；C++ 再链 `lib/pic` 的 `libc++.a`、`libc++abi.a`（有 `-nostdlib++` 时不链）；去掉 `-lc` | 侧模块共用主程序的内存、函数表与 libc（导入它们），没有入口（驱动默认链 `crt1-reactor.o`、`--entry _initialize`）；`-shared` 下未定义符号默认仍是错误；内存导入的上限要不小于主程序可能长到的；不导出 `__wasm_call_ctors` 装载器就调不到构造函数，新线程要 TLS 的设置函数；主程序不导出 compiler-rt（`long double`、`__int128`） |
+| `-rdynamic`（链接可执行文件） | `--export-dynamic`、`--growable-table`，整份 `libc.a`（`--whole-archive`） | 侧模块要的 libc 函数都在、都导出；函数表能长出侧模块的格子 |
+
+要注意的：
+
+- 主程序自己的代码要默认可见性才导出（`-fvisibility=default`，或在声明上加 `visibility("default")`：CPython 的 `PyAPI_FUNC` 就是）。
+  `-rdynamic` 只管链接。
+- 用 `-fPIC` 编的静态库也是默认可见性（同 Linux）：普通链接的程序不导出它们，`-rdynamic` 的主程序全部导出。OpenSSL 的
+  `linux-generic32` 配置就用 `-fPIC` 编：w12 上带动态装载的 `python3.wasm`（原型的 `build-python-dl.sh`）因此多导出约 3500 个
+  函数、比原型时大 723,507 字节（14,005,545 对 13,282,038）。不想导出的库，编它时在后面加 `-fvisibility=hidden`。
+- `-rdynamic` 链入整份 libc：程序自己定义了 libc 也有的函数（自带的 `malloc` 之类）会重复定义。导出的 libc 约 1600 个函数，
+  `__h5box_dl_registry`（已装的库的登记表，运行时靠这个导出找到它）也在其中。
+- 侧模块不能用别的模块定义的 TLS 变量（`R_WASM_MEMORY_ADDR_TLS_SLEB cannot be used against an undefined symbol`，链接时就失败）。
+- wasm-ld 对共享库里的每个弱定义（C++ 的内联函数、`operator new`）既导入又导出，`-Bsymbolic` 也一样；装载器要把它们接回库自己的定义
+  （原型在预处理时做，第 2 步）。
+- setjmp：侧模块默认不过 Asyncify，库里的 setjmp/longjmp 用 WebAssembly 异常（`-mexception-handling -mllvm -wasm-enable-sjlj
+  -mllvm -wasm-use-legacy-eh`，再链 `tools/toolchain/ffmpeg/sjlj.c`，同 libvpx）。
+- Rust 的侧模块用目标 `wasm32-wali-linux-musl-side`（[toolchain-rust.md](toolchain-rust.md)）。
+
+### 检查脚本
+
+`tools/toolchain/check-dl.py` 编一个能装侧模块的主程序、C、C++、Rust 的侧模块和几个普通程序，逐项检查编出来的是什么（不运行它们）：
+libc 整份导出、函数表能长、只有用 dlopen 的程序才有那几个导入、`pthread_cancel` 与 aio 照旧链不上、long double 不再中止且不带
+compiler-rt 的调试信息、侧模块的 `dylink.0`、导入导出、构造函数、TLS、弱符号、`-Bsymbolic`、依赖与 `$ORIGIN`、long double 与
+`__int128`、WebAssembly 异常的 setjmp、C++（静态链入与 `libc++.so` 两种），以及每个侧模块的导入都能由主程序（和它依赖的库）的
+导出满足。在 Rust 镜像里跑，Rust 的一项也跑（std 要编；工作站 16 个线程、crate 已下载时整个脚本 13 秒）：
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+  tools/toolchain/run.sh python3 tools/toolchain/check-dl.py out/check-dl
+```
+
+每项一行 `ok` 或 `FAIL`（带原因），有失败时退出码 1；命令与输出都在 `out/check-dl/check.log`。`default` 开头的几行是工具链
+绕开的 LLVM 默认值（驱动默认隐藏可见性、`-shared` 默认链 `crt1-reactor.o`、未定义符号默认是错误、默认不导出
+`__wasm_call_ctors`、弱定义既导入又导出），现在都是 `unchanged`；**升级 LLVM、wasi-sdk 或 Rust 后重跑**，哪行变成 `CHANGED`
+就回头看对应的绕法还要不要，`FAIL` 则是编出来的东西不对了。程序在 box 里怎样跑由测试管：`tests/programs/bin/musl-dl.wasm`
+（`tests/programs/musl/dl.c`，`-rdynamic` 链的）在 `tests/integration/musl.test.ts` 里验证 dlopen 的失败与 long double 的格式化。
 
 ## BusyBox
 

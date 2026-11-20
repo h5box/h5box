@@ -1,6 +1,7 @@
 # 动态装载（dlopen）：调研与原型
 
-> 状态：调研与原型（分支 `d0-dynamic-loading`），不在产品路径上。原型在 `prototypes/dynamic-loading/`，
+> 状态：第 1 步（工具链）已做：镜像 `h5box-toolchain:w12`、`h5box-toolchain-rust:w12`，见“分步计划”下的“第 1 步”与
+> [toolchain.md](toolchain.md) 的“共享库”。其余是调研与原型（分支 `d0-dynamic-loading`），不在产品路径上。原型在 `prototypes/dynamic-loading/`，
 > 怎样重跑见文末“重跑原型”。数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，Binaryen 132）与本机的
 > Node 22.23，除特别说明外都是 Node 宿主；装载器原型没在浏览器里跑过（第 10 条的探测除外）。
 
@@ -12,7 +13,7 @@
   函数指针在模块间相等、弱符号、侧模块自己的 TLS、构造函数、`DT_NEEDED` 与 `$ORIGIN`、`RTLD_GLOBAL`/`RTLD_LOCAL`、
   `dlerror`，以及线程（A 装、B 与 S 用，含只在算不做系统调用的线程）、fork（子进程看到改过的数据）、execve 都过了。
 - **要动的是工具链的“默认值”，不是编译器**：WALI 的 clang 驱动默认 `-fvisibility=hidden`，镜像里的 libc 因此一个公开符号都导不出；
-  wasm-ld 在 `-shared` 时默认仍把未定义符号当错误、不导出 `__wasm_call_ctors`（构造函数被悄悄丢掉）、不导出新线程要的 TLS 设置函数，
+  wasm-ld 在 `-shared` 时默认仍把未定义符号当错误、不导出 `__wasm_call_ctors`（装载器调不到构造函数）、不导出新线程要的 TLS 设置函数，
   而且把库里每个弱定义（C++ 的内联函数、`operator new`）都做成导入。这几处都在 `wali-cc`、libc 的构建与 `prepare-wasm` 上改（见“工具链”）。
 - **fork 与 setjmp 跨模块两条路都通**：(i) 侧模块也过 Asyncify、与主程序共用展开状态（Binaryen 132 的
   `asyncify-import-globals`/`asyncify-export-globals`），fork 穿过侧模块的帧成功；(ii) 侧模块不过 Asyncify，setjmp 用 WebAssembly
@@ -70,12 +71,14 @@
 
 ### C 一侧：libc 与运行时之间的四个导入（接口草案）
 
-wali-musl 的 `src/ldso/{dlopen,__dlsym,dlsym,dlclose,dlerror,dladdr,dlinfo}.c` 换成一个文件（原型是 `c/h5dl.c`，做成
-`patches/wali-musl-dlopen.patch`），它只管存储、锁和构造函数，WebAssembly 的事全交给运行时：
+wali-musl 的 `src/ldso/{dlopen,__dlsym,dlsym,dlclose,dlerror,dlinfo}.c` 换成一个文件 `src/ldso/h5box_dl.c`
+（`tools/toolchain/patches/wali-musl-dlopen.patch`，w12 起在镜像里），它只管存储、锁和构造函数，WebAssembly 的事全交给运行时。
+运行时现在先给四个导入一个“不支持”的实现（`src/runtime/wali/syscalls.ts`：`dlopen()` 得 NULL，`dlerror()` 是
+“<文件>: dynamic loading is not supported yet”），第 2 步换成装载器：
 
 ```c
 // module "wali"
-int h5box_dlopen(const char *file, int mode, const char *ld_library_path, struct h5dl_registry *reg);
+int h5box_dlopen(const char *file, int mode, const char *ld_library_path, struct h5box_dl_registry *reg);
     // >= 0: 登记表里的下标；-1：h5box_dlerror 说明原因。找文件（LD_LIBRARY_PATH、库的 RUNPATH 与 $ORIGIN、/lib、/usr/lib）、
     // 先装 DT_NEEDED、已装过的加引用计数（RTLD_GLOBAL 可升级）
 int h5box_dlsym(int index, const char *name, void **out);   // index -1：主程序再加各 RTLD_GLOBAL 库（RTLD_DEFAULT）
@@ -83,13 +86,17 @@ int h5box_dlerror(char *buf, int cap);                      // 本线程最近�
 int h5box_dlclose(int index);                               // 只减引用计数，不卸载（见第 6 条）
 ```
 
-- **登记表**（`c/h5dl.h`，`struct h5dl_registry`）放在 libc 的数据里、由主程序导出（`__h5box_dl_registry`）：每个库的路径、大小与
+- **登记表**（补丁里的 `src/internal/h5box_dl.h`，`struct h5box_dl_registry`，布局与原型的 `loader.ts` 一致）放在 libc 的数据里、由主程序导出（`__h5box_dl_registry`）：每个库的路径、大小与
   哈希、`memory_base`、`table_base`/`table_end`、构造函数的表下标、依赖；每个线程一格（tid、`in_call`、已装到第几项、信号字的地址）。
   放在进程内存里是因为它要跟进程走：fork 复制它、execve 丢掉它、所有线程看到同一份。它是程序自己的内存，运行时读它时核对魔数、
   版本和每个下标的范围，坏了只坏这个进程。
 - **构造函数在 C 里跑**：导入返回之后，libc 按登记顺序调各新库的 `__wasm_call_ctors`（经表下标的普通调用），在程序自己的调用栈上，
   所以构造函数里 fork、setjmp 与别处无异。dlopen 持一把递归锁（构造函数里可以再 dlopen）。
-- `dladdr` 返回 0、`dlinfo` 报不支持（Python、numpy 用不到；以后要可以由运行时按表下标反查）。
+- `dladdr` 返回 0（musl 原来的桩留着，不经导入）、`dlinfo` 报不支持（Python、numpy 用不到；以后要可以由运行时按表下标反查）。
+  libc 自己发现的错（无效的句柄）存在本线程的缓冲区里，运行时的错由 `h5box_dlerror` 取；另有导出的 `__h5box_dl_side_start`（装载器设的
+  “库的第一个表格”，CPython 的调用跳板用，第 7 条）。
+- 只有调了这一族的程序才链进 `h5box_dl.c`，导入也只有用到的那几个（`check-dl.py` 核对：只调 `dlopen` 与 `dlerror` 的程序只导入
+  `h5box_dlopen`、`h5box_dlerror`）；`-rdynamic` 的主程序整份链入 libc，四个都有。
 
 ### 运行时一侧
 
@@ -158,8 +165,8 @@ int h5box_dlclose(int index);                               // 只减引用计�
 
 ### 1. 工具链
 
-结论：现在的 clang/wasm-ld 与 wali-musl 能出侧模块，也能出给侧模块用的主程序，不必改编译器；要的参数与要避开的坑如下（全部在
-`build.sh` 的 `probe/probe.log` 里，工作站上 `h5box-toolchain:w10`）。
+结论：现在的 clang/wasm-ld 与 wali-musl 能出侧模块，也能出给侧模块用的主程序，不必改编译器；要的参数与要避开的坑如下（调研时在
+`build.sh` 的探测里，工作站上 `h5box-toolchain:w10`；w12 起这些探测整理成 `tools/toolchain/check-dl.py`，见“第 1 步”）。
 
 - **链接侧模块**：驱动对 `-shared` 默认链 `crt1-reactor.o`、`--entry _initialize`（`clang -###` 的输出），要 `-nostdlib -Wl,--no-entry`。
   不加 `--unresolved-symbols=import-dynamic` 时，`-shared` 下未定义符号仍是错误（`undefined symbol: main_func`、`printf`……）。
@@ -168,8 +175,9 @@ int h5box_dlclose(int index);                               // 只减引用计�
   `libbasic-hidden.so` 只导出 2 个函数、`lib_add` 都没有。主程序同理：镜像的 libc 全是隐藏符号，`--export-dynamic` 的 dltest 只导出了
   4 个函数、2 个全局变量（批次 1）；换成默认可见性重编的 wali-musl（同一提交与补丁；对照编的一份与镜像的 `libc.a` 逐字节相同）整份
   链入后导出 1627 个函数、37 个全局变量。
-- **构造函数**：不导出 `__wasm_call_ctors` 时 wasm-ld 把它生成成空函数、`__attribute__((constructor))` 的函数整个被丢掉
-  （批次 3 的 `libbasic.so` 反汇编）；`-Wl,--export-if-defined=__wasm_call_ctors` 后才跑。注意 `-O2` 会把只改全局变量的构造函数
+- **构造函数**：不导出 `__wasm_call_ctors` 时装载器调不到它；`-Wl,--export-if-defined=__wasm_call_ctors` 后才跑。调研时记的是
+  “wasm-ld 把它生成成空函数、构造函数整个被丢掉”（批次 3 的 `libbasic.so` 反汇编）；w12 上重测（LLVM 23.1.4，`check-dl.py` 的
+  `noctors.so`）：不导出时 `__wasm_call_ctors` 仍在、仍调构造函数，只是没有导出。注意 `-O2` 会把只改全局变量的构造函数
   算进初值，测试的构造函数要调外部函数才测得出来。
 - **线程局部变量**：侧模块自己的 TLS 可以，但 wasm-ld 只在 `__wasm_init_memory` 里给**第一个实例**设 `__tls_base`（指向数据区里的一块），
   别的实例是 0；要导出 `__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，由装载器给每个线程开块。**别的模块定义的 TLS 变量
@@ -202,7 +210,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 ### 2. 最小装载器
 
 原型：`dylink.ts`（解析 `dylink.0`，逐处查边界）、`loader.ts`（装载、线程、fork）、`worker.ts`（装进现有的进程 Worker，不改产品文件）、
-`c/h5dl.c`（libc 一侧）。`run.ts` 在 Node 里起 box 跑 `c/dltest.c` 的各子命令，每条 `ok`/`FAIL` 由程序自己判断。实测通过：
+`c/h5dl.c`（libc 一侧，w12 起是镜像的 `h5box_dl.c`）。`run.ts` 在 Node 里起 box 跑 `c/dltest.c` 的各子命令，每条 `ok`/`FAIL` 由程序自己判断。实测通过：
 构造函数只跑一次、bss 由构造函数设、`lib_add`、经 `dlsym` 读写数据、三种数据重定位、`GOT.mem`/`GOT.func` 的地址相等、弱符号、
 TLS 初值与写、原子操作、库里的 `printf`、`dlopen(NULL)`、`RTLD_LOCAL` 的库不进 `RTLD_DEFAULT`、再次 dlopen 同一句柄且不重跑构造函数、
 缺符号与缺文件的 `dlerror`、`DT_NEEDED`（`libuse.so` 经 `$ORIGIN` 带出 `libdep.so`，只装一次）、`RTLD_GLOBAL`、跨库的 `GOT.func`。
@@ -265,9 +273,9 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 改动（`python/build-python-dl.sh`，相对 `tools/toolchain/build-python.sh`）：
 
 - `ac_cv_func_dlopen=yes`、`ac_cv_lib_dl_dlopen=yes`：`DYNLOADFILE=dynload_shlib.o`，`import` 能装 `.so`。
-- `LINKFORSHARED=-Wl,--export-dynamic -Wl,--growable-table -Wl,--whole-archive <默认可见性的 libc> -Wl,--no-whole-archive`。CPython 的
-  `PyAPI_FUNC` 本来就是 `visibility("default")`，所以它自己不用改。
-- `CC=wali-cc-dl`（`LDSHARED='$(CC) -shared'`、`CCSHARED=-fPIC` 是 configure 对 Linux 的默认）。标准库的 88 个模块仍静态编入
+- `LINKFORSHARED=-Wl,--export-dynamic -Wl,--growable-table -Wl,--whole-archive <默认可见性的 libc> -Wl,--no-whole-archive`（w12 起就是
+  `LINKFORSHARED=-rdynamic`）。CPython 的 `PyAPI_FUNC` 本来就是 `visibility("default")`，所以它自己不用改。
+- `CC=wali-cc-dl`（调研时的外挂包装，w12 起是 `wali-cc` 自己；`LDSHARED='$(CC) -shared'`、`CCSHARED=-fPIC` 是 configure 对 Linux 的默认）。标准库的 88 个模块仍静态编入
   （configure 对 `wasm32` 一律 `MODULE_BUILDTYPE=static`），启动不多装任何 `.so`。
 - **后缀与平台**：`EXT_SUFFIX=.cpython-314.so`、`sysconfig.get_platform()` 是 `linux-wasm32`、`SIZEOF_VOID_P` 4、`SIZEOF_LONG` 8
   （configure 的 `Misc/platform_triplet.c` 对 wasm32 Linux 给不出三元组，所以 SOABI 没有平台部分）。没有平台部分的 SOABI 不安全：
@@ -295,7 +303,7 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 是更大的模块实例化与导出（没细分）。第十批把 libc 换成打开 long double 的那份后：13,282,038 / 19,700,697 字节（+3.7 KB），
 `-c pass` 28.7 ms，其余在误差内（几批之间 `-c pass` 有 ±3 ms 的出入）。
 
-扩展模块（`python/build-ext.sh`，`wali-cc-dl` 直接从源码编）：CPython 的 `xxlimited`（5 KB）、`regex` 2026.11.19（`_regex.c` 与
+扩展模块（`python/build-ext.sh`，`wali-cc -shared` 直接从源码编）：CPython 的 `xxlimited`（5 KB）、`regex` 2026.11.19（`_regex.c` 与
 `_regex_unicode.c`，772 KB，预处理后 754 KB）、`markupsafe` 3.0.4 的 `_speedups`（5 KB），在 box 里（Node）：
 
 - `import xxlimited`、`xxlimited.foo(2, 3)`、建 `Xxo` 对象；`regex` 的 Unicode 属性、命名组替换；`markupsafe.escape` 走 C 实现（`_speedups.__file__`）。
@@ -323,7 +331,7 @@ lapack_lite）、不做 SIMD 分派；原型里有两处不能直接上线的改
   Python 一层先挡了）会让进程中止而不是抛异常。上线要么做成正经补丁（返回错误码），要么等第 5 步的 C++ 异常。
 - **libc 的 long double**：第一次 import 时进程中止，输出 “Support for formatting long double values is currently disabled”：wali-musl
   不定义 `__wali_printscan_enable_long_double` 时，`printf`/`scanf` 的 `L` 与 `strtold` 一调就 abort（`include/private/printscan.h`；
-  提示说“去掉这个定义”，其实要的是加上），镜像的 libc 就是这样编的。原型的 libc 加上它（`build-libc.sh` 的 `libc-ld.a`）：`libc.a`
+  提示说“去掉这个定义”，其实要的是加上），镜像的 libc 就是这样编的。原型的 libc 加上它（当时 `build-libc.sh` 的 `libc-ld.a`；w12 起镜像的 libc 就带）：`libc.a`
   大 3.4 KB，`python3.wasm` 大 3.7 KB，原型其余用例照过（`run.ts` 只有两条按设计失败的）。
 
 产物（numpy 的 meson setup 加 331 步 ninja，工作站 16 线程 21 秒；预处理是 `run-python.ts` 做的，单线程）：
@@ -352,7 +360,7 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
   `"relocation-model": "static"`，链接参数是程序的（`--export-memory --stack-first -z stack-size=… --max-memory=1073741824`、`crt1-reactor.o`）：
   `cdylib` 是一个独立的 reactor 模块，而且 self-contained 目录里没有 `crt1-reactor.o`，链接失败。直接加 `-C relocation-model=pic -C link-arg=-shared`
   撞上 `--export-table`、`--export-memory` 与 `-shared` 不相容。
-- **能出侧模块的做法**（`rust/probe.sh` 第 4 步，`rust/side-target.py`）：从内置定义导出一份 JSON，改 `relocation-model: pic`、换掉
+- **能出侧模块的做法**（当时 `rust/probe.sh` 的第 4 步；w12 起是 Rust 镜像的目标 `wasm32-wali-linux-musl-side`，`tools/toolchain/rust/side-target.py`）：从内置定义导出一份 JSON，改 `relocation-model: pic`、换掉
   `pre-link-args`（`-shared --no-entry --unresolved-symbols=import-dynamic --shared-memory --max-memory=4294967296` 加上第 1 条的几个导出）、
   去掉 `pre-link-objects-fallback`；`-L` 一个空的 `libc.a`（libc 用主程序的）和 PIC 编的 `unwind.c`。用到的 nightly 开关：`-Zbuild-std`
   （本来就用）、`-Zjson-target-spec`。std 在 RUSTFLAGS 下随之编成 PIC。
@@ -440,12 +448,44 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 | 步 | 改哪些文件 | 怎样验收 | 估量 |
 | --- | --- | --- | --- |
-| 1 工具链 | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
+| 1 工具链（已做，见下） | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
 | 2 运行时装载器 | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载 | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展 | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
+
+### 第 1 步：工具链（已做）
+
+镜像 `h5box-toolchain:w12` 与 `h5box-toolchain-rust:w12`（工作站），做法写在 [toolchain.md](toolchain.md) 的“现在的镜像”“共享库”和
+[toolchain-rust.md](toolchain-rust.md) 的“共享库（侧模块）”。与上表的计划不同的地方：
+
+- `pthread_cancel` 的汇编标签没有给桩，而是把 `pthread_cancel.c` 换成 wasm32 的空文件；aio（`close()` 经 `aio_cancel()` 调它）与
+  `mq_notify()` 也要它，一并换成空文件（`patches/wali-musl-whole-archive.patch`，与 dlopen 的补丁分开）。这几样普通链接本来就链不上
+  （缺 `__cp_begin`），现在仍链不上（FFmpeg 的 configure 靠这一点判断没有 `pthread_cancel`）；给桩的话它们就能链进程序了。
+  `__init_tls.c` 的 `SYS_mmap2` 改成 `SYS_mmap`（`src/mman/mmap.c` 的写法）。
+- 登记表的头文件叫 `h5box_dl.h`、结构叫 `struct h5box_dl_registry`，布局、魔数、版本与原型相同（`loader.ts` 不用改）；
+  `__h5box_dl_side_start` 也在 libc 里。`dladdr` 用 musl 原来的桩（不经导入）。
+- 主程序的开关是 `wali-cc -rdynamic`（`--export-dynamic`、`--growable-table`、整份 libc）。
+- 打开 long double 后，用 printf 的程序都链进 compiler-rt 的软件浮点；wasi-sdk 的 builtins 带调试信息（每个程序约 23 KB），
+  镜像构建时去掉了（计划里没有）。
+- Rust 的目标定义放在 rustc 的 sysroot 里（`lib/rustlib/wasm32-wali-linux-musl-side/target.json`），按名字用；这一版 rustc 要
+  `-Z unstable-options` 才接受非内置的目标，镜像的环境变量带着。
+- 原型 `build.sh` 的探测整理成 `tools/toolchain/check-dl.py`（只检查编出来的东西，不运行）；在 w12 上全过。
+- 运行时先给四个导入一个“不支持”的实现（`src/runtime/wali/syscalls.ts`），`tests/programs/bin/musl-dl.wasm` 在
+  `tests/integration/musl.test.ts` 里验证：程序能启动，`dlopen()` 得 NULL，`dlerror()` 是“libnothing.so: dynamic loading is not
+  supported yet”，%Lg、`strtold` 正确。
+
+验收：
+
+- 只改可见性时代码逐字节相同（调研时比过）。w12 又打开了 long double、加了 dlopen 的补丁：`tests/programs/musl/hello.c` 在 w10、w12
+  上各编一遍，导入导出相同，多了 17 个函数（compiler-rt 的 `__addtf3`、`__multf3` 等 14 个，libc 的 `frexpl` 等 3 个）、少了 3 个
+  （中止提示、`abort`、`frexp`），`printf_core`、`pop_arg` 变大，其余函数大小相同；链接产物 49,624 → 54,866 字节，预处理后
+  53,093 → 56,865。不调 dlopen 的程序没有 `h5box_dl*` 导入。
+- 用 w12 编 BusyBox 1.36.1（链接产物 1,346,527 字节）、sqlite3（2,261,459）、全静态的 Python 3.14.10（12,622,284；w5 上编的是
+  12,608,236），预处理后换进程序包（其余照旧），跑集成测试：集成一道 904 条过、0 条失败、跳过 2 条（与现在的程序包相同的两条：GiB 级的大文件、pip 的 wheel 夹具；工作站 `results/d1-dl-toolchain-apps-w12-70a4d82-1120-085913`）。预处理后 BusyBox 2,220,222 字节、sqlite3 3,566,447、Python 18,951,309（现在发布的是 2,243,635、3,555,670、18,938,272）。
+- 原型在 w12 上重编（`build.sh`、`build-cxx.sh`、`rust/probe.sh`、Python 的三个脚本都过），原型的 `run.ts`（本机，Node）用这些产物跑：26 条过，失败的 2 条是按设计的“long double，compiler-rt 取自主程序”（主程序不导出 compiler-rt，同调研时）；`libmaintls.so` 照旧链不上，它的用例跳过。
+- 已发布的程序不重编。
 
 ### 各包在哪一步之后可用
 
@@ -488,7 +528,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - **浏览器**：装载器原型只在 Node（V8）里跑过（浏览器里只跑了第 10 条的 `catch_all` 探测）。Firefox、WebKit 的表增长、`WebAssembly.Module` 同步编译的大小限制（Chromium 主线程有，Worker 里没有）、
   异常与陷阱的行为都要在第 2 步的浏览器测试里核对。
 - **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
-  `build.sh` 的探测。
+  `tools/toolchain/check-dl.py`（它的 `default` 几行记着这些默认值）。
 
 ## 没查清
 
@@ -501,27 +541,27 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - **大库在浏览器里的编译**：Node 里同步 `new WebAssembly.Module` 编 3.8 MB 的 `_multiarray_umath` 只要 3–11 ms（快得像只做了校验，
   V8 多半是函数第一次被调时才编，没核对）；Firefox、WebKit 要多久、Worker 里有没有大小限制，没量。
 - **内核持有库的方案**（第 2 步）只是设计，原型是“按路径重读、核对哈希”。
-- **`dlopen` 的锁与 fork**：dlopen 进行中另一个线程 fork，子进程里锁的状态（musl 的 fork 处理器是否覆盖到 `h5dl.c` 的锁）没有试。
+- **`dlopen` 的锁与 fork**：dlopen 进行中另一个线程 fork，子进程里锁的状态（musl 的 fork 处理器是否覆盖到 `h5box_dl.c` 的锁）没有试。
 - **PIE 主程序**、`dladdr`、`dl_iterate_phdr`：没做。
 
 ## 重跑原型
 
-工作站（工具链镜像，从仓库根）：
+工作站（工具链镜像 `h5box-toolchain:w12` 起：它自己就能编侧模块与能装侧模块的主程序，原型不再另编 libc、不再用外挂的包装；
+工具链的探测在 `tools/toolchain/check-dl.py`。从仓库根；括号里是 w12 上 16 个线程的用时）：
 
 ```sh
-SQLITE_TARBALL=/work/<路径>/sqlite-autoconf-3540100.tar.gz WALI_MUSL_TARBALL=/work/<路径>/wali-musl-243ec00.tar.gz \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/build.sh prototypes/dynamic-loading/out        # 约 10 秒（libc 第一次另要约 10 秒）
+export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w12
+SQLITE_TARBALL=/work/<路径>/sqlite-autoconf-3540100.tar.gz \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/build.sh prototypes/dynamic-loading/out        # 13 秒
 LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 约 25 秒
-H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w10 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 约 40 秒
-PYTHON_SRC=/work/src-py H5DL_LIBC=/work/prototypes/dynamic-loading/out/sysroot-vis \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl            # 约 45 秒（构建机 Python 另 1 分钟）
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext
-PYTHON_SRC=/work/src-py WALI_CXX_PIC=/work/prototypes/dynamic-loading/out/cxx-pic \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy                 # 16 线程约 20 秒
-PYTHON_SRC=/work/src-py-rx H5DL_LIBC=/work/prototypes/dynamic-loading/out/sysroot-vis H5DL_SETUP_LOCAL=/work/<Setup.local 与 regex 源码的目录> \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 18 秒（带异常的 libc++）
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 10 秒（crate 已下载）
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl   # 48 秒（构建机 Python 另 1 分钟）
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext # 2 秒
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy       # 21 秒
+PYTHON_SRC=/work/src-py-rx H5DL_SETUP_LOCAL=/work/<Setup.local 与 regex 源码的目录> \
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录（w12 上没重跑）
 node prototypes/dynamic-loading/prepare.mjs main out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O   # 约 3 分钟
 ```
 
