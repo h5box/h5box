@@ -22,6 +22,7 @@
 // unwinds to its worker's event loop (ThreadReleased) to take another image.
 
 import { Decoder, Encoder, type KValue } from './codec.ts';
+import { unwind } from './unwind.ts';
 
 export const CH_HEADER_BYTES = 64;
 /** Header word indexes (Int32). */
@@ -50,7 +51,7 @@ export const ST_RELEASED = 5;
 /**
  * Thrown on a thread of a dead process whose worker the kernel reuses: it
  * unwinds the stack to the worker's event loop without running any of the
- * program's code (none of it catches what JavaScript throws).
+ * program's code (unwind.ts: past its catch_all handlers too).
  */
 export class ThreadReleased {}
 
@@ -294,7 +295,7 @@ export class SyscallClient {
   private park(): never {
     for (;;) {
       const state = Atomics.load(this.hdr, CH_STATE);
-      if (state === ST_RELEASED) throw new ThreadReleased();
+      if (state === ST_RELEASED) unwind(new ThreadReleased());
       Atomics.wait(this.hdr, CH_STATE, state);
     }
   }

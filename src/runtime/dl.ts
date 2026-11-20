@@ -44,6 +44,7 @@ import type { DlModule, WorkerToKernel } from '../kernel/platform.ts';
 import { parseWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
 import { DylinkError, MAX_NEEDED, parseDylink, parseDylinkSection, type Dylink } from './dylink.ts';
 import type { Mem } from './mem.ts';
+import { unwound } from '../shared/unwind.ts';
 
 // --- the registry's layout (h5box_dl.h, version 1) ------------------------------------------
 const MAGIC = 0x6c643568;
@@ -89,6 +90,8 @@ const RTLD_GLOBAL = 0x100;
 const MAX_DEPTH = 16;
 /** The runtime's setjmp/longjmp family (imports of module wali, or env). */
 const JMP = /^(_|sig)?setjmp$|^(_|sig)?longjmp$/;
+/** The tag C++ exceptions are thrown with: a library imports it (prepare-wasm), its payload is the exception's address. */
+const CPP_TAG = '__cpp_exception';
 
 class LoadError extends Error {}
 
@@ -262,6 +265,8 @@ export class DynamicLinker {
   private tlsPtr = 0;
   private tlsEnd = 0;
   private tlsChunks: [number, number][] = [];
+  /** This thread's C++ exception tag when the program has none of its own (tagFor()). */
+  private cppTag: WebAssembly.Tag | null = null;
 
   constructor(host: DlHost) {
     this.host = host;
@@ -372,6 +377,8 @@ export class DynamicLinker {
       if (mode & RTLD_GLOBAL) this.promote(index);
       return index;
     } catch (err) {
+      // The thread is leaving the program (its process is gone, the runtime failed): not a failed dlopen().
+      if (unwound(err) !== err) throw err;
       for (const id of attempt.held) this.host.sys.call(K.dl_drop, id);
       this.err = err instanceof LoadError || err instanceof DylinkError ? err.message : `dlopen: ${(err as Error)?.message ?? err}`;
       return -1;
@@ -835,6 +842,24 @@ export class DynamicLinker {
     return null;
   }
 
+  /**
+   * A tag a library imports: the program's, else one of a library in its scope (as functions), else, for the
+   * C++ one, this thread's own. So every module of the thread throws and catches C++ exceptions with the same
+   * tag (exceptions stay in their thread: each thread has its own instances).
+   */
+  private tagFor(name: string, scope: Lib[]): WebAssembly.Tag | null {
+    const own = this.host.exports()[name];
+    if (own instanceof WebAssembly.Tag) return own;
+    for (const l of scope) if (l.exports[name] instanceof WebAssembly.Tag) return l.exports[name];
+    if (name !== CPP_TAG) return null;
+    return (this.cppTag ??= new WebAssembly.Tag({ parameters: ['i32'] }));
+  }
+
+  /** The exports of this thread's libraries, in the order they were loaded. */
+  libraryExports(): Record<string, unknown>[] {
+    return this.libs.flatMap((l) => (l ? [l.exports] : []));
+  }
+
   private findFunc(name: string, scope: Lib[]): unknown {
     if (internal(name)) return undefined;
     const f = this.host.exports()[name];
@@ -893,15 +918,17 @@ export class DynamicLinker {
             throw new LoadError(`${path} went through Asyncify, but the program does not share its Asyncify state (prepare it again)`);
           }
           env[n] = exps[n];
+        } else if (imp.kind === 'tag') {
+          const tag = this.tagFor(n, scope);
+          if (tag) env[n] = tag;
+          else undefinedSyms.push(`${n} (tag)`);
         } else if (imp.kind === 'function' && JMP.test(n)) {
           env[n] = host.jmpImport(n);
         } else if (imp.kind === 'function') {
           const f = this.findFunc(n, scope);
           if (f) env[n] = f;
           else if (weak) {
-            env[n] = () => {
-              throw new Error(`${path}: called ${n}, a weak function nobody defines`);
-            };
+            env[n] = () => host.fault(`${path}: called ${n}, a weak function nobody defines`);
           } else undefinedSyms.push(n);
         } else undefinedSyms.push(`${n} (${imp.kind})`);
       } else if (imp.module === 'GOT.mem' || imp.module === 'GOT.func') {

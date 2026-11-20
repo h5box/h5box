@@ -828,6 +828,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       worker.onerror = null;
       // The worker can serve another thread if this one is parked where it can unwind from without running any
       // of the program's code: not in user code, and not in an image that could catch it on the way (a catch_all).
+      // The unwind passes catch_all (shared/unwind.ts), as long as the engine keeps doing what the tests check;
+      // an image or library with exception tags (declared or imported) still ends its worker, in case one does not.
       const server = task.server;
       const unwinds = quiet && server && !task.proc.image?.info.exceptions && !this.libraries.exceptions(task.proc);
       this.workers.giveBack(worker, unwinds ? () => server.release() : null);

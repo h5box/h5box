@@ -9,6 +9,7 @@
 
 import type { KernelToWorker, RelayMessage, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { ThreadReleased } from '../shared/channel.ts';
+import { unwound } from '../shared/unwind.ts';
 import type { WaitAsync } from '../shared/wait-async.ts';
 import { ProcessRuntime } from './process.ts';
 // --- nodejs (begin) ---
@@ -44,9 +45,9 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
   let received = 0;
   const ready = (): void => port.post({ type: 'ready', held: [...held].map(([id, h]) => [id, h.bytes]), received });
 
-  const fault = (err: unknown): void => {
-    const e = err as Error;
-    port.post({ type: 'trap', message: String(e?.message ?? err), stack: e?.stack });
+  const fault = (thrown: unknown): void => {
+    const e = unwound(thrown) as Error;
+    port.post({ type: 'trap', message: String(e?.message ?? e), stack: e?.stack });
   };
 
   // --- nodejs (begin) ---
@@ -123,7 +124,7 @@ export function startProcessWorker(port: WorkerPort, cpuCount: number): void {
       }
       // 'exec': the next message carries the new image.
     } catch (err) {
-      if (!(err instanceof ThreadReleased)) return fault(err);
+      if (!(unwound(err) instanceof ThreadReleased)) return fault(err);
       // The process is gone and the kernel reuses this worker: let go of all of it.
       done();
       runtime = null;

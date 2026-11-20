@@ -10,6 +10,7 @@ import type { KValue } from '../shared/codec.ts';
 import { E } from '../shared/errno.ts';
 import { K } from '../shared/kcalls.ts';
 import { ProcessStats } from '../shared/kstats.ts';
+import { unwind, unwound } from '../shared/unwind.ts';
 import type { ModuleDescriptor, StartMessage, WorkerToKernel } from '../kernel/platform.ts';
 import { VAL_I64 } from '../wasm/module.ts';
 // --- signal poll (begin) ---
@@ -21,6 +22,9 @@ import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from '.
 import { DynamicLinker, receiveModules, type DlHost, type ForkDl } from './dl.ts';
 import { VAL_I32 } from '../wasm/module.ts';
 // --- dynamic loading (end) ---
+
+// What the runtime throws through the program's frames goes past their catch_all handlers (C++ cleanups):
+// unwind() throws an error those cannot catch and keeps this reason, which unwound() gives back.
 
 /** Thrown through the program's frames when execve() replaces the image. */
 class ExecUnwind {
@@ -45,6 +49,11 @@ export class RuntimeFault extends Error {
   }
 }
 
+/** Ends the thread with a RuntimeFault, past the program's catch_all handlers. */
+function fault(message: string): never {
+  unwind(new RuntimeFault(message));
+}
+
 interface Asyncify {
   start_unwind(data: number): void;
   stop_unwind(): void;
@@ -63,7 +72,7 @@ const ARENA_CHUNK_BYTES = 1 << 16;
 /** setjmp() writes this word and then its slot's id at the start of the jmp_buf. */
 const JMP_MAGIC = 0x6a6d7062;
 // --- dynamic loading (begin) ---
-/** The slot id of a jmp_buf whose setjmp() was refused (a library without Asyncify was on the stack). */
+/** The slot id of a jmp_buf whose setjmp() was refused (a library without Asyncify, or a C++ catch block, was on the stack). */
 const JMP_REFUSED = 0xffffffff;
 // --- dynamic loading (end) ---
 
@@ -270,7 +279,7 @@ export class ProcessRuntime implements WaliHost {
       module: () => rt.image.module,
       exports: () => rt.exports,
       table: () => {
-        if (!rt.table) throw new RuntimeFault('the program has no function table to load libraries into');
+        if (!rt.table) fault('the program has no function table to load libraries into');
         return rt.table;
       },
       stackPointer: () => rt.spGlobal,
@@ -283,9 +292,7 @@ export class ProcessRuntime implements WaliHost {
       post: (msg) => rt.post(msg),
       log: (message) => rt.log(message),
       phase: (name, ms) => rt.stats?.phase(name, ms),
-      fault: (message) => {
-        throw new RuntimeFault(message);
-      },
+      fault,
     };
   }
   // --- dynamic loading (end) ---
@@ -330,7 +337,7 @@ export class ProcessRuntime implements WaliHost {
       imports.h5box.call_side = (f: number, a: number, b: number, c: number): unknown => {
         this.dl?.check();
         const fn = this.table && f >>> 0 < this.table.length ? (this.table.get(f >>> 0) as ((...x: number[]) => unknown) | null) : null;
-        if (!fn) throw new RuntimeFault(`call_side: no function at table slot ${f >>> 0}`);
+        if (!fn) fault(`call_side: no function at table slot ${f >>> 0}`);
         return fn(a, b, c);
       };
     }
@@ -388,13 +395,15 @@ export class ProcessRuntime implements WaliHost {
     for (;;) {
       try {
         this.callEntry();
-      } catch (err) {
+      } catch (thrown) {
+        const err = unwound(thrown);
         if (err instanceof LongjmpUnwind) {
           this.resumeAtSetjmp(err);
           continue;
         }
         if (err instanceof ExecUnwind) return 'exec';
-        throw err;
+        if (err instanceof WebAssembly.Exception) this.uncaught(err);
+        throw thrown;
       }
       const asy = this.asy;
       if (asy && asy.get_state() === ASYNCIFY_UNWINDING) {
@@ -404,7 +413,7 @@ export class ProcessRuntime implements WaliHost {
         this.unwinding = false;
         const pending = this.pending;
         this.pending = null;
-        if (!pending) throw new RuntimeFault('asyncify unwound without a pending operation');
+        if (!pending) fault('asyncify unwound without a pending operation');
         if (pending.kind === 'fork') {
           this.forkPhase('fork.unwind');
           this.resumeValue = this.sys.call(K.fork, this.captureForkState() as unknown as KValue) as number;
@@ -427,7 +436,7 @@ export class ProcessRuntime implements WaliHost {
       this.exports._start();
     } else {
       const fn = this.table ? this.table.get(entry.fn) : null;
-      if (!fn) throw new RuntimeFault(`thread entry ${entry.fn} is not a function`);
+      if (!fn) fault(`thread entry ${entry.fn} is not a function`);
       fn(this.tid, entry.arg);
     }
   }
@@ -443,7 +452,7 @@ export class ProcessRuntime implements WaliHost {
 
   private mmap(len: number): number {
     const r = this.tryMmap(len);
-    if (r < 0) throw new RuntimeFault('out of memory for runtime bookkeeping');
+    if (r < 0) fault('out of memory for runtime bookkeeping');
     return r;
   }
 
@@ -505,6 +514,10 @@ export class ProcessRuntime implements WaliHost {
       return -E.NOSYS;
     }
     // --- dynamic loading (end) ---
+    if (this.inCatch()) {
+      this.warnOnce('fork-catch', 'fork() in a C++ catch block, or in a destructor an exception runs: Asyncify cannot unwind from there: ENOSYS');
+      return -E.NOSYS;
+    }
     this.forkPhase(null);
     // The stack is saved in memory of the process's own: without room for it
     // (a memory limit, limits.ts), fork fails as Linux's does.
@@ -572,11 +585,13 @@ export class ProcessRuntime implements WaliHost {
     if (!asy) return 0;
     if (asy.get_state() === ASYNCIFY_REWINDING) return this.finishRewind();
     if (this.signalDepth > 0) return 0;
+    // The stack cannot be saved through a library that did not go through Asyncify, nor from a C++ catch block:
+    // setjmp() returns 0 without saving it, and a longjmp() to this jmp_buf ends the process saying why.
     // --- dynamic loading (begin) ---
-    // The stack cannot be saved through a library that did not go through Asyncify: setjmp() returns 0
-    // without saving it, and a longjmp() to this jmp_buf ends the process saying why.
-    if (this.dl && (this.dl.sideDepth.value as number) > 0) {
-      this.warnOnce('setjmp-dl', 'setjmp() with frames of a library that did not go through Asyncify on the stack: refused');
+    const inLib = !!this.dl && (this.dl.sideDepth.value as number) > 0;
+    if (inLib || this.inCatch()) {
+      if (inLib) this.warnOnce('setjmp-dl', 'setjmp() with frames of a library that did not go through Asyncify on the stack: refused');
+      else this.warnOnce('setjmp-catch', 'setjmp() in a C++ catch block, or in a destructor an exception runs: Asyncify cannot unwind from there: refused');
       this.mem.refresh();
       this.mem.setU32(env, JMP_MAGIC);
       this.mem.setU32(env + 4, JMP_REFUSED);
@@ -586,6 +601,22 @@ export class ProcessRuntime implements WaliHost {
     this.pending = { kind: 'setjmp', env, saveMask };
     this.beginUnwind();
     return 0;
+  }
+
+  /**
+   * Whether a C++ catch block, or a cleanup (destructor) an exception runs, is on the stack: Asyncify cannot
+   * unwind from one (Binaryen 132 lets the code after the call go on, then traps). libc++abi's globals of this
+   * thread tell (wali-c++ -fwasm-exceptions exports where they are): an exception caught and not done with,
+   * or one on its way.
+   */
+  private inCatch(): boolean {
+    const globals = this.exports.__cxa_get_globals_fast;
+    if (typeof globals !== 'function') return false;
+    const p = globals() >>> 0;
+    if (p === 0) return false;
+    this.mem.refresh();
+    // struct __cxa_eh_globals { __cxa_exception *caughtExceptions; unsigned uncaughtExceptions; }
+    return this.mem.u32(p) !== 0 || this.mem.u32(p + 4) !== 0;
   }
 
   private saveJmp(env: number, saveMask: boolean): void {
@@ -641,15 +672,15 @@ export class ProcessRuntime implements WaliHost {
   }
 
   longjmp(env: number, value: number): never {
-    if (!this.asy) throw new RuntimeFault('longjmp() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
+    if (!this.asy) fault('longjmp() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
     const id = this.jmpId(env);
     // --- dynamic loading (begin) ---
     if (id === JMP_REFUSED) {
-      throw new RuntimeFault('longjmp() to a jmp_buf whose setjmp() was refused: a library that did not go through Asyncify was on the stack');
+      fault('longjmp() to a jmp_buf whose setjmp() was refused: a library without Asyncify, or a C++ catch block, was on the stack');
     }
     // --- dynamic loading (end) ---
-    if (!this.jmp.has(id)) throw new RuntimeFault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
-    throw new LongjmpUnwind(id, value);
+    if (!this.jmp.has(id)) fault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
+    unwind(new LongjmpUnwind(id, value));
   }
 
   /** After a longjmp unwound the stack: rebuild it as it was at setjmp(). */
@@ -699,7 +730,7 @@ export class ProcessRuntime implements WaliHost {
       this.dl?.check();
       // --- dynamic loading (end) ---
       const fn = this.table ? this.table.get(s.handler) : null;
-      if (!fn) throw new RuntimeFault(`signal ${s.signo}: handler ${s.handler} is not a function`);
+      if (!fn) fault(`signal ${s.signo}: handler ${s.handler} is not a function`);
       if (this.sigScratch === 0) this.sigScratch = this.mmap(4096);
       const info = this.sigScratch;
       this.mem.zero(info, 1024);
@@ -709,7 +740,7 @@ export class ProcessRuntime implements WaliHost {
       fn(s.signo, info, info + 256);
       this.signalDepth--;
       if (this.asy && this.asy.get_state() !== ASYNCIFY_NORMAL) {
-        throw new RuntimeFault('a signal handler tried to suspend the stack (fork/setjmp)');
+        fault('a signal handler tried to suspend the stack (fork/setjmp)');
       }
       this.sys.call(K.sig_done, s.oldMask);
       this.mem.refresh();
@@ -748,7 +779,7 @@ export class ProcessRuntime implements WaliHost {
 
   exit(code: number): never {
     this.sys.call(K.exit_group, code);
-    throw new RuntimeFault('exit returned');
+    fault('exit returned');
   }
 
   exitThread(code: number): never {
@@ -756,11 +787,34 @@ export class ProcessRuntime implements WaliHost {
     this.dl?.detach();
     // --- dynamic loading (end) ---
     this.sys.call(K.exit, code);
-    throw new RuntimeFault('thread exit returned');
+    fault('thread exit returned');
   }
 
   execUnwind(): never {
-    throw new ExecUnwind();
+    unwind(new ExecUnwind());
+  }
+
+  /**
+   * A WebAssembly exception left the entry point: a C++ exception nobody caught. WebAssembly unwinds in one
+   * phase, so libc++abi could not tell when it was thrown (the cleanups on the way have run; C++ allows either).
+   * As libc++abi does then: the exception becomes the current one, and std::terminate() says what it was and
+   * calls abort(). A program that does not export those (wali-c++ -fwasm-exceptions does) and has no library
+   * that does, or another kind of exception, ends the same way with the runtime's line.
+   */
+  private uncaught(e: WebAssembly.Exception): never {
+    // The program's libc++abi and the libraries' (they share the tag: dl.ts). std::terminate() calls the handler
+    // of the libc++abi that threw, which looks at its own current exception: it becomes the current one in each.
+    const abis = ([this.exports, ...(this.dl?.libraryExports() ?? [])] as Exports[]).filter((ex) => typeof ex.__cxa_begin_catch === 'function');
+    const tag = abis.map((ex) => ex.__cpp_exception).find((t) => t instanceof WebAssembly.Tag && e.is(t));
+    const terminate = abis.find((ex) => typeof ex._ZSt9terminatev === 'function')?._ZSt9terminatev;
+    if (tag && terminate) {
+      const thrown = e.getArg(tag, 0);
+      for (const ex of abis) ex.__cxa_begin_catch(thrown);
+      terminate();
+    }
+    this.sys.call(K.write, 2, new TextEncoder().encode('terminating: a WebAssembly exception (a C++ exception?) that nothing caught\n'));
+    this.sys.call(K.kill, this.pid, A.SIG.ABRT);
+    fault('abort() returned');
   }
 
   private warnOnce(key: string, message: string): void {
