@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import type { LimitingPlatform } from '../../src/kernel/platform.ts';
 import { kcallName } from '../../src/shared/kcalls.ts';
 import { boot, hasNode, type TestKernel } from './helpers.ts';
 
@@ -301,6 +302,45 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       assert.match(r.stderr + small.logs.join('\n'), /out of memory/);
     } finally {
       small.stop();
+    }
+  });
+
+  it('leaves nothing of a worker the kernel refused: no descriptor, no worker made for its heap limit', async () => {
+    const few = boot({ kernel: { jsExecutables: true, limits: { tasks: 4 } } });
+    try {
+      // Workers made with a heap limit of their own are not pooled ones: counted here as they are made.
+      let made = 0;
+      const platform = few.kernel.platform as LimitingPlatform;
+      const create = platform.createProcessWorker.bind(platform);
+      platform.createProcessWorker = (limits) => {
+        if (limits) made++;
+        return create(limits);
+      };
+      few.kernel.writeFile(
+        '/tmp/refused.js',
+        `const { Worker } = require('worker_threads');
+        const fds = () => require('fs').readdirSync('/proc/self/fd').length;
+        const start = (options) => new Promise((resolve) => {
+          const w = new Worker('setInterval(() => {}, 1000)', { eval: true, ...options });
+          w.once('online', () => resolve(w));
+          w.once('error', (e) => resolve(e.code));
+        });
+        (async () => {
+          const live = [];
+          for (let w; typeof (w = await start({})) !== 'string'; ) live.push(w);
+          const before = fds();
+          const codes = [];
+          for (let i = 0; i < 6; i++) codes.push(await start(i % 2 ? { resourceLimits: { maxOldGenerationSizeMb: 64 } } : {}));
+          console.log(live.length, [...new Set(codes)].join(), fds() - before);
+          for (const w of live) await w.terminate();
+        })();`,
+        0o644,
+      );
+      const r = await few.exec(['/usr/bin/node', '/tmp/refused.js'], { cwd: '/tmp', timeoutMs: RUN_MS });
+      assert.equal(r.stdout, '3 ERR_WORKER_INIT_FAILED 0\n', `exit ${r.code}\n${r.stderr}`);
+      assert.equal(made, 0);
+    } finally {
+      few.stop();
     }
   });
 });

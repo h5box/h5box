@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, mountImage, run, type BoxLimits, type H5Box, type Kernel, type LimitEvent } from '../../src/node/index.ts';
 import { RLIMIT_AS, RLIMIT_NOFILE } from '../../src/shared/abi.ts';
+import { DEFAULT_CHANNEL_BYTES } from '../../src/shared/channel.ts';
 import { AgentToolkit } from '../../src/agent/toolkit.ts';
 import { boot, hasApp, hasNode, nodeHasNative, rootfsImage } from './helpers.ts';
 
@@ -374,5 +375,41 @@ describe('the agent tools', { skip: !BUSYBOX && 'needs BusyBox' }, () => {
     // Each command has a limit of its own: the next one starts afresh.
     const ok = await kit.bash('pwd; echo $X');
     assert.equal(ok.content, '/tmp\nkept');
+  });
+});
+
+describe('a host out of shared memory', () => {
+  it("fork and a new process fail with ENOMEM where a task's syscall channel cannot be had; nothing of them is left", async () => {
+    const logs: string[] = [];
+    const { box, kernel } = bootH5Box({ limits: { tasks: 8 }, log: (level, message) => logs.push(`[${level}] ${message}`) });
+    await mountImage(kernel, await rootfsImage(BUSYBOX));
+    // A page's shared memory is finite (WebKit counts it against a quota): the kernel's next channels are not to be had.
+    const Real = globalThis.SharedArrayBuffer;
+    let left = 4;
+    globalThis.SharedArrayBuffer = new Proxy(Real, {
+      construct(target, args, newTarget) {
+        if (args[0] === DEFAULT_CHANNEL_BYTES && left-- <= 0) throw new RangeError('Array buffer allocation failed');
+        return Reflect.construct(target, args, newTarget) as object;
+      },
+    });
+    try {
+      // The program's own channel and three children's, then none: it says what fork answered, and waits for the three.
+      const r = await box.exec([LIMITS, 'forks'], { timeoutMs: 20_000 });
+      assert.equal(r.stdout, 'forked 3, then ENOMEM\n');
+      await assert.rejects(box.exec(['/bin/true']), { code: 'ENOMEM' });
+      assert.equal(await alive(box), 0);
+      for (const t0 = performance.now(); kernel.workers.stats().busy > 0; await new Promise((r) => setTimeout(r, 10))) {
+        assert.ok(performance.now() - t0 < 10_000, JSON.stringify(kernel.workers.stats()));
+      }
+    } finally {
+      globalThis.SharedArrayBuffer = Real;
+    }
+    try {
+      // Nor a place under the limit: the tasks that were refused hold none of the eight.
+      assert.equal((await box.exec([LIMITS, 'forks'])).stdout, 'forked 7, then EAGAIN\n');
+      assert.deepEqual(logs.filter((l) => l.includes('kernel bug')), []);
+    } finally {
+      await box.shutdown();
+    }
   });
 });

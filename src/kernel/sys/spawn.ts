@@ -216,7 +216,13 @@ export function installSpawnSyscalls(k: Kernel): void {
       throw err;
     }
     (task.worker as ProcessWorker).task = task;
-    const t = k.spawnScriptThread(task, heap ? platform.createProcessWorker(heap) : null);
+    let t: Task;
+    try {
+      t = k.spawnScriptThread(task, heap ? () => platform.createProcessWorker(heap) : null);
+    } catch (err) {
+      proc.fds.close(fd);
+      throw err;
+    }
     const worker = t.worker as ProcessWorker;
     worker.task = t;
     worker.ended = (how) => void file.write(null, u64Bytes(BigInt(how)));

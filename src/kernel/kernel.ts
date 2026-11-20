@@ -816,14 +816,26 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
   }
 
-  private attachWorker(task: Task, given: WorkerLike | null = null): Channel {
+  /**
+   * The syscall channel of a task to be: shared memory, which a page can have no more of (WebKit counts it against
+   * a quota). ENOMEM then, so whoever makes a task asks for it once the limits let the task be (`release`: of
+   * Limits.startTask, called here if there is none) and before anything else of the task is set up.
+   */
+  private newChannel(release: () => void): Channel {
+    try {
+      return new Channel();
+    } catch {
+      release();
+      throw new KError(E.NOMEM, 'cannot allocate memory for a new task');
+    }
+  }
+
+  private attachWorker(task: Task, channel: Channel, given: WorkerLike | null = null): void {
     const worker = given ?? this.workers.take();
     task.worker = worker;
     worker.onmessage = (data) => this.onWorkerMessage(task, data as WorkerToKernel);
     worker.onerror = (err) => this.onWorkerFault(task, String((err as Error)?.message ?? err));
-    const channel = new Channel();
     task.server = new SyscallServer(channel);
-    return channel;
   }
 
   private onWorkerMessage(task: Task, msg: WorkerToKernel): void {
@@ -990,6 +1002,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
+    const channel = this.newChannel(release);
     let memory: Pooled | null;
     try {
       memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY);
@@ -1031,7 +1044,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
 
     this.setImage(proc, loaded.image, memory, loaded.argv, env);
-    const channel = this.attachWorker(task);
+    this.attachWorker(task, channel);
     task.worker!.postMessage(this.startMessage(task, 'start', channel));
     return proc;
   }
@@ -1078,6 +1091,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
     const group = parent.childGroup ?? parent.group;
     const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
+    const channel = this.newChannel(release);
     let got: Pooled;
     try {
       // Not wiped: the parent's image is copied over it before the child runs (copyImage).
@@ -1120,7 +1134,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     release();
     for (const hook of this.forkHooks) hook(task, ctask);
 
-    const channel = this.attachWorker(ctask);
+    this.attachWorker(ctask, channel);
     const msg = this.startMessage(ctask, 'fork', channel);
     msg.forkState = state;
     // The child instantiates, has the parent's image copied over its memory, and resumes ('go'). Instantiating runs
@@ -1198,6 +1212,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const group = parent.childGroup ?? parent.group;
     const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
+    const channel = this.newChannel(release);
     let memory: Pooled | null;
     try {
       memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
@@ -1229,7 +1244,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.addTask(ctask);
     release();
     this.setImage(child, loaded.image, memory, loaded.argv, req.env);
-    const channel = this.attachWorker(ctask);
+    this.attachWorker(ctask, channel);
     ctask.worker!.postMessage(this.startMessage(ctask, 'start', channel));
     return child.pid;
   }
@@ -1239,26 +1254,27 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /**
    * spawnThread() for a thread of a JavaScript program (sys/spawn.ts). It
    * starts with every signal blocked: the program's main thread takes them.
-   * Given a `worker` (one made with heap limits), the thread runs in it rather
-   * than in a pooled one.
+   * Given `makeWorker` (for one with heap limits), the thread runs in the
+   * worker it makes rather than in a pooled one.
    */
-  spawnScriptThread(task: Task, worker: WorkerLike | null): Task {
-    const t = this.tasks.get(this.spawnThread(task, 0, 0, worker))!;
+  spawnScriptThread(task: Task, makeWorker: (() => WorkerLike) | null): Task {
+    const t = this.tasks.get(this.spawnThread(task, 0, 0, makeWorker))!;
     this.setSigmask(t, ~UNBLOCKABLE & 0xffffffffffffffffn);
     return t;
   }
   // --- node workers (end) ---
 
-  /** Creates a new thread in the calling process. */
-  spawnThread(task: Task, fn: number, arg: number, worker: WorkerLike | null = null): number {
+  /** Creates a new thread in the calling process; `makeWorker` is called for its worker once nothing can refuse it. */
+  spawnThread(task: Task, fn: number, arg: number, makeWorker: (() => WorkerLike) | null = null): number {
     const proc = task.proc;
     const release = this.limits.startTask(proc, proc.cred, proc.group, null);
+    const channel = this.newChannel(release);
     if (proc.threads.size === 1 && this.threadReserveBytes) proc.mm?.reserve(this.threadReserveBytes);
     const t = new Task(this.allocPid(), proc);
     t.sigmask = task.sigmask;
     this.addTask(t);
     release();
-    const channel = this.attachWorker(t, worker);
+    this.attachWorker(t, channel, makeWorker?.() ?? null);
     const msg = this.startMessage(t, 'thread', channel);
     msg.threadFn = fn;
     msg.threadArg = arg;
