@@ -1,10 +1,10 @@
 // numpy, pandas, pillow, lxml and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the program
 // package brings them in demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import
 // numpy and compute; boxes booted from images with numpy, with numpy and pandas, with pillow, with lxml, and with
-// pydantic (its core in Rust) installed
-// (mkrootfs --wheels), which import them right away. It reports the times of the import (the first in a box, then again), the memory of the
-// process, how many libraries it loads, and what the image sends for booting and for the import. Skipped
-// without python3 that loads extension modules, or without the wheels.
+// pydantic (its core in Rust) installed (mkrootfs --wheels), which import them right away. It reports the times of
+// the import (the first in a box, then again), the memory of the process, how many libraries it loads, and what the
+// image sends for booting and for the import. Skipped without python3 that loads extension modules, or without the
+// wheels.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
