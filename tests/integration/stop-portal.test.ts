@@ -51,18 +51,22 @@ if sys.argv[2:] == ['fork'] and os.fork() == 0:
 open('/tmp/listening-%d' % os.getpid(), 'w').close()
 time.sleep(1000)
 `;
-/** A server that, told to stop, hands its socket to a child of its own session and exits (python3 /tmp/handoff.py <port>). */
+/**
+ * A server that, told to stop, hands its socket to a child of its own session and exits (python3 /tmp/handoff.py
+ * <port>). It listens with the handler in place, and the child is born without it: a stop as soon as the port
+ * listens is handed on, one as soon as the child is there ends it.
+ */
 const HANDOFF_PY = `import os, signal, socket, sys, time
-s = socket.socket()
-s.bind(('0.0.0.0', int(sys.argv[1])))
-s.listen(4)
 def handoff(sig, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     if os.fork() == 0:
         os.setsid()
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         time.sleep(1000)
     os._exit(0)
 signal.signal(signal.SIGTERM, handoff)
+s = socket.socket()
+s.bind(('0.0.0.0', int(sys.argv[1])))
+s.listen(4)
 time.sleep(1000)
 `;
 
