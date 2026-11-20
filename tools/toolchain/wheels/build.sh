@@ -229,8 +229,13 @@ PY
   export CARGO_NET_OFFLINE=true
   export MATURIN_PEP517_ARGS="--locked -j $jobs --auditwheel skip --config 'build.target=\"$spec\"' -Zbuild-std=std,panic_abort"
   pip_wheel "$project"
-  (cd "$project" && cargo tree --locked --manifest-path "$manifest" -e normal,no-proc-macro --target "$spec" \
-    --prefix none -f '{p}|{l}') | sed 's/ (\*)$//; s# (/[^)]*)|#|#; s/|/  /' | sort -u >"$work/crates.txt"
+  if ! (cd "$project" && cargo tree --locked --manifest-path "$manifest" -e normal,no-proc-macro --target "$spec" \
+    --prefix none -f '{p}|{l}') >"$work/cargo-tree.txt" 2>"$work/cargo-tree.log" || [ ! -s "$work/cargo-tree.txt" ]; then
+    tail -n 20 "$work/cargo-tree.log" >&2
+    echo "build.sh $pkg: cargo tree did not list the crates of the extension ($work/cargo-tree.log)" >&2
+    return 1
+  fi
+  sed 's/ (\*)$//; s# (/[^)]*)|#|#; s/|/  /' "$work/cargo-tree.txt" | sort -u >"$work/crates.txt"
 }
 
 # add_pyc <wheel>: its modules compiled by the build machine's Python (the box's
