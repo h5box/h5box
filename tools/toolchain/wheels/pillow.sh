@@ -2,9 +2,9 @@
 # PIL._imaging (the core and the codecs, with libjpeg-turbo and zlib), _imagingft (FreeType,
 # with libpng and zlib: TrueType, OpenType, WOFF and colour fonts), _webp (libwebp with its mux,
 # demux and sharpyuv), _imagingmath, _imagingmorph and _imagingtk (Tk photo images; the box has no
-# tkinter). The recipe builds those C libraries from their releases (cmake_lib) and links them in;
-# libtiff, Little CMS, OpenJPEG, libimagequant, libavif, Raqm (HarfBuzz, FriBiDi) and XCB are left
-# out, as python3 -m PIL.features says. libjpeg calls Pillow's error handler, which longjmp()s back
+# tkinter); _imaging has OpenJPEG too (JPEG 2000). The recipe builds those C libraries from their
+# releases (cmake_lib) and links them in; libtiff, Little CMS, libimagequant, libavif, Raqm (HarfBuzz,
+# FriBiDi) and XCB are left out, as python3 -m PIL.features says. libjpeg calls Pillow's error handler, which longjmp()s back
 # to the codec's setjmp(), and libpng does the same in FreeType: they and the code around them are
 # compiled for WebAssembly exceptions (-wasm-enable-sjlj, run time tools/toolchain/ffmpeg/sjlj.c),
 # which unwind within the module, so it needs no Asyncify. FreeType marks its API visible and
@@ -14,13 +14,15 @@
 # tools/toolchain/wheels/build.sh, which says what each part is. MIT-CMU (LICENSE); libjpeg-turbo:
 # IJG AND BSD-3-Clause (LICENSE.md, README.ijg; the libjpeg API library under the IJG License);
 # libpng: libpng-2.0 (LICENSE); FreeType: FTL (LICENSE.TXT: the FreeType License or GPL-2.0, taken
-# under the former, docs/FTL.TXT); libwebp: BSD-3-Clause (COPYING; PATENTS); zlib: Zlib (LICENSE).
+# under the former, docs/FTL.TXT); libwebp: BSD-3-Clause (COPYING; PATENTS); OpenJPEG: BSD-2-Clause
+# (LICENSE); zlib: Zlib (LICENSE).
 version=13.0.0
 zlib=1.4
 jpeg=3.2.1
 png=1.6.59
 freetype=2.15.0
 webp=1.6.0
+openjpeg=2.5.4
 sources="
 https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510
 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz 4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c
@@ -28,6 +30,7 @@ https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-t
 https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389
 https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
 https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a
 https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
 https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0
 "
@@ -37,7 +40,7 @@ check_needs=numpy
 build() {
   sjlj="-mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh"
   for f in "zlib-$zlib.tar.xz" "libjpeg-turbo-$jpeg.tar.gz" "libpng-$png.tar.xz" "freetype-$freetype.tar.xz" \
-    "libwebp-$webp.tar.gz" "pillow-$version.tar.gz"; do
+    "libwebp-$webp.tar.gz" "v$openjpeg.tar.gz" "pillow-$version.tar.gz"; do
     unpack "$f"
   done
   patch -p1 --fuzz=0 -d "pillow-$version" <"$here/pillow-long-wider-than-ssize_t.patch"
@@ -57,6 +60,9 @@ build() {
   cmake_lib "libwebp-$webp" -DWEBP_ENABLE_SIMD=OFF -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
     -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF \
     -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF
+  # OPJ_STATIC: OPJ_API hidden (its default is visible).
+  LIB_CFLAGS="$sjlj -DOPJ_STATIC"
+  cmake_lib "openjpeg-$openjpeg" -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON
   # setjmp()'s and longjmp()'s run time, for the modules whose code calls them.
   wali-cc -O2 -fPIC -fvisibility=hidden $sjlj -c "$here/../ffmpeg/sjlj.c" -o deps/sjlj.o
   llvm-ar rcs deps/lib/libsjlj.a deps/sjlj.o
@@ -65,7 +71,7 @@ build() {
   # drivers' READMEs hold their X11-style licenses.
   for f in "zlib-$zlib/LICENSE" "libjpeg-turbo-$jpeg/LICENSE.md" "libjpeg-turbo-$jpeg/README.ijg" "libpng-$png/LICENSE" \
     "freetype-$freetype/LICENSE.TXT" "freetype-$freetype/docs/FTL.TXT" "freetype-$freetype/src/bdf/README" \
-    "freetype-$freetype/src/pcf/README" "libwebp-$webp/COPYING" "libwebp-$webp/PATENTS"; do
+    "freetype-$freetype/src/pcf/README" "libwebp-$webp/COPYING" "libwebp-$webp/PATENTS" "openjpeg-$openjpeg/LICENSE"; do
     printf '\n\n----\n%s (%s, linked into the extension modules)\n----\n\n' "${f%%/*}" "${f#*/}"
     cat "$f"
   done >>"pillow-$version/LICENSE"
@@ -75,8 +81,8 @@ build() {
   CPPFLAGS="-fvisibility=hidden $sjlj" LDFLAGS="-L$work/deps/lib -lsjlj -lpng16 -lz -lsharpyuv" \
     pip_wheel "pillow-$version" -C platform-guessing=disable -C parallel="$jobs" \
     -C zlib=enable -C jpeg=enable -C freetype=enable -C webp=enable -C tiff=disable -C lcms=disable \
-    -C jpeg2000=disable -C imagequant=disable -C raqm=disable -C xcb=disable -C avif=disable
-  linked_in '^(inflate|deflate|crc32|adler32|compress|uncompress|zlib|zError|gz|jpeg_|jinit_|png_|FT_|FTC_|ft_|WebP|SharpYuv|_?setjmp$|longjmp$|__wasm_(setjmp|longjmp))'
+    -C jpeg2000=enable -C imagequant=disable -C raqm=disable -C xcb=disable -C avif=disable
+  linked_in '^(inflate|deflate|crc32|adler32|compress|uncompress|zlib|zError|gz|jpeg_|jinit_|png_|FT_|FTC_|ft_|WebP|SharpYuv|opj_|_?setjmp$|longjmp$|__wasm_(setjmp|longjmp))'
 }
 
 # Each format's round trip (PNG, JPEG, WebP, GIF, BMP; animations), resizing with each filter and
@@ -114,9 +120,9 @@ def diff(a, b):  # the mean absolute difference of two images' values
 
 assert _imaging.__file__.endswith(".cpython-314-wasm32-linux-muslwali.so"), _imaging.__file__
 # What is built in, and what is not.
-want = {"freetype2": "2.15.0", "webp": "1.6.0", "jpg": "6.2", "zlib": "1.4", "libjpeg_turbo": "3.2.1"}
+want = {"freetype2": "2.15.0", "webp": "1.6.0", "jpg": "6.2", "zlib": "1.4", "libjpeg_turbo": "3.2.1", "jpg_2000": "2.5.4"}
 assert {f: features.version(f) for f in want} == want, {f: features.version(f) for f in want}
-off = ["littlecms2", "tkinter", "avif", "jpg_2000", "libtiff", "raqm", "fribidi", "harfbuzz", "libimagequant", "xcb"]
+off = ["littlecms2", "tkinter", "avif", "libtiff", "raqm", "fribidi", "harfbuzz", "libimagequant", "xcb"]
 assert not any(features.check(f) for f in off), [f for f in off if features.check(f)]
 
 # A picture to work on: gradients and shapes.
@@ -167,6 +173,7 @@ rgba = base.convert("RGBA")
 rgba.putalpha(Image.linear_gradient("L").resize((320, 240)))
 pal = base.convert("P", palette=Image.Palette.ADAPTIVE, colors=64)
 for fmt, ims in (("PNG", (base, rgba, pal, base.convert("L"), base.convert("1"), base.convert("I;16"), base.convert("LA"))),
+                 ("JPEG2000", (base, rgba, base.convert("L"), base.convert("I;16"))),
                  ("BMP", (base, pal, base.convert("L"), base.convert("1"))), ("GIF", (pal, base.convert("L"))), ("WEBP", (base, rgba))):
     for im in ims:
         back = opened(saved(im, fmt, **({"lossless": True, "exact": True} if fmt == "WEBP" else {})))
@@ -215,7 +222,7 @@ for box in ((0, 0, 2**32 + 16, 16), (2**32, 0, 16, 16), (0, 0, 16, 2**32 + 16), 
 
 # Broken files: Python exceptions, the process going on. The JPEG ones go through libjpeg's error
 # handler and longjmp(); a colour glyph whose PNG is broken through libpng's, in FreeType.
-png, jpeg, webp = saved(base, "PNG"), saved(base, "JPEG", quality=90), saved(base, "WEBP")
+png, jpeg, webp, j2k = saved(base, "PNG"), saved(base, "JPEG", quality=90), saved(base, "WEBP"), saved(base, "JPEG2000")
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 def patched(data, at, value):
@@ -233,6 +240,7 @@ broken = {
     "jpeg differential frame": patched(jpeg, jpeg.index(b"\xff\xc0") + 1, b"\xc5"),
     "webp truncated": webp[: len(webp) // 2],
     "webp scrambled": webp[:40] + bytes(b ^ 0x55 for b in webp[40:]),
+    "jpeg 2000 truncated": j2k[: len(j2k) // 2],
 }
 errors = {}
 for name, data in broken.items():
@@ -245,7 +253,8 @@ assert errors == {
     "png truncated": "image file is truncated", "png header checksum": "cannot identify image file", "png deflate stream": "broken data stream when reading image file",
     "jpeg truncated": "image file is truncated", "jpeg huffman table": "broken data stream when reading image file",
     "jpeg scan component": "broken data stream when reading image file", "jpeg differential frame": "broken data stream when reading image file",
-    "webp truncated": "could not create decoder object", "webp scrambled": "failed to read next frame"}, errors
+    "webp truncated": "could not create decoder object", "webp scrambled": "failed to read next frame",
+    "jpeg 2000 truncated": "broken data stream when reading image file"}, errors
 
 def sbix_font(png):  # a TrueType font with one glyph, "A", whose only image is a PNG (an sbix strike)
     tables = {
@@ -284,7 +293,7 @@ assert opened(png).tobytes() == base.tobytes() and diff(opened(jpeg), base) < 4.
 
 # The licenses of the libraries linked in, with Pillow's.
 text = next(f for f in importlib.metadata.files("pillow") if f.name == "LICENSE" and ".dist-info/licenses" in str(f)).read_text()
-for lib in ("zlib-1.4", "libjpeg-turbo-3.2.1", "libpng-1.6.59", "freetype-2.15.0", "libwebp-1.6.0"):
+for lib in ("zlib-1.4", "libjpeg-turbo-3.2.1", "libpng-1.6.59", "freetype-2.15.0", "libwebp-1.6.0", "openjpeg-2.5.4"):
     assert f"\n{lib} (" in text, lib
 assert "Independent JPEG Group" in text and "The FreeType Project LICENSE" in text and "Additional IP Rights Grant" in text
 
