@@ -235,14 +235,22 @@ c62c374 上跑 1 轮门槛作对照（428 s，过）；46f15b8（目录挂载、
 打开了盒外换掉的索引，变化被悄悄记下；`docs/local-dir.md`）、worker 的 Atomics 与 BroadcastChannel（内核丢掉已经结束的线程发出的
 relay；新线程把别的线程的广播当成起动消息；`docs/architecture.md` 的消息一节）、`/dev/webcodecs` 协议的 EBUSY（测试改成确定的）。
 
+合入时在合并后的树上各跑一轮（配置同上）：
+
+| 树 | 类型检查 | 单元 | 集成 | Chromium | Firefox | WebKit | 不带程序包 | 整轮 | 失败 |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: | --- |
+| 1eddeba（这一批合入后，门槛） | 1 | 30：542/0 | 324：903/0 | 301：286/1 | 363：285/0 | — | — | 376 | Chromium：Vorbis 多 832 个样本（下面清单里的已知偶发）；单独复跑这一道 79 s：287/0，记一次 |
+| 4ccfc46（再加 Portal 的 CSP 一批，full） | 1 | 30：549/0 | 452：903/0 | 284：292/0 | 511：290/0 | 415：287/1 | 191：119/0 | 524 | WebKit：600 个进程 |
+
 失败的归类：
 
 - 测试自己的竞争，已修：ffmpeg 的 SIGINT 用例按固定 2 秒发信号（集成 8 路时 2 遍都失败）、http:// 用例不等 httpd 监听、
   make 用例比 `-j2` 的输出顺序、worker 里在子进程的 `exit` 读输出（集成单独跑 6 路时 1 次）、单元列树时碰上浏览器步骤的临时文件、
   `/dev/webcodecs` 协议检查靠假编解码器每帧 5 ms 让 FLUSH 之后的 send 碰上排空（改成排空要等程序再收一次才结束，`holdflush`）。
 - 测试自己的时限，负载过高才露、没改：集成 8 路跑在 6 个线程上时 Next.js 的 `next dev` 在时限内没起来（1 次）。
-- 产品的问题（推测，没改）：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时多出 832 个样本（3 次，都在核较紧时；末尾的填充
-  在 FLUSH 之前就取走最后一个输出时没被认领，`ffmpeg-webcodecs.patch` 的 `attach_last_skips` 只在排空时调）；
+- 产品的问题（推测，没改）：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时多出 832 个样本（4 次：3 次在核较紧时，1 次在默认配置的
+  门槛里，即上表 1eddeba 那一轮；末尾的填充在 FLUSH 之前就取走最后一个输出时没被认领，`ffmpeg-webcodecs.patch` 的
+  `attach_last_skips` 只在排空时调）；
   WebKit 一页的内存额度（缺口 3）：600 个进程一步每轮都败，`40-http` 在每页一个步骤文件、同时 2 页时 9 轮里败 3 轮（curl
   段错误或 I/O 错误，控制台 `kernel bug in write/recvfrom`），同时只开 1 页时过了（1 次；这样整道要慢一倍多，没有改默认）。
 
