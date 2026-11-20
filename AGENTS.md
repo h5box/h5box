@@ -182,8 +182,7 @@ flowchart TB
 ## 项目约束
 - 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行；产物默认 minify，盒内可见的名字不得取自类名或函数名。
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
-- 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象（如给 Platform
-  加日志）用展开保留未知成员。
+- 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象时用展开保留未知成员。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行时号段由主会话分配（已用 124–126、
   140–142、150–178、180–184、195–196、215、230–231、240–241，预留 190–194、197–199）；通道头第 15 字是 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
@@ -191,7 +190,8 @@ flowchart TB
   的程序用线程要定义 `WALI_THREADS`；信号处置按 WALI 约定（SIG_DFL = 0，SIG_IGN = -2，处理函数 1 且表里没有 1 号项当忽略）。
 - 沙箱的边界是 WebAssembly：不受它约束的执行方式（JS 可执行文件）默认关闭；`boot()` 默认也没有网络（演示页开 fetch 网络）。
 - frame 模式：Worker 一律从 blob: 启动（才继承 CSP）；嵌入方不信任 frame 发来的内容，令牌、密钥、凭据都留在嵌入方；box 自己停止只走
-  `WorkerLink.stop` 与 `onFailure`；探活看 frame 主线程与 box 的 Worker，回过且都不回才判定；Portal 的 CSP 留在拥有者处、不进 SW。
+  `WorkerLink.stop` 与 `onFailure`；探活看 frame 主线程与 box 的 Worker，回过且都不回才判定。Portal 的 CSP 写在 SW 的
+  注册地址里（一个源一条，后注册的生效），SW 替 box 发的响应只从 `sw.ts` 的 `boxResponse()` 出（单元测试守着）。
 - 精简 box：just-bash 版本钉死（构建时补丁对不上即失败）；它的原生可选依赖经 overrides 指空包。
 - 网络协议类功能的测试要有不是自家实现的对端（原生 Node/OpenSSL；HTTP/2 的在 `h2-cases.ts`），合并前在工作站对真实站点
   复验（`demo-smoke.mjs`）。行为与 Linux 对不上时先在真实 Linux 上跑出结论（`tests/programs/native/`），再改内核并逐条断言。
@@ -259,7 +259,7 @@ flowchart TB
   产物包 `w10/apps-w11.tgz`（给子会话发一次性链接）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
-  后台进程没了）。它出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
+  后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
 - 踩坑：空桩与不实的说明要到真实使用才暴露：新功能合入前拿真实工程在演示里跑；发版前在干净树上照 README 走一遍。
 - 11-18 踩坑：Node 的递归 `fs.watch` 在文件被改名替换后不再报告。
 - 踩坑：box 之间进程号重复，临时文件名别用 `$$`；`curl … | head -1` 在 Firefox、WebKit 里报写失败；工作站到 8.8.8.8 的
