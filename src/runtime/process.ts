@@ -276,7 +276,7 @@ export class ProcessRuntime implements WaliHost {
       stackPointer: () => rt.spGlobal,
       mutableGlobals: () => new Set(rt.image.globalExports.map((g) => g.name)),
       asyncState: () => (rt.asy ? rt.asy.get_state() : ASYNCIFY_NORMAL),
-      waliImport: (name, results) => rt.wrap(name, rt.wali[name] ?? unimplemented(name), results),
+      waliImport: (name, results, own) => (rt.wali[name] || !own ? rt.wrap(name, rt.wali[name] ?? unimplemented(name), results) : own),
       jmpImport: (name) => rt.wrap(name, rt.wali[name] ?? unimplemented(name), name.endsWith('setjmp') ? [VAL_I32] : []),
       signalPoll: () => rt.signalPoll(),
       tryMmap: (len) => rt.tryMmap(len),

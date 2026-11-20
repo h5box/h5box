@@ -153,6 +153,7 @@ static int basic(const char *dir) {
   CHECK("dlsym of a TLS variable is this thread's", sym(h, "lib_tls") == (void *)tls);
   CHECK("atomics", FN(int (*)(int), h, "lib_atomic_add")(5) == 5 && FN(int (*)(int), h, "lib_atomic_add")(2) == 7);
   CHECK("printf from the library", FN(int (*)(const char *), h, "lib_printf")("basic") > 0);
+  CHECK("<fenv.h> (imports of module wali): the program's libc", FN(int (*)(void), h, "lib_fenv")() == 0);
   void *self = dlopen(NULL, RTLD_NOW);
   CHECK("dlopen(NULL) gives the main program", self != NULL);
   CHECK("dlsym(main, main_func)", dlsym(self, "main_func") == (void *)main_func);

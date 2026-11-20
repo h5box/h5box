@@ -107,8 +107,12 @@ export interface DlHost {
   mutableGlobals(): Set<string>;
   /** The main program's Asyncify state: 0 when the stack is neither unwinding nor rewinding. */
   asyncState(): number;
-  /** The runtime's implementation of an import of module wali (a system call), as the main program gets it. */
-  waliImport(name: string, results: number[]): unknown;
+  /**
+   * The runtime's implementation of an import of module wali (a system call), as the main program gets it;
+   * where it has none, `own` (a definition of that name in the program or a library), else one that fails
+   * with ENOSYS.
+   */
+  waliImport(name: string, results: number[], own?: unknown): unknown;
   /** The runtime's setjmp family. */
   jmpImport(name: string): unknown;
   signalPoll(): void;
@@ -920,8 +924,10 @@ export class DynamicLinker {
         else undefinedSyms.push(`h5box.${n}`);
       } else if (imp.module === 'wali') {
         // <setjmp.h> declares the setjmp family as imports of the runtime; system calls straight from the
-        // library (Rust's std gets argv so) are the runtime's own, as in the main program.
-        wali[n] = JMP.test(n) ? host.jmpImport(n) : host.waliImport(n, c.results.get(n) ?? []);
+        // library (Rust's std gets argv so) are the runtime's own, as in the main program. wali-musl's
+        // <fenv.h> declares its functions as imports of module wali too, which the runtime does not have:
+        // the program's libc defines them (a static program links those in), and the library gets those.
+        wali[n] = JMP.test(n) ? host.jmpImport(n) : host.waliImport(n, c.results.get(n) ?? [], this.findFunc(n, scope));
       } else {
         undefinedSyms.push(`${imp.module}.${n}`);
       }

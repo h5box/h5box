@@ -7,6 +7,7 @@
 // loop that makes no system call (the signal poll at its head); calls that
 // measure what crossing between modules costs. Built by build.sh.
 
+#include <fenv.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -53,6 +54,14 @@ void *lib_addr_lib_add(void) { return (void *)lib_add; }
 const char *lib_string(int i) { return i < 0 ? lib_str : lib_strs[i % 3]; }
 int lib_weak_defined(void) { return main_weak_defined ? main_weak_defined() : -1; }
 int lib_weak_missing(void) { return (nobody_defines_this ? 1 : 0) + (&nobody_defines_this_data ? 2 : 0); }
+
+// wali-musl's <fenv.h> declares these as imports of module wali, which the runtime does not implement:
+// the program's libc defines them (a static program links those in), and so they are for a library
+// (numpy checks the floating-point flags after each operation). WebAssembly has neither the flags nor
+// other rounding modes: all 0, as musl's generic ones give.
+int lib_fenv(void) {
+  return feclearexcept(FE_ALL_EXCEPT) | fetestexcept(FE_ALL_EXCEPT) | feraiseexcept(0) | fegetround();
+}
 int *lib_tls_addr(void) { return &lib_tls; }
 int lib_tls_get(void) { return lib_tls; }
 void lib_tls_set(int v) { lib_tls = v; lib_tls_bss = v + 1; }
