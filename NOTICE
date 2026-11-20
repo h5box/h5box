@@ -100,7 +100,10 @@ browser bundles; a root filesystem image built with them present contains
 them (the versions and sources are listed in docs/toolchain.md).
 
 CPython (PSF-2.0) as tools/toolchain/build-python.sh builds it links OpenSSL
-3.5.9 (Apache License 2.0), SQLite (below) and zlib (Zlib), without GNU
+3.5.9 (Apache License 2.0), SQLite (below), zlib (Zlib), bzip2's libbz2 1.0.8
+(the bzip2 licence, a BSD-style licence, Copyright (C) 1996-2019 Julian R
+Seward), XZ Utils' liblzma 5.8.4 (0BSD) and Zstandard's libzstd 1.5.7
+(dual-licensed BSD and GPLv2, used under the BSD licence), without GNU
 readline, gdbm or curses, and installs pip (MIT) with the libraries pip
 bundles, each under its own licence. The results (demo/apps/python3.wasm,
 demo/apps/python3-lib.tar.gz) are not part of this repository or of the
@@ -115,10 +118,12 @@ PyYAML (MIT) with libyaml (MIT) linked in, regex (Apache-2.0 AND
 CNRI-Python), MarkupSafe (BSD-3-Clause) and pandas (BSD-3-Clause, with what
 it bundles under MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0 and the
 Tcl licence, and fast_float under Apache-2.0 OR BSL-1.0 OR MIT; built with
-the two patches named above, and with LLVM's libc++ and libc++abi linked
-in). pandas' date conversion adapts an algorithm of Neri and Schneider (MIT):
-pandas' sources have that licence text (LICENSES/NERI_SCHNEIDER_LICENSE) but
-its wheel does not, so a release of the wheel carries the text with it.
+the three patches named above, and with LLVM's libc++ and libc++abi linked
+in). pandas' date conversion adapts an algorithm of Neri and Schneider (MIT,
+LICENSES/NERI_SCHNEIDER_LICENSE in pandas' sources); upstream's wheel
+metadata leaves that licence text out, and
+pandas-neri-schneider-license.patch adds it, so the wheel carries it with
+the others.
 build.sh takes two pure-Python packages as their projects publish them:
 python-dateutil (Apache-2.0 AND BSD-3-Clause; it contains a copy of the IANA
 time zone database, public domain) and six (MIT). The compiled modules
@@ -151,11 +156,15 @@ libproc2 LGPL-2.1-or-later); tree (GPL-2.0-or-later); rsync
 whose tput and terminfo entries are installed (X11 licence); XZ Utils
 (0BSD); Zstandard (dual-licensed BSD and GPLv2, used under the BSD licence);
 jq (MIT) with Oniguruma (BSD-2-Clause); file with its magic database
-(BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches, unzip also
-with ALT Linux's iconv patch as Ubuntu ships it (Info-ZIP licence) and with
+(BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches (Info-ZIP
+licence), zip also with
+tools/toolchain/patches/infozip-zip-this-is-h5box-zip.patch, unzip also with
+ALT Linux's iconv patch as Ubuntu ships it and with
 tools/toolchain/patches/infozip-unzip-default-charset.patch and
-infozip-unzip-this-is-h5box-unzip.patch (h5box's part Apache-2.0 OR MIT; the
-latter marks the build as altered, as the Info-ZIP licence asks); OpenSSH's
+infozip-unzip-this-is-h5box-unzip.patch (h5box's part of these patches
+Apache-2.0 OR MIT; the two this-is-h5box patches mark the builds as altered,
+as the Info-ZIP licence asks, and keep the original authors' names);
+OpenSSH's
 ssh, scp and ssh-keygen, without OpenSSL
 (BSD-style licences); util-linux's column (BSD-3-Clause) with libsmartcols
 (LGPL-2.1-or-later); and the IANA time zone database (public domain). Each

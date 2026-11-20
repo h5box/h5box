@@ -89,7 +89,7 @@ h5box/
 │   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/ 的夹具不进）；native/ 在真实 Linux 上编
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
-│                     cors-proxy.mjs（fetch 网络的跨域代理）、empty-package/（npm overrides 的空包）。禁：被 src/ 导入
+│                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/、wheels/（包的配方）
 │   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg 与 fd 的配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
@@ -169,7 +169,7 @@ flowchart TB
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
-- `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
+- `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
 - `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–4 步已做：numpy、pandas 等的 wheel 预装进镜像）。
@@ -249,7 +249,7 @@ flowchart TB
 - 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3，v0.1.0 读不了；只带 dist 发布件）；11-20 v0.3.0
   （`main` 6f3c907：Portal 的 CSP、写要授予的挂载、按端口停服务、读图片、截图、`fsFiles`；dist 发布件加重发的程序包）。
   演示 11-20 更新到 v0.3.0（照 README 建，脚本 `w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
-  发版附件：工作站 `release-next/work/release.sh <版本> [日期]` 出程序包与源码两个附件（脚本没入库），包里的 `node.jsexe`
+  发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，包里的 `node.jsexe`
   取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行；经用户 Windows 主机上登录的
   `gh` 先建草稿、核对附件的 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
@@ -261,7 +261,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-d4p-pyc.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-d5.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

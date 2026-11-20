@@ -80,6 +80,7 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 | frame-page | `src/frame/frame.html` | 用 frame 的步骤文件（构建把它复制到 `frame.js` 旁边） |
 | toolchain | `tools/toolchain/`、`build-programs`、`prepare-wasm`、`fetch-wali-apps`、`tools/nodejs/build.mjs` 等 | 不跑：它们造的东西或在仓库里（改了另有规则）或在仓库外；它们写出的文件名也不算测试的输入 |
 | compat、by-hand | `tests/compat/`；量具、手工检查、命令行、跨域代理、示例 | 不跑（手动跑；`.ts` 的有类型检查） |
+| release | `tools/release/` | 不跑（发版时在构建机上手动跑，出程序包的附件） |
 | declarations | `*.d.ts`、`*.d.mts` | 只有类型检查 |
 | docs | `*.md`、`docs/`、`LICENSES/`、`.gitignore` | 不跑 |
 
@@ -123,7 +124,7 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 说明夹具、程序包或 `node.jsexe` 没备齐。步骤文件缺夹具时登记带原因的跳过（`65-vite-react`、`66-tailwind` 用 `ctx.skip(步骤名, 原因)`，
 汇总的“skipped”里列出原因，同集成的“needs the … fixture”）；只缺程序包时这两个文件不登记步骤（不带程序包的那一道本来就没有它们）。
 条数：带程序包时 Chromium 322、Firefox 320、WebKit 318（不登记调试器 2 步、AV1 2 步），不带时 Chromium 141；
-单元 656，集成 1050（1048 过、2 跳过）。（下面各表是当时的数。）
+单元 656，集成 1052（1050 过、2 跳过）。（下面各表是当时的数。）
 
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
 带同样的 `--import`（`regress.test.ts` 核对两边一致），条数与 `npm test` 打印的相同；浏览器不分片时就是不带
@@ -260,6 +261,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | ef8ba38（再加动态装载第 4 步其一：wheel 与 `mkrootfs --wheels`；程序包换成 `apps-d4b.tgz`，full） | 1 | 44：639/0 | 589：1026/0 | 356：320/0 | 626：318/0 | 506：315/1 | 210：141/0 | 667 | WebKit：600 个进程 |
 | 0a46b4c（再让同一个目录的几处挂载认出同一个文件、互相告知改动，full） | 1 | 33：653/0 | 576：1039/0 | 350：321/0 | 613：319/0 | 690：315/2 | 212：141/0 | 724 | WebKit：600 个进程；`85-limits` 的 fork 炸弹一步超过 300 s（没查清，见下） |
 | 0c2a7da（再加动态装载第 4 步其二：pandas 与带 `.pyc` 的 wheel；程序包换成 `apps-d4p-pyc.tgz`，full） | 1 | 32：656/0 | 611：1048/0 | 374：322/0 | 627：320/0 | 518：317/1 | 209：141/0 | 678 | WebKit：600 个进程 |
+| 82909c7（再加重编程序包一批：numpy 的截断、fat 的时区数据、Python 的 bz2/lzma/zstd、zip 的版本行；程序包换成 `apps-d5.tgz`，full；合入的树只比它多文档） | 1 | 32：656/0 | 631：1050/0 | 373：322/0 | 612：320/0 | 525：313/5 | 217：141/0 | 703 | WebKit：600 个进程；`77-rust` 的页面崩了（3 步）；`10-clock` 的时钟读数 20 个盒子里 1 个没有递增（后两类没查清，见下） |
 
 Chromium 里 Vorbis 多 832 个样本（原列在下面“产品的问题”里，已修）：步骤 73 的那几条命令（2 秒 48 kHz 的正弦，libvorbis 编成
 Ogg，`vorbis_webcodecs` 解码，比样本数）单独连跑，另加一种确定的时序：输入从一个最后一个包之后再过 1 秒才结束的管道读。
@@ -316,6 +318,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   11-21 又两步各超过 300 s 1 次，步骤没有输出、`page.evaluate` 一直没返回（页面崩了它会立刻抛错）：`66-tailwind` 的 “a new project, npm install, vite build”（重叠挂载那一批
   合入前的分支一轮，815fe28）、`85-limits` 的 fork 炸弹一步（合入后的 0a46b4c 一轮；这一步不碰挂载）；同一天另两轮整套
   （wheel 的分支，没有这一批的改动）这两步都过，带着这一批改动的下一轮（0c2a7da）也都过。
+  11-21 另两类各 1 次（82909c7 一轮，那一批没改 `src/`，也没改这两步的测试）：`77-rust` 的页面在 fd 的几步里崩了（`Target crashed`，同一页后面
+  的 2 步跟着败；fd 并行遍历 3,000 个文件，与上面“一页的内存额度”那一类像，没取证）；`10-clock` 的 `sysmisc` 在 20 个盒子里有 1 个
+  败在 `sysmisc.c:380`（同一个时钟连读 2,000 次、每次都要比上一次大）：进程里的 `clock_gettime` 只在宿主时钟落后不到 1 ms 时
+  顶成“上一次 + 1 ns”，落后更多当作时钟被调回、照实给出，所以要么 WebKit 的宿主时钟回退了 1 ms 以上，要么另有来路；
+  这一步此前每轮都过，没有再现过，没查。
 
 门槛的某一道失败时不自动重试，先对照上面的归类：是“产品的问题”“没查清”“测试自己的时限”里列着的已知偶发，就单独复跑那一道
 （`--lane <道>`），通过才算过，并在这一批的合入记录里记一次；不在里面的按新问题处理（定位、归类，修掉或补进这张清单）。
