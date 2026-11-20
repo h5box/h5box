@@ -326,6 +326,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     log: (level, m) => this.platform.log(level, m),
     settle: (t) => this.updatePollWord(t),
     yieldMacrotask: () => this.platform.yieldMacrotask(),
+    account: (proc, bytes, check) => this.limits.holdLibraries(proc, bytes, check),
   });
   // --- dynamic loading (end) ---
 

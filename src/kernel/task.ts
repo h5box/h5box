@@ -214,6 +214,8 @@ export class Process {
   cpuRead = 0;
   /** Memory it holds besides the linear memory the kernel gave it (K.memory_held), bytes. */
   extraBytes = 0;
+  /** The content of the libraries it has loaded, which the kernel holds for it (kernel/dl.ts), bytes. */
+  libraryBytes = 0;
   /** Most memory its earlier images held (execve), and the most any waited-for child held, bytes. */
   peakBytes = 0;
   childPeakBytes = 0;

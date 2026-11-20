@@ -430,14 +430,28 @@ export class Limits implements FsQuota {
   // --- memory -------------------------------------------------------------------------
 
   memoryOf(proc: Process): number {
-    return (proc.mm ? proc.mm.usedBytes : 0) + proc.extraBytes;
+    return (proc.mm ? proc.mm.usedBytes : 0) + proc.extraBytes + proc.libraryBytes;
   }
 
   /** K.memory_held: `proc` is about to hold `bytes` besides its linear memory (ENOMEM past a limit). */
   holdExtra(proc: Process, bytes: number): void {
     if (!(bytes >= 0)) throw new KError(E.INVAL);
-    if (bytes > proc.extraBytes) this.grow(proc, (proc.mm ? proc.mm.usedBytes : 0) + bytes);
+    if (bytes > proc.extraBytes) this.room(proc, (proc.mm ? proc.mm.usedBytes : 0) + bytes, bytes - proc.extraBytes);
     proc.extraBytes = bytes;
+  }
+
+  /**
+   * The content of libraries the kernel holds for `proc` (kernel/dl.ts)
+   * changes by `bytes`. It counts as the process's memory, against the box's
+   * and the group's limits, but is not in its address space: RLIMIT_AS and
+   * RLIMIT_DATA do not see it. With `check`, more fails with ENOMEM past a
+   * limit (a forked child's is not checked: fork() reserved it with the rest
+   * of the parent's memory).
+   */
+  holdLibraries(proc: Process, bytes: number, check: boolean): void {
+    if (bytes > 0 && check) this.checkMemory(proc, proc.group, bytes);
+    if (bytes < 0) proc.peakBytes = Math.max(proc.peakBytes, this.memoryOf(proc));
+    proc.libraryBytes += bytes;
   }
 
   private sum(procs: Iterable<Process>): number {
@@ -462,19 +476,24 @@ export class Limits implements FsQuota {
     }
   }
 
+  /** The linear memory of `proc` is about to reach `top` bytes (Mm.limit). */
+  grow(proc: Process, top: number): void {
+    const used = proc.mm ? proc.mm.usedBytes : 0;
+    if (top > used) this.room(proc, top + proc.extraBytes, top - used);
+  }
+
   /**
-   * The memory of `proc` is about to reach `bytes` (Mm.limit): ENOMEM past
-   * RLIMIT_AS or RLIMIT_DATA (every mapping is a private copy in the process's
-   * own memory, so both count all of it), or the box's or the group's limit.
+   * `more` bytes for `proc`, after which its memory in its address space (the
+   * linear memory and K.memory_held) is `addressed`: ENOMEM past RLIMIT_AS or
+   * RLIMIT_DATA (every mapping is a private copy in the process's own memory,
+   * so both count all of it), or the box's or the group's limit.
    */
-  grow(proc: Process, bytes: number): void {
-    const now = this.memoryOf(proc);
-    if (bytes <= now) return;
+  private room(proc: Process, addressed: number, more: number): void {
     const as = this.rlimit(proc, A.RLIMIT_AS).cur;
     const data = this.rlimit(proc, A.RLIMIT_DATA).cur;
     const cap = as < data ? as : data;
-    if (cap !== INF && BigInt(bytes) > cap) throw new KError(E.NOMEM);
-    this.checkMemory(proc, proc.group, bytes - now);
+    if (cap !== INF && BigInt(addressed) > cap) throw new KError(E.NOMEM);
+    this.checkMemory(proc, proc.group, more);
   }
 
   // --- files (FsQuota) ------------------------------------------------------------------

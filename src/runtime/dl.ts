@@ -587,6 +587,8 @@ export class DynamicLinker {
       if (typeof r === 'number') {
         if (r === -E.FBIG) throw new LoadError(`${path}: file too large`);
         if (r === -E.ACCES || r === -E.NOEXEC) throw new LoadError(`${path}: not a regular file`);
+        // The kernel holds the file's content for the process, as part of its memory.
+        if (r === -E.NOMEM) throw new LoadError(`${path}: no memory to hold the file (errno ${E.NOMEM})`);
         throw new LoadError(`${path}: cannot read it (errno ${-r})`);
       }
       [id, size] = r as number[];

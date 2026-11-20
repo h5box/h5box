@@ -24,11 +24,17 @@
 // wait instruction, or the host does not schedule it) is let be, logged, and
 // keeps its signal word set until it calls.
 //
-// The content and the compiled modules are the kernel's and the engine's
-// memory, not counted against the process (as its program's module is not);
-// a library's data and thread-local blocks come from mmap() and are.
+// Memory: the content a process holds counts as its memory, against the
+// box's and its command's limits (Limits.holdLibraries), so that loading
+// file after file cannot pile up what the kernel keeps: dl_open fails with
+// ENOMEM past a limit, a forked child counts its copy, and dl_drop, execve
+// and exit give it back. Content several processes hold counts for each, as
+// a copied memory does. The compiled modules are the engine's, not counted
+// (as the program's own module is not), nor is the spare content no process
+// holds (it has limits of its own). A library's data and thread-local blocks
+// come from mmap() and count as any mapping does.
 
-import { ST_IDLE } from '../shared/channel.ts';
+import { MAX_IO_BYTES, ST_IDLE } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
 import { parseWasm } from '../wasm/module.ts';
 import type { Inode } from './fs/inode.ts';
@@ -67,6 +73,11 @@ export interface LibrariesHost {
   settle(task: Task): void;
   /** Lets other work run: a new macrotask. */
   yieldMacrotask(): Promise<void>;
+  /**
+   * The content `proc` holds changes by `bytes`, counted as its memory
+   * (Limits.holdLibraries); with `check`, more fails with ENOMEM past a limit.
+   */
+  account(proc: Process, bytes: number, check: boolean): void;
 }
 
 export class Libraries {
@@ -89,32 +100,48 @@ export class Libraries {
     if (!inode.isRegular) throw new KError(E.ACCES);
     const pending = inode.load();
     if (pending) await pending;
-    let c = this.byInode.get(inode);
-    if (!c || c.mtime !== inode.mtime || c.ctime !== inode.ctime || c.bytes.length !== inode.size) {
-      const { mtime, ctime, size } = inode;
-      if (size > MAX_LIBRARY_FILE) throw new KError(E.FBIG);
-      const read = inode.readAsync(0, size);
-      const bytes = (read instanceof Promise ? await read : read).slice();
-      if (bytes.length !== size) throw new KError(E.IO);
-      let exceptions = false;
-      try {
-        exceptions = parseWasm(bytes).exceptions;
-      } catch {
-        // Not a module: the loader says so.
-      }
-      c = { id: this.nextId++, bytes, inode: new WeakRef(inode), mtime, ctime, exceptions, module: null, holders: 0, waiting: [] };
-      this.byInode.set(inode, c);
-      this.byId.set(c.id, c);
+    const known = this.byInode.get(inode);
+    if (known && known.mtime === inode.mtime && known.ctime === inode.ctime && known.bytes.length === inode.size) {
+      this.hold(proc, known, true);
+      return [known.id, known.bytes.length];
     }
-    this.hold(proc, c);
-    return [c.id, c.bytes.length];
+    const { mtime, ctime, size } = inode;
+    if (size > MAX_LIBRARY_FILE) throw new KError(E.FBIG);
+    // Counted from here on: a process that may not hold the file does not have it read.
+    this.host.account(proc, size, true);
+    const image = proc.image;
+    let bytes: Uint8Array;
+    try {
+      const read = inode.readAsync(0, size);
+      // A copy of its own: what readAsync gives may be the file system's own buffer (memfs hands out a view of the
+      // file, which later writes change; a storage may answer from chunks it shares), and nothing says when it is
+      // not. Only a storage that answers with a fresh buffer makes this two for a moment.
+      bytes = (read instanceof Promise ? await read : read).slice();
+      if (bytes.length !== size) throw new KError(E.IO);
+      // It exited or ran another program meanwhile (and gave back what it held).
+      if (proc.state !== 'running' || proc.image !== image) throw new KError(E.INTR);
+    } catch (err) {
+      this.host.account(proc, -size, false);
+      throw err;
+    }
+    let exceptions = false;
+    try {
+      exceptions = parseWasm(bytes).exceptions;
+    } catch {
+      // Not a module: the loader says so.
+    }
+    const c: Content = { id: this.nextId++, bytes, inode: new WeakRef(inode), mtime, ctime, exceptions, module: null, holders: 0, waiting: [] };
+    this.byInode.set(inode, c);
+    this.byId.set(c.id, c);
+    this.hold(proc, c, false, true);
+    return [c.id, size];
   }
 
-  /** dl_read: part of content `proc` holds. */
+  /** dl_read: part of content `proc` holds, at most what a kernel call carries. */
   read(proc: Process, id: number, offset: number, len: number): Uint8Array {
     const c = this.heldBy(proc, id);
-    if (offset < 0 || len < 0 || offset > c.bytes.length) throw new KError(E.INVAL);
-    return c.bytes.slice(offset, offset + len);
+    if (!Number.isInteger(offset) || !Number.isInteger(len) || offset < 0 || len < 0 || offset > c.bytes.length) throw new KError(E.INVAL);
+    return c.bytes.slice(offset, offset + Math.min(len, MAX_IO_BYTES));
   }
 
   /** dl_drop: `proc` no longer holds `id` (a dlopen() that failed). */
@@ -122,7 +149,7 @@ export class Libraries {
     const set = this.held.get(proc);
     const c = this.byId.get(id);
     if (!set || !c || !set.delete(c)) throw new KError(E.INVAL);
-    this.unhold(c);
+    this.unhold(proc, c);
   }
 
   /** A worker compiled content: the first module for it is kept. */
@@ -147,10 +174,10 @@ export class Libraries {
     return false;
   }
 
-  /** fork(): the child holds what the parent holds. */
+  /** fork(): the child holds what the parent holds (fork() reserved the memory with the parent's). */
   fork(parent: Process, child: Process): void {
     const set = this.held.get(parent);
-    if (set) for (const c of set) this.hold(child, c);
+    if (set) for (const c of set) this.hold(child, c, false);
   }
 
   /** execve() and exit: the process's libraries are gone. */
@@ -158,7 +185,7 @@ export class Libraries {
     const set = this.held.get(proc);
     if (!set) return;
     this.held.delete(proc);
-    for (const c of set) this.unhold(c);
+    for (const c of set) this.unhold(proc, c);
   }
 
   /** Whether the kernel has asked `task` to call in and it has not since (Kernel.updatePollWord). */
@@ -221,15 +248,18 @@ export class Libraries {
     return c;
   }
 
-  private hold(proc: Process, c: Content): void {
+  /** `proc` holds `c` (once), counted as its memory: checked against the limits if `check`, already if `counted`. */
+  private hold(proc: Process, c: Content, check: boolean, counted = false): void {
     let set = this.held.get(proc);
+    if (set?.has(c)) return;
+    if (!counted) this.host.account(proc, c.bytes.length, check);
     if (!set) this.held.set(proc, (set = new Set()));
-    if (set.has(c)) return;
     set.add(c);
     if (c.holders++ === 0) this.spare = this.spare.filter((s) => s !== c);
   }
 
-  private unhold(c: Content): void {
+  private unhold(proc: Process, c: Content): void {
+    this.host.account(proc, -c.bytes.length, false);
     if (--c.holders > 0) return;
     this.spare.push(c);
     let bytes = 0;
