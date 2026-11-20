@@ -49,4 +49,5 @@ v0.1.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 | `vim.wasm` | Vim 9.0；链 ncurses | Vim | WALI a77af44 |
 
 - 每个 C 程序都静态链接 wali-musl（MIT）、compiler-rt builtins（Apache-2.0 WITH LLVM-exception）与 `wali_rt.c`（MIT）；每个 `.wasm` 都经 `tools/prepare-wasm.mjs` 预处理。`lua.wasm`、`vim.wasm` 是 WALI 项目的预编译程序（`tools/fetch-wali-apps.mjs` 取，钉了提交）。
+- 还没有发布的改动（下一个带程序包的 release 更新上表与附件）：`unzip.wasm` 加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）与 h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，h5box 的部分 `Apache-2.0 OR MIT`），认 GBK 等非 UTF-8 的文件名；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变）。两个都在镜像 `h5box-toolchain:w10` 上重编。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。

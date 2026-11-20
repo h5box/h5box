@@ -22,7 +22,7 @@
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
 - 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
   `shared/dir-access.ts`；执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写；页面改了之后调 `box.invalidate`。
-- 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节，命令的 `limits`
+- 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节与节点数，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
 - 宿主命令（`docs/host-commands.md`）：`boot({ commands })`、`box.registerCommand` 把嵌入方的函数注册成 box 里的命令；
   box 里是 `/usr/local/bin/<名字>` 的桩（toolbox 的 hostcmd），经 `/dev/hostcmd`（`kernel/hostcmd.ts`）到页面。
@@ -221,7 +221,7 @@ flowchart TB
 - 快照：易失文件只经 `persist.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里；持久化只放回树里的记录（`treeOf`）。
-- 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`），计量只读通道状态字、不进系统调用路径。
+- 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
 - Worker 复用（`kernel/workerpool.ts`）：跑过 JS 可执行文件、映像带异常标签段、在用户代码里被杀的 Worker 不复用；
@@ -256,7 +256,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-w11.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
+  产物包 `w10/apps-w13.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

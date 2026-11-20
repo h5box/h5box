@@ -107,9 +107,11 @@ libproc2 LGPL-2.1-or-later); tree (GPL-2.0-or-later); rsync
 whose tput and terminfo entries are installed (X11 licence); XZ Utils
 (0BSD); Zstandard (dual-licensed BSD and GPLv2, used under the BSD licence);
 jq (MIT) with Oniguruma (BSD-2-Clause); file with its magic database
-(BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches (Info-ZIP
-licence); OpenSSH's ssh, scp and ssh-keygen, without OpenSSL (BSD-style
-licences); util-linux's column (BSD-3-Clause) with libsmartcols
+(BSD-2-Clause); Info-ZIP's zip and unzip with Debian's patches, unzip also
+with ALT Linux's iconv patch as Ubuntu ships it (Info-ZIP licence) and with
+tools/toolchain/patches/infozip-unzip-default-charset.patch (h5box's part
+Apache-2.0 OR MIT); OpenSSH's ssh, scp and ssh-keygen, without OpenSSL
+(BSD-style licences); util-linux's column (BSD-3-Clause) with libsmartcols
 (LGPL-2.1-or-later); and the IANA time zone database (public domain). Each
 is statically linked against wali-musl (MIT) and LLVM compiler-rt builtins.
 The results are not part of this repository or of the browser bundles; a

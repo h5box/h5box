@@ -20,7 +20,7 @@
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西；也能挂嵌入方自己写的目录句柄（`DirHandleLike`，可选 `getMetadata()`；完整 box 与精简 box、用不用 frame 都行），页面经句柄改了之后调 `box.invalidate(path, { recursive })` | ✅（用户磁盘上的目录只有 Chromium 能挂；OPFS 的与自己写的句柄三种浏览器都能） |
 | 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话（中止一条命令即结束它起的全部进程，shell 留着）、后台进程、文件工具与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
-| 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
+| 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节与文件个数上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
 | 快照：内存里的检查点与就地回滚（按文件写时复制）；导出为一层镜像、从它启动；`box.clone()` 克隆出另一个 box；agent 的 checkpoint 与 rollback、远程通道的 `snapshot.*` | ✅ |
 | 宿主命令：嵌入方把自己的函数注册成 box 里的命令（`boot({ commands })`、`box.registerCommand`），脚本和 agent 的 shell 像调程序一样调；管道、重定向、退出码、Ctrl-C 与超时（页面一侧的 `AbortSignal`）都照常 | ✅ |
 | 审计记录：`boot({ audit })` 按进程与命令记下执行的程序、改动的文件（大目录汇总计数）、出网请求（HTTPS 也归到发起的程序）、监听与到顶，以及 agent 的工具调用；可读、订阅、导出 JSON Lines，远程通道要页面允许才能读；是可见性，不是安全边界（[audit.md](audit.md)） | ✅（只在页面内存里，刷新即无） |
@@ -42,7 +42,7 @@
 
 **本地目录**（[local-dir.md](local-dir.md)）：嵌入页面把用户选中的项目目录（File System Access 的目录句柄）挂进 box，box 里的程序直接读写用户磁盘上的文件，用户在编辑器里改了，box 里约 20 ms 看得到（有 `FileSystemObserver` 时）。语义照 vfat（文件 0644、目录 0755），但 git 仓库的执行位与符号链接取自 git 索引、只在 box 的视图里，所以 `git status` 干净，`commit -a`、`add -A` 不会把它们提交成改动；box 自己 `chmod +x`、`ln -s` 的只进 git、不落盘。写入在关闭、`fsync`、攒到 8 MiB 时写回；删除打开着的文件、探测大小写都不在用户目录里留东西。`local` 列出的子目录（建议 `node_modules`）放在内存里：`npm ci`（1381 个文件）2.5 秒，放在目录上 10.3 秒。目录句柄也可以是嵌入方自己写的：文件在它自己的存储里（服务器上，按需取），实现 box 用到的那部分 File System API 即可，可选的 `getMetadata()` 让列目录不必逐个下载；句柄留在页面、经端口代做，页面经句柄改了目录之后调 `box.invalidate()`，box 的下一次访问就重新核对；句柄报的错按名字换成 errno（自己写的句柄的 `NoModificationAllowedError` 是 `EROFS`）。挂载可以声明**写要授予**（`box.mount(…, { writable: 'granted' })`）：谁都能读，只有嵌入方带着授予跑的那一条命令（`box.exec`、`box.run`、agent 会话的 `sh.run` 的 `writable`）能改，命令一结束就收回、授予期间写的在结果落定前写回，它留在后台的进程从此写不进去；嵌入方自己经 API 的改动不受限。它管的是什么时候能写，不是写的内容（[local-dir.md](local-dir.md) 的“写要授予”）。
 
-**资源上限**（[limits.md](limits.md)）：进程的 rlimit 照 Linux 生效（CPU、`FSIZE`、`AS`/`DATA`、`NOFILE`、`NPROC`，同一份测试程序先在真实 Linux 上通过）；`boot({ limits })` 管整个 box 的内存、进程数、任务数和内存文件系统里的文件字节，`box.exec`/`box.run` 与 agent 工具的 `limits` 管一条命令起的整个进程树（内存、任务数、CPU 时间，CPU 到顶时整组 `SIGKILL`，结果里说明命中了哪项）；`box.usage()` 查用量，`box.onLimit()` 收到顶事件。不做 OOM killer。默认最多 96 个进程、256 个任务：Chromium 里 bash 的 fork 炸弹止于 96 个进程，主线程最长停顿 10 ms，`terminate` 0.54 秒清空。CPU 按 10 ms 采样各线程的通道状态，不进系统调用路径（往返与 `git status` 的前后耗时在噪声内）。
+**资源上限**（[limits.md](limits.md)）：进程的 rlimit 照 Linux 生效（CPU、`FSIZE`、`AS`/`DATA`、`NOFILE`、`NPROC`，同一份测试程序先在真实 Linux 上通过）；`boot({ limits })` 管整个 box 的内存、进程数、任务数和内存文件系统里的文件字节与节点个数（`fsFiles`：文件、目录、链接各算一个，到顶时再建得 `ENOSPC`），`box.exec`/`box.run` 与 agent 工具的 `limits` 管一条命令起的整个进程树（内存、任务数、CPU 时间，CPU 到顶时整组 `SIGKILL`，结果里说明命中了哪项）；`box.usage()` 查用量，`box.onLimit()` 收到顶事件。不做 OOM killer。默认最多 96 个进程、256 个任务：Chromium 里 bash 的 fork 炸弹止于 96 个进程，主线程最长停顿 10 ms，`terminate` 0.54 秒清空。CPU 按 10 ms 采样各线程的通道状态，不进系统调用路径（往返与 `git status` 的前后耗时在噪声内）。
 
 **宿主命令**（[host-commands.md](host-commands.md)）：嵌入页面注册命令名和一个函数，box 里执行这个命令时函数拿到 `argv`、环境变量、`cwd`、按需读取的 `stdin`、带背压的 `stdout`/`stderr` 和一个 `AbortSignal`，返回退出码或要输出的文本。box 里它是 `/usr/local/bin` 下的一个真实的小程序（toolbox 的桩，经 `/dev/hostcmd` 与页面通信），所以 `which`、管道、`$(…)`、`timeout`、作业控制、资源上限与审计都自然成立；函数不读时桩也不读 stdin，提前敲给下一条命令的输入不会被吃掉。同名的用户文件不覆盖；带说明的命令会列进给模型的环境说明；同时进行的调用默认最多 32 个，超过即失败。frame 模式下函数跑在嵌入页面里，Node 宿主下跑在宿主进程里。这是从沙箱通到页面的口子：参数和输入都不可信，函数要自己鉴权与限流。数字（Worker 复用之后）：Chromium 的页面与 frame 里调一次 2.0–2.3 ms（p95 2.9–4.0 ms；关掉复用 7.1–8.3 ms），Node 宿主 1.4 ms（关掉复用 22 ms），与起一次 `/bin/true` 相当；8 MiB 经管道到 `wc` 约 0.13–0.18 秒（复用之前量的）。浏览器步骤在 Chromium、Firefox、WebKit 都通过。限制：远程一端不能注册（以后加，默认关）；不给窗口大小。
 
@@ -60,7 +60,7 @@
 
 同一套工具链编译的 **git 2.56.1** 也已跑通，本地操作全部可用：提交、分支、三种合并、`rebase`、`stash`、`blame`、从路径和 `file://` 克隆、本地仓库之间的 `fetch`/`pull`/`push`、`gc`。它需要 BusyBox 作 `/bin/sh`（自带的简易 shell 不展开 `"$@"`），以及 `/usr/libexec/git-core` 下三个指向 git 的链接。不含 ssh 传输，也没有依赖 Perl、Python、Tcl 的命令。在 Chromium 里对一个 1000 个文件的仓库：`add` 约 0.3–0.7 秒，一次 `commit` 约 0.15–0.2 秒，`status` 约 0.1 秒，`gc` 约 1 秒。
 
-**GNU 用户态与常用工具**（[userland.md](userland.md)）：agent 写的是 Debian 上的命令，BusyBox 的同名 applet 常常不认。镜像里另有 GNU coreutils 9.12、grep 3.12（带 PCRE2）、sed、findutils、gawk、diffutils、patch、tar、make，以及 xz、zstd、jq、procps-ng（`ps`、`pgrep`、`free`）、file、tree、zip/unzip、less 与 terminfo、rsync、OpenSSH 的客户端（不带 OpenSSL）、column、envsubst、tzdata、ripgrep、fd；它们在 PATH 上排在 BusyBox 之前，绝对路径也指向它们。程序都在镜像里，但只在第一次运行时下载（Chromium 里 `coreutils --version` 第一次 124 ms，之后 31 ms）。`sudo` 直接执行后面的命令，`apt`、`yum`、`brew`、`docker`、`systemctl` 等打印两行说明（这里没有什么、该用什么）并退出 1。agent 常发的命令里，参考端有工具的 477 条有 435 条与 Ubuntu 24.04 完全一致（91.2%，按权重 93.9%；装这些之前 76.3%）；git 全对，余下的多是 box 里没有的工具（perl、C 编译器、pytest）、`ps` 列出的进程本身不同和 `uname -m` 报 wasm32（[compat.md](compat.md)）。
+**GNU 用户态与常用工具**（[userland.md](userland.md)）：agent 写的是 Debian 上的命令，BusyBox 的同名 applet 常常不认。镜像里另有 GNU coreutils 9.12、grep 3.12（带 PCRE2）、sed、findutils、gawk、diffutils、patch、tar、make，以及 xz、zstd、jq、procps-ng（`ps`、`pgrep`、`free`）、file、tree、zip/unzip（`unzip` 认 GBK 等非 UTF-8 的文件名：`-O`、`-I` 指定字符集，不指定时不是 UTF-8 的名字按 GB18030 解）、less 与 terminfo、rsync、OpenSSH 的客户端（不带 OpenSSL）、column、envsubst、tzdata、ripgrep、fd；它们在 PATH 上排在 BusyBox 之前，绝对路径也指向它们。程序都在镜像里，但只在第一次运行时下载（Chromium 里 `coreutils --version` 第一次 124 ms，之后 31 ms）。`sudo` 直接执行后面的命令，`apt`、`yum`、`brew`、`docker`、`systemctl` 等打印两行说明（这里没有什么、该用什么）并退出 1。agent 常发的命令里，参考端有工具的 477 条有 435 条与 Ubuntu 24.04 完全一致（91.2%，按权重 93.9%；装这些之前 76.3%）；git 全对，余下的多是 box 里没有的工具（perl、C 编译器、pytest）、`ps` 列出的进程本身不同和 `uname -m` 报 wasm32（[compat.md](compat.md)）。
 
 **Rust 程序**（[toolchain-rust.md](toolchain-rust.md)）：上游 Rust 的 `wasm32-wali-linux-musl` 目标配上本仓库的 wali-musl、链接器包装和运行时就能在盒外编 Rust 程序（钉住日期的 nightly 加 `-Zbuild-std`，`panic=abort`）。首批是 ripgrep 15.2（带 PCRE2，`-P` 可用）与 fd 10.5，两次构建逐字节相同，测试的预期输出来自同一份源码的原生构建。工作站上 `rg -c` 搜 5471 个文件：box 里单线程 280 ms，原生 21–47 ms（每个文件的系统调用都经唯一的内核线程，多线程反而慢）。盒内没有 Rust 编译器。
 
@@ -109,23 +109,25 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
-**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 d8351cf，整轮 519 秒）：
+**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 e5ff012，程序包是重编了 unzip 与 ffmpeg 的 `apps-w13.tgz`，整轮 539 秒）：
 
 | 项目 | 步骤 | 通过 | 失败 | 用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps`（2 个页面） | 296 | 296 | 0 | 298 s |
-| Chromium 153，不带 `demo/apps` | 120 | 120 | 0 | 187 s |
-| Firefox 155，带 `demo/apps`（2 个页面） | 294 | 294 | 0 | 506 s |
-| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 292 | 290 | 2 | 408 s |
-| Node 宿主：类型检查 | — | 通过 | — | 2 s |
-| Node 宿主：单元 | 553 | 553 | 0 | 30 s |
-| Node 宿主：集成（3 个文件同时） | 936 | 934 | 0（另跳过 2） | 452 s |
+| Chromium 153，带 `demo/apps`（2 个页面） | 296 | 296 | 0 | 301 s |
+| Chromium 153，不带 `demo/apps` | 120 | 120 | 0 | 188 s |
+| Firefox 155，带 `demo/apps`（2 个页面） | 294 | 294 | 0 | 512 s |
+| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 292 | 291 | 1 | 426 s |
+| Node 宿主：类型检查 | — | 通过 | — | 1 s |
+| Node 宿主：单元 | 556 | 556 | 0 | 30 s |
+| Node 宿主：集成（3 个文件同时） | 950 | 948 | 0（另跳过 2） | 467 s |
 
-- 比发版时多的：单元 67 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条）；集成 34 条（agent 会话 2 条、worker 线程 1 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条）；三种浏览器各 10 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步），不带程序包的一遍 6 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的是 600 个进程那一步，这一轮另有 fork 炸弹一步的控制台多出一条 `kernel bug in fork`（页面的共享内存额度用尽时内核没按 `ENOMEM` 处理，待修，见 [testing.md](testing.md)）。
+- 比发版时多的：单元 70 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条，文件个数上限 3 条）；集成 48 条（agent 会话 2 条、worker 线程 2 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条、共享内存用尽 1 条、文件个数上限 3 条、unzip 的文件名字符集 8 条、Vorbis 晚到的结尾 1 条）；三种浏览器各 10 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步），不带程序包的一遍 6 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的是 600 个进程那一步。
 - **Portal 的 CSP 加固**（这之后合入）：嵌入方用 `enablePortals({ csp })` 追加的策略以前由 box 的拥有者加进响应，预览页可以冒充一个自编 box 的拥有者、拿到不带策略的同源文档。现在策略写在 Service Worker 的注册地址里，由它给替 box 发出的每个响应加上（三种浏览器的步骤里那条绕法都被拦住）；代价是一个源一条策略、后一次调用的生效，`dist/` 里的 `h5box.js`、`frame.js`、`portal.sw.js` 要同一个版本（[architecture.md](architecture.md) 的“嵌入方追加的 CSP”与“信任模型”）。
 - **写要授予的挂载**（这之后合入）：把用户的项目目录交给 agent 时，嵌入方可以让挂载“谁都能读、只有带着授予的那一条命令能改”，命令结束即收回（上文“本地目录”一段）。把关只有一处（内核里按调用进程判），用记下存储每一次改动的驱动测过：没有授予时 23 种改动一种也到不了存储。
 - **按端口停服务**（这之后合入）：`box.stopPortal(port)` 给预览列表的每个端口一个“停止”：结束在这个端口监听的进程，连同起它的那条命令（会话里 `npm run dev &` 的 npm、`sh -c`、node 一起走，会话的 shell 和别的端口的服务不动），端口不再监听才返回；`onPortal` 带上监听进程的 pid。按“谁起的”（命令的组）找范围而不是按进程组：agent 的会话 shell 没有作业控制，后台任务都与它同一个进程组（[architecture.md](architecture.md) 的“按端口停服务”）。顺带修了 `enablePortals()` 把 fetch 网络内部辅助进程的端口也报成 Portal。
 - **动态装载的第 1 步**（这之后合入）：工具链镜像 `w12` 的 libc 带 `dlopen`、能编共享库与能装库的主程序，现在运行时对 `dlopen` 一律回答“还不支持”；真正装库是第 2 步（路线图）。
+- **文件个数上限与 unzip 的文件名**（这之后合入）：`limits.fsFiles` 给内存文件系统的节点个数设上限（上文“资源上限”）；`unzip` 认 GBK 等非 UTF-8 的文件名（[userland.md](userland.md)）。重编的 unzip 与 ffmpeg 在工作站的程序包 `apps-w13.tgz` 里，回归已换用它；发版附件里的程序包还是 v0.1.0 那一份，新包要等 unzip 标明是改过的版本之后再发。
+- **页面的共享内存用尽时**（这之后合入）：WebKit 给一页的共享内存有额度，用尽时内核给新任务要系统调用通道（1 MiB）会失败。以前这没按 `ENOMEM` 处理：`fork` 的父进程得到 `EIO`，子进程却已登记，父进程等它等不完。现在按 `ENOMEM` 拒绝、不留下任何东西；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（[testing.md](testing.md)）。
 - 新发现、还没查清的一条偶发：Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（工作站 1 次，本机高负载下约五分之一），记在 [testing.md](testing.md)，这一步已加上出错时的诊断输出。
 - **门槛现在是稳的**：各道同时跑之后机器负载高，一批以前碰不上的偶发失败露了出来，当时在最后的代码上连跑 7 轮只有 4 轮全过。逐条查到根因并修掉之后，工作站默认配置下门槛连跑 10 轮全过（每轮 6.1–7.1 分钟，轮与轮之间插着别的回归），整套 2 轮也过。修掉的是：
   - 测试自己的竞争（6 种）：ffmpeg 的信号用例按固定 2 秒发信号、它的 `http://` 用例不等服务器监听、make 用例比 `-j2` 两行输出的先后、worker 里在子进程的 `exit` 而不是 `close` 时读输出、列树时碰上浏览器步骤的临时文件、`/dev/webcodecs` 协议检查靠假编解码器够慢来碰“排空中”的状态。
@@ -135,7 +137,8 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
     - 本地目录挂载：目录在盒外被换成另一个（改名互换）后，盒子一直显示旧目录的内容。现在重读它和读过的下级；盒子自己建、自己挪的目录不因此多列一次。
     - Node 的 worker 线程发完消息随即结束时，内核可能先收到“结束”，把它之前发的消息丢掉。
     - 新线程起动之前收到别的线程的广播，会把它当成起动消息而起不来。
-- 还留着的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（核更紧的试验配置下 3 次，默认配置的门槛里 2 次，那一道单独复跑都通过；修它要改补丁并重编 ffmpeg，排在下一次重编程序包时）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 的内存额度（600 个进程一步）。
+- 后来修掉的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（共见到 7 次）。浏览器在输入到头之前就交出最后一个输出时，末尾的填充没人认领；改了补丁、重编了 ffmpeg，修之前同一步连跑 100 遍出 10 遍，修之后 0 遍（[testing.md](testing.md)）。
+- 还留着的：Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（没查清）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 的内存额度（600 个进程一步）。
 - 目录互换那一条剩下的空子：浏览器悄悄丢了记录（也没有说自己漏了）时，盒子自己建的目录之后被外面换掉，要到下一次相关的通知才重读（[local-dir.md](local-dir.md)）。
 - 失败的处理办法（不自动重试、已知的单独复跑并记一次）、归类与逐轮的表在 [testing.md](testing.md)。缺夹具而没跑的浏览器步骤现在登记为带原因的跳过，汇总里看得到。
 
