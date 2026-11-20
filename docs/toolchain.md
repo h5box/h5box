@@ -233,7 +233,7 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
 绕开的 LLVM 默认值（驱动默认隐藏可见性、`-shared` 默认链 `crt1-reactor.o`、未定义符号默认是错误、默认不导出
 `__wasm_call_ctors`、弱定义既导入又导出），现在都是 `unchanged`；**升级 LLVM、wasi-sdk 或 Rust 后重跑**，哪行变成 `CHANGED`
 就回头看对应的绕法还要不要，`FAIL` 则是编出来的东西不对了。程序在 box 里怎样跑由测试管：`tests/programs/dl/` 的程序与库在
-`tests/integration/dl.test.ts` 里，`tests/programs/bin/musl-dl.wasm`（`tests/programs/musl/dl.c`）在 `tests/integration/musl.test.ts` 里验证
+`tests/integration/dl.test.ts` 里，`tests/programs/bin/dl/musl-dl.wasm`（`tests/programs/musl/dl.c`）在 `tests/integration/musl.test.ts` 里验证
 libc 一侧（按线程的错误、`dlopen(NULL)`、long double 的格式化）。
 
 ## BusyBox

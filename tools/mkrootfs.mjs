@@ -228,7 +228,8 @@ export async function rootfsEntries({ appsDir, programs: only, extra = [], onWar
     for (const name of applets) addLink(`/bin/${name}`, 'toolbox');
   }
 
-  // The kernel test programs double as demos.
+  // The kernel test programs double as demos. Only the files of the directory itself: the
+  // fixtures in its subdirectories (dl/, py/) go into a box from the tests that use them.
   const testsDir = path.join(root, 'tests/programs/bin');
   if (fs.existsSync(testsDir)) {
     for (const f of fs.readdirSync(testsDir).sort()) {

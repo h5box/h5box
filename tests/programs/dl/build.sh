@@ -10,7 +10,9 @@
 #   sh tests/programs/dl/build.sh out/dl prepare        # on the host, with Node: tools/prepare-wasm.mjs
 #
 # c and rust write the linked files to <out>; prepare writes the prepared ones
-# to tests/programs/bin/dltest.wasm and tests/programs/bin/dl/*.so (committed).
+# to tests/programs/bin/dl/ (dltest.wasm and *.so; committed). A subdirectory:
+# tools/mkrootfs.mjs puts the programs of tests/programs/bin itself into every
+# image, and these are for the tests alone, which put them into their box.
 set -eu
 out=$1
 step=$2
@@ -71,7 +73,7 @@ rust)
 prepare)
   bin=tests/programs/bin
   mkdir -p "$bin/dl"
-  node tools/prepare-wasm.mjs "$out/dltest.wasm" "$bin/dltest.wasm" -O
+  node tools/prepare-wasm.mjs "$out/dltest.wasm" "$bin/dl/dltest.wasm" -O
   for f in "$out"/*.so; do
     n=$(basename "$f")
     case "$n" in

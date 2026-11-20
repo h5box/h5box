@@ -3,8 +3,10 @@
 // committed, so this test needs no toolchain; see tests/programs/musl/hello.c.
 
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { boot, type TestKernel } from './helpers.ts';
+import { installFile } from '../../src/node/index.ts';
+import { PROGRAMS_DIR, boot, type TestKernel } from './helpers.ts';
 
 describe('a program linked against wali-musl', () => {
   let t: TestKernel;
@@ -60,6 +62,8 @@ describe('a program linked against wali-musl', () => {
 
   // --- dynamic loading (begin) ---
   it('a program that uses dlopen(): errors per thread, dlopen(NULL) and dlsym of the libc, long double', async () => {
+    // Linked with -rdynamic, it carries the whole libc (744 kB): not in the images, like the other dynamic-loading fixtures.
+    installFile(t.kernel, join(PROGRAMS_DIR, 'dl', 'musl-dl.wasm'), '/bin/musl-dl');
     const r = await t.exec(['musl-dl']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(

@@ -1,16 +1,17 @@
-// Dynamic loading (docs/dynamic-loading.md): tests/programs/bin/dltest.wasm
-// loads the libraries of tests/programs/bin/dl/ (sources and how they are
-// built: tests/programs/dl/) with dlopen(), in a box under Node. The cases
-// the browsers run too are in dl-cases.ts.
+// Dynamic loading (docs/dynamic-loading.md): tests/programs/bin/dl/dltest.wasm
+// loads the libraries next to it (*.so; sources and how they are built:
+// tests/programs/dl/) with dlopen(), in a box under Node. Neither is in the
+// root filesystem images: the tests put them into their box. The cases the
+// browsers run too are in dl-cases.ts.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { SYNC_MS } from '../../src/kernel/dl.ts';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import type { WorkerLike } from '../../src/kernel/platform.ts';
-import { installTree, run } from '../../src/node/index.ts';
+import { installFile, run } from '../../src/node/index.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
 import { BAD_DIR, DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused, padded, syntheticLibrary, type DlCase } from './dl-cases.ts';
@@ -28,7 +29,9 @@ function vmKb(out: string, when: string): number {
 }
 
 function setUp(t: TestKernel): void {
-  installTree(t.kernel, LIBS, LIB_DIR);
+  installFile(t.kernel, join(LIBS, 'dltest.wasm'), PROG);
+  t.kernel.mkdirp(LIB_DIR);
+  for (const name of readdirSync(LIBS)) if (name.endsWith('.so')) installFile(t.kernel, join(LIBS, name), `${LIB_DIR}/${name}`, 0o644);
   t.kernel.mkdirp(BAD_DIR);
   for (const f of badFiles(new Uint8Array(readFileSync(join(LIBS, 'libbasic.so'))))) if (f.bytes) t.kernel.writeFile(f.path, f.bytes, 0o644);
 }

@@ -1,9 +1,9 @@
 // Dynamic loading in the browser (docs/dynamic-loading.md): the cases of
-// tests/integration/dl-cases.ts that the page runs too. /opt/tests/dltest
-// is in the root filesystem image (tests/programs/bin); its libraries
-// (tests/programs/bin/dl) and the files it must refuse are written into the
-// box from here (BAD_DIR). With VERBOSE, each case's time and dlopen()'s are printed
-// (docs/architecture.md, 浏览器差异).
+// tests/integration/dl-cases.ts that the page runs too. The program and its
+// libraries (tests/programs/bin/dl: dltest.wasm, *.so) are not in the root
+// filesystem image: they and the files the program must refuse (BAD_DIR) are
+// written into the box from here. With VERBOSE, each case's time and
+// dlopen()'s are printed (docs/architecture.md, 浏览器差异).
 import fs from 'node:fs';
 import path from 'node:path';
 import { DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused } from '../../integration/dl-cases.ts';
@@ -13,11 +13,12 @@ const LIBS = path.join(import.meta.dirname, '../../programs/bin/dl');
 const PROG = '/opt/tests/dltest';
 
 export default async function ({ page, step, assert, has, capture }) {
-  if (!(await has(PROG))) return;
   const served = await serveHostFiles((p) => path.join(LIBS, path.basename(p)));
   try {
-    await step('dl: the libraries and the files to refuse go into the box', async () => {
-      const files = fs.readdirSync(LIBS).map((n) => ({ path: `${LIB_DIR}/${n}`, url: urlPath(`/${n}`), mode: 0o644 }));
+    await step('dl: the program, its libraries and the files to refuse go into the box', async () => {
+      const libs = fs.readdirSync(LIBS).filter((n) => n.endsWith('.so'));
+      const files = libs.map((n) => ({ path: `${LIB_DIR}/${n}`, url: urlPath(`/${n}`), mode: 0o644 }));
+      files.push({ path: PROG, url: '/dltest.wasm', mode: 0o755 });
       await page.evaluate(fillBox, { box: 'h5box', origin: served.origin, files, links: [] });
       const bad = badFiles(new Uint8Array(fs.readFileSync(path.join(LIBS, 'libbasic.so')))).filter((f) => f.bytes);
       // writeFile makes the directories (BAD_DIR) as needed.

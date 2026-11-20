@@ -547,7 +547,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - Rust 的目标定义放在 rustc 的 sysroot 里（`lib/rustlib/wasm32-wali-linux-musl-side/target.json`），按名字用；这一版 rustc 要
   `-Z unstable-options` 才接受非内置的目标，镜像的环境变量带着。
 - 原型 `build.sh` 的探测整理成 `tools/toolchain/check-dl.py`（只检查编出来的东西，不运行）；在 w12 上全过。
-- 运行时先给四个导入一个“不支持”的实现（`src/runtime/wali/syscalls.ts`），`tests/programs/bin/musl-dl.wasm` 在
+- 运行时先给四个导入一个“不支持”的实现（`src/runtime/wali/syscalls.ts`），`tests/programs/bin/dl/musl-dl.wasm` 在
   `tests/integration/musl.test.ts` 里验证：程序能启动，`dlopen()` 得 NULL，`dlerror()` 是“libnothing.so: dynamic loading is not
   supported yet”，%Lg、`strtold` 正确。
 
@@ -599,7 +599,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   恢复与拒绝、execve、库文件被改/删/换、第 11 条的坏文件表、内存上限（数据与文件内容各自 errno 12，fork 的子进程、失败的装载、退出）、
   装载失败时数据的映射整段还回、`dl_read` 的长度、库个数、嵌套、路径长度、文件大小的上限、Worker 复用的账、内核持有库（按统计数核对
   编译与重放的次数）。单元：`dylink.test.ts` 8 条、`prepare-side.test.ts` 10 条。`musl.test.ts` 的 `musl-dl` 改成装载器在了之后的输出。
-- 体积：`tests/programs/bin/dltest.wasm` 链接产物 772,989 字节、预处理后 813,381；23 个库预处理后合计 2,139,982（SQLite 1,104,174、
+- 体积：`tests/programs/bin/dl/dltest.wasm` 链接产物 772,989 字节、预处理后 813,381（它与 `musl-dl.wasm` 不进镜像，测试自己放进盒里）；23 个库预处理后合计 2,139,982（SQLite 1,104,174、
   Rust 956,080、其余 21 个合计 79,728）；`musl-dl.wasm` 在 w13 上重编，743,789。
 - 浏览器步骤 `78-dl`（装库并调用、依赖、线程、fork、fork 的拒绝、库内的 longjmp、SQLite、坏文件表，另量 Worker 里同步编大模块与表增长）
   三家全过，数字与差别在 [architecture.md](architecture.md) 的“浏览器差异”。

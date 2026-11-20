@@ -87,7 +87,7 @@ h5box/
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
 │   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像（不进 npm test）
 │   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
-│   └── programs/     C 测试程序及产物 bin/；native/ 让同一程序在真实 Linux 上编
+│   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/ 的夹具不进）；native/ 在真实 Linux 上编
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（fetch 网络的跨域代理）、empty-package/（npm overrides 的空包）。禁：被 src/ 导入
 │   ├── toolchain/    C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/

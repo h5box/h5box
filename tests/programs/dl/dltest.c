@@ -5,8 +5,8 @@
 // Linked with -rdynamic, so that libraries can use its functions and data.
 //
 // Built with the toolchain image together with the libraries; the prepared
-// binary is committed as tests/programs/bin/dltest.wasm, the libraries as
-// tests/programs/bin/dl/*.so (build.sh, from the repository root):
+// binary is committed as tests/programs/bin/dl/dltest.wasm, the libraries
+// next to it as *.so (build.sh, from the repository root):
 //
 //   SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 \
 //     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl c

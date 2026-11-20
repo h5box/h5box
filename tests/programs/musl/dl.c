@@ -8,11 +8,12 @@
 //
 // Built with the toolchain (see hello.c) as a program that can load
 // libraries (-rdynamic); the prepared binary is committed as
-// tests/programs/bin/musl-dl.wasm:
+// tests/programs/bin/dl/musl-dl.wasm (with the other dynamic-loading fixtures,
+// which are not in the images: -rdynamic keeps the whole libc, 744 kB):
 //
 //   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 tools/toolchain/run.sh \
 //     wali-cc -O2 -rdynamic -o musl-dl.wasm tests/programs/musl/dl.c
-//   node tools/prepare-wasm.mjs musl-dl.wasm tests/programs/bin/musl-dl.wasm -O
+//   node tools/prepare-wasm.mjs musl-dl.wasm tests/programs/bin/dl/musl-dl.wasm -O
 
 #define _GNU_SOURCE
 #include <dlfcn.h>

@@ -1,8 +1,8 @@
 // Cases of dynamic loading (docs/dynamic-loading.md) that Node
 // (dl.test.ts) and the browsers (tests/e2e/steps/78-dl.mjs) both run: the
-// program tests/programs/bin/dltest.wasm and its libraries
-// tests/programs/bin/dl/*.so, which the box has in LIB_DIR; files that must
-// be refused are made here.
+// program tests/programs/bin/dl/dltest.wasm and its libraries
+// tests/programs/bin/dl/*.so, which the tests put into the box (the
+// libraries in LIB_DIR); files that must be refused are made here.
 
 export const LIB_DIR = '/opt/dl';
 export const BAD_DIR = '/tmp/dlbad';

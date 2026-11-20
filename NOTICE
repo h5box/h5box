@@ -5,9 +5,10 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party material in this repository:
 
-- tests/programs/bin/musl-hello.wasm, musl-sjlj.wasm, musl-spawn.wasm,
-  musl-dl.wasm and dltest.wasm are statically linked against wali-musl (a
-  fork of musl; MIT licence, Copyright (c) 2005-2020 Rich Felker, et al.)
+- tests/programs/bin/musl-hello.wasm, musl-sjlj.wasm and musl-spawn.wasm,
+  and musl-dl.wasm and dltest.wasm in tests/programs/bin/dl/, are
+  statically linked against wali-musl (a fork of musl; MIT licence,
+  Copyright (c) 2005-2020 Rich Felker, et al.)
   and against LLVM compiler-rt builtins (Apache License 2.0 with LLVM
   Exceptions) with WALI's wali_rt.c (MIT licence, Copyright (c) 2024 Arjun
   Ramesh; see tools/toolchain/wali_rt.c).
