@@ -33,7 +33,15 @@ iostream，**不带异常**（`-fno-exceptions`，会 throw 的代码编不过�
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:w12`
+### 现在的镜像：`h5box-toolchain:w13`
+
+工作站上的标签是 `h5box-toolchain:w13`（id `sha256:86f34273e8c3…`，1.69 GB）。它在 w12（下一节）上只改了
+`patches/wali-musl-dlopen.patch` 一处：`h5box_dl.c` 定义 `__ldso_atfork`，`fork()` 前后持有 dlopen 的锁、子进程里重新做一把
+（[dynamic-loading.md](dynamic-loading.md) 的“fork、execve、检查点”）。w12 编的程序在别的线程正在 dlopen 时 fork，子进程再 dlopen
+会卡在锁上；不调 dlopen 的程序两个镜像编出来相同。用 w13 编的：`tests/programs/dl/` 与 `tests/programs/musl/dl.c`。
+Rust 镜像仍是 `h5box-toolchain-rust:w12`（侧模块不链 libc，用不着这处改动）。构建只重做 wali-musl 及其后的阶段（16 个线程约 5 分钟）。
+
+### `h5box-toolchain:w12`
 
 工作站上的标签是 `h5box-toolchain:w12`（id `sha256:483b2e10aad9…`，1.69 GB），Rust 的是 `h5box-toolchain-rust:w12`（id `sha256:dbc809069147…`，2.59 GB；见
 [toolchain-rust.md](toolchain-rust.md)）。与 w10 相比，为动态装载（[dynamic-loading.md](dynamic-loading.md) 的第 1 步）改了这些：
@@ -106,7 +114,7 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -167,16 +175,24 @@ npm run build   # 重新生成 demo/rootfs.h5img
 
 ## 共享库（动态装载）
 
-w12 起镜像能编侧模块（程序用 `dlopen()` 装的 `.so`）和能装侧模块的主程序，做法与 Linux 上一样。运行时的装载器还没有
-（[dynamic-loading.md](dynamic-loading.md) 的第 2 步）：现在 box 里 `dlopen()` 一律返回 NULL，`dlerror()` 是
-“<文件>: dynamic loading is not supported yet”；侧模块的预处理也是第 2 步的事。
+w12 起镜像能编侧模块（程序用 `dlopen()` 装的 `.so`）和能装侧模块的主程序，做法与 Linux 上一样；w13 起 fork 与 dlopen
+同时发生也不出事（见上）。box 里的装载器是 `src/runtime/dl.ts`（[dynamic-loading.md](dynamic-loading.md) 的第 2 步）。
 
 ```sh
 wali-cc -O2 -fPIC -c ext.c && wali-cc -shared -o libext.so ext.o               # C 的侧模块
 wali-c++ -O2 -fPIC -c ext.cpp && wali-c++ -shared -o libext.so ext.o           # C++：链入 lib/pic 的 libc++
 wali-cc -shared -o libuse.so use.o libext.so -Wl,-rpath,'$ORIGIN'              # 依赖另一个库（dylink.0 记 needed 与 run path）
 wali-cc -O2 -fvisibility=default -rdynamic -o main.wasm main.c                 # 能装侧模块的主程序
+node tools/prepare-wasm.mjs libext.so libext.so -O                             # 侧模块也要预处理（box 拒绝没预处理的）
+node tools/prepare-wasm.mjs main.wasm main.wasm -O                             # 主程序照常（导出 Asyncify 的状态）
 ```
+
+怎样跑：预处理过的主程序与库放进 box（库放在 `/lib`、`/usr/lib`、`LD_LIBRARY_PATH` 里的目录，或按路径 dlopen），像普通程序一样
+运行。预处理对侧模块（第一个段是 `dylink.0`）做的：保留 `dylink.0`；库自己的弱定义就地绑定；默认给每个导出与表项包一层、
+记下库的帧数（`h5box.side_depth`，栈上有库的帧时 fork 得 `ENOSYS`），库里的 setjmp 要用下面说的 WebAssembly 异常；
+`--side-asyncify` 改让库过 Asyncify、与主程序共用状态（fork、setjmp 能穿过它，库大约大 70%、慢 68–76%），按包选用；
+信号检查照加。一套完整的例子（C、C++、Rust 的库，在镜像里怎样编、怎样预处理）是 `tests/programs/dl/build.sh`，
+`tests/integration/dl.test.ts` 跑它们。
 
 | 写法 | `wali-cc` 加的 | 为什么 |
 | --- | --- | --- |
@@ -194,8 +210,8 @@ wali-cc -O2 -fvisibility=default -rdynamic -o main.wasm main.c                 #
 - `-rdynamic` 链入整份 libc：程序自己定义了 libc 也有的函数（自带的 `malloc` 之类）会重复定义。导出的 libc 约 1600 个函数，
   `__h5box_dl_registry`（已装的库的登记表，运行时靠这个导出找到它）也在其中。
 - 侧模块不能用别的模块定义的 TLS 变量（`R_WASM_MEMORY_ADDR_TLS_SLEB cannot be used against an undefined symbol`，链接时就失败）。
-- wasm-ld 对共享库里的每个弱定义（C++ 的内联函数、`operator new`）既导入又导出，`-Bsymbolic` 也一样；装载器要把它们接回库自己的定义
-  （原型在预处理时做，第 2 步）。
+- wasm-ld 对共享库里的每个弱定义（C++ 的内联函数、`operator new`）既导入又导出，`-Bsymbolic` 也一样；prepare-wasm 把它们接回库自己的
+  定义（这些符号因此不能被别的模块顶替）。
 - setjmp：侧模块默认不过 Asyncify，库里的 setjmp/longjmp 用 WebAssembly 异常（`-mexception-handling -mllvm -wasm-enable-sjlj
   -mllvm -wasm-use-legacy-eh`，再链 `tools/toolchain/ffmpeg/sjlj.c`，同 libvpx）。
 - Rust 的侧模块用目标 `wasm32-wali-linux-musl-side`（[toolchain-rust.md](toolchain-rust.md)）。
@@ -216,8 +232,9 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
 每项一行 `ok` 或 `FAIL`（带原因），有失败时退出码 1；命令与输出都在 `out/check-dl/check.log`。`default` 开头的几行是工具链
 绕开的 LLVM 默认值（驱动默认隐藏可见性、`-shared` 默认链 `crt1-reactor.o`、未定义符号默认是错误、默认不导出
 `__wasm_call_ctors`、弱定义既导入又导出），现在都是 `unchanged`；**升级 LLVM、wasi-sdk 或 Rust 后重跑**，哪行变成 `CHANGED`
-就回头看对应的绕法还要不要，`FAIL` 则是编出来的东西不对了。程序在 box 里怎样跑由测试管：`tests/programs/bin/musl-dl.wasm`
-（`tests/programs/musl/dl.c`，`-rdynamic` 链的）在 `tests/integration/musl.test.ts` 里验证 dlopen 的失败与 long double 的格式化。
+就回头看对应的绕法还要不要，`FAIL` 则是编出来的东西不对了。程序在 box 里怎样跑由测试管：`tests/programs/dl/` 的程序与库在
+`tests/integration/dl.test.ts` 里，`tests/programs/bin/musl-dl.wasm`（`tests/programs/musl/dl.c`）在 `tests/integration/musl.test.ts` 里验证
+libc 一侧（按线程的错误、`dlopen(NULL)`、long double 的格式化）。
 
 ## BusyBox
 

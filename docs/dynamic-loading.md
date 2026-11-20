@@ -1,9 +1,10 @@
-# 动态装载（dlopen）：调研与原型
+# 动态装载（dlopen）：方案、证据与进度
 
-> 状态：第 1 步（工具链）已做：镜像 `h5box-toolchain:w12`、`h5box-toolchain-rust:w12`，见“分步计划”下的“第 1 步”与
-> [toolchain.md](toolchain.md) 的“共享库”。其余是调研与原型（分支 `d0-dynamic-loading`），不在产品路径上。原型在 `prototypes/dynamic-loading/`，
-> 怎样重跑见文末“重跑原型”。数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，Binaryen 132）与本机的
-> Node 22.23，除特别说明外都是 Node 宿主；装载器原型没在浏览器里跑过（第 10 条的探测除外）。
+> 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）与第 2 步（运行时装载器：`src/runtime/dl.ts`、
+> `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）已做，见“分步计划”下的“第 1 步”“第 2 步”与 [toolchain.md](toolchain.md)
+> 的“共享库”。带动态装载的 Python、wheel 等（第 3 步起）还在原型里：`prototypes/dynamic-loading/` 剩下的 Python、numpy、Rust
+> 与探测脚本已改到产品的运行时上跑，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
+> Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2 步的数字写在“第 2 步”一节。
 
 ## 结论
 
@@ -29,7 +30,8 @@
 ## 现状
 
 - `python3.wasm` 全静态：88 个扩展模块编在里面，`ac_cv_func_dlopen=no`，链接时 `LINKFORSHARED=`（`tools/toolchain/build-python.sh`）。
-- wali-musl 的 `dlopen`、`dlsym`、`dlclose` 是桩（`src/ldso/dlopen.c`：`"Dynamic loading not supported"`）。
+- w12 起 wali-musl 的 dlopen 一族经四个导入问运行时（第 1 步），第 2 步起运行时真的装：`-rdynamic` 链、预处理过的主程序能 dlopen
+  预处理过的侧模块（`tests/programs/dl/`、`tests/integration/dl.test.ts`）。
 - 进程运行时（`src/runtime/process.ts`）：一个线程一个 Worker、各自实例化同一个模块、共用一块内存；每个实例**有自己的函数表**
   （表定义在模块里，WebAssembly 的表不能跨线程共享）。fork 用 Asyncify 展开、内核复制内存、子进程实例化后倒带；setjmp 存一份展开
   的栈；longjmp、execve 用穿过程序帧的 JS 异常。
@@ -65,16 +67,16 @@
 
 - 库的数据要的内存来自 `mmap`（匿名映射）：计入进程内存、受 rlimit 与 box/命令上限约束、fork 时被复制（第 6 条）。
 - 表：每个库在表尾占一段 `[table_base, table_end)`：先是它自己的 `tableSize`（`dylink.0` 的 mem-info），再为它导出的、自己表里没有的
-  函数各加一格。主程序导出的、自己表里没有的函数在第一次 dlopen 时一次性各给一格（登记表的第 0 项）。于是 `dlsym` 与 `GOT.func`
-  不会在之后再长表，**每个线程按同一顺序重放就得到同样的下标**。登记表记下每项的 `table_base`、`table_end`，重放时逐项核对。
-- 装载失败也可能已经长了表：登记表记“任何线程的表长过的最长值”，新库从它之后开始，别的线程重放时先补空位。
+  函数各加一格。主程序导出的、自己表里没有的函数在第一次 dlopen（或第一次要主程序某个函数地址的 dlsym）时一次性各给一格（登记表的
+  第 0 项）。于是 `dlsym` 与 `GOT.func` 不会在之后再长表，**每个线程按同一顺序重放就得到同样的下标**。登记表记下每项的 `table_base`、
+  `table_end`，重放时逐项核对。
+- 装载失败也可能已经长了表：登记表记“任何线程的表长过的最长值”（`table_top`），新库从它之后开始，别的线程重放时先补空位。
 
-### C 一侧：libc 与运行时之间的四个导入（接口草案）
+### C 一侧：libc 与运行时之间的四个导入
 
 wali-musl 的 `src/ldso/{dlopen,__dlsym,dlsym,dlclose,dlerror,dlinfo}.c` 换成一个文件 `src/ldso/h5box_dl.c`
-（`tools/toolchain/patches/wali-musl-dlopen.patch`，w12 起在镜像里），它只管存储、锁和构造函数，WebAssembly 的事全交给运行时。
-运行时现在先给四个导入一个“不支持”的实现（`src/runtime/wali/syscalls.ts`：`dlopen()` 得 NULL，`dlerror()` 是
-“<文件>: dynamic loading is not supported yet”），第 2 步换成装载器：
+（`tools/toolchain/patches/wali-musl-dlopen.patch`，w12 起在镜像里），它只管存储、锁和构造函数，WebAssembly 的事全交给运行时
+（`src/runtime/wali/syscalls.ts` 把四个导入接到 `src/runtime/dl.ts`）：
 
 ```c
 // module "wali"
@@ -86,70 +88,111 @@ int h5box_dlerror(char *buf, int cap);                      // 本线程最近�
 int h5box_dlclose(int index);                               // 只减引用计数，不卸载（见第 6 条）
 ```
 
-- **登记表**（补丁里的 `src/internal/h5box_dl.h`，`struct h5box_dl_registry`，布局与原型的 `loader.ts` 一致）放在 libc 的数据里、由主程序导出（`__h5box_dl_registry`）：每个库的路径、大小与
-  哈希、`memory_base`、`table_base`/`table_end`、构造函数的表下标、依赖；每个线程一格（tid、`in_call`、已装到第几项、信号字的地址）。
-  放在进程内存里是因为它要跟进程走：fork 复制它、execve 丢掉它、所有线程看到同一份。它是程序自己的内存，运行时读它时核对魔数、
-  版本和每个下标的范围，坏了只坏这个进程。
+- **登记表**（补丁里的 `src/internal/h5box_dl.h`，`struct h5box_dl_registry`，版本 1）放在 libc 的数据里、由主程序导出（`__h5box_dl_registry`）：
+  每个库的路径、大小、`memory_base`、`table_base`/`table_end`、构造函数的表下标、依赖。放在进程内存里是因为它要跟进程走：fork 复制它、
+  execve 丢掉它、所有线程看到同一份。它是程序自己的内存，运行时读它时核对魔数、版本和每个下标的范围，坏了只坏这个进程。
+  布局没改，运行时对 libc 不读的几个字段另有用法：每项的 `pad` 记内核给的内容 id（下文“内核持有库”），`hash` 写 0；登记表的 `ack`
+  当提交第 0 项的锁（`dlsym` 不持 libc 的锁，也可能要提交它）；每线程一格的 `threads[]` 不用（线程的握手在内核里，见“线程”）。
 - **构造函数在 C 里跑**：导入返回之后，libc 按登记顺序调各新库的 `__wasm_call_ctors`（经表下标的普通调用），在程序自己的调用栈上，
-  所以构造函数里 fork、setjmp 与别处无异。dlopen 持一把递归锁（构造函数里可以再 dlopen）。
+  所以构造函数里 fork、setjmp 与别处无异。dlopen 持一把递归锁（构造函数里可以再 dlopen）；w13 起 fork 也持这把锁（`__ldso_atfork`，
+  见“fork、execve、检查点”）。
 - `dladdr` 返回 0（musl 原来的桩留着，不经导入）、`dlinfo` 报不支持（Python、numpy 用不到；以后要可以由运行时按表下标反查）。
-  libc 自己发现的错（无效的句柄）存在本线程的缓冲区里，运行时的错由 `h5box_dlerror` 取；另有导出的 `__h5box_dl_side_start`（装载器设的
-  “库的第一个表格”，CPython 的调用跳板用，第 7 条）。
+  `dlsym(RTLD_NEXT, …)` 被 libc 当作无效的句柄（“invalid library handle”）。libc 自己发现的错（无效的句柄）存在本线程的缓冲区里，
+  运行时的错由 `h5box_dlerror` 取；另有导出的 `__h5box_dl_side_start`（装载器设的“库的第一个表格”，CPython 的调用跳板用，第 7 条；
+  跳板调的运行时导入 `h5box.call_side` 已在 `process.ts`）。
 - 只有调了这一族的程序才链进 `h5box_dl.c`，导入也只有用到的那几个（`check-dl.py` 核对：只调 `dlopen` 与 `dlerror` 的程序只导入
-  `h5box_dlopen`、`h5box_dlerror`）；`-rdynamic` 的主程序整份链入 libc，四个都有。
+  `h5box_dlopen`、`h5box_dlerror`）；`-rdynamic` 的主程序整份链入 libc，四个都有。不是 `-rdynamic` 链的程序没有导出的登记表，
+  它的 dlopen 得“dynamic loading is not set up in this program”。
 
 ### 运行时一侧
 
-原型是 `loader.ts`（装载器）与 `worker.ts`（把它装进 `ProcessRuntime`，产品里直接写进 `process.ts`）：
+`src/runtime/dl.ts`（每个线程的实例一个 `DynamicLinker`，`process.ts` 在 `load` 之后挂上）。dlopen 一个库：
 
-1. 读文件（经内核的 `openat`/`pread`），核对 `dylink.0`（必须是第一个段）、没有主动数据段、导入的是共享内存。
-2. 递归装 `needed`（`RUNPATH` 里的 `$ORIGIN` 换成库所在目录）。
-3. `mmap` 一段内存给它的数据，表尾给它一段。
-4. 解析导入：主程序的导出 → 各 `RTLD_GLOBAL` 库 → 自己的依赖；`GOT.func` 给表下标（主程序表里已有的按函数对象找，所以与主程序里
-   取的地址相等），`GOT.mem` 给地址；`setjmp` 一族接到运行时；`h5box.signal_word`/`signal_poll` 给本线程的信号字（侧模块也加循环头检查）；
-   侧模块直接调的 `wali.*`（Rust 的 std 就这样取 argv）交给运行时自己的实现。弱符号缺了给 0，非弱的缺了 dlopen 失败并列出名字
-   （`RTLD_NOW` 语义；`RTLD_LAZY` 当作 `RTLD_NOW`）。
-5. 实例化（起始函数拷数据，全进程一次）；首次装载时调 `__wasm_apply_data_relocs`（数据里的地址，也只一次）；本线程的 TLS 块。
-6. 给每个导出函数一个表格，写登记表，增加代数（`gen`），**等别的线程跟上**（下一节），返回。
+1. 找文件：名字带 `/` 的照原样（相对工作目录），否则依次在 `LD_LIBRARY_PATH`、依赖它的那个库的 `RUNPATH`（`$ORIGIN` 换成那个库所在的
+   目录）、`/lib`、`/usr/lib` 里找。同一路径已装过（或同一份内容换了个路径）就加引用计数、按需升级成 `RTLD_GLOBAL`，返回原来的那项。
+2. 内核调用 `dl_open(fd)`：内核取下文件此刻的内容、为这个进程持有它，给一个内容 id（下文“内核持有库”）。这个 Worker 已有这份内容编好的
+   模块（`StartMessage.dl` 给的，或它自己编过的）就直接用；否则 `dl_read` 读回内容，核对 `dylink.0`（必须是第一个段）、没有主动数据段、
+   导入的是共享内存、预处理过（第 11 条），同步编译（`new WebAssembly.Module`，在调 dlopen 的这个线程里，不占内核线程），再把模块
+   post 给内核。
+3. 递归装 `needed`（每库 ≤ 15 个、≤ 16 层）。
+4. `mmap` 一段内存给它的数据（失败时 dlopen 失败，`dlerror` 写明 `errno 12`），表尾给它一段。
+5. 解析导入：主程序的导出 → 各 `RTLD_GLOBAL` 库（按装的顺序）→ 自己的依赖（广度优先）；`GOT.func` 给表下标（主程序表里已有的用它
+   原来那格，所以与主程序里取的地址相等；哪些导出在表里、在哪一格，同一个 Worker 对同一个程序只看一次），`GOT.mem` 给地址；`setjmp` 一族接到运行时；`h5box.signal_word`/`signal_poll` 给本线程的信号字；
+   `h5box.side_depth` 给本线程的帧计数；侧模块直接调的 `wali.*`（Rust 的 std 就这样取 argv）接到运行时给主程序的同一套实现。弱符号缺了给 0，
+   非弱的缺了 dlopen 失败并列出前 5 个名字（`RTLD_NOW` 语义；`RTLD_LAZY` 当作 `RTLD_NOW`）。
+6. 实例化（起始函数拷数据，全进程一次）；首次装载时调 `__wasm_apply_data_relocs`（数据里的地址，也只一次）；本线程的 TLS 块。
+7. 给每个导出函数一个表格，写登记表（先写好整项，再加代数 `gen`），装完全部之后发 `dl_sync`（下一节），返回。
+
+`dlsym(handle)` 看这个库与它的依赖（广度优先，同 musl）；`RTLD_DEFAULT` 与 `dlopen(NULL)` 的句柄看主程序再看各 `RTLD_GLOBAL` 库；TLS 变量
+给本线程的地址。`dlclose` 只减计数。
 
 ### 线程
 
 每个线程有自己的实例和表，所以别的线程必须在“可能用到新库”之前装上它。规则是：**dlopen 返回之前，其余每个线程要么已经装上，
-要么正在一个导入里（系统调用中），并且会在返回程序之前装上**。
+要么在一个它离开之前一定会先装上的地方**。产品里这件事交给内核（`src/kernel/dl.ts` 的 `sync`），不在登记表里，没有线程个数的上限：
 
-- 每次调导入前后，线程把自己的 `in_call` 置 1/0（`Atomics.store`）；从导入返回、在循环头的信号检查里，都比一下登记表的 `gen` 与自己装到
-  的，落后就按登记表重放（`catchUp`），然后记下自己的 `gen`、`ack` 加一并 `notify`。
-- dlopen 的线程提交后：对每个落后且不在导入里的线程，把它的**信号字**置 1（它在下一个循环头进 `signal_poll`，先追上再照常取信号；
-  多出来的一次 `sig_take` 让内核把信号字设回原样），然后在 `ack` 上 `Atomics.wait`，直到都满足。超时（原型 5 秒）只记日志。
-  这是 Dekker 式的握手：一方先写 `gen` 再读对方的 `in_call`，另一方先清 `in_call` 再读 `gen`，都是 `seq_cst`，不会两边都没看见。
-- 之后新建的线程在实例化后、跑线程入口之前重放全部登记项，给每个有 TLS 的库新开一个块并调 `__wasm_init_tls`。
-- 产品里可以把“谁在导入里”交给内核判断（通道的状态字本来就有），信号字的“戳一下”也由内核做；原型没有改内核，全在登记表里。
+- 线程回到程序之前一定先比一下登记表的 `gen` 与自己装到的，落后就按登记表重放（`DynamicLinker.check()`）：每个导入返回时（`process.ts`
+  的 `wrap`，对没有登记表的程序只多一次 null 判断）、每个信号处理函数之前、循环头的 `signal_poll`、线程起来时、fork 的子进程倒带之前。
+- dlopen 的线程写好登记表后发 `dl_sync`。内核先等这个线程 post 的模块到手（它在发调用之前 post，于是之后新建的线程、fork 的子进程一定拿得到），
+  再看同进程的其余线程：通道的状态字表明它在系统调用里（请求或回应还没取走）或在运行时自己做的等待里（futex、sleep：`ST_WAITING`），
+  它回来时先追上，算过关；在跑的（`ST_IDLE`），内核把它的**信号字**置 1（它在下一个循环头进 `signal_poll`，先追上再照常取信号），并记下它
+  此刻发过的调用数，直到它又发了一次调用（追上时的 `dl_read`、`signal_poll` 里的 `sig_take`，或任何别的调用：调用返回时它已先追上）或
+  进了系统调用或等待。这是 Dekker 式的握手：dlopen 的线程先写 `gen`（`seq_cst`）再发调用，内核之后才读别的线程的状态字与调用数；
+  别的线程先拿到回应（状态字变了）再读 `gen`。
+- 等的时限 2 秒（`SYNC_MS`，单调时钟）：到时还没过关的线程记一行内核日志（“dlopen in <tid>: thread(s) … did not call in within 2000 ms”），
+  dlopen 照常返回；那些线程的信号字一直留着（`Kernel.updatePollWord` 问 `poked()`），直到它们发调用为止，所以它们仍在下一个循环头或
+  导入处先追上。会超时的只有两类：宿主一直不调度的线程，和在 `memory.atomic.wait32/64` 指令里等的线程（不经 futex，内核看不见，戳信号字
+  也叫不醒）；后一种醒来时 prepare-wasm 在每条 wait 指令之后加的检查让它先追上（`tests/programs/dl` 的 spinwait）。
+- 线程退出时，它为库要的 TLS 块还给进程（`munmap`）。
+
+### 内核持有库
+
+方案原先只写了设计，原型是按路径重读、核对哈希。产品里（`src/kernel/dl.ts`，内核调用 190–193：`dl_open`、`dl_read`、`dl_sync`、`dl_drop`）：
+
+- `dl_open(fd)`：内核读出文件此刻的全部内容（≤ 256 MiB，要异步读的存储也行），按 inode 与 mtime、ctime、大小认“同一份内容”，
+  给一个 id，记在这个进程名下。之后线程追上、fork 的子进程都按 id 读同一份内容（`dl_read`，只能读本进程持有的），文件后来被改、被删、
+  被 `pip` 换掉都与它无关；新的 dlopen（别的进程，或这个进程按别的路径）会看到文件变了，拿到新内容。同一进程按同一路径再 dlopen 得到
+  已装的那个（同 musl、glibc 先按名字认）。dlopen 失败时运行时 `dl_drop` 放掉没用上的内容。
+- 编好的模块：调 dlopen 的线程编，post 给内核（`dl-module`），内核留第一份。每个能装库的映像起来时（start、exec、thread、fork），
+  `StartMessage.dl` 带上内核所有的模块；Worker 收到后只留这些（复用的 Worker 不拖着内核已放掉的模块）。所以之后新建的线程、fork 的
+  子进程、同一个库在别的进程里都不再编；只有 dlopen 那一刻已经在跑的线程要自己编一次（它们在跑的时候收不到消息：浏览器里没有同步收
+  消息的办法）。
+- 没有进程持有的内容与模块再留 64 份、64 MiB（先进先出），给下一个装同一份未变文件的进程。execve 与进程退出时放掉这个进程持有的。
+- 内容与模块是内核与引擎的内存，同程序自己的模块一样不计入进程；库的数据与 TLS 块经 `mmap`，计入。
+- 带异常标签段的库（库里的 setjmp 用 WebAssembly 异常）：内核在 `dl_open` 时从内容看出来，持有它的进程的线程结束时 Worker 不复用
+  （同映像带异常标签段时）。
 
 ### fork、execve、检查点
 
 - **fork**：子进程的内存是父进程的副本（含登记表、各库的数据与已初始化标志），所以子进程在内存复制之后（`resumeAsForkChild`）按登记表
-  在同样的基址、同样的表下标重新实例化各库：起始函数看到标志已是 2，不拷数据，**改过的数据不会被冲掉**；不跑构造函数；各库的可变
-  全局变量（含 `__tls_base`）取父进程那一刻的值（随 `ForkState` 带过去，同主程序的全局变量）；登记表的线程格清空，只留子进程自己。
-- **execve**：新映像、新内存，登记表随之没了，运行时的装载器状态在每次 `load` 时重建。
-- **检查点与回滚**（`docs/snapshots.md`）只管文件系统、不含进程状态，不受影响。但回滚（`processes: 'keep'`）、`pip` 升级都可能在进程
-  装着某个 `.so` 时换掉文件：原型里别的线程、fork 的子进程按路径重读，大小或哈希对不上就以 `RuntimeFault` 结束这个进程（明确失败）。
-  产品里应由内核为每个进程记住装过的库（像文件映射那样持有 inode 与编好的 `WebAssembly.Module`），新线程与子进程从内核拿，与文件
-  之后怎样变无关，也省掉重读与重编。
+  在同样的基址、同样的表下标重新实例化各库（模块从 `StartMessage.dl` 来，内核为子进程持有父进程持有的内容）：起始函数看到标志已是 2，
+  不拷数据，**改过的数据不会被冲掉**；不跑构造函数；各库的可变全局变量（含 `__tls_base`）与本线程的 TLS 块地址取父进程那一刻的值
+  （随 `ForkState` 带过去，同主程序的全局变量）；登记表的锁（`ack`）清掉。
+- **dlopen 的锁与 fork**：一个线程在 dlopen（持着 libc 的锁，比如构造函数正在跑），另一个线程 fork：w12 上子进程继承了一把被不存在的
+  线程持着的递归锁，子进程再 dlopen 就永远等下去（实测：forkdl 的子进程被 5 秒的闹钟杀掉）。这把锁是 libc 里的 static，构造函数在导入
+  返回之后仍持着它，运行时看不见、修不了；w13 的 `h5box_dl.c` 定义 musl 的 `__ldso_atfork`：fork 前持锁，父进程里放锁，子进程里重新
+  做一把。于是 fork 时没有别的线程在 dlopen 里，子进程拿到完整的登记表。单线程的进程不经过它；w12 编的程序仍有这个问题。
+- **execve**：新映像、新内存，登记表随之没了；运行时在每次 `load` 时新建装载器，内核放掉这个进程持有的库。
+- **检查点与回滚**（`docs/snapshots.md`）只管文件系统、不含进程状态，不受影响；回滚（`processes: 'keep'`）换掉了文件也不影响已装的进程
+  （内核持有内容）。
 
 ### fork 与 setjmp 跨模块：两条路
 
-| | (i) 侧模块过 Asyncify | (ii) 侧模块不过 Asyncify（推荐默认） |
+| | (i) 侧模块过 Asyncify（`prepare-wasm --side-asyncify`） | (ii) 侧模块不过 Asyncify（默认） |
 | --- | --- | --- |
-| 怎么做 | 主程序 `asyncify-export-globals`，侧模块 `asyncify-import-globals`，共用 `__asyncify_state`/`__asyncify_data`；侧模块的每个导入都可能展开（或只列主程序里会展开的导出） | 侧模块每个可从外面进入的函数（导出与表项）包一层，进出时加减 `h5box.side_depth`（每线程一个可变全局）；侧模块里的 setjmp 用 `-mexception-handling -mllvm -wasm-enable-sjlj`（同 libvpx） |
-| fork 穿过侧模块的帧 | 能（实测：回调里 fork，子进程返回 7） | `side_depth > 0` 时 fork 得到 `ENOSYS`（实测）；主程序里的 setjmp 同样拒绝（写了，没有单测） |
-| 侧模块里的 setjmp/longjmp | 用运行时的 setjmp（实测通过） | WebAssembly 异常（实测通过）；只能在本库内跳 |
-| 体积 | SQLite 侧模块 1.12 MB → 1.90 MB（+70%） | 几乎不变（每个入口两条全局读写） |
-| 速度 | 见第 3 条（SQLite：比 (ii) 慢 68–76%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢 4–13%（第 3 条） |
+| 怎么做 | 能装库的主程序（导出 `__h5box_dl_registry` 的）预处理时 `asyncify-export-globals`，侧模块 `asyncify-import-globals`，共用 `__asyncify_state`/`__asyncify_data`；侧模块的每个导入都可能展开 | 侧模块每个可从外面进入的函数（导出与表项）包一层：进时记下 `h5box.side_depth`（每线程一个可变全局）的原值并加一，出时设回原值；侧模块里的 setjmp 用 `-mexception-handling -mllvm -wasm-enable-sjlj`（同 libvpx） |
+| fork 穿过侧模块的帧 | 能（回调里 fork，子进程返回 7） | `side_depth > 0` 时 fork（与 vfork）得到 `ENOSYS`，记一行日志 |
+| 主程序的 setjmp 在侧模块帧之上 | 照常 | 拒绝：setjmp 返回 0、不保存栈，记一行日志；之后对这个 `jmp_buf` 的 longjmp 让进程以说明结束（“setjmp() was refused”）。只做 setjmp、不跳回来的照常运行 |
+| 侧模块里的 setjmp/longjmp | 用运行时的 setjmp | WebAssembly 异常；只能在本库内跳 |
+| `side_depth` 的恢复 | 不计数 | 库内的 longjmp（WebAssembly 异常）越过一层包装时那层的出口不执行，上面一层的出口把计数设回它进来时的值，所以不会越积越多（原来“进加出减”的写法会，sjdepth 用例先失败后通过）；主程序的 longjmp（JS 异常）回到主程序的 setjmp 时计数清零（那时一定是 0：计数非 0 时 setjmp 被拒）；execve 的新映像从 0 开始 |
+| 体积 | SQLite 侧模块 1.12 MB → 1.90 MB（+70%） | 几乎不变（每个入口一个局部变量、四条全局读写） |
+| 速度 | 见第 3 条（SQLite：比 (ii) 慢 68–76%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢 4–13%（第 3 条）；包装的开销见“第 2 步”的性能 |
 | 与 execve 的 JS 异常 | 无冲突（没有 catch_all） | sjlj 的降级只有 `catch $__c_longjmp`，不接 JS 异常（反汇编核对） |
 | 不能做的 | 侧模块里有 C++ 异常（Binaryen 的 Asyncify 不支持从 catch 里展开） | 侧模块帧在栈上时的 fork（例如 numpy 的回调里 `subprocess`）；跨库的 longjmp |
 
 扩展模块里真去 fork 的极少（`subprocess` 是从 Python 代码里调，那时栈上没有扩展的帧）；setjmp 主要是 libjpeg、libpng 自己的
-错误处理（在库内跳）。所以默认 (ii)，个别需要的包按包改成 (i)。
+错误处理（在库内跳）。所以默认 (ii)，个别需要的包按包改成 (i)。没过预处理的库（既不计数也没过 Asyncify）dlopen 拒绝：它的帧在栈上时
+fork 与 setjmp 的展开会走错。
 
 ### 工具链要改的
 
@@ -157,7 +200,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | --- | --- | --- |
 | `wali-cc` | 加 `-shared` 模式：`-nostdlib -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,--shared-memory -Wl,--max-memory=4294967296`，导出 `__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`，链入 compiler-rt，`-Bsymbolic`；`-fPIC` 时 `-fvisibility=default` | 现在的 `wali-cc -shared`：`--export-table`、`--export-memory` 与 `-shared` 不相容、找不到 `crt1-reactor.o`；其余见第 1 条 |
 | wali-musl | 用 `-fvisibility=default` 编；定义 `__wali_printscan_enable_long_double`；dlopen 那组换成 `h5dl.c`；`pthread_cancel.o` 要的汇编标签与 `__init_tls.c` 里走不到的 `SYS_mmap2` 去掉或给桩（原型 `c/libc-gaps.c`） | 镜像的 libc 全是隐藏符号；默认可见性后静态程序的代码逐字节不变（去掉名字段后 `cmp` 相同）；不定义那个宏时 `%Lg`、`strtold` 一调就 abort，numpy 一 import 就撞上（第 8 条） |
-| `prepare-wasm.mjs` | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）先把库自己的弱定义就地绑定，再加帧计数或 `asyncify-import-globals`；保留 `dylink.0` | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`）；弱定义见第 1 条 |
+| `prepare-wasm.mjs`（第 2 步已做） | 主程序（导出 `__h5box_dl_registry` 的）用 `asyncify-export-globals`；侧模块（有 `dylink.0` 的）先把库自己的弱定义就地绑定，再加帧计数或 `asyncify-import-globals`（`--side-asyncify`）；保留 `dylink.0`；wait 指令之后也查信号字 | Binaryen 读写 `dylink.0`（`wasm-binary.cpp` 的 `readDylink0`/`writeDylinkSection`）；弱定义见第 1 条 |
 | libc++ | 再编一份位置无关的 libc++ 与 libc++abi（26 秒），或做成 `libc++.so` | 镜像的 `libc++.a` 不是 PIC：`relocation R_WASM_MEMORY_ADDR_SLEB cannot be used against symbol .L.str; recompile with -fPIC` |
 | Rust | 侧模块用的目标定义（`rust/side-target.py`）、PIC 的 `unwind.c`、空的 `libc.a` | 内置目标的 cdylib 是独立的 reactor 模块，不是侧模块 |
 
@@ -209,14 +252,14 @@ int h5box_dlclose(int index);                               // 只减引用计�
 
 ### 2. 最小装载器
 
-原型：`dylink.ts`（解析 `dylink.0`，逐处查边界）、`loader.ts`（装载、线程、fork）、`worker.ts`（装进现有的进程 Worker，不改产品文件）、
-`c/h5dl.c`（libc 一侧，w12 起是镜像的 `h5box_dl.c`）。`run.ts` 在 Node 里起 box 跑 `c/dltest.c` 的各子命令，每条 `ok`/`FAIL` 由程序自己判断。实测通过：
+原型（第 2 步已由产品取代并删掉）：`dylink.ts`（解析 `dylink.0`，逐处查边界）、`loader.ts`（装载、线程、fork）、`worker.ts`（装进现有的进程 Worker，不改产品文件）、
+`c/h5dl.c`（libc 一侧，w12 起是镜像的 `h5box_dl.c`）。`run.ts` 在 Node 里起 box 跑 `c/dltest.c` 的各子命令，每条 `ok`/`FAIL` 由程序自己判断（这些用例搬进了 `tests/programs/dl/` 与 `tests/integration/dl.test.ts`）。实测通过：
 构造函数只跑一次、bss 由构造函数设、`lib_add`、经 `dlsym` 读写数据、三种数据重定位、`GOT.mem`/`GOT.func` 的地址相等、弱符号、
 TLS 初值与写、原子操作、库里的 `printf`、`dlopen(NULL)`、`RTLD_LOCAL` 的库不进 `RTLD_DEFAULT`、再次 dlopen 同一句柄且不重跑构造函数、
 缺符号与缺文件的 `dlerror`、`DT_NEEDED`（`libuse.so` 经 `$ORIGIN` 带出 `libdep.so`，只装一次）、`RTLD_GLOBAL`、跨库的 `GOT.func`。
 装 1.1 MB 的 SQLite 侧模块 9–12 ms（工作站，Node，含读文件与编译）。
 
-接口草案见“设计”的“C 一侧”。
+接口见“设计”的“C 一侧”；产品的做法与原型的差别见“第 2 步”。
 
 ### 3. fork 与 setjmp 跨模块
 
@@ -251,20 +294,26 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 读到库里 TLS 的初值 7、写 99，主线程的仍是 11。plain 与 Asyncify 两种侧模块都过。S 那一项证明了“戳信号字”：S 不进内核，
 只能在循环头追上。
 
+产品里（第 2 步）同一个用例照过，另加：别的线程在算、在睡、在 `read` 里时 dlopen（`busy`）；66 个线程都在等时 dlopen
+（`many`，超过登记表的 64 格：握手不在登记表里了）；线程在 wait 指令里等时 dlopen 只等 2 秒、它醒来后先追上再用（`spinwait`）；
+线程在库的循环里时来信号（`sigloop`）。
+
 ### 5. fork 之后
 
 `dltest fork`：父进程装库、把库里的 `lib_data` 改成 1234、库里的 TLS 改成 55，fork；子进程读到 1234 与 55，`lib_add(1,2)` 得 1237，
 改成 7 后读回 7，构造函数计数仍是 1（没重跑），还能再 dlopen 别的库（`libuse.so`）；父进程的仍是 1234。做法见“设计”的 fork 一段。
-`dltest exec`：装库后 execve `/bin/echo` 照常。检查点不涉及进程，只有“文件被换掉”这一点有牵连（同上）。
+`dltest exec`：装库后 execve `/bin/echo` 照常。检查点不涉及进程，只有“文件被换掉”这一点有牵连（同上）。产品里另有：孙进程用子进程
+装的库；另一个线程正在 dlopen 时 fork（w13 起子进程能 dlopen，见“设计”）；库文件装上之后被改、被删、换成新文件，之后起的线程、fork 的
+子进程仍用装上的那份，新进程拿到新文件（`replace`）。
 
 ### 6. 上限与记账
 
 - 库的数据经 `mmap` 要来，与别的匿名映射一样计入 `Mm.usedBytes`，受 RLIMIT_AS/DATA、box 与命令的内存上限约束（检查都在 `Mm.limit`
-  这一个入口）；超了 dlopen 失败、`dlerror` 写明 `no memory for its data (… errno 12)`，进程不受影响。TLS 块每线程每库一页（原型），
-  同样经 `mmap`。实测（`dltest vm`，SQLite 侧模块的 `memorySize` 是 57,784 字节）：dlopen 前 VmSize/VmRSS 1300 kB，之后 1360 kB
+  这一个入口）；超了 dlopen 失败、`dlerror` 写明 `no memory for its data (… errno 12)`，进程不受影响。TLS 块按线程从页里分（产品里同一线程的
+  各库挤在一页里，不够再要一页），同样经 `mmap`，线程退出时还回去（`munmap`）；要不到时 dlopen 失败，说 `no memory for its thread-local data`。实测（`dltest vm`，SQLite 侧模块的 `memorySize` 是 57,784 字节）：dlopen 前 VmSize/VmRSS 1300 kB，之后 1360 kB
   （正好按页取整的那段数据）；把命令的内存上限设成“dlopen 之前的用量加 16 KiB”，dlopen 失败、`dlerror` 是
   `no memory for its data (57784 bytes, errno 12)`，程序照常往下走。
-- **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）与 JS 一侧的登记，同主程序的模块一样不计。
+- **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）、内核持有的库文件内容与 JS 一侧的登记，同主程序的模块一样不计。
 - **dlclose 不卸载**：musl 自己的 `dlclose` 也不卸载；WebAssembly 里实例的函数仍在别的线程的表里、可能还在栈上，卸载要所有线程配合，
   得不偿失。只减引用计数，`RTLD_NODELETE` 等于默认行为。
 
@@ -394,27 +443,33 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 ### 11. 安全与健壮
 
-`dltest errors` 对下面每个文件 dlopen，全部被拒、`dlerror` 有说明，进程照常往下跑（实测）：
+`dltest errors` 对下面每个文件 dlopen，全部被拒、`dlerror` 有说明，进程照常往下跑（实测；产品里的说法，`tests/integration/dl-cases.ts`
+逐条核对，三种浏览器也跑）：
 
 | 文件 | dlerror |
 | --- | --- |
-| 不存在 | `cannot open shared object file (errno 2)` |
+| 不存在 | `cannot open shared object file: No such file or directory` |
+| 目录 | `not a regular file` |
 | 文本文件 | `not a WebAssembly module` |
 | 普通程序（无 `dylink.0`） | `not a shared library (no dylink.0 section)` |
 | 截短到 1000 字节 | `invalid module: section out of bounds` |
 | `dylink.0` 要 2 GiB 内存 | `asks for 2147483648 bytes of memory` |
 | 代码段里每 3 个字节翻一个、共 22 个 | `invalid module: WebAssembly.Module(): expected 14 bytes, fell off end @+2412`（引擎的校验） |
-| 没过 Asyncify、却调 setjmp 的库 | `uses setjmp() but did not go through Asyncify` |
+| 没过 Asyncify、却调 setjmp 的库 | `uses setjmp() but did not go through Asyncify (prepare-wasm --side-asyncify)` |
+| 没过预处理的库（不计帧、没过 Asyncify） | `not prepared for h5box (tools/prepare-wasm.mjs)` |
+| `dylink.0` 列了 16 个 needed | `dylink.0 lists 16 needed libraries (at most 15)` |
 | 导入没人定义的符号 | `undefined symbol: does_not_exist_anywhere` |
-| 导入的签名与主程序的导出不同 | `WebAssembly.Instance(): Import #2 module="env" function="main_func": imported function does not match the expected type` |
+| 导入的签名与主程序的导出不同 | `WebAssembly.Instance(): Import #2 "env" "main_func": imported function does not match the expected type`（引擎的说法，各家不同） |
 | C++ 库没带 libc++ | `undefined symbol: …basic_string…, _Znwj …`（列前 5 个） |
 
 装载路径上的边界：
 
 - 只信 `WebAssembly.Module` 的校验：模块字节由引擎完整校验，装载器自己读的只有 `dylink.0` 与段头（`dylink.ts` 每个长度、LEB 都查边界，
-  `memorySize` ≤ 1 GiB、`tableSize` ≤ 2^20、对齐 ≤ 2^16）；文件 ≤ 256 MiB；路径 < 256 字节；依赖 ≤ 15、嵌套 ≤ 16 层；库 ≤ 63 个、线程 ≤ 64 个。
+  `memorySize` ≤ 1 GiB、`tableSize` ≤ 2^20、对齐 ≤ 2^16、名字 ≤ 4096 字节）；文件 ≤ 256 MiB（`file too large`）；路径 < 256 字节
+  （`path too long`）；依赖 ≤ 15、嵌套 ≤ 16 层（`libraries need each other more than 16 deep`）；库 ≤ 63 个（`more than 63 libraries are loaded`）。
+  线程个数不受登记表限制（产品里握手在内核）。这些上限 `tests/integration/dl.test.ts` 逐个碰到。
 - 资源：每个库的内存从 `mmap` 来（受上限），表的增长有 `tableSize` 的上限；编译在调 dlopen 的线程里同步做（大库会卡住这个线程，
-  但不卡内核）。产品里编译结果按 inode 缓存在内核，同一个库只编一次。
+  但不卡内核）。编好的模块由内核持有、按内容 id 发给之后的线程与进程（“设计”的“内核持有库”）。
 - 侧模块与主程序同在一个沙箱（同一块线性内存）里，库能读写进程的一切，这与 Linux 一样，不是新的越界：边界仍是 WebAssembly 与内核。
   登记表在进程内存里，程序写坏它只会让自己的 dlopen 失败或进程结束（运行时读它时查范围）。
 - 侧模块直接导入 `wali.*`：交给运行时自己的实现，与主程序的同一套检查。
@@ -449,7 +504,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | 步 | 改哪些文件 | 怎样验收 | 估量 |
 | --- | --- | --- | --- |
 | 1 工具链（已做，见下） | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
-| 2 运行时装载器 | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
+| 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载 | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
@@ -486,6 +541,75 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   12,608,236），预处理后换进程序包（其余照旧），跑集成测试：集成一道 904 条过、0 条失败、跳过 2 条（与现在的程序包相同的两条：GiB 级的大文件、pip 的 wheel 夹具；工作站 `results/d1-dl-toolchain-apps-w12-70a4d82-1120-085913`）。预处理后 BusyBox 2,220,222 字节、sqlite3 3,566,447、Python 18,951,309（现在发布的是 2,243,635、3,555,670、18,938,272）。
 - 原型在 w12 上重编（`build.sh`、`build-cxx.sh`、`rust/probe.sh`、Python 的三个脚本都过），原型的 `run.ts`（本机，Node）用这些产物跑：26 条过，失败的 2 条是按设计的“long double，compiler-rt 取自主程序”（主程序不导出 compiler-rt，同调研时）；`libmaintls.so` 照旧链不上，它的用例跳过。
 - 已发布的程序不重编。
+
+### 第 2 步：运行时装载器（已做）
+
+做法写在“设计”各节（C 一侧、运行时一侧、线程、内核持有库、fork、两条路）。与上表的计划和原型不同的地方：
+
+- **线程的握手在内核里**（`dl_sync`），不在登记表里：用通道的状态字判断线程在不在系统调用里、用内核本来就写的信号字叫它进来、用它发过的
+  调用数当回执。登记表的线程格不用了，没有 64 个线程的上限（`many` 用 66 个）。原型超时只记日志；这里 2 秒后记日志、dlopen 照常返回，
+  落下的线程的信号字一直留着直到它发调用（“设计”的“线程”）。
+- **wait 指令之后也查信号字**（计划里没有）：线程在 `memory.atomic.wait32` 里等（不经 futex），dlopen 等满 2 秒后返回，它醒来、读到新库的
+  函数指针就调，原来会陷入（`table index is out of bounds`，`spinwait` 先这样失败）；prepare-wasm 在每条 wait 指令之后加一次信号字的检查，
+  它便先追上再用。
+- **内核持有库**（原型按路径重读、核对哈希）：内容与模块都在内核；编译仍在调 dlopen 的线程里（同步，浏览器里没有别的办法拿到模块），
+  编好 post 给内核。登记表每项的 `pad` 记内容 id，`hash` 写 0。
+- **帧计数设回原值**：原型的包装进时加一、出时减一，库内的 longjmp（WebAssembly 异常）越过一层经函数表调的函数时那层的减一不执行，
+  计数越积越多，之后 fork 一律 `ENOSYS`（`sjdepth` 用原型的做法预处理时失败：`fork: Function not implemented`）。改成进时记下原值、出时设回。
+- **主程序的 setjmp 被拒时**返回 0、不保存（原型抛错结束进程），对它 longjmp 时进程以说明结束；只 setjmp 不跳回的照常运行（`sjrefuse`）。
+- **没预处理的库拒绝**（原型照装，它的帧在栈上时 fork 会走错）。
+- **dlopen 的锁与 fork** 要改 libc：出了 `h5box-toolchain:w13`（“设计”的“fork、execve、检查点”）。
+- 第 0 项按需提交：第一次 dlopen，或第一次要主程序里某个不在表里的函数的地址的 dlsym（`musl-dl` 的 `dlsym(dlopen(NULL), "printf")`）；
+  dlsym 不持 libc 的锁，所以提交第 0 项在登记表的 `ack` 上加锁，并照样握手。
+- `dlsym(handle)` 只看这个库与它的依赖（原型先看各 `RTLD_GLOBAL` 库，同 musl、glibc 的是现在这样）；同一份内容换个路径 dlopen 得到已装的那项。
+- `h5box.call_side`（CPython 的调用跳板，第 3 步要用）已进产品：`run-python.ts` 跑在产品的运行时上要它。
+- 原型的 `loader.ts`、`dylink.ts`、`worker.ts`、`prepare.mjs`、`run.ts`、`build.sh` 与搬走的 `c/` 用例删掉；`python/`、`rust/`、`probes/`、
+  `build-cxx.sh`（带异常的 libc++，第 5 步）留着，`run-python.ts` 改成跑在产品的运行时上。
+
+验收：
+
+- 用例：`tests/programs/dl/`（一个 `-rdynamic` 主程序 `dltest.c`，29 个子命令；18 个库，C、C++、Rust、SQLite），怎样编写在
+  `build.sh` 的开头（C 在 `h5box-toolchain:w13`，Rust 在 `h5box-toolchain-rust:w12`）。`tests/integration/dl.test.ts` 29 条：原型 `run.ts`
+  的全部用例，另加解析次序、`LD_LIBRARY_PATH`、别的线程在算/在睡/在 `read` 里、66 个线程、在 wait 指令里等的线程、库的循环里来信号、
+  另一个线程在 dlopen 时 fork、`side_depth` 的恢复与拒绝、execve、库文件被改/删/换、第 11 条的坏文件表、内存上限（errno 12）、库个数、
+  嵌套、路径长度、文件大小的上限、Worker 复用的账、内核持有库（按统计数核对编译与重放的次数）。单元：`dylink.test.ts` 8 条、
+  `prepare-side.test.ts` 10 条。`musl.test.ts` 的 `musl-dl` 改成装载器在了之后的输出。
+- 体积：`tests/programs/bin/dltest.wasm` 链接产物 768,119 字节、预处理后 804,071；18 个库预处理后合计 2,136,492（SQLite 1,104,174、
+  Rust 956,080、其余 16 个合计 76,238）；`musl-dl.wasm` 在 w13 上重编，743,789。
+- 浏览器步骤 `78-dl`（装库并调用、依赖、线程、fork、fork 的拒绝、库内的 longjmp、SQLite、坏文件表，另量 Worker 里同步编大模块与表增长）：
+  Chromium、WebKit 全过（工作站回归 `results/d2-dl-loader-3b23d6c-1120-103321`）；本机 Chromium 过。
+- `prototypes/dynamic-loading/run-python.ts` 跑在产品的运行时上（w13 重编的 Python、三个扩展与 numpy）：14 条过，numpy 在 plain 与
+  `--side-asyncify` 两种预处理下都 import 并算对。
+
+性能（Node 宿主；工作站：AMD Ryzen 9 7900、Node 22.23.5、限 16 个线程，三遍的范围；本机：4 核 Xeon 2.1 GHz、Node 22.23.4，同时有
+别的负载，只作参照，调用的开销取后两遍；dlopen 的用时取自内核统计的 `dl.open`、`dl.compile`、`dl.replay` 三段）：
+
+- **没有登记表的程序**（现在所有已发布的程序）：系统调用路径上只多 `wrap` 里一次 null 判断，内核算信号字时多问一次 `poked()`。
+  `/opt/tests/bench`（工作站，改动前 03d19a6 与改动后交替各跑 15 遍，中位数，前 / 后）：系统调用往返 1437 / 1386 ns，`write` 1 字节
+  442 / 439 ns，文件写读 936 / 963 MiB/s，管道 917 / 878 MiB/s，fork+exit+wait 762 / 716 µs，差别都在遍与遍的起伏之内。
+
+| 项目（`dltest calls`，各 3,000,000 次） | 工作站 | 本机 |
+| --- | --- | --- |
+| 主程序里经函数指针调一个小函数 | 2.3 ns | 2.6–2.8 ns |
+| 主程序 → 库，默认（带 `side_depth` 的包装） | 6.8–8.5 ns | 3.5–3.6 ns |
+| 主程序 → 库，同一个库去掉包装 | 2.7 ns | 2.5 ns |
+| 一次 `strlen`（23 字节）：在主程序的循环里 / 在库的循环里（库 → libc 经导入；库带包装 / 去掉包装） | 5.7–6.0 / 6.0–6.5 / 6.0–6.1 ns | 7.3–8.2 / 9.3–9.5 / 6.4–8.1 ns |
+
+| 项目（每次 dlopen 都在一个新进程里，含第 0 项） | 工作站 | 本机 |
+| --- | --- | --- |
+| dlopen 小库（libbasic，3 KB）：第一次（其中编译）/ 别的进程再装（模块从内核来） | 4.3–6.7（1.5–2.2）/ 2.9–3.4 ms | 6.6–10.7（2.3–3.1）/ 4.1–6.5 ms |
+| dlopen 大库（SQLite，1.1 MB）：第一次（其中编译）/ 别的进程再装 | 4.2–5.8（1.6–3.0）/ 2.4–3.2 ms | 10.1–12.7（5.5–6.0）/ 5.2–6.8 ms |
+| SQLite 库里的负载 `sqlbench(20000)`：第一次 / 之后 | 37–66 / 35–44 ms | 126–149 / 49–90 ms |
+| dlopen 时已在跑的线程追上一个库：自己编 + 重放 | 1.6–1.7 + 3.7–4.5 ms | 3.1–5.2 + 9.2–13 ms |
+| 之后起的线程，每个重放（模块从内核来） | 1.9–2.1 ms | 4.0–5.8 ms |
+| 66 个线程都在等时 dlopen 本身 / 每个线程回来时的重放 | 2.3–3.4 / 3.1–3.9 ms | 4.4–8.1 / 7.2–7.4 ms |
+| 3 个线程在算、在睡、在 `read` 里时 dlopen（含叫醒在算的那个） | 6.4–6.5 ms | 10.8–11.4 ms |
+
+- 重放的大头是第 0 项：同一个 Worker 第一次跑这个程序的线程时要把主程序的表（1,651 格）与导出（1,600 多个）走一遍（约 2 ms），
+  之后按 `WebAssembly.Module` 记在 Worker 里，只剩给 1,570 个导出函数放进表的 0.5–0.7 ms；库本身每个约 1–1.5 ms（实例化与表、TLS 块）。
+- V8 的同步编译几乎只做校验（1.1 MB 的 SQLite 1.6–3 ms），编译的代价到函数第一次被调时才付（SQLite 的负载第一次明显慢）。
+- 包装的开销：工作站上每次从外面进库多 4–6 ns，本机约 1 ns（同一版 V8，CPU 不同；原因没查）。一来一回调很小的库函数时看得出，
+  库里的循环、库调 libc 不受影响。
 
 ### 各包在哪一步之后可用
 
@@ -525,8 +649,9 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   产品里由内核下发编好的模块）。
 - **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本，跨库的 `dynamic_cast`、异常按类型捕获可能对不上（libc++ 在 wasm 上怎样比较
   type_info 没查）；每个 C++ 库带一份 libc++（约 50 KB 起）或共用 `libc++.so`。
-- **浏览器**：装载器原型只在 Node（V8）里跑过（浏览器里只跑了第 10 条的 `catch_all` 探测）。Firefox、WebKit 的表增长、`WebAssembly.Module` 同步编译的大小限制（Chromium 主线程有，Worker 里没有）、
-  异常与陷阱的行为都要在第 2 步的浏览器测试里核对。
+- **浏览器**：dlopen 在进程的 Worker 里同步编译（`new WebAssembly.Module`），三家的 Worker 里都没有大小限制，但编大库要几十毫秒
+  （16 MB 的模块 22–72 ms，各家的数字在 [architecture.md](architecture.md) 的“浏览器差异”），dlopen 时已在跑的线程还要每个各编一次；
+  表长到 2^20 格要 45–117 ms。库多、线程多的程序（numpy）在浏览器里装的用时要到第 3、4 步实测。
 - **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
   `tools/toolchain/check-dl.py`（它的 `default` 几行记着这些默认值）。
 
@@ -538,45 +663,50 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - **numpy 的测试集**：只跑了几段用法（第 8 条），没跑 numpy 自己的测试（box 里没有 pytest），也没和原生的比速度；是哪一处调用要 long double
   的格式化没查。BLAS、SIMD 分派都关着，打开它们要的工作没估。
 - **libc++ 在 wasm 上比较 type_info 的方式**，因而跨库的 RTTI 与异常匹配是否成立。
-- **大库在浏览器里的编译**：Node 里同步 `new WebAssembly.Module` 编 3.8 MB 的 `_multiarray_umath` 只要 3–11 ms（快得像只做了校验，
-  V8 多半是函数第一次被调时才编，没核对）；Firefox、WebKit 要多久、Worker 里有没有大小限制，没量。
-- **内核持有库的方案**（第 2 步）只是设计，原型是“按路径重读、核对哈希”。
-- **`dlopen` 的锁与 fork**：dlopen 进行中另一个线程 fork，子进程里锁的状态（musl 的 fork 处理器是否覆盖到 `h5box_dl.c` 的锁）没有试。
-- **PIE 主程序**、`dladdr`、`dl_iterate_phdr`：没做。
+- **大库在浏览器里的全部代价**：Worker 里同步编译没有大小限制，编的用时量了（architecture.md 的“浏览器差异”）；Node 里同步编
+  3.8 MB 的 `_multiarray_umath` 只要 3–11 ms，1.1 MB 的 SQLite 1.6–3 ms，V8 是函数第一次被调时才编，各家在第一次调用时还要多付多少、
+  numpy 那样十几个库在浏览器里装完要多久，没量。
+- **PIE 主程序**、`dladdr`、`dl_iterate_phdr`、`RTLD_NEXT`：没做（`RTLD_NEXT` 现在得“invalid library handle”）。
+- **宿主久不调度的线程**：dlopen 等别的线程至多 2 秒。到时还没进来的线程一直留着信号字，下一个循环头、导入或 wait 指令之后先追上；
+  它若在这之前就从内存里读到新库的函数指针并调用（中间不经任何循环头、导入、wait），会陷入（表下标越界）。只在宿主 2 秒以上
+  不调度一个线程时才可能，没有造出来过。
+- **已在跑的线程每个都编一次新库**：它们收不到消息（浏览器里没有同步收消息的办法），只能从内核读回内容自己编。V8 的同步编译
+  几乎只做校验（见第 2 步的数字），Firefox、WebKit 编大库时线程多的代价没量。
+- **`side_depth` 包装的开销为什么随机器差这么多**：同一版 V8，工作站（Zen 4）上每次进库多 4–6 ns，本机（Xeon）约 1 ns（第 2 步的
+  性能）；是导入的可变全局变量的读写、多出的一层调用还是没被内联，没拆开量。
+- **几个进程同时第一次装同一个库**：模块在内核拿到之前起的进程各自编一次（之后的进程不再编）。
+- **没过信号检查的主程序**：线程只在发调用时进来，dlopen 等它们可能等满 2 秒（预处理过的程序都有信号检查）。
 
 ## 重跑原型
 
-工作站（工具链镜像 `h5box-toolchain:w12` 起：它自己就能编侧模块与能装侧模块的主程序，原型不再另编 libc、不再用外挂的包装；
-工具链的探测在 `tools/toolchain/check-dl.py`。从仓库根；括号里是 w12 上 16 个线程的用时）：
+第 1–6、9–11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`）。原型剩下的是
+Python、numpy、C++ 异常、Rust 与几个探测，跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
 
 ```sh
-export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w12
-SQLITE_TARBALL=/work/<路径>/sqlite-autoconf-3540100.tar.gz \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/build.sh prototypes/dynamic-loading/out        # 13 秒
+export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13
 LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 18 秒（带异常的 libc++）
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 10 秒（crate 已下载）
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl   # 48 秒（构建机 Python 另 1 分钟）
+PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-dl   # 47 秒（构建机 Python 另 1 分钟）
 PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext # 2 秒
 PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy       # 21 秒
 PYTHON_SRC=/work/src-py-rx H5DL_SETUP_LOCAL=/work/<Setup.local 与 regex 源码的目录> \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录（w12 上没重跑）
-node prototypes/dynamic-loading/prepare.mjs main out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O   # 约 3 分钟
+  tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-python-dl.sh out-py-regex-in      # 第 12 条，另用一份源码目录（w12 起没重跑）
+node tools/prepare-wasm.mjs out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O                # 本机 4 核约 5 分钟
 ```
 
 源码包（`PYTHON_SRC` 里放 Python、OpenSSL、SQLite、zlib 的发布包与 regex、markupsafe、numpy 的 sdist，`wheels/` 里放 numpy 的构建工具）
 按脚本开头的地址与 sha256 预先下载：容器里连不上 GitHub 的时候也能编。之后在有 Node 的机器上（不需要编译器）：
 
 ```sh
-node prototypes/dynamic-loading/run.ts prototypes/dynamic-loading/out [--bench] [--only <正则>]   # 第 1–6、9–11 条的用例
 node prototypes/dynamic-loading/run-python.ts . [--bench] [--code '<python>']                     # 第 7、8 条
 node prototypes/dynamic-loading/probes/catch-all.mjs                                              # 第 10 条：catch_all 接住什么
 docker run --rm -v "$PWD:/work" -w /work <Playwright 1.63 的镜像> node prototypes/dynamic-loading/probes/catch-all-browsers.mjs  # 三种浏览器
 node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxexc.wasm             # 第 10 条：带异常的程序能否预处理
 ```
 
-`run.ts` 在 `out/prepared/` 里预处理（SQLite 侧模块过 Asyncify 约 50 秒），然后每个用例起一个新的 box（Node 宿主，进程 Worker 是 `worker.ts`）。
+`run-python.ts` 用 `tools/prepare-wasm.mjs` 预处理扩展（`plain/` 是默认的 (ii)，`async/` 是 `--side-asyncify` 的 (i)），起产品的 box（Node 宿主）。
 原型的 TypeScript 用 `npx tsc -p prototypes/dynamic-loading` 检查（仓库的 `tsconfig.json` 不含 `prototypes/`，现有的类型检查与测试不受影响；
 回归计划 `scripts/regress-plan.ts` 给 `prototypes/` 一条什么都不跑的规则，不然单元测试里“每个文件都有归属”那条不过）。
 

@@ -19,9 +19,16 @@
 - **fork**。Wasm 不能复制调用栈。`fork()` 触发 Asyncify 把栈展开保存到线性内存，内核把父进程的内存复制给子进程（只复制写过的部分，`Mm.dirtyBytes`；先复制、后实例化，见[process-start.md](process-start.md)的“内存池的清零”），父子双方再各自“倒带”回到调用点。
 - **setjmp/longjmp**。`setjmp` 保存一份展开后的栈快照；`longjmp` 用 JS 异常把栈展开到顶，再用快照倒带回 `setjmp` 处。Lua 的 `pcall`/`error` 就是靠它工作的。
 - **execve**。展开当前程序，在同一个 Worker 里实例化新镜像，pid 不变。
+- **动态装载**（`src/runtime/dl.ts`、`src/kernel/dl.ts`；方案与证据见 [dynamic-loading.md](dynamic-loading.md)）。`wali-cc -rdynamic` 链的程序能
+  `dlopen()` 预处理过的共享库（侧模块，带 `dylink.0` 的 `.so`）：库的数据从 `mmap` 来、计入进程内存，函数在函数表的尾部；每个线程的实例
+  各装一份，按 libc 里登记表（`__h5box_dl_registry`，在进程内存里，fork 复制、execve 丢掉）的同一顺序装，得到同样的地址与表下标。
+  dlopen 返回之前，内核看各线程通道的状态字、必要时置它的信号字，确认其余线程都已装上或会在回到程序之前装上（线程个数不限）；内核为每个
+  进程持有它装过的库（文件当时的内容与编好的模块），新线程、fork 的子进程、之后的进程不重读、不重编，文件之后怎样变都不影响已装的进程。
+  fork 的子进程在同样的地址重新实例化各库、不重拷数据。没过 Asyncify 的库（默认）在栈上时 fork 得 `ENOSYS`、主程序的 setjmp 被拒；
+  库可选过 Asyncify（`prepare-wasm --side-asyncify`），fork 与 setjmp 就能穿过它。装过带异常标签的库的进程，它的 Worker 不复用。
 - **嵌入方管进程**（`src/kernel/service.ts`）。`spawn` 带 `openStdin` 时服务持有标准输入管道的写端（`writeStdin` 在管道满时等，`closeStdin` 后程序读到 EOF）；`kill` 的 pid 为负时发给进程组（同 kill(2)）；进程列表带 `pgid`、`sid`。宿主启动的进程各自是新会话和新进程组的首进程，连同它的后代成一个**命令组**（后代被 init 收养仍在组内）；`terminate`（`signalTree`）一次给组、后代和它领头的进程组发信号，循环到全部消失；`startCommand`/`endCommand` 让常驻 shell 的每条命令各成一组。组上可设资源上限（`src/kernel/limits.ts`：上限只在增长入口检查，CPU 时间由 `acct.ts` 每 10 ms 采样各线程通道的状态字，不进系统调用路径；见 [limits.md](limits.md)）。`box.exec` 与给 agent 的一层（`src/agent/`，只用公共 API，单独打包为 `dist/agent.js`；见 [agent.md](agent.md)、[agent-remote.md](agent-remote.md)）都建在这些之上。
 - **内存回收**（`src/kernel/mempool.ts`）。浏览器每页只能同时持有约 120 个 Wasm 内存，退出进程的内存要等 GC 才释放，所以内核把用完的内存放进一个小池（≤ 8 个、合计 ≤ 128 MiB、单个 ≤ 64 MiB，都按写过的部分算），给下一次 spawn、execve、fork 用（`maximum` 相同才复用）：给 exec/spawn 的在空闲时间里一片一片清零，给 fork 子进程的不清零、由父进程的内容盖住、余下的旧内容再清掉（细节与数字见 [process-start.md](process-start.md)）。能否复用由通道的 DEAD 标记判定：进程死亡时内核把各线程的通道状态换成 DEAD；线程只有在系统调用返回或本地等待（futex、sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停住（`park()`；Worker 要留给下一个进程时才被叫醒、展开，见下一条）。死亡时每个线程都在系统调用或本地等待里，内存才可复用，否则交给 GC。池里没有合适的且新建失败时，先改用较小的最大值（逐次减半，不低于 64 MiB 和映像的初始大小：WebKit 按最大值算一页的额度，见[浏览器差异](#浏览器差异)的缺口 3；程序声明的最大值只是它导入的内存的上限，内核按实际的最大值管 `mmap`），这样的内存回到池里只给声明同一最大值的程序；仍不行才最多重试 2 秒再报 `ENOMEM`。
-- **进程 Worker 复用**（`src/kernel/workerpool.ts`）。进程或线程干净结束时，内核把它通道的状态字换成 RELEASED，停着的线程在 `park()` 里抛 `ThreadReleased`，异常穿过 Wasm 栈回到 Worker 的事件循环，Worker 回到池子，下一个 fork、exec 或线程直接用（复用的 Worker 里实例化也快一个量级）。跑过 JavaScript 可执行文件的、映像带异常标签段的、在用户代码里被杀的照旧结束。Worker 堆里拖住的旧内存按内存的身份记账、有上限；安静 30 秒后用过的 Worker 全部结束。开关 `workerReuse`（默认开）；设计、界限、各浏览器的数字见 [process-start.md](process-start.md)。
+- **进程 Worker 复用**（`src/kernel/workerpool.ts`）。进程或线程干净结束时，内核把它通道的状态字换成 RELEASED，停着的线程在 `park()` 里抛 `ThreadReleased`，异常穿过 Wasm 栈回到 Worker 的事件循环，Worker 回到池子，下一个 fork、exec 或线程直接用（复用的 Worker 里实例化也快一个量级）。跑过 JavaScript 可执行文件的、映像或装过的库带异常标签段的、在用户代码里被杀的照旧结束。Worker 堆里拖住的旧内存按内存的身份记账、有上限；安静 30 秒后用过的 Worker 全部结束。开关 `workerReuse`（默认开）；设计、界限、各浏览器的数字见 [process-start.md](process-start.md)。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
 - **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
