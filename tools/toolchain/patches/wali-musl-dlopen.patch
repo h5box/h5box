@@ -1,0 +1,427 @@
+dlopen(), dlsym(), dlclose(), dlerror() and dlinfo() were stubs ("Dynamic
+loading not supported"). They now ask the h5box process runtime, which does
+the loading, through four imports of module "wali": h5box_dlopen,
+h5box_dlsym, h5box_dlerror and h5box_dlclose (src/ldso/h5box_dl.c says what
+each does). The libc keeps the registry of loaded libraries in its data
+(__h5box_dl_registry, src/internal/h5box_dl.h: fork copies it, execve drops
+it, every thread sees the same one), holds a recursive lock around
+dlopen() and runs the constructors of new libraries in the program's own
+call stack. dladdr() stays a stub that finds nothing; dlinfo() fails with
+"dlinfo is not supported".
+
+The new files are h5box's (Apache-2.0 OR MIT). Only programs that call one
+of these functions link h5box_dl.o and so import the four functions.
+
+diff --git a/src/internal/h5box_dl.h b/src/internal/h5box_dl.h
+new file mode 100644
+--- /dev/null
++++ b/src/internal/h5box_dl.h
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++// Copyright 2026 The h5box Authors
++//
++// The registry of the libraries a process has loaded (src/ldso/h5box_dl.c).
++//
++// It lives in the process's own memory, in the libc's data, so that it
++// follows the process the way its data does: fork copies it, execve drops
++// it, every thread sees the same one. The h5box process runtime writes the
++// entries; the libc only provides the storage and the lock and runs the
++// constructors. The runtime finds it through the main program's export
++// __h5box_dl_registry and checks the magic, the version and every bound
++// before using it: it is the program's memory, so a program that breaks it
++// can only break itself. The runtime mirrors this layout; a change to it
++// changes H5BOX_DL_VERSION.
++
++#ifndef H5BOX_DL_H
++#define H5BOX_DL_H
++
++#include <stdint.h>
++
++#define H5BOX_DL_MAGIC 0x6c643568u /* "h5dl" */
++#define H5BOX_DL_VERSION 1
++#define H5BOX_DL_MAX_LIBS 64
++#define H5BOX_DL_MAX_THREADS 64
++#define H5BOX_DL_MAX_DEPS 15
++#define H5BOX_DL_PATH_MAX 256
++
++/* One thread of the process, for the dlopen() of another thread to know
++ * whether this one has loaded the newest library (gen) or will do so before
++ * it runs any code of the program again (in_call: inside an import). */
++struct h5box_dl_thread {
++	int32_t tid;      /* 0: a free slot */
++	int32_t in_call;  /* 1 while the thread is inside an import (a system call) */
++	int32_t gen;      /* entries [0, gen) are loaded in this thread's instance */
++	int32_t word;     /* the address of the thread's signal word, 0 if none */
++};
++
++enum { H5BOX_DL_KIND_MAIN = 1, H5BOX_DL_KIND_LIB = 2 };
++
++struct h5box_dl_lib {
++	int32_t kind;          /* H5BOX_DL_KIND_* */
++	int32_t mode;          /* the RTLD_* flags of the first dlopen() */
++	uint32_t size;         /* of the file */
++	uint32_t hash;         /* FNV-1a of the file: a thread that loads it later checks it */
++	uint32_t memory_base;  /* its data: [memory_base, memory_base + memory_size) */
++	uint32_t memory_size;
++	uint32_t table_base;   /* its function-table slots: [table_base, table_end) */
++	uint32_t table_end;
++	uint32_t ctors;        /* the table index of its __wasm_call_ctors, 0 if none */
++	int32_t ctors_done;
++	int32_t refcount;
++	int32_t ndeps;
++	int32_t deps[H5BOX_DL_MAX_DEPS]; /* the entries of the libraries it needs (DT_NEEDED) */
++	int32_t pad;
++	char path[H5BOX_DL_PATH_MAX];    /* the file it was loaded from (absolute) */
++};
++
++struct h5box_dl_registry {
++	uint32_t magic;
++	uint32_t version;
++	int32_t gen;          /* entries [0, gen) are committed */
++	int32_t ack;          /* bumped (and notified) by a thread that has caught up */
++	int32_t max_libs;
++	int32_t max_threads;
++	int32_t table_top;    /* the longest any thread's function table has been: new libraries start past it */
++	int32_t pad;
++	struct h5box_dl_thread threads[H5BOX_DL_MAX_THREADS];
++	struct h5box_dl_lib libs[H5BOX_DL_MAX_LIBS];
++};
++
++_Static_assert(sizeof(struct h5box_dl_thread) == 16, "h5box_dl_thread");
++_Static_assert(sizeof(struct h5box_dl_lib) == 112 + H5BOX_DL_PATH_MAX, "h5box_dl_lib");
++_Static_assert(__builtin_offsetof(struct h5box_dl_registry, threads) == 32, "threads");
++_Static_assert(__builtin_offsetof(struct h5box_dl_registry, libs) == 32 + 16 * H5BOX_DL_MAX_THREADS, "libs");
++
++#endif
+diff --git a/src/ldso/h5box_dl.c b/src/ldso/h5box_dl.c
+new file mode 100644
+--- /dev/null
++++ b/src/ldso/h5box_dl.c
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++// Copyright 2026 The h5box Authors
++//
++// dlopen() and its family for h5box, in place of wali-musl's stubs
++// (dlopen.c, __dlsym.c, dlsym.c, dlclose.c, dlerror.c, dlinfo.c; dladdr.c
++// stays, it finds nothing). Loading itself (reading and compiling the
++// library, its memory and function-table space, resolving its imports, the
++// other threads, fork) is the h5box process runtime's, reached through four
++// imports of module "wali":
++//
++//   int h5box_dlopen(const char *file, int mode, const char *search,
++//                    struct h5box_dl_registry *reg)
++//       Loads file and what it needs (searched in `search`, then in the
++//       library's run path, then in /lib and /usr/lib) unless it is loaded
++//       already. Returns its entry in the registry (>= 0), or -1.
++//   int h5box_dlsym(int index, const char *name, void **out)
++//       index -1: the main program, then every RTLD_GLOBAL library
++//       (RTLD_DEFAULT). Returns 0 with *out set, or -1.
++//   int h5box_dlerror(char *buf, int cap)
++//       Copies this thread's last error (at most cap - 1 bytes and a NUL)
++//       and clears it. Returns its length, 0 if there is none.
++//   int h5box_dlclose(int index)
++//       Drops a reference; nothing is unloaded (musl does not unload either).
++//       Returns 0, or -1.
++//
++// Only programs that use this family link this file, so only they import
++// the four. A main program that can load libraries is linked whole and
++// exports its symbols (wali-cc -rdynamic), __h5box_dl_registry among them:
++// the runtime finds the registry (h5box_dl.h) by that export.
++//
++// The constructors of newly loaded libraries run here, after the import has
++// returned: ordinary calls through the function table, in the program's own
++// call stack. The lock is recursive: a constructor may dlopen().
++
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include "pthread_impl.h"
++#include "libc.h"
++#include "h5box_dl.h"
++
++#define WALI(name) __attribute__((__import_module__("wali"), __import_name__(name)))
++hidden WALI("h5box_dlopen") int h5box_dlopen(const char *, int, const char *, struct h5box_dl_registry *);
++hidden WALI("h5box_dlsym") int h5box_dlsym(int, const char *, void **);
++hidden WALI("h5box_dlerror") int h5box_dlerror(char *, int);
++hidden WALI("h5box_dlclose") int h5box_dlclose(int);
++
++#define EXPORTED __attribute__((__visibility__("default")))
++
++EXPORTED struct h5box_dl_registry __h5box_dl_registry = {
++	.magic = H5BOX_DL_MAGIC,
++	.version = H5BOX_DL_VERSION,
++	.max_libs = H5BOX_DL_MAX_LIBS,
++	.max_threads = H5BOX_DL_MAX_THREADS,
++};
++
++// The first function-table slot of any loaded library, set by the runtime
++// (none yet: UINTPTR_MAX). A call site that must call a library's function
++// through the runtime (a call trampoline that tolerates a wrong argument
++// count) tells them apart from the main program's by it.
++EXPORTED uintptr_t __h5box_dl_side_start = UINTPTR_MAX;
++
++static pthread_mutex_t lock = { ._m_type = PTHREAD_MUTEX_RECURSIVE };
++
++// Errors found here, not by the runtime (a bad handle).
++static __thread char errbuf[512];
++static __thread int errset;
++
++static void local_error(const char *msg)
++{
++	h5box_dlerror(0, 0); // an older error of the runtime's is superseded
++	size_t n = strnlen(msg, sizeof errbuf - 1);
++	memcpy(errbuf, msg, n);
++	errbuf[n] = 0;
++	errset = 1;
++}
++
++// The registry entry a handle names; -1 for the main program and
++// RTLD_DEFAULT, -2 for anything else that is no loaded library.
++static int index_of(void *handle)
++{
++	struct h5box_dl_registry *r = &__h5box_dl_registry;
++	if (handle == RTLD_DEFAULT || handle == (void *)r) return -1;
++	uintptr_t p = (uintptr_t)handle, base = (uintptr_t)r->libs;
++	if (p < base || (p - base) % sizeof(struct h5box_dl_lib)) return -2;
++	uintptr_t i = (p - base) / sizeof(struct h5box_dl_lib);
++	if (i >= H5BOX_DL_MAX_LIBS || i >= (uintptr_t)r->gen || r->libs[i].kind != H5BOX_DL_KIND_LIB) return -2;
++	return (int)i;
++}
++
++static void run_constructors(void)
++{
++	struct h5box_dl_registry *r = &__h5box_dl_registry;
++	for (int i = 0; i < r->gen && i < H5BOX_DL_MAX_LIBS; i++) {
++		struct h5box_dl_lib *l = &r->libs[i];
++		if (l->kind != H5BOX_DL_KIND_LIB || l->ctors_done) continue;
++		l->ctors_done = 1;
++		if (l->ctors) ((void (*)(void))(uintptr_t)l->ctors)();
++	}
++}
++
++void *dlopen(const char *file, int mode)
++{
++	if (!file) return &__h5box_dl_registry; // the main program
++	pthread_mutex_lock(&lock);
++	errset = 0;
++	int i = h5box_dlopen(file, mode, libc.secure ? 0 : getenv("LD_LIBRARY_PATH"), &__h5box_dl_registry);
++	void *h = 0;
++	if (i >= 0 && i < H5BOX_DL_MAX_LIBS) {
++		run_constructors();
++		h = &__h5box_dl_registry.libs[i];
++	}
++	pthread_mutex_unlock(&lock);
++	return h;
++}
++
++void *dlsym(void *restrict handle, const char *restrict name)
++{
++	int i = index_of(handle);
++	if (i == -2) {
++		local_error("invalid library handle");
++		return 0;
++	}
++	errset = 0;
++	void *out = 0;
++	return h5box_dlsym(i, name, &out) < 0 ? 0 : out;
++}
++
++int dlclose(void *handle)
++{
++	int i = index_of(handle);
++	if (i == -1) return 0;
++	if (i < 0) {
++		local_error("invalid library handle");
++		return 1;
++	}
++	errset = 0;
++	return h5box_dlclose(i) < 0;
++}
++
++char *dlerror(void)
++{
++	if (errset) {
++		errset = 0;
++		return errbuf;
++	}
++	return h5box_dlerror(errbuf, sizeof errbuf) > 0 ? errbuf : 0;
++}
++
++int dlinfo(void *handle, int request, void *arg)
++{
++	local_error("dlinfo is not supported");
++	return -1;
++}
+diff --git a/src/ldso/dlopen.c b/src/ldso/dlopen.c
+deleted file mode 100644
+--- a/src/ldso/dlopen.c
++++ /dev/null
+@@ -1,10 +0,0 @@
+-#include <dlfcn.h>
+-#include "dynlink.h"
+-
+-static void *stub_dlopen(const char *file, int mode)
+-{
+-	__dl_seterr("Dynamic loading not supported");
+-	return 0;
+-}
+-
+-weak_alias(stub_dlopen, dlopen);
+diff --git a/src/ldso/__dlsym.c b/src/ldso/__dlsym.c
+deleted file mode 100644
+--- a/src/ldso/__dlsym.c
++++ /dev/null
+@@ -1,14 +0,0 @@
+-#include <dlfcn.h>
+-#include "dynlink.h"
+-
+-static void *stub_dlsym(void *restrict p, const char *restrict s, void *restrict ra)
+-{
+-	__dl_seterr("Symbol not found: %s", s);
+-	return 0;
+-}
+-
+-weak_alias(stub_dlsym, __dlsym);
+-
+-#if _REDIR_TIME64
+-weak_alias(stub_dlsym, __dlsym_redir_time64);
+-#endif
+diff --git a/src/ldso/dlsym.c b/src/ldso/dlsym.c
+deleted file mode 100644
+--- a/src/ldso/dlsym.c
++++ /dev/null
+@@ -1,7 +0,0 @@
+-#include <dlfcn.h>
+-#include "dynlink.h"
+-
+-void *dlsym(void *restrict p, const char *restrict s)
+-{
+-	return __dlsym(p, s, 0);
+-}
+diff --git a/src/ldso/dlclose.c b/src/ldso/dlclose.c
+deleted file mode 100644
+--- a/src/ldso/dlclose.c
++++ /dev/null
+@@ -1,7 +0,0 @@
+-#include <dlfcn.h>
+-#include "dynlink.h"
+-
+-int dlclose(void *p)
+-{
+-	return __dl_invalid_handle(p);
+-}
+diff --git a/src/ldso/dlerror.c b/src/ldso/dlerror.c
+deleted file mode 100644
+--- a/src/ldso/dlerror.c
++++ /dev/null
+@@ -1,89 +0,0 @@
+-#include <dlfcn.h>
+-#include <stdlib.h>
+-#include <stdarg.h>
+-#include "pthread_impl.h"
+-#include "dynlink.h"
+-#include "atomic.h"
+-
+-#define malloc __libc_malloc
+-#define calloc __libc_calloc
+-#define realloc __libc_realloc
+-#define free __libc_free
+-
+-char *dlerror()
+-{
+-	pthread_t self = __pthread_self();
+-	if (!self->dlerror_flag) return 0;
+-	self->dlerror_flag = 0;
+-	char *s = self->dlerror_buf;
+-	if (s == (void *)-1)
+-		return "Dynamic linker failed to allocate memory for error message";
+-	else
+-		return s;
+-}
+-
+-/* Atomic singly-linked list, used to store list of thread-local dlerror
+- * buffers for deferred free. They cannot be freed at thread exit time
+- * because, by the time it's known they can be freed, the exiting thread
+- * is in a highly restrictive context where it cannot call (even the
+- * libc-internal) free. It also can't take locks; thus the atomic list. */
+-
+-static void *volatile freebuf_queue;
+-
+-void __dl_thread_cleanup(void)
+-{
+-	pthread_t self = __pthread_self();
+-	if (!self->dlerror_buf || self->dlerror_buf == (void *)-1)
+-		return;
+-	void *h;
+-	do {
+-		h = freebuf_queue;
+-		*(void **)self->dlerror_buf = h;
+-	} while (a_cas_p(&freebuf_queue, h, self->dlerror_buf) != h);
+-}
+-
+-hidden void __dl_vseterr(const char *fmt, va_list ap)
+-{
+-	void **q;
+-	do q = freebuf_queue;
+-	while (q && a_cas_p(&freebuf_queue, q, 0) != q);
+-
+-	while (q) {
+-		void **p = *q;
+-		free(q);
+-		q = p;
+-	}
+-
+-	va_list ap2;
+-	va_copy(ap2, ap);
+-	pthread_t self = __pthread_self();
+-	if (self->dlerror_buf != (void *)-1)
+-		free(self->dlerror_buf);
+-	size_t len = vsnprintf(0, 0, fmt, ap2);
+-	if (len < sizeof(void *)) len = sizeof(void *);
+-	va_end(ap2);
+-	char *buf = malloc(len+1);
+-	if (buf) {
+-		vsnprintf(buf, len+1, fmt, ap);
+-	} else {
+-		buf = (void *)-1;	
+-	}
+-	self->dlerror_buf = buf;
+-	self->dlerror_flag = 1;
+-}
+-
+-hidden void __dl_seterr(const char *fmt, ...)
+-{
+-	va_list ap;
+-	va_start(ap, fmt);
+-	__dl_vseterr(fmt, ap);
+-	va_end(ap);
+-}
+-
+-static int stub_invalid_handle(void *h)
+-{
+-	__dl_seterr("Invalid library handle %p", (void *)h);
+-	return 1;
+-}
+-
+-weak_alias(stub_invalid_handle, __dl_invalid_handle);
+diff --git a/src/ldso/dlinfo.c b/src/ldso/dlinfo.c
+deleted file mode 100644
+--- a/src/ldso/dlinfo.c
++++ /dev/null
+@@ -1,14 +0,0 @@
+-#define _GNU_SOURCE
+-#include <dlfcn.h>
+-#include "dynlink.h"
+-
+-int dlinfo(void *dso, int req, void *res)
+-{
+-	if (__dl_invalid_handle(dso)) return -1;
+-	if (req != RTLD_DI_LINKMAP) {
+-		__dl_seterr("Unsupported request %d", req);
+-		return -1;
+-	}
+-	*(struct link_map **)res = dso;
+-	return 0;
+-}

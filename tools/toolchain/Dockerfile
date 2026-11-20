@@ -72,16 +72,22 @@ COPY --from=llvm /opt/llvm /opt/llvm
 ENV PATH=/opt/wali/bin:/opt/llvm/bin:$PATH
 
 # wali-musl: musl with every syscall as a wali.SYS_* import. Same config.mak as
-# WALI's Makefile (musl_config); crt objects and libraries are also staged
-# under lib/wasm32-linux-muslwali, where the clang driver looks for them.
-# patches/ holds h5box's fixes on top of the pinned commit. Stock musl also
-# installs libcrypt, libutil, libxnet and libresolv as empty archives (all of
-# it is in libc.a); wali-musl leaves them out, so -lcrypt or -lresolv failed.
-# wali-musl's printf, scanf and strtold abort on long double (it keeps the
-# soft-float code out of every program); the objects that format and parse
-# floats are built a second time with long double into
-# libc-printscan-long-double.a, which programs that need it (GNU coreutils:
-# seq, printf, sort -g, numfmt) link before libc, as with wasi-sdk.
+# WALI's Makefile (musl_config), with two additions below; crt objects and
+# libraries are also staged under lib/wasm32-linux-muslwali, where the clang
+# driver looks for them. patches/ holds h5box's fixes on top of the pinned
+# commit (wali-musl-dlopen.patch: dlopen() asks the h5box runtime). Stock musl
+# also installs libcrypt, libutil, libxnet and libresolv as empty archives (all
+# of it is in libc.a); wali-musl leaves them out, so -lcrypt or -lresolv failed.
+# - -fvisibility=default: the WebAssembly driver compiles with hidden
+#   visibility unless told otherwise, and a program linked to export its
+#   symbols for the libraries it loads (wali-cc -rdynamic) exported none of
+#   the libc's. musl marks its internal symbols hidden itself; a program
+#   linked the usual way gets the same code.
+# - __wali_printscan_enable_long_double: without it, wali-musl's printf, scanf
+#   and strtold abort on long double (to keep the soft-float code out of
+#   programs). libc-printscan-long-double.a, which held these objects built
+#   with it, stays as an empty archive, so that -lc-printscan-long-double
+#   (GNU coreutils' build) still links.
 ARG WALI_MUSL_REPO=https://github.com/arjunr2/wali-musl
 ARG WALI_MUSL_COMMIT=243ec00c3ffb910375db487d7eb24ea76d1e2c9f
 COPY patches/wali-musl-*.patch /tmp/patches/
@@ -100,15 +106,12 @@ RUN set -eux; \
       'CROSS_COMPILE = llvm-' \
       'prefix = /opt/wali/sysroot' \
       'bindir = /opt/wali/sysroot/bin' \
+      'CFLAGS += -fvisibility=default' \
+      'CPPFLAGS = -D__wali_printscan_enable_long_double' \
       > config.mak; \
     make -j"$(nproc)" install >/dev/null; \
-    ldbl="src/internal/floatscan src/stdio/vfprintf src/stdio/vfwprintf src/stdio/vfscanf src/stdlib/strtod src/stdlib/wcstod"; \
-    objs=$(for o in $ldbl; do echo "obj/$o.o"; done); \
-    rm $objs; \
-    make CPPFLAGS=-D__wali_printscan_enable_long_double $objs >/dev/null; \
-    llvm-ar rcs /opt/wali/sysroot/lib/libc-printscan-long-double.a $objs; \
     cd /opt/wali/sysroot/lib; \
-    for l in crypt util xnet resolv; do llvm-ar rc "lib$l.a"; done; \
+    for l in crypt util xnet resolv c-printscan-long-double; do llvm-ar rc "lib$l.a"; done; \
     mkdir -p wasm32-linux-muslwali; \
     for f in *.o *.a; do ln -s "../$f" "wasm32-linux-muslwali/$f"; done; \
     rm -rf /tmp/wali-musl /tmp/patches
@@ -159,6 +162,9 @@ WORKDIR /work
 # cannot go through Asyncify (fork, setjmp). RTTI and iostreams work.
 # libc++abi is also merged into libc++.a. C++ code needs
 # patches/wali-musl-cxx-pthread-t.patch in the libc.
+# Built twice: for programs, and position-independent with default
+# visibility (/opt/libcxx-pic) for shared libraries (wali-c++ -shared links
+# it). Both have the same headers; the build checks that.
 FROM c AS libcxx
 ARG LLVM_VERSION
 ARG LLVM_SRC_SHA256=819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2
@@ -173,29 +179,35 @@ RUN set -eux; \
       "$src/llvm/utils/llvm-lit" "$src/third-party"; \
     rm /tmp/llvm-src.tar.xz; \
     t=wasm32-unknown-linux-muslwali; \
-    flags="--target=$t --sysroot=/opt/wali/sysroot -pthread"; \
-    cmake -S /tmp/llvm/runtimes -B /tmp/build \
-      -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-      -DCMAKE_C_COMPILER_TARGET=$t -DCMAKE_CXX_COMPILER_TARGET=$t \
-      -DCMAKE_AR=/opt/llvm/bin/llvm-ar -DCMAKE_RANLIB=/opt/llvm/bin/llvm-ranlib \
-      -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
-      -DCMAKE_C_COMPILER_WORKS=ON -DCMAKE_CXX_COMPILER_WORKS=ON \
-      -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/libcxx \
-      -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
-      -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
-      -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF \
-      -DLIBCXX_ENABLE_THREADS=ON -DLIBCXX_HAS_PTHREAD_API=ON \
-      -DLIBCXXABI_ENABLE_THREADS=ON -DLIBCXXABI_HAS_PTHREAD_API=ON \
-      -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
-      -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLIBCXXABI_SILENT_TERMINATE=ON \
-      -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXXABI_USE_COMPILER_RT=ON \
-      -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF -DLIBCXX_ENABLE_ABI_LINKER_SCRIPT=OFF \
-      -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
-      >/tmp/cmake.log; \
-    cmake --build /tmp/build -j"$(nproc)" >/tmp/build.log; \
-    cmake --install /tmp/build >/dev/null; \
-    rm -rf /tmp/llvm /tmp/build /tmp/*.log
+    runtimes() { \
+      flags="--target=$t --sysroot=/opt/wali/sysroot -pthread${2:+ $2}"; \
+      cmake -S /tmp/llvm/runtimes -B /tmp/build \
+        -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+        -DCMAKE_C_COMPILER_TARGET=$t -DCMAKE_CXX_COMPILER_TARGET=$t \
+        -DCMAKE_AR=/opt/llvm/bin/llvm-ar -DCMAKE_RANLIB=/opt/llvm/bin/llvm-ranlib \
+        -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+        -DCMAKE_C_COMPILER_WORKS=ON -DCMAKE_CXX_COMPILER_WORKS=ON \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$1" \
+        -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+        -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
+        -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF \
+        -DLIBCXX_ENABLE_THREADS=ON -DLIBCXX_HAS_PTHREAD_API=ON \
+        -DLIBCXXABI_ENABLE_THREADS=ON -DLIBCXXABI_HAS_PTHREAD_API=ON \
+        -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+        -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLIBCXXABI_SILENT_TERMINATE=ON \
+        -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXXABI_USE_COMPILER_RT=ON \
+        -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF -DLIBCXX_ENABLE_ABI_LINKER_SCRIPT=OFF \
+        -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
+        ${3:-} >/tmp/cmake.log; \
+      cmake --build /tmp/build -j"$(nproc)" >/tmp/build.log; \
+      cmake --install /tmp/build >/dev/null; \
+      rm -rf /tmp/build; \
+    }; \
+    runtimes /opt/libcxx; \
+    runtimes /opt/libcxx-pic "-fPIC -fvisibility=default" -DCMAKE_POSITION_INDEPENDENT_CODE=ON; \
+    diff -r /opt/libcxx/include /opt/libcxx-pic/include; \
+    rm -rf /tmp/llvm /tmp/*.log
 
 # --- the toolchain image: C and C++ ---------------------------------------------
 # meson and ninja (dav1d builds with nothing else) and pkg-config (FFmpeg's
@@ -205,9 +217,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends meson ninja-build pkgconf \
  && rm -rf /var/lib/apt/lists/*
 # The clang driver looks for C++ headers in include/c++/v1 and links -lc++
-# -lc++abi from lib/wasm32-linux-muslwali.
+# -lc++abi from lib/wasm32-linux-muslwali; wali-c++ -shared takes them from
+# lib/pic.
 COPY --from=libcxx /opt/libcxx/include/c++ /opt/wali/sysroot/include/c++
 COPY --from=libcxx /opt/libcxx/lib/libc++.a /opt/libcxx/lib/libc++abi.a /opt/wali/sysroot/lib/
+COPY --from=libcxx /opt/libcxx-pic/lib/libc++.a /opt/libcxx-pic/lib/libc++abi.a /opt/wali/sysroot/lib/pic/
 RUN set -eux; \
     cd /opt/wali/sysroot/lib; \
     for l in libc++.a libc++abi.a; do ln -s "../$l" "wasm32-linux-muslwali/$l"; done; \

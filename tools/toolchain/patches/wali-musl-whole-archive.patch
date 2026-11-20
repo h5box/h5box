@@ -1,0 +1,50 @@
+A main program that loads libraries links the whole libc
+(--whole-archive) and exports it, so that the libraries find any libc
+function they need. Two objects referred to symbols nothing defines, in code
+that WALI never runs, and made such a link fail:
+
+- pthread_cancel.c needs the labels of musl's assembly cancellation points
+  (__cp_begin, __cp_end, __cp_cancel) and a __syscall_cp_asm import. WALI
+  has none of them and no cancellation points, and a program calling
+  pthread_cancel() never linked. An empty src/thread/wasm32/pthread_cancel.c
+  takes its place: such a program still does not link.
+- __init_tls.c's static TLS set-up (reached only from __libc_start_main,
+  which WALI's _start does not call) mapped memory with SYS_mmap2, which
+  WALI's __syscall_cp() turns into the undefined __syscall_SYS_mmap2: it
+  pastes the name, so the "#define SYS_mmap2 SYS_mmap" fallback never
+  applied. It now uses SYS_mmap, as x86-64 has.
+
+Programs that link libc.a the usual way are unchanged.
+
+diff --git a/src/env/__init_tls.c b/src/env/__init_tls.c
+--- a/src/env/__init_tls.c
++++ b/src/env/__init_tls.c
+@@ -121,11 +121,12 @@
+ 		+ MIN_TLS_ALIGN-1 & -MIN_TLS_ALIGN;
+ 
+ 	if (libc.tls_size > sizeof builtin_tls) {
+-#ifndef SYS_mmap2
+-#define SYS_mmap2 SYS_mmap
+-#endif
++		/* h5box: WALI's __syscall_cp() pastes the name into an import's,
++		 * so a SYS_mmap2 defined to SYS_mmap stayed SYS_mmap2, which
++		 * x86-64 does not have. Never reached (WALI sets up TLS in
++		 * __wasm_init_tp), but linked when a program takes the whole libc. */
+ 		mem = (void *) __syscall_cp(
+-			SYS_mmap2,
++			SYS_mmap,
+ 			0, libc.tls_size, PROT_READ|PROT_WRITE,
+ 			MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
+ 		/* -4095...-1 cast to void * will crash on dereference anyway,
+diff --git a/src/thread/wasm32/pthread_cancel.c b/src/thread/wasm32/pthread_cancel.c
+new file mode 100644
+--- /dev/null
++++ b/src/thread/wasm32/pthread_cancel.c
+@@ -0,0 +1,7 @@
++/* h5box: WALI has no thread cancellation. The generic pthread_cancel.c needs
++ * the labels of musl's assembly cancellation points (__cp_begin, __cp_end,
++ * __cp_cancel) and a __syscall_cp_asm import, none of which exists here
++ * (wali-musl's system calls are no cancellation points), so a program
++ * calling pthread_cancel() never linked. This empty file takes its place:
++ * such a program still does not link (pthread_cancel is undefined), and a
++ * program that links the whole libc (wali-cc -rdynamic) can. */

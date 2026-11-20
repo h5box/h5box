@@ -12,9 +12,31 @@
 # Called as wali-c++ (a link to this file) it compiles and links C++ against
 # libc++ and libc++abi, which are built without exceptions: -fno-exceptions
 # makes code that throws fail to compile instead of failing at run time.
+#
+# Shared libraries (side modules that a program loads with dlopen()), as on
+# Linux:
+#
+#   wali-cc -O2 -fPIC -c ext.c && wali-cc -shared -o ext.so ext.o
+#   wali-cc -O2 -rdynamic -o main.wasm main.c      # a program that can load them
+#
+# -fPIC compiles with default visibility (the WebAssembly driver's default is
+# hidden, which would export nothing). -shared links a side module: it shares
+# the program's memory and function table, so it imports them (wasm-ld
+# refuses --export-memory and --export-table with -shared), has no entry point
+# and no libc of its own (the program's serves it: undefined symbols become
+# imports), and its memory import allows what the program's memory may grow
+# to, 4 GiB. Its own references bind to its own definitions (-Bsymbolic). The
+# constructors and the TLS set-up are exported for the loader (unexported,
+# wasm-ld drops the constructors); compiler-rt (long double, __int128) and,
+# for C++, the position-independent libc++ (lib/pic) are linked in.
+# -rdynamic links an executable that exports its symbols and the whole libc,
+# with a function table that can grow: what a loaded library may need.
+# Its own code must have default visibility to be exported (-fvisibility=default
+# or the attribute). See docs/toolchain.md, "共享库".
 
 sysroot=${WALI_SYSROOT:-/opt/wali/sysroot}
 llvm=${WALI_LLVM:-/opt/llvm}
+target=wasm32-unknown-linux-muslwali
 driver=clang
 case "${0##*/}" in
   *++) driver=clang++ ;;
@@ -25,27 +47,39 @@ esac
 # scripts with -Werror trip over that), and a relocatable link (-r, Kbuild's
 # built-in.o) neither takes them nor -pthread, which implies --shared-memory.
 mode=link
+pic=
 for arg in "$@"; do
   case "$arg" in
     -c | -S | -E | -M | -MM | -fsyntax-only) mode=compile ;;
     -r) mode=relocatable ;;
+    -fPIC | -fpic) pic=1 ;;
   esac
+done
+for arg in "$@"; do
+  [ "$mode" = link ] && [ "$arg" = -shared ] && mode=shared
 done
 
 # GNU ld options that wasm-ld rejects but does not need: it resolves archive
 # members in any order, so groups are pointless, and --warn-common is only a
 # diagnostic. Build systems written for GNU ld (BusyBox's trylink) pass them.
+# A side module takes no libc (the program's serves it); -rdynamic is ours.
+rdynamic=
 for arg in "$@"; do
   shift
   case "$arg" in
     -Wl,--start-group | -Wl,--end-group | -Wl,-\( | -Wl,-\) | -Wl,--warn-common) continue ;;
+    -lc) [ "$mode" = shared ] && continue ;;
+    -rdynamic)
+      if [ "$mode" = link ]; then rdynamic=1; fi
+      continue
+      ;;
   esac
   set -- "$@" "$arg"
 done
 
 # Old C code (BusyBox and friends) still relies on what clang now rejects by
 # default; WALI's own toolchain files turn the same errors back into silence.
-flags="--target=wasm32-unknown-linux-muslwali --sysroot=$sysroot
+flags="--target=$target --sysroot=$sysroot
   -Wno-implicit-function-declaration -Wno-int-conversion
   -Wno-incompatible-function-pointer-types -Wno-incompatible-pointer-types"
 # LLVM calls lrint(), lround() and their float and long double forms through
@@ -56,6 +90,9 @@ flags="--target=wasm32-unknown-linux-muslwali --sysroot=$sysroot
 flags="$flags -fno-builtin-lrint -fno-builtin-lrintf -fno-builtin-lrintl
   -fno-builtin-lround -fno-builtin-lroundf -fno-builtin-lroundl"
 [ "$driver" = clang ] || flags="$flags -fno-exceptions"
+# Code for a shared library, as on Linux: its symbols visible to others.
+# The caller's -fvisibility comes later and wins.
+[ -n "$pic" ] && flags="$flags -fvisibility=default"
 
 # -pthread: atomics and bulk memory, -lpthread and --shared-memory. The kernel
 # creates the memory and turns it into a shared import at load time, but its
@@ -66,12 +103,27 @@ flags="$flags -fno-builtin-lrint -fno-builtin-lrintf -fno-builtin-lrintl
 # main stack is 1 MiB instead of wasm-ld's 64 KiB; a later -Wl,-z,stack-size
 # from the caller wins. clang would run a wasm-opt found on PATH after
 # linking; the binary should stay as wasm-ld wrote it until prepare-wasm.
+post=
 case "$mode" in
   compile) flags="$flags -pthread" ;;
-  link) flags="$flags -pthread --no-wasm-opt -Wl,--shared-memory -Wl,--export-memory
-    -Wl,--max-memory=2147483648 -Wl,--export-table -Wl,--table-base=2
-    -Wl,--undefined=__walirt_wasm_memory_size -Wl,-z,stack-size=1048576" ;;
+  link)
+    flags="$flags -pthread --no-wasm-opt -Wl,--shared-memory -Wl,--export-memory
+      -Wl,--max-memory=2147483648 -Wl,--export-table -Wl,--table-base=2
+      -Wl,--undefined=__walirt_wasm_memory_size -Wl,-z,stack-size=1048576"
+    [ -n "$rdynamic" ] && flags="$flags -Wl,--export-dynamic -Wl,--growable-table
+      -Wl,--whole-archive $sysroot/lib/libc.a -Wl,--no-whole-archive"
+    ;;
+  shared)
+    flags="$flags -fPIC -fvisibility=default -pthread -nostdlib --no-wasm-opt -L$sysroot/lib/pic
+      -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,-Bsymbolic
+      -Wl,--shared-memory -Wl,--max-memory=4294967296
+      -Wl,--export-if-defined=__wasm_call_ctors -Wl,--export-if-defined=__wasm_init_tls
+      -Wl,--export-if-defined=__tls_size -Wl,--export-if-defined=__tls_align
+      -Wl,--export-if-defined=__tls_base"
+    [ "$driver" = clang ] || post="-lc++ -lc++abi"
+    post="$post $("$llvm/bin/clang" --target=$target -print-libgcc-file-name)"
+    ;;
 esac
 
-# shellcheck disable=SC2086 # the flag list is meant to be split
-exec "$llvm/bin/$driver" $flags "$@"
+# shellcheck disable=SC2086 # the flag lists are meant to be split
+exec "$llvm/bin/$driver" $flags "$@" $post

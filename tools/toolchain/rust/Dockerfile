@@ -11,7 +11,7 @@
 # tag the C programs are built with (programs link its libc.a). See
 # docs/toolchain-rust.md.
 
-ARG BASE=h5box-toolchain:w10
+ARG BASE=h5box-toolchain:w12
 FROM ${BASE}
 
 # rustc, cargo, the host's std (build scripts, proc macros) and the std
@@ -51,7 +51,14 @@ RUN set -eux; \
 # target, made from the image's wali-musl: crt1-command.o (the target links
 # it; it calls __main_void, which rustc defines), libc.a, and libunwind.a,
 # which std links on every musl target (unwind.c: wasm unwinds by itself).
-COPY unwind.c /tmp/unwind.c
+#
+# And a second target, wasm32-wali-linux-musl-side, for shared libraries
+# (side modules that a program loads with dlopen(): cdylib crates).
+# side-target.py makes it from the built-in one; rustc finds it in its
+# sysroot (lib/rustlib/<target>/target.json). What it links: an empty libc.a
+# (the program's libc serves the library) and the backtrace part of
+# unwind.c, position-independent (panic=unwind is not supported).
+COPY unwind.c side-target.py /tmp/
 RUN set -eux; \
     d=/opt/rust/lib/rustlib/wasm32-wali-linux-musl/lib/self-contained; \
     mkdir -p "$d"; \
@@ -59,18 +66,31 @@ RUN set -eux; \
     wali-cc -O2 -c /tmp/unwind.c -o /tmp/unwind-backtrace.o; \
     wali-cc -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh -DUNWIND_THROW -c /tmp/unwind.c -o /tmp/unwind-throw.o; \
     llvm-ar rcs "$d/libunwind.a" /tmp/unwind-backtrace.o /tmp/unwind-throw.o; \
-    rm /tmp/unwind*
+    s=/opt/rust/lib/rustlib/wasm32-wali-linux-musl-side; \
+    mkdir -p "$s/lib/self-contained"; \
+    rustc -Z unstable-options --print target-spec-json --target wasm32-wali-linux-musl >/tmp/builtin.json; \
+    python3 /tmp/side-target.py /tmp/builtin.json "$s/target.json" "$s/lib/self-contained"; \
+    wali-cc -O2 -fPIC -c /tmp/unwind.c -o /tmp/unwind-pic.o; \
+    llvm-ar rcs "$s/lib/self-contained/libunwind.a" /tmp/unwind-pic.o; \
+    llvm-ar rc "$s/lib/self-contained/libc.a"; \
+    rustc -Z unstable-options --print cfg --target wasm32-wali-linux-musl-side >/dev/null; \
+    rm /tmp/unwind* /tmp/side-target.py /tmp/builtin.json
 
-# Cargo's configuration for the target, as environment variables:
+# Cargo's configuration for the targets, as environment variables:
 # - the linker is rust-lld without --allow-undefined (wali-rust-ld), so a
-#   symbol nothing defines fails the link instead of becoming an import;
+#   symbol nothing defines fails the link instead of becoming an import (a
+#   shared library's undefined symbols are imports anyway);
 # - the link flags wali-cc uses: 2 GiB maximum memory, the function table
 #   exported and starting at 2 (signal handlers are table indices; 0 and 1
 #   are SIG_DFL and Linux's SIG_IGN);
 # - -C strip=debuginfo overrides a profile's strip = "symbols", which would
 #   drop the target_features section prepare-wasm needs;
+# - -Z unstable-options: rustc takes a target that is not built in only with
+#   it ("custom targets are unstable");
 # - WASM_MUSL_SYSROOT: the cc crate compiles C for this target with it.
 COPY wali-rust-ld /opt/wali/bin/
 ENV CARGO_TARGET_WASM32_WALI_LINUX_MUSL_LINKER=wali-rust-ld \
     CARGO_TARGET_WASM32_WALI_LINUX_MUSL_RUSTFLAGS="-C link-arg=--max-memory=2147483648 -C link-arg=--export-table -C link-arg=--table-base=2 -C strip=debuginfo" \
+    CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_LINKER=wali-rust-ld \
+    CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_RUSTFLAGS="-Z unstable-options -C strip=debuginfo" \
     WASM_MUSL_SYSROOT=/opt/wali/sysroot
