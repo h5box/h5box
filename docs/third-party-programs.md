@@ -75,6 +75,7 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   `LICENSES/NERI_SCHNEIDER_LICENSE`，但上游的 `license-files` 没列它、wheel 里没有：发布时随程序包的许可文本另附。
 
   每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
+  编出的 wheel 里的 `.pyc` 是 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的，许可同那些源文件。
   源码附件要带 sdist 与 libyaml 的发布包（地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`；python-dateutil 与 six 是 PyPI
   上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
   `ff70335d…932a81`）。

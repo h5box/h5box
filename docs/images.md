@@ -163,9 +163,10 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python
   headers、data 各归其位，`console_scripts` 照 pip 的模板生成脚本（numpy 的 `f2py`、`numpy-config`）；`.dist-info` 里加
   `INSTALLER`（`mkrootfs`）、`REQUESTED`，`RECORD` 改写成装好的文件（相对 `site-packages`）。所以盒里 `pip list` 列出它（`-v` 时安装者
   是 mkrootfs），`pip install numpy` 说已满足，`pip uninstall numpy` 卸得干净。
-- 不带 `.pyc`：第一次 `import` 时 Python 自己写进盒里（numpy 约 2 MB、89 个文件，浏览器里随 box 的改动存进 IndexedDB）。镜像里带上
-  unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz`）时，Node 里新盒第一次 `import numpy` 从约 1.0 s 降到约 0.4 s、之后都是约 0.22 s，
-  镜像多 3,962,886 字节、449 个条目（量法与数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）：还没做。
+- `.pyc` 随 wheel 来：`build.sh` 编出的 wheel 带模块的 unchecked-hash `.pyc`（同 `python3-lib.tar.gz`，测试的除外），装进镜像后第一次
+  `import` 不用再编、盒里不写 `.pyc`：Node 里新盒第一次 `import numpy` 约 0.8 s（不带时 1.6–1.9 s），`import pandas` 约 2.7 s（不带时
+  6.8–7.5 s）。不带 `.pyc` 的 wheel（`PYC=no` 编的，或别处来的）照装，第一次 `import` 时 Python 自己写进盒里（numpy 约 2 MB、89 个文件，
+  浏览器里随 box 的改动存进 IndexedDB）。数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”。
 - 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
@@ -177,20 +178,21 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python
 
 各包让演示的镜像（`demo/apps` 是 apps-w15 的程序）大多少（压缩后的镜像字节、条目；内容是解开的字节）：
 
-| `--wheels` | 镜像多 | 条目多 | 内容多 |
+| `--wheels`（wheel 带 `.pyc`；括号里是不带的） | 镜像多 | 条目多 | 内容多 |
 |---|---|---|---|
-| regex | 261,021 | 16 | 1,227,732 |
-| markupsafe | 14,781 | 16 | 27,138 |
-| pyyaml | 121,077 | 30 | 500,503 |
-| numpy | 4,988,314 | 1,044 | 20,785,947 |
-| 四个 | 5,377,663 | 1,106 | — |
-| numpy、pandas、python-dateutil、six | 13,423,669 | 2,807 | 60,603,773 |
-| 七个 | 13,815,649 | 2,869 | — |
+| regex | 351,364（261,021） | 20（16） | 1,479,818（1,227,732） |
+| markupsafe | 21,675（14,781） | 19（16） | 56,608（27,138） |
+| pyyaml | 208,013（121,077） | 50（30） | 763,241（500,503） |
+| numpy | 6,451,384（4,988,314） | 1,242（1,044） | 24,812,604（20,785,947） |
+| 四个 | 7,032,992（5,377,663） | 1,331（1,106） | 27,112,271 |
+| numpy、pandas、python-dateutil、six | 18,752,020（13,423,669） | 3,353（2,807） | 75,210,303（60,603,773） |
+| 七个 | 19,304,923（13,815,649） | 3,442（2,869） | 77,509,970 |
 
 镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
 启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次
 `import numpy` 取 45 个请求、5.03 MiB，之后不再取（`tests/e2e/steps/46-wheels.mjs`）。带 numpy 与 pandas 的镜像同样（启动 2 个请求、
-0.95 MiB，第一个请求不变），第一次 `import pandas` 取 115 个请求、11.25 MiB。
+0.95 MiB，第一个请求不变），第一次 `import pandas` 取 115 个请求、11.25 MiB。这几个数是不带 `.pyc` 的 wheel 量的；带上之后读 `.pyc` 而不读
+`.py`，第一次取得多一些（本机 Chromium：numpy 47 个、5.49 MiB，pandas 136 个、14.14 MiB）。
 
 ## 放自己的文件
 

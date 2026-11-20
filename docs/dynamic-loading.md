@@ -807,13 +807,13 @@ plain 与 Asyncify 两种）。
   自己的定义，侧模块里却留成 `wali.fetestexcept`，运行时给的是返回 `-ENOSYS` 的桩（numpy 每次运算后都调）。现在 wali 的导入运行时
   没有实现时，用程序或已装的库里同名的定义（`tests/programs/dl/libbasic.c` 的 `lib_fenv`）。
 
-| 包 | 版本 | wheel（字节） | 扩展（预处理前 → 后，字节） | 装进镜像：镜像多（字节）、条目多 |
+| 包 | 版本 | wheel（字节；括号里是不带 `.pyc`） | 扩展（预处理前 → 后，字节） | 装进镜像：镜像多（字节）、条目多（同上） |
 | --- | --- | --- | --- | --- |
-| regex | 2026.11.19 | 264,414 | `_regex` 779,740 → 763,754 | 261,021、16 |
-| markupsafe | 3.0.4 | 10,642 | `_speedups` 4,041 → 3,815 | 14,781、16 |
-| PyYAML（带 libyaml 0.2.5） | 6.0.3 | 123,877 | `_yaml` 325,876 → 276,039 | 121,077、30 |
-| numpy | 2.5.5 | 5,276,651 | 19 个 9,257,991 → 8,007,694 | 4,988,314、1,044（内容 20.8 MB） |
-| pandas | 3.1.1 | 8,867,198 | 45 个 17,273,914 → 14,406,825 | 连同下两行 8,435,298、1,763（内容 39.8 MB） |
+| regex | 2026.11.19 | 353,583（264,414） | `_regex` 779,740 → 763,754 | 351,364、20（261,021、16） |
+| markupsafe | 3.0.4 | 21,252（10,642） | `_speedups` 4,041 → 3,815 | 21,675、19（14,781、16） |
+| PyYAML（带 libyaml 0.2.5） | 6.0.3 | 219,101（123,877） | `_yaml` 325,876 → 276,039 | 208,013、50（121,077、30） |
+| numpy | 2.5.5 | 6,813,094（5,276,651） | 19 个 9,257,991 → 8,007,694 | 6,451,384、1,242（4,988,371、1,044；内容 20.8 MB） |
+| pandas | 3.1.1 | 12,881,212（8,867,198） | 45 个 17,273,914 → 14,406,825 | 连同下两行 12,300,636、2,111（8,435,298、1,763；内容 39.8 MB） |
 | python-dateutil（纯 Python） | 2.9.0.post0 | 229,892 | — | 见上一行 |
 | six（纯 Python） | 1.17.0 | 11,050 | — | 见上一行 |
 
@@ -883,7 +883,7 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 | --- | --- | --- |
 | 静态索引 | `wheels.mjs index` 出 `simple/`，放在嵌入方的地址；盒里 `pip install --index-url …`（http 要 `--trusted-host`） | Node 里经本机的 HTTP 服务装 numpy 并跑完 `check()` 16.3 s；要给盒放行那个主机 |
 | 镜像里放 wheel、盒里离线装 | wheel 放进镜像或盒里，`pip install --no-index --find-links <目录>` | `pip install` numpy：Chromium 6.8 s、Firefox 10.7 s、WebKit 13.6 s；盒里两份（wheel 5.7 MB + 装好的 33.1 MB） |
-| 预装进镜像 | `mkrootfs --wheels numpy,…` | 镜像多 4,988,314 字节（numpy；再加 pandas、python-dateutil、six 共多 13,423,669），按需取：只 `import numpy` 取约 5.04 MiB，`import pandas` 约 11.3 MiB；启动不变；盒里只多第一次写的 `.pyc`（numpy 2.04 MB） |
+| 预装进镜像 | `mkrootfs --wheels numpy,…` | 镜像多 4,988,314 字节（numpy；再加 pandas、python-dateutil、six 共多 13,423,669），按需取：只 `import numpy` 取约 5.04 MiB，`import pandas` 约 11.3 MiB；启动不变；wheel 带 `.pyc`（默认）时盒里不再写 `.pyc`，不带时第一次写下（numpy 2.04 MB） |
 
 **pandas**（第 4 步其二，配方 `pandas.sh`）：
 
@@ -927,16 +927,60 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
   | Firefox（工作站） | 9,099 / 1,530 ms | 同上 | 75,375 / 62,683 kB |
   | WebKit（工作站，只作记录） | 10,013 / 1,907 ms | 同上 | 75,303 / 62,683 kB |
 
-  镜像路第一次慢在编 `.pyc`（pip 路装的时候编过了）；盒里 pip 装、跑 `check()`、卸掉（本机 Node）51 s，镜像里直接跑 `check()` 8.3 s。
-- **没做的**：pandas 自带的测试（“没查清”）；pyarrow（pandas 的可选依赖，C++，等第 5 步）与别的可选依赖（openpyxl、lxml 等）；`read_clipboard`
-  与经交换协议从别的库转来的 frame（要 ctypes）。
+  镜像路第一次慢在编 `.pyc`（pip 路装的时候编过了），wheel 带上 `.pyc` 之后见下一段；盒里 pip 装、跑 `check()`、卸掉（本机 Node）51 s，
+  镜像里直接跑 `check()` 8.3 s。上表是不带 `.pyc` 的 wheel 量的。
+- **pandas 自带的测试**（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；镜像里装好的 pandas；本机 Node；`-m "not slow and not network
+  and not db and not single_cpu"`，wheel 不带测试的数据文件，所以加 `--no-strict-data-files` 让要它们的跳过）：
+
+  | 模块 | 过 | 败 | 跳过 | 用时 |
+  | --- | --: | --: | --: | --: |
+  | `tests/window`（补丁改的 aggregations） | 8,724 | 0 | 340 | 55 s |
+  | `tests/groupby` | 22,631 | 0 | 871 | 200 s |
+  | `tests/io/parser` | 4,832 | 10 | 404 | 62 s |
+  | `tests/io/json` | 1,101 | 21 | 130 | 38 s |
+  | `tests/tslibs` | 736 | 4 | 29 | 7 s |
+  | `tests/libs`、`tests/reshape/merge`、`tests/tseries/offsets` | 1,134、1,404、5,194 | 0 | 9、33、377 | 4、14、23 s |
+  | `tests/scalar`、`tests/indexes/datetimes`（`--continue-on-collection-errors`） | 3,646、2,552 | 52、73 | 119、179 | 23、23 s |
+
+  逐条归类，没有我们的缺陷：
+  - 平台差异，解释器没带 `_bz2`、`_lzma`（toolchain.md 的“编进去的模块”）：parser 的 10 条、json 的 21 条都是 bz2、xz、tar.xz 的压缩。
+  - 平台差异，盒里的 tzdata 是 slim、dateutil 2.9 读不出（上面的“时区”）：tslibs 的 4 条（`test_dateutil_tzfile_matches_zoneinfo`，
+    pandas 自己对另一种写法已标了同样的原因跳过）、scalar 的 52 条与 datetimes 的 71 条，都是 `dateutil/…` 或 `gettz(…)` 的时区。
+  - 测试的假设：盒里没有 `locale` 命令，`tm.get_locales()` 在收集时就 `FileNotFoundError`（scalar、datetimes 各一个模块没收集）。
+  - numpy 在 intp 32 位上的缺陷，没修（“没查清”）：datetimes 的 `test_date_range_multiplication_overflow`、
+    `test_date_range_int64_overflow_non_recoverable` 得 `FloatingPointError` 而不是 `OutOfBoundsDatetime`。
+- **没做的**：pyarrow（pandas 的可选依赖，C++，等第 5 步）与别的可选依赖（openpyxl、lxml 等）；`read_clipboard` 与经交换协议从别的库转来的
+  frame（要 ctypes）；pandas 别的测试模块（`tests/frame`、`tests/series`、`tests/arithmetic`、`tests/io` 的其余等）。
+
+**wheel 里的 `.pyc`（默认带）**：`build.sh` 的 `c` 步用构建机的 Python（与盒里同为 3.14.10，字节码相同）把 wheel 里的模块编成
+unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz` 的标准库），放进各自的 `__pycache__`、列进 `RECORD`；`tests/` 下的不编；`PYC=no` 不加。
+`wheels.mjs check` 查它们（在 `__pycache__` 里、旁边有 `.py`、3.14 的魔数、unchecked-hash）。镜像路第一次 import 不再编译、不往盒里写
+`.pyc`；盒里 pip 装时照旧自己再编一遍（pip 的默认），装、卸照常。带上 `.pyc` 编两次仍逐字节相同。量的（Node 是本机、新盒；“取了”是
+`python3 -c pass` 之后那次 import 向镜像要的）：
+
+| | 不带 | 带 |
+| --- | --- | --- |
+| numpy 的 wheel | 5,276,651 | 6,813,094（173 个 `.pyc`，解开 4,008,025 字节） |
+| pandas 的 wheel | 8,867,198 | 12,881,212（297 个，10,546,867 字节） |
+| 镜像多：numpy；numpy、pandas、python-dateutil、six | 4,988,371；13,423,669 | 6,451,384；18,752,020 |
+| Node 镜像路第一次 / 之后 `import numpy` | 1,641–1,944 / 294–352 ms | 782–825 / 247–354 ms |
+| Node 镜像路第一次 / 之后 `import pandas`（VmSize 第一次） | 6,840–7,492 / 1,090–1,170 ms（75,063 kB） | 2,672–2,733 / 1,065–1,238 ms（62,751 kB） |
+| Node 盒里 `pip install` numpy；numpy、pandas 等四个 | 11.2 s；34.9 s | 10.7 s；33.1 s |
+| Chromium（本机）镜像路第一次 `import numpy` | 1,225 ms，取 45 个请求、5.03 MiB | 690 ms，47 个、5.49 MiB |
+| Chromium（本机）镜像路第一次 `import pandas` | 6,256 ms，114 个、11.30 MiB | 3,176 ms，136 个、14.14 MiB |
+| Chromium、Firefox、WebKit（工作站，各一次）镜像路第一次 `import pandas` | 9,280、9,099、10,013 ms | 3,227、4,821、10,296 ms（138 个、14.20 MiB） |
+
+所以默认带：镜像（定下来的分发路）里第一次 import 快一倍多（pandas 从约 7 s 到约 2.7 s；WebKit 那一次没快，慢在别处，没细分）、少十几 MB 内存，盒里不再为每个新盒写
+几 MB 的 `.pyc`（浏览器里随 box 的改动存进 IndexedDB）；代价是镜像与 wheel 大三到四成、第一次 import 多取一到两成半的字节（`.pyc` 比
+`.py` 大），pip 路不受影响（它照样自己编，wheel 里的 `.pyc` 被覆盖）。
 
 **测试**：`tests/integration/wheels.test.ts`（每个包连同它要的、从同一目录装进盒里，跑 `check()`，卸干净；装进镜像的七个包；numpy、
-pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64 个库；经索引、`--find-links`；pip 拒绝别的平台的标签、`RECORD` 对不上时 pip
-照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签与标签组、`check` 的 12 种毛病、`installEntries`、
+pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64 个库；镜像里 import 时 wheel 带的 `.pyc` 管用、Python 不再编；经索引、`--find-links`；pip 拒绝别的平台的标签、`RECORD` 对不上时 pip
+照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签与标签组、`check` 的 12 种毛病与 `.pyc` 的 6 种、`installEntries`、
 依赖的条件、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤 `46-wheels.mjs`（numpy 的两条路；
 装了 numpy 与 pandas 的镜像里 import pandas 并算一个结果）。wheel 不入库：工作站的程序包 `w10/apps-d4p.tgz`（= `apps-d4b.tgz` 加 pandas、
-python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，没有时这些用例带原因跳过。
+python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，`w10/apps-d4p-pyc.tgz` 是它的五个编出的
+wheel 换成带 `.pyc` 的，没有时这些用例带原因跳过。
 工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
 `results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
 程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
@@ -944,8 +988,10 @@ python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = app
 完成”这一时限断言（纯 Python、与扩展无关；那一轮 WebKit 很慢，`46-wheels` 里第一次 import numpy 用了 10.8 s，前一轮 3.4 s），没有复跑。
 pandas 之后的 d4fdcff（程序包 `w10/apps-d4p.tgz`，`results/d4p-d4fdcff-1121-023936`，694 s）：类型检查过；单元 640/0；集成 1034/0（跳过的
 2 条与 `main` 相同）；Chromium 321/0；Firefox 319/0；不带程序包的 Chromium 141/0；WebKit 316/1（照例的 600 个进程一步 `ENOMEM`，只作记录）。
+wheel 带 `.pyc` 之后的 9af82bc（程序包 `w10/apps-d4p-pyc.tgz`，`results/d4p-9af82bc-1121-033732`，667 s）：类型检查过；单元 642/0；集成 1035/0
+（跳过的同上）；Chromium 321/0；Firefox 319/0；不带程序包的 Chromium 141/0；WebKit 316/1（同上）。
 
-没做的：pillow、lxml；wheel 里的 `.pyc`（上面的数字）；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
+没做的：pillow、lxml；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
 把 wheel 发成索引（第一条路的脚本有了，地址没有）。
 
 ### 各包在哪一步之后可用
@@ -1023,10 +1069,13 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **`regex` 在浏览器里**：三家只量了夹具 `h5ext` 的 import；`regex`（764 KB）在浏览器里 import 与匹配的用时没量（第 3 步）。
 - **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
-- **wheel 里带不带 `.pyc`**：量了（“第 4 步”：第一次 `import numpy` 快约 0.6 s，镜像多 4 MB），还没做；做法要定（构建机的 Python 出
-  unchecked-hash 的 `.pyc` 放进 wheel，还是放在 wheel 之外给 mkrootfs）。
-- **pandas 的测试集**：pandas 自带的测试没在盒里跑（只跑了 `check()`），`long` 比 `Py_ssize_t` 宽、没有浮点异常位之类的平台差异在 pandas
-  里还有多少没查。
+- **pandas 的测试集**：跑了十组（“第 4 步”的 pandas 一段），`tests/frame`、`tests/series`、`tests/arithmetic` 等没跑。
+- **numpy 的 ufunc 对宽的 Python int**：盒里 intp 32 位、`long` 64 位，`np.array(2**40)` 是 int64。`np.abs(2**40 + 7)` 第一次得 int64，
+  但同一个进程里先有过 `np.abs(5)`（ufunc 对 Python int 的分派选定了 int32 的循环）之后得 `np.int32(7)`，悄悄截断；`np.add(2**40, 1)`
+  则是 `OverflowError`（NEP 50：Python int 按默认整数，这里是 int32）。pandas 的 `date_range` 用 `np.abs` 取步长（纳秒），只在本来就要溢出
+  的边界上走错（上面两条测试），普通的日期序列是对的（`check()`、`tests/tseries/offsets` 等）。试过把 `convert_ufunc_arguments` 里
+  “不是默认整数就换成 0 维默认整数”的比较从 `NPY_LONG` 改成 `NPY_DEFAULT_INT`，行为不变，补丁撤回；根因在分派的缓存与 Python int 的
+  转换之间，没再往下查；别的 32 位平台上是否一样没试。
 
 ## 重跑原型
 

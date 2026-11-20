@@ -590,10 +590,11 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh six out/wheels
 ```
 
 - 两步：`c` 在工具链镜像里交叉编译（源码与构建工具的 wheel 缺了才下载，都核对 sha256；`python-cross.sh` 做目标解释器，构建工具
-  离线装进去；`pip wheel` 的全部输出留在 `<输出目录>/build/<包>/pip-wheel.log`，有 wasm-ld 的 signature mismatch 即失败），`prepare`
+  离线装进去；`pip wheel` 的全部输出留在 `<输出目录>/build/<包>/pip-wheel.log`，有 wasm-ld 的 signature mismatch 即失败；再用构建机的
+  Python 把模块编成 unchecked-hash 的 `.pyc` 放进 wheel，`tests/` 下的除外，`PYC=no` 不放：装进镜像后第一次 import 不用再编），`prepare`
   在宿主上（只要 Node）把每个 `.so` 过 `prepare-wasm -O`、重写 `RECORD`、校验。两步可以分开跑：
   `tools/toolchain/run.sh env PYTHON_SRC=src-py sh tools/toolchain/wheels/build.sh numpy out/wheels c`，再 `sh … numpy out/wheels prepare`。
-- 环境变量：`PYTHON_SRC`（源码与构建机的 Python，同 `build-python.sh`，默认 `src`）、`PYTHON_DEV`（默认
+- 环境变量：`PYC`（`no` 时 wheel 里不放 `.pyc`）、`PYTHON_SRC`（源码与构建机的 Python，同 `build-python.sh`，默认 `src`）、`PYTHON_DEV`（默认
   `out/python/python3-dev.tar.gz`）、`PYTHON_BUILD`、`JOBS`、`H5BOX_TOOLCHAIN_IMAGE`（默认 `h5box-toolchain:w13`）、`H5BOX_DOCKER_ARGS`。
 - 同一份源码、同一个输出目录编两次，wheel 逐字节相同（zip 里的时间取 sdist 的 `PKG-INFO`；numpy 的 `__config__.py` 记着构建时
   解释器的路径，换输出目录只差这一处）。
@@ -610,7 +611,7 @@ node tools/wheels.mjs repack in.whl out.whl [--side-asyncify]   # 每个 .so 过
 node tools/wheels.mjs index site out/wheels/*.whl [--url <放 wheel 的地址>]   # PEP 503 的静态 simple/ 索引
 ```
 
-`check` 查：名字与 `WHEEL` 里的标签一致、其中有盒里 pip 认的（上面那些；`py2.py3-none-any` 这样的标签组有一个认得就装）、`RECORD` 列了每个文件且 sha256 与大小都对、每个 `.so` 是过了
+`check` 查：名字与 `WHEEL` 里的标签一致、其中有盒里 pip 认的（上面那些；`py2.py3-none-any` 这样的标签组有一个认得就装）、`RECORD` 列了每个文件且 sha256 与大小都对、每个 `.pyc` 是 3.14 的 unchecked-hash、在 `__pycache__` 里且旁边有 `.py`、每个 `.so` 是过了
 `prepare-wasm` 的侧模块（带信号检查）、没有为别的解释器编的 `.so`、平台 wheel 至少有一个扩展（PyYAML 编不出扩展时会悄悄退回
 纯 Python）。没预处理的扩展 pip 照装，`import` 时得 `ImportError: …/_regex.cpython-314-wasm32-linux-muslwali.so: not prepared for
 h5box (tools/prepare-wasm.mjs)`，进程不陷入；`RECORD` 对不上的 wheel pip 26.2.2 也照装（它不核对本地 wheel 的 `RECORD`）：所以发布
