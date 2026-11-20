@@ -1,15 +1,16 @@
-// What the h5box-toolchain:w12 libc adds, before the runtime can load
-// libraries: dlopen() and its family ask the runtime through four imports
-// (wali.h5box_dlopen, ...; tools/toolchain/patches/wali-musl-dlopen.patch),
-// which answer "not supported yet" for now, so the program starts and
-// dlopen() fails with a reason; and printf, scanf and strtold handle long
-// double (they used to abort).
+// What the libc of h5box-toolchain:w12 and later adds: dlopen() and its
+// family ask the runtime through four imports (wali.h5box_dlopen, ...;
+// tools/toolchain/patches/wali-musl-dlopen.patch): a missing library fails
+// with a reason that only the thread that called sees, dlopen(NULL) and
+// dlsym() of the libc work, the handles the libc checks itself are refused;
+// and printf, scanf and strtold handle long double (they used to abort).
+// Loading libraries is tests/programs/dl's.
 //
 // Built with the toolchain (see hello.c) as a program that can load
 // libraries (-rdynamic); the prepared binary is committed as
 // tests/programs/bin/musl-dl.wasm:
 //
-//   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w12 tools/toolchain/run.sh \
+//   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 tools/toolchain/run.sh \
 //     wali-cc -O2 -rdynamic -o musl-dl.wasm tests/programs/musl/dl.c
 //   node tools/prepare-wasm.mjs musl-dl.wasm tests/programs/bin/musl-dl.wasm -O
 
