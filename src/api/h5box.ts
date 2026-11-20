@@ -6,14 +6,14 @@ import { E } from '../shared/errno.ts';
 import type { KStat } from '../shared/kcalls.ts';
 import type { ImageInfo, MountedImage } from '../kernel/fs/imagefs.ts';
 import type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
-import type { LazyFileSpec, MountInfo, MountSource, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
+import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, ServiceEvent, SpawnRequest } from '../kernel/service.ts';
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
-import { H5BoxError, type KernelLink } from './link.ts';
+import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
 import { BoxAudit } from './audit.ts';
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
-import { exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
+import { endProcesses, exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
@@ -296,6 +296,12 @@ export interface FileStat {
 export interface PortalInfo {
   port: number;
   url: string;
+  /**
+   * The process that started listening on the port (it called listen()): a server, not what started it
+   * (stopPortal() ends that too). 0 where no process of the box did, or the box's kernel is older than
+   * h5box.js (a frame's dist/ of an earlier version).
+   */
+  pid: number;
 }
 
 // --- external storage (begin) ---
@@ -463,6 +469,8 @@ export class H5Box {
   private limitListeners: ((event: LimitEvent) => void)[] = [];
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
+  /** The process that made each listening port listen, as the kernel told (PortalInfo.pid). */
+  private readonly listenerPids = new Map<number, number>();
   // --- relay (begin) ---
   private shares: Shares | null = null;
   // --- relay (end) ---
@@ -562,10 +570,11 @@ export class H5Box {
       }
       case 'listen':
         if (!event.listening) {
+          this.listenerPids.delete(event.port);
           for (const l of this.portalCloseListeners) l(event.port);
-        } else if (this.portalUrl) {
-          const portal = { port: event.port, url: this.portalUrl(event.port) };
-          for (const l of this.portalListeners) l(portal);
+        } else {
+          this.listenerPids.set(event.port, event.pid);
+          this.announcePortal(event.port);
         }
         break;
       case 'log':
@@ -1090,10 +1099,37 @@ export class H5Box {
     );
     this.portalUrl = (port) => `${base}${port}/`;
     // Servers that were already listening before portals were enabled.
-    for (const port of await this.link.call<number[]>('listeningPorts')) {
-      const portal = { port, url: this.portalUrl(port) };
-      for (const l of this.portalListeners) l(portal);
-    }
+    for (const port of await this.link.call<number[]>('listeningPorts')) this.announcePortal(port);
+  }
+
+  /** Tells onPortal()'s listeners of a listening port, once portals have URLs. */
+  private readonly announcePortal = (port: number): void => {
+    if (!this.portalUrl) return;
+    const portal: PortalInfo = { port, url: this.portalUrl(port), pid: this.listenerPids.get(port) ?? 0 };
+    for (const l of this.portalListeners) l(portal);
+  };
+
+  /**
+   * Stops the server listening on TCP port `port` with what it belongs to: each process holding a socket that
+   * listens there (several after a fork, or with SO_REUSEPORT), from it up through its parents in the same
+   * command (what one box.exec(), run() or command of a shell session started, as `npm run dev` with the shell
+   * and the server under it) short of init and of a terminal's shell, and all that this root started (as
+   * terminate() would end it): SIGTERM, and SIGKILL to what is left after `graceMs` (default 2000). Not by
+   * process group: a shell session has no job control, its background jobs share the shell's. Resolves once
+   * the port no longer listens (onPortalClosed() has been told), with the pids it ended: none when nothing
+   * listened. Fails with EBUSY, naming them, if processes it did not end still hold the socket; EPERM for a port
+   * of the kernel's own helpers. docs/architecture.md, 按端口停服务.
+   */
+  async stopPortal(port: number, options: { graceMs?: number } = {}): Promise<number[]> {
+    const { pids } = await this.link.call<PortService>('portService', port).catch((err) => {
+      if (!isH5BoxError(err) || err.message !== 'unknown kernel method portService') throw err;
+      throw new H5BoxError("EOPNOTSUPP: box.stopPortal(): the box's kernel is older than h5box.js (a frame's dist/ of an earlier version)", E.OPNOTSUPP);
+    });
+    await endProcesses(this, pids, options.graceMs);
+    const left = await this.link.call<PortService>('portService', port);
+    if (!left.listening) return pids;
+    const held = left.holders.length ? `held by ${left.holders.map((h) => `${h.pid} (${h.comm})`).join(', ')}` : 'no process of the box holds it';
+    throw new H5BoxError(`EBUSY: stopPortal(${port}): port ${port} still listens after ${pids.length} process${pids.length === 1 ? '' : 'es'} ended: ${held}`, E.BUSY);
   }
 
   // --- relay (begin) ---

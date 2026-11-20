@@ -281,8 +281,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly workers: WorkerPool;
   private readonly threadReserveBytes: number;
 
-  /** Notified when a process starts listening on a TCP port, and when it stops. */
-  onListen: ((port: number, listening: boolean) => void) | null = null;
+  /** Notified when a process starts listening on a TCP port (`pid`: which; 0 for the host), and when it stops (0). */
+  onListen: ((port: number, listening: boolean, pid: number) => void) | null = null;
 
   // --- administration, kernel log, SysV IPC, signalfd (begin) ---
   domainname = '(none)';
@@ -505,8 +505,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.sendSignalToTask(task, A.SIG.PIPE);
   }
 
-  listening(port: number, on: boolean): void {
-    if (this.onListen) this.onListen(port, on);
+  listening(port: number, on: boolean, pid: number): void {
+    if (this.onListen) this.onListen(port, on, pid);
   }
 
   bindUnixPath(task: Task, path: string, socket: Socket): void {

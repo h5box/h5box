@@ -10,7 +10,7 @@ import { MISSES, SILENCE_MS, WATCH_MS, openFrame, watchFrame } from '../../src/a
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
-import { WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
+import { H5BoxError, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
 import type { ServiceEvent } from '../../src/kernel/service.ts';
 
@@ -69,9 +69,9 @@ describe('kernel link over a port', () => {
     await link.ready;
     assert.deepEqual(await link.call('echo', 1, 'two'), [1, 'two']);
     await assert.rejects(link.call('stat', '/nope'), { name: 'H5BoxError', code: 'ENOENT', message: 'no such file' });
-    port2.postMessage({ type: 'event', event: { type: 'listen', port: 80, listening: true } } satisfies FromKernelWorker);
+    port2.postMessage({ type: 'event', event: { type: 'listen', port: 80, listening: true, pid: 5 } } satisfies FromKernelWorker);
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(events, [{ type: 'listen', port: 80, listening: true }]);
+    assert.deepEqual(events, [{ type: 'listen', port: 80, listening: true, pid: 5 }]);
 
     // The frame reports that the kernel worker failed: pending calls fail, later ones still go out.
     port2.onmessage = null;
@@ -164,15 +164,44 @@ describe('portals of a box whose origin is elsewhere', () => {
     });
     const seen: PortalInfo[] = [];
     box.onPortal((p) => seen.push(p));
+    // A server that listened before portals were enabled: the process that called listen(), as its kernel said.
+    for (const l of listeners) l({ type: 'listen', port: 8080, listening: true, pid: 7 });
+    assert.deepEqual(seen, []);
     await box.enablePortals();
     assert.deepEqual(asked, [[box.id, {}]]);
-    assert.deepEqual(seen, [{ port: 8080, url: `http://box.example/__portal__/${box.id}/8080/` }]);
-    for (const l of listeners) l({ type: 'listen', port: 3000, listening: true });
-    assert.equal(seen[1].url, `http://box.example/__portal__/${box.id}/3000/`);
+    assert.deepEqual(seen, [{ port: 8080, url: `http://box.example/__portal__/${box.id}/8080/`, pid: 7 }]);
+    for (const l of listeners) l({ type: 'listen', port: 3000, listening: true, pid: 42 });
+    assert.deepEqual(seen[1], { port: 3000, url: `http://box.example/__portal__/${box.id}/3000/`, pid: 42 });
     // Without a host, portals are this page's: they need the service worker's URL.
     await assert.rejects(new H5Box(link).enablePortals(), { code: 'EINVAL' });
     // A link that cannot stop on its own (no onFailure): the box's onFailure never calls back.
     assert.equal(typeof box.onFailure(() => assert.fail('called')), 'function');
+  });
+
+  it("are stopped through the kernel's port; a kernel older than this script refuses stopPortal() with EOPNOTSUPP", async () => {
+    const listeners: ((e: ServiceEvent) => void)[] = [];
+    const calls: string[] = [];
+    // A kernel worker of an earlier dist/ (a frame's): it has no portService, and its listen events no pid.
+    const link: KernelLink = {
+      call: async <T>(method: string, ...args: unknown[]) => {
+        calls.push(`${method} ${args.join(' ')}`);
+        if (method === 'listeningPorts') return [] as T;
+        throw new H5BoxError(`unknown kernel method ${method}`);
+      },
+      onEvent: (l) => listeners.push(l),
+      close: async () => {},
+    };
+    const box = new H5Box(link, async (id) => `http://box.example/__portal__/${id}/`);
+    const seen: PortalInfo[] = [];
+    box.onPortal((p) => seen.push(p));
+    await box.enablePortals();
+    for (const l of listeners) l({ type: 'listen', port: 3000, listening: true } as ServiceEvent);
+    assert.deepEqual(seen, [{ port: 3000, url: `http://box.example/__portal__/${box.id}/3000/`, pid: 0 }]);
+    await assert.rejects(box.stopPortal(3000), {
+      code: 'EOPNOTSUPP',
+      message: "EOPNOTSUPP: box.stopPortal(): the box's kernel is older than h5box.js (a frame's dist/ of an earlier version)",
+    });
+    assert.deepEqual(calls, ['listeningPorts ', 'portService 3000']);
   });
 });
 

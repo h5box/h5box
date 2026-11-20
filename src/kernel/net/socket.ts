@@ -47,8 +47,8 @@ const EMPTY = new Uint8Array(0);
 export interface NetHost {
   /** Delivers SIGPIPE to a task that wrote to a closed connection. */
   sigpipe(task: Task): void;
-  /** Called when a TCP port starts or stops listening. */
-  listening(port: number, on: boolean): void;
+  /** Called when a TCP port starts or stops listening; `pid`: the process that made it listen (0: the host, or it stops). */
+  listening(port: number, on: boolean, pid: number): void;
   /** Filesystem hooks for UNIX-domain socket paths. */
   bindUnixPath(task: Task, path: string, socket: Socket): void;
   lookupUnixPath(task: Task, path: string): Socket | null;
@@ -103,9 +103,12 @@ export class NetStack {
     }
   }
 
-  /** A TCP port starts or stops listening: the embedder hears of it, unless a helper of the kernel's listens there. */
-  announce(port: number, on: boolean): void {
-    if (!this.internalPorts.has(port)) this.host.listening(port, on);
+  /**
+   * A TCP port starts listening (`pid`: the process that called listen(), 0 for the host) or stops: the embedder
+   * hears of it, unless a helper of the kernel's listens there.
+   */
+  announce(port: number, on: boolean, pid = 0): void {
+    if (!this.internalPorts.has(port)) this.host.listening(port, on, pid);
     else if (on) this.internalPorts.get(port)?.();
   }
 
@@ -301,7 +304,8 @@ export class Socket extends File implements ScmHolder {
     this.state = 'bound';
   }
 
-  listen(backlog: number): void {
+  /** listen(2) by process `pid` (0: the host, a socket of its own). */
+  listen(backlog: number, pid = 0): void {
     if (!this.isStream) throw new KError(E.OPNOTSUPP);
     if (this.state === 'new' && this.domain !== A.AF_UNIX) {
       // listen() on an unbound socket picks an ephemeral port.
@@ -317,7 +321,7 @@ export class Socket extends File implements ScmHolder {
       if (port) this.net.tcp.checkListen(port, this);
       const first = port !== 0 && !this.net.tcp.hasListener(port);
       this.state = 'listening';
-      if (first) this.net.announce(port, true);
+      if (first) this.net.announce(port, true, pid);
     }
   }
 

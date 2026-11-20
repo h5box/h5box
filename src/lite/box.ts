@@ -73,6 +73,7 @@ const UNSUPPORTED_ASYNC = [
   'fetch',
   'connect',
   'enablePortals',
+  'stopPortal',
   'share',
 ] as const;
 

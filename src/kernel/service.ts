@@ -20,6 +20,7 @@ import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limit
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
 import type { NetRecord } from './net/backend.ts';
+import { Socket } from './net/socket.ts';
 import {
   DEFAULT_PERSIST_ROOTS,
   IndexedDbPersistStore,
@@ -79,6 +80,16 @@ export interface ProcessInfo {
 }
 
 const CHANNEL_STATES = ['idle', 'request', 'response', 'waiting', 'dead', 'released'];
+
+/** What serves a TCP port (KernelService.portService, H5Box.stopPortal). */
+export interface PortService {
+  /** Whether a socket listens on the port. */
+  listening: boolean;
+  /** The processes that hold such a socket: each of those that share one (after a fork), and of a SO_REUSEPORT group. */
+  holders: { pid: number; comm: string }[];
+  /** The processes of their services, alive, in order: for each holder, its root and what that started (signalTree()'s). */
+  pids: number[];
+}
 
 /** Cache API cache holding the header, index and chunks read from filesystem images. */
 const IMAGE_CACHE = 'h5box-images';
@@ -257,7 +268,8 @@ export type ServiceEvent =
   | { type: 'limit'; event: LimitEvent }
   /** Events of the audit record, while the embedder subscribes (auditWatch). */
   | { type: 'audit'; events: AuditEvent[] }
-  | { type: 'listen'; port: number; listening: boolean }
+  /** `pid`: the process that called listen() (0: the host's own socket, or the port stops listening). */
+  | { type: 'listen'; port: number; listening: boolean; pid: number }
   | { type: 'log'; level: string; message: string }
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
   | { type: 'outside-change'; path: string }
@@ -293,7 +305,7 @@ export class KernelService {
   constructor(kernel: Kernel, emit: (event: ServiceEvent) => void) {
     this.kernel = kernel;
     this.emit = emit;
-    kernel.onListen = (port, listening) => emit({ type: 'listen', port, listening });
+    kernel.onListen = (port, listening, pid) => emit({ type: 'listen', port, listening, pid });
     kernel.limits.onEvent = (event) => emit({ type: 'limit', event });
     // What a group met, as its first process exits (the group may go with it).
     kernel.exitHooks.push((proc) => {
@@ -466,6 +478,18 @@ export class KernelService {
    */
   signalTree(pid: number, signal: number): number {
     const k = this.kernel;
+    let alive = 0;
+    for (const p of this.tree(pid)) {
+      if (p.state !== 'running' || p === k.init) continue;
+      alive++;
+      if (signal) k.sendSignal(p, signal);
+    }
+    return alive;
+  }
+
+  /** What signalTree() signals of: `pid`, the group it started, its process group, and their descendants. */
+  private tree(pid: number): Set<Process> {
+    const k = this.kernel;
     const tree = new Set<Process>();
     const root = k.procs.get(pid);
     if (root) tree.add(root);
@@ -480,13 +504,7 @@ export class KernelService {
         }
       }
     }
-    let alive = 0;
-    for (const p of tree) {
-      if (p.state !== 'running' || p === k.init) continue;
-      alive++;
-      if (signal) k.sendSignal(p, signal);
-    }
-    return alive;
+    return tree;
   }
 
   /**
@@ -621,6 +639,33 @@ export class KernelService {
     const ports: number[] = [];
     for (const [port, sock] of this.kernel.net.tcp) if (sock.state === 'listening') ports.push(port);
     return ports.sort((a, b) => a - b);
+  }
+
+  /**
+   * What serves TCP port `port` (H5Box.stopPortal): the processes that hold a socket listening on it, and their
+   * services. A holder's service is rooted where going up its parents would leave its group (limits.ts: the
+   * command it is part of, what box.exec() or one command of a shell session started), reach init, or reach the
+   * shell of a terminal (a session leader with one: the jobs it runs share its group); it is that root and what
+   * the root started, as signalTree() sees it. EPERM for a port a helper of the kernel's listens on.
+   */
+  portService(port: number): PortService {
+    const k = this.kernel;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new KError(E.INVAL, `not a TCP port: ${port}`);
+    if (k.net.internalPorts.has(port)) throw new KError(E.PERM, `port ${port} is the kernel's own (a helper of the fetch network listens there)`);
+    const holders = [...k.procs.values()].filter(
+      (p) => p.state === 'running' && [...p.fds.entries()].some(([, { file }]) => file instanceof Socket && file.state === 'listening' && k.net.tcp.holds(port, file)),
+    );
+    const pids = new Set<number>();
+    for (const holder of holders) {
+      let root = holder;
+      for (let p = holder.parent; p && p !== k.init && p.group === holder.group && !(p.ctty && p.sid === p.pid); p = p.parent) root = p;
+      for (const p of this.tree(root.pid)) if (p.state === 'running' && p !== k.init) pids.add(p.pid);
+    }
+    return {
+      listening: k.net.tcp.hasListener(port),
+      holders: holders.map((p) => ({ pid: p.pid, comm: p.comm })),
+      pids: [...pids].sort((a, b) => a - b),
+    };
   }
 
   // --- portals: streams (begin) ---
