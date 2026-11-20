@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BoxRealtime, createDoorbell } from '../../src/shared/channel.ts';
+import { BoxRealtime, createDoorbell, hostClock as clockOver } from '../../src/shared/channel.ts';
 
 /** A host clock, as one worker reads it, that moves only when told. */
 function hostClock(ms: number): { now: () => number; advance: (by: number) => void } {
@@ -83,5 +83,62 @@ describe('the box wall clock (BoxRealtime)', () => {
     // The old offset without the old floor: the clock as it was, a little behind in this worker, never the time set.
     assert.equal(midway, procHost.now() + (later - kernelNow));
     assert.equal(proc.now(), T);
+  });
+});
+
+/**
+ * A host whose performance.timeOrigin is worked out anew at each reading, as WebKit's is: from the
+ * wall clock and the monotonic clock, read one after the other. `late(i)` is how long the thread was
+ * off the processor between the two at the i-th reading of the origin: the origin read then is that
+ * much too late, and so much time has passed.
+ */
+function recomputedOrigin(base: number, late: (reading: number) => number, step = 0.0005) {
+  let mono = 0;
+  let readings = 0;
+  let shift = 0;
+  return {
+    perf: {
+      now: () => (mono += step),
+      get timeOrigin() {
+        const waited = late(readings++);
+        mono += waited;
+        return base + shift + waited;
+      },
+    },
+    /** The host's wall clock is set `ms` ahead. */
+    setAhead: (ms: number) => void (shift += ms),
+    wall: () => base + shift + mono,
+  };
+}
+
+describe('the host clock (hostClock)', () => {
+  it('is the time origin plus the time since it', () => {
+    let t = 5;
+    const now = clockOver({ now: () => (t += 0.25), timeOrigin: 1.7e12 + 0.125 });
+    for (let i = 0; i < 1000; i++) assert.equal(now(), 1.7e12 + 0.125 + t);
+  });
+
+  it('does not step back when a reading of the origin comes late', () => {
+    // One reading of the origin in 997 is 20 ms late (a busy machine: 40 ms was measured).
+    const host = recomputedOrigin(1.7e12, (i) => (i % 997 === 996 ? 20 : 0));
+    const now = clockOver(host.perf);
+    let last = now();
+    let worst = 0;
+    for (let i = 0; i < 2_000_000; i++) {
+      const t = now();
+      worst = Math.max(worst, last - t);
+      last = t;
+    }
+    assert.equal(worst, 0, `stepped back by ${worst} ms`);
+    assert.ok(Math.abs(last - host.wall()) < 0.01, `${last - host.wall()} ms from the host's wall clock`);
+  });
+
+  it('follows the host clock when it is set, within a tenth of a second', () => {
+    const host = recomputedOrigin(1.7e12, () => 0);
+    const now = clockOver(host.perf);
+    now();
+    host.setAhead(3_600_000);
+    for (let i = 0; i < 400_000; i++) now(); // 200 ms
+    assert.ok(Math.abs(now() - host.wall()) < 0.01, `${now() - host.wall()} ms from the host's wall clock`);
   });
 });

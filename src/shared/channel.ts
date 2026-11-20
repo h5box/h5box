@@ -78,6 +78,34 @@ export class Channel {
  */
 const DOORBELL_REALTIME = 8;
 
+/** How long a reading of the time origin serves, in ms. */
+const ORIGIN_MS = 100;
+
+/**
+ * hostNow() over `perf`: the global, or a stand-in in a test.
+ *
+ * The origin is read every ORIGIN_MS, twice, and the smaller reading taken.
+ * In Chromium, Firefox and Node.js it is a constant. WebKit works it out at
+ * each reading, from the monotonic clock and then the wall clock: a thread
+ * taken off the processor between the two gets an origin too late by as long
+ * as it waited, and the sum read next is that much earlier (docs/architecture.md,
+ * 浏览器差异: 20 to 40 ms in a worker of a busy machine, some thirty times in
+ * 8 s of reading). A reading can only be late, so the smaller of two is the
+ * one that is not; and a host clock that is set is still followed.
+ */
+export function hostClock(perf: Pick<Performance, 'now' | 'timeOrigin'>): () => number {
+  let origin = 0;
+  let readAt = Number.NEGATIVE_INFINITY;
+  return () => {
+    const t = perf.now();
+    if (t - readAt >= ORIGIN_MS) {
+      origin = Math.min(perf.timeOrigin, perf.timeOrigin);
+      readAt = t;
+    }
+    return origin + t;
+  };
+}
+
 /**
  * The host's wall clock in ms, as the kernel and every process read it. One
  * source for all of them: Date.now() and performance.timeOrigin +
@@ -86,7 +114,7 @@ const DOORBELL_REALTIME = 8;
  * otherwise read as earlier in a process. The same source still differs a
  * little from one worker to the next: see BoxRealtime.
  */
-export const hostNow = (): number => performance.timeOrigin + performance.now();
+export const hostNow = hostClock(performance);
 
 export function createDoorbell(): SharedArrayBuffer {
   return new SharedArrayBuffer(DOORBELL_REALTIME + 16);

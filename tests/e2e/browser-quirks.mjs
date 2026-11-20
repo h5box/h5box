@@ -308,6 +308,29 @@ const checks = {
     const us = (ms) => `${Math.round(ms * 1000)} µs`;
     return [Math.max(r.child, r.parent) > 0, `in 10 nested workers: the nested one behind by up to ${us(r.child)}, the parent by up to ${us(r.parent)}`];
   },
+  // WebKit works performance.timeOrigin out at each reading, from the monotonic clock and then the wall clock: a
+  // thread taken off the processor between the two gets an origin too late by as long as it waited, and the sum
+  // with performance.now() read next is that much earlier. With busy threads beside the reader it shows within
+  // seconds (shared/channel.ts hostClock reads the origin twice and takes the smaller).
+  async 'performance.timeOrigin + performance.now() steps back by a millisecond or more in a busy worker'(page) {
+    const r = await inWorker(page, `
+      const spin = URL.createObjectURL(new Blob(['const t = performance.now(); while (performance.now() - t < 7000);'], { type: 'text/javascript' }));
+      const busy = Array.from({ length: 3 * navigator.hardwareConcurrency }, () => new Worker(spin));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const origins = new Set();
+      let last = 0, steps = 0, worst = 0;
+      for (const t0 = performance.now(); performance.now() - t0 < 5000; ) {
+        const origin = performance.timeOrigin;
+        origins.add(origin);
+        const now = origin + performance.now();
+        if (last - now >= 1) steps++, (worst = Math.max(worst, last - now));
+        last = now;
+      }
+      for (const w of busy) w.terminate();
+      return { origins: origins.size, steps, worst };`);
+    if (typeof r !== 'object') return [null, r];
+    return [r.steps > 0, `in 5 s: ${r.origins} value(s) of the origin, ${r.steps} step(s) back${r.steps ? `, up to ${r.worst.toFixed(1)} ms` : ''}`];
+  },
   // Firefox: a worker that nothing references but its own message handler can end while it is blocked in
   // Atomics.wait, its answer never sent. The pattern is the kernel's (shared/wait-async.ts, before the waiters at
   // work were kept in a set): a worker waits for a doorbell that another worker rings every 2 ms, through a worker
