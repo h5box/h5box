@@ -1,0 +1,294 @@
+numpy 2.5.5 without C++ exceptions: the toolchain's libc++ has none (C++
+exceptions are step 5 of docs/dynamic-loading.md). numpy uses them in two
+places, both rewritten here; the rest of its C++ is built with
+-fno-exceptions upstream too.
+
+- np.unique's hash path (numpy/_core/src/multiarray/unique.cpp, built with
+  -fexceptions, now -fno-exceptions): the string that cannot be loaded is
+  the RuntimeError it was, without a throw; nothing is caught any more, so
+  a failed allocation in the hash set ends the process (libc++ aborts)
+  where it was a MemoryError.
+- numpy.fft (the header-only pocketfft and its wrapper): pocketfft's 19
+  throws call h5box_fail(), which prints pocketfft's message and aborts;
+  the wrapper's try/catch, which turned them into Python exceptions, goes.
+  numpy.fft's Python code refuses the inputs that reach them (a length
+  below 1), the others are not reachable from numpy or not built
+  (POCKETFFT_NO_MULTITHREADING, no DCT/DST); only running out of memory in
+  pocketfft's work buffers aborts (docs/dynamic-loading.md lists each).
+
+Applied with --fuzz=0 by tools/toolchain/wheels/numpy.sh: another release
+of numpy fails here instead of building something else.
+
+--- a/numpy/_core/meson.build
++++ b/numpy/_core/meson.build
+@@ -779,7 +779,7 @@
+ unique_hash_cpp_args = c_args_common
+ if cc.get_argument_syntax() != 'msvc'
+   unique_hash_cpp_args += [
+-    '-fexceptions',
++    '-fno-exceptions',  # h5box: no C++ exceptions in this build (unique.cpp has none left)
+     '-fno-rtti',  # no runtime type information
+   ]
+ endif
+--- a/numpy/_core/src/multiarray/unique.cpp
++++ b/numpy/_core/src/multiarray/unique.cpp
+@@ -372,6 +372,7 @@
+                                         decltype(hash), decltype(equal)>;
+     set_type hashset(std::min(isize, HASH_TABLE_INITIAL_BUCKETS), hash, equal);
+ 
++    bool load_failed = false;
+     {
+         np::raii::SaveThreadState save_thread_state{};
+         np::raii::NpyStringAcquireAllocator alloc(descr);
+@@ -385,15 +386,20 @@
+             int is_null = NpyString_load(alloc.allocator(), packed_string,
+                                          &unpacked_strings[i]);
+             if (is_null == -1) {
+-                // Unexpected error. Throw a C++ exception that will be caught
+-                // by the caller of unique_vstring() and converted into a Python
+-                // RuntimeError.
+-                throw std::runtime_error("Failed to load string from packed "
+-                                         "static string.");
++                // Unexpected error: a Python RuntimeError once the thread
++                // state and the allocator are back (h5box: built without C++
++                // exceptions, this is not thrown).
++                load_failed = true;
++                break;
+             }
+             hashset.insert(&unpacked_strings[i]);
+         }
+     }
++    if (load_failed) {
++        PyErr_SetString(PyExc_RuntimeError,
++                        "Failed to load string from packed static string.");
++        return NULL;
++    }
+ 
+     PyArrayObject *res_obj = empty_array_like(self, hashset.size());
+     if (res_obj == NULL) {
+@@ -517,7 +523,10 @@
+     }
+ 
+     PyObject *result = NULL;
+-    try {
++    // h5box: built without C++ exceptions, so nothing to catch here: a failed
++    // allocation in the hash set ends the process (libc++ aborts) instead of
++    // being a MemoryError.
++    {
+         auto type = PyArray_TYPE(arr);
+         // we only support data types present in our unique_funcs map
+         if (unique_funcs.find(type) == unique_funcs.end()) {
+@@ -527,14 +536,6 @@
+             result = unique_funcs[type](arr, equal_nan);
+         }
+     }
+-    catch (const std::bad_alloc &e) {
+-        PyErr_NoMemory();
+-        result = NULL;
+-    }
+-    catch (const std::exception &e) {
+-        PyErr_SetString(PyExc_RuntimeError, e.what());
+-        result = NULL;
+-    }
+     Py_DECREF(arr);
+     return result;
+ }
+--- a/numpy/fft/_pocketfft_umath.cpp
++++ b/numpy/fft/_pocketfft_umath.cpp
+@@ -34,20 +34,10 @@
+ wrap_legacy_cpp_ufunc(char **args, npy_intp const *dimensions,
+                       npy_intp const *steps, void *func)
+ {
+-    NPY_ALLOW_C_API_DEF
+-    try {
+-        cpp_ufunc(args, dimensions, steps, func);
+-    }
+-    catch (std::bad_alloc& e) {
+-        NPY_ALLOW_C_API;
+-        PyErr_NoMemory();
+-        NPY_DISABLE_C_API;
+-    }
+-    catch (const std::exception& e) {
+-        NPY_ALLOW_C_API;
+-        PyErr_SetString(PyExc_RuntimeError, e.what());
+-        NPY_DISABLE_C_API;
+-    }
++    // h5box: built without C++ exceptions, pocketfft throws none: where it
++    // would, it ends the process with the message (pocketfft_hdronly.h's
++    // h5box_fail). numpy.fft's Python code refuses the inputs that reach one.
++    cpp_ufunc(args, dimensions, steps, func);
+ }
+ 
+ /*
+--- a/numpy/fft/pocketfft/pocketfft_hdronly.h
++++ b/numpy/fft/pocketfft/pocketfft_hdronly.h
+@@ -55,6 +55,7 @@
+ #endif
+ 
+ #include <cmath>
++#include <cstdio>
+ #include <cstdlib>
+ #include <stdexcept>
+ #include <memory>
+@@ -94,6 +95,15 @@
+ namespace pocketfft {
+ 
+ namespace detail {
++
++// h5box: built without C++ exceptions (numpy's _pocketfft_umath.cpp catches
++// none). Where pocketfft would raise an exception, the process ends with
++// its message.
++[[noreturn]] inline void h5box_fail(const char *what)
++  {
++  std::fprintf(stderr, "pocketfft: %s\n", what);
++  std::abort();
++  }
+ using std::size_t;
+ using std::ptrdiff_t;
+ 
+@@ -161,7 +171,7 @@
+   {
+   // aligned_alloc() requires that the requested size is a multiple of "align"
+   void *ptr = ::aligned_alloc(align,(size+align-1)&(~(align-1)));
+-  if (!ptr) throw std::bad_alloc();
++  if (!ptr) h5box_fail("out of memory");
+   return ptr;
+   }
+ inline void aligned_dealloc(void *ptr)
+@@ -171,7 +181,7 @@
+   {
+   align = std::max(align, alignof(max_align_t));
+   void *ptr = malloc(size+align);
+-  if (!ptr) throw std::bad_alloc();
++  if (!ptr) h5box_fail("out of memory");
+   void *res = reinterpret_cast<void *>
+     ((reinterpret_cast<uintptr_t>(ptr) & ~(uintptr_t(align-1))) + uintptr_t(align));
+   (reinterpret_cast<void**>(res))[-1] = ptr;
+@@ -192,7 +202,7 @@
+       {
+       if (num==0) return nullptr;
+       void *res = malloc(num*sizeof(T));
+-      if (!res) throw std::bad_alloc();
++      if (!res) h5box_fail("out of memory");
+       return reinterpret_cast<T *>(res);
+       }
+     static void dealloc(T *ptr)
+@@ -517,11 +527,11 @@
+     const stride_t &stride_in, const stride_t &stride_out, bool inplace)
+     {
+     auto ndim = shape.size();
+-    if (ndim<1) throw std::runtime_error("ndim must be >= 1");
++    if (ndim<1) h5box_fail("ndim must be >= 1");
+     if ((stride_in.size()!=ndim) || (stride_out.size()!=ndim))
+-      throw std::runtime_error("stride dimension mismatch");
++      h5box_fail("stride dimension mismatch");
+     if (inplace && (stride_in!=stride_out))
+-      throw std::runtime_error("stride mismatch");
++      h5box_fail("stride mismatch");
+     }
+ 
+   static POCKETFFT_NOINLINE void sanity_check(const shape_t &shape,
+@@ -533,8 +543,8 @@
+     shape_t tmp(ndim,0);
+     for (auto ax : axes)
+       {
+-      if (ax>=ndim) throw std::invalid_argument("bad axis number");
+-      if (++tmp[ax]>1) throw std::invalid_argument("axis specified repeatedly");
++      if (ax>=ndim) h5box_fail("bad axis number");
++      if (++tmp[ax]>1) h5box_fail("axis specified repeatedly");
+       }
+     }
+ 
+@@ -543,7 +553,7 @@
+     size_t axis)
+     {
+     sanity_check(shape, stride_in, stride_out, inplace);
+-    if (axis>=shape.size()) throw std::invalid_argument("bad axis number");
++    if (axis>=shape.size()) h5box_fail("bad axis number");
+     }
+ 
+ #ifdef POCKETFFT_NO_MULTITHREADING
+@@ -781,7 +791,7 @@
+       {
+       lock_t lock(mut_);
+       if (shutdown_)
+-        throw std::runtime_error("Work item submitted after shutdown");
++        h5box_fail("Work item submitted after shutdown");
+ 
+       ++unscheduled_tasks_;
+ 
+@@ -1589,7 +1599,7 @@
+     POCKETFFT_NOINLINE cfftp(size_t length_)
+       : length(length_)
+       {
+-      if (length==0) throw std::runtime_error("zero-length FFT requested");
++      if (length==0) h5box_fail("zero-length FFT requested");
+       if (length==1) return;
+       factorize();
+       mem.resize(twsize());
+@@ -2398,7 +2408,7 @@
+     POCKETFFT_NOINLINE rfftp(size_t length_)
+       : length(length_)
+       {
+-      if (length==0) throw std::runtime_error("zero-length FFT requested");
++      if (length==0) h5box_fail("zero-length FFT requested");
+       if (length==1) return;
+       factorize();
+       mem.resize(twsize());
+@@ -2523,7 +2533,7 @@
+     POCKETFFT_NOINLINE pocketfft_c(size_t length)
+       : len(length)
+       {
+-      if (length==0) throw std::runtime_error("zero-length FFT requested");
++      if (length==0) h5box_fail("zero-length FFT requested");
+       size_t tmp = (length<50) ? 0 : util::largest_prime_factor(length);
+       if (tmp*tmp <= length)
+         {
+@@ -2560,7 +2570,7 @@
+     POCKETFFT_NOINLINE pocketfft_r(size_t length)
+       : len(length)
+       {
+-      if (length==0) throw std::runtime_error("zero-length FFT requested");
++      if (length==0) h5box_fail("zero-length FFT requested");
+       size_t tmp = (length<50) ? 0 : util::largest_prime_factor(length);
+       if (tmp*tmp <= length)
+         {
+@@ -2945,9 +2955,9 @@
+       {
+       auto nshares = threading::num_threads();
+       if (nshares==1) return;
+-      if (nshares==0) throw std::runtime_error("can't run with zero threads");
++      if (nshares==0) h5box_fail("can't run with zero threads");
+       auto myshare = threading::thread_id();
+-      if (myshare>=nshares) throw std::runtime_error("impossible share requested");
++      if (myshare>=nshares) h5box_fail("impossible share requested");
+       size_t nbase = rem/nshares;
+       size_t additional = rem%nshares;
+       size_t lo = myshare*nbase + ((myshare<additional) ? myshare : additional);
+@@ -2969,7 +2979,7 @@
+       }
+     void advance(size_t n)
+       {
+-      if (rem<n) throw std::runtime_error("underrun");
++      if (rem<n) h5box_fail("underrun");
+       for (size_t i=0; i<n; ++i)
+         {
+         p_i[i] = p_ii;
+@@ -3453,7 +3463,7 @@
+   const stride_t &stride_in, const stride_t &stride_out, const shape_t &axes,
+   int type, const T *data_in, T *data_out, T fct, bool ortho, size_t nthreads=1)
+   {
+-  if ((type<1) || (type>4)) throw std::invalid_argument("invalid DCT type");
++  if ((type<1) || (type>4)) h5box_fail("invalid DCT type");
+   if (util::prod(shape)==0) return;
+   util::sanity_check(shape, stride_in, stride_out, data_in==data_out, axes);
+   cndarr<T> ain(data_in, shape, stride_in);
+@@ -3471,7 +3481,7 @@
+   const stride_t &stride_in, const stride_t &stride_out, const shape_t &axes,
+   int type, const T *data_in, T *data_out, T fct, bool ortho, size_t nthreads=1)
+   {
+-  if ((type<1) || (type>4)) throw std::invalid_argument("invalid DST type");
++  if ((type<1) || (type>4)) h5box_fail("invalid DST type");
+   if (util::prod(shape)==0) return;
+   util::sanity_check(shape, stride_in, stride_out, data_in==data_out, axes);
+   cndarr<T> ain(data_in, shape, stride_in);

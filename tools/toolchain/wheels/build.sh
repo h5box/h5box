@@ -44,7 +44,8 @@
 #   build()    in the image, in <out-dir>/build/<package>: leaves one wheel in $dist.
 #              It has $py (the target interpreter; its bin/ is first on PATH), $src
 #              (where the sources are), $work (its own directory), $dist, $jobs,
-#              and the helpers below: unpack, pip_wheel, meson_cross.
+#              $here (this directory: the recipes' patches), and the helpers
+#              below: unpack, pip_wheel, meson_cross.
 #   check()    in the box after pip install (BusyBox sh, python3 on PATH): uses the
 #              package and fails (non-zero exit, a traceback on stderr) when
 #              something is wrong; its last line is "<package> ok".
@@ -129,16 +130,29 @@ unpack() {
 # pip_wheel <unpacked sdist> [pip arguments]: its wheel into $dist, built with
 # the build tools installed (no isolation, no index, no dependencies). The
 # times in the wheel's zip are the sdist's (its PKG-INFO's): the same sources
-# give the same wheel.
+# give the same wheel. Everything the build printed is in $work/pip-wheel.log;
+# a wasm-ld warning of a signature mismatch there fails the build (a call
+# through the wrong function type traps at run time: docs/toolchain.md, 坑).
 pip_wheel() {
   project=$(cd "$1" && pwd)
   shift
-  SOURCE_DATE_EPOCH=$(stat -c %Y "$project/PKG-INFO") "$py" -m pip wheel --no-build-isolation --no-index --no-deps -w "$dist" "$project" "$@"
+  log="$work/pip-wheel.log"
+  if ! SOURCE_DATE_EPOCH=$(stat -c %Y "$project/PKG-INFO") "$py" -m pip wheel -v --no-build-isolation --no-index --no-deps \
+    -w "$dist" "$project" "$@" >"$log" 2>&1; then
+    tail -n 40 "$log" >&2
+    echo "build.sh $pkg: pip wheel failed (the whole output: $log)" >&2
+    return 1
+  fi
+  if grep -n "signature mismatch" "$log" >&2; then
+    echo "build.sh $pkg: wasm-ld warned of a signature mismatch ($log)" >&2
+    return 1
+  fi
+  grep -c "warning:" "$log" | xargs printf "build.sh $pkg: pip wheel done, %s compiler warnings (in $log)\n"
 }
 # meson_cross <file>: meson's cross file for the box (meson-cross.ini, the
 # target interpreter filled in), for meson-python's --cross-file.
 meson_cross() {
-  sed "s|@PYTHON@|$py|g" "$here/meson-cross.ini" >"$1"
+  sed "s|@BIN@|$work/cross/bin|g" "$here/meson-cross.ini" >"$1"
 }
 
 cd "$work"
