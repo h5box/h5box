@@ -76,15 +76,18 @@ html, body { margin: 0; background: #fff; font: 16px sans-serif; }
 <input id="inp" autocomplete="off"><div id="txt">WWW</div><div id="tall"></div><div id="far"></div>
 <script src="/page.js"></script>
 </body></html>`;
-// The page's script: paints its canvas, keeps a connection to its server, and scrolls when its parent asks.
+// The page's script: paints its canvas, keeps a connection to its server; asked by its parent, focuses its input
+// (capFocus) or scrolls (to capScroll), and says where it is, what its input holds and what has the focus.
 const PAGE_JS = `const c = document.getElementById('cv').getContext('2d');
 c.fillStyle = '#ff0';
 c.fillRect(0, 0, 40, 40);
 new EventSource('/_events?n=100000&ms=200');
 addEventListener('message', (e) => {
-  if (e.data?.capScroll === undefined) return;
-  scrollTo(0, e.data.capScroll);
-  parent.postMessage({ capScrolled: scrollY, path: location.pathname }, '*');
+  if (!e.data?.capAsk) return;
+  if (e.data.capFocus) document.getElementById('inp').focus();
+  if (e.data.capScroll !== undefined) scrollTo(0, e.data.capScroll);
+  const state = { y: scrollY, path: location.pathname, value: document.getElementById('inp').value, focused: document.hasFocus(), active: document.activeElement?.id ?? null };
+  parent.postMessage({ capState: state }, '*');
 });`;
 
 /** Where the checks look, in CSS pixels of the viewport (times `scale`), and what they find there on the known page. */
@@ -141,16 +144,16 @@ const HELPERS = () => {
       f.src = window.cap[name].url;
       document.body.append(f);
     });
-  /** Has the page in iframe `id` scroll to `y`; resolves with where it is, and its path. */
-  window.scrollPreview = ([id, y]) =>
+  /** What the page in iframe `id` says of itself (PAGE_JS), once it has scrolled to `y` if given (or focused its input). */
+  window.askPreview = ([id, y, focus]) =>
     new Promise((resolve) => {
       const win = document.getElementById(id).contentWindow;
       addEventListener('message', function on(e) {
-        if (e.source !== win || e.data?.capScrolled === undefined) return;
+        if (e.source !== win || !e.data?.capState) return;
         removeEventListener('message', on);
-        resolve(e.data);
+        resolve(e.data.capState);
       });
-      win.postMessage({ capScroll: y }, '*');
+      win.postMessage({ capAsk: true, capScroll: y ?? undefined, capFocus: !!focus }, '*');
     });
 };
 
@@ -289,16 +292,21 @@ export default async function ({ page, step, assert, root, browserName }) {
         const empty = await shot(name, id, {}, previewed);
         assert.deepEqual([empty.error, empty.size, empty.dark.input], [undefined, [600, 380], 0], `${name}: ${JSON.stringify(empty)}`);
         for (const [k, [, , want]] of Object.entries(previewed)) assert.equal(empty.colours[k], want, `${name} ${k}: ${JSON.stringify(empty)}`);
-        // Typed as a user types, into the input on the screen.
+        // Typed as a user types, on the keyboard, into the input on the screen. A click there gives the frame the
+        // focus, and in Chromium and WebKit the input too; Firefox's first click into a frame of another origin
+        // leaves the input without it (measured: the body has it), so the page focuses it itself.
         await on(name).mouse.click(INPUT[0] + 20, top + INPUT[1] + 20);
+        await on(name).evaluate((a) => window.askPreview(a), [id, null, true]);
         await on(name).keyboard.type('MMMMM');
+        const after = await on(name).evaluate((a) => window.askPreview(a), [id, null]);
+        assert.deepEqual([after.value, after.active], ['MMMMM', 'inp'], `${name}: the typing did not reach the input: ${JSON.stringify(after)}`);
         const typed = await shot(name, id, {}, {});
         assert.ok(typed.dark.input > 50, `${name}: the typed text: ${JSON.stringify(typed)}`);
-        const at = await on(name).evaluate((a) => window.scrollPreview(a), [id, 1400]);
-        assert.deepEqual(at, { capScrolled: 1400, path: '/' }, name);
+        const at = await on(name).evaluate((a) => window.askPreview(a), [id, 1400]);
+        assert.deepEqual([at.y, at.path], [1400, '/'], name);
         const scrolled = await shot(name, id, {}, { far: [30, 120], top: [30, 30] }, {});
         assert.deepEqual([scrolled.error, scrolled.colours.far, scrolled.colours.top], [undefined, '#880088', '#ffffff'], `${name}: ${JSON.stringify(scrolled)}`);
-        console.log(`  ${name} (${i}): typed ${typed.dark.input} dark pixels in the input; scrolled to ${at.capScrolled} at ${at.path}`);
+        console.log(`  ${name} (${i}): typed ${typed.dark.input} dark pixels in the input; scrolled to ${at.y} at ${at.path}`);
       }
     });
 
@@ -428,6 +436,8 @@ export default async function ({ page, step, assert, root, browserName }) {
         assert.ok(r.ended.every((n) => n >= 1) && ports.every((p) => r.closed.includes(p)), `${name}: ${JSON.stringify(r)}`);
       }
       const x = xoriginUrl.replace(/[.]/g, '\\.');
+      // WebKit writes the address of a fetch it refused as "http: /<host>/…".
+      const xw = x.replace('http://', 'http:(//| /)');
       const expected = [
         // The image of another origin: refused by the downstream policy (img-src, and connect-src for the capture's
         // fetch), and not readable without it (CORS).
@@ -438,7 +448,7 @@ export default async function ({ page, step, assert, root, browserName }) {
         new RegExp(`^Access to fetch at '${x}/x\\.png' from origin '[^']+' has been blocked by CORS policy: `),
         new RegExp(`^Failed to load resource: net::ERR_FAILED \\[${x}/x\\.png\\]$`),
         new RegExp(`^(\\[JavaScript Error: ")?Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at ${x}/x\\.png\\. `),
-        new RegExp(`^(Origin http://[^ ]+ is not allowed by Access-Control-Allow-Origin\\. Status code: 200|Fetch API cannot load ${x}/x\\.png due to access control checks\\.)$`),
+        new RegExp(`^(Origin http://[^ ]+ is not allowed by Access-Control-Allow-Origin\\. Status code: 200|Fetch API cannot load ${xw}/x\\.png due to access control checks\\.)$`),
         new RegExp(`^Failed to load resource: Origin http://[^ ]+ is not allowed by Access-Control-Allow-Origin\\. Status code: 200 \\[${x}/x\\.png\\]$`),
         // The box server's "img-src 'self'": the data: image the document tries before it draws.
         new RegExp(`^(Loading the image 'data:image/svg\\+xml,[^']*' violates the following Content Security Policy directive: "img-src 'self'"|(\\[JavaScript Error: ")?Content-Security-Policy: The page’s settings blocked the loading of a resource \\(img-src\\) at data:image/svg\\+xml|Refused to load data:image/svg\\+xml,\\S* because it does not appear in the img-src directive)`),
