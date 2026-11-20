@@ -105,7 +105,8 @@ interface Common {
 type Body =
   | { type: 'exec'; ppid: number; path: string; argv: string[]; cwd: string }
   | { type: 'exit'; code?: number; signal?: number; cpuMs: number; peakBytes: number; ms: number }
-  | { type: 'command'; kind: 'process' | 'shell'; limits?: GroupLimits }
+  /** `writable`: the mounts whose changes need a grant that it got (docs/local-dir.md). */
+  | { type: 'command'; kind: 'process' | 'shell'; limits?: GroupLimits; writable?: string[] }
   | { type: 'command-end'; ms: number; cpuMs: number; limits?: LimitHit[] }
   | {
       type: 'file';
@@ -363,7 +364,8 @@ export class Audit {
     if (g.helper) return;
     this.groupStarts.set(g.id, hostNow());
     const limits = Object.keys(g.limits).length ? { limits: g.limits } : {};
-    this.push({ type: 'command', pid, cmd: g.id, kind, ...limits });
+    const writable = g.grants.length ? { writable: g.grants.map((grant) => grant.path) } : {};
+    this.push({ type: 'command', pid, cmd: g.id, kind, ...limits, ...writable });
   }
 
   /** A group has ended: reported after what its last process did as it exited (see exit()). */

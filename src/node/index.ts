@@ -8,7 +8,7 @@ import type { HostCommands } from '../api/hostcmd.ts';
 import { mountImage as mountImageBytes, type ImageInfo, type MountedImage } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
 import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
-import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountSource } from '../kernel/service.ts';
+import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountOptions, type MountSource } from '../kernel/service.ts';
 import { networkBackend, networkListener, type NetworkOption } from './net.ts';
 import { DEFAULT_MEMORY_LIMIT_MB, createNodePlatform, type NodePlatformOptions } from './platform.ts';
 
@@ -40,7 +40,7 @@ export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
 export type { ImageInfo } from '../kernel/fs/imagefs.ts';
 export type { ExportInfo, ExportOptions, RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
-export type { MountInfo, MountSource } from '../kernel/service.ts';
+export type { MountInfo, MountOptions, MountSource } from '../kernel/service.ts';
 export { createNodePlatform } from './platform.ts';
 export { DirectBackend, NetSet, PortSet, type DirectOptions, type NetworkOption, type NodeFetchOptions } from './net.ts';
 export { FetchBackend, type FetchFunction, type FetchNetOptions } from '../kernel/net/fetch.ts';
@@ -181,8 +181,8 @@ export function mountImage(kernel: Kernel, image: Uint8Array | Blob, options: { 
  * type: 'host', directory }) or Blobs (fs.openAsBlob()'s, for example),
  * whose files are read and written in place (kernel/fs/extfs.ts).
  */
-export function mount(kernel: Kernel, path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
-  return mountStorage(kernel, path, source, readOnly);
+export function mount(kernel: Kernel, path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
+  return mountStorage(kernel, path, source, options);
 }
 
 /** Unmounts what mount() mounted; EBUSY while a process uses it. */

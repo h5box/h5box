@@ -135,6 +135,8 @@ export interface LiteShellRunOptions {
   signal?: AbortSignal;
   /** Not applied: a lite box has no limits but its shell's own (docs/lite.md). */
   limits?: CommandLimits;
+  /** Mount points of mounts whose changes need a grant that this command gets (ShellRunOptions.writable). */
+  writable?: string[];
 }
 
 /** A command's result, as the agent module's ShellSession gives it (src/agent/shell.ts ShellResult). */
@@ -192,6 +194,7 @@ export class LiteShell {
       timeoutMs: options.timeoutMs ?? this.options.timeoutMs ?? 120_000,
       maxOutputBytes: options.maxOutputBytes ?? this.options.maxOutputBytes,
       signal: options.signal,
+      writable: options.writable,
     });
     if (r.state) this.state = r.state;
     const { stdout, stderr } = r.result;
@@ -312,7 +315,7 @@ export class LiteBox {
   }
 
   /** @internal A shell session's command (LiteShell): from `state`, with the state it ends in. */
-  execShell(command: string, state: ShellState, options: Pick<ExecOptions, 'timeoutMs' | 'maxOutputBytes' | 'signal'>): Promise<{ result: ExecResult<string>; state?: ShellState }> {
+  execShell(command: string, state: ShellState, options: Pick<ExecOptions, 'timeoutMs' | 'maxOutputBytes' | 'signal' | 'writable'>): Promise<{ result: ExecResult<string>; state?: ShellState }> {
     return this.execute(command, state, options, true) as Promise<{ result: ExecResult<string>; state?: ShellState }>;
   }
 
@@ -342,6 +345,7 @@ export class LiteBox {
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
       binary,
       state: keepState,
+      ...(options.writable ? { writable: options.writable } : {}),
     };
     const onAbort = (): void => void this.call('abort', id).catch(() => {});
     options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -464,7 +468,7 @@ export class LiteBox {
    * mount or over one), it hides what the box's memory has there until it is unmounted. Resolves with
    * what its top holds; the rest is read as the box uses it.
    */
-  async mount(path: string, source: LiteMountSource, options: { readOnly?: boolean; git?: boolean } = {}): Promise<MountInfo> {
+  async mount(path: string, source: LiteMountSource, options: { readOnly?: boolean; git?: boolean; writable?: 'always' | 'granted' } = {}): Promise<MountInfo> {
     const why =
       source?.type !== 'directory'
         ? `a lite box mounts directories only ({ type: 'directory', handle }), not ${JSON.stringify(source?.type)}`
@@ -486,10 +490,16 @@ export class LiteBox {
     this.served.add(end);
     // The worker ends it as it unmounts.
     serveAccess({ ...access, close: end }, channel.port1);
-    return this.call<MountInfo>('mount', path, { type: 'directory', port: channel.port2, name: access.name }, readOnly).catch((err) => {
+    // writable: 'granted' goes as an object, which a worker older than this script (a frame's) takes for readOnly.
+    const how = options.writable === undefined || options.writable === 'always' ? readOnly : { readOnly, writable: options.writable };
+    const info = await this.call<MountInfo>('mount', path, { type: 'directory', port: channel.port2, name: access.name }, how).catch((err) => {
       end();
       throw err;
     });
+    if (typeof how === 'boolean' || info.writable !== undefined) return info;
+    // Such a worker mounted it read-only and says nothing of grants: undone and refused, never left looking granted.
+    await this.call('unmount', path).catch(() => {});
+    throw new H5BoxError(`EOPNOTSUPP: the lite box's worker is older than lite.js and has no writable: 'granted' mounts (unmounted ${path})`, E.OPNOTSUPP);
   }
 
   /** Unmounts what mount() mounted at `path`; EBUSY while a command line started in it runs, or a file operation on it is under way. */

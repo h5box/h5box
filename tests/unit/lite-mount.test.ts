@@ -2,8 +2,8 @@
 // and its worker's over a MessageChannel, the page serving the handle to the worker over another port (as in
 // a browser, and in a frame), against the handle of tests/integration/dir-handle.ts over a directory of the
 // host. What the shell and the box's file calls see and change there; scripts that run from it; what the box
-// knows of the tree and when it asks again; read-only mounts and the storage's own errors; where a directory
-// can be mounted, and unmounting; the agent's tools on a mount.
+// knows of the tree and when it asks again; read-only mounts and the storage's own errors; mounts whose changes
+// need a grant; where a directory can be mounted, and unmounting; the agent's tools on a mount.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +12,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { WorkerLink } from '../../src/api/link.ts';
 import { AgentToolkit, runClaudeTool, runTool } from '../../src/agent/index.ts';
-import { LiteBox, startLite } from '../../src/lite/box.ts';
+import { LiteBox, LiteShell, startLite } from '../../src/lite/box.ts';
 import { dirClock, READ_MAX } from '../../src/lite/dirfs.ts';
 import { serveLite } from '../../src/lite/service.ts';
 import { RECHECK_MS } from '../../src/shared/dir-access.ts';
@@ -66,6 +66,8 @@ async function mounted(dir: string, opts: FakeOptions = {}, at = '/home/user', r
   return { box, calls, info, sh, count: (name: string) => calls.get(name) ?? 0, host: (p: string) => fs.readFileSync(path.join(dir, p), 'utf8') };
 }
 
+const hostText = (dir: string, name: string): string => fs.readFileSync(path.join(dir, name), 'utf8');
+
 const failure = (p: Promise<unknown>) =>
   p.then(
     () => 'did not fail',
@@ -79,7 +81,7 @@ describe('lite box: mounted directories', () => {
     await box.writeFile('/home/user/old.txt', 'mine\n');
     const info = await box.mount('/home/user', { type: 'directory', handle: fakeDirHandle(dir) });
     // As a full box's: what the top holds; the rest is read as it is used.
-    assert.deepEqual(info, { path: '/home/user', fstype: 'localdir', files: 1, directories: 2, bytes: 6 });
+    assert.deepEqual(info, { path: '/home/user', fstype: 'localdir', writable: 'always', files: 1, directories: 2, bytes: 6 });
     const sh = async (command: string) => (await box.exec(command, { cwd: '/home/user' })).stdout;
     assert.equal(await sh('ls; cat a.txt; cat src/lib/x.h'), 'a.txt\ndocs\nsrc\nhello\n#x\n');
     assert.equal(await sh('echo hi > new.txt && echo more >> new.txt && cat new.txt'), 'hi\nmore\n');
@@ -338,6 +340,44 @@ describe('lite box: mounted directories', () => {
       const t = await mounted(tempDir(), { refuse: () => name }, `/mnt/${name}`);
       assert.deepEqual(await t.sh('echo x > f; echo on'), { out: 'on\n', err: `bash: f: ${words}\n`, code: 0 }, name);
     }
+  });
+
+  it('lets a command line change a mount whose changes need a grant only with one, its own: the others see it read-only', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n', 'sub/b.txt': 'b\n', 'empty/': '' });
+    const box = await lite();
+    const calls = new Map<string, number>();
+    const at = '/home/user';
+    const info = await box.mount(at, { type: 'directory', handle: fakeDirHandle(dir, { calls }) }, { writable: 'granted' });
+    assert.equal(info.writable, 'granted');
+    const changes = () => ['createWritable', 'createWritable(keep)', 'getFileHandle(create)', 'getDirectoryHandle(create)', 'removeEntry', 'move'].reduce((n, k) => n + (calls.get(k) ?? 0), 0);
+    const before = fs.readdirSync(dir, { recursive: true }).sort();
+    // Without one: every change refused as on a read-only mount, the handle asked none; reading as ever.
+    for (const command of ['echo x > n.txt', 'echo x >> a.txt', ': > a.txt', 'mkdir d', 'rm a.txt', 'rmdir empty', 'mv a.txt c.txt', 'mv /tmp/x n.txt', 'cp a.txt c.txt', 'touch a.txt', 'touch t.txt', 'ln -s a.txt l']) {
+      await box.writeFile('/tmp/x', 'x\n');
+      const r = await box.exec(command, { cwd: at });
+      assert.notEqual(r.exitCode, 0, command);
+      assert.match(r.stderr, /EROFS|[Rr]ead-only/, `${command}: ${r.stderr}`);
+    }
+    assert.equal((await box.exec('cat a.txt sub/b.txt; ls; grep -r b .', { cwd: at })).stdout, 'a\nb\na.txt\nempty\nsub\nsub/b.txt:b\n');
+    assert.deepEqual([changes(), fs.readdirSync(dir, { recursive: true }).sort()], [0, before]);
+    // With one, and the embedder's own calls without any.
+    const granted = await box.exec('echo x > n.txt && mkdir d && mv a.txt d/a.txt && rm sub/b.txt', { cwd: at, writable: [at] });
+    assert.equal(granted.exitCode, 0, granted.stderr);
+    await box.writeFile(`${at}/api.txt`, 'page\n');
+    assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), ['api.txt', 'd', path.join('d', 'a.txt'), 'empty', 'n.txt', 'sub']);
+    // Command lines at once, one with a grant and one without, keep to their own (they interleave at each sleep).
+    const loop = (name: string) => `n=0; for i in 1 2 3 4 5; do echo $i >> ${name} || n=$((n+1)); sleep 0.02; done; echo refused $n`;
+    const [g, u] = await Promise.all([box.exec(loop('g.txt'), { cwd: at, writable: [at] }), box.exec(loop('u.txt'), { cwd: at })]);
+    assert.deepEqual([g.stdout, u.stdout], ['refused 0\n', 'refused 5\n']);
+    assert.equal(hostText(dir, 'g.txt'), '1\n2\n3\n4\n5\n');
+    assert.equal(fs.existsSync(path.join(dir, 'u.txt')), false);
+    // A shell session: the grant holds for the one command it is given with, the next has none.
+    const sh = new LiteShell(box, { cwd: at });
+    assert.equal((await sh.run('echo one > s.txt; cat s.txt', { writable: [at] })).output, 'one\n');
+    assert.match((await sh.run('echo two > s.txt; cat s.txt')).output, /^one\n[\s\S]*Read-only file system/);
+    // What names no mount is refused, as readOnly with granted.
+    assert.equal(await failure(box.exec('true', { writable: ['/tmp'] })), 'H5BoxError EINVAL');
+    assert.equal(await failure(box.mount('/mnt/x', { type: 'directory', handle: fakeDirHandle(tempDir()) }, { readOnly: true, writable: 'granted' })), 'H5BoxError EINVAL');
   });
 
   it('fails with EACCES without the permission, at the mount and once it is taken back', async () => {

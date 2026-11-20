@@ -187,7 +187,7 @@ export default async function ({ page, step, assert, root }) {
   const check = (r, framed) => {
     assert.equal(r.mode, 'lite');
     assert.equal(r.framed, framed);
-    assert.deepEqual(r.info, { path: '/home/user', fstype: 'localdir', files: 1, directories: 2, bytes: 8 });
+    assert.deepEqual(r.info, { path: '/home/user', fstype: 'localdir', writable: 'always', files: 1, directories: 2, bytes: 8 });
     assert.equal(r.listing, 'notes.md\nproj\nskills\n# notes\n');
     assert.equal(r.walk, './notes.md\n./proj/app.sh\n./proj/src/main.c\n./skills/s1/SKILL.md\nproj/src/main.c skills/s1/SKILL.md\n10\n');
     assert.equal(r.walkReads, 0);
@@ -235,7 +235,7 @@ export default async function ({ page, step, assert, root }) {
     if (r.noOpfs) {
       console.log(`  (no OPFS in this browser context, ${r.noOpfs}: its part left out)`);
     } else {
-      assert.deepEqual(r.opfsInfo, { path: '/mnt/opfs', fstype: 'localdir', files: 1, directories: 0, bytes: 20 });
+      assert.deepEqual(r.opfsInfo, { path: '/mnt/opfs', fstype: 'localdir', writable: 'always', files: 1, directories: 0, bytes: 20 });
       assert.equal(r.opfs, 'written by the page\n.:\nd\n\n./d:\ncopy.txt\nmoved.txt\n');
       assert.equal(r.opfsBack, 'box\n');
       assert.equal(r.opfsLater, 'later\n');

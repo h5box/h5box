@@ -342,8 +342,11 @@ export abstract class Toolkit {
     return clip(plainText(text), max, TO_FILE);
   }
 
-  /** Runs a command in the shell session, as a bash tool does. */
-  bash(command: string, options: { timeoutMs?: number; restart?: boolean; signal?: AbortSignal } = {}): Promise<ToolOutput> {
+  /**
+   * Runs a command in the shell session, as a bash tool does. `writable`: mount points of mounts whose changes
+   * need a grant that this command gets (ShellRunOptions.writable): the embedder's to give, never the model's.
+   */
+  bash(command: string, options: { timeoutMs?: number; restart?: boolean; signal?: AbortSignal; writable?: string[] } = {}): Promise<ToolOutput> {
     return guard(async () => {
       const shell = await this.shell();
       if (options.restart) {
@@ -351,7 +354,7 @@ export abstract class Toolkit {
         return 'The shell was restarted: a new one in the first working directory, with nothing of the old one.';
       }
       if (typeof command !== 'string' || command.trim() === '') throw new ToolError('a command is required');
-      return this.describe(await shell.run(command, { timeoutMs: options.timeoutMs, signal: options.signal }), options.timeoutMs);
+      return this.describe(await shell.run(command, { timeoutMs: options.timeoutMs, signal: options.signal, writable: options.writable }), options.timeoutMs);
     });
   }
 
@@ -366,10 +369,11 @@ export abstract class Toolkit {
     // (A remote shell of an older page may not say.)
     const hits = r.limitsHit ?? [];
     for (const hit of hits) notes.push(limitNote(hit));
+    for (const failed of r.writeBackErrors ?? []) notes.push(`What the command wrote to ${failed.replace(/: .*/s, '')} could not be saved: ${failed.replace(/^[^:]*: /, '')}`);
     const text = this.modelText(r.output).replace(/\n$/, '');
     const parts = text !== '' ? [text, ...notes] : notes.length ? notes : ['(no output)'];
     const killed = hits.some((h) => h.kind === 'cpu' && h.scope === 'command');
-    const out = { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null || killed };
+    const out = { content: parts.join('\n'), isError: r.timedOut || r.aborted || r.exitCode === null || killed || !!r.writeBackErrors?.length };
     this.ranCommands(out, [r.cmd]);
     return out;
   }

@@ -34,6 +34,7 @@ export type {
   PortalRequest,
   PortalResponse,
   RunOptions,
+  CommandEnd,
   CommandLimits,
   TerminalOptions,
   XtermLike,

@@ -24,6 +24,13 @@
 // A file removed while open moves to a hidden directory (TRASH) until it is
 // last closed. What else differs from a Linux filesystem is in
 // docs/architecture.md (外部存储) and docs/local-dir.md.
+//
+// On a mount whose changes need a grant (SuperBlock.grants), only processes
+// that hold one get to change it: the checks are the kernel's (Vfs, Limits,
+// Mm ask SuperBlock.ungranted), before anything here changes. When a grant
+// ends, writeBack() puts what was written under it with the storage; nothing
+// of the box's reaches it after that but what the embedder does through the
+// API (and TRASH, emptied when the mount goes).
 
 import {
   IN_ACCESS,
@@ -855,7 +862,11 @@ export class ExtFs extends SuperBlock {
   private finish(): void {
     if (!this.released || this.active.size > 0 || this.closing) return;
     this.closing = true;
-    void this.run(() => this.driver.close())
+    void this.run(async () => {
+      // What waited in TRASH for the mount to go (emptyTrash): the embedder's unmount takes it.
+      if (this.trashed > 0 && this.grants) await this.driver.remove([TRASH], true).catch(() => {});
+      return this.driver.close();
+    })
       .catch((err) => this.log(`closing ${this.fstype}: ${storageError(err).message}`))
       .finally(() => this.resolveClosed());
   }
@@ -933,10 +944,35 @@ export class ExtFs extends SuperBlock {
     };
   }
 
-  /** `file`, removed while open, was last closed: its contents can go now. */
+  /**
+   * `file`, removed while open, was last closed: its contents can go now; where changes need a grant, when the
+   * mount goes (finish()): the last close may come after the grant it was removed under.
+   */
   async emptyTrash(trash: string[]): Promise<void> {
+    if (this.grants) return;
     await this.driver.remove(trash, false);
     if (--this.trashed === 0) await this.driver.remove([TRASH], false).catch(() => {});
+  }
+
+  /**
+   * What the box wrote is put with the storage: a grant to change it ends (limits.ts revoke). The changes
+   * queued so far are made, then what each open file's handle holds back is written (the write-back that
+   * would come at its last close). Resolves with what could not be written ("path: error", from the root).
+   */
+  async writeBack(): Promise<string[]> {
+    await this.drain();
+    const failed: string[] = [];
+    for (const file of [...this.active]) {
+      if (file.parking) await file.parking;
+      const h = file.handle;
+      if (!h?.busy?.()) continue;
+      try {
+        await h.flush();
+      } catch (err) {
+        failed.push(`${file.parent ? file.path().join('/') : file.name}: ${storageError(err).message}`);
+      }
+    }
+    return failed;
   }
 
   /** The storage's side of moving `node` from `from` to `to`; `inside` is what a directory holds. */

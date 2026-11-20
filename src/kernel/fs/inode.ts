@@ -6,7 +6,8 @@ import type { KStat } from '../../shared/kcalls.ts';
 import { HOST_CLOCK, type WallClock } from '../clock.ts';
 import type { File } from './file.ts';
 import type { Watch } from '../inotify.ts';
-import type { Cred, Task } from '../task.ts';
+import type { ResourceGroup } from '../limits.ts';
+import type { Cred, Process, Task } from '../task.ts';
 
 let nextDev = 1;
 
@@ -47,9 +48,27 @@ export abstract class SuperBlock {
   fixedChmod?(inode: Inode, mode: number): void;
   /** Source of file timestamps: the box's wall clock once mounted (Vfs.mount). */
   clock: WallClock = HOST_CLOCK;
+  /**
+   * Changes need a grant (box.mount's writable: 'granted', docs/local-dir.md): the commands (limits.ts)
+   * whose processes may make them now. null: anyone may, as the filesystem's mode says.
+   */
+  grants: Set<ResourceGroup> | null = null;
 
   constructor() {
     this.dev = nextDev++;
+  }
+
+  /**
+   * Whether a change here by `proc` needs a grant it has not got: what it does is refused as on a read-only
+   * filesystem (EROFS). A process holds the grant of its command's group, a shell also the one of the command
+   * it runs (childGroup: its redirections and builtins). null is the kernel, or the embedder through the API,
+   * which need none. The one test of a grant: every check of a change asks it (Vfs.readOnlyAt and the
+   * attributes, Limits.fitWrite and fileSizeTo for open files, Mm for shared mappings).
+   */
+  ungranted(proc: Process | null): boolean {
+    const g = this.grants;
+    if (g === null || proc === null) return false;
+    return !(proc.group !== null && g.has(proc.group)) && !(proc.childGroup !== null && g.has(proc.childGroup));
   }
 
   allocIno(): number {

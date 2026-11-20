@@ -10,7 +10,9 @@
 // - files are read whole when they are read (at most READ_MAX bytes) and written back whole, as
 //   just-bash's interface has them; appending writes the end only;
 // - no links (EPERM); chmod and utimes change nothing; a read-only mount refuses every change (EROFS);
-//   what the storage refuses keeps its errno ("EACCES: …"), which service.ts reads back.
+//   what the storage refuses keeps its errno ("EACCES: …"), which service.ts reads back;
+// - a mount whose changes need a grant (writable: 'granted') is read-only to a command line without one:
+//   it sees the mount through DirFs.ungranted(), the same checks on the same state (DirMounts.withoutGrants).
 // Unlike there: every file shows 0755 (just-bash runs a file only if its mode says it may; a full box
 // runs any and shows 0644), names do not fold case, and no observer tells of changes made outside.
 
@@ -120,6 +122,8 @@ function absolute(path: string): string {
 
 export class DirFs implements IFileSystem {
   readonly readOnly: boolean;
+  /** Changes need a grant (box.mount's writable: 'granted'): command lines without one see ungranted(). */
+  needsGrant = false;
   /** File operations under way (unmounting waits for none: EBUSY). */
   busy = 0;
   /** How long a listing stands (ms). */
@@ -150,6 +154,14 @@ export class DirFs implements IFileSystem {
     const fs = new DirFs(access, readOnly, at);
     await fs.listing([], 'scandir', []);
     return fs;
+  }
+
+  /**
+   * This mount as a command line without a grant sees it: read-only (every change refused with EROFS by the
+   * checks a read-only mount makes), over the same listings, access and changes under way.
+   */
+  ungranted(): DirFs {
+    return new Proxy(this, { get: (dir, key, view) => (key === 'readOnly' ? true : Reflect.get(dir, key, view)) });
   }
 
   /** What the top holds, as the box knows it now. */
@@ -631,9 +643,17 @@ export class DirMounts {
    * hides until it is unmounted; not `/`, nor inside another mount or over one. Errors say their errno
    * first (KErrors, and DirFs's as just-bash's): service.ts reads it back.
    */
-  async mount(path: string, spec: DirSpec, readOnly: boolean): Promise<MountInfo> {
+  async mount(path: string, spec: DirSpec, readOnly: boolean, writable: 'always' | 'granted' = 'always'): Promise<MountInfo> {
     if (spec?.type !== 'directory' || typeof spec.port?.postMessage !== 'function') {
       throw new KError(E.OPNOTSUPP, 'a lite box mounts only directories its page serves (docs/lite.md)');
+    }
+    if (writable !== 'always' && writable !== 'granted') {
+      spec.port.close?.();
+      throw new KError(E.INVAL, `writable: ${String(writable)} is not 'always' or 'granted'`);
+    }
+    if (writable === 'granted' && readOnly) {
+      spec.port.close?.();
+      throw new KError(E.INVAL, "a read-only mount cannot be writable: 'granted'");
     }
     const at = absolute(path);
     try {
@@ -657,9 +677,10 @@ export class DirMounts {
       dir.close();
       throw err;
     }
+    dir.needsGrant = writable === 'granted';
     this.fs.mount(at, dir);
     this.mounted.set(at, dir);
-    const info: MountInfo = { path, fstype: 'localdir', files: 0, directories: 0, bytes: 0 };
+    const info: MountInfo = { path, fstype: 'localdir', writable: readOnly ? 'never' : writable, files: 0, directories: 0, bytes: 0 };
     for (const e of dir.top()) {
       if (e.dir) info.directories++;
       else {
@@ -668,6 +689,23 @@ export class DirMounts {
       }
     }
     return info;
+  }
+
+  /**
+   * What a command line with grants for the mounts at `writable` (mount points; EINVAL for any other path) sees
+   * in front of the box's file system: each mount whose changes need a grant it has not got, read-only.
+   */
+  withoutGrants(writable: unknown): { mountPoint: string; filesystem: IFileSystem }[] {
+    if (writable !== undefined && writable !== null && !Array.isArray(writable)) throw new KError(E.INVAL, 'writable must be a list of mount points');
+    const granted = new Set<string>();
+    for (const p of (writable as unknown[] | null | undefined) ?? []) {
+      const at = typeof p === 'string' && p !== '' ? absolute(p) : '';
+      if (!this.mounted.has(at)) throw new KError(E.INVAL, `writable: ${String(p)} is not where a directory is mounted`);
+      granted.add(at);
+    }
+    const front: { mountPoint: string; filesystem: IFileSystem }[] = [];
+    for (const [at, dir] of this.mounted) if (dir.needsGrant && !granted.has(at)) front.push({ mountPoint: at, filesystem: dir.ungranted() });
+    return front;
   }
 
   /** Whether a directory can be mounted at `at` (EBUSY, EOPNOTSUPP otherwise). */

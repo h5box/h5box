@@ -196,7 +196,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
 
     await step('localdir: a directory handle mounts at /mnt/proj (read as it is used)', async () => {
       const info = await mountOpfs(p, 'localdir-proj', '/mnt/proj', { contents: { 'README.md': 'hello\n' } });
-      assert.deepEqual(info, { path: '/mnt/proj', fstype: 'localdir', files: 1, directories: 0, bytes: 6 });
+      assert.deepEqual(info, { path: '/mnt/proj', fstype: 'localdir', writable: 'always', files: 1, directories: 0, bytes: 6 });
       const r = await ok(p, 'grep " /mnt/proj " /proc/mounts; cat /mnt/proj/README.md');
       assert.equal(r.out, 'directory:localdir-proj /mnt/proj localdir rw,nosuid,nodev,relatime 0 0\nhello\n');
     });
@@ -459,7 +459,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
             `     ${where}: ${Date.now() - t0} ms in all; invalidate() and cat ${r.invalidateMs.toFixed(1)} ms; ls without it, ${r.notYetMs.toFixed(1)} ms later: ${JSON.stringify(r.notYet.out)}`,
           );
           const what = `${where}: ${JSON.stringify(r)}`;
-          assert.deepEqual(r.info, { path: '/mnt/own', fstype: 'localdir', files: 1, directories: 2, bytes: 6 }, what);
+          assert.deepEqual(r.info, { path: '/mnt/own', fstype: 'localdir', writable: 'always', files: 1, directories: 2, bytes: 6 }, what);
           assert.equal(r.served, 1, what);
           assert.deepEqual(r.walk, { code: 0, out: './README.md\n./skills/s/SKILL.md\n./src/a.c\n7\n', err: '' }, what);
           // Sizes from getMetadata(): listing and stat read no file.

@@ -42,6 +42,13 @@ export interface ExecOptions {
    * The result's `limitsHit` says which took effect.
    */
   limits?: CommandLimits;
+  /**
+   * Mount points of mounts whose changes need a grant (box.mount's writable:
+   * 'granted'): this command and everything it starts may change them, until
+   * the command ends; then what it left running may not, and what it wrote
+   * is written back before this resolves (docs/local-dir.md).
+   */
+  writable?: string[];
 }
 
 export interface ExecResult<T extends string | Uint8Array = string> {
@@ -59,6 +66,8 @@ export interface ExecResult<T extends string | Uint8Array = string> {
   durationMs: number;
   /** The limits that took effect while it ran: its own (`limits`) and the box's. Empty if none did. */
   limitsHit: LimitHit[];
+  /** What it wrote under its grants (`writable`) and could not be written back as it ended ("path: error"); only there if something could not. */
+  writeBackErrors?: string[];
 }
 
 export const DEFAULT_MAX_OUTPUT = 1 << 20;
@@ -169,6 +178,7 @@ export async function exec(box: H5Box, command: string | string[], options: Exec
       pid,
       durationMs: Math.round(performance.now() - t0),
       limitsHit: status?.limitsHit ?? [],
+      ...(status?.writeBackErrors ? { writeBackErrors: status.writeBackErrors } : {}),
     };
   };
   if (options.signal?.aborted) return finish(null, 0, false, true);
@@ -196,6 +206,7 @@ export async function exec(box: H5Box, command: string | string[], options: Exec
       options.onStderr?.(d);
     },
     limits: options.limits,
+    writable: options.writable,
   };
   const proc = box.run(path, args, run);
   const pid = await proc.started;

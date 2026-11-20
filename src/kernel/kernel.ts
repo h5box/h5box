@@ -90,7 +90,7 @@ import { installWebCodecs } from './webcodecs.ts';
 // --- webcodecs (end) ---
 // --- limits (begin) ---
 import { CpuAccounting } from './acct.ts';
-import { Limits, type BoxLimits, type GroupLimits, type ResourceGroup } from './limits.ts';
+import { Limits, type BoxLimits, type Grant, type GroupLimits, type ResourceGroup } from './limits.ts';
 // --- limits (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
@@ -181,6 +181,8 @@ export interface SpawnOptions {
   // --- limits (end) ---
   /** A helper of the kernel's (net/backend-kernel.ts): it and its children are left out of the audit record. */
   helper?: boolean;
+  /** Mounts whose changes need a grant that its group gets until it exits (limits.ts revoke). */
+  grants?: Grant[];
 }
 
 const sigbit = (sig: number): bigint => 1n << BigInt(sig - 1);
@@ -554,7 +556,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   chmodPath(path: string, mode: number): void {
     const inode = this.vfs.resolveInode(this.hostCtx, this.vfs.root, path, true, null);
-    this.vfs.chmod(inode, this.hostCred, mode);
+    this.vfs.chmod(inode, this.hostCred, mode, null);
     if (this.audit) this.audit.changedAt(null, 'chmod', this.vfs.walk(this.hostCtx, this.vfs.root, path, true, null).path, { mode });
   }
 
@@ -901,7 +903,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.extraBytes = 0;
     proc.memory = memory && memory.memory;
     proc.mm = memory && new Mm(memory.memory, image.initialPages * A.WASM_PAGE_SIZE, memory.maxPages * A.WASM_PAGE_SIZE);
-    if (proc.mm) proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
+    if (proc.mm) {
+      proc.mm.limit = (bytes) => this.limits.grow(proc, bytes);
+      proc.mm.mayChange = (sb) => !sb.ungranted(proc);
+    }
     // With thread reserves (WebKit), a memory larger than the pool keeps when written all over is an earlier
     // image's (spawnThread): this image holds the rest as one too, and gives it back written only as far as it went.
     const large = (proc.mm?.memory.buffer.byteLength ?? 0) > POOL_MAX_MEMORY_BYTES;
@@ -997,7 +1002,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.procs.set(proc.pid, proc);
     proc.parent = this.init;
     this.init.children.add(proc);
-    this.limits.join(proc, this.limits.newGroup(proc.pid, opts.limits, opts.helper));
+    const group = this.limits.newGroup(proc.pid, opts.limits, opts.helper, opts.grants);
+    group.leader = proc;
+    this.limits.join(proc, group);
     for (const [resource, limit] of Object.entries(opts.rlimits ?? {})) this.limits.set(proc, Number(resource), limit);
     const task = new Task(proc.pid, proc);
     this.addTask(task);
@@ -1101,6 +1108,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     child.memory = memory;
     child.mm = parent.mm!.clone(memory, maxPages * A.WASM_PAGE_SIZE);
     child.mm.limit = (bytes) => this.limits.grow(child, bytes);
+    child.mm.mayChange = (sb) => !sb.ungranted(child);
 
     this.procs.set(child.pid, child);
     parent.children.add(child);

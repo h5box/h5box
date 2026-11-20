@@ -13,7 +13,9 @@
 // munmap() and exit write back the bytes that changed since the mapping
 // last wrote back, so processes that change different parts of one file
 // all leave their changes in it. Named semaphores, which musl keeps in such
-// a mapping, are the kernel's (sys/psem.ts).
+// a mapping, are the kernel's (sys/psem.ts). On a mount whose changes need a
+// grant the process has not got (fs/inode.ts SuperBlock.ungranted), msync()
+// fails with EROFS and munmap() and exit drop what changed.
 //
 // So a process that maps a file shared while another live process has it
 // mapped shared, either of them writable, would not see the other's writes
@@ -26,7 +28,7 @@
 import { MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, MREMAP_MAYMOVE, PAGE_SIZE, PROT_WRITE, WASM_PAGE_SIZE } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { pathToString, type File } from './fs/file.ts';
-import type { Inode } from './fs/inode.ts';
+import type { Inode, SuperBlock } from './fs/inode.ts';
 
 interface Range {
   addr: number;
@@ -76,6 +78,8 @@ export class Mm {
    * refuse with ENOMEM (limits.ts).
    */
   limit: ((bytes: number) => void) | null = null;
+  /** Whether the process may change files of a filesystem now (a grant it may lack: SuperBlock.ungranted); set by the kernel. */
+  mayChange: ((sb: SuperBlock) => boolean) | null = null;
   /** Free ranges inside [base, end), sorted by address and coalesced. */
   private free: Range[] = [];
   private shared: SharedMapping[] = [];
@@ -316,9 +320,14 @@ export class Mm {
     this.free.splice(i, 0, { addr, len });
   }
 
-  /** Writes the runs of bytes in [from, to) that changed since the mapping last wrote back. */
-  private writeBack(m: SharedMapping, from: number, to: number): void {
-    if (!m.writable) return;
+  /**
+   * Writes the runs of bytes in [from, to) that changed since the mapping last wrote back; false (and writes
+   * nothing) where the process may not change the file now (mayChange).
+   */
+  private writeBack(m: SharedMapping, from: number, to: number): boolean {
+    if (!m.writable || m.addr + m.len <= from || m.addr >= to) return true;
+    const sb = m.file.inode?.sb;
+    if (sb && this.mayChange && !this.mayChange(sb)) return false;
     const end = Math.min(m.addr + m.len, to);
     const mem = this.bytes;
     const synced = m.synced;
@@ -335,6 +344,7 @@ export class Mm {
       }
       synced.set(bytes, run - m.addr);
     }
+    return true;
   }
 
   private unmapShared(addr: number, len: number): void {
@@ -365,7 +375,14 @@ export class Mm {
   }
 
   msync(addr: number, len: number): void {
-    for (const m of this.shared) this.writeBack(m, addr, addr + len);
+    let refused = false;
+    for (const m of this.shared) if (!this.writeBack(m, addr, addr + len)) refused = true;
+    if (refused) throw new KError(E.ROFS);
+  }
+
+  /** Writes back what changed in the mappings of files of `sb`: a grant to change them ends (limits.ts revoke). */
+  writeBackTo(sb: SuperBlock): void {
+    for (const m of this.shared) if (m.file.inode?.sb === sb) this.writeBack(m, m.addr, m.addr + m.len);
   }
 
   /** The file and the offset in it that a shared file mapping maps at `addr` (named semaphores). */

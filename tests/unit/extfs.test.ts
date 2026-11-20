@@ -258,10 +258,10 @@ describe('external storage', () => {
     assert.equal(str((d.at(['new', 'b.txt']) as Sparse).read(0, 5)), 'hello');
     // Modes are the storage's (vfat-like): chmod and utimensat succeed and change nothing.
     const inode = t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/new/b.txt', true, null);
-    t.vfs.chmod(inode, t.cred, 0o600);
+    t.vfs.chmod(inode, t.cred, 0o600, null);
     assert.equal(t.stat('/mnt/new/b.txt').mode & 0o7777, 0o755);
     const mtime = inode.mtime;
-    t.vfs.utimes(inode, 0, 0, 0, 0);
+    t.vfs.utimes(inode, 0, 0, 0, 0, null);
     assert.equal(inode.mtime, mtime);
     await idle(t.fs);
     assert.deepEqual(t.errors, []);

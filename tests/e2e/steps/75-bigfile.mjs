@@ -270,7 +270,7 @@ export default async function ({ page, step, assert, capture, has, url, root, re
         const blob = async (p) => (await fetch(origin + p)).blob();
         return window.h5box.mount('/mnt/blobs', { type: 'files', files: [{ path: 'small.txt', blob: await blob('/small.txt') }, { path: 'data/rand.bin', blob: await blob('/data/rand.bin') }] });
       }, files.origin);
-      assert.deepEqual(info, { path: '/mnt/blobs', fstype: 'blobfs', files: 2, directories: 1, bytes: 3 * MiB + 17 + 11 });
+      assert.deepEqual(info, { path: '/mnt/blobs', fstype: 'blobfs', writable: 'never', files: 2, directories: 1, bytes: 3 * MiB + 17 + 11 });
     });
 
     for (const c of BIGFILE_CASES) {

@@ -221,9 +221,9 @@ describe('a directory of the user\'s disk', () => {
     t.vfs.mayAccess(inode, t.cred, A.X_OK);
     t.vfs.mayAccess(inode, { ...t.cred, euid: 1000, uid: 1000 }, A.X_OK);
     // chmod keeps the execute bits only, in the overlay (memory).
-    t.vfs.chmod(inode, t.cred, 0o700);
+    t.vfs.chmod(inode, t.cred, 0o700, null);
     assert.equal(inode.mode & 0o7777, 0o755);
-    t.vfs.chmod(inode, t.cred, 0o600);
+    t.vfs.chmod(inode, t.cred, 0o600, null);
     assert.equal(inode.mode & 0o7777, 0o644);
     assert.deepEqual(t.errors, []);
   });
@@ -929,7 +929,7 @@ describe('a directory of the user\'s disk', () => {
     assert.equal(await t.read('/mnt/real'), 'on disk');
     // The box's own: a link and an execute bit, which a later seed leaves alone; what the seed no longer says goes.
     await t.call(() => t.vfs.symlink(t.ctx, t.cred, 'x.txt', t.vfs.root, '/mnt/mine', null));
-    t.vfs.chmod(t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/a.txt', true, null), t.cred, 0o755);
+    t.vfs.chmod(t.vfs.resolveInode(t.ctx, t.vfs.root, '/mnt/a.txt', true, null), t.cred, 0o755, null);
     seed([{ path: ['deep', 'er', 'tool'], exec: true }]);
     assert.deepEqual(await t.ls('/mnt'), ['a.txt', 'deep', 'mine', 'real', 'run.sh']);
     assert.equal((await t.stat('/mnt/run.sh')).mode & 0o777, 0o644);
@@ -1072,8 +1072,12 @@ describe("H5Box.mount() of a directory: where the handle goes", () => {
     for (const k of kernels) k.stop();
     for (const p of ports) p.close();
   });
-  /** A box whose kernel is behind a port, as in a browser (its calls are structured clones), without a frame. */
-  const workerBox = (): H5Box => {
+  /**
+   * A box whose kernel is behind a port, as in a browser (its calls are structured clones), without a frame;
+   * `older`: a kernel older than h5box.js (a frame's), whose mount() takes the third argument for readOnly
+   * and says nothing of grants.
+   */
+  const workerBox = (older = false): H5Box => {
     const kernel = createKernel({ log: () => {} });
     kernels.push(kernel);
     const { port1, port2 } = new MessageChannel();
@@ -1081,8 +1085,10 @@ describe("H5Box.mount() of a directory: where the handle goes", () => {
     const service = new KernelService(kernel, (event) => port2.postMessage({ type: 'event', event }));
     port2.onmessage = (ev: MessageEvent) => {
       const { id, method, args } = ev.data as { id: number; method: string; args: unknown[] };
+      const old = older && method === 'mount';
       Promise.resolve()
-        .then(() => restarting(() => (service as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...args)))
+        .then(() => restarting(() => (service as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...(old ? [args[0], args[1], !!args[2]] : args))))
+        .then((result) => (old ? { ...(result as object), writable: undefined } : result))
         .then(
           (result) => port2.postMessage({ type: 'result', id, result }),
           (err) => port2.postMessage({ type: 'result', id, error: serializeError(err) }),
@@ -1093,6 +1099,20 @@ describe("H5Box.mount() of a directory: where the handle goes", () => {
     return box;
   };
 
+  it("refuses writable: 'granted' where the kernel is older than h5box.js: the mount, read-only meanwhile, goes again", async () => {
+    const dir = tempDir({ 'a.txt': 'a' });
+    const calls = new Map<string, number>();
+    const box = workerBox(true);
+    const mount = box.mount('/mnt/old', { type: 'directory', handle: fakeDirHandle(dir, { calls }) as unknown as FileSystemDirectoryHandle }, { writable: 'granted', git: false });
+    await assert.rejects(mount, (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && /older than h5box\.js/.test(err.message));
+    assert.equal(await box.exists('/mnt/old/a.txt'), false);
+    assert.equal(['createWritable', 'getFileHandle(create)', 'removeEntry', 'move'].reduce((n, k) => n + (calls.get(k) ?? 0), 0), 0);
+    // writable: 'always' (or none) is what such a kernel has always done.
+    const info = await box.mount('/mnt/old', { type: 'directory', handle: fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle }, { writable: 'always', git: false });
+    assert.equal(info.fstype, 'localdir');
+    await box.unmount('/mnt/old');
+  });
+
   it("serves a handle of the embedder's own over a port from the page where the kernel is in a worker, the browser's own going there", async () => {
     const dir = tempDir({ 'a.txt': 'from the page\n', 'ro/b.txt': 'b' });
     const calls = new Map<string, number>();
@@ -1100,7 +1120,7 @@ describe("H5Box.mount() of a directory: where the handle goes", () => {
     const box = workerBox();
     const served = (box as unknown as { served: Set<unknown> }).served;
     const info = await box.mount('/mnt/own', { type: 'directory', handle: handle as unknown as FileSystemDirectoryHandle }, { git: false });
-    assert.deepEqual(info, { path: '/mnt/own', fstype: 'localdir', files: 1, directories: 1, bytes: 14 });
+    assert.deepEqual(info, { path: '/mnt/own', fstype: 'localdir', writable: 'always', files: 1, directories: 1, bytes: 14 });
     assert.equal(served.size, 1);
     assert.equal(new TextDecoder().decode(await box.readFile('/mnt/own/a.txt')), 'from the page\n');
     await box.writeFile('/mnt/own/new.txt', 'from the box\n');

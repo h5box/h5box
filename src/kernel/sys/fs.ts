@@ -173,14 +173,14 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.fchmod] = (task, fd: number, mode: number) => {
     const file = task.proc.fds.get(fd);
     if (!file.inode) throw new KError(E.INVAL);
-    vfs.chmod(file.inode, task.proc.cred, mode);
+    vfs.chmod(file.inode, task.proc.cred, mode, task);
     k.audit?.changedAt(task, 'chmod', file.path, { mode });
     return 0;
   };
 
   h[K.fchmodat] = (task, dirfd: number, path: string, mode: number, flags: number) => {
     flags &= ~A.AT_SYMLINK_NOFOLLOW;
-    vfs.chmod(inodeAt(task, dirfd, path, flags), task.proc.cred, mode);
+    vfs.chmod(inodeAt(task, dirfd, path, flags), task.proc.cred, mode, task);
     if (k.audit) k.audit.changedAt(task, 'chmod', pathAt(task, dirfd, path, flags), { mode });
     return 0;
   };
@@ -188,13 +188,13 @@ export function installFsSyscalls(k: Kernel): void {
   h[K.fchown] = (task, fd: number, uid: number, gid: number) => {
     const file = task.proc.fds.get(fd);
     if (!file.inode) return 0;
-    vfs.chown(file.inode, task.proc.cred, uid, gid);
+    vfs.chown(file.inode, task.proc.cred, uid, gid, task);
     k.audit?.changedAt(task, 'chown', file.path);
     return 0;
   };
 
   h[K.fchownat] = (task, dirfd: number, path: string, uid: number, gid: number, flags: number) => {
-    vfs.chown(inodeAt(task, dirfd, path, flags), task.proc.cred, uid, gid);
+    vfs.chown(inodeAt(task, dirfd, path, flags), task.proc.cred, uid, gid, task);
     if (k.audit) k.audit.changedAt(task, 'chown', pathAt(task, dirfd, path, flags));
     return 0;
   };
@@ -209,8 +209,8 @@ export function installFsSyscalls(k: Kernel): void {
     } else inode = inodeAt(task, dirfd, path, flags);
     const cred = task.proc.cred;
     if (cred.euid !== 0 && cred.euid !== inode.uid) vfs.mayAccess(inode, cred, A.W_OK);
-    if (!times) vfs.utimes(inode, null, null, 0, 0);
-    else vfs.utimes(inode, times[0], times[2], times[1], times[3]);
+    if (!times) vfs.utimes(inode, null, null, 0, 0, task);
+    else vfs.utimes(inode, times[0], times[2], times[1], times[3], task);
     return 0;
   };
 
@@ -218,13 +218,13 @@ export function installFsSyscalls(k: Kernel): void {
     const file = task.proc.fds.get(fd);
     if (!file.writable) throw new KError(E.INVAL);
     if (size < 0) throw new KError(E.INVAL);
-    if (file.inode?.isRegular) k.limits.fileSizeTo(task, size);
+    if (file.inode?.isRegular) k.limits.fileSizeTo(task, file.inode, size);
     return settle(() => file.truncate(size));
   };
 
   h[K.truncate] = (task, path: string, size: number) => {
     const inode = vfs.resolveInode(task.proc.fs, task.proc.fs.cwd, path, true, task);
-    if (inode.isRegular) k.limits.fileSizeTo(task, size);
+    if (inode.isRegular) k.limits.fileSizeTo(task, inode, size);
     return settle(() => vfs.truncate(inode, task.proc.cred, size));
   };
 
@@ -233,7 +233,7 @@ export function installFsSyscalls(k: Kernel): void {
     if (!file.writable || !file.inode || !file.inode.isRegular) throw new KError(E.BADF);
     if (mode & ~1) throw new KError(E.OPNOTSUPP);
     if (offset < 0 || len <= 0) throw new KError(E.INVAL);
-    k.limits.fileSizeTo(task, offset + len);
+    k.limits.fileSizeTo(task, file.inode, offset + len);
     // FALLOC_FL_KEEP_SIZE (1) preallocates without growing the file: nothing to do.
     if (!(mode & 1) && offset + len > file.inode.size) file.inode.truncate(offset + len);
     return 0;
@@ -241,7 +241,7 @@ export function installFsSyscalls(k: Kernel): void {
 
   h[K.faccessat] = (task, dirfd: number, path: string, mode: number, flags: number) => {
     const inode = inodeAt(task, dirfd, path, flags & (A.AT_SYMLINK_NOFOLLOW | A.AT_EMPTY_PATH));
-    vfs.access(inode, task.proc.cred, mode, (flags & A.AT_EACCESS) !== 0);
+    vfs.access(inode, task.proc.cred, mode, (flags & A.AT_EACCESS) !== 0, task);
     return 0;
   };
 

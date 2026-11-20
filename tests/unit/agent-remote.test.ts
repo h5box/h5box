@@ -318,6 +318,9 @@ describe('calls', () => {
     await assert.rejects(kit.files.list('/'), { name: 'H5BoxError', code: 'EACCES' });
     await assert.rejects(kit.exec('true'), (e: Error) => e instanceof ToolError && /running commands \(exec\) is not allowed/.test(e.message));
     await assert.rejects(kit.call('no.such.op'), { code: 'unknown_op' });
+    // A grant to change a mount is the page's to give (writable): the server cannot ask for one, even where it may run commands.
+    await assert.rejects(kit.exec('true', { writable: ['/mnt'] }), { code: 'not_allowed', message: /writable is the page's to give/ });
+    await assert.rejects(kit.shell().then((sh) => sh.run('true', { writable: ['/mnt'] })), { code: 'not_allowed' });
     // The generic tools turn the refusal into text for the model.
     const { runTool } = await import('../../src/agent/generic.ts');
     assert.deepEqual(await runTool(kit, 'read_file', { path: 'nope' }), { content: 'Error: /root/nope: no such file or directory', isError: true });

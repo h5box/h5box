@@ -51,6 +51,20 @@ export interface ExitStatus {
    * it ended (RunOptions.limits, the box's); only there if one did.
    */
   limitsHit?: LimitHit[];
+  /**
+   * What it and what it started wrote under its grants (RunOptions.writable)
+   * and could not be written back to the storage when it ended ("path: error");
+   * only there if something could not.
+   */
+  writeBackErrors?: string[];
+}
+
+/** What endCommand() says of the command a shell ran. */
+export interface CommandEnd {
+  /** Limits that took effect for it: its own, and the box's. */
+  limitsHit: LimitHit[];
+  /** What it wrote under its grants and could not be written back ("path: error"); only there if something could not. */
+  writeBackErrors?: string[];
 }
 
 /**
@@ -123,6 +137,12 @@ export interface RunOptions {
   onStderr?: (data: Uint8Array) => void;
   /** Limits for the program and everything it starts. */
   limits?: CommandLimits;
+  /**
+   * Mount points of mounts whose changes need a grant (mount()'s writable:
+   * 'granted'): the program and everything it starts may change them until
+   * it exits (docs/local-dir.md). Others: EINVAL.
+   */
+  writable?: string[];
 }
 
 /**
@@ -437,9 +457,9 @@ export class H5Box {
   private readonly link: KernelLink;
   private readonly portalHost: PortalHost;
   private readonly terminals = new Map<number, Terminal>();
-  private readonly waiters = new Map<number, { exit: (status: number, limits: LimitHit[]) => void; fail: (err: Error) => void }>();
+  private readonly waiters = new Map<number, { exit: (status: number, limits: LimitHit[], writeBack?: string[]) => void; fail: (err: Error) => void }>();
   private readonly stdio = new Map<number, { out?: (d: Uint8Array) => void; err?: (d: Uint8Array) => void }>();
-  private readonly earlyExit = new Map<number, [number, LimitHit[]]>();
+  private readonly earlyExit = new Map<number, [number, LimitHit[], string[]?]>();
   private limitListeners: ((event: LimitEvent) => void)[] = [];
   private portalListeners: ((portal: PortalInfo) => void)[] = [];
   private portalCloseListeners: ((port: number) => void)[] = [];
@@ -532,10 +552,10 @@ export class H5Box {
         const waiter = this.waiters.get(event.pid);
         if (waiter) {
           this.waiters.delete(event.pid);
-          waiter.exit(event.status, event.limits);
+          waiter.exit(event.status, event.limits, event.writeBack);
         } else {
           // The exit arrived before spawn() returned the pid to us.
-          this.earlyExit.set(event.pid, [event.status, event.limits]);
+          this.earlyExit.set(event.pid, [event.status, event.limits, event.writeBack]);
         }
         this.stdio.delete(event.pid);
         break;
@@ -625,15 +645,17 @@ export class H5Box {
       stdin: typeof options.stdin === 'string' ? encoder.encode(options.stdin) : options.stdin,
       openStdin: options.openStdin,
       limits: options.limits,
+      writable: options.writable,
     };
     const started = this.link.call<number>('spawn', req);
     const exited = started.then(
       (pid) =>
         new Promise<ExitStatus>((resolve, reject) => {
-          const finish = (status: number, limitsHit: LimitHit[]): void => {
+          const finish = (status: number, limitsHit: LimitHit[], writeBackErrors?: string[]): void => {
             const signal = status & 0x7f;
             const code = signal === 0 ? (status >> 8) & 0xff : null;
-            resolve({ code, signal: signal === 0 ? null : signal, ...(limitsHit.length > 0 ? { limitsHit } : {}) });
+            const failed = writeBackErrors?.length ? { writeBackErrors } : {};
+            resolve({ code, signal: signal === 0 ? null : signal, ...(limitsHit.length > 0 ? { limitsHit } : {}), ...failed });
           };
           const early = this.earlyExit.get(pid);
           if (early !== undefined) {
@@ -697,17 +719,26 @@ export class H5Box {
 
   /**
    * The processes `pid` (a shell) starts from now on, and what they start, go
-   * into a group of their own with `limits`: a command it runs. Until
+   * into a group of their own with `limits`: a command it runs. They, and the
+   * shell itself meanwhile, may change the mounts of `writable` (mount
+   * points of mounts whose changes need a grant; RunOptions.writable). Until
    * endCommand(pid), which says which limits took effect. Resolves with the
    * group's id (usage().groups).
    */
-  startCommand(pid: number, limits: CommandLimits): Promise<number> {
-    return this.link.call<number>('startCommand', pid, limits);
+  startCommand(pid: number, limits: CommandLimits, writable?: string[]): Promise<number> {
+    return this.link.call<number>('startCommand', pid, limits, writable);
   }
 
-  /** Ends startCommand(): resolves with the limits that took effect for that command. */
-  endCommand(pid: number): Promise<LimitHit[]> {
-    return this.link.call<LimitHit[]>('endCommand', pid);
+  /**
+   * Ends startCommand(): the command's grants are revoked, and what it wrote
+   * under them written back. Resolves then, with the limits that took effect
+   * for the command and what could not be written back ("path: error").
+   */
+  async endCommand(pid: number): Promise<CommandEnd> {
+    const r = await this.link.call<LimitHit[] | { limitsHit: LimitHit[]; writeBack?: string[] }>('endCommand', pid, true);
+    // (A kernel older than this script, a frame's, gives the limits alone.)
+    if (Array.isArray(r)) return { limitsHit: r };
+    return { limitsHit: r.limitsHit, ...(r.writeBack?.length ? { writeBackErrors: r.writeBack } : {}) };
   }
 
   /** Called when one of the box's limits or a command's takes effect: at once, then at most once a second for the same limit. */
@@ -870,31 +901,39 @@ export class H5Box {
    * (enablePersistence) leaves mounts alone. What differs from a Linux
    * filesystem: docs/architecture.md, 外部存储.
    */
-  async mount(path: string, source: StorageSource, options: { readOnly?: boolean; git?: boolean } = {}): Promise<MountInfo> {
+  async mount(path: string, source: StorageSource, options: { readOnly?: boolean; git?: boolean; writable?: 'always' | 'granted' } = {}): Promise<MountInfo> {
     const readOnly = options.readOnly ?? false;
-    if (source.type === 'directory') {
-      const info = await this.mountDirectory(path, source, readOnly);
-      // A repository at its root (and git in the box): its index says what the disk cannot hold for the box.
-      if (options.git !== false && (await this.readGitIndex(path).catch(() => null))) this.gitMounts.add(path);
-      return info;
+    // writable: 'granted' goes as an object, which a kernel older than this script (a frame's) takes for readOnly.
+    const how = options.writable === undefined || options.writable === 'always' ? readOnly : { readOnly, writable: options.writable };
+    let info: MountInfo;
+    if (source.type === 'directory') info = await this.mountDirectory(path, source, readOnly, how);
+    else {
+      let spec: MountSource;
+      if (source.type === 'files') {
+        const files = Array.from(source.files, (f) =>
+          f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
+        );
+        spec = { type: 'blobs', files };
+      } else spec = source;
+      info = await this.link.call<MountInfo>('mount', path, spec, how);
     }
-    let spec: MountSource;
-    if (source.type === 'files') {
-      const files = Array.from(source.files, (f) =>
-        f instanceof Blob ? { path: (f as File).webkitRelativePath || (f as File).name, blob: f } : { path: f.path, blob: f.blob },
-      );
-      spec = { type: 'blobs', files };
-    } else spec = source;
-    return this.link.call<MountInfo>('mount', path, spec, readOnly);
+    if (typeof how === 'object' && info.writable === undefined) {
+      // Such a kernel mounted it read-only and says nothing of grants: undone and refused, never left looking granted.
+      await this.link.call('unmount', path).catch(() => {});
+      throw new H5BoxError(`EOPNOTSUPP: the box's kernel is older than h5box.js and has no writable: 'granted' mounts (unmounted ${path})`, E.OPNOTSUPP);
+    }
+    // A repository at the root of a directory (and git in the box): its index says what the disk cannot hold for the box.
+    if (source.type === 'directory' && options.git !== false && (await this.readGitIndex(path).catch(() => null))) this.gitMounts.add(path);
+    return info;
   }
 
-  private async mountDirectory(path: string, source: StorageSource & { type: 'directory' }, readOnly: boolean): Promise<MountInfo> {
+  private async mountDirectory(path: string, source: StorageSource & { type: 'directory' }, readOnly: boolean, how: boolean | object): Promise<MountInfo> {
     const handle = source.handle as unknown as DirHandleLike;
     // The browser's own handle goes to the kernel's worker (cloned) and is used there, with no hop through this page;
     // under Node any object does, the kernel being in this thread.
     if (!this.framed && (this.link.local || browserHandle(handle))) {
       const spec: MountSource = { type: 'directory', handle, local: source.local };
-      return this.link.call<MountInfo>('mount', path, spec, readOnly);
+      return this.link.call<MountInfo>('mount', path, spec, how);
     }
     // Neither a handle to a frame on another origin (it does not deserialize there) nor an object of the embedder's
     // (it does not clone) gets there: this page keeps it and does the box's file operations, over a port, until the
@@ -909,7 +948,7 @@ export class H5Box {
     this.served.add(end);
     serveAccess({ ...access, close: end }, channel.port1);
     const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, local: source.local };
-    return this.link.call<MountInfo>('mount', path, spec, readOnly).catch((err) => {
+    return this.link.call<MountInfo>('mount', path, spec, how).catch((err) => {
       end();
       throw err;
     });

@@ -16,7 +16,10 @@
 // process the shell starts while the command runs, and what those start, stay
 // in it whatever becomes of them (background jobs, setsid, a double fork that
 // leaves them to init, nohup); other commands, other sessions and box.exec()
-// have groups of their own. A command that runs too long is interrupted as ^C
+// have groups of their own. A command run with `writable` may change those
+// mounts (whose changes need a grant): it and the shell itself while it runs,
+// until its run() resolves, by which time what it wrote is written back. A
+// command that runs too long is interrupted as ^C
 // would at a terminal: SIGINT to the shell's process group (an interactive
 // shell drops the rest of the command and goes on; background jobs ignore it,
 // as asynchronous commands do without job control, and keep running), then,
@@ -69,6 +72,13 @@ export interface ShellRunOptions {
   signal?: AbortSignal;
   /** Limits for this command, instead of the session's. */
   limits?: CommandLimits;
+  /**
+   * Mount points of mounts whose changes need a grant (box.mount's writable:
+   * 'granted'): this command, what it starts and the shell's own builtins and
+   * redirections may change them until run() resolves; what it leaves running
+   * may not after that (docs/local-dir.md). The embedder decides, never a model.
+   */
+  writable?: string[];
 }
 
 export interface ShellResult {
@@ -86,6 +96,8 @@ export interface ShellResult {
   durationMs: number;
   /** Limits that took effect while the command ran: its own, and the box's. */
   limitsHit: LimitHit[];
+  /** What it wrote under its grants (`writable`) and could not be written back ("path: error"); only there if something could not. */
+  writeBackErrors?: string[];
   /** The command's id in the box (box.startCommand(); `cmd` in the audit record). */
   cmd?: number;
   /**
@@ -369,6 +381,10 @@ export class ShellSession {
       // Ended (killed, a snapshot restored) before its exit was heard of: the command would wait for nothing.
       restarted = await this.replace(this.lost ?? 'the shell was ended');
     }
+    // First, so that what it is refused (writable that names no such mount: EINVAL) leaves the session as it was.
+    const shellPid = this.shellPid;
+    const group = await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {}, options.writable);
+    this.groups.push(group);
     await this.box.writeFile(`${this.root}/cmd.sh`, command.endsWith('\n') ? command : `${command}\n`);
     const cmd = this.begin(id, limit, options.onOutput);
     // Output of background jobs since the last command comes first.
@@ -377,9 +393,6 @@ export class ShellSession {
       if (b.byteLength) cmd.push(b, stream);
     }
     this.pending = new Command(-1, 64 * 1024);
-    const shellPid = this.shellPid;
-    const group = await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {});
-    this.groups.push(group);
     await this.send(`. ${shq(`${this.root}/cmd.sh`)} </dev/null; __h5box_mark ${id} $?\n`);
 
     let timedOut = false;
@@ -416,7 +429,8 @@ export class ShellSession {
     flush('stdout');
     flush('stderr');
     if (this.current === cmd) this.current = null;
-    const limitsHit = await this.box.endCommand(shellPid).catch(() => []);
+    // Its grants end here: once this resolves, what it wrote is with the storage, and what it left running may change it no more.
+    const { limitsHit, writeBackErrors } = await this.box.endCommand(shellPid).catch(() => ({ limitsHit: [], writeBackErrors: undefined }));
     return {
       output: cmd.all.text(),
       stdout: cmd.out.text(),
@@ -428,6 +442,7 @@ export class ShellSession {
       restarted,
       durationMs: Math.round(performance.now() - t0),
       limitsHit,
+      ...(writeBackErrors ? { writeBackErrors } : {}),
       cmd: group,
       ended,
     };

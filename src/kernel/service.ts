@@ -16,7 +16,7 @@ import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type Imag
 import { MemFile, MemFs } from './fs/memfs.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import type { Kernel } from './kernel.ts';
-import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
+import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
 import type { NetRecord } from './net/backend.ts';
@@ -49,6 +49,8 @@ export interface SpawnRequest {
   openStdin?: boolean;
   /** Limits for the process and everything it starts (limits.ts). */
   limits?: GroupLimits;
+  /** Mount points of mounts whose changes need a grant: it and what it starts may change them until it exits. */
+  writable?: string[];
 }
 
 export interface LazyFileSpec {
@@ -102,11 +104,20 @@ export interface MountInfo {
   path: string;
   /** What /proc/mounts shows: blobfs, opfs, hostfs or localdir. */
   fstype: string;
+  /** Who may change it: anyone, only commands with a grant (MountOptions.writable), or none (read-only). */
+  writable: 'always' | 'granted' | 'never';
   /** Files, directories and their bytes; for a directory, what its top holds (the rest is read as it is used). */
   files: number;
   directories: number;
   bytes: number;
 }
+
+/**
+ * How mount() mounts: `readOnly`, or `writable: 'granted'`, whose changes only the commands given a grant for
+ * it may make (box.exec's and a shell command's `writable`; docs/local-dir.md). A boolean is `readOnly` (what
+ * an older page sends).
+ */
+export type MountOptions = boolean | { readOnly?: boolean; writable?: 'always' | 'granted' };
 
 /** Runs a change to a tree and returns the storage work it started (fs/extfs.ts), if any. */
 function storageWorkOf(change: () => void): Promise<void> | null {
@@ -143,10 +154,36 @@ async function mkdirs(k: Kernel, path: string, mode = 0o755): Promise<void> {
 }
 
 /**
+ * The grants `paths` ask for (writable): each must be where external storage
+ * is mounted (EINVAL otherwise); those whose changes need none are left out.
+ */
+export function grantsFor(k: Kernel, paths: unknown): Grant[] {
+  if (paths === undefined || paths === null) return [];
+  if (!Array.isArray(paths)) throw new KError(E.INVAL, 'writable must be a list of mount points');
+  const grants: Grant[] = [];
+  for (const p of paths) {
+    const path = typeof p === 'string' && p !== '' ? absolute(p) : null;
+    let m: Mount | null = null;
+    try {
+      if (path) m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
+    } catch (err) {
+      if (!(err instanceof KError)) throw err;
+    }
+    if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `writable: ${String(p)} is not where external storage is mounted`);
+    const fs = m.sb;
+    if (fs.grants && !grants.some((g) => g.fs === fs)) grants.push({ fs, path: path! });
+  }
+  return grants;
+}
+
+/**
  * Mounts storage outside the kernel at `path` (created if missing): its
  * files are read and written in place, never copied into memory.
  */
-export async function mountStorage(k: Kernel, path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
+export async function mountStorage(k: Kernel, path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
+  const { readOnly = false, writable = 'always' } = typeof options === 'object' && options !== null ? options : { readOnly: options === true };
+  if (writable !== 'always' && writable !== 'granted') throw new KError(E.INVAL, `writable: ${String(writable)} is not 'always' or 'granted'`);
+  if (writable === 'granted' && (readOnly || source.type === 'blobs')) throw new KError(E.INVAL, "a read-only mount cannot be writable: 'granted'");
   const vfs = k.vfs;
   let driver: ExtDriver;
   let label: string;
@@ -177,6 +214,7 @@ export async function mountStorage(k: Kernel, path: string, source: MountSource,
   }
   const fs = await ExtFs.mount(driver, local);
   fs.log = (message) => k.platform.log('warn', `${fs.fstype} on ${path}: ${message}`);
+  if (writable === 'granted') fs.grants = new Set();
   try {
     await mkdirs(k, path);
     const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
@@ -186,7 +224,7 @@ export async function mountStorage(k: Kernel, path: string, source: MountSource,
     fs.release();
     throw err;
   }
-  const info: MountInfo = { path, fstype: fs.fstype, files: 0, directories: 0, bytes: 0 };
+  const info: MountInfo = { path, fstype: fs.fstype, writable: fs.readOnly ? 'never' : writable, files: 0, directories: 0, bytes: 0 };
   for (const { node } of fs.root.inside()) {
     if (node instanceof ExtFile) {
       info.files++;
@@ -201,6 +239,8 @@ export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) 
   const m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
   if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
   if (inUse(m) || mountBusy(k, m)) throw new KError(E.BUSY, `${path} is in use`);
+  // No grant outlives the mount (where a box's own bind mount keeps it alive, its changes need one all the same).
+  m.sb.grants?.clear();
   k.vfs.removeMount(m);
   await m.sb.closed;
 }
@@ -209,8 +249,11 @@ export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) 
 export type ServiceEvent =
   | { type: 'tty-output'; tty: number; data: Uint8Array }
   | { type: 'stdio'; pid: number; fd: 1 | 2; data: Uint8Array }
-  /** `limits`: those that took effect for the process's group by then (limits.ts). */
-  | { type: 'exit'; pid: number; status: number; limits: LimitHit[] }
+  /**
+   * `limits`: those that took effect for the process's group by then (limits.ts); `writeBack`: what it wrote
+   * under its grants (SpawnRequest.writable) and could not be written back as they were revoked.
+   */
+  | { type: 'exit'; pid: number; status: number; limits: LimitHit[]; writeBack?: string[] }
   | { type: 'limit'; event: LimitEvent }
   /** Events of the audit record, while the embedder subscribes (auditWatch). */
   | { type: 'audit'; events: AuditEvent[] }
@@ -348,6 +391,7 @@ export class KernelService {
 
   async spawn(req: SpawnRequest): Promise<number> {
     const k = this.kernel;
+    const grants = grantsFor(k, req.writable);
     let pid = 0;
     let stdinPipe: Pipe | undefined;
     let writer: PipeEnd | undefined;
@@ -368,6 +412,7 @@ export class KernelService {
         stdout: (data) => this.emit({ type: 'stdio', pid, fd: 1, data }),
         stderr: (data) => this.emit({ type: 'stdio', pid, fd: 2, data }),
         limits: req.limits,
+        grants,
       })
       .catch((err) => {
         writer?.unref();
@@ -376,12 +421,14 @@ export class KernelService {
     pid = proc.pid;
     this.procs.set(pid, proc);
     if (writer) this.stdins.set(pid, writer);
-    void k.waitExit(proc).then((status) => {
+    void k.waitExit(proc).then(async (status) => {
       this.procs.delete(pid);
       this.stdinClose(pid);
       const limits = this.exitLimits.get(pid) ?? [];
       this.exitLimits.delete(pid);
-      this.emit({ type: 'exit', pid, status, limits });
+      // Its grants went with it (limits.ts leave): it has ended once what it wrote is with the storage.
+      const writeBack = (await proc.group?.revoked) ?? [];
+      this.emit({ type: 'exit', pid, status, limits, ...(writeBack.length ? { writeBack } : {}) });
     });
     return pid;
   }
@@ -444,16 +491,26 @@ export class KernelService {
 
   /**
    * Processes that `pid` starts from now on go into a group of their own with
-   * `limits` (a command a shell runs), until endCommand(pid). Returns its id.
+   * `limits` (a command a shell runs), until endCommand(pid); they, and the
+   * shell itself meanwhile, may change the mounts of `writable` (grantsFor).
+   * Returns its id.
    */
-  startCommand(pid: number, limits: GroupLimits): number {
-    return this.kernel.limits.startCommand(this.kernel.findProcess(pid), limits);
+  startCommand(pid: number, limits: GroupLimits, writable?: string[]): number {
+    const proc = this.kernel.findProcess(pid);
+    return this.kernel.limits.startCommand(proc, limits, grantsFor(this.kernel, writable));
   }
 
-  /** Ends startCommand(): returns the limits that took effect for the command's processes. */
-  endCommand(pid: number): LimitHit[] {
+  /**
+   * Ends startCommand(): resolves, once the command's grants are revoked and what it wrote under them is with
+   * the storage, with the limits that took effect for its processes; `details`, as { limitsHit, writeBack }
+   * with what could not be written back (a page older than grants asks without it, and gets the limits alone).
+   */
+  async endCommand(pid: number, details = false): Promise<LimitHit[] | { limitsHit: LimitHit[]; writeBack?: string[] }> {
     const proc = this.kernel.procs.get(pid);
-    return proc ? this.kernel.limits.endCommand(proc) : [];
+    const group = proc?.childGroup;
+    const limitsHit = proc ? this.kernel.limits.endCommand(proc) : [];
+    const writeBack = (await group?.revoked) ?? [];
+    return details ? { limitsHit, ...(writeBack.length ? { writeBack } : {}) } : limitsHit;
   }
 
   /** Memory, CPU time and threads of each process, of each group and of the box; what its limits refused (limits.ts). */
@@ -778,8 +835,8 @@ export class KernelService {
   // --- external storage (begin) ---
 
   /** See mountStorage(). */
-  async mount(path: string, source: MountSource, readOnly = false): Promise<MountInfo> {
-    const info = await mountStorage(this.kernel, path, source, readOnly);
+  async mount(path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
+    const info = await mountStorage(this.kernel, path, source, options);
     const fs = this.extFs(path);
     if (fs.shared) fs.onOutsideChange = (p) => this.emit({ type: 'outside-change', path: `${path.replace(/\/+$/, '')}/${p.join('/')}` });
     return info;

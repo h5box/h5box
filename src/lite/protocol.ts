@@ -49,6 +49,8 @@ export interface LiteExecRequest {
   binary?: boolean;
   /** Give back the working directory and variables at the end (a shell session's next command starts from them). */
   state?: boolean;
+  /** Mount points of mounts whose changes need a grant that this command line gets (ExecOptions.writable). */
+  writable?: string[];
 }
 
 export interface LiteExecReply {

@@ -214,9 +214,10 @@ export class Vfs {
     return this.table[0];
   }
 
-  /** Whether writes under a resolved path are refused (read-only filesystem or mount). */
-  readOnlyAt(at: Path): boolean {
-    return at[at.length - 1].inode.sb.readOnly || (this.mountOf(at).flags & MS_RDONLY) !== 0;
+  /** Whether changes under a resolved path are refused to `task`: a read-only filesystem or mount, or a grant it has not got. */
+  readOnlyAt(at: Path, task: Task | null): boolean {
+    const sb = at[at.length - 1].inode.sb;
+    return sb.readOnly || sb.ungranted(task && task.proc) || (this.mountOf(at).flags & MS_RDONLY) !== 0;
   }
 
   /** Follows mounts stacked on `inode` to the node that is visible there. */
@@ -358,9 +359,9 @@ export class Vfs {
     return this.cross(child);
   }
 
-  private checkWritableDir(dir: Path, cred: Cred): Inode {
+  private checkWritableDir(dir: Path, cred: Cred, task: Task | null): Inode {
     const d = dir[dir.length - 1].inode;
-    if (this.readOnlyAt(dir)) throw new KError(E.ROFS);
+    if (this.readOnlyAt(dir, task)) throw new KError(E.ROFS);
     this.mayAccess(d, cred, W_OK | X_OK);
     return d;
   }
@@ -397,7 +398,7 @@ export class Vfs {
           if (flags & O_EXCL) throw new KError(E.EXIST);
         } else {
           if (mustBeDir) throw new KError(E.ISDIR);
-          const d = this.checkWritableDir(dir, cred);
+          const d = this.checkWritableDir(dir, cred, task);
           child = d.create(name, mode & ~ctx.umask & 0o7777, cred);
           created = true;
         }
@@ -434,7 +435,7 @@ export class Vfs {
     }
     if (!child) {
       if (mustBeDir) throw new KError(E.ISDIR);
-      const d = this.checkWritableDir(tdir, cred);
+      const d = this.checkWritableDir(tdir, cred, task);
       child = d.create(name, mode & ~ctx.umask & 0o7777, cred);
       created = true;
     }
@@ -473,7 +474,7 @@ export class Vfs {
       if (acc !== O_RDONLY) mask |= W_OK;
       this.mayAccess(inode, cred, mask);
     }
-    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path)) throw new KError(E.ROFS);
+    if (acc !== O_RDONLY && inode.isRegular && this.readOnlyAt(path, task)) throw new KError(E.ROFS);
 
     let truncated = false;
     if (inode.isRegular) {
@@ -517,7 +518,7 @@ export class Vfs {
     const { dir, name } = this.walkParent(ctx, base, path, task);
     if (Vfs.specialName(name)) throw new KError(E.EXIST);
     if (this.child(dir, name, task)) throw new KError(E.EXIST);
-    const d = this.checkWritableDir(dir, cred);
+    const d = this.checkWritableDir(dir, cred, task);
     const inode = d.mkdir(name, mode & ~ctx.umask & 0o7777, cred);
     this.audit?.changed(task, 'mkdir', dir, name);
     return inode;
@@ -535,7 +536,7 @@ export class Vfs {
     const { dir, name, mustBeDir } = this.walkParent(ctx, base, path, task);
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);
-    const d = this.checkWritableDir(dir, cred);
+    const d = this.checkWritableDir(dir, cred, task);
     const type = mode & S_IFMT || S_IFREG;
     const inode = d.mknod(name, type | (mode & ~ctx.umask & 0o7777), rdev, cred);
     this.audit?.changed(task, type === S_IFREG ? 'create' : 'mknod', dir, name);
@@ -547,7 +548,7 @@ export class Vfs {
     const { dir, name, mustBeDir } = this.walkParent(ctx, base, path, task);
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);
-    const d = this.checkWritableDir(dir, cred);
+    const d = this.checkWritableDir(dir, cred, task);
     const inode = d.symlink(name, target, cred);
     this.audit?.changed(task, 'symlink', dir, name, { target });
     return inode;
@@ -569,7 +570,7 @@ export class Vfs {
     const { dir, name, mustBeDir } = this.walkParent(ctx, newBase, newPath, task);
     if (Vfs.specialName(name) || this.child(dir, name, task)) throw new KError(E.EXIST);
     if (mustBeDir) throw new KError(E.NOENT);
-    const d = this.checkWritableDir(dir, cred);
+    const d = this.checkWritableDir(dir, cred, task);
     d.link(name, src);
     this.audit?.changed(task, 'link', dir, name, { target: pathToString(from.path) });
   }
@@ -583,7 +584,7 @@ export class Vfs {
     if (this.mounts.has(raw)) throw new KError(E.BUSY);
     if (raw.isDir) throw new KError(E.ISDIR);
     if (mustBeDir) throw new KError(E.NOTDIR);
-    this.checkWritableDir(dir, cred);
+    this.checkWritableDir(dir, cred, task);
     d.unlink(name);
     this.audit?.changed(task, 'unlink', dir, name);
   }
@@ -598,7 +599,7 @@ export class Vfs {
     if (!raw) throw new KError(E.NOENT);
     if (this.mounts.has(raw)) throw new KError(E.BUSY);
     if (!raw.isDir) throw new KError(E.NOTDIR);
-    this.checkWritableDir(dir, cred);
+    this.checkWritableDir(dir, cred, task);
     d.rmdir(name);
     this.audit?.changed(task, 'rmdir', dir, name);
   }
@@ -625,8 +626,8 @@ export class Vfs {
     const dst = toDir.lookup(to.name, task);
     if (dst && this.mounts.has(dst)) throw new KError(E.BUSY);
     if (fromDir.sb !== toDir.sb) throw new KError(E.XDEV);
-    this.checkWritableDir(from.dir, cred);
-    this.checkWritableDir(to.dir, cred);
+    this.checkWritableDir(from.dir, cred, task);
+    this.checkWritableDir(to.dir, cred, task);
     // Moving a directory into one of its own descendants is not allowed.
     if (src.isDir && to.dir.some((n) => n.inode === src)) throw new KError(E.INVAL);
     fromDir.rename(from.name, toDir, to.name, flags);
@@ -640,21 +641,23 @@ export class Vfs {
     return inode.readlink(task);
   }
 
-  chmod(inode: Inode, cred: Cred, mode: number): void {
+  chmod(inode: Inode, cred: Cred, mode: number, task: Task | null): void {
     if (cred.euid !== 0 && cred.euid !== inode.uid) throw new KError(E.PERM);
-    if (inode.sb.readOnly) throw new KError(E.ROFS);
+    if (inode.sb.readOnly || inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return inode.sb.fixedChmod?.(inode, mode);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = inode.sb.clock.now();
     fsnotify(inode, IN_ATTRIB);
   }
 
-  chown(inode: Inode, cred: Cred, uid: number, gid: number): void {
+  chown(inode: Inode, cred: Cred, uid: number, gid: number, task: Task | null): void {
     if (cred.euid !== 0) {
       const changingUid = uid !== -1 && uid !== inode.uid;
       const allowedGid = gid === -1 || gid === cred.egid || cred.groups.includes(gid);
       if (changingUid || cred.euid !== inode.uid || !allowedGid) throw new KError(E.PERM);
     }
+    // (A read-only filesystem has always let chown and utimensat pass: it keeps no owners or times to change.)
+    if (inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
@@ -663,7 +666,8 @@ export class Vfs {
   }
 
   /** `atime`/`mtime` are ms since the epoch, or UTIME_NOW / UTIME_OMIT markers. */
-  utimes(inode: Inode, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number): void {
+  utimes(inode: Inode, atime: number | null, mtime: number | null, atimeFlag: number, mtimeFlag: number, task: Task | null): void {
+    if (inode.sb.ungranted(task && task.proc)) throw new KError(E.ROFS);
     if (inode.sb.fixedAttrs) return;
     const now = inode.sb.clock.now();
     if (atimeFlag === UTIME_NOW || atime === null) inode.atime = now;
@@ -689,10 +693,11 @@ export class Vfs {
     inode.truncate(size);
   }
 
-  access(inode: Inode, cred: Cred, mode: number, useEffective: boolean): void {
+  access(inode: Inode, cred: Cred, mode: number, useEffective: boolean, task: Task | null): void {
     if (mode === 0) return;
     const c: Cred = useEffective ? cred : { ...cred, euid: cred.uid, egid: cred.gid };
-    if (mode & W_OK && inode.sb.readOnly && (inode.isRegular || inode.isDir)) throw new KError(E.ROFS);
+    const refused = inode.sb.readOnly || inode.sb.ungranted(task && task.proc);
+    if (mode & W_OK && refused && (inode.isRegular || inode.isDir)) throw new KError(E.ROFS);
     this.mayAccess(inode, c, mode & 7);
   }
 }

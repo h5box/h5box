@@ -4,11 +4,15 @@
 // stays in the group even when its parent is gone (as in a cgroup). The checks
 // sit where processes, threads and memory grow; files are charged in
 // fs/memfs.ts and CPU time is sampled in acct.ts. docs/limits.md says what
-// each limit means, how it is measured and how it differs from Linux.
+// each limit means, how it is measured and how it differs from Linux. A group
+// may also hold grants to change mounts whose changes need one (revoke();
+// docs/local-dir.md).
 
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
+import type { ExtFs } from './fs/extfs.ts';
 import type { File } from './fs/file.ts';
+import type { Inode } from './fs/inode.ts';
 import type { FsQuota } from './fs/memfs.ts';
 import type { Kernel } from './kernel.ts';
 import type { Cred, Process, Rlimit, Task } from './task.ts';
@@ -95,6 +99,12 @@ function defaultRlimit(resource: number, tasks: bigint): [bigint, bigint] {
   }
 }
 
+/** A mount whose changes need a grant (SuperBlock.grants), granted to a command: its storage and its mount point. */
+export interface Grant {
+  fs: ExtFs;
+  path: string;
+}
+
 /** A command and what it starts: the processes the host starts (SpawnOptions.limits) and their descendants. */
 export class ResourceGroup {
   /** The pid of the process the host started it with. */
@@ -112,6 +122,12 @@ export class ResourceGroup {
   open = false;
   /** A helper the kernel started (SpawnOptions.helper): left out of the audit record. */
   helper = false;
+  /** Mounts its processes may change until revoke() (box.exec's and a shell command's `writable`). */
+  grants: Grant[] = [];
+  /** The process the host started it with (SpawnOptions): its exit revokes the grants. */
+  leader: Process | null = null;
+  /** Once its grants are revoked: resolves with what was written under them and could not be written back. */
+  revoked: Promise<string[]> | null = null;
   readonly hits: Partial<Record<LimitKind, number>> = {};
   /** The box's hits when the group started: its report counts those since. */
   readonly boxHitsAtStart: Partial<Record<LimitKind, number>>;
@@ -245,33 +261,43 @@ export class Limits implements FsQuota {
   /** Ids of the groups commands of a shell go in (childGroup): below those of the host's processes (their pids). */
   private nextCommand = -1;
 
-  /** A group for a process the host starts with `limits` (its pid is the group's id), or with none, for a command. */
-  newGroup(id: number | null, limits: GroupLimits = {}, helper = false): ResourceGroup {
+  /**
+   * A group for a process the host starts with `limits` (its pid is the group's id), or with none, for a
+   * command; its processes may change the mounts of `grants` until revoke().
+   */
+  newGroup(id: number | null, limits: GroupLimits = {}, helper = false, grants: Grant[] = []): ResourceGroup {
     const g = new ResourceGroup(id !== null && !this.groups.has(id) ? id : this.nextCommand--, limits, this.hits);
     g.helper = helper;
+    g.grants = grants;
+    for (const { fs } of grants) fs.grants?.add(g);
     this.groups.set(g.id, g);
     if (id !== null) this.k.audit?.commandStart(g, id, 'process');
     return g;
   }
 
   /**
-   * What `proc` starts from now on goes into a new group with `limits` (a
-   * command a shell runs), until endCommand(); returns the group's id.
+   * What `proc` starts from now on goes into a new group with `limits` and
+   * `grants` (a command a shell runs, which the shell's own changes count as
+   * part of: SuperBlock.ungranted), until endCommand(); returns the group's id.
    */
-  startCommand(proc: Process, limits: GroupLimits): number {
+  startCommand(proc: Process, limits: GroupLimits, grants: Grant[] = []): number {
     this.endCommand(proc);
-    const g = (proc.childGroup = this.newGroup(null, limits));
+    const g = (proc.childGroup = this.newGroup(null, limits, false, grants));
     g.open = true;
     this.k.audit?.commandStart(g, proc.pid, 'shell');
     return g.id;
   }
 
-  /** What `proc` starts goes into its own group again; returns the limits the command's group met. */
+  /**
+   * What `proc` starts goes into its own group again, and the command's grants
+   * are revoked (its `revoked`); returns the limits the command's group met.
+   */
   endCommand(proc: Process): LimitHit[] {
     const g = proc.childGroup;
     if (!g) return [];
     proc.childGroup = null;
     g.open = false;
+    g.revoked = this.revoke(g);
     this.dropIfEmpty(g);
     return this.groupHits(g);
   }
@@ -281,16 +307,38 @@ export class Limits implements FsQuota {
     group?.procs.add(proc);
   }
 
-  /** A member has exited: its CPU time stays the group's; an empty group goes. */
+  /** A member has exited: its CPU time stays the group's; an empty group goes. The leader takes the grants with it. */
   leave(proc: Process): void {
     this.endCommand(proc);
     proc.peakBytes = Math.max(proc.peakBytes, this.memoryOf(proc));
     proc.extraBytes = 0;
     const g = proc.group;
     if (!g) return;
+    if (g.leader === proc) g.revoked = this.revoke(g);
     g.exitedCpuMs += this.k.acct.cpuMs(proc);
     g.procs.delete(proc);
     this.dropIfEmpty(g);
+  }
+
+  /**
+   * Takes `group`'s grants back (its command ended): what its processes have
+   * in their shared mappings of those mounts is written back while they may
+   * still, and from then on what they change there fails with EROFS, as on a
+   * read-only mount. Resolves once what was written under the grants is with
+   * the storage (ExtFs.writeBack), with what could not be ("path: error").
+   */
+  revoke(group: ResourceGroup): Promise<string[]> {
+    const grants = group.grants;
+    if (grants.length === 0) return Promise.resolve([]);
+    group.grants = [];
+    for (const { fs } of grants) {
+      for (const p of group.procs) p.mm?.writeBackTo(fs);
+      fs.grants?.delete(group);
+    }
+    // Once the exit under way, if it is the leader's that ends the grants, has closed its files (their write-back is then queued first).
+    return Promise.resolve()
+      .then(() => Promise.all(grants.map(({ fs, path }) => fs.writeBack().then((failed) => failed.map((f) => `${path === '/' ? '' : path}/${f}`)))))
+      .then((failed) => failed.flat());
   }
 
   private dropIfEmpty(g: ResourceGroup): void {
@@ -442,14 +490,17 @@ export class Limits implements FsQuota {
   fitWrite(task: Task, file: File, pos: number, data: Uint8Array): Uint8Array {
     const inode = file.inode;
     if (!inode || !inode.isRegular || data.byteLength === 0) return data;
+    // Open for writing under a grant that is gone, or by another command: as on a read-only mount.
+    if (inode.sb.ungranted(task.proc)) throw new KError(E.ROFS);
     const at = file.flags & A.O_APPEND ? inode.size : pos < 0 ? file.pos : pos;
     const n = this.fileSize(task, at, data.byteLength);
     if (file.audit) file.audit.bytes += n;
     return n === data.byteLength ? data : data.subarray(0, n);
   }
 
-  /** truncate(), ftruncate(), fallocate() to `size`: SIGXFSZ and EFBIG past RLIMIT_FSIZE. */
-  fileSizeTo(task: Task, size: number): void {
+  /** truncate(), ftruncate(), fallocate() of `inode` to `size`: EROFS without a grant it needs (fitWrite), SIGXFSZ and EFBIG past RLIMIT_FSIZE. */
+  fileSizeTo(task: Task, inode: Inode, size: number): void {
+    if (inode.sb.ungranted(task.proc)) throw new KError(E.ROFS);
     const limit = this.rlimit(task.proc, A.RLIMIT_FSIZE).cur;
     if (limit !== INF && BigInt(size) > limit) throw this.fileTooLarge(task);
   }

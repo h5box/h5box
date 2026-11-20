@@ -8,6 +8,10 @@
 //   gaps memory          prints the total memory sysinfo() and /proc/meminfo agree on
 //   gaps reset PORT      connects to 10.0.2.2:PORT (the host, through the network
 //                        backend), sends "x" and closes with SO_LINGER at zero
+//   gaps map FILE [GO]   maps the first 16 bytes of FILE shared and writes "during" there (prints
+//                        "map: during"); once the file GO is there (at once without it), " after"
+//                        behind it; then prints what msync() and munmap() return (a mount whose
+//                        changes need a grant)
 #include "wali.h"
 
 #define SO_LINGER 13
@@ -555,6 +559,28 @@ static void test_shared_file_mapping(void) {
   print("shared mappings ok\n");
 }
 
+// --- a mapping that outlives a grant -------------------------------------------------------
+
+/** gaps map FILE [GO]: what a grant's end (docs/local-dir.md) does to a shared mapping written before and after. */
+static int map_until(const char *file, const char *go) {
+  int fd = (int)sys_open(file, O_RDWR, 0);
+  if (fd < 0) {
+    print("map: open %d\n", fd);
+    return 1;
+  }
+  i64 at = sys_mmap(NULL, 16, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  CHECK(at > 0);
+  char *m = (char *)(usize)at;
+  memcpy(m, "during", 6);
+  print("map: during\n");
+  while (go && sys_access(go, 0) != 0) sleep_ms(20);
+  memcpy(m + 6, " after", 6);
+  print("map: msync %d\n", (int)sys_msync(m, 16, MS_SYNC));
+  print("map: munmap %d\n", (int)sys_munmap(m, 16));
+  sys_close(fd);
+  return 0;
+}
+
 // --- memory -------------------------------------------------------------------------------
 
 static char meminfo[4096];
@@ -604,6 +630,7 @@ int app_main(int argc, char **argv) {
     for (char *p = argv[2]; *p; p++) port = port * 10 + (*p - '0');
     return reset_outside(port);
   }
+  if (argc > 2 && !strcmp(argv[1], "map")) return map_until(argv[2], argc > 3 ? argv[3] : NULL);
   test_rights();
   test_copy_file_range();
   test_sockopts();

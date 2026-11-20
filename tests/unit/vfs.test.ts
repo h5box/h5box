@@ -115,13 +115,13 @@ describe('virtual filesystem', () => {
     const user: Cred = { uid: 1000, euid: 1000, suid: 1000, gid: 1000, egid: 1000, sgid: 1000, groups: [1000] };
     mkdir('/private');
     await write('/private/secret', 'root only');
-    vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/private/secret', true, null), root, 0o600);
+    vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/private/secret', true, null), root, 0o600, null);
     await assert.rejects(() => read('/private/secret', user), /EACCES/);
     await assert.rejects(() => write('/private/new', 'x', user), /EACCES/);
     assert.throws(() => vfs.unlink(ctx, user, vfs.root, '/private/secret', null), /EACCES/);
-    assert.throws(() => vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/private/secret', true, null), user, 0o644), /EPERM/);
+    assert.throws(() => vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/private/secret', true, null), user, 0o644, null), /EPERM/);
     mkdir('/tmp');
-    vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/tmp', true, null), root, 0o1777);
+    vfs.chmod(vfs.resolveInode(ctx, vfs.root, '/tmp', true, null), root, 0o1777, null);
     await write('/tmp/mine', 'user data', user);
     assert.equal(await read('/tmp/mine', user), 'user data');
     assert.equal(vfs.resolveInode(ctx, vfs.root, '/tmp/mine', true, null).uid, 1000);

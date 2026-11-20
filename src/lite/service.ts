@@ -155,8 +155,10 @@ export class LiteService {
       run.abort.abort();
     }, timeoutMs);
     try {
+      // The mounts whose changes need a grant this command line has not got: read-only to it alone.
+      const front = this.mounts.withoutGrants(req.writable);
       const bash = new Bash({
-        fs: this.fs,
+        fs: front.length ? new MountableFs({ base: this.fs, mounts: front }) : this.fs,
         cwd: req.cwd,
         env: req.env,
         commands: this.commands,
@@ -376,9 +378,10 @@ export class LiteService {
 
   // --- mounts (dirfs.ts) --------------------------------------------------------------
 
-  /** box.mount() of a directory, which the page serves on `spec.port`. */
-  mount(path: string, spec: DirSpec, readOnly = false): Promise<MountInfo> {
-    return fsCall(() => this.mounts.mount(path, spec, readOnly));
+  /** box.mount() of a directory, which the page serves on `spec.port`: read-only, or `writable: 'granted'` (an object). */
+  mount(path: string, spec: DirSpec, options: boolean | { readOnly?: boolean; writable?: 'always' | 'granted' } = false): Promise<MountInfo> {
+    const { readOnly = false, writable = 'always' } = typeof options === 'object' && options !== null ? options : { readOnly: options === true };
+    return fsCall(() => this.mounts.mount(path, spec, readOnly, writable));
   }
 
   /** EBUSY while a file operation on it is under way, or a command line started in it runs. */

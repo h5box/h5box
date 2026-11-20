@@ -160,9 +160,9 @@ async function change(k: Kernel, steps: number): Promise<void> {
         vfs.rename(ctx, cred, root, pick([...files, ...links]), root, into(random() < 0.3 && files.length ? pick(files).split('/').pop()! : fresh()), 0, null);
       } else if (op === 8) {
         const target = pick([...files, ...dirs]);
-        vfs.chmod(vfs.resolveInode(ctx, root, target, true, null), cred, 0o600 + Math.floor(random() * 0o177));
-      } else if (op === 9 && files.length) vfs.chown(vfs.resolveInode(ctx, root, pick(files), true, null), cred, 1000, 1000);
-      else if (op === 10 && files.length) vfs.utimes(vfs.resolveInode(ctx, root, pick(files), true, null), 1e12, 1.2e12 + i, 0, 0);
+        vfs.chmod(vfs.resolveInode(ctx, root, target, true, null), cred, 0o600 + Math.floor(random() * 0o177), null);
+      } else if (op === 9 && files.length) vfs.chown(vfs.resolveInode(ctx, root, pick(files), true, null), cred, 1000, 1000, null);
+      else if (op === 10 && files.length) vfs.utimes(vfs.resolveInode(ctx, root, pick(files), true, null), 1e12, 1.2e12 + i, 0, 0, null);
       else if (op === 11 && files.length) vfs.link(ctx, cred, root, pick(files), root, into(fresh()), true, null);
       else if (op === 12) k.symlink(pick(['a', '../x', '/usr/lib']), into(fresh()));
       else if (dirs.length > 2 && random() < 0.5) {

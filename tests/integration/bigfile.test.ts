@@ -167,7 +167,7 @@ describe('external storage through the API', () => {
       await mountImage(kernel, await rootfsImage());
       await box.enablePersistence('test', ['/']);
       const info = await box.mount('/mnt/work', { type: 'host', directory: dir });
-      assert.deepEqual(info, { path: '/mnt/work', fstype: 'hostfs', files: 0, directories: 0, bytes: 0 });
+      assert.deepEqual(info, { path: '/mnt/work', fstype: 'hostfs', writable: 'always', files: 0, directories: 0, bytes: 0 });
       await box.writeFile('/mnt/work/sub/a.txt', 'written by the API');
       assert.equal(readFileSync(join(dir, 'sub/a.txt'), 'utf8'), 'written by the API');
       assert.equal(await box.readFile('/mnt/work/sub/a.txt', 'utf-8'), 'written by the API');

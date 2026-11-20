@@ -565,6 +565,7 @@ export class RemoteToolkit extends Toolkit {
   exec(command: string | string[], options: ExecOptions & { encoding: 'buffer' }): Promise<ExecResult<Uint8Array>>;
   exec(command: string | string[], options?: ExecOptions): Promise<ExecResult<string>>;
   async exec(command: string | string[], options: ExecOptions = {}): Promise<ExecResult<string | Uint8Array>> {
+    if (options.writable) throw noGrants();
     const { onStdout, onStderr, signal, stdin, encoding, ...rest } = options;
     const binary = encoding === 'buffer';
     const streamed = onStdout || onStderr;
@@ -699,6 +700,7 @@ export class RemoteShell implements ShellOps {
   }
 
   run(command: string, options: ShellRunOptions = {}): Promise<ShellResult> {
+    if (options.writable) return Promise.reject(noGrants());
     const o = this.kit.options;
     const timeoutMs = options.timeoutMs ?? o.timeoutMs ?? 120000;
     const maxOutputBytes = options.maxOutputBytes ?? o.maxOutputBytes ?? Math.ceil((o.maxOutputChars ?? 30000) / 2);
@@ -725,6 +727,11 @@ export class RemoteShell implements ShellOps {
   close(): Promise<void> {
     return this.kit.call('shell.close', { shell: this.id });
   }
+}
+
+/** A grant to change a mount (writable) is the page's to give: a server cannot ask for one (docs/agent-remote.md). */
+function noGrants(): RemoteError {
+  return new RemoteError('not_allowed', "writable is the page's to give (box.exec's and sh.run()'s there): a server cannot grant itself the right to change a mount");
 }
 
 /** File operations in the remote box (Files' interface). */
