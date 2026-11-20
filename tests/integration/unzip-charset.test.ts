@@ -2,7 +2,8 @@
 // patches/infozip-unzip-default-charset.patch: without them a name that is not UTF-8 is tried as GB18030;
 // docs/userland.md). The zips are made here byte by byte, as Chinese Windows (GBK names, no UTF-8 flag), Linux and
 // macOS (UTF-8, flagged or not) and other tools make them, then listed (unzip -l, zipinfo) and extracted in a box
-// booted from the demo's root filesystem image. Skips itself without BusyBox and an unzip.wasm with -O in demo/apps.
+// booted from the demo's root filesystem image; and the banners that mark this build as modified by h5box
+// (patches/infozip-unzip-this-is-h5box-unzip.patch). Skips itself without BusyBox and an unzip.wasm with -O in demo/apps.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,6 +15,8 @@ import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/bin:/bin', TERM: 'xterm-256color' };
 const ready = hasApp('busybox') && hasApp('unzip') && readFileSync(join(APPS_DIR, 'unzip.wasm')).includes('-O CHARSET');
+/** The banners of UnZip and ZipInfo end with this (patches/infozip-unzip-this-is-h5box-unzip.patch). */
+const MODIFIED = 'modified by h5box (Debian 6.0-31, ALT -O/-I patches). Original by Info-ZIP.';
 
 interface Entry {
   name: Uint8Array;
@@ -108,7 +111,20 @@ describe('unzip: names in other charsets', { skip: !ready && 'needs BusyBox and 
 
   it("is Info-ZIP's unzip (not BusyBox's applet), with -O and -I", async () => {
     const out = await sh('command -v unzip; readlink -f "$(command -v unzip)"; unzip -v | head -1; unzip -h | grep -c CHARSET; busybox unzip 2>&1 | head -1 | cut -d" " -f1');
-    assert.equal(out, '/usr/bin/unzip\n/usr/bin/unzip\nUnZip 6.00 of 20 April 2009, by Debian. Original by Info-ZIP.\n2\nBusyBox\n');
+    assert.equal(out, `/usr/bin/unzip\n/usr/bin/unzip\nUnZip 6.00 of 20 April 2009, ${MODIFIED}\n2\nBusyBox\n`);
+  });
+
+  it('is marked as modified by h5box, with no Info-ZIP or Debian address for its problems (Info-ZIP license, 3)', async () => {
+    const usage = await sh('unzip');
+    const version = await sh('unzip -v');
+    const zipinfo = await sh('zipinfo');
+    assert.equal(usage.split('\n')[0], `UnZip 6.00 of 20 April 2009, ${MODIFIED}`);
+    assert.equal(zipinfo.split('\n')[0], `ZipInfo 3.00 of 20 April 2009, ${MODIFIED}`);
+    assert.match(version, /^UnZip [^\n]+\n\nReport problems with this build to whoever distributed it, not to Info-ZIP\nor Debian\.\n\n/);
+    assert.match(version, /\n {8}\[patches: Debian 6\.0-31, ALT Linux -O\/-I \(Ubuntu 6\.0-31ubuntu1\), h5box\]\n/);
+    for (const [what, text] of Object.entries({ unzip: usage, 'unzip -v': version, 'unzip -hh': await sh('unzip -hh'), zipinfo })) {
+      assert.doesNotMatch(text, /info-?zip\.(org|sourceforge)|debian\.org|zip-bug|by Debian/i, what);
+    }
   });
 
   it('takes a GBK name without the UTF-8 flag as GB18030: unzip -l, zipinfo, the files extracted', async () => {

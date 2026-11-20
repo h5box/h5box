@@ -19,7 +19,10 @@
 # and Arch ship, as Ubuntu's 6.0-31ubuntu1 has it on top of this same Debian
 # series (its debian/ tarball pinned here, and the patch in it); then h5box's
 # patches/infozip-unzip-default-charset.patch: without them a name that is not
-# UTF-8 is tried as GB18030 (docs/userland.md).
+# UTF-8 is tried as GB18030 (docs/userland.md). Last, in place of Debian's
+# banner, patches/infozip-unzip-this-is-h5box-unzip.patch marks it as h5box's
+# modified build, as the Info-ZIP license asks of altered versions. zip has
+# Debian's patches only, and its banners as Debian ships them.
 set -eu
 
 zip_sha256=f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369
@@ -66,6 +69,10 @@ tar -xJOf "$ubuntu" "$unzip_iconv" >"$u/iconv.patch"
 echo "$unzip_iconv_sha256  $u/iconv.patch" | sha256sum -c --quiet -
 patch -s -p1 -d "$u" <"$u/iconv.patch"
 patch -s -p1 -d "$u" <"$here/patches/infozip-unzip-default-charset.patch"
+patch -s -p1 -d "$u" <"$here/patches/infozip-unzip-this-is-h5box-unzip.patch"
+# Its banners name the Debian and Ubuntu versions pinned above.
+grep -q "(Debian $unzip_debian, ALT -O/-I patches)" "$u/unzip.c" && grep -q "(Ubuntu $unzip_ubuntu), h5box]" "$u/unzip.c" ||
+  { echo "infozip-unzip-this-is-h5box-unzip.patch does not name Debian $unzip_debian and Ubuntu $unzip_ubuntu" >&2; exit 1; }
 # unzip's defines are Debian's (debian/rules): ISO dates in listings, and the rest of its behaviour.
 (cd "$u" && sh unix/configure wali-cc "$cflags -DACORN_FTYPE_NFS -DWILD_STOP_AT_DIR -DUNICODE_SUPPORT -DUNICODE_WCHAR \
   -DUTF8_MAYBE_NATIVE -DNO_LCHMOD -DDATE_FORMAT=DF_YMD -DIZ_HAVE_UXUIDGID -DNOMEMCPY -DNO_WORKING_ISPRINT" \

@@ -1,0 +1,84 @@
+unzip's banners for h5box's build (applied by build-infozip.sh last: after
+Debian's series, ALT Linux's iconv patch and infozip-unzip-default-charset.patch),
+as Debian's this-is-debian-unzip.patch does for Debian's: the Info-ZIP license
+(condition 3) wants an altered version plainly marked as such, not taken for an
+Info-ZIP release, and not implying that Info-ZIP (or here Debian) supports it.
+
+- the first line of unzip -v and of the usage page, and the head of zipinfo's
+  usage page (zipinfo, unzip -Z): modified by h5box, on Debian 6.0-31's and ALT
+  Linux's -O/-I patches, original by Info-ZIP;
+- unzip -v: instead of Info-ZIP's site for the latest sources and executables,
+  problems go to whoever distributed the build (no address); and a line under
+  the compilation options names the patches (Debian's build adds none there).
+
+Only these texts change. h5box's changes are
+SPDX-License-Identifier: Apache-2.0 OR MIT; the files stay under the Info-ZIP
+license.
+
+--- a/unzip.c
++++ b/unzip.c
+@@ -305,6 +305,11 @@
+ #endif /* ?DOS_FLX_OS2_W32 */
+ #endif /* !SFX */
+ 
++/* h5box: an altered version, neither Info-ZIP's release nor Debian's (Info-ZIP
++ * license, condition 3), so the banners of UnZip and ZipInfo say whose it is. */
++#define H5BOX_MODIFIED "modified by h5box (Debian 6.0-31, ALT -O/-I patches).\
++ Original by Info-ZIP."
++
+ #ifndef NO_ZIPINFO
+ #ifdef VMS
+    static ZCONST char Far ZipInfoExample[] = "* or % (e.g., \"*font-%.zip\")";
+@@ -313,7 +318,7 @@
+ #endif
+ 
+ static ZCONST char Far ZipInfoUsageLine1[] = "\
+-ZipInfo %d.%d%d%s of %s, by Greg Roelofs and the Info-ZIP group.\n\
++ZipInfo %d.%d%d%s of %s, " H5BOX_MODIFIED "\n\
+ \n\
+ List name, date/time, attribute, size, compression method, etc., about files\n\
+ in list (excluding those in xlist) contained in the specified .zip archive(s).\
+@@ -380,6 +385,9 @@
+    static ZCONST char Far CompileOptions[] =
+      "UnZip special compilation options:\n";
+    static ZCONST char Far CompileOptFormat[] = "        %s\n";
++   /* h5box: the patches on Info-ZIP's source, in the order applied. */
++   static ZCONST char Far H5boxPatches[] =
++     "[patches: Debian 6.0-31, ALT Linux -O/-I (Ubuntu 6.0-31ubuntu1), h5box]";
+ #ifndef _WIN32_WCE /* Win CE does not support environment variables */
+    static ZCONST char Far EnvOptions[] =
+      "\nUnZip and ZipInfo environment options:\n";
+@@ -580,7 +588,7 @@
+ #else /* !VMS */
+ # ifdef COPYRIGHT_CLEAN
+    static ZCONST char Far UnzipUsageLine1[] = "\
+-UnZip %d.%d%d%s of %s, by Debian. Original by Info-ZIP.\
++UnZip %d.%d%d%s of %s, " H5BOX_MODIFIED "\
+ \n\n";
+ # else
+    static ZCONST char Far UnzipUsageLine1[] = "\
+@@ -591,10 +599,11 @@
+ # define UnzipUsageLine1v       UnzipUsageLine1
+ #endif /* ?VMS */
+ 
++/* h5box: not Info-ZIP's or Debian's sites (where Info-ZIP's own releases and
++ * Debian's are), and no address: whoever ships this build answers for it. */
+ static ZCONST char Far UnzipUsageLine2v[] = "\
+-Latest sources and executables are at ftp://ftp.info-zip.org/pub/infozip/ ;\
+-\nsee ftp://ftp.info-zip.org/pub/infozip/UnZip.html for other sites.\
+-\n\n";
++Report problems with this build to whoever distributed it, not to Info-ZIP\n\
++or Debian.\n\n";
+ 
+ #ifdef MACOS
+ static ZCONST char Far UnzipUsageLine2[] = "\
+@@ -2680,6 +2689,9 @@
+           LoadFarStringSmall(CryptDate)));
+         ++numopts;
+ #endif /* CRYPT */
++        Info(slide, 0, ((char *)slide, LoadFarString(CompileOptFormat),
++          LoadFarStringSmall(H5boxPatches)));
++        ++numopts;
+         if (numopts == 0)
+             Info(slide, 0, ((char *)slide,
+               LoadFarString(CompileOptFormat),
