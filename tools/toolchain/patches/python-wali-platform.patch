@@ -1,0 +1,39 @@
+A platform of its own for the WALI target: configure takes the platform
+triplet wasm32-linux-muslwali from Misc/platform_triplet.c (which had none
+for wasm32 Linux), so extension modules are named
+<name>.cpython-314-wasm32-linux-muslwali.so; sysconfig.get_platform() says
+linux-wasm32-wali in a box (os.uname() says wasm32 there), so wheels for it
+carry the platform tag linux_wasm32_wali. Its ABI is not that of other
+wasm32 ports (long is 64 bits; errno values and structure layouts are
+Linux's). Cross builds set _PYTHON_HOST_PLATFORM=linux-wasm32-wali
+(tools/toolchain/python-cross.sh).
+
+--- a/Misc/platform_triplet.c
++++ b/Misc/platform_triplet.c
+@@ -26,6 +26,11 @@
+ #    error unknown Android platform
+ #  endif
+ 
++#elif defined(__linux__) && defined(__wasm32__)
++/* h5box: WALI (wasm32-unknown-linux-muslwali), musl with an ABI of its own
++ * (64-bit long, Linux's errno values and structure layouts). */
++PLATFORM_TRIPLET=wasm32-linux-muslwali
++
+ #elif defined(__linux__)
+ /*
+  * BEGIN of Linux block
+--- a/Lib/sysconfig/__init__.py
++++ b/Lib/sysconfig/__init__.py
+@@ -693,6 +693,12 @@
+         osname = osname.lower().replace('/', '')
+         machine = machine.replace(' ', '_')
+         machine = machine.replace('/', '-')
++        # h5box: WALI's wasm32 has an ABI of its own (64-bit long, Linux's
++        # errno values and structure layouts), so its wheels have a platform
++        # tag of their own, linux_wasm32_wali.
++        if (machine == "wasm32" and
++                getattr(sys.implementation, "_multiarch", "") == "wasm32-linux-muslwali"):
++            machine = "wasm32-wali"
+ 
+     if osname == "android" or sys.platform == "android":
+         osname = "android"

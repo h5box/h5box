@@ -1,7 +1,10 @@
 #!/bin/sh
-# Builds CPython for h5box: one static python3.wasm with every extension
-# module built in, OpenSSL, SQLite and zlib, and its library (the standard
-# library, compiled, and pip). Runs inside the toolchain image:
+# Builds CPython for h5box: one python3.wasm with the standard library's
+# extension modules, OpenSSL, SQLite and zlib built in, that loads other
+# extension modules as shared libraries (dlopen; docs/dynamic-loading.md),
+# and its library (the standard library, compiled, and pip). Runs inside the
+# toolchain image (h5box-toolchain:w13 or later: its libc has dlopen, and
+# wali-cc links side modules with -shared):
 #
 #   tools/toolchain/run.sh tools/toolchain/build-python.sh [out-dir]
 #   node tools/prepare-wasm.mjs out/python/python3.wasm demo/apps/python3.wasm -O
@@ -10,8 +13,10 @@
 # Sources are downloaded and checked into $PYTHON_SRC (default: src/) and
 # built there. out-dir (default: out/python) receives python3.wasm (not yet
 # prepared: Python forks for subprocess), python3-lib.tar.gz (below),
-# python.config (the configure arguments and which modules were built) and
-# the build logs. PYTHON_VERSION and PYTHON_SHA256, OPENSSL_VERSION and
+# python3-dev.tar.gz (the headers, config-3.14-*/ and _sysconfigdata_*.py,
+# relative to /usr: what cross-compiling an extension module needs on the
+# build machine, tools/toolchain/python-cross.sh; not for the box), python.config
+# (the configure arguments and which modules were built) and the build logs. PYTHON_VERSION and PYTHON_SHA256, OPENSSL_VERSION and
 # OPENSSL_SHA256, SQLITE_VERSION (as in the file name, 3540100 = 3.54.1),
 # SQLITE_YEAR and SQLITE_SHA256, ZLIB_VERSION and ZLIB_SHA256 select other
 # releases. The libc needs patches/wali-musl-ssize-max.patch (an image built
@@ -55,7 +60,16 @@
 # is GPL; the REPL does its own line editing), dbm.gnu and dbm.ndbm (dbm
 # uses dbm.sqlite3), uuid's C part (libuuid; the module works without it),
 # bz2, lzma and zstd (libraries not built here), and the test extension
-# modules. No module is loaded dynamically (no dlopen).
+# modules. None of these is loaded dynamically: a start loads no library.
+#
+# Extension modules from elsewhere are side modules (wali-cc -fPIC, -shared;
+# prepare-wasm), named <name>.cpython-314-wasm32-linux-muslwali.so (the
+# platform triplet, patches/python-wali-platform.patch); wheels for them are
+# tagged linux_wasm32_wali (sysconfig.get_platform() is linux-wasm32-wali).
+# The interpreter is linked -rdynamic (its symbols and the whole libc
+# exported, a function table that can grow), and calls a library's
+# functions through the call trampoline where CPython calls them through a
+# pointer of another type (patches/python-wali-trampoline.patch).
 #
 # TLS: OpenSSL 3.5, the long-term support release (until April 2030):
 # CPython's ssl module needs OpenSSL, and hashlib uses it too. Its default
@@ -180,7 +194,9 @@ tar -xzf "$sqlite.tar.gz" -C "$src"
 ) >"$out/sqlite.log" 2>&1 || { tail -30 "$out/sqlite.log" >&2; exit 1; }
 
 # CPython. Answers for the checks configure cannot run when cross-compiling,
-# and no dlopen: every module is built in (wasm32 builds them statically).
+# and dlopen (configure cannot link against libdl when cross-compiling): the
+# standard library's modules are built in all the same (wasm32 builds them
+# statically), dynload_shlib.c loads the others.
 # sem_getvalue() works (named semaphores are the kernel's, with the patched
 # libc): without it multiprocessing's Queue.qsize() raises NotImplementedError.
 #
@@ -199,7 +215,8 @@ cat >"$build/config.site" <<'EOF'
 ac_cv_file__dev_ptmx=yes
 ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
-ac_cv_func_dlopen=no
+ac_cv_func_dlopen=yes
+ac_cv_lib_dl_dlopen=yes
 ac_cv_broken_sem_getvalue=no
 EOF
 set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
@@ -214,9 +231,10 @@ set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
     LIBSQLITE3_CFLAGS="-I$prefix/include" LIBSQLITE3_LIBS="-L$prefix/lib -lsqlite3 -lm" \
     wali-configure "$pysrc/configure" "$@"
 ) >"$out/configure.log" 2>&1 || { tail -30 "$out/configure.log" >&2; exit 1; }
-# Nothing is loaded dynamically, so nothing needs the symbols that Linux
-# builds export for extension modules (LINKFORSHARED=-export-dynamic).
-if ! make -C "$build" -j"$jobs" LINKFORSHARED= >"$out/build.log" 2>&1; then
+# Extension modules need the interpreter's symbols and the libc's: Linux
+# builds export them with LINKFORSHARED=-export-dynamic; wali-cc's -rdynamic
+# also links the whole libc and makes the function table growable.
+if ! make -C "$build" -j"$jobs" LINKFORSHARED=-rdynamic >"$out/build.log" 2>&1; then
   tail -40 "$out/build.log" >&2
   exit 1
 fi
@@ -234,8 +252,11 @@ stage="$build/stage"
 usr="$stage/usr"
 lib="$usr/lib/python$pyver"
 rm -rf "$stage"
-make -C "$build" install LINKFORSHARED= DESTDIR="$stage" COMPILEALL_OPTS="-j0 --invalidation-mode unchecked-hash" \
+make -C "$build" install LINKFORSHARED=-rdynamic DESTDIR="$stage" COMPILEALL_OPTS="-j0 --invalidation-mode unchecked-hash" \
   >"$out/install.log" 2>&1 || { tail -30 "$out/install.log" >&2; exit 1; }
+# What cross-compiling extension modules needs, aside: the headers, config-<ver>-<triplet>/ and the sysconfig data.
+(cd "$usr" && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - include \
+  lib/python$pyver/config-"$pyver"-* lib/python$pyver/_sysconfigdata_*.py) | gzip -9n >"$out/python3-dev.tar.gz"
 rm -rf "$usr/include" "$usr/share" "$usr/lib/pkgconfig" "$lib"/config-"$pyver"* \
   "$lib/tkinter" "$lib/idlelib" "$lib/turtledemo" "$lib/turtle.py" "$lib/__pycache__"/turtle.*
 find "$lib" -name '*.opt-[12].pyc' -delete
@@ -252,4 +273,5 @@ done
 tar -C "$usr" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - bin lib | gzip -9n >"$out/python3-lib.tar.gz"
 
 echo "python $python_version: $out/python3.wasm ($(wc -c <"$out/python3.wasm") bytes)," \
-  "python3-lib.tar.gz ($(wc -c <"$out/python3-lib.tar.gz") bytes), $(($(date +%s) - start)) s"
+  "python3-lib.tar.gz ($(wc -c <"$out/python3-lib.tar.gz") bytes)," \
+  "python3-dev.tar.gz ($(wc -c <"$out/python3-dev.tar.gz") bytes), $(($(date +%s) - start)) s"

@@ -1,0 +1,96 @@
+The call trampoline for extension modules loaded with dlopen()
+(docs/dynamic-loading.md, 第 7 条). WebAssembly's call_indirect checks the
+exact function type, and extensions often register a function whose type
+has fewer or more parameters than the pointer CPython calls it through (a
+getter that takes no closure, a METH_NOARGS function that takes no second
+argument): on x86 harmless, here a trap. CPython guards the same call
+sites on Emscripten (PyCFunction calls, getters and setters, tp_call); on
+the WALI target a function of a loaded library is called through the
+runtime's import h5box.call_side instead, which passes it as many arguments
+as it declares. pycore_object.h defines two of the macros again for
+everything but Emscripten: not for this target either.
+The code added here is h5box's (Apache-2.0 OR MIT); the files stay under
+the PSF license.
+
+--- a/Include/internal/pycore_emscripten_trampoline.h
++++ b/Include/internal/pycore_emscripten_trampoline.h
+@@ -48,6 +48,67 @@
+                          (PyObject*)(closure), NULL)
+ 
+ 
++#elif defined(__wasm32__) && defined(__linux__)
++
++/*
++ * h5box (WALI, wasm32-linux-muslwali): extension modules are side modules
++ * that the interpreter loads with dlopen(), and the casts above trap there
++ * as well. A function whose table slot is at or past __h5box_dl_side_start
++ * (the first slot of a loaded library: the runtime's loader sets it,
++ * UINTPTR_MAX until then) is called through the runtime's import
++ * h5box.call_side, from JavaScript, which passes as many arguments as the
++ * function declares (a missing one is 0, an extra one is dropped) and takes
++ * a missing result as 0. The interpreter's own functions are called
++ * directly. This branch is h5box's, Apache-2.0 OR MIT; the file is under
++ * the PSF license.
++ */
++extern uintptr_t __h5box_dl_side_start;
++uintptr_t _Py_h5box_call_side(uintptr_t func, PyObject *a, PyObject *b, PyObject *c)
++    __attribute__((import_module("h5box"), import_name("call_side")));
++
++#define _Py_H5BOX_SIDE(func) ((uintptr_t)(func) >= __h5box_dl_side_start)
++
++static inline PyObject *
++_PyCFunction_TrampolineCall(PyCFunction meth, PyObject *self, PyObject *args)
++{
++    if (_Py_H5BOX_SIDE(meth)) {
++        return (PyObject *)_Py_h5box_call_side((uintptr_t)meth, self, args, NULL);
++    }
++    return meth(self, args);
++}
++
++static inline PyObject *
++_PyCFunctionWithKeywords_TrampolineCall(PyCFunctionWithKeywords meth,
++                                        PyObject *self, PyObject *args,
++                                        PyObject *kw)
++{
++    if (_Py_H5BOX_SIDE(meth)) {
++        return (PyObject *)_Py_h5box_call_side((uintptr_t)meth, self, args, kw);
++    }
++    return meth(self, args, kw);
++}
++
++static inline int
++descr_set_trampoline_call(setter set, PyObject *obj, PyObject *value,
++                          void *closure)
++{
++    if (_Py_H5BOX_SIDE(set)) {
++        return (int)_Py_h5box_call_side((uintptr_t)set, obj, value,
++                                        (PyObject *)closure);
++    }
++    return set(obj, value, closure);
++}
++
++static inline PyObject *
++descr_get_trampoline_call(getter get, PyObject *obj, void *closure)
++{
++    if (_Py_H5BOX_SIDE(get)) {
++        return (PyObject *)_Py_h5box_call_side((uintptr_t)get, obj,
++                                               (PyObject *)closure, NULL);
++    }
++    return get(obj, closure);
++}
++
+ #else // defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE)
+ 
+ #define _PyCFunction_TrampolineCall(meth, self, args) \
+--- a/Include/internal/pycore_object.h
++++ b/Include/internal/pycore_object.h
+@@ -987,7 +987,8 @@
+  * Third party code unintentionally rely on problematic fpcasts. The call
+  * trampoline mitigates common occurrences of bad fpcasts on Emscripten.
+  */
+-#if !(defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE))
++#if !(defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE)) \
++    && !(defined(__wasm32__) && defined(__linux__))
+ #define _PyCFunction_TrampolineCall(meth, self, args) \
+     (meth)((self), (args))
+ #define _PyCFunctionWithKeywords_TrampolineCall(meth, self, args, kw) \

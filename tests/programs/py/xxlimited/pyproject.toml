@@ -1,0 +1,12 @@
+# CPython's example module of the limited API (Modules/xxlimited.c, which build.sh copies here) as a
+# project: one .abi3.so, in a wheel tagged cp313-abi3 (the limited API version the module asks for).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xxlimited"
+version = "3.14.10"
+description = "CPython's xxlimited example module"
+license = "PSF-2.0"
+requires-python = ">=3.13"

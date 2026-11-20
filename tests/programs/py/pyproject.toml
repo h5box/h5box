@@ -1,0 +1,12 @@
+# h5ext, the test extension module (h5ext.c), as a project: build.sh builds its wheel with
+# tools/toolchain/python-cross.sh and setuptools, as a project with a C extension is built.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "h5ext"
+version = "1.0"
+description = "h5box's test extension module"
+license = "Apache-2.0 OR MIT"
+requires-python = ">=3.14"
