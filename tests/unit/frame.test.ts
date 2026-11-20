@@ -10,9 +10,12 @@ import { MISSES, SILENCE_MS, WATCH_MS, openFrame, watchFrame } from '../../src/a
 import { H5Box, type PortalInfo, type PortalOptions } from '../../src/api/h5box.ts';
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest } from '../../src/frame/protocol.ts';
 import { NO_SHARED_MEMORY, noSharedMemory, sharedMemoryMissing } from '../../src/api/isolation.ts';
-import { H5BoxError, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
+import { H5BoxError, LocalLink, WorkerLink, isH5BoxError, serializeError, type CallMessage, type FromKernelWorker, type KernelLink, type ToKernelWorker } from '../../src/api/link.ts';
 import { cspSource, framePolicy } from '../../src/frame/protocol.ts';
-import type { ServiceEvent } from '../../src/kernel/service.ts';
+import { KernelService, type ServiceEvent } from '../../src/kernel/service.ts';
+import { Socket } from '../../src/kernel/net/socket.ts';
+import { createKernel } from '../../src/node/index.ts';
+import * as A from '../../src/shared/abi.ts';
 
 describe('frame policy', () => {
   it('turns endpoints into source expressions: a prefix with a trailing "/", else one resource', () => {
@@ -202,6 +205,33 @@ describe('portals of a box whose origin is elsewhere', () => {
       message: "EOPNOTSUPP: box.stopPortal(): the box's kernel is older than h5box.js (a frame's dist/ of an earlier version)",
     });
     assert.deepEqual(calls, ['listeningPorts ', 'portService 3000']);
+  });
+});
+
+describe('portals enabled after servers listen', () => {
+  it("tells of the servers that listen, not of a port of the kernel's own helpers", async () => {
+    const kernel = createKernel();
+    const link = new LocalLink();
+    link.attach(new KernelService(kernel, link.emit));
+    const box = new H5Box(link, async (id) => `http://box.example/__portal__/${id}/`);
+    const listen = (port: number): Socket => {
+      const s = new Socket(kernel.net, A.AF_INET, A.SOCK_STREAM, 0, 0).ref();
+      s.bind(null as never, { family: A.AF_INET, addr: '0.0.0.0', port });
+      s.listen(4);
+      return s;
+    };
+    // What the fetch network's helper does (backend-kernel.ts, reservePort): its port is no portal.
+    kernel.net.internalPorts.set(3201, null);
+    const sockets = [listen(3200), listen(3201)];
+    try {
+      const seen: number[] = [];
+      box.onPortal((p) => seen.push(p.port));
+      await box.enablePortals();
+      assert.deepEqual(seen, [3200]);
+    } finally {
+      for (const s of sockets) s.closeFromHost();
+      await box.shutdown();
+    }
   });
 });
 

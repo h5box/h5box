@@ -634,10 +634,11 @@ export class KernelService {
 
   // --- portals -------------------------------------------------------------------------
 
-  /** TCP ports that currently have a listener inside the box. */
+  /** TCP ports that currently have a listener inside the box, as the `listen` events told: not those of the kernel's own helpers. */
   listeningPorts(): number[] {
+    const { tcp, internalPorts } = this.kernel.net;
     const ports: number[] = [];
-    for (const [port, sock] of this.kernel.net.tcp) if (sock.state === 'listening') ports.push(port);
+    for (const [port, sock] of tcp) if (sock.state === 'listening' && !internalPorts.has(port)) ports.push(port);
     return ports.sort((a, b) => a - b);
   }
 
