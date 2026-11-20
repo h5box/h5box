@@ -146,6 +146,21 @@ function skip(name, reason) {
 /** Ends the run: what a step file does outside its steps did not come back. */
 class Stuck extends Error {}
 
+/** A part of what a failure reports: what `answer` came to, its error, or that it did not come in 5 s. */
+const ask = (what, answer, show = JSON.stringify) =>
+  Promise.race([
+    answer.then((v) => `${what}: ${show(v)}`, (e) => `${what}: ${String(e).split('\n')[0]}`),
+    new Promise((resolve) => setTimeout(() => resolve(`${what}: no answer in 5 s`), 5000)),
+  ]);
+
+/** What of the page still answers, and the system call each thread of the first box is in. */
+const pageState = async () => [
+  await ask('the page computes 1 + 1', page.evaluate(() => 1 + 1)),
+  await ask("the first box's kernel answers exists('/')", page.evaluate(() => window.h5box.exists('/'))),
+  await ask("the first box's processes", page.evaluate(async () => (await window.h5box.processes()).map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}/${x.channel}`).join(' ')}`))),
+  `workers of the page: ${page.workers().length}`,
+];
+
 /**
  * Waits for `done`, a step file's run. What the file does before, between and
  * after its steps (looking for a program, shutting a box down) has no timeout
@@ -162,19 +177,9 @@ async function outsideSteps(file, done) {
     await Promise.race([done, stuck]);
   } catch (err) {
     if (!(err instanceof Stuck)) throw err;
-    const ask = (what, answer) =>
-      Promise.race([
-        answer.then((v) => `${what}: ${JSON.stringify(v)}`, (e) => `${what}: ${String(e).split('\n')[0]}`),
-        new Promise((resolve) => setTimeout(() => resolve(`${what}: no answer in 5 s`), 5000)),
-      ]);
     failed = true;
     const name = `${file}: outside its steps, no progress for ${stepTimeout / 1000} s; the run ends here`;
-    const answers = [
-      await ask('the page computes 1 + 1', page.evaluate(() => 1 + 1)),
-      await ask("the first box's kernel answers exists('/')", page.evaluate(() => window.h5box.exists('/'))),
-      await ask("the first box's processes", page.evaluate(async () => (await window.h5box.processes()).map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}/${x.channel}`).join(' ')}`))),
-      `workers of the page: ${page.workers().length}`,
-    ];
+    const answers = await pageState();
     report([`FAIL ${name}`, ...answers].join('\n     '), { file, name, status: 'fail', error: answers.join('\n') });
     throw err;
   } finally {
@@ -209,6 +214,33 @@ async function expectOutput(pattern, timeout = 20000) {
 
 async function type(text) {
   await page.keyboard.type(text);
+}
+
+/**
+ * page.waitForFunction() for what the terminal shows; it looks once per animation frame. A timeout
+ * says what there was to see: whether `shown` holds when asked directly, the animation frames of
+ * half a second, what of the page answers, the box's processes, and the screen.
+ */
+async function onTerminal(shown, arg, timeout) {
+  try {
+    await page.waitForFunction(shown, arg, { timeout });
+  } catch (err) {
+    const frames = () =>
+      new Promise((resolve) => {
+        let n = 0;
+        let counting = true;
+        const frame = () => counting && (n++, requestAnimationFrame(frame));
+        requestAnimationFrame(frame);
+        setTimeout(() => resolve(((counting = false), n)), 500);
+      });
+    const state = [
+      await ask('it holds when asked directly', page.evaluate(shown, arg)),
+      await ask('animation frames in 500 ms', page.evaluate(frames)),
+      ...(await pageState()),
+      await ask('the terminal', screen(), (text) => `\n${text}`),
+    ];
+    throw new Error(`${err.message}\n${state.join('\n')}`, { cause: err });
+  }
 }
 
 const has = (file) => page.evaluate((f) => window.h5box.exists(f), file);
@@ -538,28 +570,28 @@ try {
       await page.evaluate(() => window.h5box.writeFile('/root/.vimrc', 'set nocompatible\n'));
       await page.click('#terminal');
       await type('vim /tmp/edited.txt\n');
-      await page.waitForFunction(
+      await onTerminal(
         () => {
           const b = window.xterm.buffer.active;
           for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).startsWith('~')) return true;
           return false;
         },
         null,
-        { timeout: 30000 },
+        30000,
       );
       await type('iwritten with vim');
       await page.keyboard.press('Escape');
       // Vim waits briefly after ESC to tell it apart from an escape sequence.
       await page.waitForTimeout(700);
       await type(':wq\n');
-      await page.waitForFunction(
+      await onTerminal(
         () => {
           const b = window.xterm.buffer.active;
           const last = b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? '';
           return /# $/.test(last);
         },
         null,
-        { timeout: 20000 },
+        20000,
       );
       mark = 0;
       await type('cat /tmp/edited.txt; echo vim-done\n');
@@ -611,14 +643,14 @@ try {
       await type('sh\n');
       await type(`${env.replace('set -e\n', '')}git init -q /tmp/term && cd /tmp/term && git commit --allow-empty\n`);
       const onScreen = (text) =>
-        page.waitForFunction(
+        onTerminal(
           (t) => {
             const b = window.xterm.buffer.active;
             for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).includes(t)) return true;
             return false;
           },
           text,
-          { timeout: 30000 },
+          30000,
         );
       await onScreen('# Please enter the commit message');
       await type('iedited in the browser');
