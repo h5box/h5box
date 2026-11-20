@@ -306,6 +306,20 @@ new AgentToolkit(box, { images: false });   // 完全照旧：图片也是 binar
   镜像里有 ffmpeg 时这条命令能用（集成测试照它跑过）。
 - 给了 `resize` 就用它。
 
+**不是盒里文件的图**（嵌入方自己渲染的 PDF 页、画的图表）要按同样的规矩交给模型时，用 `toolImage()`，不必另写一份缩图：
+
+```ts
+import { toolImage } from 'h5box/agent';
+const image = await toolImage(bytes, { maxSide: 1600, maxBytes: 3_000_000, name: 'page 3 of report.pdf' });   // 选项都可省
+// image: ToolImage = { mimeType, data: Uint8Array, width, height }
+```
+
+- 做的事与读文件工具对图片文件做的相同（同一段代码）：不超限的原样返回（动图 GIF 给第一帧），超限或要转换的缩小或转换，缩出来的再核一遍；
+  `maxSide`、`maxBytes` 的默认值同上表，`resize` 默认是页面的画布（Node 里没有，要自己给）。
+- 给不了时抛 `ToolError`（`isToolError(e)`），消息以 `name`（默认 `the image`）开头：不是这四种图片（`page 3 is not a PNG, JPEG, WebP or GIF image`）、
+  文件头像图片但坏了、超过 `MAX_PIXELS`、超限而这里没有能缩图的。消息里不带“用盒里的程序做一份再读”的建议（它不是盒里的文件）。
+- `maxSide`、`maxBytes` 不是正整数时抛 `RangeError`。
+
 **审计**：`tool`/`tool-end` 的摘要只有那一行文字，不放图片的字节。
 
 **各适配怎样带图**（它们只产出结构，不调用模型的接口）：
@@ -575,9 +589,9 @@ for (;;) {
 - `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响；停止时被结束的后台任务最后的输出归被中止的命令、不进下一条；bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
 - 写要授予的挂载上的会话、`box.exec` 与 bash 工具：`tests/integration/mount-grants.test.ts`、`tests/e2e/steps/76-mount-grants.mjs`（[local-dir.md](local-dir.md) 的“测试”）。
 - 读图片：`tests/unit/agent-images.test.ts`（四种格式各两种以上真实编码器写的样图 `tests/images/`、各种 SOF、截断与伪造的文件头、像素数上限、
-  `images: false`、offset/limit 的说明、动图第一帧、嵌入方的 `resize`；各适配的结构与 user 消息；审计摘要；远程的逐项比对、DATA 帧、旧页面的退路），
+  `images: false`、offset/limit 的说明、动图第一帧、嵌入方的 `resize`；`toolImage()` 的原样、缩放、各种报错与上限的校验；各适配的结构与 user 消息；审计摘要；远程的逐项比对、DATA 帧、旧页面的退路），
   `tests/integration/agent-images.test.ts`（真内核：Node 下原样、超限的文字与其中的 ffmpeg 命令、`resize`；本地与内存连接、本机 WebSocket 逐项比对；旧页面），
-  `tests/unit/lite.test.ts` 的精简 box 一条，`tests/e2e/steps/83-agent-images.mjs`（页面里缩图、透明 PNG 变白底 JPEG、动图，不用 frame 与 frame 模式各一遍）。
+  `tests/unit/lite.test.ts` 的精简 box 一条，`tests/e2e/steps/83-agent-images.mjs`（页面里缩图、透明 PNG 变白底 JPEG、动图、`toolImage()` 用画布缩一张不是文件的图，不用 frame 与 frame 模式各一遍）。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。

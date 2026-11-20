@@ -15,6 +15,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import type { H5Box } from '../../src/api/h5box.ts';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, MAX_PIXELS, firstGifFrame, imageInfo, type Resizer } from '../../src/agent/image.ts';
+import { isToolError, toolImage } from '../../src/agent/index.ts';
 import { AgentToolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
 import { runClaudeTool } from '../../src/agent/claude.ts';
 import { runOpenAIToolCalls } from '../../src/agent/openai.ts';
@@ -299,6 +300,63 @@ describe('reading an image with the file tools (under Node: no canvas)', () => {
   it('defaults to 1600 pixels a side and 3750000 bytes (base64 of at most 5 MB)', () => {
     assert.deepEqual([DEFAULT_MAX_SIDE, DEFAULT_MAX_BYTES], [1600, 3750000]);
     assert.equal(toBase64(new Uint8Array(DEFAULT_MAX_BYTES)).length, 5_000_000);
+  });
+});
+
+describe('an image that is not a file of the box (toolImage, under Node: no canvas)', () => {
+  const refused = (message: string | RegExp) => (e: unknown) => {
+    assert.ok(isToolError(e), String(e));
+    if (typeof message === 'string') assert.equal((e as Error).message, message);
+    else assert.match((e as Error).message, message);
+    return true;
+  };
+
+  it('gives the bytes as they are when they fit, and the first frame of an animated GIF', async () => {
+    const still = sample('png-pillow-rgba.png');
+    assert.deepEqual(await toolImage(still), { mimeType: 'image/png', data: still, width: 37, height: 23 });
+    const gif = sample('gif-pillow-anim.gif');
+    assert.deepEqual(await toolImage(gif, { maxSide: 35, maxBytes: 3_000_000 }), { mimeType: 'image/gif', data: firstGifFrame(gif), width: 35, height: 22 });
+  });
+
+  it('scales with the resize given, to the limits given or the defaults, and reads what it made from its bytes', async () => {
+    const calls: unknown[] = [];
+    // It claims a PNG of 44x26; the bytes are ffmpeg's JPEG of 32x20.
+    const resize: Resizer = async (bytes, limits) => (calls.push([bytes.length, limits]), { data: sample('jpeg-ffmpeg-mjpeg.jpg'), mimeType: 'image/png', width: 44, height: 26 });
+    assert.deepEqual(await toolImage(sample('jpeg-pillow-baseline.jpg'), { maxSide: 44, maxBytes: 3_000_000, resize }), { mimeType: 'image/jpeg', data: sample('jpeg-ffmpeg-mjpeg.jpg'), width: 32, height: 20 });
+    const wide = png(1601, 10);
+    await toolImage(wide, { resize });
+    assert.deepEqual(calls, [
+      [1339, { maxSide: 44, maxBytes: 3_000_000 }],
+      [wide.length, { maxSide: DEFAULT_MAX_SIDE, maxBytes: DEFAULT_MAX_BYTES }],
+    ]);
+    // Within the limits: not handed to it.
+    await toolImage(sample('png-pillow-rgba.png'), { resize });
+    assert.equal(calls.length, 2);
+    await assert.rejects(
+      toolImage(sample('png-pillow-rgba.png'), { maxSide: 30, resize: async () => ({ data: sample('png-ffmpeg-rgb.png'), mimeType: 'image/png', width: 1, height: 1 }) }),
+      refused('the image: the image could not be made small enough to show: the copy is 40x18 pixels, 405 bytes (at most 30 pixels a side and 3750000 bytes are shown)'),
+    );
+  });
+
+  it('says why when it cannot be given, by the name given, without the advice for a file of the box', async () => {
+    await assert.rejects(toolImage(enc('%PDF-1.7 not an image'), { name: 'page 3' }), refused('page 3 is not a PNG, JPEG, WebP or GIF image'));
+    await assert.rejects(toolImage(sample('png-pillow-rgba.png').subarray(0, 40)), refused(/^the image starts like a PNG image but is damaged \(/));
+    await assert.rejects(
+      toolImage(sample('png-pillow-rgba.png'), { maxSide: 30, name: 'page 3' }),
+      refused('page 3: a PNG image, 37x23 pixels, 421 bytes: more than can be shown (at most 30 pixels a side and 3750000 bytes), and this host cannot scale images.'),
+    );
+    await assert.rejects(toolImage(sample('webp-ffmpeg-anim.webp')), refused('the image: a WebP image, 30x16 pixels, 620 bytes, animated (2 frames): it cannot be shown as it is, and this host cannot convert images.'));
+    const huge = png(20000, 20000);
+    await assert.rejects(
+      toolImage(huge, { resize: async () => ({ data: sample('png-ffmpeg-rgb.png'), mimeType: 'image/png', width: 40, height: 18 }) }),
+      refused(`the image: a PNG image, 20000x20000 pixels, ${huge.length} bytes: too large to decode here (more than 67108864 pixels).`),
+    );
+  });
+
+  it('refuses limits that are not positive integers', async () => {
+    for (const bad of [{ maxSide: 0 }, { maxSide: 1.5 }, { maxBytes: -1 }, { maxBytes: Number.NaN }]) {
+      await assert.rejects(toolImage(sample('png-pillow-rgba.png'), bad), RangeError, JSON.stringify(bad));
+    }
   });
 });
 

@@ -22,6 +22,7 @@
 - 读图片（`docs/agent.md` 的“读图片”）：`image.ts` 按字节认 PNG、JPEG、WebP、GIF，从文件头读宽高并核对结构；
   `Files.read` 带 `image` 返回 `ImageRead`，`Toolkit.imageOutput` 写给模型的那一行，各适配按自己的 API 带上图；
   页面里用 `canvasResizer` 缩放，Node 用嵌入方的 `resize`；`images: false` 时图片照旧是 binary file。
+  不是盒里文件的图走公开的 `toolImage(bytes, 选项)`，与 `fitImage` 共用同一段，报错不带针对文件的建议。
 - 写要授予的挂载（`docs/local-dir.md`）：`sh.run`、`Toolkit.bash` 的 `writable` 只由嵌入方给（工具定义与适配层都不带，
   远程通道拒绝）；会话没把命令跑起来也要 `endCommand`（授予不留在 shell 上）；没写回的在 `writeBackErrors`。
 - 精简 box（`docs/lite.md`）：`AgentToolkit` 也接 `LiteBox`，会话是 `LiteShell`（`kit.openShell()` 按 `mode` 选），

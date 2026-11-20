@@ -7,6 +7,7 @@
 // WebP a still copy; a lossless JPEG (SOF3) is converted where the browser
 // decodes it, and refused with a reason where it does not. The same with
 // the box in a frame on another origin (the tools run in the embedding page).
+// toolImage() does the same to bytes that are no file of the box.
 // The times are printed for docs/agent.md. Needs no program in the box.
 
 import fs from 'node:fs';
@@ -86,8 +87,16 @@ export default async function ({ page, step, assert, root, url, requested }) {
     };
     const kit = new agent.AgentToolkit(box, { cwd: dir });
     const tight = new agent.AgentToolkit(box, { cwd: dir, images: { maxBytes: 1_000_000 } });
+    // Bytes that are no file of the box (a page a PDF viewer rendered): scaled by the same canvas; small ones as they are.
+    const page3 = await agent.toolImage(screen, { maxSide: 800, maxBytes: 3_000_000, name: 'page 3' });
+    const small = await encode(64, 40, (x, w, h) => x.fillRect(0, 0, w / 2, h));
+    const asIs = await agent.toolImage(small);
     try {
       return {
+        bytesOnly: {
+          scaled: { mimeType: page3.mimeType, width: page3.width, height: page3.height, bytes: page3.data.byteLength, read: agent.imageInfo(page3.data) },
+          asIs: { mimeType: asIs.mimeType, width: asIs.width, height: asIs.height, same: asIs.data.byteLength === small.byteLength && asIs.data.every((b, i) => b === small[i]) },
+        },
         sizes: { screen: screen.byteLength, alpha: alpha.byteLength },
         screen: await read(kit, 'screen.png'),
         alpha: await read(tight, 'alpha.png'),
@@ -110,6 +119,11 @@ export default async function ({ page, step, assert, root, url, requested }) {
       r.screen.content,
       `/tmp/agent-images/screen.png: a PNG image, 3200x2000 pixels, ${r.sizes.screen} bytes. It is attached scaled down to 1600x1000 pixels (PNG, ${r.screen.image.bytes} bytes), to fit within 1600 pixels a side and 3750000 bytes.`,
     );
+    // toolImage(): the same screenshot as bytes, to fit 800 a side; a small image is given as it is.
+    const { scaled, asIs } = r.bytesOnly;
+    assert.deepEqual([scaled.mimeType, scaled.width, scaled.height, scaled.read.width, scaled.read.height, scaled.read.frames], ['image/png', 800, 500, 800, 500, 1], where);
+    assert.ok(scaled.bytes <= 3_000_000, String(scaled.bytes));
+    assert.deepEqual(asIs, { mimeType: 'image/png', width: 64, height: 40, same: true }, where);
     // The transparent PNG over 1 MB as a PNG even scaled: a JPEG, white where it was see-through.
     assert.deepEqual([r.alpha.image.mimeType, r.alpha.image.width, r.alpha.image.height], ['image/jpeg', 1600, 1067], `${where}: ${r.alpha.content}`);
     assert.ok(r.alpha.image.bytes <= 1_000_000, String(r.alpha.image.bytes));

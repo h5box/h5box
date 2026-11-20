@@ -76,21 +76,59 @@ function advice(path: string, info: ImageInfo, limits: ImageLimits): string {
 }
 
 /**
- * What a model is given of the image `bytes` at `path` (described by
- * `info`): the file as it is if it fits `limits` (an animated GIF: its first
- * frame), else what `resize` makes of it. A ToolError says why when it
- * cannot be given.
+ * What a model is given of the image `bytes` at `path` in the box (described
+ * by `info`): the file as it is if it fits `limits` (an animated GIF: its
+ * first frame), else what `resize` makes of it. A ToolError says why when it
+ * cannot be given, and what the model can do about the file.
  */
-export async function fitImage(path: string, bytes: Uint8Array, info: ImageInfo, limits: ImageLimits, resize: Resizer | null): Promise<ToolImage> {
+export function fitImage(path: string, bytes: Uint8Array, info: ImageInfo, limits: ImageLimits, resize: Resizer | null): Promise<ToolImage> {
+  return fit(path, ` ${advice(path, info, limits)}`, bytes, info, limits, resize);
+}
+
+/** What toolImage() takes besides the bytes: the limits (default: DEFAULT_MAX_SIDE, DEFAULT_MAX_BYTES) and two more. */
+export interface ToolImageOptions extends Partial<ImageLimits> {
+  /** Makes an image over the limits fit. Default: the browser's (an OffscreenCanvas), where there is one. */
+  resize?: Resizer;
+  /** What the errors call the image. Default: "the image". */
+  name?: string;
+}
+
+/**
+ * What a model is given of the image in `bytes`, as the file tools give an
+ * image file, for an image that is no file of the box (a page a PDF viewer
+ * rendered, a chart the embedder drew): the bytes as they are if they fit the
+ * limits (an animated GIF: its first frame), else a smaller copy (as a JPEG
+ * if it must be smaller still). A ToolError says why when it cannot be given:
+ * no PNG, JPEG, WebP or GIF image, a damaged one, one too large to decode, or
+ * nothing here that scales images (under Node, without `resize`).
+ */
+export async function toolImage(bytes: Uint8Array, options: ToolImageOptions = {}): Promise<ToolImage> {
+  const name = options.name ?? 'the image';
+  const limits: ImageLimits = { maxSide: options.maxSide ?? DEFAULT_MAX_SIDE, maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES };
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${key} must be a positive integer`);
+  }
+  let info: ImageInfo | null;
+  try {
+    info = imageInfo(bytes);
+  } catch (err) {
+    throw new ToolError(`${name} ${(err as Error).message}`);
+  }
+  if (!info) throw new ToolError(`${name} is not a PNG, JPEG, WebP or GIF image`);
+  return fit(name, '', bytes, info, limits, options.resize ?? canvasResizer());
+}
+
+/** fitImage() and toolImage(): `name` is what the errors call the image, `tip` what they end with. */
+async function fit(name: string, tip: string, bytes: Uint8Array, info: ImageInfo, limits: ImageLimits, resize: Resizer | null): Promise<ToolImage> {
   let data = bytes;
   if (info.mimeType === 'image/gif' && info.frames > 1) data = firstGifFrame(bytes);
-  const what = `${path}: ${describeImage(info, bytes.byteLength)}`;
+  const what = `${name}: ${describeImage(info, bytes.byteLength)}`;
   const over = Math.max(info.width, info.height) > limits.maxSide || data.byteLength > limits.maxBytes;
   if (givenAsIs(info) && !over) return { mimeType: info.mimeType, data, width: info.width, height: info.height };
-  if (info.width * info.height > MAX_PIXELS) throw new ToolError(`${what}: too large to decode here (more than ${MAX_PIXELS} pixels). ${advice(path, info, limits)}`);
+  if (info.width * info.height > MAX_PIXELS) throw new ToolError(`${what}: too large to decode here (more than ${MAX_PIXELS} pixels).${tip}`);
   if (!resize) {
     const why = over ? `more than can be shown (at most ${limits.maxSide} pixels a side and ${limits.maxBytes} bytes), and this host cannot scale images` : 'it cannot be shown as it is, and this host cannot convert images';
-    throw new ToolError(`${what}: ${why}. ${advice(path, info, limits)}`);
+    throw new ToolError(`${what}: ${why}.${tip}`);
   }
   let made: Awaited<ReturnType<Resizer>>;
   try {
@@ -104,7 +142,7 @@ export async function fitImage(path: string, bytes: Uint8Array, info: ImageInfo,
   } catch {
     // Damaged: as not an image.
   }
-  const small = `${path}: the image could not be made small enough to show`;
+  const small = `${name}: the image could not be made small enough to show`;
   if (!got) throw new ToolError(`${small}: the copy is not a PNG, JPEG, WebP or GIF image`);
   if (!givenAsIs(got) || got.frames !== 1 || Math.max(got.width, got.height) > limits.maxSide || made.data.byteLength > limits.maxBytes) {
     throw new ToolError(`${small}: the copy is ${got.width}x${got.height} pixels, ${made.data.byteLength} bytes (at most ${limits.maxSide} pixels a side and ${limits.maxBytes} bytes are shown)`);

@@ -7,7 +7,7 @@
 export { ShellSession, type EndedProcess, type ShellOptions, type ShellResult, type ShellRunOptions } from './shell.ts';
 export { Jobs, type JobInfo, type JobOptions, type JobOutput } from './jobs.ts';
 export { Files, resolvePath, type Entry, type FilesOptions, type GlobResult, type GrepMatch, type GrepOptions, type GrepResult, type ImageRead, type ReadResult, type SearchOptions } from './files.ts';
-export { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, MAX_PIXELS, imageInfo, type ImageInfo, type ImageLimits, type ImageType, type Resizer, type ToolImage } from './image.ts';
+export { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, MAX_PIXELS, imageInfo, toolImage, type ImageInfo, type ImageLimits, type ImageType, type Resizer, type ToolImage, type ToolImageOptions } from './image.ts';
 export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
