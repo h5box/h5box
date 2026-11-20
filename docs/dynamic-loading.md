@@ -3,10 +3,10 @@
 > 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）、第 2 步（运行时装载器：`src/runtime/dl.ts`、
 > `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）与第 3 步（盒里的 Python 能 import 编成共享库的 C 扩展：`build-python.sh`、
 > 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
-> 的“共享库”和 Python 的“C 扩展”。第 4 步的两部分也已做：regex、markupsafe、PyYAML、numpy，再是 pandas（带纯 Python 的
-> python-dateutil、six），从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），`mkrootfs --wheels` 按清单把
-> 它们装进镜像，见“第 4 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个入口编成 wheel，
-> 连同纯 Python 的 pydantic 一族，见“第 6 步”。`prototypes/dynamic-loading/`
+> 的“共享库”和 Python 的“C 扩展”。第 4 步的三部分也已做：regex、markupsafe、PyYAML、numpy，再是 pandas（带纯 Python 的
+> python-dateutil、six），再是带第三方 C 库的 Pillow 与 lxml，从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），
+> `mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个
+> 入口编成 wheel，连同纯 Python 的 pydantic 一族，见“第 6 步”。`prototypes/dynamic-loading/`
 > 剩下 C++ 异常、Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
@@ -31,6 +31,9 @@
   numpy 自己的测试跑过的子集全过（第 8 条、“第 4 步”；C++ 的 throw 由钉在版本上的补丁处理，Python 一层挡住了能走到它们的输入）。
   **pandas 3.1.1** 编成 45 个侧模块，两个钉在版本上的补丁（C++ 异常的容器声明、顶层的 `import ctypes`），各块原生代码在盒里都对；
   一个进程 `import pandas` 之后装 54 个库（numpy 的 11 个在内），离每进程 63 个的上限还有 9 个（“第 4 步”的 pandas 一段）。
+  **Pillow 13.0.0** 与 **lxml 6.1.3** 连同各自的 C 库（libjpeg-turbo、libpng、FreeType、libwebp、zlib；libxml2、libxslt、zlib）编成 6 个、
+  7 个侧模块，libjpeg、libpng 出错时的 longjmp 走 WebAssembly 异常（(ii)）；各自的测试子集在盒里没有失败，比原生多跳的都是缺的库与平台
+  差异，代码翻出的一处 `long` 比 `Py_ssize_t` 宽由补丁处理；四个包的扩展全部 import 是 66 个库，超过上限（常用的部分 60 个）。
   把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。已定（11-21）：我们编、预装进镜像，由
   嵌入方按清单挑装哪些（`mkrootfs --wheels`）；配方公开，盒里 pip 离线装与经索引装也都能用（“第 4 步”）。
@@ -536,7 +539,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | 1 工具链（已做，见下） | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
 | 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
-| 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
+| 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy、pandas、Pillow、lxml 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展（已做，见下） | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
 
@@ -775,7 +778,7 @@ plain 与 Asyncify 两种）。
   类型检查过；单元 619/0；集成 1006/0（跳过的 2 条与 `main` 相同）；Chromium 317/0；Firefox 315/0；不带程序包的 Chromium 140/0；
   WebKit 311/2（照例的 600 个进程一步 `ENOMEM`，另有 `75-bigfile` 等下载事件 30 s 超时一次，与 Python 无关、没复跑，只作记录）。
 
-### 第 4 步：wheel（regex、markupsafe、PyYAML、numpy、pandas 已做）
+### 第 4 步：wheel（regex、markupsafe、PyYAML、numpy、pandas、Pillow、lxml 已做）
 
 一条命令从钉死版本的 sdist 出盒里 pip 直接能装的 wheel，嵌入方按清单把它们装进镜像。用法在 [toolchain.md](toolchain.md) 的“C 扩展”
 与 [images.md](images.md) 的“Python 包”。
@@ -792,7 +795,8 @@ plain 与 Asyncify 两种）。
   sha256 与大小，不多不少）、每个 `.so` 是预处理过的侧模块（用运行时同一份 `dylink.0` 与导入的解析）、平台 wheel 带扩展。`index` 出
   PEP 503 的静态 `simple/`。
 - **可复现**：wheel 里的时间取 sdist 的 `PKG-INFO`（`SOURCE_DATE_EPOCH`）；五个包各编两次逐字节相同（numpy 的 `__config__.py` 记着构建时
-  解释器的路径：换输出目录只差这一处；pandas 换了输出目录也相同）。
+  解释器的路径：换输出目录只差这一处；pandas 换了输出目录也相同）。Pillow、lxml 各编进两个不同的输出目录也逐字节相同（`cmake_lib`
+  让 C 库的 `__FILE__` 取相对路径，libxml2 的默认 catalog 是 `/etc/xml/catalog`，不记构建目录）。
 - **装进镜像**（`mkrootfs --wheels`，`tools/wheels.mjs` 的 `installEntries`）：照 pip 装——`site-packages`、`.data/` 的各个 scheme、
   `console_scripts` 的脚本，`.dist-info` 加 `INSTALLER`（mkrootfs）、`REQUESTED`，`RECORD` 改成装好的文件；盒里 `pip list -v` 列出它们、
   `pip install` 认得已装、`pip uninstall` 卸得干净。只认 `check` 过的 wheel，坏的打镜像时就报错。不给清单时镜像与之前逐字节相同。
@@ -976,6 +980,88 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 - **没做的**：pyarrow（pandas 的可选依赖，C++，等第 5 步）与别的可选依赖（openpyxl、lxml 等）；`read_clipboard` 与经交换协议从别的库转来的
   frame（要 ctypes）；pandas 别的测试模块（`tests/frame`、`tests/series`、`tests/arithmetic`、`tests/io` 的其余等）。
 
+**Pillow 与 lxml**（第 4 步其三，配方 `pillow.sh`、`lxml.sh`；带第三方 C 库）：
+
+- **构建**：Pillow 13.0.0（2026-10-16）与 lxml 6.1.3（2026-09-02），都是 setuptools 经 `pip_wheel`。C 库由 `build.sh` 新加的 `cmake_lib`
+  从钉了 sha256 的发布包编：静态、位置无关、`-fvisibility=hidden`，装进 `$work/deps`，CMake 与 pkg-config 只在那里找（工具链
+  镜像自带 CMake，不必把 cmake 的 wheel 钉进 `sources`）；wheel 出来后 `linked_in` 核对每个扩展既不导入也不导出这些库的名字（漏链的
+  函数 wasm-ld 会悄悄做成导入，解释器自己链着 zlib，会顶上）。Pillow 带 zlib 1.4、libjpeg-turbo 3.2.1（只编 libjpeg 的 API 库，C，
+  不带 SIMD 与 TurboJPEG；API 6.2，同 PyPI 上的 wheel）、libpng 1.6.59、FreeType 2.15.0（用 zlib、libpng；不带 HarfBuzz、Brotli、
+  bzip2）、libwebp 1.6.0（mux、demux、sharpyuv），`-C` 关掉 libtiff、lcms2、OpenJPEG、libimagequant、Raqm、XCB、AVIF
+  （`python3 -m PIL.features` 列着）。FreeType 的 `FT_EXPORT` 与 libwebp 的 `WEBP_EXTERN` 在头文件里自带 `visibility("default")`，
+  `-fvisibility=hidden` 盖不住：前者先 include 一个把这个属性换空的小头文件，后者定义 `WEBP_EXTERN=extern`。扩展自己也以
+  `-fvisibility=hidden` 编，每个 `.so` 只导出 `PyInit_*` 与装载器要的几个。lxml 带 zlib 1.4、libxml2 2.15.4、libxslt 1.1.45（含
+  libexslt）；sdist 里有 Cython 3.2.9 生成好的 C（lxml 要 Cython < 3.3，`src-py` 里的是 3.3.1），不用 Cython；libxml2 2.15 默认关掉的
+  Schematron 与 zlib 打开，`LIBXML_FEATURES` 同 lxml 的官方 wheel（catalog、html、iconv、regexp、schematron、xmlschema、xpath、zlib）；
+  字符集用解释器里 musl 的 iconv，不带 libiconv。工作站 16 线程：Pillow 连五个库编 8–9 s，lxml 连三个库 26–30 s（`etree.c` 有 12 MB）。
+- **编译选项的坑**（修了）：setuptools 84 的 `configure_system` 拿环境里的 `CFLAGS` 整个顶掉解释器的（`-O3`、`-DNDEBUG`），第一版配方
+  这样传 `-fvisibility=hidden`，两个包的扩展都是不优化、带断言编的（编译命令里没有 `-O`，`.so` 里留着 CPython 头文件断言的路径）。
+  改成 `CPPFLAGS`（setuptools 把它接在解释器的 CFLAGS 后面），`pip_wheel` 拒绝环境里的 `CFLAGS`。改后 Pillow 的 6 个扩展预处理后
+  2,224,970 → 2,114,297 字节、lxml 的 7 个 5,716,133 → 4,319,037，4096² 那一项 1.6–2.1 s → 1.3 s，两个包的 `check()` 与自带测试照过。
+- **为什么是 libxml2 2.15.4 而不是 lxml 官方 Linux wheel 的 2.14.6**：2.15.4（2026-09）有 2.14 没有的修复（xmlregexp 越界读，dict、uri、
+  valid 的溢出检查等），libxslt 1.1.45 修了 CVE-2025-7424、CVE-2025-11731（lxml 的 Windows wheel 也用它）。看得到的差别：2.15 的解析器
+  要 `XML_PARSE_UNZIP` 才解压，lxml 的 `decompress=False` 默认不读 `.gz`（防 gzip 炸弹，要 `XMLParser(decompress=True)`）；HTML 的
+  序列化更接近 HTML5。lxml 自带的测试两边结果相同（下面）。可逆：换回 2.14.6 只改配方的版本与 sha256。
+- **setjmp**：Pillow 的 JPEG 编解码（`ImagingJpegDecode`/`Encode`）setjmp，libjpeg 出错时调 Pillow 的 `error_exit`，它 longjmp 回去；
+  FreeType 解 PNG 彩色字形（sbix、CBDT）时 setjmp，libpng 出错时 longjmp（`png_jmpbuf` 取 `longjmp` 的地址，LLVM 的降级把它换成
+  `__wasm_longjmp`），libpng 在 `png_create_*_struct` 里也 setjmp。这些库与 Pillow 的 C 都以 `-mexception-handling -mllvm -wasm-enable-sjlj
+  -mllvm -wasm-use-legacy-eh` 编（同 FFmpeg 的 libvpx），`tools/toolchain/ffmpeg/sjlj.c` 编成 `libsjlj.a` 链进用到它的扩展：默认的 (ii)，
+  不过 Asyncify。带异常标签段的只有 `_imaging`、`_imagingft`（装过它们的进程结束后 Worker 不复用）。`check()` 里截断的 JPEG/PNG、坏的
+  哈夫曼表、扫描段的分量号、差分帧（SOF5）、PNG 的 deflate 流与头校验和、截断与搅乱的 WebP 都得 Python 异常（JPEG 的几条是 libjpeg 的
+  `error_exit` 之后的“broken data stream”，与原生相同）；libpng 那条用现画的 sbix 字体（一个字形、一张 PNG），PNG 的 CRC 坏了或截断时
+  FreeType 报 `broken file`；之后同一进程照常解码、画字，线程里、fork 的子进程里也照常。停止条件没有碰到，不需要 (i)。
+- **`check()`**：Pillow 的缩放（6 种滤镜）、reduce、旋转、仿射、模糊、锐化、中值、均衡、11 种模式转换、量化、画图，用 Pillow 内嵌的
+  Aileron 字体（BASIC 排版）画字的像素与度量，逐字节等于 x86-64 Linux 上 PyPI 的 Pillow 13.0.0（Python 3.13）；各格式往返（PNG、
+  JPEG、WebP、GIF、BMP 与三种动画），有损的与原生同数量级（JPEG 编出的字节数也与原生相同）；`frombytes`/`tobytes`、与 numpy 互转
+  （`check_needs=numpy`）；五个库的许可在 wheel 里。4096×4096 经 JPEG、PNG 到缩略图 Node 本机 1.3 s（原生 0.6 s），VmSize 约 244 MiB（249,566 kB）。lxml 的：
+  解析与序列化（XML、HTML）、命名空间、XPath（含 Python 扩展函数）、XSLT（参数、EXSLT）、iterparse、objectify、builder、SAX、
+  HTML diff、C14N、DTD/XSD/RNG/Schematron 的校验与报错、`.gz` 的读写、错误的行号、外部实体不加载、线程与 fork；10 万个元素的文档
+  parse 167–202 ms、iterparse 503–692 ms（原生 85、164 ms）。
+- **字符集**（musl 的 iconv）：读都行（UTF-16/32、ISO-8859-x、windows-125x、KOI8-R、CP437、GBK、GB2312、GB18030、Shift_JIS、EUC-JP、
+  ISO-2022-JP、Big5、EUC-KR 逐个试过）；写中文与韩文的（GBK、GB2312、GB18030、Big5、EUC-KR）不行：musl 只把它们转成 Unicode、不反过来，
+  `tostring(encoding="GBK")` 与 `XMLParser(encoding="GBK")`（libxml2 要两个方向的转换器）得 `LookupError: unknown encoding`；带声明的
+  文档、带 meta charset 的 HTML 照读；要写就 `tostring(encoding="unicode").encode("gbk")`（`check()` 核对这几条）。日文的读写都行；UTF-32
+  写出来是不带 BOM 的大端（Python 的 `utf-32` 解不开，lxml 自己读得回）。
+- **自带的测试**（盒里：pytest 9.2.0 离线装、本机 Node；原生：本机 Python 3.13 加 PyPI 上的 wheel，同样的文件）：
+
+  | | 盒里 | 原生 |
+  | --- | --- | --- |
+  | Pillow：`test_image*.py`（65 个文件）、`test_file_png/apng/jpeg/webp*/gif/bmp`、`test_numpy`、`test_features`、`test_core_resources`、`test_decompression_bomb`、`test_box_blur`、`test_color_lut`、`test_lib_pack`、`test_format_hsv`、`test_pickle`、`test_000_sanity`、`test_binary`（86 个文件） | 3,057 过、0 败、297 跳过、3 xfail（52 s） | 3,293 过、61 跳过、3 xfail（19 s） |
+  | lxml：`lxml/tests` 除 `test_css`（要 cssselect）、`test_http_io`（起 HTTP 服务）外的 25 个模块，照 lxml 的 `test.py` 跑各模块的 `test_suite()`（含 doc 里的 doctest） | 1,939 个、0 败、44 跳过（libxml2 2.15.4） | 1,939 个、0 败、43 跳过（libxml2 2.14.6） |
+
+  Pillow 比原生多跳的（逐条归类）：缺的库——Raqm 190 条（参数化的排版引擎的另一半）、lcms2 36（`ImageCms`，含 LAB 转换）、libtiff 5、
+  OpenJPEG 2、XCB 2、FreeType 的 Brotli（WOFF2）1；平台差异——要 64 位的 2；原生环境多装了 defusedxml 1；原生跳的 4 条（Raqm 的
+  “fails with this font”、X 连接）盒里不跳也不失败。没有失败，没有真缺陷。lxml 多跳的 1 条是 `test_external_document` 要 ctypes（平台差异）。
+- **`long` 与 `Py_ssize_t`**（修了一处，`pillow-long-wider-than-ssize_t.patch`，单独的提交，先写的测试）：测试里没有失败，按“风险”里这两类
+  翻了 Pillow 的 C：`src/encode.c` 的 `setimage` 把 `PyLong_AsLong` 的结果直接放进 `Py_ssize_t`，编码图块的范围到 2³² 以上时取了低 32 位，
+  `(0, 0, 2**32 + 16, 16)` 成了合法的 `(0, 0, 16, 16)` 照样写出，原生是 `SystemError: tile cannot extend outside image`；改成
+  `PyLong_AsSsize_t`，放不下的得同一个错误（`check()` 核对四种）。`decode.c` 的同一处转成 `int`，64 位 Linux 上一样截断，不是这个平台的
+  差别；其余 `PyLong_AsLong` 进 `int`（同原生），`PyArg_ParseTuple` 没有用 `l`；FreeType 的 `FT_Pos` 是 `long`，在库内一致。函数指针签名：
+  wasm-ld 没报 signature mismatch，测试里也没有陷入。lxml 是 Cython 生成的 C，没找到这两类写法。
+- **python-docx、openpyxl、python-pptx**（纯 Python；PyPI 上的 wheel 钉 sha256，只在测试时离线装进盒里：python-docx 1.2.0 与
+  typing_extensions 4.16.0、openpyxl 3.1.5 与 et_xmlfile 2.0.0、python-pptx 1.0.2 与 XlsxWriter 3.3.1）：在装了 numpy、Pillow、lxml 的镜像里
+  各写一个文件再读回（docx 的标题、段落、表格与作者；xlsx 的 200 行、公式、样式，openpyxl 走 lxml；pptx 的标题、Pillow 画的 PNG、
+  XlsxWriter 写数据的图表），都对。Node 本机（第二个进程）：python-docx import 285–299 ms、写读 71–100 ms；openpyxl import 471–514 ms、200 行写读 69–84 ms；python-pptx import 261–344 ms、写读 139–165 ms（原生
+  58/31、118/18、72/36 ms）。要不要给它们写 `wheel=` 的配方放进程序包，见“要拍板的事”第 9 条。
+- **数字**（Node 是本机，Chromium 是本机的 `46-wheels`，Firefox、WebKit 见回归一道；镜像路新盒带 `.pyc`；import 在解释器里量）：
+
+  | | wheel（字节；括号里去掉 `.pyc` 量的） | 扩展（预处理前 → 后，字节） | 镜像多（字节、条目；括号里同上） |
+  | --- | --- | --- | --- |
+  | Pillow 13.0.0 | 1,813,459（1,107,556） | 6 个 2,233,115 → 2,114,297 | 1,700,934、220（1,070,225、122） |
+  | lxml 6.1.3 | 1,807,703（1,648,824） | 7 个 5,103,356 → 4,319,037 | 1,778,275、138（1,626,725、109） |
+
+  | | `import PIL.Image` 第一次 / 之后 | `from lxml import etree` 第一次 / 之后 |
+  | --- | --- | --- |
+  | Node，镜像里装好（新盒，六次；本机同时有别的负载） | 326–478 / 133–195 ms（VmSize 10,847 kB） | 254–374 / 116–171 ms（13,852 kB） |
+  | Chromium（本机；括号里整个进程） | 317 / 88 ms（961 / 422 ms），第一次 29 个请求、3.35 MiB，VmSize 17,726 kB | 404 / 229 ms（661 / 463 ms），第一次 19 个请求、2.60 MiB，VmSize 14,044 kB |
+
+  - 扩展的大小：Pillow 的 `_imaging` 982,279 → 929,759、`_imagingft` 839,708 → 798,438（FreeType、libpng 与 zlib 在里面）、`_webp` 382,484 → 359,692，其余三个预处理后合计 26,408；lxml 的 `etree` 3,409,269 → 2,911,727（libxml2、libxslt、libexslt、zlib）、`objectify` 455,145 → 373,243（它用到的 libxml2 另有一份，同官方 wheel 的静态链接），五个 Cython 编的 Python 模块合计 1,238,942 → 1,034,067。
+  - 库数：`import PIL.Image` 装 1 个（`_imaging`），用到 `ImageFont`、WebP 是 3 个，连 `ImageMath`、`ImageMorph` 5 个；`from lxml import etree`
+    2 个（`etree` 与它 import 的 `_elementpath`），加 `objectify` 3 个，七个全 import 7 个。和 numpy、pandas（54）一起：常用的部分是 60 个；
+    两个包其余的五个模块装到第 63 个为止，再 import 的得 `ImportError: … more than 63 libraries are loaded`，解释器照常（`wheels.test.ts`）。
+    四个包的扩展全部 import 是 66 个，超过上限（“要拍板的事”第 7 条）。
+  - 同样的输入编进两个不同的输出目录，两个 wheel 都逐字节相同（Pillow `a1578f1c…a905d`、lxml `1955068f…e758`）。
+
 **wheel 里的 `.pyc`（默认带）**：`build.sh` 的 `c` 步用构建机的 Python（与盒里同为 3.14.10，字节码相同）把 wheel 里的模块编成
 unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz` 的标准库），放进各自的 `__pycache__`、列进 `RECORD`；`tests/` 下的不编；`PYC=no` 不加。
 `wheels.mjs check` 查它们（在 `__pycache__` 里、旁边有 `.py`、3.14 的魔数、unchecked-hash）。镜像路第一次 import 不再编译、不往盒里写
@@ -998,14 +1084,16 @@ unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz` 的标准库），放进各
 几 MB 的 `.pyc`（浏览器里随 box 的改动存进 IndexedDB）；代价是镜像与 wheel 大三到四成、第一次 import 多取一到两成半的字节（`.pyc` 比
 `.py` 大），pip 路不受影响（它照样自己编，wheel 里的 `.pyc` 被覆盖）。
 
-**测试**：`tests/integration/wheels.test.ts`（每个包连同它要的、从同一目录装进盒里，跑 `check()`，卸干净；装进镜像的七个包；numpy、
-pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64 个库；镜像里 import 时 wheel 带的 `.pyc` 管用、Python 不再编；经索引、`--find-links`；pip 拒绝别的平台的标签、`RECORD` 对不上时 pip
+**测试**：`tests/integration/wheels.test.ts`（每个包连同它要的与 `check_needs`、从同一目录装进盒里，跑 `check()`，卸干净；装进镜像的九个包；numpy、
+pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64 个库；numpy、pandas、Pillow、lxml 一起的库数；镜像里 import 时 wheel 带的 `.pyc` 管用、Python 不再编；经索引、`--find-links`；pip 拒绝别的平台的标签、`RECORD` 对不上时 pip
 照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签与标签组、`check` 的 12 种毛病与 `.pyc` 的 6 种、`installEntries`、
 依赖的条件、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤 `46-wheels.mjs`（numpy 的两条路；
-装了 numpy 与 pandas 的镜像里 import pandas 并算一个结果）。wheel 不入库：工作站的程序包 `w10/apps-d4p.tgz`（= `apps-d4b.tgz` 加 pandas、
+装了 numpy 与 pandas 的镜像里 import pandas 并算一个结果；各装了 Pillow、lxml 的镜像里 import 并用）。wheel 不入库：工作站的程序包
+`w10/apps-d4p.tgz`（= `apps-d4b.tgz` 加 pandas、
 python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，`w10/apps-d4p-pyc.tgz` 是它的五个编出的
 wheel 换成带 `.pyc` 的，`w10/apps-d5.tgz` 再换上重编的 numpy、pandas 的 wheel（与 fat 的 `tzdata.tar.gz`、改了版本行的 `zip.wasm`、`unzip.wasm`、
-带 bz2/lzma/zstd 的 `python3.wasm` 与 `python3-lib.tar.gz`），没有时这些用例带原因跳过。
+带 bz2/lzma/zstd 的 `python3.wasm` 与 `python3-lib.tar.gz`），`w10/apps-d6p.tgz` 再加 Pillow、lxml 的 wheel（`SHA256SUMS` 跟上，别的文件与
+`apps-d5.tgz` 的逐字节相同），没有时这些用例带原因跳过。
 工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
 `results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
 程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
@@ -1020,7 +1108,7 @@ numpy 的 ufunc 与 nditer、fat 的时区数据、pandas 的许可文本、Info
 Firefox 320/0；不带程序包的 Chromium 141/0；WebKit 313/5（只作记录：照例的 600 个进程一步 `ENOMEM`；`77-rust` 的页面在 fd 的三步里崩了
 （`Target crashed`）；`10-clock` 的 sysmisc 在 20 个盒子里有 1 个读到两次 `clock_gettime` 没有变大，没查清）。
 
-没做的：pillow、lxml；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
+没做的：Asyncify 的 wheel（七个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；Pillow 的 lcms2、OpenJPEG 等可选的库；
 把 wheel 发成索引（第一条路的脚本有了，地址没有）。
 
 ### 第 6 步：Rust 扩展（jiter、pydantic-core、rpds-py 已做）
@@ -1150,8 +1238,8 @@ jsonschema 一族的配方（纯 Python，照 `six.sh` 加即可）；带 C 代�
 | markupsafe | C | 4（已做） | 配方 `wheels/markupsafe.sh`（`_speedups`） |
 | pyyaml | C（Cython 生成）+ libyaml | 4（已做） | 配方 `wheels/pyyaml.sh`：libyaml 0.2.5 位置无关、隐藏符号编进扩展；`CSafeLoader`/`CSafeDumper` 往返 |
 | numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4（已做） | 配方 `wheels/numpy.sh`；C++ 的 throw 由补丁处理（“第 4 步”的表），只有内存不够时中止而不是 `MemoryError`；测试子集见“第 4 步” |
-| pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
-| lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
+| pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4（已做） | 配方 `wheels/pillow.sh`：libjpeg-turbo、libpng、FreeType、libwebp、zlib 静态链入，setjmp 走 (ii) 的 WebAssembly 异常；一个补丁（`long` 比 `Py_ssize_t` 宽）；没有 lcms2、libtiff、OpenJPEG、Raqm 等（“第 4 步”的 Pillow 与 lxml 一段） |
+| lxml | C（Cython 生成）+ libxml2、libxslt | 4（已做） | 配方 `wheels/lxml.sh`：libxml2 2.15.4、libxslt 1.1.45、zlib 静态链入，用 sdist 生成好的 C；字符集用 musl 的 iconv，写不出中文、韩文的编码（`LookupError`）；读 `.gz` 要 `decompress=True` |
 | pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，三个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用；`compression="zstd"` 要 zstandard 包（没编；经 `compression.zstd` 的文件对象读写可以） |
 | matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
 | jiter、pydantic-core | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/jiter.sh`、`wheels/pydantic-core.sh`；pydantic 与它要的 annotated-types、typing-extensions、typing-inspection 是纯 Python，配方取发布的 wheel；自带测试与原生的结果相同（“第 6 步”）；扩展里 panic 时整个进程中止，原生是 `PanicException` |
@@ -1176,10 +1264,20 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
    （“第 4 步”的 pandas 一段）。现在 `zic -b fat`（Debian 的做法），每个文件再带一份 32 位的转换表：2026f 在 `h5box-toolchain:w10` 上编，
    时区文件 353,326 → 552,152 字节（602 个，名字不变），`tzdata.tar.gz` 114,476 → 178,811 字节；dateutil 到 2037 年都对（2038 年起又成了
    标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧（userland 的 `date` 与时区用例、Python 的用例都过）。程序包 `w10/apps-d5.tgz` 带着。
-7. **纯 Python 的 wheel 要不要也带 `.pyc`**（第 6 步量的，没改）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
-   Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
-   wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
-   到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
+7. **一个进程 63 个库**：numpy、pandas、Pillow、lxml 的扩展全部 import 是 66 个，超过每进程 63 的上限（登记表 64 格，第 0 项是主程序）；
+   常用的部分（pandas 与 numpy 的 54 个，`PIL.Image`、`ImageFont`、WebP 的 3 个，`lxml.etree`、`objectify` 的 3 个）是 60 个。可选：照现在
+   （超出的那个 import 得 `ImportError`，解释器照常）；lxml 的 `builder`、`sax`、`_elementpath`、`html.diff`、`html._difflib` 是 Cython 编的
+   Python 模块、wheel 里也带着 `.py`，不编它们（或 Pillow 盒里用不上的 `_imagingtk`）能省 5–6 个，代价是这几个模块慢些；放宽上限要改
+   libc 的登记表（wali-musl 的补丁、换工具链镜像、重编 python3）与运行时（`src/`）。没改，待定。
+8. **中文、韩文编码的写出**：musl 的 iconv 只把 GBK、GB18030、Big5、EUC-KR 转成 Unicode、不反过来，lxml 的 `tostring(encoding="GBK")`
+   与 `XMLParser(encoding="GBK")` 得 `LookupError`（读带声明的文档照常，写可以经 Python 的编解码）。可选：照现在；带 GNU libiconv
+   （LGPL-2.1，要随 release 给对应源码，规则是能不用就不用）；给 wali-musl 补这几种编码的写出方向（改 libc、换镜像）。没改，待定。
+9. **python-docx、openpyxl、python-pptx 进不进程序包**：都是纯 Python（wheel 共约 1.2 MB，连 typing_extensions、et_xmlfile、XlsxWriter），
+   下游要 lxml 主要就是为了它们，在盒里都试过（“第 4 步”）。建议照 six 写 `wheel=` 的配方放进程序包，由嵌入方按清单挑；这一批没做。
+10. **纯 Python 的 wheel 要不要也带 `.pyc`**（第 6 步量的，没改）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
+    Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
+    wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
+    到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
 
 ## 风险
 
@@ -1201,6 +1299,9 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **浏览器**：dlopen 在进程的 Worker 里同步编译（`new WebAssembly.Module`），三家的 Worker 里都没有大小限制，但编大库要几十毫秒
   （16 MB 的模块 22–72 ms，各家的数字在 [architecture.md](architecture.md) 的“浏览器差异”），dlopen 时已在跑的线程还要每个各编一次；
   表长到 2^20 格 Firefox 4 ms、Chromium 45–52 ms、WebKit 117–153 ms。库多、线程多的程序（numpy）在浏览器里装的用时要到第 3、4 步实测。
+- **第三方 C 库的可见性与漏链**：头文件里自带 `visibility("default")` 的库（FreeType、libwebp）`-fvisibility=hidden` 盖不住；漏链的函数
+  wasm-ld 不报错、做成导入，解释器自己有的（zlib）就被顶上。配方用 `linked_in` 核对；setuptools 下环境里的 `CFLAGS` 顶掉解释器的
+  `-O3`、`-DNDEBUG`（Pillow、lxml 的第一版就这样），`pip_wheel` 拒绝它。
 - **工具链默认值随版本变**：`--unresolved-symbols=import-dynamic`、`__wasm_call_ctors` 的导出、TLS 的处理都是 LLVM 23 的现状，升级 LLVM 时要重跑
   `tools/toolchain/check-dl.py`（它的 `default` 几行记着这些默认值）。
 
@@ -1229,6 +1330,8 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
 - **pandas 的测试集**：跑了十组（“第 4 步”的 pandas 一段），`tests/frame`、`tests/series`、`tests/arithmetic` 等没跑。
+- **Pillow、lxml 的测试集**：Pillow 只跑了核心与 PNG、JPEG、WebP、GIF、BMP 的那些文件，其余格式（`test_file_tiff`、`ico`、`psd` 等）
+  没跑；lxml 的 `test_css`（要 cssselect）、`test_http_io` 没跑。libjpeg-turbo 不带 SIMD 比原生慢多少没单独量（只有 4096² 那一项的总数）。
 - **pydantic 的测试集与 pydantic-core 里的 panic**：pydantic 跑了 18 个模块（“第 6 步”），另 55 个没跑；pydantic-core 里能 panic 的地方
   （`unwrap`、`py-clone` 的克隆）没逐处查，只知道两个包的测试走不到。
 
@@ -1282,6 +1385,14 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
   盒里的时区数据（IANA tzdata 2026f，公有领域）编成 fat 的那一份随程序包发（`tzdata.tar.gz`，见 third-party-programs.md）。
   `pandas-neri-schneider-license.patch` 只改 pandas 的 `pyproject.toml`（仍是 pandas 的许可），让 wheel 带上 sdist 里已有的
   `LICENSES/NERI_SCHNEIDER_LICENSE`（MIT）。数 numpy 自带测试时放进盒里的空 `ctypes` 插件只在本机的盒里用，不入库。
+- 第 4 步其三（许可以各发布包里的许可文件为准，逐个见 [third-party-programs.md](third-party-programs.md)）：Pillow 13.0.0（MIT-CMU）、
+  libjpeg-turbo 3.2.1（libjpeg 的 API 库按 IJG 许可；BSD-3-Clause 的 TurboJPEG 与构建系统不进 wheel）、libpng 1.6.59（libpng-2.0）、
+  FreeType 2.15.0（FTL 或 GPL-2.0，按 FTL；BDF、PCF 驱动是 X11 式的许可）、libwebp 1.6.0（BSD-3-Clause 与 `PATENTS`）、zlib 1.4（Zlib）、
+  lxml 6.1.3（BSD-3-Clause 与 `LICENSES.txt` 列的 PSF-2.0 等）、libxml2 2.15.4（MIT）、libxslt 1.1.45（MIT），编出的 wheel 随程序包发、
+  不入库；构建工具另加 pybind11 3.1.0（BSD-3-Clause，PyPI 上声明的；Pillow 的 setup.py 只用它的并行编译）。`pillow-long-wider-than-ssize_t.patch`
+  改的是 Pillow 的文件（仍是它的许可），补丁里自己写的部分 `Apache-2.0 OR MIT`。只在本机的盒里试用、不进仓库与产物的：python-docx 1.2.0
+  （MIT）、typing_extensions 4.16.0（PSF-2.0）、openpyxl 3.1.5（MIT）、et_xmlfile 2.0.0（MIT，另有一份 Python 的许可）、python-pptx 1.0.2
+  （MIT）、XlsxWriter 3.3.1（BSD-2-Clause）；对照用的 PyPI 上 Pillow 13.0.0、lxml 6.1.3 的 x86-64 wheel 只在本机装。
 - 第 6 步：jiter 0.19.0、pydantic-core 2.50.5、rpds-py 2026.9.1 的 sdist（都是 MIT；链进扩展的 crate 与各自的许可在 `<包>.crates.txt`，
   汇总见 [third-party-programs.md](third-party-programs.md)），pydantic 2.14.4（MIT）、annotated-types 0.8.0（MIT）、typing-extensions 4.16.0
   （PSF-2.0）、typing-inspection 0.4.5（MIT）的 wheel：编出与取来的 wheel 随程序包发，不入库。构建工具 maturin 1.16.0（MIT OR Apache-2.0，

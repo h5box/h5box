@@ -148,13 +148,14 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## Python 包
 
-程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、PyYAML、regex、MarkupSafe，Rust 写的 jiter、pydantic-core、rpds-py，
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、Pillow、lxml、PyYAML、regex、MarkupSafe，Rust 写的 jiter、pydantic-core、rpds-py，
 与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection：[toolchain.md](toolchain.md) 的“C 扩展”）
 不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进 `/usr/lib/python3.14/site-packages`：
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python-dateutil,six   # pandas 连同它要的
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pillow,lxml   # 图片与 XML；python-docx、openpyxl 只要 lxml
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection
 ```
 
@@ -174,6 +175,8 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
   上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
+- 一个进程至多装 63 个库（[dynamic-loading.md](dynamic-loading.md) 的第 11 条）：numpy 与 pandas 54 个，Pillow 常用的 3 个（全部 5 个），
+  lxml 常用的 3 个（全部 7 个）；四个包一起常用的部分 60 个，它们的扩展全部 import 是 66 个，超出的那个 `import` 得 `ImportError`。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 - pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
   不要 tzdata 包。python-dateutil 的 `tz.gettz()`（pandas 的 `"dateutil/…"` 时区）也读这份数据：`tzdata.tar.gz` 是 `zic -b fat` 编的，
@@ -191,8 +194,13 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
 | 四个 | 7,032,992（5,377,663） | 1,331（1,106） | 27,112,271 |
 | numpy、pandas、python-dateutil、six | 18,752,020（13,423,669） | 3,353（2,807） | 75,210,303（60,603,773） |
 | 七个 | 19,304,923（13,815,649） | 3,442（2,869） | 77,509,970 |
+| pillow | 1,700,934（1,070,225） | 220（122） | 4,995,040（3,365,526） |
+| lxml | 1,778,275（1,626,725） | 138（109） | 6,151,201（5,806,016） |
+| pillow、lxml | 3,477,991 | 358 | 11,146,241 |
 | jiter（Rust） | 196,029 | 15 | 601,284 |
 | pydantic、pydantic-core（Rust）、annotated-types、typing-extensions、typing-inspection | 2,038,244 | 178 | 7,469,302 |
+
+（pillow、lxml 三行是在 apps-d5 的程序上量的：镜像 48,118,929 字节、3,441 个条目；同样量 numpy 是 6,450,367，与上表差 0.02%。）
 
 镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
 启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次

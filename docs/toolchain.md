@@ -591,8 +591,8 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
   fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
 
 **PyPI 上的包：一条命令出 wheel**（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。`tools/toolchain/wheels/` 每个包一个配方
-（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`、`pandas.sh`，Rust 写的 `jiter.sh`、`pydantic-core.sh`、`rpds-py.sh`：版本、sdist
-与构建工具的地址和 sha256、要不要第三方 C 库、预处理的方式、`build()` 怎样编、`check()` 装好后在盒里跑什么；纯 Python 的
+（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`、`pandas.sh`、`pillow.sh`、`lxml.sh`，Rust 写的 `jiter.sh`、`pydantic-core.sh`、`rpds-py.sh`：
+版本、sdist、第三方 C 库与构建工具的地址和 sha256、预处理的方式、`build()` 怎样编、`check()` 装好后在盒里跑什么；纯 Python 的
 `python-dateutil.sh`、`six.sh`、`pydantic.sh`、`annotated-types.sh`、`typing-extensions.sh`、`typing-inspection.sh` 只钉 PyPI 上发布的
 wheel 与它的 sha256），入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
 
@@ -602,6 +602,8 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pandas out/wheels  # 要 out/wheels 里已有 numpy 的 wheel；编 27 s、连预处理 57 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh python-dateutil out/wheels   # 纯 Python：下载、核对、check，不起镜像
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh six out/wheels
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pillow out/wheels  # 五个 C 库连同 Pillow：编 8–9 s
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh lxml out/wheels    # libxml2、libxslt、zlib 连同 lxml：编 26–30 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     # Rust：在 Rust 镜像里编 48 s、连预处理 76 s
 # out/wheels/pydantic-core.crates.txt：链进扩展的 crate 与许可
 ```
@@ -626,6 +628,16 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     #
   编译时要 numpy 的头文件的照 pandas（`$out` 里 numpy 的 wheel 做成只有 `get_include()` 的替身，放在 `PYTHONPATH` 上）；PyO3、maturin
   的照 jiter（`toolchain=rust`，`sources` 里带 maturin 的 wheel，`build()` 两行）；纯 Python 的照 six（`wheel=`）。要改上游源码就做成钉在
   版本上的补丁（`patch --fuzz=0`，上游一变当场失败）。
+- 用 CMake 编的 C 库照 pillow、lxml：`cmake_lib <源码目录> [选项]` 编成静态、位置无关、`-fvisibility=hidden` 的库装进
+  `$work/deps`（`$LIB_CFLAGS` 另加编译选项），CMake 与 pkg-config 只在那里找依赖（镜像自带 CMake，不必钉 cmake 的 wheel）；
+  `linked_in <正则>` 在 wheel 出来后核对没有扩展导入或导出这些库的名字（漏链的函数 wasm-ld 悄悄做成导入，解释器自己链着
+  zlib 等，会顶上）。头文件里自带 `visibility("default")` 的库（FreeType 的 `FT_EXPORT`、libwebp 的 `WEBP_EXTERN`）
+  `-fvisibility=hidden` 盖不住，见 pillow.sh 的做法。给 setuptools 的编译选项放 `CPPFLAGS`：它们接在解释器的 CFLAGS（`-O3`、
+  `-DNDEBUG`）后面，环境里的 `CFLAGS` 会整个顶掉那些（`pip_wheel` 拒绝它）。
+- 库里有 setjmp/longjmp 的（libjpeg、libpng 的错误处理）照 pillow：库与扩展都以 `-mexception-handling -mllvm -wasm-enable-sjlj
+  -mllvm -wasm-use-legacy-eh` 编，运行时 `ffmpeg/sjlj.c` 编成 `libsjlj.a` 链上，走默认的 (ii)、不过 Asyncify，只能在本库内跳
+  （[dynamic-loading.md](dynamic-loading.md) 的“两条路”）。
+- `check()` 要包本身与它的依赖之外的包（pillow 的 numpy）时，配方写 `check_needs`，测试连同它们一起装。
 
 `tools/wheels.mjs`（只要 Node）：
 
@@ -670,7 +682,7 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载；大于 2^31 的整数求和。C 扩展在
 `tests/integration/python-ext.test.ts`（Chromium、Firefox 跑其中的跳板、线程与 fork）：跳板的每个调用点、线程、fork、subprocess、
 multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。PyPI 上的包在 `tests/integration/wheels.test.ts`
-（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy；pandas 一个进程的库数）与浏览器步骤 `46-wheels.mjs`。
+（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy；pandas 一个进程的库数，四个包一起的库数）与浏览器步骤 `46-wheels.mjs`。
 
 ## sqlite3
 
