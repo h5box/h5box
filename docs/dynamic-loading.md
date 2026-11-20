@@ -91,8 +91,9 @@ int h5box_dlclose(int index);                               // 只减引用计�
 - **登记表**（补丁里的 `src/internal/h5box_dl.h`，`struct h5box_dl_registry`，版本 1）放在 libc 的数据里、由主程序导出（`__h5box_dl_registry`）：
   每个库的路径、大小、`memory_base`、`table_base`/`table_end`、构造函数的表下标、依赖。放在进程内存里是因为它要跟进程走：fork 复制它、
   execve 丢掉它、所有线程看到同一份。它是程序自己的内存，运行时读它时核对魔数、版本和每个下标的范围，坏了只坏这个进程。
-  布局没改，运行时对 libc 不读的几个字段另有用法：每项的 `pad` 记内核给的内容 id（下文“内核持有库”），`hash` 写 0；登记表的 `ack`
-  当提交第 0 项的锁（`dlsym` 不持 libc 的锁，也可能要提交它）；每线程一格的 `threads[]` 不用（线程的握手在内核里，见“线程”）。
+  布局没改，运行时对 libc 不读的几个字段另有用法：每项的 `pad` 记内核给的内容 id（下文“内核持有库”），`hash` 的低 16 位记它成为
+  `RTLD_GLOBAL` 的名次（0 是不是）、高 16 位记它装的时候已发出的名次数，登记表的 `pad` 记已发出多少个名次（下文“运行时一侧”的解析）；
+  登记表的 `ack` 当提交第 0 项的锁（`dlsym` 不持 libc 的锁，也可能要提交它）；每线程一格的 `threads[]` 不用（线程的握手在内核里，见“线程”）。
 - **构造函数在 C 里跑**：导入返回之后，libc 按登记顺序调各新库的 `__wasm_call_ctors`（经表下标的普通调用），在程序自己的调用栈上，
   所以构造函数里 fork、setjmp 与别处无异。dlopen 持一把递归锁（构造函数里可以再 dlopen）；w13 起 fork 也持这把锁（`__ldso_atfork`，
   见“fork、execve、检查点”）。
@@ -109,22 +110,27 @@ int h5box_dlclose(int index);                               // 只减引用计�
 `src/runtime/dl.ts`（每个线程的实例一个 `DynamicLinker`，`process.ts` 在 `load` 之后挂上）。dlopen 一个库：
 
 1. 找文件：名字带 `/` 的照原样（相对工作目录），否则依次在 `LD_LIBRARY_PATH`、依赖它的那个库的 `RUNPATH`（`$ORIGIN` 换成那个库所在的
-   目录）、`/lib`、`/usr/lib` 里找。同一路径已装过（或同一份内容换了个路径）就加引用计数、按需升级成 `RTLD_GLOBAL`，返回原来的那项。
-2. 内核调用 `dl_open(fd)`：内核取下文件此刻的内容、为这个进程持有它，给一个内容 id（下文“内核持有库”）。这个 Worker 已有这份内容编好的
+   目录）、`/lib`、`/usr/lib` 里找。同一路径已装过（或同一份内容换了个路径）就加引用计数，返回原来的那项。
+2. 内核调用 `dl_open(fd)`：内核取下文件此刻的内容、为这个进程持有它（计入进程的内存，超了上限 `dlerror` 是
+   `no memory to hold the file (errno 12)`），给一个内容 id（下文“内核持有库”）。这个 Worker 已有这份内容编好的
    模块（`StartMessage.dl` 给的，或它自己编过的）就直接用；否则 `dl_read` 读回内容，核对 `dylink.0`（必须是第一个段）、没有主动数据段、
    导入的是共享内存、预处理过（第 11 条），同步编译（`new WebAssembly.Module`，在调 dlopen 的这个线程里，不占内核线程），再把模块
    post 给内核。
 3. 递归装 `needed`（每库 ≤ 15 个、≤ 16 层）。
 4. `mmap` 一段内存给它的数据（失败时 dlopen 失败，`dlerror` 写明 `errno 12`），表尾给它一段。
-5. 解析导入：主程序的导出 → 各 `RTLD_GLOBAL` 库（按装的顺序）→ 自己的依赖（广度优先）；`GOT.func` 给表下标（主程序表里已有的用它
+5. 解析导入：主程序的导出 → 它装的时候已是 `RTLD_GLOBAL` 的库（按成为 `RTLD_GLOBAL` 的先后，同 musl）→ 自己的依赖（广度优先）。
+   范围在装的时候定：之后别的库被提成 `RTLD_GLOBAL` 不改已装好的库的绑定（同 ELF），之后才起的线程、当时在跑后来追上的线程、fork 的
+   子进程重放它时按登记表里的名次取同一个范围，所以每个导入在各处绑到同一个定义（`tests/programs/dl` 的 scope）。依赖先于需要它的库装，
+   看不到那个库的符号（musl 在同一次 dlopen 里把新库与依赖一起临时加进全局表，看得到）。`GOT.func` 给表下标（主程序表里已有的用它
    原来那格，所以与主程序里取的地址相等；哪些导出在表里、在哪一格，同一个 Worker 对同一个程序只看一次），`GOT.mem` 给地址；`setjmp` 一族接到运行时；`h5box.signal_word`/`signal_poll` 给本线程的信号字；
    `h5box.side_depth` 给本线程的帧计数；侧模块直接调的 `wali.*`（Rust 的 std 就这样取 argv）接到运行时给主程序的同一套实现。弱符号缺了给 0，
    非弱的缺了 dlopen 失败并列出前 5 个名字（`RTLD_NOW` 语义；`RTLD_LAZY` 当作 `RTLD_NOW`）。
 6. 实例化（起始函数拷数据，全进程一次）；首次装载时调 `__wasm_apply_data_relocs`（数据里的地址，也只一次）；本线程的 TLS 块。
 7. 给每个导出函数一个表格，写登记表（先写好整项，再加代数 `gen`），装完全部之后发 `dl_sync`（下一节），返回。
 
-`dlsym(handle)` 看这个库与它的依赖（广度优先，同 musl）；`RTLD_DEFAULT` 与 `dlopen(NULL)` 的句柄看主程序再看各 `RTLD_GLOBAL` 库；TLS 变量
-给本线程的地址。`dlclose` 只减计数。
+`dlopen(…, RTLD_GLOBAL)` 成功后，这个库再是它的依赖（广度优先）各发一个名次（已有的不变；装失败的不发）：新装的与已装的
+（提升）一样，都在 libc 的 dlopen 锁里。`dlsym(handle)` 看这个库与它的依赖（广度优先，同 musl）；`RTLD_DEFAULT` 与 `dlopen(NULL)` 的
+句柄看主程序再按名次看各 `RTLD_GLOBAL` 库，读的是登记表，所以别的线程刚做的提升也看得到；TLS 变量给本线程的地址。`dlclose` 只减计数。
 
 ### 线程
 
@@ -158,7 +164,11 @@ int h5box_dlclose(int index);                               // 只减引用计�
   子进程、同一个库在别的进程里都不再编；只有 dlopen 那一刻已经在跑的线程要自己编一次（它们在跑的时候收不到消息：浏览器里没有同步收
   消息的办法）。
 - 没有进程持有的内容与模块再留 64 份、64 MiB（先进先出），给下一个装同一份未变文件的进程。execve 与进程退出时放掉这个进程持有的。
-- 内容与模块是内核与引擎的内存，同程序自己的模块一样不计入进程；库的数据与 TLS 块经 `mmap`，计入。
+- 一个进程持有的内容计入它的内存（`Limits.holdLibraries`，同 `memory_held` 的那部分进 `memoryOf`）：`dl_open` 先按 box 与命令的上限
+  检查，超了 `ENOMEM`；fork 的子进程同样计入（fork 预留的字节含它，子进程登记时不再检查）；`dl_drop`、execve、退出时退还。几个进程持有
+  同一份内容时各算一次（同复制的线性内存）；没有进程持有、留着备用的不算谁的（有自己的上限）。它不在进程的地址空间里，RLIMIT_AS/DATA
+  不管它。编好的模块是引擎的，同程序自己的模块一样不计；库的数据与 TLS 块经 `mmap`，照常计入。以后可做：内容只在“dlopen 时已经在跑、
+  还没追上的线程”要用（它们自己编），那之后可以只留模块、放掉字节（现在不做）。
 - 带异常标签段的库（库里的 setjmp 用 WebAssembly 异常）：内核在 `dl_open` 时从内容看出来，持有它的进程的线程结束时 Worker 不复用
   （同映像带异常标签段时）。
 
@@ -310,10 +320,13 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 
 - 库的数据经 `mmap` 要来，与别的匿名映射一样计入 `Mm.usedBytes`，受 RLIMIT_AS/DATA、box 与命令的内存上限约束（检查都在 `Mm.limit`
   这一个入口）；超了 dlopen 失败、`dlerror` 写明 `no memory for its data (… errno 12)`，进程不受影响。TLS 块按线程从页里分（产品里同一线程的
-  各库挤在一页里，不够再要一页），同样经 `mmap`，线程退出时还回去（`munmap`）；要不到时 dlopen 失败，说 `no memory for its thread-local data`。实测（`dltest vm`，SQLite 侧模块的 `memorySize` 是 57,784 字节）：dlopen 前 VmSize/VmRSS 1300 kB，之后 1360 kB
-  （正好按页取整的那段数据）；把命令的内存上限设成“dlopen 之前的用量加 16 KiB”，dlopen 失败、`dlerror` 是
-  `no memory for its data (57784 bytes, errno 12)`，程序照常往下走。
-- **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）、内核持有的库文件内容与 JS 一侧的登记，同主程序的模块一样不计。
+  各库挤在一页里，不够再要一页），同样经 `mmap`，线程退出时还回去（`munmap`）；要不到时 dlopen 失败，说 `no memory for its thread-local data`。实测（`dltest vm`，SQLite 侧模块的 `memorySize` 是 57,784 字节）：dlopen 前 VmSize/VmRSS 1296 kB，之后 2434 kB
+  （按页取整的那段数据，加上内核持有的 1,104,174 字节的文件，见下一条）；命令的内存上限设成“dlopen 之前的用量加文件大小加 16 KiB”时，
+  dlopen 失败、`dlerror` 是 `no memory for its data (57784 bytes, errno 12)`；只加 16 KiB 时在读文件那一步就失败：
+  `no memory to hold the file (errno 12)`。两种程序都照常往下走。
+- 内核为进程持有的库文件内容也计入它的内存（“设计”的“内核持有库”）：反复改写文件再换个名字 dlopen 的程序，持有的内容到上限就
+  `ENOMEM`，文件系统的用量不变也挡得住（`dltest refill`：每次 4 MiB，命令上限 20 MiB 时装 3 个后失败；原来装满 63 个、252 MiB 才停）。
+- **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）与 JS 一侧的登记，同主程序的模块一样不计。
 - **dlclose 不卸载**：musl 自己的 `dlclose` 也不卸载；WebAssembly 里实例的函数仍在别的线程的表里、可能还在栈上，卸载要所有线程配合，
   得不偿失。只减引用计数，`RTLD_NODELETE` 等于默认行为。
 
@@ -553,7 +566,11 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
   函数指针就调，原来会陷入（`table index is out of bounds`，`spinwait` 先这样失败）；prepare-wasm 在每条 wait 指令之后加一次信号字的检查，
   它便先追上再用。
 - **内核持有库**（原型按路径重读、核对哈希）：内容与模块都在内核；编译仍在调 dlopen 的线程里（同步，浏览器里没有别的办法拿到模块），
-  编好 post 给内核。登记表每项的 `pad` 记内容 id，`hash` 写 0。
+  编好 post 给内核。登记表每项的 `pad` 记内容 id。内核持有的内容计入进程的内存（审查时补上：原先不计，程序反复改写文件再换名字
+  dlopen，内核里能越积越多，内存上限挡不住）。
+- **导入的查找范围按装的时候定**（审查时补上）：原先重放用的是重放那一刻各库的 mode，库被提成 `RTLD_GLOBAL` 之后才起的线程、fork 的
+  子进程重放更早装的库时会把它放进查找范围，同一个导入在各线程绑到不同的定义；每线程缓存的 mode 也让别的线程做的提升在本线程的
+  `dlsym(RTLD_DEFAULT)` 与之后装的库里看不到。现在名次与范围记在登记表里（每项的 `hash`、登记表的 `pad`），各处都读登记表。
 - **帧计数设回原值**：原型的包装进时加一、出时减一，库内的 longjmp（WebAssembly 异常）越过一层经函数表调的函数时那层的减一不执行，
   计数越积越多，之后 fork 一律 `ENOSYS`（`sjdepth` 用原型的做法预处理时失败：`fork: Function not implemented`）。改成进时记下原值、出时设回。
 - **主程序的 setjmp 被拒时**返回 0、不保存（原型抛错结束进程），对它 longjmp 时进程以说明结束；只 setjmp 不跳回的照常运行（`sjrefuse`）。
@@ -568,14 +585,15 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 
 验收：
 
-- 用例：`tests/programs/dl/`（一个 `-rdynamic` 主程序 `dltest.c`，29 个子命令；18 个库，C、C++、Rust、SQLite），怎样编写在
-  `build.sh` 的开头（C 在 `h5box-toolchain:w13`，Rust 在 `h5box-toolchain-rust:w12`）。`tests/integration/dl.test.ts` 29 条：原型 `run.ts`
-  的全部用例，另加解析次序、`LD_LIBRARY_PATH`、别的线程在算/在睡/在 `read` 里、66 个线程、在 wait 指令里等的线程、库的循环里来信号、
-  另一个线程在 dlopen 时 fork、`side_depth` 的恢复与拒绝、execve、库文件被改/删/换、第 11 条的坏文件表、内存上限（errno 12）、库个数、
-  嵌套、路径长度、文件大小的上限、Worker 复用的账、内核持有库（按统计数核对编译与重放的次数）。单元：`dylink.test.ts` 8 条、
-  `prepare-side.test.ts` 10 条。`musl.test.ts` 的 `musl-dl` 改成装载器在了之后的输出。
-- 体积：`tests/programs/bin/dltest.wasm` 链接产物 768,119 字节、预处理后 804,071；18 个库预处理后合计 2,136,492（SQLite 1,104,174、
-  Rust 956,080、其余 16 个合计 76,238）；`musl-dl.wasm` 在 w13 上重编，743,789。
+- 用例：`tests/programs/dl/`（一个 `-rdynamic` 主程序 `dltest.c`，33 个子命令；23 个库，C、C++、Rust、SQLite），怎样编写在
+  `build.sh` 的开头（C 在 `h5box-toolchain:w13`，Rust 在 `h5box-toolchain-rust:w12`）。`tests/integration/dl.test.ts` 34 条：原型 `run.ts`
+  的全部用例，另加解析次序、查找范围按装的时候定（之后起的线程、追上的线程、fork 的子进程，别的线程做的提升）、`LD_LIBRARY_PATH`、
+  别的线程在算/在睡/在 `read` 里、66 个线程、在 wait 指令里等的线程、库的循环里来信号、另一个线程在 dlopen 时 fork、`side_depth` 的
+  恢复与拒绝、execve、库文件被改/删/换、第 11 条的坏文件表、内存上限（数据与文件内容各自 errno 12，fork 的子进程、失败的装载、退出）、
+  装载失败时数据的映射整段还回、`dl_read` 的长度、库个数、嵌套、路径长度、文件大小的上限、Worker 复用的账、内核持有库（按统计数核对
+  编译与重放的次数）。单元：`dylink.test.ts` 8 条、`prepare-side.test.ts` 10 条。`musl.test.ts` 的 `musl-dl` 改成装载器在了之后的输出。
+- 体积：`tests/programs/bin/dltest.wasm` 链接产物 772,989 字节、预处理后 813,381；23 个库预处理后合计 2,139,982（SQLite 1,104,174、
+  Rust 956,080、其余 21 个合计 79,728）；`musl-dl.wasm` 在 w13 上重编，743,789。
 - 浏览器步骤 `78-dl`（装库并调用、依赖、线程、fork、fork 的拒绝、库内的 longjmp、SQLite、坏文件表，另量 Worker 里同步编大模块与表增长）
   三家全过，数字与差别在 [architecture.md](architecture.md) 的“浏览器差异”。
 - 工作站整套回归（53ff5b2，`results/d2-dl-loader-53ff5b2-1120-201921`）：类型检查过；单元 569/0；集成 950/0（跳过的 2 条与 `main` 相同）；

@@ -53,7 +53,9 @@ box 用来执行别人写的命令（例如 AI agent 写的），这些命令可
 - Chromium：进程的 Worker 里没有 `performance.memory`，也没有 `measureUserAgentSpecificMemory`（Chromium 153，跨源隔离的演示页里实测）；页面上的 `performance.memory` 有，但即使跨源隔离读数也是粗粒度的（读到整 10000000）。所以 Worker 报不了自己的堆，读一次的开销也就无从谈起。只能由页面用 `measureUserAgentSpecificMemory()` 统计（异步、要等垃圾回收，几秒一次，不适合执行上限），留作后续。
 - Firefox、WebKit：没有这类接口。失控的 Node 脚本仍能把标签页的内存撑到浏览器自己的上限（标签页崩溃）；超时和 CPU 上限对它照常有效。
 
-RLIMIT_AS、RLIMIT_DATA、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）和新映像（spawn、execve、fork）上；并发的 fork 先预留字节，不会一起越过上限。
+**dlopen 装的库**：内核为进程持有的库文件内容（[dynamic-loading.md](dynamic-loading.md) 的“内核持有库”）也算作它的内存，受 box 与命令的内存上限约束（`dl_open` 时检查，超了 dlopen 失败、`errno 12`；fork 的子进程同样计入，`dl_drop`、execve、退出时退还），但不在地址空间里，RLIMIT_AS/DATA 不管它；库的数据与 TLS 块经 `mmap`，照常计入线性内存。
+
+RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存上限、`/proc/<pid>/status` 的 VmSize/VmRSS（VmPeak/VmHWM 含 execve 之前的映像）、`statm`、`stat` 的 vsize/rss、`ru_maxrss`、`/proc/meminfo` 与 `sysinfo` 的已用量、`box.usage()` 都是这一个数。检查放在线性内存增长的唯一入口（`Mm` 的 `limit` 钩子：`mmap`、`mremap`）、新映像（spawn、execve、fork）与另两处（`memory_held`、`dl_open`）上；并发的 fork 先预留字节，不会一起越过上限。
 
 ### 任务数
 
