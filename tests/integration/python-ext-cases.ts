@@ -231,6 +231,49 @@ const xxlimited = (site: ExtSite): PyCase => ({
   expected: lines('xxlimited.abi3.so 5', '42 True True'),
 });
 
+/**
+ * A pybind11 module (h5pyb.cpp, C++ exceptions; plain only): the C++ exceptions it throws are Python
+ * exceptions, pybind11's own translations and a registered one; a Python exception goes through its C++
+ * frames and out again, or is caught in C++.
+ */
+const pybind11: PyCase = {
+  name: 'C extensions [plain]: a pybind11 module: C++ exceptions become Python exceptions, and back',
+  script:
+    extVars('plain', 'pybind11') +
+    dedent(`
+    python3 - <<'EOF'
+    import h5pyb
+    print(h5pyb.__file__.rsplit("/", 1)[1], h5pyb.add(2, 3), h5pyb.divide(7, 2))
+    for f, args in ((h5pyb.divide, (1, 0)), (h5pyb.at, ([1, 2], 5)), (h5pyb.fail, ("boom",)), (h5pyb.custom, ())):
+        try:
+            f(*args)
+        except Exception as e:
+            print(type(e).__name__, e)
+    def raises():
+        raise KeyError("k")
+    try:
+        h5pyb.call(raises)
+    except KeyError as e:
+        print("KeyError through C++:", e)
+    print(h5pyb.catch_in_cxx(raises), h5pyb.catch_in_cxx(lambda: None))
+    try:
+        h5pyb.catch_in_cxx(lambda: 1 / 0)
+    except ZeroDivisionError:
+        print("rethrown from C++: ZeroDivisionError")
+    EOF
+  `),
+  expected: lines(
+    `h5pyb${EXT_SUFFIX} 5 3`,
+    'ValueError division by zero',
+    'IndexError vector',
+    'RuntimeError boom',
+    'CustomError custom from C++',
+    "KeyError through C++: 'k'",
+    'KeyError caught in C++ nothing raised',
+    'rethrown from C++: ZeroDivisionError',
+  ),
+};
+
 /** The groups above for `site`; the representative ones the browsers run too are marked. */
 export function pyExtCases(site: ExtSite): (PyCase & { browser: boolean })[] {
   return [
@@ -239,6 +282,7 @@ export function pyExtCases(site: ExtSite): (PyCase & { browser: boolean })[] {
     { ...threads(site), browser: true },
     { ...processes(site), browser: true },
     { ...xxlimited(site), browser: false },
+    ...(site === 'plain' ? [{ ...pybind11, browser: true }] : []),
   ];
 }
 
