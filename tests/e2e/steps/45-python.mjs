@@ -2,7 +2,9 @@
 // demo/apps, with its library in the demo's root filesystem; without them the
 // step is skipped. It reports the first start-up (time, and what the root
 // filesystem image sends for it), runs the cases of
-// tests/integration/python-cases.ts, the REPL on the demo's terminal,
+// tests/integration/python-cases.ts, the C extension modules of
+// tests/integration/python-ext-cases.ts (the call trampoline, threads,
+// fork; the time of an import), the REPL on the demo's terminal,
 // `python3 -m http.server` through a portal and, with curl, tlsproxy and the
 // CA bundle there too, the HTTP and HTTPS cases against the in-box servers of
 // http-cases.ts. Every server it starts is stopped at the end, and its portal
@@ -11,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NET_DIR, NET_TEARDOWN, netSetup, netTarget, netVars } from '../../integration/http-cases.ts';
 import { PY_CASES, PY_HTTP_CASES, PY_REPL_BUSY_LOOP, PY_REPL_STEPS, PY_VARS } from '../../integration/python-cases.ts';
+import { PY_EXT_DIR, pyExtCases } from '../../integration/python-ext-cases.ts';
+import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 export default async function ({ page, step, assert, has, capture, type, expectOutput, screen, root, server }) {
   for (const p of ['/usr/bin/python3', '/usr/bin/pip3', '/bin/busybox']) if (!(await has(p))) return;
@@ -58,6 +62,38 @@ export default async function ({ page, step, assert, has, capture, type, expectO
       if (process.env.VERBOSE) console.log(`  ${c.name}: ${Math.round(performance.now() - t0)} ms`);
     }
   });
+
+  // C extension modules (docs/dynamic-loading.md, 第 7 条): the modules of tests/programs/bin/py go into the box
+  // from here; an interpreter that cannot load them (an older demo/apps) skips this.
+  if (fs.readFileSync(path.join(root, 'demo/apps/python3.wasm')).includes('call_side')) {
+    await step('python: C extension modules: the call trampoline, threads, fork (and fork in a callback with Asyncify)', async () => {
+      const bin = path.join(root, 'tests/programs/bin/py');
+      const served = await serveHostFiles((p) => path.join(bin, p));
+      try {
+        const files = ['plain', 'async'].flatMap((site) =>
+          fs.readdirSync(path.join(bin, site)).map((n) => ({ path: `${PY_EXT_DIR}/${site}/${n}`, url: urlPath(`/${site}/${n}`), mode: 0o644 })),
+        );
+        await page.evaluate(fillBox, { box: 'h5box', origin: served.origin, files, links: [] });
+      } finally {
+        await served.close();
+      }
+      // The first import in a box compiles the module; a second process gets it compiled from the kernel.
+      for (const when of ['first', 'again']) {
+        const t0 = performance.now();
+        const imp = await sh(`PYTHONPATH=${PY_EXT_DIR}/plain python3 -c 'import time; t = time.perf_counter(); import h5ext; print(f"{(time.perf_counter() - t) * 1000:.1f}")'`);
+        assert.equal(imp.code, 0, imp.out);
+        console.log(`  python3 -c 'import h5ext' (${when}): ${Math.round(performance.now() - t0)} ms, the import ${imp.out.trim()} ms`);
+      }
+      const cases = [...pyExtCases('plain').filter((c) => c.browser), ...pyExtCases('async').filter((c) => /fork/.test(c.name))];
+      for (const c of cases) {
+        const t1 = performance.now();
+        const r = await sh(c.script);
+        assert.equal(r.code, 0, `${c.name}\n${r.out}`);
+        assert.equal(r.out, c.expected, c.name);
+        if (process.env.VERBOSE) console.log(`  ${c.name}: ${Math.round(performance.now() - t1)} ms`);
+      }
+    });
+  }
 
   await step('python: the REPL on the terminal (history, line editing, ^C, also in a busy loop, ^D)', async () => {
     // A key goes once the screen has settled (see python.test.ts).
