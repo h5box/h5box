@@ -4,7 +4,8 @@
 # bundled lapack_lite; no SIMD (the box has none to dispatch to). Its C++ is built
 # without exceptions (numpy-noexcept.patch says what that changes and
 # docs/dynamic-loading.md, 第 4 步, lists each place); numpy-long-wider-than-intp.patch
-# makes a Python int too wide for intp an error where it was cut. A recipe for
+# makes a Python int too wide for intp an error (a unary ufunc on one: the int64 loop)
+# where its low 32 bits were taken. A recipe for
 # tools/toolchain/wheels/build.sh, which says what each part is.
 # BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (LICENSE.txt and the files
 # it names; the bundled parts: lapack_lite, pocketfft, the PCG and SFC
@@ -90,6 +91,25 @@ for cut in (lambda: np.empty(2**32 + 5, dtype=np.int8), lambda: np.arange(5)[2**
     except (OverflowError, ValueError, IndexError):
         continue
     raise AssertionError(f"cut to 32 bits: {r!r}")
+# The same for a unary ufunc on such an int once it has taken a small one (its fast path for one
+# scalar): the int64 loop, as on the first call.
+for f, small, wide, want in ((np.abs, 5, -(2**40 + 7), 2**40 + 7), (np.negative, 5, 2**40 + 7, -(2**40 + 7)),
+                             (np.square, 5, 2**31 + 3, (2**31 + 3) ** 2), (np.sign, -5, 2**40, 1)):
+    f(small)
+    r = f(wide)
+    assert r == want and r.dtype == np.int64, f"{f.__name__}({wide}) after {f.__name__}({small}): {r!r}"
+assert np.abs(2**31) == 2**31 and np.abs(2**63 - 1) == 2**63 - 1, (np.abs(2**31), np.abs(2**63 - 1))
+# And nditer's multi_index, index, iterindex and nested_iters' axes: an error, not another valid position.
+it = np.nditer(np.arange(6).reshape(2, 3), flags=["multi_index", "c_index"])
+for cut in (lambda: setattr(it, "multi_index", (0, 2**32 + 1)), lambda: setattr(it, "index", 2**32 + 1),
+            lambda: setattr(it, "iterindex", 2**32 + 1), lambda: np.nested_iters(np.ones((2, 3)), [[2**32 + 1], [0]])):
+    try:
+        cut()
+    except (OverflowError, ValueError):
+        continue
+    raise AssertionError(f"cut to 32 bits: at {it.multi_index}")
+it.multi_index = (1, 2)
+assert (it.index, it.iterindex) == (5, 5) and it.value == 5
 seen = []
 threads = [threading.Thread(target=lambda i=i: seen.append(work(i))) for i in range(4)]
 [t.start() for t in threads]; [t.join() for t in threads]

@@ -1,16 +1,32 @@
-numpy turns a Python int into an npy_intp (shapes, indices, dtype shapes)
-in PyArray_PyIntAsIntp, whose fast path for exact ints returns the C long
-cast to npy_intp without the range check its general path has for a long
-wider than intp. No mainstream platform has one; the box's wasm32 with WALI
-does (long 64 bits, intp 32): np.empty(2**32 + 5) gave an array of 5,
-np.arange(5)[2**32 + 1] the element at 1, np.dtype((np.int8, (2**32 + 2,)))
-a shape of (2,), np.zeros(2**32 - 1) "negative dimensions", and
-np.unravel_index(1, (2**32 - 1, 2**31 + 1)) an answer instead of the
-ValueError its test asks for. The fast path now goes through the same check:
-OverflowError "Python int too large to convert to C numpy.intp", as for an
-int that is no exact int.
+numpy turns a Python int into an npy_intp (shapes, indices, dtype shapes,
+scalars) in places that take the C long for one, while it checks the range
+only where long is narrower. No mainstream platform has a long wider than
+intp; the box's wasm32 with WALI does (long 64 bits, intp 32), and there the
+low 32 bits of such an int were taken without a word:
 
-Applied with --fuzz=0 by tools/toolchain/wheels/numpy.sh.
+- PyArray_PyIntAsIntp: its fast path for exact ints returned the C long cast
+  to npy_intp, without the range check its general path has.
+  np.empty(2**32 + 5) gave an array of 5, np.arange(5)[2**32 + 1] the element
+  at 1, np.dtype((np.int8, (2**32 + 2,))) a shape of (2,), np.zeros(2**32 - 1)
+  "negative dimensions", and np.unravel_index(1, (2**32 - 1, 2**31 + 1)) an
+  answer instead of the ValueError its test asks for. The fast path now goes
+  through the same check: OverflowError "Python int too large to convert to
+  C numpy.intp", as for an int that is no exact int.
+- try_trivial_scalar_call, a unary ufunc's fast path for one Python scalar
+  (taken once the ufunc's dispatch cache has the intp loop, after a call on
+  a small int): PyLong_AsLongAndOverflow's long went into an npy_intp, its
+  overflow flag only for what long cannot hold. np.abs(5), then
+  np.abs(2**40 + 7) gave np.int32(7) (np.int64 before that small call), and
+  np.abs(2**31) -2147483648; np.negative, np.square and np.sign the same. Now
+  what does not fit takes the main path, which computes it in int64 as on
+  the first call.
+- nditer's multi_index, index and iterindex setters and nested_iters' axes
+  (PyLong_AsLong into an npy_intp): 2**32 + 1 was position 1, axis 2**32 + 1
+  axis 1. Now an OverflowError (the axes: their ValueError).
+
+Applied with --fuzz=0 by tools/toolchain/wheels/numpy.sh, whose check() tries
+each of these. The code added here is h5box's (Apache-2.0 OR MIT); the files
+stay under numpy's license.
 
 --- a/numpy/_core/src/multiarray/conversion_utils.c
 +++ b/numpy/_core/src/multiarray/conversion_utils.c
@@ -27,3 +43,91 @@ Applied with --fuzz=0 by tools/toolchain/wheels/numpy.sh.
          return (npy_intp)long_value;
      }
 
+--- a/numpy/_core/src/umath/ufunc_object.c
++++ b/numpy/_core/src/umath/ufunc_object.c
+@@ -4481,14 +4481,20 @@
+     }
+     else if (PyLong_CheckExact(obj)) {
+         int overflow;
+-        npy_intp val = PyLong_AsLongAndOverflow(obj, &overflow);
++        long val = PyLong_AsLongAndOverflow(obj, &overflow);
+         if (overflow) {
+             return -2;  // bail, main code perhaps deals with this.
+         }
+         if (error_converting(val)) {
+             return -1;  // should never happen; pass on it if does.
+         }
+-        *(npy_intp *)in = val;
++#if (NPY_SIZEOF_LONG > NPY_SIZEOF_INTP)
++        /* A long wider than intp (64 and 32 bits on wasm32 with WALI): what does not fit goes the main way, not its low bits. */
++        if (val < NPY_MIN_INTP || val > NPY_MAX_INTP) {
++            return -2;
++        }
++#endif
++        *(npy_intp *)in = (npy_intp)val;
+         dt = PyArray_DescrFromType(NPY_INTP);
+     }
+     else if (PyComplex_CheckExact(obj)) {
+--- a/numpy/_core/src/multiarray/nditer_pywrap.c
++++ b/numpy/_core/src/multiarray/nditer_pywrap.c
+@@ -25,6 +25,24 @@
+ /* Functions not part of the public NumPy C API */
+ npy_bool npyiter_has_writeback(NpyIter *iter);
+ 
++/*
++ * PyLong_AsLong for an npy_intp. Where long is wider (64 and 32 bits on wasm32
++ * with WALI), what does not fit is an OverflowError, not its low bits.
++ */
++static npy_intp
++npyiter_long_as_intp(PyObject *v)
++{
++    long value = PyLong_AsLong(v);
++#if (NPY_SIZEOF_LONG > NPY_SIZEOF_INTP)
++    if (!error_converting(value) && (value < NPY_MIN_INTP || value > NPY_MAX_INTP)) {
++        PyErr_SetString(PyExc_OverflowError,
++                "Python int too large to convert to C numpy.intp");
++        return -1;
++    }
++#endif
++    return (npy_intp)value;
++}
++
+ 
+ typedef struct NewNpyArrayIterObject_tag NewNpyArrayIterObject;
+ 
+@@ -934,7 +952,7 @@
+                 Py_DECREF(item);
+                 return NULL;
+             }
+-            axis = PyLong_AsLong(v);
++            axis = npyiter_long_as_intp(v);
+             Py_DECREF(v);
+             if (axis < 0 || axis >= NPY_MAXDIMS) {
+                 PyErr_SetString(PyExc_ValueError,
+@@ -1679,7 +1697,7 @@
+             if (v == NULL) {
+                 return -1;
+             }
+-            multi_index[idim] = PyLong_AsLong(v);
++            multi_index[idim] = npyiter_long_as_intp(v);
+             Py_DECREF(v);
+             if (error_converting(multi_index[idim])) {
+                 return -1;
+@@ -1742,7 +1760,7 @@
+ 
+     if (NpyIter_HasIndex(self->iter)) {
+         npy_intp ind;
+-        ind = PyLong_AsLong(value);
++        ind = npyiter_long_as_intp(value);
+         if (error_converting(ind)) {
+             return -1;
+         }
+@@ -1795,7 +1813,7 @@
+         return -1;
+     }
+ 
+-    iterindex = PyLong_AsLong(value);
++    iterindex = npyiter_long_as_intp(value);
+     if (error_converting(iterindex)) {
+         return -1;
+     }
