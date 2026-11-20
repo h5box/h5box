@@ -18,7 +18,7 @@
   Node 用 `--net direct`；免网关 fetch 网络（`network: { fetch }`，`net/fetch*.ts`：tlsproxy 终结 TLS，`inject`、
   按主机的 `handler`、`allow` 白名单、`route.ts` 分流）；不许跨域的站点（git）经 `tools/cors-proxy.mjs`（用户自己部署）。
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
-  `enablePortals({ csp })` 给响应追加嵌入方的 CSP（不是边界）；公网分享 `box.share(port, { relay })` 连中继子项目 `relay/`。
+  `enablePortals({ csp })` 追加嵌入方的 CSP（非边界）；`box.stopPortal(port)` 按端口停服务；`box.share` 经 `relay/` 分享。
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
 - 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
   `shared/dir-access.ts`；执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写；页面改了之后调 `box.invalidate`。
@@ -270,7 +270,7 @@ flowchart TB
   检查拦下（写成文件再跑）；scratchpad 各放各的子目录；主会话一律 `git -C`。合并时核对报告里的“没查清”“偶发”，合并后整体复测；留下的测试进程
   核对 PID 后停掉（不按名字）。后台子代理随用户的中断一起停，长任务放进工作站的后台脚本。读日志时含 ws:// 的行替换掉地址再看，整行滤掉会漏报。
   在 worktree 里构建 `node.jsexe` 用它自己的 `node_modules/.cache`，不写主检出的缓存。
-- 踩坑：偶发失败先查测试自己的竞争（服务器还没监听就被预览、客户端没连上就改文件、异步报错晚于断言），负载高时才露；报错带地址和步骤。
+- 踩坑：偶发失败先查测试自己的竞争（没监听就被预览、一监听就发信号而处理函数还没装、没连上就改文件、报错晚于断言），负载高才露；报错带地址和步骤。
   各道同时跑之后这类问题成批露出，也有产品自己的竞争（清单与归类在 `docs/testing.md`）。有的只在空载时露（线程临结束发的消息
   被丢，在回归快跑完、机器几乎空闲时出现）：压测除了加负载也要试空载串行；推测的原因要拿跟踪日志核实（这一批四条里三条推测不对）。
 - 踩坑：工作站跑测试不是 root，本机是。

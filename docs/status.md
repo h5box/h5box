@@ -12,7 +12,7 @@
 | 终端：行规程（规范/原始模式、回显、`^C` `^Z` `^D`）、作业控制、窗口大小 | ✅ |
 | 网络：box 内的 TCP / UNIX 套接字、`poll`/`select`，经 UNIX 套接字传描述符与凭据（`SCM_RIGHTS`） | ✅ |
 | 出站网络：TCP 连接、UDP 数据报和域名解析。浏览器里两条路：免网关的 fetch 网络（HTTP、HTTPS、WebSocket 交给浏览器的 `fetch()` 与 `WebSocket`，受跨域规则约束；API 密钥由嵌入页面加，不进 box），或自托管的 Wisp 网关（任意 TCP，UDP 按端口放行）；Node 下可直连。出站白名单两条路都管，每个请求有记录；可配上游解析器取 MX、TXT 等记录 | ✅（fetch 网络只有 HTTP/1.1 与 WebSocket；不许跨域的站点要跨域代理或网关） |
-| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base`；`enablePortals({ csp })` 由嵌入方给 Portal 的响应追加一条 CSP（写在 Service Worker 的注册地址里，由它给 box 的每个响应加上，一个源一条、后一次调用的生效；挡住写得不小心的预览页常见的出网方式，不是安全边界，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”） | ✅（同源；`frame` 模式下在专用源上） |
+| Portal：把 box 里监听的端口暴露成页面可访问的 URL（可放进 iframe），支持流式响应、SSE 和 WebSocket；预览 iframe 里 history 模式的前端路由（React Router、Vue Router）不用配 `base`；`enablePortals({ csp })` 由嵌入方给 Portal 的响应追加一条 CSP（写在 Service Worker 的注册地址里，由它给 box 的每个响应加上，一个源一条、后一次调用的生效；挡住写得不小心的预览页常见的出网方式，不是安全边界，见 [architecture.md](architecture.md) 的“嵌入方追加的 CSP”）；`onPortal` 带上让端口开始监听的进程，`box.stopPortal(port)` 按端口停掉服务，连同起它的那条命令（`npm run dev` 的 npm、shell 脚本），会话的 shell 与别的端口的服务不受影响 | ✅（同源；`frame` 模式下在专用源上） |
 | 公网 Portal：`box.share` 显式分享一个端口，经自托管的中继得到公网地址（每个分享一个独立子域名） | ✅（要自己部署中继） |
 | 隔离的源：`boot({ frame })` 把 box 放进专用源上的 iframe，box 里的 JavaScript 和 Portal 页面够不着嵌入页面，出网由 CSP 限定；frame 页面带 `Document-Isolation-Policy` 时嵌入页面不必跨源隔离（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离），没有共享内存时 `boot()` 当即以 `EOPNOTSUPP` 拒绝；iframe 可放进嵌入方给的节点（`frame: { url, parent }`，Shadow DOM 里的也行）；被嵌入页面的 CSP 拦下时当即以 `EACCES` 拒绝，iframe 一直不 load 时 20 秒以 `ETIMEDOUT` 失败；frame 没了（被移出文档、重新加载、导航走、进程崩溃）box 自己知道，调用以 `EIO` 结束，嵌入方经 `box.onFailure` 得知 | ✅ |
 | 没有共享内存时的回退：`boot({ fallback: 'lite' })` 不拒绝，给一个精简 box（JavaScript 模拟的 bash 加内存里的文件，够 agent 干轻活；见下面的“精简 box”）；能挂页面给的目录（`mount`、`unmount`、`invalidate`），执行脚本文件时认 `#!`（解释器可以是宿主命令），重定向打不开文件只让这一条命令失败；不用 frame 时 `lite.worker.js` 在别的源上也能起 | ✅（Chromium、Firefox、WebKit 都验证过） |
@@ -109,21 +109,22 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 - 免网关的 fetch 网络对真实站点（7ff9a5b 的演示，[fetch-network.md](fetch-network.md)）：页面注入 OpenAI 密钥的路验证通过（box 不带密钥，服务器回 401，错误里的密钥掩码是页面加的占位密钥）；GitLab 的 REST 归档接口跨域通过但回 406，没拿到归档，原因没查；codeload 与 github.com 的归档链接被工作站的出口代理拦下，那台机器上测不了，不算产品的结果。
 - 各组的说明、WebKit 的缺口与它们的数字在 [architecture.md](architecture.md) 的“浏览器差异”。
 
-**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 03d19a6，整轮 517 秒）：
+**v0.2.0 之后：回归成了一条命令，各道同时跑**（[testing.md](testing.md)）。`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）从约 31 分钟降到 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）从约 43 分钟降到 8.9–11 分钟。最近一轮整套（2026-11-20，提交 d8351cf，整轮 519 秒）：
 
 | 项目 | 步骤 | 通过 | 失败 | 用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps`（2 个页面） | 295 | 295 | 0 | 292 s |
-| Chromium 153，不带 `demo/apps` | 119 | 119 | 0 | 187 s |
-| Firefox 155，带 `demo/apps`（2 个页面） | 293 | 293 | 0 | 500 s |
-| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 291 | 290 | 1 | 413 s |
-| Node 宿主：类型检查 | — | 通过 | — | 1 s |
-| Node 宿主：单元 | 551 | 551 | 0 | 30 s |
-| Node 宿主：集成（3 个文件同时） | 923 | 921 | 0（另跳过 2） | 452 s |
+| Chromium 153，带 `demo/apps`（2 个页面） | 296 | 296 | 0 | 298 s |
+| Chromium 153，不带 `demo/apps` | 120 | 120 | 0 | 187 s |
+| Firefox 155，带 `demo/apps`（2 个页面） | 294 | 294 | 0 | 506 s |
+| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 292 | 290 | 2 | 408 s |
+| Node 宿主：类型检查 | — | 通过 | — | 2 s |
+| Node 宿主：单元 | 553 | 553 | 0 | 30 s |
+| Node 宿主：集成（3 个文件同时） | 936 | 934 | 0（另跳过 2） | 452 s |
 
-- 比发版时多的：单元 65 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条）；集成 21 条（agent 会话 2 条、worker 线程 1 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条）；三种浏览器各 9 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步），不带程序包的一遍 5 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的仍是 600 个进程那一步。
+- 比发版时多的：单元 67 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条）；集成 34 条（agent 会话 2 条、worker 线程 1 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条）；三种浏览器各 10 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步），不带程序包的一遍 6 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。WebKit 没过的是 600 个进程那一步，这一轮另有 fork 炸弹一步的控制台多出一条 `kernel bug in fork`（页面的共享内存额度用尽时内核没按 `ENOMEM` 处理，待修，见 [testing.md](testing.md)）。
 - **Portal 的 CSP 加固**（这之后合入）：嵌入方用 `enablePortals({ csp })` 追加的策略以前由 box 的拥有者加进响应，预览页可以冒充一个自编 box 的拥有者、拿到不带策略的同源文档。现在策略写在 Service Worker 的注册地址里，由它给替 box 发出的每个响应加上（三种浏览器的步骤里那条绕法都被拦住）；代价是一个源一条策略、后一次调用的生效，`dist/` 里的 `h5box.js`、`frame.js`、`portal.sw.js` 要同一个版本（[architecture.md](architecture.md) 的“嵌入方追加的 CSP”与“信任模型”）。
 - **写要授予的挂载**（这之后合入）：把用户的项目目录交给 agent 时，嵌入方可以让挂载“谁都能读、只有带着授予的那一条命令能改”，命令结束即收回（上文“本地目录”一段）。把关只有一处（内核里按调用进程判），用记下存储每一次改动的驱动测过：没有授予时 23 种改动一种也到不了存储。
+- **按端口停服务**（这之后合入）：`box.stopPortal(port)` 给预览列表的每个端口一个“停止”：结束在这个端口监听的进程，连同起它的那条命令（会话里 `npm run dev &` 的 npm、`sh -c`、node 一起走，会话的 shell 和别的端口的服务不动），端口不再监听才返回；`onPortal` 带上监听进程的 pid。按“谁起的”（命令的组）找范围而不是按进程组：agent 的会话 shell 没有作业控制，后台任务都与它同一个进程组（[architecture.md](architecture.md) 的“按端口停服务”）。顺带修了 `enablePortals()` 把 fetch 网络内部辅助进程的端口也报成 Portal。
 - **动态装载的第 1 步**（这之后合入）：工具链镜像 `w12` 的 libc 带 `dlopen`、能编共享库与能装库的主程序，现在运行时对 `dlopen` 一律回答“还不支持”；真正装库是第 2 步（路线图）。
 - 新发现、还没查清的一条偶发：Chromium 里 Node 经 TLS 上传 16 MiB 偶尔对不上（工作站 1 次，本机高负载下约五分之一），记在 [testing.md](testing.md)，这一步已加上出错时的诊断输出。
 - **门槛现在是稳的**：各道同时跑之后机器负载高，一批以前碰不上的偶发失败露了出来，当时在最后的代码上连跑 7 轮只有 4 轮全过。逐条查到根因并修掉之后，工作站默认配置下门槛连跑 10 轮全过（每轮 6.1–7.1 分钟，轮与轮之间插着别的回归），整套 2 轮也过。修掉的是：
