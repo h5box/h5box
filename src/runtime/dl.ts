@@ -611,15 +611,16 @@ export class DynamicLinker {
     if (pathBytes.length >= PATH_MAX) throw new LoadError(`${path}: path too long`);
     // Its data: an anonymous mapping of its own (counted against the process's memory, copied by fork).
     let memoryBase = 0;
-    let mapped = 0;
+    let mapAddr = 0;
+    let mapLen = 0;
     const d = c.dylink;
     if (d.memorySize > 0) {
       const align = 2 ** d.memoryAlign;
-      mapped = d.memorySize + (align > A.PAGE_SIZE ? align : 0);
-      const r = this.host.tryMmap(mapped);
+      const len = d.memorySize + (align > A.PAGE_SIZE ? align : 0);
+      const r = this.host.tryMmap(len);
       if (r < 0) throw new LoadError(`${path}: no memory for its data (${d.memorySize} bytes, errno ${-r})`);
+      [mapAddr, mapLen] = [r, len];
       memoryBase = (r + align - 1) & -align;
-      mapped = r;
     }
     const m = this.host.mem;
     const i32 = m.i32;
@@ -639,7 +640,7 @@ export class DynamicLinker {
     try {
       lib = this.instantiate(index, path, c, mode, memoryBase, deps, 'new');
     } catch (err) {
-      if (mapped) sys.call(K.munmap, mapped, d.memorySize);
+      if (mapLen) sys.call(K.munmap, mapAddr, mapLen);
       throw err;
     } finally {
       const top = (this.reg + R_TABLE_TOP) >> 2;
