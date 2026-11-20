@@ -114,8 +114,8 @@ export const RULES: Rule[] = [
   { id: 'compat', match: /^tests\/compat\//, why: 'npm run test:compat and the profiles: run by hand, not a gate', select: [] },
   {
     id: 'by-hand',
-    match: /^(tests\/e2e\/[^/]+|tests\/integration\/[^/]*-(bench|probe)\.ts|bin\/[^/]+|relay\/main\.ts|examples\/.+|tools\/cors-proxy\.mjs)$/,
-    why: 'benches, manual checks, command lines and the CORS proxy embedders deploy: run by hand (the type check covers the .ts ones)',
+    match: /^(tests\/e2e\/[^/]+|tests\/integration\/[^/]*-(bench|probe)\.ts|tests\/images\/make\.py|bin\/[^/]+|relay\/main\.ts|examples\/.+|tools\/cors-proxy\.mjs)$/,
+    why: 'benches, manual checks, command lines, the CORS proxy embedders deploy and the maker of the sample images (the tests read what it made): run by hand (the type check covers the .ts ones)',
     select: [],
   },
   {

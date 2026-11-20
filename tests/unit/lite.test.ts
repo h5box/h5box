@@ -540,6 +540,28 @@ describe('lite box: sessions and the agent tools', () => {
     await kit.close();
   });
 
+  it('reads an image for the model as a full box does, here and across a connection', async () => {
+    const box = await lite();
+    const png = new Uint8Array(await readFile(new URL('../images/png-pillow-rgba.png', import.meta.url)));
+    await box.writeFile('/root/shot.png', png);
+    const kit = new AgentToolkit(box, { cwd: '/root' });
+    const expected = { content: '/root/shot.png: a PNG image, 37x23 pixels, 421 bytes. The image is attached.', isError: false, images: [{ mimeType: 'image/png', data: png, width: 37, height: 23 }] };
+    assert.deepEqual(await runTool(kit, 'read_file', { path: 'shot.png' }), expected);
+    const hub = new ToolkitHub({ authenticate: () => 'user' });
+    const page = serveToolkit(kit, () => {
+      const [a, b] = memoryTransports();
+      void hub.accept(b).catch(() => {});
+      return a;
+    });
+    try {
+      assert.deepEqual(await runTool(await hub.toolkit('user'), 'read_file', { path: 'shot.png' }), expected);
+    } finally {
+      await page.close();
+      hub.close();
+      await kit.close();
+    }
+  });
+
   it('serves the agent tools across a connection, without jobs, checkpoints or the audit record', async () => {
     const box = await lite();
     const kit = new AgentToolkit(box, { cwd: '/root' });

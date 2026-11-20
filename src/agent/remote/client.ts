@@ -13,7 +13,8 @@
 // box is gone, and its toolkit says so on every call (box_lost).
 
 import type { ExecOptions, ExecResult } from '../../api/exec.ts';
-import type { Entry, GlobResult, GrepOptions, GrepResult, ReadResult, SearchOptions } from '../files.ts';
+import type { Entry, GlobResult, GrepOptions, GrepResult, ImageRead, ReadResult, SearchOptions } from '../files.ts';
+import { givenAsIs, imageInfo, type ImageInfo, type ImageLimits } from '../image.ts';
 import type { JobInfo, JobOutput } from '../jobs.ts';
 import type { ShellResult, ShellRunOptions } from '../shell.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../../kernel/snapshot.ts';
@@ -420,7 +421,7 @@ function checkBoxes(list: unknown): BoxInfo[] {
     if (!ok || names.has(b.name!)) throw new RemoteError('protocol', `a bad box ${JSON.stringify(b)}`);
     names.add(b.name!);
     const tools = b.tools!.filter((t): t is ToolGroup => TOOL_GROUPS.includes(t));
-    return { name: b.name!, instance: b.instance!, tools, audit: b.audit === true, ...(b.mode === 'lite' ? { mode: 'lite' as const } : {}) };
+    return { name: b.name!, instance: b.instance!, tools, audit: b.audit === true, ...(b.mode === 'lite' ? { mode: 'lite' as const } : {}), ...(b.images === true ? { images: true } : {}) };
   });
 }
 
@@ -434,6 +435,8 @@ export class RemoteToolkit extends Toolkit {
   readonly tools: readonly ToolGroup[];
   /** The box keeps an audit record (BoxInfo.audit): the tool calls run here are written to it. */
   readonly audit: boolean;
+  /** The page reads images for a model (BoxInfo.images); else reading one is a binary file, and the model is told why. */
+  readonly images: boolean;
   /** A lite box (BoxInfo.mode, docs/lite.md): no jobs, no checkpoints. */
   private readonly lite: boolean;
   readonly files: RemoteFiles;
@@ -456,6 +459,7 @@ export class RemoteToolkit extends Toolkit {
     this.instance = info.instance;
     this.tools = Object.freeze([...info.tools]);
     this.audit = info.audit === true;
+    this.images = info.images === true;
     this.lite = info.mode === 'lite';
     this.files = new RemoteFiles(this);
     this.jobs = new RemoteJobs(this);
@@ -464,6 +468,10 @@ export class RemoteToolkit extends Toolkit {
 
   override get mode(): 'full' | 'lite' {
     return this.lite ? 'lite' : 'full';
+  }
+
+  protected override get readsImages(): boolean {
+    return this.images;
   }
 
   /** Checkpoints are offered when the options ask for them and the page allows them (a lite box's never does). */
@@ -748,8 +756,38 @@ export class RemoteFiles implements FileOps {
   readText(path: string): Promise<{ path: string; text: string }> {
     return this.kit.call('files.readText', { path });
   }
-  read(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult> {
-    return this.kit.call('files.read', { path, ...options });
+  /** With `image` (the page must read images: RemoteToolkit.images), an image's bytes come as a stream, checked here against `image`. */
+  read(path: string, options?: { offset?: number; limit?: number }): Promise<ReadResult>;
+  read(path: string, options: { offset?: number; limit?: number; image?: ImageLimits }): Promise<ReadResult | ImageRead>;
+  async read(path: string, options: { offset?: number; limit?: number; image?: ImageLimits } = {}): Promise<ReadResult | ImageRead> {
+    const { image, ...rest } = options;
+    if (!image) return this.kit.call('files.read', { path, ...rest });
+    let stream: InStream | null = null;
+    let bytes: Promise<{ data: Uint8Array; total: number }> | null = null;
+    const r = await this.kit.call<ReadResult | (Omit<ImageRead, 'given'> & { given: object })>(
+      'files.read',
+      { path, ...rest, image: { maxSide: image.maxSide, maxBytes: image.maxBytes } },
+      // Taken as they come: the page sends no more than its credit ahead, and the result after the last.
+      { download: (s) => void (bytes = gather((stream = s), image.maxBytes)).catch(() => {}) },
+    );
+    if (!('given' in r)) {
+      (stream as InStream | null)?.fail(new RemoteError('cancelled', 'no image'));
+      return r;
+    }
+    const { data, total } = await bytes!;
+    // What the page says of the copy is not taken: its type and size are read from its bytes.
+    let got: ImageInfo | null = null;
+    try {
+      got = total <= image.maxBytes ? imageInfo(data) : null;
+    } catch {
+      // Damaged: as not an image.
+    }
+    const asked = `(at most ${image.maxSide} pixels a side and ${image.maxBytes} bytes)`;
+    const from = `${r.path}: the page serving this sandbox gave`;
+    if (total > image.maxBytes) throw new ToolError(`${from} ${total} bytes, beyond what was asked for ${asked}`);
+    if (!got || !givenAsIs(got) || got.frames !== 1) throw new ToolError(`${from} ${total} bytes that are not a still PNG, JPEG, WebP or GIF image`);
+    if (Math.max(got.width, got.height) > image.maxSide) throw new ToolError(`${from} an image of ${got.width}x${got.height} pixels, ${total} bytes, beyond what was asked for ${asked}`);
+    return { path: r.path, image: r.image, given: { mimeType: got.mimeType, data, width: got.width, height: got.height } };
   }
   write(path: string, content: string): Promise<{ path: string; created: boolean; bytes: number }> {
     return this.kit.call('files.write', { path, content });
@@ -775,6 +813,23 @@ export class RemoteFiles implements FileOps {
   remove(path: string, options: { recursive?: boolean } = {}): Promise<{ path: string }> {
     return this.kit.call('files.remove', { path, ...options });
   }
+}
+
+/** A stream's bytes, whole, keeping no more than `max` of them (`total` counts them all). */
+async function gather(s: InStream, max: number): Promise<{ data: Uint8Array; total: number }> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (let chunk = await s.next(); chunk !== null; chunk = await s.next()) {
+    total += chunk.byteLength;
+    if (total <= max) parts.push(chunk);
+  }
+  const data = new Uint8Array(total <= max ? total : 0);
+  let at = 0;
+  for (const p of total <= max ? parts : []) {
+    data.set(p, at);
+    at += p.byteLength;
+  }
+  return { data, total };
 }
 
 /** Background jobs in the remote box (Jobs' interface, every call asynchronous). */

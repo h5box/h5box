@@ -3,6 +3,8 @@
 // API wants (OpenAI Responses or Chat Completions functions, Claude's custom
 // tools); runTool() takes the arguments as an object or as a JSON string.
 
+import type { ToolImage } from './image.ts';
+import { toBase64 } from './remote/protocol.ts';
 import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
 import { ToolError } from './text.ts';
 
@@ -173,6 +175,39 @@ function req<T>(a: Args, key: string, type: 'string' | 'number'): T {
   const v = opt<T>(a, key, type);
   if (v === undefined) throw new ToolError(`${key} is required`);
   return v;
+}
+
+/** An image as a data URL (OpenAI's image_url). */
+export function imageDataUrl(image: ToolImage): string {
+  return `data:${image.mimeType};base64,${toBase64(image.data)}`;
+}
+
+/** A Chat Completions user message of text and images (image_url, data URLs). */
+export interface ImagesMessage {
+  role: 'user';
+  content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+}
+
+/**
+ * The images a turn's tool results gave (runTool's `images`), as one user
+ * message to put right after their tool messages, for APIs whose tool
+ * messages hold text only (Chat Completions and those like it); each
+ * result's images follow its call's id and its text, which names the file.
+ * Null if none gave any.
+ */
+export function toolImagesMessage(results: readonly { id: string; output: ToolOutput }[]): ImagesMessage | null {
+  const withImages = results.filter((r) => r.output.images?.length);
+  if (withImages.length === 0) return null;
+  return {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'The images the tool calls above returned (a tool message cannot hold them):' },
+      ...withImages.flatMap(({ id, output }) => [
+        { type: 'text' as const, text: `${id}: ${output.content}` },
+        ...(output.images ?? []).map((i) => ({ type: 'image_url' as const, image_url: { url: imageDataUrl(i) } })),
+      ]),
+    ],
+  };
 }
 
 /** Runs checkpoint or restore_checkpoint, whatever the toolkit's options (for an adapter that offered them). */

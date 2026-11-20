@@ -4,10 +4,10 @@
 // API has them; and, for APIs without a built-in apply_patch (Chat
 // Completions), a function tool that takes a whole patch.
 
-import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runTool } from './generic.ts';
+import { CHECKPOINT_TOOLS, GENERIC_TOOLS, imageDataUrl, runTool } from './generic.ts';
 import type { PatchOperation } from './patch.ts';
 import { clip } from './text.ts';
-import { cancelNote, connectionFailure, limitNote, type Toolkit } from './toolkit.ts';
+import { cancelNote, connectionFailure, limitNote, type Toolkit, type ToolOutput } from './toolkit.ts';
 
 export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' } } as const;
 export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
@@ -52,6 +52,15 @@ export interface ApplyPatchCallOutput {
   call_id: string;
   status: 'completed' | 'failed';
   output?: string;
+}
+
+/**
+ * A function_call_output: the text; with images (an image file read), an
+ * input_text item and an input_image item (a data URL) for each.
+ */
+export function functionCallOutput(callId: string, out: ToolOutput): Record<string, unknown> {
+  const output = out.images?.length ? [{ type: 'input_text', text: out.content }, ...out.images.map((i) => ({ type: 'input_image', image_url: imageDataUrl(i) }))] : out.content;
+  return { type: 'function_call_output', call_id: callId, output };
 }
 
 /** Runs the commands of a shell_call in order; a command that times out ends the call. */
@@ -127,9 +136,9 @@ export async function runOpenAIToolCalls(
     else if (item.type === 'function_call') {
       const call = item as unknown as { call_id: string; name: string; arguments: string };
       if (call.name === OPENAI_APPLY_PATCH_FUNCTION.name) {
-        items.push({ type: 'function_call_output', call_id: call.call_id, output: (await applyPatchFunction(kit, call.arguments)).content });
+        items.push(functionCallOutput(call.call_id, await applyPatchFunction(kit, call.arguments)));
       } else if ([...GENERIC_TOOLS, ...(kit.offersCheckpoints ? CHECKPOINT_TOOLS : [])].some((t) => t.name === call.name)) {
-        items.push({ type: 'function_call_output', call_id: call.call_id, output: (await runTool(kit, call.name, call.arguments, options)).content });
+        items.push(functionCallOutput(call.call_id, await runTool(kit, call.name, call.arguments, options)));
       } else unhandled.push(item);
     } else if (item.type.endsWith('_call')) unhandled.push(item);
   }

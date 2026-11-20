@@ -5,8 +5,9 @@
 // blocks go back in the next user message.
 
 import { CHECKPOINT_TOOLS, runCheckpointTool, toolDefinitions } from './generic.ts';
+import { toBase64 } from './remote/protocol.ts';
 import { guard, type Toolkit, type ToolOutput } from './toolkit.ts';
-import { ToolError, numberLines, splitLines } from './text.ts';
+import { ToolError, numberLines } from './text.ts';
 
 export const CLAUDE_BASH_TOOL = { type: 'bash_20250124', name: 'bash' } as const;
 
@@ -37,15 +38,22 @@ export interface ClaudeToolUse {
   input: unknown;
 }
 
+/** A content block of a tool_result: text, or an image (base64). */
+export type ClaudeResultBlock = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+
 export interface ClaudeToolResult {
   type: 'tool_result';
   tool_use_id: string;
-  content: string;
+  /** The text; with images (an image file read), a text block and an image block for each. */
+  content: string | ClaudeResultBlock[];
   is_error?: boolean;
 }
 
 function result(id: string, out: ToolOutput): ClaudeToolResult {
-  return { type: 'tool_result', tool_use_id: id, content: out.content, ...(out.isError ? { is_error: true } : {}) };
+  const content: ClaudeToolResult['content'] = out.images?.length
+    ? [{ type: 'text', text: out.content }, ...out.images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mimeType, data: toBase64(i.data) } }))]
+    : out.content;
+  return { type: 'tool_result', tool_use_id: id, content, ...(out.isError ? { is_error: true } : {}) };
 }
 
 type Input = Record<string, unknown>;
@@ -57,7 +65,7 @@ function str(input: Input, key: string, required = true): string {
   throw new ToolError(`${key} must be a string`);
 }
 
-async function view(kit: Toolkit, input: Input, maxCharacters?: number): Promise<string> {
+async function view(kit: Toolkit, input: Input, maxCharacters?: number): Promise<string | ToolOutput> {
   const path = await kit.files.resolve(str(input, 'path'));
   const info = await kit.files.info(path);
   if (info.type === 'directory') {
@@ -66,8 +74,9 @@ async function view(kit: Toolkit, input: Input, maxCharacters?: number): Promise
     if (listing.isError) throw new ToolError(listing.content.replace(/^Error: /, ''));
     return listing.content;
   }
-  const { text } = await kit.files.readText(path);
-  const lines = splitLines(text);
+  const r = await kit.readForModel(path);
+  if ('given' in r) return kit.imageOutput(r, input.view_range !== undefined ? 'view_range does not apply to images and was ignored.' : '');
+  const { lines } = r;
   let from = 1;
   let to = lines.length;
   if (input.view_range !== undefined) {

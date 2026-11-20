@@ -90,6 +90,8 @@ export interface BoxInfo {
   audit?: boolean;
   /** 'lite': a lite box (docs/lite.md), a shell emulated in the page, without jobs, checkpoints or an audit record. Absent: a full box. */
   mode?: 'lite';
+  /** The page reads images for a model: files.read takes `image` and sends one's bytes as DATA. Absent: it does not (older, or images off). */
+  images?: boolean;
 }
 
 /** An error as it crosses the connection. */

@@ -436,7 +436,7 @@ describe('connections', () => {
     const told = await viewing;
     assert.equal(told?.is_error, true);
     assert.match(
-      told!.content,
+      told!.content as string,
       /^Error: the outcome of this call is unknown\. The connection to the sandbox dropped while this call was under way \(1006: the network went away\).*Do not just repeat it: first check what it did.*above all before redoing a step that must not run twice.*if it is back within 60 s, its shell session \(directory, variables\), background jobs and files are as they were\.$/,
     );
     assert.equal(kit.state, 'offline');

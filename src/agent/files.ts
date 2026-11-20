@@ -13,6 +13,7 @@ import type { FileStat, H5Box } from '../api/h5box.ts';
 import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import picomatch from 'picomatch/posix.js';
+import { canvasResizer, fitImage, imageInfo, type ImageInfo, type ImageLimits, type ImageType, type Resizer, type ToolImage } from './image.ts';
 import { ToolError, insertAfterLine, looksBinary, replaceExact, splitLines } from './text.ts';
 import { DEFAULT_SKIP, VIRTUAL, ordered, walk, type WalkOptions } from './walk.ts';
 
@@ -23,6 +24,8 @@ export interface FilesOptions {
   maxReadBytes?: number;
   /** How long a glob or a grep may walk and match, in ms, before it stops with what it found. Default 10000. */
   searchTimeMs?: number;
+  /** Makes an image too large for a model fit (read() with `image`). Default: the browser's (canvasResizer), where there is one. */
+  resize?: Resizer;
 }
 
 export interface ReadResult {
@@ -31,6 +34,15 @@ export interface ReadResult {
   /** 1-based number of the first line in `lines`. */
   startLine: number;
   totalLines: number;
+}
+
+/** What read() gives for an image when asked for one (`image`). */
+export interface ImageRead {
+  path: string;
+  /** The file: its type, size in pixels and bytes, frames (1: still), and `odd`, a JPEG of a kind models may not take. */
+  image: Pick<ImageInfo, 'width' | 'height' | 'frames' | 'odd'> & { mimeType: ImageType; bytes: number };
+  /** What a model is given of it: the file as it is (an animated GIF's first frame), or a copy made to fit. */
+  given: ToolImage;
 }
 
 export interface Entry {
@@ -243,31 +255,63 @@ export class Files {
     }
   }
 
-  /** Reads a text file whole. */
-  async readText(path: string): Promise<{ path: string; text: string }> {
+  /** A file's bytes, whole: not a directory, nor larger than maxReadBytes. */
+  private async bytes(path: string): Promise<{ path: string; bytes: Uint8Array }> {
     const abs = await this.resolve(path);
     const st = await this.stat(abs);
     if (st.type === 'directory') throw new ToolError(`${abs} is a directory`);
     const max = this.opts.maxReadBytes ?? 16 << 20;
     if (st.size > max) throw new ToolError(`${abs} is too large to read whole (${st.size} bytes); read parts of it with a command such as sed -n or head`);
-    let bytes: Uint8Array;
     try {
-      bytes = await this.box.readFile(abs);
+      return { path: abs, bytes: await this.box.readFile(abs) };
     } catch (err) {
       throw fsError(err, abs);
     }
-    if (looksBinary(bytes)) throw new ToolError(`${abs} is a binary file (${bytes.byteLength} bytes); inspect it with a command such as od or file`);
-    return { path: abs, text: decoder.decode(bytes) };
   }
 
-  /** Lines `offset`..`offset + limit - 1` (1-based) of a text file. */
-  async read(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult> {
-    const { path: abs, text } = await this.readText(path);
-    const all = splitLines(text);
+  private text(abs: string, bytes: Uint8Array): string {
+    if (looksBinary(bytes)) throw new ToolError(`${abs} is a binary file (${bytes.byteLength} bytes); inspect it with a command such as od or file`);
+    return decoder.decode(bytes);
+  }
+
+  /** Reads a text file whole. */
+  async readText(path: string): Promise<{ path: string; text: string }> {
+    const { path: abs, bytes } = await this.bytes(path);
+    return { path: abs, text: this.text(abs, bytes) };
+  }
+
+  /**
+   * Lines `offset`..`offset + limit - 1` (1-based) of a text file. With
+   * `image`, a PNG, JPEG, WebP or GIF image (told by its first bytes) is read
+   * as one for a model instead, made to fit those limits (ImageRead).
+   */
+  read(path: string, options?: { offset?: number; limit?: number }): Promise<ReadResult>;
+  read(path: string, options: { offset?: number; limit?: number; image?: ImageLimits }): Promise<ReadResult | ImageRead>;
+  async read(path: string, options: { offset?: number; limit?: number; image?: ImageLimits } = {}): Promise<ReadResult | ImageRead> {
+    const { path: abs, bytes } = await this.bytes(path);
+    const image = options.image ? await this.image(abs, bytes, options.image) : null;
+    if (image) return image;
+    const all = splitLines(this.text(abs, bytes));
     const start = Math.max(1, Math.floor(options.offset ?? 1));
     if (start > Math.max(1, all.length)) throw new ToolError(`${abs} has ${all.length} lines; line ${start} is past its end`);
     const end = options.limit === undefined ? all.length : Math.min(all.length, start - 1 + Math.max(0, Math.floor(options.limit)));
     return { path: abs, lines: all.slice(start - 1, end), startLine: start, totalLines: all.length };
+  }
+
+  /** The image in `bytes`, made to fit `limits`; null if they are not one. */
+  private async image(abs: string, bytes: Uint8Array, limits: ImageLimits): Promise<ImageRead | null> {
+    let info: ImageInfo | null;
+    try {
+      info = imageInfo(bytes);
+    } catch (err) {
+      // Text may start as a GIF or a WebP does ("GIF89a is ..."): it is read as text, as it was.
+      if (!looksBinary(bytes)) return null;
+      throw new ToolError(`${abs} ${(err as Error).message}; check it with a command such as file`);
+    }
+    if (!info) return null;
+    const given = await fitImage(abs, bytes, info, limits, this.opts.resize ?? canvasResizer());
+    const { mimeType, width, height, frames, odd } = info;
+    return { path: abs, image: { mimeType, width, height, bytes: bytes.byteLength, frames, ...(odd ? { odd } : {}) }, given };
   }
 
   /** Writes a file whole, creating missing directories. */

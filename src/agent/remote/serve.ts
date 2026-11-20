@@ -9,6 +9,7 @@ import type { CommandLimits } from '../../api/h5box.ts';
 import { H5BoxError, isH5BoxError } from '../../api/link.ts';
 import { concat as concatBytes } from '../../api/output.ts';
 import { absoluteGlob, resolvePath, type GrepOptions } from '../files.ts';
+import type { ImageLimits } from '../image.ts';
 import { ToolError } from '../text.ts';
 import { readAgentNotes, type AgentToolkit, type ShellOps } from '../toolkit.ts';
 import { Channel, InStream, OutStream } from './channel.ts';
@@ -195,7 +196,14 @@ export class ToolkitServer {
     for (const t of asked) if (!TOOL_GROUPS.includes(t)) throw new RemoteError('invalid', `no tool group ${t}`);
     // What a lite box cannot do is not offered at all.
     const tools = lite ? asked.filter((t) => !LITE_LACKS.includes(t)) : asked;
-    const info: BoxInfo = { name, instance: randomId(), tools: [...tools], ...(toolkit.box.audit?.enabled ? { audit: true } : {}), ...(lite ? { mode: 'lite' as const } : {}) };
+    const info: BoxInfo = {
+      name,
+      instance: randomId(),
+      tools: [...tools],
+      ...(toolkit.box.audit?.enabled ? { audit: true } : {}),
+      ...(lite ? { mode: 'lite' as const } : {}),
+      ...(toolkit.options.images !== false ? { images: true } : {}),
+    };
     const notes = { left: NOTE_BURST, at: performance.now() };
     const read = roots(options.allow?.read);
     this.boxes.set(name, { info, kit: toolkit, read, write: roots(options.allow?.write), shells: new Map(), nextShell: 1, notes, checkpoints: new Set() });
@@ -330,11 +338,11 @@ export class ToolkitServer {
     if (op.group && !served.info.tools.includes(op.group)) return void reply(new ToolError(`${GROUP_TEXT[op.group]} is not allowed in this box`));
     if (this.calls.size >= (this.options.maxCalls ?? 256)) return void reply(new RemoteError('busy', 'too many calls under way'));
     const r: Running = { id: m.id, op, channel: ch, served, ac: new AbortController(), stream: m.stream === true, done: false, held: [], heldBytes: 0, skipped: { stdout: 0, stderr: 0 }, flushTimer: null };
-    // Set up now: DATA frames may follow the call at once.
-    if (m.op === 'files.upload') r.upload = new InStream(ch, m.id);
-    if (m.op === 'files.download') r.download = new OutStream(ch, m.id);
-    this.calls.set(m.id, r);
     const args = m.args && typeof m.args === 'object' ? m.args : {};
+    // Set up now: DATA frames may follow the call at once. An image read goes as a download does.
+    if (m.op === 'files.upload') r.upload = new InStream(ch, m.id);
+    if (m.op === 'files.download' || (m.op === 'files.read' && args.image != null)) r.download = new OutStream(ch, m.id);
+    this.calls.set(m.id, r);
     const ctx: Ctx = {
       kit: served.kit,
       served,
@@ -500,6 +508,14 @@ function limitsArg(c: Ctx, a: Args): CommandLimits | undefined {
   return out;
 }
 
+/** What files.read's `image` asks of an image (the server's limits), or null: no image asked for, or the page gives none. */
+function imageArg(c: Ctx, v: unknown): ImageLimits | null {
+  if (v === undefined || v === null || c.kit.options.images === false) return null;
+  const { maxSide, maxBytes } = v as Partial<ImageLimits>;
+  if (!Number.isSafeInteger(maxSide) || !Number.isSafeInteger(maxBytes) || maxSide! < 1 || maxBytes! < 1) throw new RemoteError('invalid', 'image must be { maxSide, maxBytes }, positive integers');
+  return { maxSide: maxSide!, maxBytes: maxBytes! };
+}
+
 /** Connections with an audit.read waiting for events (one each at a time). */
 const auditWaiting = new WeakSet<Channel>();
 
@@ -637,7 +653,19 @@ const OPS: Record<string, Op> = {
   },
   'files.resolve': { group: 'read', run: (c, a) => c.kit.files.resolve(a.path as string) },
   'files.info': { group: 'read', run: async (c, a) => c.kit.files.info(await allowed(c, a.path, 'read')) },
-  'files.read': { group: 'read', run: async (c, a) => c.kit.files.read(await allowed(c, a.path, 'read'), { offset: opt(a, 'offset'), limit: opt(a, 'limit') }) },
+  'files.read': {
+    group: 'read',
+    async run(c, a) {
+      const path = await allowed(c, a.path, 'read');
+      const image = imageArg(c, a.image);
+      const r = await c.kit.files.read(path, { offset: opt(a, 'offset'), limit: opt(a, 'limit'), image: image ?? undefined });
+      if (!('given' in r)) return r;
+      // The image's bytes go as DATA frames before the result, as a download's do.
+      await c.download!.write(r.given.data, true);
+      const { data, ...given } = r.given;
+      return { path: r.path, image: r.image, given: { ...given, bytes: data.byteLength } };
+    },
+  },
   'files.readText': { group: 'read', run: async (c, a) => c.kit.files.readText(await allowed(c, a.path, 'read')) },
   'files.list': { group: 'read', run: async (c, a) => c.kit.files.list(await allowed(c, a.path, 'read'), { depth: opt(a, 'depth'), hidden: opt(a, 'hidden') }) },
   'files.glob': {

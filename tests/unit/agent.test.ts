@@ -384,7 +384,7 @@ describe('tool definitions', () => {
     assert.equal((await runOpenAIToolCalls(off, [call])).unhandled.length, 1);
     assert.deepEqual(await runTool(off, 'checkpoint', {}), { content: 'Error: unknown tool checkpoint', isError: true });
     assert.deepEqual(off.taken, []);
-    assert.equal((await runClaudeTool(on, { type: 'tool_use', id: 't2', name: 'checkpoint', input: {} }))?.content.split('\n')[0], 'Checkpoint 1 saved: the files of the sandbox as they are now (42 files and directories; /tmp, /run and mounted directories are not in it, nor running processes).');
+    assert.equal(((await runClaudeTool(on, { type: 'tool_use', id: 't2', name: 'checkpoint', input: {} }))?.content as string).split('\n')[0], 'Checkpoint 1 saved: the files of the sandbox as they are now (42 files and directories; /tmp, /run and mounted directories are not in it, nor running processes).');
     assert.equal((await runOpenAIToolCalls(on, [call])).items.length, 1);
   });
 

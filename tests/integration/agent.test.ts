@@ -463,7 +463,7 @@ describe('agent tools and adapters', { skip: !BUSYBOX && 'needs bash or BusyBox 
     const view = await call('t3', 'str_replace_based_edit_tool', { command: 'view', path: 'src/util.py', view_range: [2, -1] });
     assert.equal(view?.content, '     2\t    return 42');
     const dir = await call('t4', 'str_replace_based_edit_tool', { command: 'view', path: '/root/proj' });
-    assert.match(dir?.content ?? '', /src\/util\.py/);
+    assert.match((dir?.content ?? '') as string, /src\/util\.py/);
     assert.deepEqual(await call('t5', 'str_replace_based_edit_tool', { command: 'create', path: 'src/new.py', file_text: 'x = 1\n' }), {
       type: 'tool_result',
       tool_use_id: 't5',
@@ -479,11 +479,11 @@ describe('agent tools and adapters', { skip: !BUSYBOX && 'needs bash or BusyBox 
     assert.equal((await call('t9', 'str_replace_based_edit_tool', { command: 'view', path: 'src/new.py', view_range: [5, 9] }))?.is_error, true);
     assert.equal(await call('t10', 'my_own_tool', {}), null);
     const restart = await call('t11', 'bash', { restart: true });
-    assert.match(restart?.content ?? '', /restarted/);
+    assert.match((restart?.content ?? '') as string, /restarted/);
     assert.equal((await call('t12', 'bash', { command: 'pwd' }))?.content, '/root');
     const slow = await runClaudeTool(kit, { type: 'tool_use', id: 't13', name: 'bash', input: { command: 'sleep 30' } }, { timeoutMs: 300 });
     assert.equal(slow?.is_error, true);
-    assert.match(slow?.content ?? '', /did not finish within 0\.3 s and was interrupted\.\nExit code 130\.$/);
+    assert.match((slow?.content ?? '') as string, /did not finish within 0\.3 s and was interrupted\.\nExit code 130\.$/);
   });
 
   it('runs OpenAI\'s shell and apply_patch calls and generic function calls', async () => {

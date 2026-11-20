@@ -6,12 +6,13 @@
 
 export { ShellSession, type EndedProcess, type ShellOptions, type ShellResult, type ShellRunOptions } from './shell.ts';
 export { Jobs, type JobInfo, type JobOptions, type JobOutput } from './jobs.ts';
-export { Files, resolvePath, type Entry, type FilesOptions, type GlobResult, type GrepMatch, type GrepOptions, type GrepResult, type ReadResult, type SearchOptions } from './files.ts';
+export { Files, resolvePath, type Entry, type FilesOptions, type GlobResult, type GrepMatch, type GrepOptions, type GrepResult, type ImageRead, type ReadResult, type SearchOptions } from './files.ts';
+export { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, MAX_PIXELS, imageInfo, type ImageInfo, type ImageLimits, type ImageType, type Resizer, type ToolImage } from './image.ts';
 export { walk, type WalkOptions } from './walk.ts';
 export { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
 export { ToolError, isToolError, replaceExact, insertAfterLine } from './text.ts';
-export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
-export { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runTool, toolDefinitions, type FunctionTool, type ToolFormat } from './generic.ts';
+export { AgentToolkit, AGENT_NOTES, Toolkit, limitNote, readAgentNotes, withAgentNotes, type FileOps, type ImageOptions, type JobOps, type ShellOps, type ToolOutput, type ToolkitOptions } from './toolkit.ts';
+export { CHECKPOINT_TOOLS, GENERIC_TOOLS, genericTools, runCheckpointTool, runTool, toolDefinitions, toolImagesMessage, type FunctionTool, type ImagesMessage, type ToolFormat } from './generic.ts';
 export type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
 export {
   CLAUDE_BASH_TOOL,
@@ -19,6 +20,7 @@ export {
   claudeTools,
   runClaudeTool,
   runClaudeTools,
+  type ClaudeResultBlock,
   type ClaudeToolResult,
   type ClaudeToolUse,
 } from './claude.ts';
@@ -27,6 +29,7 @@ export {
   OPENAI_APPLY_PATCH_TOOL,
   OPENAI_SHELL_TOOL,
   applyPatchFunction,
+  functionCallOutput,
   runApplyPatchCall,
   runOpenAIToolCalls,
   runShellCall,

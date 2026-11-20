@@ -8,7 +8,7 @@
 
 import { McpServer, fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
 import { CHECKPOINT_TOOLS, GENERIC_TOOLS, runCheckpointTool, runTool } from './generic.ts';
-import type { ToolGroup } from './remote/protocol.ts';
+import { toBase64, type ToolGroup } from './remote/protocol.ts';
 import { withAgentNotes, type Toolkit } from './toolkit.ts';
 
 export interface McpOptions {
@@ -70,7 +70,8 @@ export function createMcpServer(toolkit: Toolkit | (() => Toolkit | Promise<Tool
           const out = NEEDS[tool.name].includes('snapshot')
             ? await runCheckpointTool(await kit(), tool.name, args)
             : await runTool(await kit(), tool.name, args, { signal: ctx.mcpReq.signal });
-          return { content: [{ type: 'text' as const, text: out.content }], ...(out.isError ? { isError: true } : {}) };
+          const images = (out.images ?? []).map((i) => ({ type: 'image' as const, data: toBase64(i.data), mimeType: i.mimeType }));
+          return { content: [{ type: 'text' as const, text: out.content }, ...images], ...(out.isError ? { isError: true } : {}) };
         } catch (err) {
           // The box is not there (a dropped connection, a page reloaded): the model is told so.
           return { content: [{ type: 'text' as const, text: `Error: the sandbox is not available: ${(err as Error)?.message ?? err}` }], isError: true };

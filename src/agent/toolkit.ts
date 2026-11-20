@@ -10,7 +10,8 @@ import type { LiteBox } from '../lite/box.ts';
 import { isH5BoxError } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { RestoreInfo, RestoreOptions, SnapshotInfo } from '../kernel/snapshot.ts';
-import { Files, type SearchOptions } from './files.ts';
+import { Files, type ImageRead, type ReadResult, type SearchOptions } from './files.ts';
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_SIDE, describeImage, typeName, type ImageLimits, type Resizer, type ToolImage } from './image.ts';
 import { Jobs, type JobInfo, type JobOutput } from './jobs.ts';
 import { isRemoteError } from './remote/protocol.ts';
 import { applyUpdate, createFromDiff, parsePatch, type PatchOperation } from './patch.ts';
@@ -21,6 +22,22 @@ import { clip, isToolError, numberLines, plainText, splitLines, ToolError } from
 export interface ToolOutput {
   content: string;
   isError: boolean;
+  /** Images that go with the text (reading an image file): each adapter gives them in its API's shape. */
+  images?: ToolImage[];
+}
+
+/** What reading an image gives a model (ToolkitOptions.images). */
+export interface ImageOptions {
+  /** Pixels of the longer side given, at most. Default 1600. */
+  maxSide?: number;
+  /** Bytes of an image given, at most (a larger one is given as a JPEG). Default 3750000: base64 of at most 5 MB. */
+  maxBytes?: number;
+  /**
+   * Makes an image larger than these fit, where the browser cannot (no
+   * OffscreenCanvas: under Node). Not used by a RemoteToolkit: the page's
+   * toolkit reads and scales the image.
+   */
+  resize?: Resizer;
 }
 
 export interface ToolkitOptions extends ShellOptions {
@@ -46,7 +63,16 @@ export interface ToolkitOptions extends ShellOptions {
    * the model keeps (default 10); taking one more drops its oldest.
    */
   checkpoints?: boolean | { max?: number };
+  /**
+   * Reading a PNG, JPEG, WebP or GIF file (read_file, Claude's view) gives the
+   * model the image, scaled to fit if need be. false: such a file is a
+   * binary file, as any other. Default: on, with ImageOptions' defaults.
+   */
+  images?: false | ImageOptions;
 }
+
+/** What the model is told when the box's side gives no images and it read a binary file. */
+const NO_IMAGES = 'The page serving this sandbox does not give images (an older version, or images turned off there): if this is an image, it cannot be shown to you.';
 
 /** Where a box's image keeps notes on its environment for a model. */
 export const AGENT_NOTES = '/etc/h5box/agent.md';
@@ -323,6 +349,51 @@ export abstract class Toolkit {
     });
   }
 
+  /** What an image given to the model may be at most (options.images), or null if the model is given none. */
+  get imageLimits(): ImageLimits | null {
+    const o = this.options.images;
+    return o === false ? null : { maxSide: o?.maxSide ?? DEFAULT_MAX_SIDE, maxBytes: o?.maxBytes ?? DEFAULT_MAX_BYTES };
+  }
+
+  /** Whether the box's side reads images for a model (a remote page may not: an older one, or one with images off). */
+  protected get readsImages(): boolean {
+    return true;
+  }
+
+  /**
+   * A file as the read tools give it: its lines (Files.read), or with images
+   * on, an image (ImageRead). Where the box's side gives no images, the error
+   * on a binary file says an image cannot be shown.
+   */
+  async readForModel(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult | ImageRead> {
+    const image = this.imageLimits;
+    if (image && this.readsImages) return this.files.read(path, { ...options, image });
+    try {
+      return await this.files.read(path, options);
+    } catch (err) {
+      if (image && isToolError(err) && / is a binary file \(\d+ bytes\)/.test(err.message)) throw new ToolError(`${err.message}. ${NO_IMAGES}`);
+      throw err;
+    }
+  }
+
+  /** An image read as a tool's result: a line on what it is and what of it is attached (and `ignored`), and the image. */
+  imageOutput(r: ImageRead, ignored = ''): ToolOutput {
+    const { image: file, given } = r;
+    const limits = this.imageLimits ?? { maxSide: DEFAULT_MAX_SIDE, maxBytes: DEFAULT_MAX_BYTES };
+    const same = given.width === file.width && given.height === file.height && given.mimeType === file.mimeType;
+    const type = typeName(given.mimeType);
+    let shown: string;
+    if (same && file.frames > 1) shown = `Its first frame is attached (${type}, ${given.data.byteLength} bytes).`;
+    else if (same && given.data.byteLength === file.bytes) shown = 'The image is attached.';
+    else {
+      const smaller = given.width <= file.width && given.height <= file.height && given.width * given.height < file.width * file.height;
+      const how = smaller ? `scaled down to ${given.width}x${given.height} pixels (${type}, ${given.data.byteLength} bytes)` : `as a ${given.width}x${given.height} ${type} of ${given.data.byteLength} bytes`;
+      const over = Math.max(file.width, file.height) > limits.maxSide || file.bytes > limits.maxBytes;
+      shown = `${file.frames > 1 ? 'Its first frame is' : 'It is'} attached ${how}${over ? `, to fit within ${limits.maxSide} pixels a side and ${limits.maxBytes} bytes` : ''}.`;
+    }
+    return { content: [`${r.path}: ${describeImage(file, file.bytes)}.`, shown, ignored].filter(Boolean).join(' '), isError: false, images: [given] };
+  }
+
   /** The box's notes for a model (options.notesPath, default /etc/h5box/agent.md), or ''. */
   notes(): Promise<string> {
     return this.files.readText(this.options.notesPath ?? AGENT_NOTES).then(
@@ -382,11 +453,12 @@ export abstract class Toolkit {
 
   // --- files -------------------------------------------------------------------------
 
-  /** Lines of a file numbered as `cat -n` does; `offset` is 1-based. */
+  /** Lines of a file numbered as `cat -n` does; `offset` is 1-based. An image (options.images): the image, and a line on it. */
   readFile(path: string, offset?: number, limit?: number): Promise<ToolOutput> {
     return guard(async () => {
       const max = this.options.maxReadLines ?? 2000;
-      const r = await this.files.read(path, { offset, limit: limit ?? max });
+      const r = await this.readForModel(path, { offset, limit: limit ?? max });
+      if ('given' in r) return this.imageOutput(r, offset !== undefined || limit !== undefined ? 'offset and limit do not apply to images and were ignored.' : '');
       if (r.totalLines === 0) return `${r.path} is empty.`;
       const end = r.startLine + r.lines.length - 1;
       const body = numberLines(r.lines.map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}... [line cut at 2000 characters]` : l)), r.startLine);
@@ -538,6 +610,7 @@ export class AgentToolkit extends Toolkit {
     this.files = new Files(box, {
       cwd: () => (this.session ? this.session.then((s) => s.cwd()) : (this.options.cwd ?? '/')),
       searchTimeMs: this.options.searchTimeMs,
+      resize: this.options.images ? this.options.images.resize : undefined,
     });
     this.jobs = new Jobs(box, { cwd: this.options.cwd, env: this.options.env, limits: this.options.limits });
   }
