@@ -1,18 +1,32 @@
 // Wheels of C extensions built for the box (tools/toolchain/wheels/; wheel-cases.ts says where they
 // come from): in a box booted from the demo's root filesystem, the box's pip installs each one offline,
 // its recipe's check() passes, and pip uninstall leaves nothing behind; in a box booted from an image
-// with them installed (mkrootfs --wheels), they import right away and pip knows them. Skipped without
-// the interpreter or without the program package's wheels.
+// with them installed (mkrootfs --wheels), they import right away and pip knows them. Then the other
+// ways in (a package index over HTTP on this machine, --find-links), the wheels pip refuses, and
+// installing and importing numpy under the box's limits. Skipped without the interpreter or without
+// the program package's wheels.
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
+import { checkWheel, csvText, entryData, readZip, recordHash, writeIndex, writeZip } from '../../tools/wheels.mjs';
 import { bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { BOX_WHEELS, installCheckUninstall, packageWheels, RECIPE_DIR, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' };
 const wheels = packageWheels();
 const skip = !hasApp('python3') || !hasApp('busybox') ? 'needs python3 and BusyBox in demo/apps' : wheels.size === 0 ? `no wheels in ${WHEELS_DIR}` : false;
+
+/** Runs a BusyBox shell script, whatever its exit status: the status and stdout with stderr. */
+async function shAll(t: TestKernel, script: string, timeoutMs = 300000): Promise<{ code: number; out: string }> {
+  const r = await run(t.kernel, { path: '/bin/busybox', argv: ['sh', '-c', `${script} 2>&1`], env: ENV, cwd: '/root', timeoutMs });
+  return { code: r.code ?? -1, out: r.stdout + r.stderr };
+}
 
 /** Runs a BusyBox shell script; fails on a non-zero exit or any stderr. */
 async function sh(t: TestKernel, script: string, timeoutMs = 300000): Promise<string> {
@@ -89,5 +103,124 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
       t.logs.filter((l) => /fatal:|unimplemented import /.test(l)),
       [],
     );
+  });
+});
+
+describe('wheels: the other ways in, and what pip refuses', { skip }, () => {
+  let t: TestKernel;
+  let server: http.Server;
+  let port = 0;
+  const tmp = mkdtempSync(join(tmpdir(), 'h5box-wheels-'));
+  const project = wheels.has('numpy') ? 'numpy' : [...wheels.keys()][0];
+  before(async () => {
+    // The index: tools/wheels.mjs index of the package's wheels, served as files by this machine's Node.
+    writeIndex(tmp, [...wheels.values()].map((w) => join(WHEELS_DIR, w)));
+    server = http.createServer((req, res) => {
+      const file = normalize(join(tmp, decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)));
+      const page = file.endsWith('/') ? join(file, 'index.html') : file;
+      if (!page.startsWith(tmp) || !statSync(page, { throwIfNoEntry: false })?.isFile()) return void res.writeHead(404).end();
+      res.writeHead(200, { 'content-type': page.endsWith('.html') ? 'text/html' : 'application/octet-stream' }).end(readFileSync(page));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = (server.address() as AddressInfo).port;
+    // The direct network: 10.0.2.2 is this machine's loopback in the box.
+    t = await bootRootfs({ kernel: { network: { direct: true, allowPrivate: true } } });
+    installTree(t.kernel, WHEELS_DIR, BOX_WHEELS);
+    for (const f of recipeFiles()) {
+      t.kernel.mkdirp(f.path.slice(0, f.path.lastIndexOf('/')));
+      t.kernel.writeFile(f.path, f.data, 0o644);
+    }
+  });
+  after(async () => {
+    t?.stop();
+    await new Promise((resolve) => server?.close(resolve));
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it(`a package index over HTTP (wheels.mjs index): pip install --index-url ... ${project}`, async () => {
+    const t0 = performance.now();
+    const out = await sh(t, `pip3 install -q --no-cache-dir --index-url http://10.0.2.2:${port}/simple/ --trusted-host 10.0.2.2 ${project} 2>&1
+      . ${RECIPE_DIR}/${project}.sh && check | tail -1
+      pip3 uninstall -q -y ${project}`);
+    assert.equal(out, `${project} ok\n`);
+    console.log(`  pip install ${project} from the index: ${Math.round(performance.now() - t0)} ms with the check`);
+  });
+
+  it(`a directory of wheels: pip install --no-index --find-links ${BOX_WHEELS} ${project}`, async () => {
+    const out = await sh(t, `pip3 install -q --no-index --find-links ${BOX_WHEELS} ${project}
+      . ${RECIPE_DIR}/${project}.sh && check | tail -1
+      pip3 uninstall -q -y ${project}`);
+    assert.equal(out, `${project} ok\n`);
+  });
+
+  it('pip refuses a wheel tagged for another platform; one whose RECORD does not match it, pip installs (wheels.mjs check and mkrootfs refuse it)', async () => {
+    const [name, file] = [...wheels].find(([p]) => p === 'regex') ?? [...wheels][0];
+    const entries = readZip(new Uint8Array(readFileSync(join(WHEELS_DIR, file))));
+    const record = entries.find((e) => e.name.endsWith('.dist-info/RECORD'))!;
+    // A file's hash in RECORD is not that file's.
+    const rows = csvText(
+      new TextDecoder()
+        .decode(entryData(record))
+        .trimEnd()
+        .split('\n')
+        .map((l, i) => (i === 0 ? [l.split(',')[0], recordHash(new Uint8Array([1])), l.split(',')[2]] : l.split(','))),
+    );
+    const broken = writeZip(entries.map((e) => (e === record ? { ...e, content: new TextEncoder().encode(rows) } : e)));
+    assert.match(checkWheel(file, broken).problems.join('; '), /^RECORD says sha256=\S+ for \S+, which is sha256=/);
+    t.kernel.mkdirp('/tmp/bad');
+    t.kernel.writeFile(`/tmp/bad/${file}`, broken, 0o644);
+    t.kernel.writeFile(`/tmp/bad/${file.replace('linux_wasm32_wali', 'linux_x86_64')}`, readFileSync(join(WHEELS_DIR, file)), 0o644);
+    const tag = await shAll(t, `pip3 install --no-index /tmp/bad/${file.replace('linux_wasm32_wali', 'linux_x86_64')}`);
+    assert.equal(tag.code, 1);
+    assert.match(tag.out, /is not a supported wheel on this platform\.$/m);
+    // pip 26.2.2 does not compare a local wheel's files with its RECORD.
+    const changed = await sh(t, `pip3 install -q --no-index /tmp/bad/${file} && python3 -c 'import ${name}; print("imported")' && pip3 uninstall -q -y ${name}`);
+    assert.equal(changed, 'imported\n');
+  });
+
+  it('no process faulted or called an unimplemented system call', () => {
+    assert.deepEqual(
+      t.logs.filter((l) => /fatal:|unimplemented import /.test(l)),
+      [],
+    );
+  });
+});
+
+describe('wheels: numpy under the box\'s limits', { skip: skip || (!wheels.has('numpy') && 'no wheel of numpy') }, () => {
+  it('too few files for it: pip says so (no space left) and the box goes on', async () => {
+    const t = await bootRootfs({ kernel: { limits: { fsFiles: 300 } } });
+    try {
+      installTree(t.kernel, WHEELS_DIR, BOX_WHEELS);
+      const t0 = performance.now();
+      const r = await shAll(t, `pip3 install --no-index ${BOX_WHEELS}/${wheels.get('numpy')}`, 600000);
+      console.log(`  pip install numpy with 300 files: exit ${r.code} after ${Math.round(performance.now() - t0)} ms: ${r.out.trim().split('\n').slice(-1)[0]}`);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /No space left on device/);
+      assert.equal(await sh(t, "python3 -c 'print(6 * 7)'"), '42\n');
+    } finally {
+      t.stop();
+    }
+  });
+
+  it('too little memory for it: import numpy is an ImportError or a MemoryError, and the interpreter goes on', async () => {
+    const t = await bootRootfs({ wheels: ['numpy'] });
+    try {
+      const python = (code: string, memoryBytes?: number) =>
+        run(t.kernel, { path: '/usr/bin/python3', argv: ['python3', '-c', code], env: ENV, limits: memoryBytes ? { memoryBytes } : undefined, timeoutMs: 120000 });
+      const vm = 'import re; print(re.search(r"VmSize:\\s+(\\d+) kB", open("/proc/self/status").read()).group(1))';
+      const before = Number((await python(vm)).stdout);
+      const after = Number((await python(`import numpy\n${vm}`)).stdout);
+      console.log(`  VmSize: python3 ${before} kB, after import numpy ${after} kB`);
+      assert.ok(after > before + 8192, `${before} -> ${after}`);
+      const r = await python(
+        'try:\n    import numpy\n    print("imported")\nexcept ImportError as e:\n    print("ImportError", " ".join(str(e).split()).rsplit(": ", 1)[-1])\nexcept MemoryError:\n    print("MemoryError")\nprint("still alive", sum(range(10)))',
+        (before + 4096) * 1024,
+      );
+      console.log(`  import numpy with ${before + 4096} kB: ${r.stdout.trim().replace(/\n/g, ' | ')}`);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /^(ImportError .+|MemoryError)\nstill alive 45\n$/);
+    } finally {
+      t.stop();
+    }
   });
 });
