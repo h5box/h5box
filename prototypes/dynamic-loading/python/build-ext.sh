@@ -1,9 +1,10 @@
 #!/bin/sh
-# C extension modules as side modules for the dynamic-loading Python
-# (build-python-dl.sh), compiled straight from their sources with the
+# C extension modules as side modules for the Python with dynamic loading
+# (tools/toolchain/build-python.sh), compiled straight from their sources with the
 # interpreter's headers: CPython's own example module xxlimited, and two
 # packages from PyPI whose C parts are self-contained (regex, markupsafe).
-# In the C toolchain image, from the repository root, after build-python-dl.sh:
+# In the C toolchain image, from the repository root, after build-python.sh
+# (the product's way is a wheel through tools/toolchain/python-cross.sh):
 #
 #   PYTHON_SRC=/work/src-py tools/toolchain/run.sh prototypes/dynamic-loading/python/build-ext.sh <python-out> <out-dir>
 #

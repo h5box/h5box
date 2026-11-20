@@ -1,7 +1,8 @@
 #!/bin/sh
 # numpy without BLAS, cross-compiled for the dynamic-loading Python (question
 # 8, best effort). In the C toolchain image, from the repository root, after
-# build-python-dl.sh (same PYTHON_SRC):
+# tools/toolchain/build-python.sh (same PYTHON_SRC; its target-python.sh became
+# tools/toolchain/python-cross.sh, which this does not use yet):
 #
 #   PYTHON_SRC=/work/src-py tools/toolchain/run.sh prototypes/dynamic-loading/python/build-numpy.sh <out-dir>
 #

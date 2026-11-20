@@ -3,9 +3,10 @@
 //
 //   node prototypes/dynamic-loading/run-python.ts <dir> [--only <regexp>] [--bench]
 //
-// <dir> holds what the workstation built (build-python-dl.sh, build-python.sh,
-// build-ext.sh, build-numpy.sh): out-py-dl/, out-py-static/, out-ext/,
-// out-numpy/, and out-py-regex-in/ for question 12 if it was built. The
+// <dir> holds what the workstation built: out-py-dl/ (tools/toolchain/build-python.sh),
+// out-py-static/ (build-python.sh before dynamic loading, for --bench), out-ext/
+// (build-ext.sh), out-numpy/ (build-numpy.sh), and out-py-regex-in/ for question
+// 12 if there is one (its build script went with step 3; docs/dynamic-loading.md). The
 // interpreters must be prepared already (python3.prepared.wasm: tools/prepare-wasm.mjs);
 // the extension modules are prepared here, without Asyncify (plain/) and with
 // it (async/: prepare-wasm --side-asyncify).
