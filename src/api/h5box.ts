@@ -1153,11 +1153,13 @@ export class H5Box {
   /**
    * A picture of a page of the box, as the page itself draws it (its DOM redrawn; what it cannot draw is counted in
    * `missing`). `target`: an iframe of this page that shows a page of the box (as it is now: its scroll position, what
-   * was typed into it), or a port: its `path` loaded afresh in an iframe that is not seen, `width` x `height`
-   * (default 1280 x 800), taken out again afterwards. Needs enablePortals() first. The picture is the box's page's
-   * word: an image of `type` only (no SVG), at most 64 MiB; use it as an image (createImageBitmap(), <img>), never as
-   * HTML or SVG. EACCES where a policy keeps the drawing out (the portals' csp must let in scripts and data: images of
-   * their origin), ETIMEDOUT after `timeoutMs` (default 15000). docs/architecture.md, Portal: 截图.
+   * was typed into it; at its size: EINVAL for one that is not displayed, or has no width or height), or a port: its
+   * `path` loaded afresh in an iframe that is not seen, `width` x `height` (default 1280 x 800), taken out again
+   * afterwards: the way to capture a page whose preview is not shown. Needs enablePortals() first. The picture is the
+   * box's page's word: an image of `type` only (no SVG), at most 64 MiB; use it as an image (createImageBitmap(),
+   * <img>), never as HTML or SVG. EACCES where a policy keeps the drawing out (the portals' csp must let in scripts
+   * and data: images of their origin), ETIMEDOUT after `timeoutMs` (default 15000). docs/architecture.md, Portal:
+   * 截图.
    */
   capturePortal(target: HTMLIFrameElement | number, options?: CaptureOptions): Promise<PortalCapture> {
     const { base, policy } = this.portals;

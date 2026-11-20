@@ -422,9 +422,45 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
         if (answer) reply.postMessage(answer);
       },
     };
-    const iframe = { localName: 'iframe', contentWindow: win } as unknown as HTMLIFrameElement;
+    const iframe = { localName: 'iframe', contentWindow: win, clientWidth: 600, clientHeight: 380 } as unknown as HTMLIFrameElement;
     const close = () => replies.forEach((p) => p.close());
     return { host, iframe, marks, requests, cancelled, listeners, close };
+  }
+
+  /**
+   * This page's document, faked, for the iframes capturePortal() makes in it: each shows `win`, loads as soon as it
+   * is in the document, and is laid out `laidOut(the width and height of its style)`.
+   */
+  function page(win: unknown, laidOut: { size: (asked: [number, number]) => [number, number] }) {
+    const frames: { attributes: Record<string, string>; style: { cssText: string }; src: string; inPage: boolean }[] = [];
+    const sceneRestore = restore;
+    restore = () => (sceneRestore(), delete (globalThis as { document?: unknown }).document);
+    (globalThis as { document?: unknown }).document = {
+      createElement: (name: string) => {
+        assert.equal(name, 'iframe');
+        const asked = (side: string, frame: { style: { cssText: string } }): number => Number(new RegExp(`(?:^|;)${side}:(\\d+)px`).exec(frame.style.cssText)?.[1]);
+        const frame = {
+          attributes: {} as Record<string, string>,
+          style: { cssText: '' },
+          src: '',
+          inPage: false,
+          contentWindow: win,
+          onload: null as (() => void) | null,
+          setAttribute: (k: string, v: string) => void (frame.attributes[k] = v),
+          remove: () => void (frame.inPage = false),
+          get clientWidth() {
+            return laidOut.size([asked('width', frame), asked('height', frame)])[0];
+          },
+          get clientHeight() {
+            return laidOut.size([asked('width', frame), asked('height', frame)])[1];
+          },
+        };
+        frames.push(frame);
+        return frame;
+      },
+      body: { append: (frame: { inPage: boolean; onload: (() => void) | null }) => ((frame.inPage = true), setImmediate(() => frame.onload?.())) },
+    };
+    return frames;
   }
 
   it('posts the window a mark of its own, asks through the worker once the document holds it, and hands on the picture', async () => {
@@ -439,6 +475,50 @@ describe('capturePortal(): an iframe of this page, its document faked', () => {
     await capturePortal(s.host, s.iframe);
     assert.notEqual(s.marks[1].mark, s.marks[0].mark);
     assert.equal(s.listeners.size, 0);
+    s.close();
+  });
+
+  it('refuses an iframe that shows nothing (not displayed, or collapsed to no width or height) at once, with its size, and asks nothing', async () => {
+    const s = scene();
+    for (const [clientWidth, clientHeight] of [[0, 0], [0, 380], [600, 0]]) {
+      await assert.rejects(capturePortal(s.host, { ...s.iframe, clientWidth, clientHeight }, { fullPage: clientWidth > 0 }), {
+        code: 'EINVAL',
+        message: `EINVAL: capturePortal(): the iframe shows nothing to capture: it is ${clientWidth} x ${clientHeight} CSS pixels (not displayed, or collapsed). Capture it while it is shown, or the port instead`,
+      });
+    }
+    // One that is in no document is told so (its size is nothing as well).
+    await assert.rejects(capturePortal(s.host, { ...s.iframe, contentWindow: null, clientWidth: 0, clientHeight: 0 }), { code: 'EINVAL', message: 'EINVAL: capturePortal(): the iframe is not in a document' });
+    // As narrow as one pixel, it shows something: captured as it is.
+    const narrow = await capturePortal(s.host, { ...s.iframe, clientWidth: 1 });
+    assert.equal(narrow.missing, 1);
+    assert.deepEqual([s.marks.length, s.requests.length, s.listeners.size], [1, 1, 0]);
+    s.close();
+  });
+
+  it('loads a port in an invisible iframe of the size asked for, which no style of this page resizes or shows; EIO where this page does not display it; the iframe goes either way', async () => {
+    const s = scene();
+    const laidOut = { size: (asked: [number, number]): [number, number] => asked };
+    const frames = page(s.iframe.contentWindow, laidOut);
+    const host = { ...s.host, listening: async () => [8080] };
+    await capturePortal(host, 8080, { path: '/a?b', width: 300, height: 200 });
+    const [frame] = frames;
+    assert.equal(frame.src, 'https://box.test/__portal__/b1/8080/a?b');
+    assert.deepEqual(frame.attributes, { sandbox: 'allow-scripts allow-same-origin', 'aria-hidden': 'true', scrolling: 'no' });
+    // Each of its styles is !important: a style sheet of this page for its iframes changes none of them.
+    const styles = frame.style.cssText.split(';');
+    assert.ok(styles.every((style) => style.endsWith(' !important')), frame.style.cssText);
+    const want = ['position:fixed', 'left:0', 'top:0', 'width:300px', 'height:200px', 'min-width:0', 'min-height:0', 'max-width:none', 'max-height:none', 'border:0', 'margin:0', 'padding:0', 'display:block', 'visibility:visible', 'opacity:0', 'pointer-events:none'];
+    assert.deepEqual(styles.map((style) => style.replace(' !important', '')).sort(), want.sort());
+    assert.deepEqual([frame.inPage, s.requests.map((r) => r.port), s.listeners.size], [false, [8080], 0]);
+    // A pixel apart (rounding, in a zoomed page) is the size asked for; a page that does not display the iframe is not.
+    laidOut.size = ([w, h]) => [w - 1, h + 1];
+    await capturePortal(host, 8080);
+    laidOut.size = () => [0, 0];
+    await assert.rejects(capturePortal(host, 8080), {
+      code: 'EIO',
+      message: 'EIO: capturePortal(): the invisible iframe the page is loaded in is 0 x 0 CSS pixels, not 1280 x 800: this page does not display it (is its <body> displayed?)',
+    });
+    assert.deepEqual([frames.length, frames.map((f) => f.inPage), s.requests.length, s.listeners.size], [3, [false, false, false], 2, 0]);
     s.close();
   });
 

@@ -58,13 +58,22 @@ function canvasColor(): string {
   return '#ffffff';
 }
 
-/** The area drawn, in CSS pixels of the page: the viewport where it is scrolled to, or the whole document (cut to fit). */
+/**
+ * The area drawn, in CSS pixels of the page: the viewport where it is scrolled to, or the whole document (cut to
+ * fit). The viewport is the scrolling element's, without its scroll bars: <html>'s, and <body>'s in quirks mode,
+ * where <html> is as tall as its content. EINVAL for a document without one: there is nothing of it to draw.
+ */
 function area(settings: CaptureSettings): { x: number; y: number; width: number; height: number } {
+  const scrolling = document.scrollingElement;
+  const view = { width: scrolling?.clientWidth || innerWidth, height: scrolling?.clientHeight || innerHeight };
+  if (view.width < 1 || view.height < 1) {
+    throw new Error(`EINVAL: the document has no viewport to draw (${view.width} x ${view.height} CSS pixels): the iframe it is in is not displayed, or has no size`);
+  }
+  if (!settings.fullPage) return { x: scrollX, y: scrollY, ...view };
   const root = document.documentElement;
   const s = settings.scale;
-  if (!settings.fullPage) return { x: scrollX, y: scrollY, width: innerWidth, height: innerHeight };
-  const width = Math.max(root.scrollWidth, document.body?.scrollWidth ?? 0, innerWidth);
-  const height = Math.max(root.scrollHeight, document.body?.scrollHeight ?? 0, innerHeight);
+  const width = Math.max(root.scrollWidth, document.body?.scrollWidth ?? 0, view.width);
+  const height = Math.max(root.scrollHeight, document.body?.scrollHeight ?? 0, view.height);
   // A long page is cut at the most an image may have.
   const most = Math.floor(Math.min(CAPTURE_MAX_SIDE / s, CAPTURE_MAX_PIXELS / (width * s * s)));
   return { x: 0, y: 0, width, height: Math.max(1, Math.min(height, most)) };
@@ -142,7 +151,7 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
   let left = 0;
   try {
     const result = await snapdom(document.documentElement, {
-      clip: settings.fullPage ? clip : 'viewport',
+      clip,
       scale: settings.scale,
       dpr: 1,
       backgroundColor: canvasColor(),

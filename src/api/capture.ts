@@ -27,7 +27,7 @@ import { H5BoxError } from './link.ts';
 export interface CaptureOptions {
   /** With a port: the path to load, from "/". Default "/". */
   path?: string;
-  /** With a port: the viewport, in CSS pixels. Default 1280 x 800. (An iframe is captured at its size.) */
+  /** With a port: the viewport, in CSS pixels. Default 1280 x 800. (An iframe is captured at its size: EINVAL for one that shows nothing.) */
   width?: number;
   height?: number;
   /** The whole document, from its top, not the viewport at its scroll position; cut at 16384 pixels (after `scale`). */
@@ -170,9 +170,22 @@ export async function capturePortal(host: CaptureHost, target: HTMLIFrameElement
       frame = hiddenFrame(`${host.base}${target}${path}`, width, height);
       undo.push(() => frame.remove());
       await until(loaded(frame, undo));
+      // Not the size asked for (a pixel of rounding apart, where this page is zoomed): the picture would not be either.
+      if (Math.abs(frame.clientWidth - width) > 1 || Math.abs(frame.clientHeight - height) > 1) {
+        throw new H5BoxError(
+          `EIO: capturePortal(): the invisible iframe the page is loaded in is ${frame.clientWidth} x ${frame.clientHeight} CSS pixels, not ${width} x ${height}: this page does not display it (is its <body> displayed?)`,
+          E.IO,
+        );
+      }
       stage = `the page ${frame.src} did not answer: does its server send a page (text/html), and does its policy let in portal.sw.js?`;
     } else {
       frame = target;
+      // In a document (else: refused below), but not displayed, or collapsed: its document has no viewport to draw.
+      if (frame.contentWindow && (frame.clientWidth < 1 || frame.clientHeight < 1)) {
+        throw invalid(
+          `the iframe shows nothing to capture: it is ${frame.clientWidth} x ${frame.clientHeight} CSS pixels (not displayed, or collapsed). Capture it while it is shown, or the port instead`,
+        );
+      }
       stage = `the document in the iframe did not answer: is it a page of this box, loaded, and does its policy let in portal.sw.js?`;
     }
     const win = frame.contentWindow;
@@ -197,16 +210,22 @@ export async function capturePortal(host: CaptureHost, target: HTMLIFrameElement
 
 /**
  * An iframe of `url`, `width` x `height`, that takes part in the layout but is not seen: browsers paint no iframe out
- * of the viewport (no animation frames), so it is in it, with opacity 0 (tests/e2e/browser-quirks.mjs). It may run
- * the page's scripts and keep its origin (its portal), nothing else: no popups, dialogs or navigating this page.
+ * of the viewport (no animation frames), so it is in it, with opacity 0 (tests/e2e/browser-quirks.mjs). Its styles
+ * are !important: what this page's style sheets say of its iframes (max-width: 100% is common) neither resizes nor
+ * shows it. It has no scroll bars (the page in it scrolls all the same): where they take room, the viewport would
+ * be that much smaller than asked for. It may run the page's scripts and keep its origin (its portal), nothing
+ * else: no popups, dialogs or navigating this page.
  */
 function hiddenFrame(url: string, width: number, height: number): HTMLIFrameElement {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
   frame.setAttribute('aria-hidden', 'true');
+  frame.setAttribute('scrolling', 'no');
   frame.tabIndex = -1;
   frame.title = 'h5box capture';
-  frame.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;margin:0;padding:0;opacity:0;pointer-events:none`;
+  const box = [`width:${width}px`, `height:${height}px`, 'min-width:0', 'min-height:0', 'max-width:none', 'max-height:none', 'border:0', 'margin:0', 'padding:0'];
+  const styles = ['position:fixed', 'left:0', 'top:0', ...box, 'display:block', 'visibility:visible', 'opacity:0', 'pointer-events:none'];
+  frame.style.cssText = styles.map((style) => `${style} !important`).join(';');
   frame.src = url;
   return frame;
 }

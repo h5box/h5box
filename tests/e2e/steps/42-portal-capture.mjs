@@ -7,7 +7,10 @@
 // A port, not previewed: its picture (size, colours at known points, text), the one image not drawn counted, and
 // afterwards the invisible iframe gone and its connection in the box closed; fullPage, scale 2, JPEG. An iframe of
 // the embedding page: the text typed into it and its scroll position are in the picture, its address without the
-// prefix; (Chromium) the same once the service workers were stopped. Policies that keep the drawing out: EACCES,
+// prefix; one that shows nothing is refused with the reason, a narrow one drawn as narrow as it is; the embedding
+// page's styles for its iframes do not resize the invisible one; a page in quirks mode is drawn as its viewport, one
+// that scrolled itself where it is;
+// (Chromium) the same once the service workers were stopped. Policies that keep the drawing out: EACCES,
 // naming the directive (the embedder's; the box server's own). Another window: what it posts a document directly
 // gets no picture (the embedding page's own messages, and a page of another site that opened the document). At the
 // end the servers stop by their ports (box.stopPortal) and their portals go; the console has only what is expected.
@@ -79,6 +82,14 @@ html, body { margin: 0; background: #fff; font: 16px sans-serif; }
 // The page's script: paints its canvas, keeps a connection to its server; asked by its parent, types into its input
 // as the browser's editing does (capType: execCommand insertText) or scrolls (to capScroll), and says where it is,
 // what its input holds, what has the focus, and whether its fetch() is the one it started with.
+/**
+ * A page without a doctype (quirks mode: its <html> is as tall as its content, not as the viewport), 3000 pixels
+ * tall: a bar down its left side, green only in quirks mode.
+ */
+const QUIRKS =
+  '<html><head><meta charset="utf-8"><title>quirks</title><style>html, body { margin: 0; background: #fff; }</style></head>' +
+  '<body><div id="bar" style="width:40px;height:3000px;background:#f00"></div>' +
+  "<script>if (document.compatMode === 'BackCompat') document.getElementById('bar').style.background = '#080';</script></body></html>";
 const PAGE_JS = `const fetch0 = fetch;
 const c = document.getElementById('cv').getContext('2d');
 c.fillStyle = '#ff0';
@@ -209,7 +220,7 @@ export default async function ({ page, step, assert, root, browserName }) {
   // The demo's image (toolbox's httpd), from the page's origin or the frame's.
   const inFrame = (s) => ({ frame: `http://localhost:${s.port}/dist/frame.html`, rootfs: `http://localhost:${s.port}/demo/rootfs.h5img` });
   const onPage = { rootfs: '/demo/rootfs.h5img' };
-  const files = { 'index.html': PAGE(xoriginUrl), 'style.css': '.green { left: 110px; background: #0a0; }', 'page.js': PAGE_JS, 'img.png': [...png(40, 40, [255, 0, 255])] };
+  const files = { 'index.html': PAGE(xoriginUrl), 'quirks.html': QUIRKS, 'style.css': '.green { left: 110px; background: #0a0; }', 'page.js': PAGE_JS, 'img.png': [...png(40, 40, [255, 0, 255])] };
   const context = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 } });
   const errors = [];
   const watch = (p) => {
@@ -321,6 +332,71 @@ export default async function ({ page, step, assert, root, browserName }) {
         assert.deepEqual([one.error, two.error, one.size, two.size[0], one.missing, two.missing], [undefined, undefined, [600, 380], 1200, scrolled.missing, 1], `${name}: ${JSON.stringify([one, two])}`);
         assert.equal((await on(name).evaluate((a) => window.askPreview(a), [id, null])).fetch, true, `${name}: the document's fetch() after two captures at once`);
         console.log(`  ${name} (${i}): typed ${typed.dark.input} dark pixels in the input; scrolled to ${at.y} at ${at.path}; two at once in ${one.ms} and ${two.ms} ms`);
+      }
+    });
+
+    await step("portal capture: a preview that shows nothing is refused with the reason, a narrow one is drawn as narrow as it is; this page's styles do not resize the invisible iframe; a page in quirks mode is drawn as its viewport, one that scrolled itself where it is", async () => {
+      // Previews as an embedder's layout may leave them: not displayed; no content box (all padding); one pixel wide.
+      const states = { gone: 'display:none;width:600px;height:380px', boxless: 'position:absolute;left:0;top:0;width:0;height:0;padding:10px;border:0', narrow: 'position:absolute;left:0;top:0;width:1px;height:380px;border:0' };
+      for (const name of names) {
+        const p = on(name);
+        const id = (state) => `odd-${state}-${name}`;
+        await p.evaluate(
+          ([name, frames]) =>
+            Promise.all(
+              frames.map(
+                ([id, css]) =>
+                  new Promise((resolve) => {
+                    const f = document.createElement('iframe');
+                    f.id = id;
+                    f.style.cssText = css;
+                    f.onload = () => resolve();
+                    f.src = window.cap[name].url;
+                    document.body.append(f);
+                  }),
+              ),
+            ),
+          [name, Object.entries(states).map(([state, css]) => [id(state), css])],
+        );
+        const gone = await shot(name, id('gone'), {}, {}, {});
+        assert.match(gone.error ?? '', /^EINVAL EINVAL: capturePortal\(\): the iframe shows nothing to capture: it is 0 x 0 CSS pixels \(not displayed, or collapsed\)/, `${name}: ${JSON.stringify(gone)}`);
+        // The embedder sees a box of 20 x 20 (the padding); the document in it has no viewport, and says so.
+        for (const options of [{}, { fullPage: true }]) {
+          const boxless = await shot(name, id('boxless'), options, {}, {});
+          assert.match(boxless.error ?? '', /^EINVAL EINVAL: capturePortal\(\): the document has no viewport to draw \(0 x 0 CSS pixels\)/, `${name} ${JSON.stringify(options)}: ${JSON.stringify(boxless)}`);
+        }
+        // As it shows its page: one pixel of it. The whole page is as wide as its content makes it.
+        const narrow = await shot(name, id('narrow'), {}, {}, {});
+        assert.deepEqual([narrow.error, narrow.size, narrow.decoded], [undefined, [1, 380], [1, 380]], `${name}: ${JSON.stringify(narrow)}`);
+        const whole = await shot(name, id('narrow'), { fullPage: true }, {}, {});
+        assert.ok(whole.error === undefined && whole.size[0] > 300 && whole.size[1] >= 3000, `${name}: ${JSON.stringify(whole)}`);
+        await p.evaluate((ids) => ids.forEach((i) => document.getElementById(i).remove()), Object.keys(states).map(id));
+
+        // A style sheet of the embedding page for its iframes (as resets and themes have): the invisible iframe keeps
+        // the size asked for, also one larger than this page's viewport (1280 x 800). (Not for the previews of the
+        // other steps, which have an id: they stay as they are.)
+        await p.evaluate(() => {
+          const style = document.createElement('style');
+          style.id = 'odd-styles';
+          style.textContent = 'iframe { max-width: 100%; } iframe:not([id]) { min-height: 900px; width: 300px !important; display: none; }';
+          document.head.append(style);
+        });
+        try {
+          const wide = await shot(name, PORT, { width: 1600, height: 700 }, {}, {});
+          assert.deepEqual([wide.error, wide.size, wide.decoded, wide.left], [undefined, [1600, 700], [1600, 700], 0], `${name}: ${JSON.stringify(wide)}`);
+        } finally {
+          await p.evaluate(() => document.getElementById('odd-styles').remove());
+        }
+
+        // Quirks mode: the viewport, not the document's height; the whole page when asked.
+        const quirks = await shot(name, PORT, { path: '/quirks.html' }, { bar: [20, 700], page: [700, 500] }, {});
+        assert.deepEqual([quirks.error, quirks.size, quirks.decoded, quirks.colours], [undefined, [1280, 800], [1280, 800], { bar: '#008800', page: '#ffffff' }], `${name}: ${JSON.stringify(quirks)}`);
+        const quirksWhole = await shot(name, PORT, { path: '/quirks.html', fullPage: true }, { bar: [20, 2900] }, {});
+        assert.deepEqual([quirksWhole.error, quirksWhole.size, quirksWhole.colours.bar], [undefined, [1280, 3000], '#008800'], `${name}: ${JSON.stringify(quirksWhole)}`);
+        // A page that scrolled itself while loading (to the element its address names): the viewport there.
+        const anchored = await shot(name, PORT, { path: '/#far' }, { far: [30, 20], top: [30, 300] }, {});
+        assert.deepEqual([anchored.error, anchored.size, anchored.colours], [undefined, [1280, 800], { far: '#880088', top: '#ffffff' }], `${name}: ${JSON.stringify(anchored)}`);
+        console.log(`  ${name}: not displayed and without a viewport refused; 1 px wide drawn as ${narrow.size.join(' x ')}, its whole page ${whole.size.join(' x ')}; 1600 x 700 under the page's iframe styles; quirks mode ${quirks.size.join(' x ')}`);
       }
     });
 
