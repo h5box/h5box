@@ -6,7 +6,8 @@
 // the browser decodes to RGB); both are timed against FFmpeg's own codecs with
 // the same command. An H.264 clip with B-frames keeps its timestamps, from MP4
 // (avcC) and from MPEG-TS (Annex B); Opus and AAC encode and decode, MP3,
-// FLAC and Vorbis decode; a codec the browser lacks fails at open with a clear
+// FLAC and Vorbis decode (Vorbis also from a pipe that ends a second after its
+// last packet, the padding trimmed); a codec the browser lacks fails at open with a clear
 // message and ffmpeg falls back to software. Without WebCodecs only that
 // message is checked; without an ffmpeg.wasm built with the patch, nothing.
 import { survives } from './72-webcodecs.mjs';
@@ -212,10 +213,12 @@ export default async function ({ page, step, assert, has, capture, url, browserN
 
   await step('ffmpeg webcodecs: MP3, FLAC and Vorbis decoded (against FFmpeg\'s decoders)', async () => {
     const lines = [];
-    for (const [name, codec, enc, file, sw] of [
-      ['MP3', 'mp3', 'libmp3lame', 't.mp3', 'mp3float'],
-      ['FLAC', 'flac', 'flac', 't.flac', 'flac'],
-      ['Vorbis', 'vorbis', 'libvorbis', 't.ogg', 'vorbis'],
+    // Vorbis also from a pipe whose end comes a second after the last packet: the browser has handed out the last
+    // output by then, and its padding (832 samples, which Chromium's decoder gives an earlier timestamp) is trimmed.
+    for (const [name, codec, enc, file, sw, slow] of [
+      ['MP3', 'mp3', 'libmp3lame', 't.mp3', 'mp3float', false],
+      ['FLAC', 'flac', 'flac', 't.flac', 'flac', false],
+      ['Vorbis', 'vorbis', 'libvorbis', 't.ogg', 'vorbis', true],
     ]) {
       if (!hasCodec(encoders, enc)) continue;
       const r = await sh(String.raw`
@@ -224,7 +227,8 @@ export default async function ({ page, step, assert, has, capture, url, browserN
         ff -c:a ${codec}_webcodecs -i ${file} -c:a pcm_s16le web.wav 2>err || { echo "none=$(grep -oE "cannot decode|the browser's codec failed: [^.]*|codec made no progress" err | head -1 | tr ' ' _)"; echo "err=$(head -1 err | tr ' ' _)"; exit 0; }
         ff -c:a ${sw} -i ${file} -c:a pcm_s16le sw.wav
         cmp -s web.wav sw.wav && echo sdr=same || echo "sdr=$(sdr web.wav sw.wav)"
-        echo "web_samples=$(samples web.wav) sw_samples=$(samples sw.wav)"`);
+        echo "web_samples=$(samples web.wav) sw_samples=$(samples sw.wav)"
+        ${slow ? `( cat ${file}; sleep 1 ) | ff -c:a ${codec}_webcodecs -i - -c:a pcm_s16le slow.wav; echo "slow_samples=$(samples slow.wav)"` : ''}`);
       assert.equal(r.code, 0, r.out);
       const f = fields(r.out);
       if (f.none !== undefined) {
@@ -234,8 +238,9 @@ export default async function ({ page, step, assert, has, capture, url, browserN
         lines.push(`${name}: ${f.none === 'cannot_decode' ? 'no decoder' : f.none.replaceAll('_', ' ')}`);
         continue;
       }
-      lines.push(`${name}: ${f.sdr === 'same' ? 'the same samples' : `SI-SDR ${f.sdr} dB`}, samples ${f.web_samples} and ${f.sw_samples}`);
+      lines.push(`${name}: ${f.sdr === 'same' ? 'the same samples' : `SI-SDR ${f.sdr} dB`}, samples ${f.web_samples} and ${f.sw_samples}${slow ? `, ${f.slow_samples} from the pipe` : ''}`);
       assert.ok((f.sdr === 'same' || num(f.sdr) >= 30) && f.web_samples === f.sw_samples, `${name}: ${r.out}`);
+      if (slow) assert.equal(f.slow_samples, f.sw_samples, `${name} from a pipe that ends late: ${r.out}`);
       if (name === 'FLAC') assert.equal(f.sdr, 'same', 'FLAC is lossless');
     }
     console.log(`  ${lines.join('; ')}`);

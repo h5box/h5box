@@ -140,6 +140,26 @@ describe('ffmpeg with *_webcodecs codecs', { skip: !ready && 'no ffmpeg.wasm wit
       allClosed();
     });
 
+    it('trims the end padding of a stream whose last output came before the end went in (Vorbis)', async () => {
+      // The fake decoder as Chromium's Vorbis one: an output has the timestamp of the packet before, so only the
+      // last output can take the last packet's padding (832 samples). Through a pipe that ends a second after the
+      // last packet the decoder has handed out every output before the end goes in. Ogg copied into Matroska: there
+      // the last packet lasts a whole block (21 ms, which the fake decodes to 1008 samples) with the padding as its
+      // DiscardPadding (the fake decodes the Ogg packet's own 192 samples, which the padding does not fit).
+      const r = await sh(kernel, String.raw`
+        samples() { ffprobe -v error -show_entries stream=duration_ts -of csv=p=0 "$1"; }
+        ff -i src.wav -c:a libvorbis v.ogg
+        ff -i v.ogg -c copy v.mkv
+        ffprobe -v error -show_entries packet_side_data=discard_padding -of csv=p=0 v.mkv | grep .
+        ff -c:a vorbis_webcodecs -codec_string fake+silence+late -i v.mkv web.wav
+        ( cat v.mkv; sleep 1 ) | ff -c:a vorbis_webcodecs -codec_string fake+silence+late -i - slow.wav
+        echo "$(samples web.wav) $(samples slow.wav)"
+      `);
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, '832\n47216 47216\n');
+      allClosed();
+    });
+
     it('gives the packets of an H.264 encoder that reorders (B-frames) a dts of their own', async () => {
       // WebCodecs gives no dts; Firefox's H.264 encoder makes B-frames. The fake one swaps pairs of frames.
       // framecrc lists what the encoder gave: dts, pts per packet (NUT, Matroska keep pts only).

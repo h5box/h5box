@@ -14,6 +14,11 @@
 //   holdflush a flush ends no sooner than an output is copied out after it
 //             began: until the program receives again, the device is still
 //             draining, however long the program took to get there
+//   silence   the audio decoder takes a real stream's packets: each gives as
+//             much silence (s16) as it lasts
+//   late      each decoder output has the timestamp of the input before it,
+//             as Chromium's Vorbis decoder's: the last one is earlier than
+//             the last packet
 
 import { audioPlanes, type CodecConfig, type CodecHost, type CodecSink, type HostCodec, type HostInput, type HostOutput, type Plane } from '../../src/kernel/webcodecs.ts';
 import type { CodecKind } from '../../src/shared/webcodecs.ts';
@@ -28,15 +33,19 @@ interface Options {
   reorder: boolean;
   slowcopy: boolean;
   holdflush: boolean;
+  silence: boolean;
+  late: boolean;
   fail: number;
 }
 
+const FLAGS = ['stall', 'reorder', 'slowcopy', 'holdflush', 'silence', 'late'] as const;
+
 function options(codec: string): Options {
-  const o: Options = { delay: 0, stall: false, reorder: false, slowcopy: false, holdflush: false, fail: Infinity };
+  const o: Options = { delay: 0, stall: false, reorder: false, slowcopy: false, holdflush: false, silence: false, late: false, fail: Infinity };
   for (const part of codec.split('+').slice(1)) {
     if (part.startsWith('delay')) o.delay = Number(part.slice(5));
     else if (part.startsWith('fail')) o.fail = Number(part.slice(4));
-    else if (part === 'stall' || part === 'reorder' || part === 'slowcopy' || part === 'holdflush') o[part] = true;
+    else if ((FLAGS as readonly string[]).includes(part)) o[part as (typeof FLAGS)[number]] = true;
   }
   return o;
 }
@@ -100,6 +109,8 @@ export function createFakeCodecs(): FakeCodecs {
     private swap: HostOutput | null = null;
     /** Outputs copied out so far (holdflush). */
     private copied = 0;
+    /** The timestamp of the last input decoded (late). */
+    private lastTimestamp: number | null = null;
 
     constructor(kind: CodecKind, config: CodecConfig, sink: CodecSink) {
       this.kind = kind;
@@ -125,7 +136,7 @@ export function createFakeCodecs(): FakeCodecs {
         if (this.keyNeeded && !input.key) throw Object.assign(new Error('A key frame is required after configure() or flush().'), { name: 'DataError' });
         this.keyNeeded = false;
         const data = mem.slice(input.data.addr, input.data.addr + input.data.size);
-        if (data[0] !== MAGIC) throw Object.assign(new Error('not a fake packet'), { name: 'DataError' });
+        if (data[0] !== MAGIC && !this.opts.silence) throw Object.assign(new Error('not a fake packet'), { name: 'DataError' });
         this.queue(() => this.decoded(input.timestamp, input.duration, data));
       } else {
         const shapes = input.type === 'video' ? framePlanesI420(input.width, input.height) : audioPlanes(input.format, input.channels, input.frames)!;
@@ -209,7 +220,14 @@ export function createFakeCodecs(): FakeCodecs {
 
     private decoded(timestamp: number, duration: number, data: Uint8Array): void {
       let out: HostOutput;
-      if (this.kind === 'video-decoder') {
+      if (this.opts.late) [timestamp, this.lastTimestamp] = [this.lastTimestamp ?? timestamp, timestamp];
+      if (this.kind === 'audio-decoder' && this.opts.silence) {
+        const channels = Number(this.config.numberOfChannels);
+        const sampleRate = Number(this.config.sampleRate);
+        const frames = Math.round((duration * sampleRate) / 1e6);
+        if (frames === 0) return;
+        out = output({ type: 'audio', format: 's16', sampleRate, channels, frames, timestamp, duration }, (mem, planes) => mem.fill(0, planes[0].addr, planes[0].addr + frames * channels * 2), false);
+      } else if (this.kind === 'video-decoder') {
         const width = (data[1] << 8) | data[2];
         const height = (data[3] << 8) | data[4];
         const pixels = data.subarray(5);
@@ -255,6 +273,7 @@ export function createFakeCodecs(): FakeCodecs {
           this.flushSwap();
           for (const out of this.held.splice(0)) this.emit(out);
           this.keyNeeded = true;
+          this.lastTimestamp = null;
           resolve();
         };
         // Never at once: a flush is asynchronous.
