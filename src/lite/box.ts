@@ -18,6 +18,7 @@ import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
 import type { ServiceEvent } from '../kernel/service.ts';
 import { handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
+import { ServedDirs } from '../shared/dir-overlap.ts';
 import { E } from '../shared/errno.ts';
 import type { BootOptions } from '../index.ts';
 import type { LiteExecReply, LiteExecRequest, LiteInfo } from './protocol.ts';
@@ -270,6 +271,8 @@ export class LiteBox {
   private readonly hungMs: number;
   /** What ends each directory this page serves to the worker (mount()), until it is unmounted. */
   private readonly served = new Set<() => void>();
+  /** Those directories' handles, which tell the worker which of them reach the same directory (shared/dir-overlap.ts). */
+  private readonly servedDirs = new ServedDirs();
 
   /** `options.hungMs`: HUNG_MS, for tests only. */
   constructor(link: LiteLink, info: LiteInfo, ignored: string[] = [], options: { hungMs?: number } = {}) {
@@ -482,21 +485,25 @@ export class LiteBox {
     if (why) throw new H5BoxError(`EOPNOTSUPP: ${why} (docs/lite.md)`, E.OPNOTSUPP);
     const handle = (source as { handle: DirHandleLike }).handle;
     const readOnly = options.readOnly ?? false;
-    const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
-    const channel = new MessageChannel();
-    const end = (): void => {
-      this.served.delete(end);
-      access.close();
-      channel.port1.close();
-    };
-    this.served.add(end);
-    // The worker ends it as it unmounts.
-    serveAccess({ ...access, close: end }, channel.port1);
     // writable: 'granted' goes as an object, which a worker older than this script (a frame's) takes for readOnly.
     const how = options.writable === undefined || options.writable === 'always' ? readOnly : { readOnly, writable: options.writable };
-    const info = await this.call<MountInfo>('mount', path, { type: 'directory', port: channel.port2, name: access.name }, how).catch((err) => {
-      end();
-      throw err;
+    // With which of the directories it serves this one reaches too (shared/dir-overlap.ts).
+    const info = await this.servedDirs.add(handle, async (key, overlaps) => {
+      const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
+      const channel = new MessageChannel();
+      const end = (): void => {
+        this.served.delete(end);
+        this.servedDirs.forget(key);
+        access.close();
+        channel.port1.close();
+      };
+      this.served.add(end);
+      // The worker ends it as it unmounts.
+      serveAccess({ ...access, close: end }, channel.port1);
+      return this.call<MountInfo>('mount', path, { type: 'directory', port: channel.port2, name: access.name, key, overlaps }, how).catch((err) => {
+        end();
+        throw err;
+      });
     });
     if (typeof how === 'boolean' || info.writable !== undefined) return info;
     // Such a worker mounted it read-only and says nothing of grants: undone and refused, never left looking granted.

@@ -27,8 +27,9 @@ export interface StatFs {
 
 /** One mounted filesystem instance. */
 export abstract class SuperBlock {
-  readonly dev: number;
-  private nextIno = 2;
+  /** st_dev of its files (mounts of one directory share one: fs/extfs.ts). */
+  dev: number;
+  protected nextIno = 2;
   abstract readonly fstype: string;
   abstract readonly root: Inode;
   readOnly = false;
@@ -92,7 +93,8 @@ export interface DirEntry {
  */
 export abstract class Inode {
   readonly sb: SuperBlock;
-  readonly ino: number;
+  /** The inode number, as `ino` gives it. */
+  protected inum: number;
   mode: number;
   uid = 0;
   gid = 0;
@@ -111,7 +113,7 @@ export abstract class Inode {
 
   constructor(sb: SuperBlock, mode: number, cred?: Cred) {
     this.sb = sb;
-    this.ino = sb.allocIno();
+    this.inum = sb.allocIno();
     this.mode = mode;
     const now = sb.clock.now();
     this.atime = this.mtime = this.ctime = now;
@@ -119,6 +121,11 @@ export abstract class Inode {
       this.uid = cred.euid;
       this.gid = cred.egid;
     }
+  }
+
+  /** st_ino (worked out as it is asked where a filesystem numbers its files by their paths: fs/extfs.ts). */
+  get ino(): number {
+    return this.inum;
   }
 
   get size(): number {

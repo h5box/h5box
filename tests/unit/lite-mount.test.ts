@@ -522,6 +522,72 @@ describe('lite box: mounted directories', () => {
     assert.deepEqual([same.exitCode, same.stdout, same.stderr.match(/are the same file/g)?.length], [0, 'a\n', 2], same.stderr);
     assert.deepEqual([fs.readdirSync(two), hostText(two, 'a.txt')], [['a.txt'], 'a\n']);
   });
+
+  /** What a directory of the host holds: each file with its contents. */
+  const files = (dir: string, rel = ''): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const name = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) Object.assign(out, files(dir, name));
+      else out[name] = fs.readFileSync(path.join(dir, name), 'utf8');
+    }
+    return out;
+  };
+
+  for (const order of ['the directory first', 'the one inside it first', 'the same directory twice'] as const) {
+    it(`one directory mounted at more places: cp, mv and rename() of a file onto itself at another leave it (${order})`, async () => {
+      const dir = tempDir({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n', 'd.txt': 'd\n', 'sub/e.txt': 'e\n', 'sub/f.txt': 'f\n', 'sub/g.txt': 'g\n' });
+      const before = files(dir);
+      const box = await lite();
+      const inside = order !== 'the same directory twice';
+      const mounts: [string, string][] = [['/mnt/x', dir], ['/mnt/y', dir]];
+      if (order === 'the one inside it first') mounts.unshift(['/mnt/s', path.join(dir, 'sub')]);
+      else if (inside) mounts.push(['/mnt/s', path.join(dir, 'sub')]);
+      for (const [at, d] of mounts) await box.mount(at, { type: 'directory', handle: fakeDirHandle(d) });
+      const sh = async (command: string) => {
+        const r = await box.exec(command);
+        return `${r.stdout}${r.stderr}[exit ${r.exitCode}]`;
+      };
+      // cp refuses the file itself; mv leaves it (just-bash's, by the identity stat gives); so does box.rename().
+      assert.match(await sh('cp /mnt/x/a.txt /mnt/y/a.txt'), /are the same file\n\[exit 1\]$/);
+      assert.equal(await sh('mv /mnt/x/b.txt /mnt/y/b.txt'), '[exit 0]');
+      await box.rename('/mnt/y/c.txt', '/mnt/x/c.txt');
+      // ... and so does a link into one of them.
+      assert.equal(await sh('ln -s /mnt/y /tmp/to-y && mv /mnt/x/d.txt /tmp/to-y/d.txt'), '[exit 0]');
+      const sub = inside ? '/mnt/s' : '/mnt/y/sub';
+      assert.match(await sh(`cp ${sub}/e.txt /mnt/x/sub/e.txt`), /are the same file\n\[exit 1\]$/);
+      assert.equal(await sh(`mv /mnt/x/sub/f.txt ${sub}/f.txt`), '[exit 0]');
+      await box.rename(`${sub}/g.txt`, '/mnt/y/sub/g.txt');
+      assert.deepEqual(files(dir), before);
+      // Another file moves across them as across any two mounts.
+      assert.equal(await sh(`mv /mnt/x/a.txt ${sub}/a2.txt`), '[exit 0]');
+      await box.rename('/mnt/y/b.txt', '/mnt/x/sub/b2.txt');
+      const { 'a.txt': a, 'b.txt': b, ...rest } = before;
+      assert.deepEqual(files(dir), { ...rest, 'sub/a2.txt': a, 'sub/b2.txt': b });
+      // One of them unmounted: the others go on as one.
+      await box.unmount('/mnt/x');
+      assert.match(await sh(`cp ${sub}/e.txt /mnt/y/sub/e.txt`), /are the same file\n\[exit 1\]$/);
+      assert.deepEqual(files(dir), { ...rest, 'sub/a2.txt': a, 'sub/b2.txt': b });
+    });
+  }
+
+  it('one directory mounted read-only and writable: the file itself is left, and each mount stays as it was mounted', async () => {
+    const dir = tempDir({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    const box = await lite();
+    await box.mount('/mnt/w', { type: 'directory', handle: fakeDirHandle(dir) });
+    await box.mount('/mnt/r', { type: 'directory', handle: fakeDirHandle(dir) }, { readOnly: true });
+    await box.mount('/mnt/g', { type: 'directory', handle: fakeDirHandle(dir) }, { writable: 'granted' });
+    const sh = async (command: string, writable?: string[]) => {
+      const r = await box.exec(command, { writable });
+      return `${r.stdout}${r.stderr}[exit ${r.exitCode}]`;
+    };
+    assert.match(await sh('cp /mnt/r/a.txt /mnt/w/a.txt'), /are the same file\n\[exit 1\]$/);
+    assert.equal(await sh('mv /mnt/r/b.txt /mnt/w/b.txt; mv /mnt/w/a.txt /mnt/g/a.txt'), '[exit 0]');
+    assert.match(await sh('echo x > /mnt/r/x.txt'), /Read-only file system\n\[exit 1\]$/);
+    assert.match(await sh('echo x > /mnt/g/x.txt'), /Read-only file system\n\[exit 1\]$/);
+    assert.equal(await sh('echo w > /mnt/w/w.txt && echo g > /mnt/g/g.txt', ['/mnt/g']), '[exit 0]');
+    assert.deepEqual(files(dir), { 'a.txt': 'a\n', 'b.txt': 'b\n', 'g.txt': 'g\n', 'w.txt': 'w\n' });
+  });
 });
 
 describe('lite box: symbolic links', () => {

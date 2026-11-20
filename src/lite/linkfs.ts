@@ -143,8 +143,21 @@ export class LinkFs extends MountableFs {
     return super.cp(await this.real(src, follow, 'cp'), await this.real(dest, follow, 'cp'), options);
   }
 
+  /** As rename(2): the file itself at another mount of its directory (dirfs.ts) is left as it is. */
   override async mv(src: string, dest: string): Promise<void> {
-    return super.mv(await this.real(src, false, 'mv'), await this.real(dest, false, 'mv'));
+    const from = await this.real(src, false, 'mv');
+    const to = await this.real(dest, false, 'mv');
+    if (this.mountOf(from) !== this.mountOf(to)) {
+      const [a, b] = await Promise.all([from, to].map((p) => super.lstat(p).catch(() => null)));
+      if (a?.identity !== undefined && a.identity === b?.identity) return;
+    }
+    return super.mv(from, to);
+  }
+
+  /** Where the mount that `path` (with no link on it) is in is mounted; "" for the box's memory. */
+  private mountOf(path: string): string {
+    for (let p = path; p.length > 1; p = p.slice(0, p.lastIndexOf('/'))) if (this.mountedAt(p)) return p;
+    return '';
   }
 
   override async symlink(target: string, linkPath: string): Promise<void> {

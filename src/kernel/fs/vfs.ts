@@ -17,6 +17,7 @@ import {
   O_RDONLY,
   O_TRUNC,
   O_WRONLY,
+  RENAME_NOREPLACE,
   R_OK,
   S_IFMT,
   S_IFREG,
@@ -625,7 +626,16 @@ export class Vfs {
     if ((from.mustBeDir || to.mustBeDir) && !src.isDir) throw new KError(E.NOTDIR);
     const dst = toDir.lookup(to.name, task);
     if (dst && this.mounts.has(dst)) throw new KError(E.BUSY);
-    if (fromDir.sb !== toDir.sb) throw new KError(E.XDEV);
+    if (fromDir.sb !== toDir.sb) {
+      // Mounts of one directory (fs/extfs.ts): the file itself at the other one is left as it is, as rename(2)
+      // leaves the same file, once both may be changed. Anything else crosses filesystems.
+      if (!dst || fromDir.sb.dev !== toDir.sb.dev || dst.ino !== src.ino) throw new KError(E.XDEV);
+      this.checkWritableDir(from.dir, cred, task);
+      this.checkWritableDir(to.dir, cred, task);
+      if (flags & RENAME_NOREPLACE) throw new KError(E.EXIST);
+      if (flags) throw new KError(E.INVAL);
+      return;
+    }
     this.checkWritableDir(from.dir, cred, task);
     this.checkWritableDir(to.dir, cred, task);
     // Moving a directory into one of its own descendants is not allowed.

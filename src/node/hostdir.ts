@@ -15,6 +15,7 @@ import {
   openSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -77,6 +78,8 @@ export function hostDirDriver(root: string, readOnly = false): ExtDriver {
     fstype: 'hostfs',
     readOnly,
     movesDirectories: true,
+    // Another mount of it (or of a directory in it, or around it) is told by the real path (shared/dir-overlap.ts).
+    place: { path: realpathSync(root) },
     list: (path) =>
       call(() => {
         const out: ExtEntry[] = [];

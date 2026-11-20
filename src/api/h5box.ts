@@ -15,6 +15,7 @@ import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCo
 // --- host commands (end) ---
 import { endProcesses, exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
+import { ServedDirs } from '../shared/dir-overlap.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
@@ -339,7 +340,9 @@ export type StorageSource =
    * `handle` may also be an object of the embedder's own with the interface
    * (DirHandleLike: its files in storage of its own), which this page then
    * serves to the box (after a change it makes through it: invalidate()).
-   * See docs/local-dir.md.
+   * A directory mounted again, or one inside another mounted, is told by the
+   * handles (isSameEntry(), resolve()): a file is then one file whichever
+   * mount reaches it. See docs/local-dir.md.
    */
   | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[] };
 
@@ -507,6 +510,8 @@ export class H5Box {
   private readonly gitReading = new Map<string, Promise<void>>();
   /** What ends each directory this page serves to the kernel (mountDirectory()), until it is unmounted. */
   private readonly served = new Set<() => void>();
+  /** Those directories' handles, which tell the kernel which of them reach the same directory (shared/dir-overlap.ts). */
+  private readonly servedDirs = new ServedDirs();
 
   private readonly starter: BoxStarter | null;
 
@@ -961,20 +966,24 @@ export class H5Box {
     }
     // Neither a handle to a frame on another origin (it does not deserialize there) nor an object of the embedder's
     // (it does not clone) gets there: this page keeps it and does the box's file operations, over a port, until the
-    // box unmounts it (its end of the port ends this one), shuts down or stops.
-    const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
-    const channel = new MessageChannel();
-    const end = (): void => {
-      this.served.delete(end);
-      access.close();
-      channel.port1.close();
-    };
-    this.served.add(end);
-    serveAccess({ ...access, close: end }, channel.port1);
-    const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, local: source.local };
-    return this.link.call<MountInfo>('mount', path, spec, how).catch((err) => {
-      end();
-      throw err;
+    // box unmounts it (its end of the port ends this one), shuts down or stops. It tells the kernel which of the
+    // directories it serves this one reaches too (the kernel cannot ask their handles).
+    return this.servedDirs.add(handle, async (key, overlaps) => {
+      const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
+      const channel = new MessageChannel();
+      const end = (): void => {
+        this.served.delete(end);
+        this.servedDirs.forget(key);
+        access.close();
+        channel.port1.close();
+      };
+      this.served.add(end);
+      serveAccess({ ...access, close: end }, channel.port1);
+      const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, local: source.local, key, overlaps };
+      return this.link.call<MountInfo>('mount', path, spec, how).catch((err) => {
+        end();
+        throw err;
+      });
     });
   }
 

@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 
 import { join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
 import { bootH5Box, installTree, mount, mountImage, run, unmount, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { fakeDirHandle, installFakeObserver } from './dir-handle.ts';
@@ -510,5 +510,245 @@ describe('box.invalidate() of directory mounts (Node)', { skip: NO_BUSYBOX }, ()
     assert.equal(await sh('ls /root/home/up /skills/s'), '/root/home/up:\nlater.txt\nnew.png\nx\n\n/skills/s:\nSKILL.md\nmore.md\n');
     await box.unmount('/root/home');
     await box.unmount('/skills');
+  });
+});
+
+describe('one directory mounted at more than one place: a file is one file whichever mount reaches it (Node)', { skip: NO_BUSYBOX || (!hasApp('coreutils') && 'needs GNU coreutils') }, () => {
+  let box: H5Box;
+  let kernel: Kernel;
+  const dirs: string[] = [];
+  /** A directory of the host holding `files` (a name ending in "/" is a directory). */
+  const hostDir = (files: Record<string, string>): string => {
+    const d = mkdtempSync(join(tmpdir(), 'h5box-overlap-'));
+    dirs.push(d);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(d, name, name.endsWith('/') ? '' : '..'), { recursive: true });
+      if (!name.endsWith('/')) writeFileSync(join(d, name), text);
+    }
+    return d;
+  };
+  /** What a directory of the host holds: each file with its contents, each directory as "name/". */
+  const tree = (d: string, rel = ''): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const e of readdirSync(join(d, rel), { withFileTypes: true })) {
+      const name = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) Object.assign(out, { [`${name}/`]: '' }, tree(d, name));
+      else out[name] = readFileSync(join(d, name), 'utf8');
+    }
+    return out;
+  };
+  const handle = (d: string, o: Parameters<typeof fakeDirHandle>[1] = {}) => fakeDirHandle(d, o) as unknown as FileSystemDirectoryHandle;
+  /** Where a test mounted something: unmounted after it, whatever happened. */
+  const mounted = new Set<string>();
+  const mountAt = (path: string, source: Parameters<H5Box['mount']>[1], options: Parameters<H5Box['mount']>[2] = {}) => {
+    mounted.add(path);
+    return box.mount(path, source, { git: false, ...options });
+  };
+  const at = (path: string, d: string, options: { readOnly?: boolean; writable?: 'granted' } = {}) => mountAt(path, { type: 'directory', handle: handle(d) }, options);
+  /** Runs `script`: what it wrote, its errors and its status. */
+  const sh = async (script: string, options: { writable?: string[] } = {}): Promise<string> => {
+    const r = await box.exec(script, { env: ENV, ...options });
+    return `${r.stdout}${r.stderr ? `[err] ${r.stderr}` : ''}[exit ${r.exitCode}]`;
+  };
+  /** "device:inode" of each path, as stat in the box gives them. */
+  const ids = async (paths: string[]): Promise<string[]> => {
+    const r = await box.exec(`stat -c %d:%i ${paths.join(' ')}`, { env: ENV });
+    assert.equal(r.exitCode, 0, r.stderr);
+    return r.stdout.trim().split('\n');
+  };
+  /** The paths that stat as one file, together (in the order given). */
+  const same = async (paths: string[]): Promise<string[][]> => {
+    const by = new Map<string, string[]>();
+    (await ids(paths)).forEach((id, i) => by.set(id, [...(by.get(id) ?? []), paths[i]]));
+    return [...by.values()];
+  };
+  const device = async (path: string): Promise<string> => (await ids([path]))[0].split(':')[0];
+
+  before(async () => {
+    ({ box, kernel } = bootH5Box({ jsExecutables: true }));
+    await mountImage(kernel, await rootfsImage());
+  });
+  afterEach(async () => {
+    for (const path of mounted) await box.unmount(path).catch(() => {});
+    mounted.clear();
+  });
+  after(() => {
+    kernel.stop();
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  for (const order of ['the directory first', 'the one inside it first', 'the same directory twice'] as const) {
+    it(`gives a file one device and inode whichever mount reaches it, and another file others: ${order}`, async () => {
+      const d = hostDir({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'sub/c.txt': 'c\n' });
+      const other = hostDir({ 'a.txt': 'other\n' });
+      const inside = order !== 'the same directory twice';
+      const mounts: [string, string][] = [['/mnt/x', d], ['/mnt/y', d]];
+      if (order === 'the one inside it first') mounts.unshift(['/mnt/s', join(d, 'sub')]);
+      else if (inside) mounts.push(['/mnt/s', join(d, 'sub')]);
+      for (const [path, dir] of mounts) await at(path, dir);
+      await at('/mnt/o', other);
+      const s = (...paths: string[]): string[] => (inside ? paths : []);
+      assert.deepEqual(
+        await same(['/mnt/x', '/mnt/y', '/mnt/x/a.txt', '/mnt/y/a.txt', '/mnt/x/b.txt', '/mnt/y/b.txt', '/mnt/x/sub', '/mnt/y/sub', ...s('/mnt/s'), '/mnt/x/sub/c.txt', '/mnt/y/sub/c.txt', ...s('/mnt/s/c.txt'), '/mnt/o', '/mnt/o/a.txt']),
+        [['/mnt/x', '/mnt/y'], ['/mnt/x/a.txt', '/mnt/y/a.txt'], ['/mnt/x/b.txt', '/mnt/y/b.txt'], ['/mnt/x/sub', '/mnt/y/sub', ...s('/mnt/s')], ['/mnt/x/sub/c.txt', '/mnt/y/sub/c.txt', ...s('/mnt/s/c.txt')], ['/mnt/o'], ['/mnt/o/a.txt']],
+      );
+      // One device for the mounts of the directory; another for a mount of another directory, as before.
+      assert.equal(new Set(await Promise.all(['/mnt/x', '/mnt/y', ...s('/mnt/s')].map(device))).size, 1);
+      assert.notEqual(await device('/mnt/o'), await device('/mnt/x'));
+      // What the box makes and moves on one mount: the same file on the others (seen there at once after invalidate()),
+      // a moved file keeping its number, as rename(2) keeps it.
+      const [b] = await ids(['/mnt/x/b.txt']);
+      assert.equal(await sh('echo n > /mnt/x/new.txt && mv /mnt/x/b.txt /mnt/x/sub/moved.txt'), '[exit 0]');
+      await box.invalidate('/', { recursive: true });
+      assert.deepEqual(await same(['/mnt/x/new.txt', '/mnt/y/new.txt', '/mnt/x/sub/moved.txt', '/mnt/y/sub/moved.txt', ...s('/mnt/s/moved.txt')]), [
+        ['/mnt/x/new.txt', '/mnt/y/new.txt'],
+        ['/mnt/x/sub/moved.txt', '/mnt/y/sub/moved.txt', ...s('/mnt/s/moved.txt')],
+      ]);
+      assert.equal((await ids(['/mnt/y/sub/moved.txt']))[0], b);
+      // One of them unmounted: the others go on as they were.
+      await box.unmount('/mnt/x');
+      assert.deepEqual(await same(['/mnt/y/a.txt', '/mnt/y/sub/c.txt', ...s('/mnt/s/c.txt')]), [['/mnt/y/a.txt'], ['/mnt/y/sub/c.txt', ...s('/mnt/s/c.txt')]]);
+      if (inside) assert.match(await sh('cp /mnt/s/c.txt /mnt/y/sub/c.txt'), /are the same file\n\[exit 1\]$/);
+      for (const path of ['/mnt/y', ...s('/mnt/s'), '/mnt/o']) await box.unmount(path);
+      assert.deepEqual(tree(d), { 'a.txt': 'a\n', 'new.txt': 'n\n', 'sub/': '', 'sub/c.txt': 'c\n', 'sub/moved.txt': 'b\n' });
+    });
+  }
+
+  it('two directories mounted apart, then the one around both: one device, the files of each one file whichever mount reaches them', async () => {
+    const d = hostDir({ 'b/x.txt': 'x\n', 'c/deep/y.txt': 'y\n', 'z.txt': 'z\n' });
+    await at('/mnt/b', join(d, 'b'));
+    await at('/mnt/c', join(d, 'c', 'deep'));
+    assert.notEqual(await device('/mnt/b'), await device('/mnt/c'));
+    const [x] = await ids(['/mnt/b/x.txt']);
+    await at('/mnt/a', d);
+    assert.deepEqual(await same(['/mnt/a/b/x.txt', '/mnt/b/x.txt', '/mnt/a/c/deep/y.txt', '/mnt/c/y.txt', '/mnt/a/c/deep', '/mnt/c', '/mnt/a/z.txt']), [
+      ['/mnt/a/b/x.txt', '/mnt/b/x.txt'],
+      ['/mnt/a/c/deep/y.txt', '/mnt/c/y.txt'],
+      ['/mnt/a/c/deep', '/mnt/c'],
+      ['/mnt/a/z.txt'],
+    ]);
+    // The first one's device and numbers stay; the other takes them up (as a mount made again would).
+    assert.equal((await ids(['/mnt/b/x.txt']))[0], x);
+    assert.equal(await device('/mnt/c'), await device('/mnt/b'));
+    assert.equal(await sh('busybox mv /mnt/a/c/deep/y.txt /mnt/c/y.txt && busybox mv /mnt/b/x.txt /mnt/a/b/x.txt'), '[exit 0]');
+    assert.match(await sh('cp /mnt/c/y.txt /mnt/a/c/deep/y.txt'), /are the same file\n\[exit 1\]$/);
+    assert.deepEqual(tree(d), { 'b/': '', 'b/x.txt': 'x\n', 'c/': '', 'c/deep/': '', 'c/deep/y.txt': 'y\n', 'z.txt': 'z\n' });
+  });
+
+  it('cp and mv of a file onto itself at another mount: GNU and BusyBox refuse or leave it, and the disk keeps it', async () => {
+    const files = { 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n', 'd.txt': 'd\n', 'e.txt': 'e\n', 'j.txt': 'j\n', 'k.txt': 'k\n', 'sub/f.txt': 'f\n', 'sub/g.txt': 'g\n', 'sub/h.txt': 'h\n', 'sub/i.txt': 'i\n' };
+    const d = hostDir(files);
+    await at('/mnt/x', d);
+    await at('/mnt/y', d);
+    await at('/mnt/s', join(d, 'sub'));
+    // GNU coreutils (cp and mv on PATH): the same device and inode, so the same file.
+    assert.equal(await sh('mv /mnt/x/a.txt /mnt/y/a.txt'), "[err] mv: '/mnt/x/a.txt' and '/mnt/y/a.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('cp /mnt/x/b.txt /mnt/y/b.txt'), "[err] cp: '/mnt/x/b.txt' and '/mnt/y/b.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('mv /mnt/x/sub/f.txt /mnt/s/f.txt'), "[err] mv: '/mnt/x/sub/f.txt' and '/mnt/s/f.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('cp /mnt/s/g.txt /mnt/y/sub/g.txt'), "[err] cp: '/mnt/s/g.txt' and '/mnt/y/sub/g.txt' are the same file\n[exit 1]");
+    // BusyBox: cp compares as GNU's does; mv renames first, which leaves the file itself as it is (POSIX), and stops there.
+    assert.equal(await sh('busybox cp /mnt/x/c.txt /mnt/y/c.txt'), "[err] cp: '/mnt/x/c.txt' and '/mnt/y/c.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('busybox mv /mnt/x/d.txt /mnt/y/d.txt'), '[exit 0]');
+    assert.equal(await sh('busybox cp /mnt/x/sub/h.txt /mnt/s/h.txt'), "[err] cp: '/mnt/x/sub/h.txt' and '/mnt/s/h.txt' are the same file\n[exit 1]");
+    assert.equal(await sh('busybox mv /mnt/s/i.txt /mnt/y/sub/i.txt'), '[exit 0]');
+    // A directory onto itself (into the directory that holds it, at the other mount).
+    assert.equal(await sh('mv /mnt/x/sub /mnt/y/'), "[err] mv: '/mnt/x/sub' and '/mnt/y/sub' are the same file\n[exit 1]");
+    assert.equal(await sh('busybox mv /mnt/x/sub /mnt/y/'), '[exit 0]');
+    assert.equal(await sh('cp -r /mnt/x/sub /mnt/y/'), "[err] cp: '/mnt/x/sub' and '/mnt/y/sub' are the same file\n[exit 1]");
+    assert.equal(await sh('busybox cp -r /mnt/x/sub /mnt/y/'), "[err] cp: '/mnt/x/sub' and '/mnt/y/sub' are the same file\n[exit 1]");
+    // The API: box.rename() of the file onto itself does nothing; of another file it is EXDEV, as between any two mounts.
+    await box.rename('/mnt/x/e.txt', '/mnt/y/e.txt');
+    await assert.rejects(box.rename('/mnt/x/e.txt', '/mnt/y/e2.txt'), { code: 'EXDEV' });
+    assert.deepEqual(tree(d), { ...files, 'sub/': '' });
+    // Another file moves and copies across them as across any two mounts.
+    assert.equal(await sh('mv /mnt/x/j.txt /mnt/y/j2.txt && busybox mv /mnt/y/k.txt /mnt/s/k.txt && cp /mnt/s/k.txt /mnt/x/k3.txt'), '[exit 0]');
+    const { 'j.txt': j, 'k.txt': k, ...rest } = files;
+    assert.deepEqual(tree(d), { ...rest, 'sub/': '', 'j2.txt': j, 'sub/k.txt': k, 'k3.txt': k });
+    for (const path of ['/mnt/x', '/mnt/y', '/mnt/s']) await box.unmount(path);
+  });
+
+  it("keeps read-only and writable: 'granted' each mount's own", async () => {
+    const d = hostDir({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    const infos = [await at('/mnt/w', d), await at('/mnt/r', d, { readOnly: true }), await at('/mnt/g', d, { writable: 'granted' })];
+    assert.deepEqual(infos.map((i) => i.writable), ['always', 'never', 'granted']);
+    assert.deepEqual(await same(['/mnt/w/a.txt', '/mnt/r/a.txt', '/mnt/g/a.txt']), [['/mnt/w/a.txt', '/mnt/r/a.txt', '/mnt/g/a.txt']]);
+    // From the read-only mount to the writable one: the file itself, which is neither emptied nor removed.
+    assert.match(await sh('cp /mnt/r/a.txt /mnt/w/a.txt'), /are the same file\n\[exit 1\]$/);
+    assert.match(await sh('mv /mnt/r/a.txt /mnt/w/a.txt'), /are the same file\n\[exit 1\]$/);
+    assert.match(await sh('busybox cp /mnt/r/a.txt /mnt/w/a.txt'), /are the same file\n\[exit 1\]$/);
+    // Renaming it on a mount that may not be changed is refused as such (EROFS), the file itself or not.
+    assert.match(await sh('busybox mv /mnt/r/b.txt /mnt/w/b.txt'), /Read-only file system\n\[exit 1\]$/);
+    assert.match(await sh('busybox mv /mnt/w/b.txt /mnt/g/b.txt'), /Read-only file system\n\[exit 1\]$/);
+    // Writing is each mount's own: the grant is the granted mount's only.
+    assert.equal(await sh('echo w > /mnt/w/w.txt'), '[exit 0]');
+    assert.match(await sh('echo r > /mnt/r/r.txt'), /Read-only file system\n\[exit 1\]$/);
+    assert.match(await sh('echo g > /mnt/g/g.txt'), /Read-only file system\n\[exit 1\]$/);
+    assert.equal(await sh('echo g > /mnt/g/g.txt', { writable: ['/mnt/g'] }), '[exit 0]');
+    assert.match(await sh('echo r > /mnt/r/r.txt', { writable: ['/mnt/g'] }), /Read-only file system\n\[exit 1\]$/);
+    assert.deepEqual(tree(d), { 'a.txt': 'a\n', 'b.txt': 'b\n', 'g.txt': 'g\n', 'w.txt': 'w\n' });
+    for (const path of ['/mnt/w', '/mnt/r', '/mnt/g']) await box.unmount(path);
+  });
+
+  it('Python and Node leave the file itself too: samefile, copyfile and rename; cpSync and renameSync', { skip: !(hasApp('python3') && hasNode()) && 'needs python3 and node' }, async () => {
+    const d = hostDir({ 'm.txt': 'm\n', 'n.txt': 'n\n', 'p.txt': 'p\n', 'q.txt': 'q\n' });
+    await at('/mnt/x', d);
+    await at('/mnt/y', d);
+    const py = [
+      'import os, shutil',
+      "print(os.path.samefile('/mnt/x/p.txt', '/mnt/y/p.txt'), os.path.samefile('/mnt/x/p.txt', '/mnt/y/q.txt'))",
+      'try:',
+      "    shutil.copyfile('/mnt/x/p.txt', '/mnt/y/p.txt')",
+      'except shutil.SameFileError:',
+      "    print('SameFileError')",
+      "os.rename('/mnt/x/q.txt', '/mnt/y/q.txt')",
+      'try:',
+      "    os.rename('/mnt/x/q.txt', '/mnt/y/q2.txt')",
+      'except OSError as e:',
+      '    print(e.errno == 18)',
+    ].join('\n');
+    assert.equal(await sh(`python3 -c "${py}"`), 'True False\nSameFileError\nTrue\n[exit 0]');
+    // Node's own cpSync refuses the file itself; this runtime's compares no paths (cpSyncCheckPaths), but reads the
+    // file whole before it writes it, which leaves it as it was.
+    const js = [
+      "const fs = require('fs');",
+      "fs.cpSync('/mnt/x/n.txt', '/mnt/y/n.txt');",
+      "fs.renameSync('/mnt/x/m.txt', '/mnt/y/m.txt');",
+      "console.log(fs.readFileSync('/mnt/y/n.txt', 'utf8').trim(), fs.readFileSync('/mnt/x/m.txt', 'utf8').trim());",
+    ].join(' ');
+    assert.equal(await sh(`node -e "${js}"`), 'n m\n[exit 0]');
+    assert.deepEqual(tree(d), { 'm.txt': 'm\n', 'n.txt': 'n\n', 'p.txt': 'p\n', 'q.txt': 'q\n' });
+    for (const path of ['/mnt/x', '/mnt/y']) await box.unmount(path);
+  });
+
+  it('tells a handle without isSameEntry() and resolve() mounted twice; not two such handles of one directory', async () => {
+    const d = hostDir({ 'a.txt': 'a\n' });
+    const h = handle(d, { noSame: true });
+    await mountAt('/mnt/p', { type: 'directory', handle: h });
+    await mountAt('/mnt/q', { type: 'directory', handle: h });
+    await mountAt('/mnt/r', { type: 'directory', handle: handle(d, { noSame: true }) });
+    assert.deepEqual(await same(['/mnt/p/a.txt', '/mnt/q/a.txt', '/mnt/r/a.txt']), [['/mnt/p/a.txt', '/mnt/q/a.txt'], ['/mnt/r/a.txt']]);
+    assert.match(await sh('cp /mnt/p/a.txt /mnt/q/a.txt'), /are the same file\n\[exit 1\]$/);
+    assert.deepEqual(tree(d), { 'a.txt': 'a\n' });
+    for (const path of ['/mnt/p', '/mnt/q', '/mnt/r']) await box.unmount(path);
+  });
+
+  it("tells the host's directories by their real paths (type: 'host')", async () => {
+    const d = hostDir({ 'a.txt': 'a\n', 'sub/c.txt': 'c\n' });
+    const link = `${d}-link`;
+    dirs.push(link);
+    symlinkSync(d, link);
+    await mountAt('/mnt/h', { type: 'host', directory: d });
+    await mountAt('/mnt/l', { type: 'host', directory: join(link, 'sub') });
+    await mountAt('/mnt/k', { type: 'host', directory: `${link}/sub/..` });
+    assert.deepEqual(await same(['/mnt/h/a.txt', '/mnt/k/a.txt', '/mnt/h/sub/c.txt', '/mnt/k/sub/c.txt', '/mnt/l/c.txt']), [
+      ['/mnt/h/a.txt', '/mnt/k/a.txt'],
+      ['/mnt/h/sub/c.txt', '/mnt/k/sub/c.txt', '/mnt/l/c.txt'],
+    ]);
+    assert.equal(
+      await sh('mv /mnt/h/sub/c.txt /mnt/l/c.txt; busybox mv /mnt/h/a.txt /mnt/k/a.txt; cp /mnt/l/c.txt /mnt/k/sub/c.txt'),
+      "[err] mv: '/mnt/h/sub/c.txt' and '/mnt/l/c.txt' are the same file\ncp: '/mnt/l/c.txt' and '/mnt/k/sub/c.txt' are the same file\n[exit 1]",
+    );
+    assert.deepEqual(tree(d), { 'a.txt': 'a\n', 'sub/': '', 'sub/c.txt': 'c\n' });
+    for (const path of ['/mnt/h', '/mnt/l', '/mnt/k']) await box.unmount(path);
   });
 });

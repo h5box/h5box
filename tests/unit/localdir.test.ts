@@ -1163,4 +1163,39 @@ describe("H5Box.mount() of a directory: where the handle goes", () => {
       delete g.FileSystemHandle;
     }
   });
+
+  it('tells the kernel which of the handles it serves reach the same directory: a file is one file whichever mount reaches it', async () => {
+    const dir = tempDir({ 'a.txt': 'a', 'sub/b.txt': 'b' });
+    const box = workerBox();
+    const kernel = kernels[kernels.length - 1];
+    const served = (box as unknown as { served: Set<unknown> }).served;
+    const own = (d: string) => fakeDirHandle(d, { metadata: true }) as unknown as FileSystemDirectoryHandle;
+    const id = async (p: string): Promise<string> =>
+      restarting(() => {
+        const st = kernel.vfs.stat(kernel.hostCtx, kernel.vfs.root, p, 0, null);
+        return `${st.dev}:${st.ino}`;
+      });
+    // The one inside first, then the directory twice; and another directory.
+    await box.mount('/mnt/s', { type: 'directory', handle: own(path.join(dir, 'sub')) }, { git: false });
+    await box.mount('/mnt/x', { type: 'directory', handle: own(dir) }, { git: false });
+    await box.mount('/mnt/y', { type: 'directory', handle: own(dir) }, { git: false });
+    await box.mount('/mnt/o', { type: 'directory', handle: own(tempDir({ 'a.txt': 'a' })) }, { git: false });
+    assert.equal(served.size, 4);
+    assert.equal(await id('/mnt/x/a.txt'), await id('/mnt/y/a.txt'));
+    assert.equal(await id('/mnt/x/sub/b.txt'), await id('/mnt/s/b.txt'));
+    assert.equal(await id('/mnt/y/sub'), await id('/mnt/s'));
+    assert.notEqual(await id('/mnt/x/a.txt'), await id('/mnt/x/sub/b.txt'));
+    assert.notEqual((await id('/mnt/o/a.txt')).split(':')[0], (await id('/mnt/x/a.txt')).split(':')[0]);
+    // Renamed onto itself at another mount: left as it is.
+    await box.rename('/mnt/x/a.txt', '/mnt/y/a.txt');
+    await box.rename('/mnt/s/b.txt', '/mnt/x/sub/b.txt');
+    assert.deepEqual([fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), fs.readFileSync(path.join(dir, 'sub/b.txt'), 'utf8')], ['a', 'b']);
+    // Unmounted, it is served no more; mounted again, it is told from those still served.
+    await box.unmount('/mnt/x');
+    await until(() => served.size === 3, 'the page to let go of the handle');
+    await box.mount('/mnt/x', { type: 'directory', handle: own(dir) }, { git: false });
+    assert.equal(await id('/mnt/x/sub/b.txt'), await id('/mnt/s/b.txt'));
+    assert.equal(await id('/mnt/x/a.txt'), await id('/mnt/y/a.txt'));
+    for (const at of ['/mnt/s', '/mnt/x', '/mnt/y', '/mnt/o']) await box.unmount(at);
+  });
 });

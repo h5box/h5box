@@ -113,7 +113,7 @@ async function scenario(frame) {
     await new Promise((r) => setTimeout(r, 100));
     out.busy = await code(box.unmount('/mnt/slow'));
     await sleeping;
-    for (const at of ['/home/user', '/skills', '/mnt/slow', ...(out.noOpfs ? [] : ['/mnt/opfs', '/mnt/opfs-ro'])]) await box.unmount(at);
+    for (const at of ['/home/user', '/skills', '/mnt/slow', ...(out.noOpfs ? [] : ['/mnt/opfs', '/mnt/opfs-ro', '/mnt/opfs-d'])]) await box.unmount(at);
     out.unmounted = await sh('ls; ls /mnt; ls /skills');
     out.notMounted = await code(box.unmount('/home/user'));
     if (!out.noOpfs) await top.removeEntry('lite-mount-e2e', { recursive: true });
@@ -152,6 +152,16 @@ async function scenario(frame) {
     out.linkedNames = [];
     for await (const [name] of opfs.entries()) out.linkedNames.push(name);
     out.linkedNames.sort();
+    // A directory in it too, by a handle got apart (as picking it gives): a file is one file whichever of the three
+    // mounts reaches it. cp refuses it, mv and box.rename() leave it, from the read-only mount as well.
+    const again = await (await navigator.storage.getDirectory()).getDirectoryHandle('lite-mount-e2e');
+    await box.mount('/mnt/opfs-d', { type: 'directory', handle: await again.getDirectoryHandle('d') });
+    out.overlap = await sh('cp /mnt/opfs/d/moved.txt /mnt/opfs-d/moved.txt; mv /mnt/opfs-d/copy.txt /mnt/opfs/d/copy.txt && mv /mnt/opfs-ro/later.txt /mnt/opfs/later.txt && cat /mnt/opfs-d/moved.txt', '/tmp');
+    out.overlapApi = await code(box.rename('/mnt/opfs/d/moved.txt', '/mnt/opfs-d/moved.txt'));
+    out.overlapFiles = {};
+    for (const [prefix, d] of [['', opfs], ['d/', await opfs.getDirectoryHandle('d')]]) {
+      for await (const [name, h] of d.entries()) out.overlapFiles[`${prefix}${name}`] = h.kind === 'file' ? await (await h.getFile()).text() : '/';
+    }
   }
 }
 
@@ -256,9 +266,12 @@ export default async function ({ page, step, assert, root }) {
       assert.deepEqual(r.opfsRoNames, ['d', 'later.txt']);
       assert.equal(r.linked, 'by a link\nshell\nd\nlater.txt\nlinked.txt\n[err] bash: /tmp/to-ro/refused.txt: Read-only file system\n[exit 1]');
       assert.deepEqual([r.linkedBack, r.linkedApi, r.linkedNames], ['by a link\nshell\n', 'H5BoxError EROFS', ['d', 'later.txt', 'linked.txt']]);
+      assert.match(r.overlap, /^box\n\[err\] cp: .*are the same file\n$/);
+      assert.equal(r.overlapApi, 'ok');
+      assert.deepEqual(r.overlapFiles, { d: '/', 'd/copy.txt': 'written by the page\n', 'd/moved.txt': 'box\n', 'later.txt': 'by a link\nshell\n', 'linked.txt': 'by a link\nshell\n' });
     }
     assert.equal(r.busy, 'H5BoxError EBUSY');
-    assert.equal(r.unmounted, r.noOpfs ? 'old.txt\nslow\n' : 'old.txt\nopfs\nopfs-ro\nslow\n');
+    assert.equal(r.unmounted, r.noOpfs ? 'old.txt\nslow\n' : 'old.txt\nopfs\nopfs-d\nopfs-ro\nslow\n');
     assert.equal(r.notMounted, 'H5BoxError EINVAL');
   };
 

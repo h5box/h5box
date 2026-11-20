@@ -102,6 +102,16 @@ export interface DirHandleLike {
   removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
   entries(): AsyncIterable<[string, DirHandleLike | FileHandleLike]>;
   queryPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<string>;
+  /**
+   * Optional, as FileSystemHandle's: whether `other` is the same directory. With resolve(), how a box tells that
+   * two mounts reach the same directory, or one a directory inside the other, so that a file is one file
+   * whichever reaches it (docs/local-dir.md, 同一个目录挂在两处). Without them only the same object mounted twice
+   * is told: two of the embedder's own handles of one directory are two directories to the box, and cp or mv of a
+   * file onto itself from one to the other empties or removes it. What they throw counts as no.
+   */
+  isSameEntry?(other: DirHandleLike): Promise<boolean>;
+  /** Optional, as FileSystemDirectoryHandle's: the names from this directory down to `possibleDescendant` ([] for itself), null if it is not in it. */
+  resolve?(possibleDescendant: DirHandleLike): Promise<string[] | null>;
 }
 
 // --- the interface --------------------------------------------------------------------------

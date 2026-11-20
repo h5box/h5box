@@ -17,7 +17,7 @@
 // checked. Firefox throws NS_ERROR_FILE_NO_DEVICE_SPACE where the others throw
 // QuotaExceededError.
 
-import { fsError } from '../shared/dir-access.ts';
+import { fsError, type DirHandleLike } from '../shared/dir-access.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { ExtDriver, ExtEntry, ExtHandle } from './fs/extfs.ts';
 
@@ -160,6 +160,8 @@ export async function opfsDriver(directory: string, readOnly: boolean): Promise<
     fstype: 'opfs',
     readOnly,
     movesDirectories,
+    // A directory handle mounted too may be this directory, or in it (shared/dir-overlap.ts).
+    place: { handle: top as unknown as DirHandleLike },
     list: guard(async (path) => {
       const out: ExtEntry[] = [];
       const files: Promise<void>[] = [];

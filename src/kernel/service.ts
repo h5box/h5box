@@ -6,10 +6,11 @@
 
 import * as A from '../shared/abi.ts';
 import { handleAccess, portAccess, type DirHandleLike } from '../shared/dir-access.ts';
+import { keyedOverlap, type DirOverlap, type KeyedOverlap } from '../shared/dir-overlap.ts';
 import { E, KError } from '../shared/errno.ts';
 import { kcallName, type KStat } from '../shared/kcalls.ts';
 import { blobDriver, type BlobFile } from './fs/blobs.ts';
-import { ExtFile, ExtFs, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
+import { ExtFile, ExtFs, placeOverlap, takeStorageWork, type ExtDriver, type LocalDirs, type OverlayEntry } from './fs/extfs.ts';
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
@@ -108,8 +109,10 @@ export type MountSource =
    * A directory the page picked (fs/localdir.ts): its handle, or for a box in
    * a frame a port to the page, which does the file operations
    * (shared/dir-access.ts); `local`: subdirectories kept in the box's memory.
+   * One the page serves has the page's `key`, and `overlaps`: how it lies to
+   * the other directories the page serves (shared/dir-overlap.ts).
    */
-  | { type: 'directory'; handle?: DirHandleLike; port?: MessagePort; name?: string; local?: string[] };
+  | { type: 'directory'; handle?: DirHandleLike; port?: MessagePort; name?: string; local?: string[]; key?: number; overlaps?: KeyedOverlap[] };
 
 export interface MountInfo {
   path: string;
@@ -188,10 +191,38 @@ export function grantsFor(k: Kernel, paths: unknown): Grant[] {
 }
 
 /**
+ * The external storage mounted now whose directory `fs` (being mounted) reaches too, and how it lies to each
+ * (shared/dir-overlap.ts): told by where both are (handles the kernel has, the host's real paths), or by the page
+ * for directories it serves (`told`: what it said, by its keys).
+ */
+async function overlapping(k: Kernel, fs: ExtFs, told: unknown): Promise<{ other: ExtFs; overlap: DirOverlap }[]> {
+  const page = Array.isArray(told) ? told.map(keyedOverlap) : [];
+  const others = new Set<ExtFs>();
+  for (const m of k.vfs.listMounts()) if (m.sb instanceof ExtFs && m.sb !== fs) others.add(m.sb);
+  const found: { other: ExtFs; overlap: DirOverlap }[] = [];
+  for (const other of others) {
+    const overlap = (fs.place && other.place && (await placeOverlap(fs.place, other.place))) || page.find((o) => o !== null && o.key === other.key) || null;
+    if (overlap) found.push({ other, overlap });
+  }
+  // Not those unmounted meanwhile (the box's own umount).
+  const mounted = new Set(k.vfs.listMounts().map((m) => m.sb));
+  return found.filter((f) => mounted.has(f.other));
+}
+
+/** The mounts of external storage under way, by kernel: one at a time, so that each is told from all before it (overlapping()). */
+const mounting = new WeakMap<Kernel, Promise<unknown>>();
+
+/**
  * Mounts storage outside the kernel at `path` (created if missing): its
  * files are read and written in place, never copied into memory.
  */
-export async function mountStorage(k: Kernel, path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
+export function mountStorage(k: Kernel, path: string, source: MountSource, options: MountOptions = false): Promise<MountInfo> {
+  const turn = (mounting.get(k) ?? Promise.resolve()).then(() => mountNow(k, path, source, options));
+  mounting.set(k, turn.catch(() => {}));
+  return turn;
+}
+
+async function mountNow(k: Kernel, path: string, source: MountSource, options: MountOptions): Promise<MountInfo> {
   const { readOnly = false, writable = 'always' } = typeof options === 'object' && options !== null ? options : { readOnly: options === true };
   if (writable !== 'always' && writable !== 'granted') throw new KError(E.INVAL, `writable: ${String(writable)} is not 'always' or 'granted'`);
   if (writable === 'granted' && (readOnly || source.type === 'blobs')) throw new KError(E.INVAL, "a read-only mount cannot be writable: 'granted'");
@@ -226,11 +257,17 @@ export async function mountStorage(k: Kernel, path: string, source: MountSource,
   const fs = await ExtFs.mount(driver, local);
   fs.log = (message) => k.platform.log('warn', `${fs.fstype} on ${path}: ${message}`);
   if (writable === 'granted') fs.grants = new Set();
+  if (source.type === 'directory') {
+    if (source.handle) fs.place = { handle: source.handle };
+    else if (typeof source.key === 'number') fs.key = source.key;
+  }
   try {
     await mkdirs(k, path);
+    const found = await overlapping(k, fs, source.type === 'directory' ? source.overlaps : undefined);
     const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
     if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
     vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
+    fs.join(found);
   } catch (err) {
     fs.release();
     throw err;

@@ -9,7 +9,10 @@
 //   keep its data;
 // - symbolic links are not there (not listed, NotFoundError, nothing made
 //   in their place), FIFOs are empty files;
-// - errors are DOMExceptions of the same names.
+// - errors are DOMExceptions of the same names;
+// - isSameEntry() and resolve() go by where the entries are (not by the
+//   handle objects): a directory picked twice is the same entry, and one
+//   inside it resolves to its names; any other argument is a TypeError.
 // `foldCase` makes it behave as the disk of a Windows or macOS host (names
 // that differ in case only are one entry); `permission` says what the user
 // granted, as queryPermission() would, and can change meanwhile. `metadata`
@@ -27,6 +30,8 @@ export interface FakeOptions {
   permission?: (mode: 'read' | 'readwrite') => string;
   /** Leave out FileSystemFileHandle.move(), as engines that cannot move a file of the user's disk. */
   noMove?: boolean;
+  /** Leave out isSameEntry() and resolve(), as a handle of the embedder's own may. */
+  noSame?: boolean;
   /** Counts the calls the box makes, by name. */
   calls?: Map<string, number>;
   /** The changes the box makes to the disk, in order: "<call> <path>". */
@@ -66,6 +71,27 @@ function checkName(name: string): void {
 
 const fold = (n: string): string => n.normalize('NFC').toLowerCase();
 
+/** Where an entry is on the host, its links resolved (as long as it is there). */
+function real(at: string): string {
+  try {
+    return fs.realpathSync(at);
+  } catch {
+    return path.resolve(at);
+  }
+}
+
+/** A handle of these, or what Chromium throws for anything else. */
+function handleOf(other: unknown, call: string): FakeDir | FakeFile {
+  if (other instanceof FakeDir || other instanceof FakeFile) return other;
+  throw new TypeError(`Failed to execute '${call}': parameter 1 is not of type 'FileSystemHandle'.`);
+}
+
+/** FileSystemHandle.isSameEntry(): the same kind, at the same place. */
+async function sameEntry(self: FakeDir | FakeFile, other: unknown): Promise<boolean> {
+  const o = handleOf(other, 'isSameEntry');
+  return o.kind === self.kind && real(o.at) === real(self.at);
+}
+
 /** The name `name` has in directory `dir` (another case of it, if the disk folds case), or null. */
 function find(o: FakeOptions, dir: string, name: string): string | null {
   if (!o.foldCase) return fs.existsSync(path.join(dir, name)) || isLink(path.join(dir, name)) ? name : null;
@@ -84,11 +110,13 @@ class FakeFile implements FileHandleLike {
   private readonly o: FakeOptions;
   move?: (dir: DirHandleLike, name: string) => Promise<void>;
   getMetadata?: () => Promise<{ size: number; lastModified: number }>;
+  isSameEntry?: (other: unknown) => Promise<boolean>;
 
   constructor(at: string, name: string, o: FakeOptions) {
     this.at = at;
     this.name = name;
     this.o = o;
+    if (!o.noSame) this.isSameEntry = (other) => sameEntry(this, other);
     const metadata = o.metadata;
     if (metadata) {
       this.getMetadata = async () => {
@@ -163,11 +191,21 @@ class FakeDir implements DirHandleLike {
   readonly name: string;
   readonly at: string;
   private readonly o: FakeOptions;
+  isSameEntry?: (other: unknown) => Promise<boolean>;
+  /** FileSystemDirectoryHandle.resolve(): the names from here down to `possibleDescendant` ([] for itself), null if it is not below. */
+  resolve?: (possibleDescendant: unknown) => Promise<string[] | null>;
 
   constructor(at: string, name: string, o: FakeOptions) {
     this.at = at;
     this.name = name;
     this.o = o;
+    if (o.noSame) return;
+    this.isSameEntry = (other) => sameEntry(this, other);
+    this.resolve = async (other) => {
+      const rel = path.relative(real(this.at), real(handleOf(other, 'resolve').at));
+      if (rel === '') return [];
+      return rel.startsWith('..') || path.isAbsolute(rel) ? null : rel.split(path.sep);
+    };
   }
 
   private entry(name: string): { at: string; st: fs.Stats } | null {

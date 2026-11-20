@@ -13,12 +13,15 @@
 //   what the storage refuses keeps its errno ("EACCES: …"), which service.ts reads back;
 // - a mount whose changes need a grant (writable: 'granted') is read-only to a command line without one:
 //   it sees the mount through DirFs.ungranted(), the same checks on the same state (DirMounts.withoutGrants).
+// - mounts that reach the same directory (one mounted twice, or one and a directory in it; the page tells which:
+//   shared/dir-overlap.ts) are a group, in which a file has one identity whichever of them reaches it.
 // Unlike there: every file shows 0755 (just-bash runs a file only if its mode says it may; a full box
 // runs any and shows 0644), names do not fold case, and no observer tells of changes made outside.
 
 import type { CpOptions, CreateExclusiveOptions, FileContent, FsStat, IFileSystem, MkdirOptions, RmOptions } from 'just-bash/browser';
 import type { MountInfo } from '../api/h5box.ts';
 import { portAccess, RECHECK_MS, type DirAccess } from '../shared/dir-access.ts';
+import { DirGroup, joinGroups, keyedOverlap, type DirOverlap, type KeyedOverlap } from '../shared/dir-overlap.ts';
 import { E, errnoName, KError } from '../shared/errno.ts';
 import type { LinkFs } from './linkfs.ts';
 
@@ -127,6 +130,9 @@ export class DirFs implements IFileSystem {
   needsGrant = false;
   /** File operations under way (unmounting waits for none: EBUSY). */
   busy = 0;
+  /** The key the page serves the directory under (ServedDirs); the mounts of the same directory, by their keys (DirMounts.join()). */
+  key: number | null = null;
+  group: DirGroup<number> | null = null;
   /** How long a listing stands (ms). */
   recheckMs = RECHECK_MS;
   private readonly access: DirAccess;
@@ -388,9 +394,11 @@ export class DirFs implements IFileSystem {
     return this.use(async () => {
       const e = await this.existing(names, 'stat');
       // Which file it is, for just-bash's cp and mv: they refuse to write over a file they cannot tell from the one
-      // they read. A mount has no links: a file is the one its path names (another mount of the same directory is
-      // another directory to the box).
-      return { isFile: !e.dir, isDirectory: e.dir, isSymbolicLink: false, mode: MODE, size: e.size, mtime: new Date(e.mtime), identity: `mount:${this.shown(names)}` };
+      // they read. A mount has no links: a file is the one its path names, from the top of its group where other
+      // mounts reach the same directory.
+      const at = this.key !== null ? this.group?.path(this.key, names) : null;
+      const identity = at ? `mounts:${this.group!.id}:/${at.join('/')}` : `mount:${this.shown(names)}`;
+      return { isFile: !e.dir, isDirectory: e.dir, isSymbolicLink: false, mode: MODE, size: e.size, mtime: new Date(e.mtime), identity };
     });
   }
 
@@ -626,12 +634,20 @@ export class DirFs implements IFileSystem {
 
 // --- the mount table ---------------------------------------------------------------------------
 
-/** How the page hands a directory over (LiteBox.mount): a port on which it serves the handle. */
+/**
+ * How the page hands a directory over (LiteBox.mount): a port on which it serves the handle, under `key`; and
+ * how it lies to other directories the page serves (`overlaps`: by their keys, shared/dir-overlap.ts).
+ */
 export interface DirSpec {
   type: 'directory';
   port: MessagePort;
   name: string;
+  key?: number;
+  overlaps?: KeyedOverlap[];
 }
+
+/** The groups' ids (DirGroup.id). */
+let groups = 0;
 
 /** The directories mounted into a lite box's file system, by where: the path of each with no link on it. */
 export class DirMounts {
@@ -685,6 +701,7 @@ export class DirMounts {
     dir.needsGrant = writable === 'granted';
     this.fs.mount(at, dir);
     this.mounted.set(at, dir);
+    if (typeof spec.key === 'number') this.join(dir, spec.key, spec.overlaps);
     const info: MountInfo = { path, fstype: 'localdir', writable: readOnly ? 'never' : writable, files: 0, directories: 0, bytes: 0 };
     for (const e of dir.top()) {
       if (e.dir) info.directories++;
@@ -713,6 +730,20 @@ export class DirMounts {
     return front;
   }
 
+  /** `dir`, just mounted under the page's `key`, reaches the same directory as those `told` names: one group with them. */
+  private join(dir: DirFs, key: number, told: unknown): void {
+    dir.key = key;
+    const byKey = new Map<number, DirFs>();
+    for (const d of this.mounted.values()) if (d.key !== null) byKey.set(d.key, d);
+    const found: { other: number; overlap: DirOverlap }[] = [];
+    for (const o of Array.isArray(told) ? told.map(keyedOverlap) : []) if (o && o.key !== key && byKey.has(o.key)) found.push({ other: o.key, overlap: o });
+    const joined = joinGroups<number>(key, found, (k) => {
+      const d = byKey.get(k)!;
+      return (d.group ??= new DirGroup<number>(++groups, k));
+    });
+    if (joined) for (const k of [key, ...joined.moved]) byKey.get(k)!.group = joined.group;
+  }
+
   /** Whether a directory can be mounted at `at` (EBUSY, EOPNOTSUPP otherwise). */
   private free(at: string): void {
     if (at === '/') throw new KError(E.BUSY, 'something is mounted on / already');
@@ -732,6 +763,8 @@ export class DirMounts {
     if (dir.busy > 0 || inUse(at)) throw new KError(E.BUSY, `${path} is in use`);
     this.fs.unmount(at);
     this.mounted.delete(at);
+    if (dir.key !== null) dir.group?.leave(dir.key);
+    dir.group = null;
     dir.close();
   }
 

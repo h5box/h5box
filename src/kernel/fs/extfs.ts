@@ -25,6 +25,12 @@
 // last closed. What else differs from a Linux filesystem is in
 // docs/architecture.md (外部存储) and docs/local-dir.md.
 //
+// Mounts that reach the same directory (one mounted twice, or one and a directory inside it) are a group
+// (shared/dir-overlap.ts, join()): their files take the group's device and inode numbers, which go by where
+// the files are from the group's top, so that a file is one file to the box's programs whichever mount reaches
+// it (cp and mv onto the file itself at the other mount no longer empty or remove it). Each keeps its own tree
+// and caches.
+//
 // On a mount whose changes need a grant (SuperBlock.grants), only processes
 // that hold one get to change it: the checks are the kernel's (Vfs, Limits,
 // Mm ask SuperBlock.ungranted), before anything here changes. When a grant
@@ -46,7 +52,8 @@ import {
   S_IFMT,
   S_IFREG,
 } from '../../shared/abi.ts';
-import { RECHECK_MS } from '../../shared/dir-access.ts';
+import { RECHECK_MS, type DirHandleLike } from '../../shared/dir-access.ts';
+import { dirOverlap, DirGroup, joinGroups, pathOverlap, type DirOverlap } from '../../shared/dir-overlap.ts';
 import { E, KError, Restart, runningCall } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyMove } from '../inotify.ts';
@@ -101,6 +108,16 @@ export interface ExtChange {
   type: 'modified' | 'appeared' | 'disappeared';
 }
 
+/** Where a storage is, to tell the mounts that reach the same directory (placeOverlap()): a directory's handle, or a directory of the host by its real path. */
+export type ExtPlace = { handle: DirHandleLike } | { path: string };
+
+/** How the storage at `place` lies to that at `other` (shared/dir-overlap.ts); null where neither is in the other, or that cannot be told. */
+export function placeOverlap(place: ExtPlace, other: ExtPlace): Promise<DirOverlap | null> | DirOverlap | null {
+  if ('handle' in place && 'handle' in other) return dirOverlap(place.handle, other.handle);
+  if ('path' in place && 'path' in other) return pathOverlap(place.path, other.path);
+  return null;
+}
+
 /**
  * What a storage offers the kernel. Paths are names from the storage's root
  * (none of them "", "." or ".."). Errors are KErrors: EBUSY when something
@@ -110,6 +127,8 @@ export interface ExtDriver {
   /** The type /proc/mounts shows. */
   readonly fstype: string;
   readonly readOnly: boolean;
+  /** Where the storage is (ExtFs.place). */
+  readonly place?: ExtPlace;
   /** move() takes directories too. */
   readonly movesDirectories: boolean;
   /**
@@ -289,6 +308,13 @@ export class ExtFs extends SuperBlock {
   private readonly pending = new Map<string, Map<string, OverlayEntry>>();
   /** A file changed outside the box (its path from the storage's root): the service tells the embedder of some. */
   onOutsideChange: ((path: string[]) => void) | null = null;
+  // --- mounts of the same directory ---
+  /** Where the storage is: the driver's, or the handle the kernel was given (service.ts). */
+  place: ExtPlace | null;
+  /** The key the page serves the directory under (ServedDirs), where it serves it. */
+  key: number | null = null;
+  /** The mounts that reach the same directory, this one among them (join()); null: none. */
+  group: DirGroup<ExtFs> | null = null;
 
   private constructor(driver: ExtDriver, local: LocalDirs | null) {
     super();
@@ -299,6 +325,7 @@ export class ExtFs extends SuperBlock {
     this.foldsCase = driver.foldsCase ?? false;
     this.caseUnknown = driver.foldsCase === null;
     this.fileMode = driver.fileMode ?? FILE_MODE;
+    this.place = driver.place ?? null;
     this.fixedAttrs = true;
     this.execAll = true;
     this.local = local && {
@@ -829,6 +856,53 @@ export class ExtFs extends SuperBlock {
     return soon;
   }
 
+  // --- mounts of the same directory (shared/dir-overlap.ts) -------------------------------------
+
+  /** This mount reaches the same directory as each of `found` (and lies so to it): one group with them, one device. */
+  join(found: { other: ExtFs; overlap: DirOverlap }[]): void {
+    const joined = joinGroups<ExtFs>(this, found, (fs) => fs.group ?? fs.alone());
+    if (!joined) return;
+    for (const fs of [this, ...joined.moved]) {
+      fs.group = joined.group;
+      fs.dev = joined.group.id;
+    }
+  }
+
+  /** This mount, alone until now, as the first of a group: its device and its files' numbers stay. */
+  private alone(): DirGroup<ExtFs> {
+    const numbers: [string[], number][] = [];
+    const walk = (d: ExtDir, at: string[]): void => {
+      numbers.push([at, d.ino]);
+      for (const [name, node] of d.entries) {
+        if (node instanceof ExtDir) walk(node, [...at, name]);
+        else if (!(node instanceof MemDir)) numbers.push([[...at, name], node.ino]);
+      }
+    };
+    walk(this.root, []);
+    return (this.group = new DirGroup<ExtFs>(this.dev, this, numbers, this.nextIno));
+  }
+
+  /** In a group, a number none of its files has (inoOf() gives a node the one for where it is). */
+  allocIno(): number {
+    return this.group?.fresh() ?? super.allocIno();
+  }
+
+  /** Where `node` is, names from the root; null once it is out of the tree. */
+  where(node: ExtDir | ExtFile | ExtLink): string[] | null {
+    const names: string[] = [];
+    for (let n = node; n !== this.root; n = n.parent!) {
+      if (!n.parent) return null;
+      names.push(n.name);
+    }
+    return names.reverse();
+  }
+
+  /** st_ino of `node`, whose own number is `own`: in a group, the group's for where it is. */
+  inoOf(node: ExtDir | ExtFile | ExtLink, own: number): number {
+    const at = this.group && this.where(node);
+    return (at && this.group!.ino(this, at)) ?? own;
+  }
+
   // --- the rest ----------------------------------------------------------------------------
 
   statfs(): StatFs {
@@ -854,6 +928,8 @@ export class ExtFs extends SuperBlock {
   /** The last mount of this filesystem is gone: let go of the storage once nothing is open. */
   release(): void {
     this.released = true;
+    this.group?.leave(this);
+    this.group = null;
     if (this.looking) clearTimeout(this.looking);
     this.looking = null;
     this.finish();
@@ -1046,6 +1122,10 @@ export class ExtDir extends Inode {
     return 4096;
   }
 
+  override get ino(): number {
+    return (this.inum = this.sb.inoOf(this, this.inum));
+  }
+
   /** Names from the storage's root. */
   path(): string[] {
     const names: string[] = [];
@@ -1097,6 +1177,9 @@ export class ExtDir extends Inode {
   drop(name: string, box = false): Entry {
     const node = this.entries.get(name)!;
     this.entries.delete(name);
+    // In a group, its number goes with it: what comes there next is another file.
+    const at = this.sb.group && this.sb.where(this);
+    if (at) this.sb.group!.removed(this.sb, [...at, name]);
     if (this.folded?.get(fold(name)) === name) this.folded.delete(fold(name));
     if (node.isDir) this.nlink--;
     if (box) this.sb.epoch++;
@@ -1301,6 +1384,10 @@ export class ExtDir extends Inode {
       const gone = [...newDir.path(), newKey!];
       replace = () => fs.driver.remove(gone, false);
     }
+    // In a group, its number goes with it (rename(2) keeps it), over that of what it replaces.
+    const fromAt = fs.group && fs.where(this);
+    const toAt = fs.group && fs.where(newDir);
+    if (fromAt && toAt) fs.group!.moved(fs, [...fromAt, oldKey!], [...toAt, newName]);
     this.drop(oldKey!, true);
     // Replacing an entry keeps its place in the directory's order.
     if (newKey !== null && newKey !== newName && newDir.entries.has(newKey)) newDir.drop(newKey, true);
@@ -1361,6 +1448,10 @@ export class ExtFile extends Inode {
 
   get size(): number {
     return this.len;
+  }
+
+  override get ino(): number {
+    return (this.inum = this.sb.inoOf(this, this.inum));
   }
 
   /** The storage has the file at a size the box did not make. */
@@ -1578,6 +1669,10 @@ export class ExtLink extends Inode {
 
   get size(): number {
     return encoder.encode(this.target).byteLength;
+  }
+
+  override get ino(): number {
+    return (this.inum = this.sb.inoOf(this, this.inum));
   }
 
   readlink(): string {

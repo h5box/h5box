@@ -97,6 +97,56 @@ async function ownHandle() {
   return out;
 }
 
+/**
+ * In the page: a directory of OPFS mounted twice and a directory in it once (by handles got apart, as picking the
+ * same folder twice gives), in the full box of this page (window.h5box): device and inode of each file through each
+ * mount; cp and mv of a file onto itself at another mount (GNU's where the image has coreutils, BusyBox's) and
+ * box.rename(); what the directory holds then.
+ */
+async function overlap() {
+  const box = window.h5box;
+  const top = await navigator.storage.getDirectory();
+  await top.removeEntry('localdir-overlap', { recursive: true }).catch(() => {});
+  const dir = await top.getDirectoryHandle('localdir-overlap', { create: true });
+  const sub = await dir.getDirectoryHandle('sub', { create: true });
+  const put = async (d, name) => {
+    const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+    await w.write(`${name}\n`);
+    await w.close();
+  };
+  for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']) await put(dir, name);
+  for (const name of ['f.txt', 'g.txt']) await put(sub, name);
+  const again = () => top.getDirectoryHandle('localdir-overlap');
+  // The one inside between the two: the group's top moves as they come.
+  await box.mount('/mnt/ox', { type: 'directory', handle: await again() });
+  await box.mount('/mnt/os', { type: 'directory', handle: await (await again()).getDirectoryHandle('sub') });
+  await box.mount('/mnt/oy', { type: 'directory', handle: await again() });
+  const sh = async (script) => {
+    let out = '';
+    let err = '';
+    const decode = (d) => new TextDecoder().decode(d);
+    const code = await box.run('/bin/sh', ['-c', script], {
+      cwd: '/root',
+      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/root' },
+      onStdout: (d) => (out += decode(d)),
+      onStderr: (d) => (err += decode(d)),
+    });
+    return { code, out, err };
+  };
+  const out = { gnu: await box.exists('/usr/bin/coreutils') };
+  out.ids = (await sh('stat -c %d:%i /mnt/ox/a.txt /mnt/oy/a.txt /mnt/ox/sub/f.txt /mnt/os/f.txt /mnt/oy/sub /mnt/os /mnt/ox/b.txt')).out.trim().split('\n');
+  if (out.gnu) out.gnuRun = await sh('mv /mnt/ox/a.txt /mnt/oy/a.txt; cp /mnt/ox/b.txt /mnt/oy/b.txt; cp /mnt/os/f.txt /mnt/ox/sub/f.txt');
+  out.busybox = await sh('busybox mv /mnt/ox/c.txt /mnt/oy/c.txt && busybox mv /mnt/os/g.txt /mnt/oy/sub/g.txt && busybox cp /mnt/oy/d.txt /mnt/ox/d.txt');
+  out.rename = await box.rename('/mnt/oy/e.txt', '/mnt/ox/e.txt').then(() => 'ok', (e) => `${e.name} ${e.code}`);
+  for (const at of ['/mnt/ox', '/mnt/os', '/mnt/oy']) await box.unmount(at);
+  out.tree = {};
+  for (const [prefix, d] of [['', dir], ['sub/', sub]]) {
+    for await (const [name, h] of d.entries()) out.tree[`${prefix}${name}`] = h.kind === 'file' ? await (await h.getFile()).text() : '/';
+  }
+  await top.removeEntry('localdir-overlap', { recursive: true });
+  return out;
+}
+
 export default async function ({ page, step, assert, root, url, browserName, requested }) {
   const browserType = page.context().browser().browserType();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localdir-e2e-'));
@@ -479,6 +529,46 @@ export default async function ({ page, step, assert, root, url, browserName, req
           assert.deepEqual([r.invalidated.out, r.notYet.out, r.later.out], ['one\n', 'one.txt\n', 'one.txt\ntwo.txt\n'], what);
           assert.ok(r.notYetMs < 1000, what);
           assert.deepEqual([r.unmount, r.servedAfter, r.unmounted.out, r.callsAfter], ['ok', 0, '0\n', 0], what);
+        }
+      } finally {
+        await fp.close();
+      }
+    });
+
+    await step('localdir: one directory mounted twice and one inside it, with a frame and without: a file is one file whichever mount reaches it', async () => {
+      const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
+      const fp = await persistent.newPage();
+      try {
+        await fp.goto(`${url}?frame=${encodeURIComponent(frameUrl)}`);
+        await fp.waitForSelector('#status[data-state="ready"]', { timeout: 30000 });
+        // Without a frame the kernel compares the handles (the browser's, cloned into its worker); in a frame the page does.
+        for (const [where, pg] of [
+          ['without a frame', p],
+          ['in a frame', fp],
+        ]) {
+          const r = await pg.evaluate(overlap);
+          const what = `${where}: ${JSON.stringify(r)}`;
+          const [xa, ya, xf, sf, ysub, s, xb] = r.ids;
+          assert.deepEqual([xa === ya, xf === sf, ysub === s, xa !== xb, xa !== xf], [true, true, true, true, true], what);
+          assert.equal(new Set(r.ids.map((id) => id.split(':')[0])).size, 1, what);
+          if (r.gnu) {
+            assert.deepEqual(
+              r.gnuRun,
+              {
+                code: 1,
+                out: '',
+                err: "mv: '/mnt/ox/a.txt' and '/mnt/oy/a.txt' are the same file\ncp: '/mnt/ox/b.txt' and '/mnt/oy/b.txt' are the same file\ncp: '/mnt/os/f.txt' and '/mnt/ox/sub/f.txt' are the same file\n",
+              },
+              what,
+            );
+          } else console.log(`     ${where}: (no GNU coreutils in the image)`);
+          assert.deepEqual(r.busybox, { code: 1, out: '', err: "cp: '/mnt/oy/d.txt' and '/mnt/ox/d.txt' are the same file\n" }, what);
+          assert.equal(r.rename, 'ok', what);
+          assert.deepEqual(
+            r.tree,
+            { 'a.txt': 'a.txt\n', 'b.txt': 'b.txt\n', 'c.txt': 'c.txt\n', 'd.txt': 'd.txt\n', 'e.txt': 'e.txt\n', sub: '/', 'sub/f.txt': 'f.txt\n', 'sub/g.txt': 'g.txt\n' },
+            what,
+          );
         }
       } finally {
         await fp.close();
