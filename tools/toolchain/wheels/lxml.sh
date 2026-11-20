@@ -33,7 +33,7 @@ build() {
     -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_DOCS=OFF
   cmake_lib "libxslt-$libxslt" -DLIBXSLT_WITH_PYTHON=OFF -DLIBXSLT_WITH_PROGRAMS=OFF -DLIBXSLT_WITH_TESTS=OFF \
     -DLIBXSLT_WITH_CRYPTO=OFF -DLIBXSLT_WITH_MODULES=OFF
-  CFLAGS=-fvisibility=hidden pip_wheel "lxml-$version"
+  CPPFLAGS=-fvisibility=hidden pip_wheel "lxml-$version"
   linked_in '^(xml|html|xslt|exslt|xsl|xpath|inflate|deflate|crc32|adler32|compress|uncompress|zlib|zError|gz)'
 }
 

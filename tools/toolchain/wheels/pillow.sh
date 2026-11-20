@@ -72,7 +72,7 @@ build() {
   printf '\nThis wheel takes FreeType under the FreeType License (FTL) above.\n' >>"pillow-$version/LICENSE"
   # Pillow finds the libraries through pkg-config (cmake_lib's), nowhere else; the static ones need
   # what they need named too (wasm-ld takes archives in any order).
-  CFLAGS="-fvisibility=hidden $sjlj" LDFLAGS="-L$work/deps/lib -lsjlj -lpng16 -lz -lsharpyuv" \
+  CPPFLAGS="-fvisibility=hidden $sjlj" LDFLAGS="-L$work/deps/lib -lsjlj -lpng16 -lz -lsharpyuv" \
     pip_wheel "pillow-$version" -C platform-guessing=disable -C parallel="$jobs" \
     -C zlib=enable -C jpeg=enable -C freetype=enable -C webp=enable -C tiff=disable -C lcms=disable \
     -C jpeg2000=disable -C imagequant=disable -C raqm=disable -C xcb=disable -C avif=disable

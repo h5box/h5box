@@ -172,7 +172,11 @@ unpack() {
 # give the same wheel. Everything the build printed is in $work/pip-wheel.log;
 # a wasm-ld warning of a signature mismatch there fails the build (a call
 # through the wrong function type traps at run time: docs/toolchain.md, 坑).
+# Flags of the recipe's for the compiler go in CPPFLAGS, which setuptools adds
+# to the interpreter's CFLAGS (-O3, -DNDEBUG); CFLAGS in the environment would
+# replace those, and is refused.
 pip_wheel() {
+  [ -z "${CFLAGS+set}" ] || { echo "build.sh $pkg: CFLAGS would replace the interpreter's (no -O, no -DNDEBUG): use CPPFLAGS" >&2; return 1; }
   project=$(cd "$1" && pwd)
   shift
   log="$work/pip-wheel.log"
