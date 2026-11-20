@@ -35,6 +35,8 @@ export const RECIPES: Record<string, string> = {
   'rpds-py': join(import.meta.dirname, '../../tools/toolchain/wheels/rpds-py.sh'),
   pillow: join(import.meta.dirname, '../../tools/toolchain/wheels/pillow.sh'),
   lxml: join(import.meta.dirname, '../../tools/toolchain/wheels/lxml.sh'),
+  kiwisolver: join(import.meta.dirname, '../../tools/toolchain/wheels/kiwisolver.sh'),
+  contourpy: join(import.meta.dirname, '../../tools/toolchain/wheels/contourpy.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
@@ -54,8 +56,8 @@ export const recipeFiles = (): { path: string; data: string }[] =>
 
 /**
  * A BusyBox shell script: pip installs `wheel` offline, with what it needs from the same directory
- * (pandas: numpy, python-dateutil, six; pydantic: pydantic-core and three more) and what the recipe's
- * check() needs besides (its check_needs: pillow's numpy), the check runs, pip uninstalls all it
+ * (pandas: numpy, python-dateutil, six; contourpy: numpy; pydantic: pydantic-core and three more) and what
+ * the recipe's check() needs besides (its check_needs: pillow's numpy), the check runs, pip uninstalls all it
  * installed, and what site-packages and /usr/bin hold then is what they held before.
  */
 export const installCheckUninstall = (project: string, wheel: string): string => `set -e
