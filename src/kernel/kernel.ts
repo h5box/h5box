@@ -818,14 +818,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
 
   /**
    * The syscall channel of a task to be: shared memory, which a page can have no more of (WebKit counts it against
-   * a quota). ENOMEM then, so whoever makes a task asks for it once the limits let the task be (`release`: of
-   * Limits.startTask, called here if there is none) and before anything else of the task is set up.
+   * a quota). ENOMEM then, so whoever makes a task asks for it before anything of the task is set up, and after
+   * what else may refuse it: the limits, then a process's memory (the pool makes room for that where a page is
+   * short of shared memory, so the memory is asked for first). `giveBack` returns those if there is no channel.
    */
-  private newChannel(release: () => void): Channel {
+  private newChannel(giveBack: () => void): Channel {
     try {
       return new Channel();
     } catch {
-      release();
+      giveBack();
       throw new KError(E.NOMEM, 'cannot allocate memory for a new task');
     }
   }
@@ -1002,7 +1003,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     }
     const loaded = await this.loader.load(ctx, cred, ctx.cwd, opts.path, argv, null);
     const release = this.limits.startTask(null, cred, null, imageBytes(loaded.image));
-    const channel = this.newChannel(release);
     let memory: Pooled | null;
     try {
       memory = await this.allocMemory(loaded.image, opts.rlimits?.[A.RLIMIT_AS]?.max ?? A.RLIM_INFINITY);
@@ -1010,6 +1010,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       release();
       throw err;
     }
+    const channel = this.newChannel(() => {
+      release();
+      if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
+    });
 
     const proc = new Process(this.allocPid(), ctx, cred);
     this.procs.set(proc.pid, proc);
@@ -1091,7 +1095,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const pages = parentMem.buffer.byteLength / A.WASM_PAGE_SIZE;
     const group = parent.childGroup ?? parent.group;
     const release = this.limits.startTask(parent, parent.cred, group, this.limits.memoryOf(parent));
-    const channel = this.newChannel(release);
     let got: Pooled;
     try {
       // Not wiped: the parent's image is copied over it before the child runs (copyImage).
@@ -1101,11 +1104,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       throw err;
     }
     const { memory, maxPages, dirty: stale = 0 } = got;
-    if (task.exited) {
+    const giveBack = (): void => {
       release();
       this.memoryPool.release(memory, maxPages, true, stale);
+    };
+    if (task.exited) {
+      giveBack();
       return NO_REPLY;
     }
+    const channel = this.newChannel(giveBack);
     const child = new Process(this.allocPid(), { ...parent.fs }, { ...parent.cred, groups: [...parent.cred.groups] });
     child.parent = parent;
     child.pgid = parent.pgid;
@@ -1212,7 +1219,6 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     const loaded = await this.loader.load(fs, cred, fs.cwd, req.path, req.argv, task);
     const group = parent.childGroup ?? parent.group;
     const release = this.limits.startTask(parent, cred, group, imageBytes(loaded.image));
-    const channel = this.newChannel(release);
     let memory: Pooled | null;
     try {
       memory = await this.allocMemory(loaded.image, this.limits.rlimit(parent, A.RLIMIT_AS).max);
@@ -1220,11 +1226,15 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       release();
       throw err;
     }
-    if (task.exited) {
+    const giveBack = (): void => {
       release();
       if (memory) this.memoryPool.release(memory.memory, memory.maxPages, true);
+    };
+    if (task.exited) {
+      giveBack();
       return NO_REPLY;
     }
+    const channel = this.newChannel(giveBack);
     const child = new Process(this.allocPid(), fs, cred);
     child.parent = parent;
     child.sid = parent.sid;
