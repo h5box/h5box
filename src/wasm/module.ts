@@ -65,7 +65,7 @@ export interface WasmInfo {
   hasStart: boolean;
   /** Active data segments are re-applied on every instantiation. */
   hasActiveData: boolean;
-  /** Declares exception tags (a tag section): it may throw and catch WebAssembly exceptions. */
+  /** Declares or imports exception tags: it may throw and catch WebAssembly exceptions. */
   exceptions: boolean;
 }
 
@@ -278,6 +278,7 @@ export function parseWasm(buf: Uint8Array): WasmInfo {
           } else if (kind === 4) {
             r.byte();
             r.u32();
+            info.exceptions = true;
           } else throw new WasmFormatError(`unknown import kind ${kind}`);
           info.imports.push(imp);
         }

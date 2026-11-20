@@ -73,6 +73,20 @@ describe('wasm module preparation', () => {
     assert.ok(instance.exports[prepared.tableExport!] instanceof WebAssembly.Table);
   });
 
+  it('says a module may throw and catch WebAssembly exceptions when it imports a tag (a C++ library) or declares one', () => {
+    const str = (s: string): number[] => [s.length, ...Buffer.from(s)];
+    // type 0: (param i32); import env.__cpp_exception: tag of type 0
+    const types = [1, 5, 1, 0x60, 1, 0x7f, 0];
+    const imp = [...str('env'), ...str('__cpp_exception'), 4, 0, 0];
+    const imports = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...types, 2, imp.length + 1, 1, ...imp]);
+    const declares = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...types, 13, 3, 1, 0, 0]);
+    new WebAssembly.Module(imports);
+    new WebAssembly.Module(declares);
+    assert.equal(parseWasm(imports).exceptions, true);
+    assert.equal(parseWasm(declares).exceptions, true);
+    assert.equal(parseWasm(load('hello.wasm')).exceptions, false);
+  });
+
   it('rejects things that are not modules', () => {
     assert.equal(isWasm(new TextEncoder().encode('#!/bin/sh\n')), false);
     assert.throws(() => parseWasm(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), WasmFormatError);
