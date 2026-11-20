@@ -148,13 +148,14 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## Python 包
 
-程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、PyYAML、regex、MarkupSafe 与纯 Python 的 python-dateutil、six：
-[toolchain.md](toolchain.md) 的“C 扩展”）不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进
-`/usr/lib/python3.14/site-packages`：
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、PyYAML、regex、MarkupSafe，Rust 写的 jiter、pydantic-core、rpds-py，
+与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection：[toolchain.md](toolchain.md) 的“C 扩展”）
+不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进 `/usr/lib/python3.14/site-packages`：
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python-dateutil,six   # pandas 连同它要的
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection
 ```
 
 - 名字按 pip 的规则比较（`PyYAML`、`pyyaml`、`py_yaml` 是一个）；每个名字在 `wheels/` 里要恰好有一个 wheel。用 `--programs` 挑程序时
@@ -166,7 +167,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python
 - `.pyc` 随 wheel 来：`build.sh` 编出的 wheel 带模块的 unchecked-hash `.pyc`（同 `python3-lib.tar.gz`，测试的除外），装进镜像后第一次
   `import` 不用再编、盒里不写 `.pyc`：Node 里新盒第一次 `import numpy` 约 0.8 s（不带时 1.6–1.9 s），`import pandas` 约 2.7 s（不带时
   6.8–7.5 s）。不带 `.pyc` 的 wheel（`PYC=no` 编的，或别处来的）照装，第一次 `import` 时 Python 自己写进盒里（numpy 约 2 MB、89 个文件，
-  浏览器里随 box 的改动存进 IndexedDB）。数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”。
+  浏览器里随 box 的改动存进 IndexedDB）。数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”。PyPI 上发布的纯 Python wheel
+  （pydantic 等）原样用，不带 `.pyc`：第一次 `import pydantic` 时写进盒里 46 个；Node 里新盒第一次 `from pydantic import BaseModel` 约 1.5 s，
+  给它加上 `.pyc` 量过约 1.2 s（“第 6 步”）。
 - 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
@@ -188,12 +191,16 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python
 | 四个 | 7,032,992（5,377,663） | 1,331（1,106） | 27,112,271 |
 | numpy、pandas、python-dateutil、six | 18,752,020（13,423,669） | 3,353（2,807） | 75,210,303（60,603,773） |
 | 七个 | 19,304,923（13,815,649） | 3,442（2,869） | 77,509,970 |
+| jiter（Rust） | 196,029 | 15 | 601,284 |
+| pydantic、pydantic-core（Rust）、annotated-types、typing-extensions、typing-inspection | 2,038,244 | 178 | 7,469,302 |
 
 镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
 启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次
 `import numpy` 取 45 个请求、5.03 MiB，之后不再取（`tests/e2e/steps/46-wheels.mjs`）。带 numpy 与 pandas 的镜像同样（启动 2 个请求、
 0.95 MiB，第一个请求不变），第一次 `import pandas` 取 115 个请求、11.25 MiB。这几个数是不带 `.pyc` 的 wheel 量的；带上之后读 `.pyc` 而不读
-`.py`，第一次取得多一些（本机 Chromium：numpy 47 个、5.49 MiB，pandas 136 个、14.14 MiB）。
+`.py`，第一次取得多一些（本机 Chromium：numpy 47 个、5.49 MiB，pandas 136 个、14.14 MiB）。带 pydantic 一族的镜像同样（启动 2 个请求、
+0.88 MiB），第一次 `import pydantic` 并用一个模型取 33 个请求、4.20 MiB（本机 Chromium）。最后两行是 apps-d5 的程序量的（不带包的镜像
+48,118,929 字节、3,441 个条目），只看差。
 
 ## 放自己的文件
 

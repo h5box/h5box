@@ -89,6 +89,26 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   源码附件要带 sdist 与 libyaml 的发布包（地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`；python-dateutil 与 six 是 PyPI
   上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
   `ff70335d…932a81`）。
+- 还没有发布的改动（续）：`wheels/` 加 Rust（PyO3）写的扩展与 pydantic 一族（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
+  jiter、pydantic-core、rpds-py 由 `tools/toolchain/wheels/build.sh` 在 `h5box-toolchain-rust:w12` 上从钉了 sha256 的 sdist 编出（crate 按
+  sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），其余是 PyPI 上发布的 wheel 原样：
+
+  | 文件 | 组件与版本 | 许可 |
+  | --- | --- | --- |
+  | `jiter-0.19.0-cp314-cp314-linux_wasm32_wali.whl` | jiter 0.19.0；链入 22 个 crate（`jiter.crates.txt`：PyO3 0.30.1、num-bigint、bitvec、lexical 等） | MIT（`LICENSE`）；crate 是 MIT、MIT OR Apache-2.0，zerocopy 是 BSD-2-Clause OR Apache-2.0 OR MIT |
+  | `pydantic_core-2.50.5-cp314-cp314-linux_wasm32_wali.whl` | pydantic-core 2.50.5；链入 67 个 crate（`pydantic-core.crates.txt`：jiter 0.19.0、PyO3 0.30.1、regex、serde_json、speedate、url 与 idna 等） | MIT（`LICENSE`）；crate 是 MIT、MIT OR Apache-2.0，另有 Unicode-3.0（idna 用的 `icu_*`、`zerovec`、`yoke` 等 15 个）、Unlicense OR MIT（aho-corasick、memchr）、Zlib（foldhash）、BSD-2-Clause OR Apache-2.0 OR MIT（zerocopy） |
+  | `rpds_py-2026.9.1-cp314-cp314-linux_wasm32_wali.whl` | rpds-py 2026.9.1；链入 9 个 crate（`rpds-py.crates.txt`：PyO3 0.29.3、rpds 1.2.1、archery、triomphe 等） | MIT（`LICENSE`；它的 `Cargo.toml` 没写许可）；crate 是 MIT、MIT OR Apache-2.0 |
+  | `pydantic-2.14.4-py3-none-any.whl` | pydantic 2.14.4（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
+  | `annotated_types-0.8.0-py3-none-any.whl` | annotated-types 0.8.0（同上） | MIT（`LICENSE`） |
+  | `typing_extensions-4.16.0-py3-none-any.whl` | typing-extensions 4.16.0（同上） | PSF-2.0（`LICENSE`：CPython 的许可全文） |
+  | `typing_inspection-0.4.5-py3-none-any.whl` | typing-inspection 0.4.5（同上） | MIT（`LICENSE`） |
+
+  三个扩展都链 Rust 标准库（MIT OR Apache-2.0；随之编进去的 std 依赖同 `rg.wasm`、`fd.wasm` 那一行）与 `tools/toolchain/rust/unwind.c` 的
+  回溯桩（h5box 自有，`Apache-2.0 OR MIT`），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。wheel 的 `.dist-info/licenses/` 带着各自的
+  许可文件，`.dist-info/sboms/` 是 maturin 写的 crate 清单。源码附件要带三个 sdist（地址与 sha256 在各自的配方里）、链入的 crate 的原包（构建时
+  取进 `$PYTHON_SRC/cargo-home`，同 rg、fd 的 `rust/crates/`）与四个纯 Python 包的 sdist（pydantic-2.14.4.tar.gz sha256 `7c19f1d4…414ba`、
+  annotated_types-0.8.0.tar.gz `13b2beaa…64cab7`、typing_extensions-4.16.0.tar.gz `dc983d19…1a43e5`、typing_inspection-0.4.5.tar.gz
+  `7f16c411…120c7`），`LICENSES/` 加这些许可与 crate 的清单。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
 
 ## 出附件：`tools/release/`

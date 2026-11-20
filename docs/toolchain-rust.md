@@ -116,7 +116,11 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
 - 每个侧模块带一份 std（`tools/toolchain/check-dl.py` 编的小库 1.29 MB）。std 直接导入 `wali.__cl_get_argc` 等取命令行参数，装载器要把
   这些导入接到运行时自己的实现（第 2 步）。
 - `tools/toolchain/check-dl.py` 在这个镜像里跑时也编一个 Rust 侧模块并检查它（见 toolchain.md 的“检查脚本”）。
-- 没试过的：带 C 代码的 crate（cc crate 不认得这个目标名）、PyO3/maturin 的交叉编译（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
+- PyO3/maturin 的 Python 扩展用这个目标的一份副本编，名字换成 `wasm32-wali_side-linux-musl`（`-Zjson-target-spec`）：PyO3 的构建脚本用
+  target-lexicon 解析 `TARGET`，`wasm32-wali-linux-musl-side` 的第五段只能是二进制格式（elf、wasm 等），解析不了即 panic；maturin 不认 wasm32
+  的 Linux，照构建机的样子跑，cargo 经 `build.target` 编这个目标。做成了 `tools/toolchain/wheels/build.sh` 的 `maturin_wheel`
+  （[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
+- 没试过的：带 C 代码的 crate（cc crate 不认得这个目标名）。
 
 ## ripgrep 与 fd
 

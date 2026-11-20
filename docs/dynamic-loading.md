@@ -5,7 +5,8 @@
 > 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
 > 的“共享库”和 Python 的“C 扩展”。第 4 步的两部分也已做：regex、markupsafe、PyYAML、numpy，再是 pandas（带纯 Python 的
 > python-dateutil、six），从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），`mkrootfs --wheels` 按清单把
-> 它们装进镜像，见“第 4 步”。`prototypes/dynamic-loading/`
+> 它们装进镜像，见“第 4 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个入口编成 wheel，
+> 连同纯 Python 的 pydantic 一族，见“第 6 步”。`prototypes/dynamic-loading/`
 > 剩下 C++ 异常、Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
@@ -442,8 +443,9 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
   （本来就用）、`-Zjson-target-spec`。std 在 RUSTFLAGS 下随之编成 PIC。
 - **小探测**（`rust/probe/src/lib.rs`）：`rs_add`、静态变量、`Vec` 分配（经主程序的 `malloc`）、`thread_local!`、`format!`、`println!` 在 box 里
   全过（`dltest rust`）。产物 1.31 MB（std 在里面），预处理后 0.96 MB。std 直接调 `wali.__cl_get_argc` 等，装载器把这些导入接到运行时自己的实现。
-- **还要做的**（没有试）：PyO3/maturin 交叉编译要 `PYO3_CROSS_LIB_DIR` 指向目标的 sysconfig、`maturin build --target <json>`；panic 只能
-  abort（PyO3 把 panic 变成 Python 异常靠 `catch_unwind`，abort 时进程直接结束）；cryptography 另要 OpenSSL（PIC，静态进扩展）。
+- **PyO3/maturin**（第 6 步做了）：`maturin build --target <json>` 走不通（maturin 不认 wasm32 的 Linux），`PYO3_CROSS_LIB_DIR` 也不用；
+  做法是 maturin 照构建机的样子跑、cargo 编目标定义的一份改了名字的副本、PyO3 读写好的 `PYO3_CONFIG_FILE`。panic 只能 abort（PyO3 把
+  panic 变成 Python 异常靠 `catch_unwind`，abort 时进程直接结束）；cryptography 另要 OpenSSL 与 cffi（“各包在哪一步之后可用”）。
 
 ### 10. C++ 异常
 
@@ -536,7 +538,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
-| 6 Rust 扩展 | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
+| 6 Rust 扩展（已做，见下） | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
 
 ### 第 1 步：工具链（已做）
 
@@ -1021,6 +1023,125 @@ Firefox 320/0；不带程序包的 Chromium 141/0；WebKit 313/5（只作记录�
 没做的：pillow、lxml；Asyncify 的 wheel（五个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；
 把 wheel 发成索引（第一条路的脚本有了，地址没有）。
 
+### 第 6 步：Rust 扩展（jiter、pydantic-core、rpds-py 已做）
+
+PyO3 写、maturin 构建的扩展与 C 扩展走同一个入口（`tools/toolchain/wheels/build.sh`），从钉死的 sdist 编成同样的侧模块与 wheel，
+`mkrootfs --wheels` 照装。用法在 [toolchain.md](toolchain.md) 的“C 扩展”，目标在 [toolchain-rust.md](toolchain-rust.md) 的“共享库”。
+
+- **配方**：`toolchain=rust` 的配方在 Rust 镜像里编（默认 `h5box-toolchain-rust:w12`，够用：侧模块的 libc 是解释器里的，构建机的 Python
+  与 `python-cross.sh` 照常跑），`build()` 两行，调 `maturin_wheel`。maturin 1.16.0 的 wheel 与别的构建工具一样在 `sources` 里钉 sha256；
+  它是 x86-64 程序，目标解释器的 pip 不认它的平台标签，所以构建工具一律改由构建机的 pip 装进去（纯 Python 的 wheel 装法不变：regex、
+  PyYAML 用改后的 `build.sh` 重编，与 `apps-d5.tgz` 里的逐字节相同）。
+- **目标的名字**：cargo 编 Rust 镜像的侧模块目标，std 随之从源码编（`-Zbuild-std=std,panic_abort`）。PyO3 的构建脚本用 target-lexicon
+  解析 `TARGET`，`wasm32-wali-linux-musl-side` 的第五段只能是二进制格式（elf、wasm 等），解析失败即 panic；所以 `maturin_wheel` 把
+  目标定义复制一份、名字换成 `wasm32-wali_side-linux-musl`（`-Zjson-target-spec`；厂商一段 `wali_side`，系统 linux、环境 musl 不变，
+  `cfg` 全同），链接器与 RUSTFLAGS 照镜像给原名的那组。不用换 nightly、不改 std。
+- **maturin 不认这个目标**：目标名它先用 target-lexicon 解析（`--target` 给名字或 JSON 的路径都得 “Unknown target triple”），解析得了的
+  也过不了它给 Linux 的架构表（没有 wasm32：“wasm32 is not supported on linux”）。所以 maturin 照构建机的样子跑，不给 `--target`；cargo
+  的目标经 `--config build.target=…` 给（maturin 只看命令行与 `CARGO_BUILD_TARGET`，不看 cargo 的配置，取产物按 cargo 的 JSON 消息）；
+  平台标签取 `_PYTHON_HOST_PLATFORM`（目标解释器的包装带着，maturin 认它）：`linux_wasm32_wali`；它当作 x86-64 Linux 的 auditwheel
+  跳过（`--auditwheel skip`）。
+- **PyO3 的交叉配置**：`maturin_wheel` 从目标解释器的 sysconfig 写 `pyo3-config.txt` 给 `PYO3_CONFIG_FILE`：`version=3.14`、`shared=false`、
+  `pointer_width=32`、`build_flags=`（空）、`ext_suffix=.cpython-314-wasm32-linux-muslwali.so`。PyO3 与 maturin 都只读它（maturin 认
+  `ext_suffix`，PyO3 跳过它不认识的键）；不链 libpython 由 maturin 设的 `PYO3_BUILD_EXTENSION_MODULE` 管（rpds-py 的 PyO3 0.29 另开着
+  `extension-module` 特性）。没用 `PYO3_CROSS_LIB_DIR`：maturin 不当这是交叉编译，会跑解释器取配置，`struct.calcsize("P")` 是构建机的 8。
+- **crate 钉死、可离线重编**：sdist 带的 `Cargo.lock`、`--locked`；先 `cargo fetch` 两遍（各平台的 crate：maturin 的 `cargo metadata` 全要；
+  `--target` 加 `-Zbuild-std`：std 的 crate），都进 `$PYTHON_SRC/cargo-home`，之后的构建 `CARGO_NET_OFFLINE=true`。三个包在
+  `docker --network none` 加 `CARGO_NET_OFFLINE=true` 下照样编出（jiter 22 s、pydantic-core 78 s、rpds-py 25 s，含预处理）。路径照
+  `common.sh` 换掉（构建目录 → `/build`，cargo-home → `/cargo`），扩展里只剩镜像里的 `/opt/rust/...`。
+- **可复现**：同一个输出目录再编一遍（离线），三个 wheel 都逐字节相同；换个输出目录，扩展逐字节相同，wheel 只差 maturin 写进
+  `.dist-info/sboms/*.cyclonedx.json` 的构建路径（`path+file:///…/build/<包>/…`，连带 `RECORD`），同 numpy 的 `__config__.py`。
+- **crate 清单**：`<输出目录>/<包>.crates.txt`（`cargo tree -e normal,no-proc-macro --target <目标>`：名字、版本、许可，同 `crates.txt`）：
+  jiter 22 个，pydantic-core 67 个（含 jiter 的 crate），rpds-py 9 个；许可只有 MIT、Apache-2.0、BSD-2-Clause、Zlib、Unlicense 的任选或组合
+  与 Unicode-3.0（idna 用的 `icu_*` 等 15 个），没有 MPL、GPL 一类（逐个见 [third-party-programs.md](third-party-programs.md)）。wheel 里
+  maturin 写的 CycloneDX 清单按它以为的平台（x86-64 Linux）列、带构建依赖，只作参考。
+
+**`long` 64 位、指针 32 位，PyO3 对不对**（没发现截断）：
+
+- Rust 的 `c_long`：rust-src 的 `core::ffi` 对 `all(target_arch = "wasm32", target_os = "linux")` 给 `i64`（注释“wasm32 Linux ABI uses
+  64-bit long”），与 wali-musl 一致；扩展里量 `size_of::<c_long>()` 得 8。
+- 签名：侧模块的每个 `env.*` 函数导入在 dlopen 时由引擎逐个比对类型（不符即 `ImportError`，不会悄悄错）。静态比对（`WebAssembly.Module.imports`
+  与 `python3.wasm` 的导出，带类型）：jiter 105 个、pydantic-core 162 个、rpds-py 365 个，类型全同，`PyLong_AsLong` 是 `(i32)->(i64)`。
+  pyo3-ffi 0.30.1 声明的全部函数另编一个侧模块逐个调用（零参数、走不到的分支；不入库）：声明 1,059 个，这个配置下有 977 个（其余
+  属别的 Python 版本、PyPy、free-threaded、Windows），连同 std 用的 libc 共 1,039 个导入，1,032 个与解释器的导出类型全同，没有一个不同；
+  没导出的 7 个：`PyCode_New`、`PyCode_NewWithPosOnlyArgs`、`PyFrame_BlockSetup`（pyo3-ffi 的旧声明，原生 3.14 也不导出，用到即装载失败），
+  与 std 弱引用的 `pidfd_spawnp`、`pidfd_getpid`、`renameat2`、`__cxa_thread_atexit_impl`（缺了给 0，同 musl）。
+- 转换：PyO3 按 `target_pointer_width` 选写法，这里走 32 位那一支：i8–i32 经 `PyLong_AsLong`（i64）再 `try_from`，u32、isize、usize
+  经 64 位再 `try_from`，i64、u64 经 `…LongLong`，i128、u128 与大整数经 `PyLong_AsNativeBytes`：没有一处把 `long` 直接当窄类型。实测
+  （自写的探测扩展，不入库）：i32、u32、i64、u64、isize、usize、i128、u128、`BigInt` 对 25 个边界值（0、±1、2³¹−1、2³¹、2³²±1、2⁶³−1、
+  −2⁶³、2⁶⁴±1、2¹²⁷、2¹²⁸、±10⁴⁰ 等）进出都对，放不下的得 `OverflowError`（u128 的负数得 `ValueError`，原生同）；`#[pyclass]` 上这五种
+  字段的读写同样；`len()`、下标、建 70,000 个元素的元组都对；下标 2³²+1 得 `OverflowError`（原生是 `IndexError`）。
+- 三个包的 `check()` 各压一遍：jiter 的 JSON 整数（i64 与大整数）与缓存的大小（usize）；pydantic-core 的整数校验与序列化（i64、
+  大整数）、界限（2³¹、2⁶³−1、2³²+1 的倍数）、长度与列表下标（usize，下标 70,000）、负的别名下标（isize）、decimal 的位数（u64，2⁶⁴+5
+  得错）、时区偏移的约束（i32，2³¹ 与 2³²+3600 得错而不是取低位）；rpds-py 的大整数键（哈希是 32 位的 `Py_hash_t`）。jiter、
+  pydantic-core 的 Rust 代码不直接调 `PyLong_As*`；`PyUnicode_New(len as isize)` 一类的长度在 2³¹ 以内。
+- 与原生不同、属平台差异的：放不进 32 位 usize 的界限，原生照收、这里得 `SchemaError`（例如 `max_length=2**32 + 1`）；pydantic-core 的
+  `check()` 两样都认，只不许取低位。
+
+**panic**（只能 `panic=abort`）：
+
+- 扩展里 panic：stderr 上是 `thread '<unnamed>' (<tid>) panicked at <文件>:<行>:<列>:`、消息、`note: run with RUST_BACKTRACE=1 …`，接着
+  `abort()`：进程被 SIGABRT 结束（BusyBox sh 里退出码 134、打印 `Aborted`；Python 的 `subprocess` 得 `returncode -6`），同一进程的别的
+  线程一起结束，`try`/`except` 接不住，stdout 里还没刷出去的丢掉。原生（PyO3 默认 unwind）是 `pyo3_runtime.PanicException`
+  （`BaseException` 的子类），接得住、进程照常。扩展自己起的线程里 panic 也结束整个进程（原生是那个线程的 `join()` 得 `Err`）。
+  `RUST_BACKTRACE=1` 只多一行 `stack backtrace:`（`unwind.c` 不回溯）。
+- 正常使用走不到：校验失败是 `ValidationError`、JSON 不对是 `ValueError`，都是普通的错误返回；下面三个包的自带测试在盒里跑完没有一次
+  中止，测试里也没有期待 `PanicException` 的用例。pydantic-core 里能 panic 的（`unwrap`、`py-clone` 特性的克隆）只在内部不变量坏了时，
+  没逐处查。
+
+**在盒里**（本机 Node；原生是本机的 CPython 3.14.6 与 PyPI 上的 wheel，同一版本的测试）：
+
+| 测试 | 盒里 | 原生 |
+| --- | --- | --- |
+| jiter 自带的全部（sdist 的 `crates/jiter-python/tests`，35 个） | 35 过（5.8 s） | 35 过（1.8 s） |
+| pydantic-core 自带的（pydantic 仓库 `v2.14.4` 标签的 `pydantic-core/tests`，去掉要 pytest-examples 的 `test_docstrings.py` 与 benchmarks） | 5,811 过、123 跳过、8 xfail、1 败（38.8 s） | 同（11.1 s） |
+| pydantic 自带的 18 个模块（sdist 的 `tests/`：main、types、validators、json、json_schema、dataclasses、edge_cases、datetime、serialize、type_adapter、validate_call、generics、networks、types_typeddict、computed_fields、aliases、strict、root_model） | 3,283 过、138 跳过、15 xfail（35.0 s） | 同（8.4 s） |
+| rpds-py 自带的全部（sdist 的 `tests/`） | 132 过（0.5 s） | 132 过（0.3 s） |
+
+两边败的那一条是 `test_garbage_collection.py::test_exceptions_and_markers_report_python_references` 的 strict XPASS（测试标着 PyO3 freelist
+的 GC 问题，这一版 PyO3 已修好），与平台无关。pydantic 的测试要 jsonschema（conftest 用它核对生成的 JSON Schema），jsonschema 经 referencing
+要 rpds-py：盒里用的是这里编的 rpds-py 与 PyPI 上的 jsonschema 4.26.0、referencing 0.37.0、jsonschema-specifications 2025.9.1、attrs 26.1.0；
+测试用的 pytest 9.2.0、hypothesis 6.155.7、dirty-equals、inline-snapshot、pytest-mock、pytest-timeout、pytest-benchmark、pytest-run-parallel
+离线装进盒里，不进仓库与产物。没跑的：pydantic 别的 55 个模块（共 73 个）、mypy 插件、benchmarks。
+
+**数字**：
+
+| | wheel（字节） | 扩展（预处理前 → 后） | 装进镜像：镜像多、条目、内容 |
+| --- | --- | --- | --- |
+| jiter 0.19.0 | 192,446 | 663,809 → 549,098 | 196,029、15、601,284 |
+| pydantic-core 2.50.5 | 1,506,693 | 5,652,491 → 4,645,293 | 连同下面四个 2,038,244、178、7,469,302 |
+| pydantic 2.14.4、annotated-types 0.8.0、typing-extensions 4.16.0、typing-inspection 0.4.5（纯 Python，原样） | 494,865、13,427、45,571、14,874 | — | 见上一行 |
+| rpds-py 2026.9.1 | 460,361 | 2,038,363 → 1,448,042 | 460,739、17、1,478,934 |
+
+（工作站 16 线程：jiter 编 27 s、pydantic-core 编 48 s 连预处理 76 s、rpds-py 编 16 s 连预处理 30 s；每个扩展带一份 std，pydantic-core 与
+jiter 是 fat LTO、rpds-py 不是。镜像是 apps-d5 的程序打的，只看差。）
+
+- `import pydantic` 之后进程里装 1 个库（`_pydantic_core`；它链着 jiter 的 crate，不装 jiter 包）；再用 jsonschema 多 1 个（rpds）。
+- Node（本机，新盒、镜像里装好，同一个 box 里三次）：`from pydantic import BaseModel` 第一次 1,469–1,648 ms，之后 285–333 ms；第一个模型
+  的定义与校验第一次 280–290 ms，之后 100–125 ms（第一次用模型时 pydantic 才 import 它的 `_internal`）；VmSize 第一次 24,064 kB、之后
+  21,056 kB（`python3` 本身约 8,400 kB）。PyPI 上的纯 Python wheel 不带 `.pyc`，第一次写进盒里 46 个；给它们加上 `.pyc` 量过
+  （同 `build.sh` 的 `add_pyc`，没进配方）：第一次 1,179–1,244 ms。
+- Chromium（本机，`46-wheels.mjs` 加的一步，镜像里装好）：`import pydantic` 并用一个模型，第一次 2,261 ms（整个进程 2,646 ms，取 33 个
+  请求、4.20 MiB），之后 430 ms（584 ms）；启动到 shell 的请求与不带包的镜像相同（2 个、0.88 MiB）。工作站的回归一道里（两轮，第一次 / 之后，
+  括号里是整个进程；都取 32 个请求、4.22 MiB）：Chromium 986–1,944 / 243–518 ms（1,174–2,309 / 367–714 ms）、Firefox 2,068–2,266 /
+  460–518 ms（2,375–2,565 / 662–709 ms）、WebKit 5,033–5,217 / 798–807 ms（只作记录）。
+- 线程（两个线程各校验一次；jiter、rpds-py 四个）、`os.fork()`、`multiprocessing` 的 fork 池、`subprocess` 之后用：各 `check()` 都过。
+
+**测试**：`tests/integration/wheels.test.ts` 的配方表加上这七个（各自的 `check()`：盒里 pip 装与镜像里装好两条路），另加
+`mkrootfs --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection` 不报缺依赖、少了 pydantic-core 与
+typing-extensions 时报；浏览器步骤 `46-wheels.mjs` 加一步（上面的 Chromium 数字）。wheel 不入库：工作站的程序包 `w10/apps-d6r.tgz`
+（= `apps-d5.tgz` 加这七个 wheel，`SHA256SUMS` 跟上，74,721,742 字节）带着，没有时这些用例带原因跳过。
+工作站整套回归（8ca5f51，程序包 `w10/apps-d6r.tgz`）两轮。第一轮（`results/d6r-8ca5f51-1121-064833`）：类型检查过；单元 656/0；集成
+1065/0（跳过的 2 条与 `main` 相同，655 s；同一天 `main` 的整套是 1051/0、628 s）；Chromium 323/0；不带程序包的 Chromium 141/0；
+Firefox 314/7：第一分片的 Vim 一步 30 s 内没见到 Vim 的画面（平时 1.2–1.4 s），之后这一页在终端上打字的 6 步跟着败（终端停在 Vim 里，
+后面的步骤打的字进了 Vim）；这一分片的步骤文件（含 `46-wheels` 的 pydantic 一步）在 Vim 之后、都过，Vim 一步与这一批的改动无关，
+不在已知偶发的清单里，没查清。第二轮同一棵树（`results/d6r-8ca5f51-1121-072633`，710 s）全过：类型检查过；单元 656/0；集成 1065/0
+（640 s）；Chromium 323/0；Firefox 321/0（Vim 一步 1,328 ms）；不带程序包的 Chromium 141/0。WebKit 两轮都是 318/1（照例的 600 个
+进程一步 `ENOMEM`，只作记录）。
+
+没做的：orjson（许可含 MPL-2.0，C 部分要另给 cc 的目标设置）、cryptography（还差 cffi、libffi 与 OpenSSL，见“各包在哪一步之后可用”）；
+jsonschema 一族的配方（纯 Python，照 `six.sh` 加即可）；带 C 代码的 crate（cc crate 不认得侧模块的目标名，三个包都没有）；panic=unwind。
+
 ### 各包在哪一步之后可用
 
 | 包 | 用到什么 | 哪一步之后 | 说明 |
@@ -1033,8 +1154,10 @@ Firefox 320/0；不带程序包的 Chromium 141/0；WebKit 313/5（只作记录�
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
 | pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，三个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用；`compression="zstd"` 要 zstandard 包（没编；经 `compression.zstd` 的文件对象读写可以） |
 | matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
-| pydantic-core、jiter | Rust（PyO3） | 6 | |
-| cryptography | Rust + OpenSSL | 6 | OpenSSL 已有交叉编译的做法（`build-python.sh`） |
+| jiter、pydantic-core | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/jiter.sh`、`wheels/pydantic-core.sh`；pydantic 与它要的 annotated-types、typing-extensions、typing-inspection 是纯 Python，配方取发布的 wheel；自带测试与原生的结果相同（“第 6 步”）；扩展里 panic 时整个进程中止，原生是 `PanicException` |
+| rpds-py | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/rpds-py.sh`；jsonschema 经 referencing 要它（这两个与 attrs、jsonschema-specifications 是纯 Python，没做配方） |
+| orjson | Rust（PyO3）+ 自带的 C（yyjson） | 6 | 没做：许可含 MPL-2.0（`MPL-2.0 AND (Apache-2.0 OR MIT)`），能不用就不用；C 部分经 cc crate 编，cc 不认得侧模块的目标名，要另给 `CC_<目标>` 等 |
+| cryptography | Rust + OpenSSL + cffi | 6 | 没做。还差：cffi 的 `_cffi_backend`（C 扩展，链 libffi；libffi 没有 WALI 的移植，它的闭包要运行时生成代码，wasm 里只能像 Emscripten 那样借 JS）；cryptography 50.0.2 的 Rust 扩展经 cc crate 编 cffi 生成的 C 与 OpenSSL 的绑定（cc 同样不认这个目标名）；OpenSSL 3 编成位置无关、隐藏符号的静态库链进扩展（`build-python.sh` 有交叉编译的做法） |
 | scipy | C、C++、Fortran、BLAS/LAPACK | 不在计划里 | 工具链没有到 wasm32 的 Fortran 编译器；也要 BLAS |
 
 python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方只是钉住版本与 sha256）。
@@ -1053,6 +1176,10 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
    （“第 4 步”的 pandas 一段）。现在 `zic -b fat`（Debian 的做法），每个文件再带一份 32 位的转换表：2026f 在 `h5box-toolchain:w10` 上编，
    时区文件 353,326 → 552,152 字节（602 个，名字不变），`tzdata.tar.gz` 114,476 → 178,811 字节；dateutil 到 2037 年都对（2038 年起又成了
    标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧（userland 的 `date` 与时区用例、Python 的用例都过）。程序包 `w10/apps-d5.tgz` 带着。
+7. **纯 Python 的 wheel 要不要也带 `.pyc`**（第 6 步量的，没改）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
+   Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
+   wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
+   到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
 
 ## 风险
 
@@ -1060,7 +1187,12 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   （`regex` 就碰上了）。CPython 在 Emscripten 上用调用跳板挡住了最常见的几处（`PyCFunction`、getter、setter、`tp_call`），第 3 步照样做了；
   但跳板之外的地方（类型槽、库之间的回调）只能逐个包修。Pyodide 维护的补丁是可参考的线索（只看说明，不抄代码）。
 - **`long` 比 `Py_ssize_t` 宽**：WALI 的 `long` 64 位、指针与 `size_t` 32 位，别的平台没有这种组合；把 `long` 赋给 `Py_ssize_t`、以为
-  两者一样宽的代码静默截断（CPython 自己的 `sum()` 就是，第 3 步）。第三方扩展里还会有，只能跑它们的测试逐个找。
+  两者一样宽的代码静默截断（CPython 自己的 `sum()` 就是，第 3 步）。第三方扩展里还会有，只能跑它们的测试逐个找。PyO3 本身没有这个问题
+  （它的整数转换都经 `try_from`，`c_long` 是 i64，第 6 步）；Rust 扩展里自己 `as` 强转的仍要逐包看。
+- **Rust 扩展的 panic 结束整个进程**：只能 `panic=abort`（第 6 步），原生能接住的 `PanicException` 在这里是 SIGABRT，同进程的线程、没刷出的
+  输出一起丢。要 unwind 得先让 execve 与 longjmp 的展开不经 Rust 的清理代码（第 10 条，与 C++ 异常同一件事）。
+- **maturin 与 PyO3 认目标的方式随版本变**：现在靠 maturin 不知道目标（照构建机跑、`build.target` 与 `_PYTHON_HOST_PLATFORM`）与目标名能让
+  target-lexicon 解析（第 6 步）。升级 maturin、PyO3 时先编一遍：标签不对、扩展不是侧模块，`wheels.mjs check` 当场拦下。
 - **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢 4–13%，第 3 条）；过 Asyncify 的再慢 68–76%。
 - **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
   产品里由内核下发编好的模块）。
@@ -1097,6 +1229,8 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
 - **pandas 的测试集**：跑了十组（“第 4 步”的 pandas 一段），`tests/frame`、`tests/series`、`tests/arithmetic` 等没跑。
+- **pydantic 的测试集与 pydantic-core 里的 panic**：pydantic 跑了 18 个模块（“第 6 步”），另 55 个没跑；pydantic-core 里能 panic 的地方
+  （`unwrap`、`py-clone` 的克隆）没逐处查，只知道两个包的测试走不到。
 
 ## 重跑原型
 
@@ -1148,3 +1282,10 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
   盒里的时区数据（IANA tzdata 2026f，公有领域）编成 fat 的那一份随程序包发（`tzdata.tar.gz`，见 third-party-programs.md）。
   `pandas-neri-schneider-license.patch` 只改 pandas 的 `pyproject.toml`（仍是 pandas 的许可），让 wheel 带上 sdist 里已有的
   `LICENSES/NERI_SCHNEIDER_LICENSE`（MIT）。数 numpy 自带测试时放进盒里的空 `ctypes` 插件只在本机的盒里用，不入库。
+- 第 6 步：jiter 0.19.0、pydantic-core 2.50.5、rpds-py 2026.9.1 的 sdist（都是 MIT；链进扩展的 crate 与各自的许可在 `<包>.crates.txt`，
+  汇总见 [third-party-programs.md](third-party-programs.md)），pydantic 2.14.4（MIT）、annotated-types 0.8.0（MIT）、typing-extensions 4.16.0
+  （PSF-2.0）、typing-inspection 0.4.5（MIT）的 wheel：编出与取来的 wheel 随程序包发，不入库。构建工具 maturin 1.16.0（MIT OR Apache-2.0，
+  PyPI 上的 x86-64 wheel）只在构建机上用；PyO3（MIT OR Apache-2.0）与 Rust 标准库编进每个扩展。只为测试与对比用、不进仓库与产物的：
+  pydantic 仓库 v2.14.4 标签的源码包（取 `pydantic-core/tests`）、jsonschema 4.26.0、referencing 0.37.0、jsonschema-specifications
+  2025.9.1、attrs 26.1.0 与测试工具（dirty-equals、inline-snapshot、pytest-mock、pytest-timeout、pytest-benchmark、pytest-run-parallel 及其
+  依赖），本机原生对比用的 CPython 3.14.6 与 PyPI 上的原生 wheel，两个自写的探测扩展（PyO3 的整数与 panic、pyo3-ffi 的全部函数）。
