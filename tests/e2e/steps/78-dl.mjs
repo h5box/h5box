@@ -36,10 +36,8 @@ export default async function ({ page, step, assert, has, capture }) {
         const r = await capture(PROG, c.args);
         const problem = checkCase(c, r.code, r.out);
         assert.equal(problem, null, `${problem}\n${r.out}`);
-        if (process.env.VERBOSE) {
-          const dlopen = /^bench: dlopen ([\d.]+) ms$/m.exec(r.out);
-          console.log(`  ${Math.round(performance.now() - t0)} ms${dlopen ? `, dlopen of libsqlite.so ${dlopen[1]} ms` : ''}`);
-        }
+        const dlopen = /^bench: dlopen ([\d.]+) ms$/m.exec(r.out);
+        console.log(`  ${Math.round(performance.now() - t0)} ms${dlopen ? `, dlopen of libsqlite.so (1.1 MB) ${dlopen[1]} ms` : ''}`);
       });
     }
 
@@ -48,6 +46,59 @@ export default async function ({ page, step, assert, has, capture }) {
       const r = await capture(PROG, ['errors', ...files.map((f) => (f.path === '$PROG' ? PROG : f.path))]);
       assert.equal(r.code, 0, r.out);
       assert.equal(checkRefused(files, PROG, r.out), null, r.out);
+    });
+
+    // What dlopen() does in a process worker, at sizes past the test libraries (numpy's largest is 3.8 MB):
+    // compile a module synchronously, grow a function table.
+    await step('dl: a worker compiles a 4 MB and a 16 MB module synchronously; a table grows to 2^20 slots', async () => {
+      const r = await page.evaluate(async () => {
+        const src = `onmessage = (e) => {
+          const out = [];
+          for (const mb of e.data) {
+            const leb = (n) => { const b = []; do { let x = n & 127; n >>>= 7; if (n) x |= 128; b.push(x); } while (n); return b; };
+            const body = [0, 0x41, 1]; // no locals; i32.const 1
+            for (let i = 0; i < 680; i++) body.push(0x41, 1, 0x6a); // i32.const 1; i32.add
+            body.push(0x0b);
+            const fn = [...leb(body.length), ...body];
+            const n = Math.floor((mb << 20) / fn.length);
+            const code = new Uint8Array(fn.length * n + 5);
+            const head = leb(n);
+            code.set(head, 0);
+            for (let i = 0; i < n; i++) code.set(fn, head.length + i * fn.length);
+            const codeLen = head.length + n * fn.length;
+            const funcs = [...leb(n), ...new Array(n).fill(0)];
+            const parts = [[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0], [1, 5, 1, 0x60, 0, 1, 0x7f], [3, ...leb(funcs.length), ...funcs], [10, ...leb(codeLen)]];
+            const size = parts.reduce((s, p) => s + p.length, 0) + codeLen;
+            const bytes = new Uint8Array(size);
+            let at = 0;
+            for (const p of parts) { bytes.set(p, at); at += p.length; }
+            bytes.set(code.subarray(0, codeLen), at);
+            const t0 = performance.now();
+            const m = new WebAssembly.Module(bytes);
+            const t1 = performance.now();
+            new WebAssembly.Instance(m, {});
+            out.push({ mb: size / 1048576, compile: t1 - t0, instantiate: performance.now() - t1 });
+          }
+          const t = new WebAssembly.Table({ initial: 0, element: 'anyfunc' });
+          const t2 = performance.now();
+          for (let i = 0; i < 1024; i++) t.grow(1024);
+          out.push({ table: t.length, ms: performance.now() - t2 });
+          postMessage(out);
+        };`;
+        const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        try {
+          return await new Promise((resolve, reject) => {
+            w.onmessage = (e) => resolve(e.data);
+            w.onerror = (e) => reject(new Error(e.message));
+            w.postMessage([4, 16]);
+          });
+        } finally {
+          w.terminate();
+        }
+      });
+      for (const x of r) console.log(`  ${JSON.stringify(x, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 10) / 10 : v))}`);
+      assert.equal(r.length, 3);
+      assert.equal(r[2].table, 1 << 20);
     });
   } finally {
     await served.close();

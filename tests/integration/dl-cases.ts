@@ -29,9 +29,14 @@ export const DL_CASES: DlCase[] = [
   },
   { name: 'dl: fork: the child has the libraries, their data, and loads more', args: ['fork', LIB_DIR], expect: [/^child: bad=0$/m, /^fork: 0 failure\(s\)$/m] },
   {
-    name: 'dl: setjmp/longjmp inside a library (WebAssembly exceptions); fork with its frame on the stack fails',
+    name: 'dl: fork with the frame of a library without Asyncify on the stack fails',
     args: ['forkcb', lib('libsj-eh.so')],
     expect: [/^forkcb: callback returned -38$/m, /^forkcb: fork from the library returned Function not implemented$/m],
+  },
+  {
+    name: 'dl: setjmp/longjmp inside a library (WebAssembly exceptions), also out of a function called through its table',
+    args: ['sjdepth', lib('libsj-eh.so')],
+    expect: [/^ok longjmp inside the library out of a function called through its table: 5$/m, /^fork: ok$/m],
   },
   { name: 'dl: the larger library (SQLite)', args: ['bench', lib('libsqlite.so'), '2000', '2'], expect: [/^bench: dlopen [\d.]+ ms$/m, /^bench: sqlbench\(2000\) = -718041488 in/m] },
 ];

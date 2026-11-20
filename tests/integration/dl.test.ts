@@ -138,10 +138,6 @@ describe('dynamic loading', () => {
     for (const l of ['libsj-eh.so', 'libsj-async.so']) await runCase(t, { name: 'sjlj', args: ['sjlj', lib(l)], expect: [/^ok longjmp inside the library: 4210$/m] });
   });
 
-  it('a longjmp inside a library out of a function called through its table leaves the frame count right: fork works', async () => {
-    await runCase(t, { name: 'sjdepth', args: ['sjdepth', lib('libsj-eh.so')], expect: [/^fork: ok$/m, /^sjdepth: 0 failure\(s\)$/m] });
-  });
-
   it("the program's longjmp from a callback over a library's frames leaves the count right: fork works", async () => {
     await runCase(t, { name: 'mainjmp', args: ['mainjmp', lib('libsj-eh.so')], expect: [/^ok longjmp from a callback over the library's frames lands: 9$/m, /^fork: ok$/m] });
   });
