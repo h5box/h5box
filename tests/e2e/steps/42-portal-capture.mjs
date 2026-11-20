@@ -78,8 +78,9 @@ html, body { margin: 0; background: #fff; font: 16px sans-serif; }
 </body></html>`;
 // The page's script: paints its canvas, keeps a connection to its server; asked by its parent, types into its input
 // as the browser's editing does (capType: execCommand insertText) or scrolls (to capScroll), and says where it is,
-// what its input holds and what has the focus.
-const PAGE_JS = `const c = document.getElementById('cv').getContext('2d');
+// what its input holds, what has the focus, and whether its fetch() is the one it started with.
+const PAGE_JS = `const fetch0 = fetch;
+const c = document.getElementById('cv').getContext('2d');
 c.fillStyle = '#ff0';
 c.fillRect(0, 0, 40, 40);
 new EventSource('/_events?n=100000&ms=200');
@@ -90,7 +91,7 @@ addEventListener('message', (e) => {
     document.execCommand('insertText', false, e.data.capType);
   }
   if (e.data.capScroll !== undefined) scrollTo(0, e.data.capScroll);
-  const state = { y: scrollY, path: location.pathname, value: document.getElementById('inp').value, focused: document.hasFocus(), active: document.activeElement?.id ?? null };
+  const state = { y: scrollY, path: location.pathname, value: document.getElementById('inp').value, focused: document.hasFocus(), active: document.activeElement?.id ?? null, fetch: fetch === fetch0 };
   parent.postMessage({ capState: state }, '*');
 });`;
 
@@ -313,7 +314,13 @@ export default async function ({ page, step, assert, root, browserName }) {
         assert.deepEqual([at.y, at.path], [1400, '/'], name);
         const scrolled = await shot(name, id, {}, { far: [30, 120], top: [30, 30] }, {});
         assert.deepEqual([scrolled.error, scrolled.colours.far, scrolled.colours.top], [undefined, '#880088', '#ffffff'], `${name}: ${JSON.stringify(scrolled)}`);
-        console.log(`  ${name} (${i}): typed ${typed.dark.input} dark pixels in the input; scrolled to ${at.y} at ${at.path}`);
+        // Two captures of the one document at once, the second the longer one (the whole page at twice the size):
+        // each its picture, and the document's fetch() its own again after.
+        const [one, two] = await Promise.all([shot(name, id, {}, {}, {}), shot(name, id, { fullPage: true, scale: 2 }, {}, {})]);
+        // The image of another origin is on the whole page, not in the viewport where it is scrolled to.
+        assert.deepEqual([one.error, two.error, one.size, two.size[0], one.missing, two.missing], [undefined, undefined, [600, 380], 1200, scrolled.missing, 1], `${name}: ${JSON.stringify([one, two])}`);
+        assert.equal((await on(name).evaluate((a) => window.askPreview(a), [id, null])).fetch, true, `${name}: the document's fetch() after two captures at once`);
+        console.log(`  ${name} (${i}): typed ${typed.dark.input} dark pixels in the input; scrolled to ${at.y} at ${at.path}; two at once in ${one.ms} and ${two.ms} ms`);
       }
     });
 

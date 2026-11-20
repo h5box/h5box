@@ -86,6 +86,43 @@ function unreadableVideos(): number {
   return n;
 }
 
+/** The captures under way: what each asked of the document's fetch() and did not get. */
+const watching = new Set<Set<string>>();
+/** While there are any: the document's own fetch(), and the one in its place that notes what fails. */
+let watched: { own: typeof fetch; noting: typeof fetch } | null = null;
+
+/**
+ * Notes in `failed` the addresses the document's fetch() does not get, until the function returned is called. One
+ * fetch() in place of the document's serves every capture under way (two of one document may overlap) and goes with
+ * the last of them, unless the page has put another in its place meanwhile.
+ */
+function watchFetch(failed: Set<string>): () => void {
+  if (!watched) {
+    const own = globalThis.fetch;
+    const noting = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      const url = input instanceof Request ? input.url : String(input);
+      const note = (): void => watching.forEach((set) => set.add(url));
+      try {
+        const res = await own.call(this, input, init);
+        if (!res.ok && res.type !== 'opaque') note();
+        return res;
+      } catch (err) {
+        note();
+        throw err;
+      }
+    };
+    watched = { own, noting };
+    globalThis.fetch = noting;
+  }
+  watching.add(failed);
+  return () => {
+    watching.delete(failed);
+    if (watching.size > 0 || !watched) return;
+    if (globalThis.fetch === watched.noting) globalThis.fetch = watched.own;
+    watched = null;
+  };
+}
+
 /** Draws the document as `settings` say: its picture, and what of it could not be drawn. */
 async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ blob: Blob; missing: number }> {
   const refused = await imagesRefused();
@@ -100,18 +137,7 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
   }
   // What the capture asked of the document's fetch() and did not get, by address: an image, a font, a style sheet.
   const failed = new Set<string>();
-  const own = globalThis.fetch;
-  globalThis.fetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const url = input instanceof Request ? input.url : String(input);
-    try {
-      const res = await own.call(this, input, init);
-      if (!res.ok && res.type !== 'opaque') failed.add(url);
-      return res;
-    } catch (err) {
-      failed.add(url);
-      throw err;
-    }
-  };
+  const unwatch = watchFetch(failed);
   let canvas: HTMLCanvasElement;
   let left = 0;
   try {
@@ -129,7 +155,7 @@ async function draw(settings: CaptureSettings, signal: AbortSignal): Promise<{ b
     canvas = await result.toCanvas();
     left = result.warnings.filter((w) => LEFT_OUT.has(w.code)).length;
   } finally {
-    globalThis.fetch = own;
+    unwatch();
   }
   signal.throwIfAborted();
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, settings.type, settings.quality));
