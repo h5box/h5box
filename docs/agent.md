@@ -50,6 +50,7 @@ const r = await box.exec('make test', { cwd: '/root/proj', timeoutMs: 60_000 });
 - `box.kill(pid, signal)`：同 kill(2)，pid 为负时发给进程组；没有这个进程时以 `ESRCH` 拒绝。
 - `box.terminate(pid, { graceMs })`：结束一个进程，连同它的后代以及它领头的进程组：先 TERM，宽限期后 KILL，全部消失才返回。从宿主启动的进程各自是新会话和新进程组的首进程。
 - `box.processes()` 的每一项多了 `pgid`、`sid`。
+- `box.stopPortal(port, { graceMs })`：按端口停掉在监听的服务，连同起它的那条命令（会话里 `npm run dev &` 起的 npm、sh、node 一起，会话 shell 和别的服务不动）；`onPortal` 的 `pid` 是监听的进程。不要拿进程组号 `box.kill(-pgid)` 停会话里的后台服务：会话 shell 没有作业控制，后台任务都与它同组。见 [architecture.md](architecture.md) 的“按端口停服务”。
 
 ## agent 模块
 
@@ -134,7 +135,7 @@ await sh.close();
 
 ### 后台进程（`Jobs`）
 
-`kit.jobs` 或 `new Jobs(box)`。适合起服务器、跑长时间构建，过一会儿再来看：
+`kit.jobs` 或 `new Jobs(box)`。适合起服务器、跑长时间构建，过一会儿再来看（起的服务器也可以按端口停：上面的 `box.stopPortal()`）：
 
 - `start(command)`：启动后台进程，标准输入为空。
 - `read(id)`：读上次以来的新输出，未读部分每路保留头尾，默认 256 KiB。

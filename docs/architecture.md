@@ -221,6 +221,23 @@ await box.enablePortals({
   - 违规报告：box 里服务器自己的 CSP 可以带 `report-uri`、`report-to`（和 `Reporting-Endpoints` 头），报告发往那里，不受这条的 `connect-src` 管，页面自己制造违规、把数据放进被拦的地址就送出去了。要堵得删服务器的报告指令，与“只追加、不改服务器的头”相违，所以不做。
   - 存心的页面：先注销 SW 再造同源文档；Firefox、WebKit 里操纵 frame 页面（借它的网络，或借它重新注册 SW 换掉策略）；不用 frame 时与嵌入页面同源，这条 CSP 对它毫无意义；策略放行同源 worker 脚本时注销再用别的 `?csp=` 注册；把同一个嵌入页面里另一个同源预览导航到这个源上不是 Portal 的地址，再脚本访问它（用自己文档里 `target` 指向它的链接或表单，`routing.ts` 不接管别的文档的元素发起的导航，`frame-src` 也管不到已有的 iframe 的导航；按规范推断，未实测）。同一个源上的 box 共用最后一次给的策略，要不同的策略就分到不同的源。
 
+**按端口停服务**（`box.stopPortal(port, { graceMs })`，`KernelService.portService`）：给预览列表每个端口一个“停止”，按端口停掉在监听的程序，连同起它的那条命令。
+
+- **`PortalInfo.pid`**：让这个端口开始监听的进程（调用 `listen()` 的那个），内核在 `listen` 事件里带出，`enablePortals()` 补报已在监听的端口时用页面按事件记下的。它是服务器本身，不是起它的 `npm`、shell。宿主自己的套接字为 0；frame 的 `dist/` 比 `h5box.js` 旧（事件里没有 pid）时也是 0。
+- **结束谁**：持有这个端口监听套接字的每个进程（fork 之后共用一个的、`SO_REUSEPORT` 的几个，都算）各自往上找根：父进程存在、不是 init、与它在同一个组（`limits.ts` 的组，`box.usage()` 的 `group`：宿主起的进程各一组，`box.exec()`、`box.run()`、agent 的后台任务；shell 会话的每条命令一组，`box.startCommand()`；进程出了树也不出组），又不是终端的 shell（有终端的会话首进程：嵌入方终端里交互 shell 起的作业都在它的组里），就继续往上，停下处是根。结束根和它所起的，范围同 `box.terminate(根)`：它的后代、它领头的进程组，宿主起的还有它的整个组。先 SIGTERM（停住的补 SIGCONT），`graceMs`（默认 2000）后还在的 SIGKILL（`exec.ts` 的 `endProcesses`，按开始时列出的进程号，父进程先走、被 init 收养的也跟得上）。
+- **例子**（`tests/integration/stop-portal.test.ts` 各一条）：
+  - 会话里 `npm run dev &`：根是 npm（父进程会话 shell 在自己的组里，不在这条命令的组），npm 与它经 `sh -c` 起的 node（sh 没把自己换成 node 时还有 sh）一起走；会话 shell、这个会话里别的端口的服务都不受影响，下一条命令照常。
+  - `box.exec('npm run dev')`：根是 exec 起的进程（父进程是 init），整条命令结束，exec 的 Promise 以 `SIGTERM` 落定。
+  - 一条命令里 `(cd a && srv) & (cd b && srv) &`：两个子 shell 的父进程都是会话 shell，只停对应的那个。
+  - 同一父进程起的两个服务（脚本里 `srv1 & srv2; wait`）：根都是这个脚本，一起停；要分开停，各起在自己的命令里。
+  - 双重 fork 交给 init 的守护进程：根是它自己，只停它和它的后代，它那条命令里别的不受影响。
+  - 终端里交互 shell 起的作业：根是 shell 下面那一层（作业的首进程），shell 不停。终端里再开一层交互 shell（不是终端的控制进程）时，根会是那层 shell，它被一起停掉。
+- **为什么不靠进程组**：agent 的会话 shell 不在终端上，没有作业控制，`npm run dev &` 起的后台进程不另起进程组，与会话 shell、会话里别的后台服务同组（测试里核实：会话 shell 和两条命令起的后台服务 pgid 都是 shell 的 pid）。嵌入方拿进程组号 `box.kill(-pgid)` 会连别的服务一起停（会话 shell 自己是交互式的，忽略 SIGTERM）。组是 box 自己记的“谁起的”，按命令分，正合用；终端里有作业控制，作业的边界在终端 shell 之下，规则里单独停在它下面。
+- **何时返回**：端口不再监听才 resolve（`onPortalClosed()` 已照常报过一次，内核的事件先于调用的结果到），值是被结束的进程号（开始时还活着的，升序）。没人监听：`[]`，停止是幂等的，点“停止”时服务恰好自己退了不报错。结束了这些进程端口却还在监听：`EBUSY`，写明还持有它的进程（`pid (comm)`），或“没有 box 里的进程持有”（宿主自己的套接字、在 UNIX 套接字里传递途中的描述符）；例如服务器收到 SIGTERM 时 fork 一个另开会话的子进程把套接字交给它（停止期间新起的进程不在开始时的名单里）。内核辅助进程的端口（`internalPorts`）`EPERM`，不是端口号 `EINVAL`。
+- **frame 与精简 box**：frame 模式照常经内核的端口调用；frame 的 `dist/` 比 `h5box.js` 旧（内核没有 `portService`）时以 `EOPNOTSUPP` 拒绝。精简 box 没有监听端口，`stopPortal` 与别的要内核的方法一样以 `EOPNOTSUPP` 拒绝（[lite.md](lite.md)）。
+- **审计**：同 `box.kill()`，不另记事件：被结束的进程各有一条 `exit`，带 `signal`（15，或 SIGKILL 的 9）。
+- **测试**：集成 `stop-portal.test.ts`（上面的例子，外加 fork 与 `SO_REUSEPORT` 的几个持有者、忽略 SIGTERM 的服务器、交出套接字时的 `EBUSY`、宿主的套接字与内核的端口、`npm run dev`、审计）；单元 `frame.test.ts`（pid 的来源、旧内核的 `EOPNOTSUPP`）；浏览器步骤 `tests/e2e/steps/42-stop-portal.mjs`（不用 frame 与 frame 各一遍：起服务、Portal 出现、停、Portal 消失、进程都不在）。
+
 **测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置；嵌入方的 CSP：校验、进出注册地址、放行同源 worker 脚本的判断与 `warn`；在假的 SW 运行时里跑真的 `sw.ts` 与 `client.ts`：各种响应路径都带、排在最前且服务器的头原样、冒充拥有者也带、拥有者不加、一个源一条策略与被换掉的通知、等着接手时的策略、旧的或起不来的 SW；`Response` 只在 `boxResponse()` 里造）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。嵌入方的 CSP 的浏览器步骤 `tests/e2e/steps/40-portal-csp.mjs`：嵌入页面的源上一个带策略的 box、frame 里一个带，另一个源的页面上一个不带，各跑一个自己发头的服务器（JavaScript 可执行文件 `tests/e2e/portal-csp-server.ts`：`/strict` 带它自己的 `img-src 'self'`，`/plain` 不带）；预览页对放行的主机 fetch、图片、WebSocket 照常，对另一台主机都被拦（那台主机一个请求也没收到），`/strict` 上放行的主机的图片也被服务器自己的策略拦下，响应的 CSP 头是“嵌入方的, 服务器的”；不带的 box 与以前一样（头里只有服务器的）；不合法的值 `EINVAL`；冒充拥有者得到的文档带着策略；按 referrer 的导航带；`worker-src` 管 SW 的注册（上表）、放行时 `warn`；Chromium 里停掉 SW 后仍在；同源第二个 box 给另一条策略后两个 box 都带它、第一个收到 `warn`，给同一条时注册不变；换策略时不停地取，每个响应都带策略、返回之后都是新的；同源的 404 文档放进子 iframe 能绕过、`frame-src 'none'` 挡住；控制台只有这些拒绝，都绑定到具体的地址。
 
 ## 默认系统与持久化覆盖层
@@ -494,7 +511,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 | --- | --- | --- |
 | 内核、进程、持久化（IndexedDB）、镜像缓存（Cache API） | frame | 与源绑定的东西都在 frame 的源上 |
 | Portal 的 SW 及回答它 | frame | SW 只管自己源上的 URL；`enablePortals()` 的 `serviceWorkerUrl` 被忽略，用 frame 旁边的 `portal.sw.js` |
-| `box.fetch`、`box.connect`、`box.webSocket`、`onPortal`、`portalUrl()` | 嵌入方，经内核端口 | 本来就是 link 上的调用；字节直达内核 |
+| `box.fetch`、`box.connect`、`box.webSocket`、`onPortal`、`portalUrl()`、`stopPortal` | 嵌入方，经内核端口 | 本来就是 link 上的调用；字节直达内核 |
 | `box.share` 和中继的 WebSocket | 嵌入方 | 分享是嵌入方的决定。中继的 URL 含令牌，放进 frame 就等于交给 box：程序能直连中继、用令牌发布任意内容；CSP 也就不必放行中继 |
 
 **网络策略**。`frame.js` 收到启动参数后、启动任何 Worker 之前，以 `<meta http-equiv="Content-Security-Policy">` 加入（`src/frame/protocol.ts` 的 `framePolicy`，策略加上后只能再收紧）：
