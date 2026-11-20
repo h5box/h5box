@@ -7,10 +7,14 @@
 #   cp out/tzdata/tzdata.tar.gz demo/apps/
 #
 # out-dir (default: out/tzdata) receives tzdata.tar.gz. TZ_VERSION,
-# TZDATA_SHA256 and TZCODE_SHA256 select another release. zic's default
-# ("slim") files, which musl reads; the regions of Debian's tzdata package,
-# with the backward-compatible names (as hard links) and the tables
-# (zone.tab, zone1970.tab, iso3166.tab, tzdata.zi) that tools read. The
+# TZDATA_SHA256 and TZCODE_SHA256 select another release. "Fat" files (zic -b
+# fat, as Debian's tzdata package has them): besides the 64-bit data that musl
+# and Python's zoneinfo read, each has the 32-bit table of transitions up to
+# 2037 that zic's default ("slim") leaves empty and that older readers take
+# alone (python-dateutil 2.9's tz.gettz() gave UTC for every zone of slim
+# files; tools/toolchain/wheels/python-dateutil.sh checks it). The regions of
+# Debian's tzdata package, with the backward-compatible names (as hard links)
+# and the tables (zone.tab, zone1970.tab, iso3166.tab, tzdata.zi) that tools read. The
 # release is signed by its maintainer (Paul Eggert); the sha256 pinned here is
 # of the tarballs whose signatures were checked.
 set -eu
@@ -34,7 +38,7 @@ make -C "$dir" CC=gcc CFLAGS=-O2 zic tzdata.zi >"$out/build.log" 2>&1
 root=$(mktemp -d)
 zoneinfo="$root/usr/share/zoneinfo"
 mkdir -p "$zoneinfo"
-(cd "$dir" && ./zic -d "$zoneinfo" africa antarctica asia australasia europe northamerica southamerica \
+(cd "$dir" && ./zic -b fat -d "$zoneinfo" africa antarctica asia australasia europe northamerica southamerica \
   etcetera backward factory)
 cp "$dir/zone.tab" "$dir/zone1970.tab" "$dir/iso3166.tab" "$dir/tzdata.zi" "$zoneinfo/"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$root" -cf - usr | gzip -n9 >"$out/tzdata.tar.gz"

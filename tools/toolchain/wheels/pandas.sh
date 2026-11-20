@@ -175,9 +175,10 @@ ny = pd.date_range("2026-03-07 12:00", periods=3, freq="D", tz="America/New_York
 assert isinstance(ny.tz, zoneinfo.ZoneInfo) and [d.utcoffset() for d in ny] == [timedelta(hours=-5), timedelta(hours=-4), timedelta(hours=-4)]
 assert ny.tz_convert("Asia/Shanghai")[0].hour == 1 and (ny[1] - ny[0]) == pd.Timedelta(hours=23)
 assert pd.Timestamp("2026-11-01 01:30").tz_localize("America/New_York", ambiguous=True).utcoffset() == timedelta(hours=-4)
-# A dateutil time zone, from the data in its wheel (python-dateutil.sh says why not the system's).
-berlin = pd.date_range("2026-03-28", periods=3, freq="D", tz=dateutil.zoneinfo.get_zonefile_instance().get("Europe/Berlin"))
-assert [d.utcoffset() for d in berlin] == [timedelta(hours=1), timedelta(hours=1), timedelta(hours=2)], berlin
+# A dateutil time zone: "dateutil/..." (tz.gettz() on the system's data), and from the data in its wheel.
+for zone in ("dateutil/Europe/Berlin", dateutil.zoneinfo.get_zonefile_instance().get("Europe/Berlin")):
+    berlin = pd.date_range("2026-03-28", periods=3, freq="D", tz=zone)
+    assert [d.utcoffset() for d in berlin] == [timedelta(hours=1), timedelta(hours=1), timedelta(hours=2)], berlin
 assert pd.Timestamp("2026-01-31") + pd.offsets.MonthEnd() == pd.Timestamp("2026-02-28")
 assert pd.Timestamp("2026-11-20") + pd.offsets.BDay(2) == pd.Timestamp("2026-11-24")
 assert len(pd.bdate_range("2026-11-01", "2026-11-30")) == 21 and pd.Period("2026Q4").start_time == pd.Timestamp("2026-10-01")
