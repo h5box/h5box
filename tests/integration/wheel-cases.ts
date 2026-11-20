@@ -21,6 +21,7 @@ export const RECIPE_DIR = '/opt/wheel-recipes';
 export const RECIPES: Record<string, string> = {
   regex: join(import.meta.dirname, '../../tools/toolchain/wheels/regex.sh'),
   markupsafe: join(import.meta.dirname, '../../tools/toolchain/wheels/markupsafe.sh'),
+  pyyaml: join(import.meta.dirname, '../../tools/toolchain/wheels/pyyaml.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
