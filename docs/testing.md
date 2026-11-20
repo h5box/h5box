@@ -123,7 +123,7 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 说明夹具、程序包或 `node.jsexe` 没备齐。步骤文件缺夹具时登记带原因的跳过（`65-vite-react`、`66-tailwind` 用 `ctx.skip(步骤名, 原因)`，
 汇总的“skipped”里列出原因，同集成的“needs the … fixture”）；只缺程序包时这两个文件不登记步骤（不带程序包的那一道本来就没有它们）。
 条数：带程序包时 Chromium 318、Firefox 316、WebKit 314（不登记调试器 2 步、AV1 2 步），不带时 Chromium 141；
-单元 626，集成 1009（1007 过、2 跳过）。（下面各表是当时的数。）
+单元 631，集成 1009（1007 过、2 跳过）。（下面各表是当时的数。）
 
 `full` 跑到的用例集合与以前的整套相同，核对办法：单元、集成用的文件就是 `npm run test:unit`、`test:integration` 的通配，
 带同样的 `--import`（`regress.test.ts` 核对两边一致），条数与 `npm test` 打印的相同；浏览器不分片时就是不带

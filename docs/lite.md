@@ -81,6 +81,12 @@ timeout touch tr tree true unalias unexpand uniq wc which whoami xargs yes
 - 其余都是嵌入方写进去的或命令写出来的。都在 Worker 的内存里，box 关掉就没了。
 - 页面挂进来的目录除外（见下一节），那些在页面的句柄里。
 - 总字节受 `limits.fsBytes` 约束，没给时 256 MiB；写满时以 `ENOSPC` 失败。
+- **符号链接**（`ln -s`、`box.symlink`）：每个路径先按链接解析好再用，链接可以指向内存里的，也可以指进挂载的目录（`src/lite/linkfs.ts`，在 just-bash 的 `MountableFs` 上面加的一层）。
+  - 经指向目录的链接读、写、列、建目录、删、改名、复制，都落在它指向的地方；指进挂载的，每一次改动都经过句柄（只读的、要授予的、句柄自己拒绝的照样拒绝，见下一节）。
+  - 写一个指向文件的链接，写的是它指向的文件，链接还是链接；它指向的文件还不存在时，写入把那个文件建出来。
+  - `cp` 不带 `-r` 时，源是链接就复制它指向的文件，目标是链接就写进它指向的文件；带 `-r` 时链接照链接复制。两样都同 bash 的 `cp`。just-bash 自己的 `cp` 一律把链接照链接复制：相对的链接换了目录就指空，复制进挂载的目录则 `EPERM`。
+  - `rm`、`mv` 一个链接，动的是链接本身；链接绕成圈时 `ELOOP`。
+  - 为什么要加这一层：just-bash 3.6.0 与 3.6.1 的内存文件系统只在读的时候解析链接，写文件、追加、建目录、删、改名、复制、改权限都按写出来的路径原样存取，经链接目录写的文件于是存在一个谁也读不到的名字下；`MountableFs` 又按写出来的路径前缀挑文件系统，指进挂载的链接落在被挂载盖住的那块内存里。v0.3.0 及以前就是这样：经链接写“成功”，内容哪里都找不到，挂载也没被改。
 
 ### 挂载目录：`box.mount`、`box.unmount`
 
@@ -99,7 +105,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - **句柄一律留在页面。** 页面 `handleAccess` 包好（权限检查在页面：不是 `granted` 就 `EACCES`），经一个 MessagePort 代做 Worker 要的文件操作（`serveAccess`/`portAccess`，同完整 box 的 frame 模式）。所以自己写的句柄与浏览器的句柄一样能用，Worker 在页面里、在 frame 的源上都一样；Worker 删掉了 `navigator`，本来也拿不到 OPFS。
 - **自己写的句柄**：实现 `DirHandleLike`（`import type { DirHandleLike, FileHandleLike, WritableLike } from 'h5box'`）。box 调用哪些方法、什么时候、能抛哪些错、并发与时限、`getFile()` 要给真正的 `File`，见 [local-dir.md](local-dir.md) 的“自己写的目录句柄”（两种 box 相同，差别也列在那里）。
 - **`getMetadata()`**（可选，不是 File System API 的）：给出 `{ size, lastModified }` 而不读内容。`getFile()` 等于下载的句柄（远程存储）要实现它，否则列目录要对每个文件 `getFile()` 一次（File System API 没有别的办法取大小，浏览器的句柄这样做不读内容）。完整 box 的本地目录也认它。给出的不是非负的安全整数和有限的数时改用 `getFile()`，浏览器自己的句柄不问它，它抛的错就是这个文件的错（[local-dir.md](local-dir.md) 的“可选的 getMetadata()”）。
-- **挂载点**：不存在就在内存里建；存在就要是目录（否则 `ENOTDIR`）。挂上就盖住内存里原有的内容，卸载后露出来。不能挂 `/`、不能在同一处挂两次（`EBUSY`，同完整 box）；不能挂在另一个挂载里面、也不能把别的挂载包在里面（`EOPNOTSUPP`：just-bash 的 `MountableFs` 不支持，完整 box 可以）。
+- **挂载点**：路径上的符号链接先解析，挂在它实际所在的地方：之后用哪个名字访问、授予（`writable`）、卸载都认（`MountInfo.path` 仍是给的那个路径；`box.invalidate()` 的路径按挂载点下面的写法，不解析链接）。不存在就在内存里建；存在就要是目录（否则 `ENOTDIR`）。挂上就盖住内存里原有的内容，卸载后露出来。不能挂 `/`、不能在同一处挂两次（`EBUSY`，同完整 box）；不能挂在另一个挂载里面、也不能把别的挂载包在里面（`EOPNOTSUPP`：just-bash 的 `MountableFs` 不支持，完整 box 可以）。
 - **卸载**：不是挂载点 `EINVAL`；有在这个挂载里开始的命令行在跑、或有文件操作正在进行时 `EBUSY`（命令行中途 `cd` 进来的不算）。写入都是整次完成的，返回时没有写了一半的。之后关掉端口，页面放开句柄；box 关掉时也一样。
 
 语义照完整 box 的本地目录，下面是不同的地方：
@@ -120,6 +126,8 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 模式选 `0755`：just-bash 按模式位决定能不能执行（`./x.sh`、`PATH` 里找命令），完整 box 选 `0644` 是为了迁就宿主上 git 的 `core.filemode`，精简 box 没有 git。
 - 目录的修改时间是 box 第一次看到它的时刻（存储不给目录的时间）。
 - 目录改名（`mv dir other`）逐个移动文件（存储只能移文件，同完整 box），不是原子的：中途失败时已移过去的在新处、其余在原处，不会有两份。
+- **`cp`、`mv` 覆盖已有的文件**：just-bash 的这两个命令在目标已经存在时先看它和源是不是同一个文件，看不出来就拒绝（`cannot safely determine whether … are the same file`），靠的是 `stat` 给的文件身份。挂载里没有链接，一条路径就是一个文件，`DirFs` 以“挂载点加路径”作身份：进挂载、出挂载、挂载里面、两个挂载之间的覆盖都照常；复制或移动到文件自己头上（同一个路径，或经一个指进挂载的链接）认得出来，`cp` 报 `are the same file`，`mv` 什么也不做。v0.3.0 及以前不给身份：目标已存在、源或目标又有一个在挂载里时，一律被拒绝。
+  - **同一个目录不要挂在两处**（一个目录和它里面的子目录各挂一处也算）：box 只认路径，认不出两处的文件是同一个。在两处之间把一个文件 `mv` 到它自己的名字上，是“复制过去、再删掉原来的”，文件就没了（`cp` 是整份读出再写回，内容不变）。认出这种挂法要靠句柄的 `isSameEntry`/`resolve`，还没做（见“以后”）。
 - **写要授予**（`box.mount(…, { writable: 'granted' })`，[local-dir.md](local-dir.md) 的“写要授予”）：同样的选项、同样可观察的行为。命令行带 `writable`（`box.exec(cmd, { writable: [挂载点] })`、`LiteShell.run(cmd, { writable })`）时能改这些挂载，只在这一次命令行期间；不带的命令行看到的就是只读挂载（每次命令行一个自己的文件系统视图：写要授予而它没被授予的挂载换成同一个挂载的只读视图，同样的检查、同样的缓存），所以同时在跑的命令行之间不串授予。精简 box 没有后台进程，命令行结束就什么也不剩，收回不用写回（写入本来都是整次完成的）；收回后留下的进程、描述符、共享映射这几条不适用。嵌入方的文件接口不受限。`MountInfo.writable` 同完整 box；不是挂载点 `EINVAL`，与 `readOnly` 同给 `EINVAL`。比 lite.js 旧的 Worker（frame 里的）不认这个选项时卸掉并 `EOPNOTSUPP`。chmod 被拒时 just-bash 的 `chmod` 报的是 `No such file or directory`（它的原话，只读挂载上也一样）。
 - 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的按换算表给出 errno（[local-dir.md](local-dir.md) 的“句柄报的错”：自己写的句柄的 `NoModificationAllowedError` 是 `EROFS`，`NotAllowedError` 是 `EACCES`），原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
 - just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向打不开文件（只读的挂载、句柄拒绝写入）时同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system`、`bash: 文件: Permission denied` 这样一行（见“限制”里“文件系统的错误”）。挂载给得出的每个 errno（`EBUSY`、`EFBIG`、`ENOTEMPTY`、`EINVAL`、`EOPNOTSUPP`、`EXDEV`、`ETIMEDOUT` 等）都有 Linux 的 strerror 说法（`shell-hooks.ts` 的 `STRERROR`），都只让这一条命令失败。
@@ -368,7 +376,8 @@ const box = await boot({ fallback: 'lite', commands });   // baseUrl 默认就�
   - 没有 `trap`、`jobs`、`kill`、`ps`、`uname`、`id`；
   - `xargs` 不认 `-I`，也不认 `-n1` 这种连写（`-n 1` 可以）；
   - `ls` 的报错是 `ls: x: No such file or directory`；
-  - 报错里偶尔带 just-bash 自己的提示（如 `increase executionLimits.maxCommandCount`）。
+  - 报错里偶尔带 just-bash 自己的提示（如 `increase executionLimits.maxCommandCount`）；
+  - 符号链接：`ls -l` 不标出链接（显示成它指向的文件或目录）；`find` 不认 `-type l`，也不进链接指向的目录（末尾加 `/` 也一样：要列就给它指向的路径，或用 `ls`、通配符）；没有 `realpath`；路径里的 `..` 先按字面消掉、再解析链接（`/tmp/l/..` 是 `/tmp`，不是 `l` 指向的目录的上一级）；`cp -r` 把链接复制进挂载的目录时 `EPERM`（挂载里放不了链接）。`readlink`、`test -L`、`pwd -P`、`cd -P` 可用。
 - **一个 box 一个 Worker。** 命令行可以同时跑（异步交错），但都在这一个线程里：一条空转的命令会让别的命令和文件调用排在它后面，最多等到它触到上限或截止；排在后面的命令过了截止就是超时（见上面的“卡死”），不会让 box 失效。
 
 ## 速度
@@ -437,7 +446,7 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
 
 ## 以后
 
-- **挂载目录的余项**：大小写不敏感的盘上折叠大小写；有 `FileSystemObserver` 时用它代替定时核对；挂载套挂载（要换掉 `MountableFs` 的路由）；`/etc/h5box/agent.md` 写上挂了哪些目录。
+- **挂载目录的余项**：认出挂在两处的同一个目录（句柄的 `isSameEntry`/`resolve`，在页面一侧，挂载时比一次）；大小写不敏感的盘上折叠大小写；有 `FileSystemObserver` 时用它代替定时核对；挂载套挂载（要换掉 `MountableFs` 的路由）；`/etc/h5box/agent.md` 写上挂了哪些目录。
 - **读镜像里的文本文件。** 用 just-bash 的惰性文件，在 Worker 里按 Range 读 `rootfs` 或导出的快照层，只暴露文本文件。代价有三：要把镜像读取代码搬进 lite 包；要多下载一次索引；镜像里的程序在这里跑不了。
 - **后台任务的最小版本。** 用 exec 的 promise 实现，输出要等结束才拿得到。
 
@@ -449,6 +458,8 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
   - 带 `getMetadata()` 的句柄：`ls -laR`、`find`、通配、`stat`、`du`、`test -s` 一个文件也不读，每个目录只列一次；外面的修改 1 秒后可见；不带时列目录对每个文件 `getFile()`。
   - 追加只交出尾部；写入失败后缓存与存储一致；只读挂载上 shell 与文件接口的写入都是 `EROFS`、句柄一次写调用也没收到；句柄拒绝的 errno 原样；没有权限、收回权限 `EACCES`。
   - 写要授予：不带授予的命令行十三种改动都 `EROFS`、句柄一次改动也没收到，读、`ls`、`grep -r` 照常；带授予的成功，嵌入方的文件接口不带也成功；一条带一条不带的命令行同时跑、各管各的；`LiteShell` 的授予只给那一条；`writable` 不是挂载点、`readOnly` 加 `granted` 都 `EINVAL`。
+  - 符号链接：经指向目录与指向文件的链接读写（内存里的、指进挂载的），shell 与文件接口各一遍，文件都在它该在的地方、没有一个留在写它时用的名字下；指进挂载的每次改动都到了句柄，卸载后被盖住的内存里什么也没有；只读的与要授予的挂载经链接照样 `EROFS`（句柄一次改动也没收到），带授予的成功，句柄拒绝的 `EACCES` 原样；`rm`、`mv` 动的是链接本身，绕圈的 `ELOOP`；`cp` 不带 `-r` 复制的是链接指向的文件（内存里、进挂载、出挂载、盖过目标链接指向的文件），带 `-r` 复制链接本身（进挂载时 `EPERM`）；挂载点的路径经过链接时挂在实际的位置，按两个名字都能访问、授予、卸载。这四条在加这一层之前都失败。
+  - `cp`、`mv` 覆盖已有的文件：进挂载、出挂载、挂载里面、从一个挂载到另一个，存储里的内容与剩下的文件逐个核对；复制、移动到文件自己头上（直接，或经指进挂载的链接）不动它。给身份之前这一条失败。
   - 21 MiB 的文件读得出，超过 64 MiB 的 `EFBIG` 且不读；挂载点的规则；卸载时 `EBUSY` 的两种情形；不支持的来源；agent 的文件工具、grep、glob、list_dir 在挂载上；卸载与关掉 box 后放开句柄。
   - `box.invalidate()`：返回后立刻 `ls`、`cat`、`stat` 看到页面写的（box 还不知道的文件、深处新建的目录）；目录与 `recursive` 的范围；挂载外的路径不调句柄；`/` 加 `recursive` 覆盖每个挂载；50 与 2000 个文件时之后的一次 `stat` 都只列两次、取十次大小，标记本身零次调用；正在列的列表回来后不留，之后的访问重列。
 - `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读（自己写的句柄拒绝写入是 `EROFS`）、页面在外面改了 1 秒后可见、页面经句柄加的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，日志里记着用时）、只读挂载里 `#!/bin/skill run` 的脚本按路径、按 `PATH`、`bash` 三种方式（宿主命令收到绝对路径）、卸载。Playwright 的 WebKit 在非持久的浏览器上下文里没有 OPFS（`UnknownError`），那里 OPFS 的部分写明原因后跳过，自己写的句柄照跑。
