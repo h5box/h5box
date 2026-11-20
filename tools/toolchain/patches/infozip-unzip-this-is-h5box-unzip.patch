@@ -3,10 +3,12 @@ Debian's series, ALT Linux's iconv patch and infozip-unzip-default-charset.patch
 as Debian's this-is-debian-unzip.patch does for Debian's: the Info-ZIP license
 (condition 3) wants an altered version plainly marked as such, not taken for an
 Info-ZIP release, and not implying that Info-ZIP (or here Debian) supports it.
+The original authors stay named.
 
-- the first line of unzip -v and of the usage page, and the head of zipinfo's
-  usage page (zipinfo, unzip -Z): modified by h5box, on Debian 6.0-31's and ALT
-  Linux's -O/-I patches, original by Info-ZIP;
+- the first line of unzip -v and of the usage page: modified by h5box, on
+  Debian 6.0-31's and ALT Linux's -O/-I patches, original by Info-ZIP;
+- the head of zipinfo's usage page (zipinfo, unzip -Z): the same, then its
+  original authors' line (by Greg Roelofs and the Info-ZIP group);
 - unzip -v: instead of Info-ZIP's site for the latest sources and executables,
   problems go to whoever distributed the build (no address); and a line under
   the compilation options names the patches (Debian's build adds none there).
@@ -22,23 +24,24 @@ license.
  #endif /* !SFX */
  
 +/* h5box: an altered version, neither Info-ZIP's release nor Debian's (Info-ZIP
-+ * license, condition 3), so the banners of UnZip and ZipInfo say whose it is. */
-+#define H5BOX_MODIFIED "modified by h5box (Debian 6.0-31, ALT -O/-I patches).\
-+ Original by Info-ZIP."
++ * license, condition 3), so the banners of UnZip and ZipInfo say whose it is,
++ * and whose the original. */
++#define H5BOX_MODIFIED "modified by h5box (Debian 6.0-31, ALT -O/-I patches)."
 +
  #ifndef NO_ZIPINFO
  #ifdef VMS
     static ZCONST char Far ZipInfoExample[] = "* or % (e.g., \"*font-%.zip\")";
-@@ -313,7 +318,7 @@
+@@ -313,7 +318,8 @@
  #endif
  
  static ZCONST char Far ZipInfoUsageLine1[] = "\
 -ZipInfo %d.%d%d%s of %s, by Greg Roelofs and the Info-ZIP group.\n\
 +ZipInfo %d.%d%d%s of %s, " H5BOX_MODIFIED "\n\
++Original by Greg Roelofs and the Info-ZIP group.\n\
  \n\
  List name, date/time, attribute, size, compression method, etc., about files\n\
  in list (excluding those in xlist) contained in the specified .zip archive(s).\
-@@ -380,6 +385,9 @@
+@@ -380,6 +386,9 @@
     static ZCONST char Far CompileOptions[] =
       "UnZip special compilation options:\n";
     static ZCONST char Far CompileOptFormat[] = "        %s\n";
@@ -48,16 +51,16 @@ license.
  #ifndef _WIN32_WCE /* Win CE does not support environment variables */
     static ZCONST char Far EnvOptions[] =
       "\nUnZip and ZipInfo environment options:\n";
-@@ -580,7 +588,7 @@
+@@ -580,7 +589,7 @@
  #else /* !VMS */
  # ifdef COPYRIGHT_CLEAN
     static ZCONST char Far UnzipUsageLine1[] = "\
 -UnZip %d.%d%d%s of %s, by Debian. Original by Info-ZIP.\
-+UnZip %d.%d%d%s of %s, " H5BOX_MODIFIED "\
++UnZip %d.%d%d%s of %s, " H5BOX_MODIFIED " Original by Info-ZIP.\
  \n\n";
  # else
     static ZCONST char Far UnzipUsageLine1[] = "\
-@@ -591,10 +599,11 @@
+@@ -591,10 +600,11 @@
  # define UnzipUsageLine1v       UnzipUsageLine1
  #endif /* ?VMS */
  
@@ -72,7 +75,7 @@ license.
  
  #ifdef MACOS
  static ZCONST char Far UnzipUsageLine2[] = "\
-@@ -2680,6 +2689,9 @@
+@@ -2680,6 +2690,9 @@
            LoadFarStringSmall(CryptDate)));
          ++numopts;
  #endif /* CRYPT */

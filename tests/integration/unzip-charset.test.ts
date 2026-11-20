@@ -2,8 +2,9 @@
 // patches/infozip-unzip-default-charset.patch: without them a name that is not UTF-8 is tried as GB18030;
 // docs/userland.md). The zips are made here byte by byte, as Chinese Windows (GBK names, no UTF-8 flag), Linux and
 // macOS (UTF-8, flagged or not) and other tools make them, then listed (unzip -l, zipinfo) and extracted in a box
-// booted from the demo's root filesystem image; and the banners that mark this build as modified by h5box
-// (patches/infozip-unzip-this-is-h5box-unzip.patch). Skips itself without BusyBox and an unzip.wasm with -O in demo/apps.
+// booted from the demo's root filesystem image; and the banners that mark this build of unzip and zip as modified
+// by h5box (patches/infozip-unzip-this-is-h5box-unzip.patch, infozip-zip-this-is-h5box-zip.patch). Skips itself
+// without BusyBox and an unzip.wasm with -O in demo/apps.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -15,8 +16,11 @@ import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/bin:/bin', TERM: 'xterm-256color' };
 const ready = hasApp('busybox') && hasApp('unzip') && readFileSync(join(APPS_DIR, 'unzip.wasm')).includes('-O CHARSET');
-/** The banners of UnZip and ZipInfo end with this (patches/infozip-unzip-this-is-h5box-unzip.patch). */
-const MODIFIED = 'modified by h5box (Debian 6.0-31, ALT -O/-I patches). Original by Info-ZIP.';
+/** The banners of UnZip and ZipInfo say this (patches/infozip-unzip-this-is-h5box-unzip.patch), then whose the original is. */
+const MODIFIED = 'modified by h5box (Debian 6.0-31, ALT -O/-I patches).';
+/** And Zip's (patches/infozip-zip-this-is-h5box-zip.patch), under Info-ZIP's copyright line. */
+const ZIP_MODIFIED = 'modified by h5box (Debian 3.0-16 patches). Original by Info-ZIP.';
+const ZIP_COPYRIGHT = `Copyright (c) 1990-2008 Info-ZIP - Type 'zip "-L"' for software license.`;
 
 interface Entry {
   name: Uint8Array;
@@ -111,19 +115,37 @@ describe('unzip: names in other charsets', { skip: !ready && 'needs BusyBox and 
 
   it("is Info-ZIP's unzip (not BusyBox's applet), with -O and -I", async () => {
     const out = await sh('command -v unzip; readlink -f "$(command -v unzip)"; unzip -v | head -1; unzip -h | grep -c CHARSET; busybox unzip 2>&1 | head -1 | cut -d" " -f1');
-    assert.equal(out, `/usr/bin/unzip\n/usr/bin/unzip\nUnZip 6.00 of 20 April 2009, ${MODIFIED}\n2\nBusyBox\n`);
+    assert.equal(out, `/usr/bin/unzip\n/usr/bin/unzip\nUnZip 6.00 of 20 April 2009, ${MODIFIED} Original by Info-ZIP.\n2\nBusyBox\n`);
   });
 
-  it('is marked as modified by h5box, with no Info-ZIP or Debian address for its problems (Info-ZIP license, 3)', async () => {
+  it('is marked as modified by h5box, its original authors named, with no Info-ZIP or Debian address for its problems (Info-ZIP license, 3)', async () => {
     const usage = await sh('unzip');
     const version = await sh('unzip -v');
     const zipinfo = await sh('zipinfo');
-    assert.equal(usage.split('\n')[0], `UnZip 6.00 of 20 April 2009, ${MODIFIED}`);
-    assert.equal(zipinfo.split('\n')[0], `ZipInfo 3.00 of 20 April 2009, ${MODIFIED}`);
+    assert.equal(usage.split('\n')[0], `UnZip 6.00 of 20 April 2009, ${MODIFIED} Original by Info-ZIP.`);
+    assert.deepEqual(zipinfo.split('\n').slice(0, 3), [`ZipInfo 3.00 of 20 April 2009, ${MODIFIED}`, 'Original by Greg Roelofs and the Info-ZIP group.', '']);
     assert.match(version, /^UnZip [^\n]+\n\nReport problems with this build to whoever distributed it, not to Info-ZIP\nor Debian\.\n\n/);
     assert.match(version, /\n {8}\[patches: Debian 6\.0-31, ALT Linux -O\/-I \(Ubuntu 6\.0-31ubuntu1\), h5box\]\n/);
     for (const [what, text] of Object.entries({ unzip: usage, 'unzip -v': version, 'unzip -hh': await sh('unzip -hh'), zipinfo })) {
       assert.doesNotMatch(text, /info-?zip\.(org|sourceforge)|debian\.org|zip-bug|by Debian/i, what);
+    }
+  });
+
+  it('zip is marked so too, under Info-ZIP\'s copyright line, its license as it was (Info-ZIP license, 3)', async () => {
+    const version = await sh('zip -v');
+    const usage = await sh('zip -h');
+    assert.deepEqual(version.split('\n').slice(0, 5), [
+      ZIP_COPYRIGHT,
+      `This is Zip 3.0 (July 5th 2008), ${ZIP_MODIFIED}`,
+      'Report problems with this build to whoever distributed it, not to Info-ZIP',
+      'or Debian.',
+      '',
+    ]);
+    assert.match(version, /\nZip special compilation options:\n(\t[^\n]+\n)*\t\[patches: Debian 3\.0-16, h5box\]\n/);
+    assert.deepEqual(usage.split('\n').slice(0, 2), [ZIP_COPYRIGHT, `Zip 3.0 (July 5th 2008), ${ZIP_MODIFIED} Usage:`]);
+    assert.match(await sh('zip -L'), /^Copyright \(c\) 1990-2008 Info-ZIP\.  All rights reserved\.\n[^]*altered versions/);
+    for (const [what, text] of Object.entries({ 'zip -v': version, 'zip -h': usage, 'zip -h2': await sh('zip -h2') })) {
+      assert.doesNotMatch(text, /info-?zip\.(org|sourceforge)|debian\.org|zip-bug|, by Info-ZIP/i, what);
     }
   });
 

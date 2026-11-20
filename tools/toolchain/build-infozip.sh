@@ -21,8 +21,10 @@
 # patches/infozip-unzip-default-charset.patch: without them a name that is not
 # UTF-8 is tried as GB18030 (docs/userland.md). Last, in place of Debian's
 # banner, patches/infozip-unzip-this-is-h5box-unzip.patch marks it as h5box's
-# modified build, as the Info-ZIP license asks of altered versions. zip has
-# Debian's patches only, and its banners as Debian ships them.
+# modified build, as the Info-ZIP license asks of altered versions (condition
+# 3), its original authors still named. zip has Debian's patches, then
+# patches/infozip-zip-this-is-h5box-zip.patch marks it the same way (Debian
+# ships it with Info-ZIP's banners).
 set -eu
 
 zip_sha256=f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369
@@ -57,6 +59,10 @@ start=$(date +%s)
 cflags='-O2 -std=gnu89 -Wno-implicit-int -Wno-int-conversion -Wno-deprecated-non-prototype -I. -DUNIX -DLARGE_FILE_SUPPORT -DZIP64_SUPPORT'
 z=$(build zip https://downloads.sourceforge.net/project/infozip/Zip%203.x%20%28latest%29/3.0/zip30.tar.gz \
   "$zip_sha256" "$zip_debian" "$zip_debian_sha256" z)
+patch -s -p1 -d "$z" <"$here/patches/infozip-zip-this-is-h5box-zip.patch"
+# Its banners name the Debian version pinned above.
+grep -q "(Debian $zip_debian patches)" "$z/revision.h" && grep -q "\[patches: Debian $zip_debian, h5box\]" "$z/zip.c" ||
+  { echo "infozip-zip-this-is-h5box-zip.patch does not name Debian $zip_debian" >&2; exit 1; }
 (cd "$z" && sh unix/configure wali-cc "$cflags -DNO_BZIP2_SUPPORT" >"$out/configure-zip.log" 2>&1)
 # flags (written by configure) holds make assignments with quoted values, as unix/Makefile reads it.
 (cd "$z" && eval "make -f unix/Makefile zip $(cat flags)") >"$out/build-zip.log" 2>&1 || { tail -30 "$out/build-zip.log" >&2; exit 1; }

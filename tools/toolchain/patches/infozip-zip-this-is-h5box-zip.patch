@@ -1,0 +1,79 @@
+zip's banners for h5box's build (applied by build-infozip.sh after Debian's
+series), as infozip-unzip-this-is-h5box-unzip.patch does for unzip: the
+Info-ZIP license (condition 3) wants an altered version plainly marked as
+such, not taken for an Info-ZIP release, and not implying that Info-ZIP (or
+here Debian) supports it. Debian ships zip with Info-ZIP's banners; this build
+is neither (it is compiled for h5box with Debian 3.0-16's patches).
+
+- zip -v: "This is Zip 3.0 (July 5th 2008), modified by h5box (Debian 3.0-16
+  patches). Original by Info-ZIP.", and instead of the request to send bug
+  reports through Info-ZIP's site and of that site for the latest sources and
+  executables, problems go to whoever distributed the build (no address); a
+  line under the compilation options names the patches;
+- the head of the usage page (zip -h, zip with no arguments): the same mark.
+
+The copyright line above both ("Copyright (c) 1990-2008 Info-ZIP ...") and the
+license (zip -L) are as they were; only these texts change. h5box's changes
+are SPDX-License-Identifier: Apache-2.0 OR MIT; the files stay under the
+Info-ZIP license.
+
+--- a/revision.h
++++ b/revision.h
+@@ -24,6 +24,10 @@
+ #define VERSION "3.0"
+ #define REVDATE "July 5th 2008"
+ 
++/* h5box: an altered version, neither Info-ZIP's release nor Debian's (Info-ZIP
++ * license, condition 3), so the version and usage banners say whose it is. */
++#define H5BOX_MODIFIED "modified by h5box (Debian 3.0-16 patches). Original by Info-ZIP."
++
+ #define DW_MAJORVER    Z_MAJORVER
+ #define DW_MINORVER    Z_MINORVER
+ #define DW_PATCHLEVEL  Z_PATCHLEVEL
+@@ -44,7 +48,7 @@
+ /* lines in the array definitions below !!      */
+ extern ZCONST char *copyright[1];
+ extern ZCONST char * far swlicense[50];
+-extern ZCONST char * far versinfolines[7];
++extern ZCONST char * far versinfolines[4];
+ extern ZCONST char * far cryptnote[7];
+ 
+ #else /* DEFCPYRT */
+@@ -58,12 +62,11 @@
+ };
+ 
+ ZCONST char * far versinfolines[] = {
+-"This is %s %s (%s), by Info-ZIP.",
+-"Currently maintained by E. Gordon.  Please send bug reports to",
+-"the authors using the web page at www.info-zip.org; see README for details.",
+-"",
+-"Latest sources and executables are at ftp://ftp.info-zip.org/pub/infozip,",
+-"as of above date; see http://www.info-zip.org/ for other sites.",
++"This is %s %s (%s), " H5BOX_MODIFIED,
++/* h5box: not Info-ZIP's site or address (where Info-ZIP's own releases are), and
++ * no address: whoever ships this build answers for it. */
++"Report problems with this build to whoever distributed it, not to Info-ZIP",
++"or Debian.",
+ ""
+ };
+ 
+--- a/zip.c
++++ b/zip.c
+@@ -568,7 +568,7 @@
+ #ifdef VMS
+ "Zip %s (%s). Usage: zip == \"$ disk:[dir]zip.exe\"",
+ #else
+-"Zip %s (%s). Usage:",
++"Zip %s (%s), " H5BOX_MODIFIED " Usage:",
+ #endif
+ #ifdef MACOS
+ "zip [-options] [-b fm] [-t mmddyyyy] [-n suffixes] [zipfile list] [-xi list]",
+@@ -1145,6 +1145,8 @@
+ #if CRYPT && defined(PASSWD_FROM_STDIN)
+     "PASSWD_FROM_STDIN",
+ #endif /* CRYPT & PASSWD_FROM_STDIN */
++    /* h5box: the patches on Info-ZIP's source, in the order applied. */
++    "[patches: Debian 3.0-16, h5box]",
+     NULL
+   };
+ 
