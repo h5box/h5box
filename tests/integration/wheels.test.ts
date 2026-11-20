@@ -14,8 +14,9 @@ import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
+import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { checkWheel, csvText, entryData, readZip, recordHash, writeIndex, writeZip } from '../../tools/wheels.mjs';
-import { bootRootfs, hasApp, type TestKernel } from './helpers.ts';
+import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { BOX_WHEELS, installCheckUninstall, packageWheels, RECIPE_DIR, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' };
@@ -84,6 +85,46 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
       assert.match(out, new RegExp(`(^|\\n)${project} ok\\n$`), out);
     });
   }
+
+  it('mkrootfs --wheels numpy,pandas,python-dateutil,six warns of nothing: the image has all that pandas needs', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
+    // What the wheels warn of (not what a program package without node.jsexe does).
+    const warnings: string[] = [];
+    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w.replace(/ \S+\.whl /, ' '));
+    await rootfsEntries({ appsDir: APPS_DIR, wheels: ['numpy', 'pandas', 'python-dateutil', 'six'], onWarning });
+    assert.deepEqual(warnings, []);
+    await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pandas', 'python-dateutil'], onWarning });
+    assert.deepEqual(warnings, ['wheels: needs numpy, which the image does not have', 'wheels: needs six, which the image does not have']);
+  });
+
+  it('pandas and numpy: the libraries a process loads; each of their 64 extension modules imported, the 64th library is an ImportError and the interpreter goes on', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
+    const out = await sh(
+      t,
+      `python3 - <<'EOF'
+import importlib, os, sys
+SUFFIX = ".cpython-314-wasm32-linux-muslwali.so"
+def libraries():
+    return len({f for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None) or "").endswith(".so")})
+import numpy
+print("import numpy:", libraries())
+import pandas
+print("import pandas:", libraries())
+names = sorted(os.path.relpath(os.path.join(d, f), os.path.dirname(os.path.dirname(p.__file__)))[: -len(SUFFIX)].replace("/", ".")
+               for p in (numpy, pandas) for d, _, files in os.walk(os.path.dirname(p.__file__)) for f in files if f.endswith(SUFFIX))
+refused = []
+for name in names:
+    try:
+        importlib.import_module(name)
+    except ImportError as e:
+        refused.append(f"{name}: {e}")
+print(f"{len(names)} modules, {libraries()} loaded; refused: {refused}")
+print("goes on", sum(range(10)))
+EOF`,
+    );
+    console.log(out.replace(/^/gm, '    ').trimEnd());
+    const [numpy, pandas] = [/^import numpy: (\d+)$/m, /^import pandas: (\d+)$/m].map((re) => Number(re.exec(out)?.[1]));
+    assert.ok(numpy >= 2 && pandas > numpy && pandas <= 63, out);
+    assert.match(out, /^64 modules, 63 loaded; refused: \['[\w.]+: [^']*more than 63 libraries are loaded'\]\ngoes on 45\n$/m);
+  });
 
   it("pip lists them as installed by mkrootfs, takes them for installed, and uninstalls one without a trace", async () => {
     const list = await sh(t, 'pip3 list -v --disable-pip-version-check 2>/dev/null');

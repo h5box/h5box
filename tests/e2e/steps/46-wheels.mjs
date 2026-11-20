@@ -1,9 +1,9 @@
-// numpy in the browser, from its wheel (tools/toolchain/wheels/numpy.sh; the program package brings it in
-// demo/apps/wheels, never committed): into the demo's box and pip install, then import numpy and compute;
-// and a box booted from an image with numpy installed (mkrootfs --wheels), which imports it right away.
-// It reports the times of the import (the first in a box, then again), the memory of the process, how
-// many libraries it loads, and what the image sends for booting and for the import. Skipped without
-// python3 that loads extension modules, or without the wheel.
+// numpy and pandas in the browser, from their wheels (tools/toolchain/wheels/; the program package brings them in
+// demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import numpy and compute;
+// boxes booted from images with numpy, and with numpy and pandas, installed (mkrootfs --wheels), which import
+// them right away. It reports the times of the import (the first in a box, then again), the memory of the
+// process, how many libraries it loads, and what the image sends for booting and for the import. Skipped
+// without python3 that loads extension modules, or without the wheels.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,17 +18,33 @@ t = time.perf_counter()
 import numpy as np
 ms = (time.perf_counter() - t) * 1000
 m = np.arange(1.0, 10.0).reshape(3, 3) + np.eye(3)
-libs = lambda: sum(1 for m_ in list(sys.modules.values()) if (getattr(m_, "__file__", None) or "").endswith(".so"))
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
 loaded = libs()
 print(round(float(np.linalg.det(m)), 6), round(float(np.abs(np.fft.fft(m.ravel())).sum()), 6), np.random.default_rng(12345).random())
 status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
 print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with linalg, fft and random")
 `;
 const RESULT = /^-2\.0 109\.182268 0\.22733602246716966\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with linalg, fft and random\n$/;
+/** The same for pandas: a frame through to_csv and read_csv, groupby, rolling, a time zone. */
+const USE_PANDAS = `
+import io, sys, time
+t = time.perf_counter()
+import pandas as pd
+ms = (time.perf_counter() - t) * 1000
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
+loaded = libs()
+df = pd.DataFrame({"k": list("abcab") * 200, "v": range(1000)})
+back = pd.read_csv(io.StringIO(df.to_csv(index=False)))
+print(back.groupby("k")["v"].sum().to_dict(), back["v"].rolling(10).mean().iloc[-1], pd.Timestamp("2026-11-21", tz="Asia/Shanghai").tz_convert("UTC"))
+status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
+print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with read_csv, groupby and rolling")
+`;
+const RESULT_PANDAS = /^\{'a': 199600, 'b': 200000, 'c': 99900\} 994\.5 2026-11-20 16:00:00\+00:00\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with read_csv, groupby and rolling\n$/;
 
-export default async function ({ page, step, assert, has, capture, root, server, requested }) {
+export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');
-  const wheel = fs.existsSync(wheels) && fs.readdirSync(wheels).find((f) => /^numpy-.*\.whl$/.test(f));
+  const wheelOf = (project) => fs.existsSync(wheels) && fs.readdirSync(wheels).find((f) => new RegExp(`^${project}-.*\\.whl$`).test(f));
+  const wheel = wheelOf('numpy');
   if (!wheel || !(await has('/usr/bin/python3')) || !(await has('/bin/busybox'))) return;
   if (!fs.readFileSync(path.join(root, 'demo/apps/python3.wasm')).includes('call_side')) return;
   const sh = (script) => capture('/bin/busybox', ['sh', '-c', script]);
@@ -58,14 +74,19 @@ export default async function ({ page, step, assert, has, capture, root, server,
     }
   });
 
-  await step('numpy: a box booted from an image with it installed (mkrootfs --wheels) imports it right away; what the image sends', async () => {
-    // The demo's image and one with numpy, next to it under names of this run (another browser may share the tree).
-    // A file of this run in both: an image the same as the page's would get its chunks from the page's cache.
+  /**
+   * Boots a box from each image (kind -> the packages mkrootfs --wheels installs into the demo's image) and
+   * runs `uses` (kind -> the Python of it to run twice) after python3 -c pass; reports and returns, per
+   * kind, the time to a shell and the requests to the image by then, and asserts what each run prints.
+   */
+  const imageBoxes = async (images, uses) => {
+    // The images next to the page's, under names of this run (another browser may share the tree). A file of
+    // this run in each: an image the same as the page's would get its chunks from the page's cache.
     const run = randomBytes(4).toString('hex');
-    const names = { plain: `e2e-wheels-plain-${run}.h5img`, numpy: `e2e-wheels-numpy-${run}.h5img` };
+    const names = Object.fromEntries(Object.keys(images).map((kind) => [kind, `e2e-wheels-${kind}-${run}.h5img`]));
     const appsDir = path.join(root, 'demo/apps');
     for (const [kind, name] of Object.entries(names)) {
-      const entries = await rootfsEntries({ appsDir, wheels: kind === 'numpy' ? ['numpy'] : [] });
+      const entries = await rootfsEntries({ appsDir, wheels: images[kind] });
       entries.push({ path: '/etc/e2e-run', data: `${run}\n`, mode: 0o644 });
       fs.writeFileSync(path.join(root, 'demo', name), buildImage({ entries }).image);
     }
@@ -101,25 +122,40 @@ export default async function ({ page, step, assert, has, capture, root, server,
           const boot = sent.filter((s) => s.name === name);
           figures[kind] = { toShell: Math.round(r.toShell), first: boot[0]?.range, requests: boot.length, bytes: boot.reduce((n, s) => n + s.bytes, 0) };
           console.log(`  ${kind} image: shell after ${figures[kind].toShell} ms, ${boot.length} requests (${(figures[kind].bytes / 1048576).toFixed(2)} MiB) by then, the first ${figures[kind].first}`);
-          // Python first, so that what the import sends is numpy's.
+          // Python first, so that what the import sends is the package's.
           console.log(`  ${kind} image, python3 -c pass: ${(await exec(['/usr/bin/python3', '-c', 'pass'])).said}`);
-          if (kind !== 'numpy') continue;
+          if (!uses[kind]) continue;
           for (const when of ['first', 'again']) {
-            const x = await exec(['/usr/bin/python3', '-c', USE]);
-            assert.match(x.stdout, RESULT);
-            console.log(`  numpy image, python3 -c 'import numpy ...' (${when}): ${x.said}; ${x.stdout.split('\n')[1]}`);
+            const x = await exec(['/usr/bin/python3', '-c', uses[kind].code]);
+            assert.match(x.stdout, uses[kind].result);
+            console.log(`  ${kind} image, python3 -c 'import ${kind} ...' (${when}): ${x.said}; ${x.stdout.split('\n')[1]}`);
           }
         } finally {
           await page.evaluate(() => window.wheelbox.shutdown());
         }
       }
-      // The packages lengthen the image's index, which still comes with the first chunk.
-      assert.equal(figures.numpy.first, figures.plain.first);
+      return figures;
     } finally {
       server.off('request', count);
       for (const name of Object.values(names)) fs.rmSync(path.join(root, 'demo', name), { force: true });
       // The boxes of this step loaded the process worker's script: not the page's (run.mjs counts those).
       for (let i = requested.length - 1; i >= seen; i--) if (requested[i].endsWith('/process.worker.js')) requested.splice(i, 1);
     }
+  };
+
+  let plain;
+  await step('numpy: a box booted from an image with it installed (mkrootfs --wheels) imports it right away; what the image sends', async () => {
+    const figures = await imageBoxes({ plain: [], numpy: ['numpy'] }, { numpy: { code: USE, result: RESULT } });
+    // The packages lengthen the image's index, which still comes with the first chunk.
+    assert.equal(figures.numpy.first, figures.plain.first);
+    plain = figures.plain;
+  });
+
+  const PANDAS = 'pandas: a box booted from an image with numpy and pandas installed imports pandas right away and computes; what the image sends';
+  const missing = ['pandas', 'python_dateutil', 'six'].filter((p) => !wheelOf(p));
+  if (missing.length) return skip(PANDAS, `no wheel of ${missing.join(', ')} in demo/apps/wheels (a program package before apps-d4p)`);
+  await step(PANDAS, async () => {
+    const figures = await imageBoxes({ pandas: ['numpy', 'pandas', 'python-dateutil', 'six'] }, { pandas: { code: USE_PANDAS, result: RESULT_PANDAS } });
+    if (plain) assert.equal(figures.pandas.first, plain.first);
   });
 }

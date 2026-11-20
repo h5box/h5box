@@ -23,6 +23,9 @@ export const RECIPES: Record<string, string> = {
   markupsafe: join(import.meta.dirname, '../../tools/toolchain/wheels/markupsafe.sh'),
   pyyaml: join(import.meta.dirname, '../../tools/toolchain/wheels/pyyaml.sh'),
   numpy: join(import.meta.dirname, '../../tools/toolchain/wheels/numpy.sh'),
+  six: join(import.meta.dirname, '../../tools/toolchain/wheels/six.sh'),
+  'python-dateutil': join(import.meta.dirname, '../../tools/toolchain/wheels/python-dateutil.sh'),
+  pandas: join(import.meta.dirname, '../../tools/toolchain/wheels/pandas.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
@@ -41,15 +44,17 @@ export const recipeFiles = (): { path: string; data: string }[] =>
   Object.entries(RECIPES).map(([name, file]) => ({ path: `${RECIPE_DIR}/${name}.sh`, data: readFileSync(file, 'utf8') }));
 
 /**
- * A BusyBox shell script: pip installs `wheel` offline, the recipe's check() runs, pip uninstalls the
- * project, and what site-packages and /usr/bin hold then is what they held before.
+ * A BusyBox shell script: pip installs `wheel` offline, with what it needs from the same directory
+ * (pandas: numpy, python-dateutil, six), the recipe's check() runs, pip uninstalls all it installed,
+ * and what site-packages and /usr/bin hold then is what they held before.
  */
 export const installCheckUninstall = (project: string, wheel: string): string => `set -e
 before=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
-pip3 install -q --no-index ${BOX_WHEELS}/${wheel}
+had=$(pip3 list --format=freeze 2>/dev/null)
+pip3 install -q --no-index --find-links ${BOX_WHEELS} ${BOX_WHEELS}/${wheel}
 . ${RECIPE_DIR}/${project}.sh
 check
-pip3 uninstall -q -y ${project}
+pip3 uninstall -q -y $(pip3 list --format=freeze 2>/dev/null | grep -vxF "$had" | sed 's/==.*//')
 after=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
 [ "$before" = "$after" ] || { echo "left after pip uninstall:"; echo "$after" | grep -vxF "$before"; exit 1; } >&2
 `;
