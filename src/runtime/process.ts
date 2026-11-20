@@ -17,6 +17,10 @@ import { SIGNAL_POLL_IMPORT, SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../w
 // --- signal poll (end) ---
 import { Mem } from './mem.ts';
 import { RESTARTABLE, createWaliSyscalls, type WaliHost, type WaliImpl } from './wali/syscalls.ts';
+// --- dynamic loading (begin) ---
+import { DynamicLinker, receiveModules, type DlHost, type ForkDl } from './dl.ts';
+import { VAL_I32 } from '../wasm/module.ts';
+// --- dynamic loading (end) ---
 
 /** Thrown through the program's frames when execve() replaces the image. */
 class ExecUnwind {
@@ -58,6 +62,10 @@ const ASYNCIFY_STACK_BYTES = 1 << 20;
 const ARENA_CHUNK_BYTES = 1 << 16;
 /** setjmp() writes this word and then its slot's id at the start of the jmp_buf. */
 const JMP_MAGIC = 0x6a6d7062;
+// --- dynamic loading (begin) ---
+/** The slot id of a jmp_buf whose setjmp() was refused (a library without Asyncify was on the stack). */
+const JMP_REFUSED = 0xffffffff;
+// --- dynamic loading (end) ---
 
 interface JmpSlot {
   /** Saved call stack (a copy of the asyncify buffer at setjmp time). */
@@ -85,6 +93,9 @@ interface ForkState {
   arenaEnd: number;
   sigScratch: number;
   entry: Entry;
+  // --- dynamic loading (begin) ---
+  dl?: ForkDl;
+  // --- dynamic loading (end) ---
 }
 
 type Exports = Record<string, any>;
@@ -137,6 +148,12 @@ export class ProcessRuntime implements WaliHost {
   /** The runtime cleared the signal word; the next deliverSignals() sets it again. */
   private pollMuted = false;
   // --- signal poll (end) ---
+  // --- dynamic loading (begin) ---
+  /** The loader of this thread, for images that can load libraries (dl.ts); dlopen() and its family ask it. */
+  dl: DynamicLinker | null = null;
+  /** The system calls of this image, which libraries may import too. */
+  private wali: Record<string, WaliImpl> = {};
+  // --- dynamic loading (end) ---
 
   constructor(post: (msg: WorkerToKernel) => void, cpuCount: number) {
     this.post = post;
@@ -189,6 +206,11 @@ export class ProcessRuntime implements WaliHost {
     this.signalWord = msg.signalWord ?? 0;
     this.pollMuted = false;
     // --- signal poll (end) ---
+    // --- dynamic loading (begin) ---
+    // A new image has no libraries; the imports built next ask this loader.
+    receiveModules(msg.dl);
+    this.dl = msg.image.dl ? new DynamicLinker(this.dlHost()) : null;
+    // --- dynamic loading (end) ---
     const instance = new WebAssembly.Instance(msg.image.module, this.buildImports(msg));
     if (this.stats) {
       this.forkMark = hostNow();
@@ -215,10 +237,57 @@ export class ProcessRuntime implements WaliHost {
     // mutable i32 global (and usually exported as __stack_pointer).
     const sp = ex.__stack_pointer ?? (msg.image.globalExports[0] ? ex[msg.image.globalExports[0].name] : null);
     this.spGlobal = sp instanceof WebAssembly.Global ? sp : null;
+    // --- dynamic loading (begin) ---
+    // A thread loads what the process has loaded before it runs; a forked child once its memory is the parent's.
+    if (this.dl && msg.type !== 'fork') this.dl.attach(msg.type === 'thread' ? 'thread' : 'start');
+    // --- dynamic loading (end) ---
     // --- signal poll (begin) ---
     this.started = true;
     // --- signal poll (end) ---
   }
+
+  // --- dynamic loading (begin) ---
+  /** What the loader (dl.ts) gets of this runtime. */
+  private dlHost(): DlHost {
+    const rt = this;
+    const unimplemented = (name: string): WaliImpl => () => {
+      rt.warnOnce(`wali.${name}`, `unimplemented import wali.${name} of a library (returning ENOSYS)`);
+      return -E.NOSYS;
+    };
+    return {
+      get mem() {
+        return rt.mem;
+      },
+      get sys() {
+        return rt.sys;
+      },
+      get tid() {
+        return rt.tid;
+      },
+      get signalWord() {
+        return rt.signalWord;
+      },
+      exports: () => rt.exports,
+      table: () => {
+        if (!rt.table) throw new RuntimeFault('the program has no function table to load libraries into');
+        return rt.table;
+      },
+      stackPointer: () => rt.spGlobal,
+      mutableGlobals: () => new Set(rt.image.globalExports.map((g) => g.name)),
+      asyncState: () => (rt.asy ? rt.asy.get_state() : ASYNCIFY_NORMAL),
+      waliImport: (name, results) => rt.wrap(name, rt.wali[name] ?? unimplemented(name), results),
+      jmpImport: (name) => rt.wrap(name, rt.wali[name] ?? unimplemented(name), name.endsWith('setjmp') ? [VAL_I32] : []),
+      signalPoll: () => rt.signalPoll(),
+      tryMmap: (len) => rt.tryMmap(len),
+      post: (msg) => rt.post(msg),
+      log: (message) => rt.log(message),
+      phase: (name, ms) => rt.stats?.phase(name, ms),
+      fault: (message) => {
+        throw new RuntimeFault(message);
+      },
+    };
+  }
+  // --- dynamic loading (end) ---
 
   private buildImports(msg: StartMessage): WebAssembly.Imports {
     const image = msg.image;
@@ -227,6 +296,9 @@ export class ProcessRuntime implements WaliHost {
     slot(image.memoryImport.module)[image.memoryImport.name] = msg.memory;
 
     const wali = createWaliSyscalls(this);
+    // --- dynamic loading (begin) ---
+    this.wali = wali;
+    // --- dynamic loading (end) ---
     for (const imp of image.funcImports) {
       const mod = slot(imp.module);
       let impl: WaliImpl | undefined;
@@ -250,6 +322,18 @@ export class ProcessRuntime implements WaliHost {
       mod[SIGNAL_POLL_IMPORT] = () => this.signalPoll();
     }
     // --- signal poll (end) ---
+    // --- dynamic loading (begin) ---
+    // A call trampoline (CPython's, docs/dynamic-loading.md 第 7 条) calls a library's function from here:
+    // a missing argument is 0 and an extra one is dropped, where call_indirect would trap on the type.
+    if (imports.h5box && 'call_side' in imports.h5box) {
+      imports.h5box.call_side = (f: number, a: number, b: number, c: number): unknown => {
+        this.dl?.check();
+        const fn = this.table && f >>> 0 < this.table.length ? (this.table.get(f >>> 0) as ((...x: number[]) => unknown) | null) : null;
+        if (!fn) throw new RuntimeFault(`call_side: no function at table slot ${f >>> 0}`);
+        return fn(a, b, c);
+      };
+    }
+    // --- dynamic loading (end) ---
     return imports;
   }
 
@@ -263,6 +347,9 @@ export class ProcessRuntime implements WaliHost {
     const hasResult = results.length > 0;
     const wantBig = results[0] === VAL_I64;
     const restartable = RESTARTABLE.has(name);
+    // --- dynamic loading (begin) ---
+    const dl = this.dl;
+    // --- dynamic loading (end) ---
     return function (...args: (number | bigint)[]): unknown {
       rt.mem.refresh();
       for (let i = 0; i < args.length; i++) {
@@ -279,6 +366,10 @@ export class ProcessRuntime implements WaliHost {
         }
         break;
       }
+      // --- dynamic loading (begin) ---
+      // Back to the program: with what other threads loaded meanwhile (dl.ts).
+      if (dl !== null && !rt.unwinding) dl.check();
+      // --- dynamic loading (end) ---
       if (!hasResult) return undefined;
       if (typeof r !== 'number' || r !== r) r = -E.NOSYS;
       return wantBig ? BigInt(Math.trunc(r)) : r | 0;
@@ -406,6 +497,13 @@ export class ProcessRuntime implements WaliHost {
       this.warnOnce('fork-sig', 'fork() inside a signal handler is not supported');
       return -E.AGAIN;
     }
+    // --- dynamic loading (begin) ---
+    // The stack cannot be unwound through a library that did not go through Asyncify (dl.ts).
+    if (this.dl && (this.dl.sideDepth.value as number) > 0) {
+      this.warnOnce('fork-dl', 'fork() with frames of a library that did not go through Asyncify on the stack: ENOSYS');
+      return -E.NOSYS;
+    }
+    // --- dynamic loading (end) ---
     this.forkPhase(null);
     // The stack is saved in memory of the process's own: without room for it
     // (a memory limit, limits.ts), fork fails as Linux's does.
@@ -434,6 +532,9 @@ export class ProcessRuntime implements WaliHost {
       arenaEnd: this.arenaEnd,
       sigScratch: this.sigScratch,
       entry: this.entry,
+      // --- dynamic loading (begin) ---
+      dl: this.dl?.capture(),
+      // --- dynamic loading (end) ---
     };
   }
 
@@ -455,6 +556,10 @@ export class ProcessRuntime implements WaliHost {
     this.sigScratch = state.sigScratch;
     this.entry = state.entry;
     this.resumeValue = 0;
+    // --- dynamic loading (begin) ---
+    // The parent's libraries, at the same places, with the memory as the parent left it.
+    this.dl?.attach('fork', state.dl);
+    // --- dynamic loading (end) ---
     this.asy!.start_rewind(this.asyData);
   }
 
@@ -466,6 +571,17 @@ export class ProcessRuntime implements WaliHost {
     if (!asy) return 0;
     if (asy.get_state() === ASYNCIFY_REWINDING) return this.finishRewind();
     if (this.signalDepth > 0) return 0;
+    // --- dynamic loading (begin) ---
+    // The stack cannot be saved through a library that did not go through Asyncify: setjmp() returns 0
+    // without saving it, and a longjmp() to this jmp_buf ends the process saying why.
+    if (this.dl && (this.dl.sideDepth.value as number) > 0) {
+      this.warnOnce('setjmp-dl', 'setjmp() with frames of a library that did not go through Asyncify on the stack: refused');
+      this.mem.refresh();
+      this.mem.setU32(env, JMP_MAGIC);
+      this.mem.setU32(env + 4, JMP_REFUSED);
+      return 0;
+    }
+    // --- dynamic loading (end) ---
     this.pending = { kind: 'setjmp', env, saveMask };
     this.beginUnwind();
     return 0;
@@ -526,6 +642,11 @@ export class ProcessRuntime implements WaliHost {
   longjmp(env: number, value: number): never {
     if (!this.asy) throw new RuntimeFault('longjmp() needs a binary prepared with tools/prepare-wasm.mjs (asyncify)');
     const id = this.jmpId(env);
+    // --- dynamic loading (begin) ---
+    if (id === JMP_REFUSED) {
+      throw new RuntimeFault('longjmp() to a jmp_buf whose setjmp() was refused: a library that did not go through Asyncify was on the stack');
+    }
+    // --- dynamic loading (end) ---
     if (!this.jmp.has(id)) throw new RuntimeFault(`longjmp() to a jmp_buf that was never set (0x${env.toString(16)})`);
     throw new LongjmpUnwind(id, value);
   }
@@ -543,6 +664,10 @@ export class ProcessRuntime implements WaliHost {
     if (this.spGlobal) this.spGlobal.value = slot.sp;
     if (slot.mask !== null) this.sys.call(K.sigprocmask, A.SIG_SETMASK, BigInt(slot.mask));
     this.signalDepth = 0;
+    // --- dynamic loading (begin) ---
+    // The jump went over any library frames there were; setjmp() succeeds only without them.
+    if (this.dl) this.dl.sideDepth.value = 0;
+    // --- dynamic loading (end) ---
     this.unwinding = false;
     this.pending = null;
     this.resumeValue = jump.value === 0 ? 1 : jump.value;
@@ -568,6 +693,10 @@ export class ProcessRuntime implements WaliHost {
       const s = r as unknown as { signo: number; handler: number; oldMask: bigint; restart: boolean };
       ran = true;
       if (!s.restart) restart = false;
+      // --- dynamic loading (begin) ---
+      // The handler is the program's code: with what other threads loaded meanwhile (dl.ts).
+      this.dl?.check();
+      // --- dynamic loading (end) ---
       const fn = this.table ? this.table.get(s.handler) : null;
       if (!fn) throw new RuntimeFault(`signal ${s.signo}: handler ${s.handler} is not a function`);
       if (this.sigScratch === 0) this.sigScratch = this.mmap(4096);
@@ -598,6 +727,10 @@ export class ProcessRuntime implements WaliHost {
   private signalPoll(): void {
     this.mem.refresh();
     if (this.started && !(this.asy && this.asy.get_state() !== ASYNCIFY_NORMAL)) {
+      // --- dynamic loading (begin) ---
+      // The kernel may have set the word for this: another thread loaded libraries (kernel/dl.ts).
+      this.dl?.check();
+      // --- dynamic loading (end) ---
       this.deliverSignals();
       return;
     }
@@ -618,6 +751,9 @@ export class ProcessRuntime implements WaliHost {
   }
 
   exitThread(code: number): never {
+    // --- dynamic loading (begin) ---
+    this.dl?.detach();
+    // --- dynamic loading (end) ---
     this.sys.call(K.exit, code);
     throw new RuntimeFault('thread exit returned');
   }

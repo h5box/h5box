@@ -50,7 +50,21 @@ export interface WaliHost {
   hasFunction(index: number): boolean;
   /** fcntl's record locks belong to this thread, not to the process (the Node.js runtime's native library). */
   readonly threadLocks?: boolean;
+  // --- dynamic loading (begin) ---
+  /** The loader, in images that can load libraries (runtime/dl.ts). */
+  readonly dl?: DlImports | null;
+  // --- dynamic loading (end) ---
 }
+
+// --- dynamic loading (begin) ---
+/** What the four imports of dlopen() and its family call (runtime/dl.ts). */
+export interface DlImports {
+  dlopen(file: number, mode: number, search: number, registry: number): number;
+  dlsym(index: number, name: number, out: number): number;
+  dlerror(buf: number, cap: number): number;
+  dlclose(index: number): number;
+}
+// --- dynamic loading (end) ---
 
 export type WaliImpl = (...args: number[]) => number;
 
@@ -1191,22 +1205,25 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   // --- kernel gaps (end) ---
   // --- dynamic loading (begin) ---
   // dlopen() and its family (tools/toolchain/patches/wali-musl-dlopen.patch)
-  // ask the runtime through these four; there is no loader yet, so every
-  // dlopen() fails, with an error dlerror() reports (docs/dynamic-loading.md).
-  // The last error is this thread's: every thread has its own instance.
+  // ask the runtime through these four: the loader (runtime/dl.ts) in a program
+  // that can load libraries (wali-cc -rdynamic). One linked otherwise has no
+  // registry, so its dlopen() fails, with an error dlerror() reports. The last
+  // error is this thread's: every thread has its own instance.
+  const dl = host.dl ?? null;
   let dlError = '';
   const dlFail = (what: string): number => {
-    dlError = `${what}: dynamic loading is not supported yet`;
+    dlError = `${what}: dynamic loading is not set up in this program (link it with wali-cc -rdynamic)`;
     return -1;
   };
   // h5box_dlopen(file, mode, search, registry): the entry it loaded, or -1.
-  impl.h5box_dlopen = (file) => dlFail(str(file));
+  impl.h5box_dlopen = (file, mode, search, reg) => (dl ? dl.dlopen(file, mode, search, reg) : dlFail(str(file)));
   // h5box_dlsym(index, name, void **out): 0, or -1.
-  impl.h5box_dlsym = (_index, name) => dlFail(str(name));
-  impl.h5box_dlclose = () => dlFail('dlclose');
+  impl.h5box_dlsym = (index, name, out) => (dl ? dl.dlsym(index, name, out) : dlFail(str(name)));
+  impl.h5box_dlclose = (index) => (dl ? dl.dlclose(index) : dlFail('dlclose'));
   // h5box_dlerror(buf, cap): copies at most cap - 1 bytes and a NUL, clears
   // the error; its length, 0 if there is none.
   impl.h5box_dlerror = (buf, cap) => {
+    if (dl) return dl.dlerror(buf, cap);
     const bytes = utf8Encode(dlError);
     dlError = '';
     if (cap > 0) {

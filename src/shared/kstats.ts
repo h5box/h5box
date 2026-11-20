@@ -47,6 +47,13 @@ export const PROCESS_PHASES = [
   // fork(), child: waiting for the parent's memory, then rewinding into it.
   'fork.copy',
   'fork.resume',
+  // --- dynamic loading (begin) ---
+  // dlopen() that loaded something (runtime/dl.ts); a library compiled in a worker; one instantiated by a
+  // thread that catches up, starts or is a forked child.
+  'dl.open',
+  'dl.compile',
+  'dl.replay',
+  // --- dynamic loading (end) ---
 ] as const;
 export type ProcessPhase = (typeof PROCESS_PHASES)[number];
 

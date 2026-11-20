@@ -92,6 +92,10 @@ import { installWebCodecs } from './webcodecs.ts';
 import { CpuAccounting } from './acct.ts';
 import { Limits, type BoxLimits, type Grant, type GroupLimits, type ResourceGroup } from './limits.ts';
 // --- limits (end) ---
+// --- dynamic loading (begin) ---
+import { Libraries } from './dl.ts';
+import { installDlSyscalls } from './sys/dl.ts';
+// --- dynamic loading (end) ---
 
 export type SyscallHandler = (task: Task, ...args: any[]) => KValue | Promise<KValue>;
 
@@ -316,6 +320,14 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     return this.limits;
   }
   // --- limits (end) ---
+  // --- dynamic loading (begin) ---
+  /** The libraries processes have loaded (dl.ts). */
+  readonly libraries = new Libraries({
+    log: (level, m) => this.platform.log(level, m),
+    settle: (t) => this.updatePollWord(t),
+    yieldMacrotask: () => this.platform.yieldMacrotask(),
+  });
+  // --- dynamic loading (end) ---
 
   constructor(opts: KernelOptions) {
     this.limits = new Limits(this, opts.limits);
@@ -377,6 +389,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- webcodecs (begin) ---
     installWebCodecs(this);
     // --- webcodecs (end) ---
+    // --- dynamic loading (begin) ---
+    this.forkHooks.push((parent, child) => this.libraries.fork(parent.proc, child.proc));
+    this.exitHooks.push((proc) => this.libraries.release(proc));
+    installDlSyscalls(this);
+    // --- dynamic loading (end) ---
     if (opts.stats) this.timeCalls((this.stats = new KernelStats()));
     if (opts.audit) this.vfs.audit = this.audit = new Audit(this, opts.audit === true ? {} : opts.audit);
     // What every boot makes the same: snapshots are written as their difference from it.
@@ -811,7 +828,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       // The worker can serve another thread if this one is parked where it can unwind from without running any
       // of the program's code: not in user code, and not in an image that could catch it on the way (a catch_all).
       const server = task.server;
-      const unwinds = quiet && server && !task.proc.image?.info.exceptions;
+      const unwinds = quiet && server && !task.proc.image?.info.exceptions && !this.libraries.exceptions(task.proc);
       this.workers.giveBack(worker, unwinds ? () => server.release() : null);
     }
   }
@@ -861,6 +878,11 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       case 'log':
         this.platform.log('info', `[${task.tid}] ${msg.message}`);
         break;
+      // --- dynamic loading (begin) ---
+      case 'dl-module':
+        this.libraries.received(msg.module);
+        break;
+      // --- dynamic loading (end) ---
     }
   }
 
@@ -928,6 +950,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     proc.exe = image.path;
     proc.argv = argv;
     proc.env = env;
+    // --- dynamic loading (begin) ---
+    this.libraries.release(proc);
+    // --- dynamic loading (end) ---
     const name = argv[0] ?? image.path;
     proc.comm = name.slice(name.lastIndexOf('/') + 1).slice(0, 15);
     this.audit?.exec(proc);
@@ -959,6 +984,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
       nativeWaitAsync: image.script === undefined ? undefined : this.platform.nativeWaitAsync?.(),
       // --- nodejs (end) ---
       stats: this.stats?.thread(task, type),
+      // --- dynamic loading (begin) ---
+      dl: image.descriptor.dl ? this.libraries.modules() : undefined,
+      // --- dynamic loading (end) ---
     };
   }
 
@@ -974,7 +1002,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   private updatePollWord(task: Task): void {
     if (!task.pollWord) return;
     const pending = ((task.sigpending | task.proc.sigpending) & ~task.sigmask) !== 0n;
-    setPollWord(task, pending || task.proc.stopped);
+    // --- dynamic loading (begin) ---
+    // Or the kernel has asked it to take libraries another thread loaded (dl.ts).
+    setPollWord(task, pending || task.proc.stopped || this.libraries.poked(task));
+    // --- dynamic loading (end) ---
   }
   // --- signal poll (end) ---
 

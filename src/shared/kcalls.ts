@@ -171,6 +171,16 @@ export const K = {
   psem_getvalue: 183,
   copy_file_range: 184,
   // --- kernel gaps (end) ---
+  // --- dynamic loading (begin) ---
+  // The libraries a process has loaded (kernel/dl.ts, sys/dl.ts; the runtime's
+  // side in runtime/dl.ts): hold the content of an open file for the process,
+  // read it, wait for the process's other threads to take what was just
+  // loaded, and let go of content a failed dlopen() held.
+  dl_open: 190,
+  dl_read: 191,
+  dl_sync: 192,
+  dl_drop: 193,
+  // --- dynamic loading (end) ---
   // fstat and fstatat answered with the fields in a fixed order (an array of
   // numbers: packStat) instead of an object: no field names to encode and
   // decode, and only a plain array to allocate on either side. The object

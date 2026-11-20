@@ -82,7 +82,24 @@ export interface ModuleDescriptor {
   /** Checks for signals at loop headers (prepared by tools/prepare-wasm.mjs; kernel/sigpoll.ts). */
   signalPoll?: boolean;
   // --- signal poll (end) ---
+  // --- dynamic loading (begin) ---
+  /** Can load shared libraries: exports the registry of loaded libraries (runtime/dl.ts). */
+  dl?: boolean;
+  // --- dynamic loading (end) ---
 }
+
+// --- dynamic loading (begin) ---
+/** A shared library compiled by a process worker, which the kernel keeps (kernel/dl.ts) and hands to others. */
+export interface DlModule {
+  /** The kernel's id of the content it was compiled from. */
+  id: number;
+  module: WebAssembly.Module;
+  /** Result types of its function imports of module wali, by name. */
+  results: [string, number[]][];
+  /** Export names of its mutable globals. */
+  globals: string[];
+}
+// --- dynamic loading (end) ---
 
 export interface StartMessage {
   type: 'start' | 'exec' | 'fork' | 'thread';
@@ -119,6 +136,10 @@ export interface StartMessage {
   // --- nodejs (end) ---
   /** Present when kernel-call statistics are on (shared/kstats.ts). */
   stats?: ThreadStats;
+  // --- dynamic loading (begin) ---
+  /** For images that can load libraries: the compiled libraries the kernel has, which the worker need not compile. */
+  dl?: DlModule[];
+  // --- dynamic loading (end) ---
 }
 
 export interface GoMessage {
@@ -138,7 +159,11 @@ export type WorkerToKernel =
   /** A new process or thread (not an exec or a fork) is about to run its image: its CPU time counts from now (acct.ts). */
   | { type: 'started' }
   | { type: 'trap'; message: string; stack?: string }
-  | { type: 'log'; message: string };
+  | { type: 'log'; message: string }
+  // --- dynamic loading (begin) ---
+  /** A library this worker compiled, for the kernel to keep (kernel/dl.ts). */
+  | { type: 'dl-module'; module: DlModule };
+// --- dynamic loading (end) ---
 
 // --- node workers (begin) ---
 // Threads of JavaScript programs (sys/spawn.ts).

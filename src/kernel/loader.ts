@@ -13,6 +13,7 @@ import { isWasm, prepareModule, type WasmInfo } from '../wasm/module.ts';
 // --- signal poll (begin) ---
 import { SIGNAL_POLL_MODULE, SIGNAL_WORD_IMPORT } from '../wasm/module.ts';
 // --- signal poll (end) ---
+import { DL_REGISTRY } from './dl.ts';
 import type { Path } from './fs/file.ts';
 import type { Inode } from './fs/inode.ts';
 import type { Vfs } from './fs/vfs.ts';
@@ -170,6 +171,9 @@ async function compileImage(bytes: Uint8Array): Promise<ExecImage> {
     // --- signal poll (begin) ---
     signalPoll: info.imports.some((i) => i.module === SIGNAL_POLL_MODULE && i.name === SIGNAL_WORD_IMPORT),
     // --- signal poll (end) ---
+    // --- dynamic loading (begin) ---
+    dl: info.exports.some((e) => e.kind === 'global' && e.name === DL_REGISTRY),
+    // --- dynamic loading (end) ---
   };
   return {
     path: '',
