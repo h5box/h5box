@@ -113,7 +113,8 @@ export default async function ({ page, step, assert, has, root, url, requested }
             const res = await fetch(HTTPS + '/cgi-bin/sum', { method: 'POST', body: big });
             const said = (await res.text()).trim();
             console.log(said === big.length + ' ' + sum, 'down', Math.round(t1 - t0), 'ms, up', Math.round(performance.now() - t1), 'ms');
-            // What the server made of the upload when it is not what was sent (seen once in a while, not understood yet).
+            // What the server made of the upload when it is not what was sent. fetch takes a reset after the status
+            // as the end of a body without a length: an upload cut off shows as status 200 and an empty answer.
             if (said !== big.length + ' ' + sum) console.log('status', res.status, 'answer', JSON.stringify(said.slice(0, 300)), 'expected', big.length + ' ' + sum);
           })();`);
         const out = await sh(`${netVars(servers.target)}NODE_EXTRA_CA_CERTS="$CA" HTTPS="$HTTPS" WRONG_NAME="$WRONG_NAME" CA="$CA" OTHER_CA="$OTHER_CA" node ${NET_DIR}/case.js`);
