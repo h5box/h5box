@@ -602,7 +602,7 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pandas out/wheels  # 要 out/wheels 里已有 numpy 的 wheel；编 27 s、连预处理 57 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh python-dateutil out/wheels   # 纯 Python：下载、核对、check，不起镜像
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh six out/wheels
-PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pillow out/wheels  # 五个 C 库连同 Pillow：编 8–9 s
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pillow out/wheels  # 六个 C 库连同 Pillow：编 10–12 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh lxml out/wheels    # libxml2、libxslt、zlib 连同 lxml：编 26–30 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     # Rust：在 Rust 镜像里编 48 s、连预处理 76 s
 # out/wheels/pydantic-core.crates.txt：链进扩展的 crate 与许可

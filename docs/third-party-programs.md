@@ -75,10 +75,10 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `pandas-3.1.1-cp314-cp314-linux_wasm32_wali.whl` | pandas 3.1.1 与它捆绑的部分（下一段）；h5box 的三个补丁 `pandas-noexcept.patch`、`pandas-lazy-ctypes.patch`、`pandas-neri-schneider-license.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause（`LICENSE`）AND 捆绑件的许可；libc++ Apache-2.0 WITH LLVM-exception |
   | `python_dateutil-2.9.0.post0-py2.py3-none-any.whl` | python-dateutil 2.9.0.post0（纯 Python，PyPI 上发布的 wheel 原样；带一份 IANA 时区数据 `dateutil-zoneinfo.tar.gz`，公有领域） | BSD-3-Clause AND Apache-2.0（`LICENSE`：全部代码 BSD-3-Clause，2017-12-01 之后的贡献与改授权的另按 Apache-2.0） |
   | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
-  | `pillow-13.0.0-cp314-cp314-linux_wasm32_wali.whl` | Pillow 13.0.0；h5box 的补丁 `pillow-long-wider-than-ssize_t.patch`；静态链入 h5box 的 `ffmpeg/sjlj.c`（setjmp/longjmp 的运行时，Apache-2.0 OR MIT）与 libjpeg-turbo 3.2.1（只有 libjpeg 的 API 库，不带 SIMD、TurboJPEG）、libpng 1.6.59、FreeType 2.15.0（带 BDF、PCF 驱动，不带 HarfBuzz、Brotli、bzip2）、libwebp 1.6.0（带 mux、demux、sharpyuv）、zlib 1.4 | MIT-CMU（`LICENSE`）；libjpeg-turbo IJG（`LICENSE.md`、`README.ijg`；其中 BSD-3-Clause 的部分（TurboJPEG、构建系统）不在 wheel 里）；libpng libpng-2.0（`LICENSE`）；FreeType 按 FTL（`LICENSE.TXT` 让在 FTL 与 GPL-2.0 之间二选一，`docs/FTL.TXT`），BDF、PCF 驱动是 X11 式的许可（`src/bdf/README`、`src/pcf/README`）；libwebp BSD-3-Clause 与专利授权（`COPYING`、`PATENTS`）；zlib Zlib（`LICENSE`）；h5box 的 `sjlj.c` 与补丁里自有的部分 Apache-2.0 OR MIT（补丁改的文件仍是 Pillow 的许可） |
+  | `pillow-13.0.0-cp314-cp314-linux_wasm32_wali.whl` | Pillow 13.0.0；h5box 的补丁 `pillow-long-wider-than-ssize_t.patch`；静态链入 h5box 的 `ffmpeg/sjlj.c`（setjmp/longjmp 的运行时，Apache-2.0 OR MIT）与 libjpeg-turbo 3.2.1（只有 libjpeg 的 API 库，不带 SIMD、TurboJPEG）、libpng 1.6.59、FreeType 2.15.0（带 BDF、PCF 驱动，不带 HarfBuzz、Brotli、bzip2）、libwebp 1.6.0（带 mux、demux、sharpyuv）、OpenJPEG 2.5.4（只有库）、zlib 1.4 | MIT-CMU（`LICENSE`）；libjpeg-turbo IJG（`LICENSE.md`、`README.ijg`；其中 BSD-3-Clause 的部分（TurboJPEG、构建系统）不在 wheel 里）；libpng libpng-2.0（`LICENSE`）；FreeType 按 FTL（`LICENSE.TXT` 让在 FTL 与 GPL-2.0 之间二选一，`docs/FTL.TXT`），BDF、PCF 驱动是 X11 式的许可（`src/bdf/README`、`src/pcf/README`）；libwebp BSD-3-Clause 与专利授权（`COPYING`、`PATENTS`）；OpenJPEG BSD-2-Clause（`LICENSE`）；zlib Zlib（`LICENSE`）；h5box 的 `sjlj.c` 与补丁里自有的部分 Apache-2.0 OR MIT（补丁改的文件仍是 Pillow 的许可） |
   | `lxml-6.1.3-cp314-cp314-linux_wasm32_wali.whl` | lxml 6.1.3（sdist 里 Cython 3.2.9 生成好的 C）；静态链入 libxml2 2.15.4、libxslt 1.1.45（含 libexslt）、zlib 1.4；字符集用盒里解释器的 musl iconv，不带 libiconv | BSD-3-Clause（`LICENSE.txt`）与 `LICENSES.txt` 列的部分（ElementTree 的代码、CPython 的 difflib：PSF-2.0 等）；libxml2 MIT（`Copyright`；`dict.c`、`list.c` 是同类许可、各自的版权声明）；libxslt、libexslt MIT（`Copyright`）；zlib Zlib |
 
-  Pillow 的 wheel 照它在 PyPI 上的 wheel 的做法，把五个库的许可文件接在 `LICENSE` 后面（`.dist-info/licenses/LICENSE`），并写明 FreeType 按
+  Pillow 的 wheel 照它在 PyPI 上的 wheel 的做法，把六个库的许可文件接在 `LICENSE` 后面（`.dist-info/licenses/LICENSE`），并写明 FreeType 按
   FTL；FTL 要求在文档里写明用了 FreeType（NOTICE 的一句），libjpeg 的 IJG 许可要求写明“基于 Independent JPEG Group 的工作”（同上）。
   lxml 的 `LICENSES.txt` 本来就有它官方 wheel 所带的 zlib、libxml2、libxslt、libexslt 的许可（另列了 libiconv：这个 wheel 不带它）。
 
@@ -92,7 +92,7 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 
   每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
   编出的 wheel 里的 `.pyc` 是 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的，许可同那些源文件。
-  源码附件要带 sdist 与 C 库的发布包（libyaml；Pillow 的 libjpeg-turbo、libpng、FreeType、libwebp、zlib；lxml 的 libxml2、libxslt；
+  源码附件要带 sdist 与 C 库的发布包（libyaml；Pillow 的 libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib；lxml 的 libxml2、libxslt；
   地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`（Pillow 用到 `tools/toolchain/ffmpeg/sjlj.c`）；python-dateutil 与 six 是 PyPI
   上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
   `ff70335d…932a81`）。

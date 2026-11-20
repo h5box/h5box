@@ -194,9 +194,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
 | 四个 | 7,032,992（5,377,663） | 1,331（1,106） | 27,112,271 |
 | numpy、pandas、python-dateutil、six | 18,752,020（13,423,669） | 3,353（2,807） | 75,210,303（60,603,773） |
 | 七个 | 19,304,923（13,815,649） | 3,442（2,869） | 77,509,970 |
-| pillow | 1,700,934（1,070,225） | 220（122） | 4,995,040（3,365,526） |
+| pillow | 1,822,679（1,186,204） | 220（122） | 5,369,667（3,740,153） |
 | lxml | 1,778,275（1,626,725） | 138（109） | 6,151,201（5,806,016） |
-| pillow、lxml | 3,477,991 | 358 | 11,146,241 |
+| pillow、lxml | 3,588,887 | 358 | 11,520,868 |
 | jiter（Rust） | 196,029 | 15 | 601,284 |
 | pydantic、pydantic-core（Rust）、annotated-types、typing-extensions、typing-inspection | 2,038,244 | 178 | 7,469,302 |
 
