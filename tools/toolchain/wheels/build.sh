@@ -248,7 +248,8 @@ PY
 # cmake_lib <unpacked source> [CMake options]: a C library of the recipe's, built by
 # CMake for the box and installed into $work/deps: static, position-independent, its
 # symbols hidden (-fvisibility=hidden; linked into an extension module, not exported by
-# it), compiled with $LIB_CFLAGS besides. CMake finds the libraries and packages it
+# it), compiled with $LIB_CFLAGS besides; __FILE__ is relative to $work (the same wheel
+# from any output directory). CMake finds the libraries and packages it
 # looks for there only (the ones built before), and so does pkg-config from then on
 # (PKG_CONFIG_LIBDIR). Everything the build printed is in $work/<source's name>.log.
 cmake_lib() {
@@ -259,7 +260,7 @@ cmake_lib() {
   if ! { cmake -S "$lib" -B "$lib/build" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
     -DCMAKE_C_COMPILER=wali-cc -DCMAKE_CXX_COMPILER=wali-c++ -DCMAKE_AR="$(command -v llvm-ar)" \
     -DCMAKE_RANLIB="$(command -v llvm-ranlib)" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
-    -DCMAKE_C_FLAGS="-fvisibility=hidden ${LIB_CFLAGS:-}" -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_C_FLAGS="-fvisibility=hidden -ffile-prefix-map=$work/= ${LIB_CFLAGS:-}" -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_INSTALL_PREFIX="$work/deps" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_FIND_ROOT_PATH="$work/deps" \
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER "$@" &&
