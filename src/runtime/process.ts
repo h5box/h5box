@@ -267,6 +267,7 @@ export class ProcessRuntime implements WaliHost {
       get signalWord() {
         return rt.signalWord;
       },
+      module: () => rt.image.module,
       exports: () => rt.exports,
       table: () => {
         if (!rt.table) throw new RuntimeFault('the program has no function table to load libraries into');

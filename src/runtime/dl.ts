@@ -83,7 +83,8 @@ export interface DlHost {
   readonly sys: SyscallClient;
   readonly tid: number;
   readonly signalWord: number;
-  /** The main program's instance exports and function table. */
+  /** The main program's module, its instance exports and function table. */
+  module(): WebAssembly.Module;
   exports(): Record<string, any>;
   table(): WebAssembly.Table;
   stackPointer(): WebAssembly.Global | null;
@@ -142,6 +143,20 @@ export interface ForkDl {
   tls: number[];
   arena: [number, number];
 }
+
+/**
+ * What a main program exports, the same for each of its instances: its
+ * exported functions that its own table holds (name → slot), those it does
+ * not (sorted: entry 0 gives them slots in this order), its data symbols.
+ * Looking it up walks the table and every export (about 2 ms for 1,600
+ * exports): a worker does it once per program.
+ */
+interface MainScan {
+  slots: Map<string, number>;
+  extra: string[];
+  data: Map<string, number>;
+}
+const scans = new WeakMap<WebAssembly.Module, MainScan>();
 
 /** Modules this worker has, by the kernel's id: from its StartMessage, and those it compiled since. */
 const modules = new Map<number, Compiled | DlModule>();
@@ -222,10 +237,9 @@ export class DynamicLinker {
   private err = '';
   private syncing = false;
   // The main program, looked at when first needed.
-  private mainFn: Map<unknown, number> | null = null;
+  private main: MainScan | null = null;
+  /** Slots entry 0 gave the main program's exported functions its table does not hold. */
   private mainExtra = new Map<string, number>();
-  private mainData = new Map<string, number>();
-  private mainFuncs: string[] = [];
   // Thread-local blocks of this thread's libraries: the free part of the last chunk, and the chunks.
   private tlsPtr = 0;
   private tlsEnd = 0;
@@ -417,25 +431,34 @@ export class DynamicLinker {
 
   // --- entry 0: the main program ---------------------------------------------------------
 
-  /** Scans the main program: its table entries and its exported functions and data. */
-  private scanMain(): Map<unknown, number> {
-    if (this.mainFn) return this.mainFn;
-    const t = this.host.table();
-    const fn = new Map<unknown, number>();
-    for (let i = 0; i < t.length; i++) {
-      const f = t.get(i);
-      if (f && !fn.has(f)) fn.set(f, i);
+  /** What the main program exports (MainScan): this worker's earlier look at the same program, or a look now. */
+  private scanMain(): MainScan {
+    if (this.main) return this.main;
+    const module = this.host.module();
+    let scan = scans.get(module);
+    if (!scan) {
+      // Before any library grows it, the table holds the program's own entries only.
+      const t = this.host.table();
+      const fn = new Map<unknown, number>();
+      for (let i = 0; i < t.length; i++) {
+        const f = t.get(i);
+        if (f && !fn.has(f)) fn.set(f, i);
+      }
+      const mutable = this.host.mutableGlobals();
+      scan = { slots: new Map(), extra: [], data: new Map() };
+      for (const [name, v] of Object.entries(this.host.exports())) {
+        if (internal(name)) continue;
+        if (typeof v === 'function') {
+          const slot = fn.get(v);
+          if (slot === undefined) scan.extra.push(name);
+          else scan.slots.set(name, slot);
+        } else if (v instanceof WebAssembly.Global && !mutable.has(name)) scan.data.set(name, (v.value as number) >>> 0);
+      }
+      scan.extra.sort();
+      scans.set(module, scan);
     }
-    const mutable = this.host.mutableGlobals();
-    const funcs: string[] = [];
-    for (const [name, v] of Object.entries(this.host.exports())) {
-      if (internal(name)) continue;
-      if (typeof v === 'function') funcs.push(name);
-      else if (v instanceof WebAssembly.Global && !mutable.has(name)) this.mainData.set(name, (v.value as number) >>> 0);
-    }
-    this.mainFuncs = funcs.sort().filter((n) => !fn.has(this.host.exports()[n]));
-    this.mainFn = fn;
-    return fn;
+    this.main = scan;
+    return scan;
   }
 
   /**
@@ -476,14 +499,15 @@ export class DynamicLinker {
   }
 
   private commitMain(): void {
-    this.scanMain();
+    // Before the table grows (a first look walks it).
+    const { extra } = this.scanMain();
     const t = this.host.table();
     const exps = this.host.exports();
     const i32 = this.host.mem.i32;
     const base = Math.max(t.length, Atomics.load(i32, (this.reg + R_TABLE_TOP) >> 2));
     if (base > t.length) t.grow(base - t.length);
-    t.grow(this.mainFuncs.length);
-    this.mainFuncs.forEach((n, k) => {
+    t.grow(extra.length);
+    extra.forEach((n, k) => {
       t.set(base + k, exps[n]);
       this.mainExtra.set(n, base + k);
     });
@@ -501,16 +525,16 @@ export class DynamicLinker {
   }
 
   private replayMain(): void {
-    this.scanMain();
+    const { extra } = this.scanMain();
     const t = this.host.table();
     const exps = this.host.exports();
     const i32 = this.host.mem.i32;
     const base = i32[this.l(0, L_TABLE_BASE)];
     const end = i32[this.l(0, L_TABLE_END)];
     if (t.length > base) throw new LoadError(`the table is ${t.length} long, the registry says ${base}`);
-    if (base + this.mainFuncs.length !== end) throw new LoadError('the main program exports differ from the registry');
+    if (base + extra.length !== end) throw new LoadError('the main program exports differ from the registry');
     t.grow(end - t.length);
-    this.mainFuncs.forEach((n, k) => {
+    extra.forEach((n, k) => {
       t.set(base + k, exps[n]);
       this.mainExtra.set(n, base + k);
     });
@@ -744,15 +768,14 @@ export class DynamicLinker {
 
   private mainSymbol(name: string): number | null {
     const f = this.host.exports()[name];
+    const main = this.scanMain();
     if (typeof f === 'function' && !internal(name)) {
-      const fn = this.scanMain();
-      const slot = fn.get(f);
+      const slot = main.slots.get(name);
       if (slot !== undefined) return slot;
       this.ensureMain();
       return this.mainExtra.get(name) ?? null;
     }
-    this.scanMain();
-    return this.mainData.get(name) ?? null;
+    return main.data.get(name) ?? null;
   }
 
   private libSymbol(lib: Lib, name: string): number | null {
@@ -839,8 +862,7 @@ export class DynamicLinker {
           if (f && exps[n] === f) v = this.mainSymbol(n);
           for (const l of scope) if (v === null && f && l.exports[n] === f) v = l.funcSlot.get(n) ?? null;
         } else {
-          this.scanMain();
-          v = this.mainData.get(n) ?? null;
+          v = this.scanMain().data.get(n) ?? null;
           for (const l of scope) if (v === null) v = l.data.get(n) ?? (l.tls.has(n) ? l.tlsBase + l.tls.get(n)! : null);
         }
         // A symbol of the library itself (taken by address inside it) is set after instantiation.
