@@ -166,6 +166,86 @@ export function supportedTag(tag) {
   return abi === 'none' && anyPython;
 }
 
+/** The environment markers (PEP 508) of the box's python3; `extra` is none: no extras are installed. */
+const BOX_MARKERS = {
+  python_version: `3.${PY_MINOR}`,
+  python_full_version: `3.${PY_MINOR}.10`,
+  implementation_version: `3.${PY_MINOR}.10`,
+  implementation_name: 'cpython',
+  platform_python_implementation: 'CPython',
+  os_name: 'posix',
+  sys_platform: 'linux',
+  platform_system: 'Linux',
+  platform_machine: 'wasm32',
+  platform_release: '',
+  platform_version: '',
+  extra: '',
+};
+const VERSION_MARKERS = new Set(['python_version', 'python_full_version', 'implementation_version']);
+
+/**
+ * Whether a requirement's environment marker (the part of Requires-Dist after `;`, PEP 508) holds in the
+ * box. Versions compare by their numbers (3.14 > 3.9); one it cannot read holds (better a needless
+ * warning than a missed one).
+ */
+export function markerApplies(marker) {
+  const tokens = marker.match(/\s*(\(|\)|'[^']*'|"[^"]*"|===|==|!=|~=|<=|>=|<|>|[A-Za-z_][\w.]*|\S)/g)?.map((t) => t.trim()) ?? [];
+  let at = 0;
+  const version = (v) => (/^\d+(\.\d+)*/.exec(v)?.[0] ?? '').split('.').map(Number);
+  const cmp = (a, b) => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0) ? -1 : 1;
+    return 0;
+  };
+  const value = () => {
+    const t = tokens[at++];
+    if (t === undefined) throw new Error('marker ends early');
+    if (/^['"]/.test(t)) return { text: t.slice(1, -1) };
+    if (!(t in BOX_MARKERS)) throw new Error(`no marker ${t}`);
+    return { text: BOX_MARKERS[t], version: VERSION_MARKERS.has(t) };
+  };
+  const expr = () => {
+    if (tokens[at] === '(') {
+      at++;
+      const r = or();
+      if (tokens[at++] !== ')') throw new Error('no )');
+      return r;
+    }
+    const left = value();
+    let op = tokens[at++];
+    if (op === 'not' && tokens[at] === 'in') op = `not ${tokens[at++]}`;
+    const right = value();
+    if (op === 'in' || op === 'not in') return right.text.includes(left.text) === (op === 'in');
+    if (left.version || right.version) {
+      const [a, b] = [version(left.text), version(right.text)];
+      const c = cmp(a, b);
+      const results = { '==': c === 0, '===': left.text === right.text, '!=': c !== 0, '<': c < 0, '<=': c <= 0, '>': c > 0, '>=': c >= 0 };
+      if (op === '~=') return c >= 0 && cmp(a.slice(0, b.length - 1), b.slice(0, -1)) === 0;
+      if (op in results) return results[op];
+      throw new Error(`no operator ${op}`);
+    }
+    const results = { '==': left.text === right.text, '===': left.text === right.text, '!=': left.text !== right.text };
+    if (op in results) return results[op];
+    throw new Error(`${op} on strings`);
+  };
+  const and = () => {
+    let r = expr();
+    while (tokens[at] === 'and') at++, (r = expr() && r);
+    return r;
+  };
+  const or = () => {
+    let r = and();
+    while (tokens[at] === 'or') at++, (r = and() || r);
+    return r;
+  };
+  try {
+    const r = or();
+    if (at !== tokens.length) throw new Error(`more after ${tokens[at - 1]}`);
+    return r;
+  } catch {
+    return true;
+  }
+}
+
 /** The fields of a file in the email-header form of METADATA and WHEEL: name -> values. */
 export function headers(text) {
   const out = new Map();
@@ -424,9 +504,11 @@ export function installEntries(file, bytes, { site, prefix = '/usr', python }) {
   add(`${site}/${w.distInfo}/REQUESTED`, new Uint8Array(0), 0o644);
   record.push([`${w.distInfo}/RECORD`, '', '']);
   entries.push({ path: `${site}/${w.distInfo}/RECORD`, data: new TextEncoder().encode(csvText(record)), mode: 0o644 });
-  // What it needs that is not up to markers (pip resolves those; an image takes what it is given).
-  const requires = (w.metadata.get('Requires-Dist') ?? []).filter((r) => !r.includes(';')).map((r) => normalizeName(/^[A-Za-z0-9._-]+/.exec(r)?.[0] ?? r));
-  return { project: normalizeName(project), version: w.version, entries, requires };
+  // What it needs in the box: its requirements whose markers hold there (an image takes what it is given).
+  const requires = (w.metadata.get('Requires-Dist') ?? [])
+    .filter((r) => !r.includes(';') || markerApplies(r.slice(r.indexOf(';') + 1)))
+    .map((r) => normalizeName(/^[A-Za-z0-9._-]+/.exec(r)?.[0] ?? r));
+  return { project: normalizeName(project), version: w.version, entries, requires: [...new Set(requires)] };
 }
 
 /** Writes the static index of these wheels (see the head of this file) to `outDir`; `url`: where they are published. */

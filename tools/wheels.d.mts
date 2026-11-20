@@ -28,6 +28,8 @@ export function writeZip(entries: ZipEntry[]): Uint8Array;
 export function normalizeName(name: string): string;
 export function wheelName(file: string): { distribution: string; version: string; tags: string[] };
 export function supportedTag(tag: string): boolean;
+/** Whether a requirement's environment marker (PEP 508, after the `;`) holds in the box; one it cannot read does. */
+export function markerApplies(marker: string): boolean;
 export function headers(text: string): Map<string, string[]>;
 export function parseCsv(text: string): string[][];
 export function csvText(rows: string[][]): string;
@@ -61,7 +63,7 @@ export const INSTALLER: string;
 /**
  * What installing the wheel into an image puts there, as the box's pip would: image entries (site-packages, scripts,
  * .dist-info with INSTALLER, REQUESTED and RECORD), the project's normalized name, its version and what it needs
- * (Requires-Dist without a marker). Throws on a wheel checkWheel finds fault with.
+ * in the box (Requires-Dist whose marker, if any, holds there). Throws on a wheel checkWheel finds fault with.
  */
 export function installEntries(
   file: string,

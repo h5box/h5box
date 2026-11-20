@@ -214,8 +214,9 @@ const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
  * image's site-packages (`entries` has Python's library) as the box's pip would (tools/wheels.mjs
  * installEntries): each from the one wheel of its project in <appsDir>/wheels. Throws on a name without a
  * wheel there or with several, on a wheel the box cannot use (installEntries), on a file that another
- * package or the system has, and without Python in the image. A package that needs another (not up to a
- * marker) that the image does not have is a warning: pip would fetch it, an image takes what it is given.
+ * package or the system has, and without Python in the image. A package that needs another in the box
+ * (its marker, if any, holds there) that the image does not have is a warning: pip would fetch it, an
+ * image takes what it is given.
  */
 function wheelEntries(appsDir, names, entries, onWarning) {
   const dir = appsDir && path.join(appsDir, 'wheels');

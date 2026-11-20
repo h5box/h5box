@@ -166,7 +166,8 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
   镜像多 3,962,886 字节、449 个条目（量法与数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）：还没做。
 - 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
-  （不带条件的 `Requires-Dist`）镜像里没有时警告：pip 会去取，镜像只装点了名的。
+  （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
+  上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 
 各包让演示的镜像（`demo/apps` 是 apps-w15 的程序）大多少（压缩后的镜像字节、条目；内容是解开的字节）：

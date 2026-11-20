@@ -14,6 +14,7 @@ import {
   EXT_SUFFIX,
   INSTALLER,
   installEntries,
+  markerApplies,
   parseCsv,
   readZip,
   recordHash,
@@ -171,6 +172,29 @@ describe('wheels: installing into an image (installEntries)', () => {
       assert.deepEqual([hash, size], [recordHash(e.data), String(e.data.length)], p);
     }
     assert.ok(rows.some(([p]) => p === '../../../bin/demo'));
+  });
+
+  it('what a wheel needs in the box: Requires-Dist with the markers evaluated as for the box (pandas needs numpy only past a marker)', () => {
+    const needs = [
+      'numpy>=2.0.2; python_version < "3.14"',
+      'numpy>=2.3.3; python_version >= "3.14"',
+      'python-dateutil>=2.9.0',
+      "tzdata; sys_platform == 'win32'",
+      "tzdata; sys_platform == 'emscripten'",
+      'pytest>=8; extra == "test"',
+      'importlib-metadata; python_version < "3.10" and platform_system != "Windows"',
+      "typing_extensions; (python_version >= '3.8' or os_name == 'nt') and platform_machine == 'wasm32'",
+      'newer; python_full_version >= "3.14.1"',
+      'later; python_version > "3.9"',
+      'compatible; python_version ~= "3.11"',
+      'not-cp; implementation_name != "cpython"',
+      'contains; "linux" in sys_platform and "arm" not in platform_machine',
+      'unreadable; python_version >> "3"',
+    ];
+    const w = forgeWheel({ metadata: needs.map((r) => `Requires-Dist: ${r}\n`).join('') });
+    const r = installEntries(w.file, w.bytes, { site: SITE, python: 'python3.14' });
+    assert.deepEqual(r.requires, ['numpy', 'python-dateutil', 'typing-extensions', 'newer', 'later', 'compatible', 'contains', 'unreadable']);
+    assert.equal(markerApplies('python_version >= "3.14" or'), true, 'a marker it cannot read applies (warn rather than miss)');
   });
 
   it('a wheel the box cannot use, or one for another Python, is an error naming it', () => {
