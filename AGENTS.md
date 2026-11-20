@@ -157,7 +157,7 @@ flowchart TB
 - `docs/status.md`：功能现状、回归与各浏览器、与 BrowserPod 对照、性能与下载体积、已知限制、路线图；功能变化时改这里。
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
-- `docs/toolchain.md`：C 工具链运行手册（镜像、编译与预处理、各程序的构建、踩坑）；Rust 的在 `docs/toolchain-rust.md`。
+- `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、Python 的 C 扩展、踩坑）；Rust 见 `toolchain-rust.md`。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件工具与三种适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（二进制与源码两个附件）的组件、许可与构建提交；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1、2 步已做：工具链、运行时装载器）。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–3 步已做，wheel 是第 4 步）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -234,8 +234,8 @@ flowchart TB
 - 11-17 06:20 用户决定：演示镜像的 git 不改成默认单线程，`/dev/webcodecs` 默认开，工作站旧目录以后再清。
 - 11-17 用户决定（工作方式）：17:30 具体活儿都交给子代理/子会话，主会话只做规划、关键步骤、审查与合并；18:20 可以另开
   会话并行；19:25 起后续任务由主会话主动推进、不必逐波确认，合入 main 或遇到要拍板的取舍时汇报；11-20 05:00 最多三批并行。
-- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（先调研与原型）；下游提的四件随下一版做：
-  按端口停服务、agent 读文件能看图、预览页截图（DOM 重画，可后台打开）、unzip 认 GBK 文件名（默认按 GB18030 回退）。
+- 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–3 步已合入）；23:20 网关额度的
+  修复随后续版本发、不单发补丁版（现在只在内部用），演示更新到 v0.3.0。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
@@ -260,7 +260,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-w14.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
+  产物包 `w10/apps-w15.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的命令：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

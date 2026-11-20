@@ -19,6 +19,11 @@ Third-party material in this repository:
   LLVM Exceptions), and librsprobe.so contains Rust's standard library and
   the crates it is built from (MIT OR Apache-2.0, a few under other
   permissive licences; built with tools/toolchain/rust/).
+- The Python extension modules under tests/programs/bin/py/ are built from
+  tests/programs/py/ (see build.sh there) and take their C library and the
+  Python C API from the python3 that loads them. xxlimited.abi3.so is built
+  from Modules/xxlimited.c of CPython 3.14.10 (PSF-2.0, Copyright (c) 2001
+  Python Software Foundation); the others are this project's own code.
 - The files under tools/toolchain/patches/ are patches to third-party
   software. Each is licensed under the licence of the software it modifies
   (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH
