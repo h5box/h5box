@@ -24,6 +24,7 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 - **权限**：挂载时查 `queryPermission()`，不是 `granted` 就失败（`EACCES`，并说明要在用户手势里 `requestPermission`）；box 不弹任何提示。只读挂载（`{ readOnly: true }`）只要读权限。
 - **`local`**：`"node_modules"`、`"a/b"` 是从目录根起的路径，`"**/name"` 是任意深度叫这个名字的目录。见下文“留在本地的子目录”。
 - **卸载**：`box.unmount(path)` 或 box 里的 `umount`；打开着的文件全部写回后才放手。
+- **写要授予**：`{ writable: 'granted' }`：只有嵌入方给了授予的那条命令（`box.exec`、agent 会话的 `sh.run` 带 `writable`）能改，它一结束就收回；读不限。见下文“写要授予”。
 - **演示页**：Files 栏的“open a folder”（浏览器有 `showDirectoryPicker` 时出现）挂到 `/mnt/project`，`node_modules` 留在 box 里。
 - **自己写的句柄**：`handle` 也可以是嵌入方自己写的对象（`DirHandleLike`，文件在它自己的存储里），两种 box、用不用 frame 都行，见下文“自己写的目录句柄”。
 - **精简 box**（没有共享内存时）：同一个 `box.mount` 也能挂目录，句柄留在页面、经端口代做；语义的差别见 [lite.md](lite.md) 的“挂载目录”。
@@ -74,6 +75,7 @@ File System API 没有符号链接、硬链接、权限位、属主，不能设�
 | inode 号、链接数 | 每次挂载重新编号；文件 1 | 由簇号算出，重挂不变 | git 的索引在重新挂载后重新比对一次内容 |
 | `inotify` | box 自己的改动；外面的改动在浏览器有 `FileSystemObserver` 时也报（创建、删除、修改） | 只报本机的改动 | 盒内的开发服务器（Vite 等）能看到用户在编辑器里的保存 |
 | 只读挂载 | 写类操作 `EROFS` | 同左 | |
+| 写要授予的挂载（`writable: 'granted'`） | 没有授予的进程：同只读挂载，写类操作 `EROFS`；读照常 | — | 见“写要授予” |
 | `mmap` | 同外部存储：映射时读进来，`MAP_SHARED` 写回在 `msync`/`munmap` | — | |
 
 在本容器的真实 Linux（ext4）上核对：一个 `core.filemode=true` 的仓库（5 个普通文件、一个 `100755` 的脚本），把所有文件改成 `0644` 后 `git status` 只报那个脚本，改成 `0755` 后报全部 5 个普通文件。那个脚本由覆盖层补上执行位。不建议在用户的仓库里设 `core.fileMode false`：它写进用户的 `.git/config`，宿主上的 git 从此也不认执行位。
@@ -237,6 +239,44 @@ API 只能整文件替换：`createWritable()` 在文件旁写一个交换文件
 - 能不能放进 box 自己可持久化的那一层（没做，估计）：最省事的是让 `local` 的目录由 box 自己文件系统里的一个目录承担（例如 `/var/lib/h5box/local/<嵌入方给的键>/node_modules`，放在持久化的根下面），挂载时接上去，持久化已经会存它：约半天到一天（`LocalDirs` 改为指向一个已有目录、键由嵌入方给、重载后接回、Node 与浏览器重载的测试）。代价是每次同步把几十上百 MiB 写进 IndexedDB。
 - 为什么要它：`node_modules` 动辄上万个小文件，每个文件写回一次 `createWritable` 约 2 ms；放在磁盘上时 npm 建的 `.bin` 链接只在覆盖层里（卸载即丢，宿主上没有）。实测见下。
 
+## 写要授予：只有被授予的那条命令能改
+
+把用户的目录交给 AI 写的命令去改时，嵌入方要的往往是：**用户点了“允许”的那一条命令能写；它一结束，它留在后台的程序（`npm run dev &` 之类）再也写不进去**；读不限（预览的服务器要读）。挂载时声明“写要授予”，再在那一条命令上给授予：
+
+```js
+await box.mount('/mnt/project', { type: 'directory', handle }, { writable: 'granted' });
+await box.exec('npm test', { cwd: '/mnt/project' });          // 没有授予：读得到，改动一律 EROFS
+// 用户点了“允许”之后，只这一条带授予跑：
+const r = await box.exec('npm run fix', { cwd: '/mnt/project', writable: ['/mnt/project'] });
+r.writeBackErrors; // 授予期间写下、收回时没能写回存储的（"路径: 错误"）；没有就不在
+// agent kit 的会话（sh.run）与 bash 工具同样：sh.run(cmd, { writable }), kit.bash(cmd, { writable })（docs/agent.md）
+```
+
+- **选项**：`writable: 'always'`（默认，同以前）或 `'granted'`；与 `readOnly: true` 同时给是 `EINVAL`（Blob 的 `files` 本来只读，给 `'granted'` 也是 `EINVAL`），别的值 `EINVAL`。来源不限：本地目录、OPFS（目录句柄或 `{ type: 'opfs' }`）、自己写的句柄、Node 的宿主目录。`MountInfo.writable` 是 `'always'`、`'granted'` 或 `'never'`（只读挂载）。`/proc/mounts` 照旧显示 `rw`：那是全局的样子，能不能写看调用者。
+- **授予给谁**：一条命令的进程组（内核的命令组，[limits.md](limits.md) 的“命令的上限”那套记账：这条命令起的进程以及它们再起的，`setsid` 的、双重 fork 后被 1 号进程收养的、`nohup` 的都在组里）。
+  - `box.exec(cmd, { writable })`、`box.run(path, args, { writable })`：这次起的组，到根进程退出为止。
+  - agent kit 的 `sh.run(cmd, { writable })`（`box.startCommand(shell, limits, writable)`）：这条命令的组，**加上会话 shell 自己**在这条命令开着的期间：内建命令和重定向（`echo x > /mnt/a`、`: > /mnt/b`）是 shell 进程自己做的，它不在命令组里（内核看它的 `childGroup`）。
+- **`writable` 写挂载点**（`box.mount` 给的路径；相对路径按根算），整个挂载一起授予，没有子目录粒度。不是外部存储的挂载点 → `EINVAL`（`box.exec` 不起这条命令，`sh.run` 不跑它、会话照旧）；挂载本来就随便写的（`'always'`）→ 不起作用也不报错；命令开始之后才挂上的（包括卸载后在同一处重挂的）不在授予里。
+- **收回**：`box.exec` 在它的 Promise 落定之前，`box.run` 在 `exited` 落定之前（都是根进程退出时）；`sh.run` 在它的 Promise 落定之前（`box.endCommand()`）。收回分三步，都完成了 Promise 才落定，所以嵌入方拿到结果的那一刻授予已经不在、授予期间写下的已经在存储上：
+  1. 组里各进程的共享可写映射里改过的写回（这时它们还有授予）；
+  2. 撤掉授予：从此这些进程（和这条命令开着期间的 shell）对这个挂载的改动都是 `EROFS`；
+  3. 把这个挂载上排着的改动做完，再把每个开着的文件还压着、本来要到最后一次 `close` 才写回的数据写回（“写入”一节的写回句柄）。只看挂载不看是谁的：会话 shell 留着的描述符、同时带着这个挂载的授予的另一条命令开着的文件，也在这时提前写回一次（不影响它接着写）。
+- **收回之后（以及从来没被授予的进程）**对这个挂载的一切改动以 **`EROFS`** 失败，同只读挂载，存储驱动一次改动都收不到：打开来写（`O_WRONLY`、`O_RDWR`、`O_TRUNC`、`O_CREAT` 新建）、建文件、删除、改名（源或目的在这个挂载上；跨挂载的 `mv` 是复制再删，删的那一步 `EROFS`）、建目录、硬链接与符号链接、`truncate`、`chmod`、`chown`、`utimensat`（`touch`）；**已经打开的描述符**的 `write`、`pwrite`、`writev`、`ftruncate`、`fallocate`、`copy_file_range`、`sendfile`；共享可写映射的 `msync` 报 `EROFS`，`munmap` 与进程退出丢掉改过的；`access(W_OK)` 是 `EROFS`。读、`stat`、列目录、执行、inotify 不受影响。
+- **按此刻是谁在调用判**：描述符可以被继承到别的组，每次系统调用都按调用进程所在的组（和它开着的命令组）判，不看描述符是谁开的。例：`exec 3>/mnt/c` 让会话 shell 留着 fd 3，下一条没有授予的命令里 `echo y >&3`（shell 自己写）、外部程序往继承来的 fd 3 写，都是 `EROFS`；再下一条带授予的命令里又能写。
+- **嵌入方自己的调用不受限**：`box.writeFile`、`createDirectory`、`remove`、`rename`、`chmod`、`symlink`、`openFile`/`createFile` 的写、上传等，以及 agent kit 的文件工具（`kit.files`、`write_file`、`edit_file`，它们走这些接口）。这是受信的一侧自己的动作，要不要先问用户由嵌入方决定。所以“写要授予”不是“对谁都只读”：给模型的文件工具照样改得了，要拦就别把它们交给模型，或者在交给 box 之前自己问。
+- **内核与 API 起的辅助进程**：`box.mount()` 读 git 索引的 git（`ls-files -s -z`、`cat-file --batch`，带 `GIT_OPTIONAL_LOCKS=0`，`readGitIndex()` 同）和出站网络的 tlsproxy 都没有授予，也都不写挂载（测试守着：带 `git` 挂上一个仓库再读一遍索引，存储一次改动也收不到）。所以没有为辅助进程开例外；以后要写挂载的辅助进程，由嵌入方给它的那条命令授予。
+- **没经命令组起的进程**：嵌入方终端里的交互 shell（`createTerminal` 加不带 `writable` 的 `box.run`）没有授予，对这种挂载是只读的。没有“给某个进程长期授予”的接口；要一个能写的终端，就给那次 `box.run` 带 `writable`，授予到它退出。
+- **卸载**：相关的授予一并清掉（box 里的程序自己 bind 出来的同一存储也不再有任何授予）；之后在同一处再挂的是新挂载，不在任何已有的授予里。
+- **快照与回滚、`box.invalidate()`**：行为不变。快照不含外部挂载；回滚默认先结束全部进程，带授予的命令的根进程就此退出，授予照常收回、写回。
+- **写回失败**（用户收回了权限、磁盘满、文件在外面被删）：同“写入”一节，这次没写回的数据丢弃、文件回到存储上的样子；结果里列出，不吞：`ExecResult.writeBackErrors`、`ExitStatus.writeBackErrors`、`ShellResult.writeBackErrors`、`box.endCommand()` 的 `writeBackErrors`，每项是 `挂载点/路径: 错误`；agent kit 的 bash 工具在输出后告诉模型哪个文件没存上（`isError: true`）。
+- **各驱动的差别**：本地目录、OPFS 的目录句柄、自己写的句柄（`localdir.ts`）的写入压在内存里，平时到最后一次 `close` 才写回，所以收回时的第 3 步要写回；`{ type: 'opfs' }`（同步访问句柄）和 Node 的宿主目录直接写进存储，第 3 步没有压着的。在授予期间删掉、而还开着的文件，OPFS 与宿主目录要挪进 `.h5box-trash` 等最后一次 `close`：这种挂载上那时不删（`close` 可能在收回之后），留到卸载时删（卸载是嵌入方的动作）。
+- **精简 box**：同样的选项与可观察的行为，授予只在那一次命令行期间有效，见 [lite.md](lite.md) 的“挂载目录”。
+- **远程通道与 frame**：服务器一侧的 `RemoteToolkit` 不能带 `writable`（`not_allowed`，[agent-remote.md](agent-remote.md)）：授予由页面一侧的嵌入方决定，服务器不能凭一条消息给自己授权。frame 模式下选项原样经 frame 传过去；frame 里的内核比 h5box.js 旧、不认这个选项时，`box.mount(…, { writable: 'granted' })` 卸掉它并以 `EOPNOTSUPP` 拒绝（旧内核把它当成 `readOnly`，挂着的那一会儿是只读的，不会悄悄变成没有限制）。精简 box 的 Worker 同样。
+- **审计**：开着时，`command` 事件带 `writable`：这条命令有效的授予的挂载点（[audit.md](audit.md)）。
+- **`local` 子目录**（“留在本地的子目录”）在 box 的内存里，是另一个文件系统，不在授予管的范围内：谁都能写，它们本来也不到用户的磁盘上。
+- **怎么做到的**：判断只有一处，`SuperBlock.ungranted(proc)`（`src/kernel/fs/inode.ts`）：这个文件系统要授予、调用者是一个进程、它的组和它开着的命令组都不在授予里。每个改动在碰到 `ExtFs` 之前都问它：按路径的（建、删、改名、链接、打开来写）经 `Vfs.readOnlyAt`，属性的经 `Vfs.chmod`、`chown`、`utimes`、`access`，已打开的普通文件的写与改长短经 `Limits.fitWrite`、`fileSizeTo`（`RLIMIT_FSIZE` 本来就在那里按调用者判，write、pwrite、writev、sendfile、copy_file_range、ftruncate、truncate、fallocate 都过），共享映射的写回经 `Mm`。授予在命令组上（`ResourceGroup.grants`）与文件系统上（`SuperBlock.grants`），收回是 `Limits.revoke`，写回是 `ExtFs.writeBack()`。
+- **开销**：没有声明“写要授予”的挂载和内存文件系统，每次检查只多一次 `grants === null` 的判断。Node 22（本机 4 核容器）`dd if=/dev/zero bs=1M count=64` 各 7 次、两轮，中位数（ms）：改动前 tmpfs 275 / 301、宿主目录的挂载 172 / 175；改动后 tmpfs 294 / 274、宿主目录的挂载 175 / 174，写要授予的挂载（带着授予）170 / 171。差别在两轮之间的起伏之内。
+
 ## 性能
 
 Chromium 153，本容器（4 核），持久配置里的 OPFS 目录句柄走异步接口（与本地目录同一条路；真实磁盘上的写入要不到权限，没量）。单次运行，作量级参考。
@@ -292,7 +332,7 @@ Chromium 153 实测：
 
 - box 能碰到的只有用户选的那个目录及其下：路径是名字数组，从所选句柄一级级 `getDirectoryHandle`/`getFileHandle` 下去，API 不接受 `..`、`/`；宿主上的符号链接在 API 里看不到，跟不出去。frame 模式下页面再校验一遍 frame 发来的每个名字。
 - 权限由用户在浏览器里给（选择器、权限提示），box 只能用、不能要；用户在地址栏收回权限后，box 的操作得 `EACCES`，不会卡住（假句柄上验证：收回写权限后写得 `EACCES`、读照常，收回全部后读写都 `EACCES`，命令几秒内结束；无头 Chromium 里没有写权限的真实目录上 `createWritable()` 立即以 `NotAllowedError` 失败，没有等待）。
-- box 里是 root，能读写、删除这个目录里的一切（包括 `.git`）。要防 agent 误删，挂只读，或者让它在副本上干。
+- box 里是 root，能读写、删除这个目录里的一切（包括 `.git`）。要防 agent 误删，挂只读、挂成写要授予（只有嵌入方放行的那条命令能改，见“写要授予”），或者让它在副本上干。
 - box 不往目录里写用户没要求的东西：删除打开着的文件不用回收站（留在内存里），判断大小写不建探测文件，覆盖层（执行位、链接）不写盘。只读挂载什么都不建、不改：用一个拒绝一切写入的句柄测过（读文件、跟随链接、`git status`、`git log`、读索引播种都照常，建、写、移、删的调用一次也没有，整棵树包括 `.git` 逐字节不变）。读写挂载上会短暂出现在用户目录里的只有这些中间产物：
   - `<名字>.crswap`：Chromium 写回一个文件时的交换文件（`createWritable()` 到 `close()` 之间）。用户在写回的那几毫秒里看得到；大文件的 writer 一直开着时（攒满 8 MiB 之后，到关闭为止）一直看得到；浏览器在写回中途崩溃时可能残留（是 Chromium 的文件，box 不认也不删）。box 的列表里滤掉了它。
   - `.h5box-<8 个字母数字>`：只在大小写不敏感的盘上、只改大小写的改名（`mv readme README`）时，两步改名之间的临时名，几毫秒；页面在两步之间关掉会留下它（内容完整，改回原名即可）。
@@ -306,6 +346,7 @@ Chromium 153 实测：
 - 符号链接和执行位只存在于 box 的视图里：仓库里跟踪着的已由 git 索引补上，自己 `ln -s`、`chmod +x` 的也能用、能提交，但磁盘上没有，用户那边的 git 会看到差异；不要为了“修好”它们去改 git 的配置（`core.fileMode`、`core.symlinks`）。
 - `node_modules`（以及挂载时指定的目录）在 box 的内存里，不在磁盘上：卸载或刷新页面就没了，要重新安装。
 - 不要做：在挂载上 `rm -rf` 大目录前不先看清楚（删的是用户的文件）；把大文件或大量小文件写进挂载（慢，构建产物放 `/tmp` 或留在本地的目录）；依赖 `touch` 改时间。
+- 挂载可能要用户允许才能改：改动报 `Read-only file system` 而读得到时，是这条命令没得到允许，不是磁盘坏了；说明要改什么，等用户允许，别绕道（在别处改好再拷回去也拷不回）。后台留着的进程（开发服务器）在命令结束后写不进挂载，生成的东西放 `/tmp`。
 
 ## 限制
 
@@ -324,4 +365,5 @@ Chromium 153 实测：
 - `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；目录在外面被换掉（观察者报告的与按时钟的，读过的下级与 inotify 一起）、box 自己建和挪的几百个目录报回来时不列目录、文件在外面变了而 box 先打开了它（git 索引照样重读）；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒，`getFile()` 给的克隆不了时 `EIO` 而不是挂着）；`H5Box` 的内核在端口后面（同浏览器里不用 frame）时自己写的句柄由页面经端口代做：读、写、改名、删、只读子树 `EROFS`、`invalidate()`，卸载、被内核拒绝、关掉 box 后放开，权限不足以 `H5BoxError` 拒绝，（冒充的）浏览器句柄照旧交进去克隆。
 - `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
 - `tests/unit/localdir.test.ts` 里的 `invalidate`：返回后立刻 `ls`、`stat`、读到新内容（打开着的、快照是副本的文件也是）；目录与 `recursive` 的范围；box 不认识的深处路径；目录变成文件；50 与 2000 个文件时之后的一次查找都只列三次、取十次大小，标记本身与其后 150 ms 内零次调用；inotify 看着的目录不经访问就收到创建与修改；box 正在写的文件照旧以 box 的为准；正在列的目录在 `invalidate()` 之后再访问时重列。
+- 写要授予（`tests/integration/mount-grants.test.ts`，Node）：两种存储各一遍（宿主目录，驱动记下收到的每个改动；用户磁盘的假句柄，记下落到磁盘上的每个改动）。没有授予的命令（`box.exec` 与会话）跑一整组改动：`touch`（新、旧、`-c -d`）、`>`、`>>`、`: >`、`exec 3>>`、`mkdir`、`rmdir`、`rm`、`mv`（内部、进、出）、`ln`、`ln -s`、`chmod`、`chown`、`truncate`、`dd conv=notrunc`、`cp`、`access(W_OK)`、`gaps map`（共享映射加 `msync`）、Python 的 `os.replace` 与 `open(..., 'r+')`：每一步 `EROFS`，记录里一次改动都没有，读、`ls`、`grep -r` 照常；带授予的同一组全部成功、存储与预期相符。收回：会话的命令、`box.exec`、`setsid`、双重 fork 各留下一个后台任务（留着的描述符、到那时才关的文件、再打开来追加、共享映射）：落定时授予期间写的已在存储上，之后每一种都失败、记录不再增加。会话 shell 的内建命令与重定向在授予的命令里能写，下一条不能（shell 自己写、外部程序继承了写 `exec 3>` 留下的描述符都是 `EROFS`），再下一条带授予的又能写。两个会话、会话加 `box.exec`、一个挂载同时授予两条命令（先结束的不影响另一条）。没有授予的 `httpd` 读挂载、经 Portal 取到。嵌入方的接口与 agent 的文件工具照常改；带 `git` 挂上仓库再读一遍索引，记录为空。`EINVAL`（`readOnly` 加 `granted`、不认的值、不是挂载点）、`'always'` 的挂载不受影响、命令开始后重挂的不在授予里；写回失败出现在 `box.exec`、`sh.run` 的结果与 bash 工具的输出里；审计的 `command` 事件带 `writable`。`tests/unit/localdir.test.ts`：比 h5box.js 旧的内核（把选项当 `readOnly`、不说 `writable`）上卸掉并 `EOPNOTSUPP`。`tests/e2e/steps/76-mount-grants.mjs`（三种浏览器）：OPFS 的目录句柄（不用 frame 与 frame 模式）和 `{ type: 'opfs' }`，`box.exec` 带与不带授予、留下的后台任务、agent 会话的 `sh.run`。
 - `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；两个目录在外面用改名互换后 box 读到新的（Chromium 是拖进来的真实目录，本进程改名、观察者报告；Firefox、WebKit 是页面用 move() 改名的 OPFS 目录，按时钟重查），记下浏览器报告的记录；frame 模式经页面代理；自己写的句柄（`tests/e2e/memory-dir.mjs`，与 `56-lite-mount` 共用）在不用 frame 与 frame 模式下各一遍：页面经端口代做（`served` 为 1，卸载后 0）、列目录与 `stat` 不读文件（`getFile` 0 次）、读、写、追加、改名、删、只读子树 `EROFS`（shell 与 `writeFile`）、页面写的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，记下用时）、卸载后句柄不再被调用；卸载。Chromium 153 本容器：`invalidate()` 加 `cat` 7–12 ms，整轮不用 frame 1.3 s、frame 1.5 s。

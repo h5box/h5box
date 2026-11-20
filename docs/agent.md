@@ -38,6 +38,7 @@ const r = await box.exec('make test', { cwd: '/root/proj', timeoutMs: 60_000 });
 | `onStdout`、`onStderr` | 输出一到就回调，给的是全部输出，不受上限截断 |
 | `encoding: 'buffer'` | stdout、stderr 以 `Uint8Array` 原样返回（二进制输出） |
 | `shell` | 字符串命令用的 shell，默认 `/bin/sh` |
+| `writable` | 写要授予的挂载（`box.mount(…, { writable: 'granted' })`）的挂载点：这条命令和它起的进程能改它们，到命令结束为止；结束时收回，授予期间写的在结果落定前写回，没能写回的列在 `writeBackErrors`（[local-dir.md](local-dir.md) 的“写要授予”）。不是外部存储的挂载点 `EINVAL` |
 
 被信号结束时 `exitCode` 为 `null`，`signal` 是信号名（`'SIGKILL'`）。
 
@@ -114,6 +115,7 @@ await sh.close();
 - **这条命令起的进程**：每条命令开始时 `box.startCommand(shell)` 开一个组（结果里的 `cmd`），命令执行期间 shell 起的进程、
   以及它们再起的，都进这个组，之后怎样都不出组：放到后台的、`setsid` 另开会话的、双重 fork 后被 1 号进程收养的、`nohup` 的
   都在；别的命令、别的会话、`box.exec()`、`kit.jobs` 起的进程各在自己的组里，不会算进来。
+- **写要授予的挂载**：`sh.run(cmd, { writable: ['/mnt/project'] })` 让这条命令的组，**和 shell 自己**在这条命令开着期间（重定向、内建命令是 shell 进程做的），能改这些挂载；`run()` 落定之前收回（`box.endCommand()`），授予期间写的那时已写回，没能写回的在结果的 `writeBackErrors` 里。下一条不带 `writable` 的命令对它们就是只读的，shell 自己留着的描述符也写不进去；这条命令留在后台的进程从此也写不进去。
 - **超时**：
   1. 先像终端上按 ^C 那样向 shell 的进程组发 SIGINT。交互式 shell 丢掉这一行、回到读命令，状态 130，会话不受影响；没有作业控制时，后台任务忽略 SIGINT，**照样活着**（模型常把服务器放到后台再在前台等它，超时不该把服务器一起停掉）。
   2. shell 在 `killGraceMs`（默认 1000）内没回来（命令忽略 SIGINT）的，对这条命令的组发 TERM，再发 KILL。
@@ -246,6 +248,27 @@ await sh.close();
 - `readAgentNotes(box)` 读出它，文件不存在时返回空串；box 有带说明的宿主命令时，后面再附一节列出它们（见下）。
 - `withAgentNotes(box, systemPrompt)` 把它接在系统提示后面。
 - 两者都可以传一个 `Toolkit` 代替 box，这时读的是它的 `notes()`：本地的读 `options.notesPath`，远程的由页面读。
+
+### 写要授予的挂载：先问用户，再带授予跑这一条
+
+把用户的项目挂成写要授予（[local-dir.md](local-dir.md) 的“写要授予”），模型的命令默认只能读；要改的那一条由嵌入方问过用户后带着授予跑。授予是嵌入方的决定，不是模型的参数：给模型的工具定义里没有它，适配层（`runClaudeTools`、`runOpenAIToolCalls`、`runTool`、MCP）跑的命令都不带授予，远程通道的服务器也带不了（[agent-remote.md](agent-remote.md)）。
+
+```ts
+await box.mount('/mnt/project', { type: 'directory', handle }, { writable: 'granted' });
+const kit = new AgentToolkit(box, { cwd: '/mnt/project' });
+// 模型调 bash 工具（Claude 的 tool_use）：先问用户这一条要不要改项目，允许了才带授予
+const { command, restart } = block.input as { command?: string; restart?: boolean };
+const allowed = command !== undefined && (await askUser(`允许这条命令改项目吗？\n${command}`)); // 嵌入方自己的界面
+const out = await kit.bash(command ?? '', { restart, writable: allowed ? ['/mnt/project'] : undefined });
+results.push({ type: 'tool_result', tool_use_id: block.id, content: out.content, is_error: out.isError });
+// 直接用会话也一样：(await kit.shell()).run(command, { writable: ['/mnt/project'] })，结果是 ShellResult
+```
+
+- 没带授予的命令改挂载时，命令自己报 `Read-only file system`，模型看得到；环境说明（`/etc/h5box/agent.md`）里可以写一句“改项目要等用户允许”（[local-dir.md](local-dir.md) 的“给 agent 的说明”）。
+- 授予期间写的没能写回（用户收回了权限、磁盘满）：`ShellResult.writeBackErrors`；bash 工具在输出后告诉模型哪个文件没存上，`isError: true`。
+- 这条命令留在后台的进程（开发服务器、watch）在命令结束后写不进挂载，读照常。
+- 文件工具（`kit.files`、`write_file`、`edit_file`、Claude 的文本编辑工具）走嵌入方的接口，不受授予限制：要让模型的改动都经用户允许，就别把它们交给模型，或者在执行它们之前同样问一次。
+- 后台任务（`kit.jobs`）不带授予。
 
 ### 资源上限
 
@@ -444,6 +467,7 @@ for (;;) {
 
 - `tests/unit/agent.test.ts`：输出缓冲、标记扫描、精确替换与插入、V4A、给模型的文本、工具定义、模型给的通配（读法、回溯、长度与形状上限）、搜索的时间上限与让出事件循环。
 - `tests/integration/agent.test.ts`：在 Node 里用演示镜像跑 exec、标准输入流、超时与进程树、大输出、二进制输出、会话保持、后台任务（超时后照样活着；中止时前台、后台、孙进程、`setsid`、双重 fork、`nohup` 的都结束且不留在进程表里，shell 的 pid、变量、函数、更早的后台任务不变，别的会话与 `box.exec()` 的不受影响；停止时被结束的后台任务最后的输出归被中止的命令、不进下一条；bash 与 ash 各一遍）、文件工具、两家适配层和通用工具。
+- 写要授予的挂载上的会话、`box.exec` 与 bash 工具：`tests/integration/mount-grants.test.ts`、`tests/e2e/steps/76-mount-grants.mjs`（[local-dir.md](local-dir.md) 的“测试”）。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。

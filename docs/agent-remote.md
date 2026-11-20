@@ -573,6 +573,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - 允许的目录之下不许经过符号链接。
   - glob 从模式的固定部分起找，这部分也必须在允许的目录里；结果再过滤一遍。
   - **只要开着 `exec`、`shell` 或 `jobs`，路径限制就不构成边界**：命令能读写 box 里的一切。只想让 agent 看和改某几个目录时，把这三组关掉。
+- **写要授予的挂载，授予只在页面一侧给。** 页面用 `box.mount(…, { writable: 'granted' })` 挂上的目录（[local-dir.md](local-dir.md) 的“写要授予”），经这个通道跑的命令一律没有授予（`exec`、`shell.run`、`jobs.start` 都不带）：服务器一侧的 `RemoteToolkit` 收到 `writable` 就以 `not_allowed` 拒绝，协议里也没有这一项，服务器不能凭一条消息给自己授权。要让某条命令改它，由页面问过用户后在页面一侧带着授予跑。经这个通道的文件工具（`files.write` 等，页面的 `allow.write` 管）走嵌入方的接口，不受授予限制。
 - **沙箱的边界仍然是 box。** 命令碰不到页面、页面的源和用户的其他数据。出网与否由 `boot({ network })` 决定。要把 box 和嵌入页面也隔开，用 `boot({ frame })`：连接和凭据都留在嵌入页面，box 里的程序拿不到（见“box 在独立源的 frame 里”）。
 - **服务器不能让页面去连别的地方。** 协议里没有这样的操作。页面的资源也有上限：同时最多 `maxCalls` 个调用，消息和流受 limits 约束，事件暂存有上限。
 

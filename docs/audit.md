@@ -45,7 +45,7 @@ Node 里是 `bootH5Box({ audit: true })`，也可以直接用 `kernel.audit`（`
 
 | `type` | 字段 | 何时 |
 |---|---|---|
-| `command` | `kind`（`process` / `shell`），`limits` | 一条命令开始：嵌入方起进程，或 shell 会话开始一条命令 |
+| `command` | `kind`（`process` / `shell`），`limits`，`writable`（这条命令得到授予的写要授予的挂载的挂载点，[local-dir.md](local-dir.md) 的“写要授予”；没有就不在） | 一条命令开始：嵌入方起进程，或 shell 会话开始一条命令 |
 | `command-end` | `ms`，`cpuMs`，`limits`（起过作用的上限） | 命令结束 |
 | `exec` | `ppid`，`path`，`argv`（最多 4096 字符），`cwd` | 进程执行程序 |
 | `exit` | `code` 或 `signal`，`cpuMs`，`peakBytes`，`ms` | 进程结束 |

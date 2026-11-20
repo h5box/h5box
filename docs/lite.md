@@ -120,6 +120,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 - 模式选 `0755`：just-bash 按模式位决定能不能执行（`./x.sh`、`PATH` 里找命令），完整 box 选 `0644` 是为了迁就宿主上 git 的 `core.filemode`，精简 box 没有 git。
 - 目录的修改时间是 box 第一次看到它的时刻（存储不给目录的时间）。
 - 目录改名（`mv dir other`）逐个移动文件（存储只能移文件，同完整 box），不是原子的：中途失败时已移过去的在新处、其余在原处，不会有两份。
+- **写要授予**（`box.mount(…, { writable: 'granted' })`，[local-dir.md](local-dir.md) 的“写要授予”）：同样的选项、同样可观察的行为。命令行带 `writable`（`box.exec(cmd, { writable: [挂载点] })`、`LiteShell.run(cmd, { writable })`）时能改这些挂载，只在这一次命令行期间；不带的命令行看到的就是只读挂载（每次命令行一个自己的文件系统视图：写要授予而它没被授予的挂载换成同一个挂载的只读视图，同样的检查、同样的缓存），所以同时在跑的命令行之间不串授予。精简 box 没有后台进程，命令行结束就什么也不剩，收回不用写回（写入本来都是整次完成的）；收回后留下的进程、描述符、共享映射这几条不适用。嵌入方的文件接口不受限。`MountInfo.writable` 同完整 box；不是挂载点 `EINVAL`，与 `readOnly` 同给 `EINVAL`。比 lite.js 旧的 Worker（frame 里的）不认这个选项时卸掉并 `EOPNOTSUPP`。chmod 被拒时 just-bash 的 `chmod` 报的是 `No such file or directory`（它的原话，只读挂载上也一样）。
 - 只读挂载上一切写入以 `EROFS` 拒绝，不碰句柄；读写挂载上句柄自己拒绝的按换算表给出 errno（[local-dir.md](local-dir.md) 的“句柄报的错”：自己写的句柄的 `NoModificationAllowedError` 是 `EROFS`，`NotAllowedError` 是 `EACCES`），原样到 box 的文件接口（`H5BoxError` 的 `code`）和命令的报错里，不吞、不变成 `EIO`。
 - just-bash 的报错：`rm`、`mkdir`、`cp`、`mv` 的报错里带原来的 errno 和说明；读文件的命令（`cat`、`head`、`grep` 等）不论什么错都报 `No such file or directory`（just-bash 的原话）；重定向打不开文件（只读的挂载、句柄拒绝写入）时同 bash，只有这一条命令失败，退出码 1，报 `bash: 文件: Read-only file system`、`bash: 文件: Permission denied` 这样一行（见“限制”里“文件系统的错误”）。挂载给得出的每个 errno（`EBUSY`、`EFBIG`、`ENOTEMPTY`、`EINVAL`、`EOPNOTSUPP`、`EXDEV`、`ETIMEDOUT` 等）都有 Linux 的 strerror 说法（`shell-hooks.ts` 的 `STRERROR`），都只让这一条命令失败。
 
@@ -181,6 +182,7 @@ await box.unmount('/mnt/project'); // 有命令行在用时 EBUSY
 
 `box.openShell({ cwd, env, timeoutMs, maxOutputBytes })` 给一个跨命令保持状态的会话（`LiteShell`）：
 
+- `run(command, { writable })`：`writable` 同完整 box 的会话，授予只给这一条（见“挂载目录”的写要授予）。
 - `run(command)` 的结果与 agent 模块的 `ShellSession` 同形（`output`、`stdout`、`stderr`、`exitCode`、`timedOut`、`aborted`、`truncated`、`restarted`、`durationMs`、`limitsHit`）。另有 `cwd()`、`restart()`、`close()`。
 - **保留**工作目录和变量：每条命令结束时取 shell 的 `PWD` 和全部变量，下一条从它们开始。
 - 整条命令行失败时（上限、超时、中止，或下面“限制”里“文件系统的错误”说的那一种），下一条从这条命令行**开始之前**的目录和变量开始：just-bash 每次执行的状态是隔离的，失败时拿不到那一刻的状态，这一行里先做了的 `export`、`cd` 都不算。
@@ -446,6 +448,7 @@ just-bash 没有扩展点的地方，h5box 在加载它的浏览器版（`dist/b
   - 挂载里的脚本按路径、按 `PATH`、`bash`、`.` 都能跑；`#!/bin/skill run` 的脚本（`skill` 是宿主命令）按路径、按 `PATH` 执行时宿主命令收到 `['skill', 'run', 绝对路径, 实参…]`、stdin 与目录，读得到脚本，退出码照传；`bash 脚本` 照 bash 把它当 shell 脚本跑，不调宿主命令。
   - 带 `getMetadata()` 的句柄：`ls -laR`、`find`、通配、`stat`、`du`、`test -s` 一个文件也不读，每个目录只列一次；外面的修改 1 秒后可见；不带时列目录对每个文件 `getFile()`。
   - 追加只交出尾部；写入失败后缓存与存储一致；只读挂载上 shell 与文件接口的写入都是 `EROFS`、句柄一次写调用也没收到；句柄拒绝的 errno 原样；没有权限、收回权限 `EACCES`。
+  - 写要授予：不带授予的命令行十三种改动都 `EROFS`、句柄一次改动也没收到，读、`ls`、`grep -r` 照常；带授予的成功，嵌入方的文件接口不带也成功；一条带一条不带的命令行同时跑、各管各的；`LiteShell` 的授予只给那一条；`writable` 不是挂载点、`readOnly` 加 `granted` 都 `EINVAL`。
   - 21 MiB 的文件读得出，超过 64 MiB 的 `EFBIG` 且不读；挂载点的规则；卸载时 `EBUSY` 的两种情形；不支持的来源；agent 的文件工具、grep、glob、list_dir 在挂载上；卸载与关掉 box 后放开句柄。
   - `box.invalidate()`：返回后立刻 `ls`、`cat`、`stat` 看到页面写的（box 还不知道的文件、深处新建的目录）；目录与 `recursive` 的范围；挂载外的路径不调句柄；`/` 加 `recursive` 覆盖每个挂载；50 与 2000 个文件时之后的一次 `stat` 都只列两次、取十次大小，标记本身零次调用；正在列的列表回来后不留，之后的访问重列。
 - `tests/e2e/steps/56-lite-mount.mjs`（Chromium）：不隔离的页面，Worker 在页面里与在 frame 的源上各一遍：页面里自己写的句柄（内存里，带 `getMetadata()`，一个子目录拒绝写入，一个第一次写要等 1.5 s 的“用户确认”）与 OPFS 的目录句柄（真句柄），读、写、列、删、改名、只读（自己写的句柄拒绝写入是 `EROFS`）、页面在外面改了 1 秒后可见、页面经句柄加的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，日志里记着用时）、只读挂载里 `#!/bin/skill run` 的脚本按路径、按 `PATH`、`bash` 三种方式（宿主命令收到绝对路径）、卸载。Playwright 的 WebKit 在非持久的浏览器上下文里没有 OPFS（`UnknownError`），那里 OPFS 的部分写明原因后跳过，自己写的句柄照跑。

@@ -145,7 +145,7 @@ r.limitsHit; // [{ kind: 'memory', scope: 'command', limit: 536870912, count: 3 
 - 命令正常结束后，留在后台的进程仍在组里、仍受组的上限约束。
 - `box.terminate(pid)` 在内核里一次性给整个组、它的后代和进程组发信号，再查一次，直到一个不剩：fork 炸弹在两次信号之间新生的进程也会被下一次带走。
 
-**shell 里的命令**：`box.startCommand(shellPid, limits)` 之后，这个 shell 起的进程进入一个新的组（id 为负数），直到 `box.endCommand(shellPid)`，后者返回这个组的 `limitsHit`。agent 的 shell 会话每条命令都这样做，所以 CPU 上限只杀这条命令起的进程，shell 本身和它的状态（目录、变量）保留。在 shell 自身里执行的部分（内建命令、只用内建命令的循环）不在命令的组里，由超时管。
+**shell 里的命令**：`box.startCommand(shellPid, limits, writable?)` 之后，这个 shell 起的进程进入一个新的组（id 为负数），直到 `box.endCommand(shellPid)`，后者返回 `{ limitsHit, writeBackErrors? }`。`writable` 是写要授予的挂载的授予，给这个组和这期间的 shell 自己，`endCommand` 收回、写回之后才返回（[local-dir.md](local-dir.md) 的“写要授予”；`box.exec`、`box.run` 的 `writable` 给的是它们的组，到根进程退出）。agent 的 shell 会话每条命令都这样做，所以 CPU 上限只杀这条命令起的进程，shell 本身和它的状态（目录、变量）保留。在 shell 自身里执行的部分（内建命令、只用内建命令的循环）不在命令的组里，由超时管。
 
 **给模型的说明**（`src/agent/`）：`AgentToolkit(box, { limits })` 把上限加在 bash 工具的每条命令和每个后台任务上；工具结果在输出之后写明起作用的上限，例如：
 
