@@ -6,6 +6,7 @@
 // box's word, so it is checked here (its type, its size) and handed on as an image only.
 
 import { E } from '../shared/errno.ts';
+import { imageInfo, typeName, type ImageInfo } from '../shared/image.ts';
 import {
   CAPTURE_MARK,
   CAPTURE_MARKED,
@@ -107,45 +108,6 @@ export function captureSettings(target: unknown, options: CaptureOptions): { set
   return { settings, path, width, height, timeoutMs };
 }
 
-/** The width and height of an image of `type` in `bytes`, from its header; null if it is not one. */
-export function imageSize(bytes: Uint8Array, type: CaptureType): { width: number; height: number } | null {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const at = (i: number, text: string): boolean => [...text].every((c, k) => bytes[i + k] === c.charCodeAt(0));
-  const size = (width: number, height: number): { width: number; height: number } | null => (width > 0 && height > 0 ? { width, height } : null);
-  try {
-    if (type === 'image/png') {
-      if (!at(0, '\x89PNG\r\n\x1a\n') || !at(12, 'IHDR')) return null;
-      return size(view.getUint32(16), view.getUint32(20));
-    }
-    if (type === 'image/jpeg') {
-      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-      for (let i = 2; i + 9 < bytes.length; ) {
-        if (bytes[i] !== 0xff) return null;
-        const marker = bytes[i + 1];
-        if (marker === 0xff) {
-          i++;
-          continue;
-        }
-        // Start of frame: every one but DHT, JPG and DAC.
-        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return size(view.getUint16(i + 7), view.getUint16(i + 5));
-        if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) i += 2;
-        else i += 2 + view.getUint16(i + 2);
-      }
-      return null;
-    }
-    if (!at(0, 'RIFF') || !at(8, 'WEBP')) return null;
-    if (at(12, 'VP8X')) return size(1 + (view.getUint32(24, true) & 0xffffff), 1 + (view.getUint32(27, true) & 0xffffff));
-    if (at(12, 'VP8L') && bytes[20] === 0x2f) {
-      const bits = view.getUint32(21, true);
-      return size(1 + (bits & 0x3fff), 1 + ((bits >>> 14) & 0x3fff));
-    }
-    if (at(12, 'VP8 ') && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) return size(view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff);
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /** What a document answered, as the capture the embedder gets: an image of `type` only, or the error it said. */
 export async function capturedFrom(reply: CaptureReply | null, type: CaptureType): Promise<PortalCapture> {
   if (reply?.type === 'error') {
@@ -159,9 +121,17 @@ export async function capturedFrom(reply: CaptureReply | null, type: CaptureType
   }
   if (reply.blob.size > CAPTURE_MAX_BYTES) throw new H5BoxError(`EFBIG: capturePortal(): the picture is ${reply.blob.size} bytes, more than ${CAPTURE_MAX_BYTES}`, E.FBIG);
   const bytes = new Uint8Array(await reply.blob.arrayBuffer());
-  const size = imageSize(bytes, type);
-  if (!size) throw new H5BoxError(`EIO: capturePortal(): the document answered with something else than ${type}`, E.IO);
-  return { blob: new Blob([bytes], { type }), ...size, missing: reply.missing };
+  // Its type and size from its own bytes, whole (a forged header, or one cut short, is no picture).
+  let image: ImageInfo | null = null;
+  try {
+    image = imageInfo(bytes);
+  } catch {
+    // Damaged: as something else.
+  }
+  if (!image || image.mimeType !== type || image.frames !== 1 || image.odd) {
+    throw new H5BoxError(`EIO: capturePortal(): the document answered with something else than ${typeName(type)} (${type})`, E.IO);
+  }
+  return { blob: new Blob([bytes], { type }), width: image.width, height: image.height, missing: reply.missing };
 }
 
 /** A random mark: 32 hexadecimal digits. */

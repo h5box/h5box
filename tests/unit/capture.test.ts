@@ -3,8 +3,9 @@
 // once the worker was stopped), the versions that take part, and the embedder's side with a document faked.
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
-import { capturedFrom, capturePortal, captureSettings, imageSize, type CaptureHost } from '../../src/api/capture.ts';
+import { capturedFrom, capturePortal, captureSettings, type CaptureHost } from '../../src/api/capture.ts';
 import { H5Box } from '../../src/api/h5box.ts';
 import type { KernelLink } from '../../src/api/link.ts';
 import { servePortals, workerCaptures } from '../../src/portal/client.ts';
@@ -147,24 +148,54 @@ describe('capturePortal(): a document keeps marks, each taken once', () => {
 });
 
 describe("capturePortal(): a document's answer is the box's word", () => {
-  it('reads the size of an image of the type asked for from its header, and nothing else', () => {
-    assert.deepEqual(imageSize(png(7, 3), 'image/png'), { width: 7, height: 3 });
-    const jpeg = bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16], 'JFIF\0', [1, 1, 0, 0, 1, 0, 1, 0, 0], [0xff, 0xc0, 0, 17, 8, 0x01, 0x2c, 0x02, 0x58, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
-    assert.deepEqual(imageSize(jpeg, 'image/jpeg'), { width: 600, height: 300 });
-    const vp8x = bytes('RIFF', le32(30), 'WEBPVP8X', le32(10), [0x10, 0, 0, 0], [0x3f, 0x01, 0x00], [0xc7, 0x00, 0x00], [0, 0]);
-    assert.deepEqual(imageSize(vp8x, 'image/webp'), { width: 320, height: 200 });
-    const vp8l = bytes('RIFF', le32(30), 'WEBPVP8L', le32(10), [0x2f], le32(99 | (49 << 14)), [0, 0, 0, 0, 0]);
-    assert.deepEqual(imageSize(vp8l, 'image/webp'), { width: 100, height: 50 });
-    const vp8 = bytes('RIFF', le32(30), 'WEBPVP8 ', le32(10), [0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a], [0x40, 0x01, 0xf0, 0x00], [0, 0]);
-    assert.deepEqual(imageSize(vp8, 'image/webp'), { width: 320, height: 240 });
-    // Another type than the one asked for, an SVG, a truncated header: none.
+  it("takes a picture's type and size from its own bytes, whole: another type, a forged header or a picture cut short is EIO", async () => {
+    // Pictures real encoders wrote (tests/images/README.md).
+    const read = (url: URL): Uint8Array<ArrayBuffer> => new Uint8Array(readFileSync(url));
+    const jpeg = read(new URL('../images/jpeg-pillow-baseline.jpg', import.meta.url));
+    const lossy = read(new URL('../images/webp-pillow-lossy.webp', import.meta.url));
+    const lossless = read(new URL('../images/webp-pillow-lossless.webp', import.meta.url));
+    const alpha = read(new URL('../images/webp-pillow-alpha.webp', import.meta.url));
+    const animated = read(new URL('../images/webp-ffmpeg-anim.webp', import.meta.url));
+    const oddJpeg = read(new URL('../images/jpeg-ffmpeg-lossless.jpg', import.meta.url));
+    const gif = read(new URL('../images/gif-pillow-still.gif', import.meta.url));
+    const size = async (b: Uint8Array<ArrayBuffer>, type: CaptureSettings['type']): Promise<[number, number]> => {
+      const got = await capturedFrom({ type: 'captured', blob: new Blob([b]), missing: 0 }, type);
+      return [got.width, got.height];
+    };
+    assert.deepEqual(await size(png(7, 3), 'image/png'), [7, 3]);
+    assert.deepEqual(await size(jpeg, 'image/jpeg'), [45, 27]);
+    assert.deepEqual(await size(lossy, 'image/webp'), [47, 29]);
+    assert.deepEqual(await size(lossless, 'image/webp'), [47, 29]);
+    assert.deepEqual(await size(alpha, 'image/webp'), [39, 25]);
+    // Headers that say a size with no picture behind them (what a check of the header alone would take).
+    const jpegHead = bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16], 'JFIF\0', [1, 1, 0, 0, 1, 0, 1, 0, 0], [0xff, 0xc0, 0, 17, 8, 0x01, 0x2c, 0x02, 0x58, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]) as Uint8Array<ArrayBuffer>;
+    const vp8xHead = bytes('RIFF', le32(30), 'WEBPVP8X', le32(10), [0x10, 0, 0, 0], [0x3f, 0x01, 0x00], [0xc7, 0x00, 0x00], [0, 0]) as Uint8Array<ArrayBuffer>;
     const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
-    for (const [b, type] of [[png(7, 3), 'image/jpeg'], [jpeg, 'image/png'], [svg, 'image/png'], [svg, 'image/webp'], [png(7, 3).subarray(0, 20), 'image/png'], [jpeg.subarray(0, 12), 'image/jpeg']] as const) {
-      assert.equal(imageSize(b, type), null);
+    const refused: [Uint8Array<ArrayBuffer>, CaptureSettings['type'], string][] = [
+      [png(7, 3), 'image/jpeg', 'a PNG for a JPEG'],
+      [jpeg, 'image/png', 'a JPEG for a PNG'],
+      [svg, 'image/png', 'an SVG'],
+      [svg, 'image/webp', 'an SVG'],
+      [gif, 'image/png', 'a GIF'],
+      [png(7, 3).slice(0, 20), 'image/png', 'a PNG cut in its header'],
+      [png(7, 3).slice(0, png(7, 3).length - 5), 'image/png', 'a PNG cut before its end'],
+      [jpeg.slice(0, jpeg.length - 2), 'image/jpeg', 'a JPEG without its end'],
+      [jpegHead, 'image/jpeg', 'a JPEG header alone'],
+      [vp8xHead, 'image/webp', 'a WebP header alone'],
+      [lossy.slice(0, lossy.length - 7), 'image/webp', 'a WebP cut short'],
+      [animated, 'image/webp', 'an animated WebP'],
+      [oddJpeg, 'image/jpeg', 'a lossless JPEG'],
+    ];
+    for (const [b, type, what] of refused) {
+      await assert.rejects(capturedFrom({ type: 'captured', blob: new Blob([b]), missing: 0 }, type), { code: 'EIO' }, what);
     }
+    // A PNG whose data is not what its CRC says.
+    const flipped = png(7, 3);
+    flipped[flipped.length - 20] ^= 1;
+    await assert.rejects(capturedFrom({ type: 'captured', blob: new Blob([flipped]), missing: 0 }, 'image/png'), { code: 'EIO' });
   });
 
-  it('hands on an image of the type asked for only, with its size from its header; an error with its code; anything else is EIO', async () => {
+  it('hands on an image of the type asked for only, with its size from its bytes; an error with its code; anything else is EIO', async () => {
     const got = await capturedFrom({ type: 'captured', blob: new Blob([png(4, 2)], { type: 'text/html' }), missing: 3 }, 'image/png');
     assert.deepEqual([got.blob.type, got.blob.size, got.width, got.height, got.missing], ['image/png', png(4, 2).length, 4, 2, 3]);
     await assert.rejects(capturedFrom({ type: 'error', code: 'EACCES', message: 'EACCES: its "img-src" must allow data:' }, 'image/png'), {
