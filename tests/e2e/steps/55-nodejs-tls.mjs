@@ -111,12 +111,15 @@ export default async function ({ page, step, assert, has, root, url, requested }
             const t1 = performance.now();
             console.log(big.length, sum === String(await get(HTTPS + '/big.bin.sha256', {})).trim());
             const res = await fetch(HTTPS + '/cgi-bin/sum', { method: 'POST', body: big });
-            console.log((await res.text()).trim() === big.length + ' ' + sum, 'down', Math.round(t1 - t0), 'ms, up', Math.round(performance.now() - t1), 'ms');
+            const said = (await res.text()).trim();
+            console.log(said === big.length + ' ' + sum, 'down', Math.round(t1 - t0), 'ms, up', Math.round(performance.now() - t1), 'ms');
+            // What the server made of the upload when it is not what was sent (seen once in a while, not understood yet).
+            if (said !== big.length + ' ' + sum) console.log('status', res.status, 'answer', JSON.stringify(said.slice(0, 300)), 'expected', big.length + ' ' + sum);
           })();`);
         const out = await sh(`${netVars(servers.target)}NODE_EXTRA_CA_CERTS="$CA" HTTPS="$HTTPS" WRONG_NAME="$WRONG_NAME" CA="$CA" OTHER_CA="$OTHER_CA" node ${NET_DIR}/case.js`);
         const lines = out.split('\n');
         assert.deepEqual(lines.slice(0, 5), ['hello from the box', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'hello from the box', '16777216 true']);
-        assert.match(lines[5], /^true down \d+ ms, up \d+ ms$/);
+        assert.match(lines[5], /^true down \d+ ms, up \d+ ms$/, lines.slice(5).join(' | '));
         console.log(`  16 MiB over TLS through Wisp: ${lines[5].slice(5)}`);
       });
     }

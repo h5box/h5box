@@ -244,7 +244,10 @@ describe('a fork bomb ended by terminate()', { skip: !hasApp('busybox') && 'need
         const bomb = box.run('/bin/sh', ['-c', 'b(){ b|b& };b']);
         const pid = await bomb.started;
         await sleep(1500);
-        assert.ok(t.kernel.workers.stats().busy > 16, JSON.stringify(t.kernel.workers.stats()));
+        // Grown by now on a quiet machine; a loaded one is given until it has (15 workers after 1.5 s were seen).
+        for (const t0 = performance.now(); t.kernel.workers.stats().busy <= 16; await sleep(20)) {
+          assert.ok(performance.now() - t0 < 30_000, JSON.stringify(t.kernel.workers.stats()));
+        }
         await box.terminate(pid, { graceMs: 200 });
         assert.equal((await box.processes()).filter((p) => p.pid !== 1 && p.state !== 'zombie').length, 0);
         consistent(t, live, `bomb ${round}`);

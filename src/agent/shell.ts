@@ -385,6 +385,27 @@ export class ShellSession {
     const shellPid = this.shellPid;
     const group = await this.box.startCommand(shellPid, options.limits ?? this.opts.limits ?? {}, options.writable);
     this.groups.push(group);
+    try {
+      return await this.runIn(group, shellPid, id, command, limit, options, t0, restarted);
+    } catch (err) {
+      // Not run to its end by this session: its grants do not stay with the shell, which nothing would take them from
+      // before the next command (a handler an earlier command left in the shell would change the mounts meanwhile).
+      await this.box.endCommand(shellPid).catch(() => {});
+      throw err;
+    }
+  }
+
+  /** The command, in the group startCommand() opened for it; ends the group (endCommand) once it has run. */
+  private async runIn(
+    group: number,
+    shellPid: number,
+    id: number,
+    command: string,
+    limit: number,
+    options: ShellRunOptions,
+    t0: number,
+    restarted: string | null,
+  ): Promise<ShellResult> {
     await this.box.writeFile(`${this.root}/cmd.sh`, command.endsWith('\n') ? command : `${command}\n`);
     const cmd = this.begin(id, limit, options.onOutput);
     // Output of background jobs since the last command comes first.

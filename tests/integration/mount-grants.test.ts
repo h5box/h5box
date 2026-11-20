@@ -456,6 +456,29 @@ describe('a mount whose changes need a grant (Node)', { skip: NEEDS }, () => {
     assert.equal(readFileSync(join(s.dir, 'bad.txt'), 'utf8'), 'old\n');
     await box.unmount(at);
   });
+
+  it('takes the grant back when the session cannot run the command it was given for', async () => {
+    const at = '/mnt/unstarted';
+    const s = storage('host', {});
+    await box.mount(at, s.source, { writable: 'granted' });
+    const sh = await ShellSession.start(box, { cwd: at, stateDir: '/tmp/unstarted-state' });
+    // What a command without a grant can leave behind: a handler in the shell that changes the mount, and no place
+    // for the session to put the next command (which is then granted, and cannot be run).
+    const first = await sh.run(
+      `trap '{ echo late > ${at}/late.txt; } 2> /tmp/unstarted-err; touch /tmp/unstarted-ran' USR1; ` +
+        'for d in /tmp/unstarted-state/*/; do rm -f "$d/cmd.sh"; mkdir "$d/cmd.sh"; done; echo $$',
+    );
+    assert.equal(first.exitCode, 0, first.output);
+    const shell = Number(first.output);
+    await assert.rejects(sh.run('echo granted > g.txt', { writable: [at] }), { code: 'EISDIR' });
+    // The shell, idle, runs the handler: the grant of the command that was not run is not its own.
+    await box.kill(shell, 10);
+    await appears('/tmp/unstarted-ran');
+    assert.match(await box.readFile('/tmp/unstarted-err', 'utf-8'), /Read-only file system/);
+    assert.deepEqual([s.log, contents(s.dir)], [[], {}]);
+    await sh.close();
+    await box.unmount(at);
+  });
 });
 
 describe('a mount whose changes need a grant, in the audit record (Node)', { skip: NEEDS }, () => {
