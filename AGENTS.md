@@ -21,7 +21,7 @@
   `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
 - 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
-  `shared/dir-access.ts`；执行位与链接来自 git 索引的覆盖层 `api/git-overlay.ts`），就地读写；页面改了之后调 `box.invalidate`。
+  `shared/dir-access.ts`；执行位与链接来自 git 覆盖层 `api/git-overlay.ts`），就地读写；页面改后调 `box.invalidate`；重叠的成组。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节与节点数，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
 - 宿主命令（`docs/host-commands.md`）：`boot({ commands })`、`box.registerCommand` 把嵌入方的函数注册成 box 里的命令；
@@ -69,7 +69,7 @@ h5box/
 │   │                 禁：box 的连接绕过 NetBackend（backend.ts）直接用宿主的 fetch、WebSocket
 │   ├── runtime/      进程 Worker（worker-main：复用时依次跑多个进程）：WALI 适配、fork / setjmp、信号、JS 程序、装库（dl）
 │   │   └── wali/     WALI 适配。禁：指针与结构体布局出这里（例外：内核打包 read 的定长记录流、直接读写 /dev/webcodecs 帧区段）
-│   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问、统计、hosts（主机名匹配）；
+│   ├── shared/       内核与进程共用：errno、ABI、编解码、SAB 通道、kcall 编号、目录句柄访问与重叠分组、统计、hosts；
 │   │                 wisp、tls-hello（ClientHello）、wsframe（WebSocket 帧）。禁：别处另写这三样的编解码
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
@@ -161,7 +161,7 @@ flowchart TB
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件工具与三种适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
-- `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的目录句柄、各浏览器。
+- `docs/local-dir.md`：本地目录挂载：用法、语义映射、覆盖层、写入与缓存、句柄报的错、自己写的句柄、同一个目录挂两处。
 - `docs/images.md`：打镜像：`--programs` 与依赖的两张表、放自己的文件（`--extra` 或手拼，函数签名是对嵌入方的承诺）、摘要。
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
@@ -215,9 +215,9 @@ flowchart TB
 - 浏览器测试：新步骤写成 `tests/e2e/steps/*.mjs`（默认导出 `async (ctx) => {}`），不直接改 run.mjs；不用 `page.route()`
   （放文件走 `host-files.mjs`）；测试程序不开 TCP 监听（演示页会预览每个端口），必须监听的结束时停服务器、确认 Portal 消失。
 - 外部存储（`fs/extfs.ts`）：改动经 `ExtFs.run` 按序交驱动；查找要异步时抛 `Restart`（整个调用重跑），抛前不得改任何东西；核对只用
-  `stale`（后台）、`doubted`（下次访问）、`RECHECK_MS` 三种。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。
-  存储里文件的样子只经 `ExtFs.saw()` 记下（盒子自己写的不算外部修改）；目录报“新增”即作废读过的子树，盒子自建的靠 `made` 消一次。
-  写要授予的挂载：进程能不能改只问 `SuperBlock.ungranted()`，新的改动入口必须经它；收回走 `Limits.revoke`（先写回）。
+  `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
+  `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
+  `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
 - 快照：易失文件只经 `persist.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
   是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里；持久化只放回树里的记录（`treeOf`）。
