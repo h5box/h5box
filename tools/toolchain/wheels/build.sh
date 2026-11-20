@@ -41,6 +41,9 @@
 #              what they need too)
 #   asyncify   yes: prepare-wasm --side-asyncify (fork() and setjmp() across the
 #              extension's frames, larger and slower); no: the default
+#   toolchain  rust: extensions written in Rust; the c step runs in the Rust toolchain
+#              image (default h5box-toolchain-rust:w12) and build() uses maturin_wheel;
+#              c (the default): h5box-toolchain:w13
 # and defines
 #   build()    in the image, in <out-dir>/build/<package>: leaves one wheel in $dist.
 #              It has $py (the target interpreter; its bin/ is first on PATH), $src
@@ -48,7 +51,7 @@
 #              $here (this directory: the recipes' patches), $out (the output
 #              directory, with the wheels built into it before: pandas compiles
 #              against numpy's), and the helpers below: unpack, pip_wheel,
-#              meson_cross.
+#              meson_cross, maturin_wheel.
 #   check()    in the box after pip install (BusyBox sh, python3 on PATH): uses the
 #              package and fails (non-zero exit, a traceback on stderr) when
 #              something is wrong; its last line is "<package> ok".
@@ -66,6 +69,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 recipe="$here/$pkg.sh"
 [ -f "$recipe" ] || { echo "no recipe $recipe" >&2; exit 2; }
 asyncify=no
+toolchain=c
 wheel=
 # shellcheck source=/dev/null
 . "$recipe"
@@ -100,9 +104,11 @@ all)
   # In the container the repository is /work: paths are relative to its root, and the
   # container gets none of this environment but what is passed on here.
   [ -f tools/toolchain/wheels/build.sh ] || { echo "build.sh: run it from the repository root" >&2; exit 2; }
-  H5BOX_TOOLCHAIN_IMAGE=${H5BOX_TOOLCHAIN_IMAGE:-h5box-toolchain:w13} tools/toolchain/run.sh env ${PYTHON_SRC:+PYTHON_SRC="$PYTHON_SRC"} \
+  image=h5box-toolchain:w13
+  [ "$toolchain" = rust ] && image=h5box-toolchain-rust:w12
+  H5BOX_TOOLCHAIN_IMAGE=${H5BOX_TOOLCHAIN_IMAGE:-$image} tools/toolchain/run.sh env ${PYTHON_SRC:+PYTHON_SRC="$PYTHON_SRC"} \
     ${PYTHON_DEV:+PYTHON_DEV="$PYTHON_DEV"} ${PYTHON_BUILD:+PYTHON_BUILD="$PYTHON_BUILD"} ${JOBS:+JOBS="$JOBS"} ${PYC:+PYC="$PYC"} \
-    sh tools/toolchain/wheels/build.sh "$pkg" "$2" c
+    ${CARGO_NET_OFFLINE:+CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE"} sh tools/toolchain/wheels/build.sh "$pkg" "$2" c
   exec sh tools/toolchain/wheels/build.sh "$pkg" "$2" prepare
   ;;
 c) ;;
@@ -122,6 +128,7 @@ prepare)
 esac
 
 command -v wali-cc >/dev/null || { echo "build.sh c: run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
+[ "$toolchain" != rust ] || command -v cargo >/dev/null || { echo "build.sh c: $pkg is built in the Rust toolchain image" >&2; exit 1; }
 mkdir -p "${PYTHON_SRC:-src}/wheels"
 src=$(cd "${PYTHON_SRC:-src}" && pwd)
 dev=${PYTHON_DEV:-out/python/python3-dev.tar.gz}
@@ -144,8 +151,9 @@ dist="$work/dist"
 mkdir "$dist"
 sh "$here/../python-cross.sh" "$work/cross" "$dev" "$buildpy"
 py="$work/cross/bin/python3"
+# The build tools run on the build machine: its pip installs them (maturin's wheel is an x86-64 program).
 # shellcheck disable=SC2086 # one argument per wheel
-[ -z "$wheels" ] || "$py" -m pip install -q --no-index --no-deps $wheels
+[ -z "$wheels" ] || "$work/cross/bin/build-python3" -m pip install -q --no-index --no-deps $wheels
 PATH="$work/cross/bin:$PATH"
 export PATH
 
@@ -180,6 +188,49 @@ pip_wheel() {
 # target interpreter filled in), for meson-python's --cross-file.
 meson_cross() {
   sed "s|@BIN@|$work/cross/bin|g" "$here/meson-cross.ini" >"$1"
+}
+# maturin_wheel <unpacked sdist>: the wheel of an extension written in Rust with PyO3 (toolchain=rust),
+# built by maturin (its wheel among the recipe's sources) through pip_wheel. cargo builds for the
+# image's target for shared libraries (docs/toolchain-rust.md, 共享库), std from source with
+# panic=abort, from the crates of the sdist's Cargo.lock (--locked): they are downloaded into
+# $src/cargo-home first, and the build itself is offline (CARGO_NET_OFFLINE=true from the start: no
+# network at all). The target goes by a copy of its definition named wasm32-wali_side-linux-musl:
+# PyO3's build script parses the target's name (target-lexicon), whose fifth part can only be a binary
+# format. maturin is not told the target (it refuses wasm32 Linux) and runs as for the build
+# machine, while cargo builds for the target (build.target), PyO3 and maturin take the interpreter
+# from pyo3-config.txt (written from the target's sysconfig: CPython 3.14, pointers of 32 bits, its
+# EXT_SUFFIX; maturin's PYO3_BUILD_EXTENSION_MODULE keeps libpython out), and the platform tag is
+# the target interpreter's (_PYTHON_HOST_PLATFORM, python-cross.sh). The build directories are
+# remapped as in tools/toolchain/rust/common.sh. $work/crates.txt lists the crates linked into the
+# extension and their licences (as common.sh's crates.txt); build.sh copies it to <out-dir>/<package>.crates.txt.
+maturin_wheel() {
+  project=$(cd "$1" && pwd)
+  manifest=$("$work/cross/bin/build-python3" -c 'import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("tool", {}).get("maturin", {}).get("manifest-path", "Cargo.toml"))' "$project/pyproject.toml")
+  spec="$work/wasm32-wali_side-linux-musl.json"
+  cp "$(rustc --print sysroot)/lib/rustlib/wasm32-wali-linux-musl-side/target.json" "$spec"
+  export CARGO_HOME="$src/cargo-home" CARGO_UNSTABLE_JSON_TARGET_SPEC=true PYO3_CONFIG_FILE="$work/pyo3-config.txt"
+  export CARGO_TARGET_WASM32_WALI_SIDE_LINUX_MUSL_LINKER="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_LINKER"
+  export CARGO_TARGET_WASM32_WALI_SIDE_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_WASM32_WALI_LINUX_MUSL_SIDE_RUSTFLAGS --remap-path-prefix=$work=/build --remap-path-prefix=$CARGO_HOME=/cargo"
+  "$py" - >"$PYO3_CONFIG_FILE" <<'PY'
+import sysconfig
+v = sysconfig.get_config_var
+flags = ",".join(f for f in ("Py_DEBUG", "Py_REF_DEBUG", "Py_TRACE_REFS", "COUNT_ALLOCS", "Py_GIL_DISABLED") if v(f))
+print(f"implementation=CPython\nversion={v('VERSION')}\nshared={'true' if v('Py_ENABLE_SHARED') else 'false'}\n"
+      f"lib_name=python{v('LDVERSION')}\npointer_width={8 * v('SIZEOF_VOID_P')}\nbuild_flags={flags}\n"
+      f"suppress_build_script_link_lines=false\next_suffix={v('EXT_SUFFIX')}")
+PY
+  # Every platform's (maturin's cargo metadata reads them all), then std's (-Zbuild-std).
+  if ! (cd "$project" && cargo fetch --locked && cargo fetch --locked --target "$spec" -Zbuild-std=std,panic_abort) >"$work/cargo-fetch.log" 2>&1; then
+    tail -n 20 "$work/cargo-fetch.log" >&2
+    echo "build.sh $pkg: cargo fetch failed ($work/cargo-fetch.log)" >&2
+    return 1
+  fi
+  export CARGO_NET_OFFLINE=true
+  export MATURIN_PEP517_ARGS="--locked -j $jobs --auditwheel skip --config 'build.target=\"$spec\"' -Zbuild-std=std,panic_abort"
+  pip_wheel "$project"
+  (cd "$project" && cargo tree --locked --manifest-path "$manifest" -e normal,no-proc-macro --target "$spec" \
+    --prefix none -f '{p}|{l}') | sed 's/ (\*)$//; s# (/[^)]*)|#|#; s/|/  /' | sort -u >"$work/crates.txt"
 }
 
 # add_pyc <wheel>: its modules compiled by the build machine's Python (the box's
@@ -245,4 +296,5 @@ build
 set -- "$dist"/*.whl
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: build() left $# files in $dist, not one wheel" >&2; exit 1; }
 [ "${PYC:-yes}" = no ] || add_pyc "$1"
+[ ! -f "$work/crates.txt" ] || cp "$work/crates.txt" "$out/$pkg.crates.txt"
 echo "build.sh $pkg: $(basename "$1") ($(wc -c <"$1") bytes, $(($(date +%s) - start)) s)"

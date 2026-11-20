@@ -1,4 +1,4 @@
-// Wheels of C extensions for the box's python3 (tools/toolchain/wheels/, docs/toolchain.md,
+// Wheels of C and Rust extensions for the box's python3 (tools/toolchain/wheels/, docs/toolchain.md,
 // Python 的 C 扩展): what Node (wheels.test.ts) and the browsers (tests/e2e/steps/46-wheels.mjs)
 // do with them. The wheels are third-party products, never committed: tools/toolchain/wheels/build.sh
 // makes them, the program package brings them (demo/apps/wheels/), and without one the cases that
@@ -26,6 +26,7 @@ export const RECIPES: Record<string, string> = {
   six: join(import.meta.dirname, '../../tools/toolchain/wheels/six.sh'),
   'python-dateutil': join(import.meta.dirname, '../../tools/toolchain/wheels/python-dateutil.sh'),
   pandas: join(import.meta.dirname, '../../tools/toolchain/wheels/pandas.sh'),
+  jiter: join(import.meta.dirname, '../../tools/toolchain/wheels/jiter.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
