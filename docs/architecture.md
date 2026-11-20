@@ -113,8 +113,8 @@ npm run test:e2e
 ### 构建与发布件
 
 `npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
-回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`frame.html` 与 `frame.js`（frame 模式的
-专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`portal.capture.js`（Portal 的文档截图时才载入，
+见 Portal 的“截图”）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
 
 **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
 （版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。
@@ -122,7 +122,8 @@ npm run test:e2e
 - 包里是一个目录 `h5box-dist-<版本>/`：构建实际写出的全部文件，加 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.txt`、`MANIFEST.json`。
 - `THIRD-PARTY-LICENSES.txt`：从各 `.map` 的 `sources` 认出打进去的 npm 包（另加 just-bash 自己的构建里带着的 re2js、ieee754，
   源码映射看不到它们），逐个写版本、许可、在哪些文件里，附上它安装时带的许可文件全文。现在是 `agent.js` 的 picomatch、ignore，
-  `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown。这些
+  `kernel.worker.js` 的 picomatch，`lite.worker.js` 的 just-bash（Apache-2.0）、re2js、ieee754、sprintf-js、diff、turndown，`portal.capture.js`
+  的 @zumer/snapdom（MIT）。这些
   在 `NOTICE` 里原本只有名字、许可与版权行，许可全文以前不随产物走；打包时某个包没有许可文件，或 `NOTICE` 没提到它，就报错停下。
 - `MANIFEST.json`：`{ name: "h5box-dist", version, commit, files: [{ path, bytes, sha256 }] }`，`commit` 是打包时的提交，跟踪的文件
   有改动时带 `-dirty`（并在 stderr 警告）。
@@ -237,6 +238,27 @@ await box.enablePortals({
 - **frame 与精简 box**：frame 模式照常经内核的端口调用；frame 的 `dist/` 比 `h5box.js` 旧（内核没有 `portService`）时以 `EOPNOTSUPP` 拒绝。精简 box 没有监听端口，`stopPortal` 与别的要内核的方法一样以 `EOPNOTSUPP` 拒绝（[lite.md](lite.md)）。
 - **审计**：同 `box.kill()`，不另记事件：被结束的进程各有一条 `exit`，带 `signal`（15，或 SIGKILL 的 9）。
 - **测试**：集成 `stop-portal.test.ts`（上面的例子，外加 fork 与 `SO_REUSEPORT` 的几个持有者、忽略 SIGTERM 的服务器、交出套接字时的 `EBUSY`、宿主的套接字与内核的端口、`npm run dev`、审计）；单元 `frame.test.ts`（pid 的来源、旧内核的 `EOPNOTSUPP`）；浏览器步骤 `tests/e2e/steps/42-stop-portal.mjs`（不用 frame 与 frame 各一遍：起服务、Portal 出现、停、Portal 消失、进程都不在）。
+
+**截图**（`box.capturePortal(target, options)`，`api/capture.ts`；文档一侧 `portal/capture.ts`，重画 `portal/capture-draw.ts`）：给 box 里的页面拍一张图（给模型看页面现在的样子、做缩略图）。浏览器没有给 iframe 截图的接口（`getDisplayMedia` 要用户授权、截的是屏幕），所以由页面自己把 DOM 重画成图，画不进去的资源计数报回。
+
+```js
+const { blob, width, height, missing } = await box.capturePortal(previewIframe);          // 预览框现在的样子
+const page = await box.capturePortal(5173, { path: '/about', fullPage: true, scale: 2 }); // 不开预览，全新载入
+```
+
+- **`target`**：页面上显示这个 box 的页面的 iframe：截它现在的样子（滚动位置、输入框里打的字、页面改过的状态），大小就是 iframe 的大小；或端口：h5box 在嵌入页面里放一个 iframe（`width` × `height`，默认 1280 × 800，有真实大小、参与布局，固定在视口左上、`opacity: 0`、不接指针事件，`sandbox="allow-scripts allow-same-origin"`：不能弹窗、弹对话框、导航嵌入页面），载入 `path`（默认 `/`），等 `load`，截完拿掉。这是一次全新的载入，不是用户眼前那个页面的状态；页面自己开的连接随 iframe 拿掉而关（浏览器步骤核对了 SSE 连接在 box 里的服务器那头结束）。放在视口外不行：三家都几乎不给视口外的 iframe 动画帧（`browser-quirks.mjs`），页面不画、“两帧”等不到。
+- **选项**：`fullPage` 截整个文档（从顶上起，滚动宽 × 滚动高），而不是视口里现在滚到的那块；`scale`（默认 1，至多 8）是每 CSS 像素几个像素；`type` 是 `image/png`（默认）、`image/jpeg`、`image/webp`，`quality` 0–1；`delayMs` 是 `load`（与 `document.fonts.ready`）之后再等多久，默认两帧（页面最后改的已排版、画出；每帧至多等 100 ms，不画的页面不久等）；`timeoutMs` 默认 15000，到时 `ETIMEDOUT`，写明卡在哪一段（载入、文档确认标记、画）；`signal` 中止时以它的 reason 拒绝，并告诉文档不必再交。iframe 方式给 `path`、`width`、`height`，或别的不合的值，`EINVAL`。
+- **上限**：图每边至多 16384 像素、共 64M 像素（`fullPage` 的长页在那里截断；视口本身超出时 `EFBIG`），文件至多 64 MiB（超出 `EFBIG`）。`width`、`height` 是图的像素（CSS 大小乘 `scale`），`blob.type` 只会是要的那种。
+- **请求的路径**：嵌入方先向那个 iframe 的窗口直接 postMessage 一个一次性的随机标记（只是标记，不是请求；文档最多留 16 个、60 秒），文档确认收到（回给发来的窗口）后，再经 Portal 的 SW 发“持有这个标记的文档来画”（不用 frame 时嵌入页面直接发给自己源上的 SW；用 frame 时经 frame 的控制通道交给 frame 页面，由它发给 frame 源上的 SW）。SW 只问它认得的、这个 box（端口方式还有这个端口）的文档（`portalClients`，SW 被浏览器停过又起来后从 Cache 读回），持有标记的那个说“是我”，SW 把请求方的 MessagePort 转给它，图从那里直接回到嵌入方，SW、frame 都不经手；没有谁持有时 `ENOENT`。标记用过即作废。先确认再发请求，是因为窗口消息与 SW 的消息之间没有先后保证。
+- **为什么只经 SW**：能给 SW 发消息的只有它这个源的页面（不用 frame 时是嵌入页面，用 frame 时是 frame 页面），文档只认 SW 转来的请求，不认窗口直接发来的。别的站点即使拿到预览窗口的引用（比如它是 `window.open` 的 opener），能发的只有标记，要不到图（浏览器步骤：另一个站点的页面打开 box 的页面，发标记、伪造的查询与请求，只收到标记的确认）。同源的页面（box 自己的页面、同一个源上别的 box 的页面）本来就能脚本访问这个文档、直接读它的 DOM，截图没有给它们多什么。
+- **重画**：在单独的 `dist/portal.capture.js`（SnapDOM 3.7.1，MIT，版本钉死在 `package.json`），文档收到请求时才以自己的脚本载入（与 `portal.sw.js` 同一个目录、同一个查询串，带 shim 的 nonce），每个文档都插的 `portal.sw.js` 只多了标记与转请求（19,394 → 22,648 字节，gzip 8,569 → 9,837）；`portal.capture.js` 304,366 字节（gzip 约 102 KB）。SnapDOM 把 SVG 图里载不进的东西内联（样式、图片、字体：SVG 图一个外部资源都不取），补上序列化丢掉的（画布的内容、输入框的值、元素的滚动位置、伪元素），把 `<foreignObject>` 作为 `data:` 图画到画布上（`blob:` 的在 Chromium、WebKit 里污染画布），再按 `type` 编码。视口按 SnapDOM 的 `clip: 'viewport'`（`position: fixed` 的元素画在视口里的位置），整页按文档坐标的矩形；画布的底色取根元素的背景，没有时取 body 的（它会传到画布上），再没有是白色。每次都不用 SnapDOM 的缓存（`cache: 'disabled'`、`invalidate`），页面改过之后截到的是改过的。取资源只用文档自己的 `fetch()`，受它的策略管，不经嵌入页面或 frame 页面代取。
+- **与嵌入方追加的 CSP**：截图要两样都放行：本源的脚本（`script-src-elem`，没有时 `script-src`，再没有时 `default-src`：`'self'`、主机源、nonce 或 `'strict-dynamic'` 都算；shim 本来就要它）和 `data:` 图片（`img-src`，没有时 `default-src`）；`connect-src 'self'` 让文档取得到自己的图片、样式、字体（不放行的计入 `missing`）。不要求放宽 `worker-src`、`frame-src`、`connect-src`（SnapDOM 起不了 Worker、iframe 时照样画）。下游那条 `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; img-src 'self' data: blob:; worker-src 'none'; frame-src 'none'; form-action 'self'; base-uri 'self'` 下三家都能截（浏览器步骤）。`enablePortals({ csp })` 给的策略不放行时当即 `EACCES`，写明缺哪一条（`img-src must allow data:`、`script-src must allow 'self'`），不载入任何东西；box 里服务器自己的策略不放行时文档自己发现，同样 `EACCES`（先载一张 1 像素的 `data:` 图，看策略的 `securitypolicyviolation`；截图脚本被拦时按它的违规事件）；服务器的策略连 shim 都拦下时文档不会确认标记，到时 `ETIMEDOUT`（说明里提到 shim）。端口方式的 iframe 是嵌入页面的子 frame：嵌入页面自己的 CSP 的 `frame-src` 拦下时 `EACCES`（同 `boot({ frame })`）。不交白图。
+- **`missing`**：没能画进去的资源个数：截图向文档的 `fetch()` 要而没要到的地址（跨源且不许读的图片、背景图、字体、样式表；被策略拦下的；404），一个地址算一个；读不了的画布（被跨源图片污染的）、跨源的子 iframe、画不了的 `<object>`/`<embed>`（按 SnapDOM 的警告，各算一个；后者没测）；读不了当前画面的 `<video>`（跨源的）。没能内联的 `<img>` 画成灰色的占位块，其余照画。截图期间页面自己的 `fetch()` 失败的也会算进去。
+- **画不出来、画得不一样的**：跨源的子 iframe（占位）；没有 `preserveDrawingBuffer` 的 WebGL 画布由 SnapDOM 等下一帧再读（没测）；滚动条、原生控件、光标与选中、`<select>` 展开的下拉不一定与页面上一样（没逐一核对），动画只是那一刻；整页时 `position: fixed` 的元素画在页面当时滚到的那一屏里（Chromium 实测，不在文档顶上）。
+- **三家的差异**（工作站实测，`browser-quirks.mjs` 的“portal capture”一组）：`foreignObject` 的 SVG 经 `data:` 画到画布三家都读得回；经 `blob:` 在 Chromium、WebKit 里污染画布（`SecurityError`），Firefox 不污染。SVG 图里写的样式表、图片、背景图、字体三家都不取。DOM 原样序列化后画布的内容、输入框里打的字、元素的滚动位置三家都丢，`::before` 照画（规则在内联的 `<style>` 里），`<video>` 在 Chromium 是暗的一块、Firefox 画出海报、WebKit 什么也没有。`toBlob('image/webp')` 三家都给 WebP（测的是 Linux 构建；不编 WebP 的浏览器给别的类型时以 `EOPNOTSUPP` 拒绝，不交回别的类型）。视口外的 iframe：Chromium 跨源的 1 帧、同源的照给，Firefox 同源跨源都 1 帧，WebKit 都是 0 帧；视口内 `opacity: 0` 的三家都给（WebKit 跨源的半速）。浏览器步骤三家都过（WebKit 只作记录）。
+- **信任模型**：图是 box 里的页面说了算的不可信内容：页面能画任何东西，也能冒充别的页面的样子。嵌入方这边只核对它是一张要的那种类型的图（按文件头认 PNG、JPEG、WebP，宽高读自文件头），不交回 SVG，大小有上限。把它当图片用（`createImageBitmap()`、`<img>`、交给模型），不要当 HTML 或 SVG 插进页面。谁要得到图：只有这个源上能给 SW 发消息的页面（嵌入页面，或 frame 页面替嵌入方），见上面“为什么只经 SW”。
+- **版本**：SW 回答策略查询时说它转截图请求（`capture: true`），frame 的回复也说（它与它的 SW 都会）；`portal.sw.js` 或 `frame.js` 比 `h5box.js` 旧时 `capturePortal()` 以 `EOPNOTSUPP` 拒绝；`portal.capture.js` 缺了或版本不对，文档以 `EOPNOTSUPP` 回。没先 `enablePortals()` 时 `EINVAL`，端口没在监听时 `ECONNREFUSED`。精简 box 没有 Portal，`EOPNOTSUPP`（[lite.md](lite.md)）。
+- **测试**：单元 `tests/unit/capture.test.ts`（选项与默认值、策略的判断、标记只用一次与过期、文档回答的核对（类型、文件头、大小、错误码）、在假的 SW 运行时里跑真的 `sw.ts`：只问这个 box（端口）的文档、持有标记的画、SW 重启后从缓存认得、坏请求；版本；嵌入方一侧对假文档的超时、中止与错误）、`frame.test.ts` 一条（frame 说转才转，带端口）；浏览器步骤 `tests/e2e/steps/42-portal-capture.mjs`（不用 frame 与 frame、带下游那条 CSP 与不带，各一个 box，各在自己的源上：端口方式的已知页面（尺寸、各色块、文字、同源图片、2D 画布、内联与外链样式），跨源且不许读的图片计 1、其余照画，截完 iframe 已拿掉、页面的 SSE 连接在 box 里已关；`fullPage` 的高度、`scale: 2` 的尺寸、JPEG；iframe 方式打过的字与滚到的位置、地址去了前缀；Chromium 里停掉 SW 后仍能截；嵌入方与服务器自己的策略不够时 `EACCES`；别的窗口直接发的要不到图；最后按端口停掉服务器、Portal 消失，控制台只有预期的拒绝）。
 
 **测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置；嵌入方的 CSP：校验、进出注册地址、放行同源 worker 脚本的判断与 `warn`；在假的 SW 运行时里跑真的 `sw.ts` 与 `client.ts`：各种响应路径都带、排在最前且服务器的头原样、冒充拥有者也带、拥有者不加、一个源一条策略与被换掉的通知、等着接手时的策略、旧的或起不来的 SW；`Response` 只在 `boxResponse()` 里造）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。嵌入方的 CSP 的浏览器步骤 `tests/e2e/steps/40-portal-csp.mjs`：嵌入页面的源上一个带策略的 box、frame 里一个带，另一个源的页面上一个不带，各跑一个自己发头的服务器（JavaScript 可执行文件 `tests/e2e/portal-csp-server.ts`：`/strict` 带它自己的 `img-src 'self'`，`/plain` 不带）；预览页对放行的主机 fetch、图片、WebSocket 照常，对另一台主机都被拦（那台主机一个请求也没收到），`/strict` 上放行的主机的图片也被服务器自己的策略拦下，响应的 CSP 头是“嵌入方的, 服务器的”；不带的 box 与以前一样（头里只有服务器的）；不合法的值 `EINVAL`；冒充拥有者得到的文档带着策略；按 referrer 的导航带；`worker-src` 管 SW 的注册（上表）、放行时 `warn`；Chromium 里停掉 SW 后仍在；同源第二个 box 给另一条策略后两个 box 都带它、第一个收到 `warn`，给同一条时注册不变；换策略时不停地取，每个响应都带策略、返回之后都是新的；同源的 404 文档放进子 iframe 能绕过、`frame-src 'none'` 挡住；控制台只有这些拒绝，都绑定到具体的地址。
 
@@ -1127,6 +1149,8 @@ WebCodecs，量出上面的数字。
 | 一个新的 SW（`skipWaiting()`）在旧的有请求在途时装好，请求停了也一直等，直到这个源上下一次导航；那次导航交给旧的，旧的随即被换下，它异步回答的这次导航永远不结束（`browser-quirks.mjs`，看时机，要多跑几次） | Chromium 153（本机与工作站各 3 次里 2 次）；Firefox 155、WebKit 26.6 请求停下 2 秒内都已接手，但接手那一刻在途的请求转给源上的服务器 | Portal 的 SW 在等着的那个接手前就加它的策略，换策略不靠接手；`enablePortals()` 先静等接手、这期间不给旧的发消息（发了更容易等下去）。换策略时预览页正忙，接下来第一次导航可能卡住，重新载入就好；浏览器步骤换完策略先做一次 SW 不回答的导航再往下 |
 | 第三方 frame 里的 Service Worker 读 `new Blob([…]).stream()` 得 `NotFoundError`，`respondWith` 失败、导航得不到文档 | WebKit 26.6（frame 模式；两轮都这样，换成直接造的流后一轮通过，没有单独复现） | Portal 的 SW 把拥有者交回的整份正文直接放进一个块的 `ReadableStream`，不经 Blob |
 | Worker 里被策略拒绝的请求不触发 `securitypolicyviolation` 事件 | WebKit | 请求同样被拒、没有离开浏览器（两台服务器都没收到）；frame 步骤在 WebKit 不查这个事件，只查服务器的记录 |
+| 带 `<foreignObject>` 的 SVG 图经 `blob:` 画到画布上会污染画布（`getImageData`、`toBlob` 抛 `SecurityError`），经 `data:` 不会（`browser-quirks.mjs`） | Chromium、WebKit（Firefox 两种都不污染） | 截图只用 `data:` 图（SnapDOM 也是），所以截图要策略放行 `data:` 图片（Portal 的“截图”） |
+| 视口外的 iframe 几乎不给动画帧：Chromium 跨源的 1 帧（同源照给），Firefox 同源跨源都 1 帧，WebKit 0 帧；视口内 `opacity: 0` 的照给（WebKit 跨源的半速） | 三种都是 | 截图的端口方式把 iframe 放在视口内、`opacity: 0`、不接指针事件；文档里“两帧”的等待每帧至多 100 ms |
 | `<iframe allow="cross-origin-isolated">` 不认识（控制台警告），跨源隔离的顶层页面下跨源 iframe 照样隔离 | Firefox | 不用处理 |
 | 不支持 `Document-Isolation-Policy`：嵌入页面不隔离时 frame 也不隔离 | Firefox（实测）、WebKit（按文档） | 那里嵌入页面仍要 COOP + COEP；否则 `boot({ frame })` 当即以 `EOPNOTSUPP` 拒绝（Firefox 13 ms，见“隔离的源”）。`56-frame-isolation.mjs` 在这两家接受启动成功或这个错误 |
 | 不隔离的文档里也建得出共享的 `WebAssembly.Memory` | Chromium | 判断有没有共享内存时三项都查，Chromium 里起作用的是 `crossOriginIsolated`（`api/isolation.ts`） |

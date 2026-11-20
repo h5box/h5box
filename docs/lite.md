@@ -212,7 +212,7 @@ agent 模块（[agent.md](agent.md)）：
   - 镜像、覆盖层、持久化：`installFiles`、`mountImage`、`readGitIndex`、`enablePersistence`、`sync`。
   - `mount` 只认目录（上一节）：Blob（`files`）、OPFS 的路径（`opfs`；要挂 OPFS 就把 `navigator.storage.getDirectory()` 下的目录句柄当 `directory` 给）、Node 的宿主目录（`host`）、`local` 子目录、`git: true` 都以 `EOPNOTSUPP` 拒绝，消息说明是哪一项。
   - 快照：`snapshot`、`listSnapshots`、`restoreSnapshot`、`dropSnapshot`、`exportSnapshot`、`clone`。
-  - Portal 与网络：`fetch`、`connect`、`enablePortals`、`stopPortal`、`share`。
+  - Portal 与网络：`fetch`、`connect`、`enablePortals`、`stopPortal`、`capturePortal`、`share`。
 - 不返回 Promise 的方法同步抛出：`run`、`webSocket`、`onLimit`、`onPortal`、`onPortalClosed`、`onLog`。
 - `box.portalUrl` 是 `null`。
 - `box.audit` 与没开审计的 box 一样：`enabled` 为 false，`note()` 给 0，`read()` 以 `EOPNOTSUPP` 拒绝，`subscribe()` 抛 `EINVAL`。
