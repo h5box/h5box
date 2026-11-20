@@ -575,24 +575,59 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
   `Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
   fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
 
-交叉编译一个扩展：在工具链镜像里、`build-python.sh` 之后，用 `tools/toolchain/python-cross.sh` 做一个“目标解释器”（构建机的同版本
-Python 加目标的 sysconfig、平台与头文件），setuptools、meson-python 照常用它；setuptools 不在镜像里，从 PyPI 装（或先下好 wheel、
-核对 sha256，用 `--no-index --find-links`）。得到的 wheel 已带 `linux_wasm32_wali` 标签，里面的 `.so` 还要预处理：
+**PyPI 上的包：一条命令出 wheel**（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。`tools/toolchain/wheels/` 每个包一个配方
+（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`：版本、sdist 与构建工具的地址和 sha256、要不要第三方 C 库、预处理的方式、
+`build()` 怎样编、`check()` 装好后在盒里跑什么），入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
+
+```sh
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站 16 线程：编 16 s、预处理 25 s
+# out/wheels/numpy-2.5.5-cp314-cp314-linux_wasm32_wali.whl：.so 已预处理、RECORD 对得上
+```
+
+- 两步：`c` 在工具链镜像里交叉编译（源码与构建工具的 wheel 缺了才下载，都核对 sha256；`python-cross.sh` 做目标解释器，构建工具
+  离线装进去；`pip wheel` 的全部输出留在 `<输出目录>/build/<包>/pip-wheel.log`，有 wasm-ld 的 signature mismatch 即失败），`prepare`
+  在宿主上（只要 Node）把每个 `.so` 过 `prepare-wasm -O`、重写 `RECORD`、校验。两步可以分开跑：
+  `tools/toolchain/run.sh env PYTHON_SRC=src-py sh tools/toolchain/wheels/build.sh numpy out/wheels c`，再 `sh … numpy out/wheels prepare`。
+- 环境变量：`PYTHON_SRC`（源码与构建机的 Python，同 `build-python.sh`，默认 `src`）、`PYTHON_DEV`（默认
+  `out/python/python3-dev.tar.gz`）、`PYTHON_BUILD`、`JOBS`、`H5BOX_TOOLCHAIN_IMAGE`（默认 `h5box-toolchain:w13`）、`H5BOX_DOCKER_ARGS`。
+- 同一份源码、同一个输出目录编两次，wheel 逐字节相同（zip 里的时间取 sdist 的 `PKG-INFO`；numpy 的 `__config__.py` 记着构建时
+  解释器的路径，换输出目录只差这一处）。
+- 加一个包：照抄最像的配方。纯 setuptools 的（regex、markupsafe）`build()` 两行；带 C 库的照 pyyaml（库以 `-fPIC -fvisibility=hidden`
+  编成静态库、链进扩展，不导出）；meson-python 的照 numpy（`meson_cross` 写出 `meson-cross.ini`，`-Csetup-args=` 给 meson 的选项）。
+  要改上游源码就做成钉在版本上的补丁（`patch --fuzz=0`，上游一变当场失败）。
+
+`tools/wheels.mjs`（只要 Node）：
+
+```sh
+node tools/wheels.mjs check out/wheels/*.whl          # 发布前：每个能不能被盒里的 pip 装、扩展能不能被装上
+node tools/wheels.mjs repack in.whl out.whl [--side-asyncify]   # 每个 .so 过 prepare-wasm，重写 RECORD，别的条目原样
+node tools/wheels.mjs index site out/wheels/*.whl [--url <放 wheel 的地址>]   # PEP 503 的静态 simple/ 索引
+```
+
+`check` 查：名字与 `WHEEL` 里的标签是盒里 pip 认的（上面那些）、`RECORD` 列了每个文件且 sha256 与大小都对、每个 `.so` 是过了
+`prepare-wasm` 的侧模块（带信号检查）、没有为别的解释器编的 `.so`、平台 wheel 至少有一个扩展（PyYAML 编不出扩展时会悄悄退回
+纯 Python）。没预处理的扩展 pip 照装，`import` 时得 `ImportError: …/_regex.cpython-314-wasm32-linux-muslwali.so: not prepared for
+h5box (tools/prepare-wasm.mjs)`，进程不陷入；`RECORD` 对不上的 wheel pip 26.2.2 也照装（它不核对本地 wheel 的 `RECORD`）：所以发布
+与打镜像前都过 `check`（`mkrootfs --wheels` 自己就查）。
+
+**放进盒里**：嵌入方按清单把包装进镜像（[images.md](images.md) 的“Python 包”：`node tools/mkrootfs.mjs box.h5img --apps <程序包>
+--wheels numpy,pyyaml`，从程序包的 `wheels/` 取，像 pip 那样装进 `site-packages`，盒里 `pip list` 看得见、`pip uninstall` 卸得掉）；
+也可以在盒里 `pip install --no-index <wheel>`、`--no-index --find-links <目录>`，或 `--index-url` 指向 `wheels.mjs index` 出的索引。
+镜像的 `/etc/pip.conf` 不带索引地址。
+
+**自己的扩展**：一个 setuptools 项目（`setup.py` 里 `Extension("名字", ["名字.c"])`）在镜像里这样编（`tests/programs/py/build.sh`
+就是这样编夹具的），再在宿主上预处理：
 
 ```sh
 tools/toolchain/run.sh sh -c '
   set -e
   tools/toolchain/python-cross.sh out/cross out/python/python3-dev.tar.gz src/python-3.14.10-build/bin/python3.14
-  out/cross/bin/python3 -m pip install setuptools==84.2.1
+  out/cross/bin/python3 -m pip install setuptools==84.2.1      # 或先下好 wheel、核对 sha256，--no-index --find-links
   out/cross/bin/python3 -m pip wheel --no-build-isolation --no-deps -w out/wheels <项目目录或 sdist>'
-python3 -m zipfile -e out/wheels/<名字>-<版本>-cp314-cp314-linux_wasm32_wali.whl out/site      # 解开
-for f in $(find out/site -name '*.so'); do node tools/prepare-wasm.mjs "$f" "$f" -O; done   # 预处理（--side-asyncify 可选）
-# out/site 的内容放进 box 的 /usr/lib/python3.14/site-packages（或 PYTHONPATH 上的目录）
+node tools/wheels.mjs repack out/wheels/<名字>-1.0-cp314-cp314-linux_wasm32_wali.whl out/<同名>.whl   # 预处理、重写 RECORD
 ```
 
-meson-python 要一个 cross file（`c = 'wali-cc'`、`python = '<dir>/bin/python3'`，`<dir>/bin` 放在 PATH 前面；
-`prototypes/dynamic-loading/python/build-numpy.sh` 是这样编 numpy 的）。把预处理好的 `.so` 打回 wheel（重写 `RECORD`）、发索引是
-第 4 步。box 里没有编译器：`pip install` 只有 sdist 的 C 扩展包会失败，离线时在装构建依赖那一步（`Failed to build … when
+box 里没有编译器：`pip install` 只有 sdist 的 C 扩展包会失败，离线时在装构建依赖那一步（`Failed to build … when
 installing build dependencies`），能下到 setuptools 时在编译那一步（`error: [Errno 2] No such file or directory: 'wali-cc'`）。
 
 在 box 里验证过的（`tests/integration/python.test.ts`，Node；Chromium 跑其中大部分）：`-c`、脚本、stdin、退出码、标准库
@@ -603,7 +638,8 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
 `^C`、`^D`）；`python3 -m http.server` 经 Portal 访问；urllib、http.client、ssl、asyncio 对盒内和盒外（直连与 Wisp 两种
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载；大于 2^31 的整数求和。C 扩展在
 `tests/integration/python-ext.test.ts`（Chromium、Firefox 跑其中的跳板、线程与 fork）：跳板的每个调用点、线程、fork、subprocess、
-multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。
+multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。PyPI 上的包在 `tests/integration/wheels.test.ts`
+（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy）与浏览器步骤 `46-wheels.mjs`。
 
 ## sqlite3
 

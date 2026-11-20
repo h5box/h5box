@@ -3,8 +3,9 @@
 > 状态：第 1 步（工具链，镜像 `h5box-toolchain:w12`，fork 的锁在 `w13`）、第 2 步（运行时装载器：`src/runtime/dl.ts`、
 > `src/kernel/dl.ts`、`tools/prepare-wasm.mjs` 认侧模块）与第 3 步（盒里的 Python 能 import 编成共享库的 C 扩展：`build-python.sh`、
 > 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
-> 的“共享库”和 Python 的“C 扩展”。wheel 的构建与发布（第 4 步起）还在原型里：`prototypes/dynamic-loading/` 剩下的 numpy、Rust
-> 与探测脚本跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
+> 的“共享库”和 Python 的“C 扩展”。第 4 步的第一部分也已做：regex、markupsafe、PyYAML、numpy 从钉死的 sdist 一条命令编成盒里 pip
+> 能装的 wheel（`tools/toolchain/wheels/`），`mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。`prototypes/dynamic-loading/`
+> 剩下 C++ 异常、Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
 ## 结论
@@ -24,10 +25,11 @@
   自己写的夹具扩展、CPython 的 `xxlimited`、PyPI 上的 `regex`、`markupsafe` 编成侧模块后在 box 里 import、跨线程、跨 fork 都能用（第 7 条、
   “第 3 步”）。C 扩展常见的“函数指针强转成多一个或少一个参数的类型”在 WebAssembly 里会陷入（`regex` 就有），照 CPython 在 Emscripten 上
   盖住的调用点加了调用跳板；wheel 的平台标签是 `linux_wasm32_wali`。
-  **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random` 都对（第 8 条；原型里 C++ 的 throw
-  改成了 abort，libc 要打开 long double 的格式化）。把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
-- **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。要由我们（或用户）编出本平台的
-  wheel 并找地方放（平台标签、索引的地址、谁来编）——这是要拍板的事，见“要拍板的事”。
+  **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random`、long double、线程、fork 都对，
+  numpy 自己的测试跑过的子集全过（第 8 条、“第 4 步”；C++ 的 throw 由钉在版本上的补丁处理，Python 一层挡住了能走到它们的输入）。
+  把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
+- **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。已定（11-21）：我们编、预装进镜像，由
+  嵌入方按清单挑装哪些（`mkrootfs --wheels`）；配方公开，盒里 pip 离线装与经索引装也都能用（“第 4 步”）。
 
 ## 现状
 
@@ -381,8 +383,9 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
 ### 8. numpy
 
 结论：**numpy 2.5.5 能从 sdist 交叉编成侧模块，在 box 里 import 并算对**，plain（(ii)）与 Asyncify（(i)）两种都过。配置是不带 BLAS（用自带的
-lapack_lite）、不做 SIMD 分派；原型里有两处不能直接上线的改动：C++ 的 throw 改成 abort，libc 打开 long double 的格式化。配方是
-`python/build-numpy.sh`，第五到第十批一步步走通，撞到的：
+lapack_lite）、不做 SIMD 分派；原型里有两处不能直接上线的改动：C++ 的 throw 改成 abort，libc 打开 long double 的格式化（w12 起镜像的 libc 就带）。
+下面是原型的配方（`python/build-numpy.sh`，第五到第十批一步步走通；第 4 步做成了 `tools/toolchain/wheels/numpy.sh`，原型脚本已删，
+产品与原型的差别见“第 4 步”），撞到的：
 
 - **构建工具离线装**：构建机的 Python（镜像里编的那份）没有 `ssl`，pip 连不上 PyPI；numpy 的构建依赖（meson、meson-python、Cython、
   pyproject-metadata、packaging，版本见文末）先下载 wheel，`pip install --no-index --find-links`，装进构建机 Python 的**一份拷贝**
@@ -396,7 +399,8 @@ lapack_lite）、不做 SIMD 分派；原型里有两处不能直接上线的改
   `-Dcpu-baseline=none -Dcpu-dispatch=none`，关掉 highway、svml、intel-sort。C++ 部分链入位置无关的 libc++。
 - **C++ 异常**：numpy 有两处要：`unique.cpp`（`np.unique` 的哈希路径）与 numpy.fft（只有头文件的 pocketfft 有 19 处 throw，包装里的
   try/catch 把它们转成 Python 异常）。原型的 `numpy-noexcept.py` 把 throw 改成 abort、去掉 try/catch：出错的输入（比如长度 0 的 FFT，
-  Python 一层先挡了）会让进程中止而不是抛异常。上线要么做成正经补丁（返回错误码），要么等第 5 步的 C++ 异常。
+  Python 一层先挡了）会让进程中止而不是抛异常。上线要么做成正经补丁（返回错误码），要么等第 5 步的 C++ 异常（第 4 步做成了钉在版本上的
+  `numpy-noexcept.patch`，逐处的结论见“第 4 步”）。
 - **libc 的 long double**：第一次 import 时进程中止，输出 “Support for formatting long double values is currently disabled”：wali-musl
   不定义 `__wali_printscan_enable_long_double` 时，`printf`/`scanf` 的 `L` 与 `strtold` 一调就 abort（`include/private/printscan.h`；
   提示说“去掉这个定义”，其实要的是加上），镜像的 libc 就是这样编的。原型的 libc 加上它（当时 `build-libc.sh` 的 `libc-ld.a`；w12 起镜像的 libc 就带）：`libc.a`
@@ -526,7 +530,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | 1 工具链（已做，见下） | `tools/toolchain/Dockerfile`（wali-musl 以 `-fvisibility=default`、`-D__wali_printscan_enable_long_double` 编，另编一份位置无关的 libc++/libc++abi 放 `sysroot/lib/pic/`）；`patches/wali-musl-dlopen.patch`（`h5dl.c` 进 `src/ldso/`，`pthread_cancel` 与 `__init_tls` 的两处走不到的引用去掉）；`wali-cc`（`-shared` 模式、`-fPIC` 时默认可见性、侧模块链 compiler-rt、`-Bsymbolic`）；Rust 镜像加 `side-target.json`、PIC 的 `unwind.c`、空 `libc.a`；`docs/toolchain.md` 加“共享库”一节 | `build.sh` 的探测全过（`maintls` 一项按预期失败）；只改可见性时重编的 `tests/programs/musl/hello.c` 与旧镜像的去名字段后逐字节相同；`printf("%Lg")`、`strtold` 不再中止；已发布程序不必重编 | 2 天 |
 | 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
-| 4 wheel 的构建与发布 | `tools/toolchain/wheels/<包>.sh`（钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；索引（静态的 `simple/` 目录）；镜像里 `pip.conf` 加索引地址 | 每个包在 box 里 `pip install` 后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库） |
+| 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
 | 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展 | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
 
@@ -764,27 +768,160 @@ plain 与 Asyncify 两种）。
   类型检查过；单元 619/0；集成 1006/0（跳过的 2 条与 `main` 相同）；Chromium 317/0；Firefox 315/0；不带程序包的 Chromium 140/0；
   WebKit 311/2（照例的 600 个进程一步 `ENOMEM`，另有 `75-bigfile` 等下载事件 30 s 超时一次，与 Python 无关、没复跑，只作记录）。
 
+### 第 4 步：wheel（regex、markupsafe、PyYAML、numpy 已做）
+
+一条命令从钉死版本的 sdist 出盒里 pip 直接能装的 wheel，嵌入方按清单把它们装进镜像。用法在 [toolchain.md](toolchain.md) 的“C 扩展”
+与 [images.md](images.md) 的“Python 包”。
+
+- **入口与配方**（`tools/toolchain/wheels/`）：`build.sh <包> <输出目录>` 读配方 `<包>.sh`（版本；sdist、C 库、构建工具 wheel 的地址与
+  sha256；`asyncify`；`build()`；装好后在盒里跑的 `check()`）。`c` 步在 `h5box-toolchain:w13` 里：缺的源码下载、全部核对 sha256，
+  `python-cross.sh` 做目标解释器、构建工具 `--no-index --no-deps` 装进去，`build()` 经 `pip wheel --no-build-isolation` 出 wheel（输出全进
+  `pip-wheel.log`，wasm-ld 报 signature mismatch 即失败）；`prepare` 步在宿主上（只要 Node）重打、校验。meson 的 cross file 是模板
+  `meson-cross.ini`。
+- **重打与校验**（`tools/wheels.mjs`，zip 的读写只用 Node 自带的 zlib）：`repack` 把每个 `.so` 过 `prepare-wasm -O`（配方说 `asyncify=yes`
+  时加 `--side-asyncify`），只重写这些 `.so` 与 `RECORD`，别的条目连压缩后的字节、次序、时间、属性都照抄：同一个 wheel 两次重打逐字节
+  相同。`check` 查标签（盒里 pip 认的 48 个）、`RECORD`（每个文件的 sha256 与大小，不多不少）、每个 `.so` 是预处理过的侧模块（用运行时
+  同一份 `dylink.0` 与导入的解析）、平台 wheel 带扩展。`index` 出 PEP 503 的静态 `simple/`。
+- **可复现**：wheel 里的时间取 sdist 的 `PKG-INFO`（`SOURCE_DATE_EPOCH`）；四个包各编两次逐字节相同（numpy 的 `__config__.py` 记着构建时
+  解释器的路径：换输出目录只差这一处）。
+- **装进镜像**（`mkrootfs --wheels`，`tools/wheels.mjs` 的 `installEntries`）：照 pip 装——`site-packages`、`.data/` 的各个 scheme、
+  `console_scripts` 的脚本，`.dist-info` 加 `INSTALLER`（mkrootfs）、`REQUESTED`，`RECORD` 改成装好的文件；盒里 `pip list -v` 列出它们、
+  `pip install` 认得已装、`pip uninstall` 卸得干净。只认 `check` 过的 wheel，坏的打镜像时就报错。不给清单时镜像与之前逐字节相同。
+- **numpy 的配方与原型的差别**：目标解释器换成 `python-cross.sh`，在第 3 步的解释器上编；不再直接调 meson，而是经 pip 与
+  meson-python（`-Csetup-args=` 给 meson 的选项，仍用 numpy 自带的 meson）；C++ 不再靠包装脚本去掉 `-fexceptions`，而是补丁把
+  `unique.cpp` 的编译选项改成 `-fno-exceptions`；throw 的处理见下表；产物是 wheel 而不是 `meson install` 的目录。
+- **pyyaml**：libyaml 0.2.5 的 8 个源文件以 `-fPIC -fvisibility=hidden` 编成静态库、链进 `yaml._yaml`（只导出 `PyInit__yaml`）；
+  `PYYAML_FORCE_LIBYAML` 让扩展编不出时构建失败，而不是悄悄出一个纯 Python 的 wheel。
+- **numpy 的缺陷，修了**（`numpy-long-wider-than-intp.patch`，单独的提交，先写的测试）：numpy 自己的 `test_big_indices` 在盒里失败。
+  `PyArray_PyIntAsIntp` 对精确的 int 走的快路径把 C long 直接转成 `npy_intp`，跳过了一般路径里“long 比 intp 宽”时的范围检查——主流平台
+  没有这种组合，盒里有（long 64 位、intp 32 位）：`np.empty(2**32 + 5)` 得 5 个元素、`np.arange(5)[2**32 + 1]` 得第 1 个元素、
+  `np.dtype((np.int8, (2**32 + 2,)))` 的形状是 `(2,)`。快路径改走同一个检查，得 `OverflowError`；numpy 的 `check()` 核对这几种。
+- **装载器的缺陷，修了**（单独的提交，先写的测试）：wali-musl 的 `<fenv.h>` 把 `fetestexcept` 等声明成 wali 模块的导入，静态程序用 libc
+  自己的定义，侧模块里却留成 `wali.fetestexcept`，运行时给的是返回 `-ENOSYS` 的桩（numpy 每次运算后都调）。现在 wali 的导入运行时
+  没有实现时，用程序或已装的库里同名的定义（`tests/programs/dl/libbasic.c` 的 `lib_fenv`）。
+
+| 包 | 版本 | wheel（字节） | 扩展（预处理前 → 后，字节） | 装进镜像：镜像多（字节）、条目多 |
+| --- | --- | --- | --- | --- |
+| regex | 2026.11.19 | 264,414 | `_regex` 779,740 → 763,754 | 261,021、16 |
+| markupsafe | 3.0.4 | 10,642 | `_speedups` 4,041 → 3,815 | 14,781、16 |
+| PyYAML（带 libyaml 0.2.5） | 6.0.3 | 123,877 | `_yaml` 325,876 → 276,039 | 121,077、30 |
+| numpy | 2.5.5 | 5,276,651 | 19 个 9,257,991 → 8,007,694 | 4,988,314、1,044（内容 20.8 MB） |
+
+（工作站 16 线程：numpy 编 16 s、预处理 25 s；regex、markupsafe、PyYAML 各几秒。镜像是演示的那份，apps-w15 的程序，47,738,268 字节、
+3,441 个条目；四个一起多 5,377,663 字节、1,106 个条目；镜像的数字是 intp 补丁之前的 numpy wheel 量的，wheel 只差 9 字节。）
+
+**numpy 的 C++ 异常**（`numpy-noexcept.patch`，`--fuzz=0`）。上游有两处用异常：`unique.cpp`（`np.unique` 的哈希路径）与 numpy.fft
+（只有头文件的 pocketfft 的 19 处 throw 与包装里的 try/catch）。逐处：
+
+| 位置 | 什么时候走到 | 在这里 |
+| --- | --- | --- |
+| `unique.cpp`：`NpyString_load` 失败（StringDType 的串读不出） | 串的存储坏了，正常的输入走不到 | 改成不经 throw、照旧得 `RuntimeError`（补丁里的 `load_failed`） |
+| `unique.cpp`：catch `bad_alloc`（哈希集合分配失败） | 内存不够 | 没有异常可接：libc++ 分配失败即 abort，进程中止（原生是 `MemoryError`）；Python 一层挡不住 |
+| pocketfft 的 4 处 `zero-length FFT requested`（`cfftp`、`rfftp`、`pocketfft_c`、`pocketfft_r`） | 变换长度 0 | `numpy.fft` 的 `_raw_fft` 对 `n < 1` 先报 `ValueError`：8 种输入（`fft([])`、`n=0`、`n=-1`、`rfft`/`irfft`/`hfft` 的 `n=0`、`fftn`/`rfftn` 的 `s` 里有 0）都得 `ValueError`、进程活着（numpy 的 `check()`）；万一走到，打印消息后 abort |
+| pocketfft 的 3 处 `bad_alloc`（`arr` 的 `ralloc`；`aligned_alloc` 的两种写法，`#if 0` 那支不编） | 工作区分配失败 | wasm32 没有 SSE2、AVX、NEON，pocketfft 定义 `POCKETFFT_NO_VECTORS`，工作区走 `ralloc`（`malloc`）。失败时打印 `pocketfft: out of memory` 后 abort。输出数组 numpy 先分配，工作区约同样大小：内存只够输出不够工作区时会中止；Python 一层挡不住 |
+| `sanity_check` 的 6 处（维数、步长、轴） | 只经 `c2c`/`r2c`/`c2r` 走到，形状由 numpy 的包装自己给（2 维、轴 1） | 包装里调这三个函数的分支在 `POCKETFFT_NO_VECTORS` 时不编：这些消息不在 `.so` 里 |
+| `multi_iter` 的 3 处（零个线程、份额、`underrun`） | 多线程时 | numpy 定义 `POCKETFFT_NO_MULTITHREADING`，线程数恒为 1：不在 `.so` 里 |
+| 线程池的 1 处 | 同上 | 那一段不编 |
+| DCT、DST 的 2 处 | numpy 没有 DCT、DST | 模板没有实例化，不在 `.so` 里 |
+
+编进 `_pocketfft_umath` 的只有零长度与 out of memory 两条消息（查过 `.so` 里的字符串）。挡不住的只有内存不够这一种，建议等第 5 步
+的 C++ 异常恢复上游的 try/catch，而不是自己改成返回错误码（pocketfft 的分配在模板深处，改动大，原生也只是 `MemoryError`）。
+
+**numpy 在盒里**（`check()`：数组、linalg、fft、random 的已知种子、long double、`np.unique`、线程、fork、multiprocessing 的 fork 池）：
+numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；镜像里装好的 numpy；本机 Node）：
+
+- `numpy.fft`、`numpy.linalg`、`lib/tests/test_arraysetops`、`_core/tests/test_longdouble`：786 过、53 跳过、1 xfail（44 s）。
+- `numpy.random`、`numpy.polynomial`、`numpy.ma`、`numpy.lib`，`_core/tests` 的 `test_umath`、`test_numeric`、`test_scalarmath`、`test_stringdtype`、
+  `test_mem_overlap`、`test_dtype`、`test_multiarray`：21,810 过、9 败、567 跳过、21 xfail、6 xpass、3 个模块收集时失败（228 s）。逐条归类：
+  - 平台差异，没有 ctypes（解释器不带它）：`test_dtype`、`test_multiarray`、`lib/tests/test_io` 在收集时就 `import ctypes`，`random/tests/test_direct`
+    的 5 个 `test_ctypes`。
+  - 平台差异，WebAssembly 没有浮点异常的状态位：`TestSpecialFloats.test_exp_exceptions`、`test_exp2` 要 `FloatingPointError`。盒里
+    `np.errstate(all="raise")` 下 `np.exp(1000)` 照样是 `inf`，平时也没有 overflow、invalid、divide 的 RuntimeWarning（`fetestexcept` 恒为 0）。
+  - 测试的假设：`TestLdexp.test_ldexp_overflow` 把 `np.iinfo("l").max` 当 Python int 传给 `ldexp`，以为默认整数放得下；这里 `long` 是 int64、
+    默认整数 intp 是 int32，按 NEP 50 得 `OverflowError`（32 位 Linux 的 `long` 本身是 32 位，64 位的 `long` 就是 intp）。
+  - 我们的缺陷，已修：`TestRavelUnravelIndex.test_big_indices`（上面的 intp 补丁；修后 `test_index_tricks` 全过）。
+- 没跑的：`_core/tests` 的其余模块（`test_datetime`、`test_ufunc`、`test_regression`、`test_api`、`test_nditer` 等）、`f2py`、`typing`、`testing`、
+  `matrixlib`、`ctypeslib`；567 条跳过多是 numpy 按平台条件跳的，没逐条看。
+
+**数字**（numpy；Node 是本机的 Node 22.23，浏览器是工作站的回归一道里的 `46-wheels`，Chromium 另有本机）：
+
+| | `import numpy` 第一次 / 之后（解释器里量） | 进程 VmSize（import 后） |
+| --- | --- | --- |
+| Node，盒里 pip 装（pip 装时编了 `.pyc`） | 415 / 228–248 ms | 20,810 kB（`python3` 本身 8,364 kB） |
+| Node，镜像里装好（新盒，没有 `.pyc`；同一镜像再带上 `.pyc`） | 1,000–1,069 / 223–230 ms（带 `.pyc` 398–434 / 218–254 ms） | 24,850 kB |
+| Chromium（工作站；括号里本机） | 盒里 pip 装（`pip install` 6.8 s，本机 10.4 s）：197 / 228 ms（326 / 244 ms）；镜像里装好：1,113 / 138 ms，整个进程 1,310 / 213 ms | 24,656 kB（镜像路第一次 27,348 kB） |
+| Firefox（工作站） | pip 装（10.7 s）：502 / 310 ms；镜像里装好：1,831 / 418 ms，整个进程 2,152 / 648 ms | 同上 |
+| WebKit（工作站，只作记录） | pip 装（13.6 s）：332 / 170 ms；镜像里装好：3,410 / 462 ms，整个进程 3,907 / 759 ms | 同上 |
+
+- `import numpy` 之后进程里装了 2 个库（`_multiarray_umath` 与 `_umath_linalg` 之外的都是用到时才装：用过 `linalg`、`fft`、`random`
+  后 12 个），numpy 全部 19 个也离每进程 63 个的上限远。
+- 镜像路取了多少（`python3 -c pass` 之后）：第一次 `import numpy` 44–45 个请求、约 5.04 MiB，之后 0（三家相同）。启动到 shell：请求 2 个
+  0.91 / 0.92 MiB、第一个请求 `bytes=0-262143`，带不带 numpy 都一样（索引 77,662 字节，原来 60,993，都在第一块里）；用时（不带 / 带）
+  Chromium 132 / 131 ms、Firefox 351 / 226 ms、WebKit 164 / 119 ms，本机 Chromium 137 / 145 ms：在起伏之内。
+- 盒里的内存（文件系统里记的字节）：pip 路是 wheel 本身 5.68 MB 加装好的 33.1 MB、1,494 个节点（两份）；镜像路启动时 260 字节，第一次
+  `import numpy` 写下 2.04 MB 的 `.pyc`（89 个节点），文件本身由镜像按块取、不记在里面。
+- 上限下（`wheels.test.ts`）：文件节点上限 300 的 box 里 `pip install numpy` 2.4 s 内以 `[Errno 28] No space left on device` 退出，box 照常；
+  内存上限只比 `python3` 多 4 MiB 时 `import numpy` 得 `ImportError: … no memory for its data (541560 bytes, errno 12)`，解释器照常。
+- 没预处理的扩展：pip 照装，`import` 得 `ImportError: …/_regex.cpython-314-wasm32-linux-muslwali.so: not prepared for h5box
+  (tools/prepare-wasm.mjs)`，进程不陷入。`RECORD` 对不上的 wheel pip 26.2.2 也照装（不核对本地 wheel 的 `RECORD`）：靠 `check` 与 mkrootfs 拦。
+
+**三条分发的路**（已定第三条）：
+
+| | 怎样 | 数字 |
+| --- | --- | --- |
+| 静态索引 | `wheels.mjs index` 出 `simple/`，放在嵌入方的地址；盒里 `pip install --index-url …`（http 要 `--trusted-host`） | Node 里经本机的 HTTP 服务装 numpy 并跑完 `check()` 16.3 s；要给盒放行那个主机 |
+| 镜像里放 wheel、盒里离线装 | wheel 放进镜像或盒里，`pip install --no-index --find-links <目录>` | `pip install` numpy：Chromium 6.8 s、Firefox 10.7 s、WebKit 13.6 s；盒里两份（wheel 5.7 MB + 装好的 33.1 MB） |
+| 预装进镜像 | `mkrootfs --wheels numpy,…` | 镜像多 4,988,314 字节（numpy），按需取：只 `import numpy` 取约 5.04 MiB；启动不变；盒里只多第一次写的 `.pyc`（2.04 MB） |
+
+**测试**：`tests/integration/wheels.test.ts`（每个包装进盒里、跑 `check()`、卸干净；装进镜像的四个包；经索引、`--find-links`；pip 拒绝
+别的平台的标签、`RECORD` 对不上时 pip 照装而 `check` 拦下；numpy 在文件数与内存上限下）、`tests/unit/wheels.test.ts`（zip、标签、`check`
+的 11 种毛病、`installEntries`、索引）、`rootfs.test.ts`（`--wheels` 的装法与错误，程序包的 `wheels/` 不改变镜像）、浏览器步骤
+`46-wheels.mjs`。wheel 不入库：工作站的程序包 `w10/apps-d4b.tgz`（= apps-w15 加 `wheels/` 与 `SHA256SUMS`；`apps-d4.tgz` 是 intp 补丁之前的）
+带着，没有时这些用例带原因跳过。
+工作站整套回归（b880068，程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与
+`main` 相同）；Chromium 319/0；Firefox 317/0；不带程序包的 Chromium 140/0；WebKit 314/1（照例的 600 个进程一步 `ENOMEM`，只作记录）。
+
+没做的：pillow、lxml、pandas（下一批；pandas 的摸底见下表）；wheel 里的 `.pyc`（上面的数字）；Asyncify 的 wheel（四个包都用默认的
+(ii)，配方的 `asyncify=yes` 没有包用到）；把 wheel 发成索引（第一条路的脚本有了，地址没有）。
+
 ### 各包在哪一步之后可用
 
 | 包 | 用到什么 | 哪一步之后 | 说明 |
 | --- | --- | --- | --- |
-| regex | C | 3（已做） | `python-cross.sh` 编 wheel、盒里 `pip install` 后能用；一个 getter 的签名不对，靠调用跳板；自带的 103 个测试全过（要 `sum()` 的补丁，见“第 3 步”） |
-| markupsafe | C | 3（已做） | 同上（`_speedups`） |
-| pyyaml | C（Cython 生成）+ libyaml | 4 | libyaml 位置无关编进扩展；没试 |
-| numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4 | 原型里已 import 并算对（第 8 条）；要第 1 步的 long double；第 5 步之前两处 C++ 的 throw 先改 abort |
+| regex | C | 4（已做） | 配方 `wheels/regex.sh`；一个 getter 的签名不对，靠调用跳板；自带的 103 个测试全过（要 `sum()` 的补丁，见“第 3 步”） |
+| markupsafe | C | 4（已做） | 配方 `wheels/markupsafe.sh`（`_speedups`） |
+| pyyaml | C（Cython 生成）+ libyaml | 4（已做） | 配方 `wheels/pyyaml.sh`：libyaml 0.2.5 位置无关、隐藏符号编进扩展；`CSafeLoader`/`CSafeDumper` 往返 |
+| numpy | C、C++、meson；不带 BLAS 用自带的 lapack_lite | 4（已做） | 配方 `wheels/numpy.sh`；C++ 的 throw 由补丁处理（“第 4 步”的表），只有内存不够时中止而不是 `MemoryError`；测试子集见“第 4 步” |
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4 | setjmp 走 (ii) 的 WebAssembly 异常；没试 |
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4 | 没试 |
-| pandas | Cython 的 C/C++ + numpy | 4 或 5 | Cython 的 C++ 代码里 `except +` 要 C++ 异常；哪些模块用了没查 |
+| pandas | Cython 的 C/C++ + numpy；meson-python | 4（下一批） | 摸底（3.1.1，2026-11-04，要 numpy ≥ 2.3.3，sdist sha256 `05fed3e3…b859`）见下 |
 | matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
 | pydantic-core、jiter | Rust（PyO3） | 6 | |
 | cryptography | Rust + OpenSSL | 6 | OpenSSL 已有交叉编译的做法（`build-python.sh`） |
 | scipy | C、C++、Fortran、BLAS/LAPACK | 不在计划里 | 工具链没有到 wasm32 的 Fortran 编译器；也要 BLAS |
 
+**pandas 的摸底**（读 3.1.1 的源码与构建文件，没有编）：
+
+- **不等第 5 步的 C++ 异常就能编。** 手写的 C++（`_libs/src/parser/tokenizer.cpp`、`fast_float_wrappers.cpp`、`simd/moments_scalar.cpp`）
+  与捆绑的 fast_float 不抛不接；xsimd 只在 x86-64 与 aarch64 上用（wasm32 走 `scalar`）。要 C++ 异常的只有 `_libs/window/aggregations.pyx`
+  （`cython_language=cpp`）：它 `cimport` 的 `libcpp` 的 `deque`、`stack`、`unordered_map` 在 Cython 的声明里构造函数、`at`、`push_back`、
+  `push` 带 `except +`，生成的代码就有 try/catch。要改的：在这个文件里自己声明这三个容器（只声明用到的成员、不带 `except +`，`bisect_left`
+  里的 `at(mid)` 换成 `[mid]`，下标本来就在界内），约 30 行、做成钉在版本上的补丁；内存不够时从 abort 而不是 `MemoryError`，同 numpy。
+- **构建**：meson-python ≥ 0.19、meson ≥ 1.2.3、Cython > 3.1（3.3.1 合）、versioneer、wheel，C++20（`cpp_std=c++20`，LLVM 23 的 libc++ 有）；
+  meson 在目标解释器里 `import numpy` 取头文件目录（`pandas/meson.build`）：交叉时目标的 numpy 不能在构建机上 import，配方里放一个只给
+  `get_include()`（指向 numpy wheel 里的 `numpy/_core/include`）的替身包。
+- **扩展模块 45 个**（`_libs` 26 个、`_libs/tslibs` 16 个、`_libs/window` 2 个、Cython 的共享工具模块 `_cyutility`），加上 numpy 的 19 个共 64 个，
+  超过每进程 63 个的上限。`import pandas` 实际装多少没量（numpy 自己 `import` 后 2 个，用过 linalg、fft、random 后 12 个）；若接近上限，要
+  放宽 libc 里的 `H5BOX_DL_MAX_LIBS`（`wali-musl-dlopen.patch`）与 `dl.ts` 的 `MAX_LIBS`：新的工具链镜像、重编 python3.wasm 与回归。
+- **别的依赖**：`python-dateutil`（纯 Python，带 `six`）；`tzdata` 只在 win32 与 emscripten 上要（盒里有 IANA 的时区数据）；没有别的原生包。
+- **估量**：配方与 aggregations 的补丁、构建时的 numpy 替身、`check()` 与 pandas 测试的子集 2–3 天；若库数要放宽，另加 1–2 天（镜像、
+  python3.wasm、整套回归）。
+
 ## 要拍板的事
 
-1. **wheel 从哪里来、放在哪里**。box 里没有编译器，`pip install numpy` 只能下载编好的 wheel。选择：(a) 我们编常用的包、发一个
-   静态的索引（GitHub release 或嵌入方自己的地址），镜像的 `pip.conf` 加 `extra-index-url`；(b) 只提供配方（第 4 步的脚本），嵌入方
-   自己编；(c) 只把几个包预装进镜像。建议 (a)+(b)：我们编一小组（numpy、pyyaml、regex、markupsafe、pillow），配方公开。
+1. **wheel 从哪里来、放在哪里**（已定，11-21）：我们编、程序包带上，**预装进镜像、由嵌入方挑装哪些**（`mkrootfs --wheels`；镜像按块按需
+   取，没 import 的不花流量，不必给盒多放行一个装包的主机，版本随镜像的摘要固定）；配方公开（`tools/toolchain/wheels/`）。另两条路
+   （盒里 `pip install` 本地 wheel、经静态索引装）照样能用、有测试，镜像的 `pip.conf` 不加索引地址。
 2. **平台标签与 `EXT_SUFFIX`**（已定，第 3 步做了）：`EXT_SUFFIX=.cpython-314-wasm32-linux-muslwali.so`，wheel 的平台标签
    `linux_wasm32_wali`（盒里打过补丁的 `sysconfig.get_platform()` 给 `linux-wasm32-wali`）。
 3. **(i)/(ii) 的默认**（已定）：(ii)（不过 Asyncify）为默认，个别包按需 (i)。
@@ -814,8 +951,8 @@ plain 与 Asyncify 两种）。
 - **陷阱错误对象穿过 `catch_all` 是否有规范依据**：四个引擎行为一致（第 10 条），但没找到规范里写明它的地方。
 - **Asyncify 与 C++ 异常同在一个模块**：Binaryen 132 的 Asyncify 对含 `try`/`catch` 的函数能做到哪一步（只知道它不支持从 catch 块里展开），
   没有编“既 fork 又抛异常”的程序去试。
-- **numpy 的测试集**：只跑了几段用法（第 8 条），没跑 numpy 自己的测试（box 里没有 pytest），也没和原生的比速度；是哪一处调用要 long double
-  的格式化没查。BLAS、SIMD 分派都关着，打开它们要的工作没估。
+- **numpy 的测试集**：跑了一部分（“第 4 步”），没跑的列在那里；没和原生的比速度；是哪一处调用要 long double 的格式化没查。BLAS、SIMD
+  分派都关着，打开它们要的工作没估。
 - **libc++ 在 wasm 上比较 type_info 的方式**，因而跨库的 RTTI 与异常匹配是否成立。
 - **大库在浏览器里的全部代价**：Worker 里同步编译没有大小限制，编的用时量了（architecture.md 的“浏览器差异”）；Node 里同步编
   3.8 MB 的 `_multiarray_umath` 只要 3–11 ms，1.1 MB 的 SQLite 1.6–3 ms，V8 是函数第一次被调时才编，各家在第一次调用时还要多付多少、
@@ -833,14 +970,18 @@ plain 与 Asyncify 两种）。
 - **`regex` 在浏览器里**：三家只量了夹具 `h5ext` 的 import；`regex`（764 KB）在浏览器里 import 与匹配的用时没量（第 3 步）。
 - **别的第三方扩展里 `long` 与 `Py_ssize_t` 混用**：`regex` 靠 CPython 的 `sum()` 补丁才全过；第三方 C 代码里把 `long` 当
   `Py_ssize_t` 用的有多少，只能在第 4 步逐包跑它们的测试时找。
-- **numpy 在产品构建上**：`build-numpy.sh` 仍用原型的 `target-python.sh` 写法，没换成 `python-cross.sh`、没在第 3 步的解释器上重跑
-  （第 4 步的事）。
+- **wheel 里带不带 `.pyc`**：量了（“第 4 步”：第一次 `import numpy` 快约 0.6 s，镜像多 4 MB），还没做；做法要定（构建机的 Python 出
+  unchecked-hash 的 `.pyc` 放进 wheel，还是放在 wheel 之外给 mkrootfs）。
+- **pandas 之后的库数**：numpy 加 pandas 的扩展模块共 64 个，超过每进程 63 个的上限；一个进程实际 import 到多少个没量（numpy 自己
+  `import` 后是 2 个、用过 linalg、fft、random 后 12 个）。上限在 libc 里（`wali-musl-dlopen.patch` 的 `H5BOX_DL_MAX_LIBS`）与 `dl.ts`。
 
 ## 重跑原型
 
 第 1–6、9–11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`），第 7 条的是
-`tests/programs/py/` 与 `tests/integration/python-ext.test.ts`（第 3 步）。原型剩下的是 numpy、C++ 异常、Rust 与几个探测（另有
-`run-python.ts` 与 `build-ext.sh`，用产品的 `build-python.sh` 编出的解释器），跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
+`tests/programs/py/` 与 `tests/integration/python-ext.test.ts`（第 3 步），第 8 条与 regex、markupsafe 的是 `tools/toolchain/wheels/` 与
+`tests/integration/wheels.test.ts`（第 4 步；原型的 `python/build-ext.sh`、`build-numpy.sh`、`numpy-noexcept.py` 与跑它们的
+`run-python.ts` 已删，第 3 步表里 `run-python.ts --bench` 的数字留作记录，脚本在 588ef76 及以前的提交里）。原型剩下的是 C++ 异常、Rust
+与几个探测，跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
 
 ```sh
 export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13
@@ -848,25 +989,17 @@ LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 18 秒（带异常的 libc++）
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 10 秒（crate 已下载）
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh tools/toolchain/build-python.sh out-py-dl                       # 48 秒（构建机 Python 另 1 分钟）
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-ext.sh out-py-dl out-ext # 2 秒
-PYTHON_SRC=/work/src-py tools/toolchain/run.sh sh prototypes/dynamic-loading/python/build-numpy.sh out-numpy       # 21 秒
-node tools/prepare-wasm.mjs out-py-dl/python3.wasm out-py-dl/python3.prepared.wasm -O                # 本机 4 核约 5 分钟
 ```
 
-源码包（`PYTHON_SRC` 里放 Python、OpenSSL、SQLite、zlib 的发布包与 regex、markupsafe、numpy 的 sdist，`wheels/` 里放 numpy 的构建工具）
-按脚本开头的地址与 sha256 预先下载：容器里连不上 GitHub 的时候也能编。之后在有 Node 的机器上（不需要编译器）：
+之后在有 Node 的机器上（不需要编译器）：
 
 ```sh
-node prototypes/dynamic-loading/run-python.ts . [--bench] [--code '<python>']                     # 第 7、8 条
 node prototypes/dynamic-loading/probes/catch-all.mjs                                              # 第 10 条：catch_all 接住什么
 docker run --rm -v "$PWD:/work" -w /work <Playwright 1.63 的镜像> node prototypes/dynamic-loading/probes/catch-all-browsers.mjs  # 三种浏览器
 node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxexc.wasm             # 第 10 条：带异常的程序能否预处理
 ```
 
-`run-python.ts` 用 `tools/prepare-wasm.mjs` 预处理扩展（`plain/` 是默认的 (ii)，`async/` 是 `--side-asyncify` 的 (i)），起产品的 box（Node 宿主）。
-原型的 TypeScript 用 `npx tsc -p prototypes/dynamic-loading` 检查（仓库的 `tsconfig.json` 不含 `prototypes/`，现有的类型检查与测试不受影响；
-回归计划 `scripts/regress-plan.ts` 给 `prototypes/` 一条什么都不跑的规则，不然单元测试里“每个文件都有归属”那条不过）。
+回归计划 `scripts/regress-plan.ts` 给 `prototypes/` 一条什么都不跑的规则（不然单元测试里“每个文件都有归属”那条不过）。
 
 ## 参考与许可
 
@@ -877,6 +1010,10 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
   `tests/programs/bin/py/` 里的 `xxlimited.abi3.so` 由 CPython 3.14.10 的 `Modules/xxlimited.c`（PSF-2.0）编成，入库。
 - LLVM 23.1.4 的 `lld/wasm/Writer.cpp`（读，弱定义的处理）；`build-cxx.sh` 在工作站上用 LLVM 的源码包编 libc++（Apache-2.0 WITH LLVM-exception）。
 - Emscripten 的 musl 头文件（`bits/errno.h`、`bits/alltypes.h`）与 WASI 的 `wasip1.h`（读，用来核对 ABI 的差别）。
+- 第 4 步：PyPI 上各 sdist 与 libyaml 的发布包、构建工具的 wheel（地址与 sha256 在各配方里），PEP 427（wheel 的格式与安装）、PEP 503（simple 索引）、
+  PEP 376（`INSTALLER`、`REQUESTED`、`RECORD`）。编出的 wheel 不入库，随程序包发（许可见 [third-party-programs.md](third-party-programs.md)）；
+  `numpy-noexcept.patch` 改的是 numpy 的文件（仍是它们的许可），补丁里自己写的部分 `Apache-2.0 OR MIT`。测试离线装的 pytest 9.2.0
+  （MIT）、hypothesis 6.155.7（MPL-2.0）及其依赖只在本机的盒里用，不进仓库与产物。
 - 原型没有借用 Emscripten、Pyodide 的代码；它们的做法里用到的只有公开约定本身（同上）。新的第三方材料（PyPI 上声明的许可）：regex 2026.11.19
   （Apache-2.0 AND CNRI-Python）、markupsafe 3.0.4（BSD-3-Clause）、numpy 2.5.5（BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0）、
   meson 1.12.1（Apache-2.0）、meson-python 0.22.1（MIT）、Cython 3.3.1（Apache-2.0）、pyproject-metadata 0.12.1（MIT）、packaging 26.3

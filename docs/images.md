@@ -3,7 +3,7 @@
 `boot({ rootfs })` 和 `h5box --rootfs` 用的根文件系统镜像由 `tools/mkrootfs.mjs` 打出。镜像里有哪些程序，由一个**程序目录**
 决定：release 的程序包 `h5box-apps-<版本>` 解开就是一个，仓库里是 `demo/apps/`（不入库）。镜像的格式见
 [architecture.md](architecture.md) 的“根文件系统镜像”，默认系统的布局（BusyBox 的链接、登录文件等）见同一文件的
-“默认系统与持久化覆盖层”；这里只讲怎样挑程序、缺了文件会怎样，以及怎样放进自己的文件。
+“默认系统与持久化覆盖层”；这里只讲怎样挑程序、缺了文件会怎样、怎样装 Python 包，以及怎样放进自己的文件。
 
 ## 用法
 
@@ -11,15 +11,18 @@
 
 ```sh
 node tools/mkrootfs.mjs <out.h5img> [--apps <目录>] [--programs <名字,…>] [--extra <目录>:<镜像里的路径>]…
+                       [--wheels <名字,…>]
 node tools/mkrootfs.mjs --help
 ```
 
 - 只给输出文件：只有自带的 toolbox（约 230 KiB）。
 - `--apps <目录>`：目录里的每个文件都进镜像。
 - `--programs a,b,c`：只挑这几个（连同它们要的文件，见下），不必先拷一个只放了部分程序的目录。要和 `--apps` 一起给。
+- `--wheels numpy,pyyaml`：把这几个 Python 包装进镜像（程序目录的 `wheels/` 里的 wheel），见“Python 包”。要和 `--apps` 一起给。
 - `--extra <目录>:<镜像里的路径>`：自己的文件，可重复，见“放自己的文件”。
 - 退出码：0 写好了（有警告时打在 stderr，`mkrootfs: warning: …`）；1 打不出来（名字不认识、点名的程序缺它离不开的文件，
-  stderr 一行说明）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 没有 `--apps`、`--extra` 的目录或路径不对）。
+  stderr 一行说明；Python 包的错误见“Python 包”）；2 用法不对（没有或多于一个输出文件、未知选项、`--programs` 或 `--wheels`
+  没有 `--apps`、`--extra` 的目录或路径不对）。
 
 Node 里，在仓库的检出里（`tools/` 不随 `dist/` 发布；类型在 `tools/mkrootfs.d.mts`）：
 
@@ -143,6 +146,43 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 `busybox,node,npm` 是 3112 个条目、内容 25.0 MiB、镜像 6.6 MiB（6,880,093 字节），`/usr/bin` 191 项，`/bin`、`/sbin`、
 `/usr/sbin` 共 187 项（BusyBox 的 applet）；`node --version` 是 v26.13.1，`npm --version` 是 11.20.0。
 
+## Python 包
+
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、PyYAML、regex、MarkupSafe：[toolchain.md](toolchain.md) 的“C 扩展”）
+不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进 `/usr/lib/python3.14/site-packages`：
+
+```sh
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
+```
+
+- 名字按 pip 的规则比较（`PyYAML`、`pyyaml`、`py_yaml` 是一个）；每个名字在 `wheels/` 里要恰好有一个 wheel。用 `--programs` 挑程序时
+  python3 自动带上。
+- 装法同 pip：wheel 里的文件进 `site-packages`，`<名字>.data/` 的 scripts 进 `/usr/bin`（`#!python` 换成 `/usr/bin/python3.14`）、
+  headers、data 各归其位，`console_scripts` 照 pip 的模板生成脚本（numpy 的 `f2py`、`numpy-config`）；`.dist-info` 里加
+  `INSTALLER`（`mkrootfs`）、`REQUESTED`，`RECORD` 改写成装好的文件（相对 `site-packages`）。所以盒里 `pip list` 列出它（`-v` 时安装者
+  是 mkrootfs），`pip install numpy` 说已满足，`pip uninstall numpy` 卸得干净。
+- 不带 `.pyc`：第一次 `import` 时 Python 自己写进盒里（numpy 约 2 MB、89 个文件，浏览器里随 box 的改动存进 IndexedDB）。镜像里带上
+  unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz`）时，Node 里新盒第一次 `import numpy` 从约 1.0 s 降到约 0.4 s、之后都是约 0.22 s，
+  镜像多 3,962,886 字节、449 个条目（量法与数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）：还没做。
+- 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
+  报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
+  （不带条件的 `Requires-Dist`）镜像里没有时警告：pip 会去取，镜像只装点了名的。
+- 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
+
+各包让演示的镜像（`demo/apps` 是 apps-w15 的程序）大多少（压缩后的镜像字节、条目；内容是解开的字节）：
+
+| `--wheels` | 镜像多 | 条目多 | 内容多 |
+|---|---|---|---|
+| regex | 261,021 | 16 | 1,227,732 |
+| markupsafe | 14,781 | 16 | 27,138 |
+| pyyaml | 121,077 | 30 | 500,503 |
+| numpy | 4,988,314 | 1,044 | 20,785,947 |
+| 四个 | 5,377,663 | 1,106 | — |
+
+镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
+启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次
+`import numpy` 取 45 个请求、5.03 MiB，之后不再取（`tests/e2e/steps/46-wheels.mjs`）。
+
 ## 放自己的文件
 
 嵌入方自己的文件（Node 模块、字体、配置）有两种放法，都是正式支持的用法；同样的输入打出的镜像逐字节相同（唯一的差别见第二种）。
@@ -245,4 +285,7 @@ sha256 相同。“an embedder's own files: extra”：后来的文件替换先�
 `writeImage` 打出的镜像逐字节相同（用宿主文件自己的时间则不同）；目录不存在、不是目录、路径不是绝对路径的错误原文；命令行的
 `--extra` 重复给、与函数同样的摘要、警告在 stderr 而退出码 0、四种错误（含漏了路径）退出码 2。“the image's digest”：`buildRootfs` 结果里的摘要与 `od`、`head`、`sha256sum` 算出的相同；`mkimage --check`
 对版本 3 与 v0.1.0 写的版本 1、2 的输出；`--sha256` 对上、对不上（退出码 1，stderr 带两个值）、钉版本 1（`EINVAL`）、写法
-不对、缺值（退出码 2）。
+不对、缺值（退出码 2）。Python 包：程序目录里的 `wheels/`（连同名字像程序的目录）不改变镜像；`--wheels` 用造出来的 wheel
+（`tests/unit/wheel-forge.ts`）核对装到哪里、python3 自动带上、缺包的警告、六种错误的原文、`--wheels` 没有 `--apps` 的退出码 2；
+`tests/unit/wheels.test.ts` 核对 `installEntries` 的路径、权限、脚本与 `RECORD`；`tests/integration/wheels.test.ts` 用程序包里真的
+wheel 打镜像，启动后直接 `import` 并跑各包的检查，`pip list -v`、`pip install`、`pip uninstall` 认得它们。

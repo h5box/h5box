@@ -51,4 +51,18 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 - 每个 C 程序都静态链接 wali-musl（MIT）、compiler-rt builtins（Apache-2.0 WITH LLVM-exception）与 `wali_rt.c`（MIT）；每个 `.wasm` 都经 `tools/prepare-wasm.mjs` 预处理。`lua.wasm`、`vim.wasm` 是 WALI 项目的预编译程序（`tools/fetch-wali-apps.mjs` 取，钉了提交）。
 - 相对 0.1.0 换掉的三个。`node.jsexe` 是 v0.3.0 的回归测试在 1eb313c 的树上生成并使用的那一份（`npm run build:node`；`src/nodejs` 自 0.1.0 以来改过，例如 worker_threads 里线程临结束发出的消息不再丢），同时生成的 `npm.tar.gz` 与 0.1.0 的逐字节相同。另两个在镜像 `h5box-toolchain:w10` 上重编：`unzip.wasm` 在 Debian 的补丁之上加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）、h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，认 GBK 等非 UTF-8 的文件名）与标明改过的版本行的补丁（`infozip-unzip-this-is-h5box-unzip.patch`，Info-ZIP 许可第 3 条），两个 h5box 补丁里自有的部分 `Apache-2.0 OR MIT`；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变），构建时的提交 3582087 是这次修复合入 `main` 之前的那个（合入后是 85e3625；源码附件里是 3582087 的 `tools/toolchain/`，它的 Dockerfile 与 w10 镜像一致）。`zip.wasm` 不变（只带 Debian 的补丁；随 unzip 在 w10 上再编一次，预处理后与包里的逐字节相同）。
 - 还没有发布的改动（下一个带程序包的 release 更新上表与附件）：`python3.wasm`、`python3-lib.tar.gz` 带上动态装载（能 import 编成共享库的 C 扩展，[dynamic-loading.md](dynamic-loading.md) 的第 3 步）：h5box 的三个补丁 `python-wali-trampoline.patch`、`python-wali-platform.patch`、`python-sum-long-wider-than-ssize_t.patch`（h5box 的部分 `Apache-2.0 OR MIT`，文件仍是 PSF-2.0），`-rdynamic` 链入整份 wali-musl（MIT，许可不变）；组件与许可同上表，在镜像 `h5box-toolchain:w13` 上重编。
+- 还没有发布的改动（续）：程序包加一个目录 `wheels/`（盒里 Python 的 C 扩展包，[dynamic-loading.md](dynamic-loading.md) 的第 4 步；
+  不是程序，`mkrootfs --wheels` 按清单装进镜像，见 [images.md](images.md) 的“Python 包”），每个 wheel 由
+  `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 在 `h5box-toolchain:w13` 上编出，扩展经 `tools/prepare-wasm.mjs` 预处理，
+  另有一份 `SHA256SUMS`。许可以 sdist 里的许可文件为准，逐个核对过（wheel 的 `.dist-info/licenses/` 里带着它们）：
+
+  | 文件 | 组件与版本 | 许可 |
+  | --- | --- | --- |
+  | `numpy-2.5.5-cp314-cp314-linux_wasm32_wali.whl` | NumPy 2.5.5（不带 BLAS：自带的 lapack_lite；pocketfft、随机数发生器等捆绑件）；h5box 的两个补丁 `numpy-noexcept.patch`、`numpy-long-wider-than-intp.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0（`LICENSE.txt` 与它列出的捆绑件的许可文件）；libc++ Apache-2.0 WITH LLVM-exception |
+  | `pyyaml-6.0.3-cp314-cp314-linux_wasm32_wali.whl` | PyYAML 6.0.3；静态链入 libyaml 0.2.5 | MIT（`LICENSE`）；libyaml MIT（`License`） |
+  | `regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl` | regex 2026.11.19 | Apache-2.0 AND CNRI-Python（`LICENSE.txt`：源自 CPython 的 `re`，CNRI 的 Python 1.6 许可；其余 Apache-2.0） |
+  | `markupsafe-3.0.4-cp314-cp314-linux_wasm32_wali.whl` | MarkupSafe 3.0.4 | BSD-3-Clause（`LICENSE.txt`） |
+
+  每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
+  源码附件要带 sdist 与 libyaml 的发布包（地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
