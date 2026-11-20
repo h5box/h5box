@@ -6,7 +6,9 @@
 # pandas. In the box it needs numpy and python-dateutil (with six), not the
 # tzdata package: the box has /usr/share/zoneinfo. A recipe for tools/toolchain/wheels/build.sh,
 # which says what each part is. BSD-3-Clause (LICENSE); the bundled parts under the licenses in
-# LICENSES/ and subprojects/fast_float-8.2.10/ (docs/third-party-programs.md lists them).
+# LICENSES/ and subprojects/fast_float-8.2.10/ (docs/third-party-programs.md lists them), which the
+# wheel has in its .dist-info/licenses/ (pandas-neri-schneider-license.patch adds the one upstream's
+# license-files leaves out).
 version=3.1.1
 numpy_version=2.5.5
 sources="
@@ -39,6 +41,7 @@ PY
   unpack "pandas-$version.tar.gz"
   patch -p1 --fuzz=0 -d "pandas-$version" <"$here/pandas-noexcept.patch"
   patch -p1 --fuzz=0 -d "pandas-$version" <"$here/pandas-lazy-ctypes.patch"
+  patch -p1 --fuzz=0 -d "pandas-$version" <"$here/pandas-neri-schneider-license.patch"
   meson_cross cross.ini
   export PYTHONPATH="$work/numpy-stand-in"
   pip_wheel "pandas-$version" -Cbuild-dir="$work/build" -Ccompile-args=-j"$jobs" \
@@ -53,7 +56,7 @@ PY
 # many libraries the process has loaded (at most 63: docs/dynamic-loading.md).
 check() {
   python3 - <<'EOF'
-import importlib.util, io, math, os, sys, threading, zoneinfo
+import importlib.metadata, importlib.util, io, math, os, sys, threading, zoneinfo
 from datetime import datetime, timedelta
 
 def libraries():  # the extension modules loaded: a library each
@@ -218,6 +221,11 @@ assert m["a"].fillna(0).tolist() == [1, 0, 3, 0] and m["a"].ffill().tolist() == 
 assert m["b"].sum() == 8 and pd.isna(m["b"][1] + 1) and (m["b"] * 2).tolist()[2] == 6 and m["b"].mean() == 8 / 3
 assert pd.NA | True is True and (pd.Series([True, None], dtype="boolean") & False).tolist() == [False, False]
 assert pd.Series([pd.NaT, pd.Timestamp("2026-11-21")]).isna().tolist() == [True, False]
+
+# The licenses of pandas and of the code it bundles, installed with it: the Neri-Schneider one that
+# np_datetime.c's date conversion is adapted from too (pandas-neri-schneider-license.patch).
+licenses = {p.name for p in importlib.metadata.files("pandas") if ".dist-info/licenses/" in str(p) and p.locate().is_file()}
+assert {"LICENSE", "NERI_SCHNEIDER_LICENSE", "NUMPY_LICENSE", "MUSL_LICENSE", "LICENSE-MIT"} <= licenses, sorted(licenses)
 
 # In threads and in a fork()ed child.
 def work(i):

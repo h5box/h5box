@@ -1,0 +1,20 @@
+pandas 3.1.1's wheel with the license of the Neri-Schneider date algorithm:
+pandas/_libs/src/vendored/numpy/datetime/np_datetime.c adapts it from
+neri_schneider.hpp (MIT, Cassio Neri and Lorenz Schneider), whose license
+the sdist has in LICENSES/NERI_SCHNEIDER_LICENSE; but pyproject.toml's
+license-files does not list it, so the wheel (built into the extension
+modules) did not carry it. Now it is in .dist-info/licenses/LICENSES/ with
+the others.
+
+Applied with --fuzz=0 by tools/toolchain/wheels/pandas.sh.
+
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -34,6 +34,7 @@
+   "LICENSES/HAVEN_MIT", # MIT
+   "LICENSES/KLIB_LICENSE", # MIT
+   "LICENSES/MUSL_LICENSE", # MIT
++  "LICENSES/NERI_SCHNEIDER_LICENSE", # MIT
+   "LICENSES/NUMPY_LICENSE", # BSD-3-Clause
+   "LICENSES/PACKAGING_LICENSE", # Apache-2.0
+   "LICENSES/PSF_LICENSE", #  PSF-2.0
