@@ -1,13 +1,14 @@
 // Wheels of C extensions built for the box (tools/toolchain/wheels/; wheel-cases.ts says where they
 // come from): in a box booted from the demo's root filesystem, the box's pip installs each one offline,
-// its recipe's check() passes, and pip uninstall leaves nothing behind. Skipped without the interpreter
-// or without the program package's wheels.
+// its recipe's check() passes, and pip uninstall leaves nothing behind; in a box booted from an image
+// with them installed (mkrootfs --wheels), they import right away and pip knows them. Skipped without
+// the interpreter or without the program package's wheels.
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
 import { bootRootfs, hasApp, type TestKernel } from './helpers.ts';
-import { BOX_WHEELS, installCheckUninstall, packageWheels, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
+import { BOX_WHEELS, installCheckUninstall, packageWheels, RECIPE_DIR, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' };
 const wheels = packageWheels();
@@ -42,6 +43,46 @@ describe('wheels: C extensions built for the box, installed with its pip', { ski
       console.log(`  ${wheel}: ${Math.round(performance.now() - t0)} ms\n${out.replace(/^/gm, '    ').trimEnd()}`);
     });
   }
+
+  it('no process faulted or called an unimplemented system call', () => {
+    assert.deepEqual(
+      t.logs.filter((l) => /fatal:|unimplemented import /.test(l)),
+      [],
+    );
+  });
+});
+
+describe('wheels: an image with the packages installed (mkrootfs --wheels)', { skip }, () => {
+  let t: TestKernel;
+  const projects = [...wheels.keys()];
+  before(async () => {
+    t = await bootRootfs({ wheels: projects });
+    for (const f of recipeFiles()) {
+      t.kernel.mkdirp(f.path.slice(0, f.path.lastIndexOf('/')));
+      t.kernel.writeFile(f.path, f.data, 0o644);
+    }
+  });
+  after(() => t?.stop());
+
+  for (const project of projects) {
+    it(`${project}: imports right after boot, its check passes`, async () => {
+      const out = await sh(t, `. ${RECIPE_DIR}/${project}.sh && check`);
+      assert.match(out, new RegExp(`(^|\\n)${project} ok\\n$`), out);
+    });
+  }
+
+  it("pip lists them as installed by mkrootfs, takes them for installed, and uninstalls one without a trace", async () => {
+    const list = await sh(t, 'pip3 list -v --disable-pip-version-check 2>/dev/null');
+    for (const [project, wheel] of wheels) {
+      const version = wheel.split('-')[1];
+      assert.match(list, new RegExp(`^${project}\\s+${version.replace(/\./g, '\\.')}\\s+/usr/lib/python3\\.14/site-packages\\s+mkrootfs$`, 'im'), list);
+    }
+    const project = projects.includes('regex') ? 'regex' : projects[0];
+    const again = await sh(t, `pip3 install --no-index ${project} 2>&1`);
+    assert.match(again, new RegExp(`^Requirement already satisfied: ${project} in /usr/lib/python3\\.14/site-packages`, 'm'), again);
+    const gone = await sh(t, `pip3 uninstall -y ${project} 2>&1 && ls /usr/lib/python3.14/site-packages | grep -ci "^${project}" ; python3 -c 'import ${project}' 2>&1 | tail -1`);
+    assert.match(gone, new RegExp(`Successfully uninstalled ${project}-[^\\n]+\\n0\\nModuleNotFoundError: No module named '${project}'\\n$`), gone);
+  });
 
   it('no process faulted or called an unimplemented system call', () => {
     assert.deepEqual(

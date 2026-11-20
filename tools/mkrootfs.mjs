@@ -16,15 +16,18 @@
 //   /bin/bash, /etc/bash.bashrc       with bash
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
 //   /usr/lib/python3.*, python, pip    with python3 (python3-lib.tar.gz; pip -> pip3 added here)
+//   /usr/lib/python3.*/site-packages   with `wheels`: those Python packages (<apps>/wheels/*.whl), as pip
+//                                      installs them (tools/wheels.mjs)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //   wherever `extra` puts them        the embedder's own files (Node.js modules, fonts), last
 //
 // The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
-// `programs` the files named and what they need.
+// `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names.
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
+//                                [--wheels <name,...>]
 //        (--help says more)
 
 import fs from 'node:fs';
@@ -36,6 +39,7 @@ import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
 import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
+import { installEntries, normalizeName, wheelName } from './wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -206,17 +210,58 @@ function checkExtra(extra) {
 const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
 
 /**
- * The entries of the demo's root filesystem, for tools/mkimage.mjs: with the files of `appsDir` (all, or
- * the `programs` among them; appFiles), then the embedder's own (`extra`: each host directory `from` at
- * `to` in the image), passing what falls short, and their files that replace the system's, to `onWarning`.
+ * The entries of the Python packages `names` (project names, as pip compares them), installed into the
+ * image's site-packages (`entries` has Python's library) as the box's pip would (tools/wheels.mjs
+ * installEntries): each from the one wheel of its project in <appsDir>/wheels. Throws on a name without a
+ * wheel there or with several, on a wheel the box cannot use (installEntries), on a file that another
+ * package or the system has, and without Python in the image. A package that needs another (not up to a
+ * marker) that the image does not have is a warning: pip would fetch it, an image takes what it is given.
  */
-export async function rootfsEntries({ appsDir, programs: only, extra = [], onWarning } = {}) {
+function wheelEntries(appsDir, names, entries, onWarning) {
+  const dir = appsDir && path.join(appsDir, 'wheels');
+  const files = dir && fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.whl')).sort() : [];
+  const lib = entries.map((e) => /^\/usr\/lib\/(python3\.\d+)\/site-packages\//.exec(e.path)).find(Boolean);
+  if (!lib) throw new Error(`wheels: ${names.join(', ')}: the image has no Python (python3.wasm and python3-lib.tar.gz)`);
+  const site = `/usr/lib/${lib[1]}/site-packages`;
+  const taken = new Map(entries.map((e) => [e.path, 'the system']));
+  // What site-packages has already (pip): <name>-<version>.dist-info.
+  const installed = new Set(entries.map((e) => /\/site-packages\/([^/]+)-[^-/]+\.dist-info\//.exec(e.path)?.[1]).filter(Boolean).map(normalizeName));
+  const out = [];
+  const needs = [];
+  for (const name of names) {
+    const want = normalizeName(name);
+    const mine = files.filter((f) => normalizeName(wheelName(f).distribution) === want);
+    if (mine.length !== 1) {
+      throw new Error(mine.length ? `wheels: ${dir} has several wheels of ${name}: ${mine.join(', ')}` : `wheels: no wheel of ${name} in ${dir ?? '(no apps directory)'}; it has: ${files.join(' ') || 'none'}`);
+    }
+    const r = installEntries(mine[0], new Uint8Array(fs.readFileSync(path.join(dir, mine[0]))), { site, python: lib[1] });
+    if (installed.has(r.project)) throw new Error(`wheels: ${name}: the image has ${r.project} already`);
+    for (const e of r.entries) {
+      if (taken.has(e.path)) throw new Error(`wheels: ${mine[0]} has ${e.path}, which ${taken.get(e.path)} has too`);
+      taken.set(e.path, mine[0]);
+    }
+    installed.add(r.project);
+    out.push(...r.entries);
+    needs.push(...r.requires.map((q) => [mine[0], q]));
+  }
+  for (const [w, q] of needs) if (!installed.has(q)) onWarning?.(`wheels: ${w} needs ${q}, which the image does not have`);
+  return out;
+}
+
+/**
+ * The entries of the demo's root filesystem, for tools/mkimage.mjs: with the files of `appsDir` (all, or
+ * the `programs` among them; appFiles) and the Python packages `wheels` names (its wheels/; wheelEntries),
+ * then the embedder's own (`extra`: each host directory `from` at `to` in the image), passing what falls
+ * short, and their files that replace the system's, to `onWarning`.
+ */
+export async function rootfsEntries({ appsDir, programs: only, wheels = [], extra = [], onWarning } = {}) {
   checkExtra(extra);
   const entries = [];
   const addFile = (guestPath, data, mode = 0o644) => entries.push({ path: guestPath, data, mode });
   const addHostFile = (guestPath, hostPath, mode) => entries.push({ path: guestPath, source: hostPath, mode });
   const addLink = (guestPath, target) => entries.push({ path: guestPath, type: 'symlink', target });
-  const { files, warnings } = appFiles(appsDir, only);
+  // Python packages need Python: picked by name, it comes along.
+  const { files, warnings } = appFiles(appsDir, only && wheels.length && !only.includes('python3') ? [...only, 'python3'] : only);
   for (const w of warnings) onWarning?.(w);
   // The programs (name -> host file), in name order.
   const apps = new Map([...files].filter(([f]) => f.endsWith('.wasm')).map(([f, host]) => [programName(f), host]));
@@ -321,6 +366,7 @@ export async function rootfsEntries({ appsDir, programs: only, extra = [], onWar
     // OpenSSL's default CA file, as on Alpine (Python's ssl uses OpenSSL's defaults).
     if (caBundle) addLink('/etc/ssl/cert.pem', 'certs/ca-certificates.crt');
   }
+  if (wheels.length) entries.push(...wheelEntries(appsDir, wheels, entries, onWarning));
   // --- python (end) ---
 
   // Login files. The bundled toolbox shell reads neither; BusyBox's ash and bash do.
@@ -471,6 +517,7 @@ export async function buildRootfs(outFile, options = {}) {
 }
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
+                               [--wheels <name,...>]
 
 Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/images.md), and prints
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
@@ -480,6 +527,9 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
                         git: its HTTP transport; HTTPS clients: ca-certificates)
+  --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
+                        in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
+                        removes it); python3 comes along. A wheel the box cannot use is an error
   --extra <dir>:<path>  your own files: the host directory <dir> at <path> in the image (absolute; / for
                         the root), after the system. Repeatable; a later file replaces what is at its
                         path (a warning where that is the system's), directories merge, those of the
@@ -498,7 +548,13 @@ if (import.meta.main) {
   try {
     args = parseArgs({
       allowPositionals: true,
-      options: { apps: { type: 'string' }, programs: { type: 'string' }, extra: { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        apps: { type: 'string' },
+        programs: { type: 'string' },
+        wheels: { type: 'string' },
+        extra: { type: 'string', multiple: true },
+        help: { type: 'boolean', short: 'h' },
+      },
     });
   } catch (err) {
     usage(err.message);
@@ -510,6 +566,7 @@ if (import.meta.main) {
   }
   if (positionals.length !== 1) usage('one output file is needed');
   if (values.programs !== undefined && values.apps === undefined) usage('--programs needs --apps');
+  if (values.wheels !== undefined && values.apps === undefined) usage('--wheels needs --apps');
   // The path in the image is to be said: left out, a directory of fonts would be spread over /.
   const bare = (values.extra ?? []).find((spec) => !spec.includes(':'));
   if (bare !== undefined) usage(`extra: ${bare} names no path in the image (write <dir>:<path>)`);
@@ -521,10 +578,12 @@ if (import.meta.main) {
   }
   const [out] = positionals;
   const programs = values.programs?.split(',').map((p) => p.trim()).filter(Boolean);
+  const wheels = values.wheels?.split(',').map((p) => p.trim()).filter(Boolean);
   try {
     const info = await buildRootfs(path.resolve(out), {
       appsDir: values.apps && path.resolve(values.apps),
       programs,
+      wheels,
       extra,
       onWarning: (w) => console.error(`mkrootfs: warning: ${w}`),
     });

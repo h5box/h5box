@@ -8,6 +8,12 @@ export interface RootfsOptions {
   /** Only these of them, by file name without its extension (busybox, node, npm), with what they need and want. */
   programs?: string[];
   /**
+   * Python packages to install (project names): the wheel of each in `appsDir`/wheels, put into site-packages as
+   * the box's pip would install it (tools/wheels.mjs installEntries); python3 comes along. Throws on a name
+   * without one wheel there, on a wheel the box cannot use, on two packages with the same file.
+   */
+  wheels?: string[];
+  /**
    * The embedder's own files (docs/images.md, "放自己的文件"): each host directory `from` at `to` (absolute) in
    * the image, after the system and in this order. A later file replaces what is at its path, directories merge
    * (one the system has keeps its mode, as with cp -r); owned by root, with the image's time. Throws on a `from`

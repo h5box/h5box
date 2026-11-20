@@ -19,6 +19,9 @@
 //   <out-dir>/simple/index.html and <out-dir>/simple/<project>/index.html, whose links carry the
 //   wheel's #sha256= (and data-requires-python). The wheels are copied next to their project's page,
 //   or with --url the links point to <base>/<wheel>, where they are published.
+//
+// installEntries: what installing a wheel puts into a root filesystem image (tools/mkrootfs.mjs
+// --wheels; docs/images.md), as the box's pip would install it.
 
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -290,7 +293,10 @@ export function checkWheel(file, bytes) {
     }
     if (imports.has('h5box.side_depth')) kinds.add('plain');
     else if (imports.has('env.__asyncify_state')) kinds.add('--side-asyncify');
-    else problems.push(`${n} did not go through tools/prepare-wasm.mjs`);
+    else {
+      problems.push(`${n} did not go through tools/prepare-wasm.mjs`);
+      continue;
+    }
     if (!imports.has('h5box.signal_poll')) problems.push(`${n} has no signal poll (prepared with --no-signal-poll?)`);
   }
   const summary = `${w.tags.join('.')}, ${w.entries.size} files, ${libs.length} .so${kinds.size ? ` (${[...kinds].join(', ')})` : ''}`;
@@ -339,6 +345,87 @@ export async function repackWheel(file, bytes, { flags = [], jobs = os.available
   const out = writeZip(readZip(bytes).map((e) => (content(e.name) ? { ...e, content: content(e.name) } : e)));
   const sum = (sizes) => sizes.reduce((a, b) => a + b, 0);
   return { bytes: out, before: sum(libs.map((n) => w.entries.get(n).size)), after: sum([...prepared.values()].map((d) => d.length)), libs: libs.length };
+}
+
+/** pip's name for the tool that installed a package (.dist-info/INSTALLER). */
+export const INSTALLER = 'mkrootfs';
+
+/**
+ * What installing the wheel at `file` (its bytes) into an image puts there, as the box's pip would
+ * (the "installing a wheel" part of PEP 427 and the binary distribution format): its files in
+ * `site` (purelib and platlib alike: the box has one site-packages), <name>.data/scripts in
+ * <prefix>/bin with `#!python` made `python` (the interpreter's path), .data/headers in
+ * <prefix>/include/<python's name>/<project>, .data/data in <prefix>; a script in <prefix>/bin for each
+ * console and GUI entry point, written as pip writes them; in the .dist-info directory INSTALLER and
+ * REQUESTED, and RECORD listing all of it with its hashes (paths relative to `site`), so that the box's
+ * pip lists the package, uninstalls it and takes it for installed. Files keep their mode's execute
+ * bits (as pip does). No compiled .pyc: Python writes those on the first import.
+ *
+ * Throws on a wheel that checkWheel finds fault with (one the box would not load is not put into an
+ * image), and on one that is not for `python` (python3.<minor>).
+ */
+export function installEntries(file, bytes, { site, prefix = '/usr', python }) {
+  const { problems } = checkWheel(file, bytes);
+  if (problems.length) throw new Error(`${path.basename(file)}: ${problems.join('; ')}`);
+  if (python !== `python3.${PY_MINOR}`) throw new Error(`${path.basename(file)}: the wheels are for python3.${PY_MINOR}, the image has ${python}`);
+  const w = openWheel(file, bytes);
+  const project = w.metadata.get('Name')?.[0] ?? w.distribution;
+  const dataDir = `${w.distInfo.slice(0, -'.dist-info'.length)}.data/`;
+  const interpreter = `${prefix}/bin/${python}`;
+  const entries = [];
+  const record = [];
+  const add = (to, data, mode) => {
+    entries.push({ path: to, data, mode });
+    record.push([path.posix.relative(site, to), recordHash(data), String(data.length)]);
+  };
+  for (const [name, e] of w.entries) {
+    if (name === `${w.distInfo}/RECORD` || /\.dist-info\/(INSTALLER|REQUESTED|RECORD\.(jws|p7s))$/.test(name)) continue;
+    let data = entryData(e);
+    const mode = (e.externalAttr >>> 16) & 0o111 ? 0o755 : 0o644;
+    if (!name.startsWith(dataDir)) {
+      add(`${site}/${name}`, data, mode);
+      continue;
+    }
+    const [scheme, ...rest] = name.slice(dataDir.length).split('/');
+    const rel = rest.join('/');
+    if (scheme === 'purelib' || scheme === 'platlib') add(`${site}/${rel}`, data, mode);
+    else if (scheme === 'headers') add(`${prefix}/include/${python}/${project}/${rel}`, data, 0o644);
+    else if (scheme === 'data') add(`${prefix}/${rel}`, data, mode);
+    else if (scheme === 'scripts') {
+      const text = Buffer.from(data).toString('latin1');
+      if (/^#!pythonw?(\r?\n|\s)/.test(text)) data = new Uint8Array(Buffer.from(text.replace(/^#!pythonw?/, `#!${interpreter}`), 'latin1'));
+      add(`${prefix}/bin/${rel}`, data, 0o755);
+    } else throw new Error(`${path.basename(file)}: ${name}: no such scheme as ${scheme}`);
+  }
+  // Entry points: a script each, as pip's (distlib's) template has it.
+  const points = w.entries.get(`${w.distInfo}/entry_points.txt`);
+  let group = '';
+  for (const line of points ? Buffer.from(entryData(points)).toString('utf8').split(/\r?\n/) : []) {
+    const head = /^\s*\[(.+)\]\s*$/.exec(line);
+    if (head) group = head[1].trim();
+    const m = /^\s*([^=#\s][^=]*?)\s*=\s*([\w.]+)\s*:\s*([\w.]+)/.exec(line);
+    if (head || !m || (group !== 'console_scripts' && group !== 'gui_scripts')) continue;
+    const [, name, module, attr] = m;
+    const script = [
+      `#!${interpreter}`,
+      '# -*- coding: utf-8 -*-',
+      'import re',
+      'import sys',
+      `from ${module} import ${attr.split('.')[0]}`,
+      "if __name__ == '__main__':",
+      "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])",
+      `    sys.exit(${attr}())`,
+      '',
+    ].join('\n');
+    add(`${prefix}/bin/${name}`, new TextEncoder().encode(script), 0o755);
+  }
+  add(`${site}/${w.distInfo}/INSTALLER`, new TextEncoder().encode(`${INSTALLER}\n`), 0o644);
+  add(`${site}/${w.distInfo}/REQUESTED`, new Uint8Array(0), 0o644);
+  record.push([`${w.distInfo}/RECORD`, '', '']);
+  entries.push({ path: `${site}/${w.distInfo}/RECORD`, data: new TextEncoder().encode(csvText(record)), mode: 0o644 });
+  // What it needs that is not up to markers (pip resolves those; an image takes what it is given).
+  const requires = (w.metadata.get('Requires-Dist') ?? []).filter((r) => !r.includes(';')).map((r) => normalizeName(/^[A-Za-z0-9._-]+/.exec(r)?.[0] ?? r));
+  return { project: normalizeName(project), version: w.version, entries, requires };
 }
 
 /** Writes the static index of these wheels (see the head of this file) to `outDir`; `url`: where they are published. */

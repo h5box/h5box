@@ -17,7 +17,9 @@ import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
 import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { buildRootfs, busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { EXT_SUFFIX } from '../../tools/wheels.mjs';
 import { V010_LAYER, V010_PLAIN, digestOf } from '../unit/image-forge.ts';
+import { forgeWheel, PREPARED, UNPREPARED } from '../unit/wheel-forge.ts';
 import { ON_DEMAND, onDemandCommands } from '../../tools/userland.mjs';
 import { APPS_DIR, bootRootfs, hasApp, USERLAND_DIR, type Session, type TestKernel } from './helpers.ts';
 
@@ -367,6 +369,48 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.deepEqual(await rootfsEntries({ appsDir: d }), without);
     assert.deepEqual(await rootfsEntries({ appsDir: d, programs: ['python3'] }), picked);
     await assert.rejects(build(d, ['tools']), { message: `no tools in ${d}; it has: bash python3 python3-lib` });
+  });
+
+  it('wheels: the Python packages named, from wheels/, in site-packages as pip installs them; python3 comes along; what is wrong is an error', async () => {
+    const SITE = '/usr/lib/python3.14/site-packages';
+    const pyLib = { 'lib/python3.14/site-packages/pip-26.2.2.dist-info/METADATA': 'Name: pip\n', 'bin/pip3': '' };
+    const withWheels = (...wheels: ReturnType<typeof forgeWheel>[]) => {
+      const d = dir({ 'bash.wasm': 'b', 'python3.wasm': 'p', 'python3-lib.tar.gz': pyLib, 'ca-certificates.crt': 'pem' });
+      mkdirSync(join(d, 'wheels'));
+      for (const w of wheels) writeFileSync(join(d, 'wheels', w.file), w.bytes);
+      return d;
+    };
+    const demo = forgeWheel();
+    const d = withWheels(demo, forgeWheel({ name: 'Other_Pkg', version: '2.0', metadata: 'Requires-Dist: pip\nRequires-Dist: missing-dep>=1\n' }));
+    const warnings: string[] = [];
+    const entries = await rootfsEntries({ appsDir: d, programs: ['bash'], wheels: ['demo', 'other-pkg'], onWarning: (w) => warnings.push(w) });
+    const paths = new Set(entries.map((e) => e.path));
+    for (const p of ['/usr/bin/python3', `${SITE}/demo/__init__.py`, `${SITE}/demo/_c${EXT_SUFFIX}`, `${SITE}/demo-1.0.dist-info/INSTALLER`, `${SITE}/demo-1.0.dist-info/RECORD`, `${SITE}/Other_Pkg-2.0.dist-info/REQUESTED`]) {
+      assert.ok(paths.has(p), p);
+    }
+    assert.deepEqual(warnings, ['wheels: Other_Pkg-2.0-cp314-cp314-linux_wasm32_wali.whl needs missing-dep, which the image does not have']);
+    // Named in any spelling pip takes; none named, none installed.
+    assert.equal(entries.length, (await rootfsEntries({ appsDir: d, programs: ['bash'], wheels: ['Demo', 'OTHER.PKG'] })).length);
+    assert.ok(!(await rootfsEntries({ appsDir: d })).some((e) => e.path.startsWith(`${SITE}/demo`)));
+
+    await assert.rejects(rootfsEntries({ appsDir: d, wheels: ['numpy'] }), {
+      message: `wheels: no wheel of numpy in ${d}/wheels; it has: Other_Pkg-2.0-cp314-cp314-linux_wasm32_wali.whl ${demo.file}`,
+    });
+    const two = withWheels(demo, forgeWheel({ version: '2.0' }));
+    await assert.rejects(rootfsEntries({ appsDir: two, wheels: ['demo'] }), { message: `wheels: ${two}/wheels has several wheels of demo: ${demo.file}, demo-2.0-cp314-cp314-linux_wasm32_wali.whl` });
+    const bad = forgeWheel({ files: { [`demo/_c${EXT_SUFFIX}`]: UNPREPARED } });
+    await assert.rejects(rootfsEntries({ appsDir: withWheels(bad), wheels: ['demo'] }), { message: `${bad.file}: demo/_c${EXT_SUFFIX} did not go through tools/prepare-wasm.mjs` });
+    const tagged = forgeWheel({ tag: 'cp314-cp314-manylinux_2_17_x86_64' });
+    await assert.rejects(rootfsEntries({ appsDir: withWheels(tagged), wheels: ['demo'] }), /tag cp314-cp314-manylinux_2_17_x86_64 is not one the box's pip takes/);
+    const clash = forgeWheel({ name: 'clash', files: { 'demo/__init__.py': '', [`clash/_c${EXT_SUFFIX}`]: PREPARED } });
+    await assert.rejects(rootfsEntries({ appsDir: withWheels(demo, clash), wheels: ['demo', 'clash'] }), { message: `wheels: ${clash.file} has ${SITE}/demo/__init__.py, which ${demo.file} has too` });
+    const noPython = dir({ 'bash.wasm': 'b' });
+    mkdirSync(join(noPython, 'wheels'));
+    writeFileSync(join(noPython, 'wheels', demo.file), demo.bytes);
+    await assert.rejects(rootfsEntries({ appsDir: noPython, wheels: ['demo'] }), { message: 'wheels: demo: the image has no Python (python3.wasm and python3-lib.tar.gz)' });
+    const cli = spawnSync(process.execPath, [join(import.meta.dirname, '../../tools/mkrootfs.mjs'), join(tmp, 'x.h5img'), '--wheels', 'demo'], { encoding: 'utf8' });
+    assert.equal(cli.status, 2);
+    assert.match(cli.stderr, /^mkrootfs: --wheels needs --apps/);
   });
 
   it('programs: by name, with what they need and want; unknown names and missing needs are errors', async () => {

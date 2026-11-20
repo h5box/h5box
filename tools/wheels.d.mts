@@ -55,3 +55,16 @@ export function repackWheel(
 ): Promise<{ bytes: Uint8Array; before: number; after: number; libs: number }>;
 /** Writes a static package index (PEP 503) of the wheels to outDir/simple; returns the projects. */
 export function writeIndex(outDir: string, wheels: string[], opts?: { url?: string }): string[];
+
+/** pip's name for the tool that installed a package (.dist-info/INSTALLER). */
+export const INSTALLER: string;
+/**
+ * What installing the wheel into an image puts there, as the box's pip would: image entries (site-packages, scripts,
+ * .dist-info with INSTALLER, REQUESTED and RECORD), the project's normalized name, its version and what it needs
+ * (Requires-Dist without a marker). Throws on a wheel checkWheel finds fault with.
+ */
+export function installEntries(
+  file: string,
+  bytes: Uint8Array,
+  opts: { site: string; prefix?: string; python: string },
+): { project: string; version: string; entries: { path: string; data: Uint8Array; mode: number }[]; requires: string[] };

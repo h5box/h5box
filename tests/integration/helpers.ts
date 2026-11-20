@@ -112,14 +112,18 @@ export function boot(opts: BootOptions = {}): TestKernel {
   return testKernel(kernel, logs);
 }
 
-const images = new Map<boolean, Promise<Uint8Array>>();
+const images = new Map<string, Promise<Uint8Array>>();
 
-/** The demo's root filesystem image (tools/mkrootfs.mjs), with or without demo/apps; built once per test file. */
-export function rootfsImage(apps = true): Promise<Uint8Array> {
-  let image = images.get(apps);
+/**
+ * The demo's root filesystem image (tools/mkrootfs.mjs), with or without demo/apps, and with the Python
+ * packages `wheels` names installed (demo/apps/wheels); built once per test file.
+ */
+export function rootfsImage(apps = true, wheels: string[] = []): Promise<Uint8Array> {
+  const key = `${apps} ${wheels.join(',')}`;
+  let image = images.get(key);
   if (!image) {
-    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined }).then((entries) => buildImage({ entries }).image);
-    images.set(apps, image);
+    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined, wheels }).then((entries) => buildImage({ entries }).image);
+    images.set(key, image);
   }
   return image;
 }
@@ -129,8 +133,8 @@ export function rootfsImage(apps = true): Promise<Uint8Array> {
  * `h5box --rootfs` boot: BusyBox is the userland when demo/apps has it, the
  * toolbox otherwise (and always with `apps: false`).
  */
-export async function bootRootfs(opts: BootOptions & { apps?: boolean } = {}): Promise<TestKernel> {
-  const image = await rootfsImage(opts.apps ?? true);
+export async function bootRootfs(opts: BootOptions & { apps?: boolean; wheels?: string[] } = {}): Promise<TestKernel> {
+  const image = await rootfsImage(opts.apps ?? true, opts.wheels);
   const { kernel, logs } = newKernel(opts);
   await mountImage(kernel, image);
   return testKernel(kernel, logs);
