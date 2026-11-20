@@ -599,6 +599,9 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 - 工作站整套回归（53ff5b2，`results/d2-dl-loader-53ff5b2-1120-201921`）：类型检查过；单元 569/0；集成 950/0（跳过的 2 条与 `main` 相同）；
   Chromium 305/0；Firefox 303/0；不带程序包的 Chromium 129/0；WebKit 300/1（照例的 600 个进程一步，`ENOMEM`，只作记录）。上一轮
   （3b23d6c）Firefox 的内容进程在 `12-worker-reuse` 崩过一次（缺口 9，见 [testing.md](testing.md) 的失败归类），其余各道相同。
+  审查补过之后（d23e434，`results/d2-dl-loader-d23e434-1120-214550`）：类型检查过；单元 569/0；集成 955/0（跳过 2）；Chromium 305/0；
+  Firefox 303/0；不带程序包的 Chromium 129/0；WebKit 299/2（600 个进程一步，与 `56-lite` 一步 `page.goto` 超时 1 次，只作记录）。
+  中间的 0551e21 一轮集成有 1 条是 Python 用例自己的竞争（已修），WebKit 卡在 `73-ffmpeg-webcodecs`、没有再现（都见 testing.md）。
 - `prototypes/dynamic-loading/run-python.ts` 跑在产品的运行时上（w13 重编的 Python、三个扩展与 numpy）：14 条过，numpy 在 plain 与
   `--side-asyncify` 两种预处理下都 import 并算对。
 
