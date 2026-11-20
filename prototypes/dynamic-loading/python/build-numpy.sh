@@ -1,12 +1,12 @@
 #!/bin/sh
 # numpy without BLAS, cross-compiled for the dynamic-loading Python (question
 # 8, best effort). In the C toolchain image, from the repository root, after
-# build-python-dl.sh (same PYTHON_SRC) and build-cxx.sh (WALI_CXX_PIC):
+# build-python-dl.sh (same PYTHON_SRC):
 #
-#   PYTHON_SRC=/work/src-py WALI_CXX_PIC=/work/prototypes/dynamic-loading/out/cxx-pic \
-#     tools/toolchain/run.sh prototypes/dynamic-loading/python/build-numpy.sh <out-dir>
+#   PYTHON_SRC=/work/src-py tools/toolchain/run.sh prototypes/dynamic-loading/python/build-numpy.sh <out-dir>
 #
-# How: meson with a cross file (wali-cc-dl, wali-c++-dl), and for the "host"
+# How: meson with a cross file (wali-cc, and wali-c++ without -fexceptions:
+# the image's libc++ has none, numpy-noexcept.py took the throws out), and for the "host"
 # Python the build machine's interpreter dressed as the target one: a copy of
 # its prefix whose include/ holds the target's headers, run with the target's
 # sysconfig data (_PYTHON_SYSCONFIGDATA_NAME), as crossenv does. Cython and
@@ -24,7 +24,6 @@ pyver=3.14
 buildpy="$src/python-$v-build"
 build="$src/python-wali"
 pysrc="$src/Python-$v"
-tools=$(cd "$here/../tools" && pwd)
 step() {
   echo "== $*" | tee -a "$log"
   "$@" >>"$log" 2>&1 || { echo "   FAILED: $*" | tee -a "$log"; tail -40 "$log"; exit 1; }
@@ -66,10 +65,21 @@ fetch "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e
 rm -rf "$out/numpy-$np" "$out/build" "$out/numpy-root"
 tar -xzf "$src/numpy-$np.tar.gz" -C "$out"
 step python3 "$here/numpy-noexcept.py" "$out/numpy-$np"
+# numpy's meson.build asks for -fexceptions (unique.cpp): dropped.
+cat >"$out/wali-c++-noexcept" <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  shift
+  case "$a" in -fexceptions | -fcxx-exceptions) continue ;; esac
+  set -- "$@" "$a"
+done
+exec wali-c++ "$@"
+EOF
+chmod +x "$out/wali-c++-noexcept"
 cat >"$out/wali.ini" <<EOF
 [binaries]
-c = '$tools/wali-cc-dl'
-cpp = '$tools/wali-c++-dl'
+c = 'wali-cc'
+cpp = '$out/wali-c++-noexcept'
 ar = 'llvm-ar'
 strip = 'llvm-strip'
 python = '$out/target-python.sh'

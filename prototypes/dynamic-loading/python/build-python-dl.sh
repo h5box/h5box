@@ -1,13 +1,11 @@
 #!/bin/sh
 # PROTOTYPE (docs/dynamic-loading.md): tools/toolchain/build-python.sh with
-# dynamic loading. The differences, each marked "dl:" below: dlopen exists
-# (the libc built by build.sh with h5dl.c, whole, default visibility), the
-# interpreter is linked --export-dynamic with a growable function table, and
-# CC is wali-cc-dl, so that LDSHARED ($(CC) -shared) links side modules.
-# The standard library's modules stay built in. Extra environment:
-#   H5DL_LIBC   directory of that libc.a (build.sh's out/sysroot-vis)
-#   H5DL_LINK_EXTRA  more link arguments for the interpreter (-Wl,--export-all
-#               with a libc whose symbols are hidden, out/sysroot-whole)
+# dynamic loading, in h5box-toolchain:w12 or later (its libc has dlopen, and
+# wali-cc links side modules with -shared). The differences, each marked "dl:"
+# below: dlopen is used, the interpreter is linked -rdynamic (its symbols and
+# the whole libc exported, a growable function table), and LDSHARED
+# ($(CC) -shared, configure's default for Linux) links side modules.
+# The standard library's modules stay built in.
 #
 # Builds CPython for h5box: one static python3.wasm with every extension
 # module built in, OpenSSL, SQLite and zlib, and its library (the standard
@@ -89,9 +87,8 @@ jobs=${JOBS:-$(nproc)}
 
 # dl: the patches and sqlite-noshm.c are the product's.
 here=$(cd "$(dirname "$0")/../../../tools/toolchain" && pwd)
-dlcc=$(cd "$(dirname "$0")/../tools" && pwd)/wali-cc-dl
-libc=${H5DL_LIBC:?set H5DL_LIBC to the directory of the libc.a with dlopen}
-linkforshared="-Wl,--export-dynamic -Wl,--growable-table -Wl,--whole-archive $libc/libc.a -Wl,--no-whole-archive ${H5DL_LINK_EXTRA:-}"
+dlhere=$(cd "$(dirname "$0")" && pwd)
+linkforshared=-rdynamic
 command -v wali-cc >/dev/null || { echo "run this inside the toolchain image (tools/toolchain/run.sh)" >&2; exit 1; }
 
 mkdir -p "$src" "$out"
@@ -122,7 +119,7 @@ tar -xJf "$pysrc.tar.xz" -C "$src"
 # h5box's changes (patches/python-*.patch).
 for p in "$here"/patches/python-*.patch; do patch -s -p1 -d "$pysrc" <"$p"; done
 # dl: the call trampoline for functions of loaded libraries (trampoline.py).
-python3 "$(dirname "$dlcc")/../python/trampoline.py" "$pysrc"
+python3 "$dlhere/trampoline.py" "$pysrc"
 # The build date in sys.version (clang's __DATE__ and __TIME__): the
 # release's, so that the same sources give the same binary.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$pysrc/configure")}
@@ -233,7 +230,7 @@ set -- --prefix=/usr --with-build-python="$buildpy/bin/python$pyver" \
   --with-openssl="$prefix" --with-openssl-rpath=no
 (
   cd "$build"
-  CONFIG_SITE="$build/config.site" CFLAGS=-O2 CC="$dlcc" LDFLAGS="-L$libc -Wl,--strip-debug" \
+  CONFIG_SITE="$build/config.site" CFLAGS=-O2 CC=wali-cc LDFLAGS="-Wl,--strip-debug" \
     CPPFLAGS="-D_Py_LINKER_THREAD_STACK_SIZE=1048576 -DTHREAD_STACK_SIZE=1048576" \
     ZLIB_CFLAGS="-I$prefix/include" ZLIB_LIBS="-L$prefix/lib -lz" \
     LIBSQLITE3_CFLAGS="-I$prefix/include" LIBSQLITE3_LIBS="-L$prefix/lib -lsqlite3 -lm" \

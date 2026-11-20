@@ -19,7 +19,7 @@ src=$(cd "$src" && pwd)
 v=3.14.10
 pysrc="$src/Python-$v"
 build="$src/python-wali"
-cc="$here/../tools/wali-cc-dl"
+cc=wali-cc
 ext=$(sed -n 's/^EXT_SUFFIX=[ \t]*//p' "$build/Makefile")
 echo "EXT_SUFFIX=$ext" | tee "$out/ext.log"
 inc="-I$pysrc/Include -I$build"

@@ -1,7 +1,7 @@
 // A minimal dynamic loader for WebAssembly side modules (prototype, not on
 // any product path): it loads a library built with `-fPIC -shared` (its
 // dylink.0 section) into a running h5box process, the way the libc's
-// dlopen() asks it to (c/h5dl.c), and keeps every thread's instance and every
+// dlopen() asks it to (h5box_dl.c in tools/toolchain/patches/wali-musl-dlopen.patch), and keeps every thread's instance and every
 // forked child in step. docs/dynamic-loading.md has the design; worker.ts
 // installs it into the process runtime.
 //
@@ -31,7 +31,7 @@ import { createWaliSyscalls } from '../../src/runtime/wali/syscalls.ts';
 import { VAL_I32, parseWasm, prepareModule, type WasmInfo } from '../../src/wasm/module.ts';
 import { DylinkError, parseDylink, type Dylink } from './dylink.ts';
 
-// --- the registry's layout (c/h5dl.h) ---------------------------------------------------
+// --- the registry's layout (h5box_dl.h in wali-musl-dlopen.patch) -----------------------
 const MAGIC = 0x6c643568;
 const VERSION = 1;
 const R_GEN = 8;
@@ -173,7 +173,7 @@ export interface ForkDl {
 
 export class Linker {
   readonly rt: Rt;
-  /** Address of the registry, 0 if the program has none (not linked with h5dl.c). */
+  /** Address of the registry, 0 if the program has none (it does not use dlopen). */
   reg = 0;
   /** Registry entries [0, gen) are loaded in this thread's instance. */
   gen = 0;
@@ -349,7 +349,7 @@ export class Linker {
     }
   }
 
-  // --- the imports h5dl.c calls --------------------------------------------------------
+  // --- the imports h5box_dl.c calls -----------------------------------------------------
 
   dlopen(file: number, mode: number, search: number, reg: number): number {
     this.err = '';
@@ -433,7 +433,7 @@ export class Linker {
     m[this.l(0, L_TABLE_BASE)] = base;
     m[this.l(0, L_TABLE_END)] = t.length;
     m[(this.reg + R_TABLE_TOP) >> 2] = t.length;
-    // From here on table slots belong to libraries (c/h5dl.c: __h5box_dl_side_start).
+    // From here on table slots belong to libraries (h5box_dl.c: __h5box_dl_side_start).
     const side = this.rt.exports.__h5box_dl_side_start;
     if (side instanceof WebAssembly.Global) Atomics.store(m, (side.value as number) >> 2, t.length);
     this.libs[0] = null as unknown as Lib;
