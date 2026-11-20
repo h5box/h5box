@@ -22,7 +22,10 @@
 //  * Shared libraries (side modules: the first section is dylink.0; see
 //    docs/dynamic-loading.md). dylink.0 is kept. A library's own weak
 //    definitions (C++ inline functions, operator new), which wasm-ld both
-//    imports and exports, are bound in place. By default the library does not
+//    imports and exports, are bound in place. Its C++ exception tag, which
+//    its own copy of libunwind defines, becomes an import: one tag for the
+//    program and every library, or none catches what another throws. By
+//    default the library does not
 //    go through Asyncify: every function the program can enter it by (exports
 //    and function-table entries) gets a wrapper that keeps the imported
 //    global h5box.side_depth above zero while it runs, so that fork() and the
@@ -147,6 +150,7 @@ function prepareSide(bytes, opts) {
     const done = [];
     const bound = bindOwnWeak(mod);
     if (bound) done.push(`${bound} weak definitions bound in place`);
+    if (importCppTag(mod)) done.push(`the tag ${CPP_TAG} imported`);
     if (!counted && !asyncified) {
       if (opts.sideAsyncify) {
         binaryen.clearPassArguments();
@@ -217,6 +221,29 @@ export function bindOwnWeak(mod) {
   replaceElements(mod, (n) => redirect.get(n));
   for (const name of redirect.keys()) mod.removeFunction(name);
   return redirect.size;
+}
+
+/** The tag C++ exceptions are thrown with (libunwind's Unwind-wasm.c defines it). */
+export const CPP_TAG = '__cpp_exception';
+
+/**
+ * A library with C++ exceptions defines and exports the tag they are thrown
+ * with (its own libunwind does): an exception it throws would be foreign to
+ * the program and to every other library, which catch with their own tags
+ * (only cleanups run). The definition becomes an import of the same name
+ * (env.__cpp_exception), which the loader gives every module of a thread
+ * alike (src/runtime/dl.ts); the library still exports it. Returns whether
+ * it did.
+ */
+export function importCppTag(mod) {
+  const B = binaryen;
+  const e = exportsOf(mod).find((x) => x.kind === B.ExternalTag && x.name === CPP_TAG);
+  if (!e) return false;
+  const tag = B.getTagInfo(mod.getTag(e.value));
+  if (tag.module) return false;
+  mod.removeTag(e.value);
+  mod.addTagImport(e.value, 'env', CPP_TAG, tag.params, tag.results);
+  return true;
 }
 
 /** Rewrites every element segment whose entries `map` changes (`map` gives the new name, or undefined). */

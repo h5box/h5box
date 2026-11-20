@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # The toolchain's checks for dynamic loading (docs/toolchain.md, "共享库"):
-# builds a program that can load libraries, side modules in C, C++ and Rust,
-# and plain programs, and checks what they are made of. Run it in the toolchain
+# builds a program that can load libraries, side modules in C, C++ (also with
+# exceptions) and Rust, and plain programs, and checks what they are made of. Run it in the toolchain
 # image from the repository root; in the Rust image the Rust checks run too:
 #
 #   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
@@ -142,6 +142,20 @@ extern "C" int cxx_words(const char *text) {
   return (int)order.size() * 100 + Counter::made;
 }
 """,
+    # C++ exceptions (wali-c++ -fwasm-exceptions): a program, and a side module.
+    "cxxeh.cpp": r"""
+#include <stdexcept>
+#include <string>
+extern "C" int eh_catch(int x) {
+  try {
+    if (x) throw std::runtime_error("x " + std::to_string(x));
+  } catch (const std::exception &e) {
+    return (int)std::string(e.what()).size();
+  }
+  return 0;
+}
+""",
+    "cxxehmain.cpp": 'extern "C" int eh_catch(int);\nint main(int argc, char **) { return eh_catch(argc); }\n',
     # Plain programs: nothing of the above may show in them.
     "hello.c": r"""
 #include <stdio.h>
@@ -563,6 +577,25 @@ def main():
         default("wasm-ld imports a library's own weak definitions (prepare binds them)", bool(weak_own))
         return f"{os.path.getsize(os.path.join(out, 'libcxx.so'))} bytes with libc++ (lib/pic)"
 
+    def cxx_eh():
+        build("wali-c++", "-O2", "-fwasm-exceptions", "-c", "cxxeh.cpp", "-o", "cxxeh.o")
+        code, dis = run(f"{LLVM}/llvm-objdump", "-d", "cxxeh.o")
+        expect(re.search(r"\btry\b", dis) and "try_table" not in dis, "not the legacy encoding (try/catch)")
+        code, text = run("wali-c++", "-O2", "-fwasm-exceptions", "-o", "cxxeh.wasm", "cxxeh.o", "cxxehmain.cpp")
+        expect(code == 0 and "warning" not in text, f"the program: {text.strip()[-300:]}")
+        p = wasm("cxxeh.wasm")
+        for f, kind in (("__cpp_exception", 4), ("__cxa_begin_catch", 0), ("_ZSt9terminatev", 0)):
+            expect(p.exports.get(f, (None,))[0] == kind, f"cxxeh.wasm does not export {f} (the runtime reports an exception nobody caught with it)")
+        build("wali-c++", "-O2", "-fPIC", "-fwasm-exceptions", "-c", "cxxeh.cpp", "-o", "cxxeh-pic.o")
+        code, text = run("wali-c++", "-fwasm-exceptions", "-shared", "-o", "libcxxeh.so", "cxxeh-pic.o")
+        expect(code == 0 and "warning" not in text, f"the library: {text.strip()[-300:]}")
+        s = wasm("libcxxeh.so")
+        expect(s.exports.get("__cpp_exception", (None,))[0] == 4 and "__cpp_exception" not in s.import_names("env"),
+               "libcxxeh.so does not define its tag (prepare-wasm makes it an import)")
+        missing = unresolved(s, wasm("main.wasm"))
+        expect(not missing, f"unresolved: {missing[:5]}")
+        return f"program {os.path.getsize(os.path.join(out, 'cxxeh.wasm'))} bytes, library {os.path.getsize(os.path.join(out, 'libcxxeh.so'))} (lib/eh, lib/pic/eh)"
+
     def libcxx_shared():
         build("wali-c++", "-shared", "-o", "libc++.so", "-Wl,--whole-archive", f"{SYSROOT}/lib/pic/libc++.a", "-Wl,--no-whole-archive")
         build("wali-c++", "-shared", "-nostdlib++", "-o", "libcxx-dyn.so", "cxx.o", "libc++.so", "-Wl,-rpath,$ORIGIN")
@@ -601,6 +634,14 @@ def main():
         code, _ = run(*base, "-Wl,--unresolved-symbols=import-dynamic", "-o", "noctors.so", "side.o")
         default("wasm-ld -shared does not export __wasm_call_ctors (the loader could not run constructors)",
                 code == 0 and "__wasm_call_ctors" not in wasm("noctors.so").exports)
+        cxx = [f"{LLVM}/clang++", f"--target={TARGET}", f"--sysroot={SYSROOT}", "-fwasm-exceptions"]
+        code, text = run(*cxx, "-###", "-o", "x.wasm", "cxxeh.o")
+        default("the driver links with -fwasm-exceptions from lib/<triple>/eh first (the image puts lib/eh there)",
+                f"{SYSROOT}/lib/wasm32-linux-muslwali/eh" in text)
+        run(*cxx, "-O2", "-c", "cxxeh.cpp", "-o", "cxxeh-default.o")
+        code, dis = run(f"{LLVM}/llvm-objdump", "-d", "cxxeh-default.o")
+        default("clang emits the legacy encoding (try/catch) for -fwasm-exceptions (Asyncify does not take try_table)",
+                re.search(r"\btry\b", dis) is not None and "try_table" not in dis)
 
     check("libc: default visibility, a -rdynamic program exports it whole", libc_visible)
     check("-rdynamic: growable table, the dlopen imports", main_table)
@@ -612,6 +653,7 @@ def main():
     check("side module with long double and __int128", side_long_double)
     check("side module with setjmp as WebAssembly exceptions", side_sjlj)
     check("side module in C++ (position-independent libc++)", side_cxx)
+    check("C++ exceptions (-fwasm-exceptions): a program and a side module", cxx_eh)
     check("libc++ as a shared library, and a module needing it", libcxx_shared)
     if has_rust:
         check("side module in Rust (wasm32-wali-linux-musl-side)", side_rust)

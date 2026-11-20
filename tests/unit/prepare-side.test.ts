@@ -154,6 +154,44 @@ describe('prepare-wasm on shared libraries', () => {
     assert.equal(prepareWasm(bytes, { sideAsyncify: true }).changed, false);
   });
 
+  it('makes the C++ exception tag a library defines an import: the program and every library share one', () => {
+    const mod = B.parseText(`(module
+      (import "env" "memory" (memory 1 65536 shared))
+      (import "env" "imp" (func $imp))
+      (tag $t (export "__cpp_exception") (param i32))
+      (func (export "raise") (param i32) (throw $t (local.get 0)))
+      (func (export "catches") (result i32)
+        (try (result i32)
+          (do (call $imp) (i32.const 0))
+          (catch $t (pop i32)))))`);
+    mod.setFeatures(B.Features.ExceptionHandling | B.Features.Atomics | B.Features.BulkMemory | B.Features.MutableGlobals);
+    assert.ok(mod.validate());
+    // With the target_features section clang writes, which is what prepare-wasm goes by.
+    const features = ['exception-handling', 'atomics', 'bulk-memory', 'mutable-globals'].flatMap((f) => [0x2b, f.length, ...Buffer.from(f)]);
+    const name = Buffer.from('target_features');
+    const payload = [name.length, ...name, 4, ...features];
+    const own = withDylink(new Uint8Array([...mod.emitBinary(), 0, payload.length, ...payload]));
+    mod.dispose();
+    const r = prepareWasm(own, {});
+    assert.match(r.reason, /the tag __cpp_exception imported/);
+    const out = r.bytes as Uint8Array;
+    assert.ok(parseWasm(out).imports.some((i) => i.module === 'env' && i.name === '__cpp_exception' && i.kind === 'tag'));
+    const tag = new WebAssembly.Tag({ parameters: ['i32'] });
+    const ex = new WebAssembly.Instance(new WebAssembly.Module(out as BufferSource), {
+      env: {
+        memory: new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true }),
+        __cpp_exception: tag as unknown as WebAssembly.ImportValue,
+        imp: () => {
+          throw new WebAssembly.Exception(tag, [41]);
+        },
+      },
+      h5box: { side_depth: new WebAssembly.Global({ value: 'i32', mutable: true }, 0), signal_word: 64, signal_poll: () => {} },
+    }).exports as Record<string, (...a: number[]) => number>;
+    assert.equal(ex.catches(), 41);
+    assert.throws(() => ex.raise(7), (e: unknown) => e instanceof WebAssembly.Exception && e.is(tag) && e.getArg(tag, 0) === 7);
+    assert.equal(prepareWasm(out, {}).changed, false);
+  });
+
   it('--side-asyncify: through Asyncify, sharing the program state, no frame count', () => {
     const r = prepareWasm(raw, { sideAsyncify: true });
     const imps = importsOf(r.bytes as Uint8Array);

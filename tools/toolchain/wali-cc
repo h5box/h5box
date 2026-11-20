@@ -13,6 +13,17 @@
 # libc++ and libc++abi, which are built without exceptions: -fno-exceptions
 # makes code that throws fail to compile instead of failing at run time.
 #
+# With -fwasm-exceptions (compile and link with it), C++ exceptions are
+# WebAssembly exceptions, in the legacy encoding (try/catch: LLVM 23's default
+# for this target, and the one Binaryen's Asyncify takes; check-dl.py watches
+# it); type_info compares names where the addresses differ (each library has
+# its own copy: -Bsymbolic); programs and libraries link the libc++, libc++abi
+# and libunwind built that way (lib/eh, which the driver itself looks in with
+# this flag, and lib/pic/eh); a program exports what the runtime needs to
+# report an exception nobody caught (std::terminate, as libc++abi would) and
+# to refuse fork() and setjmp() in a catch block (Asyncify cannot unwind from
+# there). See docs/toolchain.md, "C++".
+#
 # Shared libraries (side modules that a program loads with dlopen()), as on
 # Linux:
 #
@@ -50,6 +61,7 @@ esac
 mode=link
 pic=
 cxxlib=
+eh=
 [ "$driver" = clang ] || cxxlib="-lc++ -lc++abi"
 for arg in "$@"; do
   case "$arg" in
@@ -57,6 +69,8 @@ for arg in "$@"; do
     -r) mode=relocatable ;;
     -fPIC | -fpic) pic=1 ;;
     -nostdlib++ | -nodefaultlibs) cxxlib= ;;
+    -fwasm-exceptions) eh=1 ;;
+    -fno-wasm-exceptions) eh= ;;
   esac
 done
 for arg in "$@"; do
@@ -93,7 +107,11 @@ flags="--target=$target --sysroot=$sysroot
 # they use the prototypes in <math.h>.
 flags="$flags -fno-builtin-lrint -fno-builtin-lrintf -fno-builtin-lrintl
   -fno-builtin-lround -fno-builtin-lroundf -fno-builtin-lroundl"
-[ "$driver" = clang ] || flags="$flags -fno-exceptions"
+if [ -n "$eh" ]; then
+  flags="$flags -D_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2"
+else
+  [ "$driver" = clang ] || flags="$flags -fno-exceptions"
+fi
 # Code for a shared library, as on Linux: its symbols visible to others.
 # The caller's -fvisibility comes later and wins.
 [ -n "$pic" ] && flags="$flags -fvisibility=default"
@@ -116,8 +134,12 @@ case "$mode" in
       -Wl,--undefined=__walirt_wasm_memory_size -Wl,-z,stack-size=1048576"
     [ -n "$rdynamic" ] && flags="$flags -Wl,--export-dynamic -Wl,--growable-table
       -Wl,--whole-archive $sysroot/lib/libc.a -Wl,--no-whole-archive"
+    [ -n "$eh" ] && flags="$flags -Wl,--export-if-defined=__cpp_exception
+      -Wl,--export-if-defined=__cxa_begin_catch -Wl,--export-if-defined=_ZSt9terminatev
+      -Wl,--export-if-defined=__cxa_get_globals_fast"
     ;;
   shared)
+    [ -n "$eh" ] && flags="$flags -L$sysroot/lib/pic/eh"
     flags="$flags -fPIC -fvisibility=default -pthread -nostdlib --no-wasm-opt -L$sysroot/lib/pic
       -Wl,--no-entry -Wl,--unresolved-symbols=import-dynamic -Wl,-Bsymbolic
       -Wl,--shared-memory -Wl,--max-memory=4294967296

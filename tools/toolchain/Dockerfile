@@ -2,7 +2,8 @@
 # (wasm32-unknown-linux-muslwali), the wali-musl libc as a static sysroot, and
 # the compiler-rt builtins. It follows the recipe of the WALI repository
 # (toolchains/wali.toml, Makefile: compiler, libc) at the versions pinned below.
-# C++ (wali-c++) has libc++ and libc++abi without exceptions.
+# C++ (wali-c++) has libc++ and libc++abi without exceptions, and with
+# WebAssembly exceptions for wali-c++ -fwasm-exceptions.
 #
 #   tools/toolchain/build-image.sh                  build the image
 #   tools/toolchain/run.sh wali-cc -O2 -o hello.wasm hello.c
@@ -169,6 +170,16 @@ WORKDIR /work
 # Built twice: for programs, and position-independent with default
 # visibility (/opt/libcxx-pic) for shared libraries (wali-c++ -shared links
 # it). Both have the same headers; the build checks that.
+# Twice more with WebAssembly exceptions (/opt/libcxx-eh, /opt/libcxx-eh-pic;
+# wali-c++ -fwasm-exceptions links them): the legacy encoding (try/catch,
+# LLVM's default for this target), which Asyncify takes; LLVM's libunwind for
+# WebAssembly (Unwind-wasm.c, which builds only with LIBUNWIND_HIDE_SYMBOLS),
+# merged into libc++abi as that is into libc++; type_info compares the names
+# where the addresses differ (_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2:
+# each shared library has its own copy, -Bsymbolic); an uncaught exception
+# says what it was before abort(). The same C++ headers again (libunwind's
+# are not installed: C++ code does not include them). libunwind's assembly
+# files make empty objects for WebAssembly, which wasm-ld warns about: they go.
 FROM c AS libcxx
 ARG LLVM_VERSION
 ARG LLVM_SRC_SHA256=819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2
@@ -179,7 +190,7 @@ RUN set -eux; \
     echo "${LLVM_SRC_SHA256}  /tmp/llvm-src.tar.xz" | sha256sum -c -; \
     mkdir /tmp/llvm; \
     tar -xJf /tmp/llvm-src.tar.xz -C /tmp/llvm --strip-components=1 --no-same-owner \
-      "$src/runtimes" "$src/libcxx" "$src/libcxxabi" "$src/libc" "$src/cmake" "$src/llvm/cmake" \
+      "$src/runtimes" "$src/libcxx" "$src/libcxxabi" "$src/libunwind" "$src/libc" "$src/cmake" "$src/llvm/cmake" \
       "$src/llvm/utils/llvm-lit" "$src/third-party"; \
     rm /tmp/llvm-src.tar.xz; \
     t=wasm32-unknown-linux-muslwali; \
@@ -210,7 +221,18 @@ RUN set -eux; \
     }; \
     runtimes /opt/libcxx; \
     runtimes /opt/libcxx-pic "-fPIC -fvisibility=default" -DCMAKE_POSITION_INDEPENDENT_CODE=ON; \
+    ehflags="-fwasm-exceptions -D_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2"; \
+    eh="-DLLVM_ENABLE_RUNTIMES=libcxx;libcxxabi;libunwind \
+      -DLIBCXX_ENABLE_EXCEPTIONS=ON -DLIBCXXABI_ENABLE_EXCEPTIONS=ON -DLIBCXXABI_SILENT_TERMINATE=OFF \
+      -DLIBCXXABI_USE_LLVM_UNWINDER=ON -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON \
+      -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_THREADS=ON -DLIBUNWIND_USE_COMPILER_RT=ON -DLIBUNWIND_HIDE_SYMBOLS=ON"; \
+    runtimes /opt/libcxx-eh "$ehflags" "$eh"; \
+    runtimes /opt/libcxx-eh-pic "$ehflags -fPIC -fvisibility=default" "$eh -DCMAKE_POSITION_INDEPENDENT_CODE=ON"; \
+    for a in /opt/libcxx-eh*/lib/libc++.a /opt/libcxx-eh*/lib/libc++abi.a /opt/libcxx-eh*/lib/libunwind.a; do \
+      llvm-ar d "$a" UnwindRegistersRestore.S.o UnwindRegistersSave.S.o; \
+    done; \
     diff -r /opt/libcxx/include /opt/libcxx-pic/include; \
+    for d in libcxx-eh libcxx-eh-pic; do diff -r /opt/libcxx/include/c++ "/opt/$d/include/c++"; done; \
     rm -rf /tmp/llvm /tmp/*.log
 
 # --- the toolchain image: C and C++ ---------------------------------------------
@@ -221,8 +243,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends meson ninja-build pkgconf \
  && rm -rf /var/lib/apt/lists/*
 # The clang driver looks for C++ headers in include/c++/v1 and links -lc++
-# -lc++abi from lib/wasm32-linux-muslwali; wali-c++ -shared takes them from
-# lib/pic.
+# -lc++abi from lib/wasm32-linux-muslwali, with -fwasm-exceptions from its eh
+# subdirectory first; wali-c++ -shared takes them from lib/pic (lib/pic/eh).
 COPY --from=libcxx /opt/libcxx/include/c++ /opt/wali/sysroot/include/c++
 COPY --from=libcxx /opt/libcxx/lib/libc++.a /opt/libcxx/lib/libc++abi.a /opt/wali/sysroot/lib/
 COPY --from=libcxx /opt/libcxx-pic/lib/libc++.a /opt/libcxx-pic/lib/libc++abi.a /opt/wali/sysroot/lib/pic/
@@ -230,4 +252,12 @@ RUN set -eux; \
     cd /opt/wali/sysroot/lib; \
     for l in libc++.a libc++abi.a; do ln -s "../$l" "wasm32-linux-muslwali/$l"; done; \
     ln -s wali-cc /opt/wali/bin/wali-c++
+COPY --from=libcxx /opt/libcxx-eh/lib/libc++.a /opt/libcxx-eh/lib/libc++abi.a /opt/libcxx-eh/lib/libunwind.a \
+     /opt/wali/sysroot/lib/eh/
+COPY --from=libcxx /opt/libcxx-eh-pic/lib/libc++.a /opt/libcxx-eh-pic/lib/libc++abi.a /opt/libcxx-eh-pic/lib/libunwind.a \
+     /opt/wali/sysroot/lib/pic/eh/
+RUN set -eux; \
+    cd /opt/wali/sysroot/lib; \
+    mkdir wasm32-linux-muslwali/eh; \
+    for l in libc++.a libc++abi.a libunwind.a; do ln -s "../../eh/$l" "wasm32-linux-muslwali/eh/$l"; done
 ENV CXX=wali-c++
