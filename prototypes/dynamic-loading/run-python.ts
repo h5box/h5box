@@ -1,38 +1,32 @@
-// Python with dynamic loading in a box under Node (question 7, 8; docs/dynamic-loading.md):
+// Python with dynamic loading in a box under Node (question 7, 8; docs/dynamic-loading.md),
+// on the product's runtime (src/runtime/dl.ts):
 //
 //   node prototypes/dynamic-loading/run-python.ts <dir> [--only <regexp>] [--bench]
 //
 // <dir> holds what the workstation built (build-python-dl.sh, build-python.sh,
 // build-ext.sh, build-numpy.sh): out-py-dl/, out-py-static/, out-ext/,
 // out-numpy/, and out-py-regex-in/ for question 12 if it was built. The
-// interpreters must be prepared already (python3.prepared.wasm, and the dl
-// one's .unwind list); the extension modules are prepared here, without
-// Asyncify (plain/) and with it (async/).
+// interpreters must be prepared already (python3.prepared.wasm: tools/prepare-wasm.mjs);
+// the extension modules are prepared here, without Asyncify (plain/) and with
+// it (async/: prepare-wasm --side-asyncify).
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
 import { Kernel } from '../../src/kernel/kernel.ts';
-import type { TransferringWorker, WorkerLimits } from '../../src/kernel/platform.ts';
 import { mountImage, run, type RunResult } from '../../src/node/index.ts';
 import { createNodePlatform } from '../../src/node/platform.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { prepareWasm } from '../../tools/prepare-wasm.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const dir = args[0];
 const only = args.includes('--only') ? new RegExp(args[args.indexOf('--only') + 1]) : null;
 const benchToo = args.includes('--bench');
-// @ts-expect-error: a JavaScript module without types
-const prep = await import('./prepare.mjs');
 
 // --- preparing the extension modules ------------------------------------------------------
 
 const staged = join(dir, 'staged');
-const unwind = readFileSync(join(dir, 'out-py-dl', 'python3.prepared.wasm.unwind'), 'utf8').split('\n').filter(Boolean);
 function stage(srcRoot: string, mode: 'plain' | 'async'): void {
   const walk = (d: string): void => {
     for (const n of readdirSync(d)) {
@@ -45,8 +39,7 @@ function stage(srcRoot: string, mode: 'plain' | 'async'): void {
         if (n.endsWith('.so')) {
           const bytes = new Uint8Array(readFileSync(p));
           const t0 = Date.now();
-          const r = mode === 'plain' ? prep.prepareSidePlain(bytes, true) : prep.prepareSideAsync(bytes, true, unwind);
-          writeFileSync(dst, prepareWasm(r.bytes, { optimize: false }).bytes);
+          writeFileSync(dst, prepareWasm(bytes, { optimize: true, sideAsyncify: mode === 'async' }).bytes);
           console.log(`prepared ${mode}/${relative(srcRoot, p)}: ${bytes.length} -> ${statSync(dst).size} bytes, ${Date.now() - t0} ms`);
         } else copyFileSync(p, dst);
       }
@@ -63,24 +56,6 @@ for (const s of sites) {
 }
 
 // --- the box ---------------------------------------------------------------------------------
-
-const WORKER_URL = new URL('./worker.ts', import.meta.url);
-class ProtoWorker implements TransferringWorker {
-  onmessage: ((data: unknown) => void) | null = null;
-  onerror: ((error: unknown) => void) | null = null;
-  private readonly worker: Worker;
-  constructor(limits: WorkerLimits) {
-    this.worker = new Worker(WORKER_URL, { stdout: false, stderr: false, resourceLimits: limits });
-    this.worker.on('message', (d) => this.onmessage?.(d));
-    this.worker.on('error', (e) => this.onerror?.(e));
-  }
-  postMessage(message: unknown, transfer: Transferable[] = []): void {
-    this.worker.postMessage(message, transfer as never);
-  }
-  terminate(): void {
-    void this.worker.terminate();
-  }
-}
 
 // The root filesystem: the demo's, with the dl python as /usr/bin/python3.
 const apps = join(dir, 'apps');
@@ -107,10 +82,7 @@ const image = (await buildImage({ entries: [...(await rootfsEntries({ appsDir: a
 
 const logs: string[] = [];
 async function boot(): Promise<Kernel> {
-  const base = createNodePlatform({ log: (level, message) => logs.push(`[${level}] ${message}`) });
-  const kernel = new Kernel({
-    platform: { ...base, createProcessWorker: (limits?: WorkerLimits) => new ProtoWorker({ maxOldGenerationSizeMb: 2048, ...limits }) },
-  });
+  const kernel = new Kernel({ platform: createNodePlatform({ log: (level, message) => logs.push(`[${level}] ${message}`) }) });
   kernel.start();
   await mountImage(kernel, image);
   return kernel;

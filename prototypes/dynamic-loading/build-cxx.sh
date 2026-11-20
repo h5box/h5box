@@ -1,7 +1,7 @@
 #!/bin/sh
 # C++ exceptions (question 10), in the C toolchain image from the repository
-# root, after build.sh (C++ side modules are build.sh's now: the image has a
-# position-independent libc++):
+# root (C++ libraries without exceptions are tests/programs/dl's now: the image
+# has a position-independent libc++):
 #
 #   LLVM_SRC=/work/src/llvm-project-23.1.4.src.tar.xz tools/toolchain/run.sh prototypes/dynamic-loading/build-cxx.sh [out-dir]
 #
