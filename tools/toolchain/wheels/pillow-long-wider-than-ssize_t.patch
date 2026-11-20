@@ -1,0 +1,31 @@
+Pillow 13.0.0 reads an encoder's tile extents (ImageFile._save's tiles, through
+the encoder's setimage) with PyLong_AsLong into a Py_ssize_t. On mainstream
+platforms the two are as wide; the box's wasm32 with WALI has a long of 64 bits
+and a Py_ssize_t of 32, and there the low 32 bits of an extent past 2**31 were
+taken without a word: (0, 0, 2**32 + 16, 16) was the tile (0, 0, 16, 16) and
+written, where x86-64 Linux says SystemError "tile cannot extend outside
+image". Now PyLong_AsSsize_t: an extent that does not fit is that error, here
+as there. (The decoder's setimage in decode.c casts the long to int, which
+truncates on 64-bit Linux the same: not a difference of this platform.)
+
+Applied with --fuzz=0 by tools/toolchain/wheels/pillow.sh, whose check() tries
+four such tiles. The code added here is h5box's (Apache-2.0 OR MIT); the file
+stays under Pillow's license.
+
+--- a/src/encode.c
++++ b/src/encode.c
+@@ -253,7 +253,13 @@
+                 PyErr_SetString(PyExc_ValueError, "invalid extents");
+                 return NULL;
+             }
+-            Py_ssize_t e = (Py_ssize_t)PyLong_AsLong(extent);
++            /* long can be wider than Py_ssize_t (64 and 32 bits on WALI), where
++               the low bits of an extent too large would make another, valid tile. */
++            Py_ssize_t e = PyLong_AsSsize_t(extent);
++            if (e == -1 && PyErr_Occurred()) {
++                PyErr_SetString(PyExc_SystemError, "tile cannot extend outside image");
++                return NULL;
++            }
+ 
+             if (i == 0) {
+                 x0 = e;

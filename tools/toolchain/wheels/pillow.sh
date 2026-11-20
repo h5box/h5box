@@ -8,7 +8,9 @@
 # to the codec's setjmp(), and libpng does the same in FreeType: they and the code around them are
 # compiled for WebAssembly exceptions (-wasm-enable-sjlj, run time tools/toolchain/ffmpeg/sjlj.c),
 # which unwind within the module, so it needs no Asyncify. FreeType marks its API visible and
-# libwebp too: ft-hidden.h and WEBP_EXTERN keep them inside. A recipe for
+# libwebp too: ft-hidden.h and WEBP_EXTERN keep them inside. pillow-long-wider-than-ssize_t.patch
+# makes an encoder's tile extent too wide for Py_ssize_t an error where its low 32 bits were taken
+# (long is 64 bits here, Py_ssize_t 32). A recipe for
 # tools/toolchain/wheels/build.sh, which says what each part is. MIT-CMU (LICENSE); libjpeg-turbo:
 # IJG AND BSD-3-Clause (LICENSE.md, README.ijg; the libjpeg API library under the IJG License);
 # libpng: libpng-2.0 (LICENSE); FreeType: FTL (LICENSE.TXT: the FreeType License or GPL-2.0, taken
@@ -38,6 +40,7 @@ build() {
     "libwebp-$webp.tar.gz" "pillow-$version.tar.gz"; do
     unpack "$f"
   done
+  patch -p1 --fuzz=0 -d "pillow-$version" <"$here/pillow-long-wider-than-ssize_t.patch"
   LIB_CFLAGS=$sjlj
   cmake_lib "zlib-$zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
   # The libjpeg API (6.2, as Pillow's wheels have it) in C: no SIMD, no TurboJPEG, no programs.
@@ -201,7 +204,8 @@ for mode, dtype in (("L", np.uint8), ("I;16", np.uint16), ("I", np.int32), ("F",
     assert Image.fromarray(arr).convert(mode).tobytes() == im.tobytes(), mode
 assert Image.fromarray(np.linspace(0, 1, 12, dtype=np.float64).reshape(3, 4).astype(np.float32)).mode == "F"
 # An encoder's tile that reaches past 2**31 is an error, as on x86-64 Linux; long being wider than
-# Py_ssize_t here, its low 32 bits must not make another, valid tile.
+# Py_ssize_t here, its low 32 bits must not make another, valid tile
+# (pillow-long-wider-than-ssize_t.patch).
 for box in ((0, 0, 2**32 + 16, 16), (2**32, 0, 16, 16), (0, 0, 16, 2**32 + 16), (0, 0, 2**31 + 16, 16)):
     try:
         ImageFile._save(Image.new("L", (16, 16)), io.BytesIO(), [ImageFile._Tile("raw", box, 0, ("L", 0, 1))])
