@@ -338,7 +338,7 @@ Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展
 
 ## 8. 实验怎么做的
 
-脚本在会话的临时目录里，不进仓库：一个 Node 静态服务器发 COOP/COEP，Playwright 打开页面，结果写回 `window.__done`；截屏取像素判断
+实验脚本没有入库：一个 Node 静态服务器发 COOP/COEP，Playwright 打开页面，结果写回 `window.__done`；截屏取像素判断
 “出没出帧”。E1 出帧与阻塞、E2 共享内存视图、E3 JSPI（`wat2wasm` 编的小模块，导入用 `WebAssembly.Suspending`、导出用
 `WebAssembly.promising`）、E4 命令环（生产方是阻塞的 Worker，消费方持 WebGL2，消费方三种等法：忙等、`Atomics.wait`、`waitAsync`，
 各加 0/50 µs 的空转）、E5 跨站 iframe（同一服务器的 127.0.0.1 与 localhost）、E6 上下文上限、E7 上屏路径、E8 嵌套 Worker。WebGPU 用
