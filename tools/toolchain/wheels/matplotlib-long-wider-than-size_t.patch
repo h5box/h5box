@@ -1,0 +1,81 @@
+Matplotlib 3.11.2's FT2Image (deprecated in 3.11, still made by
+matplotlib.ft2font.FT2Image(width, height)) keeps its size in unsigned long and
+allocates calloc(width * height, 1). On mainstream platforms unsigned long and
+size_t are as wide; the box's wasm32 with WALI has a long of 64 bits and a
+size_t of 32. There the buffer protocol's shape, a std::vector<size_t> made
+from the two, is a narrowing that clang refuses (ft2font_wrapper.cpp does not
+compile), and with that silenced, FT2Image(65536, 65537) got a calloc of the
+product's low 32 bits (65,536 bytes) while its buffer said 65537 x 65536:
+numpy.asarray() of it read, and draw_rect_filled() wrote, far past the
+allocation. Now ft2image_alloc() allocates the buffer: the size must fit in a
+size_t and a Py_ssize_t, and calloc must succeed, or it is MemoryError
+(std::bad_alloc, which pybind11 turns into it), as for any image too large to
+allocate; the shape and strides are cast once that holds. The two .cpp files
+keep their line numbers, which FreeType's error messages give.
+
+Applied with --fuzz=0 by tools/toolchain/wheels/matplotlib.sh, whose check()
+makes such images. The code added here is h5box's (Apache-2.0 OR MIT); the
+files stay under matplotlib's license.
+
+--- a/src/ft2font.h
++++ b/src/ft2font.h
+@@ -9,6 +9,10 @@
+ #include <pybind11/pybind11.h>
+ #include <pybind11/numpy.h>
+ 
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <new>
+ #include <optional>
+ #include <set>
+ #include <string>
+@@ -63,6 +67,24 @@
+     } \
+ } (void)0
+ 
++// The zeroed buffer of a width x height FT2Image. A long can be wider than a size_t (64 and 32 bits
++// on wasm32 with WALI), where width * height would lose its high bits and calloc give less than the
++// image is; the buffer protocol takes the size as a Py_ssize_t. Too large is std::bad_alloc
++// (MemoryError), as is an allocation that fails.
++inline unsigned char *ft2image_alloc(unsigned long width, unsigned long height)
++{
++    size_t size;
++    if (width > PTRDIFF_MAX || height > PTRDIFF_MAX ||
++        __builtin_mul_overflow(width, height, &size) || size > PTRDIFF_MAX) {
++        throw std::bad_alloc();
++    }
++    auto buffer = static_cast<unsigned char *>(calloc(size, 1));
++    if (!buffer) {
++        throw std::bad_alloc();
++    }
++    return buffer;
++}
++
+ // the FreeType string rendered into a width, height buffer
+ class FT2Image
+ {
+--- a/src/ft2font.cpp
++++ b/src/ft2font.cpp
+@@ -19,7 +19,7 @@
+ FT_Library _ft2Library;
+ 
+ FT2Image::FT2Image(unsigned long width, unsigned long height)
+-    : m_buffer((unsigned char *)calloc(width * height, 1)), m_width(width), m_height(height)
++    : m_buffer(ft2image_alloc(width, height)), m_width(width), m_height(height)
+ {
+ }
+ 
+--- a/src/ft2font_wrapper.cpp
++++ b/src/ft2font_wrapper.cpp
+@@ -1694,8 +1694,8 @@
+              "x0"_a, "y0"_a, "x1"_a, "y1"_a,
+              PyFT2Image_draw_rect_filled__doc__)
+         .def_buffer([](FT2Image &self) -> py::buffer_info {
+-            std::vector<py::size_t> shape { self.get_height(), self.get_width() };
+-            std::vector<py::size_t> strides { self.get_width(), 1 };
++            std::vector<py::size_t> shape { static_cast<py::size_t>(self.get_height()), static_cast<py::size_t>(self.get_width()) };
++            std::vector<py::size_t> strides { static_cast<py::size_t>(self.get_width()), 1 };  // (ft2image_alloc checked)
+             return py::buffer_info(self.get_buffer(), shape, strides);
+         });
+ 
