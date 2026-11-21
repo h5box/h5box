@@ -77,6 +77,8 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
   | `pillow-13.0.0-cp314-cp314-linux_wasm32_wali.whl` | Pillow 13.0.0；h5box 的补丁 `pillow-long-wider-than-ssize_t.patch`；静态链入 h5box 的 `ffmpeg/sjlj.c`（setjmp/longjmp 的运行时，Apache-2.0 OR MIT）与 libjpeg-turbo 3.2.1（只有 libjpeg 的 API 库，不带 SIMD、TurboJPEG）、libpng 1.6.59、FreeType 2.15.0（带 BDF、PCF 驱动，不带 HarfBuzz、Brotli、bzip2）、libwebp 1.6.0（带 mux、demux、sharpyuv）、OpenJPEG 2.5.4（只有库）、zlib 1.4 | MIT-CMU（`LICENSE`）；libjpeg-turbo IJG（`LICENSE.md`、`README.ijg`；其中 BSD-3-Clause 的部分（TurboJPEG、构建系统）不在 wheel 里）；libpng libpng-2.0（`LICENSE`）；FreeType 按 FTL（`LICENSE.TXT` 让在 FTL 与 GPL-2.0 之间二选一，`docs/FTL.TXT`），BDF、PCF 驱动是 X11 式的许可（`src/bdf/README`、`src/pcf/README`）；libwebp BSD-3-Clause 与专利授权（`COPYING`、`PATENTS`）；OpenJPEG BSD-2-Clause（`LICENSE`）；zlib Zlib（`LICENSE`）；h5box 的 `sjlj.c` 与补丁里自有的部分 Apache-2.0 OR MIT（补丁改的文件仍是 Pillow 的许可） |
   | `lxml-6.1.3-cp314-cp314-linux_wasm32_wali.whl` | lxml 6.1.3（sdist 里 Cython 3.2.9 生成好的 C）；静态链入 libxml2 2.15.4、libxslt 1.1.45（含 libexslt）、zlib 1.4；字符集用盒里解释器的 musl iconv，不带 libiconv | BSD-3-Clause（`LICENSE.txt`）与 `LICENSES.txt` 列的部分（ElementTree 的代码、CPython 的 difflib：PSF-2.0 等）；libxml2 MIT（`Copyright`；`dict.c`、`list.c` 是同类许可、各自的版权声明）；libxslt、libexslt MIT（`Copyright`）；zlib Zlib |
+  | `kiwisolver-1.5.1-cp314-cp314-linux_wasm32_wali.whl` | kiwisolver 1.5.1；编进 cppy 1.3.1 的头文件；静态链入 LLVM 的 libc++、libc++abi、libunwind（带 WebAssembly 异常、位置无关的那份） | BSD-3-Clause（`LICENSE`）；cppy BSD-3-Clause（它的 `LICENSE`）；libc++ 等 Apache-2.0 WITH LLVM-exception |
+  | `contourpy-1.4.0-cp314-cp314-linux_wasm32_wali.whl` | ContourPy 1.4.0；编进 pybind11 3.1.0 的头文件；静态链入同上的 libc++ 等 | BSD-3-Clause（`LICENSE`）；pybind11 BSD-3-Clause（它的 `LICENSE`）；libc++ 等 Apache-2.0 WITH LLVM-exception |
 
   Pillow 的 wheel 照它在 PyPI 上的 wheel 的做法，把六个库的许可文件接在 `LICENSE` 后面（`.dist-info/licenses/LICENSE`），并写明 FreeType 按
   FTL；FTL 要求在文档里写明用了 FreeType（NOTICE 的一句），libjpeg 的 IJG 许可要求写明“基于 Independent JPEG Group 的工作”（同上）。
@@ -95,7 +97,10 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   源码附件要带 sdist 与 C 库的发布包（libyaml；Pillow 的 libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib；lxml 的 libxml2、libxslt；
   地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`（Pillow 用到 `tools/toolchain/ffmpeg/sjlj.c`）；python-dateutil 与 six 是 PyPI
   上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
-  `ff70335d…932a81`）。
+  `ff70335d…932a81`）。kiwisolver 与 contourpy 在 `h5box-toolchain:d6x` 上以 C++ 异常编（[dynamic-loading.md](dynamic-loading.md) 的
+  第 5 步）；cppy 与 pybind11 只有头文件，编进了扩展而没有单独的文件，它们的许可文本 wheel 里没带（`.dist-info/licenses/` 只有各包自己的
+  `LICENSE`），附件的许可清单要列上，源码附件带它们的发布包（cppy-1.3.1-py3-none-any.whl sha256 `7ca132b6…404717`、
+  pybind11-3.1.0-py3-none-any.whl `b8488090…7dd0`）。
 - 还没有发布的改动（续）：`wheels/` 加 Rust（PyO3）写的扩展与 pydantic 一族（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
   jiter、pydantic-core、rpds-py 由 `tools/toolchain/wheels/build.sh` 在 `h5box-toolchain-rust:w12` 上从钉了 sha256 的 sdist 编出（crate 按
   sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），其余是 PyPI 上发布的 wheel 原样：

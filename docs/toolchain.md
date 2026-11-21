@@ -14,7 +14,7 @@ Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolch
 | libc | wali-musl `243ec00` + `tools/toolchain/patches/wali-musl-*.patch` | 与 WALI 仓库 `wali.toml`、`Makefile` 的做法相同；w12 起以默认可见性编、打开 long double 的格式化 |
 | compiler-rt builtins | wasi-sdk 34 的 wasm32 builtins + `wali_rt.o` | 同 WALI 的 `toolchains/rt_builtins/update.sh`；w12 起去掉调试信息 |
 | Linux UAPI 头文件 | Linux 6.18.63（longterm）x86 + `patches/linux-uapi-*.patch` | kernel.org 发布包（校验 sha256），`make headers`，同 Alpine 的 linux-headers |
-| libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常）；w12 起另有一份位置无关的（`lib/pic`，给共享库） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
+| libc++、libc++abi | LLVM 23.1.4 的 `runtimes`（不带异常）；w12 起另有一份位置无关的（`lib/pic`，给共享库）；d6x 起另有带 WebAssembly 异常的两份（`lib/eh`、`lib/pic/eh`，连同 libunwind） | 同版本的源码包 `llvm-project-23.1.4.src.tar.xz`（校验 sha256），只解出要用的目录 |
 
 版本与 WALI 仓库（2026-10 的 `0aed9c2`，`toolchains/wali.toml`）推荐的一致。镜像约 1.5 GB，从零构建约
 4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
@@ -24,16 +24,44 @@ make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅
 ### C++
 
 `wali-c++`（`wali-cc` 的链接，按调用名选 clang++）编译和链接 C++，用镜像里的 libc++ 与 libc++abi：静态、带线程、RTTI 和
-iostream，**不带异常**（`-fno-exceptions`，会 throw 的代码编不过，而不是运行时出错）。不带异常是因为没有 unwinder，
-而且带异常处理指令的程序过不了 Asyncify（fork、setjmp）。libc++ 是镜像里单独一个阶段从 LLVM 同版本的源码包编出来的
+iostream，默认**不带异常**（`-fno-exceptions`，会 throw 的代码编不过，而不是运行时出错；已发布的程序与 wheel 都这样编），
+要异常时加 `-fwasm-exceptions`（下文）。libc++ 是镜像里单独一个阶段从 LLVM 同版本的源码包编出来的
 （`runtimes` 目录，CMake，约 1 分钟，另下载 180 MB），libc++abi 并进了 `libc++.a`。C++ 还要 musl 的一个补丁：
 `patches/wali-musl-cxx-pthread-t.patch`（见“坑”）。
+
+**C++ 异常**（d6x 起）：编译与链接都加 `-fwasm-exceptions`，C++ 异常就是 WebAssembly 异常
+（[dynamic-loading.md](dynamic-loading.md) 的“第 5 步”），用旧的编码 try/catch（LLVM 23 对这个目标的默认，Binaryen 132 的
+Asyncify 只认它，`check-dl.py` 的一行 `default` 盯着）。`wali-c++` 这时不加 `-fno-exceptions`，加
+`-D_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2`（type_info 地址不同时比名字：每个共享库各带一份 libc++，`-Bsymbolic`）；链接的是
+带异常的那套 libc++、libc++abi、libunwind（静态的在 `lib/eh`，驱动带这个开关时自己先找 `lib/wasm32-linux-muslwali/eh`；`-shared` 用
+`lib/pic/eh`）；可执行文件另导出 `__cpp_exception`、`__cxa_begin_catch`、
+`std::terminate`、`__cxa_get_globals_fast`，运行时用它们报告没人接的异常、拒绝 catch 块里的 fork 与 setjmp。不给这个开关时与以前
+逐字节相同。
+
+```sh
+wali-c++ -O2 -fwasm-exceptions -o prog.wasm prog.cpp                                  # 静态程序
+wali-c++ -O2 -fPIC -fwasm-exceptions -c ext.cpp && wali-c++ -fwasm-exceptions -shared -o libext.so ext.o
+```
+
+`wali-c++` 只认 `-fwasm-exceptions`：只给 `-fexceptions` 时它照旧当作不要异常（链不带异常的库）。带异常的程序照常过 prepare-wasm；
+它在侧模块里把库自己定义的 `__cpp_exception` 标签改成导入，装载器给同一线程的所有模块同一个（见“共享库”）；带异常的库不能
+`--side-asyncify`（prepare-wasm 拒绝：Asyncify 从 catch 块里展开不了）。
 
 加 C++ 的这一轮（工作站上的标签 `h5box-toolchain:w7-ffmpeg`）没有改变编 C 的结果：新旧镜像里 `libc.a`、clang、builtins 逐字节
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:w13`
+### 现在的镜像：`h5box-toolchain:d6x`
+
+工作站上的标签是 `h5box-toolchain:d6x`（id `sha256:19914380edf2…`，1.69 GB）。它在 w13（下一节）上只加了 C++ 异常（上文“C++”，
+[dynamic-loading.md](dynamic-loading.md) 的“第 5 步”）：libc++ 那个阶段多编两份带 WebAssembly 异常的 libc++、libc++abi、libunwind（静态的
+`lib/eh`，驱动找的 `lib/wasm32-linux-muslwali/eh` 里放链接；位置无关的 `lib/pic/eh`），`wali-cc` 认 `-fwasm-exceptions`。sysroot 里原有的
+2,978 项与 w13 逐文件相同（多出的 9 项是这两份库与链接），clang、wasm-ld 相同；不给 `-fwasm-exceptions` 时编出来的与 w13 逐字节相同
+（`tests/programs/musl/hello.c`、一个 C++ 静态程序、`libcxx.so`、`libbasic.so`、`dltest.wasm`、Python 的三个 C 夹具）；`check-dl.py` 全过。
+LLVM、UAPI、wali-musl 几个阶段有缓存时构建 67 秒（libc++ 那个阶段四份共 65 秒）。已发布的程序与 wheel 不重编；Rust 镜像仍是
+`h5box-toolchain-rust:w12`。
+
+### `h5box-toolchain:w13`
 
 工作站上的标签是 `h5box-toolchain:w13`（id `sha256:86f34273e8c3…`，1.69 GB）。它在 w12（下一节）上只改了
 `patches/wali-musl-dlopen.patch` 一处：`h5box_dl.c` 定义 `__ldso_atfork`，`fork()` 前后持有 dlopen 的锁、子进程里重新做一把
@@ -114,7 +142,7 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -199,6 +227,7 @@ node tools/prepare-wasm.mjs main.wasm main.wasm -O                             #
 | `-fPIC`（编译） | `-fvisibility=default`（调用方自己的 `-fvisibility` 在后，优先） | 驱动默认隐藏，库什么也导不出 |
 | `-shared`（链接） | `-fPIC -fvisibility=default -pthread -nostdlib`，`--no-entry`、`--unresolved-symbols=import-dynamic`、`-Bsymbolic`、`--shared-memory`、`--max-memory=4294967296`，`--export-if-defined` 五个（`__wasm_call_ctors`、`__wasm_init_tls`、`__tls_size`、`__tls_align`、`__tls_base`），最后链 compiler-rt；C++ 再链 `lib/pic` 的 `libc++.a`、`libc++abi.a`（有 `-nostdlib++` 时不链）；去掉 `-lc` | 侧模块共用主程序的内存、函数表与 libc（导入它们），没有入口（驱动默认链 `crt1-reactor.o`、`--entry _initialize`）；`-shared` 下未定义符号默认仍是错误；内存导入的上限要不小于主程序可能长到的；不导出 `__wasm_call_ctors` 装载器就调不到构造函数，新线程要 TLS 的设置函数；主程序不导出 compiler-rt（`long double`、`__int128`） |
 | `-rdynamic`（链接可执行文件） | `--export-dynamic`、`--growable-table`，整份 `libc.a`（`--whole-archive`） | 侧模块要的 libc 函数都在、都导出；函数表能长出侧模块的格子 |
+| `-fwasm-exceptions`（C++） | 编译：`-D_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2`，不加 `-fno-exceptions`；`-shared` 先找 `lib/pic/eh`；可执行文件导出 `__cpp_exception`、`__cxa_begin_catch`、`_ZSt9terminatev`、`__cxa_get_globals_fast` | 见上文“C++”；库自己的 `__cpp_exception` 由 prepare-wasm 改成导入，装载器给同一线程的程序与各库同一个标签（否则谁也接不住别人抛的） |
 
 要注意的：
 
@@ -221,7 +250,8 @@ node tools/prepare-wasm.mjs main.wasm main.wasm -O                             #
 `tools/toolchain/check-dl.py` 编一个能装侧模块的主程序、C、C++、Rust 的侧模块和几个普通程序，逐项检查编出来的是什么（不运行它们）：
 libc 整份导出、函数表能长、只有用 dlopen 的程序才有那几个导入、`pthread_cancel` 与 aio 照旧链不上、long double 不再中止且不带
 compiler-rt 的调试信息、侧模块的 `dylink.0`、导入导出、构造函数、TLS、弱符号、`-Bsymbolic`、依赖与 `$ORIGIN`、long double 与
-`__int128`、WebAssembly 异常的 setjmp、C++（静态链入与 `libc++.so` 两种），以及每个侧模块的导入都能由主程序（和它依赖的库）的
+`__int128`、WebAssembly 异常的 setjmp、C++（静态链入与 `libc++.so` 两种）、带 C++ 异常的程序与侧模块（旧编码、程序的导出、库自己的
+异常标签），以及每个侧模块的导入都能由主程序（和它依赖的库）的
 导出满足。在 Rust 镜像里跑，Rust 的一项也跑（std 要编；工作站 16 个线程、crate 已下载时整个脚本 13 秒）：
 
 ```sh
@@ -230,8 +260,8 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
 ```
 
 每项一行 `ok` 或 `FAIL`（带原因），有失败时退出码 1；命令与输出都在 `out/check-dl/check.log`。`default` 开头的几行是工具链
-绕开的 LLVM 默认值（驱动默认隐藏可见性、`-shared` 默认链 `crt1-reactor.o`、未定义符号默认是错误、默认不导出
-`__wasm_call_ctors`、弱定义既导入又导出），现在都是 `unchanged`；**升级 LLVM、wasi-sdk 或 Rust 后重跑**，哪行变成 `CHANGED`
+绕开或依赖的 LLVM 默认值（驱动默认隐藏可见性、`-shared` 默认链 `crt1-reactor.o`、未定义符号默认是错误、默认不导出
+`__wasm_call_ctors`、弱定义既导入又导出；带 `-fwasm-exceptions` 时驱动先找 `lib/<三元组>/eh`、出旧编码），现在都是 `unchanged`；**升级 LLVM、wasi-sdk 或 Rust 后重跑**，哪行变成 `CHANGED`
 就回头看对应的绕法还要不要，`FAIL` 则是编出来的东西不对了。程序在 box 里怎样跑由测试管：`tests/programs/dl/` 的程序与库在
 `tests/integration/dl.test.ts` 里，`tests/programs/bin/dl/musl-dl.wasm`（`tests/programs/musl/dl.c`）在 `tests/integration/musl.test.ts` 里验证
 libc 一侧（按线程的错误、`dlopen(NULL)`、long double 的格式化）。
@@ -585,8 +615,10 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
   的“第 3 步”），跳板之外的（类型槽、库之间的回调）仍会陷入，只能逐包改。
 - Rust 写的扩展（PyO3，经 maturin 构建；第 6 步）：编成同样的侧模块，配方见下；panic 只能 abort（扩展里 panic 时整个进程以 SIGABRT
   结束，原生是能接住的 `PanicException`）。
-- 不能用或要改的：要 C++ 异常的（第 5 步；只经 Cython 的 `libcpp` 声明用到的可以像 `pandas-noexcept.patch` 那样自己声明成员）；
-  要 ctypes 的（解释器不带它；在顶层 `import ctypes` 的包连 import 都不行，pandas 是改成用到时才 import）；
+- 要 C++ 异常的（pybind11 写的扩展、会 throw 的 C++）在 `h5box-toolchain:d6x` 上编、编译与链接都加 `-fwasm-exceptions`（见“C++”；setuptools
+  经 `CFLAGS`、`CXXFLAGS`、`LDFLAGS`，meson 经 `-Dcpp_args`、`-Dcpp_link_args`：`wheels/kiwisolver.sh`、`wheels/contourpy.sh`），只能用默认的
+  (ii)：带 C++ 异常的侧模块过不了 `--side-asyncify`。numpy、pandas 的 wheel 仍不带异常（补丁照旧）。
+- 不能用或要改的：要 ctypes 的（解释器不带它；在顶层 `import ctypes` 的包连 import 都不行，pandas 是改成用到时才 import）；
   以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、`Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
   fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
 
@@ -880,8 +912,10 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 - **GNU ld 专有参数**。wasm-ld 不认 `--start-group`、`--end-group`、`--warn-common`，`wali-cc` 会去掉
   （wasm-ld 解析静态库与顺序无关）；`-r` 不能和 `--shared-memory` 一起用，`wali-cc` 遇到 `-r` 不加 `-pthread`。
 - **空库**。stock musl 会装空的 `libcrypt.a`、`libutil.a`、`libxnet.a`、`libresolv.a`，wali-musl 没有，镜像补上了。
-- **不用异常处理**。WALI 的通用参数带 `-fwasm-exceptions -mexception-handling`（给 C++ 用）；C 不需要，
-  而且 Binaryen 的 Asyncify 不支持异常处理指令，所以 `wali-cc` 不加。
+- **默认不用异常处理**。WALI 的通用参数带 `-fwasm-exceptions -mexception-handling`（给 C++ 用）；C 不需要，`wali-cc` 默认不加，
+  C++ 要时自己加 `-fwasm-exceptions`（见“C++”）。Binaryen 132 的 Asyncify 能穿过 try 块展开、回放，**不能从 catch 块里展开**
+  （也不能从异常带着跑的析构函数里：那是 catch_all）：展开开始后那段 catch 里余下的代码照跑，到块尾才陷入。运行时据此在 catch 块
+  与这类析构函数里拒绝 fork（`ENOSYS`）与 setjmp（同库帧在栈上时的拒绝）。
 - **config.sub 不认 `muslwali`**。`wali-configure` 用 `--host=wasm32-unknown-linux-musl`；很老的 config.sub
   连 wasm32 都不认，换成新版即可。
 - **fork 之后别用 `mbedtls_net_free()` 关连接**。它先 `shutdown()` 再 `close()`，`shutdown()` 作用于套接字本身，

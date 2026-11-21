@@ -148,9 +148,10 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## Python 包
 
-程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、Pillow、lxml、PyYAML、regex、MarkupSafe，Rust 写的 jiter、pydantic-core、rpds-py，
-与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection：[toolchain.md](toolchain.md) 的“C 扩展”）
-不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进 `/usr/lib/python3.14/site-packages`：
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、Pillow、lxml、PyYAML、regex、MarkupSafe、kiwisolver、contourpy，Rust 写的
+jiter、pydantic-core、rpds-py，与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection：
+[toolchain.md](toolchain.md) 的“C 扩展”）不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进
+`/usr/lib/python3.14/site-packages`：
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml

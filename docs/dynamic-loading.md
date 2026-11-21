@@ -5,9 +5,10 @@
 > 调用跳板与平台的补丁、`python-cross.sh`）已做，见“分步计划”下的“第 1 步”“第 2 步”“第 3 步”与 [toolchain.md](toolchain.md)
 > 的“共享库”和 Python 的“C 扩展”。第 4 步的三部分也已做：regex、markupsafe、PyYAML、numpy，再是 pandas（带纯 Python 的
 > python-dateutil、six），再是带第三方 C 库的 Pillow 与 lxml，从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），
-> `mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个
+> `mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。第 5 步（C++ 异常：镜像 `h5box-toolchain:d6x`、`wali-c++ -fwasm-exceptions`，运行时的
+> 展开不再触发 C++ 的清理块，跨库抛接）也已做，见“第 5 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个
 > 入口编成 wheel，连同纯 Python 的 pydantic 一族，见“第 6 步”。`prototypes/dynamic-loading/`
-> 剩下 C++ 异常、Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
+> 剩下 Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
 ## 结论
@@ -35,6 +36,8 @@
   7 个侧模块，libjpeg、libpng 出错时的 longjmp 走 WebAssembly 异常（(ii)）；各自的测试子集在盒里没有失败，比原生多跳的都是缺的库与平台
   差异，代码翻出的一处 `long` 比 `Py_ssize_t` 宽由补丁处理；四个包的扩展全部 import 是 66 个库，超过上限（常用的部分 60 个）。
   把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
+- **C++ 异常**（第 5 步已做）：`wali-c++ -fwasm-exceptions` 编的程序与库按类型抛接，跨库也对（各库的 type_info 按名字比，异常标签
+  由装载器统一成一个）；execve、longjmp、退出时运行时用陷阱造出来的错误对象展开，C++ 的析构函数不跑（同 Linux）；pybind11 的扩展能用。
 - **最大的产品问题不是技术**：box 里没有编译器，`pip install numpy` 只能装别人编好的 wheel。已定（11-21）：我们编、预装进镜像，由
   嵌入方按清单挑装哪些（`mkrootfs --wheels`）；配方公开，盒里 pip 离线装与经索引装也都能用（“第 4 步”）。
 
@@ -181,8 +184,8 @@ int h5box_dlclose(int index);                               // 只减引用计�
   同一份内容时各算一次（同复制的线性内存）；没有进程持有、留着备用的不算谁的（有自己的上限）。它不在进程的地址空间里，RLIMIT_AS/DATA
   不管它。编好的模块是引擎的，同程序自己的模块一样不计；库的数据与 TLS 块经 `mmap`，照常计入。以后可做：内容只在“dlopen 时已经在跑、
   还没追上的线程”要用（它们自己编），那之后可以只留模块、放掉字节（现在不做）。
-- 带异常标签段的库（库里的 setjmp 用 WebAssembly 异常）：内核在 `dl_open` 时从内容看出来，持有它的进程的线程结束时 Worker 不复用
-  （同映像带异常标签段时）。
+- 带异常标签的库（标签段或标签导入：库里的 setjmp 用 WebAssembly 异常的、带 C++ 异常的）：内核在 `dl_open` 时从内容看出来，持有它的
+  进程的线程结束时 Worker 不复用（同映像带异常标签时；第 5 步之后这是第二道防线，见那一节）。
 
 ### fork、execve、检查点
 
@@ -210,7 +213,7 @@ int h5box_dlclose(int index);                               // 只减引用计�
 | 体积 | SQLite 侧模块 1.12 MB → 1.90 MB（+70%） | 几乎不变（每个入口一个局部变量、四条全局读写） |
 | 速度 | 见第 3 条（SQLite：比 (ii) 慢 68–76%） | 与 Asyncify 无关；位置无关代码本身比编进主程序慢 4–13%（第 3 条）；包装的开销见“第 2 步”的性能 |
 | 与 execve 的 JS 异常 | 无冲突（没有 catch_all） | sjlj 的降级只有 `catch $__c_longjmp`，不接 JS 异常（反汇编核对） |
-| 不能做的 | 侧模块里有 C++ 异常（Binaryen 的 Asyncify 不支持从 catch 里展开） | 侧模块帧在栈上时的 fork（例如 numpy 的回调里 `subprocess`）；跨库的 longjmp |
+| 不能做的 | 侧模块里有 C++ 异常（Binaryen 的 Asyncify 不支持从 catch 里展开：prepare-wasm 拒绝） | 侧模块帧在栈上时的 fork（例如 numpy 的回调里 `subprocess`）；跨库的 longjmp |
 
 扩展模块里真去 fork 的极少（`subprocess` 是从 Python 代码里调，那时栈上没有扩展的帧）；setjmp 主要是 libjpeg、libpng 自己的
 错误处理（在库内跳）。所以默认 (ii)，个别需要的包按包改成 (i)。没过预处理的库（既不计数也没过 Asyncify）dlopen 拒绝：它的帧在栈上时
@@ -454,24 +457,22 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
 
 几条路（matplotlib、pandas 的部分 Cython C++ 代码、pybind11 写的扩展都要）：
 
-1. **WebAssembly 异常（推荐）**：`-fwasm-exceptions` 编，libunwind 用 LLVM 的 `Unwind-wasm.c`，libc++abi 打开异常。实测：同一份 LLVM 23.1.4
+1. **WebAssembly 异常（推荐，第 5 步做了）**：`-fwasm-exceptions` 编，libunwind 用 LLVM 的 `Unwind-wasm.c`，libc++abi 打开异常。实测：同一份 LLVM 23.1.4
    源码按镜像的配置加 `LIBCXX_ENABLE_EXCEPTIONS`、`LIBCXXABI_ENABLE_EXCEPTIONS`、`LIBCXXABI_USE_LLVM_UNWINDER`、`LIBUNWIND_HIDE_SYMBOLS`
-   编得出（不加最后一个时 `Unwind-wasm.c` 用 `__declspec`、编不过：wasm 既不是 ELF 也不是 Mach-O）；`c/cxxexc.cpp` 在 box 里：类型匹配的
+   编得出（不加最后一个时 `Unwind-wasm.c` 用 `__declspec`、编不过：wasm 既不是 ELF 也不是 Mach-O）；原型的 `cxxexc.cpp` 在 box 里：类型匹配的
    catch、`catch (...)` 后 rethrow、异常穿过有析构函数的帧，全过（Node）。
 2. **Emscripten 那样的 JS 异常**（`invoke_*` 包装经 JS 抛接）：要 LLVM 的 Emscripten 降级与一套 JS 运行时，且 Asyncify 展开不过 JS 帧。不推荐。
 3. **不要异常**（现状）：`-fno-exceptions`，会 throw 的代码编不过。
 
-与 execve、longjmp 的 JS 异常的冲突（反汇编 `probe/cxxeh.txt`、实测）：C++ 的 `catch (T)` 与 `catch (...)` 都降成 `catch $__cpp_exception`，
-**不接** JS 异常；但带析构函数的帧的清理块是 `catch_all` + `rethrow`，**接**。所以 `cxxexc exec` 在 execve 时先打印了两个析构函数的输出，
+与 execve、longjmp 的 JS 异常的冲突（反汇编与实测）：C++ 的 `catch (T)` 与 `catch (...)` 都降成 `catch $__cpp_exception`，
+**不接** JS 异常；但带析构函数的帧的清理块是 `catch_all` + `rethrow`，**接**。所以原型的 `cxxexc exec` 在 execve 时先打印了两个析构函数的输出，
 然后才是新程序的 `exec done`：exec 时旧映像里的析构函数会跑（Linux 不会）。一般无害，但析构函数可能写文件、`std::thread` 的析构
-在线程还可 join 时调 `std::terminate`。与 Asyncify：Binaryen 不支持从 catch 块里展开，C++ 异常的代码最好不过 Asyncify（即走 (ii)）。
+在线程还可 join 时调 `std::terminate`。与 Asyncify：Binaryen 不支持从 catch 块里展开（第 5 步查清了会怎样、怎样挡）。
 
-一个可能的解法：`probes/catch-all.mjs`（Node）与 `probes/catch-all-browsers.mjs`（Playwright 1.63 的镜像）显示，JS 抛出的普通对象、
-`Error`、JS 造的 `WebAssembly.Exception` 都被 `catch_all` 接住，而**陷阱的 `RuntimeError` 被 JS 接住、再抛出后仍穿过 `catch_all`**——
-Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所以 execve 与 longjmp 改用“一个陷阱造出来的错误对象”展开（原因记在
-运行时自己的变量里），就不会触发 C++ 的清理块与 Rust 的展开。但按 JS-API 规范，被 JS 再抛出的值是普通 JS 值、似乎应当能被接住，
-这一致的行为可能是实现上的巧合，要在第 5 步写成测试守着。另一条与引擎无关的路是 execve 不展开：新映像在新 Worker 里起，旧 Worker
-停在系统调用里由内核结束（进程号不变），代价是每次 exec 换一个 Worker（池子能接住）；longjmp 仍要展开，只能靠前一条。
+两条解法：JS 抛出的普通对象、`Error`、JS 造的 `WebAssembly.Exception` 都被 `catch_all` 接住，而**陷阱的 `RuntimeError` 被 JS 接住、再抛出后
+仍穿过 `catch_all`**——Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同；所以 execve 与 longjmp 改用“一个陷阱造出来的错误
+对象”展开（原因记在运行时自己的变量里），就不会触发 C++ 的清理块与 Rust 的展开（(a)）。另一条与引擎无关的路是 execve 不展开：新映像
+在新 Worker 里起（(b)），longjmp 仍要展开，只能靠前一条。第 5 步用 (a)，验证与理由见那一节。
 
 ### 11. 安全与健壮
 
@@ -540,7 +541,7 @@ Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 四者结果相同。所�
 | 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy、pandas、Pillow、lxml 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
-| 5 C++ 异常 | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
+| 5 C++ 异常（已做，见下） | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展（已做，见下） | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
 
 ### 第 1 步：工具链（已做）
@@ -1119,6 +1120,110 @@ Chromium 141/0；WebKit 318/1（照例的 600 个进程一步）。
 没做的：Asyncify 的 wheel（七个包都用默认的 (ii)，配方的 `asyncify=yes` 没有包用到）；Pillow 的 lcms2、libtiff、Raqm 等可选的库；
 把 wheel 发成索引（第一条路的脚本有了，地址没有）。
 
+### 第 5 步：C++ 异常（已做）
+
+C++ 能 throw、catch 了：`wali-c++ -fwasm-exceptions` 编的静态程序、能装库的主程序与侧模块，异常在一个模块里、跨模块（程序与库、库与库）
+都按类型接得住，pybind11 写的扩展把 C++ 异常变成 Python 异常。不给这个开关时一切照旧（默认仍 `-fno-exceptions`，已发布的程序与
+wheel 不重编）。用法在 [toolchain.md](toolchain.md) 的“C++”。
+
+- **镜像 `h5box-toolchain:d6x`**：libc++ 那个阶段再编两份带 WebAssembly 异常的 libc++、libc++abi 与 libunwind（`Unwind-wasm.c`，
+  `LIBUNWIND_HIDE_SYMBOLS`；libunwind 并进 libc++abi、libc++abi 并进 libc++，同现有的），静态一份放 `lib/eh`（`lib/wasm32-linux-muslwali/eh`
+  里有链接：驱动带 `-fwasm-exceptions` 时自己先找这里），位置无关一份放 `lib/pic/eh`；libunwind 的两个汇编文件对 wasm 编出空的目标文件，
+  wasm-ld 每次链接都为它们告警，从归档里删掉。头文件与现有的一份相同（构建时 `diff -r`）。没人接的异常时 libc++abi 照常说一行
+  （不 `SILENT_TERMINATE`）。
+- **旧的编码（try/catch）**，不用 try_table/exnref：Node 22.23、Chromium 153、Firefox 155、WebKit 26.6 两种都能跑（实测，Node 不要开关），
+  但 Binaryen 132 的 Asyncify 遇到 try_table 直接中止（`Flatten.cpp:231: unexpected expr type`），prepare-wasm 的信号检查也不认它；
+  侧模块的 setjmp（`-wasm-enable-sjlj`，ffmpeg 与 libvpx）用的也是旧编码。LLVM 23.1.4 对这个目标的 `-fwasm-exceptions` 默认就出旧编码
+  （反汇编核对），`check-dl.py` 的一行 `default` 盯着它，升级 LLVM 后默认变了就会说。
+- **`wali-c++ -fwasm-exceptions`**：不加 `-fno-exceptions`，加 `-D_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION=2`（下面的 type_info），
+  `-shared` 先找 `lib/pic/eh`，可执行文件另导出 `__cpp_exception`、`__cxa_begin_catch`、`std::terminate`、`__cxa_get_globals_fast`（下面的
+  “没人接”与“fork”）。不给开关时 `wali-cc` 加的参数一字不差；d6x 与 w13 的 sysroot 除了新加的 6 个库、3 个链接逐文件相同，clang、
+  wasm-ld 相同，`wali-cc` 编的 `tests/programs/musl/hello.c`（54,862 字节）、一个 C++ 静态程序（48,831）、`libcxx.so`（115,164）、`libbasic.so`、
+  `dltest.wasm` 两个镜像编出来逐字节相同，Python 的三个 C 夹具在 d6x 上重编、预处理后与入库的逐字节相同；`check-dl.py` 全过。
+- **运行时的展开不再触发 C++ 的清理块**（“要拍板的事”第 5 条，用 (a)）。运行时从导入里抛出、穿过用户帧的有：execve（`ExecUnwind`）、
+  longjmp（`LongjmpUnwind`）、进程或线程结束后被放开的线程（`ThreadReleased`：进程退出、线程退出、被信号结束、别的线程 execve 时，
+  它停在系统调用里、Worker 要复用）、运行时自己的错误（`RuntimeFault`：longjmp 到没设过的 `jmp_buf`、信号处理函数不是函数等，装载器
+  追不上别的线程装的库、调到没人定义的弱函数），都改由 `src/shared/unwind.ts` 抛：一个陷阱造出来的错误对象（每个 Worker 造一次），
+  原因记在旁边，接的地方用 `unwound()` 取回。dlopen 的 `catch` 遇到它照抛，不当成装载失败。longjmp 之后照旧由 Asyncify 回放到 setjmp：
+  只换了抛出去的对象，展开与回放不变（`musl-sjlj` 等原有的 setjmp 用例、Lua 的 `pcall`、bash，与 C 代码越过 C++ 帧的 longjmp 都过）。
+- **引擎的行为**（`tests/integration/cxx-cases.ts` 的 `catchAllProbe`，单元测试与浏览器步骤 `79-cxx` 在页面和 Worker 里都跑）：C++ 的清理块
+  （`catch_all` + `rethrow`）对普通对象跑 101 次，对陷阱的错误对象 0 次，同一个对象接着抛 100 次都穿过；旧编码与 try_table 的 `catch_all`
+  都一样。造一个：Node 2.9–4.7 µs、Chromium 2.7–6.5、Firefox 3–5、WebKit 1 µs；抛它穿过一帧与抛普通对象一样快（0.2–1.8 µs，各家
+  不同）。规范上没找到依据（“没查清”第一条），SpiderMonkey 的 jit-test `bug2043268-copied-trap.js` 专门守着“陷阱的错误对象复制到别处也
+  接不住”，可见是有意为之。
+- **没有变慢**（工作站，Node，同一镜像，改动前 37bc877 与改动后轮流各 3 遍、每遍 5 次的中位数，前 / 后）：bash 里 2000 次 `return`
+  的函数调用（bash 的 `return` 是 longjmp）41.8–44.7 / 40.7–46.1 ms，Lua 的 20000 次 `pcall(error)`（Lua 的 `error` 是 longjmp）100.5–105.8 /
+  96.4–99.8 ms，`python3 -c pass` 26.9–29.7 / 26.4–29.1 ms，sh 里 50 次 exec 181.9–186.6 / 179.5–192.1 ms。
+- **没人接的异常**：WebAssembly 只有一趟展开，libc++abi 抛的时候不知道有没有人接（`_Unwind_RaiseException` 直接 `throw`），异常带着
+  一路的清理块（析构函数）跑完，出了入口函数到运行时。运行时这时像 libc++abi 那样做：让它成为程序与各库的 libc++abi 的“当前异常”
+  （`__cxa_begin_catch`），调 `std::terminate()`——它转给抛出方的 libc++abi 的处理函数，说一行
+  `libc++abi: terminating due to uncaught exception of type std::runtime_error: boom 2` 再 `abort()`（SIGABRT，退出状态 134）。与 Linux 的不同：
+  Linux 上找不到 handler 时不展开，析构函数不跑；C++ 标准两种都允许。没有这些导出的程序（不是 `wali-c++` 链的）或别的异常，
+  运行时自己说一行 `terminating: a WebAssembly exception (a C++ exception?) that nothing caught`，同样 SIGABRT。
+- **装载器：异常标签只有一个**。每个侧模块自带 libunwind，于是自己定义并导出一个 `__cpp_exception` 标签：库抛的异常在别的模块看来是
+  外来的，只跑清理块、谁也接不住。prepare-wasm 把侧模块自己定义的这个标签改成导入（`env.__cpp_exception`，库仍导出它），装载器给一个
+  线程的程序与各库同一个：程序导出的（`wali-c++ -fwasm-exceptions` 的可执行文件都导出），程序没有（C 写的主程序，比如 python3）时
+  这个线程的装载器自己造一个，之后装的库都用它。异常不出线程（每个线程有自己的实例），所以每个线程一个就够。
+- **type_info 怎么比**（“没查清”原来那条）：libc++ 在 ELF 上默认按地址比（`_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION` 为 1，假定每个
+  类型的 RTTI 只有一份）；这里每个库各带一份 libc++、`-Bsymbolic` 就地绑定，`std::runtime_error` 的 type_info 每个库一份，内联类型的
+  也是。实测：带异常的库按默认的 1 编，程序接库抛的 `AppError` 接不住，进程以 `terminating due to uncaught exception of type AppError` 结束。
+  libc++ 的 `<typeinfo>` 为这种情形（注释里点名 `-Bsymbolic`）留了 2（NonUnique：地址不同再比名字），Windows、AIX 的默认就是它。
+  带异常的那套库与 `wali-c++ -fwasm-exceptions` 编的代码都用 2，于是 catch 按类型、`dynamic_cast` 跨库都对。不带异常的库与代码照旧是 1
+  （它们没有跨库接异常的事；`typeid` 跨库比较仍按地址）。代价是类型不同时多一次 `strcmp`。
+- **fork、setjmp 与 Asyncify**：带异常的程序照常过 prepare-wasm。Binaryen 132 的 Asyncify 能穿过 try 块展开与回放：try 块外、try 块里、
+  被 try 块调用的函数里 fork，子进程照常 throw 到那个 handler；C 库在 C++ 帧之上 setjmp/longjmp、C 代码的 longjmp 越过有析构函数与
+  try 块的 C++ 帧（析构函数不跑，同 Linux）都对。**catch 块里（以及异常带着跑的析构函数里，那是 catch_all）展开不了**：实测 Binaryen
+  在 catch 块之后加一个陷阱，展开开始后 catch 里余下的代码照跑——fork 在父进程里返回 0，父进程走进子进程那一支（`_exit(13)`），之后才
+  陷入；这是悄悄走错。现在 fork 与 setjmp 先问程序的 libc++abi（`__cxa_get_globals_fast` 导出）：有已接住没结束的异常，或正在路上的异常，
+  就拒绝：fork 得 `ENOSYS`，setjmp 返回 0、不保存（之后对它 longjmp 以说明结束进程），各记一行日志，同库帧在栈上时的拒绝。带 C++ 异常的
+  侧模块只能用默认的 (ii)（它的帧在栈上时 fork 本来就得 `ENOSYS`）：运行时看不到库的 libc++abi，prepare-wasm 对它拒绝 `--side-asyncify`
+  （单独的提交，先写的测试）。
+- **Worker 复用**：带异常标签的映像与库的 Worker 照旧不复用。有了 (a)，`ThreadReleased` 也穿过 `catch_all`，这条规则已不是必需，留作
+  第二道防线（引擎哪天改了而测试没覆盖到那个版本时，被放开的线程不会在别的进程用的内存上跑析构函数），代价只落在带异常的程序上。
+  核对时修了一处：`parseWasm` 只认标签段，导入标签的模块（带 C++ 异常的侧模块，prepare 之后就是）不算带异常，装了它的 C 程序的 Worker
+  被复用（单独的提交，先写的测试）。静态的 C++ 程序有标签段，同样不复用（`cxx.test.ts` 核对静态、能装库的 C++ 程序与装了这种库的 C 程序）。
+
+测试（`tests/programs/cxx/`：静态的 `cxxexc`、`-rdynamic` 的 `cxxdl` 与 `libcxa.so`、`libcxb.so`（需要 libcxa），产物入库；`cxx-cases.ts`
+的用例 Node 与浏览器都跑）：
+
+| 用例 | 改动前的运行时 |
+| --- | --- |
+| 抛接：按类型、基类、`catch (...)` 后 rethrow、穿过有析构函数的帧与 C 的帧、`bad_alloc` | — |
+| 没人接：一行说明、SIGABRT | 陷阱，SIGSEGV（139） |
+| execve 时旧映像的析构函数不跑 | 跑了两个 |
+| `exit()`：静态对象的析构函数与 atexit 跑，栈上的不跑；`pthread_exit()` 不跑（musl 不展开） | — |
+| 进程结束时别的线程在 `read()` 里，它的析构函数不跑 | — |
+| try 块外、里、更深处 fork；catch 块里与异常带着跑的析构函数里 fork、setjmp 被拒绝，之后 fork 照常 | 父进程走进子进程的分支，以 13 退出 |
+| C 的 longjmp 越过 C++ 帧不跑析构函数；C 库在 try 块下 setjmp | 析构函数跑了 |
+| 跨库：库抛库接、库抛程序接、程序抛（回调）库接、库 A 抛库 B 接；程序自己的类型、`std::runtime_error`、libc++ 的 `std::out_of_range`、int；库里 `catch (...)` 后 rethrow；`dynamic_cast` 三个方向；在线程里；fork 的子进程里 | 库装不上（`undefined symbol: __cpp_exception (tag)`） |
+| 库抛、没人接 | 同上 |
+
+另有：单元测试 `unwind.test.ts`（引擎的行为；`unwind()` 穿过清理块）、`prepare-side.test.ts`（标签改成导入后与外面共用）、`wasm.test.ts`
+（导入标签算带异常）；Python 的夹具 `tests/programs/py/h5pyb.cpp`（pybind11 3.1.0，构建脚本下载、核对 sha256，源码不入库）：盒里 import、
+C++ 的 `std::domain_error`、`std::out_of_range`、`std::runtime_error`、注册的自定义异常各成 `ValueError`、`IndexError`、`RuntimeError`、
+`CustomError`，Python 的异常穿过 C++ 帧出来、或在 C++ 里接住再放行（`python-ext-cases.ts`，浏览器的 `45-python` 也跑）。
+
+体积（链接产物 → 预处理后，字节）：`cxxexc.wasm` 300,492 → 285,738，`cxxdl.wasm` 996,191 → 989,415，`libcxa.so` 293,031 → 186,835（26 个弱定义
+就地绑定），`libcxb.so` 14,915 → 10,760，`h5pyb` 638,326 → 373,114。带异常的 libc++ 比不带的大：`check-dl.py` 里同一类小库带异常
+388,244、不带 107,281（预处理之前）。
+
+**第一批真包：kiwisolver 与 contourpy**（matplotlib 要的两个 C++ 包）。配方 `wheels/kiwisolver.sh`（kiwisolver 1.5.1，setuptools 加 cppy 1.3.1
+的头文件；setuptools 编 C++ 只用 `$CXX` 与 `$CXXFLAGS`，`-O2 -fwasm-exceptions` 由配方给）与 `wheels/contourpy.sh`（ContourPy 1.4.0，
+meson-python 加 pybind11 3.1.0，`-Dcpp_args`、`-Dcpp_link_args` 给 `-fwasm-exceptions`；运行时要 numpy），在 d6x 上各编 13 s、22 s（16 个线程，
+含下载）。wheel 194,849、359,605 字节，扩展 1,367,546 → 761,262、2,045,004 → 1,055,062 字节（预处理前 → 后）。换个输出目录各编一次：kiwisolver
+逐字节相同（起初没有 `-DNDEBUG`，Python 头文件里的 assert 连同构建目录的路径编进了扩展，两次不同；配方补上了），contourpy 只差
+`contourpy/util/_build_config.py` 记的构建目录（同 numpy 的 `__config__.py`）。`check()`：kiwisolver 解一个
+布局、挪编辑变量，求解器抛的六种冲突各成对应的 Python 异常；contourpy 用四种算法（threaded 用两个线程）画抛物面的等高线，C++ 里的四种
+检查各成 `ValueError`。本机 Node 的盒里装、跑 `check()`、卸干净：12.7 s、26.6 s（contourpy 连同 numpy）。程序包 `w10/apps-d6x.tgz` =
+`apps-d5.tgz` 加这两个 wheel，`wheels/SHA256SUMS` 跟上（72,564,614 字节，sha256 `c0fef2ea…3ee5`），别的 59 个文件与 `apps-d5.tgz` 的逐字节
+相同。matplotlib 本身、numpy 与 pandas 改回带异常都没做。
+
+工作站整套回归两轮，都是：类型检查过；单元 660/0；集成 1069/0（跳过的 2 条与 `main` 相同）；Chromium 336/0；Firefox 334/0；不带程序包的
+Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `ENOMEM`）。`79-cxx` 的 14 步三家都过（WebKit 也过），`45-python` 里 pybind11
+那一组三家都过。7483bbd（程序包的第一版，kiwisolver 还没有 `-DNDEBUG`；`results/d6x-7483bbd-1121-071359`，713 s，集成这一道 633 s）；
+补上 `-DNDEBUG`、重出程序包之后的 e8e06fb（程序包 `w10/apps-d6x.tgz`，`results/d6x-e8e06fb-1121-075059`，710 s，集成这一道 635 s；之前几轮
+628–631 s；其中 kiwisolver、contourpy 的装、查、卸 10.9 s、28.6 s）。
+
 ### 第 6 步：Rust 扩展（jiter、pydantic-core、rpds-py 已做）
 
 PyO3 写、maturin 构建的扩展与 C 扩展走同一个入口（`tools/toolchain/wheels/build.sh`），从钉死的 sdist 编成同样的侧模块与 wheel，
@@ -1249,7 +1354,9 @@ jsonschema 一族的配方（纯 Python，照 `six.sh` 加即可）；带 C 代�
 | pillow | C + libjpeg、zlib、libpng 等；libjpeg 用 setjmp | 4（已做） | 配方 `wheels/pillow.sh`：libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib 静态链入，setjmp 走 (ii) 的 WebAssembly 异常；一个补丁（`long` 比 `Py_ssize_t` 宽）；没有 lcms2、libtiff、Raqm 等（“第 4 步”的 Pillow 与 lxml 一段） |
 | lxml | C（Cython 生成）+ libxml2、libxslt | 4（已做） | 配方 `wheels/lxml.sh`：libxml2 2.15.4、libxslt 1.1.45、zlib 静态链入，用 sdist 生成好的 C；字符集用 musl 的 iconv，写不出中文、韩文的编码（`LookupError`）；读 `.gz` 要 `decompress=True` |
 | pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，三个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用；`compression="zstd"` 要 zstandard 包（没编；经 `compression.zstd` 的文件对象读写可以） |
-| matplotlib | C++（pybind11）+ freetype、qhull | 5 | pybind11 离不开异常 |
+| kiwisolver | C++（cppy）、setuptools | 5（已做） | 配方 `wheels/kiwisolver.sh`，C++ 异常；matplotlib 要它 |
+| contourpy | C++（pybind11）、meson-python + numpy | 5（已做） | 配方 `wheels/contourpy.sh`，C++ 异常；matplotlib 要它 |
+| matplotlib | C++（pybind11）+ freetype、qhull | 5 之后能做 | pybind11 离不开异常：第 5 步之后 pybind11 的扩展能编能用（夹具 `h5pyb`）；matplotlib 本身没做 |
 | jiter、pydantic-core | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/jiter.sh`、`wheels/pydantic-core.sh`；pydantic 与它要的 annotated-types、typing-extensions、typing-inspection 是纯 Python，配方取发布的 wheel；自带测试与原生的结果相同（“第 6 步”）；扩展里 panic 时整个进程中止，原生是 `PanicException` |
 | rpds-py | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/rpds-py.sh`；jsonschema 经 referencing 要它（这两个与 attrs、jsonschema-specifications 是纯 Python，没做配方） |
 | orjson | Rust（PyO3）+ 自带的 C（yyjson） | 6 | 没做：许可含 MPL-2.0（`MPL-2.0 AND (Apache-2.0 OR MIT)`），能不用就不用；C 部分经 cc crate 编，cc 不认得侧模块的目标名，要另给 `CC_<目标>` 等 |
@@ -1267,7 +1374,11 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
    `linux_wasm32_wali`（盒里打过补丁的 `sysconfig.get_platform()` 给 `linux-wasm32-wali`）。
 3. **(i)/(ii) 的默认**（已定）：(ii)（不过 Asyncify）为默认，个别包按需 (i)。
 4. **libc 的默认可见性**：要重建镜像（静态程序的代码不变，只是名字段里的可见性），之后编的 Rust 镜像随之重建。
-5. **execve 的展开方式**（第 5 步前定）：陷阱错误对象（依赖引擎行为，要三种浏览器都验）还是 exec 换 Worker（与引擎无关，每次 exec 多起或多取一个 Worker）。
+5. **execve 的展开方式**（已定，第 5 步做了）：陷阱错误对象。Node 22.23 与 Chromium 153、Firefox 155、WebKit 26.6（页面与 Worker 里）
+   都让它穿过每个 `catch_all`（旧编码与 try_table 都是），同一个对象反复抛也一样；造一个 1–6.5 µs、每个 Worker 一次，抛它与抛普通对象
+   一样快，bash、Lua、Python、exec 的用时不变（“第 5 步”）。它还管住了 exec 换 Worker 管不住的：longjmp、进程退出时被放开的线程
+   （`ThreadReleased`）、运行时自己的错误。依据是引擎的行为而不是规范（“没查清”第一条），所以写成了测试：单元测试与浏览器步骤
+   `79-cxx` 先查引擎，引擎哪天改了，第一条失败的就是它。
 6. **tzdata 编成 fat**（已定，改了）：`build-tzdata.sh` 原来用 zic 默认的 slim，dateutil 2.9 的 `tz.gettz()` 读它每个时区都是 UTC
    （“第 4 步”的 pandas 一段）。现在 `zic -b fat`（Debian 的做法），每个文件再带一份 32 位的转换表：2026f 在 `h5box-toolchain:w10` 上编，
    时区文件 353,326 → 552,152 字节（602 个，名字不变），`tzdata.tar.gz` 114,476 → 178,811 字节；dateutil 到 2037 年都对（2038 年起又成了
@@ -1302,8 +1413,10 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 - **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢 4–13%，第 3 条）；过 Asyncify 的再慢 68–76%。
 - **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
   产品里由内核下发编好的模块）。
-- **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本，跨库的 `dynamic_cast`、异常按类型捕获可能对不上（libc++ 在 wasm 上怎样比较
-  type_info 没查）；每个 C++ 库带一份 libc++（约 50 KB 起）或共用 `libc++.so`。
+- **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本；带异常的那套按名字比 type_info，跨库的 `dynamic_cast`、按类型
+  接异常都对（第 5 步），不带异常的仍按地址比（跨库的 `typeid` 相等会不成立）。每个 C++ 库带一份 libc++（约 50 KB 起，带异常的约 250 KB 起）
+  或共用 `libc++.so`；各份 libc++abi 各有自己的“当前异常”（线程局部），在一个库的 catch 块里调另一个库的函数做 `throw;` 找不到要重抛的
+  异常（`std::terminate`），没有测、没见过这样写的扩展。
 - **浏览器**：dlopen 在进程的 Worker 里同步编译（`new WebAssembly.Module`），三家的 Worker 里都没有大小限制，但编大库要几十毫秒
   （16 MB 的模块 22–72 ms，各家的数字在 [architecture.md](architecture.md) 的“浏览器差异”），dlopen 时已在跑的线程还要每个各编一次；
   表长到 2^20 格 Firefox 4 ms、Chromium 45–52 ms、WebKit 117–153 ms。库多、线程多的程序（numpy）在浏览器里装的用时要到第 3、4 步实测。
@@ -1315,12 +1428,11 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 
 ## 没查清
 
-- **陷阱错误对象穿过 `catch_all` 是否有规范依据**：四个引擎行为一致（第 10 条），但没找到规范里写明它的地方。
-- **Asyncify 与 C++ 异常同在一个模块**：Binaryen 132 的 Asyncify 对含 `try`/`catch` 的函数能做到哪一步（只知道它不支持从 catch 块里展开），
-  没有编“既 fork 又抛异常”的程序去试。
+- **陷阱错误对象穿过 `catch_all` 是否有规范依据**：四个引擎行为一致、反复抛也一样（第 5 步），SpiderMonkey 有专门守着它的测试；JS-API
+  规范“创建宿主函数”一节读来是把 JS 抛出的任何值包成 JSTag 的异常（那就接得住），没找到写明陷阱例外的地方。第 5 步依赖它，单元测试与
+  浏览器步骤先查引擎。
 - **numpy 的测试集**：跑了一部分（“第 4 步”），没跑的列在那里；没和原生的比速度；是哪一处调用要 long double 的格式化没查。BLAS、SIMD
   分派都关着，打开它们要的工作没估。
-- **libc++ 在 wasm 上比较 type_info 的方式**，因而跨库的 RTTI 与异常匹配是否成立。
 - **大库在浏览器里的全部代价**：Worker 里同步编译没有大小限制，编的用时量了（architecture.md 的“浏览器差异”）；Node 里同步编
   3.8 MB 的 `_multiarray_umath` 只要 3–11 ms，1.1 MB 的 SQLite 1.6–3 ms，V8 是函数第一次被调时才编，各家在第一次调用时还要多付多少、
   numpy 那样十几个库在浏览器里装完要多久，没量。
@@ -1345,26 +1457,17 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 
 ## 重跑原型
 
-第 1–6、9–11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`），第 7 条的是
+第 1–6、9、11 条的用例已是产品的测试（`tests/programs/dl/`，怎样编见它的 `build.sh`；`tests/integration/dl.test.ts`），第 10 条的是
+`tests/programs/cxx/` 与 `tests/integration/cxx.test.ts`（第 5 步；原型的 `build-cxx.sh`、`c/cxxexc.cpp`、`c/cxxeh.cpp` 与 `probes/catch-all*.mjs`、
+`eh-prepare.mjs` 已删，引擎的那项是 `cxx-cases.ts` 的 `catchAllProbe`），第 7 条的是
 `tests/programs/py/` 与 `tests/integration/python-ext.test.ts`（第 3 步），第 8 条与 regex、markupsafe 的是 `tools/toolchain/wheels/` 与
 `tests/integration/wheels.test.ts`（第 4 步；原型的 `python/build-ext.sh`、`build-numpy.sh`、`numpy-noexcept.py` 与跑它们的
 `run-python.ts` 已删，第 3 步表里 `run-python.ts --bench` 的数字留作记录，脚本在 588ef76 及以前的提交里）。原型剩下的是 C++ 异常、Rust
-与几个探测，跑在产品的运行时上。工作站（镜像 `h5box-toolchain:w13`；从仓库根；括号里是 16 个线程的用时）：
+与几个探测，跑在产品的运行时上。工作站（从仓库根；括号里是 16 个线程的用时）：
 
 ```sh
-export H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13
-LLVM_SRC=/work/<路径>/llvm-project-23.1.4.src.tar.xz \
-  tools/toolchain/run.sh sh prototypes/dynamic-loading/build-cxx.sh prototypes/dynamic-loading/out    # 18 秒（带异常的 libc++）
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
   tools/toolchain/run.sh sh prototypes/dynamic-loading/rust/probe.sh prototypes/dynamic-loading/out/rust   # 10 秒（crate 已下载）
-```
-
-之后在有 Node 的机器上（不需要编译器）：
-
-```sh
-node prototypes/dynamic-loading/probes/catch-all.mjs                                              # 第 10 条：catch_all 接住什么
-docker run --rm -v "$PWD:/work" -w /work <Playwright 1.63 的镜像> node prototypes/dynamic-loading/probes/catch-all-browsers.mjs  # 三种浏览器
-node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxexc.wasm             # 第 10 条：带异常的程序能否预处理
 ```
 
 回归计划 `scripts/regress-plan.ts` 给 `prototypes/` 一条什么都不跑的规则（不然单元测试里“每个文件都有归属”那条不过）。
@@ -1376,7 +1479,12 @@ node prototypes/dynamic-loading/probes/eh-prepare.mjs out/cxxexc.wasm /tmp/cxxex
 - CPython 3.14 的 `configure.ac`、`Misc/platform_triplet.c`、`Include/internal/pycore_emscripten_trampoline.h`（读；第 3 步的
   `patches/python-wali-trampoline.patch` 在这个头文件里加 WALI 一支，写进去的代码是自己写的，`Apache-2.0 OR MIT`，文件仍是 PSF 许可）。
   `tests/programs/bin/py/` 里的 `xxlimited.abi3.so` 由 CPython 3.14.10 的 `Modules/xxlimited.c`（PSF-2.0）编成，入库。
-- LLVM 23.1.4 的 `lld/wasm/Writer.cpp`（读，弱定义的处理）；`build-cxx.sh` 在工作站上用 LLVM 的源码包编 libc++（Apache-2.0 WITH LLVM-exception）。
+- LLVM 23.1.4 的 `lld/wasm/Writer.cpp`（读，弱定义的处理）、`libcxx/include/typeinfo`（type_info 的三种比较）、`libunwind/src/Unwind-wasm.c`
+  （`__cpp_exception` 标签在哪里定义）；镜像用同一个源码包编带异常的 libc++、libc++abi、libunwind（Apache-2.0 WITH LLVM-exception，
+  同镜像里已有的 libc++）。
+- 第 5 步：pybind11 3.1.0（BSD-3-Clause，PyPI 上的 sdist，sha256 `a1cc06b5…9639`，`tests/programs/py/build.sh` 下载、只用头文件，不入库），
+  编进入库的夹具 `tests/programs/bin/py/plain/h5pyb.*.so`；SpiderMonkey 的 jit-test `bug2043268-copied-trap.js`（读，陷阱错误对象的
+  “不可接”被有意保留）；WebAssembly JS-API 规范（读）。
 - Emscripten 的 musl 头文件（`bits/errno.h`、`bits/alltypes.h`）与 WASI 的 `wasip1.h`（读，用来核对 ABI 的差别）。
 - 第 4 步：PyPI 上各 sdist 与 libyaml 的发布包、构建工具的 wheel（地址与 sha256 在各配方里），PEP 427（wheel 的格式与安装）、PEP 503（simple 索引）、
   PEP 376（`INSTALLER`、`REQUESTED`、`RECORD`）。编出的 wheel 不入库，随程序包发（许可见 [third-party-programs.md](third-party-programs.md)）；

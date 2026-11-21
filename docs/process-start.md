@@ -143,9 +143,11 @@ sleep）结束时用 CAS 回到 IDLE 才会重入用户代码，CAS 失败就停
 
 - **被杀时不在用户代码里**：`kill()` 换下来的不是 IDLE（在调用里、等回应、本地等待）。在用户代码里的线程（死循环、正在算）
   照旧 terminate，它的内存也照旧交给 GC（原有）。还没开始跑的 fork 子进程（状态 IDLE，等 `go`）同样按保守的算。
-- **映像里没有异常标签段**（`WasmInfo.exceptions`，解析时看有没有第 13 段）：`catch_all` 能接住 JS 异常，展开途中会跑程序的
-  清理代码，而它的内存可能已经回到池子。现在只有 ffmpeg（libvpx 的 setjmp 编成 Wasm 异常）和 `tests/programs` 的 musl-sjlj。
-  运行时自己的代码里只有 `run()` 和 `runImage` 两处 `catch`，都不吞这个异常。
+- **映像（与装过的库）里没有异常标签**（`WasmInfo.exceptions`：第 13 段，或导入的标签）：`catch_all` 能接住 JS 异常，展开途中会跑
+  程序的清理代码，而它的内存可能已经回到池子。现在有 ffmpeg（libvpx 的 setjmp 编成 Wasm 异常）、`tests/programs` 的 musl-sjlj 与
+  带 C++ 异常的程序和库（`wali-c++ -fwasm-exceptions`）。`ThreadReleased` 已改由陷阱造出来的错误对象带出去（`shared/unwind.ts`，
+  [dynamic-loading.md](dynamic-loading.md) 的第 5 步），`catch_all` 接不住它；这一条留作第二道防线。运行时自己的代码里只有 `run()`
+  和 `runImage` 两处 `catch`，都不吞这个异常（dlopen 的 `catch` 遇到它照抛）。
 - **Worker 没跑过 JavaScript 可执行文件**：Node 运行时会改 Worker 的全局对象（删掉 Web API、装自己的全局），之后不能再给别的
   程序用。内核在发带 `script` 的启动消息时标记这个 Worker，它永不复用；带堆上限的 Node 线程 Worker（`spawnScriptThread`）本来
   就不经池子。Node 运行时有自己的一份通道代码（`src/nodejs/sys.ts`），不认识 RELEASED，所以 `release()` 只在池子确定留下
