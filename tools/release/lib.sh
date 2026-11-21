@@ -67,16 +67,31 @@ top() {
   tar -tf "$1" | head -n 1 | cut -d/ -f1
 }
 
-# licfiles <archive> <licence files>: the files, PKG-INFO expanded to the ones its License-File lines name.
+# members <archive>: its members, a tarball's under its top directory.
+members() {
+  case $1 in
+  *.whl) unzip -Z1 "$1" ;;
+  *) tar -tf "$1" | sed -n "s|^$(top "$1")/||p" ;;
+  esac
+}
+
+# licfiles <archive> <licence files>: the files: PKG-INFO is the ones its License-File lines name, a pattern the
+# members it matches (itself when none, so that taking it fails).
 licfiles() {
   set -f
   for m in $2; do
-    if [ "$m" = PKG-INFO ]; then tar -xOf "$1" "$(top "$1")/PKG-INFO" | sed -n 's/^License-File: //p'; else echo "$m"; fi
+    case $m in
+    PKG-INFO) tar -xOf "$1" "$(top "$1")/PKG-INFO" | sed -n 's/^License-File: //p' ;;
+    *'*'*)
+      found=$(members "$1" | while read -r x; do case $x in $m) echo "$x" ;; esac; done)
+      echo "${found:-$m}" ;;
+    *) echo "$m" ;;
+    esac
   done
   set +f
 }
 
-# licence <archive> <member>: one licence file's bytes (a wheel's: the member that the pattern matches).
+# licence <archive> <member>: one licence file's bytes.
 licence() {
   case $1 in
   *.whl) unzip -p "$1" "$2" ;;

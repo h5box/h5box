@@ -21,8 +21,8 @@
 
 wheel	numpy	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
 wheel	pandas	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
-wheel	python-dateutil	a8057c3	-
-wheel	six	a8057c3	-
+wheel	python-dateutil	ce20cc4	-
+wheel	six	ce20cc4	-
 wheel	pyyaml	a8057c3	compiler-rt builtins
 wheel	regex	a8057c3	compiler-rt builtins
 wheel	markupsafe	a8057c3	compiler-rt builtins
@@ -33,10 +33,15 @@ wheel	contourpy	66c5b9f	LLVM 的 libc++、libc++abi、libunwind, compiler-rt bui
 wheel	jiter	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
 wheel	pydantic-core	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
 wheel	rpds-py	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
-wheel	pydantic	ac6362a	-
-wheel	annotated-types	ac6362a	-
-wheel	typing-extensions	ac6362a	-
-wheel	typing-inspection	ac6362a	-
+wheel	pydantic	ce20cc4	-
+wheel	annotated-types	ce20cc4	-
+wheel	typing-extensions	ce20cc4	-
+wheel	typing-inspection	ce20cc4	-
+wheel	matplotlib	ce20cc4	h5box 自己的代码, LLVM 的 libc++、libc++abi、libunwind, compiler-rt builtins
+wheel	cycler	ce20cc4	-
+wheel	fonttools	ce20cc4	-
+wheel	packaging	ce20cc4	-
+wheel	pyparsing	ce20cc4	-
 
 src	*	*/numpy-*.tar.gz	numpy	NumPy	BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0	PKG-INFO
 src	*	*/pandas-*.tar.gz	pandas	pandas	BSD-3-Clause（捆绑件另有许可，见“说明”）	PKG-INFO LICENSES/NERI_SCHNEIDER_LICENSE
@@ -67,6 +72,16 @@ src	*	*/pydantic-*.whl	pydantic	pydantic	MIT	*.dist-info/licenses/LICENSE
 src	*	*/annotated_types-*.whl	annotated-types	annotated-types	MIT	*.dist-info/licenses/LICENSE
 src	*	*/typing_extensions-*.whl	typing-extensions	typing-extensions	PSF-2.0	*.dist-info/licenses/LICENSE
 src	*	*/typing_inspection-*.whl	typing-inspection	typing-inspection	MIT	*.dist-info/licenses/LICENSE
+src	*	*/matplotlib-*.tar.gz	matplotlib	Matplotlib	matplotlib 的许可（PSF 式）；捆绑的字体与代码另有许可，见“说明”	LICENSE/LICENSE* extern/agg24-svn/src/copying lib/matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU lib/matplotlib/mpl-data/fonts/ttf/LICENSE_STIX lib/matplotlib/mpl-data/fonts/pdfcorefonts/readme.txt
+src	*	*/harfbuzz-*.tar.xz	harfbuzz	HarfBuzz	MIT（“Old MIT”）	COPYING src/ms-use/COPYING
+src	*	*/libraqm-*.tar.gz	libraqm	libraqm	MIT	COPYING
+src	*	*/sheenbidi-*.tar.gz	sheenbidi	SheenBidi	Apache-2.0	LICENSE
+src	*	*/qhull-*.tar.gz	qhull	Qhull（加 matplotlib 的 qhull-143.patch，见“说明”）	Qhull	COPYING.txt
+src	matplotlib	*/pybind11-*.whl	pybind11	pybind11（头文件，编进扩展）	BSD-3-Clause	*.dist-info/licenses/LICENSE
+src	*	*/cycler-*.whl	cycler	cycler	BSD-3-Clause	*.dist-info/LICENSE
+src	*	*/fonttools-*.whl	fonttools	fontTools	MIT（LICENSE.external 列的部分另按各自的许可）	*.dist-info/licenses/LICENSE*
+src	packaging	*/packaging-*.whl	packaging	packaging	Apache-2.0 OR BSD-2-Clause	*.dist-info/licenses/LICENSE*
+src	*	*/pyparsing-*.whl	pyparsing	pyparsing	MIT	*.dist-info/licenses/LICENSE
 src	*	*/setuptools-*.whl	-
 src	*	*/setuptools_scm-*.whl	-
 src	*	*/vcs_versioning-*.whl	-

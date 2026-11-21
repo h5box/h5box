@@ -38,7 +38,7 @@ H=$IN/h5box-src
 NODE_COMMIT=1491cc7
 NODE_SHA256=e1302edc8ee5c73cc7442b61e213821df858ef2b5b264629193727c446af7c76
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
-PATCHES_COMMIT=25fccdd
+PATCHES_COMMIT=ce20cc4
 # What the previous release's source attachment has that nothing in this package was built from any more: the
 # toolchain of its unzip.wasm and the tree of its node.jsexe.
 DROPPED='./h5box/toolchain-3532848.tar.gz ./h5box/h5box-1eb313c.tar.gz'
@@ -183,14 +183,15 @@ while IFS="$tab" read -r r c v k f x; do
   tools=$(awk -F '\t' -v r="$r" '$1 == r && $7 == "-" { n = split($5, p, "/"); split(p[n], w, "-"); printf "%s%s %s", sep, w[1], w[2]; sep = "、" }' sources.tsv)
   [ -z "$tools" ] || printf '| %s | %s |\n' "$r" "$tools" >&5
 done < wheels.tsv 3> WHEEL_FILES.md 4> WHEEL_SOURCES.md 5> WHEEL_TOOLS.md
+# A component's patches are the <component>-*.patch that the recipes pinning its source apply (matplotlib's
+# applies pybind11's).
 while IFS="$tab" read -r comp file h u n l r; do
-  patches=—
-  t=$(tc "$H" "$(awk -F '\t' -v r="$r" '$1 == r { print $2; exit }' wheels.tsv)")
-  if [ "$(awk -F '\t' -v r="$r" '$1 == r && $7 != "-" { print $5; exit }' sources.tsv)" = "$u" ]; then
-    p=$(grep -o '\$here/[A-Za-z0-9_.-]*\.patch' "$t/wheels/$r.sh" | sed 's|^\$here/||' | awk '!seen[$0]++ { printf "%s`%s`", sep, $0; sep = "<br>" }')
-    [ -z "$p" ] || patches=$p
-  fi
-  printf '| %s | %s | %s | <%s> | `upstream/%s/%s`<br>`%s` | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$comp" "$file" "$h" "$patches" "$comp"
+  p=$(awk -F '\t' -v u="$u" '$5 == u { print $1 "\t" $2 }' sources.tsv | sort -u | while IFS="$tab" read -r rr cc; do
+    grep -o "\\\$here/$comp-[A-Za-z0-9_.-]*\\.patch" "$(tc "$H" "$cc")/wheels/$rr.sh" | sed 's|^\$here/||' | while read -r x; do
+      if [ "$rr" = "$comp" ]; then echo "\`$x\`"; else echo "\`$x\`（$rr 的配方打）"; fi
+    done
+  done | awk '!seen[$0]++ { printf "%s%s", sep, $0; sep = "<br>" }')
+  printf '| %s | %s | %s | <%s> | `upstream/%s/%s`<br>`%s` | %s | `LICENSES/%s/` |\n' "$n" "$(verof "$file")" "$l" "$u" "$comp" "$file" "$h" "${p:-—}" "$comp"
 done < new.tsv > WHEEL_COMPONENTS.md
 rust=$(awk -F '\t' '$4 == "rust" { printf "%s%s", sep, $1; sep = "、" }' wheels.tsv)
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各扩展链接的见 `rust/<包>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md

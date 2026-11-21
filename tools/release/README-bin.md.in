@@ -1,6 +1,6 @@
 # h5box @VERSION@ 程序包
 
-h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，以及实验性的 Node.js 运行时。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
+h5box 演示页与测试用的预编译程序：BusyBox、bash、GNU 用户态（coreutils、grep、sed、find、awk、tar、make……）、git、curl、Python 3.14（与预编的 Python 包：numpy、pandas、matplotlib、Pillow、lxml、pydantic 等）、sqlite3、FFmpeg、ripgrep、fd、jq、vim、lua、OpenSSH 客户端，以及实验性的 Node.js 运行时。它们是编译成 WebAssembly（WALI）的 Linux 程序，只能在 h5box 里运行。
 
 ## 安装
 
