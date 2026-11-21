@@ -43,7 +43,8 @@ wali-c++ -O2 -fwasm-exceptions -o prog.wasm prog.cpp                            
 wali-c++ -O2 -fPIC -fwasm-exceptions -c ext.cpp && wali-c++ -fwasm-exceptions -shared -o libext.so ext.o
 ```
 
-`wali-c++` 只认 `-fwasm-exceptions`：只给 `-fexceptions` 时它照旧当作不要异常（链不带异常的库）。带异常的程序照常过 prepare-wasm；
+`wali-c++` 只认 `-fwasm-exceptions`：只给 `-fexceptions` 时它照旧加 `-fno-exceptions`（在调用方的参数之前）、链不带异常的库；
+clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常的程序照常过 prepare-wasm；
 它在侧模块里把库自己定义的 `__cpp_exception` 标签改成导入，装载器给同一线程的所有模块同一个（见“共享库”）；带异常的库不能
 `--side-asyncify`（prepare-wasm 拒绝：Asyncify 从 catch 块里展开不了）。
 
