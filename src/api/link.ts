@@ -84,9 +84,9 @@ export class LocalLink implements KernelLink {
   }
 
   close(): Promise<void> {
-    this.service?.shutdown();
+    const service = this.service;
     this.service = null;
-    return Promise.resolve();
+    return service ? service.shutdown() : Promise.resolve();
   }
 }
 

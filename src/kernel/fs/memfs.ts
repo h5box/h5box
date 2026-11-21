@@ -74,6 +74,11 @@ export class MemFs extends SuperBlock {
   /** The filesystem's size (tmpfs size=): writing past it fails with ENOSPC. */
   capacityBytes = 4 * 1024 * 1024 * 1024;
   /**
+   * Contents an image holds are charged too (MemFile.settle): a volume's
+   * files are its own wherever their contents are kept (volume.ts).
+   */
+  chargeImages = false;
+  /**
    * Nodes charged to the filesystem (files, directories, symbolic links,
    * device nodes, FIFOs, sockets; a node with several names once): its root
    * and those made in it (MemDir.create, mkdir, mknod, symlink), not an
@@ -412,9 +417,14 @@ export class MemFile extends Inode {
     this.shared = false;
   }
 
-  /** Records that the contents are, as they are now, those of `source` (until they change). */
+  /**
+   * Records that the contents are, as they are now, those of `source` (until
+   * they change). A loader (an image's, a volume's layer) loads them from
+   * then on, if they are not loaded nor being loaded.
+   */
   markSource(source: unknown): void {
     this.source = source;
+    if (this.lazy && !this.loading && typeof source === 'function') this.lazy = source as LazyContent;
   }
 
   /** Whether the contents are still an image's, loaded or not: not charged, and to be had from the image again. */
@@ -462,9 +472,12 @@ export class MemFile extends Inode {
     this.shared = false;
   }
 
-  /** Charges the file as it is now, whatever the limit (after a restore, which never needs more than there was). */
+  /**
+   * Charges the file as it is now, whatever the limit: after a restore, which never needs more than there
+   * was; a volume's file as it is laid (MemFs.chargeImages).
+   */
   settle(): void {
-    const want = this.nlink > 0 && !this.fromImage ? this.len : 0;
+    const want = this.nlink > 0 && (this.sb.chargeImages || !this.fromImage) ? this.len : 0;
     this.sb.charge(want - this.charged, true);
     this.charged = want;
   }
@@ -582,6 +595,7 @@ export class MemFile extends Inode {
     if (size < 0 || size > 0x7fffffff) throw new KError(E.INVAL);
     if (this.lazy) {
       if (size !== 0) throw new KError(E.IO, 'file contents not loaded');
+      this.chargeTo(0);
       this.lazy = null;
       this.source = null;
       this.len = 0;

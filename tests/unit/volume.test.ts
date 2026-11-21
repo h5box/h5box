@@ -1,0 +1,696 @@
+// Volumes (src/kernel/fs/volume.ts, docs/volumes.md) against a model: random
+// changes to a volume, committed again and again; after each commit, the store
+// mounted in a fresh kernel must give exactly the tree the volume has. Then
+// commits cut short at each step, references instead of copies, the merge,
+// one writer, damaged stores, the first mount's copy and what is charged, and
+// when commits happen.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import * as A from '../../src/shared/abi.ts';
+import { decodeHeader } from '../../src/kernel/fs/image.ts';
+import type { Inode } from '../../src/kernel/fs/inode.ts';
+import { MemDir, MemFile, MemSymlink } from '../../src/kernel/fs/memfs.ts';
+import { mountVolume, type Volume, type VolumeOptions, type VolumeTimers } from '../../src/kernel/fs/volume.ts';
+import { KernelService } from '../../src/kernel/service.ts';
+import { hostDirVolumeStore } from '../../src/node/volume-store.ts';
+import { createKernel, mountImage, type Kernel } from '../../src/node/index.ts';
+import type { VolumeStore } from '../../src/shared/volume-store.ts';
+import { buildImage } from '../../tools/mkimage.mjs';
+
+let seed = 1;
+const random = (): number => {
+  seed ^= seed << 13;
+  seed ^= seed >>> 17;
+  seed ^= seed << 5;
+  return (seed >>> 0) / 4294967296;
+};
+const pick = <T>(xs: T[]): T => xs[Math.floor(random() * xs.length)];
+const bytes = (n: number, tag: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 31 + tag) & 0xff);
+const noise = (n: number): Uint8Array => {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = (random() * 256) | 0;
+  return out;
+};
+const text = (data: Uint8Array): string => new TextDecoder().decode(data);
+
+/** A store in memory (tests only): the Blobs as put. */
+class MemoryStore implements VolumeStore {
+  readonly blobs: Map<string, Blob>;
+  constructor(blobs = new Map<string, Blob>()) {
+    this.blobs = blobs;
+  }
+  async list(): Promise<string[]> {
+    return [...this.blobs.keys()];
+  }
+  async get(name: string): Promise<Blob | null> {
+    return this.blobs.get(name) ?? null;
+  }
+  async put(name: string, data: Blob): Promise<void> {
+    this.blobs.set(name, new Blob([await data.arrayBuffer()]));
+  }
+  async delete(names: string[]): Promise<void> {
+    for (const n of names) this.blobs.delete(n);
+  }
+  clone(): MemoryStore {
+    return new MemoryStore(new Map(this.blobs));
+  }
+  async manifest(): Promise<{ gen: number; writer: string; layers: { name: string; sha256: string; size: number; stored: number }[] }> {
+    return JSON.parse(await this.blobs.get('manifest')!.text());
+  }
+}
+
+/** Records the calls once armed: call `at` fails, and with `cut` every call after it too (the power went). */
+class FaultyStore implements VolumeStore {
+  calls: string[] = [];
+  armed = false;
+  readonly inner: VolumeStore;
+  readonly at: number;
+  readonly cut: boolean;
+  constructor(inner: VolumeStore, at = 0, cut = false) {
+    this.inner = inner;
+    this.at = at;
+    this.cut = cut;
+  }
+  private step(what: string): void {
+    if (!this.armed) return;
+    this.calls.push(what);
+    const n = this.calls.length;
+    if (n === this.at || (this.cut && n > this.at)) throw new Error(`store call ${n} (${what}) failed`);
+  }
+  async list() {
+    this.step('list');
+    return this.inner.list();
+  }
+  async get(name: string) {
+    this.step(`get ${name.replace(/-.*/, '')}`);
+    return this.inner.get(name);
+  }
+  async put(name: string, data: Blob) {
+    this.step(`put ${name.replace(/-.*/, '')}`);
+    return this.inner.put(name, data);
+  }
+  async delete(names: string[]) {
+    this.step('delete');
+    return this.inner.delete(names);
+  }
+}
+
+/** Time that moves only when told to. */
+class FakeTimers implements VolumeTimers {
+  t = 0;
+  private queue: { at: number; fn: () => void; id: number }[] = [];
+  private ids = 0;
+  now(): number {
+    return this.t;
+  }
+  set(fn: () => void, ms: number): unknown {
+    const id = ++this.ids;
+    this.queue.push({ at: this.t + ms, fn, id });
+    return id;
+  }
+  clear(handle: unknown): void {
+    this.queue = this.queue.filter((q) => q.id !== handle);
+  }
+  advance(ms: number): void {
+    const end = this.t + ms;
+    for (;;) {
+      const next = this.queue.filter((q) => q.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      this.queue.splice(this.queue.indexOf(next), 1);
+      this.t = Math.max(this.t, next.at);
+      next.fn();
+    }
+    this.t = end;
+  }
+}
+
+/** No process runs in these kernels: no workers are started for them. */
+const quiet = { log: () => {}, workerPool: 0 };
+const kernels: Kernel[] = [];
+const volumes: Volume[] = [];
+const kernel = (opts: Parameters<typeof createKernel>[0] = {}): Kernel => {
+  const k = createKernel({ ...quiet, ...opts });
+  kernels.push(k);
+  return k;
+};
+let keys = 0;
+const key = (): string => `test-${++keys}`;
+async function mount(k: Kernel, store: VolumeStore, options: Partial<VolumeOptions> = {}, timers: VolumeTimers = new FakeTimers(), at = '/vol'): Promise<Volume> {
+  k.mkdirp(at);
+  const v = await mountVolume(k, at, store, { key: key(), compress: false, ...options }, timers);
+  volumes.push(v);
+  return v;
+}
+
+afterEach(async () => {
+  for (const v of volumes.splice(0)) await v.close();
+  for (const k of kernels.splice(0)) k.stop();
+});
+
+/** Everything a volume keeps, by path: hard-linked files share a group number. */
+async function listing(root: MemDir): Promise<string[]> {
+  const out: string[] = [`/ ${root.mode.toString(8)} ${root.uid}:${root.gid} m${root.mtime} n${root.nlink}`];
+  const groups = new Map<Inode, number>();
+  const walk = async (dir: MemDir, at: string): Promise<void> => {
+    for (const [name, inode] of [...dir.entries].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const p = `${at}/${name}`;
+      let line = `${p} ${inode.mode.toString(8)} ${inode.uid}:${inode.gid} m${inode.mtime} n${inode.nlink}`;
+      if (inode instanceof MemFile) {
+        await inode.load();
+        let h = 0;
+        for (const b of inode.contents()) h = (h * 33 + b) >>> 0;
+        if (inode.nlink > 1) {
+          if (!groups.has(inode)) groups.set(inode, groups.size);
+          line += ` g${groups.get(inode)}`;
+        }
+        line += ` ${inode.size}:${h}`;
+      } else if (inode instanceof MemSymlink) line += ` -> ${inode.target}`;
+      out.push(line);
+      if (inode instanceof MemDir) await walk(inode, p);
+    }
+  };
+  await walk(root, '');
+  return out;
+}
+
+/**
+ * The store, mounted in a fresh kernel, has `expected` (which that mount does not change: it commits
+ * nothing); `also` looks further. Returns the layers it found.
+ */
+async function check(store: VolumeStore, expected: string[], label: string, also?: (v: Volume) => Promise<void>): Promise<string[]> {
+  const k = createKernel(quiet);
+  try {
+    k.mkdirp('/vol');
+    const v = await mountVolume(k, '/vol', store, { key: key() }, new FakeTimers());
+    try {
+      assert.deepEqual(await listing(v.fs.root), expected, label);
+      assert.equal(v.status().pending, false, label);
+      await also?.(v);
+      return v.layerNames();
+    } finally {
+      await v.close();
+    }
+  } finally {
+    k.stop();
+  }
+}
+
+/** Only the manifest and the layers it names are stored. */
+async function tidy(store: MemoryStore, label: string): Promise<void> {
+  assert.deepEqual((await store.list()).sort(), ['manifest', ...(await store.manifest()).layers.map((l) => l.name)].sort(), label);
+}
+
+/** Random changes under /vol through the VFS, as programs make them. */
+async function change(k: Kernel, steps: number): Promise<void> {
+  const vfs = k.vfs;
+  const ctx = k.hostCtx;
+  const cred = k.hostCred;
+  const root = vfs.root;
+  const all = (): { files: string[]; dirs: string[]; links: string[] } => {
+    const files: string[] = [];
+    const dirs: string[] = ['/vol'];
+    const links: string[] = [];
+    const walk = (dir: MemDir, at: string): void => {
+      for (const [name, inode] of dir.entries) {
+        const p = `${at}/${name}`;
+        if (inode instanceof MemDir) {
+          dirs.push(p);
+          walk(inode, p);
+        } else if (inode instanceof MemFile) files.push(p);
+        else links.push(p);
+      }
+    };
+    walk(vfs.resolveInode(ctx, root, '/vol', true, null) as MemDir, '/vol');
+    return { files, dirs, links };
+  };
+  let n = 0;
+  const fresh = (): string => `n${seed % 1000}_${n++}`;
+  const isEmpty = (d: string): boolean => (vfs.resolveInode(ctx, root, d, true, null) as MemDir).entries.size === 0;
+  for (let i = 0; i < steps; i++) {
+    const { files, dirs, links } = all();
+    const inner = dirs.slice(1);
+    const dir = pick(dirs);
+    const into = (name: string): string => `${dir}/${name}`;
+    const op = Math.floor(random() * 18);
+    try {
+      if (op === 0) k.writeFile(into(fresh()), random() < 0.05 ? noise(300_000) : bytes(Math.floor(random() * 3000), i));
+      else if (op === 1 && files.length) {
+        const f = await vfs.open(ctx, cred, root, pick(files), A.O_WRONLY | A.O_APPEND, 0, null);
+        f.ref();
+        await f.write(null, bytes(1 + Math.floor(random() * 500), i));
+        f.unref();
+      } else if (op === 2 && files.length) {
+        const f = await vfs.open(ctx, cred, root, pick(files), A.O_RDWR, 0, null);
+        f.ref();
+        await f.pwriteAsync(bytes(10, i), Math.floor(random() * 100));
+        f.unref();
+      } else if (op === 3 && files.length) await vfs.truncate(vfs.resolveInode(ctx, root, pick(files), true, null), cred, Math.floor(random() * 200));
+      else if (op === 4 && files.length) vfs.unlink(ctx, cred, root, pick(files), null);
+      else if (op === 5) vfs.mkdir(ctx, cred, root, into(fresh()), 0o755, null);
+      else if (op === 6 && inner.length) {
+        const d = pick(inner);
+        if (isEmpty(d)) vfs.rmdir(ctx, cred, root, d, null);
+      } else if (op === 7 && files.length + links.length) {
+        // Into another directory at times, over an existing file at times.
+        const to = random() < 0.3 && files.length ? into(pick(files).split('/').pop()!) : into(fresh());
+        vfs.rename(ctx, cred, root, pick([...files, ...links]), root, to, 0, null);
+      } else if (op === 8) vfs.chmod(vfs.resolveInode(ctx, root, pick([...files, ...dirs]), true, null), cred, 0o600 + Math.floor(random() * 0o177), null);
+      else if (op === 9 && files.length) vfs.chown(vfs.resolveInode(ctx, root, pick(files), true, null), cred, 1000, 1000 + (i % 3), null);
+      else if (op === 10) vfs.utimes(vfs.resolveInode(ctx, root, pick([...files, ...dirs]), true, null), 1e12, 1.2e12 + i, 0, 0, null);
+      else if (op === 11 && files.length) vfs.link(ctx, cred, root, pick(files), root, into(fresh()), true, null);
+      else if (op === 12) k.symlink(pick(['a', '../x', '/usr/lib']), into(fresh()));
+      else if (op === 13 && inner.length) {
+        // A whole directory, elsewhere.
+        const d = pick(inner);
+        if (!dir.startsWith(`${d}/`) && dir !== d) vfs.rename(ctx, cred, root, d, root, into(fresh()), 0, null);
+      } else if (op === 14 && inner.length > 1) {
+        // A directory over an empty one.
+        const [d, over] = [pick(inner), pick(inner)];
+        if (d !== over && !over.startsWith(`${d}/`)) vfs.rename(ctx, cred, root, d, root, over, 0, null);
+      } else if (op === 15 && files.length) {
+        // A file becomes a directory.
+        const f = pick(files);
+        vfs.unlink(ctx, cred, root, f, null);
+        vfs.mkdir(ctx, cred, root, f, 0o750, null);
+        k.writeFile(`${f}/inside`, bytes(100, i));
+      } else if (op === 16 && inner.length) {
+        // A directory becomes a file.
+        const d = pick(inner);
+        if (isEmpty(d)) {
+          vfs.rmdir(ctx, cred, root, d, null);
+          k.writeFile(d, bytes(50, i));
+        }
+      } else if (op === 17 && files.length > 1) vfs.rename(ctx, cred, root, pick(files), root, pick(files), A.RENAME_EXCHANGE, null);
+    } catch (err) {
+      // EEXIST, ENOTEMPTY and the like: the model only cares about what happened.
+      if (!(err as { errno?: number }).errno) throw err;
+    }
+  }
+}
+
+/** An image with a few files under /vol (one large, two names of one), for the first mount's copy. */
+const base = buildImage({
+  mtime: 1_700_000_000_000,
+  entries: [
+    { path: '/vol/big.bin', data: bytes(300_000, 7) },
+    { path: '/vol/a.txt', data: 'alpha\n' },
+    { path: '/vol/sub/b.txt', data: 'beta\n', mode: 0o600 },
+    { path: '/vol/sub/b2.txt', type: 'link', target: '/vol/sub/b.txt' },
+    { path: '/vol/sub/sh', type: 'symlink', target: '../a.txt' },
+    { path: '/vol/empty', type: 'dir' },
+  ],
+}).image;
+
+async function imaged(): Promise<Kernel> {
+  const k = kernel();
+  await mountImage(k, base);
+  return k;
+}
+
+const file = (v: Volume, p: string): MemFile => v.kernel.vfs.resolveInode(v.kernel.hostCtx, v.kernel.vfs.root, p, false, null) as MemFile;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(what: () => boolean, label: string): Promise<void> {
+  for (let i = 0; i < 500 && !what(); i++) await wait(10);
+  assert.ok(what(), label);
+}
+
+describe('volumes', () => {
+  it('give back exactly the tree after every commit, over many random changes, merges among them', async () => {
+    for (const s of [11, 12, 13]) {
+      seed = s;
+      const store = new MemoryStore();
+      const k = await imaged();
+      const v = await mount(k, store, { compress: s === 13 });
+      let merges = 0;
+      for (let round = 0; round < (s === 11 ? 30 : 12); round++) {
+        await change(k, 25);
+        const before = v.status().layers;
+        if (round % 3 === 2) {
+          // Changes while a commit is under way go in the next one.
+          const committing = v.flush();
+          await change(k, 15);
+          await committing;
+        }
+        await v.flush();
+        if (v.status().layers === 1 && before > 1) merges++;
+        await check(store, await listing(v.fs.root), `seed ${s}, round ${round}`);
+        await tidy(store, `seed ${s}, round ${round}`);
+      }
+      if (s === 11) assert.equal(merges, 1, 'the layers reached 24 once');
+    }
+  });
+
+  it('cut short at any step of a commit or a merge: the store has the last commit made, and what it left goes at the next mount', async () => {
+    for (const merge of [false, true]) {
+      // A volume with something in it; for the merge, as many layers as there may be.
+      seed = 77;
+      const ready = new MemoryStore();
+      let readyTree: string[];
+      {
+        const k = await imaged();
+        const v = await mount(k, ready);
+        await change(k, 30);
+        await v.flush();
+        for (let i = 0; merge && i < 23; i++) {
+          k.writeFile(`/vol/layer${i}`, bytes(10, i));
+          await v.flush();
+        }
+        assert.equal(v.status().layers, merge ? 24 : 1);
+        readyTree = await listing(v.fs.root);
+      }
+      const steps = merge ? ['put layer', 'get layer', 'get manifest', 'put manifest', 'delete'] : ['put layer', 'get layer', 'get manifest', 'put manifest'];
+      for (const cut of [false, true]) {
+        for (let at = 1; at <= steps.length; at++) {
+          const label = `${merge ? 'merge' : 'commit'}, ${cut ? 'power gone' : 'failure'} at ${steps[at - 1]}`;
+          const inner = ready.clone();
+          const faulty = new FaultyStore(inner, at, cut);
+          const k = kernel();
+          const v = await mount(k, faulty);
+          assert.deepEqual(await listing(v.fs.root), readyTree, label);
+          await change(k, 20);
+          k.writeFile('/vol/last', 'last\n');
+          const changed = await listing(v.fs.root);
+          faulty.armed = true;
+          const committed = await v.flush().then(
+            () => true,
+            () => false,
+          );
+          assert.deepEqual(faulty.calls, steps.slice(0, at), label);
+          // Removing the layers merged comes after the commit: its failure is only logged.
+          assert.equal(committed, at === 5, label);
+          if (!committed) {
+            assert.equal(v.status().pending, true, label);
+            assert.match(v.status().error ?? '', /commit failed: store call/, label);
+          }
+          // What a cut-short commit left: the new layer once put; after a merge, the old layers.
+          const stored = (await inner.list()).filter((n) => n !== 'manifest');
+          assert.equal(stored.length - (await inner.manifest()).layers.length, committed ? 24 : at > 1 ? 1 : 0, label);
+          await check(inner, committed ? changed : readyTree, label);
+          await tidy(inner, `${label}: the next mount removed what was left`);
+          if (!cut && !committed) {
+            // Tried again, it commits it all.
+            faulty.armed = false;
+            await v.flush();
+            assert.equal(v.status().error, null, label);
+            await check(inner, changed, `${label}, then again`);
+          }
+        }
+      }
+    }
+  });
+
+  it('writes references for contents already stored: a large file or directory renamed, or a mode changed, costs a small layer', async () => {
+    seed = 5;
+    const store = new MemoryStore();
+    const k = kernel();
+    const v = await mount(k, store);
+    const big = noise(2_000_000);
+    k.writeFile('/vol/big.bin', big);
+    for (let i = 0; i < 200; i++) k.writeFile(`/vol/tree/d${i % 10}/f${i}.js`, bytes(5000, i));
+    await v.flush();
+    assert.ok((await store.manifest()).layers[0].size === 2_000_000 + 200 * 5000);
+    const vfs = k.vfs;
+    vfs.rename(k.hostCtx, k.hostCred, vfs.root, '/vol/big.bin', vfs.root, '/vol/renamed.bin', 0, null);
+    vfs.rename(k.hostCtx, k.hostCred, vfs.root, '/vol/tree', vfs.root, '/vol/moved', 0, null);
+    k.chmodPath('/vol/moved/d3/f3.js', 0o600);
+    await v.flush();
+    const second = (await store.manifest()).layers[1];
+    assert.equal(second.size, 0, 'no contents written again');
+    assert.ok(second.stored < 8000, `the layer is ${second.stored} bytes`);
+    // A mode alone: a layer of a few entries.
+    k.chmodPath('/vol/renamed.bin', 0o640);
+    await v.flush();
+    const third = (await store.manifest()).layers[2];
+    assert.equal(third.size, 0);
+    assert.ok(third.stored < 400, `the layer is ${third.stored} bytes`);
+    await check(store, await listing(v.fs.root), 'remounted', async (again) => {
+      assert.deepEqual(await again.kernel.readFile('/vol/renamed.bin'), big);
+      assert.equal(file(again, '/vol/renamed.bin').mode & 0o777, 0o640);
+    });
+  });
+
+  it('merges when the layers reach 24, or when most of what is stored is garbage: one layer, the old ones gone, the same tree', async () => {
+    seed = 9;
+    const store = new MemoryStore();
+    const k = kernel();
+    const v = await mount(k, store);
+    for (let i = 0; i < 24; i++) {
+      k.writeFile(`/vol/f${i}`, bytes(100 + i, i));
+      await v.flush();
+    }
+    assert.equal((await store.manifest()).layers.length, 24);
+    k.writeFile('/vol/one-more', 'x');
+    await v.flush();
+    const merged = await store.manifest();
+    assert.deepEqual([merged.layers.length, merged.gen], [1, 25]);
+    await tidy(store, 'the old layers are gone');
+    await check(store, await listing(v.fs.root), 'after the merge');
+    // Garbage: 20 MiB written, then removed; the commit after that writes what lives.
+    k.writeFile('/vol/huge', noise(20 << 20));
+    await v.flush();
+    k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/huge', null);
+    await v.flush();
+    assert.equal(v.status().layers, 3);
+    k.writeFile('/vol/after', 'after\n');
+    await v.flush();
+    const last = await store.manifest();
+    assert.equal(last.layers.length, 1);
+    assert.ok(last.layers[0].size < 10_000, 'only what lives');
+    await tidy(store, 'after the garbage went');
+    await check(store, await listing(v.fs.root), 'after the garbage went');
+  });
+
+  it('has one writer: a second mount of the key is EBUSY; a second writer around the lock finds out at its commit and stops writing', async () => {
+    const store = new MemoryStore();
+    const k1 = kernel();
+    k1.mkdirp('/vol');
+    const v1 = await mountVolume(k1, '/vol', store, { key: 'shared', compress: false }, new FakeTimers());
+    volumes.push(v1);
+    const k2 = kernel();
+    k2.mkdirp('/vol');
+    await assert.rejects(mountVolume(k2, '/vol', store, { key: 'shared' }, new FakeTimers()), { message: 'EBUSY: volume "shared" is in use by another box' });
+    // Around the lock (another key, the same store): both mounted on the empty store.
+    const v2 = await mount(k2, store);
+    k1.writeFile('/vol/one', '1');
+    await v1.flush();
+    k2.writeFile('/vol/two', '2');
+    await assert.rejects(v2.flush(), /: EBUSY: .*another box writes the store \(its manifest is generation 1, this box last saw none\): this one no longer writes it$/);
+    assert.deepEqual([v2.status().pending, v2.status().gen], [true, 0]);
+    assert.match(v2.status().error ?? '', /another box writes the store/);
+    await assert.rejects(v2.flush(), /another box writes the store/);
+    // Still usable in memory; nothing of it is in the store.
+    assert.equal(text(await k2.readFile('/vol/two')), '2');
+    await tidy(store, 'the second writer took its layer back');
+    // One mounted after a commit, the first writer committing again before it.
+    const v3 = await mount(kernel(), store);
+    k1.writeFile('/vol/three', '3');
+    await v1.flush();
+    v3.kernel.writeFile('/vol/four', '4');
+    await assert.rejects(v3.flush(), /its manifest is generation 2, this box last saw generation 1/);
+    await check(store, await listing(v1.fs.root), 'the first writer goes on');
+  });
+
+  it('refuses a damaged store with EIO naming what, and changes nothing in it', async () => {
+    seed = 21;
+    const good = new MemoryStore();
+    {
+      const k = kernel();
+      const v = await mount(k, good);
+      k.writeFile('/vol/data.bin', noise(600_000));
+      await v.flush();
+      k.writeFile('/vol/x', 'x');
+      await v.flush();
+    }
+    const [l1, l2] = (await good.manifest()).layers;
+    const damaged = async (edit: (s: MemoryStore) => Promise<void>, error: RegExp): Promise<void> => {
+      const store = good.clone();
+      await edit(store);
+      const kept = new Map(store.blobs);
+      const k = kernel();
+      k.mkdirp('/vol');
+      await assert.rejects(mountVolume(k, '/vol', store, { key: 'damaged' }, new FakeTimers()), error);
+      assert.equal(store.blobs.size, kept.size);
+      for (const [n, b] of kept) assert.equal(store.blobs.get(n), b, `${n} is as it was`);
+      assert.equal(k.vfs.listMounts().some((m) => m.path === '/vol'), false);
+    };
+    const flip = async (s: MemoryStore, name: string, at: (data: Uint8Array) => number) => {
+      const data = new Uint8Array(await s.blobs.get(name)!.arrayBuffer());
+      data[at(data)] ^= 1;
+      s.blobs.set(name, new Blob([data]));
+    };
+    const rewrite = (change: (m: Awaited<ReturnType<MemoryStore['manifest']>>) => unknown) => async (s: MemoryStore) => {
+      s.blobs.set('manifest', new Blob([JSON.stringify(change(await s.manifest()))]));
+    };
+    await damaged(async (s) => void s.blobs.delete(l1.name), new RegExp(`: EIO: volume "damaged": ${l1.name} is missing$`));
+    await damaged(
+      (s) => flip(s, l2.name, (d) => decodeHeader(d).indexOffset + 3),
+      new RegExp(`: EIO: volume "damaged": ${l2.name} is damaged: the SHA-256 of the image's header and index is [0-9a-f]{64}, not ${l2.sha256} as given$`),
+    );
+    await damaged(async (s) => void s.blobs.set(l2.name, new Blob([await s.blobs.get(l2.name)!.slice(0, 100).arrayBuffer()])), new RegExp(`: EIO: volume "damaged": ${l2.name} has 100 bytes, the manifest says ${l2.stored}$`));
+    await damaged(async (s) => void s.blobs.set('manifest', new Blob(['{ not json'])), /: EIO: volume "damaged": the manifest is not JSON$/);
+    await damaged(rewrite((m) => ({ ...m, gen: -1 })), /: EIO: volume "damaged": the manifest is not valid: gen$/);
+    await damaged(rewrite((m) => ({ ...m, version: 2 })), /the manifest is not valid: version 2$/);
+    await damaged(rewrite((m) => ({ ...m, layers: [m.layers[0], { ...m.layers[1], name: 'layer-x' }] })), /the manifest is not valid: layer 1$/);
+    await damaged(rewrite((m) => ({ ...m, layers: [m.layers[1]] })), new RegExp(`${l2.name} goes over ${l1.name.slice(6)}, which is not a layer before it$`));
+    // A byte of a layer's contents: found when it is read (a mount reads the indexes only).
+    const store = good.clone();
+    await flip(store, l1.name, (d) => decodeHeader(d).dataOffset + 300_000);
+    const v = await mount(kernel(), store);
+    await assert.rejects(v.kernel.readFile('/vol/data.bin'), /EIO: image chunk 1 is corrupt/);
+    assert.equal(text(await v.kernel.readFile('/vol/x')), 'x');
+  });
+
+  it('copies what is at the mount point into an empty store (image files read only to be written); a mount reads nothing; charges every file', async () => {
+    const store = new MemoryStore();
+    const k = await imaged();
+    const v = await mount(k, store);
+    assert.equal(file(v, '/vol/big.bin').isLoaded, false, 'the image file keeps its loader');
+    assert.equal(file(v, '/vol/sub/b.txt'), file(v, '/vol/sub/b2.txt'));
+    const tree = await listing(v.fs.root);
+    assert.equal(file(v, '/vol/big.bin').isLoaded, true);
+    const own = 300_000 + 6 + 5;
+    const charged = [v.fs.usedBytes, k.limits.fsUsed];
+    assert.equal(v.fs.usedBytes, own);
+    await v.flush();
+    assert.deepEqual([v.fs.usedBytes, k.limits.fsUsed], charged, 'a commit changes nothing charged');
+
+    await check(store, tree, 'copied', async (v2) => {
+      for (const p of ['/vol/big.bin', '/vol/a.txt', '/vol/sub/b.txt']) assert.equal(file(v2, p).isLoaded, true, `${p}, read by the listing`);
+    });
+    const v2 = await mount(kernel(), store);
+    for (const p of ['/vol/big.bin', '/vol/a.txt', '/vol/sub/b.txt']) assert.equal(file(v2, p).isLoaded, false, p);
+    assert.equal(v2.fs.usedBytes, own, 'charged before they are read');
+    assert.deepEqual(await v2.kernel.readFile('/vol/big.bin'), bytes(300_000, 7));
+    assert.deepEqual([file(v2, '/vol/big.bin').isLoaded, file(v2, '/vol/a.txt').isLoaded], [true, false]);
+    assert.equal(v2.fs.usedBytes, own);
+
+    // Full: ENOSPC, before and after a commit, and after a mount.
+    const small = new MemoryStore();
+    const v3 = await mount(kernel(), small, { size: 64 * 1024 });
+    const k3 = v3.kernel;
+    k3.writeFile('/vol/a', bytes(40_000, 1));
+    assert.throws(() => k3.writeFile('/vol/b', bytes(40_000, 2)), /ENOSPC/);
+    await v3.flush();
+    assert.throws(() => k3.writeFile('/vol/b', bytes(40_000, 2)), /ENOSPC/);
+    const v4 = await mount(kernel(), small, { size: 64 * 1024 });
+    const k4 = v4.kernel;
+    assert.equal(v4.fs.usedBytes, 40_000);
+    assert.throws(() => k4.writeFile('/vol/b', bytes(40_000, 2)), /ENOSPC/);
+    k4.vfs.unlink(k4.hostCtx, k4.hostCred, k4.vfs.root, '/vol/a', null);
+    assert.equal(v4.fs.usedBytes, 0);
+    k4.writeFile('/vol/b', bytes(40_000, 2));
+    // The box's fsBytes counts it as it counts its other memory filesystems, until it goes.
+    const k5 = kernel({ limits: { fsBytes: 1 << 20 } });
+    const before = k5.limits.fsUsed;
+    const v5 = await mount(k5, store);
+    assert.equal(k5.limits.fsUsed - before, own);
+    assert.throws(() => k5.writeFile('/vol/c', bytes(800_000, 3)), /ENOSPC/);
+    await v5.close();
+    assert.equal(k5.limits.fsUsed, before);
+  });
+
+  it('commits after a quiet second, or five seconds after the first change at the latest; sync(), an unmount and a shutdown commit', async () => {
+    const counting = new FaultyStore(new MemoryStore());
+    const timers = new FakeTimers();
+    const k = kernel();
+    const v = await mount(k, counting, {}, timers);
+    counting.armed = true;
+    const puts = () => counting.calls.filter((c) => c === 'put manifest').length;
+    // The first mount of an empty store commits what it copied once things are quiet.
+    timers.advance(999);
+    await wait(30);
+    assert.equal(puts(), 0);
+    timers.advance(1);
+    await until(() => puts() === 1, 'a quiet second after the mount');
+    k.writeFile('/vol/a', 'a');
+    timers.advance(999);
+    await wait(30);
+    k.writeFile('/vol/a', 'aa');
+    timers.advance(999);
+    await wait(30);
+    assert.equal(puts(), 1, 'a change puts it off');
+    timers.advance(1);
+    await until(() => puts() === 2, 'a quiet second after the last change');
+    // A change every 900 ms: quiet never comes, the fifth second does.
+    for (let i = 0; i < 5; i++) {
+      k.writeFile('/vol/b', `b${i}`);
+      timers.advance(900);
+      await wait(30);
+      assert.equal(puts(), 2, `${900 * (i + 1)} ms after the first change`);
+    }
+    k.writeFile('/vol/b', 'b5');
+    timers.advance(499);
+    await wait(30);
+    assert.equal(puts(), 2);
+    timers.advance(1);
+    await until(() => puts() === 3, 'five seconds after the first change');
+    assert.equal(v.status().pending, false);
+
+    // A commit that failed is tried again five seconds later.
+    const failing = new FaultyStore(new MemoryStore(), 1);
+    const timers2 = new FakeTimers();
+    const v2 = await mount(kernel(), failing, {}, timers2);
+    failing.armed = true;
+    timers2.advance(1000);
+    await until(() => v2.status().error !== null, 'failed');
+    assert.match(v2.status().error!, /^commit failed: store call 1 \(put layer\) failed$/);
+    timers2.advance(4999);
+    await wait(30);
+    assert.equal(failing.calls.length, 1);
+    timers2.advance(1);
+    await until(() => v2.status().gen === 1, 'tried again');
+    assert.equal(v2.status().error, null);
+
+    // Through the kernel's service: sync() commits, so do an unmount and a shutdown.
+    const k3 = createKernel(quiet);
+    const service = new KernelService(k3, () => {});
+    const store = new MemoryStore();
+    const info = await service.mountVolume('/home/user', store, { key: key(), compress: false });
+    assert.deepEqual([info.path, info.gen, info.layers], ['/home/user', 0, 0]);
+    k3.writeFile('/home/user/f', 'synced');
+    await service.sync();
+    assert.equal(service.volumeStatus('/home/user').gen, 1);
+    k3.writeFile('/home/user/g', 'unmounted');
+    await service.unmountVolume('/home/user');
+    assert.equal((await store.manifest()).gen, 2);
+    assert.equal(k3.vfs.listMounts().some((m) => m.path === '/home/user'), false);
+    await service.mountVolume('/home/user', store, { key: key(), compress: false });
+    k3.writeFile('/home/user/h', 'shut down');
+    await service.shutdown();
+    assert.equal((await store.manifest()).gen, 3);
+    const k4 = kernel();
+    k4.mkdirp('/home/user');
+    volumes.push(await mountVolume(k4, '/home/user', store, { key: key() }, new FakeTimers()));
+    for (const [p, data] of [['f', 'synced'], ['g', 'unmounted'], ['h', 'shut down']]) assert.equal(text(await k4.readFile(`/home/user/${p}`)), data);
+  });
+
+  it('keeps the store in a directory of the host: a put replaces a name whole, a get reads the file', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-volume-'));
+    try {
+      const store = hostDirVolumeStore(path.join(dir, 'store'));
+      assert.deepEqual(await store.list(), []);
+      assert.equal(await store.get('manifest'), null);
+      await store.put('manifest', new Blob(['one']));
+      await store.put('manifest', new Blob(['two']));
+      assert.equal(await (await store.get('manifest'))!.text(), 'two');
+      assert.deepEqual(fs.readdirSync(path.join(dir, 'store')), ['manifest'], 'nothing else left behind');
+      await store.delete(['manifest', 'layer-gone']);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(store.put('../x', new Blob(['x'])), /EINVAL/);
+      seed = 3;
+      const k = await imaged();
+      const v = await mount(k, store, { compress: true });
+      await change(k, 60);
+      await v.flush();
+      await change(k, 30);
+      await v.flush();
+      await check(store, await listing(v.fs.root), 'on the host');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -15,6 +15,8 @@ import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
 import { MemFile, MemFs } from './fs/memfs.ts';
+import { mountVolume, volumesOf, webLock, type Volume, type VolumeInfo, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
+import type { VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
@@ -638,24 +640,8 @@ export class KernelService {
    */
   async enablePersistence(storageKey: string, roots: string[] = DEFAULT_PERSIST_ROOTS): Promise<number> {
     if (this.persistence) throw new KError(E.BUSY, 'persistence is already enabled');
-    const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
-    if (locks) {
-      // Wait a moment rather than failing at once: after a reload, the
-      // previous page's box may not have been torn down yet.
-      const abort = new AbortController();
-      const timer = setTimeout(() => abort.abort(), 3000);
-      const acquired = await new Promise<boolean>((resolve) => {
-        locks
-          .request(`h5box:${storageKey}`, { signal: abort.signal }, () => {
-            resolve(true);
-            // Hold the lock for as long as this box lives.
-            return new Promise<void>(() => {});
-          })
-          .catch(() => resolve(false));
-      });
-      clearTimeout(timer);
-      if (!acquired) throw new KError(E.BUSY, `storage key "${storageKey}" is in use by another tab`);
-    }
+    // Held for as long as this box lives.
+    if (!(await webLock(`h5box:${storageKey}`, 3000))) throw new KError(E.BUSY, `storage key "${storageKey}" is in use by another tab`);
     const persistence = new Persistence(this.kernel, this.createPersistStore(storageKey), roots);
     const restored = await persistence.restore();
     persistence.start();
@@ -663,10 +649,40 @@ export class KernelService {
     return restored;
   }
 
-  /** Saves pending changes now. Resolves once they are durable. */
+  /** Saves pending changes now, the volumes' too. Resolves once they are durable. */
   async sync(): Promise<{ written: number; removed: number }> {
-    if (!this.persistence) return { written: 0, removed: 0 };
-    return this.persistence.sync();
+    const [saved] = await Promise.all([
+      this.persistence ? this.persistence.sync() : { written: 0, removed: 0 },
+      ...volumesOf(this.kernel).map((v) => v.flush()),
+    ]);
+    return saved;
+  }
+
+  // --- volumes ------------------------------------------------------------------------------
+
+  /** Mounts the volume `store` holds on `path`, made if missing (fs/volume.ts, docs/volumes.md). */
+  async mountVolume(path: string, store: VolumeStore, options: VolumeOptions): Promise<VolumeInfo> {
+    await mkdirs(this.kernel, path);
+    return (await mountVolume(this.kernel, path, store, options)).info;
+  }
+
+  /** The volume mounted on `path`. */
+  private volume(path: string): Volume {
+    const vfs = this.kernel.vfs;
+    const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
+    const v = m && volumesOf(this.kernel).find((v) => v.fs === m.sb);
+    if (!v) throw new KError(E.INVAL, `no volume is mounted on ${path}`);
+    return v;
+  }
+
+  volumeStatus(path: string): VolumeStatus {
+    return this.volume(path).status();
+  }
+
+  /** Commits what is left and unmounts the volume on `path`; EBUSY while something in the box uses it. */
+  unmountVolume(path: string): Promise<void> {
+    const vfs = this.kernel.vfs;
+    return this.volume(path).unmount((m) => [...this.handles.values()].some((f) => f.path && vfs.mountOf(f.path) === m));
   }
 
   // --- portals -------------------------------------------------------------------------
@@ -1028,8 +1044,10 @@ export class KernelService {
     f.unref();
   }
 
-  shutdown(): void {
+  /** Stops the box, once the volumes have committed what is left. */
+  async shutdown(): Promise<void> {
     this.persistence?.stop();
+    await Promise.all(volumesOf(this.kernel).map((v) => v.close()));
     for (const f of this.handles.values()) f.unref();
     this.handles.clear();
     this.kernel.stop();

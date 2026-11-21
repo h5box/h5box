@@ -239,7 +239,7 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
 }
 
 /** A layer's files whose contents are in an image below must lie within it: checked before anything changes. */
-function checkExtents(root: ImageEntry, below: ImageReader[]): void {
+export function checkExtents(root: ImageEntry, below: ImageReader[]): void {
   const walk = (e: ImageEntry): void => {
     if (e.b !== undefined && e.o! + e.s! > below[e.b].size) throw new KError(E.INVAL, `not a valid h5img image: bad extent of ${e.n}`);
     for (const c of e.c ?? []) walk(c);
@@ -277,6 +277,8 @@ export interface Laying {
   /** The image of the tree; `below`: a layer's lower images, for contents there (`b`). */
   reader: ImageReader;
   below: ImageReader[] | null;
+  /** Nodes and contents laid are the filesystem's own and charged to it (a volume's: volume.ts); else, as an image's, not. */
+  own?: boolean;
   /** An entry already there that stays as it is, whatever the tree has at its name. */
   keep?(existing: Inode): boolean;
   /** `inode` is `name` in `dir` (the top: itself and ''), its attributes set from the tree; `source`: a file's loader. */
@@ -299,7 +301,7 @@ export function imageLoader(reader: ImageReader, offset: number, size: number): 
  * files are lazy, read from the image when used. Returns the entries visited.
  */
 export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Laying): number {
-  const { reader, below, keep, placed, linked: named } = laying;
+  const { reader, below, own = false, keep, placed, linked: named } = laying;
   const inodes = new Map<number, Inode>();
   let count = 0;
 
@@ -324,13 +326,17 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
     }
   };
 
-  /** Puts `inode` in `dir` as `name`, in place of what was there. */
-  const place = (dir: MemDir, name: string, inode: Inode): void => {
+  /** Puts `inode` in `dir` as `name`, in place of what was there; `made`: a node new to the filesystem. */
+  const place = (dir: MemDir, name: string, inode: Inode, made: boolean): void => {
     const old = dir.entries.get(name);
     if (old) drop(dir, old);
     dir.entries.set(name, inode);
     if (inode.isDir) dir.nlink++;
     inode.dentry ??= { dir, name };
+    if (own && made) {
+      fs.chargeNode(inode, true);
+      if (inode instanceof MemFile) inode.settle();
+    }
   };
 
   const fill = (dir: MemDir, entry: ImageEntry): void => {
@@ -347,7 +353,7 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
       }
       const linked = e.i !== undefined ? inodes.get(e.i) : undefined;
       if (linked) {
-        place(dir, e.n, linked);
+        place(dir, e.n, linked, false);
         linked.nlink++;
         named?.(linked, dir, e.n);
         continue;
@@ -360,7 +366,7 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
             inode = existing;
             if (!e.k) attributes(inode, e, dir, e.n, null);
           } else {
-            place(dir, e.n, (inode = new MemDir(fs, e.m)));
+            place(dir, e.n, (inode = new MemDir(fs, e.m)), true);
             attributes(inode, e, dir, e.n, null);
           }
           fill(inode as MemDir, e);
@@ -383,7 +389,7 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
         default:
           continue; // checked when the index was read
       }
-      place(dir, e.n, inode);
+      place(dir, e.n, inode, true);
       attributes(inode, e, dir, e.n, source);
       if (e.i !== undefined) inodes.set(e.i, inode);
     }
@@ -427,7 +433,7 @@ function buildLocal(fs: MemFs, entry: ImageEntry, reader: ImageReader): MemDir {
   return top;
 }
 
-// --- trees of images from trees in memory (snapshot.ts) --------------------------------------
+// --- trees of images from trees in memory (snapshot.ts, volume.ts) ---------------------------
 
 /** What an entry has of a node's attributes: those of a record of it, or the node's own. */
 export interface EntryAttributes {
