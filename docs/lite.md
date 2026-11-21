@@ -217,8 +217,8 @@ agent 模块（[agent.md](agent.md)）：
   - 进程与终端：`processes`、`kill`、`terminate`、`signalTree`、`startCommand`、`endCommand`、`createTerminal`、`createCustomTerminal`。
   - 上限与用量：`usage`。
   - 流式文件与 Blob：`openFile`、`createFile`、`getFile`。
-  - 镜像、覆盖层、持久化：`installFiles`、`mountImage`、`readGitIndex`、`enablePersistence`、`sync`。
-  - `mount` 只认目录（上一节）：Blob（`files`）、OPFS 的路径（`opfs`；要挂 OPFS 就把 `navigator.storage.getDirectory()` 下的目录句柄当 `directory` 给）、Node 的宿主目录（`host`）、`local` 子目录、`git: true` 都以 `EOPNOTSUPP` 拒绝，消息说明是哪一项。
+  - 镜像、覆盖层、持久化：`installFiles`、`mountImage`、`readGitIndex`、`enablePersistence`、`sync`、`volumeStatus`。
+  - `mount` 只认目录（上一节）：Blob（`files`）、OPFS 的路径（`opfs`；要挂 OPFS 就把 `navigator.storage.getDirectory()` 下的目录句柄当 `directory` 给）、Node 的宿主目录（`host`）、持久卷（`volume`：层要内核来铺，[volumes.md](volumes.md)）、`local` 子目录、`git: true` 都以 `EOPNOTSUPP` 拒绝，消息说明是哪一项。
   - 快照：`snapshot`、`listSnapshots`、`restoreSnapshot`、`dropSnapshot`、`exportSnapshot`、`clone`。
   - Portal 与网络：`fetch`、`connect`、`enablePortals`、`stopPortal`、`capturePortal`、`share`。
 - 不返回 Promise 的方法同步抛出：`run`、`webSocket`、`onLimit`、`onPortal`、`onPortalClosed`、`onLog`。

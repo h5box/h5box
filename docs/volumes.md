@@ -1,7 +1,8 @@
 # 持久卷：box 自己的、跨刷新保留的文件系统
 
-> 状态：设计已定（2026-11-22）；第 1 步（内核里的卷）已实现，嵌入接口（`box.mount`）还没有。分步见文末，每步合入后更新“进度”。
-> 文中的接口名是目标形态，以合入的代码为准：内核一侧是 `src/kernel/fs/volume.ts`，存放接口 `src/shared/volume-store.ts`。
+> 状态：设计已定（2026-11-22）；第 1 步（内核里的卷）与第 2 步（嵌入接口）已实现。分步见文末，每步合入后更新“进度”。
+> 代码：内核一侧 `src/kernel/fs/volume.ts`；存放接口与经端口的协议 `src/shared/volume-store.ts`；页面一侧 `src/api/h5box.ts`
+> （`box.mount` 的 `type: 'volume'`、`volumeStatus`）与 IndexedDB 的存放实现 `src/api/volume-store.ts`。
 
 ## 为什么
 
@@ -26,8 +27,21 @@
 import { boot, indexedDbVolumeStore } from 'h5box';
 
 const box = await boot({ … });
-await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore('my-app-home'), key: 'home' });
+const info = await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore('my-app-home'), key: 'home' });
+// info: { path: '/root', fstype: 'volume', writable: 'always', files, directories, bytes }：卷里的全部（bytes 是内容，读没读进来都算）
+await box.volumeStatus('/root'); // { pending, gen, committedAt, layers, error }，见“语义”的“落盘失败”
+await box.sync();                // 连卷一起落盘，存好才返回；失败则拒绝（状态里有原因）
+await box.unmount('/root');      // 先落盘再卸；返回时存放处已有全部改动、key 已放开
 ```
+
+- 选项：`key`（必给，给卷起名）、`compress`、`size`（见下）。`mount` 的第三个参数里 `readOnly: true`、`writable: 'granted'`、
+  `git: true` 对卷不适用，给了就 `EINVAL` 并说明原因（卷是 box 自己的、只有一个 box 挂着，总是可写；模式与链接卷自己存着，没有
+  索引可读）；给的是默认值（`readOnly: false`、`writable: 'always'`、`git: false`）不算。`store` 不是有这四个方法的对象也 `EINVAL`。
+- 卸载：`box.unmount(path)`，与别的挂载同一个方法；卷先落盘、等它完成，落盘失败则卸载失败（卷照旧挂着）；有进程在里面工作、
+  开着里面的文件、里面还挂着别的，都 `EBUSY`，消息说出是什么挡着（“/root is in use: /root/skills is mounted inside it”、
+  “process 12 (sleep) works in it”）。
+- 精简 box（`fallback: 'lite'`）挂卷以 `EOPNOTSUPP`（即 Linux 的 `ENOTSUP`，同一个号 95）拒绝：层要内核来铺；`volumeStatus` 同样拒绝。
+- Node：`import { bootH5Box, hostDirVolumeStore } from 'h5box/node'`，`box.mount('/root', { type: 'volume', store: hostDirVolumeStore(dir), key })`。
 
 存放处由嵌入方给（用户决定）：一个只有四个方法的对象，放在嵌入方自己的页面里，h5box 把它服务给内核
 （frame 模式下也是；`Blob` 按引用传）。h5box 附带现成的实现（IndexedDB；Node 下是宿主的一个目录），也可以自己写：
@@ -47,10 +61,46 @@ interface VolumeStore {
 
 `key` 给卷起名，用来保证同一时刻只有一个 box 挂着它。选项 `compress`（默认 true，同快照导出）、`size`（卷的容量，默认同 tmpfs：4 GiB）。
 
-Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts`）：一个名字一个文件；`put` 先写到同目录的
+**存放处怎样到内核**（`shared/volume-store.ts` 的 `serveStore`、`portStore`）：浏览器里内核在 Worker，存放处留在页面：
+`box.mount` 开一个 MessageChannel，页面一端由 `serveStore` 接内核的调用（`list`、`get`、`put`、`delete` 四种请求，各带编号，
+应答是结果或存放处抛的错的 `name` 与 `message`），另一端随挂载调用交给内核，内核一侧是实现 `VolumeStore` 的端口客户端。
+`Blob` 原样结构化克隆（按引用，不转成字节）。页面不信任来的请求：名字要是字符串，数据要是 `Blob`，否则那次调用以 `TypeError`
+失败；`get` 给的东西克隆不了时那次调用以 `DataCloneError` 失败，不会挂着。存放处的错到了内核仍是那个名字与消息，状态和
+`sync()` 的错误里写成 `commit failed: QuotaExceededError: …`。frame 模式下端口直接交给 frame 里的内核 Worker（不经 frame 页面），
+存放处仍在嵌入方的页面与源上（IndexedDB 是嵌入方源的）；Web Lock 在内核所在的源（frame 的源）上。Node 下内核在同一线程，
+对象原样交给内核，不走端口。卷没了（`unmount()`、box 自己 `umount`、关停）内核一端发 `end` 并关端口，页面随之关掉自己一端；
+挂载被内核拒绝时页面当即关掉。
+
+**IndexedDB 的存放实现** `indexedDbVolumeStore(name)`（`src/api/volume-store.ts`，从 `h5box` 导出）：页面所在源上名为 `name` 的
+一个数据库，一张表 `blobs`，键是名字、值是 `Blob`。`put`、`delete` 各是一个读写事务（`durability: 'strict'`，引擎不认就忽略），
+事务 abort 即以事务的错误失败（如 `QuotaExceededError`），要么全成、要么没变；`get` 给存着的 `Blob`（浏览器把大的 Blob 存成文件，
+读的一方只 slice）；`list` 是 `getAllKeys`。连接在第一次用时打开，别处删库或升级（`versionchange`）、浏览器关了连接时放开，下次用时重开。
+没有 OPFS 的存放实现。
+
+Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts`，从 `h5box/node` 导出）：一个名字一个文件；`put` 先写到同目录的
 `.put-<随机>`、`fsync` 后改名盖上（整个替换），`get` 是 `fs.openAsBlob`（按片读），以 `.` 开头的名字不算存着的。
-内核一侧的入口是 `mountVolume(kernel, path, store, options)`，`KernelService` 上是 `mountVolume`、`unmountVolume`、
-`volumeStatus`，`sync()` 连卷一起落盘，`shutdown()` 先让各卷落盘再停；第 2 步从页面调它们。
+内核一侧的入口是 `mountVolume(kernel, path, store, options)`，`KernelService` 上是 `mountVolume`（store 是对象或端口）、
+`unmountVolume`（`unmount` 遇到卷也转给它）、`volumeStatus`，`sync()` 连卷一起落盘，`shutdown()` 先让各卷落盘再停。
+
+### 页面的生命周期
+
+- **自动做的**：有卷挂着时，box 所在的页面（frame 模式下是嵌入方页面）监听 `visibilitychange`（变成 `hidden`）与 `pagehide`，
+  各触发一次 `box.sync()`，不等结果；没有卷挂着时不挂这两个监听，最后一个卷没了（卸载、box 自己 `umount`、关停、box 停止）就摘掉。
+  页面转入后台（切标签页、最小化、手机上切走）通常还有时间做完一次提交（本机 Chromium：改一个小文件后转入后台，28 ms 提交完）。
+- **保证不了的**：关标签页、跳转、浏览器或系统结束页面时，提交可能来不及做完；丢的是最后一次提交之后的改动（一次提交要么全在、
+  要么全不在，存放处里不会留下半个）。
+- **嵌入方自己**要跳转、关 box 之前：`await box.sync()`（或 `await box.unmount(path)`）。`box.shutdown()` 也先等各卷落盘：
+  有卷挂着时它等内核对关停的应答（内核先落盘再停），至多 10 秒，到时仍没答就照旧结束 Worker，并以 `warn` 记一条日志
+  （`box.onLog` 收得到，控制台也有）；没有卷时同以前，发出关停后 300 ms 结束。
+- 自动的那次不报结果：要知道存上没有，嵌入方自己 `await box.sync()`，失败时 `volumeStatus().error` 说原因（如配额满）。
+
+### 卷里再挂目录
+
+- 卷的挂载点下面可以再挂别的（如 `/root` 是卷，`/root/skills` 挂嵌入方的目录）。里面挂的东西不进卷：卷只存它自己的内存文件
+  系统，挂载点那个目录本身在卷里（空的）。下次只挂卷时那里是个空目录，要的话再挂一次。
+- 卸载的次序是先里后外：里面还挂着时卸卷得 `EBUSY`（“/root is in use: /root/skills is mounted inside it”），卷照旧挂着、什么也没丢。
+- `unmount()` 返回意味着：最后一次落盘已经完成（存放处里有卸载前的全部改动），锁（Web Lock 与同一 JS 环境里的登记）已经放开，
+  别的页面或 box 可以立即挂同一个 `key` 并看到这些改动。落盘失败时 `unmount()` 失败，卷照旧挂着。
 
 ## 语义
 
@@ -63,8 +113,8 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
   环境里（Node 的多个内核）另有一张登记表，立即拒绝；之外的并发（另一台设备写同一个存放处）靠提交前核对清单发现：发现后
   这个卷不再落盘（`sync()` 以 `EBUSY` 失败，状态里的错误说明是哪一代清单），这次写进去的层删掉，记内核日志，内存里的照常可用。
 - **何时落盘**：有改动后安静 1 秒，或者距第一处未落盘的改动满 5 秒；`box.sync()`、卸载时立即落盘并等它完成，内核关停
-  （`KernelService.shutdown()`）也先落盘。`fsync` 不等落盘（数据在内存里，同现在）。关页或崩溃丢的是最后一次提交之后的改动；
-  一次提交要么全在、要么全不在。同一时刻只有一次提交，提交途中的改动算下一次的。
+  （`box.shutdown()`）也先落盘；页面转入后台或离开时立即落盘、不等（见“页面的生命周期”）。`fsync` 不等落盘（数据在内存里，同现在）。
+  关页或崩溃丢的是最后一次提交之后的改动；一次提交要么全在、要么全不在。同一时刻只有一次提交，提交途中的改动算下一次的。
 - **落盘失败**（存放处报错、配额满）：这一批改动并回未落盘的，5 秒后再试；状态能查到（`pending` 有无未落盘的改动、`gen` 与
   `committedAt` 最近一次提交、`error` 最近的错误，成功一次即清空），内核日志记 `warn`。卸载时落盘失败则卸载失败、卷照旧挂着。
 - **存放处坏了**（清单不是 JSON 或字段不对、层缺了、大小或摘要对不上、引用了不在它之前的层）：`mount()` 以 `EIO` 失败并说出
@@ -77,8 +127,8 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
   不因超出 `size` 而拒绝挂载，之后的写得 `ENOSPC`，删掉东西再写。
 - **信任**：卷里的内容与存放处同等可信。h5box 用摘要防损坏，防不了能改存放处的人；别把卷挂在放程序的目录上。挂载点不能是 `/`
   （`EINVAL`）。
-- **box 自己卸载**（`umount`）：同卸载，落盘后放锁；失败只记日志（挂载已没了）。套接字节点不存。
-- **精简 box** 不读镜像，挂不了卷（`ENOTSUP`）；两种 box 都要读的数据放目录挂载。
+- **box 自己卸载**（`umount`）：同卸载，落盘后放锁；失败只记日志（挂载已没了）。页面随之放开存放处。套接字节点不存。
+- **精简 box** 不读镜像，挂不了卷（`EOPNOTSUPP`，即 `ENOTSUP`）；两种 box 都要读的数据放目录挂载。
 - **不适合的**：反复改写的几百 MiB 的大文件（差异按整个文件记，每次落盘重写整份），这类放 OPFS 挂载（就地读写）。
 
 ## 存放的格式
@@ -140,7 +190,7 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 
 1. 内核里的卷：存放接口、清单、挂载、落盘、整体合并、锁、失败处理；Node 下的存放实现；随机改动的往返测试与各个断点的测试。
 2. 嵌入接口：`box.mount` 的 `type: 'volume'`、把页面里的存放处服务给内核（含 frame）、IndexedDB 的存放实现、`box.sync()`、
-   状态；三种浏览器的端到端测试；真实负载的数字（`npm ci`、2 万个文件）。
+   状态、关停等最后一次落盘、页面转入后台时落盘；三种浏览器的端到端测试；真实负载的数字（`npm ci`、2 万个文件）。
 3. 分级合并；已落盘的内容在内存紧时放掉（`fsBytes` 随之只计在内存里的部分）；大文件持续写入时的重写放大。
 4. `local` 子目录落到卷里，规则加排除，修父目录删除的缺陷。
 5. `persist` 的去留（要用户定）。
@@ -162,6 +212,34 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 对照快照的数字（[snapshots.md](snapshots.md)）：导出压缩 3.3 s、不压缩约 0.5 s；从层启动约 0.2 s、+38 MiB（含 shell）。
 卷的第一次落盘多了写盘（`fsync`）与读回索引；挂载后多占的是节点、加载器与“上次提交的样子”（每个目录的项、每个节点的名字）。
 
+浏览器：同一个夹具，`node tests/e2e/volume-bench.mjs`（先 `npm run build`；要 demo/apps）在 Chromium 153 里解进挂在 `/root` 的卷，
+存放处是 `indexedDbVolumeStore`；浏览器的数据目录在本容器的磁盘上（`$TMPDIR`，不是内存盘），IndexedDB 的用时随磁盘而变。
+重载页面后在新 box 里挂载；挂载前已有 3 层（挂载时复制的镜像 `/root`、解包、改 12 个文件）。本容器 4 核，单次运行，作量级参考。
+
+| | Chromium，压缩 | Chromium，不压缩 |
+| --- | --- | --- |
+| 解包进卷（卷就是内存文件系统） | 1.9 s | 1.8 s |
+| 第一次落盘 | 7.7 s，IndexedDB 里 60.1 MiB | 1.3 s，202.4 MiB |
+| 改 12 个文件后的落盘 | 23 ms，层 26.1 KiB | 15 ms，层 84.4 KiB |
+| 重载后挂载 / 到第一条命令（`ls`）跑完 | 162 / 366 ms | 107 / 295 ms |
+| 之后列出全部并算两个文件的摘要 / 读一遍全部 node_modules | 0.46 / 5.3 s | 0.39 / 4.0 s |
+
+压缩的第一次落盘比 Node 慢（7.7 s 对 4.0 s）：浏览器里是 3 个压缩 Worker 用 `CompressionStream`（`packer.web.ts`，核数减一、
+至多 4），Node 是原生 zlib 在 libuv 的线程池里；同一夹具的快照导出（压缩）在 Chromium 里也要 5.6 s（Node 3.3 s，[snapshots.md](snapshots.md)），
+卷另有写进 IndexedDB 与读回索引。没有拆开量各占多少。
+
+真实负载（`77-volumes.mjs` 的最后一步，Chromium 153，同上的数据目录，单次运行）：react-ts 模板的 `npm ci`（离线缓存，
+node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），先装进同一 box 的 `/tmp`，再装进挂在 `/work` 的卷。
+
+| | Chromium |
+| --- | --- |
+| `npm ci` 装进 `/tmp` / 装进卷 | 2.5 / 2.1 s（卷就是内存文件系统；后跑的那次更热，差别不是卷带来的） |
+| 之后 `box.sync()` | 0.84 s；这一层压缩后 9.2 MiB（之前一层是计时器提交的 package 文件） |
+| 重载页面后挂载 / 到第一条命令（`ls`、`find`）跑完 | 32 / 314 ms（后者含新 box 起第一个进程）；`MountInfo` 1390 个文件、40.0 MiB |
+| `node` 加载 react、react-dom、typescript（内容此时才从层里读） | 0.37 s |
+
+页面转入后台：改一个小文件后立刻转入后台，12 ms 后开始提交、28 ms 时提交完；同一处 `box.sync()` 一次 23 ms。
+
 ## 测试
 
 - `tests/unit/volume.test.ts`（Node，不需要 demo/apps；存放处在内存里，只供测试）：随机改动（写、追加、截短、删、建、改名
@@ -172,6 +250,22 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
   存放处报了失败其实存上的清单（下一次提交照常，那次删掉的文件不回来）；
   各种损坏得 `EIO` 且存放处不动，内容里坏一个字节读时 `EIO`；第一次挂载的复制、再挂载时文件不读、按大小计费、`ENOSPC`、
   `fsBytes`；安静 1 秒与满 5 秒（注入的时钟）、失败 5 秒后重试、`sync()`、卸载、关停；宿主目录的存放实现。
+  页面的存放处（同文件，内核在端口后面的 `H5Box`，同浏览器里不用 frame）：经端口的四种调用（`Blob` 原样、存放处的错带名字与
+  消息、不像样的请求以 `TypeError` 拒绝、克隆不了的结果以 `DataCloneError` 失败、`end`）；挂着时页面服务存放处，卸载、box 自己卸载、
+  被内核拒绝、关停后放开；关停等最后一次落盘（存放处每次 `put` 400 ms，比 300 ms 的宽限长：改之前失败）；内核不应答关停时 10 秒后
+  照旧结束并记 `warn`（模拟的时钟）；不适用的选项与不是存放处的对象 `EINVAL`；有卷时页面转入后台或 `pagehide` 落盘，没卷时不监听。
+- `tests/unit/lite.test.ts`：精简 box 挂卷以 `EOPNOTSUPP` 拒绝、`volumeStatus` 也拒绝。
+- `tests/integration/volume.test.ts`（Node，经公开的 `box`，宿主目录的存放处，要 demo/apps 的 BusyBox）：挂在 `/root`，shell 建的
+  文件、目录、符号链接、硬链接、FIFO、权限与修改时间，`box.sync()`、关停后新 box 挂同一个存放处逐项相同（关停前没提交的也在）；
+  `volumeStatus` 的各字段；同一个 key 第二个 box 挂得 `EBUSY`；进程在里面工作时卸载得 `EBUSY` 并说出是哪个进程；不适用的选项、
+  挂在 `/`、空 key `EINVAL`；卷里再挂宿主目录：里面的文件不进卷（新 box 只挂卷时那里是空目录），里面还挂着时卸卷 `EBUSY`
+  并说出是哪个挂载，先卸里面的再卸卷成功。
+- `tests/e2e/steps/77-volumes.mjs`（本机只跑了 Chromium；不用 Chromium 独有的接口）：IndexedDB 存放处挂 `/root`、写、`sync`、重载页面后
+  再挂内容相同；写 16 MB 随机内容后立刻关停，下一个 box 有它；同一浏览器的第二个页面挂同一个 key 得 `EBUSY`，第一个页面关掉后挂上；
+  一个页面的 `unmount()` 返回后另一个页面立刻挂上并看到刚写的；页面转入后台（改写 `visibilityState` 并派发事件）、不调 `sync()`，
+  在安静的 1 秒之内开始提交（存放处记下第一次 `put` 的时刻；计时器的提交不会早于改动后 1 秒），随后提交完；frame 模式的往返（存放处在嵌入方页面的源上）；`put` 抛 `QuotaExceededError` 时 `sync()` 失败、状态说出原因，
+  恢复后提交成功；精简 box 得 `EOPNOTSUPP`；`npm ci` 的真实负载（上文“数字”）。
+- `tests/e2e/volume-bench.mjs`：浏览器的基准（手动跑）。
 - `tests/unit/persist.test.ts`：只 chmod、chown、utimes 的改动由后台同步存下（补通知之前失败）。
 
 ## 进度
@@ -180,5 +274,8 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 - 第 1 步完成：内核里的卷（`src/kernel/fs/volume.ts`）、存放接口、Node 的存放实现、单元测试与基准；属性改动补上通知；
   铺层（`layEntries`）与从树生成条目（`nodeEntry`、`plainEntry`、`contentPiece`）由镜像挂载、`local` 子目录、快照导出与卷共用。
   整体合并删掉旧层不影响开着的文件：打开时内容已经读进内存（`Vfs.open`），实测在宿主目录的存放处上合并之后照常读出。
-  已知的边角：页面一侧关 box 时只等 300 ms（`WorkerLink.close`），内核里的最后一次
-  落盘可能来不及，第 2 步接嵌入接口时处理。
+- 第 2 步完成：`box.mount` 的 `type: 'volume'`、`box.volumeStatus()`；存放处经端口服务给内核（frame 模式也是）；`indexedDbVolumeStore`
+  （`h5box`）与 `hostDirVolumeStore`（`h5box/node`）；有卷时 `box.shutdown()` 等内核对关停的应答（至多 10 秒），页面转入后台或离开时
+  落盘；`box.unmount()` 在用时的 `EBUSY` 说出是什么挡着（`mountBusy` 给原因，卷与别的外部存储都是）；精简 box 拒绝。
+  测试在 Node 与 Chromium 上通过；Firefox、WebKit 合入时在工作站跑。`VolumeInfo` 去掉了：`mountVolume` 服务返回 `MountInfo`，
+  代数与层数看 `volumeStatus`。
