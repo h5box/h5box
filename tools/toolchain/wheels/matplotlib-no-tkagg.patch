@@ -1,0 +1,30 @@
+Matplotlib 3.11.2 without its Tk extension module: src/meson.build builds
+matplotlib.backends._tkagg on every platform but macOS's (it finds Tcl/Tk at
+run time). The box's python3 has no tkinter, so the TkAgg and TkCairo backends
+cannot be used there (import matplotlib.backends.backend_tkagg is
+ModuleNotFoundError: No module named '_tkinter', as before), and the module
+would be one more library in the wheel. The other backends are as they were:
+Agg, SVG, PDF and PS, the box having no display (matplotlib picks Agg).
+
+Applied with --fuzz=0 by tools/toolchain/wheels/matplotlib.sh.
+
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -89,17 +89,6 @@
+     'c_args': [f'-DMPL_DEVNULL=@devnull@'],
+     'cpp_args': [f'-DMPL_DEVNULL=@devnull@'],
+   },
+-  '_tkagg': {
+-    'subdir': 'matplotlib/backends',
+-    'sources': files(
+-      '_tkagg.cpp',
+-    ),
+-    'include_directories': include_directories('.'),
+-    # The dl/psapi libraries are needed for finding Tcl/Tk at run time.
+-    'dependencies': [
+-      pybind11_dep, agg_dep.partial_dependency(includes: true), dl, comctl32, psapi,
+-    ],
+-  },
+   '_tri': {
+     'subdir': 'matplotlib',
+     'sources': files(

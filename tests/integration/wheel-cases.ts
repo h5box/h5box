@@ -41,6 +41,7 @@ export const RECIPES: Record<string, string> = {
   fonttools: join(import.meta.dirname, '../../tools/toolchain/wheels/fonttools.sh'),
   packaging: join(import.meta.dirname, '../../tools/toolchain/wheels/packaging.sh'),
   pyparsing: join(import.meta.dirname, '../../tools/toolchain/wheels/pyparsing.sh'),
+  matplotlib: join(import.meta.dirname, '../../tools/toolchain/wheels/matplotlib.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
@@ -60,17 +61,18 @@ export const recipeFiles = (): { path: string; data: string }[] =>
 
 /**
  * A BusyBox shell script: pip installs `wheel` offline, with what it needs from the same directory
- * (pandas: numpy, python-dateutil, six; contourpy: numpy; pydantic: pydantic-core and three more) and what
- * the recipe's check() needs besides (its check_needs: pillow's numpy), the check runs, pip uninstalls all it
- * installed, and what site-packages and /usr/bin hold then is what they held before.
+ * (pandas: numpy, python-dateutil, six; contourpy: numpy; pydantic: pydantic-core and three more; matplotlib: ten)
+ * and what the recipe's check() needs besides (its check_needs: pillow's numpy, matplotlib's pandas), the check
+ * runs, pip uninstalls all it installed, and what site-packages and /usr/bin hold then is what they held before:
+ * empty directories aside, as pip leaves a namespace package's (matplotlib's mpl_toolkits; pip on Linux does too).
  */
 export const installCheckUninstall = (project: string, wheel: string): string => `set -e
-before=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
+before=$(find /usr/lib/python3.14/site-packages /usr/bin ! \\( -type d -empty \\) | sort)
 had=$(pip3 list --format=freeze 2>/dev/null)
 . ${RECIPE_DIR}/${project}.sh
 pip3 install -q --no-index --find-links ${BOX_WHEELS} ${BOX_WHEELS}/${wheel} \${check_needs:-}
 check
 pip3 uninstall -q -y $(pip3 list --format=freeze 2>/dev/null | grep -vxF "$had" | sed 's/==.*//')
-after=$(find /usr/lib/python3.14/site-packages /usr/bin | sort)
+after=$(find /usr/lib/python3.14/site-packages /usr/bin ! \\( -type d -empty \\) | sort)
 [ "$before" = "$after" ] || { echo "left after pip uninstall:"; echo "$after" | grep -vxF "$before"; exit 1; } >&2
 `;

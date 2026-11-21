@@ -213,6 +213,44 @@ EOF`,
     assert.equal(lines.slice(2).join('\n'), 'goes on 45\n');
   });
 
+  // matplotlib with pandas, Pillow and lxml in one process: what each step adds. Steps after the last of `fits`
+  // need more than 63 libraries (contourpy's, matplotlib's _tri and _qhull): a case of its own, off until a process
+  // takes more.
+  const together = (steps: [string, string][]) => `python3 - <<'EOF'
+import io, json, sys
+def libraries():
+    return len({f for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None) or "").endswith(".so")})
+seen = []
+for name, code in ${JSON.stringify(steps)}:
+    try:
+        exec(code, globals())
+        seen.append([name, libraries()])
+    except ImportError as e:
+        seen.append([name, str(e).rsplit(": ", 1)[-1]])
+print(json.dumps(seen))
+EOF`;
+  const fits: [string, string][] = [
+    ['import matplotlib.pyplot', 'import matplotlib.pyplot as plt'],
+    ['a PNG', 'fig, ax = plt.subplots(); ax.plot([1, 2, 3]); fig.savefig(io.BytesIO(), format="png")'],
+    ['pandas', 'import pandas as pd'],
+    ['DataFrame.plot', 'pd.DataFrame({"a": [1, 2]}, index=pd.date_range("2026-01-01", periods=2)).plot(ax=ax); fig.savefig(io.BytesIO(), format="png")'],
+    ['PIL.Image', 'import PIL.Image'],
+    ['lxml.etree', 'import lxml.etree'],
+  ];
+  const needsAll = !['matplotlib', 'pandas', 'lxml'].every((p) => wheels.has(p)) && 'no wheel of matplotlib, pandas or lxml';
+  it('matplotlib, pandas, PIL.Image and lxml.etree in one process: the libraries each step loads, within 63', { skip: needsAll }, async () => {
+    const out = await sh(t, together(fits));
+    console.log(`    ${out.trim()}`);
+    assert.deepEqual(JSON.parse(out), fits.map(([name], i) => [name, [8, 9, 61, 61, 61, 63][i]]));
+  });
+  it('matplotlib, pandas, PIL.Image and lxml.etree with contours and a triangulation: 66 libraries', { skip: needsAll || 'over the 63 libraries a process loads now' }, async () => {
+    const more: [string, string][] = [
+      ['contour', 'ax.contour([[1, 2], [3, 4]]); fig.savefig(io.BytesIO(), format="png")'],
+      ['triangulation', 'ax.triplot([0, 1, 0], [0, 0, 1]); fig.savefig(io.BytesIO(), format="png")'],
+    ];
+    assert.deepEqual(JSON.parse(await sh(t, together([...fits, ...more]))).slice(fits.length), [['contour', 64], ['triangulation', 66]]);
+  });
+
   // build.sh puts the modules' unchecked-hash .pyc into the wheels it builds (add_pyc); a program package from
   // before has none.
   // The packages (top-level directories) that have them.

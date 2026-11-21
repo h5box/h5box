@@ -1,10 +1,10 @@
-// numpy, pandas, pillow, lxml and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the program
-// package brings them in demo/apps/wheels, never committed): numpy into the demo's box and pip install, then import
-// numpy and compute; boxes booted from images with numpy, with numpy and pandas, with pillow, with lxml, and with
-// pydantic (its core in Rust) installed (mkrootfs --wheels), which import them right away. It reports the times of
-// the import (the first in a box, then again), the memory of the process, how many libraries it loads, and what the
-// image sends for booting and for the import. Skipped without python3 that loads extension modules, or without the
-// wheels.
+// numpy, pandas, pillow, lxml, matplotlib and pydantic in the browser, from their wheels (tools/toolchain/wheels/; the
+// program package brings them in demo/apps/wheels, never committed): numpy into the demo's box and pip install, then
+// import numpy and compute; boxes booted from images with numpy, with numpy and pandas, with pillow, with lxml, with
+// matplotlib, and with pydantic (its core in Rust) installed (mkrootfs --wheels), which import them right away. It
+// reports the times of the import (the first in a box, then again), the memory of the process, how many libraries it
+// loads, and what the image sends for booting and for the import. Skipped without python3 that loads extension
+// modules, or without the wheels.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -98,6 +98,29 @@ status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlin
 print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with XPath and XSLT")
 `;
 const RESULT_LXML = /^499500\.0 max 999 \(2, 15, 4\)\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with XPath and XSLT\n$/;
+/** The same for matplotlib: pyplot (the first time in a box it makes the font cache), a plot saved as PNG and read back. */
+const USE_MATPLOTLIB = `
+import io, sys, time
+t = time.perf_counter()
+import matplotlib.pyplot as plt
+ms = (time.perf_counter() - t) * 1000
+libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
+loaded = libs()
+t = time.perf_counter()
+fig, ax = plt.subplots(figsize=(4, 3), dpi=80)
+ax.plot([0, 1, 2, 3], [0, 1, 4, 9], "o-", label="x²")
+ax.set_title("h5box")
+ax.legend()
+b = io.BytesIO()
+fig.savefig(b, format="png")
+png = (time.perf_counter() - t) * 1000
+from PIL import Image
+im = Image.open(b)
+print(im.format, im.size, im.mode, plt.get_backend())
+status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
+print(f"import {ms:.0f} ms, PNG {png:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with a PNG")
+`;
+const RESULT_MATPLOTLIB = /^PNG \(320, 240\) RGBA agg\nimport (\d+) ms, PNG (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with a PNG\n$/;
 
 export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');
@@ -228,6 +251,15 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
         { pillow: { code: USE_PILLOW, result: RESULT_PILLOW }, lxml: { code: USE_LXML, result: RESULT_LXML } },
       );
       if (plain) assert.equal(figures.pillow.first, plain.first);
+    });
+  }
+
+  const MATPLOTLIB = 'matplotlib: a box booted from an image with it installed (and what it needs) imports pyplot right away and saves a PNG; what the image sends';
+  if (!wheelOf('matplotlib')) skip(MATPLOTLIB, 'no wheel of matplotlib in demo/apps/wheels (a program package before apps-d7m)');
+  else {
+    await step(MATPLOTLIB, async () => {
+      const figures = await imageBoxes({ matplotlib: ['matplotlib'] }, { matplotlib: { code: USE_MATPLOTLIB, result: RESULT_MATPLOTLIB } });
+      if (plain) assert.equal(figures.matplotlib.first, plain.first);
     });
   }
 
