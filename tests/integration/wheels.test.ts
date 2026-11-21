@@ -264,9 +264,11 @@ EOF`;
     ),
   ].sort();
   it(`the wheels' .pyc serve the first import: Python compiles none of their modules (${compiled.join(', ') || 'no wheel has them'})`, { skip: !compiled.length && 'no wheel with .pyc' }, async () => {
-    // A .pyc that Python wrote (in this import or the checks before) is newer than the image's files.
+    // A .pyc that Python wrote (in these imports or the checks before) is newer than the image's files. A process each:
+    // together they load more libraries than a process takes.
     const dirs = compiled.map((n) => `/usr/lib/python3.14/site-packages/${n}`);
-    const out = await sh(t, `python3 -c 'import ${compiled.join(', ')}' && find ${dirs.join(' ')} -name '*.pyc' -newer ${dirs[0]}/__init__.py | grep -v /tests/ | head -5; echo end`);
+    const out = await sh(t, `for m in ${compiled.join(' ')}; do python3 -c "import $m" || exit 1; done
+      find ${dirs.join(' ')} -name '*.pyc' -newer ${dirs[0]}/__init__.py | grep -v /tests/ | head -5; echo end`);
     assert.equal(out, 'end\n');
   });
 
