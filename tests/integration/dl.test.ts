@@ -14,7 +14,7 @@ import type { WorkerLike } from '../../src/kernel/platform.ts';
 import { installFile, run } from '../../src/node/index.ts';
 import { MAX_IO_BYTES } from '../../src/shared/channel.ts';
 import { E } from '../../src/shared/errno.ts';
-import { BAD_DIR, DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused, padded, syntheticLibrary, type DlCase } from './dl-cases.ts';
+import { BAD_DIR, DL_CASES, LIB_DIR, badFiles, checkCase, checkRefused, padded, registryEntries, syntheticLibrary, type DlCase } from './dl-cases.ts';
 import { boot, type TestKernel } from './helpers.ts';
 
 const LIBS = join(import.meta.dirname, '../programs/bin/dl');
@@ -256,7 +256,7 @@ describe('dynamic loading', () => {
     assert.match(limited.stdout, /^dlopen failed: \/tmp\/dlhold\/big\.so: no memory to hold the file \(errno 12\)$/m);
     assert.match(limited.stdout, /^still alive$/m);
     // Written again and again under new names and loaded, each file removed: the files take no room, what the
-    // kernel holds of them does, up to the limit (and not to 63 libraries of 4 MiB).
+    // kernel holds of them does, up to the limit (and not to as many libraries of 4 MiB as a process may load).
     t.kernel.writeFile('/tmp/dlhold/pad.so', syntheticLibrary({ padding: 4 * MIB }), 0o644);
     const refill = await run(t.kernel, {
       path: PROG,
@@ -297,18 +297,24 @@ describe('dynamic loading', () => {
     }
   });
 
-  it('at most 63 libraries; needed libraries at most 16 deep; paths shorter than 256 bytes', async () => {
-    t.kernel.mkdirp('/tmp/dlmany');
-    const many = Array.from({ length: 64 }, (_, i) => `/tmp/dlmany/l${i}.so`);
-    for (const p of many) t.kernel.writeFile(p, syntheticLibrary(), 0o644);
-    let r = await dltest(t, ['open', ...many]);
-    const loaded = r.stdout.split('\n').filter((l) => l.endsWith(': loaded'));
-    assert.equal(loaded.length, 63, r.stdout);
-    assert.match(r.stdout, /^open \/tmp\/dlmany\/l63\.so: \/tmp\/dlmany\/l63\.so: more than 63 libraries are loaded$/m);
+  it('a program of the libc from before h5box-toolchain:d7l (a registry of 64 entries) loads at most 63 libraries, as it did', async () => {
+    const program = new Uint8Array(readFileSync(join(LIBS, 'dlcap-reg64.wasm')));
+    assert.equal(registryEntries(program), 64);
+    assert.equal(registryEntries(new Uint8Array(readFileSync(join(LIBS, 'dltest.wasm')))), 256);
+    t.kernel.writeFile('/bin/dlcap-reg64', program, 0o755);
+    t.kernel.mkdirp('/tmp/dlcap');
+    const copies = Array.from({ length: 64 }, (_, i) => `/tmp/dlcap/v${i}.so`);
+    for (const p of copies) t.kernel.writeFile(p, new Uint8Array(readFileSync(join(LIBS, 'libver1.so'))), 0o644);
+    const r = await t.exec(['dlcap-reg64', ...copies], { timeoutMs: 60000 });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, 'dlcap: 63 loaded; then /tmp/dlcap/v63.so: more than 63 libraries are loaded\ndlcap: ver() of the 63 adds up to 63\n');
+  });
+
+  it('needed libraries at most 16 deep; paths shorter than 256 bytes', async () => {
     // A chain: d0 needs d1, ... d17.
     t.kernel.mkdirp('/tmp/dldeep');
     for (let i = 0; i < 18; i++) t.kernel.writeFile(`/tmp/dldeep/d${i}.so`, syntheticLibrary({ needed: i < 17 ? [`/tmp/dldeep/d${i + 1}.so`] : [] }), 0o644);
-    r = await dltest(t, ['open', '/tmp/dldeep/d1.so']);
+    let r = await dltest(t, ['open', '/tmp/dldeep/d1.so']);
     assert.match(r.stdout, /^open \/tmp\/dldeep\/d1\.so: loaded$/m);
     r = await dltest(t, ['open', '/tmp/dldeep/d0.so']);
     assert.match(r.stdout, /^open \/tmp\/dldeep\/d0\.so: \/tmp\/dldeep\/d17\.so: libraries need each other more than 16 deep$/m);

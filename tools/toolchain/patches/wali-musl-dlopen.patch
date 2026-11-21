@@ -18,7 +18,7 @@ diff --git a/src/internal/h5box_dl.h b/src/internal/h5box_dl.h
 new file mode 100644
 --- /dev/null
 +++ b/src/internal/h5box_dl.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,77 @@
 +// SPDX-License-Identifier: Apache-2.0 OR MIT
 +// Copyright 2026 The h5box Authors
 +//
@@ -31,8 +31,9 @@ new file mode 100644
 +// constructors. The runtime finds it through the main program's export
 +// __h5box_dl_registry and checks the magic, the version and every bound
 +// before using it: it is the program's memory, so a program that breaks it
-+// can only break itself. The runtime mirrors this layout; a change to it
-+// changes H5BOX_DL_VERSION.
++// can only break itself. The runtime takes max_libs and max_threads from the
++// registry and mirrors this layout for them; any other change to it changes
++// H5BOX_DL_VERSION. Entry 0 is the main program: 255 libraries at most.
 +
 +#ifndef H5BOX_DL_H
 +#define H5BOX_DL_H
@@ -41,7 +42,7 @@ new file mode 100644
 +
 +#define H5BOX_DL_MAGIC 0x6c643568u /* "h5dl" */
 +#define H5BOX_DL_VERSION 1
-+#define H5BOX_DL_MAX_LIBS 64
++#define H5BOX_DL_MAX_LIBS 256
 +#define H5BOX_DL_MAX_THREADS 64
 +#define H5BOX_DL_MAX_DEPS 15
 +#define H5BOX_DL_PATH_MAX 256

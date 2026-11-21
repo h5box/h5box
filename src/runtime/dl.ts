@@ -52,6 +52,12 @@ const VERSION = 1;
 const R_GEN = 8;
 /** `ack` in h5box_dl.h: here, the lock for committing entry 0 (0, or the tid holding it). */
 const R_LOCK = 12;
+/**
+ * How many entries the registry has, entry 0 the main program's: the libc's
+ * H5BOX_DL_MAX_LIBS, 64 up to h5box-toolchain:d6x and 256 since d7l. The
+ * entries come after the thread slots, of which there are `max_threads` (64;
+ * unused: the kernel does the handshake, kernel/dl.ts).
+ */
 const R_MAX_LIBS = 16;
 const R_MAX_THREADS = 20;
 /** The longest any thread's table has been (a failed load may have grown one): new libraries start past it. */
@@ -60,9 +66,9 @@ const R_TABLE_TOP = 24;
 const R_GLOBALS = 28;
 const R_THREADS = 32;
 const T_SIZE = 16;
-const MAX_THREADS = 64;
-const MAX_LIBS = 64;
-const R_LIBS = R_THREADS + T_SIZE * MAX_THREADS;
+/** The most entries a registry may have (RTLD_GLOBAL ranks have 16 bits: L_SCOPE), and thread slots. */
+const MAX_LIBS = 1 << 16;
+const MAX_THREADS = 1 << 16;
 const L_SIZE = 112 + 256;
 const L_KIND = 0;
 const L_MODE = 4;
@@ -81,7 +87,6 @@ const L_DEPS = 48;
 const L_CONTENT = 108;
 const L_PATH = 112;
 const PATH_MAX = 256;
-const REGISTRY_BYTES = R_LIBS + L_SIZE * MAX_LIBS;
 const KIND_MAIN = 1;
 const KIND_LIB = 2;
 const RTLD_GLOBAL = 0x100;
@@ -252,6 +257,9 @@ export class DynamicLinker {
   private readonly host: DlHost;
   /** Address of the registry; 0 until attach() found a good one. */
   private reg = 0;
+  /** Its entries: their number (R_MAX_LIBS) and where they start. */
+  private maxLibs = 0;
+  private libsAt = 0;
   /** Registry entries [0, gen) are loaded in this instance. */
   private gen = 0;
   private libs: (Lib | null)[] = [];
@@ -286,11 +294,16 @@ export class DynamicLinker {
     const reg = (g.value as number) >>> 0;
     const m = this.host.mem;
     m.refresh();
-    if (reg <= 0 || reg % 4 || reg + REGISTRY_BYTES > m.u8.length) return;
+    if (reg <= 0 || reg % 4 || reg + R_THREADS > m.u8.length) return;
     const i32 = m.i32;
     if (i32[reg >> 2] !== MAGIC || i32[(reg >> 2) + 1] !== VERSION) return;
-    if (i32[(reg + R_MAX_LIBS) >> 2] !== MAX_LIBS || i32[(reg + R_MAX_THREADS) >> 2] !== MAX_THREADS) return;
-    this.reg = reg;
+    // Its size, as the libc the program was built with has it: max_libs entries after max_threads thread slots.
+    const maxLibs = i32[(reg + R_MAX_LIBS) >> 2];
+    const maxThreads = i32[(reg + R_MAX_THREADS) >> 2];
+    if (maxLibs < 2 || maxLibs > MAX_LIBS || maxThreads < 0 || maxThreads > MAX_THREADS) return;
+    const libsAt = reg + R_THREADS + T_SIZE * maxThreads;
+    if (libsAt + L_SIZE * maxLibs > m.u8.length) return;
+    [this.reg, this.maxLibs, this.libsAt] = [reg, maxLibs, libsAt];
     if (kind === 'fork') {
       // Only the forking thread goes on in the child: nobody else holds the lock.
       Atomics.store(i32, (reg + R_LOCK) >> 2, 0);
@@ -311,12 +324,12 @@ export class DynamicLinker {
   }
 
   private l(i: number, field: number): number {
-    return (this.reg + R_LIBS + i * L_SIZE + field) >> 2;
+    return (this.libsAt + i * L_SIZE + field) >> 2;
   }
 
   private committed(): number {
     const n = Atomics.load(this.host.mem.i32, (this.reg + R_GEN) >> 2);
-    if (n < 0 || n > MAX_LIBS) this.host.fault(`the registry of loaded libraries is corrupt (gen ${n})`);
+    if (n < 0 || n > this.maxLibs) this.host.fault(`the registry of loaded libraries is corrupt (gen ${n})`);
     return n;
   }
 
@@ -574,7 +587,7 @@ export class DynamicLinker {
 
   private entryPath(i: number): string {
     const u8 = this.host.mem.u8;
-    const p = this.reg + R_LIBS + i * L_SIZE + L_PATH;
+    const p = this.libsAt + i * L_SIZE + L_PATH;
     let end = u8.indexOf(0, p);
     if (end < 0 || end > p + PATH_MAX) end = p + PATH_MAX;
     return new TextDecoder().decode(u8.slice(p, end));
@@ -660,7 +673,7 @@ export class DynamicLinker {
     const deps: number[] = [];
     for (const need of c.dylink.needed) deps.push(this.open(need, mode, search, ownRunPath, depth + 1, attempt));
     const index = this.committed();
-    if (index >= MAX_LIBS) throw new LoadError(`${path}: more than ${MAX_LIBS - 1} libraries are loaded`);
+    if (index >= this.maxLibs) throw new LoadError(`${path}: more than ${this.maxLibs - 1} libraries are loaded`);
     const pathBytes = utf8.encode(path);
     if (pathBytes.length >= PATH_MAX) throw new LoadError(`${path}: path too long`);
     // Its data: an anonymous mapping of its own (counted against the process's memory, copied by fork).
@@ -691,7 +704,7 @@ export class DynamicLinker {
     i32[e(L_NDEPS)] = deps.length;
     deps.forEach((dep, k) => (i32[e(L_DEPS) + k] = dep));
     i32[e(L_CONTENT)] = id;
-    m.u8.set(pathBytes, this.reg + R_LIBS + index * L_SIZE + L_PATH);
+    m.u8.set(pathBytes, this.libsAt + index * L_SIZE + L_PATH);
     let lib: Lib;
     try {
       lib = this.instantiate(index, path, c, memoryBase, deps, 'new');

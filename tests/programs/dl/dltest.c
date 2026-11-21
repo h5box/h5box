@@ -8,8 +8,8 @@
 // binary is committed as tests/programs/bin/dl/dltest.wasm, the libraries
 // next to it as *.so (build.sh, from the repository root):
 //
-//   SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 \
-//     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl c
+//   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:d7l tools/toolchain/run.sh \
+//     env SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz sh tests/programs/dl/build.sh out/dl c
 //   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
 //     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl rust
 //   sh tests/programs/dl/build.sh out/dl prepare
@@ -42,6 +42,7 @@
 //   dltest hold LIB BAD         the same, with what the kernel holds of LIB: loaded, in a child, after BAD
 //   dltest refill SRC DIR N     N times: SRC copied to DIR, loaded, removed (until the memory limit)
 //   dltest again LIB N          N times dlopen(LIB), which fails after mapping its data: nothing stays
+//   dltest lots LIB DIR N       N copies of LIB loaded up to the limit, called; threads and fork with them all
 //   dltest bench LIB N REPS     time LIB's sqlbench(N), REPS times
 //   dltest calls LIB N          what a call between the program, a library and the libc costs
 //   dltest rust LIB             a Rust cdylib built as a shared library
@@ -908,6 +909,124 @@ static int again(const char *lib, int n) {
   return 0;
 }
 
+// --- many libraries -------------------------------------------------------------
+
+// N copies of LIB (libbasic.so) as DIR/l<i>.so, made where missing: different
+// files, so each is a library of its own, with its own data. They are loaded
+// and called (lib_set_data(1000 + i)) until dlopen() fails at the registry's
+// limit, with a message, and the process goes on. Then a thread that waited
+// all along, a thread started now and a forked child call each of them. Last,
+// each is closed: dlclose() unloads nothing (docs/dynamic-loading.md, 第 6
+// 条), so they stay usable, one opened again is the same, and closing them
+// makes no room for another.
+static int lots_n;
+static int (*lots_get[1024])(void);
+static void *lots_h[1024];
+static int lots_go;
+static _Atomic int lots_ready;
+
+static int lots_wrong(void) {
+  int bad = 0;
+  for (int i = 0; i < lots_n; i++) bad += lots_get[i]() != 1000 + i;
+  return bad;
+}
+
+static void *lots_waiter(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&tm);
+  atomic_store(&lots_ready, 1);
+  while (!lots_go) pthread_cond_wait(&tc, &tm);
+  pthread_mutex_unlock(&tm);
+  return (void *)(intptr_t)lots_wrong();
+}
+
+static void *lots_thread(void *arg) {
+  (void)arg;
+  return (void *)(intptr_t)lots_wrong();
+}
+
+// A thread started now calls each library: the ms from its start to its join, -1 if one was wrong.
+static double lots_spawn(void) {
+  pthread_t t;
+  void *r;
+  double t0 = now_ms();
+  pthread_create(&t, 0, lots_thread, 0);
+  pthread_join(t, &r);
+  return r ? -1 : now_ms() - t0;
+}
+
+// A forked child calls each library: the ms from fork() to waitpid(), -1 if one was wrong.
+static double lots_fork(void) {
+  fflush(stdout);
+  double t0 = now_ms();
+  pid_t p = fork();
+  if (p == 0) _exit(lots_wrong() ? 1 : 0);
+  int st = 0;
+  waitpid(p, &st, 0);
+  return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? now_ms() - t0 : -1;
+}
+
+static int lots(const char *lib, const char *dir, int n) {
+  if (n > 1024) n = 1024;
+  mkdir(dir, 0755);
+  double fork0 = lots_fork(), thread0 = lots_spawn();
+  pthread_t w;
+  pthread_create(&w, 0, lots_waiter, 0);
+  while (!atomic_load(&lots_ready)) sleep_ms(5);
+  vmlines("before");
+  double at[4] = {0};
+  char path[512] = "", first[512] = "";
+  int full = 0;
+  for (int i = 0; i < n; i++) {
+    snprintf(path, sizeof path, "%s/l%d.so", dir, i);
+    if (access(path, F_OK) && copy(lib, path)) {
+      printf("FAIL copy %s\n", path);
+      return ++failures;
+    }
+    double t0 = now_ms();
+    void *h = dlopen(path, RTLD_NOW);
+    double ms = now_ms() - t0;
+    if (!h) {
+      printf("lots: %d loaded; then %s\n", lots_n, dlerror());
+      full = 1;
+      break;
+    }
+    if (!i) strcpy(first, path);
+    FN(void (*)(int), h, "lib_set_data")(1000 + i);
+    lots_h[lots_n] = h;
+    lots_get[lots_n++] = FN(int (*)(void), h, "lib_get_data");
+    if (lots_n == 1) at[0] = ms;
+    if (lots_n == 63) at[1] = ms;
+    if (lots_n == 200) at[2] = ms;
+    at[3] = ms;
+  }
+  vmlines("after");
+  printf("lots: dlopen of the 1st %.2f ms, the 63rd %.2f ms, the 200th %.2f ms, the last (%d) %.2f ms\n", at[0], at[1], at[2], lots_n, at[3]);
+  CHECK("each library has its own data", lots_wrong() == 0);
+  pthread_mutex_lock(&tm);
+  lots_go = 1;
+  pthread_cond_broadcast(&tc);
+  pthread_mutex_unlock(&tm);
+  void *r;
+  pthread_join(w, &r);
+  CHECK("a thread that waited all along calls each of them", r == 0);
+  double thread1 = lots_spawn(), fork1 = lots_fork();
+  CHECK("a thread started now calls each of them", thread1 >= 0);
+  CHECK("a forked child calls each of them", fork1 >= 0);
+  printf("lots: a thread started and joined %.1f ms with %d libraries, %.1f ms with none\n", thread1, lots_n, thread0);
+  printf("lots: fork, exit and wait %.1f ms with %d libraries, %.1f ms with none\n", fork1, lots_n, fork0);
+  int closed = 0;
+  for (int i = 0; i < lots_n; i++) closed += dlclose(lots_h[i]) == 0;
+  CHECK("each library closed is still there and called", closed == lots_n && lots_wrong() == 0);
+  CHECK("one closed and opened again is the same", !lots_n || dlopen(first, RTLD_NOW) == lots_h[0]);
+  if (full) {
+    void *h = dlopen(path, RTLD_NOW);
+    printf("lots: after closing them all, %s: %s\n", path, h ? "loaded" : dlerror());
+    CHECK("closing them made no room for another", !h);
+  }
+  return failures;
+}
+
 static int bench(const char *lib, int n, int reps) {
   double t0 = now_ms();
   void *h = open_lib(lib);
@@ -1019,6 +1138,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(c, "hold")) return hold(a, argc > 3 ? argv[3] : "");
   else if (!strcmp(c, "refill")) return refill(a, argc > 3 ? argv[3] : "/tmp", argc > 4 ? atoi(argv[4]) : 70);
   else if (!strcmp(c, "again")) return again(a, argc > 3 ? atoi(argv[3]) : 20);
+  else if (!strcmp(c, "lots")) r = lots(a, argc > 3 ? argv[3] : "/tmp/dllots", argc > 4 ? atoi(argv[4]) : 256);
   else if (!strcmp(c, "scope")) r = scope(a);
   else if (!strcmp(c, "bench")) r = bench(a, argc > 3 ? atoi(argv[3]) : 20000, argc > 4 ? atoi(argv[4]) : 3);
   else if (!strcmp(c, "calls")) r = calls(a, argc > 3 ? atoi(argv[3]) : 1000000);

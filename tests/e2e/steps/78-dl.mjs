@@ -39,6 +39,8 @@ export default async function ({ page, step, assert, has, capture }) {
         assert.equal(problem, null, `${problem}\n${r.out}`);
         const dlopen = /^bench: dlopen ([\d.]+) ms$/m.exec(r.out);
         console.log(`  ${Math.round(performance.now() - t0)} ms${dlopen ? `, dlopen of libsqlite.so (1.1 MB) ${dlopen[1]} ms` : ''}`);
+        // 255 libraries: dlopen of some of them, a thread and a fork with them all.
+        for (const l of r.out.match(/^lots: (dlopen|a thread|fork).*$/gm) ?? []) console.log(`  ${l}`);
       });
     }
 

@@ -6,6 +6,8 @@
 
 export const LIB_DIR = '/opt/dl';
 export const BAD_DIR = '/tmp/dlbad';
+/** Where dltest lots puts its copies of libbasic.so. */
+export const LOTS_DIR = '/tmp/dllots';
 
 export interface DlCase {
   name: string;
@@ -39,7 +41,34 @@ export const DL_CASES: DlCase[] = [
     expect: [/^ok longjmp inside the library out of a function called through its table: 5$/m, /^fork: ok$/m],
   },
   { name: 'dl: the larger library (SQLite)', args: ['bench', lib('libsqlite.so'), '2000', '2'], expect: [/^bench: dlopen [\d.]+ ms$/m, /^bench: sqlbench\(2000\) = -718041488 in/m] },
+  {
+    name: 'dl: 255 libraries in a process, each called; the 256th is refused; a waiting thread, a new thread and a forked child call them all; dlclose() frees no entry',
+    args: ['lots', lib('libbasic.so'), LOTS_DIR, '256'],
+    expect: [
+      new RegExp(`^lots: 255 loaded; then ${LOTS_DIR}/l255\\.so: more than 255 libraries are loaded$`, 'm'),
+      /^ok each library has its own data$/m,
+      /^ok a thread that waited all along calls each of them$/m,
+      /^ok a thread started now calls each of them$/m,
+      /^ok a forked child calls each of them$/m,
+      // dlclose() unloads nothing: the entries stay.
+      /^ok closing them made no room for another$/m,
+      /^lots: 0 failure\(s\)$/m,
+    ],
+  },
 ];
+
+/**
+ * How many entries the registry of loaded libraries has in a program (h5box_dl.h: max_libs, the main program's
+ * among them), from its header in the program's data; null if it is not there in one piece.
+ */
+export function registryEntries(program: Uint8Array): number | null {
+  // magic "h5dl", version 1, gen 0, ack 0, then max_libs.
+  const head = [0x68, 0x35, 0x64, 0x6c, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = program.indexOf(head[0]); i >= 0 && i + head.length + 4 <= program.length; i = program.indexOf(head[0], i + 1)) {
+    if (head.every((b, k) => program[i + k] === b)) return new DataView(program.buffer, program.byteOffset + i + head.length, 4).getInt32(0, true);
+  }
+  return null;
+}
 
 /** A file to refuse, the message dlerror() must have. */
 export interface BadFile {

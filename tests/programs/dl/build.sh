@@ -1,16 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 # Builds the dynamic-loading test program and its libraries
-# (tests/integration/dl.test.ts). From the repository root, in three steps:
+# (tests/integration/dl.test.ts). From the repository root, in four steps:
 #
-#   SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:w13 \
-#     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl c
+#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:d7l tools/toolchain/run.sh \
+#     env SQLITE_TARBALL=/work/<dir>/sqlite-autoconf-3540100.tar.gz sh tests/programs/dl/build.sh out/dl c
 #   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=/work/.cargo-home' \
 #     tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl rust
+#   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:d6x tools/toolchain/run.sh sh tests/programs/dl/build.sh out/dl reg64
 #   sh tests/programs/dl/build.sh out/dl prepare        # on the host, with Node: tools/prepare-wasm.mjs
 #
-# c and rust write the linked files to <out>; prepare writes the prepared ones
-# to tests/programs/bin/dl/ (dltest.wasm and *.so; committed). A subdirectory:
+# c, rust and reg64 write the linked files to <out>; prepare writes the prepared
+# ones to tests/programs/bin/dl/ (dltest.wasm, *.so and dlcap-reg64.wasm, the
+# program of a libc whose registry has 64 entries: dlcap.c; committed). A subdirectory:
 # tools/mkrootfs.mjs puts the programs of tests/programs/bin itself into every
 # image, and these are for the tests alone, which put them into their box.
 set -eu
@@ -70,10 +72,15 @@ rust)
   cp "$out/obj/rust/target/$t/release/dlprobe.wasm" "$out/librsprobe.so"
   ls -l "$out/librsprobe.so"
   ;;
+reg64)
+  wali-cc -O2 -Wl,--export=__h5box_dl_registry -Wl,--growable-table -o "$out/dlcap-reg64.wasm" "$src/dlcap.c"
+  ls -l "$out/dlcap-reg64.wasm"
+  ;;
 prepare)
   bin=tests/programs/bin
   mkdir -p "$bin/dl"
   node tools/prepare-wasm.mjs "$out/dltest.wasm" "$bin/dl/dltest.wasm" -O
+  if [ -f "$out/dlcap-reg64.wasm" ]; then node tools/prepare-wasm.mjs "$out/dlcap-reg64.wasm" "$bin/dl/dlcap-reg64.wasm" -O; fi
   for f in "$out"/*.so; do
     n=$(basename "$f")
     case "$n" in
@@ -83,7 +90,7 @@ prepare)
   done
   ;;
 *)
-  echo "usage: build.sh <out> c|rust|prepare" >&2
+  echo "usage: build.sh <out> c|rust|reg64|prepare" >&2
   exit 2
   ;;
 esac
