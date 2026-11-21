@@ -374,6 +374,14 @@ describe('dynamic loading: the kernel holds the libraries', () => {
     await runCase(t, DL_CASES[3]);
     assert.deepEqual(phases(), { compile: 6, replay: 7 });
   });
+
+  it('a process that loaded 255 libraries leaves them compiled for the next one', async () => {
+    const lots = DL_CASES.find((c) => c.args[0] === 'lots')!;
+    await runCase(t, lots);
+    const first = phases().compile;
+    await runCase(t, lots);
+    assert.equal(phases().compile, first, 'the second process compiled none of its 255 libraries');
+  });
 });
 
 function lib(n: string): string {

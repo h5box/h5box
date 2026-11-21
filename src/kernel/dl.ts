@@ -47,8 +47,11 @@ export const DL_REGISTRY = '__h5box_dl_registry';
 export const MAX_LIBRARY_FILE = 256 << 20;
 /** How long dlopen() waits for the other threads of its process (ms). */
 export const SYNC_MS = 2000;
-/** Content no process holds, kept for the next one: at most this many, and bytes. */
-const MAX_SPARE = 64;
+/**
+ * Content no process holds, kept for the next one: at most this many (all a process may have loaded:
+ * h5box_dl.h has room for 255 libraries), and bytes.
+ */
+const MAX_SPARE = 256;
 const MAX_SPARE_BYTES = 64 << 20;
 
 interface Content {
