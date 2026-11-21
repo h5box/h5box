@@ -546,7 +546,7 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
 | 2 运行时装载器（已做，见下） | `src/runtime/dl.ts`、`dylink.ts`（由原型来）；`process.ts`（`load` 后挂上、导入前后的 `in_call` 与追赶、`signal_poll`、fork 的状态、`side_depth` 拒绝、线程退出）；`wali/syscalls.ts`（四个导入）；内核记每个进程装过的库并缓存编好的模块，经 `StartMessage` 给新线程与子进程（省重读重编，文件被换掉也不受影响）；`workerpool.ts`（装过带异常标签的库的 Worker 不复用）；`tools/prepare-wasm.mjs`（主程序导出 Asyncify 状态、侧模块的两种做法） | `tests/programs/dl/`（在镜像里编、提交产物，同 `musl-hello.wasm`）与 `tests/integration/dl.test.ts` 跑原型的全部用例；浏览器步骤在 Chromium、Firefox 过，WebKit 记录；没有登记表的程序行为与开销不变（`wrap` 里只多一次判断，量 `/opt/tests/bench`） | 4–5 天 |
 | 3 Python 带动态装载（已做，见下） | `build-python.sh`（dlopen、`LINKFORSHARED`、调用跳板 `patches/python-wali-trampoline.patch`、平台三元组补丁让 `EXT_SUFFIX` 带 `wasm32-linux-muslwali`、产出 `python3-dev.tar.gz`）；`tools/toolchain/python-cross.sh`（目标解释器的包装：sysconfig、头文件，给 setuptools、meson、maturin 用）；`tests/integration/python.test.ts` | 现有 Python 用例全过；新用例 import 提交在夹具里的 `xxlimited`、`regex`、`markupsafe`（plain 与 Asyncify 两种），线程、fork、subprocess；体积与启动时间写进本文 | 2–3 天 |
 | 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy、pandas、Pillow、lxml 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
-| 5 C++ 异常（已做，见下） | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
+| 5 C++ 异常（已做；kiwisolver、contourpy、matplotlib 已做，见下） | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展（已做，见下） | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
 | 7 一个进程 255 个库（已做，见下） | `patches/wali-musl-dlopen.patch`（登记表 256 格）；`src/runtime/dl.ts`（格数从登记表读、重放时表一次长够）；`src/kernel/dl.ts`（留给下一个进程的库 256 份）；重编 `python3.wasm` 与 `dltest.wasm` | 200 个以上的库各调一次、线程与 fork 照用、第 256 个被拒；四个包的扩展全部 import；旧 libc 编的程序仍是 63 个 | 1 天 |
 
@@ -794,8 +794,9 @@ plain 与 Asyncify 两种）。
   sha256；`asyncify`；`build()`；装好后在盒里跑的 `check()`）。`c` 步在 `h5box-toolchain:w13` 里：缺的源码下载、全部核对 sha256，
   `python-cross.sh` 做目标解释器、构建工具 `--no-index --no-deps` 装进去，`build()` 经 `pip wheel --no-build-isolation` 出 wheel（输出全进
   `pip-wheel.log`，wasm-ld 报 signature mismatch 即失败）；`prepare` 步在宿主上（只要 Node）重打、校验。meson 的 cross file 是模板
-  `meson-cross.ini`。纯 Python 的包（python-dateutil、six）配方只写 `wheel="<地址> <sha256>"`：取项目在 PyPI 上发布的 wheel 原样
-  （各平台同一个，自己编只多出构建工具、产物不变），下载、核对、拷进输出目录、`check`，不起镜像。
+  `meson-cross.ini`。纯 Python 的包（python-dateutil、six 等）配方只写 `wheel="<地址> <sha256>"`：取项目在 PyPI 上发布的 wheel
+  （各平台同一个，自己编只多出构建工具、产物不变），下载、核对，`c` 步在镜像里给它加上 `.pyc`（下面的 `add_pyc`，11-21 起；除多出的
+  `.pyc` 与它们在 `RECORD` 里的行外与发布的逐项相同），`prepare` 步拷进输出目录、`check`。
 - **重打与校验**（`tools/wheels.mjs`，zip 的读写只用 Node 自带的 zlib）：`repack` 把每个 `.so` 过 `prepare-wasm -O`（配方说 `asyncify=yes`
   时加 `--side-asyncify`），只重写这些 `.so` 与 `RECORD`，别的条目连压缩后的字节、次序、时间、属性都照抄：同一个 wheel 两次重打逐字节
   相同。`check` 查标签（有一个是盒里 pip 认的 48 个之一：`py2.py3-none-any` 展开成两个，pip 认一个就装）、`RECORD`（每个文件的
@@ -845,8 +846,8 @@ plain 与 Asyncify 两种）。
 | PyYAML（带 libyaml 0.2.5） | 6.0.3 | 219,101（123,877） | `_yaml` 325,876 → 276,039 | 208,013、50（121,077、30） |
 | numpy | 2.5.5 | 6,813,219（5,276,651） | 19 个 9,258,344 → 8,007,955 | 6,451,384、1,242（4,988,371、1,044；内容 20.8 MB） |
 | pandas | 3.1.1 | 12,882,172（8,867,198） | 45 个 17,273,914 → 14,406,825 | 连同下两行 12,300,636、2,111（8,435,298、1,763；内容 39.8 MB） |
-| python-dateutil（纯 Python） | 2.9.0.post0 | 229,892 | — | 见上一行 |
-| six（纯 Python） | 1.17.0 | 11,050 | — | 见上一行 |
+| python-dateutil（纯 Python） | 2.9.0.post0 | 368,119（229,892） | — | 见上一行 |
+| six（纯 Python） | 1.17.0 | 29,525（11,050） | — | 见上一行 |
 
 （工作站 16 线程：numpy 编 16 s、预处理 25 s；pandas 编 27 s、连预处理 57 s；regex、markupsafe、PyYAML 各几秒。镜像是演示的那份，
 apps-w15 的程序，47,738,268 字节、3,441 个条目；四个一起多 5,377,663 字节、1,106 个条目；numpy 的数字是 intp 补丁之前的 wheel 量的，
@@ -1078,7 +1079,8 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 **wheel 里的 `.pyc`（默认带）**：`build.sh` 的 `c` 步用构建机的 Python（与盒里同为 3.14.10，字节码相同）把 wheel 里的模块编成
 unchecked-hash 的 `.pyc`（同 `python3-lib.tar.gz` 的标准库），放进各自的 `__pycache__`、列进 `RECORD`；`tests/` 下的不编；`PYC=no` 不加。
 `wheels.mjs check` 查它们（在 `__pycache__` 里、旁边有 `.py`、3.14 的魔数、unchecked-hash）。镜像路第一次 import 不再编译、不往盒里写
-`.pyc`；盒里 pip 装时照旧自己再编一遍（pip 的默认），装、卸照常。带上 `.pyc` 编两次仍逐字节相同。量的（Node 是本机、新盒；“取了”是
+`.pyc`；盒里 pip 装时照旧自己再编一遍（pip 的默认），装、卸照常。带上 `.pyc` 编两次仍逐字节相同。11-21 起纯 Python 的 wheel（取发布的
+那个）也这样加，十个各编两次逐字节相同，字节数见第 5 步的 matplotlib 一段。量的（Node 是本机、新盒；“取了”是
 `python3 -c pass` 之后那次 import 向镜像要的）：
 
 | | 不带 | 带 |
@@ -1227,13 +1229,101 @@ meson-python 加 pybind11 3.1.0，`-Dcpp_args`、`-Dcpp_link_args` 给 `-fwasm-e
 布局、挪编辑变量，求解器抛的六种冲突各成对应的 Python 异常；contourpy 用四种算法（threaded 用两个线程）画抛物面的等高线，C++ 里的四种
 检查各成 `ValueError`。本机 Node 的盒里装、跑 `check()`、卸干净：12.7 s、26.6 s（contourpy 连同 numpy）。程序包 `w10/apps-d6x.tgz` =
 `apps-d5.tgz` 加这两个 wheel，`wheels/SHA256SUMS` 跟上（72,564,614 字节，sha256 `c0fef2ea…3ee5`），别的 59 个文件与 `apps-d5.tgz` 的逐字节
-相同。matplotlib 本身、numpy 与 pandas 改回带异常都没做。
+相同。numpy 与 pandas 改回带异常没做；matplotlib 见下。
 
 工作站整套回归两轮，都是：类型检查过；单元 660/0；集成 1069/0（跳过的 2 条与 `main` 相同）；Chromium 336/0；Firefox 334/0；不带程序包的
 Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `ENOMEM`）。`79-cxx` 的 14 步三家都过（WebKit 也过），`45-python` 里 pybind11
 那一组三家都过。7483bbd（程序包的第一版，kiwisolver 还没有 `-DNDEBUG`；`results/d6x-7483bbd-1121-071359`，713 s，集成这一道 633 s）；
 补上 `-DNDEBUG`、重出程序包之后的 e8e06fb（程序包 `w10/apps-d6x.tgz`，`results/d6x-e8e06fb-1121-075059`，710 s，集成这一道 635 s；之前几轮
 628–631 s；其中 kiwisolver、contourpy 的装、查、卸 10.9 s、28.6 s）。
+
+**matplotlib**（第 5 步其二，配方 `wheels/matplotlib.sh`；它要的纯 Python 包 `cycler.sh`、`fonttools.sh`、`packaging.sh`、`pyparsing.sh`）：
+
+- **构建**：matplotlib 3.11.2（2026-09-11，PyPI 上最新的稳定版，有 cp314 的 wheel），meson-python 0.22.1 加 pybind11 3.1.0，setuptools_scm
+  9.2.2（matplotlib 要 < 10），C++ 以 `-fwasm-exceptions` 编，七个扩展：`ft2font`、`_path`、`_image`、`_c_internal_utils`、`_tri`、`_qhull`、
+  `backends/_backend_agg`。3.11 的 `ft2font` 用 libraqm 排版，于是除了 FreeType 与 Qhull 还带 HarfBuzz 14.1.0、libraqm 0.10.5、SheenBidi 3.0.0：
+  五个都走 matplotlib 自己的 meson 子项目（`subprojects/*.wrap` 的版本、`source_hash` 与 `packagefiles/` 的补丁，同它在 PyPI 上的 wheel），
+  发布包列进配方的 `sources` 钉 sha256，配方核对每个 wrap 的 `source_hash` 与之相同后解进 `subprojects/packagecache/`（meson 从那里拷、再打
+  wrap 的补丁），`--wrap-mode=nodownload`。静态、位置无关、`-fvisibility=hidden`；FreeType 的 `FT_EXPORT` 照 pillow.sh 去掉 default 可见性。
+  试出来的三处：构建机的 Python 没有 lzma，meson 解不开 `.tar.xz`（所以配方自己解）；meson 1.12 编子项目只用全局的 `c_args`
+  （`-Dfreetype2:c_args` 进了配置、没进编译命令，后端的 `get_external_args` 不看子项目），去可见性的头文件只好对全部 C 文件 `-include`、用
+  `__has_include` 护着；FreeType 的光栅化（`ftgrays.c`）与 Qhull 的出错（`qh_errexit`）都 setjmp/longjmp，不处理时侧模块导入 `wali.setjmp`，
+  于是它们的 C 照 pillow.sh 以 WebAssembly 异常编、链 `ffmpeg/sjlj.c`，LTO（matplotlib 默认开）关掉——LTO 把降级留到链接，链接时没有这些
+  开关。`linked_in` 核对没有扩展导入或导出 `FT_`、`hb_`、`raqm_`、`SB`、`qh_` 与 setjmp。matplotlib 的 `src/meson.build` 用 `--version-script`
+  只留 `PyInit_*`，wasm-ld 不认（meson 试过即丢）。编 18 s（16 个线程），21 条告警（SheenBidi 没用到的函数 17、Qhull 3、Agg 1），没有
+  signature mismatch。
+- **FreeType 用 2.14.3**：PyPI 上的 wheel 链的就是它（x86-64 上 `ft2font.__freetype_version__` 是 `2.14.3`、`__freetype_build_type__` 是
+  `local`；`lib/matplotlib/__init__.py` 的 `LOCAL_FREETYPE_VERSION` 也是 2.14.3，matplotlib 的测试图按它画），所以 `check()` 能与原生逐像素比。
+  与 Pillow 带的 2.15.0 不是同一版：各自静态链进自己的扩展、符号都隐藏，互不相干；matplotlib 的像素绑在它测试的那一版上，Pillow 的
+  `check()` 绑在 2.15.0 上，统一成一版要改其中一边的期望值，没有好处。
+- **后端**：`matplotlib-no-tkagg.patch` 不编 `_tkagg`（盒里没有 tkinter；`backend_tkagg` 照旧 `ModuleNotFoundError`），macOS 的在 Linux 上
+  本来不编；GUI 后端的 `.py` 仍在 wheel 里（matplotlib 的一部分），用不了。盒里没有显示，`matplotlib.get_backend()` 是 `agg`。
+- **许可**：meson 的 `license_files` 进不了 wheel，`.dist-info/LICENSE` 只有 `LICENSE/LICENSE`；PyPI 上的 wheel 把捆绑件的许可接在它后面，
+  配方照做（`LICENSE/` 的其余各个、Agg 的 `copying`、FreeType 的 FTL 与 BDF/PCF 驱动的、Qhull 的 `COPYING.txt` 与 `qhull-143.patch` 的改动说明），
+  78,166 字节。
+- **两个缺陷，修了**（各一个提交，先有失败的那一版）。都是 `long` 比 `size_t`/`ssize_t` 宽：
+  `matplotlib-long-wider-than-size_t.patch`：FT2Image 以 `unsigned long` 存宽高，缓冲区协议的 shape 是 `vector<size_t>`，clang 报 narrowing、
+  `ft2font_wrapper.cpp` 编不过；压下这条告警编出来，`FT2Image(65536, 65537)` 的 `calloc` 拿到乘积的低 32 位（65,536 字节），numpy 看到截断的
+  形状（`(2**32 + 3, 1)` 成 `(1, 3)`），`draw_rect_filled` 写出界后子进程以 `unreachable` 陷入（SIGILL）。现在尺寸放不进 `size_t` 与
+  `Py_ssize_t`、或 `calloc` 失败都是 `MemoryError`，两个 `.cpp` 的行号不变（FreeType 的报错里带行号，与原生一字不差）。
+  `pybind11-long-wider-than-ssize_t.patch`：pybind11 3.1.0 把 C++ 的 `long`、`unsigned long`（这里 `int64_t` 也是 `long`）经
+  `PyLong_FromSsize_t((ssize_t) v)` 转成 Python int，超出 32 位的值丢了高位：`FT2Font.load_char(2**40)` 在盒里警告“Glyph 0 missing”、得
+  `RuntimeError`，原生把 2**40 交给 Python、`chr()` 得 `ValueError`。改用 `PyLong_FromLong`、`PyLong_FromUnsignedLong`，配方给构建时装的
+  头文件打上。contourpy 的接口只用 `py::ssize_t`、`size_t`（`mpl2005` 里的 `long` 不出 C++），它的 wheel 没重编。别的 `long` 的用法逐个
+  看过：`load_char`、`get_kerning` 等的参数从 Python 进来经 `PyLong_AsLong`，64 位，与 x86-64 相同；字形度量（`FT_Pos`）都在 32 位以内。
+  函数指针：FreeType 的流回调与 `FT_Stream_IoFunc` 同型，wasm-ld 没报 signature mismatch，测试里也没有陷入。
+- **`check()`**（Node 本机，镜像路与 pip 路都过）：折线、柱状（误差线、标注）、散点（色表、透明）、直方图、`imshow` 与 colorbar、等高线
+  （contourpy）与标注、三角剖分（Qhull）上的 `tripcolor`/`triplot`/`tricontour`（`_tri`）、饼图、constrained 布局的 2×2 子图（kiwisolver）、
+  对数轴、图例、mathtext（DejaVu 与 STIX）、日期轴：Agg 画出的 RGBA 逐字节等于 x86-64 Linux 上 PyPI 的 matplotlib 3.11.2（Python 3.13，只用
+  它自带的字体、不读本机的 matplotlibrc）；数据只用四则运算造（libm 的超越函数两边可能差一个 ulp，没试出差别，只是不依赖它）。存成 PNG
+  （解出的像素相同；字节不同，Pillow 的 zlib 不同）、JPEG（经 Pillow，解出的像素相同）、SVG、PS、EPS（逐字节相同）、PDF（不压缩时只差字体
+  子集名：前缀取 `hash()` 的字符集，盒里是 32 位，比时略去），都写进 `BytesIO`。pandas 的 `DataFrame.plot()`（日期索引）与 `Series.hist()`
+  在另一个进程里画，与原生逐像素相同。C++ 抛的（坏的、截断的字体给 `FT2Font`，3 列的点给 `_path`，维数不对给 `_image.resample`，长度不对的
+  z 给 `_tri`，2**24 宽的 `RendererAgg`，不存在的 charmap）、Qhull 经 longjmp 的（共线的点）都成 Python 异常，与原生一字不差；之后同一进程
+  照常画，三个线程、fork 的子进程画出的也相同。
+- **字体**：盒里没有系统字体，只有 matplotlib 自带的（DejaVu、STIX、Computer Modern 等）；中日韩的字画成方框并警告。fontTools 现造的
+  字体（“中”“文”两个字形）经 `font_manager.fontManager.addfont` 与 `rcParams["font.family"]`、或放进 `~/.fonts` 让没有缓存的新进程找到，
+  都画得出、不再警告，像素与原生相同（`check()`）；放进 `/usr/share/fonts/truetype/boxcjk/`（`mkrootfs --extra` 放的地方）也找得到
+  （盒里试过一次）。嵌入方怎么加写在 [images.md](images.md) 的“字体”。字体缓存：第一次 `import matplotlib.pyplot`（经 `font_manager`）
+  扫字体、写 `~/.cache/matplotlib/fontlist-v3.11.0.json`（设了 `MPLCONFIGDIR` 就在那里；26,961 字节），Node 里 `font_manager` 这一步第一次
+  875 ms、之后 20–26 ms。镜像预装之后每个新盒都重建一遍：建议把一份缓存随镜像带上（路径都在镜像里、固定，可在打镜像时在盒里生成、经
+  `--extra` 放到 `/root/.cache/matplotlib/`，或 `/etc/profile` 设 `MPLCONFIGDIR` 指向一个预先填好、可写的目录；matplotlib 换了版本、或缓存里的
+  字体文件不见了，它自己重建，新加的字体却不会自己发现），这一批没做（“要拍板的事”第 11 条）。
+- **大图**：4000×3000（20×15 英寸、200 dpi），20 万点的折线、100 万像素的 `imshow`、2 万个散点，存 PNG（14.4 MB）：盒里 4.8–5.2 s、VmSize
+  约 763 MB（wasm 的内存只增不减，即峰值）；原生 3.4–3.6 s、峰值 RSS 729 MB。
+- **数字**（Node 是本机、新盒、镜像里装好；括号里是第二次）：
+
+  | | 字节 |
+  | --- | --- |
+  | matplotlib 的 wheel（带 `.pyc`；不带） | 11,922,954（9,051,030；180 个 `.pyc`，解开 7,089,782 字节） |
+  | 七个扩展，预处理前 → 后 | 10,544,377 → 6,577,877：`ft2font` 4,143,955 → 2,842,387（FreeType、HarfBuzz、libraqm、SheenBidi 在里面）、`_tri` 1,554,133 → 861,913、`_backend_agg` 1,216,361 → 640,131、`_image` 1,095,657 → 609,433、`_qhull` 1,030,036 → 744,953、`_path` 892,055 → 521,232、`_c_internal_utils` 612,180 → 357,828 |
+  | 纯 Python 的 wheel，加 `.pyc` 后（发布的） | cycler 18,740（8,321）、fonttools 3,678,430（1,248,357）、packaging 357,873（129,956）、pyparsing 368,338（126,420）；另六个：python-dateutil 368,119（229,892）、six 29,525（11,050）、pydantic 1,429,281（494,865）、annotated-types 26,535（13,427）、typing-extensions 118,388（45,571）、typing-inspection 30,677（14,874） |
+  | 镜像多（`--wheels matplotlib` 连同它要的十个；apps-d6 的程序，48,118,929 字节、3,441 个条目） | 24,826,894 字节、3,323 个条目（内容 78,192,184）；其中 numpy、Pillow、kiwisolver、contourpy、python-dateutil、six 9,177,211，四个纯 Python 包 4,061,688（不带 `.pyc` 时 1,348,370）；纯 Python 的包加 `.pyc` 之前整个是 21,996,441、2,870 个 |
+
+  | | 新盒第一次 / 之后 |
+  | --- | --- |
+  | Node：`import matplotlib.pyplot`（第一次含建字体缓存约 0.85 s） | 3,056–3,154 / 1,252–1,493 ms（纯 Python 的包加 `.pyc` 之前第一次 3,755–3,970 ms，写 74 个 `.pyc`）；VmSize 52,644 kB（第一次 54,092 kB） |
+  | Node：第一次画图存 PNG（320×240） | 214–346 ms，再存一次 100–142 ms |
+  | Chromium（本机，`46-wheels.mjs`，纯 Python 的包加 `.pyc` 之前） | `import matplotlib.pyplot` 4,228 / 1,306 ms，PNG 467 / 258 ms（整个进程 4,885 / 1,774 ms）；第一次取 126 个请求、16.78 MiB；启动到 shell 的请求与不带包的镜像相同（2 个、0.92 MiB） |
+
+  库数（一个进程）：`import matplotlib.pyplot` 8 个（`ft2font`、`_path`、`_image`、`_c_internal_utils`、numpy 的 2 个、Pillow 的 `_imaging`、
+  kiwisolver），存一张 PNG 9 个（`_backend_agg`），画等高线、三角剖分 12 个（contourpy、`_tri`、`_qhull`），`check()` 的主进程 12 个、它的
+  pandas 进程 61 个。再加 pandas 61 个、`PIL.Image` 仍 61、`lxml.etree` 63 个；这之后画等高线要 64 个、三角剖分 66 个，超了现在的上限
+  （`wheels.test.ts` 里前一条是用例，后一条先关着，等放宽上限的那一批合进来再开）。
+- **matplotlib 自带的测试**（盒里：sdist 的 `lib/matplotlib/tests` 与基准图拷进装好的 matplotlib，pytest 9.2.0 离线装；原生：本机 Python 3.13 加
+  PyPI 上的 wheel，同样的文件，只用自带字体）：`test_axes`、`test_figure`、`test_image`、`test_text`、`test_ft2font`、`test_path`、`test_triangulation`、
+  `test_agg`、`test_backend_svg`、`test_backend_pdf`、`test_backend_ps`、`test_font_manager`、`test_mathtext`、`test_dates`、`test_contour`、`test_legend`、
+  `test_png`，共 3,853 条。盒里（不装 pandas）2,669 过、0 败、1,184 跳过（443 s）；原生 2,687 过、1 败、1,165 跳过（117 s）。差的逐条归类：
+  - 两边都跳过的 937 条图像比较要 Ghostscript、Inkscape 把 PDF、EPS、SVG 转成 PNG（两边都没装），另有 TeX、pikepdf、pytz 等同样的跳过。
+  - 缺的东西：装上 pandas 的那 15 条（盒里再跑一遍，装了 pandas，都过）；Pillow 没带 AVIF（2 条）。
+  - 平台差异：盒里没有 fontconfig（`fc-list`），2 条跳过。
+  - 一个进程 63 个库：装了 pandas 再跑整套时，前面的测试已 import pandas，后面要 `numpy.fft`（specgram、psd）与 `_tri`/`_qhull`（`test_triangulation`
+    全部）的 53 条得 `ImportError: … more than 63 libraries are loaded`；不装 pandas 时它们都过。
+  - 原生那 1 条败的是 `test_get_font_names`：比的是系统字体，原生这边为了与盒里同样只用自带字体把系统字体去掉了，是对比的做法，不是缺陷。
+  - 没有真缺陷（上面两个是 `check()` 先找到的）。
+- **可复现**：同样的输入编进两个不同的输出目录，wheel 逐字节相同（`c73c55c0…ea62`）；`undated` 过；改了 `add_pyc` 的解释器之后重编仍相同。
+- **程序包** `w10/apps-d7m.tgz` = `apps-d6.tgz` 加 matplotlib 与四个纯 Python 包的 wheel，六个已有的纯 Python 包换成带 `.pyc` 的，
+  `wheels/SHA256SUMS` 跟上（96,213,029 字节，sha256 `cc719707…03cd`）；别的 64 个文件与 `apps-d6.tgz` 的逐字节相同。
 
 ### 第 6 步：Rust 扩展（jiter、pydantic-core、rpds-py 已做）
 
@@ -1322,7 +1412,7 @@ PyO3 写、maturin 构建的扩展与 C 扩展走同一个入口（`tools/toolch
 | --- | --- | --- | --- |
 | jiter 0.19.0 | 192,446 | 663,809 → 549,098 | 196,029、15、601,284 |
 | pydantic-core 2.50.5 | 1,506,693 | 5,652,491 → 4,645,293 | 连同下面四个 2,038,244、178、7,469,302 |
-| pydantic 2.14.4、annotated-types 0.8.0、typing-extensions 4.16.0、typing-inspection 0.4.5（纯 Python，原样） | 494,865、13,427、45,571、14,874 | — | 见上一行 |
+| pydantic 2.14.4、annotated-types 0.8.0、typing-extensions 4.16.0、typing-inspection 0.4.5（纯 Python，发布的 wheel 加 `.pyc`；括号里是发布的） | 1,429,281、26,535、118,388、30,677（494,865、13,427、45,571、14,874） | — | 见上一行（不带 `.pyc` 时量的） |
 | rpds-py 2026.9.1 | 460,361 | 2,038,363 → 1,448,042 | 460,739、17、1,478,934 |
 
 （工作站 16 线程：jiter 编 27 s、pydantic-core 编 48 s 连预处理 76 s、rpds-py 编 16 s 连预处理 30 s；每个扩展带一份 std，pydantic-core 与
@@ -1331,8 +1421,8 @@ jiter 是 fat LTO、rpds-py 不是。镜像是 apps-d5 的程序打的，只看�
 - `import pydantic` 之后进程里装 1 个库（`_pydantic_core`；它链着 jiter 的 crate，不装 jiter 包）；再用 jsonschema 多 1 个（rpds）。
 - Node（本机，新盒、镜像里装好，同一个 box 里三次）：`from pydantic import BaseModel` 第一次 1,469–1,648 ms，之后 285–333 ms；第一个模型
   的定义与校验第一次 280–290 ms，之后 100–125 ms（第一次用模型时 pydantic 才 import 它的 `_internal`）；VmSize 第一次 24,064 kB、之后
-  21,056 kB（`python3` 本身约 8,400 kB）。PyPI 上的纯 Python wheel 不带 `.pyc`，第一次写进盒里 46 个；给它们加上 `.pyc` 量过
-  （同 `build.sh` 的 `add_pyc`，没进配方）：第一次 1,179–1,244 ms。
+  21,056 kB（`python3` 本身约 8,400 kB）。PyPI 上的纯 Python wheel 不带 `.pyc`，第一次写进盒里 46 个；11-21 起 `build.sh` 给它们加上
+  （`add_pyc`）：装了 pydantic 一族与 matplotlib 的镜像里新盒第一次 1,601–1,682 ms → 863–900 ms（两次，之后 338–386 ms 不变），不再写 `.pyc`。
 - Chromium（本机，`46-wheels.mjs` 加的一步，镜像里装好）：`import pydantic` 并用一个模型，第一次 2,261 ms（整个进程 2,646 ms，取 33 个
   请求、4.20 MiB），之后 430 ms（584 ms）；启动到 shell 的请求与不带包的镜像相同（2 个、0.88 MiB）。工作站的回归一道里（两轮，第一次 / 之后，
   括号里是整个进程；都取 32 个请求、4.22 MiB）：Chromium 986–1,944 / 243–518 ms（1,174–2,309 / 367–714 ms）、Firefox 2,068–2,266 /
@@ -1436,14 +1526,14 @@ jsonschema 一族的配方（纯 Python，照 `six.sh` 加即可）；带 C 代�
 | pandas | Cython 的 C/C++ + numpy；meson-python | 4（已做） | 配方 `wheels/pandas.sh`，三个补丁（“第 4 步”的 pandas 一段）；要 python-dateutil、six（纯 Python，配方取发布的 wheel）；容器长不动时中止而不是 `MemoryError`；要 ctypes 的两处（Windows 的剪贴板、经交换协议从别的库转来的 frame）不能用；`compression="zstd"` 要 zstandard 包（没编；经 `compression.zstd` 的文件对象读写可以） |
 | kiwisolver | C++（cppy）、setuptools | 5（已做） | 配方 `wheels/kiwisolver.sh`，C++ 异常；matplotlib 要它 |
 | contourpy | C++（pybind11）、meson-python + numpy | 5（已做） | 配方 `wheels/contourpy.sh`，C++ 异常；matplotlib 要它 |
-| matplotlib | C++（pybind11）+ freetype、qhull | 5 之后能做 | pybind11 离不开异常：第 5 步之后 pybind11 的扩展能编能用（夹具 `h5pyb`）；matplotlib 本身没做 |
+| matplotlib | C++（pybind11）+ FreeType、HarfBuzz、libraqm、SheenBidi、Qhull；meson-python | 5（已做） | 配方 `wheels/matplotlib.sh`，C++ 异常，C 库走它自己的 meson 子项目；两个补丁（FT2Image 的尺寸、pybind11 的 `long`）与一个不编 `_tkagg` 的；要 cycler、fonttools、packaging、pyparsing（纯 Python，配方取发布的 wheel）；中日韩的字要嵌入方加字体；自带测试与原生的结果相同（“第 5 步”） |
 | jiter、pydantic-core | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/jiter.sh`、`wheels/pydantic-core.sh`；pydantic 与它要的 annotated-types、typing-extensions、typing-inspection 是纯 Python，配方取发布的 wheel；自带测试与原生的结果相同（“第 6 步”）；扩展里 panic 时整个进程中止，原生是 `PanicException` |
 | rpds-py | Rust（PyO3）、maturin | 6（已做） | 配方 `wheels/rpds-py.sh`；jsonschema 经 referencing 要它（这两个与 attrs、jsonschema-specifications 是纯 Python，没做配方） |
 | orjson | Rust（PyO3）+ 自带的 C（yyjson） | 6 | 没做：许可含 MPL-2.0（`MPL-2.0 AND (Apache-2.0 OR MIT)`），能不用就不用；C 部分经 cc crate 编，cc 不认得侧模块的目标名，要另给 `CC_<目标>` 等 |
 | cryptography | Rust + OpenSSL + cffi | 6 | 没做。还差：cffi 的 `_cffi_backend`（C 扩展，链 libffi；libffi 没有 WALI 的移植，它的闭包要运行时生成代码，wasm 里只能像 Emscripten 那样借 JS）；cryptography 50.0.2 的 Rust 扩展经 cc crate 编 cffi 生成的 C 与 OpenSSL 的绑定（cc 同样不认这个目标名）；OpenSSL 3 编成位置无关、隐藏符号的静态库链进扩展（`build-python.sh` 有交叉编译的做法） |
 | scipy | C、C++、Fortran、BLAS/LAPACK | 不在计划里 | 工具链没有到 wasm32 的 Fortran 编译器；也要 BLAS |
 
-python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方只是钉住版本与 sha256）。
+python-dateutil、six、cycler、fonttools、packaging、pyparsing 等不在表里：纯 Python，什么平台都能装（配方钉住版本与 sha256，加上 `.pyc`）。
 
 ## 要拍板的事
 
@@ -1466,6 +1556,7 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 7. **一个进程 63 个库**（已定，第 7 步做了）：numpy、pandas、Pillow、lxml 的扩展全部 import 是 66 个，超过原来每进程 63 的上限（登记表
    64 格，第 0 项是主程序；常用的部分 60 个）。没走“不编 lxml 那几个 Cython 模块”的省法（只省 5–6 个、那几个模块变慢），放宽了：libc 的
    登记表 256 格（镜像 `h5box-toolchain:d7l`、重编 `python3.wasm`），运行时按登记表里的格数办事，一个进程 255 个库；旧 libc 编的程序仍是 63 个。
+   matplotlib 与 pandas、`PIL.Image`、`lxml.etree` 一起是 63 个，再画等高线、三角剖分要 64、66 个（“第 5 步”的 matplotlib 一段），放宽之后装得下。
 8. **中文、韩文编码的写出**（已定，11-21：先照现在）：musl 的 iconv 只把 GBK、GB18030、Big5、EUC-KR 转成 Unicode、不反过来，lxml 的 `tostring(encoding="GBK")`
    与 `XMLParser(encoding="GBK")` 得 `LookupError`（读带声明的文档照常，写可以经 Python 的编解码）。可选：照现在；带 GNU libiconv
    （LGPL-2.1，要随 release 给对应源码，规则是能不用就不用）；给 wali-musl 补这几种编码的写出方向（改 libc、换镜像）。都没做。
@@ -1476,6 +1567,12 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
     Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
     wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
     到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
+11. **matplotlib 的字体缓存随镜像带上**：现在每个新盒第一次 `import matplotlib.pyplot` 扫一遍字体、写 26,961 字节的
+    `~/.cache/matplotlib/fontlist-v3.11.0.json`，Node 里多约 0.85 s（浏览器里还要把字体文件的头读一遍）。可选：照现在；打镜像时在盒里生成一份、
+    经 `--extra` 放进 `/root/.cache/matplotlib/`（只对 root 的 HOME 管用）；或 `/etc/profile` 设 `MPLCONFIGDIR` 指向镜像里预先填好的目录
+    （要可写：写不进时 matplotlib 改用临时目录、照样重建）。嵌入方用 `--extra` 加了字体，缓存就得在加了字体之后生成。没做，待定。
+12. **`mkrootfs --wheels` 连同依赖一起装**（这一批改了，可退）：原来只装点了名的，缺的依赖只警告；现在程序包的 `wheels/` 里有的一并装上（不写
+    `REQUESTED`，同 pip 装依赖），`--wheels matplotlib` 一条就装上 11 个包。退回只要还原 `wheelEntries` 的那个提交。
 
 ## 风险
 
@@ -1484,7 +1581,9 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   但跳板之外的地方（类型槽、库之间的回调）只能逐个包修。Pyodide 维护的补丁是可参考的线索（只看说明，不抄代码）。
 - **`long` 比 `Py_ssize_t` 宽**：WALI 的 `long` 64 位、指针与 `size_t` 32 位，别的平台没有这种组合；把 `long` 赋给 `Py_ssize_t`、以为
   两者一样宽的代码静默截断（CPython 自己的 `sum()` 就是，第 3 步）。第三方扩展里还会有，只能跑它们的测试逐个找。PyO3 本身没有这个问题
-  （它的整数转换都经 `try_from`，`c_long` 是 i64，第 6 步）；Rust 扩展里自己 `as` 强转的仍要逐包看。
+  （它的整数转换都经 `try_from`，`c_long` 是 i64，第 6 步）；Rust 扩展里自己 `as` 强转的仍要逐包看。pybind11 3.1.0 有：C++ 的 `long` 转成
+  Python int 时经 `ssize_t` 截断（第 5 步的 matplotlib 一段），补丁只打在 matplotlib 的配方里；以后别的 pybind11 写的包要照样打（contourpy 的
+  接口不经这条路）。
 - **Rust 扩展的 panic 结束整个进程**：只能 `panic=abort`（第 6 步），原生能接住的 `PanicException` 在这里是 SIGABRT，同进程的线程、没刷出的
   输出一起丢。要 unwind 得先让 execve 与 longjmp 的展开不经 Rust 的清理代码（第 10 条，与 C++ 异常同一件事）。
 - **maturin 与 PyO3 认目标的方式随版本变**：现在靠 maturin 不知道目标（照构建机跑、`build.target` 与 `_PYTHON_HOST_PLATFORM`）与目标名能让
@@ -1539,6 +1638,9 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   这一个点，随库数怎么涨没量。
 - **`import PIL._imagingtk`**：新旧解释器都以 SIGSEGV 结束（函数签名不符，陷在解释器里），与库数无关；Pillow 只在 `ImageTk` 里、先 import
   tkinter 之后才 import 它，盒里没有 tkinter，碰不到。哪一处调用没查。
+- **matplotlib 的测试集**：跑了 17 个模块（“第 5 步”），另 80 多个没跑（`test_colors`、`test_collections`、`test_ticker`、动画、`mpl_toolkits`
+  等）；937 条 PDF、EPS、SVG 的图像比较两边都没跑（要 Ghostscript、Inkscape），这几种格式只靠 `check()` 的逐字节比较。Firefox、WebKit 里画图
+  的用时只有回归一道里的一次。mplot3d、seaborn 没做（任务里量力的两项）。
 
 ## 重跑原型
 
@@ -1602,3 +1704,11 @@ H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:w12 H5BOX_DOCKER_ARGS='-e CARGO_HOME=
   pydantic 仓库 v2.14.4 标签的源码包（取 `pydantic-core/tests`）、jsonschema 4.26.0、referencing 0.37.0、jsonschema-specifications
   2025.9.1、attrs 26.1.0 与测试工具（dirty-equals、inline-snapshot、pytest-mock、pytest-timeout、pytest-benchmark、pytest-run-parallel 及其
   依赖），本机原生对比用的 CPython 3.14.6 与 PyPI 上的原生 wheel，两个自写的探测扩展（PyO3 的整数与 panic、pyo3-ffi 的全部函数）。
+- 第 5 步其二（许可以各发布包里的许可文件为准，逐个见 [third-party-programs.md](third-party-programs.md)）：matplotlib 3.11.2（PSF 式的
+  matplotlib 许可，与 `LICENSE/` 里 Agg、字体、色表等捆绑件的许可）、FreeType 2.14.3（FTL 或 GPL-2.0，按 FTL）、HarfBuzz 14.1.0（MIT，“Old MIT”）、
+  libraqm 0.10.5（MIT）、SheenBidi 3.0.0（Apache-2.0）、Qhull 8.0.2（Qhull 的许可，附全文与改动说明），编出的 wheel 随程序包发、不入库；
+  cycler 0.12.1（BSD-3-Clause）、fonttools 4.68.0（MIT 与 `LICENSE.external` 列的 BSD-3-Clause、Apache-2.0、MIT）、packaging 26.3（Apache-2.0 OR
+  BSD-2-Clause）、pyparsing 3.3.3（MIT）的 wheel 加上 `.pyc` 随程序包发。构建工具另加 setuptools_scm 9.2.2（MIT，只在构建机上用）；pybind11
+  3.1.0 的头文件编进扩展，`pybind11-long-wider-than-ssize_t.patch` 改的是它的文件（仍是 BSD-3-Clause），`matplotlib-*.patch` 改的是 matplotlib
+  的文件，补丁里自己写的部分 `Apache-2.0 OR MIT`。只为测试与对比用、不进仓库与产物的：pytest 9.2.0 与 iniconfig、pluggy、pygments，本机原生
+  对比用的 PyPI 上 matplotlib 3.11.2 等的 x86-64 wheel；`check()` 用 fontTools 现造的字体只写在盒里的临时目录、用完删掉，不入库、不进程序包。

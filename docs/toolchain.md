@@ -631,27 +631,31 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
 - Rust 写的扩展（PyO3，经 maturin 构建；第 6 步）：编成同样的侧模块，配方见下；panic 只能 abort（扩展里 panic 时整个进程以 SIGABRT
   结束，原生是能接住的 `PanicException`）。
 - 要 C++ 异常的（pybind11 写的扩展、会 throw 的 C++）在 `h5box-toolchain:d6x` 上编、编译与链接都加 `-fwasm-exceptions`（见“C++”；setuptools
-  经 `CXXFLAGS`、`LDFLAGS`，meson 经 `-Dcpp_args`、`-Dcpp_link_args`：`wheels/kiwisolver.sh`、`wheels/contourpy.sh`），只能用默认的
-  (ii)：带 C++ 异常的侧模块过不了 `--side-asyncify`。numpy、pandas 的 wheel 仍不带异常（补丁照旧）。
+  经 `CXXFLAGS`、`LDFLAGS`，meson 经 `-Dcpp_args`、`-Dcpp_link_args`：`wheels/kiwisolver.sh`、`wheels/contourpy.sh`、`wheels/matplotlib.sh`），只能用默认的
+  (ii)：带 C++ 异常的侧模块过不了 `--side-asyncify`。numpy、pandas 的 wheel 仍不带异常（补丁照旧）。pybind11 3.1.0 把 C++ 的 `long` 转成
+  Python int 时经 `ssize_t`，这里截成 32 位：`wheels/pybind11-long-wider-than-ssize_t.patch` 给构建时装的头文件打上（matplotlib 用；
+  contourpy 的接口只用 `py::ssize_t`、`size_t`，没打）。
 - 不能用或要改的：要 ctypes 的（解释器不带它；在顶层 `import ctypes` 的包连 import 都不行，pandas 是改成用到时才 import）；
   以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、`Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
   fork（回调里的 `os.fork()`）默认得 `OSError: [Errno 38] Function not implemented`，要的包用 `--side-asyncify` 预处理。
 
 **PyPI 上的包：一条命令出 wheel**（[dynamic-loading.md](dynamic-loading.md) 的“第 4 步”）。`tools/toolchain/wheels/` 每个包一个配方
-（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`、`pandas.sh`、`pillow.sh`、`lxml.sh`，Rust 写的 `jiter.sh`、`pydantic-core.sh`、`rpds-py.sh`：
-版本、sdist、第三方 C 库与构建工具的地址和 sha256、预处理的方式、`build()` 怎样编、`check()` 装好后在盒里跑什么；纯 Python 的
-`python-dateutil.sh`、`six.sh`、`pydantic.sh`、`annotated-types.sh`、`typing-extensions.sh`、`typing-inspection.sh` 只钉 PyPI 上发布的
-wheel 与它的 sha256），入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
+（`regex.sh`、`markupsafe.sh`、`pyyaml.sh`、`numpy.sh`、`pandas.sh`、`pillow.sh`、`lxml.sh`，C++ 的 `kiwisolver.sh`、`contourpy.sh`、`matplotlib.sh`，
+Rust 写的 `jiter.sh`、`pydantic-core.sh`、`rpds-py.sh`：版本、sdist、第三方 C 库与构建工具的地址和 sha256、预处理的方式、`build()` 怎样编、
+`check()` 装好后在盒里跑什么；纯 Python 的 `python-dateutil.sh`、`six.sh`、`pydantic.sh`、`annotated-types.sh`、`typing-extensions.sh`、
+`typing-inspection.sh`、`cycler.sh`、`fonttools.sh`、`packaging.sh`、`pyparsing.sh` 只钉 PyPI 上发布的 wheel 与它的 sha256，`build.sh` 给它加上
+`.pyc`），入口是 `build.sh`（在有 Docker 与 Node 的机器上、仓库根、`build-python.sh` 之后）：
 
 ```sh
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh numpy out/wheels   # 工作站 16 线程：编 16 s、预处理 25 s
 # out/wheels/numpy-2.5.5-cp314-cp314-linux_wasm32_wali.whl：.so 已预处理、RECORD 对得上
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pandas out/wheels  # 要 out/wheels 里已有 numpy 的 wheel；编 27 s、连预处理 57 s
-PYTHON_SRC=src-py tools/toolchain/wheels/build.sh python-dateutil out/wheels   # 纯 Python：下载、核对、check，不起镜像
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh python-dateutil out/wheels   # 纯 Python：下载、核对，镜像里加 .pyc，check
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh six out/wheels
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pillow out/wheels  # 六个 C 库连同 Pillow：编 10–12 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh lxml out/wheels    # libxml2、libxslt、zlib 连同 lxml：编 26–30 s
 PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     # Rust：在 Rust 镜像里编 48 s、连预处理 76 s
+PYTHON_SRC=src-py tools/toolchain/wheels/build.sh matplotlib out/wheels        # C++ 与五个 C/C++ 库（meson 子项目）：编 18 s
 # out/wheels/pydantic-core.crates.txt：链进扩展的 crate 与许可
 ```
 
@@ -672,7 +676,9 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     #
   解释器的路径，Rust 的包 maturin 写的 `.dist-info/sboms/` 记着构建目录，换输出目录只差这一处）。
 - 加一个包：照抄最像的配方。纯 setuptools 的（regex、markupsafe）`build()` 两行；带 C 库的照 pyyaml（库以 `-fPIC -fvisibility=hidden`
   编成静态库、链进扩展，不导出）；meson-python 的照 numpy（`meson_cross` 写出 `meson-cross.ini`，`-Csetup-args=` 给 meson 的选项）；
-  编译时要 numpy 的头文件的照 pandas（`$out` 里 numpy 的 wheel 做成只有 `get_include()` 的替身，放在 `PYTHONPATH` 上）；PyO3、maturin
+  编译时要 numpy 的头文件的照 pandas（`$out` 里 numpy 的 wheel 做成只有 `get_include()` 的替身，放在 `PYTHONPATH` 上）；C 库是 meson 子项目
+  （`subprojects/*.wrap`）的照 matplotlib（发布包列进 `sources`，核对与 wrap 的 `source_hash` 相同后解进 `subprojects/packagecache/`，
+  `--wrap-mode=nodownload`；构建机的 Python 没有 lzma，`.tar.xz` 由配方解开；meson 1.12 编子项目只用全局的 `c_args`，`-Dsub:c_args` 不起作用）；PyO3、maturin
   的照 jiter（`toolchain=rust`，`sources` 里带 maturin 的 wheel，`build()` 两行）；纯 Python 的照 six（`wheel=`）。要改上游源码就做成钉在
   版本上的补丁（`patch --fuzz=0`，上游一变当场失败）。
 - 用 CMake 编的 C 库照 pillow、lxml：`cmake_lib <源码目录> [选项]` 编成静态、位置无关、`-fvisibility=hidden` 的库装进
@@ -729,7 +735,7 @@ KeyboardInterrupt）、套接字（socketpair、UNIX、UDP、select/poll/epoll�
 后端）的 HTTP/HTTPS 服务器，含证书校验失败的情形；pip 从 HTTPS 索引装 wheel、导入、卸载；大于 2^31 的整数求和。C 扩展在
 `tests/integration/python-ext.test.ts`（Chromium、Firefox 跑其中的跳板、线程与 fork）：跳板的每个调用点、线程、fork、subprocess、
 multiprocessing、坏文件与别的 ABI 的扩展得 `ImportError`、库数与内存上限、pip 的平台标签。PyPI 上的包在 `tests/integration/wheels.test.ts`
-（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy；pandas 一个进程的库数，四个包一起的库数）与浏览器步骤 `46-wheels.mjs`。
+（各自的 `check()`；装进镜像、经索引、`--find-links`；上限下装 numpy；pandas 一个进程的库数，四个包一起的库数，matplotlib 与 pandas、Pillow、lxml 一起的库数）与浏览器步骤 `46-wheels.mjs`。
 
 ## sqlite3
 

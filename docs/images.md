@@ -148,8 +148,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps-0.1.0 --programs busybox,nod
 
 ## Python 包
 
-程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、Pillow、lxml、PyYAML、regex、MarkupSafe、kiwisolver、contourpy，Rust 写的
-jiter、pydantic-core、rpds-py，与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection：
+程序包里的 `wheels/`（release 的程序包将带上编好的 numpy、pandas、Pillow、lxml、PyYAML、regex、MarkupSafe、kiwisolver、contourpy、matplotlib，
+Rust 写的 jiter、pydantic-core、rpds-py，与纯 Python 的 python-dateutil、six、pydantic、annotated-types、typing-extensions、typing-inspection、
+cycler、fonttools、packaging、pyparsing：
 [toolchain.md](toolchain.md) 的“C 扩展”）不是程序，不进镜像；`--wheels`（函数里是 `wheels: ['numpy']`）点名要的包，像盒里的 pip 那样装进
 `/usr/lib/python3.14/site-packages`：
 
@@ -157,6 +158,7 @@ jiter、pydantic-core、rpds-py，与纯 Python 的 python-dateutil、six、pyda
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pandas   # 连同它要的 numpy、python-dateutil、six（wheels/ 里有）
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pillow,lxml   # 图片与 XML；python-docx、openpyxl 只要 lxml
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels matplotlib   # 画图，连同它要的十个（numpy、Pillow、kiwisolver 等）
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection
 ```
 
@@ -169,9 +171,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
 - `.pyc` 随 wheel 来：`build.sh` 编出的 wheel 带模块的 unchecked-hash `.pyc`（同 `python3-lib.tar.gz`，测试的除外），装进镜像后第一次
   `import` 不用再编、盒里不写 `.pyc`：Node 里新盒第一次 `import numpy` 约 0.8 s（不带时 1.6–1.9 s），`import pandas` 约 2.7 s（不带时
   6.8–7.5 s）。不带 `.pyc` 的 wheel（`PYC=no` 编的，或别处来的）照装，第一次 `import` 时 Python 自己写进盒里（numpy 约 2 MB、89 个文件，
-  浏览器里随 box 的改动存进 IndexedDB）。数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”。PyPI 上发布的纯 Python wheel
-  （pydantic 等）原样用，不带 `.pyc`：第一次 `import pydantic` 时写进盒里 46 个；Node 里新盒第一次 `from pydantic import BaseModel` 约 1.5 s，
-  给它加上 `.pyc` 量过约 1.2 s（“第 6 步”）。
+  浏览器里随 box 的改动存进 IndexedDB）。数字见 [dynamic-loading.md](dynamic-loading.md) 的“第 4 步”。纯 Python 的包（pydantic、
+  matplotlib 要的 cycler 等）取 PyPI 上发布的 wheel，`build.sh` 同样加上 `.pyc`，别的条目原样：Node 里新盒第一次
+  `from pydantic import BaseModel` 约 0.9 s（不带时 1.6–1.7 s，第一次写进盒里 46 个 `.pyc`）。
 - 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
@@ -181,6 +183,8 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
   `apps-d6.tgz` 及以前的程序包里的，63 个）：numpy 与 pandas 54 个，Pillow 常用的 3 个（全部 5 个），lxml 常用的 3 个（全部 7 个）；四个包
   一起常用的部分 60 个，扩展全部 import 是 66 个；超出的那个 `import` 得 `ImportError`。带新 `python3.wasm` 的程序包要配同一版起的 dist：
   旧 dist 上它 import 不了任何扩展（“dynamic loading is not set up in this program”）。
+  `import matplotlib.pyplot` 8 个（连 numpy 的 2 个、Pillow、kiwisolver），存一张 PNG 9 个，画等高线、三角剖分再加 3 个；再加 pandas 61 个、
+  `lxml.etree` 63 个，再画等高线、三角剖分是 64、66 个（旧的 `python3.wasm` 到这里就超了）。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 - pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
   不要 tzdata 包。python-dateutil 的 `tz.gettz()`（pandas 的 `"dateutil/…"` 时区）也读这份数据：`tzdata.tar.gz` 是 `zic -b fat` 编的，
@@ -203,8 +207,13 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
 | pillow、lxml | 3,588,887 | 358 | 11,520,868 |
 | jiter（Rust） | 196,029 | 15 | 601,284 |
 | pydantic、pydantic-core（Rust）、annotated-types、typing-extensions、typing-inspection | 2,038,244 | 178 | 7,469,302 |
+| 同上（纯 Python 的四个带 `.pyc`） | 3,008,734 | 295 | 10,017,575 |
+| matplotlib 连同它要的十个 | 24,826,894 | 3,323 | 78,192,184 |
+| 其中 numpy、pillow、kiwisolver、contourpy、python-dateutil、six | 9,177,211 | 1,594 | 33,156,333 |
+| 其中 cycler、fonttools、packaging、pyparsing | 4,061,688（1,348,370） | 910（480） | 12,951,233（5,911,540） |
 
-（pillow、lxml 三行是在 apps-d5 的程序上量的：镜像 48,118,929 字节、3,441 个条目；同样量 numpy 是 6,450,367，与上表差 0.02%。）
+（pillow、lxml 三行与最后四行是在 apps-d5 的程序上量的：镜像 48,118,929 字节、3,441 个条目；同样量 numpy 是 6,450,367，与上表差 0.02%。
+最后三行的 python-dateutil、six 带 `.pyc`；纯 Python 的包加上 `.pyc` 之前，matplotlib 连同它要的十个多 21,996,441 字节、2,870 个条目。）
 
 镜像按块按需下载：没 `import` 的包不花流量。索引变长（四个包 77,662 字节，原来 60,993），仍在第一个请求的 256 KiB 里：Chromium 里
 启动到 shell 的用时与请求（2 个、0.89 MiB）、第一个请求（`bytes=0-262143`）与不带包的镜像相同；`python3 -c pass` 之后第一次
@@ -294,7 +303,13 @@ const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildIm
   `/etc/profile.d/*.sh`，它也可以用 `--extra` 放进去）。
 
 **字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
-用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。没验证渲染。
+用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
+`Glyph … missing from font(s) DejaVu Sans`。它在建字体缓存时（新盒第一次 import，见下）扫 `/usr/share/fonts/` 及其子目录、`~/.fonts`、
+`~/.local/share/fonts`，所以 `--extra` 放进去的 `.ttf`/`.otf` 会被找到，用时写 `rcParams["font.family"] = ["<字体名>", "DejaVu Sans"]`
+（缺的字退回后者）；缓存已建好之后加的字体要 `matplotlib.font_manager.fontManager.addfont(<路径>)`（或删掉缓存）。盒里验证过：fontTools
+现造的一个字体放在 `/usr/share/fonts/truetype/boxcjk/`，新进程画“中文”找得到、不再警告；matplotlib 的 `check()` 走 `addfont` 与 `~/.fonts`
+两条路，像素与原生相同。字体缓存在 `$MPLCONFIGDIR`，没设时 `~/.cache/matplotlib/fontlist-v3.11.0.json`（只有自带字体时 26,961 字节），
+每个新盒第一次 `import matplotlib.pyplot` 建一次（Node 里约 0.85 s）。
 
 **下载多少**：box 按块按需下载（块 256 KiB）：启动时取头和索引，之后读到哪块取哪块，加进去的文件不读就不下，只让索引变大。
 实测：Chromium、`scripts/serve.mjs`，照 `tests/e2e/image-bench.mjs` 的做法从空缓存启动演示页到 shell 的提示符，各三次，数字三次相同：

@@ -76,8 +76,8 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `regex-2026.11.19-cp314-cp314-linux_wasm32_wali.whl` | regex 2026.11.19 | Apache-2.0 AND CNRI-Python（`LICENSE.txt`：源自 CPython 的 `re`，CNRI 的 Python 1.6 许可；其余 Apache-2.0） |
   | `markupsafe-3.0.4-cp314-cp314-linux_wasm32_wali.whl` | MarkupSafe 3.0.4 | BSD-3-Clause（`LICENSE.txt`） |
   | `pandas-3.1.1-cp314-cp314-linux_wasm32_wali.whl` | pandas 3.1.1 与它捆绑的部分（下一段）；h5box 的三个补丁 `pandas-noexcept.patch`、`pandas-lazy-ctypes.patch`、`pandas-neri-schneider-license.patch`；静态链入 LLVM 的 libc++、libc++abi（位置无关的那份） | BSD-3-Clause（`LICENSE`）AND 捆绑件的许可；libc++ Apache-2.0 WITH LLVM-exception |
-  | `python_dateutil-2.9.0.post0-py2.py3-none-any.whl` | python-dateutil 2.9.0.post0（纯 Python，PyPI 上发布的 wheel 原样；带一份 IANA 时区数据 `dateutil-zoneinfo.tar.gz`，公有领域） | BSD-3-Clause AND Apache-2.0（`LICENSE`：全部代码 BSD-3-Clause，2017-12-01 之后的贡献与改授权的另按 Apache-2.0） |
-  | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
+  | `python_dateutil-2.9.0.post0-py2.py3-none-any.whl` | python-dateutil 2.9.0.post0（纯 Python，PyPI 上发布的 wheel 加上 `.pyc`，别的条目原样；带一份 IANA 时区数据 `dateutil-zoneinfo.tar.gz`，公有领域） | BSD-3-Clause AND Apache-2.0（`LICENSE`：全部代码 BSD-3-Clause，2017-12-01 之后的贡献与改授权的另按 Apache-2.0） |
+  | `six-1.17.0-py2.py3-none-any.whl` | six 1.17.0（纯 Python，PyPI 上发布的 wheel 加上 `.pyc`，别的条目原样） | MIT（`LICENSE`） |
   | `pillow-13.0.0-cp314-cp314-linux_wasm32_wali.whl` | Pillow 13.0.0；h5box 的补丁 `pillow-long-wider-than-ssize_t.patch`；静态链入 h5box 的 `ffmpeg/sjlj.c`（setjmp/longjmp 的运行时，Apache-2.0 OR MIT）与 libjpeg-turbo 3.2.1（只有 libjpeg 的 API 库，不带 SIMD、TurboJPEG）、libpng 1.6.59、FreeType 2.15.0（带 BDF、PCF 驱动，不带 HarfBuzz、Brotli、bzip2）、libwebp 1.6.0（带 mux、demux、sharpyuv）、OpenJPEG 2.5.4（只有库）、zlib 1.4 | MIT-CMU（`LICENSE`）；libjpeg-turbo IJG（`LICENSE.md`、`README.ijg`；其中 BSD-3-Clause 的部分（TurboJPEG、构建系统）不在 wheel 里）；libpng libpng-2.0（`LICENSE`）；FreeType 按 FTL（`LICENSE.TXT` 让在 FTL 与 GPL-2.0 之间二选一，`docs/FTL.TXT`），BDF、PCF 驱动是 X11 式的许可（`src/bdf/README`、`src/pcf/README`）；libwebp BSD-3-Clause 与专利授权（`COPYING`、`PATENTS`）；OpenJPEG BSD-2-Clause（`LICENSE`）；zlib Zlib（`LICENSE`）；h5box 的 `sjlj.c` 与补丁里自有的部分 Apache-2.0 OR MIT（补丁改的文件仍是 Pillow 的许可） |
   | `lxml-6.1.3-cp314-cp314-linux_wasm32_wali.whl` | lxml 6.1.3（sdist 里 Cython 3.2.9 生成好的 C）；静态链入 libxml2 2.15.4、libxslt 1.1.45（含 libexslt）、zlib 1.4；字符集用盒里解释器的 musl iconv，不带 libiconv | BSD-3-Clause（`LICENSE.txt`）与 `LICENSES.txt` 列的部分（ElementTree 的代码、CPython 的 difflib：PSF-2.0 等）；libxml2 MIT（`Copyright`；`dict.c`、`list.c` 是同类许可、各自的版权声明）；libxslt、libexslt MIT（`Copyright`）；zlib Zlib |
   | `kiwisolver-1.5.1-cp314-cp314-linux_wasm32_wali.whl` | kiwisolver 1.5.1；编进 cppy 1.3.1 的头文件；静态链入 LLVM 的 libc++、libc++abi、libunwind（带 WebAssembly 异常、位置无关的那份） | BSD-3-Clause（`LICENSE`）；cppy BSD-3-Clause（它的 `LICENSE`）；libc++ 等 Apache-2.0 WITH LLVM-exception |
@@ -99,21 +99,21 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   编出的 wheel 里的 `.pyc` 是 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的，许可同那些源文件。
   源码附件要带 sdist 与 C 库的发布包（libyaml；Pillow 的 libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib；lxml 的 libxml2、libxslt；
   地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`（Pillow 用到 `tools/toolchain/ffmpeg/sjlj.c`）；python-dateutil 与 six 是 PyPI
-  上的 wheel 原样，源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
+  上的 wheel 加上 `.pyc`（11-21 起，同编出的 wheel），源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
   `ff70335d…932a81`）。kiwisolver 与 contourpy 在 `h5box-toolchain:d6x` 上以 C++ 异常编（[dynamic-loading.md](dynamic-loading.md) 的
   第 5 步）；cppy 与 pybind11 只有头文件，编进了扩展而没有单独的文件，它们的许可文本 wheel 里没带（`.dist-info/licenses/` 只有各包自己的
   `LICENSE`），附件的许可清单要列上，源码附件带它们的发布包（cppy-1.3.1-py3-none-any.whl sha256 `7ca132b6…404717`、
   pybind11-3.1.0-py3-none-any.whl `b8488090…7dd0`）。
 - 还没有发布的改动（续）：`wheels/` 加 Rust（PyO3）写的扩展与 pydantic 一族（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
   jiter、pydantic-core、rpds-py 由 `tools/toolchain/wheels/build.sh` 在 `h5box-toolchain-rust:w12` 上从钉了 sha256 的 sdist 编出（crate 按
-  sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），其余是 PyPI 上发布的 wheel 原样：
+  sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），其余是 PyPI 上发布的 wheel 加上 `.pyc`（11-21 起；别的条目原样）：
 
   | 文件 | 组件与版本 | 许可 |
   | --- | --- | --- |
   | `jiter-0.19.0-cp314-cp314-linux_wasm32_wali.whl` | jiter 0.19.0；链入 22 个 crate（`jiter.crates.txt`：PyO3 0.30.1、num-bigint、bitvec、lexical 等） | MIT（`LICENSE`）；crate 是 MIT、MIT OR Apache-2.0，zerocopy 是 BSD-2-Clause OR Apache-2.0 OR MIT |
   | `pydantic_core-2.50.5-cp314-cp314-linux_wasm32_wali.whl` | pydantic-core 2.50.5；链入 67 个 crate（`pydantic-core.crates.txt`：jiter 0.19.0、PyO3 0.30.1、regex、serde_json、speedate、url 与 idna 等） | MIT（`LICENSE`）；crate 是 MIT、MIT OR Apache-2.0，另有 Unicode-3.0（idna 用的 `icu_*`、`zerovec`、`yoke` 等 15 个）、Unlicense OR MIT（aho-corasick、memchr）、Zlib（foldhash）、BSD-2-Clause OR Apache-2.0 OR MIT（zerocopy） |
   | `rpds_py-2026.9.1-cp314-cp314-linux_wasm32_wali.whl` | rpds-py 2026.9.1；链入 9 个 crate（`rpds-py.crates.txt`：PyO3 0.29.3、rpds 1.2.1、archery、triomphe 等） | MIT（`LICENSE`；它的 `Cargo.toml` 没写许可）；crate 是 MIT、MIT OR Apache-2.0 |
-  | `pydantic-2.14.4-py3-none-any.whl` | pydantic 2.14.4（纯 Python，PyPI 上发布的 wheel 原样） | MIT（`LICENSE`） |
+  | `pydantic-2.14.4-py3-none-any.whl` | pydantic 2.14.4（纯 Python，PyPI 上发布的 wheel 加上 `.pyc`） | MIT（`LICENSE`） |
   | `annotated_types-0.8.0-py3-none-any.whl` | annotated-types 0.8.0（同上） | MIT（`LICENSE`） |
   | `typing_extensions-4.16.0-py3-none-any.whl` | typing-extensions 4.16.0（同上） | PSF-2.0（`LICENSE`：CPython 的许可全文） |
   | `typing_inspection-0.4.5-py3-none-any.whl` | typing-inspection 0.4.5（同上） | MIT（`LICENSE`） |
@@ -124,6 +124,25 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   取进 `$PYTHON_SRC/cargo-home`，同 rg、fd 的 `rust/crates/`）与四个纯 Python 包的 sdist（pydantic-2.14.4.tar.gz sha256 `7c19f1d4…414ba`、
   annotated_types-0.8.0.tar.gz `13b2beaa…64cab7`、typing_extensions-4.16.0.tar.gz `dc983d19…1a43e5`、typing_inspection-0.4.5.tar.gz
   `7f16c411…120c7`），`LICENSES/` 加这些许可与 crate 的清单。
+- 还没有发布的改动（续）：`wheels/` 加 matplotlib 与它要的四个纯 Python 包（[dynamic-loading.md](dynamic-loading.md) 的第 5 步）；
+  纯 Python 的 wheel（这四个与上面的 python-dateutil、six、pydantic 一族）一律是 PyPI 上发布的 wheel 加上 `build.sh` 编的 `.pyc` 与它们在
+  `RECORD` 里的行，别的条目与发布的逐项相同。matplotlib 由 `build.sh` 在 `h5box-toolchain:d6x` 上从钉了 sha256 的 sdist 编出（C++ 异常），
+  它的 C/C++ 库走它自己的 meson 子项目（发布包钉 sha256，补丁是 sdist 里的 `subprojects/packagefiles/`）：
+
+  | 文件 | 组件与版本 | 许可 |
+  | --- | --- | --- |
+  | `matplotlib-3.11.2-cp314-cp314-linux_wasm32_wali.whl` | matplotlib 3.11.2（带 Agg 2.4、DejaVu、STIX、Computer Modern（BaKoMa）、Last Resort 等字体与色表）；h5box 的补丁 `matplotlib-no-tkagg.patch`、`matplotlib-long-wider-than-size_t.patch`，编进 pybind11 3.1.0 的头文件（打 `pybind11-long-wider-than-ssize_t.patch`）；静态链入 FreeType 2.14.3（带 BDF、PCF 驱动与自带的 gzip，不带 libpng、Brotli、bzip2）、HarfBuzz 14.1.0、libraqm 0.10.5、SheenBidi 3.0.0、Qhull 8.0.2（matplotlib 的 `qhull-143.patch`）、h5box 的 `ffmpeg/sjlj.c` 与 LLVM 的 libc++、libc++abi、libunwind（带 WebAssembly 异常、位置无关的那份） | matplotlib 的许可（PSF 式，`LICENSE/LICENSE`）与 `LICENSE/` 里捆绑件的许可（字体：DejaVu 的 Bitstream Vera 式与公有领域（`mpl-data/fonts/ttf/LICENSE_DEJAVU`）、STIX 与 Last Resort 的 OFL-1.1、Computer Modern 的 BaKoMa 许可；色表：ColorBrewer 的 Apache-2.0 式、Yorick 的 BSD 式；Solarized、Qt4 编辑器的 MIT，JSXTools 的 CC0-1.0；AMS、Courier 10 的只管测试数据，不在 wheel 里）、Agg 2.4（`extern/agg24-svn/src/copying`，留版权声明即可）；FreeType 按 FTL（`LICENSE.TXT` 让在 FTL 与 GPL-2.0 之间二选一，`docs/FTL.TXT`；BDF、PCF 驱动是 X11 式的许可）；HarfBuzz MIT（“Old MIT”，`COPYING`）；libraqm MIT（`COPYING`）；SheenBidi Apache-2.0（`LICENSE`）；Qhull 自己的许可（`COPYING.txt`：随每份拷贝附它的全文，改过的要写明谁、何时、为何改）；pybind11 BSD-3-Clause；libc++ 等 Apache-2.0 WITH LLVM-exception；h5box 的 `sjlj.c` 与补丁里自有的部分 Apache-2.0 OR MIT（补丁改的文件仍是原来的许可） |
+  | `cycler-0.12.1-py3-none-any.whl` | cycler 0.12.1 | BSD-3-Clause（`LICENSE`） |
+  | `fonttools-4.68.0-py3-none-any.whl` | fontTools 4.68.0（不带编译模块的那个 wheel） | MIT（`LICENSE`）；`LICENSE.external` 列的 Adobe 的字形表（BSD-3-Clause）、cu2qu（Apache-2.0）、取自 PyFilesystem2 的代码（MIT）；它提到的测试字体（OFL）不在 wheel 里 |
+  | `packaging-26.3-py3-none-any.whl` | packaging 26.3 | Apache-2.0 OR BSD-2-Clause（`LICENSE`、`LICENSE.APACHE`、`LICENSE.BSD`） |
+  | `pyparsing-3.3.3-py3-none-any.whl` | pyparsing 3.3.3 | MIT（`LICENSE`） |
+
+  matplotlib 的 wheel 照它在 PyPI 上的 wheel 的做法，把捆绑件的许可接在 `LICENSE` 后面（`.dist-info/LICENSE`，METADATA 的 `License` 同）：
+  sdist 的 `LICENSE/` 里的各个、Agg 的 `copying`、FreeType 的 `FTL.TXT` 与 BDF、PCF 驱动的说明、Qhull 的 `COPYING.txt`（sdist 的 `LICENSE/`
+  没有它）与 `qhull-143.patch` 四处改动的说明（谁、何时、为何），并写明 FreeType 按 FTL（NOTICE 的一句同 Pillow）。源码附件要带 matplotlib 的
+  sdist（sha256 `cec59631…9ea4`）、五个库的发布包（地址与 sha256 在 `matplotlib.sh` 里）、pybind11 的 wheel（`b8488090…7dd0`）与四个纯 Python
+  包的 sdist（cycler-0.12.1.tar.gz `88bb128f…01eb1c`、fonttools-4.68.0.tar.gz `73294e23…4a7a5d`、packaging-26.3.tar.gz `94edc256…4aed79`、
+  pyparsing-3.3.3.tar.gz `928ae7e2…397d36`），`LICENSES/` 加这些许可。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
 
 ## 出附件：`tools/release/`
