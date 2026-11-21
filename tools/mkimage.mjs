@@ -91,8 +91,9 @@ const sha256 = (bytes) => crypto.createHash('sha256').update(bytes);
 /**
  * Builds an image. Returns its bytes and figures about it:
  * { image, id, sha256 (its digest), entries, files, size (file contents), stored (contents after dedup), chunks }.
+ * Its chunks are deflated at zlib's `level` (9; 0 stores them as they are: quick, for an image looked into once).
  */
-export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0 } = {}) {
+export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime = 0, level = 9 } = {}) {
   if (!Number.isSafeInteger(chunkSize) || chunkSize < 4096) throw new Error(`bad chunk size ${chunkSize}`);
 
   // 1. The tree. A directory maps names to directories or inodes; hard links share an inode.
@@ -191,7 +192,7 @@ export function buildImage({ entries = [], chunkSize = DEFAULT_CHUNK_SIZE, mtime
   const stored = [];
   for (let at = 0; at < size; at += chunkSize) {
     const raw = content.subarray(at, Math.min(size, at + chunkSize));
-    const packed = zlib.deflateRawSync(raw, { level: 9 });
+    const packed = zlib.deflateRawSync(raw, { level });
     const chunk = packed.length < raw.length ? packed : raw;
     chunks.push([chunk.length, sha256(chunk).digest('hex')]);
     stored.push(chunk);

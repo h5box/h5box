@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildImage } from '../../../tools/mkimage.mjs';
-import { rootfsEntries } from '../../../tools/mkrootfs.mjs';
+import { fontCacheEntries, rootfsEntries } from '../../../tools/mkrootfs.mjs';
 import { fillBox, serveHostFiles, urlPath } from '../host-files.mjs';
 
 /** Python that imports numpy, uses it, and says how long the import took, the process's memory and the libraries in it. */
@@ -98,12 +98,17 @@ status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlin
 print(f"import {ms:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with XPath and XSLT")
 `;
 const RESULT_LXML = /^499500\.0 max 999 \(2, 15, 4\)\nimport (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with XPath and XSLT\n$/;
-/** The same for matplotlib: pyplot (the first time in a box it makes the font cache), a plot saved as PNG and read back. */
+/**
+ * The same for matplotlib: pyplot, a plot saved as PNG and read back; and the time of its font cache, which comes with
+ * the image (mkrootfs makes it, fontCacheEntries): the image's (0), as no import wrote it again.
+ */
 const USE_MATPLOTLIB = `
-import io, sys, time
+import io, os, sys, time
 t = time.perf_counter()
 import matplotlib.pyplot as plt
 ms = (time.perf_counter() - t) * 1000
+from matplotlib import font_manager, get_cachedir
+cache = os.stat(os.path.join(get_cachedir(), f"fontlist-v{font_manager.FontManager.__version__}.json")).st_mtime
 libs = lambda: len({f for m_ in list(sys.modules.values()) if (f := getattr(m_, "__file__", None) or "").endswith(".so")})
 loaded = libs()
 t = time.perf_counter()
@@ -116,11 +121,11 @@ fig.savefig(b, format="png")
 png = (time.perf_counter() - t) * 1000
 from PIL import Image
 im = Image.open(b)
-print(im.format, im.size, im.mode, plt.get_backend())
+print(im.format, im.size, im.mode, plt.get_backend(), cache)
 status = dict(l.split(":", 1) for l in open("/proc/self/status").read().splitlines() if ":" in l)
 print(f"import {ms:.0f} ms, PNG {png:.0f} ms, VmSize {status['VmSize'].split()[0]} kB, {loaded} libraries, {libs()} with a PNG")
 `;
-const RESULT_MATPLOTLIB = /^PNG \(320, 240\) RGBA agg\nimport (\d+) ms, PNG (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with a PNG\n$/;
+const RESULT_MATPLOTLIB = /^PNG \(320, 240\) RGBA agg 0\.0\nimport (\d+) ms, PNG (\d+) ms, VmSize (\d+) kB, (\d+) libraries, (\d+) with a PNG\n$/;
 
 export default async function ({ page, step, skip, assert, has, capture, root, server, requested }) {
   const wheels = path.join(root, 'demo/apps/wheels');
@@ -187,6 +192,8 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
     for (const [kind, name] of Object.entries(names)) {
       const entries = await rootfsEntries({ appsDir, wheels: images[kind] });
       entries.push({ path: '/etc/e2e-run', data: `${run}\n`, mode: 0o644 });
+      // Last, as mkrootfs: matplotlib's font cache.
+      entries.push(...(await fontCacheEntries(entries)));
       fs.writeFileSync(path.join(root, 'demo', name), buildImage({ entries }).image);
     }
     const seen = requested.length;

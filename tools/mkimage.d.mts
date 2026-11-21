@@ -22,6 +22,8 @@ export interface BuildOptions {
   chunkSize?: number;
   /** Time of entries that have none, ms since the epoch. */
   mtime?: number;
+  /** zlib's deflate level for the chunks, 0–9 (default 9); 0 stores them as they are, quick for an image looked into once. */
+  level?: number;
 }
 
 export interface ImageFigures {

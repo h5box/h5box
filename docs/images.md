@@ -32,8 +32,8 @@ const r = await buildRootfs('box.h5img', { appsDir: 'h5box-apps-0.1.0', programs
 // r: { entries, size, bytes, warnings, ... }；onWarning: (message) => … 可以边打边收
 ```
 
-`rootfsEntries(options)` 只给条目（交给 `tools/mkimage.mjs` 的 `buildImage`、`writeImage`，见“放自己的文件”的第二种做法）；
-`appFiles(appsDir, programs)` 只给挑中的文件和警告。
+`rootfsEntries(options)` 只给条目（交给 `tools/mkimage.mjs` 的 `buildImage`、`writeImage`，见“放自己的文件”的第二种做法），
+加完自己的文件之后再接 `fontCacheEntries(entries)`（装了 matplotlib 时它的字体缓存，见“Python 包”）；`appFiles(appsDir, programs)` 只给挑中的文件和警告。
 
 ## 镜像的摘要：交给 `boot()`
 
@@ -117,7 +117,7 @@ Portal 预览页）写得到，改了它们，以后起的 box 就会跑被改�
 ## 可复现
 
 同样的输入得到逐字节相同的镜像：条目按路径排序，时间都取 `$SOURCE_DATE_EPOCH`（没有就是 0；`--extra` 的文件也是），宿主上的
-路径与属主不进镜像。
+路径与属主不进镜像；打镜像时做的 matplotlib 字体缓存定了哈希种子，也逐字节相同（见“Python 包”）。
 `--programs` 挑出来的，与把同样的文件（连同带上的）放进一个目录再打，结果也逐字节相同。浏览器按块缓存，换一个只差几个程序的
 镜像，没变的块仍可能命中。
 
@@ -185,6 +185,16 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
   旧 dist 上它 import 不了任何扩展（“dynamic loading is not set up in this program”）。
   `import matplotlib.pyplot` 8 个（连 numpy 的 2 个、Pillow、kiwisolver），存一张 PNG 9 个，画等高线、三角剖分再加 3 个；再加 pandas 61 个、
   `lxml.etree` 63 个，再画等高线、三角剖分是 64、66 个（旧的 `python3.wasm` 到这里就超了）。
+- **matplotlib 的字体缓存随镜像带上**：装了 matplotlib（点名的，或作为依赖带上的）时，所有文件（`--extra` 的在内）就位之后，`mkrootfs`
+  用镜像自己的 python3 在 Node 里的内核上 import 一次 `matplotlib.font_manager`，把它写的 `/root/.cache/matplotlib/fontlist-v3.11.0.json`
+  放进镜像（`fontCacheEntries`；只有自带字体时 26,961 字节）。matplotlib 只看缓存的版本号，缓存里的字体文件不见了才重建，所以 HOME 是
+  `/root` 的进程第一次 `import matplotlib.pyplot` 直接读它、不再扫字体：Node 里新盒第一次 3,140–3,434 ms（不带时 4,199–4,576 ms，同一台机器
+  各 5 次）。matplotlib 把字体文件收在 set 里、顺序随哈希种子变，做缓存时定 `PYTHONHASHSEED=0`，同样的输入仍得到逐字节相同的镜像。
+  代价（演示的程序加 `--wheels matplotlib`，本机）：打镜像 19.8 s → 25.6 s，镜像多 3 个条目（缓存与 `/root/.cache`、`/root/.cache/matplotlib`
+  两个目录）、36,313 字节（72,945,919 → 72,982,232）。HOME 不是 `/root` 的进程（或设了 `MPLCONFIGDIR`、`XDG_CACHE_HOME` 的）用不上它，
+  第一次 import 时照旧自己建一份。做不出来时（python3 起不来、import 出错）警告 `matplotlib: no font cache in the image (a box makes it on its first import): …`、不放缓存、
+  镜像照打：缺了它 matplotlib 照常用，只是每个新盒第一次 import 慢一些，同“缺了只少一部分的，照装、警告”。没装 matplotlib 的镜像（演示的
+  numpy、pandas 也是）与以前逐字节相同。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 - pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
   不要 tzdata 包。python-dateutil 的 `tz.gettz()`（pandas 的 `"dateutil/…"` 时区）也读这份数据：`tzdata.tar.gz` 是 `zic -b fat` 编的，
@@ -272,7 +282,7 @@ const r = await buildRootfs('box.h5img', {
 
 ```js
 import { entriesFromDirectory, writeImage } from './tools/mkimage.mjs';
-import { rootfsEntries } from './tools/mkrootfs.mjs';
+import { fontCacheEntries, rootfsEntries } from './tools/mkrootfs.mjs';
 const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000; // buildRootfs 也这样取
 const entries = [
   ...(await rootfsEntries({ appsDir: 'h5box-apps-0.1.0', programs: ['busybox', 'node', 'npm'], onWarning: console.warn })),
@@ -280,12 +290,18 @@ const entries = [
   ...entriesFromDirectory('box-files/fonts', '/usr/share/fonts/truetype/myapp', { mtime }),
   { path: '/etc/myapp.json', data: '{"lang":"zh"}\n', mode: 0o644 }, // 条目的写法见 tools/mkimage.mjs 开头
 ];
+entries.push(...(await fontCacheEntries(entries, { onWarning: console.warn }))); // 最后；没装 matplotlib 时什么也不加
 const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildImage({ entries, mtime }).image
 ```
 
 - `{ mtime }` 两处都要给：`entriesFromDirectory` 不给时条目带宿主文件自己的时间，换一台机器或重新检出，镜像和摘要就变了。
-- 这些函数的签名与条目的写法不随意改：`rootfsEntries`、`appFiles`、`buildRootfs`（`tools/mkrootfs.d.mts`），`entriesFromDirectory`、
-  `splitDirSpec`、`buildImage`、`writeImage`（`tools/mkimage.d.mts`）。要改会写在这一节。`tools/` 不随 `dist/` 发布，在仓库的检出里用。
+- `fontCacheEntries(entries, { onWarning })` 放在加完所有文件之后（`buildRootfs` 与命令行也是）：它用这些条目起一个内核、跑镜像里的 python3，
+  返回要追加的条目（matplotlib 的字体缓存，见“Python 包”；没装 matplotlib 时是空的，不起内核）。在它之后才加的字体不在缓存里，matplotlib
+  也不会自己发现（它只按版本号认缓存），所以字体要在它之前加。
+- 这些函数的签名与条目的写法不随意改：`rootfsEntries`、`fontCacheEntries`、`appFiles`、`buildRootfs`（`tools/mkrootfs.d.mts`），
+  `entriesFromDirectory`、`splitDirSpec`、`buildImage`、`writeImage`（`tools/mkimage.d.mts`）。要改会写在这一节。`tools/` 不随 `dist/` 发布，
+  在仓库的检出里用。v0.4.0 加了 `fontCacheEntries`，`buildImage`、`writeImage` 加了可选的 `level`（块的 deflate 级别，默认 9；0 不压缩，
+  `fontCacheEntries` 用它打一份只看一次的镜像）。
 
 **Node 模块放哪里**（box 里实测：Node v26.13.1，演示镜像加 `--extra`，`h5box --rootfs <镜像> --js-executables` 的登录 shell，
 `/etc/profile` 不设 `NODE_PATH`）：
@@ -304,12 +320,14 @@ const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildIm
 
 **字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
-`Glyph … missing from font(s) DejaVu Sans`。它在建字体缓存时（新盒第一次 import，见下）扫 `/usr/share/fonts/` 及其子目录、`~/.fonts`、
-`~/.local/share/fonts`，所以 `--extra` 放进去的 `.ttf`/`.otf` 会被找到，用时写 `rcParams["font.family"] = ["<字体名>", "DejaVu Sans"]`
-（缺的字退回后者）；缓存已建好之后加的字体要 `matplotlib.font_manager.fontManager.addfont(<路径>)`（或删掉缓存）。盒里验证过：fontTools
-现造的一个字体放在 `/usr/share/fonts/truetype/boxcjk/`，新进程画“中文”找得到、不再警告；matplotlib 的 `check()` 走 `addfont` 与 `~/.fonts`
-两条路，像素与原生相同。字体缓存在 `$MPLCONFIGDIR`，没设时 `~/.cache/matplotlib/fontlist-v3.11.0.json`（只有自带字体时 26,961 字节），
-每个新盒第一次 `import matplotlib.pyplot` 建一次（Node 里约 0.85 s）。
+`Glyph … missing from font(s) DejaVu Sans`。它的字体缓存记着 `/usr/share/fonts/` 及其子目录、`~/.fonts`、`~/.local/share/fonts` 里的字体；
+镜像带的那份是 `mkrootfs` 放完 `--extra` 之后做的（见“Python 包”），所以 `--extra` 放进去的 `.ttf`/`.otf` 都在里面，用时写
+`rcParams["font.family"] = ["<字体名>", "DejaVu Sans"]`（缺的字退回后者）。缓存做好之后才有的字体（盒里装的、写进去的，自己拼条目时在
+`fontCacheEntries` 之后加的）matplotlib 不会自己发现，要 `matplotlib.font_manager.fontManager.addfont(<路径>)`（或删掉缓存，下次 import 重建）。
+验证过：一个现造的字体经 `--extra` 放在 `/usr/share/fonts/truetype/boxextra/`，新盒第一次 import 就用镜像带的缓存（不重建）、`findfont` 找得到它、
+用它画“中文”不警告（`tests/integration/wheels.test.ts`）；matplotlib 的 `check()` 走 `addfont` 与 `~/.fonts` 两条路，像素与原生相同。缓存在
+`$MPLCONFIGDIR`，没设时 `~/.cache/matplotlib/fontlist-v3.11.0.json`（只有自带字体时 26,961 字节）：HOME 是 `/root` 的进程用镜像带的这份，
+HOME 是别处的进程第一次 `import matplotlib.pyplot` 时自己建一份（Node 里约 1 s）。
 
 **下载多少**：box 按块按需下载（块 256 KiB）：启动时取头和索引，之后读到哪块取哪块，加进去的文件不读就不下，只让索引变大。
 实测：Chromium、`scripts/serve.mjs`，照 `tests/e2e/image-bench.mjs` 的做法从空缓存启动演示页到 shell 的提示符，各三次，数字三次相同：
@@ -334,4 +352,7 @@ sha256 相同。“an embedder's own files: extra”：后来的文件替换先�
 不对、缺值（退出码 2）。Python 包：程序目录里的 `wheels/`（连同名字像程序的目录）不改变镜像；`--wheels` 用造出来的 wheel
 （`tests/unit/wheel-forge.ts`）核对装到哪里、python3 自动带上、缺包的警告、六种错误的原文、`--wheels` 没有 `--apps` 的退出码 2；
 `tests/unit/wheels.test.ts` 核对 `installEntries` 的路径、权限、脚本与 `RECORD`；`tests/integration/wheels.test.ts` 用程序包里真的
-wheel 打镜像，启动后直接 `import` 并跑各包的检查，`pip list -v`、`pip install`、`pip uninstall` 认得它们。
+wheel 打镜像（`buildRootfs`，`extra` 带一个现造的字体），启动后直接 `import` 并跑各包的检查，`pip list -v`、`pip install`、`pip uninstall` 认得它们；
+新盒第一次 `import matplotlib.pyplot` 用镜像带的字体缓存（没有“generated new fontManager”，文件的时间仍是镜像的），缓存里有那个字体
+（`findfont` 找得到，用它画字不警告），`rootfsEntries` + `fontCacheEntries` 再做一次逐字节相同，只装 numpy、pandas 时什么也不加。
+`rootfs.test.ts` 核对没装 matplotlib 时 `fontCacheEntries` 什么也不加、做不出来时警告的原文。

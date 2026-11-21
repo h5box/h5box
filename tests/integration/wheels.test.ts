@@ -1,23 +1,24 @@
 // Wheels of C extensions built for the box (tools/toolchain/wheels/; wheel-cases.ts says where they
 // come from): in a box booted from the demo's root filesystem, the box's pip installs each one offline,
 // its recipe's check() passes, and pip uninstall leaves nothing behind; in a box booted from an image
-// with them installed (mkrootfs --wheels), they import right away and pip knows them. Then the other
+// with them installed (mkrootfs --wheels), they import right away and pip knows them, and matplotlib
+// takes the font cache the image brings, a font of --extra in it. Then the other
 // ways in (a package index over HTTP on this machine, --find-links), the wheels pip refuses, and
 // installing and importing numpy under the box's limits. Skipped without the interpreter or without
 // the program package's wheels.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { buildRootfs, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { checkWheel, csvText, entryData, readZip, recordHash, writeIndex, writeZip } from '../../tools/wheels.mjs';
 import { registryEntries } from './dl-cases.ts';
-import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
+import { APPS_DIR, bootImage, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { BOX_WHEELS, installCheckUninstall, packageWheels, RECIPE_DIR, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' };
@@ -75,17 +76,110 @@ describe('wheels: C extensions built for the box, installed with its pip', { ski
   });
 });
 
+/**
+ * A TrueType font of our own, family `family`: "中" a box and "文" a bar, as check() of matplotlib.sh makes one
+ * with fontTools (here without a box: an image is to have it).
+ */
+function forgeFont(family: string): Uint8Array {
+  const u16 = (...v: number[]) => Buffer.concat(v.map((x) => Buffer.from([(x >> 8) & 0xff, x & 0xff])));
+  const u32 = (...v: number[]) => Buffer.concat(v.map((x) => u16(x >>> 16, x & 0xffff)));
+  // One closed contour through four points on the curve (flags 1: x and y as 16-bit deltas).
+  const box = (x0: number, y0: number, x1: number, y1: number) =>
+    Buffer.concat([u16(1, x0, y0, x1, y1, 3, 0), Buffer.from([1, 1, 1, 1]), u16(x0, 0, x1 - x0, 0, y0, y1 - y0, 0, y0 - y1)]);
+  const glyphs = [Buffer.alloc(0), box(100, -100, 900, 800), box(100, 300, 900, 500)];
+  // Windows, Unicode BMP, en-US: family, subfamily, full name, PostScript name.
+  const names = [family, 'Regular', family, family.replace(/ /g, '')].map((s) => Buffer.from(s, 'utf16le').swap16());
+  let at = 0;
+  const records = names.map((s, i) => u16(3, 1, 0x409, [1, 2, 4, 6][i], s.length, (at += s.length) - s.length));
+  const tables: [string, Buffer][] = [
+    ['cmap', Buffer.concat([u16(0, 1, 3, 10), u32(12), u16(12, 0), u32(40, 0, 2, 0x4e2d, 0x4e2d, 1, 0x6587, 0x6587, 2)])],
+    ['glyf', Buffer.concat(glyphs)],
+    ['head', Buffer.concat([u32(0x10000, 0x10000, 0, 0x5f0f3cf5), u16(0, 1000), u32(0, 0, 0, 0), u16(100, -100, 900, 800, 0, 8, 2, 0, 0)])],
+    ['hhea', Buffer.concat([u32(0x10000), u16(880, -120, 0, 1000, 100, 100, 900, 1, 0, 0, 0, 0, 0, 0, 0, glyphs.length)])],
+    ['hmtx', u16(1000, 0, 1000, 100, 1000, 100)],
+    ['loca', u16(...glyphs.map((_, i) => glyphs.slice(0, i).reduce((n, g) => n + g.length / 2, 0)), Buffer.concat(glyphs).length / 2)],
+    ['maxp', Buffer.concat([u32(0x10000), u16(glyphs.length, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)])],
+    ['name', Buffer.concat([u16(0, names.length, 6 + 12 * names.length), ...records, ...names])],
+  ];
+  // The table directory (tables in tag order, each at a multiple of 4), then the tables.
+  const padded = tables.map(([, data]) => Buffer.concat([data, Buffer.alloc(-data.length & 3)]));
+  const p = 2 ** Math.floor(Math.log2(tables.length));
+  let offset = 12 + 16 * tables.length;
+  const directory = tables.map(([tag, data], i) => {
+    let sum = 0;
+    for (let k = 0; k < padded[i].length; k += 4) sum = (sum + padded[i].readUInt32BE(k)) >>> 0;
+    offset += padded[i].length;
+    return Buffer.concat([Buffer.from(tag, 'latin1'), u32(sum, offset - padded[i].length, data.length)]);
+  });
+  return new Uint8Array(Buffer.concat([u32(0x10000), u16(tables.length, p * 16, Math.log2(p), (tables.length - p) * 16), ...directory, ...padded]));
+}
+
 describe('wheels: an image with the packages installed (mkrootfs --wheels)', { skip }, () => {
   let t: TestKernel;
   const projects = [...wheels.keys()];
+  const tmp = mkdtempSync(join(tmpdir(), 'h5box-wheels-image-'));
+  // A font of the embedder's, as mkrootfs --extra puts one (docs/images.md, 字体).
+  const extra = [{ from: join(tmp, 'fonts'), to: '/usr/share/fonts/truetype/boxextra' }];
+  let built: { sha256: string; warnings: string[] };
   before(async () => {
-    t = await bootRootfs({ wheels: projects });
+    mkdirSync(extra[0].from);
+    writeFileSync(join(extra[0].from, 'BoxExtra.ttf'), forgeFont('Box Extra'));
+    // As mkrootfs --wheels ... --extra ... writes it.
+    built = await buildRootfs(join(tmp, 'wheels.h5img'), { appsDir: APPS_DIR, wheels: projects, extra });
+    t = await bootImage(new Uint8Array(readFileSync(join(tmp, 'wheels.h5img'))));
     for (const f of recipeFiles()) {
       t.kernel.mkdirp(f.path.slice(0, f.path.lastIndexOf('/')));
       t.kernel.writeFile(f.path, f.data, 0o644);
     }
   });
-  after(() => t?.stop());
+  after(() => {
+    t?.stop();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // First: the box's first import of matplotlib.
+  const MPL = !wheels.has('matplotlib') && 'no wheel of matplotlib';
+  it("matplotlib: the image has its font cache, with the --extra font in it: a new box's first import of pyplot uses it, finds that font and draws in it", { skip: MPL }, async () => {
+    assert.deepEqual(built.warnings.filter((w) => w.startsWith('matplotlib:')), []);
+    const out = await sh(
+      t,
+      `python3 - <<'EOF'
+import io, logging, os, time, warnings
+log = io.StringIO()
+logging.basicConfig(stream=log, level=logging.INFO)
+logging.getLogger("matplotlib.font_manager").setLevel(logging.DEBUG)
+t = time.perf_counter()
+import matplotlib, matplotlib.pyplot as plt
+from matplotlib import font_manager
+ms = (time.perf_counter() - t) * 1000
+cache = os.path.join(matplotlib.get_cachedir(), f"fontlist-v{font_manager.FontManager.__version__}.json")
+print(cache, os.stat(cache).st_mtime)
+print(font_manager.findfont(font_manager.FontProperties(family="Box Extra")))
+warnings.simplefilter("error")
+plt.rcParams["font.family"] = ["Box Extra"]
+fig = plt.figure(figsize=(2, 1), dpi=50)
+fig.text(0.1, 0.3, "中文", fontsize=20)
+fig.canvas.draw()
+print(*[l for l in log.getvalue().splitlines() if "fontManager" in l or not l.startswith("DEBUG:")], sep="\\n")
+print(f"import matplotlib.pyplot: {ms:.0f} ms")
+EOF`,
+    );
+    console.log(`    ${out.trim().split('\n').pop()}`);
+    // The image's own time (SOURCE_DATE_EPOCH), not the time of a box that wrote it.
+    const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0);
+    const cache = '/root/.cache/matplotlib/fontlist-v3.11.0.json';
+    assert.equal(
+      out.replace(/\n[^\n]*\n$/, '\n'),
+      `${cache} ${mtime.toFixed(1)}\n/usr/share/fonts/truetype/boxextra/BoxExtra.ttf\nDEBUG:matplotlib.font_manager:Using fontManager instance from ${cache}\n`,
+    );
+  });
+
+  it('matplotlib: its font cache comes out the same when made again: the image does too (rootfsEntries + fontCacheEntries, as docs/images.md has it)', { skip: MPL }, async () => {
+    const entries = await rootfsEntries({ appsDir: APPS_DIR, wheels: projects, extra });
+    const again = await fontCacheEntries(entries);
+    assert.deepEqual(again.map((e) => [e.path, e.mode]), [['/root/.cache/matplotlib/fontlist-v3.11.0.json', 0o644]]);
+    assert.ok(Buffer.from(again[0].data as Uint8Array).equals(await t.kernel.readFile(again[0].path)));
+  });
 
   for (const project of projects) {
     it(`${project}: imports right after boot, its check passes`, async () => {
@@ -112,6 +206,8 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
       assert.deepEqual(await installed(['matplotlib']), ['contourpy', 'cycler', 'fonttools', 'kiwisolver', 'matplotlib (named)', 'numpy', 'packaging', 'pillow', 'pyparsing', 'python-dateutil', 'six']);
     }
     assert.deepEqual(warnings, []);
+    // Without matplotlib (the demo's image has numpy and pandas) no font cache: the image is what it was.
+    assert.deepEqual(await fontCacheEntries(await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pandas'] })), []);
   });
 
   it('mkrootfs --wheels pydantic warns of nothing: pydantic-core, annotated-types, typing-extensions and typing-inspection come along', { skip: !wheels.has('pydantic') && 'no wheel of pydantic' }, async () => {

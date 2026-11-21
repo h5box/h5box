@@ -22,6 +22,8 @@
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //   wherever `extra` puts them        the embedder's own files (Node.js modules, fonts), last
+//   /root/.cache/matplotlib/fontlist-*.json   with matplotlib: its font cache, made after all of them
+//                                      by the image's python3 (fontCacheEntries)
 //
 // The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
 // `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names
@@ -38,7 +40,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
-import { entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
+import { buildImage, entriesFromDirectory, splitDirSpec, writeImage } from './mkimage.mjs';
 import { agentNotes, ON_DEMAND, onDemandEntries, shimEntries } from './userland.mjs';
 import { installEntries, normalizeName, wheelName } from './wheels.mjs';
 
@@ -514,17 +516,53 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   return entries;
 }
 
+/** matplotlib in an image's Python: what fontCacheEntries looks for. */
+const FONT_MANAGER = /^\/usr\/lib\/python3\.\d+\/site-packages\/matplotlib\/font_manager\.py$/;
+/** Python that imports matplotlib's font manager, which makes its cache, and prints the cache's path. */
+const MAKE_FONT_CACHE = `import os, matplotlib, matplotlib.font_manager as fm
+print(os.path.join(matplotlib.get_cachedir(), f"fontlist-v{fm.FontManager.__version__}.json"))`;
+
 /**
- * Writes the demo's root filesystem image (options as rootfsEntries). Every entry gets the same time
- * ($SOURCE_DATE_EPOCH, or the epoch), so that the same files always give the same image, and a browser
- * that has its chunks cached keeps them. The result says what fell short (`warnings`) and gives the
- * image's digest (`sha256`), which boot({ rootfsSha256 }) pins it by.
+ * matplotlib's font cache for an image of `entries` (all of its entries: rootfsEntries' and the files added
+ * after, fonts among them), as entries to add: with matplotlib in the image, the fontlist-v<version>.json its
+ * first import writes in a box (HOME=/root: /root/.cache/matplotlib/), which then every box starts with; without
+ * matplotlib, none. The image's own python3 makes it, in a kernel under Node, with PYTHONHASHSEED=0: matplotlib
+ * collects the font files in a set, whose order would differ from one run to the next. When it cannot be made,
+ * a warning and no entries: a box makes the cache on its first import, as without this step.
+ */
+export async function fontCacheEntries(entries, { onWarning } = {}) {
+  if (!entries.some((e) => FONT_MANAGER.test(e.path))) return [];
+  const { createKernel, mountImage, run } = await import('../src/node/index.ts');
+  const kernel = createKernel({ log: (level, message) => level === 'error' && console.error(`[${level}] ${message}`) });
+  try {
+    // Uncompressed: the image is looked into once.
+    await mountImage(kernel, buildImage({ entries, level: 0 }).image);
+    const env = { HOME: '/root', PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', PYTHONHASHSEED: '0' };
+    const r = await run(kernel, { path: '/usr/bin/python3', argv: ['python3', '-c', MAKE_FONT_CACHE], env, cwd: '/root', timeoutMs: 600000 });
+    const file = r.stdout.trim();
+    if (r.code !== 0 || !file.startsWith('/')) throw new Error(`python3 ${r.code === null ? `got signal ${r.signal}` : `exited with ${r.code}`}: ${r.stderr.trim().split('\n').pop()}`);
+    return [{ path: file, data: await kernel.readFile(file), mode: 0o644 }];
+  } catch (err) {
+    onWarning?.(`matplotlib: no font cache in the image (a box makes it on its first import): ${err.message}`);
+    return [];
+  } finally {
+    kernel.stop();
+  }
+}
+
+/**
+ * Writes the demo's root filesystem image (options as rootfsEntries), with matplotlib's font cache made last
+ * (fontCacheEntries). Every entry gets the same time ($SOURCE_DATE_EPOCH, or the epoch), so that the same files
+ * always give the same image, and a browser that has its chunks cached keeps them. The result says what fell
+ * short (`warnings`) and gives the image's digest (`sha256`), which boot({ rootfsSha256 }) pins it by.
  */
 export async function buildRootfs(outFile, options = {}) {
   const mtime = Number(process.env.SOURCE_DATE_EPOCH ?? 0) * 1000;
   const warnings = [];
   const onWarning = (w) => (warnings.push(w), options.onWarning?.(w));
-  return { ...writeImage(outFile, { entries: await rootfsEntries({ ...options, onWarning }), mtime }), warnings };
+  const entries = await rootfsEntries({ ...options, onWarning });
+  entries.push(...(await fontCacheEntries(entries, { onWarning })));
+  return { ...writeImage(outFile, { entries, mtime }), warnings };
 }
 
 const USAGE = `usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
@@ -541,7 +579,8 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
   --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
                         in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
                         removes it), with the packages it needs that <dir>/wheels has; python3 comes
-                        along. A wheel the box cannot use is an error
+                        along. A wheel the box cannot use is an error. With matplotlib, the image has
+                        its font cache too, made last (the fonts of --extra in it)
   --extra <dir>:<path>  your own files: the host directory <dir> at <path> in the image (absolute; / for
                         the root), after the system. Repeatable; a later file replaces what is at its
                         path (a warning where that is the system's), directories merge, those of the

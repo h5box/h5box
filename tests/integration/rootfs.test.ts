@@ -16,7 +16,7 @@ import { MemDir, MemFile, MemFs, MemSymlink } from '../../src/kernel/fs/memfs.ts
 import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
 import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
-import { buildRootfs, busyboxApplets, rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { EXT_SUFFIX } from '../../tools/wheels.mjs';
 import { V010_LAYER, V010_PLAIN, digestOf } from '../unit/image-forge.ts';
 import { forgeWheel, PREPARED, UNPREPARED } from '../unit/wheel-forge.ts';
@@ -427,6 +427,17 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.match(cli.stderr, /^mkrootfs: --wheels needs --apps/);
   });
 
+  // matplotlib's own: wheels.test.ts.
+  it("matplotlib's font cache: none without matplotlib, so the image is what it was; one python3 cannot make, a warning and none", { skip: !hasApp('python3') && 'demo/apps/python3.wasm is not there' }, async () => {
+    const entries = await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'] });
+    assert.deepEqual(await fontCacheEntries(entries), []);
+    const site = '/usr/lib/python3.14/site-packages/matplotlib';
+    const broken = [...entries, { path: `${site}/__init__.py`, data: '' }, { path: `${site}/font_manager.py`, data: 'raise OSError("no fonts here")\n' }];
+    const warnings: string[] = [];
+    assert.deepEqual(await fontCacheEntries(broken, { onWarning: (w) => warnings.push(w) }), []);
+    assert.deepEqual(warnings, ['matplotlib: no font cache in the image (a box makes it on its first import): python3 exited with 1: OSError: no fonts here']);
+  });
+
   it('programs: by name, with what they need and want; unknown names and missing needs are errors', async () => {
     const d = dir({ 'node.jsexe': 'js', 'npm.tar.gz': NPM, 'ca-certificates.crt': 'pem', 'curl.wasm': 'c', 'python3.wasm': 'p', 'bash.wasm': 'b' });
     const npm = await build(d, ['bash', 'npm']);
@@ -651,6 +662,7 @@ describe("an embedder's own files: extra (docs/images.md)", () => {
         ...entriesFromDirectory(modules, '/usr/lib/node_modules', { mtime }),
         ...entriesFromDirectory(fonts, '/usr/share/fonts', { mtime }),
       ];
+      entries.push(...(await fontCacheEntries(entries)));
       const byHand = writeImage(join(tmp, 'hand.h5img'), { entries, mtime });
       assert.equal(byHand.sha256, byOption.sha256);
       assert.ok(readFileSync(join(tmp, 'option.h5img')).equals(readFileSync(join(tmp, 'hand.h5img'))));

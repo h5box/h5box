@@ -33,6 +33,13 @@ export const WANTS: Record<string, string[]>;
 export function appFiles(appsDir: string | undefined, programs?: string[]): { files: Map<string, string>; warnings: string[] };
 export function busyboxApplets(binary: string): Promise<string[]>;
 export function rootfsEntries(options?: RootfsOptions): Promise<ImageSpecEntry[]>;
+/**
+ * matplotlib's font cache for an image of `entries` (all of them: rootfsEntries' and the files added after), as
+ * entries to append: with matplotlib in the image, the one file its first import writes (/root/.cache/matplotlib/
+ * fontlist-v<version>.json), made by the image's python3 in a kernel under Node; without matplotlib, none. When it
+ * cannot be made, a warning and none. buildRootfs (and the command line) append it last.
+ */
+export function fontCacheEntries(entries: ImageSpecEntry[], options?: { onWarning?: (message: string) => void }): Promise<ImageSpecEntry[]>;
 export function buildRootfs(outFile: string, options?: RootfsOptions): Promise<ImageFigures & { bytes: number; warnings: string[] }>;
 /** The stand-ins for native packages without a wasm32 build, as image entries (src/nodejs/standins.cjs). */
 export function standinEntries(): ImageSpecEntry[];

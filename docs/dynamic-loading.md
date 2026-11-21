@@ -1286,9 +1286,12 @@ Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `EN
   都画得出、不再警告，像素与原生相同（`check()`）；放进 `/usr/share/fonts/truetype/boxcjk/`（`mkrootfs --extra` 放的地方）也找得到
   （盒里试过一次）。嵌入方怎么加写在 [images.md](images.md) 的“字体”。字体缓存：第一次 `import matplotlib.pyplot`（经 `font_manager`）
   扫字体、写 `~/.cache/matplotlib/fontlist-v3.11.0.json`（设了 `MPLCONFIGDIR` 就在那里；26,961 字节），Node 里 `font_manager` 这一步第一次
-  875 ms、之后 20–26 ms。镜像预装之后每个新盒都重建一遍：建议把一份缓存随镜像带上（路径都在镜像里、固定，可在打镜像时在盒里生成、经
-  `--extra` 放到 `/root/.cache/matplotlib/`，或 `/etc/profile` 设 `MPLCONFIGDIR` 指向一个预先填好、可写的目录；matplotlib 换了版本、或缓存里的
-  字体文件不见了，它自己重建，新加的字体却不会自己发现），这一批没做（“要拍板的事”第 11 条）。
+  875 ms、之后 20–26 ms。**现在随镜像带上**（“要拍板的事”第 11 条）：`mkrootfs` 在所有文件（`--extra` 的在内）就位之后，用镜像自己的 python3
+  在 Node 里的内核上 import 一次 `font_manager`、把它写的缓存放进镜像的 `/root/.cache/matplotlib/`（`fontCacheEntries`，`PYTHONHASHSEED=0`）。
+  matplotlib 3.11.2 的 `_load_fontmanager` 只看 JSON 读得出、`_version` 等于 `FontManager.__version__`；自带字体存相对 `mpl-data` 的路径、
+  别的存绝对路径，读时拼回；`findfont` 挑中的字体文件不见了才重建——所以带上的缓存在盒里原样用上，缓存之后才加的字体却不会被发现
+  （缓存因此要在 `--extra` 之后做）。不定种子时两次做出的缓存不同（字体文件收在 set 里），定了逐字节相同。HOME 不是 `/root` 的进程用不上，
+  照旧自己建。数字在下表与 [images.md](images.md) 的“Python 包”。
 - **大图**：4000×3000（20×15 英寸、200 dpi），20 万点的折线、100 万像素的 `imshow`、2 万个散点，存 PNG（14.4 MB）：盒里 4.8–5.2 s、VmSize
   约 763 MB（wasm 的内存只增不减，即峰值）；原生 3.4–3.6 s、峰值 RSS 729 MB。
 - **数字**（Node 是本机、新盒、镜像里装好；括号里是第二次）：
@@ -1579,10 +1582,11 @@ python-dateutil、six、cycler、fonttools、packaging、pyparsing 等不在表�
     Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
     wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
     到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
-11. **matplotlib 的字体缓存随镜像带上**：现在每个新盒第一次 `import matplotlib.pyplot` 扫一遍字体、写 26,961 字节的
-    `~/.cache/matplotlib/fontlist-v3.11.0.json`，Node 里多约 0.85 s（浏览器里还要把字体文件的头读一遍）。可选：照现在；打镜像时在盒里生成一份、
-    经 `--extra` 放进 `/root/.cache/matplotlib/`（只对 root 的 HOME 管用）；或 `/etc/profile` 设 `MPLCONFIGDIR` 指向镜像里预先填好的目录
-    （要可写：写不进时 matplotlib 改用临时目录、照样重建）。嵌入方用 `--extra` 加了字体，缓存就得在加了字体之后生成。没做，待定。
+11. **matplotlib 的字体缓存随镜像带上**（已定，做了；随 v0.4.0）：原来每个新盒第一次 `import matplotlib.pyplot` 扫一遍字体、写 26,961 字节的
+    `~/.cache/matplotlib/fontlist-v3.11.0.json`。现在装了 matplotlib 的镜像由 `mkrootfs` 在所有文件（`--extra` 的字体在内）就位之后，用镜像
+    自己的 python3 生成一份放进 `/root/.cache/matplotlib/`（`fontCacheEntries`，自己拼条目的在加完文件之后调；`PYTHONHASHSEED=0`，镜像仍可复现）。
+    不改 `/etc/profile`、不设 `MPLCONFIGDIR`：HOME 不是 `/root` 的进程照旧自己建。做不出来时警告、不放缓存、镜像照打。没装 matplotlib 的镜像不变。
+    数字见“第 5 步”的 matplotlib 一段与 [images.md](images.md) 的“Python 包”。
 12. **`mkrootfs --wheels` 连同依赖一起装**（这一批改了，可退）：原来只装点了名的，缺的依赖只警告；现在程序包的 `wheels/` 里有的一并装上（不写
     `REQUESTED`，同 pip 装依赖），`--wheels matplotlib` 一条就装上 11 个包。退回只要还原 `wheelEntries` 的那个提交。
 

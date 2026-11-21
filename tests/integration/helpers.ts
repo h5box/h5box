@@ -15,7 +15,7 @@ import {
 } from '../../src/node/index.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 import { NATIVE_NOTE } from '../../tools/nodejs/build.mjs';
-import { rootfsEntries } from '../../tools/mkrootfs.mjs';
+import { fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PROGRAMS_DIR = join(here, '..', 'programs', 'bin');
@@ -116,13 +116,14 @@ const images = new Map<string, Promise<Uint8Array>>();
 
 /**
  * The demo's root filesystem image (tools/mkrootfs.mjs), with or without demo/apps, and with the Python
- * packages `wheels` names installed (demo/apps/wheels); built once per test file.
+ * packages `wheels` names installed (demo/apps/wheels), matplotlib's font cache among them as mkrootfs makes
+ * it; built once per test file.
  */
 export function rootfsImage(apps = true, wheels: string[] = []): Promise<Uint8Array> {
   const key = `${apps} ${wheels.join(',')}`;
   let image = images.get(key);
   if (!image) {
-    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined, wheels }).then((entries) => buildImage({ entries }).image);
+    image = rootfsEntries({ appsDir: apps ? APPS_DIR : undefined, wheels }).then(async (entries) => buildImage({ entries: [...entries, ...(await fontCacheEntries(entries))] }).image);
     images.set(key, image);
   }
   return image;
@@ -134,7 +135,11 @@ export function rootfsImage(apps = true, wheels: string[] = []): Promise<Uint8Ar
  * toolbox otherwise (and always with `apps: false`).
  */
 export async function bootRootfs(opts: BootOptions & { apps?: boolean; wheels?: string[] } = {}): Promise<TestKernel> {
-  const image = await rootfsImage(opts.apps ?? true, opts.wheels);
+  return bootImage(await rootfsImage(opts.apps ?? true, opts.wheels), opts);
+}
+
+/** A kernel booted from a root filesystem image (*.h5img). */
+export async function bootImage(image: Uint8Array, opts: BootOptions = {}): Promise<TestKernel> {
   const { kernel, logs } = newKernel(opts);
   await mountImage(kernel, image);
   return testKernel(kernel, logs);
