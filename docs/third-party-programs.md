@@ -1,8 +1,8 @@
 # release 附带的程序包：组件清单
 
-程序包随 v0.3.0 的 release 重新附带：相对 v0.1.0 的附件（0.2.0 沿用它，没有重编），换了 `unzip.wasm`、`ffmpeg.wasm`（重编）与 `node.jsexe`（按这一版的源码重新生成），别的文件逐字节相同。
+程序包随 v0.4.0 的 release 附带：相对 v0.3.0 的附件换了 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`（重编）与 `node.jsexe`（发版回归在 6aa95a0 的树上生成的那份），加了 `wheels/` 的 23 个 wheel，别的文件逐字节相同（v0.3.0 的相对 v0.1.0 换了 `unzip.wasm`、`ffmpeg.wasm` 与 `node.jsexe`；0.2.0 沿用 0.1.0 的，没有重编）。
 
-v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0 的两个附件仍在 v0.1.0 的 release 里）。下表由 0.3.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
+v0.4.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo/apps/` 的预编译程序，装法见 [README](../README.md)）与 `h5box-apps-<版本>-source.tar`（对应源码；v0.1.0、v0.3.0 的附件仍在各自的 release 里）。下表由 0.4.0 附件里的 `THIRD-PARTY.md` 生成；完整的组件表（上游地址、源码包与 sha256、补丁、许可文件）和构建记录以附件为准。这些程序不入库，也不在浏览器 bundle 里（见 [NOTICE](../NOTICE)）。
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
@@ -13,11 +13,11 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 | `curl.wasm` | curl / libcurl 8.23.0；链 Mbed TLS、nghttp2、zlib | curl | b5159b4 |
 | `tlsproxy.wasm` | h5box 的 tlsproxy；链 Mbed TLS | Apache-2.0 | b5159b4 |
 | `ca-certificates.crt` | Mozilla 的 CA 证书包 2026-11-05 | MPL-2.0 | b5159b4 |
-| `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib | PSF-2.0 | 1578a8d |
+| `python3.wasm`、`python3-lib.tar.gz` | CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2 的 libbz2、XZ Utils 的 liblzma、Zstandard 的 libzstd | PSF-2.0 | 25fccdd |
 | `sqlite3.wasm` | SQLite 3.54.1；链 linenoise | blessing | 1578a8d |
 | `node-native.wasmlib` | h5box 的原生库；链 Mbed TLS、Brotli、Zstandard、nghttp2、SQLite | Apache-2.0 | 1578a8d |
-| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 1eb313c |
-| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | 1eb313c |
+| `node.jsexe` | h5box 的 Node.js 运行时；含 Node.js 26.13.1 的 lib/ 与 acorn、minimatch、undici，emnapi、@noble、pako | Apache-2.0（所含部分 MIT 等） | 6aa95a0 |
+| `npm.tar.gz` | npm 11.20.0 | Artistic-2.0 | 6aa95a0 |
 | `ffmpeg.wasm` | FFmpeg 9.0.2；链 OpenH264、libvpx、Opus、libogg、libvorbis、LAME、libwebp、dav1d、zlib、LLVM 的 libc++、libc++abi | LGPL-2.1-or-later | 3582087（见下） |
 | `coreutils.wasm` | GNU coreutils 9.12 | GPL-3.0-or-later | ff4f2ae |
 | `grep.wasm` | GNU grep 3.12；链 PCRE2 | GPL-3.0-or-later | ff4f2ae |
@@ -36,25 +36,26 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 | `tree.wasm` | tree 2.3.2 | GPL-2.0-or-later | ff4f2ae |
 | `tput.wasm`、`terminfo.tar.gz` | ncurses 6.6 | X11-distribute-modifications-variant | ff4f2ae |
 | `less.wasm` | less 710；链 ncurses | GPL-3.0-or-later OR Less 许可 | ff4f2ae |
-| `zip.wasm` | Info-ZIP zip 3.0 + Debian 3.0-16 的补丁 | Info-ZIP | ff4f2ae |
-| `unzip.wasm` | Info-ZIP unzip 6.0 + Debian 6.0-31 的补丁、ALT Linux 的 iconv 补丁（取自 Ubuntu 6.0-31ubuntu1）、h5box 的两个补丁（默认字符集、版本行） | Info-ZIP（h5box 的补丁里自有的部分 Apache-2.0 OR MIT） | 3532848 |
+| `zip.wasm` | Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、h5box 的版本行补丁 | Info-ZIP（h5box 的补丁里自有的部分 Apache-2.0 OR MIT） | a8057c3 |
+| `unzip.wasm` | Info-ZIP unzip 6.0 + Debian 6.0-31 的补丁、ALT Linux 的 iconv 补丁（取自 Ubuntu 6.0-31ubuntu1）、h5box 的两个补丁（默认字符集、版本行） | Info-ZIP（h5box 的补丁里自有的部分 Apache-2.0 OR MIT） | a8057c3 |
 | `rsync.wasm` | rsync 3.5.2 | GPL-3.0-or-later | ff4f2ae |
 | `ssh.wasm`、`scp.wasm`、`ssh-keygen.wasm` | OpenSSH 客户端 10.6p2 | SSH-OpenSSH | ff4f2ae |
 | `column.wasm` | util-linux 的 column 2.42.4 | BSD-3-Clause | ff4f2ae |
 | `envsubst.wasm` | GNU gettext 的 envsubst 1.0 | GPL-3.0-or-later | ff4f2ae |
-| `tzdata.tar.gz` | IANA 时区数据库 2026f | 公有领域 | ff4f2ae |
+| `tzdata.tar.gz` | IANA 时区数据库 2026f（`zic -b fat`） | 公有领域 | a8057c3 |
+| `wheels/` 的 23 个 wheel 与 `SHA256SUMS` | numpy、pandas、matplotlib、Pillow、lxml、pydantic 一族等，各自捆绑的库见附件的 `THIRD-PARTY.md` | 各包各自的宽松许可（逐个列在附件里） | a8057c3、ac6362a、66c5b9f、ce20cc4 |
 | `rg.wasm` | ripgrep 15.2.0；链 crates.io 的 crate、PCRE2、Rust 标准库 | Unlicense OR MIT | ff4f2ae |
 | `fd.wasm` | fd 10.5.2；链 crates.io 的 crate、Rust 标准库 | MIT OR Apache-2.0 | ff4f2ae |
 | `lua.wasm` | Lua 5.4.6 | MIT | WALI c8a7c99 |
 | `vim.wasm` | Vim 9.0；链 ncurses | Vim | WALI a77af44 |
 
 - 每个 C 程序都静态链接 wali-musl（MIT）、compiler-rt builtins（Apache-2.0 WITH LLVM-exception）与 `wali_rt.c`（MIT）；每个 `.wasm` 都经 `tools/prepare-wasm.mjs` 预处理。`lua.wasm`、`vim.wasm` 是 WALI 项目的预编译程序（`tools/fetch-wali-apps.mjs` 取，钉了提交）。
-- 相对 0.1.0 换掉的三个。`node.jsexe` 是 v0.3.0 的回归测试在 1eb313c 的树上生成并使用的那一份（`npm run build:node`；`src/nodejs` 自 0.1.0 以来改过，例如 worker_threads 里线程临结束发出的消息不再丢），同时生成的 `npm.tar.gz` 与 0.1.0 的逐字节相同。另两个在镜像 `h5box-toolchain:w10` 上重编：`unzip.wasm` 在 Debian 的补丁之上加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）、h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，认 GBK 等非 UTF-8 的文件名）与标明改过的版本行的补丁（`infozip-unzip-this-is-h5box-unzip.patch`，Info-ZIP 许可第 3 条），两个 h5box 补丁里自有的部分 `Apache-2.0 OR MIT`；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变），构建时的提交 3582087 是这次修复合入 `main` 之前的那个（合入后是 85e3625；源码附件里是 3582087 的 `tools/toolchain/`，它的 Dockerfile 与 w10 镜像一致）。`zip.wasm` 不变（只带 Debian 的补丁；随 unzip 在 w10 上再编一次，预处理后与包里的逐字节相同）。
+- v0.3.0 相对 0.1.0 换掉的三个（v0.4.0 又换的见下一节）。v0.3.0 的 `node.jsexe` 是它的回归测试在 1eb313c 的树上生成并使用的那一份（`npm run build:node`；`src/nodejs` 自 0.1.0 以来改过，例如 worker_threads 里线程临结束发出的消息不再丢），同时生成的 `npm.tar.gz` 与 0.1.0 的逐字节相同。另两个在镜像 `h5box-toolchain:w10` 上重编：`unzip.wasm` 在 Debian 的补丁之上加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）、h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，认 GBK 等非 UTF-8 的文件名）与标明改过的版本行的补丁（`infozip-unzip-this-is-h5box-unzip.patch`，Info-ZIP 许可第 3 条），两个 h5box 补丁里自有的部分 `Apache-2.0 OR MIT`；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变），构建时的提交 3582087 是这次修复合入 `main` 之前的那个（合入后是 85e3625；源码附件里是 3582087 的 `tools/toolchain/`，它的 Dockerfile 与 w10 镜像一致）。`zip.wasm` 不变（只带 Debian 的补丁；随 unzip 在 w10 上再编一次，预处理后与包里的逐字节相同）。
 - 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
 
-## v0.4.0 要带的改动（还没发布）
+## v0.4.0 相对 v0.3.0 的改动
 
-下一个带程序包的 release 是 v0.4.0，程序包是它的发版回归所用的那份。`tools/release/` 出的就是它的两个附件，建在 v0.3.0 的附件之上（没变的文件
+v0.4.0（2026-11-21 发布）的程序包是它的发版回归所用的那份。两个附件由 `tools/release/` 出，建在 v0.3.0 的附件之上（没变的文件
 照旧），见下一节；附件里的 `THIRD-PARTY.md` 给每个新加、变了的文件与组件一行（名字、版本、许可、来源、源码附件里的路径与 sha256）与构建记录，
 这里只说改了什么、在附件的哪里。相对 v0.3.0 的程序包换了五个文件、`node.jsexe` 按发版的树重新生成、加了 `wheels/`，别的逐字节相同。
 
@@ -73,7 +74,7 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   （照 unzip 的做法标明是 h5box 改过的构建，Info-ZIP 许可第 3 条；补丁里自有的部分 `Apache-2.0 OR MIT`，文件仍是 Info-ZIP 许可）。三个在
   `h5box-toolchain:w10` 上用 a8057c3 的脚本编。附件里：上表的 `zip.wasm` 一行是“Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、h5box 的版本行补丁”；
   源码附件加 `h5box/toolchain-a8057c3.tar.gz`，v0.3.0 那份 `unzip.wasm` 的 `toolchain-3532848.tar.gz` 去掉。
-- **`node.jsexe`**：发版回归在发版的树上生成的那份（`npm.tar.gz` 不变）；源码附件的 `h5box/h5box-<提交>.tar.gz` 换成那棵树，v0.3.0 的
+- **`node.jsexe`**：发版回归在 6aa95a0 的树上生成的那份（`npm.tar.gz` 不变）；源码附件的 `h5box/h5box-6aa95a0.tar.gz` 是那棵树，v0.3.0 的
   `h5box-1eb313c.tar.gz` 去掉。
 - **`wheels/`**：盒里 Python 的包（[dynamic-loading.md](dynamic-loading.md) 的第 4–6 步；不是程序，`mkrootfs --wheels` 按清单装进镜像，见
   [images.md](images.md) 的“Python 包”），23 个 wheel 与 `SHA256SUMS`。编出的由 `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 编，
@@ -199,6 +200,11 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   `SHA256SUMS`），去掉两个。同样的输入与日期做两遍，两个附件逐字节相同。`check.sh` 的每项检查先用一个故意弄坏的输入看它失败：删掉一个 wheel 的行
   （numpy 的、matplotlib 的）；删掉一个组件的 `LICENSES/`、改一个许可文件；删掉、换掉钉的源码包（freetype、bzip2、qhull），删掉一个 crate；
   `wheels/SHA256SUMS` 改一位、多放一个 wheel；纯 Python 的 wheel 换成别的包。换成加了 `.pyc` 的那份时通过（matplotlib 的行与 qhull 两种在 apps-d7 的试做上，别的在之前 apps-d7l 的上）。
+- 发版（2026-11-21，0b24a77 的脚本，`node.jsexe` 取 6aa95a0 那轮发版回归生成的，与试做的那份逐字节相同）：程序包附件 98,993,277 字节
+  （sha256 `54fc4457…e9eeb57b`，686 个文件），源码附件 833,576,960 字节（sha256 `a8977ea9…22b0681b`，393 个文件），做两遍逐字节相同。头两次出的
+  没用：三个文档里 `node.jsexe` 那棵树的提交是手写的，还停在试做与上一版的（`h5box-1491cc7`、构建记录的 1eb313c），源码附件里却是
+  `h5box-6aa95a0`，原来的 `check.sh` 拦不住。现在这个提交由 `stage.sh` 按 `NODE_COMMIT` 填（`@NODE_COMMIT@`），`check.sh` 核对文档提到的
+  `h5box/` 源码包与构建记录每行打头的提交在源码附件里都有（两条检查各用上一次出的附件看它失败过）。
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
@@ -206,4 +212,4 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
   3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
   4. `check.sh` 打出 `CHECK-DONE`；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行。
-  5. 发布之后：本页上面的表换成 v0.4.0 附件的 `THIRD-PARTY.md`，“v0.4.0 要带的改动”改写成已发布的说明。
+  5. 发布之后：本页上面的表按新附件的 `THIRD-PARTY.md` 更新，“相对上一版的改动”一节改写成已发布的说明。

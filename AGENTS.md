@@ -247,9 +247,9 @@ flowchart TB
   Worker 在 frame 的源上，卡死即 `EIO`、不悄悄换新的）；用 Service Worker 补隔离响应头不做；“同线程内核”先不做（等 Wasm 栈切换）。
 - 11-18 用户决定（发布）：17:20 不发 npm，先发 GitHub release v0.1.0；17:35 带预编译的第三方程序包（附许可文本与清单，对应源码与
   构建脚本同放一个 release，旧程序不重编）；17:45 链进第三方程序的自有源文件 `Apache-2.0 OR MIT`；18:05 带上 WALI 预编译的 vim。
-- 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3，v0.1.0 读不了；只带 dist 发布件）；11-20 v0.3.0
-  （`main` 6f3c907：Portal 的 CSP、写要授予的挂载、按端口停服务、读图片、截图、`fsFiles`；dist 发布件加重发的程序包）。
-  演示 11-20 更新到 v0.3.0（照 README 建，脚本 `w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
+- 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3；只带 dist 发布件）；11-20 v0.3.0（6f3c907：
+  Portal 的 CSP、写要授予的挂载、读图片、截图；重发程序包）；11-21 v0.4.0（0b24a77：动态装载与 23 个 wheel；附件的 `stage/` 在
+  `w48-main/rel040/out-e`）。演示仍是 v0.3.0（`w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
   发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，wheel 与源码、
   许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接两个附件
   各一行；经用户 Windows 主机上登录的 `gh` 先建草稿、核对 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
