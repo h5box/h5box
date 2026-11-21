@@ -327,6 +327,12 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26: Parking not supported on this platform`，随后 `unreachable`。那个文件是
   parking_lot 给没有线程停靠的 wasm 目标的实现：锁一有争用、要停靠线程时就 panic，所以要两个线程恰好抢同一把锁才出现。绑定是
   npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
+- 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道时
+  败 1 次（11-21，字体缓存一批的 976782b，11 路同时跑；18 s 后进程 `exit null`）。用例走 `boot()`、不经镜像，与那一批的改动无关；
+  同一棵树的整套里这条过了。与上面 worker 的 Atomics 与 BroadcastChannel 那条可能是同一件事，没有新的证据。
+- 回归脚本自己的（没修）：`regress:docker` 每轮把各道的用时抄进缓存的 `times/`，按改动跑的一轮只跑了几个文件，抄进去的就只有这几个的
+  用时；下一轮整套拿不到别的文件的用时，集成一道按字母序排，最长的 `wheels.test.ts` 排到最后（11-21 的 976782b 一轮集成 861 s，
+  各文件用时之和反而比上一轮少）。再跑一轮整套就恢复。比较集成一道的用时前先看上一轮是不是整套。
 - 没查清（WebKit，只作记录）：`73-ffmpeg-webcodecs` 的 VP8、VP9、H.264 720p 三步在整套里各超过 300 s 1 次（11-20，动态装载第 2 步的 0551e21，
   第 37/49 组；页面没崩，那个容器的 CPU 约 1%，像在等什么，步骤没有输出，宿主内核日志里没有对得上的；在这里停掉了那一轮），之后同样
   条件的一轮（d23e434，同一组）三步 46、52、4 s 过，没有再现；那一轮另有 `56-lite` 的 “an isolated page with fallback” 一步
