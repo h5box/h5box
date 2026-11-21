@@ -38,8 +38,8 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单，`--extra` 放自己的文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`d6x`（LLVM 23、
-  带 dlopen、能编共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
+- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`d7l`（LLVM 23、
+  带 dlopen（一个进程 255 个库）、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
   有 Docker 的机器上 `npm run regress:docker`（各道一个容器同时跑；工作站入口见记忆的环境一条）；手册 `docs/testing.md`。
@@ -237,7 +237,7 @@ flowchart TB
 - 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路（第 1–6 步已合入）；23:20 网关额度的
   修复随后续版本发、不单发补丁版（现在只在内部用），演示更新到 v0.3.0；11-21 00:17 Python 的原生包预装进镜像、由嵌入方
   按清单挑（不发索引、不改 pip 配置），numpy、pandas、Pillow、lxml、pydantic 已做；下游要的缩图函数 `toolImage` 导出。
-- 11-21 08:43 用户决定：每进程 63 个库的上限放宽；lxml 写不出 GBK 等编码先照现在；pip 能在线装的纯 Python 包先不放进程序包。
+- 11-21 08:43 用户决定：每进程的库放宽（已做 255 个；新 `python3.wasm` 配同版起的 dist）；lxml 写 GBK 不做；pip 能装的纯 Python 包不带。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
@@ -262,7 +262,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-d6.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-d7l.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。
