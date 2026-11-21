@@ -1328,6 +1328,13 @@ Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `EN
 - **可复现**：同样的输入编进两个不同的输出目录，wheel 逐字节相同（`c73c55c0…ea62`）；`undated` 过；改了 `add_pyc` 的解释器之后重编仍相同。
 - **程序包** `w10/apps-d7m.tgz` = `apps-d6.tgz` 加 matplotlib 与四个纯 Python 包的 wheel，六个已有的纯 Python 包换成带 `.pyc` 的，
   `wheels/SHA256SUMS` 跟上（96,213,029 字节，sha256 `cc719707…03cd`）；别的 64 个文件与 `apps-d6.tgz` 的逐字节相同。
+- **测试**：`wheels.test.ts` 的配方表加这五个（各自 `check()` 的两条路；matplotlib 的 pip 路连同十个依赖与 pandas 装、查、卸，本机 98 s），
+  `mkrootfs --wheels pandas`、`matplotlib`、`pydantic` 带上依赖，一个进程的库数（上面）；`46-wheels.mjs` 加一步。工作站整套回归（d75523c，
+  程序包 `w10/apps-d7m.tgz`，`results/d7m-d75523c-1121-101120`，821 s）：类型检查过；单元 668/0；集成 1101/0（跳过 3 条：库数超 63 的那条、
+  pip 的 wheel 夹具、GiB 级的大文件；这一道 740 s，同一天 `main` 的整套是 683 s）；Chromium 339/0；Firefox 337/0；不带程序包的 Chromium
+  155/0；WebKit 334/1（只作记录：照例的 600 个进程一步）。前一轮（3e1f936，`results/d7m-3e1f936-1121-095753`）集成 1098/3：两条是这一批
+  该跟着改的用例（pydantic 带上依赖后不再警告、一个进程 import 全部带 `.pyc` 的包超过 63 个库），改了；另一条是 `nodejs-vite` 的构建在盒里
+  Rolldown panic（`parking_lot` 的 wasm 线程停靠“not supported”），不在已知偶发的清单里、与这一批无关，没复跑，下一轮过了。
 
 ### 第 6 步：Rust 扩展（jiter、pydantic-core、rpds-py 已做）
 
