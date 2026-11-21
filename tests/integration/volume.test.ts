@@ -75,6 +75,14 @@ describe('volumes through box.mount', { skip: NEEDS }, () => {
     await assert.rejects(b.unmount('/root'), (err: Error & { code?: string }) => err.code === 'EBUSY' && new RegExp(`^EBUSY: /root is in use: process ${pid} \\(\\w+\\) works in it$`).test(err.message));
     await b.kill(pid, 9);
     await sleeper.exited;
+    // And while one has a file of it open, working elsewhere: EBUSY, naming the file.
+    const ready = Promise.withResolvers<void>();
+    const holder = b.run('/bin/sh', ['-c', 'exec 3< /root/later.txt; echo ready; exec sleep 60'], { cwd: '/', onStdout: () => ready.resolve() });
+    const held = await holder.started;
+    await ready.promise;
+    await assert.rejects(b.unmount('/root'), (err: Error & { code?: string }) => err.code === 'EBUSY' && new RegExp(`^EBUSY: /root is in use: process ${held} \\(\\w+\\) has /root/later.txt open$`).test(err.message));
+    await b.kill(held, 9);
+    await holder.exited;
     await b.unmount('/root');
     // Free now: the other box mounts it, as the last one left it.
     await c.mount('/root', volume(store, 'home'));

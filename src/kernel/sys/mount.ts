@@ -226,7 +226,7 @@ export function mountBusy(k: Kernel, m: Mount): string | null {
     if (vfs.mountOf(proc.fs.cwd) === m || vfs.mountOf(proc.fs.root) === m) return `${who} works in it`;
     for (const [, entry] of proc.fds.entries()) {
       const path = entry.file.path;
-      if (path && vfs.mountOf(path) === m) return `${who} has ${path} open`;
+      if (path && vfs.mountOf(path) === m) return `${who} has ${pathToString(path)} open`;
     }
   }
   return null;

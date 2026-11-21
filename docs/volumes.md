@@ -39,7 +39,7 @@ await box.unmount('/root');      // 先落盘再卸；返回时存放处已有�
   索引可读）；给的是默认值（`readOnly: false`、`writable: 'always'`、`git: false`）不算。`store` 不是有这四个方法的对象也 `EINVAL`。
 - 卸载：`box.unmount(path)`，与别的挂载同一个方法；卷先落盘、等它完成，落盘失败则卸载失败（卷照旧挂着）；有进程在里面工作、
   开着里面的文件、里面还挂着别的，都 `EBUSY`，消息说出是什么挡着（“/root is in use: /root/skills is mounted inside it”、
-  “process 12 (sleep) works in it”）。
+  “process 12 (sleep) works in it”、“process 12 (sleep) has /root/a.txt open”）。
 - 精简 box（`fallback: 'lite'`）挂卷以 `EOPNOTSUPP`（即 Linux 的 `ENOTSUP`，同一个号 95）拒绝：层要内核来铺；`volumeStatus` 同样拒绝。
 - Node：`import { bootH5Box, hostDirVolumeStore } from 'h5box/node'`，`box.mount('/root', { type: 'volume', store: hostDirVolumeStore(dir), key })`。
 
@@ -67,7 +67,8 @@ interface VolumeStore {
 `Blob` 原样结构化克隆（按引用，不转成字节）。页面不信任来的请求：名字要是字符串，数据要是 `Blob`，否则那次调用以 `TypeError`
 失败；`get` 给的东西克隆不了时那次调用以 `DataCloneError` 失败，不会挂着。存放处的错到了内核仍是那个名字与消息，状态和
 `sync()` 的错误里写成 `commit failed: QuotaExceededError: …`。frame 模式下端口直接交给 frame 里的内核 Worker（不经 frame 页面），
-存放处仍在嵌入方的页面与源上（IndexedDB 是嵌入方源的）；Web Lock 在内核所在的源（frame 的源）上。Node 下内核在同一线程，
+存放处仍在嵌入方的页面与源上（IndexedDB 是嵌入方源的）；Web Lock 在内核所在的源（frame 的源）上：几个站点共用一个 frame 源时，
+`key` 相同就互相挡住（各自的存放处并不相干），这种部署下 `key` 里带上站点自己的前缀。Node 下内核在同一线程，
 对象原样交给内核，不走端口。卷没了（`unmount()`、box 自己 `umount`、关停）内核一端发 `end` 并关端口，页面随之关掉自己一端；
 挂载被内核拒绝时页面当即关掉。
 
