@@ -383,11 +383,28 @@ print(f"build.sh: {len(pycs)} .pyc into {os.path.basename(wheel)} ({sum(len(b) f
 PY
 }
 
+# undated <wheel> <when the build began>: no file of the wheel has the date of a day
+# the build ran on, as a build stamp or __DATE__ writes it (20261120, 2026-11-20,
+# Nov 20 2026): the recipe gives the same wheel on any day.
+undated() {
+  "$work/cross/bin/build-python3" -E - "$1" "$2" <<'PY'
+import sys, time, zipfile
+days = {f(t) for t in (int(sys.argv[2]), time.time()) for f in (time.gmtime, time.localtime)}
+stamps = {s.encode() for d in days for s in (time.strftime("%Y%m%d", d), time.strftime("%Y-%m-%d", d),
+                                             f"{time.strftime('%b', d)} {d.tm_mday:2d} {d.tm_year}")}
+with zipfile.ZipFile(sys.argv[1]) as z:
+    found = [f"{n} ({s.decode()})" for n in z.namelist() for b in [z.read(n)] for s in sorted(stamps) if s in b]
+if found:
+    sys.exit("build.sh: the wheel has the date it was built on, so it differs from day to day: " + "; ".join(found[:8]))
+PY
+}
+
 cd "$work"
 start=$(date +%s)
 build
 set -- "$dist"/*.whl
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: build() left $# files in $dist, not one wheel" >&2; exit 1; }
+undated "$1" "$start"
 [ "${PYC:-yes}" = no ] || add_pyc "$1"
 [ ! -f "$work/crates.txt" ] || cp "$work/crates.txt" "$out/$pkg.crates.txt"
 echo "build.sh $pkg: $(basename "$1") ($(wc -c <"$1") bytes, $(($(date +%s) - start)) s)"

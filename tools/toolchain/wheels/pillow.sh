@@ -46,8 +46,10 @@ build() {
   patch -p1 --fuzz=0 -d "pillow-$version" <"$here/pillow-long-wider-than-ssize_t.patch"
   LIB_CFLAGS=$sjlj
   cmake_lib "zlib-$zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
-  # The libjpeg API (6.2, as Pillow's wheels have it) in C: no SIMD, no TurboJPEG, no programs.
-  cmake_lib "libjpeg-turbo-$jpeg" -DENABLE_SHARED=OFF -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
+  # The libjpeg API (6.2, as Pillow's wheels have it) in C: no SIMD, no TurboJPEG, no programs. Its
+  # version string has a build date, by default the day it is configured: BUILD gives it one.
+  cmake_lib "libjpeg-turbo-$jpeg" -DENABLE_SHARED=OFF -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF \
+    -DBUILD=20261120
   cmake_lib "libpng-$png" -DPNG_SHARED=OFF -DPNG_TESTS=OFF -DPNG_TOOLS=OFF -DPNG_HARDWARE_OPTIMIZATIONS=OFF
   # FT_EXPORT gives FreeType's API default visibility whatever -fvisibility says: put first (the
   # header has no includes of its own and a guard), this takes the attribute away.
