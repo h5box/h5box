@@ -358,6 +358,7 @@ export class DynamicLinker {
     this.syncing = true;
     const t0 = performance.now();
     try {
+      this.growFor(this.gen, target);
       for (let i = this.gen; i < target; i++) this.replay(i, how, fork);
       this.gen = target;
       this.host.phase('dl.replay', performance.now() - t0);
@@ -366,6 +367,21 @@ export class DynamicLinker {
     } finally {
       this.syncing = false;
     }
+  }
+
+  /**
+   * Grows this thread's table, once, to where entry `target` - 1 ends, for replaying entries [from, target). A
+   * grow takes the longer the more instances use the table (Node 22's V8: 0.07 ms with 64, 0.19 ms with 256), and
+   * growing it for each library made a thread or a fork with 200 of them about a quarter slower.
+   */
+  private growFor(from: number, target: number): void {
+    const t = this.host.table();
+    const i32 = this.host.mem.i32;
+    const base = i32[this.l(from, L_TABLE_BASE)] >>> 0;
+    const end = i32[this.l(target - 1, L_TABLE_END)] >>> 0;
+    if (t.length > base) throw new LoadError(`the table is ${t.length} long, the registry says ${base}`);
+    if (end < base) throw new LoadError(`the registry is corrupt (entry ${target - 1})`);
+    t.grow(end - t.length);
   }
 
   // --- the imports h5box_dl.c calls -----------------------------------------------------
@@ -571,11 +587,10 @@ export class DynamicLinker {
     const t = this.host.table();
     const exps = this.host.exports();
     const i32 = this.host.mem.i32;
+    // growFor() made the room.
     const base = i32[this.l(0, L_TABLE_BASE)];
     const end = i32[this.l(0, L_TABLE_END)];
-    if (t.length > base) throw new LoadError(`the table is ${t.length} long, the registry says ${base}`);
     if (base + extra.length !== end) throw new LoadError('the main program exports differ from the registry');
-    t.grow(end - t.length);
     extra.forEach((n, k) => {
       t.set(base + k, exps[n]);
       this.mainExtra.set(n, base + k);
@@ -738,6 +753,8 @@ export class DynamicLinker {
     if (ndeps < 0 || ndeps > MAX_NEEDED) throw new LoadError(`the registry is corrupt (entry ${i})`);
     const deps = Array.from({ length: ndeps }, (_, k) => i32[this.l(i, L_DEPS) + k]);
     if (deps.some((dep) => dep <= 0 || dep >= i)) throw new LoadError(`the registry is corrupt (entry ${i})`);
+    // After the slots of the entries before it (growFor() checked those of the ones this thread had).
+    if (i32[this.l(i, L_TABLE_BASE)] >>> 0 < i32[this.l(i - 1, L_TABLE_END)] >>> 0) throw new LoadError(`the registry is corrupt (entry ${i})`);
     const lib = this.instantiate(i, path, c, i32[this.l(i, L_MEMORY_BASE)] >>> 0, deps, how, fork);
     if (lib.tableBase !== i32[this.l(i, L_TABLE_BASE)] || lib.tableEnd !== i32[this.l(i, L_TABLE_END)]) {
       throw new LoadError(`${path}: its table slots differ between threads`);
@@ -899,11 +916,11 @@ export class DynamicLinker {
       const top = Math.max(t.length, Atomics.load(host.mem.i32, (this.reg + R_TABLE_TOP) >> 2));
       const align = 2 ** d.tableAlign;
       tableBase = (top + align - 1) & -align;
+      t.grow(tableBase + d.tableSize - t.length);
     } else {
+      // Its slots are there: growFor() made room for all the libraries replayTo() loads.
       tableBase = host.mem.i32[this.l(index, L_TABLE_BASE)];
-      if (t.length > tableBase) throw new LoadError(`${path}: the table is ${t.length} long, the library starts at ${tableBase}`);
     }
-    t.grow(tableBase + d.tableSize - t.length);
     const glob = (v: number, mutable = false): WebAssembly.Global => new WebAssembly.Global({ value: 'i32', mutable }, v);
     const env: Record<string, unknown> = {};
     const got: Record<string, Record<string, WebAssembly.Global>> = { 'GOT.mem': {}, 'GOT.func': {} };
@@ -992,8 +1009,9 @@ export class DynamicLinker {
       .filter((n) => typeof ex[n] === 'function')
       .sort();
     const extra = names.filter((n) => !own.has(ex[n]));
-    const extraBase = t.length;
-    t.grow(extra.length);
+    const extraBase = tableBase + d.tableSize;
+    if (how === 'new') t.grow(extra.length);
+    else if (extraBase + extra.length > t.length) throw new LoadError(`${path}: its table slots differ between threads`);
     extra.forEach((n, k) => {
       t.set(extraBase + k, ex[n]);
       own.set(ex[n], extraBase + k);
@@ -1036,7 +1054,7 @@ export class DynamicLinker {
       path,
       memoryBase,
       tableBase,
-      tableEnd: t.length,
+      tableEnd: extraBase + extra.length,
       exports: ex,
       globals,
       funcSlot,
