@@ -205,6 +205,13 @@ RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 
   没用：三个文档里 `node.jsexe` 那棵树的提交是手写的，还停在试做与上一版的（`h5box-1491cc7`、构建记录的 1eb313c），源码附件里却是
   `h5box-6aa95a0`，原来的 `check.sh` 拦不住。现在这个提交由 `stage.sh` 按 `NODE_COMMIT` 填（`@NODE_COMMIT@`），`check.sh` 核对文档提到的
   `h5box/` 源码包与构建记录每行打头的提交在源码附件里都有（两条检查各用上一次出的附件看它失败过）。
+- **下一个带程序包的版本起，源码附件不放宽松许可组件的源码**（项目所有者 2026-11-21 定；v0.4.0 及以前的附件不动）。v0.4.0 的源码附件
+  795 MiB 里约 650–680 MiB 是宽松许可的（`upstream/` 里 LLVM 171、Node.js 123、openh264 58、OpenSSL 51、Pillow 45、matplotlib 32、CPython 24、
+  numpy 20、HarfBuzz 19 MiB 等，再加 23 MiB 的 crate），许可只要求带许可文本与署名；GPL、LGPL 的组件与 vim 合起来约 100–120 MiB，照旧必须附。
+  做法：`components.tsv` 给每个组件标要不要附源码，`stage.sh` 只放标了的（连上一版 `stage/` 里沿用的也按这个标记去掉），`check.sh` 对不附的
+  只核对清单里有上游地址、版本与 sha256、`LICENSES/` 里有许可文本；构建脚本（`h5box/`）与 h5box 的补丁（`patches/`）照旧全放。归类要逐个
+  对着清单核，不凭印象；条款要单独看的：vim（Vim 许可）、Info-ZIP、FreeType（按 FTL 用）、Qhull（[NOTICE](../NOTICE) 现在写着源码附件里有
+  它没改过的 8.0.2，不放的话那一句要跟着改）。不放的那些在工作站另留一份存档，不随 release 发。
 - 发版当天要人工做的：
   1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
      缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，

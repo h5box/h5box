@@ -204,7 +204,7 @@ flowchart TB
   `npm run regress -- full` 全绿，WebKit 只作记录；换了 `demo/apps` 或浏览器镜像也跑 full。失败不自动重试：先归类，只有
   `docs/testing.md` 列为已知偶发的才单独复跑那一道并记一次。测试读不经导入的文件：路径写成字面量或在 `RULES` 加一条。
 - 许可证 Apache-2.0：浏览器产物只用宽松许可的依赖，copyleft 的只作为镜像里独立的、不入库的程序；新增第三方材料记进
-  NOTICE；随 release 分发的程序附许可文本与清单、对应源码放同一个 release，链接进第三方程序的自有源文件 `Apache-2.0 OR MIT`。
+  NOTICE；随 release 分发的程序附许可文本与清单，copyleft 组件的对应源码放同一个 release，链进去的自有源文件 `Apache-2.0 OR MIT`。
   不用 BrowserPod 的代码或资源，只依据公开资料；模型标识和个人信息不进提交、代码、文档。
 - 分工：子代理独立 worktree、子会话独立分支，不改 AGENTS.md、README、NOTICE、status.md；主会话审查合并，回归通过后快进 `main`。
 - fetch 网络：头的取舍只改 `net/fetch-rules.ts` 的表；被拒回 403 加说明；注入的值与按主机的 `handler` 只在页面，按连接的
@@ -237,7 +237,7 @@ flowchart TB
 - 11-20 用户决定：04:50 动态装载（dlopen）排进计划，为 Python 的第三方原生模块铺路；23:20 网关额度的修复随后续版本发、
   不单发补丁版（现在只在内部用）；11-21 00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；
   08:43 lxml 写 GBK 不做，pip 能装的纯 Python 包不进程序包；09:48 纯 Python 的 wheel 带 `.pyc`、演示镜像预装 numpy 与
-  pandas；17:00 发 v0.4.0，matplotlib 的字体缓存随镜像带上，工作站的演示这次不更新（仍是 v0.3.0）。
+  pandas；19:25 源码附件以后不放宽松许可组件的源码（清单照旧给上游地址与 sha256），下一个带程序包的版本起。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
