@@ -16,7 +16,7 @@
 // with such a directory is mounted at the same path, which takes them
 // (savedLocalDirs; extfs.ts) as lazy files, like the root's.
 
-import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG } from '../../shared/abi.ts';
+import { S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { Kernel } from '../kernel.ts';
 import {
@@ -25,6 +25,7 @@ import {
   IMAGE_VERSION,
   openImage,
   openImageUrl,
+  type ContentPiece,
   type ImageCache,
   type ImageEntry,
   type ImageReader,
@@ -33,7 +34,7 @@ import {
 } from './image.ts';
 import type { LocalDirs } from './extfs.ts';
 import type { Inode } from './inode.ts';
-import { MemDir, MemFile, MemNode, MemSymlink, type LazyContent, type MemFs } from './memfs.ts';
+import { MemDir, MemFile, MemNode, MemSymlink, type FileContent, type LazyContent, type MemFs } from './memfs.ts';
 
 export interface ImageInfo {
   /** Content hash of the image (a random id for a snapshot). */
@@ -250,31 +251,83 @@ function checkExtents(root: ImageEntry, below: ImageReader[]): void {
 function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: ImageReader[] | null): number {
   const fs = kernel.rootfs;
   const layer = below !== null;
+  return layEntries(fs, fs.root, root, {
+    reader,
+    below,
+    // The mount points of /dev and /proc stay.
+    keep: (existing) => kernel.vfs.isMountPoint(existing),
+    placed: (inode, dir, name, source) => {
+      const old = origins.get(inode);
+      // A layer merging with a directory of the base keeps it the base's (its entries are compared with the base's).
+      if (layer && old?.base && inode instanceof MemDir) return;
+      const o: Origin = { ...attributesOf(inode), dir, name, source, base: !layer };
+      if (!layer && inode instanceof MemDir) o.names = old?.base ? old.names : new Set();
+      origins.set(inode, o);
+      if (!layer && dir !== inode) origins.get(dir)?.names?.add(name);
+    },
+    linked: (inode, dir, name) => {
+      (origins.get(inode)!.links ??= []).push({ dir, name });
+      if (!layer) origins.get(dir)?.names?.add(name);
+    },
+  });
+}
+
+/** How layEntries() lays a tree: where the contents are, and what the caller keeps of it. */
+export interface Laying {
+  /** The image of the tree; `below`: a layer's lower images, for contents there (`b`). */
+  reader: ImageReader;
+  below: ImageReader[] | null;
+  /** An entry already there that stays as it is, whatever the tree has at its name. */
+  keep?(existing: Inode): boolean;
+  /** `inode` is `name` in `dir` (the top: itself and ''), its attributes set from the tree; `source`: a file's loader. */
+  placed?(inode: Inode, dir: MemDir, name: string, source: unknown): void;
+  /** `inode`, laid before, has a further name. */
+  linked?(inode: Inode, dir: MemDir, name: string): void;
+}
+
+/** A loader of contents at `offset` of an image's content stream, which imageContent() knows. */
+export function imageLoader(reader: ImageReader, offset: number, size: number): LazyContent {
+  const loader: LazyContent = () => reader.read(offset, size);
+  contentOf.set(loader, { id: reader.id, offset });
+  return loader;
+}
+
+/**
+ * Lays an image's tree (`root`) onto `top`, a directory of `fs`: its entries
+ * replace what is at their names and directories merge, as a layer has it
+ * (whiteouts, opaque and kept directories, contents in an image below);
+ * files are lazy, read from the image when used. Returns the entries visited.
+ */
+export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Laying): number {
+  const { reader, below, keep, placed, linked: named } = laying;
   const inodes = new Map<number, Inode>();
   let count = 0;
 
-  const setAttributes = (inode: Inode, e: ImageEntry, dir: Inode, name: string, source: unknown): void => {
+  const attributes = (inode: Inode, e: ImageEntry, dir: MemDir, name: string, source: unknown): void => {
     inode.mode = e.m;
     inode.uid = e.u ?? 0;
     inode.gid = e.g ?? 0;
     inode.atime = inode.mtime = inode.ctime = e.t;
-    const old = origins.get(inode);
-    // A layer merging with a directory of the base keeps it the base's (its entries are compared with the base's).
-    if (layer && old?.base && inode instanceof MemDir) return;
-    const o: Origin = { ...attributesOf(inode), dir, name, source, base: !layer };
-    if (!layer && inode instanceof MemDir) o.names = old?.base ? old.names : new Set();
-    origins.set(inode, o);
-    if (!layer && dir !== inode) origins.get(dir)?.names?.add(name);
+    placed?.(inode, dir, name, source);
+  };
+
+  /** `old` lost its name in `dir`: a directory with everything in it, a node once it has no name left. */
+  const drop = (dir: MemDir, old: Inode): void => {
+    if (old instanceof MemDir) {
+      for (const child of old.entries.values()) drop(old, child);
+      old.nlink = 0;
+      dir.nlink--;
+      fs.releaseNode(old);
+    } else if (--old.nlink === 0) {
+      old.evict();
+      fs.releaseNode(old);
+    }
   };
 
   /** Puts `inode` in `dir` as `name`, in place of what was there. */
   const place = (dir: MemDir, name: string, inode: Inode): void => {
     const old = dir.entries.get(name);
-    if (old) {
-      old.nlink = old.isDir ? 0 : old.nlink - 1;
-      if (old.isDir) dir.nlink--;
-      if (old.nlink === 0) fs.releaseNode(old);
-    }
+    if (old) drop(dir, old);
     dir.entries.set(name, inode);
     if (inode.isDir) dir.nlink++;
     inode.dentry ??= { dir, name };
@@ -284,16 +337,11 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
     for (const e of entry.c ?? []) {
       count++;
       const existing = dir.entries.get(e.n);
-      // The mount points of /dev and /proc stay.
-      if (existing && kernel.vfs.isMountPoint(existing)) continue;
+      if (existing && keep?.(existing)) continue;
       if (e.w) {
         if (existing) {
           dir.entries.delete(e.n);
-          if (existing.isDir) {
-            existing.nlink = 0;
-            dir.nlink--;
-          } else existing.nlink--;
-          if (existing.nlink === 0) fs.releaseNode(existing);
+          drop(dir, existing);
         }
         continue;
       }
@@ -301,9 +349,7 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
       if (linked) {
         place(dir, e.n, linked);
         linked.nlink++;
-        const o = origins.get(linked)!;
-        (o.links ??= []).push({ dir, name: e.n });
-        if (!layer) origins.get(dir)?.names?.add(e.n);
+        named?.(linked, dir, e.n);
         continue;
       }
       let inode: Inode;
@@ -312,24 +358,17 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
         case S_IFDIR:
           if (existing instanceof MemDir && !e.q) {
             inode = existing;
-            if (!e.k) setAttributes(inode, e, dir, e.n, null);
+            if (!e.k) attributes(inode, e, dir, e.n, null);
           } else {
             place(dir, e.n, (inode = new MemDir(fs, e.m)));
-            setAttributes(inode, e, dir, e.n, null);
+            attributes(inode, e, dir, e.n, null);
           }
           fill(inode as MemDir, e);
           continue;
         case S_IFREG: {
           const file = new MemFile(fs, e.m);
-          const from = e.b !== undefined ? below![e.b] : reader;
-          const offset = e.o!;
           const size = e.s!;
-          if (size > 0) {
-            const loader: LazyContent = () => from.read(offset, size);
-            contentOf.set(loader, { id: from.id, offset });
-            file.setLazy(size, loader);
-            source = loader;
-          }
+          if (size > 0) file.setLazy(size, (source = imageLoader(e.b !== undefined ? below![e.b] : reader, e.o!, size)));
           inode = file;
           break;
         }
@@ -345,13 +384,12 @@ function populate(kernel: Kernel, root: ImageEntry, reader: ImageReader, below: 
           continue; // checked when the index was read
       }
       place(dir, e.n, inode);
-      setAttributes(inode, e, dir, e.n, source);
+      attributes(inode, e, dir, e.n, source);
       if (e.i !== undefined) inodes.set(e.i, inode);
     }
   };
 
-  const top = fs.root;
-  if (!root.k) setAttributes(top, root, top, '', null);
+  if (!root.k) attributes(top, root, top, '', null);
   fill(top, root);
   return count;
 }
@@ -384,55 +422,61 @@ export function pendingLocalDirs(kernel: Kernel): ReadonlyMap<string, { entry: I
 
 /** A saved directory (a plain tree: checkIndex allows nothing else in `local`), built in `fs`. */
 function buildLocal(fs: MemFs, entry: ImageEntry, reader: ImageReader): MemDir {
-  const inodes = new Map<number, Inode>();
-  const attributes = (inode: Inode, e: ImageEntry): void => {
-    inode.mode = e.m;
-    inode.uid = e.u ?? 0;
-    inode.gid = e.g ?? 0;
-    inode.atime = inode.mtime = inode.ctime = e.t;
-  };
-  const fill = (dir: MemDir, d: ImageEntry): void => {
-    for (const e of d.c ?? []) {
-      const linked = e.i !== undefined ? inodes.get(e.i) : undefined;
-      if (linked) {
-        dir.entries.set(e.n, linked);
-        linked.nlink++;
-        continue;
-      }
-      let inode: Inode;
-      switch (e.m & S_IFMT) {
-        case S_IFDIR:
-          inode = new MemDir(fs, e.m);
-          dir.nlink++;
-          fill(inode as MemDir, e);
-          break;
-        case S_IFREG: {
-          const file = new MemFile(fs, e.m);
-          const offset = e.o!;
-          const size = e.s!;
-          if (size > 0) file.setLazy(size, () => reader.read(offset, size));
-          inode = file;
-          break;
-        }
-        case S_IFLNK:
-          inode = new MemSymlink(fs, e.l!);
-          break;
-        case S_IFCHR:
-        case S_IFBLK:
-        case S_IFIFO:
-          inode = new MemNode(fs, e.m, e.r ?? 0);
-          break;
-        default:
-          continue;
-      }
-      attributes(inode, e);
-      dir.entries.set(e.n, inode);
-      inode.dentry ??= { dir, name: e.n };
-      if (e.i !== undefined) inodes.set(e.i, inode);
-    }
-  };
   const top = new MemDir(fs, entry.m);
-  fill(top, entry);
-  attributes(top, entry);
+  layEntries(fs, top, entry, { reader, below: null });
   return top;
 }
+
+// --- trees of images from trees in memory (snapshot.ts) --------------------------------------
+
+/** What an entry has of a node's attributes: those of a record of it, or the node's own. */
+export interface EntryAttributes {
+  mode: number;
+  uid: number;
+  gid: number;
+  mtime: number;
+  rdev: number;
+}
+
+/**
+ * The entry for `inode` as `name` (`a`: its attributes, by default its own), but a directory's children,
+ * a file's contents and a hard link's key; null for a socket, which no image holds.
+ */
+export function nodeEntry(name: string, inode: Inode, a: EntryAttributes = inode): ImageEntry | null {
+  if ((a.mode & S_IFMT) === S_IFSOCK) return null;
+  const e: ImageEntry = { n: name, m: a.mode, t: a.mtime };
+  if (a.uid) e.u = a.uid;
+  if (a.gid) e.g = a.gid;
+  if (inode instanceof MemSymlink) e.l = inode.target;
+  else if (inode instanceof MemNode) e.r = a.rdev;
+  return e;
+}
+
+/**
+ * A plain tree for `inode` as `name`, as it is now: a directory with all it
+ * holds, by name. A node with several names gets a key in `keys`, which its
+ * further names have alone; `each` is told of every entry with attributes, in
+ * tree order, and puts a file's contents in (`s` and `o`, or `b`).
+ */
+export function plainEntry(name: string, inode: Inode, keys: Map<Inode, number>, each: (inode: Inode, e: ImageEntry) => void): ImageEntry | null {
+  const key = keys.get(inode);
+  if (key !== undefined) return { n: name, i: key } as ImageEntry;
+  const e = nodeEntry(name, inode);
+  if (!e) return null;
+  if (!(inode instanceof MemDir) && inode.nlink > 1) keys.set(inode, (e.i = keys.size));
+  each(inode, e);
+  if (inode instanceof MemDir) e.c = [...inode.entries].sort(byName).flatMap(([n, child]) => plainEntry(n, child, keys, each) ?? []);
+  return e;
+}
+
+/** A file's contents in a content stream (MemFile.freeze): its bytes, or what loads them. */
+export function contentPiece(c: FileContent): ContentPiece {
+  return c.data ? c.data.subarray(0, c.size) : () => Promise.resolve((c.source as LazyContent)());
+}
+
+/** Entries of a directory, or [name, …] pairs, in the order of an image's index. */
+export const byName = (a: [string, unknown] | ImageEntry, b: [string, unknown] | ImageEntry): number => {
+  const x = Array.isArray(a) ? a[0] : a.n;
+  const y = Array.isArray(b) ? b[0] : b.n;
+  return x < y ? -1 : x > y ? 1 : 0;
+};

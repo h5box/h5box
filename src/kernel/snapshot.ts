@@ -32,9 +32,9 @@ import { IN_MODIFY, SIG } from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import { ExtFs } from './fs/extfs.ts';
 import { encodeImage, type ContentPiece, type EncodeOptions, type ImageEntry } from './fs/image.ts';
-import { baseImages, baseOrigin, imageContent, pendingLocalDirs } from './fs/imagefs.ts';
+import { baseImages, baseOrigin, byName, contentPiece, imageContent, nodeEntry, pendingLocalDirs, plainEntry } from './fs/imagefs.ts';
 import type { Inode } from './fs/inode.ts';
-import { MemDir, MemFile, MemNode, MemSymlink, type FileContent } from './fs/memfs.ts';
+import { MemDir, MemFile, type FileContent } from './fs/memfs.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete } from './inotify.ts';
 import type { Kernel } from './kernel.ts';
 import { isVolatile } from './persist.ts';
@@ -483,9 +483,8 @@ export class Snapshots {
           if (same && children.length === 0 && parent !== null) return null;
         }
         entries++;
-        const e: ImageEntry = { n: name, m: r.mode, t: r.mtime, c: children };
-        if (r.uid) e.u = r.uid;
-        if (r.gid) e.g = r.gid;
+        const e = nodeEntry(name, inode, r)!;
+        e.c = children;
         // Only there for what is below it: the directory keeps the base's attributes.
         if (merge && same) e.k = 1;
         // Something of the base's at this name that this directory replaces.
@@ -493,18 +492,14 @@ export class Snapshots {
         return e;
       }
       if (!multi && isBase(r, origin)) return null;
-      if (inode instanceof MemNode && (r.mode & 0o170000) === 0o140000) return null; // sockets
+      const e = nodeEntry(name, inode, r);
+      if (!e) return null;
       entries++;
-      const e: ImageEntry = { n: name, m: r.mode, t: r.mtime };
-      if (r.uid) e.u = r.uid;
-      if (r.gid) e.g = r.gid;
       if (multi) {
         e.i = keys.size;
         keys.set(r, e.i);
       }
-      if (inode instanceof MemSymlink) e.l = inode.target;
-      else if (inode instanceof MemNode) e.r = r.rdev;
-      else if (r.content) {
+      if (r.content) {
         const c = r.content;
         e.s = c.size;
         const at = imageContent(c.source);
@@ -519,7 +514,7 @@ export class Snapshots {
             e.o = size;
             offsets.set(r, size);
             size += c.size;
-            pieces.push(c.data ? c.data.subarray(0, c.size) : () => Promise.resolve((c.source as () => Uint8Array | Promise<Uint8Array>)()));
+            pieces.push(contentPiece(c));
           }
         }
       }
@@ -542,31 +537,14 @@ export class Snapshots {
       held.push(fs);
       this.holding.set(fs, (this.holding.get(fs) ?? 0) + 1);
       for (const { path, dir } of fs.localDirs()) {
-        const keys = new Map<Inode, number>();
-        const entryOfLocal = (name: string, inode: Inode): ImageEntry | null => {
-          const key = keys.get(inode);
-          if (key !== undefined) return { n: name, i: key } as ImageEntry;
-          if (inode instanceof MemNode && (inode.mode & 0o170000) === 0o140000) return null; // sockets
+        local[`${m.path === '/' ? '' : m.path}/${path.join('/')}`] = plainEntry('', dir, new Map(), (inode, e) => {
           entries++;
-          const e: ImageEntry = { n: name, m: inode.mode, t: inode.mtime };
-          if (inode.uid) e.u = inode.uid;
-          if (inode.gid) e.g = inode.gid;
-          if (inode instanceof MemDir) {
-            e.c = [...inode.entries].sort(byName).flatMap(([n, child]) => entryOfLocal(n, child) ?? []);
-            return e;
-          }
-          if (inode.nlink > 1) keys.set(inode, (e.i = keys.size));
-          if (inode instanceof MemSymlink) e.l = inode.target;
-          else if (inode instanceof MemNode) e.r = inode.rdev;
-          else if (inode instanceof MemFile) {
-            // Shared until the export is done: a change meanwhile copies the file first (MemFile.freeze).
-            const c = inode.freeze();
-            e.s = c.size;
-            e.o = piece(c.size, c.data ? c.data.subarray(0, c.size) : () => Promise.resolve((c.source as () => Uint8Array | Promise<Uint8Array>)()));
-          }
-          return e;
-        };
-        local[`${m.path === '/' ? '' : m.path}/${path.join('/')}`] = entryOfLocal('', dir)!;
+          if (!(inode instanceof MemFile)) return;
+          // Shared until the export is done: a change meanwhile copies the file first (MemFile.freeze).
+          const c = inode.freeze();
+          e.s = c.size;
+          e.o = piece(c.size, contentPiece(c));
+        })!;
       }
     }
     for (const [path, saved] of pendingLocalDirs(this.kernel)) {
@@ -612,12 +590,6 @@ export class Snapshots {
     mem.retained = 0;
   }
 }
-
-const byName = (a: [string, unknown] | ImageEntry, b: [string, unknown] | ImageEntry): number => {
-  const x = Array.isArray(a) ? a[0] : a.n;
-  const y = Array.isArray(b) ? b[0] : b.n;
-  return x < y ? -1 : x > y ? 1 : 0;
-};
 
 function attributes(inode: Inode): Rec {
   return {
