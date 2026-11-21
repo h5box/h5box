@@ -1,6 +1,6 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
-> 状态：调研（2026-11-21），没有实现。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> 状态：调研（2026-11-21），没有实现、未排期；文中的取舍已由用户暂定按建议（2026-11-22）。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。本机实测只有 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器），
 > GPU 一侧的性能在这里量不出来；Firefox、WebKit 的结论除注明出自规范或兼容数据的，都是**待实测**。
 
@@ -45,16 +45,16 @@
 | 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端 | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
 | 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`）、分数缩放、CJK 字体层、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
 
-**需要拍板的问题**：
+**取舍**（2026-11-22 用户定：都按下面的做，暂定；未排期）：
 
-1. 首要用户是人（交互桌面）还是 agent（截图 + 注入输入）？若以 agent 为主，一期可以先做“无头显示”（只有 `wl_shm`，
-   合成到内存出 PNG，Node 宿主也能跑、能进 CI），页面里的窗口外壳放到后面。
-2. 要跑现成的 Linux 图形程序（Wayland 是主线），还是只给自己写的应用一个桌面（那样 DOM 外壳 + 简单 API 就够，Wayland 可缓）？
-3. 外壳由 box 带一个默认的，还是只给窗口 API、外壳全由嵌入方做？
-4. frame 模式下屏幕放哪：让 frame 的 iframe 本身可见（推荐），还是每帧把 ImageBitmap 送回嵌入页（多一跳、跨进程代价待实测）？
-5. 体积预算：GTK/Qt 程序单个 10–30 MB 的 Wasm 能不能接受，还是文档只推荐轻量工具包（SDL、raylib、ImGui、LVGL、foot）？
-6. 字体：是否附带一个按需的 CJK 字体层（单区域的 Noto Sans SC 7.9 MiB）？
-7. WebGPU 在 Linux 浏览器上覆盖有限，三期是否接受“只在部分平台可用”？JSPI 是否作为以后可选的直调快路（不作必需）？
+1. 一期内的次序：先做“无头显示”（只有 `wl_shm`，合成到内存出 PNG，Node 宿主也能跑、能进回归）加截图与输入注入，
+   页面里的窗口外壳紧随其后；人用的交互桌面与 agent 用的截图加注入都在一期里。
+2. 以 Wayland 为主线：现成的 Linux 图形程序与自己写的应用都经它，不另做一套只给自己应用的简单 API。
+3. box 带一个默认外壳，可换，按需载入。
+4. frame 模式下屏幕放在 frame 的文档里（让 frame 的 iframe 本身可见），不走每帧把 ImageBitmap 送回嵌入页。
+5. 体积：文档只推荐轻量工具包（SDL、raylib、Dear ImGui、LVGL、foot）；GTK/Qt 能跑，但不作目标。
+6. 字体：CJK 做成按需的镜像层（单区域的 Noto Sans SC 7.9 MiB），默认不带。
+7. 三期的 WebGPU 接受“只在部分平台可用”；JSPI 留作以后可选的直调快路，不作必需。
 
 ## 1. “操作系统 UI”的几种形态
 
