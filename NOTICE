@@ -72,7 +72,10 @@ keeps its own licence: the package's THIRD-PARTY.md lists, for every file,
 the components it is made of, their licences, their source packages and the
 commit of this repository they were built with, and its LICENSES/ directory
 holds each component's licence files as its source tree has them
-(docs/third-party-programs.md sums the list up). Its lua.wasm and vim.wasm
+(docs/third-party-programs.md sums the list up). From 0.4.0 the package
+also holds the wheels of demo/apps/wheels/, and its THIRD-PARTY.md lists each
+of them in the same way, with the sources of what is built into them in the
+source attachment. Its lua.wasm and vim.wasm
 are the WALI project's prebuilt Lua 5.4.6 (MIT licence) and Vim 9.0 (the Vim
 licence), built from unmodified sources, which h5box only runs through
 tools/prepare-wasm.mjs.
@@ -158,6 +161,22 @@ copyright (c) 2026 The FreeType Project (https://freetype.org). All rights
 reserved. lxml (BSD-3-Clause, with the parts under PSF-2.0 and the other
 licences its LICENSES.txt names) has libxml2, libxslt and libexslt (MIT) and
 zlib (Zlib) linked in; its LICENSES.txt carries their licences.
+Matplotlib (the Matplotlib License, based on the PSF licence; with the code,
+fonts and colour maps it bundles under their own licences, which the wheel's
+licence file carries: Agg 2.4, DejaVu (Bitstream Vera and public domain), STIX
+and Last Resort (SIL Open Font License 1.1), the BaKoMa Computer Modern fonts,
+ColorBrewer (Apache-2.0 style), the Yorick colour maps (BSD style), and small
+parts under MIT and CC0-1.0) is built with h5box's matplotlib-no-tkagg.patch
+and matplotlib-long-wider-than-size_t.patch and with the headers of pybind11
+(BSD-3-Clause; with h5box's pybind11-long-wider-than-ssize_t.patch) compiled
+in, and has FreeType (the FreeType License; its BDF and PCF drivers under
+X11-style licences), HarfBuzz (the Old MIT licence), libraqm (MIT), SheenBidi
+(Apache-2.0), Qhull (the Qhull licence), LLVM's libc++, libc++abi and
+libunwind (Apache License 2.0 with LLVM Exceptions) and h5box's
+tools/toolchain/ffmpeg/sjlj.c linked in. This software includes Qhull from
+C.B. Barber and The Geometry Center; Qhull is built with the changes of
+matplotlib's subprojects/packagefiles/qhull-143.patch, and its original source
+code may be obtained from http://www.qhull.org.
 build.sh also builds three extension modules written in Rust with PyO3, using
 maturin (MIT OR Apache-2.0) on the build machine only: jiter (MIT),
 pydantic-core (MIT) and rpds-py (MIT). Each links the crates its Cargo.lock
@@ -166,13 +185,16 @@ MIT, Zlib, BSD-2-Clause OR Apache-2.0 OR MIT, and Unicode-3.0 for the ICU4X
 crates that idna uses; build.sh lists them in <package>.crates.txt next to
 each wheel), PyO3 (MIT OR Apache-2.0) among them, and Rust's standard library
 and its dependencies (MIT OR Apache-2.0 and similar permissive licences).
-build.sh takes six pure-Python packages as their projects publish them:
-python-dateutil (Apache-2.0 AND BSD-3-Clause; it contains a copy of the IANA
-time zone database, public domain), six (MIT), pydantic (MIT),
-annotated-types (MIT), typing-extensions (PSF-2.0) and typing-inspection
-(MIT). The compiled modules
-(.pyc) that build.sh adds to the wheels it builds are made from each
-package's own sources and are under the same licences. The wheels
+build.sh takes ten pure-Python packages as their projects publish them and
+adds compiled modules (.pyc) to each: python-dateutil (Apache-2.0 AND
+BSD-3-Clause; it contains a copy of the IANA time zone database, public
+domain), six (MIT), pydantic (MIT), annotated-types (MIT), typing-extensions
+(PSF-2.0), typing-inspection (MIT), cycler (BSD-3-Clause), fontTools (MIT,
+with Adobe's glyph lists under BSD-3-Clause, cu2qu under Apache-2.0 and code
+derived from PyFilesystem2 under MIT), packaging (Apache-2.0 OR BSD-2-Clause)
+and pyparsing (MIT). The compiled modules (.pyc) that build.sh adds to the
+wheels are made from each package's own sources and are under the same
+licences. The wheels
 (demo/apps/wheels/) are not part of this repository or of the browser
 bundles; a root filesystem image built with tools/mkrootfs.mjs --wheels
 contains the packages it names (docs/third-party-programs.md lists versions

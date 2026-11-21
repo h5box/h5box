@@ -35,7 +35,7 @@
   just-bash 加内存文件，在专用 Worker 里（跨源时从 blob: 起）；能挂页面给的目录（`lite/dirfs.ts`）、认 `#!`；要内核的接口报 `EOPNOTSUPP`。
 - Node.js（`src/nodejs/`）：`npm run build:node` 生成 `node.jsexe`、`npm.tar.gz`；默认关（`jsExecutables`）。
 - 镜像（`fs/image.ts`，`.h5img` 版本 3：每块带 SHA-256）：`boot({ rootfs, rootfsSha256 })` 按嵌入方给的摘要
-  核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单，`--extra` 放自己的文件，`docs/images.md`）。
+  核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
 - 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`d7l`（LLVM 23、
@@ -172,7 +172,7 @@ flowchart TB
 - `docs/third-party-programs.md`：release 附带程序包（两个附件）的组件、许可与构建提交，出附件用 `tools/release/`；发版时更新。
 - `docs/process-start.md`：进程启动与 Worker 复用：做法、开关、内存池与预留、数字、各浏览器的复验清单。
 - `docs/compat.md`：agent 常用命令与真实 Linux 的比对基线、系统调用与进程启动的画像、搬系统调用的判断。
-- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–6 步已做：wheel 预装、C++ 异常、Rust 扩展）。
+- `docs/dynamic-loading.md`：dlopen 与 Python 原生扩展的方案、证据与分步计划（第 1–7 步已做：wheel、C++ 异常、Rust 扩展、255 个库）。
 - `docs/node-{addons,async-context,sqlite}.md`：Node 子项目的专题（导航见 `src/nodejs/AGENTS.md`）。
 - `tests/programs/native/README.md`：在真实 Linux 上编测试程序、核对期望。
 - 子项目的 `AGENTS.md`：`gateway/`、`relay/`、`src/nodejs/`、`src/agent/`。
@@ -250,9 +250,9 @@ flowchart TB
 - 已发布：11-19 v0.2.0（`main` b4f5652：给下游的 17 件、镜像格式版本 3，v0.1.0 读不了；只带 dist 发布件）；11-20 v0.3.0
   （`main` 6f3c907：Portal 的 CSP、写要授予的挂载、按端口停服务、读图片、截图、`fsFiles`；dist 发布件加重发的程序包）。
   演示 11-20 更新到 v0.3.0（照 README 建，脚本 `w48-main/demo030/`，回滚副本 `w11-regress/demo-w8-src-f678d45`）。
-  发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，包里的 `node.jsexe`
-  取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行；经用户 Windows 主机上登录的
-  `gh` 先建草稿、核对附件的 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
+  发版附件：`tools/release/release.sh <版本> [日期]`（四个 `RELEASE_*` 变量给位置）出程序包与源码两个附件，wheel 与源码、
+  许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接两个附件
+  各一行；经用户 Windows 主机上登录的 `gh` 先建草稿、核对 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
 - 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
   WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
@@ -262,7 +262,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-d7l.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-d7.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

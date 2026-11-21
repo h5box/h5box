@@ -321,6 +321,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   临时目录，或用原生 Node 跑 `vite build`），box 里的构建还没开始；真正的报错没留下：用例等原生构建通过才把 `vite.config.js`
   写进 box，收尾却总去删它，`box.remove` 的 `ENOENT` 盖住了原来的错误。与那一批的改动（截图）无关。收尾已改（要删的文件在 `try`
   之前写好，原生构建的断言带上退出状态、信号与启动错误，096546a），下一轮同样配置的整套里这条过了；再出现时能看到原因。
+- 没查清（上游的程序，集成）：`nodejs-vite.test.ts` 的“builds the project as native Node does with the same binding”在整套里
+  败 1 次（11-21，matplotlib 一批合入前的分支一轮，3e1f936；那一批没改 `src/`）：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic，
+  `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26: Parking not supported on this platform`，随后 `unreachable`。那个文件是
+  parking_lot 给没有线程停靠的 wasm 目标的实现：锁一有争用、要停靠线程时就 panic，所以要两个线程恰好抢同一把锁才出现。绑定是
+  npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
 - 没查清（WebKit，只作记录）：`73-ffmpeg-webcodecs` 的 VP8、VP9、H.264 720p 三步在整套里各超过 300 s 1 次（11-20，动态装载第 2 步的 0551e21，
   第 37/49 组；页面没崩，那个容器的 CPU 约 1%，像在等什么，步骤没有输出，宿主内核日志里没有对得上的；在这里停掉了那一轮），之后同样
   条件的一轮（d23e434，同一组）三步 46、52、4 s 过，没有再现；那一轮另有 `56-lite` 的 “an isolated page with fallback” 一步
