@@ -98,7 +98,7 @@ const CASES: Case[] = [
     changed: ['src/lite/worker.web.ts'],
     lanes: GATE,
     files: {
-      'e2e:chromium': ['56-lite-mount.mjs', '56-lite.mjs', '88-dist-package.mjs'],
+      'e2e:chromium': ['56-lite-mount.mjs', '56-lite.mjs', '77-volumes.mjs', '88-dist-package.mjs'],
       integration: ['tests/integration/pack-dist.test.ts'],
     },
   },
