@@ -1,0 +1,29 @@
+pybind11 3.1.0 turns a C++ long or unsigned long (and the types that are
+those, int64_t on the box among them) into a Python int through
+PyLong_FromSsize_t((ssize_t) v) and PyLong_FromSize_t((size_t) v). On
+mainstream platforms ssize_t is as wide as long, or wider; the box's wasm32
+with WALI has a long of 64 bits and an ssize_t of 32, and there a value past
+32 bits lost its high bits without a word (2**40 came back as 0): matplotlib's
+FT2Font.load_char(2**40) warned of glyph 0 and raised RuntimeError, where
+x86-64 Linux passes 2**40 on and Python's chr() raises ValueError. Now
+PyLong_FromLong and PyLong_FromUnsignedLong, which take the long as it is
+(the same on platforms whose long is not wider). Python to C++ was right
+already (PyLong_AsLong, PyLong_AsUnsignedLong).
+
+Applied with --fuzz=0 to the pybind11 headers installed for the build by
+tools/toolchain/wheels/matplotlib.sh. The code added here is h5box's
+(Apache-2.0 OR MIT); the file stays under pybind11's license (BSD-3-Clause).
+
+--- a/pybind11/include/pybind11/detail/common.h
++++ b/pybind11/include/pybind11/detail/common.h
+@@ -346,8 +346,8 @@
+ #    define PYBIND11_INDEX_CHECK(o) hasattr(o, "__index__")
+ #endif
+ #define PYBIND11_LONG_AS_LONGLONG(o) PyLong_AsLongLong(o)
+-#define PYBIND11_LONG_FROM_SIGNED(o) PyLong_FromSsize_t((ssize_t) (o))
+-#define PYBIND11_LONG_FROM_UNSIGNED(o) PyLong_FromSize_t((size_t) (o))
++#define PYBIND11_LONG_FROM_SIGNED(o) PyLong_FromLong((long) (o))
++#define PYBIND11_LONG_FROM_UNSIGNED(o) PyLong_FromUnsignedLong((unsigned long) (o))
+ #define PYBIND11_BYTES_NAME "bytes"
+ #define PYBIND11_STRING_NAME "str"
+ #define PYBIND11_SLICE_OBJECT PyObject

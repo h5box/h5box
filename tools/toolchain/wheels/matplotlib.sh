@@ -7,12 +7,13 @@
 # no download (--wrap-mode=nodownload); static, position-independent, hidden. FreeType is 2.14.3,
 # the one matplotlib's tests expect (LOCAL_FREETYPE_VERSION): the same pixels as its wheels draw.
 # No GUI backend: matplotlib-no-tkagg.patch leaves out _tkagg (the box has no Tk); the macOS one is
-# never built on Linux. matplotlib-long-wider-than-size_t.patch: a long is 64 bits here, a size_t 32.
-# A recipe for tools/toolchain/wheels/build.sh, which says what each part is. Matplotlib's license
-# (PSF-based; LICENSE/LICENSE) and the bundled code's and fonts' (LICENSE/*: Agg, DejaVu, STIX, ...);
-# FreeType: FTL (LICENSE.TXT: the FreeType License or GPL-2.0, taken under the former, docs/FTL.TXT);
-# HarfBuzz: MIT ("Old MIT", COPYING); libraqm: MIT (COPYING); SheenBidi: Apache-2.0 (LICENSE); Qhull:
-# its own (COPYING.txt). All of them go into the wheel's license.
+# never built on Linux. A long is 64 bits here, a size_t 32: matplotlib-long-wider-than-size_t.patch
+# and pybind11-long-wider-than-ssize_t.patch. A recipe for tools/toolchain/wheels/build.sh, which says
+# what each part is. Matplotlib's license (PSF-based; LICENSE/LICENSE) and the bundled code's and
+# fonts' (LICENSE/*: Agg, DejaVu, STIX, ...); FreeType: FTL (LICENSE.TXT: the FreeType License or
+# GPL-2.0, taken under the former, docs/FTL.TXT); HarfBuzz: MIT ("Old MIT", COPYING); libraqm: MIT
+# (COPYING); SheenBidi: Apache-2.0 (LICENSE); Qhull: its own (COPYING.txt). All of them go into the
+# wheel's license.
 version=3.11.2
 freetype=2.14.3
 qhull=8.0.2
@@ -37,6 +38,9 @@ build() {
   unpack "matplotlib-$version.tar.gz"
   patch -p1 --fuzz=0 -d "matplotlib-$version" <"$here/matplotlib-no-tkagg.patch"
   patch -p1 --fuzz=0 -d "matplotlib-$version" <"$here/matplotlib-long-wider-than-size_t.patch"
+  # pybind11's headers as the build tools installed them: a C++ long into Python whole.
+  patch -p1 --fuzz=0 -d "$("$work/cross/bin/build-python3" -c 'import os, pybind11; print(os.path.dirname(os.path.dirname(pybind11.__file__)))')" \
+    <"$here/pybind11-long-wider-than-ssize_t.patch"
   # Each wrap's release (among the sources: the file its source_url names, with its source_hash),
   # unpacked into meson's package cache, from which meson copies it and applies the wrap's patches.
   # (Unpacked here: the build machine's Python, which runs meson, has no lzma for the .tar.xz.)
@@ -337,8 +341,8 @@ trial("tri z", lambda: _tri.TriContourGenerator(Triangulation([0, 1, 0], [0, 0, 
 trial("agg size", lambda: _backend_agg.RendererAgg(2**24, 10, 72))
 font = ft2font.FT2Font(dejavu)
 trial("charmap", lambda: font.select_charmap(12345))
-# A long past 32 bits from C++ to Python: here as there, FT2Font warns of the glyph 2**40 that it has
-# not, which chr() refuses.
+# A long past 32 bits from C++ to Python whole (pybind11-long-wider-than-ssize_t.patch): here as there,
+# FT2Font warns of the glyph 2**40 that it has not, which chr() refuses.
 trial("char 2**40", lambda: font.load_char(2**40))
 got["errors"] = errors
 if not NATIVE:
