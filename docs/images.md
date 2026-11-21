@@ -189,7 +189,9 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
   用镜像自己的 python3 在 Node 里的内核上 import 一次 `matplotlib.font_manager`，把它写的 `/root/.cache/matplotlib/fontlist-v3.11.0.json`
   放进镜像（`fontCacheEntries`；只有自带字体时 26,961 字节）。matplotlib 只看缓存的版本号，缓存里的字体文件不见了才重建，所以 HOME 是
   `/root` 的进程第一次 `import matplotlib.pyplot` 直接读它、不再扫字体：Node 里新盒第一次 3,140–3,434 ms（不带时 4,199–4,576 ms，同一台机器
-  各 5 次）。matplotlib 把字体文件收在 set 里、顺序随哈希种子变，做缓存时定 `PYTHONHASHSEED=0`，同样的输入仍得到逐字节相同的镜像。
+  各 5 次）；浏览器里第一次 import 不再读字体文件，少取约 2.9 MiB（工作站：128 → 116 个请求、17.28 → 14.42 MiB；用时见
+  [dynamic-loading.md](dynamic-loading.md) 第 5 步的 matplotlib 一段）。matplotlib 把字体文件收在 set 里、顺序随哈希种子变，做缓存时定
+  `PYTHONHASHSEED=0`，同样的输入仍得到逐字节相同的镜像。
   代价（演示的程序加 `--wheels matplotlib`，本机）：打镜像 19.8 s → 25.6 s，镜像多 3 个条目（缓存与 `/root/.cache`、`/root/.cache/matplotlib`
   两个目录）、36,313 字节（72,945,919 → 72,982,232）。HOME 不是 `/root` 的进程（或设了 `MPLCONFIGDIR`、`XDG_CACHE_HOME` 的）用不上它，
   第一次 import 时照旧自己建一份。做不出来时（python3 起不来、import 出错）警告 `matplotlib: no font cache in the image (a box makes it on its first import): …`、不放缓存、

@@ -1306,9 +1306,11 @@ Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `EN
   | | 新盒第一次 / 之后 |
   | --- | --- |
   | Node：`import matplotlib.pyplot`（第一次含建字体缓存约 0.85 s） | 3,056–3,154 / 1,252–1,493 ms（纯 Python 的包加 `.pyc` 之前第一次 3,755–3,970 ms，写 74 个 `.pyc`）；VmSize 52,644 kB（第一次 54,092 kB） |
+  | Node：同上，镜像带字体缓存（本机同一时段、只差这个文件的两份镜像各 5 个新盒；不带的那份 4,199–4,576 / 1,908–2,110 ms） | 3,140–3,434 / 1,668–1,846 ms |
   | Node：第一次画图存 PNG（320×240） | 214–346 ms，再存一次 100–142 ms |
   | Chromium（本机，`46-wheels.mjs`，纯 Python 的包加 `.pyc` 之前） | `import matplotlib.pyplot` 4,228 / 1,306 ms，PNG 467 / 258 ms（整个进程 4,885 / 1,774 ms）；第一次取 126 个请求、16.78 MiB；启动到 shell 的请求与不带包的镜像相同（2 个、0.92 MiB） |
   | 工作站的回归一道里（各一次，几道同时跑；纯 Python 的包带 `.pyc`；第一次取 127–128 个请求、17.28 MiB） | Chromium 5,240 / 2,257 ms，PNG 620 / 441 ms；Firefox 4,560 / 2,160 ms，PNG 399 / 247 ms；WebKit（只作记录）5,068 / 1,372 ms，PNG 309 / 203 ms；启动到 shell 2 个请求、0.96 MiB，同不带包的 |
+  | 同上，镜像带字体缓存（d8f 的整套回归，各一次；同样的程序包不带缓存的是 545f3f4 那一轮） | 第一次取 116 个请求、14.42 MiB（原来 128–129 个、17.28 MiB：不再读字体文件）；`import matplotlib.pyplot` Chromium 3,328 / 1,574 ms（原来 3,079 / 883），Firefox 6,268 / 3,283（5,434 / 1,749），WebKit 3,429 / 1,442（4,987 / 1,369）。这一轮机器更忙（“之后”也慢了 0.1–1.5 s），看第一次比之后多的：Chromium 2,196 → 1,754 ms，Firefox 3,685 → 2,985，WebKit 3,618 → 1,987 |
 
   库数（一个进程）：`import matplotlib.pyplot` 8 个（`ft2font`、`_path`、`_image`、`_c_internal_utils`、numpy 的 2 个、Pillow 的 `_imaging`、
   kiwisolver），存一张 PNG 9 个（`_backend_agg`），画等高线、三角剖分 12 个（contourpy、`_tri`、`_qhull`），`check()` 的主进程 12 个、它的
