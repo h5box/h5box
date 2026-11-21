@@ -11,17 +11,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
-import { padded } from './dl-cases.ts';
+import { padded, registryEntries } from './dl-cases.ts';
 import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import {
   EXT_SUFFIX,
   PY_EXT_DIR,
-  PY_EXT_MANY,
   PY_EXT_MEMORY,
   PY_EXT_PIP,
   PY_EXT_PLATFORM,
   PY_EXT_REFUSED,
   pyExtCases,
+  pyExtMany,
 } from './python-ext-cases.ts';
 import { PY_VARS } from './python-cases.ts';
 
@@ -69,8 +69,9 @@ describe('python: C extension modules (shared libraries)', { skip: !ready && 'no
     assert.equal(await sh(t, PY_EXT_REFUSED.script), PY_EXT_REFUSED.expected);
   });
 
-  it(PY_EXT_MANY.name, async () => {
-    assert.equal(await sh(t, PY_EXT_MANY.script), PY_EXT_MANY.expected);
+  const many = pyExtMany(ready ? (registryEntries(new Uint8Array(readFileSync(join(APPS_DIR, 'python3.wasm')))) ?? 0) - 1 : 0);
+  it(many.name, async () => {
+    assert.equal(await sh(t, many.script), many.expected);
   });
 
   it('C extensions: under a memory limit, importing a module that does not fit is an ImportError, the interpreter goes on', async () => {

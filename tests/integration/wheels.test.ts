@@ -16,12 +16,20 @@ import { after, before, describe, it } from 'node:test';
 import { installTree, run } from '../../src/node/index.ts';
 import { rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { checkWheel, csvText, entryData, readZip, recordHash, writeIndex, writeZip } from '../../tools/wheels.mjs';
+import { registryEntries } from './dl-cases.ts';
 import { APPS_DIR, bootRootfs, hasApp, type TestKernel } from './helpers.ts';
 import { BOX_WHEELS, installCheckUninstall, packageWheels, RECIPE_DIR, recipeFiles, RECIPES, WHEELS_DIR } from './wheel-cases.ts';
 
 const ENV = { HOME: '/root', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' };
 const wheels = packageWheels();
 const skip = !hasApp('python3') || !hasApp('busybox') ? 'needs python3 and BusyBox in demo/apps' : wheels.size === 0 ? `no wheels in ${WHEELS_DIR}` : false;
+
+/** The most libraries the program package's interpreter loads: 255, or 63 if built before h5box-toolchain:d7l (h5box_dl.h). */
+function interpreterLibraries(): number {
+  const n = registryEntries(new Uint8Array(readFileSync(join(APPS_DIR, 'python3.wasm'))));
+  assert.ok(n === 64 || n === 256, `the registry of python3.wasm has ${n} entries`);
+  return n - 1;
+}
 
 /** Runs a BusyBox shell script, whatever its exit status: the status and stdout with stderr. */
 async function shAll(t: TestKernel, script: string, timeoutMs = 300000): Promise<{ code: number; out: string }> {
@@ -106,7 +114,7 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
     assert.deepEqual(warnings, ['pydantic-core', 'typing-extensions', 'typing-extensions'].map((p) => `wheels: needs ${p}, which the image does not have`));
   });
 
-  it('pandas and numpy: the libraries a process loads; each of their 64 extension modules imported, the 64th library is an ImportError and the interpreter goes on', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
+  it("pandas and numpy: the libraries a process loads; each of their 64 extension modules imported, past the interpreter's most (63 before d7l) an ImportError, and it goes on", { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
     const out = await sh(
       t,
       `python3 - <<'EOF'
@@ -132,15 +140,17 @@ EOF`,
     );
     console.log(out.replace(/^/gm, '    ').trimEnd());
     const [numpy, pandas] = [/^import numpy: (\d+)$/m, /^import pandas: (\d+)$/m].map((re) => Number(re.exec(out)?.[1]));
-    assert.ok(numpy >= 2 && pandas > numpy && pandas <= 63, out);
-    assert.match(out, /^64 modules, 63 loaded; refused: \['[\w.]+: [^']*more than 63 libraries are loaded'\]\ngoes on 45\n$/m);
+    const max = interpreterLibraries();
+    assert.ok(numpy >= 2 && pandas > numpy && pandas <= max, out);
+    assert.match(out, max >= 64 ? /^64 modules, 64 loaded; refused: \[\]\ngoes on 45\n$/m : /^64 modules, 63 loaded; refused: \['[\w.]+: [^']*more than 63 libraries are loaded'\]\ngoes on 45\n$/m);
   });
 
-  it('numpy, pandas, pillow and lxml in one process: what each part loads; their usual parts fit in the 63 libraries, all of them do not', { skip: !['pandas', 'pillow', 'lxml'].every((p) => wheels.has(p)) && 'no wheel of pandas, pillow or lxml' }, async () => {
+  it('numpy, pandas, pillow and lxml in one process: what each part loads; all of their modules, or with an interpreter from before d7l their usual parts (63 libraries at most)', { skip: !['pandas', 'pillow', 'lxml'].every((p) => wheels.has(p)) && 'no wheel of pandas, pillow or lxml' }, async () => {
     const out = await sh(
       t,
       `python3 - <<'EOF'
-import json, sys
+import importlib, json, os, sys
+SUFFIX = ".cpython-314-wasm32-linux-muslwali.so"
 def libraries():
     return len({f for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None) or "").endswith(".so")})
 seen = []
@@ -156,18 +166,41 @@ step("lxml.etree, objectify, html", "import lxml.etree, lxml.objectify, lxml.htm
 for m in ("PIL.ImageMath", "PIL.ImageMorph", "lxml.builder", "lxml.sax", "lxml.html.diff"):
     step(m, f"import {m}")
 print(json.dumps(seen))
+# Then every extension module of the four (but PIL._imagingtk: Pillow imports it for ImageTk, after tkinter, which the box has not).
+import numpy, pandas, PIL, lxml
+names = sorted(os.path.relpath(os.path.join(d, f), os.path.dirname(os.path.dirname(p.__file__)))[: -len(SUFFIX)].replace("/", ".")
+               for p in (numpy, pandas, PIL, lxml) for d, _, files in os.walk(os.path.dirname(p.__file__))
+               for f in files if f.endswith(SUFFIX) and f != "_imagingtk" + SUFFIX)
+refused = set()
+for name in names:
+    try:
+        importlib.import_module(name)
+    except ImportError as e:
+        refused.add(str(e).rsplit(": ", 1)[-1])
+print(f"all {len(names)} modules: {libraries()} loaded; refused: {sorted(refused)}")
 print("goes on", sum(range(10)))
 EOF`,
     );
     console.log(`    ${out.trim()}`);
-    const [seen, rest] = [JSON.parse(out.split('\n')[0]) as [string, number | string][], out.split('\n').slice(1).join('\n')];
+    const lines = out.split('\n');
+    const seen = JSON.parse(lines[0]) as [string, number | string][];
+    const max = interpreterLibraries();
     // pillow's three, lxml's three (etree with _elementpath, objectify): 60 with pandas' 54.
     const [pandas, pillow, lxml] = seen.map(([, n]) => n as number);
-    assert.ok(pandas >= 54 && pillow === pandas + 3 && lxml === pillow + 3 && lxml <= 63, out);
-    // The other five of their 12 modules: up to the 63rd, then an ImportError each, and the interpreter goes on.
+    assert.ok(pandas >= 54 && pillow === pandas + 3 && lxml === pillow + 3 && lxml <= max, out);
     const more = seen.slice(3).map(([, n]) => n);
-    assert.deepEqual(more, more.map((_, i) => (lxml + i + 1 <= 63 ? lxml + i + 1 : 'more than 63 libraries are loaded')), out);
-    assert.equal(rest, 'goes on 45\n');
+    const all = /^all (\d+) modules: (\d+) loaded; refused: (.*)$/.exec(lines[1]);
+    assert.ok(all, out);
+    if (max >= Number(all[1])) {
+      // The other five of their 12 modules, lxml.html.diff with lxml.html._difflib: 66 libraries; then every module.
+      assert.deepEqual(more, [lxml + 1, lxml + 2, lxml + 3, lxml + 4, lxml + 6], out);
+      assert.deepEqual([all[2], all[3]], [all[1], '[]'], out);
+    } else {
+      // Up to the 63rd, then an ImportError each.
+      assert.deepEqual(more, more.map((_, i) => (lxml + i + 1 <= max ? lxml + i + 1 : `more than ${max} libraries are loaded`)), out);
+      assert.deepEqual([Number(all[2]), all[3]], [max, `['more than ${max} libraries are loaded']`], out);
+    }
+    assert.equal(lines.slice(2).join('\n'), 'goes on 45\n');
   });
 
   // build.sh puts the modules' unchecked-hash .pyc into the wheels it builds (add_pyc); a program package from

@@ -329,9 +329,12 @@ export const PY_EXT_REFUSED: PyCase = {
   ),
 };
 
-/** At most 63 libraries: the 64th import is an ImportError, the interpreter and the modules go on. */
-export const PY_EXT_MANY: PyCase = {
-  name: 'C extensions: the 64th library is an ImportError, the interpreter goes on',
+/**
+ * At most `max` libraries (the interpreter's registry: 255, 63 if built before h5box-toolchain:d7l): the next
+ * import is an ImportError, the interpreter and the modules go on.
+ */
+export const pyExtMany = (max: number): PyCase => ({
+  name: 'C extensions: past the most libraries a process loads (255; 63 before d7l), an import is an ImportError, the interpreter goes on',
   script:
     extVars('plain', 'many') +
     dedent(`
@@ -340,7 +343,7 @@ export const PY_EXT_MANY: PyCase = {
     import importlib.util, shutil, sysconfig
     ext = sysconfig.get_config_var("EXT_SUFFIX")
     mods = []
-    for i in range(64):
+    for i in range(${max + 1}):
         path = f"many/m{i}{ext}"
         shutil.copy(f"/opt/py/plain/h5ext{ext}", path)
         spec = importlib.util.spec_from_file_location("h5ext", path)
@@ -350,11 +353,11 @@ export const PY_EXT_MANY: PyCase = {
             mods.append(m)
         except ImportError as e:
             print(i, type(e).__name__, str(e).split(": ", 1)[1])
-    print(len(mods), mods[0].noargs(), mods[62].meth_o(62)[1])
+    print(len(mods), mods[0].noargs(), mods[-1].meth_o(len(mods) - 1)[1])
     EOF
   `),
-  expected: lines('63 ImportError more than 63 libraries are loaded', '63 noargs 62'),
-};
+  expected: lines(`${max} ImportError more than ${max} libraries are loaded`, `${max} noargs ${max - 1}`),
+});
 
 /** The memory-limit case's script: VmSize before the import, then the import of a large module (`dir` on the path). */
 export const PY_EXT_MEMORY = (dir: string): string =>
