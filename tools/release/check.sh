@@ -11,7 +11,8 @@
 #     as published (or that with build.sh's .pyc added);
 #   - every crate that a Rust extension's list names and its sdist's Cargo.lock takes from crates.io is in
 #     rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
-#   - every h5box/ archive that the three documents name is in the source attachment.
+#   - every h5box/ archive that the three documents name is in the source attachment, and so is the tree
+#     of each commit that THIRD-PARTY.md's 构建记录 gives.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
@@ -127,12 +128,20 @@ awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5
   echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
 done
 
-# The h5box/ archives that the documents name are in the source attachment.
+# The h5box/ archives that the documents name are in the source attachment, and so is the tree of the commit
+# that each row of THIRD-PARTY.md's 构建记录 gives first.
 for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
-  grep -o '`h5box/[A-Za-z0-9_.-]*\.tar\.gz`' "$d" | tr -d '`' | LC_ALL=C sort -u | while read -r f; do
+  grep -o 'h5box/[A-Za-z0-9_.-]*\.tar\.gz' "$d" | LC_ALL=C sort -u | while read -r f; do
     [ -f "$S/$f" ] || fail "${d#"$T/"} names $f, which the source attachment lacks"
   done
 done
+awk -F ' *[|] *' '/^## 构建记录/ { on = 1; next } /^## / { on = 0 }
+  on && /^[|]/ && match($3, /^[0-9a-f]+/) && RLENGTH == 7 { print $2 "\t" substr($3, 1, 7) }' "$B/THIRD-PARTY.md" > "$TMPD/builds"
+[ -s "$TMPD/builds" ] || fail "THIRD-PARTY.md: no row of 构建记录 names a commit"
+while IFS="$tab" read -r b c; do
+  [ -f "$S/h5box/toolchain-$c.tar.gz" ] || [ -f "$S/h5box/h5box-$c.tar.gz" ] ||
+    fail "THIRD-PARTY.md: 构建记录 has $b at $c, and h5box/ has neither toolchain-$c.tar.gz nor h5box-$c.tar.gz"
+done < "$TMPD/builds"
 
 n=$(wc -l < "$fails")
 rm -rf "$T"
