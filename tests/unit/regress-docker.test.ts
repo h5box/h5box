@@ -129,7 +129,7 @@ describe('regress:docker: the cores', () => {
 describe('regress:docker: the containers', () => {
   const run = { prefix: 'h5box-regress-1', user: '1000:115', images: { node: 'n:1', browser: 'b:1', integration: 'i:1' }, mounts: [['/t', WORK], ['/deps', `${WORK}/node_modules`, true]] as [string, string, boolean?][] };
 
-  it('a lane: its image, cores, options, and a /dev/shm for the pages it opens', () => {
+  it('a lane: its image, cores, options; a browser has a /dev/shm for the pages it opens and its /tmp in memory', () => {
     const { c, options } = laneContainer('e2e:webkit', [10, 11, 12, 13], run);
     assert.equal(c.image, 'b:1');
     assert.equal(c.name, 'h5box-regress-1-e2e-webkit');
@@ -138,12 +138,14 @@ describe('regress:docker: the containers', () => {
     assert.equal(options[0], '--shards');
     assert.ok(Number(options[1]) >= units, `${options[1]} shards for ${units} step files`);
     assert.equal(c.shm, `${pagesOf(options) + 1}g`);
+    assert.equal(c.tmpfs, true);
     assert.deepEqual(c.cmd.slice(0, 6), ['node', 'scripts/regress.ts', '--plan-file', '/res/plan.json', '--lane', 'e2e:webkit']);
     assert.ok(c.cmd.includes('--no-build') && c.cmd.includes('/times'));
     const integration = laneContainer('integration', [0, 1, 2, 3, 4, 5], run);
     assert.equal(integration.c.image, 'i:1');
     assert.equal(integration.options[0], '--jobs');
     assert.equal(integration.c.shm, undefined);
+    assert.equal(integration.c.tmpfs, false);
     assert.equal(laneContainer('unit', [0, 1], run).c.image, 'n:1');
     assert.deepEqual(laneContainer('typecheck', [0], run).options, []);
   });
@@ -157,6 +159,8 @@ describe('regress:docker: the containers', () => {
     assert.equal(after('--cpuset-cpus'), '6-8');
     assert.equal(after('--user'), '1000:115');
     assert.equal(after('-w'), WORK);
+    assert.equal(after('--tmpfs'), '/tmp:rw,exec,nosuid,nodev,mode=1777');
+    assert.ok(!dockerArgs(laneContainer('integration', [0], run).c).includes('--tmpfs'));
     assert.ok(args.includes('/deps:/work/node_modules:ro') && args.includes('/t:/work'));
     assert.equal(args[args.indexOf('b:1') + 1], 'node', 'the command follows the image');
     assert.throws(() => dockerArgs({ ...c, mounts: [['/a:b', WORK]] }), /cannot be mounted/);

@@ -196,6 +196,8 @@ export interface Container {
   env?: Record<string, string>;
   /** /dev/shm for a browser. */
   shm?: string;
+  /** /tmp (HOME, and where a browser keeps its profile) is in memory, not on the container's disk. */
+  tmpfs?: boolean;
   /** A directory with bin/node, mounted and put first on PATH. */
   nodeDir?: string;
 }
@@ -222,6 +224,7 @@ export function dockerArgs(c: Container): string[] {
     'HOME=/tmp',
     ...Object.entries(c.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
     ...(c.shm ? ['--shm-size', c.shm] : []),
+    ...(c.tmpfs ? ['--tmpfs', '/tmp:rw,exec,nosuid,nodev,mode=1777'] : []),
     ...mounts.flatMap(([from, to, ro]) => ['-v', `${from}:${to}${ro ? ':ro' : ''}`]),
     '-w',
     WORK,
@@ -633,7 +636,11 @@ async function main(): Promise<number> {
   }
 }
 
-/** The container of a lane: its image, its cores, its regress options; a browser's /dev/shm grows with its pages. */
+/**
+ * The container of a lane: its image, its cores, its regress options. A browser's /dev/shm grows with its pages, and
+ * its /tmp is in memory: Firefox flushes each file a page stores (OPFS, a directory handle) to the disk, so the host's
+ * disk would set the time of every step that writes files (docs/testing.md).
+ */
 export function laneContainer(lane: Lane, cpus: number[], run: Pick<Run, 'prefix' | 'user' | 'images' | 'nodeDir' | 'mounts'>, given?: string[]): { c: Container; options: string[] } {
   const browser = lane.startsWith('e2e');
   const options = given ?? laneOptions(lane, cpus.length);
@@ -645,6 +652,7 @@ export function laneContainer(lane: Lane, cpus: number[], run: Pick<Run, 'prefix
     nodeDir: run.nodeDir,
     mounts: run.mounts,
     shm: browser ? `${pagesOf(options) + 1}g` : undefined,
+    tmpfs: browser,
     cmd: ['node', 'scripts/regress.ts', '--plan-file', '/res/plan.json', '--lane', lane, '--no-build', '--out', '/res', '--times', '/times', ...options],
   };
   return { c, options };
