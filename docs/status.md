@@ -88,36 +88,26 @@ Node 自己的测试：fs、net、http、stream、child-process、worker 等 18 
 
 合并与推进 `main` 的依据是 Node 宿主、Chromium、Firefox 全绿；WebKit 跑一遍只作记录，能小修的就修，工程量大或会拖慢别的浏览器的延后、记为已知缺口（项目所有者 2026-11-18 定的）。回归是一条命令（[testing.md](testing.md)）：`npm run regress` 由改动算出要跑哪些测试（只改文档不跑；拿不准就全跑），`npm run regress:docker` 在工作站上把各道放进容器同时跑（8 个物理核的 16 个线程）。合入 `main` 的门槛（类型检查、单元、集成、Chromium、Firefox）一轮 6.3–7.5 分钟，发版前的整套（再加 WebKit 与不带 `demo/apps` 的 Chromium）8.9–11 分钟；v0.2.0 时一个容器接一个容器跑，分别约 31、43 分钟。
 
-v0.3.0 发版用的一轮整套（2026-11-20；工作站，WSL 里的 Docker，`h5box-playwright:1.63-all`：Chromium 153、Firefox 155、WebKit 26.6，与前两版同一个镜像；提交 1eb313c，之后到发版只改了文档；`demo/apps` 里的文件与随这一版发的程序包逐字节相同；整轮 553 秒）。括号里是 v0.2.0 那轮（5ad3112）的条数：
+v0.4.0 发版用的一轮整套（2026-11-21；工作站，WSL 里的 Docker，`h5box-playwright:1.63-all`：Chromium 153、Firefox 155、WebKit 26.6，与前三版同一个镜像；提交 6aa95a0，之后到发版只改了文档与出附件脚本里的两个值；`demo/apps` 里的文件与随这一版发的程序包逐字节相同；整轮 1111 秒）。括号里是 v0.3.0 那轮（1eb313c）的条数：
 
 | 项目 | 步骤 | 通过 | 失败 | 用时 |
 | --- | --: | --: | --: | --: |
-| Chromium 153，带 `demo/apps`（2 个页面） | 306（286） | 306 | 0 | 304 s |
-| Chromium 153，不带 `demo/apps` | 130（114） | 130 | 0 | 204 s |
-| Firefox 155，带 `demo/apps`（2 个页面） | 304（284） | 304 | 0 | 520 s |
-| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 302（282） | 299 | 3 | 434 s |
-| Node 宿主：类型检查 | — | 通过 | — | 1 s |
-| Node 宿主：单元 | 601（486） | 601 | 0 | 30 s |
-| Node 宿主：集成（3 个文件同时） | 958（902） | 956 | 0（另跳过 2） | 471 s |
+| Chromium 153，带 `demo/apps`（2 个页面） | 341（306） | 341 | 0 | 571 s |
+| Chromium 153，不带 `demo/apps` | 156（130） | 156 | 0 | 225 s |
+| Firefox 155，带 `demo/apps`（2 个页面） | 339（304） | 339 | 0 | 1047 s |
+| WebKit 26.6，每个步骤文件一个页面、同时 2 页（只作记录） | 337（302） | 336 | 1 | 732 s |
+| Node 宿主：类型检查 | — | 通过 | — | 1.4 s |
+| Node 宿主：单元 | 668（601） | 668 | 0 | 35 s |
+| Node 宿主：集成（3 个文件同时） | 1111（958） | 1109 | 0（另跳过 2） | 926 s |
 
-- 比 v0.2.0 那轮多的：单元 115 条（`relay over TLS` 1 条，回归命令自己的测试 48 条，本地目录挂载对盒外改动的 7 条，Portal 的 CSP 7 条，写要授予的挂载 2 条，按端口停服务 2 条，文件个数上限 3 条，agent 读图片 27 条，预览页截图 18 条）；集成 56 条（agent 会话 2 条、worker 线程 2 条、写要授予的挂载 17 条、`dlopen` 的程序 1 条、按端口停服务 13 条、共享内存用尽 1 条、文件个数上限 3 条、unzip 的文件名字符集与版本行 9 条、Vorbis 晚到的结尾 1 条、agent 读图片 7 条）；三种浏览器各 20 步（`76-localdir` 的两个目录互换 1 步，`40-portal-csp` 5 步，`76-mount-grants` 3 步，`42-stop-portal` 1 步，`42-portal-capture` 8 步，`83-agent-images` 2 步），不带程序包的一遍 16 步。分片跑到的用例与不分片时逐条相同（用结果文件比过）。
-- WebKit 没过的 3 步都归在一页的内存额度上（[architecture.md](architecture.md) 的缺口 3）：`12-worker-reuse` 的 600 个进程一步（`ENOMEM`，每轮都败）；`40-http` 里经 HTTP 上传 16 MiB 的一步，连同控制台检查（多出两条 `kernel bug in read`），是已知的偶发：工作站同样配置的 28 轮里 6 轮（[testing.md](testing.md)）。
+- 比 v0.3.0 那轮多的：单元 67 条，集成 153 条，三种浏览器各 35 步，不带程序包的一遍 26 步。多在动态装载（`dlopen`、C++ 异常、255 个库）、Python 的扩展与 wheel（`wheels.test.ts`、`46-wheels`）、重叠挂载、精简 box 的符号链接、截图的大小与时钟（WebKit 不回退、跟随宿主、timerfd 的绝对时间）；各批合入时的条数在 [testing.md](testing.md) 的合入记录里。
+- WebKit 没过的 1 步：`12-worker-reuse` 的 600 个进程一步（`ENOMEM`，一页的内存额度，[architecture.md](architecture.md) 的缺口 3，每轮都败）。
 - 集成跳过的 2 条：GiB 级的大文件要设 `H5BOX_BIGFILE_GIB`，pip 要 wheel 夹具。
-- 步数的差别：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它每个步骤文件一个页面（51 片，同时开 2 页），启动与控制台检查两步每片都跑，总数按步骤名去重。
-- 依赖：比 v0.2.0 多一个 `@zumer/snapdom` 3.7.1（MIT，打进 `portal.capture.js`，登记在 [NOTICE](../NOTICE)）；`node-liblzma` 与 `@mongodb-js/zstd` 仍换成 `tools/empty-package`，没有原生构建。
+- 步数的差别：Chromium 比 Firefox 多的 2 步是只在 Chromium 跑的调试器步骤；WebKit 不跑的是 4 步（调试器 2 步、AV1 2 步），另有 2 步照常跑、只是内容不同：帧率一步量的是 VP8 而不是 VP9，大文件一步写 250 MiB 而不是 256 MiB（OPFS 的配额）；它每个步骤文件一个页面（54 片，同时开 2 页），启动与控制台检查两步每片都跑，总数按步骤名去重。
+- 依赖：与 v0.3.0 相同，没有新的运行时依赖；`node-liblzma` 与 `@mongodb-js/zstd` 仍换成 `tools/empty-package`，没有原生构建。
+- 这一轮之前，在只差一处修复的 44fabc4 上跑的一轮里，不带程序包的 Chromium 有一步没过（`/opt/tests/event`）。查出来是产品的问题，不是偶发：timerfd 的绝对时间按宿主的时钟算（下面“timerfd 的绝对时间”一条）；修掉、加上修之前必败的测试之后重跑整套，就是上表这一轮。
 
-这一版相对 v0.2.0 的改动（细节在各条所指的文档里）：
-
-- **Portal 的 CSP 加固**：嵌入方用 `enablePortals({ csp })` 追加的策略以前由 box 的拥有者加进响应，预览页可以冒充一个自编 box 的拥有者、拿到不带策略的同源文档。现在策略写在 Service Worker 的注册地址里，由它给替 box 发出的每个响应加上（三种浏览器的步骤里那条绕法都被拦住）；代价是一个源一条策略、后一次调用的生效，`dist/` 里的 `h5box.js`、`frame.js`、`portal.sw.js` 要同一个版本（[architecture.md](architecture.md) 的“嵌入方追加的 CSP”与“信任模型”）。
-- **写要授予的挂载**：把用户的项目目录交给 agent 时，嵌入方可以让挂载“谁都能读、只有带着授予的那一条命令能改”，命令结束即收回（上文“本地目录”一段）。把关只有一处（内核里按调用进程判），用记下存储每一次改动的驱动测过：没有授予时 23 种改动一种也到不了存储。
-- **按端口停服务**：`box.stopPortal(port)` 给预览列表的每个端口一个“停止”：结束在这个端口监听的进程，连同起它的那条命令（会话里 `npm run dev &` 的 npm、`sh -c`、node 一起走，会话的 shell 和别的端口的服务不动），端口不再监听才返回；`onPortal` 带上监听进程的 pid。按“谁起的”（命令的组）找范围而不是按进程组：agent 的会话 shell 没有作业控制，后台任务都与它同一个进程组（[architecture.md](architecture.md) 的“按端口停服务”）。顺带修了 `enablePortals()` 把 fetch 网络内部辅助进程的端口也报成 Portal。
-- **agent 读图片**（[agent.md](agent.md) 的“读图片”）：读文件工具（`read_file`、Claude 的 `view`）读到 PNG、JPEG、WebP、GIF 时把图片交给模型（按文件开头的字节认，不看扩展名；截断或伪造文件头的报清楚的错）。超过上限（默认长边 1600 像素、3,750,000 字节，即 base64 后 5 MB）的在页面里用画布缩小，动图 GIF 给第一帧；Node 宿主没有画布，超限时告诉模型用盒里的 ffmpeg 做一份小的再读，或由嵌入方给 `resize`。Claude、OpenAI Responses、MCP 的适配自己带上图；通用函数工具的结果多一个 `images`，要调用方交给模型（`toolImagesMessage`），不接的设 `images: false`。远程通道里图片走二进制帧，对端是旧版本时照旧报 binary file 并告诉模型原因。三种浏览器里 3200×2000 的截图缩到 1600×1000 用时 52–249 ms。
-- **预览页截图**（[architecture.md](architecture.md) 的“截图”）：`box.capturePortal(iframe 或端口, 选项)` 得到 `{ blob, width, height, missing }`。图由被截的页面自己画（SnapDOM 把 DOM 重画进画布，脚本 `portal.capture.js` 只在截图时载入）：浏览器不让一个页面给别的源的 iframe 截图，所以只能这样。请求只经 Portal 的 Service Worker 交给持有一次性标记的那个文档，图直接回到嵌入方，按不可信内容核对（只收要求的那种图片、有大小上限）。画不进去的（别的源的图片、视频）计入 `missing`；嵌入方追加的 CSP 要放行本源脚本与 `data:` 图片，否则以 `EACCES` 说明缺哪一条。发布件多一个 `portal.capture.js`，要与 `portal.sw.js` 放在一起。三种浏览器、用不用 frame 都测过。
-- **动态装载的第 1 步**：工具链镜像 `w12` 的 libc 带 `dlopen`、能编共享库与能装库的主程序，现在运行时对 `dlopen` 一律回答“还不支持”；真正装库是第 2 步（路线图），不在这一版里。
-- **文件个数上限与 unzip 的文件名**：`limits.fsFiles` 给内存文件系统的节点个数设上限（上文“资源上限”）；`unzip` 认 GBK 等非 UTF-8 的文件名（[userland.md](userland.md)）。重编的 unzip 与 ffmpeg 在随这一版发的程序包里（[third-party-programs.md](third-party-programs.md)）；unzip 的版本行与 `-v` 标明它是 h5box 改过的构建（Info-ZIP 许可第 3 条）。
-- **页面的共享内存用尽时**：WebKit 给一页的共享内存有额度，用尽时内核给新任务要系统调用通道（1 MiB）会失败。以前这没按 `ENOMEM` 处理：`fork` 的父进程得到 `EIO`，子进程却已登记，父进程等它等不完。现在按 `ENOMEM` 拒绝、不留下任何东西；带堆上限的线程被拒绝时漏下的 Worker 与描述符一并修掉（[testing.md](testing.md)）。
-
-v0.3.0 之后已在 `main`、还没发版的（最近一轮整套回归是 545f3f4，程序包 `apps-d7.tgz`，833 秒：单元 668、集成 1107 过 1105 跳过 2、Chromium 341、Firefox 339、不带程序包 156 全过，WebKit 337 过 336，没过的是 600 个进程一步，只作记录）：
+这一版相对 v0.3.0 的改动（细节在各条所指的文档里）：
 
 - **动态装载的第 2 步**（[dynamic-loading.md](dynamic-loading.md)）：用 `-rdynamic` 编的 C 程序可以 `dlopen` 共享库（`wali-cc -shared` 编，过 `prepare-wasm`；没预处理的拒绝装）。装载器在进程的运行时里，装过的库由内核持有：之后起的线程、`fork` 的子进程、别的进程不再编译；`dlsym`、`RTLD_GLOBAL`、库的依赖（带 `$ORIGIN` 的 RUNPATH、`LD_LIBRARY_PATH`、`/lib`、`/usr/lib`）、线程局部变量、库内的 `setjmp`/`longjmp`、链了 libc++ 的 C++ 库（不含 C++ 异常）都接上。上限：每个进程 255 个库（`h5box-toolchain:d7l` 之前编的程序 63 个，见下面第 7 步）；库的数据与它的文件内容计入进程内存，超了 `dlopen` 失败、进程照常。还不做：`RTLD_NEXT`、`dladdr`、`dl_iterate_phdr`；库的帧在栈上时 `fork` 得 `ENOSYS`（库过 Asyncify 时可以）。三种浏览器里装 1.1 MB 的 SQLite 库 17–23 ms。
 - **动态装载的第 3 步**（[dynamic-loading.md](dynamic-loading.md)、[toolchain.md](toolchain.md) 的“C 扩展”）：盒里的 Python 能 `import` 编成共享库的 C 扩展。`python3.wasm` 改用 `-rdynamic` 链接（标准库的 88 个扩展模块仍编在解释器里，启动时不装任何库；预处理后 19.69 MB，比原来大 3.9%，解释器速度不变）；扩展的后缀是 `.cpython-314-wasm32-linux-muslwali.so`，也认 `.abi3.so`，wheel 的平台标签是 `linux_wasm32_wali`；C 扩展里常见的“把函数指针转成参数个数不同的类型再调”在 WebAssembly 里会陷入，照 CPython 在 Emscripten 上的办法给那些调用点加了调用跳板。扩展在构建机上交叉编译（`tools/toolchain/python-cross.sh` 加 setuptools，产物过 `prepare-wasm`）。试过的：自己写的夹具、CPython 的 `xxlimited`（limited API）、PyPI 的 `regex` 与 `markupsafe`，在盒里 import、跨线程、跨 `fork` 都能用。还不做：盒里 `pip install` 现成的 wheel（第 4 步：把预处理过的扩展重新打成 wheel、放 wheel 的索引与 `pip.conf`、numpy 的构建搬到产品脚本上）、C++ 异常、Rust 扩展。新的 `python3.wasm`、`python3-lib.tar.gz` 还只在回归用的程序包里，随下一个带程序包的 release 发出；v0.3.0 程序包里的 Python 不能装扩展。
@@ -128,6 +118,7 @@ v0.3.0 之后已在 `main`、还没发版的（最近一轮整套回归是 545f3
 - **重编程序包一批**（[dynamic-loading.md](dynamic-loading.md) 的第 4 步、[toolchain.md](toolchain.md)、[userland.md](userland.md)、[third-party-programs.md](third-party-programs.md)）：把上两条留下的缺陷修掉，重编受影响的产物，程序包换成 `apps-d5.tgz`（只在工作站，未随发版发出）。① numpy 的一元 ufunc 直接作用于超出 32 位的 Python int 不再悄悄截断：同一个进程里先有过 `np.abs(5)` 之后 `np.abs(2**40 + 7)` 原来得 `np.int32(7)`，根因是 numpy 的标量快路径把 C 的 `long`（盒里 64 位）直接赋给 `npy_intp`（32 位），补丁让放不下的退回主路径、按 int64 算；`nditer` 的四处同类写法（超出 2³¹ 的下标被截成别的合法位置）改成报错。② 时区数据改用 `zic -b fat` 编：python-dateutil 的 `tz.gettz()` 原来把每个时区都当成 UTC，现在到 2037 年都对（`tzdata.tar.gz` 114,476 → 178,811 字节）。③ Python 带上 `bz2`、`lzma`、`compression.zstd`（bzip2 1.0.8、liblzma 5.8.4、libzstd 1.5.7 静态编进解释器，`tarfile`、`zipfile`、`shutil` 的对应格式与 pandas 读写 `.bz2`、`.xz` 的 CSV 都能用）：`python3.wasm` 19.69 → 20.73 MB（+5.3%），启动时间不变，编好的 wheel 不用重编。④ pandas 的 wheel 自带 Neri–Schneider 算法的许可文本（上游的 wheel 漏了）。⑤ Info-ZIP：ZipInfo 页头留着原作者的署名，`zip` 也照 unzip 的做法标明是 h5box 改过的构建。⑥ 出发版附件的脚本入库（`tools/release/`，用 v0.3.0 的输入重跑，两个附件与已发布的逐字节相同）。修完之后 pandas 自带测试的那十组里只剩盒里没有 `locale` 命令的两个模块收集不起来，其余全过。
 - **WebKit 里宿主时钟在负载下不再回退**（[architecture.md](architecture.md) “浏览器差异”的缺口 16）：内核与进程读的宿主时钟原来每次都取 `performance.timeOrigin + performance.now()`；WebKit 的 `timeOrigin` 每读一次现算，线程被换下时读数回退 20–40 ms（忙的机器上一个 Worker 8 秒几十次），`clock_gettime`（含 `CLOCK_MONOTONIC`）跟着回退。现在 origin 每 100 ms 读两次取小的；Chromium、Firefox、Node 里读数不变。
 - **盒里的墙上时钟跟随宿主**（[architecture.md](architecture.md) “浏览器差异”的缺口 17）：宿主的墙上时钟被调、被对时、机器休眠之后，盒里的 `date` 与文件时间原来从此落后（宿主时钟只管计数；工作站上一个盒 45 秒落后 1.8 秒）。现在内核读时钟时拿 `Date.now()` 比着，走开 100 ms 以上就把盒里的时钟跟着设过去（至多每秒一次；`date -s` 设过的时钟保持与宿主的距离）；`CLOCK_MONOTONIC`、uptime 与时限不动。
+- **timerfd 的绝对时间按盒里的时钟算**：实时钟上带 `TFD_TIMER_ABSTIME` 的 `timerfd_settime` 原先拿宿主的时钟换算到期时间；盒里的时钟与宿主的有偏移时（`date -s` 设过，或照上一条跟着宿主走过），到期就早或晚这段偏移。发版回归在负载高的工作站上碰到：WSL 的墙上时钟被对时，盒里的时钟跟过去 100 ms 以上，`/opt/tests/event` 数出的错过周期数就不对。本机让 `Date.now()` 每秒快 3.7% 复现，修之前 15 遍败 12 遍，修之后 20 遍全过；另加一条集成测试（盒里的时钟设回一小时再跑，修之前必败）。现在与进程 `clock_gettime(CLOCK_REALTIME)` 读的是同一个钟。到期时间仍只在设定时算一次，之后钟再被设不跟着改（Linux 会跟）；单调钟上的定时器不受影响。
 - **动态装载的第 4 步（其三）：Pillow 与 lxml**（[dynamic-loading.md](dynamic-loading.md) 的第 4 步、[images.md](images.md) 的“Python 包”）：两个带第三方 C 库的包编成 wheel。Pillow 13.0.0 带 libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib（JPEG、PNG、WebP、JPEG 2000、GIF、BMP，FreeType 画字）；lxml 6.1.3 带 libxml2 2.15.4、libxslt（XPath、XSLT、校验），python-docx、openpyxl、python-pptx 在盒里各写读一个文件都对。库里的 setjmp/longjmp（libjpeg、libpng 的错误处理）走 WebAssembly 异常、只在本库内跳，不过 Asyncify。Pillow 一处把 C 的 `long` 直接放进 `Py_ssize_t` 的写法（超出 2³¹ 的编码图块被截成别的合法图块）打了补丁。两个包自带测试的子集与原生对照：Pillow 87 个文件 3,120 过、0 败，lxml 25 个模块 1,939 个、0 败，多出来的跳过都归了类（缺的库、平台差异）。`mkrootfs --wheels pillow,lxml` 镜像多 3.59 MB；`import PIL.Image` 第一次 255–319 ms，`import lxml.etree` 206–219 ms（Node，带 `.pyc`）。
 - **动态装载的第 5 步：C++ 异常**（[dynamic-loading.md](dynamic-loading.md) 的第 5 步、[toolchain.md](toolchain.md) 的“C++”）：C++ 能 throw、catch 了。工具链镜像 `h5box-toolchain:d6x` 多带一份有异常的 libc++、libc++abi、libunwind，`wali-c++ -fwasm-exceptions` 编的静态程序、能装库的主程序与共享库，异常在一个模块里、跨模块（程序与库、库与库）都按类型接得住；pybind11 写的扩展把 C++ 异常变成 Python 异常。不给这个开关时一切照旧（默认仍 `-fno-exceptions`，产物与以前逐字节相同，已发布的程序不重编）。运行时为此改了一处根本的做法：`execve`、`longjmp`、线程随进程结束而退出、运行时自己的故障，原来是从导入里抛一个 JavaScript 对象穿过程序的帧，C++ 的清理块（析构函数）会接住它、在不该跑的时候跑；现在一律抛一个引擎不让 `catch_all` 接的对象（陷阱的错误对象，`src/shared/unwind.ts`），三种浏览器与 Node 都验过、有测试守着，bash、Lua、Python 的用时不变。没人接的异常照 libc++abi 的样子说一行然后 `SIGABRT`；catch 块里 `fork` 得 `ENOSYS`、`setjmp` 被拒（原来会悄悄走错）。matplotlib 要的两个 C++ 包 kiwisolver 1.5.1、contourpy 1.4.0 已编成 wheel。
 - **动态装载的第 6 步：Rust 写的扩展**（[dynamic-loading.md](dynamic-loading.md) 的第 6 步、[toolchain.md](toolchain.md) 的“C 扩展”）：PyO3 写、maturin 构建的扩展与 C 扩展走同一个入口编成 wheel：jiter 0.19.0、pydantic-core 2.50.5、rpds-py 2026.9.1，连同纯 Python 的 pydantic 2.14.4、annotated-types、typing-extensions、typing-inspection。crate 按 sdist 的 `Cargo.lock` 钉死、可离线重编，链进扩展的 crate 与许可列在 `<包>.crates.txt`（全是宽松许可）。C 的 `long` 64 位、指针 32 位这个组合下 PyO3 没发现截断：三个扩展的导入与解释器的导出逐个比过类型，另用探测扩展把 pyo3-ffi 声明的函数与各种整数转换过了一遍。自带测试与原生结果相同（pydantic-core 5,811 过，pydantic 的 18 个核心模块 3,283 过，jiter 35，rpds-py 132）。`mkrootfs --wheels` 装 pydantic 一族镜像多 2.04 MB；`from pydantic import BaseModel` 第一次 1.5–1.6 s，之后约 0.3 s（Node）。
@@ -157,7 +148,7 @@ v0.3.0 之后已在 `main`、还没发版的（最近一轮整套回归是 545f3
     - Node 的 worker 线程发完消息随即结束时，内核可能先收到“结束”，把它之前发的消息丢掉。
     - 新线程起动之前收到别的线程的广播，会把它当成起动消息而起不来。
 - 后来修掉的：Chromium 里 ffmpeg 用浏览器的 Vorbis 解码器时偶尔多出 832 个样本（共见到 7 次）。浏览器在输入到头之前就交出最后一个输出时，末尾的填充没人认领；改了补丁、重编了 ffmpeg，修之前同一步连跑 100 遍出 10 遍，修之后 0 遍（[testing.md](testing.md)）。
-- v0.3.0 之后查清并修掉的：Node 经 TLS（Wisp 网关）上传 16 MiB 偶发“状态 200、正文为空”（工作站 Chromium、WebKit 各 1 次，本机高负载下约五分之一），见下面“v0.3.0 之后”的网关一条。
+- v0.3.0 之后查清并修掉的：Node 经 TLS（Wisp 网关）上传 16 MiB 偶发“状态 200、正文为空”（工作站 Chromium、WebKit 各 1 次，本机高负载下约五分之一），见上面“网关的额度”一条。
 - 还留着的：Firefox 的内容进程在 600 个进程一步偶尔崩溃（已知的缺口，11-20 的十来轮整套里 2 次，那一道整道复跑通过）；Next.js 的开发服务器在更紧的配置下有过 1 次没在时限内起来；WebKit 一页的内存额度（600 个进程一步每轮都败，`40-http` 偶发）。
 - 目录互换那一条剩下的空子：浏览器悄悄丢了记录（也没有说自己漏了）时，盒子自己建的目录之后被外面换掉，要到下一次相关的通知才重读（[local-dir.md](local-dir.md)）。
 - 失败的处理办法（不自动重试、已知的单独复跑并记一次）、归类与逐轮的表在 [testing.md](testing.md)。缺夹具而没跑的浏览器步骤现在登记为带原因的跳过，汇总里看得到。
@@ -199,20 +190,20 @@ BrowserPod 是 Leaning Technologies 的产品，按它自己的许可发布，�
 | 页面连着起 `/bin/true`（50 次 123 ms） | 每个约 2.5 ms（复用之前约 10 ms） |
 | 信号送达正在计算的线程 | 约 0.2–0.7 ms |
 
-下载体积（提交 1eb313c 的构建，即 v0.3.0 的代码；`npm run build` 的产物已 minify，括号里是 gzip -6 之后的大小；“启动到 shell 就绪”是脚本的原始大小加镜像的读取量，镜像本身按块压缩）：
+下载体积（提交 6aa95a0 的构建，即 v0.4.0 的代码；`npm run build` 的产物已 minify，括号里是 gzip -6 之后的大小；“启动到 shell 就绪”是脚本的原始大小加镜像的读取量，镜像本身按块压缩）：
 
 | 内容 | 体积 |
 | --- | --- |
-| 运行时的三个脚本（`h5box.js` 79.0 KiB、`kernel.worker.js` 407.0 KiB、`process.worker.js` 58.6 KiB） | 544.5 KiB（189.8 KiB） |
-| 启动到 shell 就绪（只有自带 toolbox）：再加镜像的第一个请求 256.0 KiB（镜像共 593.5 KiB，607,765 字节） | 约 801 KiB |
-| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个 Range 请求 929.9 KiB（演示镜像，Chromium 冷缓存），主要是 shell 本身 | 约 1.44 MiB |
+| 运行时的三个脚本（`h5box.js` 80.5 KiB、`kernel.worker.js` 417.5 KiB、`process.worker.js` 88.3 KiB） | 586.4 KiB（204.5 KiB） |
+| 启动到 shell 就绪（只有自带 toolbox）：再加整个镜像 233.7 KiB（239,351 字节，一个请求取完） | 约 820 KiB |
+| 启动到 shell 就绪（BusyBox 默认系统）：再加镜像的三个 Range 请求 979.4 KiB（演示镜像，Chromium 冷缓存），主要是 shell 本身 | 约 1.53 MiB |
 | `frame` 模式另加的页面与脚本（`frame.html`、`frame.js`） | 13.9 KiB（6.1 KiB） |
 | Portal 的 Service Worker（`portal.sw.js`） | 22.2 KiB（9.6 KiB） |
-| 预览页截图的脚本（`portal.capture.js`，只在截图时由被截的页面载入） | 298.1 KiB（102.0 KiB） |
-| agent 层（`dist/agent.js`，嵌入方用到才加载） | 138.1 KiB（49.1 KiB） |
-| 精简 box（只在回退时下载：`lite.js` 21.3 KiB、`lite.worker.js` 1.25 MiB） | 1.27 MiB（370.2 KiB） |
+| 预览页截图的脚本（`portal.capture.js`，只在截图时由被截的页面载入） | 298.3 KiB（102.1 KiB） |
+| agent 层（`dist/agent.js`，嵌入方用到才加载） | 138.6 KiB（49.2 KiB） |
+| 精简 box（只在回退时下载：`lite.js` 22.2 KiB、`lite.worker.js` 1.25 MiB） | 1.27 MiB（372.3 KiB） |
 
-比 v0.2.0 的表（5ad3112：三个脚本 522.4 KiB（181.9 KiB），两种启动约 755 KiB、1.42 MiB）大的：`h5box.js` 62.9 → 79.0 KiB，`kernel.worker.js` 401.2 → 407.0 KiB，`frame` 的两个文件 11.7 → 13.9 KiB，`portal.sw.js` 18.3 → 22.2 KiB，`agent.js` 124.8 → 138.1 KiB，新增 `portal.capture.js`。只有 toolbox 的镜像从 232.9 KiB 变成 593.5 KiB，多的几乎都是动态装载第 1 步的测试程序 `/opt/tests/musl-dl`（743,560 字节，gzip 后 359 KiB；内核的测试程序照例装进每个镜像）。启动不读它：仍是一个请求，只是从“整个镜像”变成镜像开头的 256 KiB，所以这一行多的约 46 KiB 里脚本占 22 KiB、镜像占 23 KiB。带 `demo/apps` 全部程序的演示镜像 53,505,948 字节（51.0 MiB，6127 个条目），Chromium 冷缓存启动到 shell 的提示符只读其中 929.9 KiB（3 个 Range 请求，照 `tests/e2e/image-bench.mjs` 的做法量的）。
+比 v0.3.0 的表（1eb313c：三个脚本 544.5 KiB（189.8 KiB），两种启动约 801 KiB、1.44 MiB）：`h5box.js` 79.0 → 80.5 KiB，`kernel.worker.js` 407.0 → 417.5 KiB，`process.worker.js` 58.6 → 88.3 KiB（动态装载的装载器与 C++ 异常的展开在进程的运行时里），`agent.js` 138.1 → 138.6 KiB，`lite.js` 21.3 → 22.2 KiB，别的不到 1 KiB。只有 toolbox 的镜像从 593.5 KiB 变成 233.7 KiB：只供测试的 `musl-dl` 不再进镜像，启动仍是一个请求，取到的就是整个镜像。带 `demo/apps` 全部程序、预装 numpy 与 pandas 的演示镜像 72,694,115 字节（69.3 MiB，9,502 个条目；v0.3.0 是 51.0 MiB、6,127 个），Chromium 冷缓存启动到 shell 的提示符读其中 979.4 KiB（3 个 Range 请求，照 `tests/e2e/image-bench.mjs` 的做法量的）；比 v0.3.0 多的 49.5 KiB 几乎都是索引（条目多了，142,681 字节），预装的包不用就不取。
 
 根文件系统是一个 `.h5img` 镜像：启动只取头和索引（第一个请求 256 KiB，索引之后紧接着就是 shell 的开头），文件在第一次打开时按 256 KiB 的压缩块下载并缓存（版本 3：每块按索引里的 SHA-256 核对，缓存里对不上的丢掉重取；嵌入方给了摘要时头和索引也核对）；刷新后只发一个验证请求，不再下载数据。一万个文件的镜像挂载约 50–75 ms。
 

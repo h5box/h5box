@@ -35,7 +35,7 @@ BIN=$R/stage/h5box-apps-$V
 SRC=$R/stage/h5box-apps-$V-source
 H=$IN/h5box-src
 # The tree node.jsexe was built from (the whole repository, h5box-src/h5box-<commit>.tar.gz), and its sha256.
-NODE_COMMIT=1491cc7
+NODE_COMMIT=6aa95a0
 NODE_SHA256=e1302edc8ee5c73cc7442b61e213821df858ef2b5b264629193727c446af7c76
 # patches/ of the source attachment: this commit's tools/toolchain/patches, rust/patches and wheels/*.patch.
 PATCHES_COMMIT=ce20cc4
