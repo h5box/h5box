@@ -1393,11 +1393,12 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
    （超出的那个 import 得 `ImportError`，解释器照常）；lxml 的 `builder`、`sax`、`_elementpath`、`html.diff`、`html._difflib` 是 Cython 编的
    Python 模块、wheel 里也带着 `.py`，不编它们（或 Pillow 盒里用不上的 `_imagingtk`）能省 5–6 个，代价是这几个模块慢些；放宽上限要改
    libc 的登记表（wali-musl 的补丁、换工具链镜像、重编 python3）与运行时（`src/`）。没改，待定。
-8. **中文、韩文编码的写出**：musl 的 iconv 只把 GBK、GB18030、Big5、EUC-KR 转成 Unicode、不反过来，lxml 的 `tostring(encoding="GBK")`
+8. **中文、韩文编码的写出**（已定，11-21：先照现在）：musl 的 iconv 只把 GBK、GB18030、Big5、EUC-KR 转成 Unicode、不反过来，lxml 的 `tostring(encoding="GBK")`
    与 `XMLParser(encoding="GBK")` 得 `LookupError`（读带声明的文档照常，写可以经 Python 的编解码）。可选：照现在；带 GNU libiconv
-   （LGPL-2.1，要随 release 给对应源码，规则是能不用就不用）；给 wali-musl 补这几种编码的写出方向（改 libc、换镜像）。没改，待定。
-9. **python-docx、openpyxl、python-pptx 进不进程序包**：都是纯 Python（wheel 共约 1.2 MB，连 typing_extensions、et_xmlfile、XlsxWriter），
-   下游要 lxml 主要就是为了它们，在盒里都试过（“第 4 步”）。建议照 six 写 `wheel=` 的配方放进程序包，由嵌入方按清单挑；这一批没做。
+   （LGPL-2.1，要随 release 给对应源码，规则是能不用就不用）；给 wali-musl 补这几种编码的写出方向（改 libc、换镜像）。都没做。
+9. **python-docx、openpyxl、python-pptx 进不进程序包**（已定，11-21：先不放，盒里 `pip install` 在线装；程序包只带原生的包与它们
+   离不了的纯 Python 依赖）：都是纯 Python（wheel 共约 1.2 MB，连 typing_extensions、et_xmlfile、XlsxWriter），
+   下游要 lxml 主要就是为了它们，在盒里都试过（“第 4 步”）。
 10. **纯 Python 的 wheel 要不要也带 `.pyc`**（第 6 步量的，没改）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
     Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
     wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
