@@ -24,7 +24,23 @@ Third-party material in this repository:
   tests/programs/py/ (see build.sh there) and take their C library and the
   Python C API from the python3 that loads them. xxlimited.abi3.so is built
   from Modules/xxlimited.c of CPython 3.14.10 (PSF-2.0, Copyright (c) 2001
-  Python Software Foundation); the others are this project's own code.
+  Python Software Foundation);
+  h5pyb.cpython-314-wasm32-linux-muslwali.so in plain/ is built from h5pyb.cpp
+  with the headers of pybind11 3.1.0 (BSD-3-Clause, Copyright (c) 2016 Wenzel
+  Jakob <wenzel.jakob@epfl.ch>, All rights reserved; build.sh downloads them,
+  they are not in this repository; the licence text is in
+  LICENSES/pybind11-LICENSE.txt) and contains parts of LLVM's libc++,
+  libc++abi and libunwind (Apache License 2.0 with LLVM Exceptions); the
+  others are this project's own code.
+- The programs and shared libraries under tests/programs/bin/cxx/ are built
+  from tests/programs/cxx/ (see build.sh there) with C++ exceptions and
+  contain parts of LLVM's libc++, libc++abi and libunwind (Apache License 2.0
+  with LLVM Exceptions). cxxexc.wasm and cxxdl.wasm are also statically
+  linked against wali-musl (MIT licence, Copyright (c) 2005-2020 Rich Felker,
+  et al.) and against LLVM compiler-rt builtins (Apache License 2.0 with LLVM
+  Exceptions) with WALI's wali_rt.c (MIT licence, Copyright (c) 2024 Arjun
+  Ramesh); libcxa.so and libcxb.so take their C library from the program that
+  loads them.
 - The files under tools/toolchain/patches/ are patches to third-party
   software. Each is licensed under the licence of the software it modifies
   (wali-musl: MIT; bash: GPL-3.0-or-later; Linux UAPI headers: GPL-2.0 WITH
@@ -38,7 +54,10 @@ Third-party material in this repository:
   NumPy bundles (BSD-3-Clause, numpy/fft/pocketfft/LICENSE.md in NumPy's
   sources), and to pandas 3.1.1 (BSD-3-Clause, Copyright (c) 2008-2011, AQR
   Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team;
-  Copyright (c) 2011-2026, Open source contributors).
+  Copyright (c) 2011-2026, Open source contributors), and to Pillow 13.0.0
+  (MIT-CMU; Copyright (c) 1997-2011 by Secret Labs AB, Copyright (c) 1995-2011
+  by Fredrik Lundh and contributors, Copyright (c) 2010 by Jeffrey 'Alex'
+  Clark and contributors).
 
 Programs built with the scripts in tools/toolchain/ (BusyBox, bash, git and
 others) are not part of this repository and keep their own licences. The
@@ -115,7 +134,11 @@ licence files: NumPy (BSD-3-Clause, with what it bundles under 0BSD, MIT,
 Zlib and CC0-1.0; built with the two patches named above, and with LLVM's
 libc++ and libc++abi, Apache License 2.0 with LLVM Exceptions, linked in),
 PyYAML (MIT) with libyaml (MIT) linked in, regex (Apache-2.0 AND
-CNRI-Python), MarkupSafe (BSD-3-Clause) and pandas (BSD-3-Clause, with what
+CNRI-Python), MarkupSafe (BSD-3-Clause), kiwisolver (BSD-3-Clause, with the
+headers of cppy, BSD-3-Clause, compiled in) and ContourPy (BSD-3-Clause, with
+the headers of pybind11, BSD-3-Clause, compiled in), both with LLVM's libc++,
+libc++abi and libunwind (Apache License 2.0 with LLVM Exceptions) linked in,
+and pandas (BSD-3-Clause, with what
 it bundles under MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0 and the
 Tcl licence, and fast_float under Apache-2.0 OR BSL-1.0 OR MIT; built with
 the three patches named above, and with LLVM's libc++ and libc++abi linked
@@ -124,9 +147,30 @@ LICENSES/NERI_SCHNEIDER_LICENSE in pandas' sources); upstream's wheel
 metadata leaves that licence text out, and
 pandas-neri-schneider-license.patch adds it, so the wheel carries it with
 the others.
-build.sh takes two pure-Python packages as their projects publish them:
+Pillow (MIT-CMU; built with the patch named above) has libjpeg-turbo (the IJG
+License), libpng (the PNG Reference Library License version 2), FreeType (the
+FreeType License; its BDF and PCF drivers under X11-style licences), libwebp
+(BSD-3-Clause, with Google's additional patent grant), OpenJPEG
+(BSD-2-Clause), zlib (Zlib) and h5box's tools/toolchain/ffmpeg/sjlj.c linked
+in, and the wheel carries their licence files. This software is based in part
+on the work of the Independent JPEG Group. Portions of this software are
+copyright (c) 2026 The FreeType Project (https://freetype.org). All rights
+reserved. lxml (BSD-3-Clause, with the parts under PSF-2.0 and the other
+licences its LICENSES.txt names) has libxml2, libxslt and libexslt (MIT) and
+zlib (Zlib) linked in; its LICENSES.txt carries their licences.
+build.sh also builds three extension modules written in Rust with PyO3, using
+maturin (MIT OR Apache-2.0) on the build machine only: jiter (MIT),
+pydantic-core (MIT) and rpds-py (MIT). Each links the crates its Cargo.lock
+names, all under permissive licences (MIT, MIT OR Apache-2.0, Unlicense OR
+MIT, Zlib, BSD-2-Clause OR Apache-2.0 OR MIT, and Unicode-3.0 for the ICU4X
+crates that idna uses; build.sh lists them in <package>.crates.txt next to
+each wheel), PyO3 (MIT OR Apache-2.0) among them, and Rust's standard library
+and its dependencies (MIT OR Apache-2.0 and similar permissive licences).
+build.sh takes six pure-Python packages as their projects publish them:
 python-dateutil (Apache-2.0 AND BSD-3-Clause; it contains a copy of the IANA
-time zone database, public domain) and six (MIT). The compiled modules
+time zone database, public domain), six (MIT), pydantic (MIT),
+annotated-types (MIT), typing-extensions (PSF-2.0) and typing-inspection
+(MIT). The compiled modules
 (.pyc) that build.sh adds to the wheels it builds are made from each
 package's own sources and are under the same licences. The wheels
 (demo/apps/wheels/) are not part of this repository or of the browser

@@ -797,7 +797,10 @@ plain 与 Asyncify 两种）。
   PEP 503 的静态 `simple/`。
 - **可复现**：wheel 里的时间取 sdist 的 `PKG-INFO`（`SOURCE_DATE_EPOCH`）；五个包各编两次逐字节相同（numpy 的 `__config__.py` 记着构建时
   解释器的路径：换输出目录只差这一处；pandas 换了输出目录也相同）。Pillow、lxml 各编进两个不同的输出目录也逐字节相同（`cmake_lib`
-  让 C 库的 `__FILE__` 取相对路径，libxml2 的默认 catalog 是 `/etc/xml/catalog`，不记构建目录）。
+  让 C 库的 `__FILE__` 取相对路径，libxml2 的默认 catalog 是 `/etc/xml/catalog`，不记构建目录）。隔一天重编也得相同：`build.sh`
+  编完核对 wheel 的每个文件里都没有构建那天的日期（`undated`：`20261120`、`2026-11-20`、`__DATE__` 的写法），有就失败。libjpeg-turbo
+  的版本串默认带配置当天的日期，Pillow 的配方用 `-DBUILD=` 给定；三批合并之后 jiter、Pillow、lxml、kiwisolver、contourpy 隔一天在
+  合并后的脚本上各重编一遍，与各批出的 wheel 逐字节相同（修之前 Pillow 差那一个日期）。
 - **装进镜像**（`mkrootfs --wheels`，`tools/wheels.mjs` 的 `installEntries`）：照 pip 装——`site-packages`、`.data/` 的各个 scheme、
   `console_scripts` 的脚本，`.dist-info` 加 `INSTALLER`（mkrootfs）、`REQUESTED`，`RECORD` 改成装好的文件；盒里 `pip list -v` 列出它们、
   `pip install` 认得已装、`pip uninstall` 卸得干净。只认 `check` 过的 wheel，坏的打镜像时就报错。不给清单时镜像与之前逐字节相同。
@@ -1097,7 +1100,9 @@ pandas 等四个打镜像不报缺依赖；pandas 一个进程的库数与第 64
 python-dateutil、six 的 wheel，`SHA256SUMS` 跟上；`apps-d4b.tgz` 是 = apps-w15 加 `wheels/`）带着，`w10/apps-d4p-pyc.tgz` 是它的五个编出的
 wheel 换成带 `.pyc` 的，`w10/apps-d5.tgz` 再换上重编的 numpy、pandas 的 wheel（与 fat 的 `tzdata.tar.gz`、改了版本行的 `zip.wasm`、`unzip.wasm`、
 带 bz2/lzma/zstd 的 `python3.wasm` 与 `python3-lib.tar.gz`），`w10/apps-d6p.tgz` 再加 Pillow、lxml 的 wheel（`SHA256SUMS` 跟上，别的文件与
-`apps-d5.tgz` 的逐字节相同；`w10/apps-d6p-j2k.tgz` 是其中的 Pillow 换成带 OpenJPEG 的），没有时这些用例带原因跳过。
+`apps-d5.tgz` 的逐字节相同；`w10/apps-d6p-j2k.tgz` 是其中的 Pillow 换成带 OpenJPEG 的），`w10/apps-d6.tgz` 是三批合在一起的
+（`apps-d5.tgz` 加 11 个 wheel：第 6 步的 7 个、带 OpenJPEG 的 Pillow 与 lxml、第 5 步的 kiwisolver 与 contourpy，各与那一批的程序包里的
+逐字节相同；回归默认用它），没有时这些用例带原因跳过。
 工作站整套回归两轮：b880068（程序包 `w10/apps-d4.tgz`，`results/d4-b880068-1121-011502`）与 intp 补丁、文档之后的 27a72c0（`w10/apps-d4b.tgz`，
 `results/d4-27a72c0-1121-013116`）都是：类型检查过；单元 628/0；集成 1026/0（跳过的 2 条与 `main` 相同）；Chromium 319/0；Firefox 317/0；不带
 程序包的 Chromium 140/0。WebKit 只作记录：第一轮 314/1（照例的 600 个进程一步 `ENOMEM`）；第二轮 311/4，除这一步外是已知的 `40-http`
