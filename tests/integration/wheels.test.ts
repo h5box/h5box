@@ -114,14 +114,14 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
     assert.deepEqual(warnings, []);
   });
 
-  it('mkrootfs --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection warns of nothing: the image has all that pydantic needs', { skip: !wheels.has('pydantic') && 'no wheel of pydantic' }, async () => {
+  it('mkrootfs --wheels pydantic warns of nothing: pydantic-core, annotated-types, typing-extensions and typing-inspection come along', { skip: !wheels.has('pydantic') && 'no wheel of pydantic' }, async () => {
     const warnings: string[] = [];
-    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w.replace(/ \S+\.whl /, ' '));
-    await rootfsEntries({ appsDir: APPS_DIR, wheels: ['pydantic', 'pydantic-core', 'annotated-types', 'typing-extensions', 'typing-inspection'], onWarning });
+    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w);
+    const records = (await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pydantic'], onWarning }))
+      .map((e) => /\/site-packages\/([^/]+)-[^-/]+\.dist-info\/RECORD$/.exec(e.path)?.[1])
+      .filter((n) => n !== undefined);
+    for (const p of ['pydantic', 'pydantic_core', 'annotated_types', 'typing_extensions', 'typing_inspection']) assert.ok(records.includes(p), `${p}: ${records}`);
     assert.deepEqual(warnings, []);
-    await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pydantic', 'annotated-types', 'typing-inspection'], onWarning });
-    // pydantic's two, then typing-inspection's.
-    assert.deepEqual(warnings, ['pydantic-core', 'typing-extensions', 'typing-extensions'].map((p) => `wheels: needs ${p}, which the image does not have`));
   });
 
   it("pandas and numpy: the libraries a process loads; each of their 64 extension modules imported, past the interpreter's most (63 before d7l) an ImportError, and it goes on", { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
