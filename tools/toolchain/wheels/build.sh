@@ -61,11 +61,13 @@
 #              requires (pillow's: numpy); the tests install them with it
 #              from the same directory of wheels.
 # A pure-Python package (no extension modules, the same wheel on every platform)
-# is taken as its project publishes it: its recipe sets
+# is taken as its project publishes it, with the .pyc of its modules added: its
+# recipe sets
 #   wheel      "<url> <sha256>" of that wheel
-# instead of sources and build(), and defines check(). build.sh then downloads it
-# into $PYTHON_SRC/wheels (unless it is there), checks its sha256 and copies it to
-# <out-dir>/, checked as the others (wheels.mjs check); no image, no c or prepare.
+# instead of sources and build(), and defines check(). The c step then downloads it
+# into $PYTHON_SRC/wheels (unless it is there), checks its sha256 and puts it in
+# <out-dir>/build/<package>/dist with the .pyc (add_pyc; PYC=no leaves them out);
+# prepare copies it to <out-dir>/ and checks it as the others (wheels.mjs check).
 set -eu
 [ $# -ge 2 ] || { echo "usage: build.sh <package> <out-dir> [c|prepare]" >&2; exit 2; }
 pkg=$1
@@ -74,6 +76,7 @@ recipe="$here/$pkg.sh"
 [ -f "$recipe" ] || { echo "no recipe $recipe" >&2; exit 2; }
 asyncify=no
 toolchain=c
+sources=
 wheel=
 # shellcheck source=/dev/null
 . "$recipe"
@@ -91,18 +94,6 @@ get() {
   echo "$2  $3" | sha256sum -c --quiet - || { echo "build.sh $pkg: $3 is not the file the recipe names" >&2; exit 1; }
 }
 
-if [ -n "$wheel" ]; then
-  # A pure-Python package: its project's wheel as it is (see above).
-  [ "${3:-all}" = all ] || { echo "build.sh $pkg: a wheel to take as it is, nothing to build (no c or prepare)" >&2; exit 2; }
-  mkdir -p "${PYTHON_SRC:-src}/wheels"
-  # shellcheck disable=SC2086 # the url and the sha256
-  set -- $wheel
-  f="${PYTHON_SRC:-src}/wheels/$(basename "$1")"
-  get "$1" "$2" "$f"
-  cp "$f" "$out/"
-  exec node "$here/../../wheels.mjs" check "$out/$(basename "$f")"
-fi
-
 case "${3:-all}" in
 all)
   # In the container the repository is /work: paths are relative to its root, and the
@@ -119,10 +110,14 @@ c) ;;
 prepare)
   set -- "$work"/dist/*.whl
   [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: no single wheel in $work/dist (run the c step first)" >&2; exit 1; }
-  flag=
-  [ "$asyncify" = yes ] && flag=--side-asyncify
-  # shellcheck disable=SC2086 # no flag, or one
-  node "$here/../../wheels.mjs" repack "$1" "$out/$(basename "$1")" $flag
+  if [ -n "$wheel" ]; then
+    cp "$1" "$out/"
+  else
+    flag=
+    [ "$asyncify" = yes ] && flag=--side-asyncify
+    # shellcheck disable=SC2086 # no flag, or one
+    node "$here/../../wheels.mjs" repack "$1" "$out/$(basename "$1")" $flag
+  fi
   exec node "$here/../../wheels.mjs" check "$out/$(basename "$1")"
   ;;
 *)
@@ -153,7 +148,7 @@ rm -rf "$work"
 mkdir -p "$work"
 dist="$work/dist"
 mkdir "$dist"
-sh "$here/../python-cross.sh" "$work/cross" "$dev" "$buildpy"
+[ -n "$wheel" ] || sh "$here/../python-cross.sh" "$work/cross" "$dev" "$buildpy"
 py="$work/cross/bin/python3"
 # The build tools run on the build machine: its pip installs them (maturin's wheel is an x86-64 program).
 # shellcheck disable=SC2086 # one argument per wheel
@@ -327,7 +322,8 @@ PY
 }
 
 # add_pyc <wheel>: its modules compiled by the build machine's Python (the box's
-# version: the same bytecode) into unchecked-hash .pyc files, as
+# version: the same bytecode; python-cross.sh's build-python3 is a copy of it) into
+# unchecked-hash .pyc files, as
 # python3-lib.tar.gz has the standard library's: __pycache__/<module>.cpython-3x.pyc
 # next to each .py, listed in RECORD, put before the .dist-info directory; the
 # other entries keep their order and times. An image with the package installed
@@ -337,7 +333,7 @@ PY
 # they run. pip in a box compiles every module again as it installs (its default).
 # The c step does it unless PYC=no (docs/dynamic-loading.md, 第 4 步, has the numbers).
 add_pyc() {
-  "$work/cross/bin/build-python3" -E - "$1" <<'PY'
+  "$buildpy" -E - "$1" <<'PY'
 import base64, hashlib, io, os, posixpath, py_compile, re, sys, tempfile, zipfile
 wheel = sys.argv[1]
 with zipfile.ZipFile(wheel) as z:
@@ -401,10 +397,17 @@ PY
 
 cd "$work"
 start=$(date +%s)
-build
+if [ -n "$wheel" ]; then
+  # shellcheck disable=SC2086 # the url and the sha256
+  set -- $wheel
+  get "$1" "$2" "$src/wheels/$(basename "$1")"
+  cp "$src/wheels/$(basename "$1")" "$dist/"
+else
+  build
+fi
 set -- "$dist"/*.whl
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "build.sh $pkg: build() left $# files in $dist, not one wheel" >&2; exit 1; }
-undated "$1" "$start"
+[ -n "$wheel" ] || undated "$1" "$start"
 [ "${PYC:-yes}" = no ] || add_pyc "$1"
 [ ! -f "$work/crates.txt" ] || cp "$work/crates.txt" "$out/$pkg.crates.txt"
 echo "build.sh $pkg: $(basename "$1") ($(wc -c <"$1") bytes, $(($(date +%s) - start)) s)"
