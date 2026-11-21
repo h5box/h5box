@@ -182,15 +182,26 @@ static void test_timerfd(void) {
   CHECK(now_ms(CLOCK_MONOTONIC) - t0 >= 35);
 
   // Absolute on the realtime clock, 100 ms in the past, every 10 ms: the
-  // missed periods are counted at once.
-  t0 = now_ms(CLOCK_MONOTONIC);
-  CHECK(sys_clock_gettime(CLOCK_REALTIME, &now) == 0);
-  struct kitimerspec past = {{0, 10000000}, {now.sec - 1, now.nsec + 900000000}};
-  if (past.value.nsec >= 1000000000) past.value.sec++, past.value.nsec -= 1000000000;
-  CHECK(sys_timerfd_settime(tb, TFD_TIMER_ABSTIME, &past, NULL) == 0);
-  v = get(tb);
-  CHECK(v >= 10 && (i64)v <= 12 + (now_ms(CLOCK_MONOTONIC) - t0) / 10);
-  CHECK(sys_timerfd_settime(tb, 0, &zero, NULL) == 0);
+  // missed periods are counted at once. A realtime clock that is set while
+  // this runs (a box's follows its host's) moves the time the count is from:
+  // the count is then taken again.
+  for (int tries = 0;; tries++) {
+    t0 = now_ms(CLOCK_MONOTONIC);
+    i64 ahead = now_ms(CLOCK_REALTIME) - t0;
+    CHECK(sys_clock_gettime(CLOCK_REALTIME, &now) == 0);
+    struct kitimerspec past = {{0, 10000000}, {now.sec - 1, now.nsec + 900000000}};
+    if (past.value.nsec >= 1000000000) past.value.sec++, past.value.nsec -= 1000000000;
+    CHECK(sys_timerfd_settime(tb, TFD_TIMER_ABSTIME, &past, NULL) == 0);
+    v = get(tb);
+    i64 t1 = now_ms(CLOCK_MONOTONIC);
+    i64 moved = now_ms(CLOCK_REALTIME) - t1 - ahead;
+    CHECK(sys_timerfd_settime(tb, 0, &zero, NULL) == 0);
+    if (moved > -10 && moved < 10) {
+      CHECK(v >= 10 && (i64)v <= 12 + (t1 - t0) / 10);
+      break;
+    }
+    CHECK(tries < 20);
+  }
 
   sys_close(ta);
   sys_close(tb);

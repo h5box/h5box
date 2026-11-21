@@ -128,6 +128,17 @@ describe('syscall behaviour', () => {
     }
     assert.match(r.stdout, /event ok\n$/);
   });
+
+  it("timerfd: an absolute time on the realtime clock is a time on the box's clock (set an hour back)", async () => {
+    t.kernel.clock.set(Date.now() - 3_600_000);
+    try {
+      const r = await t.exec(['event']);
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.ok(r.stdout.includes('timerfd ok\n'), r.stdout);
+    } finally {
+      t.kernel.clock.set(Date.now());
+    }
+  });
   // --- event syscalls (end) ---
 
   // --- pty and inotify ---

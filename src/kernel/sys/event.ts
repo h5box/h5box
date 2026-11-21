@@ -46,7 +46,7 @@ export function installEventSyscalls(k: Kernel): void {
   h[K.timerfd_create] = (task, clockid: number, flags: number) => {
     if (flags & ~(A.TFD_CLOEXEC | A.TFD_NONBLOCK)) throw new KError(E.INVAL);
     if (!TimerFile.validClock(clockid)) throw new KError(E.INVAL);
-    return install(task, new TimerFile(clockid, flags, k.bootTime), (flags & A.TFD_CLOEXEC) !== 0);
+    return install(task, new TimerFile(clockid, flags, k.bootTime, k.clock), (flags & A.TFD_CLOEXEC) !== 0);
   };
 
   const timerAt = (task: Task, fd: number): TimerFile => {

@@ -16,6 +16,7 @@ import {
 } from '../shared/abi.ts';
 import { hostNow } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
+import type { WallClock } from './clock.ts';
 import { u64Bytes } from './eventfd.ts';
 import { File } from './fs/file.ts';
 import type { Task } from './task.ts';
@@ -23,12 +24,6 @@ import { WaitQueue, sleepOn } from './wait.ts';
 
 /** Longest delay a host timer accepts; longer waits are re-armed on expiry. */
 const MAX_HOST_DELAY = 0x7fffffff;
-
-/** Current value of `clockid` in ms (the clocks the WALI runtime reports). */
-function clockMs(clockid: number, bootTime: number): number {
-  const wall = hostNow();
-  return clockid === CLOCK_REALTIME || clockid === CLOCK_REALTIME_ALARM ? wall : wall - bootTime;
-}
 
 /** A timer setting in ms: time to the next expiration (0 = disarmed) and the period. */
 export interface TimerSpec {
@@ -39,6 +34,7 @@ export interface TimerSpec {
 export class TimerFile extends File {
   readonly clockid: number;
   private readonly bootTime: number;
+  private readonly realtime: WallClock;
   /** Expirations not yet read. */
   private ticks = 0;
   private armed = false;
@@ -59,10 +55,18 @@ export class TimerFile extends File {
     );
   }
 
-  constructor(clockid: number, flags: number, bootTime: number) {
+  /** `bootTime` is the origin of the box's CLOCK_MONOTONIC (hostNow()), `realtime` its CLOCK_REALTIME. */
+  constructor(clockid: number, flags: number, bootTime: number, realtime: WallClock) {
     super(O_RDWR | (flags & TFD_NONBLOCK));
     this.clockid = clockid;
     this.bootTime = bootTime;
+    this.realtime = realtime;
+  }
+
+  /** The timer's clock now, in ms: what a process reads with clock_gettime(). */
+  private clockMs(): number {
+    const realtime = this.clockid === CLOCK_REALTIME || this.clockid === CLOCK_REALTIME_ALARM;
+    return realtime ? this.realtime.now() : hostNow() - this.bootTime;
   }
 
   /** Folds the expirations that have happened by now into `ticks`. */
@@ -115,7 +119,7 @@ export class TimerFile extends File {
     this.intervalMs = Math.max(0, intervalMs);
     this.armed = valueMs > 0;
     if (this.armed) {
-      const delay = flags & TFD_TIMER_ABSTIME ? valueMs - clockMs(this.clockid, this.bootTime) : valueMs;
+      const delay = flags & TFD_TIMER_ABSTIME ? valueMs - this.clockMs() : valueMs;
       this.deadline = performance.now() + delay;
     }
     this.schedule();
