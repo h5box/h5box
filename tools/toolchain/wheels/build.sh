@@ -23,7 +23,7 @@
 # recipe's build() leaves one wheel in <out-dir>/build/<package>/dist, into which
 # its modules' .pyc go (add_pyc below; PYC=no leaves them out). JOBS
 # (default: the cores there) limits parallel compiles. Run as one command,
-# H5BOX_TOOLCHAIN_IMAGE (default h5box-toolchain:w13) and H5BOX_DOCKER_ARGS go to
+# H5BOX_TOOLCHAIN_IMAGE (default h5box-toolchain:d6x) and H5BOX_DOCKER_ARGS go to
 # run.sh, and these variables into the container.
 #
 # prepare writes that wheel to <out-dir>/ under the same name with every .so
@@ -43,7 +43,7 @@
 #              extension's frames, larger and slower); no: the default
 #   toolchain  rust: extensions written in Rust; the c step runs in the Rust toolchain
 #              image (default h5box-toolchain-rust:w12) and build() uses maturin_wheel;
-#              c (the default): h5box-toolchain:w13
+#              c (the default): h5box-toolchain:d6x
 # and defines
 #   build()    in the image, in <out-dir>/build/<package>: leaves one wheel in $dist.
 #              It has $py (the target interpreter; its bin/ is first on PATH), $src
@@ -108,7 +108,7 @@ all)
   # In the container the repository is /work: paths are relative to its root, and the
   # container gets none of this environment but what is passed on here.
   [ -f tools/toolchain/wheels/build.sh ] || { echo "build.sh: run it from the repository root" >&2; exit 2; }
-  image=h5box-toolchain:w13
+  image=h5box-toolchain:d6x
   [ "$toolchain" = rust ] && image=h5box-toolchain-rust:w12
   H5BOX_TOOLCHAIN_IMAGE=${H5BOX_TOOLCHAIN_IMAGE:-$image} tools/toolchain/run.sh env ${PYTHON_SRC:+PYTHON_SRC="$PYTHON_SRC"} \
     ${PYTHON_DEV:+PYTHON_DEV="$PYTHON_DEV"} ${PYTHON_BUILD:+PYTHON_BUILD="$PYTHON_BUILD"} ${JOBS:+JOBS="$JOBS"} ${PYC:+PYC="$PYC"} \

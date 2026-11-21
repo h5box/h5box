@@ -617,7 +617,7 @@ Chromium 里几百层就以 SIGSEGV 结束进程（Node 能多几倍），而不
 - Rust 写的扩展（PyO3，经 maturin 构建；第 6 步）：编成同样的侧模块，配方见下；panic 只能 abort（扩展里 panic 时整个进程以 SIGABRT
   结束，原生是能接住的 `PanicException`）。
 - 要 C++ 异常的（pybind11 写的扩展、会 throw 的 C++）在 `h5box-toolchain:d6x` 上编、编译与链接都加 `-fwasm-exceptions`（见“C++”；setuptools
-  经 `CFLAGS`、`CXXFLAGS`、`LDFLAGS`，meson 经 `-Dcpp_args`、`-Dcpp_link_args`：`wheels/kiwisolver.sh`、`wheels/contourpy.sh`），只能用默认的
+  经 `CXXFLAGS`、`LDFLAGS`，meson 经 `-Dcpp_args`、`-Dcpp_link_args`：`wheels/kiwisolver.sh`、`wheels/contourpy.sh`），只能用默认的
   (ii)：带 C++ 异常的侧模块过不了 `--side-asyncify`。numpy、pandas 的 wheel 仍不带异常（补丁照旧）。
 - 不能用或要改的：要 ctypes 的（解释器不带它；在顶层 `import ctypes` 的包连 import 都不行，pandas 是改成用到时才 import）；
   以为 `long` 与 `Py_ssize_t` 一样宽的代码（这里 `long` 64 位、`Py_ssize_t` 与指针 32 位，CPython 自己的 `sum()` 就栽过：`patches/python-sum-long-wider-than-ssize_t.patch`）；扩展的帧在栈上时
@@ -647,7 +647,7 @@ PYTHON_SRC=src-py tools/toolchain/wheels/build.sh pydantic-core out/wheels     #
   在宿主上（只要 Node）把每个 `.so` 过 `prepare-wasm -O`、重写 `RECORD`、校验。两步可以分开跑：
   `tools/toolchain/run.sh env PYTHON_SRC=src-py sh tools/toolchain/wheels/build.sh numpy out/wheels c`，再 `sh … numpy out/wheels prepare`。
 - 环境变量：`PYC`（`no` 时 wheel 里不放 `.pyc`）、`PYTHON_SRC`（源码与构建机的 Python，同 `build-python.sh`，默认 `src`）、`PYTHON_DEV`（默认
-  `out/python/python3-dev.tar.gz`）、`PYTHON_BUILD`、`JOBS`、`H5BOX_TOOLCHAIN_IMAGE`（默认 `h5box-toolchain:w13`，Rust 的配方
+  `out/python/python3-dev.tar.gz`）、`PYTHON_BUILD`、`JOBS`、`H5BOX_TOOLCHAIN_IMAGE`（默认 `h5box-toolchain:d6x`，Rust 的配方
   `h5box-toolchain-rust:w12`）、`H5BOX_DOCKER_ARGS`、`CARGO_NET_OFFLINE`（`true`：Rust 的配方连 crate 也不下载，全用 `$PYTHON_SRC/cargo-home`
   里的；同 `H5BOX_DOCKER_ARGS=--network none` 一起就是离线重编）。
 - Rust 的配方（`toolchain=rust`，`build()` 调 `maturin_wheel`）：maturin 照构建机的样子跑，cargo 编 Rust 镜像的侧模块目标（目标定义的一份副本，
