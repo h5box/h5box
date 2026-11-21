@@ -1472,7 +1472,7 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
 9. **python-docx、openpyxl、python-pptx 进不进程序包**（已定，11-21：先不放，盒里 `pip install` 在线装；程序包只带原生的包与它们
    离不了的纯 Python 依赖）：都是纯 Python（wheel 共约 1.2 MB，连 typing_extensions、et_xmlfile、XlsxWriter），
    下游要 lxml 主要就是为了它们，在盒里都试过（“第 4 步”）。
-10. **纯 Python 的 wheel 要不要也带 `.pyc`**（第 6 步量的，没改）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
+10. **纯 Python 的 wheel 要不要也带 `.pyc`**（已定，11-21：带；第 6 步量的）：现在原样取 PyPI 上发布的 wheel（不带 `.pyc`），镜像路第一次 import 时
     Python 自己编、写进盒里（pydantic 46 个）。给 pydantic 一族加上 `.pyc`（`add_pyc` 的做法，要在工具链镜像里用构建机的 Python 编，
     wheel 就不再是发布的原样）：Node 里新盒第一次 `from pydantic import BaseModel` 从 1.5–1.6 s 到 1.2 s，pydantic 的 wheel 从 494,865 字节
     到 1,429,281 字节（106 个 `.pyc`，解开 2,281,011 字节）。
