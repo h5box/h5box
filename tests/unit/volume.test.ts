@@ -494,6 +494,38 @@ describe('volumes', () => {
     await check(store, await listing(v1.fs.root), 'the first writer goes on');
   });
 
+  it('takes a manifest of its own that the store kept while reporting a failure for its own: the next commit goes on from it', async () => {
+    const inner = new MemoryStore();
+    let fail = false;
+    const store: VolumeStore = {
+      list: () => inner.list(),
+      get: (name) => inner.get(name),
+      delete: (names) => inner.delete(names),
+      put: async (name, data) => {
+        await inner.put(name, data);
+        if (fail && name === 'manifest') throw new Error('the answer was lost');
+      },
+    };
+    const k = kernel();
+    const v = await mount(k, store);
+    k.writeFile('/vol/a', 'a');
+    await v.flush();
+    k.writeFile('/vol/b', 'b');
+    fail = true;
+    await assert.rejects(v.flush(), /the answer was lost/);
+    assert.deepEqual([v.status().pending, v.status().gen, (await inner.manifest()).gen], [true, 1, 2]);
+    fail = false;
+    // What the commit that "failed" wrote is not there any longer: it must not come back.
+    k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/b', null);
+    k.writeFile('/vol/c', 'c');
+    await v.flush();
+    assert.deepEqual([v.status().pending, v.status().gen, v.status().error], [false, 3, null]);
+    const names = (await listing(v.fs.root)).map((l) => l.split(' ')[0]);
+    assert.ok(names.includes('/c') && !names.includes('/b'), names.join(' '));
+    await check(inner, await listing(v.fs.root), 'the tree as it is, without what was removed since');
+    await tidy(inner, 'the layer of the commit reported as failed went at the next mount');
+  });
+
   it('refuses a damaged store with EIO naming what, and changes nothing in it', async () => {
     seed = 21;
     const good = new MemoryStore();

@@ -523,9 +523,9 @@ export class Volume {
       const blob = await this.store.get(name);
       if (!(blob instanceof Blob)) throw new KError(E.IO, `${name} is not in the store after it was put`);
       const opened = await openImage(new BlobSource(blob), { sha256: out.sha256 });
-      await this.checkWriter(name);
+      const gen = await this.checkWriter(name);
       const record: LayerRecord = { name, id: out.id, sha256: out.sha256, stored: blob.size, size: out.size };
-      const next: Manifest = { version: 1, gen: (this.manifest?.gen ?? 0) + 1, writer: this.writer, layers: merge ? [record] : [...layers, record] };
+      const next: Manifest = { version: 1, gen: gen + 1, writer: this.writer, layers: merge ? [record] : [...layers, record] };
       await this.store.put(MANIFEST, new Blob([JSON.stringify(next)], { type: 'application/json' }));
       this.manifest = next;
       this.adopt(change, opened.reader, written);
@@ -552,12 +552,20 @@ export class Volume {
     }
   }
 
-  /** The store's manifest must still be the one this mount read or wrote last: otherwise another box writes it, and this one stops. */
-  private async checkWriter(layer: string): Promise<void> {
+  /**
+   * The store's manifest must still be the one this mount read or wrote last, or one this mount put that the
+   * store reported as failed and kept all the same (its layer goes at the next mount; this commit holds all
+   * it held): otherwise another box writes the store, and this one stops. Resolves with its generation.
+   */
+  private async checkWriter(layer: string): Promise<number> {
     const blob = await this.store.get(MANIFEST);
     const expected = this.manifest;
     const found = blob === null ? null : await parseManifest(blob, this.key).catch(() => 'not valid' as const);
-    if (found === null ? expected === null : found !== 'not valid' && found.gen === expected?.gen && found.writer === expected.writer) return;
+    if (found === null) {
+      if (expected === null) return 0;
+    } else if (found !== 'not valid' && (found.writer === this.writer || (found.gen === expected?.gen && found.writer === expected.writer))) {
+      return found.gen;
+    }
     const what = (m: Manifest | null | 'not valid') => (m === null ? 'none' : m === 'not valid' ? 'not valid' : `generation ${m.gen}`);
     this.stopped = true;
     this.error = `another box writes the store (its manifest is ${what(found)}, this box last saw ${what(expected)}): this one no longer writes it`;
