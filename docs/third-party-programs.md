@@ -50,24 +50,37 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
 
 - 每个 C 程序都静态链接 wali-musl（MIT）、compiler-rt builtins（Apache-2.0 WITH LLVM-exception）与 `wali_rt.c`（MIT）；每个 `.wasm` 都经 `tools/prepare-wasm.mjs` 预处理。`lua.wasm`、`vim.wasm` 是 WALI 项目的预编译程序（`tools/fetch-wali-apps.mjs` 取，钉了提交）。
 - 相对 0.1.0 换掉的三个。`node.jsexe` 是 v0.3.0 的回归测试在 1eb313c 的树上生成并使用的那一份（`npm run build:node`；`src/nodejs` 自 0.1.0 以来改过，例如 worker_threads 里线程临结束发出的消息不再丢），同时生成的 `npm.tar.gz` 与 0.1.0 的逐字节相同。另两个在镜像 `h5box-toolchain:w10` 上重编：`unzip.wasm` 在 Debian 的补丁之上加了 ALT Linux 的 iconv 补丁（取自 Ubuntu `6.0-31ubuntu1`，Info-ZIP 许可）、h5box 的默认字符集补丁（`tools/toolchain/patches/infozip-unzip-default-charset.patch`，认 GBK 等非 UTF-8 的文件名）与标明改过的版本行的补丁（`infozip-unzip-this-is-h5box-unzip.patch`，Info-ZIP 许可第 3 条），两个 h5box 补丁里自有的部分 `Apache-2.0 OR MIT`；`ffmpeg.wasm` 带上 `ffmpeg-webcodecs.patch` 里 Vorbis 末尾样本的修复（许可不变），构建时的提交 3582087 是这次修复合入 `main` 之前的那个（合入后是 85e3625；源码附件里是 3582087 的 `tools/toolchain/`，它的 Dockerfile 与 w10 镜像一致）。`zip.wasm` 不变（只带 Debian 的补丁；随 unzip 在 w10 上再编一次，预处理后与包里的逐字节相同）。
-- 还没有发布的改动（下一个带程序包的 release 更新上表与附件）：`python3.wasm`、`python3-lib.tar.gz` 带上动态装载（能 import 编成共享库的 C 扩展，[dynamic-loading.md](dynamic-loading.md) 的第 3 步）：h5box 的三个补丁 `python-wali-trampoline.patch`、`python-wali-platform.patch`、`python-sum-long-wider-than-ssize_t.patch`（h5box 的部分 `Apache-2.0 OR MIT`，文件仍是 PSF-2.0），`-rdynamic` 链入整份 wali-musl（MIT，许可不变）；在镜像 `h5box-toolchain:w13` 上重编。之后又静态链入 `bz2`、`lzma`、`compression.zstd`
-  的三个库（[toolchain.md](toolchain.md) 的 Python 一节）：bzip2 1.0.8 的 libbz2（bzip2-1.0.6 许可，即源码包的 `LICENSE`：Julian Seward 的
-  BSD 式许可；sourceware.org 的 `bzip2-1.0.8.tar.gz`，sha256 `ab5a0317…0c4a2269`，有维护者的签名）、XZ Utils 5.8.4 的 liblzma（0BSD，
-  `COPYING.0BSD`；源码包同 `xz.wasm`）、Zstandard 1.5.7 的 libzstd（BSD-3-Clause OR GPL-2.0-only，按 BSD-3-Clause 用，`LICENSE`；源码包同
-  `zstd.wasm`）。这一行于是是“CPython 3.14.10；链 OpenSSL、SQLite、zlib、bzip2、liblzma、libzstd”，源码附件要加 `bzip2-1.0.8.tar.gz`
-  （xz、zstd 的源码包已在），`LICENSES/` 加 bzip2 的 `LICENSE`。
-- 还没有发布的改动（续）：`tzdata.tar.gz` 改用 `zic -b fat` 编（同一份 2026f 数据，许可不变）；`unzip.wasm` 的版本行补丁改成
-  ZipInfo 的页头留着原作者的署名（“Original by Greg Roelofs and the Info-ZIP group.”），`zip.wasm` 加 h5box 的
-  `infozip-zip-this-is-h5box-zip.patch`（照 unzip 的做法标明是 h5box 改过的构建，Info-ZIP 许可第 3 条；补丁里自有的部分 `Apache-2.0 OR MIT`，
-  文件仍是 Info-ZIP 许可），两者在 `h5box-toolchain:w10` 上重编。上表的 `zip.wasm` 一行于是是“Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、
-  h5box 的版本行补丁”，`unzip.wasm` 一行不变。
-- 还没有发布的改动（续）：`python3.wasm` 在 `h5box-toolchain:d7l` 上重编（同一份源码与做法）：链入的 wali-musl 的登记表 256 格，一个进程能装
-  255 个库（[dynamic-loading.md](dynamic-loading.md) 的第 7 步；改的是 h5box 自己的 `wali-musl-dlopen.patch`，`Apache-2.0 OR MIT`，许可不变）。
-  组件与源码附件不变；这个 `python3.wasm` 要配同一版起的 dist（旧 dist 上它装不了扩展）。`python3-lib.tar.gz` 与 wheel 不变。
-- 还没有发布的改动（续）：程序包加一个目录 `wheels/`（盒里 Python 的 C 扩展包，[dynamic-loading.md](dynamic-loading.md) 的第 4 步；
-  不是程序，`mkrootfs --wheels` 按清单装进镜像，见 [images.md](images.md) 的“Python 包”），每个 wheel 由
-  `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 在 `h5box-toolchain:w13` 上编出，扩展经 `tools/prepare-wasm.mjs` 预处理，
-  另有一份 `SHA256SUMS`。许可以 sdist 里的许可文件为准，逐个核对过（wheel 的 `.dist-info/licenses/` 里带着它们）：
+- 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
+
+## v0.4.0 要带的改动（还没发布）
+
+下一个带程序包的 release 是 v0.4.0，程序包是它的发版回归所用的那份。`tools/release/` 出的就是它的两个附件，建在 v0.3.0 的附件之上（没变的文件
+照旧），见下一节；附件里的 `THIRD-PARTY.md` 给每个新加、变了的文件与组件一行（名字、版本、许可、来源、源码附件里的路径与 sha256）与构建记录，
+这里只说改了什么、在附件的哪里。相对 v0.3.0 的程序包换了五个文件、`node.jsexe` 按发版的树重新生成、加了 `wheels/`，别的逐字节相同。
+
+- **`python3.wasm`、`python3-lib.tar.gz`**：带上动态装载（能 import 编成共享库的 C 扩展，[dynamic-loading.md](dynamic-loading.md) 的第 3 步）：
+  h5box 的三个补丁 `python-wali-trampoline.patch`、`python-wali-platform.patch`、`python-sum-long-wider-than-ssize_t.patch`（h5box 的部分
+  `Apache-2.0 OR MIT`，文件仍是 PSF-2.0），`-rdynamic` 链入整份 wali-musl（MIT，许可不变），libc 的登记表 256 格，一个进程能装 255 个库（第 7 步，
+  h5box 自己的 `wali-musl-dlopen.patch`，`Apache-2.0 OR MIT`）；静态链入 `bz2`、`lzma`、`compression.zstd` 的三个库（[toolchain.md](toolchain.md)
+  的 Python 一节）：bzip2 1.0.8 的 libbz2（bzip2-1.0.6 许可，即源码包的 `LICENSE`：Julian Seward 的 BSD 式许可；sourceware.org 的
+  `bzip2-1.0.8.tar.gz`，sha256 `ab5a0317…0c4a2269`，有维护者的签名）、XZ Utils 5.8.4 的 liblzma（0BSD，`COPYING.0BSD`）、Zstandard 1.5.7 的
+  libzstd（BSD-3-Clause OR GPL-2.0-only，按 BSD-3-Clause 用，`LICENSE`）。在 `h5box-toolchain:d7l`（25fccdd 的工具链）上编；`python3-lib.tar.gz`
+  与之前在 w13 上编的逐字节相同。这个 `python3.wasm` 要配同一版起的 dist（旧 dist 上它装不了扩展）。附件里：上表这一行是“CPython 3.14.10；链
+  OpenSSL、SQLite、zlib、bzip2、liblzma、libzstd”；源码附件加 `upstream/bzip2/bzip2-1.0.8.tar.gz`（xz、zstd 的源码包已在）与
+  `h5box/toolchain-25fccdd.tar.gz`，`patches/` 换成 25fccdd 的；`LICENSES/bzip2/`。
+- **`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`**：时区数据改用 `zic -b fat` 编（同一份 2026f，许可不变）；`unzip.wasm` 的版本行补丁改成 ZipInfo
+  的页头留着原作者的署名（“Original by Greg Roelofs and the Info-ZIP group.”），`zip.wasm` 加 h5box 的 `infozip-zip-this-is-h5box-zip.patch`
+  （照 unzip 的做法标明是 h5box 改过的构建，Info-ZIP 许可第 3 条；补丁里自有的部分 `Apache-2.0 OR MIT`，文件仍是 Info-ZIP 许可）。三个在
+  `h5box-toolchain:w10` 上用 a8057c3 的脚本编。附件里：上表的 `zip.wasm` 一行是“Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、h5box 的版本行补丁”；
+  源码附件加 `h5box/toolchain-a8057c3.tar.gz`，v0.3.0 那份 `unzip.wasm` 的 `toolchain-3532848.tar.gz` 去掉。
+- **`node.jsexe`**：发版回归在发版的树上生成的那份（`npm.tar.gz` 不变）；源码附件的 `h5box/h5box-<提交>.tar.gz` 换成那棵树，v0.3.0 的
+  `h5box-1eb313c.tar.gz` 去掉。
+- **`wheels/`**：盒里 Python 的包（[dynamic-loading.md](dynamic-loading.md) 的第 4–6 步；不是程序，`mkrootfs --wheels` 按清单装进镜像，见
+  [images.md](images.md) 的“Python 包”），18 个 wheel 与 `SHA256SUMS`。编出的由 `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 编，
+  扩展经 `tools/prepare-wasm.mjs` 预处理，带 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的 `.pyc`（许可同那些源文件）；每个扩展都
+  以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。纯 Python 的取项目在
+  PyPI 上发布的 wheel（各平台同一个），原样或加上 `build.sh` 编的 `.pyc`：附件的 `THIRD-PARTY.md` 写明是哪一种，`check.sh` 核对它与发布的那份
+  除了 `RECORD` 与 `__pycache__/*.pyc` 都相同。许可以源码包里的许可文件为准，逐个核对过（wheel 的 `.dist-info/licenses/` 里带着它们）：
 
   | 文件 | 组件与版本 | 许可 |
   | --- | --- | --- |
@@ -84,8 +97,10 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `contourpy-1.4.0-cp314-cp314-linux_wasm32_wali.whl` | ContourPy 1.4.0；编进 pybind11 3.1.0 的头文件；静态链入同上的 libc++ 等 | BSD-3-Clause（`LICENSE`）；pybind11 BSD-3-Clause（它的 `LICENSE`）；libc++ 等 Apache-2.0 WITH LLVM-exception |
 
   Pillow 的 wheel 照它在 PyPI 上的 wheel 的做法，把六个库的许可文件接在 `LICENSE` 后面（`.dist-info/licenses/LICENSE`），并写明 FreeType 按
-  FTL；FTL 要求在文档里写明用了 FreeType（NOTICE 的一句），libjpeg 的 IJG 许可要求写明“基于 Independent JPEG Group 的工作”（同上）。
-  lxml 的 `LICENSES.txt` 本来就有它官方 wheel 所带的 zlib、libxml2、libxslt、libexslt 的许可（另列了 libiconv：这个 wheel 不带它）。
+  FTL；FTL 要求在文档里写明用了 FreeType（NOTICE 的一句，附件的 `THIRD-PARTY.md` 也有），libjpeg 的 IJG 许可要求写明“基于 Independent JPEG
+  Group 的工作”（同上）。lxml 的 `LICENSES.txt` 带着它官方 wheel 所带的 libxml2、libxslt、libexslt 的许可全文（zlib 只写了名字与地址，另列的
+  libiconv 这个 wheel 不带）；它说 ElementTree 的部分见 `doc/licenses/elementtree.txt`，附件的 `LICENSES/lxml/` 把它与 `doc/licenses/BSD.txt`
+  也带上。
 
   pandas 的捆绑件（sdist 的 `LICENSES/` 与 `subprojects/fast_float-8.2.10/`，wheel 的 `.dist-info/licenses/` 带着其中 `pyproject.toml`
   列出的那些）：khash（klib，MIT）、ujson（BSD-3-Clause，其中数字解码源自 TCL 的许可、ASCII 变换源自 MODP_ASCII 的 BSD-3-Clause）、
@@ -95,18 +110,8 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   （Apache-2.0 OR BSL-1.0 OR MIT 任选）、`np_datetime.c` 里日期换算所改编的 Neri 与 Schneider 的算法（MIT，sdist 的
   `LICENSES/NERI_SCHNEIDER_LICENSE`；上游的 `license-files` 没列它，`pandas-neri-schneider-license.patch` 把它列进去，wheel 里带着）。
 
-  每个扩展都以侧模块的形式链 compiler-rt builtins（Apache-2.0 WITH LLVM-exception），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。
-  编出的 wheel 里的 `.pyc` 是 `build.sh` 用构建机的 CPython 3.14.10 从各包自己的 `.py` 编的，许可同那些源文件。
-  源码附件要带 sdist 与 C 库的发布包（libyaml；Pillow 的 libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib；lxml 的 libxml2、libxslt；
-  地址与 sha256 在各自的配方里）和 `tools/toolchain/wheels/`（Pillow 用到 `tools/toolchain/ffmpeg/sjlj.c`）；python-dateutil 与 six 是 PyPI
-  上的 wheel 加上 `.pyc`（11-21 起，同编出的 wheel），源码附件带它们的 sdist（python-dateutil-2.9.0.post0.tar.gz sha256 `37dd5420…a0ad3`、six-1.17.0.tar.gz
-  `ff70335d…932a81`）。kiwisolver 与 contourpy 在 `h5box-toolchain:d6x` 上以 C++ 异常编（[dynamic-loading.md](dynamic-loading.md) 的
-  第 5 步）；cppy 与 pybind11 只有头文件，编进了扩展而没有单独的文件，它们的许可文本 wheel 里没带（`.dist-info/licenses/` 只有各包自己的
-  `LICENSE`），附件的许可清单要列上，源码附件带它们的发布包（cppy-1.3.1-py3-none-any.whl sha256 `7ca132b6…404717`、
-  pybind11-3.1.0-py3-none-any.whl `b8488090…7dd0`）。
-- 还没有发布的改动（续）：`wheels/` 加 Rust（PyO3）写的扩展与 pydantic 一族（[dynamic-loading.md](dynamic-loading.md) 的第 6 步）。
-  jiter、pydantic-core、rpds-py 由 `tools/toolchain/wheels/build.sh` 在 `h5box-toolchain-rust:w12` 上从钉了 sha256 的 sdist 编出（crate 按
-  sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），其余是 PyPI 上发布的 wheel 加上 `.pyc`（11-21 起；别的条目原样）：
+  Rust（PyO3）写的 jiter、pydantic-core、rpds-py 由同一个 `build.sh` 在 `h5box-toolchain-rust:w12` 上从钉了 sha256 的 sdist 编（crate 按
+  sdist 的 `Cargo.lock` 从 crates.io 取，Rust 标准库随之从镜像的 rust-src 编进每个扩展），pydantic 一族的其余四个取 PyPI 上发布的 wheel：
 
   | 文件 | 组件与版本 | 许可 |
   | --- | --- | --- |
@@ -119,14 +124,20 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   | `typing_inspection-0.4.5-py3-none-any.whl` | typing-inspection 0.4.5（同上） | MIT（`LICENSE`） |
 
   三个扩展都链 Rust 标准库（MIT OR Apache-2.0；随之编进去的 std 依赖同 `rg.wasm`、`fd.wasm` 那一行）与 `tools/toolchain/rust/unwind.c` 的
-  回溯桩（h5box 自有，`Apache-2.0 OR MIT`），libc 用的是 `python3.wasm` 里的 wali-musl（MIT）。wheel 的 `.dist-info/licenses/` 带着各自的
-  许可文件，`.dist-info/sboms/` 是 maturin 写的 crate 清单。源码附件要带三个 sdist（地址与 sha256 在各自的配方里）、链入的 crate 的原包（构建时
-  取进 `$PYTHON_SRC/cargo-home`，同 rg、fd 的 `rust/crates/`）与四个纯 Python 包的 sdist（pydantic-2.14.4.tar.gz sha256 `7c19f1d4…414ba`、
-  annotated_types-0.8.0.tar.gz `13b2beaa…64cab7`、typing_extensions-4.16.0.tar.gz `dc983d19…1a43e5`、typing_inspection-0.4.5.tar.gz
-  `7f16c411…120c7`），`LICENSES/` 加这些许可与 crate 的清单。
-- 还没有发布的改动（续）：`wheels/` 加 matplotlib 与它要的四个纯 Python 包（[dynamic-loading.md](dynamic-loading.md) 的第 5 步）；
-  纯 Python 的 wheel（这四个与上面的 python-dateutil、six、pydantic 一族）一律是 PyPI 上发布的 wheel 加上 `build.sh` 编的 `.pyc` 与它们在
-  `RECORD` 里的行，别的条目与发布的逐项相同。matplotlib 由 `build.sh` 在 `h5box-toolchain:d6x` 上从钉了 sha256 的 sdist 编出（C++ 异常），
+  回溯桩（h5box 自有，`Apache-2.0 OR MIT`）。`.dist-info/sboms/` 是 maturin 按构建机的平台写的 crate 清单（带构建依赖），只作参考；链接的
+  crate 以构建输出的 `<包>.crates.txt` 为准。
+
+  附件里：wheel 在 `apps/wheels/`。源码附件的 `upstream/<组件>/` 是各 sdist 与链进扩展的库的源码包（Pillow、lxml 的 zlib 与 Pillow 的 libwebp
+  是已有的同一份）、cppy 与 pybind11 钉的 wheel（只有头文件，编进扩展）、纯 Python 包在 PyPI 上发布的 wheel，都按配方钉的 sha256 核对；
+  `rust/crates/` 加三个扩展链接的 crate 的原包（75 个新的，`rust/<包>.crates.txt` 是各自的清单，两份 `crates.tsv` 加行）；构建它们的
+  `h5box/toolchain-a8057c3.tar.gz`（numpy、pandas、PyYAML、regex、MarkupSafe、python-dateutil、six）、`toolchain-66c5b9f.tar.gz`（Pillow、lxml、
+  kiwisolver、contourpy）、`toolchain-ac6362a.tar.gz`（Rust 的三个与 pydantic 一族），`patches/` 有它们的补丁。哪个 wheel 是在哪棵树上编的、
+  为什么附的是这几个提交，见附件的“构建记录”。构建工具（meson、meson-python、Cython、setuptools、maturin 等）只在构建机上运行、不进 wheel，
+  不附源码，源码附件的 `README.md` 按配方列出名字与版本。各组件的许可文件原样在 `LICENSES/<组件>/`（cppy、pybind11 的 wheel 里没带，在这里），
+  crate 的在 `LICENSES/rust-crates/<名字>-<版本>/`。
+- **`wheels/` 的 matplotlib 与它要的四个纯 Python 包**（[dynamic-loading.md](dynamic-loading.md) 的第 5 步；`tools/release/components.tsv`
+  还没有它们的行，附件脚本现在出的是不带它们的包）。纯 Python 的 wheel（这四个与上面的 python-dateutil、six、pydantic 一族）现在一律是
+  PyPI 上发布的 wheel 加上 `build.sh` 编的 `.pyc` 与它们在 `RECORD` 里的行，别的条目与发布的逐项相同。matplotlib 由 `build.sh` 在 `h5box-toolchain:d6x` 上从钉了 sha256 的 sdist 编出（C++ 异常），
   它的 C/C++ 库走它自己的 meson 子项目（发布包钉 sha256，补丁是 sdist 里的 `subprojects/packagefiles/`）：
 
   | 文件 | 组件与版本 | 许可 |
@@ -143,24 +154,47 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   sdist（sha256 `cec59631…9ea4`）、五个库的发布包（地址与 sha256 在 `matplotlib.sh` 里）、pybind11 的 wheel（`b8488090…7dd0`）与四个纯 Python
   包的 sdist（cycler-0.12.1.tar.gz `88bb128f…01eb1c`、fonttools-4.68.0.tar.gz `73294e23…4a7a5d`、packaging-26.3.tar.gz `94edc256…4aed79`、
   pyparsing-3.3.3.tar.gz `928ae7e2…397d36`），`LICENSES/` 加这些许可。
-- 发新版时：按 `tools/toolchain/` 的脚本重编或沿用，更新附件里的清单与本表；GPL、LGPL、MPL 的组件必须在同一个 release 里附对应源码。
+- **copyleft**：v0.4.0 新加、重编的文件里没有按 GPL、LGPL、MPL 用的组件。FreeType 让在 FTL 与 GPL 第 2 版之间二选一，按 FTL 用；Zstandard 照旧
+  按 BSD-3-Clause 用；lxml 源码包里 GPL 的 `test.py` 不在 wheel 里，它官方 wheel 才带的 libiconv（LGPL-2.1）这里没有；libpng 源码包里的示例程序
+  `contrib/gregbook/`（GPL-2.0 与它自己的许可二选一）不编。这些组件的源码包仍都随附。
 
 ## 出附件：`tools/release/`
 
 ```sh
 RELEASE_OUT=<出附件的目录> RELEASE_PREV=<上一个带程序包的 release 的 stage/> RELEASE_APPS=<这一版回归所用的程序包.tgz> \
-  RELEASE_INPUTS=<node/、h5box-src/、dl/ 所在的目录> tools/release/release.sh <版本> [<日期 YYYY-MM-DD>]
+  RELEASE_INPUTS=<node/、h5box-src/、dl/、wheels/ 所在的目录> tools/release/release.sh <版本> [<日期 YYYY-MM-DD>]
 ```
 
-- `release.sh` 依次跑 `stage.sh`（把两个附件摆在 `$RELEASE_OUT/stage/`：上一版没变的文件是硬链接，所以与 `RELEASE_PREV`
-  在同一个文件系统；换掉的程序、回归生成的 `node.jsexe`、文档、源码附件加的文件；核对重编的程序所用的源码包与补丁在源码附件里、
-  sha256 与构建脚本钉的一致）、`finalize.sh`（各附件的 `SHA256SUMS`，打包：属主 0、日期作每个成员的时间、硬链接存成文件，
-  再写两个附件的 `SHA256SUMS`）、`check.sh`（照下载者那样解开、`sha256sum -c`、核对清单与 `apps/`）。不上传；要 GNU tar、gzip、
-  xz、sha256sum。
-- `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`
-  （重编的程序所在提交的 `git archive --prefix=toolchain-<提交>/ <提交> tools/toolchain` 与整棵树的 `h5box-<提交>.tar.gz`）、`dl/`
-  （上一个源码附件里没有的上游文件）。
-- 附件里的三个文档是 `tools/release/THIRD-PARTY.md.in`、`README-bin.md.in`、`README-src.md.in`（每次发版手改，`@VERSION@`、
-  `@NFILES@` 由 `stage.sh` 填）；换了哪些程序、它们的提交、源码附件加什么、核对什么写在 `stage.sh` 里。现在的内容是 v0.3.0 的
-  （在 v0.1.0 上换 `unzip.wasm`、`ffmpeg.wasm`、`node.jsexe`）：拿 v0.1.0 的 `stage/`、v0.3.0 回归所用的程序包与输入、日期 2026-11-20 重跑，
-  两个附件与 release 上的逐字节相同。下一个带程序包的 release 要按它换的东西改 `stage.sh` 与这三个文档。
+- `release.sh` 依次跑 `stage.sh`（把两个附件摆在 `$RELEASE_OUT/stage/`：上一版没变的文件是硬链接，所以与 `RELEASE_PREV` 在同一个文件系统；
+  程序包里与上一版不同的文件、回归生成的 `node.jsexe`、`components.tsv` 列的 wheel 的源码包与许可文件、Rust 扩展链接的 crate、构建它们的
+  `tools/toolchain/`、文档）、`finalize.sh`（各附件的 `SHA256SUMS`，打包：属主 0、日期作每个成员的时间、硬链接存成文件，再写两个附件的
+  `SHA256SUMS`）、`check.sh`（照下载者那样解开、`sha256sum -c`、核对清单与 `apps/`；再核对：`apps/wheels/SHA256SUMS` 与 wheel 对得上，`apps/`
+  的每个文件在 `THIRD-PARTY.md` 的“文件”里有行，“组件”的每一行指得到不空的 `LICENSES/`，wheel 的各组件的许可文件与源码包里的逐字节相同，
+  重编的程序的脚本与 wheel 的配方钉的源码包在 `upstream/` 里、sha256 对，配方打的补丁与 `patches/` 里的相同，纯 Python 的 wheel 是发布的那份
+  或它加 `.pyc`，Rust 扩展链接的每个 crate 在 `rust/crates/` 里、sha256 是 `Cargo.lock` 的、两份 `crates.tsv` 有行、许可文件在；有问题逐条打印
+  `FAIL` 并失败）。不上传；要 GNU tar、gzip、xz、sha256sum、unzip。
+- `RELEASE_INPUTS`：`node/`（这一版回归生成并用过的 `node.jsexe`、`npm.tar.gz`，在 `regress:docker` 的缓存里）、`h5box-src/`（`components.tsv`
+  与 `stage.sh` 提到的每个提交的 `git archive --format=tar.gz --prefix=toolchain-<提交>/ <提交> tools/toolchain`，与 `node.jsexe` 那棵树的
+  `git archive --format=tar.gz --prefix=h5box-<提交>/ <提交>`）、`dl/`（上一个源码附件里没有的上游文件，用原来的文件名：源码包、配方钉的 wheel、
+  crate；按钉的 sha256 下载即可）、`wheels/`（Rust 扩展的 `<包>.crates.txt`，`build.sh` 写在 wheel 旁边的）。
+- 每次发版手改的：`components.tsv`（wheel 与构建它的提交；配方钉的每个源码是什么组件、许可、许可文件；重编的程序的脚本钉了哪些源码）、`stage.sh`
+  （`node.jsexe` 的提交与 sha256、`patches/` 取哪个提交、去掉上一版的哪些文件、别的按名字加的文件）与三个文档 `THIRD-PARTY.md.in`、`README-bin.md.in`、
+  `README-src.md.in`（`@VERSION@`、`@NFILES@`、`@NWHEELS@` 与 wheel 的“文件”“组件”、源码对应、构建工具几张表的行由 `stage.sh` 填）。再加一个 wheel：
+  `components.tsv` 加一行 `wheel`、它新的源码各一行 `src`（构建工具写 `-`）；是新的提交编的就在 `THIRD-PARTY.md.in` 的构建记录加一行
+  “wheels <提交>”、`h5box-src/` 加那个提交的 toolchain；`dl/` 放新的源码包（Rust 的另放 `wheels/<包>.crates.txt` 与新的 crate）。
+- 现在的内容是 v0.4.0 的（在 v0.3.0 上换 `python3.wasm`、`python3-lib.tar.gz`、`tzdata.tar.gz`、`zip.wasm`、`unzip.wasm`、`node.jsexe`，加
+  `wheels/`）。v0.3.0 的两个附件由 ebf2525 的这几个脚本出（拿 v0.1.0 的 `stage/` 重跑与 release 上的逐字节相同）。
+- 试做（工作站，2026-11-21；`RELEASE_PREV` 是 v0.3.0 的 `stage/`，程序包 `apps-d7l.tgz`，`node.jsexe` 取 1491cc7 那轮整套回归生成的）：三步都过（36–37 s）。程序包附件 81,720,913
+  字节，650 个文件（`apps/` 72 个，其中 18 个 wheel）：420 个是 v0.3.0 那份的硬链接，230 个是新的（`apps/` 25 个、`LICENSES/` 202 个、三个文档）；
+  源码附件 772,700,160 字节，379 个文件：253 个硬链接，126 个新的（27 个 wheel 的源码包与 wheel、bzip2、75 个 crate、四个 `toolchain-<提交>.tar.gz`
+  与 `h5box-1491cc7.tar.gz`、变了的 12 个补丁、三份 crate 清单与 `crates.tsv`、`README.md`、`SHA256SUMS`），去掉两个。同样的输入与日期做两遍，
+  两个附件逐字节相同。`check.sh` 的每项检查先用一个故意弄坏的输入看它失败：删掉一个 wheel 的行；删掉一个组件的 `LICENSES/`、改一个许可文件；
+  删掉、换掉钉的源码包，删掉一个 crate；`wheels/SHA256SUMS` 改一位、多放一个 wheel；纯 Python 的 wheel 换成别的包。换成加了 `.pyc` 的那份时通过。
+- 发版当天要人工做的：
+  1. 发版的树跑完整套回归（`npm run regress -- full`，程序包就是 `RELEASE_APPS` 那份）之后，把它生成的 `node.jsexe`、`npm.tar.gz`（`regress:docker`
+     缓存的 `programs/<键>/`）放进 `node/`；`stage.sh` 的 `NODE_COMMIT` 改成那棵树的提交、`NODE_SHA256` 改成那份 `node.jsexe` 的 sha256，
+     `h5box-src/` 放那棵树的 `h5box-<提交>.tar.gz`。
+  2. `RELEASE_APPS` 换成发版回归所用的程序包；它与试做的那份比多了、换了 wheel 或程序时，照上一条改 `components.tsv`、三个文档与输入。
+  3. 定日期：`release.sh` 的第二个参数给发版当天（UTC），它是两个附件里每个成员的时间；同样的输入与日期再出一遍，两个附件逐字节相同。
+  4. `check.sh` 打出 `CHECK-DONE`；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接这两个附件各一行。
+  5. 发布之后：本页上面的表换成 v0.4.0 附件的 `THIRD-PARTY.md`，“v0.4.0 要带的改动”改写成已发布的说明。
