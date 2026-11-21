@@ -392,6 +392,20 @@ describe('an image of some programs (docs/images.md)', () => {
     // Named in any spelling pip takes; none named, none installed.
     assert.equal(entries.length, (await rootfsEntries({ appsDir: d, programs: ['bash'], wheels: ['Demo', 'OTHER.PKG'] })).length);
     assert.ok(!(await rootfsEntries({ appsDir: d })).some((e) => e.path.startsWith(`${SITE}/demo`)));
+    // What a package needs comes along when wheels/ has it, and what that needs, as pip installs dependencies
+    // (without REQUESTED); named as well or not, each once.
+    const top = forgeWheel({ name: 'top', metadata: 'Requires-Dist: other-pkg\nRequires-Dist: demo; python_version >= "3.14"\n' });
+    const chain = withWheels(demo, top, forgeWheel({ name: 'Other_Pkg', version: '2.0', metadata: 'Requires-Dist: Demo\nRequires-Dist: missing-dep\n' }));
+    for (const named of [['top'], ['top', 'demo'], ['demo', 'top']]) {
+      const seen: string[] = [];
+      const got = new Set((await rootfsEntries({ appsDir: chain, programs: ['bash'], wheels: named, onWarning: (w) => seen.push(w) })).map((e) => e.path));
+      assert.deepEqual(
+        ['top', 'Other_Pkg', 'demo'].map((p) => [p, got.has(`${SITE}/${p}-${p === 'Other_Pkg' ? '2.0' : '1.0'}.dist-info/RECORD`), got.has(`${SITE}/${p}-${p === 'Other_Pkg' ? '2.0' : '1.0'}.dist-info/REQUESTED`)]),
+        [['top', true, true], ['Other_Pkg', true, false], ['demo', true, named.includes('demo')]],
+        named.join(','),
+      );
+      assert.deepEqual(seen, ['wheels: Other_Pkg-2.0-cp314-cp314-linux_wasm32_wali.whl needs missing-dep, which the image does not have']);
+    }
 
     await assert.rejects(rootfsEntries({ appsDir: d, wheels: ['numpy'] }), {
       message: `wheels: no wheel of numpy in ${d}/wheels; it has: Other_Pkg-2.0-cp314-cp314-linux_wasm32_wali.whl ${demo.file}`,

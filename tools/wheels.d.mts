@@ -62,11 +62,12 @@ export function writeIndex(outDir: string, wheels: string[], opts?: { url?: stri
 export const INSTALLER: string;
 /**
  * What installing the wheel into an image puts there, as the box's pip would: image entries (site-packages, scripts,
- * .dist-info with INSTALLER, REQUESTED and RECORD), the project's normalized name, its version and what it needs
- * in the box (Requires-Dist whose marker, if any, holds there). Throws on a wheel checkWheel finds fault with.
+ * .dist-info with INSTALLER, REQUESTED unless `requested` is false (a dependency) and RECORD), the project's
+ * normalized name, its version and what it needs in the box (Requires-Dist whose marker, if any, holds there).
+ * Throws on a wheel checkWheel finds fault with.
  */
 export function installEntries(
   file: string,
   bytes: Uint8Array,
-  opts: { site: string; prefix?: string; python: string },
+  opts: { site: string; prefix?: string; python: string; requested?: boolean },
 ): { project: string; version: string; entries: { path: string; data: Uint8Array; mode: number }[]; requires: string[] };

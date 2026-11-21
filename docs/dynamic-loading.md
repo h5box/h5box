@@ -811,7 +811,7 @@ plain 与 Asyncify 两种）。
   `console_scripts` 的脚本，`.dist-info` 加 `INSTALLER`（mkrootfs）、`REQUESTED`，`RECORD` 改成装好的文件；盒里 `pip list -v` 列出它们、
   `pip install` 认得已装、`pip uninstall` 卸得干净。只认 `check` 过的 wheel，坏的打镜像时就报错。不给清单时镜像与之前逐字节相同。
   包要的别的包（`Requires-Dist`，带条件的按盒里的环境求值：`python_version`、`sys_platform`、`platform_machine` 等，`extra` 一律不成立）
-  镜像里没有时警告。
+  程序包的 `wheels/` 里有的一并装上（连同它们要的，不写 `REQUESTED`，同 pip 装依赖），那里也没有的才警告。
 - **numpy 的配方与原型的差别**：目标解释器换成 `python-cross.sh`，在第 3 步的解释器上编；不再直接调 meson，而是经 pip 与
   meson-python（`-Csetup-args=` 给 meson 的选项，仍用 numpy 自带的 meson）；C++ 不再靠包装脚本去掉 `-fexceptions`，而是补丁把
   `unique.cpp` 的编译选项改成 `-fno-exceptions`；throw 的处理见下表；产物是 wheel 而不是 `meson install` 的目录。

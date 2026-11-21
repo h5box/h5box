@@ -450,16 +450,17 @@ export const INSTALLER = 'mkrootfs';
  * `site` (purelib and platlib alike: the box has one site-packages), <name>.data/scripts in
  * <prefix>/bin with `#!python` made `python` (the interpreter's path), .data/headers in
  * <prefix>/include/<python's name>/<project>, .data/data in <prefix>; a script in <prefix>/bin for each
- * console and GUI entry point, written as pip writes them; in the .dist-info directory INSTALLER and
- * REQUESTED, and RECORD listing all of it with its hashes (paths relative to `site`), so that the box's
- * pip lists the package, uninstalls it and takes it for installed. Files keep their mode's execute
+ * console and GUI entry point, written as pip writes them; in the .dist-info directory INSTALLER,
+ * REQUESTED (unless `requested` is false: a package installed because another needs it), and RECORD
+ * listing all of it with its hashes (paths relative to `site`), so that the box's pip lists the
+ * package, uninstalls it and takes it for installed. Files keep their mode's execute
  * bits (as pip does). The wheel's compiled modules (.pyc) go in as they are; Python compiles the others
  * on their first import.
  *
  * Throws on a wheel that checkWheel finds fault with (one the box would not load is not put into an
  * image), and on one that is not for `python` (python3.<minor>).
  */
-export function installEntries(file, bytes, { site, prefix = '/usr', python }) {
+export function installEntries(file, bytes, { site, prefix = '/usr', python, requested = true }) {
   const { problems } = checkWheel(file, bytes);
   if (problems.length) throw new Error(`${path.basename(file)}: ${problems.join('; ')}`);
   if (python !== `python3.${PY_MINOR}`) throw new Error(`${path.basename(file)}: the wheels are for python3.${PY_MINOR}, the image has ${python}`);
@@ -515,7 +516,7 @@ export function installEntries(file, bytes, { site, prefix = '/usr', python }) {
     add(`${prefix}/bin/${name}`, new TextEncoder().encode(script), 0o755);
   }
   add(`${site}/${w.distInfo}/INSTALLER`, new TextEncoder().encode(`${INSTALLER}\n`), 0o644);
-  add(`${site}/${w.distInfo}/REQUESTED`, new Uint8Array(0), 0o644);
+  if (requested) add(`${site}/${w.distInfo}/REQUESTED`, new Uint8Array(0), 0o644);
   record.push([`${w.distInfo}/RECORD`, '', '']);
   entries.push({ path: `${site}/${w.distInfo}/RECORD`, data: new TextEncoder().encode(csvText(record)), mode: 0o644 });
   // What it needs in the box: its requirements whose markers hold there (an image takes what it is given).

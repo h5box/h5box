@@ -155,7 +155,7 @@ jiter、pydantic-core、rpds-py，与纯 Python 的 python-dateutil、six、pyda
 
 ```sh
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pyyaml
-node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels numpy,pandas,python-dateutil,six   # pandas 连同它要的
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pandas   # 连同它要的 numpy、python-dateutil、six（wheels/ 里有）
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pillow,lxml   # 图片与 XML；python-docx、openpyxl 只要 lxml
 node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection
 ```
@@ -175,7 +175,8 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
 - 只认盒子用得了的 wheel（`tools/wheels.mjs` 的 `check`）：扩展没预处理、标签不是盒里 pip 认的、`RECORD` 对不上文件的，打镜像时
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
-  上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
+  上要）`wheels/` 里有的一并装上，连同它们要的，像 pip 装依赖那样（不写 `REQUESTED`）：`--wheels pandas` 带上 numpy、python-dateutil、
+  six；`wheels/` 里也没有的才警告（pip 会去取，镜像只装给了的）。
 - 一个进程至多装 255 个库（[dynamic-loading.md](dynamic-loading.md) 的第 7 步；`h5box-toolchain:d7l` 之前编的 `python3.wasm`，如
   `apps-d6.tgz` 及以前的程序包里的，63 个）：numpy 与 pandas 54 个，Pillow 常用的 3 个（全部 5 个），lxml 常用的 3 个（全部 7 个）；四个包
   一起常用的部分 60 个，扩展全部 import 是 66 个；超出的那个 `import` 得 `ImportError`。带新 `python3.wasm` 的程序包要配同一版起的 dist：

@@ -9,8 +9,9 @@ export interface RootfsOptions {
   programs?: string[];
   /**
    * Python packages to install (project names): the wheel of each in `appsDir`/wheels, put into site-packages as
-   * the box's pip would install it (tools/wheels.mjs installEntries); python3 comes along. Throws on a name
-   * without one wheel there, on a wheel the box cannot use, on two packages with the same file.
+   * the box's pip would install it (tools/wheels.mjs installEntries), with the packages it needs that the wheels
+   * there have (as pip installs dependencies); python3 comes along. Throws on a name without one wheel there, on a
+   * wheel the box cannot use, on two packages with the same file.
    */
   wheels?: string[];
   /**

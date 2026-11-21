@@ -204,6 +204,10 @@ describe('wheels: installing into an image (installEntries)', () => {
       assert.deepEqual([hash, size], [recordHash(e.data), String(e.data.length)], p);
     }
     assert.ok(rows.some(([p]) => p === '../../../bin/demo'));
+    // Installed because another package needs it: no REQUESTED (pip's way), and RECORD without it.
+    const dep = installEntries(w.file, w.bytes, { site: SITE, python: 'python3.14', requested: false });
+    assert.deepEqual(dep.entries.map((e) => e.path).sort(), [...byPath.keys()].filter((p) => !p.endsWith('/REQUESTED')).sort());
+    assert.ok(!text(dep.entries.find((e) => e.path.endsWith('/RECORD'))!.data).includes('REQUESTED'));
   });
 
   it('what a wheel needs in the box: Requires-Dist with the markers evaluated as for the box (pandas needs numpy only past a marker)', () => {

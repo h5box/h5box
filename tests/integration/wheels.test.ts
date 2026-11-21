@@ -94,14 +94,24 @@ describe('wheels: an image with the packages installed (mkrootfs --wheels)', { s
     });
   }
 
-  it('mkrootfs --wheels numpy,pandas,python-dateutil,six warns of nothing: the image has all that pandas needs', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
+  it('mkrootfs --wheels pandas, matplotlib: what they need comes along from the program package, and nothing is missing', { skip: !wheels.has('pandas') && 'no wheel of pandas' }, async () => {
     // What the wheels warn of (not what a program package without node.jsexe does).
     const warnings: string[] = [];
-    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w.replace(/ \S+\.whl /, ' '));
-    await rootfsEntries({ appsDir: APPS_DIR, wheels: ['numpy', 'pandas', 'python-dateutil', 'six'], onWarning });
+    const onWarning = (w: string) => w.startsWith('wheels:') && warnings.push(w);
+    // The packages in site-packages (pip's in python3-lib.tar.gz among them), "(named)" where REQUESTED says so.
+    const packages = async (named: string[]) =>
+      (await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: named, onWarning }))
+        .map((e) => /\/site-packages\/([^/]+)-[^-/]+\.dist-info\/(RECORD|REQUESTED)$/.exec(e.path))
+        .filter((m) => m !== null)
+        .map((m) => `${m[1].toLowerCase().replace(/_/g, '-')}${m[2] === 'REQUESTED' ? ' (named)' : ''}`)
+        .filter((p, _, all) => !all.includes(`${p} (named)`));
+    const system = await packages([]);
+    const installed = async (named: string[]) => (await packages(named)).filter((p) => !system.includes(p)).sort();
+    assert.deepEqual(await installed(['pandas']), ['numpy', 'pandas (named)', 'python-dateutil', 'six']);
+    if (wheels.has('matplotlib')) {
+      assert.deepEqual(await installed(['matplotlib']), ['contourpy', 'cycler', 'fonttools', 'kiwisolver', 'matplotlib (named)', 'numpy', 'packaging', 'pillow', 'pyparsing', 'python-dateutil', 'six']);
+    }
     assert.deepEqual(warnings, []);
-    await rootfsEntries({ appsDir: APPS_DIR, programs: ['python3'], wheels: ['pandas', 'python-dateutil'], onWarning });
-    assert.deepEqual(warnings, ['wheels: needs numpy, which the image does not have', 'wheels: needs six, which the image does not have']);
   });
 
   it('mkrootfs --wheels pydantic,pydantic-core,annotated-types,typing-extensions,typing-inspection warns of nothing: the image has all that pydantic needs', { skip: !wheels.has('pydantic') && 'no wheel of pydantic' }, async () => {

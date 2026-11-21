@@ -16,15 +16,16 @@
 //   /bin/bash, /etc/bash.bashrc       with bash
 //   /usr/libexec/git-core, /usr/share/git-core/templates   with git
 //   /usr/lib/python3.*, python, pip    with python3 (python3-lib.tar.gz; pip -> pip3 added here)
-//   /usr/lib/python3.*/site-packages   with `wheels`: those Python packages (<apps>/wheels/*.whl), as pip
-//                                      installs them (tools/wheels.mjs)
+//   /usr/lib/python3.*/site-packages   with `wheels`: those Python packages (<apps>/wheels/*.whl) and what
+//                                      they need of them, as pip installs them (tools/wheels.mjs)
 //   /usr/bin/node, npm, npx           with the Node.js runtime (node.jsexe; npm from npm.tar.gz)
 //   /usr/lib/node, /usr/lib/h5box     with it: stand-ins for native packages (src/nodejs/standins.cjs)
 //   /etc/profile, /etc/shells         login files: PATH and a root@h5box:~# prompt
 //   wherever `extra` puts them        the embedder's own files (Node.js modules, fonts), last
 //
 // The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
-// `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names.
+// `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names
+// and what they need.
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
 //                                [--wheels <name,...>]
@@ -212,11 +213,12 @@ const PS1 = String.raw`\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ `;
 /**
  * The entries of the Python packages `names` (project names, as pip compares them), installed into the
  * image's site-packages (`entries` has Python's library) as the box's pip would (tools/wheels.mjs
- * installEntries): each from the one wheel of its project in <appsDir>/wheels. Throws on a name without a
- * wheel there or with several, on a wheel the box cannot use (installEntries), on a file that another
- * package or the system has, and without Python in the image. A package that needs another in the box
- * (its marker, if any, holds there) that the image does not have is a warning: pip would fetch it, an
- * image takes what it is given.
+ * installEntries): each from the one wheel of its project in <appsDir>/wheels, with the packages it
+ * needs in the box (its Requires-Dist whose marker holds there) that wheels/ has and the image has not,
+ * and theirs: as pip installs dependencies (no REQUESTED). Throws on a name without a wheel there or
+ * with several, on a wheel the box cannot use (installEntries), on a file that another package or the
+ * system has, and without Python in the image. A package needed that neither wheels/ nor the image has
+ * is a warning: pip would fetch it, an image takes what it is given.
  */
 function wheelEntries(appsDir, names, entries, onWarning) {
   const dir = appsDir && path.join(appsDir, 'wheels');
@@ -227,15 +229,18 @@ function wheelEntries(appsDir, names, entries, onWarning) {
   const taken = new Map(entries.map((e) => [e.path, 'the system']));
   // What site-packages has already (pip): <name>-<version>.dist-info.
   const installed = new Set(entries.map((e) => /\/site-packages\/([^/]+)-[^-/]+\.dist-info\//.exec(e.path)?.[1]).filter(Boolean).map(normalizeName));
+  const wheelsOf = (project) => files.filter((f) => normalizeName(wheelName(f).distribution) === project);
   const out = [];
   const needs = [];
-  for (const name of names) {
-    const want = normalizeName(name);
-    const mine = files.filter((f) => normalizeName(wheelName(f).distribution) === want);
+  // The packages named, then those they need (as they come up); each once.
+  const queue = names.map((name) => ({ name, requested: true }));
+  const queued = new Set(names.map(normalizeName));
+  for (const { name, requested } of queue) {
+    const mine = wheelsOf(normalizeName(name));
     if (mine.length !== 1) {
       throw new Error(mine.length ? `wheels: ${dir} has several wheels of ${name}: ${mine.join(', ')}` : `wheels: no wheel of ${name} in ${dir ?? '(no apps directory)'}; it has: ${files.join(' ') || 'none'}`);
     }
-    const r = installEntries(mine[0], new Uint8Array(fs.readFileSync(path.join(dir, mine[0]))), { site, python: lib[1] });
+    const r = installEntries(mine[0], new Uint8Array(fs.readFileSync(path.join(dir, mine[0]))), { site, python: lib[1], requested });
     if (installed.has(r.project)) throw new Error(`wheels: ${name}: the image has ${r.project} already`);
     for (const e of r.entries) {
       if (taken.has(e.path)) throw new Error(`wheels: ${mine[0]} has ${e.path}, which ${taken.get(e.path)} has too`);
@@ -243,7 +248,12 @@ function wheelEntries(appsDir, names, entries, onWarning) {
     }
     installed.add(r.project);
     out.push(...r.entries);
-    needs.push(...r.requires.map((q) => [mine[0], q]));
+    for (const q of r.requires) {
+      needs.push([mine[0], q]);
+      if (installed.has(q) || queued.has(q) || !wheelsOf(q).length) continue;
+      queued.add(q);
+      queue.push({ name: q, requested: false });
+    }
   }
   for (const [w, q] of needs) if (!installed.has(q)) onWarning?.(`wheels: ${w} needs ${q}, which the image does not have`);
   return out;
@@ -530,7 +540,8 @@ its SHA-256, which boot({ rootfsSha256 }) pins it by.
                         git: its HTTP transport; HTTPS clients: ca-certificates)
   --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
                         in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
-                        removes it); python3 comes along. A wheel the box cannot use is an error
+                        removes it), with the packages it needs that <dir>/wheels has; python3 comes
+                        along. A wheel the box cannot use is an error
   --extra <dir>:<path>  your own files: the host directory <dir> at <path> in the image (absolute; / for
                         the root), after the system. Repeatable; a later file replaces what is at its
                         path (a warning where that is the system's), directories merge, those of the
