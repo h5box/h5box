@@ -358,6 +358,10 @@ box 里（e2e `76-localdir.mjs`；“内存”是同一 box 的 `/tmp`）：
 | `grep -rl` 过 `node_modules/vite/dist` | 留在 box：59–80 ms；在目录上：116–136 ms | |
 | frame 模式（页面代做文件操作）：git init、add、commit | 633–730 ms | |
 
+Firefox 里同样的操作慢在浏览器自己：每存一个文件它都刷盘，用时随磁盘而变。工作站（24 线程，这一步单独跑）上 Firefox 155 建 1000 个
+小文件：浏览器的数据目录在磁盘上 65 s（每个约 65 ms），在内存盘里 5.5 s；300 个文件的 git 一步 40 s / 5.8 s，`npm ci` 写在目录上
+69 s / 13 s。同一轮 Chromium 153 建 1000 个小文件 4.6 s / 3.9 s。
+
 Node 里（假句柄在本机 ext4 上，`localdir.test.ts`）：共用用例 360–1800 ms，`npm ci` 留在内存 3.5 s、放在目录上 6.4 s。
 
 要点：`git status`、读代码、`grep` 都快（读走缓存和快照）；慢在大量建小文件（每个约 5–6 ms，其中 `createWritable` 与关闭约 2.3 ms），所以 `node_modules`、`target/`、`build/` 之类该留在本地；`git add` 大量文件、`git checkout` 切大分支要等几秒。
