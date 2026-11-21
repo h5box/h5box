@@ -196,7 +196,7 @@ done < new.tsv > WHEEL_COMPONENTS.md
 rust=$(awk -F '\t' '$4 == "rust" { printf "%s%s", sep, $1; sep = "、" }' wheels.tsv)
 [ -z "$rust" ] || printf '| %s 链接的 crate | 见 rust/crates/crates.tsv | 宽松许可（各 crate 一行，见 LICENSES/rust-crates/crates.tsv） | <https://crates.io/> | rust/crates/*.crate（各扩展链接的见 `rust/<包>.crates.txt`） | — | `LICENSES/rust-crates/` |\n' "$rust" >> WHEEL_COMPONENTS.md
 for d in THIRD-PARTY README-bin README-src; do
-  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" "$here/$d.md.in" |
+  sed -e "s/@VERSION@/$V/g" -e "s/@NFILES@/$nfiles/g" -e "s/@NWHEELS@/$nwheels/g" -e "s/@NODE_COMMIT@/$NODE_COMMIT/g" "$here/$d.md.in" |
     awk '/^@[A-Z_]+@$/ { f = substr($0, 2, length($0) - 2) ".md"; while ((getline l < f) > 0) print l; close(f); next } { print }' > "$d.md"
   ! grep -n '@[A-Z_]*@' "$d.md" || { echo "$d.md: placeholder left" >&2; exit 1; }
 done

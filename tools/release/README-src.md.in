@@ -10,7 +10,7 @@ h5box-apps-@VERSION@-source/
 │                      WALI-<提交>-build-files.tar.gz 是 WALI 那个提交的构建文件（Makefile、toolchains/）
 ├── patches/           h5box 对第三方源码的补丁（ce20cc4 的 tools/toolchain/patches、rust/patches 与 wheels/*.patch）
 ├── h5box/             toolchain-<提交>.tar.gz：各次构建时的 tools/toolchain/；h5box-<提交>.tar.gz：整个仓库
-│                      （aca413e：0.1.0 时的 prepare-wasm；1491cc7：这一版，node.jsexe 的源码与 package-lock.json，
+│                      （aca413e：0.1.0 时的 prepare-wasm；@NODE_COMMIT@：这一版，node.jsexe 的源码与 package-lock.json，
 │                      python3.wasm 所用的 prepare-wasm）
 └── rust/              crates/：ripgrep、fd、Rust 标准库与 Rust 写的 Python 扩展链接的 crate 原包（crates.tsv：名字、
                        版本、Cargo.lock 的 checksum、谁用到）；rg.crates.txt、fd.crates.txt、<包>.crates.txt：构建输出的链接清单
@@ -30,7 +30,7 @@ h5box-apps-@VERSION@-source/
 | `python3.wasm`、`python3-lib.tar.gz` | python、openssl、sqlite、zlib、bzip2、xz、zstd、wali-musl | `h5box/toolchain-25fccdd.tar.gz` |
 | `sqlite3.wasm` | sqlite、linenoise、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
 | `node-native.wasmlib` | mbedtls、brotli、zstd、nghttp2、sqlite、wali-musl | `h5box/toolchain-1578a8d.tar.gz` |
-| `node.jsexe` | nodejs、以及 `h5box/h5box-1491cc7.tar.gz` | —（`npm run build:node`） |
+| `node.jsexe` | nodejs、以及 `h5box/h5box-@NODE_COMMIT@.tar.gz` | —（`npm run build:node`） |
 | `npm.tar.gz` | nodejs（deps/npm） | —（`npm run build:node`） |
 | `ffmpeg.wasm` | ffmpeg、openh264、libvpx、opus、libogg、libvorbis、lame、libwebp、dav1d、zlib、llvm、wali-musl | `h5box/toolchain-3582087.tar.gz` |
 | `coreutils.wasm` | coreutils、wali-musl | `h5box/toolchain-ff4f2ae.tar.gz` |
@@ -63,11 +63,11 @@ h5box-apps-@VERSION@-source/
 | `vim.wasm` | vim、ncurses-for-vim、wali-musl | —（WALI 编的，见 `upstream/wali/`） |
 @WHEEL_SOURCES@
 
-wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 `h5box/h5box-1491cc7.tar.gz`（`src/nodejs/`、`tools/nodejs/build.mjs`）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
+wali-musl 243ec00 与本项目的补丁链进本项目工具链编的每个 C 程序；`lua.wasm` 用 WALI c8a7c99 的工具链（wali-musl 243ec00），`vim.wasm` 用 WALI a77af44 的（wali-musl e22819ef）。`node.jsexe` 的源码是 `h5box/h5box-@NODE_COMMIT@.tar.gz`（`src/nodejs/`、`tools/nodejs/build.mjs`）加 Node.js 26.13.1 的源码包，它从 npm 装的依赖按 `package-lock.json`；`npm.tar.gz` 是该源码包的 `deps/npm`。
 
 ## 重编
 
-工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（或解开 `h5box/h5box-1491cc7.tar.gz`，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
+工具链在 Docker 镜像里，宿主只要 Docker 与 Node.js ≥ 22.18。在 h5box 仓库里（或解开 `h5box/h5box-@NODE_COMMIT@.tar.gz`，把构建时的 `tools/toolchain/` 换成对应的 `h5box/toolchain-<提交>.tar.gz`）：
 
 ```sh
 tools/toolchain/build-image.sh                          # 工具链镜像（tools/toolchain/Dockerfile）

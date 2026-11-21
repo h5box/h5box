@@ -10,7 +10,8 @@
 #     patches a recipe applies are in patches/ as its commit has them, and a pure-Python wheel is its project's
 #     as published (or that with build.sh's .pyc added);
 #   - every crate that a Rust extension's list names and its sdist's Cargo.lock takes from crates.io is in
-#     rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files.
+#     rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files;
+#   - every h5box/ archive that the three documents name is in the source attachment.
 # It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
@@ -124,6 +125,13 @@ awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5
       fail "LICENSES/rust-crates/crates.tsv has no row of $c $v linked into $r"
   done < "$TMPD/crates"
   echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
+done
+
+# The h5box/ archives that the documents name are in the source attachment.
+for d in "$B/THIRD-PARTY.md" "$B/README.md" "$S/README.md"; do
+  grep -o '`h5box/[A-Za-z0-9_.-]*\.tar\.gz`' "$d" | tr -d '`' | LC_ALL=C sort -u | while read -r f; do
+    [ -f "$S/$f" ] || fail "${d#"$T/"} names $f, which the source attachment lacks"
+  done
 done
 
 n=$(wc -l < "$fails")

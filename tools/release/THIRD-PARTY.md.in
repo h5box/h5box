@@ -8,7 +8,7 @@
 
 - **libc**：本项目工具链编的每个 C 程序都静态链接 wali-musl（musl 的 WALI 移植，MIT）与 compiler-rt builtins（wasi-sdk 34 发布的 wasm32 版，Apache-2.0 WITH LLVM-exception），以及 WALI 的 `wali_rt.c`（MIT）；wali-musl 加了 `patches/wali-musl-*.patch`（各构建所用的版本在对应提交的 `h5box/toolchain-<提交>.tar.gz` 里）。Linux UAPI 头文件（GPL-2.0-only WITH Linux-syscall-note）只在编译时用。`wheels/` 里编出的扩展是侧模块，不带 libc：用的是装它的 `python3.wasm` 里的 wali-musl。
 
-- **预处理**：每个 `.wasm` 程序都经过 h5box 的 `tools/prepare-wasm.mjs`（Binaryen 132.0.0）：会 fork、setjmp 的程序加 Asyncify，并在每个循环头插入信号检查。插入的指令可按 Apache-2.0 OR MIT 使用；工具本身是 Apache-2.0，源码在 `h5box/h5box-aca413e.tar.gz`（0.1.0 的程序所用的）与 `h5box/h5box-1491cc7.tar.gz`（这一版重编的 `python3.wasm` 所用的）。wheel 里的扩展（`.so`）由 `tools/wheels.mjs repack` 同样处理，用的是各自构建时的仓库（见“构建记录”）。
+- **预处理**：每个 `.wasm` 程序都经过 h5box 的 `tools/prepare-wasm.mjs`（Binaryen 132.0.0）：会 fork、setjmp 的程序加 Asyncify，并在每个循环头插入信号检查。插入的指令可按 Apache-2.0 OR MIT 使用；工具本身是 Apache-2.0，源码在 `h5box/h5box-aca413e.tar.gz`（0.1.0 的程序所用的）与 `h5box/h5box-@NODE_COMMIT@.tar.gz`（这一版重编的 `python3.wasm` 所用的）。wheel 里的扩展（`.so`）由 `tools/wheels.mjs repack` 同样处理，用的是各自构建时的仓库（见“构建记录”）。
 
 - **许可注释**：除 `ffmpeg.wasm`、`zip.wasm`、`unzip.wasm`、`python3.wasm`、`node.jsexe` 与 `wheels/` 外，这些二进制是在给 h5box 自己的几个源文件加许可注释（aca413e、90c7c90）之前编的；那几个源文件除注释外与构建时相同。前三个是之后在镜像 h5box-toolchain:w10 上重编的：编进 `ffmpeg.wasm` 的 h5box 源文件已带注释，这个镜像里预先编好的 `wali_rt.c` 仍是加注释之前的；`python3.wasm` 与 wheel 是在之后的镜像上编的，`node.jsexe` 按这一版的源码重新生成，都带注释。
 
