@@ -1,0 +1,118 @@
+# lib.sh: what stage.sh and check.sh both read, sourced by them: components.tsv (next to this file, $here)
+# and the recipes, scripts and source packages it names. Functions only; they print, and the caller's
+# set -e stops on a failure. $TMPD is a scratch directory of the caller's.
+
+# rows <kind>: components.tsv's lines of that kind, without the kind.
+rows() {
+  grep -v '^#' "$here/components.tsv" | awk -F '\t' -v k="$1" '$1 == k { sub(/^[^\t]*\t/, ""); print }'
+}
+
+# commits: the h5box commits whose tools/toolchain/ components.tsv reads.
+commits() {
+  { rows wheel | cut -f2; rows pin | cut -f1; } | LC_ALL=C sort -u
+}
+
+# tc <dir> <commit>: that commit's tools/toolchain, from <dir>/toolchain-<commit>.tar.gz, unpacked once into $TMPD.
+tc() {
+  [ -d "$TMPD/toolchain-$2" ] || tar -xzf "$1/toolchain-$2.tar.gz" -C "$TMPD"
+  echo "$TMPD/toolchain-$2/tools/toolchain"
+}
+
+# pin <file> <variable>: the sha256 that the script sets the variable to.
+pin() {
+  sed -n "s/^\(ARG \)\{0,1\}$2=\(\${[A-Z0-9_]*:-\)\{0,1\}\([0-9a-f]\{64\}\)}\{0,1\}\$/\3/p" "$1"
+}
+
+# recipe <tools/toolchain> <recipe>: "<version> <c|rust|pure>", then "<url> <sha256>" of each source it pins
+# in its order (a pure-Python package's: its wheel).
+recipe() {
+  (
+    version='' sources='' wheel='' toolchain=c
+    # shellcheck source=/dev/null
+    . "$1/wheels/$2.sh"
+    [ -z "$wheel" ] || toolchain=pure
+    echo "$version $toolchain"
+    printf '%s\n%s\n' "$sources" "$wheel" | awk 'NF == 2'
+  )
+}
+
+# what <recipe> <url>: "<component>\t<name>\t<licence>\t<licence files>" of the first src line that matches.
+what() {
+  while IFS='	' read -r r u c n l f; do
+    case $1 in $r) case $2 in $u) printf '%s\t%s\t%s\t%s\n' "$c" "$n" "$l" "$f" && return 0 ;; esac ;; esac
+  done <<EOF
+$(rows src)
+EOF
+  echo "components.tsv: no src line for $2 (recipe $1)" >&2
+  return 1
+}
+
+# sources <dir of toolchain tarballs>: every source of every wheel, one line each:
+# recipe, commit, version, kind (c, rust, pure), url, sha256, component (- for a build tool), name, licence,
+# licence files; tab-separated.
+sources() {
+  rows wheel | while IFS='	' read -r r c x; do
+    t=$(tc "$1" "$c")
+    recipe "$t" "$r" >"$TMPD/recipe"
+    read -r v k <"$TMPD/recipe"
+    tail -n +2 "$TMPD/recipe" | while read -r u h; do
+      w=$(what "$r" "$u")
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$r" "$c" "$v" "$k" "$u" "$h" "$w"
+    done
+  done
+}
+
+# top <archive>: a tarball's top directory.
+top() {
+  tar -tf "$1" | head -n 1 | cut -d/ -f1
+}
+
+# licfiles <archive> <licence files>: the files, PKG-INFO expanded to the ones its License-File lines name.
+licfiles() {
+  set -f
+  for m in $2; do
+    if [ "$m" = PKG-INFO ]; then tar -xOf "$1" "$(top "$1")/PKG-INFO" | sed -n 's/^License-File: //p'; else echo "$m"; fi
+  done
+  set +f
+}
+
+# licence <archive> <member>: one licence file's bytes (a wheel's: the member that the pattern matches).
+licence() {
+  case $1 in
+  *.whl) unzip -p "$1" "$2" ;;
+  *) tar -xOf "$1" "$(top "$1")/$2" ;;
+  esac
+}
+
+# licpath <member> <archive>: where it goes under LICENSES/<component>/ (a wheel's by its name, a tarball's by
+# its path).
+licpath() {
+  case $2 in *.whl) echo "${1##*/}" ;; *) echo "$1" ;; esac
+}
+
+# verof <file>: the version in a source's file name.
+verof() {
+  echo "$1" | sed -E 's/(-py[23][^-]*-none-any)?\.(whl|tar\.gz|tar\.xz|tgz|crate)$//; s/^.*[-_]v?([0-9])/\1/; s/^v//'
+}
+
+# lock <sdist>: "<name> <version> <checksum>" of each package of the sdist's Cargo.lock; the checksum is - for
+# one that is not taken from a registry (the sdist's own).
+lock() {
+  tar -xzOf "$1" "$(top "$1")/Cargo.lock" | awk '
+    function out() { if (n != "") print n, v, (s ~ /^registry/ ? c : "-"); n = v = s = c = "" }
+    /^\[\[package\]\]/ { out() }
+    /^(name|version|source|checksum) = / { x = $3; gsub(/"/, "", x)
+      if ($1 == "name") n = x; else if ($1 == "version") v = x; else if ($1 == "source") s = x; else c = x }
+    END { out() }'
+}
+
+# crates <crates.txt>: "<name> <version>" of each crate in a build's list (cargo tree: "<name> v<version>  <licence>").
+crates() {
+  awk '{ print $1, substr($2, 2) }' "$1"
+}
+
+# cratelic <.crate>: the licence files at the top of a crate, by name (as 0.1.0 chose them).
+cratelic() {
+  b=$(basename "$1" .crate)
+  tar -tzf "$1" | sed -n "s|^$b/\([^/]*\)\$|\1|p" | grep -i -E '^(licen[cs]e|copying|copyright|unlicense|notice)' | LC_ALL=C sort
+}

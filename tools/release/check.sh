@@ -1,14 +1,26 @@
 #!/bin/sh
 # check.sh <version>: checks the attachments in $RELEASE_OUT as someone who downloads them would: its SHA256SUMS,
 # then each unpacked into a fresh check/ there (removed afterwards) and sha256sum -c of its SHA256SUMS, which must
-# list every file but itself; tar members only files and directories; apps/ the same as stage.sh put there.
+# list every file but itself; tar members only files and directories; apps/ the same as stage.sh put there. Then
+# what they say against what they hold, by components.tsv and the toolchains in the source attachment:
+#   - apps/wheels/SHA256SUMS lists each wheel there, with its sha256;
+#   - every file of apps/ has a row in THIRD-PARTY.md's 文件, every row of its 组件 names a LICENSES/ directory
+#     that is there and not empty, and the licence files of the wheels' components are their sources' own;
+#   - what the rebuilt programs' scripts and the wheels' recipes pin is in upstream/ with that sha256, the
+#     patches a recipe applies are in patches/ as its commit has them, and a pure-Python wheel is its project's
+#     as published (or that with build.sh's .pyc added);
+#   - every crate that a Rust extension's list names and its sdist's Cargo.lock takes from crates.io is in
+#     rust/crates/ with the checksum the Cargo.lock gives, in both crates.tsv, with its licence files.
+# It prints FAIL and what for each problem it finds, and fails when there is one. Needs unzip besides tar.
 set -eu
 [ $# -eq 1 ] || { echo "usage: check.sh <version>" >&2; exit 2; }
 V=$1
+here=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "${RELEASE_OUT:?the directory the release is made in}" && pwd)
 T=$R/check
 BIN=h5box-apps-$V
 SRC=h5box-apps-$V-source
+tab=$(printf '\t')
 cd "$R"
 sha256sum -c SHA256SUMS
 rm -rf "$T" && mkdir "$T"
@@ -22,6 +34,99 @@ for a in "$BIN" "$SRC"; do
   present=$(cd "$T/$a" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
   [ "$listed" = "$present" ] && echo "$a: every file listed" || { echo "$a: SHA256SUMS does not list exactly the files"; exit 1; }
 done
-(cd "$T/$BIN/apps" && sha256sum -- *) | cmp -s - work/apps.sha256 && echo "apps/: as staged" || { echo "apps/ differs from work/apps.sha256"; exit 1; }
+
+B=$T/$BIN
+S=$T/$SRC
+TMPD=$T/tmp
+mkdir "$TMPD"
+. "$here/lib.sh"
+fails=$T/fails
+: > "$fails"
+fail() { echo "FAIL $*" | tee -a "$fails"; }
+
+# --- apps/ and its SHA256SUMS -------------------------------------------------------------------------
+(cd "$B/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs -d '\n' sha256sum) | cmp -s - "$R/work/apps.sha256" &&
+  echo "apps/: as staged" || fail "apps/ differs from work/apps.sha256"
+(cd "$B/apps/wheels" && sha256sum -c --quiet SHA256SUMS) || fail "apps/wheels/SHA256SUMS: a sha256 that is not its file's"
+[ "$(cut -c67- "$B/apps/wheels/SHA256SUMS" | LC_ALL=C sort)" = "$(cd "$B/apps/wheels" && ls | grep -v -x SHA256SUMS | LC_ALL=C sort)" ] &&
+  echo "apps/wheels/SHA256SUMS: each wheel, with its sha256" || fail "apps/wheels/SHA256SUMS does not list exactly the wheels there"
+
+# --- THIRD-PARTY.md: a row for each file, a licence for each row ----------------------------------------
+section() { sed -n "/^## $1/,/^## /p" "$B/THIRD-PARTY.md" | grep '^| ' | grep -v -e '^| ---' -e '^| 文件 |' -e '^| 组件 |'; }
+section 文件 | cut -d'|' -f2 | grep -o '`[^`]*`' | tr -d '`' | LC_ALL=C sort -u > "$TMPD/rows"
+(cd "$B/apps" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | LC_ALL=C comm -23 - "$TMPD/rows" > "$TMPD/norow"
+while read -r f; do fail "apps/$f has no row in THIRD-PARTY.md"; done < "$TMPD/norow"
+section 组件 | while read -r row; do
+  l=$(echo "$row" | awk -F '|' '{ print $(NF - 1) }' | grep -o '`LICENSES/[^`]*`' | tr -d '`') || true
+  if [ -z "$l" ]; then fail "a row of 组件 names no LICENSES/: $(echo "$row" | cut -c1-60)"
+  elif [ -z "$(ls -A "$B/$l" 2>/dev/null)" ]; then fail "$l (组件 $(echo "$row" | cut -d'|' -f2)) is not there or empty"; fi
+done
+echo "THIRD-PARTY.md: $(wc -l < "$TMPD/rows") files in rows, $(section 组件 | wc -l) components"
+
+# --- what the rebuilt programs' scripts pin --------------------------------------------------------------
+rows pin | while IFS="$tab" read -r c s vars; do
+  t=$(tc "$S/h5box" "$c")
+  for x in $vars; do
+    h=$(pin "$t/$s" "$x")
+    if [ -n "$h" ] && grep -q "^$h  upstream/" "$S/SHA256SUMS"; then echo "ok $c $s $x: $(grep "^$h  upstream/" "$S/SHA256SUMS" | cut -c67-)"
+    else fail "$c's $s pins $x=$h, which is no file under upstream/"; fi
+  done
+done
+
+# --- the wheels: sources, licence files, patches, the pure-Python ones ---------------------------------
+sources "$S/h5box" > "$TMPD/sources.tsv"
+awk -F '\t' '$7 != "-" && !seen[$5]++' "$TMPD/sources.tsv" | while IFS="$tab" read -r r c v k u h comp n l f; do
+  a=$S/upstream/$comp/${u##*/}
+  grep -qxF "$h  upstream/$comp/${u##*/}" "$S/SHA256SUMS" || { fail "$r ($c) pins ${u##*/} $h: not upstream/$comp/ with that sha256"; continue; }
+  licfiles "$a" "$f" > "$TMPD/lic"
+  [ -s "$TMPD/lic" ] || fail "LICENSES/$comp/: components.tsv lists no licence file"
+  while read -r m; do
+    licence "$a" "$m" | cmp -s - "$B/LICENSES/$comp/$(licpath "$m" "$a")" || fail "LICENSES/$comp/$(licpath "$m" "$a") is not $m of ${u##*/}"
+  done < "$TMPD/lic"
+done
+echo "wheels: $(awk -F '\t' '$7 != "-"' "$TMPD/sources.tsv" | cut -f5 | sort -u | wc -l) sources, $(awk -F '\t' '$7 == "-"' "$TMPD/sources.tsv" | cut -f5 | sort -u | wc -l) build tools"
+rows wheel | while IFS="$tab" read -r r c x; do
+  t=$(tc "$S/h5box" "$c")
+  for p in $(grep -o '\$here/[A-Za-z0-9_.-]*\.patch' "$t/wheels/$r.sh" | sed 's|^\$here/||' | sort -u); do
+    cmp -s "$t/wheels/$p" "$S/patches/$p" || fail "patches/$p is not $c's"
+  done
+  first=$(awk -F '\t' -v r="$r" '$1 == r { print; exit }' "$TMPD/sources.tsv")
+  [ "$(echo "$first" | cut -f4)" = pure ] || continue
+  u=$(echo "$first" | cut -f5)
+  w=$B/apps/wheels/${u##*/}
+  pub=$S/upstream/$(echo "$first" | cut -f7)/${u##*/}
+  [ -f "$w" ] || { fail "apps/wheels/ has no ${w##*/}"; continue; }
+  cmp -s "$w" "$pub" && continue
+  # The published wheel with build.sh's .pyc: the same files but RECORD, and only __pycache__/*.pyc besides.
+  rm -rf "$TMPD/a" "$TMPD/b" && mkdir "$TMPD/a" "$TMPD/b"
+  unzip -qq "$pub" -d "$TMPD/a" && unzip -qq "$w" -d "$TMPD/b"
+  if ! diff -r -x __pycache__ -x RECORD "$TMPD/a" "$TMPD/b" >/dev/null ||
+    [ -n "$(cd "$TMPD/b" && find . -path '*/__pycache__/*' ! -name '*.pyc')" ]; then
+    fail "apps/wheels/${w##*/} is neither ${pub##*/} nor it with .pyc added"
+  fi
+done
+
+# --- the crates of the Rust extensions -------------------------------------------------------------------
+awk -F '\t' '$4 == "rust" && $7 != "-" && !seen[$1]++ { print $1 "\t" $7 "\t" $5 }' "$TMPD/sources.tsv" | while IFS="$tab" read -r r comp u; do
+  [ -f "$S/rust/$r.crates.txt" ] || { fail "rust/$r.crates.txt is not there"; continue; }
+  lock "$S/upstream/$comp/${u##*/}" > "$TMPD/lock"
+  n=0
+  crates "$S/rust/$r.crates.txt" > "$TMPD/crates"
+  while read -r c v; do
+    sum=$(awk -v n="$c" -v v="$v" '$1 == n && $2 == v { print $3 }' "$TMPD/lock")
+    [ -n "$sum" ] || { fail "rust/$r.crates.txt: $c $v is not in ${u##*/}'s Cargo.lock"; continue; }
+    [ "$sum" != - ] || continue
+    n=$((n + 1))
+    [ "$(sha256sum < "$S/rust/crates/$c-$v.crate" 2>/dev/null | cut -c1-64)" = "$sum" ] || fail "rust/crates/$c-$v.crate is not there or not $sum"
+    [ -n "$(ls -A "$B/LICENSES/rust-crates/$c-$v" 2>/dev/null)" ] || fail "LICENSES/rust-crates/$c-$v/ is not there or empty"
+    grep -q "^$c$tab$v$tab$sum$tab" "$S/rust/crates/crates.tsv" || fail "rust/crates/crates.tsv has no row of $c $v"
+    awk -F '\t' -v c="$c" -v v="$v" -v r="$r" '$1 == c && $2 == v && index("," $4 ",", "," r ",")' "$B/LICENSES/rust-crates/crates.tsv" | grep -q . ||
+      fail "LICENSES/rust-crates/crates.tsv has no row of $c $v linked into $r"
+  done < "$TMPD/crates"
+  echo "$r: $n crates from crates.io, of $(wc -l < "$TMPD/crates") in rust/$r.crates.txt"
+done
+
+n=$(wc -l < "$fails")
 rm -rf "$T"
+[ "$n" -eq 0 ] || { echo "CHECK-FAILED: $n problems"; exit 1; }
 echo CHECK-DONE

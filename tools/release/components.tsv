@@ -1,0 +1,87 @@
+# What this release's program package has that the previous release's has not, beyond what stage.sh names
+# itself: the wheels of apps/wheels/ with the sources their recipes pin, and the sources that the rebuilt
+# programs' scripts pin. stage.sh lays the attachments out by it and writes the wheels' rows of THIRD-PARTY.md
+# and of the source attachment's README.md; check.sh checks the attachments against it. Tab-separated; a line
+# that starts with # is a comment, and no field is empty (- where there is nothing).
+#
+# wheel <recipe> <commit> <linked in besides the recipe's sources>
+#   A wheel of apps/wheels/ (one each): tools/toolchain/wheels/<recipe>.sh of the h5box commit that built it,
+#   or builds it byte for byte the same (THIRD-PARTY.md.in's 构建记录 has a row "wheels <commit>" that says
+#   which and how that is known); h5box-src/toolchain-<commit>.tar.gz of the inputs.
+# src <recipe> <url> <component> <name> <licence> <licence files>
+#   What a source that a recipe pins is (in sources, or its wheel when it is a pure-Python package): the first
+#   line whose two shell patterns match the recipe and the url. <component> is its directory under upstream/
+#   of the source attachment and under LICENSES/ of the package; - is a build tool, run on the build machine
+#   and not built into the wheel (the source attachment's README.md names them). The licence files are paths
+#   under a tarball's top directory (PKG-INFO: those its License-File lines name) or patterns of a wheel's
+#   members; they are copied into LICENSES/<component>/ as they are.
+# pin <commit> <script> <variables>
+#   A rebuilt program's sources: each variable that tools/toolchain/<script> of that commit sets to a sha256
+#   (x=<sha256>, x=${X:-<sha256>}, ARG x=<sha256>) must be the sha256 of a file under upstream/.
+
+wheel	numpy	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
+wheel	pandas	a8057c3	LLVM 的 libc++、libc++abi, compiler-rt builtins
+wheel	python-dateutil	a8057c3	-
+wheel	six	a8057c3	-
+wheel	pyyaml	a8057c3	compiler-rt builtins
+wheel	regex	a8057c3	compiler-rt builtins
+wheel	markupsafe	a8057c3	compiler-rt builtins
+wheel	pillow	66c5b9f	h5box 自己的代码, compiler-rt builtins
+wheel	lxml	66c5b9f	compiler-rt builtins
+wheel	kiwisolver	66c5b9f	LLVM 的 libc++、libc++abi、libunwind, compiler-rt builtins
+wheel	contourpy	66c5b9f	LLVM 的 libc++、libc++abi、libunwind, compiler-rt builtins
+wheel	jiter	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
+wheel	pydantic-core	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
+wheel	rpds-py	ac6362a	链接的 crate, Rust 标准库, h5box 自己的代码
+wheel	pydantic	ac6362a	-
+wheel	annotated-types	ac6362a	-
+wheel	typing-extensions	ac6362a	-
+wheel	typing-inspection	ac6362a	-
+
+src	*	*/numpy-*.tar.gz	numpy	NumPy	BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0	PKG-INFO
+src	*	*/pandas-*.tar.gz	pandas	pandas	BSD-3-Clause（捆绑件另有许可，见“说明”）	PKG-INFO LICENSES/NERI_SCHNEIDER_LICENSE
+src	*	*/python_dateutil-*.whl	python-dateutil	python-dateutil	Apache-2.0 AND BSD-3-Clause	*.dist-info/LICENSE
+src	*	*/six-*.whl	six	six	MIT	*.dist-info/LICENSE
+src	*	*/pyyaml-*.tar.gz	pyyaml	PyYAML	MIT	PKG-INFO
+src	*	*/yaml-*.tar.gz	libyaml	libyaml	MIT	License
+src	*	*/regex-*.tar.gz	regex	regex	Apache-2.0 AND CNRI-Python	PKG-INFO
+src	*	*/markupsafe-*.tar.gz	markupsafe	MarkupSafe	BSD-3-Clause	PKG-INFO
+src	*	*/pillow-*.tar.gz	pillow	Pillow	MIT-CMU	PKG-INFO
+src	*	*/libjpeg-turbo-*.tar.gz	libjpeg-turbo	libjpeg-turbo（libjpeg 的 API 库）	IJG	LICENSE.md README.ijg
+src	*	*/libpng-*.tar.xz	libpng	libpng	libpng-2.0	LICENSE
+src	*	*/freetype-*.tar.xz	freetype	FreeType	FTL（按 FTL 用，见“说明”）	LICENSE.TXT docs/FTL.TXT src/bdf/README src/pcf/README
+src	*	*/libwebp-*.tar.gz	libwebp	libwebp	BSD-3-Clause	COPYING PATENTS
+src	*	*/openjpeg/archive/*	openjpeg	OpenJPEG	BSD-2-Clause	LICENSE
+src	*	*/zlib-*.tar.xz	zlib	zlib	Zlib	LICENSE
+src	*	*/lxml-*.tar.gz	lxml	lxml	BSD-3-Clause（LICENSES.txt 列的部分另按各自的许可，见“说明”）	PKG-INFO doc/licenses/BSD.txt doc/licenses/elementtree.txt
+src	*	*/libxml2-*.tar.xz	libxml2	libxml2	MIT	Copyright
+src	*	*/libxslt-*.tar.xz	libxslt	libxslt、libexslt	MIT	Copyright
+src	*	*/kiwisolver-*.tar.gz	kiwisolver	kiwisolver	BSD-3-Clause	PKG-INFO
+src	kiwisolver	*/cppy-*.whl	cppy	cppy（头文件，编进扩展）	BSD-3-Clause	*.dist-info/LICENSE
+src	*	*/contourpy-*.tar.gz	contourpy	ContourPy	BSD-3-Clause	PKG-INFO
+src	contourpy	*/pybind11-*.whl	pybind11	pybind11（头文件，编进扩展）	BSD-3-Clause	*.dist-info/licenses/LICENSE
+src	*	*/jiter-*.tar.gz	jiter	jiter	MIT	PKG-INFO
+src	*	*/pydantic_core-*.tar.gz	pydantic-core	pydantic-core	MIT	PKG-INFO
+src	*	*/rpds_py-*.tar.gz	rpds-py	rpds-py	MIT	PKG-INFO
+src	*	*/pydantic-*.whl	pydantic	pydantic	MIT	*.dist-info/licenses/LICENSE
+src	*	*/annotated_types-*.whl	annotated-types	annotated-types	MIT	*.dist-info/licenses/LICENSE
+src	*	*/typing_extensions-*.whl	typing-extensions	typing-extensions	PSF-2.0	*.dist-info/licenses/LICENSE
+src	*	*/typing_inspection-*.whl	typing-inspection	typing-inspection	MIT	*.dist-info/licenses/LICENSE
+src	*	*/setuptools-*.whl	-
+src	*	*/setuptools_scm-*.whl	-
+src	*	*/vcs_versioning-*.whl	-
+src	*	*/meson-*.whl	-
+src	*	*/meson_python-*.whl	-
+src	*	*/pyproject_metadata-*.whl	-
+src	*	*/packaging-*.whl	-
+src	*	*/cython-*.whl	-
+src	*	*/versioneer-*.whl	-
+src	*	*/pybind11-*.whl	-
+src	*	*/maturin-*.whl	-
+
+pin	25fccdd	build-python.sh	python_sha256 openssl_sha256 sqlite_sha256 zlib_sha256 bzip2_sha256 xz_sha256 zstd_sha256
+pin	25fccdd	Dockerfile	LLVM_SRC_SHA256
+pin	a8057c3	build-tzdata.sh	tzdata_sha256 tzcode_sha256
+pin	a8057c3	build-infozip.sh	zip_sha256 zip_debian_sha256 unzip_sha256 unzip_debian_sha256 unzip_ubuntu_sha256
+pin	a8057c3	Dockerfile	LLVM_SRC_SHA256
+pin	66c5b9f	Dockerfile	LLVM_SRC_SHA256
