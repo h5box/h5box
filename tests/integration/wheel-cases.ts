@@ -37,6 +37,10 @@ export const RECIPES: Record<string, string> = {
   lxml: join(import.meta.dirname, '../../tools/toolchain/wheels/lxml.sh'),
   kiwisolver: join(import.meta.dirname, '../../tools/toolchain/wheels/kiwisolver.sh'),
   contourpy: join(import.meta.dirname, '../../tools/toolchain/wheels/contourpy.sh'),
+  cycler: join(import.meta.dirname, '../../tools/toolchain/wheels/cycler.sh'),
+  fonttools: join(import.meta.dirname, '../../tools/toolchain/wheels/fonttools.sh'),
+  packaging: join(import.meta.dirname, '../../tools/toolchain/wheels/packaging.sh'),
+  pyparsing: join(import.meta.dirname, '../../tools/toolchain/wheels/pyparsing.sh'),
 };
 
 /** The program package's wheel of each recipe's project: project -> file name; a project without one is missing. */
