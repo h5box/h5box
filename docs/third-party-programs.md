@@ -61,6 +61,9 @@ v0.3.0 的 GitHub release 带两个附件：`h5box-apps-<版本>.tar.gz`（`demo
   `infozip-zip-this-is-h5box-zip.patch`（照 unzip 的做法标明是 h5box 改过的构建，Info-ZIP 许可第 3 条；补丁里自有的部分 `Apache-2.0 OR MIT`，
   文件仍是 Info-ZIP 许可），两者在 `h5box-toolchain:w10` 上重编。上表的 `zip.wasm` 一行于是是“Info-ZIP zip 3.0 + Debian 3.0-16 的补丁、
   h5box 的版本行补丁”，`unzip.wasm` 一行不变。
+- 还没有发布的改动（续）：`python3.wasm` 在 `h5box-toolchain:d7l` 上重编（同一份源码与做法）：链入的 wali-musl 的登记表 256 格，一个进程能装
+  255 个库（[dynamic-loading.md](dynamic-loading.md) 的第 7 步；改的是 h5box 自己的 `wali-musl-dlopen.patch`，`Apache-2.0 OR MIT`，许可不变）。
+  组件与源码附件不变；这个 `python3.wasm` 要配同一版起的 dist（旧 dist 上它装不了扩展）。`python3-lib.tar.gz` 与 wheel 不变。
 - 还没有发布的改动（续）：程序包加一个目录 `wheels/`（盒里 Python 的 C 扩展包，[dynamic-loading.md](dynamic-loading.md) 的第 4 步；
   不是程序，`mkrootfs --wheels` 按清单装进镜像，见 [images.md](images.md) 的“Python 包”），每个 wheel 由
   `tools/toolchain/wheels/build.sh` 从钉了 sha256 的 sdist 在 `h5box-toolchain:w13` 上编出，扩展经 `tools/prepare-wasm.mjs` 预处理，

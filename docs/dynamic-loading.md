@@ -7,7 +7,8 @@
 > python-dateutil、six），再是带第三方 C 库的 Pillow 与 lxml，从钉死的 sdist 一条命令编成盒里 pip 能装的 wheel（`tools/toolchain/wheels/`），
 > `mkrootfs --wheels` 按清单把它们装进镜像，见“第 4 步”。第 5 步（C++ 异常：镜像 `h5box-toolchain:d6x`、`wali-c++ -fwasm-exceptions`，运行时的
 > 展开不再触发 C++ 的清理块，跨库抛接）也已做，见“第 5 步”。第 6 步也已做：Rust（PyO3、maturin）写的 jiter、pydantic-core、rpds-py 用同一个
-> 入口编成 wheel，连同纯 Python 的 pydantic 一族，见“第 6 步”。`prototypes/dynamic-loading/`
+> 入口编成 wheel，连同纯 Python 的 pydantic 一族，见“第 6 步”。第 7 步也已做：一个进程能装的库从 63 个放宽到 255 个（libc 的登记表 256 格，
+> 镜像 `h5box-toolchain:d7l`，`python3.wasm` 随之重编），旧 libc 编的程序照旧，见“第 7 步”。`prototypes/dynamic-loading/`
 > 剩下 Rust 与探测脚本，跑在产品的运行时上，怎样重跑见文末“重跑原型”。调研的数字来自工作站（LLVM 23.1.4 的 `h5box-toolchain:w10`，
 > Binaryen 132）与本机的 Node 22.23，除特别说明外都是 Node 宿主；第 2、3 步的数字写在各自一节。
 
@@ -31,10 +32,12 @@
   **numpy 2.5.5** 从 sdist 交叉编成 19 个侧模块，在 box 里 import、数组运算、`linalg`、`fft`、`random`、long double、线程、fork 都对，
   numpy 自己的测试跑过的子集全过（第 8 条、“第 4 步”；C++ 的 throw 由钉在版本上的补丁处理，Python 一层挡住了能走到它们的输入）。
   **pandas 3.1.1** 编成 45 个侧模块，两个钉在版本上的补丁（C++ 异常的容器声明、顶层的 `import ctypes`），各块原生代码在盒里都对；
-  一个进程 `import pandas` 之后装 54 个库（numpy 的 11 个在内），离每进程 63 个的上限还有 9 个（“第 4 步”的 pandas 一段）。
+  一个进程 `import pandas` 之后装 54 个库（numpy 的 11 个在内；“第 4 步”的 pandas 一段）。
   **Pillow 13.0.0** 与 **lxml 6.1.3** 连同各自的 C 库（libjpeg-turbo、libpng、FreeType、libwebp、OpenJPEG、zlib；libxml2、libxslt、zlib）编成 6 个、
   7 个侧模块，libjpeg、libpng 出错时的 longjmp 走 WebAssembly 异常（(ii)）；各自的测试子集在盒里没有失败，比原生多跳的都是缺的库与平台
-  差异，代码翻出的一处 `long` 比 `Py_ssize_t` 宽由补丁处理；四个包的扩展全部 import 是 66 个库，超过上限（常用的部分 60 个）。
+  差异，代码翻出的一处 `long` 比 `Py_ssize_t` 宽由补丁处理；四个包常用的部分是 60 个库，扩展全部 import 是 66 个（numpy、pandas
+  只供测试与少数功能用的扩展也逐个 import 是 76 个）。
+  **一个进程的库**（第 7 步）原来至多 63 个，现在 255 个：libc 的登记表 256 格，运行时按登记表里的格数办事，旧 libc 编的程序仍是 63 个。
   把扩展静态编进解释器的退路既更大、又比侧模块慢（第 12 条）。
 - **C++ 异常**（第 5 步已做）：`wali-c++ -fwasm-exceptions` 编的程序与库按类型抛接，跨库也对（各库的 type_info 按名字比，异常标签
   由装载器统一成一个）；execve、longjmp、退出时运行时用陷阱造出来的错误对象展开，C++ 的析构函数不跑（同 Linux）；pybind11 的扩展能用。
@@ -109,6 +112,8 @@ int h5box_dlclose(int index);                               // 只减引用计�
   布局没改，运行时对 libc 不读的几个字段另有用法：每项的 `pad` 记内核给的内容 id（下文“内核持有库”），`hash` 的低 16 位记它成为
   `RTLD_GLOBAL` 的名次（0 是不是）、高 16 位记它装的时候已发出的名次数，登记表的 `pad` 记已发出多少个名次（下文“运行时一侧”的解析）；
   登记表的 `ack` 当提交第 0 项的锁（`dlsym` 不持 libc 的锁，也可能要提交它）；每线程一格的 `threads[]` 不用（线程的握手在内核里，见“线程”）。
+  格数是 libc 编进去的 `H5BOX_DL_MAX_LIBS`（d7l 起 256，之前 64，第 0 项是主程序），记在登记表的 `max_libs`；运行时按它与 `max_threads`
+  算出各项在哪、满没满，所以两种 libc 编的程序都照各自的格数用（第 7 步）。
 - **构造函数在 C 里跑**：导入返回之后，libc 按登记顺序调各新库的 `__wasm_call_ctors`（经表下标的普通调用），在程序自己的调用栈上，
   所以构造函数里 fork、setjmp 与别处无异。dlopen 持一把递归锁（构造函数里可以再 dlopen）；w13 起 fork 也持这把锁（`__ldso_atfork`，
   见“fork、execve、检查点”）。
@@ -343,7 +348,7 @@ dlopen 并把 `lib_square` 的指针交给它们；B 得 49、S 得 81、A 得 9
   `ENOMEM`，文件系统的用量不变也挡得住（`dltest refill`：每次 4 MiB，命令上限 20 MiB 时装 3 个后失败；原来装满 63 个、252 MiB 才停）。
 - **不计入的**：编好的 `WebAssembly.Module`（引擎的代码空间）与 JS 一侧的登记，同主程序的模块一样不计。
 - **dlclose 不卸载**：musl 自己的 `dlclose` 也不卸载；WebAssembly 里实例的函数仍在别的线程的表里、可能还在栈上，卸载要所有线程配合，
-  得不偿失。只减引用计数，`RTLD_NODELETE` 等于默认行为。
+  得不偿失。只减引用计数，`RTLD_NODELETE` 等于默认行为。登记表的格子也不还：同一个文件再开得到原来那项，不同的文件一直装下去会满（第 7 步）。
 
 ### 7. CPython
 
@@ -499,7 +504,7 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
 
 - 只信 `WebAssembly.Module` 的校验：模块字节由引擎完整校验，装载器自己读的只有 `dylink.0` 与段头（`dylink.ts` 每个长度、LEB 都查边界，
   `memorySize` ≤ 1 GiB、`tableSize` ≤ 2^20、对齐 ≤ 2^16、名字 ≤ 4096 字节）；文件 ≤ 256 MiB（`file too large`）；路径 < 256 字节
-  （`path too long`）；依赖 ≤ 15、嵌套 ≤ 16 层（`libraries need each other more than 16 deep`）；库 ≤ 63 个（`more than 63 libraries are loaded`）。
+  （`path too long`）；依赖 ≤ 15、嵌套 ≤ 16 层（`libraries need each other more than 16 deep`）；库 ≤ 255 个（`more than 255 libraries are loaded`；d7l 之前的 libc 编的程序 ≤ 63 个，第 7 步）。
   线程个数不受登记表限制（产品里握手在内核）。这些上限 `tests/integration/dl.test.ts` 逐个碰到。
 - 资源：每个库的内存从 `mmap` 来（受上限），表的增长有 `tableSize` 的上限；编译在调 dlopen 的线程里同步做（大库会卡住这个线程，
   但不卡内核）。编好的模块由内核持有、按内容 id 发给之后的线程与进程（“设计”的“内核持有库”）。
@@ -543,6 +548,7 @@ box 里第一次 1,609 ms，之后 320 ms（第一次多的是读 8 MB 的库与
 | 4 wheel 的构建与发布（regex、markupsafe、PyYAML、numpy、pandas、Pillow、lxml 已做，见下） | `tools/toolchain/wheels/`（每包一个配方：钉版本与 sha256、从 sdist 交叉编译、侧模块预处理、打 wheel）；`tools/wheels.mjs`（校验、重打、静态索引）；`mkrootfs --wheels` 按清单装进镜像（分发方式已定，镜像的 `pip.conf` 不加索引） | 每个包在 box 里装好后跑一小段它自己的用法（numpy 的 `np.test()` 子集等） | 纯 C 的包每个 0.5 天；numpy 2–3 天；pillow、lxml 各 1–2 天（带第三方 C 库）；pandas 见“各包在哪一步之后可用” |
 | 5 C++ 异常（已做，见下） | 镜像加带 WebAssembly 异常的 libc++abi、libunwind（PIC 一份）；`wali-c++` 的 `-fwasm-exceptions` 模式；execve 与 longjmp 的展开不再触发清理块（陷阱错误对象，或 exec 换 Worker，先在三种浏览器上试） | `cxxexc` 在三种浏览器里：抛接全过、exec 时不跑旧映像的析构函数；pybind11 写的小扩展 import 成功 | 3–4 天 |
 | 6 Rust 扩展（已做，见下） | maturin/PyO3 的交叉编译配方（`side-target.json`、`PYO3_CROSS_LIB_DIR`）；panic 先 abort | pydantic-core、jiter 在 box 里 import 并跑一段验证 | 2–3 天 |
+| 7 一个进程 255 个库（已做，见下） | `patches/wali-musl-dlopen.patch`（登记表 256 格）；`src/runtime/dl.ts`（格数从登记表读、重放时表一次长够）；`src/kernel/dl.ts`（留给下一个进程的库 256 份）；重编 `python3.wasm` 与 `dltest.wasm` | 200 个以上的库各调一次、线程与 fork 照用、第 256 个被拒；四个包的扩展全部 import；旧 libc 编的程序仍是 63 个 | 1 天 |
 
 ### 第 1 步：工具链（已做）
 
@@ -753,8 +759,8 @@ plain 与 Asyncify 两种）。
 
 已知的限制：
 
-- 库个数：一个进程至多 63 个（第 11 条）；第 64 个 `import` 得 `ImportError: … more than 63 libraries are loaded`，解释器与已装的模块照常
-  （`python-ext-cases.ts` 的 `PY_EXT_MANY`）。numpy 一个包就有十几个 `.so`。
+- 库个数：一个进程至多 255 个（第 7 步起；之前 63 个，第 11 条）；再 `import` 得 `ImportError: … more than 255 libraries are loaded`，
+  解释器与已装的模块照常（`python-ext-cases.ts` 的 `pyExtMany`）。numpy 一个包就有十几个 `.so`。
 - 每个线程、每个库一份实例与 TLS（“设计”的“线程”）：线程多、扩展多时内存与新线程的启动按乘积涨；扩展自己起的线程同样先重放。
 - 扩展的帧在栈上时 fork：默认的 (ii) 得 `ENOSYS`（回调里的 `os.fork()`、在扩展的回调里起 `subprocess`）；要的包用 (i)。
 - 跳板只盖上表的调用点；每次经跳板调扩展的函数多一次 JS 往返。别处类型不对的函数指针仍会陷入。
@@ -896,7 +902,7 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 | WebKit（工作站，只作记录） | pip 装（13.6 s）：332 / 170 ms；镜像里装好：3,410 / 462 ms，整个进程 3,907 / 759 ms | 同上 |
 
 - `import numpy` 之后进程里装了 2 个库（`_multiarray_umath` 与 `_umath_linalg` 之外的都是用到时才装：用过 `linalg`、`fft`、`random`
-  后 12 个），numpy 全部 19 个也离每进程 63 个的上限远。
+  后 12 个），numpy 全部 19 个也离每进程的上限（那时 63 个，第 7 步起 255 个）远。
 - 镜像路取了多少（`python3 -c pass` 之后）：第一次 `import numpy` 44–45 个请求、约 5.04 MiB，之后 0（三家相同）。启动到 shell：请求 2 个
   0.91 / 0.92 MiB、第一个请求 `bytes=0-262143`，带不带 numpy 都一样（索引 77,662 字节，原来 60,993，都在第一块里）；用时（不带 / 带）
   Chromium 132 / 131 ms、Firefox 351 / 226 ms、WebKit 164 / 119 ms，本机 Chromium 137 / 145 ms：在起伏之内。
@@ -947,7 +953,7 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
 - **库数**：一个进程 `import pandas` 之后装 54 个库（pandas 43 个，numpy 11 个：`import numpy` 自己的 2 个加 `random` 的 9 个），跑完
   `check()` 也是 54；`read_sas` 再加 `sas`、`byteswap`，`numpy.fft` 再加 1 个，是 57；两个包除去 numpy 只供测试的 6 个（`_multiarray_tests`、
   `_umath_tests`、`_simd` 等）一共 58 个，离 63 还有 5 个。两个包的 64 个扩展逐个 import，第 64 个（这一轮是 `pandas._libs.sas`）得
-  `ImportError: … more than 63 libraries are loaded`，解释器照常（`wheels.test.ts`）。所以没有放宽上限。
+  `ImportError: … more than 63 libraries are loaded`，解释器照常（`wheels.test.ts`）。那时没有放宽上限；第 7 步之后 64 个都装得下。
 - **数字**（Node 是本机，浏览器是工作站的回归一道里的 `46-wheels`；镜像里装了 numpy、pandas、python-dateutil、six；`import pandas` 在
   解释器里量；VmSize 是 import 后）：
 
@@ -1066,7 +1072,7 @@ numpy 自己的测试（pytest 9.2.0、hypothesis 6.155.7 离线装进盒里；�
   - 库数：`import PIL.Image` 装 1 个（`_imaging`），用到 `ImageFont`、WebP 是 3 个，连 `ImageMath`、`ImageMorph` 5 个；`from lxml import etree`
     2 个（`etree` 与它 import 的 `_elementpath`），加 `objectify` 3 个，七个全 import 7 个。和 numpy、pandas（54）一起：常用的部分是 60 个；
     两个包其余的五个模块装到第 63 个为止，再 import 的得 `ImportError: … more than 63 libraries are loaded`，解释器照常（`wheels.test.ts`）。
-    四个包的扩展全部 import 是 66 个，超过上限（“要拍板的事”第 7 条）。
+    四个包的扩展全部 import 是 66 个，超过那时的上限（“要拍板的事”第 7 条）；第 7 步之后都装得下。
   - 同样的输入编进两个不同的输出目录，两个 wheel 都逐字节相同（Pillow `fd455cd8…e526`、lxml `1955068f…e758`）。
 
 **wheel 里的 `.pyc`（默认带）**：`build.sh` 的 `c` 步用构建机的 Python（与盒里同为 3.14.10，字节码相同）把 wheel 里的模块编成
@@ -1348,6 +1354,65 @@ Firefox 314/7：第一分片的 Vim 一步 30 s 内没见到 Vim 的画面（平
 没做的：orjson（许可含 MPL-2.0，C 部分要另给 cc 的目标设置）、cryptography（还差 cffi、libffi 与 OpenSSL，见“各包在哪一步之后可用”）；
 jsonschema 一族的配方（纯 Python，照 `six.sh` 加即可）；带 C 代码的 crate（cc crate 不认得侧模块的目标名，三个包都没有）；panic=unwind。
 
+### 第 7 步：一个进程 255 个库（已做）
+
+一个进程能装的库从 63 个放宽到 255 个：numpy、pandas、Pillow、lxml 一起 import 是 66 个，连两个包只供测试与少数功能用的扩展逐个 import 是
+76 个（Pillow 的 `_imagingtk` 除外：它是给 `ImageTk` 的，盒里没有 tkinter），在重编的 `python3.wasm` 里都装得下。
+
+- **做法：表仍是静态的，格数由登记表自己说**。`patches/wali-musl-dlopen.patch` 的 `H5BOX_DL_MAX_LIBS` 64 → 256（镜像
+  `h5box-toolchain:d7l`），布局与版本（1）不变。登记表本来就记着 `max_libs`、`max_threads`，各项的位置是这两个数的函数（线程格在前）；运行时
+  原来要求两者都是 64、否则当作没有登记表，现在读出这两个数来定位各项、判断满没满（`src/runtime/dl.ts`，`max_libs` 取 2–65536：
+  `RTLD_GLOBAL` 的名次只有 16 位）。旧 libc 编的程序（64 格：`apps-d6` 与已发布程序包的 `python3.wasm`、夹具 `musl-dl.wasm`、`cxxdl.wasm`，
+  专门留的 `dlcap-reg64.wasm`）在新运行时上照旧，到 63 个为止。不升登记表的版本：升了旧运行时一样不认（下一条），新运行时还得认两个版本，
+  布局又没变。
+- **新 libc 的程序放到旧运行时上**：旧运行时见到 256 格的登记表当作没有，每个 `dlopen` 都失败，`dlerror` 是“dynamic loading is not set up
+  in this program (link it with wali-cc -rdynamic)”（`dltest lots` 先这样失败：`lots: 0 loaded; then …`）；Python 是 import 扩展时的
+  `ImportError`，解释器与标准库照常。所以带新 `python3.wasm` 的程序包要配这一版起的 dist；旧程序包配新 dist 照常（63 个）。
+- **为什么 256 格、静态**（数字是 `dltest lots`：装 N 个 `libbasic.so` 的副本；工作站 Node 22.23，限 16 个线程，每个 N 三轮，“之后”是
+  同一批文件在新进程里、模块从内核来）：
+  - 每个能装库的程序：登记表 24,608 → 95,264 字节（+70,656），都是零：链接产物大 70,658 字节（`python3.wasm` 14,180,458 → 14,251,116），
+    预处理后 Binaryen 的 memory-packing 把零去掉，只大 2 字节（20,730,826 → 20,730,828）；初始内存 85 → 86 页，每个进程多 64 KiB，fork
+    多复制的这 70 KB 量不出来。
+  - dlopen、起线程、fork 的代价随**装了几个**涨，与格数无关（运行时只在找“已装过的同一路径”时扫已提交的项）；按需长的表要升版本、
+    libc 与运行时各多一套分配与搬迁（句柄就是表项的地址），省下的 70 KB 不值。
+  - 起线程、fork 的子进程都要把每个库实例化一遍（“设计”的“线程”），所以随库数线性涨，而且每个比前一个略贵：Node 22 的 V8 里用到函数表的
+    实例越多、表越长，`new WebAssembly.Instance` 与 `Table.grow` 越慢（小基准：一张表 256 个实例时每次 grow 0.19 ms、实例化 0.31 ms，
+    64 个时 0.07、0.12 ms）。重放原来每个库长两次表，现在先一次长够（`growFor`）；下表箭头前后是改之前、之后。Chromium 153 比 Node 22 快（下文）。
+
+| N（libbasic.so 的副本） | 0 | 63 | 128 | 200 | 255 |
+| --- | --- | --- | --- | --- | --- |
+| dlopen 最后一个，“之后”（第 1 个含第 0 项：1.7–3.2 ms） | — | 0.40–0.49 ms | 0.68–0.88 ms | 0.89–1.05 ms | 0.86–0.96 ms |
+| 起一个线程并 join（每次表长两次 → 一次长够） | 2–3 ms | 22–23 → 14–18 ms | 49–57 → 41–49 ms | 90–111 → 68–72 ms | 120–137 → 109–121 ms |
+| fork、子进程调遍各库、退出、wait（同上） | 3–5 ms | 19–25 → 16–20 ms | 51–57 → 37–40 ms | 85–102 → 84–86 ms | 145–174 → 109–130 ms |
+| 进程的 VmSize | 2,528 kB | +447 kB | +913 kB | +1,430 kB | +1,824 kB |
+
+  每个库约 7.2 kB 的 VmSize：数据的一页与内核持有的 3.2 KB 文件（“内核持有库”）；JS 一侧每个线程每个库一份实例，不计。第一次装（要编）
+  的 dlopen 第 63、200、255 个是 0.7、1.1–1.5、1.05–1.27 ms。本机的 Chromium 153（`78-dl`）：第 1、63、200、255 个 11.9、0.57、2.14、
+  1.10 ms，255 个库时起线程 71 ms（没有库 18 ms）、fork 50 ms（19 ms），这一步共 675 ms。
+- **线程格**（`H5BOX_DL_MAX_THREADS` 64）：libc 与运行时都不用（握手在内核里，“设计”的“线程”），第 65 个线程与前面的无异：`many` 用 66 个
+  线程在等时 dlopen、都调到了新库（第 2 步起），`lots` 里一直等着的线程追上 255 个库。没改：改它要动布局，只省 1 KB。
+- **内核**：没有进程持有的库原来留 64 份，装了 64 个以上的进程退出后，下一个进程再装要重读重编一部分；改成 256 份（字节仍 ≤ 64 MiB，
+  18 个 wheel 的 85 个扩展共 38.7 MB）：两个进程先后装同样的 255 个库，第二个一个也不编（原来又编了 383 次）。别处没有按个数卡的：
+  `dl_sync` 不按线程登记，持有的内容按字节记账，函数表没有上限（`--growable-table`；255 个小库时约 1.3 万格）。
+- **`dlclose` 不腾格子**（第 6 条：不卸载）：同一个文件关了再开得到原来那项，不多占；关掉 255 个之后第 256 个仍被拒（`lots`）。所以反复
+  装卸**不同**的文件会把表用完，一直开着的程序（Python 不关扩展）碰不到。腾格子要先能卸载（各线程的实例与表格、可能还在栈上的帧），不做。
+- **工具链镜像 `h5box-toolchain:d7l`**（id `sha256:cd2700ef9d0f…`，1.69 GB；LLVM、UAPI 有缓存时 83 秒）：sysroot 的 2,968 个文件只有
+  `libc.a` 不同（带异常、位置无关的几份 libc++ 也重编了，逐字节相同）；不调 dlopen 的程序与 d6x 编的逐字节相同（`tests/programs/musl/hello.c`
+  54,862 字节、sqlite3 2,261,459 字节）；`check-dl.py` 全过。Rust 镜像不重建：侧模块不带 libc（jiter、pydantic-core、rpds-py 的扩展里
+  没有登记表的导出、导入，也没有它的魔数），`tests/programs/dl/` 的 22 个 C/C++ 库在 d7l 上重编与 w13 编的逐字节相同。
+- **`python3.wasm`**（d7l 上、d5 的做法与源码目录，编 59 秒、预处理 191 秒）与 `apps-d6` 里的比：导入导出相同；19,506 个函数里 12,467 个
+  相同，其余 6,752 个只差地址：35,835 处常量与访存偏移大 70,656（登记表之后的数据整体后移），2 处是 libc 的 63 → 255（`h5box_dl.c` 对
+  句柄的检查），1 处是一个后移的地址乘 1103515245（musl 的 malloc 没有 `AT_RANDOM` 时拿地址做种子）；226 个全局变量的初值大 70,656；
+  3,178 个数据段里 996 个不同，差的 8,445 个字是后移的地址，余下一处是登记表的 `max_libs` 64 → 256。`python3-lib.tar.gz`、
+  `python3-dev.tar.gz` 逐字节相同，18 个 wheel 不重编。速度不变（同一个 box 轮流 3 轮取最好，`apps-d6` / d7l）：`-c pass` 28.0 / 27.4 ms，
+  fib(25) 17.0 / 17.5，json 66.6 / 65.9，re 50.0 / 51.5，sort 200k 10.0 / 9.7 ms。
+- **测试**：`dl.test.ts` 的 `lots`（共用用例，浏览器 `78-dl` 也跑）：255 个库各调一次、各有各的数据，一直等着的线程、新起的线程、fork 的
+  子进程都调得到，第 256 个被拒、进程照常，`dlclose` 之后仍被拒；`dlcap-reg64.wasm`（d6x 编、64 格）装 64 个 `libver1.so` 的副本，到 63 个
+  为止；第二个进程一个也不编。`python-ext-cases.ts` 的 `pyExtMany` 与 `wheels.test.ts` 的两条库数用例按程序包里解释器的格数断言
+  （`registryEntries` 从程序的数据里读）：新解释器 255 个 h5ext 的副本之后 `ImportError`，四个包全部装得下；`apps-d6` 的解释器照旧 63 个。
+  带登记表的夹具：`dltest.wasm` 在 d7l 上重编（加了 `lots`）；`musl-dl.wasm`（w13）、`cxxdl.wasm`（d6x）不重编，它们测的与格数无关，
+  留着也是旧 libc 程序在新运行时上照常的证据。
+
 ### 各包在哪一步之后可用
 
 | 包 | 用到什么 | 哪一步之后 | 说明 |
@@ -1388,11 +1453,9 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
    （“第 4 步”的 pandas 一段）。现在 `zic -b fat`（Debian 的做法），每个文件再带一份 32 位的转换表：2026f 在 `h5box-toolchain:w10` 上编，
    时区文件 353,326 → 552,152 字节（602 个，名字不变），`tzdata.tar.gz` 114,476 → 178,811 字节；dateutil 到 2037 年都对（2038 年起又成了
    标准时间，32 位的表到头），musl、标准库 zoneinfo 照旧（userland 的 `date` 与时区用例、Python 的用例都过）。程序包 `w10/apps-d5.tgz` 带着。
-7. **一个进程 63 个库**：numpy、pandas、Pillow、lxml 的扩展全部 import 是 66 个，超过每进程 63 的上限（登记表 64 格，第 0 项是主程序）；
-   常用的部分（pandas 与 numpy 的 54 个，`PIL.Image`、`ImageFont`、WebP 的 3 个，`lxml.etree`、`objectify` 的 3 个）是 60 个。可选：照现在
-   （超出的那个 import 得 `ImportError`，解释器照常）；lxml 的 `builder`、`sax`、`_elementpath`、`html.diff`、`html._difflib` 是 Cython 编的
-   Python 模块、wheel 里也带着 `.py`，不编它们（或 Pillow 盒里用不上的 `_imagingtk`）能省 5–6 个，代价是这几个模块慢些；放宽上限要改
-   libc 的登记表（wali-musl 的补丁、换工具链镜像、重编 python3）与运行时（`src/`）。没改，待定。
+7. **一个进程 63 个库**（已定，第 7 步做了）：numpy、pandas、Pillow、lxml 的扩展全部 import 是 66 个，超过原来每进程 63 的上限（登记表
+   64 格，第 0 项是主程序；常用的部分 60 个）。没走“不编 lxml 那几个 Cython 模块”的省法（只省 5–6 个、那几个模块变慢），放宽了：libc 的
+   登记表 256 格（镜像 `h5box-toolchain:d7l`、重编 `python3.wasm`），运行时按登记表里的格数办事，一个进程 255 个库；旧 libc 编的程序仍是 63 个。
 8. **中文、韩文编码的写出**（已定，11-21：先照现在）：musl 的 iconv 只把 GBK、GB18030、Big5、EUC-KR 转成 Unicode、不反过来，lxml 的 `tostring(encoding="GBK")`
    与 `XMLParser(encoding="GBK")` 得 `LookupError`（读带声明的文档照常，写可以经 Python 的编解码）。可选：照现在；带 GNU libiconv
    （LGPL-2.1，要随 release 给对应源码，规则是能不用就不用）；给 wali-musl 补这几种编码的写出方向（改 libc、换镜像）。都没做。
@@ -1418,7 +1481,8 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   target-lexicon 解析（第 6 步）。升级 maturin、PyO3 时先编一遍：标签不对、扩展不是侧模块，`wheels.mjs check` 当场拦下。
 - **性能**：位置无关代码经 GOT 与导入调用 libc，比静态链接慢一些（SQLite 侧模块比编进主程序慢 4–13%，第 3 条）；过 Asyncify 的再慢 68–76%。
 - **每个线程每个库一份实例与 TLS**：线程多、库多（numpy 有十几个 `.so`）时内存与装载时间随之乘上去；每个新线程要重放全部库（原型里在线程起来时同步编译，
-  产品里由内核下发编好的模块）。
+  产品里由内核下发编好的模块）。上限放到 255 个之后更显：工作站 Node 里装着 255 个小库时起一个线程约 110–120 ms、fork 约 110–130 ms，
+  而且每个库比前一个略贵（Node 22 的 V8 实例化与长表都随用这张表的实例数变慢，第 7 步）；Python 的 `subprocess` 每次 fork 都付这笔。
 - **跨模块的 C++**：`-Bsymbolic` 让每个库用自己的内联函数与 typeinfo 副本；带异常的那套按名字比 type_info，跨库的 `dynamic_cast`、按类型
   接异常都对（第 5 步），不带异常的仍按地址比（跨库的 `typeid` 相等会不成立）。每个 C++ 库带一份 libc++（约 50 KB 起，带异常的约 250 KB 起）
   或共用 `libc++.so`；各份 libc++abi 各有自己的“当前异常”（线程局部），在一个库的 catch 块里调另一个库的函数做 `throw;` 找不到要重抛的
@@ -1460,6 +1524,10 @@ python-dateutil、six 不在表里：纯 Python，什么平台都能装（配方
   没跑；lxml 的 `test_css`（要 cssselect）、`test_http_io` 没跑。libjpeg-turbo 不带 SIMD 比原生慢多少没单独量（只有 4096² 那一项的总数）。
 - **pydantic 的测试集与 pydantic-core 里的 panic**：pydantic 跑了 18 个模块（“第 6 步”），另 55 个没跑；pydantic-core 里能 panic 的地方
   （`unwrap`、`py-clone` 的克隆）没逐处查，只知道两个包的测试走不到。
+- **装着很多库时 Firefox、WebKit 里起线程与 fork 的用时**：只量了 Node 与本机的 Chromium（第 7 步）；Node 22 的 V8 每个实例化与长表随用这张
+  表的实例数变慢、Chromium 153 快得多，是不是新版 V8 改了函数表的做法没核对，另两家没量。
+- **`import PIL._imagingtk`**：新旧解释器都以 SIGSEGV 结束（函数签名不符，陷在解释器里），与库数无关；Pillow 只在 `ImageTk` 里、先 import
+  tkinter 之后才 import 它，盒里没有 tkinter，碰不到。哪一处调用没查。
 
 ## 重跑原型
 

@@ -52,7 +52,17 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:d6x`
+### 现在的镜像：`h5box-toolchain:d7l`
+
+工作站上的标签是 `h5box-toolchain:d7l`（id `sha256:cd2700ef9d0f…`，1.69 GB）。它在 d6x（下一节）上只改了 `patches/wali-musl-dlopen.patch` 一处：
+登记表 `__h5box_dl_registry` 从 64 格到 256 格（`H5BOX_DL_MAX_LIBS`），一个进程能装 255 个库（[dynamic-loading.md](dynamic-loading.md) 的
+“第 7 步”；运行时按登记表里记的格数办事，旧镜像编的程序仍是 63 个）。登记表 95,264 字节、都是零，`-rdynamic` 的程序链接产物大 70,658 字节，
+预处理后几乎不变（memory-packing 去掉零）。sysroot 的 2,968 个文件只有 `libc.a` 与 d6x 的不同（带异常、位置无关的几份 libc++ 随之重编，
+逐字节相同）；不调 dlopen 的程序两个镜像编出来逐字节相同（`tests/programs/musl/hello.c`、sqlite3）；`check-dl.py` 全过。LLVM、UAPI 有缓存时
+构建 83 秒。在它上面编的：`python3.wasm`（Python 一节）、`tests/programs/dl/dltest.wasm`；侧模块不带 libc，在哪个镜像上编都一样
+（`tests/programs/dl/` 的库重编逐字节相同），已发布的程序、wheel 与 Rust 镜像（`h5box-toolchain-rust:w12`）不重编不重建。
+
+### `h5box-toolchain:d6x`
 
 工作站上的标签是 `h5box-toolchain:d6x`（id `sha256:19914380edf2…`，1.69 GB）。它在 w13（下一节）上只加了 C++ 异常（上文“C++”，
 [dynamic-loading.md](dynamic-loading.md) 的“第 5 步”）：libc++ 那个阶段多编两份带 WebAssembly 异常的 libc++、libc++abi、libunwind（静态的
@@ -143,7 +153,7 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`、`d7l`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -205,7 +215,8 @@ npm run build   # 重新生成 demo/rootfs.h5img
 ## 共享库（动态装载）
 
 w12 起镜像能编侧模块（程序用 `dlopen()` 装的 `.so`）和能装侧模块的主程序，做法与 Linux 上一样；w13 起 fork 与 dlopen
-同时发生也不出事（见上）。box 里的装载器是 `src/runtime/dl.ts`（[dynamic-loading.md](dynamic-loading.md) 的第 2 步）。
+同时发生也不出事（见上）；d7l 起一个进程能装 255 个库（之前的镜像编的程序 63 个）。box 里的装载器是 `src/runtime/dl.ts`
+（[dynamic-loading.md](dynamic-loading.md) 的第 2 步）。
 
 ```sh
 wali-cc -O2 -fPIC -c ext.c && wali-cc -shared -o libext.so ext.o               # C 的侧模块
@@ -539,7 +550,10 @@ box 里进程之间不共享内存，要 WAL 时保持回滚日志，独占锁�
 12,468,400 字节（`48c95017…c75ac5f`）；加了 bz2、lzma、zstd 之后（同一镜像、同一目录）链接产物 13,284,397 → 14,180,458 字节，
 预处理后 20,730,826 字节（多 5.3%，sha256 `d736a15b…5efeec2c`），`python3-lib.tar.gz` 12,469,093 字节（`2c4874c0…14d55d02b`，只差
 sysconfig 数据）；`python3-dev.tar.gz` 只差 sysconfig 数据与 `config-3.14-*/` 里的模块清单，头文件不变，编好的 wheel 不用重编（五个包的
-`check()` 在新解释器上都过）。之前发布的静态产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
+`check()` 在新解释器上都过）。一个进程能装 255 个库的那份（登记表 256 格，[dynamic-loading.md](dynamic-loading.md) 的“第 7 步”）在
+`h5box-toolchain:d7l` 上、同一目录编出：预处理后 20,730,828 字节（sha256 `13fd62bf…ff35d1b3`），与上一份只差登记表之后的数据地址（后移
+70,656 字节）与 libc 里的格数；`python3-lib.tar.gz`、`python3-dev.tar.gz` 逐字节相同，wheel 不用重编。
+之前发布的静态产物在 `h5box-toolchain:w5` 上编出，源码目录是 `/work/src-w5`（`PYTHON_SRC`；这个路径写进了
 库里的 sysconfig 数据，换个目录 `python3-lib.tar.gz` 就差这几处）。在同一镜像、同一目录上用改动前的脚本原样重编，预处理后的
 `python3.wasm`（sha256 `93e70aba…0d72923`）与 `python3-lib.tar.gz`（`a1e87b3b…4a9249c`）都逐字节相同；只加 SQLite 这一处改动，
 两次构建相同：`python3.wasm` 预处理后 18,938,272 字节（多 4,676 字节），sha256 `93ca1637…0c6c0a24e`，`python3-lib.tar.gz` 不变。

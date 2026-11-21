@@ -176,8 +176,10 @@ node tools/mkrootfs.mjs box.h5img --apps h5box-apps --wheels pydantic,pydantic-c
   报错、退出码 1，不留到盒里才发现；两个包有同一个文件、名字在 `wheels/` 里没有或有几个、镜像里没有 Python，也是错误。包要的别的包
   （`Requires-Dist`，带条件的按盒里的环境算：pandas 要 numpy 写成 `python_version >= "3.14"` 的条件，`tzdata` 只在 win32、emscripten
   上要）镜像里没有时警告：pip 会去取，镜像只装点了名的。
-- 一个进程至多装 63 个库（[dynamic-loading.md](dynamic-loading.md) 的第 11 条）：numpy 与 pandas 54 个，Pillow 常用的 3 个（全部 5 个），
-  lxml 常用的 3 个（全部 7 个）；四个包一起常用的部分 60 个，它们的扩展全部 import 是 66 个，超出的那个 `import` 得 `ImportError`。
+- 一个进程至多装 255 个库（[dynamic-loading.md](dynamic-loading.md) 的第 7 步；`h5box-toolchain:d7l` 之前编的 `python3.wasm`，如
+  `apps-d6.tgz` 及以前的程序包里的，63 个）：numpy 与 pandas 54 个，Pillow 常用的 3 个（全部 5 个），lxml 常用的 3 个（全部 7 个）；四个包
+  一起常用的部分 60 个，扩展全部 import 是 66 个；超出的那个 `import` 得 `ImportError`。带新 `python3.wasm` 的程序包要配同一版起的 dist：
+  旧 dist 上它 import 不了任何扩展（“dynamic loading is not set up in this program”）。
 - 没有 `--wheels` 时镜像不变：与加这个选项之前的 mkrootfs 对同一个程序目录打出的镜像逐字节相同。
 - pandas 的时区读系统的 `/usr/share/zoneinfo`（程序包的 `tzdata.tar.gz`；整个目录进镜像时就有，用 `--programs` 挑程序时把 `tzdata` 写上），
   不要 tzdata 包。python-dateutil 的 `tz.gettz()`（pandas 的 `"dateutil/…"` 时区）也读这份数据：`tzdata.tar.gz` 是 `zic -b fat` 编的，
