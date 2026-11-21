@@ -1305,6 +1305,7 @@ Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `EN
   | Node：`import matplotlib.pyplot`（第一次含建字体缓存约 0.85 s） | 3,056–3,154 / 1,252–1,493 ms（纯 Python 的包加 `.pyc` 之前第一次 3,755–3,970 ms，写 74 个 `.pyc`）；VmSize 52,644 kB（第一次 54,092 kB） |
   | Node：第一次画图存 PNG（320×240） | 214–346 ms，再存一次 100–142 ms |
   | Chromium（本机，`46-wheels.mjs`，纯 Python 的包加 `.pyc` 之前） | `import matplotlib.pyplot` 4,228 / 1,306 ms，PNG 467 / 258 ms（整个进程 4,885 / 1,774 ms）；第一次取 126 个请求、16.78 MiB；启动到 shell 的请求与不带包的镜像相同（2 个、0.92 MiB） |
+  | 工作站的回归一道里（各一次，几道同时跑；纯 Python 的包带 `.pyc`；第一次取 127–128 个请求、17.28 MiB） | Chromium 5,240 / 2,257 ms，PNG 620 / 441 ms；Firefox 4,560 / 2,160 ms，PNG 399 / 247 ms；WebKit（只作记录）5,068 / 1,372 ms，PNG 309 / 203 ms；启动到 shell 2 个请求、0.96 MiB，同不带包的 |
 
   库数（一个进程）：`import matplotlib.pyplot` 8 个（`ft2font`、`_path`、`_image`、`_c_internal_utils`、numpy 的 2 个、Pillow 的 `_imaging`、
   kiwisolver），存一张 PNG 9 个（`_backend_agg`），画等高线、三角剖分 12 个（contourpy、`_tri`、`_qhull`），`check()` 的主进程 12 个、它的
@@ -1321,6 +1322,9 @@ Chromium 155/0；WebKit 331/1（只作记录：照例的 600 个进程一步 `EN
     全部）的 53 条得 `ImportError: … more than 63 libraries are loaded`；不装 pandas 时它们都过。
   - 原生那 1 条败的是 `test_get_font_names`：比的是系统字体，原生这边为了与盒里同样只用自带字体把系统字体去掉了，是对比的做法，不是缺陷。
   - 没有真缺陷（上面两个是 `check()` 先找到的）。
+- **mplot3d 与 seaborn**（只试过，不进程序包）：`mpl_toolkits.mplot3d`（wheel 里的纯 Python）画曲面、线框、散点与 `bar3d`，seaborn 0.13.2（PyPI
+  上的 wheel，盒里 `pip install` 2 s；不带 scipy）用一个 DataFrame 画 `scatterplot`、堆叠的 `histplot`、`boxplot`：像素都与原生相同。连 import
+  的用时：3D 两张图盒里 1.7–1.8 s（原生 0.26 s），seaborn 一张 3.0–3.5 s（原生 0.55 s，61 个库）。
 - **可复现**：同样的输入编进两个不同的输出目录，wheel 逐字节相同（`c73c55c0…ea62`）；`undated` 过；改了 `add_pyc` 的解释器之后重编仍相同。
 - **程序包** `w10/apps-d7m.tgz` = `apps-d6.tgz` 加 matplotlib 与四个纯 Python 包的 wheel，六个已有的纯 Python 包换成带 `.pyc` 的，
   `wheels/SHA256SUMS` 跟上（96,213,029 字节，sha256 `cc719707…03cd`）；别的 64 个文件与 `apps-d6.tgz` 的逐字节相同。
@@ -1422,7 +1426,8 @@ jiter 是 fat LTO、rpds-py 不是。镜像是 apps-d5 的程序打的，只看�
 - Node（本机，新盒、镜像里装好，同一个 box 里三次）：`from pydantic import BaseModel` 第一次 1,469–1,648 ms，之后 285–333 ms；第一个模型
   的定义与校验第一次 280–290 ms，之后 100–125 ms（第一次用模型时 pydantic 才 import 它的 `_internal`）；VmSize 第一次 24,064 kB、之后
   21,056 kB（`python3` 本身约 8,400 kB）。PyPI 上的纯 Python wheel 不带 `.pyc`，第一次写进盒里 46 个；11-21 起 `build.sh` 给它们加上
-  （`add_pyc`）：装了 pydantic 一族与 matplotlib 的镜像里新盒第一次 1,601–1,682 ms → 863–900 ms（两次，之后 338–386 ms 不变），不再写 `.pyc`。
+  （`add_pyc`）：装了 pydantic 一族与 matplotlib 的镜像里新盒第一次 1,601–1,682 ms → 863–900 ms（两次，之后 338–386 ms 不变），不再写 `.pyc`；
+  工作站回归一道里第一次 import 并用模型 Chromium 938 ms、Firefox 1,472 ms、WebKit 1,433 ms（取 36 个请求、4.69 MiB）。
 - Chromium（本机，`46-wheels.mjs` 加的一步，镜像里装好）：`import pydantic` 并用一个模型，第一次 2,261 ms（整个进程 2,646 ms，取 33 个
   请求、4.20 MiB），之后 430 ms（584 ms）；启动到 shell 的请求与不带包的镜像相同（2 个、0.88 MiB）。工作站的回归一道里（两轮，第一次 / 之后，
   括号里是整个进程；都取 32 个请求、4.22 MiB）：Chromium 986–1,944 / 243–518 ms（1,174–2,309 / 367–714 ms）、Firefox 2,068–2,266 /
@@ -1640,7 +1645,7 @@ python-dateutil、six、cycler、fonttools、packaging、pyparsing 等不在表�
   tkinter 之后才 import 它，盒里没有 tkinter，碰不到。哪一处调用没查。
 - **matplotlib 的测试集**：跑了 17 个模块（“第 5 步”），另 80 多个没跑（`test_colors`、`test_collections`、`test_ticker`、动画、`mpl_toolkits`
   等）；937 条 PDF、EPS、SVG 的图像比较两边都没跑（要 Ghostscript、Inkscape），这几种格式只靠 `check()` 的逐字节比较。Firefox、WebKit 里画图
-  的用时只有回归一道里的一次。mplot3d、seaborn 没做（任务里量力的两项）。
+  的用时只有回归一道里的一次。
 
 ## 重跑原型
 
