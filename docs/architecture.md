@@ -282,6 +282,7 @@ const page = await box.capturePortal(5173, { path: '/about', fullPage: true, sca
 - 其余程序装到 `/usr/bin/<名字>`；另有 `/usr/bin/busybox -> /bin/busybox`，所以每个可选程序都能在 `/usr/bin` 找到。
 - bash：`/bin/bash -> /usr/bin/bash`、`/etc/bash.bashrc`（提示符等）、`/root/.bashrc`（只转读 bash.bashrc：本仓库编译的 bash 没有定义 `SYS_BASHRC`，交互式非登录 shell 只读 `~/.bashrc`）。
 - git：`/usr/libexec/git-core/git-{upload-pack,receive-pack,upload-archive} -> /usr/bin/git` 和空的 `/usr/share/git-core/templates`，即 `tools/toolchain/build-git.sh` 开头说的最小布局；`/bin/sh` 是 BusyBox，所以 `"$@"` 能正确传递。
+- Python 的包：演示镜像在程序包带 numpy、pandas 的 wheel 时把这两个包装好（连它们要的 python-dateutil、six；`scripts/build.mjs` 的 `DEMO_WHEELS`，做法同 `mkrootfs --wheels numpy,pandas`），早先的程序包没有这些 wheel 就不装。镜像因此是 72.7 MB、9,502 项（不装是 53.8 MB、6,126 项），索引 142,681 字节仍在第一次读的 256 KiB 里，启动取的数据不变。嵌入方打自己的镜像时装哪些包由 `--wheels` 定（[images.md](images.md) 的“Python 包”）。
 - 登录文件：`/etc/profile`（含 sbin 的 PATH、`PAGER=less`、`umask 022`、彩色提示符 `root@h5box:~# `、bash 登录时转读 bash.bashrc、`/etc/profile.d/*.sh`）；`/etc/shells` 按实际有的 shell 生成。`/etc/motd` 与演示页的快捷命令随配置变化（BusyBox 时是 `httpd -fvv -p 8080 -h /srv/www &` 和 `wget -qO- localhost:8080`）；演示页没开 JS 可执行文件时，把欢迎文本里的 `node` 显示成 `node (?node=1)`（镜像里的 motd 不变）。`/etc/passwd`、`hosts` 等仍由内核在启动时生成。
 
 **谁从它启动**：演示页的终端运行登录 shell：有 BusyBox 时是 `/bin/sh -l`（ash），带 `?shell=bash` 时是 `/bin/bash -l`，否则是 toolbox 的 `sh`（它不接受选项）。`h5box --rootfs demo/rootfs.h5img` 只用这个镜像启动（不再预装 toolbox），没有命令时同样进入登录 shell。集成测试用 `tests/integration/helpers.ts` 的 `bootRootfs()`（`apps: false` 得到只有 toolbox 的镜像），原有的 `boot()` 行为不变。

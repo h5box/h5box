@@ -214,8 +214,8 @@ EOF`,
   });
 
   // matplotlib with pandas, Pillow and lxml in one process: what each step adds. Steps after the last of `fits`
-  // need more than 63 libraries (contourpy's, matplotlib's _tri and _qhull): a case of its own, off until a process
-  // takes more.
+  // need more than 63 libraries (contourpy's, matplotlib's _tri and _qhull): a case of its own, for an interpreter
+  // that takes them (h5box-toolchain:d7l on).
   const together = (steps: [string, string][]) => `python3 - <<'EOF'
 import io, json, sys
 def libraries():
@@ -243,7 +243,7 @@ EOF`;
     console.log(`    ${out.trim()}`);
     assert.deepEqual(JSON.parse(out), fits.map(([name], i) => [name, [8, 9, 61, 61, 61, 63][i]]));
   });
-  it('matplotlib, pandas, PIL.Image and lxml.etree with contours and a triangulation: 66 libraries', { skip: needsAll || 'over the 63 libraries a process loads now' }, async () => {
+  it('matplotlib, pandas, PIL.Image and lxml.etree with contours and a triangulation: 66 libraries', { skip: needsAll || (!skip && interpreterLibraries() < 66 && "this program package's interpreter loads 63 libraries at most") }, async () => {
     const more: [string, string][] = [
       ['contour', 'ax.contour([[1, 2], [3, 4]]); fig.savefig(io.BytesIO(), format="png")'],
       ['triangulation', 'ax.triplot([0, 1, 0], [0, 0, 1]); fig.savefig(io.BytesIO(), format="png")'],

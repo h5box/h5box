@@ -130,6 +130,23 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
   if (!fs.readFileSync(path.join(root, 'demo/apps/python3.wasm')).includes('call_side')) return;
   const sh = (script) => capture('/bin/busybox', ['sh', '-c', script]);
 
+  // The demo's image has numpy and pandas installed when the program package has their wheels (scripts/build.mjs).
+  const DEMO = "the demo's image has numpy and pandas installed: the page's box imports pandas right away and computes";
+  const inDemo = (await has('/usr/lib/python3.14/site-packages/numpy/__init__.py')) && (await has('/usr/lib/python3.14/site-packages/pandas/__init__.py'));
+  if (!inDemo) skip(DEMO, 'no wheel of numpy or pandas in demo/apps/wheels (a program package before apps-d4p)');
+  else {
+    await step(DEMO, async () => {
+      for (const when of ['first', 'again']) {
+        const t0 = performance.now();
+        const r = await capture('/usr/bin/python3', ['-c', USE_PANDAS]);
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, RESULT_PANDAS);
+        console.log(`  python3 -c 'import pandas ...' (${when}): ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
+      }
+    });
+  }
+
+  // pip's own way in: over the numpy the demo's image has (pip takes that one out first), or into a box without it.
   await step('numpy: its wheel into the box, pip install, import numpy and compute (first in this box, then again)', async () => {
     const served = await serveHostFiles((p) => (p === `/${wheel}` ? path.join(wheels, wheel) : null));
     try {
@@ -138,7 +155,7 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
       await served.close();
     }
     let t0 = performance.now();
-    const install = await sh(`pip3 install -q --no-index /opt/wheels/${wheel}`);
+    const install = await sh(`pip3 install -q --no-index ${inDemo ? '--force-reinstall --no-deps ' : ''}/opt/wheels/${wheel}`);
     assert.equal(install.code, 0, install.out);
     console.log(`  pip install ${wheel}: ${Math.round(performance.now() - t0)} ms`);
     try {
@@ -150,7 +167,8 @@ export default async function ({ page, step, skip, assert, has, capture, root, s
         console.log(`  python3 -c 'import numpy ...' (${when}): ${Math.round(performance.now() - t0)} ms; ${r.out.split('\n')[1]}`);
       }
     } finally {
-      const removed = await sh('pip3 uninstall -q -y numpy && rm -r /opt/wheels');
+      // The box keeps the numpy its image had (pandas needs it).
+      const removed = await sh(`${inDemo ? '' : 'pip3 uninstall -q -y numpy && '}rm -r /opt/wheels`);
       assert.equal(removed.code, 0, removed.out);
     }
   });

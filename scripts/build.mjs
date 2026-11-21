@@ -6,7 +6,8 @@
 //                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
 //                        an origin of its own: everything that origin serves is in this directory)
 //   demo/dist/           the demo app bundle (with its own copies of the above)
-//   demo/rootfs.h5img    the demo's root filesystem image
+//   demo/rootfs.h5img    the demo's root filesystem image: demo/apps' programs, with numpy and pandas
+//                        installed when the program package has their wheels (DEMO_WHEELS)
 //
 // Flags: --watch (rebuild on change)  --serve (also start the dev server)
 //        --no-minify (readable output, for debugging without source maps)
@@ -18,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { JUST_BASH_BROWSER, patchJustBash } from '../src/lite/just-bash-patch.ts';
 import { buildRootfs } from '../tools/mkrootfs.mjs';
+import { normalizeName, wheelName } from '../tools/wheels.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
@@ -80,6 +82,17 @@ export const builds = [
   { ...common, entryPoints: { 'portal.sw': 'src/portal/sw.ts', 'portal.capture': 'src/portal/capture-draw.ts' }, outdir: 'demo', format: 'iife', sourcemap: false },
 ];
 
+/** The Python packages the demo's image has installed, with what they need (mkrootfs --wheels). */
+const DEMO_WHEELS = ['numpy', 'pandas'];
+
+/** DEMO_WHEELS if the program package has Python and a wheel of each (one before them, or none, has not). */
+function demoWheels(appsDir) {
+  const dir = path.join(appsDir, 'wheels');
+  if (!fs.existsSync(path.join(appsDir, 'python3.wasm')) || !fs.existsSync(dir)) return [];
+  const there = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.whl')).map((f) => normalizeName(wheelName(f).distribution)));
+  return DEMO_WHEELS.every((w) => there.has(w)) ? DEMO_WHEELS : [];
+}
+
 async function copyAssets() {
   for (const dir of ['dist', 'demo/dist']) {
     fs.mkdirSync(path.join(root, dir), { recursive: true });
@@ -89,11 +102,15 @@ async function copyAssets() {
     path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'),
     path.join(root, 'demo/dist/xterm.css'),
   );
+  const appsDir = path.join(root, 'demo/apps');
+  const wheels = demoWheels(appsDir);
   const m = await buildRootfs(path.join(root, 'demo/rootfs.h5img'), {
-    appsDir: path.join(root, 'demo/apps'),
+    appsDir,
+    wheels,
     onWarning: (w) => console.warn(`demo rootfs: warning: ${w}`),
   });
-  console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image, sha256 ${m.sha256}`);
+  const packages = wheels.length ? `, with ${wheels.join(' and ')} installed` : '';
+  console.log(`demo rootfs: ${m.entries} entries, ${(m.size / 1024).toFixed(0)} KiB in a ${(m.bytes / 1024).toFixed(0)} KiB image${packages}, sha256 ${m.sha256}`);
 }
 
 if (import.meta.main) {

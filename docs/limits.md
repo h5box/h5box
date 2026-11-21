@@ -79,7 +79,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 
 - 计的是 box 建的：每个内存文件系统的根（同 Linux 的 tmpfs，新挂上就用掉 1 个），内核启动时建的目录与文件、`/dev` 的节点，
   程序建的（`open(O_CREAT)`、`mkdir`、`mknod`、`mkfifo`、`symlink`），嵌入方写进去的（`box.writeFile`、`installFile`、持久化恢复）。
-  镜像里的节点是下层，不计（演示镜像约 6000 个；从导出的层启动的 box，层里的同样不计）。启动后约 50 个。
+  镜像里的节点是下层，不计（演示镜像约 9500 个；从导出的层启动的 box，层里的同样不计）。启动后约 50 个。
 - 一个节点不管有几个名字（硬链接）只算一个；`link` 不要新节点，到顶时照样成功。
 - 检查只在建节点的入口（`MemDir` 的 `create`、`mkdir`、`mknod`、`symlink`，先看名字在不在，在就 `EEXIST`）：到顶时 `ENOSPC`
   （Linux 的 inode 用尽也是它；GNU 工具报 `No space left on device`），`onLimit` 的 `kind` 是 `files`。
