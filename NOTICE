@@ -176,7 +176,10 @@ libunwind (Apache License 2.0 with LLVM Exceptions) and h5box's
 tools/toolchain/ffmpeg/sjlj.c linked in. This software includes Qhull from
 C.B. Barber and The Geometry Center; Qhull is built with the changes of
 matplotlib's subprojects/packagefiles/qhull-143.patch, and its original source
-code may be obtained from http://www.qhull.org.
+code may be obtained from http://www.qhull.org. The release's source
+attachment holds Qhull 8.0.2 unmodified (upstream/qhull/), and the package's
+THIRD-PARTY.md names the changes matplotlib's qhull-143.patch makes to it, who
+made them and when.
 build.sh also builds three extension modules written in Rust with PyO3, using
 maturin (MIT OR Apache-2.0) on the build machine only: jiter (MIT),
 pydantic-core (MIT) and rpds-py (MIT). Each links the crates its Cargo.lock
