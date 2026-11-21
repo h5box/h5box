@@ -657,6 +657,7 @@ export class Vfs {
     if (inode.sb.fixedAttrs) return inode.sb.fixedChmod?.(inode, mode);
     inode.mode = (inode.mode & S_IFMT) | (mode & 0o7777);
     inode.ctime = inode.sb.clock.now();
+    inode.sb.changed(inode);
     fsnotify(inode, IN_ATTRIB);
   }
 
@@ -672,6 +673,7 @@ export class Vfs {
     if (uid !== -1) inode.uid = uid >>> 0;
     if (gid !== -1) inode.gid = gid >>> 0;
     inode.ctime = inode.sb.clock.now();
+    inode.sb.changed(inode);
     fsnotify(inode, IN_ATTRIB);
   }
 
@@ -685,6 +687,7 @@ export class Vfs {
     if (mtimeFlag === UTIME_NOW || mtime === null) inode.mtime = now;
     else if (mtimeFlag !== UTIME_OMIT) inode.mtime = mtime;
     inode.ctime = now;
+    inode.sb.changed(inode);
     // As notify_change() reports it: both times are an attribute change,
     // one alone reads as an access or a modification.
     const a = atime === null || atimeFlag !== UTIME_OMIT ? IN_ACCESS : 0;

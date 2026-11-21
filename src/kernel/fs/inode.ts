@@ -78,6 +78,9 @@ export abstract class SuperBlock {
 
   abstract statfs(): StatFs;
 
+  /** `inode` changed: its contents, its attributes, its names or a directory's entries (memfs.ts tells whoever listens). */
+  changed(_inode: Inode): void {}
+
   /** The filesystem's last mount is gone (Vfs.removeMount). */
   release(): void {}
 }

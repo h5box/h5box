@@ -262,6 +262,7 @@ export class MemDir extends Inode {
     this.add(name, inode);
     inode.nlink++;
     inode.ctime = inode.sb.clock.now();
+    this.sb.changed(inode);
     fsnotifyLinkCount(inode);
   }
 
@@ -278,6 +279,7 @@ export class MemDir extends Inode {
     }
     this.touchModified();
     this.sb.changed(this);
+    this.sb.changed(inode);
     fsnotifyDelete(this, name, inode);
   }
 

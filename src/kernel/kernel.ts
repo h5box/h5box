@@ -589,6 +589,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   writeLazyFile(path: string, size: number, loader: LazyContent, mode = 0o644): void {
     const file = this.createFileNode(path, mode, size);
     file.setLazy(size, loader);
+    file.sb.changed(file);
   }
 
   private createFileNode(path: string, mode: number, size: number): MemFile {

@@ -5,8 +5,8 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { PersistRecord } from '../../src/kernel/persist.ts';
-import { bootH5Box, MemoryPersistStore } from '../../src/node/index.ts';
+import { Persistence, type PersistRecord } from '../../src/kernel/persist.ts';
+import { bootH5Box, createKernel, mountImage, MemoryPersistStore } from '../../src/node/index.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 
 const MTIME = 1_700_000_000_000;
@@ -140,6 +140,33 @@ describe('persistence restores only the persisted trees', () => {
       assert.deepEqual(again.warnings, []);
     } finally {
       again.box.shutdown();
+    }
+  });
+});
+
+describe('persistence hears of every change', () => {
+  it('saves in the background what only chmod, chown or utimensat changed', async () => {
+    const k = createKernel({ log: () => {}, workerPool: 0 });
+    try {
+      await mountImage(k, image);
+      const store = new MemoryPersistStore();
+      const persistence = new Persistence(k, store, ['/root']);
+      k.writeFile('/root/x', 'x\n');
+      await persistence.sync();
+      const inode = () => k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/root/x', false, null);
+      // As the background timer does: only after the filesystem told of a change.
+      k.chmodPath('/root/x', 0o600);
+      await persistence.sync(false);
+      assert.equal(store.records.get('/root/x')?.mode, 0o600);
+      k.vfs.utimes(inode(), MTIME, MTIME + 5000, 0, 0, null);
+      await persistence.sync(false);
+      assert.equal(store.records.get('/root/x')?.mtime, MTIME + 5000);
+      k.vfs.chown(inode(), k.hostCred, 1000, 1000, null);
+      k.vfs.utimes(inode(), MTIME, MTIME + 6000, 0, 0, null);
+      await persistence.sync(false);
+      assert.equal(store.records.get('/root/x')?.mtime, MTIME + 6000);
+    } finally {
+      k.stop();
     }
   });
 });
