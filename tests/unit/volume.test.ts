@@ -18,7 +18,10 @@ import { mountVolume, type Volume, type VolumeOptions, type VolumeTimers } from 
 import { KernelService } from '../../src/kernel/service.ts';
 import { hostDirVolumeStore } from '../../src/node/volume-store.ts';
 import { createKernel, mountImage, type Kernel } from '../../src/node/index.ts';
-import type { VolumeStore } from '../../src/shared/volume-store.ts';
+import { portStore, serveStore, type VolumeStore } from '../../src/shared/volume-store.ts';
+import { H5Box } from '../../src/api/h5box.ts';
+import { serializeError, WorkerLink } from '../../src/api/link.ts';
+import { restarting } from '../../src/shared/errno.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
 
 let seed = 1;
@@ -682,7 +685,8 @@ describe('volumes', () => {
     const service = new KernelService(k3, () => {});
     const store = new MemoryStore();
     const info = await service.mountVolume('/home/user', store, { key: key(), compress: false });
-    assert.deepEqual([info.path, info.gen, info.layers], ['/home/user', 0, 0]);
+    assert.deepEqual(info, { path: '/home/user', fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: 0 });
+    assert.deepEqual([service.volumeStatus('/home/user').gen, service.volumeStatus('/home/user').layers], [0, 0]);
     k3.writeFile('/home/user/f', 'synced');
     await service.sync();
     assert.equal(service.volumeStatus('/home/user').gen, 1);
@@ -723,6 +727,222 @@ describe('volumes', () => {
       await check(store, await listing(v.fs.root), 'on the host');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("volumes of the page's store (box.mount, the kernel behind a port)", () => {
+  const ports: MessagePort[] = [];
+  const boxes: H5Box[] = [];
+  afterEach(async () => {
+    await Promise.all(boxes.splice(0).map((b) => b.shutdown().catch(() => {})));
+    for (const p of ports.splice(0)) p.close();
+  });
+  const channel = (): [MessagePort, MessagePort] => {
+    const { port1, port2 } = new MessageChannel();
+    ports.push(port1, port2);
+    return [port1, port2];
+  };
+  /** A box whose kernel is behind a port, as in a browser: its calls are structured clones, this page serves the volumes' stores. */
+  const workerBox = (): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
+    const k = kernel();
+    const [port1, port2] = channel();
+    const service = new KernelService(k, (event) => port2.postMessage({ type: 'event', event }));
+    port2.onmessage = (ev: MessageEvent) => {
+      const { id, method, args } = ev.data as { id: number; method: string; args: unknown[] };
+      Promise.resolve()
+        .then(() => restarting(() => (service as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...args)))
+        .then(
+          (result) => port2.postMessage({ type: 'result', id, result }),
+          (err) => port2.postMessage({ type: 'result', id, error: serializeError(err) }),
+        );
+    };
+    const box = new H5Box(new WorkerLink(port1 as never, null, () => port1.close()));
+    boxes.push(box);
+    const inner = box as unknown as { served: Set<unknown>; volumes: Set<unknown> };
+    return { box, k, served: inner.served, volumes: inner.volumes };
+  };
+  /** What a fresh kernel finds at `name` in `store`'s volume. */
+  const read = async (store: VolumeStore, name: string): Promise<string> => {
+    const k = kernel();
+    k.mkdirp('/vol');
+    const v = await mountVolume(k, '/vol', store, { key: key() }, new FakeTimers());
+    volumes.push(v);
+    return text(await k.readFile(`/vol/${name}`));
+  };
+
+  it("carries a store's calls over a port: Blobs as they are, the store's errors by name and message; what is not a call is refused", async () => {
+    const inner = new MemoryStore();
+    let full = false;
+    const page: VolumeStore = {
+      list: () => inner.list(),
+      get: (n) => inner.get(n),
+      put: async (n, data) => {
+        if (full) throw new DOMException('the disk is full', 'QuotaExceededError');
+        return inner.put(n, data);
+      },
+      delete: (names) => inner.delete(names),
+    };
+    const [port1, port2] = channel();
+    let ended = 0;
+    serveStore(page, port1, () => ended++);
+    const s = portStore(port2);
+    await s.put('a', new Blob(['hello']));
+    const got = await s.get('a');
+    assert.ok(got instanceof Blob);
+    assert.equal(await got.text(), 'hello');
+    assert.deepEqual(await s.list(), ['a']);
+    assert.equal(await s.get('none'), null);
+    full = true;
+    await assert.rejects(s.put('b', new Blob(['b'])), (err: Error) => err.name === 'QuotaExceededError' && err.message === 'the disk is full');
+    await s.delete(['a', 'none']);
+    assert.deepEqual(await s.list(), []);
+    // Not trusted: a name that is no string, data that is no Blob, a call that is none.
+    const [raw1, raw2] = channel();
+    serveStore(page, raw1, () => ended++);
+    const replies = new Map<number, { error?: { name: string; message: string } }>();
+    raw2.onmessage = (ev: MessageEvent) => replies.set(ev.data.id, ev.data);
+    raw2.postMessage({ id: 1, op: 'put', args: ['x', 'not a Blob'] });
+    raw2.postMessage({ id: 2, op: 'get', args: [{ toString: null }] });
+    raw2.postMessage({ id: 3, op: 'delete', args: ['x'] });
+    raw2.postMessage({ id: 4, op: 'constructor', args: [] });
+    raw2.postMessage({ id: 5, op: 'list' });
+    await until(() => replies.size === 5, 'the replies');
+    assert.deepEqual([...replies.values()].map((r) => r.error?.name), ['TypeError', 'TypeError', 'TypeError', 'TypeError', 'TypeError']);
+    assert.equal(await inner.list().then((l) => l.length), 0);
+    // A get() that gives what does not clone: an error, not a call that never ends.
+    const [odd1, odd2] = channel();
+    serveStore({ ...page, get: async () => (() => 1) as never }, odd1, () => ended++);
+    await assert.rejects(portStore(odd2).get('a'), (err: Error) => err.name === 'DataCloneError');
+    // Done with it: the page hears so.
+    s.close();
+    await until(() => ended === 1, 'the end');
+  });
+
+  it("serves the page's store while the volume is mounted: unmounted (by the box too), refused, or shut down, the page lets go", async () => {
+    const store = new MemoryStore();
+    const { box, k, served, volumes: vols } = workerBox();
+    const info = await box.mount('/vol', { type: 'volume', store, key: key(), compress: false });
+    assert.deepEqual(info, { path: '/vol', fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: 0 });
+    assert.deepEqual([served.size, vols.size], [1, 1]);
+    await box.writeFile('/vol/a', 'one');
+    await box.sync();
+    assert.deepEqual(await box.volumeStatus('/vol'), { ...(await box.volumeStatus('/vol')), pending: false, gen: 1, layers: 1, error: null });
+    // Unmounted: the last change is in the store, and the page's end goes with the volume.
+    await box.writeFile('/vol/a', 'two');
+    await box.unmount('/vol');
+    assert.equal(await read(store, 'a'), 'two');
+    await until(() => served.size === 0 && vols.size === 0, 'the page to let go of the store');
+    // Mounted again, with what it holds counted; then unmounted by the box itself (umount).
+    const again = await box.mount('/vol', { type: 'volume', store, key: key(), compress: false });
+    assert.deepEqual([again.files, again.directories, again.bytes], [1, 0, 3]);
+    await box.writeFile('/vol/b', 'by the box');
+    k.vfs.removeMount(k.vfs.listMounts().find((m) => m.path === '/vol')!);
+    await until(() => served.size === 0, 'the page to let go of the store');
+    assert.equal(await read(store, 'b'), 'by the box');
+    // Refused by the kernel: on "/", and a key mounted already: let go of at once.
+    await assert.rejects(box.mount('/', { type: 'volume', store, key: key() }), { code: 'EINVAL' });
+    const k1 = key();
+    await box.mount('/vol', { type: 'volume', store, key: k1 });
+    await assert.rejects(box.mount('/other', { type: 'volume', store, key: k1 }), { code: 'EBUSY' });
+    assert.equal(served.size, 1);
+    // Shut down: committed first, then let go.
+    await box.writeFile('/vol/c', 'shut down');
+    await box.shutdown();
+    assert.equal(served.size, 0);
+    assert.equal(await read(store, 'c'), 'shut down');
+  });
+
+  it('waits at shutdown for the last commit, past the grace a box without volumes gets', async () => {
+    const inner = new MemoryStore();
+    // Slower than the 300 ms that a box is given to stop in.
+    const slow: VolumeStore = { ...inner, list: () => inner.list(), get: (n) => inner.get(n), delete: (n) => inner.delete(n), put: async (n, d) => (await wait(400), inner.put(n, d)) };
+    const { box } = workerBox();
+    await box.mount('/vol', { type: 'volume', store: slow, key: key(), compress: false });
+    await box.writeFile('/vol/late', 'written just before');
+    const t = performance.now();
+    await box.shutdown();
+    assert.ok(performance.now() - t >= 800, 'two puts, then the grace');
+    assert.equal(await read(inner, 'late'), 'written just before');
+  });
+
+  it("refuses what does not apply to a volume, and a store that is none, with EINVAL", async () => {
+    const { box, served } = workerBox();
+    const store = new MemoryStore();
+    for (const [options, why] of [
+      [{ readOnly: true }, /^EINVAL: readOnly: a volume is always writable/],
+      [{ writable: 'granted' }, /^EINVAL: writable: 'granted': a volume/],
+      [{ git: true }, /^EINVAL: git: a volume keeps its files' modes and links/],
+    ] as const) {
+      await assert.rejects(box.mount('/vol', { type: 'volume', store, key: key() }, options), (err: Error & { code?: string }) => err.code === 'EINVAL' && why.test(err.message));
+    }
+    await assert.rejects(box.mount('/vol', { type: 'volume', store: { list: () => {} } as never, key: key() }), { code: 'EINVAL', message: /store: not a VolumeStore/ });
+    assert.equal(served.size, 0);
+    // What they are by default is no change.
+    await box.mount('/vol', { type: 'volume', store, key: key() }, { readOnly: false, writable: 'always', git: false });
+    await box.unmount('/vol');
+  });
+
+  it('commits when the page goes to the background or away, while volumes are mounted, and only then', async () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const page = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    g.document = doc;
+    g.addEventListener = page.addEventListener.bind(page);
+    g.removeEventListener = page.removeEventListener.bind(page);
+    try {
+      const { box } = workerBox();
+      let syncs = 0;
+      const sync = box.sync.bind(box);
+      box.sync = () => (syncs++, sync());
+      const store = new MemoryStore();
+      doc.dispatchEvent(new Event('visibilitychange'));
+      await box.mount('/vol', { type: 'volume', store, key: key(), compress: false });
+      await box.writeFile('/vol/a', 'a');
+      // Visible again: nothing to do.
+      doc.dispatchEvent(new Event('visibilitychange'));
+      assert.equal(syncs, 0);
+      doc.visibilityState = 'hidden';
+      doc.dispatchEvent(new Event('visibilitychange'));
+      assert.equal(syncs, 1);
+      await until(() => store.blobs.has('manifest'), 'the commit');
+      page.dispatchEvent(new Event('pagehide'));
+      assert.equal(syncs, 2);
+      await box.unmount('/vol');
+      await until(() => (box as unknown as { volumes: Set<unknown> }).volumes.size === 0, 'the page to let go of the store');
+      doc.dispatchEvent(new Event('visibilitychange'));
+      page.dispatchEvent(new Event('pagehide'));
+      assert.equal(syncs, 2, 'no volume, no listener');
+    } finally {
+      delete g.document;
+      delete g.addEventListener;
+      delete g.removeEventListener;
+    }
+  });
+
+  it('ends a kernel that does not answer its shutdown after 10 s, and says so', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const [port1] = channel();
+    let ended = false;
+    const link = new WorkerLink(port1 as never, null, () => (ended = true));
+    const logs: string[] = [];
+    link.onEvent((e) => e.type === 'log' && logs.push(`${e.level} ${e.message}`));
+    const warn = console.warn;
+    console.warn = () => {};
+    const turn = () => new Promise((r) => setImmediate(r));
+    try {
+      const closed = link.close(true);
+      t.mock.timers.tick(9999);
+      await turn();
+      assert.deepEqual([ended, logs.length], [false, 0]);
+      t.mock.timers.tick(1);
+      await turn();
+      t.mock.timers.tick(300);
+      await closed;
+      assert.equal(ended, true);
+      assert.match(logs.join('\n'), /^warn the box's kernel did not finish shutting down within 10 s/);
+    } finally {
+      console.warn = warn;
     }
   });
 });

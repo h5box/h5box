@@ -14,9 +14,10 @@ import { ExtFile, ExtFs, placeOverlap, takeStorageWork, type ExtDriver, type Loc
 import { localDirDriver } from './fs/localdir.ts';
 import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
-import { MemFile, MemFs } from './fs/memfs.ts';
-import { mountVolume, volumesOf, webLock, type Volume, type VolumeInfo, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
-import type { VolumeStore } from '../shared/volume-store.ts';
+import { MemDir, MemFile, MemFs } from './fs/memfs.ts';
+import type { Inode } from './fs/inode.ts';
+import { mountVolume, volumesOf, webLock, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
+import { portStore, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
@@ -118,11 +119,14 @@ export type MountSource =
 
 export interface MountInfo {
   path: string;
-  /** What /proc/mounts shows: blobfs, opfs, hostfs or localdir. */
+  /** What /proc/mounts shows: blobfs, opfs, hostfs, localdir or volume. */
   fstype: string;
   /** Who may change it: anyone, only commands with a grant (MountOptions.writable), or none (read-only). */
   writable: 'always' | 'granted' | 'never';
-  /** Files, directories and their bytes; for a directory, what its top holds (the rest is read as it is used). */
+  /**
+   * Files, directories and their bytes; for a directory, what its top holds (the rest is read as it is used); for a
+   * volume, all it holds (files counts what is not a directory, bytes the contents, read or not).
+   */
   files: number;
   directories: number;
   bytes: number;
@@ -284,11 +288,12 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
   return info;
 }
 
-/** Unmounts what mountStorage() mounted on `path`; EBUSY while something in the box uses it (or `inUse` says so). */
-export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) => boolean = () => false): Promise<void> {
+/** Unmounts what mountStorage() mounted on `path`; EBUSY, saying why, while something in the box uses it (or `inUse` says what). */
+export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) => string | null = () => null): Promise<void> {
   const m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
   if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
-  if (inUse(m) || mountBusy(k, m)) throw new KError(E.BUSY, `${path} is in use`);
+  const why = inUse(m) ?? mountBusy(k, m);
+  if (why) throw new KError(E.BUSY, `${path} is in use: ${why}`);
   // No grant outlives the mount (where a box's own bind mount keeps it alive, its changes need one all the same).
   m.sb.grants?.clear();
   k.vfs.removeMount(m);
@@ -660,17 +665,44 @@ export class KernelService {
 
   // --- volumes ------------------------------------------------------------------------------
 
-  /** Mounts the volume `store` holds on `path`, made if missing (fs/volume.ts, docs/volumes.md). */
-  async mountVolume(path: string, store: VolumeStore, options: VolumeOptions): Promise<VolumeInfo> {
-    await mkdirs(this.kernel, path);
-    return (await mountVolume(this.kernel, path, store, options)).info;
+  /**
+   * Mounts the volume `store` holds on `path`, made if missing (fs/volume.ts, docs/volumes.md): a store of this
+   * thread, or a port to the page's (serveStore), which is let go of when the volume goes.
+   */
+  async mountVolume(path: string, store: VolumeStore | MessagePort, options: VolumeOptions): Promise<MountInfo> {
+    const served = typeof MessagePort === 'function' && store instanceof MessagePort ? portStore(store) : null;
+    try {
+      await mkdirs(this.kernel, path);
+      const v = await mountVolume(this.kernel, path, served ?? (store as VolumeStore), options);
+      if (served) void v.closed.then(() => served.close());
+      const info: MountInfo = { path, fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: v.fs.usedBytes };
+      const files = new Set<Inode>();
+      const walk = (dir: MemDir): void => {
+        for (const node of dir.entries.values()) {
+          if (node instanceof MemDir) {
+            info.directories++;
+            walk(node);
+          } else files.add(node);
+        }
+      };
+      walk(v.fs.root);
+      info.files = files.size;
+      return info;
+    } catch (err) {
+      served?.close();
+      throw err;
+    }
   }
 
-  /** The volume mounted on `path`. */
-  private volume(path: string): Volume {
+  /** The volume mounted on `path`, if one is. */
+  private volumeAt(path: string): Volume | null {
     const vfs = this.kernel.vfs;
     const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
-    const v = m && volumesOf(this.kernel).find((v) => v.fs === m.sb);
+    return (m && volumesOf(this.kernel).find((v) => v.fs === m.sb)) ?? null;
+  }
+
+  private volume(path: string): Volume {
+    const v = this.volumeAt(path);
     if (!v) throw new KError(E.INVAL, `no volume is mounted on ${path}`);
     return v;
   }
@@ -679,11 +711,14 @@ export class KernelService {
     return this.volume(path).status();
   }
 
-  /** Commits what is left and unmounts the volume on `path`; EBUSY while something in the box uses it. */
+  /** Commits what is left and unmounts the volume on `path`; EBUSY, saying why, while something in the box uses it. */
   unmountVolume(path: string): Promise<void> {
-    const vfs = this.kernel.vfs;
-    return this.volume(path).unmount((m) => [...this.handles.values()].some((f) => f.path && vfs.mountOf(f.path) === m));
+    return this.volume(path).unmount(this.embedderUses);
   }
+
+  /** Why the embedder keeps mount `m` in use: a file it opened (open()) is on it. */
+  private readonly embedderUses = (m: Mount): string | null =>
+    [...this.handles.values()].some((f) => f.path && this.kernel.vfs.mountOf(f.path) === m) ? "a file opened through the box's API is on it" : null;
 
   // --- portals -------------------------------------------------------------------------
 
@@ -977,11 +1012,11 @@ export class KernelService {
     for (const m of mounts) if (m.path !== at && within(m.path, at) && m.sb instanceof ExtFs) m.sb.invalidate(m.root, [], true);
   }
 
-  /** Unmounts external storage mounted with mount(); EBUSY while something in the box uses it. */
+  /** Unmounts external storage mounted with mount(), or a volume (unmountVolume()); EBUSY, saying why, while something in the box uses it. */
   unmount(path: string): Promise<void> {
-    const vfs = this.kernel.vfs;
+    if (this.volumeAt(path)) return this.unmountVolume(path);
     // Files the embedder has open count too.
-    return unmountStorage(this.kernel, path, (m) => [...this.handles.values()].some((f) => f.path && vfs.mountOf(f.path) === m));
+    return unmountStorage(this.kernel, path, this.embedderUses);
   }
 
   /**

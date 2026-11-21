@@ -215,20 +215,21 @@ function pathInFs(at: Path): string {
   return '/' + names.join('/');
 }
 
-/** Whether a mount is in use: a process works in it, has a file open in it, or a mount sits below it. */
-export function mountBusy(k: Kernel, m: Mount): boolean {
+/** What keeps a mount in use, or null: a mount below it, a process working in it or with a file open in it. */
+export function mountBusy(k: Kernel, m: Mount): string | null {
   const vfs = k.vfs;
   const prefix = m.path === '/' ? '/' : m.path + '/';
-  for (const other of vfs.listMounts()) if (other !== m && other.path.startsWith(prefix)) return true;
+  for (const other of vfs.listMounts()) if (other !== m && other.path.startsWith(prefix)) return `${other.path} is mounted inside it`;
   for (const proc of k.procs.values()) {
     if (proc.state !== 'running') continue;
-    if (vfs.mountOf(proc.fs.cwd) === m || vfs.mountOf(proc.fs.root) === m) return true;
+    const who = `process ${proc.pid} (${proc.comm})`;
+    if (vfs.mountOf(proc.fs.cwd) === m || vfs.mountOf(proc.fs.root) === m) return `${who} works in it`;
     for (const [, entry] of proc.fds.entries()) {
       const path = entry.file.path;
-      if (path && vfs.mountOf(path) === m) return true;
+      if (path && vfs.mountOf(path) === m) return `${who} has ${path} open`;
     }
   }
-  return false;
+  return null;
 }
 
 export function installMountSyscalls(k: Kernel): void {

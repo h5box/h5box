@@ -16,6 +16,8 @@ import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCo
 import { endProcesses, exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { ServedDirs } from '../shared/dir-overlap.ts';
+import { serveStore, type VolumeStore } from '../shared/volume-store.ts';
+import type { VolumeStatus } from '../kernel/fs/volume.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
 import {
@@ -344,9 +346,19 @@ export type StorageSource =
    * handles (isSameEntry(), resolve()): a file is then one file whichever
    * mount reaches it. See docs/local-dir.md.
    */
-  | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[] };
+  | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[] }
+  /**
+   * A volume: a filesystem of the box's own, in its memory, which the box
+   * writes to `store` in the background as layers and lays again from there
+   * when mounted, its files read as they are used (docs/volumes.md). `store`
+   * is an object of this page (indexedDbVolumeStore(), or the embedder's own
+   * VolumeStore), which this page serves to the box; `key` names the volume:
+   * one box at a time mounts it (EBUSY). `compress`: deflate the layers
+   * (default true); `size`: bytes it may hold (default 4 GiB).
+   */
+  | { type: 'volume'; store: VolumeStore; key: string; compress?: boolean; size?: number };
 
-export type { MountInfo };
+export type { MountInfo, VolumeStatus };
 // --- external storage (end) ---
 
 export interface PortalRequest {
@@ -512,6 +524,8 @@ export class H5Box {
   private readonly served = new Set<() => void>();
   /** Those directories' handles, which tell the kernel which of them reach the same directory (shared/dir-overlap.ts). */
   private readonly servedDirs = new ServedDirs();
+  /** Of `served`: the volumes' stores, until the kernel is done with them (the volume went). */
+  private readonly volumes = new Set<() => void>();
 
   private readonly starter: BoxStarter | null;
 
@@ -931,6 +945,7 @@ export class H5Box {
    * filesystem: docs/architecture.md, 外部存储.
    */
   async mount(path: string, source: StorageSource, options: { readOnly?: boolean; git?: boolean; writable?: 'always' | 'granted' } = {}): Promise<MountInfo> {
+    if (source.type === 'volume') return this.mountVolume(path, source, options);
     const readOnly = options.readOnly ?? false;
     // writable: 'granted' goes as an object, which a kernel older than this script (a frame's) takes for readOnly.
     const how = options.writable === undefined || options.writable === 'always' ? readOnly : { readOnly, writable: options.writable };
@@ -987,6 +1002,61 @@ export class H5Box {
     });
   }
 
+  private async mountVolume(path: string, source: StorageSource & { type: 'volume' }, options: { readOnly?: boolean; git?: boolean; writable?: string }): Promise<MountInfo> {
+    const store = source.store as unknown as Record<string, unknown> | null;
+    const limited = options.readOnly === true ? 'readOnly' : (options.writable ?? 'always') !== 'always' ? `writable: '${options.writable}'` : null;
+    const refused = limited
+      ? `${limited}: a volume is always writable (one box at a time mounts it)`
+      : options.git === true
+        ? "git: a volume keeps its files' modes and links itself, with no index to read"
+        : !['list', 'get', 'put', 'delete'].every((m) => typeof store?.[m] === 'function')
+          ? 'store: not a VolumeStore (list, get, put and delete)'
+          : null;
+    if (refused) throw new H5BoxError(`EINVAL: ${refused} (docs/volumes.md)`, E.INVAL);
+    const { key, compress, size } = source;
+    // Under Node the kernel is in this thread and takes the store as it is.
+    if (this.link.local) return this.link.call<MountInfo>('mountVolume', path, source.store, { key, compress, size });
+    // Otherwise this page serves it to the kernel's worker (in a frame too), until the kernel is done with it.
+    const channel = new MessageChannel();
+    const end = (): void => {
+      this.served.delete(end);
+      if (this.volumes.delete(end) && this.volumes.size === 0) this.watchLeaving(false);
+      channel.port1.close();
+    };
+    serveStore(source.store, channel.port1, end);
+    this.served.add(end);
+    this.volumes.add(end);
+    this.watchLeaving(true);
+    return this.link.call<MountInfo>('mountVolume', path, channel.port2, { key, compress, size }).catch((err) => {
+      end();
+      throw err;
+    });
+  }
+
+  /**
+   * While volumes are mounted: when this page goes to the background or away (hidden, pagehide), what they
+   * have not committed yet is committed at once, not waited for (as sync() does). The best this page can do:
+   * a tab closed or a page navigated away may end before it is done.
+   */
+  private watchLeaving(on: boolean): void {
+    if (typeof document === 'undefined' || typeof addEventListener !== 'function') return;
+    const how = on ? 'addEventListener' : 'removeEventListener';
+    document[how]('visibilitychange', this.leaving);
+    globalThis[how]('pagehide', this.leaving);
+  }
+
+  private readonly leaving = (ev: Event): void => {
+    if (ev.type === 'pagehide' || document.visibilityState === 'hidden') this.sync().catch(() => {});
+  };
+
+  /**
+   * How the volume mounted on `path` stands (docs/volumes.md): whether it has changes not committed yet, its
+   * last commit (`gen`, `committedAt`), how many layers its store has, and the last error until a commit succeeds.
+   */
+  volumeStatus(path: string): Promise<VolumeStatus> {
+    return this.link.call<VolumeStatus>('volumeStatus', path);
+  }
+
   /**
    * For a directory mounted at `path` with a git repository at its root:
    * reads the index (with the box's git) into the mount's overlay, which the
@@ -1016,7 +1086,11 @@ export class H5Box {
     return this.link.call('invalidate', path, options.recursive === true);
   }
 
-  /** Unmounts what mount() mounted at `path`; fails with EBUSY while a program uses it. */
+  /**
+   * Unmounts what mount() mounted at `path`; fails with EBUSY, saying why, while a program uses it or something
+   * is mounted inside it. A volume commits what it has first (a commit that fails fails this, and it stays):
+   * once this resolves its store has all of it, and another box may mount it.
+   */
   async unmount(path: string): Promise<void> {
     // The index is followed no more, and a re-read under way ends first: its git would hold the mount.
     const followed = this.gitMounts.delete(path);
@@ -1054,7 +1128,10 @@ export class H5Box {
     return this.link.call<number>('enablePersistence', storageKey, roots);
   }
 
-  /** Saves pending filesystem changes now (they are also saved periodically). */
+  /**
+   * Saves pending filesystem changes now (they are also saved periodically), and commits what the volumes have
+   * not yet: resolves once all of it is stored, rejects if a volume's commit fails (volumeStatus() says why).
+   */
   sync(): Promise<{ written: number; removed: number }> {
     return this.link.call('sync');
   }
@@ -1236,12 +1313,15 @@ export class H5Box {
     return this.link.onFailure?.(listener) ?? (() => {});
   }
 
-  /** Stops every process and releases the box; resolves once the box's workers are gone (a moment later in a browser). */
+  /**
+   * Stops every process and releases the box; resolves once the box's workers are gone (a moment later in a browser).
+   * With volumes mounted, once they have committed what they had (at most 10 s in a browser: KernelLink.close).
+   */
   shutdown(): Promise<void> {
     this.shares?.close(); // relay
     this.hostCommands.close();
     // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
-    return this.link.close().finally(() => {
+    return this.link.close(this.volumes.size > 0).finally(() => {
       for (const end of this.served) end();
     });
   }

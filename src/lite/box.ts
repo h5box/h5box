@@ -71,6 +71,7 @@ const UNSUPPORTED_ASYNC = [
   'readGitIndex',
   'enablePersistence',
   'sync',
+  'volumeStatus',
   'fetch',
   'connect',
   'enablePortals',
@@ -475,13 +476,15 @@ export class LiteBox {
    */
   async mount(path: string, source: LiteMountSource, options: { readOnly?: boolean; git?: boolean; writable?: 'always' | 'granted' } = {}): Promise<MountInfo> {
     const why =
-      source?.type !== 'directory'
-        ? `a lite box mounts directories only ({ type: 'directory', handle }), not ${JSON.stringify(source?.type)}`
-        : source.local?.length
-          ? 'a lite box keeps no subdirectories of a mount in its memory (local)'
-          : options.git === true
-            ? 'a lite box has no git to read an index with (git)'
-            : null;
+      source?.type === 'volume'
+        ? 'a lite box cannot read a volume: only the kernel lays its layers; keep what both kinds of box use in a mounted directory'
+        : source?.type !== 'directory'
+          ? `a lite box mounts directories only ({ type: 'directory', handle }), not ${JSON.stringify(source?.type)}`
+          : source.local?.length
+            ? 'a lite box keeps no subdirectories of a mount in its memory (local)'
+            : options.git === true
+              ? 'a lite box has no git to read an index with (git)'
+              : null;
     if (why) throw new H5BoxError(`EOPNOTSUPP: ${why} (docs/lite.md)`, E.OPNOTSUPP);
     const handle = (source as { handle: DirHandleLike }).handle;
     const readOnly = options.readOnly ?? false;

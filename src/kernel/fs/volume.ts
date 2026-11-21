@@ -73,17 +73,6 @@ export interface VolumeStatus {
   error: string | null;
 }
 
-export interface VolumeInfo {
-  path: string;
-  key: string;
-  gen: number;
-  layers: number;
-  /** Bytes of file contents in the volume (charged, read or not). */
-  bytes: number;
-  /** Time taken to mount, ms. */
-  ms: number;
-}
-
 /** A commit comes this long after the last change, or this long after the first one not committed, whichever is sooner. */
 const QUIET_MS = 1000;
 const MAX_DELAY_MS = 5000;
@@ -140,8 +129,11 @@ interface Change {
 
 const isUint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isSocket = (inode: Inode): boolean => (inode.mode & S_IFMT) === S_IFSOCK;
-/** An error's message without its errno's name. */
-const detail = (err: unknown): string => String((err as Error)?.message ?? err).replace(/^E[A-Z0-9]+: /, '');
+/** An error's message without its errno's name; with the error's own name where it has one (a store's QuotaExceededError). */
+const detail = (err: unknown): string => {
+  const named = err instanceof Error && !(err instanceof KError) && err.name !== 'Error' ? `${err.name}: ` : '';
+  return named + String((err as Error)?.message ?? err).replace(/^E[A-Z0-9]+: /, '');
+};
 
 /** The volumes mounted, by kernel. */
 const mounted = new WeakMap<Kernel, Set<Volume>>();
@@ -239,7 +231,6 @@ class VolumeFs extends MemFs {
  * of what is at `path` now (an image's files keep their loaders).
  */
 export async function mountVolume(k: Kernel, path: string, store: VolumeStore, options: VolumeOptions, timers: VolumeTimers = HOST_TIMERS): Promise<Volume> {
-  const started = performance.now();
   const { key, compress = true, size } = options;
   if (typeof key !== 'string' || key === '') throw new KError(E.INVAL, 'a volume needs a key');
   if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) throw new KError(E.INVAL, `not a size of a volume: ${size}`);
@@ -267,7 +258,6 @@ export async function mountVolume(k: Kernel, path: string, store: VolumeStore, o
     if (orphans.length) await store.delete(orphans).catch((err) => vol!.warn(`could not remove ${orphans.length} layers no manifest names: ${detail(err)}`));
     if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
     vol.attach(vfs.addMount(at, { sb: vol.fs, source: `volume:${key}`, fstype: 'volume', flags: MS_NOSUID | MS_NODEV | MS_RELATIME }));
-    vol.ms = performance.now() - started;
     return vol;
   } catch (err) {
     vol?.fs.releaseCharges();
@@ -282,8 +272,9 @@ export class Volume {
   readonly kernel: Kernel;
   readonly key: string;
   readonly fs: VolumeFs;
-  /** Time the mount took, ms. */
-  ms = 0;
+  private readonly ended = Promise.withResolvers<void>();
+  /** Resolves once the volume has let go of its store (close()). */
+  readonly closed = this.ended.promise;
   private readonly store: VolumeStore;
   private readonly compress: boolean;
   private readonly timers: VolumeTimers;
@@ -326,11 +317,6 @@ export class Volume {
   /** Where it is mounted. */
   get path(): string {
     return this.mount?.path ?? '';
-  }
-
-  get info(): VolumeInfo {
-    const s = this.status();
-    return { path: this.path, key: this.key, gen: s.gen, layers: s.layers, bytes: this.fs.usedBytes, ms: this.ms };
   }
 
   status(): VolumeStatus {
@@ -748,15 +734,20 @@ export class Volume {
   // --- unmounting ----------------------------------------------------------------------------
 
   /**
-   * Commits what is left, then unmounts: EBUSY while something in the box uses it (or `inUse` says so); a
-   * commit that fails fails it, and the volume stays (one that another box writes goes all the same).
+   * Commits what is left, then unmounts: EBUSY, saying why, while something in the box uses it (or `inUse` says
+   * what does); a commit that fails fails it, and the volume stays (one that another box writes goes all the same).
+   * Resolves once the store has the last commit and the key is free.
    */
-  async unmount(inUse: (m: Mount) => boolean = () => false): Promise<void> {
+  async unmount(inUse: (m: Mount) => string | null = () => null): Promise<void> {
     const m = this.mount;
     if (!m || this.closing) throw new KError(E.INVAL, `volume "${this.key}" is not mounted`);
-    if (inUse(m) || mountBusy(this.kernel, m)) throw new KError(E.BUSY, `${m.path} is in use`);
+    const free = (): void => {
+      const why = inUse(m) ?? mountBusy(this.kernel, m);
+      if (why) throw new KError(E.BUSY, `${m.path} is in use: ${why}`);
+    };
+    free();
     if (!this.stopped) await this.flush();
-    if (inUse(m) || mountBusy(this.kernel, m)) throw new KError(E.BUSY, `${m.path} is in use`);
+    free();
     this.kernel.vfs.removeMount(m);
     await this.close();
   }
@@ -772,6 +763,7 @@ export class Volume {
       this.unlock();
       keysInUse.delete(this.key);
       this.fs.releaseCharges();
+      this.ended.resolve();
     })());
   }
 }

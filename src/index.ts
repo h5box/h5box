@@ -40,7 +40,10 @@ export type {
   XtermLike,
   MountInfo,
   StorageSource,
+  VolumeStatus,
 } from './api/h5box.ts';
+export { indexedDbVolumeStore } from './api/volume-store.ts';
+export type { VolumeStore } from './shared/volume-store.ts';
 export type { ExecOptions, ExecResult } from './api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';

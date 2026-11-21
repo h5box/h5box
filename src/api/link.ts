@@ -32,8 +32,11 @@ export function isH5BoxError(err: unknown, code?: string): err is H5BoxError {
 export interface KernelLink {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
   onEvent(listener: (event: ServiceEvent) => void): void;
-  /** Stops the kernel; resolves once it is gone. */
-  close(): Promise<void>;
+  /**
+   * Stops the kernel; resolves once it is gone. `answer`: the kernel's shutdown is waited for (volumes commit
+   * first) before its worker is ended, up to SHUTDOWN_ANSWER_MS.
+   */
+  close(answer?: boolean): Promise<void>;
   /** Where the box can stop on its own (WorkerLink.stop): `listener` hears of it, once. Returns what unsubscribes. */
   onFailure?(listener: (err: H5BoxError) => void): () => void;
   /** The kernel is in this thread: arguments reach it as they are, not as structured clones (LocalLink). */
@@ -188,6 +191,8 @@ export interface KernelPort {
  * box crashed Firefox's content process (docs/architecture.md, 浏览器差异).
  */
 const SHUTDOWN_GRACE_MS = 300;
+/** How long close(true) waits for the kernel to answer its shutdown (the volumes' last commits) before ending it anyway. */
+const SHUTDOWN_ANSWER_MS = 10_000;
 
 /** MessagePorts among `args` and their properties, which go to the kernel rather than being copied. */
 function ports(args: unknown[]): MessagePort[] {
@@ -309,21 +314,42 @@ export class WorkerLink implements KernelLink {
     this.listeners.push(listener);
   }
 
-  close(): Promise<void> {
+  close(answer = false): Promise<void> {
     if (this.closed) return this.closed;
     // Stopped on its own: already ended.
     if (this.failure) return (this.closed = Promise.resolve());
-    this.closed = new Promise((resolve) =>
-      setTimeout(() => {
-        this.terminate();
-        resolve();
-      }, SHUTDOWN_GRACE_MS),
-    );
-    const stop: CallMessage = { type: 'call', id: this.nextId++, method: 'shutdown', args: [] };
-    this.port.postMessage(stop);
     const err = new H5BoxError('the box was shut down');
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    const stop: CallMessage = { type: 'call', id: this.nextId++, method: 'shutdown', args: [] };
+    const grace = (): Promise<void> =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          this.terminate();
+          resolve();
+        }, SHUTDOWN_GRACE_MS),
+      );
+    // The kernel answers once it has stopped (its processes are ending then): the grace comes after that.
+    this.closed = answer ? this.answered(stop.id).then(grace) : grace();
+    this.port.postMessage(stop);
     return this.closed;
+  }
+
+  /** Resolves once the kernel has answered call `id`, or SHUTDOWN_ANSWER_MS later all the same, which the box's log hears of. */
+  private answered(id: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const message = `the box's kernel did not finish shutting down within ${SHUTDOWN_ANSWER_MS / 1000} s: ended, what its volumes had not committed is lost`;
+        console.warn(`[h5box] ${message}`);
+        for (const l of this.listeners) l({ type: 'log', level: 'warn', message });
+        resolve();
+      }, SHUTDOWN_ANSWER_MS);
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.pending.set(id, { resolve: done, reject: done });
+    });
   }
 }

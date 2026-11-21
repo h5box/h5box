@@ -370,7 +370,7 @@ describe('lite box: what it has not', () => {
     const methods = Object.getOwnPropertyNames(H5Box.prototype).filter((n) => n !== 'constructor' && typeof (H5Box.prototype as never)[n] === 'function');
     const own = Object.getOwnPropertyNames(LiteBox.prototype);
     // H5Box's private methods are not part of its API.
-    const missing = methods.filter((n) => !own.includes(n) && !['onEvent', 'mountDirectory'].includes(n));
+    const missing = methods.filter((n) => !own.includes(n) && !['onEvent', 'mountDirectory', 'mountVolume', 'watchLeaving'].includes(n));
     assert.deepEqual(missing, []);
     for (const name of LITE_UNSUPPORTED) {
       const method = (box as unknown as Record<string, () => unknown>)[name];
@@ -385,6 +385,9 @@ describe('lite box: what it has not', () => {
     }
     // Directories only (lite-mount.test.ts).
     await assert.rejects(box.mount('/mnt', { kind: 'opfs' } as never), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP') && /a lite box mounts directories only/.test(err.message));
+    // Nor a volume: its layers need the kernel (docs/volumes.md).
+    const store = { list: async () => [], get: async () => null, put: async () => {}, delete: async () => {} };
+    await assert.rejects(box.mount('/root', { type: 'volume', store, key: 'k' }), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP') && /^EOPNOTSUPP: a lite box cannot read a volume/.test(err.message));
     assert.throws(() => box.run('/bin/sh'), (err: Error) => isH5BoxError(err, 'EOPNOTSUPP'));
     // As a box booted without an audit record.
     assert.equal(box.audit.enabled, false);
