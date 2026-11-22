@@ -49,7 +49,7 @@
 | 一 显示底座 + Wayland 最小集（只有 `wl_shm`） | 页面里出窗口：foot 终端、SDL3 软件渲染的小游戏、LVGL 示例；能拖动、缩放、键鼠、文本剪贴板；`box.display` 给 agent 截图、列窗口、注入输入 | 4–6 | 内核要补 `memfd_create`、宿主一侧的 AF_UNIX 端点、按映射读客户进程的内存；工具包对 D-Bus、udev 的依赖；xkb 键盘布局 |
 | 二 GLES → WebGL | GPU Worker 与命令环；EGL（Wayland、surfaceless、pbuffer）；SDL3 的 GL 渲染器、raylib、Dear ImGui、glmark2-es2-wayland 在窗口里跑 | 5–8 | WebGL 与 GLES 的差（第 3 节）；WebKit 的上传入口不收共享内存（多一次拷贝）；每个 Worker 4 个上下文 |
 | 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端 | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
-| 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`）、分数缩放、CJK 字体层、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
+| 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`，浏览器一侧见 [browser-capabilities.md](browser-capabilities.md) 的 D）、分数缩放、CJK 字体层、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
 
 **Firefox、WebKit 实测之后（2026-11-22，2.3）**，与上面的推荐有冲突的两处：
 

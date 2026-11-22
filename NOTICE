@@ -350,6 +350,25 @@ contains es2gears.c, eglut.c and util/matrix.c from mesa-demos 9.0.0
 Kristian Høgsberg, Copyright (C) 2010 Chia-I Wu, Copyright (C) 2023 Collabora
 Ltd), and sdl3-gl-demo.wasm links SDL3 3.4.20 (zlib licence).
 
+The OpenGL ES programs raylib-demo.wasm, imgui-demo.wasm and gles3-check.wasm
+(built by tools/toolchain/build-raylib.sh, build-imgui.sh and build-gles.sh;
+in the program package the tests use, in no release yet; an image carries them
+only where it is named) link h5box's libEGL and libGLESv2, Wayland 1.24.0 and
+libxkbcommon 1.13.2 as the OpenGL ES examples do. raylib-demo.wasm contains
+raylib 6.2 (https://github.com/raysan5/raylib; zlib licence; Copyright (c)
+2013-2026 Ramon Santamaria (@raysan5)) with the GLFW 3.5.1 it carries
+(https://www.glfw.org; zlib licence; Copyright (c) 2002-2006 Marcus Geelnard,
+Copyright (c) 2006-2019 Camilla Löwy), stb_image_resize2
+(https://github.com/nothings/stb; MIT licence, Copyright (c) 2017 Sean
+Barrett, or public domain) and code generated from the Wayland protocol files
+GLFW carries (MIT licence). imgui-demo.wasm contains Dear ImGui 1.93.0
+(https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar
+Cornut) with its ProggyClean font (MIT licence; Copyright (c) 2004, 2005
+Tristan Grimmer) and ProggyForever font (MIT licence; Copyright (c) 2026 Disco
+Hello, Copyright (c) 2019, 2023 Tristan Grimmer), and links SDL3 3.4.20 (zlib
+licence) and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM
+exception).
+
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
 Copyright (c) 2014-2016, SourceLair Private Company, Copyright (c) 2012-2013,

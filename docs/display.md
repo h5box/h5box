@@ -277,7 +277,7 @@ commit 不上传。
   Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
   Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
   Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
-  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert）
+  全屏时的键盘锁（Chromium 的 `navigator.keyboard.lock()`，Firefox 151、Safari 26.4 起的 `requestFullscreen({ keyboardLock })`，见 [browser-capabilities.md](browser-capabilities.md) 的 F）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert）
   不 `preventDefault`，按下先留着，等浏览器随之发的 `paste` 交了文本再送（见“剪贴板”）。焦点在外壳的按钮上时，键归按钮（Enter、空格
   按下它），不送到程序。
 - 右键的 `contextmenu` 被拦下（右键给程序）。

@@ -286,6 +286,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 7f53429（再改 `91-display-shell`：先等窗口框落到新位置再点按钮；只重跑两道浏览器，别的道沿用上一行；合入的树只比它多文档） | 1 | — | — | 410：389/0 | 390：374/0 | — | — | 425 | 无 |
 | dc23b6e（worker_threads：收件线程阻塞时消息进环后面的溢出区；`55-node-workers` 与集成用例改成循环到标志置位再取；按改动；合入的树只比它多文档） | 1 | 4：62/0 | 749：1137/0 | 633：389/0 | 599：374/0 | 68：32/0（只跑 `55-node-workers`、`55-frame`、`85-limits`、`42-portal-capture`） | — | 773 | 无。合并之前那一批自己的一轮里集成败 1 条，见下面“没查清（集成）：`display.test.ts` 的 SDL3” |
 | 93d0c51（图形界面二期第 1 步：GPU Worker、命令环、EGL 与 GLES；审查补了“一个 box 同时最多 8 个 GPU Worker”；程序包换成 `apps-g7.tgz`；按改动；合入的树多一条 rootfs 的测试（本机过）与文档） | 1 | 13：483/0 | 713：1144/0 | 612：395/0 | 586：380/0 | 45：41/0（只跑 `89-display` 到 `95-display-gl`；`95` 在 WebKit 上只跑“EGL 起不来、SDL3 退回软件”，其余以“Worker 里没有 WebGL 2”跳过） | — | 746 | 无 |
+| 4573294（图形界面二期第 2 步：ES 3.0 补齐、执行端提速、glGet 就地答、raylib 与 Dear ImGui 的示例、修 Firefox 里 GL 窗口几秒后变空；程序包换成 `apps-g8.tgz`；full；合入的树只多文档） | 1 | 40：805/0 | 966：1144/0 | 652：403/0 | 913：388/0 | 844：385/1（已知的 `12-worker-reuse` 600 个进程 ENOMEM；GL 的步骤以“Worker 里没有 WebGL 2”跳过） | 227：163/3（`77-volumes` 三步，见下面“不带程序包的一道”） | 1098 | 不带程序包的 3 条，早就有的 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -397,6 +398,14 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   记录轮 8d0abc5），单跑过了。
 - 浏览器步骤 `95-display-gl` 的两点：无头的 Firefox 没有 X 显示就没有 WebGL，这一步自己起 Xvfb（机器上没有就跳过并写明）；Playwright 的
   Firefox 有时不报 Worker 的 close，“GPU Worker 收掉了”按 2 s 内还答不答 `evaluate` 判断。
+- 浏览器步骤 `96-display-gl-apps`：raylib 与 Dear ImGui 的示例在页面上的帧、截图与键鼠，外加一步数字（raylib 每帧只读一次键的状态，
+  同一帧里按下又松开它看不到，测试按住 60 ms）。`95-display-gl` 二期第 2 步加了三步：gles3-check、第 3 版 `wl_compositor` 上的帧、
+  几秒后帧仍上页面。单元 `gpu.test.ts` 的 `gpu-calls.json` 是每条 GLES 命令在 GPU Worker 里产生的 WebGL 调用序列，执行端改了要
+  `GPU_CALLS=write` 重记、看过 diff 再提交。
+- 不带程序包的一道：`77-volumes` 的三步用到 BusyBox 的 find、stat，没有 demo/apps 时却不跳过，从加这些步骤的 185f780（11-21）起就败；
+  按改动的门槛不跑这一道，所以一直没被看到。
+- 没查清（Chromium）：`95-display-gl` 的 GL（frame）一步按键 60 s 没送到程序 1 次（11-23，图形界面二期第 2 步合入前的 7bd550c 一轮）；
+  工作站 3 路并行 30 次、本机 14 次、之后两轮整套都过，没能复现。
 - 没查清（集成）：`display.test.ts` 的 SDL3 一条在 Ctrl+C 之后等 1 s 剪贴板仍为空 1 次（11-23，worker_threads 那一批合入前的门槛
   735d1ae，4 路同时跑）；那一批只改了 `src/nodejs/`，这个文件不开 JS 可执行文件。再出现时把那一处的等待放宽并打印用时。
 - 回归脚本自己的（没修）：`regress:docker` 每轮把各道的用时抄进缓存的 `times/`，按改动跑的一轮只跑了几个文件，抄进去的就只有这几个的
