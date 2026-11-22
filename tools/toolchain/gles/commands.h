@@ -251,24 +251,16 @@
 
 #ifdef H5GL_DEFINE_FUNCTIONS
 /* The pnames whose glGet the library answers itself (h5Snapshot): how many values each has, whether it is a limit. */
-#define H5_SNAPSHOT_WORDS 77
+#define H5_SNAPSHOT_WORDS 58
 static const struct { uint32_t pname; uint8_t count, limit; } h5_snapshot[] = {
   {0x84e0, 1, 0},
   {0x8b8d, 1, 0},
   {0x8069, 1, 0},
-  {0x8514, 1, 0},
-  {0x806a, 1, 0},
-  {0x8c1d, 1, 0},
   {0x8919, 1, 0},
   {0x8894, 1, 0},
   {0x8895, 1, 0},
   {0x85b5, 1, 0},
   {0x8ca6, 1, 0},
-  {0x8caa, 1, 0},
-  {0x8ca7, 1, 0},
-  {0x88ed, 1, 0},
-  {0x88ef, 1, 0},
-  {0x8a28, 1, 0},
   {0xba2, 4, 0},
   {0xc10, 4, 0},
   {0x80c9, 1, 0},
@@ -285,14 +277,6 @@ static const struct { uint32_t pname; uint8_t count, limit; } h5_snapshot[] = {
   {0xbd0, 1, 0},
   {0x8037, 1, 0},
   {0x8c89, 1, 0},
-  {0xb45, 1, 0},
-  {0xb46, 1, 0},
-  {0xb74, 1, 0},
-  {0xb72, 1, 0},
-  {0xc23, 4, 0},
-  {0xcf5, 1, 0},
-  {0xd05, 1, 0},
-  {0xcf2, 1, 0},
   {0xd33, 1, 1},
   {0x851c, 1, 1},
   {0x84e8, 1, 1},

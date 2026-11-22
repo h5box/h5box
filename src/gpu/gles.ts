@@ -122,6 +122,11 @@ const TIMEOUT_IGNORED = -1;
 const BINDINGS = new Set([
   0x8894, 0x8895, 0x8b8d, 0x8ca6, 0x8ca7, 0x8caa, 0x8069, 0x8514, 0x806a, 0x8c1d, 0x8919, 0x85b5, 0x8f36, 0x8f37, 0x88ed, 0x88ef, 0x8e25, 0x8c8f, 0x8a28,
 ]);
+/**
+ * The capabilities (glEnable's), whose glGet is WebGL's isEnabled: Chromium and Firefox answer that at once, and
+ * getParameter of them in 75–140 µs (they ask their GPU process).
+ */
+const CAPABILITIES = new Set([0x0be2, 0x0b44, 0x0b71, 0x0b90, 0x0c11, 0x0bd0, 0x8037, 0x8c89, 0x809e, 0x80a0]);
 
 /**
  * The WebGL extensions turned on when a context is made, and the OpenGL ES names glGetString(GL_EXTENSIONS) gives
@@ -282,6 +287,8 @@ export class GlesContext {
   private indices: WebGLBuffer | null = null;
   /** The extensions glGetString(GL_EXTENSIONS) names. */
   readonly extensions: string[];
+  /** SNAPSHOT's limits, once read: a context's do not change. */
+  readonly limits = new Map<number, number[]>();
   /** Where to say what went wrong (once per kind of thing). */
   private readonly log: (message: string) => void;
   private readonly warned = new Set<string>();
@@ -468,6 +475,7 @@ export class GlesContext {
       case GL_NUM_EXTENSIONS:
         return [this.extensions.length];
     }
+    if (CAPABILITIES.has(pname)) return [gl.isEnabled(pname) ? 1 : 0];
     const v = gl.getParameter(pname);
     return v === null && BINDINGS.has(pname) ? [0] : this.values(v);
   }
@@ -1056,9 +1064,10 @@ const SPECIAL: Record<string, Special> = {
   // WebGL has not, or not as many of: none (answers 0), and the library asks for each as before.
   h5Snapshot(a, _r, _c, mem) {
     const words: number[] = [];
-    for (const [pname, count] of SNAPSHOT) {
-      const v = this.parameter(pname);
+    for (const [pname, count, limit] of SNAPSHOT) {
+      const v = (limit && this.limits.get(pname)) || this.parameter(pname);
       if (!v || v.length !== count) return [0];
+      if (limit) this.limits.set(pname, v);
       words.push(...v);
     }
     return [this.putWords(mem, a.u(0), words, GET_INTEGER) ? words.length : 0];

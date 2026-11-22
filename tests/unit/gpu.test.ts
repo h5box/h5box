@@ -728,6 +728,39 @@ describe('gpu: OpenGL ES 3.0 on WebGL 2', () => {
     assert.equal(s.error(), GL_NO_ERROR);
   });
 
+  it("a capability's glGet is WebGL's isEnabled (Chromium's getParameter of it asks its GPU process); h5Snapshot reads the limits once a context", () => {
+    const { gl } = fakeGl();
+    const asked: number[] = [];
+    const fours = new Set([0x0ba2, 0x0c10, 0x0c23]);
+    Object.assign(gl, {
+      getParameter: (p: number) => (asked.push(p), fours.has(p) ? Int32Array.of(0, 0, 8, 8) : p === 0x0d3a ? Int32Array.of(8192, 8192) : 7),
+      isEnabled: (p: number) => p === 0x0be2,
+    });
+    const s = stream(new GlesContext(gl));
+    for (const [cap, on] of [[0x0be2, 1], [0x0c11, 0]]) {
+      s.put('glGet', [cap, GET_INTEGER, OUT]);
+      s.serve();
+      assert.deepEqual([s.result()[0], s.words(OUT, 1)[0]], [1, on], `glGet of 0x${cap.toString(16)}`);
+    }
+    assert.deepEqual(asked, []);
+    const total = SNAPSHOT.reduce((n, [, count]) => n + count, 0);
+    const capabilities = [0x0be2, 0x0b44, 0x0b71, 0x0b90, 0x0c11, 0x0bd0, 0x8037, 0x8c89];
+    const limits = SNAPSHOT.filter(([, , limit]) => limit).map(([pname]) => pname);
+    const rounds: number[][] = [];
+    for (let i = 0; i < 2; i++) {
+      asked.length = 0;
+      s.put('h5Snapshot', [OUT]);
+      s.serve();
+      assert.equal(s.result()[0], total);
+      rounds.push([...asked]);
+    }
+    for (const r of rounds) assert.deepEqual(r.filter((p) => capabilities.includes(p)), [], 'no capability by getParameter');
+    assert.ok(limits.some((p) => rounds[0].includes(p)), 'the limits read the first time');
+    assert.deepEqual(rounds[1].filter((p) => limits.includes(p) || p === 0x86a3), [], 'and not again');
+    assert.ok(rounds[1].includes(0x0c10), 'the state read again');
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+
   it('integer attributes, 64-bit and indexed queries, internal formats, part of a framebuffer invalidated', () => {
     const { gl, calls } = fakeGl({ 0x8d6b: 2 ** 40 });
     const buffer = { kind: 'buffer', n: 1 };

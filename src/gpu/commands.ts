@@ -294,25 +294,20 @@ export const GLES: CommandSpec[] = [
  * names, booleans, sizes), how many each has, and whether it is one of the context's limits (they never change).
  * One h5Snapshot gives them all: the limits are kept, the rest until a command that may change state is put in
  * (any but a query). A program asks for many in a row (Dear ImGui each frame), and each would be a round trip.
+ * The worker reads each but the capabilities (isEnabled) with getParameter, which takes Chromium 100–140 µs for
+ * some pnames and Firefox about 80 µs for any: of the state, only what code that saves and restores it around its
+ * drawing asks for each frame (Dear ImGui's OpenGL 3 backend, and the framebuffer and indices bound).
  */
 export const SNAPSHOT: readonly (readonly [pname: number, count: number, limit: boolean])[] = [
-  // State: bindings, the viewport and scissor, blending, the capabilities, faces and masks, pixel storage.
+  // State: bindings, the viewport and scissor, blending, the capabilities.
   [0x84e0, 1, false], // GL_ACTIVE_TEXTURE
   [0x8b8d, 1, false], // GL_CURRENT_PROGRAM
   [0x8069, 1, false], // GL_TEXTURE_BINDING_2D
-  [0x8514, 1, false], // GL_TEXTURE_BINDING_CUBE_MAP
-  [0x806a, 1, false], // GL_TEXTURE_BINDING_3D
-  [0x8c1d, 1, false], // GL_TEXTURE_BINDING_2D_ARRAY
   [0x8919, 1, false], // GL_SAMPLER_BINDING
   [0x8894, 1, false], // GL_ARRAY_BUFFER_BINDING
   [0x8895, 1, false], // GL_ELEMENT_ARRAY_BUFFER_BINDING
   [0x85b5, 1, false], // GL_VERTEX_ARRAY_BINDING
   [0x8ca6, 1, false], // GL_FRAMEBUFFER_BINDING (draw)
-  [0x8caa, 1, false], // GL_READ_FRAMEBUFFER_BINDING
-  [0x8ca7, 1, false], // GL_RENDERBUFFER_BINDING
-  [0x88ed, 1, false], // GL_PIXEL_PACK_BUFFER_BINDING
-  [0x88ef, 1, false], // GL_PIXEL_UNPACK_BUFFER_BINDING
-  [0x8a28, 1, false], // GL_UNIFORM_BUFFER_BINDING
   [0x0ba2, 4, false], // GL_VIEWPORT
   [0x0c10, 4, false], // GL_SCISSOR_BOX
   [0x80c9, 1, false], // GL_BLEND_SRC_RGB
@@ -329,14 +324,6 @@ export const SNAPSHOT: readonly (readonly [pname: number, count: number, limit: 
   [0x0bd0, 1, false], // GL_DITHER
   [0x8037, 1, false], // GL_POLYGON_OFFSET_FILL
   [0x8c89, 1, false], // GL_RASTERIZER_DISCARD
-  [0x0b45, 1, false], // GL_CULL_FACE_MODE
-  [0x0b46, 1, false], // GL_FRONT_FACE
-  [0x0b74, 1, false], // GL_DEPTH_FUNC
-  [0x0b72, 1, false], // GL_DEPTH_WRITEMASK
-  [0x0c23, 4, false], // GL_COLOR_WRITEMASK
-  [0x0cf5, 1, false], // GL_UNPACK_ALIGNMENT
-  [0x0d05, 1, false], // GL_PACK_ALIGNMENT
-  [0x0cf2, 1, false], // GL_UNPACK_ROW_LENGTH
   // Limits.
   [0x0d33, 1, true], // GL_MAX_TEXTURE_SIZE
   [0x851c, 1, true], // GL_MAX_CUBE_MAP_TEXTURE_SIZE
