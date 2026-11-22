@@ -838,7 +838,7 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 **怎样编的**：
 
 - 默认 `-msimd128`（FFmpeg 自带的 wasm SIMD 例程目前只有 HEVC 的 IDCT 和 SAO，其余是编译器的自动向量化），不用
-  relaxed-simd（Firefox 146、Safari 27.3 起才有）；`FFMPEG_SIMD=0` 编不带 SIMD 的对照版。线程用 pthreads。
+  relaxed-simd（Firefox 146 起才有，Safari 要 27.3，还是测试版）；`FFMPEG_SIMD=0` 编不带 SIMD 的对照版。线程用 pthreads。
 - C++ 的 openh264、x265 用镜像里的 `wali-c++`（见“C++”）；dav1d 用 meson（交叉文件由脚本写出）；x265 用 CMake；其余是
   autoconf 或自己的 configure/Makefile，都静态、不带汇编（没有 wasm 的）。
 - libvpx 每帧 `setjmp()`、出错时 `longjmp()`。它用 WebAssembly 的异常编译，`ffmpeg/sjlj.c` 是这套做法的运行时，见“坑”；
