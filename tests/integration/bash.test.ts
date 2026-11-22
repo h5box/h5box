@@ -149,6 +149,10 @@ describe('bash', { skip: !hasApp('bash') && 'demo/apps/bash.wasm is not there' }
     });
 
     it('has time, ulimit, wait, exec and $RANDOM', async () => {
+      // bash times on the wall clock, and the box's follows the host's when that is set (WSL steps
+      // it by a second or two now and then): `real` moves by as much as the box's clock was set.
+      const ahead = () => t.kernel.clock.now() - performance.now();
+      const before = ahead();
       const r = await bash(
         [
           'TIMEFORMAT="real=%R user=%U"; time sleep 0.2',
@@ -162,12 +166,16 @@ describe('bash', { skip: !hasApp('bash') && 'demo/apps/bash.wasm is not there' }
           'echo not-reached',
         ].join('\n'),
       );
+      const stepped = (ahead() - before) / 1000;
       assert.equal(r.code, 0, r.stderr);
-      const time = /^real=(0\.[2-9]\d\d) user=(\d+\.\d+)\n$/.exec(r.stderr);
+      const time = /^real=(-?\d+\.\d\d\d) user=(\d+\.\d+)\n$/.exec(r.stderr);
       assert.ok(time, r.stderr);
+      const real = Number(time[1]);
+      const said = `${r.stderr.trim()}, the box's clock was set ${stepped.toFixed(3)} s on`;
+      assert.ok(real >= 0.2 + Math.min(0, stepped) - 0.01 && real < 1 + Math.max(0, stepped), said);
       // User time is approximated by the shell's own age; getrusage() used to
       // report it for RUSAGE_CHILDREN as well, which doubled it.
-      assert.ok(Number(time[2]) <= Number(time[1]) + 0.05, r.stderr);
+      assert.ok(Number(time[2]) <= real - Math.min(0, stepped) + 0.05, said);
       assert.equal(r.stdout, '1024\n64\n0\nwaited\nrc=5\nto-fd-3\nrandom\nseeded\nreplaced\n');
     });
 
