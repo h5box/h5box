@@ -74,7 +74,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示（→ display.js，启用时才载入）：Wayland 子集、合成、截图、输入。禁：import 内核（只经 host.ts）
+│   ├── display/      显示：合成器 display.js、页面侧 screen.js、画师 display.worker.js。禁：import 内核（只经 host.ts）
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
@@ -129,7 +129,7 @@ flowchart TB
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
     idb[("IndexedDB：与镜像的差异")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
-    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、合成、截图、输入注入"]
+    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、合成、截图、输入；接到页面时由显示 Worker 画"]
   end
   srv --> model
   srv -- "工具调用：页面发起的 WebSocket" --> agent
@@ -144,7 +144,7 @@ flowchart TB
   kernel --> pool -- "复用或新建的 Worker，下发模块与内存" --> proc
   proc -- "SAB 通道：同步系统调用" --> kernel
   proc --> prog & js
-  proc -- "Wayland：UNIX 套接字、memfd" --> disp -- "host.ts：连接、读客户的映射" --> kernel
+  proc -- "Wayland：套接字、memfd" --> disp -- "host.ts" --> kernel; disp -. "attach：绘制、键鼠" .-> page
   kernel -. "/dev/hostcmd：宿主命令交给页面的函数" .-> page
   kernel --> net -- "fetch() / WebSocket（CORS）" --> inet
   net -. "inject、handler：交给页面" .-> page
@@ -168,7 +168,7 @@ flowchart TB
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`；分级合并、紧时放掉、按块写已做）：用法、存放接口、语义、格式、落盘、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
-- `docs/display.md`：无头显示（图形界面一期第 1、2 步）：`box.display` 的用法、键盘、真实的客户端、支持的协议、上限与安全、数字。
+- `docs/display.md`：显示（图形界面一期到第 3 步之一）：`box.display` 的用法、页面上的屏幕、键盘、真实的客户端、协议、安全、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -262,7 +262,7 @@ flowchart TB
 - 各波：四 Python、中继、Node；五 隔离源、TLS、npm；六 wasi、Vite；七 WebCodecs、外部存储、FFmpeg；八 HTTP/2、UDP；九 WebKit 卡死；
   十 agent 工具、Rust、GNU；十一 原生插件、sqlite、上限；十二 fetch、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简。
 - 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
-- 11-22 08:50 图形界面的实验与方案冲突两处（`gui.md` 2.3）：WebKit 的 Worker 里没有 WebGL；Firefox 不让画布、位图跨源进出隔离文档。
+- 11-22 14:39 踩坑（显示）：WebKit 的 Worker 无 WebGL，26.6 没有 moveBefore；Firefox 不让画布跨源进出隔离文档，偶尔读不出带共享内存的消息。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环

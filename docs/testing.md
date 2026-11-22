@@ -275,6 +275,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 51d21e5（图形界面一期第 1 步：`memfd_create`、宿主一侧的 UNIX 套接字、无头显示 `box.display`；合在持久卷第 2 步之上，按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 15：557/0 | 801：1122/0 | 628：352/0 | 583：350/0 | 16：14/0（只跑 `89-display`、`77-volumes`） | — | 836 | 无。合并之前那一批自己的一轮（e749015）败两处，见下面“JS 可执行文件的等待用例”与清单里 `75-bigfile` 一条 |
 | bcd5d47（持久卷第 3 步：分级合并、`fsBytes` 只计卷在内存里的部分并在紧时放掉、改过的文件按 64 KiB 的块写；按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 11：227/0 | 714：1122/0 | 554：352/0 | 520：350/0 | 16：12/0（只跑 `77-volumes`） | — | 748 | 无 |
 | 5763e53（图形界面一期第 2 步：键盘的 XKB 键表与修饰键、libwayland-client 与 SDL3 的测试客户；合在持久卷第 3 步之上，按改动；程序包换成 `apps-g2.tgz`（`apps-d7.tgz` 加两个显示的测试客户，没有它们时那 3 条集成用例带原因跳过），回归的默认程序包也换成它；合入的树只比它多文档） | 1 | 11：173/0 | 514：1126/0 | 130：26/0 | 133：26/0 | 4：5/0（只跑 `89-display`，SDL3 的示例也过） | — | 544 | 无。合并之前那一批自己的一轮（c715345）也全过 |
+| 6896b08（图形界面一期第 3 步之一：页面上的屏幕，`box.display.attach()`、显示 Worker、真实键鼠、整数倍的像素比、frame 模式；按改动，等于门槛的全部；整轮跑在 c7c6efb 上，合入的树比它多 `59-node-debugger` 一处测试的改正与文档） | 1 | 13：319/0 | 716：1125/1；复跑 555：1126/0 | 535：中途退出；改正后重跑 224：356/0 | 562：353/0 | 11：18/0（只跑 `89-display`、`90-display-page`、`56-lite`、`59-node-debugger`） | — | 749 | 集成：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic（下面清单里的已知偶发，这次在 `nodejs-frontend.test.ts`），单独复跑这一道通过，记一次。Chromium：这一批给 `59-node-debugger` 加的辅助函数定义在 `protocol()` 里面、外面一处调用得 `ReferenceError`，整片在这一步退出（测试自己写错，不是偶发）；改正后（6896b08）本机先跑这个步骤文件，再整道重跑 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -298,6 +299,12 @@ JS 可执行文件的等待用例（`tests/integration/jsexe.test.ts`，11-22，
 Node 的定时器按取整到毫秒、可能已经过时的循环时刻排，会早到：本机起 400 个 100 ms 的定时器（之间夹着不到 1 ms 的忙等），
 78 个早到，最短 99.1 ms。判定改成“定时器到时等待还没结束、同步调用之后才结束”，不再比用时。在 Node 里别拿定时器的时长
 去和 `performance.now()` 的差比大小。
+
+浏览器步骤里两处靠时机的（`59-node-debugger`、`56-lite`，11-22，修在测试上）：图形界面一期第 3 步之一合并之前的两轮里各见一次，
+都不在清单里。`59-node-debugger`（Chromium）整片退出而没有失败的步骤：进程的 Worker 刚被自动附着就结束了（短命的进程），没人等的
+处理函数里对它的调用以 `No session with given id`（-32602）拒绝，成了未处理的拒绝。改成这一种拒绝不算错，别的照旧让这一轮失败。
+`56-lite`（Firefox）：空转的 `while true` 本该由 shell 的命令上限结束，工具自己的 30 s 时限在负载下先到（平时约 13 s）；两处时限
+放到 120 s，判定仍是“被命令上限结束”。
 
 Chromium 里 Vorbis 多 832 个样本（原列在下面“产品的问题”里，已修）：步骤 73 的那几条命令（2 秒 48 kHz 的正弦，libvorbis 编成
 Ogg，`vorbis_webcodecs` 解码，比样本数）单独连跑，另加一种确定的时序：输入从一个最后一个包之后再过 1 秒才结束的管道读。
@@ -358,6 +365,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `parking_lot_core-0.9.12/src/thread_parker/wasm.rs:26: Parking not supported on this platform`，随后 `unreachable`。那个文件是
   parking_lot 给没有线程停靠的 wasm 目标的实现：锁一有争用、要停靠线程时就 panic，所以要两个线程恰好抢同一把锁才出现。绑定是
   npm 上发布的 `@rolldown/binding-wasm32-wasi`，不是这里编的；没在原生 Node 上用同一个绑定复现过。下一轮同样的用例过了。
+  第 2 次（11-22，图形界面一期第 3 步之一的门槛，c7c6efb）：同一个 panic 出在 `nodejs-frontend.test.ts` 的 react-ts 模板 `npm run build`，
+  单独复跑集成一道通过。
 - 没查清（宿主一侧，集成）：`nodejs-workers.test.ts` 的“delivers what threads post just before they end (BroadcastChannel)”单跑集成一道时
   败 1 次（11-21，字体缓存一批的 976782b，11 路同时跑；18 s 后进程 `exit null`）。用例走 `boot()`、不经镜像，与那一批的改动无关；
   同一棵树的整套里这条过了。与上面 worker 的 Atomics 与 BroadcastChannel 那条可能是同一件事，没有新的证据。
