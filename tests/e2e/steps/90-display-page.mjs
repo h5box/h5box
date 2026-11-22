@@ -77,22 +77,33 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   const out = (p, name) => p.evaluate((n) => window.g.outs[n].text, name);
   /** What the page shows at `points` (CSS pixels; device pixels with `device`). */
   const shown = async (p, points) => (await p.evaluate(([png, pts]) => window.g.pixels(png, pts), [(await p.screenshot()).toString('base64'), points])).at;
-  const near = (got, want, what) => assert.ok(got.slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 2), `${what}: ${got} is not ${want}`);
-  const showsWindow = async (p, x, y, w, h, rgb, what) => {
+  const near = (got, want) => got.slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 2);
+  /**
+   * Waits until the page shows colour `want[i]` (RGB) at each of `points` (the painter draws a frame after the window
+   * maps, the browser shows it at its next frame), at most 10 s; then checks them.
+   */
+  const seen = async (p, points, want, what) => {
+    let got = await shown(p, points);
+    for (const end = Date.now() + 10000; !got.every((g, i) => near(g, want[i])) && Date.now() < end; got = await shown(p, points)) await p.waitForTimeout(50);
+    got.forEach((g, i) => assert.ok(near(g, want[i]), `${what}: ${points[i]}: ${g} is not ${want[i]}`));
+  };
+  const showsWindow = (p, x, y, w, h, rgb, what) => {
     const pts = corners(w, h);
-    const got = await shown(p, pts.map(([qx, qy]) => [x + qx, y + qy]));
-    pts.forEach(([qx, qy], i) => near(got[i], quadrant(qx, qy, w, h, rgb), `${what}: pixel ${qx}, ${qy}`));
+    return seen(p, pts.map(([qx, qy]) => [x + qx, y + qy]), pts.map(([qx, qy]) => quadrant(qx, qy, w, h, rgb)), what);
   };
   /** box.display.screenshot()'s size and its pixel at (x, y). */
   const picture = (p, x, y) => p.evaluate(async ([x, y]) => window.g.pixels(await window.box.display.screenshot(), [[x, y]]), [x, y]);
-  /** The painter's worker (another than `not`) and the times of its last frames (painter.ts), once there are `n` of them. */
-  const frames = async (p, n = 1, not = null) => {
+  /** The next painter the page starts, as Playwright reports its worker: ask before the page starts it. */
+  const nextPainter = (p) => p.waitForEvent('worker', { predicate: (w) => w.url().includes('display.worker.js'), timeout: 30000 });
+  /** The times of the last frames of painter `w` (painter.ts), once there are `n` of them. */
+  const frames = async (w, n) => {
+    let last = 'nothing';
     for (const end = Date.now() + 30000; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
-      const w = p.workers().findLast((x) => x.url().includes('display.worker.js') && x !== not);
-      const f = w ? await w.evaluate(() => self.h5boxFrames).catch(() => null) : null;
-      if (f && f.length >= n) return { worker: w, f };
+      const f = await w.evaluate(() => self.h5boxFrames).catch((err) => void (last = err.message));
+      if (f && f.length >= n) return f;
+      if (f) last = `${f.length} frames`;
     }
-    throw new Error(`the painter drew fewer than ${n} frames`);
+    throw new Error(`the painter ${w.url()} drew fewer than ${n} frames in 30 s: ${last}`);
   };
   try {
     await step('display on a page: windows in canvases, real input, a drag out, resize, screenshot meanwhile, detach', async () => {
@@ -112,9 +123,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.match(await p.evaluate(() => window.g.code(window.box.display.attach(window.g.container(640, 400)))), /^EBUSY: /);
       await p.evaluate(() => window.g.run('wl', '/usr/bin/wl-client', ['page', 'org.example.page', '120', '80', 'ffff00']));
       await until(p, 'wl', /^mapped$/);
-      await p.waitForTimeout(100);
       await showsWindow(p, 0, 0, 120, 80, 'ffff00', 'wl-client');
-      near((await shown(p, [[300, 300]]))[0], [0x20, 0x20, 0x20], 'the output outside the window');
+      await seen(p, [[300, 300]], [[0x20, 0x20, 0x20]], 'the output outside the window');
       // Real input: Playwright's mouse and keyboard on the container.
       await p.mouse.move(30, 20);
       await p.mouse.down();
@@ -146,7 +156,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.waitForFunction(async () => (await window.box.display.windows()).some((w) => w.title === 'sdl3-demo'), null, { polling: 20, timeout: 30000 });
       const sdl = (await p.evaluate(() => window.box.display.windows())).find((w) => w.title === 'sdl3-demo');
       assert.deepEqual([sdl.x, sdl.y], [32, 32]);
-      await p.waitForTimeout(100);
       await showsWindow(p, 32, 32, 160, 120, '00ffff', 'sdl3-demo');
       await p.mouse.click(32 + 20, 32 + 10);
       await p.keyboard.press('Shift+KeyA');
@@ -186,7 +195,6 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.deepEqual([info.width, info.height, info.scale], [640, 400, 1]);
       await p.evaluate(() => window.g.run('wl', '/usr/bin/wl-client', ['frame', 'org.example.frame', '120', '80', 'ff00ff']));
       await until(p, 'wl', /^mapped$/);
-      await p.waitForTimeout(200);
       await showsWindow(p, 0, 0, 120, 80, 'ff00ff', 'wl-client in the frame');
       if (browserName === 'firefox') console.log("  input in the frame not tried: Playwright's Firefox sends no mouse or key events into a cross-origin iframe");
       else {
@@ -215,13 +223,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.deepEqual([info.width, info.height, info.scale], [800, 600, 2]);
       await p.evaluate(() => window.g.run('hi', '/usr/bin/wl-client', ['hi', 'org.example.hi', '100', '60', 'ff00ff', '--scale', '2']));
       await until(p, 'hi', /^mapped$/);
-      await p.waitForTimeout(100);
       // The screenshot is in device pixels: the quadrants meet at 100, 60 with nothing between.
-      const [left, right, top, bottom] = await shown(p, [[99, 30], [100, 30], [30, 59], [30, 60]]);
-      near(left, [255, 0, 0], 'left of the middle');
-      near(right, [0, 255, 0], 'right of the middle');
-      near(top, [255, 0, 0], 'above the middle');
-      near(bottom, [0, 0, 255], 'below the middle');
+      await seen(p, [[99, 30], [100, 30], [30, 59], [30, 60]], [[255, 0, 0], [0, 255, 0], [255, 0, 0], [0, 0, 255]], 'either side of the middle');
       await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
       await until(p, 'hi', /^close$/);
       await p.evaluate(() => window.box.shutdown());
@@ -229,6 +232,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
 
     await step('display on a page: a 1280 x 800 window redrawn every frame, the time of each part, the first frame after attach()', async () => {
       const p = await open({ viewport: { width: 1280, height: 800 } });
+      const firstPainter = nextPainter(p);
       await p.evaluate(async (client) => {
         window.box = await window.g.boot();
         await window.box.writeFile('/tmp/wl.py', client);
@@ -238,8 +242,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate(() => window.g.run('fast', '/usr/bin/python3', ['/tmp/wl.py', 'fast', 'org.example.fast', '1280', '800', '808080', '--frames', '120', '--redraw']));
       await until(p, 'fast', /^frames 120 \d+$/, 120000);
       const ms = Number((await out(p, 'fast')).match(/^frames 120 (\d+)$/m)[1]);
-      const painter = await frames(p, 60);
-      const f = painter.f.filter((x) => x.width === 1280).slice(-60);
+      const f = (await frames(await firstPainter, 60)).filter((x) => x.width === 1280).slice(-60);
       const part = (k) => {
         const xs = f.map((x) => x[k]).filter((x) => x !== undefined);
         return `${round(median(xs))} ms (max ${round(Math.max(...xs))})`;
@@ -247,10 +250,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       console.log(`  120 frames of 1280x800 in ${ms} ms (${Math.round(120000 / ms)} a second); per frame, commit to the painter ${part('wait')}, converting ${part('convert')}, into the canvas ${part('put')}, to the page's next frame ${part('shown')}`);
       // The first frame after attach(): the window is there already.
       await p.evaluate(() => window.box.display.detach());
+      const painter = nextPainter(p);
       const t0 = Date.now();
       await p.evaluate(() => window.box.display.attach(window.g.container(1280, 800)));
       const attached = Date.now() - t0;
-      const [first] = (await frames(p, 1, painter.worker)).f;
+      const [first] = await frames(await painter, 1);
       console.log(`  attach() ${attached} ms, its first frame drawn ${Date.now() - t0} ms after the call (converting ${round(first.convert)} ms, into the canvas ${round(first.put)} ms)`);
       await showsWindow(p, 0, 0, 1280, 800, '808080', 'the redrawn window');
       await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
