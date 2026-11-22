@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Display, type DisplayOptions } from '../../src/display/display.ts';
 import type { ClientConnection, DisplayHost, FileHandle } from '../../src/display/host.ts';
+import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
+import { KEY_CODES } from '../../src/display/keys.ts';
 import { encodePng } from '../../src/display/png.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
@@ -517,6 +519,93 @@ describe('display: drawing and input', () => {
     c.request(1, 'sync', [cb]);
     await tick();
     assert.deepEqual(c.events().map((e) => e.name), ['done', 'delete_id']);
+  });
+});
+
+describe('display: keyboard', () => {
+  it('has a US keymap with every key input() knows, at XKB\'s key codes', () => {
+    const text = keymapText();
+    assert.match(text, /^xkb_keymap \{\nxkb_keycodes "evdev" \{/);
+    assert.match(text, /name\[Group1\] = "English \(US\)";/);
+    for (const [name, code] of Object.entries(KEY_CODES)) assert.ok(KEYMAP_CODES.has(code), `${name} (${code}) is in the keymap`);
+    // Each key has its code (Linux's + 8) and its symbols, under one name.
+    const codes = new Map([...text.matchAll(/^<(\w+)> = (\d+);$/gm)].map((m) => [m[1], Number(m[2])]));
+    const syms = new Map([...text.matchAll(/^key <(\w+)> \{ \[ ([^\]]+) \] \};$/gm)].map((m) => [m[1], m[2].split(', ')]));
+    assert.equal(codes.size, KEYMAP_CODES.size);
+    assert.deepEqual([...codes.keys()], [...syms.keys()]);
+    assert.equal(codes.get('AC01'), KEY_CODES.KeyA + 8);
+    assert.deepEqual(syms.get('AC01'), ['a', 'A']);
+    assert.deepEqual(syms.get('AE01'), ['1', 'exclam']);
+    assert.deepEqual(syms.get('KP1'), ['KP_End', 'KP_1']);
+    assert.match(text, /^modifier_map Mod1 \{ Alt_L, Alt_R \};$/m);
+    assert.match(text, /^modifier_map Mod4 \{ Super_L, Super_R \};$/m);
+    assert.equal(text.split('{').length, text.split('}').length);
+  });
+
+  it('tracks modifiers as the keymap\'s actions do: held while down, Caps Lock and Num Lock locked until pressed again', () => {
+    const m = new Modifiers();
+    const step = (code: number, down: boolean): [boolean, number, number] => [m.key(code, down), m.depressed, m.locked];
+    assert.deepEqual(step(KEY_CODES.KeyA, true), [false, 0, 0]);
+    assert.deepEqual(step(KEY_CODES.ShiftLeft, true), [true, MOD.shift, 0]);
+    assert.deepEqual(step(KEY_CODES.ShiftRight, true), [false, MOD.shift, 0]);
+    assert.deepEqual(step(KEY_CODES.ShiftLeft, false), [false, MOD.shift, 0]);
+    assert.deepEqual(step(KEY_CODES.ShiftRight, false), [true, 0, 0]);
+    // As libxkbcommon's LockMods: press locks, the release of the next press unlocks.
+    assert.deepEqual(step(KEY_CODES.CapsLock, true), [true, MOD.lock, MOD.lock]);
+    assert.deepEqual(step(KEY_CODES.CapsLock, false), [true, 0, MOD.lock]);
+    assert.deepEqual(step(KEY_CODES.CapsLock, true), [true, MOD.lock, MOD.lock]);
+    assert.deepEqual(step(KEY_CODES.CapsLock, false), [true, 0, 0]);
+    assert.deepEqual(step(KEY_CODES.NumLock, true), [true, MOD.mod2, MOD.mod2]);
+    assert.deepEqual(step(KEY_CODES.NumLock, false), [true, 0, MOD.mod2]);
+    for (const [key, mod] of [['ControlRight', MOD.control], ['AltLeft', MOD.mod1], ['AltRight', MOD.mod1], ['MetaLeft', MOD.mod4]] as const) {
+      assert.deepEqual(step(KEY_CODES[key], true), [true, mod, MOD.mod2], key);
+      assert.deepEqual(step(KEY_CODES[key], false), [true, 0, MOD.mod2], key);
+    }
+  });
+
+  it('sends the keymap and repeat_info, then keys with the modifiers they change; unpaired presses and releases do nothing', async () => {
+    const { host, display } = start({ width: 32, height: 32 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const keyboard = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    await tick();
+    const [keymap, repeat] = c.events().filter((e) => e.id === keyboard);
+    assert.deepEqual([keymap.name, keymap.args[0], repeat.name, ...repeat.args], ['keymap', 1, 'repeat_info', 25, 600]);
+    const file = host.files.get(keymap.args[1] as number)!;
+    assert.equal(keymap.args[2], file.byteLength);
+    assert.equal(new TextDecoder().decode(file), `${keymapText()}\0`);
+    // What the keyboard is sent: key(code,state) and modifiers(depressed,latched,locked,group), serials and times left out.
+    const shown = { key: (a: Value[]) => a.slice(2), modifiers: (a: Value[]) => a.slice(1) } as Record<string, (a: Value[]) => Value[]>;
+    const sent = (): string[] => c.events().filter((e) => e.id === keyboard).map((e) => `${e.name}(${(shown[e.name]?.(e.args) ?? []).join(',')})`);
+    const key = (name: string, pressed: boolean) => ({ type: 'key' as const, key: name, pressed });
+    // Held before the window is mapped: the enter carries it, and the modifiers it makes.
+    display.input([key('ShiftLeft', true)]);
+    await c.window(host, ids, 4, 4, solid(4, 4, [0, 0, 0, 255]));
+    assert.deepEqual(sent(), ['enter()', 'modifiers(1,0,0,0)']);
+    display.input([key('KeyA', true), key('KeyA', false), key('ShiftLeft', false), key('ShiftLeft', false), key('KeyA', false)]);
+    display.input([key('CapsLock', true), key('CapsLock', true), key('CapsLock', false), key('KeyA', true), key('KeyA', false)]);
+    display.input([key('ControlLeft', true), key('AltRight', true), key('ControlLeft', false), key('AltRight', false)]);
+    await tick();
+    assert.deepEqual(sent(), [
+      'key(30,1)', 'key(30,0)', 'key(42,0)', 'modifiers(0,0,0,0)',
+      'key(58,1)', 'modifiers(2,0,2,0)', 'key(58,0)', 'modifiers(0,0,2,0)', 'key(30,1)', 'key(30,0)',
+      'key(29,1)', 'modifiers(4,0,2,0)', 'key(100,1)', 'modifiers(12,0,2,0)', 'key(29,0)', 'modifiers(8,0,2,0)', 'key(100,0)', 'modifiers(0,0,2,0)',
+    ]);
+  });
+
+  it('sends no repeat_info to a keyboard of version 3', async () => {
+    const { host } = start({ width: 16, height: 16 });
+    const c = await connect(host);
+    const registry = c.id('wl_registry');
+    c.request(1, 'get_registry', [registry]);
+    await tick();
+    const seat = c.id('wl_seat');
+    c.request(registry, 'bind', [3, 'wl_seat', 3, seat]);
+    const keyboard = c.id('wl_keyboard');
+    c.request(seat, 'get_keyboard', [keyboard]);
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.id === keyboard).map((e) => e.name), ['keymap']);
   });
 });
 

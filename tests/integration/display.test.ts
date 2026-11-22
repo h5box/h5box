@@ -112,7 +112,7 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await first.until(/^mapped$/m);
     const [w] = await box.display.windows();
     assert.deepEqual(w, { id: 1, title: 'first', appId: 'org.example.first', x: 0, y: 0, width: 200, height: 100, focused: true, pid: first.pid });
-    assert.match(first.out, /keymap 0 0\n/);
+    assert.match(first.out, /keymap 1 \d+\n/);
     assert.match(first.out, /configure 0 0 activated\n/);
     const full = decodePng(await box.display.screenshot());
     assert.deepEqual([full.width, full.height], [1280, 800]);

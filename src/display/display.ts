@@ -13,6 +13,7 @@
 
 import { Client, type ClientHost, type Resource } from './client.ts';
 import type { DisplayHost, FileHandle } from './host.ts';
+import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
 import { ERR, GLOBALS } from './protocol.ts';
@@ -91,6 +92,11 @@ const MODE_FLAGS = 3;
 const ACTIVATED = 4;
 /** What a wheel step moves (as Weston). */
 const STEP = 10;
+/** wl_keyboard.keymap's format: XKB's text format. */
+const XKB_V1 = 1;
+/** Key repeat (wl_keyboard.repeat_info, which clients carry out): 25 a second, after 600 ms. */
+const REPEAT_RATE = 25;
+const REPEAT_DELAY = 600;
 const BACKGROUND = [0x20, 0x20, 0x20, 0xff];
 
 interface Pool {
@@ -240,11 +246,13 @@ export class Display implements ClientHost {
   private pointerY = 0;
   private pointerOn: Surface | null = null;
   private readonly keysDown = new Set<number>();
+  private readonly mods = new Modifiers();
   private frames: Resource[] = [];
   private frameTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFrame = -Infinity;
-  /** The file wl_keyboard.keymap sends with no_keymap (empty). */
-  private noKeymap: FileHandle | null = null;
+  /** The file wl_keyboard.keymap sends (keymap.ts, with its terminating NUL), and its size. */
+  private keymap: FileHandle | null = null;
+  private keymapSize = 0;
   private readonly log_: (message: string) => void;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
@@ -256,7 +264,9 @@ export class Display implements ClientHost {
   /** Starts listening; clients may connect from now on. */
   start(): DisplayInfo {
     this.host.listen(`${RUNTIME_DIR}/${SOCKET}`);
-    this.noKeymap = this.host.createFile(new Uint8Array(0));
+    const keymap = new TextEncoder().encode(`${keymapText()}\0`);
+    this.keymap = this.host.createFile(keymap);
+    this.keymapSize = keymap.byteLength;
     void this.acceptLoop();
     return this.info();
   }
@@ -620,7 +630,8 @@ export class Display implements ClientHost {
     seat.keyboards.add(k);
     k.onDestroy = () => seat.keyboards.delete(k);
     k.impl.release = () => k.destroy();
-    k.post('keymap', 0, this.noKeymap, 0);
+    k.post('keymap', XKB_V1, this.keymap, this.keymapSize);
+    k.post('repeat_info', REPEAT_RATE, REPEAT_DELAY);
     const f = this.focus?.top.xdg.surface;
     if (f && f.client === k.client) this.enterKeyboard(k, f);
   }
@@ -628,7 +639,11 @@ export class Display implements ClientHost {
   private enterKeyboard(k: Resource, s: Surface): void {
     const keys = new Uint8Array(new Uint32Array([...this.keysDown]).buffer);
     k.post('enter', ++this.serial, s.res.id, keys);
-    k.post('modifiers', ++this.serial, 0, 0, 0, 0);
+    this.postModifiers(k);
+  }
+
+  private postModifiers(k: Resource): void {
+    k.post('modifiers', ++this.serial, this.mods.depressed, 0, this.mods.locked, 0);
   }
 
   /** Gives `w` the keyboard; its toplevel and the one that had it are configured again (activated or not). */
@@ -792,11 +807,18 @@ export class Display implements ClientHost {
         if (!Number.isInteger(code) || code < 0) throw new DisplayError(EINVAL, `input: unknown key ${String(e.key)}`);
         const state = pressed(e.pressed);
         return () => {
+          // A key goes down once and up once, as on a keyboard: a press of a key that is down, or a release of
+          // one that is not, does nothing.
+          if (this.keysDown.has(code) === Boolean(state)) return;
           if (state) this.keysDown.add(code);
           else this.keysDown.delete(code);
+          const changed = this.mods.key(code, Boolean(state));
           const s = this.focus?.top.xdg.surface;
           if (!s) return;
-          for (const k of this.seats.get(s.client)?.keyboards ?? []) k.post('key', ++this.serial, time(), code, state);
+          for (const k of this.seats.get(s.client)?.keyboards ?? []) {
+            k.post('key', ++this.serial, time(), code, state);
+            if (changed) this.postModifiers(k);
+          }
         };
       }
       default:

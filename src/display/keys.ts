@@ -11,8 +11,11 @@ export const KEY_CODES: Record<string, number> = (() => {
     Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43, Comma: 51, Period: 52, Slash: 53, ShiftRight: 54,
     AltLeft: 56, Space: 57, CapsLock: 58, F11: 87, F12: 88, IntlBackslash: 86, ControlRight: 97, AltRight: 100, Home: 102,
     ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109, Insert: 110,
-    Delete: 111, MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
+    Delete: 111, MetaLeft: 125, MetaRight: 126, ContextMenu: 127, NumLock: 69, ScrollLock: 70, PrintScreen: 99, Pause: 119,
+    NumpadMultiply: 55, NumpadSubtract: 74, NumpadAdd: 78, NumpadDecimal: 83, NumpadEnter: 96, NumpadDivide: 98,
+    NumpadEqual: 117,
   };
+  [82, 79, 80, 81, 75, 76, 77, 71, 72, 73].forEach((code, d) => (keys[`Numpad${d}`] = code));
   LETTERS.split(' ').forEach((row, r) => [...row].forEach((c, i) => (keys[`Key${c}`] = LETTER_START[r] + i)));
   for (let d = 1; d <= 9; d++) keys[`Digit${d}`] = d + 1;
   keys.Digit0 = 11;
