@@ -215,6 +215,30 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
 - **没带的**：LVGL 内置的 Montserrat 字体与符号（字形来自 Montserrat 与 Font Awesome 5 Free，SIL OFL 1.1，LVGL 的许可说明没写这一层）。
   要带的话发版时 NOTICE 与许可文件里要加 OFL 的全文与两份字体的版权声明；带不带待项目所有者定。
 
+图形界面二期第 1 步（[gui.md](gui.md)“二期第 1 步”，[display.md](display.md)“OpenGL ES 的窗口”）的三个程序，在工作站的程序包 `w10/apps-g7.tgz` 里
+（99,450,957 字节，sha256 `e095b6fa7da96ecd925a4b1d5834f8ae34b2b02d15d64147fac02e9eb7426d59`；= `apps-g6.tgz` 加这三个文件，别的 81 个逐字节相同）。
+用 `tools/toolchain/build-gles.sh`（在 `build-wayland.sh` 之后）在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“OpenGL ES”）；三个都只在
+镜像点名时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `gles2-demo.wasm`（136,289 字节，sha256 `1c30d2ee6d26767e9fbdec783db51caf96713b7aa62ba4aa784d6e02d8984a82`） | h5box 的 GL 示例；静态链 h5box 的 libEGL、libGLESv2（用 Khronos 的头文件编），Wayland 1.24.0 的 libwayland-client 与 -egl（`wayland-no-ffi.patch`），由 wayland-protocols 1.45 的 `xdg-shell.xml` 与 h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；Khronos 的头文件是 Apache-2.0 与 MIT（只有类型与常量进产物）；Wayland、wayland-protocols 是 MIT | c0f2527 |
+| `es2gears.wasm`（121,097 字节，sha256 `a280283b4b0740d547857146b0c5823ad1fc1f44b6f710005ad2877efd6bd532`） | mesa-demos 9.0.0 的 `es2gears.c`、eglut（`eglut.c`）与 `util/matrix.c`，h5box 的 `eglut-h5box.c` 代替 eglut 的 Wayland 部分；库同上 | mesa-demos 的三个文件是 MIT（各文件开头的声明）；其余同上 | c0f2527 |
+| `sdl3-gl-demo.wasm`（1,994,777 字节，sha256 `e5e5baa2dbd08f2789b5ec1fe2acf9e861640fdd69293835eada5d6431e6b123`） | h5box 的 SDL3 渲染器对照示例；静态链 SDL3 3.4.20（开 OpenGL ES 与 `SDL_VIDEO_STATIC_ANGLE` 再编的一份，h5box 的三个补丁同 `sdl3-demo.wasm`）、libEGL、libGLESv2、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；其余同上两行与 `sdl3-demo.wasm` | c0f2527 |
+
+- 三个都静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（gles2-demo、es2gears 只加信号检查；sdl3-gl-demo
+  与 sdl3-demo 一样为 fork 过 Asyncify）。产物是在 c0f2527 之前、从与它相同的 C 源码编出的。
+- 许可文件（`build-gles.sh` 收在输出的 `licenses/`）：SDL3 的 `LICENSE.txt`，mesa-demos 三个文件开头的声明（mesa-demos 的发布包没有单独的许可
+  文件），Khronos 头文件的声明；Wayland、wayland-protocols、libxkbcommon 的同上。都是宽松许可：源码附件不放它们的源码，清单给上游地址、
+  版本与 sha256（toolchain.md“OpenGL ES”的表）。
+- NOTICE 要加的英文句子（发版时由维护者加）：“es2gears.wasm contains es2gears.c, eglut.c and util/matrix.c from mesa-demos 9.0.0
+  (https://gitlab.freedesktop.org/mesa/demos), Copyright (C) 1999-2001 Brian Paul, Copyright (C) 2010 LunarG Inc., Copyright (C) 2010 Kristian
+  Høgsberg, Copyright (C) 2010 Chia-I Wu, Copyright (C) 2023 Collabora Ltd, under the MIT license.”；“libEGL and libGLESv2 in
+  gles2-demo.wasm, es2gears.wasm and sdl3-gl-demo.wasm are built with the Khronos EGL and OpenGL ES headers (EGL-Registry, OpenGL-Registry),
+  Copyright The Khronos Group Inc., under the Apache License 2.0 and the MIT license.”；“The GLES-to-WebGL translation in dist/gpu.worker.js follows
+  the uniform location and pixel size logic of Emscripten's library_webgl.js (https://github.com/emscripten-core/emscripten), Copyright 2010 The
+  Emscripten Authors, under the MIT license.”
+
 ## 出附件：`tools/release/`
 
 ```sh

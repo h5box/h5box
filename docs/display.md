@@ -10,6 +10,8 @@
 > **光标**（客户的图与 `wp_cursor_shape_v1`，页面上是 CSS 的光标；这些原是第 4 步的），见“子表面与光标”“foot：终端”。
 > 一期收尾：**弹出窗口**（`xdg_popup`、`xdg_positioner`，`xdg_wm_base` 第 3 版）、**分数缩放**（`wp_fractional_scale_v1`、
 > `wp_viewporter`，缩放取 1–4 之间的 120 分之几，页面上逐设备像素）、**LVGL** 的小部件演示，见“弹出窗口”“分数缩放”“LVGL：小部件演示”。
+> 二期第 1 步：**OpenGL ES 的窗口**，EGL 的窗口表面由进程的 GPU Worker 直接画在页面的 canvas 上（自己的协议 `h5box_gpu_v1`），见
+> “OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 1 步”。
 
 ## 用法
 
@@ -400,6 +402,7 @@ commit 不上传。
 | `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；拖放不做（`start_drag` 的源立刻 `cancelled`） |
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 | `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
+| `h5box_gpu_v1`、`h5box_gpu_surface_v1`（自己的） | 1 | `get_surface`（`surface_exists`、`no_gpu`）、`create_buffer`（`invalid_size`），只在有 GPU Worker 的宿主（页面）上通告，见“OpenGL ES 的窗口” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
@@ -418,6 +421,7 @@ commit 不上传。
 协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
 `unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml` 与
 `staging/fractional-scale/fractional-scale-v1.xml` 手写，只含用到的接口与上表的版本，保留六份文件的版权与许可声明（MIT）。
+`h5box_gpu_v1` 是自己的，协议文件在 `tools/toolchain/gles/h5box-gpu-v1.xml`（Apache-2.0 OR MIT，libEGL 用 wayland-scanner 从它生成代码）。
 
 ## 真实的客户端
 
@@ -559,6 +563,21 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
 - **撞到的缺口**：只有 `shm_open`：LVGL 的驱动用它建缓冲的文件，盒里的 C 库按设计让它回 `ENOSYS`（进程之间不共享内存，[architecture.md](architecture.md)
   “进程之间”），给 LVGL 打了改用 `memfd_create` 的补丁。内核与合成器没有缺口，没加 kcall；内核日志里没有警告（集成测试核对）。
 
+## OpenGL ES 的窗口
+
+二期第 1 步（[gui.md](gui.md)“二期第 1 步”）：程序用 h5box 的 EGL 与 GLES 画的窗口，像素不经合成器。EGL 为 `wl_egl_window` 建窗口表面时
+绑定 `h5box_gpu_v1`、`get_surface(新对象, wl_surface, key)`（key 是这个表面在进程的 GPU Worker 里的号），每个大小 `create_buffer` 一块
+“代表 Worker 的帧”的 `wl_buffer`；每次 `eglSwapBuffers` 先让 Worker 把帧放上 canvas，再照常 `attach`、`damage_buffer`、`frame`、`commit`。
+合成器把它当一个普通的表面（映射、叠放、输入、帧回调、窗口管理都一样），只是不读它的像素：
+
+- **页面上**：合成器请页面给这个表面建一块 canvas（`ToPage` 的 `gpu`），页面把它的 OffscreenCanvas 交回（`FromPage` 的 `canvas`），经内核
+  交给那个进程的 GPU Worker（`GpuLink.canvas`），Worker 把上下文建在它上面、每帧直接画进去；canvas 照布局摆，与 `wl_shm` 的表面一样。
+  没接到页面（或取下来了）时告诉 Worker “没有 canvas”，它画进自己的。
+- **截图**：`screenshot()` 请 Worker 在这个表面下一次交换时读回那一帧（`readPixels`，RGBA，翻成从上到下），合成器照常把它合进输出；
+  1 s 内没有交换的窗口不画进去，内核日志里说一句（所以一直不重画的 GL 窗口不在截图里）。
+- **错误**：一个表面只能 `get_surface` 一次（`surface_exists`），进程没有 GPU Worker 是 `no_gpu`，缓冲的边要在 1–8192 之间（`invalid_size`）。
+  这个全局只在宿主有 GPU Worker 时通告（`DisplayHost.gpu`，浏览器里的内核）：Node 下没有，EGL 在那里本来也起不来。
+
 ## 内核里的部分
 
 三样通用的小能力（不带 Wayland 的字眼），加上把它们交给显示模块的一层（`src/kernel/display.ts`，模块拿到的窄接口在
@@ -673,6 +692,19 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   `93-display-popup.mjs`（页面与 frame：`sdl3-demo` 的菜单与工具提示、Python 客户的 grab 弹出，右键到菜单上屏的数字）、
   `94-display-lvgl.mjs`（点名 `lvgl-demo` 的镜像，跑完即删：点页签、拖着滚、打字、滚轮，LVGL 的数字）、`92-display-foot.mjs` 加 DPR 1.5
   的逐像素与 DPR 1.5 的数字。
+- OpenGL ES（二期第 1 步），单元 `tests/unit/gpu.test.ts`（不用 WebGL：假的 WebGL 记下每次调用）：命令环的编解码、成批、比环长的批与
+  回绕、满了等位置、门铃、应答清掉旧结果、作废后醒来、环头与命令的各种坏法；生成的 `commands.h` 是最新的、op 不重；GLES：名字第一次用时
+  建对象、uniform 位置、按值与按指针的数据（指针越界是 `GL_INVALID_VALUE` 且照样应答、不调 WebGL）、`glGetError` 的次序与上下文丢失、
+  字符串与扩展名；Worker 里的 EGL：上下文等页面的 canvas、没有页面或等不到时画进自己的、默认帧缓冲是 Worker 的（交换时先清再 blit、写掩码
+  还原）、交换结束这一批、捕获下一帧、当前于别的环是 `EGL_BAD_ACCESS`、没有的 op 作废这个环、内存长大后建的环；内核一侧（`/dev/gpu`）：每进程一个
+  Worker 并抓着内存到它说关了、`fork` 的子进程另要、unsupported 时 `ENODEV` 且不再起、环的校验、exec 与退出时环作废、不答的 Worker 等满
+  后 `ENODEV`。`display.test.ts` 的 `h5box_gpu_v1` 一组：只在有 GPU 的宿主上通告、页面上的 canvas 与交给 Worker、截图取 Worker 的帧、三种
+  协议错误。集成 `display.test.ts`：Node 下没有 `/dev/gpu`，`gles2-demo` 的 pbuffer 与窗口都是 `no-gpu 0x3001`、退出 3 并说一次原因，
+  `sdl3-gl-demo` 点名 `opengles2` 时退出 3、不点名时用软件渲染器画完。浏览器 `95-display-gl.mjs`（点名三个 GL 程序的镜像，跑完即删）：
+  页面与 frame 里三角形的帧在页面上与 `screenshot()` 里、按键换背景、改大小、关窗后进程退出且（页面模式）GPU Worker 没了；没接显示的
+  页面上 pbuffer 的 ES 2.0 与 3.0；`sdl3-gl-demo` 的 GL 与软件渲染器画出同样的背景与方块；es2gears 在转、关窗退出 0；最后打印“数字”里的
+  那些。Worker 里没有 WebGL 的浏览器（Playwright 的 WebKit）只跑“EGL 起不来、SDL3 退回软件”那一步；无头的 Firefox 没有 X 时没有 WebGL，
+  步骤自己起 Xvfb，Playwright 的 Firefox 不往跨源 frame 送键，那一下跳过。
 - 浏览器 `tests/e2e/steps/89-display.mjs`：演示页里自起的 box 与 frame 模式的 box 各一次，同一个 Python 客户端；PNG 在页面里用
   `createImageBitmap` 解码、从 2D 的 OffscreenCanvas 读回，核对大小与像素，再做输入的往返与关窗；有 `sdl3-demo` 时再起它，核对它的
   帧、一次点击与 Shift+A 的文本往返、关窗。
@@ -869,6 +901,23 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
 - 本机（4 核）Chromium 153：右键到菜单上屏 7.1 ms；foot DPR 1.5 第一帧 1,267 ms（这一次偏慢，Node 与工作站都没有这么大的差）、按键到出帧
   8.9 ms；LVGL 第一帧 153–154 ms、自动滚动每秒 59.8–59.9 帧、按键到出帧 24.5–27.8 ms。
 
+**OpenGL ES**（二期第 1 步，`95-display-gl.mjs` 的最后一步；工作站的 Playwright 镜像，只跑这一个步骤文件，两种浏览器各两轮，
+Firefox 在步骤自己起的 Xvfb 上，两者都是 Mesa 的软件 GL；本机的见 [gui.md](gui.md)“二期第 1 步”）：
+
+| 项 | Chromium 153 | Firefox 155 |
+| --- | --- | --- |
+| 程序写一条 `glUniform4f`（2 万条，环放得下） | 19.5–28.8 ns | 40.0–53.0 ns |
+| 端到端，每条（20 万条，Worker 的速度） | 143–158 ns | 154–158 ns |
+| 往返（`glFinish`），中位 / p90 | 不到盒里时钟的一格 / 5.1 µs | 不到一格 / 20 µs（Firefox 的计时精度） |
+| `glGetError` | 185 µs | 120 µs |
+| 三角形：从进程起动到第一帧 | 102 ms | 93–104 ms |
+| 三角形，交换间隔 0：两次交换之间中位 | 0.02 ms | 0.18–0.20 ms |
+| 三角形，交换间隔 1：平均、中位、p95 | 16.48–16.49、16.66–16.67、17.85–17.95 ms | 16.57–16.60、16.98、17.20–17.24 ms |
+| 键到帧：程序里从键到达到那一帧结束 / 页面 keydown 到截图里看见 | 16.7–16.8 ms / 65–67 ms | 16.8 ms / 48–49 ms |
+| SDL3，200 个精灵，VSync：每帧、进程 CPU（GL / 软件） | 16.64–16.67 ms、0.06–0.13 ms / 16.67 ms、0.75–0.80 ms | 15.90–16.25 ms、0.03–0.06 ms / 16.67 ms、2.19–2.42 ms |
+
+WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INITIALIZED`），SDL3 退回软件”那一步，过；其余带原因跳过。
+
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
@@ -882,3 +931,5 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。
+- OpenGL ES 的窗口：一直不重画的 GL 窗口不在截图里，可以改成等不到交换时读 Worker 里那块默认帧缓冲（程序可能已在画下一帧，要权衡）；
+  GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。

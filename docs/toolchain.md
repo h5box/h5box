@@ -1056,6 +1056,56 @@ libwayland-client、-cursor 与 libxkbcommon，用它的 wayland-scanner 与下�
 
 `liblvgl.a` 1,413,648。预处理后的 sha256：UNSCII 的 `54b3840c…1322d43a3`，Montserrat 的 `10e381ce…`。
 
+## OpenGL ES：libEGL、libGLESv2 与示例
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c \
+  'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-gles.sh out/gles'   # 16 个线程约 16 秒（不算 build-wayland.sh）
+for p in gles2-demo es2gears sdl3-gl-demo; do node tools/prepare-wasm.mjs out/gles/$p.wasm demo/apps/$p.wasm -O; done
+```
+
+二期第 1 步（[gui.md](gui.md)“二期第 1 步”）的两个库与三个示例。`build-gles.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：链它的
+libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner、下载的 wayland-protocols 与 SDL3 源码包；两个库连同 Khronos 的头文件、
+`egl.pc`、`glesv2.pc` 装进它的根（`wayland-root`），之后在那里编的程序可以 `pkg-config egl glesv2`。不要新镜像（g5 就行，没有新的系统包）。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| Khronos 的 EGL 头文件（`EGL/egl.h`、`eglext.h`、`eglplatform.h`、`KHR/khrplatform.h`） | EGL-Registry `00de6df1…5345123` | Apache-2.0（`egl.h` 等）与 MIT（`khrplatform.h`） | GitHub 的原始文件，逐个核对 sha256（写在脚本里） |
+| Khronos 的 GLES 头文件（`GLES2/gl2.h`、`gl2ext.h`、`gl2platform.h`、`GLES3/gl3.h`、`gl3platform.h`） | OpenGL-Registry `6af574a1…9813` | MIT（`gl2.h`、`gl2ext.h`、`gl3.h`）与 Apache-2.0（两个 `*platform.h`） | 同上 |
+| mesa-demos（`es2gears.c`、eglut、`util/matrix.c`，只这几个文件进程序） | 9.0.0 | MIT（各文件开头的声明；发布包没有许可文件） | archive.mesa3d.org，`3046a3d2…1ed496b` |
+| SDL3（再编一份，带 OpenGL ES） | 3.4.20 | Zlib | 同“Wayland 客户端栈”，`f3bb06f5…3ef8581f` |
+
+`out/gles/versions.txt` 记下这些与各头文件的 sha256、两个库与三个程序的字节数；`out/gles/licenses/` 是 SDL3 的 `LICENSE.txt`、mesa-demos 三个文件
+开头的声明、Khronos 头文件的声明。
+
+**怎样编的**：
+
+- `tools/toolchain/gles/`：`ring.c`（每线程的命令环、`/dev/gpu`、等应答）、`gles2.c`（有状态的与带数据、要应答的 GL 函数）、`egl.c`（EGL 1.5），
+  `commands.h` 由 `node tools/gen-gles.mjs` 从 `src/gpu/commands.ts` 生成（只写命令的 GL 函数在这里；`--check` 只核对，单元测试也核对），
+  `h5box-gpu-v1.xml` 是给显示的私有协议。`-Wall -Wextra -Werror` 编；`libGLESv2.a` 是 ring 与 gles2，`libEGL.a` 是 egl、生成的
+  `procs.c`（`eglGetProcAddress` 的表：两个库定义的每个 `gl*`、`egl*`，由 `llvm-nm` 列出）与协议代码。
+- **EGL 的原生类型取 Wayland 的**：WALI 的 `long` 是 64 位、指针 32 位，Khronos 的 `eglplatform.h` 在 Unix 上默认 `EGLNativeWindowType` 是
+  `unsigned long`，而 `wayland-egl.h` 一旦先被包含就成了 `struct wl_egl_window *`，同一个结构在两个文件里布局不同。库、`egl.pc`、SDL3 都带
+  `-DWL_EGL_PLATFORM`（库里 `_Static_assert` 核对），**客户要用 `pkg-config --cflags egl`**。三个示例链接时加 `-Wl,--fatal-warnings`：函数签名
+  对不上（wasm-ld 的警告）在运行时是陷阱。
+- **不经 libc 的 `syscall()`**：`ring.c` 直接导入 WALI 的 `SYS_futex`；用 `syscall()` 会把所有系统调用连同 `SYS_fork` 链进来，prepare-wasm
+  就给整个程序做 Asyncify。
+- **es2gears**：mesa-demos 的 eglut 的 Wayland 部分要 libdecor，换成 `gles/eglut-h5box.c`（xdg-shell、evdev 键码，Esc 退出、方向键转、关窗退出 0）。
+- **SDL3**：同一份源码与补丁再编一次，开 `SDL_OPENGLES`、`SDL_VIDEO_STATIC_ANGLE`（直接链 EGL，不 `dlopen`；脚本核对它进了
+  `SDL_build_config.h`），GL 函数经 `eglGetProcAddress` 取；`build-wayland.sh` 那份不带 GL 的照旧给 `sdl3-demo`。
+- gles2-demo、es2gears 不 fork、不 setjmp，预处理只加信号检查；sdl3-gl-demo 与 sdl3-demo 一样经 Asyncify（SDL 的消息框会 fork）。
+
+**体积**（字节；gzip 是 `-9`）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
+| --- | --: | --: | --: | --- |
+| `gles2-demo.wasm` | 145,755 | 136,289 | 56,940 | `1c30d2ee…6d984a82` |
+| `es2gears.wasm` | 131,768 | 121,097 | 50,968 | `a280283b…6bd532` |
+| `sdl3-gl-demo.wasm` | 1,630,223 | 1,994,777 | 595,283 | `e5e5baa2…d334b6123` |
+
+`libEGL.a` 43,338、`libGLESv2.a` 38,822；链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB 代码，sdl3-gl-demo 里 249 个 32.4 KiB
+（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
+
 ## GNU 用户态与常用工具
 
 每个程序一个 `tools/toolchain/build-<名>.sh`（用法写在脚本开头），共用被 source 的 `gnu.sh`：下载并核对 sha256、解出新的

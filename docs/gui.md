@@ -3,7 +3,8 @@
 > 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1–3 步已做，第 2 步（真实客户端）做了键盘、
 > libwayland-client、SDL3、foot 与 LVGL 的示例，第 4 步做了子表面、光标、弹出窗口与分数缩放（与原方案不同的地方见“第 2 步”
 > “第 3 步”“第 4 步之一”“一期收尾与上文不同的地方”），见
-> [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> [display.md](display.md)与下面的“一期的分步”；二期第 1 步（GLES → WebGL 的最小通路：GPU Worker、命令环、EGL）已做，见下面的
+> “二期第 1 步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -159,6 +160,92 @@
 - **LVGL 的字体**：上文说 LVGL 的字体引擎可插、可借浏览器栅格化；这里只用它内置的位图字体。内置的 Montserrat 与符号的字形来自 Montserrat 与
   Font Awesome 5 Free，都是 SIL OFL 1.1（LVGL 的许可说明里没写；许可上不挡，程序包里 matplotlib 的 wheel 已带 OFL 的 STIX 字体）。为了体积，
   程序包里的示例默认只带 UNSCII 16（公有领域，块状的等宽字，没有符号）；带 Montserrat 的一份已编好、量过（`LVGL_FONTS=montserrat`）。
+
+### 二期第 1 步：GLES → WebGL 的最小通路
+
+已做（2026-11-23）：按 2.2 的 ② 与 3.3 做通了一条路，真实的程序在页面上画出来（[display.md](display.md)“OpenGL ES 的窗口”，
+[toolchain.md](toolchain.md)“OpenGL ES”）。
+
+- **GPU Worker**（`dist/gpu.worker.js`，按需载入，不进核心脚本；`src/gpu/worker.ts`）：每个用 GL 的进程一个。进程第一次用 GL 时开
+  `/dev/gpu`（字符设备 10:242，只在有页面的宿主上有）、`ioctl` 连上，内核经 `Platform.requestGpu` 请页面（frame 模式是 frame 的文档）
+  建一个，把进程的 `WebAssembly.Memory` 与一个 MessagePort 交给它（`src/kernel/gpu.ts`）；Worker 先试一个 WebGL 2 上下文，答 ready 或
+  unsupported。之后每个线程第一次用 GL 时在自己的内存里分一个环（512 KiB），再 `ioctl` 把地址交过去。内核替 Worker 抓着那块内存
+  （`Mm.hold`，同显示的画师），到 Worker 说“关了”为止；`execve`、退出、被杀时内核让所有环“失效”（环头的状态字，叫醒在等的线程），
+  Worker 丢掉上下文后自己结束；`fork` 的子进程另要一个。
+- **命令环**（`src/gpu/ring.ts`，C 一侧 `tools/toolchain/gles/ring.c`）：环头 64 字节（头、尾、门铃、应答、大小、状态、魔数、版本、
+  结果 8 个字），命令是 `op | 字数 << 16` 加参数字，放不下就用 PAD 跳回开头。每写 32 KiB、要等应答或等空位时按一次门铃；要结果的命令
+  由 Worker 写结果、把“应答”字设成读到的位置，进程先空转 2 万次再 `futex` 等（每段 10 ms，中间看信号）。Worker 空转 0.5 ms 再
+  `waitAsync` 门铃，读到一次交换（`eglSwapBuffers`）或做满 8 ms 就让出这个任务，好让浏览器出帧。命令表只有一份（`src/gpu/commands.ts`），
+  C 的头文件 `commands.h` 由 `tools/gen-gles.mjs` 生成（单元测试核对是最新的）。
+- **隔离**：Worker 只拿到它那个进程的内存。环头不对（不在 64 字节边界、魔数或版本不对、大小不是 4 KiB–16 MiB 的 2 的幂、出了内存）
+  `ioctl` 就拒（`EFAULT`、`EINVAL`；一个进程最多 256 个环，再多 `ENOSPC`）；读到没有的 op、字数越界的命令，这个环作废、等它的线程醒来
+  得到“丢了”，别的环照常；指针越出内存是 `GL_INVALID_VALUE`（照样应答），WebGL 自己抛的异常也记成 `GL_INVALID_VALUE`。
+- **EGL 与 GLES**：C 写、静态链接的 `libEGL.a`、`libGLESv2.a`（Khronos 的头文件；自己的代码 Apache-2.0 OR MIT）。EGL 1.5：Wayland
+  （`wl_egl_window`）、surfaceless（`EGL_MESA_platform_surfaceless`）、pbuffer；6 个配置（RGBA8888/RGB888，有无 depth24/stencil8，4×
+  多重采样）；ES 2.0、3.0 的上下文都放在 WebGL 2 上；`eglSwapInterval` 0 或 1；窗口改大小走 `wl_egl_window_resize`。GLES 2.0 的 142 个
+  入口都有，ES 3.0 另有 33 个（缺的见下）。
+- **示例**：`gles2-demo`（转动的贴图三角形，按键换背景，`--frames N` 后退出并打出帧时间）、mesa-demos 的 `es2gears`（eglut 的 Wayland
+  部分换成自己的，不要 libdecor）、`sdl3-gl-demo`（SDL3 的 OpenGL ES 2 渲染器与软件渲染器画同样的帧）。
+
+与上文不同的地方（每条先用最小原型或测试定，脚本不入库）：
+
+- **ES 2 的上下文也放在 WebGL 2 上**（3.3 原写 ES 2 → WebGL 1）：一条执行路径；WebGL 2 照收 GLSL ES 1.00。`glGetString(GL_VERSION)`
+  两种上下文都报 `OpenGL ES 3.0 (WebGL 2.0 …; h5box)`，与 Mesa 对 2.0 的请求给 3.x 的上下文一样。
+- **默认帧缓冲是 Worker 里的一个帧缓冲对象，`eglSwapBuffers` 时才 blit 到 canvas 上**（3.1 原以为照 `preserveDrawingBuffer` 直接画）：
+  Chromium 在任何画过的任务结束时就把 Worker 的 WebGL canvas 送去显示，一帧的命令分在几个任务里读时，页面上出现画了一半、被清掉的帧；
+  截图也读不到。代价是每帧一次 blit（Emscripten 的 `OFFSCREEN_FRAMEBUFFER` 同样做）。
+- **Chromium 153 里 blit 到 canvas 的默认帧缓冲，从第三帧起就丢了**，除非先清一次：最小原型（Worker 里自己的帧缓冲 → canvas）里
+  blit、先绑两个目标再 blit、放进 rAF 都只见前两帧；先 `clear` 默认帧缓冲、开 `preserveDrawingBuffer`、改画一个贴图的四边形都行。取先
+  `clear`（写掩码临时全开，之后还原）。
+- **Firefox 155：Worker 在 rAF 之外画的 WebGL 帧，`flush()` 之后才显示**（原型里不 flush 一直是白的，加一个空的 rAF 也没用）；每次交换
+  后 `flush()`。
+- **上下文直接建在页面转来的 canvas 上**，不是 Worker 自己的 canvas 加 `transferToImageBitmap`：原型里每帧 CPU 一侧直接画 0.021 ms
+  （Firefox 0.045 ms），送 ImageBitmap 2.0 ms（Firefox 1.9 ms）。送 ImageBitmap 只留给“上下文先跟别的表面当前过”这种少见的情形。
+- **小数据进环的门槛是 32 KiB**（2.2 原写“≤ 64 KiB，待定”）；更大的按指针，Worker 直接读进程内存，调用等它读完。
+- **截图里的 GL 窗口是它下一次交换的那一帧**：`box.display.screenshot()` 请 Worker 在下一次交换时读回（`readPixels`），1 s 内没交换的
+  窗口不画进去（内核日志里说一句）。所以一直不重画的 GL 窗口不在截图里。
+- **EGL 的原生类型取 Wayland 的指针**：WALI 的 `long` 是 64 位、指针 32 位，Khronos 头文件在 Unix 上默认的 `EGLNativeWindowType`
+  （`unsigned long`）与 `struct wl_egl_window *` 大小不同；先包含 `wayland-egl.h` 的文件与没包含的看到的类型就不一样（es2gears 的
+  eglut 两个文件对同一个结构的布局不同，跑起来是 “function signature mismatch”）。`egl.pc` 给 `-DWL_EGL_PLATFORM`，库自己用
+  `_Static_assert` 核对，客户要用 `pkg-config --cflags egl`。
+- **libGLESv2 直接导入 WALI 的 `SYS_futex`**：用 libc 的 `syscall()` 会把所有系统调用（含 `SYS_fork`）链进来，prepare-wasm 就要给整个
+  程序做 Asyncify（gles2-demo 大 33%）。
+
+WebGL 与 GLES 的差（3.1）这一步怎么处理的：客户端顶点数组与客户内存里的索引在画的时候按用到的范围传（`h5ClientArray`）；名字由库
+给、Worker 第一次用时建对象；uniform 位置是每个程序从 1 起的整数（Emscripten 的做法）；`GL_NUM_PROGRAM_BINARY_FORMATS`、
+`GL_NUM_SHADER_BINARY_FORMATS` 是 0，`glShaderBinary` 是 `GL_INVALID_ENUM`；扩展名按 WebGL 实际有的换成 GLES 的名字，外加 WebGL 2 核心
+已有的几个 OES/EXT；`glGetError` 先报库自己发现的，再问 Worker（一次往返）；WebGL 的上下文丢了是 `GL_CONTEXT_LOST`。**没做的**（链接
+时找不到，`eglGetProcAddress` 给 NULL）：ES 3.0 的 3D 与数组纹理、采样器对象、查询、变换反馈、同步对象（`glFenceSync` 等；EGL 的
+fence 由 `glFinish` 顶）、`glMapBufferRange`/`glUnmapBuffer`、程序二进制、非方阵的 `glUniformMatrix*x*`、`glGetInteger64v` 等整数与
+带下标的查询、`glTexStorage3D`、`glInvalidateSubFramebuffer`、`glGetInternalformativ`，共 71 个；ES 3.1 起都没有。EGL 不做的：ES 1、
+桌面 GL、OpenVG 的上下文，共享对象的上下文（`EGL_BAD_MATCH`），pixmap 表面，EGLImage，读与画不同的表面（`EGL_BAD_MATCH`），一个
+GPU Worker 至多 4 个上下文（Chromium 的上限，再多 `EGL_BAD_ALLOC`）。
+
+**没有 WebGL 的地方**：Node 下没有 `/dev/gpu`，Playwright 的 WebKit（26.6，Linux）Worker 里没有 WebGL 2，GPU Worker 答
+unsupported、`ioctl` 得 `ENODEV`。两处 `eglInitialize` 都返回 `EGL_FALSE`、`eglGetError()` 是 `EGL_NOT_INITIALIZED`，stderr 说一次
+“libEGL: no GPU here (/dev/gpu: …)”；SDL3 不点名渲染器时退回软件渲染。真 Safari 上 Worker 里有没有 WebGL 2 见第 9 节。Firefox 不让
+OffscreenCanvas 跨源进出（2.3 E5）在这里碰不到：frame 模式下屏幕与 GPU Worker 都在 frame 的文档里，canvas 不出这个源。
+
+数字（本机 Chromium 153，4 核，SwiftShader；`tests/e2e/steps/95-display-gl.mjs` 打出的；工作站的见 [display.md](display.md)“数字”）：
+
+| 项 | 数 |
+| --- | --- |
+| 原型（JS 的生产方，工作站）：每条命令，成批 100 条 | Chromium 生产方 36–46 ns、端到端 55–62 ns；Firefox 56–67 ns、91–116 ns（直接调 `uniform4f` 53–64 ns、68–73 ns） |
+| 原型：同步往返（消费方先空转 0.05 ms 以上） | Chromium 中位 < 5 µs；Firefox < 20 µs（计时精度 20 µs） |
+| 程序写一条 `glUniform4f`（C，20000 条放得下） | 107 ns |
+| 端到端，每条（20 万条，环装不下，Worker 的速度） | 271 ns：WebGL 的 `uniform4f` 约 125 ns（CDP 的采样），其余是解码与分派（Node 里不带 WebGL 量是 90–130 ns） |
+| 往返（`glFinish`） | 中位 4.9 µs，p90 10 µs；`glGetError` 130–140 µs（WebGL 自己的 `getError` 就是这么慢） |
+| 三角形，交换间隔 0 | 两次交换之间中位 0.05 ms（浏览器显示至多 60 帧） |
+| 三角形，交换间隔 1 | 平均 16.41 ms、中位 16.68 ms、p95 17.70 ms（跟页面的帧） |
+| 从进程起动到第一帧 | 149 ms |
+| 键到帧 | 程序里从键到达到画出它的那一帧结束 16.7 ms；页面 keydown 到截图里看见 87 ms（含 Playwright 截图本身） |
+| SDL3（200 个精灵，VSync） | OpenGL ES 渲染器每帧 16.65 ms、进程 CPU 0.06 ms；软件渲染器 16.67 ms、2.72 ms |
+| 体积 | `gpu.worker.js` 38 975 字节（gzip -9 12 561）；链进程序的 libEGL+libGLESv2 代码 13 KiB（gles2-demo，只链用到的）到 33 KiB（SDL3 经 `eglGetProcAddress` 全链）；gles2-demo.wasm 136 KiB、es2gears.wasm 121 KiB、sdl3-gl-demo.wasm 1.9 MiB |
+| GPU Worker 的内存 | JS 堆用了 1.5 MB（共 3.75 MB；三角形在画时，CDP `Runtime.getHeapUsage`）；WebGL 在 GPU 进程里的部分没量 |
+
+与原型比：程序一侧（C）写一条在工作站上 19.5–28.8 ns，比原型的 JS 生产方（36–46 ns）快；端到端每条工作站 143–158 ns（Firefox 154–158 ns），
+是原型（55–62 ns，消费方只认一种命令）与直接调 WebGL（53–64 ns）的 2.5 倍上下，差在解码与分派；本机 271 ns 与原型在本机的 159–306 ns
+相当。一帧几千条命令是 1 ms 上下。
 
 ## 1. “操作系统 UI”的几种形态
 
@@ -483,9 +570,12 @@ Firefox 155、WebKit 26.6 与对照的 Chromium 153（2026-11-22）在工作站�
 
 - 真的 Safari（macOS）与移动版没测：WebKit 的 Worker 里没有 WebGL 是不是只是 Linux 构建的缺口，它的 WebGL 收不收共享内存上的视图
   （兼容数据说不收，Linux 构建的页面线程上收）；WebKit 的 `finish()` 看来不等上传完（E7 的那两个数只作参考）。
+- 二期第 1 步在真 Safari 上没试：GPU Worker 拿不拿得到 WebGL 2、页面转去的 OffscreenCanvas 出不出帧；拿不到时现在是 `EGL_NOT_INITIALIZED`，
+  要不要做“WebGL 放在文档的主线程上”的退路，等核对之后再定。
 - WebGPU 在 Firefox、WebKit 上一项也没测成（没有 GPU 的 Linux 上都没有 adapter）。
-- 有 GPU 的机器上：命令环与直接调的差、整体比原生慢多少（3.4 的“1.5–3 倍”是估计）、ImageBitmap 跨进程送回嵌入页的每帧代价。
-- 体积的估计：显示 Worker、GPU Worker 的脚本、盒内 `libGLESv2`/`libEGL` 都是估计；Dawn wire 客户端编成 WALI 的大小没量；
+- 有 GPU 的机器上：命令环与直接调的差、整体比原生慢多少（3.4 的“1.5–3 倍”是估计；二期第 1 步的数字都是软件 GL 上的）、ImageBitmap
+  跨进程送回嵌入页的每帧代价。
+- 体积的估计：GPU Worker 的脚本与盒内 `libGLESv2`/`libEGL` 已量（“二期第 1 步”），显示 Worker 的见 [display.md](display.md)“数字”；Dawn wire 客户端编成 WALI 的大小没量；
   Dear ImGui 没有官方的网页示例可量（库本身四个源文件，估计几百 KB）；LVGL 只有它自己报的“典型界面 200–300 kB 闪存”。
 - 工具包在本项目工具链下的实际依赖（GTK 对 D-Bus/dconf、Qt 的 Wayland 插件、SDL3 的 libdecor）没逐个编过。
 - 完整 Chromium 里跨站转 OffscreenCanvas 崩溃是否已有上游的问题单、是否只在 SwiftShader 下出现，没查。
