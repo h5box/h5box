@@ -395,12 +395,20 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   现算，负载下线程被换下时宿主时钟回退 20–40 ms（[architecture.md](architecture.md) “浏览器差异”的缺口 16）。
   同一天 `50-signal-poll` 的页面也崩了 1 次（`Target crashed`，带走 2 步；Pillow 与 lxml 那一批合入前的分支一轮，48b8fed，那一批
   没改 `src/`；同一棵树加一个提交的下一轮与合并后的 1ff5ea2 一轮都过），没取证。
-- 没查清（Firefox，Playwright 的构建）：box 在跨源 frame 里的页面，`page.reload()` 不前进（11-22，持久卷第 4 步的门槛，`76-localdir` 新加的
-  “装、重新载入、再挂”一步的 frame 模式；单独跑也必现）。不带 Node、不挂任何东西也一样：导航在 15–30 s 里没有提交，之后页面连
-  `1 + 1` 也不答；页面模式约 85 ms 载入完，Chromium、WebKit 的 frame 模式没有这个问题。是浏览器（或 Playwright 对它的驱动）在卸载
-  带跨源 iframe 及其 Worker 的页面时卡住，还是真实的 Firefox 也这样，没分清；此前没有步骤在 Firefox 里重新载入 frame 模式的页面。
-  那一步在这种组合下改成关掉页面、另开一页（别的组合照旧重新载入）。要查的：真实的 Firefox 里重新载入带 `?frame=` 的演示页；
-  跳到别的地址、先 `shutdown()`、先拿掉 iframe 各自如何。
+- 查清（Playwright 的 Firefox，不是浏览器、也不是 h5box）：box 在跨源 frame 里的页面，`page.reload()` 不前进（11-22，持久卷第 4 步的
+  门槛，`76-localdir` 的“装、重新载入、再挂”一步的 frame 模式）。就是 [architecture.md](architecture.md)“浏览器差异”里 Playwright 的
+  Firefox 跟丢页面那一条：跨源隔离的页面里有跨源 iframe 时，页面一导航 Playwright 就再也看不见它，浏览器自己照常载入。工作站实测（11-22）：
+  - Playwright 的 Firefox 155：`page.reload()` 15 s 超时、之后 `evaluate` 不答的同时，服务器 10–60 ms 内收到新页面与 `frame.html` 的请求，
+    新页面的 box 0.15–0.3 s 内重新启动、跑完一条命令（页面自己向服务器报告）；页面自己 `location.reload()`、跳到同站别的页面也一样被
+    跟丢。一个空的跨源 iframe（没有 Worker，不用 h5box）就够；嵌入页面不隔离、iframe 同源时不出现，iframe 的 `sandbox`、`allow`、
+    `hidden` 无关。先 `shutdown()` 或先拿掉 iframe 就不出现，是因为导航时页面里已经没有跨源 iframe。最小复现是 `browser-quirks.mjs`
+    的那一条（也报出浏览器是否又载入了页面）。
+  - 官方发布的 Firefox 155.0 与 160.0.1（不带 Playwright 的补丁），演示页 `?frame=`、只用 h5box 的页面（frame 里的 box 跑着 `sleep`）、
+    只有跨源 iframe 与两层 Worker（最里层停在 `Atomics.wait`）的页面：经浏览器自带的 WebDriver BiDi 重新载入、`goto` 同一地址、去
+    `about:blank`、页面里 `location.reload()` 都在 0.15 s 内完成，之后求值正常；不接任何自动化、由页面自己重新载入时，新页面的 box
+    0.1–1.1 s 内重新启动、能用。跳到同站别的页面再回来（不进 bfcache，回来是重新载入）、`shutdown()`（约 0.3 s）后在同一页重新
+    `boot()`、先 `shutdown()` 再重新载入也都正常；换上 Playwright 的偏好（`playwright.cfg`）也一样。
+  - 所以不改产品代码；`76-localdir` 在 Firefox 的 frame 模式下照旧关掉页面另开一页（`55-frame` 的重载本来就是另开一页）。
 - 没查清（Firefox）：`75-bigfile` 的“256 MiB 写进 OPFS、读、`getFile()`、下载、再挂成 File”一步等 `download` 事件 30 s 超时 1 次
   （11-22，图形界面一期第 1 步合并之前的 e749015 一轮，那一批没碰这一步；代码相同的下一轮与合并后的一轮都过）。这一步在 Firefox 里
   整步 23–34 s（此前 8 轮都过），离 Playwright 默认的 30 s 本来就近；再出现时先量下载事件之前各段的用时，再定是放宽时限还是查浏览器。
