@@ -1,0 +1,244 @@
+// The commands of the ring (ring.ts): their ops, and how their arguments go. One list for both ends: the GPU worker
+// decodes by it (gles.ts, egl.ts), and tools/gen-gles.mjs writes the C library's half of it from it
+// (tools/toolchain/gles/commands.h, checked to be up to date by tests/unit/gpu.test.ts). An op, once given, keeps
+// its number: a program built against an older list still runs (the ring's version changes only if a command
+// changes how it goes).
+//
+// Arguments, one letter each, one word each:
+//   i int, u unsigned, f float, z boolean (GLboolean); names of objects, which the process gives (glGen* and
+//   glCreate* are the library's own): B buffer, T texture, P program, S shader, F framebuffer, R renderbuffer,
+//   V vertex array; L a uniform's location (as glGetUniformLocation gave it).
+// `c`: the C parameters, for a command whose GL function the generator writes whole (it only puts the command in
+// the ring); without it, the library has its own function for it (state it keeps, data, an answer), and the worker
+// has its own handler for it unless it is all words.
+// `answers`: the process waits for the worker to carry it out (it answers in RESULT, or writes to the process's memory).
+// `data`: after the arguments, how its data goes (DATA_*): none; inline, its length in bytes and then the bytes,
+// padded; or by pointer, the pointer and the length, and then the command answers (once the worker has read it).
+
+export interface CommandSpec {
+  op: number;
+  name: string;
+  args: string;
+  c?: string;
+  answers?: boolean;
+  data?: boolean;
+}
+
+const cmd = (op: number, name: string, args: string, c?: string, answers?: boolean): CommandSpec => ({ op, name, args, ...(c ? { c } : {}), ...(answers ? { answers } : {}) });
+/** A command with data after its arguments. */
+const withData = (op: number, name: string, args: string, answers?: boolean): CommandSpec => ({ ...cmd(op, name, args, undefined, answers), data: true });
+
+/** EGL and the worker's own: contexts, surfaces, frames. */
+export const CONTROL: CommandSpec[] = [
+  // A no-op that answers: the process waits for everything before it (glFinish, a change of thread).
+  cmd(1, 'h5Sync', '', undefined, true),
+  // (context, client version 2 or 3, CONTEXT_* bits, samples): a WebGL context, made when it is first made current.
+  cmd(2, 'h5CreateContext', 'iiii'),
+  cmd(3, 'h5DestroyContext', 'i'),
+  // (surface, SURFACE_*, width, height): a window's canvas comes from the display (or is the worker's own).
+  cmd(4, 'h5CreateSurface', 'iiii'),
+  cmd(5, 'h5DestroySurface', 'i'),
+  // (surface, width, height): the window's size changed (wl_egl_window_resize), for the frames from now on.
+  cmd(6, 'h5ResizeSurface', 'iii'),
+  // (context, draw surface, read surface): answers an EGL error (0: none).
+  cmd(7, 'h5MakeCurrent', 'iii', undefined, true),
+  // (surface): the frame drawn is done (eglSwapBuffers).
+  cmd(8, 'h5Swap', 'i'),
+  // The thread's ring goes (the thread ends): nothing more is read from it.
+  cmd(9, 'h5CloseRing', ''),
+  // (index, size, type, normalized, stride) + the array from its first element on: a client's vertex array (one not
+  // in a buffer) for the draw that follows, which the worker puts into a buffer of its own for it.
+  withData(10, 'h5ClientArray', 'uiuzi'),
+  // (what: STRING_*, pointer, room): a string of the context's into the process's memory; answers its length.
+  cmd(11, 'h5String', 'iii', undefined, true),
+];
+
+/** CreateContext's attribute bits. */
+export const CONTEXT_ALPHA = 1;
+export const CONTEXT_DEPTH = 2;
+export const CONTEXT_STENCIL = 4;
+export const CONTEXT_ANTIALIAS = 8;
+export const CONTEXT_PRESERVE = 16;
+/** CreateSurface's kinds. */
+export const SURFACE_WINDOW = 1;
+export const SURFACE_PBUFFER = 2;
+
+/** OpenGL ES 2.0, and what ES 3.0 adds that the library has. */
+export const GLES: CommandSpec[] = [
+  cmd(64, 'glActiveTexture', 'u', 'GLenum texture'),
+  cmd(65, 'glAttachShader', 'PS', 'GLuint program, GLuint shader'),
+  withData(66, 'glBindAttribLocation', 'Pu'), // the name
+  cmd(67, 'glBindBuffer', 'uB'),
+  cmd(68, 'glBindFramebuffer', 'uF', 'GLenum target, GLuint framebuffer'),
+  cmd(69, 'glBindRenderbuffer', 'uR', 'GLenum target, GLuint renderbuffer'),
+  cmd(70, 'glBindTexture', 'uT', 'GLenum target, GLuint texture'),
+  cmd(71, 'glBlendColor', 'ffff', 'GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha'),
+  cmd(72, 'glBlendEquation', 'u', 'GLenum mode'),
+  cmd(73, 'glBlendEquationSeparate', 'uu', 'GLenum modeRGB, GLenum modeAlpha'),
+  cmd(74, 'glBlendFunc', 'uu', 'GLenum sfactor, GLenum dfactor'),
+  cmd(75, 'glBlendFuncSeparate', 'uuuu', 'GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha, GLenum dfactorAlpha'),
+  withData(76, 'glBufferData', 'uiu'), // (target, size, usage)
+  withData(77, 'glBufferSubData', 'ui'), // (target, offset)
+  cmd(78, 'glCheckFramebufferStatus', 'u', undefined, true),
+  cmd(79, 'glClear', 'u', 'GLbitfield mask'),
+  cmd(80, 'glClearColor', 'ffff', 'GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha'),
+  cmd(81, 'glClearDepthf', 'f', 'GLfloat d'),
+  cmd(82, 'glClearStencil', 'i', 'GLint s'),
+  cmd(83, 'glColorMask', 'zzzz', 'GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha'),
+  cmd(84, 'glCompileShader', 'S', 'GLuint shader'),
+  withData(85, 'glCompressedTexImage2D', 'uiuiii'),
+  withData(86, 'glCompressedTexSubImage2D', 'uiiiiiu'),
+  cmd(87, 'glCopyTexImage2D', 'uiuiiiii', 'GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border'),
+  cmd(88, 'glCopyTexSubImage2D', 'uiiiiiii', 'GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height'),
+  cmd(89, 'glCreateProgram', 'P'),
+  cmd(90, 'glCreateShader', 'Su'),
+  cmd(91, 'glCullFace', 'u', 'GLenum mode'),
+  // The names: one command for each kind of object.
+  withData(92, 'glDeleteBuffers', ''),
+  withData(93, 'glDeleteFramebuffers', ''),
+  cmd(94, 'glDeleteProgram', 'P', 'GLuint program'),
+  withData(95, 'glDeleteRenderbuffers', ''),
+  cmd(96, 'glDeleteShader', 'S', 'GLuint shader'),
+  withData(97, 'glDeleteTextures', ''),
+  cmd(98, 'glDepthFunc', 'u', 'GLenum func'),
+  cmd(99, 'glDepthMask', 'z', 'GLboolean flag'),
+  cmd(100, 'glDepthRangef', 'ff', 'GLfloat n, GLfloat f'),
+  cmd(101, 'glDetachShader', 'PS', 'GLuint program, GLuint shader'),
+  cmd(102, 'glDisable', 'u', 'GLenum cap'),
+  cmd(103, 'glDisableVertexAttribArray', 'u'),
+  cmd(104, 'glDrawArrays', 'uii'),
+  // (mode, count, type, offset in the element array buffer) + the indices, where no buffer holds them
+  withData(105, 'glDrawElements', 'uiui'),
+  cmd(106, 'glEnable', 'u', 'GLenum cap'),
+  cmd(107, 'glEnableVertexAttribArray', 'u'),
+  cmd(108, 'glFlush', ''),
+  cmd(109, 'glFramebufferRenderbuffer', 'uuuR', 'GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer'),
+  cmd(110, 'glFramebufferTexture2D', 'uuuTi', 'GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level'),
+  cmd(111, 'glFrontFace', 'u', 'GLenum mode'),
+  cmd(112, 'glGenerateMipmap', 'u', 'GLenum target'),
+  // (program, index, room for the name, pointer to its length, to the size, to the type, to the name): answers whether there is one.
+  cmd(113, 'glGetActiveAttrib', 'Piiiiii', undefined, true),
+  cmd(114, 'glGetActiveUniform', 'Piiiiii', undefined, true),
+  // (program, room, pointer to the count, to the names)
+  cmd(115, 'glGetAttachedShaders', 'Piii', undefined, true),
+  withData(116, 'glGetAttribLocation', 'P', true), // the name
+  // (pname, GET_*, pointer): pname's values, written as the type says; answers how many.
+  cmd(117, 'glGet', 'uii', undefined, true),
+  cmd(118, 'glGetBufferParameteriv', 'uui', undefined, true),
+  cmd(119, 'glGetError', '', undefined, true),
+  cmd(120, 'glGetFramebufferAttachmentParameteriv', 'uuui', undefined, true),
+  cmd(121, 'glGetProgramiv', 'Pui', undefined, true),
+  // (object, room, pointer to the length, to the text)
+  cmd(122, 'glGetProgramInfoLog', 'Piii', undefined, true),
+  cmd(123, 'glGetRenderbufferParameteriv', 'uui', undefined, true),
+  cmd(124, 'glGetShaderiv', 'Sui', undefined, true),
+  cmd(125, 'glGetShaderInfoLog', 'Siii', undefined, true),
+  cmd(126, 'glGetShaderPrecisionFormat', 'uuii', undefined, true),
+  cmd(127, 'glGetShaderSource', 'Siii', undefined, true),
+  // (target, pname, GET_*, pointer)
+  cmd(128, 'glGetTexParameter', 'uuii', undefined, true),
+  // (program, location, GET_*, pointer)
+  cmd(129, 'glGetUniform', 'PLii', undefined, true),
+  withData(130, 'glGetUniformLocation', 'P', true), // the name
+  // (index, pname, GET_*, pointer)
+  cmd(131, 'glGetVertexAttrib', 'uuii', undefined, true),
+  cmd(132, 'glHint', 'uu', 'GLenum target, GLenum mode'),
+  // (IS_*, name): answers whether it names one.
+  cmd(133, 'glIs', 'ii', undefined, true),
+  cmd(134, 'glLineWidth', 'f', 'GLfloat width'),
+  cmd(135, 'glLinkProgram', 'P', 'GLuint program'),
+  cmd(136, 'glPixelStorei', 'ui'),
+  cmd(137, 'glPolygonOffset', 'ff', 'GLfloat factor, GLfloat units'),
+  // (x, y, width, height, format, type, pointer, bytes)
+  cmd(138, 'glReadPixels', 'iiiiuuii', undefined, true),
+  cmd(139, 'glRenderbufferStorage', 'uuii', 'GLenum target, GLenum internalformat, GLsizei width, GLsizei height'),
+  cmd(140, 'glSampleCoverage', 'fz', 'GLfloat value, GLboolean invert'),
+  cmd(141, 'glScissor', 'iiii', 'GLint x, GLint y, GLsizei width, GLsizei height'),
+  withData(142, 'glShaderSource', 'S'), // the text
+  cmd(143, 'glStencilFunc', 'uiu', 'GLenum func, GLint ref, GLuint mask'),
+  cmd(144, 'glStencilFuncSeparate', 'uuiu', 'GLenum face, GLenum func, GLint ref, GLuint mask'),
+  cmd(145, 'glStencilMask', 'u', 'GLuint mask'),
+  cmd(146, 'glStencilMaskSeparate', 'uu', 'GLenum face, GLuint mask'),
+  cmd(147, 'glStencilOp', 'uuu', 'GLenum fail, GLenum zfail, GLenum zpass'),
+  cmd(148, 'glStencilOpSeparate', 'uuuu', 'GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass'),
+  // (target, level, internalformat, width, height, border, format, type) + the pixels
+  withData(149, 'glTexImage2D', 'uiiiiiuu'),
+  cmd(150, 'glTexParameterf', 'uuf', 'GLenum target, GLenum pname, GLfloat param'),
+  cmd(151, 'glTexParameteri', 'uui', 'GLenum target, GLenum pname, GLint param'),
+  withData(152, 'glTexSubImage2D', 'uiiiiiuu'),
+  cmd(153, 'glUniform1f', 'Lf', 'GLint location, GLfloat v0'),
+  cmd(154, 'glUniform2f', 'Lff', 'GLint location, GLfloat v0, GLfloat v1'),
+  cmd(155, 'glUniform3f', 'Lfff', 'GLint location, GLfloat v0, GLfloat v1, GLfloat v2'),
+  cmd(156, 'glUniform4f', 'Lffff', 'GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3'),
+  cmd(157, 'glUniform1i', 'Li', 'GLint location, GLint v0'),
+  cmd(158, 'glUniform2i', 'Lii', 'GLint location, GLint v0, GLint v1'),
+  cmd(159, 'glUniform3i', 'Liii', 'GLint location, GLint v0, GLint v1, GLint v2'),
+  cmd(160, 'glUniform4i', 'Liiii', 'GLint location, GLint v0, GLint v1, GLint v2, GLint v3'),
+  // (kind: UNIFORM_KINDS' index, location, count, transpose) + the values
+  withData(161, 'glUniformv', 'iLiz'),
+  cmd(162, 'glUseProgram', 'P', 'GLuint program'),
+  cmd(163, 'glValidateProgram', 'P', 'GLuint program'),
+  cmd(164, 'glVertexAttrib4f', 'uffff'),
+  // (index, size, type, normalized, stride, offset in the array buffer)
+  cmd(165, 'glVertexAttribPointer', 'uiuzii'),
+  cmd(166, 'glViewport', 'iiii', 'GLint x, GLint y, GLsizei width, GLsizei height'),
+  // OpenGL ES 3.0 (WebGL 2), as far as the library goes.
+  cmd(192, 'glBindVertexArray', 'V'),
+  withData(193, 'glDeleteVertexArrays', ''),
+  cmd(194, 'glDrawArraysInstanced', 'uiii'),
+  withData(195, 'glDrawElementsInstanced', 'uiuii'),
+  cmd(196, 'glVertexAttribDivisor', 'uu', 'GLuint index, GLuint divisor'),
+  withData(197, 'glDrawBuffers', ''),
+  cmd(198, 'glReadBuffer', 'u', 'GLenum src'),
+  cmd(199, 'glBlitFramebuffer', 'iiiiiiiiuu', 'GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter'),
+  cmd(200, 'glRenderbufferStorageMultisample', 'uiuii', 'GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height'),
+  cmd(201, 'glTexStorage2D', 'uiuii', 'GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height'),
+  cmd(202, 'glVertexAttribIPointer', 'uiuii'),
+  withData(203, 'glDrawRangeElements', 'uuuiui'),
+  cmd(204, 'glBindBufferBase', 'uuB'),
+  cmd(205, 'glBindBufferRange', 'uuBii'),
+  withData(206, 'glGetUniformBlockIndex', 'P', true), // the name
+  cmd(207, 'glUniformBlockBinding', 'Puu', 'GLuint program, GLuint uniformBlockIndex, GLuint uniformBlockBinding'),
+  cmd(208, 'glCopyBufferSubData', 'uuiii', 'GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size'),
+  withData(209, 'glClearBufferfv', 'ui'), // the values
+  withData(210, 'glClearBufferiv', 'ui'),
+  withData(211, 'glClearBufferuiv', 'ui'),
+  cmd(212, 'glClearBufferfi', 'uifi', 'GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil'),
+  withData(213, 'glInvalidateFramebuffer', 'u'), // the attachments
+  cmd(214, 'glUniform1ui', 'Lu', 'GLint location, GLuint v0'),
+  cmd(215, 'glUniform2ui', 'Luu', 'GLint location, GLuint v0, GLuint v1'),
+  cmd(216, 'glUniform3ui', 'Luuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2'),
+  cmd(217, 'glUniform4ui', 'Luuuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3'),
+];
+
+/** All commands, by op (an array: the worker looks one up for each command). */
+export const COMMANDS: readonly (CommandSpec | undefined)[] = [...CONTROL, ...GLES].reduce<CommandSpec[]>((t, c) => ((t[c.op] = c), t), []);
+/** By name. */
+export const OPS: Readonly<Record<string, number>> = Object.fromEntries([...CONTROL, ...GLES].map((c) => [c.name, c.op]));
+
+/** h5String's strings. */
+export const STRING_VENDOR = 1;
+export const STRING_RENDERER = 2;
+export const STRING_VERSION = 3;
+export const STRING_GLSL = 4;
+export const STRING_EXTENSIONS = 5;
+/** What a glGet-like command writes pname's values as in the process's memory. */
+export const GET_BOOLEAN = 1;
+export const GET_INTEGER = 2;
+export const GET_FLOAT = 3;
+/** glIs's kinds. */
+export const IS_BUFFER = 1;
+export const IS_FRAMEBUFFER = 2;
+export const IS_PROGRAM = 3;
+export const IS_RENDERBUFFER = 4;
+export const IS_SHADER = 5;
+export const IS_TEXTURE = 6;
+export const IS_VERTEX_ARRAY = 7;
+/** glUniformv's kinds: 1fv–4fv, 1iv–4iv, Matrix2fv–4fv, 1uiv–4uiv. */
+export const UNIFORM_KINDS = ['1f', '2f', '3f', '4f', '1i', '2i', '3i', '4i', 'Matrix2f', 'Matrix3f', 'Matrix4f', '1ui', '2ui', '3ui', '4ui'] as const;
+/** How a command's data goes (CommandSpec.data): none (null), inline after its arguments, or at a pointer in the process's memory (it answers once read). */
+export const DATA_NONE = 0;
+export const DATA_INLINE = 1;
+export const DATA_POINTER = 2;
+/** Data longer than this goes by pointer (the library's choice; the worker takes either). */
+export const INLINE_MAX = 32 << 10;
