@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
- *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste]
+ *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste] [--cursor]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
@@ -21,7 +21,8 @@ import { inflateSync } from 'node:zlib';
  * ("sent TYPE"; "cancelled" when another selection replaces it); --copy-bytes N: N bytes of "x" instead; --copy-key
  * TEXT: so at each key it is sent pressed, as a program does on Ctrl+C ("copy" each time). --paste:
  * reads each selection it is offered with that type and prints "paste TEXT" (the first 40 characters and the length
- * past them), or "selection none".
+ * past them), or "selection none". --cursor: at each pointer enter, sets a cursor of its own (wl_pointer.set_cursor):
+ * a surface with a 4 × 4 magenta buffer, its hotspot at (1, 1) ("cursor set").
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -86,6 +87,26 @@ def set_selection(serial, text):
     send(device, 1, u(source) + u(serial))
 offers = {}
 copied = [False]
+cursor_surface = [None]
+def set_cursor(serial):
+    if cursor_surface[0] is None:
+        cs = new()
+        kind[cs] = 'cursor'
+        send(compositor, 0, u(cs))
+        fd = os.memfd_create('wl-cursor', os.MFD_CLOEXEC)
+        os.ftruncate(fd, 64)
+        mmap.mmap(fd, 64)[:] = bgra('ff00ff') * 16
+        pool, b = new(), new()
+        kind[pool], kind[b] = 'pool', 'cursor buffer'
+        send(shm, 0, u(pool) + i(64), [fd])
+        os.close(fd)
+        send(pool, 0, u(b) + i(0) + i(4) + i(4) + i(16) + u(0))
+        send(pool, 1)
+        send(cs, 1, u(b) + i(0) + i(0))
+        send(cs, 6)
+        cursor_surface[0] = cs
+    send(pointer, 0, u(serial) + u(cursor_surface[0]) + i(1) + i(1))
+    out('cursor set')
 def string_at(p, at):
     n = struct.unpack_from('<I', p, at)[0]
     return p[at + 4:at + 4 + n - 1].decode()
@@ -135,6 +156,8 @@ def handle(obj, op, p):
     elif k == 'pointer':
         if op == 0:
             out('pointer enter', struct.unpack_from('<i', p, 8)[0] / 256, struct.unpack_from('<i', p, 12)[0] / 256)
+            if '--cursor' in opts:
+                set_cursor(struct.unpack_from('<I', p)[0])
         elif op == 1:
             out('pointer leave')
         elif op == 2:
@@ -290,6 +313,23 @@ while True:
         else:
             send(surface, 6)
 `;
+
+/** Key presses and releases (input()'s) that type `text` on the display's US keymap: Shift for capitals and shifted symbols; "\n" is Enter. */
+export function keysFor(text: string): { type: 'key'; key: string; pressed: boolean }[] {
+  const plain: Record<string, string> = { ' ': 'Space', '\n': 'Enter', '\t': 'Tab', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', ',': 'Comma', '.': 'Period', '/': 'Slash' };
+  const shifted: Record<string, string> = { _: 'Minus', '+': 'Equal', '{': 'BracketLeft', '}': 'BracketRight', '|': 'Backslash', ':': 'Semicolon', '"': 'Quote', '~': 'Backquote', '<': 'Comma', '>': 'Period', '?': 'Slash', '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', $: 'Digit4', '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0' };
+  const out: { type: 'key'; key: string; pressed: boolean }[] = [];
+  for (const ch of text) {
+    const upper = /[A-Z]/.test(ch);
+    const code = /[a-zA-Z]/.test(ch) ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : (plain[ch] ?? shifted[ch]);
+    if (!code) throw new Error(`keysFor: no key types ${JSON.stringify(ch)}`);
+    const shift = upper || (!plain[ch] && ch in shifted);
+    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
+    out.push({ type: 'key', key: code, pressed: true }, { type: 'key', key: code, pressed: false });
+    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
+  }
+  return out;
+}
 
 /** The colour of the window's pixel at (x, y) of `width` × `height`, as RGB: the four quadrants. */
 export function quadrant(x: number, y: number, width: number, height: number, rgb: string): [number, number, number] {

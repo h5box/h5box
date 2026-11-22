@@ -4,14 +4,16 @@
 // client killed (its window goes, what it held is let go), frame callbacks at the frame rate, and an output with
 // a scale of 2. Then, in the same box, real client libraries (demo/apps, tools/toolchain/build-wayland.sh): a C
 // client on libwayland-client (the same window and input, with the modifiers, and a protocol error), and an SDL3
-// program drawn by SDL's software renderer, whose keys go through the keymap (libxkbcommon) into text.
+// program drawn by SDL's software renderer, whose keys go through the keymap (libxkbcommon) into text. Last, foot (an
+// image of its own): typing, a resize the shell hears of, the clipboard both ways, the wheel through the scrollback,
+// and SIGHUP for the shell when its window is closed.
 
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
-import { decodePng, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
+import { decodePng, keysFor, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
 
 const ready = hasApp('python3') && existsSync(join(APPS_DIR, 'python3-lib.tar.gz'));
@@ -37,9 +39,10 @@ async function startBox(logs: string[]): Promise<{ box: H5Box; kernel: Kernel }>
 /** The Python client (display-cases.ts). */
 const client = (box: H5Box, args: string[]): Promise<Client> => program(box, '/usr/bin/python3', ['/tmp/wl.py', ...args]);
 
-async function program(box: H5Box, path: string, args: string[]): Promise<Client> {
+async function program(box: H5Box, path: string, args: string[], env?: Record<string, string>): Promise<Client> {
   let out = '';
   const proc = box.run(path, args, {
+    env,
     onStdout: (d) => (out += decoder.decode(d)),
     onStderr: (d) => (out += decoder.decode(d)),
   });
@@ -444,5 +447,169 @@ describe('display at a scale of 2', { skip: ready ? false : 'needs python3 and i
     } finally {
       await box.shutdown();
     }
+  });
+});
+
+// foot (tools/toolchain/build-foot.sh, foot-data.mjs): only in an image that names it (mkrootfs's NAMED_ONLY), so one of
+// its own, with BusyBox and bash; the shell is bash without its files, with a prompt of its own.
+const footReady = ['foot', 'busybox', 'bash'].every(hasApp) && existsSync(join(APPS_DIR, 'foot-data.tar.gz'));
+
+describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and foot-data.tar.gz in demo/apps (tools/toolchain/build-foot.sh, foot-data.mjs), with busybox and bash' }, () => {
+  const logs: string[] = [];
+  let box: H5Box;
+  let foot: Client;
+  let id = 0;
+  /** A cell of foot's grid, in pixels (the output's scale is 1): its window at 80 × 24 cells. */
+  const cell = { width: 0, height: 0 };
+  const PROMPT = '$ ';
+  const type = (text: string) => box.display.input(keysFor(text));
+  const chord = (...keys: string[]) => box.display.input([...keys.map((key) => ({ type: 'key' as const, key, pressed: true })), ...keys.reverse().map((key) => ({ type: 'key' as const, key, pressed: false }))]);
+  const window = async () => (await box.display.windows()).find((w) => w.id === id)!;
+  /** Waits for `path` in the box to hold what `test` likes; gives its text. */
+  const fileThat = async (path: string, test: (text: string) => boolean, ms = 30000): Promise<string> => {
+    let text = '';
+    for (const end = performance.now() + ms; performance.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+      if (await box.exists(path)) {
+        text = await box.readFile(path, 'utf-8');
+        if (test(text)) return text;
+      }
+    }
+    throw new Error(`${path}: ${JSON.stringify(text)} after ${ms} ms; foot printed:\n${foot.out}`);
+  };
+  /** The window's picture: pixels unlike foot's background (#242424) in each row of cells, top to bottom. */
+  const inked = async (): Promise<number[]> => {
+    const img = decodePng(await box.display.screenshot({ window: id }));
+    const rows: number[] = [];
+    for (let r = 0; r * cell.height + cell.height <= img.height; r++) {
+      let n = 0;
+      for (let y = r * cell.height; y < (r + 1) * cell.height; y++) {
+        for (let x = 0; x < img.width; x++) if (at(img, x, y).some((v) => Math.abs(v - 0x24) > 24)) n++;
+      }
+      rows.push(n);
+    }
+    return rows;
+  };
+
+  before(async () => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    ({ box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) }));
+    await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+    await box.display.enable();
+  });
+  after(() => box?.shutdown());
+
+  it('starts with its window and a prompt drawn, reading no font directory and writing no font cache', async () => {
+    const caches = (await box.readDirectory('/var/cache/fontconfig')).map((e) => e.name).sort();
+    assert.equal(caches.length, 2, 'the caches of /usr/share/fonts and of its dejavu/');
+    const t0 = performance.now();
+    foot = await program(box, '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: PROMPT });
+    let w: WindowInfo | undefined;
+    for (const end = performance.now() + 30000; !(w = (await box.display.windows()).find((x) => x.pid === foot.pid)); await new Promise((r) => setTimeout(r, 20))) {
+      if (performance.now() > end) throw new Error(`no window of foot; it printed:\n${foot.out}`);
+    }
+    const mapped = Math.round(performance.now() - t0);
+    id = w.id;
+    assert.deepEqual([w.title, w.appId, w.focused], ['foot', 'foot', true]);
+    // 80 × 24 cells (foot.ini) of DejaVu Sans Mono at 11 points.
+    assert.ok(w.width % 80 === 0 && w.height % 24 === 0, `${w.width} x ${w.height}`);
+    Object.assign(cell, { width: w.width / 80, height: w.height / 24 });
+    // The prompt, in the first row only.
+    let rows: number[] = [];
+    for (const end = performance.now() + 30000; !((rows = await inked())[0] > 0); await new Promise((r) => setTimeout(r, 50))) {
+      if (performance.now() > end) throw new Error(`no prompt drawn; foot printed:\n${foot.out}`);
+    }
+    assert.ok(rows.slice(1).every((n) => n === 0), `ink below the first row: ${rows}`);
+    console.log(`  foot: window ${mapped} ms after start, the prompt drawn ${Math.round(performance.now() - t0)} ms after; cells ${cell.width} x ${cell.height}`);
+    assert.deepEqual((await box.readDirectory('/var/cache/fontconfig')).map((e) => e.name).sort(), caches);
+    assert.equal(await box.exists('/usr/share/fonts/.uuid'), false);
+  });
+
+  it('types into the shell: the command runs, and its line and output are drawn in the rows below', async () => {
+    await type('echo made-by-foot > /tmp/foot-made; echo done\n');
+    assert.equal(await fileThat('/tmp/foot-made', (t) => t.length > 0), 'made-by-foot\n');
+    let rows: number[] = [];
+    for (const end = performance.now() + 10000; !((rows = await inked())[2] > 0) && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    // The command (row 0), "done" (1), the next prompt (2).
+    assert.ok(rows[0] > 0 && rows[1] > 0 && rows[2] > 0 && rows.slice(3).every((n) => n === 0), `ink by row: ${rows}`);
+  });
+
+  it('resized, the shell has the new rows and columns (TIOCSWINSZ, SIGWINCH)', async () => {
+    await type("trap 'echo winch >> /tmp/foot-winch' WINCH; stty size > /tmp/foot-size\n");
+    assert.equal(await fileThat('/tmp/foot-size', (t) => t.length > 0), '24 80\n');
+    await box.display.update(id, { width: 400, height: 300 });
+    for (const end = performance.now() + 30000; (await window()).width === 80 * cell.width && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    const w = await window();
+    const [rows, cols] = [Math.floor(300 / cell.height), Math.floor(400 / cell.width)];
+    assert.deepEqual([w.width, w.height], [cols * cell.width, rows * cell.height], 'resized by whole cells');
+    await fileThat('/tmp/foot-winch', (t) => t.includes('winch'));
+    await type('stty size > /tmp/foot-size\n');
+    // Not the file the redirection has just made empty, before stty writes it.
+    assert.equal(await fileThat('/tmp/foot-size', (t) => t.length > 0 && t !== '24 80\n'), `${rows} ${cols}\n`);
+  });
+
+  it('pastes the embedder\'s text at Ctrl+Shift+V; what the mouse selects is the clipboard\'s (selection-target=clipboard)', async () => {
+    await box.display.writeClipboard('echo pasted-in-foot > /tmp/foot-pasted');
+    await chord('ControlLeft', 'ShiftLeft', 'KeyV');
+    await type('\n');
+    assert.equal(await fileThat('/tmp/foot-pasted', (t) => t.length > 0), 'pasted-in-foot\n');
+    // Shift+Insert pastes the clipboard too (foot.ini: there is no primary selection).
+    await box.display.writeClipboard('echo by-shift-insert > /tmp/foot-si');
+    await chord('ShiftLeft', 'Insert');
+    await type('\n');
+    assert.equal(await fileThat('/tmp/foot-si', (t) => t.length > 0), 'by-shift-insert\n');
+    // "copy-me" alone on the first row, then dragged over with the left button.
+    await type('clear; echo copy-me\n');
+    let rows: number[] = [];
+    for (const end = performance.now() + 10000; !((rows = await inked())[1] > 0 && rows[2] === 0) && performance.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    const w = await window();
+    const y = w.y + cell.height / 2;
+    await box.display.input([
+      { type: 'pointer', x: w.x + 1, y },
+      { type: 'button', pressed: true },
+      { type: 'pointer', x: w.x + 4 * cell.width, y },
+      { type: 'pointer', x: w.x + 7 * cell.width - 1, y },
+      { type: 'button', pressed: false },
+    ]);
+    let text: string | null = null;
+    for (let i = 0; i < 200 && (text = await box.display.readClipboard()) !== 'copy-me'; i++) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(text, 'copy-me');
+  });
+
+  it('scrolls back with the wheel through what went past, and down again', async () => {
+    await type('seq 1 100\n');
+    let bottom = '';
+    for (let i = 0, last = ''; i < 100; i++, last = bottom) {
+      await new Promise((r) => setTimeout(r, 50));
+      bottom = Buffer.from(await box.display.screenshot({ window: id })).toString('base64');
+      if (bottom === last && i > 4) break;
+    }
+    await box.display.input([{ type: 'pointer', x: (await window()).x + 50, y: (await window()).y + 50 }, { type: 'scroll', dy: -5 }]);
+    let up = bottom;
+    for (let i = 0; i < 100 && up === bottom; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      up = Buffer.from(await box.display.screenshot({ window: id })).toString('base64');
+    }
+    assert.notEqual(up, bottom, 'the view moved back');
+    await box.display.input([{ type: 'scroll', dy: 20 }]);
+    let down = up;
+    for (let i = 0; i < 100 && down !== bottom; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      down = Buffer.from(await box.display.screenshot({ window: id })).toString('base64');
+    }
+    assert.equal(down, bottom, 'back at the bottom, as before');
+  });
+
+  it('closed, it ends, and the shell gets SIGHUP', async () => {
+    // A shell that waits for a command, as bash does not: bash at its prompt reads the end of the hung-up terminal
+    // and exits without running its HUP trap, here as on Linux (a pty closed under it, then SIGHUP to its group).
+    await type(`exec sh -c 'trap "echo hup > /tmp/foot-hup; exit" HUP; echo ready > /tmp/foot-ready; while :; do sleep 1; done'\n`);
+    await fileThat('/tmp/foot-ready', (t) => t === 'ready\n');
+    await box.display.close(id);
+    await foot.exit;
+    assert.equal(await fileThat('/tmp/foot-hup', (t) => t.length > 0), 'hup\n');
+    for (let i = 0; i < 100 && (await box.display.windows()).length; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(await box.display.windows(), []);
+    assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
   });
 });
