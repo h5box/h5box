@@ -661,6 +661,21 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
     }
   });
 
+  it('has at most 8 workers at once (each holds WebGL contexts, of which a page keeps few): EBUSY past them, room again once one ends', async () => {
+    const t = kernelGpu();
+    try {
+      const procs = Array.from({ length: 9 }, (_, i) => t.proc(50 + i));
+      for (const p of procs.slice(0, 8)) await t.gpu.connect(p);
+      await assert.rejects(t.gpu.connect(procs[8]), (e: KError) => e.errno === E.BUSY);
+      assert.equal(t.workers.length, 8, 'no ninth worker');
+      t.gpu.release(procs[0]);
+      await t.gpu.connect(procs[8]);
+      assert.equal(t.workers.length, 9);
+    } finally {
+      t.close();
+    }
+  });
+
   it('a page without WebGL in a worker: ENODEV, and later processes get it at once; the memory is not held', async () => {
     const t = kernelGpu('unsupported');
     try {

@@ -20,6 +20,11 @@ export const DEV_GPU = makedev(10, 242);
 const START_MS = 10_000;
 /** Rings a process may have (one a thread). */
 const MAX_RINGS = 256;
+/**
+ * GPU workers a box may have at once. Each holds WebGL contexts, of which a page keeps few (Chromium 16 at once,
+ * losing the oldest: the embedder's own among them when the box is on its page, not in a frame).
+ */
+const MAX_SESSIONS = 8;
 
 /** A process's GPU worker, as the kernel talks to it. */
 export class GpuSession {
@@ -154,6 +159,7 @@ export class Gpu {
     if (!proc.memory || !(proc.memory.buffer instanceof SharedArrayBuffer) || !proc.mm) throw new KError(E.NODEV, 'gpu: the process has no shared memory');
     let s = this.sessions.get(proc);
     if (!s) {
+      if (this.sessions.size >= MAX_SESSIONS) throw new KError(E.BUSY, `gpu: the box has ${MAX_SESSIONS} GPU workers already`);
       const ch = new MessageChannel();
       s = new GpuSession(this.next++, proc, ch.port1, this.k.platform.nativeWaitAsync?.() ?? true, (m) => this.k.platform.log('warn', m));
       this.sessions.set(proc, s);
