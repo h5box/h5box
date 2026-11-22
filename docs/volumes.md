@@ -78,6 +78,8 @@ interface VolumeStore {
 一个数据库，一张表 `blobs`，键是名字、值是 `Blob`。`put`、`delete` 各是一个读写事务（`durability: 'strict'`，引擎不认就忽略），
 事务 abort 即以事务的错误失败（如 `QuotaExceededError`），要么全成、要么没变；`get` 给存着的 `Blob`（浏览器把大的 Blob 存成文件，
 读的一方只 slice）；`list` 是 `getAllKeys`。连接在第一次用时打开，别处删库或升级（`versionchange`）、浏览器关了连接时放开，下次用时重开。
+WebKit 的无痕（不持久的）会话里 IndexedDB 存不了 `Blob`（`UnknownError`，存字节可以；Chromium、Firefox 没有这个限制）：`put` 碰到这种失败就改存
+这个 Blob 的字节并从此都存字节，`get` 把字节包成 `Blob` 给回——卷照常提交，只是每层在内存里多拷一份，数据也只活到那个会话结束。
 没有 OPFS 的存放实现。
 
 Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts`，从 `h5box/node` 导出）：一个名字一个文件；`put` 先写到同目录的

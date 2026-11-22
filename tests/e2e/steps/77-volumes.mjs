@@ -3,9 +3,9 @@
 // is there; written and shut down at once: the next box has it; a second page of the browser gets EBUSY for the
 // key until the first is closed, and mounts it as soon as another page's unmount() has resolved; a page going to the
 // background commits without sync(); a box in a frame on another origin with its store on this page's origin; a
-// store whose put fails, then works again; a lite box refuses one. Then a real load: npm ci (the react-ts template,
-// from the npm cache tests/integration/localdir.test.ts fills) into a volume against into /tmp, its commit, and the
-// volume mounted again after a reload. Each prints its times.
+// context of the browser that is not persistent; a store whose put fails, then works again; a lite box refuses one.
+// Then a real load: npm ci (the react-ts template, from the npm cache tests/integration/localdir.test.ts fills) into
+// a volume against into /tmp, its commit, and the volume mounted again after a reload. Each prints its times.
 // Empty embedding pages (../embedders.mjs) with h5box.js, in a persistent browser context of their own (its data
 // directory under the system's temporary directory), as in 82-snapshots.mjs.
 
@@ -228,6 +228,36 @@ export default async function ({ page, step, assert, root }) {
       assert.equal(r.info.fstype, 'volume');
       assert.ok(r.names.includes('manifest'), JSON.stringify(r.names));
       assert.equal(r.out, 'framed\nframed\nlate\n');
+    });
+
+    await step('volumes: in a context of the browser that is not persistent (WebKit stores no Blob in IndexedDB there, the store keeps their bytes): committed and mounted again, in a frame too', async () => {
+      const temporary = await page.context().browser().newContext();
+      try {
+        const q = await open(await temporary.newPage());
+        const r = await q.evaluate(async (frameUrl) => {
+          const origin = new URL(frameUrl).origin;
+          const out = {};
+          for (const [mode, options] of [['page', {}], ['frame', { frame: frameUrl, rootfs: `${origin}/demo/rootfs.h5img` }]]) {
+            const source = () => window.vol.source(`vol-e2e-temporary-${mode}`, `e2e-temporary-${mode}`);
+            const a = await window.boot(options);
+            await a.mount('/root', source());
+            await window.vol.sh(a, 'echo kept > /root/k.txt');
+            const sync = await window.vol.code(a.sync());
+            const { error } = await a.volumeStatus('/root');
+            await window.vol.sh(a, 'echo more > /root/m.txt');
+            await a.shutdown();
+            const b = await window.boot(options);
+            await b.mount('/root', source());
+            out[mode] = { sync, error, back: await window.vol.sh(b, 'cat /root/k.txt /root/m.txt') };
+            await b.shutdown();
+          }
+          return out;
+        }, frameUrl);
+        const kept = { sync: 'ok', error: null, back: 'kept\nmore\n' };
+        assert.deepEqual(r, { page: kept, frame: kept });
+      } finally {
+        await temporary.close();
+      }
     });
 
     await step('volumes: a store whose put fails: sync() fails, volumeStatus() says why; working again, a commit goes through', async () => {

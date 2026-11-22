@@ -39,10 +39,24 @@ export function indexedDbVolumeStore(name: string): VolumeStore {
       tx.onabort = () => reject(tx.error ?? new DOMException('the transaction was aborted', 'AbortError'));
     });
   };
+  /** Set once the browser has not stored a Blob (WebKit's private sessions do not): the Blobs' bytes are stored from then on. */
+  let asBytes = false;
+  const put = (key: string, value: Blob | ArrayBuffer): Promise<void> => run<void>('readwrite', (s) => void s.put(value, key));
   return {
     list: () => run('readonly', (s) => s.getAllKeys()).then((keys) => keys.map(String)),
-    get: (key) => run<Blob | undefined>('readonly', (s) => s.get(key)).then((blob) => blob ?? null),
-    put: (key, data) => run<void>('readwrite', (s) => void s.put(data, key)),
+    get: (key) =>
+      run<Blob | ArrayBuffer | undefined>('readonly', (s) => s.get(key)).then((v) => (v === undefined ? null : v instanceof Blob ? v : new Blob([v]))),
+    put: async (key, data) => {
+      if (!asBytes) {
+        try {
+          return await put(key, data);
+        } catch (err) {
+          if ((err as { name?: string } | null)?.name !== 'UnknownError') throw err;
+        }
+      }
+      await put(key, await data.arrayBuffer());
+      asBytes = true;
+    },
     delete: (keys) => run<void>('readwrite', (s) => keys.forEach((key) => s.delete(key))),
   };
 }
