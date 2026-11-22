@@ -57,8 +57,7 @@ h5box/
 ├── src/
 │   ├── api/          公共 API（H5Box、exec、Terminal、Process）、内核链路 link、fetch 注入、git 覆盖层、frame、
 │   │                 hostcmd（宿主命令的页面一侧）、isolation（共享内存自查）、audit（box.audit）
-│   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP → dist/agent.js
-│   │   └── remote/   远程通道：协议、页面一侧 serve、服务器一侧 client、传输
+│   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP、remote/（远程通道）
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
 │   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
@@ -75,6 +74,7 @@ h5box/
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── display/      显示：合成器（窗口管理、剪贴板）、页面侧 screen.js、外壳 shell.js、画师。禁：import 内核（只经 host.ts）
+│   ├── gpu/          GPU Worker（→ gpu.worker.js）：命令环，GLES、EGL 落到 WebGL 2；C 侧在 toolchain/gles/
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
@@ -129,7 +129,7 @@ flowchart TB
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
     idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
-    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、窗口管理、剪贴板、截图、输入；页面上由显示 Worker 画、外壳画框"]
+    disp["显示 display.js（按需进内核 Worker）：Wayland 子集、窗口管理、剪贴板、截图、输入；显示 Worker 画、外壳画框、GPU Worker 画 GL"]
   end
   srv --> model
   srv -- "工具调用：页面发起的 WebSocket" --> agent
@@ -267,7 +267,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-g6.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-g7.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

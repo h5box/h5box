@@ -333,6 +333,23 @@ libxkbcommon 1.13.2 (MIT and X11-style licences, in its LICENSE) and code
 generated from xdg-shell.xml and xdg-output-unstable-v1.xml of
 wayland-protocols 1.45 (MIT licence).
 
+The GPU worker, dist/gpu.worker.js (src/gpu/), carries out OpenGL ES and EGL on
+WebGL 2; its translation follows the uniform location and pixel size logic of
+Emscripten's library_webgl.js (https://github.com/emscripten-core/emscripten;
+MIT licence, Copyright 2010 The Emscripten Authors).
+The OpenGL ES examples gles2-demo.wasm, es2gears.wasm and sdl3-gl-demo.wasm
+(built by tools/toolchain/build-gles.sh; in the program package the tests use,
+in no release yet; an image carries them only where it is named) link h5box's
+libEGL and libGLESv2 (tools/toolchain/gles/), built with the Khronos EGL and
+OpenGL ES headers (EGL-Registry and OpenGL-Registry, Copyright The Khronos
+Group Inc., under the Apache License 2.0 and the MIT licence), Wayland 1.24.0
+and libxkbcommon 1.13.2 as the display's other clients do. es2gears.wasm
+contains es2gears.c, eglut.c and util/matrix.c from mesa-demos 9.0.0
+(https://gitlab.freedesktop.org/mesa/demos; MIT licence; Copyright (C)
+1999-2001 Brian Paul, Copyright (C) 2010 LunarG Inc., Copyright (C) 2010
+Kristian Høgsberg, Copyright (C) 2010 Chia-I Wu, Copyright (C) 2023 Collabora
+Ltd), and sdl3-gl-demo.wasm links SDL3 3.4.20 (zlib licence).
+
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
 Copyright (c) 2014-2016, SourceLair Private Company, Copyright (c) 2012-2013,
