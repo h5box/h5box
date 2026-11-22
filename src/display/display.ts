@@ -118,6 +118,11 @@ const MAX_CLIENTS = 64;
 /** The largest shared-memory pool, buffer side and output side. */
 const MAX_POOL = 256 << 20;
 const MAX_SIDE = 8192;
+/**
+ * A cursor image's longest side: browsers show none much larger (128 CSS pixels in Chromium and Firefox; 256 is that
+ * at scale 2), and a larger one would only cost the kernel and the page its copies and its PNG.
+ */
+const MAX_CURSOR = 256;
 /** wl_seat capabilities: pointer and keyboard. */
 const CAPABILITIES = 3;
 /** wl_output.mode flags: current and preferred. */
@@ -377,8 +382,8 @@ interface Screen {
   layout: string;
   /** Draws the painter has not said it is done with, by serial: their surface and buffer, what lets the client's memory go, the message. */
   drawing: Map<number, { surface: Surface; buffer: Buffer | null; done: () => void; message: ToPainter }>;
-  /** The cursor the page shows over the windows, as last sent (JSON of ScreenCursor, or its name). */
-  cursor: string;
+  /** The cursor the page shows over the windows, as last sent. */
+  cursor: ScreenCursor;
   /** The painter could not read a draw (FromPainter's unreadable): draws go as copies, not views of the clients' memory. */
   copies: boolean;
   /** The page's shell, which frames windows; null: none. */
@@ -421,6 +426,12 @@ function settings(o: DisplayOptions): Required<DisplayOptions> {
     scale: positive('scale', o.scale, 1, 4),
     frameRate: positive('frameRate', o.frameRate, 10, 240, false),
   };
+}
+
+/** Whether two cursors are the same: the same name, or images alike in every pixel, size, hotspot and scale. */
+function sameCursor(a: ScreenCursor, b: ScreenCursor): boolean {
+  if (typeof a === 'string' || typeof b === 'string') return a === b;
+  return a.width === b.width && a.height === b.height && a.x === b.x && a.y === b.y && a.scale === b.scale && a.rgba.every((v, i) => v === b.rgba[i]);
 }
 
 export class Display implements ClientHost {
@@ -1556,13 +1567,14 @@ export class Display implements ClientHost {
       const s = c.surface;
       const p = s.buffer ? this.pixels(s.buffer) : s.kept;
       if (!p) return;
-      const rgba = new Uint8ClampedArray(p.width * p.height * 4);
-      convert(p.bytes, p.width, p.height, p.stride, p.format, rgba);
-      cursor = { rgba, width: p.width, height: p.height, x: c.x, y: c.y, scale: s.scale };
+      if (p.width <= MAX_CURSOR && p.height <= MAX_CURSOR) {
+        const rgba = new Uint8ClampedArray(p.width * p.height * 4);
+        convert(p.bytes, p.width, p.height, p.stride, p.format, rgba);
+        cursor = { rgba, width: p.width, height: p.height, x: c.x, y: c.y, scale: s.scale };
+      }
     }
-    const key = typeof cursor === 'string' ? cursor : JSON.stringify({ ...cursor, rgba: [...cursor.rgba] });
-    if (key === screen.cursor) return;
-    screen.cursor = key;
+    if (sameCursor(cursor, screen.cursor)) return;
+    screen.cursor = cursor;
     screen.page.postMessage({ type: 'cursor', cursor });
   }
 

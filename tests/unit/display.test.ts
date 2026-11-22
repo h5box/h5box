@@ -1679,6 +1679,38 @@ describe('display: sub-surfaces and cursors', () => {
       display.detach();
     }
   });
+  it('sends no cursor image over 256 pixels a side (browsers show none that large): the default instead', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    await c.window(host, ids, 10, 10, solid(10, 10, BLUE));
+    const p = attachPage(display, { width: 64, height: 48, scale: 1 });
+    try {
+      const cursors = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'cursor' }> => m.type === 'cursor').map((m) => m.cursor);
+      display.input([{ type: 'pointer', x: 40, y: 40 }, { type: 'pointer', x: 5, y: 5 }]);
+      await tick();
+      const enter = c.events().filter((e) => e.name === 'enter' && e.id === pointer).at(-1)!.args[0] as number;
+      const image = async (width: number) => {
+        const s = surfaceWith(c, host, ids, width, 1, RED);
+        // The role first, with a serial too old to count; then the image, committed.
+        c.request(pointer, 'set_cursor', [enter - 1, s.surface, 0, 0]);
+        c.request(s.surface, 'commit');
+        await tick();
+        c.request(pointer, 'set_cursor', [enter, s.surface, 0, 0]);
+      };
+      await image(256);
+      await until(() => cursors().length === 1, 'the image');
+      assert.equal((cursors()[0] as Exclude<ScreenCursor, string>).width, 256);
+      await image(257);
+      await until(() => cursors().length === 2, 'the default');
+      assert.equal(cursors()[1], 'default');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
 });
 
 describe('display: keyboard', () => {
