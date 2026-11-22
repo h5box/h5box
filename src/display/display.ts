@@ -19,6 +19,11 @@
 // the client does not ask to draw the frame of (zxdg_decoration_manager_v1) gets one from the page's shell: the
 // display knows the shell's metrics (ShellMetrics), and a press on a frame moves, resizes or maximizes the
 // window, as a press does that the client asks to start a move or resize with (xdg_toplevel.move, resize).
+//
+// Popups (xdg_popup) belong to the window their chain of parents ends in: placed by their positioner's rules
+// (positioner.ts) within the output, shown over the window's own surfaces, part of its pictures and of its element on
+// a page, but no window of their own. One that grabs (xdg_popup.grab) has the keyboard while its window stays
+// activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard } from './clipboard.ts';
@@ -27,9 +32,10 @@ import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
 import { convert } from './pixels.ts';
+import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
 import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
-import { INTERFACES, ProtocolError } from './wire.ts';
+import { INTERFACES } from './wire.ts';
 
 export interface DisplayOptions {
   /** The output's size in pixels: 1280 × 800 by default. */
@@ -278,17 +284,23 @@ class Surface {
   }
 }
 
-/** A configure sequence sent: its serial, and the states it gave. */
+/** A configure sequence sent: its serial, and the states it gave (a toplevel's) or the place (a popup's). */
 interface Configured {
   serial: number;
   maximized: boolean;
   fullscreen: boolean;
+  rect?: Rect;
 }
 
 class XdgSurface {
   readonly res: Resource;
   readonly surface: Surface;
+  /** The xdg_wm_base that made it: its errors are that interface's. */
+  readonly wm: Resource;
   toplevel: Toplevel | null = null;
+  popup: Popup | null = null;
+  /** The popups whose parent it is, oldest first. */
+  readonly children = new Set<Popup>();
   /** The first commit (that asks for the first configure) was made. */
   started = false;
   /** A configure was acknowledged: buffers may be attached. */
@@ -300,11 +312,38 @@ class XdgSurface {
   geometry: { x: number; y: number; width: number; height: number } | null = null;
   pendingGeometry: XdgSurface['geometry'] | undefined = undefined;
 
-  constructor(res: Resource, surface: Surface) {
+  constructor(res: Resource, surface: Surface, wm: Resource) {
     this.res = res;
     this.surface = surface;
+    this.wm = wm;
   }
 }
+
+/** An xdg_popup: its parent's xdg_surface and the positioner's rules it is placed by (a copy of them). */
+class Popup {
+  readonly res: Resource;
+  readonly xdg: XdgSurface;
+  readonly parent: XdgSurface | null;
+  rules: Rules;
+  /** Its window geometry relative to its parent's (units): as its client committed it, and as the last configure gave it. */
+  rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  asked: Rect | null = null;
+  /** It asked for an explicit grab (xdg_popup.grab). */
+  grab = false;
+  /** The window it is shown in (Window.popups), while it is; dismissed (popup_done sent): never shown again. */
+  window: Window | null = null;
+  dismissed = false;
+
+  constructor(res: Resource, xdg: XdgSurface, parent: XdgSurface | null, rules: Rules) {
+    this.res = res;
+    this.xdg = xdg;
+    this.parent = parent;
+    this.rules = rules;
+  }
+}
+
+/** A positioner's rules as a popup keeps them (later changes to the positioner do not move it). */
+const copyRules = (r: Rules): Rules => ({ ...r, anchorRect: r.anchorRect && { ...r.anchorRect } });
 
 class Toplevel {
   readonly res: Resource;
@@ -351,6 +390,8 @@ interface Window {
   /** Where the window's geometry starts on the output in its normal state, in units. */
   x: number;
   y: number;
+  /** Its popups shown, bottom to top. */
+  popups: Popup[];
 }
 
 /** A surface shown as part of a window, where it starts relative to the window's surface (units). */
@@ -360,12 +401,16 @@ interface Placed {
   y: number;
 }
 
-/** What one client has bound of the seat and the output; the serial of the last wl_pointer.enter it was sent. */
+/**
+ * What one client has bound of the seat and the output; the serial of the last wl_pointer.enter it was sent, and of
+ * the last press of a button or key (what a popup's grab answers).
+ */
 interface Seat {
   pointers: Set<Resource>;
   keyboards: Set<Resource>;
   outputs: Set<Resource>;
   entered: number;
+  pressed: number;
 }
 
 /** The cursor a client set while the pointer was on one of its surfaces: a surface's (null: hidden) and its hotspot, or a shape's value. */
@@ -452,6 +497,7 @@ export class Display implements ClientHost {
   private readonly xdgs = new WeakMap<Resource, XdgSurface>();
   private readonly toplevels = new WeakMap<Resource, Toplevel>();
   private readonly regions = new WeakMap<Resource, Region>();
+  private readonly positioners = new WeakMap<Resource, Rules>();
   /** Mapped windows, bottom to top. */
   private readonly windows: Window[] = [];
   private nextWindow = 1;
@@ -461,6 +507,13 @@ export class Display implements ClientHost {
   private placed = 0;
   private serial = 0;
   private focus: Window | null = null;
+  /** The popups that grab, bottom to top (each the parent of the next); the surface with the keyboard. */
+  private grabs: Popup[] = [];
+  private keyboardOn: Surface | null = null;
+  /** Dismissals under way (dismiss() of a popup on a popup): the keyboard moves once they are done. */
+  private dismissing = 0;
+  /** Buttons whose press dismissed the grabbing popups (or came after it): the pointer is no surface's until they are up. */
+  private readonly swallowed = new Set<number>();
   /** Where the pointer is, in units, and the surface under it; `away`: it left the windows for the page (FromPage's leave). */
   private pointerX = 0;
   private pointerY = 0;
@@ -533,7 +586,7 @@ export class Display implements ClientHost {
       }
       const client = new Client(conn, this);
       this.clients.add(client);
-      this.seats.set(client, { pointers: new Set(), keyboards: new Set(), outputs: new Set(), entered: 0 });
+      this.seats.set(client, { pointers: new Set(), keyboards: new Set(), outputs: new Set(), entered: 0, pressed: 0 });
       client.display.impl = {
         sync: (cb: Resource) => {
           cb.post('done', this.serial);
@@ -629,9 +682,7 @@ export class Display implements ClientHost {
       case 'xdg_wm_base':
         res.impl = {
           destroy: () => res.destroy(),
-          create_positioner: () => {
-            throw new ProtocolError(1, ERR.display.implementation, 'popups are not supported (xdg_positioner)');
-          },
+          create_positioner: (p: Resource) => this.newPositioner(p),
           get_xdg_surface: (x: Resource, s: Resource) => this.newXdgSurface(res, x, this.surfaces.get(s)!),
         };
         break;
@@ -756,6 +807,8 @@ export class Display implements ClientHost {
     };
     res.onDestroy = () => {
       if (s.xdg?.toplevel) this.unmap(s.xdg.toplevel);
+      if (s.xdg?.popup) this.unmapPopup(s.xdg.popup);
+      if (this.keyboardOn === s) this.keyboardOn = null;
       const w = this.windowOf(s);
       if (s.sub) this.unparent(s);
       // Its sub-surfaces stay, out of the tree: unmapped until it, which they are part of, is gone (their wl_subsurface does nothing).
@@ -842,14 +895,23 @@ export class Display implements ClientHost {
     return false;
   }
 
-  /** The window `s` is part of (its own surface, or a sub-surface in its tree), whether shown or not; null if none. */
-  private windowOf(s: Surface): Window | null {
+  /** The surface whose tree `s` is in (itself if it is no sub-surface); null if a parent on the way is gone. */
+  private root(s: Surface): Surface | null {
     let t = s;
     while (t.sub) {
       if (!t.sub.parent) return null;
       t = t.sub.parent;
     }
-    return t.xdg?.toplevel?.window ?? null;
+    return t;
+  }
+
+  /**
+   * The window `s` is part of (its own surface, a sub-surface in its tree, a popup of it shown), whether shown or not;
+   * null if none.
+   */
+  private windowOf(s: Surface): Window | null {
+    const x = this.root(s)?.xdg;
+    return x?.toplevel?.window ?? x?.popup?.window ?? null;
   }
 
   /** The mapped surfaces of `s`'s tree, bottom to top, where each starts relative to `s` (units). */
@@ -862,7 +924,10 @@ export class Display implements ClientHost {
     return out;
   }
 
-  /** Whether `s` is shown as part of a window (minimized or not): it and every surface it is in mapped, and each in its parent's stack. */
+  /**
+   * Whether `s` is shown as part of a window (minimized or not): it and every surface it is in mapped, each in its
+   * parent's stack, and the last a window's or a popup's shown.
+   */
   private shown(s: Surface): boolean {
     let t = s;
     while (t.sub) {
@@ -870,10 +935,10 @@ export class Display implements ClientHost {
       if (!p || !t.mapped || !p.stack.includes(t)) return false;
       t = p;
     }
-    return t.mapped && !!t.xdg?.toplevel?.window;
+    return t.mapped && !!(t.xdg?.toplevel?.window ?? t.xdg?.popup?.window);
   }
 
-  /** Where `s` starts on the output (units), as part of its window; null if it is in none. */
+  /** Where `s` starts on the output (units), as part of its window (or a popup of it); null if it is in none. */
   private originOf(s: Surface): { x: number; y: number } | null {
     let x = 0;
     let y = 0;
@@ -885,9 +950,24 @@ export class Display implements ClientHost {
       t = t.sub.parent;
     }
     const w = t.xdg?.toplevel?.window;
-    if (!w) return null;
-    const o = this.origin(w);
-    return { x: o.x + x, y: o.y + y };
+    const p = t.xdg?.popup;
+    const o = w ? this.origin(w) : p?.window ? this.popupOrigin(p) : null;
+    return o && { x: o.x + x, y: o.y + y };
+  }
+
+  /** Where the window geometry of `x` (a toplevel's shown, or a popup's) starts on the output (units); null if it is not shown. */
+  private geometryAt(x: XdgSurface | null): { x: number; y: number } | null {
+    if (x?.toplevel?.window) return this.place(x.toplevel.window);
+    const p = x?.popup;
+    const o = p ? this.geometryAt(p.parent) : null;
+    return o && { x: o.x + p!.rect.x, y: o.y + p!.rect.y };
+  }
+
+  /** Where popup `p`'s surface starts on the output (units); null if its parent is not shown. */
+  private popupOrigin(p: Popup): { x: number; y: number } | null {
+    const o = this.geometryAt(p.xdg);
+    const g = this.geometryOf(p.xdg);
+    return o && { x: o.x - g.x, y: o.y - g.y };
   }
 
   /**
@@ -924,7 +1004,7 @@ export class Display implements ClientHost {
   private apply(s: Surface, st: SurfaceState): void {
     const before = this.windowOf(s);
     const shape = before && this.shape(before);
-    const was = before && new Set(this.tree(before.top.xdg.surface).map((p) => p.s));
+    const was = before && new Set(this.layers(before).map((p) => p.s));
     if (st.scale !== undefined) s.scale = st.scale;
     if (st.input !== undefined) s.input = st.input;
     if (st.buffer !== undefined) {
@@ -953,8 +1033,11 @@ export class Display implements ClientHost {
       this.refresh();
     }
     if (w && this.screen) {
+      // What it shows anew, and what is new on the page: newly shown in the window (a window mapped, the tree of a
+      // popup mapped in it).
       const fresh = st.buffer !== undefined || st.damaged;
-      for (const p of this.tree(w.top.xdg.surface)) if ((p.s === s && fresh) || w !== before || !was?.has(p.s)) this.paint(p.s);
+      const root = this.root(s);
+      for (const p of this.layers(w)) if ((p.s === s && fresh) || (was ? !was.has(p.s) : this.root(p.s) === root)) this.paint(p.s);
     }
     if (st.frames.length) {
       this.frames.push(...st.frames);
@@ -971,6 +1054,7 @@ export class Display implements ClientHost {
     if (!x) return;
     if (x.pendingGeometry !== undefined) x.geometry = x.pendingGeometry;
     x.pendingGeometry = undefined;
+    if (x.popup) return this.commitPopup(x.popup);
     const t = x.toplevel;
     if (!t) {
       if (s.buffer) x.res.fail(ERR.xdgSurface.notConstructed, 'the xdg_surface has no role');
@@ -996,6 +1080,29 @@ export class Display implements ClientHost {
       Object.assign(t, { maximized: false, fullscreen: false, applied: { maximized: false, fullscreen: false }, minimized: false, size: null, normalSize: null, anchor: null, placeAt: null, resizing: false });
     }
     if (t.window) this.settle(t, t.window);
+  }
+
+  /**
+   * What a commit does to a popup: the place of the configure its client acknowledged, the first configure (it must
+   * have a parent: no protocol here gives one later), mapping it once its parent is shown, unmapping it.
+   */
+  private commitPopup(p: Popup): void {
+    const x = p.xdg;
+    if (x.acked) {
+      p.rect = x.acked.rect ?? p.rect;
+      x.committed = x.acked.serial;
+      x.acked = null;
+    }
+    if (!x.started) {
+      if (!p.parent) x.wm.fail(ERR.wmBase.invalidPopupParent, 'the popup has no parent');
+      x.started = true;
+      if (!p.dismissed) this.configurePopup(p);
+    } else if (x.surface.buffer && !p.window && !p.dismissed) this.mapPopup(p);
+    else if (!x.surface.buffer && p.window) {
+      // Unmapped by its client: it starts over with a first commit.
+      this.unmapPopup(p);
+      x.started = x.configured = false;
+    }
   }
 
   /** Where a window goes as its client commits what it was asked: the anchored edges of a resize, a place given with a size. */
@@ -1053,16 +1160,14 @@ export class Display implements ClientHost {
     // A surface may get the same role again once the object that gave it went.
     if ((s.role && s.role !== 'xdg') || s.xdg) wm.fail(ERR.wmBase.role, 'the surface already has a role');
     if (s.buffer || s.pending.buffer) wm.fail(ERR.wmBase.invalidSurfaceState, 'the surface already has a buffer');
-    const x = new XdgSurface(res, s);
+    const x = new XdgSurface(res, s, wm);
     s.role = 'xdg';
     s.xdg = x;
     this.xdgs.set(res, x);
     res.impl = {
       destroy: () => res.destroy(),
       get_toplevel: (t: Resource) => this.newToplevel(x, t),
-      get_popup: () => {
-        throw new ProtocolError(1, ERR.display.implementation, 'popups are not supported (xdg_popup)');
-      },
+      get_popup: (p: Resource, parent: Resource | null, positioner: Resource) => this.newPopup(x, p, parent && this.xdgs.get(parent)!, this.positioners.get(positioner)!),
       set_window_geometry: (gx: number, gy: number, width: number, height: number) => {
         if (width > 0 && height > 0) x.pendingGeometry = { x: gx, y: gy, width, height };
       },
@@ -1082,12 +1187,168 @@ export class Display implements ClientHost {
     };
     res.onDestroy = () => {
       if (x.toplevel) this.unmap(x.toplevel);
+      if (x.popup) this.unmapPopup(x.popup);
       s.xdg = null;
     };
   }
 
+  /** xdg_wm_base.create_positioner: rules for placing popups, checked as they are set (invalid_input). */
+  private newPositioner(r: Resource): void {
+    const rules = newRules();
+    this.positioners.set(r, rules);
+    const check = (ok: boolean, what: string): void => {
+      if (!ok) r.fail(ERR.positioner.invalidInput, what);
+    };
+    r.impl = {
+      destroy: () => r.destroy(),
+      set_size: (width: number, height: number) => {
+        check(width > 0 && height > 0, `invalid size ${width}x${height}`);
+        Object.assign(rules, { width, height });
+      },
+      set_anchor_rect: (x: number, y: number, width: number, height: number) => {
+        check(width >= 0 && height >= 0, `invalid anchor rectangle size ${width}x${height}`);
+        rules.anchorRect = { x, y, width, height };
+      },
+      set_anchor: (anchor: number) => {
+        check(anchor <= MAX_ANCHOR, `invalid anchor ${anchor}`);
+        rules.anchor = anchor;
+      },
+      set_gravity: (gravity: number) => {
+        check(gravity <= MAX_ANCHOR, `invalid gravity ${gravity}`);
+        rules.gravity = gravity;
+      },
+      set_constraint_adjustment: (adjust: number) => {
+        check((adjust & ~ADJUST_BITS) === 0, `invalid constraint adjustment ${adjust}`);
+        rules.adjust = adjust;
+      },
+      set_offset: (x: number, y: number) => Object.assign(rules, { offsetX: x, offsetY: y }),
+      set_reactive: () => (rules.reactive = true),
+    };
+  }
+
+  /**
+   * xdg_surface.get_popup: `x` becomes a popup of `parent` (a toplevel's or a popup's xdg_surface), placed by a copy of
+   * `rules` (complete, else invalid_positioner).
+   */
+  private newPopup(x: XdgSurface, res: Resource, parent: XdgSurface | null, rules: Rules): void {
+    if (x.toplevel || x.popup) x.res.fail(ERR.xdgSurface.alreadyConstructed, 'the xdg_surface has a role already');
+    if (!complete(rules)) x.wm.fail(ERR.wmBase.invalidPositioner, 'the positioner has no size or no anchor rectangle');
+    if (parent && (parent === x || (!parent.toplevel && !parent.popup))) x.wm.fail(ERR.wmBase.invalidPopupParent, 'the parent is no toplevel or popup');
+    const p = new Popup(res, x, parent, copyRules(rules));
+    x.popup = p;
+    parent?.children.add(p);
+    res.impl = {
+      // The topmost first: not while a popup on it is shown (once dismissed, in any order).
+      destroy: () => {
+        if ([...x.children].some((c) => c.window)) x.wm.fail(ERR.wmBase.notTheTopmostPopup, 'a popup was destroyed under one that is shown');
+        res.destroy();
+      },
+      grab: (_seat: Resource, serial: number) => {
+        if (p.window) res.fail(ERR.popup.invalidGrab, 'the popup grabbed once mapped');
+        if (parent?.popup && !parent.popup.grab) res.fail(ERR.popup.invalidGrab, 'the parent is a popup that does not grab');
+        p.grab = true;
+        // A grab answers the user's press (the last of a button or key the client was sent): any other is denied,
+        // as on a grabbing parent already dismissed, and the popup dismissed at once.
+        if (this.seats.get(res.client)?.pressed !== serial || parent?.popup?.dismissed) this.dismiss(p);
+      },
+      reposition: (positioner: Resource, token: number) => {
+        const r = this.positioners.get(positioner)!;
+        if (!complete(r)) x.wm.fail(ERR.wmBase.invalidPositioner, 'the positioner has no size or no anchor rectangle');
+        p.rules = copyRules(r);
+        if (!x.started || p.dismissed) return;
+        res.post('repositioned', token);
+        this.configurePopup(p);
+      },
+    };
+    res.onDestroy = () => {
+      this.unmapPopup(p);
+      parent?.children.delete(p);
+      if (x.popup === p) x.popup = null;
+    };
+  }
+
+  /** The area popups are kept within, relative to `p`'s parent's window geometry (units): the output, less the shell's panel. */
+  private workArea(p: Popup): Rect {
+    const o = this.geometryAt(p.parent) ?? { x: 0, y: 0 };
+    const u = this.units();
+    return { x: -o.x, y: -o.y, width: u.width, height: Math.max(1, u.height - (this.screen?.shell?.panel ?? 0)) };
+  }
+
+  /** xdg_popup.configure: where its rules put it now, then xdg_surface.configure. */
+  private configurePopup(p: Popup): void {
+    const rect = placePopup(p.rules, this.workArea(p));
+    const serial = ++this.serial;
+    p.asked = rect;
+    p.res.post('configure', rect.x, rect.y, rect.width, rect.height);
+    p.xdg.res.post('configure', serial);
+    p.xdg.sent.push({ serial, maximized: false, fullscreen: false, rect });
+  }
+
+  /**
+   * Shows popup `p` over its window, once its parent is shown (else it is dismissed). One that grabs starts a chain
+   * of grabs on a toplevel (another chain is dismissed) or goes on the topmost grabbing popup (not_the_topmost_popup on
+   * any other), and has the keyboard.
+   */
+  private mapPopup(p: Popup): void {
+    const parent = p.parent!;
+    const w = parent.toplevel?.window ?? parent.popup?.window;
+    // A grab is for the window with the keyboard (the press it answers gave it the keyboard).
+    if (!w || (p.grab && this.focus !== w)) return this.dismiss(p);
+    if (p.grab) {
+      if (!parent.popup) this.dismissGrabs();
+      else if (this.grabs.at(-1) !== parent.popup) p.xdg.wm.fail(ERR.wmBase.notTheTopmostPopup, 'a grabbing popup was mapped on one that is not the topmost');
+      this.grabs.push(p);
+    }
+    p.window = w;
+    w.popups.push(p);
+    const s = p.xdg.surface;
+    for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
+    this.updateKeyboard();
+    this.updatePointer();
+    this.refresh();
+  }
+
+  /** Takes popup `p` off its window, and out of the chain of grabs with those above it; its client is not told. */
+  private unmapPopup(p: Popup): void {
+    for (const c of [...p.xdg.children].reverse()) if (c.window) this.dismiss(c);
+    const w = p.window;
+    if (!w) return;
+    p.window = null;
+    w.popups.splice(w.popups.indexOf(p), 1);
+    const g = this.grabs.indexOf(p);
+    if (g >= 0) this.grabs.splice(g);
+    this.updateKeyboard();
+    this.updatePointer();
+    this.refresh();
+  }
+
+  /** Dismisses popup `p` (popup_done), the popups on it first (topmost first): unmapped, never shown again. */
+  private dismiss(p: Popup): void {
+    if (p.dismissed) return;
+    this.dismissing++;
+    try {
+      for (const c of [...p.xdg.children].reverse()) this.dismiss(c);
+      p.dismissed = true;
+      this.unmapPopup(p);
+      p.res.post('popup_done');
+    } finally {
+      this.dismissing--;
+    }
+    this.updateKeyboard();
+  }
+
+  /** Dismisses the popups that grab, and those on them. */
+  private dismissGrabs(): void {
+    if (this.grabs.length) this.dismiss(this.grabs[0]);
+  }
+
+  /** Dismisses the popups of toplevel `t`'s window (and those on them). */
+  private dismissPopups(t: Toplevel): void {
+    for (const c of [...t.xdg.children].reverse()) this.dismiss(c);
+  }
+
   private newToplevel(x: XdgSurface, res: Resource): void {
-    if (x.toplevel) x.res.fail(ERR.xdgSurface.alreadyConstructed, 'the xdg_surface has a role already');
+    if (x.toplevel || x.popup) x.res.fail(ERR.xdgSurface.alreadyConstructed, 'the xdg_surface has a role already');
     const t = new Toplevel(res, x);
     x.toplevel = t;
     this.toplevels.set(res, t);
@@ -1231,7 +1492,7 @@ export class Display implements ClientHost {
   private map(t: Toplevel): void {
     const step = 32 * (this.placed++ % 8);
     const f = this.framed(t) ? this.screen!.shell! : null;
-    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0), y: step + (f ? f.title + f.border : 0) };
+    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0), y: step + (f ? f.title + f.border : 0), popups: [] };
     t.window = w;
     this.windows.push(w);
     const s = t.xdg.surface;
@@ -1242,6 +1503,7 @@ export class Display implements ClientHost {
   }
 
   private unmap(t: Toplevel): void {
+    this.dismissPopups(t);
     const w = t.window;
     if (!w) return;
     if (this.moving?.w === w) this.moving = null;
@@ -1271,6 +1533,7 @@ export class Display implements ClientHost {
   /** Hides a window (its client is not told: xdg-shell has no such state); the keyboard goes to the topmost one shown. */
   private minimize(w: Window): void {
     if (this.moving?.w === w) this.endGrab();
+    this.dismissPopups(w.top);
     w.top.minimized = true;
     if (this.focus === w) this.setFocus(this.topmost());
     this.updatePointer();
@@ -1318,11 +1581,26 @@ export class Display implements ClientHost {
     return { x: p.x - border, y: p.y - shell.title - border, width: g.width + 2 * border, height: g.height + shell.title + 2 * border, title: shell.title, border };
   }
 
-  /** What a window's place, size and states look like, with the surfaces of its tree, to tell whether a commit changed them. */
+  /** What a window's place, size and states look like, with its surfaces and its popups', to tell whether a commit changed them. */
   private shape(w: Window): string {
     const o = this.origin(w);
-    const tree = this.tree(w.top.xdg.surface).map((p) => `${p.x},${p.y},${p.s.width},${p.s.height}`);
+    const tree = this.layers(w).map((p) => `${p.x},${p.y},${p.s.width},${p.s.height}`);
     return `${o.x} ${o.y} ${w.top.applied.maximized} ${w.top.applied.fullscreen} ${tree.join(' ')}`;
+  }
+
+  /**
+   * A window's surfaces, bottom to top: its own tree, then its popups' (each over its parent, the newest on top),
+   * where each starts relative to the window's surface (units).
+   */
+  private layers(w: Window): Placed[] {
+    const out = this.tree(w.top.xdg.surface);
+    if (w.popups.length === 0) return out;
+    const o = this.origin(w);
+    for (const p of w.popups) {
+      const at = this.popupOrigin(p);
+      if (at) this.tree(p.xdg.surface, at.x - o.x, at.y - o.y, out);
+    }
+    return out;
   }
 
   /** Where a window's surface starts on the output, in units. */
@@ -1333,9 +1611,14 @@ export class Display implements ClientHost {
   }
 
   /** The window's geometry relative to its surface (units): as its client set it, else the box around its surface and sub-surfaces. */
-  private geometry(w: Window): { x: number; y: number; width: number; height: number } {
-    if (w.top.xdg.geometry) return w.top.xdg.geometry;
-    const tree = this.tree(w.top.xdg.surface);
+  private geometry(w: Window): Rect {
+    return this.geometryOf(w.top.xdg);
+  }
+
+  /** The window geometry of xdg_surface `x` (a toplevel's or a popup's), as geometry() says. */
+  private geometryOf(xdg: XdgSurface): Rect {
+    if (xdg.geometry) return xdg.geometry;
+    const tree = this.tree(xdg.surface);
     if (tree.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
     const x = Math.min(...tree.map((p) => p.x));
     const y = Math.min(...tree.map((p) => p.y));
@@ -1370,7 +1653,7 @@ export class Display implements ClientHost {
     k.impl.release = () => k.destroy();
     k.post('keymap', XKB_V1, this.keymap, this.keymapSize);
     k.post('repeat_info', REPEAT_RATE, REPEAT_DELAY);
-    const f = this.focus?.top.xdg.surface;
+    const f = this.keyboardOn;
     if (f && f.client === k.client) this.enterKeyboard(k, f);
   }
 
@@ -1384,24 +1667,39 @@ export class Display implements ClientHost {
     k.post('modifiers', ++this.serial, this.mods.depressed, 0, this.mods.locked, 0);
   }
 
-  /** Gives `w` the keyboard; its toplevel and the one that had it are configured again (activated or not). */
+  /**
+   * Gives `w` the keyboard (another window's grabbing popups are dismissed); its toplevel and the one that had it are
+   * configured again (activated or not).
+   */
   private setFocus(w: Window | null): void {
     const old = this.focus;
     if (old === w) return;
+    if (this.grabs.length && this.grabs[0].window !== w) this.dismissGrabs();
     this.focus = w;
-    if (old) {
-      const s = old.top.xdg.surface;
-      if (!s.res.destroyed) for (const k of this.seats.get(s.client)?.keyboards ?? []) k.post('leave', ++this.serial, s.res.id);
-      if (old.top.window) this.configure(old.top);
-    }
+    this.keyboardTo(null);
+    if (old?.top.window) this.configure(old.top);
     if (w) {
       const s = w.top.xdg.surface;
       // A client is offered the selection just before it gets the keyboard (not again for another window of its own).
       if (s.client !== old?.top.res.client) this.clipboard.focus(s.client);
-      for (const k of this.seats.get(s.client)?.keyboards ?? []) this.enterKeyboard(k, s);
+      this.updateKeyboard();
       this.configure(w.top);
     }
     this.refresh();
+  }
+
+  /** The keyboard goes where it should be: on the topmost grabbing popup, else the focused window (not while popups are being dismissed). */
+  private updateKeyboard(): void {
+    if (this.dismissing === 0) this.keyboardTo(this.grabs.at(-1)?.xdg.surface ?? this.focus?.top.xdg.surface ?? null);
+  }
+
+  /** Moves the keyboard to surface `s` (or none): leave for the one that had it, enter for `s`. */
+  private keyboardTo(s: Surface | null): void {
+    const old = this.keyboardOn;
+    if (old === s) return;
+    this.keyboardOn = s;
+    if (old && !old.res.destroyed) for (const k of this.seats.get(old.client)?.keyboards ?? []) k.post('leave', ++this.serial, old.res.id);
+    if (s) for (const k of this.seats.get(s.client)?.keyboards ?? []) this.enterKeyboard(k, s);
   }
 
   /** The pointer's position on surface `s`, in its units. */
@@ -1415,9 +1713,11 @@ export class Display implements ClientHost {
    * while the display moves or resizes a window, or the pointer is away.
    */
   private surfaceAtPointer(): Surface | null {
-    if (this.moving) return null;
+    if (this.moving || this.swallowed.size) return null;
     if (this.grab && this.shown(this.grab)) return this.grab;
-    return this.under()?.s ?? null;
+    const s = this.under()?.s ?? null;
+    // While popups grab, the pointer is their client's alone (its own surfaces get it as usual).
+    return s && this.grabs.length && s.client !== this.grabs[0].res.client ? null : s;
   }
 
   /** The topmost window shown under the pointer: its surface, or (`s` null) the part of its frame: TITLE, edges, or 0. */
@@ -1429,8 +1729,8 @@ export class Display implements ClientHost {
       const w = this.windows[i];
       if (w.top.minimized) continue;
       const o = this.origin(w);
-      // Its surfaces, top first: where the pointer is in one and in its input region.
-      const tree = this.tree(w.top.xdg.surface);
+      // Its surfaces and its popups', top first: where the pointer is in one and in its input region.
+      const tree = this.layers(w);
       for (let j = tree.length - 1; j >= 0; j--) {
         const { s, x, y } = tree[j];
         const lx = px - o.x - x;
@@ -1594,7 +1894,7 @@ export class Display implements ClientHost {
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
     this.setOutput(width, height, scale, true);
-    for (const w of this.windows) for (const p of this.tree(w.top.xdg.surface)) this.paint(p.s);
+    for (const w of this.windows) for (const p of this.layers(w)) this.paint(p.s);
     this.sendCursor();
     this.reschedule();
     return this.info();
@@ -1686,6 +1986,7 @@ export class Display implements ClientHost {
     this.refreshing = true;
     queueMicrotask(() => {
       this.refreshing = false;
+      this.reconstrain();
       const screen = this.screen;
       if (!screen && !this.watcher) return;
       const list = this.windowList();
@@ -1700,7 +2001,7 @@ export class Display implements ClientHost {
       const windows: ScreenWindow[] = this.windows.map((w, i) => {
         const o = this.origin(w);
         const s = w.top.xdg.surface;
-        const surfaces = this.tree(s).map((p) => ({ id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height }));
+        const surfaces = this.layers(w).map((p) => ({ id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height }));
         return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i] };
       });
       const layout = JSON.stringify(windows);
@@ -1708,6 +2009,18 @@ export class Display implements ClientHost {
       screen.layout = layout;
       screen.page.postMessage({ type: 'layout', windows });
     });
+  }
+
+  /** Reactive popups (version 3) whose place would change (their parent moved, the output changed) are configured again. */
+  private reconstrain(): void {
+    for (const w of this.windows) {
+      for (const p of w.popups) {
+        if (!p.rules.reactive) continue;
+        const r = placePopup(p.rules, this.workArea(p));
+        const last = p.asked ?? p.rect;
+        if (r.x !== last.x || r.y !== last.y || r.width !== last.width || r.height !== last.height) this.configurePopup(p);
+      }
+    }
   }
 
   /** Calls `listener` with the windows (as windowList() gives them) each time they change, once the task that changed them is done; null: no one. */
@@ -1895,10 +2208,22 @@ export class Display implements ClientHost {
             return;
           }
           const s = this.pointerOn;
+          // A press off the client of the grabbing popups dismisses them, and goes to no one, nor its release, nor
+          // another press until those are up.
+          if (state ? !s && (this.grabs.length > 0 || this.swallowed.size > 0) : this.swallowed.has(code)) {
+            if (state) {
+              this.dismissGrabs();
+              this.swallowed.add(code);
+            } else if (this.swallowed.delete(code) && this.swallowed.size === 0) this.updatePointer();
+            return;
+          }
           if (s) {
+            const seat = this.seats.get(s.client)!;
             for (const p of this.pointers()) {
-              p.post('button', ++this.serial, time(), code, state);
+              const serial = ++this.serial;
+              p.post('button', serial, time(), code, state);
               p.post('frame');
+              if (state) seat.pressed = serial;
             }
             const w = this.windowOf(s);
             if (state && w) this.activate(w);
@@ -1941,10 +2266,13 @@ export class Display implements ClientHost {
           if (state) this.keysDown.add(code);
           else this.keysDown.delete(code);
           const changed = this.mods.key(code, Boolean(state));
-          const s = this.focus?.top.xdg.surface;
+          const s = this.keyboardOn;
           if (!s) return;
-          for (const k of this.seats.get(s.client)?.keyboards ?? []) {
-            k.post('key', ++this.serial, time(), code, state);
+          const seat = this.seats.get(s.client);
+          for (const k of seat?.keyboards ?? []) {
+            const serial = ++this.serial;
+            k.post('key', serial, time(), code, state);
+            if (state) seat!.pressed = serial;
             if (changed) this.postModifiers(k);
           }
         };
@@ -1985,7 +2313,7 @@ export class Display implements ClientHost {
       const height = g.height * k;
       if (width === 0 || height === 0) throw new DisplayError(EBUSY, `window ${w.id} has nothing to show yet`);
       const out = new Uint8ClampedArray(width * height * 4);
-      for (const p of this.tree(w.top.xdg.surface)) this.draw(out, width, height, p.s, (p.x - g.x) * k, (p.y - g.y) * k);
+      for (const p of this.layers(w)) this.draw(out, width, height, p.s, (p.x - g.x) * k, (p.y - g.y) * k);
       unpremultiply(out);
       return encodePng(width, height, new Uint8Array(out.buffer));
     }
@@ -1996,7 +2324,7 @@ export class Display implements ClientHost {
     for (const w of [...this.windows]) {
       if (w.top.minimized) continue;
       const o = this.origin(w);
-      for (const p of this.tree(w.top.xdg.surface)) this.draw(out, this.width, this.height, p.s, (o.x + p.x) * k, (o.y + p.y) * k);
+      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, (o.x + p.x) * k, (o.y + p.y) * k);
     }
     return encodePng(this.width, this.height, new Uint8Array(out.buffer));
   }

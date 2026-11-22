@@ -22,7 +22,11 @@ import { inflateSync } from 'node:zlib';
  * TEXT: so at each key it is sent pressed, as a program does on Ctrl+C ("copy" each time). --paste:
  * reads each selection it is offered with that type and prints "paste TEXT" (the first 40 characters and the length
  * past them), or "selection none". --cursor: at each pointer enter, sets a cursor of its own (wl_pointer.set_cursor):
- * a surface with a 4 × 4 magenta buffer, its hotspot at (1, 1) ("cursor set").
+ * a surface with a 4 × 4 magenta buffer, its hotspot at (1, 1) ("cursor set"). --popup: at each press of a button, a
+ * popup (xdg_popup, 40 × 30, yellow, the next magenta, ...) that grabs with the press's serial, its top left where the
+ * pointer is, sliding and flipping to stay on the output: on the window, the popups open are closed first ("popup
+ * closed N", topmost first); on a popup, those above it are, and the new one opens on it. "popup N X Y W H" for its
+ * configure (relative to its parent), "popup_done N" when the display dismisses it (the client destroys it then).
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -107,6 +111,49 @@ def set_cursor(serial):
         cursor_surface[0] = cs
     send(pointer, 0, u(serial) + u(cursor_surface[0]) + i(1) + i(1))
     out('cursor set')
+popups = []
+popup_count = [0]
+on = [None, 0.0, 0.0]
+def solid(w, h, hexrgb):
+    fd = os.memfd_create('wl-solid', os.MFD_CLOEXEC)
+    os.ftruncate(fd, w * h * 4)
+    mmap.mmap(fd, w * h * 4)[:] = bgra(hexrgb) * (w * h)
+    pool, b = new(), new()
+    kind[pool], kind[b] = 'pool', 'solid buffer'
+    send(shm, 0, u(pool) + i(w * h * 4), [fd])
+    os.close(fd)
+    send(pool, 0, u(b) + i(0) + i(w) + i(h) + i(w * 4) + u(0))
+    send(pool, 1)
+    return b
+def popup_close(q):
+    send(q['popup'], 0)
+    send(q['xdg'], 0)
+    send(q['surface'], 0)
+    popups.remove(q)
+def popup_open(serial):
+    under = [q for q in popups if q['surface'] == on[0]]
+    while popups and (not under or popups[-1] is not under[0]):
+        out('popup closed', popups[-1]['n'])
+        popup_close(popups[-1])
+    parent = under[0]['xdg'] if under else xdg_surface
+    popup_count[0] += 1
+    pos, s, x, p = new(), new(), new(), new()
+    kind[pos], kind[s], kind[x], kind[p] = 'positioner', 'popup surface', 'popup xdg', 'popup'
+    send(wm_base, 1, u(pos))
+    send(pos, 1, i(40) + i(30))
+    send(pos, 2, i(int(on[1])) + i(int(on[2])) + i(1) + i(1))
+    send(pos, 3, u(5))
+    send(pos, 4, u(8))
+    send(pos, 5, u(1 | 2 | 4 | 8))
+    send(compositor, 0, u(s))
+    send(wm_base, 2, u(x) + u(s))
+    send(x, 2, u(p) + u(parent) + u(pos))
+    send(pos, 0)
+    send(p, 1, u(seat) + u(serial))
+    send(s, 6)
+    popups.append({'surface': s, 'xdg': x, 'popup': p, 'n': popup_count[0]})
+def popup_of(obj, field):
+    return next((q for q in popups if q[field] == obj), None)
 def string_at(p, at):
     n = struct.unpack_from('<I', p, at)[0]
     return p[at + 4:at + 4 + n - 1].decode()
@@ -153,17 +200,35 @@ def handle(obj, op, p):
         out('release')
     elif k == 'surface' and op == 0:
         out('surface enter')
+    elif k == 'popup xdg' and op == 0:
+        q = popup_of(obj, 'xdg')
+        if q:
+            send(obj, 4, p[:4])
+            send(q['surface'], 1, u(solid(40, 30, 'ffff00' if q['n'] % 2 else 'ff00ff')) + i(0) + i(0))
+            send(q['surface'], 6)
+    elif k == 'popup':
+        q = popup_of(obj, 'popup')
+        if op == 0 and q:
+            out('popup', q['n'], *struct.unpack_from('<iiii', p))
+        elif op == 1 and q:
+            out('popup_done', q['n'])
+            popup_close(q)
     elif k == 'pointer':
         if op == 0:
-            out('pointer enter', struct.unpack_from('<i', p, 8)[0] / 256, struct.unpack_from('<i', p, 12)[0] / 256)
+            on[:] = [struct.unpack_from('<I', p, 4)[0], struct.unpack_from('<i', p, 8)[0] / 256, struct.unpack_from('<i', p, 12)[0] / 256]
+            out('pointer enter', on[1], on[2])
             if '--cursor' in opts:
                 set_cursor(struct.unpack_from('<I', p)[0])
         elif op == 1:
+            on[0] = None
             out('pointer leave')
         elif op == 2:
-            out('pointer motion', struct.unpack_from('<i', p, 4)[0] / 256, struct.unpack_from('<i', p, 8)[0] / 256)
+            on[1:] = [struct.unpack_from('<i', p, 4)[0] / 256, struct.unpack_from('<i', p, 8)[0] / 256]
+            out('pointer motion', on[1], on[2])
         elif op == 3:
             out('button', *struct.unpack_from('<II', p, 8))
+            if '--popup' in opts and struct.unpack_from('<I', p, 12)[0] == 1:
+                popup_open(struct.unpack_from('<I', p)[0])
         elif op == 4:
             out('axis', struct.unpack_from('<I', p, 4)[0], struct.unpack_from('<i', p, 8)[0] / 256)
         elif op == 8:

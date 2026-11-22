@@ -135,21 +135,31 @@ wl_output 3
 < mode u i i i
 < done@2
 < scale@2 i
-xdg_wm_base 1
+xdg_wm_base 3
 > destroy
 > create_positioner n:xdg_positioner
 > get_xdg_surface n:xdg_surface o:wl_surface
 > pong u
 < ping u
-xdg_positioner 1
-xdg_surface 1
+xdg_positioner 3
+> destroy
+> set_size i i
+> set_anchor_rect i i i i
+> set_anchor u
+> set_gravity u
+> set_constraint_adjustment u
+> set_offset i i
+> set_reactive@3
+> set_parent_size@3 i i
+> set_parent_configure@3 u
+xdg_surface 3
 > destroy
 > get_toplevel n:xdg_toplevel
 > get_popup n:xdg_popup ?o:xdg_surface o:xdg_positioner
 > set_window_geometry i i i i
 > ack_configure u
 < configure u
-xdg_toplevel 1
+xdg_toplevel 3
 > destroy
 > set_parent ?o:xdg_toplevel
 > set_title s
@@ -166,7 +176,13 @@ xdg_toplevel 1
 > set_minimized
 < configure i i a
 < close
-xdg_popup 1
+xdg_popup 3
+> destroy
+> grab o:wl_seat u
+> reposition@3 o:xdg_positioner u
+< configure i i i i
+< popup_done
+< repositioned@3 u
 wl_data_offer 3
 > accept u ?s
 > receive s h
@@ -222,7 +238,7 @@ export const GLOBALS: [string, number][] = [
   ['wl_shm', 1],
   ['wl_seat', 5],
   ['wl_output', 3],
-  ['xdg_wm_base', 1],
+  ['xdg_wm_base', 3],
   ['zxdg_decoration_manager_v1', 1],
   ['wl_data_device_manager', 3],
   ['wl_subcompositor', 1],
@@ -241,9 +257,11 @@ export const ERR = {
   surface: { invalidScale: 0, invalidTransform: 1 },
   seat: { missingCapability: 0 },
   pointer: { role: 0 },
-  wmBase: { role: 0, invalidSurfaceState: 4 },
+  wmBase: { role: 0, notTheTopmostPopup: 2, invalidPopupParent: 3, invalidSurfaceState: 4, invalidPositioner: 5 },
+  positioner: { invalidInput: 0 },
   xdgSurface: { notConstructed: 1, alreadyConstructed: 2, unconfiguredBuffer: 3 },
   toplevel: { invalidResizeEdge: 0, invalidSize: 2 },
+  popup: { invalidGrab: 0 },
   decoration: { unconfiguredBuffer: 0, alreadyConstructed: 1, invalidMode: 3 },
   dataOffer: { invalidFinish: 0, invalidOffer: 3 },
   dataSource: { invalidActionMask: 0, invalidSource: 1 },

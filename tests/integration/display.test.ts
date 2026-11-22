@@ -277,6 +277,36 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.equal(await box.display.readClipboard(), '');
   });
 
+  it('popups (xdg_popup): a press opens one that grabs, a press on it one on it, a press outside dismisses both, topmost first', async () => {
+    const c = await client(box, ['menus', 'org.example.menus', '200', '100', 'ff00ff', '--popup']);
+    await c.until(/^mapped$/m);
+    const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+    const press = (x: number, y: number) => box.display.input([{ type: 'pointer', x, y }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    await press(w.x + 20, w.y + 10);
+    await c.until(/^popup 1 20 10 40 30$/m);
+    // Its window's keyboard went to the popup; the popup is drawn over the window, the window's list is as it was.
+    await c.until(/^keyboard leave\nkeyboard enter$/m);
+    const yellow = [255, 255, 0];
+    let img: ReturnType<typeof decodePng>;
+    for (let i = 0; i < 100 && JSON.stringify(at((img = decodePng(await box.display.screenshot())), w.x + 25, w.y + 15)) !== JSON.stringify(yellow); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(at(img!, w.x + 25, w.y + 15), yellow);
+    assert.deepEqual((await box.display.windows()).find((x) => x.pid === c.pid), w);
+    // On it, another: at the place pressed, relative to the first.
+    await press(w.x + 30, w.y + 20);
+    await c.until(/^popup 2 10 10 40 30$/m);
+    for (let i = 0; i < 100 && JSON.stringify(at((img = decodePng(await box.display.screenshot())), w.x + 35, w.y + 25)) !== '[255,0,255]'; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(at(img!, w.x + 35, w.y + 25), [255, 0, 255]);
+    // Outside the client's surfaces: both dismissed, the topmost first; the press goes to no one.
+    const before = c.out.length;
+    await press(1200, 700);
+    await c.until(/^popup_done 2\npopup_done 1$/m);
+    assert.doesNotMatch(c.out.slice(before), /^button /m);
+    for (let i = 0; i < 100 && JSON.stringify(at((img = decodePng(await box.display.screenshot())), w.x + 25, w.y + 15)) === JSON.stringify(yellow); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(at(img!, w.x + 25, w.y + 15), quadrant(25, 15, 200, 100, 'ff00ff'));
+    await c.kill();
+    await c.exit;
+  });
+
   // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
   const key = (name: string, pressed: boolean): DisplayInput => ({ type: 'key', key: name, pressed });
   const gone = async (pid: number): Promise<void> => {

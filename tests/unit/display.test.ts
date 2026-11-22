@@ -10,6 +10,7 @@ import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keym
 import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
+import { ADJUST, newRules, place, type Rules } from '../../src/display/positioner.ts';
 import { GLOBALS } from '../../src/display/protocol.ts';
 import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
@@ -396,7 +397,15 @@ describe('display: clients', () => {
       ['a newer version than offered', (c, ids) => c.request(ids.registry, 'bind', [2, 'wl_shm', 2, c.id('wl_shm')]), 0],
       ['a pool of no size', (c, ids) => c.request(ids.shm, 'create_pool', [c.id('wl_shm_pool'), 1000, 0], [1000]), 1],
       ['touch, which the seat has not', (c, ids) => c.request(ids.seat, 'get_touch', [c.id('wl_touch')]), 0],
-      ['popups', (c, ids) => c.request(ids.wm, 'create_positioner', [c.id('xdg_positioner')]), 3],
+      ['a popup of an incomplete positioner', (c, ids) => {
+        const p = c.id('xdg_positioner');
+        c.request(ids.wm, 'create_positioner', [p]);
+        const s = c.id('wl_surface');
+        const x = c.id('xdg_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        c.request(ids.wm, 'get_xdg_surface', [x, s]);
+        c.request(x, 'get_popup', [c.id('xdg_popup'), 0, p]);
+      }, 5],
     ];
     const { host, display } = start({ width: 32, height: 32 });
     const good = await connect(host, 1);
@@ -1461,6 +1470,10 @@ function surfaceWith(c: TestClient, host: FakeHost, ids: Ids, w: number, h: numb
 const RED = [0, 0, 255, 255];
 const GREEN = [0, 255, 0, 255];
 const BLUE = [255, 0, 0, 255];
+/** The same, as a picture has them (R G B A). */
+const RED_RGBA = [255, 0, 0, 255];
+const GREEN_RGBA = [0, 255, 0, 255];
+const BLUE_RGBA = [0, 0, 255, 255];
 
 describe('display: sub-surfaces and cursors', () => {
   it('shows a sub-surface (wl_subcompositor) at its place over its parent, once the parent commits; order, desync, destroy', async () => {
@@ -1710,6 +1723,389 @@ describe('display: sub-surfaces and cursors', () => {
       p.close();
       display.detach();
     }
+  });
+});
+
+describe('display: where the positioner puts a popup', () => {
+  const area = { x: 0, y: 0, width: 200, height: 100 };
+  const rules = (r: Partial<Rules> & { anchorRect: Rules['anchorRect'] }): Rules => ({ ...newRules(), width: 50, height: 30, ...r });
+  const at = (r: Rules, a = area): number[] => {
+    const p = place(r, a);
+    return [p.x, p.y, p.width, p.height];
+  };
+  const [TOP, BOTTOM, LEFT, RIGHT, TOP_LEFT, BOTTOM_LEFT, TOP_RIGHT, BOTTOM_RIGHT] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+  it('goes from the anchor point the way of its gravity, then by the offset', () => {
+    const rect = { x: 10, y: 10, width: 20, height: 10 };
+    // The anchor point: a corner, the middle of an edge, the middle of the rectangle.
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: BOTTOM_LEFT, gravity: BOTTOM_RIGHT })), [10, 20, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: TOP_RIGHT, gravity: BOTTOM_RIGHT })), [30, 10, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: BOTTOM, gravity: BOTTOM_RIGHT })), [20, 20, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: RIGHT, gravity: BOTTOM_RIGHT })), [30, 15, 50, 30]);
+    // The gravity: centred on an axis without one.
+    assert.deepEqual(at(rules({ anchorRect: rect })), [-5, 0, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: TOP, gravity: TOP })), [-5, -20, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: LEFT, gravity: LEFT })), [-40, 0, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: TOP_LEFT, gravity: TOP_LEFT })), [-40, -20, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: BOTTOM_RIGHT, gravity: BOTTOM })), [5, 20, 50, 30]);
+    // The offset; a point for an anchor rectangle.
+    assert.deepEqual(at(rules({ anchorRect: rect, anchor: BOTTOM_LEFT, gravity: BOTTOM_RIGHT, offsetX: 3, offsetY: 4 })), [13, 24, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: { x: 7, y: 8, width: 0, height: 0 }, gravity: BOTTOM_RIGHT })), [7, 8, 50, 30]);
+    // Constrained but allowed no adjustment: where the rules put it.
+    assert.deepEqual(at(rules({ anchorRect: { x: 190, y: 90, width: 10, height: 10 }, anchor: BOTTOM_RIGHT, gravity: BOTTOM_RIGHT })), [200, 100, 50, 30]);
+  });
+
+  it('flips on a constrained axis when that makes it fit, else stays', () => {
+    const flip = ADJUST.flipX | ADJUST.flipY;
+    assert.deepEqual(at(rules({ anchorRect: { x: 180, y: 10, width: 10, height: 10 }, anchor: TOP_RIGHT, gravity: BOTTOM_RIGHT, adjust: flip })), [130, 10, 50, 30]);
+    assert.deepEqual(at(rules({ anchorRect: { x: 10, y: 80, width: 20, height: 10 }, anchor: BOTTOM, gravity: BOTTOM, width: 40, adjust: flip })), [0, 50, 40, 30]);
+    // Flipped, still constrained: as it was.
+    assert.deepEqual(at(rules({ anchorRect: { x: 30, y: 0, width: 10, height: 10 }, anchor: RIGHT, gravity: RIGHT, adjust: flip }), { x: 0, y: 0, width: 60, height: 100 }), [40, -10, 50, 30]);
+    // The offset is not flipped.
+    assert.deepEqual(at(rules({ anchorRect: { x: 180, y: 10, width: 10, height: 10 }, anchor: TOP_RIGHT, gravity: BOTTOM_RIGHT, offsetX: 5, adjust: flip })), [135, 10, 50, 30]);
+  });
+
+  it('slides towards its gravity, then back, as far as the area lets it; resizes what still does not fit', () => {
+    const slide = ADJUST.slideX | ADJUST.slideY;
+    assert.deepEqual(at(rules({ anchorRect: { x: 190, y: 0, width: 10, height: 10 }, anchor: TOP_RIGHT, gravity: BOTTOM_RIGHT, height: 20, adjust: slide })), [150, 0, 50, 20]);
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 0, width: 10, height: 10 }, anchor: TOP_LEFT, gravity: BOTTOM_LEFT, height: 20, adjust: slide })), [0, 0, 50, 20]);
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 0, width: 10, height: 10 }, adjust: slide })), [0, 0, 50, 30], 'no gravity: as towards the end');
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 90, width: 10, height: 10 }, anchor: BOTTOM_LEFT, gravity: TOP_RIGHT, adjust: slide })), [0, 70, 50, 30]);
+    // Wider than the area: the edge its gravity leaves from stays in.
+    const wide = rules({ anchorRect: { x: 0, y: 0, width: 10, height: 10 }, anchor: TOP_LEFT, gravity: BOTTOM_RIGHT, width: 250, height: 20, adjust: slide });
+    assert.deepEqual(at(wide), [0, 0, 250, 20]);
+    assert.deepEqual(at({ ...wide, adjust: slide | ADJUST.resizeX }), [0, 0, 200, 20]);
+    // Resized: cut to the area; not at all if none of it is in.
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 70, width: 10, height: 10 }, anchor: BOTTOM_LEFT, gravity: BOTTOM_RIGHT, height: 40, adjust: ADJUST.resizeY })), [0, 80, 50, 20]);
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 90, width: 10, height: 10 }, anchor: BOTTOM_LEFT, gravity: BOTTOM_RIGHT, height: 40, adjust: ADJUST.resizeY })), [0, 100, 50, 40]);
+    // Flip first, then slide: in the corner, both flipped.
+    const all = ADJUST.flipX | ADJUST.flipY | slide;
+    assert.deepEqual(at(rules({ anchorRect: { x: 190, y: 90, width: 10, height: 10 }, anchor: BOTTOM_RIGHT, gravity: BOTTOM_RIGHT, adjust: all })), [140, 60, 50, 30]);
+    // An area that does not start at 0 (the parent is not at the output's corner).
+    assert.deepEqual(at(rules({ anchorRect: { x: 0, y: 0, width: 10, height: 10 }, anchor: TOP_LEFT, gravity: BOTTOM_LEFT, height: 20, adjust: slide }), { x: -20, y: -5, width: 200, height: 100 }), [-20, 0, 50, 20]);
+  });
+});
+
+describe('display: popups (xdg_popup)', () => {
+  /** A positioner with `size` and these rules. */
+  function positioner(c: TestClient, wm: number, size: [number, number], r: { rect: [number, number, number, number]; anchor?: number; gravity?: number; adjust?: number; offset?: [number, number]; reactive?: boolean }): number {
+    const p = c.id('xdg_positioner');
+    c.request(wm, 'create_positioner', [p]);
+    c.request(p, 'set_size', size);
+    c.request(p, 'set_anchor_rect', r.rect);
+    if (r.anchor) c.request(p, 'set_anchor', [r.anchor]);
+    if (r.gravity) c.request(p, 'set_gravity', [r.gravity]);
+    if (r.adjust) c.request(p, 'set_constraint_adjustment', [r.adjust]);
+    if (r.offset) c.request(p, 'set_offset', r.offset);
+    if (r.reactive) c.request(p, 'set_reactive');
+    return p;
+  }
+
+  /**
+   * A popup of xdg_surface `parent`, `w` × `h` of one colour, by the rules given (anchor top left, gravity bottom right
+   * unless said): made, given `grab`'s serial if any, committed, configured, acked and drawn. Its objects, and the
+   * popup's configure (x, y, width, height) or undefined if none came.
+   */
+  async function popup(c: TestClient, host: FakeHost, ids: Ids, wm: number, parent: number | null, w: number, h: number, bgra: number[], r: Parameters<typeof positioner>[3], grab?: number) {
+    const pos = positioner(c, wm, [w, h], { anchor: 5, gravity: 8, ...r });
+    const surface = c.id('wl_surface');
+    const xdg = c.id('xdg_surface');
+    const pop = c.id('xdg_popup');
+    c.request(ids.compositor, 'create_surface', [surface]);
+    c.request(wm, 'get_xdg_surface', [xdg, surface]);
+    c.request(xdg, 'get_popup', [pop, parent ?? 0, pos]);
+    if (grab !== undefined) c.request(pop, 'grab', [ids.seat, grab]);
+    c.request(surface, 'commit');
+    await tick();
+    const ev = c.events();
+    const cf = ev.find((e) => e.id === pop && e.name === 'configure')?.args as number[] | undefined;
+    const serial = ev.find((e) => e.id === xdg && e.name === 'configure')?.args[0];
+    if (serial !== undefined && !ev.some((e) => e.id === pop && e.name === 'popup_done')) {
+      c.request(xdg, 'ack_configure', [serial]);
+      const file = host.file(solid(w, h, bgra));
+      const pool = c.id('wl_shm_pool');
+      const buffer = c.id('wl_buffer');
+      c.request(ids.shm, 'create_pool', [pool, file, w * h * 4], [file]);
+      c.request(pool, 'create_buffer', [buffer, 0, w, h, w * 4, 0]);
+      c.request(surface, 'attach', [buffer, 0, 0]);
+      c.request(surface, 'commit');
+      await tick();
+    }
+    return { surface, xdg, popup: pop, positioner: pos, configure: cf, events: ev };
+  }
+
+  /** A client with a pointer and a keyboard, and a 100 × 60 red window at 0, 0 of a 200 × 100 output. */
+  async function withWindow(options: DisplayOptions = { width: 200, height: 100 }) {
+    const { host, display } = start(options);
+    const c = await connect(host);
+    const ids = await c.setup();
+    const wm = bindGlobal(c, ids, 'xdg_wm_base', 3);
+    const pointer = c.id('wl_pointer');
+    const keyboard = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    const w = await c.window(host, ids, 100, 60, solid(100, 60, RED));
+    c.events();
+    return { host, display, c, ids, wm, pointer, keyboard, w };
+  }
+
+  /** The serial of the button event a press at (x, y) sends; the button is released after. */
+  async function click(display: Display, c: TestClient, x: number, y: number): Promise<{ press: number | undefined; events: Event[] }> {
+    display.input([{ type: 'pointer', x, y }, { type: 'button', pressed: true }]);
+    await tick();
+    const ev = c.events();
+    display.input([{ type: 'button', pressed: false }]);
+    await tick();
+    const events = [...ev, ...c.events()];
+    return { press: ev.find((e) => e.name === 'button' && e.args[3] === 1)?.args[0] as number | undefined, events };
+  }
+
+  it('places a popup by its positioner and shows it over its parent: on no list of windows, in its parent\'s element on a page', async () => {
+    const { host, display, c, ids, wm, w } = await withWindow();
+    const a = await popup(c, host, ids, wm, w.xdg, 40, 20, GREEN, { rect: [10, 10, 1, 1] });
+    assert.deepEqual(a.configure, [10, 10, 40, 20]);
+    let img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 10, 10), pixel(img, 49, 29), pixel(img, 50, 30), pixel(img, 9, 9)], [GREEN_RGBA, GREEN_RGBA, RED_RGBA, RED_RGBA]);
+    // Past the parent's edge: the window is as it was.
+    const b = await popup(c, host, ids, wm, w.xdg, 40, 20, BLUE, { rect: [90, 50, 1, 1] });
+    assert.deepEqual(b.configure, [90, 50, 40, 20]);
+    assert.deepEqual(display.windowList().map((x) => [x.id, x.x, x.y, x.width, x.height]), [[1, 0, 0, 100, 60]]);
+    img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 120, 65), pixel(img, 95, 55)], [BLUE_RGBA, BLUE_RGBA]);
+    // In the picture of its window, within the window's geometry.
+    assert.deepEqual(pixel(decodePng(await display.screenshot({ window: 1 })), 95, 55), BLUE_RGBA);
+    // The pointer lands on it (the topmost surface there).
+    display.input([{ type: 'pointer', x: 20, y: 15 }]);
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.name === 'enter' && e.iface === 'wl_pointer').map((e) => [e.args[1], e.args[2], e.args[3]]), [[a.surface, 10, 5]]);
+    // On a page: the window's element has the popups' canvases, where they are relative to it; no frame of their own.
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 }, true, SHELL);
+    try {
+      await until(() => p.draws().length === 3, 'the window and its popups drawn');
+      const layout = p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
+      assert.equal(layout.windows.length, 1);
+      const win = layout.windows[0];
+      assert.deepEqual(win.surfaces.map((s) => [s.x, s.y, s.width, s.height]), [[0, 0, 100, 60], [10, 10, 40, 20], [90, 50, 40, 20]]);
+      // Moved with its window.
+      display.update(1, { x: 20, y: 40 });
+      await until(() => p.toPage.filter((m) => m.type === 'layout').length > 1, 'the new layout');
+      img = decodePng(await display.screenshot());
+      assert.deepEqual(pixel(img, 30, 50), GREEN_RGBA);
+    } finally {
+      p.close();
+      display.detach();
+    }
+    assert.ok(!c.conn.closed);
+  });
+
+  it('with a grab: has the keyboard while its parent stays activated; a press outside the client dismisses the popups, topmost first, and goes nowhere', async () => {
+    const { host, display, c, ids, wm, keyboard, w } = await withWindow();
+    // Another client's window, below on the right.
+    const d = await connect(host, 8);
+    const dIds = await d.setup();
+    const dp = d.id('wl_pointer');
+    d.request(dIds.seat, 'get_pointer', [dp]);
+    await d.window(host, dIds, 60, 40, solid(60, 40, BLUE));
+    display.update(2, { x: 140, y: 60 });
+    display.update(1, { focused: true });
+    await tick();
+    c.events();
+    d.events();
+    // A press on the window, and a popup grabbing with its serial.
+    const { press } = await click(display, c, 5, 5);
+    assert.ok(press);
+    const a = await popup(c, host, ids, wm, w.xdg, 40, 30, GREEN, { rect: [10, 10, 1, 1] }, press);
+    let ev = a.events.concat(c.events());
+    assert.ok(!ev.some((e) => e.name === 'popup_done'));
+    assert.deepEqual(ev.filter((e) => e.id === keyboard && (e.name === 'enter' || e.name === 'leave')).map((e) => [e.name, e.args[1]]), [['leave', w.surface], ['enter', a.surface]]);
+    assert.ok(!configures(ev, w.top, w.xdg).some((x) => !x.states.includes(STATE.activated)), 'its parent stays activated');
+    assert.equal(display.windowList().find((x) => x.id === 1)!.focused, true);
+    // A press on the popup, and a nested popup grabbing with it.
+    const inner = await click(display, c, 20, 20);
+    assert.ok(inner.events.some((e) => e.name === 'button' && e.args[3] === 1), 'the press on the popup went to it');
+    const b = await popup(c, host, ids, wm, a.xdg, 30, 20, BLUE, { rect: [20, 5, 1, 1] }, inner.press);
+    ev = b.events.concat(c.events());
+    assert.deepEqual(ev.filter((e) => e.id === keyboard && (e.name === 'enter' || e.name === 'leave')).map((e) => [e.name, e.args[1]]), [['leave', a.surface], ['enter', b.surface]]);
+    // Keys go to the topmost.
+    display.input([{ type: 'key', key: 'KeyA', pressed: true }, { type: 'key', key: 'KeyA', pressed: false }]);
+    await tick();
+    assert.equal(c.events().filter((e) => e.name === 'key').length, 2);
+    // A press on the parent (the client's own surface) goes to it as usual; the popups stay.
+    const own = await click(display, c, 90, 50);
+    assert.ok(own.events.some((e) => e.name === 'button' && e.args[3] === 1));
+    assert.ok(!own.events.some((e) => e.name === 'popup_done'));
+    // Over the other client's window: no pointer for it.
+    display.input([{ type: 'pointer', x: 170, y: 80 }]);
+    await tick();
+    assert.ok(!d.events().some((e) => e.name === 'enter'), 'no enter for another client during the grab');
+    // A press there: both dismissed, topmost first, and the press goes to no one.
+    const outside = await click(display, c, 170, 80);
+    assert.deepEqual(outside.events.filter((e) => e.name === 'popup_done').map((e) => e.id), [b.popup, a.popup]);
+    assert.ok(!outside.events.some((e) => e.name === 'button'));
+    assert.ok(!d.events().some((e) => e.name === 'button'), 'the press that dismissed went to no one');
+    assert.deepEqual(outside.events.filter((e) => e.id === keyboard && e.name === 'enter').map((e) => e.args[1]), [w.surface], 'the keyboard back to the parent');
+    let img = decodePng(await display.screenshot());
+    assert.deepEqual(pixel(img, 20, 20), RED_RGBA, 'unmapped');
+    // The client destroys them in either order once dismissed.
+    c.request(a.popup, 'destroy');
+    c.request(b.popup, 'destroy');
+    await tick();
+    assert.ok(!c.conn.closed);
+    // A grab with a serial that is not of the client's last press: denied, dismissed at once.
+    const late = await popup(c, host, ids, wm, w.xdg, 10, 10, GREEN, { rect: [1, 1, 1, 1] }, 12345);
+    assert.ok(late.events.some((e) => e.id === late.popup && e.name === 'popup_done'));
+    img = decodePng(await display.screenshot());
+    assert.deepEqual(pixel(img, 2, 2), RED_RGBA);
+  });
+
+  it('dismisses the grabbing popups at a press outside also while another button is held (pressed where no surface was)', async () => {
+    const { host, display, c, ids, wm, w } = await withWindow();
+    display.input([{ type: 'pointer', x: 150, y: 80 }, { type: 'button', button: 'right', pressed: true }]);
+    const { press } = await click(display, c, 5, 5);
+    assert.ok(press, 'the press on the window went to it');
+    const a = await popup(c, host, ids, wm, w.xdg, 20, 10, GREEN, { rect: [5, 5, 1, 1] }, press);
+    assert.ok(!a.events.some((e) => e.name === 'popup_done'));
+    const outside = await click(display, c, 150, 80);
+    assert.deepEqual(outside.events.filter((e) => e.name === 'popup_done').map((e) => e.id), [a.popup]);
+    assert.ok(!outside.events.some((e) => e.name === 'button'));
+    // Up again, the pointer is on the window once more.
+    display.input([{ type: 'pointer', x: 10, y: 10 }, { type: 'button', button: 'right', pressed: false }]);
+    await tick();
+    assert.ok(c.events().some((e) => e.name === 'enter' && e.args[1] === w.surface));
+  });
+
+  it('dismisses the popups of a window minimized or unmapped, and those on a dismissed popup; not those of others', async () => {
+    const { host, display, c, ids, wm, w } = await withWindow();
+    const a = await popup(c, host, ids, wm, w.xdg, 20, 10, GREEN, { rect: [5, 5, 1, 1] });
+    const b = await popup(c, host, ids, wm, a.xdg, 10, 5, BLUE, { rect: [1, 1, 1, 1] });
+    display.update(1, { state: 'minimized' });
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.name === 'popup_done').map((e) => e.id), [b.popup, a.popup]);
+    display.update(1, { focused: true });
+    for (const p of [b, a]) c.request(p.popup, 'destroy');
+    const t = await popup(c, host, ids, wm, w.xdg, 20, 10, GREEN, { rect: [5, 5, 1, 1] });
+    // The parent unmapped (a null buffer committed).
+    c.request(w.surface, 'attach', [0, 0, 0]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.name === 'popup_done').map((e) => e.id), [t.popup]);
+    assert.ok(!c.conn.closed);
+  });
+
+  it('refuses what the protocol forbids: an incomplete positioner, bad input, grabs that cannot be, popups out of order, no parent', async () => {
+    const cases: [string, (env: Awaited<ReturnType<typeof withWindow>>) => Promise<number>, number | 'wm'][] = [
+      ['an incomplete positioner', async ({ c, ids, wm, w }) => {
+        const p = c.id('xdg_positioner');
+        c.request(wm, 'create_positioner', [p]);
+        c.request(p, 'set_size', [10, 10]);
+        const s = c.id('wl_surface');
+        const x = c.id('xdg_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        c.request(wm, 'get_xdg_surface', [x, s]);
+        c.request(x, 'get_popup', [c.id('xdg_popup'), w.xdg, p]);
+        return 5;
+      }, 'wm'],
+      ['a size of 0', async ({ c, wm }) => {
+        const p = c.id('xdg_positioner');
+        c.request(wm, 'create_positioner', [p]);
+        c.request(p, 'set_size', [0, 5]);
+        return 0;
+      }, 0],
+      ['a gravity not in the enum', async ({ c, wm }) => {
+        const p = c.id('xdg_positioner');
+        c.request(wm, 'create_positioner', [p]);
+        c.request(p, 'set_gravity', [9]);
+        return 0;
+      }, 0],
+      ['a negative anchor rectangle', async ({ c, wm }) => {
+        const p = c.id('xdg_positioner');
+        c.request(wm, 'create_positioner', [p]);
+        c.request(p, 'set_anchor_rect', [0, 0, -1, 4]);
+        return 0;
+      }, 0],
+      ['a grab once mapped', async ({ host, c, ids, wm, w }) => {
+        const a = await popup(c, host, ids, wm, w.xdg, 10, 10, GREEN, { rect: [1, 1, 1, 1] });
+        c.request(a.popup, 'grab', [ids.seat, 1]);
+        return 0;
+      }, 0],
+      ['a grab on a popup that has none', async ({ host, c, ids, wm, w }) => {
+        const a = await popup(c, host, ids, wm, w.xdg, 10, 10, GREEN, { rect: [1, 1, 1, 1] });
+        await popup(c, host, ids, wm, a.xdg, 5, 5, BLUE, { rect: [1, 1, 1, 1] }, 1);
+        return 0;
+      }, 0],
+      ['a popup destroyed under a shown one', async ({ host, c, ids, wm, w }) => {
+        const a = await popup(c, host, ids, wm, w.xdg, 10, 10, GREEN, { rect: [1, 1, 1, 1] });
+        await popup(c, host, ids, wm, a.xdg, 5, 5, BLUE, { rect: [1, 1, 1, 1] });
+        c.request(a.popup, 'destroy');
+        return 2;
+      }, 'wm'],
+      ['a grabbing popup mapped on one that is not the topmost', async ({ host, display, c, ids, wm, w }) => {
+        const first = (await click(display, c, 5, 5)).press;
+        const a = await popup(c, host, ids, wm, w.xdg, 40, 40, GREEN, { rect: [1, 1, 1, 1] }, first);
+        const second = (await click(display, c, 10, 10)).press;
+        await popup(c, host, ids, wm, a.xdg, 10, 10, BLUE, { rect: [1, 1, 1, 1] }, second);
+        const third = (await click(display, c, 12, 12)).press;
+        await popup(c, host, ids, wm, a.xdg, 10, 10, BLUE, { rect: [20, 20, 1, 1] }, third);
+        return 2;
+      }, 'wm'],
+      ['no parent', async ({ host, c, ids, wm }) => (await popup(c, host, ids, wm, null, 10, 10, GREEN, { rect: [1, 1, 1, 1] }), 3), 'wm'],
+      ['a popup of a toplevel', async ({ c, wm, w }) => {
+        c.request(w.xdg, 'get_popup', [c.id('xdg_popup'), w.xdg, positioner(c, wm, [5, 5], { rect: [0, 0, 1, 1] })]);
+        return 2;
+      }, -1],
+    ];
+    for (const [what, act, on] of cases) {
+      const env = await withWindow();
+      const { c, wm, w } = env;
+      // Every event, also those the helpers read.
+      const all: Event[] = [];
+      const read = c.events.bind(c);
+      c.events = () => {
+        const ev = read();
+        all.push(...ev);
+        return ev;
+      };
+      const code = await act(env);
+      await tick();
+      await tick();
+      c.events();
+      const error = all.find((e) => e.name === 'error');
+      assert.ok(error, `${what}: an error`);
+      assert.equal(error.args[1], code, `${what}: ${error.args[2]}`);
+      if (on === 'wm') assert.equal(error.args[0], wm, `${what}: on xdg_wm_base`);
+      if (on === -1) assert.equal(error.args[0], w.xdg, `${what}: on the xdg_surface`);
+      assert.ok(c.conn.closed, what);
+    }
+  });
+
+  it('repositions (version 3): repositioned with its token, then a configure; a reactive popup follows its moving parent', async () => {
+    const { host, display, c, ids, wm, w } = await withWindow();
+    const a = await popup(c, host, ids, wm, w.xdg, 40, 20, GREEN, { rect: [50, 10, 1, 1], adjust: ADJUST.slideX, reactive: true });
+    assert.deepEqual(a.configure, [50, 10, 40, 20]);
+    // The parent moved right: the popup would leave the output (200 wide), and slides back in.
+    display.update(1, { x: 140 });
+    await tick();
+    let ev = c.events();
+    const cf = ev.find((e) => e.id === a.popup && e.name === 'configure')?.args;
+    assert.deepEqual(cf, [20, 10, 40, 20]);
+    const serial = ev.find((e) => e.id === a.xdg && e.name === 'configure')!.args[0];
+    // Not there until the client commits the configure that said so.
+    let img = decodePng(await display.screenshot());
+    assert.deepEqual(pixel(img, 195, 15), GREEN_RGBA, 'still where it was (cut by the output)');
+    c.request(a.xdg, 'ack_configure', [serial]);
+    c.request(a.surface, 'commit');
+    await tick();
+    img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 160, 15), pixel(img, 199, 29)], [GREEN_RGBA, GREEN_RGBA]);
+    // reposition: repositioned, configure, xdg_surface.configure, in that order.
+    const pos = positioner(c, wm, [30, 10], { rect: [0, 0, 1, 1], anchor: 5, gravity: 8, offset: [2, 40] });
+    c.request(a.popup, 'reposition', [pos, 77]);
+    await tick();
+    ev = c.events();
+    assert.deepEqual(ev.map((e) => `${e.iface}.${e.name}(${e.iface === 'xdg_surface' ? '' : e.args.join(',')})`), ['xdg_popup.repositioned(77)', 'xdg_popup.configure(2,40,30,10)', 'xdg_surface.configure()']);
+    // A version-1 popup has no reposition.
+    assert.equal(INTERFACES.get('xdg_popup')!.requests.find((m) => m.name === 'reposition')!.since, 3);
+    assert.ok(!c.conn.closed);
   });
 });
 
