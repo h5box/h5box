@@ -12,7 +12,7 @@
 #   libwayland-client, -cursor, -egl   Wayland 1.24.0 (MIT), and libwayland-server,
 #                                      which nothing here uses. Without libffi:
 #                                      patches/wayland-no-ffi.patch.
-#   libxkbcommon                       1.13.2 (MIT): keymaps (the display sends one),
+#   libxkbcommon                       1.13.2 (MIT and X11-style: its LICENSE): keymaps (the display sends one),
 #                                      compose; no X11, no registry, no tools.
 #   libSDL3                            3.4.20 (zlib): the Wayland video driver and the
 #                                      software renderer, nothing else (no audio, GPU,
@@ -179,7 +179,7 @@ step sdl3-demo wali-cc -O2 -o "$out/sdl3-demo.wasm" "$here/wayland/sdl3-demo.c" 
 {
   echo "wayland $wayland_version MIT https://gitlab.freedesktop.org/wayland/wayland $wayland_sha256"
   echo "wayland-protocols $protocols_version MIT https://gitlab.freedesktop.org/wayland/wayland-protocols $protocols_sha256"
-  echo "libxkbcommon $xkbcommon_version MIT https://github.com/xkbcommon/libxkbcommon $xkbcommon_sha256"
+  echo "libxkbcommon $xkbcommon_version MIT AND MIT-open-group AND HPND AND HPND-sell-variant AND LicenseRef-digital-equipment-corporation https://github.com/xkbcommon/libxkbcommon $xkbcommon_sha256"
   echo "SDL3 $sdl3_version Zlib https://github.com/libsdl-org/SDL $sdl3_sha256"
   echo
   for f in "$root"/usr/lib/*.a "$out"/*.wasm; do echo "$(wc -c <"$f") $(basename "$f")"; done

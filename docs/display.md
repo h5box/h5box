@@ -111,7 +111,7 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 ## 真实的客户端
 
 第 2 步起，真实的客户端库在 box 里连得上。怎样编见 [toolchain.md](toolchain.md) 的“Wayland 客户端栈”（`tools/toolchain/build-wayland.sh`，
-镜像 `h5box-toolchain:g2`）：libwayland-client 1.24.0（MIT）、libxkbcommon 1.13.2（MIT）、SDL3 3.4.20（Zlib）编成静态库，程序把它们静态
+镜像 `h5box-toolchain:g2`）：libwayland-client 1.24.0（MIT）、libxkbcommon 1.13.2（MIT 与几种 X11 式的许可）、SDL3 3.4.20（Zlib）编成静态库，程序把它们静态
 链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`）。两个程序进了回归：
 
 | 程序 | 是什么 | 用到的 |

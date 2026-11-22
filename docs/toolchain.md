@@ -883,7 +883,7 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 | --- | --- | --- | --- |
 | Wayland（libwayland-client、-cursor、-egl，另有不用的 -server；wayland-scanner 编给构建机） | 1.24.0 | MIT | gitlab.freedesktop.org 的发布包，sha256 `82892487…1a5d0536` |
 | wayland-protocols（只取 `xdg-shell.xml`，给 wl-client 生成代码） | 1.45 | MIT | 同上，sha256 `4d2b2a9e…7cd41ef0`（与合成器手写接口表依据的是同一版） |
-| libxkbcommon（不带 X11、注册表、工具） | 1.13.2 | MIT | GitHub 的 tag 源码包（1.8 起不再有 xkbcommon.org 的发布包），sha256 `acc4d5f7…73385528` |
+| libxkbcommon（不带 X11、注册表、工具） | 1.13.2 | MIT AND MIT-open-group AND HPND AND HPND-sell-variant AND DEC 的许可（`LICENSE` 的软件部分） | GitHub 的 tag 源码包（1.8 起不再有 xkbcommon.org 的发布包），sha256 `acc4d5f7…73385528` |
 | SDL3（Wayland 视频驱动、软件渲染器，别的子系统都关） | 3.4.20 | Zlib | GitHub 的发布包，sha256 `f3bb06f5…3ef8581f` |
 | Meson（构建工具，不进产物） | 1.12.1 | Apache-2.0 | GitHub 的发布包，sha256 `ab0a6ca0…07dba743`；libxkbcommon 1.13 要 Meson ≥ 1.4，镜像里的是 1.3.2 |
 

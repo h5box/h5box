@@ -175,7 +175,7 @@ v0.4.0（2026-11-21 发布）的程序包是它的发版回归所用的那份。
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
 | `wl-client.wasm` | h5box 的 Wayland 测试客户端；链 Wayland 1.24.0 的 libwayland-client（h5box 的 `wayland-no-ffi.patch`）、由 wayland-protocols 1.45 的 `xdg-shell.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；Wayland 与 wayland-protocols 是 MIT | 4e52794 |
-| `sdl3-demo.wasm` | h5box 的 SDL3 示例；链 SDL3 3.4.20（h5box 的三个补丁：`sdl3-wayland-framebuffer.patch`、`sdl3-wayland-no-egl.patch`、`sdl3-no-dynapi.patch`）、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；Wayland、libxkbcommon 是 MIT | 4e52794 |
+| `sdl3-demo.wasm` | h5box 的 SDL3 示例；链 SDL3 3.4.20（h5box 的三个补丁：`sdl3-wayland-framebuffer.patch`、`sdl3-wayland-no-egl.patch`、`sdl3-no-dynapi.patch`）、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；Wayland 是 MIT；libxkbcommon 是 MIT AND MIT-open-group AND HPND AND HPND-sell-variant AND DEC 的许可（它的 `LICENSE` 里软件那一部分） | 4e52794 |
 
 - 两个都静态链接 wali-musl 与 compiler-rt builtins（同上表的说明），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查）。补丁里 h5box 自有的部分
   `Apache-2.0 OR MIT`，文件仍在各自的许可之下。Meson 1.12.1（Apache-2.0）只是构建工具，不进产物。
