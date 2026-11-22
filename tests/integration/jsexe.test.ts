@@ -60,7 +60,7 @@ describe('JavaScript executables', () => {
 
   it('wait for events in a way a synchronous call or a signal ends', async () => {
     const r = await t.exec(['/bin/probe', 'wait']);
-    assert.equal(r.stdout, 'cancelled with [] after >=100 ms, then /\ntimeout: []\nsignal: -4\n', r.stderr);
+    assert.equal(r.stdout, 'cancelled with [] by the call, then /\ntimeout: []\nsignal: -4\n', r.stderr);
     assert.equal(r.code, 0);
   });
 });

@@ -54,14 +54,17 @@ async function main(): Promise<void> {
     sys.call(K.exit_group, 0);
   }
   if (mode === 'wait') {
-    // An idle wait (no descriptors, no timeout) that a synchronous call cancels.
+    // An idle wait (no descriptors, no timeout) that a synchronous call cancels: still waiting when the timer
+    // fires, over once the call is made. (Not timed: a timer of Node's fires before performance.now() has moved
+    // that far, by up to a millisecond and by more after blocking work.)
     const ep = sys.n(K.epoll_create, EPOLL_CLOEXEC);
-    const t0 = performance.now();
-    const waiting = sys.waitEvents(ep, 16, -1);
+    let over = false;
+    const waiting = sys.waitEvents(ep, 16, -1).finally(() => (over = true));
     await new Promise((resolve) => setTimeout(resolve, 100));
+    const waited = !over;
     const cwd = sys.call(K.getcwd);
     const events = await waiting;
-    say(`cancelled with ${JSON.stringify(events)} after ${performance.now() - t0 >= 100 ? '>=' : '<'}100 ms, then ${cwd}`);
+    say(`cancelled with ${JSON.stringify(events)} ${waited ? 'by' : 'before'} the call, then ${cwd}`);
     // A wait that times out, and one that a signal interrupts.
     say(`timeout: ${JSON.stringify(await sys.waitEvents(ep, 16, 50))}`);
     // Any synchronous call would cancel the wait: the signal comes from a child started before it.
