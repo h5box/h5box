@@ -22,7 +22,8 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
 
 - **句柄从哪来**：`showDirectoryPicker({ mode: 'readwrite' })`；拖进页面的文件夹（`DataTransferItem.getAsFileSystemHandle()`，只有读权限，要写再 `requestPermission({ mode: 'readwrite' })`）；存在 IndexedDB 里的上次的句柄（重新打开页面后权限回到 `prompt`，要在用户手势里 `requestPermission`）；OPFS 的目录句柄也行（测试就用它）。
 - **权限**：挂载时查 `queryPermission()`，不是 `granted` 就失败（`EACCES`，并说明要在用户手势里 `requestPermission`）；box 不弹任何提示。只读挂载（`{ readOnly: true }`）只要读权限。
-- **`local`**：`"node_modules"`、`"a/b"` 是从目录根起的路径，`"**/name"` 是任意深度叫这个名字的目录。见下文“留在本地的子目录”。
+- **`local`**：`"node_modules"`、`"a/b"` 是从目录根起的路径，`"**/name"` 是任意深度叫这个名字的目录；前面加 `!` 是排除（`"!packages/legacy/node_modules"`）。见下文“留在本地的子目录”。
+- **`localVolume`**：`{ store, key, compress? }`（同 `type: 'volume'` 的），`local` 的目录落在这个卷里，卸载、刷新后以同样的选项再挂时都在，见 [volumes.md](volumes.md) 的“目录挂载的 local 子目录”。
 - **卸载**：`box.unmount(path)` 或 box 里的 `umount`；打开着的文件全部写回后才放手。
 - **写要授予**：`{ writable: 'granted' }`：只有嵌入方给了授予的那条命令（`box.exec`、agent 会话的 `sh.run` 带 `writable`）能改，它一结束就收回；读不限。见下文“写要授予”。
 - **演示页**：Files 栏的“open a folder”（浏览器有 `showDirectoryPicker` 时出现）挂到 `/mnt/project`，`node_modules` 留在 box 里。
@@ -38,7 +39,7 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
  页面                      内核 Worker（或 frame 里的内核 Worker）
  ┌──────────────┐ 浏览器的句柄（克隆）    ┌─────────────────────────────────────────────┐
  │ box.mount()  │─────────────────────►│ ExtFs（shared）：树按需读、过期核对、        │
- │              │                      │   大小写折叠、local 子目录（memfs）          │
+ │              │                      │   大小写折叠、local 子目录（memfs 或卷）     │
  │ frame 模式、  │  MessagePort 代理     │ localdir.ts：每个打开的文件一个写回句柄      │
  │ 自己写的句柄： │◄────────────────────►│ dir-access.ts：路径式访问（handleAccess /     │
  │ serveAccess  │ （句柄留在页面）       │   portAccess），只用异步接口                │
@@ -236,10 +237,12 @@ API 只能整文件替换：`createWritable()` 在文件旁写一个交换文件
 
 `local` 列出的目录放在 box 的内存（一个 tmpfs）里：磁盘上已有的同名目录被遮住（box 里看到的是空的），磁盘上没有就在 box 里 `mkdir` 时建在内存里，不碰磁盘。
 
+- **规则**：从目录根起的路径（`"node_modules"`、`"a/b"`）、`"**/name"`（任意深度叫这个名字的目录），前面加 `!` 是排除，写法同前两种（`['**/node_modules', '!packages/legacy/node_modules']`）。一个目录要有一条命中、且没有一条排除命中才留在内存里，与先后无关；box 新建的目录、磁盘上列出来的目录都这样判（`ExtFs.isLocal`，只此一处）。只有排除的列表（什么也不留，多半是写错了）、`"!"`、`"!**"`、含 `..` 的以 `EINVAL` 拒绝。规则只看磁盘上的目录：留在内存里的目录里面的一切都在内存里，不再按规则分。
 - 是另一个文件系统（`st_dev` 不同）：跨它改名 `EXDEV`；`rm -rf`、`rmdir` 后再 `mkdir`（`npm ci` 就这样）都行。
-- 卸载即丢，也不进持久化：刷新页面（或重新挂载）后要重新 `npm ci`。例外是快照：导出时一并带上，从它启动的 box 在同一路径挂上目录时接回（[snapshots.md](snapshots.md) 的“`local` 子目录”）。用户磁盘上的 `node_modules`（宿主上 npm 装的，可能带宿主平台的原生模块）原样保留。
-- 占多少内存：react-ts 模板（51 个包，1381 个文件）装完 `du` 是 41 MiB；在内核里（Node 量的，强制回收之后）是约 57 MiB 的 ArrayBuffer（tmpfs 给文件留的余量）加不到 1 MiB 的堆，卸载后放掉。大一些的项目（几百个包）是几百 MiB。
-- 跨刷新保留（没做）：计划让 `local` 的目录落在一个持久卷里（[volumes.md](volumes.md) 的第 4 步：内存里读写、后台按层增量落盘、启动时按需读回），同一步给规则加排除，并修掉“存储上被遮住的同名目录让父目录删不掉、box 里却显示删除成功”。
+- 卸载即丢，也不进持久化：刷新页面（或重新挂载）后要重新 `npm ci`；卸载后它们占的 `fsBytes`、`fsFiles` 退还。例外是快照：导出时一并带上，从它启动的 box 在同一路径挂上目录时接回（[snapshots.md](snapshots.md) 的“`local` 子目录”）。用户磁盘上的 `node_modules`（宿主上 npm 装的，可能带宿主平台的原生模块）原样保留。
+- **落在卷里**（`localVolume: { store, key, compress? }`）：这个挂载的全部 `local` 目录放在一个持久卷里（内存里读写、后台按层增量落盘、再挂时按需读回），卸载、刷新页面后以同样的选项再挂时都在，`npm ci` 不必重来；不给时同上，只在内存里。语义、规则变了怎样、数字见 [volumes.md](volumes.md) 的“目录挂载的 local 子目录”。
+- **被遮住的目录**原样留在磁盘上，box 从不读它，也不删它。box 删掉自己的那份之后它仍被遮住（下一次核对时那里又是一个空的内存目录，同挂载时）；所以存储上它的上级目录不是空的：box 里删上级目录（`rmdir`、`rm -rf` 的最后一步）以 `ENOTEMPTY` 失败、上级目录照旧在，把别的目录改名盖到上级目录上也是 `ENOTEMPTY`；移动这样的目录（下面有被遮住的）是 `EXDEV`（驱动逐项移动，移不走 box 没读过的东西；同 overlayfs 对它移不了的目录，`mv` 改为复制再删，删的那一步照样 `ENOTEMPTY`）。以前 box 先从树里拿掉上级目录，存储上因非空删不掉，重新列目录时它又出现。
+- 占多少内存：react-ts 模板（51 个包，1381 个文件）装完 `du` 是 41 MiB；在内核里（Node 量的，强制回收之后）是约 57 MiB 的 ArrayBuffer（tmpfs 给文件留的余量）加不到 1 MiB 的堆，卸载后放掉。大一些的项目（几百个包）是几百 MiB。落在卷里时 `fsBytes` 只计读进内存的部分（同卷）。
 - 为什么要它：`node_modules` 动辄上万个小文件，每个文件写回一次 `createWritable` 约 2 ms；放在磁盘上时 npm 建的 `.bin` 链接只在覆盖层里（卸载即丢，宿主上没有）。实测见下。
 
 ## 写要授予：只有被授予的那条命令能改
@@ -400,7 +403,7 @@ Chromium 153 实测：
 
 - 挂载点（如 `/mnt/project`）是用户磁盘上的真实项目，不是副本：改动在 `close` 时落到用户的文件上，用户也可能同时在编辑器里改；别人的改动 1 秒内可见（Chromium 里几十毫秒）。
 - 符号链接和执行位只存在于 box 的视图里：仓库里跟踪着的已由 git 索引补上，自己 `ln -s`、`chmod +x` 的也能用、能提交，但磁盘上没有，用户那边的 git 会看到差异；不要为了“修好”它们去改 git 的配置（`core.fileMode`、`core.symlinks`）。
-- `node_modules`（以及挂载时指定的目录）在 box 的内存里，不在磁盘上：卸载或刷新页面就没了，要重新安装。
+- `node_modules`（以及挂载时指定的目录）在 box 的内存里，不在磁盘上：卸载或刷新页面就没了，要重新安装（嵌入方把它们放在卷里时保留）。删项目里的目录时 `Directory not empty` 而 `ls` 是空的：磁盘上有被遮住的同名目录，不要绕过去删。
 - 不要做：在挂载上 `rm -rf` 大目录前不先看清楚（删的是用户的文件）；把大文件或大量小文件写进挂载（慢，构建产物放 `/tmp` 或留在本地的目录）；依赖 `touch` 改时间。
 - 挂载可能要用户允许才能改：改动报 `Read-only file system` 而读得到时，是这条命令没得到允许，不是磁盘坏了；说明要改什么，等用户允许，别绕道（在别处改好再拷回去也拷不回）。后台留着的进程（开发服务器）在命令结束后写不进挂载，生成的东西放 `/tmp`。
 
@@ -414,14 +417,14 @@ Chromium 153 实测：
 - 同一个目录挂在几处：两处同时开着同一个文件各写各的，后写回的覆盖先写回的；句柄比不了的认不出，认不出的两处照旧互不相干、互不告知（见“同一个目录挂在两处”）。
 - 容量（`df`）显示 0；inode 号每次挂载都变；磁盘上的目录与 box 的 `/proc/mounts` 里的 `directory:<名字>` 只有名字，没有完整路径（API 不给）。
 - 磁盘上的写入在本容器里只在 OPFS 句柄上量过数字；真实磁盘（Windows、macOS 的大小写不敏感卷，`.crswap` 的去留，`move()` 是否支持本地文件，在看不见的符号链接的名字上新建文件）没测，假句柄按 Chromium 的行为（实测的，及源码里 `LocalFileUtil` 对符号链接一律答“不存在”）模拟了大小写折叠、没有 `move()` 时的复制、不在符号链接处建文件。
-- `local` 的目录不进持久化，刷新页面要重新安装（计划落到持久卷里，见 [volumes.md](volumes.md)）；规则没有排除；存储上已有的同名目录被遮住之后 box 里删不到它，之后删它的父目录在 box 里显示成功、存储上因非空失败，重新列目录时父目录又出现。
+- `local` 的目录不进持久化，不给 `localVolume` 时刷新页面要重新安装；精简 box 不认 `local`、`localVolume`（`EOPNOTSUPP`）。存储上被遮住的同名目录 box 删不到：它的上级目录在 box 里删不掉（`ENOTEMPTY`）、移不走（`EXDEV`），要在宿主上删。
 - 执行位与符号链接只在 box 的视图里（覆盖层）：box 提交了的新链接、新执行位，宿主上的 git 看到的是删除和模式变化；卸载后 box 自己加的、没进索引的就没了。
 
 ## 测试
 
-- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；目录在外面被换掉（观察者报告的与按时钟的，读过的下级与 inotify 一起）、box 自己建和挪的几百个目录报回来时不列目录、文件在外面变了而 box 先打开了它（git 索引照样重读）；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒，`getFile()` 给的克隆不了时 `EIO` 而不是挂着）；`H5Box` 的内核在端口后面（同浏览器里不用 frame）时自己写的句柄由页面经端口代做：读、写、改名、删、只读子树 `EROFS`、`invalidate()`，卸载、被内核拒绝、关掉 box 后放开，权限不足以 `H5BoxError` 拒绝，（冒充的）浏览器句柄照旧交进去克隆。
-- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
+- `tests/unit/localdir.test.ts`（Node，假句柄）：区段表对照字节数组的随机测试；写回（新文件不复制、追加才复制、两个描述符互见、大文件一个 writer、读已交出的数据先写回、截短再加长读出零）；按需读与过期核对、观察者与 inotify、写的时候保持自己的看法；目录在外面被换掉（观察者报告的与按时钟的，读过的下级与 inotify 一起）、box 自己建和挪的几百个目录报回来时不列目录、文件在外面变了而 box 先打开了它（git 索引照样重读）；链接、FIFO、名字；目录逐个移动；大小写折叠，用已有的名字（深处的、box 后来建的）判断而不建文件；删除打开着的文件留在内存（上限、`EBUSY`、`ENOSPC`，磁盘上不留东西）；覆盖层（没读的目录先存着、磁盘上的真实文件优先、重新播种留下 box 自己的、链接随目录移动、盖住文件）；`local` 子目录；规则的排除（路径的与 `**/name` 的、box 新建的目录照此判、只有排除与不像样的条目 `EINVAL`；改之前排除的目录被当成留在内存里）；被遮住的目录让上级目录删除与被改名盖住 `ENOTEMPTY`、逐项移动 `EXDEV`，之后核对时上级目录仍在、磁盘上原样（改之前 box 里上级目录先没了、之后又出现）；卸载后 `local` 目录占的 `fsBytes`、`fsFiles` 退还（改之前一直计着）；权限（挂载要、收回后 `EACCES`）；`NoModificationAllowedError` 从自己写的句柄是 `EROFS`、从（冒充的）浏览器句柄是 `EBUSY`，`InvalidStateError` 两者都是 `EBUSY`；`getMetadata()` 给出十一种不像样的值时改用 `getFile()`、大小和时间照旧对，浏览器的文件句柄不问它，它抛的 `NotFoundError`、`NotAllowedError`、`TimeoutError` 与 `getFile()` 的一样对待、不改用 `getFile()`；经 MessagePort（含越界路径被拒，`getFile()` 给的克隆不了时 `EIO` 而不是挂着）；`H5Box` 的内核在端口后面（同浏览器里不用 frame）时自己写的句柄由页面经端口代做：读、写、改名、删、只读子树 `EROFS`、`invalidate()`，卸载、被内核拒绝、关掉 box 后放开，权限不足以 `H5BoxError` 拒绝，（冒充的）浏览器句柄照旧交进去克隆。
+- `tests/integration/localdir.test.ts`（Node，启动 box）：共用用例（`localdir-cases.ts`：读写改名删除、模式与链接、1000 个文件、`grep -r`、git）；外面改了 box 里看得到（1 秒后、有观察者时立刻）；git 看到用户的编辑、宿主的 git 认 box 写的仓库（`git fsck`）；大小写折叠时 `core.ignorecase=true`；收回权限 `EACCES` 不卡；`npm ci`（离线缓存，`node_modules` 在内存与在目录上，量内存；落在卷里（`localVolume`，宿主目录的存放处）时卸载、再挂后 `node` 加载 react 等，对照重新 `npm ci`）；`Restart` 故障注入下的宽负载与共用用例；覆盖层对照本机的 git（`core.filemode=true` 的仓库，一个 `100755` 的脚本、指向文件和目录的链接：挂载后 `git status` 干净，`git commit -am` 后 `ls-tree` 的模式与链接不变，`chmod +x`、`ln -s` 后 `git add` 记成 `100755`、`120000`，切到增删了链接的分支再切回，宿主上 git 看到的差异，宿主换分支后重新播种：有观察者自动、没有时 `readGitIndex()`）；只读挂载经拒绝写入的句柄不改磁盘；`box.invalidate()` 经 `H5Box` 与服务（box 还不知道的文件、读写与只读两个挂载、不在挂载里的路径与 `local` 子目录什么也不做、`/` 加 `recursive` 覆盖全部挂载）。
 - 同一个目录挂在两处：`tests/integration/localdir.test.ts`（Node）先父后子、先子后父、同一个挂两次各一遍：经各处 `stat` 的设备号与 inode 号（同一个文件相同，别的文件、另一个目录的挂载不同），box 新建与改名后（改名不改号），卸掉一处后其余照旧；两个各自挂着的目录、后来挂上它们的上级时并成一组；GNU 与 BusyBox 的 `cp`、`mv`（文件与目录）、`box.rename()` 到文件自己在另一处的路径，别的文件照常跨挂载移动；只读与写要授予各挂载各算；Python 的 `samefile`、`copyfile`、`os.rename`，Node 的 `cpSync`、`renameSync`；没有 `isSameEntry`/`resolve` 的句柄只认同一个对象；`{ type: 'host' }` 按真实路径；一处写、建、改名、删之后另一处马上如此（目录句柄与宿主目录各一条：接着追加、截短重写、刚建与刚改名的文件 `mv`/`cp` 到另一处、子目录的两边、开着的文件接着读到新内容）；两个程序经两处同时往一个目录里建文件，一个不丢。每个用例核对宿主目录里的内容（修之前这些用例全部失败）。`tests/unit/extfs.test.ts`：挂载时整棵读入的存储挂两处，一处的改动在调用返回时另一处已有；为另一处的改动重列目录时，不丢掉这一处正在建的文件。`tests/unit/localdir.test.ts`：内核在端口后面时页面比较它服务的句柄、把结果交给内核，卸掉再挂照样认出。`tests/unit/dir-overlap.test.ts`：路径与句柄的比较（抛错、给错名字当作不是）、组的上移与合并、号随改名走与随删除作废、页面一个一个地挂。`tests/e2e/steps/76-localdir.mjs`（三种浏览器）：OPFS 的真句柄（分开取得的）挂两处加里面一处，不用 frame（内核比）与 frame 模式（页面比）各一遍，`stat`、GNU 与 BusyBox 的 `cp`、`mv`、`box.rename()`，核对 OPFS 里的内容。
 - `tests/unit/localdir.test.ts` 里的 `invalidate`：返回后立刻 `ls`、`stat`、读到新内容（打开着的、快照是副本的文件也是）；目录与 `recursive` 的范围；box 不认识的深处路径；目录变成文件；50 与 2000 个文件时之后的一次查找都只列三次、取十次大小，标记本身与其后 150 ms 内零次调用；inotify 看着的目录不经访问就收到创建与修改；box 正在写的文件照旧以 box 的为准；正在列的目录在 `invalidate()` 之后再访问时重列。
 - 写要授予（`tests/integration/mount-grants.test.ts`，Node）：两种存储各一遍（宿主目录，驱动记下收到的每个改动；用户磁盘的假句柄，记下落到磁盘上的每个改动）。没有授予的命令（`box.exec` 与会话）跑一整组改动：`touch`（新、旧、`-c -d`）、`>`、`>>`、`: >`、`exec 3>>`、`mkdir`、`rmdir`、`rm`、`mv`（内部、进、出）、`ln`、`ln -s`、`chmod`、`chown`、`truncate`、`dd conv=notrunc`、`cp`、`access(W_OK)`、`gaps map`（共享映射加 `msync`）、Python 的 `os.replace` 与 `open(..., 'r+')`：每一步 `EROFS`，记录里一次改动都没有，读、`ls`、`grep -r` 照常；带授予的同一组全部成功、存储与预期相符。收回：会话的命令、`box.exec`、`setsid`、双重 fork 各留下一个后台任务（留着的描述符、到那时才关的文件、再打开来追加、共享映射）：落定时授予期间写的已在存储上，之后每一种都失败、记录不再增加。会话 shell 的内建命令与重定向在授予的命令里能写，下一条不能（shell 自己写、外部程序继承了写 `exec 3>` 留下的描述符都是 `EROFS`），再下一条带授予的又能写。两个会话、会话加 `box.exec`、一个挂载同时授予两条命令（先结束的不影响另一条）。没有授予的 `httpd` 读挂载、经 Portal 取到。嵌入方的接口与 agent 的文件工具照常改；带 `git` 挂上仓库再读一遍索引，记录为空。`EINVAL`（`readOnly` 加 `granted`、不认的值、不是挂载点）、`'always'` 的挂载不受影响、命令开始后重挂的不在授予里；写回失败出现在 `box.exec`、`sh.run` 的结果与 bash 工具的输出里；审计的 `command` 事件带 `writable`。`tests/unit/localdir.test.ts`：比 h5box.js 旧的内核（把选项当 `readOnly`、不说 `writable`）上卸掉并 `EOPNOTSUPP`。`tests/e2e/steps/76-mount-grants.mjs`（三种浏览器）：OPFS 的目录句柄（不用 frame 与 frame 模式）和 `{ type: 'opfs' }`，`box.exec` 带与不带授予、留下的后台任务、agent 会话的 `sh.run`。
-- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；两个目录在外面用改名互换后 box 读到新的（Chromium 是拖进来的真实目录，本进程改名、观察者报告；Firefox、WebKit 是页面用 move() 改名的 OPFS 目录，按时钟重查），记下浏览器报告的记录；frame 模式经页面代理；自己写的句柄（`tests/e2e/memory-dir.mjs`，与 `56-lite-mount` 共用）在不用 frame 与 frame 模式下各一遍：页面经端口代做（`served` 为 1，卸载后 0）、列目录与 `stat` 不读文件（`getFile` 0 次）、读、写、追加、改名、删、只读子树 `EROFS`（shell 与 `writeFile`）、页面写的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，记下用时）、卸载后句柄不再被调用；卸载。Chromium 153 本容器：`invalidate()` 加 `cat` 7–12 ms，整轮不用 frame 1.3 s、frame 1.5 s。
+- `tests/e2e/steps/76-localdir.mjs`（Chromium）：同一组共用用例跑在 OPFS 目录句柄上；页面从外面改、box 写的页面读得到；git 300 个文件对照内存；box 里建的仓库重新挂载后由索引补回执行位与链接；`npm ci` 对照；`node_modules` 落在 IndexedDB 的卷里（`localVolume`）：`npm ci`、`sync()`、重新载入页面、再挂，依赖可用、目录上没有 `node_modules`，不用 frame 与 frame 模式各一遍；拖进来的真实目录只读挂载、宿主上改了 box 里看得到；两个目录在外面用改名互换后 box 读到新的（Chromium 是拖进来的真实目录，本进程改名、观察者报告；Firefox、WebKit 是页面用 move() 改名的 OPFS 目录，按时钟重查），记下浏览器报告的记录；frame 模式经页面代理；自己写的句柄（`tests/e2e/memory-dir.mjs`，与 `56-lite-mount` 共用）在不用 frame 与 frame 模式下各一遍：页面经端口代做（`served` 为 1，卸载后 0）、列目录与 `stat` 不读文件（`getFile` 0 次）、读、写、追加、改名、删、只读子树 `EROFS`（shell 与 `writeFile`）、页面写的文件 `invalidate()` 之后立刻可见（不调时 1 秒内看不到、之后看得到，记下用时）、卸载后句柄不再被调用；卸载。Chromium 153 本容器：`invalidate()` 加 `cat` 7–12 ms，整轮不用 frame 1.3 s、frame 1.5 s。

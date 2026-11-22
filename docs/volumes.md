@@ -1,9 +1,10 @@
 # 持久卷：box 自己的、跨刷新保留的文件系统
 
-> 状态：设计已定（2026-11-22）；第 1 步（内核里的卷）、第 2 步（嵌入接口）与第 3 步（分级合并、内存紧时放掉已落盘的内容、
-> 只写改动的块）已实现。分步见文末，每步合入后更新“进度”。
-> 代码：内核一侧 `src/kernel/fs/volume.ts`；存放接口与经端口的协议 `src/shared/volume-store.ts`；页面一侧 `src/api/h5box.ts`
-> （`box.mount` 的 `type: 'volume'`、`volumeStatus`）与 IndexedDB 的存放实现 `src/api/volume-store.ts`。
+> 状态：设计已定（2026-11-22）；第 1 步（内核里的卷）、第 2 步（嵌入接口）、第 3 步（分级合并、内存紧时放掉已落盘的内容、
+> 只写改动的块）与第 4 步（目录挂载的 `local` 子目录落在卷里）已实现。分步见文末，每步合入后更新“进度”。
+> 代码：内核一侧 `src/kernel/fs/volume.ts`（`local` 子目录在卷里的树：`src/kernel/fs/extfs.ts` 的 `LocalDirs.kept`）；存放接口与经端口的
+> 协议 `src/shared/volume-store.ts`；页面一侧 `src/api/h5box.ts`（`box.mount` 的 `type: 'volume'` 与目录的 `localVolume`、`volumeStatus`）与
+> IndexedDB 的存放实现 `src/api/volume-store.ts`。
 
 ## 为什么
 
@@ -103,6 +104,44 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 - 卸载的次序是先里后外：里面还挂着时卸卷得 `EBUSY`（“/root is in use: /root/skills is mounted inside it”），卷照旧挂着、什么也没丢。
 - `unmount()` 返回意味着：最后一次落盘已经完成（存放处里有卸载前的全部改动），锁（Web Lock 与同一 JS 环境里的登记）已经放开，
   别的页面或 box 可以立即挂同一个 `key` 并看到这些改动。落盘失败时 `unmount()` 失败，卷照旧挂着。
+
+### 目录挂载的 local 子目录（`localVolume`）
+
+```js
+await box.mount('/mnt/project', {
+  type: 'directory',
+  handle,
+  local: ['**/node_modules', '!packages/legacy/node_modules'],
+  localVolume: { store: indexedDbVolumeStore('my-app-deps'), key: 'project-deps' },
+});
+await box.volumeStatus('/mnt/project'); // 同上
+await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
+```
+
+- **形状**：`{ store, key, compress? }`，含义同 `type: 'volume'` 的（没有 `size`：容量取默认）。没有 `local`（或是空的）却给了、
+  不是这个形状（多了别的键、`store` 不是存放处、`key` 是空的、`compress` 不是布尔值）：`EINVAL`，目录与卷都还没打开。
+  **不给：与以前完全一样**（只在内存、卸载即丢、快照导出时带上）。
+- **卷的树就是目录的树**：这个挂载的全部 `local` 目录都在这一个卷里，各在它从目录根起的路径上（`packages/a/node_modules`），
+  加上通往它们的目录，别的什么也没有。挂载时卷照常铺层（文件只带加载器，读到才取）；box 读到它们的上级目录时（磁盘上列出来的、
+  box 新建的）接上，磁盘上有同名目录的遮住它（同快照的接回，[snapshots.md](snapshots.md) 的“`local` 子目录”）。
+- **卷的语义照搬**（同一个 `Volume`，内存文件系统是它的 `VolumeFs`）：自动落盘的节奏、`box.sync()`、`box.unmount()` 先落盘再卸并放锁
+  （落盘失败则卸载失败、挂载照旧）、box 自己 `umount`、`box.shutdown()` 与页面转入后台时落盘、同一个 `key` 被别的 box 或标签页占着
+  （单独挂着的卷、另一个目录挂载的 `localVolume`）时整个挂载 `EBUSY`（锁在读目录之前拿）、落盘失败的报告（`volumeStatus(挂载路径)`）、
+  `fsBytes` 只计读进内存的部分、frame 模式（存放处留在嵌入页面、经端口服务给内核）。
+- **box 做的，卷跟着做**：box 删掉留在内存里的目录（`npm ci` 先 `rm -rf node_modules`），卷里的随之删掉；box 删掉、移动磁盘上的目录，
+  卷里它下面的跟着删掉、移动（移到的地方原有的换掉）。被删的目录下面有卷为磁盘上已经没有的目录留着的，一起删掉，内核日志记一条
+  `warn`（“removed with /gone: what its volume kept for gone/y/node_modules”）。通往它们、不再通往任何留着的目录的目录随即去掉。
+- **box 没看见的，卷不动**：磁盘上的目录在外面被删、被移走（宿主上切了 git 分支），卷里为它留着的照旧在，box 里看不到；
+  那个目录回来时（或 box 在那里 `mkdir`）又接上。
+- **再挂时规则不同**：卷里有、这次规则不再留的（没有命中，或被排除）在挂载时删掉，内核日志记一条 `warn` 说出是哪些（“removed what
+  local no longer keeps: a/node_modules”）；规则仍留的照旧在，哪怕磁盘上眼下没有它的上级目录；这次才留、卷里没有的同第一次：磁盘上
+  有同名目录就遮住它（显示为空），没有就等 box `mkdir`。理由：规则是嵌入方的意图，不再留的就是不要了（留着也再看不到，是删不掉的
+  垃圾）；仍留的绝不无声地删。
+- **只读挂载、写要授予**：照 `local` 的现状收下：磁盘只读（或要授予），留在内存里的目录照常可写（它们本来不在用户的磁盘上，不在授予管的
+  范围内）；磁盘上没有的目录 box 建不了（上级目录只读，`EROFS`）。**精简 box**：`local` 在那里就是 `EOPNOTSUPP`，`localVolume` 也是（同卷）。
+- **快照**：落在卷里的不进导出（卷不进快照）；快照存着的 `local` 目录也不接到这样的挂载上（卷是它们唯一的来源），没被接走的照旧由下一次导出带下去。
+- frame 里的内核比 h5box.js 旧、不认 `localVolume` 时：`box.mount()` 挂上后问一次 `volumeStatus`，问不到就卸掉并以 `EOPNOTSUPP` 拒绝，不会悄悄只放在内存里。
+- 磁盘上被遮住的同名目录原样保留，box 从不读它，见 [local-dir.md](local-dir.md) 的“留在本地的子目录”。
 
 ## 语义
 
@@ -209,9 +248,10 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 ## 与现有机制的关系
 
 - **`persist`**（逐文件存进 box 所在源的 IndexedDB，启动时全部读进内存）：暂时不动。卷稳定后再定它的去留。
-- **`local` 子目录**（目录挂载里留在内存的子树）：改成落在一个卷里，于是跨刷新保留；同时给规则加排除，并修掉
-  “存储上被遮住的同名目录让父目录删不掉却报成功”。
-- **快照**：同一种层格式、同一个写出器。卷不进快照；`local` 子目录随导出的做法在它落到卷里之后去掉。
+- **`local` 子目录**（目录挂载里留在内存的子树）：给了 `localVolume` 时落在一个卷里，于是跨刷新保留（上文“目录挂载的 local 子目录”）；
+  规则加了排除（`!`），并修掉了“存储上被遮住的同名目录让父目录删不掉却报成功”（[local-dir.md](local-dir.md)）。
+- **快照**：同一种层格式、同一个写出器。卷不进快照；落在卷里的 `local` 子目录不随导出，没给 `localVolume` 的照旧随导出（原计划在落到卷里
+  之后去掉这条路，因为不给 `localVolume` 的挂载与以前完全一样而留着）。
 
 ## 分步
 
@@ -219,7 +259,7 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
 2. 嵌入接口：`box.mount` 的 `type: 'volume'`、把页面里的存放处服务给内核（含 frame）、IndexedDB 的存放实现、`box.sync()`、
    状态、关停等最后一次落盘、页面转入后台时落盘；三种浏览器的端到端测试；真实负载的数字（`npm ci`、2 万个文件）。
 3. 分级合并；已落盘的内容在内存紧时放掉（`fsBytes` 随之只计在内存里的部分）；大文件持续写入时的重写放大。
-4. `local` 子目录落到卷里，规则加排除，修父目录删除的缺陷。
+4. `local` 子目录落到卷里（目录挂载的 `localVolume`），规则加排除，修父目录删除的缺陷。
 5. `persist` 的去留（要用户定）。
 
 ## 数字
@@ -282,6 +322,24 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
 
 页面转入后台：改一个小文件后立刻转入后台，12 ms 后开始提交、28 ms 时提交完；同一处 `box.sync()` 一次 23 ms。
 
+目录挂载的 `localVolume`（第 4 步）：同一个 react-ts 模板的 `npm ci`（离线缓存，1381 个文件、7 个链接）装进目录挂载里留在内存的
+`node_modules`，卸载（或 `sync()` 后重新载入页面）再以同样的选项挂上，然后跑第一条用到依赖的命令（`node` 加载 react、react-dom、typescript）；
+对照不给 `localVolume`：再挂后要重新 `npm ci`。Node 是 `tests/integration/localdir.test.ts`（宿主目录的存放处，压缩），Chromium 153 是
+`76-localdir.mjs`（OPFS 目录句柄加 IndexedDB 的存放处，压缩；数据目录在本容器的磁盘上）。本容器 4 核；Node 两次（第二次与别的集成测试
+同时跑），Chromium 一次，作量级参考。
+
+| | Node | Chromium，页面 | Chromium，frame |
+| --- | --- | --- | --- |
+| `npm ci` 装进卷 | 3.0–3.6 s | 2.7 s | 2.6 s |
+| 卸载（含最后一次提交）/ 重新载入前的 `sync()` | 471–611 ms | 785 ms | 763 ms |
+| 再挂 | 12–19 ms | 25 ms（另见下） | 21 ms |
+| 再挂之后第一条用到依赖的命令 | 189–260 ms | 407 ms | 412 ms |
+| 对照：重新 `npm ci`（`node_modules` 留在内存） | 2.7–4.3 s | 2.6 s | |
+
+再挂加第一条命令约 0.2–0.4 s，重新 `npm ci` 要 2.6–4.3 s（离线缓存已在 box 里；要下载时更久）。Chromium 页面模式下，重新载入后第一次挂
+这个 OPFS 目录不论带不带卷都要约 2.9 s（步骤里先只挂目录、不带卷：2894 ms，之后带卷的那次 25 ms；frame 模式只挂目录 4 ms）：是浏览器的
+句柄在新的内核 Worker 里第一次用，与卷无关，没有查清在等什么。
+
 ## 测试
 
 - `tests/unit/volume.test.ts`（Node，不需要 demo/apps；存放处在内存里，只供测试）：随机改动（写、追加、任意位置写含写过末尾、
@@ -300,7 +358,18 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
   消息、不像样的请求以 `TypeError` 拒绝、克隆不了的结果以 `DataCloneError` 失败、`end`）；挂着时页面服务存放处，卸载、box 自己卸载、
   被内核拒绝、关停后放开；关停等最后一次落盘（存放处每次 `put` 400 ms，比 300 ms 的宽限长：改之前失败）；内核不应答关停时 10 秒后
   照旧结束并记 `warn`（模拟的时钟）；不适用的选项与不是存放处的对象 `EINVAL`；有卷时页面转入后台或 `pagehide` 落盘，没卷时不监听。
-- `tests/unit/lite.test.ts`：精简 box 挂卷以 `EOPNOTSUPP` 拒绝、`volumeStatus` 也拒绝。
+- 目录挂载的 `localVolume`（同文件，假目录句柄、内存里的存放处，经内核的服务）：挂、写（含链接、深处的 `node_modules`）、`sync`、卸载后
+  存放处里恰是这些、磁盘上没有，再挂（以及别的 box）都在，读之前不计入 `fsBytes`；同一个 key 被卷或另一个目录挂载占着时 `EBUSY`、
+  不留下挂载；规则变了（不再留的删掉并记日志，留的在上级目录不在磁盘上时照旧留着、回来后接上）；box 删、移的目录卷里跟着删、移，不留下
+  空的通路，box 新建的上级目录当即接上卷里的，删掉的目录下卷为别处留着的一起删掉并记日志；落盘中途断掉后再挂是最后一次成功提交的样子，
+  落盘失败时卸载失败、挂载照旧；只读挂载照收；快照的导出不带；形状不对 `EINVAL`，目录与卷都没打开。页面的存放处：经端口服务（目录与
+  存放处各一个）、`volumeStatus`、`sync`、卸载后放开，页面里 `EINVAL` 时什么也不服务，比 h5box.js 旧的内核（不认 `localVolume`）卸掉并
+  `EOPNOTSUPP`。这些在改之前全部失败。
+- `tests/unit/lite.test.ts`：精简 box 挂卷以 `EOPNOTSUPP` 拒绝、`volumeStatus` 也拒绝；`lite-mount.test.ts`：目录的 `localVolume` 也是。
+- `tests/integration/localdir.test.ts`（Node，并在它现有的 box 里）：react-ts 模板的 `npm ci` 落进 `localVolume`（宿主目录的存放处），
+  卸载、再挂后 `node` 加载 react、react-dom、typescript 与 `.bin` 的链接都在，目录上没有 `node_modules`；对照重新 `npm ci`（上文“数字”）。
+- `tests/e2e/steps/76-localdir.mjs`（Chromium；Firefox、WebKit 合入时在工作站跑）：OPFS 目录句柄加 IndexedDB 的卷，`npm ci`、`sync()`、
+  重新载入页面、再挂，依赖可用、目录上没有 `node_modules`，不用 frame 与 frame 模式各一遍。
 - `tests/integration/volume.test.ts`（Node，经公开的 `box`，宿主目录的存放处，要 demo/apps 的 BusyBox）：挂在 `/root`，shell 建的
   文件、目录、符号链接、硬链接、FIFO、权限与修改时间，`box.sync()`、关停后新 box 挂同一个存放处逐项相同（关停前没提交的也在）；
   `volumeStatus` 的各字段；同一个 key 第二个 box 挂得 `EBUSY`；进程在里面工作时卸载得 `EBUSY` 并说出是哪个进程；不适用的选项、
@@ -330,3 +399,6 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
   已落盘、没改、没打开着的内容（最久没用的先放）；改过的文件只写改过的 64 KiB 块，其余引用旧层（层的条目加 `x`，清单升为版本 2，
   版本 1 照读）。测试在 Node、Chromium、Firefox 上通过，WebKit 上卷的 12 个步骤通过（只作记录）。
   审查补了两处：内容正读着时所在的层被并走，那一次读失败后改从新层再读；读的途中被删掉的文件不留在“在内存里的文件”表里。
+- 第 4 步完成：目录挂载的 `localVolume`（`openVolume` 打开卷、接在目录的挂载上，`local` 的内存文件系统换成卷的；卸载经 `unmountStorage`
+  先落盘）；规则加排除；被遮住的同名目录让上级目录删除 `ENOTEMPTY`、逐项移动 `EXDEV`；另修卸载目录挂载时 `local` 目录的额度不退还。
+  单元、集成与 Chromium 的浏览器步骤在本容器通过；Firefox、WebKit 没跑（合入时在工作站跑）。
