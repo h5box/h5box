@@ -8,7 +8,7 @@
 
 | 档 | 什么时候 | 跑什么 |
 | --- | --- | --- |
-| `affected`（默认） | 每批合入 `main` 之前 | 类型检查；改动够得着的单元、集成测试文件；改动够得着的浏览器步骤文件，在 Chromium 与 Firefox 各一遍 |
+| `affected`（默认） | 每批合入 `main` 之前 | 类型检查；改动够得着的单元、集成测试文件；改动够得着的浏览器步骤文件，在 Chromium 与 Firefox 各一遍；改了的步骤文件本身另在不带程序包的一道跑一遍 |
 | `full` | 发版之前；换了 `demo/apps`、浏览器镜像之后 | 全部：类型检查、单元、集成、Chromium、Firefox、WebKit（只作记录）、Chromium 不带 `demo/apps` |
 
 - 基准是 `origin/main`（main 只在门槛通过后才推进）：`affected` 比的是工作树（含未提交、未跟踪的文件）与它的合并基点。
@@ -403,7 +403,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   几秒后帧仍上页面。单元 `gpu.test.ts` 的 `gpu-calls.json` 是每条 GLES 命令在 GPU Worker 里产生的 WebGL 调用序列，执行端改了要
   `GPU_CALLS=write` 重记、看过 diff 再提交。
 - 不带程序包的一道：`77-volumes` 的三步用到 BusyBox 的 find、stat，没有 demo/apps 时却不跳过，从加这些步骤的 185f780（11-21）起就败；
-  按改动的门槛不跑这一道，所以一直没被看到。
+  按改动的门槛原来不跑这一道，所以一直没被看到。已修：没有 busybox.wasm 时这三步跳过（8e411ac）；改了的步骤文件本身现在也在这一道跑。
 - 没查清（Chromium）：`95-display-gl` 的 GL（frame）一步按键 60 s 没送到程序 1 次（11-23，图形界面二期第 2 步合入前的 7bd550c 一轮）；
   工作站 3 路并行 30 次、本机 14 次、之后两轮整套都过，没能复现。
 - 没查清（集成）：`display.test.ts` 的 SDL3 一条在 Ctrl+C 之后等 1 s 剪贴板仍为空 1 次（11-23，worker_threads 那一批合入前的门槛

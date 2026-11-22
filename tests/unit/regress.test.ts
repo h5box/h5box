@@ -63,15 +63,20 @@ const CASES: Case[] = [
     unknown: ['newdir/thing.txt'],
   },
   {
-    name: 'a step file alone: that file in both browsers, and the planner test',
+    name: 'a step file alone: that file in both browsers and without demo/apps, and the planner test',
     changed: ['tests/e2e/steps/12-image-integrity.mjs'],
-    lanes: ['unit', ...BROWSERS],
-    files: { unit: [PLANNER_TEST], 'e2e:chromium': ['12-image-integrity.mjs'], 'e2e:firefox': ['12-image-integrity.mjs'] },
+    lanes: ['unit', ...BROWSERS, 'e2e-noapps:chromium'],
+    files: {
+      unit: [PLANNER_TEST],
+      'e2e:chromium': ['12-image-integrity.mjs'],
+      'e2e:firefox': ['12-image-integrity.mjs'],
+      'e2e-noapps:chromium': ['12-image-integrity.mjs'],
+    },
   },
   {
     name: 'the change that added 12-image-integrity (c509af6) selects it, and the bench runs nothing',
     changed: ['tests/e2e/integrity-bench.mjs', 'tests/e2e/steps/12-image-integrity.mjs'],
-    lanes: ['unit', ...BROWSERS],
+    lanes: ['unit', ...BROWSERS, 'e2e-noapps:chromium'],
     files: { 'e2e:chromium': ['12-image-integrity.mjs'] },
     quiet: 1,
   },
@@ -88,7 +93,7 @@ const CASES: Case[] = [
       'tools/mkrootfs.d.mts',
       'tools/mkrootfs.mjs',
     ],
-    lanes: GATE,
+    lanes: [...GATE, 'e2e-noapps:chromium'],
     files: { integration: { includes: ['tests/integration/rootfs.test.ts'] }, 'e2e:chromium': null },
   },
   {

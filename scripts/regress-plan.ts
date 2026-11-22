@@ -367,8 +367,11 @@ export function plan(graph: Graph, changed: string[], tier: Tier = 'affected'): 
     }
     for (const s of graph.steps) {
       const src = stepSource(s);
-      if (src === p) steps(s, `${p}: changed`);
-      else if (graph.closure(src).has(p)) steps(s, `${p}: imported or named`);
+      if (src === p) {
+        steps(s, `${p}: changed`);
+        // A step written as if demo/apps were always there fails only without it, in a lane the gate leaves out else.
+        pick('e2e-noapps:chromium', s, `${p}: changed (run without demo/apps too)`);
+      } else if (graph.closure(src).has(p)) steps(s, `${p}: imported or named`);
     }
     // Bundles.
     for (const [out, inputs] of graph.bundles) {
