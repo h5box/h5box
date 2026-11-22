@@ -36,7 +36,11 @@ async function setup() {
 const TREE =
   'cd /root && find proj | sort && stat -c "%n %a %s" proj/src proj/src/a.txt proj/big.txt && readlink proj/link && cat proj/link && md5sum proj/big.txt';
 
-export default async function ({ page, step, assert, root }) {
+export default async function ({ page, step, skip, assert, root }) {
+  // The first three steps (one volume: written, shut down at once, then taken over by a second page) use BusyBox's
+  // find and stat; without demo/apps the image has only the toolbox, and they are skipped.
+  const busybox = fs.existsSync(path.join(root, 'demo/apps/busybox.wasm'));
+  const stepWithBusybox = (name, fn) => (busybox ? step(name, fn) : skip(name, 'demo/apps has no busybox.wasm: no find or stat'));
   const browserType = page.context().browser().browserType();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-profile-'));
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-volumes-e2e-'));
@@ -58,7 +62,7 @@ export default async function ({ page, step, assert, root }) {
     };
     let p = await open(context.pages()[0] ?? (await context.newPage()));
 
-    await step('volumes: in IndexedDB, mounted at /root and synced; after a reload mounted again with all of it', async () => {
+    await stepWithBusybox('volumes: in IndexedDB, mounted at /root and synced; after a reload mounted again with all of it', async () => {
       const r = await p.evaluate(async (TREE) => {
         const box = await window.boot();
         const t0 = performance.now();
@@ -89,7 +93,7 @@ export default async function ({ page, step, assert, root }) {
       console.log(`     mount (first) ${r.mountMs.toFixed(0)} ms, sync ${r.syncMs.toFixed(0)} ms; after the reload mounted in ${again.ms.toFixed(0)} ms`);
     });
 
-    await step('volumes: written and shut down at once: the next box has it (the shutdown waits for the commit); with fsBytes, read again after it went from memory; a block of it changed, the commit writes that block', async () => {
+    await stepWithBusybox('volumes: written and shut down at once: the next box has it (the shutdown waits for the commit); with fsBytes, read again after it went from memory; a block of it changed, the commit writes that block', async () => {
       const r = await p.evaluate(async () => {
         const box = window.vbox;
         // Random bytes, deflated as they are committed: longer than the 300 ms a box without volumes is given to stop.
@@ -122,7 +126,7 @@ export default async function ({ page, step, assert, root }) {
       console.log(`     shutdown with a 16 MB file to commit: ${r.ms.toFixed(0)} ms; read again from the store ${r.againMs.toFixed(0)} ms; a block changed, a layer of ${(r.newest.stored / 1024).toFixed(0)} KiB`);
     });
 
-    await step('volumes: a second page of the browser gets EBUSY for the key; the first closed, it mounts it', async () => {
+    await stepWithBusybox('volumes: a second page of the browser gets EBUSY for the key; the first closed, it mounts it', async () => {
       const q = await open(await context.newPage());
       const busy = await q.evaluate(async () => {
         const box = await window.boot();
