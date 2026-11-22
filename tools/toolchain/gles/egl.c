@@ -754,7 +754,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
   if (!w) return fail(EGL_CONTEXT_LOST);
   w[0] = (uint32_t)s->id;
   h5_end();
-  h5_flush();
+  if (!h5_flush()) return fail(EGL_CONTEXT_LOST);
   /* The buffer that stands for the canvas, at the size the frame was drawn at. */
   if (!s->buffer || s->bw != s->width || s->bh != s->height) {
     struct wl_buffer *old = s->buffer;

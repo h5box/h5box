@@ -28,8 +28,9 @@ uint32_t *h5_begin(int op, int nargs, size_t bytes);
 void h5_end(void);
 /* Rings the bell and waits for the worker to answer the last command: its RESULT words, or NULL if the ring was lost. */
 const uint32_t *h5_wait(void);
-/* Rings the bell if anything was put in since it last rang: the worker gets on with it. */
-void h5_flush(void);
+/* Rings the bell if anything was put in since it last rang: the worker gets on with it. 0 if the thread has no ring
+ * or it was lost (the worker went, or gave it up): what was put in is not carried out. */
+int h5_flush(void);
 /* The thread's ring goes (h5CloseRing; the thread ends, or the process forked). */
 void h5_close_ring(void);
 /* Puts command `op`: `nargs` argument words from `args`, then `data` (`len` bytes; none if NULL) inline when short,

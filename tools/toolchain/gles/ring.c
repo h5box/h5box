@@ -21,6 +21,9 @@
 #define RING_SIZE (512u << 10)
 /* The bell rings by itself once this much was put in since it last rang, so the worker starts on a long frame. */
 #define BELL_EVERY (32u << 10)
+/* HEAD is told the worker once this much was put in since it last was (and whenever the bell rings): a store to it
+ * is an atomic one, a fence, too dear for every command. */
+#define TELL_EVERY (4u << 10)
 /* How many times a wait looks at its word before it sleeps (the worker answers in a few microseconds when it is awake). */
 #define SPIN 20000
 
@@ -28,11 +31,14 @@ struct ring {
   volatile uint32_t *h;
   uint32_t *data;
   uint32_t size;
-  /* Where the command being written starts, and the head as written (published at h5_end). */
+  /* Where the command being written starts, and the head as written. */
   uint32_t head;
   uint32_t next;
-  /* The head when the bell last rang. */
+  /* The head when the bell last rang, and as HEAD last had it. */
   uint32_t rung;
+  uint32_t told;
+  /* TAIL as last read: there is room up to it at least. */
+  uint32_t tail;
 };
 
 static int gpu_fd = -1;
@@ -125,16 +131,24 @@ static struct ring *get_ring(void) {
 
 static int lost(struct ring *r) { return load(&r->h[H5_W_STATE]) != H5_RING_STATE_OK; }
 
+/* The worker may read what was put in. */
+static void tell(struct ring *r) {
+  r->told = r->next;
+  store(&r->h[H5_W_HEAD], r->next);
+}
+
 static void bell(struct ring *r) {
+  tell(r);
   r->rung = r->next;
   __atomic_fetch_add(&r->h[H5_W_BELL], 1, __ATOMIC_SEQ_CST);
   wake(&r->h[H5_W_BELL]);
 }
 
-/* Room for `bytes` at the head, waiting for the worker; 0 if the ring was lost. */
+/* Room for `bytes` at the head, waiting for the worker; 0 if the ring was lost (only waits look: what is put in
+ * a lost ring is never read, and the next wait ends). */
 static int room(struct ring *r, uint32_t bytes) {
   for (;;) {
-    uint32_t tail = load(&r->h[H5_W_TAIL]);
+    uint32_t tail = r->tail = load(&r->h[H5_W_TAIL]);
     if (r->size - (r->next - tail) >= bytes) return 1;
     if (lost(r)) return 0;
     bell(r);
@@ -143,20 +157,19 @@ static int room(struct ring *r, uint32_t bytes) {
 }
 
 uint32_t *h5_begin(int op, int nargs, size_t bytes) {
-  struct ring *r = get_ring();
-  if (!r || lost(r)) return NULL;
+  struct ring *r = ring ? ring : get_ring();
+  if (!r) return NULL;
   uint32_t words = 1 + (uint32_t)nargs + (uint32_t)((bytes + 3) / 4);
   if (words > H5_RING_MAX_WORDS || words * 4 > r->size) return NULL;
   uint32_t off = r->next & (r->size - 1);
   if (off + words * 4 > r->size) {
     /* It would not fit before the end: a PAD fills the rest, and it starts at the beginning. */
-    if (!room(r, r->size - off)) return NULL;
+    if (r->size - (r->next - r->tail) < r->size - off && !room(r, r->size - off)) return NULL;
     r->data[off / 4] = H5_RING_PAD;
     r->next += r->size - off;
-    store(&r->h[H5_W_HEAD], r->next);
     off = 0;
   }
-  if (!room(r, words * 4)) return NULL;
+  if (r->size - (r->next - r->tail) < words * 4 && !room(r, words * 4)) return NULL;
   r->head = r->next;
   r->data[off / 4] = (uint32_t)op | words << 16;
   r->next += words * 4;
@@ -165,8 +178,8 @@ uint32_t *h5_begin(int op, int nargs, size_t bytes) {
 
 void h5_end(void) {
   struct ring *r = ring;
-  store(&r->h[H5_W_HEAD], r->next);
   if (r->next - r->rung >= BELL_EVERY) bell(r);
+  else if (r->next - r->told >= TELL_EVERY) tell(r);
 }
 
 const uint32_t *h5_wait(void) {
@@ -184,9 +197,10 @@ const uint32_t *h5_wait(void) {
   }
 }
 
-void h5_flush(void) {
+int h5_flush(void) {
   struct ring *r = ring;
   if (r && r->next != r->rung) bell(r);
+  return r && !lost(r);
 }
 
 void h5_close_ring(void) {
