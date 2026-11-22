@@ -261,7 +261,7 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
   `volumeStatus` 的各字段；同一个 key 第二个 box 挂得 `EBUSY`；进程在里面工作时卸载得 `EBUSY` 并说出是哪个进程；不适用的选项、
   挂在 `/`、空 key `EINVAL`；卷里再挂宿主目录：里面的文件不进卷（新 box 只挂卷时那里是空目录），里面还挂着时卸卷 `EBUSY`
   并说出是哪个挂载，先卸里面的再卸卷成功。
-- `tests/e2e/steps/77-volumes.mjs`（本机只跑了 Chromium；不用 Chromium 独有的接口）：IndexedDB 存放处挂 `/root`、写、`sync`、重载页面后
+- `tests/e2e/steps/77-volumes.mjs`（三种浏览器都过）：IndexedDB 存放处挂 `/root`、写、`sync`、重载页面后
   再挂内容相同；写 16 MB 随机内容后立刻关停，下一个 box 有它；同一浏览器的第二个页面挂同一个 key 得 `EBUSY`，第一个页面关掉后挂上；
   一个页面的 `unmount()` 返回后另一个页面立刻挂上并看到刚写的；页面转入后台（改写 `visibilityState` 并派发事件）、不调 `sync()`，
   在安静的 1 秒之内开始提交（存放处记下第一次 `put` 的时刻；计时器的提交不会早于改动后 1 秒），随后提交完；frame 模式的往返（存放处在嵌入方页面的源上）；`put` 抛 `QuotaExceededError` 时 `sync()` 失败、状态说出原因，
@@ -278,5 +278,5 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
 - 第 2 步完成：`box.mount` 的 `type: 'volume'`、`box.volumeStatus()`；存放处经端口服务给内核（frame 模式也是）；`indexedDbVolumeStore`
   （`h5box`）与 `hostDirVolumeStore`（`h5box/node`）；有卷时 `box.shutdown()` 等内核对关停的应答（至多 10 秒），页面转入后台或离开时
   落盘；`box.unmount()` 在用时的 `EBUSY` 说出是什么挡着（`mountBusy` 给原因，卷与别的外部存储都是）；精简 box 拒绝。
-  测试在 Node 与 Chromium 上通过；Firefox、WebKit 合入时在工作站跑。`VolumeInfo` 去掉了：`mountVolume` 服务返回 `MountInfo`，
+  测试在 Node、Chromium、Firefox 上通过，WebKit 上卷的 9 个步骤通过（只作记录）。`VolumeInfo` 去掉了：`mountVolume` 服务返回 `MountInfo`，
   代数与层数看 `volumeStatus`。

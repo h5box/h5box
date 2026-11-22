@@ -19,6 +19,7 @@
 | 持久化：默认 `/root`、`/home`，也可整盘；只保存与镜像的差异，删除和改名同样保留（IndexedDB）；恢复时只放回 `persist` 的树里的记录，树外的从存储里删掉 | ✅ |
 | 外部存储：`box.mount` 把页面选中的本地文件（只读）、浏览器的 OPFS 目录、Node 下的宿主目录挂进 box，内容就地读写、不进内存，几 GiB 的文件可用；`box.getFile` 把结果当 `File` 取回，不读内容 | ✅（三种浏览器验证到 5 GiB；WebKit 的 OPFS 配额约 1 GB） |
 | 本地目录：`box.mount` 把用户用目录选择器选中（或拖进页面）的项目目录读写地挂进 box，外面改了文件 box 里约 20 ms 可见；git 仓库的执行位与符号链接取自 git 索引（只在 box 的视图里）；`node_modules` 等可留在 box 的内存里；不往用户目录里留东西；也能挂嵌入方自己写的目录句柄（`DirHandleLike`，可选 `getMetadata()`；完整 box 与精简 box、用不用 frame 都行），页面经句柄改了之后调 `box.invalidate(path, { recursive })` | ✅（用户磁盘上的目录只有 Chromium 能挂；OPFS 的与自己写的句柄三种浏览器都能） |
+| 持久卷：`box.mount(path, { type: 'volume', store, key })` 把一棵目录挂成 box 自己的卷：内容在内存文件系统里，改动成批地作为一层存进嵌入方给的存放处（四个方法的对象；附带 IndexedDB 的实现，Node 下是宿主的一个目录），上万个小文件的负载照内存里的速度跑；改动停下 1 秒后（至多 5 秒）自动落盘，`box.sync()`、`box.unmount()`、`box.shutdown()` 等它存好，页面转入后台时也落一次；同一个卷同一时刻只给一个 box 挂，第二个得 `EBUSY`；frame 模式可用，精简 box 以 `EOPNOTSUPP` 拒绝（[volumes.md](volumes.md)） | ✅（Node、Chromium、Firefox 的回归全过，WebKit 上卷的 9 个步骤通过；分级合并、内存紧时放掉已落盘的内容未做，`limits.fsBytes` 眼下按卷里的全部内容计） |
 | 给外部 AI agent 当执行沙箱：`box.exec`（超时与中止结束整棵进程树、输出保留头尾）；`h5box/agent` 的保持状态的 shell 会话（中止一条命令即结束它起的全部进程，shell 留着）、后台进程、文件工具（读文件时 PNG、JPEG、WebP、GIF 作为图片交给模型，过大的先缩小）与 V4A 补丁，接 Claude、OpenAI 的工具调用与通用函数工具；agent 在服务器上时由页面发起连接提供这些工具，另有 MCP 服务器与多用户边车 | ✅ |
 | 资源上限：进程的 rlimit 生效；box 的内存、进程数、任务数、文件字节与文件个数上限，单条命令（连同它的整个进程树）的内存、任务数、CPU 时间上限；用量查询与到顶事件；默认最多 96 个进程、256 个任务，挡住 fork 炸弹 | ✅ |
 | 快照：内存里的检查点与就地回滚（按文件写时复制）；导出为一层镜像、从它启动；`box.clone()` 克隆出另一个 box；agent 的 checkpoint 与 rollback、远程通道的 `snapshot.*` | ✅ |
