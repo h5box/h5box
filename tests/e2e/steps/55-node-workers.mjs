@@ -34,10 +34,12 @@ if (!isMainThread) {
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
   const sync = new Worker(__filename, { workerData: { port: port2, flag }, transferList: [port2] });
+  // Until the flag is set: a wait can end early, woken by the notify of the call before when the worker was held up
+  // between its store and its notify, and this thread saw the flag without waiting.
   const call = (x) => {
     Atomics.store(flag, 0, 0);
     port1.postMessage(x);
-    Atomics.wait(flag, 0, 0, 10000);
+    while (Atomics.load(flag, 0) === 0) if (Atomics.wait(flag, 0, 0, 10000) === 'timed-out') throw new Error('no answer');
     return receiveMessageOnPort(port1).message;
   };
   await new Promise((r) => setTimeout(r, 10));
