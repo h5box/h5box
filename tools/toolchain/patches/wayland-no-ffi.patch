@@ -1,0 +1,226 @@
+libwayland calls listeners and implementations through libffi, which has no
+port for this target. Every argument of a Wayland message is a 32-bit integer
+or a pointer, and on wasm32 both are one i32: a function taking n arguments
+(plus its data and the target) is called as a function of n + 2 words, one
+call per argument count up to WL_CLOSURE_MAX_ARGS. A static assertion keeps
+this to 32-bit pointers. As with libffi, the function must be declared with
+the arguments of its message: WebAssembly checks the exact type of the call.
+The code added here is h5box's (Apache-2.0 OR MIT); the files stay under
+Wayland's MIT license.
+
+--- a/meson.build
++++ b/meson.build
+@@ -77,7 +77,8 @@
+ 		# Otherwise, assume that epoll(7) is supported natively.
+ 		epoll_dep = []
+ 	endif
+-	ffi_dep = dependency('libffi')
++	# Messages are invoked without libffi (src/connection.c).
++	ffi_dep = []
+ 
+ 	decls = [
+ 		{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -38,7 +38,6 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <time.h>
+-#include <ffi.h>
+ 
+ #include "wayland-util.h"
+ #include "wayland-private.h"
+@@ -1147,86 +1146,104 @@
+ 	return 0;
+ }
+ 
+-static void
+-convert_arguments_to_ffi(const char *signature, uint32_t flags,
+-			 union wl_argument *args,
+-			 int count, ffi_type **ffi_types, void** ffi_args)
+-{
+-	int i;
+-	const char *sig_iter;
+-	struct argument_details arg;
+-
+-	sig_iter = signature;
+-	for (i = 0; i < count; i++) {
+-		sig_iter = get_next_argument(sig_iter, &arg);
+-
+-		switch(arg.type) {
+-		case WL_ARG_INT:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].i;
+-			break;
+-		case WL_ARG_UINT:
+-			ffi_types[i] = &ffi_type_uint32;
+-			ffi_args[i] = &args[i].u;
+-			break;
+-		case WL_ARG_FIXED:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].f;
+-			break;
+-		case WL_ARG_STRING:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].s;
+-			break;
+-		case WL_ARG_OBJECT:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].o;
+-			break;
+-		case WL_ARG_NEW_ID:
+-			if (flags & WL_CLOSURE_INVOKE_CLIENT) {
+-				ffi_types[i] = &ffi_type_pointer;
+-				ffi_args[i] = &args[i].o;
+-			} else {
+-				ffi_types[i] = &ffi_type_uint32;
+-				ffi_args[i] = &args[i].n;
+-			}
+-			break;
+-		case WL_ARG_ARRAY:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].a;
+-			break;
+-		case WL_ARG_FD:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].h;
+-			break;
+-		default:
+-			wl_abort("unknown type\n");
+-			break;
+-		}
+-	}
+-}
++/* A listener or an implementation is called with its data, the target and the
++ * message's arguments. Every argument of a Wayland message is a 32-bit integer
++ * or a pointer, and pointers are 32 bits here (wasm32): a function taking n
++ * arguments is called as a function of n + 2 words, without libffi. */
++typedef uintptr_t wl_word;
++_Static_assert(sizeof(void *) == sizeof(uint32_t),
++	       "messages are invoked as functions of 32-bit words");
++
++static wl_word
++argument_word(const struct argument_details *arg, uint32_t flags,
++	      const union wl_argument *a)
++{
++	switch (arg->type) {
++	case WL_ARG_INT:
++		return (uint32_t)a->i;
++	case WL_ARG_UINT:
++		return a->u;
++	case WL_ARG_FIXED:
++		return (uint32_t)a->f;
++	case WL_ARG_STRING:
++		return (wl_word)a->s;
++	case WL_ARG_OBJECT:
++		return (wl_word)a->o;
++	case WL_ARG_NEW_ID:
++		return flags & WL_CLOSURE_INVOKE_CLIENT ? (wl_word)a->o : a->n;
++	case WL_ARG_ARRAY:
++		return (wl_word)a->a;
++	case WL_ARG_FD:
++		return (uint32_t)a->h;
++	default:
++		wl_abort("unknown type\n");
++	}
++}
++
++#define W_2 wl_word, wl_word
++#define W_3 W_2, wl_word
++#define W_4 W_3, wl_word
++#define W_5 W_4, wl_word
++#define W_6 W_5, wl_word
++#define W_7 W_6, wl_word
++#define W_8 W_7, wl_word
++#define W_9 W_8, wl_word
++#define W_10 W_9, wl_word
++#define W_11 W_10, wl_word
++#define W_12 W_11, wl_word
++#define W_13 W_12, wl_word
++#define W_14 W_13, wl_word
++#define W_15 W_14, wl_word
++#define W_16 W_15, wl_word
++#define W_17 W_16, wl_word
++#define W_18 W_17, wl_word
++#define W_19 W_18, wl_word
++#define W_20 W_19, wl_word
++#define W_21 W_20, wl_word
++#define W_22 W_21, wl_word
++#define A_2 w[0], w[1]
++#define A_3 A_2, w[2]
++#define A_4 A_3, w[3]
++#define A_5 A_4, w[4]
++#define A_6 A_5, w[5]
++#define A_7 A_6, w[6]
++#define A_8 A_7, w[7]
++#define A_9 A_8, w[8]
++#define A_10 A_9, w[9]
++#define A_11 A_10, w[10]
++#define A_12 A_11, w[11]
++#define A_13 A_12, w[12]
++#define A_14 A_13, w[13]
++#define A_15 A_14, w[14]
++#define A_16 A_15, w[15]
++#define A_17 A_16, w[16]
++#define A_18 A_17, w[17]
++#define A_19 A_18, w[18]
++#define A_20 A_19, w[19]
++#define A_21 A_20, w[20]
++#define A_22 A_21, w[21]
++#define CALL(n) case n: ((void (*)(W_##n))fn)(A_##n); break
+ 
+ void
+ wl_closure_invoke(struct wl_closure *closure, uint32_t flags,
+ 		  struct wl_object *target, uint32_t opcode, void *data)
+ {
+-	int count;
+-	ffi_cif cif;
+-	ffi_type *ffi_types[WL_CLOSURE_MAX_ARGS + 2];
+-	void * ffi_args[WL_CLOSURE_MAX_ARGS + 2];
++	int i, count;
++	const char *sig_iter;
++	struct argument_details arg;
++	wl_word w[WL_CLOSURE_MAX_ARGS + 2];
+ 	void (* const *implementation)(void);
++	void (*fn)(void);
+ 
+ 	count = arg_count_for_signature(closure->message->signature);
+ 
+-	ffi_types[0] = &ffi_type_pointer;
+-	ffi_args[0] = &data;
+-	ffi_types[1] = &ffi_type_pointer;
+-	ffi_args[1] = &target;
+-
+-	convert_arguments_to_ffi(closure->message->signature, flags, closure->args,
+-				 count, ffi_types + 2, ffi_args + 2);
+-
+-	ffi_prep_cif(&cif, FFI_DEFAULT_ABI,
+-		     count + 2, &ffi_type_void, ffi_types);
++	w[0] = (wl_word)data;
++	w[1] = (wl_word)target;
++	sig_iter = closure->message->signature;
++	for (i = 0; i < count; i++) {
++		sig_iter = get_next_argument(sig_iter, &arg);
++		w[i + 2] = argument_word(&arg, flags, &closure->args[i]);
++	}
+ 
+ 	implementation = target->implementation;
+ 	if (!implementation) {
+@@ -1238,7 +1255,16 @@
+ 		wl_abort("listener function for opcode %u of %s is NULL\n",
+ 			 opcode, target->interface->name);
+ 	}
+-	ffi_call(&cif, implementation[opcode], NULL, ffi_args);
++
++	fn = implementation[opcode];
++	switch (count + 2) {
++	CALL(2); CALL(3); CALL(4); CALL(5); CALL(6); CALL(7); CALL(8);
++	CALL(9); CALL(10); CALL(11); CALL(12); CALL(13); CALL(14); CALL(15);
++	CALL(16); CALL(17); CALL(18); CALL(19); CALL(20); CALL(21); CALL(22);
++	default:
++		wl_abort("too many arguments (%d) for opcode %u of %s\n",
++			 count, opcode, target->interface->name);
++	}
+ 
+ 	wl_closure_clear_fds(closure);
+ }

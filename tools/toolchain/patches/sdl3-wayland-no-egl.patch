@@ -1,0 +1,22 @@
+SDL's Wayland video driver asks pkg-config for egl even when it is built
+without OpenGL and OpenGL ES, and links what it finds. There is no EGL
+library for this target (yet): ask for it only when SDL_OPENGL or
+SDL_OPENGLES is on. SDL's own EGL headers (src/video/khronos) are what the
+driver's sources include either way.
+The change is h5box's (Apache-2.0 OR MIT); the file stays under SDL's zlib
+license.
+
+--- a/cmake/sdlchecks.cmake
++++ b/cmake/sdlchecks.cmake
+@@ -642,7 +642,10 @@
+ # - HAVE_SDL_LOADSO opt
+ macro(CheckWayland)
+   if(SDL_WAYLAND)
+-    set(WAYLAND_PKG_CONFIG_SPEC "wayland-client>=1.18" wayland-egl wayland-cursor egl "xkbcommon>=0.5.0")
++    set(WAYLAND_PKG_CONFIG_SPEC "wayland-client>=1.18" wayland-egl wayland-cursor "xkbcommon>=0.5.0")
++    if(SDL_OPENGL OR SDL_OPENGLES)
++      list(APPEND WAYLAND_PKG_CONFIG_SPEC egl)
++    endif()
+     set(PC_WAYLAND_FOUND FALSE)
+     if(PKG_CONFIG_FOUND)
+       pkg_check_modules(PC_WAYLAND IMPORTED_TARGET ${WAYLAND_PKG_CONFIG_SPEC})

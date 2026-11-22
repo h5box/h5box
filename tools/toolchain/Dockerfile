@@ -237,10 +237,12 @@ RUN set -eux; \
 
 # --- the toolchain image: C and C++ ---------------------------------------------
 # meson and ninja (dav1d builds with nothing else) and pkg-config (FFmpeg's
-# configure finds most libraries with it).
+# configure finds most libraries with it); bison (libxkbcommon's keymap
+# parser) and expat's headers (wayland-scanner, built for this machine) for
+# build-wayland.sh.
 FROM c
 RUN apt-get update \
- && apt-get install -y --no-install-recommends meson ninja-build pkgconf \
+ && apt-get install -y --no-install-recommends meson ninja-build pkgconf bison libexpat1-dev \
  && rm -rf /var/lib/apt/lists/*
 # The clang driver looks for C++ headers in include/c++/v1 and links -lc++
 # -lc++abi from lib/wasm32-linux-muslwali, with -fwasm-exceptions from its eh

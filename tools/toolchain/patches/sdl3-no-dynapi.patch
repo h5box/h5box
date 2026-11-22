@@ -1,0 +1,20 @@
+SDL's dynamic API lets a newer SDL be put under a program through dlopen():
+it makes every static SDL carry the whole API (a jump table to each public
+function, so the linker keeps all of them). A program here is one static
+WebAssembly binary that a box downloads whole, so it is off, as for
+Emscripten: the SDL3 example went from 2,244,782 to 1,513,938 bytes as
+linked.
+The change is h5box's (Apache-2.0 OR MIT); the file stays under SDL's zlib
+license.
+
+--- a/src/dynapi/SDL_dynapi.h
++++ b/src/dynapi/SDL_dynapi.h
+@@ -51,6 +51,8 @@
+ #define SDL_DYNAMIC_API 0
+ #elif defined(SDL_PLATFORM_EMSCRIPTEN) // probably not useful on Emscripten.
+ #define SDL_DYNAMIC_API 0
++#elif defined(__wasm__) // WebAssembly with WALI (h5box): programs are static, and are downloaded whole.
++#define SDL_DYNAMIC_API 0
+ #elif defined(SDL_PLATFORM_PS2) && SDL_PLATFORM_PS2
+ #define SDL_DYNAMIC_API 0
+ #elif defined(SDL_PLATFORM_PSP) && SDL_PLATFORM_PSP
