@@ -2,23 +2,30 @@
  * wl-client: a Wayland client on libwayland-client, for the display's tests (docs/display.md). It does what the
  * Python client of tests/integration/display-cases.ts does, through the library:
  *
- *   wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N]
+ *   wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N] [--resize] [--maximize]
+ *             [--copy TEXT] [--paste]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, makes a toplevel window whose wl_shm buffer (a memfd it maps)
  * holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is sent, a line each,
  * until the window is closed ("close", exit 0). Lines: "keymap FORMAT SIZE FIRST-WORD" (the keymap read through a
  * private mapping, as toolkits read it), "repeat RATE DELAY", "modifiers DEPRESSED LATCHED LOCKED GROUP",
- * "configure W H activated|-", "mapped", "pointer enter X Y", "pointer leave", "pointer motion X Y",
+ * "configure W H STATES" (maximized, fullscreen, resizing, activated, joined by commas; "-" for none), "mapped",
+ * "pointer enter X Y", "pointer leave", "pointer motion X Y",
  * "button B S", "axis A V", "discrete A V", "keyboard enter", "keyboard leave", "key K S", "release",
  * "surface enter". --frames N: then asks for N frame callbacks one after another and prints "frames N MS".
  * --bad: once mapped, asks for a buffer scale of 0, which the protocol forbids, and prints the error the
  * display answers with ("error INTERFACE ID CODE", exit 1). --scale N: a buffer N times the size, with
- * wl_surface.set_buffer_scale(N).
+ * wl_surface.set_buffer_scale(N). --resize: draws the quadrants again at the size a configure asks for (not 0) and
+ * prints "drawn W H". --maximize: once mapped, asks to be maximized (xdg_toplevel.set_maximized). --copy TEXT: once
+ * it has the keyboard, sets the selection (wl_data_device) to a source of text/plain;charset=utf-8 that writes TEXT
+ * ("sent TYPE"; "cancelled" once replaced). --paste: reads each selection it is offered as that type and prints
+ * "paste TEXT", or "selection none".
  *
  * Built with the Wayland client stack (tools/toolchain/build-wayland.sh); h5box's, Apache-2.0 OR MIT.
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,11 +42,19 @@ static struct wl_shm *shm;
 static struct wl_seat *seat;
 static struct wl_output *output;
 static struct xdg_wm_base *wm_base;
+static struct wl_data_device_manager *data_manager;
+static struct wl_display *display;
 static struct wl_surface *surface;
 static struct xdg_surface *xdg_surface;
 static int configured;
 static int mapped;
 static int closed;
+static int resize, scale = 1;
+static uint32_t rgb;
+/* The size a configure asked for (0: the client's), and the size drawn. */
+static int asked_width, asked_height, drawn_width, drawn_height;
+static const char *copy_text;
+static int paste;
 
 static void fail(const char *what) {
   fprintf(stderr, "wl-client: %s: %s\n", what, strerror(errno));
@@ -64,6 +79,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     output = wl_registry_bind(registry, name, &wl_output_interface, up_to(version, 3));
   else if (strcmp(interface, xdg_wm_base_interface.name) == 0)
     wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+  else if (strcmp(interface, wl_data_device_manager_interface.name) == 0)
+    data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, up_to(version, 3));
 }
 
 static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name) {}
@@ -92,20 +109,37 @@ static const struct wl_surface_listener surface_listener = {surface_enter, surfa
                                                             surface_preferred_buffer_scale,
                                                             surface_preferred_buffer_transform};
 
+static struct wl_buffer *quadrants(int width, int height, uint32_t rgb);
+
 static void xdg_surface_configure(void *data, struct xdg_surface *x, uint32_t serial) {
   xdg_surface_ack_configure(x, serial);
   configured = 1;
-  if (mapped) wl_surface_commit(surface);
+  if (!mapped) return;
+  if (resize && asked_width > 0 && asked_height > 0 && (asked_width != drawn_width || asked_height != drawn_height)) {
+    drawn_width = asked_width;
+    drawn_height = asked_height;
+    wl_surface_attach(surface, quadrants(drawn_width * scale, drawn_height * scale, rgb), 0, 0);
+    wl_surface_damage_buffer(surface, 0, 0, drawn_width * scale, drawn_height * scale);
+    wl_surface_commit(surface);
+    printf("drawn %d %d\n", drawn_width, drawn_height);
+  } else
+    wl_surface_commit(surface);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {xdg_surface_configure};
 
 static void toplevel_configure(void *data, struct xdg_toplevel *t, int32_t width, int32_t height,
                                struct wl_array *states) {
-  int activated = 0;
+  static const char *const names[] = {"?", "maximized", "fullscreen", "resizing", "activated"};
+  char list[128] = "";
   uint32_t *state;
-  wl_array_for_each(state, states) if (*state == XDG_TOPLEVEL_STATE_ACTIVATED) activated = 1;
-  printf("configure %d %d %s\n", width, height, activated ? "activated" : "-");
+  wl_array_for_each(state, states) {
+    if (list[0]) strcat(list, ",");
+    strcat(list, *state < 5 ? names[*state] : "?");
+  }
+  printf("configure %d %d %s\n", width, height, list[0] ? list : "-");
+  asked_width = width;
+  asked_height = height;
 }
 
 static void toplevel_close(void *data, struct xdg_toplevel *t) {
@@ -122,11 +156,12 @@ static const struct xdg_toplevel_listener toplevel_listener = {toplevel_configur
 
 static void buffer_release(void *data, struct wl_buffer *buffer) {
   printf("release\n");
+  if (resize) wl_buffer_destroy(buffer);
 }
 
 static const struct wl_buffer_listener buffer_listener = {buffer_release};
 
-/* A buffer of width × height pixels in four quadrants: red, green, blue and rgb. */
+/* A buffer of width × height pixels in four quadrants: red, green, blue and rgb (released: destroyed). */
 static struct wl_buffer *quadrants(int width, int height, uint32_t rgb) {
   int stride = width * 4;
   int size = stride * height;
@@ -204,9 +239,102 @@ static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, 
   printf("keymap %u %u %s\n", format, size, first);
 }
 
+/* --- the clipboard --------------------------------------------------------------------------------------------- */
+
+#define TEXT_TYPE "text/plain;charset=utf-8"
+
+static struct wl_data_device *data_device;
+static struct wl_data_offer *offered;
+static int offered_text;
+
+static void source_target(void *data, struct wl_data_source *s, const char *type) {}
+
+static void source_send(void *data, struct wl_data_source *s, const char *type, int32_t fd) {
+  for (size_t at = 0, n = strlen(copy_text); at < n;) {
+    ssize_t w = write(fd, copy_text + at, n - at);
+    if (w <= 0) break;
+    at += w;
+  }
+  close(fd);
+  printf("sent %s\n", type);
+}
+
+static void source_cancelled(void *data, struct wl_data_source *s) {
+  printf("cancelled\n");
+  wl_data_source_destroy(s);
+}
+
+static void source_dnd(void *data, struct wl_data_source *s) {}
+
+static void source_action(void *data, struct wl_data_source *s, uint32_t action) {}
+
+static const struct wl_data_source_listener source_listener = {source_target, source_send, source_cancelled,
+                                                               source_dnd, source_dnd, source_action};
+
+static void offer_offer(void *data, struct wl_data_offer *o, const char *type) {
+  if (o == offered && strcmp(type, TEXT_TYPE) == 0) offered_text = 1;
+}
+
+static void offer_actions(void *data, struct wl_data_offer *o, uint32_t actions) {}
+
+static const struct wl_data_offer_listener offer_listener = {offer_offer, offer_actions, offer_actions};
+
+static void device_data_offer(void *data, struct wl_data_device *d, struct wl_data_offer *o) {
+  offered = o;
+  offered_text = 0;
+  wl_data_offer_add_listener(o, &offer_listener, NULL);
+}
+
+static void device_enter(void *data, struct wl_data_device *d, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
+                         wl_fixed_t y, struct wl_data_offer *o) {}
+
+static void device_leave(void *data, struct wl_data_device *d) {}
+
+static void device_motion(void *data, struct wl_data_device *d, uint32_t time, wl_fixed_t x, wl_fixed_t y) {}
+
+static void device_drop(void *data, struct wl_data_device *d) {}
+
+/* The selection: read now (the request flushed first), until the source closes the pipe. */
+static void device_selection(void *data, struct wl_data_device *d, struct wl_data_offer *o) {
+  static struct wl_data_offer *last;
+  if (last && last != o) wl_data_offer_destroy(last);
+  last = o;
+  if (!o) {
+    printf("selection none\n");
+    return;
+  }
+  if (!paste || !offered_text) return;
+  int p[2];
+  if (pipe2(p, O_CLOEXEC) < 0) fail("pipe2");
+  wl_data_offer_receive(o, TEXT_TYPE, p[1]);
+  close(p[1]);
+  wl_display_flush(display);
+  size_t len = 0, cap = 4096;
+  char *text = malloc(cap);
+  for (ssize_t r; (r = read(p[0], text + len, cap - len - 1)) > 0;) {
+    len += r;
+    if (cap - len < 2) text = realloc(text, cap *= 2);
+  }
+  close(p[0]);
+  text[len] = 0;
+  printf("paste %s\n", text);
+  free(text);
+}
+
+static const struct wl_data_device_listener device_listener = {device_data_offer, device_enter, device_leave,
+                                                               device_motion, device_drop, device_selection};
+
 static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s,
                            struct wl_array *keys) {
   printf("keyboard enter\n");
+  static int copied;
+  if (copy_text && data_device && !copied) {
+    copied = 1;
+    struct wl_data_source *source = wl_data_device_manager_create_data_source(data_manager);
+    wl_data_source_add_listener(source, &source_listener, NULL);
+    wl_data_source_offer(source, TEXT_TYPE);
+    wl_data_device_set_selection(data_device, source, serial);
+  }
 }
 
 static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
@@ -264,21 +392,26 @@ static void dispatch(struct wl_display *display) {
 
 int main(int argc, char **argv) {
   if (argc < 6) {
-    fprintf(stderr, "usage: wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N]\n");
+    fprintf(stderr, "usage: wl-client TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N] [--resize] [--maximize]"
+                    " [--copy TEXT] [--paste]\n");
     return 2;
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
   const char *title = argv[1], *app_id = argv[2];
   int width = atoi(argv[3]), height = atoi(argv[4]);
-  uint32_t rgb = strtoul(argv[5], NULL, 16);
-  int frames = 0, bad = 0, scale = 1;
+  rgb = strtoul(argv[5], NULL, 16);
+  int frames = 0, bad = 0, maximize = 0;
   for (int i = 6; i < argc; i++) {
     if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = atoi(argv[++i]);
     else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) scale = atoi(argv[++i]);
+    else if (strcmp(argv[i], "--copy") == 0 && i + 1 < argc) copy_text = argv[++i];
     else if (strcmp(argv[i], "--bad") == 0) bad = 1;
+    else if (strcmp(argv[i], "--resize") == 0) resize = 1;
+    else if (strcmp(argv[i], "--maximize") == 0) maximize = 1;
+    else if (strcmp(argv[i], "--paste") == 0) paste = 1;
   }
 
-  struct wl_display *display = wl_display_connect(NULL);
+  display = wl_display_connect(NULL);
   if (!display) fail("wl_display_connect");
   struct wl_registry *registry = wl_display_get_registry(display);
   wl_registry_add_listener(registry, &registry_listener, NULL);
@@ -290,6 +423,10 @@ int main(int argc, char **argv) {
   xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
   wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer_listener, NULL);
   wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard_listener, NULL);
+  if ((copy_text || paste) && data_manager) {
+    data_device = wl_data_device_manager_get_data_device(data_manager, seat);
+    wl_data_device_add_listener(data_device, &device_listener, NULL);
+  }
 
   surface = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(surface, &surface_listener, NULL);
@@ -302,6 +439,8 @@ int main(int argc, char **argv) {
   wl_surface_commit(surface);
   while (!configured) dispatch(display);
 
+  drawn_width = width;
+  drawn_height = height;
   struct wl_buffer *buffer = quadrants(width * scale, height * scale, rgb);
   if (scale != 1) wl_surface_set_buffer_scale(surface, scale);
   wl_surface_attach(surface, buffer, 0, 0);
@@ -311,6 +450,7 @@ int main(int argc, char **argv) {
   mapped = 1;
   printf("mapped\n");
 
+  if (maximize) xdg_toplevel_set_maximized(toplevel);
   if (bad) {
     wl_surface_set_buffer_scale(surface, 0);
     for (;;) dispatch(display);

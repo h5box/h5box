@@ -7,7 +7,7 @@
 // program drawn by SDL's software renderer, whose keys go through the keymap (libxkbcommon) into text.
 
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
@@ -351,6 +351,69 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.match(c.out, /quit\n$/);
     await gone(c.pid);
     console.log(`  sdl3-demo: first frame ${firstFrame} ms after start`);
+  });
+
+  // What the program package has of the clients' resize, maximize and clipboard (apps-g4 on): the test of each needs it.
+  const wlNew = hasApp('wl-client') && readFileSync(join(APPS_DIR, 'wl-client.wasm')).includes('--maximize');
+  const sdlNew = hasApp('sdl3-demo') && readFileSync(join(APPS_DIR, 'sdl3-demo.wasm')).includes('copied by sdl3-demo');
+
+  it('libwayland-client: asks to be maximized, draws at each size asked, pastes the embedder\'s text, copies its own', { skip: wlNew ? false : 'needs the wl-client of apps-g4 (--resize, --maximize, --copy, --paste)' }, async () => {
+    const c = await program(box, '/usr/bin/wl-client', ['wm', 'org.example.wm', '120', '80', 'ff00ff', '--resize', '--maximize', '--paste']);
+    await c.until(/^configure 1280 800 maximized,activated\ndrawn 1280 800$/m);
+    const id = (await box.display.windows()).find((w) => w.pid === c.pid)!.id;
+    const info = async () => (await box.display.windows()).find((w) => w.id === id)!;
+    for (let i = 0; i < 100 && (await info()).state !== 'maximized'; i++) await new Promise((r) => setTimeout(r, 10));
+    showsWindow(decodePng(await box.display.screenshot()), 0, 0, 1280, 800, 'ff00ff');
+    await box.display.update(id, { state: 'normal' });
+    await c.until(/^configure 120 80 activated\ndrawn 120 80$/m);
+    await box.display.update(id, { width: 300, height: 200, x: 100, y: 50 });
+    await c.until(/^configure 300 200 activated\ndrawn 300 200$/m);
+    for (let i = 0; i < 100 && (await info()).width !== 300; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([(await info()).x, (await info()).y, (await info()).state], [100, 50, 'normal']);
+    showsWindow(decodePng(await box.display.screenshot()), 100, 50, 300, 200, 'ff00ff');
+    await box.display.writeClipboard('to wl-client');
+    await c.until(/^paste to wl-client$/m);
+    const d = await program(box, '/usr/bin/wl-client', ['copier', 'org.example.copier', '50', '50', 'ffffff', '--copy', 'from wl-client']);
+    await d.until(/^keyboard enter$/m);
+    let text: string | null = null;
+    for (let i = 0; i < 100 && (text = await box.display.readClipboard()) !== 'from wl-client'; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(text, 'from wl-client');
+    await c.until(/^paste from wl-client$/m).catch(() => {});
+    for (const x of [c, d]) {
+      await box.display.close((await box.display.windows()).find((w) => w.pid === x.pid)!.id);
+      assert.equal(await x.exit, 0);
+    }
+  });
+
+  it('SDL3: resized by update() it draws again; F2 maximizes and restores; Ctrl+C and Ctrl+V go through the clipboard', { skip: sdlNew ? false : 'needs the sdl3-demo of apps-g4 (resizable, F2, Ctrl+C, Ctrl+V)' }, async () => {
+    const c = await program(box, '/usr/bin/sdl3-demo', ['160', '120', '00ffff']);
+    await c.until(/^presented 160 120$/m);
+    let w: WindowInfo | undefined;
+    for (const end = performance.now() + 30000; !(w = (await box.display.windows()).find((x) => x.pid === c.pid)); await new Promise((r) => setTimeout(r, 20))) {
+      if (performance.now() > end) throw new Error(`no window of sdl3-demo; it printed:\n${c.out}`);
+    }
+    assert.equal(w.resizable, true);
+    await box.display.update(w.id, { width: 320, height: 240 });
+    await c.until(/^presented 320 240$/m);
+    for (let i = 0; i < 100 && (await box.display.windows()).find((x) => x.id === w!.id)!.width !== 320; i++) await new Promise((r) => setTimeout(r, 10));
+    showsWindow(decodePng(await box.display.screenshot({ window: w.id })), 0, 0, 320, 240, '00ffff');
+    await box.display.input([key('F2', true), key('F2', false)]);
+    await c.until(/^maximized$/m);
+    await c.until(/^presented 1280 800$/m);
+    assert.equal((await box.display.windows()).find((x) => x.id === w!.id)!.state, 'maximized');
+    await box.display.input([key('F2', true), key('F2', false)]);
+    await c.until(/^restored$/m);
+    await c.until(/presented 320 240\n(.*\n)*$/);
+    await box.display.input([key('ControlLeft', true), key('KeyC', true), key('KeyC', false), key('ControlLeft', false)]);
+    await c.until(/^copy$/m);
+    let text: string | null = null;
+    for (let i = 0; i < 100 && (text = await box.display.readClipboard()) !== 'copied by sdl3-demo'; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(text, 'copied by sdl3-demo');
+    await box.display.writeClipboard('to sdl3-demo');
+    await box.display.input([key('ControlLeft', true), key('KeyV', true), key('KeyV', false), key('ControlLeft', false)]);
+    await c.until(/^paste to sdl3-demo$/m);
+    await box.display.close(w.id);
+    assert.equal(await c.exit, 0);
   });
 
   it('left nothing behind: no window, sockets and file counts as before, no complaint in the kernel\'s log', async () => {

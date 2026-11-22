@@ -4,11 +4,13 @@
  *
  *   sdl3-demo [WIDTH HEIGHT RRGGBB]          160 120 ffff00 by default
  *
- * Opens a window (title "sdl3-demo", app id org.h5box.sdl3-demo) and draws four quadrants with the renderer:
- * red, green, blue and RRGGBB, as the other test clients do. Text input is on. It prints what it is sent, a line
- * each: "presented W H" (a frame is shown; first once the window is), "focus 1|0", "mouse enter", "mouse leave",
- * "motion X Y", "button B 1|0 X Y", "wheel X Y", "key down|up SCANCODE-NAME KEY-NAME MODS" (MODS: the SDL_Keymod
- * bits in hex), "text UTF-8", "quit" (the window was asked to close: exit 0).
+ * Opens a resizable window (title "sdl3-demo", app id org.h5box.sdl3-demo) and draws four quadrants with the
+ * renderer: red, green, blue and RRGGBB, as the other test clients do, again at each new size. Text input is on. It
+ * prints what it is sent, a line each: "presented W H" (a frame is shown; first once the window is), "focus 1|0",
+ * "mouse enter", "mouse leave", "motion X Y", "button B 1|0 X Y", "wheel X Y", "key down|up SCANCODE-NAME KEY-NAME
+ * MODS" (MODS: the SDL_Keymod bits in hex), "text UTF-8", "maximized", "restored", "clipboard update", "quit" (the
+ * window was asked to close: exit 0). Keys it acts on: F2 maximizes the window, or restores it if it is;
+ * Ctrl+C sets the clipboard to "copied by sdl3-demo" ("copy"); Ctrl+V reads it ("paste TEXT").
  *
  * Built with the Wayland client stack (tools/toolchain/build-wayland.sh); h5box's, Apache-2.0 OR MIT.
  */
@@ -46,7 +48,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "sdl3-demo: SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  SDL_Window *window = SDL_CreateWindow("sdl3-demo", w, h, 0);
+  SDL_Window *window = SDL_CreateWindow("sdl3-demo", w, h, SDL_WINDOW_RESIZABLE);
   if (!window) {
     fprintf(stderr, "sdl3-demo: SDL_CreateWindow: %s\n", SDL_GetError());
     return 1;
@@ -93,11 +95,32 @@ int main(int argc, char **argv) {
     case SDL_EVENT_MOUSE_WHEEL:
       printf("wheel %.1f %.1f\n", e.wheel.x, e.wheel.y);
       break;
+    case SDL_EVENT_WINDOW_MAXIMIZED:
+      printf("maximized\n");
+      break;
+    case SDL_EVENT_WINDOW_RESTORED:
+      printf("restored\n");
+      break;
+    case SDL_EVENT_CLIPBOARD_UPDATE:
+      printf("clipboard update\n");
+      break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
       if (e.key.repeat) break;
       printf("key %s %s %s %04x\n", e.key.down ? "down" : "up", SDL_GetScancodeName(e.key.scancode),
              SDL_GetKeyName(e.key.key), e.key.mod);
+      if (!e.key.down) break;
+      if (e.key.scancode == SDL_SCANCODE_F2) {
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window);
+        else SDL_MaximizeWindow(window);
+      } else if (e.key.scancode == SDL_SCANCODE_C && (e.key.mod & SDL_KMOD_CTRL)) {
+        SDL_SetClipboardText("copied by sdl3-demo");
+        printf("copy\n");
+      } else if (e.key.scancode == SDL_SCANCODE_V && (e.key.mod & SDL_KMOD_CTRL)) {
+        char *text = SDL_GetClipboardText();
+        printf("paste %s\n", text);
+        SDL_free(text);
+      }
       break;
     case SDL_EVENT_TEXT_INPUT:
       printf("text %s\n", e.text.text);
