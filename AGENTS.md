@@ -20,8 +20,8 @@
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
   `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
 - 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
-- 外部存储（`fs/extfs.ts`）：`box.mount` 挂 Blob（只读）、OPFS、Node 宿主目录、目录句柄（浏览器的或嵌入方自己写的：`fs/localdir.ts`、
-  `shared/dir-access.ts`；执行位与链接来自 git 覆盖层 `api/git-overlay.ts`），就地读写；页面改后调 `box.invalidate`；重叠的成组。
+- 外部存储（`fs/extfs.ts`、`fs/localdir.ts`、`shared/dir-access.ts`）：`box.mount` 挂 Blob（只读）、OPFS、宿主目录、
+  目录句柄，就地读写（执行位与链接来自 git 覆盖层）；`local` 子目录在内存，给 `localVolume` 落卷里；改后调 `box.invalidate`；重叠的成组。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节与节点数，命令的 `limits`
   管它的进程树；检查在 `kernel/limits.ts`，CPU 计量 `kernel/acct.ts`；`box.usage()`、`box.onLimit()`。
 - 宿主命令（`docs/host-commands.md`）：`boot({ commands })`、`box.registerCommand` 把嵌入方的函数注册成 box 里的命令；
@@ -166,7 +166,7 @@ flowchart TB
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
-- `docs/volumes.md`：持久卷（`box.mount` 的 `volume`；分级合并、紧时放掉、按块写已做）：用法、存放接口、语义、格式、落盘、数字、分步。
+- `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
 - `docs/display.md`：显示（图形界面一期到第 3 步之一）：`box.display` 的用法、页面上的屏幕、键盘、真实的客户端、协议、安全、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
