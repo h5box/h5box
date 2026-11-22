@@ -66,12 +66,16 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 内存文件系统（根文件系统、`/dev`、tmpfs 挂载）里文件内容的字节数，各文件系统共用 box 的一个额度：
 
 - 镜像里的文件是下层，读进来但没改动的内容不计；第一次修改时整份计入（相当于 copy-up）。
+- 持久卷（[volumes.md](volumes.md)）只计在内存里的部分：读进来的、写了的（落没落盘都算）；只在存放处的层里的不计。
+  到顶时先让卷放掉已落盘、此后没改、没打开着的文件在内存里的那份（最久没用的先放，再用时从层里读），还不够才 `ENOSPC`；
+  读进来的不受上限拦（超出的由别的文件让出）。卷的大小（`size`）另按它的全部内容计。
 - 删除最后一个名字时归还（以前删了也不减）；卸载的 tmpfs 归还它的全部。
 - 嵌入方自己写进去的（`box.writeFile`、`installFile`、持久化恢复）同样计入。
 - 外部存储（OPFS、宿主目录、页面的文件）不在额度内，由浏览器或宿主管。
 - tmpfs 的 `size=` 现在真正生效（以前只是 `df` 上的数）。
 - 写不下时先写能写的部分（短写），下一次写 `ENOSPC`，同 Linux 的 tmpfs。
 - `statfs`/`df`：大小是 tmpfs 大小与 box 额度中较小的，可用是两者剩余中较小的。所以 `df` 报的数与上限相符：写满后 `df -k /tmp` 是 `size 16384 used 16384 avail 0`（16 MiB 的额度）。
+  卷的那一行是卷自己的大小与全部内容，与额度无关。
 
 ### 节点数（`fsFiles`，`src/kernel/fs/memfs.ts`）
 
@@ -136,7 +140,7 @@ const box = await boot({ rootfs, limits: { memoryBytes: 1 << 30, tasks: 128, fsB
 | `memoryBytes` | 无 | 分配（`mmap`、`mremap`）`ENOMEM`；fork、spawn、execve 要的新内存不够时 `ENOMEM`。`/proc/meminfo`、`sysinfo`、`free` 报的总量取它与 `memory` 选项中较小的，程序据此调整 |
 | `processes` | 96；`Infinity` 不限 | fork、spawn `EAGAIN`，root 也一样（线程不算） |
 | `tasks` | 256；`Infinity` 不限 | fork、clone、spawn `EAGAIN`，root 也一样（同 Linux 的 threads-max） |
-| `fsBytes` | 无 | 写 `ENOSPC`，`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账” |
+| `fsBytes` | 无 | 写 `ENOSPC`（卷先放掉已落盘的内容），`df` 相符。检查点独占的字节（之后改过、删掉的文件的旧内容）也算，见 [snapshots.md](snapshots.md)“记账”；卷只算在内存里的 |
 | `fsFiles` | 无 | 建文件、目录、链接、设备节点 `ENOSPC`，`df -i` 相符；镜像的节点不算，检查点独占的算（上面“节点数”） |
 
 **不杀进程。** 内存到顶时不做 OOM killer，只让分配失败：行为可预期（程序自己报 `MemoryError`、`Cannot allocate memory`），而杀掉“最大的”进程的启发式在 Linux 上也常常出人意料。嵌入方收到事件，可用 `box.usage()` 看谁占得多，自己决定是否 `box.terminate()`。

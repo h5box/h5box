@@ -708,7 +708,8 @@ export class Volume {
    * How many of `layers` the commit of `batch` goes over; the newer ones are merged into its layer. The newest
    * is merged while it holds no more than twice what the new layer holds, those merged into it counted: each
    * layer then holds more than twice what all above it do, so they are few and a byte is written again a few
-   * times at most. None (the whole tree is written) once they are MAX_LAYERS or mostly garbage.
+   * times at most. None (the whole tree is written) when that would merge them all, once they are MAX_LAYERS,
+   * or when they are mostly garbage.
    */
   private keep(layers: LayerRecord[], batch: Set<Inode>): number {
     let contents = 0;
