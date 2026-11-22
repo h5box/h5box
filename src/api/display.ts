@@ -36,7 +36,7 @@ export function pageScreens(link: KernelLink, base: URL): ScreenHost {
         const url = new URL('screen.js', base).href;
         const { attachScreen } = (await import(/* @vite-ignore */ url)) as typeof import('../display/page.ts');
         const worker = (): Worker => new Worker(new URL('display.worker.js', base), { name: 'h5box-display' });
-        screen = await attachScreen(container, (op, init) => link.call('display', op, init), worker, options);
+        screen = await attachScreen(container, (op, ...args) => link.call('display', op, ...args), worker, options);
         return screen.info;
       } catch (err) {
         throw apiError(err);
@@ -156,8 +156,10 @@ export class BoxDisplay {
   /**
    * Shows the display in `container`, an element of this page, which it fills (give it a size): each window is a
    * canvas there, its input goes to the windows. The output follows the element's size, in CSS pixels times
-   * `scale` (devicePixelRatio rounded, 1 to 4, unless given). Resolves with the output as it is then. ENODEV
-   * before enable(), EBUSY while attached, EOPNOTSUPP where there is no page (Node, a lite box).
+   * `scale` (devicePixelRatio rounded, 1 to 4, unless given). The default shell frames the windows and lists them in
+   * a panel, unless `shell: false`; a copy in the box goes to the system's clipboard and a paste there into the box,
+   * in the user's gestures, unless `clipboard: false`. Resolves with the output as it is then. ENODEV before
+   * enable(), EBUSY while attached, EOPNOTSUPP where there is no page (Node, a lite box).
    */
   attach(container: Element, options: ScreenOptions = {}): Promise<DisplayInfo> {
     if (!this.link) return this.call('attach');

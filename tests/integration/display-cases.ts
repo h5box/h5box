@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
- *                    [--copy TEXT|--copy-bytes N] [--paste]
+ *                    [--copy TEXT|--copy-bytes N|--copy-key TEXT] [--paste]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
@@ -18,7 +18,8 @@ import { inflateSync } from 'node:zlib';
  * does not have. --scale N: a buffer N times the size, with wl_surface.set_buffer_scale(N). --resize: draws the
  * quadrants again at the size a configure asks for (not 0), and prints "drawn W H". --copy TEXT: once it has the
  * keyboard, sets the selection (wl_data_device) to a source of text/plain;charset=utf-8 that writes TEXT when asked
- * ("sent TYPE"; "cancelled" when another selection replaces it); --copy-bytes N: N bytes of "x" instead. --paste:
+ * ("sent TYPE"; "cancelled" when another selection replaces it); --copy-bytes N: N bytes of "x" instead; --copy-key
+ * TEXT: so at each key it is sent pressed, as a program does on Ctrl+C ("copy" each time). --paste:
  * reads each selection it is offered with that type and prints "paste TEXT" (the first 40 characters and the length
  * past them), or "selection none".
  */
@@ -74,6 +75,15 @@ STATES = {1: 'maximized', 2: 'fullscreen', 3: 'resizing', 4: 'activated'}
 asked = [None]
 TEXT = 'text/plain;charset=utf-8'
 copy = opts[opts.index('--copy') + 1].encode() if '--copy' in opts else b'x' * int(opts[opts.index('--copy-bytes') + 1]) if '--copy-bytes' in opts else None
+copy_key = opts[opts.index('--copy-key') + 1].encode() if '--copy-key' in opts else None
+selected = [None]
+def set_selection(serial, text):
+    selected[0] = text
+    source = new()
+    kind[source] = 'source'
+    send(manager, 0, u(source))
+    send(source, 0, s(TEXT))
+    send(device, 1, u(source) + u(serial))
 offers = {}
 copied = [False]
 def string_at(p, at):
@@ -144,15 +154,14 @@ def handle(obj, op, p):
             out('keyboard enter')
             if copy is not None and not copied[0]:
                 copied[0] = True
-                source = new()
-                kind[source] = 'source'
-                send(manager, 0, u(source))
-                send(source, 0, s(TEXT))
-                send(device, 1, u(source) + u(struct.unpack_from('<I', p)[0]))
+                set_selection(struct.unpack_from('<I', p)[0], copy)
         elif op == 2:
             out('keyboard leave')
         elif op == 3:
             out('key', *struct.unpack_from('<II', p, 8))
+            if copy_key and struct.unpack_from('<I', p, 12)[0] == 1:
+                set_selection(struct.unpack_from('<I', p)[0], copy_key)
+                out('copy')
 
     elif k == 'device' and op == 0:
         offer = struct.unpack_from('<I', p)[0]
@@ -168,7 +177,7 @@ def handle(obj, op, p):
             paste(offer)
     elif k == 'source' and op == 1:
         fd = fds.pop(0)
-        view = memoryview(copy)
+        view = memoryview(selected[0])
         while view:
             view = view[os.write(fd, view[:65536]):]
         os.close(fd)
@@ -204,7 +213,7 @@ pointer, keyboard = new(), new()
 kind[pointer], kind[keyboard] = 'pointer', 'keyboard'
 send(seat, 0, u(pointer))
 send(seat, 1, u(keyboard))
-if copy is not None or '--paste' in opts:
+if copy is not None or copy_key or '--paste' in opts:
     manager = bind('wl_data_device_manager', 3, 'manager')
     device = new()
     kind[device] = 'device'

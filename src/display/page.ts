@@ -1,20 +1,29 @@
 // The display on a page (dist/screen.js, docs/display.md 页面上的屏幕): what box.display.attach() puts into the
-// embedder's container (in a frame, into the frame's own document): an element that fills it, a canvas in it for
-// each window, at the window's place, and a worker that draws them (the painter, painter.ts). The output is the
+// embedder's container (in a frame, into the frame's own document): an element that fills it, in a shadow root of
+// its own (its styles reach nothing of the page's, and the page's not it), a canvas in it for each window, at the
+// window's place, and a worker that draws them (the painter, painter.ts); unless asked not to, the default shell
+// (shell.ts, dist/shell.js, loaded then) frames the windows and puts a panel along the bottom. The output is the
 // element's size: a unit is a CSS pixel, and the scale devicePixelRatio rounded (1 to 4) unless one is given. The
-// element's pointer, wheel and key events go to the display as box.display.input() takes them.
+// element's pointer, wheel and key events go to the display as box.display.input() takes them; with the clipboard
+// on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
+// user's gesture lasts.
 
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
-import type { FromPage, ScreenInit, ScreenWindow, ToPage, ToPainterFromPage } from './screen.ts';
+import type { FromPage, ScreenInit, ScreenWindow, ShellMetrics, ToPage, ToPainterFromPage } from './screen.ts';
+import type { Shell, WindowOps } from './shell.ts';
 
 export interface ScreenOptions {
   /** Pixels per CSS pixel (wl_output.scale), 1 to 4: devicePixelRatio rounded by default, and following it. */
   scale?: number;
+  /** The default shell (window frames and a panel): true by default; false: the windows alone, for a shell of one's own. */
+  shell?: boolean;
+  /** Text between the box's clipboard and the system's, in the user's gestures: true by default; false: none. */
+  clipboard?: boolean;
 }
 
-/** The kernel's calls of the display that the screen makes: attach (with a ScreenInit) and detach. */
-export type DisplayCall = (op: 'attach' | 'detach', init?: ScreenInit) => Promise<unknown>;
+/** The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, and the window operations of the shell. */
+export type DisplayCall = (op: 'attach' | 'detach' | 'update' | 'close', ...args: unknown[]) => Promise<unknown>;
 
 export interface Screen {
   /** The output as it was when attached. */
@@ -35,11 +44,23 @@ const BUTTON_BITS = [1, 4, 2, 8, 16];
 /** What a wheel step is: CSS pixels (Chromium's notch), lines (Firefox's), pages (WheelEvent.deltaMode 0, 1, 2). */
 const STEP = [100, 3, 1];
 
+/** Layouts the screen keeps the times of, for measurements (docs/display.md, 数字): on its element, h5boxLayouts. */
+const TIMINGS = 64;
+
+const STYLE = `
+:host { all: initial; display: block; position: relative; width: 100%; height: 100%; }
+.screen { position: absolute; inset: 0; overflow: hidden; background: #202020; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; isolation: isolate; }
+canvas { position: absolute; }
+`;
+
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
 const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
 
 /** The scale for `devicePixelRatio`: rounded, 1 to 4. */
 const scaleFor = (ratio: number): number => Math.min(4, Math.max(1, Math.round(ratio || 1)));
+
+/** A key that pastes (Ctrl+V, Cmd+V, Shift+Insert): the browser fires `paste` after its keydown, unless prevented. */
+const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyV') || (ev.shiftKey && ev.code === 'Insert');
 
 /**
  * Puts the display on the page in `container` (the element made fills it: give the container a size), with a
@@ -49,8 +70,9 @@ const scaleFor = (ratio: number): number => Math.min(4, Math.max(1, Math.round(r
 export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}): Promise<Screen> {
   const scale = options.scale;
   if (scale !== undefined && !(Number.isInteger(scale) && scale >= 1 && scale <= 4)) throw failure(EINVAL, `EINVAL: scale: not an integer from 1 to 4: ${String(scale)}`);
-  const screen = new PageScreen(container, call, scale);
+  const screen = new PageScreen(container, call, scale, options.clipboard !== false);
   try {
+    if (options.shell !== false) await screen.withShell();
     await screen.start(await painter());
   } catch (err) {
     screen.remove();
@@ -61,15 +83,24 @@ export async function attachScreen(container: Element, call: DisplayCall, painte
 
 class PageScreen implements Screen {
   info!: DisplayInfo;
+  private readonly host: HTMLDivElement;
+  private readonly shadow: ShadowRoot;
   private readonly root: HTMLDivElement;
   private readonly call: DisplayCall;
   private readonly fixedScale: number | undefined;
+  private readonly clipboard: boolean;
+  private shell: Shell | null = null;
+  private metrics: ShellMetrics | null = null;
   private worker: Worker | null = null;
   private readonly page = new MessageChannel();
   private readonly canvases = new Map<number, HTMLCanvasElement>();
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
   private readonly buttons = new Set<number>();
+  /** A pasting key's press, held back until the paste it brings (if any) has gone to the display. */
+  private held: InputEvent[] = [];
+  /** The system's clipboard's text as this page last saw it (a paste) or put it there (a copy). */
+  private systemText: string | null = null;
   /** Wheel movement short of a step, in steps. */
   private wheel = { x: 0, y: 0 };
   private output = { width: 0, height: 0, scale: 0 };
@@ -78,14 +109,30 @@ class PageScreen implements Screen {
   private readonly off: (() => void)[] = [];
   private gone = false;
 
-  constructor(container: Element, call: DisplayCall, scale: number | undefined) {
+  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean) {
     this.call = call;
     this.fixedScale = scale;
+    this.clipboard = clipboard;
+    this.host = document.createElement('div');
+    this.shadow = this.host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(STYLE);
+    this.shadow.adoptedStyleSheets = [sheet];
     const root = (this.root = document.createElement('div'));
+    root.className = 'screen';
     // Focusable, so that keys come to it; no scrolling, panning or selecting of the page from it.
     root.tabIndex = 0;
-    Object.assign(root.style, { position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: '#202020', outline: 'none', touchAction: 'none', userSelect: 'none', webkitUserSelect: 'none' });
-    container.append(root);
+    this.shadow.append(root);
+    container.append(this.host);
+  }
+
+  /** Loads the default shell (shell.js, next to this script) into the screen. */
+  async withShell(): Promise<void> {
+    const { createShell, METRICS } = (await import(/* @vite-ignore */ new URL('shell.js', import.meta.url).href)) as typeof import('./shell.ts');
+    this.metrics = METRICS;
+    const ops: WindowOps = { update: (id, change) => this.call('update', id, change) as Promise<void>, close: (id) => this.call('close', id) as Promise<void> };
+    this.shell = createShell({ screen: this.root, root: this.shadow, focus: () => this.root.focus({ preventScroll: true }), ops });
+    this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }
 
   async start(worker: Worker): Promise<void> {
@@ -106,9 +153,12 @@ class PageScreen implements Screen {
       worker.postMessage({ type: 'start', port: painter.port1 } satisfies ToPainterFromPage, [painter.port1]);
     });
     const port = this.page.port1;
-    port.onmessage = (ev: MessageEvent<ToPage>) => ev.data.type === 'layout' && this.layout(ev.data.windows);
+    port.onmessage = (ev: MessageEvent<ToPage>) => {
+      if (ev.data.type === 'layout') this.layout(ev.data.windows);
+      else if (ev.data.type === 'copy') this.copy(ev.data.text);
+    };
     this.output = this.measure();
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: null, clipboard: false };
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
   }
@@ -149,6 +199,11 @@ class PageScreen implements Screen {
   private on<K extends keyof HTMLElementEventMap>(type: K, handler: (ev: HTMLElementEventMap[K]) => void, passive = true): void {
     this.root.addEventListener(type, handler, { passive });
     this.off.push(() => this.root.removeEventListener(type, handler));
+  }
+
+  /** The screen has the keyboard (key events in it are its own, not those of the shell's buttons). */
+  private focused(): boolean {
+    return this.shadow.activeElement === this.root;
   }
 
   private listen(): void {
@@ -202,6 +257,12 @@ class PageScreen implements Screen {
     this.on('pointercancel', (ev) => {
       if (ev.isPrimary) this.input([...this.buttons].flatMap((b) => button(b, false)));
     });
+    // Off the screen (out of the container, onto the shell's panel): no window is under the pointer.
+    this.on('pointerleave', (ev) => {
+      if (!ev.isPrimary || this.buttons.size) return;
+      this.pointer = { x: NaN, y: NaN };
+      this.send({ type: 'leave' });
+    });
     this.on(
       'wheel',
       (ev) => {
@@ -221,12 +282,20 @@ class PageScreen implements Screen {
     this.on(
       'keydown',
       (ev) => {
-        if (ev.isComposing || !Object.hasOwn(KEY_CODES, ev.code)) return;
-        ev.preventDefault();
+        if (ev.target !== root || ev.isComposing || !Object.hasOwn(KEY_CODES, ev.code)) return;
         // Repeats are the client's to make (wl_keyboard.repeat_info).
-        if (ev.repeat || this.keys.has(ev.code)) return;
+        if (ev.repeat || this.keys.has(ev.code)) return ev.preventDefault();
         this.keys.add(ev.code);
-        this.input([{ type: 'key', key: ev.code, pressed: true }]);
+        const key: InputEvent = { type: 'key', key: ev.code, pressed: true };
+        // With the clipboard, a pasting key brings the browser's paste: the key waits for it, so that the client
+        // has the pasted text as the selection when it sees the key.
+        if (this.clipboard && pastes(ev)) {
+          this.held.push(key);
+          setTimeout(() => this.flushHeld());
+          return;
+        }
+        ev.preventDefault();
+        this.input([key]);
       },
       false,
     );
@@ -235,16 +304,71 @@ class PageScreen implements Screen {
       (ev) => {
         if (!this.keys.delete(ev.code)) return;
         ev.preventDefault();
+        this.flushHeld();
         this.input([{ type: 'key', key: ev.code, pressed: false }]);
       },
       false,
     );
     // Focus gone (elsewhere on the page, another window): what is down would never come up.
     this.on('blur', () => this.releaseAll());
+    if (!this.clipboard) return;
+    // Firefox and WebKit fire paste at the document (the screen is not editable), Chromium at the screen.
+    const onPaste = (ev: ClipboardEvent): void => {
+      if (!this.focused()) return;
+      ev.preventDefault();
+      const text = ev.clipboardData?.getData('text/plain') ?? '';
+      // Only what is new on the system's clipboard: unchanged since this page saw it or put it there, a copy in
+      // the box that could not reach it (no gesture) stays the selection.
+      if (text !== this.systemText) {
+        this.systemText = text;
+        this.send({ type: 'paste', text });
+      }
+      this.flushHeld();
+    };
+    const doc = root.ownerDocument;
+    doc.addEventListener('paste', onPaste, true);
+    this.off.push(() => doc.removeEventListener('paste', onPaste, true));
+  }
+
+  private flushHeld(): void {
+    const keys = this.held;
+    this.held = [];
+    this.input(keys);
+  }
+
+  /**
+   * The box's selection, `text`, to the system's clipboard, if the user's gesture (the key or click that made the
+   * program copy) still lasts: execCommand('copy') with the text put in its copy event, or else the Clipboard API
+   * (WebKit's execCommand lasts about a second of the gesture, its writeText longer; Chromium allows no writeText in
+   * a frame without the clipboard-write permission).
+   */
+  private copy(text: string): void {
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    const doc = this.root.ownerDocument;
+    let put = false;
+    const onCopy = (ev: ClipboardEvent): void => {
+      ev.clipboardData?.setData('text/plain', text);
+      ev.preventDefault();
+      put = true;
+    };
+    doc.addEventListener('copy', onCopy, true);
+    try {
+      doc.execCommand('copy');
+    } catch {
+      // Not there, or refused: the Clipboard API instead.
+    }
+    doc.removeEventListener('copy', onCopy, true);
+    if (put) this.systemText = text;
+    else
+      navigator.clipboard?.writeText(text).then(
+        () => (this.systemText = text),
+        () => {},
+      );
   }
 
   /** Releases every key and button this screen pressed. */
   private releaseAll(): void {
+    this.flushHeld();
     const events: InputEvent[] = [...this.keys].map((key) => ({ type: 'key', key, pressed: false }));
     for (const b of this.buttons) events.push({ type: 'button', button: BUTTONS[b], pressed: false });
     this.keys.clear();
@@ -252,21 +376,24 @@ class PageScreen implements Screen {
     if (events.length) this.input(events);
   }
 
-  /** The windows' canvases, at their places, bottom to top; a new one's drawing is the painter's. */
+  /**
+   * The windows' canvases, at their places, stacked as the windows are; a new one's drawing is the painter's. The
+   * shell, then. When each came and how long it took (ms) are kept on the element (h5boxLayouts).
+   */
   private layout(windows: ScreenWindow[]): void {
     if (this.gone) return;
+    const t0 = performance.now();
     const seen = new Set<number>();
     windows.forEach((w, i) => {
       let c = this.canvases.get(w.id);
       if (!c) {
         c = document.createElement('canvas');
-        c.style.position = 'absolute';
         const canvas = c.transferControlToOffscreen();
         this.worker!.postMessage({ type: 'canvas', window: w.id, canvas } satisfies ToPainterFromPage, [canvas]);
         this.canvases.set(w.id, c);
+        this.root.append(c);
       }
-      Object.assign(c.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.width}px`, height: `${w.height}px` });
-      if (this.root.children[i] !== c) this.root.insertBefore(c, this.root.children[i] ?? null);
+      Object.assign(c.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.width}px`, height: `${w.height}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
       seen.add(w.id);
     });
     for (const [id, c] of this.canvases) {
@@ -275,6 +402,9 @@ class PageScreen implements Screen {
       this.canvases.delete(id);
       this.worker!.postMessage({ type: 'gone', window: id } satisfies ToPainterFromPage);
     }
+    this.shell?.layout(windows);
+    const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
+    if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
   }
 
   async detach(): Promise<void> {
@@ -290,7 +420,8 @@ class PageScreen implements Screen {
   remove(): void {
     this.gone = true;
     for (const off of this.off.splice(0)) off();
-    this.root.remove();
+    this.shell?.remove();
+    this.host.remove();
     this.worker?.terminate();
     this.page.port1.close();
   }

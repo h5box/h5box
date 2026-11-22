@@ -104,7 +104,7 @@ async function showDisplay(link: WorkerLink, options: Extract<FrameRequest, { ty
   document.documentElement.style.height = '100%';
   Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
   const painter = async (): Promise<Worker> => startWorker(painterUrl, await download(painterUrl), 'h5box-display');
-  return attachScreen(document.body, (op, init) => link.call('display', op, init), painter, options);
+  return attachScreen(document.body, (op, ...args) => link.call('display', op, ...args), painter, options);
 }
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {

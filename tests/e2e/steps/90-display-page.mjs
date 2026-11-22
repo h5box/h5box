@@ -9,7 +9,8 @@
 // redraws a 1280 x 800 window every frame, and the painter's times per frame are printed, with the first frame after
 // attach(). Without wl-client and sdl3-demo in demo/apps there is nothing to run. Playwright's Firefox delivers no
 // mouse or key events into a cross-origin iframe (a plain page in one gets none either) and has no devicePixelRatio
-// but 1: there, input in the frame and the step at devicePixelRatio 2 are skipped, with the reason.
+// but 1: there, input in the frame and the step at devicePixelRatio 2 are skipped, with the reason. Without the
+// default shell (attach's shell: false) throughout: the shell is 91-display-shell.mjs's.
 import { quadrant, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
 
@@ -112,15 +113,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.deepEqual(
         await p.evaluate(async () => {
           window.box = await window.g.boot();
-          const code = await window.g.code(window.box.display.attach(window.g.container(640, 400)));
+          const code = await window.g.code(window.box.display.attach(window.g.container(640, 400), { shell: false }));
           await window.box.display.enable();
           return [code.split(':')[0], document.getElementById('screen').childElementCount];
         }),
         ['ENODEV', 0],
       );
-      const info = await p.evaluate(() => window.box.display.attach(window.g.container(640, 400)));
+      const info = await p.evaluate(() => window.box.display.attach(window.g.container(640, 400), { shell: false }));
       assert.deepEqual([info.width, info.height, info.scale], [640, 400, 1]);
-      assert.match(await p.evaluate(() => window.g.code(window.box.display.attach(window.g.container(640, 400)))), /^EBUSY: /);
+      assert.match(await p.evaluate(() => window.g.code(window.box.display.attach(window.g.container(640, 400), { shell: false }))), /^EBUSY: /);
       await p.evaluate(() => window.g.run('wl', '/usr/bin/wl-client', ['page', 'org.example.page', '120', '80', 'ffff00']));
       await until(p, 'wl', /^mapped$/);
       await showsWindow(p, 0, 0, 120, 80, 'ffff00', 'wl-client');
@@ -187,11 +188,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await boot(false);
       if (!movable) {
         // An iframe moved in the document loads again: without moveBefore(), only one already in the container.
-        assert.match(await p.evaluate(() => window.g.code(window.box.display.attach(window.g.container(640, 400)))), /^EOPNOTSUPP: /);
+        assert.match(await p.evaluate(() => window.g.code(window.box.display.attach(window.g.container(640, 400), { shell: false }))), /^EOPNOTSUPP: /);
         await p.evaluate(() => window.box.shutdown());
         await boot(true);
       }
-      const info = await p.evaluate(() => window.box.display.attach(window.g.container(640, 400)));
+      const info = await p.evaluate(() => window.box.display.attach(window.g.container(640, 400), { shell: false }));
       assert.deepEqual([info.width, info.height, info.scale], [640, 400, 1]);
       await p.evaluate(() => window.g.run('wl', '/usr/bin/wl-client', ['frame', 'org.example.frame', '120', '80', 'ff00ff']));
       await until(p, 'wl', /^mapped$/);
@@ -219,7 +220,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         window.box = await window.g.boot();
         await window.box.display.enable();
       });
-      const info = await p.evaluate(() => window.box.display.attach(window.g.container(400, 300)));
+      const info = await p.evaluate(() => window.box.display.attach(window.g.container(400, 300), { shell: false }));
       assert.deepEqual([info.width, info.height, info.scale], [800, 600, 2]);
       await p.evaluate(() => window.g.run('hi', '/usr/bin/wl-client', ['hi', 'org.example.hi', '100', '60', 'ff00ff', '--scale', '2']));
       await until(p, 'hi', /^mapped$/);
@@ -237,7 +238,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         window.box = await window.g.boot();
         await window.box.writeFile('/tmp/wl.py', client);
         await window.box.display.enable();
-        await window.box.display.attach(window.g.container(1280, 800));
+        await window.box.display.attach(window.g.container(1280, 800), { shell: false });
       }, WAYLAND_CLIENT_PY);
       await p.evaluate(() => window.g.run('fast', '/usr/bin/python3', ['/tmp/wl.py', 'fast', 'org.example.fast', '1280', '800', '808080', '--frames', '120', '--redraw']));
       await until(p, 'fast', /^frames 120 \d+$/, 120000);
@@ -252,7 +253,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate(() => window.box.display.detach());
       const painter = nextPainter(p);
       const t0 = Date.now();
-      await p.evaluate(() => window.box.display.attach(window.g.container(1280, 800)));
+      await p.evaluate(() => window.box.display.attach(window.g.container(1280, 800), { shell: false }));
       const attached = Date.now() - t0;
       const [first] = await frames(await painter, 1);
       console.log(`  attach() ${attached} ms, its first frame drawn ${Date.now() - t0} ms after the call (converting ${round(first.convert)} ms, into the canvas ${round(first.put)} ms)`);

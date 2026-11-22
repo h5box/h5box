@@ -27,7 +27,7 @@ import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
 import { ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, XRGB8888, type FromPage, type FromPainter, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
 import { INTERFACES, ProtocolError } from './wire.ts';
 
 export interface DisplayOptions {
@@ -126,14 +126,8 @@ const MAXIMIZED = 1;
 const FULLSCREEN = 2;
 const RESIZING = 3;
 const ACTIVATED = 4;
-/** xdg_toplevel.resize_edge: bits, and the values the enum has. */
-const TOP = 1;
-const BOTTOM = 2;
-const LEFT = 4;
-const RIGHT = 8;
+/** The values xdg_toplevel.resize_edge has (TOP, BOTTOM, LEFT, RIGHT and their corners). */
 const RESIZE_EDGES = new Set([0, 1, 2, 4, 5, 6, 8, 9, 10]);
-/** What a press on a frame is on, besides an edge: the title bar, or nothing to act on. */
-const TITLE = 16;
 /** zxdg_toplevel_decoration_v1's modes. */
 const CLIENT_SIDE = 1;
 const SERVER_SIDE = 2;
@@ -141,8 +135,6 @@ const STATES: readonly WindowState[] = ['normal', 'maximized', 'fullscreen', 'mi
 /** Two presses on a title bar this soon one after the other and this close together (units) maximize or restore the window. */
 const DOUBLE_PRESS_MS = 400;
 const DOUBLE_PRESS_SLOP = 4;
-/** A press on a frame's border this near a corner (units, along the edge) resizes both edges. */
-const CORNER = 16;
 /** Moved, a window keeps this much of it on the output (units), its title bar below the top. */
 const REACH = 32;
 const BTN_LEFT = 0x110;
@@ -1167,25 +1159,9 @@ export class Display implements ClientHost {
       const o = this.origin(w);
       if (px >= o.x && py >= o.y && px < o.x + s.width && py < o.y + s.height) return { w, s, part: 0 };
       const f = this.frameOf(w);
-      if (f && px >= f.x && py >= f.y && px < f.x + f.width && py < f.y + f.height) return { w, s: null, part: this.partOf(w, f, px, py) };
+      if (f && px >= f.x && py >= f.y && px < f.x + f.width && py < f.y + f.height) return { w, s: null, part: framePart(f, px, py) };
     }
     return null;
-  }
-
-  /** The part of frame `f` of window `w` at (px, py): the edges its border resizes (near a corner, both), or the title bar. */
-  private partOf(w: Window, f: ScreenFrame, px: number, py: number): number {
-    const p = this.place(w);
-    const g = this.geometry(w);
-    let e = 0;
-    if (f.border) {
-      if (py < f.y + f.border) e |= TOP;
-      else if (py >= p.y + g.height) e |= BOTTOM;
-      if (px < p.x) e |= LEFT;
-      else if (px >= p.x + g.width) e |= RIGHT;
-      if (e && !(e & (LEFT | RIGHT))) e |= px < f.x + CORNER ? LEFT : px >= f.x + f.width - CORNER ? RIGHT : 0;
-      if (e && !(e & (TOP | BOTTOM))) e |= py < f.y + CORNER ? TOP : py >= f.y + f.height - CORNER ? BOTTOM : 0;
-    }
-    return e || (py < p.y ? TITLE : 0);
   }
 
   /**

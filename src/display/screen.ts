@@ -31,6 +31,35 @@ export interface ScreenFrame {
   border: number;
 }
 
+/** The edges a frame's border resizes (xdg_toplevel.resize_edge's bits), and its title bar. */
+export const TOP = 1;
+export const BOTTOM = 2;
+export const LEFT = 4;
+export const RIGHT = 8;
+export const TITLE = 16;
+/** A frame's border this near a corner (units, along the edge) resizes both edges. */
+const CORNER = 16;
+
+/**
+ * What frame `f` has at (x, y), a point within it (units): the edges its border resizes (both near a corner), TITLE
+ * on its title bar, else 0. The display acts on a press by it; the shell shows the cursor by it.
+ */
+export function framePart(f: ScreenFrame, x: number, y: number): number {
+  const b = f.border;
+  const gx = f.x + b;
+  const gy = f.y + b + f.title;
+  let e = 0;
+  if (b) {
+    if (y < f.y + b) e |= TOP;
+    else if (y >= f.y + f.height - b) e |= BOTTOM;
+    if (x < gx) e |= LEFT;
+    else if (x >= f.x + f.width - b) e |= RIGHT;
+    if (e && !(e & (LEFT | RIGHT))) e |= x < f.x + CORNER ? LEFT : x >= f.x + f.width - CORNER ? RIGHT : 0;
+    if (e && !(e & (TOP | BOTTOM))) e |= y < f.y + CORNER ? TOP : y >= f.y + f.height - CORNER ? BOTTOM : 0;
+  }
+  return e || (y < gy ? TITLE : 0);
+}
+
 /** A window as the page places it, bottom to top: where its surface starts and its size, in units (CSS pixels). */
 export interface ScreenWindow {
   id: number;

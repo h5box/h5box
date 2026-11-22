@@ -1,0 +1,234 @@
+// The default shell (dist/shell.js, docs/display.md 默认外壳): what box.display.attach() draws around and beside the
+// windows unless asked not to: a frame for each window the display frames (a title bar with the window's title and
+// buttons to minimize, maximize or restore, and close it; a border to resize it by), and a panel along the bottom
+// with a button for each window. The display does what a press on a frame does (it hit-tests frames by the same
+// metrics, ShellMetrics): this draws them, where the layout says, and shows the cursor for each part. Its buttons
+// act through the window operations box.display has (update, close). A single fullscreen window has neither frame
+// nor panel. Styles are its own, in the screen's shadow root.
+
+import type { WindowChange, WindowInfo } from './display.ts';
+import { BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, type ScreenFrame, type ScreenWindow, type ShellMetrics } from './screen.ts';
+
+/** The frame's title bar, its border, the panel: CSS pixels. */
+export const METRICS: ShellMetrics = { title: 30, border: 5, panel: 36 };
+
+/** The window operations the shell uses, as box.display has them. */
+export interface WindowOps {
+  update(window: number, change: WindowChange): Promise<void>;
+  close(window: number): Promise<void>;
+}
+
+/** Where the shell goes, given by the screen (page.ts). */
+export interface ShellHost {
+  /**
+   * The screen's element: frames go in it, under their window's canvas (a window's canvas at stacking index i, from
+   * the bottom, has z-index 2i + 2; its frame 2i + 1).
+   */
+  screen: HTMLElement;
+  /** The shadow root the screen is in: the panel goes there, over the screen. */
+  root: ShadowRoot;
+  /** Gives the screen the keyboard. */
+  focus(): void;
+  ops: WindowOps;
+}
+
+export interface Shell {
+  /** Its styles, for the shadow root. */
+  readonly sheet: CSSStyleSheet;
+  /** The windows changed (the screen's layout): bottom to top. */
+  layout(windows: ScreenWindow[]): void;
+  remove(): void;
+}
+
+const STYLE = `
+.frame { position: absolute; box-sizing: border-box; }
+.frame .edge { position: absolute; inset: var(--b); border-radius: 7px 7px 0 0; box-shadow: 0 0 0 1px rgb(0 0 0 / 60%), 0 6px 18px rgb(0 0 0 / 40%); pointer-events: none; }
+.frame.max .edge { border-radius: 0; box-shadow: none; }
+.bar { position: absolute; left: var(--b); right: var(--b); top: var(--b); height: var(--t); box-sizing: border-box; display: flex; align-items: center; gap: 2px;
+  padding: 0 4px 0 10px; border-radius: 7px 7px 0 0; background: #383838; color: #bbb; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; -webkit-user-select: none; }
+.frame.max .bar { border-radius: 0; }
+.frame.focused .bar { background: #464c57; color: #fff; }
+.bar .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; cursor: default; color: inherit; border-radius: 4px; }
+button:focus-visible { outline: 2px solid #6aa8ff; outline-offset: -2px; }
+.bar button { width: 28px; height: 22px; flex: none; }
+.bar button:hover { background: rgb(255 255 255 / 14%); }
+.bar button.close:hover { background: #c42b1c; color: #fff; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; pointer-events: none; }
+.panel { position: absolute; left: 0; right: 0; bottom: 0; height: var(--p); box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 4px 6px;
+  background: rgb(22 22 22 / 94%); border-top: 1px solid #000; z-index: 1; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.panel[hidden] { display: none; }
+.panel button { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; justify-content: start; background: #2e2e2e; color: #ccc; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; line-height: calc(var(--p) - 10px); }
+.panel button:hover { background: #3a3a3a; }
+.panel button[aria-pressed="true"] { background: #464c57; color: #fff; }
+.panel button.minimized { color: #888; font-style: italic; }
+`;
+
+/** The CSS cursor for a part of a frame. */
+const CURSORS: Record<number, string> = {
+  [TOP]: 'ns-resize',
+  [BOTTOM]: 'ns-resize',
+  [LEFT]: 'ew-resize',
+  [RIGHT]: 'ew-resize',
+  [TOP | LEFT]: 'nwse-resize',
+  [BOTTOM | RIGHT]: 'nwse-resize',
+  [TOP | RIGHT]: 'nesw-resize',
+  [BOTTOM | LEFT]: 'nesw-resize',
+  [TITLE]: 'default',
+};
+
+/** Icons (16 × 16, stroked): drawn by the browser, sharp at any devicePixelRatio. */
+const ICONS = { minimize: 'M3.5 8.5h9', maximize: 'M3.5 3.5h9v9h-9z', restore: 'M5.5 3.5h7v7M3.5 5.5h7v7h-7z', close: 'M4 4l8 8M12 4l-8 8' };
+
+function icon(name: keyof typeof ICONS): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+const nameOf = (info: WindowInfo): string => info.title || info.appId || `window ${info.id}`;
+
+/** A press on one of the shell's buttons is the shell's: the display does not hear of it, the keyboard stays where it is. */
+function ownPress(el: HTMLElement): void {
+  for (const type of ['pointerdown', 'pointerup', 'mousedown'] as const) {
+    el.addEventListener(type, (ev) => {
+      ev.stopPropagation();
+      if (type !== 'pointerup') ev.preventDefault();
+    });
+  }
+}
+
+class Frame {
+  readonly el = document.createElement('div');
+  private readonly title = document.createElement('span');
+  private readonly max = document.createElement('button');
+  private frame: ScreenFrame | null = null;
+  private info: WindowInfo | null = null;
+
+  constructor(host: ShellHost, id: number) {
+    this.el.className = 'frame';
+    this.el.setAttribute('role', 'group');
+    const edge = document.createElement('div');
+    edge.className = 'edge';
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    this.title.className = 'title';
+    const button = (name: string, label: string, act: () => void): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.className = name;
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      ownPress(b);
+      b.addEventListener('click', act);
+      return b;
+    };
+    const min = button('minimize', 'Minimize', () => void host.ops.update(id, { state: 'minimized' }).catch(() => {}));
+    min.append(icon('minimize'));
+    const max = this.max;
+    max.className = 'maximize';
+    max.type = 'button';
+    ownPress(max);
+    max.addEventListener('click', () => void host.ops.update(id, { state: this.info?.state === 'maximized' ? 'normal' : 'maximized' }).catch(() => {}));
+    const close = button('close', 'Close', () => void host.ops.close(id).catch(() => {}));
+    close.append(icon('close'));
+    bar.append(this.title, min, max, close);
+    this.el.append(edge, bar);
+    // The cursor of the part under the pointer (the display acts on a press by the same parts).
+    this.el.addEventListener('pointermove', (ev) => {
+      const f = this.frame;
+      if (!f || ev.buttons) return;
+      const r = host.screen.getBoundingClientRect();
+      const part = framePart(f, ev.clientX - r.left, ev.clientY - r.top);
+      this.el.style.cursor = CURSORS[part] ?? 'default';
+    });
+  }
+
+  show(w: ScreenWindow, z: number): void {
+    const f = w.frame!;
+    this.frame = f;
+    const info = (this.info = w.info);
+    Object.assign(this.el.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.width}px`, height: `${f.height}px`, zIndex: String(z), display: w.hidden ? 'none' : '' });
+    this.el.style.setProperty('--b', `${f.border}px`);
+    this.el.style.setProperty('--t', `${f.title}px`);
+    this.el.classList.toggle('focused', info.focused);
+    this.el.classList.toggle('max', info.state === 'maximized');
+    this.el.setAttribute('aria-label', nameOf(info));
+    if (this.title.textContent !== nameOf(info)) this.title.textContent = nameOf(info);
+    const maximized = info.state === 'maximized';
+    const label = maximized ? 'Restore' : 'Maximize';
+    if (this.max.getAttribute('aria-label') !== label) {
+      this.max.setAttribute('aria-label', label);
+      this.max.title = label;
+      this.max.replaceChildren(icon(maximized ? 'restore' : 'maximize'));
+    }
+    this.max.hidden = !info.resizable;
+  }
+}
+
+/** Makes the default shell in `host`'s screen. */
+export function createShell(host: ShellHost): Shell {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
+  const frames = new Map<number, Frame>();
+  const panel = document.createElement('div');
+  panel.className = 'panel';
+  panel.setAttribute('role', 'toolbar');
+  panel.setAttribute('aria-label', 'Windows');
+  panel.style.setProperty('--p', `${METRICS.panel}px`);
+  host.root.append(panel);
+  const buttons = new Map<number, HTMLButtonElement>();
+  return {
+    sheet,
+    layout(windows) {
+      const seen = new Set<number>();
+      windows.forEach((w, i) => {
+        seen.add(w.id);
+        let f = frames.get(w.id);
+        if (w.frame) {
+          if (!f) {
+            frames.set(w.id, (f = new Frame(host, w.id)));
+            host.screen.append(f.el);
+          }
+          f.show(w, 2 * i + 1);
+        } else if (f) {
+          f.el.remove();
+          frames.delete(w.id);
+        }
+        let b = buttons.get(w.id);
+        if (!b) {
+          b = document.createElement('button');
+          b.type = 'button';
+          // Raised, shown again if minimized, given the keyboard; the screen has it from then on.
+          b.addEventListener('click', () => {
+            void host.ops.update(w.id, { focused: true }).catch(() => {});
+            host.focus();
+          });
+          buttons.set(w.id, b);
+        }
+        const name = nameOf(w.info);
+        if (b.textContent !== name) b.textContent = name;
+        b.title = name;
+        b.setAttribute('aria-pressed', String(w.info.focused));
+        b.classList.toggle('minimized', w.hidden);
+      });
+      // The panel in the order the windows came (their stacking changes as they are raised).
+      [...buttons.keys()].filter((id) => seen.has(id)).sort((a, b) => a - b).forEach((id, i) => {
+        const b = buttons.get(id)!;
+        if (panel.children[i] !== b) panel.insertBefore(b, panel.children[i] ?? null);
+      });
+      for (const [id, f] of frames) if (!seen.has(id)) (f.el.remove(), frames.delete(id));
+      for (const [id, b] of buttons) if (!seen.has(id)) (b.remove(), buttons.delete(id));
+      // Kiosk: one window, fullscreen.
+      panel.hidden = windows.length === 1 && windows[0].info.state === 'fullscreen';
+    },
+    remove() {
+      for (const f of frames.values()) f.el.remove();
+      panel.remove();
+    },
+  };
+}
