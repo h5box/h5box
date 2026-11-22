@@ -101,7 +101,7 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       const call = (id, x) => {
         Atomics.store(flag, 0, 0);
         port1.postMessage({ id, x });
-        if (Atomics.wait(flag, 0, 0, 10000) === 'timed-out') throw new Error('no answer');
+        while (Atomics.load(flag, 0) === 0) if (Atomics.wait(flag, 0, 0, 10000) === 'timed-out') throw new Error('no answer');
         const { message } = receiveMessageOnPort(port1);
         return [message.id, message.square, message.big.length];
       };
@@ -111,6 +111,53 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
       w.unref();`,
     );
     assert.equal(out, '0:1:1000 1:4:2000 2:90000:300000 undefined\n');
+  });
+
+  it('has the answer once the flag is set, not as soon as a wait returns: a late notify wakes the caller early', async () => {
+    // A thread can be held up between its Atomics.store and its Atomics.notify. A caller that saw the flag set
+    // without waiting on it (Atomics.wait would return 'not-equal') gets that notify in its next call's wait, before
+    // the answer to that call: a caller that waits once and takes the reply gets none, here as in Node. Words of
+    // `s`: the flag; the answer to call 1 is there; the caller is about to wait in call 2; it woke with the flag 0.
+    const script = `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const [FLAG, ANSWERED, WAITING, EARLY] = [0, 1, 2, 3];
+      const s = new Int32Array(new SharedArrayBuffer(16));
+      const { port1, port2 } = new MessageChannel();
+      const w = new Worker(\`const { workerData: { port, s } } = require('worker_threads');
+        const [FLAG, ANSWERED, WAITING, EARLY] = [0, 1, 2, 3];
+        port.on('message', (x) => {
+          port.postMessage(x * x);
+          Atomics.store(s, FLAG, 1);
+          if (x !== 1) return Atomics.notify(s, FLAG);
+          Atomics.store(s, ANSWERED, 1);
+          Atomics.notify(s, ANSWERED);
+          // The notify of call 1 comes late: once the caller waits in call 2, until it has woken (call 2 waits meanwhile).
+          while (Atomics.load(s, WAITING) === 0) Atomics.wait(s, WAITING, 0, 10000);
+          while (Atomics.load(s, EARLY) === 0) {
+            Atomics.notify(s, FLAG);
+            Atomics.wait(s, EARLY, 0, 1);
+          }
+        });\`, { eval: true, workerData: { port: port2, s }, transferList: [port2] });
+      const call = (x) => {
+        Atomics.store(s, FLAG, 0);
+        port1.postMessage(x);
+        if (x === 1) Atomics.wait(s, ANSWERED, 0, 10000);
+        if (x === 2) {
+          Atomics.store(s, WAITING, 1);
+          Atomics.notify(s, WAITING);
+        }
+        while (Atomics.load(s, FLAG) === 0) {
+          if (Atomics.wait(s, FLAG, 0, 10000) === 'timed-out') throw new Error('no answer');
+          if (Atomics.load(s, FLAG) === 0) {
+            Atomics.add(s, EARLY, 1);
+            Atomics.notify(s, EARLY);
+          }
+        }
+        return receiveMessageOnPort(port1).message;
+      };
+      console.log(call(1), call(2), call(3), Atomics.load(s, EARLY) > 0);
+      port1.close();
+      w.unref();`;
+    assert.equal(await run('late-notify.js', script), '1 4 9 true\n');
   });
 
   it('takes all a thread posted while this one was blocked, at once; past 4 MiB unread, the rest comes in order after', async () => {
