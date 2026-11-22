@@ -45,6 +45,9 @@ export interface FsQuota {
 
 export type LazyContent = () => Uint8Array | Promise<Uint8Array>;
 
+/** The memory filesystems that let go of contents they can load again when the box's quota is short (MemFs.reclaim), by quota. */
+const reclaimers = new WeakMap<FsQuota, Set<MemFs>>();
+
 /**
  * A file's contents as a snapshot keeps them (snapshot.ts): its bytes, or
  * (`data` null) the loader that still provides them; `source`: what they
@@ -67,6 +70,11 @@ export class MemFs extends SuperBlock {
    */
   usedBytes = 0;
   /**
+   * Of usedBytes: what the box's quota counts (FsQuota.fsUsed), the file data
+   * in memory. All of it, but for a volume's contents not loaded (chargeImages).
+   */
+  heldBytes = 0;
+  /**
    * Of usedBytes: file data that only snapshots hold (snapshot.ts), the
    * contents files had before they were changed or removed.
    */
@@ -75,7 +83,8 @@ export class MemFs extends SuperBlock {
   capacityBytes = 4 * 1024 * 1024 * 1024;
   /**
    * Contents an image holds are charged too (MemFile.settle): a volume's
-   * files are its own wherever their contents are kept (volume.ts).
+   * files are its own wherever their contents are kept (volume.ts); the
+   * box's quota counts them while they are in memory.
    */
   chargeImages = false;
   /**
@@ -166,16 +175,61 @@ export class MemFs extends SuperBlock {
     return q ? Math.min(own, q.fsLimit - q.fsUsed) : own;
   }
 
-  /** Charges `bytes` of file data (gives them back if negative): ENOSPC if there is no room, unless `force`. */
-  charge(bytes: number, force = false): void {
+  /**
+   * Makes room in the box's quota for `bytes` more (none: for what is over it), as far as the memory
+   * filesystems can let go of contents they can load again (reclaim; `keep` stays). Returns room().
+   */
+  makeRoom(bytes: number, keep?: MemFile): number {
     const q = this.host.quota;
-    if (!force && bytes > 0 && bytes > this.room()) {
-      if (q && bytes > q.fsLimit - q.fsUsed) q.fsFull();
-      throw new KError(E.NOSPC);
+    for (const fs of (q && reclaimers.get(q)) || []) {
+      const short = bytes - (q!.fsLimit - q!.fsUsed);
+      if (short <= 0) break;
+      fs.reclaim(short, keep);
+    }
+    return this.room();
+  }
+
+  /**
+   * Charges `bytes` of file data (gives them back if negative), and `held` more of them in memory, which the
+   * box's quota counts (all of them but for a volume's contents not loaded): ENOSPC if there is no room,
+   * unless `force`. `keep`: the file that changes, whose contents stay (makeRoom).
+   */
+  charge(bytes: number, force = false, held = bytes, keep?: MemFile): void {
+    const q = this.host.quota;
+    if (!force) {
+      if (held > 0) this.makeRoom(held, keep);
+      const short = held > 0 && q !== undefined && held > q.fsLimit - q.fsUsed;
+      if (short || (bytes > 0 && bytes > this.capacityBytes - this.usedBytes)) {
+        if (short) q!.fsFull();
+        throw new KError(E.NOSPC);
+      }
     }
     this.usedBytes += bytes;
+    this.hold(held);
+  }
+
+  /** Counts `bytes` more of file data in memory against the box's quota (fewer if negative), whatever the limit. */
+  hold(bytes: number): void {
+    this.heldBytes += bytes;
+    const q = this.host.quota;
     if (q) q.fsUsed += bytes;
   }
+
+  /** Lets go of contents in memory it can load again, `bytes` of them if it can (`keep` stays): a volume does (volume.ts). */
+  reclaim(_bytes: number, _keep?: MemFile): void {}
+
+  /** reclaim() is asked of it when the box's quota is short, while `on`. */
+  protected reclaiming(on: boolean): void {
+    const q = this.host.quota;
+    if (!q) return;
+    let all = reclaimers.get(q);
+    if (!all) reclaimers.set(q, (all = new Set()));
+    if (on) all.add(this);
+    else all.delete(this);
+  }
+
+  /** `file`'s contents were loaded, or it was opened: a volume keeps those used last longest. */
+  used(_file: MemFile): void {}
 
   statfs(): StatFs {
     const q = this.host.quota;
@@ -201,9 +255,9 @@ export class MemFs extends SuperBlock {
 
   /** Unmounted for good: its files no longer count against the box's limit. */
   release(): void {
-    const q = this.host.quota;
-    if (q) q.fsUsed -= this.usedBytes;
+    this.hold(-this.heldBytes);
     this.usedBytes = 0;
+    const q = this.host.quota;
     if (q) q.filesUsed -= this.usedFiles;
     this.usedFiles = this.retainedFiles = 0;
     this.madeNodes = new WeakSet();
@@ -407,6 +461,10 @@ export class MemFile extends Inode {
   private shared = false;
   /** Bytes charged to the filesystem (MemFs.usedBytes): none for contents an image holds, until they change. */
   private charged = 0;
+  /** Of `charged`: what the box's quota counts (MemFs.heldBytes): all of it, but for a volume's contents not in memory. */
+  private held = 0;
+  /** Open files of it (MemFileOpen): while there are any, its contents stay in memory (drop()). */
+  opens = 0;
 
   constructor(sb: MemFs, mode: number, cred?: Cred) {
     super(sb, S_IFREG | (mode & 0o7777), cred);
@@ -523,8 +581,10 @@ export class MemFile extends Inode {
    */
   settle(): void {
     const want = this.nlink > 0 && (this.sb.chargeImages || !this.fromImage) ? this.len : 0;
-    this.sb.charge(want - this.charged, true);
+    const held = this.lazy === null || !this.sb.chargeImages ? want : 0;
+    this.sb.charge(want - this.charged, true, held - this.held);
     this.charged = want;
+    this.held = held;
   }
 
   get isLoaded(): boolean {
@@ -557,10 +617,15 @@ export class MemFile extends Inode {
       this.loading = Promise.resolve(loader()).then(
         (bytes) => {
           if (this.lazy === loader) {
-            // The image's contents: not charged until they change.
+            // The image's contents: not charged until they change. A volume's are, and in memory now, the box's
+            // quota counts them: what goes over it, other files let go of, if they can load theirs again.
             this.lazy = null;
             this.data = bytes;
             this.len = bytes.byteLength;
+            this.sb.hold(this.charged - this.held);
+            this.held = this.charged;
+            this.sb.used(this);
+            this.sb.makeRoom(0, this);
           }
           this.loading = null;
         },
@@ -581,6 +646,26 @@ export class MemFile extends Inode {
     this.requireLoaded();
     if (pos >= this.len || len <= 0) return EMPTY;
     return this.data.subarray(pos, Math.min(this.len, pos + len));
+  }
+
+  /** read(), loading the contents first if they are not in memory (they may have gone again meanwhile: drop()). */
+  readAsync(pos: number, len: number): Uint8Array | Promise<Uint8Array> {
+    const loading = this.load();
+    return loading ? loading.then(() => this.readAsync(pos, len)) : this.read(pos, len);
+  }
+
+  /**
+   * Lets go of the contents, which it loads again when they are used, if it can: they are in memory, unchanged
+   * since their loader (markSource), and no file of it is open (opens). Whether it did.
+   */
+  drop(): boolean {
+    if (this.lazy || this.loading || this.opens > 0 || typeof this.source !== 'function') return false;
+    this.sb.hold(-this.held);
+    this.held = 0;
+    this.lazy = this.source as LazyContent;
+    this.data = EMPTY;
+    this.shared = false;
+    return true;
   }
 
   /**
@@ -619,13 +704,15 @@ export class MemFile extends Inode {
    * Charges the file as `size` bytes long, before it changes (ENOSPC). An
    * unlinked file is not charged. A buffer a snapshot holds, which the
    * change lets go of, stays charged as the snapshots' (MemFs.retained).
+   * Contents changed are in memory: the box's quota counts them, whether
+   * or not it did before (a volume's not loaded: MemFs.heldBytes).
    */
   private chargeTo(size: number): void {
     const want = this.nlink > 0 ? size : 0;
     const kept = this.kept();
-    this.sb.charge(want - this.charged + kept);
+    this.sb.charge(want - this.charged + kept, false, want - this.held + kept, this);
     this.sb.retained += kept;
-    this.charged = want;
+    this.charged = this.held = want;
   }
 
   write(pos: number, bytes: Uint8Array): number {
@@ -634,7 +721,7 @@ export class MemFile extends Inode {
     if (end > 0x7fffffff) throw new KError(E.FBIG);
     if (this.nlink > 0) {
       // As much as there is room for (a short write), then ENOSPC; a snapshot's copy needs room too.
-      const most = this.charged - this.kept() + this.sb.room();
+      const most = this.charged - this.kept() + this.sb.makeRoom(Math.max(end, this.len) - this.charged + this.kept(), this);
       if (Math.max(end, this.len) > most) {
         if (this.len > most || pos >= most) this.sb.charge(Math.max(end, this.len) - this.charged + this.kept());
         bytes = bytes.subarray(0, most - pos);
@@ -688,13 +775,24 @@ export class MemFile extends Inode {
   }
 
   open(flags: number): File {
-    return new RegularFile(this, flags);
+    this.opens++;
+    this.sb.used(this);
+    return new MemFileOpen(this, flags);
   }
 
   evict(): void {
     // The last name is gone: the space is the filesystem's again (an open
     // file keeps the contents, uncharged, until its last reference drops).
     this.chargeTo(0);
+  }
+}
+
+/** An open file of a MemFile: counted in its `opens` until its last reference goes. */
+class MemFileOpen extends RegularFile {
+  declare inode: MemFile;
+
+  protected release(): void {
+    this.inode.opens--;
   }
 }
 

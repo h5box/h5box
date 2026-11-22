@@ -164,9 +164,8 @@ async function listing(root: MemDir): Promise<string[]> {
       const p = `${at}/${name}`;
       let line = `${p} ${inode.mode.toString(8)} ${inode.uid}:${inode.gid} m${inode.mtime} n${inode.nlink}`;
       if (inode instanceof MemFile) {
-        await inode.load();
         let h = 0;
-        for (const b of inode.contents()) h = (h * 33 + b) >>> 0;
+        for (const b of await inode.readAsync(0, inode.size)) h = (h * 33 + b) >>> 0;
         if (inode.nlink > 1) {
           if (!groups.has(inode)) groups.set(inode, groups.size);
           line += ` g${groups.get(inode)}`;
@@ -239,7 +238,7 @@ async function change(k: Kernel, steps: number): Promise<void> {
     const inner = dirs.slice(1);
     const dir = pick(dirs);
     const into = (name: string): string => `${dir}/${name}`;
-    const op = Math.floor(random() * 20);
+    const op = Math.floor(random() * 21);
     try {
       if (op === 0) k.writeFile(into(fresh()), random() < 0.1 ? noise(300_000) : bytes(Math.floor(random() * 3000), i));
       else if (op === 1 && files.length) {
@@ -298,7 +297,7 @@ async function change(k: Kernel, steps: number): Promise<void> {
       } else if (op === 19 && files.length) {
         const f = vfs.resolveInode(ctx, root, pick(files), true, null);
         await vfs.truncate(f, cred, Math.floor(random() * (f.size * 1.5 + 70_000)));
-      }
+      } else if (op === 20 && files.length) await k.readFile(pick(files));
     } catch (err) {
       // EEXIST, ENOTEMPTY and the like: the model only cares about what happened.
       if (!(err as { errno?: number }).errno) throw err;
@@ -319,8 +318,8 @@ const base = buildImage({
   ],
 }).image;
 
-async function imaged(): Promise<Kernel> {
-  const k = kernel();
+async function imaged(opts: Parameters<typeof createKernel>[0] = {}): Promise<Kernel> {
+  const k = kernel(opts);
   await mountImage(k, base);
   return k;
 }
@@ -337,9 +336,11 @@ describe('volumes', () => {
     for (const s of [11, 12, 13]) {
       seed = s;
       const store = new MemoryStore();
-      const k = await imaged();
+      // With little room in memory (fsBytes) for one: what is stored goes and comes back as the files are used.
+      const k = await imaged(s === 12 ? { limits: { fsBytes: 384 << 10 } } : {});
       const v = await mount(k, store, { compress: s === 13 });
       const merges = { newest: 0, whole: 0 };
+      let away = 0;
       for (let round = 0; round < (s === 11 ? 30 : 12); round++) {
         await change(k, 25);
         if (round % 3 === 2) {
@@ -362,8 +363,10 @@ describe('volumes', () => {
         else if (after.layers.length <= before.layers.length) merges.newest++;
         await check(store, await listing(v.fs.root), `seed ${s}, round ${round}`);
         await tidy(store, `seed ${s}, round ${round}`);
+        if (v.fs.heldBytes < v.fs.usedBytes) away++;
       }
       if (s === 11) assert.ok(merges.newest >= 5 && merges.whole >= 1, JSON.stringify(merges));
+      if (s === 12) assert.ok(away > 0 && k.limits.fsUsed <= 384 << 10, `${away} rounds with contents away, ${k.limits.fsUsed} bytes held`);
     }
   });
 
@@ -720,14 +723,65 @@ describe('volumes', () => {
     k4.vfs.unlink(k4.hostCtx, k4.hostCred, k4.vfs.root, '/vol/a', null);
     assert.equal(v4.fs.usedBytes, 0);
     k4.writeFile('/vol/b', bytes(40_000, 2));
-    // The box's fsBytes counts it as it counts its other memory filesystems, until it goes.
-    const k5 = kernel({ limits: { fsBytes: 1 << 20 } });
-    const before = k5.limits.fsUsed;
-    const v5 = await mount(k5, store);
-    assert.equal(k5.limits.fsUsed - before, own);
-    assert.throws(() => k5.writeFile('/vol/c', bytes(800_000, 3)), /ENOSPC/);
-    await v5.close();
-    assert.equal(k5.limits.fsUsed, before);
+    // df: the volume's size and all it holds.
+    assert.deepEqual([v4.fs.statfs().blocks, v4.fs.statfs().bfree], [16, 16 - Math.ceil(40_000 / 4096)]);
+  });
+
+  it('counts in fsBytes what is in memory: what is stored and unchanged goes when it is short, used longest ago first, and comes back when read', async () => {
+    const KiB = 1024;
+    const others = kernel().limits.fsUsed;
+    const k = kernel({ limits: { fsBytes: others + 1024 * KiB } });
+    const held = () => k.limits.fsUsed - others;
+    const store = new MemoryStore();
+    const v = await mount(k, store);
+    const loaded = () => ['a', 'b', 'c', 'd', 'e', 'f'].filter((n) => v.fs.root.entries.has(n) && file(v, `/vol/${n}`).isLoaded).join('');
+    for (const n of 'abcd') k.writeFile(`/vol/${n}`, bytes(200 * KiB, n.charCodeAt(0)));
+    assert.equal(held(), 800 * KiB);
+    // Not stored yet, nothing can go.
+    assert.throws(() => k.writeFile('/vol/e', bytes(400 * KiB, 5)), /ENOSPC/);
+    await v.flush();
+    // Stored: what is needed goes, used longest ago first.
+    k.writeFile('/vol/e', bytes(400 * KiB, 5));
+    assert.deepEqual([loaded(), held(), v.fs.usedBytes], ['bcde', 1000 * KiB, 1200 * KiB]);
+    // Read again: loaded, whatever the limit, and something else goes.
+    assert.deepEqual(await k.readFile('/vol/a'), bytes(200 * KiB, 97));
+    assert.deepEqual([loaded(), held()], ['acde', 1000 * KiB]);
+    // An open file stays.
+    const c = await k.vfs.open(k.hostCtx, k.hostCred, k.vfs.root, '/vol/c', A.O_RDONLY, 0, null);
+    c.ref();
+    k.writeFile('/vol/f', bytes(300 * KiB, 6));
+    assert.deepEqual([loaded(), held()], ['cef', 900 * KiB]);
+    assert.deepEqual(c.read(null, 10), bytes(10, 99));
+    c.unref();
+    // What is not stored yet stays: ENOSPC when that is not enough.
+    assert.throws(() => k.writeFile('/vol/g', bytes(500 * KiB, 7)), /ENOSPC/);
+    await v.flush();
+    k.writeFile('/vol/g', bytes(500 * KiB, 7));
+    assert.ok(held() <= 1024 * KiB, `${held()}`);
+    await v.flush();
+    // A file that changes does not let go of its own contents, open or not (a truncation by path).
+    const f = await k.vfs.open(k.hostCtx, k.hostCred, k.vfs.root, '/vol/f', A.O_RDONLY, 0, null);
+    f.ref();
+    await assert.rejects(k.vfs.truncate(file(v, '/vol/g'), k.hostCred, 900 * KiB), /ENOSPC/);
+    f.unref();
+    assert.deepEqual(await k.readFile('/vol/g'), bytes(500 * KiB, 7));
+    // A file larger than the limit is read all the same.
+    const big = new MemoryStore();
+    {
+      const v2 = await mount(kernel(), big);
+      v2.kernel.writeFile('/vol/big', noise(1536 * KiB));
+      await v2.flush();
+    }
+    const v3 = await mount(k, big, {}, new FakeTimers(), '/big');
+    assert.equal((await k.readFile('/big/big')).length, 1536 * KiB);
+    assert.ok(held() > 1024 * KiB);
+    k.writeFile('/vol/h', bytes(100 * KiB, 8));
+    assert.ok(held() <= 1024 * KiB, `${held()}`);
+    await v3.close();
+    await v.flush();
+    await check(store, await listing(v.fs.root), 'after it all');
+    await v.close();
+    assert.equal(held(), 0, 'unmounted, nothing of it counts');
   });
 
   it('commits after a quiet second, or five seconds after the first change at the latest; sync(), an unmount and a shutdown commit', async () => {

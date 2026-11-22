@@ -89,7 +89,7 @@ export default async function ({ page, step, assert, root }) {
       console.log(`     mount (first) ${r.mountMs.toFixed(0)} ms, sync ${r.syncMs.toFixed(0)} ms; after the reload mounted in ${again.ms.toFixed(0)} ms`);
     });
 
-    await step('volumes: written and shut down at once: the next box has it (the shutdown waits for the commit)', async () => {
+    await step('volumes: written and shut down at once: the next box has it (the shutdown waits for the commit); with fsBytes, read again after it went from memory; a block of it changed, the commit writes that block', async () => {
       const r = await p.evaluate(async () => {
         const box = window.vbox;
         // Random bytes, deflated as they are committed: longer than the 300 ms a box without volumes is given to stop.
@@ -97,13 +97,29 @@ export default async function ({ page, step, assert, root }) {
         const t0 = performance.now();
         await box.shutdown();
         const ms = performance.now() - t0;
-        const next = await window.boot();
+        // fsBytes counts what of the volume is in memory: the 16 MB read goes over it, and goes when more is read or written.
+        const next = await window.boot({ limits: { fsBytes: 8 << 20 } });
         window.vbox = next;
         await next.mount('/root', window.vol.source('vol-e2e-home', 'e2e-home'));
-        return { sum, ms, after: await window.vol.sh(next, 'md5sum /root/last.bin && cat /root/last.txt') };
+        const after = await window.vol.sh(next, 'md5sum /root/last.bin && cat /root/last.txt');
+        const read = (await next.usage()).box.fsBytes;
+        await window.vol.sh(next, 'head -c 4000000 /dev/zero > /root/zero.bin');
+        const written = (await next.usage()).box.fsBytes;
+        const t1 = performance.now();
+        const again = await window.vol.sh(next, 'md5sum /root/last.bin');
+        const againMs = performance.now() - t1;
+        await window.vol.sh(next, 'dd if=/dev/urandom of=/root/last.bin bs=4096 count=1 seek=1000 conv=notrunc 2>/dev/null');
+        await next.sync();
+        const store = window.vol.store('vol-e2e-home');
+        const newest = JSON.parse(await (await store.get('manifest')).text()).layers.at(-1);
+        return { sum, ms, after, read, written, again, againMs, newest, changed: await window.vol.sh(next, 'md5sum /root/last.bin') };
       });
       assert.equal(r.after, `${r.sum}last\n`);
-      console.log(`     shutdown with a 16 MB file to commit: ${r.ms.toFixed(0)} ms`);
+      assert.equal(r.again, r.sum);
+      assert.ok(r.read <= 8 << 20 && r.written <= 8 << 20, `fsBytes in use: ${r.read} after reading, ${r.written} after writing`);
+      assert.notEqual(r.changed, r.sum);
+      assert.ok(r.newest.stored < 1 << 20, `the commit of a block changed is ${r.newest.stored} bytes`);
+      console.log(`     shutdown with a 16 MB file to commit: ${r.ms.toFixed(0)} ms; read again from the store ${r.againMs.toFixed(0)} ms; a block changed, a layer of ${(r.newest.stored / 1024).toFixed(0)} KiB`);
     });
 
     await step('volumes: a second page of the browser gets EBUSY for the key; the first closed, it mounts it', async () => {

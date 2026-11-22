@@ -30,7 +30,8 @@
 // longer), a commit writes the whole tree as one layer instead. Either way the
 // layers merged go, and files whose contents were there read them from the new
 // one. Files are charged in full wherever their contents are kept
-// (MemFs.chargeImages), against the volume's size and the box's fsBytes.
+// (MemFs.chargeImages), against the volume's size; the box's fsBytes counts
+// what is in memory, and what is stored goes when it is short (VolumeFs).
 
 import { MS_NODEV, MS_NOSUID, MS_RELATIME, S_IFDIR, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
@@ -39,7 +40,7 @@ import type { Kernel } from '../kernel.ts';
 import { mountBusy } from '../sys/mount.ts';
 import { BlobSource, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
 import { byName, checkExtents, contentPiece, entryExtents, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
-import type { Inode } from './inode.ts';
+import type { Inode, StatFs } from './inode.ts';
 import { MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
 import type { Mount } from './vfs.ts';
 
@@ -254,14 +255,51 @@ async function parseManifest(blob: Blob, key: string): Promise<Manifest> {
   return checkManifest(raw, key);
 }
 
-/** A volume's memory filesystem: its last mount gone, the volume writes what is left and lets go (Volume.close). */
+/**
+ * A volume's memory filesystem: its last mount gone, the volume writes what is left and lets go (Volume.close).
+ * The box's quota counts what of it is in memory; when the quota is short, files stored and unchanged since
+ * let go of their contents (MemFile.drop), those used longest ago first, and load them again when used.
+ */
 class VolumeFs extends MemFs {
   onRelease: () => void = () => {};
+  /** Files whose contents are in memory, used longest ago first. */
+  private readonly loaded = new Set<MemFile>();
 
   constructor(host: FsHost) {
     super(host, 'volume');
     this.chargeImages = true;
     this.changeBlock = BLOCK;
+    this.reclaiming(true);
+  }
+
+  used(file: MemFile): void {
+    this.loaded.delete(file);
+    this.loaded.add(file);
+  }
+
+  reclaim(bytes: number, keep?: MemFile): void {
+    // Those that cannot let go now (open, changed since they were stored) go to the end.
+    const later: MemFile[] = [];
+    for (const file of this.loaded) {
+      if (bytes <= 0) break;
+      if (file === keep) continue;
+      const size = file.size;
+      if (file.drop()) bytes -= size;
+      else if (file.isLoaded) later.push(file);
+      this.loaded.delete(file);
+    }
+    for (const file of later) this.loaded.add(file);
+  }
+
+  releaseNode(node: Inode): void {
+    super.releaseNode(node);
+    if (node.nlink === 0) this.loaded.delete(node as MemFile);
+  }
+
+  /** Its own size and what its files hold, wherever they are: the box's quota counts only what is in memory. */
+  statfs(): StatFs {
+    const free = Math.max(0, Math.floor((this.capacityBytes - this.usedBytes) / 4096));
+    return { ...super.statfs(), blocks: Math.ceil(this.capacityBytes / 4096), bfree: free, bavail: free };
   }
 
   release(): void {
@@ -271,6 +309,8 @@ class VolumeFs extends MemFs {
   /** What a memory filesystem gives back for good. */
   releaseCharges(): void {
     super.release();
+    this.loaded.clear();
+    this.reclaiming(false);
   }
 }
 
@@ -644,6 +684,8 @@ export class Volume {
       for (const { file, entry } of landed.written) {
         this.unit(file, entry.s!);
         file.moveSource(mark, imageLoader(at.get(entry)!.map(({ b, offset, size }) => ({ reader: b === undefined ? reader : lower[b], offset, size }))));
+        // Stored now: it may let go of its contents when memory is short.
+        if (file.nlink > 0 && file.isLoaded) this.fs.used(file);
       }
       for (const [from, files] of landed.moving) {
         const parts = imageExtents(from)!;

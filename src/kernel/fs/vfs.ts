@@ -483,8 +483,8 @@ export class Vfs {
         truncated = inode.size > 0;
         inode.truncate(0);
       }
-      const pending = inode.load();
-      if (pending) await pending;
+      // Loaded, then opened at once: contents that went again meanwhile (MemFile.drop) are loaded again.
+      for (let pending = inode.load(); pending; pending = inode.load()) await pending;
     }
     const file = await inode.open(flags, task);
     this.attach(file, path);
@@ -699,10 +699,7 @@ export class Vfs {
     if (inode.isDir) throw new KError(E.ISDIR);
     if (!inode.isRegular) throw new KError(E.INVAL);
     this.mayAccess(inode, cred, W_OK);
-    if (size !== 0) {
-      const pending = inode.load();
-      if (pending) await pending;
-    }
+    if (size !== 0) for (let pending = inode.load(); pending; pending = inode.load()) await pending;
     inode.truncate(size);
   }
 
