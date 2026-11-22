@@ -43,6 +43,12 @@ export class GpuSession {
   private captures = new Map<number, (r: { width: number; height: number; rgba: Uint8Array } | null) => void>();
   private nextCapture = 1;
   private readonly log: (message: string) => void;
+  /**
+   * The canvases handed on to the worker, by surface key, while the session lasts: Firefox 155 stops showing what
+   * a worker draws on a canvas some seconds after the worker it came through lets go of it (a minimal prototype:
+   * blank after 4 s, at once with garbage collected there; kept, it goes on).
+   */
+  readonly canvases = new Map<number, OffscreenCanvas>();
 
   constructor(id: number, proc: Process, port: MessagePort, native: boolean, log: (message: string) => void) {
     this.id = id;
@@ -108,6 +114,8 @@ export class GpuSession {
 
   /** For the display: window surface `key`'s canvas on the page (null: none). */
   canvas(key: number, canvas: OffscreenCanvas | null): void {
+    if (canvas) this.canvases.set(key, canvas);
+    else this.canvases.delete(key);
     this.post({ type: 'canvas', key, canvas }, canvas ? [canvas] : []);
   }
 
@@ -135,6 +143,7 @@ export class GpuSession {
     for (const base of this.rings) loseRing(this.memory.buffer, base);
     for (const done of this.captures.values()) done(null);
     this.captures.clear();
+    this.canvases.clear();
     this.post({ type: 'close' });
   }
 }

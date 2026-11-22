@@ -248,6 +248,23 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.box.shutdown());
     });
 
+    await step('GL frames keep reaching the page for seconds (Firefox stopped showing them a few seconds in, once the kernel let go of the canvas it passed on)', async () => {
+      const p = await open();
+      await start(p, false);
+      await p.evaluate(() => window.g.run('long', '/usr/bin/gles2-demo', []));
+      const w = await windowOf(p, 'gles2-demo');
+      await p.mouse.click(w.x + 10, w.y + 10);
+      // A key every 2 s for 10 s: each background on the page (gles2-demo steps through three).
+      for (let i = 1; i <= 5; i++) {
+        await p.waitForTimeout(2000);
+        await p.keyboard.press('KeyA');
+        await seen(p, [[w.x + 4, w.y + 4]], BACKGROUNDS[i % 3], `the background ${2 * i} s in, after a key`);
+      }
+      await p.evaluate((id) => window.box.display.close(id), w.id);
+      assert.equal(await exited(p, 'long'), 0);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
     await step('GL without a window, on a page whose display is not attached: a pbuffer, ES 2.0 and 3.0; the GPU workers go at exit', async () => {
       const p = await open();
       await p.evaluate(async () => (window.box = await window.g.boot()));

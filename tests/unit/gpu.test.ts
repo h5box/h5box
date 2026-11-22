@@ -1403,6 +1403,30 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
     }
   });
 
+  it('keeps each canvas it hands on to the worker while the session lasts (Firefox stops showing the frames once it is let go)', async () => {
+    const t = kernelGpu();
+    const stand = [new MessageChannel(), new MessageChannel()];
+    try {
+      const p = t.proc(60);
+      const s = await t.gpu.connect(p);
+      // A transferable for the canvas (Node has no OffscreenCanvas).
+      const [a, b] = stand.map((ch) => ch.port1 as unknown as OffscreenCanvas);
+      s.canvas(1, a);
+      s.canvas(2, b);
+      await settle();
+      assert.deepEqual(t.workers[0].heard.filter((m) => m.type === 'canvas').map((m) => (m as Extract<ToGpu, { type: 'canvas' }>).key), [1, 2]);
+      assert.equal(s.canvases.get(1), a);
+      assert.equal(s.canvases.get(2), b);
+      s.canvas(1, null);
+      assert.equal(s.canvases.has(1), false, 'none: let go');
+      t.gpu.release(p);
+      assert.equal(s.canvases.size, 0, 'the session ended');
+    } finally {
+      t.close();
+      for (const ch of stand) (ch.port1.close(), ch.port2.close());
+    }
+  });
+
   it('a worker that never answers: ENODEV after the wait, and the memory stays held (it may still have it)', async (ctx) => {
     ctx.mock.timers.enable({ apis: ['setTimeout'] });
     const t = kernelGpu('silent');
