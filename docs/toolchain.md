@@ -20,7 +20,7 @@ Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolch
 4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
 make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅助程序）、python3、git，以及 meson、ninja（dav1d 只能用
 它们构建）和 pkg-config（FFmpeg 的 configure 靠它找库）；g2 起还有 bison 与 expat 的头文件（`build-wayland.sh`：libxkbcommon 的键表
-解析器、编给构建机的 wayland-scanner）。
+解析器、编给构建机的 wayland-scanner）；g5 起还有 gperf（`build-foot.sh`：fontconfig 的对象名表）。
 
 ### C++
 
@@ -53,7 +53,15 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:g2`
+### 现在的镜像：`h5box-toolchain:g5`
+
+工作站上的标签是 `h5box-toolchain:g5`（id `sha256:8d70da0ba1f6…`，1.7 GB）。它在 g2（下一节）上只改了最后一层：apt 多装 gperf 3.1（fontconfig
+用它生成对象名的哈希表，给 `build-foot.sh`，下文“foot”）。前面各阶段都命中 g2 那次的 BuildKit 缓存，整个构建约 20 秒（apt 那层 14 秒）。
+核对过：两个镜像 `/opt` 下的 3,330 个文件（工具链、sysroot 等）按 sha256 逐个相同，`dpkg` 的清单只多了 gperf 3.1-1build1；同一份 `build-wayland.sh`
+在 g5 上编出的 `wl-client.wasm`、`sdl3-demo.wasm`（链接产物）与 g4 那次在 g2 上编的逐字节相同。已发布的程序、wheel 与两个测试客户不重编；Rust 镜像仍是
+`h5box-toolchain-rust:w12`。
+
+### `h5box-toolchain:g2`
 
 工作站上的标签是 `h5box-toolchain:g2`（id `sha256:53575915b44d…`，1.7 GB）。它在 d7l（下一节）上只改了最后一层：apt 多装 bison
 与 libexpat1-dev（随之装上 m4），给 `build-wayland.sh`（下文“Wayland 客户端栈”）。`/opt` 下的 sysroot、LLVM 与 wali 的工具共 3,302 个文件
@@ -161,7 +169,7 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`、`d7l`、`g2`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`、`d7l`、`g2`、`g5`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -925,6 +933,77 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 静态库：`libwayland-client.a` 72,078，`libwayland-cursor.a` 26,230，`libwayland-egl.a` 1,104，`libxkbcommon.a` 488,830，`libSDL3.a` 2,110,828
 （不用的 `libwayland-server.a` 94,394）。预处理后的 sha256：`wl-client.wasm` `4cb371c0…`，`sdl3-demo.wasm` `07aacc69…`（全文在
 `apps-g4.tgz` 的清单里；第 3 步之二之前的那一版 `d2c5160f…`、`e1dbd1ad…` 在 `apps-g2.tgz` 里）。16 个线程编完整个脚本 18–19 秒（下载的包已在时）。
+
+## foot：终端与它的库
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c \
+  'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-foot.sh out/foot'   # 16 个线程约 20 + 24 秒
+node tools/prepare-wasm.mjs out/foot/foot.wasm demo/apps/foot.wasm -O   # Asyncify（因为 fork）与信号检查，本机 4 核约 82 秒
+node tools/toolchain/foot-data.mjs out/foot demo/apps                    # foot-data.tar.gz；要程序包里有 matplotlib 的 wheel
+```
+
+显示（[display.md](display.md)“foot”）的终端。`build-foot.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：foot 链它的
+libwayland-client、-cursor 与 libxkbcommon，构建时用它的 wayland-scanner 与 Meson；它把那个 `wayland-root` 复制成 `foot-root`，别的库装进去，
+pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，不打补丁。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| foot | 1.28.0（2026-09-02，最新稳定版） | MIT | codeberg.org/dnkl/foot 的发布包（发布页上带 `.sig` 的那份，不是自动生成的归档；签名没核对），`ee73c292…6cf110710` |
+| fcft（foot 的 Meson 子项目） | 3.3.3 | MIT | codeberg.org/dnkl/fcft 的发布包，`bb298772…3816563c` |
+| tllist（子项目） | 1.1.0 | MIT | codeberg.org/dnkl/tllist 的发布包，`a1f0ce0d…a5d1d8767` |
+| wayland-protocols（子项目） | 1.45 | MIT | 同“Wayland 客户端栈”，`4d2b2a9e…7cd41ef0` |
+| pixman | 0.46.4 | MIT | cairographics.org/releases，`a098c339…ebce1239` |
+| FreeType | 2.15.0 | FTL（它是 FTL 或 GPL-2.0 二选一，这里取 FTL） | download.savannah.gnu.org，`93cd47eb…dea1dd5` |
+| Expat | 2.10.0 | MIT | GitHub 的发布包，`c624ba29…01b1bc7f` |
+| fontconfig | 2.18.4 | HPND-sell-variant AND MIT AND MIT-Modern-Variant AND Unicode-TOU（它的 `COPYING`） | gitlab.freedesktop.org 的发布包，`95013637…b2794bee3`（与它发布的 `.sha256sum` 一致） |
+| HarfBuzz、utf8proc（只在 `FOOT_SHAPING=1` 时） | 15.2.0、2.12.0 | MIT-Modern-Variant；MIT（Unicode 数据另有 Unicode 的许可） | GitHub 的发布包与 tag 归档，`e2ec4909…5fe546ba585f12cb`、`f564011d…b9b49ef1dfe1fa25111` |
+| Meson（构建工具，不进产物） | 1.12.1 | Apache-2.0 | 同“Wayland 客户端栈” |
+
+每个包的 sha256 写在脚本开头，`<名字>_VERSION`、`<名字>_SHA256` 可换。`out/foot/versions.txt` 记下各部件的版本、许可、来源、sha256 与各个库和程序的
+字节数，`out/foot/licenses/` 是各部件的许可文件，`terminfo/` 是 foot 的 terminfo，`foot.ini` 是 foot 自带的（每项都注释掉的）配置。
+
+**怎样编的**：
+
+- foot、fcft、tllist、wayland-protocols 用 foot 自己的 Meson 构建，后三个作子项目（它们的目录放进 `subprojects/`，`--force-fallback-for`，
+  `--wrap-mode=nodownload`，不联网）。foot 关掉输入法（盒里没有 `text-input-v3`）、主题、文档、测试、utmp；fcft 关掉 SVG 字形与 HarfBuzz 的
+  塑形。别的库照常用 Meson（pixman、FreeType、fontconfig）或 CMake（Expat、utf8proc）编成静态库。pixman 不带任何 CPU 的 SIMD，FreeType 不带
+  zlib、bzip2、libpng、Brotli、HarfBuzz（读不了 gzip 压缩的、彩色位图的、WOFF2 的字体，这里用不着），fontconfig 不带 iconv 与 NLS、用 Expat 读配置。
+- **构建类型**：Meson 只给 `-Doptimization=2 -Ddebug=false` 时构建类型仍是默认的 `debug`，foot 据此定义 `_DEBUG`：每次启动跑它自己的单元
+  测试（其中一个按名字编瑞典键表，盒里没有 XKB 数据，stderr 里一串 xkbcommon 的错误）。所以给 `--buildtype=release -Doptimization=2`。
+- **FreeType 的 setjmp**：它的光栅化（`smooth`、`raster`）每画一个字形都 `setjmp()`，内存不够时 `longjmp()`。box 的 setjmp 每次经 Asyncify
+  把整个调用栈存一遍，foot 画字的路径也就全要插桩；所以 FreeType 用 WebAssembly 异常编（`-mexception-handling -mllvm -wasm-enable-sjlj
+  -mllvm -wasm-use-legacy-eh`），运行时 `ffmpeg/sjlj.c` 编好放进 `libfreetype.a`（同 libvpx 的做法，见“坑”）。这样 foot 只导入 `fork`、`execve`
+  （起 shell），预处理只为 fork 过 Asyncify；fc-cache 不导入它们，不过 Asyncify。
+- 链接时没有 wasm-ld 的 signature mismatch 警告。同样的源码两次构建，`foot.wasm`、`fc-cache.wasm` 逐字节相同（工作站，sha256
+  `27bf73cf…6983e8`、`9493badf…ce339412a`）。
+
+**HarfBuzz 与 utf8proc 不链**（量过再定的）。fcft 能用 HarfBuzz 给每个字素簇塑形，foot 能用 utf8proc 按字素簇切分（组合字符、表情的连写）。
+带上它们（`FOOT_SHAPING=1`）的 `foot.wasm` 链接产物 3,947,698 字节、预处理后 4,670,658 字节（gzip 1,499,876），比不带的大 1,343,736、
+1,292,742 字节（gzip 多 367,515，32%）。效果上：盒里只有 DejaVu Sans Mono，没有表情和要塑形的文字（CJK 是以后按需的层，gui.md 取舍 6），
+组合字符 foot 不塑形也照样画（先找预组合的字形，没有就叠在前一个字上）。所以不链；以后有了要塑形的字体再开。
+
+**体积**（字节；gzip 是 `-9`）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） |
+| --- | --: | --: | --: |
+| `foot.wasm` | 2,603,962 | 3,377,916 | 1,132,361 |
+| `fc-cache.wasm`（只给 foot-data.mjs 做缓存，不进程序包） | 1,216,492 | — | — |
+
+静态库：`libpixman-1.a` 519,916，`libfreetype.a` 876,180（含 sjlj.o），`libexpat.a` 198,908，`libfontconfig.a` 527,132（`FOOT_SHAPING=1` 时另有
+`libharfbuzz.a` 3,144,204、`libutf8proc.a` 355,474）。预处理：Asyncify（因为 fork）与 5,118 个循环的信号检查，本机 4 核 82 秒。16 个线程编完
+`build-wayland.sh` 与 `build-foot.sh` 共 43–44 秒（下载的包已在时；`FOOT_SHAPING=1` 时 foot 那段 51–54 秒）。
+
+**foot-data.tar.gz**（`foot-data.mjs`，410,083 字节，解开 692,866 字节，sha256 `8e275f22…44f58b75`）：
+
+- 字体：DejaVu Sans Mono 2.35 的常规与粗体（340,240、331,536 字节）与它的 `LICENSE`，取自程序包里 matplotlib 3.11.2 的 wheel（`mpl-data/fonts/ttf/`），
+  与 DejaVu 2.35 的发布包 `dejavu-fonts-ttf-2.35.tar.bz2`（sha256 `f6d79655…6c194d88`）里的逐字节相同，脚本按 sha256 核对。斜体不带（两个斜体
+  共 504,588 字节，gzip 约 30 万字节），由 fontconfig 把正体斜切（`fonts.conf`）。
+- `fonts.conf`、`foot.ini`：`tools/toolchain/foot/` 里的两份，说明在 [display.md](display.md)“foot”。
+- terminfo：foot 的 `foot`、`foot-direct`（构建时用镜像里 ncurses 6.4 的 `tic -x` 编的）。
+- 字体缓存：`/usr/share/fonts` 与 `/usr/share/fonts/dejavu` 各一个（`<md5>-le32d8.cache-12`），`foot-data.mjs` 在 Node 的盒里用 fontconfig 自己的
+  fc-cache 对这些文件（目录日期为 0，同默认的镜像）做的；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
+- 同样的输入，两次做出的包逐字节相同（成员按名字排、属主 0、日期 0）。
 
 ## GNU 用户态与常用工具
 

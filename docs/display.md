@@ -1,12 +1,14 @@
 # 显示：box 里的图形程序
 
-> 状态：图形界面一期第 1、2 步与第 3 步（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是
+> 状态：图形界面一期第 1–3 步与第 4 步之一（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是
 > TypeScript 写的、跑在内核的 Worker 里（Node 下在宿主进程里）；无头时嵌入方列窗口、取 PNG、注入键鼠。只认 `wl_shm`（软件绘制）的
 > 客户端，GL/WebGPU 是二、三期。第 2 步：键盘做全（XKB 键表、修饰键、`repeat_info`），真实的客户端库连得上：libwayland-client 写的
 > C 程序与 SDL3（Wayland 驱动、软件渲染、libxkbcommon），见“真实的客户端”。第 3 步之一：**接到页面上**（`attach`），每个窗口一块
 > canvas，人用键鼠操作，见“页面上的屏幕”。第 3 步之二：**窗口管理**进合成器（叠放与激活、移动、缩放、最大化、最小化、全屏，无头与页面
 > 共用），页面上的**默认外壳**（窗口框与面板，可关掉自己画），**文本剪贴板**（盒里程序之间、嵌入方、系统剪贴板），见“窗口管理”
-> “默认外壳”“剪贴板”。弹出菜单、子表面、光标形状、分数缩放是第 4 步。
+> “默认外壳”“剪贴板”。第 2 步之余：**foot**（终端）在 box 里、页面上能用，合成器为它加了**子表面**、**输入区域**与
+> **光标**（客户的图与 `wp_cursor_shape_v1`，页面上是 CSS 的光标；这些原是第 4 步的），见“子表面与光标”“foot：终端”。
+> 弹出菜单、分数缩放仍是第 4 步。
 
 ## 用法
 
@@ -77,7 +79,8 @@ await box.display.detach();                                   // 取下来，回
   映射没了且文件里没有）就按 `wl_shm.error.invalid_fd`（“error accessing SHM buffer”）断开那个客户，同 libwayland。
 - **帧回调**：无头时没有人在看，所以每秒只发 `frameRate` 次：每个节拍把所有挂着的 `wl_surface.frame` 一起回答，没有挂着的就不设定时器。
   盒里的动画因此每秒只画 10 帧，不空转。接到页面上、页面可见时跟页面的帧（见“页面上的屏幕”）。`wl_display.sync` 立即回答。
-- **输入**：与页面上的真实输入走同一个函数：指针落在最上面的、包含该点的表面上，换表面时发 `leave`/`enter`，同一表面内发
+- **输入**：与页面上的真实输入走同一个函数：指针落在最上面的、包含该点的表面上（子表面也算，只看输入区域里，见“子表面与
+  光标”），换表面时发 `leave`/`enter`，同一表面内发
   `motion`，每组事件后跟 `wl_pointer.frame`；按下按钮还会把键盘焦点给那个窗口。按钮按着时指针留在按下的那个表面上（隐式抓取，同
   Weston）：移出它也照发 `motion`（坐标可以在表面外、为负），全部松开后才按指针所在重新算 `leave`/`enter`。按钮与键一样成对：已按下的
   再按下、没按下的松开都不发事件。滚轮发 `axis_source(wheel)`、`axis_discrete`（格数）
@@ -120,6 +123,45 @@ await box.display.detach();                                   // 取下来，回
 - **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
   的 JSON，变了才发。frame 模式下事件照常到嵌入页。
 
+## 子表面与光标
+
+foot 要的（第 2 步之余；原是第 4 步的一部分）。都在合成器里（`src/display/display.ts`），无头与页面上是同一份代码。
+
+- **子表面**（`wl_subcompositor` 1、`wl_subsurface` 1）：`get_subsurface` 让一个还没有角色的表面成为另一个表面的子表面，放在兄弟们
+  最上面。位置（`set_position`）与上下次序（`place_above`、`place_below`，对象只能是兄弟或父表面）属于父表面的待用状态，随父表面
+  下一次 `commit` 生效。同步（默认）的子表面自己的 `commit` 先攒着（多次的合在一起，帧回调都留着），父表面 `commit` 时一起生效；
+  `set_desync` 之后自己的 `commit` 当即生效，攒着的也当即生效；它在同步的子表面里时仍按同步算（同规范）。子表面可以再有子表面。
+  `wl_subsurface.destroy` 立即把它从父表面拿下；父表面没了，它不再显示（对象还在，请求不起作用）。错误：表面已有角色或已是子表面
+  `bad_surface`，父表面是它自己或它的子孙 `bad_parent`，`place_above`/`below` 的对象不是兄弟或父表面 `wl_subsurface.bad_surface`。
+- **窗口是一棵表面树**：截图、指针的命中、页面上的 canvas 都按“父表面与子表面，自下而上”；窗口没设 `set_window_geometry` 时，
+  几何是表面与所有子表面的外框。表面的状态分三份：待用（请求改的）、攒着（同步的子表面已提交、等父表面的）、生效。
+- **输入区域**（`wl_region` 的 `add`、`subtract`，`wl_surface.set_input_region`）：随 `commit` 生效，不设或给 null 是整个表面。
+  指针只落在输入区域里，区域外的落到下面的表面（同一窗口的父表面，或别的窗口）。foot 的子表面（叠层等；它自绘的窗口框除外，这里
+  不用）都设空的输入区域，指针穿过它们落到网格上。`set_opaque_region` 仍只接受。
+- **光标**：`wl_pointer.set_cursor`（客户拿一个表面作光标，附上的缓冲就是图，`x`、`y` 是热点；之后 `attach` 的偏移把热点往回挪，同规范）
+  与 `wp_cursor_shape_manager_v1` 第 1 版（`get_pointer` 得到的设备 `set_shape`：第 1 版的 34 个形状，名字就是 CSS 的光标名，`default`
+  到 `zoom-out`；之外是 `invalid_shape`；`get_tablet_tool_v2` 接受，没有数位板，不起作用）。只认指针此刻所在的那个客户的请求，且
+  `serial` 不早于合成器最后发给它的 `enter`，早的不理（同 Weston：foot 用按钮事件的 serial 设形状）。表面为空或光标表面没有缓冲：
+  隐藏光标。指针到了别的客户的表面上、或不在任何表面上（窗口框、空处），回到默认的箭头，直到那个客户再设。拿已有别的角色的
+  表面作光标是 `wl_pointer.error.role`。无头时只记下（截图里没有光标，同以前）。
+
+**页面上的光标**（屏幕元素的 CSS `cursor`；窗口框上仍是外壳的缩放光标）：
+
+- 形状直接用 CSS 的光标名，由浏览器按系统的光标主题画，高分屏不糊。
+- 客户自己的图：合成器把那块缓冲转成直通的 RGBA 交给页面（光标变了才发，同一张图不重发），页面画进一块 canvas、取 PNG 的 `data:`
+  URL，设成 `image-set(url(data:…) <缩放>x) <热点 x> <热点 y>, default`（热点按单位取整）。`image-set` 的分辨率是客户的
+  `buffer_scale`，所以交 2 倍缓冲的光标在 DPR 2 下是逐像素的。
+- 这样选的依据（最小原型，工作站上 Playwright 的三种浏览器，DPR 1 与 2，页面与跨源 frame，各两轮，结果一致）：`cursor` 里的
+  `url(data:…)`、`url(blob:…)`、`image-set(…)` 与 `-webkit-image-set(…)` 三家都认（计算值里留着）；从像素到设好光标，24×24 的
+  0.02–0.5 ms，256×256 的 Chromium 0.2 ms、Firefox 0.1 ms、WebKit 1.4–2.8 ms。frame 的 CSP（`default-src 'self'`）拦下 `data:` 与
+  `blob:` 的图（每种都有违规报告），所以 `framePolicy` 加了 `img-src 'self' data:`（不加 `blob:`），加了之后没有违规。另一条路是页面画一个
+  跟着指针走的元素（软件光标）：不受 CSP 管，但每次移动都要挪它、比系统光标晚一帧，不选。Firefox 的 frame 在原型里没起来（无头的
+  Firefox 里原型的跨源 frame 没就绪），那一格由浏览器步骤补：Firefox 在页面里核对了，frame 里 Playwright 的 Firefox 不送指针事件，没核对。
+- **嵌入页的 CSP**（不用 frame 时，屏幕在嵌入页的文档里）：客户的图要 `img-src`（没有时 `default-src`）放行 `data:`。不放行时那一张图被拦
+  （一条违规报告），按 CSS 的规则用列表里的 `default`；形状不受影响。
+- **没核对的**：浏览器真的把光标画了出来——无头浏览器的截图里没有光标，浏览器步骤只能读计算后的 `cursor`；浏览器对光标图大小的上限
+  （MDN：Chromium 与 Firefox 不用大于 128×128 的图，建议 32×32 以内；没实测）。foot 只用形状；libwayland-cursor 自带的箭头 24 像素上下。
+
 ## 页面上的屏幕
 
 `box.display.attach(container)` 把显示接到页面上（第 3 步之一）。与 gui.md 原方案不同的地方及其依据见 [gui.md](gui.md)
@@ -134,13 +176,14 @@ await box.display.detach();                                   // 取下来，回
 - 容器里放一个元素，里面是它自己的 shadow root（open）：屏幕、窗口的 canvas 与外壳都在里面，样式用 `adoptedStyleSheets`（构造的
   样式表，CSP 不管它；`<style>` 元素在 frame 的 `default-src 'self'` 下会被拦，三种浏览器实测），`:host { all: initial }` 挡住嵌入页继承
   下来的字体等，嵌入页的选择器进不来，里面的样式也出不去。
-- 每个映射着的顶层窗口一块 `<canvas>`：绝对定位在窗口表面的左上角，CSS 大小是表面的单位数，叠放用 `z-index`（自下而上第 i 个是
-  2i + 2，它的窗口框 2i + 1，屏幕元素自成层叠上下文）；`transferControlToOffscreen` 交给画师，用 2D 上下文画，由浏览器合成。最小化的
-  窗口 canvas 隐藏；窗口没了，canvas 也拿走。移动窗口只改 canvas 的位置，不重画。屏幕元素在 `h5boxLayouts` 记最近 64 次布局的时刻与用时（量数字用）。
+- 每个映射着的顶层窗口一个元素：绝对定位在窗口表面的左上角，叠放用 `z-index`（自下而上第 i 个是 2i + 2，它的窗口框 2i + 1，屏幕元素
+  自成层叠上下文）；里面它的表面与有内容的子表面各一块 `<canvas>`，按表面的次序，位置相对窗口的表面，CSS 大小是表面的单位数；
+  `transferControlToOffscreen` 交给画师，用 2D 上下文画，由浏览器合成。最小化的窗口元素隐藏；窗口或子表面没了，canvas 也拿走。移动
+  窗口只改元素的位置，不重画。屏幕元素在 `h5boxLayouts` 记最近 64 次布局的时刻与用时（量数字用）。
 - 像素：有新内容的 commit，合成器向内核要那块缓冲在客户内存里的视图（`DisplayHost.lend`：SharedArrayBuffer 上的 `Uint8Array`，
   postMessage 共享它而不拷贝），画师读一遍，转成 RGBA（BGRA → RGBA、预乘 → 直通、X → 不透明；`src/display/pixels.ts`）放进一块
   ImageData，`putImageData` 进 canvas，然后说画完。合成器等画完才可能发 `release`（这块已被别的缓冲取代时），所以客户两块缓冲轮换时
-  不会在画师读的时候改它。整块上传，不按 damage（量过，够用，见“数字”）。一个窗口同时只有一帧在画：画师还没画完时客户又提交的，只记下“有新内容”，画完再画那时窗口显示的那一帧（中间的帧不画），所以客户不等帧回调、提交得再快，绘制消息也不排队（走拷贝的退路时也只有一份拷贝在途）。画师读的时候客户可能已经退出：那个进程的内存在画完之前不回
+  不会在画师读的时候改它。整块上传，不按 damage（量过，够用，见“数字”）。一个表面同时只有一帧在画：画师还没画完时客户又提交的，只记下“有新内容”，画完再画那时表面显示的那一帧（中间的帧不画），所以客户不等帧回调、提交得再快，绘制消息也不排队（走拷贝的退路时也只有一份拷贝在途）。画师读的时候客户可能已经退出：那个进程的内存在画完之前不回
   内存池给别的进程（`Mm.hold`）；取下来时还没画完的，那块内存就不再回池子（等垃圾回收）。
 - Firefox 155 偶尔读不出这条带共享内存的消息（画师那边是 `messageerror`）：工作站上跑过这一步的 15 轮里 5 轮，都是取下来再接上之后
   新画师收到的第一条，多在整轮回归时。画师把它告诉合成器，合成器把还没画完的绘制再发一遍，这回像素拷一份交过去（不共享），这个页面此后都发拷贝：
@@ -177,7 +220,7 @@ commit 不上传。
   Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
   Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
   Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
-  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V、Shift+Insert）
+  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert）
   不 `preventDefault`，按下先留着，等浏览器随之发的 `paste` 交了文本再送（见“剪贴板”）。焦点在外壳的按钮上时，键归按钮（Enter、空格
   按下它），不送到程序。
 - 右键的 `contextmenu` 被拦下（右键给程序）。
@@ -196,14 +239,13 @@ commit 不上传。
 - 外壳也在 frame 的文档里（`shell.js` 从 frame 的源上取，`script-src 'self'`），frame 的 iframe 铺满容器，面板在它底部。
 - 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，没有指针锁与全屏）与 `allow`（只有
   `cross-origin-isolated`，没有剪贴板等权限）不变（剪贴板不靠权限，见“剪贴板”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
-  frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）不用改：`screen.js`
-  走 `script-src 'self'`，画师走 `worker-src blob:`。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
+  frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）：`screen.js`
+  走 `script-src 'self'`，画师走 `worker-src blob:`；只为客户画的光标多放行了 `data:` 的图（`img-src 'self' data:`，见“子表面与光标”）。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
   自己；要防的是别的站点嵌入 frame.html（它会在 frame 的源上起自己的 box，碰到这个源的存储）与别的站点嵌入嵌入页：前者由部署方给
   frame.html 加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`（项目的静态服务器没加），后者是嵌入页自己的 `frame-ancestors`
   或 `X-Frame-Options`。窗口里的像素是盒里程序画的，可以仿任何界面（假的登录框）：嵌入方宜让人看得出这是 box 里的画面。
 
-**限制**：没有光标形状（页面的默认光标，窗口框上是外壳的缩放光标；客户的 `set_cursor` 只记角色），没有弹出菜单、子表面（同无头，见
-“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、编码，不从 canvas 取，所以只有窗口的内容，没有外壳画的框与面板。
+**限制**：没有弹出菜单（同无头，见“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、编码，不从 canvas 取，所以只有窗口的内容，没有外壳画的框与面板。
 
 ## 默认外壳
 
@@ -244,13 +286,17 @@ commit 不上传。
 
 **页面上**（`attach` 的 `clipboard`，默认开）：
 
-- **系统 → 盒里**：焦点在屏幕上时按粘贴的键，浏览器随之发 `paste`（Chromium 发到屏幕元素，Firefox、WebKit 发到文档：屏幕不可编辑），
-  页面在里面同步读 `clipboardData` 的文本（不要权限，没有弹窗），先把它设成盒里的选区，再送留着的那个键，所以程序看到 Ctrl+V 时选区已经是
+- **系统 → 盒里**：焦点在屏幕上时按粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert），浏览器随之发 `paste`（发到屏幕元素或文档，
+  各家不同），页面在里面同步读 `clipboardData` 的文本（不要权限，没有弹窗），先把它设成盒里的选区，再送留着的那个键，所以程序看到 Ctrl+V 时选区已经是
   它。系统剪贴板的文本与页面上次看到（或写进去）的相同时不覆盖盒里的选区：盒里复制的文本没能进系统剪贴板（见下）时，盒里的粘贴仍得到它。
 - **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在屏幕有键盘焦点、人的手势还算数时
   （`navigator.userActivation.isActive`）写进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
   writeText`。手势过了就不写（文本只是盒里的选区）。程序是在人按键、点击之后复制的（Ctrl+C、菜单），从按下到写入是几个往返（几毫秒到几十
   毫秒），在手势的时限内。
+- **粘贴的键按下的那一刻屏幕元素可编辑**（`contenteditable`，送出留着的键时去掉）：Firefox 155 对不可编辑的焦点只在 Ctrl+V 时发
+  `paste`，Ctrl+Shift+V 与 Shift+Insert 不发（盒里的程序收到键时选区还是旧的；foot 用的正是这两个）。可编辑时三家三个键都发，`paste`
+  被拦下，什么也不插入。最小原型（工作站，三种浏览器，与屏幕同样的样式、里面有 canvas）：可编辑时三个键都来 `paste`、焦点不动、
+  没有 `input` 事件、元素的内容不变；另试过把焦点临时交给一个隐藏的 textarea，也行，但屏幕会失焦（按下的键与按钮随之全松开），不选。
 - 这样选的依据（最小原型，三种浏览器，页面与跨源 frame 各一，无头，工作站，各两轮一致）：`execCommand('copy')` 在按键后 0、30、300 ms
   三家都写进了（Chromium、Firefox 到 2 s 也行，6 s 不行；WebKit 2 s 已不行）；`navigator.clipboard.writeText` 在 Firefox、WebKit 到 2 s
   都行，Chromium（Playwright 的无头）在页面里被拒（“Write permission denied”，没有授权），在跨源 frame 里被权限策略拦（iframe 的 `allow`
@@ -287,17 +333,19 @@ commit 不上传。
 
 | 全局 | 版本 | 做了什么 |
 | --- | --- | --- |
-| `wl_compositor` | 4 | `create_surface`、`create_region` |
-| `wl_surface` | 4 | `attach`、`commit`、`frame`、`set_buffer_scale`（< 1 是 `invalid_scale`）；`damage`、`damage_buffer` 在页面上表示有新内容（整块上传），截图总是读整块缓冲 |
+| `wl_compositor`、`wl_region` | 4、1 | `create_surface`、`create_region`；`add`、`subtract`（输入区域，见“子表面与光标”） |
+| `wl_surface` | 4 | `attach`、`commit`、`frame`、`set_buffer_scale`（< 1 是 `invalid_scale`）、`set_input_region`；`damage`、`damage_buffer` 在页面上表示有新内容（整块上传），截图总是读整块缓冲 |
+| `wl_subcompositor`、`wl_subsurface` | 1 | `get_subsurface`、`set_position`、`place_above`、`place_below`、`set_sync`、`set_desync`（`bad_surface`、`bad_parent`），见“子表面与光标” |
 | `wl_shm`、`wl_shm_pool`、`wl_buffer` | 1 | ARGB8888（预乘透明度）与 XRGB8888；池子可以变大、不能变小（`invalid_stride`） |
-| `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor` 记下光标的角色，不画光标；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
+| `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor`：客户的光标图与热点（页面上是 CSS 的光标）；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
 | `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz，页面上 60 Hz）、`scale`、`done`，输出变了（接上、取下、容器或缩放变了）重发一遍；映射时对窗口的表面发 `enter` |
 | `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 1 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理” |
 | `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；拖放不做（`start_drag` 的源立刻 `cancelled`） |
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
+| `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
 
-**接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_input_region`（点中与否按整个表面）、`set_buffer_transform`
-（0–7 之外是 `invalid_transform`，之内照常显示不旋转）、`attach` 的偏移；`wl_region` 的内容；`xdg_toplevel` 的 `set_parent`、
+**接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
+显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
 `show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
 
 **不做的，客户用到时**：
@@ -306,12 +354,13 @@ commit 不上传。
 | --- | --- |
 | 弹出菜单（`xdg_wm_base.create_positioner`、`xdg_surface.get_popup`） | `wl_display.error`，`implementation`（“popups are not supported”），断开 |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
-| 子表面（`wl_subcompositor`）、`wp_viewporter`、分数缩放、光标形状、输入法、相对指针、主选区（中键粘贴） | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开） |
+| `wp_viewporter`、分数缩放、输入法（`text-input`）、相对指针、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
 | 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
-协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml` 与
-`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml` 手写，只含用到的接口与上表的版本，保留三份文件的版权与许可声明（MIT）。
+协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
+`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml` 与 `staging/cursor-shape/cursor-shape-v1.xml` 手写，只含用到的接口与上表的版本，
+保留四份文件的版权与许可声明（MIT）。
 
 ## 真实的客户端
 
@@ -355,6 +404,72 @@ commit 不上传。
 - **用时**（从起进程到第一帧交给合成器）：本机 4 核、Node 下 `wl-client` 映射窗口约 90 ms，`sdl3-demo` 印出第一帧 71–96 ms；本机
   Chromium 153 的演示页里 `sdl3-demo` 121–142 ms（页面模式）、121–165 ms（frame 模式）；工作站的回归（各道同时跑，一轮）：Node 73 ms，
   Chromium 182 / 186 ms，Firefox 155 160 / 106 ms（页面 / frame），WebKit 26.6 60 / 61 ms（只作记录）。`89-display.mjs` 每次打印这个数。
+
+## foot：终端
+
+第 2 步之余。foot 1.28.0（MIT），只讲 Wayland 的终端；怎样编、带哪些库与它们的许可见 [toolchain.md](toolchain.md)“foot”。
+
+**怎样用**：不在演示镜像里，也不在 mkrootfs“程序包里每个文件”的镜像里（`NAMED_ONLY`，`tools/mkrootfs.mjs`），`--programs` 点名时
+才进，连同它要的 `foot-data.tar.gz`（解在 `/`）：
+
+```sh
+node tools/mkrootfs.mjs out/foot.h5img --apps demo/apps --programs busybox,bash,vim,foot
+```
+
+```ts
+await box.display.enable();
+await box.display.attach(el);
+box.run('/usr/bin/foot', ['bash']);   // 不给命令时跑 $SHELL（没有就是 passwd 里的）；foot vim 文件这样跑别的程序
+```
+
+窗口 80×24 格，DejaVu Sans Mono 11 磅（缩放 1 时一格 9×18 像素，窗口 720×432）；缩放 2 时 foot 交 2 倍的缓冲，字不由浏览器放大。
+
+**数据包里的文件**（`foot-data.tar.gz`，410,083 字节，解开 692,866 字节；怎样做的见 toolchain.md）：
+
+| 路径 | 是什么 |
+| --- | --- |
+| `/usr/share/fonts/dejavu/` | DejaVu Sans Mono 2.35 的常规、粗体（340,240、331,536 字节）与 `LICENSE`：取自程序包里 matplotlib 的 wheel，与 DejaVu 的发布包逐字节相同。斜体不带，由 fontconfig 把正体斜切 |
+| `/etc/fonts/fonts.conf` | 字体目录（`/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`）、缓存目录，`monospace`、`sans-serif`、`serif` 都是 DejaVu Sans Mono，灰度抗锯齿、轻微 hinting |
+| `/var/cache/fontconfig/` | `/usr/share/fonts` 与它下面 `dejavu/` 的缓存（128 与 4,832 字节），按目录日期 0 做的：默认的镜像里 foot 起动时不读字体目录、不写缓存（集成测试核对）。镜像的日期不是 0 时缓存对不上，fontconfig 重读这两个字体、写新的缓存，本机量过起动用时的差别在噪声以内，mkrootfs 不为它特殊处理 |
+| `/usr/share/terminfo/f/foot`、`foot-direct` | foot 自己的 terminfo |
+| `/etc/xdg/foot/foot.ini` | 只写与 foot 默认不同的（有 `~/.config/foot/foot.ini` 时读它）：`font=monospace:size=11`、`initial-window-size-chars=80x24`、`workers=0`、`selection-target=clipboard`，复制另认 Ctrl+Insert、粘贴另认 Shift+Insert，`primary-paste=none` |
+
+**取舍**：
+
+- **TERM=foot**（foot 的默认），不用 `xterm-256color`：foot 的 terminfo 说的就是它真有的能力（真彩色、括号粘贴、同步更新等），
+  `xterm-256color` 会让程序用到 foot 没有的或少用它有的。盒里 `tput colors` 是 256，`ls --color`、vim、bash 的行编辑照常。
+- **渲染不起线程**（`workers=0`）：foot 默认按 CPU 数起渲染线程，box 里每个都是一个 Worker。Node 里量（本机 4 核，cat 1 MB 时 foot
+  自己的渲染计时）：0 个时每帧渲染中位 5.7 ms，4 个时 3.4 ms，但起动多约 100 ms、多 4 个线程；页面一帧 16.7 ms，5.7 ms 够用。
+- **只带常规与粗体**、不带 HarfBuzz 与 utf8proc（toolchain.md 有量的数）；**选中即进剪贴板**：没有主选区。
+- **Ctrl+Insert、Shift+Insert**：浏览器可能把 Ctrl+Shift+C 留给开发者工具（Chromium 有开发者工具时是“选取元素”；无头里没法核对），
+  Ctrl+Insert 没有浏览器占；Shift+Insert 粘贴剪贴板。
+
+**能做的**（集成测试无头核对一遍，浏览器步骤在页面与 frame 里用真的键鼠再核对）：bash 里打字跑命令，`ls --color` 的颜色，vim 全屏
+编辑、存盘；拖窗口框的角或 `update()` 改大小，foot 按整格取大小、`TIOCSWINSZ`，shell 收到 SIGWINCH、`stty size` 是新的行列（foot 等
+大小停住 100 ms 才告诉 shell，`resize-delay-ms`）；滚轮翻回滚再回底；鼠标选中即进盒里的剪贴板，页面上同时进系统剪贴板，Ctrl+Shift+C、
+Ctrl+Insert 再放一次，Ctrl+Shift+V、Shift+Insert 粘贴系统剪贴板的文本（见“剪贴板”）；光标在网格上是 `text`；关窗（框上的关闭或
+`close()`）时 foot 退出、关掉 pty 的主端，内核挂断终端，shell 收到 SIGHUP（与 SIGCONT）。交互的 bash 这时读到 EOF 先退出、不跑它的
+HUP trap——原生 Linux 上同样（用同样的步骤核对过），所以测试里等 SIGHUP 的是 `exec sh -c 'trap … HUP; …'`。
+
+**做不到的、退路**（foot 起动时在 stderr 报的几行 warn 就是前四条）：
+
+- 组合键（死键）：盒里没有 `/usr/share/X11/locale` 的组合键表（同 SDL3，见“真实的客户端”）。
+- 主选区（中键粘贴）：合成器没有 `zwp_primary_selection_device_manager_v1`；中键不粘贴。
+- `bell.urgent`：没有 `xdg_activation_v1`，foot 改为把窗口的边染红（这个选项默认不开）。
+- 分数缩放：没有 `wp_fractional_scale_v1`；DPR 1.25、1.5 时按取整的缩放画、由浏览器缩放，同别的程序。没有 `xdg-toplevel-icon`，不影响。
+- 输入法：编时关掉了（盒里没有 `text-input-v3`），中日韩文字打不进去；CJK 字体也没有（gui.md 取舍 6）。
+- 页面上 foot 有时报 “compositor is not releasing buffers immediately”：页面上要等画师画完才放回缓冲（“页面上的屏幕”），foot 因此多开
+  一块；帧率见“数字”。
+- 浏览器拦下的组合键到不了 foot：Chromium、Firefox 的 Ctrl+W（bash 里删前一个词、vim 的窗口命令）、Ctrl+N、Ctrl+T 等（见“页面上的屏幕”的
+  输入；没有实测，无头浏览器不执行它们）。
+- 没试：foot 的链接模式（要 `xdg-open`，盒里没有）、`footclient`/服务模式（没编）。
+
+**内核**：没撞到缺口，没加 kcall。跟踪（`boot({ trace: true })`）里起动、打字、vim、`tput`、cat、改大小、复制粘贴、滚动、关窗，失败的
+调用只有预期的：找用户配置与组合键表的 `ENOENT`、对不是终端的描述符 `ioctl` 得 `ENOTTY`、把信号复位成默认时对 SIGKILL 与 SIGSTOP 的
+`sigaction` 得 `EINVAL`、会话首进程 `setpgid` 得 `EPERM`，都同 Linux；内核日志没有 “unimplemented”（集成测试核对没有警告）。
+foot 用到的都已有：`memfd_create`（带 `MFD_NOEXEC_SEAL`）与封印、共享映射的缓冲池、pty（`posix_openpt` 一套）、fork 加 execve 起
+shell、`TIOCSWINSZ`、pty 挂断时的 SIGHUP 与 SIGCONT。foot 在 64 位上靠 `fallocate` 打洞把滚动做成移动缓冲的偏移，32 位上不这样做，
+所以没用到。
 
 ## 内核里的部分
 
@@ -404,6 +519,8 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
 | 缓冲与输出的边长 | 8192 | 缓冲：`invalid_stride`；`enable()`：`EINVAL` |
 
 - 合成器读客户内存只经内核核对过的映射记录，范围越界就当读不到（断开那个客户）；它拿到的是只读的视图，不往客户内存里写。
+- 客户画的光标只在指针在它的表面上时显示，离开即回到默认的；它可以是任何图（假的箭头、文字）。页面上它是 `data:` 的图，不发请求；
+  frame 的 CSP 为此多放行 `img-src 'self' data:`（frame 文档里只有 h5box 自己的脚本，盒里的东西进不了它的 DOM）。
 - 套接字在 `/run/user/0/wayland-0`（目录 0700，属 root）：box 里的程序默认都是 root；以别的用户跑的程序连不上，要的话由嵌入方
   自己改权限。客户之间互相看不到：拿不到别人的缓冲、截不了图、发不了输入；截图与输入只来自嵌入方。
 
@@ -445,6 +562,17 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   读到、`repeat_info`、指针与键盘事件连同 Shift、Caps Lock 引起的 `modifiers`、关窗；它违反协议时收到的错误；`sdl3-demo` 的第一帧与
   像素、鼠标、滚轮、键与文本（“a”“A”“!”）、关窗后退出；最后核对没有窗口、计数回到原样、内核日志里没有警告。
   `tests/integration/gaps.test.ts` 跑 `tests/programs/memfd.c`。
+- 子表面、光标与 foot（第 2 步之余），单元 `display.test.ts`：子表面的显示与上下次序、同步（攒着的 commit 等父表面）与不同步、销毁、
+  输入区域的命中、`bad_surface`、`bad_parent` 与子表面的 `bad_surface`、页面上每个表面一块 canvas 与按表面的绘制、客户的光标图（热点、
+  `attach` 的偏移）、形状、隐藏、到了别的客户回到默认、`serial` 早于 `enter` 的不认而晚于它的认；改之前五条都败。`frame.test.ts` 核对 frame
+  的 CSP 多了 `img-src 'self' data:`；`rootfs.test.ts` 核对默认的镜像里没有 foot、点名时带上数据包、缺数据包时报错（改之前败）。集成
+  `display.test.ts` 的 foot 一组（程序包里没有 foot 或它的数据包时整组跳过并写明）：一个点名 busybox、bash、foot 的镜像里无头起 foot 跑 bash，
+  窗口与提示符、不读字体目录不写缓存，经 `input()` 打命令、字画在对应的行，`update()` 改大小后的 `stty size` 与 SIGWINCH，`writeClipboard`
+  的文本经 Ctrl+Shift+V、Shift+Insert 粘进 shell，鼠标选中的字由 `readClipboard` 读到，滚轮翻回滚再回底，关窗后 foot 退出、shell 收到
+  SIGHUP，内核日志没有警告；Python 客户的 `--cursor` 设自己的光标图。浏览器 `tests/e2e/steps/92-display-foot.mjs`（一个点名 foot 的镜像，
+  名字每轮不同，跑完即删）：页面与 frame 里用真的键鼠做上面那些（光标读屏幕元素计算后的 `cursor`：网格上 `text`，Python 客户的图是
+  `data:` 的 `image-set`，frame 的 CSP 放行它；Ctrl+Shift+C、Ctrl+Insert 复制后 textarea 的 Ctrl+V 得到选中的字），DPR 2 下页面的设备
+  像素与 `screenshot()` 逐像素相同，最后打印“数字”里的那些；Playwright 的 Firefox 不往跨源 frame 送输入、没有 DPR 2，那几步带原因跳过。
 - 浏览器 `tests/e2e/steps/89-display.mjs`：演示页里自起的 box 与 frame 模式的 box 各一次，同一个 Python 客户端；PNG 在页面里用
   `createImageBitmap` 解码、从 2D 的 OffscreenCanvas 读回，核对大小与像素，再做输入的往返与关窗；有 `sdl3-demo` 时再起它，核对它的
   帧、一次点击与 Shift+A 的文本往返、关窗。
@@ -565,12 +693,41 @@ rAF 定节奏。各段是显示 Worker 记下的最近 60 帧的中位数（`sel
 Python 客户每个大小要几百毫秒（它在 Python 里一行行填像素），量过不作数。本机 Chromium：`attach()` 到外壳可用 21–34 ms，拖动每秒
 58–59 个布局、每个 0.06–0.07 ms，交互缩放每秒 55 个。
 
+**子表面、光标与 foot 的体积**（同上的口径；之前是 0e74f4c）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js`、`kernel.worker.js`、`process.worker.js`、`lite.js` | | | 0（逐字节不变） |
+| `shell.js`（按需） | 6 283 / 2 521 | 6 283 / 2 520 | 0 / −1（只是压缩时几个局部变量换了名：它带进的 `screen.ts` 变了） |
+| `display.js`（按需） | 49 577 / 17 796 | 56 533 / 20 135 | +6 956 / +2 339（子表面、输入区域、光标与 34 个形状名） |
+| `screen.js`（按需） | 8 548 / 3 682 | 9 407 / 4 013 | +859 / +331（每个表面一块 canvas、光标、粘贴的键可编辑） |
+| `display.worker.js`（按需） | 2 187 / 1 111 | 2 222 / 1 117 | +35 / +6（按表面画、记下放进 canvas 的时刻） |
+| `frame.js` | 14 992 / 6 437 | 15 015 / 6 447 | +23 / +10（`img-src 'self' data:`） |
+
+foot 本身（程序包里，用到才下载）：`foot.wasm` 3,377,916 字节（gzip `-9` 1,132,361；浏览器步骤打印的是 Node 的 zlib 第 9 级，1,140,017），`foot-data.tar.gz` 410,083 字节（解开 692,866：
+两个字体 671,776、字体缓存 4,960、terminfo、两份配置与许可）；程序包 `apps-g5.tgz` 比 `apps-g4.tgz` 大 1,543,192 字节（96,806,094 →
+98,349,286）。带上 HarfBuzz 与 utf8proc 的话 `foot.wasm` 是 4,670,658 字节（gzip 1,499,876），没带（toolchain.md“foot”）。
+
+**foot 的用时与内存**（`92-display-foot.mjs` 打印；1 MB 是 16,384 行、1,015,808 字节；“按键到出帧”是 Playwright 按下一个键到含它的那一帧
+放进 canvas 之后页面的下一帧，15 次的中位数与范围；内存是 `box.usage()` 里进程的内存，对照的 `sdl3-demo` 开 640×400 的窗口）：
+
+| 项 | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
+| --- | --: | --: | --: |
+| 起 foot 到第一帧放进 canvas | 579、360、406 ms | 452、355 ms | 236、292、249 ms |
+| `cat` 1 MB：用时，其间画的帧（每秒） | 243–322 ms，10–13 帧（34–53） | 252、303 ms，9、13 帧（36、43） | 196–231 ms，10–12 帧（47–52） |
+| 按键到出帧（各轮的中位；括号里是各轮全部按键的范围） | 4.6–13.1 ms（3.7–24.3） | 20.7、13.5 ms（7.4–36.6） | 8.4–10.4 ms（6.8–15.1） |
+| 内存：foot、`sdl3-demo` | 8 MiB、5 MiB | 8 MiB、5 MiB | 8 MiB、5 MiB |
+
+工作站的回归（各道同时跑；Chromium、WebKit 三轮，Firefox 两轮：另一轮里这一步因测试自己的问题没走到）。本机（4 核）Chromium 九轮：
+第一帧 452–539 ms，cat 204–280 ms、9–11 帧（每秒 38–44），按键到出帧中位 6.2–7.0 ms。Node（本机，集成测试）：起 foot 到窗口映射 484–526 ms，到提示符画好 599–634 ms。cat 时 foot 只在帧回调来时画（页面的帧，
+每秒至多 60），所以 1 MB 的输出不逐行画出来，只画了十来帧。起动的几百毫秒花在哪几段没有拆开量。
+
 ## 以后
 
-- 第 2 步剩下的：foot（还要 pixman、fcft 与它的 fontconfig、freetype、可选的 harfbuzz、utf8proc，以及字体）与 LVGL 的示例。别的
-  布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加。
-- 第 4 步：光标形状（框上已有外壳的缩放光标）、弹出菜单、子表面、分数缩放。截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与
-  编码（那时也能把外壳画进去）；触摸板的平滑滚动。
+- 第 2 步剩下的：LVGL 的示例。别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
+  （CJK、表情）时带上 HarfBuzz 与 utf8proc 和要用的字体层。
+- 第 4 步剩下的：弹出菜单、分数缩放（`wp_fractional_scale_v1` 与 `wp_viewporter`）、主选区。截图在接着时可以改由画师从 canvas 合成，省下
+  内核线程上的合成与编码（那时也能把外壳与光标画进去）；触摸板的平滑滚动。
 - 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、键盘切换窗口（浏览器拦不住 Alt+Tab，要另选组合键）、xdg-shell 更高版本的
   `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、贴边平铺；自画外壳要把框交错在窗口之间时，给它一层可放元素的
   钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）、拖放、文本以外的类型（图片）。

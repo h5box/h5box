@@ -1,8 +1,8 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
 > 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，第 2 步
-> （真实客户端）做了键盘、libwayland-client 与 SDL3，第 3 步做了页面上的屏幕、默认外壳与文本剪贴板（与原方案不同的地方见“第 3 步与上文
-> 不同的地方”），见
+> （真实客户端）做了键盘、libwayland-client、SDL3 与 foot，第 3 步做了页面上的屏幕、默认外壳与文本剪贴板，第 4 步做了 foot 要的子表面与
+> 光标（与原方案不同的地方见“第 2 步”“第 3 步”“第 4 步之一与上文不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
@@ -81,9 +81,9 @@
 | 步 | 内容 | 进度 |
 | --- | --- | --- |
 | 1 内核底座与无头显示 | `memfd_create` 与封印、宿主一侧的 AF_UNIX 监听端点、按文件找共享映射读客户内存；`src/display/` 的线协议、对象表与无头合成（只有 `wl_shm`，按需出 PNG）；`box.display` 的 `enable`、`windows`、`screenshot`、`input`、`close`；`display.js` 按需载入 | 已做（2026-11-22，[display.md](display.md)） |
-| 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 部分已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot（依赖多：pixman、fcft 与 fontconfig、freetype 等）、LVGL 留到后面 |
+| 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 部分已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot 也已做（[display.md](display.md)“foot：终端”，[toolchain.md](toolchain.md)“foot”）：foot 1.28.0 连同 pixman、FreeType、Expat、fontconfig、fcft、tllist 静态编出（HarfBuzz、utf8proc 量过不链），字体、fontconfig 缓存与 terminfo 另成数据包，只在点名时进镜像；页面上能打字、跑 bash 与 vim、改大小、翻回滚、经系统剪贴板复制粘贴；没撞到内核缺口。LVGL 留到后面 |
 | 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 已做（2026-11-22，[display.md](display.md)“页面上的屏幕”“窗口管理”“默认外壳”“剪贴板”）：之一，`box.display.attach`/`detach`，页面（frame 模式下是 frame 的文档）建的显示 Worker 把每个顶层窗口画进一块 canvas，键鼠、帧跟 rAF、整数倍的高分屏、frame 模式；之二，窗口管理进合成器（叠放与激活、移动、缩放、最大化、最小化、全屏、客户发起的移动缩放、xdg-decoration），默认外壳（窗口框与面板，按需载入，`shell: false` 可关，`update()`、`onWindows()` 公开），文本剪贴板（盒里程序之间、嵌入方读写、人的手势里与系统剪贴板来往） |
-| 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 未开始 |
+| 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 部分已做（2026-11-22，foot 要的，[display.md](display.md)“子表面与光标”）：`wl_subcompositor`、输入区域、`wl_pointer.set_cursor` 与 `wp_cursor_shape_v1`（页面上是 CSS 的光标），页面上每个表面一块 canvas；弹出菜单、分数缩放未做 |
 
 第 1 步与上文不同的地方：合成器先跑在内核的 Worker 里（Node 下在宿主进程里），只经一个窄接口（`src/display/host.ts`：连接上的
 字节与描述符、读某个文件在客户眼里的字节）用内核，第 3 步搬进页面建的 Worker 时换掉这一层；`wl_shm` 的缓冲在 commit 时不读，
@@ -129,6 +129,19 @@
   的文本先成为选区。读系统剪贴板的 API 一概不用（要权限或弹窗）。
 - **不协商装饰的客户也给框**（第 3 步之二）：xdg-decoration 说不协商的客户“自己看着办”，盒里的简单客户却都不画框（没有框就拖不动），所以
   默认由外壳画，客户要 `client_side` 才不画。
+
+第 2 步之余（foot）与第 4 步之一与上文不同的地方：
+
+- **子表面提前做了**：上文把子表面放在第 4 步，foot 却离不开它（没有 `wl_subcompositor` 时起动即退出，它的叠层等画在子表面上），
+  所以与输入区域、光标一起做在 foot 这一步；页面上从“每个窗口一块 canvas”改成“每个表面一块”，窗口是一个元素。
+- **光标是浏览器的光标，不是页面画的**：形状直接用 CSS 的光标名，客户的图做成 `data:` 的 PNG 放进 `cursor: image-set(…)`。最小原型（三种
+  浏览器，DPR 1 与 2，页面与跨源 frame；Firefox 的 frame 那一格没跑起来）里三家都认，24×24 的图从像素到设好不到 0.5 ms；frame 的 CSP 原先拦下 `data:` 图，为此放行
+  `img-src 'self' data:`。页面画一个跟着指针的元素（软件光标）不受 CSP 管，但比系统光标晚一帧，不选。
+- **Firefox 里粘贴的键**：Firefox 对不可编辑的焦点只在 Ctrl+V 时发 `paste`，终端用的 Ctrl+Shift+V、Shift+Insert 不发；页面在粘贴的键按下的
+  那一刻让屏幕元素可编辑（`paste` 照样拦下），三家三个键都来 `paste`（最小原型）。
+- **FreeType 的 setjmp 用 WebAssembly 异常**：它每画一个字形都 `setjmp`，走 box 的 Asyncify 版 setjmp 的话 foot 画字的路径全要插桩；改用
+  wasm 的 sjlj（同 libvpx），foot 只为 fork 过 Asyncify。
+- **字体不另下载**：DejaVu Sans Mono 取自程序包里 matplotlib 的 wheel（与 DejaVu 的发布包逐字节相同），只带常规与粗体；CJK 仍按取舍 6。
 
 ## 1. “操作系统 UI”的几种形态
 

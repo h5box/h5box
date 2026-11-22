@@ -182,6 +182,22 @@ v0.4.0（2026-11-21 发布）的程序包是它的发版回归所用的那份。
 - 许可文件：Wayland 与 wayland-protocols 的 `COPYING`、libxkbcommon 的 `LICENSE`（它收集了源码树里各文件的声明，都是 MIT/X11 式的）、SDL 的
   `LICENSE.txt`（Zlib）。都是宽松许可：照下一个版本起的做法，源码附件不放它们的源码，清单给上游地址、版本与 sha256（见 toolchain.md 的表）。
 
+图形界面一期的终端 foot（[display.md](display.md)“foot：终端”）的两个文件，在工作站的程序包 `w10/apps-g5.tgz` 里（98,349,286 字节，
+sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `apps-g4.tgz` 加这两个文件，别的 78 个逐字节相同）。用
+`tools/toolchain/build-foot.sh`（在 `build-wayland.sh` 之后）在镜像 `h5box-toolchain:g5` 上编，`foot-data.mjs` 出数据包（[toolchain.md](toolchain.md)“foot”）；
+两个都只在镜像点名 foot 时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `foot.wasm`（3,377,916 字节，sha256 `1ff96217fce9ba593cd3155dcd833d05707cb3e19d55c66c082e5c2de313d88b`） | foot 1.28.0；静态链 fcft 3.3.3、tllist 1.1.0（只有头文件）、pixman 0.46.4、FreeType 2.15.0、fontconfig 2.18.4、Expat 2.10.0、Wayland 1.24.0 的 libwayland-client 与 -cursor（h5box 的 `wayland-no-ffi.patch`）、libxkbcommon 1.13.2，与由 wayland-protocols 1.45 生成的代码 | foot、fcft、tllist、pixman、Expat、Wayland、wayland-protocols 是 MIT；FreeType 取 FTL（它是 FTL 或 GPL-2.0 二选一）；fontconfig 是 HPND-sell-variant AND MIT AND MIT-Modern-Variant AND Unicode-TOU；libxkbcommon 同上表 | 43847bd |
+| `foot-data.tar.gz`（410,083 字节，sha256 `8e275f2246b0353f7273cdff89cb4e709abd1a2b0cba31b62725fc1744f58b75`） | DejaVu Sans Mono 2.35 的常规、粗体与它的 `LICENSE`（取自程序包里 matplotlib 3.11.2 的 wheel，与 `dejavu-fonts-ttf-2.35.tar.bz2` 里的逐字节相同）；h5box 的 `fonts.conf`、`foot.ini`；foot 1.28.0 的 terminfo（镜像里的 `tic` 编的）；fontconfig 2.18.4 的 fc-cache 做的字体缓存 | DejaVu 的字体是 Bitstream Vera 与 Arev 的字体许可（宽松；DejaVu 自己的改动属公有领域），见它的 `LICENSE`；`fonts.conf`、`foot.ini` 是 h5box 的 Apache-2.0 OR MIT；terminfo 随 foot 是 MIT | 43847bd |
+
+- `foot.wasm` 静态链接 wali-musl 与 compiler-rt builtins（同上），FreeType 里并进了 h5box 的 `ffmpeg/sjlj.c`（WebAssembly 异常的 setjmp）；经
+  `tools/prepare-wasm.mjs` 预处理（为 fork 过 Asyncify，加信号检查）。foot 与这一批新加的库都没打补丁。Meson 1.12.1、gperf 3.1 只是构建工具，不进产物。
+- 许可文件（`build-foot.sh` 收在输出的 `licenses/`）：foot、fcft、tllist 的 `LICENSE`，pixman、Expat、fontconfig 的 `COPYING`，FreeType 的
+  `docs/FTL.TXT`；Wayland、wayland-protocols、libxkbcommon 的同上；DejaVu 的 `LICENSE` 在数据包里。FreeType 的许可要求在文档里写明用了它
+  （FTL 第 3 条），发版时 NOTICE 里要有那一句。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“foot”的表）。
+
 ## 出附件：`tools/release/`
 
 ```sh
