@@ -377,6 +377,218 @@ describe('gpu: OpenGL ES on WebGL', () => {
   });
 });
 
+/**
+ * A WebGL 2 context of the test's that records every call, its arguments as text, and answers each query with a
+ * fixed value: what a command stream makes the worker do, call by call.
+ */
+function tracingGl() {
+  const calls: string[] = [];
+  let made = 0;
+  const label = (v: unknown): string => {
+    if (v === null || v === undefined) return String(v);
+    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (ArrayBuffer.isView(v)) return `${v.constructor.name}[${Array.from(v as unknown as ArrayLike<number>).join(',')}]`;
+    if (Array.isArray(v)) return `[${v.map(label).join(',')}]`;
+    const o = v as { kind?: string; n?: number; uniform?: string };
+    if (o.kind) return `${o.kind}#${o.n}`;
+    if (o.uniform) return `loc:${o.uniform}`;
+    return JSON.stringify(v);
+  };
+  const object = (kind: string) => ({ kind, n: ++made });
+  const answers: Record<string, (...a: unknown[]) => unknown> = {
+    getSupportedExtensions: () => ['EXT_color_buffer_float'],
+    getExtension: (n) => (n === 'EXT_color_buffer_float' ? {} : null),
+    getError: () => 0,
+    getParameter: (p) => (p === 0x0c23 ? [true, true, true, true] : p === 0x8d57 ? 4 : p === 0x0ba2 ? Int32Array.of(0, 0, 64, 32) : (p as number) & 0xff),
+    createBuffer: () => object('buffer'),
+    createTexture: () => object('texture'),
+    createFramebuffer: () => object('framebuffer'),
+    createRenderbuffer: () => object('renderbuffer'),
+    createVertexArray: () => object('vao'),
+    createProgram: () => object('program'),
+    createShader: () => object('shader'),
+    getUniformLocation: (_p, name) => ({ uniform: name }),
+    getAttribLocation: () => 3,
+    getUniformBlockIndex: () => 2,
+    getActiveAttrib: () => ({ name: 'a_pos', size: 1, type: 0x8b52 }),
+    getActiveUniform: () => ({ name: 'u_tint', size: 1, type: 0x8b52 }),
+    getActiveUniformBlockName: () => 'blk',
+    getAttachedShaders: () => [{ kind: 'shader', n: 2 }],
+    getProgramParameter: () => 2,
+    getShaderParameter: () => 1,
+    getProgramInfoLog: () => 'plog',
+    getShaderInfoLog: () => 'slog',
+    getShaderSource: () => 'src',
+    getShaderPrecisionFormat: () => ({ rangeMin: 127, rangeMax: 127, precision: 23 }),
+    getTexParameter: () => 0x2601,
+    getUniform: () => Float32Array.of(1, 2, 3, 4),
+    getVertexAttrib: () => Float32Array.of(0, 0, 0, 1),
+    getBufferParameter: () => 64,
+    getRenderbufferParameter: () => 32,
+    getFramebufferAttachmentParameter: () => 0x1406,
+    checkFramebufferStatus: () => 0x8cd5,
+    isEnabled: () => false,
+    readPixels: (...a) => void (a[6] as Uint8Array).fill(9),
+  };
+  const gl = new Proxy({} as Record<string, unknown>, {
+    get(_t, name: string) {
+      if (/^[A-Z0-9_]+$/.test(name)) {
+        assert.ok(name in GL_CONSTANTS || name in WEBGL_CONSTANTS, `the tracing WebGL has no ${name}`);
+        return GL_CONSTANTS[name] ?? WEBGL_CONSTANTS[name];
+      }
+      if (name === 'then') return undefined;
+      return (...args: unknown[]) => {
+        const r = answers[name] ? answers[name](...args) : undefined;
+        calls.push(`${name}(${args.map(label).join(', ')})${r === undefined ? '' : ` = ${label(r)}`}`);
+        return r;
+      };
+    },
+  }) as unknown as WebGL2RenderingContext;
+  return { gl, calls };
+}
+
+/** WebGL's constants the worker uses by name that the fake above has not. */
+const WEBGL_CONSTANTS: Record<string, number> = {
+  READ_FRAMEBUFFER: 0x8ca8,
+  READ_FRAMEBUFFER_BINDING: 0x8caa,
+  PIXEL_PACK_BUFFER: 0x88eb,
+  PIXEL_PACK_BUFFER_BINDING: 0x88ed,
+  PACK_ALIGNMENT: 0x0d05,
+  PACK_ROW_LENGTH: 0x0d02,
+  PACK_SKIP_ROWS: 0x0d03,
+  PACK_SKIP_PIXELS: 0x0d04,
+  RGBA: 0x1908,
+  UNSIGNED_BYTE: 0x1401,
+  VENDOR: 0x1f00,
+  RENDERER: 0x1f01,
+  VERSION: 0x1f02,
+  SHADING_LANGUAGE_VERSION: 0x8b8c,
+  ACTIVE_UNIFORMS: 0x8b86,
+  ACTIVE_ATTRIBUTES: 0x8b89,
+  ACTIVE_UNIFORM_BLOCKS: 0x8a36,
+};
+
+/**
+ * The commands of a stream that covers every GL op (and the worker's own that a context carries out): each with
+ * arguments made from its letters, its data inline, by pointer and (where it may) none, and the cases a handler
+ * tells apart. Labels name each.
+ */
+function everyCommand(): { label: string; op: number; args: number[]; floats: number[]; bytes?: Uint8Array; pointer?: boolean }[] {
+  const out: ReturnType<typeof everyCommand> = [];
+  const text = (s: string) => new TextEncoder().encode(`${s}\0`);
+  const words = (...w: number[]) => new Uint8Array(Uint32Array.from(w, (x) => x >>> 0).buffer);
+  const bytes = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+  /** Arguments from the letters: pointers (in commands that answer) 16-byte apart below 1 KiB, names of the stream's objects. */
+  /** u_tint's location in program 7: 1, and 2 once the program is linked again (locations are not given twice). */
+  let location = 1;
+  const make = (spec: (typeof GLES)[number], over: Record<number, number> = {}) => {
+    const args: number[] = [];
+    const floats: number[] = [];
+    [...spec.args].forEach((code, k) => {
+      if (code === 'f') floats.push(k);
+      const v = code === 'f' ? 0.5 + k : code === 'z' ? 1 : code === 'u' ? 0x0de1 + k : code === 'i' ? (spec.answers ? 16 * (k + 1) : 3 + k) : code === 'P' ? 7 : code === 'S' ? 8 : code === 'L' ? location : 5 + k;
+      args.push(over[k] ?? v);
+    });
+    return { args, floats };
+  };
+  const textual = new Set(['glBindAttribLocation', 'glGetAttribLocation', 'glGetUniformLocation', 'glGetUniformBlockIndex', 'glShaderSource']);
+  const dataOf: Record<string, Uint8Array> = {
+    glDeleteBuffers: words(5, 6),
+    glDeleteFramebuffers: words(5, 6),
+    glDeleteRenderbuffers: words(5, 6),
+    glDeleteTextures: words(5, 6),
+    glDeleteVertexArrays: words(5, 6),
+    glDrawBuffers: words(0x0405, 0x8ce1),
+    glInvalidateFramebuffer: words(0x1800, 0x1801, 0x8ce0),
+  };
+  const add = (label: string, spec: (typeof GLES)[number], over: Record<number, number> = {}, how: 'inline' | 'pointer' | 'none' = 'inline') => {
+    const { args, floats } = make(spec, over);
+    if (!spec.data) return out.push({ label, op: spec.op, args, floats });
+    const data = textual.has(spec.name) ? text('u_tint') : (dataOf[spec.name] ?? bytes);
+    if (how === 'none') return out.push({ label, op: spec.op, args: [...args, DATA_NONE], floats });
+    if (how === 'pointer') return out.push({ label, op: spec.op, args: [...args, DATA_POINTER, 4096, data.byteLength], floats, bytes: data, pointer: true });
+    out.push({ label, op: spec.op, args: [...args, DATA_INLINE, data.byteLength], floats, bytes: data });
+  };
+  const by = (name: string) => [...CONTROL, ...GLES].find((c) => c.name === name)!;
+  // Programs and shaders of their own for those that make or delete one: 7 and 8 stay for the rest.
+  const own: Record<string, Record<number, number>> = { glCreateProgram: { 0: 9 }, glCreateShader: { 0: 10 }, glDeleteProgram: { 0: 9 }, glDeleteShader: { 0: 10 } };
+  for (const spec of [by('h5ClientArray'), by('h5String'), ...GLES]) {
+    add(spec.name, spec, own[spec.name]);
+    if (spec.data) add(`${spec.name}/pointer`, spec, {}, 'pointer');
+    // Linked again, the program's locations name nothing: u_tint is asked for again.
+    if (spec.name === 'glLinkProgram') {
+      add('glGetUniformLocation/relinked', by('glGetUniformLocation'));
+      location = 2;
+    }
+  }
+  for (const name of ['glBufferData', 'glTexImage2D', 'glDrawElements', 'glDrawElementsInstanced', 'glDrawRangeElements']) add(`${name}/none`, by(name), {}, 'none');
+  for (let what = 1; what <= 6; what++) add(`h5String/${what}`, by('h5String'), { 0: what, 1: 512, 2: 256 });
+  add('h5String/short', by('h5String'), { 0: 3, 1: 512, 2: 4 });
+  add('glReadBuffer/back', by('glReadBuffer'), { 0: 0x0405 });
+  add('glBindFramebuffer/0', by('glBindFramebuffer'), { 0: 0x8d40, 1: 0 });
+  add('glFramebufferTexture2D/0', by('glFramebufferTexture2D'), { 0: 0x8d40 });
+  add('glFramebufferRenderbuffer/0', by('glFramebufferRenderbuffer'), { 0: 0x8d40 });
+  for (const pname of [0x8b84, 0x8b87, 0x8b8a, 0x8a35, 0x8b82]) add(`glGetProgramiv/${pname.toString(16)}`, by('glGetProgramiv'), { 1: pname });
+  for (const pname of [0x8b84, 0x8b88, 0x8b81]) add(`glGetShaderiv/${pname.toString(16)}`, by('glGetShaderiv'), { 1: pname });
+  for (const pname of [0x8df9, 0x87fe, 0x8df8, 0x87ff, 0x8dfa, 0x86a2, 0x821b, 0x821c, 0x821d, 0x0ba2, 0x0b21])
+    for (const type of [1, 2, 3]) add(`glGet/${pname.toString(16)}/${type}`, by('glGet'), { 0: pname, 1: type });
+  for (let kind = 0; kind <= 8; kind++) add(`glIs/${kind}`, by('glIs'), { 0: kind, 1: 5 });
+  for (let kind = 0; kind <= 15; kind++) add(`glUniformv/${kind}`, by('glUniformv'), { 0: kind });
+  add('glUniform1f/none', by('glUniform1f'), { 0: -1 });
+  add('glUniform1f/bad', by('glUniform1f'), { 0: 9 });
+  add('glUseProgram/bad', by('glUseProgram'), { 0: 77 });
+  add('glGetUniform/bad', by('glGetUniform'), { 1: 9 });
+  return out;
+}
+
+describe('gpu: the WebGL calls each command makes', () => {
+  it('are, command by command, those recorded in gpu-calls.json (with what each answers and writes)', () => {
+    const golden = JSON.parse(fs.readFileSync(new URL('./gpu-calls.json', import.meta.url), 'utf8')) as Record<string, string[]>;
+    const { gl, calls } = tracingGl();
+    const canvas = { width: 1, height: 1, getContext: () => gl, transferToImageBitmap: () => ({}) };
+    const host: SessionHost = { canvas: () => canvas as unknown as OffscreenCanvas, captured() {}, ringError: (_b, m) => assert.fail(m), log() {}, now: () => 0 };
+    const { buffer, mem } = memory();
+    const u8 = new Uint8Array(buffer);
+    const base = 65536;
+    const w = new RingWriter(buffer, base, 1 << 16);
+    const s = new GpuSession(host, mem);
+    const rg = s.addRing(new RingReader(buffer, base));
+    // A context on a pbuffer; program 7 with shader 8, linked and in use; uniform location 1 is u_tint.
+    const setup: [number, number[], Uint8Array?][] = [
+      [OPS.h5CreateContext, [1, 3, CONTEXT_ALPHA | 2 | 4, 0]],
+      [OPS.h5CreateSurface, [2, SURFACE_PBUFFER, 64, 32]],
+      [OPS.h5MakeCurrent, [1, 2, 2]],
+      [OPS.glCreateProgram, [7]],
+      [OPS.glCreateShader, [8, 0x8b31]],
+      [OPS.glLinkProgram, [7]],
+      [OPS.glUseProgram, [7]],
+      [OPS.glGetUniformLocation, [7, DATA_INLINE, 7], new TextEncoder().encode('u_tint\0')],
+    ];
+    const got: Record<string, string[]> = {};
+    const step = (label: string, op: number, args: number[], floats: number[] = [], bytes?: Uint8Array, pointer = false) => {
+      calls.length = 0;
+      u8.fill(0, 0, 1024);
+      if (bytes && pointer) u8.set(bytes, 4096);
+      new Int32Array(buffer, base + RESULT * 4, 8).fill(-7);
+      w.put(op, args, pointer ? undefined : bytes, floats);
+      s.serve(rg);
+      const reply = Atomics.load(w.i32, (base >> 2) + REPLY) === Atomics.load(w.i32, (base >> 2) + HEAD);
+      const answer = reply ? Array.from(new Int32Array(buffer, base + RESULT * 4, 8)).join(',') : 'no';
+      const written = [...u8.subarray(0, 1024)].map((b, i) => (b ? `${i}:${b}` : '')).filter(Boolean);
+      const made = calls.slice();
+      w.put(OPS.glGetError);
+      s.serve(rg);
+      got[label] = [...made, `answered ${answer}`, `memory ${written.join(' ')}`, `error ${w.wait(0)![0]}`];
+    };
+    setup.forEach(([op, args, bytes], i) => step(`setup ${i}`, op, args, [], bytes));
+    for (const c of everyCommand()) step(c.label, c.op, c.args, c.floats, c.bytes, c.pointer);
+    if (process.env.GPU_CALLS === 'write') fs.writeFileSync(new URL('./gpu-calls.json', import.meta.url), `${JSON.stringify(got, null, 1)}\n`);
+    for (const label of Object.keys(got)) assert.deepEqual(got[label], golden[label], `${label}: not as recorded (GPU_CALLS=write records it anew)`);
+    assert.deepEqual(Object.keys(golden).filter((l) => !(l in got)), [], 'commands recorded that the stream no longer has');
+  });
+});
+
 /** Canvases of the test's: their size, and the context each gave (of `gl`). */
 function fakeCanvas(gl: WebGL2RenderingContext, name: string) {
   const c = {
