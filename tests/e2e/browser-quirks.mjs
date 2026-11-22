@@ -24,6 +24,8 @@ self.addEventListener('fetch', (e) => {
 });`;
 /** The requests for what an SVG image's <foreignObject> names (/fo/…): does the image load any? */
 const foreignRequests = [];
+/** When the server sent /with-iframe: does the browser load it again where Playwright sees no reload? */
+const withIframeLoads = [];
 // A document that counts its animation frames for a second and tells its parent (/raf#<name>).
 const RAF = `<!doctype html><title>raf</title><script>
 let n = 0;
@@ -46,6 +48,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/swap-sw.js') return res.setHeader('Content-Type', 'text/javascript'), res.end(SWAP_SW);
   res.setHeader('Content-Type', 'text/html');
   if (u.pathname === '/with-iframe') {
+    withIframeLoads.push(Date.now());
     // A cross-origin iframe (localhost vs 127.0.0.1).
     return res.end(`<!doctype html><title>outer</title><iframe src="http://localhost:${server.address().port}/inner"></iframe>`);
   }
@@ -539,13 +542,16 @@ const checks = {
     return [reports.includes('not controlled'), reports.join(', ')];
   },
   // Playwright's Firefox: a cross-origin isolated page with a cross-origin iframe; the iframe has no
-  // URL for Playwright, and after a navigation Playwright never sees the page load again.
+  // URL for Playwright, and after a navigation Playwright never sees the page load again, though the browser
+  // loads it (the server gets it again). A page without isolation, or with a same-origin iframe, it follows.
   async 'Playwright loses a cross-origin isolated page with a cross-origin iframe on reload'(page) {
     await page.goto(`${origin}/with-iframe`);
     await page.waitForTimeout(500);
     const frameUrl = page.frames()[1]?.url();
+    const loads = withIframeLoads.length;
     const reloaded = await page.reload({ timeout: 8000 }).then(() => 'reloaded', () => 'reload timed out');
-    return [reloaded !== 'reloaded', `iframe URL ${JSON.stringify(frameUrl)}, ${reloaded}`];
+    const again = withIframeLoads.length > loads ? 'the browser loaded it again' : 'the browser did not load it again';
+    return [reloaded !== 'reloaded', `iframe URL ${JSON.stringify(frameUrl)}, ${reloaded}; ${again}`];
   },
   // --- external storage (begin) ---
   // The origin private file system (src/kernel/opfs.web.ts, docs/architecture.md 外部存储). Checks that
