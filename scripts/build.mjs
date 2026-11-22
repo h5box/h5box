@@ -2,7 +2,8 @@
 // Builds h5box.
 //
 //   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js,
-//                        and screen.js + display.worker.js + shell.js, which show the display on a page),
+//                        and screen.js + display.worker.js + shell.js, which show the display on a page,
+//                        and gpu.worker.js, a process's OpenGL ES on WebGL),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
 //                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
 //                        an origin of its own: everything that origin serves is in this directory)
@@ -61,6 +62,8 @@ function targets(outdir, entry) {
         frame: 'src/frame/frame.ts',
         // The display's painter (src/display/painter.ts), which screen.js starts.
         'display.worker': 'src/display/painter.ts',
+        // A process's GPU worker (src/gpu), which the page (or the frame's document) starts when the kernel asks.
+        'gpu.worker': 'src/gpu/worker.ts',
       },
       outdir,
       format: 'iife',

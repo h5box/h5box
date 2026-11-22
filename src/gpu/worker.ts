@@ -1,0 +1,153 @@
+// The GPU worker (dist/gpu.worker.js, docs/gui.md 二期): one for each process that uses OpenGL ES, started by the
+// page (or the frame's document) when the kernel asks it for one (kernel/gpu.ts), with a port to the kernel. It
+// gets the process's memory and its threads' rings (ring.ts), and carries out their commands on WebGL 2 contexts
+// (session.ts, gles.ts); the display gives it the page's canvases of the windows the process draws with EGL. It
+// never blocks (a worker that does shows no frames in Chromium and WebKit): it waits for a ring's bell with
+// waitAsync, after looking for more work a little while.
+
+import { reliableWaitAsync, type WaitAsync } from '../shared/wait-async.ts';
+import type { FromGpu, GpuStart, ToGpu } from './protocol.ts';
+import { RingError, RingReader } from './ring.ts';
+import { CANVAS_WAIT_MS, GpuSession, WasmMemory, type Ring } from './session.ts';
+
+declare const self: DedicatedWorkerGlobalScope;
+
+/** How long, in ms, the worker keeps looking at a ring after its last command before it waits for the bell (the kernel's Platform.idleSpinMs). */
+const SPIN_MS = 0.5;
+
+/** What it did, for measurements and tests (as the painter's self.h5boxPainter): rings, wake-ups, frames, captures. */
+const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0 };
+Object.assign(self, { h5boxGpu: counts });
+
+let port: MessagePort | null = null;
+let session: GpuSession | null = null;
+/** The process's memory. */
+let memory: WasmMemory | null = null;
+let waitAsync: WaitAsync | null = null;
+/** A macrotask soon: a MessageChannel round trip (setTimeout(0) is clamped). */
+const soon = (() => {
+  const ch = new MessageChannel();
+  const queue: (() => void)[] = [];
+  ch.port1.onmessage = () => queue.shift()?.();
+  return (f: () => void): void => {
+    queue.push(f);
+    ch.port2.postMessage(0);
+  };
+})();
+
+const send = (m: FromGpu, transfer: Transferable[] = []): void => port?.postMessage(m, transfer);
+
+/** How long, in ms, the worker serves a ring before it lets the browser have a turn (its frames, messages). */
+const TURN_MS = 8;
+
+/**
+ * Serves `ring` now, and again whenever its bell rings, until it goes. Commands that come while it looks are served at
+ * once, in the same task; a frame swapped, or TURN_MS of work, ends the task first, so that the browser shows the frame.
+ */
+function loop(ring: Ring): void {
+  const s = session;
+  const started = performance.now();
+  for (;;) {
+    if (!s || !s.rings.has(ring.reader.base)) return;
+    const bell = ring.reader.bell();
+    const swaps = s.swaps;
+    if (!s.serve(ring)) {
+      // It waits for a window's canvas: the display's message, or the time it waits at most, serves it again.
+      setTimeout(resume, CANVAS_WAIT_MS + 10);
+      return;
+    }
+    if (!s.rings.has(ring.reader.base)) return;
+    counts.swaps = s.swaps;
+    if (s.swaps !== swaps || performance.now() - started > TURN_MS) {
+      counts.turns++;
+      return soon(() => loop(ring));
+    }
+    let more = false;
+    for (const end = performance.now() + SPIN_MS; !more && performance.now() < end; ) more = ring.reader.bell() !== bell || ring.reader.pending() > 0;
+    if (more) continue;
+    const w = waitAsync!(ring.reader.i32, ring.reader.bellIndex, bell);
+    const woken = (): void => {
+      counts.wakes++;
+      loop(ring);
+    };
+    if (!w.async) soon(woken);
+    else void w.value.then(woken);
+    return;
+  }
+}
+
+/** Rings that waited for a canvas go on. */
+function resume(): void {
+  for (const ring of session?.ready() ?? []) soon(() => loop(ring));
+}
+
+/** Done: the kernel hears it, then the page, and the worker ends. */
+function finish(last: FromGpu): void {
+  send(last);
+  port?.close();
+  self.postMessage('closed');
+  self.close();
+}
+
+function start(wasm: WebAssembly.Memory, native: boolean): void {
+  if (!(wasm?.buffer instanceof SharedArrayBuffer)) return finish({ type: 'unsupported', reason: 'the process memory is not shared' });
+  const probe = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1).getContext('webgl2') : null;
+  if (!probe) return finish({ type: 'unsupported', reason: 'this browser has no WebGL 2 in a worker' });
+  const info = probe.getExtension('WEBGL_debug_renderer_info');
+  const renderer = String(probe.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : probe.RENDERER));
+  // A worker has few live contexts (Chromium: 4): the probe's goes at once.
+  probe.getExtension('WEBGL_lose_context')?.loseContext();
+  memory = new WasmMemory(wasm);
+  waitAsync = reliableWaitAsync(native);
+  session = new GpuSession(
+    {
+      canvas: (w, h) => new OffscreenCanvas(w, h),
+      captured: (id, width, height, rgba) => {
+        counts.captures++;
+        send({ type: 'captured', id, width, height, rgba }, rgba ? [rgba.buffer] : []);
+      },
+      ringError: (base, message) => send({ type: 'ring-error', base, message }),
+      log: (message) => console.warn(`[h5box gpu] ${message}`),
+      now: () => performance.now(),
+    },
+    memory,
+  );
+  send({ type: 'ready', renderer });
+}
+
+function fromKernel(m: ToGpu): void {
+  switch (m.type) {
+    case 'start':
+      return start(m.memory, m.native);
+    case 'ring': {
+      if (!session || !memory) return;
+      try {
+        counts.rings++;
+        // On the memory as it is now: the ring may be where it grew since the start.
+        loop(session.addRing(new RingReader(memory.buffer(), m.base)));
+      } catch (err) {
+        if (!(err instanceof RingError)) throw err;
+        send({ type: 'ring-error', base: m.base, message: err.message });
+      }
+      return;
+    }
+    case 'canvas':
+      session?.canvas(m.key, m.canvas);
+      return resume();
+    case 'capture':
+      if (session) session.capture(m.id, m.key);
+      else send({ type: 'captured', id: m.id, width: 0, height: 0, rgba: null });
+      return;
+    case 'close':
+      session?.close();
+      session = null;
+      memory = null;
+      return finish({ type: 'closed' });
+  }
+}
+
+self.onmessage = (ev: MessageEvent<GpuStart>) => {
+  if (ev.data?.type !== 'gpu-port' || port) return;
+  port = ev.data.port;
+  port.onmessage = (e: MessageEvent<ToGpu>) => fromKernel(e.data);
+};
