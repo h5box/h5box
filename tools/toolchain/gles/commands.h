@@ -247,15 +247,82 @@
 #define H5_OP_glGetInternalformativ 258
 #define H5_OP_glInvalidateSubFramebuffer 259
 #define H5_OP_h5ReadPixelsToBuffer 260
+#define H5_OP_h5Snapshot 261
 
 #ifdef H5GL_DEFINE_FUNCTIONS
+/* The pnames whose glGet the library answers itself (h5Snapshot): how many values each has, whether it is a limit. */
+#define H5_SNAPSHOT_WORDS 77
+static const struct { uint32_t pname; uint8_t count, limit; } h5_snapshot[] = {
+  {0x84e0, 1, 0},
+  {0x8b8d, 1, 0},
+  {0x8069, 1, 0},
+  {0x8514, 1, 0},
+  {0x806a, 1, 0},
+  {0x8c1d, 1, 0},
+  {0x8919, 1, 0},
+  {0x8894, 1, 0},
+  {0x8895, 1, 0},
+  {0x85b5, 1, 0},
+  {0x8ca6, 1, 0},
+  {0x8caa, 1, 0},
+  {0x8ca7, 1, 0},
+  {0x88ed, 1, 0},
+  {0x88ef, 1, 0},
+  {0x8a28, 1, 0},
+  {0xba2, 4, 0},
+  {0xc10, 4, 0},
+  {0x80c9, 1, 0},
+  {0x80c8, 1, 0},
+  {0x80cb, 1, 0},
+  {0x80ca, 1, 0},
+  {0x8009, 1, 0},
+  {0x883d, 1, 0},
+  {0xbe2, 1, 0},
+  {0xb44, 1, 0},
+  {0xb71, 1, 0},
+  {0xb90, 1, 0},
+  {0xc11, 1, 0},
+  {0xbd0, 1, 0},
+  {0x8037, 1, 0},
+  {0x8c89, 1, 0},
+  {0xb45, 1, 0},
+  {0xb46, 1, 0},
+  {0xb74, 1, 0},
+  {0xb72, 1, 0},
+  {0xc23, 4, 0},
+  {0xcf5, 1, 0},
+  {0xd05, 1, 0},
+  {0xcf2, 1, 0},
+  {0xd33, 1, 1},
+  {0x851c, 1, 1},
+  {0x84e8, 1, 1},
+  {0xd3a, 2, 1},
+  {0x8869, 1, 1},
+  {0x8dfb, 1, 1},
+  {0x8dfc, 1, 1},
+  {0x8dfd, 1, 1},
+  {0x8872, 1, 1},
+  {0x8b4c, 1, 1},
+  {0x8b4d, 1, 1},
+  {0x8073, 1, 1},
+  {0x88ff, 1, 1},
+  {0x8cdf, 1, 1},
+  {0x8824, 1, 1},
+  {0x8d57, 1, 1},
+  {0x8a2f, 1, 1},
+  {0x8a30, 1, 1},
+  {0x8a34, 1, 1},
+  {0xd50, 1, 1},
+  {0x821b, 1, 1},
+  {0x821c, 1, 1},
+  {0x821d, 1, 1},
+  {0x86a2, 1, 1},
+  {0x8df9, 1, 1},
+  {0x87fe, 1, 1},
+  {0x8dfa, 1, 1},
+};
+
 /* The GL functions that only put their command in the ring. */
-GL_APICALL void GL_APIENTRY glActiveTexture(GLenum texture) {
-  uint32_t *w = h5_begin(H5_OP_glActiveTexture, 1, 0);
-  if (!w) return;
-  w[0] = (uint32_t)texture;
-  h5_end();
-}
 GL_APICALL void GL_APIENTRY glAttachShader(GLuint program, GLuint shader) {
   uint32_t *w = h5_begin(H5_OP_glAttachShader, 2, 0);
   if (!w) return;

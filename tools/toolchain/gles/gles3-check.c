@@ -2,8 +2,8 @@
  * gles3-check: OpenGL ES 3.0 as h5box's library and GPU worker give it on WebGL 2 (docs/gui.md 二期), checked on a
  * real WebGL in a pbuffer (EGL's surfaceless path, no window): samplers, 3D and array textures, pixel buffers,
  * mapped buffers, fences, occlusion queries, transform feedback, uniform blocks, integer attributes, non-square
- * matrices, the 64-bit and indexed queries, internal formats, and what WebGL has not (program binaries). For the
- * browser tests:
+ * matrices, the 64-bit and indexed queries, internal formats, what the library answers itself (glGet, glGetError),
+ * and what WebGL has not (program binaries). For the browser tests:
  *
  *   gles3-check
  *
@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -388,6 +389,48 @@ static void integers(void) {
         (long long)max_index, counts, samples[0], major, e);
 }
 
+static double now_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+static void local_answers(void) {
+  /* What the library answers itself (glGet of its snapshot's pnames, glGetError with nothing put in since it said
+   * none) holds: the viewport once set, a blend factor WebGL refused to set, a capability, a limit; and it is had
+   * without a round trip, unlike a pname it has not. */
+  GLint v[4] = {0};
+  glViewport(1, 2, 3, 4);
+  glGetIntegerv(GL_VIEWPORT, v);
+  int set = v[0] == 1 && v[1] == 2 && v[2] == 3 && v[3] == 4;
+  glBlendFunc(GL_ONE, GL_ZERO);
+  GLint src = 0, after = 0;
+  glGetIntegerv(GL_BLEND_SRC_RGB, &src);
+  glBlendFunc(0x1234, GL_ONE);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &after);
+  GLenum refused = glGetError(), then = glGetError();
+  glEnable(GL_BLEND);
+  GLboolean on = glIsEnabled(GL_BLEND);
+  glDisable(GL_BLEND);
+  GLboolean off = glIsEnabled(GL_BLEND);
+  GLint max = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
+  GLfloat scissor[4] = {0};
+  glScissor(0, 0, 5, 6);
+  glGetFloatv(GL_SCISSOR_BOX, scissor);
+  double t0 = now_us();
+  for (int i = 0; i < 1000; i++) glGetIntegerv(GL_SCISSOR_BOX, v);
+  double t1 = now_us();
+  for (int i = 0; i < 200; i++) glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, v);
+  double t2 = now_us();
+  for (int i = 0; i < 200; i++) glGetError();
+  double t3 = now_us();
+  double local = (t1 - t0) / 1000, asked = (t2 - t1) / 200, errors = (t3 - t2) / 200;
+  printf("local glGetIntegerv %.2f us, asked %.2f us, glGetError %.2f us\n", local, asked, errors);
+  check("local", set && src == GL_ONE && after == GL_ONE && refused == GL_INVALID_ENUM && then == GL_NO_ERROR && on && !off && max >= 2048 && scissor[3] == 6 && local * 4 < asked && errors * 4 < asked,
+        "viewport %d, blend %d then %d (0x%x, 0x%x), blend on %d off %d, max %d, scissor %g, %.2f %.2f %.2f us", set, src, after, refused, then, on, off, max, scissor[3], local, asked, errors);
+}
+
 static void binaries(void) {
   /* WebGL has no program binaries: no formats, and asking for one is an error. */
   GLint formats = -1;
@@ -444,6 +487,7 @@ int main(void) {
   feedback();
   blocks();
   integers();
+  local_answers();
   binaries();
   printf("checks %d failed %d\n", checks, failed);
   eglMakeCurrent(egl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

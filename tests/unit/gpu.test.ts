@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { DISPATCH, generate, generateDispatch, OUT as COMMANDS_H } from '../../tools/gen-gles.mjs';
-import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
+import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, SNAPSHOT, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
 import { GL_CONTEXT_LOST, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_NO_ERROR, GlesContext, type ProcessMemory } from '../../src/gpu/gles.ts';
 import { BELL, HEAD, loseRing, MAGIC, REPLY, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, TAIL } from '../../src/gpu/ring.ts';
 import { CANVAS_WAIT_MS, EGL_BAD_ACCESS, EGL_BAD_CONTEXT, EGL_BAD_SURFACE, GpuSession, WasmMemory, type SessionHost } from '../../src/gpu/session.ts';
@@ -672,6 +672,33 @@ describe('gpu: OpenGL ES 3.0 on WebGL 2', () => {
     assert.equal(s.error(), GL_NO_ERROR);
     s.put('glProgramParameteri', [4, 0x8257, 2]);
     assert.equal(s.error(), GL_INVALID_VALUE);
+  });
+
+  it('h5Snapshot: SNAPSHOT\'s values, each word as glGet with GET_INTEGER writes it (what the library answers glGet with)', () => {
+    // Values of every kind: numbers, arrays, booleans, objects (named as the process names them), and those WebGL lacks.
+    const { gl, calls } = fakeGl();
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glBindTexture', [0x0de1, 9]);
+    assert.ok(s.serve());
+    const texture = calls.find(([n]) => n === 'bindTexture')![1][1];
+    const values: Record<number, unknown> = { 0x8069: texture, 0x0ba2: Int32Array.of(1, 2, 640, 480), 0x0c10: Int32Array.of(0, 0, 8, 8), 0x0be2: true, 0x0c23: [true, false, true, true], 0x0d33: 4096, 0x0d3a: Int32Array.of(8192, 8192) };
+    Object.assign(gl, { getParameter: (p: number) => values[p] ?? 7 });
+    s.put('h5Snapshot', [OUT]);
+    s.serve();
+    const total = SNAPSHOT.reduce((n, [, count]) => n + count, 0);
+    assert.equal(s.result()[0], total);
+    const snapped = s.words(OUT, total);
+    let at = 0;
+    for (const [pname, count] of SNAPSHOT) {
+      s.put('glGet', [pname, GET_INTEGER, OUT + 4096]);
+      s.serve();
+      assert.equal(s.result()[0], count, `glGet of 0x${pname.toString(16)}`);
+      assert.deepEqual(snapped.slice(at, at + count), s.words(OUT + 4096, count), `0x${pname.toString(16)}`);
+      at += count;
+    }
+    assert.deepEqual(snapped.slice(0, 3), [7, 7, 9], 'GL_ACTIVE_TEXTURE, GL_CURRENT_PROGRAM, GL_TEXTURE_BINDING_2D (the process\'s name)');
+    assert.equal(s.error(), GL_NO_ERROR);
   });
 
   it('integer attributes, 64-bit and indexed queries, internal formats, part of a framebuffer invalidated', () => {

@@ -264,7 +264,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const code = await exited(p, 'es3', 60000);
         const text = await out(p, 'es3');
         assert.equal(code, 0, text);
-        assert.match(text, /^checks 10 failed 0$/m);
+        assert.match(text, /^checks 11 failed 0$/m);
+        console.log(`  ${text.match(/^local .*$/m)[0]}`);
         await p.evaluate(() => window.box.shutdown());
       });
     } else skip('OpenGL ES 3.0 on a real WebGL 2 (gles3-check)', 'demo/apps has no gles3-check.wasm (tools/toolchain/build-gles.sh)');

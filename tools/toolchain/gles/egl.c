@@ -688,6 +688,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EG
   current = ctx;
   current_draw = s;
   h5_current = &ctx->gl;
+  h5_gl_current(h5_current);
   return ok();
 }
 

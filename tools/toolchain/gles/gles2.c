@@ -29,11 +29,18 @@ static GLuint name_of(int kind) { return __atomic_add_fetch(&next_name[kind], 1,
 void h5_gl_init(struct h5_gl *gl) {
   memset(gl, 0, sizeof *gl);
   gl->pack[0] = gl->unpack[0] = 4;
+  h5_gl_current(gl);
+}
+
+/* Made current on a thread: what was answered on another thread's count of commands is not known to hold. */
+void h5_gl_current(struct h5_gl *gl) {
+  gl->clean = gl->snapped = UINT64_MAX;
 }
 
 void h5_gl_free(struct h5_gl *gl) {
   for (int i = 0; i < 6; i++) free(gl->strings[i]);
   free(gl->extensions);
+  free(gl->snapshot);
   for (struct h5_vao *v = gl->vaos, *n; v; v = n) {
     n = v->next;
     free(v);
@@ -65,14 +72,28 @@ static void put(int op, int n, const uint32_t *args) {
   h5_end();
 }
 
-/* A command that answers: its first RESULT word (0 if the ring is lost). */
+/* Of the commands this thread put in (h5_puts), the queries: they change no state (what glGet answers stays). */
+static _Thread_local uint64_t queries;
+/* The count of commands that may have changed state, as the thread put them. */
+static uint64_t changes(void) { return h5_puts - queries; }
+
+/* A query (it changes no state) that answers: its first RESULT word (0 if the ring is lost). */
 static uint32_t ask(int op, int n, const uint32_t *args) {
   uint32_t *w = h5_begin(op, n, 0);
   if (!w) return 0;
+  queries++;
   memcpy(w, args, (size_t)n * 4);
   h5_end();
   const uint32_t *r = h5_wait();
   return r ? r[0] : 0;
+}
+
+/* The same for a query with data (names, indices): its answer's words, or NULL. */
+static const uint32_t *ask_data(int op, int nargs, const uint32_t *args, const void *data, size_t len) {
+  uint64_t before = h5_puts;
+  const uint32_t *r = h5_data_ask(op, nargs, args, data, len);
+  queries += h5_puts - before;
+  return r;
 }
 
 /* --- sizes of pixels -------------------------------------------------------------------------------------- */
@@ -425,7 +446,7 @@ static GLint named(int op, uint32_t object, const GLchar *name, GLint none) {
     h5_error(GL_INVALID_VALUE, NULL);
     return none;
   }
-  const uint32_t *r = h5_data_ask(op, 1, (uint32_t[]){object}, name, strlen(name) + 1);
+  const uint32_t *r = ask_data(op, 1, (uint32_t[]){object}, name, strlen(name) + 1);
   return r ? (GLint)r[0] : none;
 }
 
@@ -790,13 +811,13 @@ GL_APICALL void GL_APIENTRY glGetUniformIndices(GLuint program, GLsizei uniformC
   size_t total;
   char *all = joined(uniformCount, uniformNames, &total);
   if (!all) return h5_error(GL_OUT_OF_MEMORY, NULL);
-  h5_data_ask(H5_OP_glGetUniformIndices, 2, (uint32_t[]){program, (uint32_t)(uintptr_t)uniformIndices}, all, total);
+  ask_data(H5_OP_glGetUniformIndices, 2, (uint32_t[]){program, (uint32_t)(uintptr_t)uniformIndices}, all, total);
   free(all);
 }
 GL_APICALL void GL_APIENTRY glGetActiveUniformsiv(GLuint program, GLsizei uniformCount, const GLuint *uniformIndices, GLenum pname, GLint *params) {
   if (uniformCount < 0) return h5_error(GL_INVALID_VALUE, NULL);
   if (!uniformCount) return;
-  h5_data_ask(H5_OP_glGetActiveUniformsiv, 3, (uint32_t[]){program, pname, (uint32_t)(uintptr_t)params}, uniformIndices, (size_t)uniformCount * 4);
+  ask_data(H5_OP_glGetActiveUniformsiv, 3, (uint32_t[]){program, pname, (uint32_t)(uintptr_t)params}, uniformIndices, (size_t)uniformCount * 4);
 }
 GL_APICALL void GL_APIENTRY glGetActiveUniformBlockiv(GLuint program, GLuint uniformBlockIndex, GLenum pname, GLint *params) {
   ask(H5_OP_glGetActiveUniformBlockiv, 4, (uint32_t[]){program, uniformBlockIndex, pname, (uint32_t)(uintptr_t)params});
@@ -839,6 +860,10 @@ GL_APICALL void GL_APIENTRY glInvalidateSubFramebuffer(GLenum target, GLsizei nu
 
 /* --- queries ---------------------------------------------------------------------------------------------- */
 
+/* What the library answers itself (docs/gui.md 二期第 2 步): glGetError when no command was put in since GL last
+ * said it had none; and glGet of SNAPSHOT's pnames from one h5Snapshot: the limits for good, the rest until a command
+ * that may change state (any but a query) is put in. Each answer is the worker's own, as it gave it then. */
+
 GL_APICALL GLenum GL_APIENTRY glGetError(void) {
   struct h5_gl *gl = h5_current;
   if (!gl) return GL_NO_ERROR;
@@ -847,12 +872,59 @@ GL_APICALL GLenum GL_APIENTRY glGetError(void) {
     gl->error = GL_NO_ERROR;
     return e;
   }
-  return ask(H5_OP_glGetError, 0, NULL);
+  if (gl->clean == h5_puts) return GL_NO_ERROR;
+  e = ask(H5_OP_glGetError, 0, NULL);
+  if (e == GL_NO_ERROR) gl->clean = h5_puts;
+  return e;
+}
+
+/* The values of `pname` as the snapshot has them (`*count` of them), asking for one if `fetch` and it has none that
+ * holds; NULL for a pname it has not. */
+static const int32_t *snapshot_of(struct h5_gl *gl, GLenum pname, int *count, int fetch) {
+  int at = 0;
+  size_t i = 0;
+  for (; i < sizeof h5_snapshot / sizeof h5_snapshot[0] && h5_snapshot[i].pname != pname; i++) at += h5_snapshot[i].count;
+  if (!gl || i == sizeof h5_snapshot / sizeof h5_snapshot[0]) return NULL;
+  if (!(gl->snapped == changes() || (h5_snapshot[i].limit && gl->limits))) {
+    if (!fetch || (!gl->snapshot && !(gl->snapshot = malloc(H5_SNAPSHOT_WORDS * 4)))) return NULL;
+    /* A query that cannot fail: what glGetError would answer stays as it was. */
+    int clean = gl->clean == h5_puts;
+    if (ask(H5_OP_h5Snapshot, 1, (uint32_t[]){(uint32_t)(uintptr_t)gl->snapshot}) != H5_SNAPSHOT_WORDS) return NULL;
+    gl->snapped = changes();
+    gl->limits = 1;
+    if (clean) gl->clean = h5_puts;
+  }
+  *count = h5_snapshot[i].count;
+  return &gl->snapshot[at];
 }
 
 GL_APICALL GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum target) { return ask(H5_OP_glCheckFramebufferStatus, 1, (uint32_t[]){target}); }
 
-static void get(GLenum pname, int type, void *data) { ask(H5_OP_glGet, 3, (uint32_t[]){pname, (uint32_t)type, (uint32_t)(uintptr_t)data}); }
+/* glGet: the snapshot's values (glGetIntegerv's words, written as the type asks: as the worker writes them), else the worker's. */
+static void get(GLenum pname, int type, void *data) {
+  int n = 0;
+  const int32_t *v = type != H5_GET_INTEGER64 ? snapshot_of(h5_current, pname, &n, 1) : NULL;
+  if (!v) {
+    ask(H5_OP_glGet, 3, (uint32_t[]){pname, (uint32_t)type, (uint32_t)(uintptr_t)data});
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    if (type == H5_GET_BOOLEAN) ((GLboolean *)data)[i] = v[i] != 0;
+    else if (type == H5_GET_FLOAT) ((GLfloat *)data)[i] = (GLfloat)v[i];
+    else ((GLint *)data)[i] = v[i];
+  }
+}
+
+/* The unit active already (Dear ImGui makes GL_TEXTURE0 active each frame, between its queries): changes nothing,
+ * so the snapshot holds on. */
+GL_APICALL void GL_APIENTRY glActiveTexture(GLenum texture) {
+  struct h5_gl *gl = h5_current;
+  int n = 0;
+  const int32_t *now = snapshot_of(gl, GL_ACTIVE_TEXTURE, &n, 0);
+  int same = now && (GLenum)now[0] == texture;
+  put(H5_OP_glActiveTexture, 1, (uint32_t[]){texture});
+  if (same) gl->snapped = changes();
+}
 GL_APICALL void GL_APIENTRY glGetBooleanv(GLenum pname, GLboolean *data) { get(pname, H5_GET_BOOLEAN, data); }
 GL_APICALL void GL_APIENTRY glGetIntegerv(GLenum pname, GLint *data) { get(pname, H5_GET_INTEGER, data); }
 GL_APICALL void GL_APIENTRY glGetFloatv(GLenum pname, GLfloat *data) { get(pname, H5_GET_FLOAT, data); }

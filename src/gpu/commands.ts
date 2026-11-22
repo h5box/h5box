@@ -74,7 +74,7 @@ export const SURFACE_PBUFFER = 2;
 
 /** OpenGL ES 2.0, and what ES 3.0 adds that the library has. */
 export const GLES: CommandSpec[] = [
-  cmd(64, 'glActiveTexture', 'u', 'GLenum texture'),
+  cmd(64, 'glActiveTexture', 'u'),
   cmd(65, 'glAttachShader', 'PS', 'GLuint program, GLuint shader'),
   withData(66, 'glBindAttribLocation', 'Pu'), // the name
   cmd(67, 'glBindBuffer', 'uB'),
@@ -285,6 +285,86 @@ export const GLES: CommandSpec[] = [
   withData(259, 'glInvalidateSubFramebuffer', 'uiiii'),
   // (x, y, width, height, format, type, offset): glReadPixels into the bound pixel pack buffer.
   special(260, 'h5ReadPixelsToBuffer', 'iiiiuui'),
+  // (pointer): SNAPSHOT's values into the process's memory, words as glGetIntegerv writes them, in its order.
+  cmd(261, 'h5Snapshot', 'i', undefined, true),
+];
+
+/**
+ * The pnames whose glGet the library answers itself (docs/gui.md 二期第 2 步): values that are whole numbers (enums,
+ * names, booleans, sizes), how many each has, and whether it is one of the context's limits (they never change).
+ * One h5Snapshot gives them all: the limits are kept, the rest until a command that may change state is put in
+ * (any but a query). A program asks for many in a row (Dear ImGui each frame), and each would be a round trip.
+ */
+export const SNAPSHOT: readonly (readonly [pname: number, count: number, limit: boolean])[] = [
+  // State: bindings, the viewport and scissor, blending, the capabilities, faces and masks, pixel storage.
+  [0x84e0, 1, false], // GL_ACTIVE_TEXTURE
+  [0x8b8d, 1, false], // GL_CURRENT_PROGRAM
+  [0x8069, 1, false], // GL_TEXTURE_BINDING_2D
+  [0x8514, 1, false], // GL_TEXTURE_BINDING_CUBE_MAP
+  [0x806a, 1, false], // GL_TEXTURE_BINDING_3D
+  [0x8c1d, 1, false], // GL_TEXTURE_BINDING_2D_ARRAY
+  [0x8919, 1, false], // GL_SAMPLER_BINDING
+  [0x8894, 1, false], // GL_ARRAY_BUFFER_BINDING
+  [0x8895, 1, false], // GL_ELEMENT_ARRAY_BUFFER_BINDING
+  [0x85b5, 1, false], // GL_VERTEX_ARRAY_BINDING
+  [0x8ca6, 1, false], // GL_FRAMEBUFFER_BINDING (draw)
+  [0x8caa, 1, false], // GL_READ_FRAMEBUFFER_BINDING
+  [0x8ca7, 1, false], // GL_RENDERBUFFER_BINDING
+  [0x88ed, 1, false], // GL_PIXEL_PACK_BUFFER_BINDING
+  [0x88ef, 1, false], // GL_PIXEL_UNPACK_BUFFER_BINDING
+  [0x8a28, 1, false], // GL_UNIFORM_BUFFER_BINDING
+  [0x0ba2, 4, false], // GL_VIEWPORT
+  [0x0c10, 4, false], // GL_SCISSOR_BOX
+  [0x80c9, 1, false], // GL_BLEND_SRC_RGB
+  [0x80c8, 1, false], // GL_BLEND_DST_RGB
+  [0x80cb, 1, false], // GL_BLEND_SRC_ALPHA
+  [0x80ca, 1, false], // GL_BLEND_DST_ALPHA
+  [0x8009, 1, false], // GL_BLEND_EQUATION_RGB
+  [0x883d, 1, false], // GL_BLEND_EQUATION_ALPHA
+  [0x0be2, 1, false], // GL_BLEND
+  [0x0b44, 1, false], // GL_CULL_FACE
+  [0x0b71, 1, false], // GL_DEPTH_TEST
+  [0x0b90, 1, false], // GL_STENCIL_TEST
+  [0x0c11, 1, false], // GL_SCISSOR_TEST
+  [0x0bd0, 1, false], // GL_DITHER
+  [0x8037, 1, false], // GL_POLYGON_OFFSET_FILL
+  [0x8c89, 1, false], // GL_RASTERIZER_DISCARD
+  [0x0b45, 1, false], // GL_CULL_FACE_MODE
+  [0x0b46, 1, false], // GL_FRONT_FACE
+  [0x0b74, 1, false], // GL_DEPTH_FUNC
+  [0x0b72, 1, false], // GL_DEPTH_WRITEMASK
+  [0x0c23, 4, false], // GL_COLOR_WRITEMASK
+  [0x0cf5, 1, false], // GL_UNPACK_ALIGNMENT
+  [0x0d05, 1, false], // GL_PACK_ALIGNMENT
+  [0x0cf2, 1, false], // GL_UNPACK_ROW_LENGTH
+  // Limits.
+  [0x0d33, 1, true], // GL_MAX_TEXTURE_SIZE
+  [0x851c, 1, true], // GL_MAX_CUBE_MAP_TEXTURE_SIZE
+  [0x84e8, 1, true], // GL_MAX_RENDERBUFFER_SIZE
+  [0x0d3a, 2, true], // GL_MAX_VIEWPORT_DIMS
+  [0x8869, 1, true], // GL_MAX_VERTEX_ATTRIBS
+  [0x8dfb, 1, true], // GL_MAX_VERTEX_UNIFORM_VECTORS
+  [0x8dfc, 1, true], // GL_MAX_VARYING_VECTORS
+  [0x8dfd, 1, true], // GL_MAX_FRAGMENT_UNIFORM_VECTORS
+  [0x8872, 1, true], // GL_MAX_TEXTURE_IMAGE_UNITS
+  [0x8b4c, 1, true], // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS
+  [0x8b4d, 1, true], // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS
+  [0x8073, 1, true], // GL_MAX_3D_TEXTURE_SIZE
+  [0x88ff, 1, true], // GL_MAX_ARRAY_TEXTURE_LAYERS
+  [0x8cdf, 1, true], // GL_MAX_COLOR_ATTACHMENTS
+  [0x8824, 1, true], // GL_MAX_DRAW_BUFFERS
+  [0x8d57, 1, true], // GL_MAX_SAMPLES
+  [0x8a2f, 1, true], // GL_MAX_UNIFORM_BUFFER_BINDINGS
+  [0x8a30, 1, true], // GL_MAX_UNIFORM_BLOCK_SIZE
+  [0x8a34, 1, true], // GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT
+  [0x0d50, 1, true], // GL_SUBPIXEL_BITS
+  [0x821b, 1, true], // GL_MAJOR_VERSION
+  [0x821c, 1, true], // GL_MINOR_VERSION
+  [0x821d, 1, true], // GL_NUM_EXTENSIONS
+  [0x86a2, 1, true], // GL_NUM_COMPRESSED_TEXTURE_FORMATS
+  [0x8df9, 1, true], // GL_NUM_SHADER_BINARY_FORMATS
+  [0x87fe, 1, true], // GL_NUM_PROGRAM_BINARY_FORMATS
+  [0x8dfa, 1, true], // GL_SHADER_COMPILER
 ];
 
 /** All commands, by op (an array: the worker looks one up for each command). */

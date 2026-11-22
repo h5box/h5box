@@ -41,6 +41,7 @@ struct ring {
   uint32_t tail;
 };
 
+_Thread_local uint64_t h5_puts;
 static int gpu_fd = -1;
 static int gpu_errno;
 static pthread_mutex_t connecting = PTHREAD_MUTEX_INITIALIZER;
@@ -173,6 +174,7 @@ uint32_t *h5_begin(int op, int nargs, size_t bytes) {
   r->head = r->next;
   r->data[off / 4] = (uint32_t)op | words << 16;
   r->next += words * 4;
+  h5_puts++;
   return &r->data[off / 4 + 1];
 }
 

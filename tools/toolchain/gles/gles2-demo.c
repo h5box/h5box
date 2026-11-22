@@ -11,8 +11,9 @@
  * and after N frames (default: until closed) "frames N mean MS median MS p95 MS" (the time between swaps), then
  * exits 0; "close" and exit 0 when the window is closed. --pbuffer draws one frame into a pbuffer, prints its
  * pixel and exits (no window: EGL's surfaceless and pbuffer paths). --bench N first times N glUniform4f calls put
- * into the ring and carried out, the ring's round trip (glFinish) and glGetError's ("bench N put NS end-to-end NS
- * round-trip US p90 US glGetError US").
+ * into the ring and carried out, the ring's round trip (glFinish) and glGetError's, then what the library answers
+ * itself ("bench N put NS end-to-end NS round-trip US p90 US glGetError US glGetError-again US glGetIntegerv-local US
+ * glGetIntegerv-asked US").
  * Without a GPU (eglInitialize fails) it prints "no-gpu" and exits 3.
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
@@ -300,10 +301,31 @@ int main(int argc, char **argv) {
       rt[i] = b - a;
       err[i] = now_ms() - b;
     }
+    /* What the library answers itself: glGetError with nothing put in since it said none, glGetIntegerv of a pname of
+     * its snapshot asked again; and one of no snapshot's (a round trip each time). */
+    double again[201], snap[201], asked[201];
+    GLint v[4];
+    for (int i = 0; i < 201; i++) {
+      glFinish();
+      glGetError();
+      double a = now_ms();
+      glGetError();
+      double b = now_ms();
+      glGetIntegerv(GL_VIEWPORT, v);
+      double c = now_ms();
+      glGetIntegerv(GL_VIEWPORT, v);
+      double d = now_ms();
+      glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, v);
+      again[i] = b - a, snap[i] = d - c, asked[i] = now_ms() - d;
+    }
     qsort(rt, 201, sizeof rt[0], cmp);
     qsort(err, 201, sizeof err[0], cmp);
-    printf("bench %ld put %.1f ns end-to-end %.1f ns round-trip %.1f us p90 %.1f us glGetError %.1f us\n", bench, (t1 - t0) * 1e6 / bench,
-           (t2 - t0) * 1e6 / bench, rt[100] * 1e3, rt[180] * 1e3, err[100] * 1e3);
+    qsort(again, 201, sizeof again[0], cmp);
+    qsort(snap, 201, sizeof snap[0], cmp);
+    qsort(asked, 201, sizeof asked[0], cmp);
+    printf("bench %ld put %.1f ns end-to-end %.1f ns round-trip %.1f us p90 %.1f us glGetError %.1f us"
+           " glGetError-again %.2f us glGetIntegerv-local %.2f us glGetIntegerv-asked %.1f us\n",
+           bench, (t1 - t0) * 1e6 / bench, (t2 - t0) * 1e6 / bench, rt[100] * 1e3, rt[180] * 1e3, err[100] * 1e3, again[100] * 1e3, snap[100] * 1e3, asked[100] * 1e3);
   }
 
   /* Backgrounds a key press steps through. */

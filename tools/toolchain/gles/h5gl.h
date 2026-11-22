@@ -40,6 +40,8 @@ const uint32_t *h5_data_cmd(int op, int nargs, const uint32_t *args, const void 
 const uint32_t *h5_data_ask(int op, int nargs, const uint32_t *args, const void *data, size_t len);
 /* Puts command `op` whose data is at `offset` in the bound pixel buffer (`len` bytes, where the call needs it). */
 void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, size_t len);
+/* The commands this thread has put in, ever (h5_begin). */
+extern _Thread_local uint64_t h5_puts;
 
 static inline uint32_t h5_float(float f) {
   uint32_t u;
@@ -97,11 +99,19 @@ struct h5_gl {
   char *strings[6];
   char **extensions;
   GLint num_extensions;
+  /* What glGet of SNAPSHOT's pnames answers (h5Snapshot), as of the count of state changes `snapped`; its limits
+   * hold once it was had. h5_puts when glGetError last answered that there was none. */
+  int32_t *snapshot;
+  uint64_t snapped;
+  int limits;
+  uint64_t clean;
 };
 
 /* The GL state of the thread's current context (egl.c makes it current); NULL for none. */
 extern _Thread_local struct h5_gl *h5_current;
 void h5_gl_init(struct h5_gl *gl);
+/* `gl` is made current on this thread (h5_current): what the library answered by another's commands goes. */
+void h5_gl_current(struct h5_gl *gl);
 void h5_gl_free(struct h5_gl *gl);
 /* Records `error` for glGetError (the first one stays until it is taken); `why`, if not NULL, goes to stderr once. */
 void h5_error(GLenum error, const char *why);

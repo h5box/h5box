@@ -36,6 +36,7 @@ import {
   STRING_RENDERER,
   STRING_VENDOR,
   STRING_VERSION,
+  SNAPSHOT,
   UNIFORM_KINDS,
   isPlain,
   type CommandSpec,
@@ -1029,6 +1030,15 @@ const SPECIAL: Record<string, Special> = {
     const n = Math.max(0, Math.min(a.i(3), v.length));
     if (n) this.putWords(mem, a.u(4), v.slice(0, n), GET_INTEGER);
     return [n];
+  },
+  // SNAPSHOT's values, each as glGet with GET_INTEGER writes it (the library answers glGet of those from them).
+  h5Snapshot(a, _r, _c, mem) {
+    const words: number[] = [];
+    for (const [pname, count] of SNAPSHOT) {
+      const v = this.parameter(pname) ?? [];
+      for (let i = 0; i < count; i++) words.push(v[i] ?? 0);
+    }
+    return [this.putWords(mem, a.u(0), words, GET_INTEGER) ? words.length : 0];
   },
   glInvalidateSubFramebuffer(a, r, c, mem) {
     const d = this.data(a, 5, r, c, mem);

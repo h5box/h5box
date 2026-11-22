@@ -52,7 +52,12 @@ export function generate() {
   }
   out.push('', '/* The ops. */');
   for (const c of [...C.CONTROL, ...C.GLES]) def(`H5_OP_${c.name}`, c.op);
-  out.push('', '#ifdef H5GL_DEFINE_FUNCTIONS', '/* The GL functions that only put their command in the ring. */');
+  out.push('', '#ifdef H5GL_DEFINE_FUNCTIONS');
+  out.push("/* The pnames whose glGet the library answers itself (h5Snapshot): how many values each has, whether it is a limit. */");
+  def('H5_SNAPSHOT_WORDS', C.SNAPSHOT.reduce((n, [, count]) => n + count, 0));
+  out.push('static const struct { uint32_t pname; uint8_t count, limit; } h5_snapshot[] = {');
+  for (const [pname, count, limit] of C.SNAPSHOT) out.push(`  {0x${pname.toString(16)}, ${count}, ${limit ? 1 : 0}},`);
+  out.push('};', '', '/* The GL functions that only put their command in the ring. */');
   for (const c of C.GLES) {
     if (!c.c) continue;
     const ns = names(c.c);
