@@ -10,8 +10,9 @@
 
 // A worker may end while it is being talked to (a short-lived process): calls to it then fail with "No session
 // with given id", in handlers nobody awaits. There is nothing to do there; anything else still fails the run.
+const GONE = 'No session with given id';
 const unlessGone = (err) => {
-  if (!/No session with given id/.test(err?.message ?? '')) throw err;
+  if (!err?.message?.includes(GONE)) throw err;
 };
 const settled = (result) => void (typeof result?.then === 'function' && result.then(undefined, unlessGone));
 
@@ -21,9 +22,11 @@ function protocol(cdp) {
   const session = (send, on) => {
     const pending = new Map();
     const listeners = new Map();
+    let gone = false;
     const s = {
       call: (method, params = {}) =>
         new Promise((resolve, reject) => {
+          if (gone) return reject(new Error(`${GONE} (the target went)`));
           const id = nextId++;
           pending.set(id, { resolve, reject });
           send({ id, method, params }).catch(reject);
@@ -37,9 +40,19 @@ function protocol(cdp) {
           else p?.resolve(msg.result);
         } else for (const fn of listeners.get(msg.method) ?? []) settled(fn(msg.params));
       },
+      /** The target went: what it was asked and has not answered, it never will (the protocol says nothing of those). */
+      end() {
+        gone = true;
+        for (const p of pending.values()) p.reject(new Error(`${GONE} (the target went)`));
+        pending.clear();
+      },
       /** Calls `attached(child, targetInfo)` for each worker this session attaches to. */
       onAttach(attached) {
         const children = new Map();
+        on('Target.detachedFromTarget', ({ sessionId }) => {
+          children.get(sessionId)?.end();
+          children.delete(sessionId);
+        });
         on('Target.receivedMessageFromTarget', ({ sessionId, message }) => children.get(sessionId)?.dispatch(JSON.parse(message)));
         on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
           const child = session(
@@ -90,12 +103,25 @@ export default async function ({ page, step, assert, has, browserName, requested
     for (const b of breakpoints) ids.push((await proc.call('Debugger.setBreakpointByUrl', b)).breakpointId);
     procs.set(proc, ids);
   };
-  const setBreakpoints = async (list) => {
+  const pauses = [];
+  /**
+   * `promise`, or after `ms` an error saying how far the debugger and the box got: a call that never settles shows
+   * otherwise only as the step's time limit.
+   */
+  const LATE = Symbol('late');
+  const within = async (ms, what, promise) => {
+    let timer;
+    const first = await Promise.race([promise, new Promise((resolve) => (timer = setTimeout(resolve, ms, LATE)))]).finally(() => clearTimeout(timer));
+    if (first !== LATE) return first;
+    const state = () => window.dbgbox.processes().then((ps) => ps.map((p) => `${p.pid} ${p.comm} ${p.state} ${p.threads.map((x) => `${x.tid}:${x.call ?? '-'}`).join(' ')}`).join('; '));
+    const box = await Promise.race([page.evaluate(state).catch(String), new Promise((resolve) => setTimeout(resolve, 5000, 'no answer in 5 s'))]);
+    throw new Error(`${what} did not finish in ${ms / 1000} s: ${procs.size} process workers attached, ${pauses.length} pauses; the box's processes: ${box}`);
+  };
+  const setBreakpoints = (list) => {
     breakpoints = list;
     // A worker gone since (its process ended) does not answer any more: it is forgotten.
-    await Promise.all([...procs.keys()].map((proc) => apply(proc).catch(() => procs.delete(proc))));
+    return within(60000, 'setting the breakpoints', Promise.all([...procs.keys()].map((proc) => apply(proc).catch(() => procs.delete(proc)))));
   };
-  const pauses = [];
   const scripts = new Set();
   root.onAttach((worker, info) => {
     if (info.title.includes('h5box-kernel')) {
@@ -128,12 +154,16 @@ export default async function ({ page, step, assert, has, browserName, requested
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
 
   const node = (args) =>
-    page.evaluate(async (args) => {
-      let out = '';
-      const add = (d) => (out += new TextDecoder().decode(d));
-      const { code } = await window.dbgbox.run('/usr/bin/node', args, { cwd: '/root/app', onStdout: add, onStderr: add }).exited;
-      return { code, out };
-    }, args);
+    within(
+      120000,
+      `node ${args.join(' ')}`,
+      page.evaluate(async (args) => {
+        let out = '';
+        const add = (d) => (out += new TextDecoder().decode(d));
+        const { code } = await window.dbgbox.run('/usr/bin/node', args, { cwd: '/root/app', onStdout: add, onStderr: add }).exited;
+        return { code, out };
+      }, args),
+    );
 
   try {
     await page.evaluate(async (files) => {
