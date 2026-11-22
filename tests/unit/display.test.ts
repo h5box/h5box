@@ -613,17 +613,34 @@ describe('display: on a page', () => {
       assert.deepEqual([d.window, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
       assert.deepEqual(d.pixels, pixels);
       assert.equal(host.lent, 1);
-      // A second buffer replaces the first, which stays the client's to use again only once the painter is done.
+      // A second buffer replaces the first while the painter draws it, and more commits come, as fast as a client
+      // likes: one draw of a window at a time, then what it shows by then; the first buffer stays the client's to use
+      // again only once the painter is done with it.
       const second = c.id('wl_buffer');
       c.request(w.pool, 'create_buffer', [second, 0, 10, 6, 40, 1]);
       c.request(w.surface, 'attach', [second, 0, 0]);
       c.request(w.surface, 'damage_buffer', [0, 0, 10, 6]);
       c.request(w.surface, 'commit');
-      await until(() => p.draws().length === 2, 'the second draw');
-      assert.ok(!c.events().some((e) => e.name === 'release'), 'not released while drawn');
+      for (let i = 0; i < 50; i++) {
+        c.request(w.surface, 'damage_buffer', [0, 0, 10, 6]);
+        c.request(w.surface, 'commit');
+      }
+      const synced = c.id('wl_callback');
+      c.request(1, 'sync', [synced]);
+      let before: ReturnType<typeof c.events> = [];
+      await until(() => (before = before.concat(c.events())).some((e) => e.id === synced && e.name === 'done'), 'the commits taken');
+      await tick();
+      assert.equal(p.draws().length, 1, 'one draw of a window at a time');
+      assert.ok(!before.some((e) => e.name === 'release'), 'not released while drawn');
       p.fromPainter({ type: 'drawn', serial: d.serial });
-      await until(() => host.lent === 1, 'the first draw given back');
+      await until(() => p.draws().length === 2, 'what it shows now, once the first is drawn');
+      assert.equal(p.draws()[1].format, 1);
+      assert.equal(host.lent, 1);
       assert.deepEqual(c.events().filter((e) => e.name === 'release').map((e) => e.id), [w.buffer]);
+      p.fromPainter({ type: 'drawn', serial: p.draws()[1].serial });
+      await until(() => host.lent === 0, 'the second draw given back');
+      await tick();
+      assert.equal(p.draws().length, 2, 'nothing new since');
       // A commit with nothing new draws nothing; damage does.
       c.request(w.surface, 'commit');
       c.request(w.surface, 'damage', [0, 0, 1, 1]);
@@ -702,13 +719,16 @@ describe('display: on a page', () => {
     c.request(w.pool, 'create_buffer', [second, 0, 10, 6, 40, 1]);
     c.request(w.surface, 'attach', [second, 0, 0]);
     c.request(w.surface, 'commit');
-    await until(() => p.draws().length === 2, 'the second draw');
+    const synced = c.id('wl_callback');
+    c.request(1, 'sync', [synced]);
+    let after: ReturnType<typeof c.events> = [];
+    await until(() => (after = after.concat(c.events())).some((e) => e.id === synced && e.name === 'done'), 'the commit taken');
     display.detach();
     p.close();
     await tick();
-    const after = c.events();
+    after = after.concat(c.events());
     assert.deepEqual(after.filter((e) => e.name === 'release').map((e) => e.id), [w.buffer]);
-    assert.equal(host.lent, 2);
+    assert.equal(host.lent, 1);
     assert.deepEqual([display.width, display.height, display.scale], [64, 48, 1]);
     assert.deepEqual(after.filter((e) => e.name === 'mode').map((e) => e.args.slice(1, 3)), [[64, 48]]);
   });
@@ -731,9 +751,9 @@ describe('display: on a page', () => {
       c.request(w.surface, 'attach', [w.buffer, 0, 0]);
       c.request(w.surface, 'damage', [0, 0, 1, 1]);
       c.request(w.surface, 'commit');
+      p.fromPainter({ type: 'drawn', serial: first.serial });
       await until(() => p.draws().length === 3, 'the next draw');
       assert.deepEqual(p.draws()[2].pixels, first.pixels);
-      p.fromPainter({ type: 'drawn', serial: first.serial });
       p.fromPainter({ type: 'drawn', serial: first.serial });
       p.fromPainter({ type: 'drawn', serial: p.draws()[2].serial });
       await until(() => host.lent === 0, 'both given back');

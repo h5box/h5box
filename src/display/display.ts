@@ -204,6 +204,9 @@ interface Window {
   /** Where the window's geometry starts on the output, in units. */
   x: number;
   y: number;
+  /** On a page: the serial of the draw of it the painter has not finished (0: none), and whether it shows something else since. */
+  drawing: number;
+  stale: boolean;
 }
 
 /** What one client has bound of the seat and the output. */
@@ -222,8 +225,8 @@ interface Screen {
   ticking: boolean;
   /** The layout last sent, as JSON. */
   layout: string;
-  /** Draws the painter has not said it is done with, by serial: their buffer, what lets the client's memory go, the message. */
-  drawing: Map<number, { buffer: Buffer | null; done: () => void; message: ToPainter }>;
+  /** Draws the painter has not said it is done with, by serial: their window and buffer, what lets the client's memory go, the message. */
+  drawing: Map<number, { window: Window; buffer: Buffer | null; done: () => void; message: ToPainter }>;
   /** The painter could not read a draw (FromPainter's unreadable): draws go as copies, not views of the clients' memory. */
   copies: boolean;
 }
@@ -661,7 +664,7 @@ export class Display implements ClientHost {
 
   private map(t: Toplevel): void {
     const step = 32 * (this.placed++ % 8);
-    const w: Window = { id: this.nextWindow++, top: t, x: step, y: step };
+    const w: Window = { id: this.nextWindow++, top: t, x: step, y: step, drawing: 0, stale: false };
     t.window = w;
     this.windows.push(w);
     const s = t.xdg.surface;
@@ -819,7 +822,11 @@ export class Display implements ClientHost {
     if (!screen) return;
     this.screen = null;
     // What the painter may still be reading is let go, but the clients' memory it is in is not given to another process.
-    for (const d of screen.drawing.values()) this.lentBack(d.buffer);
+    for (const d of screen.drawing.values()) {
+      this.lentBack(d.buffer);
+      d.window.drawing = 0;
+      d.window.stale = false;
+    }
     screen.page.close();
     screen.painter.close();
     const h = this.headless;
@@ -867,6 +874,13 @@ export class Display implements ClientHost {
     screen.drawing.delete(m.serial);
     d.done();
     this.lentBack(d.buffer);
+    // What the window shows by now, if that is something else, is drawn next.
+    const w = d.window;
+    w.drawing = 0;
+    if (w.stale && w.top.window === w) {
+      w.stale = false;
+      this.paint(w);
+    }
   }
 
   /** The painter is done with a draw of `b`: released if the surface showed another meanwhile. */
@@ -894,6 +908,12 @@ export class Display implements ClientHost {
   /** The window's content, to the painter: a view of the client's memory, which stays out of reuse until it is drawn. */
   private paint(w: Window): void {
     const screen = this.screen!;
+    // One draw of a window at a time, however fast its client commits: the painter always has the latest to do next,
+    // and never a queue of them.
+    if (w.drawing) {
+      w.stale = true;
+      return;
+    }
     const s = w.top.xdg.surface;
     const b = s.buffer;
     let lent: { bytes: Uint8Array; done(): void } | null;
@@ -913,7 +933,8 @@ export class Display implements ClientHost {
     const serial = ++this.drawSerial;
     const { width, height, stride, format } = p;
     const message: ToPainter = { type: 'draw', window: w.id, serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() };
-    screen.drawing.set(serial, { buffer: b, done: lent.done, message });
+    w.drawing = serial;
+    screen.drawing.set(serial, { window: w, buffer: b, done: lent.done, message });
     this.post(screen, message);
   }
 
