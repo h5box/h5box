@@ -74,7 +74,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
-│   ├── display/      显示：合成器 display.js、页面侧 screen.js、画师 display.worker.js。禁：import 内核（只经 host.ts）
+│   ├── display/      显示：合成器（窗口管理、剪贴板）、页面侧 screen.js、外壳 shell.js、画师。禁：import 内核（只经 host.ts）
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
@@ -129,7 +129,7 @@ flowchart TB
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
     idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
-    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、合成、截图、输入；接到页面时由显示 Worker 画"]
+    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、窗口管理、剪贴板、截图、输入；页面上由显示 Worker 画、外壳画框"]
   end
   srv --> model
   srv -- "工具调用：页面发起的 WebSocket" --> agent
@@ -168,7 +168,7 @@ flowchart TB
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
-- `docs/display.md`：显示（图形界面一期到第 3 步之一）：`box.display` 的用法、页面上的屏幕、键盘、真实的客户端、协议、安全、数字。
+- `docs/display.md`：显示（图形界面一期）：`box.display` 的用法、窗口管理、页面上的屏幕、默认外壳、剪贴板、键盘、协议、安全、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。

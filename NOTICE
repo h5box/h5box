@@ -280,12 +280,14 @@ The display (src/display/, docs/display.md), bundled as dist/display.js,
 speaks a subset of the Wayland protocol. Its table of interfaces
 (src/display/protocol.ts) was written by hand from wayland.xml of Wayland
 1.24.0 (MIT licence; Copyright © 2008-2011 Kristian Høgsberg, Copyright ©
-2010-2011 Intel Corporation, Copyright © 2012-2013 Collabora, Ltd.) and from
+2010-2011 Intel Corporation, Copyright © 2012-2013 Collabora, Ltd.), from
 xdg-shell.xml of wayland-protocols 1.45 (MIT licence; Copyright © 2008-2013
 Kristian Høgsberg, Copyright © 2013 Rafael Antognolli, Copyright © 2013
 Jasper St. Pierre, Copyright © 2010-2013 Intel Corporation, Copyright ©
-2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.);
-their notices and the permission text are kept at the top of that file.
+2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.)
+and from unstable/xdg-decoration/xdg-decoration-unstable-v1.xml of the same
+release (MIT licence; Copyright © 2018 Simon Ser); their notices and the
+permission text are kept at the top of that file.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
 types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
