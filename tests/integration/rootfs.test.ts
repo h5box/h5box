@@ -293,6 +293,19 @@ describe('an image of some programs (docs/images.md)', () => {
     await assert.rejects(build(d, ['python3']), { message: `python3 needs python3-lib.tar.gz, which ${d} does not have` });
   });
 
+  it('foot: only when named (NAMED_ONLY), with its data; not without it', async () => {
+    const d = dir({ 'bash.wasm': 'b', 'foot.wasm': 'f', 'foot-data.tar.gz': { 'etc/fonts/fonts.conf': 'c', 'usr/share/terminfo/f/foot': 't' } });
+    const every = await build(d);
+    for (const p of ['/usr/bin/foot', '/etc/fonts/fonts.conf', '/usr/share/terminfo/f/foot']) assert.ok(!every.paths.has(p), p);
+    assert.deepEqual(every.warnings, []);
+    const named = await build(d, ['bash', 'foot']);
+    for (const p of ['/usr/bin/bash', '/usr/bin/foot', '/etc/fonts/fonts.conf', '/usr/share/terminfo/f/foot']) assert.ok(named.paths.has(p), p);
+    assert.deepEqual(named.warnings, []);
+    const bare = dir({ 'bash.wasm': 'b', 'foot.wasm': 'f' });
+    await assert.rejects(build(bare, ['foot']), { message: `foot needs foot-data.tar.gz, which ${bare} does not have` });
+    assert.ok(!(await build(bare)).paths.has('/usr/bin/foot'));
+  });
+
   it('the command line: --help, the options, exit status', () => {
     const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });

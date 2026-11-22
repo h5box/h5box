@@ -67,6 +67,8 @@ export const ON_DEMAND = [
   { app: 'fd' },
   { data: 'tzdata' },
   { app: 'ffmpeg', commands: ['ffmpeg', 'ffprobe'] },
+  // The terminal of the display (tools/toolchain/build-foot.sh, foot-data.mjs): only in an image that names it (mkrootfs's NAMED_ONLY).
+  { app: 'foot', data: 'foot-data' },
 ];
 
 /**

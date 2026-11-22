@@ -25,8 +25,8 @@
 //   /root/.cache/matplotlib/fontlist-*.json   with matplotlib: its font cache, made after all of them
 //                                      by the image's python3 (fontCacheEntries)
 //
-// The apps directory decides what the image has (appFiles below, docs/images.md): all of it, or with
-// `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names
+// The apps directory decides what the image has (appFiles below, docs/images.md): all of it but foot (NAMED_ONLY),
+// or with `programs` the files named and what they need; of its Python packages (wheels/), those `wheels` names
 // and what they need.
 //
 // Usage: node tools/mkrootfs.mjs <out.h5img> [--apps <dir>] [--programs <name,...>] [--extra <dir>:<path>]...
@@ -59,7 +59,15 @@ export const NEEDS = {
   'python3.wasm': ['python3-lib.tar.gz'],
   'python3-lib.tar.gz': ['python3.wasm'],
   'git-remote-http.wasm': ['git.wasm'],
+  'foot.wasm': ['foot-data.tar.gz'],
 };
+
+/**
+ * Files an image has only when `programs` names them (or a file named needs them): not in an image of every file of
+ * the apps directory, the demo's among them. foot is the display's terminal, of use only to an embedder that shows
+ * the display (docs/display.md).
+ */
+export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz']);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {
@@ -79,8 +87,8 @@ const programName = (file) => APP_FILE.exec(file)[1];
 
 /**
  * The files of `appsDir` an image is made of (file name -> host path, in name order) and warnings about
- * what falls short: every file of the directory, or with `programs` (names: file names without their
- * extension) those and the files they need or want, transitively. A file whose needs are missing is left
+ * what falls short: every file of the directory but NAMED_ONLY's, or with `programs` (names: file names without
+ * their extension) those and the files they need or want, transitively. A file whose needs are missing is left
  * out. Throws on a name the directory has no file for, and on a named program whose needs it lacks.
  */
 export function appFiles(appsDir, programs) {
@@ -90,7 +98,7 @@ export function appFiles(appsDir, programs) {
       if (APP_FILE.test(f) && fs.statSync(path.join(appsDir, f)).isFile()) all.set(f, path.join(appsDir, f));
     }
   }
-  let files = all;
+  let files = new Map([...all].filter(([f]) => !NAMED_ONLY.has(f)));
   if (programs) {
     const byName = new Map([...all.keys()].map((f) => [programName(f), f]));
     const unknown = programs.filter((name) => !byName.has(name));
@@ -116,7 +124,6 @@ export function appFiles(appsDir, programs) {
     for (const f of files.keys()) {
       const missing = (NEEDS[f] ?? []).filter((g) => !files.has(g));
       if (missing.length === 0) continue;
-      if (files === all) files = new Map(all);
       files.delete(f);
       warnings.push(`${f} is left out: it needs ${missing.join(', ')}`);
       again = true;
@@ -573,10 +580,10 @@ Writes a root filesystem image for boot({ rootfs }) and h5box --rootfs (docs/ima
 its SHA-256, which boot({ rootfsSha256 }) pins it by.
 
   --apps <dir>          the programs to put in it: every file of <dir> (<name>.wasm, node.jsexe,
-                        <name>.tar.gz, ca-certificates.crt); without it, only the bundled toolbox
+                        <name>.tar.gz, ca-certificates.crt) but foot; without it, only the bundled toolbox
   --programs <names>    only these of them (a name is a file name without its extension, e.g.
                         busybox,node,npm), with the files they need (npm: node; python3: its library;
-                        git: its HTTP transport; HTTPS clients: ca-certificates)
+                        git: its HTTP transport; HTTPS clients: ca-certificates; foot: its fonts)
   --wheels <names>      Python packages to install into the image (e.g. numpy,pyyaml): the wheel of each
                         in <dir>/wheels, as the box's pip installs it (pip list shows it, pip uninstall
                         removes it), with the packages it needs that <dir>/wheels has; python3 comes
