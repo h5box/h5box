@@ -278,7 +278,8 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 6896b08（图形界面一期第 3 步之一：页面上的屏幕，`box.display.attach()`、显示 Worker、真实键鼠、整数倍的像素比、frame 模式；按改动，等于门槛的全部；整轮跑在 c7c6efb 上，合入的树比它多 `59-node-debugger` 一处测试的改正与文档） | 1 | 13：319/0 | 716：1125/1；复跑 555：1126/0 | 535：中途退出；改正后重跑 224：356/0 | 562：353/0 | 11：18/0（只跑 `89-display`、`90-display-page`、`56-lite`、`59-node-debugger`） | — | 749 | 集成：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic（下面清单里的已知偶发，这次在 `nodejs-frontend.test.ts`），单独复跑这一道通过，记一次。Chromium：这一批给 `59-node-debugger` 加的辅助函数定义在 `protocol()` 里面、外面一处调用得 `ReferenceError`，整片在这一步退出（测试自己写错，不是偶发）；改正后（6896b08）本机先跑这个步骤文件，再整道重跑 |
 | 14a819c（画面拷进进程内存的途中改用内存的持有计数 `Mm.hold()`，不再存取 `reusable`；按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 11：176/0 | 725：1127/0 | 588：356/0 | 548：353/0 | — | — | 756 | 无 |
 | 48676af（持久卷第 4 步：目录挂载的 `local` 子目录落在卷里（`localVolume`）、规则的 `!` 排除、被遮住的目录让上级目录的删除与移动如实失败、卸载时退还 `local` 占的额度；按改动，等于门槛的全部；第一轮跑在 a83d163 上，合入的树比它多两处测试的改正与文档） | 1 | 14：425/0 | 715：1128/0 | 第一轮 801：356/1；改正后整轮 587：357/0 | 第一轮 575：353/1；改正后整轮 576：354/0 | 49：29/0（只跑 `76-localdir`、`77-volumes`，在 a83d163 上） | — | 747（第一轮 817） | 第一轮两处，都不在偶发清单上，按新问题查：`59-node-debugger` 的调用挂在已经消失的目标上（修在测试上）；Firefox 里 frame 模式的页面重新载入不前进（那一步改成关掉再开，登记为没查清）；见下文 |
-| 052eb08（持久卷第 5 步：去掉旧的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，`src/kernel/persist.ts`），演示页的 `/root` 改挂一个卷；按改动，删掉的文件让各道都跑全；合入的树只比它多文档） | 1 | 35：722/0 | 689：1123/0 | 551：357/0 | 526：354/0 | — | — | 744 | 无 |
+| 052eb08（持久卷第 5 步：去掉旧的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，`src/kernel/persist.ts`），演示页的 `/root` 改挂一个卷；按改动，删掉的文件让各道都跑全；合入的树只比它多文档） | 1 | 35：722/0 | 689：1123/0 | 551：357/0 | 526：354/0 | 66：50/1（只跑 `55-frame`、`56-lite`、`76-localdir`、`77-volumes`；败的一步是 WebKit 的不持久的会话里 IndexedDB 存不了 Blob，见下一行） | — | 744 | 无 |
+| 9f62b4d（WebKit 的不持久（无痕）会话里卷也能提交：`indexedDbVolumeStore` 存不了 Blob 时改存字节；`77-volumes` 加一步；按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 4：48/0 | 4：1/0 | 418：358/0 | 314：290/1；单独复跑 225：355/0 | 67：52/0（只跑 `55-frame`、`56-lite`、`76-localdir`、`77-volumes`） | — | 433；复跑 241 | Firefox：内容进程崩在 600 个进程一步（已知偶发，见下），那一分片余下的没跑；单独复跑这一道通过 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -348,7 +349,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `DOM Worker … segfault at 8`（库内偏移低位 `b30`）。崩了之后同一页后面的步骤文件在步骤之外抛错，那一分片余下的一百多步
   都没跑（汇总里只见“过 185、败 3”），所以这一道必须整道复跑；同一批的下一轮（c3e3bff）Firefox 整道 304 步全过，
   ff74079 单独复跑这一道 315 步全过。11-21 又 1 次：重叠挂载那一批合入前的分支一轮（815fe28，过 224、败 9），单独复跑
-  这一道 319 步全过；合入后的树（0a46b4c）那一轮整道过。
+  这一道 319 步全过；合入后的树（0a46b4c）那一轮整道过。11-22 又 1 次：9f62b4d 的门槛（过 290、败 1），单独复跑这一道 355 步全过。
 - 没查清（Firefox）：`run.mjs` 的 Vim 一步等 30 s 超时 1 次（11-21，Rust 扩展那一批合入前的分支一轮，8ca5f51；那一批没改 `src/`，
   也没改这一步）。终端上打了 `vim /tmp/edited.txt`，30 s 里屏上没等到 `~` 开头的行；同一页此前的步骤用时正常，超时之后紧接着的
   一步（BusyBox，447 ms）也正常。vim 当时其实已经起来、停在普通模式：后面一步打的 `sh` 被它当成命令、进了插入模式，之后在终端上
@@ -395,6 +396,11 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   现算，负载下线程被换下时宿主时钟回退 20–40 ms（[architecture.md](architecture.md) “浏览器差异”的缺口 16）。
   同一天 `50-signal-poll` 的页面也崩了 1 次（`Target crashed`，带走 2 步；Pillow 与 lxml 那一批合入前的分支一轮，48b8fed，那一批
   没改 `src/`；同一棵树加一个提交的下一轮与合并后的 1ff5ea2 一轮都过），没取证。
+- 查清并修掉（WebKit，11-22）：持久卷第 5 步之后 `55-frame` 的“`/root` 的卷跨重新载入”在 WebKit 上败，`commit failed: UnknownError: Error preparing
+  Blob/File data to be stored in object store`。不是 frame 的事：WebKit 26.6 在不持久的会话（Playwright 的 `browser.newContext()`，相当于 Safari 的
+  无痕窗口）里 IndexedDB 存不了 `Blob`，存 `ArrayBuffer` 可以；Chromium、Firefox 两种会话都能存（一个小页面在三种浏览器、两种会话里各试过）。
+  此前卷的步骤都跑在持久的会话里所以没碰到，`55-frame` 用的是不持久的。`indexedDbVolumeStore` 改成存不了时存字节（[volumes.md](volumes.md)），
+  `77-volumes` 加了不持久会话里的一步（用不用 frame 都跑）。
 - 查清（Playwright 的 Firefox，不是浏览器、也不是 h5box）：box 在跨源 frame 里的页面，`page.reload()` 不前进（11-22，持久卷第 4 步的
   门槛，`76-localdir` 的“装、重新载入、再挂”一步的 frame 模式）。就是 [architecture.md](architecture.md)“浏览器差异”里 Playwright 的
   Firefox 跟丢页面那一条：跨源隔离的页面里有跨源 iframe 时，页面一导航 Playwright 就再也看不见它，浏览器自己照常载入。工作站实测（11-22）：
