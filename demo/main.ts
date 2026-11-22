@@ -2,7 +2,7 @@
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm } from '@xterm/xterm';
-import { boot, type BootOptions, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
+import { boot, indexedDbVolumeStore, type BootOptions, type H5Box, type HostCommands, type PortalShare, type Terminal } from '../src/index.ts';
 import { setupActivity } from './activity.ts';
 import { setupFiles } from './files.ts';
 
@@ -240,24 +240,22 @@ async function main(): Promise<void> {
   const commands: HostCommands = {
     notify: { description: "Shows its arguments in the status bar of the demo page.", run: (ctx) => setStatus(ctx.argv.slice(1).join(' '), 'ready') },
   };
-  let box: H5Box;
-  let persistent = true;
+  const box = await bootWith({ rootfs, network, jsExecutables, frame, audit: true, commands });
+  // /root is a volume in this page's IndexedDB, one for each image: what is written there survives reloads, the
+  // rest of the system starts afresh (docs/volumes.md). Another tab that has it: this one keeps /root in memory.
+  const home = rootfs === other ? `h5box-demo-root:${other.pathname}` : 'h5box-demo-root';
+  let kept = '';
   try {
-    // Changes anywhere but /tmp and /run survive reloads: what differs from the image is
-    // saved, separately for each image.
-    const storageKey = rootfs === other ? `h5box-demo:${other.pathname}` : 'h5box-demo';
-    box = await bootWith({ rootfs, storageKey, persist: ['/'], network, jsExecutables, frame, audit: true, commands });
+    await box.mount('/root', { type: 'volume', store: indexedDbVolumeStore(home), key: home });
   } catch (err) {
-    // Another tab holds the storage key: run this one without persistence.
-    if ((err as { code?: string }).code !== 'EBUSY') throw err;
-    persistent = false;
-    box = await bootWith({ rootfs, network, jsExecutables, frame, audit: true, commands });
+    const code = (err as { code?: string }).code;
+    kept = code === 'EBUSY' ? 'not persistent (open in another tab)' : `/root not persistent (${code ?? String(err)})`;
+    if (code !== 'EBUSY') console.warn('/root is not kept:', err);
   }
   // Visitors of a portal shared through the relay ask for <id>.<the relay's domain>: dev servers that check
   // the Host header against a list (Vite's server.allowedHosts) are told to accept it, as they accept localhost.
   const relayDomain = relay ? new URL(relay, location.href).hostname : '';
   if (/[a-z]/i.test(relayDomain) && !relayDomain.includes(':')) box.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = `.${relayDomain}`;
-  window.addEventListener('pagehide', () => void box.sync());
   box.onLog((level, message) => {
     if (level === 'warn' || level === 'error') console.warn(`[kernel] ${message}`);
   });
@@ -286,7 +284,7 @@ async function main(): Promise<void> {
     net ? 'network through a gateway' : '',
     fetchOn ? `HTTP(S) through fetch()${net ? ' for listed hosts' : ''}${proxy ? ' or the CORS proxy' : ''}` : '',
     jsExecutables ? `Node.js (experimental${frame ? '' : ', not sandboxed'})` : '',
-    persistent ? '' : 'not persistent (open in another tab)',
+    kept,
   ];
   setStatus([`ready · booted in ${Math.round(performance.now() - started)} ms`, ...notes.filter(Boolean)].join(' · '), 'ready');
   // What the fetch network reaches with no server deployed (docs/fetch-network.md).

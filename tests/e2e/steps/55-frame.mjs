@@ -5,7 +5,8 @@
 // (IndexedDB, Cache API, localStorage).
 //
 // The whole API works through the frame: programs, the terminal, files,
-// persistence across a reload (stored under the frame's origin), portals in
+// /root's volume across a reload (its store on the embedding page's origin, as
+// a volume's is), portals in
 // an iframe and through box.fetch, streams and WebSockets, the outbound
 // network through the gateway, sharing through a relay. From inside the box a
 // JavaScript executable (../frame-probe.ts) finds the frame's storage and not
@@ -180,7 +181,7 @@ export default async function ({ page, step, assert, root, url, requested, brows
       });
     });
 
-    await step("frame: persistence across a reload, stored under the frame's origin", async () => {
+    await step("frame: /root's volume across a reload, its store on this page's origin", async () => {
       await p.click('#terminal');
       await p.keyboard.type('echo kept > /root/framed.txt; echo saved\n');
       await onScreen(/\nsaved\n/);
@@ -193,13 +194,14 @@ export default async function ({ page, step, assert, root, url, requested, brows
       await loading;
       await booted();
       assert.equal(await p.evaluate(() => window.h5box.readFile('/root/framed.txt', 'utf-8')), 'kept\n');
-      const storage = () => Promise.all([indexedDB.databases().then((d) => d.map((x) => x.name)), caches.keys()]);
-      assert.deepEqual(await p.evaluate(storage), [[CANARY], [CANARY]]);
+      const storage = () => Promise.all([indexedDB.databases().then((d) => d.map((x) => x.name).sort()), caches.keys()]);
+      // The volume's store is this page's (volumes.md); the frame's origin has the image cache.
+      assert.deepEqual(await p.evaluate(storage), [[CANARY, 'h5box-demo-root'].sort(), [CANARY]]);
       // The JavaScript executable below lists the frame's storage from inside the box everywhere.
       if (frame()) {
         const [databases, cacheNames] = await frame().evaluate(storage);
-        assert.ok(databases.includes('h5box:h5box-demo') && !databases.includes(CANARY), databases.join());
-        assert.ok(cacheNames.length > 0 && !cacheNames.includes(CANARY), cacheNames.join());
+        assert.ok(!databases.includes(CANARY) && !databases.includes('h5box-demo-root'), databases.join());
+        assert.ok(cacheNames.includes('h5box-images') && !cacheNames.includes(CANARY), cacheNames.join());
       }
     });
 
@@ -331,8 +333,8 @@ export default async function ({ page, step, assert, root, url, requested, brows
       const report = JSON.parse(r.out);
       assert.equal(report.origin, frameOrigin);
       assert.equal(report.isolated, true);
-      assert.ok(report.databases.includes('h5box:h5box-demo') && !report.databases.includes(CANARY), report.databases.join());
-      assert.ok(!report.caches.includes(CANARY), report.caches.join());
+      assert.ok(!report.databases.includes(CANARY) && !report.databases.includes('h5box-demo-root'), report.databases.join());
+      assert.ok(report.caches.includes('h5box-images') && !report.caches.includes(CANARY), report.caches.join());
       assert.deepEqual(report.fetch, {
         embedder: 'refused (TypeError)',
         embedderNoCors: 'refused (TypeError)',

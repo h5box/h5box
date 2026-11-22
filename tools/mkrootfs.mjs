@@ -458,7 +458,8 @@ export async function rootfsEntries({ appsDir, programs: only, wheels = [], extr
   addFile(
     '/root/README.txt',
     'This filesystem lives in memory, inside your browser tab.\n' +
-      'What you change is saved in the browser and comes back after a reload, except in /tmp and /run.\n',
+      'On the demo page /root is a volume: what you change in it is saved in the browser and comes back\n' +
+      'after a reload. The rest of the system starts afresh.\n',
   );
 
   // A tiny site for trying portals:  httpd -p 8080 /srv/www &

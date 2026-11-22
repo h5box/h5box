@@ -56,9 +56,11 @@ async function ownHandle() {
     { name: 'own', refuse: (at) => at === 'skills' || at.startsWith('skills/') },
   );
   const out = {};
+  // What this page serves already: the store of the demo's /root volume.
+  const before = box.served?.size ?? 0;
   out.info = await limit('mount', box.mount('/mnt/own', { type: 'directory', handle: own.handle }));
   // Served by this page (not cloned into the kernel's worker, which an object of the page's cannot be).
-  out.served = box.served?.size;
+  out.served = box.served?.size - before;
   out.walk = await sh('cd /mnt/own && ls -laR >/dev/null && find . -type f | sort && stat -c %s src/a.c');
   out.walkReads = own.calls.getFile ?? 0;
   out.walkSizes = own.calls.getMetadata ?? 0;
@@ -90,8 +92,8 @@ async function ownHandle() {
   }
   // The page lets go when the box's end of the handle's port says so: another channel than unmount()'s own answer,
   // which Firefox and WebKit deliver first. Nothing is asked of the handle meanwhile (callsAfter, below).
-  for (const t0 = performance.now(); box.served?.size && performance.now() - t0 < 1000; ) await new Promise((resolve) => setTimeout(resolve, 10));
-  out.servedAfter = box.served?.size;
+  for (const t0 = performance.now(); box.served?.size > before && performance.now() - t0 < 1000; ) await new Promise((resolve) => setTimeout(resolve, 10));
+  out.servedAfter = box.served?.size - before;
   const calls = total(own.calls);
   out.unmounted = await sh('ls -A /mnt/own | wc -l');
   out.callsAfter = total(own.calls) - calls;

@@ -756,12 +756,11 @@ try {
     }
   }
 
-  await step('persistence: files, removals, renames and type changes survive a reload', async () => {
+  await step("/root's volume: files, removals, renames and type changes there survive a reload; the rest starts afresh", async () => {
     await type('cd /root; echo "kept across reloads" > keep.txt; mkdir -p notes; echo n1 > notes/one.txt; ln -s keep.txt link; echo files-written\n');
     await expectOutput(/\nfiles-written\n/);
-    await page.evaluate(() => window.h5box.writeFile('/tmp/volatile.txt', 'not persisted'));
-    // The periodic background sync may already have saved some of these, so the
-    // count returned here says little: what matters is what the reload finds.
+    await page.evaluate(() => window.h5box.writeFile('/tmp/volatile.txt', 'not kept'));
+    await page.evaluate(() => window.h5box.writeFile('/etc/outside.txt', 'not kept either'));
     await page.evaluate(() => window.h5box.sync());
 
     await page.reload();
@@ -775,6 +774,7 @@ try {
         nested: await box.readFile('/root/notes/one.txt', 'utf-8'),
         link: await box.readFile('/root/link', 'utf-8'),
         volatile: await box.exists('/tmp/volatile.txt'),
+        outside: await box.exists('/etc/outside.txt'),
         system: await box.exists('/bin/toolbox'),
       };
     });
@@ -783,14 +783,15 @@ try {
       nested: 'n1\n',
       link: 'kept across reloads\n',
       volatile: false,
+      outside: false,
       system: true,
     });
-    // Deletions persist too, also of what came from the image or the kernel (the
-    // demo persists the whole root), and so do renames and type changes.
+    // Removals last too, also of what the image put in /root (the volume's first mount copied it in), and so do
+    // renames and type changes; outside /root a removal does not.
     await page.click('#terminal');
     await type(
-      'rm -r /root/notes /root/link /root/keep.txt /root/demo.sh /srv/www/style.css; mv /root/README.txt /root/README.old; ' +
-        'rm /opt/tests/hello; mkdir /opt/tests/hello; rm -r /var/log; echo now-a-file > /var/log; echo files-removed\n',
+      'rm -r /root/notes /root/link /root/demo.sh /srv/www/style.css; mv /root/README.txt /root/README.old; ' +
+        'rm /root/keep.txt; mkdir /root/keep.txt; echo inside > /root/keep.txt/f; echo files-removed\n',
     );
     await expectOutput(/\nfiles-removed\n/);
     await page.evaluate(() => window.h5box.sync());
@@ -800,18 +801,18 @@ try {
     await expectOutput(/root@h5box.*# /);
     const later = await page.evaluate(async () => {
       const box = window.h5box;
-      const removed = ['/root/keep.txt', '/root/notes', '/root/link', '/root/demo.sh', '/root/README.txt', '/srv/www/style.css'];
+      const removed = ['/root/notes', '/root/link', '/root/demo.sh', '/root/README.txt'];
       return {
         removed: await Promise.all(removed.map((p) => box.exists(p))),
         moved: await box.readFile('/root/README.old', 'utf-8'),
-        dir: (await box.stat('/opt/tests/hello')).type,
-        file: await box.readFile('/var/log', 'utf-8'),
-        kept: await box.exists('/srv/www/index.html'),
+        dir: (await box.stat('/root/keep.txt')).type,
+        inside: await box.readFile('/root/keep.txt/f', 'utf-8'),
+        outside: await box.exists('/srv/www/style.css'),
       };
     });
-    assert.deepEqual(later.removed, [false, false, false, false, false, false]);
+    assert.deepEqual(later.removed, [false, false, false, false]);
     assert.match(later.moved, /^This filesystem lives in memory/);
-    assert.deepEqual([later.dir, later.file, later.kept], ['directory', 'now-a-file\n', true]);
+    assert.deepEqual([later.dir, later.inside, later.outside], ['directory', 'inside\n', true]);
   });
 
   // --- root filesystem image ---
