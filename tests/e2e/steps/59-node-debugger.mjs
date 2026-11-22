@@ -8,15 +8,16 @@
 // `node --inspect-brk` stops on the first line of the main module, CommonJS
 // or ES module. Skipped without /usr/bin/node.
 
+// A worker may end while it is being talked to (a short-lived process): calls to it then fail with "No session
+// with given id", in handlers nobody awaits. There is nothing to do there; anything else still fails the run.
+const unlessGone = (err) => {
+  if (!/No session with given id/.test(err?.message ?? '')) throw err;
+};
+const settled = (result) => void (typeof result?.then === 'function' && result.then(undefined, unlessGone));
+
 /** Sessions of the DevTools protocol, the page's and, level by level, those of its workers (not flattened). */
 function protocol(cdp) {
   let nextId = 1;
-  // A worker may end while it is being talked to (a short-lived process): calls to it then fail with "No session
-  // with given id", in handlers nobody awaits. There is nothing to do there; anything else still fails the run.
-  const unlessGone = (err) => {
-    if (!/No session with given id/.test(err?.message ?? '')) throw err;
-  };
-  const settled = (result) => void (typeof result?.then === 'function' && result.then(undefined, unlessGone));
   const session = (send, on) => {
     const pending = new Map();
     const listeners = new Map();
