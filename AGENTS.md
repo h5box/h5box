@@ -166,7 +166,7 @@ flowchart TB
 - `docs/limits.md`：资源上限与用量：计量、rlimit、box 与命令的上限、默认值的依据、开销与数字。
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
-- `docs/volumes.md`：持久卷（`box.mount` 的 `volume` 已实现，分级合并等未做）：用法、存放接口、语义、格式、落盘、数字、分步。
+- `docs/volumes.md`：持久卷（`box.mount` 的 `volume`；分级合并、紧时放掉、按块写已做）：用法、存放接口、语义、格式、落盘、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
 - `docs/display.md`：无头显示（图形界面一期第 1 步）：`box.display` 的用法、支持的协议、上限与安全、内核里的部分、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
@@ -259,9 +259,9 @@ flowchart TB
   许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接两个附件
   各一行；经用户 Windows 主机上登录的 `gh` 先建草稿、核对 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
-- 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、UDP；七 调用栈、WebKit 提速、
-  Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死；十 agent 工具、Rust、GNU 用户态；十一 原生插件、
-  node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简 box。
+- 各波：四 Python、中继、Node；五 隔离源、TLS、npm；六 wasi、Vite；七 WebCodecs、外部存储、FFmpeg；八 HTTP/2、UDP；九 WebKit 卡死；
+  十 agent 工具、Rust、GNU；十一 原生插件、sqlite、上限；十二 fetch、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简。
+- 11-22 10:00 踩坑（卷）：文件内容会被放掉（`MemFile.drop`）：`load()` 后要在同一段同步代码里用，隔着 await 的用 `readAsync`。
 - 11-22 08:50 图形界面的实验与方案冲突两处（`gui.md` 2.3）：WebKit 的 Worker 里没有 WebGL；Firefox 不让画布、位图跨源进出隔离文档。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
