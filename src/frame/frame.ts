@@ -3,8 +3,8 @@
 // An embedder that boots with `boot({ frame: '<URL of this page>' })` loads
 // this page in a hidden iframe on another origin. Everything that runs with
 // the privileges of an origin then lives here: the kernel worker, every
-// process worker (JavaScript executables included), persistence (IndexedDB),
-// the image cache and the portal service worker, on an origin that holds
+// process worker (JavaScript executables included), the image cache and
+// the portal service worker, on an origin that holds
 // nothing else. The embedder talks to the kernel through a port that this
 // page hands to its kernel worker; this page itself only boots the kernel,
 // puts its network policy in force and serves the portal service worker.

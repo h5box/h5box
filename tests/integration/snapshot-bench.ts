@@ -1,14 +1,12 @@
 // Measures snapshots under Node (docs/snapshots.md): a box booted from the
 // demo's image with a project (git, 300 sources) and a 20,000-file, 200 MiB
-// node_modules; checkpoint, rollback, export, boot from the export, clone,
-// and persistence of the same state for comparison.
+// node_modules; checkpoint, rollback, export, boot from the export, clone.
 //
 // Usage: node tests/integration/snapshot-bench.ts [files] [MiB]
 
 import v8 from 'node:v8';
 import vm from 'node:vm';
-import { createKernel, mountImage, run, MemoryPersistStore, type Kernel } from '../../src/node/index.ts';
-import { Persistence } from '../../src/kernel/persist.ts';
+import { createKernel, mountImage, run, type Kernel } from '../../src/node/index.ts';
 import { Snapshots } from '../../src/kernel/snapshot.ts';
 import { projectTar } from '../e2e/snapshot-fixture.mjs';
 import { hasApp, rootfsImage } from './helpers.ts';
@@ -64,12 +62,10 @@ const image = await rootfsImage(true);
 const fixture = projectTar({ files, bytes: mib * 1048576 });
 const quiet = { log: () => {} };
 
-async function boot(withPersistence = false): Promise<{ kernel: Kernel; persistence: Persistence | null; store: MemoryPersistStore }> {
+async function boot(): Promise<Kernel> {
   const kernel = createKernel(quiet);
   await mountImage(kernel, image);
-  const store = new MemoryPersistStore();
-  const persistence = withPersistence ? new Persistence(kernel, store, ['/']) : null;
-  return { kernel, persistence, store };
+  return kernel;
 }
 
 async function prepare(k: Kernel): Promise<void> {
@@ -82,7 +78,7 @@ const listing = (k: Kernel) => sh(k, "cd /root/project && find . | sort | md5sum
 
 // --- the state -----------------------------------------------------------------------------
 const m0 = memory();
-const { kernel: a } = await boot();
+const a = await boot();
 const m1 = memory();
 const [, tPrep] = await time(() => prepare(a));
 const m2 = memory();
@@ -184,27 +180,6 @@ for (const [label, blob] of [['compressed', e1.blob], ['stored', e2.blob]] as co
   c.k.stop();
 }
 
-// --- persistence of the same state, for comparison ------------------------------------------
-{
-  const { kernel: p, persistence, store } = await boot(true);
-  await prepare(p);
-  const [w, tw] = await time(() => persistence!.sync());
-  let bytes = 0;
-  for (const r of store.records.values()) bytes += r.data?.length ?? 0;
-  report('persistence ["/"]: sync of the state', `${ms(tw)}; ${w.written} records, ${MB(bytes)}`);
-  p.stop();
-  await settle();
-  const before = memory();
-  const [, tl] = await time(async () => {
-    const k = createKernel(quiet);
-    await mountImage(k, image);
-    const pr = new Persistence(k, store, ['/']);
-    await pr.restore();
-    await sh(k, 'true');
-    k.stop();
-  });
-  report('persistence: boot and restore to a shell', `${ms(tl)}; memory while restored +${MB(memory() - before)} (all contents read in)`);
-}
 a.stop();
 console.log('\n| | Node |\n| --- | --- |');
 for (const [k, v] of rows) console.log(`| ${k} | ${v} |`);

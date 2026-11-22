@@ -8,7 +8,7 @@ import { after, before, describe, it } from 'node:test';
 import { runTool } from '../../src/agent/generic.ts';
 import { AgentToolkit, readAgentNotes } from '../../src/agent/toolkit.ts';
 import type { HostCommandContext, HostCommands } from '../../src/api/hostcmd.ts';
-import { bootH5Box, mountImage, MemoryPersistStore, type H5Box, type NodeBootOptions } from '../../src/node/index.ts';
+import { bootH5Box, mountImage, type H5Box, type NodeBootOptions } from '../../src/node/index.ts';
 import { hasApp, rootfsImage } from './helpers.ts';
 
 const BUSYBOX = hasApp('busybox');
@@ -292,25 +292,26 @@ describe('host commands (toolbox)', () => {
 
 describe('host commands: their stubs, the filesystem and limits', () => {
   it('a stub is this boot\'s only; written over, it is the user\'s file', async () => {
-    const store = new MemoryPersistStore();
-    const { box } = await bootBox({ persistStore: store, commands: { ...COMMANDS, mine: () => 'stub\n' } });
-    try {
-      await box.enablePersistence('hostcmd', ['/']);
-      await box.sync();
-      assert.equal([...store.records.keys()].some((p) => p.startsWith('/usr/local/bin/')), false, 'no stub persisted');
-      const cp = await box.snapshot();
+    const { box } = await bootBox({ commands: { ...COMMANDS, mine: () => 'stub\n' } });
+    /** What /usr/local/bin holds in a box of its own started from an export of `box`. */
+    const exported = async (): Promise<string> => {
       const { blob } = await box.exportSnapshot(null, { compress: false });
-
       const { box: fresh, kernel } = bootH5Box();
-      await mountImage(kernel, await rootfsImage(false));
-      await mountImage(kernel, blob);
-      assert.equal((await fresh.exec('ls /usr/local/bin')).stdout, '', 'no stub in an export');
-      await fresh.shutdown();
+      try {
+        await mountImage(kernel, await rootfsImage(false));
+        await mountImage(kernel, blob);
+        return (await fresh.exec('ls /usr/local/bin; cat /usr/local/bin/mine 2>/dev/null')).stdout;
+      } finally {
+        await fresh.shutdown();
+      }
+    };
+    try {
+      const cp = await box.snapshot();
+      assert.equal(await exported(), '', 'no stub in an export');
 
       // A program writes over the stub (O_TRUNC): from then on it is an ordinary file.
       assert.equal((await box.exec('echo "#!/bin/sh" > /usr/local/bin/mine')).exitCode, 0);
-      await box.sync();
-      assert.equal(new TextDecoder().decode(store.records.get('/usr/local/bin/mine')?.data), '#!/bin/sh\n');
+      assert.equal(await exported(), 'mine\n#!/bin/sh\n', 'in an export');
       const cp2 = await box.snapshot();
       await box.remove('/usr/local/bin/mine');
       await box.restoreSnapshot(cp2.id);

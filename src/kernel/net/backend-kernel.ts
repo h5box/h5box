@@ -47,7 +47,7 @@ export function backendKernel(k: Kernel): BackendKernel {
       }
       if (!(original instanceof MemFile)) return false;
       const extra = new TextEncoder().encode(suffix);
-      // The directory looks untouched afterwards: nothing there for persistence to save.
+      // The directory looks untouched afterwards: nothing there for a snapshot to export.
       const dir = k.vfs.resolveInode(k.hostCtx, k.vfs.root, path.slice(0, path.lastIndexOf('/')) || '/', true, null);
       const { mtime, ctime } = dir;
       // The original lives on, detached, as the source of the new file's first part.

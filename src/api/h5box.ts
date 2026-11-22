@@ -933,8 +933,8 @@ export class H5Box {
    * same URLs, cached once), the rest is a layer that both keep in memory
    * (exportSnapshot(null, { compress: false })). `overrides`: the new box's
    * boot options (boot()'s in a page, bootH5Box()'s under Node), by default
-   * this box's but storageKey and persistence; rootfs and snapshot are this
-   * box's. Processes, mounts and snapshots are not cloned.
+   * this box's; rootfs and snapshot are this box's. Processes, mounts
+   * (volumes among them) and snapshots are not cloned.
    */
   async clone(overrides: object = {}): Promise<H5Box> {
     if (!this.starter) throw new H5BoxError('this box cannot start others: it was not booted with boot() or bootH5Box()');
@@ -950,9 +950,8 @@ export class H5Box {
   /**
    * Mounts storage outside the box's memory at `path` (created if missing).
    * Programs read and write its files in place, in pieces, so they can be as
-   * large as the storage holds (gigabytes); nothing is copied in. Persistence
-   * (enablePersistence) leaves mounts alone. What differs from a Linux
-   * filesystem: docs/architecture.md, 外部存储.
+   * large as the storage holds (gigabytes); nothing is copied in. What
+   * differs from a Linux filesystem: docs/architecture.md, 外部存储.
    */
   async mount(path: string, source: StorageSource, options: { readOnly?: boolean; git?: boolean; writable?: 'always' | 'granted' } = {}): Promise<MountInfo> {
     if (source.type === 'volume') return this.mountVolume(path, source, options);
@@ -1152,22 +1151,11 @@ export class H5Box {
   }
   // --- external storage (end) ---
 
-  // --- persistence -------------------------------------------------------------------------
-
   /**
-   * Keeps `roots` (default: /root and /home) across reloads under
-   * `storageKey`, restoring anything saved earlier. Returns the number of
-   * restored files and directories.
+   * Commits now what the volumes have not yet (they also commit on their own, docs/volumes.md): resolves once
+   * all of it is stored, rejects if a volume's commit fails (volumeStatus() says why).
    */
-  enablePersistence(storageKey: string, roots?: string[]): Promise<number> {
-    return this.link.call<number>('enablePersistence', storageKey, roots);
-  }
-
-  /**
-   * Saves pending filesystem changes now (they are also saved periodically), and commits what the volumes have
-   * not yet: resolves once all of it is stored, rejects if a volume's commit fails (volumeStatus() says why).
-   */
-  sync(): Promise<{ written: number; removed: number }> {
+  sync(): Promise<void> {
     return this.link.call('sync');
   }
 

@@ -11,7 +11,7 @@ import { createReadStream, mkdtempSync, openAsBlob, readFileSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, installFile, mount, mountImage, MemoryPersistStore, run, unmount } from '../../src/node/index.ts';
+import { bootH5Box, installFile, mount, mountImage, run, unmount } from '../../src/node/index.ts';
 import { BIGFILE_CASES } from './bigfile-cases.ts';
 import { bootRootfs, hasApp, PROGRAMS_DIR, rootfsImage, type TestKernel } from './helpers.ts';
 
@@ -159,13 +159,11 @@ describe('external storage: a host directory and Blobs', () => {
 });
 
 describe('external storage through the API', () => {
-  it('mounts, gives out files as Files, unmounts, and stays out of persistence', async () => {
-    const store = new MemoryPersistStore();
-    const { box, kernel } = bootH5Box({ persistStore: store });
+  it('mounts, gives out files as Files, unmounts', async () => {
+    const { box, kernel } = bootH5Box();
     const dir = mkdtempSync(join(tmpdir(), 'h5box-api-'));
     try {
       await mountImage(kernel, await rootfsImage());
-      await box.enablePersistence('test', ['/']);
       const info = await box.mount('/mnt/work', { type: 'host', directory: dir });
       assert.deepEqual(info, { path: '/mnt/work', fstype: 'hostfs', writable: 'always', files: 0, directories: 0, bytes: 0 });
       await box.writeFile('/mnt/work/sub/a.txt', 'written by the API');
@@ -177,11 +175,6 @@ describe('external storage through the API', () => {
       assert.equal(await file.text(), 'from the box\n');
       await box.writeFile('/root/mem.txt', 'in memory');
       assert.equal(await (await box.getFile('/root/mem.txt')).text(), 'in memory');
-      // Persistence keeps /root/mem.txt and nothing of the mount.
-      await box.sync();
-      const saved = [...store.records.keys()];
-      assert.ok(saved.includes('/root/mem.txt'));
-      assert.deepEqual(saved.filter((p) => p.startsWith('/mnt/work/')), []);
       await box.rename('/mnt/work/b.txt', '/mnt/work/sub/c.txt');
       await box.remove('/mnt/work/sub/a.txt');
       assert.deepEqual(readdirSync(join(dir, 'sub')), ['c.txt']);

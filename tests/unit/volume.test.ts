@@ -474,6 +474,31 @@ describe('volumes', () => {
     });
   });
 
+  it('hears of every change: what only chmod, utimensat or chown changed is committed', async () => {
+    const store = new MemoryStore();
+    const k = kernel();
+    const v = await mount(k, store);
+    k.writeFile('/vol/x', 'x\n');
+    await v.flush();
+    const inode = () => k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/vol/x', false, null);
+    const changes: [string, () => void][] = [
+      ['chmod', () => k.chmodPath('/vol/x', 0o600)],
+      ['utimensat', () => k.vfs.utimes(inode(), 1e12, 1e12 + 5000, 0, 0, null)],
+      ['chown', () => k.vfs.chown(inode(), k.hostCred, 1000, 1000, null)],
+    ];
+    for (const [what, change] of changes) {
+      const gen = v.status().gen;
+      change();
+      assert.equal(v.status().pending, true, what);
+      await v.flush();
+      assert.equal(v.status().gen, gen + 1, what);
+    }
+    await check(store, await listing(v.fs.root), 'remounted', async (again) => {
+      const f = file(again, '/vol/x');
+      assert.deepEqual([f.mode & 0o777, f.uid, f.gid, f.mtime], [0o600, 1000, 1000, 1e12 + 5000]);
+    });
+  });
+
   it('writes the blocks of a stored file that changed and refers to the rest: a block, two, an append, a truncation, a hole', async () => {
     seed = 31;
     const store = new MemoryStore();

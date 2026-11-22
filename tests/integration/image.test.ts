@@ -1,6 +1,5 @@
 // Root filesystem images under Node: mounted from bytes and over HTTP, used
-// by real programs, changed like any other files, and kept out of
-// persistence while unchanged.
+// by real programs, changed like any other files.
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,7 +11,6 @@ import { after, before, describe, it } from 'node:test';
 import {
   bootH5Box,
   createKernel,
-  MemoryPersistStore,
   mountImage,
   run,
   type Kernel,
@@ -88,43 +86,6 @@ describe('root filesystem images', () => {
       assert.equal(inode(kernel, '/etc/hosts').isRegular, true, 'the base system stays where the image has nothing');
     } finally {
       kernel.stop();
-    }
-  });
-
-  it('persistence keeps changed image files, and neither copies nor loads the others', async () => {
-    const store = new MemoryPersistStore();
-    const first = bootH5Box({ persistStore: store });
-    try {
-      await first.box.mountImage(image);
-      await first.box.enablePersistence('image-test');
-      assert.match(await first.box.readFile('/root/README.txt', 'utf-8'), README);
-      await first.box.sync();
-      assert.deepEqual([...store.records.keys()].sort(), [], 'nothing differs from the system that was booted');
-      assert.equal(loaded(first.kernel, '/root/demo.sh'), false, 'a sync loads nothing');
-
-      await first.box.writeFile('/root/demo.sh', 'echo changed\n', { mode: 0o755 });
-      await first.box.rename('/root/README.txt', '/root/README.moved');
-      await first.box.writeFile('/home/user/notes.txt', 'mine\n');
-      await first.box.sync();
-      assert.deepEqual(
-        [...store.records.keys()].sort(),
-        ['/home/user', '/home/user/notes.txt', '/root', '/root/README.moved', '/root/README.txt', '/root/demo.sh'],
-      );
-      assert.equal(store.records.get('/root/README.txt')?.kind, 'whiteout');
-    } finally {
-      first.box.shutdown();
-    }
-
-    const second = bootH5Box({ persistStore: store });
-    try {
-      await second.box.mountImage(image);
-      await second.box.enablePersistence('image-test');
-      assert.equal(await second.box.readFile('/root/demo.sh', 'utf-8'), 'echo changed\n');
-      assert.match(await second.box.readFile('/root/README.moved', 'utf-8'), README);
-      assert.equal(await second.box.exists('/root/README.txt'), false, 'the image file that was moved away stays away');
-      assert.equal(await second.box.readFile('/home/user/notes.txt', 'utf-8'), 'mine\n');
-    } finally {
-      second.box.shutdown();
     }
   });
 

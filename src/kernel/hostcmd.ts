@@ -384,7 +384,7 @@ export class HostCommands {
         throw new KError(E.OPNOTSUPP, `${HOST_COMMAND_DIR} is not in the box's memory`);
       }
       file.setContents(new TextEncoder().encode(stubScript(name)));
-      // This boot's only (not persisted, not in snapshots or exports), until a program writes over it.
+      // This boot's only (not in snapshots or exports), until a program writes over it.
       file.volatile = file.volatileUntilChanged = true;
       stub = file;
     }

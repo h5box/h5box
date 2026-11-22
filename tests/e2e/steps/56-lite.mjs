@@ -63,7 +63,7 @@ export default async function ({ page, step, assert, root }) {
         const asked = [];
         const box = await boot({
           fallback: 'lite',
-          storageKey: 'lite-e2e',
+          trace: true,
           hostname: 'litebox',
           commands: {
             'ask-user': { description: 'Asks the user a question: ask-user QUESTION', run: (ctx) => `yes to ${ctx.argv.slice(1).join(' ')} (from ${ctx.cwd})\n` },
@@ -144,7 +144,7 @@ export default async function ({ page, step, assert, root }) {
       });
       assert.equal(r.mode, 'lite');
       assert.ok(r.reason.startsWith(`${NO_SHARED_MEMORY} in this page: it is not cross-origin isolated.`), r.reason);
-      assert.deepEqual(r.ignored, ['storageKey']);
+      assert.deepEqual(r.ignored, ['trace']);
       const [c1, c2, c3, c4, c5, c6, c7, c8] = r.claude;
       assert.equal(c1, 'ready');
       assert.equal(c2, 'File created successfully at: /root/proj/app.py');
@@ -176,7 +176,7 @@ export default async function ({ page, step, assert, root }) {
       assert.equal(r.file, 'def greet():\n    return "hello"\n');
       // Its two scripts, from next to h5box.js; nothing of a full box's.
       assert.deepEqual(plain.asked.filter((u) => u.startsWith('/dist/') && u.endsWith('.js')).sort(), ['/dist/agent.js', '/dist/h5box.js', '/dist/lite.js', '/dist/lite.worker.js']);
-      assert.deepEqual(warnings.filter((w) => /lite box/.test(w)), ['[h5box] a lite box does not honor these boot options: storageKey (docs/lite.md)']);
+      assert.deepEqual(warnings.filter((w) => /lite box/.test(w)), ['[h5box] a lite box does not honor these boot options: trace (docs/lite.md)']);
     });
 
     await step('lite box: the page stays smooth while a command spins, and its files and commands are its own', async () => {

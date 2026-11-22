@@ -122,7 +122,7 @@ const READ_SIZE = 64 * 1024;
 const MAX_TERMINATORS = 32;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
-/** Where the trust in this boot's authority is put (never persisted: /run). */
+/** Where the trust in this boot's authority is put (never in a snapshot: /run). */
 const RUN_DIR = '/run/h5box';
 export const CA_FILE = `${RUN_DIR}/fetch-ca.crt`;
 export const CA_DIR = `${RUN_DIR}/certs`;
@@ -269,7 +269,7 @@ export class FetchBackend implements NetBackend {
    * Programs trust this boot's authority. It is added to the system bundle
    * in its usual place, so that every program finds it there whatever its
    * environment: once per boot, before the first program the embedder starts
-   * (the image is there by then), as a file that is never persisted and reads
+   * (the image is there by then), as a file that no snapshot keeps and reads
    * the original only when it is read, with the box's own authorities first
    * (LOCAL_CAS, kept as files are). A program that replaces the bundle
    * afterwards keeps its own. The variables reach the clients that look

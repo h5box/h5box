@@ -130,7 +130,7 @@ export interface BackendKernel {
   /**
    * Replaces the regular file at `path` with one that reads as its contents
    * followed by `suffix`, made when first read (the original may be in the
-   * image, not downloaded yet) and never persisted. False if there is no such file.
+   * image, not downloaded yet) and never in a snapshot. False if there is no such file.
    */
   extendFile(path: string, suffix: string): boolean;
   /** The text of each file directly in `dir` whose name ends in `ext`, by name; none if there is no such directory. */

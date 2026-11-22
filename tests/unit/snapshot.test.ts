@@ -272,7 +272,7 @@ describe('snapshots', () => {
     assert.equal(k.vfs.listMounts().some((m) => m.path === '/mnt/deep/point'), true);
   });
 
-  it('leaves volatile files out, as persistence does: a rollback does not touch them, an export neither carries nor removes them', async () => {
+  it('leaves volatile files out: a rollback does not touch them, an export neither carries nor removes them', async () => {
     const k = await booted();
     const snaps = new Snapshots(k);
     const file = (p: string) => k.vfs.resolveInode(k.hostCtx, k.vfs.root, p, false, null) as MemFile;

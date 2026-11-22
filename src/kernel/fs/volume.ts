@@ -202,7 +202,7 @@ export function volumesOf(k: Kernel): Volume[] {
  * waiting up to `waitMs` for it (after a reload, the previous page may not be
  * gone yet); null if another holds it. Without Web Locks (Node), there is none to hold.
  */
-export async function webLock(name: string, waitMs: number): Promise<(() => void) | null> {
+async function webLock(name: string, waitMs: number): Promise<(() => void) | null> {
   const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
   if (!locks) return () => {};
   const abort = new AbortController();

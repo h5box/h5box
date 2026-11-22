@@ -7,7 +7,6 @@ import { H5Box } from '../api/h5box.ts';
 import type { HostCommands } from '../api/hostcmd.ts';
 import { mountImage as mountImageBytes, type ImageInfo, type MountedImage } from '../kernel/fs/imagefs.ts';
 import { Kernel, type KernelOptions, type SpawnOptions } from '../kernel/kernel.ts';
-import { MemoryPersistStore, type PersistStore } from '../kernel/persist.ts';
 import { KernelService, mountStorage, unmountStorage, type MountInfo, type MountOptions, type MountSource } from '../kernel/service.ts';
 import { networkBackend, networkListener, type NetworkOption } from './net.ts';
 import { DEFAULT_MEMORY_LIMIT_MB, createNodePlatform, type NodePlatformOptions } from './platform.ts';
@@ -35,7 +34,6 @@ export type {
   HostCommands,
 } from '../api/hostcmd.ts';
 // --- host commands (end) ---
-export { MemoryPersistStore } from '../kernel/persist.ts';
 
 export { Kernel } from '../kernel/kernel.ts';
 export type { SpawnOptions } from '../kernel/kernel.ts';
@@ -86,8 +84,6 @@ export function createKernel(opts: NodeKernelOptions = {}): Kernel {
 }
 
 export interface NodeBootOptions extends NodeKernelOptions {
-  /** Where persisted files are kept when enablePersistence() is used. */
-  persistStore?: PersistStore;
   // --- host commands (begin) ---
   /** Commands of the box that functions of this process carry out (BootOptions.commands in h5box); on PATH when this returns. */
   commands?: HostCommands;
@@ -104,12 +100,10 @@ export function bootH5Box(opts: NodeBootOptions = {}): { box: H5Box; kernel: Ker
   const kernel = createKernel(opts);
   const link = new LocalLink();
   const service = new KernelService(kernel, link.emit);
-  const store = opts.persistStore ?? new MemoryPersistStore();
-  service.createPersistStore = () => store;
   link.attach(service);
-  // A clone (H5Box.clone()): these options but the persist store, the caller's, and this box's filesystem.
+  // A clone (H5Box.clone()): these options, the caller's, and this box's filesystem.
   const cloneOf = async (images: MountedImage[], snapshot: Blob, overrides: NodeBootOptions): Promise<H5Box> => {
-    const { box } = bootH5Box({ ...opts, persistStore: undefined, ...overrides });
+    const { box } = bootH5Box({ ...opts, ...overrides });
     try {
       for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
       await box.mountImage(snapshot);

@@ -3,7 +3,7 @@
 // Each boot makes its own certificate authority with WebCrypto: an ECDSA
 // P-256 key that cannot be exported, so it lives in this worker's memory and
 // nowhere else, never in the box, never on disk. The box trusts its
-// certificate (fetch.ts writes it under /run, which is never persisted), and
+// certificate (fetch.ts writes it under /run, which no snapshot keeps), and
 // gets a leaf certificate signed by it for every server name a program
 // connects to. Programs in the box can read the leaf keys: they are root
 // there anyway, and nothing outside the box trusts this authority.

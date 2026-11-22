@@ -80,11 +80,9 @@ const CASES: Case[] = [
     changed: [
       'docs/architecture.md',
       'docs/images.md',
-      'src/kernel/persist.ts',
       'tests/e2e/steps/12-image-integrity.mjs',
       'tests/e2e/steps/55-frame.mjs',
       'tests/integration/rootfs.test.ts',
-      'tests/unit/persist.test.ts',
       'tools/mkimage.d.mts',
       'tools/mkimage.mjs',
       'tools/mkrootfs.d.mts',

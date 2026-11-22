@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, mountImage, MemoryPersistStore, type H5Box } from '../../src/node/index.ts';
+import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
 import { ShellSession } from '../../src/agent/shell.ts';
 import { AgentToolkit, type Toolkit } from '../../src/agent/toolkit.ts';
 import { runTool } from '../../src/agent/generic.ts';
@@ -248,62 +248,6 @@ describe('snapshots with real programs', () => {
     } finally {
       clone.shutdown();
       await box.remove('/root/unsaved');
-    }
-  });
-});
-
-describe('snapshots with persistence on', () => {
-  it('what a rollback put back is what the next boot from the store sees', async () => {
-    const store = new MemoryPersistStore();
-    const boot = async () => {
-      const { box, kernel } = bootH5Box({ persistStore: store });
-      await mountImage(kernel, await rootfsImage(false));
-      await box.enablePersistence('snapshots', ['/']);
-      return box;
-    };
-    const tick = () => new Promise((r) => setTimeout(r, 5));
-    const box = await boot();
-    const profile = await box.readFile('/etc/profile', 'utf-8');
-    const motd = await box.readFile('/etc/motd', 'utf-8');
-    try {
-      await box.createDirectory('/root/kept/deep', { recursive: true });
-      await box.writeFile('/root/kept/deep/file', 'kept\n');
-      await box.writeFile('/root/changed', 'old\n');
-      await box.writeFile('/root/same-size', 'aaaa\n');
-      await box.writeFile('/root/removed', 'removed later\n');
-      await box.sync();
-      const cp = await box.snapshot();
-      await tick();
-      // After the checkpoint, and saved: new files, changed ones, removed ones, of the box's and of the image.
-      await box.writeFile('/root/changed', 'new and longer\n');
-      await box.writeFile('/root/same-size', 'bbbb\n');
-      await box.writeFile('/root/new', 'made after the checkpoint\n');
-      await box.createDirectory('/root/new-dir');
-      await box.writeFile('/root/new-dir/file', 'x');
-      await box.remove('/root/removed');
-      await box.remove('/root/kept', { recursive: true });
-      await box.remove('/etc/profile');
-      await box.writeFile('/etc/motd', 'changed\n');
-      await box.sync();
-      assert.ok(store.records.has('/root/new') && store.records.get('/etc/profile')?.kind === 'whiteout' && !store.records.has('/root/kept'));
-      await box.restoreSnapshot(cp.id);
-      await box.sync();
-      for (const p of ['/root/new', '/root/new-dir', '/root/new-dir/file', '/etc/profile']) assert.ok(!store.records.has(p), p);
-    } finally {
-      await box.shutdown();
-    }
-    const next = await boot();
-    try {
-      assert.equal(await next.readFile('/root/changed', 'utf-8'), 'old\n');
-      assert.equal(await next.readFile('/root/same-size', 'utf-8'), 'aaaa\n');
-      assert.equal(await next.readFile('/root/removed', 'utf-8'), 'removed later\n');
-      assert.equal(await next.readFile('/root/kept/deep/file', 'utf-8'), 'kept\n');
-      assert.equal(await next.readFile('/etc/profile', 'utf-8'), profile);
-      assert.equal(await next.readFile('/etc/motd', 'utf-8'), motd);
-      assert.equal(await next.exists('/root/new'), false);
-      assert.equal(await next.exists('/root/new-dir'), false);
-    } finally {
-      await next.shutdown();
     }
   });
 });

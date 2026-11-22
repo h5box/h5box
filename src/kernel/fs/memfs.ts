@@ -103,7 +103,7 @@ export class MemFs extends SuperBlock {
   usedFiles = 0;
   /** Of usedFiles: nodes only snapshots hold (snapshot.ts), removed from the tree since. */
   retainedFiles = 0;
-  /** Invoked after any change, for persistence layers. */
+  /** Invoked after any change: a volume notes what to commit (volume.ts). */
   onChange: ((inode: Inode) => void) | null = null;
   /** The nodes charged (usedFiles counts those of them in the tree and those kept). */
   private madeNodes = new WeakSet<Inode>();
@@ -438,11 +438,11 @@ function isAncestor(dir: MemDir, candidate: MemDir): boolean {
 
 export class MemFile extends Inode {
   declare readonly sb: MemFs;
-  /** Never persisted (persist.ts): made by the kernel for this boot only, as the fetch network's CA bundle. */
+  /** Never kept (snapshot.ts, isVolatile): made by the kernel for this boot only, as the fetch network's CA bundle. */
   volatile = false;
   /**
    * Volatile only until its contents first change (a host command's stub, hostcmd.ts): what a program writes
-   * into it (cp over it, O_TRUNC) is an ordinary file, persisted and in snapshots. See touchModified().
+   * into it (cp over it, O_TRUNC) is an ordinary file, in snapshots. See touchModified().
    */
   volatileUntilChanged = false;
   private data: Uint8Array = EMPTY;
@@ -773,7 +773,7 @@ export class MemFile extends Inode {
     fsnotify(this, IN_MODIFY);
   }
 
-  /** Direct access for kernel-internal consumers (exec, persistence). */
+  /** Direct access for kernel-internal consumers (exec, the fetch network's bundle). */
   contents(): Uint8Array {
     this.requireLoaded();
     return this.data.subarray(0, this.len);

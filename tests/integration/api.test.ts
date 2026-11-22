@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, installFile, MemoryPersistStore, type Kernel, type H5Box } from '../../src/node/index.ts';
+import { bootH5Box, installFile, type Kernel, type H5Box } from '../../src/node/index.ts';
 import { PROGRAMS_DIR, USERLAND_DIR } from './helpers.ts';
 
 function install(kernel: Kernel): void {
@@ -102,39 +102,5 @@ describe('public API', () => {
     await server.kill();
     await server;
     await assert.rejects(() => box.fetch(8088, { path: '/' }), { code: 'ECONNREFUSED' });
-  });
-});
-
-describe('persistence', () => {
-  it('restores saved trees in a new box and records deletions', async () => {
-    const store = new MemoryPersistStore();
-    const first = bootH5Box({ persistStore: store });
-    install(first.kernel);
-    assert.equal(await first.box.enablePersistence('test'), 0);
-    assert.equal(await first.box.run('/bin/sh', ['-c', 'cd /root; echo saved > a.txt; mkdir -p d/e; echo deep > d/e/f; ln -s a.txt l; chmod 600 a.txt']), 0);
-    await first.box.writeFile('/tmp/scratch', 'x');
-    const s1 = await first.box.sync();
-    assert.ok(s1.written >= 5, JSON.stringify(s1));
-    assert.deepEqual(await first.box.sync(), { written: 0, removed: 0 });
-    first.box.shutdown();
-
-    const second = bootH5Box({ persistStore: store });
-    install(second.kernel);
-    assert.ok((await second.box.enablePersistence('test')) >= 5);
-    assert.equal(await second.box.readFile('/root/a.txt', 'utf-8'), 'saved\n');
-    assert.equal(await second.box.readFile('/root/d/e/f', 'utf-8'), 'deep\n');
-    assert.equal(await second.box.readFile('/root/l', 'utf-8'), 'saved\n');
-    assert.equal((await second.box.stat('/root/a.txt')).mode, 0o600);
-    assert.equal(await second.box.exists('/tmp/scratch'), false);
-    await second.box.remove('/root/d', { recursive: true });
-    const s2 = await second.box.sync();
-    assert.equal(s2.removed, 3);
-    second.box.shutdown();
-
-    const third = bootH5Box({ persistStore: store });
-    await third.box.enablePersistence('test');
-    assert.equal(await third.box.exists('/root/d'), false);
-    assert.equal(await third.box.exists('/root/a.txt'), true);
-    third.box.shutdown();
   });
 });

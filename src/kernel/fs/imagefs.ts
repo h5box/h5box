@@ -123,30 +123,14 @@ const mounted = new WeakMap<
   Map<string, { reader: ImageReader; layer: boolean; source: ImageSource; version: number; sha256: string; pinned: string | null }>
 >();
 
-/** Whether `inode` came from a mounted image. */
-export function isImageFile(inode: Inode): boolean {
-  return origins.has(inode);
-}
-
 /**
  * Whether `inode`, found as `name` in `dir`, is where a mounted image put it.
  * (Whether `dir` itself still is, the caller knows.)
  */
-export function isImagePlaced(inode: Inode, dir: Inode, name: string): boolean {
+function isImagePlaced(inode: Inode, dir: Inode, name: string): boolean {
   const o = origins.get(inode);
   if (!o) return false;
   return (o.dir === dir && o.name === name) || (o.links?.some((l) => l.dir === dir && l.name === name) ?? false);
-}
-
-/**
- * Whether `inode`, found as `name` in `dir`, is an entry of a mounted image
- * that has not changed since: it comes back with the image at the next boot,
- * so persistence need not keep it.
- */
-export function isImageOriginal(inode: Inode, dir: Inode, name: string): boolean {
-  const o = origins.get(inode);
-  if (!o || inode.mode !== o.mode || inode.mtime !== o.mtime || inode.size !== o.size) return false;
-  return isImagePlaced(inode, dir, name);
 }
 
 /** What the base has for `inode` if the base put it as `name` in `dir` (snapshot.ts compares it); null otherwise. */

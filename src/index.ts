@@ -160,8 +160,8 @@ export interface BootOptions {
   /**
    * Runs the box in a frame on another origin: frame.html from h5box's
    * dist/, served from an origin (a domain) that holds nothing else. Its
-   * kernel and process workers, the IndexedDB of persistence, the image
-   * cache and the portal service worker then all belong to that origin, and
+   * kernel and process workers, the image cache and the portal service
+   * worker then all belong to that origin, and
    * a Content-Security-Policy confines the network that programs in the box
    * reach to that origin, the Wisp gateway (`network`, which then sees the
    * frame's origin) and `connect`. The API is the same; portal URLs are on
@@ -207,16 +207,6 @@ export interface BootOptions {
    * is read again rather than refused.
    */
   snapshotSha256?: string;
-  /**
-   * Keep user files across reloads under this key (IndexedDB). Without it
-   * every boot starts from a fresh filesystem. One tab per key.
-   */
-  storageKey?: string;
-  /**
-   * Directory trees to persist. Default: ["/root", "/home"]. ["/"] keeps all
-   * that differs from the system booted (removals too), but /tmp, /run and other mounts.
-   */
-  persist?: string[];
   hostname?: string;
   /** Log every syscall to the kernel log (slow; for debugging). */
   trace?: boolean;
@@ -295,7 +285,7 @@ export interface BootOptions {
    * before the first process starts; the handler gets the call's argv,
    * environment, working directory, stdin (read only when asked), stdout
    * and stderr, and an AbortSignal. A name whose place a file of the box
-   * already takes (one persisted, say) is skipped, with a warning in the log.
+   * already takes (one a snapshot or a volume holds, say) is skipped, with a warning in the log.
    * Everything in the box can run them: arguments, input and environment
    * are untrusted. A box in a frame runs them on this page too.
    */
@@ -424,9 +414,9 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   }
   // A frame without shared memory that was told to fall back started a lite box's worker instead (src/frame/frame.ts).
   if (link.lite) return lite(link, options, loadLite(base));
-  // A clone: this box's options but persistence (one tab per key), the caller's, and this box's filesystem.
+  // A clone: this box's options, the caller's, and this box's filesystem.
   const cloneOf = (sources: MountedImage[], snapshot: Blob, overrides: BootOptions): Promise<H5Box> => {
-    const own: BootOptions = { ...options, storageKey: undefined, persist: undefined, ...overrides };
+    const own: BootOptions = { ...options, ...overrides };
     // Where this box runs, so does its clone: no fallback.
     const layer = { image: snapshot, sha256: null };
     return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
@@ -434,11 +424,9 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   const box = new H5Box(link, portals, cloneOf, !!options.audit, screens);
   try {
     for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
-    // Saved user files are restored on top of the system image.
-    if (options.storageKey) await box.enablePersistence(options.storageKey, options.persist);
     // --- host commands (begin) ---
     if (options.maxCommandCalls !== undefined) await link.call('hostCommandMaxCalls', options.maxCommandCalls);
-    // Over the files restored: before anything runs in the box.
+    // Over the images' files: before anything runs in the box.
     await box.hostCommands.boot(options.commands);
     // --- host commands (end) ---
   } catch (err) {

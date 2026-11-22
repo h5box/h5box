@@ -605,36 +605,24 @@ describe('fetch network: headers added outside the box, and an allowlist', { ski
     assert.deepEqual(otherSaw, [], 'the key went nowhere else');
   });
 
-  it('never saves the bundle it extends, nor anything of this boot\'s authority; nor a whiteout for a file a mount covers; takes in the box\'s own authorities', async () => {
-    const { bootH5Box, mountImage, MemoryPersistStore } = await import('../../src/node/index.ts');
+  it("takes in the box's own authorities, kept as files, at the next boot", async () => {
+    const { bootH5Box, mountImage } = await import('../../src/node/index.ts');
     const own = await CertAuthority.create();
     const { rootfsImage } = await import('./helpers.ts');
-    const store = new MemoryPersistStore();
-    const { box, kernel } = bootH5Box({ persistStore: store, network: { fetch: { fetch: browserFetch(ORIGIN, (u) => `http://127.0.0.1:${portOf(api)}${u.pathname}`) } } });
+    const { box, kernel } = bootH5Box({ network: { fetch: { fetch: browserFetch(ORIGIN, (u) => `http://127.0.0.1:${portOf(api)}${u.pathname}`) } } });
+    let layer: Blob;
     try {
       await mountImage(kernel, await rootfsImage());
-      await box.enablePersistence('fetch', ['/']);
-      let out = '';
-      // Another file of the image covered by a mount is not taken for removed either.
-      await box.run('/bin/sh', ['-c', 'curl -sS https://api.test/plain && echo mine > /root/mine.txt && echo other > /tmp/other && mount -o bind /tmp/other /etc/profile && cat /etc/profile'], { onStdout: (d) => (out += new TextDecoder().decode(d)) });
-      assert.equal(out, 'not authorized\ndone\nother\n');
-      await box.sync();
-      const paths = [...store.records.keys()];
-      assert.ok(paths.includes('/root/mine.txt'), 'persistence works');
-      assert.ok(!paths.some((p) => p.startsWith('/etc/') || p.startsWith('/run')), paths.join(' '));
-      const ca = new TextDecoder().decode(await kernel.readFile('/run/h5box/fetch-ca.crt'));
-      for (const r of store.records.values()) assert.ok(!r.data || !new TextDecoder().decode(r.data).includes(ca.split('\n')[1]), r.path);
-      // The box's own authority, where Debian keeps them: saved as a file, in the bundle from the next boot on.
+      // The box's own authority, where Debian keeps them: a file of the box, in the bundle from the next boot on.
       await box.run('/bin/sh', ['-c', `mkdir -p /usr/local/share/ca-certificates && echo '${own.cert}' > /usr/local/share/ca-certificates/mine.crt && echo junk > /usr/local/share/ca-certificates/junk.crt`]);
-      await box.sync();
-      assert.ok(store.records.has('/usr/local/share/ca-certificates/mine.crt'));
+      ({ blob: layer } = await box.exportSnapshot(null, { compress: false }));
     } finally {
       await box.shutdown();
     }
-    const next = bootH5Box({ persistStore: store, network: { fetch: { fetch: browserFetch(ORIGIN, () => 'http://127.0.0.1:1/') } } });
+    const next = bootH5Box({ network: { fetch: { fetch: browserFetch(ORIGIN, () => 'http://127.0.0.1:1/') } } });
     try {
       await mountImage(next.kernel, await rootfsImage());
-      await next.box.enablePersistence('fetch', ['/']);
+      await mountImage(next.kernel, layer);
       await next.box.run('/bin/true', []);
       const bundle = new TextDecoder().decode(await next.kernel.readFile('/etc/ssl/certs/ca-certificates.crt'));
       const ca = new TextDecoder().decode(await next.kernel.readFile('/run/h5box/fetch-ca.crt'));

@@ -16,7 +16,7 @@ import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
 import { MemDir, MemFile, MemFs } from './fs/memfs.ts';
 import type { Inode } from './fs/inode.ts';
-import { mountVolume, openVolume, volumesOf, webLock, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
+import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
@@ -26,12 +26,6 @@ import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpReques
 import type { FetchEvent, FetchReply, PageFetch } from './net/fetch-page.ts';
 import type { NetRecord } from './net/backend.ts';
 import { Socket } from './net/socket.ts';
-import {
-  DEFAULT_PERSIST_ROOTS,
-  IndexedDbPersistStore,
-  Persistence,
-  type PersistStore,
-} from './persist.ts';
 import { Pipe, PipeEnd } from './pipe.ts';
 import { Snapshots, type ExportInfo, type ExportOptions, type RestoreInfo, type RestoreOptions, type SnapshotInfo } from './snapshot.ts';
 import { mountBusy } from './sys/mount.ts';
@@ -393,10 +387,7 @@ export class KernelService {
   /** The writing ends of the stdin of processes spawned with openStdin. */
   private readonly stdins = new Map<number, PipeEnd>();
   private nextHandle = 1;
-  private persistence: Persistence | null = null;
   private snapshotStore: Snapshots | null = null;
-  /** Creates the store for a storage key (IndexedDB unless overridden). */
-  createPersistStore: (storageKey: string) => PersistStore = (key) => new IndexedDbPersistStore(key);
   /** Fetches the contents of lazily installed files. */
   fetchFile: (url: string) => Promise<Uint8Array> = async (url) => {
     const res = await fetch(url);
@@ -697,34 +688,12 @@ export class KernelService {
     return this.kernel.workers.stats();
   }
 
-  // --- persistence ---------------------------------------------------------------------
-
-  /**
-   * Restores the trees saved under `storageKey` and keeps them saved from now
-   * on. Returns the number of restored entries. A key can be used by one box
-   * at a time.
-   */
-  async enablePersistence(storageKey: string, roots: string[] = DEFAULT_PERSIST_ROOTS): Promise<number> {
-    if (this.persistence) throw new KError(E.BUSY, 'persistence is already enabled');
-    // Held for as long as this box lives.
-    if (!(await webLock(`h5box:${storageKey}`, 3000))) throw new KError(E.BUSY, `storage key "${storageKey}" is in use by another tab`);
-    const persistence = new Persistence(this.kernel, this.createPersistStore(storageKey), roots);
-    const restored = await persistence.restore();
-    persistence.start();
-    this.persistence = persistence;
-    return restored;
-  }
-
-  /** Saves pending changes now, the volumes' too. Resolves once they are durable. */
-  async sync(): Promise<{ written: number; removed: number }> {
-    const [saved] = await Promise.all([
-      this.persistence ? this.persistence.sync() : { written: 0, removed: 0 },
-      ...volumesOf(this.kernel).map((v) => v.flush()),
-    ]);
-    return saved;
-  }
-
   // --- volumes ------------------------------------------------------------------------------
+
+  /** Commits what the volumes have not yet. Resolves once it is in their stores; rejects as a commit does. */
+  async sync(): Promise<void> {
+    await Promise.all(volumesOf(this.kernel).map((v) => v.flush()));
+  }
 
   /**
    * Mounts the volume `store` holds on `path`, made if missing (fs/volume.ts, docs/volumes.md): a store of this
@@ -1142,7 +1111,6 @@ export class KernelService {
 
   /** Stops the box, once the volumes have committed what is left. */
   async shutdown(): Promise<void> {
-    this.persistence?.stop();
     await Promise.all(volumesOf(this.kernel).map((v) => v.close()));
     for (const f of this.handles.values()) f.unref();
     this.handles.clear();

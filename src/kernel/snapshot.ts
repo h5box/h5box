@@ -3,7 +3,7 @@
 //
 // A snapshot is a tree of records, one per inode: its attributes, a
 // directory's entries, a file's contents. Taking one visits every inode of
-// the root filesystem, but other mounts and what persistence leaves out too
+// the root filesystem, but other mounts and what is this boot's only
 // (/tmp, /run, volatile files), and makes records only for what changed since
 // the previous snapshot; everything else is shared with it. A file's bytes
 // are not copied: the snapshot holds the buffer the file has, and the file
@@ -37,7 +37,17 @@ import type { Inode } from './fs/inode.ts';
 import { MemDir, MemFile, type FileContent } from './fs/memfs.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete } from './inotify.ts';
 import type { Kernel } from './kernel.ts';
-import { isVolatile } from './persist.ts';
+
+/** Places whose contents do not outlive a boot on Linux either. Other mounts (/dev, /proc, tmpfs) are left out wherever they are. */
+const VOLATILE_PATHS = ['/tmp', '/run'];
+
+/**
+ * Whether what is at `path` (null: not known) is this boot's only, so never kept: not in a snapshot, not put
+ * back by a rollback, not written by an export. The places above, and files the kernel marks volatile.
+ */
+function isVolatile(path: string | null, inode: Inode): boolean {
+  return (inode instanceof MemFile && inode.volatile) || (path !== null && VOLATILE_PATHS.includes(path));
+}
 
 /** One inode as a snapshot has it. Records never change once made. */
 interface Rec {
@@ -132,7 +142,7 @@ export class Snapshots {
     this.kernel = kernel;
   }
 
-  /** Whether `name` in `dir` is left out of snapshots: a mount point, or what persistence leaves out too (/tmp, /run, volatile files). */
+  /** Whether `name` in `dir` is left out of snapshots: a mount point, or what is this boot's only (isVolatile()). */
   private hidden(dir: MemDir, name: string, inode: Inode): boolean {
     return this.kernel.vfs.isMountPoint(inode) || isVolatile(dir === this.kernel.rootfs.root ? `/${name}` : null, inode);
   }

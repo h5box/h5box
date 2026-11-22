@@ -1,8 +1,6 @@
-// The demo's root filesystem (tools/mkrootfs.mjs) and persistence on top of
-// an image: removals, renames and type changes of image entries survive a
-// reboot, and the whole root can be persisted as its differences from the
-// image. The layout of the default system is checked by running commands in
-// it; the BusyBox, bash and git parts skip themselves without those programs.
+// The demo's root filesystem (tools/mkrootfs.mjs). The layout of the default
+// system is checked by running commands in it; the BusyBox, bash and git parts
+// skip themselves without those programs.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -11,10 +9,8 @@ import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { Inode } from '../../src/kernel/fs/inode.ts';
-import { MemDir, MemFile, MemFs, MemSymlink } from '../../src/kernel/fs/memfs.ts';
-import { VOLATILE_PATHS } from '../../src/kernel/persist.ts';
-import { bootH5Box, MemoryPersistStore, run, type Kernel } from '../../src/node/index.ts';
+import { MemDir, MemSymlink } from '../../src/kernel/fs/memfs.ts';
+import { bootH5Box, run, type Kernel } from '../../src/node/index.ts';
 import { buildImage, entriesFromDirectory, writeImage } from '../../tools/mkimage.mjs';
 import { buildRootfs, busyboxApplets, fontCacheEntries, rootfsEntries } from '../../tools/mkrootfs.mjs';
 import { EXT_SUFFIX } from '../../tools/wheels.mjs';
@@ -29,157 +25,6 @@ const sh = async (kernel: Kernel, script: string): Promise<string> => {
   assert.equal(r.code, 0, `${script}\n${r.stdout}${r.stderr}`);
   return r.stdout;
 };
-
-/** Every entry under `root` with its type, mode and contents: not across mounts, nor into /tmp and /run. */
-async function listing(kernel: Kernel, root: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (path: string, inode: Inode): Promise<void> => {
-    let line = `${path} ${inode.mode.toString(8)}`;
-    if (inode instanceof MemFile) {
-      await inode.load();
-      line += ` ${createHash('sha1').update(inode.contents()).digest('hex')}`;
-    } else if (inode instanceof MemSymlink) {
-      line += ` -> ${inode.target}`;
-    }
-    out.push(line);
-    if (!(inode instanceof MemDir)) return;
-    for (const [name, child] of [...inode.entries].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      const at = path === '/' ? `/${name}` : `${path}/${name}`;
-      if (!kernel.vfs.isMountPoint(child) && !VOLATILE_PATHS.includes(at)) await walk(at, child);
-    }
-  };
-  await walk(root, kernel.vfs.resolveInode(kernel.hostCtx, kernel.vfs.root, root, false, null));
-  return out;
-}
-
-describe('persistence on top of an image', () => {
-  let image: Uint8Array;
-  before(async () => {
-    // The demo's system without third-party programs, plus a few trees to change.
-    const entries = [
-      ...(await rootfsEntries()),
-      { path: '/root/dir/a.txt', data: 'a\n' },
-      { path: '/root/dir/b.txt', data: 'b\n' },
-      { path: '/root/dir/sub/c.txt', data: 'c\n' },
-      { path: '/root/old/one', data: '1\n' },
-      { path: '/root/old/two', data: '2\n' },
-      { path: '/root/link', type: 'symlink' as const, target: 'dir/a.txt' },
-      { path: '/home/user/notes/x.txt', data: 'x\n' },
-      { path: '/etc/app.conf', data: 'setting=1\n' },
-    ];
-    image = buildImage({ entries, mtime: 1_700_000_000_000 }).image;
-  });
-
-  /** Boots from the image and restores what `store` holds. */
-  async function boot(store: MemoryPersistStore, roots?: string[]) {
-    const b = bootH5Box({ persistStore: store });
-    await b.box.mountImage(image);
-    await b.box.enablePersistence('rootfs-test', roots);
-    return b;
-  }
-
-  it('removals, renames and type changes in the home directories last', async () => {
-    const store = new MemoryPersistStore();
-    const first = await boot(store);
-    let before: string[];
-    try {
-      await sh(
-        first.kernel,
-        [
-          'rm /root/demo.sh',
-          'mv /root/README.txt /root/README.moved',
-          'rm -r /root/dir/sub',
-          'rm /root/dir/a.txt; mkdir /root/dir/a.txt; echo inside > /root/dir/a.txt/f',
-          'rm /root/dir/b.txt; ln -s ../README.moved /root/dir/b.txt',
-          'rm /root/link; echo was-a-link > /root/link',
-          'rm -r /home/user/notes; echo was-a-directory > /home/user/notes',
-          'rm -r /root/old; mkdir /root/old; echo new > /root/old/three',
-        ].join('\n'),
-      );
-      await first.box.sync();
-      before = [...(await listing(first.kernel, '/root')), ...(await listing(first.kernel, '/home'))];
-      const whiteouts = [...store.records.values()].filter((r) => r.kind === 'whiteout').map((r) => r.path);
-      // Under a directory that is gone or replaced, its own record says it all.
-      assert.deepEqual(whiteouts.sort(), ['/root/README.txt', '/root/demo.sh', '/root/dir/sub', '/root/old/one', '/root/old/two']);
-    } finally {
-      first.box.shutdown();
-    }
-
-    const second = await boot(store);
-    try {
-      const after = [...(await listing(second.kernel, '/root')), ...(await listing(second.kernel, '/home'))];
-      assert.deepEqual(after, before);
-      assert.equal(await second.box.readFile('/root/dir/b.txt', 'utf-8'), await second.box.readFile('/root/README.moved', 'utf-8'));
-      // What was restored is what was saved: nothing to write again.
-      assert.deepEqual(await second.box.sync(), { written: 0, removed: 0 });
-      // Undoing a change drops its record.
-      await sh(second.kernel, 'rm -r /root/old; rm /root/README.moved; echo again > /root/demo.sh');
-      await second.box.sync();
-      assert.equal(store.records.get('/root/demo.sh')?.kind, 'file');
-      assert.equal(store.records.get('/root/README.moved'), undefined);
-      assert.equal(store.records.get('/root/old')?.kind, 'whiteout');
-      assert.equal(store.records.get('/root/old/one'), undefined);
-    } finally {
-      second.box.shutdown();
-    }
-  });
-
-  it('the whole root: only differences from the image and the kernel, nothing volatile or mounted', async () => {
-    const store = new MemoryPersistStore();
-    const first = await boot(store, ['/']);
-    let before: string[];
-    try {
-      assert.deepEqual(await first.box.sync(), { written: 0, removed: 0 });
-      assert.equal(store.records.size, 0, 'an untouched system saves nothing');
-      // Another filesystem mounted inside the persisted tree.
-      first.kernel.mkdirp('/mnt/scratch');
-      first.kernel.vfs.mount('/mnt/scratch', new MemFs(first.kernel, 'tmpfs'));
-      // An image mounted later comes back with it: unchanged, it is not copied.
-      await first.box.mountImage(buildImage({ entries: [{ path: '/usr/share/later/file', data: 'later\n' }] }).image);
-      await sh(
-        first.kernel,
-        [
-          'rm /etc/motd',
-          'echo edited > /etc/app.conf',
-          'echo 10.0.0.1 example > /etc/hosts',
-          'mv /srv/www /srv/web',
-          'rm -r /opt/tests',
-          'mkdir -p /usr/local/bin && cp /bin/toolbox /usr/local/bin/toolbox',
-          'echo scratch > /tmp/t; mkdir -p /run/x; echo r > /run/x/f; echo m > /mnt/scratch/f',
-        ].join('\n'),
-      );
-      await first.box.sync();
-      before = await listing(first.kernel, '/');
-      const records = [...store.records.values()];
-      const at = (path: string) => store.records.get(path)?.kind;
-      assert.deepEqual(
-        [at('/etc/motd'), at('/etc/app.conf'), at('/etc/hosts'), at('/srv/www'), at('/srv/web/index.html'), at('/opt/tests')],
-        ['whiteout', 'file', 'file', 'whiteout', 'file', 'whiteout'],
-      );
-      const paths = records.map((r) => r.path);
-      for (const p of paths) assert.doesNotMatch(p, /^\/(tmp|run|proc|dev|mnt\/scratch|usr\/share\/later)(\/|$)/, p);
-      assert.ok(!paths.some((p) => p.startsWith('/opt/tests/')), 'no whiteouts under a removed directory');
-      assert.ok(!paths.includes('/etc/hostname') && !paths.includes('/bin/toolbox'), 'unchanged entries are not saved');
-      assert.ok(records.length < 25, `${records.length} records: ${paths.join(' ')}`);
-    } finally {
-      first.box.shutdown();
-    }
-
-    const second = await boot(store, ['/']);
-    try {
-      await second.box.mountImage(buildImage({ entries: [{ path: '/usr/share/later/file', data: 'later\n' }] }).image);
-      assert.deepEqual(await listing(second.kernel, '/'), before);
-      assert.equal(await second.box.exists('/tmp/t'), false);
-      assert.equal(await second.box.exists('/run/x'), false);
-      assert.equal(await second.box.readFile('/etc/hosts', 'utf-8'), '10.0.0.1 example\n');
-      assert.equal(await second.box.readFile('/etc/hostname', 'utf-8'), 'h5box\n');
-      // The copied program runs from its restored copy.
-      assert.equal(await sh(second.kernel, '/usr/local/bin/toolbox echo restored'), 'restored\n');
-    } finally {
-      second.box.shutdown();
-    }
-  });
-});
 
 describe('the default system', () => {
   it('without BusyBox, the toolbox is the whole userland', async () => {
