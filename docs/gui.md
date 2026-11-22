@@ -4,7 +4,7 @@
 > libwayland-client、SDL3、foot 与 LVGL 的示例，第 4 步做了子表面、光标、弹出窗口与分数缩放（与原方案不同的地方见“第 2 步”
 > “第 3 步”“第 4 步之一”“一期收尾与上文不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”；二期第 1 步（GLES → WebGL 的最小通路：GPU Worker、命令环、EGL）已做，见下面的
-> “二期第 1 步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> “二期第 1 步”；第 2 步（ES 3.0 补齐、执行端提速、raylib 与 Dear ImGui）已做，见“二期第 2 步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -219,7 +219,7 @@ WebGL 与 GLES 的差（3.1）这一步怎么处理的：客户端顶点数组�
 已有的几个 OES/EXT；`glGetError` 先报库自己发现的，再问 Worker（一次往返）；WebGL 的上下文丢了是 `GL_CONTEXT_LOST`。**没做的**（链接
 时找不到，`eglGetProcAddress` 给 NULL）：ES 3.0 的 3D 与数组纹理、采样器对象、查询、变换反馈、同步对象（`glFenceSync` 等；EGL 的
 fence 由 `glFinish` 顶）、`glMapBufferRange`/`glUnmapBuffer`、程序二进制、非方阵的 `glUniformMatrix*x*`、`glGetInteger64v` 等整数与
-带下标的查询、`glTexStorage3D`、`glInvalidateSubFramebuffer`、`glGetInternalformativ`，共 71 个；ES 3.1 起都没有。EGL 不做的：ES 1、
+带下标的查询、`glTexStorage3D`、`glInvalidateSubFramebuffer`、`glGetInternalformativ`，共 71 个（第 2 步补上了）；ES 3.1 起都没有。EGL 不做的：ES 1、
 桌面 GL、OpenVG 的上下文，共享对象的上下文（`EGL_BAD_MATCH`），pixmap 表面，EGLImage，读与画不同的表面（`EGL_BAD_MATCH`），一个
 GPU Worker 至多 4 个上下文（Chromium 的上限，再多 `EGL_BAD_ALLOC`）。
 
@@ -248,6 +248,73 @@ OffscreenCanvas 跨源进出（2.3 E5）在这里碰不到：frame 模式下屏�
 与原型比：程序一侧（C）写一条在工作站上 19.5–28.8 ns，比原型的 JS 生产方（36–46 ns）快；端到端每条工作站 143–158 ns（Firefox 154–158 ns），
 是原型（55–62 ns，消费方只认一种命令）与直接调 WebGL（53–64 ns）的 2.5 倍上下，差在解码与分派；本机 271 ns 与原型在本机的 159–306 ns
 相当。一帧几千条命令是 1 ms 上下。
+
+### 二期第 2 步：ES 3.0 补齐、执行端提速、两个真实程序
+
+已做（2026-11-23）：
+
+- **ES 3.0 补到 WebGL 2 能给的程度**：第 1 步缺的 71 个入口都有了（采样器、查询、同步对象、`glMapBufferRange` 一组、3D 与数组纹理、
+  变换反馈、统一块、非方阵矩阵、整数属性、64 位与带下标的查询、`glGetInternalformativ`、`glInvalidateSubFramebuffer`、程序二进制），
+  像素打包与解包缓冲按偏移传数据。`build-gles.sh` 核对 `GLES3/gl3.h` 的每个函数库里都有；`gles3-check` 在真实的 WebGL 上逐类核对 12 项。
+  - 栅栏与查询（3.1）：WebGL 的结果要等浏览器转过一轮（WebGL 2 §5）。`glClientWaitSync`（超时大于 0）与 `GL_QUERY_RESULT` 在 Worker 里
+    不前进环、让出这一轮再看，超时按单调时钟；等之前 flush 一次（Firefox 对没 flush 的 fence 不保证完成）。`glWaitSync` 只收
+    `GL_TIMEOUT_IGNORED`（WebGL 的 `waitSync` 本来什么也不做）。
+  - `glMapBufferRange`（3.1）：进程里的一份拷贝；要读或只写一部分时先由 Worker 读回（一次往返），解除映射或显式 flush 时按
+    `glBufferSubData` 送回；`GL_MAP_UNSYNCHRONIZED_BIT` 照收、没有意义（拷贝总是一致的）。映射的状态与指针由库答。
+  - ETC2/EAC（ES 3.0 核心，没有扩展名）：浏览器有 `WEBGL_compressed_texture_etc` 就开；ETC1 列作 `GL_OES_compressed_ETC1_RGB8_texture`。
+- **WebGL 2 给不了的，照 3.1 报 GL 错误**：程序二进制没有格式（`GL_NUM_PROGRAM_BINARY_FORMATS` 0，`glGetProgramBinary`
+  `GL_INVALID_OPERATION`、`glProgramBinary` `GL_INVALID_ENUM`，`GL_PROGRAM_BINARY_RETRIEVABLE_HINT` 照记）；整数的客户端顶点数组
+  （`glVertexAttribIPointer` 不绑缓冲）与“客户端顶点数组配缓冲里的索引”是 `GL_INVALID_OPERATION`；`GL_TEXTURE_SWIZZLE_*`、
+  `GL_PRIMITIVE_RESTART_FIXED_INDEX`（WebGL 总是开）照 WebGL 是 `GL_INVALID_ENUM`；浏览器没有 ETC 时那些格式 `GL_INVALID_ENUM`
+  （不在 CPU 上解压）；`glGetInternalformativ` 只有 `GL_SAMPLES` 与由它数出的 `GL_NUM_SAMPLE_COUNTS`。
+- **执行端**（先量后改，脚本不入库）：Node 里不带 WebGL 的解码与分派每条 67–97 ns，CDP 采样里时间在逐个参数按字母解码、每条的
+  `try/finally`、Map 套 Map 的对象表、每条一次的原子读；环装不下时写与读不能重叠。改为由命令表生成的 `switch`（`src/gpu/dispatch.ts`，
+  frame 的 CSP 不许运行时生成代码）、成批读、每读完八分之一环就把位置还给写的一方；C 一侧记着读到的位置，每写 4 KiB 或按门铃才更新
+  头（少做全屏障的原子写）。之后 Node 里解码与分派每条 20–28 ns。改前后的 WebGL 调用序列逐条比对（`tests/unit/gpu-calls.json`）。
+- **在进程一侧答的查询**：
+  - `h5Snapshot` 一次取回 `SNAPSHOT`（`src/gpu/commands.ts`）列的值，库照 `glGet*`、`glIsEnabled` 的写法答：状态是活动纹理单元、程序、
+    2D 纹理、采样器、数组与索引缓冲、顶点数组、画的帧缓冲的绑定，视口与剪刀框，混合的 6 个值，8 个能力开关；上限 28 个。上限取到就
+    一直用，状态到下一条可能改它的命令（除查询以外的任何命令）为止；设成已是的纹理单元的 `glActiveTexture` 不算改。不在表里的、64 位的
+    照旧问 Worker（一次往返）。
+  - 表为什么只有这些：Worker 取每个值调一次 `getParameter`，Chromium 153 对混合、剪刀框、能力开关、面、深度、写掩码、打包对齐等一次
+    125–140 µs（同步问 GPU 进程），Firefox 155 几乎每个 75–95 µs；`isEnabled` 两家都不到 0.1 µs。所以能力开关用 `isEnabled`，上限每个
+    上下文只读一次，状态只收每帧备份、还原状态的代码（Dear ImGui 的 OpenGL 3 后端）要的；全收时 ImGui 在工作站 Chromium 上每帧
+    两轮 17.49、17.65 ms，收窄后六轮 16.64–18.03 ms（四轮在 16.9 以下），差别在噪声边上。
+  - `glGetError`：库自己的错误先报；自上次答“没有错误”以来一条命令也没放进环，就本地答 `GL_NO_ERROR`。
+  - `eglMakeCurrent` 之后都作废（按线程计）。
+- **两个真实程序**（只在程序包里，镜像点名时才进）：
+  - **raylib 6.2**（最新稳定版）走它的 GLFW 平台、GLFW 的 Wayland 后端，GLES 3.0，示例 `raylib-demo` 是自己写的（球、点击、空格换背景）。
+    取 GLFW 不取 SDL 平台：GLFW 不 fork，不过 Asyncify（预处理后 814 KB）；SDL 的消息框会 fork，整个程序要过 Asyncify（同样链 SDL3 的
+    imgui-demo 因此由 2.71 MB 涨到 3.55 MB）；GLFW 一侧的改动只是一个文件：它按名字 `dlopen` 库，`glfw-modules.c` 给出链进来的函数表。
+  - **Dear ImGui 1.93.0**（最新稳定版）自己的 SDL3 + OpenGL3 示例，`main.cpp` 原样，`IMGUI_IMPL_OPENGL_ES3`，链 `build-gles.sh` 的 SDL3。
+  - 撞到的缺口（各带测试）：GLFW 按版本 3 绑 `wl_compositor`，它的表面没有 `damage_buffer`，EGL 一律发、连接被断（改为按表面的
+    版本发 `damage`）；ImGui 的示例 `SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)`，SDL3 编时关了手柄子系统、起动即退出（改为开，
+    它的 Linux 驱动在盒里找不到设备，sdl3-gl-demo 大 11%）；ImGui 每帧的快照在 Worker 里要 4.4 ms（见上）；Firefox 里 GL 窗口的帧
+    几秒后就不再上页面（第 1 步起就有，以前的步骤几秒内就结束）：页面的 canvas 经内核的 Worker 转给 GPU Worker，Firefox 155 在转手的
+    Worker 放掉它（垃圾回收）之后不再显示——最小原型里转手的 Worker 不留它 4 s 后变空、有回收时立刻变空，留着就一直在；改为内核
+    留着它，到这个进程 exec 或退出。
+  - 不是缺口的：raylib 每帧读一次键与按钮的状态，同一帧里按下又松开（Playwright 默认）它看不到“按下”；ImGui 点过之后导航光标隐藏，
+    空格不触发、要先按方向键；GLFW 起动时说找不到组合键表（`/usr/share/X11/locale`，[display.md](display.md)“以后”）、平台不给窗口
+    位置，只是警告。
+
+数字（工作站，Playwright 镜像里的 Chromium 153 与 Firefox 155，没有 GPU；每条命令的“前”是 518a75b 与它的 gles2-demo，与“后”交替跑
+5 轮，最终的库另跑 3 轮是 Chromium 66–72 ns、Firefox 96–107 ns；程序的数字是 3–4 次各两轮；脚本不入库）：
+
+| 项 | Chromium 前 → 后 | Firefox 前 → 后 |
+| --- | --- | --- |
+| 端到端每条（20 万条 `glUniform4f`，环装不下） | 137–150 → 76–86 ns | 151–184 → 95–102 ns |
+| 程序写一条（2 万条，环放得下） | 24.2–25.8 → 20.8–22.2 ns | 43–47 → 20–26 ns |
+| `glGetError`：要问 Worker 的 / 本地答的 | 150–190 µs / 测不出（盒里时钟一格 5 µs 以下） | 80–120 µs / 测不出（一格 20 µs） |
+| `glGetIntegerv`：问 Worker 的 / 快照里的 | 165–185 µs / 测不出 | 120–140 µs / 测不出 |
+| raylib-demo：每帧平均、中位、p95（交换间隔 1） | 16.57–16.61、16.66–16.67、16.89–16.98 ms | 16.61–16.66、16.86–16.94、17.30–17.48 ms |
+| raylib-demo：起动到第一帧；页面 keydown 到看见（程序里的部分） | 63–76 ms；55–56 ms（16.6–16.9 ms） | 80–122 ms；39–41 ms（16.6–17.1 ms） |
+| imgui-demo：每帧（快照收窄前 → 后）；每帧快照 | 两轮 17.49、17.65 → 六轮 16.64–18.03 ms；1.00 次 | 16.68 → 16.63–16.68 ms；1.00 次 |
+| imgui-demo：起动到第一帧；页面 keydown 到看见 | 178–209 ms；60–93 ms | 123–167 ms；58–60 ms（修了 Firefox 的缺口之后量的） |
+| 体积：`gpu.worker.js`（gzip -9） | 38 975 → 56 786 字节（12 561 → 16 450） | |
+| 体积：预处理后（gzip -9） | raylib-demo.wasm 814 396（274 064）、imgui-demo.wasm 3 548 628（1 154 691）、gles3-check.wasm 112 284（44 227）；gles2-demo.wasm 136 289 → 139 890、sdl3-gl-demo.wasm 1 994 777 → 2 215 599 | |
+
+本机（4 核，SwiftShader）Chromium 上 imgui-demo 每帧 33–35 ms：GPU Worker 85% 以上的时间空着，慢在进程与软件渲染争 4 个核，工作站上没有。
+页面 keydown 到看见是 Playwright 截一小块图轮询的，含截图的时间。
 
 ## 1. “操作系统 UI”的几种形态
 

@@ -11,7 +11,8 @@
 > 一期收尾：**弹出窗口**（`xdg_popup`、`xdg_positioner`，`xdg_wm_base` 第 3 版）、**分数缩放**（`wp_fractional_scale_v1`、
 > `wp_viewporter`，缩放取 1–4 之间的 120 分之几，页面上逐设备像素）、**LVGL** 的小部件演示，见“弹出窗口”“分数缩放”“LVGL：小部件演示”。
 > 二期第 1 步：**OpenGL ES 的窗口**，EGL 的窗口表面由进程的 GPU Worker 直接画在页面的 canvas 上（自己的协议 `h5box_gpu_v1`），见
-> “OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 1 步”。
+> “OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 1 步”。二期第 2 步：OpenGL ES 3.0 补齐，**raylib** 与 **Dear ImGui** 的示例窗口在页面上
+> 能用，见“OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 2 步”。
 
 ## 用法
 
@@ -567,16 +568,22 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
 
 二期第 1 步（[gui.md](gui.md)“二期第 1 步”）：程序用 h5box 的 EGL 与 GLES 画的窗口，像素不经合成器。EGL 为 `wl_egl_window` 建窗口表面时
 绑定 `h5box_gpu_v1`、`get_surface(新对象, wl_surface, key)`（key 是这个表面在进程的 GPU Worker 里的号），每个大小 `create_buffer` 一块
-“代表 Worker 的帧”的 `wl_buffer`；每次 `eglSwapBuffers` 先让 Worker 把帧放上 canvas，再照常 `attach`、`damage_buffer`、`frame`、`commit`。
+“代表 Worker 的帧”的 `wl_buffer`；每次 `eglSwapBuffers` 先让 Worker 把帧放上 canvas，再照常 `attach`、`damage_buffer`（表面是
+`wl_compositor` 第 4 版以前的，如 GLFW 绑的第 3 版，发整个表面的 `damage`）、`frame`、`commit`。
 合成器把它当一个普通的表面（映射、叠放、输入、帧回调、窗口管理都一样），只是不读它的像素：
 
 - **页面上**：合成器请页面给这个表面建一块 canvas（`ToPage` 的 `gpu`），页面把它的 OffscreenCanvas 交回（`FromPage` 的 `canvas`），经内核
   交给那个进程的 GPU Worker（`GpuLink.canvas`），Worker 把上下文建在它上面、每帧直接画进去；canvas 照布局摆，与 `wl_shm` 的表面一样。
+  内核留着转出去的 canvas，到这个进程 exec 或退出：Firefox 155 在转手的 Worker 放掉（回收）它之后不再显示 Worker 画的帧（二期第 2 步）。
   没接到页面（或取下来了）时告诉 Worker “没有 canvas”，它画进自己的。
 - **截图**：`screenshot()` 请 Worker 在这个表面下一次交换时读回那一帧（`readPixels`，RGBA，翻成从上到下），合成器照常把它合进输出；
   1 s 内没有交换的窗口不画进去，内核日志里说一句（所以一直不重画的 GL 窗口不在截图里）。
 - **错误**：一个表面只能 `get_surface` 一次（`surface_exists`），进程没有 GPU Worker 是 `no_gpu`，缓冲的边要在 1–8192 之间（`invalid_size`）。
   这个全局只在宿主有 GPU Worker 时通告（`DisplayHost.gpu`，浏览器里的内核）：Node 下没有，EGL 在那里本来也起不来。
+- **真实程序**（二期第 2 步，程序包里，镜像点名才进）：`raylib-demo`（raylib 6.2 的 GLFW 平台、GLFW 的 Wayland 后端，640×360，方向键
+  移球，点击把球放到那里并换色，空格换背景）与 `imgui-demo`（Dear ImGui 1.93.0 自己的 SDL3 + OpenGL3 示例，1280×800）。GLFW 不带
+  `libdecor`，请合成器画框（xdg-decoration）；它起动时说找不到组合键表、平台不给窗口位置，都只是警告。raylib 每帧读一次键与按钮的
+  状态，同一帧里按下又松开它看不到；ImGui 点过之后要先按方向键，空格才作用到导航到的那一项（它们自己的做法）。
 
 ## 内核里的部分
 
@@ -705,6 +712,14 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   页面上 pbuffer 的 ES 2.0 与 3.0；`sdl3-gl-demo` 的 GL 与软件渲染器画出同样的背景与方块；es2gears 在转、关窗退出 0；最后打印“数字”里的
   那些。Worker 里没有 WebGL 的浏览器（Playwright 的 WebKit）只跑“EGL 起不来、SDL3 退回软件”那一步；无头的 Firefox 没有 X 时没有 WebGL，
   步骤自己起 Xvfb，Playwright 的 Firefox 不往跨源 frame 送键，那一下跳过。
+- OpenGL ES（二期第 2 步）：单元 `gpu.test.ts` 加了 GPU Worker 执行每条命令的 WebGL 调用序列的基准（`tests/unit/gpu-calls.json`，
+  `GPU_CALLS=write` 重记；改执行端前后逐条比对）、ES 3.0 每一类、没绑东西的绑定答 0、`h5Snapshot` 与逐个 `glGet` 逐字相同、能力开关用
+  `isEnabled` 与上限只读一次、ETC 的扩展、边读边还位置。`95-display-gl.mjs` 加三步：`gles3-check` 在真实的 WebGL 上核对 ES 3.0 的 12 类
+  （同时打出本地答与要问的 `glGetIntegerv`、`glGetError` 的耗时）；`gles2-demo --compositor 3` 的表面（没有 `damage_buffer`）照样出帧；
+  10 s 里每 2 s 一个键、页面上都是换过的背景（帧一直上页面）。单元测试另核对内核留着转给 Worker 的 canvas。
+  `96-display-gl-apps.mjs`（点名 `raylib-demo`、`imgui-demo` 的镜像，跑完即删；程序包里没有时跳过）：页面与 frame 里两个程序的帧在页面上
+  与 `screenshot()` 里有它们画的颜色，raylib 点击把球放到那里、空格换背景，ImGui 点“Demo Window”关掉演示窗口、方向键回到它再按空格
+  重开，关窗退出 0；最后打印两个程序的帧时间、起动到第一帧、键到帧、ImGui 每帧的快照次数与体积。点击与按键按住 60 ms。
 - 浏览器 `tests/e2e/steps/89-display.mjs`：演示页里自起的 box 与 frame 模式的 box 各一次，同一个 Python 客户端；PNG 在页面里用
   `createImageBitmap` 解码、从 2D 的 OffscreenCanvas 读回，核对大小与像素，再做输入的往返与关窗；有 `sdl3-demo` 时再起它，核对它的
   帧、一次点击与 Shift+A 的文本往返、关窗。
@@ -918,6 +933,9 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
 
 WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INITIALIZED`），SDL3 退回软件”那一步，过；其余带原因跳过。
 
+**OpenGL ES 二期第 2 步**（执行端提速前后每条命令的耗时、本地答的查询、raylib 与 Dear ImGui 的帧时间、起动到第一帧、键到帧、体积）：
+见 [gui.md](gui.md)“二期第 2 步”的表。WebKit 的 `96-display-gl-apps.mjs` 同样带原因跳过。
+
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
@@ -932,4 +950,5 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。
 - OpenGL ES 的窗口：一直不重画的 GL 窗口不在截图里，可以改成等不到交换时读 Worker 里那块默认帧缓冲（程序可能已在画下一帧，要权衡）；
-  GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。
+  GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。快照之外的状态查询在 Worker 里仍是一次 `getParameter`（Chromium、Firefox 有的
+  要 100 µs 上下）：要更快得由 Worker 自己记状态，那就要照 WebGL 的规则校验每个设置的参数，用到再做。

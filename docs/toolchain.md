@@ -1061,10 +1061,10 @@ libwayland-client、-cursor 与 libxkbcommon，用它的 wayland-scanner 与下�
 ```sh
 H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c \
   'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-gles.sh out/gles'   # 16 个线程约 16 秒（不算 build-wayland.sh）
-for p in gles2-demo es2gears sdl3-gl-demo; do node tools/prepare-wasm.mjs out/gles/$p.wasm demo/apps/$p.wasm -O; done
+for p in gles2-demo es2gears sdl3-gl-demo gles3-check; do node tools/prepare-wasm.mjs out/gles/$p.wasm demo/apps/$p.wasm -O; done
 ```
 
-二期第 1 步（[gui.md](gui.md)“二期第 1 步”）的两个库与三个示例。`build-gles.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：链它的
+二期第 1 步（[gui.md](gui.md)“二期第 1 步”）的两个库与三个示例，第 2 步（ES 3.0 补齐）加了测试程序 `gles3-check`。`build-gles.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：链它的
 libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner、下载的 wayland-protocols 与 SDL3 源码包；两个库连同 Khronos 的头文件、
 `egl.pc`、`glesv2.pc` 装进它的根（`wayland-root`），之后在那里编的程序可以 `pkg-config egl glesv2`。不要新镜像（g5 就行，没有新的系统包）。
 
@@ -1094,17 +1094,66 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 - **SDL3**：同一份源码与补丁再编一次，开 `SDL_OPENGLES`、`SDL_VIDEO_STATIC_ANGLE`（直接链 EGL，不 `dlopen`；脚本核对它进了
   `SDL_build_config.h`），GL 函数经 `eglGetProcAddress` 取；`build-wayland.sh` 那份不带 GL 的照旧给 `sdl3-demo`。
 - gles2-demo、es2gears 不 fork、不 setjmp，预处理只加信号检查；sdl3-gl-demo 与 sdl3-demo 一样经 Asyncify（SDL 的消息框会 fork）。
+- **ES 3.0 齐不齐由脚本核对**（第 2 步）：`GLES3/gl3.h` 声明的每个 `gl*` 都要在 `llvm-nm` 列出的 `gles2.o` 里，少一个就失败。
+  `gles/gles3-check.c` 是测试程序（不进演示镜像）：在真实的 WebGL 上逐类核对 ES 3.0（采样器、3D 纹理、像素缓冲、映射、栅栏、查询、变换
+  反馈、统一块、整数、本地答的查询、顶点数组、程序二进制），打出 `checks 12 failed 0`。
+- **SDL3 带手柄子系统**（第 2 步）：Dear ImGui 的示例 `SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)`，没有它起不来；开的是它的 Linux 驱动
+  （盒里没有 `/dev/input`，找不到设备），HIDAPI 仍关。sdl3-gl-demo 因此大 11%。
+
+**体积**（字节；gzip 是 `-9`；第 2 步重编的）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
+| --- | --: | --: | --: | --- |
+| `gles2-demo.wasm` | 149,606 | 139,890 | 58,338 | `f4fe0066…bbedbb50` |
+| `es2gears.wasm` | 133,194 | 122,467 | 51,443 | `a4ef7760…784cb9a4` |
+| `sdl3-gl-demo.wasm` | 1,811,816 | 2,215,599 | 649,970 | `96a81bad…b7fd13c5` |
+| `gles3-check.wasm` | 123,356 | 112,284 | 44,227 | `9738e572…79357b0d` |
+
+`libEGL.a` 51,694、`libGLESv2.a` 60,256（第 1 步 43,338、38,822）；第 1 步时链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB
+代码，sdl3-gl-demo 里 249 个 32.4 KiB（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
+
+## raylib 与 Dear ImGui
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
+  tools/toolchain/build-gles.sh out/gles && tools/toolchain/build-raylib.sh out/raylib && tools/toolchain/build-imgui.sh out/imgui'
+node tools/prepare-wasm.mjs out/raylib/raylib-demo.wasm demo/apps/raylib-demo.wasm -O
+node tools/prepare-wasm.mjs out/imgui/imgui-demo.wasm demo/apps/imgui-demo.wasm -O   # Asyncify：本机 4 核约 90 秒
+```
+
+二期第 2 步（[gui.md](gui.md)“二期第 2 步”）的两个真实程序，都在 `build-gles.sh` 之后、同一个 `$WAYLAND_SRC` 里编（链它装进根里的
+libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它编的带 GL 的 SDL3）。不要新镜像（g5 就行），16 个线程各几秒。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| raylib（`src/` 的 rcore、rshapes、rtextures、rtext，与它带的 rlgl、rprand） | 6.2 | Zlib（rprand 里 Xoshiro128**、SplitMix64 的部分是公有领域） | GitHub 的标签包，`df7a1312…6b4db5ee` |
+| GLFW（raylib 6.2 带的 `src/external/glfw`，Wayland 后端） | 3.5.1（`glfw3.h` 的版本号） | Zlib | 同上 |
+| GLFW 的 Wayland 协议（`deps/wayland/*.xml`，wayland-scanner 生成代码） | raylib 6.2 带的 | MIT | 同上 |
+| stb_image_resize2（raylib 6.2 带的） | 同上 | MIT 或公有领域（Unlicense） | 同上 |
+| Dear ImGui（`imgui*.cpp`、`imstb_*.h`、SDL3 与 OpenGL3 后端、`examples/example_sdl3_opengl3/main.cpp`） | 1.93.0 | MIT；`imstb_*.h` 是 stb 的（MIT 或公有领域）；内置字体 ProggyClean 与 ProggyForever 是 MIT | GitHub 的标签包，`f7bf6bc7…51c8eeee` |
+
+`out/raylib/`、`out/imgui/` 各有 `versions.txt`（部件、版本、许可、来源、sha256、字节数）与 `licenses/`（raylib 的 `LICENSE`、GLFW 的
+`LICENSE.md`、stb_image_resize2 的许可段；ImGui 的 `LICENSE.txt`、SDL3 的 `LICENSE.txt`）。
+
+**怎样编的**：
+
+- **raylib 走 GLFW 平台**（`PLATFORM_DESKTOP_GLFW`、`GRAPHICS_API_OPENGL_ES3`、`_GLFW_WAYLAND`），不走 SDL 平台：GLFW 不 fork，程序不过
+  Asyncify；SDL 的消息框 fork，整个程序要过 Asyncify（imgui-demo 因此由 2.71 MB 涨到 3.55 MB）。GLFW 的源文件逐个编（不经 raylib 的
+  `rglfw.c`，它带 `posix_module.c`）：GLFW 的 Wayland 后端按名字 `dlopen` libwayland-client、-cursor、-egl、libxkbcommon、libEGL、
+  libGLESv2，`raylib/glfw-modules.c` 代替 `posix_module.c`，给出链进来的函数表（EGL 与 GLES 的经 `eglGetProcAddress`）；libdecor 不在，
+  GLFW 就请合成器画框（xdg-decoration）。
+- raylib 不带音频、3D 模型、文件格式（示例不读文件，字体是 raylib 自己的）、压缩、截屏与 GIF：链进来的 `src/external` 只有 GLFW、
+  stb_image_resize2 与 rprand。示例是 `raylib/raylib-demo.c`。
+- **Dear ImGui 的示例原样编**：`-DIMGUI_IMPL_OPENGL_ES3`（GLSL `#version 300 es`、`GLES3/gl3.h`，不要加载器），链 `build-gles.sh` 的
+  `libSDL3.a`；与 sdl3-gl-demo 一样经 Asyncify。
+- 链接都加 `-Wl,--fatal-warnings`，客户的 EGL 用 `pkg-config --cflags egl`（同“OpenGL ES”）。
 
 **体积**（字节；gzip 是 `-9`）：
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `gles2-demo.wasm` | 145,755 | 136,289 | 56,940 | `1c30d2ee…d8984a82` |
-| `es2gears.wasm` | 131,768 | 121,097 | 50,968 | `a280283b…6bd532` |
-| `sdl3-gl-demo.wasm` | 1,630,223 | 1,994,777 | 595,283 | `e5e5baa2…31e6b123` |
-
-`libEGL.a` 43,338、`libGLESv2.a` 38,822；链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB 代码，sdl3-gl-demo 里 249 个 32.4 KiB
-（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
+| `raylib-demo.wasm` | 870,957 | 814,396 | 274,064 | `60b6c2d5…e452b679` |
+| `imgui-demo.wasm` | 2,709,749 | 3,548,628 | 1,154,691 | `7d2a629a…44d1c1a9` |
 
 ## GNU 用户态与常用工具
 

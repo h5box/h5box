@@ -239,6 +239,36 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
   the uniform location and pixel size logic of Emscripten's library_webgl.js (https://github.com/emscripten-core/emscripten), Copyright 2010 The
   Emscripten Authors, under the MIT license.”
 
+图形界面二期第 2 步（[gui.md](gui.md)“二期第 2 步”，[display.md](display.md)“OpenGL ES 的窗口”）的程序，在工作站的程序包 `w10/apps-g8.tgz` 里
+（100,978,414 字节，sha256 `dd53ee411c38c838b0c9f2ca0047bd0c725bec50349e96718585eb45dc0050a8`；= `apps-g7.tgz` 加 3 个文件、换掉 3 个，别的
+81 个逐字节相同）。在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“OpenGL ES”“raylib 与 Dear ImGui”）；都只在镜像点名时进去
+（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `raylib-demo.wasm`（814,396 字节，sha256 `60b6c2d523d04ac5f02e8911f1e91eb7017af7c307cd5925696db815e452b679`） | h5box 的 raylib 示例；静态链 raylib 6.2（rcore、rshapes、rtextures、rtext，含 rlgl、rprand）与它带的 GLFW 3.5.1（Wayland 后端；h5box 的 `glfw-modules.c` 代替 `posix_module.c`）、stb_image_resize2、由 GLFW 带的 Wayland 协议文件生成的代码，h5box 的 libEGL、libGLESv2，Wayland 1.24.0 的 libwayland-client、-cursor、-egl（`wayland-no-ffi.patch`），libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；raylib、GLFW 是 Zlib（rprand 里 Xoshiro128**、SplitMix64 的部分是公有领域）；stb_image_resize2 是 MIT 或公有领域（Unlicense）；Wayland 与它的协议文件是 MIT；libxkbcommon、Khronos 的头文件同上两表 | d3e4eea |
+| `imgui-demo.wasm`（3,548,628 字节，sha256 `7d2a629a44943e207972c0c9f10761ed0c371290eb7ddb15b7f1ec6d44d1c1a9`） | Dear ImGui 1.93.0 自己的 SDL3 + OpenGL3 示例（`imgui*.cpp`、`imstb_*.h`、两个后端、`examples/example_sdl3_opengl3/main.cpp` 原样；内置字体 ProggyClean、ProggyForever）；静态链 SDL3 3.4.20（带 OpenGL ES 与手柄子系统再编的一份，h5box 的三个补丁同 `sdl3-demo.wasm`）、libEGL、libGLESv2、Wayland 1.24.0 的库、libxkbcommon 1.13.2，与 LLVM 的 libc++、libc++abi | Dear ImGui 是 MIT（`imstb_*.h` 是 stb 的，MIT 或公有领域；两种字体是 MIT）；SDL3 是 Zlib；libc++ 等 Apache-2.0 WITH LLVM-exception；其余同上 | d3e4eea |
+| `gles3-check.wasm`（112,284 字节，sha256 `9738e572b420b303e79da828670d579b62edf5417785fa8e68103b3379357b0d`） | h5box 的 ES 3.0 测试程序；库同 `gles2-demo.wasm` | 同 `gles2-demo.wasm` | d3e4eea |
+| `gles2-demo.wasm`（139,890 字节，sha256 `f4fe0066224ddb63086a9e0ac2b43382ebfc1de434b05560fa720bb9bbedbb50`；换掉 `apps-g7.tgz` 的那一份） | 同上表；libGLESv2 补齐 ES 3.0、提速，EGL 修了旧版本表面的 damage，程序加 `--compositor` | 同上表 | d3e4eea |
+| `es2gears.wasm`（122,467 字节，sha256 `a4ef776000caf239a5b17e863a94aa512ab9c7768c582f9e01b283c6784cb9a4`；换掉的） | 同上表，库重编 | 同上表 | d3e4eea |
+| `sdl3-gl-demo.wasm`（2,215,599 字节，sha256 `96a81badfebcc1ad17392ccc10ddaedd72d02bf78b069278fe7d2532b7fd13c5`；换掉的） | 同上表，库重编；SDL3 带手柄子系统 | 同上表 | d3e4eea |
+
+- 都静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（raylib-demo、gles3-check、gles2-demo、es2gears 只加
+  信号检查；imgui-demo、sdl3-gl-demo 为 fork 过 Asyncify）。raylib、GLFW、Dear ImGui 都没打补丁。产物是在 d3e4eea 之前、从与它相同的源码编出的。
+- 许可文件（`build-raylib.sh`、`build-imgui.sh` 收在输出的 `licenses/`）：raylib 的 `LICENSE`、GLFW 的 `LICENSE.md`、stb_image_resize2
+  的许可段，Dear ImGui 的 `LICENSE.txt`、SDL3 的 `LICENSE.txt`；其余同上。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与
+  sha256（toolchain.md“raylib 与 Dear ImGui”的表）。没有 copyleft 的部件。
+- NOTICE 要加的英文段落（发版时由维护者加，接在 OpenGL ES 示例那一段后）：“The OpenGL ES programs raylib-demo.wasm, imgui-demo.wasm and
+  gles3-check.wasm (built by tools/toolchain/build-raylib.sh, build-imgui.sh and build-gles.sh; in the program package the tests use, in no
+  release yet; an image carries them only where it is named) link h5box's libEGL and libGLESv2, Wayland 1.24.0 and libxkbcommon 1.13.2 as the
+  OpenGL ES examples do. raylib-demo.wasm contains raylib 6.2 (https://github.com/raysan5/raylib; zlib licence; Copyright (c) 2013-2026
+  Ramon Santamaria (@raysan5)) with the GLFW 3.5.1 it carries (https://www.glfw.org; zlib licence; Copyright (c) 2002-2006 Marcus Geelnard,
+  Copyright (c) 2006-2019 Camilla Löwy), stb_image_resize2 (https://github.com/nothings/stb; MIT licence, Copyright (c) 2017 Sean Barrett,
+  or public domain) and code generated from the Wayland protocol files GLFW carries (MIT licence). imgui-demo.wasm contains Dear ImGui
+  1.93.0 (https://github.com/ocornut/imgui; MIT licence; Copyright (c) 2014-2026 Omar Cornut) with its ProggyClean font (MIT licence;
+  Copyright (c) 2004, 2005 Tristan Grimmer) and ProggyForever font (MIT licence; Copyright (c) 2026 Disco Hello, Copyright (c) 2019, 2023
+  Tristan Grimmer), and links SDL3 3.4.20 (zlib licence) and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
+
 ## 出附件：`tools/release/`
 
 ```sh
