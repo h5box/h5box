@@ -100,7 +100,8 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       [frame ? frameUrl : null, IMAGE, movable, w, h],
     );
   };
-  // LVGL reads the pointer's state every 16 ms: a press and a release closer than that are no click to it.
+  // LVGL reads the pointer's state every 16 ms: a press and a release closer than that are no click to it, and of moves
+  // closer than that it sees the last.
   const click = (p, x, y) => p.mouse.click(x, y, { delay: 60 });
 
   try {
@@ -119,10 +120,13 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         await click(p, w.x + 735, w.y + 37);
         const tab = await settled(p, w.id);
         assert.notEqual(tab, first, 'the tab shown');
-        // A drag up its content: scrolled.
+        // A drag up its content: scrolled. Its moves paced to LVGL's reads (Playwright's WebKit sends a move's steps at once).
         await p.mouse.move(w.x + 400, w.y + 400);
         await p.mouse.down();
-        await p.mouse.move(w.x + 400, w.y + 200, { steps: 10 });
+        for (let i = 1; i <= 10; i++) {
+          await p.mouse.move(w.x + 400, w.y + 400 - 20 * i);
+          await p.waitForTimeout(20);
+        }
         await p.mouse.up();
         assert.notEqual(await settled(p, w.id), tab, 'the drag scrolled it');
         // The first tab, its user name's text area, keys.
