@@ -923,8 +923,8 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 | `sdl3-demo.wasm` | 1,513,957 | 1,842,887 | 545,186 | Asyncify（因为 `fork`）与信号检查（2,768 个循环），38 秒 |
 
 静态库：`libwayland-client.a` 72,078，`libwayland-cursor.a` 26,230，`libwayland-egl.a` 1,104，`libxkbcommon.a` 488,830，`libSDL3.a` 2,110,828
-（不用的 `libwayland-server.a` 94,394）。预处理后的 sha256：`wl-client.wasm` `d2c5160f…`，`sdl3-demo.wasm` `e1dbd1ad…`（全文在
-`apps-g2.tgz` 的清单里）。16 个线程编完整个脚本 18–19 秒（下载的包已在时）。
+（不用的 `libwayland-server.a` 94,394）。预处理后的 sha256：`wl-client.wasm` `4cb371c0…`，`sdl3-demo.wasm` `07aacc69…`（全文在
+`apps-g4.tgz` 的清单里；第 3 步之二之前的那一版 `d2c5160f…`、`e1dbd1ad…` 在 `apps-g2.tgz` 里）。16 个线程编完整个脚本 18–19 秒（下载的包已在时）。
 
 ## GNU 用户态与常用工具
 
