@@ -19,7 +19,7 @@ import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
 import { ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, XRGB8888, type FromPage, type FromPainter, type ScreenInit, type ScreenWindow } from './screen.ts';
+import { ARGB8888, XRGB8888, type FromPage, type FromPainter, type ScreenInit, type ScreenWindow, type ToPainter } from './screen.ts';
 import { INTERFACES, ProtocolError } from './wire.ts';
 
 export interface DisplayOptions {
@@ -222,8 +222,10 @@ interface Screen {
   ticking: boolean;
   /** The layout last sent, as JSON. */
   layout: string;
-  /** Draws the painter has not said it is done with, by serial: their buffer, and what lets the client's memory go. */
-  drawing: Map<number, { buffer: Buffer | null; done: () => void }>;
+  /** Draws the painter has not said it is done with, by serial: their buffer, what lets the client's memory go, the message. */
+  drawing: Map<number, { buffer: Buffer | null; done: () => void; message: ToPainter }>;
+  /** The painter could not read a draw (FromPainter's unreadable): draws go as copies, not views of the clients' memory. */
+  copies: boolean;
 }
 
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
@@ -800,7 +802,7 @@ export class Display implements ClientHost {
   attach(init: ScreenInit): DisplayInfo {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map() };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), copies: false };
     this.screen = screen;
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
@@ -854,6 +856,12 @@ export class Display implements ClientHost {
       if (screen.visible) this.fireFrames();
       return;
     }
+    if (m.type === 'unreadable') {
+      // Which draw it was is not known: all those not done with go again (one drawn twice does no harm).
+      screen.copies = true;
+      for (const d of screen.drawing.values()) this.post(screen, d.message);
+      return;
+    }
     const d = screen.drawing.get(m.serial);
     if (!d) return;
     screen.drawing.delete(m.serial);
@@ -903,9 +911,17 @@ export class Display implements ClientHost {
       p = s.kept;
     } else return;
     const serial = ++this.drawSerial;
-    screen.drawing.set(serial, { buffer: b, done: lent.done });
     const { width, height, stride, format } = p;
-    screen.painter.postMessage({ type: 'draw', window: w.id, serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() });
+    const message: ToPainter = { type: 'draw', window: w.id, serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() };
+    screen.drawing.set(serial, { buffer: b, done: lent.done, message });
+    this.post(screen, message);
+  }
+
+  /** A message to the painter; a draw as a copy of the pixels (handed over, not cloned) where views do not get through. */
+  private post(screen: Screen, m: ToPainter): void {
+    if (m.type !== 'draw' || !screen.copies) return screen.painter.postMessage(m);
+    const pixels = m.pixels.slice();
+    screen.painter.postMessage({ ...m, pixels }, [pixels.buffer]);
   }
 
   // --- the embedder's calls ---------------------------------------------------------------

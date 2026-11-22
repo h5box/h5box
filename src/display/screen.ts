@@ -39,7 +39,14 @@ export type ToPainter =
   /** Frame callbacks wait: `tick` at the page's next frame. */
   | { type: 'frame' };
 
-export type FromPainter = { type: 'drawn'; serial: number } | { type: 'tick' };
+export type FromPainter =
+  | { type: 'drawn'; serial: number }
+  | { type: 'tick' }
+  /**
+   * A message of the display's could not be read here (a messageerror: Firefox 155 now and then, for one with shared
+   * memory in it): the display sends what it has not heard back about again, as copies, and copies from then on.
+   */
+  | { type: 'unreadable' };
 
 /** What the page gives its painter (the worker's own messages). */
 export type ToPainterFromPage =

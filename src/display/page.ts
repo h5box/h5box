@@ -91,11 +91,17 @@ class PageScreen implements Screen {
   async start(worker: Worker): Promise<void> {
     this.worker = worker;
     const painter = new MessageChannel();
+    let started = false;
     await new Promise<void>((resolve, reject) => {
-      worker.onmessage = () => resolve();
+      worker.onmessage = () => {
+        started = true;
+        resolve();
+      };
+      // Not started: attach() fails. Later: the page's console hears of it (a window would stop being drawn).
       worker.onerror = (ev) => {
         ev.preventDefault();
-        reject(failure(EIO, `EIO: the display's worker (display.worker.js) did not start: ${ev.message || 'it could not be loaded'}`));
+        if (!started) reject(failure(EIO, `EIO: the display's worker (display.worker.js) did not start: ${ev.message || 'it could not be loaded'}`));
+        else console.error(`[h5box] the display's worker failed: ${ev.message}`);
       };
       worker.postMessage({ type: 'start', port: painter.port1 } satisfies ToPainterFromPage, [painter.port1]);
     });

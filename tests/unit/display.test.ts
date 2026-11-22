@@ -713,6 +713,36 @@ describe('display: on a page', () => {
     assert.deepEqual(after.filter((e) => e.name === 'mode').map((e) => e.args.slice(1, 3)), [[64, 48]]);
   });
 
+  it('sends the draws the painter could not read again, as copies, and copies from then on', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const w = await c.window(host, ids, 4, 2, solid(4, 2, [1, 2, 3, 255]));
+    const p = attachPage(display);
+    try {
+      await until(() => p.draws().length === 1, 'the first draw');
+      const first = p.draws()[0];
+      // A messageerror where the draw should have come (Firefox, now and then, for a view of shared memory).
+      p.fromPainter({ type: 'unreadable' });
+      await until(() => p.draws().length === 2, 'the draw again');
+      const again = p.draws()[1];
+      assert.equal(again.serial, first.serial);
+      assert.deepEqual(again.pixels, first.pixels);
+      c.request(w.surface, 'attach', [w.buffer, 0, 0]);
+      c.request(w.surface, 'damage', [0, 0, 1, 1]);
+      c.request(w.surface, 'commit');
+      await until(() => p.draws().length === 3, 'the next draw');
+      assert.deepEqual(p.draws()[2].pixels, first.pixels);
+      p.fromPainter({ type: 'drawn', serial: first.serial });
+      p.fromPainter({ type: 'drawn', serial: first.serial });
+      p.fromPainter({ type: 'drawn', serial: p.draws()[2].serial });
+      await until(() => host.lent === 0, 'both given back');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it('converts wl_shm\'s pixels to a canvas\'s: B G R A to R G B A, premultiplied to straight, X to opaque, any stride', () => {
     // Two rows of two pixels, a stride of 12 bytes, starting at an odd offset.
     const src = new Uint8Array(1 + 24).subarray(1);

@@ -31,7 +31,12 @@ interface FrameTiming {
 }
 const TIMINGS = 64;
 const timings: FrameTiming[] = [];
-(self as unknown as { h5boxFrames: FrameTiming[] }).h5boxFrames = timings;
+/**
+ * What came, for the same purpose: messages from the display and those that could not be read, draws, canvases, and
+ * canvases that gave no 2D context. On self.h5boxPainter.
+ */
+const counts = { messages: 0, unreadable: 0, draws: 0, canvases: 0, noContext: 0 };
+Object.assign(self, { h5boxFrames: timings, h5boxPainter: counts });
 
 let port: MessagePort | null = null;
 const canvases = new Map<number, Canvas>();
@@ -84,6 +89,7 @@ function fromDisplay(m: ToPainter): void {
     nextFrame();
     return;
   }
+  counts.draws++;
   const c = canvases.get(m.window);
   if (!c) {
     // Its canvas is on its way: the latest draw waits for it, an earlier one is done with.
@@ -103,7 +109,14 @@ self.onmessage = (ev: MessageEvent<ToPainterFromPage>) => {
   const m = ev.data;
   if (m.type === 'start') {
     port = m.port;
-    port.onmessage = (e: MessageEvent<ToPainter>) => fromDisplay(e.data);
+    port.onmessage = (e: MessageEvent<ToPainter>) => {
+      counts.messages++;
+      fromDisplay(e.data);
+    };
+    port.onmessageerror = () => {
+      counts.unreadable++;
+      send({ type: 'unreadable' });
+    };
     // Running: the page may attach the display.
     self.postMessage('ready');
     return;
@@ -111,8 +124,10 @@ self.onmessage = (ev: MessageEvent<ToPainterFromPage>) => {
   const w = waiting.get(m.window);
   waiting.delete(m.window);
   if (m.type === 'canvas') {
+    counts.canvases++;
     const ctx = m.canvas.getContext('2d');
     if (ctx) canvases.set(m.window, { ctx, image: null });
+    else counts.noContext++;
     if (w) fromDisplay(w);
   } else {
     canvases.delete(m.window);

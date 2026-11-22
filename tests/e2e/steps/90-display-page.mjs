@@ -101,7 +101,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     for (const end = Date.now() + 30000; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
       const f = await w.evaluate(() => self.h5boxFrames).catch((err) => void (last = err.message));
       if (f && f.length >= n) return f;
-      if (f) last = `${f.length} frames`;
+      if (f) last = `${f.length} frames, ${JSON.stringify(await w.evaluate(() => self.h5boxPainter).catch(() => null))}`;
     }
     throw new Error(`the painter ${w.url()} drew fewer than ${n} frames in 30 s: ${last}`);
   };
