@@ -9,6 +9,7 @@
 //   painter ⇄ display: the buffers to draw (ToPainter); what was drawn, the page's frames (FromPainter)
 
 import type { InputEvent, WindowInfo } from './display.ts';
+import type { Rect } from './positioner.ts';
 
 /**
  * What a shell draws around and beside the windows, in units (CSS pixels): the title bar above a framed window and
@@ -77,13 +78,18 @@ export interface ScreenWindow {
   info: WindowInfo;
 }
 
-/** A surface of a window: its canvas's number (ToPainter's), where it starts relative to the window's surface, its size; units. */
+/**
+ * A surface of a window: its canvas's number (ToPainter's), where it starts relative to the window's surface, its size
+ * (units); and the size of its content in pixels (the canvas's).
+ */
 export interface ScreenSurface {
   id: number;
   x: number;
   y: number;
   width: number;
   height: number;
+  pw: number;
+  ph: number;
 }
 
 /**
@@ -114,11 +120,11 @@ export type FromPage =
 export type ToPainter =
   /**
    * Draw `pixels` (rows of `stride` bytes, B G R A, premultiplied; A unused for XRGB8888) into surface `surface`'s
-   * canvas, `width` × `height`, and say `drawn` with `serial` once done with them: until then they are the
-   * client's buffer as it committed it, in its own memory. `committed`: when, as performance.timeOrigin +
-   * performance.now() (the painter keeps the times of its last frames for measurements).
+   * canvas, `width` × `height` (or the part `crop` says, its source on wp_viewport, in its pixels), and say `drawn` with `serial` once done with them: until
+   * then they are the client's buffer as it committed it, in its own memory. `committed`: when, as
+   * performance.timeOrigin + performance.now() (the painter keeps the times of its last frames for measurements).
    */
-  | { type: 'draw'; surface: number; serial: number; pixels: Uint8Array; width: number; height: number; stride: number; format: number; committed: number }
+  | { type: 'draw'; surface: number; serial: number; pixels: Uint8Array; width: number; height: number; stride: number; format: number; committed: number; crop?: Rect }
   /** Frame callbacks wait: `tick` at the page's next frame. */
   | { type: 'frame' };
 
@@ -155,3 +161,21 @@ export interface ScreenInit {
 /** The pixel formats of wl_shm the display takes. */
 export const ARGB8888 = 0;
 export const XRGB8888 = 1;
+
+/** wp_fractional_scale_v1's scales are in 120ths. */
+export const SCALE_STEPS = 120;
+
+/** A scale as the display takes it: a number from 1 to 4 in 120ths (1.25, 1.5, 1.1), made exactly so; else null. */
+export function scaleOf(v: unknown): number | null {
+  const n = typeof v === 'number' ? v * SCALE_STEPS : Number.NaN;
+  return n >= SCALE_STEPS && n <= 4 * SCALE_STEPS && Math.abs(n - Math.round(n)) < 1e-6 ? Math.round(n) / SCALE_STEPS : null;
+}
+
+/** Where a place `units` from the output's corner falls, in pixels at `scale` (pictures and the page round alike). */
+export const toPixels = (units: number, scale: number): number => Math.round(units * scale);
+
+/**
+ * The pixels `units` of a surface take at `scale` when its content is `px` pixels across: those, one for one, where
+ * its client drew at the scale (within rounding: a fractional scale's buffer is the size rounded); else the units scaled.
+ */
+export const span = (units: number, px: number, scale: number): number => (Math.abs(px - units * scale) < 1 ? px : Math.round(units * scale));

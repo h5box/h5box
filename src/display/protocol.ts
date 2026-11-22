@@ -26,7 +26,15 @@
 //     Copyright 2018 The Chromium Authors
 //     Copyright 2023 Simon Ser
 //
-//   All four carry the same permission:
+//   viewporter.xml of wayland-protocols 1.45 (wp_viewporter, wp_viewport), whose notice follows:
+//
+//     Copyright © 2013-2016 Collabora, Ltd.
+//
+//   fractional-scale-v1.xml of wayland-protocols 1.45 (wp_fractional_scale_*), whose notice follows:
+//
+//     Copyright © 2022 Kenny Levinsen
+//
+//   All six carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -230,6 +238,19 @@ wp_cursor_shape_manager_v1 1
 wp_cursor_shape_device_v1 1
 > destroy
 > set_shape u u
+wp_viewporter 1
+> destroy
+> get_viewport n:wp_viewport o:wl_surface
+wp_viewport 1
+> destroy
+> set_source f f f f
+> set_destination i i
+wp_fractional_scale_manager_v1 1
+> destroy
+> get_fractional_scale n:wp_fractional_scale_v1 o:wl_surface
+wp_fractional_scale_v1 1
+> destroy
+< preferred_scale u
 `;
 
 /** The globals the display offers, by interface and version (what wl_registry announces). */
@@ -243,6 +264,8 @@ export const GLOBALS: [string, number][] = [
   ['wl_data_device_manager', 3],
   ['wl_subcompositor', 1],
   ['wp_cursor_shape_manager_v1', 1],
+  ['wp_viewporter', 1],
+  ['wp_fractional_scale_manager_v1', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */
@@ -269,4 +292,7 @@ export const ERR = {
   subcompositor: { badSurface: 0, badParent: 1 },
   subsurface: { badSurface: 0 },
   cursorShape: { invalidShape: 1 },
+  viewporter: { viewportExists: 0 },
+  viewport: { badValue: 0, badSize: 1, outOfBuffer: 2, noSurface: 3 },
+  fractionalScale: { exists: 0 },
 } as const;

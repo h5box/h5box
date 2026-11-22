@@ -109,7 +109,8 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.equal((await box.stat('/run/user/0/wayland-0')).type, 'other');
     assert.deepEqual(await box.display.enable({ width: 1280 }), info);
     await assert.rejects(box.display.enable({ width: 640 }), { code: 'EBUSY' });
-    await assert.rejects(box.display.enable({ scale: 1.5 }), { code: 'EINVAL' });
+    await assert.rejects(box.display.enable({ scale: 1.5 }), { code: 'EBUSY' });
+    await assert.rejects(box.display.enable({ scale: 1.3333 }), { code: 'EINVAL' });
     assert.deepEqual(await box.display.windows(), []);
     // No page under Node to show it on.
     await assert.rejects(box.display.attach({ nodeType: 1 } as Element), { code: 'EOPNOTSUPP' });
@@ -641,5 +642,42 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
     for (let i = 0; i < 100 && (await box.display.windows()).length; i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(await box.display.windows(), []);
     assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+  });
+});
+
+describe('foot at a fractional scale (wp_fractional_scale_v1, wp_viewporter)', { skip: footReady ? false : 'needs foot.wasm and foot-data.tar.gz in demo/apps, with busybox and bash' }, () => {
+  it('draws at 1.5 itself: buffers of the units times 1.5, its viewport the units; the picture is its buffer, one for one', async () => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    const logs: string[] = [];
+    const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
+    try {
+      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'bash', 'foot'] }), level: 0 }).image);
+      assert.equal((await box.display.enable({ scale: 1.5 })).scale, 1.5);
+      // libwayland's own trace of what foot asks (WAYLAND_DEBUG): its buffers and its viewport's destination.
+      const foot = await program(box, '/usr/bin/foot', ['bash', '--norc', '--noprofile'], { HOME: '/root', PS1: '$ ', WAYLAND_DEBUG: '1' });
+      await foot.until(/preferred_scale\(180\)/);
+      await foot.until(/wp_viewport#\d+\.set_destination\(\d+, \d+\)/);
+      const [, dw, dh] = /wp_viewport#\d+\.set_destination\((\d+), (\d+)\)/.exec(foot.out)!.map(Number);
+      const [, bw, bh] = /wl_shm_pool#\d+\.create_buffer\(new id wl_buffer#\d+, 0, (\d+), (\d+),/.exec(foot.out)!.map(Number);
+      assert.deepEqual([bw, bh], [Math.round(dw * 1.5), Math.round(dh * 1.5)], 'a buffer of the units times 1.5');
+      let w: WindowInfo | undefined;
+      for (let i = 0; i < 300 && !(w = (await box.display.windows())[0]); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([w!.width, w!.height], [bw, bh]);
+      // Its prompt drawn: ink in the picture's first rows; the picture is as many pixels as its buffer.
+      const inked = (img: ReturnType<typeof decodePng>): boolean => img.rgba.subarray(0, img.width * 4 * 30).some((v, j) => j % 4 !== 3 && Math.abs(v - 0x24) > 24);
+      let img = decodePng(await box.display.screenshot({ window: w!.id }));
+      for (let i = 0; i < 300 && !inked(img); i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        img = decodePng(await box.display.screenshot({ window: w!.id }));
+      }
+      assert.deepEqual([img.width, img.height], [bw, bh]);
+      assert.ok(inked(img), 'the prompt is drawn');
+      await box.display.close(w!.id);
+      await foot.exit;
+      assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+    } finally {
+      await box.shutdown();
+    }
   });
 });

@@ -364,7 +364,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -747,7 +747,7 @@ describe('display: on a page', () => {
       assert.deepEqual(output, ['geometry()', 'mode(300,200)', 'scale(2)', 'done()']);
       await until(() => p.toPage.length === 1 && p.draws().length === 1, 'a layout and a draw');
       const [layout] = p.toPage as Extract<ToPage, { type: 'layout' }>[];
-      assert.deepEqual({ ...layout.windows[0], info: undefined }, { id: 1, x: 0, y: 0, width: 10, height: 6, hidden: false, frame: null, surfaces: [{ id: 1, x: 0, y: 0, width: 10, height: 6 }], info: undefined });
+      assert.deepEqual({ ...layout.windows[0], info: undefined }, { id: 1, x: 0, y: 0, width: 10, height: 6, hidden: false, frame: null, surfaces: [{ id: 1, x: 0, y: 0, width: 10, height: 6, pw: 10, ph: 6 }], info: undefined });
       assert.deepEqual(layout.windows[0].info, display.windowList()[0]);
       const d = p.draws()[0];
       assert.deepEqual([d.surface, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
@@ -2106,6 +2106,144 @@ describe('display: popups (xdg_popup)', () => {
     // A version-1 popup has no reposition.
     assert.equal(INTERFACES.get('xdg_popup')!.requests.find((m) => m.name === 'reposition')!.since, 3);
     assert.ok(!c.conn.closed);
+  });
+});
+
+describe('display: fractional scales (wp_fractional_scale_v1, wp_viewporter)', () => {
+  /** `w` × `h` BGRA pixels, the left half red and the right green (the halves split at `split`). */
+  function halves(w: number, h: number, split = Math.floor(w / 2)): Uint8Array {
+    const out = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out.set(x < split ? RED : GREEN, (y * w + x) * 4);
+    return out;
+  }
+
+  /** wl_output's scale, as the client was told it on binding. */
+  const outputScale = (ev: Event[]): number => ev.filter((e) => e.iface === 'wl_output' && e.name === 'scale').at(-1)!.args[0] as number;
+
+  it('takes scales in 120ths from 1 to 4 (the page\'s, or enable()\'s); clients without fractional scaling are told it rounded', () => {
+    for (const scale of [1.25, 1.5, 1.75, 1.1, 2, 4]) assert.equal(new Display(new FakeHost(), { scale }).scale, scale);
+    for (const scale of [1.3333, 0.5, 4.5, Number.NaN, '1.5']) assert.throws(() => new Display(new FakeHost(), { scale: scale as number }), { errno: 22 }, String(scale));
+  });
+
+  it('draws a client\'s buffer at the scale one for one (its viewport the units, its preferred scale the output\'s); a client at a whole scale is scaled', async () => {
+    const { host, display } = start({ width: 300, height: 150, scale: 1.5 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    assert.equal(outputScale(c.events()), 2, 'wl_output: 1.5 rounded');
+    const viewporter = bindGlobal(c, ids, 'wp_viewporter');
+    const fm = bindGlobal(c, ids, 'wp_fractional_scale_manager_v1');
+    const w = await c.window(host, ids, 30, 15, halves(30, 15));
+    const fs = c.id('wp_fractional_scale_v1');
+    c.request(fm, 'get_fractional_scale', [fs, w.surface]);
+    const vp = c.id('wp_viewport');
+    c.request(viewporter, 'get_viewport', [vp, w.surface]);
+    c.request(vp, 'set_destination', [20, 10]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.id === fs).map((e) => e.args[0]), [180]);
+    // 20 × 10 units: 30 × 15 pixels at 1.5, the buffer's own.
+    assert.deepEqual(display.windowList().map((x) => [x.x, x.y, x.width, x.height]), [[0, 0, 30, 15]]);
+    let img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 14, 7), pixel(img, 15, 7), pixel(img, 29, 14), pixel(img, 30, 7)], [RED_RGBA, GREEN_RGBA, GREEN_RGBA, [0x20, 0x20, 0x20, 255]]);
+    // A client at scale 2 (wl_output's): its 40 × 20 buffer is 20 × 10 units, 30 × 15 pixels; at 32 units, 48 pixels.
+    const legacy = await c.window(host, ids, 40, 20, halves(40, 20), { scale: 2 });
+    assert.deepEqual(display.windowList().map((x) => [x.x, x.y, x.width, x.height])[1], [48, 48, 30, 15]);
+    img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 48 + 14, 50), pixel(img, 48 + 15, 50), pixel(img, 48 + 29, 50)], [RED_RGBA, GREEN_RGBA, GREEN_RGBA]);
+    // On a page at 1.25: the new scale for the client that asks; the canvases' pixels (its buffer's, one for one where the client draws at the scale).
+    const p = attachPage(display, { width: 250, height: 125, scale: 1.25 });
+    try {
+      await tick();
+      const ev = c.events();
+      assert.deepEqual(ev.filter((e) => e.id === fs).map((e) => e.args[0]), [150]);
+      assert.equal(outputScale(ev), 1, 'wl_output: 1.25 rounded');
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'a layout');
+      const layout = p.toPage.find((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout')!;
+      assert.deepEqual(layout.windows.map((x) => x.surfaces.map((s) => [s.width, s.height, s.pw, s.ph])), [[[20, 10, 30, 15]], [[20, 10, 40, 20]]]);
+      void legacy;
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('crops to wp_viewport\'s source and scales it to the destination, on the page too', async () => {
+    const { host, display } = start({ width: 60, height: 30, scale: 1 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const viewporter = bindGlobal(c, ids, 'wp_viewporter');
+    // Red up to column 12 of 30: the source from column 10, 5 columns, is 2 red and 3 green, shown 15 units wide.
+    const w = await c.window(host, ids, 30, 15, halves(30, 15, 12));
+    const vp = c.id('wp_viewport');
+    c.request(viewporter, 'get_viewport', [vp, w.surface]);
+    c.request(vp, 'set_source', [10, 2, 5, 4]);
+    c.request(vp, 'set_destination', [15, 8]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height]), [[15, 8]]);
+    const img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 5, 4), pixel(img, 6, 4), pixel(img, 14, 7), pixel(img, 15, 4)], [RED_RGBA, GREEN_RGBA, GREEN_RGBA, [0x20, 0x20, 0x20, 255]]);
+    // The source alone (whole units): cropped, not scaled.
+    c.request(vp, 'set_destination', [-1, -1]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height]), [[5, 4]]);
+    const p = attachPage(display, { width: 60, height: 30, scale: 1 });
+    try {
+      await until(() => p.draws().length === 1, 'drawn');
+      assert.deepEqual(p.draws()[0].crop, { x: 10, y: 2, width: 5, height: 4 });
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'a layout');
+      const layout = p.toPage.find((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout')!;
+      assert.deepEqual(layout.windows[0].surfaces.map((s) => [s.width, s.height, s.pw, s.ph]), [[5, 4, 5, 4]]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+    // Its viewport gone: the buffer's size again, at the next commit.
+    c.request(vp, 'destroy');
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height]), [[30, 15]]);
+  });
+
+  it('refuses what the protocols forbid: a second viewport or fractional scale, bad values, a source not whole or outside the buffer, a surface gone', async () => {
+    const cases: [string, (c: TestClient, ids: Ids, vp: number, viewporter: number, fm: number, surface: number) => void, 'viewport' | 'viewporter' | 'fm', number][] = [
+      ['a second viewport', (c, ids, vp, viewporter, fm, surface) => c.request(viewporter, 'get_viewport', [c.id('wp_viewport'), surface]), 'viewporter', 0],
+      ['a destination of 0', (c, ids, vp) => c.request(vp, 'set_destination', [0, 5]), 'viewport', 0],
+      ['a negative source', (c, ids, vp) => c.request(vp, 'set_source', [-2, 0, 1, 1]), 'viewport', 0],
+      ['a source not whole, no destination', (c, ids, vp, viewporter, fm, surface) => {
+        c.request(vp, 'set_source', [0, 0, 2.5, 3]);
+        c.request(surface, 'commit');
+      }, 'viewport', 1],
+      ['a source outside the buffer', (c, ids, vp, viewporter, fm, surface) => {
+        c.request(vp, 'set_source', [0, 0, 100, 100]);
+        c.request(surface, 'commit');
+      }, 'viewport', 2],
+      ['its surface gone', (c, ids, vp, viewporter, fm, surface) => {
+        c.request(surface, 'destroy');
+        c.request(vp, 'set_destination', [5, 5]);
+      }, 'viewport', 3],
+      ['a second fractional scale', (c, ids, vp, viewporter, fm, surface) => {
+        c.request(fm, 'get_fractional_scale', [c.id('wp_fractional_scale_v1'), surface]);
+        c.request(fm, 'get_fractional_scale', [c.id('wp_fractional_scale_v1'), surface]);
+      }, 'fm', 0],
+    ];
+    for (const [what, act, on, code] of cases) {
+      const { host } = start({ width: 60, height: 30 });
+      const c = await connect(host);
+      const ids = await c.setup();
+      const viewporter = bindGlobal(c, ids, 'wp_viewporter');
+      const fm = bindGlobal(c, ids, 'wp_fractional_scale_manager_v1');
+      const w = await c.window(host, ids, 10, 10, solid(10, 10, RED));
+      const vp = c.id('wp_viewport');
+      c.request(viewporter, 'get_viewport', [vp, w.surface]);
+      act(c, ids, vp, viewporter, fm, w.surface);
+      await tick();
+      await tick();
+      const error = c.events().find((e) => e.name === 'error');
+      assert.ok(error, `${what}: an error`);
+      assert.deepEqual(error.args.slice(0, 2), [{ viewport: vp, viewporter, fm }[on], code], `${what}: ${error.args[2]}`);
+    }
   });
 });
 

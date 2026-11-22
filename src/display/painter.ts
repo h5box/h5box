@@ -53,17 +53,21 @@ const send = (m: FromPainter): void => port?.postMessage(m);
 
 function draw(c: Canvas, m: Draw): void {
   const arrived = performance.timeOrigin + performance.now();
-  const { width, height } = m;
+  const { width, height, crop } = m;
   const canvas = c.ctx.canvas;
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
+  // The canvas holds the part of the buffer the surface shows (all of it, unless cropped).
+  const cw = crop ? Math.round(crop.width) : width;
+  const ch = crop ? Math.round(crop.height) : height;
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
   }
   if (c.image?.width !== width || c.image.height !== height) c.image = new ImageData(width, height);
   const t0 = performance.now();
   convert(m.pixels, width, height, m.stride, m.format, c.image.data);
   const t1 = performance.now();
-  c.ctx.putImageData(c.image, 0, 0);
+  if (crop) c.ctx.putImageData(c.image, -Math.round(crop.x), -Math.round(crop.y), Math.round(crop.x), Math.round(crop.y), cw, ch);
+  else c.ctx.putImageData(c.image, 0, 0);
   const t2 = performance.now();
   const timing: FrameTiming = { width, height, at: performance.timeOrigin + t2, wait: arrived - m.committed, convert: t1 - t0, put: t2 - t1 };
   if (timings.push(timing) > TIMINGS) timings.shift();

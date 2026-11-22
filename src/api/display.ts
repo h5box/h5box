@@ -156,7 +156,7 @@ export class BoxDisplay {
   /**
    * Shows the display in `container`, an element of this page, which it fills (give it a size): each window is a
    * canvas there, its input goes to the windows. The output follows the element's size, in CSS pixels times
-   * `scale` (devicePixelRatio rounded, 1 to 4, unless given). The default shell frames the windows and lists them in
+   * `scale` (devicePixelRatio in 120ths, 1 to 4, unless given). The default shell frames the windows and lists them in
    * a panel, unless `shell: false`; a copy in the box goes to the system's clipboard and a paste there into the box,
    * in the user's gestures, unless `clipboard: false`. Resolves with the output as it is then. ENODEV before
    * enable(), EBUSY while attached, EOPNOTSUPP where there is no page (Node, a lite box).

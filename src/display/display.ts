@@ -34,14 +34,18 @@ import { encodePng } from './png.ts';
 import { convert } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
 import { INTERFACES } from './wire.ts';
 
 export interface DisplayOptions {
   /** The output's size in pixels: 1280 × 800 by default. */
   width?: number;
   height?: number;
-  /** Pixels per unit of the clients' coordinates (wl_output.scale): 1 by default. */
+  /**
+   * Pixels per unit of the clients' coordinates, 1 to 4 in 120ths (1.25, 1.5): 1 by default. Clients that scale by
+   * fractions (wp_fractional_scale_v1) are told it; the others it rounded (wl_output.scale: 1.25 is 1, 1.5 is 2):
+   * at 1.25, a quarter of the pixels of rounding up, blurred as the page scales them up (docs/display.md).
+   */
   scale?: number;
   /** How often frame callbacks fire, per second: 10 by default. */
   frameRate?: number;
@@ -204,7 +208,8 @@ function inRegion(r: Region, x: number, y: number): boolean {
 /**
  * A surface's double-buffered state, as requests set it until a commit applies it (a synchronized sub-surface's
  * waits for its parent's): its buffer (undefined: unchanged), scale, damage, frame callbacks, input region (null:
- * all of it; undefined: unchanged), and how far an attach moved its content (a cursor's hotspot moves back so far).
+ * all of it; undefined: unchanged), how far an attach moved its content (a cursor's hotspot moves back so far), and
+ * its viewport's source and destination (null: none; undefined: unchanged).
  */
 interface SurfaceState {
   buffer: Buffer | null | undefined;
@@ -214,9 +219,11 @@ interface SurfaceState {
   input: Region | null | undefined;
   dx: number;
   dy: number;
+  source: Rect | null | undefined;
+  destination: { width: number; height: number } | null | undefined;
 }
 
-const newState = (): SurfaceState => ({ buffer: undefined, scale: undefined, damaged: false, frames: [], input: undefined, dx: 0, dy: 0 });
+const newState = (): SurfaceState => ({ buffer: undefined, scale: undefined, damaged: false, frames: [], input: undefined, dx: 0, dy: 0, source: undefined, destination: undefined });
 
 /** State `b` committed after `a`, both waiting (a synchronized sub-surface's). */
 const mergeState = (a: SurfaceState, b: SurfaceState): SurfaceState => ({
@@ -227,6 +234,8 @@ const mergeState = (a: SurfaceState, b: SurfaceState): SurfaceState => ({
   input: b.input !== undefined ? b.input : a.input,
   dx: a.dx + b.dx,
   dy: a.dy + b.dy,
+  source: b.source !== undefined ? b.source : a.source,
+  destination: b.destination !== undefined ? b.destination : a.destination,
 });
 
 /** What makes a surface a sub-surface (wl_subsurface): its parent (null once the parent is gone) and place in it, units. */
@@ -261,6 +270,11 @@ class Surface {
   canvas = 0;
   drawing = 0;
   stale = false;
+  /** Its wp_viewport and wp_fractional_scale_v1, if it has them; the viewport's source (units of the buffer at its scale) and destination. */
+  viewport: Resource | null = null;
+  fractional: Resource | null = null;
+  source: Rect | null = null;
+  destination: { width: number; height: number } | null = null;
 
   constructor(res: Resource) {
     this.res = res;
@@ -269,14 +283,22 @@ class Surface {
   get client(): Client {
     return this.res.client;
   }
-  /** Size in units (buffer pixels over the buffer scale). */
+  /** Size in units: its viewport's destination, else its source; else buffer pixels over the buffer scale. */
   get width(): number {
     const p = this.buffer ?? this.kept;
-    return p ? Math.floor(p.width / this.scale) : 0;
+    return p ? (this.destination?.width ?? this.source?.width ?? Math.floor(p.width / this.scale)) : 0;
   }
   get height(): number {
     const p = this.buffer ?? this.kept;
-    return p ? Math.floor(p.height / this.scale) : 0;
+    return p ? (this.destination?.height ?? this.source?.height ?? Math.floor(p.height / this.scale)) : 0;
+  }
+  /** The part of its content it shows, in buffer pixels: its viewport's source; else all of it (in whole units without a destination). */
+  get crop(): Rect {
+    const p = (this.buffer ?? this.kept)!;
+    const k = this.scale;
+    if (this.source) return { x: this.source.x * k, y: this.source.y * k, width: this.source.width * k, height: this.source.height * k };
+    if (this.destination) return { x: 0, y: 0, width: p.width, height: p.height };
+    return { x: 0, y: 0, width: this.width * k, height: this.height * k };
   }
   /** Committed content. */
   get mapped(): boolean {
@@ -465,10 +487,12 @@ const metric = (v: unknown): number => (Number.isInteger(v) && (v as number) >= 
 /** The options with their defaults; EINVAL for one out of range. */
 function settings(o: DisplayOptions): Required<DisplayOptions> {
   if (typeof o !== 'object' || o === null) throw new DisplayError(EINVAL, 'the options are not an object');
+  const scale = o.scale === undefined ? 1 : scaleOf(o.scale);
+  if (scale === null) throw new DisplayError(EINVAL, `scale: not a number from 1 to 4 in 120ths: ${String(o.scale)}`);
   return {
     width: positive('width', o.width, 1280, MAX_SIDE),
     height: positive('height', o.height, 800, MAX_SIDE),
-    scale: positive('scale', o.scale, 1, 4),
+    scale,
     frameRate: positive('frameRate', o.frameRate, 10, 240, false),
   };
 }
@@ -498,6 +522,8 @@ export class Display implements ClientHost {
   private readonly toplevels = new WeakMap<Resource, Toplevel>();
   private readonly regions = new WeakMap<Resource, Region>();
   private readonly positioners = new WeakMap<Resource, Rules>();
+  /** The wp_fractional_scale_v1 objects, told the scale again when it changes. */
+  private readonly fractionals = new Set<Resource>();
   /** Mapped windows, bottom to top. */
   private readonly windows: Window[] = [];
   private nextWindow = 1;
@@ -689,6 +715,29 @@ export class Display implements ClientHost {
       case 'wl_data_device_manager':
         this.clipboard.bind(res);
         break;
+      case 'wp_viewporter':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_viewport: (v: Resource, s: Resource) => this.newViewport(res, v, this.surfaces.get(s)!),
+        };
+        break;
+      case 'wp_fractional_scale_manager_v1':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_fractional_scale: (f: Resource, surface: Resource) => {
+            const s = this.surfaces.get(surface)!;
+            if (s.fractional) res.fail(ERR.fractionalScale.exists, 'the surface has a wp_fractional_scale_v1 already');
+            s.fractional = f;
+            this.fractionals.add(f);
+            f.impl.destroy = () => f.destroy();
+            f.onDestroy = () => {
+              this.fractionals.delete(f);
+              if (s.fractional === f) s.fractional = null;
+            };
+            f.post('preferred_scale', Math.round(this.scale * SCALE_STEPS));
+          },
+        };
+        break;
       case 'zxdg_decoration_manager_v1':
         res.impl = {
           destroy: () => res.destroy(),
@@ -704,7 +753,7 @@ export class Display implements ClientHost {
     const rate = this.screen ? PAGE_RATE : this.frameRate;
     res.post('geometry', 0, 0, Math.round((this.width * 25.4) / 96), Math.round((this.height * 25.4) / 96), 0, 'h5box', model, 0);
     res.post('mode', MODE_FLAGS, this.width, this.height, Math.round(rate * 1000));
-    res.post('scale', this.scale);
+    res.post('scale', Math.round(this.scale));
     res.post('done');
   }
 
@@ -714,10 +763,12 @@ export class Display implements ClientHost {
    */
   private setOutput(width: number, height: number, scale: number, always = false): void {
     if (!always && width === this.width && height === this.height && scale === this.scale) return;
+    const rescaled = scale !== this.scale;
     this.width = width;
     this.height = height;
     this.scale = scale;
     for (const seat of this.seats.values()) for (const out of seat.outputs) this.postOutput(out);
+    if (rescaled) for (const f of this.fractionals) f.post('preferred_scale', Math.round(scale * SCALE_STEPS));
     for (const w of this.windows) {
       if (w.top.maximized || w.top.fullscreen) this.configure(w.top);
       if (this.screen) Object.assign(w, this.reach(w, w.x, w.y));
@@ -874,6 +925,38 @@ export class Display implements ClientHost {
     };
   }
 
+  /**
+   * wp_viewporter.get_viewport: the source (part of the buffer, in its units) and destination (the surface's size)
+   * of `s`, double-buffered; -1s unset them (bad_value for other values not over 0), and so does its going.
+   */
+  private newViewport(viewporter: Resource, v: Resource, s: Surface): void {
+    if (s.viewport) viewporter.fail(ERR.viewporter.viewportExists, 'the surface has a wp_viewport already');
+    s.viewport = v;
+    const surface = (): void => {
+      if (s.res.destroyed) v.fail(ERR.viewport.noSurface, 'the wl_surface is gone');
+    };
+    v.impl = {
+      destroy: () => v.destroy(),
+      set_source: (x: number, y: number, width: number, height: number) => {
+        surface();
+        if (x === -1 && y === -1 && width === -1 && height === -1) s.pending.source = null;
+        else if (x < 0 || y < 0 || !(width > 0) || !(height > 0)) v.fail(ERR.viewport.badValue, `invalid source ${x},${y} ${width}x${height}`);
+        else s.pending.source = { x, y, width, height };
+      },
+      set_destination: (width: number, height: number) => {
+        surface();
+        if (width === -1 && height === -1) s.pending.destination = null;
+        else if (!(width > 0) || !(height > 0)) v.fail(ERR.viewport.badValue, `invalid destination ${width}x${height}`);
+        else s.pending.destination = { width, height };
+      },
+    };
+    v.onDestroy = () => {
+      if (s.viewport !== v) return;
+      s.viewport = null;
+      Object.assign(s.pending, { source: null, destination: null });
+    };
+  }
+
   /** Takes sub-surface `s` out of its parent's stack, at once; its wl_subsurface goes, its role stays. */
   private unparent(s: Surface): void {
     const p = s.sub?.parent;
@@ -1007,10 +1090,17 @@ export class Display implements ClientHost {
     const was = before && new Set(this.layers(before).map((p) => p.s));
     if (st.scale !== undefined) s.scale = st.scale;
     if (st.input !== undefined) s.input = st.input;
+    if (st.source !== undefined) s.source = st.source;
+    if (st.destination !== undefined) s.destination = st.destination;
     if (st.buffer !== undefined) {
       const x = s.xdg;
       if (st.buffer && x && !x.configured) x.res.fail(ERR.xdgSurface.unconfiguredBuffer, 'a buffer was attached before the first configure was acknowledged');
       this.show(s, st.buffer);
+    }
+    const src = s.source;
+    if (src && s.buffer && s.viewport) {
+      if (!s.destination && !(Number.isInteger(src.width) && Number.isInteger(src.height))) s.viewport.fail(ERR.viewport.badSize, 'a source not of whole units without a destination');
+      if (src.x + src.width > s.buffer.width / s.scale || src.y + src.height > s.buffer.height / s.scale) s.viewport.fail(ERR.viewport.outOfBuffer, 'the source is outside the buffer');
     }
     if (s.pendingStack) s.stack = s.pendingStack;
     s.pendingStack = null;
@@ -1035,7 +1125,7 @@ export class Display implements ClientHost {
     if (w && this.screen) {
       // What it shows anew, and what is new on the page: newly shown in the window (a window mapped, the tree of a
       // popup mapped in it).
-      const fresh = st.buffer !== undefined || st.damaged;
+      const fresh = st.buffer !== undefined || st.damaged || st.source !== undefined;
       const root = this.root(s);
       for (const p of this.layers(w)) if ((p.s === s && fresh) || (was ? !was.has(p.s) : this.root(p.s) === root)) this.paint(p.s);
     }
@@ -2001,7 +2091,10 @@ export class Display implements ClientHost {
       const windows: ScreenWindow[] = this.windows.map((w, i) => {
         const o = this.origin(w);
         const s = w.top.xdg.surface;
-        const surfaces = this.layers(w).map((p) => ({ id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height }));
+        const surfaces = this.layers(w).map((p) => {
+          const px = this.contentSize(p.s);
+          return { id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height, pw: px.width, ph: px.height };
+        });
         return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i] };
       });
       const layout = JSON.stringify(windows);
@@ -2027,6 +2120,15 @@ export class Display implements ClientHost {
   watch(listener: ((windows: WindowInfo[]) => void) | null): void {
     this.watcher = listener;
     this.watched = JSON.stringify(this.windowList());
+  }
+
+  /** What `s`'s canvas holds, in pixels: its buffer, or the part of it its viewport's source says. */
+  private contentSize(s: Surface): { width: number; height: number } {
+    const p = s.buffer ?? s.kept;
+    if (!p) return { width: 0, height: 0 };
+    if (!s.source) return { width: p.width, height: p.height };
+    const c = s.crop;
+    return { width: Math.round(c.width), height: Math.round(c.height) };
   }
 
   /** The number of `s`'s canvas on the page (ScreenSurface, ToPainter), given the first time it is asked for. */
@@ -2060,7 +2162,7 @@ export class Display implements ClientHost {
     } else return;
     const serial = ++this.drawSerial;
     const { width, height, stride, format } = p;
-    const message: ToPainter = { type: 'draw', surface: this.canvasOf(s), serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() };
+    const message: ToPainter = { type: 'draw', surface: this.canvasOf(s), serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now(), ...(s.source && { crop: s.crop }) };
     s.drawing = serial;
     screen.drawing.set(serial, { surface: s, buffer: b, done: lent.done, message });
     this.post(screen, message);
@@ -2085,10 +2187,10 @@ export class Display implements ClientHost {
         id: w.id,
         title: t.title,
         appId: t.appId,
-        x: p.x * k,
-        y: p.y * k,
-        width: g.width * k,
-        height: g.height * k,
+        x: toPixels(p.x, k),
+        y: toPixels(p.y, k),
+        width: toPixels(g.width, k),
+        height: toPixels(g.height, k),
         focused: this.focus === w,
         pid: t.res.client.pid,
         state: t.minimized ? 'minimized' : t.applied.fullscreen ? 'fullscreen' : t.applied.maximized ? 'maximized' : 'normal',
@@ -2309,11 +2411,11 @@ export class Display implements ClientHost {
     if (options.window !== undefined) {
       const w = this.window(options.window);
       const g = this.geometry(w);
-      const width = g.width * k;
-      const height = g.height * k;
+      const width = toPixels(g.width, k);
+      const height = toPixels(g.height, k);
       if (width === 0 || height === 0) throw new DisplayError(EBUSY, `window ${w.id} has nothing to show yet`);
       const out = new Uint8ClampedArray(width * height * 4);
-      for (const p of this.layers(w)) this.draw(out, width, height, p.s, (p.x - g.x) * k, (p.y - g.y) * k);
+      for (const p of this.layers(w)) this.draw(out, width, height, p.s, toPixels(p.x - g.x, k), toPixels(p.y - g.y, k));
       unpremultiply(out);
       return encodePng(width, height, new Uint8Array(out.buffer));
     }
@@ -2324,26 +2426,33 @@ export class Display implements ClientHost {
     for (const w of [...this.windows]) {
       if (w.top.minimized) continue;
       const o = this.origin(w);
-      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, (o.x + p.x) * k, (o.y + p.y) * k);
+      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, toPixels(o.x + p.x, k), toPixels(o.y + p.y, k));
     }
     return encodePng(this.width, this.height, new Uint8Array(out.buffer));
   }
 
-  /** Draws `s` over `out` (premultiplied RGBA, `width` × `height`) with its top left at (x0, y0), in pixels. */
+  /**
+   * Draws `s` over `out` (premultiplied RGBA, `width` × `height`) with its top left at (x0, y0), in pixels: the part of
+   * its content it shows, one for one where its client drew at the scale (span()), else scaled to its size.
+   */
   private draw(out: Uint8ClampedArray, width: number, height: number, s: Surface, x0: number, y0: number): void {
     const p = s.buffer ? this.pixels(s.buffer) : s.kept;
     if (!p) return;
     const k = this.scale;
-    const ratio = s.scale / k;
-    const right = Math.min(width, x0 + s.width * k);
-    const bottom = Math.min(height, y0 + s.height * k);
+    const c = s.crop;
+    const w = span(s.width, c.width, k);
+    const h = span(s.height, c.height, k);
+    const rx = c.width / w;
+    const ry = c.height / h;
+    const right = Math.min(width, x0 + w);
+    const bottom = Math.min(height, y0 + h);
     const src = p.bytes;
     const opaque = p.format === XRGB8888;
     for (let y = Math.max(0, y0); y < bottom; y++) {
-      const row = Math.floor((y - y0) * ratio) * p.stride;
+      const row = Math.floor(c.y + (y - y0) * ry) * p.stride;
       let d = (y * width + Math.max(0, x0)) * 4;
       for (let x = Math.max(0, x0); x < right; x++, d += 4) {
-        const i = row + Math.floor((x - x0) * ratio) * 4;
+        const i = row + Math.floor(c.x + (x - x0) * rx) * 4;
         const a = opaque ? 255 : src[i + 3];
         if (a === 255) {
           out[d] = src[i + 2];

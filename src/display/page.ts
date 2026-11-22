@@ -11,11 +11,11 @@
 
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
-import type { FromPage, ScreenCursor, ScreenInit, ScreenWindow, ShellMetrics, ToPage, ToPainterFromPage } from './screen.ts';
+import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 
 export interface ScreenOptions {
-  /** Pixels per CSS pixel (wl_output.scale), 1 to 4: devicePixelRatio rounded by default, and following it. */
+  /** Pixels per CSS pixel, 1 to 4 in 120ths: devicePixelRatio (in 120ths) by default, and following it. */
   scale?: number;
   /** The default shell (window frames and a panel): true by default; false: the windows alone, for a shell of one's own. */
   shell?: boolean;
@@ -57,8 +57,8 @@ const STYLE = `
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
 const failure = (errno: number, message: string): Error => Object.assign(new Error(message), { errno });
 
-/** The scale for `devicePixelRatio`: rounded, 1 to 4. */
-const scaleFor = (ratio: number): number => Math.min(4, Math.max(1, Math.round(ratio || 1)));
+/** The scale for `devicePixelRatio`: in 120ths, 1 to 4. */
+const scaleFor = (ratio: number): number => Math.min(4, Math.max(1, Math.round((ratio || 1) * SCALE_STEPS) / SCALE_STEPS));
 
 /**
  * A key that pastes (Ctrl+V, Cmd+V, with Shift too, Shift+Insert): the browser fires `paste` after its keydown, unless
@@ -73,8 +73,8 @@ const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev
  * on a page already; EINVAL) after taking what it put there away again.
  */
 export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}): Promise<Screen> {
-  const scale = options.scale;
-  if (scale !== undefined && !(Number.isInteger(scale) && scale >= 1 && scale <= 4)) throw failure(EINVAL, `EINVAL: scale: not an integer from 1 to 4: ${String(scale)}`);
+  const scale = options.scale === undefined ? undefined : scaleOf(options.scale);
+  if (scale === null) throw failure(EINVAL, `EINVAL: scale: not a number from 1 to 4 in 120ths: ${String(options.scale)}`);
   const screen = new PageScreen(container, call, scale, options.clipboard !== false);
   try {
     if (options.shell !== false) await screen.withShell();
@@ -101,6 +101,8 @@ class PageScreen implements Screen {
   /** Each window's element (by window) and each surface's canvas in it (by canvas number, ScreenSurface). */
   private readonly boxes = new Map<number, HTMLDivElement>();
   private readonly canvases = new Map<number, HTMLCanvasElement>();
+  /** The windows as the last layout had them. */
+  private windows: ScreenWindow[] = [];
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
   private readonly buttons = new Set<number>();
@@ -175,7 +177,7 @@ class PageScreen implements Screen {
   private measure(): { width: number; height: number; scale: number } {
     const scale = this.fixedScale ?? scaleFor(devicePixelRatio);
     const units = (css: number): number => Math.max(1, Math.min(Math.floor(MAX_SIDE / scale), Math.floor(css)));
-    return { width: units(this.root.clientWidth) * scale, height: units(this.root.clientHeight) * scale, scale };
+    return { width: toPixels(units(this.root.clientWidth), scale), height: toPixels(units(this.root.clientHeight), scale), scale };
   }
 
   private send(m: FromPage): void {
@@ -189,8 +191,11 @@ class PageScreen implements Screen {
   private resized(): void {
     const o = this.measure();
     if (o.width === this.output.width && o.height === this.output.height && o.scale === this.output.scale) return;
+    const rescaled = o.scale !== this.output.scale;
     this.output = o;
     this.send({ type: 'output', ...o });
+    // The canvases are placed by the scale (layout()).
+    if (rescaled) this.layout(this.windows);
   }
 
   /** The pointer's move to where an event is, in output pixels: none if it is where it was. */
@@ -392,12 +397,22 @@ class PageScreen implements Screen {
    * The windows' elements, at their places, stacked as the windows are, with their surfaces' canvases in them stacked
    * as the surfaces are; a new canvas's drawing is the painter's. The shell, then. When each came and how long it took
    * (ms) are kept on the element (h5boxLayouts).
+   *
+   * At a whole scale a canvas goes at its place in CSS pixels, its size the surface's units. At a fractional one those
+   * places fall between device pixels (and CSS lengths are not exact there: Chromium keeps 64ths of a pixel), so the
+   * browser would resample: there a canvas's CSS box is in device pixels, at the output's corner, and its transform
+   * scales it down by the scale after moving it to its place in device pixels; its pixels are the device's one for one
+   * where the client drew at the scale (span()), as screenshot() has them. (A prototype in the three browsers at 1.25,
+   * 1.5, 1.75: no pixel resampled this way; in CSS pixels, or with image-rendering: pixelated, the edges were.)
    */
   private layout(windows: ScreenWindow[]): void {
     if (this.gone) return;
+    this.windows = windows;
     const t0 = performance.now();
     const seen = new Set<number>();
     const boxes = new Set<number>();
+    const k = this.output.scale;
+    const whole = Number.isInteger(k);
     windows.forEach((w, i) => {
       let box = this.boxes.get(w.id);
       if (!box) {
@@ -406,7 +421,7 @@ class PageScreen implements Screen {
         this.boxes.set(w.id, box);
         this.root.append(box);
       }
-      Object.assign(box.style, { left: `${w.x}px`, top: `${w.y}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
+      Object.assign(box.style, { left: `${whole ? w.x : 0}px`, top: `${whole ? w.y : 0}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
       boxes.add(w.id);
       w.surfaces.forEach((s, j) => {
         let c = this.canvases.get(s.id);
@@ -417,7 +432,11 @@ class PageScreen implements Screen {
           this.canvases.set(s.id, c);
         }
         if (box.children[j] !== c) box.insertBefore(c, box.children[j] ?? null);
-        Object.assign(c.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.width}px`, height: `${s.height}px` });
+        if (whole) Object.assign(c.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.width}px`, height: `${s.height}px`, transform: '' });
+        else {
+          const at = `translate(${toPixels(w.x + s.x, k)}px, ${toPixels(w.y + s.y, k)}px)`;
+          Object.assign(c.style, { left: '0', top: '0', width: `${span(s.width, s.pw, k)}px`, height: `${span(s.height, s.ph, k)}px`, transformOrigin: '0 0', transform: `scale(${1 / k}) ${at}` });
+        }
         seen.add(s.id);
       });
     });
