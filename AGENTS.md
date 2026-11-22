@@ -38,7 +38,7 @@
   核对读到的每个字节；`tools/mkrootfs.mjs` 打（`--programs`、`--wheels` 按清单带依赖，`--extra` 放文件，`docs/images.md`）。
 - 用户态：默认 BusyBox（`/bin/sh` 是 ash，自带 `/bin/toolbox <applet>`）；GNU 工具、rg、fd 等按需下载（登记表
   `tools/userland.mjs`）。第三方产物放 `demo/apps/`，测试的 `boot()` 装到 `/usr/bin`。
-- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`d7l`（LLVM 23、
+- 工具链：C/C++ `tools/toolchain/`、Rust `tools/toolchain/rust/`，镜像在工作站的 Docker 里：`g2`（LLVM 23、
   带 dlopen（一个进程 255 个库）、共享库与 C++ 异常；升级后重跑 `check-dl.py`），已发布的程序与回归的集成一道仍用 `w10`。测试程序是无 libc 的 C。
 - 常用命令（`npm run`）：`build`、`serve`、`build:programs`、`build:rootfs`、`pack:dist`、`test:compat`。
 - 核心验证命令：`npm run regress`（按相对 `origin/main` 的改动挑；`-- --plan` 看计划、`-- full` 整套、`-- --lane <道>` 单跑）；
@@ -90,7 +90,7 @@ h5box/
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
-│   ├── toolchain/    C/C++ 工具链：Dockerfile、wali-cc、各程序的构建脚本、补丁、node-native/、ffmpeg/、wheels/（包的配方）
+│   ├── toolchain/    C/C++ 工具链：wali-cc、构建脚本、补丁、node-native/、ffmpeg/、wheels/（包配方）、wayland/（显示的客户）
 │   │   └── rust/     Rust 工具链：Dockerfile、wali-rust-ld、unwind.c、std 补丁、rg 与 fd 的配方
 │   └── nodejs/       Node.js 运行时的构建（含打包 npm）、夹具获取、Node 自带测试的运行器
 ├── scripts/          build.mjs（esbuild 打包）、serve.mjs（静态服务器：COOP/COEP，frame 页面另发 DIP）
@@ -157,7 +157,7 @@ flowchart TB
 - `docs/status.md`：功能现状、回归与各浏览器、与 BrowserPod 对照、性能与下载体积、已知限制、路线图；功能变化时改这里。
 - `docs/testing.md`：回归手册：两档（按改动、整套）、命令、选择规则、收尾检查、结果文件、在 Docker 里各道同时跑。
 - `docs/architecture.md`：架构、镜像格式、Portal 与中继、出站网络、隔离的源、信号、进程之间、Node.js、浏览器差异与缺口。
-- `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、Python 的 C 扩展、踩坑）；Rust 见 `toolchain-rust.md`。
+- `docs/toolchain.md`：C 工具链手册（镜像、编译与预处理、各程序的构建、C 扩展、Wayland 客户端栈、踩坑）；Rust 见 `toolchain-rust.md`。
 - `docs/agent.md`：给外部 agent 的执行沙箱：`box.exec` 与进程控制、`h5box/agent` 的会话、文件工具与三种适配。
 - `docs/agent-remote.md`：agent 在服务器、box 在浏览器：部署、断线语义、MCP 与边车、协议（可照着实现另一端）、安全边界。
 - `docs/fetch-network.md`：免网关的 fetch 网络：分流、TLS 终结、证书与信任、头的规则、失败时、密钥注入与白名单。
@@ -168,7 +168,7 @@ flowchart TB
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`；分级合并、紧时放掉、按块写已做）：用法、存放接口、语义、格式、落盘、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
-- `docs/display.md`：无头显示（图形界面一期第 1 步）：`box.display` 的用法、支持的协议、上限与安全、内核里的部分、数字。
+- `docs/display.md`：无头显示（图形界面一期第 1、2 步）：`box.display` 的用法、键盘、真实的客户端、支持的协议、上限与安全、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -267,7 +267,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-d7.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-g2.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

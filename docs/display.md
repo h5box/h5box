@@ -144,7 +144,7 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
   连接上一起读（libwayland 的 `prepare_read`/`read_events`，两边都 `poll` 同一个套接字），box 的线程与 `poll` 照常。
 - **用时**（从起进程到第一帧交给合成器）：本机 4 核、Node 下 `wl-client` 映射窗口约 90 ms，`sdl3-demo` 印出第一帧 71–96 ms；本机
   Chromium 153 的演示页里 `sdl3-demo` 121–142 ms（页面模式）、121–165 ms（frame 模式）；工作站的回归（各道同时跑，一轮）：Node 73 ms，
-  Chromium 182 / 186 ms，Firefox 155 160 / 106 ms（页面 / frame），WebKit 没跑。`89-display.mjs` 每次打印这个数。
+  Chromium 182 / 186 ms，Firefox 155 160 / 106 ms（页面 / frame），WebKit 26.6 60 / 61 ms（只作记录）。`89-display.mjs` 每次打印这个数。
 
 ## 内核里的部分
 
