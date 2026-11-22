@@ -19,7 +19,8 @@ Rust 程序的工具链建在这个镜像之上，见 [toolchain-rust.md](toolch
 版本与 WALI 仓库（2026-10 的 `0aed9c2`，`toolchains/wali.toml`）推荐的一致。镜像约 1.5 GB，从零构建约
 4 分钟（大头是下载 2 GB 的 LLVM 发布包），之后改脚本只重建最后几层，几秒钟。镜像里还有构建系统要的宿主工具：
 make、cmake（Mbed TLS 4 只能用它构建）、gcc（编构建机上跑的辅助程序）、python3、git，以及 meson、ninja（dav1d 只能用
-它们构建）和 pkg-config（FFmpeg 的 configure 靠它找库）。
+它们构建）和 pkg-config（FFmpeg 的 configure 靠它找库）；g2 起还有 bison 与 expat 的头文件（`build-wayland.sh`：libxkbcommon 的键表
+解析器、编给构建机的 wayland-scanner）。
 
 ### C++
 
@@ -52,7 +53,14 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:d7l`
+### 现在的镜像：`h5box-toolchain:g2`
+
+工作站上的标签是 `h5box-toolchain:g2`（id `sha256:53575915b44d…`，1.7 GB）。它在 d7l（下一节）上只改了最后一层：apt 多装 bison
+与 libexpat1-dev（随之装上 m4），给 `build-wayland.sh`（下文“Wayland 客户端栈”）。`/opt` 下的 sysroot、LLVM 与 wali 的工具共 3,302 个文件
+与 d7l 的逐个 sha256 相同；同一个 C 程序在两个镜像里编出的 `.wasm` 只差名字段里的模块名（输出文件名）。已发布的程序与 wheel 不重编；
+Rust 镜像仍是 `h5box-toolchain-rust:w12`。这次构建时 BuildKit 的缓存没有命中，各阶段从头编了一遍。
+
+### `h5box-toolchain:d7l`
 
 工作站上的标签是 `h5box-toolchain:d7l`（id `sha256:cd2700ef9d0f…`，1.69 GB）。它在 d6x（下一节）上只改了 `patches/wali-musl-dlopen.patch` 一处：
 登记表 `__h5box_dl_registry` 从 64 格到 256 格（`H5BOX_DL_MAX_LIBS`），一个进程能装 255 个库（[dynamic-loading.md](dynamic-loading.md) 的
@@ -153,7 +161,7 @@ tools/toolchain/build-image.sh          # docker build -t h5box-toolchain tools/
 
 升级版本：改 `Dockerfile` 里的 `ARG`（`LLVM_VERSION` 与 `LLVM_SHA256` 要一起改，`WALI_MUSL_COMMIT`，
 `WASI_SDK_VERSION` 与其 sha256），或用 `--build-arg` 覆盖。wasi-sdk 的 LLVM 大版本要和 LLVM 一致。
-工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`、`d7l`），旧标签留着，以便按原样重编已发布的程序（各程序一节
+工作站上按阶段打标签（`h5box-toolchain:w5`、`w7-ffmpeg`、`w10`、`w12`、`w13`、`d6x`、`d7l`、`g2`），旧标签留着，以便按原样重编已发布的程序（各程序一节
 记着它是在哪个镜像、哪个源码目录下编的）。
 
 ## 编译
@@ -858,6 +866,65 @@ OpenSSL（≥ 3.0）不在任何受限的清单里（以 configure 的 `EXTERNAL
 
 **测原生的对照**：`tools/toolchain/ffmpeg/build-native.sh` 用同样的版本和源码编原生 FFmpeg（带汇编与不带汇编），
 `tests/e2e/ffmpeg-bench.mjs` 在原生、Node 宿主和浏览器里跑同样的命令。
+
+## Wayland 客户端栈：libwayland、libxkbcommon、SDL3
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g2 tools/toolchain/run.sh tools/toolchain/build-wayland.sh out/wayland   # 16 个线程约 20 秒
+for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm demo/apps/$p.wasm -O; done
+```
+
+给显示（[display.md](display.md)）用的客户端库，静态，装在 `$WAYLAND_SRC/wayland-root` 的 `/usr` 下（pkg-config 用
+`PKG_CONFIG_SYSROOT_DIR` 找它们；路径按盒里的 `/usr` 编进库里，例如光标主题的目录），再编两个程序：`wl-client.wasm`
+（`tools/toolchain/wayland/wl-client.c`，只用 libwayland-client 的测试客户端）与 `sdl3-demo.wasm`（`wayland/sdl3-demo.c`，SDL3 的软件渲染
+示例）。两个程序都不 fork、不用 setjmp，预处理只加信号检查。要 g2 镜像（bison 与 expat 的头文件，见上）。
+
+| 部件 | 版本 | 许可 | 来源 |
+| --- | --- | --- | --- |
+| Wayland（libwayland-client、-cursor、-egl，另有不用的 -server；wayland-scanner 编给构建机） | 1.24.0 | MIT | gitlab.freedesktop.org 的发布包，sha256 `82892487…1a5d0536` |
+| wayland-protocols（只取 `xdg-shell.xml`，给 wl-client 生成代码） | 1.45 | MIT | 同上，sha256 `4d2b2a9e…7cd41ef0`（与合成器手写接口表依据的是同一版） |
+| libxkbcommon（不带 X11、注册表、工具） | 1.13.2 | MIT | GitHub 的 tag 源码包（1.8 起不再有 xkbcommon.org 的发布包），sha256 `acc4d5f7…73385528` |
+| SDL3（Wayland 视频驱动、软件渲染器，别的子系统都关） | 3.4.20 | Zlib | GitHub 的发布包，sha256 `f3bb06f5…3ef8581f` |
+| Meson（构建工具，不进产物） | 1.12.1 | Apache-2.0 | GitHub 的发布包，sha256 `ab0a6ca0…07dba743`；libxkbcommon 1.13 要 Meson ≥ 1.4，镜像里的是 1.3.2 |
+
+每个包的 sha256 写在脚本开头，`WAYLAND_VERSION`、`WAYLAND_PROTOCOLS_VERSION`、`XKBCOMMON_VERSION`、`SDL3_VERSION`、`MESON_VERSION` 与
+对应的 `*_SHA256` 可换。`out/wayland/versions.txt` 记下各部件的版本、许可、来源、sha256 与各个库和程序的字节数。
+
+**怎样编的**：
+
+- **wayland-scanner** 先用构建机的 gcc 编（Meson 的本机构建，只要 expat），再编库时由交叉构建经 `build.pkg_config_path` 找到它；
+  SDL 的 CMake 在 `PATH` 上找它，给 SDL 自带的协议生成代码。
+- **libwayland 不用 libffi**（`patches/wayland-no-ffi.patch`）：libwayland 经 libffi 调监听函数与实现，这个目标上没有 libffi 的移植。
+  Wayland 消息的参数都是 32 位整数或指针，wasm32 上都是一个 i32，所以 n 个参数的监听函数就当 n + 2 个字（数据与目标对象在前）的
+  函数调，按参数个数（最多 `WL_CLOSURE_MAX_ARGS` 即 20）分支；静态断言把它限定在 32 位指针上。与 libffi 一样，监听函数必须按消息的
+  参数声明：WebAssembly 的间接调用核对确切的类型，参数个数不对会陷入（“function signature mismatch”），x86 上却能糊过去。Meson 里的
+  `dependency('libffi')` 改成空。
+- **libxkbcommon** 只编库（`libxkbcommon.a`；它的测试默认要编，用不着），默认的 XKB 数据目录与 locale 目录是盒里的
+  `/usr/share/X11/xkb`、`/usr/share/X11/locale`（盒里现在没有：键表都由合成器给，按名字编键表的 `xkb_keymap_new_from_names` 会失败，
+  组合键表找不到时它在 stderr 报一行 “couldn't find a Compose file”，没有死键组合）。
+- **SDL3** 用 CMake（Ninja），`SDL_WAYLAND_SHARED` 关（直接链接，不 dlopen），关掉音频、GPU、OpenGL/ES、Vulkan、摄像头、手柄、触感、
+  HIDAPI、传感器、电源、对话框、托盘、X11、KMSDRM、offscreen、libdecor、D-Bus、IBus、udev、io_uring 与各种声音后端。三个补丁：
+  `sdl3-wayland-framebuffer.patch`：SDL 的 Wayland 驱动没有窗口帧缓冲，没有 GL/Vulkan 时软件渲染器与 `SDL_GetWindowSurface` 都报
+  “Window framebuffer support not available”；补的帧缓冲在两块 XRGB8888 的 `wl_shm` 缓冲里：SDL 画在自己的内存里，每次更新拷进合成器
+  已经放回的那一块、以更新的矩形为损伤区附上并提交（两块都在合成器手里时等一个往返）。`sdl3-wayland-no-egl.patch`：只在开 OpenGL（ES）时
+  才向 pkg-config 要 `egl`（SDL 自带 EGL 的头文件，库用不着）。`sdl3-no-dynapi.patch`：关掉 SDL 的动态 API（同 Emscripten）：它让每个静态
+  的 SDL 都带上整套 API 的跳转表，链接器只好留下每个函数，示例因此 2,244,782 字节；关掉后 1,513,938。
+- 编程序：`wl-client` 链 `pkg-config wayland-client`，加上由 `xdg-shell.xml` 生成的客户端代码；`sdl3-demo` 链
+  `pkg-config --static sdl3`（libwayland-client、-cursor、-egl、libxkbcommon 跟着来）。`sdl3-demo` 仍导入 `fork`、`execve`、`dlopen`：SDL 的
+  Wayland 驱动经 zenity 弹消息框（`SDL_CreateProcess`，盒里没有 zenity，弹不出就失败），还留着 `SDL_LoadObject`；所以 prepare-wasm 给它过
+  Asyncify。`wl-client` 不 fork，只加信号检查。
+- 同样的源码两次构建逐字节相同（`wl-client.wasm` 在两次构建之间逐字节相同；sha256 见下）。
+
+**体积**（字节；gzip 是 `-9`；Debian 上原生的共享库 libwayland-client 94 KB、libxkbcommon 317 KB，见 [gui.md](gui.md)）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） | 预处理 |
+| --- | --: | --: | --: | --- |
+| `wl-client.wasm` | 115,448 | 107,331 | 43,379 | 只加信号检查（251 个循环），0.2 秒 |
+| `sdl3-demo.wasm` | 1,513,957 | 1,842,887 | 545,186 | Asyncify（因为 `fork`）与信号检查（2,768 个循环），38 秒 |
+
+静态库：`libwayland-client.a` 72,078，`libwayland-cursor.a` 26,230，`libwayland-egl.a` 1,104，`libxkbcommon.a` 488,830，`libSDL3.a` 2,110,828
+（不用的 `libwayland-server.a` 94,394）。预处理后的 sha256：`wl-client.wasm` `d2c5160f…`，`sdl3-demo.wasm` `e1dbd1ad…`（全文在
+`apps-g2.tgz` 的清单里）。16 个线程编完整个脚本 18–19 秒（下载的包已在时）。
 
 ## GNU 用户态与常用工具
 

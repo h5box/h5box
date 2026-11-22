@@ -167,6 +167,21 @@ v0.4.0（2026-11-21 发布）的程序包是它的发版回归所用的那份。
   分发、许可与版权声明随附即可；字体文件就是它的源码，在 matplotlib 的 sdist 里）；fontTools 的 `LICENSE.external` 说的 OFL 测试字体不在 wheel 里。
   这些组件的源码包仍都随附。
 
+## 下一个带程序包的版本要加的（未发布）
+
+图形界面一期第 2 步的两个程序（[display.md](display.md)“真实的客户端”），在工作站的程序包 `w10/apps-g2.tgz` 里（= `apps-d7.tgz` 加这两个
+文件，别的逐字节相同）。用 `tools/toolchain/build-wayland.sh` 在镜像 `h5box-toolchain:g2` 上编（[toolchain.md](toolchain.md)“Wayland 客户端栈”）：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `wl-client.wasm` | h5box 的 Wayland 测试客户端；链 Wayland 1.24.0 的 libwayland-client（h5box 的 `wayland-no-ffi.patch`）、由 wayland-protocols 1.45 的 `xdg-shell.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；Wayland 与 wayland-protocols 是 MIT | 4e52794 |
+| `sdl3-demo.wasm` | h5box 的 SDL3 示例；链 SDL3 3.4.20（h5box 的三个补丁：`sdl3-wayland-framebuffer.patch`、`sdl3-wayland-no-egl.patch`、`sdl3-no-dynapi.patch`）、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；Wayland、libxkbcommon 是 MIT | 4e52794 |
+
+- 两个都静态链接 wali-musl 与 compiler-rt builtins（同上表的说明），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查）。补丁里 h5box 自有的部分
+  `Apache-2.0 OR MIT`，文件仍在各自的许可之下。Meson 1.12.1（Apache-2.0）只是构建工具，不进产物。
+- 许可文件：Wayland 与 wayland-protocols 的 `COPYING`、libxkbcommon 的 `LICENSE`（它收集了源码树里各文件的声明，都是 MIT/X11 式的）、SDL 的
+  `LICENSE.txt`（Zlib）。都是宽松许可：照下一个版本起的做法，源码附件不放它们的源码，清单给上游地址、版本与 sha256（见 toolchain.md 的表）。
+
 ## 出附件：`tools/release/`
 
 ```sh
