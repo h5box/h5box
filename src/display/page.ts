@@ -337,13 +337,14 @@ class PageScreen implements Screen {
   }
 
   /**
-   * The box's selection, `text`, to the system's clipboard, if the user's gesture (the key or click that made the
-   * program copy) still lasts: execCommand('copy') with the text put in its copy event, or else the Clipboard API
-   * (WebKit's execCommand lasts about a second of the gesture, its writeText longer; Chromium allows no writeText in
-   * a frame without the clipboard-write permission).
+   * The box's selection, `text`, to the system's clipboard, if the screen has the keyboard and the user's gesture
+   * (the key or click that made the program copy) still lasts; a gesture elsewhere on the page is none for the box's
+   * programs. execCommand('copy') with the text put in its copy event, or else the Clipboard API (WebKit's
+   * execCommand lasts about a second of the gesture, its writeText longer; Chromium allows no writeText in a frame
+   * without the clipboard-write permission).
    */
   private copy(text: string): void {
-    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    if (!this.focused() || (navigator.userActivation && !navigator.userActivation.isActive)) return;
     const doc = this.root.ownerDocument;
     let put = false;
     const onCopy = (ev: ClipboardEvent): void => {

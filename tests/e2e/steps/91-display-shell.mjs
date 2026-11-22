@@ -289,6 +289,20 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await p.waitForFunction(() => document.getElementById('text').value === 'from the box', null, { timeout: 10000 }).catch(async () => {
           throw new Error(`the textarea has ${JSON.stringify(await text.inputValue())}, not the box's copy`);
         });
+        // A gesture elsewhere on the page is none for the box: the program copies again (a key the embedder injects)
+        // while the textarea has the keyboard and its keys are fresh, and the system's clipboard keeps the page's text.
+        if (where === 'page') {
+          await clip("the page's own");
+          await p.evaluate(() => window.box.display.input([{ type: 'key', key: 'KeyC', pressed: true }, { type: 'key', key: 'KeyC', pressed: false }]));
+          await until(p, 'copier', /^copy$[^]*^copy$/);
+          await p.waitForTimeout(300);
+          await text.fill('');
+          await text.focus();
+          await p.keyboard.press('ControlOrMeta+KeyV');
+          await p.waitForFunction(() => document.getElementById('text').value !== '', null, { timeout: 10000 });
+          const kept = await text.inputValue();
+          if (kept !== "the page's own") throw new Error(`a program put ${JSON.stringify(kept)} on the system's clipboard while the keyboard was elsewhere on the page`);
+        }
         // sdl3-demo, where its program package has its Ctrl+C and Ctrl+V (apps-g4 on).
         if (await has('/usr/bin/sdl3-demo')) {
           await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['160', '120', 'ffff00']));

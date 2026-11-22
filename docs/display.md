@@ -247,8 +247,8 @@ commit 不上传。
 - **系统 → 盒里**：焦点在屏幕上时按粘贴的键，浏览器随之发 `paste`（Chromium 发到屏幕元素，Firefox、WebKit 发到文档：屏幕不可编辑），
   页面在里面同步读 `clipboardData` 的文本（不要权限，没有弹窗），先把它设成盒里的选区，再送留着的那个键，所以程序看到 Ctrl+V 时选区已经是
   它。系统剪贴板的文本与页面上次看到（或写进去）的相同时不覆盖盒里的选区：盒里复制的文本没能进系统剪贴板（见下）时，盒里的粘贴仍得到它。
-- **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在人的手势还算数时（`navigator.userActivation.isActive`）写
-  进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
+- **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在屏幕有键盘焦点、人的手势还算数时
+  （`navigator.userActivation.isActive`）写进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
   writeText`。手势过了就不写（文本只是盒里的选区）。程序是在人按键、点击之后复制的（Ctrl+C、菜单），从按下到写入是几个往返（几毫秒到几十
   毫秒），在手势的时限内。
 - 这样选的依据（最小原型，三种浏览器，页面与跨源 frame 各一，无头，工作站，各两轮一致）：`execCommand('copy')` 在按键后 0、30、300 ms
@@ -260,7 +260,7 @@ commit 不上传。
   **改得了**系统剪贴板只在人在屏幕上按键、点击之后的手势时限内（浏览器定的，量到：Chromium、Firefox 2 秒内可以、6 秒不行；WebKit 的
   `execCommand` 300 毫秒内可以、2 秒不行，`writeText` 2 秒内可以），而且只有有键盘的程序：人正在用的那个程序可以在人按任何键时改它
   （与网页一样）。没有手势、后台的程序只改得了盒里的
-  选区。iframe 的权限策略不用放宽。嵌入方关掉：`attach(container, { clipboard: false })`（不读 `paste`、粘贴的键照旧 `preventDefault`、
+  选区；焦点在页面别处时也一样（浏览器的手势按整个页面算：人在嵌入页面自己的输入框里打字时，盒里的程序改不了系统剪贴板，有一步测试）。iframe 的权限策略不用放宽。嵌入方关掉：`attach(container, { clipboard: false })`（不读 `paste`、粘贴的键照旧 `preventDefault`、
   不写系统剪贴板；盒里程序之间、`readClipboard()`/`writeClipboard()` 照旧）。
 
 ## 键盘
@@ -537,7 +537,7 @@ rAF 定节奏。各段是显示 Worker 记下的最近 60 帧的中位数（`sel
 | `kernel.worker.js` | 454 948 / 156 120 | 455 801 / 156 397 | +853 / +277（管道与读写、四个调用、`windows` 事件） |
 | `process.worker.js` | 90 481 / 33 099 | 90 481 / 33 099 | 0 |
 | `display.js`（按需） | 34 162 / 13 072 | 49 577 / 18 055 | +15 415 / +4 983 |
-| `screen.js`（按需） | 6 275 / 2 838 | 8 531 / 3 686 | +2 256 / +848（shadow root、剪贴板、指针离开） |
+| `screen.js`（按需） | 6 275 / 2 838 | 8 548 / 3 688 | +2 273 / +850（shadow root、剪贴板、指针离开） |
 | `display.worker.js`（按需） | 2 179 / 1 096 | 2 187 / 1 101 | +8 / +5 |
 | `shell.js`（新，按需，只在要外壳时） | — | 6 283 / 2 524 | |
 | `frame.js` | 14 873 / 6 417 | 14 879 / 6 421 | +6 / +4 |
