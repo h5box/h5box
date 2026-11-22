@@ -1,0 +1,33 @@
+LVGL's Wayland driver makes the file of its wl_shm buffers with shm_open(),
+unlinked at once. The box's C library answers shm_open() with ENOSYS on
+purpose: processes there share no memory, so a POSIX shared memory object
+would be a copy in each process that maps it (docs/architecture.md). The
+file is only ever handed to the compositor, which is what memfd_create()
+is for (Linux 3.17 on; libwayland-cursor, SDL and foot use it): an
+anonymous file, sealable as the others' are.
+The change is h5box's (Apache-2.0 OR MIT); the file stays under LVGL's MIT
+license.
+
+--- a/src/drivers/wayland/lv_wayland_backend_shm.c
++++ b/src/drivers/wayland/lv_wayland_backend_shm.c
+@@ -365,18 +365,12 @@
+
+ static int create_shm_file(size_t size)
+ {
+-    int fd = -1;
+-    char name[255];
+-    snprintf(name, sizeof(name), "/lvgl-wayland-%d-%ld", getpid(), (long)lv_tick_get());
+-
+-    fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
++    int fd = memfd_create("lvgl-wayland", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+     if(fd < 0) {
+-        LV_LOG_ERROR("shm_open failed: %s", strerror(errno));
++        LV_LOG_ERROR("memfd_create failed: %s", strerror(errno));
+         return -1;
+     }
+
+-    shm_unlink(name);
+-
+     if(ftruncate(fd, size) < 0) {
+         LV_LOG_ERROR("ftruncate failed: %s", strerror(errno));
+         close(fd);

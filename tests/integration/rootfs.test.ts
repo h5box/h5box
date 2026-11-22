@@ -306,6 +306,14 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.ok(!(await build(bare)).paths.has('/usr/bin/foot'));
   });
 
+  it('lvgl-demo: only when named (NAMED_ONLY)', async () => {
+    const d = dir({ 'bash.wasm': 'b', 'lvgl-demo.wasm': 'l' });
+    assert.ok(!(await build(d)).paths.has('/usr/bin/lvgl-demo'));
+    const named = await build(d, ['bash', 'lvgl-demo']);
+    assert.ok(named.paths.has('/usr/bin/lvgl-demo'));
+    assert.deepEqual(named.warnings, []);
+  });
+
   it('the command line: --help, the options, exit status', () => {
     const cli = join(import.meta.dirname, '../../tools/mkrootfs.mjs');
     const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });

@@ -9,6 +9,7 @@
 // and SIGHUP for the shell when its window is closed.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -642,6 +643,60 @@ describe('foot, the terminal', { skip: footReady ? false : 'needs foot.wasm and 
     for (let i = 0; i < 100 && (await box.display.windows()).length; i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(await box.display.windows(), []);
     assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+  });
+});
+
+describe('LVGL\'s widgets demo (tools/toolchain/build-lvgl.sh)', { skip: hasApp('lvgl-demo') ? false : 'needs lvgl-demo.wasm in demo/apps (tools/toolchain/build-lvgl.sh; the program package apps-g6)' }, () => {
+  it('starts with its window drawn; a click on a tab shows it, a click on a text area and keys type into it; closed, it exits', async () => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    const logs: string[] = [];
+    const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
+    try {
+      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'lvgl-demo'] }), level: 0 }).image);
+      await box.display.enable();
+      const t0 = performance.now();
+      const lvgl = await program(box, '/usr/bin/lvgl-demo', []);
+      await lvgl.until(/^lvgl 800 480$/m);
+      let w: WindowInfo | undefined;
+      for (let i = 0; i < 300 && !(w = (await box.display.windows())[0]); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([w!.title, w!.appId, w!.width, w!.height], ['lvgl-demo', 'lvgl-demo', 800, 480]);
+      /** The window's picture, once it shows something and two in a row are alike (LVGL draws at its own pace). */
+      const settled = async (): Promise<string> => {
+        let last = '';
+        for (let i = 0; i < 200; i++) {
+          const png = createHash('sha256').update(await box.display.screenshot({ window: w!.id })).digest('hex');
+          if (png === last) return png;
+          last = png;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return last;
+      };
+      const first = await settled();
+      console.log(`  lvgl-demo: window ${Math.round(performance.now() - t0)} ms after start, drawn and still`);
+      // LVGL reads the pointer's state every 16 ms: a press and a release closer than that would be no click to it.
+      const click = async (x: number, y: number): Promise<void> => {
+        await box.display.input([{ type: 'pointer', x: w!.x + x, y: w!.y + y }, { type: 'button', pressed: true }]);
+        await new Promise((r) => setTimeout(r, 60));
+        await box.display.input([{ type: 'button', pressed: false }]);
+      };
+      // The second tab ("Analytics", at the top right): its charts instead of the profile.
+      await click(600, 37);
+      const tab = await settled();
+      assert.notEqual(tab, first, 'the tab changed the picture');
+      // Back on the first tab, the user name's text area: what is typed shows there.
+      await click(466, 37);
+      assert.equal(await settled(), first, 'the first tab as it was');
+      await click(120, 415);
+      const focused = await settled();
+      await box.display.input(keysFor('hi'));
+      assert.notEqual(await settled(), focused, 'typed into the text area');
+      await box.display.close(w!.id);
+      assert.equal(await lvgl.exit, 0);
+      assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+    } finally {
+      await box.shutdown();
+    }
   });
 });
 
