@@ -4,7 +4,7 @@
 // window's place, holding a canvas for each of its surfaces (sub-surfaces too), and a worker that draws them (the
 // painter, painter.ts), and the cursor the client under the pointer sets; unless asked not to, the default shell
 // (shell.ts, dist/shell.js, loaded then) frames the windows and puts a panel along the bottom. The output is the
-// element's size: a unit is a CSS pixel, and the scale devicePixelRatio rounded (1 to 4) unless one is given. The
+// element's size: a unit is a CSS pixel, and the scale devicePixelRatio in 120ths (1 to 4) unless one is given. The
 // element's pointer, wheel and key events go to the display as box.display.input() takes them; with the clipboard
 // on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
 // user's gesture lasts.

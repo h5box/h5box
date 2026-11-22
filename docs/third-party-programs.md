@@ -198,6 +198,23 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
   `docs/FTL.TXT`；Wayland、wayland-protocols、libxkbcommon 的同上；DejaVu 的 `LICENSE` 在数据包里。FreeType 的许可要求在文档里写明用了它
   （FTL 第 3 条），发版时 NOTICE 里要有那一句。都是宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“foot”的表）。
 
+图形界面一期收尾（[display.md](display.md)“LVGL：小部件演示”“真实的客户端”）的两个文件，在工作站的程序包 `w10/apps-g6.tgz` 里
+（98,751,777 字节，sha256 `6278b5985ae78f2c6b81a4860c526c02aaf198ad93985697f06aa5d97d8e0cb1`；= `apps-g5.tgz` 加 `lvgl-demo.wasm`、换掉
+`sdl3-demo.wasm`，别的 79 个逐字节相同）。在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“LVGL”“Wayland 客户端栈”）；
+`lvgl-demo.wasm` 只在镜像点名它时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `lvgl-demo.wasm`（1,057,123 字节，sha256 `54b3840cd057591e5c3d68411afb91e891c26ac450e606bd7e784bd1322d43a3`） | h5box 的 LVGL 示例；静态链 LVGL 9.6.0（h5box 的 `lvgl-wayland-memfd.patch`；内置字体只有 UNSCII 16，演示自带的图片）、Wayland 1.24.0 的 libwayland-client 与 -cursor（`wayland-no-ffi.patch`）、libxkbcommon 1.13.2，与由 wayland-protocols 1.45 的 `xdg-shell.xml`、`xdg-output-unstable-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；LVGL 是 MIT（UNSCII 字体是公有领域）；Wayland、wayland-protocols 是 MIT；libxkbcommon 同上表 | 78f42a4 |
+| `sdl3-demo.wasm`（1,854,547 字节，sha256 `ab880a89182fcbe25bbab9b7d2408ccb9d36f9d054b7c9864f75a2b24ef13e48`；换掉 `apps-g5.tgz` 的那一份） | 同上表的 `sdl3-demo.wasm`，程序加了菜单、工具提示与 `--hidpi`；库与补丁不变 | 同上表 | 425e393 |
+
+- `lvgl-demo.wasm` 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查）。LVGL 的补丁里 h5box 的
+  部分 `Apache-2.0 OR MIT`，文件仍在 LVGL 的 MIT 之下。
+- 许可文件：LVGL 的 `LICENCE.txt`（`build-lvgl.sh` 收在输出的 `licenses/`）；Wayland、wayland-protocols、libxkbcommon 的同上。都是宽松许可：
+  源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“LVGL”的表）。
+- **没带的**：LVGL 内置的 Montserrat 字体与符号（字形来自 Montserrat 与 Font Awesome 5 Free，SIL OFL 1.1，LVGL 的许可说明没写这一层）。
+  要带的话发版时 NOTICE 与许可文件里要加 OFL 的全文与两份字体的版权声明；带不带待项目所有者定。
+
 ## 出附件：`tools/release/`
 
 ```sh

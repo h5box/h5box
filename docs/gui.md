@@ -1,8 +1,8 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
-> 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，第 2 步
-> （真实客户端）做了键盘、libwayland-client、SDL3 与 foot，第 3 步做了页面上的屏幕、默认外壳与文本剪贴板，第 4 步做了 foot 要的子表面与
-> 光标（与原方案不同的地方见“第 2 步”“第 3 步”“第 4 步之一与上文不同的地方”），见
+> 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1–3 步已做，第 2 步（真实客户端）做了键盘、
+> libwayland-client、SDL3、foot 与 LVGL 的示例，第 4 步做了子表面、光标、弹出窗口与分数缩放（与原方案不同的地方见“第 2 步”
+> “第 3 步”“第 4 步之一”“一期收尾与上文不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
@@ -81,9 +81,9 @@
 | 步 | 内容 | 进度 |
 | --- | --- | --- |
 | 1 内核底座与无头显示 | `memfd_create` 与封印、宿主一侧的 AF_UNIX 监听端点、按文件找共享映射读客户内存；`src/display/` 的线协议、对象表与无头合成（只有 `wl_shm`，按需出 PNG）；`box.display` 的 `enable`、`windows`、`screenshot`、`input`、`close`；`display.js` 按需载入 | 已做（2026-11-22，[display.md](display.md)） |
-| 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 部分已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot 也已做（[display.md](display.md)“foot：终端”，[toolchain.md](toolchain.md)“foot”）：foot 1.28.0 连同 pixman、FreeType、Expat、fontconfig、fcft、tllist 静态编出（HarfBuzz、utf8proc 量过不链），字体、fontconfig 缓存与 terminfo 另成数据包，只在点名时进镜像；页面上能打字、跑 bash 与 vim、改大小、翻回滚、经系统剪贴板复制粘贴；没撞到内核缺口。LVGL 留到后面 |
+| 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot 也已做（[display.md](display.md)“foot：终端”，[toolchain.md](toolchain.md)“foot”）：foot 1.28.0 连同 pixman、FreeType、Expat、fontconfig、fcft、tllist 静态编出（HarfBuzz、utf8proc 量过不链），字体、fontconfig 缓存与 terminfo 另成数据包，只在点名时进镜像；页面上能打字、跑 bash 与 vim、改大小、翻回滚、经系统剪贴板复制粘贴；没撞到内核缺口。LVGL 9.6.0 的小部件演示也已做（[display.md](display.md)“LVGL：小部件演示”，[toolchain.md](toolchain.md)“LVGL”）：它自带的 Wayland 驱动、软件渲染、内置的位图字体，只在点名时进镜像；页面上能点、拖着滚、打字、滚轮换焦点；撞到的只有 `shm_open`（盒里的 C 库按设计不给），给 LVGL 打了一个改用 `memfd_create` 的补丁，内核与合成器没有缺口 |
 | 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 已做（2026-11-22，[display.md](display.md)“页面上的屏幕”“窗口管理”“默认外壳”“剪贴板”）：之一，`box.display.attach`/`detach`，页面（frame 模式下是 frame 的文档）建的显示 Worker 把每个顶层窗口画进一块 canvas，键鼠、帧跟 rAF、整数倍的高分屏、frame 模式；之二，窗口管理进合成器（叠放与激活、移动、缩放、最大化、最小化、全屏、客户发起的移动缩放、xdg-decoration），默认外壳（窗口框与面板，按需载入，`shell: false` 可关，`update()`、`onWindows()` 公开），文本剪贴板（盒里程序之间、嵌入方读写、人的手势里与系统剪贴板来往） |
-| 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 部分已做（2026-11-22，foot 要的，[display.md](display.md)“子表面与光标”）：`wl_subcompositor`、输入区域、`wl_pointer.set_cursor` 与 `wp_cursor_shape_v1`（页面上是 CSS 的光标），页面上每个表面一块 canvas；弹出菜单、分数缩放未做 |
+| 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 已做（2026-11-22，[display.md](display.md)“子表面与光标”“弹出窗口”“分数缩放”）：`wl_subcompositor`、输入区域、`wl_pointer.set_cursor` 与 `wp_cursor_shape_v1`（页面上是 CSS 的光标），页面上每个表面一块 canvas；`xdg_popup` 与 `xdg_positioner`（`xdg_wm_base` 第 3 版：grab、reposition、reactive），`wp_fractional_scale_v1` 与 `wp_viewporter`（页面上逐设备像素）。主选区、输入法等是四期 |
 
 第 1 步与上文不同的地方：合成器先跑在内核的 Worker 里（Node 下在宿主进程里），只经一个窄接口（`src/display/host.ts`：连接上的
 字节与描述符、读某个文件在客户眼里的字节）用内核，第 3 步搬进页面建的 Worker 时换掉这一层；`wl_shm` 的缓冲在 commit 时不读，
@@ -142,6 +142,23 @@
 - **FreeType 的 setjmp 用 WebAssembly 异常**：它每画一个字形都 `setjmp`，走 box 的 Asyncify 版 setjmp 的话 foot 画字的路径全要插桩；改用
   wasm 的 sjlj（同 libvpx），foot 只为 fork 过 Asyncify。
 - **字体不另下载**：DejaVu Sans Mono 取自程序包里 matplotlib 的 wheel（与 DejaVu 的发布包逐字节相同），只带常规与粗体；CJK 仍按取舍 6。
+
+一期收尾（弹出窗口、分数缩放、LVGL）与上文不同的地方：
+
+- **弹出窗口不是自己的一块“顶层”**：上文“每个顶层窗口（含弹出菜单、子表面）是页面里的一块 canvas”。弹出仍是一块 canvas，但放在它父窗口的元素
+  里、叠在窗口自己的表面之上，没有外壳的框，不进 `windows()`：它属于父窗口，随窗口移动、提升、最小化，嵌入方的外壳不必管它；代价是
+  一个低处窗口的弹出会被上面的窗口盖住（工具提示一类；有 grab 的弹出只属于有键盘的、也就是最上面的窗口）。
+- **分数缩放时 canvas 按设备像素摆**：上文“canvas 的像素尺寸 = CSS 尺寸 × devicePixelRatio”。1.25、1.5、1.75 下窗口的位置落在设备像素之间，
+  CSS 长度也不精确（Chromium 以 1/64 像素记），浏览器会重采样；最小原型（三种浏览器）里只有“CSS 盒是设备像素、transform 先移到设备像素的
+  位置再缩小”逐像素，按 CSS 像素放的、加 `image-rendering: pixelated` 的边缘都被重采样（display.md“分数缩放”）。
+- **不支持分数缩放的客户按缩放四舍五入出缓冲**，不是多数桌面合成器的上取整：1.25 下上取整的 2 倍缓冲缩小后的字边陡度 128.8、四舍五入的
+  1 倍放大后 80.5（逐像素的 133.6），但 2 倍要画、要传、要转的像素是 1 倍的 3.9 倍；按“看重性能”取四舍五入，1.5、1.75 两者都是 2。
+- **SDL3 的菜单不 grab**：SDL 3.4.20 的 Wayland 驱动不调 `xdg_popup.grab`，菜单的键盘只在 SDL 内部转给弹出，“点外面收起”由程序自己做（示例在
+  窗口内别处按下、键盘到了别的窗口时关菜单）；grab 与逐级 `popup_done` 由 Python 的测试客户覆盖。SDL3 支持分数缩放，但只对带
+  `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的窗口（示例的 `--hidpi`），不带的窗口按 1 倍画、由合成器放大。
+- **LVGL 的字体**：上文说 LVGL 的字体引擎可插、可借浏览器栅格化；这里只用它内置的位图字体。内置的 Montserrat 与符号的字形来自 Montserrat 与
+  Font Awesome 5 Free，都是 SIL OFL 1.1（LVGL 的许可说明里没写），所以程序包里的示例默认只带 UNSCII 16（公有领域，块状的等宽字，没有符号）；
+  带 Montserrat 的一份已编好、量过，要不要换待定。
 
 ## 1. “操作系统 UI”的几种形态
 

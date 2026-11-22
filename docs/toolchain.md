@@ -934,6 +934,10 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 （不用的 `libwayland-server.a` 94,394）。预处理后的 sha256：`wl-client.wasm` `4cb371c0…`，`sdl3-demo.wasm` `07aacc69…`（全文在
 `apps-g4.tgz` 的清单里；第 3 步之二之前的那一版 `d2c5160f…`、`e1dbd1ad…` 在 `apps-g2.tgz` 里）。16 个线程编完整个脚本 18–19 秒（下载的包已在时）。
 
+一期收尾给 `sdl3-demo` 加了菜单、工具提示与 `--hidpi`（[display.md](display.md)“真实的客户端”），在镜像 `h5box-toolchain:g5` 上用同一个
+脚本重编（库没变）：链接产物 1,519,687 字节（sha256 `01de2474…a5271a`），预处理后 1,854,547（gzip 549,374，sha256 `ab880a89…13e48`；
+Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tgz`。`wl-client.wasm` 没改，程序包里仍是 `apps-g4.tgz` 的那一份。
+
 ## foot：终端与它的库
 
 ```sh
@@ -1004,6 +1008,53 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
 - 字体缓存：`/usr/share/fonts` 与 `/usr/share/fonts/dejavu` 各一个（`<md5>-le32d8.cache-12`），`foot-data.mjs` 在 Node 的盒里用 fontconfig 自己的
   fc-cache 对这些文件（目录日期为 0，同默认的镜像）做的；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
 - 同样的输入，两次做出的包逐字节相同（成员按名字排、属主 0、日期 0）。
+
+## LVGL：小部件演示
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g5 tools/toolchain/run.sh sh -c \
+  'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-lvgl.sh out/lvgl'   # 16 个线程约 18 + 3 秒
+node tools/prepare-wasm.mjs out/lvgl/lvgl-demo.wasm demo/apps/lvgl-demo.wasm -O              # 只加信号检查，1 秒以内
+```
+
+显示（[display.md](display.md)“LVGL：小部件演示”）的 LVGL 示例。`build-lvgl.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：链它的
+libwayland-client、-cursor 与 libxkbcommon，用它的 wayland-scanner 与下载的 wayland-protocols。不要新镜像（g2 起的都行，这里用 g5）。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| LVGL（库与 `demos/widgets`） | 9.6.0（最新稳定版） | MIT（`LICENCE.txt`）；内置字体 UNSCII 是公有领域；Montserrat 与符号的字形见下 | GitHub 的 tag 归档 `v9.6.0.tar.gz`，`b20ee3ac…2defa84df` |
+| wayland-protocols（`xdg-shell.xml`、`xdg-output-unstable-v1.xml`，给 LVGL 的驱动生成代码） | 1.45 | MIT | 同“Wayland 客户端栈”，`4d2b2a9e…7cd41ef0` |
+
+`LVGL_VERSION`、`LVGL_SHA256` 可换。`out/lvgl/versions.txt` 记下版本、许可、来源、sha256 与字节数，`out/lvgl/licenses/` 是 LVGL 的 `LICENCE.txt`
+（Wayland、wayland-protocols、libxkbcommon 的同“Wayland 客户端栈”）。
+
+**怎样编的**：
+
+- 只解出 LVGL 的 `src`、`include`、`demos` 与几个头文件，`src` 与 `demos/widgets` 的每个 `.c` 都编（`lv_conf.h` 关掉的编成空的），打成
+  `liblvgl.a`；程序 `tools/toolchain/lvgl/lvgl-demo.c`（建窗口与默认的组、起演示，`--slideshow` 让它自己滚；主循环在显示的描述符上
+  `poll`，超时取 `lv_timer_handler()` 的返回）。LVGL 的驱动按它 CMake 里的名字包含 xdg-shell 与 xdg-output 的协议代码，由
+  build-wayland.sh 的 wayland-scanner 生成。
+- **`tools/toolchain/lvgl/lv_conf.h`**（只写与 LVGL 默认不同的）：XRGB8888，C 库的 `malloc`、字符串与 `printf`（不编 LVGL 自带的 TLSF 与 printf），
+  没有 OS 层（单线程），刷新与读输入 16 ms 一次，日志到 Warn；关掉演示不用的部件（动画图、弧形标签、画布、图片按钮、LED、列表、菜单、
+  消息框、滚轮选择器、span、数字调节框、转圈、表格、tileview、窗口）与 simple、mono 两个主题；不带图片解码、文件系统、矢量图与 LVGL 的
+  第三方库；开 Wayland 驱动（SHM 后端）与 `LV_USE_DEMO_WIDGETS`。
+- **字体**：默认只有 UNSCII 16（公有领域）；`LVGL_FONTS=montserrat` 时带 Montserrat 12–24 与 LVGL 的符号。LVGL 的 Montserrat 字体文件
+  是由 Montserrat 与 Font Awesome 5 Free 的字形转出的位图，两者都是 SIL OFL 1.1；LVGL 的 `LICENCE.txt` 只有 MIT，没写这一层。OFL 允许随软件
+  分发（要带许可与版权声明，不能单独卖字体），但程序包里还没有这样的字体，所以先带 UNSCII，Montserrat 的那一份编好、量过（下表）。
+- **补丁** `patches/lvgl-wayland-memfd.patch`：LVGL 的驱动用 `shm_open` 建缓冲的文件、马上 `unlink`。盒里的 C 库按设计对 `shm_open` 回
+  `ENOSYS`（进程之间不共享内存，POSIX 共享内存在每个映射它的进程里会是各自的一份），而这个文件只交给合成器，正是 `memfd_create` 的
+  用处（libwayland-cursor、SDL、foot 都用它）。补丁里 h5box 的改动 `Apache-2.0 OR MIT`，文件仍在 LVGL 的 MIT 之下。
+- 不 fork、不用 setjmp，预处理只加信号检查（2,013 个循环）。编译时只有 LVGL 的 `#include <sys/poll.h>` 引来 musl 的重定向警告。
+- 同样的源码两次构建，`lvgl-demo.wasm` 逐字节相同（sha256 `b65880ed…435a6e36`）。16 个线程编 LVGL 3 秒。
+
+**体积**（字节；gzip 是 `-9`）：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） |
+| --- | --: | --: | --: |
+| `lvgl-demo.wasm`（UNSCII 16，进 `apps-g6.tgz`） | 1,115,421 | 1,057,123 | 390,442 |
+| `lvgl-demo.wasm`（`LVGL_FONTS=montserrat`，没进程序包） | 1,222,513 | 1,164,263 | 440,599 |
+
+`liblvgl.a` 1,413,648。预处理后的 sha256：UNSCII 的 `54b3840c…1322d43a3`，Montserrat 的 `10e381ce…`。
 
 ## GNU 用户态与常用工具
 

@@ -8,7 +8,8 @@
 > 共用），页面上的**默认外壳**（窗口框与面板，可关掉自己画），**文本剪贴板**（盒里程序之间、嵌入方、系统剪贴板），见“窗口管理”
 > “默认外壳”“剪贴板”。第 2 步之余：**foot**（终端）在 box 里、页面上能用，合成器为它加了**子表面**、**输入区域**与
 > **光标**（客户的图与 `wp_cursor_shape_v1`，页面上是 CSS 的光标；这些原是第 4 步的），见“子表面与光标”“foot：终端”。
-> 弹出菜单、分数缩放仍是第 4 步。
+> 一期收尾：**弹出窗口**（`xdg_popup`、`xdg_positioner`，`xdg_wm_base` 第 3 版）、**分数缩放**（`wp_fractional_scale_v1`、
+> `wp_viewporter`，缩放取 1–4 之间的 120 分之几，页面上逐设备像素）、**LVGL** 的小部件演示，见“弹出窗口”“分数缩放”“LVGL：小部件演示”。
 
 ## 用法
 
@@ -45,7 +46,7 @@ await box.display.detach();                                   // 取下来，回
 
 | 方法 | 说明 |
 | --- | --- |
-| `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、整数缩放 1–4、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
+| `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
 | `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同） |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
 | `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`） |
@@ -54,7 +55,7 @@ await box.display.detach();                                   // 取下来，回
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
 | `readClipboard(): Promise<string \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG` |
 | `writeClipboard(text): Promise<void>` | `text` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时） |
-| `attach(container, { scale?, shell?, clipboard? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 是 1–4 的整数，不给就按 `devicePixelRatio` 取整并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `attach(container, { scale?, shell?, clipboard? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -67,8 +68,8 @@ await box.display.detach();                                   // 取下来，回
 ## 语义
 
 - **坐标**：输出是 `width × height` 像素；缩放为 n 时，客户看到的尺寸与位置以 n 像素为一个单位（`wl_output.scale`），
-  客户用 `wl_surface.set_buffer_scale(n)` 交 n 倍的缓冲就是一一对应，不交就按最近邻放大（页面上由浏览器放大）。嵌入方给的、拿到的一律是
-  输出的像素。接到页面上时一个单位是一个 CSS 像素，输出是容器的大小乘缩放。
+  客户用 `wl_surface.set_buffer_scale(n)` 交 n 倍的缓冲就是一一对应，不交就按最近邻放大（页面上由浏览器放大）。分数的缩放见“分数缩放”。
+  嵌入方给的、拿到的一律是输出的像素（单位乘缩放、四舍五入）。接到页面上时一个单位是一个 CSS 像素，输出是容器的大小乘缩放。
 - **摆放与层叠**：新窗口按映射的次序叠在最上面，位置是左上角起每个错开 32 个单位（8 个一轮；有外壳时再让出窗口框）；按下按钮把窗口提到
   最上并给它键盘焦点。新映射的窗口得到键盘焦点；有焦点的窗口没了或最小化了，焦点给最上面显示着的那个。其余见“窗口管理”。
 - **configure**：给的尺寸是 0×0（客户自己定），除非要它换大小、最大化或全屏（见“窗口管理”）；状态里有没有 `activated` 随键盘焦点变，
@@ -163,6 +164,56 @@ foot 要的（第 2 步之余；原是第 4 步的一部分）。都在合成器
 - **没核对的**：浏览器真的把光标画了出来——无头浏览器的截图里没有光标，浏览器步骤只能读计算后的 `cursor`；浏览器对光标图大小的上限
   （MDN：Chromium 与 Firefox 不用大于 128×128 的图，建议 32×32 以内；没实测）。foot 只用形状；libwayland-cursor 自带的箭头 24 像素上下。
 
+## 弹出窗口
+
+一期收尾。`xdg_wm_base` 第 3 版的 `xdg_positioner` 与 `xdg_popup`（菜单、工具提示、下拉框），都在合成器里，无头与页面上同一份代码。
+
+- **定位**（`src/display/positioner.ts`，照 xdg-shell 的规范文字写）：锚点矩形（相对父表面的窗口几何）上 `anchor` 指的角、边的中点或
+  正中，弹出从那里按 `gravity` 的方向摆（某一轴没有就居中），再加 `offset`。约束区是输出减去外壳的面板（单位）；某一轴越出时按
+  `constraint_adjustment` 依次试：flip（那一轴的 anchor 与 gravity 反过来，不越出才用）、slide（往回推到进来为止）、resize（裁到
+  约束区里）。`set_size` 与 `set_anchor_rect` 都设过才算完整，锚点矩形可以是 0×0（规范的文字没禁止，SDL 的工具提示就是这样）。
+- **显示**：弹出属于它父链末端的那个窗口：画在窗口自己的表面（与子表面）之上、按建立的次序叠，在截图、指针的命中里；不进
+  `windows()` 与 `onWindows()`，不改窗口的几何，没有外壳的框。页面上它的表面是父窗口元素里的 canvas（随窗口移动、叠放、最小化）。
+  父窗口取下、最小化或关掉时，它的弹出跟着收起（`popup_done`）。
+- **grab**（`xdg_popup.grab`）：`serial` 要等于合成器发给这个客户的最后一次按下（按钮或键）的，窗口要有键盘焦点（按下就给了它），
+  否则当即 `popup_done`。最上面的 grab 弹出拿键盘（父窗口仍是 `activated`），指针事件只给这个客户（指针在别的客户的表面上时，那些
+  客户收不到 `enter`）；按在这个客户的表面之外（别的窗口、窗口框、空处）逐级收起：最上面的先 `popup_done`，这一下与随后的松开不交给任何人。
+  别的窗口拿到键盘时整条 grab 链收起。不 grab 的弹出（工具提示）不拿键盘，客户自己关。
+- **第 3 版**：`reposition`（新规则，先 `repositioned` 再 `configure`）；`set_reactive` 的弹出在父窗口移动、输出变了时按原规则
+  重新约束、再 `configure`。没有 `set_parent_size`、`set_parent_configure` 的用处（父窗口的大小只由合成器给的 configure 定），收着不用。
+- **协议错误**：规则不完整 `xdg_wm_base.invalid_positioner`；父对象不是 toplevel 或弹出 `invalid_popup_parent`；不是最上面的弹出先被
+  销毁、或 grab 弹出不在最上面的 grab 弹出上 `not_the_topmost_popup`（都报在 `xdg_wm_base` 上，同规范）；`set_size` 不大于 0、锚点矩形
+  为负、枚举越界 `xdg_positioner.invalid_input`；映射之后才 grab、父弹出不 grab 而自己 grab `xdg_popup.invalid_grab`；已有角色的
+  `xdg_surface` 再要弹出 `already_constructed`。已收起的弹出可按任意次序销毁。
+- **真实的客户**：SDL3 3.4.20（`SDL_CreatePopupWindow`）建弹出不调 `grab`，菜单的键盘只在 SDL 内部转给它，“点外面关上”由程序自己做
+  （示例在窗口别处按下、键盘到别的窗口时关菜单）；SDL 在父窗口的帧回调回来之后才映射弹出（无头时最多晚 1/`frameRate` 秒），之前的
+  `SDL_RenderPresent` 没有表面可交，所以示例在 `SDL_EVENT_WINDOW_EXPOSED` 时再画一遍。grab 与逐级收起由 Python 的测试客户（`--popup`）覆盖。
+
+## 分数缩放
+
+一期收尾。缩放可以是 1–4 之间的 120 分之几（`wp_fractional_scale_v1` 的单位）：`enable({ scale })`、`attach(el, { scale })`，或接到页面上
+时 `devicePixelRatio` 取到 120 分之几（1.25、1.5、1.75 正好是 150、180、210 个 120 分之一）。别的数 `EINVAL`（“scale: not a number from 1 to 4 in
+120ths”，误差 1e-6 以内的算是）。`DisplayInfo.scale` 是它；`windows()`、`screenshot()`、`input()` 的像素是单位乘缩放四舍五入；输出的单位数
+是像素除以缩放向下取整。
+
+- **支持分数缩放的客户**（`wp_fractional_scale_manager_v1` 1 与 `wp_viewporter` 1）：取 `get_fractional_scale` 时就收到
+  `preferred_scale`（缩放 × 120），缩放变了重发；它按这个比例出缓冲（`buffer_scale` 1），用 `wp_viewport.set_destination` 说表面是多少单位。
+  foot 与带 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的 SDL3 窗口是这样（不带的 SDL 窗口按 1 倍画）；LVGL 的 Wayland 驱动不用这两个协议。
+- **不支持的客户**：`wl_output.scale` 是缩放四舍五入（1.25 → 1，1.5、1.75 → 2），它们按这个整数出缓冲，合成器缩放。取四舍五入
+  而不是多数桌面合成器的上取整，是量过的（gui.md“一期收尾与上文不同的地方”）：1.25 下 1 倍缓冲放大的字边陡度 80.5、2 倍缓冲缩小的 128.8
+  （逐像素的 133.6），但 2 倍要画、要传、要转的像素是 1 倍的 3.9 倍。
+- **`wp_viewport`**：`set_source`（缓冲里取哪一块，单位是缓冲按 `buffer_scale` 折的单位）与 `set_destination`（表面多少单位）随 commit
+  生效，-1 取消；截图按它取样（最近邻），页面上只画 source 那一块、canvas 的大小是 destination。错误：同一表面第二个 viewport
+  `viewport_exists`、负数或 0 `bad_value`、没有 destination 时 source 不是整单位 `bad_size`、source 出了缓冲 `out_of_buffer`、表面没了还用
+  `no_surface`；同一表面第二个分数缩放对象 `fractional_scale_exists`。
+- **截图与页面逐像素**：客户按缩放画的（缓冲的像素与“单位 × 缩放”差不到 1，`screen.ts` 的 `span()`），截图与页面上都一个缓冲像素就是
+  一个输出像素；别的按“单位 × 缩放”四舍五入的大小取样。
+- **页面上**（`page.ts`）：分数缩放时每块 canvas 的 CSS 盒是设备像素的大小，`transform` 先把它移到设备像素的位置（窗口位置的单位
+  × 缩放，四舍五入，同截图）再缩小 1/缩放，于是缓冲的像素落在设备像素上。最小原型（工作站，Chromium 153、WebKit 26.6、Firefox 155
+  各 1.25、1.5、1.75、2 四种缩放、七种位置与大小，共 84 种）：这样放的 84 种都逐像素；直接按单位放的只有 32 种，CSS 的位置与大小
+  取到设备像素的 44 种，再加 `image-rendering: pixelated` 的 48 种，其余都有边被重采样。
+  整数缩放照旧（CSS 像素放）。窗口框与面板仍是 CSS 像素，由浏览器画。容器自己落在非整数的设备像素上时浏览器仍会重采样整块。
+
 ## 页面上的屏幕
 
 `box.display.attach(container)` 把显示接到页面上（第 3 步之一）。与 gui.md 原方案不同的地方及其依据见 [gui.md](gui.md)
@@ -193,15 +244,15 @@ foot 要的（第 2 步之余；原是第 4 步的一部分）。都在合成器
 
 **输出与缩放**：
 
-- 输出 = 容器里那个铺满的元素的 CSS 大小（向下取整，至少 1，至多 8192 ÷ 缩放）× 缩放；缩放 = `devicePixelRatio` 四舍五入、限在 1–4，
-  或 `attach` 给的 `scale`。ResizeObserver 与 `matchMedia('(resolution: …dppx)')` 看到变化就发新的输出，合成器对每个 `wl_output` 重发
+- 输出 = 容器里那个铺满的元素的 CSS 大小（向下取整，至少 1，至多 8192 ÷ 缩放）× 缩放（四舍五入）；缩放 = `devicePixelRatio` 取到
+  120 分之几、限在 1–4，或 `attach` 给的 `scale`。ResizeObserver 与 `matchMedia('(resolution: …dppx)')` 看到变化就发新的输出，合成器对每个 `wl_output` 重发
   `geometry`、`mode`、`scale`、`done`。窗口的位置按单位记，不随之移动。
 - `enable()` 给的宽高与缩放是无头的输出：接上之后不起作用，取下来时回到它们。`windows()`、`screenshot()`、`input()` 的坐标照旧是输出
   的像素（CSS 像素 × 缩放）。接上时 `wl_output.mode` 的刷新率报 60 Hz（名义值：页面的帧率由浏览器定），`geometry` 的型号是 `page`。
 - 高分屏：客户交 `buffer_scale` 等于输出缩放的缓冲时，canvas 的后备大小是缓冲的像素、CSS 大小是单位数，`devicePixelRatio` 为整数时
   一个缓冲像素就是一个设备像素（浏览器步骤在 DPR 2 下核对象限交界处没有过渡色）。不交高倍缓冲的程序（SDL 不带
-  `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的窗口，示例就是）由浏览器放大，会糊。分数的 `devicePixelRatio`（1.25、1.5）取整之后由浏览器缩放，
-  不是逐像素的，分数缩放的协议（`wp_fractional_scale_v1`）不做；容器自己落在非整数的设备像素上时浏览器也会重采样。
+  `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的窗口，示例默认就是）由浏览器放大，会糊。分数的 `devicePixelRatio`（1.25、1.5、1.75）见“分数缩放”：
+  支持它的客户（foot）逐设备像素，不支持的按取整的缩放画、由浏览器缩放；容器自己落在非整数的设备像素上时浏览器也会重采样。
 
 **帧节奏**：接上且页面可见时，有挂着的帧回调就请画师在下一个 requestAnimationFrame 说一声，合成器那时一起回答；没有挂着的就不请。页面
 隐藏（`visibilitychange`）时改回 `frameRate` 的定时器（降频，盒里的程序照常往前走），再可见时回到页面的帧。commit 才上传，没有新内容的
@@ -246,7 +297,7 @@ commit 不上传。
   frame.html 加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`（项目的静态服务器没加），后者是嵌入页自己的 `frame-ancestors`
   或 `X-Frame-Options`。窗口里的像素是盒里程序画的，可以仿任何界面（假的登录框）：嵌入方宜让人看得出这是 box 里的画面。
 
-**限制**：没有弹出菜单（同无头，见“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、编码，不从 canvas 取，所以只有窗口的内容，没有外壳画的框与面板。
+**限制**：`screenshot()` 仍由合成器在内核的线程上从客户内存合成、编码，不从 canvas 取，所以只有窗口的内容，没有外壳画的框与面板。
 
 ## 默认外壳
 
@@ -340,40 +391,44 @@ commit 不上传。
 | `wl_shm`、`wl_shm_pool`、`wl_buffer` | 1 | ARGB8888（预乘透明度）与 XRGB8888；池子可以变大、不能变小（`invalid_stride`） |
 | `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor`：客户的光标图与热点（页面上是 CSS 的光标）；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
 | `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz，页面上 60 Hz）、`scale`、`done`，输出变了（接上、取下、容器或缩放变了）重发一遍；映射时对窗口的表面发 `enter` |
-| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 1 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理” |
+| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 3 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理”；第 2、3 版的 toplevel 状态（贴边）不发 |
+| `xdg_positioner`、`xdg_popup` | 3 | `create_positioner` 的各条规则（`invalid_input`）、`get_popup`、`grab`、`reposition` → `repositioned`、`set_reactive`、`popup_done`，见“弹出窗口” |
+| `wp_viewporter`、`wp_viewport` | 1 | `set_source`、`set_destination`，五种错误，见“分数缩放” |
+| `wp_fractional_scale_manager_v1`、`wp_fractional_scale_v1` | 1 | `preferred_scale`（`fractional_scale_exists`），见“分数缩放” |
 | `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；拖放不做（`start_drag` 的源立刻 `cancelled`） |
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 | `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
-`show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
+`show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`xdg_positioner` 的 `set_parent_size`、`set_parent_configure`；
+`wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
 
 **不做的，客户用到时**：
 
 | 什么 | 怎样 |
 | --- | --- |
-| 弹出菜单（`xdg_wm_base.create_positioner`、`xdg_surface.get_popup`） | `wl_display.error`，`implementation`（“popups are not supported”），断开 |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
-| `wp_viewporter`、分数缩放、输入法（`text-input`）、相对指针、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
+| 输入法（`text-input`）、相对指针、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
 | 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
 协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
-`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml` 与 `staging/cursor-shape/cursor-shape-v1.xml` 手写，只含用到的接口与上表的版本，
-保留四份文件的版权与许可声明（MIT）。
+`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml` 与
+`staging/fractional-scale/fractional-scale-v1.xml` 手写，只含用到的接口与上表的版本，保留六份文件的版权与许可声明（MIT）。
 
 ## 真实的客户端
 
 第 2 步起，真实的客户端库在 box 里连得上。怎样编见 [toolchain.md](toolchain.md) 的“Wayland 客户端栈”（`tools/toolchain/build-wayland.sh`，
 镜像 `h5box-toolchain:g2`）：libwayland-client 1.24.0（MIT）、libxkbcommon 1.13.2（MIT 与几种 X11 式的许可）、SDL3 3.4.20（Zlib）编成静态库，程序把它们静态
-链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`；第 3 步之二加了下表的选项与按键，重编进 `apps-g4.tgz`，见“数字”）。两个程序
+链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`；第 3 步之二加了下表的选项与按键，重编进 `apps-g4.tgz`；一期收尾给
+`sdl3-demo` 加了菜单、工具提示与 `--hidpi`，进 `apps-g6.tgz`，见“数字”）。两个程序
 进了回归：
 
 | 程序 | 是什么 | 用到的 |
 | --- | --- | --- |
 | `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers`；`--resize` 按 configure 的大小重画，`--maximize` 映射后要最大化，`--copy TEXT`、`--paste` 经剪贴板写、读 | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1、`wl_data_device_manager` 3；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
-| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板 | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板 |
+| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板；右键在按下处开一个三项的菜单、指针停 0.5 秒出工具提示（`SDL_CreatePopupWindow`）；`--hidpi` 按显示的缩放画（`SDL_WINDOW_HIGH_PIXEL_DENSITY`） | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板、`xdg_popup`、分数缩放 |
 
 - **怎样连**：`enable()` 之后由嵌入方起的进程环境里有 `XDG_RUNTIME_DIR` 与 `WAYLAND_DISPLAY`，`wl_display_connect(NULL)` 照常找到套接字；
   SDL 只编了 Wayland 一个视频驱动（与 dummy），不用设 `SDL_VIDEO_DRIVER`。
@@ -385,8 +440,10 @@ commit 不上传。
   都在上面两张表里。第 3 步之二通告了 `zxdg_decoration_manager_v1` 与 `wl_data_device_manager` 之后，SDL3 绑定七个全局，缩放、最大化、
   复制粘贴时多发的是：`zxdg_decoration_manager_v1.get_toplevel_decoration` 与 `set_mode`（要服务端画框）、`xdg_surface.set_window_geometry`、
   `xdg_toplevel.set_maximized`、`wl_data_device_manager.get_data_device`、`create_data_source`、`wl_data_source.offer`、`set_selection`、
-  `wl_data_offer.receive` 与 `destroy`；没有协议错误，没有缺的接口（它的客户端框只在有 libdecor 时画，所以不用 `move`、`resize`）。它找
-  而我们不通告的：`wp_viewporter`、`wp_fractional_scale_manager_v1`、`wp_cursor_shape_manager_v1`、`zwp_text_input_manager_v3`（文本改由
+  `wl_data_offer.receive` 与 `destroy`；没有协议错误，没有缺的接口（它的客户端框只在有 libdecor 时画，所以不用 `move`、`resize`）。
+  一期收尾之后它绑定十个全局：多了 `wp_cursor_shape_manager_v1`（光标用形状）、`wp_viewporter` 与 `wp_fractional_scale_manager_v1`（每个
+  窗口与弹出一个 viewport、一个分数缩放对象；不带 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 时 destination 是窗口的大小、按 1 倍画），`xdg_wm_base`
+  绑第 3 版，弹出用 `create_positioner`、`get_popup`（不 `grab`，见“弹出窗口”）。它找而我们不通告的：`zwp_text_input_manager_v3`（文本改由
   libxkbcommon 从键翻）、`zwp_primary_selection_device_manager_v1`、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`、
   `xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等。
 - **键盘**：SDL 从合成器给的键表建 libxkbcommon 的状态，`modifiers` 交给它；集成测试核对 `KeyA` 得 “a”、`ShiftLeft` 加 `KeyA` 得 “A”、加
@@ -423,7 +480,8 @@ await box.display.attach(el);
 box.run('/usr/bin/foot', ['bash']);   // 不给命令时跑 $SHELL（没有就是 passwd 里的）；foot vim 文件这样跑别的程序
 ```
 
-窗口 80×24 格，DejaVu Sans Mono 11 磅（缩放 1 时一格 9×18 像素，窗口 720×432）；缩放 2 时 foot 交 2 倍的缓冲，字不由浏览器放大。
+窗口 80×24 格，DejaVu Sans Mono 11 磅（缩放 1 时一格 9×18 像素，窗口 720×432）；缩放 2 时 foot 交 2 倍的缓冲（1440×840），1.5 时按
+1.5 画（一格 13×27 像素，缓冲 1040×648，viewport 说 693×432 个单位，见“分数缩放”），字都不由浏览器缩放。
 
 **数据包里的文件**（`foot-data.tar.gz`，410,083 字节，解开 692,866 字节；怎样做的见 toolchain.md）：
 
@@ -457,7 +515,9 @@ HUP trap——原生 Linux 上同样（用同样的步骤核对过），所以�
 - 组合键（死键）：盒里没有 `/usr/share/X11/locale` 的组合键表（同 SDL3，见“真实的客户端”）。
 - 主选区（中键粘贴）：合成器没有 `zwp_primary_selection_device_manager_v1`；中键不粘贴。
 - `bell.urgent`：没有 `xdg_activation_v1`，foot 改为把窗口的边染红（这个选项默认不开）。
-- 分数缩放：没有 `wp_fractional_scale_v1`；DPR 1.25、1.5 时按取整的缩放画、由浏览器缩放，同别的程序。没有 `xdg-toplevel-icon`，不影响。
+- 没有 `xdg-toplevel-icon`，不影响。
+- 分数缩放下起动多一次载入字体：foot 先按 `wl_output.scale`（缩放四舍五入，1.5 时是 2）载入字体，处理到 `preferred_scale` 后按 1.5 再载一遍
+  （`WAYLAND_DEBUG` 的时刻看出来的，没读 foot 的源码核对）；Node 里起 foot 到窗口映射，缩放 1、2 是 418–494 ms，1.5 是 640–753 ms。
 - 输入法：编时关掉了（盒里没有 `text-input-v3`），中日韩文字打不进去；CJK 字体也没有（gui.md 取舍 6）。
 - 页面上 foot 有时报 “compositor is not releasing buffers immediately”：页面上要等画师画完才放回缓冲（“页面上的屏幕”），foot 因此多开
   一块；帧率见“数字”。
@@ -471,6 +531,31 @@ HUP trap——原生 Linux 上同样（用同样的步骤核对过），所以�
 foot 用到的都已有：`memfd_create`（带 `MFD_NOEXEC_SEAL`）与封印、共享映射的缓冲池、pty（`posix_openpt` 一套）、fork 加 execve 起
 shell、`TIOCSWINSZ`、pty 挂断时的 SIGHUP 与 SIGCONT。foot 在 64 位上靠 `fallocate` 打洞把滚动做成移动缓冲的偏移，32 位上不这样做，
 所以没用到。
+
+## LVGL：小部件演示
+
+一期收尾（原是第 2 步的）。LVGL 9.6.0（MIT，最新稳定版）的小部件演示（`lv_demo_widgets`），用 LVGL 自带的 Wayland 驱动（`wl_shm` 缓冲、
+xdg-shell 窗口、libxkbcommon 的键盘、指针与滚轮），软件渲染；程序是 `tools/toolchain/lvgl/lvgl-demo.c`，怎样编、配置与补丁见
+[toolchain.md](toolchain.md)“LVGL”。同 foot，只在 mkrootfs 点名时进镜像（`NAMED_ONLY`）：
+
+```sh
+node tools/mkrootfs.mjs out/lvgl.h5img --apps demo/apps --programs busybox,lvgl-demo
+```
+
+```ts
+box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-demo 宽 高 换大小；--slideshow 让它自己一页页滚（量帧率用）
+```
+
+- **能做的**（集成测试无头、浏览器步骤在页面与 frame 里用真的键鼠核对）：点页签换页，在页里按住拖着滚，点文本框后打字（LVGL 弹出它的
+  屏幕键盘，实体键也打得进），滚轮让焦点在默认组里移到下一个部件（LVGL 把滚轮当编码器）并滚到它；关窗时退出 0。
+- **选这个演示**：一个程序里就有点、拖、打字、焦点几种输入和图表、滚动、动画；别的演示（基准、音乐播放器等）没编，没比。
+- **字体**：只带内置的位图字体 UNSCII 16（公有领域，块状的等宽字），图标（LVGL 的符号）显示成方块。LVGL 默认的 Montserrat 与符号的字形
+  来自 Montserrat 与 Font Awesome 5 Free，是 SIL OFL 1.1（LVGL 的许可说明里没写），带不带待定（toolchain.md“LVGL”）。起动时 LVGL 在
+  stderr 报几行 Warn：演示要的 Montserrat 字号没开、改用默认字体，合成器没有 `zxdg_output_manager_v1`（只用来认输出的接口名），都不影响。
+- **输入的时机**：LVGL 每 16 ms（`LV_DEF_REFR_PERIOD`）读一次指针与键盘的状态，按下与松开隔得比这近，它看不到这一下（测试里点击按住 60 ms）。
+- **缩放**：LVGL 的 Wayland 驱动不用 `wp_viewporter` 与分数缩放，按 1 倍画，缩放大于 1 时由合成器与浏览器放大。
+- **撞到的缺口**：只有 `shm_open`：LVGL 的驱动用它建缓冲的文件，盒里的 C 库按设计让它回 `ENOSYS`（进程之间不共享内存，[architecture.md](architecture.md)
+  “进程之间”），给 LVGL 打了改用 `memfd_create` 的补丁。内核与合成器没有缺口，没加 kcall；内核日志里没有警告（集成测试核对）。
 
 ## 内核里的部分
 
@@ -575,6 +660,17 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   名字每轮不同，跑完即删）：页面与 frame 里用真的键鼠做上面那些（光标读屏幕元素计算后的 `cursor`：网格上 `text`，Python 客户的图是
   `data:` 的 `image-set`，frame 的 CSP 放行它；Ctrl+Shift+C、Ctrl+Insert 复制后 textarea 的 Ctrl+V 得到选中的字），DPR 2 下页面的设备
   像素与 `screenshot()` 逐像素相同，最后打印“数字”里的那些；Playwright 的 Firefox 不往跨源 frame 送输入、没有 DPR 2，那几步带原因跳过。
+- 弹出窗口、分数缩放与 LVGL（一期收尾），单元 `display.test.ts`：定位器（anchor 与 gravity 的组合、offset、flip、slide、resize 及其组合、
+  0×0 的锚点矩形）、弹出的显示与页面上的布局（父窗口元素里、不进 `windows()`）、grab 与 `popup_done` 的次序（最上面的先、外面那一下与
+  松开不交出）、按住别的键时仍收起、grab 的 serial 与键盘、父窗口取下与最小化时收起、十种协议错误、`reposition` 与 `reactive`；缩放的取值与
+  `EINVAL`、`preferred_scale` 与它的重发、`wl_output.scale` 的四舍五入、按缩放画的与按整数画的客户的截图、viewport 的裁剪与缩放、页面上
+  分数缩放的 canvas 样式与像素、七种 viewport 与分数缩放的错误；改之前都败。集成 `display.test.ts`：Python 客户 `--popup`（grab、嵌套、
+  点外面逐级收起；改之前客户被断开）；foot 在 1.5 下交单位乘 1.5 的缓冲、截图就是它（改之前 `enable` 是 `EINVAL`）；`sdl3-demo` 的菜单与
+  工具提示、`--hidpi` 在 1.5 下交 240×180（程序包里是旧版时带原因跳过）；LVGL 一组（程序包里没有 `lvgl-demo` 时整组跳过）：无头起来、
+  点页签、点文本框打字、关窗退出 0、内核日志无警告；`rootfs.test.ts` 核对 `lvgl-demo` 只在点名时进镜像（改之前败）。浏览器
+  `93-display-popup.mjs`（页面与 frame：`sdl3-demo` 的菜单与工具提示、Python 客户的 grab 弹出，右键到菜单上屏的数字）、
+  `94-display-lvgl.mjs`（点名 `lvgl-demo` 的镜像，跑完即删：点页签、拖着滚、打字、滚轮，LVGL 的数字）、`92-display-foot.mjs` 加 DPR 1.5
+  的逐像素与 DPR 1.5 的数字。
 - 浏览器 `tests/e2e/steps/89-display.mjs`：演示页里自起的 box 与 frame 模式的 box 各一次，同一个 Python 客户端；PNG 在页面里用
   `createImageBitmap` 解码、从 2D 的 OffscreenCanvas 读回，核对大小与像素，再做输入的往返与关窗；有 `sdl3-demo` 时再起它，核对它的
   帧、一次点击与 Shift+A 的文本往返、关窗。
@@ -712,6 +808,7 @@ foot 本身（程序包里，用到才下载）：`foot.wasm` 3,377,916 字节�
 
 **foot 的用时与内存**（`92-display-foot.mjs` 打印；1 MB 是 16,384 行、1,015,808 字节；“按键到出帧”是 Playwright 按下一个键到含它的那一帧
 放进 canvas 之后页面的下一帧，15 次的中位数与范围；内存是 `box.usage()` 里进程的内存，对照的 `sdl3-demo` 开 640×400 的窗口）：
+（这张表是 foot 那一批的；DPR 1.5 的对照见下面“一期收尾的用时与内存”。）
 
 | 项 | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
 | --- | --: | --: | --: |
@@ -724,12 +821,59 @@ foot 本身（程序包里，用到才下载）：`foot.wasm` 3,377,916 字节�
 第一帧 452–539 ms，cat 204–280 ms、9–11 帧（每秒 38–44），按键到出帧中位 6.2–7.0 ms。Node（本机，集成测试）：起 foot 到窗口映射 484–526 ms，到提示符画好 599–634 ms。cat 时 foot 只在帧回调来时画（页面的帧，
 每秒至多 60），所以 1 MB 的输出不逐行画出来，只画了十来帧。起动的几百毫秒花在哪几段没有拆开量。
 
+**一期收尾（弹出窗口、分数缩放、LVGL）的体积**（同上的口径；之前是 99471fc）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js`、`kernel.worker.js`、`process.worker.js`、`frame.js`、`lite.js` | | | 0（逐字节不变） |
+| `display.js`（按需） | 56 691 / 20 178 | 67 448 / 23 600 | +10 757 / +3 422 |
+| `screen.js`（按需） | 9 407 / 4 013 | 10 019 / 4 263 | +612 / +250（分数缩放的 canvas 摆法、120 分之几的缩放） |
+| `display.worker.js`（按需） | 2 222 / 1 117 | 2 382 / 1 173 | +160 / +56（viewport 的裁剪） |
+| `shell.js`（按需） | 6 283 / 2 520 | 6 283 / 2 521 | 0 / +1（同上，带进的 `screen.ts` 变了） |
+
+`display.js` 的增量（esbuild 的 metafile）：`display.ts` +8 614（弹出、grab、viewport、分数缩放的接线），`positioner.ts` 1 040（新），
+`protocol.ts` +890（第 3 版的 xdg 与四个新接口），`screen.ts` +210（缩放的取值与取整）。`screen.js` 里 `page.ts` +399、`screen.ts` 213（新带进来）。
+程序包里的（用到才下载）：`lvgl-demo.wasm` 1,057,123 字节（gzip `-9` 390,442），`sdl3-demo.wasm` 1,854,547（之前 1,847,908）；
+`apps-g6.tgz` 比 `apps-g5.tgz` 大 402,491 字节（98,349,286 → 98,751,777）。
+
+**一期收尾的用时与内存**（`93-display-popup.mjs`、`92-display-foot.mjs`、`94-display-lvgl.mjs` 打印；工作站的回归，各道同时跑，一轮；
+WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下一帧）：
+
+| 项 | Chromium 153 | Firefox 155 | WebKit 26.6 |
+| --- | --: | --: | --: |
+| 右键到 `sdl3-demo` 的菜单上屏（10 次的中位，范围） | 9.4 ms（3.9–21.9） | 25.9 ms（18.7–48.3） | 7.8 ms（5.5–21.8；记录轮里这一步没走到，这是只跑 93、94 的一轮的，见下） |
+| foot，DPR 1 → 1.5：窗口像素 | 720×432 → 1040×648 | 只有 DPR 1 | 720×432 → 1040×648 |
+| 　起 foot 到第一帧放进 canvas | 400 → 491 ms | 524 ms | 298 → 330 ms |
+| 　`cat` 1 MB：用时，画的帧（每秒） | 213 ms、11 帧（52）→ 221 ms、11 帧（50） | 659 ms、18 帧（27） | 184 ms、9 帧（49）→ 396 ms、13 帧（33） |
+| 　每帧转换、放进 canvas | 0.5、0.2 ms → 1.0、0.3 ms | 0.5、0.2 ms | 0.4、0.3 ms → 0.9、0.5 ms |
+| 　按键到出帧（中位） | 5.3 → 8.4 ms | 28.9 ms | 9.2 → 9.9 ms |
+| 　内存：foot | 8 → 12 MiB | 8 MiB | 8 → 12 MiB |
+| LVGL：起动到第一帧上屏 | 97 ms | 100 ms | 363 ms |
+| 　自动滚动的帧率；每帧转换、放进 canvas | 59.2；0.7、0.2 ms | 59.9；0.4、0.2 ms | 56.2；0.3、0.3 ms |
+| 　按键到出帧（中位，范围） | 21.4 ms（5.4–32） | 29.1 ms（14.7–45.6） | 47.3 ms（5.6–95.1） |
+| 　内存 | 4 MiB | 4 MiB | 4 MiB |
+
+- Playwright 的 Firefox 在这些步骤里 `devicePixelRatio` 不随 `deviceScaleFactor` 变，DPR 1.5 的几步带原因跳过，所以 foot 的分数缩放只有
+  Chromium（与 WebKit）的数。分数缩放下 foot 每帧要转、要放的像素是 1 倍的 2.2 倍，转换与放进的用时随之约翻倍，帧率与按键到出帧在一帧以内；
+  内存多的 4 MiB 是更大的缓冲。起动多的（Chromium 约 90 ms、WebKit 约 30 ms，Node 里 150–330 ms）是 foot 多载入一次字体（“foot：终端”的退路）。
+- LVGL 按键到出帧比 foot 长：LVGL 每 16 ms 才读一次键盘，读到后在它的下一次刷新里画、再等页面的下一帧。
+- WebKit 的记录轮（89–94 六个步骤文件，一轮，8d0abc5）：38 步过、2 步败。`93-display-popup` 的数字一步开第三个浏览器上下文时嵌入页
+  30 秒没有 `load`（前两个上下文的几步都过；没查清，后来只跑 93、94 的一轮里过了）；`94-display-lvgl` 页面里的拖动没滚（Playwright 的
+  WebKit 一口气送完拖动的十步，LVGL 每 16 ms 读一次指针看不出拖动），测试改为每步隔 20 ms（1f31952）之后三种浏览器都过。
+- 只跑改过的步骤文件的两轮（不与别的步骤文件同时；1f31952 只有 94，d652012 有 93、94）：右键到菜单上屏 Chromium 10.8、Firefox 9.4、
+  WebKit 7.8 ms；LVGL 第一帧上屏 Chromium 117、90，Firefox 76、76，WebKit 124、106 ms；自动滚动每秒 59.9、59.9，59.8、59.9，62.5、37.8 帧；
+  按键到出帧 28.1、25.7，23.3、27.1，27.4、24.5 ms。各道同时跑的那一轮里 Firefox 的右键到菜单（25.9 ms）、WebKit 的 LVGL 第一帧（363 ms）
+  慢得多，多半是负载（没单独核对）。
+- 本机（4 核）Chromium 153：右键到菜单上屏 7.1 ms；foot DPR 1.5 第一帧 1,267 ms（这一次偏慢，Node 与工作站都没有这么大的差）、按键到出帧
+  8.9 ms；LVGL 第一帧 153–154 ms、自动滚动每秒 59.8–59.9 帧、按键到出帧 24.5–27.8 ms。
+
 ## 以后
 
-- 第 2 步剩下的：LVGL 的示例。别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
-  （CJK、表情）时带上 HarfBuzz 与 utf8proc 和要用的字体层。
-- 第 4 步剩下的：弹出菜单、分数缩放（`wp_fractional_scale_v1` 与 `wp_viewporter`）、主选区。截图在接着时可以改由画师从 canvas 合成，省下
-  内核线程上的合成与编码（那时也能把外壳与光标画进去）；触摸板的平滑滚动。
+- 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
+  （CJK、表情）时带上 HarfBuzz 与 utf8proc 和要用的字体层；LVGL 的 Montserrat 字体（许可定了再换）。
+- 第 4 步之后可加的：主选区。截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与编码（那时也能把外壳与光标画进去）；
+  触摸板的平滑滚动。分数缩放下窗口框与面板仍是 CSS 像素；工具提示一类不 grab 的弹出属于低处的窗口时会被上面的窗口盖住（它画在父窗口的
+  元素里），要的话给弹出单独的层。
 - 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、键盘切换窗口（浏览器拦不住 Alt+Tab，要另选组合键）、xdg-shell 更高版本的
   `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、贴边平铺；自画外壳要把框交错在窗口之间时，给它一层可放元素的
   钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）、拖放、文本以外的类型（图片）。
