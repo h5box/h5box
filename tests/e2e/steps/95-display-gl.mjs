@@ -245,9 +245,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const px = text.match(/^pixel (\d+) (\d+) (\d+) (\d+)$/m).slice(1).map(Number);
         assert.ok(!near(px, BACKGROUNDS[0]) && px[3] === 255, `ES ${es}: the middle of the pbuffer: ${px}`);
       }
-      const gpus = () => p.workers().filter((x) => x.url().includes('gpu.worker.js')).length;
-      for (const end = Date.now() + 10000; gpus() && Date.now() < end; ) await p.waitForTimeout(50);
-      assert.equal(gpus(), 0, 'the GPU workers are gone');
+      const gpus = () => p.workers().filter((x) => x.url().includes('gpu.worker.js'));
+      for (const end = Date.now() + 10000; gpus().length && Date.now() < end; ) await p.waitForTimeout(50);
+      // Playwright's Firefox does not always report the end of a worker (the first GPU worker of this page: it lost its
+      // context, said it was done, and answers nothing more, but stays listed): a worker that answers is one still there.
+      const left = await Promise.all(gpus().map((x) => Promise.race([x.evaluate(() => JSON.stringify(self.h5boxGpu)), p.waitForTimeout(2000).then(() => null)]).catch(() => null)));
+      assert.deepEqual(left.filter((x) => x !== null), [], 'the GPU workers are gone');
       await p.evaluate(() => window.box.shutdown());
     });
 
