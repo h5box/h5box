@@ -1,0 +1,34 @@
+// What the display needs of whoever hosts it: the connections of its clients, with the bytes and descriptors
+// they carry, and the bytes of the files clients share with it. The kernel hosts it for now (kernel/display.ts);
+// a worker of the page's is to later (docs/gui.md, 一期的分步), so nothing here is a type of the kernel's.
+
+/** A descriptor a client sent, or a file the host made: a number that names the open file to the host. */
+export type FileHandle = number;
+
+export interface ClientConnection {
+  /** The process that connected. */
+  readonly pid: number;
+  /** The bytes that came next, with the descriptors that came with them (the display's to release); no bytes at the end. */
+  receive(): Promise<{ data: Uint8Array; files: FileHandle[] }>;
+  /** Sends `data` and `files` (the handles stay the display's); resolves once the client's side took it all, rejects once it is gone. */
+  send(data: Uint8Array, files: FileHandle[]): Promise<void>;
+  /** Ends the connection. */
+  close(): void;
+}
+
+export interface DisplayHost {
+  /** Listens at `path` in the box (missing directories are made, the last one only its owner may enter). */
+  listen(path: string): void;
+  /** The next client that connects. */
+  accept(): Promise<ClientConnection>;
+  /**
+   * `length` bytes from `offset` of `file`, as the client sees them: where a process maps that range writable and
+   * shared, a view of that process's memory (the file has them only once it writes back), else the file's
+   * contents; null where it has no such bytes. A view must not be kept: the process may go, its memory grow.
+   */
+  read(file: FileHandle, offset: number, length: number): Uint8Array | null;
+  /** A new file holding `data`, sealed against change (a keymap). */
+  createFile(data: Uint8Array): FileHandle;
+  /** Lets go of a handle. */
+  release(file: FileHandle): void;
+}

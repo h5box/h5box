@@ -1,0 +1,236 @@
+// What the display's tests share between Node (display.test.ts) and the browser (tests/e2e/steps/89-display.mjs):
+// a Wayland client written in plain Python (no libwayland), which speaks the wire protocol itself, and a reader of
+// the PNGs the display writes.
+
+import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
+
+/**
+ * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N]
+ *
+ * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
+ * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
+ * sent, a line each ("mapped", "pointer enter X Y", "button B S", "key K S", "close", ...) until the window is
+ * closed. --frames N: then asks for N frame callbacks one after another and prints how long they took. --bad:
+ * once mapped, sends a request to an object it does not have. --scale N: a buffer N times the size, with
+ * wl_surface.set_buffer_scale(N).
+ */
+export const WAYLAND_CLIENT_PY = String.raw`
+import mmap, os, socket, struct, sys, time
+
+title, app_id, W, H, rgb = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+opts = sys.argv[6:]
+frames = int(opts[opts.index('--frames') + 1]) if '--frames' in opts else 0
+scale = int(opts[opts.index('--scale') + 1]) if '--scale' in opts else 1
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']))
+
+def out(*words):
+    print(*words, flush=True)
+
+ids = [1]
+def new():
+    ids[0] += 1
+    return ids[0]
+def u(v): return struct.pack('<I', v)
+def i(v): return struct.pack('<i', v)
+def s(text):
+    b = text.encode() + b'\0'
+    return u(len(b)) + b + b'\0' * (-len(b) % 4)
+def send(obj, op, payload=b'', fds=()):
+    msg = struct.pack('<II', obj, ((8 + len(payload)) << 16) | op) + payload
+    if fds:
+        socket.send_fds(sock, [msg], list(fds))
+    else:
+        sock.sendall(msg)
+
+buf = b''
+fds = []
+def next_event():
+    global buf
+    while True:
+        if len(buf) >= 8:
+            obj, word = struct.unpack_from('<II', buf)
+            size = word >> 16
+            if len(buf) >= size:
+                payload, buf = buf[8:size], buf[size:]
+                return obj, word & 0xffff, payload
+        data, got, _, _ = socket.recv_fds(sock, 65536, 16)
+        if not data:
+            out('eof')
+            sys.exit(2)
+        buf += data
+        fds.extend(got)
+
+kind = {1: 'display'}
+def handle(obj, op, p):
+    k = kind.get(obj)
+    if k == 'display' and op == 0:
+        oid, code = struct.unpack_from('<II', p)
+        n = struct.unpack_from('<I', p, 8)[0]
+        out('error', oid, code, p[12:12 + n - 1].decode())
+        sys.exit(1)
+    if k == 'registry' and op == 0:
+        name, n = struct.unpack_from('<II', p)
+        iface = p[8:8 + n - 1].decode()
+        globals_[iface] = (name, struct.unpack_from('<I', p, 8 + ((n + 3) & ~3))[0])
+    elif k == 'callback':
+        done.add(obj)
+    elif k == 'wm_base' and op == 0:
+        send(obj, 3, p[:4])
+    elif k == 'xdg_surface' and op == 0:
+        configures.append(struct.unpack_from('<I', p)[0])
+    elif k == 'toplevel' and op == 0:
+        w, h, n = struct.unpack_from('<iiI', p)
+        states = struct.unpack_from('<%dI' % (n // 4), p, 12)
+        out('configure', w, h, 'activated' if 4 in states else '-')
+    elif k == 'toplevel' and op == 1:
+        out('close')
+        sys.exit(0)
+    elif k == 'buffer' and op == 0:
+        out('release')
+    elif k == 'surface' and op == 0:
+        out('surface enter')
+    elif k == 'pointer':
+        if op == 0:
+            out('pointer enter', struct.unpack_from('<i', p, 8)[0] / 256, struct.unpack_from('<i', p, 12)[0] / 256)
+        elif op == 1:
+            out('pointer leave')
+        elif op == 2:
+            out('pointer motion', struct.unpack_from('<i', p, 4)[0] / 256, struct.unpack_from('<i', p, 8)[0] / 256)
+        elif op == 3:
+            out('button', *struct.unpack_from('<II', p, 8))
+        elif op == 4:
+            out('axis', struct.unpack_from('<I', p, 4)[0], struct.unpack_from('<i', p, 8)[0] / 256)
+        elif op == 8:
+            out('discrete', *struct.unpack_from('<Ii', p))
+    elif k == 'keyboard':
+        if op == 0:
+            fmt, size = struct.unpack_from('<II', p)
+            os.close(fds.pop(0))
+            out('keymap', fmt, size)
+        elif op == 1:
+            out('keyboard enter')
+        elif op == 2:
+            out('keyboard leave')
+        elif op == 3:
+            out('key', *struct.unpack_from('<II', p, 8))
+
+def roundtrip():
+    cb = new()
+    kind[cb] = 'callback'
+    send(1, 0, u(cb))
+    while cb not in done:
+        handle(*next_event())
+
+globals_ = {}
+done = set()
+configures = []
+registry = new()
+kind[registry] = 'registry'
+send(1, 1, u(registry))
+roundtrip()
+def bind(iface, version, k):
+    obj = new()
+    kind[obj] = k
+    send(registry, 0, u(globals_[iface][0]) + s(iface) + u(version) + u(obj))
+    return obj
+compositor = bind('wl_compositor', 4, 'compositor')
+shm = bind('wl_shm', 1, 'shm')
+wm_base = bind('xdg_wm_base', 1, 'wm_base')
+seat = bind('wl_seat', 5, 'seat')
+output = bind('wl_output', 3, 'output')
+pointer, keyboard = new(), new()
+kind[pointer], kind[keyboard] = 'pointer', 'keyboard'
+send(seat, 0, u(pointer))
+send(seat, 1, u(keyboard))
+
+surface, xdg_surface, toplevel = new(), new(), new()
+kind[surface], kind[xdg_surface], kind[toplevel] = 'surface', 'xdg_surface', 'toplevel'
+send(compositor, 0, u(surface))
+send(wm_base, 2, u(xdg_surface) + u(surface))
+send(xdg_surface, 1, u(toplevel))
+send(toplevel, 2, s(title))
+send(toplevel, 3, s(app_id))
+send(surface, 6)
+while not configures:
+    handle(*next_event())
+send(xdg_surface, 4, u(configures.pop()))
+
+bw, bh = W * scale, H * scale
+stride = bw * 4
+size = stride * bh
+fd = os.memfd_create('wl-buffer', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+os.ftruncate(fd, size)
+data = mmap.mmap(fd, size)
+def bgra(hexrgb):
+    return bytes([int(hexrgb[4:6], 16), int(hexrgb[2:4], 16), int(hexrgb[0:2], 16), 255])
+top = bgra('ff0000') * (bw // 2) + bgra('00ff00') * (bw - bw // 2)
+bottom = bgra('0000ff') * (bw // 2) + bgra(rgb) * (bw - bw // 2)
+for y in range(bh):
+    data[y * stride:(y + 1) * stride] = top if y < bh // 2 else bottom
+pool, buffer = new(), new()
+kind[pool], kind[buffer] = 'pool', 'buffer'
+send(shm, 0, u(pool) + i(size), [fd])
+os.close(fd)
+send(pool, 0, u(buffer) + i(0) + i(bw) + i(bh) + i(stride) + u(0))
+if scale != 1:
+    send(surface, 8, i(scale))
+send(surface, 1, u(buffer) + i(0) + i(0))
+send(surface, 9, i(0) + i(0) + i(bw) + i(bh))
+send(surface, 6)
+roundtrip()
+out('mapped')
+
+if '--bad' in opts:
+    send(9999, 0)
+if frames:
+    t0 = time.monotonic()
+    for n in range(frames):
+        cb = new()
+        kind[cb] = 'callback'
+        send(surface, 3, u(cb))
+        send(surface, 6)
+        while cb not in done:
+            handle(*next_event())
+    out('frames', frames, round((time.monotonic() - t0) * 1000))
+while True:
+    obj, op, p = next_event()
+    handle(obj, op, p)
+    if kind.get(obj) == 'xdg_surface' and op == 0:
+        send(xdg_surface, 4, u(configures.pop()))
+        send(surface, 6)
+`;
+
+/** The colour of the window's pixel at (x, y) of `width` × `height`, as RGB: the four quadrants. */
+export function quadrant(x: number, y: number, width: number, height: number, rgb: string): [number, number, number] {
+  const hex = x < Math.floor(width / 2) ? (y < Math.floor(height / 2) ? 'ff0000' : '0000ff') : y < Math.floor(height / 2) ? '00ff00' : rgb;
+  return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+}
+
+/** Pixels of a PNG this display wrote (8-bit RGBA, filter 0): width, height and the RGBA bytes. */
+export function decodePng(png: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  let p = 8;
+  let width = 0;
+  let height = 0;
+  const idat: Uint8Array[] = [];
+  while (p < png.byteLength) {
+    const len = view.getUint32(p);
+    const type = String.fromCharCode(...png.subarray(p + 4, p + 8));
+    if (type === 'IHDR') {
+      width = view.getUint32(p + 8);
+      height = view.getUint32(p + 12);
+      assert.deepEqual([...png.subarray(p + 16, p + 21)], [8, 6, 0, 0, 0]);
+    }
+    if (type === 'IDAT') idat.push(png.subarray(p + 8, p + 8 + len));
+    p += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    assert.equal(raw[y * (width * 4 + 1)], 0);
+    rgba.set(raw.subarray(y * (width * 4 + 1) + 1, (y + 1) * (width * 4 + 1)), y * width * 4);
+  }
+  return { width, height, rgba };
+}

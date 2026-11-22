@@ -13,6 +13,7 @@
 import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/exec.ts';
 import type { CommandLimits, FileEntry, FileStat, H5Box, MountInfo, StorageSource } from '../api/h5box.ts';
 import { BoxAudit } from '../api/audit.ts';
+import { BoxDisplay } from '../api/display.ts';
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
 import type { LimitHit } from '../kernel/limits.ts';
@@ -251,6 +252,8 @@ export class LiteBox {
   readonly shellCommands: string[];
   /** As a box booted without `audit`: notes give 0, reading the record fails. */
   readonly audit: BoxAudit;
+  /** A lite box has no display: every call fails with EOPNOTSUPP. */
+  readonly display = new BoxDisplay(null, () => this.env);
   /** A lite box has no portals. */
   readonly portalUrl: null = null;
   /** Default environment of command lines; merged under the caller's variables. */

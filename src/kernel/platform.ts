@@ -59,6 +59,8 @@ export interface Platform {
   /** Deflates the chunks of images being written (snapshot exports), off the kernel's thread; default on it. */
   packChunk?: ChunkPacker;
   // --- snapshots (end) ---
+  /** Loads the display's module (src/display) when the embedder first enables it (kernel/display.ts); without it, no display. */
+  loadDisplay?(): Promise<typeof import('../display/index.ts')>;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

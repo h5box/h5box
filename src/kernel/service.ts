@@ -19,6 +19,7 @@ import type { Inode } from './fs/inode.ts';
 import { mountVolume, volumesOf, webLock, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
 import { portStore, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
+import { displayCall } from './display.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
@@ -1077,6 +1078,11 @@ export class KernelService {
     const f = this.handle(id);
     this.handles.delete(id);
     f.unref();
+  }
+
+  /** The display (docs/display.md): `op` is enable, windows, screenshot, input or close (H5Box.display). */
+  display(op: string, ...args: unknown[]): Promise<unknown> {
+    return displayCall(this.kernel, op, args);
   }
 
   /** Stops the box, once the volumes have committed what is left. */

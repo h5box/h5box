@@ -27,6 +27,9 @@ export interface UCred {
   gid: number;
 }
 
+/** Whom the descriptors the host sends are counted for: no user of the box. */
+const HOST = -1;
+
 /** What a receiver with SO_PASSCRED gets for data sent without credentials (Linux: no pid, the overflow ids). */
 export const NO_CRED: UCred = { pid: 0, uid: 65534, gid: 65534 };
 
@@ -88,6 +91,25 @@ export class Scm {
       if (h) h.inflight++;
     }
     return { files, cred, uid, queued: false };
+  }
+
+  /** A message from the host carrying `files`, counted as the host's (no user's limit). */
+  attachFiles(files: File[]): Ancillary {
+    if (files.length > 0) this.perUser.set(HOST, (this.perUser.get(HOST) ?? 0) + files.length);
+    for (const f of files) {
+      f.ref();
+      const h = holder(f);
+      if (h) h.inflight++;
+    }
+    return { files, cred: null, uid: HOST, queued: false };
+  }
+
+  /** The files of a message the host received, with a reference of the host's each; the message lets go of its own. */
+  take(anc: Ancillary): File[] {
+    const files = anc.files.slice();
+    for (const f of files) f.ref();
+    this.drop(anc);
+    return files;
   }
 
   /**

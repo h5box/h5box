@@ -1,6 +1,7 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
-> 状态：调研（2026-11-21），没有实现、未排期；文中的取舍已由用户暂定按建议（2026-11-22）。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，见
+> [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。本机实测只有 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器），
 > GPU 一侧的性能在这里量不出来；Firefox、WebKit 的结论除注明出自规范或兼容数据的，都是**待实测**。
 
@@ -55,6 +56,19 @@
 5. 体积：文档只推荐轻量工具包（SDL、raylib、Dear ImGui、LVGL、foot）；GTK/Qt 能跑，但不作目标。
 6. 字体：CJK 做成按需的镜像层（单区域的 Noto Sans SC 7.9 MiB），默认不带。
 7. 三期的 WebGPU 接受“只在部分平台可用”；JSPI 留作以后可选的直调快路，不作必需。
+
+**一期的分步**：
+
+| 步 | 内容 | 进度 |
+| --- | --- | --- |
+| 1 内核底座与无头显示 | `memfd_create` 与封印、宿主一侧的 AF_UNIX 监听端点、按文件找共享映射读客户内存；`src/display/` 的线协议、对象表与无头合成（只有 `wl_shm`，按需出 PNG）；`box.display` 的 `enable`、`windows`、`screenshot`、`input`、`close`；`display.js` 按需载入 | 已做（2026-11-22，[display.md](display.md)） |
+| 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 未开始 |
+| 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 未开始 |
+| 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 未开始 |
+
+第 1 步与上文不同的地方：合成器先跑在内核的 Worker 里（Node 下在宿主进程里），只经一个窄接口（`src/display/host.ts`：连接上的
+字节与描述符、读某个文件在客户眼里的字节）用内核，第 3 步搬进页面建的 Worker 时换掉这一层；`wl_shm` 的缓冲在 commit 时不读，
+截图时才从客户的映射读（没有页面上的画面，也就没有上传）。
 
 ## 1. “操作系统 UI”的几种形态
 

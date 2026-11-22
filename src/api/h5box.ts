@@ -10,6 +10,7 @@ import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, Se
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
 import { BoxAudit } from './audit.ts';
+import { BoxDisplay } from './display.ts';
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
@@ -506,6 +507,8 @@ export class H5Box {
   readonly id: string = Math.random().toString(36).slice(2, 10);
   /** What happened in the box, when it was booted with `audit` (docs/audit.md). */
   readonly audit: BoxAudit;
+  /** Windows of graphical programs, without a screen of its own yet (docs/display.md). */
+  readonly display: BoxDisplay;
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
@@ -540,6 +543,7 @@ export class H5Box {
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
+    this.display = new BoxDisplay(link, () => this.env);
     // --- host commands (begin) ---
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---

@@ -25,7 +25,7 @@ import type { NetBackend, NetRecord, NetSink } from './backend.ts';
 import { DnsServer, backendHost } from './dns.ts';
 import { Outbound } from './outbound.ts';
 import { PortTable } from './ports.ts';
-import { Scm, credOf, type Ancillary, type ScmHolder } from './scm.ts';
+import { Scm, credOf, type Ancillary, type ScmHolder, type UCred } from './scm.ts';
 import { UdpOptions, UdpOutside, isBroadcast, isMulticast, maxPayload } from './udp.ts';
 
 export { BOX_ADDRESS } from './addr.ts';
@@ -199,6 +199,8 @@ export class Socket extends File implements ScmHolder {
   uid = 0;
   /** References to it held by messages in flight (scm.ts). */
   inflight = 0;
+  /** The accepted end of a UNIX-domain connection: who connected (Linux's SO_PEERCRED). */
+  peerCred: UCred | null = null;
   /** What stream data was sent with, by position in the stream; the positions count bytes queued in and taken from `rx`. */
   private marks: Mark[] = [];
   private rxIn = 0;
@@ -426,6 +428,7 @@ export class Socket extends File implements ScmHolder {
       listener = this.net.tcp.receiver(addr.port ?? 0, this.local.port ?? 0);
     }
     if (!listener || !listener.enqueue(this, this.domain === A.AF_UNIX ? null : addr)) throw new KError(E.CONNREFUSED);
+    if (this.domain === A.AF_UNIX) this.peer!.peerCred = credOf(task);
   }
 
   /** Connects to a host outside the box through the network backend. */

@@ -1,0 +1,171 @@
+// The interfaces the display speaks, at the versions it offers: their requests and events in order (the opcode
+// is the place), each argument's type, the interface of objects and new ids, and the version a message came in.
+// Written by hand from the protocol descriptions, keeping only what is used:
+//
+//   wayland.xml of Wayland 1.24.0 (wl_*), whose notice follows:
+//
+//     Copyright © 2008-2011 Kristian Høgsberg
+//     Copyright © 2010-2011 Intel Corporation
+//     Copyright © 2012-2013 Collabora, Ltd.
+//
+//   xdg-shell.xml of wayland-protocols 1.45 (xdg_*), whose notice follows:
+//
+//     Copyright © 2008-2013 Kristian Høgsberg
+//     Copyright © 2013      Rafael Antognolli
+//     Copyright © 2013      Jasper St. Pierre
+//     Copyright © 2010-2013 Intel Corporation
+//     Copyright © 2015-2017 Samsung Electronics Co., Ltd
+//     Copyright © 2015-2017 Red Hat Inc.
+//
+//   Both carry the same permission:
+//
+//     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+//     associated documentation files (the "Software"), to deal in the Software without restriction, including
+//     without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//     copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+//     following conditions:
+//
+//     The above copyright notice and this permission notice (including the next paragraph) shall be included in
+//     all copies or substantial portions of the Software.
+//
+//     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+//     TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+//     THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+//     CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+//     DEALINGS IN THE SOFTWARE.
+//
+// Format: an interface line "name version"; then its requests ("> name") and events ("< name"), each followed by
+// its arguments: i int, u uint, f fixed, s string, o object, n new id, a array, h file descriptor; "?" before
+// s or o: it may be null; ":interface" after o or n. "@N" after a name: since version N. A new id without an
+// interface (wl_registry.bind) comes after the interface's name and version, as on the wire.
+
+export const PROTOCOL = `
+wl_display 1
+> sync n:wl_callback
+> get_registry n:wl_registry
+< error o u s
+< delete_id u
+wl_registry 1
+> bind u s u n
+< global u s u
+< global_remove u
+wl_callback 1
+< done u
+wl_compositor 4
+> create_surface n:wl_surface
+> create_region n:wl_region
+wl_shm_pool 1
+> create_buffer n:wl_buffer i i i i u
+> destroy
+> resize i
+wl_shm 1
+> create_pool n:wl_shm_pool h i
+< format u
+wl_buffer 1
+> destroy
+< release
+wl_region 1
+> destroy
+> add i i i i
+> subtract i i i i
+wl_surface 4
+> destroy
+> attach ?o:wl_buffer i i
+> damage i i i i
+> frame n:wl_callback
+> set_opaque_region ?o:wl_region
+> set_input_region ?o:wl_region
+> commit
+> set_buffer_transform@2 i
+> set_buffer_scale@3 i
+> damage_buffer@4 i i i i
+< enter o
+< leave o
+wl_seat 5
+> get_pointer n:wl_pointer
+> get_keyboard n:wl_keyboard
+> get_touch n:wl_touch
+> release@5
+< capabilities u
+< name@2 s
+wl_pointer 5
+> set_cursor u ?o:wl_surface i i
+> release@3
+< enter u o f f
+< leave u o
+< motion u f f
+< button u u u u
+< axis u u f
+< frame@5
+< axis_source@5 u
+< axis_stop@5 u u
+< axis_discrete@5 u i
+wl_keyboard 5
+> release@3
+< keymap u h u
+< enter u o a
+< leave u o
+< key u u u u
+< modifiers u u u u u
+< repeat_info@4 i i
+wl_touch 5
+> release@3
+wl_output 3
+> release@3
+< geometry i i i i i s s i
+< mode u i i i
+< done@2
+< scale@2 i
+xdg_wm_base 1
+> destroy
+> create_positioner n:xdg_positioner
+> get_xdg_surface n:xdg_surface o:wl_surface
+> pong u
+< ping u
+xdg_positioner 1
+xdg_surface 1
+> destroy
+> get_toplevel n:xdg_toplevel
+> get_popup n:xdg_popup ?o:xdg_surface o:xdg_positioner
+> set_window_geometry i i i i
+> ack_configure u
+< configure u
+xdg_toplevel 1
+> destroy
+> set_parent ?o:xdg_toplevel
+> set_title s
+> set_app_id s
+> show_window_menu o:wl_seat u i i
+> move o:wl_seat u
+> resize o:wl_seat u u
+> set_max_size i i
+> set_min_size i i
+> set_maximized
+> unset_maximized
+> set_fullscreen ?o:wl_output
+> unset_fullscreen
+> set_minimized
+< configure i i a
+< close
+xdg_popup 1
+`;
+
+/** The globals the display offers, by interface and version (what wl_registry announces). */
+export const GLOBALS: [string, number][] = [
+  ['wl_compositor', 4],
+  ['wl_shm', 1],
+  ['wl_seat', 5],
+  ['wl_output', 3],
+  ['xdg_wm_base', 1],
+];
+
+/** Error codes, by interface (the enums named error). */
+export const ERR = {
+  display: { invalidObject: 0, invalidMethod: 1, noMemory: 2, implementation: 3 },
+  shm: { invalidFormat: 0, invalidStride: 1, invalidFd: 2 },
+  surface: { invalidScale: 0, invalidTransform: 1 },
+  seat: { missingCapability: 0 },
+  pointer: { role: 0 },
+  wmBase: { role: 0, invalidSurfaceState: 4 },
+  xdgSurface: { notConstructed: 1, alreadyConstructed: 2, unconfiguredBuffer: 3 },
+} as const;

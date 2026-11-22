@@ -81,6 +81,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
       if (kind !== 'host') throw new Error(`no ${kind} storage under Node`);
       return hostDirDriver(location, readOnly);
     },
+    loadDisplay: () => import('../display/index.ts'),
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>
       new Promise((resolve, reject) =>

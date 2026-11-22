@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js,
+//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
 //                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
 //                        an origin of its own: everything that origin serves is in this directory)
@@ -60,6 +60,8 @@ function targets(outdir, entry) {
       outdir,
       format: 'iife',
     },
+    // display.js: the display (src/display, docs/display.md), which the kernel's worker loads (importScripts) when it is enabled.
+    { ...common, entryPoints: { display: 'src/display/index.ts' }, outdir, format: 'iife', globalName: 'h5boxDisplay' },
     // A lite box's worker: just-bash, whose browser build imports node:zlib for commands it leaves out, with h5box's patches.
     {
       ...common,

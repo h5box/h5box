@@ -185,6 +185,12 @@ function boot(msg: BootMessage): void {
     // --- webcodecs (begin) ---
     if (msg.webcodecs !== false) platform.webcodecs = createWebCodecsHost();
     // --- webcodecs (end) ---
+    // The display's module, next to the process worker's script (scripts/build.mjs: an IIFE that sets h5boxDisplay).
+    const displayUrl = new URL('display.js', msg.processWorkerUrl).href;
+    platform.loadDisplay = async () => {
+      importScripts(displayUrl);
+      return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
+    };
     const pageFetch = new PageFetch((event) => post({ type: 'event', event }));
     const kernel = new Kernel({
       platform,
