@@ -5,8 +5,10 @@
 // command that does not make sense.
 //
 //   base + 0    header, 64 bytes, 16 words:
-//                 HEAD     bytes written, ever (mod 2^32): the writer's
-//                 TAIL     bytes read, ever: the reader's; the writer waits on it for room (futex)
+//                 HEAD     bytes written, ever (mod 2^32): the writer's (it may tell them in batches: the C library
+//                          every 4 KiB and whenever it rings)
+//                 TAIL     bytes read, ever: the reader's (told every eighth of the ring and when it stops reading);
+//                          the writer waits on it for room (futex)
 //                 BELL     the doorbell: the writer adds 1 and wakes the reader when it wants commands carried out
 //                 REPLY    where TAIL stood after the last command that answers: the writer waits on it (futex)
 //                 SIZE     bytes of commands, a power of two from MIN_SIZE to MAX_SIZE
@@ -70,6 +72,10 @@ export class RingReader {
   private readonly h: number;
   private readonly data: number;
   private tail: number;
+  /** HEAD as last read: next() reads it again only once it has read up to it. */
+  private head: number;
+  /** TAIL as last told the writer (done()): next() tells it again every eighth of the ring, so that it writes on meanwhile. */
+  private told: number;
   /** What next() gives: the same object each time (a command a second is not allocated for). */
   private readonly command: Command = { op: 0, at: 0, words: 0 };
 
@@ -87,6 +93,8 @@ export class RingReader {
     this.size = size;
     this.data = this.h + HEADER_BYTES / 4;
     this.tail = this.i32[this.h + TAIL] >>> 0;
+    this.head = this.tail;
+    this.told = this.tail;
   }
 
   /** Words of commands written and not read yet. */
@@ -96,10 +104,15 @@ export class RingReader {
 
   /** The next command, if one was written (PADs are skipped), until next() is called again; RingError for one that makes no sense. */
   next(): Command | null {
+    // The command before is done with: the room of a long batch goes back to the writer as it is read, not at its end.
+    if ((this.tail - this.told) >>> 0 >= this.size >>> 3) this.done();
     for (;;) {
-      const head = Atomics.load(this.i32, this.h + HEAD) >>> 0;
-      const avail = (head - this.tail) >>> 0;
-      if (avail === 0) return null;
+      let avail = (this.head - this.tail) >>> 0;
+      if (avail === 0) {
+        this.head = Atomics.load(this.i32, this.h + HEAD) >>> 0;
+        avail = (this.head - this.tail) >>> 0;
+        if (avail === 0) return null;
+      }
       if (avail % 4 || avail > this.size) throw new RingError(`the ring's head is ${avail} bytes ahead of its tail`);
       const off = this.tail & (this.size - 1);
       const header = this.i32[this.data + off / 4];
@@ -126,6 +139,7 @@ export class RingReader {
 
   /** The writer may use the room of what was read; wakes it if it waits for room. */
   done(): void {
+    this.told = this.tail;
     if ((Atomics.load(this.i32, this.h + TAIL) >>> 0) === this.tail) return;
     Atomics.store(this.i32, this.h + TAIL, this.tail | 0);
     Atomics.notify(this.i32, this.h + TAIL);

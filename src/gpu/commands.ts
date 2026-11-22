@@ -14,6 +14,9 @@
 // `answers`: the process waits for the worker to carry it out (it answers in RESULT, or writes to the process's memory).
 // `data`: after the arguments, how its data goes (DATA_*): none; inline, its length in bytes and then the bytes,
 // padded; or by pointer, the pointer and the length, and then the command answers (once the worker has read it).
+// A command of words alone (no data, no answer) is carried out by src/gpu/dispatch.ts, which tools/gen-gles.mjs
+// writes from this list too: WebGL's function of its name, with its names made objects; `special`: the method of
+// GlesContext (gles.ts) of its name instead, with its words as numbers (it does more than call WebGL's function).
 
 export interface CommandSpec {
   op: number;
@@ -22,11 +25,16 @@ export interface CommandSpec {
   c?: string;
   answers?: boolean;
   data?: boolean;
+  special?: boolean;
 }
 
 const cmd = (op: number, name: string, args: string, c?: string, answers?: boolean): CommandSpec => ({ op, name, args, ...(c ? { c } : {}), ...(answers ? { answers } : {}) });
 /** A command with data after its arguments. */
 const withData = (op: number, name: string, args: string, answers?: boolean): CommandSpec => ({ ...cmd(op, name, args, undefined, answers), data: true });
+/** A command of words that a method of GlesContext carries out. */
+const special = (op: number, name: string, args: string, c?: string): CommandSpec => ({ ...cmd(op, name, args, c), special: true });
+/** Whether dispatch.ts carries command `c` out: words alone, no data, no answer. */
+export const isPlain = (c: CommandSpec): boolean => !c.data && !c.answers;
 
 /** EGL and the worker's own: contexts, surfaces, frames. */
 export const CONTROL: CommandSpec[] = [
@@ -69,7 +77,7 @@ export const GLES: CommandSpec[] = [
   cmd(65, 'glAttachShader', 'PS', 'GLuint program, GLuint shader'),
   withData(66, 'glBindAttribLocation', 'Pu'), // the name
   cmd(67, 'glBindBuffer', 'uB'),
-  cmd(68, 'glBindFramebuffer', 'uF', 'GLenum target, GLuint framebuffer'),
+  special(68, 'glBindFramebuffer', 'uF', 'GLenum target, GLuint framebuffer'),
   cmd(69, 'glBindRenderbuffer', 'uR', 'GLenum target, GLuint renderbuffer'),
   cmd(70, 'glBindTexture', 'uT', 'GLenum target, GLuint texture'),
   cmd(71, 'glBlendColor', 'ffff', 'GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha'),
@@ -90,15 +98,15 @@ export const GLES: CommandSpec[] = [
   withData(86, 'glCompressedTexSubImage2D', 'uiiiiiu'),
   cmd(87, 'glCopyTexImage2D', 'uiuiiiii', 'GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border'),
   cmd(88, 'glCopyTexSubImage2D', 'uiiiiiii', 'GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height'),
-  cmd(89, 'glCreateProgram', 'P'),
-  cmd(90, 'glCreateShader', 'Su'),
+  special(89, 'glCreateProgram', 'P'),
+  special(90, 'glCreateShader', 'Su'),
   cmd(91, 'glCullFace', 'u', 'GLenum mode'),
   // The names: one command for each kind of object.
   withData(92, 'glDeleteBuffers', ''),
   withData(93, 'glDeleteFramebuffers', ''),
-  cmd(94, 'glDeleteProgram', 'P', 'GLuint program'),
+  special(94, 'glDeleteProgram', 'P', 'GLuint program'),
   withData(95, 'glDeleteRenderbuffers', ''),
-  cmd(96, 'glDeleteShader', 'S', 'GLuint shader'),
+  special(96, 'glDeleteShader', 'S', 'GLuint shader'),
   withData(97, 'glDeleteTextures', ''),
   cmd(98, 'glDepthFunc', 'u', 'GLenum func'),
   cmd(99, 'glDepthMask', 'z', 'GLboolean flag'),
@@ -112,8 +120,8 @@ export const GLES: CommandSpec[] = [
   cmd(106, 'glEnable', 'u', 'GLenum cap'),
   cmd(107, 'glEnableVertexAttribArray', 'u'),
   cmd(108, 'glFlush', ''),
-  cmd(109, 'glFramebufferRenderbuffer', 'uuuR', 'GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer'),
-  cmd(110, 'glFramebufferTexture2D', 'uuuTi', 'GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level'),
+  special(109, 'glFramebufferRenderbuffer', 'uuuR', 'GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer'),
+  special(110, 'glFramebufferTexture2D', 'uuuTi', 'GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level'),
   cmd(111, 'glFrontFace', 'u', 'GLenum mode'),
   cmd(112, 'glGenerateMipmap', 'u', 'GLenum target'),
   // (program, index, room for the name, pointer to its length, to the size, to the type, to the name): answers whether there is one.
@@ -146,7 +154,7 @@ export const GLES: CommandSpec[] = [
   // (IS_*, name): answers whether it names one.
   cmd(133, 'glIs', 'ii', undefined, true),
   cmd(134, 'glLineWidth', 'f', 'GLfloat width'),
-  cmd(135, 'glLinkProgram', 'P', 'GLuint program'),
+  special(135, 'glLinkProgram', 'P', 'GLuint program'),
   cmd(136, 'glPixelStorei', 'ui'),
   cmd(137, 'glPolygonOffset', 'ff', 'GLfloat factor, GLfloat units'),
   // (x, y, width, height, format, type, pointer, bytes)
@@ -176,7 +184,7 @@ export const GLES: CommandSpec[] = [
   cmd(160, 'glUniform4i', 'Liiii', 'GLint location, GLint v0, GLint v1, GLint v2, GLint v3'),
   // (kind: UNIFORM_KINDS' index, location, count, transpose) + the values
   withData(161, 'glUniformv', 'iLiz'),
-  cmd(162, 'glUseProgram', 'P', 'GLuint program'),
+  special(162, 'glUseProgram', 'P', 'GLuint program'),
   cmd(163, 'glValidateProgram', 'P', 'GLuint program'),
   cmd(164, 'glVertexAttrib4f', 'uffff'),
   // (index, size, type, normalized, stride, offset in the array buffer)
@@ -189,7 +197,7 @@ export const GLES: CommandSpec[] = [
   withData(195, 'glDrawElementsInstanced', 'uiuii'),
   cmd(196, 'glVertexAttribDivisor', 'uu', 'GLuint index, GLuint divisor'),
   withData(197, 'glDrawBuffers', ''),
-  cmd(198, 'glReadBuffer', 'u', 'GLenum src'),
+  special(198, 'glReadBuffer', 'u', 'GLenum src'),
   cmd(199, 'glBlitFramebuffer', 'iiiiiiiiuu', 'GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter'),
   cmd(200, 'glRenderbufferStorageMultisample', 'uiuii', 'GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height'),
   cmd(201, 'glTexStorage2D', 'uiuii', 'GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height'),

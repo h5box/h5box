@@ -31,9 +31,11 @@ import {
   STRING_VENDOR,
   STRING_VERSION,
   UNIFORM_KINDS,
+  isPlain,
   type CommandSpec,
 } from './commands.ts';
-import type { Command, RingReader } from './ring.ts';
+import { dispatch } from './dispatch.ts';
+import { RingError, type Command, type RingReader } from './ring.ts';
 
 /** The process's memory, as the worker reads and writes it: a view of [ptr, ptr + len), taken again if it grew; null if it is not all there. */
 export interface ProcessMemory {
@@ -121,16 +123,12 @@ const MAX_WARNINGS = 32;
 
 type Kind = 'B' | 'T' | 'P' | 'S' | 'F' | 'R' | 'V';
 type GlObject = WebGLBuffer | WebGLTexture | WebGLProgram | WebGLShader | WebGLFramebuffer | WebGLRenderbuffer | WebGLVertexArrayObject;
-const KINDS: Kind[] = ['B', 'T', 'P', 'S', 'F', 'R', 'V'];
 
 /** A program's uniform locations as the process knows them: numbers from 1, given as glGetUniformLocation asks. */
 interface Locations {
   list: (WebGLUniformLocation | null)[];
   byName: Map<string, number>;
 }
-
-/** The WebGL method an all-word command calls, where it is not its GL name without "gl" (and lower case first). */
-const METHODS: Record<string, string> = { glClearDepthf: 'clearDepth', glDepthRangef: 'depthRange' };
 
 /** How many bytes a pixel of `format` and `type` has (WebGL 2's unpacked formats). */
 function pixelBytes(format: number, type: number): number {
@@ -217,11 +215,12 @@ export class GlesContext {
   readonly gl: WebGL2RenderingContext;
   /** The error GL reports next that this side found (WebGL's own come after it). */
   private error = GL_NO_ERROR;
-  private readonly objects = new Map<Kind, Map<number, GlObject>>(KINDS.map((k) => [k, new Map()]));
+  private readonly objects: Record<Kind, Map<number, GlObject>> = { B: new Map(), T: new Map(), P: new Map(), S: new Map(), F: new Map(), R: new Map(), V: new Map() };
   private readonly names = new WeakMap<GlObject, number>();
   private readonly locations = new Map<number, Locations>();
-  /** The program in use (glUseProgram): its locations are the ones glUniform* name. */
+  /** The program in use (glUseProgram), and its locations: the ones glUniform* name. */
   private program = 0;
+  private uniforms: (WebGLUniformLocation | null)[] = [];
   /** Buffers of the worker's for client arrays, by attribute; and for client indices. */
   private readonly clientArrays = new Map<number, WebGLBuffer>();
   private indices: WebGLBuffer | null = null;
@@ -261,9 +260,10 @@ export class GlesContext {
   /** The WebGL object named `name` of `kind`: made at first use for those GL makes when bound; null for 0 or none. */
   object(kind: Kind, name: number): GlObject | null {
     if (name === 0) return null;
-    const map = this.objects.get(kind)!;
+    const map = this.objects[kind];
     let o = map.get(name);
-    if (!o && (kind === 'B' || kind === 'T' || kind === 'F' || kind === 'R' || kind === 'V')) {
+    if (o) return o;
+    if (kind === 'B' || kind === 'T' || kind === 'F' || kind === 'R' || kind === 'V') {
       const gl = this.gl;
       o = (kind === 'B' ? gl.createBuffer() : kind === 'T' ? gl.createTexture() : kind === 'F' ? gl.createFramebuffer() : kind === 'R' ? gl.createRenderbuffer() : gl.createVertexArray()) ?? undefined;
       if (o) {
@@ -277,13 +277,13 @@ export class GlesContext {
   /** A program or shader the process named: GL_INVALID_VALUE (and null) for a name of none. */
   made(kind: 'P' | 'S', name: number): WebGLProgram | WebGLShader | null | undefined {
     if (name === 0) return null;
-    const o = this.objects.get(kind)!.get(name);
+    const o = this.objects[kind].get(name);
     if (!o) this.fail(GL_INVALID_VALUE, `no ${kind === 'P' ? 'program' : 'shader'} ${name}`);
     return o;
   }
 
   forget(kind: Kind, name: number): GlObject | undefined {
-    const map = this.objects.get(kind)!;
+    const map = this.objects[kind];
     const o = map.get(name);
     map.delete(name);
     return o;
@@ -292,7 +292,7 @@ export class GlesContext {
   /** The WebGL location of the process's `location` in the program in use; null for -1 and for none. */
   location(location: number, program = this.program): WebGLUniformLocation | null {
     if (location === -1) return null;
-    const l = this.locations.get(program)?.list[location - 1];
+    const l = (program === this.program ? this.uniforms : this.locations.get(program)?.list)?.[location - 1];
     if (!l) this.fail(GL_INVALID_OPERATION, `no uniform location ${location} in program ${program}`);
     return l ?? null;
   }
@@ -423,14 +423,48 @@ export class GlesContext {
     }
   }
 
-  /** The program's uniform locations, made when it is linked. */
+  /** The program's uniform locations, made when it is made. */
   private linked(name: number): void {
-    this.locations.set(name, { list: [], byName: new Map() });
+    const t: Locations = { list: [], byName: new Map() };
+    this.locations.set(name, t);
+    if (name === this.program) this.uniforms = t.list;
   }
 
   /**
-   * Carries out GL command `c` of ring `r` (already past it: an answer goes at the tail). Commands that answer always
-   * do, with what there is, also when they fail.
+   * Carries out the GL commands that come next in ring `r`, in order, until one that is not GL's (returned, not read
+   * past: the session's) or none is written (null). The worker's time goes into this loop: a command of words alone
+   * is one call of dispatch(); one that WebGL throws on (an argument of the wrong kind) is GL_INVALID_VALUE, and the
+   * loop goes on.
+   */
+  serve(r: RingReader, mem: ProcessMemory): Command | null {
+    const gl = this.gl;
+    const { i32, f32 } = r;
+    for (;;) {
+      let c: Command | null = null;
+      try {
+        for (c = r.next(); c !== null; c = r.next()) {
+          const op = c.op;
+          const n = PLAIN_WORDS[op];
+          if (n >= 0) {
+            r.advance(c);
+            if (c.words < n) this.fail(GL_INVALID_OPERATION, `a command of op ${op} and ${c.words} words`);
+            else dispatch(this, gl, op, i32, f32, c.at);
+          } else if (isGl(op) && COMMANDS[op]) {
+            r.advance(c);
+            this.run(c, r, mem);
+          } else return c;
+        }
+        return null;
+      } catch (err) {
+        if (err instanceof RingError) throw err;
+        this.fail(GL_INVALID_VALUE, `${COMMANDS[c!.op]!.name}: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  }
+
+  /**
+   * Carries out GL command `c` of ring `r` that has data or answers (already past it: an answer goes at the tail).
+   * Commands that answer always do, with what there is, also when they fail.
    */
   run(c: Command, r: RingReader, mem: ProcessMemory): void {
     const h = HANDLERS[c.op];
@@ -456,9 +490,58 @@ export class GlesContext {
   /** The command's arguments, one object for all (run() is never re-entered). */
   private readonly args = new Args();
 
-  /** The program in use (for its uniforms' locations). */
-  use(program: number): void {
-    this.program = program;
+  // --- the commands of words that do more than call WebGL (CommandSpec.special; dispatch.ts calls them) ----------
+
+  glCreateProgram(name: number): void {
+    this.create('P', name, this.gl.createProgram());
+  }
+
+  glCreateShader(name: number, type: number): void {
+    this.create('S', name, this.gl.createShader(type));
+  }
+
+  glDeleteProgram(name: number): void {
+    const o = this.forget('P', name);
+    if (o) this.gl.deleteProgram(o);
+  }
+
+  glDeleteShader(name: number): void {
+    const o = this.forget('S', name);
+    if (o) this.gl.deleteShader(o);
+  }
+
+  glLinkProgram(name: number): void {
+    const p = this.made('P', name);
+    if (!p) return;
+    this.gl.linkProgram(p);
+    this.relinked(name);
+  }
+
+  glUseProgram(name: number): void {
+    const p = this.made('P', name);
+    if (p === undefined) return;
+    this.gl.useProgram(p);
+    this.program = name;
+    this.uniforms = this.locations.get(name)?.list ?? [];
+  }
+
+  // The default framebuffer is the worker's (size()): name 0 binds it, and its buffers' names are an FBO's.
+  glBindFramebuffer(target: number, name: number): void {
+    this.gl.bindFramebuffer(target, this.object('F', name) ?? this.defaultFramebuffer);
+  }
+
+  glReadBuffer(src: number): void {
+    this.gl.readBuffer(src === GL_BACK && this.boundDefault(GL_READ_FRAMEBUFFER) ? GL_COLOR_ATTACHMENT0 : src);
+  }
+
+  glFramebufferTexture2D(target: number, attachment: number, textarget: number, texture: number, level: number): void {
+    if (this.boundDefault(target)) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
+    this.gl.framebufferTexture2D(target, attachment, textarget, this.object('T', texture), level);
+  }
+
+  glFramebufferRenderbuffer(target: number, attachment: number, renderbuffertarget: number, renderbuffer: number): void {
+    if (this.boundDefault(target)) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
+    this.gl.framebufferRenderbuffer(target, attachment, renderbuffertarget, this.object('R', renderbuffer));
   }
 
   // --- the default framebuffer ---------------------------------------------------------------------
@@ -550,13 +633,13 @@ export class GlesContext {
 
   /** The object of `kind` named `name`, if there is one (none is made). */
   named(kind: Kind, name: number): GlObject | undefined {
-    return this.objects.get(kind)!.get(name);
+    return this.objects[kind].get(name);
   }
 
   /** Program or shader `name` is `o` (glCreateProgram, glCreateShader). */
   create(kind: 'P' | 'S', name: number, o: GlObject | null): void {
     if (!o) return this.fail(GL_OUT_OF_MEMORY, 'WebGL made no object');
-    this.objects.get(kind)!.set(name, o);
+    this.objects[kind].set(name, o);
     this.names.set(o, name);
     if (kind === 'P') this.linked(name);
   }
@@ -580,7 +663,7 @@ export class GlesContext {
   relinked(p: number): void {
     const t = this.locations.get(p);
     if (!t) return;
-    t.list = t.list.map(() => null);
+    t.list.fill(null);
     t.byName.clear();
   }
 
@@ -651,9 +734,6 @@ const SPECIAL: Record<string, Special> = {
     const name = this.text(a, 2, r, c, mem);
     if (p && name !== undefined) this.gl.bindAttribLocation(p, a.u(1), name);
   },
-  glBindBuffer(a) {
-    this.gl.bindBuffer(a.u(0), this.object('B', a.u(1)));
-  },
   glBufferData(a, r, c, mem) {
     const d = this.data(a, 3, r, c, mem);
     if (d === undefined) return;
@@ -675,37 +755,11 @@ const SPECIAL: Record<string, Special> = {
     const d = this.data(a, 7, r, c, mem);
     if (d?.bytes) this.gl.compressedTexSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), d.bytes);
   },
-  glCreateProgram(a) {
-    this.create('P', a.u(0), this.gl.createProgram());
-  },
-  glCreateShader(a) {
-    this.create('S', a.u(0), this.gl.createShader(a.u(1)));
-  },
   glDeleteBuffers: deleter('B', 'deleteBuffer'),
   glDeleteFramebuffers: deleter('F', 'deleteFramebuffer'),
   glDeleteRenderbuffers: deleter('R', 'deleteRenderbuffer'),
   glDeleteTextures: deleter('T', 'deleteTexture'),
   glDeleteVertexArrays: deleter('V', 'deleteVertexArray'),
-  glDeleteProgram(a) {
-    const o = this.forget('P', a.u(0));
-    if (o) this.gl.deleteProgram(o);
-  },
-  glDeleteShader(a) {
-    const o = this.forget('S', a.u(0));
-    if (o) this.gl.deleteShader(o);
-  },
-  glDisableVertexAttribArray(a) {
-    this.gl.disableVertexAttribArray(a.u(0));
-  },
-  glEnableVertexAttribArray(a) {
-    this.gl.enableVertexAttribArray(a.u(0));
-  },
-  glDrawArrays(a) {
-    this.gl.drawArrays(a.u(0), a.i(1), a.i(2));
-  },
-  glDrawArraysInstanced(a) {
-    this.gl.drawArraysInstanced(a.u(0), a.i(1), a.i(2), a.i(3));
-  },
   glDrawElements(a, r, c, mem) {
     withIndices.call(this, a, 4, 3, r, c, mem, (offset) => this.gl.drawElements(a.u(0), a.i(1), a.u(2), offset));
   },
@@ -716,9 +770,6 @@ const SPECIAL: Record<string, Special> = {
   },
   glDrawRangeElements(a, r, c, mem) {
     withIndices.call(this, a, 6, 5, r, c, mem, (offset) => this.gl.drawRangeElements(a.u(0), a.u(1), a.u(2), a.i(3), a.u(4), offset));
-  },
-  glFlush() {
-    this.gl.flush();
   },
   glGetActiveAttrib(a, _r, _c, mem) {
     return active.call(this, a, mem, 'attrib');
@@ -838,15 +889,6 @@ const SPECIAL: Record<string, Special> = {
     };
     return [is[a.i(0)](o) ? 1 : 0];
   },
-  glLinkProgram(a) {
-    const p = this.made('P', a.u(0));
-    if (!p) return;
-    this.gl.linkProgram(p);
-    this.relinked(a.u(0));
-  },
-  glPixelStorei(a) {
-    this.gl.pixelStorei(a.u(0), a.i(1));
-  },
   glReadPixels(a, _r, _c, mem) {
     const out = mem.bytes(a.u(6), a.u(7));
     if (!out) {
@@ -877,34 +919,11 @@ const SPECIAL: Record<string, Special> = {
     this.gl.texSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, typed(type, d.bytes));
   },
   glUniformv(a, r, c, mem) {
-    const kind = UNIFORM_KINDS[a.i(0)];
+    const kind = a.i(0);
     const d = this.data(a, 4, r, c, mem);
-    if (!kind || !d?.bytes) return;
+    if (!(kind >= 0 && kind < UNIFORM_KINDS.length) || !d?.bytes) return;
     const loc = this.location(a.i(1));
-    if (!loc) return;
-    const copy = d.bytes.slice();
-    const words = kind.endsWith('ui') ? new Uint32Array(copy.buffer) : kind.endsWith('i') ? new Int32Array(copy.buffer) : new Float32Array(copy.buffer);
-    const gl = this.gl as unknown as Record<string, (...x: unknown[]) => void>;
-    if (kind.startsWith('Matrix')) gl[`uniform${kind}v`].call(this.gl, loc, a.i(3) !== 0, words);
-    else gl[`uniform${kind}v`].call(this.gl, loc, words);
-  },
-  glVertexAttrib4f(a) {
-    this.gl.vertexAttrib4f(a.u(0), a.f(1), a.f(2), a.f(3), a.f(4));
-  },
-  glVertexAttribPointer(a) {
-    this.gl.vertexAttribPointer(a.u(0), a.i(1), a.u(2), a.i(3) !== 0, a.i(4), a.i(5));
-  },
-  glVertexAttribIPointer(a) {
-    this.gl.vertexAttribIPointer(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4));
-  },
-  glBindVertexArray(a) {
-    this.gl.bindVertexArray(this.object('V', a.u(0)));
-  },
-  glBindBufferBase(a) {
-    this.gl.bindBufferBase(a.u(0), a.u(1), this.object('B', a.u(2)));
-  },
-  glBindBufferRange(a) {
-    this.gl.bindBufferRange(a.u(0), a.u(1), this.object('B', a.u(2)), a.i(3), a.i(4));
+    if (loc) uniformv(this.gl, kind, loc, a.i(3) !== 0, d.bytes);
   },
   glClearBufferfv(a, r, c, mem) {
     const d = this.data(a, 2, r, c, mem);
@@ -939,20 +958,6 @@ const SPECIAL: Record<string, Special> = {
     if (bytes.byteLength + 1 <= a.i(2)) this.putText(mem, s, a.i(2), 0, a.u(1));
     return [bytes.byteLength];
   },
-  glUseProgram(a) {
-    const p = this.made('P', a.u(0));
-    if (p === undefined) return;
-    this.gl.useProgram(p);
-    this.use(a.u(0));
-  },
-  // The default framebuffer is the worker's (GlesContext.size): name 0 binds it, and its buffers' names are an FBO's.
-  glBindFramebuffer(a) {
-    this.gl.bindFramebuffer(a.u(0), this.object('F', a.u(1)) ?? this.defaultFramebuffer);
-  },
-  glReadBuffer(a) {
-    const src = a.u(0);
-    this.gl.readBuffer(src === GL_BACK && this.boundDefault(GL_READ_FRAMEBUFFER) ? GL_COLOR_ATTACHMENT0 : src);
-  },
   glDrawBuffers(a, r, c, mem) {
     const d = this.data(a, 0, r, c, mem);
     if (!d?.bytes) return;
@@ -966,64 +971,58 @@ const SPECIAL: Record<string, Special> = {
     const of = this.boundDefault(target) ? DEFAULT_ATTACHMENTS : null;
     this.gl.invalidateFramebuffer(target, Array.from(new Uint32Array(d.bytes.slice().buffer), (x) => of?.[x] ?? x));
   },
-  glFramebufferTexture2D(a) {
-    if (this.boundDefault(a.u(0))) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
-    this.gl.framebufferTexture2D(a.u(0), a.u(1), a.u(2), this.object('T', a.u(3)), a.i(4));
-  },
-  glFramebufferRenderbuffer(a) {
-    if (this.boundDefault(a.u(0))) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
-    this.gl.framebufferRenderbuffer(a.u(0), a.u(1), a.u(2), this.object('R', a.u(3)));
-  },
 };
 
-/** A command's handler: its own (SPECIAL), or the WebGL call of its name with its arguments decoded (all words). */
+/** A command's handler of SPECIAL. */
 interface Handler {
   spec: CommandSpec;
   run: Special;
 }
 
-/** How plain() reads an argument that names something (CommandSpec.args); undefined is a program or shader that is none. */
-type ArgReader = (ctx: GlesContext, a: Args, n: number) => unknown;
-const READERS: Record<string, ArgReader> = {
-  L: (ctx, a, n) => ctx.location(a.i(n)),
-  P: (ctx, a, n) => ctx.made('P', a.u(n)),
-  S: (ctx, a, n) => ctx.made('S', a.u(n)),
-};
+/** The handlers of the GL commands with data or an answer, by op, and of the worker's own that need its GL. */
+const HANDLERS: readonly (Handler | undefined)[] = COMMANDS.filter((s): s is CommandSpec => !!s && ((isGl(s.op) && !isPlain(s)) || s.name === 'h5ClientArray' || s.name === 'h5String')).reduce<Handler[]>((t, spec) => {
+  if (!SPECIAL[spec.name]) throw new Error(`gles.ts: no handler for ${spec.name}`);
+  t[spec.op] = { spec, run: SPECIAL[spec.name] };
+  return t;
+}, []);
+/** By op: how many argument words a command that dispatch() carries out has; -1 (or nothing) for the rest. */
+const PLAIN_WORDS = COMMANDS.reduce((t, s) => (s && isGl(s.op) && isPlain(s) ? ((t[s.op] = s.args.length), t) : t), new Int8Array(COMMANDS.length).fill(-1));
 
-function plain(spec: CommandSpec): Special {
-  const method = METHODS[spec.name] ?? spec.name[2].toLowerCase() + spec.name.slice(3);
-  const codes = [...spec.args];
-  const n = codes.length;
-  const readers = codes.map((code): ArgReader => READERS[code] ?? ((ctx, a, i) => ctx.object(code as Kind, a.u(i))));
-  // One array for all calls: run() is never re-entered, and WebGL keeps none.
-  const args: unknown[] = new Array(n);
-  return function (a) {
-    // Words, read here (most commands have only these: the worker's time goes into this loop).
-    const { i32, f32 } = a.r;
-    const at = a.c.at;
-    for (let i = 0; i < n; i++) {
-      const code = codes[i];
-      let v: unknown;
-      if (code === 'f') v = f32[at + i];
-      else if (code === 'i') v = i32[at + i];
-      else if (code === 'u') v = i32[at + i] >>> 0;
-      else if (code === 'z') v = i32[at + i] !== 0;
-      else {
-        v = readers[i](this, a, i);
-        // A program or shader named that is none: the call is not made (GL_INVALID_VALUE is recorded).
-        if (v === undefined) return;
-      }
-      args[i] = v;
-    }
-    const f = (this.gl as unknown as Record<string, (...x: unknown[]) => void>)[method];
-    if (typeof f !== 'function') return this.fail(GL_INVALID_OPERATION, `${spec.name} is not there in this WebGL`);
-    f.apply(this.gl, args);
-  };
+/** glUniform*v of UNIFORM_KINDS' `kind`, the values in `bytes` (a view where they are aligned). */
+function uniformv(gl: WebGL2RenderingContext, kind: number, loc: WebGLUniformLocation, transpose: boolean, bytes: Uint8Array): void {
+  switch (kind) {
+    case 0:
+      return gl.uniform1fv(loc, typed(GL_FLOAT, bytes) as Float32Array);
+    case 1:
+      return gl.uniform2fv(loc, typed(GL_FLOAT, bytes) as Float32Array);
+    case 2:
+      return gl.uniform3fv(loc, typed(GL_FLOAT, bytes) as Float32Array);
+    case 3:
+      return gl.uniform4fv(loc, typed(GL_FLOAT, bytes) as Float32Array);
+    case 4:
+      return gl.uniform1iv(loc, typed(GL_INT, bytes) as Int32Array);
+    case 5:
+      return gl.uniform2iv(loc, typed(GL_INT, bytes) as Int32Array);
+    case 6:
+      return gl.uniform3iv(loc, typed(GL_INT, bytes) as Int32Array);
+    case 7:
+      return gl.uniform4iv(loc, typed(GL_INT, bytes) as Int32Array);
+    case 8:
+      return gl.uniformMatrix2fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 9:
+      return gl.uniformMatrix3fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 10:
+      return gl.uniformMatrix4fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 11:
+      return gl.uniform1uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
+    case 12:
+      return gl.uniform2uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
+    case 13:
+      return gl.uniform3uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
+    case 14:
+      return gl.uniform4uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
+  }
 }
-
-/** The handlers of the commands a context carries out, by op: GL's, and the worker's own that need its GL. */
-const HANDLERS: readonly (Handler | undefined)[] = COMMANDS.filter((s): s is CommandSpec => !!s && (isGl(s.op) || s.name === 'h5ClientArray' || s.name === 'h5String'))
-  .reduce<Handler[]>((t, spec) => ((t[spec.op] = { spec, run: SPECIAL[spec.name] ?? plain(spec) }), t), []);
 
 /** glGetActiveAttrib, glGetActiveUniform: (program, index, room, length, size, type, name pointers). */
 function active(this: GlesContext, a: Args, mem: ProcessMemory, what: 'attrib' | 'uniform'): number[] {

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { generate, OUT } from '../../tools/gen-gles.mjs';
+import { DISPATCH, generate, generateDispatch, OUT } from '../../tools/gen-gles.mjs';
 import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
 import { GL_CONTEXT_LOST, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_NO_ERROR, GlesContext, type ProcessMemory } from '../../src/gpu/gles.ts';
 import { BELL, HEAD, loseRing, MAGIC, REPLY, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, TAIL } from '../../src/gpu/ring.ts';
@@ -77,6 +77,20 @@ describe('gpu: the command ring', () => {
     assert.equal(sum, (999 * 1000) / 2);
     // The head went round the ring several times; commands never straddle its end.
     assert.ok((Atomics.load(w.i32, (1024 >> 2) + HEAD) >>> 0) > 4 * RING);
+  });
+
+  it('gives a long batch\'s room back to the writer as it is read (every eighth of the ring), not only at its end', () => {
+    const { w, r } = ring();
+    while (w.put(OPS.glUniform4f, [1, 0, 0, 0, 0], undefined, [], false));
+    const tail = () => Atomics.load(w.i32, (1024 >> 2) + TAIL) >>> 0;
+    let read = 0;
+    for (let c = r.next(); c && read * 24 < RING / 8; c = r.next()) {
+      r.advance(c);
+      read++;
+    }
+    // The room of the commands read before the last next() (the one it gave is not done with yet).
+    assert.equal(tail(), read * 24);
+    assert.ok(w.put(OPS.glFlush, [], undefined, [], false), 'the writer has room while the batch is read');
   });
 
   it('says when it is full, refuses a command longer than itself', () => {
@@ -150,8 +164,9 @@ describe('gpu: the command ring', () => {
 });
 
 describe('gpu: the C half of the command list', () => {
-  it('tools/toolchain/gles/commands.h is what tools/gen-gles.mjs writes', () => {
+  it('tools/toolchain/gles/commands.h and src/gpu/dispatch.ts are what tools/gen-gles.mjs writes', () => {
     assert.equal(fs.readFileSync(OUT, 'utf8'), generate(), 'run: node tools/gen-gles.mjs');
+    assert.equal(fs.readFileSync(DISPATCH, 'utf8'), generateDispatch(), 'run: node tools/gen-gles.mjs');
   });
 
   it('gives each op once, the worker\'s below GL\'s', () => {
@@ -254,9 +269,7 @@ function runOne(ctx: GlesContext, name: string, args: number[] = [], opts: { flo
     bytes = opts.data;
   } else if (opts.byPointer !== undefined) extra = [DATA_POINTER, opts.byPointer, opts.size ?? 0];
   w.put(op, [...args, ...extra], bytes, opts.floats ?? []);
-  const c = r.next()!;
-  r.advance(c);
-  ctx.run(c, r, mem);
+  assert.equal(ctx.serve(r, mem), null, 'the context carries out the GL command and stops at the end');
   return { buffer, mem, r, result: Array.from(new Int32Array(buffer, 1024 + RESULT * 4, 8)), answered: Atomics.load(r.i32, (1024 >> 2) + REPLY) === Atomics.load(r.i32, (1024 >> 2) + HEAD) };
 }
 
@@ -319,9 +332,7 @@ describe('gpu: OpenGL ES on WebGL', () => {
     const { buffer, mem, w, r } = ring();
     new Uint8Array(buffer).set([5, 6, 7], 200000);
     w.put(OPS.glBufferSubData, [0x8892, 8, DATA_POINTER, 200000, 3]);
-    const c = r.next()!;
-    r.advance(c);
-    ctx.run(c, r, mem);
+    ctx.serve(r, mem);
     assert.deepEqual(Array.from(calls[1][1][2] as Uint8Array), [5, 6, 7]);
     assert.equal(Atomics.load(r.i32, (1024 >> 2) + REPLY), Atomics.load(r.i32, (1024 >> 2) + HEAD));
     const out = runOne(ctx, 'glBufferSubData', [0x8892, 0], { byPointer: 2 ** 31, size: 16 });
@@ -331,9 +342,7 @@ describe('gpu: OpenGL ES on WebGL', () => {
     // Inline data said to be longer than the command.
     const { buffer: b2, mem: m2, w: w2, r: r2 } = ring();
     w2.put(OPS.glBufferSubData, [0x8892, 0, DATA_INLINE, 400], new Uint8Array(4));
-    const c2 = r2.next()!;
-    r2.advance(c2);
-    ctx.run(c2, r2, m2);
+    ctx.serve(r2, m2);
     assert.ok(b2);
     assert.equal(calls.length, 2);
     assert.equal(runOne(ctx, 'glGetError').result[0], GL_INVALID_VALUE);

@@ -105,21 +105,17 @@ export class GpuSession {
   serve(ring: Ring): boolean {
     const r = ring.reader;
     try {
-      for (let c = r.next(); c; c = r.next()) {
-        // Most commands are GL's, for the current context: straight to it (the worker's time goes into this loop).
-        const gles = isGl(c.op) && COMMANDS[c.op] ? ring.context?.gles : null;
-        if (gles) {
-          r.advance(c);
-          gles.run(c, r, this.mem);
-          continue;
-        }
+      for (;;) {
+        // Most commands are GL's, for the current context: it carries them out up to the next of the worker's own.
+        const gles = ring.context?.gles;
+        const c = gles ? gles.serve(r, this.mem) : r.next();
+        if (!c) return true;
         if (this.mustWait(ring, c)) return false;
         r.advance(c);
         this.run(ring, c);
         // A frame swapped: the browser shows it once the worker's task ends, so the next one waits for another.
         if (!this.rings.has(r.base) || c.op === OPS.h5Swap) return true;
       }
-      return true;
     } catch (err) {
       if (!(err instanceof RingError)) throw err;
       this.dropRing(ring, err.message);
