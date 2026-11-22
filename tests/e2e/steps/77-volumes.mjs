@@ -148,6 +148,13 @@ export default async function ({ page, step, skip, assert, root }) {
       assert.deepEqual([r.got, r.out], ['ok', 'last\n']);
       console.log(`     EBUSY after ${busy.ms.toFixed(0)} ms (the lock is waited for 3 s); mounted ${r.ms.toFixed(0)} ms after the first page closed`);
     });
+    // What the three steps leave for the rest, when they are skipped: this page's box, the volume at /root.
+    if (!busybox) {
+      await p.evaluate(async () => {
+        window.vbox = await window.boot();
+        await window.vbox.mount('/root', window.vol.source('vol-e2e-home', 'e2e-home'));
+      });
+    }
 
     await step('volumes: once unmount() has resolved, another page mounts the key at once and has what was just written', async () => {
       const q = await open(await context.newPage());
