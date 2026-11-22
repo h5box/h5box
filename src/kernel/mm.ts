@@ -48,6 +48,15 @@ const pageUp = (n: number): number => (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 /** The address spaces (processes) with shared mappings of each file. */
 const sharers = new Map<Inode, Set<Mm>>();
 
+/** A live shared mapping of a file: `len` bytes from `offset` of the file, at `addr` in `memory`. */
+export interface SharedView {
+  memory: WebAssembly.Memory;
+  addr: number;
+  len: number;
+  offset: number;
+  writable: boolean;
+}
+
 export class Mm {
   readonly memory: WebAssembly.Memory;
   /** Start of the mmap area (the program's initial memory size). */
@@ -383,6 +392,16 @@ export class Mm {
   /** Writes back what changed in the mappings of files of `sb`: a grant to change them ends (limits.ts revoke). */
   writeBackTo(sb: SuperBlock): void {
     for (const m of this.shared) if (m.file.inode?.sb === sb) this.writeBack(m, m.addr, m.addr + m.len);
+  }
+
+  /**
+   * The shared mappings of `inode` that live processes hold, from the bookkeeping of the check in mmap(): where a
+   * process keeps its copy of the file's bytes (a writable one is newer than the file until it writes back).
+   */
+  static *sharedOf(inode: Inode): Generator<SharedView> {
+    for (const mm of sharers.get(inode) ?? []) {
+      for (const m of mm.shared) if (m.file.inode === inode) yield { memory: mm.memory, addr: m.addr, len: m.len, offset: m.offset, writable: m.writable };
+    }
   }
 
   /** The file and the offset in it that a shared file mapping maps at `addr` (named semaphores). */

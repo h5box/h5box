@@ -5,6 +5,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K } from '../../shared/kcalls.ts';
 import { ExtOpenFile } from '../fs/extfs.ts';
 import type { File } from '../fs/file.ts';
+import { writeSealed } from '../fs/memfd.ts';
 import type { Kernel } from '../kernel.ts';
 
 export function installMiscSyscalls(k: Kernel): void {
@@ -19,6 +20,7 @@ export function installMiscSyscalls(k: Kernel): void {
       file = proc.fds.get(fd);
       if (!file.readable) throw new KError(E.ACCES);
       if (flags & A.MAP_SHARED && prot & A.PROT_WRITE && !file.writable) throw new KError(E.ACCES);
+      if (flags & A.MAP_SHARED && prot & A.PROT_WRITE && writeSealed(file)) throw new KError(E.PERM);
       if (offset % A.PAGE_SIZE !== 0) throw new KError(E.INVAL);
     }
     if (!(flags & (A.MAP_SHARED | A.MAP_PRIVATE))) throw new KError(E.INVAL);

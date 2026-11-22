@@ -181,6 +181,8 @@ export const K = {
   dl_sync: 192,
   dl_drop: 193,
   // --- dynamic loading (end) ---
+  // A file in memory without a name, with seals (fcntl F_ADD_SEALS): fs/memfd.ts.
+  memfd_create: 194,
   // fstat and fstatat answered with the fields in a fixed order (an array of
   // numbers: packStat) instead of an object: no field names to encode and
   // decode, and only a plain array to allocate on either side. The object

@@ -7,6 +7,7 @@ import { E, KError } from '../../shared/errno.ts';
 import { K, packStat, type KFlock, type KStat } from '../../shared/kcalls.ts';
 import { takeStorageWork } from '../fs/extfs.ts';
 import { flock, recordLocks } from '../fs/locks.ts';
+import { addSeals, createMemfd, getSeals } from '../fs/memfd.ts';
 import type { File, Path } from '../fs/file.ts';
 import type { Inode } from '../fs/inode.ts';
 import type { Kernel } from '../kernel.ts';
@@ -68,6 +69,17 @@ export function installFsSyscalls(k: Kernel): void {
       return proc.fds.alloc(file, (flags & A.O_CLOEXEC) !== 0);
     } catch (err) {
       // Balance the reference so a failed open releases the file.
+      file.ref();
+      file.unref();
+      throw err;
+    }
+  };
+
+  h[K.memfd_create] = (task, name: string, flags: number) => {
+    const file = createMemfd(k, name, flags, task.proc.cred);
+    try {
+      return task.proc.fds.alloc(file, (flags & A.MFD_CLOEXEC) !== 0);
+    } catch (err) {
       file.ref();
       file.unref();
       throw err;
@@ -377,6 +389,11 @@ export function installFsSyscalls(k: Kernel): void {
           return size;
         }
         throw new KError(E.BADF);
+      case A.F_ADD_SEALS:
+        addSeals(file, arg);
+        return 0;
+      case A.F_GET_SEALS:
+        return getSeals(file);
       default:
         throw new KError(E.INVAL);
     }

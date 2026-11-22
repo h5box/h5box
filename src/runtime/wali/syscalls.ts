@@ -721,6 +721,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     SYS_truncate: (path, len) => n(K.truncate, str(path), len),
     SYS_ftruncate: (fd, len) => n(K.ftruncate, fd, len),
     SYS_fallocate: (fd, mode, offset, len) => n(K.fallocate, fd, mode, offset, len),
+    SYS_memfd_create: (name, flags) => n(K.memfd_create, str(name), flags >>> 0),
     SYS_fsync: (fd) => n(K.fsync, fd),
     SYS_fdatasync: (fd) => n(K.fsync, fd),
     SYS_sync: () => 0,

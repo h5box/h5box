@@ -25,6 +25,19 @@ describe('kernel gaps', () => {
     }
   });
 
+  it('makes memfd files with seals (tests/programs/memfd.c), whose bytes count until the last reference goes', async () => {
+    const t = boot();
+    try {
+      const before = { bytes: t.kernel.limits.fsUsed, files: t.kernel.limits.filesUsed };
+      const r = await t.exec(['memfd']);
+      assert.equal(r.code, 0, r.stderr + r.stdout);
+      assert.equal(r.stdout, 'memfd: ok\n');
+      assert.deepEqual({ bytes: t.kernel.limits.fsUsed, files: t.kernel.limits.filesUsed }, before);
+    } finally {
+      t.stop();
+    }
+  });
+
   it('reports the memory it was booted with: sysinfo, /proc/meminfo, free, os.sysconf, os.totalmem()', async () => {
     const plain = boot();
     try {
