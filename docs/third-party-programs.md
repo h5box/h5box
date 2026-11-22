@@ -222,12 +222,12 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `gles2-demo.wasm`（136,289 字节，sha256 `1c30d2ee6d26767e9fbdec783db51caf96713b7aa62ba4aa784d6e02d8984a82`） | h5box 的 GL 示例；静态链 h5box 的 libEGL、libGLESv2（用 Khronos 的头文件编），Wayland 1.24.0 的 libwayland-client 与 -egl（`wayland-no-ffi.patch`），由 wayland-protocols 1.45 的 `xdg-shell.xml` 与 h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；Khronos 的头文件是 Apache-2.0 与 MIT（只有类型与常量进产物）；Wayland、wayland-protocols 是 MIT | c0f2527 |
-| `es2gears.wasm`（121,097 字节，sha256 `a280283b4b0740d547857146b0c5823ad1fc1f44b6f710005ad2877efd6bd532`） | mesa-demos 9.0.0 的 `es2gears.c`、eglut（`eglut.c`）与 `util/matrix.c`，h5box 的 `eglut-h5box.c` 代替 eglut 的 Wayland 部分；库同上 | mesa-demos 的三个文件是 MIT（各文件开头的声明）；其余同上 | c0f2527 |
-| `sdl3-gl-demo.wasm`（1,994,777 字节，sha256 `e5e5baa2dbd08f2789b5ec1fe2acf9e861640fdd69293835eada5d6431e6b123`） | h5box 的 SDL3 渲染器对照示例；静态链 SDL3 3.4.20（开 OpenGL ES 与 `SDL_VIDEO_STATIC_ANGLE` 再编的一份，h5box 的三个补丁同 `sdl3-demo.wasm`）、libEGL、libGLESv2、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；其余同上两行与 `sdl3-demo.wasm` | c0f2527 |
+| `gles2-demo.wasm`（136,289 字节，sha256 `1c30d2ee6d26767e9fbdec783db51caf96713b7aa62ba4aa784d6e02d8984a82`） | h5box 的 GL 示例；静态链 h5box 的 libEGL、libGLESv2（用 Khronos 的头文件编），Wayland 1.24.0 的 libwayland-client 与 -egl（`wayland-no-ffi.patch`），由 wayland-protocols 1.45 的 `xdg-shell.xml` 与 h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；Khronos 的头文件是 Apache-2.0 与 MIT（只有类型与常量进产物）；Wayland、wayland-protocols 是 MIT | afa063f |
+| `es2gears.wasm`（121,097 字节，sha256 `a280283b4b0740d547857146b0c5823ad1fc1f44b6f710005ad2877efd6bd532`） | mesa-demos 9.0.0 的 `es2gears.c`、eglut（`eglut.c`）与 `util/matrix.c`，h5box 的 `eglut-h5box.c` 代替 eglut 的 Wayland 部分；库同上 | mesa-demos 的三个文件是 MIT（各文件开头的声明）；其余同上 | afa063f |
+| `sdl3-gl-demo.wasm`（1,994,777 字节，sha256 `e5e5baa2dbd08f2789b5ec1fe2acf9e861640fdd69293835eada5d6431e6b123`） | h5box 的 SDL3 渲染器对照示例；静态链 SDL3 3.4.20（开 OpenGL ES 与 `SDL_VIDEO_STATIC_ANGLE` 再编的一份，h5box 的三个补丁同 `sdl3-demo.wasm`）、libEGL、libGLESv2、Wayland 1.24.0 的 libwayland-client、-cursor、-egl、libxkbcommon 1.13.2 | Apache-2.0 OR MIT（h5box 的部分）；SDL3 是 Zlib；其余同上两行与 `sdl3-demo.wasm` | afa063f |
 
 - 三个都静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（gles2-demo、es2gears 只加信号检查；sdl3-gl-demo
-  与 sdl3-demo 一样为 fork 过 Asyncify）。产物是在 c0f2527 之前、从与它相同的 C 源码编出的。
+  与 sdl3-demo 一样为 fork 过 Asyncify）。产物是在 afa063f 之前、从与它相同的 C 源码编出的。
 - 许可文件（`build-gles.sh` 收在输出的 `licenses/`）：SDL3 的 `LICENSE.txt`，mesa-demos 三个文件开头的声明（mesa-demos 的发布包没有单独的许可
   文件），Khronos 头文件的声明；Wayland、wayland-protocols、libxkbcommon 的同上。都是宽松许可：源码附件不放它们的源码，清单给上游地址、
   版本与 sha256（toolchain.md“OpenGL ES”的表）。
