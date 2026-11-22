@@ -674,6 +674,24 @@ describe('gpu: OpenGL ES 3.0 on WebGL 2', () => {
     assert.equal(s.error(), GL_INVALID_VALUE);
   });
 
+  it('a binding of nothing is 0, not an error (WebGL says null for it, as for a pname it has not)', () => {
+    const { gl } = fakeGl({ 0x8894: null, 0x8919: null });
+    Object.assign(gl, { getIndexedParameter: () => null });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.u8.fill(0xff, OUT, OUT + 16);
+    s.put('glGet', [0x8894, GET_INTEGER, OUT]); // GL_ARRAY_BUFFER_BINDING
+    s.put('glGet', [0x8919, GET_INTEGER, OUT + 4]); // GL_SAMPLER_BINDING
+    s.put('glGetIndexed', [0x8a28, 0, GET_INTEGER, OUT + 8]); // GL_UNIFORM_BUFFER_BINDING of binding point 0
+    assert.ok(s.serve());
+    assert.deepEqual(s.words(OUT, 4), [0, 0, 0, -1]);
+    assert.equal(s.error(), GL_NO_ERROR);
+    // A pname WebGL has not: GL_INVALID_ENUM, as before.
+    s.put('glGet', [0x1234, GET_INTEGER, OUT]);
+    s.serve();
+    assert.equal(s.error(), GL_INVALID_ENUM);
+  });
+
   it('h5Snapshot: SNAPSHOT\'s values, each word as glGet with GET_INTEGER writes it (what the library answers glGet with)', () => {
     // Values of every kind: numbers, arrays, booleans, objects (named as the process names them), and those WebGL lacks.
     const { gl, calls } = fakeGl();

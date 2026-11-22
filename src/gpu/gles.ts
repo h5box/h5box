@@ -115,6 +115,13 @@ const GL_CONDITION_SATISFIED = 0x911c;
 const GL_WAIT_FAILED = 0x911d;
 /** WebGL's GL_TIMEOUT_IGNORED (a GLint64 there). */
 const TIMEOUT_IGNORED = -1;
+/**
+ * The pnames of bindings: WebGL answers null for "nothing bound", as it does for a pname it has not; GL answers 0.
+ * The indexed ones (glGetIntegeri_v) are GL_UNIFORM_BUFFER_BINDING and GL_TRANSFORM_FEEDBACK_BUFFER_BINDING.
+ */
+const BINDINGS = new Set([
+  0x8894, 0x8895, 0x8b8d, 0x8ca6, 0x8ca7, 0x8caa, 0x8069, 0x8514, 0x806a, 0x8c1d, 0x8919, 0x85b5, 0x8f36, 0x8f37, 0x88ed, 0x88ef, 0x8e25, 0x8c8f, 0x8a28,
+]);
 
 /**
  * The WebGL extensions turned on when a context is made, and the OpenGL ES names glGetString(GL_EXTENSIONS) gives
@@ -458,7 +465,8 @@ export class GlesContext {
       case GL_NUM_EXTENSIONS:
         return [this.extensions.length];
     }
-    return this.values(gl.getParameter(pname));
+    const v = gl.getParameter(pname);
+    return v === null && BINDINGS.has(pname) ? [0] : this.values(v);
   }
 
   /** The context's strings (h5String). */
@@ -533,6 +541,15 @@ export class GlesContext {
    * have their results only once the browser has had a turn (WebGL 2 §5), so GL's waits for them end a batch.
    */
   private ready(op: number, i32: Int32Array, at: number): boolean {
+    try {
+      return this.readyNow(op, i32, at);
+    } catch {
+      // WebGL threw: the command is carried out now, and ends in the GL error its handler finds.
+      return true;
+    }
+  }
+
+  private readyNow(op: number, i32: Int32Array, at: number): boolean {
     const gl = this.gl;
     if (op === OPS.glGetQueryObjectuiv) {
       const q = this.objects.Q.get(i32[at] >>> 0);
@@ -1019,7 +1036,8 @@ const SPECIAL: Record<string, Special> = {
   },
   // (target, index, GET_*, pointer): glGetIntegeri_v and glGetInteger64i_v; bindings are names.
   glGetIndexed(a, _r, _c, mem) {
-    return written.call(this, a, mem, a.i(2), 3, this.values(this.gl.getIndexedParameter(a.u(0), a.u(1))));
+    const v = this.gl.getIndexedParameter(a.u(0), a.u(1));
+    return written.call(this, a, mem, a.i(2), 3, v === null && BINDINGS.has(a.u(0)) ? [0] : this.values(v));
   },
   // (target, internalformat, pname, room, pointer): GL_NUM_SAMPLE_COUNTS, which WebGL does not answer, from GL_SAMPLES.
   glGetInternalformativ(a, _r, _c, mem) {
@@ -1031,12 +1049,14 @@ const SPECIAL: Record<string, Special> = {
     if (n) this.putWords(mem, a.u(4), v.slice(0, n), GET_INTEGER);
     return [n];
   },
-  // SNAPSHOT's values, each as glGet with GET_INTEGER writes it (the library answers glGet of those from them).
+  // SNAPSHOT's values, each as glGet with GET_INTEGER writes it (the library answers glGet of those from them). One
+  // WebGL has not, or not as many of: none (answers 0), and the library asks for each as before.
   h5Snapshot(a, _r, _c, mem) {
     const words: number[] = [];
     for (const [pname, count] of SNAPSHOT) {
-      const v = this.parameter(pname) ?? [];
-      for (let i = 0; i < count; i++) words.push(v[i] ?? 0);
+      const v = this.parameter(pname);
+      if (!v || v.length !== count) return [0];
+      words.push(...v);
     }
     return [this.putWords(mem, a.u(0), words, GET_INTEGER) ? words.length : 0];
   },
