@@ -27,7 +27,7 @@
 
 import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard } from './clipboard.ts';
-import type { DisplayHost, FileHandle } from './host.ts';
+import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
@@ -174,7 +174,9 @@ interface Pool {
 
 interface Buffer {
   res: Resource;
-  pool: Pool;
+  /** Where its pixels are: a pool's (wl_shm), or a GPU worker's canvas (h5box_gpu_surface_v1.create_buffer, then pool is null). */
+  pool: Pool | null;
+  gpu: GpuSurface | null;
   offset: number;
   width: number;
   height: number;
@@ -186,6 +188,20 @@ interface Buffer {
   lent: number;
   releaseDue: boolean;
 }
+
+/**
+ * A surface a process draws with EGL (h5box_gpu_v1.get_surface): its frames are on a canvas of its GPU worker's
+ * (src/gpu), which the page gives the worker, not in memory; `key` is the surface's number in that worker.
+ */
+interface GpuSurface {
+  res: Resource;
+  surface: Surface;
+  key: number;
+  link: GpuLink;
+}
+
+/** How long screenshot() waits for a GPU worker's next frame of a surface before leaving the surface out. */
+const CAPTURE_MS = 1000;
 
 /** Pixels to draw: rows of `stride` bytes, B G R A (A unused for XRGB8888), premultiplied. */
 interface Pixels {
@@ -270,6 +286,8 @@ class Surface {
   canvas = 0;
   drawing = 0;
   stale = false;
+  /** Its h5box_gpu_surface_v1, if a process's GPU worker draws it. */
+  gpu: GpuSurface | null = null;
   /** Its wp_viewport and wp_fractional_scale_v1, if it has them; the viewport's source (units of the buffer at its scale) and destination. */
   viewport: Resource | null = null;
   fractional: Resource | null = null;
@@ -518,6 +536,8 @@ export class Display implements ClientHost {
   private readonly seats = new Map<Client, Seat>();
   private readonly buffers = new WeakMap<Resource, Buffer>();
   private readonly surfaces = new WeakMap<Resource, Surface>();
+  /** Surfaces GPU workers draw (Surface.gpu). */
+  private readonly gpuSurfaces = new Set<Surface>();
   private readonly xdgs = new WeakMap<Resource, XdgSurface>();
   private readonly toplevels = new WeakMap<Resource, Toplevel>();
   private readonly regions = new WeakMap<Resource, Region>();
@@ -641,11 +661,16 @@ export class Display implements ClientHost {
 
   // --- globals -----------------------------------------------------------------
 
+  /** Whether the display offers global `iface`: h5box_gpu_v1 only where processes have GPU workers. */
+  private offers(iface: string): boolean {
+    return iface !== 'h5box_gpu_v1' || !!this.host.gpu;
+  }
+
   private registry(reg: Resource): void {
-    GLOBALS.forEach(([name, version], i) => reg.post('global', i + 1, name, version));
+    GLOBALS.forEach(([name, version], i) => this.offers(name) && reg.post('global', i + 1, name, version));
     reg.impl.bind = (name: number, iface: string, version: number, id: number) => {
       const g = GLOBALS[name - 1];
-      if (!g || g[0] !== iface || version < 1 || version > g[1]) reg.fail(ERR.display.invalidObject, `invalid global ${iface} (${name}) at version ${version}`);
+      if (!g || g[0] !== iface || version < 1 || version > g[1] || !this.offers(iface)) reg.fail(ERR.display.invalidObject, `invalid global ${iface} (${name}) at version ${version}`);
       this.bind(reg.client.create(id, INTERFACES.get(iface)!, version));
     };
   }
@@ -744,7 +769,50 @@ export class Display implements ClientHost {
           get_toplevel_decoration: (d: Resource, top: Resource) => this.newDecoration(d, this.toplevels.get(top)!),
         };
         break;
+      case 'h5box_gpu_v1':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_surface: (g: Resource, surface: Resource, key: number) => this.newGpuSurface(res, g, this.surfaces.get(surface)!, key),
+        };
+        break;
     }
+  }
+
+  /**
+   * h5box_gpu_v1.get_surface: `s` is drawn by its client's GPU worker from now on, on a canvas of its own (a new one
+   * on the page, which the page makes now and the worker gets: its context is made on it before anything is shown).
+   */
+  private newGpuSurface(manager: Resource, res: Resource, s: Surface, key: number): void {
+    if (s.gpu) manager.fail(ERR.gpu.surfaceExists, 'the surface has an h5box_gpu_surface_v1 already');
+    const link = this.host.gpu?.(res.client.pid);
+    if (!link) manager.fail(ERR.gpu.noGpu, `process ${res.client.pid} has no GPU worker`);
+    const g: GpuSurface = { res, surface: s, key, link: link! };
+    s.gpu = g;
+    this.gpuSurfaces.add(s);
+    // Not the canvas a painter had for it, if it had one.
+    s.canvas = this.nextCanvas++;
+    if (this.screen) this.screen.page.postMessage({ type: 'gpu', surface: s.canvas });
+    else g.link.canvas(key, null);
+    res.impl = {
+      destroy: () => res.destroy(),
+      create_buffer: (b: Resource, width: number, height: number) => {
+        if (!(width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE)) res.fail(ERR.gpuSurface.invalidSize, `invalid buffer ${width}x${height}`);
+        const buffer: Buffer = { res: b, pool: null, gpu: g, offset: 0, width, height, stride: width * 4, format: ARGB8888, shownOn: new Set(), lent: 0, releaseDue: false };
+        this.buffers.set(b, buffer);
+        b.impl.destroy = () => b.destroy();
+        b.onDestroy = () => {
+          for (const x of buffer.shownOn) x.buffer = null;
+          buffer.shownOn.clear();
+        };
+      },
+    };
+    res.onDestroy = () => {
+      if (s.gpu !== g) return;
+      s.gpu = null;
+      this.gpuSurfaces.delete(s);
+      // Whatever it shows next is the painter's again, on a canvas of its own.
+      s.canvas = 0;
+    };
   }
 
   /** What a wl_output is told of the output: when bound, and again when it changes (setOutput). */
@@ -804,7 +872,7 @@ export class Display implements ClientHost {
         if (offset < 0 || width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE || stride < width * 4 || offset + stride * height > pool.size) {
           shm.fail(ERR.shm.invalidStride, `invalid buffer ${width}x${height}, stride ${stride} at ${offset} of a ${pool.size}-byte pool`);
         }
-        const buffer: Buffer = { res: b, pool, offset, width, height, stride, format, shownOn: new Set(), lent: 0, releaseDue: false };
+        const buffer: Buffer = { res: b, pool, gpu: null, offset, width, height, stride, format, shownOn: new Set(), lent: 0, releaseDue: false };
         pool.refs++;
         this.buffers.set(b, buffer);
         b.impl.destroy = () => b.destroy();
@@ -821,8 +889,12 @@ export class Display implements ClientHost {
     };
   }
 
-  /** A buffer's pixels where the client keeps them (copied with `copy`); null, and the client dropped, if it has none there. */
+  /**
+   * A buffer's pixels where the client keeps them (copied with `copy`); null, and the client dropped, if it has none
+   * there. Null for a GPU worker's (its pixels are on a canvas: screenshot() asks the worker).
+   */
   private pixels(b: Buffer, copy = false): Pixels | null {
+    if (!b.pool) return null;
     const bytes = this.host.read(b.pool.file, b.offset, b.stride * b.height);
     if (!bytes) {
       b.res.client.postError(b.res.id, ERR.shm.invalidFd, 'error accessing SHM buffer');
@@ -1984,6 +2056,8 @@ export class Display implements ClientHost {
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
     this.setOutput(width, height, scale, true);
+    // Surfaces GPU workers draw get canvases on this page (their workers show their frames there from now on).
+    for (const s of this.gpuSurfaces) screen.page.postMessage({ type: 'gpu', surface: s.canvas });
     for (const w of this.windows) for (const p of this.layers(w)) this.paint(p.s);
     this.sendCursor();
     this.reschedule();
@@ -2031,6 +2105,10 @@ export class Display implements ClientHost {
       } else if (m.type === 'visible' && screen.visible !== m.visible) {
         screen.visible = m.visible;
         this.reschedule();
+      } else if (m.type === 'canvas') {
+        // The page's canvas of a surface a GPU worker draws: the worker's (a surface gone meanwhile has none).
+        const s = [...this.gpuSurfaces].find((x) => x.canvas === m.surface);
+        if (s?.gpu) s.gpu.link.canvas(s.gpu.key, m.canvas);
       }
     } catch (err) {
       this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
@@ -2093,7 +2171,7 @@ export class Display implements ClientHost {
         const s = w.top.xdg.surface;
         const surfaces = this.layers(w).map((p) => {
           const px = this.contentSize(p.s);
-          return { id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height, pw: px.width, ph: px.height };
+          return { id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height, pw: px.width, ph: px.height, ...(p.s.gpu && p.s.buffer?.gpu && { gpu: true as const }) };
         });
         return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i] };
       });
@@ -2148,7 +2226,9 @@ export class Display implements ClientHost {
     const b = s.buffer;
     let lent: { bytes: Uint8Array; done(): void } | null;
     let p: Omit<Pixels, 'bytes'>;
-    if (b) {
+    // A GPU worker draws it into its canvas itself.
+    if (b?.gpu) return;
+    if (b?.pool) {
       lent = this.host.lend(b.pool.file, b.offset, b.stride * b.height);
       if (!lent) {
         b.res.client.postError(b.res.id, ERR.shm.invalidFd, 'error accessing SHM buffer');
@@ -2414,11 +2494,13 @@ export class Display implements ClientHost {
       const width = toPixels(g.width, k);
       const height = toPixels(g.height, k);
       if (width === 0 || height === 0) throw new DisplayError(EBUSY, `window ${w.id} has nothing to show yet`);
+      const got = await this.captures(this.layers(w).map((p) => p.s));
       const out = new Uint8ClampedArray(width * height * 4);
-      for (const p of this.layers(w)) this.draw(out, width, height, p.s, toPixels(p.x - g.x, k), toPixels(p.y - g.y, k));
+      for (const p of this.layers(w)) this.draw(out, width, height, p.s, toPixels(p.x - g.x, k), toPixels(p.y - g.y, k), got);
       unpremultiply(out);
       return encodePng(width, height, new Uint8Array(out.buffer));
     }
+    const got = await this.captures(this.windows.flatMap((w) => (w.top.minimized ? [] : this.layers(w).map((p) => p.s))));
     const out = new Uint8ClampedArray(this.width * this.height * 4);
     const px = new Uint32Array(out.buffer);
     px.fill(new Uint32Array(new Uint8Array(BACKGROUND).buffer)[0]);
@@ -2426,17 +2508,43 @@ export class Display implements ClientHost {
     for (const w of [...this.windows]) {
       if (w.top.minimized) continue;
       const o = this.origin(w);
-      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, toPixels(o.x + p.x, k), toPixels(o.y + p.y, k));
+      for (const p of this.layers(w)) this.draw(out, this.width, this.height, p.s, toPixels(o.x + p.x, k), toPixels(o.y + p.y, k), got);
     }
     return encodePng(this.width, this.height, new Uint8Array(out.buffer));
   }
 
   /**
-   * Draws `s` over `out` (premultiplied RGBA, `width` × `height`) with its top left at (x0, y0), in pixels: the part of
-   * its content it shows, one for one where its client drew at the scale (span()), else scaled to its size.
+   * The pictures of the surfaces among `surfaces` that GPU workers draw: their next frames, asked of their workers at
+   * once (a frame is on a canvas, not in memory). A surface whose program shows no frame within CAPTURE_MS (it
+   * draws only when something changes), or one of another size by then, is left out of the picture.
    */
-  private draw(out: Uint8ClampedArray, width: number, height: number, s: Surface, x0: number, y0: number): void {
-    const p = s.buffer ? this.pixels(s.buffer) : s.kept;
+  private async captures(surfaces: Surface[]): Promise<Map<Surface, Pixels>> {
+    const got = new Map<Surface, Pixels>();
+    await Promise.all(
+      surfaces.map(async (s) => {
+        const b = s.buffer;
+        if (!b?.gpu) return;
+        const r = await b.gpu.link.capture(b.gpu.key, CAPTURE_MS);
+        if (!r || r.width !== b.width || r.height !== b.height) {
+          this.log_(`display: process ${s.client.pid} showed no frame of a surface it draws with EGL within ${CAPTURE_MS} ms: the picture leaves it out`);
+          return;
+        }
+        // RGBA as GL has it (premultiplied) to the B G R A of a wl_shm buffer.
+        const px = r.rgba;
+        for (let i = 0; i < px.length; i += 4) [px[i], px[i + 2]] = [px[i + 2], px[i]];
+        got.set(s, { bytes: px, width: r.width, height: r.height, stride: r.width * 4, format: ARGB8888 });
+      }),
+    );
+    return got;
+  }
+
+  /**
+   * Draws `s` over `out` (premultiplied RGBA, `width` × `height`) with its top left at (x0, y0), in pixels: the part of
+   * its content it shows, one for one where its client drew at the scale (span()), else scaled to its size; a GPU
+   * worker's surface as `got` has it.
+   */
+  private draw(out: Uint8ClampedArray, width: number, height: number, s: Surface, x0: number, y0: number, got: Map<Surface, Pixels>): void {
+    const p = got.get(s) ?? (s.buffer ? this.pixels(s.buffer) : s.kept);
     if (!p) return;
     const k = this.scale;
     const c = s.crop;

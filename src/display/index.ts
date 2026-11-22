@@ -2,5 +2,5 @@
 // (kernel/display.ts), or an import under Node.
 
 export { Display, DisplayError, type DisplayInfo, type DisplayOptions, type InputEvent, type WindowChange, type WindowInfo, type WindowState } from './display.ts';
-export type { ClientConnection, DisplayHost, FileHandle } from './host.ts';
+export type { ClientConnection, DisplayHost, FileHandle, GpuLink } from './host.ts';
 export type { ScreenInit } from './screen.ts';

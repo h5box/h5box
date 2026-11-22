@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="h5box_gpu_v1">
+  <copyright>
+    Copyright 2026 The h5box Authors
+
+    Licensed under the Apache License, Version 2.0 or the MIT License, at your option
+    (SPDX-License-Identifier: Apache-2.0 OR MIT).
+  </copyright>
+
+  <description summary="surfaces drawn by a process's GPU worker">
+    h5box's own protocol between its EGL (libEGL in the box) and its display (src/display): a
+    surface whose content a process draws with OpenGL ES through its GPU worker (src/gpu) is
+    shown from the worker's canvas, not from memory. The process makes the surface's buffer
+    here; each eglSwapBuffers attaches it and commits. The display tells the worker which canvas
+    the surface has on the page.
+  </description>
+
+  <interface name="h5box_gpu_v1" version="1">
+    <enum name="error">
+      <entry name="surface_exists" value="0" summary="the surface has an h5box_gpu_surface_v1 already"/>
+      <entry name="no_gpu" value="1" summary="the client's process has no GPU worker (/dev/gpu)"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="get_surface">
+      <description summary="the surface is drawn by the process's GPU worker">
+        key: the window surface's number in the GPU worker (h5CreateSurface).
+      </description>
+      <arg name="id" type="new_id" interface="h5box_gpu_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="key" type="uint"/>
+    </request>
+  </interface>
+
+  <interface name="h5box_gpu_surface_v1" version="1">
+    <enum name="error">
+      <entry name="invalid_size" value="0" summary="a buffer's size is not from 1 to 8192"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="create_buffer">
+      <description summary="a buffer that is the worker's frame of the surface">
+        Attached to the surface, it shows the frame the GPU worker last finished for it, of
+        this size in pixels.
+      </description>
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+  </interface>
+</protocol>

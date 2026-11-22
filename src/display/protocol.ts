@@ -34,6 +34,8 @@
 //
 //     Copyright © 2022 Kenny Levinsen
 //
+//   (h5box_gpu_v1 and h5box_gpu_surface_v1 are h5box's own: tools/toolchain/gles/h5box-gpu-v1.xml.)
+//
 //   All six carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
@@ -251,6 +253,12 @@ wp_fractional_scale_manager_v1 1
 wp_fractional_scale_v1 1
 > destroy
 < preferred_scale u
+h5box_gpu_v1 1
+> destroy
+> get_surface n:h5box_gpu_surface_v1 o:wl_surface u
+h5box_gpu_surface_v1 1
+> destroy
+> create_buffer n:wl_buffer i i
 `;
 
 /** The globals the display offers, by interface and version (what wl_registry announces). */
@@ -266,6 +274,8 @@ export const GLOBALS: [string, number][] = [
   ['wp_cursor_shape_manager_v1', 1],
   ['wp_viewporter', 1],
   ['wp_fractional_scale_manager_v1', 1],
+  // Only where processes have GPU workers (DisplayHost.gpu).
+  ['h5box_gpu_v1', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */
@@ -295,4 +305,6 @@ export const ERR = {
   viewporter: { viewportExists: 0 },
   viewport: { badValue: 0, badSize: 1, outOfBuffer: 2, noSurface: 3 },
   fractionalScale: { exists: 0 },
+  gpu: { surfaceExists: 0, noGpu: 1 },
+  gpuSurface: { invalidSize: 0 },
 } as const;

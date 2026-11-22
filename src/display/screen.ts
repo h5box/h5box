@@ -90,6 +90,8 @@ export interface ScreenSurface {
   height: number;
   pw: number;
   ph: number;
+  /** Its canvas is a GPU worker's (a process draws it with EGL, src/gpu): the page made it on ToPage 'gpu', not for the painter. */
+  gpu?: true;
 }
 
 /**
@@ -103,7 +105,12 @@ export type ToPage =
   /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
   | { type: 'copy'; text: string }
   /** The cursor over the windows changed (the client under the pointer set one, or the pointer went to another's). */
-  | { type: 'cursor'; cursor: ScreenCursor };
+  | { type: 'cursor'; cursor: ScreenCursor }
+  /**
+   * Surface canvas `surface` is drawn by a process's GPU worker: the page makes its canvas now (before the surface
+   * shows anything: the process's context is made on it) and sends it back to go to the worker (FromPage 'canvas').
+   */
+  | { type: 'gpu'; surface: number };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -115,7 +122,9 @@ export type FromPage =
   /** The output is now `width` × `height` pixels at `scale` (the container resized, devicePixelRatio changed). */
   | { type: 'output'; width: number; height: number; scale: number }
   /** The page is shown or hidden (document.visibilityState): frames come from the page or, hidden, at the frame rate. */
-  | { type: 'visible'; visible: boolean };
+  | { type: 'visible'; visible: boolean }
+  /** The canvas of a surface a GPU worker draws (ToPage 'gpu'), handed over (transferred) for the worker. */
+  | { type: 'canvas'; surface: number; canvas: OffscreenCanvas };
 
 export type ToPainter =
   /**

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Display, type DisplayOptions } from '../../src/display/display.ts';
-import type { ClientConnection, DisplayHost, FileHandle } from '../../src/display/host.ts';
+import type { ClientConnection, DisplayHost, FileHandle, GpuLink } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
@@ -2331,6 +2331,157 @@ describe('display: keyboard', () => {
     c.request(seat, 'get_keyboard', [keyboard]);
     await tick();
     assert.deepEqual(c.events().filter((e) => e.id === keyboard).map((e) => e.name), ['keymap']);
+  });
+});
+
+/** A host whose processes have GPU workers of the test's: what each was told (canvases), and what it gives for a capture. */
+class GpuHost extends FakeHost {
+  readonly told: { pid: number; key: number; canvas: unknown }[] = [];
+  frame: ((key: number) => { width: number; height: number; rgba: Uint8Array } | null) | null = null;
+  readonly workers = new Set<number>();
+  gpu(pid: number): GpuLink | null {
+    if (!this.workers.has(pid)) return null;
+    return {
+      canvas: (key, canvas) => void this.told.push({ pid, key, canvas }),
+      capture: async (key) => this.frame?.(key) ?? null,
+    };
+  }
+}
+
+/** A toplevel, configured, with an h5box_gpu_surface_v1 of `key` on its surface (as libEGL makes it for a window). */
+async function gpuWindow(c: TestClient, ids: Awaited<ReturnType<TestClient['setup']>>, key: number) {
+  const gpu = c.id('h5box_gpu_v1');
+  c.request(ids.registry, 'bind', [c.globals.get('h5box_gpu_v1'), 'h5box_gpu_v1', 1, gpu]);
+  const surface = c.id('wl_surface');
+  const xdg = c.id('xdg_surface');
+  const top = c.id('xdg_toplevel');
+  c.request(ids.compositor, 'create_surface', [surface]);
+  c.request(ids.wm, 'get_xdg_surface', [xdg, surface]);
+  c.request(xdg, 'get_toplevel', [top]);
+  c.request(surface, 'commit');
+  await tick();
+  const serial = c.events().find((e) => e.name === 'configure' && e.id === xdg)!.args[0];
+  c.request(xdg, 'ack_configure', [serial]);
+  const gs = c.id('h5box_gpu_surface_v1');
+  c.request(gpu, 'get_surface', [gs, surface, key]);
+  await tick();
+  /** Attaches a buffer of `w` × `h` that stands for the worker's frame, and commits (eglSwapBuffers). */
+  const swap = async (w: number, h: number) => {
+    const b = c.id('wl_buffer');
+    c.request(gs, 'create_buffer', [b, w, h]);
+    c.request(surface, 'attach', [b, 0, 0]);
+    c.request(surface, 'damage_buffer', [0, 0, w, h]);
+    c.request(surface, 'commit');
+    await tick();
+    return b;
+  };
+  return { gpu, surface, top, gs, swap };
+}
+
+describe('display: surfaces GPU workers draw (h5box_gpu_v1)', () => {
+  const startGpu = (options: DisplayOptions = {}) => {
+    const host = new GpuHost();
+    const logs: string[] = [];
+    const display = new Display(host, options, (m) => logs.push(m));
+    display.start();
+    return { host, display, logs };
+  };
+
+  it('is offered only where processes have GPU workers', async () => {
+    const plain = start();
+    const c = await connect(plain.host);
+    const ids = await c.setup();
+    assert.ok(!c.globals.has('h5box_gpu_v1'));
+    c.request(ids.registry, 'bind', [GLOBALS.findIndex(([n]) => n === 'h5box_gpu_v1') + 1, 'h5box_gpu_v1', 1, c.id('h5box_gpu_v1')]);
+    await tick();
+    assert.ok(c.conn.closed, 'binding it there is an error');
+    const { host } = startGpu();
+    const g = await connect(host);
+    await g.setup();
+    assert.ok(g.globals.has('h5box_gpu_v1'));
+  });
+
+  it('headless: the worker hears there is no page canvas; a buffer maps the window at its size, with no pixels to read', async () => {
+    const { host, display } = startGpu({ width: 64, height: 48 });
+    host.workers.add(7);
+    const c = await connect(host, 7);
+    const ids = await c.setup();
+    const w = await gpuWindow(c, ids, 5);
+    assert.deepEqual(host.told, [{ pid: 7, key: 5, canvas: null }]);
+    await w.swap(20, 10);
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height]), [[20, 10]]);
+    assert.ok(!c.conn.closed, 'no SHM error for a buffer with no memory');
+  });
+
+  it('on a page: the page makes the surface\'s canvas before anything is shown, the worker gets it; layouts mark it; no draws', async () => {
+    const { host, display } = startGpu({ width: 64, height: 48 });
+    host.workers.add(7);
+    const c = await connect(host, 7);
+    const ids = await c.setup();
+    const p = attachPage(display);
+    try {
+      const w = await gpuWindow(c, ids, 3);
+      await until(() => p.toPage.some((m) => m.type === 'gpu'), 'the page asked for a canvas');
+      const asked = p.toPage.find((m): m is Extract<ToPage, { type: 'gpu' }> => m.type === 'gpu')!;
+      const canvas = { a: 'canvas' } as unknown as OffscreenCanvas;
+      p.fromPage({ type: 'canvas', surface: asked.surface, canvas });
+      await until(() => host.told.length === 1, 'the worker told');
+      assert.deepEqual([host.told[0].pid, host.told[0].key], [7, 3]);
+      await w.swap(30, 20);
+      await until(() => p.toPage.some((m) => m.type === 'layout' && m.windows.length === 1), 'a layout');
+      const layout = p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout').at(-1)!;
+      assert.deepEqual(layout.windows[0].surfaces, [{ id: asked.surface, x: 0, y: 0, width: 30, height: 20, pw: 30, ph: 20, gpu: true }]);
+      await tick();
+      assert.equal(p.draws().length, 0, 'the painter draws nothing of it');
+    } finally {
+      p.close();
+    }
+  });
+
+  it('a picture asks the worker for the next frame; a surface that shows none in time is left out', async () => {
+    const { host, display, logs } = startGpu({ width: 8, height: 4 });
+    host.workers.add(7);
+    const c = await connect(host, 7);
+    const ids = await c.setup();
+    const w = await gpuWindow(c, ids, 1);
+    await w.swap(2, 1);
+    // The worker's frame: RGBA as GL has it, rows top to bottom.
+    host.frame = () => ({ width: 2, height: 1, rgba: Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 255) });
+    const img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 0, 0), pixel(img, 1, 0), pixel(img, 2, 0)], [[255, 0, 0, 255], [0, 0, 255, 255], [0x20, 0x20, 0x20, 255]]);
+    host.frame = null;
+    const none = decodePng(await display.screenshot());
+    assert.deepEqual(pixel(none, 0, 0), [0x20, 0x20, 0x20, 255]);
+    assert.match(logs.join(), /no frame of a surface it draws with EGL/);
+  });
+
+  it('errors: a second object for a surface, a process with no worker, a buffer of no size', async () => {
+    const cases: [string, (c: TestClient, w: Awaited<ReturnType<typeof gpuWindow>>) => void][] = [
+      ['surface_exists', (c, w) => c.request(w.gpu, 'get_surface', [c.id('h5box_gpu_surface_v1'), w.surface, 9])],
+      ['invalid_size', (c, w) => c.request(w.gs, 'create_buffer', [c.id('wl_buffer'), 0, 10])],
+    ];
+    for (const [what, act] of cases) {
+      const { host } = startGpu();
+      host.workers.add(7);
+      const c = await connect(host, 7);
+      const w = await gpuWindow(c, await c.setup(), 1);
+      c.events();
+      act(c, w);
+      await tick();
+      assert.ok(c.events().some((e) => e.name === 'error'), what);
+      assert.ok(c.conn.closed, what);
+    }
+    const { host } = startGpu();
+    const c = await connect(host, 8);
+    const ids = await c.setup();
+    const gpu = c.id('h5box_gpu_v1');
+    c.request(ids.registry, 'bind', [c.globals.get('h5box_gpu_v1'), 'h5box_gpu_v1', 1, gpu]);
+    const s = c.id('wl_surface');
+    c.request(ids.compositor, 'create_surface', [s]);
+    c.request(gpu, 'get_surface', [c.id('h5box_gpu_surface_v1'), s, 1]);
+    await tick();
+    const err = c.events().find((e) => e.name === 'error');
+    assert.deepEqual(err?.args.slice(0, 2), [gpu, 1], 'no_gpu');
   });
 });
 

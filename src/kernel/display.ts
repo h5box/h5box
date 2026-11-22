@@ -4,11 +4,12 @@
 // the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
 // which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
-import type { ClientConnection, Display, DisplayHost, FileHandle, ScreenInit, WindowInfo } from '../display/index.ts';
+import type { ClientConnection, Display, DisplayHost, FileHandle, GpuLink, ScreenInit, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
 import { addSeals, createMemfd } from './fs/memfd.ts';
+import type { Gpu } from './gpu.ts';
 import type { Kernel } from './kernel.ts';
 import { Mm } from './mm.ts';
 import { HostUnixListener } from './net/unix-host.ts';
@@ -128,6 +129,18 @@ class KernelDisplayHost implements DisplayHost {
   }
 }
 
+/** With GPU workers (a page's kernel): the display hands them their windows' canvases and asks them for pictures. */
+class GpuDisplayHost extends KernelDisplayHost {
+  private readonly sessions: Gpu;
+  constructor(k: Kernel, sessions: Gpu) {
+    super(k);
+    this.sessions = sessions;
+  }
+  gpu(pid: number): GpuLink | null {
+    return this.sessions.of(pid);
+  }
+}
+
 const displays = new WeakMap<Kernel, Promise<Display>>();
 
 /** A failure of the display's (DisplayError, from its own bundle), with its errno, as the kernel's. */
@@ -153,7 +166,8 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       const load = k.platform.loadDisplay;
       if (!load) throw new KError(E.OPNOTSUPP, 'this host has no display');
       display = load().then((m) => {
-        const d = new m.Display(new KernelDisplayHost(k), options as object, (message) => k.platform.log('warn', message));
+        const host = k.gpu ? new GpuDisplayHost(k, k.gpu) : new KernelDisplayHost(k);
+        const d = new m.Display(host, options as object, (message) => k.platform.log('warn', message));
         d.start();
         return d;
       });

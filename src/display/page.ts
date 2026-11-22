@@ -101,6 +101,8 @@ class PageScreen implements Screen {
   /** Each window's element (by window) and each surface's canvas in it (by canvas number, ScreenSurface). */
   private readonly boxes = new Map<number, HTMLDivElement>();
   private readonly canvases = new Map<number, HTMLCanvasElement>();
+  /** Canvases of surfaces GPU workers draw that no layout had yet (their windows are not shown yet). */
+  private readonly early = new Set<number>();
   /** The windows as the last layout had them. */
   private windows: ScreenWindow[] = [];
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
@@ -166,6 +168,7 @@ class PageScreen implements Screen {
       if (ev.data.type === 'layout') this.layout(ev.data.windows);
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
       else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
+      else if (ev.data.type === 'gpu') this.gpuCanvas(ev.data.surface);
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -424,8 +427,10 @@ class PageScreen implements Screen {
       Object.assign(box.style, { left: `${whole ? w.x : 0}px`, top: `${whole ? w.y : 0}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
       boxes.add(w.id);
       w.surfaces.forEach((s, j) => {
+        this.early.delete(s.id);
         let c = this.canvases.get(s.id);
-        if (!c) {
+        if (!c && s.gpu) c = this.gpuCanvas(s.id);
+        else if (!c) {
           c = document.createElement('canvas');
           const canvas = c.transferControlToOffscreen();
           this.worker!.postMessage({ type: 'canvas', surface: s.id, canvas } satisfies ToPainterFromPage, [canvas]);
@@ -441,7 +446,7 @@ class PageScreen implements Screen {
       });
     });
     for (const [id, c] of this.canvases) {
-      if (seen.has(id)) continue;
+      if (seen.has(id) || this.early.has(id)) continue;
       c.remove();
       this.canvases.delete(id);
       this.worker!.postMessage({ type: 'gone', surface: id } satisfies ToPainterFromPage);
@@ -450,6 +455,21 @@ class PageScreen implements Screen {
     this.shell?.layout(windows);
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
+  }
+
+  /**
+   * The canvas of surface `id`, which a process's GPU worker draws (ToPage 'gpu'): made now, before its window is
+   * shown (the process's WebGL context is made on it), and handed to the display for the worker; placed by layouts.
+   */
+  private gpuCanvas(id: number): HTMLCanvasElement {
+    let c = this.canvases.get(id);
+    if (c) return c;
+    c = document.createElement('canvas');
+    const canvas = c.transferControlToOffscreen();
+    this.canvases.set(id, c);
+    this.early.add(id);
+    if (!this.gone) this.page.port1.postMessage({ type: 'canvas', surface: id, canvas } satisfies FromPage, [canvas]);
+    return c;
   }
 
   /**

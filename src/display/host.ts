@@ -44,4 +44,17 @@ export interface DisplayHost {
   writeAll(file: FileHandle, data: Uint8Array, ms: number): Promise<boolean>;
   /** Lets go of a handle. */
   release(file: FileHandle): void;
+  /**
+   * The GPU worker of process `pid` (src/gpu), if it has one; a host that has none at all (Node) leaves this out,
+   * and the display offers no h5box_gpu_v1.
+   */
+  gpu?(pid: number): GpuLink | null;
+}
+
+/** A process's GPU worker, as the display talks to it about the windows the process draws with EGL. */
+export interface GpuLink {
+  /** Window surface `key`'s canvas on the page, which goes to the worker (null: none, no page shows the display). */
+  canvas(key: number, canvas: OffscreenCanvas | null): void;
+  /** Window surface `key`'s next frame: RGBA as its drawing buffer holds it (premultiplied), rows top to bottom; null if none comes within `ms`. */
+  capture(key: number, ms: number): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
 }
