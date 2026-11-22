@@ -17,13 +17,15 @@ interface Canvas {
 }
 
 /**
- * The last frames drawn, for measurements (docs/display.md, 数字): their size, and how long each took (ms) from the
- * commit to the draw arriving here, to convert the pixels, to put them into the canvas, and from there to the page's
- * next frame (requestAnimationFrame), when the browser shows it. On self.h5boxFrames.
+ * The last frames drawn, for measurements (docs/display.md, 数字): their size, when each was put into its canvas (as
+ * performance.timeOrigin + performance.now()), and how long each took (ms) from the commit to the draw arriving here,
+ * to convert the pixels, to put them into the canvas, and from there to the page's next frame (requestAnimationFrame),
+ * when the browser shows it. On self.h5boxFrames.
  */
 interface FrameTiming {
   width: number;
   height: number;
+  at: number;
   wait: number;
   convert: number;
   put: number;
@@ -63,7 +65,7 @@ function draw(c: Canvas, m: Draw): void {
   const t1 = performance.now();
   c.ctx.putImageData(c.image, 0, 0);
   const t2 = performance.now();
-  const timing: FrameTiming = { width, height, wait: arrived - m.committed, convert: t1 - t0, put: t2 - t1 };
+  const timing: FrameTiming = { width, height, at: performance.timeOrigin + t2, wait: arrived - m.committed, convert: t1 - t0, put: t2 - t1 };
   if (timings.push(timing) > TIMINGS) timings.shift();
   unshown.push({ timing, at: t2 });
   nextFrame();
