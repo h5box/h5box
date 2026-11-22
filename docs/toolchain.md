@@ -1099,9 +1099,9 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `gles2-demo.wasm` | 145,755 | 136,289 | 56,940 | `1c30d2ee…6d984a82` |
+| `gles2-demo.wasm` | 145,755 | 136,289 | 56,940 | `1c30d2ee…d8984a82` |
 | `es2gears.wasm` | 131,768 | 121,097 | 50,968 | `a280283b…6bd532` |
-| `sdl3-gl-demo.wasm` | 1,630,223 | 1,994,777 | 595,283 | `e5e5baa2…d334b6123` |
+| `sdl3-gl-demo.wasm` | 1,630,223 | 1,994,777 | 595,283 | `e5e5baa2…31e6b123` |
 
 `libEGL.a` 43,338、`libGLESv2.a` 38,822；链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB 代码，sdl3-gl-demo 里 249 个 32.4 KiB
 （SDL 经 `eglGetProcAddress` 取，整张表都链进去）。

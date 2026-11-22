@@ -902,7 +902,7 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
   8.9 ms；LVGL 第一帧 153–154 ms、自动滚动每秒 59.8–59.9 帧、按键到出帧 24.5–27.8 ms。
 
 **OpenGL ES**（二期第 1 步，`95-display-gl.mjs` 的最后一步；工作站的 Playwright 镜像，只跑这一个步骤文件，两种浏览器各两轮，
-Firefox 在步骤自己起的 Xvfb 上，两者都是 Mesa 的软件 GL；本机的见 [gui.md](gui.md)“二期第 1 步”）：
+工作站没有 GPU，都是软件渲染；本机的见 [gui.md](gui.md)“二期第 1 步”）：
 
 | 项 | Chromium 153 | Firefox 155 |
 | --- | --- | --- |
