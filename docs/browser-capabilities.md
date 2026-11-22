@@ -1,0 +1,266 @@
+# 浏览器的轻量能力：核实与取舍
+
+> 状态：调研，没写代码（2026-11-22）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
+> 这里是逐条对照代码、一手来源与实测之后的结论。“核实”指看过来源或跑出了数，“推断”指没验证的判断，“未核实”指查不到或测不了。
+> 版本基准：当前稳定版 Chrome 158、Firefox 160、Safari 27.2（MDN browser-compat-data 8.1.10，2026-11-19；下称 BCD）。
+> 实测用的是 Playwright 1.63 带的 Chromium 153（无头时是 headless shell，不是完整浏览器）、Firefox 155、Linux 的 WebKit 26.6，
+> 不等于桌面正式版：权限弹窗、声音设备、手势、后台节流都与真浏览器不同，表里分开写。
+
+## 总表
+
+“覆盖”写 BCD 的桌面起始版本（C Chrome、F Firefox、S Safari），“—”是不支持。“frame”指 `boot({ frame })` 的 iframe，现在只有
+`sandbox="allow-scripts allow-same-origin"`、`allow="cross-origin-isolated"`（`src/api/frame.ts`）。
+
+| 项 | 结论 | 一句理由 | 覆盖 | 权限、frame 要的 | 改哪里 | 量级 |
+| --- | --- | --- | --- | --- | --- | --- |
+| A 编译缓存 | 观望 | Chromium 编译阶段只占 42–62 ms；这里的无头环境连普通 fetch 也写不出代码缓存，命中后的耗时没量到；每个程序多占 19.8 MiB | C 据外部报告有，无头里没复现；F、WebKit 的 Cache Storage 路径实测无 | 无 | `kernel/loader.ts` 的 `compileImage` | 1–2 KB（推断） |
+| B 存储授权 | 小：只补说明 | OPFS 挂载的 `statfs` 早已用 `estimate()`；卷的存放处在嵌入方的源上，`persist()` 该由那个源调 | `persist`/`estimate` 三家 | F 弹窗；C、S 不弹 | 文档；可选 frame 源上的 `persist` | 0–0.3 KB |
+| C 后台标签页 | 已有 | 卷早就 1 秒 / 5 秒落盘，转后台与 `pagehide` 立即落盘 | `freeze`、`wasDiscarded` 只有 C | 无 | — | 0 |
+| D 输入法 | 做（四期） | gui.md 已定隐藏 textarea 路线，三家可用；EditContext 只有 C | EditContext：C121 | 无 | 页面一侧 `display/page.ts`，合成器加 `text-input-v3` | 4–6 KB（推断） |
+| E 本机字体 | 不做 | 只有桌面 Chromium，要弹窗，指纹面大 | C103 | `allow="local-fonts"` | — | — |
+| F 键盘 | 全屏键盘锁随 G 做；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts`、键表 | <0.5 KB |
+| G 指针锁、全屏、手柄 | 指针锁与全屏做；手柄后做 | 三家桌面都有；frame 要加两处属性 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow-pointer-lock`、`allow="fullscreen"` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 2–3 KB（推断） |
+| H 拖放与剪贴板 | 拖入与图片粘贴做；拖出不做 | `drop` 与 `paste` 事件不要权限（图片走 `paste` 是推断）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 写图片进系统剪贴板在 frame 要 `clipboard-write` | 合成器拖放、只读 Blob 挂载 | 3–5 KB（推断） |
+| I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
+| J 小件 | 常亮做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，盒里程序本来就会用 | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议 | <0.5 KB |
+| K 外设 | 串口观望（可做成插件）；摄像头不做 | 串口 C89、F151 有，S 没有，要真设备测 | 串口 C89 F151 | frame：`serial`；F 要装站点权限附加组件 | 内核 tty、页面授权 | 3–5 KB（推断） |
+| L Wasm 选项 | SIMD 已在用；extended-const 可试；tail-call、exnref 不开 | Binaryen 132 的 Asyncify 遇 `return_call` 直接报错、遇 `try_table` 崩溃（实测） | 四项三家都有 | 无 | 工具链 | 0 |
+| M1 主题偏好 | 观望 | 盒里没有 D-Bus，没有不改程序就能用的 Linux 接口 | 三家 | 无 | — | — |
+| M2 媒体键 | 观望（随 I） | 要先有声音 | C73 F82 S15 | 无 | — | — |
+| M3 Web MIDI | 不做 | S 没有、F 要附加组件；Linux 程序多走 ALSA 序列器，不读 `/dev/midi`（推断） | C43 F108 | `midi` | — | — |
+| M4 屏幕采集 | 不做 | 要 V4L2 整套，逐帧拷贝，用处少 | C72 F66 S13 | `display-capture` | — | — |
+
+推荐的先后：G（含 F 的全屏键盘锁）→ I 的播放 → H → D → J 的常亮；K1 有人要时做成按需插件。
+
+要用户定的事：
+
+1. G、F、I、J：frame 的 iframe 要不要默认加 `allow-pointer-lock` 与 `allow="fullscreen"`（以及 `screen-wake-lock`、声音要的
+   `autoplay`）。display.md 把“没有指针锁与全屏”写成了 frame 的安全性质；另一种做法是交给嵌入方用选项打开。
+2. I：先只做播放（不弹麦克风）可以吗；接受重编 SDL3（开 AUDIO、OSS）与 FFmpeg（开 OSS 输出）进程序包吗。
+3. B：要不要给一个在 frame 源上调 `persist()` 的接口（卷的存放处在嵌入方的源上，那边由嵌入方自己调）。
+4. D：输入法要不要从四期提前。
+5. A：值不值得安排一次有界面的 Chrome 上的人测；不安排就一直观望。
+
+## 实测
+
+本机 Chromium 153；Firefox 155、WebKit 26.6 在工作站的容器里（两个核、无网络）。“顶层”是跨源隔离的页面，“frame”是与 h5box
+同属性的跨源 iframe，“frame+”另加 `allow-pointer-lock` 与 `fullscreen; clipboard-write; screen-wake-lock; autoplay` 等。
+
+| 测试项 | Chromium 153 | Firefox 155 | WebKit 26.6 |
+| --- | --- | --- | --- |
+| `WebAssembly.validate`：SIMD、relaxed-SIMD、extended-const、tail-call、旧 EH、exnref、多内存、memory64；JSPI | 全有 | 全有 | 全有（Safari 正式版按 BCD 到 27.3 才有 relaxed-SIMD、多内存、memory64） |
+| Worker 里编 python3（20.7 MB，`compileStreaming`）：第一次 / 重开后缓存里有 | 46–61 / 56–64 ms | 244 / 225 ms | 331 / 385 ms |
+| 编 ffmpeg（26.9 MB，`WebAssembly.compile`，对照） | 62–78 ms | 256–257 ms | 128–167 ms |
+| Cache Storage 里放 20.7 MB 后的 `usage` | 19.8 MiB | 9.4 MiB | 19.8 MiB |
+| `estimate().quota`：顶层 / 跨源 frame | 10 / 10 GiB | 3.1 GiB / 没测成 | 0.98 / 0.10 GiB |
+| AudioWorklet 经 `processorOptions` 与 `port` 收 SharedArrayBuffer，两边看得见对方写的 | 是 | 是 | 是 |
+| 不点就 `resume()`：顶层 / frame / frame+ | running / suspended（frame 里点一下才 running）/ running | 顶层一直 suspended，点了也是（推断：容器里没有声音设备）；frame 没测成 | 都 running |
+| 点击后全屏：顶层 / frame / frame+ | 成 / 权限策略拦 / 成 | 成 / 没测成 | 成 / 权限策略拦 / 成 |
+| 点击后指针锁：顶层 / frame / frame+ | 成 / 沙箱拦 / 成 | 成 / 没测成 | 成 / 沙箱拦 / 成 |
+| 指针锁带 `unadjustedMovement`（Linux 的无头） | `NotSupportedError` | `NotSupportedError` | `NotSupportedError` |
+| `requestFullscreen` 读不读 `keyboardLock` 选项 | 不读 | 读 | 不读（Linux 构建） |
+| `keyboard.lock`、`getLayoutMap`、EditContext、`queryLocalFonts` | 有 | 无 | 无 |
+| 点击后写 PNG 进剪贴板：顶层 / frame | 拒（无头没授权）/ 权限策略拦 | 成 / 没测成 | 成 / 成 |
+| Wake Lock：顶层 / frame | 拒（无头没授权）/ 权限策略拦 | 成 / 没测成 | 成 / 权限策略拦 |
+| `navigator.serial`：页面 / 专用 Worker | 有 / 有 | 有 / 有 | 无 |
+| `documentPictureInPicture`、`requestMIDIAccess` | 有 | 有 | 无 |
+| `freeze` 事件、`wasDiscarded`、Storage Buckets | 有 | 无 | 无 |
+| `MediaStreamTrackProcessor`：页面 / 专用 Worker | 有 / 无 | 无 | 无 |
+
+本机 4 核、工作站的容器 2 核，编译的毫秒数只在同一列里比。Firefox 的跨源 iframe 在 Playwright 里一直没开始载入（地址是空的），
+frame 一栏没测成，原因没查。
+
+## A. 编译结果的持久缓存（观望）
+
+- 现状（核实）：内核在自己的 Worker 里对 `prepareModule` 改写后的字节调 `WebAssembly.compile`（`kernel/loader.ts` 的
+  `compileImage`），按 inode 缓存在内存；`dlopen` 在进程 Worker 里同步 `new WebAssembly.Module`（`runtime/dl.ts` 的 `compile()`），
+  编好的模块交回内核，内核留给别的进程（`kernel/dl.ts`，最多 256 个、64 MiB）。内核 Worker 已有 Cache Storage（`worker.web.ts` 的
+  `openCache`），只放镜像的压缩块（`fs/image.ts` 的 `ChunkCache`）。
+- 原型（核实，脚本不入库）：在内核 Worker 前面垫一段，把 ≥ 128 KiB 的 `WebAssembly.compile` 改成“按 SHA-256 的同源地址
+  `cache.put` 再 `compileStreaming(cache.match())`”，对照组是现状、每次换地址（必不命中）。持久的配置目录，冷热之间整个浏览器关掉
+  重开，各 3 轮，跑 `python3 -c pass` 与一段 json/re 的负载：
+
+  | Chromium 153 | 现状 | 同一地址（第二次启动时在缓存里） | 每次换地址 |
+  | --- | --- | --- | --- |
+  | 编 python3（20.7 MB） | 42–62 ms | 49–70 ms，另加 SHA-256 27–28 ms | 44–63 ms |
+  | 重开后第一次 `python3 -c pass` | 608–645 ms | 688–773 ms | 698–828 ms |
+  | 存储（`estimate().usage`） | 7.5 MiB（镜像的块） | 27.3 MiB（多 19.8 MiB，第二次启动不再增长） | 每次加 19.8 MiB |
+
+  另用合成模块（209 KB，64 个热函数）分别走普通 `fetch`（HTTP 缓存）与 Cache Storage、主线程与 Worker，三次重开：配置目录里
+  `Code Cache/wasm` 与 Cache Storage 都没有长出代码缓存，强制全量 TurboFan、换完整的 Chromium（新无头）跑普通 `fetch` 也一样。
+  连对照的普通 `fetch` 都没写出，说明这套无头环境看不到代码缓存（原因未核实；V8 现在的门槛是 1,000 字节顶层代码、静默 2 秒，
+  `flag-definitions.h`），所以上表**不能**说明这个做法没用，只说明：编译阶段本身只占几十毫秒，多占 19.8 MiB，现算摘要 27–28 ms。
+  重开后第一次 `python3 -c pass` 的 600 多毫秒里（第二次只要 63–120 ms），读镜像、`prepareModule`、Python 读库、函数第一次被调时的
+  懒编译各占多少没拆开量；缓存能省的只是最后一项里热函数的部分（外部报告说 V8 只缓存 TurboFan 编出的热函数，未另查）。
+- `dlopen` 预编译（核实）：进程 Worker 在系统调用里是阻塞的，收不到内核发来的 `Module`；要收就得 Asyncify 展开回事件循环
+  （`process.ts` 的展开循环现在只为 fork 与 setjmp，不回事件循环），还要把 `dl_open` 加进 Asyncify 的导入表、让调用链全插桩。
+  而同步编译几乎只是校验（dynamic-loading.md：1.1 MB 的 SQLite 1.6–3 ms），内核又已把编好的模块给后来的进程。不值得。
+- Asyncify：缓存不改模块内容，对 Asyncify 过的模块没有影响（推断，原型里 python3 照常跑）。
+- Firefox、WebKit（核实）：没有给 Cache Storage 的代码缓存，重开后编 python3 同样慢（F155 244 → 225 ms，WebKit 331 → 385 ms，
+  见“实测”）；Firefox 有把 Wasm 代码存进 HTTP 缓存的实现（SpiderMonkey 通讯 94–95），今天是否默认开、对 Cache Storage 起不起作用
+  未核实。这两家编得慢，但慢在编译本身，缓存帮不上。
+- 要再判断：在有界面的 Chrome 上先用普通 `fetch` 确认 `Code Cache/wasm` 会长，再测 Cache Storage 这条路与上表的负载（见“要人测的”）。
+  真要做时缓存键用镜像块已有的 SHA-256 而不是现算，只缓存钉了摘要的镜像里的程序。
+
+## B. 存储配额与持久授权（只补说明）
+
+- 核实（MDN 配额页，2026-11-22）：Chromium 每源 60% 磁盘、全局 80%；Firefox 尽力模式 10%（站点组 10 GiB），持久后 50%（上限
+  8 TiB）；WebKit 浏览器 60%、全局 80%，跨源 frame 约为父页面的 1/10；Safari 七天没有交互的源，脚本写的数据会被清。`persist()`
+  在 Firefox 弹窗，Chromium、Safari 按使用记录自动定、不弹窗。Storage Buckets 只有 Chromium（实测 C 有，F、WebKit 没有）。
+- 已有（核实）：OPFS 挂载的 `statfs` 用 `estimate()`（`opfs.web.ts` 的 `usage`，`extfs.ts` 两秒刷新一次），`df` 看得到；卷有自己的
+  `size`（默认 4 GiB），不该换成源的配额；全仓库没有调 `persist()`。
+- 外部报告漏了的（核实）：卷的存放处由嵌入方给，IndexedDB 在嵌入方页面的源上；frame 模式下 OPFS 挂载与镜像缓存在 frame 的源上。
+  所以 `persist()` 要分两处调：卷的由嵌入方在自己页面上调（不必经 h5box），frame 源上的只有 frame 文档能调。
+- 怎么接：文档写明上面这条；要不要给 `box.persistStorage()`（在 frame 文档里调、返回结果）由用户定（Firefox 在跨源 frame 里调
+  `persist()` 弹不弹窗未核实）。
+- 实测配额（无头的数，只看比例）：WebKit 顶层 0.98 GiB、跨源 frame 0.10 GiB，正是上面的 1/10；所以 frame 模式在 Safari 上 OPFS 与镜像
+  缓存只有顶层的 1/10。status.md 里“WebKit 的 OPFS 配额约 1000 MB”与这次顶层量到的 0.98 GiB 一致。
+
+## C. 后台标签页（已有）
+
+- 已有（核实，volumes.md）：改动后安静 1 秒或满 5 秒落盘；页面转入后台（`visibilitychange` 到 `hidden`）与 `pagehide` 立即落盘
+  （`api/h5box.ts`）；关页丢的是最后一次提交之后的。外部报告建议的“周期增量刷盘”就是这个。
+- 核实（Chrome 博客）：Chrome 133 起省电模式下，整组页面隐藏且静音超过 5 分钟、又耗 CPU 的会被冻结；豁免含会议、外设（串口等）、
+  持有挡住组外操作的 Web Lock 或 IndexedDB 连接。`freeze`/`resume`、`document.wasDiscarded` 只有 Chromium（实测 F、WebKit 没有）。
+- 不做：转后台已经落盘，冻结发生在其后；`freeze` 时再落一次只省下极少的情况。后台跑长任务会被冻结这件事写给嵌入方，h5box 不做
+  隐式保活（不放无声音频、不为此持锁）。
+- 要人测：真浏览器里切到后台 10 分钟，看内核 Worker 的节拍与卷的落盘（无头的浏览器不节流后台，测不出）。
+
+## D. 输入法（做，四期）
+
+- 核实：EditContext 只有 Chromium 121+（BCD；实测 C 有，F、WebKit 没有）。gui.md 已定的路线是在光标处放隐藏的 `<textarea>` 收
+  `composition*`，经 `zwp_text_input_v3` 给客户（SDL3 会找它，display.md）。外部报告建议 Chromium 走 EditContext 的双路径，
+  可作后续增强，不是必要。
+- 要解决的（核实，display.md“剪贴板”）：焦点交给隐藏的 textarea 时屏幕元素失焦，按下的键与按钮全被松开。接法：textarea 放在屏幕
+  自己的 shadow root 里，把“焦点在屏幕内”而不是“屏幕元素本身有焦点”当作有键盘（推断，要原型）。
+- 程序一侧：foot 编时关了输入法（toolchain.md），要重编；`text-input-v3` 的偏移是 UTF-8 字节、浏览器是 UTF-16，要换算。
+- 要人测：中文拼音、日文、韩文输入法在三家各打一段，看候选框位置与 Enter 确认时是否多送一个回车（外部报告说 Safari 的
+  `compositionend` 早于 `keydown`，WebKit bug 165004，未核实）。
+
+## E. 本机字体（不做）
+
+- 核实：`queryLocalFonts()` 只有桌面 Chromium 103+（BCD；实测 C 有，F、WebKit 没有），要用户手势与弹窗，跨源 frame 要 `local-fonts`。
+  继续用按需下载的字体层。
+
+## F. 键盘（全屏键盘锁随 G 做；布局识别观望）
+
+- 外部报告有误（核实）：它说 Firefox 不支持键盘锁。Firefox 151 起 `requestFullscreen({ keyboardLock: 'browser' })` 可用（发布说明；
+  实测 F155 读取了这个选项），Safari 26.4 起也有（WebKit 博客：Esc 要按住 1.5 秒才退出；Linux 的 WebKit 26.6 不读，实测）；
+  Chromium 没有这个选项（实测 C153 不读），用 `navigator.keyboard.lock()`，规范规定只能在顶层调用，否则 `InvalidStateError`（WICG 草案 §2.2.1）。
+- 怎么接：程序请求全屏（`xdg_toplevel.set_fullscreen`）且有手势时，页面全屏并加键盘锁（C 用 `lock()`，F、S 用选项），Ctrl+W、Esc
+  这类就能送进盒里。frame 里 `lock()` 不行；选项在 iframe 里行不行未核实。
+- 布局识别：`getLayoutMap()` 只有 Chromium（BCD；实测 C 有，F、WebKit 没有）；键表现在只有 US（display.md）。先加别的键表并让人选，再说识别。
+
+## G. 指针锁、全屏、手柄（前两项做，手柄后做）
+
+- 核实：指针锁三家桌面都有；`unadjustedMovement` C88、F152、S18.4（BCD，外部报告说 Safari 没有，不对），但 BCD 注明 Chromium 在
+  Linux 上不支持，实测三家在 Linux 的无头里都以 `NotSupportedError` 拒绝（只有 Chromium 有 BCD 的 Linux 注记，另两家可能出自无头），所以要先试带选项、失败再不带。全屏 C71、F64、S16.4
+  （iPhone 没有）。
+- frame（核实，Chromium 与 WebKit 实测）：现在的属性下全屏被权限策略拦、指针锁被沙箱拦（display.md 也写了“没有指针锁与全屏”）；加
+  `allow-pointer-lock` 与 `allow="fullscreen"` 后都成功。Firefox 的 frame 没测成（见实测）。
+- 怎么接：合成器加 `zwp_relative_pointer_manager_v1` 与 `zwp_pointer_constraints_v1`（SDL3 会找，display.md），页面在点击时锁指针、
+  把 `movementX/Y` 送成相对移动；全屏见 F。
+- 手柄：内核还没有 `/dev/input/event*`，我们的 SDL3 关了 JOYSTICK（`build-wayland.sh`），SDL 的 evdev 要的 ioctl 比外部报告列的多；
+  Firefox 没有震动。等有人要再做。Chromium 的 frame 默认就允许 `gamepad`（实测的 `featurePolicy`）。
+
+## H. 拖放进窗口、富剪贴板（拖入与粘贴图片做）
+
+- 核实：`DataTransferItem.webkitGetAsEntry` 三家都有，`getAsFileSystemHandle` 只有 Chromium；`ClipboardItem` C76、F127、S13.1；
+  `ClipboardItem.supports` C121、F127、S18.4；`clipboard.read()` C 要授权、F 弹粘贴按钮（BCD 注）。拖出到桌面没有跨浏览器的办法。
+- 已有（核实，display.md）：只有文本剪贴板，经 `paste` 事件读（不要权限）、`execCommand('copy')` 写；拖放不做（`start_drag` 立刻取消）。
+- 怎么接：`drop` 拿到的文件经现有的只读 Blob 挂载放进盒里，合成器发 `wl_data_offer` 的 `text/uri-list`；粘贴图片仍走 `paste` 事件
+  （`clipboardData` 带图片，三家都免权限，推断）；写图片进系统剪贴板要 `navigator.clipboard.write`，
+  Chromium 的 frame 里被权限策略拦（实测；WebKit 的 frame 里没拦），要 `clipboard-write`。
+- 要人测：真桌面拖文件夹进来、在三家粘贴截图。
+
+## I. 声音（做：先播放）
+
+- 浏览器（核实）：AudioWorklet C66、F76、S14.1。三家实测 Worklet 都从 `processorOptions` 与 `port` 收到了 SharedArrayBuffer、
+  双方写的对方看得见；Chromium、WebKit 的渲染量子是 128（Firefox 的上下文没跑起来，没量到）。AudioContext 要手势：Chromium 的跨源
+  frame 里没有手势时一直 `suspended`，在 frame 里点一下就 `running`；所以屏幕接在页面上时没问题，没接（frame 隐藏）的 box 起不了声，
+  除非嵌入方委派 `autoplay`（无头浏览器的自动播放规则比桌面宽，WebKit 无头里不点也能起，要人测）。
+- 程序的后端（核实，以源码为准）：
+
+  我们工具链的 sysroot 里有没有 `sys/soundcard.h`、`linux/soundcard.h` 未核实（工具链只在工作站），SDL 的 `CheckOSS` 与 FFmpeg 的
+  `configure` 都靠它；下表是对上游源码与 Linux 头文件的核对。
+
+  | 程序 | Linux 上的 OSS | 我们要做的 |
+  | --- | --- | --- |
+  | SDL3 3.4.20 | 有 `src/audio/dsp`，Linux 上默认关（`SDL_OSS_DEFAULT` 在 Linux 为 OFF） | 我们的构建关了 AUDIO 与 OSS，重编时开 `-DSDL_AUDIO=ON -DSDL_OSS=ON` |
+  | FFmpeg 9.0.2 | `oss` 输入输出设备，有 `sys/soundcard.h` 就编进去，只用 S16 | 我们的构建 `--disable-outdevs`，要加 `--enable-outdev=oss` |
+  | miniaudio 0.11.25（raylib 6.2 带的） | 没有：OSS 只在 FreeBSD、DragonFly 定义，还用 OSSv4 的 `SNDCTL_SYSINFO`，Linux 头文件里没有 | 改它的平台判断或给 raylib 写 Custom 后端（外部报告说定义 `MA_ENABLE_OSS` 即可，不对） |
+  | mpv 0.42.0 | `ao_oss` 只认 OSSv4（要 `SNDCTL_DSP_HALT`），且只在 GPL 构建 | Linux 头文件编不出；走别的输出 |
+  | PortAudio 19.7.0 | autotools 的 `--with-oss` 认 `linux/soundcard.h`；CMake 在这一版没有 OSS 选项 | 用 autotools 编 |
+
+- 最小 ioctl 集（核实，取各程序源码的并集，Linux `soundcard.h` 里都有）：SDL3 与 FFmpeg 用 `GETFMTS`、`SETFMT`、`CHANNELS`、
+  `STEREO`、`SPEED`、`SETFRAGMENT`、`GETOSPACE`、`GETISPACE` 八个，外加 `O_NONBLOCK` 与 `poll`；PortAudio 另要 `GETBLKSIZE`、
+  `SETDUPLEX`、`SETTRIGGER`、`GETOPTR`、`GETIPTR`、`GETODELAY`、`POST`。格式先只给 S16LE 与 U8（Linux 头文件没有 `AFMT_FLOAT`）。
+- 怎么接（推断）：照 `/dev/gpu`：程序 `open("/dev/dsp")` 时内核经平台向页面要一个 AudioWorklet，环在内核建的 SharedArrayBuffer 里，
+  `write()` 从进程内存拷进环（内核线程上一次拷贝），Worklet 每个量子取样；`GETOSPACE` 报环的空位。没手势前写进来的按真实速率丢弃
+  并提示点一下，免得程序卡住。录音（`getUserMedia`，frame 要 `microphone`）以后再说。
+- 开销：不打开 `/dev/dsp` 时零；Worklet 线程是浏览器的实时线程。
+
+## J. 小件
+
+- 常亮（做）：Screen Wake Lock C84、F126、S16.4。Linux 的图形程序（如 SDL3）用 Wayland 的 `zwp_idle_inhibit_manager_v1` 表达“别熄屏”
+  （SDL3 会找它，display.md），合成器通告它、有抑制时页面 `wakeLock.request('screen')`，比外部报告的 `/dev/wakelock`（不是 Linux 接口）
+  好。frame 要 `screen-wake-lock`（实测 C、WebKit 都被策略拦）；页面隐藏时自动释放，可见时再要。
+- 通知（观望）：frame 里请求不了权限（外部报告引 MDN，未核实）；页面模式可做，盒里的 `notify-send` 要 D-Bus 或自写的桩。
+- Document Picture-in-Picture（不做）：C116、F151 桌面有（核实；外部报告这个版本号对），Safari 没有；外部报告说 iframe 里不能用（未核实）。
+
+## K. 可选外设
+
+- 串口（观望，可做成按需插件）：Web Serial C89、F151（核实：F151 发布说明，要装自动生成的站点权限附加组件）；Safari 没有。
+  `WorkerNavigator.serial` C、F 都有（实测内核那种专用 Worker 里有 `navigator.serial`），授权过的口内核 Worker 能直接开；`requestPort()`
+  要页面上的手势。接到内核的 tty 层成 `/dev/ttyUSB0`（外部报告说改波特率要关了重开，未核实）。要真开发板测（esptool、mpremote）。
+- 摄像头（不做）：`MediaStreamTrackProcessor` Firefox 没有，Chromium 只在 Window 上（BCD；实测 Worker 里 C、F 都没有）；V4L2 整套太重。
+
+## L. Wasm 的编译选项
+
+- 支持（核实，BCD，与外部报告一致）：SIMD C91 F89 S16.4；extended-const C114 F112 S17.4；tail-call C112 F121 S18.2；exnref
+  C137 F131 S18.4。另：relaxed-SIMD F146 起有（实测 F155 与 Linux 的 WebKit 26.6 都有），
+  toolchain.md“Firefox 和 WebKit 没有”要改；Safari 27.3 起有 relaxed-SIMD、多内存与 memory64（BCD，27.3 还是测试版）。JSPI 三家当前稳定版都有了（C137、F153、S27），与“等 Wasm 栈切换”的旧决定有关，另议。
+- Binaryen 132（核实，`asyncify` 实测加源码）：`try_table` 在 Asyncify 的 Flatten 里 `WASM_UNREACHABLE`（`Flatten.cpp:231`），进程中止；
+  `return_call` 遇上 `Fatal() << "tail calls not yet supported in asyncify"`（`Asyncify.cpp:636`）。外部报告说 tail-call 有专门处理、
+  可实测后开，不对：我们的程序都过 Asyncify，开 `-mtail-call` 就过不了 prepare-wasm。旧的 `try`/`catch`、extended-const 的全局初值、
+  SIMD 局部变量都能过 Asyncify；`src/wasm/module.ts` 的常量表达式也认 extended-const 的加减乘。
+- 结论：`-msimd128` FFmpeg 已默认开（toolchain.md），别的包要开先量；extended-const 只省 PIC 库的几条重定位，量了再说；tail-call、exnref
+  在 Asyncify 被换掉之前都不开。
+
+## M. 开放题
+
+- M1 主题与无障碍偏好（观望）：三家都有 `prefers-*`，但 Linux 程序读的是 XDG Portal（D-Bus）或各自的配置，盒里没有 D-Bus；只能在启动时
+  给环境变量，接不成“跟随”。外壳自己可以跟随（DOM 的事，不涉及盒里）。
+- M2 媒体控制（Media Session，观望）：C73、F82、S15；有了 I 再看，媒体键要内核的输入设备。
+- M3 Web MIDI（不做）：Safari 没有；Firefox 108 起要附加组件（BCD 注）；Linux 上的 MIDI 程序多用 ALSA 序列器，不读 `/dev/midi`（推断）。
+- M4 屏幕采集（不做）：Android 没有、要 V4L2 与逐帧拷贝，用处少。
+
+## 要人测的
+
+| 项 | 怎么测 |
+| --- | --- |
+| C 后台 | 三家桌面版开演示页、挂卷，切到别的标签页 10 分钟：看内核日志的时间戳断档、切回后 `volumeStatus()`；Chrome 开省电模式再测一次冻结 |
+| D 输入法 | 三家各用中文拼音、日文、韩文输入法在 foot 里打字（foot 要开输入法重编）：候选框跟不跟光标、Enter 确认时多不多一个回车 |
+| F、G | 三家桌面版：点“全屏”后按 Esc、Ctrl+W 看是否进盒；SDL 程序锁指针后看相对移动；Linux 之外的系统看 `unadjustedMovement` |
+| H | 从桌面拖文件与文件夹进窗口；在三家粘贴截图 |
+| I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |
+| A | 有界面的 Chrome：先确认普通 `fetch` 的 wasm 会写进 `Code Cache/wasm`；再用上文的原型比重开后第一次 `python3 -c pass` |
+| K1 | 一块 ESP32：Chromium 与 Firefox（装附加组件）里 `esptool` 读芯片号、`mpremote` 进 REPL |
+
+## 来源（都在 2026-11-22 查看）
+
+- MDN browser-compat-data 8.1.10（npm，构建于 2026-11-19）：文中“BCD”的版本号都出自这里。
+- MDN Firefox 151、152 的开发者发布说明（mdn/content）：Document PiP、`keyboardLock` 选项、Web Serial；`unadjustedMovement`。
+- WebKit 博客“WebKit Features for Safari 26.4”（webkit.org/blog/17862）：全屏键盘锁。
+- WICG Keyboard Lock 编辑草案 §2.2.1（wicg.github.io/keyboard-lock）：`lock()` 只在顶层。
+- Chrome for Developers“Freezing on Energy Saver”（2025-01-20）：Chrome 133 起的冻结条件与豁免。
+- MDN“Storage quotas and eviction criteria”（mdn/content）：三家配额、`persist()` 弹窗、Safari 七天清理。
+- SpiderMonkey Newsletter（Firefox 94–95）：Wasm 代码可存进网络缓存。
+- V8 `src/flags/flag-definitions.h`（main）：`wasm_caching_threshold` 等。
+- 源码：SDL 3.4.20（`CMakeLists.txt`、`cmake/sdlchecks.cmake`、`src/audio/dsp/SDL_dspaudio.c`）；FFmpeg 9.0.2 发布包（`configure`、
+  `libavdevice/oss*.c`、`alldevices.c`）；raylib 6.2 的 `src/external/miniaudio.h`、`src/raudio.c`；mpv v0.42.0（`meson.build`、
+  `meson.options`、`audio/out/ao_oss.c`）；PortAudio v19.7.0（`CMakeLists.txt`、`configure.in`、`src/hostapi/oss/pa_unix_oss.c`）；
+  Linux v6.18 `include/uapi/linux/soundcard.h`；Binaryen version_132（`src/passes/Asyncify.cpp`、`Flatten.cpp`）。
+- 未核实（外部报告的说法，没去查）：Chrome 2026-03 取消键盘锁与指针锁的权限弹窗；WebKit bug 165004 的事件次序；
+  Chrome 104 起深度节流的宽限期；通知在跨源 frame 里不能请求权限；Document PiP 在 iframe 里不能用；Web Serial 改波特率要关了重开；
+  V8 只缓存 TurboFan 编出的代码；Firefox 的 HTTP 缓存里的 Wasm 代码缓存今天是否默认开。
