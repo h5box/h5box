@@ -974,6 +974,27 @@ describe('a directory of the user\'s disk', () => {
     assert.notEqual((await t.stat('/mnt/node_modules')).dev, (await t.stat('/mnt')).dev);
   });
 
+  it('leaves out of those kept in memory what an entry after "!" names, written as the others; exclusions alone are EINVAL', async () => {
+    const dir = tempDir({ 'node_modules/a/x': 'host', 'packages/legacy/node_modules/b/y': 'host', 'packages/new/node_modules/c/z': 'host' });
+    const t = await setup(dir, { local: ['**/node_modules', '!packages/legacy/node_modules'] });
+    assert.deepEqual(await t.ls('/mnt/node_modules'), []);
+    assert.deepEqual(await t.ls('/mnt/packages/new/node_modules'), []);
+    assert.equal(await t.read('/mnt/packages/legacy/node_modules/b/y'), 'host');
+    // What the box makes goes by the same rules.
+    await t.mkdir('/mnt/packages/other');
+    await t.mkdir('/mnt/packages/other/node_modules');
+    await t.write('/mnt/packages/legacy/node_modules/b/w', 'box');
+    assert.deepEqual(t.hostNames('packages'), ['legacy', 'new', 'other']);
+    assert.deepEqual(t.hostNames('packages/other'), []);
+    assert.equal(t.host('packages/legacy/node_modules/b/w'), 'box');
+    // "**/name" after "!" too; an exclusion wins whatever the order.
+    const all = await setup(dir, { local: ['!**/node_modules', 'node_modules', '**/node_modules'] });
+    assert.deepEqual(await all.ls('/mnt/node_modules'), ['a']);
+    for (const local of [['!node_modules'], ['!**/node_modules', '!a'], ['node_modules', '!'], ['!**'], ['!../x']]) {
+      await fails(setup(dir, { local }), E.INVAL);
+    }
+  });
+
   it('removes or moves a directory that holds one of the disk hidden by one kept in memory only as the disk can: the hidden one stays', async () => {
     const dir = tempDir({ 'pkg/a.js': 'a', 'pkg/node_modules/dep/index.js': 'host', 'deep/x/node_modules/': '', 'empty/': '' });
     const t = await setup(dir, { local: ['**/node_modules'] });

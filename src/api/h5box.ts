@@ -339,7 +339,8 @@ export type StorageSource =
    * `local`: subdirectories that stay in the box's memory instead, hiding
    * what the disk has there (lost on unmount): paths from the directory
    * ("node_modules", "a/b"), or a name after "**" and a slash for a directory
-   * of that name at any depth. A git repository at its root: see readGitIndex().
+   * of that name at any depth; either after "!" leaves out what it names
+   * ("!packages/legacy/node_modules"). A git repository at its root: see readGitIndex().
    * `handle` may also be an object of the embedder's own with the interface
    * (DirHandleLike: its files in storage of its own), which this page then
    * serves to the box (after a change it makes through it: invalidate()).

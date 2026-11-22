@@ -182,8 +182,8 @@ export interface ExtDriver {
 /**
  * Subdirectories of a shared storage that stay in the box's memory instead
  * (node_modules and the like): "a/b" from the storage's root, or a name after
- * "**" and a slash for any directory of that name. What the storage has
- * there is hidden.
+ * "**" and a slash for any directory of that name; either after "!" leaves out
+ * what it names, whatever the order. What the storage has there is hidden.
  */
 export interface LocalDirs {
   paths: string[];
@@ -196,6 +196,29 @@ export interface LocalDirs {
    * else in its parent directory when that is read.
    */
   saved?: { paths(): string[]; take(path: string): MemDir | null };
+}
+
+/** An entry of LocalDirs.paths: names from the storage's root, or one name at any depth (`anywhere`); `not`: after "!". */
+interface LocalRule {
+  anywhere: boolean;
+  path: string[];
+  not: boolean;
+}
+
+/** LocalDirs.paths, checked: EINVAL for an entry that is none, and for exclusions alone (they keep nothing). */
+function localRules(paths: unknown[]): LocalRule[] {
+  const rules = paths.map((p) => {
+    const not = typeof p === 'string' && p.startsWith('!');
+    const names = typeof p === 'string' ? p.slice(not ? 1 : 0).split('/').filter((n) => n !== '' && n !== '.') : [];
+    const anywhere = names[0] === '**';
+    if (anywhere) names.shift();
+    if (names.length === 0 || names.includes('..') || names.includes('**') || (anywhere && names.length !== 1)) {
+      throw new KError(E.INVAL, `not a subdirectory to keep local: ${String(p)} ("a/b" or "**/name", after "!" to leave it out)`);
+    }
+    return { anywhere, path: names, not };
+  });
+  if (rules.length > 0 && rules.every((r) => r.not)) throw new KError(E.INVAL, `local: ${paths.join(', ')} only leave out, and keep nothing`);
+  return rules;
 }
 
 /**
@@ -295,7 +318,7 @@ export class ExtFs extends SuperBlock {
   private closing = false;
   private trashed = 0;
   private nextTrash = 0;
-  private readonly local: { rules: { anywhere: boolean; path: string[] }[]; fs: MemFs; saved?: LocalDirs['saved'] } | null;
+  private readonly local: { rules: LocalRule[]; fs: MemFs; saved?: LocalDirs['saved'] } | null;
   // --- shared storage ---
   /** Changes to the storage queued and not made yet. */
   private changing = 0;
@@ -330,19 +353,7 @@ export class ExtFs extends SuperBlock {
     this.place = driver.place ?? null;
     this.fixedAttrs = true;
     this.execAll = true;
-    this.local = local && {
-      fs: local.fs,
-      saved: local.saved,
-      rules: local.paths.map((p) => {
-        const names = p.split('/').filter((n) => n !== '' && n !== '.');
-        const anywhere = names[0] === '**';
-        if (anywhere) names.shift();
-        if (names.length === 0 || names.includes('..') || names.includes('**') || (anywhere && names.length !== 1)) {
-          throw new KError(E.INVAL, `not a subdirectory to keep local: ${p} ("a/b", or "**/name")`);
-        }
-        return { anywhere, path: names };
-      }),
-    };
+    this.local = local && { fs: local.fs, saved: local.saved, rules: localRules(local.paths) };
     this.root = new ExtDir(this, null, '');
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
   }
@@ -502,14 +513,18 @@ export class ExtFs extends SuperBlock {
     return file;
   }
 
-  /** Whether `name` in `dir` is a directory that stays in the box's memory (LocalDirs). */
+  /** Whether `name` in `dir` is a directory that stays in the box's memory (LocalDirs): an entry names it, none after "!" does. */
   isLocal(dir: ExtDir, name: string): boolean {
     if (!this.local) return false;
     const path = [...dir.path(), name];
     const same = (a: string, b: string): boolean => (this.foldsCase ? fold(a) === fold(b) : a === b);
-    return this.local.rules.some((r) =>
-      r.anywhere ? same(r.path[0], name) : r.path.length === path.length && r.path.every((n, i) => same(n, path[i])),
-    );
+    let kept = false;
+    for (const r of this.local.rules) {
+      if (r.anywhere ? !same(r.path[0], name) : r.path.length !== path.length || !r.path.every((n, i) => same(n, path[i]))) continue;
+      if (r.not) return false;
+      kept = true;
+    }
+    return kept;
   }
 
   /** The directories kept in memory that the box has here now, by their names from the storage's root (snapshot.ts). */
