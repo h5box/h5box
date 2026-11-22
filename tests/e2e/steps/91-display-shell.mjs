@@ -116,6 +116,18 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     }
     throw new Error(`${what}: the window ${title} is ${JSON.stringify(w)}`);
   };
+  /**
+   * The middle of the frame's button `name` (maximize, minimize, close) once the shell has the frame on the title bar
+   * of window `w` (30 pixels above it): the page gets the layout on a channel of its own, which in Firefox can come
+   * after windows() has the change, and a click at where the button was goes to the window.
+   */
+  const button = async (p, w, name) => {
+    for (const end = Date.now() + 20000; ; await p.waitForTimeout(30)) {
+      const [x, y] = await p.evaluate((s) => window.g.centre(s), `.frame .${name}`);
+      if (x > w.x && x < w.x + w.width && y > w.y - 30 && y < w.y) return [x, y];
+      if (Date.now() > end) throw new Error(`the ${name} button is at ${x}, ${y}, not on the title bar of ${JSON.stringify(w)}`);
+    }
+  };
   const python = (p, name, args) => p.evaluate(([n, a]) => window.g.run(n, '/usr/bin/python3', ['/tmp/wl.py', ...a]), [name, args]);
   /**
    * boot() with the Python client written and the display enabled: in this page, or in a frame on another origin
@@ -176,10 +188,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       w = await windowWhen(p, 'alpha', (x) => x.state === 'maximized', 'maximized');
       assert.deepEqual([w.x, w.y, w.width, w.height], [0, 30, 1000, 700 - 36 - 30]);
       // The buttons: restore, minimize; the panel shows it again; close.
-      await p.mouse.click(...(await p.evaluate(() => window.g.centre('.frame .maximize'))));
+      await p.mouse.click(...(await button(p, w, 'maximize')));
       w = await windowWhen(p, 'alpha', (x) => x.state === 'normal' && x.width === 300, 'restored');
       assert.deepEqual([w.x, w.y], [205, 135]);
-      await p.mouse.click(...(await p.evaluate(() => window.g.centre('.frame .minimize'))));
+      await p.mouse.click(...(await button(p, w, 'minimize')));
       w = await windowWhen(p, 'alpha', (x) => x.state === 'minimized', 'minimized');
       await seen(p, [[w.x + 50, w.y + 50]], [[0x20, 0x20, 0x20]], 'nothing where it was');
       assert.equal(await p.evaluate(() => window.g.shell().querySelector('.panel button').className), 'minimized');
@@ -197,7 +209,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate((id) => window.box.display.update(id, { state: 'normal' }), w.id);
       w = await windowWhen(p, 'alpha', (x) => x.state === 'normal', 'normal again');
       await p.waitForFunction(() => !window.g.shell().querySelector('.panel').hidden && window.g.shell().querySelector('.frame'));
-      await p.mouse.click(...(await p.evaluate(() => window.g.centre('.frame .close'))));
+      await p.mouse.click(...(await button(p, w, 'close')));
       await until(p, 'a', /^close$/);
       await p.waitForFunction(() => !window.g.shell().querySelector('.frame') && !window.g.shell().querySelector('.panel button'));
       console.log(`  attach() with the shell ${attached} ms`);
