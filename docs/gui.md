@@ -1,7 +1,8 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
 > 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，第 2 步
-> （真实客户端）做了键盘、libwayland-client 与 SDL3，第 3 步做了页面上的屏幕（布局与原方案不同，见“第 3 步与上文不同的地方”），见
+> （真实客户端）做了键盘、libwayland-client 与 SDL3，第 3 步做了页面上的屏幕、默认外壳与文本剪贴板（与原方案不同的地方见“第 3 步与上文
+> 不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
@@ -81,7 +82,7 @@
 | --- | --- | --- |
 | 1 内核底座与无头显示 | `memfd_create` 与封印、宿主一侧的 AF_UNIX 监听端点、按文件找共享映射读客户内存；`src/display/` 的线协议、对象表与无头合成（只有 `wl_shm`，按需出 PNG）；`box.display` 的 `enable`、`windows`、`screenshot`、`input`、`close`；`display.js` 按需载入 | 已做（2026-11-22，[display.md](display.md)） |
 | 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 部分已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot（依赖多：pixman、fcft 与 fontconfig、freetype 等）、LVGL 留到后面 |
-| 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 部分已做（2026-11-22，[display.md](display.md)“页面上的屏幕”）：`box.display.attach`/`detach`，页面（frame 模式下是 frame 的文档）建的显示 Worker 把每个顶层窗口画进一块 canvas，键鼠、帧跟 rAF、整数倍的高分屏、frame 模式；DOM 外壳与剪贴板没做 |
+| 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 已做（2026-11-22，[display.md](display.md)“页面上的屏幕”“窗口管理”“默认外壳”“剪贴板”）：之一，`box.display.attach`/`detach`，页面（frame 模式下是 frame 的文档）建的显示 Worker 把每个顶层窗口画进一块 canvas，键鼠、帧跟 rAF、整数倍的高分屏、frame 模式；之二，窗口管理进合成器（叠放与激活、移动、缩放、最大化、最小化、全屏、客户发起的移动缩放、xdg-decoration），默认外壳（窗口框与面板，按需载入，`shell: false` 可关，`update()`、`onWindows()` 公开），文本剪贴板（盒里程序之间、嵌入方读写、人的手势里与系统剪贴板来往） |
 | 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 未开始 |
 
 第 1 步与上文不同的地方：合成器先跑在内核的 Worker 里（Node 下在宿主进程里），只经一个窄接口（`src/display/host.ts`：连接上的
@@ -112,6 +113,22 @@
 - **frame 模式**：iframe 在 DOM 里一移动就重新载入，box 就没了；`Element.moveBefore()` 保得住（Chromium 153、Firefox 155 实测文档与
   Worker 都还在），WebKit 26.6 没有它，在那里只能 boot 时就把 iframe 放进容器（`frame.parent`）。另外 Playwright 的 Firefox 不往跨源的
   iframe 里送鼠标与键盘事件（一个什么都没有的跨源页面也收不到），frame 模式的真实输入在 Firefox 上没测成；WebKit、Chromium 测了。
+- **窗口框由合成器命中，外壳只画**（第 3 步之二）。上文第 7 节的写法是“外壳改窗口框 → configure”，即外壳自己跟着指针、算出位置与大小
+  再告诉合成器。改为：外壳的尺寸（标题栏、边、面板）随 `attach` 交给合成器，合成器把框当窗口的一部分命中，框上的按下由它开始移动、缩放
+  （与客户发起的 `xdg_toplevel.move`、`resize` 同一套）、两次按下最大化；外壳画框（与 canvas 同一条布局消息摆放）、按光标，按钮只调公开的
+  `update()`、`close()`。依据：外壳若自己拖，它的操作走内核的调用通道，指针却走屏幕的消息通道，两条通道之间没有先后，指针可能先到、落在
+  框下面别的窗口的表面上，客户收到不该有的 enter、motion、按下；框下面的表面由谁命中也得两边一致。放在合成器里一处算、Node 里可测，
+  无头时 agent 也能用 `input()` 拖标题栏（有外壳尺寸时）。代价是自己画外壳（`shell: false`）时合成器不知道它的框：拖动缩放由它自己调
+  `update()` 做，框与窗口交错叠放这一版做不到。
+- **剪贴板不靠权限**（第 3 步之二）。上文第 7 节：盒 → 页面用 `navigator.clipboard.writeText`，跨源 frame 要 `allow="clipboard-read;
+  clipboard-write"`。最小原型（三种浏览器，页面与跨源 frame，工作站，两轮）量到：`document.execCommand('copy')`（在它同步发的 `copy`
+  事件里放文本）在按键后 0、30、300 ms 三家都写进系统剪贴板，页面与 frame 一样（Chromium、Firefox 到 2 s 也行，WebKit 2 s 不行，6 s 三家都
+  不行；Firefox 的 frame 没测成，Playwright 的 Firefox 不往跨源 iframe 送键）；`writeText` 在 Firefox、WebKit 到 2 s 都行，
+  Chromium 无头在页面里被拒（没有授权）、在 frame 里被权限策略拦。所以先 `execCommand('copy')`、不成再 `writeText`，iframe 的 `allow` 不改。页面 → 盒仍是 `paste` 事件的 `clipboardData`，但不可编辑的焦点上
+  Firefox、WebKit 把它发到文档（Chromium 发到焦点元素），粘贴的键要放过 `keydown` 的 `preventDefault`（否则没有 `paste`），并让键等到粘贴
+  的文本先成为选区。读系统剪贴板的 API 一概不用（要权限或弹窗）。
+- **不协商装饰的客户也给框**（第 3 步之二）：xdg-decoration 说不协商的客户“自己看着办”，盒里的简单客户却都不画框（没有框就拖不动），所以
+  默认由外壳画，客户要 `client_side` 才不画。
 
 ## 1. “操作系统 UI”的几种形态
 

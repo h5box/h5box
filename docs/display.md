@@ -1,10 +1,12 @@
 # 显示：box 里的图形程序
 
-> 状态：图形界面一期第 1、2 步与第 3 步之一（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是
+> 状态：图形界面一期第 1、2 步与第 3 步（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是
 > TypeScript 写的、跑在内核的 Worker 里（Node 下在宿主进程里）；无头时嵌入方列窗口、取 PNG、注入键鼠。只认 `wl_shm`（软件绘制）的
 > 客户端，GL/WebGPU 是二、三期。第 2 步：键盘做全（XKB 键表、修饰键、`repeat_info`），真实的客户端库连得上：libwayland-client 写的
 > C 程序与 SDL3（Wayland 驱动、软件渲染、libxkbcommon），见“真实的客户端”。第 3 步之一：**接到页面上**（`attach`），每个窗口一块
-> canvas，人用键鼠操作，见“页面上的屏幕”；窗口外壳（框、任务栏、拖动缩放）、剪贴板、弹出菜单、子表面、光标形状、分数缩放是后面的步骤。
+> canvas，人用键鼠操作，见“页面上的屏幕”。第 3 步之二：**窗口管理**进合成器（叠放与激活、移动、缩放、最大化、最小化、全屏，无头与页面
+> 共用），页面上的**默认外壳**（窗口框与面板，可关掉自己画），**文本剪贴板**（盒里程序之间、嵌入方、系统剪贴板），见“窗口管理”
+> “默认外壳”“剪贴板”。弹出菜单、子表面、光标形状、分数缩放是第 4 步。
 
 ## 用法
 
@@ -26,22 +28,31 @@ await box.display.input([
   { type: 'key', key: 'KeyA', pressed: false },
 ]);
 await box.display.close(1);                          // 请程序关窗（xdg_toplevel.close）
+await box.display.update(1, { x: 300, y: 200 });     // 移动；{ width, height } 要程序换大小；{ state: 'maximized' }；{ focused: true }
+const stop = box.display.onWindows((list) => {});    // 窗口一有变化就以 windows() 的样子告诉；stop() 停
+await box.display.writeClipboard('text');            // 设成盒里的剪贴板（选区）
+await box.display.readClipboard();                   // 盒里的剪贴板的文本，没有就是 null
 
-await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，键鼠进窗口
+await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，默认外壳、剪贴板
+await box.display.attach(el, { shell: false, clipboard: false }); // 不要默认外壳、不与系统剪贴板来往
 await box.display.detach();                                   // 取下来，回到无头
 ```
 
-签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`；
-`AttachOptions` 只从 `h5box`）：
+签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`、
+`WindowChange`、`WindowState`；`AttachOptions` 只从 `h5box`）：
 
 | 方法 | 说明 |
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、整数缩放 1–4、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
-| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号 |
+| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同） |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
 | `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`） |
 | `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
-| `attach(container, { scale? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 是 1–4 的整数，不给就按 `devicePixelRatio` 取整并跟着变。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `update(id, change): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL` |
+| `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
+| `readClipboard(): Promise<string \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG` |
+| `writeClipboard(text): Promise<void>` | `text` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时） |
+| `attach(container, { scale?, shell?, clipboard? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 是 1–4 的整数，不给就按 `devicePixelRatio` 取整并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -56,10 +67,10 @@ await box.display.detach();                                   // 取下来，回
 - **坐标**：输出是 `width × height` 像素；缩放为 n 时，客户看到的尺寸与位置以 n 像素为一个单位（`wl_output.scale`），
   客户用 `wl_surface.set_buffer_scale(n)` 交 n 倍的缓冲就是一一对应，不交就按最近邻放大（页面上由浏览器放大）。嵌入方给的、拿到的一律是
   输出的像素。接到页面上时一个单位是一个 CSS 像素，输出是容器的大小乘缩放。
-- **摆放与层叠**：新窗口按映射的次序叠在最上面，位置是左上角起每个错开 32 个单位（8 个一轮）；点击只给键盘焦点、不把窗口提到最上
-  （外壳那一步再定）。新映射的窗口得到键盘焦点；有焦点的窗口没了，焦点给最上面的那个。
-- **configure**：给的尺寸总是 0×0（客户自己定），状态里有没有 `activated` 随键盘焦点变，焦点一变就重发。客户应答（`ack_configure`）
-  之前附上缓冲是协议错误（`xdg_surface.error.unconfigured_buffer`），与规范一致。
+- **摆放与层叠**：新窗口按映射的次序叠在最上面，位置是左上角起每个错开 32 个单位（8 个一轮；有外壳时再让出窗口框）；按下按钮把窗口提到
+  最上并给它键盘焦点。新映射的窗口得到键盘焦点；有焦点的窗口没了或最小化了，焦点给最上面显示着的那个。其余见“窗口管理”。
+- **configure**：给的尺寸是 0×0（客户自己定），除非要它换大小、最大化或全屏（见“窗口管理”）；状态里有没有 `activated` 随键盘焦点变，
+  焦点一变就重发。客户应答（`ack_configure`）之前附上缓冲是协议错误（`xdg_surface.error.unconfigured_buffer`），与规范一致。
 - **缓冲**：`commit` 时不拷贝也不合成，只记下这个表面现在显示哪块缓冲；要截图时才从客户自己的内存里读（见“内核里的部分”）。
   接到页面上时，有新内容的 `commit`（新 `attach` 或有 `damage`）还把这块缓冲交给页面画一遍。表面换成另一块缓冲时发 `wl_buffer.release`
   （页面还在画它时，等画完）；客户销毁了正在显示的缓冲，就先留一份它的像素。读不到（客户把文件截短了、
@@ -73,6 +84,42 @@ await box.display.detach();                                   // 取下来，回
   与 `axis`（一格 10，同 Weston）。键盘事件给有焦点的窗口，见下面的“键盘”。
 - **关窗**：`close()` 只是请求，程序可以不理（例如弹“未保存”）；程序退出或断开时它的窗口、对象、文件一并清掉。
 
+## 窗口管理
+
+第 3 步之二。都在合成器里（`src/display/display.ts`），无头与页面上是同一份代码，Node 里可测；外壳与嵌入方经 `update()` 操作，
+经 `onWindows()`（或页面的布局消息）知道变化。
+
+- **激活**：按下（指针在窗口的表面或框上）、`update(id, { focused: true })`、面板上点它：提到最上，最小化的先显示，给键盘焦点
+  （`configure` 带 `activated`，失去的那个重发不带的）。
+- **移动**：`update` 的 `x`、`y` 立即生效，只改位置，不重新上传像素（页面上挪 canvas）。拖窗口框的标题栏、客户的
+  `xdg_toplevel.move` 由合成器跟着指针移，移动时让标题栏留在输出上（顶边不出上沿，至少 32 个单位可见）。
+- **缩放**：合成器经 `configure` 给新的大小（窗口几何的单位），限在客户的 `set_min_size`/`set_max_size`（随 commit 生效；负数或最小大于
+  最大是 `invalid_size`）与 8192 像素之内；窗口的大小总是客户提交的缓冲（或几何）的大小，所以**客户按新大小提交后才换**。
+  交互缩放（拖框的边与角、客户的 `xdg_toplevel.resize`）期间 `configure` 带 `resizing`，客户确认上一个之后才发下一个（不让慢的客户
+  积压），松开后再发一个不带 `resizing` 的；从左、上边缩放时，客户每次按新大小提交，右、下边留在原处。`update` 的 `width`、`height`
+  不带 `resizing`；同时给了位置的，位置在客户按新大小提交后才换。客户自己改大小（不经 configure）照样生效，之后的 `configure` 给 0×0。
+- **最大化、全屏、最小化、还原**：客户的 `set_maximized`、`unset_maximized`、`set_fullscreen`、`unset_fullscreen`、`set_minimized` 与
+  `update` 的 `state` 都认。最大化：几何占满输出，减去面板与标题栏（有外壳时）；全屏：整个输出，没有框，比输出小时摆在正中；
+  从正常状态进入时记下大小，还原时用 `configure` 要回这个大小、回到原来的位置。状态是双缓冲的：`windows()` 的 `state` 与位置在客户确认
+  那个 `configure` 并提交之后才变（客户的请求即便没有变化也照规范回一个 `configure`）。最小化是合成器自己的（xdg-shell 第 1 版没有这个
+  状态，客户不知道）：不显示、不在截图里、不接指针，键盘交给最上面显示着的窗口；`focused: true` 或面板让它再显示。全屏时
+  `set_maximized` 只改还原后的状态（同规范）。
+- **客户发起的移动与缩放**（`xdg_toplevel.move`、`resize`）：只在它的表面上有按钮按着（隐式抓取在它那里）时开始，否则不理；期间指针
+  不归任何客户（它先收到 `leave`），全部按钮松开后结束，指针按位置重新进入。最大化、全屏的窗口不能这样移动、缩放（规范允许不理），
+  最小与最大尺寸相同的窗口不能缩放。`resize` 的边不在枚举里是 `invalid_resize_edge`。
+- **服务端窗口框**（`zxdg_decoration_manager_v1`）：客户要 `client_side` 就由它自己画（`decorated: false`），要 `server_side`、`unset_mode`
+  或根本不用这个协议，都由外壳画框（`decorated: true`）；销毁装饰对象回到客户自己画。协议说不协商的客户“照它自己的意思”画，这里仍给框：
+  盒里的简单程序（这里的测试客户）既不画框也不用这个协议，没有框就拖不动（SDL3 用这个协议要服务端画）；自己画框又不用这个协议的
+  程序会有两层框。错误：对已有装饰对象的 toplevel 再要是 `already_constructed`，toplevel 已有缓冲是 `unconfigured_buffer`，
+  模式不是 1、2 是 `invalid_mode`；toplevel 先于装饰对象销毁时装饰对象变成空壳（不报 `orphaned`，宽松些）。
+- **窗口框的命中**：页面上有外壳时，合成器知道外壳的尺寸（`ShellMetrics`：标题栏 30、边 5、面板 36，CSS 像素），按它给每个有框的窗口
+  一块框：标题栏在几何上方，正常状态下四周再有 5 的边（最大化只有标题栏，全屏没有）。指针在框上时不在任何表面上（客户收到 `leave`）；
+  在框上按下左键：提到最上并给键盘，标题栏开始移动，两次按下（400 ms 内、4 个单位内）切换最大化与还原，边开始缩放（离角 16 个单位内
+  是两条边）。框的部位由 `screen.ts` 的 `framePart()` 算，外壳用同一个函数显示光标。接上页面或输出变了时，标题栏出了上沿（或整个窗口出了
+  输出）的窗口挪回来。无头没有框（`decorated` 仍报客户的意思）。
+- **通知**：`onWindows()` 由内核的事件（`ServiceEvent` 的 `windows`）送来，只在有人订阅时发；合成器在一个任务结束时比较 `windows()`
+  的 JSON，变了才发。frame 模式下事件照常到嵌入页。
+
 ## 页面上的屏幕
 
 `box.display.attach(container)` 把显示接到页面上（第 3 步之一）。与 gui.md 原方案不同的地方及其依据见 [gui.md](gui.md)
@@ -84,8 +131,12 @@ await box.display.detach();                                   // 取下来，回
 - 页面（frame 模式下是 frame 的文档）在第一次 `attach` 时载入 `screen.js`（`src/display/page.ts`），建一个显示 Worker
   （`display.worker.js`，`src/display/painter.ts`，下称画师），两条 MessagePort 连到合成器（`src/display/screen.ts`）：页面一侧收窗口的
   位置，发输入、输出的大小与缩放、页面是否可见；画师收要画的缓冲，发“画完了”与页面的帧。
-- 每个映射着的顶层窗口一块 `<canvas>`：绝对定位在窗口表面的左上角，CSS 大小是表面的单位数，叠放按窗口的次序；
-  `transferControlToOffscreen` 交给画师，用 2D 上下文画，由浏览器合成。窗口没了，canvas 也拿走。
+- 容器里放一个元素，里面是它自己的 shadow root（open）：屏幕、窗口的 canvas 与外壳都在里面，样式用 `adoptedStyleSheets`（构造的
+  样式表，CSP 不管它；`<style>` 元素在 frame 的 `default-src 'self'` 下会被拦，三种浏览器实测），`:host { all: initial }` 挡住嵌入页继承
+  下来的字体等，嵌入页的选择器进不来，里面的样式也出不去。
+- 每个映射着的顶层窗口一块 `<canvas>`：绝对定位在窗口表面的左上角，CSS 大小是表面的单位数，叠放用 `z-index`（自下而上第 i 个是
+  2i + 2，它的窗口框 2i + 1，屏幕元素自成层叠上下文）；`transferControlToOffscreen` 交给画师，用 2D 上下文画，由浏览器合成。最小化的
+  窗口 canvas 隐藏；窗口没了，canvas 也拿走。移动窗口只改 canvas 的位置，不重画。屏幕元素在 `h5boxLayouts` 记最近 64 次布局的时刻与用时（量数字用）。
 - 像素：有新内容的 commit，合成器向内核要那块缓冲在客户内存里的视图（`DisplayHost.lend`：SharedArrayBuffer 上的 `Uint8Array`，
   postMessage 共享它而不拷贝），画师读一遍，转成 RGBA（BGRA → RGBA、预乘 → 直通、X → 不透明；`src/display/pixels.ts`）放进一块
   ImageData，`putImageData` 进 canvas，然后说画完。合成器等画完才可能发 `release`（这块已被别的缓冲取代时），所以客户两块缓冲轮换时
@@ -116,7 +167,9 @@ commit 不上传。
 
 - 指针：Pointer Events，只认主指针（鼠标、笔、第一根手指；触摸当单指指针，元素 `touch-action: none`）。按下时 `setPointerCapture`，拖出
   容器也照常送到按下的那个窗口（合成器的隐式抓取）；按下时元素取得焦点（`tabIndex = 0`），点中窗口照常给它键盘焦点。按钮：左、中、右、
-  后退、前进，按着一个再按另一个（`pointermove` 带的 chord）也认。位置没变不重发 `pointer`。
+  后退、前进，按着一个再按另一个（`pointermove` 带的 chord）也认。位置没变不重发 `pointer`。窗口框在屏幕元素里，框上的事件同样送到
+  合成器（它按框的命中处理）；外壳的按钮自己处理按下，合成器听不到。没有按钮按着时指针离开屏幕元素（出了容器，或到了外壳的面板上），
+  告诉合成器指针走了（客户收到 `leave`）。
 - 滚轮：`preventDefault`（不滚页面）；按 `deltaMode` 折成格：像素 100 一格（Chromium 一格的量）、行 3 一格（Firefox）、页 1 一格，不满一格
   的攒着。触摸板的小量因此攒满一格才发，没有平滑滚动（以后用 `axis_source(finger)` 与不带 `axis_discrete` 的 `axis`）。
 - 键盘：`KeyboardEvent.code` 在键表里（keys.ts）的 `keydown`、`keyup` 才发，`repeat` 的不发（重复由客户做），输入法组字中
@@ -124,7 +177,9 @@ commit 不上传。
   Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
   Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
   Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
-  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。
+  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V、Shift+Insert）
+  不 `preventDefault`，按下先留着，等浏览器随之发的 `paste` 交了文本再送（见“剪贴板”）。焦点在外壳的按钮上时，键归按钮（Enter、空格
+  按下它），不送到程序。
 - 右键的 `contextmenu` 被拦下（右键给程序）。
 - 元素失焦（点了页面别处、切到别的窗口或标签页）时，这个元素按下而没松开的键与按钮都松开，修饰键也是；Caps Lock 等的锁定状态不动。
 - 嵌入方 `box.display.input()` 照旧可用；与真实输入交错时由嵌入方保证成对。
@@ -138,17 +193,75 @@ commit 不上传。
   文档与它的 Worker 都还在；WebKit 26.6（Playwright 的 Linux 构建）没有。所以没有 `moveBefore` 的浏览器里，iframe 已在容器里（boot 时
   给 `frame: { url, parent }`，`parent` 是容器或它里面的元素）才能 `attach`，否则 `EOPNOTSUPP`，消息里说怎么办。
 - canvas 只在 frame 的文档里建（Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档，gui.md），画面不出 frame。
+- 外壳也在 frame 的文档里（`shell.js` 从 frame 的源上取，`script-src 'self'`），frame 的 iframe 铺满容器，面板在它底部。
 - 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，没有指针锁与全屏）与 `allow`（只有
-  `cross-origin-isolated`，没有剪贴板等权限）不变；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
+  `cross-origin-isolated`，没有剪贴板等权限）不变（剪贴板不靠权限，见“剪贴板”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
   frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）不用改：`screen.js`
   走 `script-src 'self'`，画师走 `worker-src blob:`。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
   自己；要防的是别的站点嵌入 frame.html（它会在 frame 的源上起自己的 box，碰到这个源的存储）与别的站点嵌入嵌入页：前者由部署方给
   frame.html 加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`（项目的静态服务器没加），后者是嵌入页自己的 `frame-ancestors`
   或 `X-Frame-Options`。窗口里的像素是盒里程序画的，可以仿任何界面（假的登录框）：嵌入方宜让人看得出这是 box 里的画面。
 
-**限制**：没有窗口外壳（窗口不能拖动、缩放，新窗口按错开的位置摆，可以有一部分在容器外被裁掉），没有光标形状（页面的默认光标；客户的
-`set_cursor` 只记角色），没有剪贴板、弹出菜单、子表面（同无头，见“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、
-编码，不从 canvas 取。
+**限制**：没有光标形状（页面的默认光标，窗口框上是外壳的缩放光标；客户的 `set_cursor` 只记角色），没有弹出菜单、子表面（同无头，见
+“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、编码，不从 canvas 取，所以只有窗口的内容，没有外壳画的框与面板。
+
+## 默认外壳
+
+第 3 步之二。`attach()` 默认带上；`attach(container, { shell: false })` 不要（屏幕里只有窗口）。脚本 `shell.js`（`src/display/shell.ts`）
+与 `screen.js` 放在一起，接上时才载入（不进三个核心脚本，不要时不下载），样式随它（构造的样式表，在屏幕的 shadow root 里）。
+
+- **窗口框**（只给 `decorated` 的窗口，见“窗口管理”）：几何上方 30 像素的标题栏（标题取 `set_title`，没有取 `app_id`；最小化、最大化/
+  还原、关闭三个按钮），四周 5 像素的边（透明，有阴影）。框画在合成器给的位置（布局消息里的 `frame`），拖动、缩放、双击最大化都由合成器
+  按同样的尺寸做（框也送指针事件给它），外壳只按 `framePart()` 显示缩放的光标。有键盘的窗口标题栏亮一些；最大化时没有边与圆角；最小与
+  最大尺寸相同的窗口没有最大化按钮。
+- **面板**：底部 36 像素，每个窗口一个按钮（按窗口出现的次序，标题、有键盘的高亮、最小化的变灰）；点了用 `update(id, { focused: true })`
+  激活或还原，屏幕随后取得键盘。最大化的窗口让出它，其余窗口可以被它盖住一部分。
+- **按钮只经公开的窗口操作**：最小化、最大化/还原是 `update(id, { state })`，关闭是 `close(id)`，面板是 `update(id, { focused: true })`，
+  与嵌入方用的同一个调用（页面模式走嵌入页的内核链路，frame 模式走 frame 文档自己的）；画框靠的是布局消息（与 canvas 同一条消息、同一个
+  任务里摆，拖动时框与内容不错开）。
+- **键盘与无障碍**：框与面板的按钮是真的 `<button>`（`aria-label`、`title`、`:focus-visible` 的框），面板是 `role="toolbar"`、按钮带
+  `aria-pressed`（有没有键盘），窗口框是 `role="group"`、`aria-label` 是标题。按 Tab 能到：屏幕元素本身先拿焦点，焦点在屏幕上时 Tab 归
+  程序，所以从屏幕之后往回（Shift+Tab）或从页面上别处到这些按钮；在按钮上按 Enter、空格就是点。
+- **展台模式**：只有一个窗口且它全屏时，没有框也没有面板（同一套，不另做）。
+- **高分屏**：框与面板是 DOM 与 SVG 图标，由浏览器按 `devicePixelRatio` 画，不糊（DPR 2 下标题栏与窗口内容的交界没有混色，浏览器步骤核对）。
+- **自己画外壳**（不用 frame 时）：`shell: false`，然后用 `windows()`/`onWindows()` 与 `update()`、`close()` 做。合成器这时不给窗口框命中
+  （没有外壳尺寸），拖动缩放由自己的界面调 `update()` 做；屏幕元素自成层叠上下文，自己的元素放在容器里、盖在屏幕上面或旁边（交错在
+  窗口之间的框做不到，这一版不提供）。浏览器步骤用一个只有 `update()` 与 `onWindows()` 的“外壳”核对这条路走得通。
+
+## 剪贴板
+
+第 3 步之二。只做文本；拖放不做。
+
+**盒里**（`wl_data_device_manager` 第 3 版，`src/display/clipboard.ts`）：选区是有键盘的程序设的数据源（它提供的类型，被要时往合成器给的
+管道写），或宿主设的文本。程序在拿到键盘之前、以及选区在它有键盘时变了，每个数据设备收到一个新的 `wl_data_offer`（同规范；同一程序的另一个
+窗口拿到键盘不重发）。只认有键盘的程序的 `set_selection`（别的程序的源当即 `cancelled`）；新选区让旧的源 `cancelled`；源被销毁（程序退出）
+时选区清空，有键盘的程序收到 `selection(null)`。错误照规范：一个源用两次 `used_source`，选区的 offer 上 `finish` 是 `invalid_finish`、
+`set_actions` 是 `invalid_offer`，要拖放的源（`set_actions`）设成选区是 `invalid_source`。`start_drag` 的源立刻 `cancelled`。
+
+**嵌入方**：`readClipboard()` 按 `text/plain;charset=utf-8`、`UTF8_STRING`、`text/plain`、`TEXT`、`STRING` 的次序挑程序提供的类型
+（`STRING` 按 Latin-1 解，其余 UTF-8），经内核的管道读到程序关上为止；程序中途退出就是它写了的那些。`writeClipboard(text)` 的文本以这五种
+类型提供，程序要时由合成器写进它给的管道（读的一方走了或 5 秒不读就放手）。
+
+**页面上**（`attach` 的 `clipboard`，默认开）：
+
+- **系统 → 盒里**：焦点在屏幕上时按粘贴的键，浏览器随之发 `paste`（Chromium 发到屏幕元素，Firefox、WebKit 发到文档：屏幕不可编辑），
+  页面在里面同步读 `clipboardData` 的文本（不要权限，没有弹窗），先把它设成盒里的选区，再送留着的那个键，所以程序看到 Ctrl+V 时选区已经是
+  它。系统剪贴板的文本与页面上次看到（或写进去）的相同时不覆盖盒里的选区：盒里复制的文本没能进系统剪贴板（见下）时，盒里的粘贴仍得到它。
+- **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在人的手势还算数时（`navigator.userActivation.isActive`）写
+  进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
+  writeText`。手势过了就不写（文本只是盒里的选区）。程序是在人按键、点击之后复制的（Ctrl+C、菜单），从按下到写入是几个往返（几毫秒到几十
+  毫秒），在手势的时限内。
+- 这样选的依据（最小原型，三种浏览器，页面与跨源 frame 各一，无头，工作站，各两轮一致）：`execCommand('copy')` 在按键后 0、30、300 ms
+  三家都写进了（Chromium、Firefox 到 2 s 也行，6 s 不行；WebKit 2 s 已不行）；`navigator.clipboard.writeText` 在 Firefox、WebKit 到 2 s
+  都行，Chromium（Playwright 的无头）在页面里被拒（“Write permission denied”，没有授权），在跨源 frame 里被权限策略拦（iframe 的 `allow`
+  没有 `clipboard-write`）；没有手势时三家都拒。`paste` 事件在不可编辑的焦点上三家都来（位置不同，见上），`keydown` 被 `preventDefault`
+  就不来。Playwright 的 Firefox 不往跨源 iframe 送键，frame 里的 Firefox 没测成。
+- **安全**：盒里的程序**读不到**系统剪贴板，除非人在屏幕上粘贴（那段文本成为盒里的选区，此后拿到键盘的程序都能读，同 Wayland 的选区）；
+  **改得了**系统剪贴板只在人在屏幕上按键、点击之后的手势时限内（浏览器定的，量到：Chromium、Firefox 2 秒内可以、6 秒不行；WebKit 的
+  `execCommand` 300 毫秒内可以、2 秒不行，`writeText` 2 秒内可以），而且只有有键盘的程序：人正在用的那个程序可以在人按任何键时改它
+  （与网页一样）。没有手势、后台的程序只改得了盒里的
+  选区。iframe 的权限策略不用放宽。嵌入方关掉：`attach(container, { clipboard: false })`（不读 `paste`、粘贴的键照旧 `preventDefault`、
+  不写系统剪贴板；盒里程序之间、`readClipboard()`/`writeClipboard()` 照旧）。
 
 ## 键盘
 
@@ -179,11 +292,13 @@ commit 不上传。
 | `wl_shm`、`wl_shm_pool`、`wl_buffer` | 1 | ARGB8888（预乘透明度）与 XRGB8888；池子可以变大、不能变小（`invalid_stride`） |
 | `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor` 记下光标的角色，不画光标；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
 | `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz，页面上 60 Hz）、`scale`、`done`，输出变了（接上、取下、容器或缩放变了）重发一遍；映射时对窗口的表面发 `enter` |
-| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 1 | configure 往返、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件 |
+| `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 1 | configure 往返（大小与 `maximized`、`fullscreen`、`resizing`、`activated`）、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件；`set_min_size`、`set_max_size`（`invalid_size`）、`set_maximized` 与 `unset_`、`set_fullscreen` 与 `unset_`、`set_minimized`、`move`、`resize`（`invalid_resize_edge`），见“窗口管理” |
+| `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；拖放不做（`start_drag` 的源立刻 `cancelled`） |
+| `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_input_region`（点中与否按整个表面）、`set_buffer_transform`
 （0–7 之外是 `invalid_transform`，之内照常显示不旋转）、`attach` 的偏移；`wl_region` 的内容；`xdg_toplevel` 的 `set_parent`、
-`move`、`resize`、`show_window_menu`、最大最小尺寸、最大化、全屏、最小化；`xdg_wm_base.pong`（不发 `ping`）。
+`show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
 
 **不做的，客户用到时**：
 
@@ -191,33 +306,39 @@ commit 不上传。
 | --- | --- |
 | 弹出菜单（`xdg_wm_base.create_positioner`、`xdg_surface.get_popup`） | `wl_display.error`，`implementation`（“popups are not supported”），断开 |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
-| 子表面（`wl_subcompositor`）、剪贴板（`wl_data_device_manager`）、`zxdg_decoration_manager_v1`、`wp_viewporter`、分数缩放、光标形状、输入法、相对指针 | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开，没有剪贴板、没有服务端装饰） |
+| 子表面（`wl_subcompositor`）、`wp_viewporter`、分数缩放、光标形状、输入法、相对指针、主选区（中键粘贴） | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开） |
+| 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
-协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml` 与 wayland-protocols 1.45 的 `xdg-shell.xml` 手写，
-只含用到的接口与上表的版本，保留两份文件的版权与许可声明（MIT）。
+协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml` 与
+`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml` 手写，只含用到的接口与上表的版本，保留三份文件的版权与许可声明（MIT）。
 
 ## 真实的客户端
 
 第 2 步起，真实的客户端库在 box 里连得上。怎样编见 [toolchain.md](toolchain.md) 的“Wayland 客户端栈”（`tools/toolchain/build-wayland.sh`，
 镜像 `h5box-toolchain:g2`）：libwayland-client 1.24.0（MIT）、libxkbcommon 1.13.2（MIT 与几种 X11 式的许可）、SDL3 3.4.20（Zlib）编成静态库，程序把它们静态
-链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`）。两个程序进了回归：
+链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`；第 3 步之二加了下表的选项与按键，重编进 `apps-g4.tgz`，见“数字”）。两个程序
+进了回归：
 
 | 程序 | 是什么 | 用到的 |
 | --- | --- | --- |
-| `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers` | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
-| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的窗口，SDL 的软件渲染器画四个色块，把鼠标、键与文本事件打印出来 | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本 |
+| `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers`；`--resize` 按 configure 的大小重画，`--maximize` 映射后要最大化，`--copy TEXT`、`--paste` 经剪贴板写、读 | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1、`wl_data_device_manager` 3；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
+| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板 | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板 |
 
 - **怎样连**：`enable()` 之后由嵌入方起的进程环境里有 `XDG_RUNTIME_DIR` 与 `WAYLAND_DISPLAY`，`wl_display_connect(NULL)` 照常找到套接字；
   SDL 只编了 Wayland 一个视频驱动（与 dummy），不用设 `SDL_VIDEO_DRIVER`。
-- **合成器不用补接口**：SDL3 按我们通告的版本绑定五个全局（它要的更高版本都取两者的小者），没找到的全局都有退路。`WAYLAND_DEBUG=1` 下它发的
+- **合成器不用补接口**：SDL3 按我们通告的版本绑定全局（它要的更高版本都取两者的小者），没找到的全局都有退路。第 2 步时 `WAYLAND_DEBUG=1` 下它发的
   请求是：注册表与 `sync`、`create_surface`、`create_region` 与 `wl_region.add`、`set_opaque_region`、`attach`、`damage_buffer`、`frame`、
   `commit`；`wl_shm.create_pool`、`wl_shm_pool.resize`（libwayland-cursor 把池子加大）、`create_buffer`；`xdg_surface` 与 `xdg_toplevel`、
   `set_title`、`set_app_id`、`set_parent`（空）、`set_min_size`、`set_max_size`、`ack_configure`；`get_pointer`、`get_keyboard`、
   `wl_pointer.set_cursor`（光标表面上是 libwayland-cursor 内置的箭头，找不到光标主题时它用自带的那套）；退出时各个 `destroy` 与 `release`。
-  都在上面两张表里。它找而我们不通告的：`wp_viewporter`、`wp_fractional_scale_manager_v1`、`zxdg_decoration_manager_v1`（窗口没有装饰：
-  没有 libdecor）、`wp_cursor_shape_manager_v1`、`zwp_text_input_manager_v3`（文本改由 libxkbcommon 从键翻）、`wl_data_device_manager`、
-  `zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`、`xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等。
+  都在上面两张表里。第 3 步之二通告了 `zxdg_decoration_manager_v1` 与 `wl_data_device_manager` 之后，SDL3 绑定七个全局，缩放、最大化、
+  复制粘贴时多发的是：`zxdg_decoration_manager_v1.get_toplevel_decoration` 与 `set_mode`（要服务端画框）、`xdg_surface.set_window_geometry`、
+  `xdg_toplevel.set_maximized`、`wl_data_device_manager.get_data_device`、`create_data_source`、`wl_data_source.offer`、`set_selection`、
+  `wl_data_offer.receive` 与 `destroy`；没有协议错误，没有缺的接口（它的客户端框只在有 libdecor 时画，所以不用 `move`、`resize`）。它找
+  而我们不通告的：`wp_viewporter`、`wp_fractional_scale_manager_v1`、`wp_cursor_shape_manager_v1`、`zwp_text_input_manager_v3`（文本改由
+  libxkbcommon 从键翻）、`zwp_primary_selection_device_manager_v1`、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`、
+  `xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等。
 - **键盘**：SDL 从合成器给的键表建 libxkbcommon 的状态，`modifiers` 交给它；集成测试核对 `KeyA` 得 “a”、`ShiftLeft` 加 `KeyA` 得 “A”、加
   `Digit1` 得 “!”，修饰键位是 `SDL_KMOD_LSHIFT`。盒里没有 `/usr/share/X11/locale`，libxkbcommon 找不到组合键表，在 stderr 报一行
   “couldn't find a Compose file for locale”，没有死键组合（US 键表里也没有死键）。
@@ -238,7 +359,8 @@ commit 不上传。
 ## 内核里的部分
 
 三样通用的小能力（不带 Wayland 的字眼），加上把它们交给显示模块的一层（`src/kernel/display.ts`，模块拿到的窄接口在
-`src/display/host.ts`：连接上的字节与描述符、读某个文件某一段在客户眼里的字节、建一个封好的只读文件）：
+`src/display/host.ts`：连接上的字节与描述符、读某个文件某一段在客户眼里的字节、建一个封好的只读文件；第 3 步之二加了管道与在
+描述符上读写）：
 
 - **`memfd_create`**（kcall 194，`src/kernel/fs/memfd.ts`）：内存里没有名字的普通文件，`/proc/<pid>/fd/N` 显示
   `/memfd:名字 (deleted)`，`fstat` 的 nlink 为 0。封印照 Linux：`F_SEAL_SHRINK`/`GROW` 拒绝改大小（跨过结尾的写是短写，从结尾起的写
@@ -254,6 +376,10 @@ commit 不上传。
   所以截图时直接从那个进程的内存读缓冲的那一段；没有可写的映射盖住它时退回读文件内容（客户退出或 `munmap` 时已写回）。
 - **借给别的线程读**（`DisplayHost.lend` 与 `Mm.hold`，第 3 步）：同一段字节交给页面的画师读，是那个进程内存上的视图；读完
   （`done()`）之前那块内存不回内存池（`retireMemory` 看 `Mm.held`），进程这期间退出也不会把它给下一个进程。读文件内容时给一份拷贝。
+- **管道**（`DisplayHost.pipe`、`readSome`、`writeAll`，第 3 步之二，剪贴板用）：内核的普通管道（`pipe.ts`），写端经 `wl_data_source.send`
+  交给程序；在描述符上读、写都先看 `poll()`、等 `pollQueues()`（`sleepOn` 带时限），不在 `read()`/`write()` 里睡，所以能超时；写按
+  `PIPE_BUF` 一块（`POLLOUT` 时一块不会睡），读的一方走了（`POLLERR`、`EPIPE`）就停。程序给的描述符设了 `O_NONBLOCK` 也一样。没有新的
+  kcall。
 
 **按需载入**：显示模块编成单独的 `display.js`（IIFE，挂到 `self.h5boxDisplay`），放在 `process.worker.js` 旁边；内核在第一次
 `enable()` 时经 `Platform.loadDisplay` 载入它：浏览器里是内核 Worker 的 `importScripts`（frame 模式下也从 frame 的源上取，CSP 的
@@ -297,6 +423,20 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   裁出窗口、输入的去向与顺序、帧回调的节拍、PNG 的 CRC 与内容；键盘：键表的结构与键码（`input()` 认得的键都在里面）、修饰键的状态机
   （与 libxkbcommon 对同一键表算出的逐条相同）、`keymap` 的文件与大小、`repeat_info`、带修饰键的事件顺序、不成对的按下与松开、第 3 版的
   键盘不收 `repeat_info`。
+- 窗口管理与剪贴板（第 3 步之二），单元：点击提到最上与 `activated`、`update` 的移动（页面上只换位置不重画）与各种错误、缩放经
+  configure 与最小最大尺寸及其两种 `invalid_size`、客户提交后才换、客户发起的移动与缩放（指针归合成器、`resizing` 与松开后的一次、左上角
+  缩放时右下不动、没按着时不理、`invalid_resize_edge`）、最大化与还原、全屏在正中、最小化与再激活、外壳尺寸下的窗口框（接上时让出标题栏、
+  布局里的框、标题栏拖动、两次按下最大化到“输出减面板减标题栏”、角上的缩放、框上的指针不归表面）、装饰的协商与三种错误、`watch` 的通知
+  每次变化一次；剪贴板：两个客户之间复制粘贴（拿键盘之前收到选区）、新选区取消旧源、嵌入方读写与 1 MiB 的大文本、无选区与无文本类型、
+  没键盘的客户的选区被取消、拖放的源被取消、`used_source`、`invalid_finish`、客户中途退出读不挂住且所有管道的端都放掉、写给不读的客户也
+  放掉、页面上的复制消息与“粘贴先于随后的按键”、关掉剪贴板时两样都没有。假的宿主有自己的管道（每个发给客户的端是一个新的句柄，客户
+  断开时关掉）。集成：Python 客户 `--resize`、`--copy`、`--copy-bytes`、`--paste`：`update()` 的移动、缩放（客户按新大小重画、像素在新
+  位置）、最大化、最小化、还原与 `onWindows` 的每一步；剪贴板：嵌入方读程序复制的、另一程序粘贴、嵌入方写的给有键盘的程序、30 万字节
+  双向；`wl-client`（`--maximize`、`--resize`、`--copy`、`--paste`）与 `sdl3-demo`（被 `update()` 缩放、F2、Ctrl+C、Ctrl+V），程序包里
+  是旧版时带原因跳过。浏览器 `tests/e2e/steps/91-display-shell.mjs`（空的嵌入页）：Playwright 的真鼠标拖标题栏、拖角缩放、双击最大化、
+  还原、最小化、键盘从面板还原、展台模式、关闭；`shell: false` 时只用 `update()` 与 `onWindows`；frame 里的外壳（Firefox 不拖）；
+  页面与 frame 里真按键的复制粘贴（Ctrl+V 进盒、盒里按键复制后 textarea 的 Ctrl+V 得到它、`sdl3-demo` 的 Ctrl+C 与 Ctrl+V；Firefox 的
+  frame 不测）；DPR 2 下标题栏与内容的交界；拖动与缩放 1280×800 的数字。`90-display-page.mjs` 改用 `shell: false`。
 - 集成 `tests/integration/display.test.ts`：box 里的 Python 客户端（`display-cases.ts`，只用标准库：`socket` 的 AF_UNIX 与
   `send_fds`、`os.memfd_create`、`mmap`，自己讲线协议）连上、建窗口、应答 configure、画四个色块、提交；核对没 `enable` 时没有
   套接字、变量与监听，`windows()` 各字段，整个输出与单个窗口的像素，指针、按钮、滚轮、键盘事件按顺序到达，两个客户的层叠与点击后
@@ -389,12 +529,51 @@ rAF 定节奏。各段是显示 Worker 记下的最近 60 帧的中位数（`sel
 内核线程与显示 Worker 各占多少：内核线程上合成器每帧约 4–6 µs（四条请求），接着页面时再加约 5–8 µs 发出绘制（Node 里 2000 帧一批量的，
 本机）；显示 Worker 每帧 1.1–1.9 ms（转换加放进，上表）。浏览器在每帧把 canvas 合成到页面上的开销没有量（不在这两个线程上）。
 
+**第 3 步之二（窗口管理、默认外壳、剪贴板）的体积**（同上的口径；之前是 765286b）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js` | 89 136 / 32 731 | 89 715 / 32 860 | +579 / +129（`update`、`onWindows`、两个剪贴板方法、`attach` 的两个选项） |
+| `kernel.worker.js` | 454 948 / 156 120 | 455 801 / 156 397 | +853 / +277（管道与读写、四个调用、`windows` 事件） |
+| `process.worker.js` | 90 481 / 33 099 | 90 481 / 33 099 | 0 |
+| `display.js`（按需） | 34 162 / 13 072 | 49 577 / 18 055 | +15 415 / +4 983 |
+| `screen.js`（按需） | 6 275 / 2 838 | 8 531 / 3 686 | +2 256 / +848（shadow root、剪贴板、指针离开） |
+| `display.worker.js`（按需） | 2 179 / 1 096 | 2 187 / 1 101 | +8 / +5 |
+| `shell.js`（新，按需，只在要外壳时） | — | 6 283 / 2 524 | |
+| `frame.js` | 14 873 / 6 417 | 14 879 / 6 421 | +6 / +4 |
+| `lite.js` | 24 061 / 9 344 | 24 582 / 9 447 | +521 / +103（`BoxDisplay` 多了四个方法） |
+
+`display.js` 的增量（esbuild 的 metafile）：`display.ts` 18 283 → 28 773（窗口管理、装饰、剪贴板的接线），`clipboard.ts` 3 052（新），
+`protocol.ts` +1 122（四个数据设备接口与两个装饰接口），`client.ts` +470（服务端编号、发出后才放的描述符），`screen.ts` 273（`framePart()`）。
+盒里的两个测试客户（`apps-g4.tgz`，预处理后）：`wl-client.wasm` 110 233 字节（之前 107 331），`sdl3-demo.wasm` 1 847 908 字节（之前 1 842 887）。
+
+**第 3 步之二的用时**（`91-display-shell.mjs` 打印；工作站的回归，各道同时跑，两轮；WebKit 两轮只作记录，“—”是那一轮这一步没走到）：
+
+| 项 | Chromium 153 | Firefox 155 | WebKit 26.6 |
+| --- | --: | --: | --: |
+| `attach()` 到外壳可用（载入 `shell.js`、接上、回答） | 16 ms、16 ms | —、61 ms | —、14 ms |
+| 拖动 1280×800 的窗口：Playwright 的 60 次移动，每秒到达页面的布局 | 58、58 | 49、40 | 313、300 |
+| 　每次布局在页面上（挪 canvas 与框），中位（最多） | 0.10（0.57）、0.10（0.63）ms | 0.18（0.34）、0.16（6.48）ms | 0.06（0.2）、0.06（0.44）ms |
+| 　其间的重画 | 0 | 0 | 0 |
+| 交互缩放 1280×800 的 `wl-client`（拖左上角 30 步）：客户画出的大小 | 30 个每秒 55、30 个每秒 54 | 30 个每秒 51、28 个每秒 39 | 5 个每秒 20、4 个每秒 16 |
+| 　每次重画在画师里：转换、放进 canvas | 2.66、2.35 ms；2.40、2.15 ms | 2.12、2.18 ms；2.16、2.92 ms | 0.94、1.72 ms；1.06、1.86 ms |
+
+拖动时每次移动只发一条布局（页面挪 canvas 与框，0.1 ms 级），不上传像素；帧率由送来的指针事件定（Chromium、Firefox 的 Playwright
+一帧送一次，WebKit 的一口气送完，所以“每秒”只是事件的速度）。合成器一侧每次移动（命中、改位置、在任务末尾生成并比较布局、发给页面）
+在 Node 里约 8–17 µs（本机，2000 次一批，三批：17.1、11.4、7.7 µs）。交互缩放时合成器等客户确认上一个 `configure` 才发下一个大小，
+所以客户画多快，大小就跟多快：C 写的客户每秒约 50 个；指针来得比客户快时中间的大小跳过（WebKit 一口气送来 30 步，客户画了 5 个）。
+Python 客户每个大小要几百毫秒（它在 Python 里一行行填像素），量过不作数。本机 Chromium：`attach()` 到外壳可用 21–34 ms，拖动每秒
+58–59 个布局、每个 0.06–0.07 ms，交互缩放每秒 55 个。
+
 ## 以后
 
 - 第 2 步剩下的：foot（还要 pixman、fcft 与它的 fontconfig、freetype、可选的 harfbuzz、utf8proc，以及字体）与 LVGL 的示例。别的
   布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加。
-- 第 3 步余下的：DOM 外壳（窗口框、任务栏、拖动缩放、点击提到最上）、剪贴板；光标形状、弹出菜单、子表面、分数缩放在第 4 步。
-  截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与编码；触摸板的平滑滚动。
+- 第 4 步：光标形状（框上已有外壳的缩放光标）、弹出菜单、子表面、分数缩放。截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与
+  编码（那时也能把外壳画进去）；触摸板的平滑滚动。
+- 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、键盘切换窗口（浏览器拦不住 Alt+Tab，要另选组合键）、xdg-shell 更高版本的
+  `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、贴边平铺；自画外壳要把框交错在窗口之间时，给它一层可放元素的
+  钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）、拖放、文本以外的类型（图片）。
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。
