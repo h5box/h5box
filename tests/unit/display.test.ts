@@ -1628,7 +1628,7 @@ describe('display: sub-surfaces and cursors', () => {
     }
   });
 
-  it('tells the page the cursor: the client\'s image (wl_pointer.set_cursor), a shape (wp_cursor_shape_v1), none; only for its last enter', async () => {
+  it('tells the page the cursor: the client\'s image (wl_pointer.set_cursor), a shape (wp_cursor_shape_v1), none; not with a serial before its last enter', async () => {
     const { host, display } = start({ width: 64, height: 48 });
     const c = await connect(host);
     const ids = await c.setup();
@@ -1660,7 +1660,8 @@ describe('display: sub-surfaces and cursors', () => {
       c.request(image.surface, 'commit');
       await until(() => cursors().length === 2, 'the hotspot moved');
       assert.equal((cursors()[1] as Exclude<ScreenCursor, string>).x, 0);
-      c.request(device, 'set_shape', [enter, 9]);
+      // A later event's serial (as a button's, which foot uses) is good too.
+      c.request(device, 'set_shape', [enter + 1, 9]);
       await until(() => cursors().length === 3, 'a shape');
       assert.equal(cursors()[2], 'text');
       c.request(pointer, 'set_cursor', [enter, 0, 0, 0]);

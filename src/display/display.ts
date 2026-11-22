@@ -1525,10 +1525,12 @@ export class Display implements ClientHost {
 
   /**
    * wl_pointer.set_cursor, wp_cursor_shape_device_v1.set_shape: `client`'s cursor, if the pointer is on a surface of its
-   * and `serial` is that of the enter it was last sent (an older one is late: ignored).
+   * and `serial` is not older than the enter it was last sent (one older is late: ignored). As Weston: a client may
+   * answer with a later event's serial (foot sets its cursor with that of a button).
    */
   private setCursor(client: Client, serial: number, cursor: Cursor): void {
-    if (this.pointerOn?.client !== client || this.seats.get(client)?.entered !== serial) return;
+    const entered = this.seats.get(client)?.entered;
+    if (this.pointerOn?.client !== client || entered === undefined || (serial - entered) >>> 0 >= 0x80000000) return;
     this.cursor = cursor;
     this.sendCursor();
   }
