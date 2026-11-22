@@ -453,6 +453,69 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.equal(await c.exit, 0);
   });
 
+  const sdlPopups = hasApp('sdl3-demo') && readFileSync(join(APPS_DIR, 'sdl3-demo.wasm')).includes('menu item %d');
+
+  it('SDL3: a right-click menu (xdg_popup) where the press was, an item chosen, closed by a press beside it; a tooltip where the pointer rests', { skip: sdlPopups ? false : 'needs the sdl3-demo of apps-g6 (menu and tooltip: SDL_CreatePopupWindow)' }, async () => {
+    const c = await program(box, '/usr/bin/sdl3-demo', ['160', '120', '00ffff']);
+    await c.until(/^presented 160 120$/m);
+    let w: WindowInfo | undefined;
+    for (let i = 0; i < 300 && !(w = (await box.display.windows()).find((x) => x.pid === c.pid)); i++) await new Promise((r) => setTimeout(r, 20));
+    const to = (x: number, y: number): DisplayInput => ({ type: 'pointer', x: w!.x + x, y: w!.y + y });
+    const press = (button: 'left' | 'right'): DisplayInput[] => [{ type: 'button', button, pressed: true }, { type: 'button', button, pressed: false }];
+    // An earlier test left the right button down (a press of it again would be none).
+    await box.display.input([{ type: 'button', button: 'right', pressed: false }]);
+    /** The colour at (x, y) of the window, once it is `rgb`. */
+    const shows = async (x: number, y: number, rgb: number[]): Promise<void> => {
+      let got: number[] = [];
+      for (let i = 0; i < 200 && JSON.stringify((got = at(decodePng(await box.display.screenshot()), w!.x + x, w!.y + y))) !== JSON.stringify(rgb); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(got, rgb, `the colour at ${x}, ${y} of the window; sdl3-demo printed:\n${c.out}`);
+    };
+    await box.display.input([to(40, 30), ...press('right')]);
+    await c.until(/^menu 40 30$/m);
+    // Its three items over the window and past its right edge; no new window in the list.
+    await shows(45, 35, [255, 128, 128]);
+    await shows(45, 60, [128, 255, 128]);
+    await shows(155, 85, [128, 128, 255]);
+    assert.equal((await box.display.windows()).filter((x) => x.pid === c.pid).length, 1);
+    await box.display.input([to(60, 30 + 24 + 10), ...press('left')]);
+    await c.until(/^menu item 2\nmenu closed$/m);
+    await shows(45, 35, [255, 0, 0]);
+    // Again; a press on the window beside it closes it.
+    await box.display.input([to(20, 20), ...press('right')]);
+    await c.until(/^menu 20 20$/m);
+    await shows(25, 25, [255, 128, 128]);
+    await box.display.input([to(150, 110), ...press('left')]);
+    await c.until(/menu 20 20\n(.*\n)*menu closed\n/);
+    await shows(25, 25, [255, 0, 0]);
+    // The pointer at rest: a tooltip below it; moved, gone.
+    await box.display.input([to(30, 40)]);
+    await c.until(/^tooltip 38 56$/m);
+    await shows(45, 60, [255, 255, 224]);
+    await box.display.input([to(31, 41)]);
+    await c.until(/tooltip 38 56\n(.*\n)*tooltip hidden\n/);
+    await shows(45, 60, [0, 0, 255]);
+    await box.display.close(w!.id);
+    assert.equal(await c.exit, 0);
+  });
+
+  it('SDL3 at a scale of 1.5 with SDL_WINDOW_HIGH_PIXEL_DENSITY: it draws at 1.5 itself (wp_fractional_scale_v1), its window 1.5 times its units', { skip: sdlPopups ? false : 'needs the sdl3-demo of apps-g6 (--hidpi)' }, async () => {
+    const { box: scaled } = bootH5Box();
+    try {
+      await scaled.mountImage(await rootfsImage());
+      await scaled.display.enable({ width: 640, height: 400, scale: 1.5 });
+      const c = await program(scaled, '/usr/bin/sdl3-demo', ['160', '120', '00ffff', '--hidpi']);
+      await c.until(/^presented 240 180$/m);
+      let w: WindowInfo | undefined;
+      for (let i = 0; i < 300 && !(w = (await scaled.display.windows())[0]); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([w!.width, w!.height], [240, 180]);
+      showsWindow(decodePng(await scaled.display.screenshot({ window: w!.id })), 0, 0, 240, 180, '00ffff');
+      await scaled.display.close(w!.id);
+      assert.equal(await c.exit, 0);
+    } finally {
+      await scaled.shutdown();
+    }
+  });
+
   it('left nothing behind: no window, sockets and file counts as before, no complaint in the kernel\'s log', async () => {
     assert.deepEqual(await box.display.windows(), []);
     for (let i = 0; i < 100 && JSON.stringify(counts()) !== JSON.stringify(base); i++) await new Promise((r) => setTimeout(r, 10));

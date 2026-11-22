@@ -1,8 +1,8 @@
 /*
  * sdl3-demo: an SDL3 program for the display's tests (docs/display.md): SDL's Wayland video driver, its software
- * renderer, the keyboard through libxkbcommon.
+ * renderer, the keyboard through libxkbcommon, popup windows (xdg_popup).
  *
- *   sdl3-demo [WIDTH HEIGHT RRGGBB]          160 120 ffff00 by default
+ *   sdl3-demo [WIDTH HEIGHT RRGGBB] [--hidpi]   160 120 ffff00 by default
  *
  * Opens a resizable window (title "sdl3-demo", app id org.h5box.sdl3-demo) and draws four quadrants with the
  * renderer: red, green, blue and RRGGBB, as the other test clients do, again at each new size. Text input is on. It
@@ -12,11 +12,27 @@
  * window was asked to close: exit 0). Keys it acts on: F2 maximizes the window, or restores it if it is;
  * Ctrl+C sets the clipboard to "copied by sdl3-demo" ("copy"); Ctrl+V reads it ("paste TEXT").
  *
+ * A press of the right button opens a menu there (SDL_CreatePopupWindow, SDL_WINDOW_POPUP_MENU: "menu X Y"): three
+ * items of 120 × 24, light red, green and blue; a press of the left button on one chooses it ("menu item N"), and the
+ * menu closes ("menu closed"), as it does at a press on the window, when the keyboard goes to another window, or when
+ * the display dismisses it. The pointer resting on the window for half a second shows a tooltip below it
+ * (SDL_WINDOW_TOOLTIP, 100 × 20, pale yellow: "tooltip X Y"), which goes when the pointer moves, a button is pressed or
+ * the pointer leaves ("tooltip hidden"). --hidpi: the window draws at the display's scale, fractional ones too
+ * (SDL_WINDOW_HIGH_PIXEL_DENSITY; "presented" then gives the pixels, not the units).
+ *
  * Built with the Wayland client stack (tools/toolchain/build-wayland.sh); h5box's, Apache-2.0 OR MIT.
  */
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#define MENU_ITEMS 3
+#define ITEM_W 120
+#define ITEM_H 24
+#define TIP_W 100
+#define TIP_H 20
+#define TIP_MS 500
 
 static void draw(SDL_Renderer *r, int w, int h, Uint32 rgb) {
   const SDL_FRect quads[4] = {
@@ -34,10 +50,57 @@ static void draw(SDL_Renderer *r, int w, int h, Uint32 rgb) {
   printf("presented %d %d\n", w, h);
 }
 
+/** A popup window, its renderer, and what it shows: filled with `rgb`, and for a menu its items. */
+struct popup {
+  SDL_Window *window;
+  SDL_Renderer *renderer;
+  SDL_WindowFlags flags;
+  Uint32 rgb;
+};
+
+static void close_popup(struct popup *p, const char *what) {
+  if (!p->window) return;
+  SDL_DestroyRenderer(p->renderer);
+  SDL_DestroyWindow(p->window);
+  p->window = NULL;
+  p->renderer = NULL;
+  printf("%s\n", what);
+}
+
+/** Draws a popup: at once, and again when it is exposed (a present before its first configure is not shown). */
+static void draw_popup(struct popup *p) {
+  SDL_SetRenderDrawColor(p->renderer, p->rgb >> 16, (p->rgb >> 8) & 0xff, p->rgb & 0xff, 0xff);
+  SDL_RenderClear(p->renderer);
+  if (p->flags & SDL_WINDOW_POPUP_MENU) {
+    const Uint32 items[MENU_ITEMS] = {0xff8080, 0x80ff80, 0x8080ff};
+    for (int i = 0; i < MENU_ITEMS; i++) {
+      const SDL_FRect item = {0, (float)(i * ITEM_H), ITEM_W, ITEM_H - 1};
+      SDL_SetRenderDrawColor(p->renderer, items[i] >> 16, (items[i] >> 8) & 0xff, items[i] & 0xff, 0xff);
+      SDL_RenderFillRect(p->renderer, &item);
+    }
+  }
+  SDL_RenderPresent(p->renderer);
+}
+
+/** Opens a popup of `flags` at (x, y) of `parent`, w × h, showing `rgb` (and its items, for a menu). */
+static void open_popup(struct popup *p, SDL_Window *parent, int x, int y, int w, int h, SDL_WindowFlags flags, Uint32 rgb) {
+  p->window = SDL_CreatePopupWindow(parent, x, y, w, h, flags);
+  if (!p->window) {
+    fprintf(stderr, "sdl3-demo: SDL_CreatePopupWindow: %s\n", SDL_GetError());
+    return;
+  }
+  p->renderer = SDL_CreateRenderer(p->window, SDL_SOFTWARE_RENDERER);
+  p->flags = flags;
+  p->rgb = rgb;
+  draw_popup(p);
+}
+
 int main(int argc, char **argv) {
-  int w = argc > 3 ? atoi(argv[1]) : 160;
-  int h = argc > 3 ? atoi(argv[2]) : 120;
-  Uint32 rgb = argc > 3 ? (Uint32)strtoul(argv[3], NULL, 16) : 0xffff00;
+  int hidpi = argc > 1 && strcmp(argv[argc - 1], "--hidpi") == 0;
+  int args = argc - hidpi;
+  int w = args > 3 ? atoi(argv[1]) : 160;
+  int h = args > 3 ? atoi(argv[2]) : 120;
+  Uint32 rgb = args > 3 ? (Uint32)strtoul(argv[3], NULL, 16) : 0xffff00;
   setvbuf(stdout, NULL, _IOLBF, 0);
 
   SDL_SetAppMetadata("sdl3-demo", "1", "org.h5box.sdl3-demo");
@@ -48,7 +111,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "sdl3-demo: SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  SDL_Window *window = SDL_CreateWindow("sdl3-demo", w, h, SDL_WINDOW_RESIZABLE);
+  SDL_Window *window = SDL_CreateWindow("sdl3-demo", w, h, SDL_WINDOW_RESIZABLE | (hidpi ? SDL_WINDOW_HIGH_PIXEL_DENSITY : 0));
   if (!window) {
     fprintf(stderr, "sdl3-demo: SDL_CreateWindow: %s\n", SDL_GetError());
     return 1;
@@ -61,11 +124,44 @@ int main(int argc, char **argv) {
   printf("driver %s renderer %s\n", SDL_GetCurrentVideoDriver(), SDL_GetRendererName(renderer));
   SDL_StartTextInput(window);
 
+  struct popup menu = {0}, tip = {0};
+  // Where the pointer rests on the window, and since when (0: not on it, or a tooltip was shown for this rest).
+  float rest_x = 0, rest_y = 0;
+  Uint64 rest = 0;
   for (;;) {
     SDL_Event e;
-    if (!SDL_WaitEvent(&e)) {
-      fprintf(stderr, "sdl3-demo: SDL_WaitEvent: %s\n", SDL_GetError());
-      return 1;
+    int ms = -1;
+    if (rest && !tip.window && !menu.window) {
+      Uint64 now = SDL_GetTicks();
+      ms = now >= rest + TIP_MS ? 0 : (int)(rest + TIP_MS - now);
+    }
+    if (!SDL_WaitEventTimeout(&e, ms)) {
+      if (ms < 0) {
+        fprintf(stderr, "sdl3-demo: SDL_WaitEvent: %s\n", SDL_GetError());
+        return 1;
+      }
+      // Rested long enough: the tooltip, below and right of the pointer.
+      open_popup(&tip, window, (int)rest_x + 8, (int)rest_y + 16, TIP_W, TIP_H, SDL_WINDOW_TOOLTIP, 0xffffe0);
+      if (tip.window) printf("tooltip %d %d\n", (int)rest_x + 8, (int)rest_y + 16);
+      rest = 0;
+      continue;
+    }
+    SDL_Window *on = SDL_GetWindowFromEvent(&e);
+    if (on && on == menu.window) {
+      // The menu's own events.
+      if (e.type == SDL_EVENT_WINDOW_EXPOSED) draw_popup(&menu);
+      else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+        printf("menu item %d\n", (int)e.button.y / ITEM_H + 1);
+        close_popup(&menu, "menu closed");
+      } else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        close_popup(&menu, "menu closed");
+      }
+      continue;
+    }
+    if (on && on == tip.window) {
+      if (e.type == SDL_EVENT_WINDOW_EXPOSED) draw_popup(&tip);
+      else if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) close_popup(&tip, "tooltip hidden");
+      continue;
     }
     switch (e.type) {
     case SDL_EVENT_WINDOW_EXPOSED:
@@ -84,13 +180,27 @@ int main(int argc, char **argv) {
       break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
       printf("mouse leave\n");
+      rest = 0;
+      close_popup(&tip, "tooltip hidden");
       break;
     case SDL_EVENT_MOUSE_MOTION:
       printf("motion %.1f %.1f\n", e.motion.x, e.motion.y);
+      rest_x = e.motion.x;
+      rest_y = e.motion.y;
+      rest = SDL_GetTicks();
+      close_popup(&tip, "tooltip hidden");
       break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
       printf("button %d %d %.1f %.1f\n", e.button.button, e.button.down, e.button.x, e.button.y);
+      if (!e.button.down) break;
+      rest = 0;
+      close_popup(&tip, "tooltip hidden");
+      close_popup(&menu, "menu closed");
+      if (e.button.button == SDL_BUTTON_RIGHT) {
+        open_popup(&menu, window, (int)e.button.x, (int)e.button.y, ITEM_W, ITEM_H * MENU_ITEMS, SDL_WINDOW_POPUP_MENU, 0xffffff);
+        if (menu.window) printf("menu %d %d\n", (int)e.button.x, (int)e.button.y);
+      }
       break;
     case SDL_EVENT_MOUSE_WHEEL:
       printf("wheel %.1f %.1f\n", e.wheel.x, e.wheel.y);
@@ -127,6 +237,8 @@ int main(int argc, char **argv) {
       break;
     case SDL_EVENT_QUIT:
       printf("quit\n");
+      close_popup(&tip, "tooltip hidden");
+      close_popup(&menu, "menu closed");
       SDL_DestroyRenderer(renderer);
       SDL_DestroyWindow(window);
       SDL_Quit();
