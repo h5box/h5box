@@ -6,7 +6,7 @@
 // client on libwayland-client (the same window and input, with the modifiers, and a protocol error), and an SDL3
 // program drawn by SDL's software renderer, whose keys go through the keymap (libxkbcommon) into text. Last, foot (an
 // image of its own): typing, a resize the shell hears of, the clipboard both ways, the wheel through the scrollback,
-// and SIGHUP for the shell when its window is closed.
+// and SIGHUP for the shell when its window is closed. OpenGL ES has no GPU under Node: EGL says so, SDL3 draws without.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -758,6 +758,40 @@ describe('LVGL\'s widgets demo (tools/toolchain/build-lvgl.sh)', { skip: hasApp(
       assert.notEqual(await settled(), focused, 'typed into the text area');
       await box.display.close(w!.id);
       assert.equal(await lvgl.exit, 0);
+      assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
+    } finally {
+      await box.shutdown();
+    }
+  });
+});
+
+describe('OpenGL ES without a GPU (Node: no WebGL, no GPU worker)', { skip: hasApp('gles2-demo') && hasApp('sdl3-gl-demo') ? false : 'needs gles2-demo and sdl3-gl-demo in demo/apps (tools/toolchain/build-gles.sh; the program package apps-g7)' }, () => {
+  it('eglInitialize fails (EGL_NOT_INITIALIZED, no /dev/gpu), saying why once; SDL3 has no GL renderer and draws with its software one', async () => {
+    const { buildImage } = await import('../../tools/mkimage.mjs');
+    const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');
+    const logs: string[] = [];
+    const { box } = bootH5Box({ log: (level, message) => logs.push(`[${level}] ${message}`) });
+    try {
+      await box.mountImage(buildImage({ entries: await rootfsEntries({ appsDir: APPS_DIR, programs: ['busybox', 'gles2-demo', 'sdl3-gl-demo'] }), level: 0 }).image);
+      const ls = await program(box, '/bin/busybox', ['ls', '/dev/gpu']);
+      assert.notEqual(await ls.exit, 0, 'no /dev/gpu');
+      // Surfaceless (a pbuffer): no display needed.
+      const pbuffer = await program(box, '/usr/bin/gles2-demo', ['--pbuffer']);
+      assert.equal(await pbuffer.exit, 3);
+      assert.match(pbuffer.out, /^libEGL: no GPU here \(\/dev\/gpu: No such file or directory\): OpenGL ES needs a browser page with WebGL 2 in workers$/m);
+      assert.match(pbuffer.out, /^no-gpu 0x3001$/m);
+      await box.display.enable();
+      const win = await program(box, '/usr/bin/gles2-demo', []);
+      assert.equal(await win.exit, 3);
+      assert.match(win.out, /^no-gpu 0x3001$/m);
+      const gl = await program(box, '/usr/bin/sdl3-gl-demo', ['--renderer', 'opengles2']);
+      assert.equal(await gl.exit, 3);
+      assert.match(gl.out, /^no-renderer opengles2/m);
+      const sw = await program(box, '/usr/bin/sdl3-gl-demo', ['--frames', '10', '--sprites', '0']);
+      assert.equal(await sw.exit, 0);
+      assert.match(sw.out, /^renderer software$/m);
+      assert.match(sw.out, /^frames 10 /m);
+      assert.deepEqual(await box.display.windows(), []);
       assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
     } finally {
       await box.shutdown();
