@@ -4,12 +4,16 @@
 // A channel is two rings in SharedArrayBuffers, one per direction. A message
 // is written in V8's serialization format (serdes.ts) into the receiver's
 // ring, so the receiver can take it synchronously (receiveMessageOnPort),
-// even in a thread that waits in Atomics.wait for it. What shared memory
-// cannot carry - SharedArrayBuffers, MessagePorts, WebAssembly modules, and
-// messages larger than a ring grows - goes through a MessagePort of the
+// even in a thread that waits in Atomics.wait for it: as in Node, once
+// postMessage has returned in the sender. What shared memory cannot carry -
+// SharedArrayBuffers, MessagePorts, WebAssembly modules, and what finds no
+// room in the ring nor in the spill behind it (SPILL_MAX bytes since the
+// receiver last took all of the spill) - goes through a MessagePort of the
 // host, made for the channel when first needed (at the latest when one of
 // its ports leaves the thread). Messages are numbered per direction: the
-// receiver delivers both kinds in the order they were posted.
+// receiver delivers both kinds in the order they were posted. Unlike Node,
+// one through the host is there only after the receiving thread has run its
+// event loop (not while it blocks), and the ones after it wait for it.
 //
 // A sender wakes the receiving thread through that thread's word in a wake
 // table every thread of the program shares (loop.ts waits on it); each ring
@@ -32,16 +36,28 @@ const H_OWNER = 0; // wake slot of the thread holding the receiving port; -1 whi
 const H_CLOSED = 1; // 1 once the channel is closed
 const H_SEQ = 2; // number of the next message posted
 const H_EXPECT = 3; // number of the next message delivered (it travels with the port)
-const H_READ = 4; // bytes read, modulo 2^32 (receiver)
-const H_WRITE = 5; // bytes written, modulo 2^32 (sender)
+const H_READ = 4; // ring bytes read, modulo 2^32 (receiver)
+const H_WRITE = 5; // ring bytes written, modulo 2^32 (sender)
 const H_CAPACITY = 6; // ring size in bytes: a power of two
-const HEADER = 32;
+const H_SPILL_READ = 7; // spill bytes read, modulo 2^32 (receiver)
+const H_SPILL_WRITE = 8; // spill bytes written, modulo 2^32 (sender)
+const H_SPILL_BASE = 9; // the spill count at its buffer's start (sender, while the spill is empty)
+const HEADER = 64;
 const RING_INITIAL = 16 * 1024;
-/** Largest a ring grows to (it grows while empty); a larger message goes through the host. */
+/** Largest the ring grows to: it grows while it and the spill are empty (the spill's buffer follows it). */
 const RING_MAX = 4 * 1024 * 1024;
+/** Largest the spill grows to. */
+const SPILL_MAX = 4 * 1024 * 1024;
 /** Record length marking the rest of the ring as unused. */
 const WRAP = 0xffffffff;
 
+/**
+ * One direction of a channel: a ring, and a spill after it, in one SharedArrayBuffer. Each is a queue of records
+ * (length, number, the message's bytes) in the order they were posted; a message goes into the ring if it has
+ * room, else into the spill, and the receiver takes the number it expects from whichever has it. The spill is
+ * written in a row, from its start again once the receiver has taken all of it, so it grows without moving what
+ * is in it: while the receiver blocks, the messages the ring has no room for wait there, up to SPILL_MAX bytes.
+ */
 class Ring {
   readonly sab: SharedArrayBuffer;
   readonly words: Int32Array;
@@ -56,9 +72,10 @@ class Ring {
     this.view = new DataView(sab);
   }
 
+  /** A new direction; capacity 0: only its header (a BroadcastChannel's). */
   static create(owner: number, capacity = RING_INITIAL): Ring {
     const Sab = SharedArrayBuffer as unknown as new (n: number, o: { maxByteLength: number }) => SharedArrayBuffer;
-    const ring = new Ring(new Sab(HEADER + capacity, { maxByteLength: HEADER + (capacity && RING_MAX) }));
+    const ring = new Ring(new Sab(HEADER + capacity, { maxByteLength: HEADER + (capacity && RING_MAX + SPILL_MAX) }));
     ring.words[H_OWNER] = owner;
     ring.words[H_CAPACITY] = capacity;
     return ring;
@@ -72,62 +89,107 @@ class Ring {
     Atomics.store(this.words, word, v);
   }
 
-  /** Appends a message; false when it does not fit. */
+  /** Appends a message; false when neither the ring nor the spill has room for it. */
   write(seq: number, data: Uint8Array): boolean {
+    if (this.get(H_CAPACITY) === 0) return false;
+    const need = 8 + ((data.length + 3) & ~3);
+    return this.toRing(seq, data, need) || this.toSpill(seq, data, need);
+  }
+
+  private record(at: number, seq: number, data: Uint8Array): void {
+    this.view.setUint32(at, data.length, true);
+    this.view.setUint32(at + 4, seq, true);
+    this.bytes.set(data, at + 8);
+  }
+
+  /** Grows the buffer to `size` bytes, if it is smaller; false when it cannot. */
+  private grow(size: number): boolean {
+    const sab = this.sab as unknown as { growable?: boolean; grow(n: number): void };
+    if (size <= this.sab.byteLength) return true;
+    if (!sab.growable) return false;
+    sab.grow(size);
+    return true;
+  }
+
+  private toRing(seq: number, data: Uint8Array, need: number): boolean {
     const w = this.get(H_WRITE) >>> 0;
     const used = (w - (this.get(H_READ) >>> 0)) >>> 0;
-    const need = 8 + ((data.length + 3) & ~3);
     let cap = this.get(H_CAPACITY);
     let pos = w & (cap - 1);
     let skip = cap - pos < need ? cap - pos : 0;
-    if (cap === 0 || used + skip + need > cap) {
-      const sab = this.sab as unknown as { growable?: boolean; grow(n: number): void };
-      if (used !== 0 || !sab.growable) return false;
-      cap = Math.max(cap, 16);
+    if (used + skip + need > cap) {
+      // It grows while nothing is in it or in the spill, whose buffer follows it.
+      if (used !== 0 || this.get(H_SPILL_READ) !== this.get(H_SPILL_WRITE)) return false;
       while (cap < 2 * need) cap *= 2;
-      if (cap > RING_MAX) return false;
-      sab.grow(HEADER + cap);
+      if (cap > RING_MAX || !this.grow(HEADER + cap)) return false;
       this.set(H_CAPACITY, cap);
       pos = w & (cap - 1);
       skip = cap - pos < need ? cap - pos : 0;
     }
-    let at = w;
     if (skip) {
       this.view.setUint32(HEADER + pos, WRAP, true);
-      at = (at + skip) >>> 0;
       pos = 0;
     }
-    this.view.setUint32(HEADER + pos, data.length, true);
-    this.view.setUint32(HEADER + pos + 4, seq, true);
-    this.bytes.set(data, HEADER + pos + 8);
-    this.set(H_WRITE, (at + need) | 0);
+    this.record(HEADER + pos, seq, data);
+    this.set(H_WRITE, (w + skip + need) | 0);
     return true;
   }
 
-  /** Where the next message starts (past a wrap), or -1. */
-  private head(): number {
+  private toSpill(seq: number, data: Uint8Array, need: number): boolean {
+    const w = this.get(H_SPILL_WRITE) >>> 0;
+    // All taken: from the start again (the receiver reads the base only while a record is there).
+    if (this.get(H_SPILL_READ) >>> 0 === w) this.set(H_SPILL_BASE, w);
+    const start = HEADER + this.get(H_CAPACITY);
+    const end = ((w - (this.get(H_SPILL_BASE) >>> 0)) >>> 0) + need;
+    if (end > SPILL_MAX) return false;
+    let size = Math.max(this.sab.byteLength - start, RING_INITIAL);
+    while (size < end) size *= 2;
+    if (!this.grow(start + Math.min(size, SPILL_MAX))) return false;
+    this.record(start + end - need, seq, data);
+    this.set(H_SPILL_WRITE, (w + need) | 0);
+    return true;
+  }
+
+  /** Where the ring's next record starts (past a wrap), or -1. */
+  private ringHead(): number {
     for (;;) {
       const r = this.get(H_READ) >>> 0;
       if (r === this.get(H_WRITE) >>> 0) return -1;
       const cap = this.get(H_CAPACITY);
       const pos = r & (cap - 1);
-      if (this.view.getUint32(HEADER + pos, true) !== WRAP) return pos;
+      if (this.view.getUint32(HEADER + pos, true) !== WRAP) return HEADER + pos;
       this.set(H_READ, (r + cap - pos) | 0);
     }
   }
 
-  /** The number of the next message in the ring, or -1. */
-  peek(): number {
-    const pos = this.head();
-    return pos < 0 ? -1 : this.view.getUint32(HEADER + pos + 4, true);
+  /** Where the spill's next record starts, or -1. The ring does not grow while there is one. */
+  private spillHead(): number {
+    const r = this.get(H_SPILL_READ) >>> 0;
+    if (r === this.get(H_SPILL_WRITE) >>> 0) return -1;
+    return HEADER + this.get(H_CAPACITY) + ((r - (this.get(H_SPILL_BASE) >>> 0)) >>> 0);
   }
 
-  /** Takes the next message, which peek() has seen. */
-  take(): Uint8Array {
-    const pos = this.head();
-    const length = this.view.getUint32(HEADER + pos, true);
-    const data = this.bytes.slice(HEADER + pos + 8, HEADER + pos + 8 + length);
-    this.set(H_READ, ((this.get(H_READ) >>> 0) + 8 + ((length + 3) & ~3)) | 0);
+  /** Where the record of message `seq` is, if it is the next of the ring or of the spill; or -1. */
+  private find(seq: number): number {
+    const at = this.ringHead();
+    if (at >= 0 && this.view.getUint32(at + 4, true) === seq) return at;
+    const spilled = this.spillHead();
+    return spilled >= 0 && this.view.getUint32(spilled + 4, true) === seq ? spilled : -1;
+  }
+
+  /** Whether message `seq` is here. */
+  has(seq: number): boolean {
+    return this.find(seq) >= 0;
+  }
+
+  /** Takes message `seq`, or null when it is not here. */
+  take(seq: number): Uint8Array | null {
+    const at = this.find(seq);
+    if (at < 0) return null;
+    const length = this.view.getUint32(at, true);
+    const data = this.bytes.slice(at + 8, at + 8 + length);
+    const word = at < HEADER + this.get(H_CAPACITY) ? H_READ : H_SPILL_READ;
+    this.set(word, ((this.get(word) >>> 0) + 8 + ((length + 3) & ~3)) | 0);
     return data;
   }
 }
@@ -558,7 +620,7 @@ export class Messaging {
 
   private available(st: PortState): boolean {
     const expect = Atomics.load(st.rx.words, H_EXPECT) >>> 0;
-    return st.arrived.has(expect) || st.rx.peek() === expect;
+    return st.arrived.has(expect) || st.rx.has(expect);
   }
 
   /** Posted but not delivered yet: in the ring, on its way through the host, or being written. */
@@ -575,15 +637,9 @@ export class Messaging {
   private next(st: PortState): { value: unknown; ports: AnyObject[]; error?: unknown } | null {
     const expect = Atomics.load(st.rx.words, H_EXPECT) >>> 0;
     const msg = st.arrived.get(expect);
-    let data: Uint8Array;
-    if (msg) {
-      st.arrived.delete(expect);
-      data = msg.data;
-    } else if (st.rx.peek() === expect) {
-      data = st.rx.take();
-    } else {
-      return null;
-    }
+    if (msg) st.arrived.delete(expect);
+    const data = msg ? msg.data : st.rx.take(expect);
+    if (!data) return null;
     Atomics.store(st.rx.words, H_EXPECT, (expect + 1) | 0);
     const ports = msg ? msg.ports.map((d) => this.adopt(d)) : [];
     const des = new ValueDeserializer(data, new Incoming(this.rt, ports, msg?.sabs ?? [], msg?.carried ?? [], () => this.createObject));

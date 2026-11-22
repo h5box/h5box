@@ -113,6 +113,68 @@ describe('Node.js runtime: worker_threads', { skip }, () => {
     assert.equal(out, '0:1:1000 1:4:2000 2:90000:300000 undefined\n');
   });
 
+  it('takes all a thread posted while this one was blocked, at once; past 4 MiB unread, the rest comes in order after', async () => {
+    // Node's receiveMessageOnPort gives every message posted by then. Here the ring holds up to 4 MiB unread (it
+    // starts at 16 KiB); what is posted beyond that goes through the host and comes once this thread runs its loop.
+    const script = `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const flag = new Int32Array(new SharedArrayBuffer(8));
+      const { port1, port2 } = new MessageChannel();
+      const w = new Worker(\`const { workerData: { port, flag } } = require('worker_threads');
+        const big = (i) => String(i).padEnd(100000, 'z');
+        for (let i = 0; i < 3000; i++) port.postMessage(i);
+        for (let i = 0; i < 20; i++) port.postMessage(big(i));
+        Atomics.store(flag, 0, 1);
+        Atomics.notify(flag, 0);
+        Atomics.wait(flag, 1, 0);
+        for (let i = 0; i < 50; i++) port.postMessage(big(i));
+        Atomics.store(flag, 0, 2);
+        Atomics.notify(flag, 0);\`, { eval: true, workerData: { port: port2, flag }, transferList: [port2] });
+      const take = () => { const got = []; for (let m; (m = receiveMessageOnPort(port1)); ) got.push(m.message); return got; };
+      while (Atomics.load(flag, 0) === 0) Atomics.wait(flag, 0, 0, 10000);
+      const first = take();
+      console.log(first.length, first.every((m, i) => (i < 3000 ? m === i : m.length === 100000 && parseInt(m) === i - 3000)));
+      Atomics.store(flag, 1, 1);
+      Atomics.notify(flag, 1);
+      while (Atomics.load(flag, 0) === 1) Atomics.wait(flag, 0, 1, 10000);
+      const all = take();
+      const sync = all.length;
+      port1.on('message', (m) => {
+        all.push(m);
+        if (all.length < 50) return;
+        console.log(sync >= 40 && sync < 50, all.every((m, i) => parseInt(m) === i));
+        port1.close();
+        w.unref();
+      });`;
+    assert.equal(await run('backlog.js', script), '3020 true\ntrue true\n');
+  });
+
+  it('takes each 100 KB message at once while it stays one behind (the ring grows to hold two)', async () => {
+    // The spill is written from its start again only once all of it is taken: such a reader never empties it.
+    const script = `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
+      const sync = new Int32Array(new SharedArrayBuffer(8));
+      const { port1, port2 } = new MessageChannel();
+      const w = new Worker(\`const { workerData: { port, sync } } = require('worker_threads');
+        for (let i = 0; i < 100; i++) {
+          port.postMessage(String(i).padEnd(100000, 'z'));
+          Atomics.store(sync, 0, i + 1);
+          Atomics.notify(sync, 0);
+          if (i > 0) for (let t; (t = Atomics.load(sync, 1)) < i; ) Atomics.wait(sync, 1, t, 10000);
+        }\`, { eval: true, workerData: { port: port2, sync }, transferList: [port2] });
+      let took = 0;
+      for (let i = 0; i < 99; i++) {
+        for (let p; (p = Atomics.load(sync, 0)) < i + 2; ) Atomics.wait(sync, 0, p, 10000);
+        const m = receiveMessageOnPort(port1);
+        if (!m || parseInt(m.message) !== i) break;
+        took++;
+        Atomics.store(sync, 1, i + 1);
+        Atomics.notify(sync, 1);
+      }
+      console.log(took);
+      port1.close();
+      w.unref();`;
+    assert.equal(await run('one-behind.js', script), '99\n');
+  });
+
   it('takes shared memory posted between two ports of this thread at once, also after one goes (sync-message-port)', async () => {
     // As sync-message-port (sass-embedded) sets up a channel: buffers queued on both ports, one port then sent to a worker.
     const script = `const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
