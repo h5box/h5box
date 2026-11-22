@@ -860,6 +860,27 @@ describe('volumes', () => {
     for (const [p, data] of [['f', 'synced'], ['g', 'unmounted'], ['h', 'shut down']]) assert.equal(text(await k4.readFile(`/home/user/${p}`)), data);
   });
 
+  it('reads contents that moved while they were being read from where they are now; a file removed meanwhile is none of those in memory', async () => {
+    const k = kernel();
+    const v = await mount(k, new MemoryStore());
+    let fail: ((err: Error) => void) | undefined;
+    k.writeLazyFile('/vol/moved', 3, () => new Promise<Uint8Array>((_, reject) => (fail = reject)));
+    const read = k.readFile('/vol/moved');
+    await until(() => fail !== undefined, 'the read asks for the contents');
+    // As a commit does that merged the layer they were in, which then goes (Volume.adopt).
+    file(v, '/vol/moved').markSource(() => bytes(3, 1));
+    fail!(new Error('gone'));
+    assert.deepEqual(await read, bytes(3, 1));
+    let give: ((data: Uint8Array) => void) | undefined;
+    k.writeLazyFile('/vol/removed', 3, () => new Promise<Uint8Array>((resolve) => (give = resolve)));
+    const removed = file(v, '/vol/removed');
+    const loading = removed.load();
+    k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/removed', null);
+    give!(bytes(3, 2));
+    await loading;
+    assert.ok(!(v.fs as unknown as { loaded: Set<MemFile> }).loaded.has(removed), 'kept among the files in memory');
+  });
+
   it('keeps the store in a directory of the host: a put replaces a name whole, a get reads the file', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-volume-'));
     try {

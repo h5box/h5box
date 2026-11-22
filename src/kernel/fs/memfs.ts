@@ -631,6 +631,11 @@ export class MemFile extends Inode {
         },
         (err) => {
           this.loading = null;
+          // The contents moved meanwhile (markSource): they are read from where they are now.
+          if (this.lazy === loader && typeof this.source === 'function' && this.source !== loader) {
+            this.lazy = this.source as LazyContent;
+            return this.load();
+          }
           throw new KError(E.IO, String(err));
         },
       );

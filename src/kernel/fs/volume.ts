@@ -274,7 +274,8 @@ class VolumeFs extends MemFs {
 
   used(file: MemFile): void {
     this.loaded.delete(file);
-    this.loaded.add(file);
+    // One removed while its contents were on their way is none of the tree's: nothing would take it off again.
+    if (file.nlink > 0) this.loaded.add(file);
   }
 
   reclaim(bytes: number, keep?: MemFile): void {
