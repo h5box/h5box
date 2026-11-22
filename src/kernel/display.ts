@@ -3,7 +3,7 @@
 // gets of the kernel (DisplayHost): a socket of the host's in the box (net/unix-host.ts), the bytes of files where
 // the clients keep them (their shared mappings, mm.ts), and memfd files of its own (fs/memfd.ts).
 
-import type { ClientConnection, Display, DisplayHost, FileHandle, ScreenInit } from '../display/index.ts';
+import type { ClientConnection, Display, DisplayHost, FileHandle, ScreenInit, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
@@ -100,8 +100,11 @@ function kernelError(err: unknown): unknown {
   return typeof errno === 'number' && !(err instanceof KError) ? new KError(errno, (err as Error).message) : err;
 }
 
-/** KernelService.display(): `op` is enable, windows, screenshot, input, close, attach or detach (H5Box.display). */
-export async function displayCall(k: Kernel, op: string, args: unknown[]): Promise<unknown> {
+/**
+ * KernelService.display(): `op` is enable, windows, screenshot, input, close, update, watch, attach or detach
+ * (H5Box.display); `tell` sends the windows while the embedder watches them.
+ */
+export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (windows: WindowInfo[]) => void): Promise<unknown> {
   try {
     let display = displays.get(k);
     if (op === 'enable') {
@@ -135,6 +138,12 @@ export async function displayCall(k: Kernel, op: string, args: unknown[]): Promi
       case 'close':
         d.close(args[0] as number);
         return undefined;
+      case 'update':
+        d.update(args[0] as number, args[1] as never);
+        return undefined;
+      case 'watch':
+        d.watch(args[0] ? tell : null);
+        return d.windowList();
       case 'attach':
         return d.attach(args[0] as ScreenInit);
       case 'detach':

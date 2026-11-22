@@ -20,6 +20,7 @@ import { mountVolume, openVolume, volumesOf, type Volume, type VolumeOptions, ty
 import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
+import type { WindowInfo } from '../display/index.ts';
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
@@ -372,6 +373,8 @@ export type ServiceEvent =
   | { type: 'log'; level: string; message: string }
   /** A file of a directory mount changed outside the box (the user edited it): its path in the box. */
   | { type: 'outside-change'; path: string }
+  /** The display's windows changed, while the embedder watches them (box.display.onWindows). */
+  | { type: 'windows'; windows: WindowInfo[] }
   | FetchEvent
   // --- host commands (begin) ---
   | HostCommandEvent
@@ -1104,9 +1107,9 @@ export class KernelService {
     f.unref();
   }
 
-  /** The display (docs/display.md): `op` is enable, windows, screenshot, input or close (H5Box.display). */
+  /** The display (docs/display.md): `op` is one of H5Box.display's calls; its windows come as ServiceEvent 'windows' while watched. */
   display(op: string, ...args: unknown[]): Promise<unknown> {
-    return displayCall(this.kernel, op, args);
+    return displayCall(this.kernel, op, args, (windows) => this.emit({ type: 'windows', windows }));
   }
 
   /** Stops the box, once the volumes have committed what is left. */

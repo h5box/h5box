@@ -6,15 +6,16 @@ import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 
 /**
- * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N]
+ * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
- * sent, a line each ("mapped", "pointer enter X Y", "button B S", "key K S", "close", ...) until the window is
- * closed. --frames N: then asks for N frame callbacks one after another and prints how long they took; with
- * --redraw, each commit attaches the buffer again with all of it damaged, as a program that draws every frame
- * does. --bad: once mapped, sends a request to an object it does not have. --scale N: a buffer N times the size,
- * with wl_surface.set_buffer_scale(N).
+ * sent, a line each ("mapped", "configure W H STATES" with the states joined by commas or "-", "pointer enter X Y",
+ * "button B S", "key K S", "close", ...) until the window is closed. --frames N: then asks for N frame callbacks
+ * one after another and prints how long they took; with --redraw, each commit attaches the buffer again with all
+ * of it damaged, as a program that draws every frame does. --bad: once mapped, sends a request to an object it
+ * does not have. --scale N: a buffer N times the size, with wl_surface.set_buffer_scale(N). --resize: draws the
+ * quadrants again at the size a configure asks for (not 0), and prints "drawn W H".
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -64,6 +65,8 @@ def next_event():
         fds.extend(got)
 
 kind = {1: 'display'}
+STATES = {1: 'maximized', 2: 'fullscreen', 3: 'resizing', 4: 'activated'}
+asked = [None]
 def handle(obj, op, p):
     k = kind.get(obj)
     if k == 'display' and op == 0:
@@ -84,7 +87,9 @@ def handle(obj, op, p):
     elif k == 'toplevel' and op == 0:
         w, h, n = struct.unpack_from('<iiI', p)
         states = struct.unpack_from('<%dI' % (n // 4), p, 12)
-        out('configure', w, h, 'activated' if 4 in states else '-')
+        out('configure', w, h, ','.join(STATES.get(x, str(x)) for x in states) or '-')
+        if w > 0 and h > 0:
+            asked[0] = (w, h)
     elif k == 'toplevel' and op == 1:
         out('close')
         sys.exit(0)
@@ -158,27 +163,33 @@ while not configures:
     handle(*next_event())
 send(xdg_surface, 4, u(configures.pop()))
 
-bw, bh = W * scale, H * scale
-stride = bw * 4
-size = stride * bh
-fd = os.memfd_create('wl-buffer', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
-os.ftruncate(fd, size)
-data = mmap.mmap(fd, size)
 def bgra(hexrgb):
     return bytes([int(hexrgb[4:6], 16), int(hexrgb[2:4], 16), int(hexrgb[0:2], 16), 255])
-top = bgra('ff0000') * (bw // 2) + bgra('00ff00') * (bw - bw // 2)
-bottom = bgra('0000ff') * (bw // 2) + bgra(rgb) * (bw - bw // 2)
-for y in range(bh):
-    data[y * stride:(y + 1) * stride] = top if y < bh // 2 else bottom
-pool, buffer = new(), new()
-kind[pool], kind[buffer] = 'pool', 'buffer'
-send(shm, 0, u(pool) + i(size), [fd])
-os.close(fd)
-send(pool, 0, u(buffer) + i(0) + i(bw) + i(bh) + i(stride) + u(0))
+def quadrants(w, h):
+    # A buffer of the four quadrants for a window of w x h units, attached and damaged (not committed).
+    bw, bh = w * scale, h * scale
+    stride = bw * 4
+    size = stride * bh
+    fd = os.memfd_create('wl-buffer', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    os.ftruncate(fd, size)
+    data = mmap.mmap(fd, size)
+    top = bgra('ff0000') * (bw // 2) + bgra('00ff00') * (bw - bw // 2)
+    bottom = bgra('0000ff') * (bw // 2) + bgra(rgb) * (bw - bw // 2)
+    for y in range(bh):
+        data[y * stride:(y + 1) * stride] = top if y < bh // 2 else bottom
+    pool, buffer = new(), new()
+    kind[pool], kind[buffer] = 'pool', 'buffer'
+    send(shm, 0, u(pool) + i(size), [fd])
+    os.close(fd)
+    send(pool, 0, u(buffer) + i(0) + i(bw) + i(bh) + i(stride) + u(0))
+    send(pool, 1)
+    send(surface, 1, u(buffer) + i(0) + i(0))
+    send(surface, 9, i(0) + i(0) + i(bw) + i(bh))
+    return buffer, bw, bh
 if scale != 1:
     send(surface, 8, i(scale))
-send(surface, 1, u(buffer) + i(0) + i(0))
-send(surface, 9, i(0) + i(0) + i(bw) + i(bh))
+buffer, bw, bh = quadrants(W, H)
+size_now = (W, H)
 send(surface, 6)
 roundtrip()
 out('mapped')
@@ -203,7 +214,13 @@ while True:
     handle(obj, op, p)
     if kind.get(obj) == 'xdg_surface' and op == 0:
         send(xdg_surface, 4, u(configures.pop()))
-        send(surface, 6)
+        if '--resize' in opts and asked[0] and asked[0] != size_now:
+            size_now = asked[0]
+            buffer, bw, bh = quadrants(*size_now)
+            send(surface, 6)
+            out('drawn', *size_now)
+        else:
+            send(surface, 6)
 `;
 
 /** The colour of the window's pixel at (x, y) of `width` × `height`, as RGB: the four quadrants. */

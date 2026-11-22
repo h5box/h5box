@@ -636,6 +636,9 @@ export class H5Box {
       case 'audit':
         this.audit.deliver(event.events);
         break;
+      case 'windows':
+        this.display.deliver(event.windows);
+        break;
       case 'outside-change': {
         // The index changed outside (a branch switched on the host): read it again, once things settle.
         const mount = event.path.endsWith('/.git/index') ? event.path.slice(0, -'/.git/index'.length) : null;

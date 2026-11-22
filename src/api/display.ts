@@ -1,11 +1,11 @@
 // The box's display as the embedder drives it (docs/display.md): box.display.
 
-import type { DisplayInfo, DisplayOptions, InputEvent, WindowInfo } from '../display/index.ts';
+import type { DisplayInfo, DisplayOptions, InputEvent, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import { E } from '../shared/errno.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 
-export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowInfo };
+export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
 export interface ScreenHost {
@@ -63,6 +63,8 @@ export class BoxDisplay {
   private readonly env: () => Record<string, string>;
   /** null: no page to show it on (Node). */
   private readonly screens: ScreenHost | null;
+  /** Who hears of the windows as they change (onWindows). */
+  private listeners: ((windows: WindowInfo[]) => void)[] = [];
 
   constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null) {
     this.link = link;
@@ -82,6 +84,7 @@ export class BoxDisplay {
   async enable(options: DisplayOptions = {}): Promise<DisplayInfo> {
     const info = await this.call<DisplayInfo>('enable', options);
     Object.assign(this.env(), info.env);
+    if (this.listeners.length) this.watch(true);
     return info;
   }
 
@@ -103,6 +106,38 @@ export class BoxDisplay {
   /** Asks a window's program to close it (xdg_toplevel.close). */
   close(window: number): Promise<void> {
     return this.call('close', window);
+  }
+
+  /**
+   * Changes a window as a shell does (WindowChange: raise and focus it, its state, its place, the size asked of its
+   * program). ENOENT for no such window, EINVAL for a change that is none.
+   */
+  update(window: number, change: WindowChange): Promise<void> {
+    return this.call('update', window, change);
+  }
+
+  /**
+   * Calls `listener` with the windows, as windows() gives them, each time they change (a window comes, goes, moves,
+   * is resized, focused, retitled or changes state); returns what stops it. A lite box has no windows to tell of.
+   */
+  onWindows(listener: (windows: WindowInfo[]) => void): () => void {
+    this.listeners.push(listener);
+    if (this.listeners.length === 1) this.watch(true);
+    return () => {
+      const n = this.listeners.length;
+      this.listeners = this.listeners.filter((l) => l !== listener);
+      if (n && !this.listeners.length) this.watch(false);
+    };
+  }
+
+  /** Asks the display to send its windows as they change, or to stop (before enable(): from enable() on). */
+  private watch(on: boolean): void {
+    if (this.link) this.link.call('display', 'watch', on).catch(() => {});
+  }
+
+  /** @internal The windows changed (ServiceEvent 'windows'). */
+  deliver(windows: WindowInfo[]): void {
+    for (const l of this.listeners) l(windows);
   }
 
   /**

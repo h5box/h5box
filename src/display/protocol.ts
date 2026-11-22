@@ -17,7 +17,11 @@
 //     Copyright © 2015-2017 Samsung Electronics Co., Ltd
 //     Copyright © 2015-2017 Red Hat Inc.
 //
-//   Both carry the same permission:
+//   xdg-decoration-unstable-v1.xml of wayland-protocols 1.45 (zxdg_*decoration*), whose notice follows:
+//
+//     Copyright © 2018 Simon Ser
+//
+//   All three carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -148,6 +152,14 @@ xdg_toplevel 1
 < configure i i a
 < close
 xdg_popup 1
+zxdg_decoration_manager_v1 1
+> destroy
+> get_toplevel_decoration n:zxdg_toplevel_decoration_v1 o:xdg_toplevel
+zxdg_toplevel_decoration_v1 1
+> destroy
+> set_mode u
+> unset_mode
+< configure u
 `;
 
 /** The globals the display offers, by interface and version (what wl_registry announces). */
@@ -157,6 +169,7 @@ export const GLOBALS: [string, number][] = [
   ['wl_seat', 5],
   ['wl_output', 3],
   ['xdg_wm_base', 1],
+  ['zxdg_decoration_manager_v1', 1],
 ];
 
 /** Error codes, by interface (the enums named error). */
@@ -168,4 +181,6 @@ export const ERR = {
   pointer: { role: 0 },
   wmBase: { role: 0, invalidSurfaceState: 4 },
   xdgSurface: { notConstructed: 1, alreadyConstructed: 2, unconfiguredBuffer: 3 },
+  toplevel: { invalidResizeEdge: 0, invalidSize: 2 },
+  decoration: { unconfiguredBuffer: 0, alreadyConstructed: 1, invalidMode: 3 },
 } as const;

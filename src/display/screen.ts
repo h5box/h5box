@@ -4,18 +4,46 @@
 // painter, which draws the windows' buffers into them straight from the clients' memory and keeps the clock of
 // the page's frames. Two ports, which the page makes and the display is given when it is attached:
 //
-//   page    ⇄ display: the windows' places (ToPage); input, the output's size and scale, visibility (FromPage)
+//   page    ⇄ display: the windows, their places and frames (ToPage); input, the pointer leaving, the output's
+//                      size and scale, visibility (FromPage)
 //   painter ⇄ display: the buffers to draw (ToPainter); what was drawn, the page's frames (FromPainter)
 
-import type { InputEvent } from './display.ts';
+import type { InputEvent, WindowInfo } from './display.ts';
 
-/** A window as the page places it: where its surface starts and its size, in units (CSS pixels), bottom to top. */
+/**
+ * What a shell draws around and beside the windows, in units (CSS pixels): the title bar above a framed window and
+ * the border around it to resize it by (server-side decoration), and the panel along the bottom of the output,
+ * which maximized windows leave free. The display hit-tests frames by them: a frame is no surface's.
+ */
+export interface ShellMetrics {
+  title: number;
+  border: number;
+  panel: number;
+}
+
+/** A window's frame, where the shell draws it, in units: its title bar is `title` high above the window's geometry, its border `border` wide all round. */
+export interface ScreenFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: number;
+  border: number;
+}
+
+/** A window as the page places it, bottom to top: where its surface starts and its size, in units (CSS pixels). */
 export interface ScreenWindow {
   id: number;
   x: number;
   y: number;
   width: number;
   height: number;
+  /** Minimized: not shown. */
+  hidden: boolean;
+  /** The frame the shell draws, if the page has a shell and the window one. */
+  frame: ScreenFrame | null;
+  /** As box.display.windows() gives it. */
+  info: WindowInfo;
 }
 
 export type ToPage = { type: 'layout'; windows: ScreenWindow[] };
@@ -23,6 +51,8 @@ export type ToPage = { type: 'layout'; windows: ScreenWindow[] };
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
   | { type: 'input'; events: InputEvent[] }
+  /** The pointer left the windows (for the page's own things, or the page): no surface is under it until it moves. */
+  | { type: 'leave' }
   /** The output is now `width` × `height` pixels at `scale` (the container resized, devicePixelRatio changed). */
   | { type: 'output'; width: number; height: number; scale: number }
   /** The page is shown or hidden (document.visibilityState): frames come from the page or, hidden, at the frame rate. */
@@ -54,7 +84,7 @@ export type ToPainterFromPage =
   | { type: 'canvas'; window: number; canvas: OffscreenCanvas }
   | { type: 'gone'; window: number };
 
-/** box.display.attach() as the display gets it: the two ports, and the output and visibility of the page. */
+/** box.display.attach() as the display gets it: the two ports, the output and visibility of the page, and its shell's metrics (none without one). */
 export interface ScreenInit {
   page: MessagePort;
   painter: MessagePort;
@@ -62,6 +92,7 @@ export interface ScreenInit {
   height: number;
   scale: number;
   visible: boolean;
+  shell: ShellMetrics | null;
 }
 
 /** The pixel formats of wl_shm the display takes. */

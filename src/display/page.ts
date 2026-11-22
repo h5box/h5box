@@ -108,7 +108,7 @@ class PageScreen implements Screen {
     const port = this.page.port1;
     port.onmessage = (ev: MessageEvent<ToPage>) => this.layout(ev.data.windows);
     this.output = this.measure();
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden };
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: null };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
   }

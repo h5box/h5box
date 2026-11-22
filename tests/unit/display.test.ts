@@ -192,7 +192,7 @@ class TestClient {
     this.request(top, 'set_title', ['t']);
     this.request(surface, 'commit');
     await tick();
-    const serial = this.events().find((e) => e.name === 'configure' && e.iface === 'xdg_surface')!.args[0];
+    const serial = this.events().find((e) => e.name === 'configure' && e.id === xdg)!.args[0];
     this.request(xdg, 'ack_configure', [serial]);
     const file = host.file(pixels);
     const pool = this.id('wl_shm_pool');
@@ -276,13 +276,13 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
     const names = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.ok(names.includes('wl_surface.enter') && names.includes('xdg_toplevel.configure'), names.join());
-    assert.deepEqual(display.windowList(), [{ id: 1, title: 't', appId: '', x: 0, y: 0, width: 10, height: 6, focused: true, pid: 7 }]);
+    assert.deepEqual(display.windowList(), [{ id: 1, title: 't', appId: '', x: 0, y: 0, width: 10, height: 6, focused: true, pid: 7, state: 'normal', decorated: true, resizable: true }]);
     const img = decodePng(await display.screenshot());
     assert.equal(img.width, 64);
     assert.deepEqual(pixel(img, 9, 5), [255, 0, 0, 255]);
@@ -469,7 +469,7 @@ describe('display: drawing and input', () => {
     const full = decodePng(await display.screenshot());
     assert.deepEqual(pixel(full, 15, 15), [0x10, 0x10, 0x10 + 128, 255]);
     assert.deepEqual(pixel(full, 16, 16), [0x20, 0x20, 0x20, 255]);
-    assert.deepEqual(display.windowList()[0], { id: 1, title: 't', appId: '', x: 0, y: 0, width: 16, height: 16, focused: true, pid: 7 });
+    assert.deepEqual(display.windowList()[0], { id: 1, title: 't', appId: '', x: 0, y: 0, width: 16, height: 16, focused: true, pid: 7, state: 'normal', decorated: true, resizable: true });
     c.request(w.xdg, 'set_window_geometry', [2, 2, 4, 4]);
     c.request(w.surface, 'commit');
     await tick();
@@ -504,7 +504,8 @@ describe('display: drawing and input', () => {
     const got = seen.filter((s) => want.some((w) => s.startsWith(`${w}(`)));
     // The pointer was on a since it was mapped (at 0, 0); the click gives a the keyboard (enter) between press and release.
     assert.match(got.join(' '), /^motion\(\d+,5,3\) motion\(\d+,6,4\) button\(\d+,\d+,272,1\) enter\(\d+,\d+\) button\(\d+,\d+,272,0\) key\(\d+,\d+,30,1\) axis_discrete\(0,2\) axis\(\d+,0,20\)$/);
-    assert.deepEqual(display.windowList().map((w) => w.focused), [true, false]);
+    // The click raised a, too.
+    assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[2, false], [1, true]]);
     assert.ok(seen.some((s) => s.startsWith('configure(0,0')), 'a is configured again, activated');
     // Onto b: a hears the pointer leave, b that it entered at (3, 3) units of its own.
     display.input([{ type: 'pointer', x: 70, y: 70 }]);
@@ -559,15 +560,56 @@ describe('display: drawing and input', () => {
   });
 });
 
+/** xdg_toplevel's states (configure's array of uint32). */
+const STATE = { maximized: 1, fullscreen: 2, resizing: 3, activated: 4 };
+const statesOf = (a: Value): number[] => {
+  const b = a as Uint8Array;
+  return [...new Uint32Array(b.slice().buffer)];
+};
+
+/** The configure sequences of toplevel `top` among `events`: its size and states, and the serial that ends it. */
+function configures(events: Event[], top: number, xdg: number): { width: number; height: number; states: number[]; serial: number }[] {
+  const out: { width: number; height: number; states: number[]; serial: number }[] = [];
+  let cur: { width: number; height: number; states: number[] } | null = null;
+  for (const e of events) {
+    if (e.id === top && e.name === 'configure') cur = { width: e.args[0] as number, height: e.args[1] as number, states: statesOf(e.args[2]) };
+    if (e.id === xdg && e.name === 'configure' && cur) {
+      out.push({ ...cur, serial: e.args[0] as number });
+      cur = null;
+    }
+  }
+  return out;
+}
+
+type Win = Awaited<ReturnType<TestClient['window']>>;
+type Ids = Awaited<ReturnType<TestClient['setup']>>;
+
+/** Acknowledges configure `serial` of `win` and commits a new buffer of `w` × `h` in one colour, as a client that draws at the size asked. */
+async function redraw(c: TestClient, host: FakeHost, ids: Ids, win: Win, serial: number, w: number, h: number, bgra = [0, 0, 255, 255]): Promise<void> {
+  c.request(win.xdg, 'ack_configure', [serial]);
+  const file = host.file(solid(w, h, bgra));
+  const pool = c.id('wl_shm_pool');
+  const buffer = c.id('wl_buffer');
+  c.request(ids.shm, 'create_pool', [pool, file, w * h * 4], [file]);
+  c.request(pool, 'create_buffer', [buffer, 0, w, h, w * 4, 0]);
+  c.request(pool, 'destroy');
+  c.request(win.surface, 'attach', [buffer, 0, 0]);
+  c.request(win.surface, 'commit');
+  await tick();
+}
+
+/** The default shell's metrics (the frame and the panel it draws), as page.ts gives them when it shows the shell. */
+const SHELL = { title: 30, border: 5, panel: 36 };
+
 /** The display attached to a "page" of the test's: its ports, and what came on them. */
-function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true) {
+function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true, shell: typeof SHELL | null = null) {
   const page = new MessageChannel();
   const painter = new MessageChannel();
   const toPage: ToPage[] = [];
   const toPainter: ToPainter[] = [];
   page.port1.onmessage = (ev) => toPage.push(ev.data);
   painter.port1.onmessage = (ev) => toPainter.push(ev.data);
-  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible });
+  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible, shell });
   return {
     info,
     toPage,
@@ -608,7 +650,9 @@ describe('display: on a page', () => {
       const output = c.events().filter((e) => e.iface === 'wl_output').map((e) => `${e.name}(${e.name === 'mode' ? e.args.slice(1, 3).join(',') : e.name === 'scale' ? e.args[0] : ''})`);
       assert.deepEqual(output, ['geometry()', 'mode(300,200)', 'scale(2)', 'done()']);
       await until(() => p.toPage.length === 1 && p.draws().length === 1, 'a layout and a draw');
-      assert.deepEqual(p.toPage[0], { type: 'layout', windows: [{ id: 1, x: 0, y: 0, width: 10, height: 6 }] });
+      const [layout] = p.toPage as Extract<ToPage, { type: 'layout' }>[];
+      assert.deepEqual({ ...layout.windows[0], info: undefined }, { id: 1, x: 0, y: 0, width: 10, height: 6, hidden: false, frame: null, info: undefined });
+      assert.deepEqual(layout.windows[0].info, display.windowList()[0]);
       const d = p.draws()[0];
       assert.deepEqual([d.window, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
       assert.deepEqual(d.pixels, pixels);
@@ -700,7 +744,7 @@ describe('display: on a page', () => {
     c.request(ids.seat, 'get_pointer', [pointer]);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
     const p = attachPage(display, { width: 100, height: 50, scale: 1 });
-    assert.throws(() => display.attach({ ...p.info, page: p.info as never, painter: p.info as never, visible: true }), { errno: 16 });
+    assert.throws(() => display.attach({ ...p.info, page: p.info as never, painter: p.info as never, visible: true, shell: null }), { errno: 16 });
     await tick();
     c.events();
     p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 3, y: 2 }] });
@@ -778,6 +822,318 @@ describe('display: on a page', () => {
     const o = new Uint8ClampedArray(24);
     convert(whole, 3, 2, 12, 1, o);
     assert.deepEqual([...o.subarray(20)], [3, 2, 1, 255]);
+  });
+});
+
+describe('display: windows', () => {
+  const RED = [0, 0, 255, 255];
+  const GREEN = [0, 255, 0, 255];
+
+  it('raises the window a click lands on and gives it the keyboard; configure says which one is activated', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const a = await c.window(host, ids, 50, 50, solid(50, 50, RED));
+    const b = await c.window(host, ids, 50, 50, solid(50, 50, GREEN));
+    c.events();
+    // b (at 32, 32) is on top and has the keyboard; a click on a, where b covers it not, raises a.
+    display.input([{ type: 'pointer', x: 10, y: 10 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+    await tick();
+    assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[2, false], [1, true]]);
+    const ev = c.events();
+    assert.deepEqual(configures(ev, a.top, a.xdg).map((x) => x.states), [[STATE.activated]]);
+    assert.deepEqual(configures(ev, b.top, b.xdg).map((x) => x.states), [[]]);
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 40, 40), [255, 0, 0, 255], 'a is drawn over b');
+    // update({ focused: true }) does the same.
+    display.update(2, { focused: true });
+    assert.deepEqual(display.windowList().map((w) => [w.id, w.focused]), [[1, false], [2, true]]);
+    assert.throws(() => display.update(9, { focused: true }), { errno: 2 });
+    assert.throws(() => display.update(2, { focused: false as never }), { errno: 22 });
+  });
+
+  it('moves a window at once, in output pixels; on a page its canvas moves and nothing is drawn again', async () => {
+    const { host, display } = start({ width: 400, height: 400, scale: 2 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    await c.window(host, ids, 20, 20, solid(20, 20, RED));
+    const p = attachPage(display, { width: 400, height: 400, scale: 2 });
+    try {
+      await until(() => p.draws().length === 1, 'the window drawn');
+      display.update(1, { x: 100, y: 60 });
+      assert.deepEqual(display.windowList().map((w) => [w.x, w.y, w.width, w.height]), [[100, 60, 40, 40]]);
+      await until(() => p.toPage.some((m) => m.type === 'layout' && m.windows[0]?.x === 50), 'the new place, in units');
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(p.draws().length, 1, 'not drawn again');
+      assert.deepEqual(pixel(decodePng(await display.screenshot()), 101, 61), [255, 0, 0, 255]);
+      assert.throws(() => display.update(1, { x: Number.NaN }), { errno: 22 });
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('resizes through configure, within the client\'s min and max size; the window has the size once the client commits it', async () => {
+    const { host, display } = start({ width: 400, height: 300 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const w = await c.window(host, ids, 50, 50, solid(50, 50, RED));
+    c.request(w.top, 'set_min_size', [20, 10]);
+    c.request(w.top, 'set_max_size', [100, 80]);
+    c.request(w.surface, 'commit');
+    await tick();
+    c.events();
+    display.update(1, { width: 300, height: 5 });
+    await tick();
+    const [cf] = configures(c.events(), w.top, w.xdg);
+    assert.deepEqual([cf.width, cf.height, cf.states], [100, 10, [STATE.activated]]);
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height]), [[50, 50]], 'not before the client draws');
+    await redraw(c, host, ids, w, cf.serial, 100, 10);
+    assert.deepEqual(display.windowList().map((x) => [x.width, x.height, x.resizable]), [[100, 10, true]]);
+    // Drawn: later configures leave the size to the client.
+    display.update(1, { focused: true });
+    c.request(w.top, 'set_min_size', [60, 60]);
+    c.request(w.top, 'set_max_size', [60, 60]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.ok(configures(c.events(), w.top, w.xdg).every((x) => x.width === 0 && x.height === 0));
+    assert.equal(display.windowList()[0].resizable, false, 'min and max the same');
+    // Sizes that cannot be: negative, a minimum over the maximum.
+    for (const [req, args] of [['set_min_size', [-1, 0]], ['set_max_size', [10, 10]]] as const) {
+      const d = await connect(host, 9);
+      const dIds = await d.setup();
+      const dw = await d.window(host, dIds, 20, 20, solid(20, 20, RED));
+      d.request(dw.top, 'set_min_size', [30, 30]);
+      d.request(dw.top, req, [...args]);
+      d.request(dw.surface, 'commit');
+      await tick();
+      assert.deepEqual(d.events().find((e) => e.name === 'error')?.args.slice(0, 2), [dw.top, 2], req);
+    }
+  });
+
+  it('moves and resizes a window as its client asks (xdg_toplevel.move, resize), while a button is down on it', async () => {
+    const { host, display } = start({ width: 400, height: 300 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const w = await c.window(host, ids, 50, 50, solid(50, 50, RED));
+    c.events();
+    display.input([{ type: 'pointer', x: 10, y: 10 }, { type: 'button', pressed: true }]);
+    await tick();
+    const press = c.events().find((e) => e.name === 'button')!;
+    c.request(w.top, 'move', [ids.seat, press.args[0]]);
+    await tick();
+    assert.ok(c.events().some((e) => e.id === pointer && e.name === 'leave'), 'the pointer is the compositor\'s while it moves the window');
+    display.input([{ type: 'pointer', x: 40, y: 30 }, { type: 'pointer', x: 50, y: 40 }]);
+    assert.deepEqual(display.windowList().map((x) => [x.x, x.y]), [[40, 30]]);
+    display.input([{ type: 'button', pressed: false }]);
+    await tick();
+    const after = c.events().filter((e) => e.id === pointer && e.name !== 'frame');
+    assert.deepEqual(after.map((e) => e.name), ['enter'], 'no motion while moved; the pointer back on release');
+    assert.deepEqual(after[0].args.slice(2), [10, 10]);
+    // From the top left corner: the window grows to the left and up, its right and bottom edges stay.
+    display.input([{ type: 'pointer', x: 45, y: 35 }, { type: 'button', pressed: true }]);
+    await tick();
+    const press2 = c.events().find((e) => e.name === 'button')!;
+    c.request(w.top, 'resize', [ids.seat, press2.args[0], 5]);
+    await tick();
+    display.input([{ type: 'pointer', x: 35, y: 30 }]);
+    await tick();
+    const [during] = configures(c.events(), w.top, w.xdg);
+    assert.deepEqual([during.width, during.height, during.states.sort()], [60, 55, [STATE.resizing, STATE.activated]]);
+    await redraw(c, host, ids, w, during.serial, 60, 55);
+    assert.deepEqual(display.windowList().map((x) => [x.x, x.y, x.width, x.height]), [[30, 25, 60, 55]]);
+    display.input([{ type: 'button', pressed: false }]);
+    await tick();
+    const [done] = configures(c.events(), w.top, w.xdg);
+    assert.deepEqual([done.width, done.height, done.states], [60, 55, [STATE.activated]], 'released: the size without resizing');
+    // Without a button down on it, nothing; an edge that is none of the enum's is a protocol error.
+    c.request(w.top, 'move', [ids.seat, 0]);
+    display.input([{ type: 'pointer', x: 100, y: 100 }]);
+    await tick();
+    assert.deepEqual(display.windowList().map((x) => [x.x, x.y]), [[30, 25]]);
+    c.request(w.top, 'resize', [ids.seat, 0, 3]);
+    await tick();
+    assert.deepEqual(c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [w.top, 0]);
+  });
+
+  it('maximizes, restores, makes fullscreen and minimizes, as the client or update() asks; the state shows once the client commits it', async () => {
+    const { host, display } = start({ width: 200, height: 100 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const other = await c.window(host, ids, 10, 10, solid(10, 10, GREEN));
+    const w = await c.window(host, ids, 50, 40, solid(50, 40, RED));
+    display.update(2, { x: 20, y: 10 });
+    c.events();
+    const next = async (): Promise<{ width: number; height: number; states: number[]; serial: number }> => {
+      await tick();
+      const all = configures(c.events(), w.top, w.xdg);
+      return all[all.length - 1];
+    };
+    const at = () => display.windowList().find((x) => x.id === 2)!;
+    c.request(w.top, 'set_maximized');
+    let cf = await next();
+    assert.deepEqual([cf.width, cf.height, cf.states.sort()], [200, 100, [STATE.maximized, STATE.activated]]);
+    assert.equal(at().state, 'normal', 'not before the client commits');
+    await redraw(c, host, ids, w, cf.serial, 200, 100);
+    assert.deepEqual([at().state, at().x, at().y, at().width], ['maximized', 0, 0, 200]);
+    c.request(w.top, 'unset_maximized');
+    cf = await next();
+    assert.deepEqual([cf.width, cf.height, cf.states], [50, 40, [STATE.activated]], 'back to the size it had');
+    await redraw(c, host, ids, w, cf.serial, 50, 40);
+    assert.deepEqual([at().state, at().x, at().y], ['normal', 20, 10]);
+    // Fullscreen, smaller than the output: in its middle.
+    display.update(2, { state: 'fullscreen' });
+    cf = await next();
+    assert.deepEqual([cf.width, cf.height, cf.states.sort()], [200, 100, [STATE.fullscreen, STATE.activated]]);
+    await redraw(c, host, ids, w, cf.serial, 150, 80);
+    assert.deepEqual([at().state, at().x, at().y], ['fullscreen', 25, 10]);
+    // Minimized: not shown, not under the pointer, no keyboard; the other window gets it.
+    c.request(w.top, 'set_minimized');
+    await tick();
+    assert.deepEqual([at().state, at().focused], ['minimized', false]);
+    assert.equal(display.windowList().find((x) => x.id === 1)!.focused, true);
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 100, 50), [0x20, 0x20, 0x20, 255]);
+    display.update(2, { focused: true });
+    assert.deepEqual([at().state, at().focused], ['fullscreen', true], 'focused again, as it was');
+    display.update(2, { state: 'normal' });
+    cf = await next();
+    assert.deepEqual([cf.width, cf.height, cf.states], [50, 40, [STATE.activated]]);
+    assert.throws(() => display.update(2, { state: 'tiled' as never }), { errno: 22 });
+    void other;
+  });
+
+  it('frames a window (server-side decoration) on a page with a shell: its title bar moves it, two presses maximize, its border resizes, and it is no surface\'s', async () => {
+    const { host, display } = start({ width: 400, height: 300 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const w = await c.window(host, ids, 100, 80, solid(100, 80, RED));
+    const p = attachPage(display, { width: 400, height: 300, scale: 1 }, true, SHELL);
+    try {
+      // Mapped at the top left before the page: moved down so that its title bar is on the output.
+      assert.deepEqual(display.windowList().map((x) => [x.x, x.y, x.decorated]), [[0, SHELL.title, true]]);
+      await until(() => p.toPage.some((m) => m.type === 'layout' && m.windows.length === 1), 'the layout');
+      const layout = p.toPage.filter((m) => m.type === 'layout').at(-1)!;
+      assert.deepEqual(layout.windows[0].frame, { x: -5, y: -5, width: 110, height: 120, title: 30, border: 5 });
+      c.events();
+      // The title bar: no client hears of the pointer or the button; a drag moves the window.
+      display.input([{ type: 'pointer', x: 50, y: 15 }]);
+      await tick();
+      assert.ok(!c.events().some((e) => e.id === pointer && e.name !== 'leave' && e.name !== 'frame'));
+      display.input([{ type: 'button', pressed: true }, { type: 'pointer', x: 90, y: 35 }, { type: 'button', pressed: false }]);
+      await tick();
+      assert.deepEqual(display.windowList().map((x) => [x.x, x.y]), [[40, 50]]);
+      assert.ok(!c.events().some((e) => e.name === 'button' || e.name === 'motion'));
+      // Two presses on the title bar: maximized, in the output less the title bar and the panel.
+      for (let i = 0; i < 2; i++) display.input([{ type: 'button', pressed: true }, { type: 'button', pressed: false }]);
+      await tick();
+      let cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.maximized)], [400, 300 - SHELL.panel - SHELL.title, true]);
+      await redraw(c, host, ids, w, cf.serial, 400, 300 - SHELL.panel - SHELL.title);
+      assert.deepEqual(display.windowList().map((x) => [x.state, x.x, x.y]), [['maximized', 0, SHELL.title]]);
+      display.update(1, { state: 'normal' });
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      await redraw(c, host, ids, w, cf.serial, 100, 80);
+      // The bottom right corner of the border: a resize of both edges.
+      display.input([{ type: 'pointer', x: 40 + 100 + 2, y: 50 + 80 + 2 }, { type: 'button', pressed: true }, { type: 'pointer', x: 40 + 100 + 22, y: 50 + 80 + 12 }]);
+      await tick();
+      cf = configures(c.events(), w.top, w.xdg).at(-1)!;
+      assert.deepEqual([cf.width, cf.height, cf.states.includes(STATE.resizing)], [120, 90, true]);
+      display.input([{ type: 'button', pressed: false }]);
+      // update() on a frameless page: no frame.
+      p.close();
+      display.detach();
+      assert.equal(display.windowList()[0].decorated, true, 'still asks for a frame; headless, none is drawn');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('negotiates decorations (zxdg_decoration_manager_v1): the server draws them unless the client asks to', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    assert.ok(c.globals.has('zxdg_decoration_manager_v1'));
+    const manager = c.id('zxdg_decoration_manager_v1');
+    c.request(ids.registry, 'bind', [c.globals.get('zxdg_decoration_manager_v1'), 'zxdg_decoration_manager_v1', 1, manager]);
+    const s = c.id('wl_surface');
+    const x = c.id('xdg_surface');
+    const top = c.id('xdg_toplevel');
+    const deco = c.id('zxdg_toplevel_decoration_v1');
+    c.request(ids.compositor, 'create_surface', [s]);
+    c.request(ids.wm, 'get_xdg_surface', [x, s]);
+    c.request(x, 'get_toplevel', [top]);
+    c.request(manager, 'get_toplevel_decoration', [deco, top]);
+    c.request(s, 'commit');
+    await tick();
+    const order = c.events().filter((e) => e.name === 'configure').map((e) => `${e.iface}(${e.iface === 'zxdg_toplevel_decoration_v1' ? e.args[0] : ''})`);
+    assert.deepEqual(order, ['zxdg_toplevel_decoration_v1(2)', 'xdg_toplevel()', 'xdg_surface()']);
+    c.request(deco, 'set_mode', [1]);
+    await tick();
+    const ev = c.events();
+    assert.deepEqual(ev.filter((e) => e.id === deco).map((e) => e.args[0]), [1]);
+    const [cf] = configures(ev, top, x);
+    await redraw(c, host, ids, { surface: s, xdg: x, top } as Win, cf.serial, 20, 20);
+    assert.deepEqual(display.windowList().map((w) => w.decorated), [false]);
+    c.events();
+    c.request(deco, 'unset_mode');
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.id === deco).map((e) => e.args[0]), [2]);
+    // Errors: a second object for the toplevel, a mode that is none, one for a toplevel that has a buffer.
+    c.request(manager, 'get_toplevel_decoration', [c.id('zxdg_toplevel_decoration_v1'), top]);
+    await tick();
+    assert.deepEqual(c.events().find((e) => e.name === 'error')?.args.slice(1, 2), [1]);
+    const d = await connect(host, 3);
+    const dIds = await d.setup();
+    const dm = d.id('zxdg_decoration_manager_v1');
+    d.request(dIds.registry, 'bind', [d.globals.get('zxdg_decoration_manager_v1'), 'zxdg_decoration_manager_v1', 1, dm]);
+    const dw = await d.window(host, dIds, 10, 10, solid(10, 10, RED));
+    d.request(dm, 'get_toplevel_decoration', [d.id('zxdg_toplevel_decoration_v1'), dw.top]);
+    await tick();
+    assert.deepEqual(d.events().find((e) => e.name === 'error')?.args.slice(1, 2), [0], 'a toplevel with a buffer');
+    const e = await connect(host, 4);
+    const eIds = await e.setup();
+    const em = e.id('zxdg_decoration_manager_v1');
+    e.request(eIds.registry, 'bind', [e.globals.get('zxdg_decoration_manager_v1'), 'zxdg_decoration_manager_v1', 1, em]);
+    const es = e.id('wl_surface');
+    const ex = e.id('xdg_surface');
+    const et = e.id('xdg_toplevel');
+    const ed = e.id('zxdg_toplevel_decoration_v1');
+    e.request(eIds.compositor, 'create_surface', [es]);
+    e.request(eIds.wm, 'get_xdg_surface', [ex, es]);
+    e.request(ex, 'get_toplevel', [et]);
+    e.request(em, 'get_toplevel_decoration', [ed, et]);
+    e.request(ed, 'set_mode', [7]);
+    await tick();
+    assert.deepEqual(e.events().find((x) => x.name === 'error')?.args.slice(0, 2), [ed, 3], 'a mode that is none');
+  });
+
+  it('tells a watcher of the windows when they change, once for each change', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const lists: string[][] = [];
+    display.watch((list) => lists.push(list.map((w) => `${w.id} ${w.title} ${w.state} ${w.focused}`)));
+    const c = await connect(host);
+    const ids = await c.setup();
+    const w = await c.window(host, ids, 10, 10, solid(10, 10, RED));
+    await tick();
+    assert.deepEqual(lists, [['1 t normal true']]);
+    c.request(w.top, 'set_title', ['new']);
+    c.request(w.surface, 'commit');
+    c.request(w.surface, 'commit');
+    await tick();
+    await tick();
+    assert.deepEqual(lists.slice(1), [['1 new normal true']]);
+    display.update(1, { state: 'minimized' });
+    await tick();
+    assert.deepEqual(lists.slice(2), [['1 new minimized false']]);
+    display.watch(null);
+    display.update(1, { focused: true });
+    await tick();
+    assert.equal(lists.length, 3);
   });
 });
 

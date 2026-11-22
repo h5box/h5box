@@ -119,7 +119,7 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     first = await client(box, ['first', 'org.example.first', '200', '100', 'ffff00']);
     await first.until(/^mapped$/m);
     const [w] = await box.display.windows();
-    assert.deepEqual(w, { id: 1, title: 'first', appId: 'org.example.first', x: 0, y: 0, width: 200, height: 100, focused: true, pid: first.pid });
+    assert.deepEqual(w, { id: 1, title: 'first', appId: 'org.example.first', x: 0, y: 0, width: 200, height: 100, focused: true, pid: first.pid, state: 'normal', decorated: true, resizable: true });
     assert.match(first.out, /keymap 1 \d+\n/);
     assert.match(first.out, /configure 0 0 activated\n/);
     const full = decodePng(await box.display.screenshot());
@@ -151,7 +151,7 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
   });
 
   let second: Client;
-  it('puts a second window above the first; a click gives the first the keyboard, not the top', async () => {
+  it('puts a second window above the first; a click on the first raises it and gives it the keyboard', async () => {
     second = await client(box, ['second', 'org.example.second', '160', '120', '00ffff']);
     await second.until(/^mapped$/m);
     const list = await box.display.windows();
@@ -165,9 +165,10 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.deepEqual(at(full, 10, 10), [255, 0, 0]);
     await box.display.input([{ type: 'pointer', x: a.x + 5, y: a.y + 5 }, { type: 'button', pressed: true }, { type: 'button', pressed: false }]);
     await first.until(/keyboard enter\n.*configure 0 0 activated\n/s);
-    assert.deepEqual((await box.display.windows()).map((w) => [w.title, w.focused]), [['first', true], ['second', false]]);
+    assert.deepEqual((await box.display.windows()).map((w) => [w.title, w.focused]), [['second', false], ['first', true]]);
+    // Raised: where the two overlap, the first.
     full = decodePng(await box.display.screenshot());
-    showsWindow(full, b.x, b.y, 160, 120, '00ffff');
+    assert.deepEqual(at(full, b.x + 10, b.y + 10), quadrant(b.x + 10, b.y + 10, 200, 100, 'ffff00'));
   });
 
   it('drops a client that breaks the protocol, after wl_display.error; the others go on', async () => {
@@ -175,9 +176,9 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.equal(await bad.exit, 1);
     assert.match(bad.out, /error 1 0 invalid object 9999\n/);
     // Its window took the keyboard as it was mapped; gone, the keyboard goes to the window on top.
-    assert.deepEqual((await box.display.windows()).map((w) => [w.title, w.focused]), [['first', false], ['second', true]]);
+    assert.deepEqual((await box.display.windows()).map((w) => [w.title, w.focused]), [['second', false], ['first', true]]);
     await box.display.input([{ type: 'key', key: 'KeyB', pressed: true }]);
-    await second.until(/key 48 1\n/);
+    await first.until(/key 48 1\n/);
   });
 
   it('close() asks the client, which exits; a killed client\'s window goes and what it held is let go', async () => {
@@ -201,6 +202,44 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.ok(ms >= 850 && ms < 3000, `10 frame callbacks took ${ms} ms`);
     await c.kill();
     await c.exit;
+  });
+
+  it('update() moves, resizes, maximizes, minimizes and restores a window; its client draws at the size asked; onWindows tells of each change', async () => {
+    const seen: string[] = [];
+    const stop = box.display.onWindows((list) => seen.push(list.map((w) => `${w.title} ${w.x},${w.y} ${w.width}x${w.height} ${w.state}`).join('; ')));
+    const c = await client(box, ['managed', 'org.example.managed', '200', '100', 'ff00ff', '--resize']);
+    await c.until(/^mapped$/m);
+    const id = (await box.display.windows()).find((w) => w.pid === c.pid)!.id;
+    const info = async () => (await box.display.windows()).find((w) => w.id === id)!;
+    await box.display.update(id, { x: 300, y: 200 });
+    assert.deepEqual([(await info()).x, (await info()).y], [300, 200]);
+    showsWindow(decodePng(await box.display.screenshot()), 300, 200, 200, 100, 'ff00ff');
+    await box.display.update(id, { width: 320, height: 160 });
+    await c.until(/^configure 320 160 activated\ndrawn 320 160$/m);
+    for (let i = 0; i < 100 && (await info()).width !== 320; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([(await info()).width, (await info()).height], [320, 160]);
+    showsWindow(decodePng(await box.display.screenshot()), 300, 200, 320, 160, 'ff00ff');
+    await box.display.update(id, { state: 'maximized' });
+    await c.until(/^configure 1280 800 maximized,activated\ndrawn 1280 800$/m);
+    for (let i = 0; i < 100 && (await info()).state !== 'maximized'; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([(await info()).x, (await info()).y, (await info()).width], [0, 0, 1280]);
+    showsWindow(decodePng(await box.display.screenshot()), 0, 0, 1280, 800, 'ff00ff');
+    await box.display.update(id, { state: 'minimized' });
+    assert.equal((await info()).state, 'minimized');
+    assert.deepEqual(at(decodePng(await box.display.screenshot()), 100, 100), [0x20, 0x20, 0x20]);
+    await box.display.update(id, { state: 'normal' });
+    await c.until(/^configure 320 160 activated\ndrawn 320 160$/m);
+    for (let i = 0; i < 100 && (await info()).state !== 'normal'; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([(await info()).x, (await info()).y, (await info()).width], [300, 200, 320]);
+    await assert.rejects(box.display.update(id, { state: 'shaded' as never }), { code: 'EINVAL' });
+    await assert.rejects(box.display.update(99, { focused: true }), { code: 'ENOENT' });
+    await box.display.close(id);
+    assert.equal(await c.exit, 0);
+    for (let i = 0; i < 100 && seen.at(-1) !== ''; i++) await new Promise((r) => setTimeout(r, 10));
+    stop();
+    for (const want of ['managed 300,200 200x100 normal', 'managed 300,200 320x160 normal', 'managed 0,0 1280x800 maximized', 'managed 0,0 1280x800 minimized', 'managed 300,200 320x160 normal']) {
+      assert.ok(seen.includes(want), `onWindows told of "${want}": ${seen.join(' | ')}`);
+    }
   });
 
   // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
