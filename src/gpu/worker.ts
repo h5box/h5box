@@ -6,6 +6,7 @@
 // waitAsync, after looking for more work a little while.
 
 import { reliableWaitAsync, type WaitAsync } from '../shared/wait-async.ts';
+import { stats } from './gles.ts';
 import type { FromGpu, GpuStart, ToGpu } from './protocol.ts';
 import { RingError, RingReader } from './ring.ts';
 import { CANVAS_WAIT_MS, GpuSession, WasmMemory, type Ring } from './session.ts';
@@ -15,8 +16,11 @@ declare const self: DedicatedWorkerGlobalScope;
 /** How long, in ms, the worker keeps looking at a ring after its last command before it waits for the bell (the kernel's Platform.idleSpinMs). */
 const SPIN_MS = 0.5;
 
-/** What it did, for measurements and tests (as the painter's self.h5boxPainter): rings, wake-ups, frames, captures. */
-const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0 };
+/**
+ * What it did, for measurements and tests (as the painter's self.h5boxPainter): rings, wake-ups, frames, captures,
+ * and the snapshots the library asked for (gles.ts, stats).
+ */
+const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0, snapshots: 0 };
 Object.assign(self, { h5boxGpu: counts });
 
 let port: MessagePort | null = null;
@@ -58,6 +62,7 @@ function loop(ring: Ring): void {
     }
     if (!s.rings.has(ring.reader.base)) return;
     counts.swaps = s.swaps;
+    counts.snapshots = stats.snapshots;
     // A frame swapped, a fence or query that is ready only after the browser's turn, or a long turn: the browser goes first.
     if (s.swaps !== swaps || s.yields !== yields || performance.now() - started > TURN_MS) {
       counts.turns++;

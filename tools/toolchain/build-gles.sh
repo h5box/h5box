@@ -188,12 +188,14 @@ for f in src/egl/opengles2/es2gears.c src/egl/eglut/eglut.c src/util/matrix.c; d
   sed -n '1,/\*\//p' "$demos/$f"
 done >"$out/licenses/mesa-demos.txt"
 
-# SDL3 again, with OpenGL ES: the Wayland video driver's EGL, the GLES2 renderer, EGL and GLES linked in.
+# SDL3 again, with OpenGL ES: the Wayland video driver's EGL, the GLES2 renderer, EGL and GLES linked in. With the
+# joystick subsystem (its Linux driver, which finds no devices here): programs that init SDL_INIT_GAMEPAD, as Dear
+# ImGui's example does, fail to start without it.
 mkdir -p "$build/sdl3"
 tar -xf "$src/SDL3-$sdl3_version.tar.gz" -C "$build/sdl3" --strip-components=1 --no-same-owner
 for p in "$here"/patches/sdl3-*.patch; do patch -s -p1 -d "$build/sdl3" <"$p"; done
 off=
-for o in AUDIO GPU CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL \
+for o in AUDIO GPU CAMERA HAPTIC HIDAPI POWER SENSOR DIALOG TRAY X11 KMSDRM OFFSCREEN OPENGL \
   VULKAN RENDER_GPU RENDER_VULKAN WAYLAND_SHARED WAYLAND_LIBDECOR DBUS IBUS LIBUDEV LIBURING PIPEWIRE PULSEAUDIO \
   ALSA JACK SNDIO OSS FRIBIDI LIBTHAI ASSEMBLY DEPS_SHARED SHARED TESTS EXAMPLES TEST_LIBRARY INSTALL_DOCS; do
   off="$off -DSDL_$o=OFF"

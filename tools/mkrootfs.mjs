@@ -68,7 +68,7 @@ export const NEEDS = {
  * gles2-demo, gles3-check, es2gears and sdl3-gl-demo draw with OpenGL ES: of use only to an embedder that shows the
  * display (docs/display.md, docs/gui.md), or to the browser tests.
  */
-export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm']);
+export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm']);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {

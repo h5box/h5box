@@ -158,6 +158,9 @@ const CORE_EXTENSIONS = [
   'GL_EXT_blend_minmax',
 ];
 
+/** What the worker's contexts did, for measuring (worker.ts shows it): the snapshots the library asked for (h5Snapshot). */
+export const stats = { snapshots: 0 };
+
 /** A context says why a call failed this many times at most (each reason once). */
 const MAX_WARNINGS = 32;
 
@@ -1063,6 +1066,7 @@ const SPECIAL: Record<string, Special> = {
   // SNAPSHOT's values, each as glGet with GET_INTEGER writes it (the library answers glGet of those from them). One
   // WebGL has not, or not as many of: none (answers 0), and the library asks for each as before.
   h5Snapshot(a, _r, _c, mem) {
+    stats.snapshots++;
     const words: number[] = [];
     for (const [pname, count, limit] of SNAPSHOT) {
       const v = (limit && this.limits.get(pname)) || this.parameter(pname);
