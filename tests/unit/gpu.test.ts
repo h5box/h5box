@@ -378,6 +378,15 @@ describe('gpu: OpenGL ES on WebGL', () => {
     assert.equal(runOne(ctx, 'glGetError').result[0], GL_INVALID_VALUE);
   });
 
+  it('turns on WebGL\'s ETC formats where the browser has them: ETC2 and EAC (OpenGL ES 3.0\'s own, no name), ETC1 by its OES name', () => {
+    const { gl } = fakeGl();
+    const on: string[] = [];
+    Object.assign(gl, { getSupportedExtensions: () => ['WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1'], getExtension: (n: string) => (on.push(n), {}) });
+    const ctx = new GlesContext(gl);
+    assert.deepEqual(on.sort(), ['WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1']);
+    assert.match(ctx.string(STRING_EXTENSIONS)!, /^GL_OES_compressed_ETC1_RGB8_texture GL_OES_element_index_uint /);
+  });
+
   it('names its extensions as OpenGL ES does, and its version as OpenGL ES 3.0', () => {
     const { gl } = fakeGl({ 0x1f02: 'WebGL 2.0' });
     const ctx = new GlesContext(gl);

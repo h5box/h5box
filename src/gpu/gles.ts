@@ -138,6 +138,9 @@ const EXTENSIONS: [string, string][] = [
   ['WEBGL_compressed_texture_astc', 'GL_KHR_texture_compression_astc_ldr'],
   ['EXT_texture_compression_bptc', 'GL_EXT_texture_compression_bptc'],
   ['EXT_texture_compression_rgtc', 'GL_EXT_texture_compression_rgtc'],
+  ['WEBGL_compressed_texture_etc1', 'GL_OES_compressed_ETC1_RGB8_texture'],
+  // ETC2 and EAC are OpenGL ES 3.0's own (no name): WebGL takes them only with this on, where the browser has it.
+  ['WEBGL_compressed_texture_etc', ''],
 ];
 const CORE_EXTENSIONS = [
   'GL_OES_element_index_uint',
@@ -288,7 +291,7 @@ export class GlesContext {
     this.log = log;
     this.now = now;
     const have = new Set(gl.getSupportedExtensions() ?? []);
-    this.extensions = [...EXTENSIONS.filter(([w]) => have.has(w) && gl.getExtension(w)).map(([, es]) => es), ...CORE_EXTENSIONS];
+    this.extensions = [...EXTENSIONS.filter(([w]) => have.has(w) && gl.getExtension(w)).map(([, es]) => es).filter(Boolean), ...CORE_EXTENSIONS];
   }
 
   /** Records `error` if none is (GL keeps the first until glGetError takes it); says why, once per reason. */
