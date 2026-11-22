@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, type DisplayInput, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, type DisplayInput, type H5Box, type Kernel, type WindowInfo } from '../../src/node/index.ts';
 import { decodePng, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
 
@@ -253,7 +253,11 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await c.until(/^presented 160 120$/m);
     const firstFrame = Math.round(performance.now() - t0);
     assert.match(c.out, /^driver wayland renderer software$/m);
-    const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+    // SDL prints "presented" before libwayland sends the commit (on its next pump): the window may come a moment later.
+    let w: WindowInfo | undefined;
+    for (const end = performance.now() + 30000; !(w = (await box.display.windows()).find((x) => x.pid === c.pid)); await new Promise((r) => setTimeout(r, 20))) {
+      if (performance.now() > end) throw new Error(`no window of sdl3-demo 30 s after it presented; it printed:\n${c.out}`);
+    }
     assert.deepEqual([w.title, w.appId, w.width, w.height, w.focused], ['sdl3-demo', 'org.h5box.sdl3-demo', 160, 120, true]);
     showsWindow(decodePng(await box.display.screenshot({ window: w.id })), 0, 0, 160, 120, '00ffff');
     await box.display.input([

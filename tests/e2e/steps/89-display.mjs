@@ -111,7 +111,11 @@ async function run({ frameUrl, client, w, h, sdl }) {
       });
       await until(() => s.out, new RegExp(`^presented ${sdl.w} ${sdl.h}$`, 'm'));
       s.firstFrameMs = Math.round(performance.now() - t0);
-      s.window = (await box.display.windows()).find((x) => x.title === 'sdl3-demo');
+      // SDL prints "presented" before libwayland sends the commit (on its next pump): the window may come a moment later.
+      for (const end = performance.now() + 30000; !(s.window = (await box.display.windows()).find((x) => x.title === 'sdl3-demo')); ) {
+        if (performance.now() > end) throw new Error('no window of sdl3-demo 30 s after it presented');
+        await new Promise((res) => setTimeout(res, 20));
+      }
       s.pixels = await pixelsOf(await box.display.screenshot({ window: s.window.id }), corners(sdl.w, sdl.h));
       await box.display.input([
         { type: 'pointer', x: s.window.x + 20, y: s.window.y + 10 },

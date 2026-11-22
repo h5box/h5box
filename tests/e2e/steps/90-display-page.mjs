@@ -142,6 +142,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       // SDL3: its window, a click, Shift+A as text.
       await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['160', '120', '00ffff']));
       await until(p, 'sdl', /^presented 160 120$/);
+      // SDL prints "presented" before libwayland sends the commit: the window may come a moment later.
+      await p.waitForFunction(async () => (await window.box.display.windows()).some((w) => w.title === 'sdl3-demo'), null, { polling: 20, timeout: 30000 });
       const sdl = (await p.evaluate(() => window.box.display.windows())).find((w) => w.title === 'sdl3-demo');
       assert.deepEqual([sdl.x, sdl.y], [32, 32]);
       await p.waitForTimeout(100);
