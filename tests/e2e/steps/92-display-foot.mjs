@@ -339,65 +339,80 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await p.evaluate(() => window.box.shutdown());
     }
 
-    const hiDpi = await open({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 2 });
-    if ((await hiDpi.evaluate(() => devicePixelRatio)) !== 2) skip('foot at devicePixelRatio 2', 'this browser of Playwright has no devicePixelRatio but 1');
-    else await step('foot at devicePixelRatio 2: its text drawn at device pixels, as box.display.screenshot() has it', async () => {
-      const p = hiDpi;
-      await start(p, false);
-      const { w } = await foot(p);
-      // At scale 2: twice the pixels of the same 80 x 24 cells.
-      assert.ok(w.width % 80 === 0 && w.width / 80 >= 16, `a window of ${w.width} x ${w.height} output pixels`);
-      await settled(p, w.id);
-      const png = (await p.screenshot()).toString('base64');
-      const [page, own] = await both(p, png, w.x, w.y, 200, 36);
-      const differ = page.filter((v, i) => Math.abs(v - own[i]) > 2).length;
-      assert.ok(own.some((v, i) => i % 4 === 0 && v > 150), 'the prompt is in the region');
-      assert.equal(differ, 0, 'the page shows the buffer pixel for pixel');
-      await hiDpi.evaluate(() => window.box.shutdown());
-    });
+    // At devicePixelRatio 2, the scale 2; at 1.5, foot draws at 1.5 itself (wp_fractional_scale_v1), which the page
+    // shows one for one (page.ts places the canvas in device pixels).
+    for (const dpr of [2, 1.5]) {
+      const hiDpi = await open({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: dpr });
+      if ((await hiDpi.evaluate(() => devicePixelRatio)) !== dpr) skip(`foot at devicePixelRatio ${dpr}`, `this browser of Playwright has no devicePixelRatio ${dpr}`);
+      else await step(`foot at devicePixelRatio ${dpr}: its text drawn at device pixels, as box.display.screenshot() has it`, async () => {
+        const p = hiDpi;
+        await start(p, false);
+        const { w } = await foot(p);
+        // At the scale: its pixels of the same 80 x 24 cells, more of them than at 1.
+        assert.ok(w.width / 80 >= 9 * dpr - 1, `a window of ${w.width} x ${w.height} output pixels`);
+        assert.equal((await p.evaluate(() => window.box.display.windows()))[0].width, w.width);
+        await settled(p, w.id);
+        const png = (await p.screenshot()).toString('base64');
+        const [page, own] = await both(p, png, w.x, w.y, 200, 36);
+        const differ = page.filter((v, i) => Math.abs(v - own[i]) > 2).length;
+        assert.ok(own.some((v, i) => i % 4 === 0 && v > 150), 'the prompt is in the region');
+        assert.equal(differ, 0, 'the page shows the buffer pixel for pixel');
+        await hiDpi.evaluate(() => window.box.shutdown());
+      });
+    }
 
-    await step('foot, numbers: start to first frame, cat of 1 MB (time, frames a second), key to frame, memory beside sdl3-demo', async () => {
-      const p = await open({ viewport: { width: 1100, height: 800 } });
-      const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
-      await start(p, false);
-      const worker = await painter;
-      const frames = () => worker.evaluate(() => self.h5boxFrames.slice());
-      const { w, t0 } = await foot(p);
-      let f = [];
-      for (const end = Date.now() + 30000; !(f = await frames()).some((x) => x.at > t0) && Date.now() < end; ) await p.waitForTimeout(10);
-      const first = Math.round(f.find((x) => x.at > t0).at - t0);
-      await p.evaluate(() => window.box.writeFile('/tmp/big.txt', Array.from({ length: 16384 }, (_, i) => `line ${String(i).padStart(6, '0')} ${'x'.repeat(49)}`).join('\n') + '\n'));
-      await focus(p, w);
-      await type(p, 'clear\n');
-      await settled(p, w.id);
-      const drawsBefore = await worker.evaluate(() => self.h5boxPainter.draws);
-      const c0 = await p.evaluate(() => window.g.now());
-      await type(p, 'cat /tmp/big.txt; echo done > /tmp/cat-done\n');
-      await fileThat(p, '/tmp/cat-done', (t) => t.length > 0, 120000);
-      const catMs = Math.round((await p.evaluate(() => window.g.now())) - c0);
-      const draws = (await worker.evaluate(() => self.h5boxPainter.draws)) - drawsBefore;
-      // Key to frame: a key, then the first frame put into the canvas after it, shown at the page's next frame.
-      const lat = [];
-      for (let i = 0; i < 15; i++) {
-        await p.waitForTimeout(150);
-        const k = await p.evaluate(() => window.g.now());
-        await p.keyboard.press('KeyX');
-        let got;
-        for (const end = Date.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && Date.now() < end; ) await p.waitForTimeout(5);
-        if (got) lat.push(got.at + got.shown - k);
+    for (const dpr of [1, 1.5]) {
+      const label = dpr === 1 ? '' : ` at devicePixelRatio ${dpr}`;
+      const p = await open({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: dpr });
+      if ((await p.evaluate(() => devicePixelRatio)) !== dpr) {
+        skip(`foot, numbers${label}`, `this browser of Playwright has no devicePixelRatio ${dpr}`);
+        continue;
       }
-      const usage = async (comm) => (await p.evaluate(() => window.box.usage())).processes.filter((x) => x.comm === comm).reduce((n, x) => n + x.memoryBytes, 0);
-      const footMem = await usage('foot');
-      await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['640', '400', '00ffff']));
-      await windowWhen(p, 'sdl3-demo', () => true, 'sdl3-demo started');
-      await p.waitForTimeout(500);
-      const sdlMem = await usage('sdl3-demo');
-      const size = (f) => fs.statSync(path.join(apps, f)).size;
-      const gz = (f) => gzipSync(fs.readFileSync(path.join(apps, f)), { level: 9 }).length;
-      console.log(`  foot: first frame ${first} ms after the call; cat of 1 MB ${catMs} ms with ${draws} frames drawn (${Math.round((draws * 1000) / catMs)} a second); key to frame shown ${round(median(lat))} ms (${lat.length} keys, ${round(Math.min(...lat))}-${round(Math.max(...lat))}); memory: foot ${Math.round(footMem / 1048576)} MiB, sdl3-demo (640 x 400) ${Math.round(sdlMem / 1048576)} MiB`);
-      console.log(`  foot.wasm ${size('foot.wasm')} bytes (gzip -9 ${gz('foot.wasm')}), foot-data.tar.gz ${size('foot-data.tar.gz')} bytes`);
-      await p.evaluate(() => window.box.shutdown());
-    });
+      await step(`foot, numbers${label}: start to first frame, cat of 1 MB (time, frames a second, a frame's parts), key to frame, memory beside sdl3-demo`, async () => {
+        const painter = p.waitForEvent('worker', { predicate: (x) => x.url().includes('display.worker.js'), timeout: 30000 });
+        await start(p, false);
+        const worker = await painter;
+        const frames = () => worker.evaluate(() => self.h5boxFrames.slice());
+        const { w, t0 } = await foot(p);
+        let f = [];
+        for (const end = Date.now() + 30000; !(f = await frames()).some((x) => x.at > t0) && Date.now() < end; ) await p.waitForTimeout(10);
+        const first = Math.round(f.find((x) => x.at > t0).at - t0);
+        await p.evaluate(() => window.box.writeFile('/tmp/big.txt', Array.from({ length: 16384 }, (_, i) => `line ${String(i).padStart(6, '0')} ${'x'.repeat(49)}`).join('\n') + '\n'));
+        // The mouse goes by CSS pixels: the window's place and size in them.
+        await focus(p, { ...w, x: w.x / dpr, y: w.y / dpr, width: w.width / dpr, height: w.height / dpr });
+        await type(p, 'clear\n');
+        await settled(p, w.id);
+        const drawsBefore = await worker.evaluate(() => self.h5boxPainter.draws);
+        const c0 = await p.evaluate(() => window.g.now());
+        await type(p, 'cat /tmp/big.txt; echo done > /tmp/cat-done\n');
+        await fileThat(p, '/tmp/cat-done', (t) => t.length > 0, 120000);
+        const catMs = Math.round((await p.evaluate(() => window.g.now())) - c0);
+        const draws = (await worker.evaluate(() => self.h5boxPainter.draws)) - drawsBefore;
+        // The parts of the frames of foot's window meanwhile (the painter keeps the last 64).
+        const parts = (await frames()).filter((x) => x.at > c0 && x.width > 300);
+        // Key to frame: a key, then the first frame put into the canvas after it, shown at the page's next frame.
+        const lat = [];
+        for (let i = 0; i < 15; i++) {
+          await p.waitForTimeout(150);
+          const k = await p.evaluate(() => window.g.now());
+          await p.keyboard.press('KeyX');
+          let got;
+          for (const end = Date.now() + 5000; !(got = (await frames()).find((x) => x.at > k && x.shown !== undefined)) && Date.now() < end; ) await p.waitForTimeout(5);
+          if (got) lat.push(got.at + got.shown - k);
+        }
+        const usage = async (comm) => (await p.evaluate(() => window.box.usage())).processes.filter((x) => x.comm === comm).reduce((n, x) => n + x.memoryBytes, 0);
+        const footMem = await usage('foot');
+        await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['640', '400', '00ffff']));
+        await windowWhen(p, 'sdl3-demo', () => true, 'sdl3-demo started');
+        await p.waitForTimeout(500);
+        const sdlMem = await usage('sdl3-demo');
+        const size = (f) => fs.statSync(path.join(apps, f)).size;
+        const gz = (f) => gzipSync(fs.readFileSync(path.join(apps, f)), { level: 9 }).length;
+        console.log(`  foot${label}: window ${w.width} x ${w.height} pixels; first frame ${first} ms after the call; cat of 1 MB ${catMs} ms with ${draws} frames drawn (${Math.round((draws * 1000) / catMs)} a second; converting ${round(median(parts.map((x) => x.convert)))} ms, into the canvas ${round(median(parts.map((x) => x.put)))} ms a frame); key to frame shown ${round(median(lat))} ms (${lat.length} keys, ${round(Math.min(...lat))}-${round(Math.max(...lat))}); memory: foot ${Math.round(footMem / 1048576)} MiB, sdl3-demo (640 x 400) ${Math.round(sdlMem / 1048576)} MiB`);
+        console.log(`  foot.wasm ${size('foot.wasm')} bytes (gzip -9 ${gz('foot.wasm')}), foot-data.tar.gz ${size('foot-data.tar.gz')} bytes`);
+        await p.evaluate(() => window.box.shutdown());
+      });
+    }
   } finally {
     for (const c of opened) await c.close();
     await pages.close();
