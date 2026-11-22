@@ -284,10 +284,12 @@ speaks a subset of the Wayland protocol. Its table of interfaces
 xdg-shell.xml of wayland-protocols 1.45 (MIT licence; Copyright © 2008-2013
 Kristian Høgsberg, Copyright © 2013 Rafael Antognolli, Copyright © 2013
 Jasper St. Pierre, Copyright © 2010-2013 Intel Corporation, Copyright ©
-2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.)
-and from unstable/xdg-decoration/xdg-decoration-unstable-v1.xml of the same
-release (MIT licence; Copyright © 2018 Simon Ser); their notices and the
-permission text are kept at the top of that file.
+2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.),
+from unstable/xdg-decoration/xdg-decoration-unstable-v1.xml of the same
+release (MIT licence; Copyright © 2018 Simon Ser) and from
+staging/cursor-shape/cursor-shape-v1.xml of the same release (MIT licence;
+Copyright 2018 The Chromium Authors, Copyright 2023 Simon Ser); their notices
+and the permission text are kept at the top of that file.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
 types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
@@ -303,6 +305,20 @@ release yet), link Wayland 1.24.0 (MIT licence), libxkbcommon 1.13.2 (MIT and
 X11-style licences, in its LICENSE) and, the second, SDL3 3.4.20 (zlib
 licence), with the patches in tools/toolchain/patches/ (h5box's parts:
 Apache-2.0 OR MIT).
+
+The terminal foot.wasm (built by tools/toolchain/build-foot.sh; in the program
+package the tests use, in no release yet; an image carries it only where it is
+named) contains foot 1.28.0, fcft 3.3.3 and tllist 1.1.0 (MIT licence),
+pixman 0.46.4 (MIT licence), FreeType 2.15.0 (the FreeType License; its BDF
+and PCF drivers under X11-style licences), fontconfig 2.18.4
+(HPND-sell-variant, MIT, MIT-Modern-Variant and Unicode-TOU, in its COPYING)
+and Expat 2.10.0 (MIT licence), none of them patched, with h5box's
+tools/toolchain/ffmpeg/sjlj.c linked in. Portions of this software are
+copyright (c) 2026 The FreeType Project (https://freetype.org). All rights
+reserved. Its data, foot-data.tar.gz, holds DejaVu Sans Mono 2.35 with its
+LICENSE (the Bitstream Vera and Arev font licences; DejaVu's changes are in
+the public domain), foot's terminfo (MIT licence) and h5box's fonts.conf and
+foot.ini.
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,
