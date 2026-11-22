@@ -74,6 +74,7 @@ h5box/
 │   ├── wasm/         加载时改写 Wasm：内存改为共享导入，导出函数表和全局
 │   ├── portal/       Service Worker、页面侧 client、WebSocket 垫片、前端路由、截图、公网分享
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
+│   ├── display/      显示（→ display.js，启用时才载入）：Wayland 子集、合成、截图、输入。禁：import 内核（只经 host.ts）
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
@@ -85,8 +86,7 @@ h5box/
 │   ├── unit/         纯逻辑单元测试
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
 │   ├── e2e/          Playwright 驱动演示页（三种浏览器）；steps/ 每组一个文件
-│   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像（不进 npm test）
-│   ├── fixtures/     第三方 npm 工程的 package.json 与 lockfile（夹具的来源）
+│   ├── compat/       agent 常用命令清单、与真实 Linux 的比对与基线、系统调用画像；fixtures/ 是夹具的来源
 │   └── programs/     C 测试程序及产物 bin/（进镜像；子目录 dl/、py/、cxx/ 的夹具不进）；native/ 在真实 Linux 上编
 ├── tools/            prepare-wasm、build-programs、mkimage、mkrootfs、wheels、userland.mjs（按需程序登记表）、
 │                     cors-proxy.mjs（跨域代理）、empty-package/（空包）、release/（出发版附件）。禁：被 src/ 导入
@@ -110,8 +110,7 @@ flowchart TB
     model[("模型 API")]
     gw["网关 gateway/：Wisp 服务器"]
     relay["中继 relay/：按 Host 转访客连接"]
-    inet[("外部主机")]
-    visitor[("访客")]
+    inet[("外部主机")]; visitor[("访客")]
   end
   subgraph 页面
     agent["agent 层 dist/agent.js：Toolkit、shell 会话、文件工具、适配、serveToolkit"]
@@ -129,8 +128,8 @@ flowchart TB
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配"]
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
-    idb[("IndexedDB：与镜像的差异")]
-    rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
+    idb[("IndexedDB：与镜像的差异")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
+    disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、合成、截图、输入注入"]
   end
   srv --> model
   srv -- "工具调用：页面发起的 WebSocket" --> agent
@@ -145,6 +144,7 @@ flowchart TB
   kernel --> pool -- "复用或新建的 Worker，下发模块与内存" --> proc
   proc -- "SAB 通道：同步系统调用" --> kernel
   proc --> prog & js
+  proc -- "Wayland：UNIX 套接字、memfd" --> disp -- "host.ts：连接、读客户的映射" --> kernel
   kernel -. "/dev/hostcmd：宿主命令交给页面的函数" .-> page
   kernel --> net -- "fetch() / WebSocket（CORS）" --> inet
   net -. "inject、handler：交给页面" .-> page
@@ -167,7 +167,8 @@ flowchart TB
 - `docs/host-commands.md`：宿主命令（由嵌入页面实现的命令）：用法、语义、设备协议、安全边界、数字、限制。
 - `docs/snapshots.md`：快照：检查点与回滚、导出的层与克隆、`local` 子目录、格式与完整性（摘要钉住什么）、安全边界、数字。
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume` 已实现，分级合并等未做）：用法、存放接口、语义、格式、落盘、数字、分步。
-- `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研（未实现）：形态比较、线程与命令环、体积、分期、暂定的取舍。
+- `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
+- `docs/display.md`：无头显示（图形界面一期第 1 步）：`box.display` 的用法、支持的协议、上限与安全、内核里的部分、数字。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -185,8 +186,8 @@ flowchart TB
 - 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行；产物默认 minify，盒内可见的名字不得取自类名或函数名。
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
 - 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象时用展开保留未知成员。
-- 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行时号段由主会话分配（已用 124–126、
-  140–142、150–178、180–184、190–193、195–196、215、230–231、240–241，余 194、197–199）；通道头第 15 字 `CH_CANCEL`。
+- 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
+  140–142、150–178、180–184、190–196、215、230–231、240–241，余 197–199）；通道头第 15 字 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
 - 程序与共享库都过 `tools/prepare-wasm.mjs`（Asyncify、循环头与 wait 后的信号检查；可重跑，没过的库不装）；Binaryen 不开
   `Features.All`。无 libc 用线程要定义 `WALI_THREADS`；信号按 WALI（SIG_DFL 0，SIG_IGN -2，处理函数 1 且表里没有 1 号项当忽略）。
@@ -258,10 +259,10 @@ flowchart TB
   许可的对应在 `components.tsv`，`node.jsexe` 取发版回归生成的那份；release 的 `SHA256SUMS` 是 `pack:dist` 的那份后接两个附件
   各一行；经用户 Windows 主机上登录的 `gh` 先建草稿、核对 sha256 再发布（每次发版单独授权，传完删掉那台主机上的临时文件）。
 - 踩坑：单元测试里 MessageChannel 不关，test runner 不退出；BusyBox ash 前台跑 applet 不起新进程，按进程个数写的断言要分 shell。
-- 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、替身、UDP；七 调用栈、
-  WebKit 提速、Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死（内核预留）；十 agent 工具接口、
-  兼容清单、Rust、GNU 用户态；十一 原生插件与调试、ALS、node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；
-  十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十七 frame 不要求嵌入页面隔离；十九 精简 box。
+- 各波：四 Python、公网中继、Node 原型；五 隔离的源、TLS、worker_threads、npm；六 `node:wasi`、Vite、UDP；七 调用栈、WebKit 提速、
+  Portal 路由、WebCodecs、外部存储、FFmpeg；八 HTTP/2、出站 UDP；九 WebKit 卡死；十 agent 工具、Rust、GNU 用户态；十一 原生插件、
+  node:sqlite、资源上限；十二 fetch 网络、本地目录、远程通道；十三 Worker 复用；十四 快照；十五 审计；十六 宿主命令；十九 精简 box。
+- 11-22 08:50 图形界面的实验与方案冲突两处（`gui.md` 2.3）：WebKit 的 Worker 里没有 WebGL；Firefox 不让画布、位图跨源进出隔离文档。
 - 环境（11-16 04:45 授权，已延到 11-24）：工作站是用户 Windows 主机里的 WSL（Docker，24 核与内存共用）：主会话加子代理
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
