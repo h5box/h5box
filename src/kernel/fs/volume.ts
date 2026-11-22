@@ -16,25 +16,29 @@
 // still those of a layer (its source is that layer's loader) is written as a
 // reference to it (`b`), whatever its name or attributes now; one changed
 // since in some blocks (MemFile.changes), as those blocks and references to
-// the rest (`x`). Then, off the
-// thread's back: encode, put the layer, read it back by its digest, check that
-// the manifest is still the one this mount wrote last (else another box writes
-// the store: this one stops writing it), put the new manifest. Only then is
-// the commit what is committed; files written and unchanged since take the
-// layer's loader as their source. A commit that fails goes back to dirty.
+// the rest (`x`). Then, off the thread's back: encode, put the layer, read it
+// back by its digest, check that the manifest is still the one this mount
+// wrote last (else another box writes the store: this one stops writing it),
+// put the new manifest. Only then is the commit what is committed; files
+// written and unchanged since take the layer's loader as their source. A
+// commit that fails goes back to dirty.
 //
-// When the layers are many or mostly garbage (contents no live file refers to
-// any longer), a commit writes the whole tree as one layer instead and the old
-// layers go. Files are charged in full wherever their contents are kept
+// The newest layers, while they are small next to what a commit writes, are
+// merged into its layer (keep(), compose()): each layer holds more than all
+// those above it, so they are few, and those below are never written again.
+// When the layers are mostly garbage (contents no live file refers to any
+// longer), a commit writes the whole tree as one layer instead. Either way the
+// layers merged go, and files whose contents were there read them from the new
+// one. Files are charged in full wherever their contents are kept
 // (MemFs.chargeImages), against the volume's size and the box's fsBytes.
 
-import { MS_NODEV, MS_NOSUID, MS_RELATIME, S_IFMT, S_IFSOCK } from '../../shared/abi.ts';
+import { MS_NODEV, MS_NOSUID, MS_RELATIME, S_IFDIR, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
 import type { VolumeStore } from '../../shared/volume-store.ts';
 import type { Kernel } from '../kernel.ts';
 import { mountBusy } from '../sys/mount.ts';
 import { BlobSource, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
-import { byName, checkExtents, contentPiece, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
+import { byName, checkExtents, contentPiece, entryExtents, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
 import type { Inode } from './inode.ts';
 import { MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
 import type { Mount } from './vfs.ts';
@@ -84,6 +88,12 @@ const RETRY_MS = 5000;
 const MAX_LAYERS = 24;
 /** Garbage over half of the contents stored makes the next commit write the whole tree, once they are this many bytes. */
 const MERGE_FLOOR = 16 << 20;
+/**
+ * What a commit takes its layer to hold when it weighs it against those stored (Volume.keep): this much for a
+ * layer at the least (so that small ones are merged), and for an entry of its index.
+ */
+const LAYER_BYTES = 4096;
+const ENTRY_BYTES = 64;
 /** A file changed is written in blocks of this many bytes, those changed; the rest refers to where it was (MemFs.changeBlock). */
 const BLOCK = 64 << 10;
 
@@ -531,24 +541,24 @@ export class Volume {
     this.dirty = new Set();
     this.committing = true;
     const layers = this.manifest?.layers ?? [];
-    let contents = 0;
-    for (const l of layers) contents += l.size;
-    const merge = layers.length >= MAX_LAYERS || (contents > MERGE_FLOOR && contents - this.live > contents / 2);
     const mark = {};
     const written: Written[] = [];
     const frozen: MemFile[] = [];
     try {
-      const change = merge ? this.planAll() : this.planChanges(batch);
+      const keep = this.keep(layers, batch);
+      const change = keep === 0 ? this.planAll() : this.planChanges(batch);
       if (change.plan.how === 'keep' && change.plan.c!.size === 0) {
         this.adopt(change, null);
         return;
       }
-      const draft = this.serialize(change, mark, written, frozen);
-      const kept = merge ? [] : layers;
+      let draft = this.serialize(change, mark, written, frozen);
+      const kept = layers.slice(0, keep);
       const lower = kept.map((l) => this.readers.get(l.id)!);
-      const merged = new Set(layers.slice(kept.length).map((l) => this.readers.get(l.id)!));
+      const merged = new Set(layers.slice(keep).map((l) => this.readers.get(l.id)!));
       // Taken now, as the tree is: files changed while the layer is written keep what they changed from in `moving`.
       const moving = this.moving(merged);
+      // The newest layers and this change, as one layer over those kept.
+      if (keep > 0) for (const l of layers.slice(keep).reverse()) draft = compose(await this.draftOf(l), draft);
       const { root, pieces, at, copied } = place(draft, lower, [...moving.keys()].flatMap((from) => imageExtents(from)!));
       const out = await encodeImage(root, pieces, {
         lower: kept.map((l) => ({ id: l.id, sha256: l.sha256 })),
@@ -568,7 +578,7 @@ export class Volume {
       this.manifest = next;
       this.adopt(change, { reader: opened.reader, lower, mark, written, at, copied, merged, moving });
       if (merged.size > 0) {
-        const old = layers.slice(kept.length).map((l) => l.name);
+        const old = layers.slice(keep).map((l) => l.name);
         await this.store.delete(old).catch((err) => this.warn(`could not remove the ${old.length} layers merged: ${detail(err)}`));
       }
     } catch (err) {
@@ -650,6 +660,44 @@ export class Volume {
     }
     this.error = null;
     this.notBefore = 0;
+  }
+
+  /**
+   * How many of `layers` the commit of `batch` goes over; the newer ones are merged into its layer. The newest
+   * is merged while it holds no more than twice what the new layer holds, those merged into it counted: each
+   * layer then holds more than twice what all above it do, so they are few and a byte is written again a few
+   * times at most. None (the whole tree is written) once they are MAX_LAYERS or mostly garbage.
+   */
+  private keep(layers: LayerRecord[], batch: Set<Inode>): number {
+    let contents = 0;
+    for (const l of layers) contents += l.size;
+    if (layers.length >= MAX_LAYERS || (contents > MERGE_FLOOR && contents - this.live > contents / 2)) return 0;
+    // What the new layer holds, about: an entry for each node changed, and the contents written.
+    let holds = LAYER_BYTES;
+    for (const inode of batch) {
+      holds += ENTRY_BYTES;
+      if (!(inode instanceof MemFile) || this.stored(inode.peek().source)) continue;
+      const changed = inode.changes();
+      holds += changed && this.stored(changed.since) ? changed.blocks.size * this.fs.changeBlock : inode.size;
+    }
+    let keep = layers.length;
+    while (keep > 0 && layers[keep - 1].stored <= 2 * holds) holds += layers[--keep].stored;
+    return keep;
+  }
+
+  /** A layer of the manifest as a draft: its files' contents as extents of it and of the layers below it. */
+  private async draftOf(l: LayerRecord): Promise<Draft> {
+    const reader = this.readers.get(l.id)!;
+    const { root, lower } = await openImage(reader.source, { sha256: l.sha256 });
+    const below = (lower ?? []).map((id) => this.readers.get(id)!);
+    const draft = (e: ImageEntry): Draft => {
+      const { c, o: _o, b: _b, x: _x, ...rest } = e;
+      const d = rest as Draft;
+      if (c) d.c = c.map(draft);
+      if ((e.m & S_IFMT) === S_IFREG && e.s !== undefined) d.p = entryExtents(e, reader, below);
+      return d;
+    };
+    return draft(root);
   }
 
   /** The whole tree, written as the only layer. */
@@ -904,6 +952,70 @@ function within(parts: readonly Extent[], from: number, to: number): Extent[] {
 }
 
 const extentKey = (e: Extent): string => `${e.reader.id}:${e.offset}:${e.size}`;
+
+const isDir = (d: Draft): boolean => d.m !== undefined && (d.m & S_IFMT) === S_IFDIR;
+
+/**
+ * `upper` laid over `lower` (two layers, the second over the first), as one layer over what the first goes
+ * over: laying it makes what laying both does, over anything. Hard-link keys are told apart, and each node's
+ * first name in tree order is the one that carries it, as in any layer.
+ */
+function compose(lower: Draft, upper: Draft): Draft {
+  const full = new Map<number, Draft>();
+  let shift = 0;
+  const collect = (d: Draft): void => {
+    if (d.i !== undefined) {
+      shift = Math.max(shift, d.i + 1);
+      if (d.m !== undefined) full.set(d.i, d);
+    }
+    d.c?.forEach(collect);
+  };
+  collect(upper);
+  const rekey = (d: Draft): Draft => {
+    const e = d.i === undefined ? d : { ...d, i: d.i + shift };
+    if (e.i !== undefined && e.m !== undefined) full.set(e.i, e);
+    return d.c ? { ...e, c: d.c.map(rekey) } : e;
+  };
+  return links(over(rekey(lower), upper), full);
+}
+
+/** What `upper` makes of `lower`, at one name. */
+function over(lower: Draft | undefined, upper: Draft): Draft {
+  if (!lower || !isDir(upper) || upper.q) return upper;
+  if (!isDir(lower)) {
+    // A directory where there was none: nothing below shows through it.
+    const { k: _k, ...dir } = upper;
+    return { ...dir, q: 1 };
+  }
+  // Merging: the attributes are the upper one's, or, kept (`k`), the lower one's.
+  const { k: _k, q: _q, ...head } = upper.k ? lower : upper;
+  const out: Draft = { ...head, c: children(lower.c, upper.c) };
+  if (lower.q) out.q = 1;
+  else if (upper.k && lower.k) out.k = 1;
+  return out;
+}
+
+function children(lower: Draft[] = [], upper: Draft[] = []): Draft[] {
+  const out = new Map(lower.map((d) => [d.n, d]));
+  for (const d of upper) out.set(d.n, over(out.get(d.n), d));
+  return [...out.values()].sort(byName);
+}
+
+/** The tree with each node of several names carried by its first name in tree order (`full`: the nodes, by key), the others only keyed. */
+function links(root: Draft, full: Map<number, Draft>): Draft {
+  const seen = new Set<number>();
+  const walk = (d: Draft): Draft => {
+    if (d.i !== undefined) {
+      if (seen.has(d.i)) return d.m === undefined ? d : ({ n: d.n, i: d.i } as Draft);
+      seen.add(d.i);
+      return d.m !== undefined ? d : { ...full.get(d.i)!, n: d.n };
+    }
+    if (!d.c) return d;
+    const c = d.c.map(walk);
+    return c.every((e, j) => e === d.c![j]) ? d : { ...d, c };
+  };
+  return walk(root);
+}
 
 /**
  * The layer of `root` over the layers `lower`: its index tree and content stream, which holds the parts

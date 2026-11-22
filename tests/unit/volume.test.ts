@@ -339,47 +339,66 @@ describe('volumes', () => {
       const store = new MemoryStore();
       const k = await imaged();
       const v = await mount(k, store, { compress: s === 13 });
-      let merges = 0;
+      const merges = { newest: 0, whole: 0 };
       for (let round = 0; round < (s === 11 ? 30 : 12); round++) {
         await change(k, 25);
-        const before = v.status().layers;
         if (round % 3 === 2) {
           // Changes while a commit is under way go in the next one.
           const committing = v.flush();
           await change(k, 15);
           await committing;
         }
+        const before = store.blobs.has('manifest') ? await store.manifest() : { layers: [] };
+        if (round === 20) {
+          // Mostly garbage: the commit after the next one writes the whole tree.
+          k.writeFile('/vol/garbage', new Uint8Array(40 << 20));
+          await v.flush();
+          k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/garbage', null);
+          await v.flush();
+        }
         await v.flush();
-        if (v.status().layers === 1 && before > 1) merges++;
+        const after = await store.manifest();
+        if (after.layers.length === 1 && before.layers.length > 1) merges.whole++;
+        else if (after.layers.length <= before.layers.length) merges.newest++;
         await check(store, await listing(v.fs.root), `seed ${s}, round ${round}`);
         await tidy(store, `seed ${s}, round ${round}`);
       }
-      if (s === 11) assert.equal(merges, 1, 'the layers reached 24 once');
+      if (s === 11) assert.ok(merges.newest >= 5 && merges.whole >= 1, JSON.stringify(merges));
     }
   });
 
   it('cut short at any step of a commit or a merge: the store has the last commit made, and what it left goes at the next mount', async () => {
-    for (const merge of [false, true]) {
-      // A volume with something in it; for the merge, as many layers as there may be.
+    for (const kind of ['commit', 'merge', 'whole'] as const) {
+      // A volume with something in it: for the merge, a small layer on top, which the next commit merges into its
+      // own; for the whole tree, most of what is stored garbage.
       seed = 77;
       const ready = new MemoryStore();
       let readyTree: string[];
+      let layers: string[];
       {
         const k = await imaged();
         const v = await mount(k, ready);
         await change(k, 30);
+        k.writeFile('/vol/large', noise(4 << 20));
         await v.flush();
-        for (let i = 0; merge && i < 23; i++) {
-          k.writeFile(`/vol/layer${i}`, bytes(10, i));
+        if (kind === 'merge') {
+          k.writeFile('/vol/small', 'small\n');
+          await v.flush();
+        } else if (kind === 'whole') {
+          k.writeFile('/vol/garbage', noise(20 << 20));
+          await v.flush();
+          k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/garbage', null);
           await v.flush();
         }
-        assert.equal(v.status().layers, merge ? 24 : 1);
+        layers = v.layerNames();
+        assert.equal(layers.length, kind === 'commit' ? 1 : 2);
         readyTree = await listing(v.fs.root);
       }
-      const steps = merge ? ['put layer', 'get layer', 'get manifest', 'put manifest', 'delete'] : ['put layer', 'get layer', 'get manifest', 'put manifest'];
+      const merged: string[] = { commit: [], merge: layers.slice(1), whole: layers }[kind];
+      const steps = ['put layer', 'get layer', 'get manifest', 'put manifest', ...(merged.length ? ['delete'] : [])];
       for (const cut of [false, true]) {
         for (let at = 1; at <= steps.length; at++) {
-          const label = `${merge ? 'merge' : 'commit'}, ${cut ? 'power gone' : 'failure'} at ${steps[at - 1]}`;
+          const label = `${kind}, ${cut ? 'power gone' : 'failure'} at ${steps[at - 1]}`;
           const inner = ready.clone();
           const faulty = new FaultyStore(inner, at, cut);
           const k = kernel();
@@ -399,10 +418,13 @@ describe('volumes', () => {
           if (!committed) {
             assert.equal(v.status().pending, true, label);
             assert.match(v.status().error ?? '', /commit failed: store call/, label);
+          } else {
+            // The layers below those merged are as they were.
+            assert.deepEqual((await inner.manifest()).layers.slice(0, -1).map((l) => l.name), layers.filter((n) => !merged.includes(n)), label);
           }
-          // What a cut-short commit left: the new layer once put; after a merge, the old layers.
+          // What a cut-short commit left: the new layer once put; after a merge, the layers merged.
           const stored = (await inner.list()).filter((n) => n !== 'manifest');
-          assert.equal(stored.length - (await inner.manifest()).layers.length, committed ? 24 : at > 1 ? 1 : 0, label);
+          assert.equal(stored.length - (await inner.manifest()).layers.length, committed ? merged.length : at > 1 ? 1 : 0, label);
           await check(inner, committed ? changed : readyTree, label);
           await tidy(inner, `${label}: the next mount removed what was left`);
           if (!cut && !committed) {
@@ -432,15 +454,15 @@ describe('volumes', () => {
     vfs.rename(k.hostCtx, k.hostCred, vfs.root, '/vol/tree', vfs.root, '/vol/moved', 0, null);
     k.chmodPath('/vol/moved/d3/f3.js', 0o600);
     await v.flush();
-    const second = (await store.manifest()).layers[1];
+    const [first, second] = (await store.manifest()).layers;
     assert.equal(second.size, 0, 'no contents written again');
     assert.ok(second.stored < 8000, `the layer is ${second.stored} bytes`);
-    // A mode alone: a layer of a few entries.
+    // A mode alone: a few entries more, in the small layer on top (merged into the one written), the large one as it was.
     k.chmodPath('/vol/renamed.bin', 0o640);
     await v.flush();
-    const third = (await store.manifest()).layers[2];
-    assert.equal(third.size, 0);
-    assert.ok(third.stored < 400, `the layer is ${third.stored} bytes`);
+    const layers = (await store.manifest()).layers;
+    assert.deepEqual([layers.length, layers[0].name, layers[1].size], [2, first.name, 0]);
+    assert.ok(layers[1].stored < second.stored + 400, `the layer is ${layers[1].stored} bytes`);
     await check(store, await listing(v.fs.root), 'remounted', async (again) => {
       assert.deepEqual(await again.kernel.readFile('/vol/renamed.bin'), big);
       assert.equal(file(again, '/vol/renamed.bin').mode & 0o777, 0o640);
@@ -505,33 +527,44 @@ describe('volumes', () => {
     await tidy(store, 'committed over the layers of version 1');
   });
 
-  it('merges when the layers reach 24, or when most of what is stored is garbage: one layer, the old ones gone, the same tree', async () => {
+  it('merges the newest layers into the one a commit writes, the older ones as they are: few layers; the whole tree once most of it is garbage', async () => {
     seed = 9;
     const store = new MemoryStore();
     const k = kernel();
     const v = await mount(k, store);
-    for (let i = 0; i < 24; i++) {
-      k.writeFile(`/vol/f${i}`, bytes(100 + i, i));
-      await v.flush();
-    }
-    assert.equal((await store.manifest()).layers.length, 24);
-    k.writeFile('/vol/one-more', 'x');
+    k.writeFile('/vol/base', noise(1 << 20));
     await v.flush();
-    const merged = await store.manifest();
-    assert.deepEqual([merged.layers.length, merged.gen], [1, 25]);
-    await tidy(store, 'the old layers are gone');
-    await check(store, await listing(v.fs.root), 'after the merge');
-    // Garbage: 20 MiB written, then removed; the commit after that writes what lives.
+    const base = (await store.manifest()).layers[0].name;
+    let most = 0;
+    let merges = 0;
+    for (let i = 0; i < 64; i++) {
+      k.writeFile(`/vol/d${i % 5}/f${i}`, noise(100 + i * 200));
+      if (i % 4 === 3) k.chmodPath(`/vol/d${i % 5}`, 0o700 + (i % 8));
+      const before = (await store.manifest()).layers.map((l) => l.name);
+      await v.flush();
+      const after = (await store.manifest()).layers;
+      // The layer written goes over some of those before, as they were.
+      assert.deepEqual(after.slice(0, -1).map((l) => l.name), before.slice(0, after.length - 1), `commit ${i}`);
+      if (after.length <= before.length) merges++;
+      most = Math.max(most, after.length);
+      await tidy(store, `commit ${i}`);
+    }
+    const layers = (await store.manifest()).layers;
+    assert.equal(layers[0].name, base, 'the large layer below is never written again');
+    assert.ok(most <= 6 && merges >= 32, `at most ${most} layers, ${merges} merges`);
+    for (let i = 1; i < layers.length - 1; i++) assert.ok(layers[i].stored > layers[i + 1].stored, 'each layer holds more than the one above');
+    await check(store, await listing(v.fs.root), 'after 64 commits');
+    // Garbage: 20 MiB written, then removed; the commit after that writes what lives, as one layer.
     k.writeFile('/vol/huge', noise(20 << 20));
     await v.flush();
     k.vfs.unlink(k.hostCtx, k.hostCred, k.vfs.root, '/vol/huge', null);
     await v.flush();
-    assert.equal(v.status().layers, 3);
+    const gen = (await store.manifest()).gen;
     k.writeFile('/vol/after', 'after\n');
     await v.flush();
     const last = await store.manifest();
-    assert.equal(last.layers.length, 1);
-    assert.ok(last.layers[0].size < 10_000, 'only what lives');
+    assert.deepEqual([last.layers.length, last.gen], [1, gen + 1]);
+    assert.ok(last.layers[0].size < (1 << 20) + 450_000, 'only what lives');
     await tidy(store, 'after the garbage went');
     await check(store, await listing(v.fs.root), 'after the garbage went');
   });
