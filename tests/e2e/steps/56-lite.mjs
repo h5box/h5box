@@ -93,7 +93,9 @@ export default async function ({ page, step, assert, root }) {
           use('c9', 'checkpoint', {}),
         ]);
         const slow = await agent.runClaudeTool(kit, use('d1', 'bash', { command: 'sleep 30' }), { timeoutMs: 300 });
-        const spin = await agent.runClaudeTool(kit, use('d2', 'bash', { command: 'while true; do :; done' }));
+        // The shell's command limit ends it, however long that takes on a loaded machine (13 s and more in Firefox):
+        // not the toolkit's 30 s.
+        const spin = await agent.runClaudeTool(kit, use('d2', 'bash', { command: 'while true; do :; done' }), { timeoutMs: 120000 });
         const waiting = await agent.runClaudeTool(kit, use('d3', 'bash', { command: 'later x' }), { timeoutMs: 300 });
         const after = await agent.runClaudeTool(kit, use('d4', 'bash', { command: 'echo $STAGE; pwd' }));
         const generic = {
@@ -188,7 +190,7 @@ export default async function ({ page, step, assert, root }) {
           last = now;
         }, 5);
         const t0 = performance.now();
-        const spun = await box.exec('i=0; while true; do i=$((i+1)); done', { timeoutMs: 20000 });
+        const spun = await box.exec('i=0; while true; do i=$((i+1)); done', { timeoutMs: 120000 });
         const ms = performance.now() - t0;
         clearInterval(timer);
         const big = await box.exec('seq 1 50000', { maxOutputBytes: 1000 });

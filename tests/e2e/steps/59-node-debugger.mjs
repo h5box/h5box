@@ -11,6 +11,12 @@
 /** Sessions of the DevTools protocol, the page's and, level by level, those of its workers (not flattened). */
 function protocol(cdp) {
   let nextId = 1;
+  // A worker may end while it is being talked to (a short-lived process): calls to it then fail with "No session
+  // with given id", in handlers nobody awaits. There is nothing to do there; anything else still fails the run.
+  const unlessGone = (err) => {
+    if (!/No session with given id/.test(err?.message ?? '')) throw err;
+  };
+  const settled = (result) => void (typeof result?.then === 'function' && result.then(undefined, unlessGone));
   const session = (send, on) => {
     const pending = new Map();
     const listeners = new Map();
@@ -28,7 +34,7 @@ function protocol(cdp) {
           pending.delete(msg.id);
           if (msg.error) p?.reject(new Error(`${msg.error.message} (${msg.error.code})`));
           else p?.resolve(msg.result);
-        } else for (const fn of listeners.get(msg.method) ?? []) fn(msg.params);
+        } else for (const fn of listeners.get(msg.method) ?? []) settled(fn(msg.params));
       },
       /** Calls `attached(child, targetInfo)` for each worker this session attaches to. */
       onAttach(attached) {
@@ -40,7 +46,7 @@ function protocol(cdp) {
             (method, fn) => child.on(method, fn),
           );
           children.set(sessionId, child);
-          attached(child, targetInfo);
+          settled(attached(child, targetInfo));
         });
       },
     };
@@ -113,7 +119,7 @@ export default async function ({ page, step, assert, has, browserName, requested
           await proc.call('Runtime.runIfWaitingForDebugger');
         }
       });
-      worker.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+      settled(worker.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false }));
     } else {
       worker.call('Runtime.runIfWaitingForDebugger').catch(() => {});
     }
