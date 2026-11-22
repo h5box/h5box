@@ -172,11 +172,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await until(p, 'menus', /^popup 2 10 10 40 30$/);
         await seen(p, [[w.x + 35, w.y + 25]], [[255, 0, 255]], 'the second popup');
         assert.deepEqual((await windows(p)).map((x) => x.title), ['menus']);
+        // The release of each click so far reached the client (that of the second may come after popup 2's configure).
+        await until(p, 'menus', /^button 272 0\n(.*\n)*button 272 0$/);
+        const before = await p.evaluate(() => window.g.outs.menus.text.length);
         // Outside: the screen's empty part (the window is at its top left).
         await p.mouse.click(w.x + 600, w.y + 400);
         await until(p, 'menus', /^popup_done 2\npopup_done 1$/);
         await seen(p, [[w.x + 25, w.y + 15]], [[255, 0, 0]], 'both dismissed');
-        assert.doesNotMatch(await p.evaluate(() => window.g.outs.menus.text.split('popup 2 ')[1]), /^button /m, 'the press outside went to no one');
+        const after = await p.evaluate((n) => window.g.outs.menus.text.slice(n), before);
+        assert.doesNotMatch(after, /^button /m, `the press outside went to no one; the client printed after the second popup:\n${after}`);
       });
       await p.evaluate(() => window.box.shutdown());
     }
