@@ -264,7 +264,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const code = await exited(p, 'es3', 60000);
         const text = await out(p, 'es3');
         assert.equal(code, 0, text);
-        assert.match(text, /^checks 11 failed 0$/m);
+        assert.match(text, /^checks 12 failed 0$/m);
         console.log(`  ${text.match(/^local .*$/m)[0]}`);
         await p.evaluate(() => window.box.shutdown());
       });

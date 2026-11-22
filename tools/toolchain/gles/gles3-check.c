@@ -431,6 +431,31 @@ static void local_answers(void) {
         "viewport %d, blend %d then %d (0x%x, 0x%x), blend on %d off %d, max %d, scissor %g, %.2f %.2f %.2f us", set, src, after, refused, then, on, off, max, scissor[3], local, asked, errors);
 }
 
+static void vertex_arrays(void) {
+  /* Made and deleted over and over (Dear ImGui does it each frame), an element array buffer bound in each: what the
+   * library keeps of one goes with it, so the last are made as quickly as the first. */
+  GLuint b;
+  glGenBuffers(1, &b);
+  double t[3];
+  for (int half = 0, i = 0; half < 2; half++) {
+    t[half] = now_us();
+    for (int end = i + 20000; i < end; i++) {
+      GLuint v;
+      glGenVertexArrays(1, &v);
+      glBindVertexArray(v);
+      glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b);
+      glBindVertexArray(0);
+      glDeleteVertexArrays(1, &v);
+    }
+  }
+  t[2] = now_us();
+  glFinish();
+  glDeleteBuffers(1, &b);
+  double first = (t[1] - t[0]) / 20000, second = (t[2] - t[1]) / 20000;
+  GLenum e = error();
+  check("vertex-arrays", second < 10 && !e, "%.2f us each at first, %.2f us at the end, error 0x%x", first, second, e);
+}
+
 static void binaries(void) {
   /* WebGL has no program binaries: no formats, and asking for one is an error. */
   GLint formats = -1;
@@ -488,6 +513,7 @@ int main(void) {
   blocks();
   integers();
   local_answers();
+  vertex_arrays();
   binaries();
   printf("checks %d failed %d\n", checks, failed);
   eglMakeCurrent(egl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

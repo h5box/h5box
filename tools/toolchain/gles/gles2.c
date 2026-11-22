@@ -193,6 +193,7 @@ static GLuint *binding(struct h5_gl *gl, GLenum target) {
 
 /* The buffer bound to `target` now (0: none). */
 static GLuint bound_buffer(GLenum target) {
+  if (h5_current && target == GL_ELEMENT_ARRAY_BUFFER) return element_buffer(h5_current);
   GLuint *b = h5_current ? binding(h5_current, target) : NULL;
   return b ? *b : 0;
 }
@@ -384,8 +385,17 @@ GL_APICALL void GL_APIENTRY glDeleteFramebuffers(GLsizei n, const GLuint *frameb
 GL_APICALL void GL_APIENTRY glDeleteRenderbuffers(GLsizei n, const GLuint *renderbuffers) { delete(H5_OP_glDeleteRenderbuffers, n, renderbuffers); }
 GL_APICALL void GL_APIENTRY glDeleteVertexArrays(GLsizei n, const GLuint *arrays) {
   struct h5_gl *gl = h5_current;
-  for (GLsizei i = 0; gl && i < n; i++)
+  for (GLsizei i = 0; gl && i < n; i++) {
     if (gl->vao == arrays[i]) gl->vao = 0;
+    /* What the library kept of it goes too (Dear ImGui makes and deletes one each frame). */
+    for (struct h5_vao **p = &gl->vaos; *p; p = &(*p)->next) {
+      if ((*p)->name != arrays[i]) continue;
+      struct h5_vao *v = *p;
+      *p = v->next;
+      free(v);
+      break;
+    }
+  }
   delete(H5_OP_glDeleteVertexArrays, n, arrays);
 }
 
