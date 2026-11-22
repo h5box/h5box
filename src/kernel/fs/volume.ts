@@ -32,6 +32,10 @@
 // one. Files are charged in full wherever their contents are kept
 // (MemFs.chargeImages), against the volume's size; the box's fsBytes counts
 // what is in memory, and what is stored goes when it is short (VolumeFs).
+//
+// A volume is mounted on its own (mountVolume), or keeps a directory mount's
+// local subdirectories (openVolume(), attached to that mount: extfs.ts,
+// LocalDirs.kept), whose unmount commits it first (service.ts).
 
 import { MS_NODEV, MS_NOSUID, MS_RELATIME, S_IFDIR, S_IFMT, S_IFREG, S_IFSOCK } from '../../shared/abi.ts';
 import { E, KError } from '../../shared/errno.ts';
@@ -321,16 +325,33 @@ class VolumeFs extends MemFs {
  * of what is at `path` now (an image's files keep their loaders).
  */
 export async function mountVolume(k: Kernel, path: string, store: VolumeStore, options: VolumeOptions, timers: VolumeTimers = HOST_TIMERS): Promise<Volume> {
-  const { key, compress = true, size } = options;
-  if (typeof key !== 'string' || key === '') throw new KError(E.INVAL, 'a volume needs a key');
-  if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) throw new KError(E.INVAL, `not a size of a volume: ${size}`);
   const vfs = k.vfs;
   const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
   const point = at[at.length - 1].inode;
   if (at.length === 1) throw new KError(E.INVAL, 'a volume cannot be mounted on /');
   if (!point.isDir) throw new KError(E.NOTDIR, path);
   if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
+  const vol = await openVolume(k, store, options, timers, point);
+  try {
+    if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
+    vol.attach(vfs.addMount(at, { sb: vol.fs, source: `volume:${vol.key}`, fstype: 'volume', flags: MS_NOSUID | MS_NODEV | MS_RELATIME }));
+    return vol;
+  } catch (err) {
+    vol.discard();
+    throw err;
+  }
+}
 
+/**
+ * Opens the volume `store` holds, laid in a memory filesystem of its own (Volume.fs), which it writes to the
+ * store once it is attach()ed to a mount (its own, or that of the storage whose `local` directories it keeps:
+ * extfs.ts): EBUSY while `options.key` is open; EIO, naming what, if the store is damaged (nothing is changed
+ * then). An empty store takes a copy of what `point` holds, if given (an image's files keep their loaders).
+ */
+export async function openVolume(k: Kernel, store: VolumeStore, options: VolumeOptions, timers: VolumeTimers = HOST_TIMERS, point: Inode | null = null): Promise<Volume> {
+  const { key, compress = true, size } = options;
+  if (typeof key !== 'string' || key === '') throw new KError(E.INVAL, 'a volume needs a key');
+  if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) throw new KError(E.INVAL, `not a size of a volume: ${size}`);
   const busy = () => new KError(E.BUSY, `volume "${key}" is in use by another box`);
   if (keysInUse.has(key)) throw busy();
   keysInUse.add(key);
@@ -346,13 +367,13 @@ export async function mountVolume(k: Kernel, path: string, store: VolumeStore, o
     const listed = new Set(vol.layerNames());
     const orphans = (await store.list().catch(() => [])).filter((n) => n.startsWith(LAYER) && !listed.has(n));
     if (orphans.length) await store.delete(orphans).catch((err) => vol!.warn(`could not remove ${orphans.length} layers no manifest names: ${detail(err)}`));
-    if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
-    vol.attach(vfs.addMount(at, { sb: vol.fs, source: `volume:${key}`, fstype: 'volume', flags: MS_NOSUID | MS_NODEV | MS_RELATIME }));
     return vol;
   } catch (err) {
-    vol?.fs.releaseCharges();
-    unlock?.();
-    keysInUse.delete(key);
+    if (vol) vol.discard();
+    else {
+      unlock?.();
+      keysInUse.delete(key);
+    }
     // What the store threw (it could not be read) as the kernel reports it.
     throw err instanceof KError ? err : new KError(E.IO, `volume "${key}": ${detail(err)}`);
   }
@@ -404,11 +425,18 @@ export class Volume {
     this.fs = new VolumeFs(k);
     this.fs.clock = k.clock;
     this.fs.onRelease = () => void this.close();
+    // Changes count from the start; commits come once it is mounted (attach()).
+    this.fs.onChange = (inode) => this.changed(inode);
   }
 
   /** Where it is mounted. */
   get path(): string {
     return this.mount?.path ?? '';
+  }
+
+  /** The mount it is attached to: of its own filesystem, or of the storage whose `local` directories it keeps (extfs.ts). */
+  get mounted(): Mount | null {
+    return this.mount;
   }
 
   status(): VolumeStatus {
@@ -431,8 +459,8 @@ export class Volume {
 
   // --- mounting ---------------------------------------------------------------------------
 
-  /** Reads the manifest and lays the layers, all checked first; with none, copies what `point` holds. */
-  async load(point: Inode): Promise<void> {
+  /** Reads the manifest and lays the layers, all checked first; with none, copies what `point` holds, if any. */
+  async load(point: Inode | null): Promise<void> {
     const key = this.key;
     const blob = await this.store.get(MANIFEST);
     if (blob === null) {
@@ -498,8 +526,18 @@ export class Volume {
     let set = mounted.get(this.kernel);
     if (!set) mounted.set(this.kernel, (set = new Set()));
     set.add(this);
-    this.fs.onChange = (inode) => this.changed(inode);
     this.arm();
+  }
+
+  /** Lets go of the volume, opened and never mounted (or its mount failed), and of its key: nothing is committed. */
+  discard(): void {
+    this.closing = Promise.resolve();
+    this.fs.onChange = null;
+    this.fs.onRelease = () => {};
+    this.fs.releaseCharges();
+    this.unlock();
+    keysInUse.delete(this.key);
+    this.ended.resolve();
   }
 
   // --- what is committed -----------------------------------------------------------------
@@ -570,6 +608,11 @@ export class Volume {
   /** Commits what changed now, and resolves once it is in the store (rejects as the commit does). */
   flush(): Promise<void> {
     return this.turn(() => this.commit());
+  }
+
+  /** Commits what is left before it is unmounted, unless another box writes the store (then nothing more is). */
+  settle(): Promise<void> {
+    return this.stopped ? Promise.resolve() : this.flush();
   }
 
   // --- a commit ----------------------------------------------------------------------------
@@ -960,7 +1003,7 @@ export class Volume {
       if (why) throw new KError(E.BUSY, `${m.path} is in use: ${why}`);
     };
     free();
-    if (!this.stopped) await this.flush();
+    await this.settle();
     free();
     this.kernel.vfs.removeMount(m);
     await this.close();

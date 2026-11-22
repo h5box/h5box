@@ -17,7 +17,7 @@ import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCo
 import { endProcesses, exec, terminateTree, type ExecOptions, type ExecResult } from './exec.ts';
 import { browserHandle, handleAccess, serveAccess, type DirHandleLike } from '../shared/dir-access.ts';
 import { ServedDirs } from '../shared/dir-overlap.ts';
-import { serveStore, type VolumeStore } from '../shared/volume-store.ts';
+import { isVolumeStore, localVolumeError, serveStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { VolumeStatus } from '../kernel/fs/volume.ts';
 import { gitOverlay } from './git-overlay.ts';
 // --- portals: streams and WebSockets (begin) ---
@@ -340,7 +340,10 @@ export type StorageSource =
    * what the disk has there (lost on unmount): paths from the directory
    * ("node_modules", "a/b"), or a name after "**" and a slash for a directory
    * of that name at any depth; either after "!" leaves out what it names
-   * ("!packages/legacy/node_modules"). A git repository at its root: see readGitIndex().
+   * ("!packages/legacy/node_modules"). `localVolume`: they are kept in this
+   * volume instead (as `type: 'volume'`'s store, key and compress), across
+   * unmounts and reloads, mounted again with the same options; not in a
+   * snapshot (docs/volumes.md). A git repository at its root: see readGitIndex().
    * `handle` may also be an object of the embedder's own with the interface
    * (DirHandleLike: its files in storage of its own), which this page then
    * serves to the box (after a change it makes through it: invalidate()).
@@ -348,7 +351,7 @@ export type StorageSource =
    * handles (isSameEntry(), resolve()): a file is then one file whichever
    * mount reaches it. See docs/local-dir.md.
    */
-  | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[] }
+  | { type: 'directory'; handle: FileSystemDirectoryHandle | DirHandleLike; local?: string[]; localVolume?: LocalVolume }
   /**
    * A volume: a filesystem of the box's own, in its memory, which the box
    * writes to `store` in the background as layers and lays again from there
@@ -980,64 +983,89 @@ export class H5Box {
 
   private async mountDirectory(path: string, source: StorageSource & { type: 'directory' }, readOnly: boolean, how: boolean | object): Promise<MountInfo> {
     const handle = source.handle as unknown as DirHandleLike;
-    // The browser's own handle goes to the kernel's worker (cloned) and is used there, with no hop through this page;
-    // under Node any object does, the kernel being in this thread.
-    if (!this.framed && (this.link.local || browserHandle(handle))) {
-      const spec: MountSource = { type: 'directory', handle, local: source.local };
-      return this.link.call<MountInfo>('mount', path, spec, how);
+    const refused = source.localVolume === undefined ? null : localVolumeError(source.localVolume, source.local, isVolumeStore);
+    if (refused) throw new H5BoxError(`EINVAL: ${refused} (docs/volumes.md)`, E.INVAL);
+    // The volume its local subdirectories are kept in: its store goes to the kernel as a volume's does.
+    const kept = source.localVolume && this.serveVolume(source.localVolume.store);
+    const local = { local: source.local, ...(kept && { localVolume: { ...source.localVolume!, store: kept.store } }) };
+    let info: MountInfo;
+    try {
+      // The browser's own handle goes to the kernel's worker (cloned) and is used there, with no hop through this page;
+      // under Node any object does, the kernel being in this thread.
+      if (!this.framed && (this.link.local || browserHandle(handle))) {
+        info = await this.link.call<MountInfo>('mount', path, { type: 'directory', handle, ...local } satisfies MountSource, how);
+      } else {
+        // Neither a handle to a frame on another origin (it does not deserialize there) nor an object of the embedder's
+        // (it does not clone) gets there: this page keeps it and does the box's file operations, over a port, until the
+        // box unmounts it (its end of the port ends this one), shuts down or stops. It tells the kernel which of the
+        // directories it serves this one reaches too (the kernel cannot ask their handles).
+        info = await this.servedDirs.add(handle, async (key, overlaps) => {
+          const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
+          const channel = new MessageChannel();
+          const end = (): void => {
+            this.served.delete(end);
+            this.servedDirs.forget(key);
+            access.close();
+            channel.port1.close();
+          };
+          this.served.add(end);
+          serveAccess({ ...access, close: end }, channel.port1);
+          const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, ...local, key, overlaps };
+          return this.link.call<MountInfo>('mount', path, spec, how).catch((err) => {
+            end();
+            throw err;
+          });
+        });
+      }
+    } catch (err) {
+      kept?.end();
+      throw err;
     }
-    // Neither a handle to a frame on another origin (it does not deserialize there) nor an object of the embedder's
-    // (it does not clone) gets there: this page keeps it and does the box's file operations, over a port, until the
-    // box unmounts it (its end of the port ends this one), shuts down or stops. It tells the kernel which of the
-    // directories it serves this one reaches too (the kernel cannot ask their handles).
-    return this.servedDirs.add(handle, async (key, overlaps) => {
-      const access = await handleAccess(handle, readOnly).catch((err) => Promise.reject(new H5BoxError(err.message, err.errno)));
-      const channel = new MessageChannel();
-      const end = (): void => {
-        this.served.delete(end);
-        this.servedDirs.forget(key);
-        access.close();
-        channel.port1.close();
-      };
-      this.served.add(end);
-      serveAccess({ ...access, close: end }, channel.port1);
-      const spec: MountSource = { type: 'directory', port: channel.port2, name: access.name, local: source.local, key, overlaps };
-      return this.link.call<MountInfo>('mount', path, spec, how).catch((err) => {
-        end();
-        throw err;
-      });
-    });
+    // A kernel older than this script (a frame's) keeps them in memory, saying nothing: undone and refused, never left looking kept.
+    if (kept && !(await this.link.call('volumeStatus', path).then(() => true, () => false))) {
+      await this.link.call('unmount', path).catch(() => {});
+      kept.end();
+      throw new H5BoxError(`EOPNOTSUPP: the box's kernel is older than h5box.js and keeps no local directories in a volume (unmounted ${path})`, E.OPNOTSUPP);
+    }
+    return info;
   }
 
   private async mountVolume(path: string, source: StorageSource & { type: 'volume' }, options: { readOnly?: boolean; git?: boolean; writable?: string }): Promise<MountInfo> {
-    const store = source.store as unknown as Record<string, unknown> | null;
     const limited = options.readOnly === true ? 'readOnly' : (options.writable ?? 'always') !== 'always' ? `writable: '${options.writable}'` : null;
     const refused = limited
       ? `${limited}: a volume is always writable (one box at a time mounts it)`
       : options.git === true
         ? "git: a volume keeps its files' modes and links itself, with no index to read"
-        : !['list', 'get', 'put', 'delete'].every((m) => typeof store?.[m] === 'function')
+        : !isVolumeStore(source.store)
           ? 'store: not a VolumeStore (list, get, put and delete)'
           : null;
     if (refused) throw new H5BoxError(`EINVAL: ${refused} (docs/volumes.md)`, E.INVAL);
     const { key, compress, size } = source;
-    // Under Node the kernel is in this thread and takes the store as it is.
-    if (this.link.local) return this.link.call<MountInfo>('mountVolume', path, source.store, { key, compress, size });
-    // Otherwise this page serves it to the kernel's worker (in a frame too), until the kernel is done with it.
+    const { store, end } = this.serveVolume(source.store);
+    return this.link.call<MountInfo>('mountVolume', path, store, { key, compress, size }).catch((err) => {
+      end();
+      throw err;
+    });
+  }
+
+  /**
+   * A volume's store as the kernel takes it: under Node, as it is (the kernel is in this thread); otherwise a port on
+   * which this page serves it to the kernel's worker (in a frame too) until the kernel is done with it (the volume
+   * went), watching the page go meanwhile (watchLeaving). `end`: lets go of it at once (the mount was refused).
+   */
+  private serveVolume(store: VolumeStore): { store: VolumeStore | MessagePort; end: () => void } {
+    if (this.link.local) return { store, end: () => {} };
     const channel = new MessageChannel();
     const end = (): void => {
       this.served.delete(end);
       if (this.volumes.delete(end) && this.volumes.size === 0) this.watchLeaving(false);
       channel.port1.close();
     };
-    serveStore(source.store, channel.port1, end);
+    serveStore(store, channel.port1, end);
     this.served.add(end);
     this.volumes.add(end);
     this.watchLeaving(true);
-    return this.link.call<MountInfo>('mountVolume', path, channel.port2, { key, compress, size }).catch((err) => {
-      end();
-      throw err;
-    });
+    return { store: channel.port2, end };
   }
 
   /**

@@ -463,6 +463,8 @@ describe('lite box: mounted directories', () => {
       [{ type: 'files', files: [] }, {}, /"files"/],
       [{ type: 'host', directory: '/tmp' }, {}, /"host"/],
       [{ type: 'directory', handle, local: ['node_modules'] }, {}, /\(local\)/],
+      [{ type: 'directory', handle, local: ['node_modules'], localVolume: { store: {}, key: 'k' } }, {}, /nor in a volume \(localVolume\)/],
+      [{ type: 'directory', handle, localVolume: { store: {}, key: 'k' } }, {}, /\(localVolume\)/],
       [{ type: 'directory', handle }, { git: true }, /no git/],
     ] as const) {
       await assert.rejects(box.mount('/mnt/x', source as never, options), (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && words.test(err.message));

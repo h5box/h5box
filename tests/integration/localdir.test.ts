@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 
 import { join } from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
-import { bootH5Box, installTree, mount, mountImage, run, unmount, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, hostDirVolumeStore, installTree, mount, mountImage, run, unmount, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { injectRestarts } from '../../src/kernel/fs/extfs.ts';
 import { fakeDirHandle, installFakeObserver } from './dir-handle.ts';
 import { LOCALDIR_CASES } from './localdir-cases.ts';
@@ -173,24 +173,36 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
     : !existsSync(join(APPS_DIR, 'npm.tar.gz'))
       ? 'needs demo/apps/npm.tar.gz'
       : process.env.H5BOX_SKIP_NPM && 'H5BOX_SKIP_NPM';
-  it('npm ci with node_modules in memory, and on the disk', { skip: npmMissing, timeout: 1800000 }, async () => {
-    const fixture = join(root, 'tests/fixtures/vite-react-ts');
+  const fixture = join(root, 'tests/fixtures/vite-react-ts');
+  const NPM_CI = 'npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null';
+  /** The npm cache in the box, filled here once from the registry (what the box would download). */
+  let npmCached = false;
+  const npmCache = (): void => {
+    if (npmCached) return;
     if (!existsSync(join(cacheDir, '_cacache'))) {
-      // What the box would download, fetched here once (needs the npm registry).
       const work = temp();
       for (const f of ['package.json', 'package-lock.json']) cpSync(join(fixture, f), join(work, f));
       execFileSync('npm', ['ci', '--cache', cacheDir, '--cpu=wasm32', '--os=linux', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: work, stdio: 'ignore' });
     }
     installTree(t.kernel, join(cacheDir, '_cacache'), '/root/.npm/_cacache');
+    npmCached = true;
+  };
+  /** A project directory of the fixture's (package.json, its lockfile, a source file). */
+  const project = (): string => {
+    const dir = temp();
+    for (const f of ['package.json', 'package-lock.json']) cpSync(join(fixture, f), join(dir, f));
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src/main.js'), 'console.log(1)\n');
+    return dir;
+  };
+  it('npm ci with node_modules in memory, and on the disk', { skip: npmMissing, timeout: 1800000 }, async () => {
+    npmCache();
     const timings: string[] = [];
     for (const local of [true, false]) {
-      const dir = temp();
-      for (const f of ['package.json', 'package-lock.json']) cpSync(join(fixture, f), join(dir, f));
-      mkdirSync(join(dir, 'src'));
-      writeFileSync(join(dir, 'src/main.js'), 'console.log(1)\n');
+      const dir = project();
       await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(dir), local: local ? ['node_modules'] : [] });
       // node_modules/.bin's links are the overlay's when node_modules is on the disk (in the box's memory only).
-      const r = await sh('cd /mnt/app && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ls node_modules | wc -l && find node_modules -type f | wc -l && test -L node_modules/.bin/vite');
+      const r = await sh(`cd /mnt/app && ${NPM_CI} && ls node_modules | wc -l && find node_modules -type f | wc -l && test -L node_modules/.bin/vite`);
       assert.equal(r.code, 0, r.stderr);
       const [packages, files] = r.stdout.trim().split('\n').map(Number);
       assert.ok(packages > 30 && files > 1000, r.stdout);
@@ -204,6 +216,41 @@ describe('a directory of the user\'s disk, mounted (Node)', { skip: NO_BUSYBOX }
       await release('/mnt/app');
     }
     for (const line of timings) console.log(`  ${line}`);
+  });
+  it('npm ci with node_modules kept in a volume: unmounted and mounted again, used at once; against npm ci again', { skip: npmMissing, timeout: 1800000 }, async () => {
+    npmCache();
+    const dir = project();
+    const localVolume = { store: hostDirVolumeStore(join(temp(), 'store')), key: 'localdir-npm' };
+    const source = () => ({ type: 'directory' as const, handle: fakeDirHandle(dir), local: ['node_modules'], localVolume });
+    const COUNT = 'ls node_modules | wc -l && find node_modules -type f | wc -l && find node_modules -type l | wc -l';
+    const USE = `cd /mnt/app && node -e "console.log(require('react').version, typeof require('react-dom').createPortal, typeof require('typescript'))" && test -L node_modules/.bin/vite && echo linked`;
+    const ms = (t0: number): number => Math.round(performance.now() - t0);
+    await mount(t.kernel, '/mnt/app', source());
+    const ci = await sh(`cd /mnt/app && ${NPM_CI} && ${COUNT}`);
+    assert.equal(ci.code, 0, ci.stderr);
+    // Unmounted: committed (one layer, or two), the disk none the wiser.
+    let t0 = performance.now();
+    await release('/mnt/app');
+    const unmountMs = ms(t0);
+    assert.equal(existsSync(join(dir, 'node_modules')), false);
+    t0 = performance.now();
+    await mount(t.kernel, '/mnt/app', source());
+    const mountMs = ms(t0);
+    const used = await sh(USE);
+    assert.equal(used.code, 0, used.stderr);
+    assert.match(used.stdout, /^19\.\d+\.\d+ function object\nlinked\n$/);
+    assert.equal((await sh(`cd /mnt/app && ${COUNT}`)).stdout, ci.stdout);
+    await release('/mnt/app');
+    // What a mount without the volume takes instead: npm ci again (node_modules in memory), then the same command.
+    await mount(t.kernel, '/mnt/app', { type: 'directory', handle: fakeDirHandle(project()), local: ['node_modules'] });
+    const again = await sh(`cd /mnt/app && ${NPM_CI}`);
+    assert.equal(again.code, 0, again.stderr);
+    const usedAgain = await sh(USE);
+    assert.equal(usedAgain.stdout, used.stdout);
+    await release('/mnt/app');
+    const [entries, files, links] = ci.stdout.trim().split('\n');
+    console.log(`  npm ci into the volume (${entries} entries, ${files} files, ${links} links): ${ci.ms} ms; unmounted (its commit) ${unmountMs} ms, mounted again ${mountMs} ms, then node requiring react, react-dom and typescript ${used.ms} ms`);
+    console.log(`  against: npm ci again ${again.ms} ms, then the same command ${usedAgain.ms} ms`);
   });
   it('runs the shared cases restarting every call at every check, with the same results and changes', async () => {
     let restarts = 0;

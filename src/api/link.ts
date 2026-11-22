@@ -194,13 +194,20 @@ const SHUTDOWN_GRACE_MS = 300;
 /** How long close(true) waits for the kernel to answer its shutdown (the volumes' last commits) before ending it anyway. */
 const SHUTDOWN_ANSWER_MS = 10_000;
 
-/** MessagePorts among `args` and their properties, which go to the kernel rather than being copied. */
-function ports(args: unknown[]): MessagePort[] {
+/** MessagePorts among `args`, their properties and those of plain objects among these, which go to the kernel rather than being copied. */
+function ports(args: unknown[], deeper = true): MessagePort[] {
   const out: MessagePort[] = [];
   for (const a of args) {
     // Not the bytes of a file (a large one has more elements than an array can).
     if (!a || typeof a !== 'object' || ArrayBuffer.isView(a) || a instanceof ArrayBuffer) continue;
-    for (const v of [a, ...Object.values(a)]) if (v instanceof MessagePort) out.push(v);
+    if (a instanceof MessagePort) out.push(a);
+    else {
+      for (const v of Object.values(a)) {
+        if (v instanceof MessagePort) out.push(v);
+        // A directory's localVolume.store.
+        else if (deeper && v && Object.getPrototypeOf(v) === Object.prototype) out.push(...ports([v], false));
+      }
+    }
   }
   return out;
 }

@@ -6,7 +6,8 @@
 // takes, FileSystemObserver included where the browser has one. The shell cases are shared with
 // Node (tests/integration/localdir-cases.ts). Then: the page changes the directory behind the
 // box's back; git on a few hundred files; npm ci with node_modules in the box's memory and on the
-// directory (from the npm cache tests/integration/localdir.test.ts fills); a folder of this
+// directory (from the npm cache tests/integration/localdir.test.ts fills), and kept in a volume
+// (localVolume) across a reload of the page, with a frame and without; a folder of this
 // machine dropped on the page (Chromium hands the page a handle of it: read only), changed on the
 // disk while mounted; two directories swapped by renames outside the box (that folder in Chromium, whose
 // FileSystemObserver reports them; OPFS renamed by the page elsewhere, looked at again by the clock);
@@ -371,6 +372,102 @@ export default async function ({ page, step, assert, root, url, browserName, req
         await release(p, '/mnt/app');
       }
       await p.evaluate(() => navigator.storage.getDirectory().then((d) => d.removeEntry('localdir-app', { recursive: true })));
+    });
+
+    await step('localdir: node_modules kept in a volume (localVolume): npm ci, the page reloaded, mounted again, all there; with a frame and without', async () => {
+      if (!(await has('/usr/bin/node'))) return console.log('     (no Node.js in the image)');
+      if (!fs.existsSync(path.join(npmCache, '_cacache'))) return console.log('     (no npm cache: run node --test tests/integration/localdir.test.ts first)');
+      const tar = path.join(work, 'npm-cache.tar');
+      if (!fs.existsSync(tar)) execFileSync('tar', ['-cf', tar, '-C', npmCache, '_cacache']);
+      served.set('/npm-cache.tar', tar);
+      for (const f of ['package.json', 'package-lock.json']) served.set(`/${f}`, path.join(fixture, f));
+      // h5box's IndexedDB store (the demo bundles h5box.js, and its server does not have it).
+      served.set('/h5box.js', path.join(root, 'dist/h5box.js'));
+      const frameUrl = `http://localhost:${new URL(url).port}/dist/frame.html`;
+      const COUNT = 'ls node_modules | wc -l && find node_modules -type f | wc -l && find node_modules -type l | wc -l';
+      const USE = `cd /mnt/kept && node -e "console.log(require('react').version, typeof require('react-dom').createPortal, typeof require('typescript'))" && test -L node_modules/.bin/vite && echo linked`;
+      /** Mounts the page's OPFS directory `name` (made with `contents` if given) at /mnt/kept, its node_modules in an IndexedDB volume of this page's. */
+      const mountKept = (q, name, contents) =>
+        q.evaluate(
+          async ([origin, name, contents]) => {
+            const script = new Blob([await (await fetch(`${origin}/h5box.js`)).text()], { type: 'text/javascript' });
+            const { indexedDbVolumeStore } = await import(URL.createObjectURL(script));
+            const top = await navigator.storage.getDirectory();
+            if (contents) await top.removeEntry(name, { recursive: true }).catch(() => {});
+            const dir = await top.getDirectoryHandle(name, { create: true });
+            for (const [file, text] of Object.entries(contents ?? {})) {
+              const w = await (await dir.getFileHandle(file, { create: true })).createWritable();
+              await w.write(text);
+              await w.close();
+            }
+            const t0 = performance.now();
+            const localVolume = { store: indexedDbVolumeStore(`h5box-e2e-${name}`), key: `e2e-${name}` };
+            const info = await window.h5box.mount('/mnt/kept', { type: 'directory', handle: dir, local: ['**/node_modules'], localVolume });
+            return { info, ms: Math.round(performance.now() - t0) };
+          },
+          [files.origin, name, contents],
+        );
+      const ready = (q) => q.waitForSelector('#status[data-state="ready"]', { timeout: 60000 });
+      for (const [mode, query] of [
+        ['page', '?node=1'],
+        ['frame', `?node=1&frame=${encodeURIComponent(frameUrl)}`],
+      ]) {
+        const name = `localdir-kept-${mode}`;
+        const q = await persistent.newPage();
+        try {
+          await q.goto(`${url}${query}`);
+          await ready(q);
+          const contents = await q.evaluate(async (origin) => {
+            await window.h5box.writeFile('/tmp/npm-cache.tar', new Uint8Array(await (await fetch(`${origin}/npm-cache.tar`)).arrayBuffer()));
+            const out = {};
+            for (const f of ['package.json', 'package-lock.json']) out[f] = await (await fetch(`${origin}/${f}`)).text();
+            return out;
+          }, files.origin);
+          await ok(q, 'mkdir -p /root/.npm && tar -xf /tmp/npm-cache.tar -C /root/.npm && rm /tmp/npm-cache.tar');
+          await mountKept(q, name, contents);
+          const ci = await ok(q, `cd /mnt/kept && npm ci --offline --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null && ${COUNT}`);
+          const synced = await q.evaluate(async () => {
+            const t0 = performance.now();
+            await window.h5box.sync();
+            return { ms: Math.round(performance.now() - t0), status: await window.h5box.volumeStatus('/mnt/kept') };
+          });
+          assert.deepEqual([synced.status.pending, synced.status.error], [false, null]);
+          // The page goes; a new one mounts the directory again with the same volume.
+          await q.reload();
+          await ready(q);
+          // The first mount of the directory after the reload, without the volume: what the directory alone takes.
+          const plainMs = await q.evaluate(async (name) => {
+            const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+            const t0 = performance.now();
+            await window.h5box.mount('/mnt/plain', { type: 'directory', handle: dir });
+            const ms = Math.round(performance.now() - t0);
+            await window.h5box.unmount('/mnt/plain');
+            return ms;
+          }, name);
+          const again = await mountKept(q, name);
+          const used = await ok(q, USE);
+          assert.match(used.out, /^19\.\d+\.\d+ function object\nlinked\n$/);
+          assert.equal((await ok(q, `cd /mnt/kept && ${COUNT}`)).out, ci.out);
+          const onDisk = await q.evaluate(async (name) => {
+            const names = [];
+            for await (const [n] of (await (await navigator.storage.getDirectory()).getDirectoryHandle(name)).entries()) names.push(n);
+            return names.sort();
+          }, name);
+          assert.deepEqual(onDisk, ['package-lock.json', 'package.json']);
+          await release(q, '/mnt/kept');
+          const [entries, regular, links] = ci.out.trim().split('\n');
+          console.log(
+            `     ${mode}: npm ci into the volume ${ci.ms} ms (${entries} entries, ${regular} files, ${links} links), sync() ${synced.ms} ms; ` +
+              `after the reload mounted in ${again.ms} ms (the directory alone, first: ${plainMs} ms), then node requiring react, react-dom and typescript ${used.ms} ms`,
+          );
+          await q.evaluate(async (name) => {
+            await (await navigator.storage.getDirectory()).removeEntry(name, { recursive: true });
+            await new Promise((resolve) => Object.assign(indexedDB.deleteDatabase(`h5box-e2e-${name}`), { onsuccess: resolve, onerror: resolve, onblocked: resolve }));
+          }, name);
+        } finally {
+          await q.close();
+        }
+      }
     });
 
     await step('localdir: a folder of this machine dropped on the page: read only, changes on the disk show', async () => {

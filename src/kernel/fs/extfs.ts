@@ -58,7 +58,7 @@ import { dirOverlap, DirGroup, joinGroups, pathOverlap, type DirOverlap } from '
 import { E, KError, Restart, runningCall } from '../../shared/errno.ts';
 import type { KStat } from '../../shared/kcalls.ts';
 import { fsnotify, fsnotifyCreate, fsnotifyDelete, fsnotifyMove } from '../inotify.ts';
-import type { Task } from '../task.ts';
+import { rootCred, type Task } from '../task.ts';
 import { File } from './file.ts';
 import { Inode, SuperBlock, type DirEntry, type StatFs } from './inode.ts';
 import { MemDir, type MemFs } from './memfs.ts';
@@ -196,6 +196,15 @@ export interface LocalDirs {
    * else in its parent directory when that is read.
    */
   saved?: { paths(): string[]; take(path: string): MemDir | null };
+  /**
+   * `fs` is a volume's that keeps them (volume.ts; `saved` then goes unused): its tree is the storage's, holding
+   * each directory kept in memory at its path from the storage's root and the directories on the way to them,
+   * nothing else. The box finds them there again when it next mounts the storage, as a snapshot's are (put back
+   * where the box finds their parents). What the box does to a directory of the storage there, its volume does
+   * too (removes it, moves it); what the box does not see go (the storage's directories removed or moved
+   * outside) stays. What the rules no longer keep goes when it is mounted (prune()).
+   */
+  kept?: boolean;
 }
 
 /** An entry of LocalDirs.paths: names from the storage's root, or one name at any depth (`anywhere`); `not`: after "!". */
@@ -241,6 +250,8 @@ export const TRASH = '.h5box-trash';
 /** Modes the storage reports for everything: it keeps none (vfat with umask 022 does the same; drivers may say otherwise for files). */
 const DIR_MODE = 0o755;
 const FILE_MODE = 0o755;
+/** Who makes the directories of a volume that keeps directories in memory (LocalDirs.kept): root, as the storage's own are. */
+const ROOT = rootCred();
 const EMPTY = new Uint8Array(0);
 const encoder = new TextEncoder();
 /** How soon after the storage says something changed the box looks (for inotify), and again while it is busy. */
@@ -318,7 +329,7 @@ export class ExtFs extends SuperBlock {
   private closing = false;
   private trashed = 0;
   private nextTrash = 0;
-  private readonly local: { rules: LocalRule[]; fs: MemFs; saved?: LocalDirs['saved'] } | null;
+  private readonly local: { rules: LocalRule[]; fs: MemFs; saved?: LocalDirs['saved']; kept: boolean } | null;
   // --- shared storage ---
   /** Changes to the storage queued and not made yet. */
   private changing = 0;
@@ -353,7 +364,7 @@ export class ExtFs extends SuperBlock {
     this.place = driver.place ?? null;
     this.fixedAttrs = true;
     this.execAll = true;
-    this.local = local && { fs: local.fs, saved: local.saved, rules: localRules(local.paths) };
+    this.local = local && { fs: local.fs, saved: local.kept ? undefined : local.saved, kept: local.kept ?? false, rules: localRules(local.paths) };
     this.root = new ExtDir(this, null, '');
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
   }
@@ -397,13 +408,7 @@ export class ExtFs extends SuperBlock {
       dir.put(e.name, this.node(dir, e), true);
       this.learnCase(dir, e.name);
     }
-    // Directories kept in memory that a snapshot saved here and the storage does not have.
-    const here = dir.path();
-    for (const path of this.local?.saved?.paths() ?? []) {
-      const names = path.split('/');
-      const name = names.pop()!;
-      if (names.join('/') === here.join('/') && !dir.entry(name) && this.isLocal(dir, name)) dir.put(name, this.localDir([...here, name]), true);
-    }
+    this.findLocal(dir);
     const key = dir.path().join('/');
     const pending = this.pending.get(key);
     this.pending.delete(key);
@@ -513,18 +518,146 @@ export class ExtFs extends SuperBlock {
     return file;
   }
 
-  /** Whether `name` in `dir` is a directory that stays in the box's memory (LocalDirs): an entry names it, none after "!" does. */
+  /** Whether `name` in `dir` is a directory that stays in the box's memory (LocalDirs). */
   isLocal(dir: ExtDir, name: string): boolean {
-    if (!this.local) return false;
-    const path = [...dir.path(), name];
+    return this.keeps([...dir.path(), name]);
+  }
+
+  /** Whether the directory at `path` (names from the storage's root) stays in the box's memory: an entry names it, none after "!" does. */
+  private keeps(path: string[]): boolean {
+    if (!this.local || path.length === 0) return false;
     const same = (a: string, b: string): boolean => (this.foldsCase ? fold(a) === fold(b) : a === b);
     let kept = false;
     for (const r of this.local.rules) {
-      if (r.anywhere ? !same(r.path[0], name) : r.path.length !== path.length || !r.path.every((n, i) => same(n, path[i]))) continue;
+      if (r.anywhere ? !same(r.path[0], path[path.length - 1]) : r.path.length !== path.length || !r.path.every((n, i) => same(n, path[i]))) continue;
       if (r.not) return false;
       kept = true;
     }
     return kept;
+  }
+
+  /** Directories kept in memory that the box finds again in `dir` (a snapshot's, a volume's) and the storage does not have: put in. */
+  findLocal(dir: ExtDir): void {
+    const here = dir.path();
+    const names = this.local?.kept
+      ? [...(this.keptAt(here)?.entries.keys() ?? [])]
+      : (this.local?.saved?.paths() ?? []).flatMap((p) => {
+          const names = p.split('/');
+          const name = names.pop()!;
+          return names.join('/') === here.join('/') ? [name] : [];
+        });
+    for (const name of names) if (!dir.entry(name) && this.isLocal(dir, name)) dir.put(name, this.localDir([...here, name]), true);
+  }
+
+  /** A directory kept in memory at `path`: the volume's (LocalDirs.kept), or what a snapshot saved there; `made`, or with neither, a new one. */
+  localDir(path: string[], made = false): MemDir {
+    const local = this.local!;
+    local.fs.clock = this.clock;
+    if (!local.kept) return (!made && local.saved?.take(path.join('/'))) || new MemDir(local.fs, DIR_MODE);
+    const name = path[path.length - 1];
+    const parent = this.keptAt(path.slice(0, -1), true)!;
+    const found = made ? null : this.keptEntry(parent, name)?.[1];
+    const dir = found instanceof MemDir ? found : (parent.mkdir(name, DIR_MODE, ROOT) as MemDir);
+    // Named, for inotify, by the directory the box shows it in (put()), not by the volume's.
+    dir.dentry = null;
+    return dir;
+  }
+
+  // --- directories kept in a volume (LocalDirs.kept) ---------------------------------------
+
+  /** `name` in `dir` (a directory of the volume), as this storage compares names: its own spelling and the node. */
+  private keptEntry(dir: MemDir, name: string): [string, Inode] | null {
+    const node = dir.entries.get(name);
+    if (node) return [name, node];
+    if (this.foldsCase) for (const [n, other] of dir.entries) if (fold(n) === fold(name)) return [n, other];
+    return null;
+  }
+
+  /** The volume's directory at `path` (names from the storage's root), made with those on the way if `make`; null where it has none. */
+  private keptAt(path: string[], make = false): MemDir | null {
+    let dir = this.local!.fs.root;
+    for (const name of path) {
+      const next = this.keptEntry(dir, name)?.[1] ?? (make ? dir.mkdir(name, DIR_MODE, ROOT) : null);
+      if (!(next instanceof MemDir)) return null;
+      dir = next;
+    }
+    return dir;
+  }
+
+  /** Takes `name` out of `dir` (a directory of the volume) with all it holds. */
+  private static unkeep(dir: MemDir, name: string): void {
+    const node = dir.entries.get(name);
+    if (!(node instanceof MemDir)) return dir.unlink(name);
+    for (const child of [...node.entries.keys()]) ExtFs.unkeep(node, child);
+    dir.rmdir(name);
+  }
+
+  /** The volume's directories on the way to `path` that lead to none kept go, deepest first. */
+  private unwind(path: string[]): void {
+    for (let n = path.length; n > 0 && !this.keeps(path.slice(0, n)); n--) {
+      const parent = this.keptAt(path.slice(0, n - 1));
+      const found = parent && this.keptEntry(parent, path[n - 1]);
+      if (!found || !(found[1] instanceof MemDir) || found[1].entries.size > 0) return;
+      parent!.rmdir(found[0]);
+    }
+  }
+
+  /** The paths of the directories kept below `dir`, the volume's at `path`, that hold anything (reported as they go). */
+  private keptBelow(dir: MemDir, path: string[]): string[] {
+    return [...dir.entries].flatMap(([name, node]) => {
+      if (!(node instanceof MemDir)) return [];
+      const p = [...path, name];
+      return this.keeps(p) ? (node.entries.size > 0 ? [p.join('/')] : []) : this.keptBelow(node, p);
+    });
+  }
+
+  /** The box removed what is at `path` (a directory kept in memory, or one of the storage): its volume's goes too. */
+  dropKept(path: string[]): void {
+    if (!this.local?.kept) return;
+    const parent = this.keptAt(path.slice(0, -1));
+    const found = parent && this.keptEntry(parent, path[path.length - 1]);
+    if (found) {
+      // What it kept for directories below that the storage does not have (nor the box, then) goes with it.
+      const lost = found[1] instanceof MemDir && !this.keeps(path) ? this.keptBelow(found[1], path) : [];
+      if (lost.length) this.log(`removed with /${path.join('/')}: what its volume kept for ${lost.join(', ')}`);
+      ExtFs.unkeep(parent!, found[0]);
+    }
+    this.unwind(path.slice(0, -1));
+  }
+
+  /** The box moved the directory at `from` to `to` (over an empty one, or none): so does its volume what it keeps there. */
+  moveKept(from: string[], to: string[]): void {
+    if (!this.local?.kept) return;
+    const src = this.keptAt(from.slice(0, -1));
+    const found = src && this.keptEntry(src, from[from.length - 1]);
+    const above = this.keptAt(to.slice(0, -1));
+    const there = above && this.keptEntry(above, to[to.length - 1]);
+    // What it kept under the directory moved over goes (not the one moved, where only the case of its name changes).
+    if (there && there[1] !== found?.[1]) this.dropKept(to);
+    if (!found) return;
+    src!.rename(found[0], this.keptAt(to.slice(0, -1), true)!, to[to.length - 1], 0);
+    this.unwind(from.slice(0, -1));
+  }
+
+  /**
+   * What the volume keeps that the rules no longer do goes, with files on the way to those kept (none puts them
+   * there), and the directories on the way that lead to none kept: left by a mount with other rules. Returns the
+   * paths of the outermost directories that held files and went.
+   */
+  prune(): string[] {
+    const gone: string[] = [];
+    const walk = (dir: MemDir, path: string[], told: boolean): void => {
+      const files = [...dir.entries.values()].some((n) => !(n instanceof MemDir));
+      if (files && !told && path.length > 0) gone.push(path.join('/'));
+      for (const [name, node] of [...dir.entries]) {
+        const p = [...path, name];
+        if (node instanceof MemDir && this.keeps(p)) continue;
+        if (node instanceof MemDir) walk(node, p, told || files);
+        if (!(node instanceof MemDir) || node.entries.size === 0) ExtFs.unkeep(dir, name);
+      }
+    };
+    if (this.local?.kept) walk(this.local.fs.root, [], false);
+    return gone;
   }
 
   /** The directories kept in memory that the box has here now, by their names from the storage's root (snapshot.ts). */
@@ -541,15 +674,9 @@ export class ExtFs extends SuperBlock {
     return out;
   }
 
-  /** Where the files of the directories kept in memory are (LocalDirs.fs). */
+  /** Where the files of the directories kept in memory are (LocalDirs.fs), for a snapshot's export: none where a volume keeps them, which no snapshot has. */
   get localFs(): MemFs | null {
-    return this.local?.fs ?? null;
-  }
-
-  /** A directory kept in memory: what a snapshot saved of the one at `path`, if any, or a new one. */
-  localDir(path?: string[]): MemDir {
-    this.local!.fs.clock = this.clock;
-    return (path && this.local!.saved?.take(path.join('/'))) || new MemDir(this.local!.fs, DIR_MODE);
+    return this.local?.kept ? null : (this.local?.fs ?? null);
   }
 
   /** Runs `op` once everything queued before it is done. */
@@ -1289,9 +1416,14 @@ export class ExtDir extends Inode {
     return out;
   }
 
-  private add(name: string, node: Entry): string[] {
+  /** Whether `name` may be made here: EEXIST, or EINVAL and the like for a name the storage would not take. */
+  private vacant(name: string): void {
     checkName(this, name);
     if (this.entry(name)) throw new KError(E.EXIST);
+  }
+
+  private add(name: string, node: Entry): string[] {
+    this.vacant(name);
     this.put(name, node, false, true);
     return [...this.path(), name];
   }
@@ -1336,14 +1468,17 @@ export class ExtDir extends Inode {
   mkdir(name: string): Inode {
     // A directory that stays in the box's memory: nothing on the storage.
     if (this.sb.isLocal(this, name)) {
-      const local = this.sb.localDir();
-      this.add(name, local);
+      this.vacant(name);
+      const local = this.sb.localDir([...this.path(), name], true);
+      this.put(name, local, false, true);
       return local;
     }
     const dir = new ExtDir(this.sb, this, name);
     dir.checked = checkClock.now();
     dir.made = true;
     const path = this.add(name, dir);
+    // Read as soon as it is made: what is kept in memory below it shows.
+    this.sb.findLocal(dir);
     this.sb.change(async () => {
       try {
         await this.sb.driver.mkdir(path);
@@ -1411,9 +1546,10 @@ export class ExtDir extends Inode {
     node.nlink = 0;
     this.touchModified();
     fsnotifyDelete(this, key!, node);
+    const path = [...this.path(), key!];
+    this.sb.dropKept(path);
     if (node instanceof MemDir) return;
     node.parent = null;
-    const path = [...this.path(), key!];
     this.sb.change(() => this.sb.driver.remove(path, false), [path]);
   }
 
@@ -1492,6 +1628,8 @@ export class ExtDir extends Inode {
     this.touchModified();
     newDir.touchModified();
     fsnotifyMove(this, oldKey!, newDir, newName, node, existing && existing !== node ? existing : null);
+    // What a volume keeps in memory below it moves with it.
+    if (node instanceof ExtDir) fs.moveKept(from, to);
     // A link of the overlay moves in memory only; what it replaces goes from the storage.
     if (node instanceof ExtLink && !replace) return;
     fs.change(async () => {

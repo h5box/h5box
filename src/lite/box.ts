@@ -483,8 +483,8 @@ export class LiteBox {
         ? 'a lite box cannot read a volume: only the kernel lays its layers; keep what both kinds of box use in a mounted directory'
         : source?.type !== 'directory'
           ? `a lite box mounts directories only ({ type: 'directory', handle }), not ${JSON.stringify(source?.type)}`
-          : source.local?.length
-            ? 'a lite box keeps no subdirectories of a mount in its memory (local)'
+          : source.local?.length || source.localVolume !== undefined
+            ? 'a lite box keeps no subdirectories of a mount in its memory (local), nor in a volume (localVolume)'
             : options.git === true
               ? 'a lite box has no git to read an index with (git)'
               : null;

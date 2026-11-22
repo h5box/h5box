@@ -16,8 +16,8 @@ import type { File } from './fs/file.ts';
 import { baseImageSources, mountImage, savedLocalDirs, type ImageInfo, type ImageSource, type MountedImage } from './fs/imagefs.ts';
 import { MemDir, MemFile, MemFs } from './fs/memfs.ts';
 import type { Inode } from './fs/inode.ts';
-import { mountVolume, volumesOf, webLock, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
-import { portStore, type VolumeStore } from '../shared/volume-store.ts';
+import { mountVolume, openVolume, volumesOf, webLock, type Volume, type VolumeOptions, type VolumeStatus } from './fs/volume.ts';
+import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type VolumeStore } from '../shared/volume-store.ts';
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
 import type { Kernel } from './kernel.ts';
@@ -112,11 +112,22 @@ export type MountSource =
   /**
    * A directory the page picked (fs/localdir.ts): its handle, or for a box in
    * a frame a port to the page, which does the file operations
-   * (shared/dir-access.ts); `local`: subdirectories kept in the box's memory.
+   * (shared/dir-access.ts); `local`: subdirectories kept in the box's memory,
+   * in the volume `localVolume` (its store: the page's behind a port, as a
+   * volume's) if given (fs/extfs.ts, LocalDirs.kept).
    * One the page serves has the page's `key`, and `overlaps`: how it lies to
    * the other directories the page serves (shared/dir-overlap.ts).
    */
-  | { type: 'directory'; handle?: DirHandleLike; port?: MessagePort; name?: string; local?: string[]; key?: number; overlaps?: KeyedOverlap[] };
+  | {
+      type: 'directory';
+      handle?: DirHandleLike;
+      port?: MessagePort;
+      name?: string;
+      local?: string[];
+      localVolume?: LocalVolume<VolumeStore | MessagePort>;
+      key?: number;
+      overlaps?: KeyedOverlap[];
+    };
 
 export interface MountInfo {
   path: string;
@@ -237,10 +248,15 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
   let driver: ExtDriver;
   let label: string;
   let local: LocalDirs | null = null;
+  /** The volume `local` keeps the directories in (localVolume), if any. */
+  let vol: Volume | null = null;
   if (source.type === 'blobs') {
     driver = blobDriver(source.files);
     label = 'blobs';
   } else if (source.type === 'directory') {
+    const kept = source.localVolume;
+    const why = kept === undefined ? null : localVolumeError(kept, source.local, (s) => isPort(s) || isVolumeStore(s));
+    if (why) throw new KError(E.INVAL, why);
     const access = source.port
       ? portAccess(source.port, source.name ?? 'directory')
       : await handleAccess(source.handle as DirHandleLike, readOnly);
@@ -251,7 +267,14 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
       throw err;
     }
     label = `directory:${access.name}`;
-    if (source.local?.length) {
+    if (kept) {
+      // EBUSY while another box has it, as a volume mounted alone; nothing of the directory is read before.
+      vol = await servedVolume(kept.store, (store) => openVolume(k, store, { key: kept.key, compress: kept.compress })).catch((err) => {
+        driver.close();
+        throw err;
+      });
+      local = { paths: source.local!, fs: vol.fs, kept: true };
+    } else if (source.local?.length) {
       const fs = new MemFs(k, 'tmpfs');
       // What a snapshot saved of them under this path comes back (docs/snapshots.md, "local 子目录").
       local = { paths: source.local, fs, saved: savedLocalDirs(k, absolute(path), fs) };
@@ -261,7 +284,12 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
     driver = await k.platform.openStorage(source.type, source.directory, readOnly);
     label = `${source.type}:${source.directory}`;
   }
-  const fs = await ExtFs.mount(driver, local);
+  // A mount that does not come about lets go of its local directories: a volume commits nothing.
+  const fs = await ExtFs.mount(driver, local).catch((err) => {
+    if (vol) vol.discard();
+    else local?.fs.release();
+    throw err;
+  });
   fs.log = (message) => k.platform.log('warn', `${fs.fstype} on ${path}: ${message}`);
   if (writable === 'granted') fs.grants = new Set();
   if (source.type === 'directory') {
@@ -273,12 +301,17 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
     const found = await overlapping(k, fs, source.type === 'directory' ? source.overlaps : undefined);
     const at = vfs.walk(k.hostCtx, vfs.root, path, true, null).path;
     if (vfs.mountRootedAt(at)) throw new KError(E.BUSY, `something is mounted on ${path} already`);
-    vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
+    const m = vfs.addMount(at, { sb: fs, source: label, fstype: fs.fstype, flags: A.MS_NOSUID | A.MS_NODEV | A.MS_RELATIME });
     fs.join(found);
+    vol?.attach(m);
   } catch (err) {
+    vol?.discard();
     fs.release();
     throw err;
   }
+  // Left by a mount with other rules (docs/volumes.md): what they no longer keep goes, and the volume says so.
+  const gone = vol ? fs.prune() : [];
+  if (gone.length) vol!.warn(`removed what local no longer keeps: ${gone.join(', ')}`);
   const info: MountInfo = { path, fstype: fs.fstype, writable: fs.readOnly ? 'never' : writable, files: 0, directories: 0, bytes: 0 };
   for (const { node } of fs.root.inside()) {
     if (node instanceof ExtFile) {
@@ -289,16 +322,43 @@ async function mountNow(k: Kernel, path: string, source: MountSource, options: M
   return info;
 }
 
-/** Unmounts what mountStorage() mounted on `path`; EBUSY, saying why, while something in the box uses it (or `inUse` says what). */
+/**
+ * Unmounts what mountStorage() mounted on `path`; EBUSY, saying why, while something in the box uses it (or `inUse` says what).
+ * The volume that keeps its local directories commits what it has first (a commit that fails fails this, and it stays), as a
+ * volume's unmount does: once this resolves the store has all of it and the key is free.
+ */
 export async function unmountStorage(k: Kernel, path: string, inUse: (m: Mount) => string | null = () => null): Promise<void> {
   const m = k.vfs.mountRootedAt(k.vfs.walk(k.hostCtx, k.vfs.root, path, true, null).path);
   if (!m || !(m.sb instanceof ExtFs)) throw new KError(E.INVAL, `no external storage is mounted on ${path}`);
-  const why = inUse(m) ?? mountBusy(k, m);
-  if (why) throw new KError(E.BUSY, `${path} is in use: ${why}`);
+  const free = (): void => {
+    const why = inUse(m) ?? mountBusy(k, m);
+    if (why) throw new KError(E.BUSY, `${path} is in use: ${why}`);
+  };
+  free();
+  const vol = volumesOf(k).find((v) => v.mounted === m);
+  if (vol) {
+    await vol.settle();
+    free();
+  }
   // No grant outlives the mount (where a box's own bind mount keeps it alive, its changes need one all the same).
   m.sb.grants?.clear();
   k.vfs.removeMount(m);
-  await m.sb.closed;
+  await Promise.all([m.sb.closed, vol?.closed]);
+}
+
+const isPort = (store: unknown): store is MessagePort => typeof MessagePort === 'function' && store instanceof MessagePort;
+
+/** Opens a volume on `store`: one of this thread as it is, or the page's behind a port (portStore), let go of once the volume is done with it. */
+async function servedVolume(store: VolumeStore | MessagePort, open: (store: VolumeStore) => Promise<Volume>): Promise<Volume> {
+  const served = isPort(store) ? portStore(store) : null;
+  try {
+    const v = await open(served ?? (store as VolumeStore));
+    if (served) void v.closed.then(() => served.close());
+    return v;
+  } catch (err) {
+    served?.close();
+    throw err;
+  }
 }
 // --- external storage (end) ---
 
@@ -671,35 +731,30 @@ export class KernelService {
    * thread, or a port to the page's (serveStore), which is let go of when the volume goes.
    */
   async mountVolume(path: string, store: VolumeStore | MessagePort, options: VolumeOptions): Promise<MountInfo> {
-    const served = typeof MessagePort === 'function' && store instanceof MessagePort ? portStore(store) : null;
-    try {
+    const v = await servedVolume(store, async (s) => {
       await mkdirs(this.kernel, path);
-      const v = await mountVolume(this.kernel, path, served ?? (store as VolumeStore), options);
-      if (served) void v.closed.then(() => served.close());
-      const info: MountInfo = { path, fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: v.fs.usedBytes };
-      const files = new Set<Inode>();
-      const walk = (dir: MemDir): void => {
-        for (const node of dir.entries.values()) {
-          if (node instanceof MemDir) {
-            info.directories++;
-            walk(node);
-          } else files.add(node);
-        }
-      };
-      walk(v.fs.root);
-      info.files = files.size;
-      return info;
-    } catch (err) {
-      served?.close();
-      throw err;
-    }
+      return mountVolume(this.kernel, path, s, options);
+    });
+    const info: MountInfo = { path, fstype: 'volume', writable: 'always', files: 0, directories: 0, bytes: v.fs.usedBytes };
+    const files = new Set<Inode>();
+    const walk = (dir: MemDir): void => {
+      for (const node of dir.entries.values()) {
+        if (node instanceof MemDir) {
+          info.directories++;
+          walk(node);
+        } else files.add(node);
+      }
+    };
+    walk(v.fs.root);
+    info.files = files.size;
+    return info;
   }
 
-  /** The volume mounted on `path`, if one is. */
+  /** The volume mounted on `path`, if one is: its own, or the one a directory mounted there keeps its local subdirectories in. */
   private volumeAt(path: string): Volume | null {
     const vfs = this.kernel.vfs;
     const m = vfs.mountRootedAt(vfs.walk(this.ctx, this.root, path, true, null).path);
-    return (m && volumesOf(this.kernel).find((v) => v.fs === m.sb)) ?? null;
+    return (m && volumesOf(this.kernel).find((v) => v.mounted?.sb === m.sb)) ?? null;
   }
 
   private volume(path: string): Volume {
@@ -714,7 +769,9 @@ export class KernelService {
 
   /** Commits what is left and unmounts the volume on `path`; EBUSY, saying why, while something in the box uses it. */
   unmountVolume(path: string): Promise<void> {
-    return this.volume(path).unmount(this.embedderUses);
+    const v = this.volume(path);
+    // A directory whose local subdirectories it keeps goes as external storage does (unmountStorage commits it first).
+    return v.mounted!.sb === v.fs ? v.unmount(this.embedderUses) : unmountStorage(this.kernel, path, this.embedderUses);
   }
 
   /** Why the embedder keeps mount `m` in use: a file it opened (open()) is on it. */

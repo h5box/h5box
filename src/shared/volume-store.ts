@@ -15,6 +15,35 @@ export interface VolumeStore {
   delete(names: string[]): Promise<void>;
 }
 
+/** Whether `store` has the four calls of a VolumeStore. */
+export function isVolumeStore(store: unknown): store is VolumeStore {
+  const s = store as Record<string, unknown> | null;
+  return ['list', 'get', 'put', 'delete'].every((m) => typeof s?.[m] === 'function');
+}
+
+/** A directory mount's `localVolume`: the volume its `local` subdirectories are kept in (docs/volumes.md). */
+export interface LocalVolume<Store = VolumeStore> {
+  store: Store;
+  key: string;
+  compress?: boolean;
+}
+
+/**
+ * What is wrong with a directory mount's `localVolume`, given its `local`; null if nothing. Its store is one
+ * `isStore` takes: a VolumeStore, or in the kernel, the port the page serves one on.
+ */
+export function localVolumeError(lv: unknown, local: unknown, isStore: (store: unknown) => boolean): string | null {
+  const v = lv as Partial<LocalVolume<unknown>> | null;
+  const other = v && typeof v === 'object' ? Object.keys(v).find((k) => k !== 'store' && k !== 'key' && k !== 'compress') : undefined;
+  if (!Array.isArray(local) || local.length === 0) return 'localVolume keeps the subdirectories that local names, and it names none';
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return 'localVolume is { store, key, compress? }';
+  if (other !== undefined) return `localVolume has no ${other}: it is { store, key, compress? }`;
+  if (!isStore(v.store)) return 'localVolume.store: not a VolumeStore (list, get, put and delete)';
+  if (typeof v.key !== 'string' || v.key === '') return 'localVolume.key: a volume needs a key';
+  if (v.compress !== undefined && typeof v.compress !== 'boolean') return 'localVolume.compress: true or false';
+  return null;
+}
+
 // --- across a MessagePort (the page's store, the kernel in a worker) ----------------------
 
 interface StoreRequest {

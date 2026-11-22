@@ -12,18 +12,20 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
-import { decodeHeader } from '../../src/kernel/fs/image.ts';
+import { BlobSource, decodeHeader, openImage } from '../../src/kernel/fs/image.ts';
+import { takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { MemDir, MemFile, MemSymlink } from '../../src/kernel/fs/memfs.ts';
 import { mountVolume, type Volume, type VolumeOptions, type VolumeTimers } from '../../src/kernel/fs/volume.ts';
 import { KernelService } from '../../src/kernel/service.ts';
 import { hostDirVolumeStore } from '../../src/node/volume-store.ts';
 import { createKernel, mountImage, type Kernel } from '../../src/node/index.ts';
-import { portStore, serveStore, type VolumeStore } from '../../src/shared/volume-store.ts';
+import { portStore, serveStore, type LocalVolume, type VolumeStore } from '../../src/shared/volume-store.ts';
 import { H5Box } from '../../src/api/h5box.ts';
 import { serializeError, WorkerLink } from '../../src/api/link.ts';
-import { restarting } from '../../src/shared/errno.ts';
+import { E, restarting, type KError } from '../../src/shared/errno.ts';
 import { buildImage } from '../../tools/mkimage.mjs';
+import { fakeDirHandle } from '../integration/dir-handle.ts';
 
 let seed = 1;
 const random = (): number => {
@@ -908,6 +910,263 @@ describe('volumes', () => {
   });
 });
 
+describe("a directory mount's local subdirectories kept in a volume (localVolume)", () => {
+  const temps: string[] = [];
+  const services: KernelService[] = [];
+  afterEach(async () => {
+    await Promise.all(services.splice(0).map((s) => s.shutdown()));
+    for (const t of temps.splice(0)) fs.rmSync(t, { recursive: true, force: true });
+  });
+  /** A directory of the host with `files` ("a/b": its contents; "a/": a directory). */
+  const disk = (files: Record<string, string> = {}): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localvol-'));
+    temps.push(dir);
+    for (const [name, data] of Object.entries(files)) {
+      const at = path.join(dir, name);
+      fs.mkdirSync(name.endsWith('/') ? at : path.dirname(at), { recursive: true });
+      if (!name.endsWith('/')) fs.writeFileSync(at, data);
+    }
+    return dir;
+  };
+  /** A box's kernel and service, and what the tests do through them: each call again whenever it has to ask the disk first. */
+  const box = () => {
+    const logs: string[] = [];
+    const k = createKernel({ ...quiet, log: (level, message) => logs.push(`${level} ${message}`) });
+    const service = new KernelService(k, () => {});
+    services.push(service);
+    const { vfs, hostCtx: ctx, hostCred: cred } = k;
+    const call = async <T>(fn: () => T | Promise<T>): Promise<T> =>
+      restarting(async () => {
+        takeStorageWork();
+        const r = await fn();
+        await takeStorageWork();
+        return r;
+      });
+    return {
+      k,
+      service,
+      logs,
+      mount: (dir: string, local: string[], localVolume: LocalVolume, at = '/mnt/p') => service.mount(at, { type: 'directory', handle: fakeDirHandle(dir), local, localVolume }),
+      ls: (p: string) => call(() => vfs.resolveInode(ctx, vfs.root, p, true, null).readdir(null).map((e) => e.name).sort()),
+      read: (p: string) => call(() => k.readFile(p)).then(text),
+      /** Writes a file of a directory kept in memory. */
+      write: (p: string, data: string) => call(() => k.writeFile(p, data)),
+      mkdir: (p: string) => call(() => vfs.mkdir(ctx, cred, vfs.root, p, 0o755, null)),
+      rmdir: (p: string) => call(() => vfs.rmdir(ctx, cred, vfs.root, p, null)),
+      unlink: (p: string) => call(() => vfs.unlink(ctx, cred, vfs.root, p, null)),
+      rename: (a: string, b: string) => call(() => vfs.rename(ctx, cred, vfs.root, a, vfs.root, b, 0, null)),
+    };
+  };
+  /** The paths of everything the volume in `store` holds. */
+  const held = async (store: VolumeStore): Promise<string[]> => {
+    const k = kernel();
+    k.mkdirp('/vol');
+    const v = await mountVolume(k, '/vol', store, { key: key() }, new FakeTimers());
+    volumes.push(v);
+    const out: string[] = [];
+    const walk = (dir: MemDir, at: string): void => {
+      for (const [name, node] of [...dir.entries].sort(([a], [b]) => (a < b ? -1 : 1))) {
+        out.push(`${at}${name}`);
+        if (node instanceof MemDir) walk(node, `${at}${name}/`);
+      }
+    };
+    walk(v.fs.root, '');
+    return out;
+  };
+  const errno = (code: number) => (err: KError) => err.errno === code || assert.fail(`expected errno ${code}, got ${err}`);
+
+  it('keeps what the box keeps in memory there: mounted again (by another box too), it is all there, read as it is used; the disk never has it', async () => {
+    const dir = disk({ 'package.json': '{}', 'node_modules/old/x.js': 'host', 'pkg/a/': '' });
+    const store = new MemoryStore();
+    const lv = { store, key: key(), compress: false };
+    const b = box();
+    assert.equal((await b.mount(dir, ['**/node_modules'], lv)).fstype, 'localdir');
+    assert.deepEqual(await b.ls('/mnt/p/node_modules'), []);
+    await b.mkdir('/mnt/p/node_modules/dep');
+    await b.write('/mnt/p/node_modules/dep/index.js', 'box');
+    b.k.symlink('../dep/index.js', '/mnt/p/node_modules/.bin/dep');
+    await b.mkdir('/mnt/p/pkg/a/node_modules');
+    await b.write('/mnt/p/pkg/a/node_modules/x', 'deeper');
+    assert.equal(b.service.volumeStatus('/mnt/p').pending, true);
+    await b.service.sync();
+    assert.deepEqual([b.service.volumeStatus('/mnt/p').pending, b.service.volumeStatus('/mnt/p').error], [false, null]);
+    await b.service.unmount('/mnt/p');
+    assert.deepEqual(await held(store), ['node_modules', 'node_modules/.bin', 'node_modules/.bin/dep', 'node_modules/dep', 'node_modules/dep/index.js', 'pkg', 'pkg/a', 'pkg/a/node_modules', 'pkg/a/node_modules/x']);
+    assert.deepEqual([fs.readdirSync(path.join(dir, 'node_modules')), fs.readdirSync(path.join(dir, 'pkg/a'))], [['old'], []]);
+    // Mounted again: there, the disk's still hidden; what the box's limits count is what it reads.
+    const q = b.k.quota.fsUsed;
+    await b.mount(dir, ['**/node_modules'], lv);
+    assert.deepEqual(await b.ls('/mnt/p/node_modules'), ['.bin', 'dep']);
+    assert.equal(b.k.quota.fsUsed, q);
+    assert.equal(await b.read('/mnt/p/node_modules/.bin/dep'), 'box');
+    assert.equal(b.k.quota.fsUsed, q + 3);
+    assert.equal(await b.read('/mnt/p/pkg/a/node_modules/x'), 'deeper');
+    // Another box, once this one let go of it.
+    await assert.rejects(box().mount(dir, ['**/node_modules'], lv, '/mnt/q'), errno(E.BUSY));
+    await b.service.unmount('/mnt/p');
+    const c = box();
+    await c.mount(dir, ['**/node_modules'], lv, '/mnt/q');
+    assert.equal(await c.read('/mnt/q/node_modules/dep/index.js'), 'box');
+  });
+
+  it('is one box\'s at a time: a key in use, by a volume too, refuses the mount with EBUSY and leaves the directory unmounted', async () => {
+    const lv = { store: new MemoryStore(), key: key() };
+    const a = box();
+    const b = box();
+    await a.service.mountVolume('/vol', lv.store, { key: lv.key });
+    await assert.rejects(b.mount(disk(), ['node_modules'], lv), errno(E.BUSY));
+    assert.equal(b.k.vfs.listMounts().some((m) => m.path === '/mnt/p'), false);
+    await a.service.unmount('/vol');
+    await b.mount(disk(), ['node_modules'], lv);
+    await assert.rejects(a.service.mountVolume('/vol', lv.store, { key: lv.key }), errno(E.BUSY));
+    await assert.rejects(a.mount(disk(), ['node_modules'], lv), errno(E.BUSY));
+    assert.deepEqual(a.k.vfs.listMounts().filter((m) => m.path.startsWith('/mnt') || m.path === '/vol'), []);
+  });
+
+  it('mounted with other rules: what they no longer keep goes, saying so; what they keep stays while its directory is gone from the disk', async () => {
+    const dir = disk({ 'a/': '', 'b/': '', 'c/node_modules/z': 'host' });
+    const lv = { store: new MemoryStore(), key: key(), compress: false };
+    const b = box();
+    await b.mount(dir, ['**/node_modules'], lv);
+    for (const at of ['a', 'b']) {
+      await b.mkdir(`/mnt/p/${at}/node_modules`);
+      await b.write(`/mnt/p/${at}/node_modules/f`, at);
+    }
+    await b.service.unmount('/mnt/p');
+    // Outside the box meanwhile: b goes.
+    fs.rmSync(path.join(dir, 'b'), { recursive: true });
+    await b.mount(dir, ['**/node_modules', '!a/node_modules'], lv);
+    assert.ok(b.logs.some((l) => /^warn volume "[^"]+" on \/mnt\/p: removed what local no longer keeps: a\/node_modules$/.test(l)), b.logs.join('\n'));
+    assert.deepEqual([await b.ls('/mnt/p'), await b.ls('/mnt/p/a'), await b.ls('/mnt/p/c/node_modules')], [['a', 'c'], [], []]);
+    await b.service.unmount('/mnt/p');
+    assert.deepEqual(await held(lv.store), ['b', 'b/node_modules', 'b/node_modules/f', 'c', 'c/node_modules']);
+    // b back: what the volume kept for it is there again.
+    fs.mkdirSync(path.join(dir, 'b'));
+    await b.mount(dir, ['**/node_modules'], lv);
+    assert.equal(await b.read('/mnt/p/b/node_modules/f'), 'b');
+    assert.deepEqual(await b.ls('/mnt/p/a'), []);
+  });
+
+  it('removes and moves what it keeps as the box removes and moves the directories they are in, leaving nothing behind', async () => {
+    const dir = disk({ 'pkg/': '', 'other/': '', 'gone/x/': '', 'gone/y/': '' });
+    const lv = { store: new MemoryStore(), key: key(), compress: false };
+    const b = box();
+    await b.mount(dir, ['**/node_modules'], lv);
+    await b.mkdir('/mnt/p/pkg/sub');
+    await b.mkdir('/mnt/p/pkg/sub/node_modules');
+    await b.write('/mnt/p/pkg/sub/node_modules/x', 'moved');
+    await b.mkdir('/mnt/p/other/node_modules');
+    await b.write('/mnt/p/other/node_modules/y', 'removed');
+    for (const at of ['x', 'y']) {
+      await b.mkdir(`/mnt/p/gone/${at}/node_modules`);
+      await b.write(`/mnt/p/gone/${at}/node_modules/f`, `kept for gone/${at}`);
+    }
+    await b.rename('/mnt/p/pkg', '/mnt/p/moved');
+    // rm -rf, as rm goes about it.
+    await b.unlink('/mnt/p/other/node_modules/y');
+    await b.rmdir('/mnt/p/other/node_modules');
+    await b.rmdir('/mnt/p/other');
+    // Over a directory whose own goes with it.
+    await b.mkdir('/mnt/p/later');
+    await b.mkdir('/mnt/p/later/node_modules');
+    await b.mkdir('/mnt/p/again');
+    await b.mkdir('/mnt/p/again/node_modules');
+    await b.write('/mnt/p/again/node_modules/a', 'again');
+    await b.rmdir('/mnt/p/later/node_modules');
+    await b.rename('/mnt/p/again', '/mnt/p/later');
+    await b.service.unmount('/mnt/p');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['gone', 'later', 'moved']);
+    assert.deepEqual(await held(lv.store), [
+      ...['gone', 'gone/x', 'gone/x/node_modules', 'gone/x/node_modules/f', 'gone/y', 'gone/y/node_modules', 'gone/y/node_modules/f'],
+      ...['later', 'later/node_modules', 'later/node_modules/a', 'moved', 'moved/sub', 'moved/sub/node_modules', 'moved/sub/node_modules/x'],
+    ]);
+    // gone/x and gone/y go outside the box: the box shows nothing of them, until it makes gone/x again.
+    fs.rmSync(path.join(dir, 'gone/x'), { recursive: true });
+    fs.rmSync(path.join(dir, 'gone/y'), { recursive: true });
+    await b.mount(dir, ['**/node_modules'], lv);
+    assert.equal(await b.read('/mnt/p/moved/sub/node_modules/x'), 'moved');
+    assert.deepEqual(await b.ls('/mnt/p/gone'), []);
+    await b.mkdir('/mnt/p/gone/x');
+    assert.equal(await b.read('/mnt/p/gone/x/node_modules/f'), 'kept for gone/x');
+    // rm -rf gone: what the volume kept for gone/y goes with it, saying so.
+    await b.unlink('/mnt/p/gone/x/node_modules/f');
+    await b.rmdir('/mnt/p/gone/x/node_modules');
+    await b.rmdir('/mnt/p/gone/x');
+    await b.rmdir('/mnt/p/gone');
+    assert.ok(b.logs.some((l) => l.endsWith('removed with /gone: what its volume kept for gone/y/node_modules')), b.logs.join('\n'));
+    await b.service.unmount('/mnt/p');
+    assert.deepEqual(await held(lv.store), ['later', 'later/node_modules', 'later/node_modules/a', 'moved', 'moved/sub', 'moved/sub/node_modules', 'moved/sub/node_modules/x']);
+  });
+
+  it('cut short in a commit: mounted again, it is the last commit made; a commit that fails fails the unmount, and the mount stays', async () => {
+    const inner = new MemoryStore();
+    const faulty = new FaultyStore(inner, 1, true);
+    const dir = disk();
+    const b = box();
+    await b.mount(dir, ['node_modules'], { store: faulty, key: key() });
+    await b.mkdir('/mnt/p/node_modules');
+    await b.write('/mnt/p/node_modules/a', 'committed');
+    await b.service.sync();
+    faulty.armed = true;
+    await b.write('/mnt/p/node_modules/b', 'not');
+    await assert.rejects(b.service.sync(), /store call 1 \(put layer\) failed/);
+    assert.match(b.service.volumeStatus('/mnt/p').error!, /^commit failed: store call 1 \(put layer\) failed$/);
+    await assert.rejects(b.service.unmount('/mnt/p'), /failed/);
+    assert.deepEqual(await b.ls('/mnt/p/node_modules'), ['a', 'b']);
+    // The power goes now: what the store has is the last commit.
+    const c = box();
+    await c.mount(dir, ['node_modules'], { store: inner, key: key() });
+    assert.deepEqual(await c.ls('/mnt/p/node_modules'), ['a']);
+    assert.equal(await c.read('/mnt/p/node_modules/a'), 'committed');
+  });
+
+  it('mounted read-only, leaves the disk alone and keeps in the volume what the box writes where the disk has such a directory, as local does', async () => {
+    const dir = disk({ 'node_modules/old/x.js': 'host', 'a.txt': 'a' });
+    const lv = { store: new MemoryStore(), key: key() };
+    const b = box();
+    const spec = { type: 'directory' as const, handle: fakeDirHandle(dir), local: ['node_modules', 'other/node_modules'], localVolume: lv };
+    assert.equal((await b.service.mount('/mnt/p', spec, true)).writable, 'never');
+    await b.write('/mnt/p/node_modules/new.js', 'box');
+    await assert.rejects(b.mkdir('/mnt/p/other'), errno(E.ROFS));
+    await b.service.unmount('/mnt/p');
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'node_modules')), ['old']);
+    await b.service.mount('/mnt/p', { ...spec, handle: fakeDirHandle(dir) }, true);
+    assert.equal(await b.read('/mnt/p/node_modules/new.js'), 'box');
+  });
+
+  it('is not in a snapshot: an export holds none of what it keeps, and the volume none of the box\'s root', async () => {
+    const b = box();
+    await b.mount(disk(), ['node_modules'], { store: new MemoryStore(), key: key() });
+    await b.mkdir('/mnt/p/node_modules');
+    await b.write('/mnt/p/node_modules/a', 'in the volume');
+    const { blob } = await b.service.exportSnapshot(null, { compress: false });
+    assert.equal((await openImage(new BlobSource(blob))).local, null);
+  });
+
+  it('refuses localVolume without local, or not { store, key, compress? }, with EINVAL, before the directory or the volume is opened', async () => {
+    const calls = new Map<string, number>();
+    const store = new FaultyStore(new MemoryStore());
+    store.armed = true;
+    const b = box();
+    const dir = disk();
+    for (const [local, localVolume, why] of [
+      [undefined, { store, key: 'k' }, /names none/],
+      [[], { store, key: 'k' }, /names none/],
+      [['node_modules'], null, /is \{ store, key, compress\? \}/],
+      [['node_modules'], { store, key: 'k', size: 1 }, /has no size/],
+      [['node_modules'], { store: { list: () => [] }, key: 'k' }, /store: not a VolumeStore/],
+      [['node_modules'], { store, key: '' }, /needs a key/],
+      [['node_modules'], { store, key: 'k', compress: 'yes' }, /compress: true or false/],
+    ] as const) {
+      await assert.rejects(
+        b.service.mount('/mnt/p', { type: 'directory', handle: fakeDirHandle(dir, { calls }), local: local as never, localVolume: localVolume as never }),
+        (err: KError) => (err.errno === E.INVAL && why.test(err.message)) || assert.fail(String(err)),
+      );
+    }
+    assert.deepEqual([calls.size, store.calls], [0, []]);
+  });
+});
+
 describe("volumes of the page's store (box.mount, the kernel behind a port)", () => {
   const ports: MessagePort[] = [];
   const boxes: H5Box[] = [];
@@ -920,13 +1179,21 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
     ports.push(port1, port2);
     return [port1, port2];
   };
-  /** A box whose kernel is behind a port, as in a browser: its calls are structured clones, this page serves the volumes' stores. */
-  const workerBox = (): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
+  /**
+   * A box whose kernel is behind a port, as in a browser: its calls are structured clones, this page serves the volumes' stores.
+   * `older`: a kernel older than h5box.js (a frame's), which knows no localVolume and keeps a directory's local subdirectories in memory.
+   */
+  const workerBox = (older = false): { box: H5Box; k: Kernel; served: Set<unknown>; volumes: Set<unknown> } => {
     const k = kernel();
     const [port1, port2] = channel();
     const service = new KernelService(k, (event) => port2.postMessage({ type: 'event', event }));
     port2.onmessage = (ev: MessageEvent) => {
       const { id, method, args } = ev.data as { id: number; method: string; args: unknown[] };
+      const spec = args[1] as { localVolume?: { store: MessagePort } } | undefined;
+      if (older && method === 'mount' && spec?.localVolume) {
+        spec.localVolume.store.close();
+        delete spec.localVolume;
+      }
       Promise.resolve()
         .then(() => restarting(() => (service as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...args)))
         .then(
@@ -1028,6 +1295,47 @@ describe("volumes of the page's store (box.mount, the kernel behind a port)", ()
     await box.shutdown();
     assert.equal(served.size, 0);
     assert.equal(await read(store, 'c'), 'shut down');
+  });
+
+  it("serves the store of a directory's local subdirectories as a volume's; refuses a localVolume of another shape, and a kernel that would keep them in memory", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5box-localvol-'));
+    try {
+      const store = new MemoryStore();
+      const handle = fakeDirHandle(dir) as unknown as FileSystemDirectoryHandle;
+      const lv = { store, key: key(), compress: false };
+      const { box, served, volumes: vols } = workerBox();
+      const info = await box.mount('/mnt/p', { type: 'directory', handle, local: ['node_modules'], localVolume: lv }, { git: false });
+      assert.equal(info.fstype, 'localdir');
+      // The directory and the volume's store.
+      assert.deepEqual([served.size, vols.size], [2, 1]);
+      await box.createDirectory('/mnt/p/node_modules');
+      await box.writeFile('/mnt/p/node_modules/a', 'one');
+      await box.sync();
+      assert.deepEqual(await box.volumeStatus('/mnt/p'), { ...(await box.volumeStatus('/mnt/p')), pending: false, error: null });
+      await box.unmount('/mnt/p');
+      await until(() => served.size === 0 && vols.size === 0, 'the page to let go of the directory and the store');
+      assert.equal(await read(store, 'node_modules/a'), 'one');
+      assert.deepEqual(fs.readdirSync(dir), []);
+      // Refused in the page: nothing served.
+      for (const [source, why] of [
+        [{ type: 'directory', handle, localVolume: lv }, /names none/],
+        [{ type: 'directory', handle, local: ['node_modules'], localVolume: { ...lv, size: 1 } }, /has no size/],
+        [{ type: 'directory', handle, local: ['node_modules'], localVolume: { ...lv, store: { list: () => {} } } }, /store: not a VolumeStore/],
+      ] as const) {
+        await assert.rejects(box.mount('/mnt/p', source as never, { git: false }), (err: Error & { code?: string }) => err.code === 'EINVAL' && why.test(err.message));
+      }
+      assert.equal(served.size, 0);
+      // A kernel older than h5box.js: unmounted again and refused, never left keeping them in memory.
+      const old = workerBox(true);
+      await assert.rejects(
+        old.box.mount('/mnt/p', { type: 'directory', handle, local: ['node_modules'], localVolume: lv }, { git: false }),
+        (err: Error & { code?: string }) => err.code === 'EOPNOTSUPP' && /older than h5box\.js and keeps no local directories in a volume/.test(err.message),
+      );
+      assert.equal(old.k.vfs.listMounts().some((m) => m.path === '/mnt/p'), false);
+      await until(() => old.served.size === 0 && old.volumes.size === 0, 'the page to let go of what it served');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('waits at shutdown for the last commit, past the grace a box without volumes gets', async () => {
