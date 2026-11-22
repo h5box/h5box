@@ -974,6 +974,34 @@ describe('a directory of the user\'s disk', () => {
     assert.notEqual((await t.stat('/mnt/node_modules')).dev, (await t.stat('/mnt')).dev);
   });
 
+  it('removes or moves a directory that holds one of the disk hidden by one kept in memory only as the disk can: the hidden one stays', async () => {
+    const dir = tempDir({ 'pkg/a.js': 'a', 'pkg/node_modules/dep/index.js': 'host', 'deep/x/node_modules/': '', 'empty/': '' });
+    const t = await setup(dir, { local: ['**/node_modules'] });
+    await t.write('/mnt/pkg/node_modules/mine.js', 'box');
+    // rm -rf /mnt/pkg, as rm goes about it: what the box shows goes, the directory does not.
+    await t.unlink('/mnt/pkg/node_modules/mine.js');
+    await t.rmdir('/mnt/pkg/node_modules');
+    await t.unlink('/mnt/pkg/a.js');
+    await fails(t.rmdir('/mnt/pkg'), E.NOTEMPTY);
+    assert.deepEqual(await t.ls('/mnt'), ['deep', 'empty', 'pkg']);
+    tick(2000);
+    assert.deepEqual(await t.ls('/mnt'), ['deep', 'empty', 'pkg']);
+    // Nor does a directory go over it.
+    await fails(t.rename('/mnt/empty', '/mnt/pkg'), E.NOTEMPTY);
+    // Moved one entry at a time, it would leave the hidden one behind: EXDEV (mv copies and removes instead).
+    await fails(t.rename('/mnt/deep', '/mnt/deep2'), E.XDEV);
+    assert.deepEqual(await t.ls('/mnt/deep/x'), ['node_modules']);
+    assert.deepEqual(t.hostNames(), ['deep', 'empty', 'pkg']);
+    assert.deepEqual(t.hostNames('pkg'), ['node_modules']);
+    assert.equal(t.host('pkg/node_modules/dep/index.js'), 'host');
+    assert.deepEqual(t.hostNames('deep/x'), ['node_modules']);
+    // Where the disk hides nothing, as before.
+    await t.rename('/mnt/empty', '/mnt/moved');
+    await t.rmdir('/mnt/moved');
+    assert.deepEqual(t.hostNames(), ['deep', 'pkg']);
+    assert.deepEqual(t.errors, []);
+  });
+
   it('needs the permission, and answers EACCES once it is taken back', async () => {
     const dir = tempDir({ 'a.txt': 'a' });
     let state = 'prompt';

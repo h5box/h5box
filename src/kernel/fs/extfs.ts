@@ -492,7 +492,11 @@ export class ExtFs extends SuperBlock {
 
   /** The node for what the storage listed in `dir`. */
   private node(dir: ExtDir, e: ExtEntry): ExtDir | ExtFile | MemDir {
-    if (e.dir) return this.isLocal(dir, e.name) ? this.localDir([...dir.path(), e.name]) : new ExtDir(this, dir, e.name);
+    if (e.dir && this.isLocal(dir, e.name)) {
+      (dir.hidden ??= new Set()).add(e.name);
+      return this.localDir([...dir.path(), e.name]);
+    }
+    if (e.dir) return new ExtDir(this, dir, e.name);
     const file = new ExtFile(this, dir, e.name, e.size, e.mtime);
     file.disk = { size: e.size, mtime: e.mtime };
     return file;
@@ -704,6 +708,7 @@ export class ExtFs extends SuperBlock {
     }
     // What the storage no longer has (directories kept in memory stay as long as the box wants them).
     for (const [name, node] of [...dir.entries]) if (!listed.has(name) && !(node instanceof MemDir || node instanceof ExtLink)) dir.drop(name);
+    for (const name of dir.hidden ?? []) if (!entries.some((e) => e.dir && e.name === name)) dir.hidden!.delete(name);
   }
 
   /** What the storage says of a file now (a listing, a stat): if it changed outside, the box sees it so. */
@@ -1167,6 +1172,11 @@ export class ExtDir extends Inode {
   later: ExtChange[] | null = null;
   /** shared: the box made it here (mkdir) or moved it here: the news that it appeared is the box's own, once (ExtFs.heard). */
   made = false;
+  /**
+   * Directories the storage has here that the box hides (LocalDirs: one kept in memory is there, or was until the
+   * box removed it): this one is not empty on the storage, and moving it one entry at a time would leave them.
+   */
+  hidden: Set<string> | null = null;
 
   constructor(sb: ExtFs, parent: ExtDir | null, name: string) {
     super(sb, S_IFDIR | DIR_MODE);
@@ -1284,6 +1294,11 @@ export class ExtDir extends Inode {
     if (this.sb.shared && dir.checked === -Infinity) throw new Restart(this.sb.load(dir));
   }
 
+  /** Whether it holds anything on the storage: what the box shows, or what it hides there (`hidden`). */
+  get holds(): boolean {
+    return this.entries.size > 0 || !!this.hidden?.size;
+  }
+
   create(name: string, mode = 0): Inode {
     const file = new ExtFile(this.sb, this, name, 0, this.sb.clock.now());
     // Made executable (git checks out a script so): the overlay remembers.
@@ -1375,7 +1390,7 @@ export class ExtDir extends Inode {
     if (!node) throw new KError(E.NOENT);
     if (node instanceof ExtFile || node instanceof ExtLink) throw new KError(E.NOTDIR);
     if (node instanceof ExtDir) this.mustRead(node);
-    if (node instanceof MemDir ? node.readdir().length > 0 : node.entries.size > 0) throw new KError(E.NOTEMPTY);
+    if (node instanceof MemDir ? node.readdir().length > 0 : node.holds) throw new KError(E.NOTEMPTY);
     this.drop(key!, true);
     node.nlink = 0;
     this.touchModified();
@@ -1408,7 +1423,7 @@ export class ExtDir extends Inode {
       if (existing instanceof ExtDir) {
         if (!(node instanceof ExtDir)) throw new KError(E.ISDIR);
         this.mustRead(existing);
-        if (existing.entries.size > 0) throw new KError(E.NOTEMPTY);
+        if (existing.holds) throw new KError(E.NOTEMPTY);
       } else if (node instanceof ExtDir) throw new KError(E.NOTDIR);
       else if (existing instanceof ExtFile) fs.mayRemove(existing);
     }
@@ -1421,6 +1436,10 @@ export class ExtDir extends Inode {
     const to = [...newDir.path(), newName];
     // What the directory holds now is what the storage will hold when this change's turn comes.
     const inside = node instanceof ExtDir ? node.inside() : [];
+    // What the box hides would stay behind, and the directory with it: as overlayfs, EXDEV for what it cannot move (mv copies).
+    if (node instanceof ExtDir && !fs.driver.movesDirectories && [node, ...inside.map((e) => e.node)].some((d) => d instanceof ExtDir && d.hidden?.size)) {
+      throw new KError(E.XDEV);
+    }
     if (node instanceof ExtDir) {
       node.made = true;
       // Moved one entry at a time, the directories below are made anew there too.
