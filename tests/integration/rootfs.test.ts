@@ -306,11 +306,13 @@ describe('an image of some programs (docs/images.md)', () => {
     assert.ok(!(await build(bare)).paths.has('/usr/bin/foot'));
   });
 
-  it('lvgl-demo: only when named (NAMED_ONLY)', async () => {
-    const d = dir({ 'bash.wasm': 'b', 'lvgl-demo.wasm': 'l' });
-    assert.ok(!(await build(d)).paths.has('/usr/bin/lvgl-demo'));
-    const named = await build(d, ['bash', 'lvgl-demo']);
-    assert.ok(named.paths.has('/usr/bin/lvgl-demo'));
+  it('lvgl-demo and the GL demos: only when named (NAMED_ONLY)', async () => {
+    const demos = ['lvgl-demo', 'gles2-demo', 'es2gears', 'sdl3-gl-demo'];
+    const d = dir({ 'bash.wasm': 'b', ...Object.fromEntries(demos.map((n) => [`${n}.wasm`, n])) });
+    const all = await build(d);
+    for (const n of demos) assert.ok(!all.paths.has(`/usr/bin/${n}`), `${n} without its name`);
+    const named = await build(d, ['bash', ...demos]);
+    for (const n of demos) assert.ok(named.paths.has(`/usr/bin/${n}`), `${n} named`);
     assert.deepEqual(named.warnings, []);
   });
 
