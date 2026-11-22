@@ -3,7 +3,7 @@
  * turns, textured with a checkerboard, over a background whose colour a key press changes. For the display's tests
  * and for measuring:
  *
- *   gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N]
+ *   gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N] [--compositor 1-4]
  *
  * Prints a line for each thing that happens: "gl VERSION | RENDERER", "first-frame MS" (from start to the first
  * eglSwapBuffers), "pixel R G B A" (the middle of the first frame, read back), "configure W H", "key CODE",
@@ -13,7 +13,8 @@
  * pixel and exits (no window: EGL's surfaceless and pbuffer paths). --bench N first times N glUniform4f calls put
  * into the ring and carried out, the ring's round trip (glFinish) and glGetError's, then what the library answers
  * itself ("bench N put NS end-to-end NS round-trip US p90 US glGetError US glGetError-again US glGetIntegerv-local US
- * glGetIntegerv-asked US").
+ * glGetIntegerv-asked US"). --compositor N binds wl_compositor at version N (default 4), as clients that bind an
+ * older one (GLFW: 3) do.
  * Without a GPU (eglInitialize fails) it prints "no-gpu" and exits 3.
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
@@ -39,6 +40,8 @@ static struct wl_compositor *compositor;
 static struct xdg_wm_base *wm;
 static struct wl_seat *seat;
 static int width = 320, height = 240;
+/* The version of wl_compositor bound (--compositor; GLFW binds 3, whose surfaces have no damage_buffer). */
+static uint32_t compositor_version = 4;
 static int configured, closed, resized;
 static double key_at = -1;
 static int key_count;
@@ -88,7 +91,7 @@ static const struct wl_seat_listener seat_listener = {seat_caps, seat_name};
 
 static void global(void *data, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version) {
   (void)data;
-  if (!strcmp(iface, wl_compositor_interface.name)) compositor = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+  if (!strcmp(iface, wl_compositor_interface.name)) compositor = wl_registry_bind(r, name, &wl_compositor_interface, compositor_version);
   else if (!strcmp(iface, xdg_wm_base_interface.name)) {
     wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
     xdg_wm_base_add_listener(wm, &wm_listener, NULL);
@@ -169,8 +172,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--interval") && i + 1 < argc) interval = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--es") && i + 1 < argc) es = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--pbuffer")) pbuffer = 1;
+    else if (!strcmp(argv[i], "--compositor") && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= 4) compositor_version = (uint32_t)atoi(argv[++i]);
     else {
-      fprintf(stderr, "usage: gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N]\n");
+      fprintf(stderr, "usage: gles2-demo [--frames N] [--size WxH] [--interval 0|1] [--es 2|3] [--pbuffer] [--bench N] [--compositor 1-4]\n");
       return 2;
     }
   }

@@ -235,6 +235,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       });
     }
 
+    await step('GL on a surface of wl_compositor version 3 (as GLFW binds it: no damage_buffer): its frames on the page', async () => {
+      const p = await open();
+      await start(p, false);
+      await p.evaluate(() => window.g.run('v3', '/usr/bin/gles2-demo', ['--compositor', '3']));
+      const w = await windowOf(p, 'gles2-demo');
+      await seen(p, [[w.x + 4, w.y + 4]], BACKGROUNDS[0], 'the background on the page');
+      await p.evaluate((id) => window.box.display.close(id), w.id);
+      await until(p, 'v3', /^close$/);
+      assert.equal(await exited(p, 'v3'), 0);
+      assert.doesNotMatch(await out(p, 'v3'), /error/);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
     await step('GL without a window, on a page whose display is not attached: a pbuffer, ES 2.0 and 3.0; the GPU workers go at exit', async () => {
       const p = await open();
       await p.evaluate(async () => (window.box = await window.g.boot()));

@@ -770,7 +770,11 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
   }
   int dx = s->window ? s->window->dx : 0, dy = s->window ? s->window->dy : 0;
   wl_surface_attach(s->wl, s->buffer, dx, dy);
-  wl_surface_damage_buffer(s->wl, 0, 0, INT32_MAX, INT32_MAX);
+  /* A surface of an older wl_compositor (GLFW binds 3) has no damage_buffer: the whole surface then. */
+  if (wl_proxy_get_version((struct wl_proxy *)s->wl) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
+    wl_surface_damage_buffer(s->wl, 0, 0, INT32_MAX, INT32_MAX);
+  else
+    wl_surface_damage(s->wl, 0, 0, INT32_MAX, INT32_MAX);
   wl_surface_commit(s->wl);
   if (s->window) {
     s->window->attached_width = s->bw;
