@@ -152,6 +152,38 @@ xdg_toplevel 1
 < configure i i a
 < close
 xdg_popup 1
+wl_data_offer 3
+> accept u ?s
+> receive s h
+> destroy
+> finish@3
+> set_actions@3 u u
+< offer s
+< source_actions@3 u
+< action@3 u
+wl_data_source 3
+> offer s
+> destroy
+> set_actions@3 u
+< target ?s
+< send s h
+< cancelled
+< dnd_drop_performed@3
+< dnd_finished@3
+< action@3 u
+wl_data_device 3
+> start_drag ?o:wl_data_source o:wl_surface ?o:wl_surface u
+> set_selection ?o:wl_data_source u
+> release@2
+< data_offer n:wl_data_offer
+< enter u o:wl_surface f f ?o:wl_data_offer
+< leave
+< motion u f f
+< drop
+< selection ?o:wl_data_offer
+wl_data_device_manager 3
+> create_data_source n:wl_data_source
+> get_data_device n:wl_data_device o:wl_seat
 zxdg_decoration_manager_v1 1
 > destroy
 > get_toplevel_decoration n:zxdg_toplevel_decoration_v1 o:xdg_toplevel
@@ -170,6 +202,7 @@ export const GLOBALS: [string, number][] = [
   ['wl_output', 3],
   ['xdg_wm_base', 1],
   ['zxdg_decoration_manager_v1', 1],
+  ['wl_data_device_manager', 3],
 ];
 
 /** Error codes, by interface (the enums named error). */
@@ -183,4 +216,7 @@ export const ERR = {
   xdgSurface: { notConstructed: 1, alreadyConstructed: 2, unconfiguredBuffer: 3 },
   toplevel: { invalidResizeEdge: 0, invalidSize: 2 },
   decoration: { unconfiguredBuffer: 0, alreadyConstructed: 1, invalidMode: 3 },
+  dataOffer: { invalidFinish: 0, invalidOffer: 3 },
+  dataSource: { invalidActionMask: 0, invalidSource: 1 },
+  dataDevice: { usedSource: 1 },
 } as const;

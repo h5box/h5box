@@ -21,6 +21,7 @@
 // window, as a press does that the client asks to start a move or resize with (xdg_toplevel.move, resize).
 
 import { Client, type ClientHost, type Resource } from './client.ts';
+import { Clipboard } from './clipboard.ts';
 import type { DisplayHost, FileHandle } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
@@ -320,6 +321,8 @@ interface Screen {
   copies: boolean;
   /** The page's shell, which frames windows; null: none. */
   shell: ShellMetrics | null;
+  /** The page passes text between the selection and the system's clipboard. */
+  clipboard: boolean;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -405,10 +408,12 @@ export class Display implements ClientHost {
   private keymap: FileHandle | null = null;
   private keymapSize = 0;
   private readonly log_: (message: string) => void;
+  private readonly clipboard: Clipboard;
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
     this.log_ = log;
+    this.clipboard = new Clipboard(host, () => this.focus?.top.res.client ?? null, () => this.copied());
     ({ width: this.width, height: this.height, scale: this.scale, frameRate: this.frameRate } = settings(options));
     this.headless = { width: this.width, height: this.height, scale: this.scale };
   }
@@ -527,6 +532,9 @@ export class Display implements ClientHost {
           },
           get_xdg_surface: (x: Resource, s: Resource) => this.newXdgSurface(res, x, this.surfaces.get(s)!),
         };
+        break;
+      case 'wl_data_device_manager':
+        this.clipboard.bind(res);
         break;
       case 'zxdg_decoration_manager_v1':
         res.impl = {
@@ -1122,6 +1130,8 @@ export class Display implements ClientHost {
     }
     if (w) {
       const s = w.top.xdg.surface;
+      // A client is offered the selection just before it gets the keyboard (not again for another window of its own).
+      if (s.client !== old?.top.res.client) this.clipboard.focus(s.client);
       for (const k of this.seats.get(s.client)?.keyboards ?? []) this.enterKeyboard(k, s);
       this.configure(w.top);
     }
@@ -1274,7 +1284,7 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), copies: false, shell };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), copies: false, shell, clipboard: init.clipboard === true };
     this.screen = screen;
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
@@ -1317,6 +1327,8 @@ export class Display implements ClientHost {
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
         this.updatePointer();
+      } else if (m.type === 'paste') {
+        if (screen.clipboard && typeof m.text === 'string') this.clipboard.write(m.text);
       } else if (m.type === 'output') {
         const { width, height, scale } = settings({ width: m.width, height: m.height, scale: m.scale });
         this.setOutput(width, height, scale);
@@ -1629,6 +1641,27 @@ export class Display implements ClientHost {
       default:
         throw new DisplayError(EINVAL, `input: unknown event type ${String((e as { type?: unknown })?.type)}`);
     }
+  }
+
+  /** The selection's text: null if there is none or it has none (Clipboard.read). */
+  readClipboard(): Promise<string | null> {
+    return this.clipboard.read();
+  }
+
+  /** `text` as the selection, offered to the client with the keyboard. */
+  writeClipboard(text: string): void {
+    if (typeof text !== 'string') throw new DisplayError(EINVAL, 'writeClipboard: the text is not a string');
+    this.clipboard.write(text);
+  }
+
+  /** The client with the keyboard copied text: on a page with the clipboard, the page gets it. */
+  private copied(): void {
+    const screen = this.screen;
+    if (!screen?.clipboard) return;
+    this.clipboard.read().then(
+      (text) => text !== null && this.screen === screen && screen.page.postMessage({ type: 'copy', text }),
+      (err) => this.log_(`display: the selection could not be read for the page: ${(err as Error).message}`),
+    );
   }
 
   /** A PNG of the output, or of one window (its geometry, with its own transparency). */

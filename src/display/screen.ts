@@ -46,11 +46,16 @@ export interface ScreenWindow {
   info: WindowInfo;
 }
 
-export type ToPage = { type: 'layout'; windows: ScreenWindow[] };
+export type ToPage =
+  | { type: 'layout'; windows: ScreenWindow[] }
+  /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
+  | { type: 'copy'; text: string };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
   | { type: 'input'; events: InputEvent[] }
+  /** The user pasted `text` (with the clipboard on): the selection from now on, for the keys that follow. */
+  | { type: 'paste'; text: string }
   /** The pointer left the windows (for the page's own things, or the page): no surface is under it until it moves. */
   | { type: 'leave' }
   /** The output is now `width` × `height` pixels at `scale` (the container resized, devicePixelRatio changed). */
@@ -84,7 +89,10 @@ export type ToPainterFromPage =
   | { type: 'canvas'; window: number; canvas: OffscreenCanvas }
   | { type: 'gone'; window: number };
 
-/** box.display.attach() as the display gets it: the two ports, the output and visibility of the page, and its shell's metrics (none without one). */
+/**
+ * box.display.attach() as the display gets it: the two ports, the output and visibility of the page, its shell's
+ * metrics (none without one), and whether the page passes text between the selection and the system's clipboard.
+ */
 export interface ScreenInit {
   page: MessagePort;
   painter: MessagePort;
@@ -93,6 +101,7 @@ export interface ScreenInit {
   scale: number;
   visible: boolean;
   shell: ShellMetrics | null;
+  clipboard: boolean;
 }
 
 /** The pixel formats of wl_shm the display takes. */

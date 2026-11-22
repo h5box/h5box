@@ -106,9 +106,9 @@ class PageScreen implements Screen {
       worker.postMessage({ type: 'start', port: painter.port1 } satisfies ToPainterFromPage, [painter.port1]);
     });
     const port = this.page.port1;
-    port.onmessage = (ev: MessageEvent<ToPage>) => this.layout(ev.data.windows);
+    port.onmessage = (ev: MessageEvent<ToPage>) => ev.data.type === 'layout' && this.layout(ev.data.windows);
     this.output = this.measure();
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: null };
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: null, clipboard: false };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
   }

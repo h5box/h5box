@@ -7,6 +7,7 @@ import { inflateSync } from 'node:zlib';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
+ *                    [--copy TEXT|--copy-bytes N] [--paste]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
@@ -15,7 +16,11 @@ import { inflateSync } from 'node:zlib';
  * one after another and prints how long they took; with --redraw, each commit attaches the buffer again with all
  * of it damaged, as a program that draws every frame does. --bad: once mapped, sends a request to an object it
  * does not have. --scale N: a buffer N times the size, with wl_surface.set_buffer_scale(N). --resize: draws the
- * quadrants again at the size a configure asks for (not 0), and prints "drawn W H".
+ * quadrants again at the size a configure asks for (not 0), and prints "drawn W H". --copy TEXT: once it has the
+ * keyboard, sets the selection (wl_data_device) to a source of text/plain;charset=utf-8 that writes TEXT when asked
+ * ("sent TYPE"; "cancelled" when another selection replaces it); --copy-bytes N: N bytes of "x" instead. --paste:
+ * reads each selection it is offered with that type and prints "paste TEXT" (the first 40 characters and the length
+ * past them), or "selection none".
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -67,6 +72,26 @@ def next_event():
 kind = {1: 'display'}
 STATES = {1: 'maximized', 2: 'fullscreen', 3: 'resizing', 4: 'activated'}
 asked = [None]
+TEXT = 'text/plain;charset=utf-8'
+copy = opts[opts.index('--copy') + 1].encode() if '--copy' in opts else b'x' * int(opts[opts.index('--copy-bytes') + 1]) if '--copy-bytes' in opts else None
+offers = {}
+copied = [False]
+def string_at(p, at):
+    n = struct.unpack_from('<I', p, at)[0]
+    return p[at + 4:at + 4 + n - 1].decode()
+def paste(offer):
+    r, w = os.pipe()
+    send(offer, 1, s(TEXT), [w])
+    os.close(w)
+    data = b''
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        data += b
+    os.close(r)
+    text = data.decode()
+    out('paste', text[:40] + (' +%d' % (len(text) - 40) if len(text) > 40 else ''))
 def handle(obj, op, p):
     k = kind.get(obj)
     if k == 'display' and op == 0:
@@ -117,10 +142,39 @@ def handle(obj, op, p):
             out('keymap', fmt, size)
         elif op == 1:
             out('keyboard enter')
+            if copy is not None and not copied[0]:
+                copied[0] = True
+                source = new()
+                kind[source] = 'source'
+                send(manager, 0, u(source))
+                send(source, 0, s(TEXT))
+                send(device, 1, u(source) + u(struct.unpack_from('<I', p)[0]))
         elif op == 2:
             out('keyboard leave')
         elif op == 3:
             out('key', *struct.unpack_from('<II', p, 8))
+
+    elif k == 'device' and op == 0:
+        offer = struct.unpack_from('<I', p)[0]
+        kind[offer] = 'offer'
+        offers[offer] = []
+    elif k == 'offer' and op == 0:
+        offers[obj].append(string_at(p, 0))
+    elif k == 'device' and op == 5:
+        offer = struct.unpack_from('<I', p)[0]
+        if not offer:
+            out('selection none')
+        elif '--paste' in opts and TEXT in offers.get(offer, []):
+            paste(offer)
+    elif k == 'source' and op == 1:
+        fd = fds.pop(0)
+        view = memoryview(copy)
+        while view:
+            view = view[os.write(fd, view[:65536]):]
+        os.close(fd)
+        out('sent', string_at(p, 0))
+    elif k == 'source' and op == 2:
+        out('cancelled')
 
 def roundtrip():
     cb = new()
@@ -150,6 +204,11 @@ pointer, keyboard = new(), new()
 kind[pointer], kind[keyboard] = 'pointer', 'keyboard'
 send(seat, 0, u(pointer))
 send(seat, 1, u(keyboard))
+if copy is not None or '--paste' in opts:
+    manager = bind('wl_data_device_manager', 3, 'manager')
+    device = new()
+    kind[device] = 'device'
+    send(manager, 1, u(device) + u(seat))
 
 surface, xdg_surface, toplevel = new(), new(), new()
 kind[surface], kind[xdg_surface], kind[toplevel] = 'surface', 'xdg_surface', 'toplevel'

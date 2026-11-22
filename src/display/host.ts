@@ -36,6 +36,12 @@ export interface DisplayHost {
   lend(file: FileHandle, offset: number, length: number): { bytes: Uint8Array; done(): void } | null;
   /** A new file holding `data`, sealed against change (a keymap). */
   createFile(data: Uint8Array): FileHandle;
+  /** A new pipe: its reading end and its writing end (the clipboard's text from a client). */
+  pipe(): { read: FileHandle; write: FileHandle };
+  /** The next bytes of `file` (a pipe's reading end), at most `max`: none at its end; null if none came within `ms`. */
+  readSome(file: FileHandle, max: number, ms: number): Promise<Uint8Array | null>;
+  /** Writes all of `data` to `file` (a pipe a client gave): false if its reader went, or it did not take it all within `ms`. */
+  writeAll(file: FileHandle, data: Uint8Array, ms: number): Promise<boolean>;
   /** Lets go of a handle. */
   release(file: FileHandle): void;
 }

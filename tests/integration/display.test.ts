@@ -242,6 +242,38 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     }
   });
 
+  it('the clipboard: a client\'s copy read by the embedder and pasted by another client; the embedder\'s text pasted; large text', async () => {
+    assert.equal(await box.display.readClipboard(), null);
+    const a = await client(box, ['copier', 'org.example.copier', '100', '50', 'ff00ff', '--copy', 'héllo from a']);
+    await a.until(/^keyboard enter$/m);
+    for (let i = 0; i < 100 && (await box.display.readClipboard()) === null; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(await box.display.readClipboard(), 'héllo from a');
+    assert.match(a.out, /^sent text\/plain;charset=utf-8$/m);
+    // Another client gets the keyboard, and with it the selection, which it reads from a.
+    const b = await client(box, ['paster', 'org.example.paster', '100', '50', '00ffff', '--paste']);
+    await b.until(/^paste héllo from a$/m);
+    // The embedder's text: a's source is cancelled; b, which has the keyboard, is offered it at once.
+    await box.display.writeClipboard('from the embedder');
+    await b.until(/^paste from the embedder$/m);
+    await a.until(/^cancelled$/m);
+    // Large: 300 000 bytes, more than a pipe holds, both ways.
+    const big = await client(box, ['big', 'org.example.big', '50', '50', 'ffffff', '--copy-bytes', '300000']);
+    await big.until(/^keyboard enter$/m);
+    let text: string | null = null;
+    for (let i = 0; i < 100 && (text = await box.display.readClipboard())?.length !== 300000; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(text, 'x'.repeat(300000));
+    await box.display.writeClipboard('y'.repeat(300000));
+    await box.display.update((await box.display.windows()).find((w) => w.pid === b.pid)!.id, { focused: true });
+    await b.until(/^paste y{40} \+299960$/m);
+    for (const c of [a, b, big]) {
+      await c.kill();
+      await c.exit;
+    }
+    // The program of the selection gone: none.
+    await box.display.writeClipboard('');
+    assert.equal(await box.display.readClipboard(), '');
+  });
+
   // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
   const key = (name: string, pressed: boolean): DisplayInput => ({ type: 'key', key: name, pressed });
   const gone = async (pid: number): Promise<void> => {
@@ -259,6 +291,8 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     showsWindow(decodePng(await box.display.screenshot({ window: w.id })), 0, 0, 120, 80, 'ff00ff');
     showsWindow(decodePng(await box.display.screenshot()), w.x, w.y, 120, 80, 'ff00ff');
     await box.display.input([
+      // From off the window (it may have been mapped under the pointer).
+      { type: 'pointer', x: 1279, y: 799 },
       { type: 'pointer', x: w.x + 10, y: w.y + 20 },
       { type: 'button', pressed: true },
       { type: 'button', pressed: false },

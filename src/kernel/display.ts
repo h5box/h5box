@@ -1,7 +1,8 @@
 // The display (docs/display.md). Its module (src/display, dist/display.js) is loaded through the platform the first
 // time the embedder enables it; until then the box has no socket and nothing of it runs. Here is what the module
 // gets of the kernel (DisplayHost): a socket of the host's in the box (net/unix-host.ts), the bytes of files where
-// the clients keep them (their shared mappings, mm.ts), and memfd files of its own (fs/memfd.ts).
+// the clients keep them (their shared mappings, mm.ts), memfd files of its own (fs/memfd.ts), and pipes, through
+// which it reads the clipboard of a client and gives a client the host's (pipe.ts).
 
 import type { ClientConnection, Display, DisplayHost, FileHandle, ScreenInit, WindowInfo } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
@@ -11,6 +12,8 @@ import { addSeals, createMemfd } from './fs/memfd.ts';
 import type { Kernel } from './kernel.ts';
 import { Mm } from './mm.ts';
 import { HostUnixListener } from './net/unix-host.ts';
+import { PIPE_BUF, Pipe, PipeEnd } from './pipe.ts';
+import { sleepOn } from './wait.ts';
 
 class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;
@@ -86,6 +89,39 @@ class KernelDisplayHost implements DisplayHost {
     return this.handle(f);
   }
 
+  pipe(): { read: FileHandle; write: FileHandle } {
+    const p = new Pipe();
+    return { read: this.handle(new PipeEnd(p, A.O_RDONLY, () => {}).ref()), write: this.handle(new PipeEnd(p, A.O_WRONLY, () => {}).ref()) };
+  }
+
+  // Both wait for the file to be ready (poll) rather than in read() or write(), which do not time out.
+  async readSome(h: FileHandle, max: number, ms: number): Promise<Uint8Array | null> {
+    const f = this.file(h);
+    const end = performance.now() + ms;
+    while (!(f.poll() & (A.POLLIN | A.POLLHUP | A.POLLERR))) {
+      if ((await sleepOn(null, f.pollQueues(), end - performance.now())) && performance.now() >= end) return null;
+    }
+    return f.read(null, max);
+  }
+
+  async writeAll(h: FileHandle, data: Uint8Array, ms: number): Promise<boolean> {
+    const f = this.file(h);
+    const end = performance.now() + ms;
+    for (let at = 0; at < data.byteLength; ) {
+      const ready = f.poll();
+      if (ready & A.POLLERR) return false;
+      if (ready & A.POLLOUT) {
+        try {
+          // A pipe that says POLLOUT takes PIPE_BUF bytes without waiting.
+          at += await f.write(null, data.subarray(at, at + PIPE_BUF));
+        } catch {
+          return false;
+        }
+      } else if ((await sleepOn(null, f.pollQueues(), end - performance.now())) && performance.now() >= end) return false;
+    }
+    return true;
+  }
+
   release(h: FileHandle): void {
     this.files.get(h)?.unref();
     this.files.delete(h);
@@ -144,6 +180,11 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       case 'watch':
         d.watch(args[0] ? tell : null);
         return d.windowList();
+      case 'readClipboard':
+        return await d.readClipboard();
+      case 'writeClipboard':
+        d.writeClipboard(args[0] as string);
+        return undefined;
       case 'attach':
         return d.attach(args[0] as ScreenInit);
       case 'detach':

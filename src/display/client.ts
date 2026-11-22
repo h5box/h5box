@@ -47,11 +47,11 @@ export class Resource {
     if (message.since <= this.version) this.client.queue(this.id, opcode, message, args);
   }
 
-  /** Destroys the object: the client is told its id is free again (wl_display.delete_id). */
+  /** Destroys the object: the client is told an id of its own is free again (wl_display.delete_id; the server's need not be). */
   destroy(): void {
     if (this.destroyed) return;
     this.client.remove(this);
-    this.client.display.post('delete_id', this.id);
+    if (this.id < SERVER_IDS) this.client.display.post('delete_id', this.id);
   }
 
   /** A protocol error of this object's interface: the client is dropped. */
@@ -78,6 +78,10 @@ export class Client {
   private files: FileHandle[] = [];
   private out: Uint8Array[] = [];
   private outFiles: FileHandle[] = [];
+  /** Handles the display made to hand over, let go once what is queued is sent (releaseAfterSend). */
+  private owned: FileHandle[] = [];
+  /** The next id of an object the server makes (an event's new id), as libwayland gives them: in order from SERVER_IDS. */
+  private nextServerId = SERVER_IDS;
   /** Bytes handed to the connection and not taken by the client's side yet. */
   private unsent = 0;
   private sending: Promise<void> = Promise.resolve();
@@ -174,6 +178,20 @@ export class Client {
     return res;
   }
 
+  /** Makes an object of the server's (one an event introduces) of `iface` at `version`. */
+  createServer(iface: Interface, version: number): Resource {
+    if (this.objects.size >= MAX_OBJECTS) throw new ProtocolError(1, ERR.display.noMemory, 'too many objects');
+    const res = new Resource(this, this.nextServerId++, iface, version);
+    this.objects.set(res.id, res);
+    return res;
+  }
+
+  /** Lets go of `file`, a handle the display made and an event queued now hands over, once that is sent. */
+  releaseAfterSend(file: FileHandle): void {
+    if (this.dead || this.out.length === 0) this.host.release(file);
+    else this.owned.push(file);
+  }
+
   /** @internal Resource.destroy(). */
   remove(res: Resource): void {
     res.destroyed = true;
@@ -197,19 +215,27 @@ export class Client {
     if (this.dead || this.out.length === 0) return;
     const data = this.out.length === 1 ? this.out[0] : concat(this.out);
     const files = this.outFiles;
+    const owned = this.owned;
     this.out = [];
     this.outFiles = [];
+    this.owned = [];
     this.unsent += data.byteLength;
     if (this.unsent > MAX_UNSENT) {
+      for (const f of owned) this.host.release(f);
       this.host.log(`display: process ${this.pid} does not read its events: dropped`);
       this.drop();
       return;
     }
     this.sending = this.sending.then(() =>
-      this.conn.send(data, files).then(
-        () => void (this.unsent -= data.byteLength),
-        () => this.drop(),
-      ),
+      this.conn
+        .send(data, files)
+        .then(
+          () => void (this.unsent -= data.byteLength),
+          () => this.drop(),
+        )
+        .finally(() => {
+          for (const f of owned) this.host.release(f);
+        }),
     );
   }
 
@@ -237,6 +263,7 @@ export class Client {
     this.dead = true;
     for (const res of [...this.objects.values()].reverse()) this.remove(res);
     for (const f of this.files.splice(0)) this.host.release(f);
+    for (const f of this.owned.splice(0)) this.host.release(f);
     this.out = [];
     this.outFiles = [];
     if (close) this.conn.close();

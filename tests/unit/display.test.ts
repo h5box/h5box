@@ -10,6 +10,7 @@ import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keym
 import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
+import { GLOBALS } from '../../src/display/protocol.ts';
 import type { FromPage, FromPainter, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
@@ -23,9 +24,11 @@ class FakeConn implements ClientConnection {
   readonly sent: { data: Uint8Array; files: FileHandle[] }[] = [];
   private inbox: { data: Uint8Array; files: FileHandle[] }[] = [];
   private waiting: ((m: { data: Uint8Array; files: FileHandle[] }) => void) | null = null;
+  private readonly host: FakeHost;
 
-  constructor(pid: number) {
+  constructor(pid: number, host: FakeHost) {
     this.pid = pid;
+    this.host = host;
   }
 
   push(data: Uint8Array, files: FileHandle[] = []): void {
@@ -45,13 +48,16 @@ class FakeConn implements ClientConnection {
 
   async send(data: Uint8Array, files: FileHandle[]): Promise<void> {
     if (this.closed) throw new Error('closed');
-    this.sent.push({ data: data.slice(), files: [...files] });
+    // An end of a pipe the client is sent is a descriptor of its own, as the kernel's would be.
+    this.sent.push({ data: data.slice(), files: files.map((f) => (this.host.pipes.has(f) ? this.host.dup(f) : f)) });
   }
 
   close(): void {
     this.closed = true;
     this.waiting?.({ data: new Uint8Array(0), files: [] });
     this.waiting = null;
+    // As the process exits: the ends of pipes it was sent and still has are closed.
+    for (const { files } of this.sent) for (const f of files) if (this.host.pipes.has(f)) this.host.release(f);
   }
 }
 
@@ -70,7 +76,7 @@ class FakeHost implements DisplayHost {
     return c ? Promise.resolve(c) : new Promise((r) => (this.accepting = r));
   }
   connect(pid: number): FakeConn {
-    const c = new FakeConn(pid);
+    const c = new FakeConn(pid, this);
     if (this.accepting) {
       const a = this.accepting;
       this.accepting = null;
@@ -107,6 +113,84 @@ class FakeHost implements DisplayHost {
   }
   release(h: FileHandle): void {
     assert.ok(this.files.delete(h), `file ${h} released twice`);
+    const end = this.pipes.get(h);
+    this.pipes.delete(h);
+    if (end) end.pipe[end.reads ? 'readers' : 'writers']--;
+    end?.pipe.wake();
+  }
+
+  /** Pipes: each end's handle, which end it is, and the pipe's bytes; an end the client is sent is a handle of its own (dup). */
+  readonly pipes = new Map<FileHandle, { reads: boolean; pipe: FakePipe }>();
+  private end(pipe: FakePipe, reads: boolean): FileHandle {
+    const h = this.file(new Uint8Array(0));
+    this.pipes.set(h, { reads, pipe });
+    pipe[reads ? 'readers' : 'writers']++;
+    return h;
+  }
+  pipe(): { read: FileHandle; write: FileHandle } {
+    const pipe = new FakePipe();
+    return { read: this.end(pipe, true), write: this.end(pipe, false) };
+  }
+  dup(h: FileHandle): FileHandle {
+    const e = this.pipes.get(h)!;
+    return this.end(e.pipe, e.reads);
+  }
+  async readSome(h: FileHandle, max: number, ms: number): Promise<Uint8Array | null> {
+    const p = this.pipes.get(h)!.pipe;
+    const end = performance.now() + ms;
+    while (!p.data.byteLength && p.writers > 0) {
+      if (performance.now() > end) return null;
+      await p.changed(end - performance.now());
+    }
+    const out = p.data.slice(0, max);
+    p.data = p.data.slice(out.byteLength);
+    return out;
+  }
+  async writeAll(h: FileHandle, data: Uint8Array): Promise<boolean> {
+    const p = this.pipes.get(h)!.pipe;
+    if (p.readers === 0) return false;
+    const next = new Uint8Array(p.data.byteLength + data.byteLength);
+    next.set(p.data);
+    next.set(data, p.data.byteLength);
+    p.data = next;
+    p.wake();
+    return true;
+  }
+  /** What a client writes into a pipe end it was given, and then its close of it. */
+  feed(h: FileHandle, text: string): void {
+    void this.writeAll(h, new TextEncoder().encode(text));
+    this.release(h);
+  }
+  /** What a client reads from a pipe end until the writers are gone, as text; then its close of it. */
+  async drain(h: FileHandle, ms = 2000): Promise<string> {
+    let text = '';
+    for (;;) {
+      const b = await this.readSome(h, 1 << 20, ms);
+      assert.ok(b, 'the pipe was written and closed in time');
+      if (!b.byteLength) break;
+      text += new TextDecoder().decode(b);
+    }
+    this.release(h);
+    return text;
+  }
+}
+
+class FakePipe {
+  data = new Uint8Array(0);
+  readers = 0;
+  writers = 0;
+  private waiters: (() => void)[] = [];
+  wake(): void {
+    for (const w of this.waiters.splice(0)) w();
+  }
+  changed(ms: number): Promise<void> {
+    return new Promise((r) => {
+      const t = setTimeout(r, Math.max(0, ms));
+      this.waiters.push(() => {
+        clearTimeout(t);
+        r();
+      });
+    });
   }
 }
 
@@ -159,7 +243,10 @@ class TestClient {
         const size = word >>> 16;
         const iface = INTERFACES.get(this.kinds.get(id)!)!;
         const message = iface.events[word & 0xffff];
-        out.push({ id, iface: iface.name, name: message.name, args: decodeArgs(id, message, new DataView(data.buffer, p + 8, size - 8), fds) });
+        const args = decodeArgs(id, message, new DataView(data.buffer, p + 8, size - 8), fds);
+        // An object the server made (wl_data_device.data_offer).
+        message.args.forEach((a, i) => a.type === 'n' && a.iface && this.kinds.set(args[i] as number, a.iface));
+        out.push({ id, iface: iface.name, name: message.name, args });
         p += size;
       }
     }
@@ -276,7 +363,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -602,14 +689,14 @@ async function redraw(c: TestClient, host: FakeHost, ids: Ids, win: Win, serial:
 const SHELL = { title: 30, border: 5, panel: 36 };
 
 /** The display attached to a "page" of the test's: its ports, and what came on them. */
-function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true, shell: typeof SHELL | null = null) {
+function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true, shell: typeof SHELL | null = null, clipboard = false) {
   const page = new MessageChannel();
   const painter = new MessageChannel();
   const toPage: ToPage[] = [];
   const toPainter: ToPainter[] = [];
   page.port1.onmessage = (ev) => toPage.push(ev.data);
   painter.port1.onmessage = (ev) => toPainter.push(ev.data);
-  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible, shell });
+  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible, shell, clipboard });
   return {
     info,
     toPage,
@@ -744,7 +831,7 @@ describe('display: on a page', () => {
     c.request(ids.seat, 'get_pointer', [pointer]);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
     const p = attachPage(display, { width: 100, height: 50, scale: 1 });
-    assert.throws(() => display.attach({ ...p.info, page: p.info as never, painter: p.info as never, visible: true, shell: null }), { errno: 16 });
+    assert.throws(() => display.attach({ ...p.info, page: p.info as never, painter: p.info as never, visible: true, shell: null, clipboard: false }), { errno: 16 });
     await tick();
     c.events();
     p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 3, y: 2 }] });
@@ -1134,6 +1221,220 @@ describe('display: windows', () => {
     display.update(1, { focused: true });
     await tick();
     assert.equal(lists.length, 3);
+  });
+});
+
+describe('display: clipboard', () => {
+  const RED = [0, 0, 255, 255];
+  const GREEN = [0, 255, 0, 255];
+  const UTF8 = 'text/plain;charset=utf-8';
+
+  /** A client with a keyboard and a data device (wl_data_device_manager), and a window it maps. */
+  async function clipClient(host: FakeHost, pid: number, colour: number[]) {
+    const c = await connect(host, pid);
+    const ids = await c.setup();
+    const keyboard = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    const manager = c.id('wl_data_device_manager');
+    c.request(ids.registry, 'bind', [c.globals.get('wl_data_device_manager'), 'wl_data_device_manager', 3, manager]);
+    const device = c.id('wl_data_device');
+    c.request(manager, 'get_data_device', [device, ids.seat]);
+    const win = await c.window(host, ids, 20, 20, solid(20, 20, colour));
+    return { c, ids, keyboard, manager, device, win };
+  }
+  type Clip = Awaited<ReturnType<typeof clipClient>>;
+
+  /** A data source of `k` offering `mimes`, set as the selection; its id. */
+  function copy(k: Clip, mimes: string[]): number {
+    const s = k.c.id('wl_data_source');
+    k.c.request(k.manager, 'create_data_source', [s]);
+    for (const m of mimes) k.c.request(s, 'offer', [m]);
+    k.c.request(k.device, 'set_selection', [s, 0]);
+    return s;
+  }
+
+  /** The selections device `device` was sent among `events`: the offer and the types it offers, or null. */
+  function selections(events: Event[], device: number): ({ offer: number; mimes: string[] } | null)[] {
+    const mimes = new Map<number, string[]>();
+    const out: ({ offer: number; mimes: string[] } | null)[] = [];
+    for (const e of events) {
+      if (e.id === device && e.name === 'data_offer') mimes.set(e.args[0] as number, []);
+      if (e.iface === 'wl_data_offer' && e.name === 'offer') mimes.get(e.id)?.push(e.args[0] as string);
+      if (e.id === device && e.name === 'selection') out.push(e.args[0] ? { offer: e.args[0] as number, mimes: mimes.get(e.args[0] as number)! } : null);
+    }
+    return out;
+  }
+
+  /** `k` receives offer `offer` as `mime` into a pipe of its own (wl_data_offer.receive); what comes, once its writers close it. */
+  function paste(host: FakeHost, k: Clip, offer: number, mime = UTF8): Promise<string> {
+    const { read, write } = host.pipe();
+    k.c.request(offer, 'receive', [mime, write], [write]);
+    return host.drain(read);
+  }
+
+  /** `k`'s source `source` answers the send it was sent with `text`; the type it was asked for. */
+  async function answer(host: FakeHost, k: Clip, source: number, text: string): Promise<string> {
+    let send: Event | undefined;
+    for (let i = 0; i < 50 && !send; i++) {
+      await tick();
+      send = k.c.events().find((e) => e.id === source && e.name === 'send');
+    }
+    assert.ok(send, 'the source was asked for its data');
+    host.feed(send.args[1] as number, text);
+    return send.args[0] as string;
+  }
+
+  it('copies from one client and pastes into another; a new selection cancels the old source', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    assert.ok(GLOBALS.some(([name, version]) => name === 'wl_data_device_manager' && version === 3));
+    const a = await clipClient(host, 1, RED);
+    const b = await clipClient(host, 2, GREEN);
+    a.c.events();
+    b.c.events();
+    const src = copy(b, [UTF8, 'text/html']);
+    await tick();
+    assert.deepEqual(selections(b.c.events(), b.device).map((s) => s?.mimes), [[UTF8, 'text/html']], 'the client with the keyboard hears of it at once');
+    // a hears of it as it gets the keyboard, before it gets it.
+    display.update(1, { focused: true });
+    await tick();
+    const ev = a.c.events();
+    const [sel] = selections(ev, a.device);
+    assert.deepEqual(sel?.mimes, [UTF8, 'text/html']);
+    assert.ok(ev.findIndex((e) => e.id === a.device && e.name === 'selection') < ev.findIndex((e) => e.id === a.keyboard && e.name === 'enter'));
+    const pasted = paste(host, a, sel!.offer);
+    assert.equal(await answer(host, b, src, 'héllo'), UTF8);
+    assert.equal(await pasted, 'héllo');
+    copy(a, ['UTF8_STRING']);
+    await tick();
+    assert.ok(b.c.events().some((e) => e.id === src && e.name === 'cancelled'));
+  });
+
+  it('gives the embedder the selection\'s text and takes text from it, large too', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await clipClient(host, 1, RED);
+    assert.equal(await display.readClipboard(), null, 'no selection');
+    const src = copy(a, ['text/html', 'UTF8_STRING']);
+    await tick();
+    a.c.events();
+    const big = `${'x'.repeat(1 << 20)}é`;
+    const read = display.readClipboard();
+    assert.equal(await answer(host, a, src, big), 'UTF8_STRING', 'a text type the source offers');
+    assert.equal(await read, big);
+    display.writeClipboard('from the host');
+    await tick();
+    const ev = a.c.events();
+    assert.ok(ev.some((e) => e.id === src && e.name === 'cancelled'));
+    const [sel] = selections(ev, a.device);
+    assert.deepEqual(sel?.mimes, [UTF8, 'UTF8_STRING', 'text/plain', 'TEXT', 'STRING']);
+    assert.equal(await paste(host, a, sel!.offer, 'TEXT'), 'from the host');
+    assert.equal(await display.readClipboard(), 'from the host');
+    display.writeClipboard(big);
+    await tick();
+    assert.equal(await paste(host, a, selections(a.c.events(), a.device)[0]!.offer), big);
+    assert.throws(() => display.writeClipboard(5 as never), { errno: 22 });
+  });
+
+  it('has no text for an empty selection or one without a text type; takes the selection from the client with the keyboard only; refuses what the protocol does', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await clipClient(host, 1, RED);
+    const b = await clipClient(host, 2, GREEN);
+    copy(b, ['image/png']);
+    await tick();
+    assert.equal(await display.readClipboard(), null, 'no text type');
+    b.c.request(b.device, 'set_selection', [0, 0]);
+    await tick();
+    assert.deepEqual(selections(b.c.events(), b.device).at(-1), null, 'cleared');
+    assert.equal(await display.readClipboard(), null);
+    // a has not the keyboard: its source is cancelled, the selection stays.
+    const late = copy(a, [UTF8]);
+    await tick();
+    assert.ok(a.c.events().some((e) => e.id === late && e.name === 'cancelled'));
+    assert.equal(await display.readClipboard(), null);
+    // No drag and drop: the source is cancelled at once.
+    const dnd = b.c.id('wl_data_source');
+    b.c.request(b.manager, 'create_data_source', [dnd]);
+    b.c.request(b.device, 'start_drag', [dnd, b.win.surface, 0, 0]);
+    await tick();
+    assert.ok(b.c.events().some((e) => e.id === dnd && e.name === 'cancelled'));
+    // A source used again; finish on a selection's offer.
+    b.c.request(b.device, 'set_selection', [dnd, 0]);
+    await tick();
+    assert.deepEqual(b.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [b.device, 1]);
+    display.update(1, { focused: true });
+    await tick();
+    const [sel] = selections(a.c.events(), a.device);
+    assert.equal(sel, null);
+    const s2 = copy(a, [UTF8]);
+    await tick();
+    const [mine] = selections(a.c.events(), a.device);
+    a.c.request(mine!.offer, 'finish');
+    await tick();
+    assert.deepEqual(a.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [mine!.offer, 0]);
+    void s2;
+  });
+
+  it('does not hang on a client that goes midway, and lets go of every pipe', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await clipClient(host, 1, RED);
+    const b = await clipClient(host, 2, GREEN);
+    copy(b, [UTF8]);
+    await tick();
+    const read = display.readClipboard();
+    await tick();
+    b.c.conn.close();
+    assert.equal(await read, '', 'what it wrote: nothing');
+    await tick();
+    // Gone, so is its selection: a (with the keyboard now) hears of none.
+    assert.equal(display.windowList().length, 1);
+    assert.deepEqual(selections(a.c.events(), a.device).at(-1), null);
+    assert.equal(await display.readClipboard(), null);
+    // The host's text to a client that does not read: the display lets go of its end.
+    display.writeClipboard('unread');
+    await tick();
+    const [sel] = selections(a.c.events(), a.device);
+    const { read: r, write: w } = host.pipe();
+    host.release(r);
+    a.c.request(sel!.offer, 'receive', [UTF8, w], [w]);
+    for (let i = 0; i < 20 && host.pipes.size; i++) await tick();
+    assert.equal(host.pipes.size, 0, 'every end of every pipe let go');
+  });
+
+  it('on a page with the clipboard: a client\'s copy goes to the page as text, the page\'s paste becomes the selection before the keys that follow it', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await clipClient(host, 1, RED);
+    const p = attachPage(display, { width: 200, height: 200, scale: 1 }, true, null, true);
+    try {
+      const src = copy(a, ['text/html', UTF8]);
+      assert.equal(await answer(host, a, src, 'copied'), UTF8);
+      await until(() => p.toPage.some((m) => m.type === 'copy'), 'the copy on the page');
+      assert.deepEqual(p.toPage.find((m) => m.type === 'copy'), { type: 'copy', text: 'copied' });
+      a.c.events();
+      p.fromPage({ type: 'paste', text: 'pasted' });
+      p.fromPage({ type: 'input', events: [{ type: 'key', key: 'KeyV', pressed: true }] });
+      let ev: Event[] = [];
+      await until(() => (ev = ev.concat(a.c.events())).some((e) => e.name === 'key'), 'the key');
+      const at = ev.findIndex((e) => e.id === a.device && e.name === 'selection');
+      assert.ok(at >= 0 && at < ev.findIndex((e) => e.name === 'key'), 'the selection first, then the key');
+      assert.equal(await paste(host, a, selections(ev, a.device)[0]!.offer), 'pasted');
+    } finally {
+      p.close();
+      display.detach();
+    }
+    // Without the clipboard: no copy to the page (its source is not asked), no paste from it.
+    const q = attachPage(display, { width: 200, height: 200, scale: 1 }, true, null, false);
+    try {
+      const src = copy(a, [UTF8]);
+      q.fromPage({ type: 'paste', text: 'not taken' });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(!a.c.events().some((e) => e.id === src && e.name === 'send'));
+      assert.ok(!q.toPage.some((m) => m.type === 'copy'));
+      const read = display.readClipboard();
+      await answer(host, a, src, 'still mine');
+      assert.equal(await read, 'still mine');
+    } finally {
+      q.close();
+      display.detach();
+    }
   });
 });
 
