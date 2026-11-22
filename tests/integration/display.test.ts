@@ -2,13 +2,15 @@
 // demo's root filesystem: nothing before enable(); the socket and the variables after; windows(), pictures of the
 // output and of a window, input, two clients one above the other, a client that breaks the protocol, close(), a
 // client killed (its window goes, what it held is let go), frame callbacks at the frame rate, and an output with
-// a scale of 2.
+// a scale of 2. Then, in the same box, real client libraries (demo/apps, tools/toolchain/build-wayland.sh): a C
+// client on libwayland-client (the same window and input, with the modifiers, and a protocol error), and an SDL3
+// program drawn by SDL's software renderer, whose keys go through the keymap (libxkbcommon) into text.
 
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { bootH5Box, type H5Box, type Kernel } from '../../src/node/index.ts';
+import { bootH5Box, type DisplayInput, type H5Box, type Kernel } from '../../src/node/index.ts';
 import { decodePng, quadrant, WAYLAND_CLIENT_PY } from './display-cases.ts';
 import { APPS_DIR, hasApp, rootfsImage } from './helpers.ts';
 
@@ -32,9 +34,12 @@ async function startBox(logs: string[]): Promise<{ box: H5Box; kernel: Kernel }>
   return { box, kernel };
 }
 
-async function client(box: H5Box, args: string[]): Promise<Client> {
+/** The Python client (display-cases.ts). */
+const client = (box: H5Box, args: string[]): Promise<Client> => program(box, '/usr/bin/python3', ['/tmp/wl.py', ...args]);
+
+async function program(box: H5Box, path: string, args: string[]): Promise<Client> {
   let out = '';
-  const proc = box.run('/usr/bin/python3', ['/tmp/wl.py', ...args], {
+  const proc = box.run(path, args, {
     onStdout: (d) => (out += decoder.decode(d)),
     onStderr: (d) => (out += decoder.decode(d)),
   });
@@ -193,6 +198,86 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.ok(ms >= 850 && ms < 3000, `10 frame callbacks took ${ms} ms`);
     await c.kill();
     await c.exit;
+  });
+
+  // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
+  const key = (name: string, pressed: boolean): DisplayInput => ({ type: 'key', key: name, pressed });
+  const gone = async (pid: number): Promise<void> => {
+    for (let i = 0; i < 100 && (await box.display.windows()).some((w) => w.pid === pid); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(!(await box.display.windows()).some((w) => w.pid === pid), `the window of process ${pid} is gone`);
+  };
+
+  it('a client on libwayland-client (C): its window and pixels, input with the modifiers it changes, close', { skip: hasApp('wl-client') ? false : 'needs wl-client in demo/apps (tools/toolchain/build-wayland.sh)' }, async () => {
+    const c = await program(box, '/usr/bin/wl-client', ['libwayland', 'org.example.c', '120', '80', 'ff00ff']);
+    await c.until(/^mapped$/m);
+    // The keymap read through a private mapping of the sealed file (as toolkits read it), then the repeat rate.
+    assert.match(c.out, /^keymap 1 \d+ xkb_keymap\nrepeat 25 600\n/m);
+    const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+    assert.deepEqual([w.title, w.appId, w.width, w.height, w.focused], ['libwayland', 'org.example.c', 120, 80, true]);
+    showsWindow(decodePng(await box.display.screenshot({ window: w.id })), 0, 0, 120, 80, 'ff00ff');
+    showsWindow(decodePng(await box.display.screenshot()), w.x, w.y, 120, 80, 'ff00ff');
+    await box.display.input([
+      { type: 'pointer', x: w.x + 10, y: w.y + 20 },
+      { type: 'button', pressed: true },
+      { type: 'button', pressed: false },
+      { type: 'scroll', dy: -2 },
+      key('ShiftLeft', true), key('KeyA', true), key('KeyA', false), key('ShiftLeft', false),
+      key('CapsLock', true), key('CapsLock', false), key('CapsLock', true), key('CapsLock', false),
+    ]);
+    await c.until(/key 58 0\nmodifiers 0 0 0 0\n/);
+    assert.match(c.out.slice(c.out.indexOf('mapped\n')), new RegExp([
+      'pointer enter 10.0 20.0', 'button 272 1', 'button 272 0', 'discrete 0 -2', 'axis 0 -20.0',
+      'key 42 1', 'modifiers 1 0 0 0', 'key 30 1', 'key 30 0', 'key 42 0', 'modifiers 0 0 0 0',
+      'key 58 1', 'modifiers 2 0 2 0', 'key 58 0', 'modifiers 0 0 2 0', 'key 58 1', 'modifiers 2 0 2 0', 'key 58 0', 'modifiers 0 0 0 0', '',
+    ].join('\n').replaceAll('.', '\\.')));
+    await box.display.close(w.id);
+    assert.equal(await c.exit, 0);
+    assert.match(c.out, /close\n$/);
+    await gone(c.pid);
+  });
+
+  it('a libwayland client that breaks the protocol gets the error, as libwayland reports it', { skip: hasApp('wl-client') ? false : 'needs wl-client in demo/apps' }, async () => {
+    const c = await program(box, '/usr/bin/wl-client', ['bad', 'org.example.bad', '40', '40', 'ffffff', '--bad']);
+    assert.equal(await c.exit, 1);
+    assert.match(c.out, /^wl_surface#\d+: error 0: invalid scale 0$/m);
+    assert.match(c.out, /^error wl_surface \d+ 0$/m);
+    await gone(c.pid);
+  });
+
+  it('an SDL3 program (Wayland driver, software renderer): its frame, input through libxkbcommon, Shift and text, close', { skip: hasApp('sdl3-demo') ? false : 'needs sdl3-demo in demo/apps (tools/toolchain/build-wayland.sh)' }, async () => {
+    const t0 = performance.now();
+    const c = await program(box, '/usr/bin/sdl3-demo', ['160', '120', '00ffff']);
+    await c.until(/^presented 160 120$/m);
+    const firstFrame = Math.round(performance.now() - t0);
+    assert.match(c.out, /^driver wayland renderer software$/m);
+    const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+    assert.deepEqual([w.title, w.appId, w.width, w.height, w.focused], ['sdl3-demo', 'org.h5box.sdl3-demo', 160, 120, true]);
+    showsWindow(decodePng(await box.display.screenshot({ window: w.id })), 0, 0, 160, 120, '00ffff');
+    await box.display.input([
+      { type: 'pointer', x: w.x + 40, y: w.y + 30 },
+      { type: 'button', pressed: true },
+      { type: 'button', pressed: false },
+      { type: 'scroll', dy: 1 },
+      key('KeyA', true), key('KeyA', false),
+      key('ShiftLeft', true), key('KeyA', true), key('KeyA', false), key('Digit1', true), key('Digit1', false), key('ShiftLeft', false),
+    ]);
+    await c.until(/key up Left Shift Left Shift 0000\n/);
+    const tail = c.out.slice(c.out.indexOf('focus 1\n'));
+    assert.match(tail, /motion 40\.0 30\.0\nbutton 1 1 40\.0 30\.0\nbutton 1 0 40\.0 30\.0\nwheel 0\.0 -1\.0\n/);
+    // Key codes through the keymap (libxkbcommon), text with and without Shift; mods 0001 is SDL_KMOD_LSHIFT.
+    assert.match(tail, /key down A A 0000\ntext a\nkey up A A 0000\nkey down Left Shift Left Shift 0001\nkey down A A 0001\ntext A\nkey up A A 0001\nkey down 1 1 0001\ntext !\nkey up 1 1 0001\n/);
+    await box.display.close(w.id);
+    assert.equal(await c.exit, 0);
+    assert.match(c.out, /quit\n$/);
+    await gone(c.pid);
+    console.log(`  sdl3-demo: first frame ${firstFrame} ms after start`);
+  });
+
+  it('left nothing behind: no window, sockets and file counts as before, no complaint in the kernel\'s log', async () => {
+    assert.deepEqual(await box.display.windows(), []);
+    for (let i = 0; i < 100 && JSON.stringify(counts()) !== JSON.stringify(base); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(counts(), base);
+    assert.deepEqual(logs.filter((l) => /\[(warn|error)\]|unimplemented/.test(l)), []);
   });
 });
 
