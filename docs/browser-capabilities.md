@@ -154,8 +154,8 @@ frame 一栏没测成，原因没查。
 ## G. 指针锁、全屏、手柄（前两项做，手柄后做）
 
 - 核实：指针锁三家桌面都有；`unadjustedMovement` C88、F152、S18.4（BCD，外部报告说 Safari 没有，不对），但 BCD 注明 Chromium 在
-  Linux 上不支持，实测三家在 Linux 的无头里都以 `NotSupportedError` 拒绝（只有 Chromium 有 BCD 的 Linux 注记，另两家可能出自无头），所以要先试带选项、失败再不带。全屏 C71、F64、S16.4
-  （iPhone 没有）。
+  Linux 上不支持，实测三家在 Linux 的无头里都以 `NotSupportedError` 拒绝（只有 Chromium 有 BCD 的 Linux 注记，另两家可能出自
+  无头），所以要先试带选项、失败再不带。全屏 C71、F64、S16.4（iPhone 没有）。
 - frame（核实，Chromium 与 WebKit 实测）：现在的属性下全屏被权限策略拦、指针锁被沙箱拦（display.md 也写了“没有指针锁与全屏”）；加
   `allow-pointer-lock` 与 `allow="fullscreen"` 后都成功。Firefox 的 frame 没测成（见实测）。
 - 怎么接：合成器加 `zwp_relative_pointer_manager_v1` 与 `zwp_pointer_constraints_v1`（SDL3 会找，display.md），页面在点击时锁指针、
@@ -218,8 +218,9 @@ frame 一栏没测成，原因没查。
 ## L. Wasm 的编译选项
 
 - 支持（核实，BCD，与外部报告一致）：SIMD C91 F89 S16.4；extended-const C114 F112 S17.4；tail-call C112 F121 S18.2；exnref
-  C137 F131 S18.4。另：relaxed-SIMD F146 起有（实测 F155 与 Linux 的 WebKit 26.6 都有），
-  toolchain.md“Firefox 和 WebKit 没有”要改；Safari 27.3 起有 relaxed-SIMD、多内存与 memory64（BCD，27.3 还是测试版）。JSPI 三家当前稳定版都有了（C137、F153、S27），与“等 Wasm 栈切换”的旧决定有关，另议。
+  C137 F131 S18.4。另：relaxed-SIMD F146 起有（实测 F155 与 Linux 的 WebKit 26.6 都有），Safari 27.3 起有 relaxed-SIMD、
+  多内存与 memory64（BCD，27.3 还是测试版）。JSPI 三家当前稳定版都有了（C137、F153、S27），与“同线程内核等 Wasm 栈切换”的
+  旧决定有关，另议。
 - Binaryen 132（核实，`asyncify` 实测加源码）：`try_table` 在 Asyncify 的 Flatten 里 `WASM_UNREACHABLE`（`Flatten.cpp:231`），进程中止；
   `return_call` 遇上 `Fatal() << "tail calls not yet supported in asyncify"`（`Asyncify.cpp:636`）。外部报告说 tail-call 有专门处理、
   可实测后开，不对：我们的程序都过 Asyncify，开 `-mtail-call` 就过不了 prepare-wasm。旧的 `try`/`catch`、extended-const 的全局初值、

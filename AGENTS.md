@@ -169,6 +169,7 @@ flowchart TB
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
 - `docs/display.md`：显示（图形界面一期）：`box.display` 的用法、窗口管理、页面上的屏幕、默认外壳、剪贴板、键盘、协议、安全、数字。
+- `docs/browser-capabilities.md`：浏览器轻量能力（编译缓存、存储、输入法、键鼠全屏、剪贴板、声音、外设、Wasm 选项）的核实、实测与取舍
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。

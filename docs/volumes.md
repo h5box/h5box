@@ -98,6 +98,8 @@ Node 下的存放实现是 `hostDirVolumeStore(dir)`（`src/node/volume-store.ts
   有卷挂着时它等内核对关停的应答（内核先落盘再停），至多 10 秒，到时仍没答就照旧结束 Worker，并以 `warn` 记一条日志
   （`box.onLog` 收得到，控制台也有）；没有卷时同以前，发出关停后 300 ms 结束。
 - 自动的那次不报结果：要知道存上没有，嵌入方自己 `await box.sync()`，失败时 `volumeStatus().error` 说原因（如配额满）。
+- **存放处会被浏览器清掉**：IndexedDB 的存放处在嵌入方页面的源上，磁盘紧张时（Safari 还有七天没有交互）可能被清；要免清由嵌入方
+  在自己页面上调 `navigator.storage.persist()`（Firefox 会弹窗），h5box 不替它调，见 [browser-capabilities.md](browser-capabilities.md) 的 B。
 
 ### 卷里再挂目录
 
