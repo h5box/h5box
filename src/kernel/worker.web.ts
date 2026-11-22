@@ -191,6 +191,8 @@ function boot(msg: BootMessage): void {
       importScripts(displayUrl);
       return (self as unknown as { h5boxDisplay: Awaited<ReturnType<NonNullable<Platform['loadDisplay']>>> }).h5boxDisplay;
     };
+    // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
+    platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
     const pageFetch = new PageFetch((event) => post({ type: 'event', event }));
     const kernel = new Kernel({
       platform,

@@ -88,6 +88,7 @@ import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
 // --- webcodecs (begin) ---
 import { installWebCodecs } from './webcodecs.ts';
 // --- webcodecs (end) ---
+import { installGpu, type Gpu } from './gpu.ts';
 // --- limits (begin) ---
 import { CpuAccounting } from './acct.ts';
 import { Limits, type BoxLimits, type Grant, type GroupLimits, type ResourceGroup } from './limits.ts';
@@ -311,6 +312,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly stats: KernelStats | null = null;
   /** The audit record, when KernelOptions.audit is on. */
   readonly audit: Audit | null = null;
+  /** Processes' GPU workers (gpu.ts), where the host has them. */
+  readonly gpu: Gpu | null;
   // --- limits (begin) ---
   readonly limits: Limits;
   /** CPU time (acct.ts). */
@@ -390,6 +393,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- webcodecs (begin) ---
     installWebCodecs(this);
     // --- webcodecs (end) ---
+    this.gpu = installGpu(this);
     // --- dynamic loading (begin) ---
     this.forkHooks.push((parent, child) => this.libraries.fork(parent.proc, child.proc));
     this.exitHooks.push((proc) => this.libraries.release(proc));
@@ -957,6 +961,8 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     // --- dynamic loading (begin) ---
     this.libraries.release(proc);
     // --- dynamic loading (end) ---
+    // The old image's GPU worker goes with it (its memory, held until the worker lets go, does not go back to the pool before).
+    this.gpu?.release(proc);
     const name = argv[0] ?? image.path;
     proc.comm = name.slice(name.lastIndexOf('/') + 1).slice(0, 15);
     this.audit?.exec(proc);

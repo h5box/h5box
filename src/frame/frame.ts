@@ -30,6 +30,7 @@ import { portalPolicyError } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import type { Screen } from '../display/page.ts';
+import type { GpuStart } from '../gpu/protocol.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
@@ -38,6 +39,7 @@ const serviceWorkerUrl = new URL('portal.sw.js', location.href).href;
 const liteWorkerUrl = new URL('lite.worker.js', location.href).href;
 const screenUrl = new URL('screen.js', location.href).href;
 const painterUrl = new URL('display.worker.js', location.href).href;
+const gpuUrl = new URL('gpu.worker.js', location.href).href;
 
 async function download(url: string): Promise<string> {
   const res = await fetch(url);
@@ -118,6 +120,12 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
   const worker = startWorker(kernelUrl, kernelSource, 'h5box-kernel');
   const link = new WorkerLink(worker, null, () => worker.terminate());
   link.ready.catch(() => {}); // the embedder hears of it
+  // GPU workers for the processes that draw with OpenGL ES (src/gpu): from blob: URLs, as the others.
+  link.onGpu = (port) =>
+    void download(gpuUrl).then(
+      (source) => startWorker(gpuUrl, source, 'h5box-gpu').postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]),
+      (err) => console.error(`[h5box] the GPU worker (gpu.worker.js) could not be loaded: ${err}`),
+    );
   const tell = (reply: FrameReply): void => control.postMessage(reply);
   worker.onerror = (ev: ErrorEvent) => {
     link.fail(ev.message);

@@ -61,6 +61,11 @@ export interface Platform {
   // --- snapshots (end) ---
   /** Loads the display's module (src/display) when the embedder first enables it (kernel/display.ts); without it, no display. */
   loadDisplay?(): Promise<typeof import('../display/index.ts')>;
+  /**
+   * Asks the page (or the frame's document) for a GPU worker for a process that uses OpenGL ES, to be given `port`,
+   * the kernel's way to it (kernel/gpu.ts, src/gpu); hosts without WebGL leave it out (no /dev/gpu).
+   */
+  requestGpu?(port: MessagePort): void;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

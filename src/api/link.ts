@@ -177,7 +177,12 @@ export type FromKernelWorker =
   | { type: 'boot-error'; error: SerializedError }
   | { type: 'result'; id: number; result?: unknown; error?: SerializedError }
   | { type: 'event'; event: ServiceEvent }
-  | { type: 'pong' };
+  | { type: 'pong' }
+  /**
+   * To the document that started the kernel's worker (the page, or a frame's document): start a GPU worker for a
+   * process (gpu.worker.js, src/gpu) and give it `port`, the kernel's way to it (kernel/gpu.ts).
+   */
+  | { type: 'gpu'; port: MessagePort };
 
 /** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
 export interface KernelPort {
@@ -229,6 +234,8 @@ export class WorkerLink implements KernelLink {
   lite: LiteInfo | null = null;
   /** Called when the worker answers a ping (PingMessage): a box in a frame watches it (api/frame.ts watchFrame). */
   onPong: (() => void) | null = null;
+  /** Starts a GPU worker for the kernel, with its port (FromKernelWorker 'gpu'); without one, the kernel waits in vain and its process gets ENODEV. */
+  onGpu: ((port: MessagePort) => void) | null = null;
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is
@@ -263,6 +270,9 @@ export class WorkerLink implements KernelLink {
             break;
           case 'pong':
             this.onPong?.();
+            break;
+          case 'gpu':
+            this.onGpu?.(msg.port);
             break;
         }
       };

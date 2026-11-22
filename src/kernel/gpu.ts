@@ -1,0 +1,224 @@
+// /dev/gpu: a process's way to its GPU worker (docs/gui.md 二期, src/gpu). The worker is the page's (or the frame
+// document's): the kernel asks for one through the platform (Platform.requestGpu), with a port it keeps, and
+// hands it the process's memory and, as its threads give them, their rings. Which process a worker serves is
+// fixed when it starts: a child that inherits the descriptor (fork) gets one of its own when it asks; exec and
+// exit end it. Until the worker says it no longer touches the memory, the memory is held (Mm.hold): no other
+// process gets it from the pool.
+
+import { O_RDWR, S_IFCHR } from '../shared/abi.ts';
+import type { KValue } from '../shared/codec.ts';
+import { E, KError } from '../shared/errno.ts';
+import { GPU_IOC_CONNECT, GPU_IOC_RING, type FromGpu, type ToGpu } from '../gpu/protocol.ts';
+import { HEADER_BYTES, loseRing, MAGIC, RING_MAGIC, RING_VERSION, SIZE, validSize, VERSION } from '../gpu/ring.ts';
+import { makedev } from './devices.ts';
+import { File } from './fs/file.ts';
+import type { Kernel } from './kernel.ts';
+import type { Process, Task } from './task.ts';
+
+export const DEV_GPU = makedev(10, 242);
+/** How long a worker may take to start (it is loaded, and makes a WebGL context to see it can). */
+const START_MS = 10_000;
+/** Rings a process may have (one a thread). */
+const MAX_RINGS = 256;
+
+/** A process's GPU worker, as the kernel talks to it. */
+export class GpuSession {
+  readonly id: number;
+  readonly proc: Process;
+  private readonly memory: WebAssembly.Memory;
+  private readonly port: MessagePort;
+  private readonly rings: number[] = [];
+  /** Lets the memory go back to the pool (Mm.hold), once the worker is done with it. */
+  private unhold: (() => void) | null;
+  readonly started: Promise<void>;
+  /** It started (the worker has WebGL); or it said there is none here (`unsupported`). */
+  ready = false;
+  unsupported = false;
+  private closed = false;
+  private captures = new Map<number, (r: { width: number; height: number; rgba: Uint8Array } | null) => void>();
+  private nextCapture = 1;
+  private readonly log: (message: string) => void;
+
+  constructor(id: number, proc: Process, port: MessagePort, native: boolean, log: (message: string) => void) {
+    this.id = id;
+    this.proc = proc;
+    this.memory = proc.memory!;
+    this.port = port;
+    this.log = log;
+    this.unhold = proc.mm!.hold();
+    this.started = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new KError(E.NODEV, `gpu: the GPU worker did not start within ${START_MS / 1000} s`)), START_MS);
+      port.onmessage = (ev: MessageEvent<FromGpu>) => {
+        const m = ev.data;
+        if (m.type === 'ready') {
+          clearTimeout(timer);
+          this.ready = true;
+          resolve();
+        } else if (m.type === 'unsupported') {
+          clearTimeout(timer);
+          // It kept nothing of the process's.
+          this.unsupported = true;
+          this.unhold?.();
+          this.unhold = null;
+          reject(new KError(E.NODEV, `gpu: ${m.reason}`));
+        } else this.heard(m);
+      };
+    });
+    // Not started: closed (a worker that never answered may still have the memory: it stays held).
+    this.started.catch(() => this.close());
+    this.post({ type: 'start', memory: this.memory, native });
+  }
+
+  private post(m: ToGpu, transfer: Transferable[] = []): void {
+    if (!this.closed || m.type === 'close') this.port.postMessage(m, transfer);
+  }
+
+  private heard(m: FromGpu): void {
+    if (m.type === 'ring-error') this.log(`gpu: process ${this.proc.pid}'s ring at ${m.base} was given up: ${m.message}`);
+    else if (m.type === 'captured') {
+      const done = this.captures.get(m.id);
+      this.captures.delete(m.id);
+      done?.(m.rgba ? { width: m.width, height: m.height, rgba: m.rgba } : null);
+    } else if (m.type === 'closed') {
+      this.unhold?.();
+      this.unhold = null;
+      this.port.close();
+    }
+  }
+
+  /** The ring at `base` of the process's memory is a thread's: checked, then the worker's to read. */
+  ring(base: number): void {
+    const buffer = this.memory.buffer;
+    const i32 = new Int32Array(buffer);
+    if (!Number.isInteger(base) || base < 0 || base % HEADER_BYTES || base + HEADER_BYTES > buffer.byteLength) throw new KError(E.FAULT, `gpu: no ring at ${base}`);
+    const h = base >>> 2;
+    const size = i32[h + SIZE] >>> 0;
+    if (i32[h + MAGIC] !== RING_MAGIC || i32[h + VERSION] !== RING_VERSION) throw new KError(E.INVAL, `gpu: the ring at ${base} is not one of version ${RING_VERSION}`);
+    if (!validSize(size) || base + HEADER_BYTES + size > buffer.byteLength) throw new KError(E.FAULT, `gpu: the ring at ${base} of ${size} bytes is not in the memory`);
+    if (this.rings.includes(base)) return;
+    if (this.rings.length >= MAX_RINGS) throw new KError(E.NOSPC, `gpu: more than ${MAX_RINGS} rings`);
+    this.rings.push(base);
+    this.post({ type: 'ring', base });
+  }
+
+  /** For the display: window surface `key`'s canvas on the page (null: none). */
+  canvas(key: number, canvas: OffscreenCanvas | null): void {
+    this.post({ type: 'canvas', key, canvas }, canvas ? [canvas] : []);
+  }
+
+  /** For the display: window surface `key`'s next frame, RGBA; null if it is gone or none comes within `ms`. */
+  capture(key: number, ms: number): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
+    if (this.closed) return Promise.resolve(null);
+    const id = this.nextCapture++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.captures.delete(id);
+        resolve(null);
+      }, ms);
+      this.captures.set(id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      this.post({ type: 'capture', id, key });
+    });
+  }
+
+  /** The process exec'd or exited: its waits on the rings end, the worker lets go (and then the memory goes back). */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const base of this.rings) loseRing(this.memory.buffer, base);
+    for (const done of this.captures.values()) done(null);
+    this.captures.clear();
+    this.post({ type: 'close' });
+  }
+}
+
+/** The kernel's GPU sessions: one a process, while its image lasts. */
+export class Gpu {
+  private readonly k: Kernel;
+  private readonly request: (port: MessagePort) => void;
+  private readonly sessions = new Map<Process, GpuSession>();
+  private next = 1;
+  /** Set once a worker said there is no WebGL here: later processes are told at once. */
+  private unsupported: KError | null = null;
+
+  constructor(k: Kernel, request: (port: MessagePort) => void) {
+    this.k = k;
+    this.request = request;
+  }
+
+  /** `proc`'s session, started if it has none. */
+  async connect(proc: Process): Promise<GpuSession> {
+    if (this.unsupported) throw this.unsupported;
+    if (!proc.memory || !(proc.memory.buffer instanceof SharedArrayBuffer) || !proc.mm) throw new KError(E.NODEV, 'gpu: the process has no shared memory');
+    let s = this.sessions.get(proc);
+    if (!s) {
+      const ch = new MessageChannel();
+      s = new GpuSession(this.next++, proc, ch.port1, this.k.platform.nativeWaitAsync?.() ?? true, (m) => this.k.platform.log('warn', m));
+      this.sessions.set(proc, s);
+      this.request(ch.port2);
+      const started = s;
+      s.started.catch((err: KError) => {
+        if (this.sessions.get(proc) === started) this.sessions.delete(proc);
+        if (started.unsupported) this.unsupported = err;
+      });
+    }
+    await s.started;
+    return s;
+  }
+
+  /** The session of process `pid`, if it has one that started. */
+  of(pid: number): GpuSession | null {
+    for (const [p, s] of this.sessions) if (p.pid === pid && s.ready) return s;
+    return null;
+  }
+
+  /** `proc`'s image ends (exec, exit): so does its session. */
+  release(proc: Process): void {
+    const s = this.sessions.get(proc);
+    if (!s) return;
+    this.sessions.delete(proc);
+    s.close();
+  }
+}
+
+/** An open /dev/gpu: ioctls for the process that makes them. */
+class GpuFile extends File {
+  private readonly gpu: Gpu;
+  constructor(gpu: Gpu) {
+    super(O_RDWR);
+    this.gpu = gpu;
+  }
+
+  async ioctl(task: Task | null, request: number, arg: KValue): Promise<KValue> {
+    if (!task) throw new KError(E.NOTTY);
+    switch (request) {
+      case GPU_IOC_CONNECT:
+        await this.gpu.connect(task.proc);
+        return 0;
+      case GPU_IOC_RING: {
+        const s = await this.gpu.connect(task.proc);
+        s.ring(Number(arg) >>> 0);
+        return 0;
+      }
+      default:
+        throw new KError(E.NOTTY);
+    }
+  }
+
+  protected anonName(): string {
+    return 'gpu';
+  }
+}
+
+/** Makes /dev/gpu where the host can start GPU workers (a browser page); returns the sessions. */
+export function installGpu(k: Kernel): Gpu | null {
+  const request = k.platform.requestGpu;
+  if (!request) return null;
+  const gpu = new Gpu(k, request);
+  k.devfs.root.mknod('gpu', S_IFCHR | 0o666, DEV_GPU, k.hostCred);
+  k.devices.set(DEV_GPU, () => new GpuFile(gpu));
+  k.exitHooks.push((proc) => gpu.release(proc));
+  return gpu;
+}

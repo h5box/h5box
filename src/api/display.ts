@@ -2,8 +2,9 @@
 
 import type { DisplayInfo, DisplayOptions, InputEvent, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
+import type { GpuStart } from '../gpu/protocol.ts';
 import { E } from '../shared/errno.ts';
-import { H5BoxError, type KernelLink } from './link.ts';
+import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
 
@@ -23,11 +24,20 @@ function apiError(err: unknown): unknown {
 
 /**
  * The display on this page: screen.js (the page's side, src/display/page.ts) is loaded from `base`, where h5box's
- * scripts are, when first attached, and starts its painter from display.worker.js there.
+ * scripts are, when first attached, and starts its painter from display.worker.js there. The kernel's processes
+ * that draw with OpenGL ES get their GPU workers (gpu.worker.js there, src/gpu) from this page too, attached or not.
  */
-export function pageScreens(link: KernelLink, base: URL): ScreenHost {
+export function pageScreens(link: WorkerLink, base: URL): ScreenHost {
   let screen: Screen | null = null;
   let busy = false;
+  const gpus = new Set<Worker>();
+  link.onGpu = (port) => {
+    const worker = new Worker(new URL('gpu.worker.js', base), { name: 'h5box-gpu' });
+    gpus.add(worker);
+    // It says when it is done (its process went), or it could not start (the kernel then gives the process ENODEV).
+    worker.onmessage = worker.onerror = () => gpus.delete(worker);
+    worker.postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]);
+  };
   return {
     async attach(container, options) {
       if (screen || busy) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
@@ -52,6 +62,8 @@ export function pageScreens(link: KernelLink, base: URL): ScreenHost {
     remove() {
       screen?.remove();
       screen = null;
+      for (const w of gpus) w.terminate();
+      gpus.clear();
     },
   };
 }
