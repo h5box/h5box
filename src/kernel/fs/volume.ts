@@ -14,7 +14,9 @@
 // name of a dirty node; every name of a node with several of them, if one is
 // written; the directories on the way, kept (`k`). A file whose contents are
 // still those of a layer (its source is that layer's loader) is written as a
-// reference to it (`b`), whatever its name or attributes now. Then, off the
+// reference to it (`b`), whatever its name or attributes now; one changed
+// since in some blocks (MemFile.changes), as those blocks and references to
+// the rest (`x`). Then, off the
 // thread's back: encode, put the layer, read it back by its digest, check that
 // the manifest is still the one this mount wrote last (else another box writes
 // the store: this one stops writing it), put the new manifest. Only then is
@@ -32,7 +34,7 @@ import type { VolumeStore } from '../../shared/volume-store.ts';
 import type { Kernel } from '../kernel.ts';
 import { mountBusy } from '../sys/mount.ts';
 import { BlobSource, encodeImage, openImage, type ContentPiece, type ImageEntry, type ImageReader, type OpenedImage } from './image.ts';
-import { byName, checkExtents, contentPiece, imageContent, imageLoader, layEntries, nodeEntry, plainEntry } from './imagefs.ts';
+import { byName, checkExtents, contentPiece, imageExtents, imageLoader, layEntries, nodeEntry, plainEntry, type Extent } from './imagefs.ts';
 import type { Inode } from './inode.ts';
 import { MemDir, MemFile, MemFs, MemNode, MemSymlink, type FileContent, type FsHost } from './memfs.ts';
 import type { Mount } from './vfs.ts';
@@ -82,9 +84,13 @@ const RETRY_MS = 5000;
 const MAX_LAYERS = 24;
 /** Garbage over half of the contents stored makes the next commit write the whole tree, once they are this many bytes. */
 const MERGE_FLOOR = 16 << 20;
+/** A file changed is written in blocks of this many bytes, those changed; the rest refers to where it was (MemFs.changeBlock). */
+const BLOCK = 64 << 10;
 
 const MANIFEST = 'manifest';
 const LAYER = 'layer-';
+/** The manifest's version: 2 since files may be written in parts (ImageEntry.x); 1 is read. */
+const VERSION = 2;
 
 interface LayerRecord {
   name: string;
@@ -96,10 +102,42 @@ interface LayerRecord {
 }
 
 interface Manifest {
-  version: 1;
+  version: 1 | 2;
   gen: number;
   writer: string;
   layers: LayerRecord[];
+}
+
+/** Contents as a commit has them: bytes in a layer, or bytes it writes. */
+type Part = Extent | { bytes: ContentPiece; size: number };
+
+/** An entry as a commit makes it: a file's contents are parts, wherever they are (place() puts them in the layer). */
+type Draft = Omit<ImageEntry, 'c' | 'o' | 'b' | 'x'> & { c?: Draft[]; p?: Part[] };
+
+/** Where a part went: into the layer written (`b` undefined), or nowhere, being in lower[b]. */
+interface Placed {
+  b?: number;
+  offset: number;
+  size: number;
+}
+
+/** A file whose contents a commit writes (some of them): its entry, and what it noted of its changes before (MemFile.track). */
+interface Written {
+  file: MemFile;
+  entry: Draft;
+  was: ReturnType<MemFile['track']>;
+}
+
+/** A commit in the store: its layer, what it went over, where the parts went, and files whose contents moved into it. */
+interface Landed {
+  reader: ImageReader;
+  lower: ImageReader[];
+  mark: object;
+  written: Written[];
+  at: Map<Draft, Placed[]>;
+  copied: Map<string, number>;
+  merged: Set<ImageReader>;
+  moving: Map<unknown, MemFile[]>;
 }
 
 interface Place {
@@ -172,7 +210,7 @@ function checkManifest(raw: unknown, key: string): Manifest {
   const bad = (what: string) => new KError(E.IO, `volume "${key}": the manifest is not valid: ${what}`);
   const m = raw as Manifest;
   if (!m || typeof m !== 'object' || Array.isArray(m)) throw bad('not an object');
-  if (m.version !== 1) throw bad(`version ${JSON.stringify(m.version)}`);
+  if (m.version !== 1 && m.version !== VERSION) throw bad(`version ${JSON.stringify(m.version)}`);
   if (!isUint(m.gen)) throw bad('gen');
   if (typeof m.writer !== 'string' || m.writer === '') throw bad('writer');
   if (!Array.isArray(m.layers)) throw bad('layers');
@@ -213,6 +251,7 @@ class VolumeFs extends MemFs {
   constructor(host: FsHost) {
     super(host, 'volume');
     this.chargeImages = true;
+    this.changeBlock = BLOCK;
   }
 
   release(): void {
@@ -284,6 +323,8 @@ export class Volume {
   private mount: Mount | null = null;
   /** The manifest as this mount read or last wrote it; null while the store has none. */
   private manifest: Manifest | null = null;
+  /** What reads each layer of the manifest, by id. */
+  private readonly readers = new Map<string, ImageReader>();
   /** Committed: the entries of each directory, the places of each node. */
   private seen = new WeakMap<MemDir, Map<string, Inode>>();
   private places = new WeakMap<Inode, Place[]>();
@@ -380,7 +421,10 @@ export class Volume {
       opened.push(o);
       belows.push(below);
     }
-    for (const [i, o] of opened.entries()) layEntries(this.fs, this.fs.root, o.root, { reader: o.reader, below: belows[i], own: true });
+    for (const [i, o] of opened.entries()) {
+      layEntries(this.fs, this.fs.root, o.root, { reader: o.reader, below: belows[i], own: true });
+      this.readers.set(o.reader.id, o.reader);
+    }
     this.manifest = manifest;
     // Committed: the tree as laid; every file refers to a layer.
     const files = new Set<Inode>();
@@ -490,16 +534,24 @@ export class Volume {
     let contents = 0;
     for (const l of layers) contents += l.size;
     const merge = layers.length >= MAX_LAYERS || (contents > MERGE_FLOOR && contents - this.live > contents / 2);
+    const mark = {};
+    const written: Written[] = [];
     const frozen: MemFile[] = [];
     try {
       const change = merge ? this.planAll() : this.planChanges(batch);
       if (change.plan.how === 'keep' && change.plan.c!.size === 0) {
-        this.adopt(change, null, []);
+        this.adopt(change, null);
         return;
       }
-      const { root, pieces, written } = this.serialize(change, frozen);
+      const draft = this.serialize(change, mark, written, frozen);
+      const kept = merge ? [] : layers;
+      const lower = kept.map((l) => this.readers.get(l.id)!);
+      const merged = new Set(layers.slice(kept.length).map((l) => this.readers.get(l.id)!));
+      // Taken now, as the tree is: files changed while the layer is written keep what they changed from in `moving`.
+      const moving = this.moving(merged);
+      const { root, pieces, at, copied } = place(draft, lower, [...moving.keys()].flatMap((from) => imageExtents(from)!));
       const out = await encodeImage(root, pieces, {
-        lower: merge ? [] : layers.map((l) => ({ id: l.id, sha256: l.sha256 })),
+        lower: kept.map((l) => ({ id: l.id, sha256: l.sha256 })),
         compress: this.compress,
         pack: this.kernel.platform.packChunk,
       });
@@ -511,16 +563,17 @@ export class Volume {
       const opened = await openImage(new BlobSource(blob), { sha256: out.sha256 });
       const gen = await this.checkWriter(name);
       const record: LayerRecord = { name, id: out.id, sha256: out.sha256, stored: blob.size, size: out.size };
-      const next: Manifest = { version: 1, gen: gen + 1, writer: this.writer, layers: merge ? [record] : [...layers, record] };
+      const next: Manifest = { version: VERSION, gen: gen + 1, writer: this.writer, layers: [...kept, record] };
       await this.store.put(MANIFEST, new Blob([JSON.stringify(next)], { type: 'application/json' }));
       this.manifest = next;
-      this.adopt(change, opened.reader, written);
-      if (merge) {
-        const old = layers.map((l) => l.name);
+      this.adopt(change, { reader: opened.reader, lower, mark, written, at, copied, merged, moving });
+      if (merged.size > 0) {
+        const old = layers.slice(kept.length).map((l) => l.name);
         await this.store.delete(old).catch((err) => this.warn(`could not remove the ${old.length} layers merged: ${detail(err)}`));
       }
     } catch (err) {
-      // Not committed: it all goes in the next one.
+      // Not committed: it all goes in the next one, the changes of files as noted before.
+      for (const w of written) w.file.untrack(mark, w.was);
       this.firstDirty = this.dirty.size > 0 ? Math.min(first, this.firstDirty) : first;
       for (const inode of batch) this.dirty.add(inode);
       if (!this.stopped) {
@@ -562,8 +615,12 @@ export class Volume {
     throw new KError(E.BUSY, this.error);
   }
 
-  /** The commit is in the store: it is what is committed now; files written and unchanged since read their contents from `reader`. */
-  private adopt(change: Change, reader: ImageReader | null, written: [MemFile, FileContent, number][]): void {
+  /**
+   * The commit is in the store (`landed`; null: there was nothing to write): it is what is committed now. Files
+   * written read their contents from the layer, unless they changed since (then they changed since it); so do
+   * those whose contents moved into it from the layers merged.
+   */
+  private adopt(change: Change, landed: Landed | null): void {
     if (change.merge) {
       this.seen = new WeakMap();
       this.places = new WeakMap();
@@ -572,14 +629,27 @@ export class Volume {
     }
     for (const [dir, entries] of change.seen) this.commitDir(dir, entries);
     for (const f of change.gone) this.unit(f, 0);
-    for (const [f, c, offset] of written) {
-      this.unit(f, c.size);
-      const now = f.peek();
-      if (c.size > 0 && now.data === c.data && now.size === c.size && now.source === c.source) f.markSource(imageLoader(reader!, offset, c.size));
+    if (landed) {
+      const { reader, lower, mark, at, copied, merged } = landed;
+      for (const { file, entry } of landed.written) {
+        this.unit(file, entry.s!);
+        file.moveSource(mark, imageLoader(at.get(entry)!.map(({ b, offset, size }) => ({ reader: b === undefined ? reader : lower[b], offset, size }))));
+      }
+      for (const [from, files] of landed.moving) {
+        const parts = imageExtents(from)!;
+        const to = imageLoader(parts.map((e) => (merged.has(e.reader) ? { reader, offset: copied.get(extentKey(e))!, size: e.size } : e)));
+        for (const f of files) {
+          f.moveSource(from, to);
+          // Written whole, the layer holds what every file refers to.
+          if (change.merge) this.unit(f, parts.reduce((sum, e) => sum + e.size, 0));
+        }
+      }
+      for (const r of merged) this.readers.delete(r.id);
+      this.readers.set(reader.id, reader);
+      this.committedAt = this.kernel.clock.now();
     }
     this.error = null;
     this.notBefore = 0;
-    if (reader) this.committedAt = this.kernel.clock.now();
   }
 
   /** The whole tree, written as the only layer. */
@@ -690,45 +760,97 @@ export class Volume {
     return { plan: top, seen, gone, merge: false };
   }
 
-  /** The layer's tree and content stream; files whose contents are written are frozen into `frozen`. */
-  private serialize(change: Change, frozen: MemFile[]): { root: ImageEntry; pieces: ContentPiece[]; written: [MemFile, FileContent, number][] } {
-    const lower = new Map(change.merge ? [] : (this.manifest?.layers ?? []).map((l, i) => [l.id, i]));
+  /**
+   * The layer's tree, files' contents as parts: those stored and unchanged refer to where they are; of the
+   * others, what changed is written (`written`), and changes from now on are noted against `mark`.
+   */
+  private serialize(change: Change, mark: object, written: Written[], frozen: MemFile[]): Draft {
     const keys = new Map<Inode, number>();
-    const pieces: ContentPiece[] = [];
-    const written: [MemFile, FileContent, number][] = [];
-    let size = 0;
     const each = (inode: Inode, e: ImageEntry): void => {
       if (!(inode instanceof MemFile)) return;
+      const entry = e as Draft;
       const now = inode.peek();
-      e.s = now.size;
-      const at = imageContent(now.source);
-      const b = at ? lower.get(at.id) : undefined;
-      if (b !== undefined) {
-        e.b = b;
-        e.o = at!.offset;
+      entry.s = now.size;
+      const stored = this.stored(now.source);
+      if (stored) {
+        entry.p = [...stored];
         return;
       }
-      // Shared until the commit is done: a change meanwhile copies the file first (MemFile.freeze).
-      const c = inode.freeze();
-      frozen.push(inode);
-      e.o = size;
-      size += c.size;
-      pieces.push(contentPiece(c));
-      written.push([inode, c, e.o]);
+      entry.p = this.parts(inode, now, frozen);
+      written.push({ file: inode, entry, was: inode.track(mark) });
     };
-    const emit = (name: string, p: Plan | null): ImageEntry | null => {
-      if (p === null) return { n: name, w: 1 } as ImageEntry;
+    const emit = (name: string, p: Plan | null): Draft | null => {
+      if (p === null) return { n: name, w: 1 } as Draft;
       if (p.how === 'whole') {
-        const e = plainEntry(name, p.inode, keys, each);
+        const e = plainEntry(name, p.inode, keys, each) as Draft | null;
         if (e && p.q) e.q = 1;
         return e;
       }
-      const e = nodeEntry(name, p.inode)!;
+      const e = nodeEntry(name, p.inode)! as Draft;
       if (p.how === 'keep') e.k = 1;
       e.c = [...p.c!].sort(byName).flatMap(([n, child]) => emit(n, child) ?? []);
       return e;
     };
-    return { root: emit('', change.plan)!, pieces, written };
+    return emit('', change.plan)!;
+  }
+
+  /** Where contents are in this volume's layers, if a loader of them is what they are (else null). */
+  private stored(source: unknown): readonly Extent[] | null {
+    const parts = imageExtents(source);
+    return parts?.every((e) => this.readers.get(e.reader.id) === e.reader) ? parts : null;
+  }
+
+  /**
+   * What a commit writes of `file`'s contents (`now`): the blocks changed since they were stored, the rest
+   * referring to where it is; else all of it, the file frozen into `frozen` until the commit is done (a change
+   * meanwhile copies it first: MemFile.freeze).
+   */
+  private parts(file: MemFile, now: FileContent, frozen: MemFile[]): Part[] {
+    const changed = file.changes();
+    const base = changed && this.stored(changed.since);
+    const block = this.fs.changeBlock;
+    const count = Math.ceil(now.size / block);
+    let some = false;
+    for (let b = 0; base && !some && b < count; b++) some = !changed!.blocks.has(b);
+    if (some && now.data) {
+      const out: Part[] = [];
+      for (let b = 0; b < count; ) {
+        const fresh = changed!.blocks.has(b);
+        let end = b + 1;
+        while (end < count && changed!.blocks.has(end) === fresh) end++;
+        const from = b * block;
+        const to = Math.min(now.size, end * block);
+        if (fresh) out.push({ bytes: now.data.slice(from, to), size: to - from });
+        else out.push(...within(base!, from, to));
+        b = end;
+      }
+      return out;
+    }
+    const c = file.freeze();
+    frozen.push(file);
+    return c.size > 0 ? [{ bytes: contentPiece(c), size: c.size }] : [];
+  }
+
+  /** Files whose contents, or what they changed from, are in the layers `merged`, by that loader: they move into the layer written. */
+  private moving(merged: Set<ImageReader>): Map<unknown, MemFile[]> {
+    const out = new Map<unknown, MemFile[]>();
+    const add = (from: unknown, file: MemFile): void => {
+      if (!imageExtents(from)?.some((e) => merged.has(e.reader))) return;
+      const files = out.get(from);
+      if (files) files.push(file);
+      else out.set(from, [file]);
+    };
+    const walk = (dir: MemDir): void => {
+      for (const child of dir.entries.values()) {
+        if (child instanceof MemDir) walk(child);
+        else if (child instanceof MemFile) {
+          add(child.peek().source, child);
+          add(child.changes()?.since, child);
+        }
+      }
+    };
+    if (merged.size > 0) walk(this.fs.root);
+    return out;
   }
 
   // --- unmounting ----------------------------------------------------------------------------
@@ -766,6 +888,72 @@ export class Volume {
       this.ended.resolve();
     })());
   }
+}
+
+/** The extents of bytes [from, to) of what `parts` hold, one after the other. */
+function within(parts: readonly Extent[], from: number, to: number): Extent[] {
+  const out: Extent[] = [];
+  let at = 0;
+  for (const p of parts) {
+    const lo = Math.max(from, at);
+    const hi = Math.min(to, at + p.size);
+    if (lo < hi) out.push({ reader: p.reader, offset: p.offset + lo - at, size: hi - lo });
+    at += p.size;
+  }
+  return out;
+}
+
+const extentKey = (e: Extent): string => `${e.reader.id}:${e.offset}:${e.size}`;
+
+/**
+ * The layer of `root` over the layers `lower`: its index tree and content stream, which holds the parts
+ * written and copies (one each) of those in no layer of `lower` (merged), `keep` among them. `at`: where each
+ * file's parts went, adjacent ones joined; `copied`: where those copied went, by extentKey().
+ */
+function place(root: Draft, lower: ImageReader[], keep: readonly Extent[]): { root: ImageEntry; pieces: ContentPiece[]; at: Map<Draft, Placed[]>; copied: Map<string, number> } {
+  const index = new Map(lower.map((r, i) => [r, i]));
+  const pieces: ContentPiece[] = [];
+  const at = new Map<Draft, Placed[]>();
+  const copied = new Map<string, number>();
+  let size = 0;
+  const append = (piece: ContentPiece, n: number): number => {
+    pieces.push(piece);
+    size += n;
+    return size - n;
+  };
+  const put = (part: Part): Placed => {
+    if ('bytes' in part) return { offset: append(part.bytes, part.size), size: part.size };
+    const b = index.get(part.reader);
+    if (b !== undefined) return { b, offset: part.offset, size: part.size };
+    const key = extentKey(part);
+    let offset = copied.get(key);
+    if (offset === undefined) copied.set(key, (offset = append(() => part.reader.read(part.offset, part.size), part.size)));
+    return { offset, size: part.size };
+  };
+  const convert = (d: Draft): ImageEntry => {
+    const { c, p, ...e } = d;
+    const out = e as ImageEntry;
+    if (c) out.c = c.map(convert);
+    if (p) {
+      const parts: Placed[] = [];
+      for (const part of p) {
+        const next = put(part);
+        const last = parts.at(-1);
+        if (last && last.b === next.b && last.offset + last.size === next.offset) last.size += next.size;
+        else parts.push(next);
+      }
+      at.set(d, parts);
+      if (parts.length > 1) out.x = parts.map(({ b, offset, size }) => (b === undefined ? [size, offset] : [size, offset, b]));
+      else {
+        out.o = parts[0]?.offset ?? 0;
+        if (parts[0]?.b !== undefined) out.b = parts[0].b;
+      }
+    }
+    return out;
+  };
+  const tree = convert(root);
+  for (const part of keep) put(part);
+  return { root: tree, pieces, at, copied };
 }
 
 /** Copies what `from` holds into `to` (a volume's root), its attributes too: an image's files keep their loaders. */

@@ -100,8 +100,15 @@ const origins = new WeakMap<Inode, Origin>();
 /** Directories kept in memory under storages, saved by mounted layers, by absolute path: until a storage takes them. */
 const savedLocal = new WeakMap<Kernel, Map<string, { entry: ImageEntry; reader: ImageReader }>>();
 
-/** Where the contents a loader of an image reads are: the image and the offset in its content stream. */
-const contentOf = new WeakMap<object, { id: string; offset: number }>();
+/** Bytes of an image's content stream: `size` of them at `offset`. */
+export interface Extent {
+  reader: ImageReader;
+  offset: number;
+  size: number;
+}
+
+/** Where the contents a loader of an image reads are: in order, in one image or several. */
+const contentOf = new WeakMap<object, readonly Extent[]>();
 
 /** What an image is mounted from: a URL, a Blob, or its bytes. */
 export type ImageSource = string | Uint8Array | Blob;
@@ -148,8 +155,14 @@ export function baseOrigin(inode: Inode, dir: Inode, name: string): Readonly<Ori
   return o?.base && isImagePlaced(inode, dir, name) ? o : null;
 }
 
-/** Where the contents a loader reads are in a mounted image, if it is an image's loader. */
+/** Where the contents a loader reads are in a mounted image, if it is an image's loader that reads one extent. */
 export function imageContent(source: unknown): { id: string; offset: number } | null {
+  const parts = imageExtents(source);
+  return parts?.length === 1 ? { id: parts[0].reader.id, offset: parts[0].offset } : null;
+}
+
+/** Where the contents a loader reads are, in order, if it is an image's loader (imageLoader()). */
+export function imageExtents(source: unknown): readonly Extent[] | null {
   return (typeof source === 'function' && contentOf.get(source)) || null;
 }
 
@@ -241,7 +254,8 @@ export async function mountImage(kernel: Kernel, image: ImageSource, options: Mo
 /** A layer's files whose contents are in an image below must lie within it: checked before anything changes. */
 export function checkExtents(root: ImageEntry, below: ImageReader[]): void {
   const walk = (e: ImageEntry): void => {
-    if (e.b !== undefined && e.o! + e.s! > below[e.b].size) throw new KError(E.INVAL, `not a valid h5img image: bad extent of ${e.n}`);
+    const outside = e.b !== undefined ? e.o! + e.s! > below[e.b].size : e.x?.some((p) => p.length === 3 && p[1] + p[0] > below[p[2]].size);
+    if (outside) throw new KError(E.INVAL, `not a valid h5img image: bad extent of ${e.n}`);
     for (const c of e.c ?? []) walk(c);
   };
   walk(root);
@@ -287,11 +301,29 @@ export interface Laying {
   linked?(inode: Inode, dir: MemDir, name: string): void;
 }
 
-/** A loader of contents at `offset` of an image's content stream, which imageContent() knows. */
-export function imageLoader(reader: ImageReader, offset: number, size: number): LazyContent {
-  const loader: LazyContent = () => reader.read(offset, size);
-  contentOf.set(loader, { id: reader.id, offset });
+/** A loader of contents in `parts` of images' content streams, one after the other, which imageExtents() knows. */
+export function imageLoader(parts: readonly Extent[]): LazyContent {
+  const loader: LazyContent =
+    parts.length === 1
+      ? () => parts[0].reader.read(parts[0].offset, parts[0].size)
+      : async () => {
+          const out = new Uint8Array(parts.reduce((sum, p) => sum + p.size, 0));
+          let at = 0;
+          for (const p of parts) {
+            out.set(await p.reader.read(p.offset, p.size), at);
+            at += p.size;
+          }
+          return out;
+        };
+  contentOf.set(loader, parts);
   return loader;
+}
+
+/** A file entry's contents (`s` and `o`, `b` or `x`) as extents of `reader`, the image of the entry, and `below`, those it goes over. */
+export function entryExtents(e: ImageEntry, reader: ImageReader, below: ImageReader[] | null): Extent[] {
+  const at = (b: number | undefined): ImageReader => (b === undefined ? reader : below![b]);
+  if (e.x) return e.x.map(([size, offset, b]) => ({ reader: at(b), offset, size }));
+  return e.s! > 0 ? [{ reader: at(e.b), offset: e.o!, size: e.s! }] : [];
 }
 
 /**
@@ -374,7 +406,7 @@ export function layEntries(fs: MemFs, top: MemDir, root: ImageEntry, laying: Lay
         case S_IFREG: {
           const file = new MemFile(fs, e.m);
           const size = e.s!;
-          if (size > 0) file.setLazy(size, (source = imageLoader(e.b !== undefined ? below![e.b] : reader, e.o!, size)));
+          if (size > 0) file.setLazy(size, (source = imageLoader(entryExtents(e, reader, below))));
           inode = file;
           break;
         }

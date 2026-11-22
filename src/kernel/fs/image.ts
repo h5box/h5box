@@ -38,7 +38,8 @@
 // path goes), a directory may be opaque (`q`: it replaces the one below
 // instead of merging with it) or be there only for what it holds (`k`: the
 // one below keeps its attributes), and a file's contents may be in an image
-// below (`b`: its index in `lower`; `o` is then the offset in that image).
+// below (`b`: its index in `lower`; `o` is then the offset in that image), or
+// in parts, one after the other (`x`), each in this layer or in one below.
 // A layer may also carry, in `local`, directories that were kept in the
 // box's memory under a mounted storage (LocalDirs, extfs.ts), by the path
 // they had in the box: plain trees, their contents in the same stream, put
@@ -117,6 +118,11 @@ export interface ImageEntry {
   k?: 1;
   /** Regular files: the contents are in `lower[b]`, at offset `o` of its content stream. */
   b?: number;
+  /**
+   * Regular files, instead of `o` and `b`: the contents in parts, in order, each `[length, offset]` in this
+   * layer's content stream or `[length, offset, b]` in `lower[b]`'s; their lengths add up to `s`.
+   */
+  x?: ([number, number] | [number, number, number])[];
 }
 
 export interface ImageIndex {
@@ -303,7 +309,26 @@ function checkIndex(raw: unknown, dataLength: number, version: number): ImageInd
         break;
       }
       case S_IFREG:
-        if (e.b !== undefined) {
+        if (e.x !== undefined) {
+          // Parts below are checked against those images when the layer is mounted, as `b` is.
+          const ok =
+            !plain &&
+            e.o === undefined &&
+            e.b === undefined &&
+            isUint(e.s) &&
+            Array.isArray(e.x) &&
+            e.x.length > 0 &&
+            e.x.every(
+              (p) =>
+                Array.isArray(p) &&
+                isUint(p[0]) &&
+                p[0] > 0 &&
+                isUint(p[1]) &&
+                (p.length === 2 ? p[1] + p[0] <= size : p.length === 3 && isUint(p[2]) && p[2] < lower.length),
+            ) &&
+            e.x.reduce((sum, p) => sum + p[0], 0) === e.s;
+          if (!ok) throw corrupt(`bad extent of ${e.n}`);
+        } else if (e.b !== undefined) {
           // The extent is checked against the lower image when the layer is mounted.
           if (plain || !isUint(e.b) || e.b >= lower.length || !isUint(e.s) || !isUint(e.o)) throw corrupt(`bad extent of ${e.n}`);
         } else if (!isUint(e.s) || !isUint(e.o) || e.o + e.s > size) throw corrupt(`bad extent of ${e.n}`);

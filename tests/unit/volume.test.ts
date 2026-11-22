@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import * as A from '../../src/shared/abi.ts';
+import type { File } from '../../src/kernel/fs/file.ts';
 import { decodeHeader } from '../../src/kernel/fs/image.ts';
 import type { Inode } from '../../src/kernel/fs/inode.ts';
 import { MemDir, MemFile, MemSymlink } from '../../src/kernel/fs/memfs.ts';
@@ -61,7 +62,7 @@ class MemoryStore implements VolumeStore {
   clone(): MemoryStore {
     return new MemoryStore(new Map(this.blobs));
   }
-  async manifest(): Promise<{ gen: number; writer: string; layers: { name: string; sha256: string; size: number; stored: number }[] }> {
+  async manifest(): Promise<{ version: number; gen: number; writer: string; layers: { name: string; sha256: string; size: number; stored: number }[] }> {
     return JSON.parse(await this.blobs.get('manifest')!.text());
   }
 }
@@ -238,9 +239,9 @@ async function change(k: Kernel, steps: number): Promise<void> {
     const inner = dirs.slice(1);
     const dir = pick(dirs);
     const into = (name: string): string => `${dir}/${name}`;
-    const op = Math.floor(random() * 18);
+    const op = Math.floor(random() * 20);
     try {
-      if (op === 0) k.writeFile(into(fresh()), random() < 0.05 ? noise(300_000) : bytes(Math.floor(random() * 3000), i));
+      if (op === 0) k.writeFile(into(fresh()), random() < 0.1 ? noise(300_000) : bytes(Math.floor(random() * 3000), i));
       else if (op === 1 && files.length) {
         const f = await vfs.open(ctx, cred, root, pick(files), A.O_WRONLY | A.O_APPEND, 0, null);
         f.ref();
@@ -288,6 +289,16 @@ async function change(k: Kernel, steps: number): Promise<void> {
           k.writeFile(d, bytes(50, i));
         }
       } else if (op === 17 && files.length > 1) vfs.rename(ctx, cred, root, pick(files), root, pick(files), A.RENAME_EXCHANGE, null);
+      else if (op === 18 && files.length) {
+        // Anywhere in it, past its end at times (a hole before what is written).
+        const f = await vfs.open(ctx, cred, root, pick(files), A.O_RDWR, 0, null);
+        f.ref();
+        await f.pwriteAsync(noise(1 + Math.floor(random() * 5000)), Math.floor(random() * (f.inode!.size + 100_000)));
+        f.unref();
+      } else if (op === 19 && files.length) {
+        const f = vfs.resolveInode(ctx, root, pick(files), true, null);
+        await vfs.truncate(f, cred, Math.floor(random() * (f.size * 1.5 + 70_000)));
+      }
     } catch (err) {
       // EEXIST, ENOTEMPTY and the like: the model only cares about what happened.
       if (!(err as { errno?: number }).errno) throw err;
@@ -436,6 +447,64 @@ describe('volumes', () => {
     });
   });
 
+  it('writes the blocks of a stored file that changed and refers to the rest: a block, two, an append, a truncation, a hole', async () => {
+    seed = 31;
+    const store = new MemoryStore();
+    const k = kernel();
+    const v = await mount(k, store);
+    const MiB = 1 << 20;
+    const block = 64 << 10;
+    k.writeFile('/vol/big.bin', noise(4 * MiB));
+    k.writeFile('/vol/small', 'small\n');
+    await v.flush();
+    const stored = async () => (await store.manifest()).layers.reduce((sum, l) => sum + l.size, 0);
+    const vfs = k.vfs;
+    for (const [label, edit, most] of [
+      ['10 bytes in one block', (f: File) => f.pwriteAsync(bytes(10, 1), MiB + 5), block],
+      ['10 bytes across two', (f: File) => f.pwriteAsync(bytes(10, 2), 2 * MiB - 3), 2 * block],
+      ['100 bytes appended', (f: File) => f.pwriteAsync(bytes(100, 3), 4 * MiB), 100],
+      ['truncated within a block', (f: File) => f.truncate(3 * MiB + 1000), 1000],
+      ['written past the end', (f: File) => f.pwriteAsync(bytes(10, 4), 5 * MiB), 2 * MiB + 10],
+    ] as const) {
+      const before = await stored();
+      const f = await vfs.open(k.hostCtx, k.hostCred, vfs.root, '/vol/big.bin', A.O_RDWR, 0, null);
+      f.ref();
+      await edit(f);
+      f.unref();
+      await v.flush();
+      const grew = (await stored()) - before;
+      assert.ok(grew > 0 && grew <= most, `${label}: the layers grew by ${grew} bytes`);
+      await check(store, await listing(v.fs.root), label);
+    }
+    // Written whole again: no reference to what it was.
+    k.writeFile('/vol/big.bin', bytes(3 * block + 1, 5));
+    await v.flush();
+    await check(store, await listing(v.fs.root), 'written whole');
+    await tidy(store, 'written whole');
+  });
+
+  it('mounts a volume of manifest version 1, written before files were in parts, and goes on in version 2', async () => {
+    const fixture = JSON.parse(fs.readFileSync(new URL('./volume-v1.json', import.meta.url), 'utf8')) as Record<string, string>;
+    const store = new MemoryStore(new Map(Object.entries(fixture).map(([n, data]) => [n, new Blob([Buffer.from(data, 'base64')])])));
+    assert.equal((await store.manifest()).version, 1);
+    const k = kernel();
+    const v = await mount(k, store);
+    const read = async (p: string) => text(await k.readFile(`/vol/${p}`));
+    assert.deepEqual(await k.readFile('/vol/sub/moved.bin'), bytes(300_000, 7));
+    assert.deepEqual([await read('a.txt'), file(v, '/vol/a.txt').mode & 0o777], ['alpha\n', 0o640]);
+    assert.deepEqual([await read('sub/b2.txt'), file(v, '/vol/sub/b.txt'), file(v, '/vol/sub/b.txt').nlink], ['beta\n', file(v, '/vol/sub/b2.txt'), 2]);
+    assert.deepEqual([k.vfs.resolveInode(k.hostCtx, k.vfs.root, '/vol/sub/sh', false, null).readlink(null), await read('c.txt')], ['../a.txt', 'gamma\n']);
+    assert.deepEqual([...v.fs.root.entries.keys()].sort(), ['a.txt', 'c.txt', 'sub']);
+    const f = await k.vfs.open(k.hostCtx, k.hostCred, k.vfs.root, '/vol/sub/moved.bin', A.O_RDWR, 0, null);
+    f.ref();
+    await f.pwriteAsync(bytes(10, 9), 100_000);
+    f.unref();
+    await v.flush();
+    assert.equal((await store.manifest()).version, 2);
+    await check(store, await listing(v.fs.root), 'committed over the layers of version 1');
+    await tidy(store, 'committed over the layers of version 1');
+  });
+
   it('merges when the layers reach 24, or when most of what is stored is garbage: one layer, the old ones gone, the same tree', async () => {
     seed = 9;
     const store = new MemoryStore();
@@ -568,7 +637,7 @@ describe('volumes', () => {
     await damaged(async (s) => void s.blobs.set(l2.name, new Blob([await s.blobs.get(l2.name)!.slice(0, 100).arrayBuffer()])), new RegExp(`: EIO: volume "damaged": ${l2.name} has 100 bytes, the manifest says ${l2.stored}$`));
     await damaged(async (s) => void s.blobs.set('manifest', new Blob(['{ not json'])), /: EIO: volume "damaged": the manifest is not JSON$/);
     await damaged(rewrite((m) => ({ ...m, gen: -1 })), /: EIO: volume "damaged": the manifest is not valid: gen$/);
-    await damaged(rewrite((m) => ({ ...m, version: 2 })), /the manifest is not valid: version 2$/);
+    await damaged(rewrite((m) => ({ ...m, version: 3 })), /the manifest is not valid: version 3$/);
     await damaged(rewrite((m) => ({ ...m, layers: [m.layers[0], { ...m.layers[1], name: 'layer-x' }] })), /the manifest is not valid: layer 1$/);
     await damaged(rewrite((m) => ({ ...m, layers: [m.layers[1]] })), new RegExp(`${l2.name} goes over ${l1.name.slice(6)}, which is not a layer before it$`));
     // A byte of a layer's contents: found when it is read (a mount reads the indexes only).

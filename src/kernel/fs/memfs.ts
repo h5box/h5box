@@ -79,6 +79,12 @@ export class MemFs extends SuperBlock {
    */
   chargeImages = false;
   /**
+   * Files note which blocks of this many bytes changed since their contents
+   * were those of a loader (MemFile.changes): a volume writes only those
+   * (volume.ts). 0: not noted.
+   */
+  changeBlock = 0;
+  /**
    * Nodes charged to the filesystem (files, directories, symbolic links,
    * device nodes, FIFOs, sockets; a node with several names once): its root
    * and those made in it (MemDir.create, mkdir, mknod, symlink), not an
@@ -391,6 +397,9 @@ export class MemFile extends Inode {
   private loading: Promise<void> | null = null;
   /** What the contents are, unchanged (a loader, or a mark the kernel set): forgotten at the first change. */
   private source: unknown = null;
+  /** Where blocks are noted (MemFs.changeBlock): what the contents were (a loader, a mark), and the blocks changed since. */
+  private since: unknown = null;
+  private blocks: Set<number> | null = null;
   /**
    * A snapshot holds `data` too (snapshot.ts): it is copied before it is
    * changed, and what the file lets go of stays charged, as the snapshots'.
@@ -414,6 +423,7 @@ export class MemFile extends Inode {
     this.len = size;
     this.lazy = loader;
     this.source = loader;
+    this.since = this.blocks = null;
     this.shared = false;
   }
 
@@ -424,7 +434,41 @@ export class MemFile extends Inode {
    */
   markSource(source: unknown): void {
     this.source = source;
+    this.since = this.blocks = null;
     if (this.lazy && !this.loading && typeof source === 'function') this.lazy = source as LazyContent;
+  }
+
+  /** The blocks (MemFs.changeBlock) changed since the contents were `since`, if they are noted. */
+  changes(): { since: unknown; blocks: ReadonlySet<number> } | null {
+    return this.blocks && { since: this.since, blocks: this.blocks };
+  }
+
+  /**
+   * Notes changes from now on against `mark`, which stands for the contents as they are (what a volume's
+   * commit writes, until moveSource() says where they are). Returns what was noted before, for untrack().
+   */
+  track(mark: object): { since: unknown; blocks: Set<number> | null } {
+    const was = { since: this.since, blocks: this.blocks };
+    this.since = mark;
+    this.blocks = new Set();
+    return was;
+  }
+
+  /** What `mark` stood for was not written after all: the changes are noted as they were before track(), and since. */
+  untrack(mark: object, was: { since: unknown; blocks: Set<number> | null }): void {
+    if (this.since !== mark) return;
+    this.since = was.blocks && was.since;
+    this.blocks = was.blocks && new Set([...was.blocks, ...this.blocks!]);
+  }
+
+  /**
+   * The contents `from` stood for (a mark of track(), a loader of contents that moved) are `to`'s: they are
+   * `to` from now on if they are unchanged since, else they changed since `to`.
+   */
+  moveSource(from: unknown, to: unknown): void {
+    if (this.since === from && this.blocks!.size === 0) this.markSource(to);
+    else if (this.since === from) this.since = to;
+    else if (this.source === from) this.markSource(to);
   }
 
   /** Whether the contents are still an image's, loaded or not: not charged, and to be had from the image again. */
@@ -465,6 +509,7 @@ export class MemFile extends Inode {
     }
     this.len = c.size;
     this.source = c.source;
+    this.since = this.blocks = null;
   }
 
   /** No snapshot holds the buffer any longer: changes need not copy it. */
@@ -496,7 +541,7 @@ export class MemFile extends Inode {
   setContents(bytes: Uint8Array): void {
     this.chargeTo(bytes.byteLength);
     this.lazy = null;
-    this.source = null;
+    this.source = this.since = this.blocks = null;
     this.shared = false;
     this.data = bytes;
     this.len = bytes.byteLength;
@@ -538,9 +583,24 @@ export class MemFile extends Inode {
     return this.data.subarray(pos, Math.min(this.len, pos + len));
   }
 
+  /**
+   * Bytes [from, to) are about to change: the contents are no longer those of their source. Where blocks are
+   * noted (MemFs.changeBlock), those of the range are, against the source if nothing was noted yet.
+   */
+  private changing(from: number, to: number): void {
+    const block = this.sb.changeBlock;
+    if (block > 0) {
+      if (!this.blocks && typeof this.source === 'function') {
+        this.since = this.source;
+        this.blocks = new Set();
+      }
+      for (let b = Math.floor(from / block); this.blocks && b * block < to; b++) this.blocks.add(b);
+    }
+    this.source = null;
+  }
+
   /** Makes room for `capacity` bytes in a buffer of the file's own (a snapshot's is copied first). */
   private reserve(capacity: number): void {
-    this.source = null;
     if (capacity <= this.data.byteLength && !this.shared) return;
     let cap = Math.max(256, this.shared ? this.len : this.data.byteLength);
     while (cap < capacity) cap = cap < 1 << 20 ? cap * 2 : Math.ceil(cap * 1.5);
@@ -582,6 +642,8 @@ export class MemFile extends Inode {
       }
       this.chargeTo(Math.max(end, this.len));
     }
+    // Past the end, what comes between is zeros, as new as what is written.
+    this.changing(Math.min(pos, this.len), end);
     this.reserve(end);
     this.data.set(bytes, pos);
     if (end > this.len) this.len = end;
@@ -597,11 +659,12 @@ export class MemFile extends Inode {
       if (size !== 0) throw new KError(E.IO, 'file contents not loaded');
       this.chargeTo(0);
       this.lazy = null;
-      this.source = null;
+      this.source = this.since = this.blocks = null;
       this.len = 0;
       this.data = EMPTY;
     } else if (size < this.len) {
       this.chargeTo(size);
+      this.changing(size, this.len);
       this.reserve(size);
       // Zero the tail so that growing the file again exposes zeros.
       this.data.fill(0, size, this.len);
@@ -609,6 +672,7 @@ export class MemFile extends Inode {
       if (size === 0) this.data = EMPTY;
     } else if (size > this.len) {
       this.chargeTo(size);
+      this.changing(this.len, size);
       this.reserve(size);
       this.len = size;
     }
