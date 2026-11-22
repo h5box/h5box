@@ -2,8 +2,9 @@
 
 > 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，见
 > [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
-> 两条桥怎么接、分几期。本机实测只有 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器），
-> GPU 一侧的性能在这里量不出来；Firefox、WebKit 的结论除注明出自规范或兼容数据的，都是**待实测**。
+> 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
+> WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
+> GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
 
 ## 结论与建议
 
@@ -24,7 +25,8 @@
 **最关键的依据**（细节与出处在后文各节）：
 
 - **进程 Worker 一阻塞就出不了帧**：实测 Chromium 153，进程式的 Worker 停在 `Atomics.wait` 里时，交给它的 OffscreenCanvas
-  （WebGL2 与 2D 都是）在页面上一直是空白，Worker 回到事件循环才出现；Chromium 里已没有 `OffscreenCanvas.commit()`。WebGPU 的
+  （WebGL2 与 2D 都是）在页面上一直是空白，Worker 回到事件循环才出现；Chromium 里已没有 `OffscreenCanvas.commit()`。WebKit 26.6
+  一样（2D），Firefox 155 照样出帧（2.3）。WebGPU 的
   `requestAdapter`、`mapAsync`、错误作用域都是 Promise，WebGL 的 fence 与查询按规范“不在当前帧内”就绪。要在进程 Worker 里
   直接调，只能靠 JSPI（Chrome 137、Firefox 153、Safari 27 起，2026-09 才三家齐）或全程序 Asyncify（本项目的数字：体积
   +25%–70%、慢 30%–76%）。命令环（推荐的做法）两样都不要：成批的命令在生产一侧每个 48–93 ns（JS 写；Wasm 会更少），端到端与直接调
@@ -45,6 +47,21 @@
 | 二 GLES → WebGL | GPU Worker 与命令环；EGL（Wayland、surfaceless、pbuffer）；SDL3 的 GL 渲染器、raylib、Dear ImGui、glmark2-es2-wayland 在窗口里跑 | 5–8 | WebGL 与 GLES 的差（第 3 节）；WebKit 的上传入口不收共享内存（多一次拷贝）；每个 Worker 4 个上下文 |
 | 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端 | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
 | 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`）、分数缩放、CJK 字体层、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
+
+**Firefox、WebKit 实测之后（2026-11-22，2.3）**，与上面的推荐有冲突的两处：
+
+- **WebKit（Playwright 的 26.6，Linux 构建）的专用 Worker 里没有 WebGL**：OffscreenCanvas 在 Worker 里 `getContext('webgl')`、
+  `'webgl2'` 都是 null（新建的、页面转过去的都是），2D 有；页面线程上的 WebGL 有，而且收共享内存上的视图。这与 ② 的“GPU Worker
+  持有 WebGL 上下文”冲突：在这个 WebKit 里 GLES 桥只能把 WebGL 放在文档的主线程上（页面，或 frame 模式下 frame 的文档），
+  或者在它上面不提供 GL。一期（只有 `wl_shm`，显示 Worker 用 2D 画）不受影响；二期开工前先在真的 Safari（macOS；兼容数据说
+  Safari 17 起有 OffscreenCanvas 的 WebGL）上确认这是不是只是 Linux 构建的缺口，再定 WebKit 上的退路。
+- **Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档**：嵌入页发给跨源 frame 的 OffscreenCanvas 被拒（控制台：
+  “Cannot post message containing a shared memory object to a cross-origin window.”），frame 发上来的 ImageBitmap 一个也没到（无声）。
+  frame 模式“每帧把 ImageBitmap 送回嵌入页”这条备选在 Firefox 上走不通，只剩取舍 4 的“屏幕放在 frame 的文档里”；WebKit 两个方向都行。
+
+其余不冲突：Firefox 里阻塞的 Worker 也出帧、没有每个 Worker 4 个上下文的上限、嵌套的 Worker 有 rAF；WebKit 与 Chromium 一样阻塞时
+不出帧、ImageBitmap 那条路出帧，嵌套的 Worker 有 rAF；三家都有 JSPI；没有 GPU 的 Linux 上 Firefox 155 与这个 WebKit 都拿不到 WebGPU
+的 adapter。决定线程布局的仍是 Chromium 的三条。
 
 **取舍**（2026-11-22 用户定：都按下面的做，暂定；未排期）：
 
@@ -141,9 +158,13 @@
 | 同上，调 `commit()` | 方法不存在 | 出现 |
 | 自建 OffscreenCanvas → `transferToImageBitmap()` → `postMessage` → 页面的 `bitmaprenderer` | **出现** | 出现 |
 
+另两种浏览器（工作站，2.3）：WebKit 26.6 与 Chromium 一样，转过来的 2D 画布阻塞时空白、回到事件循环后出现，送 ImageBitmap 的那条
+阻塞时也出现（它的 Worker 里没有 WebGL，只测了 2D）；Firefox 155 里转过来的 WebGL2、2D 在阻塞时就出现。所以要照顾到的仍是
+Chromium 与 WebKit 的行为。
+
 此外：WebGPU 的 `requestAdapter`、`requestDevice`、`mapAsync`、`onSubmittedWorkDone`、`popErrorScope`、`createRenderPipelineAsync`、
 `device.lost` 都是 Promise；WebGL 2 规范要求 fence 与查询的结果“不在发出它的那一帧内”就绪（§5 “Sync objects' results…”
-“Queries' results…”），`clientWaitSync` 的超时有上限；Chromium 里嵌套的 Worker 没有 `requestAnimationFrame`（E8）。
+“Queries' results…”），`clientWaitSync` 的超时有上限；Chromium 里嵌套的 Worker 没有 `requestAnimationFrame`（E8；Firefox、WebKit 有）。
 
 ### 2.2 三种做法
 
@@ -170,8 +191,9 @@
   （同 [WebCodecs 设备](architecture.md#webcodecs-设备) 把进程内存的视图交给宿主）。门铃与回答用同一块里的字（`Atomics.notify` /
   `waitAsync`，沿用 `shared/wait-async.ts` 的判据与内核的“空转一会儿再等”）。内存增长后 GPU Worker 重新取 `memory.buffer`。
 - **GL 的语义是“调用返回时数据已取走”**，所以异步的命令不能只带指针：≤ 64 KiB（阈值待定）拷进环；更大的（纹理、缓冲）发同步命令，
-  GPU Worker 用进程内存的视图直接调 `texImage2D`/`bufferData`/`writeBuffer`，进程等它回答。WebKit 的 WebGL 不收共享内存上的视图
-  （兼容数据），在那里由 GPU Worker 先拷进一块普通的 ArrayBuffer。
+  GPU Worker 用进程内存的视图直接调 `texImage2D`/`bufferData`/`writeBuffer`，进程等它回答。兼容数据说 WebKit 的 WebGL 不收共享
+  内存上的视图，要先拷进一块普通的 ArrayBuffer；Playwright 的 WebKit 26.6 在页面线程上实测是收的（E2），它的 Worker 里又没有
+  WebGL（见“结论与建议”），真 Safari 上再核对。
 - **少做同步**：仿 Chromium 的 GLES2 客户端与 Emscripten，在进程一侧缓存状态（绑定、视口、`glGet*` 的常量、uniform 位置在链接时
   一次取全），`glGetError` 默认同步（正确），可开“只报已知的”模式。
 - **GPU Worker 由页面建**（frame 模式由 frame 页面建），内核经页面要一个、再把进程内存与通道交过去：嵌套的 Worker 没有 rAF。
@@ -180,7 +202,9 @@
 - **进程的生与死**：`fork` 的子进程不继承上下文（Linux 上也不可用）；`execve`、退出、被杀时内核通知 GPU Worker 释放上下文与 canvas，
   Worker 回池子。
 
-### 2.3 实测（本机 Chromium 153；脚本不入库，见第 8 节）
+### 2.3 实测（Chromium 153、Firefox 155、WebKit 26.6；脚本不入库，见第 8 节）
+
+本机（4 核，Chromium 153）：
 
 | 项 | 数字 |
 | --- | --- |
@@ -192,20 +216,35 @@
 | E7 一帧 1920×1080 RGBA 从共享内存上屏（CPU 一侧） | 拷成普通数组 0.76 ms；拷贝 + `putImageData` 1.41 ms；`texSubImage2D` 直接读 1.21 ms，只传 1/8 的行 0.10 ms；`VideoFrame` + `drawImage` 18.8 ms（不用） |
 | E8 嵌套的 Worker（页面 → Worker → Worker） | `requestAnimationFrame` 抛 `NotSupportedError`；用定时器画的帧照常出；WebGPU 的 adapter 拿得到 |
 
-### 2.4 浏览器支持（截至 2026-11-21）
+工作站（WSL 里的 Docker，16 个线程，没有 GPU：Xvfb 加 Mesa 的 llvmpipe 软件 GL；Playwright 1.63 的三种浏览器，无头；两轮的范围，
+E5 各模式一轮）。WebKit 的 Worker 里没有 WebGL，标“2D”的是只用 2D 的变体，标“页面线程”的是同样的检查放在页面上跑：
+
+| 项 | Firefox 155 | WebKit 26.6（Linux） | Chromium 153（同环境对照） |
+| --- | --- | --- | --- |
+| E0 拿得到的上下文 | 页面与专用 Worker 里 2D、WebGL、WebGL2 都有；`webgpu` 上下文有，adapter 没有（开了开关也是“disabled by blocklist”） | 页面上都有；**专用 Worker 里只有 2D 与 `bitmaprenderer`，`webgl`、`webgl2` 为 null**（新建的与页面转过来的都是）；没有 `navigator.gpu` | 都有；adapter 是 SwiftShader（要开关） |
+| E1 阻塞的 Worker 出帧 | 转过来的 WebGL2、2D 阻塞时就出现；没有 `commit()` | 2D：转过来的阻塞时空白、回到事件循环后出现；送 ImageBitmap 阻塞时出现 | 同本机 |
+| E2 共享内存上的视图 | WebGL1/2 各入口都收；`new ImageData(共享)` 抛 TypeError；`VideoFrame` 收 | 页面线程：WebGL1/2 各入口都收（兼容数据说不收）；`ImageData` 抛 TypeError；`VideoFrame` 收 | 同本机 |
+| E3 JSPI | 有；普通导入 4.8–5.2 ns；挂起在已兑现的 Promise 3.9 µs，等下一个任务 7.2–7.5 µs，`setTimeout(0)` 4.13 ms；挂起中由 rAF 驱动 60 帧 995 ms | 有（Playwright 的 26.6 已带）；4.3–5.5 ns；0.55 µs；4.5–4.7 µs；4.05–4.08 ms；rAF 一项要 WebGL，没跑 | 5.9–6.5 ns；0.09–0.12 µs；2.6–2.7 µs；4.08 ms；975–985 ms；`requestAdapter`+`requestDevice` 3.7–3.9 ms，提交 + `mapAsync` 516–948 µs，`popErrorScope` 134–142 µs |
+| E4 命令环 | 直接调 `uniform4f` 64–80 ns；每批 100–1000 条时端到端 96–138 ns/条、生产方 81–114 ns/条，逐条 148–150 ns；同步往返：消费方忙等或先空转 50 µs 时中位 0.8 µs，直接睡下 31–41 µs；停 2 ms 后第一次中位 40–60 µs；`getError` 84–92 µs | 消费方拿不到 WebGL2，没跑 | 41–48 ns；44–61 ns/条，逐条 338–418 ns；0.7–0.9 µs，直接睡下 27–38 µs；45–60 µs；`getError` 120–123 µs |
+| E5 跨站 iframe | 嵌入页发给 frame 的 OffscreenCanvas 被拒（“Cannot post message containing a shared memory object to a cross-origin window.”），frame 发上来的 ImageBitmap 一个也没到；开 `fission.autostart` 一样 | 2D：转 OffscreenCanvas 画得出，送 ImageBitmap 5/5；两轮一样，不崩 | 同本机：无头 shell 都行；完整版加站点隔离转 OffscreenCanvas 后嵌入页崩溃（WebGL2 与 2D 都崩），送 ImageBitmap 5/5 |
+| E6 活着的 WebGL 上下文 | 一个 Worker 建 40 个都活，页面 40 个都活（没有每 Worker 4 个的上限；8 个 Worker 各 4 个共 32） | Worker 里 0；页面 16 | 每 Worker 4、页面 16、8 个 Worker 共 32 |
+| E7 一帧 1920×1080 上屏（CPU 一侧） | 拷贝 0.21–0.23 ms；拷贝 + `putImageData` 0.50–0.73 ms；`texSubImage2D` 直接读 5.7–6.2 ms，1/8 的行 0.97–0.99 ms；`VideoFrame` + `drawImage` 1.1–1.5 ms | 页面线程：0.13；2.55；0.13（`finish()` 看来没等上传完，只作参考），0.02；4.58 ms | 0.25–0.31；0.62–0.67；1.16–1.25，0.08–0.10；3.1–3.2 ms |
+| E8 嵌套的 Worker | 有 rAF，30 帧 488–496 ms；帧照常出 | 有 rAF（2D），30 帧 447 ms；帧照常出 | rAF 抛 `NotSupportedError`；定时器画的帧照常出；adapter 拿得到 |
+
+### 2.4 浏览器支持（截至 2026-11-21；“实测”的出自 2.3）
 
 | 能力 | Chrome | Firefox | Safari | 出处 |
 | --- | --- | --- | --- | --- |
 | OffscreenCanvas（2D） | 69 | 105 | 16.4 | [5] |
-| OffscreenCanvas 上的 WebGL/WebGL2 | 69 | 105 | 17 | [4] |
-| Worker 里的 rAF | 69（嵌套的不行） | 99 | 16.4 | [4] |
-| WebGL2 上传入口收共享内存 | 60 | 79 | 不收 | [4] |
-| WebGPU（主线程） | 113（Win/Mac/ChromeOS）；Linux 144 起 Intel Gen12+、147 起 NVIDIA 且 Wayland，其余要开关 | 141 Windows；145/147 macOS；Linux 只在 Nightly，预计 2026 年 | 26（macOS/iOS/iPadOS/visionOS 26） | [1] |
+| OffscreenCanvas 上的 WebGL/WebGL2 | 69 | 105 | 17；实测 WebKit 26.6（Linux）页面上有、专用 Worker 里没有 | [4] |
+| Worker 里的 rAF | 69（嵌套的不行） | 99（实测嵌套的也有） | 16.4（实测 WebKit 26.6 嵌套的也有） | [4] |
+| WebGL2 上传入口收共享内存 | 60 | 79（实测 155 收） | 不收；实测 WebKit 26.6（Linux）页面线程上收 | [4] |
+| WebGPU（主线程） | 113（Win/Mac/ChromeOS）；Linux 144 起 Intel Gen12+、147 起 NVIDIA 且 Wayland，其余要开关 | 141 Windows；145/147 macOS；Linux 只在 Nightly，预计 2026 年（实测 155 在没有 GPU 的 Linux 上开了开关也没有 adapter） | 26（macOS/iOS/iPadOS/visionOS 26）；实测 WebKit 26.6（Linux）没有 `navigator.gpu` | [1] |
 | Worker 里的 WebGPU、OffscreenCanvas 的 `webgpu` 上下文 | 同上（144 起含 Linux 的那部分） | 141，同上平台，Service Worker 除外 | 26 | [4] |
 | WebGPU 在 Worker 里同步映射 `mapSync()` | 145 起实验，要 `--enable-features=WebGPUMapSyncOnWorkers` | — | — | [10] |
-| JSPI | 137（2025-05-27） | 153（2026-07-21） | 27（2026-09-14） | [2][3] |
+| JSPI | 137（2025-05-27） | 153（2026-07-21） | 27（2026-09-14）；实测 WebKit 26.6（Linux）已有 | [2][3] |
 | `Atomics.waitAsync` | 90 | 145 | 16.4（本项目实测不可靠） | [4] |
-| 活着的 WebGL 上下文 | 页面 16、每专用 Worker 4（E6 实测；Android 8） | 每主体 300、总 1000 | 16 | [17] |
+| 活着的 WebGL 上下文 | 页面 16、每专用 Worker 4（E6 实测；Android 8） | 每主体 300、总 1000（实测一个 Worker、页面各 40 个都活） | 16（实测 WebKit 26.6 页面 16） | [17] |
 
 ## 3. OpenGL ES → WebGL
 
@@ -359,10 +398,18 @@ Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展
 `--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader` 一类开关；完整 Chromium 要 `--enable-unsafe-swiftshader` 才有 WebGL。
 E3、E4 各跑两轮，表里是范围；4 核上同时有三个忙等的线程，尾延迟不可信。
 
+Firefox 155、WebKit 26.6 与对照的 Chromium 153（2026-11-22）在工作站的 Playwright 镜像（`h5box-playwright:1.63-all`）里跑，同一个
+服务器与 Playwright 的三种 `launch`：容器里起 Xvfb，`LIBGL_ALWAYS_SOFTWARE=1` 让 Mesa 的 llvmpipe 给出 GL（不这样，无头的 Firefox
+拿不到 WebGL），浏览器的数据目录在内存盘上。Firefox 开 `webgl.force-enabled`，测 WebGPU 的页再开 `dom.webgpu.enabled`、
+`dom.webgpu.workers.enabled`、`gfx.webgpu.ignore-blocklist`，E5 的“完整版”在 Firefox 是 `fission.autostart`。WebKit 的 Worker 里
+没有 WebGL，为它补了只用 2D 的 E1、E5、E8，放在页面线程上跑的 E2、E7，和一页 E0（页面、页面上的 OffscreenCanvas、专用 Worker
+里各能拿到哪些上下文）；这几页三种浏览器都跑了。
+
 ## 9. 没查实与待实测
 
-- Firefox、WebKit 上的 E1–E8 全部待实测：阻塞的 Worker 能否经 ImageBitmap 出帧、每 Worker 的 WebGL 上下文上限、嵌套 Worker 的 rAF、
-  跨进程转 OffscreenCanvas、WebGPU 上传入口收不收共享内存（WebKit 的 WebGL 不收出自兼容数据，没实测）。
+- 真的 Safari（macOS）与移动版没测：WebKit 的 Worker 里没有 WebGL 是不是只是 Linux 构建的缺口，它的 WebGL 收不收共享内存上的视图
+  （兼容数据说不收，Linux 构建的页面线程上收）；WebKit 的 `finish()` 看来不等上传完（E7 的那两个数只作参考）。
+- WebGPU 在 Firefox、WebKit 上一项也没测成（没有 GPU 的 Linux 上都没有 adapter）。
 - 有 GPU 的机器上：命令环与直接调的差、整体比原生慢多少（3.4 的“1.5–3 倍”是估计）、ImageBitmap 跨进程送回嵌入页的每帧代价。
 - 体积的估计：显示 Worker、GPU Worker 的脚本、盒内 `libGLESv2`/`libEGL` 都是估计；Dawn wire 客户端编成 WALI 的大小没量；
   Dear ImGui 没有官方的网页示例可量（库本身四个源文件，估计几百 KB）；LVGL 只有它自己报的“典型界面 200–300 kB 闪存”。
