@@ -88,7 +88,7 @@ flowchart TB
   prog["程序代码：CJS、ESM、vm、Function、eval"] -- "编译前改写 await" --> ac["asynccontext.ts：当前帧"]
   ib --> ac
   loop -. "回调在注册时的帧里跑" .-> ac
-  ib --> msg["messaging.ts：每方向一个共享环；SAB、端口、大消息走宿主 MessagePort"]
+  ib --> msg["messaging.ts：每方向一个共享环加溢出区；SAB、端口与放不下的走宿主 MessagePort"]
   msg --> serdes["serdes.ts：V8 的值序列化格式（v8.serialize 也用它）"]
   msg -. "唤醒表：每线程一个字" .- loop
   kernel -- "relay：线程间转交 MessagePort / SAB" --> thread["另一个 worker 线程（同一进程）"]
@@ -144,8 +144,9 @@ flowchart TB
   内部状态放 WeakMap，不靠继承。
 - 监听宿主 MessagePort 用 Node 风格的 `on('message')`（有就用）：在本运行时替换全局后才加载的
   宿主 undici 会继承本运行时的 `Event`，宿主的 `dispatchEvent` 随即拒收。
-- 消息先走共享环（可被 `receiveMessageOnPort` 同步取到）；带 SAB、端口、Wasm 模块或超过环上限
-  （4 MiB）的走宿主端口，按每方向的序号与环里的消息合并；两端都在本线程时不经宿主，直接进对端
+- 消息先走共享环，环放不下的进它后面的溢出区（自上次取空起至多 4 MiB），两处都能被
+  `receiveMessageOnPort` 同步取到；带 SAB、端口、Wasm 模块或溢出区也满了的走宿主端口，要等收件线程
+  回到事件循环才到、其后的消息等它，按每方向的序号合并；两端都在本线程时不经宿主，直接进对端
   的队列。线程退出前要让父线程等到经宿主的消息到齐（`settled()`）。
 - 线程间的东西只经内核转交（`ScriptContext.post` → relay），只发给同一进程的线程。
   发件线程结束后，它之前发出的照样转交；新线程起动之前收到的广播不当起动消息、也不收（它还没有通道）。
