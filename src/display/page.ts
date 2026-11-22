@@ -60,7 +60,11 @@ const failure = (errno: number, message: string): Error => Object.assign(new Err
 /** The scale for `devicePixelRatio`: rounded, 1 to 4. */
 const scaleFor = (ratio: number): number => Math.min(4, Math.max(1, Math.round(ratio || 1)));
 
-/** A key that pastes (Ctrl+V, Cmd+V, Shift+Insert): the browser fires `paste` after its keydown, unless prevented. */
+/**
+ * A key that pastes (Ctrl+V, Cmd+V, with Shift too, Shift+Insert): the browser fires `paste` after its keydown, unless
+ * prevented, where something is editable (Firefox fires it for Ctrl+V alone where nothing is: the screen is editable
+ * while such a key is held back, PageScreen.flushHeld).
+ */
 const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyV') || (ev.shiftKey && ev.code === 'Insert');
 
 /**
@@ -295,6 +299,8 @@ class PageScreen implements Screen {
         // has the pasted text as the selection when it sees the key.
         if (this.clipboard && pastes(ev)) {
           this.held.push(key);
+          // Editable for this key, so that every browser pastes (its paste is prevented: nothing goes in).
+          root.contentEditable = 'true';
           setTimeout(() => this.flushHeld());
           return;
         }
@@ -335,6 +341,7 @@ class PageScreen implements Screen {
   }
 
   private flushHeld(): void {
+    this.root.removeAttribute('contenteditable');
     const keys = this.held;
     this.held = [];
     this.input(keys);
