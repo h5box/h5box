@@ -1,14 +1,14 @@
 /*
- * libGLESv2 (docs/gui.md 第 3 节): OpenGL ES 2.0 and part of 3.0, as commands for the process's GPU worker, which
- * carries them out on WebGL 2 (src/gpu/gles.ts). The functions that only put their command in the ring come from
- * commands.h; here are those that keep state (bindings, pixel storage, client vertex arrays, names), carry data
- * (inline when short, else by pointer: the worker reads the process's memory and the call waits), or answer.
- * Object names are made here (glGen*, glCreate*); the worker makes WebGL's objects for them.
+ * libGLESv2 (docs/gui.md 第 3 节): OpenGL ES 2.0 and 3.0, as commands for the process's GPU worker, which carries
+ * them out on WebGL 2 (src/gpu/gles.ts). The functions that only put their command in the ring come from
+ * commands.h; here are those that keep state (bindings, pixel storage, client vertex arrays, names, mapped
+ * buffers), carry data (inline when short, else by pointer: the worker reads the process's memory and the call
+ * waits; or at an offset in a bound pixel buffer), or answer. Object names are made here (glGen*, glCreate*,
+ * glFenceSync); the worker makes WebGL's objects for them.
  *
- * Not here (calls to them do not link; eglGetProcAddress gives NULL): the rest of OpenGL ES 3.0 (3D and array
- * textures, samplers, queries, transform feedback, sync objects, glMapBufferRange, glGetBufferSubData, program
- * binaries, integer and indexed glGet* beyond glGetIntegerv), 3.1 and later. glShaderBinary is an error
- * (no formats). See docs/gui.md for what WebGL itself does otherwise than OpenGL ES.
+ * What WebGL 2 does not have ends in a GL error (docs/gui.md 3.1): program binaries (there are no formats),
+ * glShaderBinary; glMapBufferRange is a copy in the process's memory that goes back by glBufferSubData. OpenGL
+ * ES 3.1 and later are not here (calls to them do not link; eglGetProcAddress gives NULL).
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
@@ -21,7 +21,7 @@
 _Thread_local struct h5_gl *h5_current;
 
 /* Names the library gives, by kind of object, for the whole process (no name is given twice). */
-enum { N_BUFFER, N_TEXTURE, N_PROGRAM, N_FRAMEBUFFER, N_RENDERBUFFER, N_VERTEX_ARRAY, N_KINDS };
+enum { N_BUFFER, N_TEXTURE, N_PROGRAM, N_FRAMEBUFFER, N_RENDERBUFFER, N_VERTEX_ARRAY, N_SAMPLER, N_QUERY, N_TRANSFORM_FEEDBACK, N_SYNC, N_KINDS };
 static uint32_t next_name[N_KINDS];
 
 static GLuint name_of(int kind) { return __atomic_add_fetch(&next_name[kind], 1, __ATOMIC_RELAXED); }
@@ -37,6 +37,11 @@ void h5_gl_free(struct h5_gl *gl) {
   for (struct h5_vao *v = gl->vaos, *n; v; v = n) {
     n = v->next;
     free(v);
+  }
+  for (struct h5_map *m = gl->maps, *n; m; m = n) {
+    n = m->next;
+    free(m->ptr);
+    free(m);
   }
 }
 
@@ -113,6 +118,17 @@ static size_t image_bytes(const GLint *st, GLsizei width, GLsizei height, GLenum
   return ((size_t)st[2] + (size_t)height - 1) * row + ((size_t)st[3] + (size_t)width) * px;
 }
 
+/* The same for a width × height × depth image as the unpack storage lays it out (+ image height, skip images). */
+static size_t image_bytes3d(const GLint *st, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type) {
+  if (width <= 0 || height <= 0 || depth <= 0) return 0;
+  size_t px = (size_t)pixel_bytes(format, type);
+  size_t row = (size_t)(st[1] > 0 ? st[1] : width) * px;
+  size_t align = (size_t)(st[0] > 0 ? st[0] : 4);
+  row = (row + align - 1) / align * align;
+  size_t rows = (size_t)(st[4] > 0 ? st[4] : height);
+  return (((size_t)st[5] + (size_t)depth - 1) * rows + (size_t)st[2] + (size_t)height - 1) * row + ((size_t)st[3] + (size_t)width) * px;
+}
+
 /* --- state ------------------------------------------------------------------------------------------------ */
 
 static struct h5_vao *vao(struct h5_gl *gl, GLuint name, int make) {
@@ -134,15 +150,50 @@ static GLuint element_buffer(struct h5_gl *gl) {
   return v ? v->element : 0;
 }
 
-GL_APICALL void GL_APIENTRY glBindBuffer(GLenum target, GLuint buffer) {
-  struct h5_gl *gl = h5_current;
-  if (gl && target == GL_ARRAY_BUFFER) gl->array_buffer = buffer;
-  if (gl && target == GL_ELEMENT_ARRAY_BUFFER) {
-    if (gl->vao) {
-      struct h5_vao *v = vao(gl, gl->vao, 1);
-      if (v) v->element = buffer;
-    } else gl->element_buffer = buffer;
+/* Where the binding of buffer target `target` is kept (the element array buffer's is the vertex array object's);
+ * NULL for a target of none. */
+static GLuint *binding(struct h5_gl *gl, GLenum target) {
+  switch (target) {
+  case GL_ARRAY_BUFFER: return &gl->array_buffer;
+  case GL_ELEMENT_ARRAY_BUFFER: {
+    if (!gl->vao) return &gl->element_buffer;
+    struct h5_vao *v = vao(gl, gl->vao, 1);
+    return v ? &v->element : NULL;
   }
+  case GL_COPY_READ_BUFFER: return &gl->bound[H5_COPY_READ];
+  case GL_COPY_WRITE_BUFFER: return &gl->bound[H5_COPY_WRITE];
+  case GL_PIXEL_PACK_BUFFER: return &gl->bound[H5_PIXEL_PACK];
+  case GL_PIXEL_UNPACK_BUFFER: return &gl->bound[H5_PIXEL_UNPACK];
+  case GL_TRANSFORM_FEEDBACK_BUFFER: return &gl->bound[H5_TRANSFORM_FEEDBACK];
+  case GL_UNIFORM_BUFFER: return &gl->bound[H5_UNIFORM];
+  default: return NULL;
+  }
+}
+
+/* The buffer bound to `target` now (0: none). */
+static GLuint bound_buffer(GLenum target) {
+  GLuint *b = h5_current ? binding(h5_current, target) : NULL;
+  return b ? *b : 0;
+}
+
+/* Buffer `buffer`'s mapping (glMapBufferRange), if it is mapped; with `drop`, it goes (its data store was replaced
+ * or deleted: nothing goes back). */
+static struct h5_map *mapping(struct h5_gl *gl, GLuint buffer, int drop) {
+  for (struct h5_map **p = gl ? &gl->maps : NULL; p && *p; p = &(*p)->next) {
+    struct h5_map *m = *p;
+    if (m->buffer != buffer || !buffer) continue;
+    if (!drop) return m;
+    *p = m->next;
+    free(m->ptr);
+    free(m);
+    return NULL;
+  }
+  return NULL;
+}
+
+GL_APICALL void GL_APIENTRY glBindBuffer(GLenum target, GLuint buffer) {
+  GLuint *b = h5_current ? binding(h5_current, target) : NULL;
+  if (b) *b = buffer;
   put(H5_OP_glBindBuffer, 2, (uint32_t[]){target, buffer});
 }
 
@@ -301,6 +352,9 @@ GL_APICALL void GL_APIENTRY glDeleteBuffers(GLsizei n, const GLuint *buffers) {
   for (GLsizei i = 0; gl && i < n; i++) {
     if (gl->array_buffer == buffers[i]) gl->array_buffer = 0;
     if (gl->element_buffer == buffers[i]) gl->element_buffer = 0;
+    for (int t = 0; t < H5_TARGETS; t++)
+      if (gl->bound[t] == buffers[i]) gl->bound[t] = 0;
+    mapping(gl, buffers[i], 1);
   }
   delete(H5_OP_glDeleteBuffers, n, buffers);
 }
@@ -450,6 +504,8 @@ GL_APICALL void GL_APIENTRY glVertexAttrib4fv(GLuint index, const GLfloat *v) { 
 
 GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
   if (size < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  /* A new data store: a mapping of the old one goes (GL unmaps it). */
+  mapping(h5_current, bound_buffer(target), 1);
   h5_data_cmd(H5_OP_glBufferData, 3, (uint32_t[]){target, (uint32_t)size, usage}, data, data ? (size_t)size : 0);
 }
 
@@ -459,32 +515,43 @@ GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsi
   h5_data_cmd(H5_OP_glBufferSubData, 2, (uint32_t[]){target, (uint32_t)offset}, data, (size_t)size);
 }
 
+/* A texture's pixels: from the bound pixel unpack buffer, at the offset `pixels` is (GL ES 3.0), else `bytes` of
+ * the process's memory (none for NULL). */
+static void pixels_cmd(int op, int nargs, const uint32_t *args, const void *pixels, size_t bytes) {
+  if (bound_buffer(GL_PIXEL_UNPACK_BUFFER)) h5_offset_cmd(op, nargs, args, (uintptr_t)pixels, bytes);
+  else h5_data_cmd(op, nargs, args, bytes ? pixels : NULL, bytes);
+}
+
 GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) {
   size_t n = pixels && h5_current ? image_bytes(h5_current->unpack, width, height, format, type) : 0;
-  h5_data_cmd(H5_OP_glTexImage2D, 8, (uint32_t[]){target, (uint32_t)level, (uint32_t)internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)border, format, type}, n ? pixels : NULL, n);
+  pixels_cmd(H5_OP_glTexImage2D, 8, (uint32_t[]){target, (uint32_t)level, (uint32_t)internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)border, format, type}, pixels, n);
 }
 
 GL_APICALL void GL_APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) {
-  if (!pixels) return h5_error(GL_INVALID_VALUE, "glTexSubImage2D without pixels (a pixel unpack buffer) is not supported");
+  int pbo = bound_buffer(GL_PIXEL_UNPACK_BUFFER) != 0;
+  if (!pixels && !pbo) return h5_error(GL_INVALID_VALUE, "glTexSubImage2D without pixels");
   size_t n = h5_current ? image_bytes(h5_current->unpack, width, height, format, type) : 0;
   if (!n) return;
-  h5_data_cmd(H5_OP_glTexSubImage2D, 8, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)width, (uint32_t)height, format, type}, pixels, n);
+  pixels_cmd(H5_OP_glTexSubImage2D, 8, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)width, (uint32_t)height, format, type}, pixels, n);
 }
 
 GL_APICALL void GL_APIENTRY glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
-  if (imageSize < 0 || !data) return h5_error(GL_INVALID_VALUE, NULL);
-  h5_data_cmd(H5_OP_glCompressedTexImage2D, 6, (uint32_t[]){target, (uint32_t)level, internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)border}, data, (size_t)imageSize);
+  if (imageSize < 0 || (!data && !bound_buffer(GL_PIXEL_UNPACK_BUFFER))) return h5_error(GL_INVALID_VALUE, NULL);
+  pixels_cmd(H5_OP_glCompressedTexImage2D, 6, (uint32_t[]){target, (uint32_t)level, internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)border}, data, (size_t)imageSize);
 }
 
 GL_APICALL void GL_APIENTRY glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) {
-  if (imageSize < 0 || !data) return h5_error(GL_INVALID_VALUE, NULL);
-  h5_data_cmd(H5_OP_glCompressedTexSubImage2D, 7, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)width, (uint32_t)height, format}, data, (size_t)imageSize);
+  if (imageSize < 0 || (!data && !bound_buffer(GL_PIXEL_UNPACK_BUFFER))) return h5_error(GL_INVALID_VALUE, NULL);
+  pixels_cmd(H5_OP_glCompressedTexSubImage2D, 7, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)width, (uint32_t)height, format}, data, (size_t)imageSize);
 }
 
 GL_APICALL void GL_APIENTRY glTexParameterfv(GLenum target, GLenum pname, const GLfloat *params) { glTexParameterf(target, pname, params[0]); }
 GL_APICALL void GL_APIENTRY glTexParameteriv(GLenum target, GLenum pname, const GLint *params) { glTexParameteri(target, pname, params[0]); }
 
 GL_APICALL void GL_APIENTRY glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) {
+  /* Into the bound pixel pack buffer, at the offset `pixels` is (GL ES 3.0). */
+  if (bound_buffer(GL_PIXEL_PACK_BUFFER))
+    return put(H5_OP_h5ReadPixelsToBuffer, 7, (uint32_t[]){(uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, format, type, (uint32_t)(uintptr_t)pixels});
   size_t n = h5_current ? image_bytes(h5_current->pack, width, height, format, type) : 0;
   if (!n) return;
   ask(H5_OP_glReadPixels, 8, (uint32_t[]){(uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, format, type, (uint32_t)(uintptr_t)pixels, (uint32_t)n});
@@ -511,8 +578,17 @@ GL_APICALL void GL_APIENTRY glClearBufferfv(GLenum buffer, GLint drawbuffer, con
 GL_APICALL void GL_APIENTRY glClearBufferiv(GLenum buffer, GLint drawbuffer, const GLint *value) { clear_buffer(H5_OP_glClearBufferiv, buffer, drawbuffer, value); }
 GL_APICALL void GL_APIENTRY glClearBufferuiv(GLenum buffer, GLint drawbuffer, const GLuint *value) { clear_buffer(H5_OP_glClearBufferuiv, buffer, drawbuffer, value); }
 
-GL_APICALL void GL_APIENTRY glBindBufferBase(GLenum target, GLuint index, GLuint buffer) { put(H5_OP_glBindBufferBase, 3, (uint32_t[]){target, index, buffer}); }
+/* An indexed binding binds the generic one too (GL ES 3.0 2.10.1.1). */
+static void bind_indexed(GLenum target, GLuint buffer) {
+  GLuint *b = (target == GL_UNIFORM_BUFFER || target == GL_TRANSFORM_FEEDBACK_BUFFER) && h5_current ? binding(h5_current, target) : NULL;
+  if (b) *b = buffer;
+}
+GL_APICALL void GL_APIENTRY glBindBufferBase(GLenum target, GLuint index, GLuint buffer) {
+  bind_indexed(target, buffer);
+  put(H5_OP_glBindBufferBase, 3, (uint32_t[]){target, index, buffer});
+}
 GL_APICALL void GL_APIENTRY glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
+  bind_indexed(target, buffer);
   put(H5_OP_glBindBufferRange, 5, (uint32_t[]){target, index, buffer, (uint32_t)offset, (uint32_t)size});
 }
 
@@ -521,6 +597,245 @@ GL_APICALL void GL_APIENTRY glBindVertexArrayOES(GLuint array) { glBindVertexArr
 GL_APICALL void GL_APIENTRY glDeleteVertexArraysOES(GLsizei n, const GLuint *arrays) { glDeleteVertexArrays(n, arrays); }
 GL_APICALL void GL_APIENTRY glGenVertexArraysOES(GLsizei n, GLuint *arrays) { glGenVertexArrays(n, arrays); }
 GL_APICALL GLboolean GL_APIENTRY glIsVertexArrayOES(GLuint array) { return glIsVertexArray(array); }
+
+/* --- the rest of ES 3.0 ------------------------------------------------------------------------------------ */
+
+/* Samplers. */
+GL_APICALL void GL_APIENTRY glGenSamplers(GLsizei count, GLuint *samplers) { gen(N_SAMPLER, count, samplers); }
+GL_APICALL void GL_APIENTRY glDeleteSamplers(GLsizei count, const GLuint *samplers) { delete(H5_OP_glDeleteSamplers, count, samplers); }
+GL_APICALL GLboolean GL_APIENTRY glIsSampler(GLuint sampler) { return is(H5_IS_SAMPLER, sampler); }
+/* A sampler's parameters are single values in ES 3.0 (a border colour is 3.2's). */
+GL_APICALL void GL_APIENTRY glSamplerParameteriv(GLuint sampler, GLenum pname, const GLint *param) { glSamplerParameteri(sampler, pname, param[0]); }
+GL_APICALL void GL_APIENTRY glSamplerParameterfv(GLuint sampler, GLenum pname, const GLfloat *param) { glSamplerParameterf(sampler, pname, param[0]); }
+GL_APICALL void GL_APIENTRY glGetSamplerParameteriv(GLuint sampler, GLenum pname, GLint *params) { ask(H5_OP_glGetSamplerParameter, 4, (uint32_t[]){sampler, pname, H5_GET_INTEGER, (uint32_t)(uintptr_t)params}); }
+GL_APICALL void GL_APIENTRY glGetSamplerParameterfv(GLuint sampler, GLenum pname, GLfloat *params) { ask(H5_OP_glGetSamplerParameter, 4, (uint32_t[]){sampler, pname, H5_GET_FLOAT, (uint32_t)(uintptr_t)params}); }
+
+/* Queries: GL_QUERY_RESULT waits until WebGL has it (the worker lets the browser have turns meanwhile). */
+GL_APICALL void GL_APIENTRY glGenQueries(GLsizei n, GLuint *ids) { gen(N_QUERY, n, ids); }
+GL_APICALL void GL_APIENTRY glDeleteQueries(GLsizei n, const GLuint *ids) { delete(H5_OP_glDeleteQueries, n, ids); }
+GL_APICALL GLboolean GL_APIENTRY glIsQuery(GLuint id) { return is(H5_IS_QUERY, id); }
+GL_APICALL void GL_APIENTRY glGetQueryiv(GLenum target, GLenum pname, GLint *params) { ask(H5_OP_glGetQueryiv, 3, (uint32_t[]){target, pname, (uint32_t)(uintptr_t)params}); }
+GL_APICALL void GL_APIENTRY glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint *params) { ask(H5_OP_glGetQueryObjectuiv, 3, (uint32_t[]){id, pname, (uint32_t)(uintptr_t)params}); }
+
+/* Syncs: a GLsync is a name of the library's. */
+static uint32_t sync_name(GLsync sync) { return (uint32_t)(uintptr_t)sync; }
+
+GL_APICALL GLsync GL_APIENTRY glFenceSync(GLenum condition, GLbitfield flags) {
+  if (condition != GL_SYNC_GPU_COMMANDS_COMPLETE) return h5_error(GL_INVALID_ENUM, NULL), (GLsync)0;
+  if (flags) return h5_error(GL_INVALID_VALUE, NULL), (GLsync)0;
+  GLuint s = name_of(N_SYNC);
+  put(H5_OP_glFenceSync, 3, (uint32_t[]){s, condition, flags});
+  return (GLsync)(uintptr_t)s;
+}
+GL_APICALL void GL_APIENTRY glDeleteSync(GLsync sync) {
+  if (sync) put(H5_OP_glDeleteSync, 1, (uint32_t[]){sync_name(sync)});
+}
+GL_APICALL GLboolean GL_APIENTRY glIsSync(GLsync sync) { return is(H5_IS_SYNC, sync_name(sync)); }
+GL_APICALL void GL_APIENTRY glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+  if (flags || timeout != GL_TIMEOUT_IGNORED) return h5_error(GL_INVALID_VALUE, NULL);
+  put(H5_OP_glWaitSync, 2, (uint32_t[]){sync_name(sync), flags});
+}
+GL_APICALL GLenum GL_APIENTRY glClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+  const uint32_t *r = NULL;
+  uint32_t *w = h5_begin(H5_OP_glClientWaitSync, 4, 0);
+  if (w) {
+    w[0] = sync_name(sync), w[1] = flags, w[2] = (uint32_t)timeout, w[3] = (uint32_t)(timeout >> 32);
+    h5_end();
+    r = h5_wait();
+  }
+  return r ? (GLenum)r[0] : GL_WAIT_FAILED;
+}
+GL_APICALL void GL_APIENTRY glGetSynciv(GLsync sync, GLenum pname, GLsizei count, GLsizei *length, GLint *values) {
+  if (count < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  ask(H5_OP_glGetSynciv, 5, (uint32_t[]){sync_name(sync), pname, (uint32_t)count, (uint32_t)(uintptr_t)length, (uint32_t)(uintptr_t)values});
+}
+
+/* Buffers mapped: a copy in the process's memory. It starts as the buffer's bytes (read from the worker) unless it
+ * is to be written all over (GL_MAP_INVALIDATE_*); what is written goes back by glBufferSubData, at
+ * glFlushMappedBufferRange (GL_MAP_FLUSH_EXPLICIT_BIT) or glUnmapBuffer. Never unsynchronized: a copy is always
+ * consistent. */
+GL_APICALL void *GL_APIENTRY glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+  struct h5_gl *gl = h5_current;
+  GLuint buffer = bound_buffer(target);
+  GLbitfield known = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_FLUSH_EXPLICIT_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
+  if (!gl) return NULL;
+  if (!binding(gl, target)) return h5_error(GL_INVALID_ENUM, NULL), NULL;
+  if (offset < 0 || length < 0 || (access & ~known)) return h5_error(GL_INVALID_VALUE, NULL), NULL;
+  int read = (access & GL_MAP_READ_BIT) != 0, write = (access & GL_MAP_WRITE_BIT) != 0;
+  if (!buffer || mapping(gl, buffer, 0) || length == 0 || (!read && !write) ||
+      (read && (access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) ||
+      ((access & GL_MAP_FLUSH_EXPLICIT_BIT) && !write))
+    return h5_error(GL_INVALID_OPERATION, NULL), NULL;
+  struct h5_map *m = calloc(1, sizeof *m);
+  void *ptr = malloc((size_t)length);
+  if (!m || !ptr) {
+    free(m), free(ptr);
+    return h5_error(GL_OUT_OF_MEMORY, NULL), NULL;
+  }
+  /* The buffer's bytes, where they are read or written only in part; the worker checks the range is the buffer's. */
+  if (read || !(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT))) {
+    const uint32_t *r = NULL;
+    uint32_t *w = h5_begin(H5_OP_h5GetBufferSubData, 4, 0);
+    if (w) {
+      w[0] = target, w[1] = (uint32_t)offset, w[2] = (uint32_t)(uintptr_t)ptr, w[3] = (uint32_t)length;
+      h5_end();
+      r = h5_wait();
+    }
+    if (!r || !r[0]) {
+      free(m), free(ptr);
+      return NULL;
+    }
+  }
+  *m = (struct h5_map){buffer, ptr, offset, length, access, gl->maps};
+  gl->maps = m;
+  return ptr;
+}
+
+GL_APICALL void GL_APIENTRY glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) {
+  struct h5_map *m = mapping(h5_current, bound_buffer(target), 0);
+  if (!m || !(m->access & GL_MAP_FLUSH_EXPLICIT_BIT)) return h5_error(GL_INVALID_OPERATION, NULL);
+  if (offset < 0 || length < 0 || offset + length > m->length) return h5_error(GL_INVALID_VALUE, NULL);
+  if (length) glBufferSubData(target, m->offset + offset, length, (char *)m->ptr + offset);
+}
+
+GL_APICALL GLboolean GL_APIENTRY glUnmapBuffer(GLenum target) {
+  struct h5_gl *gl = h5_current;
+  GLuint buffer = bound_buffer(target);
+  struct h5_map *m = mapping(gl, buffer, 0);
+  if (!m) return h5_error(gl && !binding(gl, target) ? GL_INVALID_ENUM : GL_INVALID_OPERATION, NULL), GL_FALSE;
+  if ((m->access & GL_MAP_WRITE_BIT) && !(m->access & GL_MAP_FLUSH_EXPLICIT_BIT)) glBufferSubData(target, m->offset, m->length, m->ptr);
+  mapping(gl, buffer, 1);
+  return GL_TRUE;
+}
+
+GL_APICALL void GL_APIENTRY glGetBufferPointerv(GLenum target, GLenum pname, void **params) {
+  if (pname != GL_BUFFER_MAP_POINTER) return h5_error(GL_INVALID_ENUM, NULL);
+  struct h5_map *m = mapping(h5_current, bound_buffer(target), 0);
+  *params = m ? m->ptr : NULL;
+}
+
+/* A buffer's parameter: those of its mapping are the library's; the rest the worker's (WebGL's sizes are 32-bit). */
+static int buffer_parameter(GLenum target, GLenum pname, GLint64 *value) {
+  struct h5_map *m = mapping(h5_current, bound_buffer(target), 0);
+  switch (pname) {
+  case GL_BUFFER_MAPPED: *value = m != NULL; return 1;
+  case GL_BUFFER_ACCESS_FLAGS: *value = m ? (GLint64)m->access : 0; return 1;
+  case GL_BUFFER_MAP_LENGTH: *value = m ? m->length : 0; return 1;
+  case GL_BUFFER_MAP_OFFSET: *value = m ? m->offset : 0; return 1;
+  }
+  return 0;
+}
+
+/* 3D and array textures. */
+GL_APICALL void GL_APIENTRY glTexImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels) {
+  size_t n = pixels && h5_current ? image_bytes3d(h5_current->unpack, width, height, depth, format, type) : 0;
+  pixels_cmd(H5_OP_glTexImage3D, 9, (uint32_t[]){target, (uint32_t)level, (uint32_t)internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)depth, (uint32_t)border, format, type}, pixels, n);
+}
+GL_APICALL void GL_APIENTRY glTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *pixels) {
+  if (!pixels && !bound_buffer(GL_PIXEL_UNPACK_BUFFER)) return h5_error(GL_INVALID_VALUE, "glTexSubImage3D without pixels");
+  size_t n = h5_current ? image_bytes3d(h5_current->unpack, width, height, depth, format, type) : 0;
+  if (!n) return;
+  pixels_cmd(H5_OP_glTexSubImage3D, 10, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)zoffset, (uint32_t)width, (uint32_t)height, (uint32_t)depth, format, type}, pixels, n);
+}
+GL_APICALL void GL_APIENTRY glCompressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data) {
+  if (imageSize < 0 || (!data && !bound_buffer(GL_PIXEL_UNPACK_BUFFER))) return h5_error(GL_INVALID_VALUE, NULL);
+  pixels_cmd(H5_OP_glCompressedTexImage3D, 7, (uint32_t[]){target, (uint32_t)level, internalformat, (uint32_t)width, (uint32_t)height, (uint32_t)depth, (uint32_t)border}, data, (size_t)imageSize);
+}
+GL_APICALL void GL_APIENTRY glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data) {
+  if (imageSize < 0 || (!data && !bound_buffer(GL_PIXEL_UNPACK_BUFFER))) return h5_error(GL_INVALID_VALUE, NULL);
+  pixels_cmd(H5_OP_glCompressedTexSubImage3D, 9, (uint32_t[]){target, (uint32_t)level, (uint32_t)xoffset, (uint32_t)yoffset, (uint32_t)zoffset, (uint32_t)width, (uint32_t)height, (uint32_t)depth, format}, data, (size_t)imageSize);
+}
+
+/* Transform feedback. */
+GL_APICALL void GL_APIENTRY glGenTransformFeedbacks(GLsizei n, GLuint *ids) { gen(N_TRANSFORM_FEEDBACK, n, ids); }
+GL_APICALL void GL_APIENTRY glDeleteTransformFeedbacks(GLsizei n, const GLuint *ids) { delete(H5_OP_glDeleteTransformFeedbacks, n, ids); }
+GL_APICALL GLboolean GL_APIENTRY glIsTransformFeedback(GLuint id) { return is(H5_IS_TRANSFORM_FEEDBACK, id); }
+GL_APICALL void GL_APIENTRY glEndTransformFeedback(void) { put(H5_OP_glEndTransformFeedback, 0, NULL); }
+GL_APICALL void GL_APIENTRY glPauseTransformFeedback(void) { put(H5_OP_glPauseTransformFeedback, 0, NULL); }
+GL_APICALL void GL_APIENTRY glResumeTransformFeedback(void) { put(H5_OP_glResumeTransformFeedback, 0, NULL); }
+
+/* Names, each NUL-ended, one after another (malloc'd; NULL for none, or no memory). */
+static char *joined(GLsizei count, const GLchar *const *names, size_t *total) {
+  *total = 0;
+  for (GLsizei i = 0; i < count; i++) *total += strlen(names[i]) + 1;
+  char *all = malloc(*total ? *total : 1), *at = all;
+  for (GLsizei i = 0; all && i < count; i++) at = stpcpy(at, names[i]) + 1;
+  return all;
+}
+
+GL_APICALL void GL_APIENTRY glTransformFeedbackVaryings(GLuint program, GLsizei count, const GLchar *const *varyings, GLenum bufferMode) {
+  if (count < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  size_t total;
+  char *all = joined(count, varyings, &total);
+  if (!all) return h5_error(GL_OUT_OF_MEMORY, NULL);
+  h5_data_cmd(H5_OP_glTransformFeedbackVaryings, 2, (uint32_t[]){program, bufferMode}, all, total);
+  free(all);
+}
+GL_APICALL void GL_APIENTRY glGetTransformFeedbackVarying(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, GLenum *type, GLchar *name) {
+  active(H5_OP_glGetTransformFeedbackVarying, program, index, bufSize, length, size, type, name);
+}
+
+/* A program's uniforms and blocks. */
+GL_APICALL void GL_APIENTRY glUniformMatrix2x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(15, location, count, transpose, value, 6); }
+GL_APICALL void GL_APIENTRY glUniformMatrix3x2fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(16, location, count, transpose, value, 6); }
+GL_APICALL void GL_APIENTRY glUniformMatrix2x4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(17, location, count, transpose, value, 8); }
+GL_APICALL void GL_APIENTRY glUniformMatrix4x2fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(18, location, count, transpose, value, 8); }
+GL_APICALL void GL_APIENTRY glUniformMatrix3x4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(19, location, count, transpose, value, 12); }
+GL_APICALL void GL_APIENTRY glUniformMatrix4x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { uniformv(20, location, count, transpose, value, 12); }
+GL_APICALL void GL_APIENTRY glGetUniformuiv(GLuint program, GLint location, GLuint *params) { ask(H5_OP_glGetUniform, 4, (uint32_t[]){program, (uint32_t)location, H5_GET_INTEGER, (uint32_t)(uintptr_t)params}); }
+
+GL_APICALL void GL_APIENTRY glGetUniformIndices(GLuint program, GLsizei uniformCount, const GLchar *const *uniformNames, GLuint *uniformIndices) {
+  if (uniformCount < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (!uniformCount) return;
+  size_t total;
+  char *all = joined(uniformCount, uniformNames, &total);
+  if (!all) return h5_error(GL_OUT_OF_MEMORY, NULL);
+  h5_data_ask(H5_OP_glGetUniformIndices, 2, (uint32_t[]){program, (uint32_t)(uintptr_t)uniformIndices}, all, total);
+  free(all);
+}
+GL_APICALL void GL_APIENTRY glGetActiveUniformsiv(GLuint program, GLsizei uniformCount, const GLuint *uniformIndices, GLenum pname, GLint *params) {
+  if (uniformCount < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  if (!uniformCount) return;
+  h5_data_ask(H5_OP_glGetActiveUniformsiv, 3, (uint32_t[]){program, pname, (uint32_t)(uintptr_t)params}, uniformIndices, (size_t)uniformCount * 4);
+}
+GL_APICALL void GL_APIENTRY glGetActiveUniformBlockiv(GLuint program, GLuint uniformBlockIndex, GLenum pname, GLint *params) {
+  ask(H5_OP_glGetActiveUniformBlockiv, 4, (uint32_t[]){program, uniformBlockIndex, pname, (uint32_t)(uintptr_t)params});
+}
+GL_APICALL void GL_APIENTRY glGetActiveUniformBlockName(GLuint program, GLuint uniformBlockIndex, GLsizei bufSize, GLsizei *length, GLchar *uniformBlockName) {
+  if (bufSize < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  ask(H5_OP_glGetActiveUniformBlockName, 5, (uint32_t[]){program, uniformBlockIndex, (uint32_t)bufSize, (uint32_t)(uintptr_t)length, (uint32_t)(uintptr_t)uniformBlockName});
+}
+GL_APICALL GLint GL_APIENTRY glGetFragDataLocation(GLuint program, const GLchar *name) { return named(H5_OP_glGetFragDataLocation, program, name, -1); }
+
+/* Program binaries: WebGL has none, so there are no formats (GL_NUM_PROGRAM_BINARY_FORMATS is 0). */
+GL_APICALL void GL_APIENTRY glGetProgramBinary(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary) {
+  (void)program, (void)bufSize, (void)binaryFormat, (void)binary;
+  if (length) *length = 0;
+  h5_error(GL_INVALID_OPERATION, "glGetProgramBinary: there are no program binary formats (GL_NUM_PROGRAM_BINARY_FORMATS is 0)");
+}
+GL_APICALL void GL_APIENTRY glProgramBinary(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length) {
+  (void)program, (void)binaryFormat, (void)binary, (void)length;
+  h5_error(GL_INVALID_ENUM, "glProgramBinary: there are no program binary formats (GL_NUM_PROGRAM_BINARY_FORMATS is 0)");
+}
+
+/* Integer attributes. */
+GL_APICALL void GL_APIENTRY glVertexAttribI4iv(GLuint index, const GLint *v) { glVertexAttribI4i(index, v[0], v[1], v[2], v[3]); }
+GL_APICALL void GL_APIENTRY glVertexAttribI4uiv(GLuint index, const GLuint *v) { glVertexAttribI4ui(index, v[0], v[1], v[2], v[3]); }
+GL_APICALL void GL_APIENTRY glGetVertexAttribIiv(GLuint index, GLenum pname, GLint *params) { ask(H5_OP_glGetVertexAttrib, 4, (uint32_t[]){index, pname, H5_GET_INTEGER, (uint32_t)(uintptr_t)params}); }
+GL_APICALL void GL_APIENTRY glGetVertexAttribIuiv(GLuint index, GLenum pname, GLuint *params) { ask(H5_OP_glGetVertexAttrib, 4, (uint32_t[]){index, pname, H5_GET_INTEGER, (uint32_t)(uintptr_t)params}); }
+
+/* Indexed and 64-bit queries, internal formats. */
+GL_APICALL void GL_APIENTRY glGetIntegeri_v(GLenum target, GLuint index, GLint *data) { ask(H5_OP_glGetIndexed, 4, (uint32_t[]){target, index, H5_GET_INTEGER, (uint32_t)(uintptr_t)data}); }
+GL_APICALL void GL_APIENTRY glGetInteger64i_v(GLenum target, GLuint index, GLint64 *data) { ask(H5_OP_glGetIndexed, 4, (uint32_t[]){target, index, H5_GET_INTEGER64, (uint32_t)(uintptr_t)data}); }
+GL_APICALL void GL_APIENTRY glGetInternalformativ(GLenum target, GLenum internalformat, GLenum pname, GLsizei count, GLint *params) {
+  if (count < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  ask(H5_OP_glGetInternalformativ, 5, (uint32_t[]){target, internalformat, pname, (uint32_t)count, (uint32_t)(uintptr_t)params});
+}
+
+GL_APICALL void GL_APIENTRY glInvalidateSubFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height) {
+  if (numAttachments < 0) return h5_error(GL_INVALID_VALUE, NULL);
+  h5_data_cmd(H5_OP_glInvalidateSubFramebuffer, 5, (uint32_t[]){target, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height}, attachments, (size_t)numAttachments * 4);
+}
 
 /* --- queries ---------------------------------------------------------------------------------------------- */
 
@@ -549,7 +864,18 @@ GL_APICALL GLboolean GL_APIENTRY glIsEnabled(GLenum cap) {
   return on;
 }
 
-GL_APICALL void GL_APIENTRY glGetBufferParameteriv(GLenum target, GLenum pname, GLint *params) { ask(H5_OP_glGetBufferParameteriv, 3, (uint32_t[]){target, pname, (uint32_t)(uintptr_t)params}); }
+GL_APICALL void GL_APIENTRY glGetBufferParameteriv(GLenum target, GLenum pname, GLint *params) {
+  GLint64 v;
+  if (buffer_parameter(target, pname, &v)) *params = (GLint)v;
+  else ask(H5_OP_glGetBufferParameteriv, 3, (uint32_t[]){target, pname, (uint32_t)(uintptr_t)params});
+}
+GL_APICALL void GL_APIENTRY glGetBufferParameteri64v(GLenum target, GLenum pname, GLint64 *params) {
+  GLint v = 0;
+  if (buffer_parameter(target, pname, params)) return;
+  glGetBufferParameteriv(target, pname, &v);
+  *params = v;
+}
+GL_APICALL void GL_APIENTRY glGetInteger64v(GLenum pname, GLint64 *data) { get(pname, H5_GET_INTEGER64, data); }
 GL_APICALL void GL_APIENTRY glGetRenderbufferParameteriv(GLenum target, GLenum pname, GLint *params) { ask(H5_OP_glGetRenderbufferParameteriv, 3, (uint32_t[]){target, pname, (uint32_t)(uintptr_t)params}); }
 GL_APICALL void GL_APIENTRY glGetFramebufferAttachmentParameteriv(GLenum target, GLenum attachment, GLenum pname, GLint *params) {
   ask(H5_OP_glGetFramebufferAttachmentParameteriv, 4, (uint32_t[]){target, attachment, pname, (uint32_t)(uintptr_t)params});

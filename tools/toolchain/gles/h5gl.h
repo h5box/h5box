@@ -38,6 +38,8 @@ void h5_close_ring(void);
 const uint32_t *h5_data_cmd(int op, int nargs, const uint32_t *args, const void *data, size_t len);
 /* The same for a command that answers however its data goes: its answer's words; NULL if it could not be put or the ring was lost. */
 const uint32_t *h5_data_ask(int op, int nargs, const uint32_t *args, const void *data, size_t len);
+/* Puts command `op` whose data is at `offset` in the bound pixel buffer (`len` bytes, where the call needs it). */
+void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, size_t len);
 
 static inline uint32_t h5_float(float f) {
   uint32_t u;
@@ -67,13 +69,28 @@ struct h5_vao {
   struct h5_vao *next;
 };
 
+/* A buffer mapped (glMapBufferRange): a copy in the process's memory, which goes back when it is unmapped or flushed. */
+struct h5_map {
+  GLuint buffer;
+  void *ptr;
+  GLintptr offset;
+  GLsizeiptr length;
+  GLbitfield access;
+  struct h5_map *next;
+};
+
+/* The buffer targets the library keeps the binding of, besides the array and element array buffers. */
+enum { H5_COPY_READ, H5_COPY_WRITE, H5_PIXEL_PACK, H5_PIXEL_UNPACK, H5_TRANSFORM_FEEDBACK, H5_UNIFORM, H5_TARGETS };
+
 struct h5_gl {
   /* The error the library itself found, for glGetError (the worker has its own). */
   GLenum error;
   GLuint array_buffer;
   GLuint element_buffer;
+  GLuint bound[H5_TARGETS];
   GLuint vao;
   struct h5_vao *vaos;
+  struct h5_map *maps;
   GLint pack[4], unpack[6]; /* alignment, row length, skip rows, skip pixels; unpack: + image height, skip images */
   struct h5_attrib attribs[H5_MAX_ATTRIBS];
   /* glGetString's strings, asked once; the extensions one by one (glGetStringi). */

@@ -3,7 +3,8 @@
 // and sdl3-gl-demo, which no other image has), written next to the demo's while the step runs. gles2-demo's turning
 // triangle: its frames on the page (the background's colour in the page's picture and in box.display.screenshot(),
 // read back by glReadPixels), a key changes the background, a resize the size of its frames; its GPU worker goes when
-// it exits; the same in a frame on another origin; a pbuffer (ES 2.0 and 3.0) where no display is attached. SDL3's OpenGL ES renderer (sdl3-gl-demo) draws as its software
+// it exits; the same in a frame on another origin; a pbuffer (ES 2.0 and 3.0) where no display is attached; OpenGL ES 3.0
+// on the real WebGL (gles3-check: fences and queries that wait for the browser, mapped and pixel buffers, …). SDL3's OpenGL ES renderer (sdl3-gl-demo) draws as its software
 // renderer does; es2gears turns. Then the numbers: a command's cost and a round trip from a program, frame times with
 // and without waiting for the page's frames, key to frame, SDL3's frame times and CPU with each renderer, the sizes.
 // Where workers have no WebGL (Playwright's WebKit), EGL fails as docs/gui.md says
@@ -103,10 +104,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     return;
   }
   const gears = fs.existsSync(path.join(apps, 'es2gears.wasm'));
+  const es3 = fs.existsSync(path.join(apps, 'gles3-check.wasm'));
   const IMAGE = `demo/e2e-gl-${randomBytes(4).toString('hex')}.h5img`;
   const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
   const { writeImage } = await import('../../../tools/mkimage.mjs');
-  const programs = ['busybox', 'gles2-demo', 'sdl3-gl-demo', ...(gears ? ['es2gears'] : [])];
+  const programs = ['busybox', 'gles2-demo', 'sdl3-gl-demo', ...(gears ? ['es2gears'] : []), ...(es3 ? ['gles3-check'] : [])];
   writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -253,6 +255,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       assert.deepEqual(left.filter((x) => x !== null), [], 'the GPU workers are gone');
       await p.evaluate(() => window.box.shutdown());
     });
+
+    if (es3) {
+      await step('OpenGL ES 3.0 on a real WebGL 2: samplers, 3D textures, pixel buffers, mapped buffers, fences, queries, transform feedback, uniform blocks (gles3-check)', async () => {
+        const p = await open();
+        await p.evaluate(async () => (window.box = await window.g.boot()));
+        await p.evaluate(() => window.g.run('es3', '/usr/bin/gles3-check', []));
+        const code = await exited(p, 'es3', 60000);
+        const text = await out(p, 'es3');
+        assert.equal(code, 0, text);
+        assert.match(text, /^checks 10 failed 0$/m);
+        await p.evaluate(() => window.box.shutdown());
+      });
+    } else skip('OpenGL ES 3.0 on a real WebGL 2 (gles3-check)', 'demo/apps has no gles3-check.wasm (tools/toolchain/build-gles.sh)');
 
     await step("SDL3's OpenGL ES renderer draws as its software renderer does", async () => {
       const p = await open();

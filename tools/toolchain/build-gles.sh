@@ -6,7 +6,7 @@
 #
 #   tools/toolchain/run.sh tools/toolchain/build-wayland.sh out/wayland
 #   tools/toolchain/run.sh tools/toolchain/build-gles.sh [out-dir]
-#   for p in gles2-demo sdl3-gl-demo es2gears; do node tools/prepare-wasm.mjs out/gles/$p.wasm demo/apps/$p.wasm -O; done
+#   for p in gles2-demo gles3-check sdl3-gl-demo es2gears; do node tools/prepare-wasm.mjs out/gles/$p.wasm demo/apps/$p.wasm -O; done
 #
 # The libraries put each call into the thread's command ring for the process's GPU worker (src/gpu); the
 # headers are Khronos's (EGL-Registry: EGL and KHR, Apache-2.0 and MIT; OpenGL-Registry: GLES2 and GLES3, MIT and Apache-2.0),
@@ -14,7 +14,8 @@
 # the GPU worker draws. eglGetProcAddress's table (procs.c) is written here from what the two libraries define: a
 # program that does not call it does not link it (nor every GL function with it).
 #
-# The programs: gles2-demo (gles/gles2-demo.c: a turning, textured triangle, the frame times), sdl3-gl-demo
+# The programs: gles2-demo (gles/gles2-demo.c: a turning, textured triangle, the frame times), gles3-check
+# (gles/gles3-check.c: OpenGL ES 3.0 checked on a real WebGL, for the browser tests), sdl3-gl-demo
 # (gles/sdl3-gl-demo.c, on SDL3 3.4.20 built again here with OpenGL ES and EGL linked in: SDL_VIDEO_STATIC_ANGLE,
 # its renderers side by side; build-wayland.sh's SDL3, without GL, stays as it is for sdl3-demo), and es2gears
 # (mesa-demos 9.0.0's, MIT, on its eglut with gles/eglut-h5box.c in place of its Wayland part, which needs
@@ -127,6 +128,11 @@ step protocol wali-cc $cflags -c "$build/h5box-gpu-v1-protocol.c" -o "$build/h5b
 # commands.h's own GL functions are in gles2.o too (it includes them), so the table has them.
 # shellcheck disable=SC2086
 step procs wali-cc $cflags -c "$build/procs.c" -o "$build/procs.o"
+# Every function of OpenGL ES 2.0 and 3.0 (GLES3/gl3.h declares both) is there: a program never fails to link for want of one.
+llvm-nm --defined-only "$build/gles2.o" | awk '$2 == "T" { print $3 }' | sort -u >"$build/defined.txt"
+grep -o 'GL_APIENTRY gl[A-Za-z0-9_]*' "$khr/GLES3/gl3.h" | cut -d' ' -f2 | sort -u >"$build/gles30.txt"
+missing=$(comm -23 "$build/gles30.txt" "$build/defined.txt")
+[ -z "$missing" ] || { echo "build-gles.sh: libGLESv2 lacks OpenGL ES 3.0's" $missing >&2; exit 1; }
 rm -f "$root/usr/lib/libEGL.a" "$root/usr/lib/libGLESv2.a"
 step libraries llvm-ar rcs "$root/usr/lib/libGLESv2.a" "$build/ring.o" "$build/gles2.o"
 step libraries llvm-ar rcs "$root/usr/lib/libEGL.a" "$build/egl.o" "$build/procs.o" "$build/h5box-gpu-v1-protocol.o"
@@ -163,6 +169,11 @@ step gles2-demo wayland-scanner private-code "$xdg" "$build/xdg-shell-protocol.c
 # shellcheck disable=SC2046
 step gles2-demo wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -I"$build" -o "$out/gles2-demo.wasm" "$here/gles/gles2-demo.c" "$build/xdg-shell-protocol.c" \
   $($host pkg-config --cflags --libs --static egl wayland-client wayland-egl) -lm
+
+# gles3-check: OpenGL ES 3.0 checked on a real WebGL, in a pbuffer (the browser tests run it).
+# shellcheck disable=SC2046
+step gles3-check wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -o "$out/gles3-check.wasm" "$here/gles/gles3-check.c" \
+  $($host pkg-config --cflags --libs --static egl wayland-client wayland-egl)
 
 # es2gears: mesa-demos' program and eglut, with h5box's Wayland part for eglut (xdg-shell, no libdecor).
 tar -xf "$src/mesa-demos-$demos_version.tar.xz" -C "$build"

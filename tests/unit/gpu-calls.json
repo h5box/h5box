@@ -1053,6 +1053,333 @@
   "memory ",
   "error 0"
  ],
+ "glBindSampler": [
+  "createSampler() = sampler#18",
+  "bindSampler(3553, sampler#18)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteSamplers": [
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteSamplers/pointer": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glSamplerParameteri": [
+  "createSampler() = sampler#19",
+  "samplerParameteri(sampler#19, 3554, 5)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glSamplerParameterf": [
+  "samplerParameterf(sampler#19, 3554, 2.5)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glGetSamplerParameter": [
+  "getSamplerParameter(sampler#19, 3554) = 9729",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:1 65:38",
+  "error 0"
+ ],
+ "glDeleteQueries": [
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteQueries/pointer": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glBeginQuery": [
+  "createQuery() = query#20",
+  "beginQuery(3553, query#20)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glEndQuery": [
+  "endQuery(3553)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glGetQueryiv": [
+  "getQuery(3553, 3554) = null",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1280"
+ ],
+ "glGetQueryObjectuiv": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1282"
+ ],
+ "glFenceSync": [
+  "fenceSync(3554, 3555) = sync#21",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteSync": [
+  "deleteSync(sync#21)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glWaitSync": [
+  "answered no",
+  "memory ",
+  "error 1281"
+ ],
+ "glClientWaitSync": [
+  "answered 37149,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1281"
+ ],
+ "glGetSynciv": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1281"
+ ],
+ "h5GetBufferSubData": [
+  "getBufferParameter(3553, 34660) = 64",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1281"
+ ],
+ "glTexImage3D": [
+  "texImage3D(3553, 4, 5, 6, 7, 8, 9, 3560, 3561, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTexImage3D/pointer": [
+  "texImage3D(3553, 4, 5, 6, 7, 8, 9, 3560, 3561, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glTexSubImage3D": [
+  "texSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, 3562, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTexSubImage3D/pointer": [
+  "texSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, 3562, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glCopyTexSubImage3D": [
+  "copyTexSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 11)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexImage3D": [
+  "compressedTexImage3D(3553, 4, 3555, 6, 7, 8, 9, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexImage3D/pointer": [
+  "compressedTexImage3D(3553, 4, 3555, 6, 7, 8, 9, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexSubImage3D": [
+  "compressedTexSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexSubImage3D/pointer": [
+  "compressedTexSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, Uint8Array[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glTexStorage3D": [
+  "texStorage3D(3553, 4, 3555, 6, 7, 8)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glFramebufferTextureLayer": [
+  "getParameter(36006) = 166",
+  "createTexture() = texture#22",
+  "framebufferTextureLayer(3553, 3554, texture#22, 6, 7)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glBindTransformFeedback": [
+  "createTransformFeedback() = feedback#23",
+  "bindTransformFeedback(3553, feedback#23)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteTransformFeedbacks": [
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteTransformFeedbacks/pointer": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glBeginTransformFeedback": [
+  "beginTransformFeedback(3553)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glEndTransformFeedback": [
+  "endTransformFeedback()",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glPauseTransformFeedback": [
+  "pauseTransformFeedback()",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glResumeTransformFeedback": [
+  "resumeTransformFeedback()",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTransformFeedbackVaryings": [
+  "transformFeedbackVaryings(program#4, [\"u_tint\"], 3554)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTransformFeedbackVaryings/pointer": [
+  "transformFeedbackVaryings(program#4, [\"u_tint\"], 3554)",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetTransformFeedbackVarying": [
+  "getTransformFeedbackVarying(program#4, 32) = {\"name\":\"v_out\",\"size\":1,\"type\":35666}",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:5 80:1 96:82 97:139 112:118 113:95 114:111 115:117 116:116",
+  "error 0"
+ ],
+ "glGetUniformIndices": [
+  "getUniformIndices(program#4, [\"u_tint\"]) = [0]",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetUniformIndices/pointer": [
+  "getUniformIndices(program#4, [\"u_tint\"]) = [0]",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetActiveUniformsiv": [
+  "getActiveUniforms(program#4, [67305985,134678021,202050057,269422093], 3554) = [1076895760,2154848336,3232800912,4310753488]",
+  "answered 4,0,0,0,0,0,0,0",
+  "memory 48:16 49:32 50:48 51:64 52:80 53:96 54:112 55:128 56:144 57:160 58:176 59:192 60:208 61:224 62:240",
+  "error 0"
+ ],
+ "glGetActiveUniformsiv/pointer": [
+  "getActiveUniforms(program#4, [67305985,134678021,202050057,269422093], 3554) = [1076895760,2154848336,3232800912,4310753488]",
+  "answered 4,0,0,0,0,0,0,0",
+  "memory 48:16 49:32 50:48 51:64 52:80 53:96 54:112 55:128 56:144 57:160 58:176 59:192 60:208 61:224 62:240",
+  "error 0"
+ ],
+ "glGetActiveUniformBlockiv": [
+  "getActiveUniformBlockParameter(program#4, 3554, 3555) = 16",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:16",
+  "error 0"
+ ],
+ "glGetActiveUniformBlockName": [
+  "getActiveUniformBlockName(program#4, 3554) = \"blk\"",
+  "answered 3,0,0,0,0,0,0,0",
+  "memory 64:3 80:98 81:108 82:107",
+  "error 0"
+ ],
+ "glGetFragDataLocation": [
+  "getFragDataLocation(program#4, \"u_tint\") = 0",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetFragDataLocation/pointer": [
+  "getFragDataLocation(program#4, \"u_tint\") = 0",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glProgramParameteri": [
+  "answered no",
+  "memory ",
+  "error 1280"
+ ],
+ "glVertexAttribI4i": [
+  "vertexAttribI4i(3553, 4, 5, 6, 7)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glVertexAttribI4ui": [
+  "vertexAttribI4ui(3553, 3554, 3555, 3556, 3557)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glGetIndexed": [
+  "getIndexedParameter(3553, 3554) = 128",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:128",
+  "error 0"
+ ],
+ "glGetInternalformativ": [
+  "getInternalformatParameter(3553, 3554, 32937) = Int32Array[4,1]",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1280"
+ ],
+ "glInvalidateSubFramebuffer": [
+  "getParameter(36006) = 166",
+  "invalidateSubFramebuffer(3553, [67305985,134678021,202050057,269422093], 4, 5, 6, 7)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glInvalidateSubFramebuffer/pointer": [
+  "getParameter(36006) = 166",
+  "invalidateSubFramebuffer(3553, [67305985,134678021,202050057,269422093], 4, 5, 6, 7)",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "h5ReadPixelsToBuffer": [
+  "readPixels(3, 4, 5, 6, 3557, 3558, 9)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
  "glBufferData/none": [
   "bufferData(3553, 4, 3555)",
   "answered no",
@@ -1426,6 +1753,27 @@
   "error 0"
  ],
  "glIs/8": [
+  "isSampler(sampler#19)",
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glIs/9": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glIs/10": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glIs/11": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glIs/12": [
   "answered 0,0,0,0,0,0,0,0",
   "memory ",
   "error 0"
@@ -1521,6 +1869,171 @@
   "error 0"
  ],
  "glUniformv/15": [
+  "uniformMatrix2x3fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/16": [
+  "uniformMatrix3x2fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/17": [
+  "uniformMatrix2x4fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/18": [
+  "uniformMatrix4x2fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/19": [
+  "uniformMatrix3x4fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/20": [
+  "uniformMatrix4x3fv(loc:u_tint, true, Float32Array[1.539989614439558e-36,4.063216068939723e-34,1.0711190335780294e-31,2.8212601689791736e-29])",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glUniformv/21": [
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glFenceSync/3": [
+  "fenceSync(3554, 3555) = sync#24",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glClientWaitSync/3": [
+  "flush()",
+  "clientWaitSync(sync#24, 0, 0) = 37146",
+  "answered 37146,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetSynciv/3": [
+  "getSyncParameter(sync#24, 37140) = 37145",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:1 80:25 81:145",
+  "error 0"
+ ],
+ "glWaitSync/3": [
+  "waitSync(sync#24, 0, -1)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glDeleteSync/3": [
+  "deleteSync(sync#24)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glGetQueryObjectuiv/result": [
+  "answered 0,0,0,0,0,0,0,0",
+  "memory ",
+  "error 1282"
+ ],
+ "glGet/8d6b/4": [
+  "getParameter(36203) = 107",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 48:107",
+  "error 0"
+ ],
+ "glGetIndexed/4": [
+  "getIndexedParameter(3553, 3554) = 128",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:128",
+  "error 0"
+ ],
+ "glGetInternalformativ/samples": [
+  "getInternalformatParameter(3553, 3554, 32937) = Int32Array[4,1]",
+  "answered 2,0,0,0,0,0,0,0",
+  "memory 80:4 84:1",
+  "error 0"
+ ],
+ "glGetInternalformativ/count": [
+  "getInternalformatParameter(3553, 3554, 32937) = Int32Array[4,1]",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 80:2",
+  "error 0"
+ ],
+ "glProgramParameteri/hint": [
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glGetProgramiv/8257": [
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 48:1",
+  "error 0"
+ ],
+ "glGetProgramiv/8741": [
+  "answered 1,0,0,0,0,0,0,0",
+  "memory ",
+  "error 0"
+ ],
+ "glGetActiveUniformBlockiv/8a41": [
+  "getActiveUniformBlockName(program#4, 3554) = \"blk\"",
+  "answered 1,0,0,0,0,0,0,0",
+  "memory 64:4",
+  "error 0"
+ ],
+ "glTexImage2D/offset": [
+  "texImage2D(3553, 4, 5, 6, 7, 8, 3559, 3560, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTexSubImage2D/offset": [
+  "texSubImage2D(3553, 4, 5, 6, 7, 8, 3559, 3560, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTexImage3D/offset": [
+  "texImage3D(3553, 4, 5, 6, 7, 8, 9, 3560, 3561, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glTexSubImage3D/offset": [
+  "texSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, 3562, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexImage2D/offset": [
+  "compressedTexImage2D(3553, 4, 3555, 6, 7, 8, 16, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexSubImage2D/offset": [
+  "compressedTexSubImage2D(3553, 4, 5, 6, 7, 8, 3559, 16, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexImage3D/offset": [
+  "compressedTexImage3D(3553, 4, 3555, 6, 7, 8, 9, 16, 64)",
+  "answered no",
+  "memory ",
+  "error 0"
+ ],
+ "glCompressedTexSubImage3D/offset": [
+  "compressedTexSubImage3D(3553, 4, 5, 6, 7, 8, 9, 10, 3561, 16, 64)",
   "answered no",
   "memory ",
   "error 0"

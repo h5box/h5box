@@ -13,16 +13,22 @@ import {
   COMMANDS,
   DATA_INLINE,
   DATA_NONE,
+  DATA_OFFSET,
   DATA_POINTER,
   GET_BOOLEAN,
   GET_FLOAT,
   GET_INTEGER,
+  GET_INTEGER64,
   IS_BUFFER,
   IS_FRAMEBUFFER,
   IS_PROGRAM,
+  IS_QUERY,
   IS_RENDERBUFFER,
+  IS_SAMPLER,
   IS_SHADER,
+  IS_SYNC,
   IS_TEXTURE,
+  IS_TRANSFORM_FEEDBACK,
   IS_VERTEX_ARRAY,
   OPS,
   STRING_EXTENSIONS,
@@ -90,6 +96,24 @@ const GL_INFO_LOG_LENGTH = 0x8b84;
 const GL_ACTIVE_UNIFORM_MAX_LENGTH = 0x8b87;
 const GL_ACTIVE_ATTRIBUTE_MAX_LENGTH = 0x8b8a;
 const GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH = 0x8a35;
+const GL_UNIFORM_BLOCK_NAME_LENGTH = 0x8a41;
+const GL_PROGRAM_BINARY_LENGTH = 0x8741;
+const GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257;
+const GL_SAMPLES = 0x80a9;
+const GL_NUM_SAMPLE_COUNTS = 0x9380;
+const GL_BUFFER_SIZE = 0x8764;
+/** Queries and syncs. */
+const GL_QUERY_RESULT = 0x8866;
+const GL_QUERY_RESULT_AVAILABLE = 0x8867;
+const GL_SYNC_STATUS = 0x9114;
+const GL_SIGNALED = 0x9119;
+const GL_SYNC_FLUSH_COMMANDS_BIT = 1;
+const GL_ALREADY_SIGNALED = 0x911a;
+const GL_TIMEOUT_EXPIRED = 0x911b;
+const GL_CONDITION_SATISFIED = 0x911c;
+const GL_WAIT_FAILED = 0x911d;
+/** WebGL's GL_TIMEOUT_IGNORED (a GLint64 there). */
+const TIMEOUT_IGNORED = -1;
 
 /**
  * The WebGL extensions turned on when a context is made, and the OpenGL ES names glGetString(GL_EXTENSIONS) gives
@@ -121,8 +145,19 @@ const CORE_EXTENSIONS = [
 /** A context says why a call failed this many times at most (each reason once). */
 const MAX_WARNINGS = 32;
 
-type Kind = 'B' | 'T' | 'P' | 'S' | 'F' | 'R' | 'V';
-type GlObject = WebGLBuffer | WebGLTexture | WebGLProgram | WebGLShader | WebGLFramebuffer | WebGLRenderbuffer | WebGLVertexArrayObject;
+type Kind = 'B' | 'T' | 'P' | 'S' | 'F' | 'R' | 'V' | 'M' | 'Q' | 'X' | 'Y';
+type GlObject = WebGLBuffer | WebGLTexture | WebGLProgram | WebGLShader | WebGLFramebuffer | WebGLRenderbuffer | WebGLVertexArrayObject | WebGLSampler | WebGLQuery | WebGLTransformFeedback | WebGLSync;
+/** The kinds GL makes when a name the library gave is first used (bound): how WebGL makes one. Programs, shaders and syncs are made by commands. */
+const MAKE: Partial<Record<Kind, (gl: WebGL2RenderingContext) => GlObject | null>> = {
+  B: (gl) => gl.createBuffer(),
+  T: (gl) => gl.createTexture(),
+  F: (gl) => gl.createFramebuffer(),
+  R: (gl) => gl.createRenderbuffer(),
+  V: (gl) => gl.createVertexArray(),
+  M: (gl) => gl.createSampler(),
+  Q: (gl) => gl.createQuery(),
+  X: (gl) => gl.createTransformFeedback(),
+};
 
 /** A program's uniform locations as the process knows them: numbers from 1, given as glGetUniformLocation asks. */
 interface Locations {
@@ -215,9 +250,19 @@ export class GlesContext {
   readonly gl: WebGL2RenderingContext;
   /** The error GL reports next that this side found (WebGL's own come after it). */
   private error = GL_NO_ERROR;
-  private readonly objects: Record<Kind, Map<number, GlObject>> = { B: new Map(), T: new Map(), P: new Map(), S: new Map(), F: new Map(), R: new Map(), V: new Map() };
+  private readonly objects: Record<Kind, Map<number, GlObject>> = { B: new Map(), T: new Map(), P: new Map(), S: new Map(), F: new Map(), R: new Map(), V: new Map(), M: new Map(), Q: new Map(), X: new Map(), Y: new Map() };
   private readonly names = new WeakMap<GlObject, number>();
   private readonly locations = new Map<number, Locations>();
+  /** Programs given GL_PROGRAM_BINARY_RETRIEVABLE_HINT (glProgramParameteri), which WebGL does not keep. */
+  readonly retrievable = new Set<number>();
+  /**
+   * serve() stopped for the browser (a fence or a query's result is ready only once the worker has let it have a
+   * turn): the worker lets it, then serves again. Since when a glClientWaitSync waits, and what it is to answer.
+   */
+  waiting = false;
+  private waitSince: number | null = null;
+  waitResult = 0;
+  private readonly now: () => number;
   /** The program in use (glUseProgram), and its locations: the ones glUniform* name. */
   private program = 0;
   private uniforms: (WebGLUniformLocation | null)[] = [];
@@ -230,9 +275,10 @@ export class GlesContext {
   private readonly log: (message: string) => void;
   private readonly warned = new Set<string>();
 
-  constructor(gl: WebGL2RenderingContext, log: (message: string) => void = () => {}) {
+  constructor(gl: WebGL2RenderingContext, log: (message: string) => void = () => {}, now: () => number = () => performance.now()) {
     this.gl = gl;
     this.log = log;
+    this.now = now;
     const have = new Set(gl.getSupportedExtensions() ?? []);
     this.extensions = [...EXTENSIONS.filter(([w]) => have.has(w) && gl.getExtension(w)).map(([, es]) => es), ...CORE_EXTENSIONS];
   }
@@ -263,9 +309,9 @@ export class GlesContext {
     const map = this.objects[kind];
     let o = map.get(name);
     if (o) return o;
-    if (kind === 'B' || kind === 'T' || kind === 'F' || kind === 'R' || kind === 'V') {
-      const gl = this.gl;
-      o = (kind === 'B' ? gl.createBuffer() : kind === 'T' ? gl.createTexture() : kind === 'F' ? gl.createFramebuffer() : kind === 'R' ? gl.createRenderbuffer() : gl.createVertexArray()) ?? undefined;
+    const make = MAKE[kind];
+    if (make) {
+      o = make(this.gl) ?? undefined;
       if (o) {
         map.set(name, o);
         this.names.set(o, name);
@@ -305,9 +351,11 @@ export class GlesContext {
    * The data after a command's `n` arguments (CommandSpec.data): null for none; a view of the ring (inline) or of the
    * process's memory (by pointer); undefined, with a GL error, where it is not there. `byPointer` says the command answers.
    */
-  data(a: Args, n: number, r: RingReader, c: Command, mem: ProcessMemory): { bytes: Uint8Array | null; byPointer: boolean } | undefined {
+  data(a: Args, n: number, r: RingReader, c: Command, mem: ProcessMemory): { bytes: Uint8Array | null; byPointer: boolean; offset?: number; length?: number } | undefined {
     const how = a.i(n);
     if (how === DATA_NONE) return { bytes: null, byPointer: false };
+    // At an offset in the bound pixel unpack (or pack) buffer: WebGL's calls that take one.
+    if (how === DATA_OFFSET) return { bytes: null, byPointer: false, offset: a.u(n + 1), length: a.u(n + 2) };
     if (how === DATA_INLINE) {
       const len = a.u(n + 1);
       if (len > (c.words - n - 2) * 4) {
@@ -333,6 +381,14 @@ export class GlesContext {
     return new TextDecoder().decode((end < 0 ? d.bytes : d.bytes.subarray(0, end)).slice());
   }
 
+  /** Strings in the data after `n` arguments, each NUL-ended. */
+  strings(a: Args, n: number, r: RingReader, c: Command, mem: ProcessMemory): string[] | undefined {
+    const d = this.data(a, n, r, c, mem);
+    if (!d?.bytes) return undefined;
+    const all = new TextDecoder().decode(d.bytes.slice());
+    return all.endsWith('\0') ? all.slice(0, -1).split('\0') : all.split('\0');
+  }
+
   /** Writes `text` (cut to `room` - 1 bytes and NUL-ended, as GL does) at `ptr`, its length at `lengthPtr` (unless 0); returns that length. */
   putText(mem: ProcessMemory, text: string, room: number, lengthPtr: number, ptr: number): number {
     const bytes = new TextEncoder().encode(text);
@@ -352,7 +408,7 @@ export class GlesContext {
 
   /** Writes `values` at `ptr` as `type` (GET_*): false, with a GL error, if they do not fit in the process's memory. */
   putWords(mem: ProcessMemory, ptr: number, values: ArrayLike<number | boolean>, type: number): boolean {
-    const size = type === GET_BOOLEAN ? 1 : 4;
+    const size = type === GET_BOOLEAN ? 1 : type === GET_INTEGER64 ? 8 : 4;
     const out = mem.bytes(ptr, values.length * size);
     if (!out) {
       this.fail(GL_INVALID_VALUE, `room for ${values.length} values at ${ptr} is outside the process's memory`);
@@ -362,6 +418,7 @@ export class GlesContext {
     for (let i = 0; i < values.length; i++) {
       const v = Number(values[i]);
       if (type === GET_BOOLEAN) dv.setUint8(i, v ? 1 : 0);
+      else if (type === GET_INTEGER64) dv.setBigInt64(i * 8, BigInt(Math.round(Number.isFinite(v) ? v : 0)), true);
       else if (type === GET_FLOAT) dv.setFloat32(i * 4, v, true);
       else dv.setInt32(i * 4, Math.round(v), true);
     }
@@ -439,6 +496,7 @@ export class GlesContext {
   serve(r: RingReader, mem: ProcessMemory): Command | null {
     const gl = this.gl;
     const { i32, f32 } = r;
+    this.waiting = false;
     for (;;) {
       let c: Command | null = null;
       try {
@@ -450,8 +508,15 @@ export class GlesContext {
             if (c.words < n) this.fail(GL_INVALID_OPERATION, `a command of op ${op} and ${c.words} words`);
             else dispatch(this, gl, op, i32, f32, c.at);
           } else if (isGl(op) && COMMANDS[op]) {
+            // One that waits for the browser and cannot be carried out yet: it stays, read again after its turn.
+            if (WAITS[op] && c.words >= 3 && !this.ready(op, i32, c.at)) {
+              this.waiting = true;
+              return null;
+            }
             r.advance(c);
             this.run(c, r, mem);
+            // It answered "not yet" (a fence not signalled, a result not available): the browser goes on before another.
+            if (this.waiting) return null;
           } else return c;
         }
         return null;
@@ -460,6 +525,36 @@ export class GlesContext {
         this.fail(GL_INVALID_VALUE, `${COMMANDS[c!.op]!.name}: ${(err as Error)?.message ?? err}`);
       }
     }
+  }
+
+  /**
+   * Whether command `op` of WAITS (its words from `at` of `i32`) can be carried out now: WebGL's fences and queries
+   * have their results only once the browser has had a turn (WebGL 2 §5), so GL's waits for them end a batch.
+   */
+  private ready(op: number, i32: Int32Array, at: number): boolean {
+    const gl = this.gl;
+    if (op === OPS.glGetQueryObjectuiv) {
+      const q = this.objects.Q.get(i32[at] >>> 0);
+      return i32[at + 1] >>> 0 !== GL_QUERY_RESULT || !q || gl.getQueryParameter(q, GL_QUERY_RESULT_AVAILABLE) !== false;
+    }
+    // glClientWaitSync(sync, flags, timeout in ns: low, high): what it answers is worked out here.
+    const sync = this.objects.Y.get(i32[at] >>> 0);
+    if (!sync || (i32[at + 1] & ~GL_SYNC_FLUSH_COMMANDS_BIT) !== 0) return true;
+    // Flushed whether or not it was asked (GL lets it): a fence of WebGL's not flushed may never be signalled.
+    if (this.waitSince === null) gl.flush();
+    const status = gl.clientWaitSync(sync, 0, 0);
+    if (status !== GL_TIMEOUT_EXPIRED) {
+      this.waitResult = this.waitSince !== null && status === GL_ALREADY_SIGNALED ? GL_CONDITION_SATISFIED : status;
+      this.waitSince = null;
+      return true;
+    }
+    const ms = ((i32[at + 2] >>> 0) + (i32[at + 3] >>> 0) * 2 ** 32) / 1e6;
+    const now = this.now();
+    this.waitSince ??= now;
+    if (now - this.waitSince < ms) return false;
+    this.waitResult = GL_TIMEOUT_EXPIRED;
+    this.waitSince = null;
+    return true;
   }
 
   /**
@@ -542,6 +637,45 @@ export class GlesContext {
   glFramebufferRenderbuffer(target: number, attachment: number, renderbuffertarget: number, renderbuffer: number): void {
     if (this.boundDefault(target)) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
     this.gl.framebufferRenderbuffer(target, attachment, renderbuffertarget, this.object('R', renderbuffer));
+  }
+
+  glFramebufferTextureLayer(target: number, attachment: number, texture: number, level: number, layer: number): void {
+    if (this.boundDefault(target)) return this.fail(GL_INVALID_OPERATION, 'an attachment of the default framebuffer');
+    this.gl.framebufferTextureLayer(target, attachment, this.object('T', texture), level, layer);
+  }
+
+  // Syncs: the library names each fence; a name of none is GL_INVALID_VALUE.
+  glFenceSync(name: number, condition: number, flags: number): void {
+    const s = this.gl.fenceSync(condition, flags);
+    if (!s) return;
+    this.objects.Y.set(name, s);
+    this.names.set(s, name);
+  }
+
+  glDeleteSync(name: number): void {
+    const s = this.forget('Y', name) as WebGLSync | undefined;
+    if (s) this.gl.deleteSync(s);
+    else if (name) this.fail(GL_INVALID_VALUE, `no sync ${name}`);
+  }
+
+  glWaitSync(name: number, flags: number): void {
+    const s = this.objects.Y.get(name) as WebGLSync | undefined;
+    if (!s) return this.fail(GL_INVALID_VALUE, `no sync ${name}`);
+    this.gl.waitSync(s, flags, TIMEOUT_IGNORED);
+  }
+
+  /** Only GL_PROGRAM_BINARY_RETRIEVABLE_HINT, which is kept for glGetProgramiv (WebGL has no program binaries). */
+  glProgramParameteri(name: number, pname: number, value: number): void {
+    if (!this.made('P', name)) return;
+    if (pname !== GL_PROGRAM_BINARY_RETRIEVABLE_HINT) return this.fail(GL_INVALID_ENUM);
+    if (value !== 0 && value !== 1) return this.fail(GL_INVALID_VALUE);
+    if (value) this.retrievable.add(name);
+    else this.retrievable.delete(name);
+  }
+
+  /** glReadPixels into the bound pixel pack buffer, at `offset` in it. */
+  h5ReadPixelsToBuffer(x: number, y: number, width: number, height: number, format: number, type: number, offset: number): void {
+    this.gl.readPixels(x, y, width, height, format, type, offset);
   }
 
   // --- the default framebuffer ---------------------------------------------------------------------
@@ -692,7 +826,7 @@ type Special = (this: GlesContext, a: Args, r: RingReader, c: Command, mem: Proc
 
 /** Deletes the names in the data of a glDelete* command. */
 const deleter =
-  (kind: Kind, method: 'deleteBuffer' | 'deleteFramebuffer' | 'deleteRenderbuffer' | 'deleteTexture' | 'deleteVertexArray'): Special =>
+  (kind: Kind, method: 'deleteBuffer' | 'deleteFramebuffer' | 'deleteRenderbuffer' | 'deleteTexture' | 'deleteVertexArray' | 'deleteSampler' | 'deleteQuery' | 'deleteTransformFeedback'): Special =>
   function (a, r, c, mem) {
     const d = this.data(a, 0, r, c, mem);
     if (!d?.bytes) return;
@@ -749,17 +883,160 @@ const SPECIAL: Record<string, Special> = {
   },
   glCompressedTexImage2D(a, r, c, mem) {
     const d = this.data(a, 6, r, c, mem);
-    if (d?.bytes) this.gl.compressedTexImage2D(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4), a.i(5), d.bytes);
+    const gl = this.gl;
+    if (d?.bytes) gl.compressedTexImage2D(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4), a.i(5), d.bytes);
+    else if (d?.offset !== undefined) gl.compressedTexImage2D(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4), a.i(5), d.length!, d.offset);
   },
   glCompressedTexSubImage2D(a, r, c, mem) {
     const d = this.data(a, 7, r, c, mem);
-    if (d?.bytes) this.gl.compressedTexSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), d.bytes);
+    const gl = this.gl;
+    if (d?.bytes) gl.compressedTexSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), d.bytes);
+    else if (d?.offset !== undefined) gl.compressedTexSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), d.length!, d.offset);
+  },
+  glCompressedTexImage3D(a, r, c, mem) {
+    const d = this.data(a, 7, r, c, mem);
+    const gl = this.gl;
+    if (d?.bytes) gl.compressedTexImage3D(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4), a.i(5), a.i(6), d.bytes);
+    else if (d?.offset !== undefined) gl.compressedTexImage3D(a.u(0), a.i(1), a.u(2), a.i(3), a.i(4), a.i(5), a.i(6), d.length!, d.offset);
+  },
+  glCompressedTexSubImage3D(a, r, c, mem) {
+    const d = this.data(a, 9, r, c, mem);
+    const gl = this.gl;
+    if (d?.bytes) gl.compressedTexSubImage3D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.i(6), a.i(7), a.u(8), d.bytes);
+    else if (d?.offset !== undefined) gl.compressedTexSubImage3D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.i(6), a.i(7), a.u(8), d.length!, d.offset);
   },
   glDeleteBuffers: deleter('B', 'deleteBuffer'),
   glDeleteFramebuffers: deleter('F', 'deleteFramebuffer'),
   glDeleteRenderbuffers: deleter('R', 'deleteRenderbuffer'),
   glDeleteTextures: deleter('T', 'deleteTexture'),
   glDeleteVertexArrays: deleter('V', 'deleteVertexArray'),
+  glDeleteSamplers: deleter('M', 'deleteSampler'),
+  glDeleteQueries: deleter('Q', 'deleteQuery'),
+  glDeleteTransformFeedbacks: deleter('X', 'deleteTransformFeedback'),
+  glGetSamplerParameter(a, _r, _c, mem) {
+    const s = this.object('M', a.u(0)) as WebGLSampler | null;
+    if (!s) return this.fail(GL_INVALID_OPERATION, `glGetSamplerParameter: no sampler ${a.u(0)}`), [0];
+    return written.call(this, a, mem, a.i(2), 3, this.values(this.gl.getSamplerParameter(s, a.u(1))));
+  },
+  glGetQueryiv(a, _r, _c, mem) {
+    return written.call(this, a, mem, GET_INTEGER, 2, this.values(this.gl.getQuery(a.u(0), a.u(1))));
+  },
+  // Its GL_QUERY_RESULT waited (ready()); "not available" lets the browser have a turn before the next command.
+  glGetQueryObjectuiv(a, _r, _c, mem) {
+    const q = this.named('Q', a.u(0)) as WebGLQuery | undefined;
+    if (!q) return this.fail(GL_INVALID_OPERATION, `glGetQueryObjectuiv: no query ${a.u(0)}`), [0];
+    const v = this.gl.getQueryParameter(q, a.u(1));
+    if (v === false) this.waiting = true;
+    return written.call(this, a, mem, GET_INTEGER, 2, this.values(v));
+  },
+  // What it answers ready() worked out (it waited there); a sync of none or flags of no meaning: GL_WAIT_FAILED.
+  glClientWaitSync(a) {
+    if (!this.named('Y', a.u(0))) return this.fail(GL_INVALID_VALUE, `glClientWaitSync: no sync ${a.u(0)}`), [GL_WAIT_FAILED];
+    if (a.u(1) & ~GL_SYNC_FLUSH_COMMANDS_BIT) return this.fail(GL_INVALID_VALUE), [GL_WAIT_FAILED];
+    return [this.waitResult];
+  },
+  // (sync, pname, room, pointer to the length, to the values): unsignalled lets the browser have a turn.
+  glGetSynciv(a, _r, _c, mem) {
+    const s = this.named('Y', a.u(0)) as WebGLSync | undefined;
+    if (!s) return this.fail(GL_INVALID_VALUE, `glGetSynciv: no sync ${a.u(0)}`), [0];
+    const v = this.gl.getSyncParameter(s, a.u(1));
+    if (v === null) return this.fail(GL_INVALID_ENUM), [0];
+    if (a.u(1) === GL_SYNC_STATUS && v !== GL_SIGNALED) this.waiting = true;
+    const n = a.i(2) > 0 ? 1 : 0;
+    if (a.u(3)) this.putWords(mem, a.u(3), [n], GET_INTEGER);
+    if (n) this.putWords(mem, a.u(4), [Number(v)], GET_INTEGER);
+    return [n];
+  },
+  h5GetBufferSubData(a, _r, _c, mem) {
+    const gl = this.gl;
+    const size = Number(gl.getBufferParameter(a.u(0), GL_BUFFER_SIZE) ?? 0);
+    const offset = a.i(1);
+    const out = mem.bytes(a.u(2), a.u(3));
+    if (offset < 0 || offset + a.u(3) > size || !out) return this.fail(GL_INVALID_VALUE, `a range of ${a.u(3)} bytes at ${offset} of a buffer of ${size}`), [0];
+    gl.getBufferSubData(a.u(0), offset, out);
+    return [1];
+  },
+  glTexImage3D(a, r, c, mem) {
+    const d = this.data(a, 9, r, c, mem);
+    if (d === undefined) return;
+    const type = a.u(8);
+    const args = [a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.i(6), a.u(7), type] as const;
+    if (d.offset !== undefined) this.gl.texImage3D(...args, d.offset);
+    else this.gl.texImage3D(...args, d.bytes && typed(type, d.bytes));
+  },
+  glTexSubImage3D(a, r, c, mem) {
+    const d = this.data(a, 10, r, c, mem);
+    if (d === undefined) return;
+    const type = a.u(9);
+    const args = [a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.i(6), a.i(7), a.u(8), type] as const;
+    if (d.offset !== undefined) this.gl.texSubImage3D(...args, d.offset);
+    else if (d.bytes) this.gl.texSubImage3D(...args, typed(type, d.bytes));
+    else this.fail(GL_INVALID_VALUE, 'glTexSubImage3D without pixels');
+  },
+  // (program, bufferMode) + the names, each NUL-ended.
+  glTransformFeedbackVaryings(a, r, c, mem) {
+    const p = this.made('P', a.u(0));
+    const names = this.strings(a, 2, r, c, mem);
+    if (p && names) this.gl.transformFeedbackVaryings(p, names, a.u(1));
+  },
+  glGetTransformFeedbackVarying(a, _r, _c, mem) {
+    return active.call(this, a, mem, 'varying');
+  },
+  glGetUniformIndices(a, r, c, mem) {
+    const p = this.made('P', a.u(0));
+    const names = this.strings(a, 2, r, c, mem);
+    const indices = p && names ? this.gl.getUniformIndices(p, names) : null;
+    if (!indices) return [0];
+    this.putWords(mem, a.u(1), indices, GET_INTEGER);
+    return [indices.length];
+  },
+  glGetActiveUniformsiv(a, r, c, mem) {
+    const p = this.made('P', a.u(0));
+    const d = this.data(a, 3, r, c, mem);
+    if (!p || !d?.bytes) return [0];
+    const v = this.gl.getActiveUniforms(p, Array.from(new Uint32Array(d.bytes.slice().buffer)), a.u(1));
+    return written.call(this, a, mem, GET_INTEGER, 2, this.values(v));
+  },
+  // (program, block, pname, pointer): GL_UNIFORM_BLOCK_NAME_LENGTH, which WebGL does not answer, from the name.
+  glGetActiveUniformBlockiv(a, _r, _c, mem) {
+    const p = this.made('P', a.u(0));
+    if (!p) return [0];
+    const gl = this.gl;
+    const v = a.u(2) === GL_UNIFORM_BLOCK_NAME_LENGTH ? byteLength(gl.getActiveUniformBlockName(p, a.u(1))) : gl.getActiveUniformBlockParameter(p, a.u(1), a.u(2));
+    return written.call(this, a, mem, GET_INTEGER, 3, this.values(v));
+  },
+  glGetActiveUniformBlockName(a, _r, _c, mem) {
+    const p = this.made('P', a.u(0));
+    const name = p ? this.gl.getActiveUniformBlockName(p, a.u(1)) : null;
+    if (name === null) return p && this.fail(GL_INVALID_VALUE), [0];
+    return [this.putText(mem, name, a.i(2), a.u(3), a.u(4))];
+  },
+  glGetFragDataLocation(a, r, c, mem) {
+    const p = this.made('P', a.u(0));
+    const name = this.text(a, 1, r, c, mem);
+    return [p && name !== undefined ? this.gl.getFragDataLocation(p, name) : -1];
+  },
+  // (target, index, GET_*, pointer): glGetIntegeri_v and glGetInteger64i_v; bindings are names.
+  glGetIndexed(a, _r, _c, mem) {
+    return written.call(this, a, mem, a.i(2), 3, this.values(this.gl.getIndexedParameter(a.u(0), a.u(1))));
+  },
+  // (target, internalformat, pname, room, pointer): GL_NUM_SAMPLE_COUNTS, which WebGL does not answer, from GL_SAMPLES.
+  glGetInternalformativ(a, _r, _c, mem) {
+    const samples = this.values(this.gl.getInternalformatParameter(a.u(0), a.u(1), GL_SAMPLES));
+    const pname = a.u(2);
+    const v = pname === GL_NUM_SAMPLE_COUNTS ? (samples && [samples.length]) : pname === GL_SAMPLES ? samples : null;
+    if (!v) return this.fail(GL_INVALID_ENUM), [0];
+    const n = Math.max(0, Math.min(a.i(3), v.length));
+    if (n) this.putWords(mem, a.u(4), v.slice(0, n), GET_INTEGER);
+    return [n];
+  },
+  glInvalidateSubFramebuffer(a, r, c, mem) {
+    const d = this.data(a, 5, r, c, mem);
+    if (!d?.bytes) return;
+    const target = a.u(0);
+    const of = this.boundDefault(target) ? DEFAULT_ATTACHMENTS : null;
+    this.gl.invalidateSubFramebuffer(target, Array.from(new Uint32Array(d.bytes.slice().buffer), (x) => of?.[x] ?? x), a.i(1), a.i(2), a.i(3), a.i(4));
+  },
   glDrawElements(a, r, c, mem) {
     withIndices.call(this, a, 4, 3, r, c, mem, (offset) => this.gl.drawElements(a.u(0), a.i(1), a.u(2), offset));
   },
@@ -819,7 +1096,9 @@ const SPECIAL: Record<string, Special> = {
       let max = 0;
       for (let i = 0; i < n; i++) max = Math.max(max, byteLength(gl.getActiveUniformBlockName(p, i) ?? '') + 1);
       v = max;
-    } else v = gl.getProgramParameter(p, pname);
+    } else if (pname === GL_PROGRAM_BINARY_LENGTH) v = 0;
+    else if (pname === GL_PROGRAM_BINARY_RETRIEVABLE_HINT) v = this.retrievable.has(a.u(0)) ? 1 : 0;
+    else v = gl.getProgramParameter(p, pname);
     return written.call(this, a, mem, GET_INTEGER, 2, this.values(v));
   },
   glGetProgramInfoLog(a, _r, _c, mem) {
@@ -874,7 +1153,7 @@ const SPECIAL: Record<string, Special> = {
     return written.call(this, a, mem, a.i(2), 3, this.values(this.gl.getVertexAttrib(a.u(0), a.u(1))));
   },
   glIs(a) {
-    const kind = (['', 'B', 'F', 'P', 'R', 'S', 'T', 'V'] as const)[a.i(0)];
+    const kind = (['', 'B', 'F', 'P', 'R', 'S', 'T', 'V', 'M', 'Q', 'X', 'Y'] as const)[a.i(0)];
     const o = kind && this.named(kind, a.u(1));
     if (!o) return [0];
     const gl = this.gl;
@@ -886,6 +1165,10 @@ const SPECIAL: Record<string, Special> = {
       [IS_SHADER]: (o) => gl.isShader(o),
       [IS_TEXTURE]: (o) => gl.isTexture(o),
       [IS_VERTEX_ARRAY]: (o) => gl.isVertexArray(o),
+      [IS_SAMPLER]: (o) => gl.isSampler(o),
+      [IS_QUERY]: (o) => gl.isQuery(o),
+      [IS_TRANSFORM_FEEDBACK]: (o) => gl.isTransformFeedback(o),
+      [IS_SYNC]: (o) => gl.isSync(o),
     };
     return [is[a.i(0)](o) ? 1 : 0];
   },
@@ -910,13 +1193,16 @@ const SPECIAL: Record<string, Special> = {
     const d = this.data(a, 8, r, c, mem);
     if (d === undefined) return;
     const type = a.u(7);
-    this.gl.texImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, d.bytes && typed(type, d.bytes));
+    if (d.offset !== undefined) this.gl.texImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, d.offset);
+    else this.gl.texImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, d.bytes && typed(type, d.bytes));
   },
   glTexSubImage2D(a, r, c, mem) {
     const d = this.data(a, 8, r, c, mem);
-    if (!d?.bytes) return d && this.fail(GL_INVALID_VALUE, 'glTexSubImage2D without pixels');
+    if (d === undefined) return;
     const type = a.u(7);
-    this.gl.texSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, typed(type, d.bytes));
+    if (d.offset !== undefined) this.gl.texSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, d.offset);
+    else if (d.bytes) this.gl.texSubImage2D(a.u(0), a.i(1), a.i(2), a.i(3), a.i(4), a.i(5), a.u(6), type, typed(type, d.bytes));
+    else this.fail(GL_INVALID_VALUE, 'glTexSubImage2D without pixels');
   },
   glUniformv(a, r, c, mem) {
     const kind = a.i(0);
@@ -1021,13 +1307,30 @@ function uniformv(gl: WebGL2RenderingContext, kind: number, loc: WebGLUniformLoc
       return gl.uniform3uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
     case 14:
       return gl.uniform4uiv(loc, typed(GL_UNSIGNED_INT, bytes) as Uint32Array);
+    case 15:
+      return gl.uniformMatrix2x3fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 16:
+      return gl.uniformMatrix3x2fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 17:
+      return gl.uniformMatrix2x4fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 18:
+      return gl.uniformMatrix4x2fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 19:
+      return gl.uniformMatrix3x4fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
+    case 20:
+      return gl.uniformMatrix4x3fv(loc, transpose, typed(GL_FLOAT, bytes) as Float32Array);
   }
 }
 
-/** glGetActiveAttrib, glGetActiveUniform: (program, index, room, length, size, type, name pointers). */
-function active(this: GlesContext, a: Args, mem: ProcessMemory, what: 'attrib' | 'uniform'): number[] {
+/** By op: the commands that may wait for the browser (GlesContext.ready). */
+const WAITS: boolean[] = [];
+WAITS[OPS.glClientWaitSync] = WAITS[OPS.glGetQueryObjectuiv] = true;
+
+/** glGetActiveAttrib, glGetActiveUniform, glGetTransformFeedbackVarying: (program, index, room, length, size, type, name pointers). */
+function active(this: GlesContext, a: Args, mem: ProcessMemory, what: 'attrib' | 'uniform' | 'varying'): number[] {
   const p = this.made('P', a.u(0));
-  const info = p ? (what === 'attrib' ? this.gl.getActiveAttrib(p, a.u(1)) : this.gl.getActiveUniform(p, a.u(1))) : null;
+  const gl = this.gl;
+  const info = p ? (what === 'attrib' ? gl.getActiveAttrib(p, a.u(1)) : what === 'uniform' ? gl.getActiveUniform(p, a.u(1)) : gl.getTransformFeedbackVarying(p, a.u(1))) : null;
   if (!info) {
     if (p) this.fail(GL_INVALID_VALUE);
     return [0];

@@ -50,7 +50,7 @@ function loop(ring: Ring): void {
   for (;;) {
     if (!s || !s.rings.has(ring.reader.base)) return;
     const bell = ring.reader.bell();
-    const swaps = s.swaps;
+    const { swaps, yields } = s;
     if (!s.serve(ring)) {
       // It waits for a window's canvas: the display's message, or the time it waits at most, serves it again.
       setTimeout(resume, CANVAS_WAIT_MS + 10);
@@ -58,7 +58,8 @@ function loop(ring: Ring): void {
     }
     if (!s.rings.has(ring.reader.base)) return;
     counts.swaps = s.swaps;
-    if (s.swaps !== swaps || performance.now() - started > TURN_MS) {
+    // A frame swapped, a fence or query that is ready only after the browser's turn, or a long turn: the browser goes first.
+    if (s.swaps !== swaps || s.yields !== yields || performance.now() - started > TURN_MS) {
       counts.turns++;
       return soon(() => loop(ring));
     }

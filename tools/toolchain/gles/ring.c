@@ -251,3 +251,13 @@ const uint32_t *h5_data_cmd(int op, int nargs, const uint32_t *args, const void 
 const uint32_t *h5_data_ask(int op, int nargs, const uint32_t *args, const void *data, size_t len) {
   return put_data(op, nargs, args, data, len) ? h5_wait() : NULL;
 }
+
+void h5_offset_cmd(int op, int nargs, const uint32_t *args, uintptr_t offset, size_t len) {
+  uint32_t *w = h5_begin(op, nargs + 3, 0);
+  if (!w) return;
+  memcpy(w, args, (size_t)nargs * 4);
+  w[nargs] = H5_DATA_OFFSET;
+  w[nargs + 1] = (uint32_t)offset;
+  w[nargs + 2] = (uint32_t)len;
+  h5_end();
+}

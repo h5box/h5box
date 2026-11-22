@@ -279,6 +279,66 @@ export function dispatch(x: GlesContext, gl: WebGL2RenderingContext, op: number,
     case 217: // glUniform4ui
       gl.uniform4ui(x.location(i[a]), i[a + 1] >>> 0, i[a + 2] >>> 0, i[a + 3] >>> 0, i[a + 4] >>> 0);
       return true;
+    case 218: // glBindSampler
+      gl.bindSampler(i[a] >>> 0, x.object('M', i[a + 1] >>> 0) as WebGLSampler);
+      return true;
+    case 220: // glSamplerParameteri
+      gl.samplerParameteri(x.object('M', i[a] >>> 0) as WebGLSampler, i[a + 1] >>> 0, i[a + 2]);
+      return true;
+    case 221: // glSamplerParameterf
+      gl.samplerParameterf(x.object('M', i[a] >>> 0) as WebGLSampler, i[a + 1] >>> 0, f[a + 2]);
+      return true;
+    case 224: // glBeginQuery
+      gl.beginQuery(i[a] >>> 0, x.object('Q', i[a + 1] >>> 0) as WebGLQuery);
+      return true;
+    case 225: // glEndQuery
+      gl.endQuery(i[a] >>> 0);
+      return true;
+    case 228: // glFenceSync
+      x.glFenceSync(i[a] >>> 0, i[a + 1] >>> 0, i[a + 2] >>> 0);
+      return true;
+    case 229: // glDeleteSync
+      x.glDeleteSync(i[a] >>> 0);
+      return true;
+    case 230: // glWaitSync
+      x.glWaitSync(i[a] >>> 0, i[a + 1] >>> 0);
+      return true;
+    case 236: // glCopyTexSubImage3D
+      gl.copyTexSubImage3D(i[a] >>> 0, i[a + 1], i[a + 2], i[a + 3], i[a + 4], i[a + 5], i[a + 6], i[a + 7], i[a + 8]);
+      return true;
+    case 239: // glTexStorage3D
+      gl.texStorage3D(i[a] >>> 0, i[a + 1], i[a + 2] >>> 0, i[a + 3], i[a + 4], i[a + 5]);
+      return true;
+    case 240: // glFramebufferTextureLayer
+      x.glFramebufferTextureLayer(i[a] >>> 0, i[a + 1] >>> 0, i[a + 2] >>> 0, i[a + 3], i[a + 4]);
+      return true;
+    case 241: // glBindTransformFeedback
+      gl.bindTransformFeedback(i[a] >>> 0, x.object('X', i[a + 1] >>> 0) as WebGLTransformFeedback);
+      return true;
+    case 243: // glBeginTransformFeedback
+      gl.beginTransformFeedback(i[a] >>> 0);
+      return true;
+    case 244: // glEndTransformFeedback
+      gl.endTransformFeedback();
+      return true;
+    case 245: // glPauseTransformFeedback
+      gl.pauseTransformFeedback();
+      return true;
+    case 246: // glResumeTransformFeedback
+      gl.resumeTransformFeedback();
+      return true;
+    case 254: // glProgramParameteri
+      x.glProgramParameteri(i[a] >>> 0, i[a + 1] >>> 0, i[a + 2] >>> 0);
+      return true;
+    case 255: // glVertexAttribI4i
+      gl.vertexAttribI4i(i[a] >>> 0, i[a + 1], i[a + 2], i[a + 3], i[a + 4]);
+      return true;
+    case 256: // glVertexAttribI4ui
+      gl.vertexAttribI4ui(i[a] >>> 0, i[a + 1] >>> 0, i[a + 2] >>> 0, i[a + 3] >>> 0, i[a + 4] >>> 0);
+      return true;
+    case 260: // h5ReadPixelsToBuffer
+      x.h5ReadPixelsToBuffer(i[a], i[a + 1], i[a + 2], i[a + 3], i[a + 4] >>> 0, i[a + 5] >>> 0, i[a + 6]);
+      return true;
   }
   return false;
 }

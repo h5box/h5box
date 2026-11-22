@@ -7,7 +7,8 @@
 // Arguments, one letter each, one word each:
 //   i int, u unsigned, f float, z boolean (GLboolean); names of objects, which the process gives (glGen* and
 //   glCreate* are the library's own): B buffer, T texture, P program, S shader, F framebuffer, R renderbuffer,
-//   V vertex array; L a uniform's location (as glGetUniformLocation gave it).
+//   V vertex array, M sampler, Q query, X transform feedback, Y sync; L a uniform's location (as
+//   glGetUniformLocation gave it).
 // `c`: the C parameters, for a command whose GL function the generator writes whole (it only puts the command in
 // the ring); without it, the library has its own function for it (state it keeps, data, an answer), and the worker
 // has its own handler for it unless it is all words.
@@ -217,6 +218,73 @@ export const GLES: CommandSpec[] = [
   cmd(215, 'glUniform2ui', 'Luu', 'GLint location, GLuint v0, GLuint v1'),
   cmd(216, 'glUniform3ui', 'Luuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2'),
   cmd(217, 'glUniform4ui', 'Luuuu', 'GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3'),
+  // The rest of OpenGL ES 3.0, as far as WebGL 2 goes (docs/gui.md 3.1 has what it does not). Samplers:
+  cmd(218, 'glBindSampler', 'uM', 'GLuint unit, GLuint sampler'),
+  withData(219, 'glDeleteSamplers', ''),
+  cmd(220, 'glSamplerParameteri', 'Mui', 'GLuint sampler, GLenum pname, GLint param'),
+  cmd(221, 'glSamplerParameterf', 'Muf', 'GLuint sampler, GLenum pname, GLfloat param'),
+  // (sampler, pname, GET_*, pointer)
+  cmd(222, 'glGetSamplerParameter', 'Muii', undefined, true),
+  // Queries. glGetQueryObjectuiv's GL_QUERY_RESULT waits for it: the worker lets the browser have turns meanwhile.
+  withData(223, 'glDeleteQueries', ''),
+  cmd(224, 'glBeginQuery', 'uQ', 'GLenum target, GLuint id'),
+  cmd(225, 'glEndQuery', 'u', 'GLenum target'),
+  // (target, pname, pointer); (query, pname, pointer)
+  cmd(226, 'glGetQueryiv', 'uui', undefined, true),
+  cmd(227, 'glGetQueryObjectuiv', 'Qui', undefined, true),
+  // Syncs: the library names them (a GLsync is the name). (sync, condition, flags)
+  special(228, 'glFenceSync', 'Yuu'),
+  special(229, 'glDeleteSync', 'Y'),
+  // (sync, flags): the timeout is GL_TIMEOUT_IGNORED, as WebGL has it.
+  special(230, 'glWaitSync', 'Yu'),
+  // (sync, flags, the timeout in ns: its low and high words): answers GL's result; waits as GL_QUERY_RESULT does.
+  cmd(231, 'glClientWaitSync', 'Yuuu', undefined, true),
+  // (sync, pname, room, pointer to the length, to the values)
+  cmd(232, 'glGetSynciv', 'Yuiii', undefined, true),
+  // (target, offset, pointer, length): the bound buffer's bytes into the process's memory (glMapBufferRange is the
+  // library's: it gives them to the program, and back by glBufferSubData); answers 1, or 0 for a range not the buffer's.
+  cmd(233, 'h5GetBufferSubData', 'uiii', undefined, true),
+  // 3D and array textures: (target, level, internalformat, width, height, depth, border, format, type) + the pixels
+  withData(234, 'glTexImage3D', 'uiiiiiiuu'),
+  // (target, level, x, y, z, width, height, depth, format, type) + the pixels
+  withData(235, 'glTexSubImage3D', 'uiiiiiiiuu'),
+  cmd(236, 'glCopyTexSubImage3D', 'uiiiiiiii', 'GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height'),
+  // (target, level, internalformat, width, height, depth, border) + the data
+  withData(237, 'glCompressedTexImage3D', 'uiuiiii'),
+  // (target, level, x, y, z, width, height, depth, format) + the data
+  withData(238, 'glCompressedTexSubImage3D', 'uiiiiiiiu'),
+  cmd(239, 'glTexStorage3D', 'uiuiii', 'GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth'),
+  special(240, 'glFramebufferTextureLayer', 'uuTii', 'GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer'),
+  // Transform feedback.
+  cmd(241, 'glBindTransformFeedback', 'uX', 'GLenum target, GLuint id'),
+  withData(242, 'glDeleteTransformFeedbacks', ''),
+  cmd(243, 'glBeginTransformFeedback', 'u', 'GLenum primitiveMode'),
+  cmd(244, 'glEndTransformFeedback', ''),
+  cmd(245, 'glPauseTransformFeedback', ''),
+  cmd(246, 'glResumeTransformFeedback', ''),
+  // (program, bufferMode) + the names, each NUL-ended
+  withData(247, 'glTransformFeedbackVaryings', 'Pu'),
+  // (program, index, room for the name, pointer to its length, to the size, to the type, to the name)
+  cmd(248, 'glGetTransformFeedbackVarying', 'Piiiiii', undefined, true),
+  // A program's uniforms and blocks: (program, pointer to the indices) + the names, each NUL-ended;
+  // (program, pname, pointer) + the indices; (program, block, pname, pointer); (program, block, room, pointers to the length, to the name)
+  withData(249, 'glGetUniformIndices', 'Pi', true),
+  withData(250, 'glGetActiveUniformsiv', 'Pui', true),
+  cmd(251, 'glGetActiveUniformBlockiv', 'Puui', undefined, true),
+  cmd(252, 'glGetActiveUniformBlockName', 'Puiii', undefined, true),
+  withData(253, 'glGetFragDataLocation', 'P', true), // the name
+  // (program, pname, value): only GL_PROGRAM_BINARY_RETRIEVABLE_HINT, kept (there are no program binaries).
+  special(254, 'glProgramParameteri', 'Puu', 'GLuint program, GLenum pname, GLint value'),
+  cmd(255, 'glVertexAttribI4i', 'uiiii', 'GLuint index, GLint v0, GLint v1, GLint v2, GLint v3'),
+  cmd(256, 'glVertexAttribI4ui', 'uuuuu', 'GLuint index, GLuint v0, GLuint v1, GLuint v2, GLuint v3'),
+  // (target, index, GET_*, pointer): glGetIntegeri_v, glGetInteger64i_v
+  cmd(257, 'glGetIndexed', 'uuii', undefined, true),
+  // (target, internalformat, pname, room, pointer)
+  cmd(258, 'glGetInternalformativ', 'uuuii', undefined, true),
+  // (target, x, y, width, height) + the attachments
+  withData(259, 'glInvalidateSubFramebuffer', 'uiiii'),
+  // (x, y, width, height, format, type, offset): glReadPixels into the bound pixel pack buffer.
+  special(260, 'h5ReadPixelsToBuffer', 'iiiiuui'),
 ];
 
 /** All commands, by op (an array: the worker looks one up for each command). */
@@ -234,6 +302,8 @@ export const STRING_EXTENSIONS = 5;
 export const GET_BOOLEAN = 1;
 export const GET_INTEGER = 2;
 export const GET_FLOAT = 3;
+/** 64-bit integers (glGetInteger64v and the like). */
+export const GET_INTEGER64 = 4;
 /** glIs's kinds. */
 export const IS_BUFFER = 1;
 export const IS_FRAMEBUFFER = 2;
@@ -242,11 +312,19 @@ export const IS_RENDERBUFFER = 4;
 export const IS_SHADER = 5;
 export const IS_TEXTURE = 6;
 export const IS_VERTEX_ARRAY = 7;
-/** glUniformv's kinds: 1fv–4fv, 1iv–4iv, Matrix2fv–4fv, 1uiv–4uiv. */
-export const UNIFORM_KINDS = ['1f', '2f', '3f', '4f', '1i', '2i', '3i', '4i', 'Matrix2f', 'Matrix3f', 'Matrix4f', '1ui', '2ui', '3ui', '4ui'] as const;
-/** How a command's data goes (CommandSpec.data): none (null), inline after its arguments, or at a pointer in the process's memory (it answers once read). */
+export const IS_SAMPLER = 8;
+export const IS_QUERY = 9;
+export const IS_TRANSFORM_FEEDBACK = 10;
+export const IS_SYNC = 11;
+/** glUniformv's kinds: 1fv–4fv, 1iv–4iv, Matrix2fv–4fv, 1uiv–4uiv, then the non-square matrices. */
+export const UNIFORM_KINDS = ['1f', '2f', '3f', '4f', '1i', '2i', '3i', '4i', 'Matrix2f', 'Matrix3f', 'Matrix4f', '1ui', '2ui', '3ui', '4ui', 'Matrix2x3f', 'Matrix3x2f', 'Matrix2x4f', 'Matrix4x2f', 'Matrix3x4f', 'Matrix4x3f'] as const;
+/**
+ * How a command's data goes (CommandSpec.data): none (null), inline after its arguments, at a pointer in the
+ * process's memory (it answers once read), or at an offset in the bound pixel buffer (the offset, then the length).
+ */
 export const DATA_NONE = 0;
 export const DATA_INLINE = 1;
 export const DATA_POINTER = 2;
+export const DATA_OFFSET = 3;
 /** Data longer than this goes by pointer (the library's choice; the worker takes either). */
 export const INLINE_MAX = 32 << 10;

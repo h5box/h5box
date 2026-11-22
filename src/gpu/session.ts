@@ -89,6 +89,8 @@ export class GpuSession {
   private readonly early = new Map<number, OffscreenCanvas | null>();
   /** Frames swapped, ever: the worker lets the browser show them before it goes on (worker.ts). */
   swaps = 0;
+  /** Times a ring stopped at a command that waits for the browser (a fence, a query): the worker lets it have a turn. */
+  yields = 0;
 
   constructor(host: SessionHost, mem: ProcessMemory) {
     this.host = host;
@@ -109,7 +111,10 @@ export class GpuSession {
         // Most commands are GL's, for the current context: it carries them out up to the next of the worker's own.
         const gles = ring.context?.gles;
         const c = gles ? gles.serve(r, this.mem) : r.next();
-        if (!c) return true;
+        if (!c) {
+          if (gles?.waiting) this.yields++;
+          return true;
+        }
         if (this.mustWait(ring, c)) return false;
         r.advance(c);
         this.run(ring, c);

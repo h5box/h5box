@@ -37,17 +37,23 @@
 #define H5_CONTEXT_STENCIL 4
 #define H5_DATA_INLINE 1
 #define H5_DATA_NONE 0
+#define H5_DATA_OFFSET 3
 #define H5_DATA_POINTER 2
 #define H5_GET_BOOLEAN 1
 #define H5_GET_FLOAT 3
 #define H5_GET_INTEGER 2
+#define H5_GET_INTEGER64 4
 #define H5_INLINE_MAX 32768
 #define H5_IS_BUFFER 1
 #define H5_IS_FRAMEBUFFER 2
 #define H5_IS_PROGRAM 3
+#define H5_IS_QUERY 9
 #define H5_IS_RENDERBUFFER 4
+#define H5_IS_SAMPLER 8
 #define H5_IS_SHADER 5
+#define H5_IS_SYNC 11
 #define H5_IS_TEXTURE 6
+#define H5_IS_TRANSFORM_FEEDBACK 10
 #define H5_IS_VERTEX_ARRAY 7
 #define H5_STRING_EXTENSIONS 5
 #define H5_STRING_GLSL 4
@@ -198,6 +204,49 @@
 #define H5_OP_glUniform2ui 215
 #define H5_OP_glUniform3ui 216
 #define H5_OP_glUniform4ui 217
+#define H5_OP_glBindSampler 218
+#define H5_OP_glDeleteSamplers 219
+#define H5_OP_glSamplerParameteri 220
+#define H5_OP_glSamplerParameterf 221
+#define H5_OP_glGetSamplerParameter 222
+#define H5_OP_glDeleteQueries 223
+#define H5_OP_glBeginQuery 224
+#define H5_OP_glEndQuery 225
+#define H5_OP_glGetQueryiv 226
+#define H5_OP_glGetQueryObjectuiv 227
+#define H5_OP_glFenceSync 228
+#define H5_OP_glDeleteSync 229
+#define H5_OP_glWaitSync 230
+#define H5_OP_glClientWaitSync 231
+#define H5_OP_glGetSynciv 232
+#define H5_OP_h5GetBufferSubData 233
+#define H5_OP_glTexImage3D 234
+#define H5_OP_glTexSubImage3D 235
+#define H5_OP_glCopyTexSubImage3D 236
+#define H5_OP_glCompressedTexImage3D 237
+#define H5_OP_glCompressedTexSubImage3D 238
+#define H5_OP_glTexStorage3D 239
+#define H5_OP_glFramebufferTextureLayer 240
+#define H5_OP_glBindTransformFeedback 241
+#define H5_OP_glDeleteTransformFeedbacks 242
+#define H5_OP_glBeginTransformFeedback 243
+#define H5_OP_glEndTransformFeedback 244
+#define H5_OP_glPauseTransformFeedback 245
+#define H5_OP_glResumeTransformFeedback 246
+#define H5_OP_glTransformFeedbackVaryings 247
+#define H5_OP_glGetTransformFeedbackVarying 248
+#define H5_OP_glGetUniformIndices 249
+#define H5_OP_glGetActiveUniformsiv 250
+#define H5_OP_glGetActiveUniformBlockiv 251
+#define H5_OP_glGetActiveUniformBlockName 252
+#define H5_OP_glGetFragDataLocation 253
+#define H5_OP_glProgramParameteri 254
+#define H5_OP_glVertexAttribI4i 255
+#define H5_OP_glVertexAttribI4ui 256
+#define H5_OP_glGetIndexed 257
+#define H5_OP_glGetInternalformativ 258
+#define H5_OP_glInvalidateSubFramebuffer 259
+#define H5_OP_h5ReadPixelsToBuffer 260
 
 #ifdef H5GL_DEFINE_FUNCTIONS
 /* The GL functions that only put their command in the ring. */
@@ -734,6 +783,118 @@ GL_APICALL void GL_APIENTRY glUniform4ui(GLint location, GLuint v0, GLuint v1, G
   uint32_t *w = h5_begin(H5_OP_glUniform4ui, 5, 0);
   if (!w) return;
   w[0] = (uint32_t)location;
+  w[1] = (uint32_t)v0;
+  w[2] = (uint32_t)v1;
+  w[3] = (uint32_t)v2;
+  w[4] = (uint32_t)v3;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glBindSampler(GLuint unit, GLuint sampler) {
+  uint32_t *w = h5_begin(H5_OP_glBindSampler, 2, 0);
+  if (!w) return;
+  w[0] = (uint32_t)unit;
+  w[1] = (uint32_t)sampler;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glSamplerParameteri(GLuint sampler, GLenum pname, GLint param) {
+  uint32_t *w = h5_begin(H5_OP_glSamplerParameteri, 3, 0);
+  if (!w) return;
+  w[0] = (uint32_t)sampler;
+  w[1] = (uint32_t)pname;
+  w[2] = (uint32_t)param;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glSamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
+  uint32_t *w = h5_begin(H5_OP_glSamplerParameterf, 3, 0);
+  if (!w) return;
+  w[0] = (uint32_t)sampler;
+  w[1] = (uint32_t)pname;
+  w[2] = h5_float(param);
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glBeginQuery(GLenum target, GLuint id) {
+  uint32_t *w = h5_begin(H5_OP_glBeginQuery, 2, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  w[1] = (uint32_t)id;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glEndQuery(GLenum target) {
+  uint32_t *w = h5_begin(H5_OP_glEndQuery, 1, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glCopyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) {
+  uint32_t *w = h5_begin(H5_OP_glCopyTexSubImage3D, 9, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  w[1] = (uint32_t)level;
+  w[2] = (uint32_t)xoffset;
+  w[3] = (uint32_t)yoffset;
+  w[4] = (uint32_t)zoffset;
+  w[5] = (uint32_t)x;
+  w[6] = (uint32_t)y;
+  w[7] = (uint32_t)width;
+  w[8] = (uint32_t)height;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
+  uint32_t *w = h5_begin(H5_OP_glTexStorage3D, 6, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  w[1] = (uint32_t)levels;
+  w[2] = (uint32_t)internalformat;
+  w[3] = (uint32_t)width;
+  w[4] = (uint32_t)height;
+  w[5] = (uint32_t)depth;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glFramebufferTextureLayer(GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer) {
+  uint32_t *w = h5_begin(H5_OP_glFramebufferTextureLayer, 5, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  w[1] = (uint32_t)attachment;
+  w[2] = (uint32_t)texture;
+  w[3] = (uint32_t)level;
+  w[4] = (uint32_t)layer;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glBindTransformFeedback(GLenum target, GLuint id) {
+  uint32_t *w = h5_begin(H5_OP_glBindTransformFeedback, 2, 0);
+  if (!w) return;
+  w[0] = (uint32_t)target;
+  w[1] = (uint32_t)id;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glBeginTransformFeedback(GLenum primitiveMode) {
+  uint32_t *w = h5_begin(H5_OP_glBeginTransformFeedback, 1, 0);
+  if (!w) return;
+  w[0] = (uint32_t)primitiveMode;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glProgramParameteri(GLuint program, GLenum pname, GLint value) {
+  uint32_t *w = h5_begin(H5_OP_glProgramParameteri, 3, 0);
+  if (!w) return;
+  w[0] = (uint32_t)program;
+  w[1] = (uint32_t)pname;
+  w[2] = (uint32_t)value;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glVertexAttribI4i(GLuint index, GLint v0, GLint v1, GLint v2, GLint v3) {
+  uint32_t *w = h5_begin(H5_OP_glVertexAttribI4i, 5, 0);
+  if (!w) return;
+  w[0] = (uint32_t)index;
+  w[1] = (uint32_t)v0;
+  w[2] = (uint32_t)v1;
+  w[3] = (uint32_t)v2;
+  w[4] = (uint32_t)v3;
+  h5_end();
+}
+GL_APICALL void GL_APIENTRY glVertexAttribI4ui(GLuint index, GLuint v0, GLuint v1, GLuint v2, GLuint v3) {
+  uint32_t *w = h5_begin(H5_OP_glVertexAttribI4ui, 5, 0);
+  if (!w) return;
+  w[0] = (uint32_t)index;
   w[1] = (uint32_t)v0;
   w[2] = (uint32_t)v1;
   w[3] = (uint32_t)v2;

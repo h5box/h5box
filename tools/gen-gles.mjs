@@ -70,7 +70,7 @@ export function generate() {
 /** The WebGL method of a GL function, where it is not its name without "gl", lower case first. */
 const METHODS = { glClearDepthf: 'clearDepth', glDepthRangef: 'depthRange' };
 /** The WebGL type an argument that names an object goes as (the context's object(), which WebGL checks). */
-const OBJECTS = { B: 'WebGLBuffer', T: 'WebGLTexture', F: 'WebGLFramebuffer', R: 'WebGLRenderbuffer', V: 'WebGLVertexArrayObject' };
+const OBJECTS = { B: 'WebGLBuffer', T: 'WebGLTexture', F: 'WebGLFramebuffer', R: 'WebGLRenderbuffer', V: 'WebGLVertexArrayObject', M: 'WebGLSampler', Q: 'WebGLQuery', X: 'WebGLTransformFeedback' };
 
 /** How argument `code`, word `k` of the command, is read; `raw`: as a number (a special command's method takes names as they are). */
 function read(code, k, raw) {

@@ -307,7 +307,7 @@ describe('an image of some programs (docs/images.md)', () => {
   });
 
   it('lvgl-demo and the GL demos: only when named (NAMED_ONLY)', async () => {
-    const demos = ['lvgl-demo', 'gles2-demo', 'es2gears', 'sdl3-gl-demo'];
+    const demos = ['lvgl-demo', 'gles2-demo', 'gles3-check', 'es2gears', 'sdl3-gl-demo'];
     const d = dir({ 'bash.wasm': 'b', ...Object.fromEntries(demos.map((n) => [`${n}.wasm`, n])) });
     const all = await build(d);
     for (const n of demos) assert.ok(!all.paths.has(`/usr/bin/${n}`), `${n} without its name`);

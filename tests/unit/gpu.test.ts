@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { DISPATCH, generate, generateDispatch, OUT } from '../../tools/gen-gles.mjs';
-import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
+import { DISPATCH, generate, generateDispatch, OUT as COMMANDS_H } from '../../tools/gen-gles.mjs';
+import { CONTEXT_ALPHA, DATA_INLINE, DATA_NONE, DATA_OFFSET, DATA_POINTER, GET_INTEGER, GLES, CONTROL, OPS, STRING_EXTENSIONS, STRING_VERSION, SURFACE_PBUFFER, SURFACE_WINDOW } from '../../src/gpu/commands.ts';
 import { GL_CONTEXT_LOST, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_NO_ERROR, GlesContext, type ProcessMemory } from '../../src/gpu/gles.ts';
 import { BELL, HEAD, loseRing, MAGIC, REPLY, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, TAIL } from '../../src/gpu/ring.ts';
 import { CANVAS_WAIT_MS, EGL_BAD_ACCESS, EGL_BAD_CONTEXT, EGL_BAD_SURFACE, GpuSession, WasmMemory, type SessionHost } from '../../src/gpu/session.ts';
@@ -165,7 +165,7 @@ describe('gpu: the command ring', () => {
 
 describe('gpu: the C half of the command list', () => {
   it('tools/toolchain/gles/commands.h and src/gpu/dispatch.ts are what tools/gen-gles.mjs writes', () => {
-    assert.equal(fs.readFileSync(OUT, 'utf8'), generate(), 'run: node tools/gen-gles.mjs');
+    assert.equal(fs.readFileSync(COMMANDS_H, 'utf8'), generate(), 'run: node tools/gen-gles.mjs');
     assert.equal(fs.readFileSync(DISPATCH, 'utf8'), generateDispatch(), 'run: node tools/gen-gles.mjs');
   });
 
@@ -174,7 +174,7 @@ describe('gpu: the C half of the command list', () => {
     assert.equal(new Set(all.map((c) => c.op)).size, all.length);
     assert.equal(new Set(all.map((c) => c.name)).size, all.length);
     assert.ok(Math.max(...CONTROL.map((c) => c.op)) < Math.min(...GLES.map((c) => c.op)));
-    for (const c of all) assert.match(c.args, /^[iufzBTPSFRVL]*$/, c.name);
+    for (const c of all) assert.match(c.args, /^[iufzBTPSFRVMQXYL]*$/, c.name);
   });
 });
 
@@ -387,6 +387,335 @@ describe('gpu: OpenGL ES on WebGL', () => {
 });
 
 /**
+ * One ring for a context of the test's: commands put in by name (data inline, by pointer at `PTR` or at an offset
+ * in a bound pixel buffer), served, and their answers.
+ */
+function stream(ctx: GlesContext) {
+  const { buffer, mem, w, r } = ring(1024, 1 << 16);
+  const u8 = new Uint8Array(buffer);
+  return {
+    buffer,
+    u8,
+    put(name: string, args: number[] = [], opts: { floats?: number[]; data?: Uint8Array; byPointer?: Uint8Array; offset?: number; length?: number; none?: boolean } = {}) {
+      const op = OPS[name];
+      assert.ok(op, `no command ${name}`);
+      let extra: number[] = [];
+      if (opts.none) extra = [DATA_NONE];
+      else if (opts.data) extra = [DATA_INLINE, opts.data.byteLength];
+      else if (opts.byPointer) {
+        u8.set(opts.byPointer, PTR);
+        extra = [DATA_POINTER, PTR, opts.byPointer.byteLength];
+      } else if (opts.offset !== undefined) extra = [3, opts.offset, opts.length ?? 0];
+      w.put(op, [...args, ...extra], opts.data, opts.floats ?? []);
+    },
+    /** Serves what was put in: true if it all was carried out, false if the context stopped at a command that waits for the browser. */
+    serve(): boolean {
+      ctx.serve(r, mem);
+      return r.pending() === 0;
+    },
+    answered: () => Atomics.load(r.i32, (1024 >> 2) + REPLY) === Atomics.load(r.i32, (1024 >> 2) + HEAD),
+    result: () => Array.from(new Int32Array(buffer, 1024 + RESULT * 4, 8)),
+    words: (at: number, n: number) => Array.from(new Int32Array(buffer, at, n)),
+    error() {
+      this.put('glGetError');
+      assert.ok(this.serve());
+      return this.result()[0];
+    },
+  };
+}
+/** Where stream() puts data that goes by pointer, and where tests let the worker write. */
+const PTR = 200000;
+const OUT = 300000;
+
+describe('gpu: OpenGL ES 3.0 on WebGL 2', () => {
+  const names = (calls: [string, unknown[]][]) => calls.map(([n]) => n);
+
+  it('samplers: made at first use, bound, set and asked; glIsSampler; deleted', () => {
+    const { gl, calls } = fakeGl();
+    let made = 0;
+    Object.assign(gl, { createSampler: () => ({ sampler: ++made }), getSamplerParameter: () => 0x2601, isSampler: () => true });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glBindSampler', [1, 5]);
+    s.put('glSamplerParameteri', [5, 0x2801, 0x2601]);
+    s.put('glSamplerParameterf', [5, 0x813a, 0.5], { floats: [2] });
+    assert.ok(s.serve());
+    assert.deepEqual(names(calls), ['bindSampler', 'samplerParameteri', 'samplerParameterf']);
+    assert.deepEqual([made, calls[0][1][1], calls[1][1][0]], [1, { sampler: 1 }, { sampler: 1 }], 'one sampler, made at first use');
+    s.put('glGetSamplerParameter', [5, 0x2801, GET_INTEGER, OUT]);
+    assert.ok(s.serve() && s.answered());
+    assert.deepEqual([s.result()[0], s.words(OUT, 1)[0]], [1, 0x2601]);
+    s.put('glIs', [8, 5]);
+    s.serve();
+    assert.equal(s.result()[0], 1);
+    s.put('glDeleteSamplers', [], { data: new Uint8Array(Uint32Array.of(5).buffer) });
+    s.put('glIs', [8, 5]);
+    s.serve();
+    assert.equal(s.result()[0], 0);
+    assert.ok(names(calls).includes('deleteSampler'));
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+
+  it('queries: begun and ended; GL_QUERY_RESULT waits (the worker lets the browser have turns) until WebGL has it', () => {
+    const { gl, calls } = fakeGl();
+    let available = false;
+    Object.assign(gl, {
+      createQuery: () => ({ query: 1 }),
+      getQueryParameter: (_q: unknown, pname: number) => (pname === 0x8867 ? available : 42),
+    });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glBeginQuery', [0x8c2f, 6]);
+    s.put('glEndQuery', [0x8c2f]);
+    s.put('glGetQueryObjectuiv', [6, 0x8867, OUT]);
+    assert.ok(s.serve());
+    assert.deepEqual(calls, [['beginQuery', [0x8c2f, { query: 1 }]], ['endQuery', [0x8c2f]]]);
+    assert.equal(s.words(OUT, 1)[0], 0, 'not available yet');
+    s.put('glGetQueryObjectuiv', [6, 0x8866, OUT]);
+    assert.equal(s.serve(), false, 'GL_QUERY_RESULT waits');
+    assert.equal(ctx.waiting, true);
+    assert.equal(s.answered(), false);
+    assert.equal(s.serve(), false, 'and waits again');
+    available = true;
+    assert.ok(s.serve());
+    assert.ok(s.answered());
+    assert.equal(s.words(OUT, 1)[0], 42);
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+
+  it('syncs: names of the library\'s; glClientWaitSync waits (letting the browser have turns) until signalled or its time is up', () => {
+    const { gl, calls } = fakeGl();
+    let signalled = false;
+    Object.assign(gl, {
+      fenceSync: () => ({ kind: 'sync' }),
+      clientWaitSync: () => (signalled ? 0x911a : 0x911b),
+      getSyncParameter: (_s: unknown, p: number) => (p === 0x9114 ? (signalled ? 0x9119 : 0x9118) : 0x9117),
+      isSync: () => true,
+    });
+    let now = 0;
+    const ctx = new GlesContext(gl, () => {}, () => now);
+    const s = stream(ctx);
+    s.put('glFenceSync', [7, 0x9117, 0]);
+    // A timeout of 0: answered at once.
+    s.put('glClientWaitSync', [7, 0, 0, 0]);
+    assert.ok(s.serve());
+    assert.equal(s.result()[0], 0x911b, 'GL_TIMEOUT_EXPIRED');
+    // 1 s (1e9 ns): waits, flushes once asked to.
+    s.put('glClientWaitSync', [7, 1, 1e9 % 2 ** 32, Math.floor(1e9 / 2 ** 32)]);
+    assert.equal(s.serve(), false);
+    assert.ok(names(calls).includes('flush'));
+    now += 10;
+    assert.equal(s.serve(), false);
+    signalled = true;
+    assert.ok(s.serve());
+    assert.equal(s.result()[0], 0x911c, 'GL_CONDITION_SATISFIED');
+    s.put('glClientWaitSync', [7, 0, 1e6, 0]);
+    s.serve();
+    assert.equal(s.result()[0], 0x911a, 'GL_ALREADY_SIGNALED');
+    // Its time up: GL_TIMEOUT_EXPIRED.
+    signalled = false;
+    s.put('glClientWaitSync', [7, 0, 2e6, 0]);
+    assert.equal(s.serve(), false);
+    now += 3;
+    assert.ok(s.serve());
+    assert.equal(s.result()[0], 0x911b);
+    s.put('glGetSynciv', [7, 0x9114, 1, OUT, OUT + 4]);
+    s.serve();
+    assert.deepEqual(s.words(OUT, 2), [1, 0x9118]);
+    s.put('glWaitSync', [7, 0]);
+    s.put('glIs', [11, 7]);
+    s.serve();
+    assert.equal(s.result()[0], 1);
+    s.put('glDeleteSync', [7]);
+    s.put('glIs', [11, 7]);
+    s.serve();
+    assert.equal(s.result()[0], 0);
+    assert.deepEqual(calls.find(([n]) => n === 'waitSync')?.[1].slice(1), [0, -1]);
+    assert.ok(names(calls).includes('deleteSync'));
+    // A sync of no fence: GL_INVALID_VALUE, answered.
+    s.put('glClientWaitSync', [99, 0, 0, 0]);
+    s.serve();
+    assert.equal(s.result()[0], 0x911d, 'GL_WAIT_FAILED');
+    assert.equal(s.error(), GL_INVALID_VALUE);
+  });
+
+  it('a buffer\'s bytes into the process\'s memory (glMapBufferRange); a range beyond the buffer is GL_INVALID_VALUE', () => {
+    const { gl } = fakeGl({});
+    const calls: string[] = [];
+    Object.assign(gl, {
+      getBufferParameter: () => 64,
+      getBufferSubData: (_t: number, offset: number, view: Uint8Array) => (calls.push('getBufferSubData'), view.fill(offset)),
+    });
+    const names = (x: string[]) => x;
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('h5GetBufferSubData', [0x8892, 8, OUT, 16]);
+    s.serve();
+    assert.equal(s.result()[0], 1);
+    assert.deepEqual([...s.u8.subarray(OUT, OUT + 17)], [...new Array(16).fill(8), 0]);
+    s.put('h5GetBufferSubData', [0x8892, 60, OUT, 16]);
+    s.serve();
+    assert.equal(s.result()[0], 0);
+    assert.equal(names(calls).filter((n) => n === 'getBufferSubData').length, 1);
+    assert.equal(s.error(), GL_INVALID_VALUE);
+  });
+
+  it('3D and array textures, and pixels at an offset in a bound pixel buffer', () => {
+    const { gl, calls } = fakeGl();
+    Object.assign(gl, { readPixels: (...a: unknown[]) => calls.push(['readPixels', a]) });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    const px = Uint8Array.from({ length: 16 }, (_, i) => i);
+    s.put('glTexImage3D', [0x8c1a, 0, 0x8058, 2, 2, 1, 0, 0x1908, 0x1401], { data: px });
+    s.put('glTexImage3D', [0x8c1a, 0, 0x8058, 2, 2, 1, 0, 0x1908, 0x1401], { offset: 64 });
+    s.put('glTexSubImage3D', [0x8c1a, 0, 0, 0, 0, 2, 2, 1, 0x1908, 0x1401], { byPointer: px });
+    s.put('glCopyTexSubImage3D', [0x8c1a, 0, 1, 2, 3, 4, 5, 6, 7]);
+    s.put('glCompressedTexImage3D', [0x8c1a, 0, 0x83f0, 4, 4, 1, 0], { data: px });
+    s.put('glCompressedTexSubImage3D', [0x8c1a, 0, 0, 0, 0, 4, 4, 1, 0x83f0], { offset: 32, length: 16 });
+    s.put('glTexStorage3D', [0x806f, 1, 0x8058, 4, 4, 4]);
+    s.put('glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401], { offset: 128 });
+    s.put('glTexSubImage2D', [0x0de1, 0, 0, 0, 2, 2, 0x1908, 0x1401], { offset: 0 });
+    s.put('h5ReadPixelsToBuffer', [0, 0, 2, 2, 0x1908, 0x1401, 256]);
+    s.put('glFramebufferTextureLayer', [0x8d40, 0x8ce0, 3, 0, 1]);
+    assert.ok(s.serve());
+    const got = calls.map(([n, a]) => [n, a.map((x) => (ArrayBuffer.isView(x) ? `view of ${x.byteLength}` : typeof x === 'object' && x ? 'object' : x))]);
+    assert.deepEqual(got, [
+      ['texImage3D', [0x8c1a, 0, 0x8058, 2, 2, 1, 0, 0x1908, 0x1401, 'view of 16']],
+      ['texImage3D', [0x8c1a, 0, 0x8058, 2, 2, 1, 0, 0x1908, 0x1401, 64]],
+      ['texSubImage3D', [0x8c1a, 0, 0, 0, 0, 2, 2, 1, 0x1908, 0x1401, 'view of 16']],
+      ['copyTexSubImage3D', [0x8c1a, 0, 1, 2, 3, 4, 5, 6, 7]],
+      ['compressedTexImage3D', [0x8c1a, 0, 0x83f0, 4, 4, 1, 0, 'view of 16']],
+      ['compressedTexSubImage3D', [0x8c1a, 0, 0, 0, 0, 4, 4, 1, 0x83f0, 16, 32]],
+      ['texStorage3D', [0x806f, 1, 0x8058, 4, 4, 4]],
+      ['texImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 128]],
+      ['texSubImage2D', [0x0de1, 0, 0, 0, 2, 2, 0x1908, 0x1401, 0]],
+      ['readPixels', [0, 0, 2, 2, 0x1908, 0x1401, 256]],
+      ['framebufferTextureLayer', [0x8d40, 0x8ce0, 'object', 0, 1]],
+    ]);
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+
+  it('transform feedback: made at first use, bound, its varyings by name; begun, paused, resumed, ended; deleted', () => {
+    const { gl, calls } = fakeGl();
+    Object.assign(gl, { createTransformFeedback: () => ({ feedback: 1 }), getTransformFeedbackVarying: () => ({ name: 'v_out', size: 1, type: 0x8b52 }), isTransformFeedback: () => true });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glCreateProgram', [4]);
+    s.put('glTransformFeedbackVaryings', [4, 0x8c8d], { data: new TextEncoder().encode('v_out\0v_two\0') });
+    s.put('glBindTransformFeedback', [0x8e22, 9]);
+    s.put('glBeginTransformFeedback', [0]);
+    s.put('glPauseTransformFeedback');
+    s.put('glResumeTransformFeedback');
+    s.put('glEndTransformFeedback');
+    s.put('glGetTransformFeedbackVarying', [4, 0, 16, OUT, OUT + 4, OUT + 8, OUT + 12]);
+    assert.ok(s.serve());
+    assert.deepEqual(names(calls), ['transformFeedbackVaryings', 'bindTransformFeedback', 'beginTransformFeedback', 'pauseTransformFeedback', 'resumeTransformFeedback', 'endTransformFeedback']);
+    assert.deepEqual(calls[0][1].slice(1), [['v_out', 'v_two'], 0x8c8d]);
+    assert.deepEqual(s.words(OUT, 3), [5, 1, 0x8b52]);
+    assert.equal(new TextDecoder().decode(s.u8.subarray(OUT + 12, OUT + 17)), 'v_out');
+    s.put('glIs', [10, 9]);
+    s.serve();
+    assert.equal(s.result()[0], 1);
+    s.put('glDeleteTransformFeedbacks', [], { data: new Uint8Array(Uint32Array.of(9).buffer) });
+    s.serve();
+    assert.ok(names(calls).includes('deleteTransformFeedback'));
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+
+  it('a program\'s uniform blocks, uniforms by index, outputs, non-square matrices; program binaries are not there', () => {
+    const { gl, calls } = fakeGl();
+    Object.assign(gl, {
+      getUniformIndices: () => [3, 0xffffffff],
+      getActiveUniforms: () => [1, 4],
+      getActiveUniformBlockParameter: (_p: unknown, _i: number, pname: number) => (pname === 0x8a43 ? Uint32Array.of(2, 5) : 16),
+      getActiveUniformBlockName: () => 'Block',
+      getFragDataLocation: () => 1,
+      getUniformLocation: () => ({ uniform: 'm' }),
+      getProgramParameter: () => 7,
+    });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glCreateProgram', [4]);
+    s.put('glUseProgram', [4]);
+    s.put('glGetUniformLocation', [4], { data: new TextEncoder().encode('m\0') });
+    assert.ok(s.serve());
+    s.put('glGetUniformIndices', [4, OUT], { data: new TextEncoder().encode('a\0b\0') });
+    s.serve();
+    assert.deepEqual(s.words(OUT, 2), [3, -1]);
+    s.put('glGetActiveUniformsiv', [4, 0x8a3b, OUT], { data: new Uint8Array(Uint32Array.of(0, 1).buffer) });
+    s.serve();
+    assert.deepEqual(s.words(OUT, 2), [1, 4]);
+    s.put('glGetActiveUniformBlockiv', [4, 0, 0x8a43, OUT]);
+    s.serve();
+    assert.deepEqual(s.words(OUT, 2), [2, 5]);
+    // The name's length (with its NUL), which WebGL does not answer.
+    s.put('glGetActiveUniformBlockiv', [4, 0, 0x8a41, OUT]);
+    s.serve();
+    assert.deepEqual(s.words(OUT, 1), [6]);
+    s.put('glGetActiveUniformBlockName', [4, 0, 16, OUT, OUT + 4]);
+    s.serve();
+    assert.equal(s.words(OUT, 1)[0], 5);
+    s.put('glGetFragDataLocation', [4], { data: new TextEncoder().encode('o\0') });
+    s.serve();
+    assert.equal(s.result()[0], 1);
+    for (let kind = 15; kind <= 20; kind++) s.put('glUniformv', [kind, 1, 1, 0], { data: new Uint8Array(48) });
+    s.serve();
+    assert.deepEqual(names(calls).filter((n) => n.startsWith('uniformMatrix')), ['uniformMatrix2x3fv', 'uniformMatrix3x2fv', 'uniformMatrix2x4fv', 'uniformMatrix4x2fv', 'uniformMatrix3x4fv', 'uniformMatrix4x3fv']);
+    // The retrievable hint is kept; there are no binaries to retrieve.
+    s.put('glProgramParameteri', [4, 0x8257, 1]);
+    s.put('glGetProgramiv', [4, 0x8257, OUT]);
+    s.serve();
+    assert.equal(s.words(OUT, 1)[0], 1);
+    s.put('glGetProgramiv', [4, 0x8741, OUT]);
+    s.serve();
+    assert.equal(s.words(OUT, 1)[0], 0);
+    assert.equal(s.error(), GL_NO_ERROR);
+    s.put('glProgramParameteri', [4, 0x8257, 2]);
+    assert.equal(s.error(), GL_INVALID_VALUE);
+  });
+
+  it('integer attributes, 64-bit and indexed queries, internal formats, part of a framebuffer invalidated', () => {
+    const { gl, calls } = fakeGl({ 0x8d6b: 2 ** 40 });
+    const buffer = { kind: 'buffer', n: 1 };
+    Object.assign(gl, {
+      getIndexedParameter: (target: number) => (target === 0x8a28 ? buffer : 256),
+      getInternalformatParameter: () => Int32Array.of(4, 2, 1),
+      createBuffer: () => buffer,
+    });
+    const ctx = new GlesContext(gl);
+    const s = stream(ctx);
+    s.put('glVertexAttribI4i', [1, -1, 2, -3, 4]);
+    s.put('glVertexAttribI4ui', [1, 1, 2, 3, 0xffffffff]);
+    s.put('glBindBufferBase', [0x8a11, 0, 12]);
+    assert.ok(s.serve());
+    assert.deepEqual(calls[0], ['vertexAttribI4i', [1, -1, 2, -3, 4]]);
+    assert.deepEqual(calls[1], ['vertexAttribI4ui', [1, 1, 2, 3, 0xffffffff]]);
+    // GL_MAX_ELEMENT_INDEX as a 64-bit integer.
+    s.put('glGet', [0x8d6b, 4, OUT]);
+    s.serve();
+    assert.equal(new DataView(s.buffer, OUT, 8).getBigInt64(0, true), 2n ** 40n);
+    // GL_UNIFORM_BUFFER_BINDING of binding point 0: the process's name; its start, 64-bit.
+    s.put('glGetIndexed', [0x8a28, 0, GET_INTEGER, OUT]);
+    s.serve();
+    assert.equal(s.words(OUT, 1)[0], 12);
+    s.put('glGetIndexed', [0x8a29, 0, 4, OUT]);
+    s.serve();
+    assert.equal(new DataView(s.buffer, OUT, 8).getBigInt64(0, true), 256n);
+    // GL_NUM_SAMPLE_COUNTS, which WebGL does not answer, and GL_SAMPLES cut to the room.
+    s.put('glGetInternalformativ', [0x8d41, 0x8058, 0x9380, 1, OUT]);
+    s.serve();
+    assert.equal(s.words(OUT, 1)[0], 3);
+    s.put('glGetInternalformativ', [0x8d41, 0x8058, 0x80a9, 2, OUT]);
+    s.serve();
+    assert.deepEqual(s.words(OUT, 3), [4, 2, 0]);
+    s.put('glInvalidateSubFramebuffer', [0x8d40, 1, 2, 3, 4], { data: new Uint8Array(Uint32Array.of(0x8ce0).buffer) });
+    s.serve();
+    assert.deepEqual(calls.at(-1), ['invalidateSubFramebuffer', [0x8d40, [0x8ce0], 1, 2, 3, 4]]);
+    assert.equal(s.error(), GL_NO_ERROR);
+  });
+});
+
+/**
  * A WebGL 2 context of the test's that records every call, its arguments as text, and answers each query with a
  * fixed value: what a command stream makes the worker do, call by call.
  */
@@ -438,7 +767,24 @@ function tracingGl() {
     getFramebufferAttachmentParameter: () => 0x1406,
     checkFramebufferStatus: () => 0x8cd5,
     isEnabled: () => false,
-    readPixels: (...a) => void (a[6] as Uint8Array).fill(9),
+    readPixels: (...a) => void (ArrayBuffer.isView(a[6]) && (a[6] as Uint8Array).fill(9)),
+    createSampler: () => object('sampler'),
+    createQuery: () => object('query'),
+    createTransformFeedback: () => object('feedback'),
+    fenceSync: () => object('sync'),
+    getSamplerParameter: () => 0x2601,
+    getQuery: () => null,
+    getQueryParameter: (_q, p) => (p === 0x8867 ? true : 42),
+    clientWaitSync: () => 0x911a,
+    getSyncParameter: () => 0x9119,
+    getBufferSubData: (...a) => void (a[2] as Uint8Array).fill(7),
+    getTransformFeedbackVarying: () => ({ name: 'v_out', size: 1, type: 0x8b52 }),
+    getUniformIndices: (_p, names) => (names as string[]).map((_, i) => i),
+    getActiveUniforms: (_p, indices) => (indices as number[]).map((i) => i * 16),
+    getActiveUniformBlockParameter: () => 16,
+    getFragDataLocation: () => 0,
+    getIndexedParameter: () => 128,
+    getInternalformatParameter: () => Int32Array.of(4, 1),
   };
   const gl = new Proxy({} as Record<string, unknown>, {
     get(_t, name: string) {
@@ -501,7 +847,7 @@ function everyCommand(): { label: string; op: number; args: number[]; floats: nu
     });
     return { args, floats };
   };
-  const textual = new Set(['glBindAttribLocation', 'glGetAttribLocation', 'glGetUniformLocation', 'glGetUniformBlockIndex', 'glShaderSource']);
+  const textual = new Set(['glBindAttribLocation', 'glGetAttribLocation', 'glGetUniformLocation', 'glGetUniformBlockIndex', 'glShaderSource', 'glTransformFeedbackVaryings', 'glGetUniformIndices', 'glGetFragDataLocation']);
   const dataOf: Record<string, Uint8Array> = {
     glDeleteBuffers: words(5, 6),
     glDeleteFramebuffers: words(5, 6),
@@ -543,7 +889,28 @@ function everyCommand(): { label: string; op: number; args: number[]; floats: nu
   for (const pname of [0x8df9, 0x87fe, 0x8df8, 0x87ff, 0x8dfa, 0x86a2, 0x821b, 0x821c, 0x821d, 0x0ba2, 0x0b21])
     for (const type of [1, 2, 3]) add(`glGet/${pname.toString(16)}/${type}`, by('glGet'), { 0: pname, 1: type });
   for (let kind = 0; kind <= 8; kind++) add(`glIs/${kind}`, by('glIs'), { 0: kind, 1: 5 });
+  for (let kind = 9; kind <= 12; kind++) add(`glIs/${kind}`, by('glIs'), { 0: kind, 1: 5 });
   for (let kind = 0; kind <= 15; kind++) add(`glUniformv/${kind}`, by('glUniformv'), { 0: kind });
+  for (let kind = 16; kind <= 21; kind++) add(`glUniformv/${kind}`, by('glUniformv'), { 0: kind });
+  // A fence of the stream's (name 3) to wait for; a query's result; 64-bit and indexed values; the binary hint.
+  add('glFenceSync/3', by('glFenceSync'), { 0: 3 });
+  add('glClientWaitSync/3', by('glClientWaitSync'), { 0: 3, 1: 1, 2: 1000, 3: 0 });
+  add('glGetSynciv/3', by('glGetSynciv'), { 0: 3, 1: 0x9114, 2: 1 });
+  add('glWaitSync/3', by('glWaitSync'), { 0: 3, 1: 0 });
+  add('glDeleteSync/3', by('glDeleteSync'), { 0: 3 });
+  add('glGetQueryObjectuiv/result', by('glGetQueryObjectuiv'), { 0: 5, 1: 0x8866 });
+  add('glGet/8d6b/4', by('glGet'), { 0: 0x8d6b, 1: 4 });
+  add('glGetIndexed/4', by('glGetIndexed'), { 2: 4 });
+  add('glGetInternalformativ/samples', by('glGetInternalformativ'), { 2: 0x80a9, 3: 4 });
+  add('glGetInternalformativ/count', by('glGetInternalformativ'), { 2: 0x9380, 3: 1 });
+  add('glProgramParameteri/hint', by('glProgramParameteri'), { 1: 0x8257, 2: 1 });
+  add('glGetProgramiv/8257', by('glGetProgramiv'), { 1: 0x8257 });
+  add('glGetProgramiv/8741', by('glGetProgramiv'), { 1: 0x8741 });
+  add('glGetActiveUniformBlockiv/8a41', by('glGetActiveUniformBlockiv'), { 2: 0x8a41 });
+  for (const name of ['glTexImage2D', 'glTexSubImage2D', 'glTexImage3D', 'glTexSubImage3D', 'glCompressedTexImage2D', 'glCompressedTexSubImage2D', 'glCompressedTexImage3D', 'glCompressedTexSubImage3D']) {
+    const { args, floats } = make(by(name));
+    out.push({ label: `${name}/offset`, op: by(name).op, args: [...args, DATA_OFFSET, 64, 16], floats });
+  }
   add('glUniform1f/none', by('glUniform1f'), { 0: -1 });
   add('glUniform1f/bad', by('glUniform1f'), { 0: 9 });
   add('glUseProgram/bad', by('glUseProgram'), { 0: 77 });
