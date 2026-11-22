@@ -286,6 +286,21 @@ Kristian Høgsberg, Copyright © 2013 Rafael Antognolli, Copyright © 2013
 Jasper St. Pierre, Copyright © 2010-2013 Intel Corporation, Copyright ©
 2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.);
 their notices and the permission text are kept at the top of that file.
+The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
+hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
+types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
+keypad and us), used under the MIT/X11-style permissions gathered in that
+package's COPYING, reproduced whole in LICENSES/xkeyboard-config-COPYING.txt
+(among them Copyright 1996 by Joseph Moss, Copyright (c) 1996 Digital Equipment
+Corporation, Copyright 1996, 1998 The Open Group, Copyright (c) 1996 by Silicon
+Graphics Computer Systems, Inc., Copyright (c) 1996 X Consortium).
+
+The display's test clients, wl-client.wasm and sdl3-demo.wasm (built by
+tools/toolchain/build-wayland.sh; in the program package the tests use, in no
+release yet), link Wayland 1.24.0 (MIT licence), libxkbcommon 1.13.2 (MIT and
+X11-style licences, in its LICENSE) and, the second, SDL3 3.4.20 (zlib
+licence), with the patches in tools/toolchain/patches/ (h5box's parts:
+Apache-2.0 OR MIT).
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

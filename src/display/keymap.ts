@@ -6,8 +6,8 @@
 // keyboard: keycodes/evdev, types/basic and numpad(pc), compat/basic, misc, ledcaps and lednum, symbols/pc,
 // keypad(x11) and us(basic), keeping the keys of a US keyboard (no media keys, no third level) and giving the
 // keys with control or server levels (Print, Pause, the keypad's operators) their first level only. Those
-// files carry no notices of their own; the package's COPYING gathers its contributors'. Among them, the ones
-// of the XKB descriptions these come from:
+// files carry no notices of their own (but for keypad layouts not used here); the package's COPYING gathers its
+// contributors', all of them in LICENSES/xkeyboard-config-COPYING.txt. Among them:
 //
 //   Copyright (c) 1996 by Silicon Graphics Computer Systems, Inc.
 //

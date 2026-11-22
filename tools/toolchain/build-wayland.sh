@@ -33,8 +33,9 @@
 # the display's test client on libwayland-client), sdl3-demo.wasm
 # (wayland/sdl3-demo.c: an SDL3 window drawn by the software renderer),
 # versions.txt (components, versions, licences, sizes) and the build log.
-# Neither program forks or calls setjmp. Sources are downloaded and checked
-# into $WAYLAND_SRC (default: src/) and built there. WAYLAND_VERSION,
+# wl-client neither forks nor calls setjmp; sdl3-demo links SDL's message boxes,
+# which fork (zenity), so prepare-wasm puts it through Asyncify. Sources are
+# downloaded and checked into $WAYLAND_SRC (default: src/) and built there. WAYLAND_VERSION,
 # WAYLAND_PROTOCOLS_VERSION, XKBCOMMON_VERSION, SDL3_VERSION, MESON_VERSION with
 # the matching *_SHA256 select other releases.
 set -eu
