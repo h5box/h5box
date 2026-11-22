@@ -1,7 +1,8 @@
 // The display on a page (dist/screen.js, docs/display.md 页面上的屏幕): what box.display.attach() puts into the
 // embedder's container (in a frame, into the frame's own document): an element that fills it, in a shadow root of
-// its own (its styles reach nothing of the page's, and the page's not it), a canvas in it for each window, at the
-// window's place, and a worker that draws them (the painter, painter.ts); unless asked not to, the default shell
+// its own (its styles reach nothing of the page's, and the page's not it), an element in it for each window, at the
+// window's place, holding a canvas for each of its surfaces (sub-surfaces too), and a worker that draws them (the
+// painter, painter.ts), and the cursor the client under the pointer sets; unless asked not to, the default shell
 // (shell.ts, dist/shell.js, loaded then) frames the windows and puts a panel along the bottom. The output is the
 // element's size: a unit is a CSS pixel, and the scale devicePixelRatio rounded (1 to 4) unless one is given. The
 // element's pointer, wheel and key events go to the display as box.display.input() takes them; with the clipboard
@@ -10,7 +11,7 @@
 
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
-import type { FromPage, ScreenInit, ScreenWindow, ShellMetrics, ToPage, ToPainterFromPage } from './screen.ts';
+import type { FromPage, ScreenCursor, ScreenInit, ScreenWindow, ShellMetrics, ToPage, ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 
 export interface ScreenOptions {
@@ -50,7 +51,7 @@ const TIMINGS = 64;
 const STYLE = `
 :host { all: initial; display: block; position: relative; width: 100%; height: 100%; }
 .screen { position: absolute; inset: 0; overflow: hidden; background: #202020; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; isolation: isolate; }
-canvas { position: absolute; }
+.window, canvas { position: absolute; }
 `;
 
 /** An error with its errno, as the display's (DisplayError, which this module does not load). */
@@ -93,6 +94,8 @@ class PageScreen implements Screen {
   private metrics: ShellMetrics | null = null;
   private worker: Worker | null = null;
   private readonly page = new MessageChannel();
+  /** Each window's element (by window) and each surface's canvas in it (by canvas number, ScreenSurface). */
+  private readonly boxes = new Map<number, HTMLDivElement>();
   private readonly canvases = new Map<number, HTMLCanvasElement>();
   /** The keys (KeyboardEvent.code) and buttons this screen pressed and has not released. */
   private readonly keys = new Set<string>();
@@ -156,6 +159,7 @@ class PageScreen implements Screen {
     port.onmessage = (ev: MessageEvent<ToPage>) => {
       if (ev.data.type === 'layout') this.layout(ev.data.windows);
       else if (ev.data.type === 'copy') this.copy(ev.data.text);
+      else if (ev.data.type === 'cursor') this.cursor(ev.data.cursor);
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -378,34 +382,65 @@ class PageScreen implements Screen {
   }
 
   /**
-   * The windows' canvases, at their places, stacked as the windows are; a new one's drawing is the painter's. The
-   * shell, then. When each came and how long it took (ms) are kept on the element (h5boxLayouts).
+   * The windows' elements, at their places, stacked as the windows are, with their surfaces' canvases in them stacked
+   * as the surfaces are; a new canvas's drawing is the painter's. The shell, then. When each came and how long it took
+   * (ms) are kept on the element (h5boxLayouts).
    */
   private layout(windows: ScreenWindow[]): void {
     if (this.gone) return;
     const t0 = performance.now();
     const seen = new Set<number>();
+    const boxes = new Set<number>();
     windows.forEach((w, i) => {
-      let c = this.canvases.get(w.id);
-      if (!c) {
-        c = document.createElement('canvas');
-        const canvas = c.transferControlToOffscreen();
-        this.worker!.postMessage({ type: 'canvas', window: w.id, canvas } satisfies ToPainterFromPage, [canvas]);
-        this.canvases.set(w.id, c);
-        this.root.append(c);
+      let box = this.boxes.get(w.id);
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'window';
+        this.boxes.set(w.id, box);
+        this.root.append(box);
       }
-      Object.assign(c.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.width}px`, height: `${w.height}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
-      seen.add(w.id);
+      Object.assign(box.style, { left: `${w.x}px`, top: `${w.y}px`, zIndex: String(2 * i + 2), display: w.hidden ? 'none' : '' });
+      boxes.add(w.id);
+      w.surfaces.forEach((s, j) => {
+        let c = this.canvases.get(s.id);
+        if (!c) {
+          c = document.createElement('canvas');
+          const canvas = c.transferControlToOffscreen();
+          this.worker!.postMessage({ type: 'canvas', surface: s.id, canvas } satisfies ToPainterFromPage, [canvas]);
+          this.canvases.set(s.id, c);
+        }
+        if (box.children[j] !== c) box.insertBefore(c, box.children[j] ?? null);
+        Object.assign(c.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.width}px`, height: `${s.height}px` });
+        seen.add(s.id);
+      });
     });
     for (const [id, c] of this.canvases) {
       if (seen.has(id)) continue;
       c.remove();
       this.canvases.delete(id);
-      this.worker!.postMessage({ type: 'gone', window: id } satisfies ToPainterFromPage);
+      this.worker!.postMessage({ type: 'gone', surface: id } satisfies ToPainterFromPage);
     }
+    for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
     this.shell?.layout(windows);
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
+  }
+
+  /**
+   * The cursor over the windows (the screen's; the shell's frames have their own): a name, or the client's image as a
+   * PNG in a data: URL at its scale (a frame's policy allows data: images for it, frame/protocol.ts).
+   */
+  private cursor(c: ScreenCursor): void {
+    if (typeof c === 'string') {
+      this.root.style.cursor = c;
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = c.width;
+    canvas.height = c.height;
+    canvas.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.width, c.height), 0, 0);
+    const at = (v: number): number => Math.max(0, Math.round(v));
+    this.root.style.cursor = `image-set(url(${canvas.toDataURL()}) ${c.scale}x) ${at(c.x)} ${at(c.y)}, default`;
   }
 
   async detach(): Promise<void> {

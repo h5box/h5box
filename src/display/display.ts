@@ -26,8 +26,9 @@ import type { DisplayHost, FileHandle } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
-import { ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { convert } from './pixels.ts';
+import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
 import { INTERFACES, ProtocolError } from './wire.ts';
 
 export interface DisplayOptions {
@@ -180,20 +181,75 @@ interface Pixels {
   format: number;
 }
 
+/** A wl_region: rectangles added and taken away, in order (units); a point is in it if the last one holding it added. */
+type Region = { add: boolean; x: number; y: number; width: number; height: number }[];
+
+function inRegion(r: Region, x: number, y: number): boolean {
+  let inside = false;
+  for (const o of r) if (x >= o.x && y >= o.y && x < o.x + o.width && y < o.y + o.height) inside = o.add;
+  return inside;
+}
+
+/**
+ * A surface's double-buffered state, as requests set it until a commit applies it (a synchronized sub-surface's
+ * waits for its parent's): its buffer (undefined: unchanged), scale, damage, frame callbacks, input region (null:
+ * all of it; undefined: unchanged), and how far an attach moved its content (a cursor's hotspot moves back so far).
+ */
+interface SurfaceState {
+  buffer: Buffer | null | undefined;
+  scale: number | undefined;
+  damaged: boolean;
+  frames: Resource[];
+  input: Region | null | undefined;
+  dx: number;
+  dy: number;
+}
+
+const newState = (): SurfaceState => ({ buffer: undefined, scale: undefined, damaged: false, frames: [], input: undefined, dx: 0, dy: 0 });
+
+/** State `b` committed after `a`, both waiting (a synchronized sub-surface's). */
+const mergeState = (a: SurfaceState, b: SurfaceState): SurfaceState => ({
+  buffer: b.buffer !== undefined ? b.buffer : a.buffer,
+  scale: b.scale ?? a.scale,
+  damaged: a.damaged || b.damaged,
+  frames: [...a.frames, ...b.frames],
+  input: b.input !== undefined ? b.input : a.input,
+  dx: a.dx + b.dx,
+  dy: a.dy + b.dy,
+});
+
+/** What makes a surface a sub-surface (wl_subsurface): its parent (null once the parent is gone) and place in it, units. */
+interface Subsurface {
+  res: Resource;
+  parent: Surface | null;
+  x: number;
+  y: number;
+  /** set_position, which the parent's next commit applies. */
+  at: { x: number; y: number } | null;
+  sync: boolean;
+}
+
 class Surface {
   readonly res: Resource;
-  /** undefined: not changed since the last commit. */
-  pendingBuffer: Buffer | null | undefined = undefined;
-  pendingScale: number | undefined = undefined;
-  /** Damage was asked for since the last commit: the buffer has new content. */
-  damaged = false;
-  pendingFrames: Resource[] = [];
+  pending = newState();
+  /** Commits of a synchronized sub-surface, waiting for its parent's. */
+  cached: SurfaceState | null = null;
   buffer: Buffer | null = null;
   /** The last frame of a buffer destroyed while it was shown. */
   kept: Pixels | null = null;
   scale = 1;
-  role: 'xdg' | 'cursor' | null = null;
+  /** Where pointer input lands on it (null: anywhere). */
+  input: Region | null = null;
+  role: 'xdg' | 'cursor' | 'subsurface' | null = null;
   xdg: XdgSurface | null = null;
+  sub: Subsurface | null = null;
+  /** It and its sub-surfaces, bottom to top, as committed; and as its next commit makes them (new ones, place_above, place_below). */
+  stack: Surface[] = [this];
+  pendingStack: Surface[] | null = null;
+  /** On a page: its canvas (0: none yet); the serial of the draw of it the painter has not finished, and whether it shows something else since. */
+  canvas = 0;
+  drawing = 0;
+  stale = false;
 
   constructor(res: Resource) {
     this.res = res;
@@ -210,6 +266,10 @@ class Surface {
   get height(): number {
     const p = this.buffer ?? this.kept;
     return p ? Math.floor(p.height / this.scale) : 0;
+  }
+  /** Committed content. */
+  get mapped(): boolean {
+    return !!(this.buffer ?? this.kept);
   }
 }
 
@@ -286,17 +346,25 @@ interface Window {
   /** Where the window's geometry starts on the output in its normal state, in units. */
   x: number;
   y: number;
-  /** On a page: the serial of the draw of it the painter has not finished (0: none), and whether it shows something else since. */
-  drawing: number;
-  stale: boolean;
 }
 
-/** What one client has bound of the seat and the output. */
+/** A surface shown as part of a window, where it starts relative to the window's surface (units). */
+interface Placed {
+  s: Surface;
+  x: number;
+  y: number;
+}
+
+/** What one client has bound of the seat and the output; the serial of the last wl_pointer.enter it was sent. */
 interface Seat {
   pointers: Set<Resource>;
   keyboards: Set<Resource>;
   outputs: Set<Resource>;
+  entered: number;
 }
+
+/** The cursor a client set while the pointer was on one of its surfaces: a surface's (null: hidden) and its hotspot, or a shape's value. */
+type Cursor = { surface: Surface | null; x: number; y: number } | { shape: number };
 
 /** The page the display is attached to (screen.ts). */
 interface Screen {
@@ -307,8 +375,10 @@ interface Screen {
   ticking: boolean;
   /** The layout last sent, as JSON. */
   layout: string;
-  /** Draws the painter has not said it is done with, by serial: their window and buffer, what lets the client's memory go, the message. */
-  drawing: Map<number, { window: Window; buffer: Buffer | null; done: () => void; message: ToPainter }>;
+  /** Draws the painter has not said it is done with, by serial: their surface and buffer, what lets the client's memory go, the message. */
+  drawing: Map<number, { surface: Surface; buffer: Buffer | null; done: () => void; message: ToPainter }>;
+  /** The cursor the page shows over the windows, as last sent (JSON of ScreenCursor, or its name). */
+  cursor: string;
   /** The painter could not read a draw (FromPainter's unreadable): draws go as copies, not views of the clients' memory. */
   copies: boolean;
   /** The page's shell, which frames windows; null: none. */
@@ -370,9 +440,13 @@ export class Display implements ClientHost {
   private readonly surfaces = new WeakMap<Resource, Surface>();
   private readonly xdgs = new WeakMap<Resource, XdgSurface>();
   private readonly toplevels = new WeakMap<Resource, Toplevel>();
+  private readonly regions = new WeakMap<Resource, Region>();
   /** Mapped windows, bottom to top. */
   private readonly windows: Window[] = [];
   private nextWindow = 1;
+  private nextCanvas = 1;
+  /** The cursor the client under the pointer set since the pointer came to it (null: none yet, the default). */
+  private cursor: Cursor | null = null;
   private placed = 0;
   private serial = 0;
   private focus: Window | null = null;
@@ -448,7 +522,7 @@ export class Display implements ClientHost {
       }
       const client = new Client(conn, this);
       this.clients.add(client);
-      this.seats.set(client, { pointers: new Set(), keyboards: new Set(), outputs: new Set() });
+      this.seats.set(client, { pointers: new Set(), keyboards: new Set(), outputs: new Set(), entered: 0 });
       client.display.impl = {
         sync: (cb: Resource) => {
           cb.post('done', this.serial);
@@ -492,7 +566,32 @@ export class Display implements ClientHost {
       case 'wl_compositor':
         res.impl = {
           create_surface: (s: Resource) => this.newSurface(s),
-          create_region: (r: Resource) => (r.impl.destroy = () => r.destroy()),
+          create_region: (r: Resource) => {
+            const region: Region = [];
+            this.regions.set(r, region);
+            const op = (add: boolean) => (x: number, y: number, width: number, height: number) => void region.push({ add, x, y, width, height });
+            r.impl = { destroy: () => r.destroy(), add: op(true), subtract: op(false) };
+          },
+        };
+        break;
+      case 'wl_subcompositor':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_subsurface: (r: Resource, s: Resource, parent: Resource) => this.newSubsurface(res, r, this.surfaces.get(s)!, this.surfaces.get(parent)!),
+        };
+        break;
+      case 'wp_cursor_shape_manager_v1':
+        res.impl = {
+          destroy: () => res.destroy(),
+          get_pointer: (d: Resource, p: Resource) => {
+            d.impl = {
+              destroy: () => d.destroy(),
+              set_shape: (serial: number, shape: number) => {
+                if (!Number.isInteger(shape) || shape < 1 || shape > CURSOR_SHAPES.length) d.fail(ERR.cursorShape.invalidShape, `invalid cursor shape ${shape}`);
+                if (!p.destroyed) this.setCursor(p.client, serial, { shape });
+              },
+            };
+          },
         };
         break;
       case 'wl_shm':
@@ -626,25 +725,158 @@ export class Display implements ClientHost {
     this.surfaces.set(res, s);
     res.impl = {
       destroy: () => res.destroy(),
-      attach: (b: Resource | null) => (s.pendingBuffer = b ? this.buffers.get(b)! : null),
-      damage: () => (s.damaged = true),
-      damage_buffer: () => (s.damaged = true),
-      frame: (cb: Resource) => s.pendingFrames.push(cb),
+      attach: (b: Resource | null, dx: number, dy: number) => {
+        s.pending.buffer = b ? this.buffers.get(b)! : null;
+        s.pending.dx += dx;
+        s.pending.dy += dy;
+      },
+      damage: () => (s.pending.damaged = true),
+      damage_buffer: () => (s.pending.damaged = true),
+      frame: (cb: Resource) => s.pending.frames.push(cb),
+      set_input_region: (r: Resource | null) => (s.pending.input = r ? [...this.regions.get(r)!] : null),
       commit: () => this.commit(s),
       set_buffer_transform: (t: number) => {
         if (t < 0 || t > 7) res.fail(ERR.surface.invalidTransform, `invalid transform ${t}`);
       },
       set_buffer_scale: (n: number) => {
         if (n < 1) res.fail(ERR.surface.invalidScale, `invalid scale ${n}`);
-        s.pendingScale = n;
+        s.pending.scale = n;
       },
     };
     res.onDestroy = () => {
       if (s.xdg?.toplevel) this.unmap(s.xdg.toplevel);
+      const w = this.windowOf(s);
+      if (s.sub) this.unparent(s);
+      // Its sub-surfaces stay, out of the tree: unmapped until it, which they are part of, is gone (their wl_subsurface does nothing).
+      for (const c of new Set([...s.stack, ...(s.pendingStack ?? [])])) if (c !== s && c.sub) c.sub.parent = null;
+      s.stack = [s];
+      s.pendingStack = null;
       this.show(s, null);
+      if (this.cursor && 'surface' in this.cursor && this.cursor.surface === s) this.cursor = { surface: null, x: 0, y: 0 };
       if (this.pointerOn === s) this.pointerOn = null;
       if (this.grab === s) this.grab = null;
+      if (w) {
+        this.updatePointer();
+        this.refresh();
+      }
     };
+  }
+
+  /** wl_subcompositor.get_subsurface: `s` a sub-surface of `parent`, on top of its siblings once the parent commits. */
+  private newSubsurface(compositor: Resource, r: Resource, s: Surface, parent: Surface): void {
+    if ((s.role && s.role !== 'subsurface') || s.sub) compositor.fail(ERR.subcompositor.badSurface, 'the surface already has a role');
+    let p: Surface | null = parent;
+    while (p) {
+      if (p === s) compositor.fail(ERR.subcompositor.badParent, 'the parent is the surface or one of its sub-surfaces');
+      p = p.sub?.parent ?? null;
+    }
+    s.role = 'subsurface';
+    const sub: Subsurface = { res: r, parent, x: 0, y: 0, at: null, sync: true };
+    s.sub = sub;
+    (parent.pendingStack ??= [...parent.stack]).push(s);
+    // A sibling or the parent; the order changes when the parent commits.
+    const place = (above: boolean) => (sibling: Resource) => {
+      const t = this.surfaces.get(sibling)!;
+      const p = sub.parent;
+      if (!p || (t !== p && t.sub?.parent !== p) || t === s) r.fail(ERR.subsurface.badSurface, 'not a sibling or the parent');
+      const order = (p.pendingStack ??= [...p.stack]).filter((x) => x !== s);
+      order.splice(order.indexOf(t) + (above ? 1 : 0), 0, s);
+      p.pendingStack = order;
+    };
+    r.impl = {
+      destroy: () => r.destroy(),
+      set_position: (x: number, y: number) => (sub.at = { x, y }),
+      place_above: place(true),
+      place_below: place(false),
+      set_sync: () => (sub.sync = true),
+      set_desync: () => {
+        sub.sync = false;
+        // What waited for the parent goes now, unless an ancestor still holds it.
+        if (s.cached && !this.synchronized(s)) {
+          const st = s.cached;
+          s.cached = null;
+          this.apply(s, st);
+        }
+      },
+    };
+    r.onDestroy = () => {
+      if (s.sub !== sub) return;
+      const w = this.windowOf(s);
+      this.unparent(s);
+      if (w) {
+        this.updatePointer();
+        this.refresh();
+      }
+    };
+  }
+
+  /** Takes sub-surface `s` out of its parent's stack, at once; its wl_subsurface goes, its role stays. */
+  private unparent(s: Surface): void {
+    const p = s.sub?.parent;
+    if (p) {
+      p.stack = p.stack.filter((x) => x !== s);
+      if (p.pendingStack) p.pendingStack = p.pendingStack.filter((x) => x !== s);
+    }
+    s.sub = null;
+    s.cached = null;
+  }
+
+  /** Its commits wait for its parent's: it, or a sub-surface it is in, is synchronized. */
+  private synchronized(s: Surface): boolean {
+    let t: Surface | null = s;
+    while (t?.sub) {
+      if (t.sub.sync) return true;
+      t = t.sub.parent;
+    }
+    return false;
+  }
+
+  /** The window `s` is part of (its own surface, or a sub-surface in its tree), whether shown or not; null if none. */
+  private windowOf(s: Surface): Window | null {
+    let t = s;
+    while (t.sub) {
+      if (!t.sub.parent) return null;
+      t = t.sub.parent;
+    }
+    return t.xdg?.toplevel?.window ?? null;
+  }
+
+  /** The mapped surfaces of `s`'s tree, bottom to top, where each starts relative to `s` (units). */
+  private tree(s: Surface, x = 0, y = 0, out: Placed[] = []): Placed[] {
+    for (const t of s.stack) {
+      if (t === s) {
+        if (s.mapped) out.push({ s, x, y });
+      } else if (t.sub && t.mapped) this.tree(t, x + t.sub.x, y + t.sub.y, out);
+    }
+    return out;
+  }
+
+  /** Whether `s` is shown as part of a window (minimized or not): it and every surface it is in mapped, and each in its parent's stack. */
+  private shown(s: Surface): boolean {
+    let t = s;
+    while (t.sub) {
+      const p = t.sub.parent;
+      if (!p || !t.mapped || !p.stack.includes(t)) return false;
+      t = p;
+    }
+    return t.mapped && !!t.xdg?.toplevel?.window;
+  }
+
+  /** Where `s` starts on the output (units), as part of its window; null if it is in none. */
+  private originOf(s: Surface): { x: number; y: number } | null {
+    let x = 0;
+    let y = 0;
+    let t = s;
+    while (t.sub) {
+      if (!t.sub.parent) return null;
+      x += t.sub.x;
+      y += t.sub.y;
+      t = t.sub.parent;
+    }
+    const w = t.xdg?.toplevel?.window;
+    if (!w) return null;
+    const o = this.origin(w);
+    return { x: o.x + x, y: o.y + y };
   }
 
   /**
@@ -665,30 +897,56 @@ export class Display implements ClientHost {
     }
   }
 
+  /** wl_surface.commit: its state applies now, or (a synchronized sub-surface) when its parent's does. */
   private commit(s: Surface): void {
-    const fresh = s.pendingBuffer !== undefined || s.damaged;
-    s.damaged = false;
-    const before = s.xdg?.toplevel?.window;
+    const st = s.pending;
+    s.pending = newState();
+    if (s.sub && this.synchronized(s)) s.cached = s.cached ? mergeState(s.cached, st) : st;
+    else this.apply(s, st);
+  }
+
+  /**
+   * What a commit of `s` set (SurfaceState) and what it sets of its sub-surfaces (their order and places), then the
+   * commits of its synchronized sub-surfaces that waited for it. Then the window's place and size (on a page, to the
+   * page), the content new on the page, and (at the page's next frame) the frame callbacks.
+   */
+  private apply(s: Surface, st: SurfaceState): void {
+    const before = this.windowOf(s);
     const shape = before && this.shape(before);
-    if (s.pendingScale !== undefined) s.scale = s.pendingScale;
-    if (s.pendingBuffer !== undefined) {
+    const was = before && new Set(this.tree(before.top.xdg.surface).map((p) => p.s));
+    if (st.scale !== undefined) s.scale = st.scale;
+    if (st.input !== undefined) s.input = st.input;
+    if (st.buffer !== undefined) {
       const x = s.xdg;
-      if (s.pendingBuffer && x && !x.configured) x.res.fail(ERR.xdgSurface.unconfiguredBuffer, 'a buffer was attached before the first configure was acknowledged');
-      this.show(s, s.pendingBuffer);
+      if (st.buffer && x && !x.configured) x.res.fail(ERR.xdgSurface.unconfiguredBuffer, 'a buffer was attached before the first configure was acknowledged');
+      this.show(s, st.buffer);
     }
-    s.pendingBuffer = undefined;
-    s.pendingScale = undefined;
+    if (s.pendingStack) s.stack = s.pendingStack;
+    s.pendingStack = null;
+    for (const c of s.stack) {
+      if (!c.sub?.at) continue;
+      ({ x: c.sub.x, y: c.sub.y } = c.sub.at);
+      c.sub.at = null;
+    }
     this.commitRole(s);
-    // The window's place and size (on a page, to the page), then its new content, then (at the page's next frame) its callbacks.
-    const w = s.xdg?.toplevel?.window;
+    if (s.role === 'cursor') this.cursorCommitted(s, st);
+    for (const c of [...s.stack]) {
+      if (c === s || !c.cached || !this.synchronized(c)) continue;
+      const waited = c.cached;
+      c.cached = null;
+      this.apply(c, waited);
+    }
+    const w = this.windowOf(s);
     if (w && (w !== before || this.shape(w) !== shape)) {
       this.updatePointer();
       this.refresh();
     }
-    if (w && this.screen && fresh) this.paint(w);
-    if (s.pendingFrames.length) {
-      this.frames.push(...s.pendingFrames);
-      s.pendingFrames = [];
+    if (w && this.screen) {
+      const fresh = st.buffer !== undefined || st.damaged;
+      for (const p of this.tree(w.top.xdg.surface)) if ((p.s === s && fresh) || w !== before || !was?.has(p.s)) this.paint(p.s);
+    }
+    if (st.frames.length) {
+      this.frames.push(...st.frames);
       this.scheduleFrames();
     }
   }
@@ -783,7 +1041,7 @@ export class Display implements ClientHost {
   private newXdgSurface(wm: Resource, res: Resource, s: Surface): void {
     // A surface may get the same role again once the object that gave it went.
     if ((s.role && s.role !== 'xdg') || s.xdg) wm.fail(ERR.wmBase.role, 'the surface already has a role');
-    if (s.buffer || s.pendingBuffer) wm.fail(ERR.wmBase.invalidSurfaceState, 'the surface already has a buffer');
+    if (s.buffer || s.pending.buffer) wm.fail(ERR.wmBase.invalidSurfaceState, 'the surface already has a buffer');
     const x = new XdgSurface(res, s);
     s.role = 'xdg';
     s.xdg = x;
@@ -859,7 +1117,7 @@ export class Display implements ClientHost {
   private newDecoration(d: Resource, t: Toplevel): void {
     if (t.decoration) d.fail(ERR.decoration.alreadyConstructed, 'the xdg_toplevel has a decoration object already');
     const s = t.xdg.surface;
-    if (s.buffer || s.pendingBuffer) d.fail(ERR.decoration.unconfiguredBuffer, 'the xdg_toplevel has a buffer already');
+    if (s.buffer || s.pending.buffer) d.fail(ERR.decoration.unconfiguredBuffer, 'the xdg_toplevel has a buffer already');
     t.decoration = d;
     const set = (mode: number): void => {
       t.mode = mode;
@@ -962,7 +1220,7 @@ export class Display implements ClientHost {
   private map(t: Toplevel): void {
     const step = 32 * (this.placed++ % 8);
     const f = this.framed(t) ? this.screen!.shell! : null;
-    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0), y: step + (f ? f.title + f.border : 0), drawing: 0, stale: false };
+    const w: Window = { id: this.nextWindow++, top: t, x: step + (f?.border ?? 0), y: step + (f ? f.title + f.border : 0) };
     t.window = w;
     this.windows.push(w);
     const s = t.xdg.surface;
@@ -1049,11 +1307,11 @@ export class Display implements ClientHost {
     return { x: p.x - border, y: p.y - shell.title - border, width: g.width + 2 * border, height: g.height + shell.title + 2 * border, title: shell.title, border };
   }
 
-  /** What a window's place, size and states look like, to tell whether a commit changed them. */
+  /** What a window's place, size and states look like, with the surfaces of its tree, to tell whether a commit changed them. */
   private shape(w: Window): string {
     const o = this.origin(w);
-    const s = w.top.xdg.surface;
-    return `${o.x} ${o.y} ${s.width} ${s.height} ${w.top.applied.maximized} ${w.top.applied.fullscreen}`;
+    const tree = this.tree(w.top.xdg.surface).map((p) => `${p.x},${p.y},${p.s.width},${p.s.height}`);
+    return `${o.x} ${o.y} ${w.top.applied.maximized} ${w.top.applied.fullscreen} ${tree.join(' ')}`;
   }
 
   /** Where a window's surface starts on the output, in units. */
@@ -1063,9 +1321,14 @@ export class Display implements ClientHost {
     return { x: p.x - (g?.x ?? 0), y: p.y - (g?.y ?? 0) };
   }
 
+  /** The window's geometry relative to its surface (units): as its client set it, else the box around its surface and sub-surfaces. */
   private geometry(w: Window): { x: number; y: number; width: number; height: number } {
-    const s = w.top.xdg.surface;
-    return w.top.xdg.geometry ?? { x: 0, y: 0, width: s.width, height: s.height };
+    if (w.top.xdg.geometry) return w.top.xdg.geometry;
+    const tree = this.tree(w.top.xdg.surface);
+    if (tree.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+    const x = Math.min(...tree.map((p) => p.x));
+    const y = Math.min(...tree.map((p) => p.y));
+    return { x, y, width: Math.max(...tree.map((p) => p.x + p.s.width)) - x, height: Math.max(...tree.map((p) => p.y + p.s.height)) - y };
   }
 
   // --- the seat ------------------------------------------------------------------------
@@ -1074,18 +1337,18 @@ export class Display implements ClientHost {
     seat.pointers.add(p);
     p.onDestroy = () => seat.pointers.delete(p);
     p.impl = {
-      set_cursor: (_serial: number, surface: Resource | null) => {
+      set_cursor: (serial: number, surface: Resource | null, x: number, y: number) => {
         const s = surface && this.surfaces.get(surface)!;
-        if (!s) return;
-        if (s.role && s.role !== 'cursor') p.fail(ERR.pointer.role, 'the surface has another role');
-        s.role = 'cursor';
+        if (s && s.role && s.role !== 'cursor') p.fail(ERR.pointer.role, 'the surface has another role');
+        if (s) s.role = 'cursor';
+        this.setCursor(p.client, serial, { surface: s, x, y });
       },
       release: () => p.destroy(),
     };
     const on = this.pointerOn;
     if (on && on.client === p.client) {
       const at = this.local(on);
-      p.post('enter', ++this.serial, on.res.id, at.x, at.y);
+      p.post('enter', (seat.entered = ++this.serial), on.res.id, at.x, at.y);
       p.post('frame');
     }
   }
@@ -1132,8 +1395,7 @@ export class Display implements ClientHost {
 
   /** The pointer's position on surface `s`, in its units. */
   private local(s: Surface): { x: number; y: number } {
-    const w = s.xdg?.toplevel?.window;
-    const o = w ? this.origin(w) : { x: 0, y: 0 };
+    const o = this.originOf(s) ?? { x: 0, y: 0 };
     return { x: this.pointerX - o.x, y: this.pointerY - o.y };
   }
 
@@ -1143,7 +1405,7 @@ export class Display implements ClientHost {
    */
   private surfaceAtPointer(): Surface | null {
     if (this.moving) return null;
-    if (this.grab?.xdg?.toplevel?.window) return this.grab;
+    if (this.grab && this.shown(this.grab)) return this.grab;
     return this.under()?.s ?? null;
   }
 
@@ -1155,9 +1417,15 @@ export class Display implements ClientHost {
     for (let i = this.windows.length - 1; i >= 0; i--) {
       const w = this.windows[i];
       if (w.top.minimized) continue;
-      const s = w.top.xdg.surface;
       const o = this.origin(w);
-      if (px >= o.x && py >= o.y && px < o.x + s.width && py < o.y + s.height) return { w, s, part: 0 };
+      // Its surfaces, top first: where the pointer is in one and in its input region.
+      const tree = this.tree(w.top.xdg.surface);
+      for (let j = tree.length - 1; j >= 0; j--) {
+        const { s, x, y } = tree[j];
+        const lx = px - o.x - x;
+        const ly = py - o.y - y;
+        if (lx >= 0 && ly >= 0 && lx < s.width && ly < s.height && (!s.input || inRegion(s.input, lx, ly))) return { w, s, part: 0 };
+      }
       const f = this.frameOf(w);
       if (f && px >= f.x && py >= f.y && px < f.x + f.width && py < f.y + f.height) return { w, s: null, part: framePart(f, px, py) };
     }
@@ -1171,7 +1439,7 @@ export class Display implements ClientHost {
    */
   private beginGrab(t: Toplevel, edges: number, client = false): void {
     const w = t.window;
-    if (!w || this.moving || this.buttonsDown.size === 0 || (client && this.grab !== t.xdg.surface)) return;
+    if (!w || this.moving || this.buttonsDown.size === 0 || (client && (!this.grab || this.windowOf(this.grab) !== w))) return;
     if (t.maximized || t.fullscreen || t.applied.maximized || t.applied.fullscreen || (edges && !this.resizable(t))) return;
     const g = this.geometry(w);
     this.moving = { w, edges, px: this.pointerX, py: this.pointerY, x: w.x, y: w.y, width: g.width, height: g.height };
@@ -1239,14 +1507,61 @@ export class Display implements ClientHost {
         p.post('frame');
       }
     }
+    // Another client's (or none): the default cursor until it sets one.
+    if (old?.client !== s?.client) {
+      this.cursor = null;
+      this.sendCursor();
+    }
     if (s) {
       const at = this.local(s);
-      for (const p of this.seats.get(s.client)?.pointers ?? []) {
-        p.post('enter', ++this.serial, s.res.id, at.x, at.y);
+      const seat = this.seats.get(s.client);
+      for (const p of seat?.pointers ?? []) {
+        p.post('enter', (seat!.entered = ++this.serial), s.res.id, at.x, at.y);
         p.post('frame');
       }
     }
     return true;
+  }
+
+  /**
+   * wl_pointer.set_cursor, wp_cursor_shape_device_v1.set_shape: `client`'s cursor, if the pointer is on a surface of its
+   * and `serial` is that of the enter it was last sent (an older one is late: ignored).
+   */
+  private setCursor(client: Client, serial: number, cursor: Cursor): void {
+    if (this.pointerOn?.client !== client || this.seats.get(client)?.entered !== serial) return;
+    this.cursor = cursor;
+    this.sendCursor();
+  }
+
+  /** A cursor surface committed: a new image, or its hotspot moved back by the attach's offset. */
+  private cursorCommitted(s: Surface, st: SurfaceState): void {
+    const c = this.cursor;
+    if (!c || !('surface' in c) || c.surface !== s) return;
+    c.x -= st.dx;
+    c.y -= st.dy;
+    this.sendCursor();
+  }
+
+  /** The cursor to the page, if it changed: a CSS cursor's name, or the client's image (straight RGBA). */
+  private sendCursor(): void {
+    const screen = this.screen;
+    if (!screen) return;
+    const c = this.cursor;
+    let cursor: ScreenCursor = 'default';
+    if (c && 'shape' in c) cursor = CURSOR_SHAPES[c.shape - 1];
+    else if (c && !c.surface?.mapped) cursor = 'none';
+    else if (c?.surface) {
+      const s = c.surface;
+      const p = s.buffer ? this.pixels(s.buffer) : s.kept;
+      if (!p) return;
+      const rgba = new Uint8ClampedArray(p.width * p.height * 4);
+      convert(p.bytes, p.width, p.height, p.stride, p.format, rgba);
+      cursor = { rgba, width: p.width, height: p.height, x: c.x, y: c.y, scale: s.scale };
+    }
+    const key = typeof cursor === 'string' ? cursor : JSON.stringify({ ...cursor, rgba: [...cursor.rgba] });
+    if (key === screen.cursor) return;
+    screen.cursor = key;
+    screen.page.postMessage({ type: 'cursor', cursor });
   }
 
   private pointers(): Set<Resource> {
@@ -1260,12 +1575,13 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), copies: false, shell, clipboard: init.clipboard === true };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true };
     this.screen = screen;
     screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
     screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
     this.setOutput(width, height, scale, true);
-    for (const w of this.windows) this.paint(w);
+    for (const w of this.windows) for (const p of this.tree(w.top.xdg.surface)) this.paint(p.s);
+    this.sendCursor();
     this.reschedule();
     return this.info();
   }
@@ -1278,8 +1594,8 @@ export class Display implements ClientHost {
     // What the painter may still be reading is let go, but the clients' memory it is in is not given to another process.
     for (const d of screen.drawing.values()) {
       this.lentBack(d.buffer);
-      d.window.drawing = 0;
-      d.window.stale = false;
+      d.surface.drawing = 0;
+      d.surface.stale = false;
     }
     screen.page.close();
     screen.painter.close();
@@ -1334,12 +1650,12 @@ export class Display implements ClientHost {
     screen.drawing.delete(m.serial);
     d.done();
     this.lentBack(d.buffer);
-    // What the window shows by now, if that is something else, is drawn next.
-    const w = d.window;
-    w.drawing = 0;
-    if (w.stale && w.top.window === w) {
-      w.stale = false;
-      this.paint(w);
+    // What the surface shows by now, if that is something else, is drawn next.
+    const s = d.surface;
+    s.drawing = 0;
+    if (s.stale && this.shown(s)) {
+      s.stale = false;
+      this.paint(s);
     }
   }
 
@@ -1370,7 +1686,8 @@ export class Display implements ClientHost {
       const windows: ScreenWindow[] = this.windows.map((w, i) => {
         const o = this.origin(w);
         const s = w.top.xdg.surface;
-        return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), info: list[i] };
+        const surfaces = this.tree(s).map((p) => ({ id: this.canvasOf(p.s), x: p.x, y: p.y, width: p.s.width, height: p.s.height }));
+        return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height, hidden: w.top.minimized, frame: this.frameOf(w), surfaces, info: list[i] };
       });
       const layout = JSON.stringify(windows);
       if (layout === screen.layout) return;
@@ -1385,16 +1702,20 @@ export class Display implements ClientHost {
     this.watched = JSON.stringify(this.windowList());
   }
 
-  /** The window's content, to the painter: a view of the client's memory, which stays out of reuse until it is drawn. */
-  private paint(w: Window): void {
+  /** The number of `s`'s canvas on the page (ScreenSurface, ToPainter), given the first time it is asked for. */
+  private canvasOf(s: Surface): number {
+    return (s.canvas ||= this.nextCanvas++);
+  }
+
+  /** A surface's content, to the painter: a view of the client's memory, which stays out of reuse until it is drawn. */
+  private paint(s: Surface): void {
     const screen = this.screen!;
-    // One draw of a window at a time, however fast its client commits: the painter always has the latest to do next,
+    // One draw of a surface at a time, however fast its client commits: the painter always has the latest to do next,
     // and never a queue of them.
-    if (w.drawing) {
-      w.stale = true;
+    if (s.drawing) {
+      s.stale = true;
       return;
     }
-    const s = w.top.xdg.surface;
     const b = s.buffer;
     let lent: { bytes: Uint8Array; done(): void } | null;
     let p: Omit<Pixels, 'bytes'>;
@@ -1412,9 +1733,9 @@ export class Display implements ClientHost {
     } else return;
     const serial = ++this.drawSerial;
     const { width, height, stride, format } = p;
-    const message: ToPainter = { type: 'draw', window: w.id, serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() };
-    w.drawing = serial;
-    screen.drawing.set(serial, { window: w, buffer: b, done: lent.done, message });
+    const message: ToPainter = { type: 'draw', surface: this.canvasOf(s), serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() };
+    s.drawing = serial;
+    screen.drawing.set(serial, { surface: s, buffer: b, done: lent.done, message });
     this.post(screen, message);
   }
 
@@ -1565,7 +1886,7 @@ export class Display implements ClientHost {
               p.post('button', ++this.serial, time(), code, state);
               p.post('frame');
             }
-            const w = s.xdg?.toplevel?.window;
+            const w = this.windowOf(s);
             if (state && w) this.activate(w);
           } else if (state && this.buttonsDown.size === 1) {
             // On a frame: the window is raised; its title bar or border moves, resizes or maximizes it.
@@ -1650,7 +1971,7 @@ export class Display implements ClientHost {
       const height = g.height * k;
       if (width === 0 || height === 0) throw new DisplayError(EBUSY, `window ${w.id} has nothing to show yet`);
       const out = new Uint8ClampedArray(width * height * 4);
-      this.draw(out, width, height, w.top.xdg.surface, -g.x * k, -g.y * k);
+      for (const p of this.tree(w.top.xdg.surface)) this.draw(out, width, height, p.s, (p.x - g.x) * k, (p.y - g.y) * k);
       unpremultiply(out);
       return encodePng(width, height, new Uint8Array(out.buffer));
     }
@@ -1661,7 +1982,7 @@ export class Display implements ClientHost {
     for (const w of [...this.windows]) {
       if (w.top.minimized) continue;
       const o = this.origin(w);
-      this.draw(out, this.width, this.height, w.top.xdg.surface, o.x * k, o.y * k);
+      for (const p of this.tree(w.top.xdg.surface)) this.draw(out, this.width, this.height, p.s, (o.x + p.x) * k, (o.y + p.y) * k);
     }
     return encodePng(this.width, this.height, new Uint8Array(out.buffer));
   }

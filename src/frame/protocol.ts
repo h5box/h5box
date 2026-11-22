@@ -97,11 +97,14 @@ export function cspSource(url: string): string {
  * workers only from blob: URLs, which inherit this policy (a worker loaded
  * from a URL would get the policy of that response instead). The one URL
  * besides is the portal service worker's script, which the frame registers
- * and which does nothing when started as a dedicated worker.
+ * and which does nothing when started as a dedicated worker. Images may also
+ * be data: URLs, which load nothing: the display's cursors that programs draw
+ * (display/page.ts).
  */
 export function framePolicy(serviceWorker: string, connect: string[], sources: string[] = []): string {
   return [
     "default-src 'self'",
+    "img-src 'self' data:",
     "script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'",
     `worker-src blob: ${cspSource(serviceWorker)}`,
     ["connect-src 'self'", ...connect.map(cspSource), ...sources].join(' '),

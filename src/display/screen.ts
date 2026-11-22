@@ -4,8 +4,8 @@
 // painter, which draws the windows' buffers into them straight from the clients' memory and keeps the clock of
 // the page's frames. Two ports, which the page makes and the display is given when it is attached:
 //
-//   page    ⇄ display: the windows, their places and frames (ToPage); input, the pointer leaving, the output's
-//                      size and scale, visibility (FromPage)
+//   page    ⇄ display: the windows, their places, surfaces and frames, the cursor (ToPage); input, the pointer
+//                      leaving, the output's size and scale, visibility (FromPage)
 //   painter ⇄ display: the buffers to draw (ToPainter); what was drawn, the page's frames (FromPainter)
 
 import type { InputEvent, WindowInfo } from './display.ts';
@@ -71,14 +71,33 @@ export interface ScreenWindow {
   hidden: boolean;
   /** The frame the shell draws, if the page has a shell and the window one. */
   frame: ScreenFrame | null;
+  /** Its surface and sub-surfaces with content, bottom to top: a canvas each. */
+  surfaces: ScreenSurface[];
   /** As box.display.windows() gives it. */
   info: WindowInfo;
 }
 
+/** A surface of a window: its canvas's number (ToPainter's), where it starts relative to the window's surface, its size; units. */
+export interface ScreenSurface {
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The cursor over the windows: a CSS cursor's name ('none': hidden), or a client's image: R G B A (straight), `width` ×
+ * `height` pixels at `scale` pixels to a unit, the pointer's place in it (`x`, `y`) in units.
+ */
+export type ScreenCursor = string | { rgba: Uint8ClampedArray; width: number; height: number; x: number; y: number; scale: number };
+
 export type ToPage =
   | { type: 'layout'; windows: ScreenWindow[] }
   /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
-  | { type: 'copy'; text: string };
+  | { type: 'copy'; text: string }
+  /** The cursor over the windows changed (the client under the pointer set one, or the pointer went to another's). */
+  | { type: 'cursor'; cursor: ScreenCursor };
 
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
@@ -94,12 +113,12 @@ export type FromPage =
 
 export type ToPainter =
   /**
-   * Draw `pixels` (rows of `stride` bytes, B G R A, premultiplied; A unused for XRGB8888) into window `window`'s
+   * Draw `pixels` (rows of `stride` bytes, B G R A, premultiplied; A unused for XRGB8888) into surface `surface`'s
    * canvas, `width` × `height`, and say `drawn` with `serial` once done with them: until then they are the
    * client's buffer as it committed it, in its own memory. `committed`: when, as performance.timeOrigin +
    * performance.now() (the painter keeps the times of its last frames for measurements).
    */
-  | { type: 'draw'; window: number; serial: number; pixels: Uint8Array; width: number; height: number; stride: number; format: number; committed: number }
+  | { type: 'draw'; surface: number; serial: number; pixels: Uint8Array; width: number; height: number; stride: number; format: number; committed: number }
   /** Frame callbacks wait: `tick` at the page's next frame. */
   | { type: 'frame' };
 
@@ -115,8 +134,8 @@ export type FromPainter =
 /** What the page gives its painter (the worker's own messages). */
 export type ToPainterFromPage =
   | { type: 'start'; port: MessagePort }
-  | { type: 'canvas'; window: number; canvas: OffscreenCanvas }
-  | { type: 'gone'; window: number };
+  | { type: 'canvas'; surface: number; canvas: OffscreenCanvas }
+  | { type: 'gone'; surface: number };
 
 /**
  * box.display.attach() as the display gets it: the two ports, the output and visibility of the page, its shell's

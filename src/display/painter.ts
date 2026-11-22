@@ -1,5 +1,5 @@
 // The painter (dist/display.worker.js): a worker of the page's that draws the display's windows into their
-// canvases (docs/display.md, 页面上的屏幕). The page hands it each window's canvas (an OffscreenCanvas) and a port
+// canvases (docs/display.md, 页面上的屏幕). The page hands it each surface's canvas (an OffscreenCanvas) and a port
 // to the display; the display sends it the buffers clients commit, as views of the clients' own memory, which it
 // reads once into the canvas and says it is done with; and asks it for ticks of the page's frames, which
 // requestAnimationFrame gives. It never blocks: a worker that does shows no frames in Chromium and WebKit.
@@ -40,7 +40,7 @@ Object.assign(self, { h5boxFrames: timings, h5boxPainter: counts });
 
 let port: MessagePort | null = null;
 const canvases = new Map<number, Canvas>();
-/** The latest draw of a window whose canvas has not come yet. */
+/** The latest draw of a surface whose canvas has not come yet. */
 const waiting = new Map<number, Draw>();
 /** A tick is owed to the display at the page's next frame; frames drawn wait for it to be shown. */
 let ticking = false;
@@ -90,12 +90,12 @@ function fromDisplay(m: ToPainter): void {
     return;
   }
   counts.draws++;
-  const c = canvases.get(m.window);
+  const c = canvases.get(m.surface);
   if (!c) {
     // Its canvas is on its way: the latest draw waits for it, an earlier one is done with.
-    const earlier = waiting.get(m.window);
+    const earlier = waiting.get(m.surface);
     if (earlier) send({ type: 'drawn', serial: earlier.serial });
-    waiting.set(m.window, m);
+    waiting.set(m.surface, m);
     return;
   }
   try {
@@ -121,16 +121,16 @@ self.onmessage = (ev: MessageEvent<ToPainterFromPage>) => {
     self.postMessage('ready');
     return;
   }
-  const w = waiting.get(m.window);
-  waiting.delete(m.window);
+  const w = waiting.get(m.surface);
+  waiting.delete(m.surface);
   if (m.type === 'canvas') {
     counts.canvases++;
     const ctx = m.canvas.getContext('2d');
-    if (ctx) canvases.set(m.window, { ctx, image: null });
+    if (ctx) canvases.set(m.surface, { ctx, image: null });
     else counts.noContext++;
     if (w) fromDisplay(w);
   } else {
-    canvases.delete(m.window);
+    canvases.delete(m.surface);
     if (w) send({ type: 'drawn', serial: w.serial });
   }
 };

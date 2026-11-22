@@ -41,9 +41,11 @@ describe('frame policy', () => {
     assert.deepEqual(directives.get('connect-src'), ["'self'", 'wss://gw.example/t/', 'https://img.example/root.h5img']);
     assert.deepEqual(directives.get('worker-src'), ['blob:', 'http://box.example/h5box/portal.sw.js']);
     assert.deepEqual(directives.get('default-src'), ["'self'"]);
+    // Images from the frame's origin and data: URLs (the display's cursors), which load nothing.
+    assert.deepEqual(directives.get('img-src'), ["'self'", 'data:']);
     assert.deepEqual(directives.get('script-src'), ["'self'", 'blob:', "'unsafe-eval'", "'wasm-unsafe-eval'"]);
     for (const none of ['object-src', 'base-uri', 'form-action']) assert.deepEqual(directives.get(none), ["'none'"]);
-    assert.equal(directives.size, 7);
+    assert.equal(directives.size, 8);
     assert.match(framePolicy('http://box.example/portal.sw.js', []), /; connect-src 'self';/);
     assert.throws(() => framePolicy('http://box.example/portal.sw.js', ['ftp://x.example/']), TypeError);
   });

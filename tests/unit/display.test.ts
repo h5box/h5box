@@ -11,7 +11,7 @@ import { KEY_CODES } from '../../src/display/keys.ts';
 import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
 import { GLOBALS } from '../../src/display/protocol.ts';
-import type { FromPage, FromPainter, ToPage, ToPainter } from '../../src/display/screen.ts';
+import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
 
@@ -363,7 +363,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -738,10 +738,10 @@ describe('display: on a page', () => {
       assert.deepEqual(output, ['geometry()', 'mode(300,200)', 'scale(2)', 'done()']);
       await until(() => p.toPage.length === 1 && p.draws().length === 1, 'a layout and a draw');
       const [layout] = p.toPage as Extract<ToPage, { type: 'layout' }>[];
-      assert.deepEqual({ ...layout.windows[0], info: undefined }, { id: 1, x: 0, y: 0, width: 10, height: 6, hidden: false, frame: null, info: undefined });
+      assert.deepEqual({ ...layout.windows[0], info: undefined }, { id: 1, x: 0, y: 0, width: 10, height: 6, hidden: false, frame: null, surfaces: [{ id: 1, x: 0, y: 0, width: 10, height: 6 }], info: undefined });
       assert.deepEqual(layout.windows[0].info, display.windowList()[0]);
       const d = p.draws()[0];
-      assert.deepEqual([d.window, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
+      assert.deepEqual([d.surface, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
       assert.deepEqual(d.pixels, pixels);
       assert.equal(host.lent, 1);
       // A second buffer replaces the first while the painter draws it, and more commits come, as fast as a client
@@ -1433,6 +1433,248 @@ describe('display: clipboard', () => {
       assert.equal(await read, 'still mine');
     } finally {
       q.close();
+      display.detach();
+    }
+  });
+});
+
+/** Binds global `iface` at `version` through the client's registry. */
+function bindGlobal(c: TestClient, ids: Ids, iface: string, version = 1): number {
+  const id = c.id(iface);
+  c.request(ids.registry, 'bind', [c.globals.get(iface), iface, version, id]);
+  return id;
+}
+
+/** A surface of the client's with a `w` × `h` buffer of one colour attached (the next commit shows it). */
+function surfaceWith(c: TestClient, host: FakeHost, ids: Ids, w: number, h: number, bgra: number[]): { surface: number; buffer: number } {
+  const surface = c.id('wl_surface');
+  c.request(ids.compositor, 'create_surface', [surface]);
+  const file = host.file(solid(w, h, bgra));
+  const pool = c.id('wl_shm_pool');
+  const buffer = c.id('wl_buffer');
+  c.request(ids.shm, 'create_pool', [pool, file, w * h * 4], [file]);
+  c.request(pool, 'create_buffer', [buffer, 0, w, h, w * 4, 0]);
+  c.request(surface, 'attach', [buffer, 0, 0]);
+  return { surface, buffer };
+}
+
+const RED = [0, 0, 255, 255];
+const GREEN = [0, 255, 0, 255];
+const BLUE = [255, 0, 0, 255];
+
+describe('display: sub-surfaces and cursors', () => {
+  it('shows a sub-surface (wl_subcompositor) at its place over its parent, once the parent commits; order, desync, destroy', async () => {
+    const { host, display } = start({ width: 32, height: 32 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const sc = bindGlobal(c, ids, 'wl_subcompositor');
+    const w = await c.window(host, ids, 10, 6, solid(10, 6, BLUE));
+    const child = surfaceWith(c, host, ids, 4, 2, RED);
+    const sub = c.id('wl_subsurface');
+    c.request(sc, 'get_subsurface', [sub, child.surface, w.surface]);
+    c.request(sub, 'set_position', [3, 2]);
+    // Synchronized (the default): its commit waits for its parent's.
+    c.request(child.surface, 'commit');
+    await tick();
+    let img = decodePng(await display.screenshot());
+    assert.deepEqual(pixel(img, 4, 3), [0, 0, 255, 255], 'not before the parent commits');
+    c.request(w.surface, 'commit');
+    await tick();
+    img = decodePng(await display.screenshot());
+    assert.deepEqual([pixel(img, 3, 2), pixel(img, 6, 3), pixel(img, 7, 3), pixel(img, 2, 2)], [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]]);
+    assert.deepEqual([display.windowList()[0].width, display.windowList()[0].height], [10, 6], 'within the window');
+    // Below its parent: hidden where they overlap.
+    c.request(sub, 'place_below', [w.surface]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 4, 3), [0, 0, 255, 255]);
+    c.request(sub, 'place_above', [w.surface]);
+    // Desynchronized: its own commits show at once.
+    c.request(sub, 'set_desync');
+    const green = c.id('wl_buffer');
+    const file = host.file(solid(4, 2, GREEN));
+    const pool = c.id('wl_shm_pool');
+    c.request(ids.shm, 'create_pool', [pool, file, 32], [file]);
+    c.request(pool, 'create_buffer', [green, 0, 4, 2, 16, 0]);
+    c.request(child.surface, 'attach', [green, 0, 0]);
+    c.request(child.surface, 'commit');
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 4, 3), [0, 255, 0, 255]);
+    // Out of its window: a sub-surface past the parent's edge widens the window's geometry.
+    c.request(sub, 'set_position', [8, 5]);
+    c.request(w.surface, 'commit');
+    await tick();
+    assert.deepEqual([display.windowList()[0].width, display.windowList()[0].height], [12, 7]);
+    // Its wl_subsurface gone: unmapped at once.
+    c.request(sub, 'destroy');
+    await tick();
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 9, 5), [0, 0, 255, 255]);
+    assert.deepEqual(pixel(decodePng(await display.screenshot()), 11, 6), [0x20, 0x20, 0x20, 255]);
+    assert.ok(!c.conn.closed);
+  });
+
+  it('sends the pointer to the sub-surface under it, unless its input region leaves it out', async () => {
+    const { host, display } = start({ width: 32, height: 32 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const sc = bindGlobal(c, ids, 'wl_subcompositor');
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const w = await c.window(host, ids, 10, 10, solid(10, 10, BLUE));
+    const child = surfaceWith(c, host, ids, 4, 4, RED);
+    const sub = c.id('wl_subsurface');
+    c.request(sc, 'get_subsurface', [sub, child.surface, w.surface]);
+    c.request(sub, 'set_position', [5, 5]);
+    c.request(child.surface, 'commit');
+    c.request(w.surface, 'commit');
+    await tick();
+    c.events();
+    display.input([{ type: 'pointer', x: 6, y: 7 }]);
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.name === 'enter' && e.id === pointer).map((e) => e.args.slice(1)), [[child.surface, 1, 2]]);
+    // An empty input region: the pointer goes through to the parent.
+    const region = c.id('wl_region');
+    c.request(ids.compositor, 'create_region', [region]);
+    c.request(child.surface, 'set_input_region', [region]);
+    c.request(region, 'destroy');
+    c.request(child.surface, 'commit');
+    c.request(w.surface, 'commit');
+    await tick();
+    display.input([{ type: 'pointer', x: 7, y: 7 }]);
+    await tick();
+    assert.deepEqual(c.events().filter((e) => e.name === 'enter' && e.id === pointer).map((e) => e.args.slice(1)), [[w.surface, 7, 7]]);
+    // A region added and partly taken away.
+    const r2 = c.id('wl_region');
+    c.request(ids.compositor, 'create_region', [r2]);
+    c.request(r2, 'add', [0, 0, 4, 4]);
+    c.request(r2, 'subtract', [0, 0, 2, 4]);
+    c.request(w.surface, 'set_input_region', [r2]);
+    c.request(w.surface, 'commit');
+    await tick();
+    display.input([{ type: 'pointer', x: 1, y: 1 }, { type: 'pointer', x: 3, y: 1 }]);
+    await tick();
+    const seen = c.events().filter((e) => e.id === pointer && (e.name === 'enter' || e.name === 'leave')).map((e) => e.name);
+    assert.deepEqual(seen, ['leave', 'enter'], 'off the window where taken away, on it where added');
+  });
+
+  it('refuses what wl_subcompositor and wl_subsurface do: a surface with a role, its own parent, a stranger to place by', async () => {
+    const cases: [string, (c: TestClient, ids: Ids, sc: number, w: Win) => void, number, 'subcompositor' | 'subsurface'][] = [
+      ['a window as a sub-surface', (c, ids, sc, w) => {
+        const s = c.id('wl_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        c.request(sc, 'get_subsurface', [c.id('wl_subsurface'), w.surface, s]);
+      }, 0, 'subcompositor'],
+      ['its own parent', (c, ids, sc) => {
+        const s = c.id('wl_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        c.request(sc, 'get_subsurface', [c.id('wl_subsurface'), s, s]);
+      }, 1, 'subcompositor'],
+      ['placed by a stranger', (c, ids, sc, w) => {
+        const s = c.id('wl_surface');
+        const other = c.id('wl_surface');
+        c.request(ids.compositor, 'create_surface', [s]);
+        c.request(ids.compositor, 'create_surface', [other]);
+        const sub = c.id('wl_subsurface');
+        c.request(sc, 'get_subsurface', [sub, s, w.surface]);
+        c.request(sub, 'place_above', [other]);
+      }, 0, 'subsurface'],
+    ];
+    for (const [what, act, code, on] of cases) {
+      const { host } = start({ width: 16, height: 16 });
+      const c = await connect(host);
+      const ids = await c.setup();
+      const sc = bindGlobal(c, ids, 'wl_subcompositor');
+      const w = await c.window(host, ids, 4, 4, solid(4, 4, RED));
+      c.events();
+      act(c, ids, sc, w);
+      await tick();
+      const err = c.events().find((e) => e.name === 'error');
+      assert.ok(err, `${what}: an error`);
+      assert.equal(err.args[1], code, what);
+      assert.equal(c.kinds.get(err.args[0] as number), `wl_${on}`, what);
+      assert.ok(c.conn.closed, what);
+    }
+  });
+
+  it('on a page: a canvas for each surface of a window, in their order; each drawn', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const sc = bindGlobal(c, ids, 'wl_subcompositor');
+    const w = await c.window(host, ids, 10, 6, solid(10, 6, BLUE));
+    const p = attachPage(display, { width: 64, height: 48, scale: 1 });
+    try {
+      await until(() => p.draws().length === 1, 'the window drawn');
+      p.fromPainter({ type: 'drawn', serial: p.draws()[0].serial });
+      const child = surfaceWith(c, host, ids, 4, 2, RED);
+      const sub = c.id('wl_subsurface');
+      c.request(sc, 'get_subsurface', [sub, child.surface, w.surface]);
+      c.request(sub, 'set_position', [3, 2]);
+      c.request(child.surface, 'commit');
+      c.request(w.surface, 'commit');
+      const layouts = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout');
+      await until(() => layouts().some((l) => l.windows[0]?.surfaces.length === 2) && p.draws().length === 2, 'the sub-surface laid out and drawn');
+      const [main, top] = layouts().at(-1)!.windows[0].surfaces;
+      assert.deepEqual([main.x, main.y, main.width, top.x, top.y, top.width, top.height], [0, 0, 10, 3, 2, 4, 2]);
+      assert.deepEqual(p.draws().map((d) => d.surface), [main.id, top.id]);
+      assert.deepEqual(p.draws()[1].pixels, solid(4, 2, RED));
+      c.request(sub, 'place_below', [w.surface]);
+      c.request(w.surface, 'commit');
+      await until(() => layouts().at(-1)!.windows[0].surfaces[0].id === top.id, 'below its parent');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('tells the page the cursor: the client\'s image (wl_pointer.set_cursor), a shape (wp_cursor_shape_v1), none; only for its last enter', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const shapes = bindGlobal(c, ids, 'wp_cursor_shape_manager_v1');
+    const device = c.id('wp_cursor_shape_device_v1');
+    c.request(shapes, 'get_pointer', [device, pointer]);
+    await c.window(host, ids, 10, 10, solid(10, 10, BLUE));
+    const p = attachPage(display, { width: 64, height: 48, scale: 1 });
+    try {
+      const cursors = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'cursor' }> => m.type === 'cursor').map((m) => m.cursor);
+      display.input([{ type: 'pointer', x: 40, y: 40 }, { type: 'pointer', x: 5, y: 5 }]);
+      await tick();
+      const enter = c.events().filter((e) => e.name === 'enter' && e.id === pointer).at(-1)!.args[0] as number;
+      // An image: 2 × 2, half-transparent red premultiplied, its hotspot at (1, 0).
+      const image = surfaceWith(c, host, ids, 2, 2, [0, 0, 128, 128]);
+      c.request(pointer, 'set_cursor', [enter - 1, image.surface, 1, 0]);
+      c.request(image.surface, 'commit');
+      await tick();
+      await tick();
+      assert.deepEqual(cursors(), [], 'an old serial does nothing');
+      c.request(pointer, 'set_cursor', [enter, image.surface, 1, 0]);
+      await until(() => cursors().length === 1, 'the image');
+      const img = cursors()[0] as Exclude<ScreenCursor, string>;
+      assert.deepEqual([img.width, img.height, img.x, img.y, img.scale, [...img.rgba.subarray(0, 4)]], [2, 2, 1, 0, 1, [255, 0, 0, 128]]);
+      // An attach's offset moves the hotspot back.
+      c.request(image.surface, 'attach', [image.buffer, 1, 0]);
+      c.request(image.surface, 'commit');
+      await until(() => cursors().length === 2, 'the hotspot moved');
+      assert.equal((cursors()[1] as Exclude<ScreenCursor, string>).x, 0);
+      c.request(device, 'set_shape', [enter, 9]);
+      await until(() => cursors().length === 3, 'a shape');
+      assert.equal(cursors()[2], 'text');
+      c.request(pointer, 'set_cursor', [enter, 0, 0, 0]);
+      await until(() => cursors().length === 4, 'hidden');
+      assert.equal(cursors()[3], 'none');
+      // Off the client's surfaces: the default.
+      display.input([{ type: 'pointer', x: 50, y: 40 }]);
+      await until(() => cursors().length === 5, 'the default again');
+      assert.equal(cursors()[4], 'default');
+      c.request(device, 'set_shape', [enter, 35]);
+      await tick();
+      assert.deepEqual(c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [device, 1], 'a shape version 1 has not');
+    } finally {
+      p.close();
       display.detach();
     }
   });

@@ -21,7 +21,12 @@
 //
 //     Copyright © 2018 Simon Ser
 //
-//   All three carry the same permission:
+//   cursor-shape-v1.xml of wayland-protocols 1.45 (wp_cursor_shape_*), whose notice follows:
+//
+//     Copyright 2018 The Chromium Authors
+//     Copyright 2023 Simon Ser
+//
+//   All four carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -72,6 +77,16 @@ wl_region 1
 > destroy
 > add i i i i
 > subtract i i i i
+wl_subcompositor 1
+> destroy
+> get_subsurface n:wl_subsurface o:wl_surface o:wl_surface
+wl_subsurface 1
+> destroy
+> set_position i i
+> place_above o:wl_surface
+> place_below o:wl_surface
+> set_sync
+> set_desync
 wl_surface 4
 > destroy
 > attach ?o:wl_buffer i i
@@ -192,6 +207,13 @@ zxdg_toplevel_decoration_v1 1
 > set_mode u
 > unset_mode
 < configure u
+wp_cursor_shape_manager_v1 1
+> destroy
+> get_pointer n:wp_cursor_shape_device_v1 o:wl_pointer
+> get_tablet_tool_v2 n:wp_cursor_shape_device_v1 o:zwp_tablet_tool_v2
+wp_cursor_shape_device_v1 1
+> destroy
+> set_shape u u
 `;
 
 /** The globals the display offers, by interface and version (what wl_registry announces). */
@@ -203,7 +225,14 @@ export const GLOBALS: [string, number][] = [
   ['xdg_wm_base', 1],
   ['zxdg_decoration_manager_v1', 1],
   ['wl_data_device_manager', 3],
+  ['wl_subcompositor', 1],
+  ['wp_cursor_shape_manager_v1', 1],
 ];
+
+/** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */
+export const CURSOR_SHAPES = `default context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop
+  not-allowed grab grabbing e-resize n-resize ne-resize nw-resize s-resize se-resize sw-resize w-resize ew-resize ns-resize
+  nesw-resize nwse-resize col-resize row-resize all-scroll zoom-in zoom-out`.split(/\s+/);
 
 /** Error codes, by interface (the enums named error). */
 export const ERR = {
@@ -219,4 +248,7 @@ export const ERR = {
   dataOffer: { invalidFinish: 0, invalidOffer: 3 },
   dataSource: { invalidActionMask: 0, invalidSource: 1 },
   dataDevice: { usedSource: 1 },
+  subcompositor: { badSurface: 0, badParent: 1 },
+  subsurface: { badSurface: 0 },
+  cursorShape: { invalidShape: 1 },
 } as const;
