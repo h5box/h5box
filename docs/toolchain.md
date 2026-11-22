@@ -1040,7 +1040,7 @@ libwayland-client、-cursor 与 libxkbcommon，用它的 wayland-scanner 与下�
   第三方库；开 Wayland 驱动（SHM 后端）与 `LV_USE_DEMO_WIDGETS`。
 - **字体**：默认只有 UNSCII 16（公有领域）；`LVGL_FONTS=montserrat` 时带 Montserrat 12–24 与 LVGL 的符号。LVGL 的 Montserrat 字体文件
   是由 Montserrat 与 Font Awesome 5 Free 的字形转出的位图，两者都是 SIL OFL 1.1；LVGL 的 `LICENCE.txt` 只有 MIT，没写这一层。OFL 允许随软件
-  分发（要带许可与版权声明，不能单独卖字体），但程序包里还没有这样的字体，所以先带 UNSCII，Montserrat 的那一份编好、量过（下表）。
+  分发（要带许可与版权声明，不能单独卖字体），程序包里 matplotlib 的 wheel 已带 OFL 的 STIX 字体；默认只带 UNSCII 是为了体积，Montserrat 的那一份编好、量过（下表）。
 - **补丁** `patches/lvgl-wayland-memfd.patch`：LVGL 的驱动用 `shm_open` 建缓冲的文件、马上 `unlink`。盒里的 C 库按设计对 `shm_open` 回
   `ENOSYS`（进程之间不共享内存，POSIX 共享内存在每个映射它的进程里会是各自的一份），而这个文件只交给合成器，正是 `memfd_create` 的
   用处（libwayland-cursor、SDL、foot 都用它）。补丁里 h5box 的改动 `Apache-2.0 OR MIT`，文件仍在 LVGL 的 MIT 之下。

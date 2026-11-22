@@ -157,8 +157,8 @@
   窗口内别处按下、键盘到了别的窗口时关菜单）；grab 与逐级 `popup_done` 由 Python 的测试客户覆盖。SDL3 支持分数缩放，但只对带
   `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的窗口（示例的 `--hidpi`），不带的窗口按 1 倍画、由合成器放大。
 - **LVGL 的字体**：上文说 LVGL 的字体引擎可插、可借浏览器栅格化；这里只用它内置的位图字体。内置的 Montserrat 与符号的字形来自 Montserrat 与
-  Font Awesome 5 Free，都是 SIL OFL 1.1（LVGL 的许可说明里没写），所以程序包里的示例默认只带 UNSCII 16（公有领域，块状的等宽字，没有符号）；
-  带 Montserrat 的一份已编好、量过，要不要换待定。
+  Font Awesome 5 Free，都是 SIL OFL 1.1（LVGL 的许可说明里没写；许可上不挡，程序包里 matplotlib 的 wheel 已带 OFL 的 STIX 字体）。为了体积，
+  程序包里的示例默认只带 UNSCII 16（公有领域，块状的等宽字，没有符号）；带 Montserrat 的一份已编好、量过（`LVGL_FONTS=montserrat`）。
 
 ## 1. “操作系统 UI”的几种形态
 

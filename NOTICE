@@ -285,11 +285,14 @@ xdg-shell.xml of wayland-protocols 1.45 (MIT licence; Copyright © 2008-2013
 Kristian Høgsberg, Copyright © 2013 Rafael Antognolli, Copyright © 2013
 Jasper St. Pierre, Copyright © 2010-2013 Intel Corporation, Copyright ©
 2015-2017 Samsung Electronics Co., Ltd, Copyright © 2015-2017 Red Hat Inc.),
-from unstable/xdg-decoration/xdg-decoration-unstable-v1.xml of the same
-release (MIT licence; Copyright © 2018 Simon Ser) and from
-staging/cursor-shape/cursor-shape-v1.xml of the same release (MIT licence;
-Copyright 2018 The Chromium Authors, Copyright 2023 Simon Ser); their notices
-and the permission text are kept at the top of that file.
+and from these of the same release:
+unstable/xdg-decoration/xdg-decoration-unstable-v1.xml (MIT licence;
+Copyright © 2018 Simon Ser), staging/cursor-shape/cursor-shape-v1.xml (MIT
+licence; Copyright 2018 The Chromium Authors, Copyright 2023 Simon Ser),
+stable/viewporter/viewporter.xml (MIT licence; Copyright © 2013-2016
+Collabora, Ltd.) and staging/fractional-scale/fractional-scale-v1.xml (MIT
+licence; Copyright © 2022 Kenny Levinsen); their notices and the permission
+text are kept at the top of that file.
 The keymap it sends to its clients (src/display/keymap.ts) is a reduction by
 hand of what xkeyboard-config 2.48 describes for a US keyboard (keycodes/evdev,
 types/basic and numpad, compat/basic, misc, ledcaps and lednum, symbols/pc,
@@ -319,6 +322,16 @@ reserved. Its data, foot-data.tar.gz, holds DejaVu Sans Mono 2.35 with its
 LICENSE (the Bitstream Vera and Arev font licences; DejaVu's changes are in
 the public domain), foot's terminfo (MIT licence) and h5box's fonts.conf and
 foot.ini.
+
+The LVGL demo, lvgl-demo.wasm (built by tools/toolchain/build-lvgl.sh; in the
+program package the tests use, in no release yet; an image carries it only
+where it is named), contains LVGL 9.6.0 (MIT licence, Copyright (c) 2025 LVGL
+Kft) with its UNSCII 16 font (public domain) and the images of its widgets
+demo, patched by tools/toolchain/patches/lvgl-wayland-memfd.patch (h5box's
+part: Apache-2.0 OR MIT), and links Wayland 1.24.0 (MIT licence),
+libxkbcommon 1.13.2 (MIT and X11-style licences, in its LICENSE) and code
+generated from xdg-shell.xml and xdg-output-unstable-v1.xml of
+wayland-protocols 1.45 (MIT licence).
 
 The demo page's bundle, demo/dist/main.js (not in dist/), contains xterm.js
 (@xterm/xterm, MIT licence, Copyright (c) 2017-2019, The xterm.js authors,

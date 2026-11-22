@@ -552,7 +552,7 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
   屏幕键盘，实体键也打得进），滚轮让焦点在默认组里移到下一个部件（LVGL 把滚轮当编码器）并滚到它；关窗时退出 0。
 - **选这个演示**：一个程序里就有点、拖、打字、焦点几种输入和图表、滚动、动画；别的演示（基准、音乐播放器等）没编，没比。
 - **字体**：只带内置的位图字体 UNSCII 16（公有领域，块状的等宽字），图标（LVGL 的符号）显示成方块。LVGL 默认的 Montserrat 与符号的字形
-  来自 Montserrat 与 Font Awesome 5 Free，是 SIL OFL 1.1（LVGL 的许可说明里没写），带不带待定（toolchain.md“LVGL”）。起动时 LVGL 在
+  来自 Montserrat 与 Font Awesome 5 Free，是 SIL OFL 1.1（LVGL 的许可说明里没写），为了体积默认不带（toolchain.md“LVGL”）。起动时 LVGL 在
   stderr 报几行 Warn：演示要的 Montserrat 字号没开、改用默认字体，合成器没有 `zxdg_output_manager_v1`（只用来认输出的接口名），都不影响。
 - **输入的时机**：LVGL 每 16 ms（`LV_DEF_REFR_PERIOD`）读一次指针与键盘的状态，按下与松开隔得比这近，它看不到这一下（测试里点击按住 60 ms）。
 - **缩放**：LVGL 的 Wayland 驱动不用 `wp_viewporter` 与分数缩放，按 1 倍画，缩放大于 1 时由合成器与浏览器放大。
@@ -872,7 +872,7 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
-  （CJK、表情）时带上 HarfBuzz 与 utf8proc 和要用的字体层；LVGL 的 Montserrat 字体（许可定了再换）。
+  （CJK、表情）时带上 HarfBuzz 与 utf8proc 和要用的字体层；LVGL 的 Montserrat 字体（要好看时用 `LVGL_FONTS=montserrat` 编的那一份）。
 - 第 4 步之后可加的：主选区。截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与编码（那时也能把外壳与光标画进去）；
   触摸板的平滑滚动。分数缩放下窗口框与面板仍是 CSS 像素；工具提示一类不 grab 的弹出属于低处的窗口时会被上面的窗口盖住（它画在父窗口的
   元素里），要的话给弹出单独的层。
