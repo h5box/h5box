@@ -33,7 +33,7 @@
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
 - **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
-- **持久化**（`src/kernel/persist.ts`）。定期比较 `/root`、`/home` 与上次保存的状态，把差异写进 IndexedDB，启动时恢复。
+- **持久卷**（`src/kernel/fs/volume.ts`）。要跨刷新保留的目录各挂一个卷（存放处由嵌入方给，如 IndexedDB）：内存里读写，后台按层增量落盘，再挂时按需读回（[volumes.md](volumes.md)）。根文件系统的其余部分每次启动从镜像重建；整个系统的状态用快照（[snapshots.md](snapshots.md)）。
 
 ## 根文件系统镜像
 
@@ -56,9 +56,7 @@
 - 解压后的块放在按字节计的 LRU 里（默认 16 MiB）。
 - 持久缓存是 Cache API（缓存名 `h5box-images`，经 `Platform.openCache` 注入，Node 下没有）：压缩块存在 `<镜像源>/.h5box-image/<id>/<块号>`；头和索引连同 ETag 存在 `…/head?<镜像 URL>`，下次用 `If-None-Match` 重新验证，304 时直接用缓存的索引。镜像换了版本时，旧 id 的块在后台删除。这个缓存在 box 所在的源上，那里的 JS 都写得到：缓存里的块与索引里的 SHA-256 对不上就丢掉、从源重取；头和索引只有给了摘要才核对得了（对不上就丢掉、从源重取，源的对上之后再丢掉旧副本那个 id 下的块），见 [snapshots.md](snapshots.md)“格式与完整性”。
 
-**挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size。
-
-**持久化**：同步时跳过位置和这三项都没变的镜像项（下次启动会随镜像回来），所以没改过的镜像文件既不写进 IndexedDB，也不会因为同步而被加载；改名、chmod、touch 或改写过的镜像文件照常保存（必要时先加载）。删除和改名用 whiteout 记住，见[默认系统与持久化覆盖层](#默认系统与持久化覆盖层)。
+**挂载**（`src/kernel/fs/imagefs.ts`）：按索引直接构造 memfs 的目录、符号链接、设备节点，普通文件成为懒加载文件，加载器从镜像读出整个文件。镜像项替换同路径的已有项，目录合并，`/dev`、`/proc` 挂载点不动。memfs 仍是可写层：镜像里的文件可以照常改写、删除、改名、新建。每个镜像 inode 记下它在镜像里的位置（目录 + 名字）和 mode、mtime、size（快照的导出据此认出还是基础系统原样的项）。
 
 **API**：浏览器 `boot({ rootfs: 'rootfs.h5img', rootfsSha256 })`；任意时刻 `box.mountImage(url | bytes | Blob, { sha256 })` 再挂一个镜像（返回 id、版本、摘要 `sha256`、项数、内容大小、耗时）；Node 下 `mountImage(kernel, bytes, { sha256 })`（`src/node/index.ts`），命令行 `h5box --image file.h5img`。摘要是 64 个十六进制数字，大小写都收，别的写法 `EINVAL`。`box.installFiles()`（按 URL 懒加载单个文件）保留。`scripts/serve.mjs` 支持 Range、ETag 和 304。
 
@@ -109,7 +107,7 @@ npm run test:e2e
 ```
 
 - `npm test`：单元测试和集成测试。集成测试在 Node 里启动真实内核，运行 `tests/programs/` 里的 C 程序（文件系统、进程、信号、setjmp、mmap、线程、套接字）和自带的 shell，包括模拟终端上的交互会话。
-- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、跨刷新的持久化、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。`BROWSER=firefox|webkit` 换浏览器，`STEPS=<正则>` 只跑部分步骤，`STEP_TIMEOUT=<秒>` 改每步上限（见[浏览器差异](#浏览器差异)）。
+- `npm run test:e2e`：用 Playwright 在 Chromium 里打开演示页，像用户一样在终端里敲命令，并测试 JS API、Portal（含 iframe）、演示页 `/root` 的卷跨刷新保留、根文件系统镜像的按需下载与刷新后走缓存，以及 worker 脚本每次启动只下载一次。需要本机已安装 Playwright 和 Chromium。如果执行过 `npm run fetch:apps`，还会额外跑 Lua、SQLite、Vim。`BROWSER=firefox|webkit` 换浏览器，`STEPS=<正则>` 只跑部分步骤，`STEP_TIMEOUT=<秒>` 改每步上限（见[浏览器差异](#浏览器差异)）。
 - 改了 `userland/` 或 `tests/programs/` 下的 C 代码后，用 `npm run build:programs` 重新编译（需要 clang 和 wasm-ld）。编译产物已提交，所以不改 C 代码就不需要 clang。
 - 调试时给内核传 `trace: true` 可以打印每一次系统调用。程序卡住时看 `box.processes()`：每个进程的 `threads` 给出各线程所在的内核调用和系统调用通道的状态（`idle`：在跑自己的代码；`request`：请求发出了、内核还没接手；`response`：内核答了、线程还没取走），由此分得出是哪一侧没动。
 - 构建产物默认是压缩过的，并附带 source map；需要可读的输出时用 `node scripts/build.mjs --no-minify`。
@@ -272,7 +270,7 @@ const page = await box.capturePortal(5173, { path: '/about', fullPage: true, sca
 
 **测试服务器**：toolbox 的 `httpd` 除静态文件外提供 `/_stream`（chunked，可调块数、间隔、大小）、`/_events`（SSE，读到关闭为止）、`/_bytes`（带 Content-Length 的大下载）、`/_ws`（WebSocket 回显，另有 `/ping`、`/frag`、`/close`、`/bye` 几个测试命令），`delay=` 参数模拟长轮询；这些端点各由一个 fork 出的子进程服务，日志里记下连接是正常结束还是被客户端断开。`httpd` 忽略 SIGPIPE，客户端断开不再杀死服务器。测试：`tests/integration/portal.test.ts`（Node，含用内核套接字写的异常服务器）、`tests/unit/portal.test.ts`（shim 插入位置；嵌入方的 CSP：校验、进出注册地址、放行同源 worker 脚本的判断与 `warn`；在假的 SW 运行时里跑真的 `sw.ts` 与 `client.ts`：各种响应路径都带、排在最前且服务器的头原样、冒充拥有者也带、拥有者不加、一个源一条策略与被换掉的通知、等着接手时的策略、旧的或起不来的 SW；`Response` 只在 `boxResponse()` 里造）、`tests/e2e/steps/40-portal-streams.mjs`（Chromium），前端路由见上。嵌入方的 CSP 的浏览器步骤 `tests/e2e/steps/40-portal-csp.mjs`：嵌入页面的源上一个带策略的 box、frame 里一个带，另一个源的页面上一个不带，各跑一个自己发头的服务器（JavaScript 可执行文件 `tests/e2e/portal-csp-server.ts`：`/strict` 带它自己的 `img-src 'self'`，`/plain` 不带）；预览页对放行的主机 fetch、图片、WebSocket 照常，对另一台主机都被拦（那台主机一个请求也没收到），`/strict` 上放行的主机的图片也被服务器自己的策略拦下，响应的 CSP 头是“嵌入方的, 服务器的”；不带的 box 与以前一样（头里只有服务器的）；不合法的值 `EINVAL`；冒充拥有者得到的文档带着策略；按 referrer 的导航带；`worker-src` 管 SW 的注册（上表）、放行时 `warn`；Chromium 里停掉 SW 后仍在；同源第二个 box 给另一条策略后两个 box 都带它、第一个收到 `warn`，给同一条时注册不变；换策略时不停地取，每个响应都带策略、返回之后都是新的；同源的 404 文档放进子 iframe 能绕过、`frame-src 'none'` 挡住；控制台只有这些拒绝，都绑定到具体的地址。
 
-## 默认系统与持久化覆盖层
+## 默认系统
 
 **镜像里的系统**（`tools/mkrootfs.mjs`，`npm run build` 写出 `demo/rootfs.h5img`）随 `demo/apps` 里有什么而定（只挑一部分程序、
 缺了文件会怎样、命令行与例子见 [images.md](images.md)）：
@@ -289,18 +287,7 @@ const page = await box.capturePortal(5173, { path: '/about', fullPage: true, sca
 
 **下载量**：BusyBox 成为 shell 后，冷启动要下载它：3 个请求共约 845 KiB（原来 2 个请求约 78 KiB），刷新后仍只有一个 304。`/bin/busybox`、`/bin/toolbox` 与 `/etc` 在内容流里相邻，shell 和登录文件落在同一段连续的块里。
 
-**持久化覆盖层**（`src/kernel/persist.ts`）：
-
-- 下层是启用持久化那一刻文件系统里已有的一切：内核生成的基础系统和已挂载的镜像（`boot()` 先挂镜像、再启用持久化、再恢复）。按路径记下每一项的 inode 及其 mode、mtime、size。每次启动都会先重建出同样的下层。
-- 同步时遍历持久化的树：与下层同一路径上是同一个 inode 且属性未变的项跳过；启用之后才挂载的镜像里，位置没变（父目录也在原位）且未改的项也跳过；其余的与上次保存的状态比较，变了才写。下层有、现在没有的路径记一条 whiteout（`kind: 'whiteout'`）；父目录也不在、或已不是目录时不记，由父目录那一条覆盖。
-- 恢复时记录按路径长度排序。每条记录先移走新系统在该路径上的东西（目录仍是目录、文件仍是单链接文件时除外，文件原地改写，不动父目录的时间），whiteout 只做删除；目录的时间最后统一设置，所以恢复后马上同步不会写任何东西。
-- 只放回持久化的树里的记录：路径要像扫描写的那样（绝对、不带 `.`、`..` 与空段）、在某棵树里、不在树里跳过的 `/tmp`、`/run`。树外的（`persist` 从宽改窄之后的旧记录，或同源的 JS 塞进 IndexedDB 的 `/bin/sh`）不放回，当即从存储里删掉（与以前“放回一次、下次同步再删”结果相同），内核日志记一条 warn：`persistence: skipped 2 saved entries outside the persisted trees (/root, /home), dropping them from the store: /bin/sh, /etc/profile`（最多举 5 个，其余写“and N more”）。树里经符号链接往下的记录（一条把 `~/etc` 记成指向 `/etc` 的链接、一条 `~/etc/profile`；树顶自己被记成链接时它下面的也算）也不放回：`could not restore …: ELOOP: … is a symlink`，下次同步删掉。根是 `/` 时树外没有东西，只有 `/tmp`、`/run` 里的不放回（以前也是放回一次、下次同步再删），符号链接也不查。
-- 于是删除、改名（旧路径一条 whiteout、新路径一条普通记录）、文件、目录、符号链接之间的类型变化、删掉目录再建一个同名目录，都能跨重启保留。
-- `persist: ['/']` 持久化整棵树，只存与下层的差异：跳过其他挂载（`/dev`、`/proc`、tmpfs、bind）和 `/tmp`、`/run`（`VOLATILE_PATHS`；显式列为根时照常保存），嵌套的根合并成一个。没动过的系统同步出 0 条记录，也不加载任何镜像文件。在 Node 里测得：带 BusyBox 的演示系统一次同步约 0.5 ms，再加一个一万个文件的镜像约 10 ms，启用时记下层分别约 1 ms 和 9 ms。演示页用的是 `['/']`。
-- `boot()` 的默认仍是 `/root`、`/home`：嵌入方会发布新镜像，整树覆盖层会让用户碰过或删掉的系统文件一直盖住新版本，而这里没有包管理器来调和；家目录就像容器的数据卷，最符合“镜像 + 用户数据”的预期。演示页的镜像和页面一起发布，访客可以清除站点数据重来，所以选择整树，让它表现得像一台机器。
-- 存储格式向后兼容：旧数据库没有 whiteout，照常加载。
-
-**限制**：属主不保存；硬链接恢复成各自独立的文件；镜像更新后记录仍按路径套上去，新镜像已没有的路径上的 whiteout 在下次同步时丢弃，用户改过的文件会盖住新镜像的版本；启用之后才挂载的镜像，其中的删除不会被记住（下次启动再挂载时它会放回来）。
+**跨刷新保留什么**：根文件系统每次启动由内核的基础系统与镜像重建，box 里的改动只在内存里。要保留的目录各挂一个卷（[volumes.md](volumes.md)；演示页把 `/root` 挂成 `indexedDbVolumeStore` 的卷，别的标签页占着它时这一页的 `/root` 只在内存里）；整个系统的状态（装的包、改过的系统文件）用快照导出、从它启动（[snapshots.md](snapshots.md)）。以前的逐文件持久化（`boot({ storageKey, persist })`）已经去掉，它留在浏览器里的数据见 [volumes.md](volumes.md) 的“与现有机制的关系”。
 
 ## 外部存储：大文件挂进 box
 
@@ -336,7 +323,7 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 | 只读（Blob，或 `readOnly`） | 写类操作 `EROFS` | |
 | `mmap` | 同 memfs：映射时把范围复制进进程内存；可写的 `MAP_SHARED` 在 `msync`、`munmap`、退出时写回改了的字节。Blob 这类异步的，映射前先把范围读进来（只读，没有可写共享映射） | SQLite 的 WAL（`-shm` 的共享映射）在一个进程里可用；另一个进程同时打开得到 `disk I/O error`（第二个共享映射被拒绝），同 memfs |
 | `inotify` | 同 memfs（创建、删除、改名、修改、打开、关闭） | 只报 box 自己的改动 |
-| 持久化 | 挂载点被 `enablePersistence` 跳过，挂载里的文件不进 IndexedDB | 有测试 |
+| 快照 | 挂载点及其下不进检查点、不进导出（[snapshots.md](snapshots.md)） | 有测试 |
 
 **API**：`box.mount(path, source, { readOnly, writable })` 返回 `{ path, fstype, writable, files, directories, bytes }`，挂载点不存在就建；`writable: 'granted'` 时只有带授予的那条命令（`box.exec`、agent 会话的 `sh.run` 的 `writable`）能改、它结束即收回（[local-dir.md](local-dir.md) 的“写要授予”）；`source` 是 `{ type: 'files', files }`（`FileList`、`File[]`，或 `{ path, blob }`；File 的 `webkitRelativePath` 保留子目录）、`{ type: 'opfs', directory: 'a/b' }`（根下的子目录，不存在就建，绝不挂根；frame 模式下是 frame 那个源的 OPFS）、`{ type: 'host', directory }`（Node）。`box.unmount(path)`：有进程在用（工作目录、打开的文件，或嵌入方用 `openFile` 开着的）时 `EBUSY`，否则等存储放手（关句柄、放锁）后返回；box 里的 `umount` 也行，最后一个文件关闭后放手。`box.getFile(path)` 给出 `File`：外部存储上的不读内容（OPFS 的 `getFile()`、原来的 Blob、`fs.openAsBlob()`），memfs 上的复制一份；页面拿去 `URL.createObjectURL()` 下载或交给 `<video>`。之后若 box 改写这个文件，读这个 `File` 看到的是新内容或失败（Chromium 按原大小读到新内容）。frame 模式下 `File`、`Blob` 经内核的 MessagePort 结构化克隆，三种浏览器验证。Node：`mount(kernel, path, source)`、`unmount(kernel, path)`（`src/node/index.ts`）；命令行 `h5box --mount 目录:/路径[:ro]` 改为真正的挂载（像 `docker -v`），原来拷进内存的行为改名 `--copy`。
 
@@ -373,7 +360,7 @@ box 的文件原来都在内存里（memfs）或来自只读镜像，单个文�
 
 内存：Node 下取测试进程的 `process.memoryUsage()`（内核就在这个进程里），浏览器取持久配置那个浏览器全部进程的常驻匿名与共享内存（`/proc/<pid>/status` 的 `RssAnon + RssShmem`，WebAssembly 的内存是共享内存；不算进程映射的文件页 `RssFile`，那是系统的页缓存，可以丢弃；按命令行里的配置目录找到主进程及其子孙），每 200–250 ms 采样，报每一段的峰值减去这一段开始时。Node：读写 1 GiB 与 4 GiB 时，堆分别多 65 / 68 MiB、ArrayBuffer 多 52 / 28 MiB、RSS 多 145 / 156 MiB，不随文件变大。Chromium 里经 DevTools 协议直接量内核 Worker 的 V8 堆（`Runtime.getHeapUsage`：已用的堆加 ArrayBuffer，每秒取一次），每段开始和结束各强制回收一次：256 MiB 时峰值多 17–26 MiB，5 GiB 时多 68–155 MiB（读 Blob 的一段最多），回收之后每段都回到开始时（+0），即内核不留住任何内容，峰值是还没回收的块（每块 1 MiB，读一次就是垃圾）；e2e 对此有断言（峰值 < 256 MiB、回收后 < 32 MiB）。整个浏览器的进程，256 MiB → 5 GiB：Chromium 写读 OPFS +71 → +57 MiB、读 File +51 → +161、读选中的文件 +48 → +165；Firefox +76 → +76、+391 → +547、+0 → +498；WebKit（OPFS 与 File 都是 250 MiB）+85 → +65、+295 → +280，读选中的文件 +207 → +321。文件大了 20 倍，多出的内存在几百 MiB 以内、不跟着长。Firefox、WebKit 量不到 Worker 的堆，读 Blob 时多出的几百 MiB 归因于垃圾回收的时机（同一段代码在 Node 和 Chromium 里回收后为零），没有进一步查证。
 
-**测试**：`tests/unit/extfs.test.ts`（一个按 OPFS 最严格行为写的假驱动：开着的文件不许再开、移动、删除，不能移目录，会满，稀疏文件所以能测 5 GiB 的偏移）；`tests/integration/bigfile.test.ts`（宿主目录与 `fs.openAsBlob()`，`bigfile-cases.ts` 里的 cp、dd、sha256sum、tar、git、SQLite、超过 4 GiB 的稀疏文件、删除与覆盖打开着的文件、vfat 式的 errno；`/proc/mounts` 与 `statfs`；`mem` 测试程序在挂到 `/tmp` 的存储上跑私有与共享映射；存储上的程序直接执行；API、持久化跳过挂载；`H5BOX_BIGFILE_GIB` 时的大文件）；`tests/e2e/steps/75-bigfile.mjs`（演示页选文件、`/mnt/work` 的挂载或原因；持久配置里：同一组用例跑在 OPFS 与 Blob 上，重载后 OPFS 的数据还在，大文件写进 OPFS、读、`getFile()` 取出、经演示页下载、作为 File 再挂、在页面里选中，每次与宿主的校验和比较，采样内存；frame 模式下选文件、OPFS、取出）。
+**测试**：`tests/unit/extfs.test.ts`（一个按 OPFS 最严格行为写的假驱动：开着的文件不许再开、移动、删除，不能移目录，会满，稀疏文件所以能测 5 GiB 的偏移）；`tests/integration/bigfile.test.ts`（宿主目录与 `fs.openAsBlob()`，`bigfile-cases.ts` 里的 cp、dd、sha256sum、tar、git、SQLite、超过 4 GiB 的稀疏文件、删除与覆盖打开着的文件、vfat 式的 errno；`/proc/mounts` 与 `statfs`；`mem` 测试程序在挂到 `/tmp` 的存储上跑私有与共享映射；存储上的程序直接执行；API；`H5BOX_BIGFILE_GIB` 时的大文件）；`tests/e2e/steps/75-bigfile.mjs`（演示页选文件、`/mnt/work` 的挂载或原因；持久配置里：同一组用例跑在 OPFS 与 Blob 上，重载后 OPFS 的数据还在，大文件写进 OPFS、读、`getFile()` 取出、经演示页下载、作为 File 再挂、在页面里选中，每次与宿主的校验和比较，采样内存；frame 模式下选文件、OPFS、取出）。
 
 **限制**：
 
@@ -542,7 +529,8 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 
 | 部分 | 在哪里 | 理由 |
 | --- | --- | --- |
-| 内核、进程、持久化（IndexedDB）、镜像缓存（Cache API） | frame | 与源绑定的东西都在 frame 的源上 |
+| 内核、进程、镜像缓存（Cache API） | frame | 与源绑定的东西都在 frame 的源上 |
+| 卷的存放处（嵌入方给的，如 IndexedDB） | 嵌入方，经端口服务给 frame 里的内核 | 是嵌入方的数据（[volumes.md](volumes.md)） |
 | Portal 的 SW 及回答它 | frame | SW 只管自己源上的 URL；`enablePortals()` 的 `serviceWorkerUrl` 被忽略，用 frame 旁边的 `portal.sw.js` |
 | `box.fetch`、`box.connect`、`box.webSocket`、`onPortal`、`portalUrl()`、`stopPortal` | 嵌入方，经内核端口 | 本来就是 link 上的调用；字节直达内核 |
 | `box.share` 和中继的 WebSocket | 嵌入方 | 分享是嵌入方的决定。中继的 URL 含令牌，放进 frame 就等于交给 box：程序能直连中继、用令牌发布任意内容；CSP 也就不必放行中继 |
@@ -579,7 +567,7 @@ object-src 'none'; base-uri 'none'; form-action 'none'
   - 握手不看 iframe 在哪棵树里：核对的是 `event.source` 为 iframe 的 `contentWindow`、`event.origin` 为 frame 的源（Chromium 153 实测：closed shadow root 里的节点和 shadow root 本身都照常启动、调用）。
   - `boot()` 失败（`ETIMEDOUT`、`EOPNOTSUPP` 等）和 `shutdown()` 时 iframe 照常从这个节点里移除。
   - 节点不在文档里时 `boot()` 当即以 `EINVAL` 拒绝（`EINVAL: frame.parent is not in the document`）：不在文档里的 iframe 不加载，否则会一直等下去。
-  - **启动后嵌入方把这个节点（或它的祖先）从文档里摘掉，或者挪到别处**（DOM 的移动等于摘掉再插入，iframe 会重新加载）：iframe 的页面被卸载，内核 Worker 连同其中的进程随之结束，没有持久化的文件都没了。box 随即失效（见上面的“frame 没了”：摘出文档在下一眼或下一个调用时判定，挪动后重新加载的页面一发 hello 就判定），`onFailure` 得知；要重新 `boot()`，把节点插回去不能恢复（重新加载的 frame 页面没有人跟它握手）。改动之前 Chromium 153 实测摘掉后立刻发的调用还有回答，1 秒后的调用一直没有回答，Firefox、WebKit 两次都没有回答。
+  - **启动后嵌入方把这个节点（或它的祖先）从文档里摘掉，或者挪到别处**（DOM 的移动等于摘掉再插入，iframe 会重新加载）：iframe 的页面被卸载，内核 Worker 连同其中的进程随之结束，不在卷里的文件都没了。box 随即失效（见上面的“frame 没了”：摘出文档在下一眼或下一个调用时判定，挪动后重新加载的页面一发 hello 就判定），`onFailure` 得知；要重新 `boot()`，把节点插回去不能恢复（重新加载的 frame 页面没有人跟它握手）。改动之前 Chromium 153 实测摘掉后立刻发的调用还有回答，1 秒后的调用一直没有回答，Firefox、WebKit 两次都没有回答。
 - Chromium 153 实测（Playwright 的 headless shell 与完整 Chromium 结果相同，跨站的 iframe）：嵌入页面不隔离、frame 带 COEP 和 DIP 时，frame 的 `crossOriginIsolated` 为 true，有 SharedArrayBuffer；`allow` 去掉、写成 `cross-origin-isolated 'none'`、去掉 `sandbox` 都一样。嵌入页面隔离时，带 DIP 的 frame 没有 `allow` 也隔离，只带 COEP 的没有 `allow` 就不隔离。frame 里从 blob: 起的专用 Worker 继承隔离，Worker 里再起的也继承（内核与进程 Worker 就是这样起的）：`crossOriginIsolated`、SharedArrayBuffer、共享的 WebAssembly.Memory、`Atomics.wait`、把 SharedArrayBuffer 发给 Worker 都可用。工作站的整套回归（7ff9a5b）里：Firefox 不支持 DIP，嵌入页面不隔离时 `boot()` 当即以 `EOPNOTSUPP` 拒绝（13 ms）；WebKit 的 `56-frame-isolation` 5 步全过（步骤接受两种结果，没有记下走的是哪一种）。
 - frame 下载的脚本和镜像与它同源，不需要 CORP。`portal.sw.js` 不在源的根目录时要 `Service-Worker-Allowed: /`：Portal 的 URL 是 `/__portal__/…`，SW 的作用域必须覆盖它。Portal 的响应由 SW 加上 COEP 和 `CORP: cross-origin`（原有）；Portal 页面不需要隔离，不加 DIP。
 - 本地：`scripts/serve.mjs` 给 `frame.html` 发 `CORP: cross-origin` 和 `Document-Isolation-Policy: isolate-and-require-corp`、给 `*.sw.js` 发 `Service-Worker-Allowed: /`；测试用的 `createServer(dir, { isolated: false })` 不发 COOP、COEP，`{ documentIsolation: false }` 不发 DIP。`http://127.0.0.1:<端口>` 和 `http://localhost:<端口>` 是两个源（也是两个站点），一个服务器同时服务两者：`http://127.0.0.1:8080/?frame=http://localhost:8080/dist/frame.html`（演示页加 `?node=1`、`?net=` 照常）。
@@ -616,10 +604,10 @@ try {
 - 把 `dist/`（`frame.html`、`frame.js`、`kernel.worker.js`、`process.worker.js`、`portal.sw.js`）原样放到一个**专用的域名**上，与嵌入方是不同的可注册域名（不要用主站的子域名：同站的子域名能设置主站域名的 cookie，Portal 页面的表单和导航是带 SameSite cookie 的同站请求）。上面只有 h5box 的静态文件和镜像，不设 cookie，不跑别的服务：box 的程序能读它上面的一切。
 - **存储分区**：Chromium（Firefox、Safari 也一样）按顶层站点给跨站 iframe 的存储和 SW 分区。于是：
   - 不同的嵌入方（顶层站点）用同一个沙箱域名，box 的存储和 SW 也彼此隔开；不分区的浏览器里则共用，所以用 `frame-ancestors` 限定嵌入方。
-  - 同一个嵌入方下的多个 box 同源同分区：持久化的文件、镜像缓存、Portal 彼此可达，一个 box 的 Portal 页面还能操纵另一个 box 的 frame 页面。只有互相信任的 box（同一个用户的东西）才能共用一个源；否则每个 box（或每个信任域）用自己的子域名 `<id>.sandbox.example`（通配 DNS 和证书，同一份静态文件），子域名之间是不同的源；把域名报进 Public Suffix List，它们也就是不同的站点，cookie 隔开（同中继）。
+  - 同一个嵌入方下的多个 box 同源同分区：镜像缓存、Portal 彼此可达，一个 box 的 Portal 页面还能操纵另一个 box 的 frame 页面。只有互相信任的 box（同一个用户的东西）才能共用一个源；否则每个 box（或每个信任域）用自己的子域名 `<id>.sandbox.example`（通配 DNS 和证书，同一份静态文件），子域名之间是不同的源；把域名报进 Public Suffix List，它们也就是不同的站点，cookie 隔开（同中继）。
   - 不同的用户在各自的浏览器里，本来就隔开；服务器上只有静态文件，没有用户数据，所以所有用户可以共用一个沙箱域名。
   - Portal URL 只在嵌入页面的 iframe 里有效：在新标签页里打开它是顶层页面、第一方分区，那里没有这个 box 的 SW。给别人看用 `box.share`。演示页在 frame 模式下把 Portal 链接打开在预览里。嵌入页面自己发请求用 `box.fetch`：页面的 `fetch()` 不经 frame 的 SW。
-  - 阻止第三方存储的浏览器设置下，frame 里的持久化和 SW 可能不可用（未验证）。
+  - 阻止第三方存储的浏览器设置下，frame 里的镜像缓存和 SW 可能不可用（未验证）。
 - 生产环境用 https，网关用 wss。
 
 **代价**（Chromium 153，浏览器步骤 `55-frame.mjs`，同一页面里各启动 4 次取后 3 次的中位数，调用和回显各取中位数与 p90；4 核容器，几次运行的范围）：
@@ -641,13 +629,12 @@ try {
 | 镜像缓存里的头和索引（Cache API `h5box-images`，`/.h5box-image/head?<URL>`） | 带 `If-None-Match` 重新验证，304 时直接用 | 换成另一个镜像的（配上它的块），box 跑被换的程序 | 给了摘要（`rootfsSha256`、`snapshotSha256`、`mountImage(…, { sha256 })`）：**堵上**，对不上就丢掉、从服务器重取，服务器的也对不上就 `EIO`。没给：堵不上 |
 | 镜像缓存里的块（`/.h5box-image/<id>/<块号>`） | 读到哪块取哪块 | 程序的字节被改 | 版本 3：按索引里的 SHA-256 核对，对不上丢掉重取（给没给摘要都这样，但没给摘要时索引本身可能也被换了）。版本 1、2 只有 CRC-32，补 4 个字节就对上 |
 | 嵌入方存在这个源上的快照（OPFS、IndexedDB 里的导出，`boot({ snapshot })`） | 按 slice 读 | 同上 | 给了 `snapshotSha256`：**堵上**（层的索引还钉住下层的摘要）。条件见下面“摘要放在哪里” |
-| 持久化（IndexedDB `h5box:<storageKey>`） | 启动时 `persist.ts` 的 `restore()` 只放回 `persist` 的树里的记录（不经 `..` 与树里的符号链接）；树外的不放回、从存储里删掉，内核日志记一条 warn | 树里的文件被换：`~/.profile`、`~/.bashrc` 在登录 shell 里执行（演示页的终端；agent 的 shell 会话不读），`~` 下的配置照用（`~/.npmrc`、`~/.gitconfig`），在 `~` 下跑的 node 先找 `~/node_modules`；`persist: ['/']` 时整个系统都在树里 | **堵不上**：它是 box 不断在变的状态，没有能钉住它的值，而树里总有登录时执行的文件，换不掉 `/bin/sh` 也换得了登录后跑什么。对策：按 box 分源，不信任的 JS 不与持久化共用一个源（frame 的子域名分开，见“部署”）；或者不开持久化、改成导出快照并带 `snapshotSha256` 启动 |
 | Portal 的 Service Worker 的注册 | 浏览器按注册把 Portal 的请求交给它；注册地址里带嵌入方的 CSP（`?csp=`），SW 按它给 box 的每个响应加上 | 注销：Portal 停摆（拒绝服务）。重新注册只能用这个源的服务器上已有的脚本（SW 脚本的请求不经 SW，也不能是 `blob:`），推荐的部署里那只有 h5box 的文件，但能换掉或去掉 `?csp=` | 靠别的手段：`enablePortals({ csp })` 带 `worker-src 'none'`（或只放 `blob:`），Portal 页面就注册不了（三家实测），放行时 `enablePortals()` 记 `warn`；专用 Worker 里没有 `navigator.serviceWorker`（Chromium 153 实测），frame 里 CSP 的 `worker-src` 也只放行 `portal.sw.js`。注销堵不上 |
 | SW 脚本本身 | 浏览器自己存，不在 Cache API 里 | — | JS 写不到 |
 | Portal SW 的客户端表（Cache `h5box-portal-clients`） | SW 重启后读回 | 把一个文档的子资源导到同一个源上别的 box 或端口 | 堵不上；只影响已经打开的文档（客户端 id 每个文档随机），不进以后起的 box |
 | h5box 的脚本（`frame.html`、`frame.js`、各 Worker 脚本） | 每次向服务器要（HTTP 缓存） | — | JS 写不进 HTTP 缓存；换得了它们的只有 SW（注册那一行）和服务器。嵌入方核对部署的文件用 `pack:dist` 的 `SHA256SUMS`，嵌入页面里的 `h5box.js` 可加 SRI |
 | localStorage、cookie | h5box 不读 | — | — |
-| 挂进 box 的 OPFS 目录、页面给的目录 | 嵌入方挂载时 | box 里的程序读到被改的文件 | 不是 box 启动的输入，是嵌入方给的数据；OPFS 同源的 JS 写得到 |
+| 挂进 box 的 OPFS 目录、页面给的目录、卷（嵌入方的存放处，如 IndexedDB） | 嵌入方挂载时 | box 里的程序读到被改的文件 | 不是 box 启动的输入，是嵌入方给的数据；同源的 JS 写得到（卷用摘要防损坏，防不了改得了存放处的人） |
 
 - **摘要放在哪里**：摘要不能存在 box 的源上，那里的 JS 能把它连同镜像一起换掉。用 frame 时嵌入页面在另一个源上，存在嵌入方的代码、存储、服务器都行；不用 frame 时只能写在嵌入方的代码里（打包进去）或向服务器要。不用 frame 时还有一层：Portal 页面在 iframe 里预览时能直接操纵嵌入页面（见下一段），它活着的时候改什么都行；摘要防的是“改了缓存、等以后的 box”这一种。
 - **`pack:dist` 的 `SHA256SUMS` 与镜像的摘要各管什么**：前者是 h5box 的代码（`dist/`），嵌入方部署前核对，上线后靠服务器和 TLS，浏览器里没有东西按它核对 Worker 脚本（`new Worker` 没有 integrity）；后者是 box 跑的数据（镜像），浏览器每次读都按它核对，因为数据缓存在同源 JS 写得到的地方。两样都要：代码被换了，核对摘要的代码本身也就不可信了。
@@ -655,7 +642,7 @@ try {
 
 **不用 frame 的嵌入方要知道**：box 的一切与嵌入页面同源。WebAssembly 程序仍只能调用内核，出站网络只经网关；但 JavaScript 可执行文件（默认关闭）能读写这个源的全部存储、带着 cookie 请求这个源、绕过网关直接联网；Portal 页面与嵌入页面同源，在 iframe 里预览它就等于让 box 的程序在嵌入页面里执行脚本（`parent.document`、页面上的全局对象都够得着）。所以不要开 `jsExecutables` 运行不可信的代码，不要在页面里加载不可信程序的 Portal 页面（取数据用 `box.fetch`，给人看用 `box.share`，它的每个分享是独立的源），或者把整个应用放到一个专用的源上。
 
-**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、没有共享内存的错误连同错误码经端口传到 `boot()`、由别处提供的 Portal、嵌入页面的 CSP 拦下 frame 时的 `EACCES` 与不算数的违规；假时钟（定时器与 `performance.now()`）下的 `watchFrame`：一小时没有调用、内核不回答某个调用、每分钟一眼、睡一天都不误判，主线程不回而 Worker 回（反过来也一样）一小时不判定，两边都不回时没回的 `ping` 发出后 10 秒判定、每分钟一眼时第 3 眼判定，从没回过 `pong` 的 frame 不按沉默判定、摘出文档与重新加载照判，摘出文档、重新加载各自的判定与错误，`H5Box.onFailure`、运行中进程的 `exited`；`tests/unit/lite.test.ts`：精简 box 的 Worker 在命令行运行时也当即回 `pong`）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、跨重载的持久化（存在 frame 的源下，嵌入方的源里只有金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；测上表的代价（嵌入页面隔离，`frame.html` 也带 DIP）；frame 没了的四种情形（根节点摘出文档、iframe 导航到 `about:blank`、重新加载 `frame.html`、Chromium 里经 DevTools 协议 `Page.crash` 掉 frame 的进程）下，运行中进程的 `exited`、之后的调用都以那个 `EIO` 结束、`onFailure` 得知一次、`shutdown()` 当即结束，各自的用时在时限内；frame 页面的主线程空转 15 秒（Playwright 在 frame 的文档里执行；Firefox 的 Playwright 够不着这个 frame，跳过），其间每秒一个调用都照常返回（Chromium 里 frame 有自己的进程，1 ms 内），之后也不判定、命令照常运行；嵌入页面的 CSP 不放行 frame 的源时 `boot()` 当即以 `EACCES` 拒绝、iframe 被移除（响应头的 `frame-src`；`<meta>` 的 `default-src`，iframe 在 closed shadow root 里），report-only 的策略照常启动。浏览器步骤 `tests/e2e/steps/56-frame-isolation.mjs`：嵌入页面不发 COOP/COEP（断言它的 `crossOriginIsolated` 为 false）；frame 带 DIP 时启动，frame 的 `crossOriginIsolated` 为 true，跑命令、四个线程的 `/opt/tests/threads`，Portal 经 `box.fetch` 和 iframe；frame 不带 DIP 时 `boot()` 以 `EOPNOTSUPP` 在 2 秒内拒绝（实测约 20 ms），frame 只下载了 `frame.html` 和 `frame.js`；不用 frame 时同样的错误码；frame 地址错时 `ETIMEDOUT`。Firefox、WebKit 下第一项接受“启动成功”或“当即 `EOPNOTSUPP`”两种结果（工作站上两家都过，Firefox 是后者）。
+**测试**：`tests/unit/frame.test.ts`（CSP 源表达式与策略、端口上的 `WorkerLink`、没有共享内存的错误连同错误码经端口传到 `boot()`、由别处提供的 Portal、嵌入页面的 CSP 拦下 frame 时的 `EACCES` 与不算数的违规；假时钟（定时器与 `performance.now()`）下的 `watchFrame`：一小时没有调用、内核不回答某个调用、每分钟一眼、睡一天都不误判，主线程不回而 Worker 回（反过来也一样）一小时不判定，两边都不回时没回的 `ping` 发出后 10 秒判定、每分钟一眼时第 3 眼判定，从没回过 `pong` 的 frame 不按沉默判定、摘出文档与重新加载照判，摘出文档、重新加载各自的判定与错误，`H5Box.onFailure`、运行中进程的 `exited`；`tests/unit/lite.test.ts`：精简 box 的 Worker 在命令行运行时也当即回 `pong`）；浏览器步骤 `tests/e2e/steps/55-frame.mjs`：在另一个浏览器上下文里以 `?frame=&node=1&net=` 打开演示页，嵌入方的源里先放好金丝雀（IndexedDB、Cache、localStorage）；终端、程序、文件、信号、演示页 `/root` 的卷跨重载保留（存放处在嵌入方的源上，frame 的源上有镜像缓存、没有嵌入方的金丝雀）、Portal（预览 iframe、`box.fetch`、流、`box.webSocket`、Portal 页面里经 shim 的 WebSocket）、经 Wisp 网关的出站网络、经中继分享；JavaScript 可执行文件 `tests/e2e/frame-probe.ts` 在 box 里看到 frame 的存储而看不到金丝雀，对嵌入方的源和第三台主机的 fetch（含 `no-cors`）与 WebSocket 被策略拒绝（两台服务器都没收到请求），从 URL 启动 Worker 被拒，连网关成功；有 `node.jsexe` 时 Node.js 运行时在策略下执行代码并编译 WebAssembly；box 交付的页面在嵌入页面的 iframe 里读不到 `parent.document` 和嵌入方的存储；测上表的代价（嵌入页面隔离，`frame.html` 也带 DIP）；frame 没了的四种情形（根节点摘出文档、iframe 导航到 `about:blank`、重新加载 `frame.html`、Chromium 里经 DevTools 协议 `Page.crash` 掉 frame 的进程）下，运行中进程的 `exited`、之后的调用都以那个 `EIO` 结束、`onFailure` 得知一次、`shutdown()` 当即结束，各自的用时在时限内；frame 页面的主线程空转 15 秒（Playwright 在 frame 的文档里执行；Firefox 的 Playwright 够不着这个 frame，跳过），其间每秒一个调用都照常返回（Chromium 里 frame 有自己的进程，1 ms 内），之后也不判定、命令照常运行；嵌入页面的 CSP 不放行 frame 的源时 `boot()` 当即以 `EACCES` 拒绝、iframe 被移除（响应头的 `frame-src`；`<meta>` 的 `default-src`，iframe 在 closed shadow root 里），report-only 的策略照常启动。浏览器步骤 `tests/e2e/steps/56-frame-isolation.mjs`：嵌入页面不发 COOP/COEP（断言它的 `crossOriginIsolated` 为 false）；frame 带 DIP 时启动，frame 的 `crossOriginIsolated` 为 true，跑命令、四个线程的 `/opt/tests/threads`，Portal 经 `box.fetch` 和 iframe；frame 不带 DIP 时 `boot()` 以 `EOPNOTSUPP` 在 2 秒内拒绝（实测约 20 ms），frame 只下载了 `frame.html` 和 `frame.js`；不用 frame 时同样的错误码；frame 地址错时 `ETIMEDOUT`。Firefox、WebKit 下第一项接受“启动成功”或“当即 `EOPNOTSUPP`”两种结果（工作站上两家都过，Firefox 是后者）。
 
 **限制**：在 Playwright 的 Chromium、Firefox、WebKit（Linux 构建）里验证（见[浏览器差异](#浏览器差异)），没在真正的 Safari 里验证；Portal 不能在单独的标签页里打开（分区）；镜像要放在 frame 的源上或列进 `connect`；frame 的渲染进程崩溃、页面被导航走时，前台 10–11 秒后才判定（后台每分钟一眼时 3–4 分钟，见“frame 没了”）；`frame.js` 比 `h5box.js` 旧时没有这种判定；不用 frame 时内核 Worker 与嵌入页面同一个进程，没有这种判定；嵌入页面不隔离只在支持 `Document-Isolation-Policy` 的浏览器里可行（Chromium 137 起；Firefox、Safari 仍要嵌入页面隔离：Firefox 实测当即 `EOPNOTSUPP`，WebKit 按文档推断）。
 
@@ -1604,7 +1591,7 @@ create-vite 9.3.4 的模板在 box 里照官方文档用（数字是 Vite 8.3.8 
 
 为这些查出、已修的运行时缺口：`import.meta.resolve` 一调就挂住（用了 Node 26 以前的 `resolveSync` 签名，改为照 module_wrap.cc 用 lib 注册的初始化函数）；`new Function('p', 'return import(p)')` 里的 `import()` 落到宿主的加载器（TypeScript 编出的 CommonJS 保留动态 import 的写法，svelte-check 读配置就用它）：全局的 `Function` 换成先改写 `import()` 的版本；CommonJS 的导出名没认出 Rollup 与 Babel 的 `Object.keys(x).forEach(… exports[k] = x[k] …)` 再导出（`import { computed } from 'vue'` 因此失败）；`process.execve` 拿掉（JS 程序换不了自己，TypeScript 7 的启动器于是改用 spawn，也不再白打它的实验特性警告）；同一线程里两端之间带 SharedArrayBuffer 的消息绕宿主走、`receiveMessageOnPort` 当即取不到（sync-message-port 因此报错），现在直接交给对端；worker 线程里起的子进程退出时从不报告（信号都交给主线程），现在 worker 线程有子进程时每轮最多等 20 ms、查一次 `wait4(WNOHANG)`；宿主的 `structuredClone` 没绑定全局对象，Chromium 里换了接收者就抛 Illegal invocation；没有 ICU 与 vm 的 `this`（jsdom，见上文 vitest 一条）。
 
-**限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的持久化覆盖层把它存进 IndexedDB）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在预览里可用、在顶层标签页里仍带着 Portal 的前缀，见“Portal”一节的“前端路由”。
+**限制**：oxlint、SWC、sass-embedded 见上；替身第一次要连 registry（lightningcss-wasm 的 tarball 3.9 MB、装好 15.5 MB，TypeScript 6 的 4.6 MB、23.3 MB，esbuild-wasm 的 3.9 MB、14.5 MB，@rollup/wasm-node 的 0.8 MB、3.4 MB），之后在 `~/.cache` 里（演示页的 `/root` 是卷，跨刷新保留）；esbuild-wasm 每启动一次要编译 14 MB 的 Wasm（Vite、tsx 每个进程一次，开发服务器里不再重复）；tsup 的 `--dts` 要 TypeScript 的编译器 API，TypeScript 7 没有，要另装 `@typescript/typescript6`（原生 Node 也一样）；history 模式的前端路由在预览里可用、在顶层标签页里仍带着 Portal 的前缀，见“Portal”一节的“前端路由”。
 
 ### 与 V8 相容的调用栈
 

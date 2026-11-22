@@ -25,7 +25,7 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 - `box.usage().box.snapshotBytes`：检查点独占的字节，计在 `fsBytes` 里（见“记账”）。
 - 每个 box 最多留 64 个检查点（`MAX_SNAPSHOTS`，常量）：到顶时 `snapshot()` 报 `ENOSPC: a box keeps at most 64 snapshots: drop one first`，先放掉一个；导出当前状态（`exportSnapshot(null)`、克隆）用的临时那个不算。
-- `box.clone(overrides)`：内核记着这个 box 挂过的每个普通镜像的来源（URL、Blob、字节），克隆按同样顺序挂上它们，再挂一层不压缩导出的当前状态。启动选项默认沿用这个 box 的，但不继承 `storageKey`/`persist`（Node 的 `persistStore`），两个 box 不共用一份持久化。只有经 `boot()`（浏览器）或 `bootH5Box()`（Node）启动的 box 能克隆。
+- `box.clone(overrides)`：内核记着这个 box 挂过的每个普通镜像的来源（URL、Blob、字节），克隆按同样顺序挂上它们，再挂一层不压缩导出的当前状态。启动选项默认沿用这个 box 的；挂载（卷也在内）不跟着克隆。只有经 `boot()`（浏览器）或 `bootH5Box()`（Node）启动的 box 能克隆。
 - **agent 工具集**：`Toolkit` 的 `checkpoint()`、`rollback(id, { processes })`、`dropCheckpoint(id)`、`checkpoints()` 给嵌入方用；回滚后 shell 在原目录带着导出的变量重开。给模型的 `checkpoint`、`restore_checkpoint` 默认关，见 [agent.md](agent.md)“给模型的检查点”。
 - **远程协议**（版本 1）：`snapshot.take`、`snapshot.restore`、`snapshot.drop`、`snapshot.list`，分组 `snapshot`（页面可不允许）；旧页面答 `unknown_op`。服务器只碰得到自己经远程建的检查点（见“安全边界”）。见 [agent-remote.md](agent-remote.md)。
 - 不需要新的 kcall，全走服务层（`service.ts`）。
@@ -45,7 +45,7 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 ## 什么在快照里
 
 - 根文件系统上的一切：文件、目录、符号链接、硬链接、设备节点、FIFO，属主、三个时间、链接数；套接字不导出。
-- **不在内的**（建立时不记，回滚不动，导出不带）：挂载点及其下的一切（`/dev`、`/proc`、外部存储、tmpfs、`local` 子目录）；`/tmp`、`/run`；易失文件。易失与持久化用同一个判断（`persist.ts` 的 `isVolatile`：`VOLATILE_PATHS` 或 `MemFile.volatile`，如 fetch 网络每次启动写的 CA）——持久化不存的，快照也不带、回滚也不动；导出既不写它也不为它写 whiteout，下层的文件透上来，留给下次启动扩充。
+- **不在内的**（建立时不记，回滚不动，导出不带）：挂载点及其下的一切（`/dev`、`/proc`、外部存储、tmpfs、`local` 子目录）；`/tmp`、`/run`；易失文件。易失的判断只有一处（`snapshot.ts` 的 `isVolatile`：`VOLATILE_PATHS` 或 `MemFile.volatile`，如 fetch 网络每次启动写的 CA）：快照不带、回滚不动；导出既不写它也不为它写 whiteout，下层的文件透上来，留给下次启动扩充。
 - 内核每次启动生成的 `/etc/hostname`、`/etc/hosts`、`/etc/resolv.conf` 等没被改过就不进导出（带了会把网络配置钉死）。
 
 ## 设计
@@ -83,7 +83,7 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 ### 从快照启动
 
-`boot({ rootfs, snapshot })`：先挂基础镜像，再挂层（`mountImage` 认出层：核对下层都在、摘要与层里记的相同，再按 whiteout、不透明目录、引用填进内存文件系统），文件内容第一次打开时才读。来源：Blob（页面选的文件、OPFS 里的文件、IndexedDB 里的 Blob，都按 slice 读，不整份进内存）、URL（同基础镜像：Range 请求加 Cache API）、字节。之后若启用持久化，它的“下层”就包括这层，存的只是快照之上的改动。
+`boot({ rootfs, snapshot })`：先挂基础镜像，再挂层（`mountImage` 认出层：核对下层都在、摘要与层里记的相同，再按 whiteout、不透明目录、引用填进内存文件系统），文件内容第一次打开时才读。来源：Blob（页面选的文件、OPFS 里的文件、IndexedDB 里的 Blob，都按 slice 读，不整份进内存）、URL（同基础镜像：Range 请求加 Cache API）、字节。
 
 ### 克隆与共享
 
@@ -127,7 +127,7 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 
 **层与下层**：层的索引按 id 和摘要记下每个下层；挂层时下层要已挂上，而且读到的下层的摘要要等于层里记的（不论给没给层的摘要；对不上 `EINVAL: the snapshot goes over image <id> of SHA-256 <记下的>; the one mounted has <实际的>`，下层不是带着摘要挂的时候还提示给它摘要）。所以给了层的摘要，整个栈都追到这一个值：层的索引钉住下层的摘要，下层的摘要钉住下层的块。下层先挂，挂它时用的若是缓存里被改过的头，到挂层时才发现、启动失败；给了 `rootfsSha256` 就在挂下层时发现并重取，所以两个都给（嵌入方本来就知道基础镜像的摘要）。
 
-**本地存的快照**（嵌入方存在 box 所在的源的 OPFS、IndexedDB 里的导出；box 自己不往存储里写快照）：能纳入，做法就是导出时记下 `ExportInfo.sha256`、启动时作为 `snapshotSha256` 给回去（浏览器步骤 `12-image-integrity`：存在 OPFS 里的快照改一个字节，启动以 `EIO` 失败）。条件是摘要存在 box 的源上的 JS 写不到的地方：用 frame 时嵌入页面在另一个源上，它的存储、代码、服务器都行；不用 frame 时只能写在嵌入方的代码里或放在服务器上（这个源上的存储都写得到）。内存里的检查点（`box.snapshot()`）只在内核 Worker 的内存里，同源 JS 碰不到，不需要摘要；克隆用的不压缩导出也只在内存里。box 的持久化（`storageKey`）不是快照，摘要钉不住它，见 [architecture.md](architecture.md)“隔离的源”里“启动时读、同源 JS 写得到的东西”。
+**本地存的快照**（嵌入方存在 box 所在的源的 OPFS、IndexedDB 里的导出；box 自己不往存储里写快照）：能纳入，做法就是导出时记下 `ExportInfo.sha256`、启动时作为 `snapshotSha256` 给回去（浏览器步骤 `12-image-integrity`：存在 OPFS 里的快照改一个字节，启动以 `EIO` 失败）。条件是摘要存在 box 的源上的 JS 写不到的地方：用 frame 时嵌入页面在另一个源上，它的存储、代码、服务器都行；不用 frame 时只能写在嵌入方的代码里或放在服务器上（这个源上的存储都写得到）。内存里的检查点（`box.snapshot()`）只在内核 Worker 的内存里，同源 JS 碰不到，不需要摘要；克隆用的不压缩导出也只在内存里。卷不是快照，摘要钉不住它（它的层由清单里的摘要核对，防得了损坏，防不了改得了存放处的人），见 [volumes.md](volumes.md) 的“信任”。
 
 从 URL（或文件、Blob）启动时各种损坏与改动怎样发现（`tests/unit/image.test.ts` 的“images pinned by SHA-256”、`tests/unit/snapshot.test.ts` 的“a snapshot from a URL”逐项验证，浏览器里是步骤 `12-image-integrity`）：
 
@@ -189,15 +189,14 @@ const b3 = await box.clone({ hostname: 'worker-2' });              // 同样的�
 | 之后 `git status` | 210–240 ms | 186–258 ms |
 | 之后读一遍 node_modules（压缩 / 不压缩） | 6.9 / 4.9 s；+222 MiB | 6.4–6.6 / 4.7–4.8 s；内核堆到 216 MiB |
 | 克隆（不压缩导出 + 启动）到 shell | 0.61–0.65 s | 0.75–0.76 s；新内核堆 33 MiB，浏览器 +188–206 MiB（含 Blob） |
-| 对照：持久化 `['/']` 同步同一状态 / 重启恢复到 shell | 0.7 s，203 MiB / 1.4 s，+225 MiB | — |
 
-Chromium 的内核堆是 DevTools 协议的 `Runtime.getHeapUsage`（已用的堆加 ArrayBuffer，先回收）；“浏览器”是它全部进程的 RssAnon + RssShmem。和持久化比：持久化逐路径存整份内容、恢复时全部读进内存；快照层按块、按需读，启动快 6 倍多、内存约少 6 倍。镜像格式、按需读、块缓存都是现成的（`image.ts`）；新写的只有内核里只用 Web API 的写出器（`encodeImage`，id 随机，不对整份内容求哈希）和 Blob 来源（`BlobSource`）。CRC-32 顺带改成按 8 字节查表，从 363 MB/s 提到 810 MB/s，读写都受益。
+Chromium 的内核堆是 DevTools 协议的 `Runtime.getHeapUsage`（已用的堆加 ArrayBuffer，先回收）；“浏览器”是它全部进程的 RssAnon + RssShmem。镜像格式、按需读、块缓存都是现成的（`image.ts`）；新写的只有内核里只用 Web API 的写出器（`encodeImage`，id 随机，不对整份内容求哈希）和 Blob 来源（`BlobSource`）。CRC-32 顺带改成按 8 字节查表，从 363 MB/s 提到 810 MB/s，读写都受益。
 
 ## 测试
 
 - `tests/unit/snapshot.test.ts`（Node，不需要 demo/apps）：随机改动（写、追加、截短、删、建、改名含整目录、chmod、chown、utimes、硬链接、符号链接）途中取 6 个快照，打乱顺序逐个就地回滚，树逐项相同，每一步随改动记的账与重数一遍相同；导出（压缩与不压缩）在新内核里挂在同一镜像上树相同；从层启动的 box 再导出仍是一层；共享与写时复制；`fsBytes` 的账（写时复制与删除时转给检查点、没地方时 `ENOSPC` 且文件不变、回滚与放掉时退还、挪到 `/tmp` 的仍算文件的）；不在内的名字与易失文件；导出只含差异；下层不在时拒绝；从 URL 启动时的截短、索引与块的损坏、服务器上被换掉、叠在别的镜像上，以及 `mkimage --check`；`local` 子目录（假目录句柄）：导出后在新内核里挂同一路径接回（磁盘上有的与没有的、符号链接、硬链接、权限、大文件），只接一次，没挂的 box 再导出带下去，规则不匹配不接，导出途中改文件写出的是开始时的内容且复制的那份导出完退还，`local` 表的核对。
 - `tests/unit/agent.test.ts`、`agent-remote.test.ts`：给模型的检查点工具（默认关、上限、只能回到自己的）、`snapshot.*` 与不允许时的拒绝；服务器只列出、回到、放掉自己建的（页面的按没有拒绝，重连后仍认），页面能回到、放掉服务器的。
-- `tests/integration/snapshot.test.ts`（Node，需要 BusyBox 与 git，没有就跳过）：git 项目试错后回滚；`kill` 与 `keep`；agent 的 shell 回到原目录；不在内的东西不进导出；fetch 网络扩充的证书包（真实的 `/etc/ssl/certs/ca-certificates.crt`，易失）：回滚不动、导出既不带也不写 whiteout，从导出启动的 box 拿到镜像原来的那份、有网络时并入自己这次的 CA；从导出启动两个 box 各改各的；模型经本地与内存连接建检查点并回滚；`box.clone` 与克隆的克隆。不需要 demo/apps 的：开着持久化时回滚、同步后从持久化重新启动看到的是回滚后的状态（之后新建的没有、删掉的回来、改过的是旧内容，box 的与镜像的文件都在内）；64 个的上限（页面到顶报 `ENOSPC`，模型的工具留 10 个并说明为什么建不了）；真实 box 上服务器碰页面的检查点得到的答复与不存在的 id 相同。
+- `tests/integration/snapshot.test.ts`（Node，需要 BusyBox 与 git，没有就跳过）：git 项目试错后回滚；`kill` 与 `keep`；agent 的 shell 回到原目录；不在内的东西不进导出；fetch 网络扩充的证书包（真实的 `/etc/ssl/certs/ca-certificates.crt`，易失）：回滚不动、导出既不带也不写 whiteout，从导出启动的 box 拿到镜像原来的那份、有网络时并入自己这次的 CA；从导出启动两个 box 各改各的；模型经本地与内存连接建检查点并回滚；`box.clone` 与克隆的克隆。不需要 demo/apps 的：64 个的上限（页面到顶报 `ENOSPC`，模型的工具留 10 个并说明为什么建不了）；真实 box 上服务器碰页面的检查点得到的答复与不存在的 id 相同。
 - `tests/e2e/steps/82-snapshots.mjs`（Chromium）：页面里另起的 box 上检查点、试错、回滚；导出后从 Blob、OPFS 里的文件、另一个源上的 frame 里启动；`box.clone()`；OPFS 目录挂载里的 `local` 子目录随导出接回、磁盘上始终没有它。
 - 摘要（“格式与完整性”）：`tests/unit/image.test.ts` 的“images pinned by SHA-256”：版本 3 的写法；v0.1.0 写的版本 1 与改写回版本 1 的镜像照常读；缓存里一块被改、CRC-32 补齐，版本 3 发现并只重取这一块，版本 1 照收；缓存里的头和索引连同块换成另一个镜像，没给摘要时照跑（服务器只回 304），给了时丢掉、重取、读到原样；服务器上的镜像不是钉住的那个 `EIO`（消息带两个值）；版本 1 带摘要 `EINVAL`；不合法的写法 `EINVAL` 且不发请求。`tests/unit/snapshot.test.ts` 的“a snapshot from a URL”：层记下下层的摘要，钉住的层在钉住或没钉住的下层上照常；服务器上被改的层 `EIO`；同 id 的另一个下层（改写过的索引）不论钉不钉都 `EINVAL`；版本 1 的下层上的层能挂、钉不住；v0.1.0 的版本 2 层照常读、钉不住；克隆按原来的摘要再挂、经 API 不合法的写法 `EINVAL`。`tests/integration/rootfs.test.ts`：`mkrootfs` 打印的摘要与 `buildRootfs` 的结果、`od`/`head`/`sha256sum` 算出的相同，`mkimage --check` 读三种版本的输出、`--sha256` 的三种结果。浏览器步骤 `tests/e2e/steps/12-image-integrity.mjs`（见“格式与完整性”）；量具 `tests/e2e/integrity-bench.mjs`。
 - 量具：`tests/e2e/snapshot-fixture.mjs`、`tests/integration/snapshot-bench.ts`、`tests/e2e/snapshot-bench.mjs`。

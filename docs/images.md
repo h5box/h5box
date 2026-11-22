@@ -3,7 +3,7 @@
 `boot({ rootfs })` 和 `h5box --rootfs` 用的根文件系统镜像由 `tools/mkrootfs.mjs` 打出。镜像里有哪些程序，由一个**程序目录**
 决定：release 的程序包 `h5box-apps-<版本>` 解开就是一个，仓库里是 `demo/apps/`（不入库）。镜像的格式见
 [architecture.md](architecture.md) 的“根文件系统镜像”，默认系统的布局（BusyBox 的链接、登录文件等）见同一文件的
-“默认系统与持久化覆盖层”；这里只讲怎样挑程序、缺了文件会怎样、怎样装 Python 包，以及怎样放进自己的文件。
+“默认系统”；这里只讲怎样挑程序、缺了文件会怎样、怎样装 Python 包，以及怎样放进自己的文件。
 
 ## 用法
 

@@ -35,7 +35,7 @@ await box.unregisterCommand('open');
 box.commands(); // [{ name: 'hello' }, { name: 'ask-user', description: '…' }, …]
 ```
 
-Node 里是 `bootH5Box({ commands, maxCommandCalls })`，返回时命令已经在 PATH 上。`boot()` 在挂好镜像、恢复好持久化的文件之后、返回之前注册，所以第一个进程起来时它们就在。
+Node 里是 `bootH5Box({ commands, maxCommandCalls })`，返回时命令已经在 PATH 上。`boot()` 在挂好镜像（与快照的层）之后、返回之前注册，所以第一个进程起来时它们就在。
 
 ### 处理函数拿到什么（`HostCommandContext`）
 
@@ -70,12 +70,12 @@ Node 里是 `bootH5Box({ commands, maxCommandCalls })`，返回时命令已经�
 
 **同名。** `/usr/local/bin` 在 PATH 里排在 `/usr/bin`、`/bin` 前面，所以注册 `git`、`ls` 会盖过镜像里的同名命令；注销后原来的又露出来。按绝对路径（`/usr/bin/git`）调用的不受影响。
 
-**不覆盖别人的文件。** `/usr/local/bin/<名字>` 已经有一个不是它的桩的东西（用户放的、`pip`、`npm -g` 装的，或者持久化恢复的）：
+**不覆盖别人的文件。** `/usr/local/bin/<名字>` 已经有一个不是它的桩的东西（用户放的、`pip`、`npm -g` 装的，或者快照带来的）：
 
 - `registerCommand` 以 `EEXIST` 拒绝，原来的文件不动；
 - `boot({ commands })` 里的这个名字跳过并记一条 warn（浏览器里在控制台，`[h5box] host command x is not registered: …`；Node 里经平台的 `log`），其他命令照常注册，`box.commands()` 只列真正注册上的。
 
-**桩只属于这次启动。** 它不持久化、不进检查点、不进导出的快照；回滚保留它。从导出的快照或 `box.clone()` 起的 box，由它自己的 `commands` 再注册（`clone()` 带上 boot 时的 `commands`，同一组处理函数，用 `ctx.box` 区分；运行时注册的不带）。程序就地改写桩（`cp mytool /usr/local/bin/x`、`echo … > /usr/local/bin/x`）之后，它就是一个普通文件：会持久化、进检查点，注销时不删它，再注册这个名字会 `EEXIST`（`MemFile.volatileUntilChanged`）。
+**桩只属于这次启动。** 它不进检查点、不进导出的快照；回滚保留它。从导出的快照或 `box.clone()` 起的 box，由它自己的 `commands` 再注册（`clone()` 带上 boot 时的 `commands`，同一组处理函数，用 `ctx.box` 区分；运行时注册的不带）。程序就地改写桩（`cp mytool /usr/local/bin/x`、`echo … > /usr/local/bin/x`）之后，它就是一个普通文件：进检查点与导出，注销时不删它，再注册这个名字会 `EEXIST`（`MemFile.volatileUntilChanged`）。
 
 **stdin 按需读。** 处理函数不读，桩就一个字节也不从 stdin 读：终端上提前敲给下一条命令的输入、管道里给后面的程序的数据，都留在原处。处理函数读一次，桩就读一次（至多 64 KiB）交给它；读到结束（或读出错）之后 `read()` 一直给 `null`。stdin 是终端而命令在后台时，读它会照常 `SIGTTIN`。
 
@@ -182,5 +182,5 @@ Ctrl-Z 只是让进程停下，调用照常进行（输出写不出去时处理�
 ## 测试
 
 - `tests/unit/hostcmd.test.ts`：设备的记录（分几次写的 `CALL`、不合协议的写入、缓冲太小）、输出合并与拆分、水位、按需 stdin、`EXIT` 之后、未回答就关闭时的 `hostcmd-end`、调用数上限；嵌入方一侧对着假的 link：返回值与抛错、拆块与顺序、只在要时读 stdin、中止之后拒绝写入并忽略结果、注册失败保留原处理函数、boot 时跳过被占的名字。
-- `tests/integration/hostcmd.test.ts`（Node）：只用 toolbox 的镜像跑 argv、环境、cwd、`cmd` 与审计一致、退出码与抛错、按需 stdin（管道与终端上提前敲的输入）、终端上的 `isTTY` 与 Ctrl-C、不读的下游挡住处理函数（不超过 1 MiB）、50 MiB、等 stdin 时输出、kill / 超时 / abort / terminate / CPU 上限 / SIGPIPE / 回滚 / 关闭 box 时中止、`ps`、处理函数里用 `ctx.box`、运行时注册与注销、盖过镜像的同名命令、不覆盖别的文件、桩不进持久化与导出而改写后进、boot 时跳过被占的名字、调用数上限、给模型的说明；带 BusyBox 与 bash 的镜像（没有 `demo/apps` 时跳过）跑 `$(…)` 与管道、`timeout 1`、bash 的作业控制（Ctrl-Z、`fg`、Ctrl-C）、agent 的 bash 工具与它的超时。
+- `tests/integration/hostcmd.test.ts`（Node）：只用 toolbox 的镜像跑 argv、环境、cwd、`cmd` 与审计一致、退出码与抛错、按需 stdin（管道与终端上提前敲的输入）、终端上的 `isTTY` 与 Ctrl-C、不读的下游挡住处理函数（不超过 1 MiB）、50 MiB、等 stdin 时输出、kill / 超时 / abort / terminate / CPU 上限 / SIGPIPE / 回滚 / 关闭 box 时中止、`ps`、处理函数里用 `ctx.box`、运行时注册与注销、盖过镜像的同名命令、不覆盖别的文件、桩不进导出而改写后进、boot 时跳过被占的名字、调用数上限、给模型的说明；带 BusyBox 与 bash 的镜像（没有 `demo/apps` 时跳过）跑 `$(…)` 与管道、`timeout 1`、bash 的作业控制（Ctrl-Z、`fg`、Ctrl-C）、agent 的 bash 工具与它的超时。
 - `tests/e2e/steps/87-host-commands.mjs`（三种浏览器）：演示页的 `notify`；页面模式与 frame 模式各起一个 box，跑参数与管道、stdin、抛错、运行时注册、8 MiB 两个方向、超时触发 `AbortSignal`、处理函数里再调命令，并量上表的数字。

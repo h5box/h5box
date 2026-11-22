@@ -1,7 +1,7 @@
 # 持久卷：box 自己的、跨刷新保留的文件系统
 
 > 状态：设计已定（2026-11-22）；第 1 步（内核里的卷）、第 2 步（嵌入接口）、第 3 步（分级合并、内存紧时放掉已落盘的内容、
-> 只写改动的块）与第 4 步（目录挂载的 `local` 子目录落在卷里）已实现。分步见文末，每步合入后更新“进度”。
+> 只写改动的块）、第 4 步（目录挂载的 `local` 子目录落在卷里）与第 5 步（去掉旧的逐文件持久化 `persist`）已做。分步见文末，每步合入后更新“进度”。
 > 代码：内核一侧 `src/kernel/fs/volume.ts`（`local` 子目录在卷里的树：`src/kernel/fs/extfs.ts` 的 `LocalDirs.kept`）；存放接口与经端口的
 > 协议 `src/shared/volume-store.ts`；页面一侧 `src/api/h5box.ts`（`box.mount` 的 `type: 'volume'` 与目录的 `localVolume`、`volumeStatus`）与
 > IndexedDB 的存放实现 `src/api/volume-store.ts`。
@@ -16,7 +16,7 @@
 | 内存文件系统建一个小文件 | 32 µs |
 | 目录句柄挂载建一个小文件 | 5–7 ms |
 | 快照层，2 万个文件、200 MiB | 写出 0.5 s（不压缩）；从它启动 0.2 s，多占 38 MiB，文件读到才取 |
-| 现有持久化（`persist`），同样的数据 | 存 0.7 s；恢复 1.4 s，全部读进内存，多占 225 MiB |
+| 以前的逐文件持久化（`persist`，第 5 步已去掉），同样的数据 | 存 0.7 s；恢复 1.4 s，全部读进内存，多占 225 MiB |
 
 所以把“程序在哪儿读写”和“数据存在哪儿”分开：**程序只写内存文件系统；落盘由 box 在后台成批做，启动时按需读回**。
 逐文件的挂载只留给必须和盒外实时共享的目录（用户磁盘上的项目、嵌入方界面直接读写的少量文档）。
@@ -247,7 +247,12 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
 
 ## 与现有机制的关系
 
-- **`persist`**（逐文件存进 box 所在源的 IndexedDB，启动时全部读进内存）：暂时不动。卷稳定后再定它的去留。
+- **`persist`**（以前的逐文件持久化：`boot({ storageKey, persist })`、`box.enablePersistence()`，Node 的 `persistStore`；把 `/root`、`/home`
+  或整棵树与镜像的差异逐文件存进 box 所在源的 IndexedDB，启动时全部读进内存）：第 5 步去掉，不留兼容代码，直接用卷（用户定）。
+  要跨刷新保留的目录各挂一个卷（演示页把 `/root` 挂成 `indexedDbVolumeStore` 的卷）；原来 `persist: ['/']` 的“整个根文件系统的改动
+  跨刷新保留”不再有，整个系统的状态用快照（[snapshots.md](snapshots.md)）。它留在浏览器里的数据 h5box 不读、不迁移、不清：box 所在的源
+  （用 frame 时是 frame 的源）上名为 `h5box:<storageKey>` 的 IndexedDB 数据库（演示页的是 `h5box:h5box-demo`，`?rootfs=` 换了镜像的是
+  `h5box:h5box-demo:<镜像的路径>`），嵌入方要清就在那个源上 `indexedDB.deleteDatabase('h5box:<storageKey>')`。
 - **`local` 子目录**（目录挂载里留在内存的子树）：给了 `localVolume` 时落在一个卷里，于是跨刷新保留（上文“目录挂载的 local 子目录”）；
   规则加了排除（`!`），并修掉了“存储上被遮住的同名目录让父目录删不掉却报成功”（[local-dir.md](local-dir.md)）。
 - **快照**：同一种层格式、同一个写出器。卷不进快照；落在卷里的 `local` 子目录不随导出，没给 `localVolume` 的照旧随导出（原计划在落到卷里
@@ -260,7 +265,7 @@ await box.unmount('/mnt/project');      // 先落盘再卸，放开 key
    状态、关停等最后一次落盘、页面转入后台时落盘；三种浏览器的端到端测试；真实负载的数字（`npm ci`、2 万个文件）。
 3. 分级合并；已落盘的内容在内存紧时放掉（`fsBytes` 随之只计在内存里的部分）；大文件持续写入时的重写放大。
 4. `local` 子目录落到卷里（目录挂载的 `localVolume`），规则加排除，修父目录删除的缺陷。
-5. `persist` 的去留（要用户定）。
+5. 去掉 `persist`，直接用卷（用户定：不留兼容代码）。
 
 ## 数字
 
@@ -382,7 +387,8 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
   在安静的 1 秒之内开始提交（存放处记下第一次 `put` 的时刻；计时器的提交不会早于改动后 1 秒），随后提交完；frame 模式的往返（存放处在嵌入方页面的源上）；`put` 抛 `QuotaExceededError` 时 `sync()` 失败、状态说出原因，
   恢复后提交成功；精简 box 得 `EOPNOTSUPP`；`npm ci` 的真实负载（上文“数字”）。
 - `tests/e2e/volume-bench.mjs`：浏览器的基准（手动跑）。
-- `tests/unit/persist.test.ts`：只 chmod、chown、utimes 的改动由后台同步存下（补通知之前失败）。
+- `tests/unit/volume.test.ts` 另有一条：只 chmod、utimensat、chown 的改动各自记为待提交、提交后再挂相同（原在去掉的 `persist.test.ts`；
+  去掉 chown 的通知即失败）。
 
 ## 进度
 
@@ -402,3 +408,6 @@ node_modules 顶层 40 项、1381 个文件、7 个链接，`du` 44.1 MiB），�
 - 第 4 步完成：目录挂载的 `localVolume`（`openVolume` 打开卷、接在目录的挂载上，`local` 的内存文件系统换成卷的；卸载经 `unmountStorage`
   先落盘）；规则加排除；被遮住的同名目录让上级目录删除 `ENOTEMPTY`、逐项移动 `EXDEV`；另修卸载目录挂载时 `local` 目录的额度不退还。
   单元、集成与 Chromium 的浏览器步骤在本容器通过；Firefox、WebKit 没跑（合入时在工作站跑）。
+- 第 5 步完成：去掉旧的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，Node 的 `persistStore` 与
+  `MemoryPersistStore`，`src/kernel/persist.ts`），不留兼容代码；`box.sync()` 只提交卷，返回 `Promise<void>`；快照用的 `isVolatile` 挪进
+  `snapshot.ts`；演示页的 `/root` 改挂卷。

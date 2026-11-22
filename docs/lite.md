@@ -21,7 +21,7 @@ h5box 的每个进程在自己的 Worker 里跑，靠共享内存同步等内核
 const box = await boot({ rootfs, fallback: 'lite', commands });
 if (box.mode === 'lite') {
   // box.reason：为什么回退（原本那条 EOPNOTSUPP 错误的消息）
-  // box.ignoredOptions：没照办的 boot 选项，如 ['rootfs', 'storageKey']
+  // box.ignoredOptions：没照办的 boot 选项，如 ['rootfs', 'network']
 }
 const kit = new AgentToolkit(box);   // 两种 box 都一样用
 ```
@@ -217,7 +217,7 @@ agent 模块（[agent.md](agent.md)）：
   - 进程与终端：`processes`、`kill`、`terminate`、`signalTree`、`startCommand`、`endCommand`、`createTerminal`、`createCustomTerminal`。
   - 上限与用量：`usage`。
   - 流式文件与 Blob：`openFile`、`createFile`、`getFile`。
-  - 镜像、覆盖层、持久化：`installFiles`、`mountImage`、`readGitIndex`、`enablePersistence`、`sync`、`volumeStatus`。
+  - 镜像、覆盖层、卷：`installFiles`、`mountImage`、`readGitIndex`、`sync`、`volumeStatus`。
   - `mount` 只认目录（上一节）：Blob（`files`）、OPFS 的路径（`opfs`；要挂 OPFS 就把 `navigator.storage.getDirectory()` 下的目录句柄当 `directory` 给）、Node 的宿主目录（`host`）、持久卷（`volume`：层要内核来铺，[volumes.md](volumes.md)）、`local` 子目录、`git: true` 都以 `EOPNOTSUPP` 拒绝，消息说明是哪一项。
   - 快照：`snapshot`、`listSnapshots`、`restoreSnapshot`、`dropSnapshot`、`exportSnapshot`、`clone`。
   - Portal 与网络：`fetch`、`connect`、`enablePortals`、`stopPortal`、`capturePortal`、`share`。
@@ -235,7 +235,7 @@ boot 选项里精简 box 照办的：
 
 别的选项给了也不起作用，但不会因此拒绝启动：
 
-- `rootfs`、`rootfsSha256`、`snapshot`、`snapshotSha256`、`storageKey`、`persist`、`network`、`jsExecutables`、`memory`、`audit`、`trace`、`stats`、`webcodecs`、`limits.memoryBytes`、`limits.processes`、`limits.tasks`、`limits.fsFiles`。
+- `rootfs`、`rootfsSha256`、`snapshot`、`snapshotSha256`、`network`、`jsExecutables`、`memory`、`audit`、`trace`、`stats`、`webcodecs`、`limits.memoryBytes`、`limits.processes`、`limits.tasks`、`limits.fsFiles`。
 - 给了的列在 `box.ignoredOptions` 里，控制台另有一条 warn：`[h5box] a lite box does not honor these boot options: …`。
 - `workerReuse`、`cacheWorkerScript` 只调完整 box 的性能，不列。
 

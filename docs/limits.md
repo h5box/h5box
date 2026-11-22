@@ -70,7 +70,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
   到顶时先让卷放掉已落盘、此后没改、没打开着的文件在内存里的那份（最久没用的先放，再用时从层里读），还不够才 `ENOSPC`；
   读进来的不受上限拦（超出的由别的文件让出）。卷的大小（`size`）另按它的全部内容计。
 - 删除最后一个名字时归还（以前删了也不减）；卸载的 tmpfs 归还它的全部。
-- 嵌入方自己写进去的（`box.writeFile`、`installFile`、持久化恢复）同样计入。
+- 嵌入方自己写进去的（`box.writeFile`、`installFile`）同样计入。
 - 外部存储（OPFS、宿主目录、页面的文件）不在额度内，由浏览器或宿主管。
 - tmpfs 的 `size=` 现在真正生效（以前只是 `df` 上的数）。
 - 写不下时先写能写的部分（短写），下一次写 `ENOSPC`，同 Linux 的 tmpfs。
@@ -82,7 +82,7 @@ RLIMIT_AS、RLIMIT_DATA（不含库文件的内容）、box 与命令的内存�
 内存文件系统里的节点（文件、目录、符号链接、设备节点、FIFO、套接字）个数，各文件系统共用 box 的一个额度，记法照文件字节：
 
 - 计的是 box 建的：每个内存文件系统的根（同 Linux 的 tmpfs，新挂上就用掉 1 个），内核启动时建的目录与文件、`/dev` 的节点，
-  程序建的（`open(O_CREAT)`、`mkdir`、`mknod`、`mkfifo`、`symlink`），嵌入方写进去的（`box.writeFile`、`installFile`、持久化恢复）。
+  程序建的（`open(O_CREAT)`、`mkdir`、`mknod`、`mkfifo`、`symlink`），嵌入方写进去的（`box.writeFile`、`installFile`）。
   镜像里的节点是下层，不计（演示镜像约 9500 个；从导出的层启动的 box，层里的同样不计）。启动后约 50 个。
 - 一个节点不管有几个名字（硬链接）只算一个；`link` 不要新节点，到顶时照样成功。
 - 检查只在建节点的入口（`MemDir` 的 `create`、`mkdir`、`mknod`、`symlink`，先看名字在不在，在就 `EEXIST`）：到顶时 `ENOSPC`
