@@ -50,6 +50,7 @@ const sharers = new Map<Inode, Set<Mm>>();
 
 /** A live shared mapping of a file: `len` bytes from `offset` of the file, at `addr` in `memory`. */
 export interface SharedView {
+  mm: Mm;
   memory: WebAssembly.Memory;
   addr: number;
   len: number;
@@ -69,6 +70,8 @@ export class Mm {
    * code: the memory must then not be reused once the image is gone.
    */
   reusable = true;
+  /** Readers of the memory in another thread (the display's painter, which reads buffers in it): see hold(). */
+  private holds = 0;
   /** How many times the memory has grown, and how many of those every thread of the process has seen (sigpoll.ts). */
   grows = 0;
   grownSeen = 0;
@@ -400,8 +403,26 @@ export class Mm {
    */
   static *sharedOf(inode: Inode): Generator<SharedView> {
     for (const mm of sharers.get(inode) ?? []) {
-      for (const m of mm.shared) if (m.file.inode === inode) yield { memory: mm.memory, addr: m.addr, len: m.len, offset: m.offset, writable: m.writable };
+      for (const m of mm.shared) if (m.file.inode === inode) yield { mm, memory: mm.memory, addr: m.addr, len: m.len, offset: m.offset, writable: m.writable };
     }
+  }
+
+  /**
+   * For a reader of the memory in another thread: the memory is not given to another process (MemoryPool) until
+   * the function returned is called (once is enough). A reader that never says so keeps it out for good.
+   */
+  hold(): () => void {
+    this.holds++;
+    let held = true;
+    return () => {
+      if (held) this.holds--;
+      held = false;
+    };
+  }
+
+  /** Some reader holds the memory (hold()). */
+  get held(): boolean {
+    return this.holds > 0;
   }
 
   /** The file and the offset in it that a shared file mapping maps at `addr` (named semaphores). */

@@ -929,7 +929,7 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   /** Hands the memory of an image nobody runs any more back for reuse (not, if asked so, while a worker heap holds it). */
   private retireMemory(mm: Mm | null, quiet = true): void {
     if (!mm) return;
-    const safe = quiet && mm.reusable && this.workers.mayShare(mm.memory);
+    const safe = quiet && mm.reusable && !mm.held && this.workers.mayShare(mm.memory);
     this.memoryPool.release(mm.memory, mm.maxBytes / A.WASM_PAGE_SIZE, safe, mm.dirtyBytes);
   }
 

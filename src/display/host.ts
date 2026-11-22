@@ -1,6 +1,7 @@
 // What the display needs of whoever hosts it: the connections of its clients, with the bytes and descriptors
-// they carry, and the bytes of the files clients share with it. The kernel hosts it for now (kernel/display.ts);
-// a worker of the page's is to later (docs/gui.md, 一期的分步), so nothing here is a type of the kernel's.
+// they carry, and the bytes of the files clients share with it. The kernel hosts it (kernel/display.ts), also
+// when it is attached to a page, whose painter it lends those bytes (screen.ts); nothing here is a type of the
+// kernel's.
 
 /** A descriptor a client sent, or a file the host made: a number that names the open file to the host. */
 export type FileHandle = number;
@@ -27,6 +28,12 @@ export interface DisplayHost {
    * contents; null where it has no such bytes. A view must not be kept: the process may go, its memory grow.
    */
   read(file: FileHandle, offset: number, length: number): Uint8Array | null;
+  /**
+   * read(), for another thread to read later (the page's painter, screen.ts): a view of the process's memory, which
+   * is not given to another process until done() (the process may still unmap the range or go meanwhile), or a copy
+   * of the file's contents.
+   */
+  lend(file: FileHandle, offset: number, length: number): { bytes: Uint8Array; done(): void } | null;
   /** A new file holding `data`, sealed against change (a keymap). */
   createFile(data: Uint8Array): FileHandle;
   /** Lets go of a handle. */

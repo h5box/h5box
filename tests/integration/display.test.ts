@@ -108,6 +108,9 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await assert.rejects(box.display.enable({ width: 640 }), { code: 'EBUSY' });
     await assert.rejects(box.display.enable({ scale: 1.5 }), { code: 'EINVAL' });
     assert.deepEqual(await box.display.windows(), []);
+    // No page under Node to show it on.
+    await assert.rejects(box.display.attach({ nodeType: 1 } as Element), { code: 'EOPNOTSUPP' });
+    await assert.rejects(box.display.detach(), { code: 'EOPNOTSUPP' });
     Object.assign(base, counts());
   });
 

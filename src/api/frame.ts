@@ -12,6 +12,7 @@
 import { FRAME_HELLO, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from '../frame/protocol.ts';
 import { PORTAL_PREFIX } from '../portal/protocol.ts';
 import { E } from '../shared/errno.ts';
+import type { ScreenHost } from './display.ts';
 import type { PortalHost } from './h5box.ts';
 import { H5BoxError, WorkerLink, type KernelPort, type ToKernelWorker } from './link.ts';
 
@@ -173,8 +174,11 @@ export function watchFrame(connected: () => boolean, ping: () => void, lost: (wh
   };
 }
 
+/** How long the frame may take to answer box.display.attach() or detach(): a frame.js older than h5box.js answers neither. */
+const DISPLAY_ANSWER_MS = 20_000;
+
 /** Boots a kernel in a frame page on another origin. */
-export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost }> {
+export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise<{ link: WorkerLink; portals: PortalHost; screens: ScreenHost }> {
   const url = new URL(String(options.url), location.href);
   const parent = options.parent ?? document.body ?? document.documentElement;
   // An iframe outside the document never loads: boot() would wait for it forever.
@@ -201,6 +205,7 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
   const kernel = new MessageChannel();
   const control = new MessageChannel();
   const pending = new Map<number, { resolve: (capture: boolean) => void; reject: (err: Error) => void; csp?: string }>();
+  const displays = new Map<number, { resolve: (reply: Extract<FrameReply, { type: 'display' }>) => void; reject: (err: Error) => void }>();
   /**
    * The frame went away (watchFrame: the iframe out of the document, neither its page nor its worker answering,
    * a new page in it): the box ends as a lite box that stops responding does (lite/box.ts), and this page hears
@@ -217,8 +222,9 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     iframe.remove();
     kernel.port1.close();
     control.port1.close();
-    for (const p of pending.values()) p.reject(link.failure ?? new H5BoxError('the box was shut down'));
+    for (const p of [...pending.values(), ...displays.values()]) p.reject(link.failure ?? new H5BoxError('the box was shut down'));
     pending.clear();
+    displays.clear();
   };
   // Nothing goes to a frame out of the document: a call then fails at once, without waiting for the next look.
   const port: KernelPort = {
@@ -248,6 +254,10 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
       } else p?.resolve(reply.capture === true);
     } else if (reply?.type === 'replaced') {
       replaced.get(String(reply.box))?.(typeof reply.csp === 'string' ? reply.csp : null);
+    } else if (reply?.type === 'display') {
+      const p = displays.get(reply.id);
+      displays.delete(reply.id);
+      p?.resolve(reply);
     }
   };
   const start: FrameStart = { type: FRAME_HELLO, boot };
@@ -279,5 +289,80 @@ export async function openFrame(options: FrameOptions, boot: FrameBoot): Promise
     portals.capture = capture ? (request, reply) => control.port1.postMessage({ type: 'capture', request } satisfies FrameRequest, [reply]) : null;
     return new URL(`${PORTAL_PREFIX}${box}/`, url).href;
   };
-  return { link, portals };
+  return { link, portals, screens: frameScreens(iframe, (request) => {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        displays.delete(id);
+        reject(new H5BoxError(`ETIMEDOUT: the frame ${url.href} did not answer box.display.${request.op}() within ${DISPLAY_ANSWER_MS / 1000} s: it may be older than h5box.js`, E.TIMEDOUT));
+      }, DISPLAY_ANSWER_MS);
+      const settle = <T>(f: (v: T) => void) => (v: T): void => {
+        clearTimeout(timer);
+        f(v);
+      };
+      displays.set(id, { resolve: settle(resolve), reject: settle(reject) });
+      control.port1.postMessage({ type: 'display', id, ...request } satisfies FrameRequest);
+    });
+  }) };
+}
+
+/**
+ * The display of a box in a frame: shown in the frame's own document (canvases cannot be handed to a document of
+ * another origin in every browser, docs/gui.md), so the frame's iframe is what goes into the container, made
+ * visible and as large as it. Moving an iframe in the document loads it again, which would end the box, but for
+ * Element.moveBefore(): where a browser has none, only an iframe already in the container (FrameOptions.parent)
+ * can be shown there.
+ */
+function frameScreens(iframe: HTMLIFrameElement, ask: (request: Omit<Extract<FrameRequest, { type: 'display' }>, 'type' | 'id'>) => Promise<Extract<FrameReply, { type: 'display' }>>): ScreenHost {
+  let shown = false;
+  const answer = async (request: Parameters<typeof ask>[0]): Promise<Extract<FrameReply, { type: 'display' }>> => {
+    const reply = await ask(request);
+    if (reply.error !== undefined) throw new H5BoxError(String(reply.error), typeof reply.errno === 'number' ? reply.errno : undefined);
+    return reply;
+  };
+  const hide = (): void => {
+    iframe.style.cssText = '';
+    iframe.hidden = true;
+  };
+  return {
+    async attach(container, options) {
+      if (shown) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
+      if (!container.contains(iframe)) {
+        const move = (container as Element & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
+        if (typeof move !== 'function') {
+          throw new H5BoxError(
+            "EOPNOTSUPP: box.display.attach(): this browser cannot move the box's frame into the container without loading it again (it has no Element.moveBefore): boot with frame: { parent } in the container",
+            E.OPNOTSUPP,
+          );
+        }
+        try {
+          move.call(container, iframe, null);
+        } catch (err) {
+          throw new H5BoxError(`EINVAL: box.display.attach(): the box's frame cannot go into the container: ${(err as Error)?.message ?? err}`, E.INVAL);
+        }
+      }
+      shown = true;
+      iframe.hidden = false;
+      iframe.style.cssText = 'display: block; width: 100%; height: 100%; border: 0';
+      try {
+        const { info } = await answer({ op: 'attach', options });
+        return info!;
+      } catch (err) {
+        shown = false;
+        hide();
+        throw err;
+      }
+    },
+    async detach() {
+      if (!shown) return;
+      shown = false;
+      try {
+        await answer({ op: 'detach' });
+      } finally {
+        hide();
+      }
+    },
+    // The iframe goes with the box.
+    remove() {},
+  };
 }

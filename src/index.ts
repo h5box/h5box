@@ -7,6 +7,7 @@
 
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
+import { pageScreens, type ScreenHost } from './api/display.ts';
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
 import { liteWorker } from './api/lite-worker.ts';
@@ -48,7 +49,7 @@ export type { ExecOptions, ExecResult } from './api/exec.ts';
 export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, ProcessUsage } from './kernel/limits.ts';
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
 export type { BoxAudit } from './api/audit.ts';
-export type { BoxDisplay, DisplayInfo, DisplayInput, DisplayOptions, WindowInfo } from './api/display.ts';
+export type { AttachOptions, BoxDisplay, DisplayInfo, DisplayInput, DisplayOptions, WindowInfo } from './api/display.ts';
 // --- host commands (begin) ---
 export type {
   HostCommand,
@@ -399,15 +400,17 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
   const network = networkBoot(options.network);
   let link: WorkerLink;
   let portals: PortalHost | undefined;
+  let screens: ScreenHost;
   if (options.frame) {
     const frame = typeof options.frame === 'object' && 'url' in options.frame ? options.frame : { url: options.frame };
     const connect = (frame.connect ?? []).map((u) => new URL(String(u), location.href).href);
     const { hostname, trace, jsExecutables, workerReuse, memory, limits, audit, webcodecs, fallback } = options;
-    ({ link, portals } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect, fallback }));
+    ({ link, portals, screens } = await openFrame(frame, { hostname, trace, network, jsExecutables, workerReuse, memory, limits, audit, webcodecs, connect, fallback }));
   } else {
     const worker = new Worker(new URL('kernel.worker.js', base), { name: 'h5box-kernel' });
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
+    screens = pageScreens(link, base);
   }
   const onRequest = options.network?.onRequest;
   if (onRequest) link.onEvent((event) => event.type === 'net' && onRequest(event.record));
@@ -428,7 +431,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     const layer = { image: snapshot, sha256: null };
     return start({ ...own, rootfs: undefined, snapshot: undefined, fallback: undefined }, [...sources, layer]) as Promise<H5Box>;
   };
-  const box = new H5Box(link, portals, cloneOf, !!options.audit);
+  const box = new H5Box(link, portals, cloneOf, !!options.audit, screens);
   try {
     for (const { image, sha256 } of images) await box.mountImage(image, { sha256: sha256 ?? undefined });
     // Saved user files are restored on top of the system image.

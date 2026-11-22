@@ -10,6 +10,8 @@
 import type { WorkerReuse } from '../kernel/workerpool.ts';
 import type { NetworkBoot } from '../api/link.ts';
 import type { CaptureRequest } from '../portal/protocol.ts';
+import type { DisplayInfo } from '../display/display.ts';
+import type { ScreenOptions } from '../display/page.ts';
 
 /** Type of the frame's first message, and of the embedder's answer. */
 import type { BoxLimits } from '../kernel/limits.ts';
@@ -50,7 +52,9 @@ export type FrameRequest =
    */
   | { type: 'capture'; request: CaptureRequest }
   /** Are you there? The frame's main thread answers at once, whatever its kernel does (api/frame.ts watchFrame). */
-  | { type: 'ping' };
+  | { type: 'ping' }
+  /** box.display.attach(), detach(): the frame shows the display in its own document, or stops (docs/display.md). */
+  | { type: 'display'; id: number; op: 'attach' | 'detach'; options?: ScreenOptions };
 
 export type FrameReply =
   /**
@@ -64,7 +68,9 @@ export type FrameReply =
   | { type: 'replaced'; box: string; csp: string | null }
   /** The kernel worker reported an error (as a Worker's "error" event does). */
   | { type: 'failed'; message: string }
-  | { type: 'pong' };
+  | { type: 'pong' }
+  /** How a display request went: the output once attached, or the error. */
+  | { type: 'display'; id: number; info?: DisplayInfo; error?: string; errno?: number };
 
 /**
  * A URL as a CSP source expression: http(s) and ws(s) only, without query

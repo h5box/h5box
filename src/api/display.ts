@@ -1,20 +1,73 @@
 // The box's display as the embedder drives it (docs/display.md): box.display.
 
 import type { DisplayInfo, DisplayOptions, InputEvent, WindowInfo } from '../display/index.ts';
+import type { Screen, ScreenOptions } from '../display/page.ts';
 import { E } from '../shared/errno.ts';
 import { H5BoxError, type KernelLink } from './link.ts';
 
-export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, WindowInfo };
+export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowInfo };
+
+/** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
+export interface ScreenHost {
+  attach(container: Element, options: ScreenOptions): Promise<DisplayInfo>;
+  detach(): Promise<void>;
+  /** The box is gone: what is on the page goes, without a word to the box. */
+  remove(): void;
+}
+
+/** An error of the display's own code (DisplayError, page.ts), with its errno, as the API's. */
+function apiError(err: unknown): unknown {
+  const errno = (err as { errno?: unknown })?.errno;
+  return typeof errno === 'number' && !(err instanceof H5BoxError) ? new H5BoxError((err as Error).message, errno) : err;
+}
+
+/**
+ * The display on this page: screen.js (the page's side, src/display/page.ts) is loaded from `base`, where h5box's
+ * scripts are, when first attached, and starts its painter from display.worker.js there.
+ */
+export function pageScreens(link: KernelLink, base: URL): ScreenHost {
+  let screen: Screen | null = null;
+  let busy = false;
+  return {
+    async attach(container, options) {
+      if (screen || busy) throw new H5BoxError('EBUSY: box.display is attached to a page already: detach() first', E.BUSY);
+      busy = true;
+      try {
+        const url = new URL('screen.js', base).href;
+        const { attachScreen } = (await import(/* @vite-ignore */ url)) as typeof import('../display/page.ts');
+        const worker = (): Worker => new Worker(new URL('display.worker.js', base), { name: 'h5box-display' });
+        screen = await attachScreen(container, (op, init) => link.call('display', op, init), worker, options);
+        return screen.info;
+      } catch (err) {
+        throw apiError(err);
+      } finally {
+        busy = false;
+      }
+    },
+    async detach() {
+      const s = screen;
+      screen = null;
+      await s?.detach();
+    },
+    remove() {
+      screen?.remove();
+      screen = null;
+    },
+  };
+}
 
 export class BoxDisplay {
   /** null: a lite box, which has none. */
   private readonly link: KernelLink | null;
   /** The environment programs the embedder starts get (H5Box.env). */
   private readonly env: () => Record<string, string>;
+  /** null: no page to show it on (Node). */
+  private readonly screens: ScreenHost | null;
 
-  constructor(link: KernelLink | null, env: () => Record<string, string>) {
+  constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null) {
     this.link = link;
     this.env = env;
+    this.screens = screens;
   }
 
   private call<T>(op: string, ...args: unknown[]): Promise<T> {
@@ -50,5 +103,30 @@ export class BoxDisplay {
   /** Asks a window's program to close it (xdg_toplevel.close). */
   close(window: number): Promise<void> {
     return this.call('close', window);
+  }
+
+  /**
+   * Shows the display in `container`, an element of this page, which it fills (give it a size): each window is a
+   * canvas there, its input goes to the windows. The output follows the element's size, in CSS pixels times
+   * `scale` (devicePixelRatio rounded, 1 to 4, unless given). Resolves with the output as it is then. ENODEV
+   * before enable(), EBUSY while attached, EOPNOTSUPP where there is no page (Node, a lite box).
+   */
+  attach(container: Element, options: ScreenOptions = {}): Promise<DisplayInfo> {
+    if (!this.link) return this.call('attach');
+    if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.attach() needs a page to show the display on: under Node it has none (box.display.screenshot() works everywhere)', E.OPNOTSUPP));
+    if (container?.nodeType !== 1) return Promise.reject(new H5BoxError('EINVAL: box.display.attach(): the container is not an element', E.INVAL));
+    return this.screens.attach(container, options);
+  }
+
+  /** Takes the display off the page: headless again, with the output enable() gave. */
+  detach(): Promise<void> {
+    if (!this.link) return this.call('detach');
+    if (!this.screens) return Promise.reject(new H5BoxError('EOPNOTSUPP: box.display.detach(): under Node the display has no page', E.OPNOTSUPP));
+    return this.screens.detach();
+  }
+
+  /** @internal The box is gone: what is on the page goes. */
+  remove(): void {
+    this.screens?.remove();
   }
 }

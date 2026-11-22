@@ -3,13 +3,15 @@
 // frames; the embedder lists the windows, takes pictures of the output or of one window, and sends pointer and
 // keyboard input, which goes the way a page's input will go (docs/gui.md, 一期的分步).
 //
-// Nothing is drawn until a picture is asked for: a committed buffer stays the client's, read where the client
-// keeps it (DisplayHost.read) when a picture is taken, and released once the surface shows another. Frame
-// callbacks fire at a low rate (DisplayOptions.frameRate), as nobody is looking.
+// Headless, nothing is drawn until a picture is asked for: a committed buffer stays the client's, read where the
+// client keeps it (DisplayHost.read) when a picture is taken, and released once the surface shows another. Frame
+// callbacks fire at a low rate (DisplayOptions.frameRate), as nobody is looking. Attached to a page (attach(),
+// screen.ts), each commit of a window's new content goes to the page's painter, which draws it into the window's
+// canvas, and frame callbacks follow the page's frames; the rest stays as it is.
 //
 // Coordinates: the output is width × height pixels; with a scale of n, a surface's size and the positions
 // clients see are in units of n pixels (wl_output.scale). Everything the embedder is given or gives is in
-// output pixels, what a picture shows.
+// output pixels, what a picture shows. On a page a unit is a CSS pixel.
 
 import { Client, type ClientHost, type Resource } from './client.ts';
 import type { DisplayHost, FileHandle } from './host.ts';
@@ -17,6 +19,7 @@ import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES } from './keys.ts';
 import { encodePng } from './png.ts';
 import { ERR, GLOBALS } from './protocol.ts';
+import { ARGB8888, XRGB8888, type FromPage, type FromPainter, type ScreenInit, type ScreenWindow } from './screen.ts';
 import { INTERFACES, ProtocolError } from './wire.ts';
 
 export interface DisplayOptions {
@@ -82,8 +85,6 @@ const MAX_CLIENTS = 64;
 /** The largest shared-memory pool, buffer side and output side. */
 const MAX_POOL = 256 << 20;
 const MAX_SIDE = 8192;
-const ARGB8888 = 0;
-const XRGB8888 = 1;
 /** wl_seat capabilities: pointer and keyboard. */
 const CAPABILITIES = 3;
 /** wl_output.mode flags: current and preferred. */
@@ -98,6 +99,8 @@ const XKB_V1 = 1;
 const REPEAT_RATE = 25;
 const REPEAT_DELAY = 600;
 const BACKGROUND = [0x20, 0x20, 0x20, 0xff];
+/** The refresh rate wl_output.mode gives on a page, whose frames come at the rate of its screen (nominal). */
+const PAGE_RATE = 60;
 
 interface Pool {
   file: FileHandle;
@@ -116,6 +119,9 @@ interface Buffer {
   format: number;
   /** The surfaces showing it. */
   shownOn: Set<Surface>;
+  /** Draws of it the page's painter has not finished with; its release waits for them (releaseDue). */
+  lent: number;
+  releaseDue: boolean;
 }
 
 /** Pixels to draw: rows of `stride` bytes, B G R A (A unused for XRGB8888), premultiplied. */
@@ -132,6 +138,8 @@ class Surface {
   /** undefined: not changed since the last commit. */
   pendingBuffer: Buffer | null | undefined = undefined;
   pendingScale: number | undefined = undefined;
+  /** Damage was asked for since the last commit: the buffer has new content. */
+  damaged = false;
   pendingFrames: Resource[] = [];
   buffer: Buffer | null = null;
   /** The last frame of a buffer destroyed while it was shown. */
@@ -205,6 +213,19 @@ interface Seat {
   outputs: Set<Resource>;
 }
 
+/** The page the display is attached to (screen.ts). */
+interface Screen {
+  page: MessagePort;
+  painter: MessagePort;
+  visible: boolean;
+  /** A tick was asked of the painter and has not come. */
+  ticking: boolean;
+  /** The layout last sent, as JSON. */
+  layout: string;
+  /** Draws the painter has not said it is done with, by serial: their buffer, and what lets the client's memory go. */
+  drawing: Map<number, { buffer: Buffer | null; done: () => void }>;
+}
+
 const now32 = (): number => Math.floor(performance.now()) >>> 0;
 
 function positive(name: string, v: unknown, fallback: number, max: number, integer = true): number {
@@ -225,10 +246,15 @@ function settings(o: DisplayOptions): Required<DisplayOptions> {
 }
 
 export class Display implements ClientHost {
-  readonly width: number;
-  readonly height: number;
-  readonly scale: number;
+  /** The output, as enable() gave it or, attached, as the page has it. */
+  width: number;
+  height: number;
+  scale: number;
   readonly frameRate: number;
+  /** The output enable() gave: the display's without a page. */
+  private readonly headless: { width: number; height: number; scale: number };
+  private screen: Screen | null = null;
+  private drawSerial = 0;
   private readonly host: DisplayHost;
   private readonly clients = new Set<Client>();
   private readonly seats = new Map<Client, Seat>();
@@ -245,6 +271,9 @@ export class Display implements ClientHost {
   private pointerX = 0;
   private pointerY = 0;
   private pointerOn: Surface | null = null;
+  /** Buttons down, and the surface the first of them went down on: the pointer stays on it until all are up (an implicit grab). */
+  private readonly buttonsDown = new Set<number>();
+  private grab: Surface | null = null;
   private readonly keysDown = new Set<number>();
   private readonly mods = new Modifiers();
   private frames: Resource[] = [];
@@ -259,6 +288,7 @@ export class Display implements ClientHost {
     this.host = host;
     this.log_ = log;
     ({ width: this.width, height: this.height, scale: this.scale, frameRate: this.frameRate } = settings(options));
+    this.headless = { width: this.width, height: this.height, scale: this.scale };
   }
 
   /** Starts listening; clients may connect from now on. */
@@ -285,7 +315,8 @@ export class Display implements ClientHost {
   /** Whether `options` ask for this display as it is (enable() again). */
   matches(options: DisplayOptions): boolean {
     const o = settings(options);
-    return o.width === this.width && o.height === this.height && o.scale === this.scale && o.frameRate === this.frameRate;
+    const h = this.headless;
+    return o.width === h.width && o.height === h.height && o.scale === h.scale && o.frameRate === this.frameRate;
   }
 
   private async acceptLoop(): Promise<void> {
@@ -364,10 +395,7 @@ export class Display implements ClientHost {
         seat.outputs.add(res);
         res.onDestroy = () => seat.outputs.delete(res);
         res.impl.release = () => res.destroy();
-        res.post('geometry', 0, 0, Math.round((this.width * 25.4) / 96), Math.round((this.height * 25.4) / 96), 0, 'h5box', 'headless', 0);
-        res.post('mode', MODE_FLAGS, this.width, this.height, Math.round(this.frameRate * 1000));
-        res.post('scale', this.scale);
-        res.post('done');
+        this.postOutput(res);
         break;
       case 'xdg_wm_base':
         res.impl = {
@@ -379,6 +407,25 @@ export class Display implements ClientHost {
         };
         break;
     }
+  }
+
+  /** What a wl_output is told of the output: when bound, and again when it changes (setOutput). */
+  private postOutput(res: Resource): void {
+    const model = this.screen ? 'page' : 'headless';
+    const rate = this.screen ? PAGE_RATE : this.frameRate;
+    res.post('geometry', 0, 0, Math.round((this.width * 25.4) / 96), Math.round((this.height * 25.4) / 96), 0, 'h5box', model, 0);
+    res.post('mode', MODE_FLAGS, this.width, this.height, Math.round(rate * 1000));
+    res.post('scale', this.scale);
+    res.post('done');
+  }
+
+  /** The output is `width` × `height` pixels at `scale` from now on: every wl_output hears of it (if it changed, or `always`). */
+  private setOutput(width: number, height: number, scale: number, always = false): void {
+    if (!always && width === this.width && height === this.height && scale === this.scale) return;
+    this.width = width;
+    this.height = height;
+    this.scale = scale;
+    for (const seat of this.seats.values()) for (const out of seat.outputs) this.postOutput(out);
   }
 
   // --- shared memory -------------------------------------------------------------
@@ -403,7 +450,7 @@ export class Display implements ClientHost {
         if (offset < 0 || width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE || stride < width * 4 || offset + stride * height > pool.size) {
           shm.fail(ERR.shm.invalidStride, `invalid buffer ${width}x${height}, stride ${stride} at ${offset} of a ${pool.size}-byte pool`);
         }
-        const buffer: Buffer = { res: b, pool, offset, width, height, stride, format, shownOn: new Set() };
+        const buffer: Buffer = { res: b, pool, offset, width, height, stride, format, shownOn: new Set(), lent: 0, releaseDue: false };
         pool.refs++;
         this.buffers.set(b, buffer);
         b.impl.destroy = () => b.destroy();
@@ -438,6 +485,8 @@ export class Display implements ClientHost {
     res.impl = {
       destroy: () => res.destroy(),
       attach: (b: Resource | null) => (s.pendingBuffer = b ? this.buffers.get(b)! : null),
+      damage: () => (s.damaged = true),
+      damage_buffer: () => (s.damaged = true),
       frame: (cb: Resource) => s.pendingFrames.push(cb),
       commit: () => this.commit(s),
       set_buffer_transform: (t: number) => {
@@ -452,35 +501,56 @@ export class Display implements ClientHost {
       if (s.xdg?.toplevel) this.unmap(s.xdg.toplevel);
       this.show(s, null);
       if (this.pointerOn === s) this.pointerOn = null;
+      if (this.grab === s) this.grab = null;
     };
   }
 
-  /** `s` shows `b` from now on: the buffer it showed is released, unless it is `b` or shown elsewhere. */
+  /**
+   * `s` shows `b` from now on: the buffer it showed is released, unless it is `b` or shown elsewhere; once the
+   * painter is done with it, if it is drawing it.
+   */
   private show(s: Surface, b: Buffer | null): void {
     const old = s.buffer;
     s.buffer = b;
     s.kept = null;
-    if (b) b.shownOn.add(s);
-    if (old && old !== b) {
-      old.shownOn.delete(s);
-      if (old.shownOn.size === 0) old.res.post('release');
+    if (b) {
+      b.shownOn.add(s);
+      b.releaseDue = false;
+    }
+    if (old && old !== b && old.shownOn.delete(s) && old.shownOn.size === 0) {
+      if (old.lent) old.releaseDue = true;
+      else old.res.post('release');
     }
   }
 
   private commit(s: Surface): void {
-    const x = s.xdg;
+    const fresh = s.pendingBuffer !== undefined || s.damaged;
+    s.damaged = false;
     if (s.pendingScale !== undefined) s.scale = s.pendingScale;
     if (s.pendingBuffer !== undefined) {
+      const x = s.xdg;
       if (s.pendingBuffer && x && !x.configured) x.res.fail(ERR.xdgSurface.unconfiguredBuffer, 'a buffer was attached before the first configure was acknowledged');
       this.show(s, s.pendingBuffer);
     }
     s.pendingBuffer = undefined;
     s.pendingScale = undefined;
+    this.commitRole(s);
+    // On a page: the window's place and size, then its new content, then (at the page's next frame) its callbacks.
+    const w = s.xdg?.toplevel?.window;
+    if (w && this.screen) {
+      this.sendLayout();
+      if (fresh) this.paint(w);
+    }
     if (s.pendingFrames.length) {
       this.frames.push(...s.pendingFrames);
       s.pendingFrames = [];
       this.scheduleFrames();
     }
+  }
+
+  /** What a commit does to an xdg_surface's state: its geometry, the first configure, mapping and unmapping. */
+  private commitRole(s: Surface): void {
+    const x = s.xdg;
     if (!x) return;
     if (x.pendingGeometry !== undefined) x.geometry = x.pendingGeometry;
     x.pendingGeometry = undefined;
@@ -502,19 +572,33 @@ export class Display implements ClientHost {
 
   // --- frame callbacks ----------------------------------------------------------------
 
+  /** Frame callbacks wait: at the page's next frame, on a page that is shown; else at the next tick of the frame rate. */
   private scheduleFrames(): void {
-    if (this.frameTimer !== null || this.frames.length === 0) return;
+    if (this.frames.length === 0) return;
+    const screen = this.screen;
+    if (screen?.visible) {
+      if (!screen.ticking) {
+        screen.ticking = true;
+        screen.painter.postMessage({ type: 'frame' });
+      }
+      return;
+    }
+    if (this.frameTimer !== null) return;
     const now = performance.now();
     const at = Math.max(this.lastFrame + 1000 / this.frameRate, now);
     this.frameTimer = setTimeout(() => {
       this.frameTimer = null;
-      this.lastFrame = performance.now();
-      const time = now32();
-      for (const cb of this.frames.splice(0)) {
-        cb.post('done', time);
-        cb.destroy();
-      }
+      this.fireFrames();
     }, at - now);
+  }
+
+  private fireFrames(): void {
+    this.lastFrame = performance.now();
+    const time = now32();
+    for (const cb of this.frames.splice(0)) {
+      cb.post('done', time);
+      cb.destroy();
+    }
   }
 
   // --- xdg-shell ---------------------------------------------------------------------
@@ -582,6 +666,7 @@ export class Display implements ClientHost {
     for (const out of this.seats.get(s.client)?.outputs ?? []) s.res.post('enter', out.id);
     this.setFocus(w);
     this.updatePointer();
+    this.sendLayout();
   }
 
   private unmap(t: Toplevel): void {
@@ -591,6 +676,7 @@ export class Display implements ClientHost {
     this.windows.splice(this.windows.indexOf(w), 1);
     if (this.focus === w) this.setFocus(this.windows[this.windows.length - 1] ?? null);
     this.updatePointer();
+    this.sendLayout();
   }
 
   /** Where a window's surface starts on the output, in units. */
@@ -670,8 +756,9 @@ export class Display implements ClientHost {
     return { x: this.pointerX - o.x, y: this.pointerY - o.y };
   }
 
-  /** The topmost window's surface under the pointer. */
+  /** The topmost window's surface under the pointer; while buttons are down, the one they went down on, if it is still a window. */
   private surfaceAtPointer(): Surface | null {
+    if (this.grab?.xdg?.toplevel?.window) return this.grab;
     for (let i = this.windows.length - 1; i >= 0; i--) {
       const w = this.windows[i];
       const s = w.top.xdg.surface;
@@ -705,6 +792,120 @@ export class Display implements ClientHost {
 
   private pointers(): Set<Resource> {
     return (this.pointerOn && this.seats.get(this.pointerOn.client)?.pointers) || new Set();
+  }
+
+  // --- the page --------------------------------------------------------------------------
+
+  /** Shows the windows on a page from now on (screen.ts); EBUSY if on one already, EINVAL for an output out of range. */
+  attach(init: ScreenInit): DisplayInfo {
+    if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
+    const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map() };
+    this.screen = screen;
+    screen.page.onmessage = (ev: MessageEvent<FromPage>) => this.screen === screen && this.fromPage(screen, ev.data);
+    screen.painter.onmessage = (ev: MessageEvent<FromPainter>) => this.screen === screen && this.fromPainter(screen, ev.data);
+    this.setOutput(width, height, scale, true);
+    this.sendLayout();
+    for (const w of this.windows) this.paint(w);
+    this.reschedule();
+    return this.info();
+  }
+
+  /** Back to no page, with the output enable() gave. */
+  detach(): void {
+    const screen = this.screen;
+    if (!screen) return;
+    this.screen = null;
+    // What the painter may still be reading is let go, but the clients' memory it is in is not given to another process.
+    for (const d of screen.drawing.values()) this.lentBack(d.buffer);
+    screen.page.close();
+    screen.painter.close();
+    const h = this.headless;
+    this.setOutput(h.width, h.height, h.scale, true);
+    this.reschedule();
+  }
+
+  /** Frame callbacks that wait are asked for again, the way they come now (the page's frames, or the timer). */
+  private reschedule(): void {
+    if (this.frameTimer !== null) clearTimeout(this.frameTimer);
+    this.frameTimer = null;
+    if (this.screen) this.screen.ticking = false;
+    this.scheduleFrames();
+  }
+
+  private fromPage(screen: Screen, m: FromPage): void {
+    try {
+      if (m.type === 'input') this.input(m.events);
+      else if (m.type === 'output') {
+        const { width, height, scale } = settings({ width: m.width, height: m.height, scale: m.scale });
+        this.setOutput(width, height, scale);
+      } else if (m.type === 'visible' && screen.visible !== m.visible) {
+        screen.visible = m.visible;
+        this.reschedule();
+      }
+    } catch (err) {
+      this.log_(`display: the page sent what the display does not take: ${(err as Error).message}`);
+    }
+  }
+
+  private fromPainter(screen: Screen, m: FromPainter): void {
+    if (m.type === 'tick') {
+      screen.ticking = false;
+      if (screen.visible) this.fireFrames();
+      return;
+    }
+    const d = screen.drawing.get(m.serial);
+    if (!d) return;
+    screen.drawing.delete(m.serial);
+    d.done();
+    this.lentBack(d.buffer);
+  }
+
+  /** The painter is done with a draw of `b`: released if the surface showed another meanwhile. */
+  private lentBack(b: Buffer | null): void {
+    if (!b || --b.lent > 0 || !b.releaseDue) return;
+    b.releaseDue = false;
+    b.res.post('release');
+  }
+
+  /** The windows' places, to the page, if they changed. */
+  private sendLayout(): void {
+    const screen = this.screen;
+    if (!screen) return;
+    const windows: ScreenWindow[] = this.windows.map((w) => {
+      const o = this.origin(w);
+      const s = w.top.xdg.surface;
+      return { id: w.id, x: o.x, y: o.y, width: s.width, height: s.height };
+    });
+    const layout = JSON.stringify(windows);
+    if (layout === screen.layout) return;
+    screen.layout = layout;
+    screen.page.postMessage({ type: 'layout', windows });
+  }
+
+  /** The window's content, to the painter: a view of the client's memory, which stays out of reuse until it is drawn. */
+  private paint(w: Window): void {
+    const screen = this.screen!;
+    const s = w.top.xdg.surface;
+    const b = s.buffer;
+    let lent: { bytes: Uint8Array; done(): void } | null;
+    let p: Omit<Pixels, 'bytes'>;
+    if (b) {
+      lent = this.host.lend(b.pool.file, b.offset, b.stride * b.height);
+      if (!lent) {
+        b.res.client.postError(b.res.id, ERR.shm.invalidFd, 'error accessing SHM buffer');
+        return;
+      }
+      b.lent++;
+      p = b;
+    } else if (s.kept) {
+      lent = { bytes: s.kept.bytes, done: () => {} };
+      p = s.kept;
+    } else return;
+    const serial = ++this.drawSerial;
+    screen.drawing.set(serial, { buffer: b, done: lent.done });
+    const { width, height, stride, format } = p;
+    screen.painter.postMessage({ type: 'draw', window: w.id, serial, pixels: lent.bytes, width, height, stride, format, committed: performance.timeOrigin + performance.now() });
   }
 
   // --- the embedder's calls ---------------------------------------------------------------
@@ -778,14 +979,25 @@ export class Display implements ClientHost {
         if (!Number.isInteger(code) || code < 0) throw new DisplayError(EINVAL, `input: unknown button ${String(b)}`);
         const state = pressed(e.pressed);
         return () => {
+          // Paired as keys are: a press of a button that is down, or a release of one that is not, does nothing.
+          if (this.buttonsDown.has(code) === Boolean(state)) return;
+          if (state) {
+            this.buttonsDown.add(code);
+            if (this.buttonsDown.size === 1) this.grab = this.pointerOn;
+          } else this.buttonsDown.delete(code);
           const s = this.pointerOn;
-          if (!s) return;
-          for (const p of this.pointers()) {
-            p.post('button', ++this.serial, time(), code, state);
-            p.post('frame');
+          if (s) {
+            for (const p of this.pointers()) {
+              p.post('button', ++this.serial, time(), code, state);
+              p.post('frame');
+            }
+            const w = s.xdg?.toplevel?.window;
+            if (state && w) this.setFocus(w);
           }
-          const w = s.xdg?.toplevel?.window;
-          if (state && w) this.setFocus(w);
+          if (this.buttonsDown.size === 0) {
+            this.grab = null;
+            this.updatePointer();
+          }
         };
       }
       case 'scroll': {

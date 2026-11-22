@@ -6,14 +6,15 @@ import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 
 /**
- * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N] [--bad] [--scale N]
+ * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N]
  *
  * Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, binds the globals, makes a toplevel window whose wl_shm buffer
  * (a memfd it maps) holds four quadrants: red, green, blue and RRGGBB; answers configures, and prints what it is
  * sent, a line each ("mapped", "pointer enter X Y", "button B S", "key K S", "close", ...) until the window is
- * closed. --frames N: then asks for N frame callbacks one after another and prints how long they took. --bad:
- * once mapped, sends a request to an object it does not have. --scale N: a buffer N times the size, with
- * wl_surface.set_buffer_scale(N).
+ * closed. --frames N: then asks for N frame callbacks one after another and prints how long they took; with
+ * --redraw, each commit attaches the buffer again with all of it damaged, as a program that draws every frame
+ * does. --bad: once mapped, sends a request to an object it does not have. --scale N: a buffer N times the size,
+ * with wl_surface.set_buffer_scale(N).
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import mmap, os, socket, struct, sys, time
@@ -190,6 +191,9 @@ if frames:
         cb = new()
         kind[cb] = 'callback'
         send(surface, 3, u(cb))
+        if '--redraw' in opts:
+            send(surface, 1, u(buffer) + i(0) + i(0))
+            send(surface, 9, i(0) + i(0) + i(bw) + i(bh))
         send(surface, 6)
         while cb not in done:
             handle(*next_event())

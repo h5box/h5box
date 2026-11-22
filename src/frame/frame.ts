@@ -17,20 +17,27 @@
 // Everything h5box needs is next to this page: kernel.worker.js,
 // process.worker.js and portal.sw.js, and lite.worker.js, which a frame
 // without shared memory starts instead of the kernel when the embedder asks
-// for a lite box (BootOptions.fallback, docs/lite.md).
+// for a lite box (BootOptions.fallback, docs/lite.md); and screen.js and
+// display.worker.js, which show the box's display in this page when the
+// embedder attaches it (box.display.attach(), docs/display.md): the page then
+// fills the iframe, which the embedder has put into its container.
 
 import { noSharedMemory, sharedMemoryMissing } from '../api/isolation.ts';
 import type { LiteBootMessage } from '../lite/protocol.ts';
 import { WorkerLink, serializeError, type BootMessage, type FromKernelWorker } from '../api/link.ts';
 import { requestCapture, servePortals, workerCaptures } from '../portal/client.ts';
 import { portalPolicyError } from '../portal/protocol.ts';
+import { E } from '../shared/errno.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
+import type { Screen } from '../display/page.ts';
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
 const processUrl = new URL('process.worker.js', location.href).href;
 const serviceWorkerUrl = new URL('portal.sw.js', location.href).href;
 const liteWorkerUrl = new URL('lite.worker.js', location.href).href;
+const screenUrl = new URL('screen.js', location.href).href;
+const painterUrl = new URL('display.worker.js', location.href).href;
 
 async function download(url: string): Promise<string> {
   const res = await fetch(url);
@@ -83,6 +90,22 @@ async function startLite(boot: FrameBoot, reason: string, port: MessagePort, con
 
 /** Serves the embedder's requests for portals once the kernel has been started (start()). */
 let servePortalRequest: ((req: Extract<FrameRequest, { type: 'portals' }>) => void) | null = null;
+/** Serves box.display.attach() and detach() once the kernel has been started; until then they fail. */
+let serveDisplay: (req: Extract<FrameRequest, { type: 'display' }>) => Promise<FrameReply> = async (req) => ({
+  type: 'display',
+  id: req.id,
+  error: 'EOPNOTSUPP: the box in this frame has no display',
+  errno: E.OPNOTSUPP,
+});
+
+/** The display shown in this page (box.display.attach()): it fills the page, which fills the iframe. */
+async function showDisplay(link: WorkerLink, options: Extract<FrameRequest, { type: 'display' }>['options']): Promise<Screen> {
+  const { attachScreen } = (await import(screenUrl)) as typeof import('../display/page.ts');
+  document.documentElement.style.height = '100%';
+  Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden' });
+  const painter = async (): Promise<Worker> => startWorker(painterUrl, await download(painterUrl), 'h5box-display');
+  return attachScreen(document.body, (op, init) => link.call('display', op, init), painter, options);
+}
 
 async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): Promise<void> {
   if (unsupported) {
@@ -130,6 +153,23 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
       },
     );
   };
+  let screen: Screen | null = null;
+  serveDisplay = async (req) => {
+    try {
+      if (req.op === 'detach') {
+        const s = screen;
+        screen = null;
+        await s?.detach();
+        return { type: 'display', id: req.id };
+      }
+      // Attached already: the kernel says EBUSY.
+      screen = await showDisplay(link, req.options);
+      return { type: 'display', id: req.id, info: screen.info };
+    } catch (err) {
+      const errno = (err as { errno?: unknown })?.errno;
+      return { type: 'display', id: req.id, error: String((err as Error)?.message ?? err), errno: typeof errno === 'number' ? errno : undefined };
+    }
+  };
 }
 
 // The embedder answers the hello with FrameStart, once.
@@ -145,6 +185,7 @@ addEventListener('message', function onStart(ev: MessageEvent) {
     else if (req?.type === 'portals') servePortalRequest?.(req);
     // Passed on as it is: the worker checks it, the document answers the embedder on the port.
     else if (req?.type === 'capture' && ev.ports[0]) requestCapture(req.request, ev.ports[0]);
+    else if (req?.type === 'display') void serveDisplay(req).then((reply) => control.postMessage(reply));
   };
   start(msg.boot, port, control).catch((err) =>
     port.postMessage({ type: 'boot-error', error: serializeError(err) } satisfies FromKernelWorker),

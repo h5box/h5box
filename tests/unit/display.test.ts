@@ -8,7 +8,9 @@ import { Display, type DisplayOptions } from '../../src/display/display.ts';
 import type { ClientConnection, DisplayHost, FileHandle } from '../../src/display/host.ts';
 import { KEYMAP_CODES, keymapText, MOD, Modifiers } from '../../src/display/keymap.ts';
 import { KEY_CODES } from '../../src/display/keys.ts';
+import { convert } from '../../src/display/pixels.ts';
 import { encodePng } from '../../src/display/png.ts';
+import type { FromPage, FromPainter, ToPage, ToPainter } from '../../src/display/screen.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
 
@@ -84,6 +86,21 @@ class FakeHost implements DisplayHost {
   read(h: FileHandle, offset: number, length: number): Uint8Array | null {
     const f = this.files.get(h);
     return f && offset + length <= f.byteLength ? f.subarray(offset, offset + length) : null;
+  }
+  /** Lent and not given back yet. */
+  lent = 0;
+  lend(h: FileHandle, offset: number, length: number): { bytes: Uint8Array; done(): void } | null {
+    const bytes = this.read(h, offset, length);
+    if (!bytes) return null;
+    this.lent++;
+    let held = true;
+    return {
+      bytes,
+      done: () => {
+        if (held) this.lent--;
+        held = false;
+      },
+    };
   }
   createFile(data: Uint8Array): FileHandle {
     return this.file(data.slice());
@@ -519,6 +536,198 @@ describe('display: drawing and input', () => {
     c.request(1, 'sync', [cb]);
     await tick();
     assert.deepEqual(c.events().map((e) => e.name), ['done', 'delete_id']);
+  });
+
+  it('keeps the pointer on the surface a button went down on until all are up; buttons are paired', async () => {
+    const { host, display } = start({ width: 100, height: 100 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    await c.window(host, ids, 20, 20, solid(20, 20, [0, 0, 255, 255]));
+    c.events();
+    const seen = (): string[] => c.events().filter((e) => e.id === pointer && e.name !== 'frame').map((e) => `${e.name}(${e.args.slice(e.name === 'motion' ? 1 : 2).join(',')})`);
+    display.input([{ type: 'pointer', x: 5, y: 5 }, { type: 'button', pressed: true }, { type: 'button', pressed: true }, { type: 'button', button: 'right', pressed: true }]);
+    // Dragged out: still the window's, at places outside it; the right button up leaves the left one's grab.
+    display.input([{ type: 'pointer', x: 50, y: -3 }, { type: 'button', button: 'right', pressed: false }, { type: 'pointer', x: 60, y: 40 }]);
+    await tick();
+    assert.deepEqual(seen(), ['motion(5,5)', 'button(272,1)', 'button(273,1)', 'motion(50,-3)', 'button(273,0)', 'motion(60,40)']);
+    // The last button up: the pointer is where it is, off the window.
+    display.input([{ type: 'button', pressed: false }, { type: 'button', pressed: false }, { type: 'pointer', x: 70, y: 40 }]);
+    await tick();
+    assert.deepEqual(seen(), ['button(272,0)', 'leave()']);
+  });
+});
+
+/** The display attached to a "page" of the test's: its ports, and what came on them. */
+function attachPage(display: Display, output = { width: 200, height: 100, scale: 1 }, visible = true) {
+  const page = new MessageChannel();
+  const painter = new MessageChannel();
+  const toPage: ToPage[] = [];
+  const toPainter: ToPainter[] = [];
+  page.port1.onmessage = (ev) => toPage.push(ev.data);
+  painter.port1.onmessage = (ev) => toPainter.push(ev.data);
+  const info = display.attach({ page: page.port2, painter: painter.port2, ...output, visible });
+  return {
+    info,
+    toPage,
+    toPainter,
+    fromPage: (m: FromPage) => page.port1.postMessage(m),
+    fromPainter: (m: FromPainter) => painter.port1.postMessage(m),
+    draws: () => toPainter.filter((m): m is Extract<ToPainter, { type: 'draw' }> => m.type === 'draw'),
+    close: () => {
+      page.port1.close();
+      painter.port1.close();
+    },
+  };
+}
+
+/** Waits for `cond`, which is asked once a turn (messages between ports come on later turns). */
+async function until(cond: () => boolean, what: string): Promise<void> {
+  let met = cond();
+  for (let i = 0; i < 500 && !met; i++) {
+    await new Promise((r) => setTimeout(r, 2));
+    met = cond();
+  }
+  assert.ok(met, what);
+}
+
+describe('display: on a page', () => {
+  it('tells the page where the windows are and the painter what to draw, from the client\'s memory; a buffer goes back once drawn', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pixels = solid(10, 6, [1, 2, 3, 255]);
+    const w = await c.window(host, ids, 10, 6, pixels);
+    c.events();
+    const p = attachPage(display, { width: 300, height: 200, scale: 2 });
+    try {
+      assert.deepEqual([p.info.width, p.info.height, p.info.scale], [300, 200, 2]);
+      await tick();
+      // Every wl_output hears of the page's output.
+      const output = c.events().filter((e) => e.iface === 'wl_output').map((e) => `${e.name}(${e.name === 'mode' ? e.args.slice(1, 3).join(',') : e.name === 'scale' ? e.args[0] : ''})`);
+      assert.deepEqual(output, ['geometry()', 'mode(300,200)', 'scale(2)', 'done()']);
+      await until(() => p.toPage.length === 1 && p.draws().length === 1, 'a layout and a draw');
+      assert.deepEqual(p.toPage[0], { type: 'layout', windows: [{ id: 1, x: 0, y: 0, width: 10, height: 6 }] });
+      const d = p.draws()[0];
+      assert.deepEqual([d.window, d.width, d.height, d.stride, d.format], [1, 10, 6, 40, 0]);
+      assert.deepEqual(d.pixels, pixels);
+      assert.equal(host.lent, 1);
+      // A second buffer replaces the first, which stays the client's to use again only once the painter is done.
+      const second = c.id('wl_buffer');
+      c.request(w.pool, 'create_buffer', [second, 0, 10, 6, 40, 1]);
+      c.request(w.surface, 'attach', [second, 0, 0]);
+      c.request(w.surface, 'damage_buffer', [0, 0, 10, 6]);
+      c.request(w.surface, 'commit');
+      await until(() => p.draws().length === 2, 'the second draw');
+      assert.ok(!c.events().some((e) => e.name === 'release'), 'not released while drawn');
+      p.fromPainter({ type: 'drawn', serial: d.serial });
+      await until(() => host.lent === 1, 'the first draw given back');
+      assert.deepEqual(c.events().filter((e) => e.name === 'release').map((e) => e.id), [w.buffer]);
+      // A commit with nothing new draws nothing; damage does.
+      c.request(w.surface, 'commit');
+      c.request(w.surface, 'damage', [0, 0, 1, 1]);
+      c.request(w.surface, 'commit');
+      await until(() => p.draws().length === 3, 'the damaged commit drawn');
+      await tick();
+      assert.equal(p.draws().length, 3);
+      assert.deepEqual(p.toPage.length, 1, 'the same layout is not sent again');
+      // Screenshots are as before, at the page's output.
+      const img = decodePng(await display.screenshot());
+      assert.deepEqual([img.width, img.height], [300, 200]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('answers frame callbacks at the page\'s frames while it is shown, at the frame rate while it is hidden', async () => {
+    const { host, display } = start({ width: 16, height: 16, frameRate: 1000 / 60 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const w = await c.window(host, ids, 4, 4, solid(4, 4, [0, 0, 0, 255]));
+    const p = attachPage(display);
+    try {
+      c.events();
+      const frame = (): number => {
+        const cb = c.id('wl_callback');
+        c.request(w.surface, 'frame', [cb]);
+        c.request(w.surface, 'commit');
+        return cb;
+      };
+      const done = (cb: number): boolean => c.events().some((e) => e.id === cb && e.name === 'done');
+      let cb = frame();
+      await until(() => p.toPainter.some((m) => m.type === 'frame'), 'a tick asked for');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.ok(!done(cb), 'no callback before the page\'s frame');
+      p.fromPainter({ type: 'tick' });
+      await until(() => done(cb), 'the callback at the tick');
+      // Hidden: the frame rate's timer, without the page.
+      p.fromPage({ type: 'visible', visible: false });
+      await new Promise((r) => setTimeout(r, 10));
+      cb = frame();
+      const asked = p.toPainter.filter((m) => m.type === 'frame').length;
+      await until(() => done(cb), 'the callback at the frame rate');
+      assert.equal(p.toPainter.filter((m) => m.type === 'frame').length, asked);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('takes the page\'s input and output; detached, is headless again and keeps out of reuse what the painter may still read', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    const c = await connect(host);
+    const ids = await c.setup();
+    const pointer = c.id('wl_pointer');
+    c.request(ids.seat, 'get_pointer', [pointer]);
+    const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
+    const p = attachPage(display, { width: 100, height: 50, scale: 1 });
+    assert.throws(() => display.attach({ ...p.info, page: p.info as never, painter: p.info as never, visible: true }), { errno: 16 });
+    await tick();
+    c.events();
+    p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 3, y: 2 }] });
+    p.fromPage({ type: 'output', width: 400, height: 300, scale: 2 });
+    await until(() => display.width === 400, 'the new output');
+    const events = c.events();
+    assert.ok(events.some((e) => e.id === pointer && e.name === 'motion' && e.args[1] === 3 && e.args[2] === 2), 'motion from the page');
+    assert.deepEqual(events.filter((e) => e.name === 'scale').map((e) => e.args[0]), [2]);
+    // An output out of range is not taken.
+    p.fromPage({ type: 'output', width: 0, height: 300, scale: 9 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(display.width, 400);
+    await until(() => p.draws().length === 1, 'the window drawn');
+    // A new buffer: the first is released once the page is gone, but its memory stays held.
+    const second = c.id('wl_buffer');
+    c.request(w.pool, 'create_buffer', [second, 0, 10, 6, 40, 1]);
+    c.request(w.surface, 'attach', [second, 0, 0]);
+    c.request(w.surface, 'commit');
+    await until(() => p.draws().length === 2, 'the second draw');
+    display.detach();
+    p.close();
+    await tick();
+    const after = c.events();
+    assert.deepEqual(after.filter((e) => e.name === 'release').map((e) => e.id), [w.buffer]);
+    assert.equal(host.lent, 2);
+    assert.deepEqual([display.width, display.height, display.scale], [64, 48, 1]);
+    assert.deepEqual(after.filter((e) => e.name === 'mode').map((e) => e.args.slice(1, 3)), [[64, 48]]);
+  });
+
+  it('converts wl_shm\'s pixels to a canvas\'s: B G R A to R G B A, premultiplied to straight, X to opaque, any stride', () => {
+    // Two rows of two pixels, a stride of 12 bytes, starting at an odd offset.
+    const src = new Uint8Array(1 + 24).subarray(1);
+    src.set([10, 20, 30, 255, 0, 0, 0, 0, 0, 0, 0, 0, 40, 40, 40, 128, 1, 2, 3, 7], 0);
+    const out = new Uint8ClampedArray(16);
+    convert(src, 2, 2, 12, 0, out);
+    // 40 at alpha 128 is 79.7 straight; 1, 2, 3 at alpha 7 are 36.4, 72.9, 109.3.
+    assert.deepEqual([...out], [30, 20, 10, 255, 0, 0, 0, 0, 79, 79, 79, 128, 109, 72, 36, 7]);
+    convert(src, 2, 2, 12, 1, out);
+    assert.deepEqual([...out.subarray(0, 8)], [30, 20, 10, 255, 0, 0, 0, 255]);
+    // The usual case: rows one after another, aligned.
+    const whole = solid(3, 2, [1, 2, 3, 0x80]);
+    const o = new Uint8ClampedArray(24);
+    convert(whole, 3, 2, 12, 1, o);
+    assert.deepEqual([...o.subarray(20)], [3, 2, 1, 255]);
   });
 });
 

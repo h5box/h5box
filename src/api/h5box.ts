@@ -10,7 +10,7 @@ import type { LazyFileSpec, MountInfo, MountSource, PortService, ProcessInfo, Se
 import type { BoxUsage, GroupLimits, LimitEvent, LimitHit } from '../kernel/limits.ts';
 import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
 import { BoxAudit } from './audit.ts';
-import { BoxDisplay } from './display.ts';
+import { BoxDisplay, type ScreenHost } from './display.ts';
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
@@ -507,7 +507,7 @@ export class H5Box {
   readonly id: string = Math.random().toString(36).slice(2, 10);
   /** What happened in the box, when it was booted with `audit` (docs/audit.md). */
   readonly audit: BoxAudit;
-  /** Windows of graphical programs, without a screen of its own yet (docs/display.md). */
+  /** Windows of graphical programs: headless, or shown on a page (docs/display.md). */
   readonly display: BoxDisplay;
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
@@ -535,15 +535,16 @@ export class H5Box {
   /**
    * `portals` serves portals where they are not on this page's origin (a box
    * in a frame); `starter` starts the boxes clone() makes; `audit`: the box
-   * keeps an audit record (BootOptions.audit).
+   * keeps an audit record (BootOptions.audit); `screens` shows its display on
+   * a page (none under Node).
    */
-  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter, audit = false) {
+  constructor(link: KernelLink, portals?: PortalHost, starter?: BoxStarter, audit = false, screens?: ScreenHost) {
     this.link = link;
     this.starter = starter ?? null;
     this.framed = portals !== undefined;
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
-    this.display = new BoxDisplay(link, () => this.env);
+    this.display = new BoxDisplay(link, () => this.env, screens);
     // --- host commands (begin) ---
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---
@@ -554,6 +555,7 @@ export class H5Box {
       this.waiters.clear();
       this.shares?.close(); // relay
       this.hostCommands.close();
+      this.display.remove();
       for (const end of this.served) end();
     });
   }
@@ -1324,6 +1326,7 @@ export class H5Box {
   shutdown(): Promise<void> {
     this.shares?.close(); // relay
     this.hostCommands.close();
+    this.display.remove();
     // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
     return this.link.close(this.volumes.size > 0).finally(() => {
       for (const end of this.served) end();

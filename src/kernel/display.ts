@@ -3,7 +3,7 @@
 // gets of the kernel (DisplayHost): a socket of the host's in the box (net/unix-host.ts), the bytes of files where
 // the clients keep them (their shared mappings, mm.ts), and memfd files of its own (fs/memfd.ts).
 
-import type { ClientConnection, Display, DisplayHost, FileHandle } from '../display/index.ts';
+import type { ClientConnection, Display, DisplayHost, FileHandle, ScreenInit } from '../display/index.ts';
 import * as A from '../shared/abi.ts';
 import { E, KError } from '../shared/errno.ts';
 import type { File } from './fs/file.ts';
@@ -52,14 +52,27 @@ class KernelDisplayHost implements DisplayHost {
   }
 
   read(h: FileHandle, offset: number, length: number): Uint8Array | null {
+    const found = this.find(h, offset, length);
+    return found && found.bytes;
+  }
+
+  lend(h: FileHandle, offset: number, length: number): { bytes: Uint8Array; done(): void } | null {
+    const found = this.find(h, offset, length);
+    if (!found) return null;
+    // A view of a file's contents may be of a larger buffer, which a message would copy whole.
+    return found.mm ? { bytes: found.bytes, done: found.mm.hold() } : { bytes: found.bytes.slice(), done: () => {} };
+  }
+
+  /** The bytes as the client sees them: in the memory of a process that maps them writable and shared (`mm`), or the file's. */
+  private find(h: FileHandle, offset: number, length: number): { bytes: Uint8Array; mm?: Mm } | null {
     const inode = this.file(h).inode;
     if (!inode || offset < 0 || length < 0) return null;
     for (const m of Mm.sharedOf(inode)) {
-      if (m.writable && offset >= m.offset && offset + length <= m.offset + m.len) return new Uint8Array(m.memory.buffer, m.addr + offset - m.offset, length);
+      if (m.writable && offset >= m.offset && offset + length <= m.offset + m.len) return { bytes: new Uint8Array(m.memory.buffer, m.addr + offset - m.offset, length), mm: m.mm };
     }
     if (offset + length > inode.size) return null;
     try {
-      return inode.read(offset, length);
+      return { bytes: inode.read(offset, length) };
     } catch {
       // Contents not in memory (a file of an image not loaded yet): none to show.
       return null;
@@ -87,7 +100,7 @@ function kernelError(err: unknown): unknown {
   return typeof errno === 'number' && !(err instanceof KError) ? new KError(errno, (err as Error).message) : err;
 }
 
-/** KernelService.display(): `op` is enable, windows, screenshot, input or close (H5Box.display). */
+/** KernelService.display(): `op` is enable, windows, screenshot, input, close, attach or detach (H5Box.display). */
 export async function displayCall(k: Kernel, op: string, args: unknown[]): Promise<unknown> {
   try {
     let display = displays.get(k);
@@ -122,6 +135,11 @@ export async function displayCall(k: Kernel, op: string, args: unknown[]): Promi
       case 'close':
         d.close(args[0] as number);
         return undefined;
+      case 'attach':
+        return d.attach(args[0] as ScreenInit);
+      case 'detach':
+        d.detach();
+        return d.info();
       default:
         throw new KError(E.INVAL, `no display call ${op}`);
     }

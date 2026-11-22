@@ -3,3 +3,4 @@
 
 export { Display, DisplayError, type DisplayInfo, type DisplayOptions, type InputEvent, type WindowInfo } from './display.ts';
 export type { ClientConnection, DisplayHost, FileHandle } from './host.ts';
+export type { ScreenInit } from './screen.ts';

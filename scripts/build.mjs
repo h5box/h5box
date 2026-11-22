@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Builds h5box.
 //
-//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js),
+//   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js,
+//                        and screen.js + display.worker.js, which show the display on a page),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
 //                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
 //                        an origin of its own: everything that origin serves is in this directory)
@@ -45,8 +46,9 @@ const justBashPatch = {
 /** One library/app module plus the scripts it needs next to it: workers, portal service worker, frame page. */
 function targets(outdir, entry) {
   return [
-    // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back.
-    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts' }, outdir, format: 'esm' },
+    // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back;
+    // screen.js: the page's side of the display (src/display/page.ts), which box.display.attach() loads.
+    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts' }, outdir, format: 'esm' },
     {
       ...common,
       entryPoints: {
@@ -56,6 +58,8 @@ function targets(outdir, entry) {
         // Next to portal.sw.js, which portal documents load it from when asked for a picture (not in every document).
         'portal.capture': 'src/portal/capture-draw.ts',
         frame: 'src/frame/frame.ts',
+        // The display's painter (src/display/painter.ts), which screen.js starts.
+        'display.worker': 'src/display/painter.ts',
       },
       outdir,
       format: 'iife',
