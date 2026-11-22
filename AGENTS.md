@@ -59,8 +59,8 @@ h5box/
 │   │                 hostcmd（宿主命令的页面一侧）、isolation（共享内存自查）、audit（box.audit）
 │   ├── agent/        给外部 agent 的工具（子项目，有 AGENTS.md）：会话、文件工具、适配、MCP → dist/agent.js
 │   │   └── remote/   远程通道：协议、页面一侧 serve、服务器一侧 client、传输
-│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、持久化、上限与计量、快照、审计
-│   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts（例外：persist.ts 的 IndexedDB 默认存储）
+│   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
+│   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
 │   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
 │   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits 与 acct、sigpoll、webcodecs、dl（装过的库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
@@ -128,7 +128,7 @@ flowchart TB
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配"]
     prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
-    idb[("IndexedDB：与镜像的差异")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
+    idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
     disp["显示 display.js（启用时载入内核 Worker）：Wayland 子集、合成、截图、输入；接到页面时由显示 Worker 画"]
   end
   srv --> model
@@ -185,7 +185,7 @@ flowchart TB
 ## 项目约束
 - 源码以 `.ts` 扩展名互相导入，由 Node 类型擦除直接运行；产物默认 minify，盒内可见的名字不得取自类名或函数名。
   错误类在各包里各有一份：判断用 `isH5BoxError`、`isToolError`，不用 instanceof。
-- 内核的宿主差异经 `platform.ts` 注入（Node 另换 `KernelService.createPersistStore`）；包装或转发对象时用展开保留未知成员。
+- 内核的宿主差异经 `platform.ts` 注入；包装或转发对象时用展开保留未知成员。
 - 新增系统调用四处同步：`kcalls.ts` 编号、`kernel/sys/*` 实现、`wali/syscalls.ts` 适配、测试；并行开发时号段先分好再用（已用 124–126、
   140–142、150–178、180–184、190–196、215、230–231、240–241，余 197–199）；通道头第 15 字 `CH_CANCEL`。
 - 进程之间不共享内存：跨进程的状态放进内核，做不到的明确失败（`ENODEV`）；三个 SQLite 共用 `tools/toolchain/sqlite-noshm.c`。
@@ -221,9 +221,9 @@ flowchart TB
   `stale`、`doubted`、`RECHECK_MS`。句柄是谁的只用 `browserHandle()` 判；页面代做的目录登记在 `served`。文件的样子只经
   `ExtFs.saw()` 记；目录报“新增”即作废读过的子树，自建的靠 `made` 消一次。重叠的挂载成组（`shared/dir-overlap.ts`）：号只由
   `DirGroup` 给，改动入口把动过的路径交给 `change()` 才告知别的挂载。写要授予：能不能改只问 `ungranted()`，收回走 `Limits.revoke`。
-- 快照：易失文件只经 `persist.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
+- 快照：易失文件只经 `snapshot.ts` 的 `isVolatile` 判断。宿主命令：改 `/dev/hostcmd` 的记录要同时改 `toolbox.c`。
 - 镜像只写版本 3（块表 `[长度, SHA-256]`，CRC 只为读旧版），改格式时 `tools/mkimage.mjs` 与 `encodeImage` 同改；嵌入方给的摘要
-  是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里；持久化只放回树里的记录（`treeOf`）。
+  是唯一的信任根、不存 box 的源上；启动时读这个源上存储的东西列在 architecture.md 的表里。
 - 资源上限的检查只放在增长入口（`Mm.limit`、`limits.startTask`、`MemFs.charge`/`chargeNode`），计量只读通道状态字、不进系统调用路径。
 - 审计只挂 null 判断的字段（`k.audit` 等），不加 kcall、不进分发；内核事件只经 `Audit` 与 `mark()`。
   exec、exit 只在内核的 `setImage`、`exitHooks` 记，宿主命令靠桩关描述符中止：都与 Worker 是否复用无关，别挪进 Worker。
@@ -240,7 +240,7 @@ flowchart TB
 - 11-21 用户决定：00:17 Python 的原生包预装进镜像、由嵌入方按清单挑（不发索引、不改 pip 配置）；08:43 lxml 写 GBK 不做，
   pip 能装的纯 Python 包不进程序包；19:25 下一个带程序包的版本起，源码附件不放宽松许可组件的源码（清单照旧给地址与 sha256）。
 - 11-22 04:40 用户决定（存储）：做 box 自己的持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；
-  同一个卷的第二个 box 拒绝（`EBUSY`）、不给只读视图。11-22 15:00：`persist` 放弃，直接用卷，不留兼容代码。
+  同一个卷的第二个 box 拒绝（`EBUSY`）、不给只读视图。
 - 11-22 07:11 用户决定（图形界面，暂定、未排期）：GLES → WebGL 与 webgpu.h → WebGPU 两条桥都做，看重性能与体积；
   `docs/gui.md` 的七项取舍都按建议（先无头显示与截图注入、Wayland 为主线、带默认外壳、轻量工具包为主）。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。

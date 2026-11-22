@@ -100,7 +100,7 @@ npm run regress:docker -- full               # 有 Docker 的机器：备好树�
 | page is cross-origin isolated and boots | 是 | 其余步骤的前提 |
 | the process worker script is downloaded once per boot | 是（新改） | 对任何子集都成立：自己起 box 的步骤从 `requested` 里去掉了它们的下载，这一步核对的正是这件事（漏掉过一次，见 f9c168d） |
 | no errors were logged to the browser console | 是 | 对任何子集都成立 |
-| persistence: … survive a reload | 否 | 是持久化本身的用例，不核对别的步骤留下了什么；随 `run.mjs` 自己的步骤（第 1 片）跑 |
+| /root's volume: … survive a reload; the rest starts afresh | 否 | 是演示页 `/root` 的卷本身的用例，不核对别的步骤留下了什么；随 `run.mjs` 自己的步骤（第 1 片）跑 |
 | a reload boots from the cached image | 否 | 要 Portal 那一步在重载前读过的文件已经在缓存里，单挑别的步骤时不成立 |
 | boot option cacheWorkerScript: false | 否 | 是这个选项的用例，自成一体；放在下载次数那一步之后 |
 | ?shell=bash | 否 | bash 登录 shell 的用例 |
@@ -278,6 +278,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 6896b08（图形界面一期第 3 步之一：页面上的屏幕，`box.display.attach()`、显示 Worker、真实键鼠、整数倍的像素比、frame 模式；按改动，等于门槛的全部；整轮跑在 c7c6efb 上，合入的树比它多 `59-node-debugger` 一处测试的改正与文档） | 1 | 13：319/0 | 716：1125/1；复跑 555：1126/0 | 535：中途退出；改正后重跑 224：356/0 | 562：353/0 | 11：18/0（只跑 `89-display`、`90-display-page`、`56-lite`、`59-node-debugger`） | — | 749 | 集成：盒里 `vite build` 时 Rolldown 的 wasm 绑定 panic（下面清单里的已知偶发，这次在 `nodejs-frontend.test.ts`），单独复跑这一道通过，记一次。Chromium：这一批给 `59-node-debugger` 加的辅助函数定义在 `protocol()` 里面、外面一处调用得 `ReferenceError`，整片在这一步退出（测试自己写错，不是偶发）；改正后（6896b08）本机先跑这个步骤文件，再整道重跑 |
 | 14a819c（画面拷进进程内存的途中改用内存的持有计数 `Mm.hold()`，不再存取 `reusable`；按改动，等于门槛的全部；合入的树只比它多文档） | 1 | 11：176/0 | 725：1127/0 | 588：356/0 | 548：353/0 | — | — | 756 | 无 |
 | 48676af（持久卷第 4 步：目录挂载的 `local` 子目录落在卷里（`localVolume`）、规则的 `!` 排除、被遮住的目录让上级目录的删除与移动如实失败、卸载时退还 `local` 占的额度；按改动，等于门槛的全部；第一轮跑在 a83d163 上，合入的树比它多两处测试的改正与文档） | 1 | 14：425/0 | 715：1128/0 | 第一轮 801：356/1；改正后整轮 587：357/0 | 第一轮 575：353/1；改正后整轮 576：354/0 | 49：29/0（只跑 `76-localdir`、`77-volumes`，在 a83d163 上） | — | 747（第一轮 817） | 第一轮两处，都不在偶发清单上，按新问题查：`59-node-debugger` 的调用挂在已经消失的目标上（修在测试上）；Firefox 里 frame 模式的页面重新载入不前进（那一步改成关掉再开，登记为没查清）；见下文 |
+| 052eb08（持久卷第 5 步：去掉旧的逐文件持久化（`boot()` 的 `storageKey`、`persist`，`box.enablePersistence()`，`src/kernel/persist.ts`），演示页的 `/root` 改挂一个卷；按改动，删掉的文件让各道都跑全；合入的树只比它多文档） | 1 | 35：722/0 | 689：1123/0 | 551：357/0 | 526：354/0 | — | — | 744 | 无 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
