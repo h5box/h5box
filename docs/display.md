@@ -1,10 +1,10 @@
-# 显示：box 里的图形程序（无头）
+# 显示：box 里的图形程序
 
-> 状态：图形界面一期第 1、2 步（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是 TypeScript
-> 写的、跑在内核的 Worker 里（Node 下在宿主进程里）；**没有页面上的画面**：嵌入方列窗口、取 PNG、注入键鼠。页面里的窗口
-> 与外壳是第 3 步。只认 `wl_shm`（软件绘制）的客户端，GL/WebGPU 是二、三期。第 2 步：键盘做全（XKB 键表、修饰键、
-> `repeat_info`），真实的客户端库连得上：libwayland-client 写的 C 程序与 SDL3（Wayland 驱动、软件渲染、libxkbcommon），
-> 见“真实的客户端”。
+> 状态：图形界面一期第 1、2 步与第 3 步之一（[gui.md](gui.md)“一期的分步”），2026-11-22。box 里讲 Wayland 的一个子集，合成器是
+> TypeScript 写的、跑在内核的 Worker 里（Node 下在宿主进程里）；无头时嵌入方列窗口、取 PNG、注入键鼠。只认 `wl_shm`（软件绘制）的
+> 客户端，GL/WebGPU 是二、三期。第 2 步：键盘做全（XKB 键表、修饰键、`repeat_info`），真实的客户端库连得上：libwayland-client 写的
+> C 程序与 SDL3（Wayland 驱动、软件渲染、libxkbcommon），见“真实的客户端”。第 3 步之一：**接到页面上**（`attach`），每个窗口一块
+> canvas，人用键鼠操作，见“页面上的屏幕”；窗口外壳（框、任务栏、拖动缩放）、剪贴板、弹出菜单、子表面、光标形状、分数缩放是后面的步骤。
 
 ## 用法
 
@@ -26,9 +26,13 @@ await box.display.input([
   { type: 'key', key: 'KeyA', pressed: false },
 ]);
 await box.display.close(1);                          // 请程序关窗（xdg_toplevel.close）
+
+await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，键鼠进窗口
+await box.display.detach();                                   // 取下来，回到无头
 ```
 
-签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`）：
+签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`；
+`AttachOptions` 只从 `h5box`）：
 
 | 方法 | 说明 |
 | --- | --- |
@@ -37,29 +41,114 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
 | `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`） |
 | `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
+| `attach(container, { scale? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 是 1–4 的整数，不给就按 `devicePixelRatio` 取整并跟着变。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
-- 没 `enable()` 时其余四个都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
-- 精简 box（`fallback: 'lite'`）的 `box.display` 每个方法都以 `EOPNOTSUPP`（Linux 上与 `ENOTSUP` 同值）拒绝。
-- 页面模式、frame 模式、Node（`bootH5Box`）三处用法相同；frame 模式下合成器在 frame 源上的内核 Worker 里，PNG 经 MessagePort 回到嵌入页。
+- 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
+- 精简 box（`fallback: 'lite'`）的 `box.display` 每个方法都以 `EOPNOTSUPP`（Linux 上与 `ENOTSUP` 同值）拒绝；Node（`bootH5Box`）没有页面，
+  `attach`、`detach` 也是 `EOPNOTSUPP`（与“这个环境做不了”的惯例一样），其余照常。
+- 页面模式、frame 模式、Node 三处的无头用法相同；frame 模式下合成器在 frame 源上的内核 Worker 里，PNG 经 MessagePort 回到嵌入页，
+  接到页面上时屏幕在 frame 的文档里（见“页面上的屏幕”）。
 - `box.env` 只影响此后由嵌入方起的进程；已经在跑的 shell 要自己 `export`（与 Linux 上后起的会话一样）。
 
 ## 语义
 
 - **坐标**：输出是 `width × height` 像素；缩放为 n 时，客户看到的尺寸与位置以 n 像素为一个单位（`wl_output.scale`），
-  客户用 `wl_surface.set_buffer_scale(n)` 交 n 倍的缓冲就是一一对应，不交就按最近邻放大。嵌入方给的、拿到的一律是输出的像素。
+  客户用 `wl_surface.set_buffer_scale(n)` 交 n 倍的缓冲就是一一对应，不交就按最近邻放大（页面上由浏览器放大）。嵌入方给的、拿到的一律是
+  输出的像素。接到页面上时一个单位是一个 CSS 像素，输出是容器的大小乘缩放。
 - **摆放与层叠**：新窗口按映射的次序叠在最上面，位置是左上角起每个错开 32 个单位（8 个一轮）；点击只给键盘焦点、不把窗口提到最上
   （外壳那一步再定）。新映射的窗口得到键盘焦点；有焦点的窗口没了，焦点给最上面的那个。
 - **configure**：给的尺寸总是 0×0（客户自己定），状态里有没有 `activated` 随键盘焦点变，焦点一变就重发。客户应答（`ack_configure`）
   之前附上缓冲是协议错误（`xdg_surface.error.unconfigured_buffer`），与规范一致。
 - **缓冲**：`commit` 时不拷贝也不合成，只记下这个表面现在显示哪块缓冲；要截图时才从客户自己的内存里读（见“内核里的部分”）。
-  表面换成另一块缓冲时发 `wl_buffer.release`；客户销毁了正在显示的缓冲，就先留一份它的像素。读不到（客户把文件截短了、
+  接到页面上时，有新内容的 `commit`（新 `attach` 或有 `damage`）还把这块缓冲交给页面画一遍。表面换成另一块缓冲时发 `wl_buffer.release`
+  （页面还在画它时，等画完）；客户销毁了正在显示的缓冲，就先留一份它的像素。读不到（客户把文件截短了、
   映射没了且文件里没有）就按 `wl_shm.error.invalid_fd`（“error accessing SHM buffer”）断开那个客户，同 libwayland。
-- **帧回调**：没有人在看，所以每秒只发 `frameRate` 次：每个节拍把所有挂着的 `wl_surface.frame` 一起回答，没有挂着的就不设定时器。
-  盒里的动画因此每秒只画 10 帧，不空转。`wl_display.sync` 立即回答。
-- **输入**：与第 3 步页面里的真实输入走同一个函数：指针落在最上面的、包含该点的表面上，换表面时发 `leave`/`enter`，同一表面内发
-  `motion`，每组事件后跟 `wl_pointer.frame`；按下按钮还会把键盘焦点给那个窗口。滚轮发 `axis_source(wheel)`、`axis_discrete`（格数）
+- **帧回调**：无头时没有人在看，所以每秒只发 `frameRate` 次：每个节拍把所有挂着的 `wl_surface.frame` 一起回答，没有挂着的就不设定时器。
+  盒里的动画因此每秒只画 10 帧，不空转。接到页面上、页面可见时跟页面的帧（见“页面上的屏幕”）。`wl_display.sync` 立即回答。
+- **输入**：与页面上的真实输入走同一个函数：指针落在最上面的、包含该点的表面上，换表面时发 `leave`/`enter`，同一表面内发
+  `motion`，每组事件后跟 `wl_pointer.frame`；按下按钮还会把键盘焦点给那个窗口。按钮按着时指针留在按下的那个表面上（隐式抓取，同
+  Weston）：移出它也照发 `motion`（坐标可以在表面外、为负），全部松开后才按指针所在重新算 `leave`/`enter`。按钮与键一样成对：已按下的
+  再按下、没按下的松开都不发事件。滚轮发 `axis_source(wheel)`、`axis_discrete`（格数）
   与 `axis`（一格 10，同 Weston）。键盘事件给有焦点的窗口，见下面的“键盘”。
 - **关窗**：`close()` 只是请求，程序可以不理（例如弹“未保存”）；程序退出或断开时它的窗口、对象、文件一并清掉。
+
+## 页面上的屏幕
+
+`box.display.attach(container)` 把显示接到页面上（第 3 步之一）。与 gui.md 原方案不同的地方及其依据见 [gui.md](gui.md)
+“第 3 步与上文不同的地方”。
+
+**谁在哪里**：
+
+- 合成器（协议、窗口、焦点、帧回调、输入、截图）不动，仍在内核的线程，与无头同一份代码、同一处。
+- 页面（frame 模式下是 frame 的文档）在第一次 `attach` 时载入 `screen.js`（`src/display/page.ts`），建一个显示 Worker
+  （`display.worker.js`，`src/display/painter.ts`，下称画师），两条 MessagePort 连到合成器（`src/display/screen.ts`）：页面一侧收窗口的
+  位置，发输入、输出的大小与缩放、页面是否可见；画师收要画的缓冲，发“画完了”与页面的帧。
+- 每个映射着的顶层窗口一块 `<canvas>`：绝对定位在窗口表面的左上角，CSS 大小是表面的单位数，叠放按窗口的次序；
+  `transferControlToOffscreen` 交给画师，用 2D 上下文画，由浏览器合成。窗口没了，canvas 也拿走。
+- 像素：有新内容的 commit，合成器向内核要那块缓冲在客户内存里的视图（`DisplayHost.lend`：SharedArrayBuffer 上的 `Uint8Array`，
+  postMessage 共享它而不拷贝），画师读一遍，转成 RGBA（BGRA → RGBA、预乘 → 直通、X → 不透明；`src/display/pixels.ts`）放进一块
+  ImageData，`putImageData` 进 canvas，然后说画完。合成器等画完才可能发 `release`（这块已被别的缓冲取代时），所以客户两块缓冲轮换时
+  不会在画师读的时候改它。整块上传，不按 damage（量过，够用，见“数字”）。画师读的时候客户可能已经退出：那个进程的内存在画完之前不回
+  内存池给别的进程（`Mm.hold`）；取下来时还没画完的，那块内存就不再回池子（等垃圾回收）。
+- Firefox 155 偶尔读不出这条带共享内存的消息（画师那边是 `messageerror`）：工作站上跑过这一步的 15 轮里 5 轮，都是取下来再接上之后
+  新画师收到的第一条，多在整轮回归时。画师把它告诉合成器，合成器把还没画完的绘制再发一遍，这回像素拷一份交过去（不共享），这个页面此后都发拷贝：
+  每帧在内核线程上多拷一次（1280×800 约 0.3–0.8 ms），换得不丢帧。画师在 `self.h5boxPainter` 记收到与读不出的消息数。
+- 画师从不阻塞（阻塞的 Worker 在 Chromium、WebKit 里出不了帧，gui.md 2.1）。
+
+**输出与缩放**：
+
+- 输出 = 容器里那个铺满的元素的 CSS 大小（向下取整，至少 1，至多 8192 ÷ 缩放）× 缩放；缩放 = `devicePixelRatio` 四舍五入、限在 1–4，
+  或 `attach` 给的 `scale`。ResizeObserver 与 `matchMedia('(resolution: …dppx)')` 看到变化就发新的输出，合成器对每个 `wl_output` 重发
+  `geometry`、`mode`、`scale`、`done`。窗口的位置按单位记，不随之移动。
+- `enable()` 给的宽高与缩放是无头的输出：接上之后不起作用，取下来时回到它们。`windows()`、`screenshot()`、`input()` 的坐标照旧是输出
+  的像素（CSS 像素 × 缩放）。接上时 `wl_output.mode` 的刷新率报 60 Hz（名义值：页面的帧率由浏览器定），`geometry` 的型号是 `page`。
+- 高分屏：客户交 `buffer_scale` 等于输出缩放的缓冲时，canvas 的后备大小是缓冲的像素、CSS 大小是单位数，`devicePixelRatio` 为整数时
+  一个缓冲像素就是一个设备像素（浏览器步骤在 DPR 2 下核对象限交界处没有过渡色）。不交高倍缓冲的程序（SDL 不带
+  `SDL_WINDOW_HIGH_PIXEL_DENSITY` 的窗口，示例就是）由浏览器放大，会糊。分数的 `devicePixelRatio`（1.25、1.5）取整之后由浏览器缩放，
+  不是逐像素的，分数缩放的协议（`wp_fractional_scale_v1`）不做；容器自己落在非整数的设备像素上时浏览器也会重采样。
+
+**帧节奏**：接上且页面可见时，有挂着的帧回调就请画师在下一个 requestAnimationFrame 说一声，合成器那时一起回答；没有挂着的就不请。页面
+隐藏（`visibilitychange`）时改回 `frameRate` 的定时器（降频，盒里的程序照常往前走），再可见时回到页面的帧。commit 才上传，没有新内容的
+commit 不上传。
+
+**输入**（容器里那个元素的事件，进与 `box.display.input()` 同一个函数）：
+
+- 指针：Pointer Events，只认主指针（鼠标、笔、第一根手指；触摸当单指指针，元素 `touch-action: none`）。按下时 `setPointerCapture`，拖出
+  容器也照常送到按下的那个窗口（合成器的隐式抓取）；按下时元素取得焦点（`tabIndex = 0`），点中窗口照常给它键盘焦点。按钮：左、中、右、
+  后退、前进，按着一个再按另一个（`pointermove` 带的 chord）也认。位置没变不重发 `pointer`。
+- 滚轮：`preventDefault`（不滚页面）；按 `deltaMode` 折成格：像素 100 一格（Chromium 一格的量）、行 3 一格（Firefox）、页 1 一格，不满一格
+  的攒着。触摸板的小量因此攒满一格才发，没有平滑滚动（以后用 `axis_source(finger)` 与不带 `axis_discrete` 的 `axis`）。
+- 键盘：`KeyboardEvent.code` 在键表里（keys.ts）的 `keydown`、`keyup` 才发，`repeat` 的不发（重复由客户做），输入法组字中
+  （`isComposing`）的不发；发了的都 `preventDefault`，所以元素有焦点时 Tab、退格、空格、方向键、F1–F12、Ctrl+字母（Ctrl+S、Ctrl+F、
+  Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
+  Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
+  Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
+  全屏时的 Keyboard Lock（`navigator.keyboard.lock()`，Chromium）能拿到一部分，没做。
+- 右键的 `contextmenu` 被拦下（右键给程序）。
+- 元素失焦（点了页面别处、切到别的窗口或标签页）时，这个元素按下而没松开的键与按钮都松开，修饰键也是；Caps Lock 等的锁定状态不动。
+- 嵌入方 `box.display.input()` 照旧可用；与真实输入交错时由嵌入方保证成对。
+
+**frame 模式**（gui.md 取舍 4：屏幕在 frame 的文档里）：
+
+- 嵌入方 `attach(container)`：把 frame 的 iframe 移进 `container` 并显示（`display: block`、宽高 100%、无边框）；frame 的文档载入
+  `screen.js`，建画师（与 frame 的其他 Worker 一样从 blob: 起），在自己的 `<body>` 里铺满。嵌入方的调用与不用 frame 时一样；`detach()`
+  让 iframe 重新隐藏，它留在容器里。
+- iframe 在 DOM 里一移动就重新载入（box 就没了），只有 `Element.moveBefore()` 保得住：Chromium 153、Firefox 155 有，实测移动后 frame 的
+  文档与它的 Worker 都还在；WebKit 26.6（Playwright 的 Linux 构建）没有。所以没有 `moveBefore` 的浏览器里，iframe 已在容器里（boot 时
+  给 `frame: { url, parent }`，`parent` 是容器或它里面的元素）才能 `attach`，否则 `EOPNOTSUPP`，消息里说怎么办。
+- canvas 只在 frame 的文档里建（Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档，gui.md），画面不出 frame。
+- 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，没有指针锁与全屏）与 `allow`（只有
+  `cross-origin-isolated`，没有剪贴板等权限）不变；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
+  frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）不用改：`screen.js`
+  走 `script-src 'self'`，画师走 `worker-src blob:`。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
+  自己；要防的是别的站点嵌入 frame.html（它会在 frame 的源上起自己的 box，碰到这个源的存储）与别的站点嵌入嵌入页：前者由部署方给
+  frame.html 加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`（项目的静态服务器没加），后者是嵌入页自己的 `frame-ancestors`
+  或 `X-Frame-Options`。窗口里的像素是盒里程序画的，可以仿任何界面（假的登录框）：嵌入方宜让人看得出这是 box 里的画面。
+
+**限制**：没有窗口外壳（窗口不能拖动、缩放，新窗口按错开的位置摆，可以有一部分在容器外被裁掉），没有光标形状（页面的默认光标；客户的
+`set_cursor` 只记角色），没有剪贴板、弹出菜单、子表面（同无头，见“支持的协议”）。`screenshot()` 仍由合成器在内核的线程上从客户内存合成、
+编码，不从 canvas 取。
 
 ## 键盘
 
@@ -86,10 +175,10 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 | 全局 | 版本 | 做了什么 |
 | --- | --- | --- |
 | `wl_compositor` | 4 | `create_surface`、`create_region` |
-| `wl_surface` | 4 | `attach`、`commit`、`frame`、`set_buffer_scale`（< 1 是 `invalid_scale`）；`damage`、`damage_buffer` 接受（截图总是读整块缓冲） |
+| `wl_surface` | 4 | `attach`、`commit`、`frame`、`set_buffer_scale`（< 1 是 `invalid_scale`）；`damage`、`damage_buffer` 在页面上表示有新内容（整块上传），截图总是读整块缓冲 |
 | `wl_shm`、`wl_shm_pool`、`wl_buffer` | 1 | ARGB8888（预乘透明度）与 XRGB8888；池子可以变大、不能变小（`invalid_stride`） |
 | `wl_seat`、`wl_pointer`、`wl_keyboard` | 5 | 指针与键盘（能力 3）；`set_cursor` 记下光标的角色，不画光标；键盘：XKB 键表、`modifiers`、`repeat_info`（见“键盘”） |
-| `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz）、`scale`、`done`；映射时对窗口的表面发 `enter` |
+| `wl_output` | 3 | `geometry`（按 96 DPI 算毫米）、`mode`（刷新率 = `frameRate` × 1000 mHz，页面上 60 Hz）、`scale`、`done`，输出变了（接上、取下、容器或缩放变了）重发一遍；映射时对窗口的表面发 `enter` |
 | `xdg_wm_base`、`xdg_surface`、`xdg_toplevel` | 1 | configure 往返、`set_title`、`set_app_id`、`set_window_geometry`、`close` 事件 |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_input_region`（点中与否按整个表面）、`set_buffer_transform`
@@ -163,10 +252,14 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 - **按文件找共享映射**（`Mm.sharedOf`，在冲突检查已有的 `sharers` 记录上）：哪些活着的进程以 `MAP_SHARED` 映射着某个文件、
   在什么地址。`wl_shm` 的像素在客户自己的线性内存里（进程之间不共享内存，[architecture.md](architecture.md)“进程之间”），
   所以截图时直接从那个进程的内存读缓冲的那一段；没有可写的映射盖住它时退回读文件内容（客户退出或 `munmap` 时已写回）。
+- **借给别的线程读**（`DisplayHost.lend` 与 `Mm.hold`，第 3 步）：同一段字节交给页面的画师读，是那个进程内存上的视图；读完
+  （`done()`）之前那块内存不回内存池（`retireMemory` 看 `Mm.held`），进程这期间退出也不会把它给下一个进程。读文件内容时给一份拷贝。
 
 **按需载入**：显示模块编成单独的 `display.js`（IIFE，挂到 `self.h5boxDisplay`），放在 `process.worker.js` 旁边；内核在第一次
 `enable()` 时经 `Platform.loadDisplay` 载入它：浏览器里是内核 Worker 的 `importScripts`（frame 模式下也从 frame 的源上取，CSP 的
-`script-src 'self'` 允许），Node 下是动态 `import()`。三个核心脚本里只有上面的内核能力、加载这一层和 `box.display` 的 API。
+`script-src 'self'` 允许），Node 下是动态 `import()`。三个核心脚本里只有上面的内核能力、加载这一层和 `box.display` 的 API。接到页面上的部分也按需：第一次 `attach()` 时页面（或 frame 的
+文档）动态 `import()` 与 `h5box.js` 放在一起的 `screen.js`（ESM，frame 模式下从 frame 的源上取），它再起 `display.worker.js`（页面模式从
+URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模式下载后从 blob: 起）。
 
 ## 上限与安全
 
@@ -215,6 +308,17 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 - 浏览器 `tests/e2e/steps/89-display.mjs`：演示页里自起的 box 与 frame 模式的 box 各一次，同一个 Python 客户端；PNG 在页面里用
   `createImageBitmap` 解码、从 2D 的 OffscreenCanvas 读回，核对大小与像素，再做输入的往返与关窗；有 `sdl3-demo` 时再起它，核对它的
   帧、一次点击与 Shift+A 的文本往返、关窗。
+- 页面上的屏幕（第 3 步）：单元测试里一个假的“页面”拿两条 MessageChannel 接上合成器：布局与绘制（像素就是客户的缓冲）、画完才放回被
+  取代的缓冲、没有新内容的 commit 不画、同样的布局不重发、接着时截图是页面的输出、帧回调等页面的帧、隐藏时回到定时器、页面的输入与
+  输出（越界的不收）、取下来回到无头而没画完的那块内存不放、已接着时 `EBUSY`；像素转换（预乘、X、步长与不对齐）；隐式抓取与成对的按钮。
+  集成测试核对 Node 下 `attach`、`detach` 是 `EOPNOTSUPP`。浏览器 `tests/e2e/steps/90-display-page.mjs`（空的嵌入页，自己的浏览器
+  上下文）：`enable()` 之前 `ENODEV` 且容器里不留东西，接上后 `wl-client` 与 `sdl3-demo` 的窗口在页面的截屏里（读像素核对象限），
+  Playwright 的真实鼠标、键盘与触摸到达客户（点击、按键、拖出容器时仍归按下的窗口、滚轮一格、手指轻点成一次点击、SDL 的 Shift+A
+  成文本），改容器大小后
+  `screenshot()` 是新的大小，取下来后容器空了、输出回到 1280×800；frame 模式同样（没有 `moveBefore` 的浏览器先核对 `EOPNOTSUPP`，再用
+  `frame.parent`；Playwright 的 Firefox 不往跨源 iframe 里送鼠标与键盘事件，那里只核对画面）；DPR 2 下 `--scale 2` 的缓冲逐像素（Playwright
+  的 Firefox 的 `deviceScaleFactor` 不改 `devicePixelRatio`，那里跳过）；Python 客户 `--frames 120 --redraw` 整帧重画 1280×800，打印各段用时与接上后的
+  首帧（见“数字”）。
 
 ## 数字
 
@@ -252,12 +356,45 @@ await box.display.close(1);                          // 请程序关窗（xdg_to
 
 `89-display.mjs` 每次打印这几个数（回归的日志里有）。
 
+**第 3 步（页面上的屏幕）的体积**（同上的口径；之前是 c5fe0bd）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js` | 86 390 / 31 877 | 89 136 / 32 731 | +2 746 / +854（`attach`、`detach`，页面与 frame 两种的接法） |
+| `kernel.worker.js` | 454 560 / 155 983 | 454 948 / 156 120 | +388 / +137（`lend`、`Mm.hold`、两个调用） |
+| `process.worker.js` | 90 481 / 33 099 | 90 481 / 33 099 | 0 |
+| `display.js`（按需） | 30 157 / 11 809 | 33 960 / 13 004 | +3 803 / +1 195（接到页面、隐式抓取） |
+| `screen.js`（新，按需） | — | 6 275 / 2 838 | |
+| `display.worker.js`（新，按需） | — | 2 179 / 1 096 | |
+| `frame.js` | 14 021 / 6 096 | 14 873 / 6 417 | +852 / +321 |
+| `lite.js` | 23 437 / 9 160 | 24 061 / 9 344 | +624 / +184（`BoxDisplay` 多了两个方法） |
+
+**第 3 步的用时**。`sdl3-demo` 只在显示与改尺寸时画（失去、得到焦点与点击都不重画，Node 里核对过），出不了连续的帧；全速用 Python
+客户（`display-cases.ts` 的 `--frames 120 --redraw`：每帧 attach 同一块 1280×800 的缓冲、整块 damage，等帧回调再来）量，帧与帧之间由页面的
+rAF 定节奏。各段是显示 Worker 记下的最近 60 帧的中位数（`self.h5boxFrames`），`90-display-page.mjs` 打印：
+
+| 项（工作站，回归时各道同时跑；Chromium、Firefox 五轮，WebKit 三轮） | Chromium 153 | Firefox 155 | WebKit 26.6 |
+| --- | --: | --: | --: |
+| 120 帧 1280×800 的整帧重画，帧率 | 58–60 | 58–60 | 64 |
+| 合成器发出绘制 → 显示 Worker 收到 | 0.09–0.10 ms | 0.16–0.26 ms | 0.36–0.46 ms |
+| 转换（BGRA → RGBA） | 1.2–1.5 ms | 0.94–1.26 ms | 0.82–0.86 ms |
+| 放进 canvas（`putImageData`） | 0.35–0.48 ms | 0.26–0.48 ms | 0.44–0.48 ms |
+| 放进之后到页面的下一帧（上屏） | 13.8–14.2 ms | 10.6–14.6 ms | 12.1–12.4 ms |
+| `attach()` 返回（窗口已在） | 7–27 ms | 12–28 ms | 5–8 ms |
+| 接上后第一帧画完（从调用起） | 14–35 ms | 18–61 ms | 31–36 ms（第一帧放进 canvas 9–13 ms） |
+
+本机（4 核）Chromium 153：转换 1.96–2.21 ms、放进 0.41–0.55 ms、到下一帧 12.6–14.1 ms，`attach()` 9–24 ms、第一帧 21–32 ms。
+“上屏”是 rAF 回调的时刻：客户在帧回调之后立刻提交，所以画好之后要等到下一帧，commit 到出现在屏幕上大约一帧（16.7 ms）。
+
+内核线程与显示 Worker 各占多少：内核线程上合成器每帧约 4–6 µs（四条请求），接着页面时再加约 5–8 µs 发出绘制（Node 里 2000 帧一批量的，
+本机）；显示 Worker 每帧 1.1–1.9 ms（转换加放进，上表）。浏览器在每帧把 canvas 合成到页面上的开销没有量（不在这两个线程上）。
+
 ## 以后
 
 - 第 2 步剩下的：foot（还要 pixman、fcft 与它的 fontconfig、freetype、可选的 harfbuzz、utf8proc，以及字体）与 LVGL 的示例。别的
   布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加。
-- 第 3 步：显示模块搬进页面建的 Worker（窄接口换成消息），每个表面一块 canvas、DOM 外壳、真实的键鼠与剪贴板；那时 commit 才上传
-  损伤区域，截图改从 canvas 取。
+- 第 3 步余下的：DOM 外壳（窗口框、任务栏、拖动缩放、点击提到最上）、剪贴板；光标形状、弹出菜单、子表面、分数缩放在第 4 步。
+  截图在接着时可以改由画师从 canvas 合成，省下内核线程上的合成与编码；触摸板的平滑滚动。
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。

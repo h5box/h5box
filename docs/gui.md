@@ -1,7 +1,8 @@
 # 图形界面与两条图形 API 的桥：调研与建议
 
 > 状态：调研（2026-11-21）；文中的取舍已由用户暂定按建议（2026-11-22）；一期第 1 步（内核底座与无头显示）已做，第 2 步
-> （真实客户端）做了键盘、libwayland-client 与 SDL3，见 [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> （真实客户端）做了键盘、libwayland-client 与 SDL3，第 3 步做了页面上的屏幕（布局与原方案不同，见“第 3 步与上文不同的地方”），见
+> [display.md](display.md)与下面的“一期的分步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -80,7 +81,7 @@
 | --- | --- | --- |
 | 1 内核底座与无头显示 | `memfd_create` 与封印、宿主一侧的 AF_UNIX 监听端点、按文件找共享映射读客户内存；`src/display/` 的线协议、对象表与无头合成（只有 `wl_shm`，按需出 PNG）；`box.display` 的 `enable`、`windows`、`screenshot`、`input`、`close`；`display.js` 按需载入 | 已做（2026-11-22，[display.md](display.md)） |
 | 2 真实客户端 | libwayland-client、xkb 键表，编出 foot、SDL3 软件渲染的示例、LVGL 示例，补它们撞到的内核缺口 | 部分已做（2026-11-22，[display.md](display.md)“键盘”“真实的客户端”）：XKB 键表、修饰键、`repeat_info`；libwayland-client 1.24.0（不用 libffi）、libxkbcommon 1.13.2、SDL3 3.4.20 用项目的工具链编成静态库（`build-wayland.sh`），一个 libwayland 的 C 测试程序与一个 SDL3 软件渲染的示例进了回归；没撞到内核缺口。foot（依赖多：pixman、fcft 与 fontconfig、freetype 等）、LVGL 留到后面 |
-| 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 未开始 |
+| 3 页面里的显示 | 页面建的显示 Worker、每个表面一块 canvas、DOM 外壳（窗口框、任务栏）、键鼠与剪贴板、高分屏、frame 模式 | 部分已做（2026-11-22，[display.md](display.md)“页面上的屏幕”）：`box.display.attach`/`detach`，页面（frame 模式下是 frame 的文档）建的显示 Worker 把每个顶层窗口画进一块 canvas，键鼠、帧跟 rAF、整数倍的高分屏、frame 模式；DOM 外壳与剪贴板没做 |
 | 4 打磨 | 弹出菜单、子表面、光标形状、分数缩放等 | 未开始 |
 
 第 1 步与上文不同的地方：合成器先跑在内核的 Worker 里（Node 下在宿主进程里），只经一个窄接口（`src/display/host.ts`：连接上的
@@ -91,6 +92,26 @@
 `SDL_GetWindowSurface` 只能借 GL/Vulkan 的纹理），没有 GL 时报 “Window framebuffer support not available”；补了一个 `wl_shm` 的帧缓冲
 （`patches/sdl3-wayland-framebuffer.patch`，两块缓冲、每次更新拷一遍）。二期有了 GL 之后，SDL 默认改走纹理那条，这个补丁仍是没有 GL
 时的退路。libwayland 的 libffi 换成按参数个数直接调（wasm32 上消息的参数都是一个 i32），没有移植 libffi。
+
+第 3 步与上文不同的地方（先用最小原型量过，脚本不入库；三种浏览器在工作站的 Playwright 镜像里，同 2.3）：
+
+- **协议留在内核的线程，显示 Worker 只画与出节拍**。上文（第 6 节）让显示 Worker 拿着整个合成器、内核只转连接上的字节。量到的是：
+  两个 Worker 之间一次往返（MessageChannel，接收方空闲）在工作站上 Chromium 0.07 ms、Firefox 0.26 ms、WebKit 0.50 ms（本机 Chromium
+  0.20 ms），postMessage 一次的发送方开销约 5 µs；合成器在内核线程上的开销是每帧约 4–6 µs（attach、damage、frame、commit 四条，Node，
+  1280×800），接到页面上再加约 5–8 µs 发一次绘制（同样 Node 量）。搬过去之后内核每帧仍要转发客户写的那一块并收回答，与留下的协议
+  开销同一量级，省不下什么；每帧跨线程的次数两种布局一样（一次绘制、一次回答），而客户的每次往返（`wl_display.sync`、注册表；SDL3
+  从启动到第一帧有 3 次阻塞的往返）在搬过去的布局里都多一次跨线程。另外 `DisplayHost.read` 是同步的：显示 Worker 里要么由内核推送
+  每块映射的变化（还要处理映射没了、退回读文件内容这一条），要么改成异步、多一次往返。所以改为：合成器与无头时同一份代码、同一处
+  （内核的 Worker），页面建的显示 Worker 拿 canvas、读客户内存里的缓冲（内核借出那段视图，`DisplayHost.lend`，不再拷一遍）、跟
+  rAF 出节拍；内核里多的只是借出与“读完之前那块内存不回内存池”（`Mm.hold`）。Firefox 155 偶尔读不出这种带共享内存的消息
+  （`messageerror`），那时退回拷一份（display.md）。以后要把截图的合成与编码挪出内核线程，可以改由显示
+  Worker 从 canvas 合成。
+- **上传**：整块 `putImageData`，不按 damage。转换（BGRA → RGBA、预乘 → 直通）要用 Int32Array 的视图：WebKit 26.6 里 Uint32Array
+  读出的高位值是浮点，1280×800 一帧要 50–60 ms，Int32 是 0.9 ms（热身的前几帧到 10 ms）。量到 1280×800 一帧转换加放进 canvas：
+  Chromium 1.4 + 0.5 ms、Firefox 0.9 + 0.3 ms、WebKit 0.8 + 0.5 ms（工作站，各道同时跑），离 8 ms 很远。
+- **frame 模式**：iframe 在 DOM 里一移动就重新载入，box 就没了；`Element.moveBefore()` 保得住（Chromium 153、Firefox 155 实测文档与
+  Worker 都还在），WebKit 26.6 没有它，在那里只能 boot 时就把 iframe 放进容器（`frame.parent`）。另外 Playwright 的 Firefox 不往跨源的
+  iframe 里送鼠标与键盘事件（一个什么都没有的跨源页面也收不到），frame 模式的真实输入在 Firefox 上没测成；WebKit、Chromium 测了。
 
 ## 1. “操作系统 UI”的几种形态
 
@@ -369,7 +390,8 @@ Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展
 
 ## 6. 显示 Worker 与内核要补的
 
-- **显示 Worker**（页面建，按需载入）：Wayland 线协议编解码（由协议的 XML 生成；wayland 与 wayland-protocols 都是 MIT），实现
+- **显示 Worker**（页面建，按需载入；第 3 步改为协议留在内核的线程、显示 Worker 只画与出节拍，见“一期的分步”之后）：
+  Wayland 线协议编解码（由协议的 XML 生成；wayland 与 wayland-protocols 都是 MIT），实现
   `wl_compositor`、`wl_surface`、`wl_region`、`wl_subcompositor`、`wl_shm`（ARGB8888/XRGB8888）、`wl_seat`（指针、键盘、触摸）、`wl_output`、
   `xdg_wm_base`/`xdg_surface`/`xdg_toplevel`/`xdg_popup`、`zxdg_decoration_manager_v1`（服务端装饰，外壳画窗口框）、`wl_data_device`
   （文本剪贴板），之后按需加 `wp_viewporter`、`wp_fractional_scale_v1`、`wp_cursor_shape_v1`、`zwp_text_input_v3`、相对指针与指针约束。
