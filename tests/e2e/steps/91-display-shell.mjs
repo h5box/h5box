@@ -164,8 +164,11 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.mouse.move(w.x + 250 + 2, w.y + 150 + 2, { steps: 4 });
       await p.mouse.move(w.x + 300 + 2, w.y + 180 + 2, { steps: 4 });
       await p.mouse.up();
-      await until(p, 'a', /^configure 300 180 resizing,activated\ndrawn 300 180$/);
+      // Sizes with resizing as the pointer goes (the next once the client has the last: the final size may come only
+      // with the configure after the release), then the final one without.
+      await until(p, 'a', /^configure \d+ \d+ resizing,activated\ndrawn \d+ \d+$/);
       await until(p, 'a', /^configure 300 180 activated$/);
+      await until(p, 'a', /^drawn 300 180$/);
       w = await windowWhen(p, 'alpha', (x) => x.width === 300, 'resized');
       await showsWindow(p, 205, 135, 300, 180, 'ff00ff', 'resized');
       // A double click on the title bar: maximized in the container less the panel.
