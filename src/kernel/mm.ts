@@ -70,7 +70,7 @@ export class Mm {
    * code: the memory must then not be reused once the image is gone.
    */
   reusable = true;
-  /** Readers of the memory in another thread (the display's painter, which reads buffers in it): see hold(). */
+  /** Users of the memory outside the process's threads (the display's painter reading buffers in it, a copy the browser makes into it): see hold(). */
   private holds = 0;
   /** How many times the memory has grown, and how many of those every thread of the process has seen (sigpoll.ts). */
   grows = 0;
@@ -408,8 +408,8 @@ export class Mm {
   }
 
   /**
-   * For a reader of the memory in another thread: the memory is not given to another process (MemoryPool) until
-   * the function returned is called (once is enough). A reader that never says so keeps it out for good.
+   * For a user of the memory outside the process's threads: the memory is not given to another process (MemoryPool)
+   * until the function returned is called (once is enough). One that never says so keeps it out for good.
    */
   hold(): () => void {
     this.holds++;
@@ -420,7 +420,7 @@ export class Mm {
     };
   }
 
-  /** Some reader holds the memory (hold()). */
+  /** Someone holds the memory (hold()). */
   get held(): boolean {
     return this.holds > 0;
   }

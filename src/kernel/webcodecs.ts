@@ -25,7 +25,6 @@ import { WC, WC_KINDS, type CodecKind } from '../shared/webcodecs.ts';
 import { makedev } from './devices.ts';
 import { File } from './fs/file.ts';
 import type { Kernel } from './kernel.ts';
-import type { Mm } from './mm.ts';
 import type { Task } from './task.ts';
 import { WaitQueue, sleepOn } from './wait.ts';
 
@@ -245,31 +244,15 @@ type State = 'new' | 'configuring' | 'configured' | 'draining' | 'error' | 'clos
 const EOS = null;
 
 /**
- * Memories with a copy into them in flight: none may be reused for another
- * process before it lands (MemoryPool, Mm.reusable), even if the process
- * dies meanwhile. The count is per memory; `was` is what the flag said.
+ * A copy into the calling process's memory in flight: the memory is not reused for another process before it
+ * lands (Mm.hold), even if the process dies meanwhile.
  */
-const copying = new WeakMap<Mm, { n: number; was: boolean }>();
-
 async function copyingInto(task: Task, copy: Promise<void>): Promise<void> {
-  const proc = task.proc;
-  const mm = proc.mm;
-  if (!mm) return copy;
-  let entry = copying.get(mm);
-  if (!entry) {
-    entry = { n: 0, was: mm.reusable };
-    copying.set(mm, entry);
-    mm.reusable = false;
-  }
-  entry.n++;
+  const landed = task.proc.mm?.hold();
   try {
     await copy;
   } finally {
-    if (--entry.n === 0) {
-      copying.delete(mm);
-      // Still this process's memory: reusable as before. Retired meanwhile: it stays unreusable.
-      if (proc.mm === mm) mm.reusable = entry.was;
-    }
+    landed?.();
   }
 }
 

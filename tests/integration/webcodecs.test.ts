@@ -130,6 +130,24 @@ describe('/dev/webcodecs', () => {
     }
   });
 
+  it('holds the memory while a picture is copied into it, and leaves alone what the kernel says of reusing it meanwhile', async () => {
+    const { kernel, fake } = withCodecs();
+    try {
+      const out: string[] = [];
+      const proc = await kernel.spawn({ path: '/bin/codec', argv: ['codec', 'hold', 'fake+slowcopy', 'copy'], stdout: (d) => out.push(Buffer.from(d).toString()) });
+      await until(() => out.join('').includes('holding') && fake.counts.copying > 0, 'a copy under way');
+      const mm = proc.mm!;
+      assert.equal(mm.held, true);
+      // What the kernel does when it stops a thread that may be running the program's code (removeTask).
+      mm.reusable = false;
+      await until(() => fake.counts.copying === 0, 'the copy to land');
+      assert.equal(mm.held, false);
+      assert.equal(mm.reusable, false);
+    } finally {
+      kernel.stop();
+    }
+  });
+
   it('does not reuse the memory of a process killed while a picture is copied into it', async () => {
     const { kernel, fake } = withCodecs();
     try {
