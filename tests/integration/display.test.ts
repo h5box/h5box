@@ -435,6 +435,8 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await box.display.input([key('F2', true), key('F2', false)]);
     await c.until(/^maximized$/m);
     await c.until(/^presented 1280 800$/m);
+    // Its commit of the new state may come a little after it prints (libwayland sends at its next flush).
+    for (let i = 0; i < 100 && (await box.display.windows()).find((x) => x.id === w!.id)!.state !== 'maximized'; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal((await box.display.windows()).find((x) => x.id === w!.id)!.state, 'maximized');
     await box.display.input([key('F2', true), key('F2', false)]);
     await c.until(/^restored$/m);
