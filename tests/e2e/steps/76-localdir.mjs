@@ -413,7 +413,7 @@ export default async function ({ page, step, assert, root, url, browserName, req
         ['frame', `?node=1&frame=${encodeURIComponent(frameUrl)}`],
       ]) {
         const name = `localdir-kept-${mode}`;
-        const q = await persistent.newPage();
+        let q = await persistent.newPage();
         try {
           await q.goto(`${url}${query}`);
           await ready(q);
@@ -432,8 +432,14 @@ export default async function ({ page, step, assert, root, url, browserName, req
             return { ms: Math.round(performance.now() - t0), status: await window.h5box.volumeStatus('/mnt/kept') };
           });
           assert.deepEqual([synced.status.pending, synced.status.error], [false, null]);
-          // The page goes; a new one mounts the directory again with the same volume.
-          await q.reload();
+          // The page goes; a new one mounts the directory again with the same volume. Playwright's Firefox never gets
+          // through reloading a page whose box is in a frame on another origin (docs/testing.md): there the page is
+          // closed and another opened.
+          if (browserName === 'firefox' && mode === 'frame') {
+            await q.close();
+            q = await persistent.newPage();
+            await q.goto(`${url}${query}`);
+          } else await q.reload();
           await ready(q);
           // The first mount of the directory after the reload, without the volume: what the directory alone takes.
           const plainMs = await q.evaluate(async (name) => {
