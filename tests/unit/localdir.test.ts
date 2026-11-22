@@ -17,7 +17,7 @@ import { handleAccess, portAccess, serveAccess, type DirHandleLike } from '../..
 import { H5Box } from '../../src/api/h5box.ts';
 import { serializeError, WorkerLink } from '../../src/api/link.ts';
 import { KernelService } from '../../src/kernel/service.ts';
-import { createKernel, type Kernel } from '../../src/node/index.ts';
+import { createKernel, mount, unmount, type Kernel } from '../../src/node/index.ts';
 import { ExtFs, checkClock, takeStorageWork } from '../../src/kernel/fs/extfs.ts';
 import type { File } from '../../src/kernel/fs/file.ts';
 import { Extents, HOLD, KEEP_REMOVED, localDirDriver } from '../../src/kernel/fs/localdir.ts';
@@ -992,6 +992,22 @@ describe('a directory of the user\'s disk', () => {
     assert.deepEqual(await all.ls('/mnt/node_modules'), ['a']);
     for (const local of [['!node_modules'], ['!**/node_modules', '!a'], ['node_modules', '!'], ['!**'], ['!../x']]) {
       await fails(setup(dir, { local }), E.INVAL);
+    }
+  });
+
+  it("gives back to the box's limits what the subdirectories kept in memory were charged, once it is unmounted", async () => {
+    const k = createKernel({ log: () => {}, workerPool: 0 });
+    try {
+      k.mkdirp('/mnt/p');
+      const before = [k.quota.fsUsed, k.quota.filesUsed];
+      await mount(k, '/mnt/p', { type: 'directory', handle: fakeDirHandle(tempDir({ 'node_modules/': '' })), local: ['node_modules'] });
+      k.mkdirp('/mnt/p/node_modules/dep');
+      k.writeFile('/mnt/p/node_modules/dep/a.bin', new Uint8Array(100_000));
+      assert.equal(k.quota.fsUsed - before[0], 100_000);
+      await unmount(k, '/mnt/p');
+      assert.deepEqual([k.quota.fsUsed, k.quota.filesUsed], before);
+    } finally {
+      k.stop();
     }
   });
 

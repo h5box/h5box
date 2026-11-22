@@ -256,7 +256,7 @@ export class MemFs extends SuperBlock {
   /** Unmounted for good: its files no longer count against the box's limit. */
   release(): void {
     this.hold(-this.heldBytes);
-    this.usedBytes = 0;
+    this.usedBytes = this.retained = 0;
     const q = this.host.quota;
     if (q) q.filesUsed -= this.usedFiles;
     this.usedFiles = this.retainedFiles = 0;

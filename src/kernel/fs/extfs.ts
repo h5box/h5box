@@ -1003,9 +1003,10 @@ export class ExtFs extends SuperBlock {
     }
   }
 
-  /** The last mount of this filesystem is gone: let go of the storage once nothing is open. */
+  /** The last mount of this filesystem is gone: let go of the storage once nothing is open, and of the directories kept in memory. */
   release(): void {
     this.released = true;
+    this.local?.fs.release();
     this.group?.leave(this);
     this.group = null;
     this.queue = { tail: this.queue.tail };
