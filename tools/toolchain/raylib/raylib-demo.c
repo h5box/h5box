@@ -1,14 +1,18 @@
 /*
  * raylib-demo: a raylib window in h5box's display (docs/gui.md 二期), on raylib's GLFW platform (Wayland, OpenGL ES
  * 3.0 through h5box's EGL and GLES). A ball the arrow keys move and a click puts where it was clicked (in its next
- * colour); Space changes the background. For the display's tests and for measuring:
+ * colour); Space changes the background. L disables the cursor (raylib's DisableCursor(): GLFW locks the pointer,
+ * zwp_pointer_constraints_v1, and reads relative motion, zwp_relative_pointer_v1), which then moves the ball, or
+ * enables it again; F toggles fullscreen (ToggleFullscreen(): xdg_toplevel.set_fullscreen). For the display's tests
+ * and for measuring:
  *
- *   raylib-demo [--frames N]
+ *   raylib-demo [--frames N] [--lock]
  *
  * Prints a line for each thing that happens: "first-frame MS" (from start to the end of the first frame), "click X Y",
- * "key NAME", "key-to-frame MS" (from Space's press to the end of the frame that shows it), and after N frames
- * "frames N mean MS median MS p95 MS cpu MS" (the time between frames, and the process's CPU time a frame), then exits
- * 0; "close" and exit 0 when the window is closed.
+ * "key NAME", "key-to-frame MS" (from Space's press to the end of the frame that shows it), "cursor disabled",
+ * "cursor enabled", "delta DX DY" (the mouse's movement in a frame, the cursor disabled), "fullscreen 1" or "0", and
+ * after N frames "frames N mean MS median MS p95 MS cpu MS" (the time between frames, and the process's CPU time a
+ * frame), then exits 0; "close" and exit 0 when the window is closed. --lock: the cursor disabled from the start.
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
@@ -40,10 +44,12 @@ static int cmp(const void *a, const void *b) {
 
 int main(int argc, char **argv) {
   long frames = -1;
+  int disabled = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
+    else if (!strcmp(argv[i], "--lock")) disabled = 1;
     else {
-      fprintf(stderr, "usage: raylib-demo [--frames N]\n");
+      fprintf(stderr, "usage: raylib-demo [--frames N] [--lock]\n");
       return 2;
     }
   }
@@ -55,6 +61,10 @@ int main(int argc, char **argv) {
   if (!IsWindowReady()) {
     printf("no-window\n");
     return 3;
+  }
+  if (disabled) {
+    DisableCursor();
+    printf("cursor disabled\n");
   }
   static const Color balls[] = {{190, 33, 55, 255}, {0, 82, 172, 255}, {0, 158, 47, 255}};
   static const Color backgrounds[] = {{245, 245, 245, 255}, {80, 80, 80, 255}};
@@ -73,6 +83,24 @@ int main(int argc, char **argv) {
       background ^= 1;
       key_at = t0;
       printf("key space\n");
+    }
+    if (IsKeyPressed(KEY_L)) {
+      disabled = !disabled;
+      if (disabled) DisableCursor();
+      else EnableCursor();
+      printf("cursor %s\n", disabled ? "disabled" : "enabled");
+    }
+    if (disabled) {
+      Vector2 d = GetMouseDelta();
+      if (d.x || d.y) {
+        ball.x += d.x;
+        ball.y += d.y;
+        printf("delta %g %g\n", d.x, d.y);
+      }
+    }
+    if (IsKeyPressed(KEY_F)) {
+      ToggleFullscreen();
+      printf("fullscreen %d\n", IsWindowFullscreen());
     }
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       ball = GetMousePosition();
