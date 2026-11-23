@@ -17,7 +17,7 @@ import { DATA_INLINE, DATA_NONE, DATA_POINTER } from './commands.ts';
 import type { ProcessMemory } from './gles.ts';
 import { isRingError, RingError, RingWriter, type Command, type RingReader } from './ring.ts';
 import { ENUMS, METHODS, STRUCTS } from './webgpu-api.ts';
-import { EVENT, EVENT_RING_BYTES, isDirect, MADE, METHOD_OP, OWN, OWN_ENCODING, SURFACE_KEY, WEBGPU_VERSION } from './webgpu-ops.ts';
+import { EVENT, EVENT_RING_BYTES, isDirect, MADE, MAX_DYNAMIC_OFFSETS, METHOD_OP, OWN, OWN_ENCODING, SURFACE_KEY, WEBGPU_VERSION } from './webgpu-ops.ts';
 
 /** What the executor needs of its worker. */
 export interface WebGpuHost {
@@ -227,7 +227,7 @@ export class WebGpuSession {
   presents = 0;
   private closed = false;
   /** Dynamic offsets go to setBindGroup through this (WebGPU takes no views of shared memory there). */
-  private readonly offsets = new Uint32Array(1024);
+  private readonly offsets = new Uint32Array(MAX_DYNAMIC_OFFSETS);
 
   constructor(host: WebGpuHost, mem: WebGpuMemory) {
     this.host = host;
@@ -237,8 +237,7 @@ export class WebGpuSession {
       if (OWN_ENCODING.has(key)) continue;
       const direct = isDirect(args);
       const made = (ret?.startsWith('o.') ? 1 : 0) + (MADE[key]?.length ?? 0);
-      // Dynamic offsets (a last array of u32 that goes as words) go to WebGPU as a non-shared copy.
-      const decs = args.map((k, i) => (direct && k === 'A.u32' && i === args.length - 1 ? (w: Words) => this.dynamicOffsets(w) : this.dec(k)));
+      const decs = args.map((k) => this.dec(k));
       this.methods[op - METHOD_OP] = {
         key,
         js: camel(m),
@@ -450,25 +449,19 @@ export class WebGpuSession {
 
   /**
    * setBindGroup: without dynamic offsets, with two arguments (see invoker for an undefined third one); with them,
-   * from a non-shared copy (WebGPU takes no views of shared memory there), no array made.
+   * from a non-shared copy (WebGPU takes no views of shared memory there), no array made. More than MAX_DYNAMIC_OFFSETS
+   * (the library puts the count alone): one more than that, which no layout has, so WebGPU gives its own validation
+   * error, where webgpu.h reports it (the scope at finish, or the uncaptured callback).
    */
   private setBindGroup(t: GPUBindingCommandsMixin, w: Words): void {
     const index = w.u32();
     const group = this.object(w.u32()) as GPUBindGroup | null;
-    const n = w.count(1);
+    const n = w.u32();
     if (!n) return t.setBindGroup(index, group);
-    if (n > this.offsets.length) throw new RingError(`${n} dynamic offsets`);
+    if (n > MAX_DYNAMIC_OFFSETS) return t.setBindGroup(index, group, new Uint32Array(MAX_DYNAMIC_OFFSETS + 1));
+    if (n > w.end - w.at) throw new RingError(`${n} dynamic offsets past the command's end`);
     for (let i = 0; i < n; i++) this.offsets[i] = w.u32();
     t.setBindGroup(index, group, this.offsets, 0, n);
-  }
-
-  /** setBindGroup's dynamic offsets (in a stream): none, or a non-shared copy. */
-  private dynamicOffsets(w: Words): unknown {
-    const n = w.count(1);
-    if (!n) return undefined;
-    if (n > this.offsets.length) throw new RingError(`${n} dynamic offsets`);
-    for (let i = 0; i < n; i++) this.offsets[i] = w.u32();
-    return this.offsets.subarray(0, n);
   }
 
   /** Method `m` of `target` with `args`; what it makes gets ids `made`; a future's answer when it is done. */

@@ -77,7 +77,8 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   不展开参数）；`writeBuffer` 直接把环里的那段（共享内存上的视图）交给 WebGPU，不拷贝；末尾没给值的参数（webgpu.h 的 undefined）不传：
   Chromium 153 对调热了的 `setBindGroup(i, g, undefined)` 抛“cannot be converted to a sequence”（冷调用不抛；单独的 Worker 里 10 万次从第
   78,273 次起抛，经执行端每次都抛；`setVertexBuffer`、`setIndexBuffer` 末尾的 undefined 10 万次不抛）。`setBindGroup` 有动态偏移时从
-  Worker 自己的副本传（起点与长度），不每次建子数组。
+  Worker 自己的副本传（起点与长度），不每次建子数组。动态偏移至多 1024 个（`MAX_DYNAMIC_OFFSETS`，远多于哪个布局能有的）：超过时库只放
+  个数，Worker 交给 WebGPU 1025 个，得到 WebGPU 自己的校验错误（同 webgpu.h：进 finish 时的错误作用域，或 uncaptured 回调），环照常。
   webgpu.h 与 JS 不一样的几处在 `FIX` 表里：绑定组的 `resource`、没用的绑定类型、缓冲拷贝的 layout 摊平、颜色附件的空洞、管线的 `'auto'`、
   常量数组变成记录、WebGPU 不认的上限（requestDevice 时去掉并记一句日志）。
 - **不信任**：没有的对象 id、越出命令的参数、不认识的 sType、指针越出内存，这个环作废（`RingError`，同 GLES；`gpu.webgpu.js` 是单独的包、

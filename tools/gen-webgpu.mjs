@@ -256,6 +256,7 @@ export async function generateC() {
     `#define H5W_VERSION ${ops.WEBGPU_VERSION}`,
     `#define H5W_SURFACE_KEY 0x${ops.SURFACE_KEY.toString(16)}u`,
     `#define H5W_EVENT_RING_BYTES ${ops.EVENT_RING_BYTES}`,
+    `#define H5W_MAX_DYNAMIC_OFFSETS ${ops.MAX_DYNAMIC_OFFSETS}`,
   ];
   for (const [k, v] of Object.entries(ops.OWN)) out.push(`#define H5W_OP_${k} 0x${v.toString(16)}`);
   for (const [k, v] of Object.entries(ops.EVENT)) out.push(`#define H5W_EVENT_${k} ${v}`);
@@ -316,12 +317,14 @@ export async function generateC() {
     if (ops.isDirect(args)) {
       const fixed = head.length + args.reduce((n, k) => n + directWords(k), 0);
       const arr = args.at(-1)?.startsWith('A.') ? `a${args.length - 1}` : null;
-      out.push(`  uint32_t *w = h5_begin(${op}, ${fixed}${arr ? ` + (int)${arr}Count` : ''}, 0);`, '  if (!w) return;');
+      // A last array of u32 (setBindGroup's dynamic offsets): past the most there are, its count alone.
+      const words = args.at(-1) === 'A.u32' ? `(${arr}Count <= H5W_MAX_DYNAMIC_OFFSETS ? ${arr}Count : 0)` : `${arr}Count`;
+      out.push(`  uint32_t *w = h5_begin(${op}, ${fixed}${arr ? ` + (int)${words}` : ''}, 0);`, '  if (!w) return;');
       let n = 0;
       for (const h of head) out.push(`  w[${n++}] = ${h};`);
       args.forEach((k, i) => {
         if (k === 'A.u32') {
-          out.push(`  w[${n}] = (uint32_t)a${i}Count;`, `  if (a${i}Count) memcpy(&w[${n + 1}], a${i}, a${i}Count * 4);`);
+          out.push(`  w[${n}] = (uint32_t)a${i}Count;`, `  if (a${i}Count && a${i}Count <= H5W_MAX_DYNAMIC_OFFSETS) memcpy(&w[${n + 1}], a${i}, a${i}Count * 4);`);
           n++;
         } else if (k.startsWith('A.o.')) {
           out.push(`  w[${n}] = (uint32_t)a${i}Count;`, `  for (size_t k = 0; k < a${i}Count; k++) w[${n + 1} + k] = h5w_id(a${i}[k]);`);

@@ -5,6 +5,7 @@
 #define H5W_VERSION 1
 #define H5W_SURFACE_KEY 0x80000000u
 #define H5W_EVENT_RING_BYTES 65536
+#define H5W_MAX_DYNAMIC_OFFSETS 1024
 #define H5W_OP_instance 0x1800
 #define H5W_OP_release 0x1801
 #define H5W_EVENT_future 1
@@ -1241,13 +1242,13 @@ static inline void h5w_put_compute_pass_encoder_set_pipeline(WGPUComputePassEnco
   h5_end();
 }
 static inline void h5w_put_compute_pass_encoder_set_bind_group(WGPUComputePassEncoder self, uint32_t a0, WGPUBindGroup a1, size_t a2Count, uint32_t const *a2) {
-  uint32_t *w = h5_begin(H5W_OP_compute_pass_encoder_set_bind_group, 4 + (int)a2Count, 0);
+  uint32_t *w = h5_begin(H5W_OP_compute_pass_encoder_set_bind_group, 4 + (int)(a2Count <= H5W_MAX_DYNAMIC_OFFSETS ? a2Count : 0), 0);
   if (!w) return;
   w[0] = h5w_id(self);
   w[1] = (uint32_t)(a0);
   w[2] = h5w_id(a1);
   w[3] = (uint32_t)a2Count;
-  if (a2Count) memcpy(&w[4], a2, a2Count * 4);
+  if (a2Count && a2Count <= H5W_MAX_DYNAMIC_OFFSETS) memcpy(&w[4], a2, a2Count * 4);
   h5_end();
 }
 static inline void h5w_put_compute_pass_encoder_dispatch_workgroups(WGPUComputePassEncoder self, uint32_t a0, uint32_t a1, uint32_t a2) {
@@ -1522,13 +1523,13 @@ static inline void h5w_put_render_bundle_encoder_set_pipeline(WGPURenderBundleEn
   h5_end();
 }
 static inline void h5w_put_render_bundle_encoder_set_bind_group(WGPURenderBundleEncoder self, uint32_t a0, WGPUBindGroup a1, size_t a2Count, uint32_t const *a2) {
-  uint32_t *w = h5_begin(H5W_OP_render_bundle_encoder_set_bind_group, 4 + (int)a2Count, 0);
+  uint32_t *w = h5_begin(H5W_OP_render_bundle_encoder_set_bind_group, 4 + (int)(a2Count <= H5W_MAX_DYNAMIC_OFFSETS ? a2Count : 0), 0);
   if (!w) return;
   w[0] = h5w_id(self);
   w[1] = (uint32_t)(a0);
   w[2] = h5w_id(a1);
   w[3] = (uint32_t)a2Count;
-  if (a2Count) memcpy(&w[4], a2, a2Count * 4);
+  if (a2Count && a2Count <= H5W_MAX_DYNAMIC_OFFSETS) memcpy(&w[4], a2, a2Count * 4);
   h5_end();
 }
 static inline void h5w_put_render_bundle_encoder_draw(WGPURenderBundleEncoder self, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
@@ -1622,13 +1623,13 @@ static inline void h5w_put_render_pass_encoder_set_pipeline(WGPURenderPassEncode
   h5_end();
 }
 static inline void h5w_put_render_pass_encoder_set_bind_group(WGPURenderPassEncoder self, uint32_t a0, WGPUBindGroup a1, size_t a2Count, uint32_t const *a2) {
-  uint32_t *w = h5_begin(H5W_OP_render_pass_encoder_set_bind_group, 4 + (int)a2Count, 0);
+  uint32_t *w = h5_begin(H5W_OP_render_pass_encoder_set_bind_group, 4 + (int)(a2Count <= H5W_MAX_DYNAMIC_OFFSETS ? a2Count : 0), 0);
   if (!w) return;
   w[0] = h5w_id(self);
   w[1] = (uint32_t)(a0);
   w[2] = h5w_id(a1);
   w[3] = (uint32_t)a2Count;
-  if (a2Count) memcpy(&w[4], a2, a2Count * 4);
+  if (a2Count && a2Count <= H5W_MAX_DYNAMIC_OFFSETS) memcpy(&w[4], a2, a2Count * 4);
   h5_end();
 }
 static inline void h5w_put_render_pass_encoder_draw(WGPURenderPassEncoder self, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {

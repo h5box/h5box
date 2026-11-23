@@ -13,7 +13,7 @@ import { BELL, RESULT, RingError, RingReader, RingWriter } from '../../src/gpu/r
 import { GpuSession, type SessionHost } from '../../src/gpu/session.ts';
 import { WebGpuSession, type WebGpuHost } from '../../src/gpu/webgpu.ts';
 import { ENUMS, METHODS, STRUCTS } from '../../src/gpu/webgpu-api.ts';
-import { EVENT, isDirect, MADE, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
+import { EVENT, isDirect, MADE, MAX_DYNAMIC_OFFSETS, OWN, SURFACE_KEY, WEBGPU_VERSION } from '../../src/gpu/webgpu-ops.ts';
 import { Gpu } from '../../src/kernel/gpu.ts';
 import type { Kernel } from '../../src/kernel/kernel.ts';
 import { Mm } from '../../src/kernel/mm.ts';
@@ -276,6 +276,29 @@ describe('webgpu: commands carried out on WebGPU', () => {
     assert.match(c, /renderpass\d+\.setVertexBuffer\(0,"<texture\d+>",0\)\n/);
     assert.match(c, /renderpass\d+\.draw\(3,1,0,0\)/);
     assert.match(c, /renderpass\d+\.end\(\)/);
+  });
+
+  it('setBindGroup with more dynamic offsets than any layout has: WebGPU\'s own validation error (its scope or uncaptured), the ring goes on', async () => {
+    const g = fakeGpu();
+    const h = harness(g.gpu);
+    h.instance();
+    h.call('instance.request_adapter', 1, [2], [undefined], 3);
+    h.run();
+    await tick();
+    h.call('adapter.request_device', 2, [4, 5, 6], [undefined], 7);
+    h.run();
+    await tick();
+    h.call('device.create_command_encoder', 4, [10], [undefined]);
+    h.call('command_encoder.begin_compute_pass', 10, [11], [undefined]);
+    // As the library puts it past the limit: the count alone, no offsets (the command stays short).
+    h.w.put(op('compute_pass_encoder.set_bind_group'), [11, 0, 0, MAX_DYNAMIC_OFFSETS + 1]);
+    h.call('compute_pass_encoder.end', 11, []);
+    h.run();
+    const c = g.calls.join('\n');
+    // More offsets than WebGPU takes for any layout: its validation error, where webgpu.h reports one.
+    assert.match(c, new RegExp(`computepass\\d+\\.setBindGroup\\(0,null,"bytes:(0,){${MAX_DYNAMIC_OFFSETS}}0"\\)`));
+    assert.match(c, /computepass\d+\.end\(\)/);
+    assert.equal(h.w.lost, false);
   });
 
   it('mapAsync: the mapped bytes into the library\'s copy, then the future; unmap writes back what was written', async () => {

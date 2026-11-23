@@ -40,6 +40,12 @@ export const OWN = {
 export const isDirect = (args: readonly string[]): boolean =>
   args.every((k, i) => /^(u32|i32|u16|f32|bool|usize|e\.|b\.|o\.|u64|f64)/.test(k) || ((k === 'A.u32' || k.startsWith('A.o.')) && i === args.length - 1));
 
+/**
+ * The most dynamic offsets setBindGroup carries (more than any layout has: WebGPU's limits allow a few). Past it the
+ * library puts the count alone, and the worker hands WebGPU one offset too many: its own validation error.
+ */
+export const MAX_DYNAMIC_OFFSETS = 1024;
+
 /** What the library and the worker must agree on: a library of another version gets no adapter. */
 export const WEBGPU_VERSION = 1;
 
