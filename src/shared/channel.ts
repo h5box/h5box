@@ -33,10 +33,6 @@ export const CH_RES_LEN = 3;
 /** Non-zero while the thread has deliverable signals pending. Also the wait
  *  word for interruptible sleeps performed locally by the process side. */
 export const CH_SIGNAL = 4;
-// --- sound (begin) ---
-/** Set by the kernel when a write went to /dev/dsp, for the process side to write there without the channel from then on (kernel/dsp.ts). */
-export const CH_DSP = 14;
-// --- sound (end) ---
 // --- nodejs (begin) ---
 /** Set by the process side to cancel its wait_events call in progress (sys/spawn.ts). */
 export const CH_CANCEL = 15;

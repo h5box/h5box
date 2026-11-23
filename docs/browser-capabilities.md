@@ -210,7 +210,7 @@ frame 一栏没测成，原因没查。
 - 最小 ioctl 集（核实，取各程序源码的并集，Linux `soundcard.h` 里都有）：SDL3 与 FFmpeg 用 `GETFMTS`、`SETFMT`、`CHANNELS`、
   `STEREO`、`SPEED`、`SETFRAGMENT`、`GETOSPACE`、`GETISPACE` 八个，外加 `O_NONBLOCK` 与 `poll`；PortAudio 另要 `GETBLKSIZE`、
   `SETDUPLEX`、`SETTRIGGER`、`GETOPTR`、`GETIPTR`、`GETODELAY`、`POST`。格式先只给 S16LE 与 U8（Linux 头文件没有 `AFMT_FLOAT`）。
-- 怎么接（推断，做法见 audio.md：环由内核建、`write` 时从进程内存直接拷进去；Firefox 无头里 AudioContext 起不来是因为容器里没有声音设备，
+- 怎么接（推断，做法见 audio.md：环由内核建、`write` 照常经系统调用通道拷进去；Firefox 无头里 AudioContext 起不来是因为容器里没有声音设备，
   核实：起 PulseAudio 的空设备后不点也 `running`）：照 `/dev/gpu`：程序 `open("/dev/dsp")` 时内核经平台向页面要一个 AudioWorklet，环在内核建的 SharedArrayBuffer 里，
   `write()` 从进程内存拷进环（内核线程上一次拷贝），Worklet 每个量子取样；`GETOSPACE` 报环的空位。没手势前写进来的按真实速率丢弃
   并提示点一下，免得程序卡住。录音（`getUserMedia`，frame 要 `microphone`）以后再说。

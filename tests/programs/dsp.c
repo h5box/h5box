@@ -10,9 +10,9 @@
 //   dsp busy N                      opens it N times for writing: how many opened, and the errno of the last try
 //   dsp sync RATE                   writes 300 ms, then SNDCTL_DSP_SYNC: how long it took
 //   dsp gap RATE                    300 ms of a sine, nothing for 500 ms (the device runs dry), 300 ms more
-//   dsp bench N                     N writes of 4096 bytes that fit, each way, in 10 rounds that take turns: on the
-//                                   descriptor that took the ioctls (the kernel copies from memory) and on a dup() of it
-//                                   (through the syscall channel); the median ns of a write each way
+//   dsp bench N                     what a write() costs, the median ns over 15 rounds of N/15 writes: 1, 64 and 4096
+//                                   bytes to /dev/null, 64 bytes to a pipe, 4096 bytes to /dev/dsp (at most 200 a round,
+//                                   into a 1 MiB buffer emptied before; "-" where it does not open)
 #include "wali.h"
 
 // The OSS requests (shared/oss.ts has the same table): direction, type 'P', number, size.
@@ -318,16 +318,10 @@ static int sync_(int rate) {
   return 0;
 }
 
-/** Microseconds a write of 4096 bytes takes on `fd` when it fits (the buffer is emptied between, on `ctl`). */
-static i64 write_us(int fd, int ctl, int n) {
-  i64 us = 0;
-  for (int i = 0; i < n; i++) {
-    CHECK(sys_ioctl(ctl, SNDCTL_DSP_RESET, 0) == 0);
-    i64 a = now_us();
-    CHECK(sys_write(fd, block, sizeof block) == sizeof block);
-    us += now_us() - a;
-  }
-  return us;
+static i64 now_ns(void) {
+  struct ktimespec ts;
+  sys_clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.sec * 1000000000 + ts.nsec;
 }
 
 /** The median of `n` values (sorts them). */
@@ -341,24 +335,58 @@ static i64 median(i64 *v, int n) {
   return v[n / 2];
 }
 
-static int bench(int n) {
-  int fd = open_dsp(O_WRONLY);
-  // 16384 bytes of buffer: a block always fits after a reset.
-  setup(fd, 48000, 2, 16, 0x0004000c);
-  int copy = (int)sys_dup(fd);
-  memset(block, 0, sizeof block);
-  write_us(fd, fd, 20);
-  write_us(copy, fd, 20);
-  // Turn about, 10 rounds of n/10 each way: the medians of the rounds.
-  enum { ROUNDS = 10 };
-  i64 direct[ROUNDS], through[ROUNDS];
+enum { ROUNDS = 15 };
+static u8 drained[65536];
+
+/**
+ * The median over ROUNDS rounds of the ns a write of `size` bytes to `fd` takes, `n` writes a round: timed as a whole
+ * (the clock may be coarse), a pipe drained from `drain` between rounds (-1: none).
+ */
+static i64 write_ns(int fd, int size, int n, int drain) {
+  i64 v[ROUNDS];
   for (int r = 0; r < ROUNDS; r++) {
-    direct[r] = write_us(fd, fd, n / ROUNDS) * 1000 / (n / ROUNDS);
-    through[r] = write_us(copy, fd, n / ROUNDS) * 1000 / (n / ROUNDS);
+    i64 a = now_ns();
+    for (int i = 0; i < n; i++) CHECK(sys_write(fd, block, size) == size);
+    v[r] = (now_ns() - a) / n;
+    for (i64 left = drain < 0 ? 0 : (i64)size * n; left > 0;) left -= sys_read(drain, drained, sizeof drained);
   }
-  print("bench direct %l ns, through the channel %l ns\n", median(direct, ROUNDS), median(through, ROUNDS));
-  sys_close(copy);
-  sys_close(fd);
+  return median(v, ROUNDS);
+}
+
+/** The same for 4096 bytes to /dev/dsp, at most 200 a round: its 1 MiB buffer is emptied (RESET) before each round. */
+static i64 dsp_write_ns(int fd, int n) {
+  int batch = n < 200 ? n : 200;
+  i64 v[ROUNDS];
+  for (int r = 0; r < ROUNDS; r++) {
+    CHECK(sys_ioctl(fd, SNDCTL_DSP_RESET, 0) == 0);
+    i64 a = now_ns();
+    for (int i = 0; i < batch; i++) CHECK(sys_write(fd, block, sizeof block) == sizeof block);
+    v[r] = (now_ns() - a) / batch;
+  }
+  return median(v, ROUNDS);
+}
+
+static int bench(int n) {
+  int each = n / ROUNDS > 0 ? n / ROUNDS : 1;
+  memset(block, 0, sizeof block);
+  int null = (int)sys_open("/dev/null", O_WRONLY, 0);
+  CHECK(null >= 0);
+  int fds[2];
+  CHECK(sys_pipe(fds) == 0);
+  // A round's writes to the pipe fit in it (64 KiB).
+  int piped = each < 1000 ? each : 1000;
+  write_ns(null, 64, each, -1);
+  i64 one = write_ns(null, 1, each, -1), small = write_ns(null, 64, each, -1), page = write_ns(null, 4096, each, -1);
+  i64 pipe = write_ns(fds[1], 64, piped, fds[0]);
+  print("bench /dev/null 1 B %l ns, 64 B %l ns, 4096 B %l ns; pipe 64 B %l ns", one, small, page, pipe);
+  // 256 fragments of 4096 bytes. No /dev/dsp here (no sound): no number for it.
+  int fd = (int)sys_open(DEV, O_WRONLY, 0);
+  if (fd >= 0) {
+    setup(fd, 48000, 2, 16, 0x0100000c);
+    print("; /dev/dsp 4096 B %l ns\n", dsp_write_ns(fd, each));
+    sys_close(fd);
+  } else print("; /dev/dsp -\n");
+  sys_close(null);
   return 0;
 }
 

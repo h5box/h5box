@@ -34,13 +34,6 @@ export const SNDCTL = {
   PCM_READ_CHANNELS: ioc(2, 6, INT),
 } as const;
 
-/**
- * Not Linux's: a write whose bytes the kernel reads from the caller's memory ([addr, size]), so that they are
- * copied once, into the ring (kernel/dsp.ts). An ABI adapter sends it for a descriptor it has seen take a request of
- * SNDCTL; any other file answers ENOTTY, and the adapter writes as usual.
- */
-export const OSS_WRITE = ioc(1, 0xf0, 8);
-
 /** Sample formats (AFMT_*): the two the device plays. */
 export const AFMT_QUERY = 0;
 export const AFMT_U8 = 0x08;

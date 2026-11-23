@@ -19,7 +19,7 @@ import { createSocketSyscalls } from './sockets.ts';
 import { createWebCodecsIoctl } from './webcodecs.ts';
 // --- webcodecs (end) ---
 // --- sound (begin) ---
-import { createOssAdapter } from './oss.ts';
+import { createOssIoctl } from './oss.ts';
 // --- sound (end) ---
 import * as S from './structs.ts';
 
@@ -115,7 +115,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return done;
   };
 
-  const copyWrite = (fd: number, buf: number, count: number): number => {
+  const write = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
     if (count === 0) return n(K.write, fd, mem.bytes(buf, 0));
@@ -129,13 +129,6 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     }
     return done;
   };
-
-  // --- sound (begin) ---
-  // The Node.js runtime's native library hands over a client with call() and no channel (nodejs/bindings/native.ts).
-  const oss = createOssAdapter(mem, call, (host.sys.channel as SyscallClient['channel'] | undefined)?.hdr ?? null);
-  const write = (fd: number, buf: number, count: number): number =>
-    count >>> 0 ? oss.write(fd, buf >>> 0, count >>> 0, () => copyWrite(fd, buf, count)) : copyWrite(fd, buf, count);
-  // --- sound (end) ---
 
   const pread = (fd: number, buf: number, count: number, offset: number): number => {
     buf >>>= 0;
@@ -404,6 +397,9 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
   // --- webcodecs (begin) ---
   const webcodecsIoctl = createWebCodecsIoctl(mem, call);
   // --- webcodecs (end) ---
+  // --- sound (begin) ---
+  const ossIoctl = createOssIoctl(mem, call);
+  // --- sound (end) ---
   const ioctl = (fd: number, request: number, argp: number): number => {
     argp >>>= 0;
     const req = request >>> 0;
@@ -451,7 +447,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
       default:
-        return webcodecsIoctl(fd, req, argp) ?? oss.ioctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
+        return webcodecsIoctl(fd, req, argp) ?? ossIoctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
     }
   };
 

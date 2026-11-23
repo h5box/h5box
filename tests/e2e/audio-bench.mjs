@@ -3,7 +3,7 @@
 // for --seconds with the device's default buffer (about 200 ms, as FFmpeg gets) and with SDL3's (two fragments of
 // 4096 bytes, 43 ms), with the box idle and with a spinning program per core of the machine; for each, the underruns
 // the worklet counted and GETODELAY after each write (what a sample written then waits: in the ring, and after it the
-// latency the browser reports). Then what a write() costs (dsp bench) and what the worklet's
+// latency the browser reports). Then what a write() costs (dsp bench: to /dev/dsp, /dev/null, a pipe) and what the worklet's
 // rendering of a quantum costs (audio/ring.ts's Renderer, run in the page: the audio thread cannot be timed from inside).
 //
 // Usage: npm run build && [BROWSER=firefox|webkit] node tests/e2e/audio-bench.mjs [--seconds 60] [--only <regex>]
@@ -112,8 +112,8 @@ try {
     }
     console.log(`${label}: ${r.audio}; underruns ${r.s?.underruns}, buffer ${r.s?.bufferBytes} bytes, ${r.s?.quanta} quanta, ${r.s?.latencyMs} ms after the ring, running ${r.s?.running}`);
   }
-  const w = await page.evaluate(async (dsp) => (await window.box.exec([dsp, 'bench', '2000'])).stdout.trim(), DSP);
-  console.log(`write() of 4096 bytes: ${w}`);
+  const w = await page.evaluate(async (dsp) => (await window.box.exec([dsp, 'bench', '30000'])).stdout.trim(), DSP);
+  console.log(`what a write() costs: ${w}`);
   const q = await page.evaluate((code) => {
     // eslint-disable-next-line no-eval
     (0, eval)(code);

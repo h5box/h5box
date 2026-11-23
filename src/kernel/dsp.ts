@@ -2,26 +2,15 @@
 // without being changed (SDL3, FFmpeg's oss output). Each open file plays its own stream: at the first write the
 // kernel lays out a ring (audio/ring.ts) for the format, channels and rate the program set, and asks the host for
 // something to play it (Platform.requestAudio: the page's or the frame document's audio.js, an AudioWorklet in an
-// AudioContext at the stream's rate). Writes copy the samples into the ring once and block while it is full; the
+// AudioContext at the stream's rate). Writes copy the samples into the ring and block while it is full; the
 // worklet takes them off each render quantum. While it does not run (the browser waits for a user's gesture, or
 // the page has not answered yet), the kernel takes them off at the stream's rate itself, so programs keep time.
 // Several streams at once are several contexts, which the browser mixes. Playback only: opening it to read fails.
 
 import { O_ACCMODE, O_NONBLOCK, O_RDONLY, POLLOUT, POLLWRNORM, S_IFCHR } from '../shared/abi.ts';
 import type { KValue } from '../shared/codec.ts';
-import { CH_DSP } from '../shared/channel.ts';
 import { E, KError } from '../shared/errno.ts';
-import {
-  AFMT_QUERY,
-  AFMT_S16_LE,
-  AFMT_U8,
-  DSP_CAPS,
-  OSS_WRITE,
-  PCM_ENABLE_OUTPUT,
-  SNDCTL,
-  type BufInfo,
-  type CountInfo,
-} from '../shared/oss.ts';
+import { AFMT_QUERY, AFMT_S16_LE, AFMT_U8, DSP_CAPS, PCM_ENABLE_OUTPUT, SNDCTL, type BufInfo, type CountInfo } from '../shared/oss.ts';
 import { createRing, DRAIN, KERNEL, OWNER, PAUSE, PLAY, QUANTA, READ, STATE, STOP, UNDERRUNS, WRITE, type Ring } from '../audio/ring.ts';
 import type { FromSink, ToSink } from '../audio/protocol.ts';
 import { makedev } from './devices.ts';
@@ -374,46 +363,37 @@ class DspFile extends File {
     this.stream = null;
   }
 
+  /** At once if it fits (no promise: the call answers without waiting for a later turn of the kernel), else as room comes. */
   write(task: Task | null, data: Uint8Array): number | Promise<number> {
-    // Through the channel: the process side writes here with OSS_WRITE from now on (runtime/wali/oss.ts).
-    if (task?.server) task.server.channel.hdr[CH_DSP] = 1;
-    return this.play(task, data.byteLength, (from, to) => data.subarray(from, to));
-  }
-
-  /**
-   * Writes `total` bytes that `bytes(from, to)` gives: at once if they fit (no promise: the call answers without
-   * waiting for a later turn of the kernel), else as room comes (bytes() again after each wait: they may have moved).
-   */
-  private play(task: Task | null, total: number, bytes: (from: number, to: number) => Uint8Array): number | Promise<number> {
     if (!this.writable) throw new KError(E.BADF);
     if (task) this.owner = task.proc;
-    const done = this.put(task, total, 0, bytes);
-    if (done === total) return done;
+    const done = this.put(task, data, 0);
+    if (done === data.byteLength) return done;
     if (this.nonblock) {
       if (done > 0) return done;
       throw new KError(E.AGAIN);
     }
-    return this.playLater(task, total, done, bytes);
+    return this.writeLater(task, data, done);
   }
 
-  /** Puts in what fits of bytes [done, total): how far that got. */
-  private put(task: Task | null, total: number, done: number, bytes: (from: number, to: number) => Uint8Array): number {
-    if (total === done) return done;
+  /** Puts in what fits of data from `done`: how far that got. */
+  private put(task: Task | null, data: Uint8Array, done: number): number {
+    if (data.byteLength === done) return done;
     const s = this.playing(task);
-    const n = Math.min(s.free(), total - done);
-    if (n > 0) s.ring.put(bytes(done, done + n));
+    const n = Math.min(s.free(), data.byteLength - done);
+    if (n > 0) s.ring.put(data.subarray(done, done + n));
     return done + n;
   }
 
-  private async playLater(task: Task | null, total: number, done: number, bytes: (from: number, to: number) => Uint8Array): Promise<number> {
-    while (done < total) {
+  private async writeLater(task: Task | null, data: Uint8Array, done: number): Promise<number> {
+    while (done < data.byteLength) {
       try {
-        await sleepOn(task, this.waiters, this.playing(task).msFor(Math.min(this.playing(task).l.fragment, total - done)));
+        await sleepOn(task, this.waiters, this.playing(task).msFor(Math.min(this.playing(task).l.fragment, data.byteLength - done)));
       } catch (err) {
         if (done > 0) return done;
         throw err;
       }
-      done = this.put(task, total, done, bytes);
+      done = this.put(task, data, done);
     }
     return done;
   }
@@ -438,8 +418,6 @@ class DspFile extends File {
     const l = this.layout();
     const s = this.stream && !this.stream.ended ? this.stream : null;
     switch (request >>> 0) {
-      case OSS_WRITE:
-        return this.writeMemory(task, arg);
       case SNDCTL.DSP_RESET:
         if (s) Atomics.store(s.ring.h, READ, Atomics.load(s.ring.h, WRITE));
         this.waiters.wake();
@@ -530,16 +508,6 @@ class DspFile extends File {
     if (channels === this.channels) return;
     this.channels = channels;
     this.reset();
-  }
-
-  /** OSS_WRITE: `size` bytes at `addr` of the caller's memory, read where they are (shared/oss.ts). */
-  private writeMemory(task: Task | null, arg: KValue): number | Promise<number> {
-    const [addr, size] = Array.isArray(arg) ? (arg as number[]) : [];
-    const memory = task?.proc.memory;
-    if (!memory || !Number.isInteger(addr) || !Number.isInteger(size) || addr! < 0 || size! < 0) throw new KError(E.FAULT);
-    if (addr! + size! > memory.buffer.byteLength) throw new KError(E.FAULT);
-    // A fresh view each time: the memory may have grown during a wait.
-    return this.play(task, size!, (from, to) => new Uint8Array(memory.buffer, addr! + from, to - from));
   }
 
   poll(): number {

@@ -10,7 +10,7 @@ import { Kernel, bootH5Box, createNodePlatform, installFile, run } from '../../s
 import { DONE, STATE, STOP } from '../../src/audio/ring.ts';
 import { createSink, measure, type Sink } from './audio-sink.ts';
 import { APPS_DIR, PROGRAMS_DIR, hasApp } from './helpers.ts';
-import { OSS_WRITE } from '../../src/shared/oss.ts';
+import { SNDCTL } from '../../src/shared/oss.ts';
 
 const quiet = (level: string, msg: string): unknown => level === 'error' && process.stderr.write(`${msg}\n`);
 
@@ -300,22 +300,21 @@ describe('/dev/dsp', () => {
     }
   });
 
-  it('copies the samples of a write once when the descriptor took an OSS ioctl: what a write() costs either way', async () => {
+  it('what a write() costs: to /dev/dsp as to /dev/null and a pipe', async () => {
     const sink = createSink({ running: false });
     const { kernel, exec } = withSink(sink);
     try {
-      const r = await exec(['bench', '2000']);
+      const r = await exec(['bench', '3000']);
       assert.equal(r.code, 0, r.stderr);
-      const m = /^bench direct (\d+) ns, through the channel (\d+) ns\n$/.exec(r.stdout);
-      assert.ok(m, r.stdout);
-      console.log(`  write() of 4096 bytes: ${m[1]} ns copied from the process's memory, ${m[2]} ns through the syscall channel`);
+      assert.match(r.stdout, /^bench \/dev\/null 1 B \d+ ns, 64 B \d+ ns, 4096 B \d+ ns; pipe 64 B \d+ ns; \/dev\/dsp 4096 B \d+ ns\n$/);
+      console.log(`  ${r.stdout.trim()}`);
     } finally {
       sink.close();
       kernel.stop();
     }
   });
 
-  it('ffmpeg -f oss plays a sine, its writes (on another thread than its ioctls) copied once after the first', { skip: !hasApp('ffmpeg') && 'no ffmpeg in demo/apps' }, async () => {
+  it('ffmpeg -f oss plays a sine: its ioctls are OSS requests, its samples go by write() (on another thread)', { skip: !hasApp('ffmpeg') && 'no ffmpeg in demo/apps' }, async () => {
     const sink = createSink();
     const lines: string[] = [];
     const kernel = new Kernel({ platform: createNodePlatform({ log: (_l, m) => void lines.push(m), audio: sink.request }), trace: true });
@@ -335,10 +334,10 @@ describe('/dev/dsp', () => {
       const [tid] = /^\[\d+\]/.exec(lines[i])!;
       const fd = /-> (\d+)/.exec(lines.slice(i).find((l) => l.startsWith(`${tid} openat ->`))!)![1];
       const writes = lines.filter((l) => l.includes(`] write(${fd},`));
-      const direct = lines.filter((l) => l.includes(`] ioctl(${fd}, ${OSS_WRITE},`));
-      assert.equal(writes.length, 1, writes.join('\n'));
-      assert.ok(direct.length >= 5, `${direct.length} OSS_WRITE`);
-      assert.notEqual(/^\[\d+\]/.exec(direct[0])![0], tid);
+      const ioctls = lines.map((l) => /\] ioctl\((\d+), (\d+),/.exec(l)).filter((m) => m?.[1] === fd).map((m) => Number(m![2]));
+      assert.ok(ioctls.length > 0 && ioctls.every((req) => (Object.values(SNDCTL) as number[]).includes(req)), ioctls.join(', '));
+      assert.ok(writes.length >= 5, `${writes.length} writes`);
+      assert.notEqual(/^\[\d+\]/.exec(writes[0])![0], tid);
     } finally {
       sink.close();
       kernel.stop();
