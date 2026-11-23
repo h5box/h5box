@@ -7,8 +7,10 @@
 // panel counts as the user's too. The container resized under the agent's picture: its click is refused, and lands
 // after a new screenshot. The notice is in the
 // screen's shadow root while the agent operates, its mark at the agent's pointer, and goes after the idle time. With
-// H5BOX_SHOTS=<directory>, a picture of the page with the notice is kept there. Playwright's Firefox sends no mouse
-// events into a cross-origin iframe: there, the steps with the real mouse are skipped in the frame, with the reason.
+// H5BOX_SHOTS=<directory>, a picture of the page with the notice is kept there. The notice is checked in pictures of the
+// page too (its orange at the top and at the mark), and in the screen's document where Playwright reaches it. Playwright's
+// Firefox sends no mouse events into a cross-origin iframe, nor reaches into its document: there, the steps with the
+// real mouse are skipped in the frame, and the notice is seen in pictures alone, with the reasons.
 import { serveEmbedders } from '../embedders.mjs';
 
 /** In the page: boot() with the demo's image, a fixed container, the agent module, the notice in the screen's shadow root. */
@@ -42,7 +44,8 @@ async function setup() {
 /** The notice in the screen's shadow root of `doc` (this document, or the frame's): shown, its text, its mark's place. */
 function notice() {
   const host = [...document.querySelectorAll('body *')].find((e) => e.shadowRoot?.querySelector('.screen'));
-  const layer = host?.shadowRoot.querySelector('.agent');
+  if (!host) return { screen: false };
+  const layer = host.shadowRoot.querySelector('.agent');
   if (!layer) return { made: false };
   const mark = layer.querySelector('.pointer');
   return { made: true, shown: !layer.hidden, text: layer.querySelector('.notice').textContent, mark: mark.hidden ? null : mark.style.transform };
@@ -62,8 +65,30 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     await p.evaluate(setup);
     return p;
   };
-  /** The frame's document if the box is in one, else the page. */
-  const docOf = (p) => p.frames().find((f) => f.url().includes('/dist/frame.html')) ?? p.mainFrame();
+  /** The document the screen is in: the page's, or the frame's (null where Playwright does not reach it: its Firefox, a cross-origin frame). */
+  const docOf = (p, where) => (where === 'page' ? p.mainFrame() : (p.frames().find((f) => f.url().includes('/dist/frame.html')) ?? null));
+  /**
+   * The notice's orange (#f0a020) in a picture of the page: pixels of it in the band at the top middle (the notice), and
+   * around (x, y), CSS pixels (the agent's mark). What shows, wherever the screen is.
+   */
+  const orange = (p, x, y) =>
+    p.screenshot().then((png) =>
+      p.evaluate(
+        async ([b64, x, y]) => {
+          const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+          const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+          g.drawImage(bitmap, 0, 0);
+          const count = (x0, y0, w, h) => {
+            const d = g.getImageData(x0, y0, w, h).data;
+            let n = 0;
+            for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 240) < 30 && Math.abs(d[i + 1] - 160) < 30 && Math.abs(d[i + 2] - 32) < 40) n++;
+            return n;
+          };
+          return { top: count(600, 0, 400, 40), mark: count(Math.round(x) - 15, Math.round(y) - 15, 30, 30) };
+        },
+        [png.toString('base64'), x, y],
+      ),
+    );
   const tool = (p, name, args) => p.evaluate(([n, a]) => window.g.tool(n, a), [name, args]);
   const until = async (p, job, pattern, ms = 30000) => {
     let text = '';
@@ -89,16 +114,25 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x, y }] });
     assert.match(click.content, /^Done: clicked at /, click.content);
     // The notice, at once (the idle time runs from the click): shown, in Chinese (the browser's language), its mark at the agent's pointer.
-    const n1 = await docOf(p).evaluate(notice);
-    assert.deepEqual([n1.made, n1.shown, n1.text], [true, true, 'Agent 正在操作'], `${where}: the notice`);
-    assert.match(n1.mark ?? '', /^translate\(\d+(\.\d+)?px, \d+(\.\d+)?px\)$/);
+    const found = docOf(p, where);
+    const n1 = found ? await found.evaluate(notice) : { screen: false };
+    const doc = n1.screen === false ? null : found;
+    if (doc) {
+      assert.deepEqual([n1.made, n1.shown, n1.text], [true, true, 'Agent 正在操作'], `${where}: the notice`);
+      assert.match(n1.mark ?? '', /^translate\(\d+(\.\d+)?px, \d+(\.\d+)?px\)$/);
+    } else if (where === 'page') assert.fail('the page has no screen');
+    else console.log(`  the notice in the frame read from pictures of the page alone: Playwright's ${browserName} does not reach into the cross-origin frame's document`);
+    const shown = await orange(p, w.x + 100, w.y + 60);
+    assert.ok(shown.top > 20 && shown.mark > 10, `${where}: the notice and the mark in the page's picture: ${JSON.stringify(shown)}`);
     if (process.env.H5BOX_SHOTS) await p.screenshot({ path: `${process.env.H5BOX_SHOTS}/agent-notice-${where}-${browserName}.png` });
     // The client hears it at its own place of that pixel's middle: within a pixel of its middle.
     const heard = await until(p, job, /pointer (?:motion|enter) [\d.]+ [\d.]+\nbutton 272 1\nbutton 272 0/m);
     const [, hx, hy] = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/m.exec(heard);
     assert.ok(Math.abs(Number(hx) - 100) <= 1.5 && Math.abs(Number(hy) - 60) <= 1.5, `${where}: the click is at ${hx}, ${hy} of the window, not its middle (100, 60)`);
-    for (const end = Date.now() + idleMs + 3000; (await docOf(p).evaluate(notice)).shown && Date.now() < end; ) await p.waitForTimeout(50);
-    assert.equal((await docOf(p).evaluate(notice)).shown, false, `${where}: the notice goes after the idle time`);
+    let gone = await orange(p, w.x + 100, w.y + 60);
+    for (const end = Date.now() + idleMs + 3000; (gone.top || gone.mark) && Date.now() < end; gone = await orange(p, w.x + 100, w.y + 60)) await p.waitForTimeout(100);
+    assert.deepEqual(gone, { top: 0, mark: 0 }, `${where}: the notice goes after the idle time`);
+    if (doc) assert.equal((await doc.evaluate(notice)).shown, false, `${where}: the notice is hidden`);
     if (!realMouse) return;
 
     // The user holds the real mouse button: the agent's input is refused, nothing of it reaches the client.
