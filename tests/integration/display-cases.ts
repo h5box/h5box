@@ -38,7 +38,7 @@ import { keyFor } from '../../src/display/keys.ts';
  * the copy; "drag enter X Y TYPES" (comma-separated), "drag motion X Y", "drag leave", "action N"; at the drop, "drop",
  * then for each URI "dropped PATH SIZE SHA256" (the file read through) or "dropped PATH dir N" (N files in it, all
  * levels), or "dropped text JSON"; then finish. --drop-refuse: takes nothing (no type, no action). --paste-type MIME:
- * reads each selection it is offered with MIME as that ("paste-data MIME SIZE SHA256"). --copy-file MIME PATH: once it
+ * reads each selection it is offered with MIME as that ("paste-data MIME SIZE SHA256"; the bytes in /tmp/paste-data). --copy-file MIME PATH: once it
  * has the keyboard, sets the selection to a source of MIME alone that writes the file's bytes ("sent MIME"). --inhibit:
  * once mapped, an idle inhibitor on its surface (zwp_idle_inhibit_manager_v1: "inhibit on"); each press of I destroys
  * it or makes a new one ("inhibit off", "inhibit on").
@@ -204,7 +204,9 @@ def receive_all(offer, mime, chunk):
     return n
 def paste_data(offer):
     h = hashlib.sha256()
-    out('paste-data', paste_type, receive_all(offer, paste_type, h.update), h.hexdigest())
+    with open('/tmp/paste-data', 'wb') as f:
+        n = receive_all(offer, paste_type, lambda b: (h.update(b), f.write(b)))
+    out('paste-data', paste_type, n, h.hexdigest())
 def set_selection_as(serial, mime, data):
     selected[0] = data
     source = new()
