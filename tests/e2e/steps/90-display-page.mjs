@@ -13,6 +13,7 @@
 // default shell (attach's shell: false) throughout: the shell is 91-display-shell.mjs's.
 import { quadrant, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with the demo's image, a fixed container, programs whose output is kept, pixels of a PNG. */
 async function setup() {
@@ -158,7 +159,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       const sdl = (await p.evaluate(() => window.box.display.windows())).find((w) => w.title === 'sdl3-demo');
       assert.deepEqual([sdl.x, sdl.y], [32, 32]);
       await showsWindow(p, 32, 32, 160, 120, '00ffff', 'sdl3-demo');
-      await p.mouse.click(32 + 20, 32 + 10);
+      await clickIn(p, 32 + 20, 32 + 10);
       await p.keyboard.press('Shift+KeyA');
       await until(p, 'sdl', /^button 1 1 20\.0 10\.0\nbutton 1 0 20\.0 10\.0$/);
       await until(p, 'sdl', /^text A$/);
@@ -199,7 +200,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await showsWindow(p, 0, 0, 120, 80, 'ff00ff', 'wl-client in the frame');
       if (browserName === 'firefox') console.log("  input in the frame not tried: Playwright's Firefox sends no mouse or key events into a cross-origin iframe");
       else {
-        await p.mouse.click(30, 20);
+        await clickIn(p, 30, 20);
         await p.keyboard.press('KeyA');
         await until(p, 'wl', /^button 272 1\nbutton 272 0\n(.*\n)*key 30 1\nkey 30 0$/);
       }

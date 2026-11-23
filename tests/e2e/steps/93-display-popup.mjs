@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with the demo's image, a fixed container, programs whose output is kept. */
 async function setup() {
@@ -129,25 +130,25 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           const { id } = await windowWhen(p, 'other', () => true, 'the other window');
           await p.evaluate((id) => window.box.display.update(id, { x: 500, y: 300 }), id);
           const other = await windowWhen(p, 'other', (x) => x.x === 500, 'the other window moved');
-          await p.mouse.click(w.x + 5, w.y + 5);
-          await p.mouse.click(w.x + 40, w.y + 30, { button: 'right' });
+          await clickIn(p, w.x + 5, w.y + 5);
+          await clickIn(p, w.x + 40, w.y + 30, { button: 'right' });
           await until(p, 'sdl', /^menu 40 30$/);
           // Its items over the window, and past its right edge (120 wide from x 40 of 160): pale red, green, blue.
           await seen(p, [[w.x + 45, w.y + 35], [w.x + 45, w.y + 60], [w.x + 155, w.y + 85]], [[255, 128, 128], [128, 255, 128], [128, 128, 255]], 'the menu');
           assert.deepEqual((await windows(p)).map((x) => x.title).sort(), ['other', 'sdl3-demo'], 'no window of its own');
           assert.ok((await canvases(p, where)).includes(2), 'drawn in its window\'s element');
-          await p.mouse.click(w.x + 60, w.y + 30 + 24 + 10);
+          await clickIn(p, w.x + 60, w.y + 30 + 24 + 10);
           await until(p, 'sdl', /^menu item 2\nmenu closed$/);
           await seen(p, [[w.x + 45, w.y + 35]], [[255, 0, 0]], 'the menu gone');
           // A press on the window beside it.
-          await p.mouse.click(w.x + 20, w.y + 20, { button: 'right' });
+          await clickIn(p, w.x + 20, w.y + 20, { button: 'right' });
           await until(p, 'sdl', /^menu 20 20$/);
-          await p.mouse.click(w.x + 150, w.y + 110);
+          await clickIn(p, w.x + 150, w.y + 110);
           await until(p, 'sdl', /menu 20 20\n(.*\n)*menu closed\n/);
           // A press on another window: the keyboard goes there, and the menu closes.
-          await p.mouse.click(w.x + 20, w.y + 20, { button: 'right' });
+          await clickIn(p, w.x + 20, w.y + 20, { button: 'right' });
           await until(p, 'sdl', /^menu 20 20\n(.*\n)*menu 20 20\n/);
-          await p.mouse.click(other.x + 50, other.y + 30);
+          await clickIn(p, other.x + 50, other.y + 30);
           await until(p, 'sdl', /menu 20 20\n(.*\n)*menu 20 20\n(.*\n)*menu closed\n/);
           await seen(p, [[w.x + 25, w.y + 25]], [[255, 0, 0]], 'the menu gone');
           // At rest: the tooltip, below the pointer; moved, gone.
@@ -165,10 +166,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await p.evaluate(() => window.g.run('menus', '/usr/bin/python3', ['/tmp/wl.py', 'menus', 'org.example.menus', '200', '100', 'ff00ff', '--popup']));
         await until(p, 'menus', /^mapped$/);
         const w = await windowWhen(p, 'menus', () => true, 'the client of popups');
-        await p.mouse.click(w.x + 20, w.y + 10);
+        await clickIn(p, w.x + 20, w.y + 10);
         await until(p, 'menus', /^popup 1 20 10 40 30$/);
         await seen(p, [[w.x + 25, w.y + 15]], [[255, 255, 0]], 'the first popup');
-        await p.mouse.click(w.x + 30, w.y + 20);
+        await clickIn(p, w.x + 30, w.y + 20);
         await until(p, 'menus', /^popup 2 10 10 40 30$/);
         await seen(p, [[w.x + 35, w.y + 25]], [[255, 0, 255]], 'the second popup');
         assert.deepEqual((await windows(p)).map((x) => x.title), ['menus']);
@@ -176,7 +177,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await until(p, 'menus', /^button 272 0\n(.*\n)*button 272 0$/);
         const before = await p.evaluate(() => window.g.outs.menus.text.length);
         // Outside: the screen's empty part (the window is at its top left).
-        await p.mouse.click(w.x + 600, w.y + 400);
+        await clickIn(p, w.x + 600, w.y + 400);
         await until(p, 'menus', /^popup_done 2\npopup_done 1$/);
         await seen(p, [[w.x + 25, w.y + 15]], [[255, 0, 0]], 'both dismissed');
         const after = await p.evaluate((n) => window.g.outs.menus.text.slice(n), before);
@@ -202,10 +203,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         });
         const lat = [];
         for (let i = 0; i < 10; i++) {
-          await p.mouse.click(w.x + 150, w.y + 100);
+          await clickIn(p, w.x + 150, w.y + 100);
           await p.waitForTimeout(150);
           const n = (await p.evaluate(() => window.g.outs.sdl.text.match(/^menu \d+ \d+$/gm)?.length ?? 0)) + 1;
-          await p.mouse.click(w.x + 20 + i, w.y + 20, { button: 'right' });
+          await clickIn(p, w.x + 20 + i, w.y + 20, { button: 'right' });
           await p.waitForFunction((n) => (window.g.outs.sdl.text.match(/^menu \d+ \d+$/gm)?.length ?? 0) >= n, n, { timeout: 10000 });
           const pressed = (await p.evaluate(() => window.g.presses)).at(-1);
           // The menu's frame (120 x 72), put into its canvas after the press, then shown at the page's next frame.

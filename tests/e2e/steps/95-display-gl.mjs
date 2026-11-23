@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with the step's image, a fixed container, programs whose output is kept. */
 async function setup(image) {
@@ -214,7 +215,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.ok(!near(pic[1], BACKGROUNDS[0]), `screenshot(): the triangle: ${pic[1]}`);
         if (!(where === 'frame' && browserName === 'firefox')) {
           // A key: the next background.
-          await p.mouse.click(w.x + 10, w.y + 10);
+          await clickIn(p, w.x + 10, w.y + 10);
           await p.keyboard.press('KeyA');
           await until(p, 'tri', /^key-to-frame /);
           await seen(p, [[w.x + 4, w.y + 4]], BACKGROUNDS[1], 'the background after a key');
@@ -253,7 +254,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       await start(p, false);
       await p.evaluate(() => window.g.run('long', '/usr/bin/gles2-demo', []));
       const w = await windowOf(p, 'gles2-demo');
-      await p.mouse.click(w.x + 10, w.y + 10);
+      await clickIn(p, w.x + 10, w.y + 10);
       // A key every 2 s for 10 s: each background on the page (gles2-demo steps through three).
       for (let i = 1; i <= 5; i++) {
         await p.waitForTimeout(2000);
@@ -361,7 +362,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       // Key to frame: from the key's keydown on the page to the frame that shows it in the program (key-to-frame is the program's part).
       await p.evaluate(() => window.g.run('keys', '/usr/bin/gles2-demo', []));
       const w = await windowOf(p, 'gles2-demo');
-      await p.mouse.click(w.x + 10, w.y + 10);
+      await clickIn(p, w.x + 10, w.y + 10);
       const lat = [];
       const inBox = [];
       for (let i = 0; i < 10; i++) {

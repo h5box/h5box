@@ -12,6 +12,7 @@
 // input into a cross-origin iframe and has no devicePixelRatio but 1: those parts are skipped there, with the reason.
 import { quadrant, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with the demo's image and the Python client, a fixed container, programs whose output is kept, a textarea. */
 async function setup() {
@@ -188,10 +189,10 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       w = await windowWhen(p, 'alpha', (x) => x.state === 'maximized', 'maximized');
       assert.deepEqual([w.x, w.y, w.width, w.height], [0, 30, 1000, 700 - 36 - 30]);
       // The buttons: restore, minimize; the panel shows it again; close.
-      await p.mouse.click(...(await button(p, w, 'maximize')));
+      await clickIn(p, ...(await button(p, w, 'maximize')));
       w = await windowWhen(p, 'alpha', (x) => x.state === 'normal' && x.width === 300, 'restored');
       assert.deepEqual([w.x, w.y], [205, 135]);
-      await p.mouse.click(...(await button(p, w, 'minimize')));
+      await clickIn(p, ...(await button(p, w, 'minimize')));
       w = await windowWhen(p, 'alpha', (x) => x.state === 'minimized', 'minimized');
       await seen(p, [[w.x + 50, w.y + 50]], [[0x20, 0x20, 0x20]], 'nothing where it was');
       assert.equal(await p.evaluate(() => window.g.shell().querySelector('.panel button').className), 'minimized');
@@ -209,7 +210,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate((id) => window.box.display.update(id, { state: 'normal' }), w.id);
       w = await windowWhen(p, 'alpha', (x) => x.state === 'normal', 'normal again');
       await p.waitForFunction(() => !window.g.shell().querySelector('.panel').hidden && window.g.shell().querySelector('.frame'));
-      await p.mouse.click(...(await button(p, w, 'close')));
+      await clickIn(p, ...(await button(p, w, 'close')));
       await until(p, 'a', /^close$/);
       await p.waitForFunction(() => !window.g.shell().querySelector('.frame') && !window.g.shell().querySelector('.panel button'));
       console.log(`  attach() with the shell ${attached} ms`);
@@ -284,14 +285,14 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await until(p, 'paster', /^mapped$/);
         const pw = await windowWhen(p, 'paster', () => true, 'mapped');
         await clip('from the page');
-        await p.mouse.click(pw.x + 20, pw.y + 20);
+        await clickIn(p, pw.x + 20, pw.y + 20);
         await p.keyboard.press('ControlOrMeta+KeyV');
         await until(p, 'paster', /^paste from the page$/);
         // Out of the box: a program that copies at a key; the textarea's paste has it.
         await python(p, 'copier', ['copier', 'org.example.copier', '200', '100', '00ffff', '--copy-key', 'from the box']);
         await until(p, 'copier', /^mapped$/);
         const cw = await windowWhen(p, 'copier', () => true, 'mapped');
-        await p.mouse.click(cw.x + 20, cw.y + 20);
+        await clickIn(p, cw.x + 20, cw.y + 20);
         await p.keyboard.press('KeyC');
         await until(p, 'copier', /^copy$/);
         await p.waitForTimeout(300);
@@ -320,7 +321,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await p.evaluate(() => window.g.run('sdl', '/usr/bin/sdl3-demo', ['160', '120', 'ffff00']));
           await until(p, 'sdl', /^presented 160 120$/);
           const sw = await windowWhen(p, 'sdl3-demo', () => true, 'mapped');
-          await p.mouse.click(sw.x + 20, sw.y + 20);
+          await clickIn(p, sw.x + 20, sw.y + 20);
           await p.keyboard.press('ControlOrMeta+KeyC');
           const copied = await until(p, 'sdl', /^copy$/, 5000).then(() => true, () => false);
           if (!copied) console.log('  sdl3-demo: its Ctrl+C does nothing (a program package before apps-g4): not tried');
@@ -331,7 +332,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             await p.keyboard.press('ControlOrMeta+KeyV');
             await p.waitForFunction(() => document.getElementById('text').value === 'copied by sdl3-demo', null, { timeout: 10000 });
             await clip('to sdl3-demo');
-            await p.mouse.click(sw.x + 20, sw.y + 20);
+            await clickIn(p, sw.x + 20, sw.y + 20);
             await p.keyboard.press('ControlOrMeta+KeyV');
             await until(p, 'sdl', /^paste to sdl3-demo$/);
           }

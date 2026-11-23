@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with the step's image, a fixed container, programs whose output is kept. */
 async function setup(image) {
@@ -192,7 +193,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.ok(near(pic[0], RL.backgrounds[0]), `screenshot(): the background: ${pic[0]}`);
           assert.ok(near(pic[1], RL.balls[0]), `screenshot(): the ball: ${pic[1]}`);
           if (input(frame)) {
-            await p.mouse.click(w.x + 100, w.y + 150, { delay: HOLD });
+            await clickIn(p, w.x + 100, w.y + 150, { delay: HOLD });
             await until(p, 'rl', /^click 100 150$/);
             await seen(p, [[w.x + 100, w.y + 150]], RL.balls[1], 'the ball where it was clicked');
             await p.keyboard.press('Space', { delay: HOLD });
@@ -219,7 +220,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           const pic = await picture(p, [[corner[0], corner[1]]]);
           assert.ok(near(pic[0], IG.clear), `screenshot(): the clear colour: ${pic[0]}`);
           if (input(frame)) {
-            await p.mouse.click(...box, { delay: HOLD });
+            await clickIn(p, ...box, { delay: HOLD });
             await seen(p, [demo], IG.clear, 'the demo closed by its checkbox');
             await keyboardBack(p);
             await p.keyboard.press('Space', { delay: HOLD });
@@ -245,7 +246,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         lines.push(`raylib-demo: ${text.match(/^first-frame .*$/m)[0]} ms; ${text.match(/^frames .*$/m)[0]}`);
         await p.evaluate(() => window.g.run('rl2', '/usr/bin/raylib-demo', []));
         const w = await windowOf(p, 'raylib-demo', 'rl2');
-        await p.mouse.click(w.x + 300, w.y + 100, { delay: HOLD });
+        await clickIn(p, w.x + 300, w.y + 100, { delay: HOLD });
         const lat = [];
         for (let i = 0; i < 6; i++) {
           const want = RL.backgrounds[(i + 1) % 2];
@@ -283,7 +284,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         const lat = [];
         for (let i = 0; i < 3; i++) {
           // Closed by a click; opened again by Space, timed (the demo's window takes the keyboard: the next round clicks again).
-          await p.mouse.click(w.x + IG.checkbox[0], w.y + IG.checkbox[1], { delay: HOLD });
+          await clickIn(p, w.x + IG.checkbox[0], w.y + IG.checkbox[1], { delay: HOLD });
           for (const end = Date.now() + 5000; (await demoShown()) && Date.now() < end; );
           await keyboardBack(p);
           const t1 = Date.now();

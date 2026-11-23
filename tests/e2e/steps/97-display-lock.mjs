@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() (`image` the root filesystem), a fixed container, programs whose output is kept. */
 async function setup(image) {
@@ -258,7 +259,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await until(p, 'lk', /^pointer (enter|motion) 30\.0 20\.0$/);
         await p.waitForTimeout(200);
         assert.doesNotMatch(await out(p, 'lk'), /^locked$/m);
-        await p.mouse.click(30, 20);
+        await clickIn(p, 30, 20);
         await until(p, 'lk', /^locked$/);
         await waitState(doc, 'locked', true, 'after the click');
         const { calls } = await state(doc);
@@ -279,7 +280,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await until(p, 'lk', /^unlocked$/);
         await p.waitForTimeout(1500);
         from = (await out(p, 'lk')).length;
-        await p.mouse.click(60, 50);
+        await clickIn(p, 60, 50);
         await p.waitForFunction(([n, f]) => /^locked$/m.test(window.g.outs[n].text.slice(f)), ['lk', from], { timeout: 10000 });
         await waitState(doc, 'locked', true, 'the second click');
         // The client gone: its lock with it, the browser's let go.
@@ -296,7 +297,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await python(p, 'fs', ['fs', 'org.example.full', '200', '100', 'ffff00', '--fullscreen']);
       await until(p, 'fs', /^mapped$/);
       const w = await windowOf(p, 'fs');
-      await p.mouse.click(30, 20);
+      await clickIn(p, 30, 20);
       await p.keyboard.press('KeyF');
       await until(p, 'fs', /^ask fullscreen$/);
       // The page fullscreen: the output is the screen's element then, the client configured to it with the state.
@@ -334,7 +335,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       const doc = await start(p, null);
       await python(p, 'rc', ['rc', 'org.example.race', '200', '100', 'ffff00', '--fullscreen']);
       await until(p, 'rc', /^mapped$/);
-      await p.mouse.click(30, 20);
+      await clickIn(p, 30, 20);
       await withdrawnFullscreen(p, doc, 'rc');
       await p.evaluate(() => window.box.shutdown());
     });
@@ -351,7 +352,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         await python(p, 'rl', ['rl', 'org.example.racelock', '200', '100', '00ffff', '--lock']);
         await until(p, 'rl', /^mapped$/);
         await p.mouse.move(30, 20);
-        await p.mouse.click(30, 20);
+        await clickIn(p, 30, 20);
         // The program goes, its lock with it, before the browser's lock comes.
         await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
         await until(p, 'rl', /^close$/);
@@ -368,7 +369,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await python(p, 'sh', ['sh', 'org.example.shadow', '200', '100', 'ff00ff', '--fullscreen']);
       await until(p, 'sh', /^mapped$/);
       const w = await windowOf(p, 'sh');
-      await p.mouse.click(30, 20);
+      await clickIn(p, 30, 20);
       await p.keyboard.press('KeyF');
       await until(p, 'sh', /^ask fullscreen$/);
       const full = await fullConfigure(doc);
@@ -395,7 +396,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
         else {
           if (lockWorks) {
             await p.mouse.move(30, 20);
-            await p.mouse.click(30, 20);
+            await clickIn(p, 30, 20);
             if (!allow) {
               // The frame's sandbox keeps the lock out: the client is not locked, the log says how to have it.
               await p.waitForTimeout(1000);
@@ -409,7 +410,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
               await letGo(doc, 'lock');
               await until(p, 'fr', /^unlocked$/);
             }
-          } else await p.mouse.click(30, 20);
+          } else await clickIn(p, 30, 20);
           await p.keyboard.press('KeyF');
           await until(p, 'fr', /^ask fullscreen$/);
           if (!allow) {
@@ -459,7 +460,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           assert.match(await out(p, 'rl'), /^cursor disabled$/m);
           const w = await windowOf(p, 'raylib-demo');
           await p.mouse.move(w.x + 100, w.y + 100);
-          await p.mouse.click(w.x + 100, w.y + 100, { delay: HOLD });
+          await clickIn(p, w.x + 100, w.y + 100, { delay: HOLD });
           await waitState(doc, 'locked', true, "raylib's DisableCursor() and a click");
           // GLFW's first relative motion after a DisableCursor() from before the pointer came is from (0, 0), its
           // virtual cursor's start (docs/display.md), and the headless browser's own movement under the lock comes in

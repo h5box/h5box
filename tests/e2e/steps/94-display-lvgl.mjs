@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 /** In the page: boot() with LVGL's image, a fixed container, programs whose output is kept. */
 async function setup(image) {
@@ -102,7 +103,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
   // LVGL reads the pointer's state every 16 ms: a press and a release closer than that are no click to it, and of moves
   // closer than that it sees the last.
-  const click = (p, x, y) => p.mouse.click(x, y, { delay: 60 });
+  const click = (p, x, y) => clickIn(p, x, y, { delay: 60 });
 
   try {
     for (const where of ['page', 'frame']) {

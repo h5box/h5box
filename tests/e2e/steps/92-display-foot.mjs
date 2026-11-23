@@ -14,6 +14,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { keysFor, WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
 import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
 
 const PROGRAMS = ['busybox', 'bash', 'coreutils', 'vim', 'foot', 'python3', 'sdl3-demo'];
 
@@ -166,7 +167,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
    * keyboard there a little after the click (keys pressed at once went to the page, and a command lost its first letter).
    */
   const clickToScreen = async (p, x, y) => {
-    await p.mouse.click(x, y);
+    await clickIn(p, x, y);
     const doc = p.frames().find((f) => f.url().startsWith(frameUrl)) ?? p.mainFrame();
     await doc.waitForFunction(() => document.hasFocus() && [...document.querySelectorAll('div')].find((d) => d.shadowRoot)?.shadowRoot.activeElement?.classList.contains('screen'), null, { timeout: 10000 });
   };
@@ -331,7 +332,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           await fileThat(p, '/tmp/ready', (t) => t === 'ready\n');
           // The close button is the title bar's last (shell.ts): 28 pixels wide, 4 from its right end.
           w = await windowWhen(p, 'foot', (x) => x.state === 'normal', 'foot as it is now');
-          await p.mouse.click(w.x + w.width - 18, w.y - 15);
+          await clickIn(p, w.x + w.width - 18, w.y - 15);
           await p.waitForFunction(() => window.g.outs.foot.code !== null, null, { timeout: 30000 });
           assert.equal(await fileThat(p, '/tmp/hup', (t) => t.length > 0), 'hup\n');
         });
