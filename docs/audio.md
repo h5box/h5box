@@ -11,7 +11,7 @@ box.audio.state;                         // 'unavailable' | 'idle' | 'waiting' |
 const stop = box.audio.onState((s) => {  // 现在的与每次变化；'waiting'：程序在放，浏览器等用户的手势
   button.hidden = s !== 'waiting';
 });
-button.onclick = () => box.audio.resume(); // 在嵌入方自己的手势里恢复（页面上任意一次点按、按键也会恢复，见“手势”）
+button.onclick = () => box.audio.resume(); // 在嵌入方自己的手势里恢复（页面上任意一次点按、按键也会）；frame 模式下不行，见下
 box.audio.volume = 0.5;                  // 0 到 1，整个 box 的；别的数 EINVAL
 box.audio.muted = true;
 await box.audio.info();
@@ -24,8 +24,9 @@ ffmpeg -i song.mp3 -f oss /dev/dsp                   # FFmpeg 的 oss 输出（�
 sdl3-demo --beep                                      # SDL3 不设环境变量就用 OSS（dsp 驱动）；点一下或按键响一声
 ```
 
-- frame 模式（`boot({ frame })`）：声音在 frame 的文档里放，嵌入页面上的手势到不了那里（见“frame”）。要隐藏的 frame 不点也能出声，
-  `frame: { url, allow: ['autoplay'] }`（Chromium 实测可以，WebKit 不行）。
+- frame 模式（`boot({ frame })`）：声音在 frame 的文档里放，**嵌入页面上的手势到不了那里：不开 `allow: ['autoplay']` 时，嵌入方在自己的
+  点击里调 `box.audio.resume()` 也放不出来**，只有用户在 frame 里点一下才放。开了 `frame: { url, allow: ['autoplay'] }`，Chromium 一开始就放；
+  **WebKit 开了也不放，隐藏的 frame 在 WebKit 里出不了声**（见“frame”的限制）。
 - Node：`bootH5Box({ audio })`、`createKernel({ audio })` 给一个接收端（`(port: MessagePort) => void`，讲 `src/audio/protocol.ts`，样本在它收到的环里，
   `tests/integration/audio-sink.ts` 是一个照 Worklet 的样子渲染的）；不给时 `/dev/dsp` 打开得 `ENODEV`，`state` 是 `'unavailable'`。
 - 精简 box：`box.audio` 形状相同，`state` 一直是 `'unavailable'`，`resume()`、音量都不起作用，`info()` 没有流。
@@ -117,26 +118,33 @@ SDL 的游戏、mpv 一类的播放器）会连画面一起停住，等的时候
 48 kHz 立体声，默认 192 ms 的缓冲，各 3 次）：挂起时写完用 609–664 ms，在放时 612–616 ms，GETODELAY 的平均都是 32.7 KB（170 ms），
 程序分不出两者；阻塞的做法下同一个程序写满 192 ms 就停住。恢复之后从当时的位置接着放（集成测试“keeps a program to time while the sound is held”）。
 
-`box.audio.state` 是 `'waiting'` 时，嵌入方在自己的手势里调 `box.audio.resume()`；audio.js 也在**挂起期间**在文档上听
+`box.audio.state` 是 `'waiting'` 时，嵌入方在自己的手势里调 `box.audio.resume()`（box 在页面上时；frame 模式见“frame”）；audio.js 也在**挂起期间**在文档上听
 `pointerdown`、`pointerup`、`keydown`、`touchend`（捕获阶段），有就恢复，不挂起了就拿掉，不碰 `src/display/*`。
 
 ## frame
 
 AudioContext 建在 frame 的文档里（Worker 里没有 AudioContext）。用户激活只往祖先传、不传给跨源的子文档，所以嵌入页面上的点击不算
-frame 的手势；`box.audio.resume()` 经内核告诉 frame，在 frame 里调 `resume()`，手势已经不在了。实测（`tests/e2e/steps/98-audio.mjs`）：
+frame 的手势；嵌入页面上没有这个 box 的播放器，`box.audio.resume()` 经内核转给 frame 的文档去调 `ctx.resume()`，那里没有手势。
+实测（`tests/e2e/steps/98-audio.mjs`）：
 
 | | Chromium 153（无头） | Firefox 155（容器里起了 PulseAudio 的空设备） | WebKit 26.6（Linux，无头） |
 | --- | --- | --- | --- |
 | 不开 `autoplay`：不点 | `waiting` | `playing` | `waiting` |
-| 不开：在页面上 frame 旁边点 | `waiting` | `playing` | `waiting` |
-| 不开：在 frame 里点（显示接在页面上，frame 可见） | `playing` | `playing` | `playing` |
+| 不开：嵌入方在自己按钮的点击里调 `box.audio.resume()` | `waiting` | `playing` | `waiting` |
+| 不开：用户在 frame 里点（显示接在页面上，frame 可见） | `playing` | `playing` | `playing` |
 | 开 `autoplay`、frame 隐藏：不点 | `playing` | `playing` | `waiting` |
-| 开：页面上点按钮、按钮里 `box.audio.resume()` | `playing` | `playing` | `waiting` |
+| 开：嵌入方在按钮的点击里调 `box.audio.resume()` | `playing` | `playing` | `waiting` |
 
-无头浏览器的自动播放规则比桌面宽：Chromium 的无头外壳不论 `--autoplay-policy` 怎么给都让顶层页面不点就放（实测），Playwright 给
-Firefox 的配置让它在页面与 frame 里都不点就放（Firefox 那一列看不出它自己的规则）；所以页面模式的“挂起、点一下恢复”在测试里是把上下文
-挂起来量的，Chromium 与 WebKit 的 frame 那几行才是浏览器自己的规则。WebKit（Linux 的无头版，只记录、不进回归的门槛）里隐藏的 frame
-开了 `autoplay` 也不放、页面上的按钮也恢复不了：要出声得让 frame 可见、在里面点。桌面上的要人测（见“要人测”）。
+**限制**：
+
+- **不开 `autoplay` 时，嵌入方的 `resume()` 放不出 frame 里的声音**（Chromium、WebKit 实测）：要么给 frame 开 `allow: ['autoplay']`，要么
+  让用户在 frame 里点一下（frame 要可见，显示接在页面上）。
+- **WebKit 里开了 `autoplay` 也不放，嵌入方的 `resume()` 也不行：隐藏的 frame 在 WebKit 里出不了声**，只有可见的 frame、用户在里面点。
+- Chromium 开了 `autoplay` 一开始就放，不必调 `resume()`。这是无头版的结果：它的顶层页面不论 `--autoplay-policy` 怎么给都不点就放；
+  桌面版的顶层页面没有过用户手势时，委托给 frame 的自动播放是不是也要等嵌入页面上的一次点击，没有核实（要人测）。
+- Firefox 那一列是 Playwright 给它的配置（页面与 frame 都不点就放），看不出 Firefox 自己的规则（要人测）。
+
+页面模式的“挂起、点一下恢复”在测试里是把上下文挂起来量的（无头的三家在 Playwright 下顶层页面都不点就放）。
 
 ## 热路径
 

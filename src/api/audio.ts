@@ -13,16 +13,20 @@ export type { AudioInfo, AudioState, AudioStreamInfo } from '../kernel/dsp.ts';
 export interface BoxAudio {
   /**
    * 'unavailable': no sound here (Node.js without a sink, a lite box); 'idle': no program plays; 'waiting': a program
-   * plays, but the browser holds the sound until the user's gesture (resume() in one; a press or a key on the
-   * document that shows the box does it too); 'playing'. As last heard from the box, which onState() asks first.
+   * plays, but the browser holds the sound until the user's gesture (see resume()); 'playing'. As last heard from the
+   * box, which onState() asks first.
    */
   readonly state: AudioState;
   /** Calls `listener` with the state now and each time it changes; returns what stops it. */
   onState(listener: (state: AudioState) => void): () => void;
   /**
-   * Lets the sound out: call it in a user's gesture (a click or key handler), where the browser allows it; `state`
-   * says when it plays. For a box in a frame the gesture stays on this page: it counts only where the frame may
-   * play without one of its own (FrameOptions.allow: 'autoplay').
+   * For a box on this page: lets the sound out, called in a user's gesture (a click or key handler); a press or a key
+   * anywhere on the page does it too. `state` says when it plays.
+   *
+   * For a box in a frame it does not: this page's gesture is not the frame's, and the call reaches the frame's
+   * document without one. Without FrameOptions.allow: ['autoplay'] the sound waits for the user's click in the frame
+   * (its display); with it, Chromium plays from the start, and WebKit still waits for such a click: a hidden frame
+   * there plays nothing (measured headless; docs/audio.md, frame).
    */
   resume(): Promise<void>;
   /** The volume of all the box's sound, 0 to 1 (default 1): EINVAL for another number. */

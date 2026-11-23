@@ -6,7 +6,8 @@
 //   page: the sine at its rate and level; held (the browsers under Playwright let a page play without a gesture, so the
 //         context is suspended as a page without one would be) until a click on the page; volume and mute;
 //         an underrun counted; the context closed when the program ends, when it is killed and when the box shuts down
-//   frame, without allow: ['autoplay']: held until a click in the frame (its display attached, so there is one)
+//   frame, without allow: ['autoplay']: held; what box.audio.resume() in the embedder's click does, then a click in the
+//         frame (its display attached, so there is one)
 //   frame, with it: what a hidden frame does with no click, and after box.audio.resume() in a click on the page
 //   programs: sdl3-demo --beep (a key, a tone) and ffmpeg -f oss, where the program package has them
 //
@@ -18,8 +19,8 @@ import { serveEmbedders } from '../embedders.mjs';
 const DSP = '/opt/tests/dsp';
 /**
  * What a box in a frame does, as measured in each browser (docs/audio.md, frame): without allow: ['autoplay'], its
- * state before a click, after one on the page beside the frame, after one in the frame; with it and the frame hidden,
- * with no click and after box.audio.resume() in a click on the page.
+ * state before a click, after box.audio.resume() in a click on the embedder's button beside the frame, after a click in
+ * the frame; with it and the frame hidden, with no click and after resume() in a click on that button.
  */
 const FRAME = {
   chromium: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
@@ -232,7 +233,7 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
     for (const autoplay of [false, true]) {
       const name = autoplay
         ? 'audio (frame, allow autoplay): a hidden frame with no click, then box.audio.resume() in a click on the page'
-        : 'audio (frame, no autoplay): held until a click in the frame, then the sine';
+        : 'audio (frame, no autoplay): held, box.audio.resume() in a click on the page, then a click in the frame';
       await step(name, async () => {
         const page = await newPage();
         await page.evaluate(
@@ -241,12 +242,12 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
             div.style.cssText = 'width: 640px; height: 480px';
             const frame = { url: `${origin}/dist/frame.html`, parent: div, ...(autoplay ? { allow: ['autoplay'] } : {}) };
             const box = (window.box = await window.bootBox({ frame, rootfs: `${origin}/demo/rootfs.h5img` }));
-            if (autoplay) {
-              const button = document.body.appendChild(document.createElement('button'));
-              button.textContent = 'sound';
-              button.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 100px; height: 60px';
-              button.onclick = () => box.audio.resume();
-            } else {
+            // The embedder's own control, beside the frame: box.audio.resume() in its click.
+            const button = document.body.appendChild(document.createElement('button'));
+            button.textContent = 'sound';
+            button.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 100px; height: 60px';
+            button.onclick = () => box.audio.resume();
+            if (!autoplay) {
               // Its display on the page, so that the frame is there to click in.
               await box.display.enable();
               await box.display.attach(div);
@@ -266,8 +267,8 @@ export default async function ({ page: demo, step, skip, assert, root, browserNa
           await page.click('button');
           await clickThen();
         } else {
-          // A click on the page beside the frame is not one in the frame.
-          await page.mouse.click(700, 550);
+          // The embedder's gesture is not the frame's: resume() there asks the frame's context, which has none.
+          await page.click('button');
           await page.waitForTimeout(800);
           seen.push(await page.evaluate(() => window.box.audio.state));
           await page.mouse.click(320, 240);
