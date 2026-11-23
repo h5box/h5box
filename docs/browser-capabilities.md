@@ -268,7 +268,7 @@ frame 一栏没测成，原因没查。
 | 项 | 怎么测 |
 | --- | --- |
 | C 后台 | 三家桌面版开演示页、挂卷，切到别的标签页 10 分钟：看内核日志的时间戳断档、切回后 `volumeStatus()`；Chrome 开省电模式再测一次冻结 |
-| D 输入法 | 三家桌面版各用中文拼音、日文、韩文输入法在 foot（程序包 apps-g10，镜像点名 foot 与 `fonts-noto-sans-sc`）与 `sdl3-demo` 里打字：候选框在不在光标下、跟不跟光标；选词的 Enter、空格、数字键有没有多送一个键（尤其 Safari）；组字中点一下屏幕、切走再回来；表情面板与听写；iOS、Android 的软键盘（整词、退格、`inputmode`）；frame 模式下同样一遍 |
+| D 输入法 | 三家桌面版各用中文拼音、日文、韩文输入法在 foot（程序包 apps-g10b，镜像点名 foot 与 `fonts-noto-sans-sc`）与 `sdl3-demo` 里打字：候选框在不在光标下、跟不跟光标；选词的 Enter、空格、数字键有没有多送一个键（尤其 Safari）；组字中点一下屏幕、切走再回来；表情面板与听写；iOS、Android 的软键盘（整词、退格、`inputmode`）；frame 模式下同样一遍 |
 | F、G | 三家桌面版，`raylib-demo`（程序包 apps-g9）：按 F 进全屏后按 Esc、Ctrl+W 看是否进程序（键盘锁）、按住 Esc 是否退出；按 L 后点一下锁住，用真鼠标看球跟着动（相对移动）、Esc 放开；Linux 之外的系统看 `unadjustedMovement` 是否当场成；frame 开了 `allow` 时 Firefox、Safari 的键盘锁 |
 | H | 从桌面拖文件与文件夹进窗口；在三家粘贴截图 |
 | I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |

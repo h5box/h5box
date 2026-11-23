@@ -517,9 +517,8 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
 - `preedit`：只给启用了文本输入的程序，没有就 `EINVAL`；文字至多 2000 字节，`cursor`、`cursorEnd` 是 0 到长度的整数、后者不小于前者，
   别的 `EINVAL`；`''` 结束组字。
 - 页面送来的这两种事件在没有启用的文本输入时（停用与组字结束在路上错过了）丢掉，不打键、不报错。
-- 给 foot 打字时把前后的按键与 `text` 放进**同一次** `input()`（如 `[...keysFor('echo '), { type: 'text', text: '中文' }, ...keysFor('\n')]`）：
-  foot 只认序号对的 `done`（见下面“真实的程序”），分开、紧挨着调用时它偶尔丢掉这段字。本机 Node 里量过：先按键或先组字、隔 0–60 ms 再
-  `text`，七种间隔各 20 次，280 次里丢了 5 次（2 ms、20 ms 各一次在按键之后，0 ms 两次、2 ms 一次在组字之后）；同一次调用里的 6 次都没丢。
+- 按键、`preedit` 与 `text` 分开调用、一次紧跟一次也照样到：每段提交程序恰好收到一次（集成测试，见“测试”）。foot 原样的 1.28.0 在这时会丢字，
+  我们的 foot 打了补丁（见下面“真实的程序”）。
 
 **页面上**（`src/display/page.ts`）：
 
@@ -535,8 +534,8 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
 - **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
   没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
   之前、还不是 `isComposing`）。所以一个字要么是按键、要么是 `commit_string`，不会两样都到。组字：每个 `input` 事件（组字中，或 `inputType`
-  为 `insertCompositionText`）读 textarea 里的组字串与选区，成 `preedit`，等这个任务做完再发、只发最后一次；`compositionend` 的 `data` 成 `text`，
-  然后清空 textarea，同一个任务里还没发的更新不发了（Chromium 的提交就是同一任务里的“最后一次更新 + 结束”；为什么见下面 foot 一条）。不经组字放
+  为 `insertCompositionText`）读 textarea 里的组字串与选区，当即成 `preedit`；`compositionend` 的 `data` 成 `text`，然后清空 textarea
+  （Chromium 的提交是同一任务里的“最后一次更新 + 结束”：一个 `preedit` 紧跟着 `text`，程序照协议用后者）。不经组字放
   进来的文字（`inputType` 为 `insertText`：表情面板、听写、软键盘的整词）成 `text`。Firefox 在 `compositionend` 之后还来一个 `input`
   （`insertCompositionText`，不是组字中；Playwright 的 `insertText` 在 Firefox 里就是这样，可信事件），它不是新的字，不发。别的 `inputType`
   （替换、删除、拖放）不发；粘贴被拦下，走剪贴板。
@@ -554,14 +553,18 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
 
 **真实的程序**：
 
-- foot（`build-foot.sh` 改为 `-Dime=true`，[toolchain.md](toolchain.md)“foot”）：拿到键盘就 `enable`，内容类型 `(0, terminal)`，光标矩形是光标
+- foot（`build-foot.sh` 改为 `-Dime=true`，打一个补丁，[toolchain.md](toolchain.md)“foot”）：拿到键盘就 `enable`，内容类型 `(0, terminal)`，光标矩形是光标
   那一格（`set_cursor_rectangle(18, 0, 9, 18)`：缩放 1 时一格 9 × 18），每次光标移动重报；组字时矩形移到组字串里的光标处（宽 1）。组字串画在
   光标处、带下划线，提交的文字写给 shell（`WAYLAND_DEBUG` 与截图核对）。中文要 CJK 字体层才画得出字（[images.md](images.md)“字体”），没有时
-  组字与提交照常、字画不出来（集成测试核对：两个字的格子一模一样）。**foot 只认序号对的 `done`**：序号不等于它自己的 `commit` 次数就整个不处理
-  （它的 `ime.c`；协议说序号不对也要照样应用组字与提交、只是不改状态），而组字串一移动它的光标它就 `commit` 一次新的矩形。所以紧跟在一次组字
-  更新后面的提交，若 `done` 在 foot 那次 `commit` 到达合成器之前发出，带的是旧序号，foot 就丢了这段字——工作站回归里 Firefox 的那一步（页面里
-  一口气造的“更新 + 结束”）就这样丢过“中文”。页面因此把同一任务里的更新与结束合成一次提交（上面“按键与文字不重复”）；更新与提交分在两个任务
-  里、又在 foot 一来一回之内（几毫秒）的，仍可能丢，人打字赶不上这么快，没有另加等待。上游的问题，照惯例不报，记在这里。
+  组字与提交照常、字画不出来（集成测试核对：两个字的格子一模一样）。**已知的上游问题与绕法**：原样的 foot 1.28.0 只认序号对的 `done`，序号
+  不等于它自己的 `commit` 次数就整个不处理（它的 `ime.c`；协议说序号不对也要照样应用组字与提交，只是等序号对上再报自己的状态），而它的光标一动
+  （按键的回显、画出的组字串）它就 `commit` 一次新的矩形：合成器在这次 `commit` 到达之前发的提交带着旧序号，整段字丢掉。工作站回归里 Firefox
+  的 foot 一步丢过“中文”；集成测试的八种情形（先按键或先组字，隔 0、2、5、20 ms 再 `text`，一次接一次，各 100 次）本机跑三次丢 8、12、9 个。
+  补丁 `tools/toolchain/patches/foot-ime-done-serial.patch` 照协议应用序号落后的 `done`，只丢合成器看到 foot 最后一次 `enable` 或 `disable`
+  之前发的（这两个请求重置了状态：foot 进出搜索、URL 模式时就靠停用再启用来重置，那之前的组字与提交本该作废）；读过它的 `ime.c`：`done` 按
+  到达的次序处理，每个带的都是合成器那时最新的状态，旧的盖不掉新的。打了之后同样的八种情形本机跑三次都是 800 个全到；原来那套量法（bash
+  里打 `echo `，按键或组字之后隔 0、2、5、10、20、30、60 ms 再 `text`，每种间隔 50 次，共 700 次）原样的 foot 丢 8 个，打了补丁的丢 0 个。
+  合成器一侧不重发：它分不清程序应用了带旧序号的 `done` 没有，照协议办的程序会收到两次。上游的问题照惯例不报。
 - SDL3 3.4.20：`SDL_StartTextInput` 之后拿到键盘时 `enable`，内容类型 `(519, normal)`（completion、spellcheck、auto_capitalization、multiline），
   不报光标矩形（程序没调 `SDL_SetTextInputArea`），textarea 在窗口的左上角。提交成 `SDL_EVENT_TEXT_INPUT`：`sdl3-demo` 打印 `text 你好𠮷`
   （集成测试与浏览器步骤）；组字是 `SDL_EVENT_TEXT_EDITING`，`sdl3-demo` 不打印它，没核对（要加什么见“以后”）。SDL 从按键出的字照旧来自
@@ -575,14 +578,15 @@ WebKit 的 `insertText` 是不经组字放进来的文字（可信）；Firefox�
 
 | | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
 | --- | --- | --- | --- |
-| 页面：没有文本输入的客户没有 textarea；有了，textarea 在它的光标处、点击后拿到焦点；没有组字时的键是按键、textarea 里不进字；提交一次（带代理对）、textarea 随光标右移；组字的 preedit、组字中的 Enter 不给程序（自己的组字与造的各一遍）；Firefox 的次序与 Safari 的 Enter（造的）只一次提交、没有按键；同一任务的两次更新加结束只到一次提交；粘贴进盒里的剪贴板、textarea 里没有；客户走了 textarea 收掉、屏幕仍有焦点 | 过 | 过 | 过 |
+| 页面：没有文本输入的客户没有 textarea；有了，textarea 在它的光标处、点击后拿到焦点；没有组字时的键是按键、textarea 里不进字；提交一次（带代理对）、textarea 随光标右移；组字的 preedit、组字中的 Enter 不给程序（自己的组字与造的各一遍）；Firefox 的次序与 Safari 的 Enter（造的）只一次提交、没有按键；同一任务的两次更新加结束是两个 preedit、恰好一次提交；粘贴进盒里的剪贴板、textarea 里没有；客户走了 textarea 收掉、屏幕仍有焦点 | 过 | 过 | 过 |
 | 指针锁加输入法：点击锁住，textarea 仍有焦点，提交照常 | 过 | 过 | 跳过（无头的窗口没有焦点，锁不住） |
 | 跨源 frame（没有新的 `allow`）：textarea 在 frame 的文档里，拿焦点、提交、收掉 | 过 | 跳过（Playwright 的 Firefox 不往跨源 frame 送输入） | 过 |
 | `sdl3-demo`：提交成 SDL 的文本 | 过 | 过 | 过 |
-| foot（程序包 apps-g10，挂字体层）：textarea 在提示符后、随光标每字一格；组字画在光标处；中文进 bash，同一任务的组字也不丢；“中”“文”画成不同的字 | 过 | 过 | 过 |
+| foot（程序包 apps-g10b，挂字体层）：textarea 在提示符后、随光标每字一格；组字画在光标处；中文进 bash，同一任务的组字也不丢；“中”“文”画成不同的字 | 过 | 过 | 过 |
 
 工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮。第一次跑（ca63746）时 Firefox 的 foot 一步丢过“中文”（上面 foot
-一条说的原因），改了页面之后同一处过；WebKit 的 `insertText`、Chromium 的 CDP 组字在跨源 frame 里照常。
+一条说的原因），当时页面把同一任务的更新合到任务末尾绕开；apps-g10b 起 foot 打了补丁，页面的合并去掉。WebKit 的 `insertText`、
+Chromium 的 CDP 组字在跨源 frame 里照常。
 
 **要人测**：三家桌面版各用中文拼音、日文、韩文输入法在 foot 与 `sdl3-demo` 里打一段：候选框是否在光标下面、跟着光标走；选词时的 Enter、空格、
 数字键是否只确认、不多送一个键（尤其 Safari）；组字中点一下屏幕、切到别的窗口再回来；表情面板与听写（Windows 的 Win+.、macOS 的 Ctrl+Cmd+空格）；
@@ -959,6 +963,8 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   的提交、序号随它的 commit，另一个客户拿键盘时 `leave`、`text` 成按键、中文 `EINVAL`，回来再 enter）；`wl-client --text-input`（apps-g10 的）；
   `sdl3-demo` 收到提交的文字；foot（带 IME 的）两个盒，一个挂字体层：组字画在光标处，中文提交进 bash，不挂时“中”“文”两格一模一样、挂了都有
   笔画且不同，都不读字体目录、不写缓存。`rootfs.test.ts` 核对字体层只在点名时进镜像。浏览器 `tests/e2e/steps/99-display-ime.mjs`：见“输入法”的实测。
+  丢字的八种情形（先按键或先 `preedit`，隔 0、2、5、20 ms 再 `text`，一次接一次）：foot 各 100 次，cat 收到的字一个不少、不重、不乱序（原样的
+  foot 上这条必败，见“输入法”的 foot 一条）；Python 客户、`wl-client`、`sdl3-demo` 各 25 次，收到的提交与送的逐字相同（每段恰好一次）。
 - 浏览器步骤 90–97 的点击都经 `tests/e2e/frame-focus.mjs` 的 `clickIn()`：点的位置在跨源 frame 的 iframe 里时，等顶层文档的焦点到了那个 iframe
   再往下（按键）。Chromium 的这种 frame 在自己的进程里，键按浏览器进程记的焦点 frame 送，点击改焦点是异步的：工作站上负载下点完立刻按键
   120 次丢 7 次（键到了顶层页面，它的 blur 在其后），等焦点到了再按 120 次不丢。人按键在点击之后几十毫秒，不是产品的问题。
@@ -1188,6 +1194,8 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
 
 程序包里的（`apps-g10.tgz`，用到才下载；gzip 是 `-9`）：`foot.wasm` 3,390,241 字节（gzip 1,135,581），之前 3,377,916（同样量 1,132,352），
 +12,325；`foot-data.tar.gz` 410,229（之前 410,083）；`wl-client.wasm` 111,722（之前 110,233）；`fonts-noto-sans-sc.tar.gz`（新）7,209,006。
+foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与 24869ed 比）：`screen.js` 15 707 / 6 165 → 15 654 / 6 142（−53 / −23），别的
+产物逐字节不变；`foot.wasm` 3,390,264 字节（gzip 1,135,655），+23。
 
 **CJK 字体层的数字**（本机 4 核；层的做法见 [images.md](images.md)“字体”）：
 

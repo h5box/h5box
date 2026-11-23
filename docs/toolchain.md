@@ -989,7 +989,7 @@ node tools/toolchain/foot-data.mjs out/foot demo/apps                    # foot-
 
 显示（[display.md](display.md)“foot”）的终端。`build-foot.sh` 要在同一个 `$WAYLAND_SRC` 里先跑过 `build-wayland.sh`：foot 链它的
 libwayland-client、-cursor 与 libxkbcommon，构建时用它的 wayland-scanner 与 Meson；它把那个 `wayland-root` 复制成 `foot-root`，别的库装进去，
-pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，不打补丁。
+pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态；foot 打一个 h5box 的补丁（下面“怎样编的”），别的都不打。
 
 | 部件 | 版本 | 许可 | 来源（sha256） |
 | --- | --- | --- | --- |
@@ -1013,6 +1013,11 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
   `--wrap-mode=nodownload`，不联网）。foot 打开输入法（`-Dime=true`，浏览器能力第二批起；之前盒里没有 `text-input-v3`，关着），关掉主题、文档、测试、utmp；fcft 关掉 SVG 字形与 HarfBuzz 的
   塑形。别的库照常用 Meson（pixman、FreeType、fontconfig）或 CMake（Expat、utf8proc）编成静态库。pixman 不带任何 CPU 的 SIMD，FreeType 不带
   zlib、bzip2、libpng、Brotli、HarfBuzz（读不了 gzip 压缩的、彩色位图的、WOFF2 的字体，这里用不着），fontconfig 不带 iconv 与 NLS、用 Expat 读配置。
+- **补丁**（`apps-g10b.tgz` 起）：`build-foot.sh` 解开 foot 之后按文件名打 `patches/foot-*.patch`，现在只有 `foot-ime-done-serial.patch`。
+  foot 1.28.0 的 `ime.c` 只认序号等于它自己 `commit` 次数的 text-input `done`，协议要求序号落后时照样应用，原样的 foot 因此丢输入法提交的字
+  （[display.md](display.md)“输入法”的 foot 一条）。补丁改 `ime.c` 的 `done()`（照样应用，只丢合成器看到最后一次 `enable` 或 `disable`
+  之前发的）、`ime_enable()` 与 `ime_disable()`（记下那时的序号），`wayland.h` 里座位的输入法状态多一个 `reset_serial`。h5box 写的部分
+  `Apache-2.0 OR MIT`，文件仍是 foot 的 MIT。
 - **构建类型**：Meson 只给 `-Doptimization=2 -Ddebug=false` 时构建类型仍是默认的 `debug`，foot 据此定义 `_DEBUG`：每次启动跑它自己的单元
   测试（其中一个按名字编瑞典键表，盒里没有 XKB 数据，stderr 里一串 xkbcommon 的错误）。所以给 `--buildtype=release -Doptimization=2`。
 - **FreeType 的 setjmp**：它的光栅化（`smooth`、`raster`）每画一个字形都 `setjmp()`，内存不够时 `longjmp()`。box 的 setjmp 每次经 Asyncify
@@ -1036,7 +1041,9 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
 
 打开输入法（浏览器能力第二批，`apps-g10.tgz`）：`foot.wasm` 链接产物 2,611,737 字节、预处理后 3,390,241（gzip 1,135,581，sha256
 `174398190c1f1568c2ca50962366e62a38ce2ab14f417d9b8fbf8792fa5d0a85`），比关着时大 7,775、12,325；预处理 Asyncify 与 5,139 个循环的信号检查，
-本机 76 秒；`fc-cache.wasm` 与之前逐字节相同；Meson 的摘要里 `IME: YES`。
+本机 76 秒；`fc-cache.wasm` 与之前逐字节相同；Meson 的摘要里 `IME: YES`。打了补丁（`apps-g10b.tgz`）：链接产物 2,611,760 字节、预处理后
+3,390,264（gzip 1,135,655，sha256 `32db6449ced5af73aa686c89d3b61c45b25efd3233e4b4561ab62b49fbebeff8`），各大 23；预处理本机 81 秒；`fc-cache.wasm`
+仍逐字节相同。
 
 静态库：`libpixman-1.a` 519,916，`libfreetype.a` 876,180（含 sjlj.o），`libexpat.a` 198,908，`libfontconfig.a` 527,132（`FOOT_SHAPING=1` 时另有
 `libharfbuzz.a` 3,144,204、`libutf8proc.a` 355,474）。预处理：Asyncify（因为 fork）与 5,118 个循环的信号检查，本机 4 核 82 秒。16 个线程编完
