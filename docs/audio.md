@@ -1,0 +1,174 @@
+# 声音：/dev/dsp 到页面上的 AudioWorklet
+
+> 状态：只做播放（2026-11-23，[browser-capabilities.md](browser-capabilities.md) 的 I 节）。盒里的程序照 Linux 的 OSS 写
+> `/dev/dsp`，不改就出声：SDL3（重编时开了 OSS）、FFmpeg 的 `-f oss`。每个流在页面（或 frame 的文档）上一个按它自己采样率的
+> AudioContext，AudioWorklet 直接从共享内存里的环取样。录音、ALSA、`/dev/mixer`、raylib 的声音不做（见“以后”）。
+
+## 用法
+
+```ts
+box.audio.state;                         // 'unavailable' | 'idle' | 'waiting' | 'playing'
+const stop = box.audio.onState((s) => {  // 现在的与每次变化；'waiting'：程序在放，浏览器等用户的手势
+  button.hidden = s !== 'waiting';
+});
+button.onclick = () => box.audio.resume(); // 在嵌入方自己的手势里恢复（页面上任意一次点按、按键也会恢复，见“手势”）
+box.audio.volume = 0.5;                  // 0 到 1，整个 box 的；别的数 EINVAL
+box.audio.muted = true;
+await box.audio.info();
+// { state: 'playing', volume: 0.5, muted: true, streams: [{ pid: 42, rate: 48000, channels: 2, format: 's16le',
+//   bufferBytes: 36864, queuedBytes: 30720, underruns: 0, quanta: 1520, running: true, latencyMs: 42 }] }
+```
+
+```sh
+ffmpeg -i song.mp3 -f oss /dev/dsp                   # FFmpeg 的 oss 输出（只出 S16，1 或 2 声道：多声道先 -ac 2）
+sdl3-demo --beep                                      # SDL3 不设环境变量就用 OSS（dsp 驱动）；点一下或按键响一声
+```
+
+- frame 模式（`boot({ frame })`）：声音在 frame 的文档里放，嵌入页面上的手势到不了那里（见“frame”）。要隐藏的 frame 不点也能出声，
+  `frame: { url, allow: ['autoplay'] }`。
+- Node：`bootH5Box({ audio })`、`createKernel({ audio })` 给一个接收端（`(port: MessagePort) => void`，讲 `src/audio/protocol.ts`，样本在它收到的环里，
+  `tests/integration/audio-sink.ts` 是一个照 Worklet 的样子渲染的）；不给时 `/dev/dsp` 打开得 `ENODEV`，`state` 是 `'unavailable'`。
+- 精简 box：`box.audio` 形状相同，`state` 一直是 `'unavailable'`，`resume()`、音量都不起作用，`info()` 没有流。
+
+## 设备
+
+`/dev/dsp`（字符设备 14,3），`src/kernel/dsp.ts`。每个以写方式打开的文件是一个流；SDL 枚举设备时的打开、关闭什么都不建。
+
+| 打开方式 | 结果 |
+| --- | --- |
+| `O_WRONLY`（可带 `O_NONBLOCK`） | 播放 |
+| `O_RDWR` | 播放；`read()` 得 `EINVAL`（老游戏用 `O_RDWR` 只为放） |
+| `O_RDONLY` | `ENODEV`：没有录音（SDL 据此不列录音设备） |
+| 已有 8 个打开的 | `EBUSY` |
+| 宿主不放声音（Node 不给接收端） | `ENODEV` |
+
+ioctl（编号是 Linux 的，`src/shared/oss.ts` 的表；参数按值进出内核，WALI 的结构体在 `src/runtime/wali/oss.ts`）：
+
+| 请求 | 做到哪一步 |
+| --- | --- |
+| `SNDCTL_DSP_GETFMTS` | `AFMT_U8 \| AFMT_S16_LE` |
+| `SNDCTL_DSP_SETFMT` | U8、S16LE 照设；别的格式（含 `AFMT_QUERY`）答现在的，调用方比较后自己换 |
+| `SNDCTL_DSP_CHANNELS`、`SNDCTL_DSP_STEREO` | 1、2；多于 2 答 2 |
+| `SNDCTL_DSP_SPEED` | 8000–96000 Hz 照设（Web Audio 规定每个浏览器都支持这个范围），范围外答最近的那头 |
+| `SNDCTL_DSP_SETFRAGMENT` | `0xMMMMSSSS`：片段 2^SSSS 字节（256–32768），MMMM 个（至少 2 个、至少 `MIN_BUFFER_MS` 40 ms，总共不超过 1 MiB；`0x7fff` 是不限，取约 200 ms） |
+| `SNDCTL_DSP_GETOSPACE` | `audio_buf_info`：空的片段数、片段总数与大小、空的字节（流开始之前是整个缓冲） |
+| `SNDCTL_DSP_GETODELAY` | 还没放出来的字节：环里的，加上浏览器报的环之后的延迟（`baseLatency + outputLatency`）折成的字节 |
+| `SNDCTL_DSP_GETOPTR` | `count_info`：放过的字节（取走的）、上次以来放过的片段、在缓冲里的位置 |
+| `SNDCTL_DSP_GETBLKSIZE` | 片段大小 |
+| `SNDCTL_DSP_GETCAPS` | `DSP_CAP_TRIGGER`，版本 1（没有 `DSP_CAP_DUPLEX`、`DSP_CAP_MMAP`） |
+| `SNDCTL_DSP_SETTRIGGER`、`GETTRIGGER` | `PCM_ENABLE_OUTPUT` 关掉时暂停（不取样、不计欠载），录音那一位不理（同 Linux 对没有录音流的文件） |
+| `SNDCTL_DSP_SYNC` | 等到放完（可被信号打断） |
+| `SNDCTL_DSP_RESET` | 丢掉没放的 |
+| `SNDCTL_DSP_POST`、`SNDCTL_DSP_NONBLOCK` | 0；后者设 `O_NONBLOCK` |
+| `SOUND_PCM_READ_RATE`、`_BITS`、`_CHANNELS` | 现在的设置 |
+| `SNDCTL_DSP_GETISPACE`、`GETIPTR`、`SETDUPLEX` | `EINVAL`：没有录音 |
+| 别的（`mmap`、`SNDCTL_DSP_HALT` 等 OSSv4 的） | `ENOTTY` |
+
+SDL3 与 FFmpeg 用的八个（GETFMTS、SETFMT、CHANNELS、STEREO、SPEED、SETFRAGMENT、GETOSPACE、GETISPACE）都在，PortAudio 另要的七个
+（GETBLKSIZE、SETDUPLEX、SETTRIGGER、GETOPTR、GETIPTR、GETODELAY、POST）只有录音那两个与 SETDUPLEX 如实拒绝；PortAudio 只放不录时不调它们。
+开头不设的话是 OSS 的默认：8 位无符号、单声道、8000 Hz（`cat x.raw > /dev/dsp` 能放）。流开始之后再改格式、声道、采样率或片段：
+没放完的丢掉（同 Linux 的 OSS 模拟），下一次 `write` 按新设置开始。
+
+**写**：第一次 `write` 时按当时的设置布局缓冲、建环（`src/audio/ring.ts`，SharedArrayBuffer，容量取 2 的幂）、请宿主来放。能放下的立即
+拷进去、立刻返回（不回事件循环）；放不下时阻塞到有一个片段的空位（按流的速率算出要等多久，到时再看），`O_NONBLOCK` 时写进能写的、一字节
+也写不进得 `EAGAIN`；被信号打断时返回已写的。`poll` 有一个片段的空位才报 `POLLOUT`（同 Linux），没有时按速率定一个定时器叫醒等的人。
+
+**关**：`close()` 不等，已写的放完（Linux 的 `close` 会阻塞到放完；这里程序先走，声音照样放完）；进程被信号杀掉、box 关停时马上停：
+Worklet 几毫秒内淡出，页面关掉 AudioContext（实测 Chromium 里被杀到 AudioContext 关上 20 ms）。
+
+**同时打开**：每个流各一个 AudioContext，由浏览器混；最多 8 个（`EBUSY`）。
+
+## 采样率与缓冲
+
+**每个流一个按它的采样率建的 AudioContext**（`new AudioContext({ sampleRate })`），浏览器自己把它换到设备的采样率。所以设备按程序要的
+采样率放（FFmpeg 的 oss 输出不跟着设备改采样率），Worklet 里只把样本换成浮点，不重采样。比过的另一种是一个上下文、在 Worklet 里重采样
+（`tests` 外的原型，44100 → 48000，128 帧一个量子，单声道，Node 22）：
+
+| 做法 | 1 kHz 的最大杂散 | 10 kHz | 18 kHz | 每个量子 |
+| --- | --- | --- | --- | --- |
+| 线性插值 | −65 dB（量的下限） | −21 dB | −7 dB | 1.4 µs |
+| 窗函数 sinc，16 抽头 | −67 dB | −67 dB | −35 dB | 94 µs（未优化） |
+| 窗函数 sinc，32 抽头 | −67 dB | −67 dB | −80 dB | 199 µs（未优化） |
+| 按采样率建上下文（采用） | 浏览器的重采样器 | | | 0（Worklet 只换算：Chromium 里 2.2 µs） |
+
+线性插值在高频的镜像听得出来，sinc 要上百微秒（查表能快几倍，仍是 Worklet 里最重的活）；浏览器的重采样在原生代码里（Chromium 是
+`media::SincResampler`，Firefox 经 speex 的重采样器，据各自源码，音质未实测：无头浏览器的输出设备就是上下文的采样率）。代价是几个不同采样率的
+流就是几个上下文，以及嵌入方不能把输出接到自己的图上（上下文不同，frame 模式下还在别的文档里），所以不提供输出节点。
+
+**缓冲**：没有 SETFRAGMENT 时片段约 20 ms（2 的幂，256–4096 字节）、缓冲约 200 ms；SETFRAGMENT 照办，但至少 40 ms（`MIN_BUFFER_MS`：
+Chromium 的无头浏览器一次取 10 ms 左右的量子，SDL 的线程每 10 ms 看一次 GETOSPACE）。SDL3 在 48 kHz 立体声要 2 个 4096 字节的片段
+（42.7 ms），照给。
+
+## 没有手势时
+
+浏览器没等到用户的手势时 AudioContext 是 `suspended`。这时的样本**由内核按真实速率取走、不放**（像静音的声卡）：环里的 `OWNER` 是
+`KERNEL`，内核在每次写、查询和定时器里按流的速率把该放完的取走（`Stream.queued()`），程序照常走时，GETODELAY、GETOPTR 也照常变；
+上下文跑起来后 Worklet 第一次处理量子时把 `OWNER` 改成 `WORKLET`，从那一刻放起。宿主还没答复（页面在载 audio.js）时样本留在环里等，
+最多 3 秒（`START_MS`）：所以起头的声音不丢。
+
+比较过的另一种是阻塞写到有手势：`ffmpeg -f oss` 放歌时会停在原地等点击、点了从头放，看着好；但播放器（以音频为时钟的，如 ffplay、
+SDL 的游戏）会连画面一起停住，等的时候写一个字节都卡着。集成测试“keeps a program to time while the sound is held”量的就是取走的做法：
+800 ms 的声音在挂起时 0.5–3 s 内写完（实测约 0.8 s），恢复之后接着放。
+
+`box.audio.state` 是 `'waiting'` 时，嵌入方在自己的手势里调 `box.audio.resume()`；audio.js 也在**挂起期间**在文档上听
+`pointerdown`、`pointerup`、`keydown`、`touchend`（捕获阶段），有就恢复，不挂起了就拿掉，不碰 `src/display/*`。
+
+## frame
+
+AudioContext 建在 frame 的文档里（Worker 里没有 AudioContext）。用户激活只往祖先传、不传给跨源的子文档，所以嵌入页面上的点击不算
+frame 的手势；`box.audio.resume()` 经内核告诉 frame，在 frame 里调 `resume()`，手势已经不在了。实测（`tests/e2e/steps/98-audio.mjs`）：
+
+| | Chromium 153（无头） | Firefox 155（容器里起了 PulseAudio 的空设备） | WebKit 26.6（Linux，无头） |
+| --- | --- | --- | --- |
+| 不开 `autoplay`：不点 | `waiting` | | |
+| 不开：在页面上 frame 旁边点 | `waiting` | | |
+| 不开：在 frame 里点（显示接在页面上，frame 可见） | `playing` | | |
+| 开 `autoplay`、frame 隐藏：不点 | `playing` | | |
+| 开：页面上点按钮、按钮里 `box.audio.resume()` | `playing` | | |
+
+无头浏览器的自动播放规则比桌面宽（Chromium 的无头外壳不论参数都让顶层页面不点就放），桌面上的要人测。
+
+## 热路径
+
+样本从 `write()` 到扬声器**只拷一次**：WALI 的适配层记下接过 OSS ioctl 的描述符，`write` 这些描述符时不把数据编进系统调用通道，
+而是发 `OSS_WRITE`（不是 Linux 的请求号）带地址与长度，内核从进程的内存直接拷进环；描述符后来换成别的文件时内核答 `ENOTTY`，适配层就忘掉它、
+照常写。没接过 ioctl 的（`cat > /dev/dsp`）经通道走，多拷一次。Worklet 从环里直接读，只换成浮点写进自己的输出。拷贝本身很便宜
+（4 KB 0.24 µs），一次 `write` 的耗时几乎全在系统调用的往返上，两条路相差在噪声里（见“数字”）。
+
+起头、欠载、收尾不爆音：Worklet 在 4 ms 里淡入；环空了时保持最后一个样本并在 4 ms 里淡出（欠载记一次，不论多长），数据回来再淡入；
+DRAIN（关闭）放完再淡出，STOP（被杀）立即淡出。音量用 Worklet 的 `gain` 参数（`setTargetAtTime`，15 ms）。
+
+## 不用时零开销
+
+没有程序写 `/dev/dsp` 时：不建 AudioContext、不载 audio.js 与 audio.worklet.js、不加监听、线程与定时器（`open` 也不建，SDL 枚举时就是
+打开再关）。用的时候：audio.js（ES 模块）在页面或 frame 的文档里按需 `import`，worklet 由它 `addModule`，与 h5box.js 放在一起。
+
+## 数字
+
+（待填）
+
+## 测试
+
+- 单元（`tests/unit/audio.test.ts`）：环的读写与绕回、两个消费者交接、U8 与 S16 的换算、单声道送到每个声道、欠载只计一次、淡入淡出、
+  暂停、DRAIN 与 STOP、缓冲布局、WALI 的 ioctl 编解码与 `OSS_WRITE` 的走法、没有内核的 `box.audio`。
+- 集成（`tests/integration/audio.test.ts`，`tests/programs/dsp.c`，接收端 `audio-sink.ts` 照 Worklet 渲染）：各 ioctl 与打开方式、三种格式与
+  采样率的正弦（频率、电平、声长）、阻塞与非阻塞写、`poll`、GETODELAY 与 GETOPTR 随时间、SYNC、挂起时照常走时与恢复、欠载计数、被杀时
+  停与淡出、关闭时放完、两个程序同时放、`EBUSY`、`box.audio` 的状态、音量与静音、两条写的路各自的耗时。
+- 浏览器（`tests/e2e/steps/98-audio.mjs`）：见文件开头；没有声音设备的 Firefox（回归的容器）里核对程序照常走时与收尾、写明原因跳过其余。
+- 量数：`tests/e2e/audio-bench.mjs`（手动）。
+
+## 要人测
+
+| 项 | 怎么测 |
+| --- | --- |
+| 听感 | 三家桌面版：`ffmpeg -i <一首歌> -f oss /dev/dsp`、`sdl3-demo --beep`，页面与 frame 各一次：有没有爆音、断续、变调 |
+| 延迟 | 有声卡的机器上 `sdl3-demo --beep`，按键到出声（录屏带声音、或用麦克风对着键盘），与 `info().streams[].latencyMs` 比 |
+| 自动播放 | 三家桌面版，第一次打开页面不点：`state` 应是 `waiting`；点一下页面恢复；frame 不开 `autoplay` 要在显示里点，开了隐藏也能放 |
+| 后台 | 切到别的标签页 1 分钟：声音不断、欠载不涨（浏览器对放声音的标签页不节流，未核实） |
+
+## 以后
+
+- 录音：`getUserMedia`（frame 要 `microphone`）进同样的环，`/dev/dsp` 的读方向与 GETISPACE。
+- ALSA：多数新程序走 ALSA（libasound 的 `pcm` 插件可以接到同一个环，或在 libasound 里写一个 `ioplug`）；PulseAudio、PipeWire 更重。
+- raylib：miniaudio 0.11.25 在 Linux 上没有 OSS 后端（I 节），要改它的平台判断或给 raylib 写一个 Custom 后端。
+- `/dev/mixer`：没有；音量归嵌入方（`box.audio.volume`）。`mmap` 方式（`DSP_CAP_MMAP`）没有。

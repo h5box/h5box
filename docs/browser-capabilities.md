@@ -186,14 +186,18 @@ frame 一栏没测成，原因没查。
 
 ## I. 声音（做：先播放）
 
+> 状态（2026-11-23）：播放已做，见 [audio.md](audio.md)：内核的 `/dev/dsp`（OSS），每个流一个按其采样率的 AudioContext 与
+> AudioWorklet，环在共享内存里；SDL3 开 OSS、FFmpeg 开 `oss` 输出重编；`box.audio` 给状态、`resume()`、音量。下文是动手前的调研，
+> 与做法不同处以 audio.md 为准（没手势时按真实速率丢弃、frame 的 `autoplay`、Firefox 无头起不来的原因都已实测）。
+
 - 浏览器（核实）：AudioWorklet C66、F76、S14.1。三家实测 Worklet 都从 `processorOptions` 与 `port` 收到了 SharedArrayBuffer、
-  双方写的对方看得见；Chromium、WebKit 的渲染量子是 128（Firefox 的上下文没跑起来，没量到）。AudioContext 要手势：Chromium 的跨源
+  双方写的对方看得见；三家的渲染量子都是 128（Firefox 是在起了声音设备的容器里量的）。AudioContext 要手势：Chromium 的跨源
   frame 里没有手势时一直 `suspended`，在 frame 里点一下就 `running`；所以屏幕接在页面上时没问题，没接（frame 隐藏）的 box 起不了声，
   除非嵌入方委派 `autoplay`（无头浏览器的自动播放规则比桌面宽，WebKit 无头里不点也能起，要人测）。
 - 程序的后端（核实，以源码为准）：
 
-  我们工具链的 sysroot 里有没有 `sys/soundcard.h`、`linux/soundcard.h` 未核实（工具链只在工作站），SDL 的 `CheckOSS` 与 FFmpeg 的
-  `configure` 都靠它；下表是对上游源码与 Linux 头文件的核对。
+  我们工具链的 sysroot 里两个都有（核实，`h5box-toolchain:g5`：musl 的 `sys/soundcard.h` 经 `bits/soundcard.h` 引 Linux UAPI 的
+  `linux/soundcard.h`），SDL 的 `CheckOSS` 与 FFmpeg 的 `configure` 都认；下表是对上游源码与 Linux 头文件的核对。
 
   | 程序 | Linux 上的 OSS | 我们要做的 |
   | --- | --- | --- |
@@ -206,7 +210,8 @@ frame 一栏没测成，原因没查。
 - 最小 ioctl 集（核实，取各程序源码的并集，Linux `soundcard.h` 里都有）：SDL3 与 FFmpeg 用 `GETFMTS`、`SETFMT`、`CHANNELS`、
   `STEREO`、`SPEED`、`SETFRAGMENT`、`GETOSPACE`、`GETISPACE` 八个，外加 `O_NONBLOCK` 与 `poll`；PortAudio 另要 `GETBLKSIZE`、
   `SETDUPLEX`、`SETTRIGGER`、`GETOPTR`、`GETIPTR`、`GETODELAY`、`POST`。格式先只给 S16LE 与 U8（Linux 头文件没有 `AFMT_FLOAT`）。
-- 怎么接（推断）：照 `/dev/gpu`：程序 `open("/dev/dsp")` 时内核经平台向页面要一个 AudioWorklet，环在内核建的 SharedArrayBuffer 里，
+- 怎么接（推断，做法见 audio.md：环由内核建、`write` 时从进程内存直接拷进去；Firefox 无头里 AudioContext 起不来是因为容器里没有声音设备，
+  核实：起 PulseAudio 的空设备后不点也 `running`）：照 `/dev/gpu`：程序 `open("/dev/dsp")` 时内核经平台向页面要一个 AudioWorklet，环在内核建的 SharedArrayBuffer 里，
   `write()` 从进程内存拷进环（内核线程上一次拷贝），Worklet 每个量子取样；`GETOSPACE` 报环的空位。没手势前写进来的按真实速率丢弃
   并提示点一下，免得程序卡住。录音（`getUserMedia`，frame 要 `microphone`）以后再说。
 - 开销：不打开 `/dev/dsp` 时零；Worklet 线程是浏览器的实时线程。

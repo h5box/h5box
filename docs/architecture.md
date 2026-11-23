@@ -31,6 +31,7 @@
 - **进程 Worker 复用**（`src/kernel/workerpool.ts`）。进程或线程干净结束时，内核把它通道的状态字换成 RELEASED，停着的线程在 `park()` 里抛 `ThreadReleased`，异常穿过 Wasm 栈回到 Worker 的事件循环，Worker 回到池子，下一个 fork、exec 或线程直接用（复用的 Worker 里实例化也快一个量级）。跑过 JavaScript 可执行文件的、映像或装过的库带异常标签（段或导入）的、在用户代码里被杀的照旧结束。Worker 堆里拖住的旧内存按内存的身份记账、有上限；安静 30 秒后用过的 Worker 全部结束。开关 `workerReuse`（默认开）；设计、界限、各浏览器的数字见 [process-start.md](process-start.md)。
 - **信号**在系统调用边界和循环头（见[信号送达不做系统调用的线程](#信号送达不做系统调用的线程)）递送给 handler；默认动作（终止、停止）由内核直接执行，所以死循环的进程也能被 `SIGKILL`/`^C` 杀掉。
 - **文件系统**（`src/kernel/fs/`）：VFS + 内存文件系统 + devfs + procfs。根文件系统是一个镜像文件，文件内容第一次打开时才按需下载（见下一节）。页面的文件、OPFS、宿主目录和用户电脑上的项目目录可以挂进来，就地读写（见[外部存储](#外部存储大文件挂进-box)与 [local-dir.md](local-dir.md)）。
+- **声音**（`src/kernel/dsp.ts`、`src/audio/`）：OSS 的 `/dev/dsp`，每个流一个共享内存里的环；页面（或 frame 的文档）按流的采样率建 AudioContext，AudioWorklet 直接读环（见 [audio.md](audio.md)）。
 - **出站网络**：内核不直接联网，经 `NetBackend` 交给 Wisp 网关、Node 直连或免网关的 fetch 网络（见[出站网络](#出站网络)与 [fetch-network.md](fetch-network.md)）。
 - **Portal**（`src/portal/sw.ts`）。Service Worker 拦截 `/__portal__/<box>/<端口>/…`，转给拥有该 box 的页面，页面再对 box 的 TCP 端口发起 HTTP 请求。通过 Portal 加载的文档里用绝对路径引用的资源也会被路由回同一个 Portal。
 - **持久卷**（`src/kernel/fs/volume.ts`）。要跨刷新保留的目录各挂一个卷（存放处由嵌入方给，如 IndexedDB）：内存里读写，后台按层增量落盘，再挂时按需读回（[volumes.md](volumes.md)）。根文件系统的其余部分每次启动从镜像重建；整个系统的状态用快照（[snapshots.md](snapshots.md)）。
@@ -119,7 +120,7 @@ npm run test:e2e
 
 `npm run build` 写出 `dist/`：`h5box.js`（`boot()` 与公共 API）、`agent.js`（`h5box/agent`）、`lite.js`（精简 box 的页面一侧，
 回退时才加载）、`kernel.worker.js`、`process.worker.js`、`lite.worker.js`、`portal.sw.js`、`portal.capture.js`（Portal 的文档截图时才载入，
-见 Portal 的“截图”）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
+见 Portal 的“截图”）、`display.js`（显示，`box.display.enable()` 时内核 Worker 才载入，见 [display.md](display.md)）、`audio.js` 与 `audio.worklet.js`（声音，程序第一次放声时页面或 frame 的文档才载入，见 [audio.md](audio.md)）、`frame.html` 与 `frame.js`（frame 模式的专用源上要放的就是这一目录），各带 `.map`。嵌入方把整个目录放在同一个路径下即可（Worker 与 SW 按 `h5box.js` 的地址找）。
 
 **发布件**（`npm run pack:dist`，`scripts/pack-dist.mjs`）：先清掉 `dist/` 重新构建，再把它打成 `release/h5box-dist-<版本>.tar.gz`
 （版本取 `package.json`），旁边写 `SHA256SUMS`；不改 CI、不发 release。

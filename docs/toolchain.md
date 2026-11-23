@@ -822,7 +822,7 @@ openh264 的代码许可是 BSD；H.264 的专利许可是另一回事，openh26
 GPL 版另有 x264 的 High/High 10）、VP8/VP9（libvpx，不编它的解码器）、Opus、MP3、Vorbis、WebP（静态与动图），以及 dav1d
 的 AV1 解码（FFmpeg 自己的 AV1 解码器要硬件加速）；GPL 版另有 HEVC 编码（x265，8 位）。两个版本都带浏览器编解码器的
 `*_webcodecs`（见下面 `ffmpeg-webcodecs.patch`），浏览器有什么就能用什么，AV1 编码也由它补上。没有的：软件的 AV1 编码（见下）、
-`https://` 输入（见下）、lavfi 以外的输入输出设备（box 里没有摄像头和声卡）。
+`https://` 输入（见下）、lavfi 与 `oss` 输出以外的输入输出设备（box 里没有摄像头，声音只能放：`-f oss /dev/dsp`，见下文“声音”）。
 
 **AV1 编码**：试编了 libaom 3.15.3（BSD-2-Clause，另有 AOM 的专利许可）的编码器：静态库 3.8 MB（只要实时模式）到 6.2 MB
 （全部模式），9 核 15 秒左右编完；它也在出错时 longjmp，用 libvpx 的办法即可。没有加进默认版：程序会再大 10% 以上，而 AV1
@@ -910,8 +910,8 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 - **libxkbcommon** 只编库（`libxkbcommon.a`；它的测试默认要编，用不着），默认的 XKB 数据目录与 locale 目录是盒里的
   `/usr/share/X11/xkb`、`/usr/share/X11/locale`（盒里现在没有：键表都由合成器给，按名字编键表的 `xkb_keymap_new_from_names` 会失败，
   组合键表找不到时它在 stderr 报一行 “couldn't find a Compose file”，没有死键组合）。
-- **SDL3** 用 CMake（Ninja），`SDL_WAYLAND_SHARED` 关（直接链接，不 dlopen），关掉音频、GPU、OpenGL/ES、Vulkan、摄像头、手柄、触感、
-  HIDAPI、传感器、电源、对话框、托盘、X11、KMSDRM、offscreen、libdecor、D-Bus、IBus、udev、io_uring 与各种声音后端。三个补丁：
+- **SDL3** 用 CMake（Ninja），`SDL_WAYLAND_SHARED` 关（直接链接，不 dlopen），音频只开 OSS（见下文“声音”），关掉 GPU、OpenGL/ES、Vulkan、摄像头、手柄、触感、
+  HIDAPI、传感器、电源、对话框、托盘、X11、KMSDRM、offscreen、libdecor、D-Bus、IBus、udev、io_uring 与别的声音后端。三个补丁：
   `sdl3-wayland-framebuffer.patch`：SDL 的 Wayland 驱动没有窗口帧缓冲，没有 GL/Vulkan 时软件渲染器与 `SDL_GetWindowSurface` 都报
   “Window framebuffer support not available”；补的帧缓冲在两块 XRGB8888 的 `wl_shm` 缓冲里：SDL 画在自己的内存里，每次更新拷进合成器
   已经放回的那一块、以更新的矩形为损伤区附上并提交（两块都在合成器手里时等一个往返）。`sdl3-wayland-no-egl.patch`：只在开 OpenGL（ES）时
@@ -937,6 +937,30 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 一期收尾给 `sdl3-demo` 加了菜单、工具提示与 `--hidpi`（[display.md](display.md)“真实的客户端”），在镜像 `h5box-toolchain:g5` 上用同一个
 脚本重编（库没变）：链接产物 1,519,687 字节（sha256 `01de2474…a5271a`），预处理后 1,854,547（gzip 549,374，sha256 `ab880a89…13e48`；
 Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tgz`。`wl-client.wasm` 没改，程序包里仍是 `apps-g4.tgz` 的那一份。
+
+### 声音（OSS）
+
+盒里的程序经 `/dev/dsp` 出声（[audio.md](audio.md)）。sysroot 里有 `sys/soundcard.h`（musl 的，经 `bits/soundcard.h` 引 Linux UAPI 的
+`linux/soundcard.h`），所以不必改镜像，构建开关即可，三处都在构建后核对，没开成就失败：
+
+- SDL3（`build-wayland.sh`，`build-gles.sh` 的那一份同样）：`-DSDL_AUDIO=ON -DSDL_OSS=ON`（Linux 上 OSS 默认关），核对
+  `SDL_build_config.h` 的 `SDL_AUDIO_DRIVER_OSS`。SDL 的 `dsp` 驱动之外只有它默认带的 `disk`、`dummy`（要点名才用），所以不设
+  `SDL_AUDIODRIVER` 就是 OSS。`sdl3-demo --beep` 是会出声的示例。
+- FFmpeg（`build-ffmpeg.sh`）：`--enable-outdev=oss`，核对 `config_components.h` 的 `CONFIG_OSS_OUTDEV`（FFmpeg 9 的组件开关在这个文件，
+  不在 `config.h`）。
+
+这一批（au1）在镜像 `h5box-toolchain:g5` 上重编了链 SDL3 的三个程序与默认（LGPL）版 FFmpeg（`FFMPEG_SRC=src-ff`，同发布的做法；以前在
+`w7-ffmpeg` 上编，换到 g5 是照“libc 的修正随下次重编带上”的决定，带上 w10 起的 libc 修正），进程序包 `apps-au1.tgz`：
+
+| | 链接产物 | 预处理后 | gzip（预处理后） | 预处理 | 以前（预处理后） |
+| --- | --: | --: | --: | --- | --: |
+| `sdl3-demo.wasm` | 1,594,419 | 1,958,736 | 581,377 | Asyncify 与 2,968 个循环，本机 42 秒 | 1,854,547 |
+| `sdl3-gl-demo.wasm` | 1,839,951 | 2,258,388 | 656,564 | Asyncify 与 3,142 个循环，46 秒 | 2,215,599 |
+| `imgui-demo.wasm` | 2,737,548 | 3,591,025 | 1,161,178 | Asyncify 与 3,794 个循环，89 秒 | 3,548,628 |
+| `ffmpeg.wasm` | 26,393,128 | 26,953,144 | 9,229,907 | 51,863 个循环，16 秒 | 26,943,385 |
+
+SDL 的音频子系统（混音、格式转换、`dsp` 驱动）让三个程序各大 42–104 KB（sdl3-demo 还多了 `--beep` 的代码）；FFmpeg 大 10 KB（oss 输出
+与 g5 的 libc）。GPL 版 FFmpeg 没有重编。
 
 ## foot：终端与它的库
 
