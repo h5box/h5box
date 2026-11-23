@@ -23,9 +23,9 @@
 | E 本机字体 | 不做 | 只有桌面 Chromium，要弹窗，指纹面大 | C103 | `allow="local-fonts"` | — | — |
 | F 键盘 | 全屏键盘锁已做（随 G）；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts` | 含在 G 里 |
 | G 指针锁、全屏、手柄 | 指针锁与全屏已做；手柄后做 | 三家桌面都有；frame 由嵌入方用 `allow` 开 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow: ['pointer-lock', 'fullscreen']` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 按需的 `display.js` +4.4 KB、`screen.js` +3.0 KB（gzip 1.2、0.9） |
-| H 拖放与剪贴板 | 拖入与图片粘贴做；拖出不做 | `drop` 与 `paste` 事件不要权限（图片走 `paste` 是推断）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 写图片进系统剪贴板在 frame 要 `clipboard-write` | 合成器拖放、只读 Blob 挂载 | 3–5 KB（推断） |
+| H 拖放与剪贴板 | 已做：拖入（文件、文件夹、文字）与图片粘贴；拖出、图片写进系统剪贴板不做 | `drop` 与 `paste` 事件不要权限（frame 里照常，实测）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 无（拖入、粘贴都不要新的 `allow`） | 合成器 `display/dnd.ts`、`clipboard.ts`，页面 `display/page-drop.ts`，只读 Blob 挂载；`sdl3-demo` 重编 | 按需的 `display.js` +7.2 KB、`screen.js` +2.1 KB（gzip 2.4、0.8）；`kernel.worker.js` +0.4 KB（gzip 0.1） |
 | I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
-| J 小件 | 常亮做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，盒里程序本来就会用 | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议 | <0.5 KB |
+| J 小件 | 常亮已做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，SDL3 默认就用（核实） | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议，页面 `display/wake.ts` | 按需的 `display.js` +1.0 KB、`screen.js` +1.2 KB（gzip 0.3、0.4） |
 | K 外设 | 串口观望（可做成插件）；摄像头不做 | 串口 C89、F151 有，S 没有，要真设备测 | 串口 C89 F151 | frame：`serial`；F 要装站点权限附加组件 | 内核 tty、页面授权 | 3–5 KB（推断） |
 | L Wasm 选项 | SIMD 已在用；extended-const 可试；tail-call、exnref 不开 | Binaryen 132 的 Asyncify 遇 `return_call` 直接报错、遇 `try_table` 崩溃（实测） | 四项三家都有 | 无 | 工具链 | 0 |
 | M1 主题偏好 | 观望 | 盒里没有 D-Bus，没有不改程序就能用的 Linux 接口 | 三家 | 无 | — | — |
@@ -189,11 +189,22 @@ frame 一栏没测成，原因没查。
 
 - 核实：`DataTransferItem.webkitGetAsEntry` 三家都有，`getAsFileSystemHandle` 只有 Chromium；`ClipboardItem` C76、F127、S13.1；
   `ClipboardItem.supports` C121、F127、S18.4；`clipboard.read()` C 要授权、F 弹粘贴按钮（BCD 注）。拖出到桌面没有跨浏览器的办法。
-- 已有（核实，display.md）：只有文本剪贴板，经 `paste` 事件读（不要权限）、`execCommand('copy')` 写；拖放不做（`start_drag` 立刻取消）。
-- 怎么接：`drop` 拿到的文件经现有的只读 Blob 挂载放进盒里，合成器发 `wl_data_offer` 的 `text/uri-list`；粘贴图片仍走 `paste` 事件
+- 原来（核实，display.md）：只有文本剪贴板，经 `paste` 事件读（不要权限）、`execCommand('copy')` 写；拖放不做（`start_drag` 立刻取消）。
+- 怎么接（动手前的想法）：`drop` 拿到的文件经现有的只读 Blob 挂载放进盒里，合成器发 `wl_data_offer` 的 `text/uri-list`；粘贴图片仍走 `paste` 事件
   （`clipboardData` 带图片，三家都免权限，推断）；写图片进系统剪贴板要 `navigator.clipboard.write`，
   Chromium 的 frame 里被权限策略拦（实测；WebKit 的 frame 里没拦），要 `clipboard-write`。
-- 要人测：真桌面拖文件夹进来、在三家粘贴截图。
+- 做了（2026-11-23，浏览器能力第四批，display.md“拖入”“剪贴板”）：合成器照 Wayland 的拖放把盒外拖来的东西交给指针下的程序（enter、motion、
+  leave、drop，offer 的类型与第 3 版的 action 协商，`dropEffect` 跟着程序接不接受），文件每次放下一个只读的 Blob 挂载
+  （`/run/user/0/drop/N`，按需读，留最近 16 次），文件夹经 `webkitGetAsEntry` 连同空目录；文字给五种文本类型。粘贴的图片按浏览器给的类型
+  （不转码，至多 64 MiB）成为盒里选区的又一个类型，程序要时才读。`box.display` 的 `readClipboard(type)`、`writeClipboard({ 类型: 字节 })`、
+  `input()` 的 `drop`。拖入默认开，`attach(el, { drop: false })` 关（同 `clipboard` 的约定）。图片写进系统剪贴板、拖出不做（以后）。
+- 推断的两处核实了（原型 `g11/proto/` 与浏览器步骤 `99-display-drop.mjs`，工作站与本机）：拖入、粘贴不要权限，跨源 frame 里照常（不要新的
+  `allow`）；拖进来的文件交给内核 Worker 不复制（File 经 MessagePort），在盒里按需读：Node 里放下 96 MiB 的文件，读完回收之后宿主多占 0。
+  测不了的：Firefox 155、WebKit 26.6 的无头剪贴板经粘贴给不出图片（`clipboard.write` 成功，粘贴键来的 `paste` 里没有文件），只能用页面里造的
+  事件核对页面的处理；Chromium 的粘贴把图重新编成 PNG（字节变了、像素相同）。拖入在无头里只有 Chromium 能造出浏览器自己的拖动（CDP 的
+  `Input.dispatchDragEvent`，非 ASCII 的文件名给不出文件）；Firefox、WebKit 用页面里造的 `DragEvent`（页面造的 DataTransfer 在这两家
+  `webkitGetAsEntry()` 有条目，Chromium 是 null）。
+- 要人测：真桌面拖文件、文件夹（大的、很多的）、别的程序与页面的文字与图片进来，看光标与内容；三家粘贴截图（见“要人测的”）。
 
 ## I. 声音（做：先播放）
 
@@ -229,9 +240,13 @@ frame 一栏没测成，原因没查。
 
 ## J. 小件
 
-- 常亮（做）：Screen Wake Lock C84、F126、S16.4。Linux 的图形程序（如 SDL3）用 Wayland 的 `zwp_idle_inhibit_manager_v1` 表达“别熄屏”
-  （SDL3 会找它，display.md），合成器通告它、有抑制时页面 `wakeLock.request('screen')`，比外部报告的 `/dev/wakelock`（不是 Linux 接口）
-  好。frame 要 `screen-wake-lock`（实测 C、WebKit 都被策略拦）；页面隐藏时自动释放，可见时再要。
+- 常亮（已做，2026-11-23，浏览器能力第四批，display.md“常亮”）：Screen Wake Lock C84、F126、S16.4。Linux 的图形程序（如 SDL3）用 Wayland 的
+  `zwp_idle_inhibit_manager_v1` 表达“别熄屏”，合成器通告它，显示着的窗口有抑制器时 `WindowInfo.inhibitsIdle`，页面这时
+  `wakeLock.request('screen')`、没有了就放、隐藏后再可见时再要，比外部报告的 `/dev/wakelock`（不是 Linux 接口）好。frame 要 `screen-wake-lock`
+  （实测：C、WebKit 不开时被策略拦，WebKit 的消息是 `'screen-wake-lock' is not allowed by Feature-Policy`；开了 WebKit 拿到，C 的无头报权限）。
+  拿不到时日志说怎么开。SDL3 默认就要（核实：`SDL_HINT_VIDEO_ALLOW_SCREENSAVER` 默认 0，Wayland 驱动给每个窗口建抑制器），所以开着 SDL
+  程序页面就要常亮。实测：Playwright 的无头 Chromium（headless shell）一律拒（`Wake Lock permission request denied`，CDP 授权
+  `wakeLockScreen` 也不行；完整版 Chromium 的新无头授权之后能拿到），Firefox 155、WebKit 26.6 顶层都给。
 - 通知（观望）：frame 里请求不了权限（外部报告引 MDN，未核实）；页面模式可做，盒里的 `notify-send` 要 D-Bus 或自写的桩。
 - Document Picture-in-Picture（不做）：C116、F151 桌面有（核实；外部报告这个版本号对），Safari 没有；外部报告说 iframe 里不能用（未核实）。
 
@@ -270,7 +285,8 @@ frame 一栏没测成，原因没查。
 | C 后台 | 三家桌面版开演示页、挂卷，切到别的标签页 10 分钟：看内核日志的时间戳断档、切回后 `volumeStatus()`；Chrome 开省电模式再测一次冻结 |
 | D 输入法 | 三家桌面版各用中文拼音、日文、韩文输入法在 foot（程序包 apps-g10b，镜像点名 foot 与 `fonts-noto-sans-sc`）与 `sdl3-demo` 里打字：候选框在不在光标下、跟不跟光标；选词的 Enter、空格、数字键有没有多送一个键（尤其 Safari）；组字中点一下屏幕、切走再回来；表情面板与听写；iOS、Android 的软键盘（整词、退格、`inputmode`）；frame 模式下同样一遍 |
 | F、G | 三家桌面版，`raylib-demo`（程序包 apps-g9）：按 F 进全屏后按 Esc、Ctrl+W 看是否进程序（键盘锁）、按住 Esc 是否退出；按 L 后点一下锁住，用真鼠标看球跟着动（相对移动）、Esc 放开；Linux 之外的系统看 `unadjustedMovement` 是否当场成；frame 开了 `allow` 时 Firefox、Safari 的键盘锁 |
-| H | 从桌面拖文件与文件夹进窗口；在三家粘贴截图 |
+| H | 三家桌面版，页面与 frame：从桌面拖文件、多个文件、文件夹（大文件、很多小文件、中文名）进 `sdl3-demo`（程序包 apps-g11）与 Python 客户，看光标（接受的窗口上复制、拒绝与空处禁止）与盒里读到的内容；从别的页面、程序拖选中的字与图片；粘贴截图（Win+Shift+S、Cmd+Ctrl+Shift+4）后在 `sdl3-demo` 按 Ctrl+V 看 `paste image/png` |
+| J 常亮 | 三家桌面版（页面，开了 `screen-wake-lock` 的 frame）：开着 `sdl3-demo` 不动超过系统的熄屏时间，屏幕不熄；按 F3 之后照常熄；切到别的标签页再切回，仍不熄 |
 | I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |
 | A | 有界面的 Chrome：先确认普通 `fetch` 的 wasm 会写进 `Code Cache/wasm`；再用上文的原型比重开后第一次 `python3 -c pass` |
 | K1 | 一块 ESP32：Chromium 与 Firefox（装附加组件）里 `esptool` 读芯片号、`mpremote` 进 REPL |

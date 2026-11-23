@@ -17,6 +17,9 @@
 > `FrameOptions.allow` 打开，见“指针锁、全屏与键盘锁”；`box.persistStorage()` 见 [architecture.md](architecture.md)“隔离的源”。
 > 浏览器能力第二批（2026-11-23）：**输入法**（`zwp_text_input_v3`，页面上在程序光标处放隐藏的 textarea 收组字；无头时 `input()` 的
 > `text`、`preedit` 事件），foot 打开输入法；**CJK 字体层**（Noto Sans SC，按需挂上），见“输入法”与 [images.md](images.md)“字体”。
+> 浏览器能力第四批（2026-11-23）：**拖入**（系统里的文件、文字拖到窗口上，Wayland 的拖放，文件经只读的 Blob 挂载进盒；无头时 `input()` 的
+> `drop`）、**带类型的剪贴板**（粘贴的图片进盒里，`readClipboard(type)`、`writeClipboard({ 类型: 字节 })`）、**常亮**（`zwp_idle_inhibit_manager_v1`，
+> 页面上是 Screen Wake Lock；`WindowInfo.inhibitsIdle`），见“拖入”“剪贴板”“常亮”。
 
 ## 用法
 
@@ -39,15 +42,19 @@ await box.display.input([
   { type: 'key', key: 'KeyA', pressed: false },
   { type: 'preedit', text: 'zhong', cursor: 5 },     // 输入法的组字串（光标是 UTF-16 下标），见“输入法”
   { type: 'text', text: '中文' },                    // 输入法提交的文字；程序没启用文本输入时按键表逐键打（只有 ASCII）
+  { type: 'drop', x: 50, y: 40, files: [file] },     // 把文件（或 text: '…'）拖到这里放下，见“拖入”
 ]);
 await box.display.close(1);                          // 请程序关窗（xdg_toplevel.close）
 await box.display.update(1, { x: 300, y: 200 });     // 移动；{ width, height } 要程序换大小；{ state: 'maximized' }；{ focused: true }
 const stop = box.display.onWindows((list) => {});    // 窗口一有变化就以 windows() 的样子告诉；stop() 停
 await box.display.writeClipboard('text');            // 设成盒里的剪贴板（选区）
 await box.display.readClipboard();                   // 盒里的剪贴板的文本，没有就是 null
+await box.display.writeClipboard({ 'image/png': png }); // 按类型给字节（Uint8Array、Blob 或文本），只提供这些类型
+await box.display.readClipboard('image/png');        // 选区按这个类型的字节（Uint8Array），没有这个类型就是 null
 
 await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，默认外壳、剪贴板
 await box.display.attach(el, { shell: false, clipboard: false }); // 不要默认外壳、不与系统剪贴板来往
+await box.display.attach(el, { drop: false });                // 拖到屏幕上的东西不进盒（归页面自己处理）
 await box.display.detach();                                   // 取下来，回到无头
 ```
 
@@ -57,15 +64,15 @@ await box.display.detach();                                   // 取下来，回
 | 方法 | 说明 |
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
-| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同） |
+| `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段 |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
-| `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`） |
+| `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），它后面的事件不等它（见“拖入”） |
 | `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
 | `update(id, change): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL` |
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
-| `readClipboard(): Promise<string \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG` |
-| `writeClipboard(text): Promise<void>` | `text` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时） |
-| `attach(container, { scale?, shell?, clipboard? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `readClipboard(type?): Promise<string \| Uint8Array \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG`。给了 `type`（MIME 类型，如 `'image/png'`，大小写不论）：选区按这个类型的字节，没有这个类型 `null`，过 64 MiB `EFBIG`；空串 `EINVAL` |
+| `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
+| `attach(container, { scale?, shell?, clipboard?, drop? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
 - 没 `enable()` 时其余的都是 `ENODEV`，box 里也没有套接字、没有监听，`box.env` 里没有那两个变量，`display.js` 也没下载。
@@ -303,7 +310,7 @@ commit 不上传。
 - canvas 只在 frame 的文档里建（Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档，gui.md），画面不出 frame。
 - 外壳也在 frame 的文档里（`shell.js` 从 frame 的源上取，`script-src 'self'`），frame 的 iframe 铺满容器，面板在它底部。
 - 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，默认没有指针锁）与 `allow`（默认只有
-  `cross-origin-isolated`，没有全屏、剪贴板等权限）不变（剪贴板不靠权限，见“剪贴板”）；指针锁与全屏由嵌入方用 `FrameOptions.allow` 打开（见“指针锁、全屏与键盘锁”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
+  `cross-origin-isolated`，没有全屏、剪贴板等权限）不变（剪贴板、拖入不靠权限，见“剪贴板”“拖入”）；指针锁与全屏由嵌入方用 `FrameOptions.allow` 打开（见“指针锁、全屏与键盘锁”），常亮用 `screen-wake-lock`（见“常亮”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
   frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）：`screen.js`
   走 `script-src 'self'`，画师走 `worker-src blob:`；只为客户画的光标多放行了 `data:` 的图（`img-src 'self' data:`，见“子表面与光标”）。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
   自己；要防的是别的站点嵌入 frame.html（它会在 frame 的源上起自己的 box，碰到这个源的存储）与别的站点嵌入嵌入页：前者由部署方给
@@ -337,10 +344,10 @@ commit 不上传。
 
 ## 剪贴板
 
-第 3 步之二。只做文本；拖放不做。
+第 3 步之二；浏览器能力第四批起带类型的数据（图片）。盒里程序自己的拖放不做；从盒外拖进来的见“拖入”。
 
 **盒里**（`wl_data_device_manager` 第 3 版，`src/display/clipboard.ts`）：选区是有键盘的程序设的数据源（它提供的类型，被要时往合成器给的
-管道写），或宿主设的文本。程序在拿到键盘之前、以及选区在它有键盘时变了，每个数据设备收到一个新的 `wl_data_offer`（同规范；同一程序的另一个
+管道写），或宿主设的数据（按类型的字节：文本是五种文本类型的同一份 UTF-8，粘贴的图片是浏览器给的那个文件，程序要时才读）。程序在拿到键盘之前、以及选区在它有键盘时变了，每个数据设备收到一个新的 `wl_data_offer`（同规范；同一程序的另一个
 窗口拿到键盘不重发）。只认有键盘的程序的 `set_selection`（别的程序的源当即 `cancelled`）；新选区让旧的源 `cancelled`；源被销毁（程序退出）
 时选区清空，有键盘的程序收到 `selection(null)`。错误照规范：一个源用两次 `used_source`，选区的 offer 上 `finish` 是 `invalid_finish`、
 `set_actions` 是 `invalid_offer`，要拖放的源（`set_actions`）设成选区是 `invalid_source`。`start_drag` 的源立刻 `cancelled`。
@@ -349,11 +356,23 @@ commit 不上传。
 （`STRING` 按 Latin-1 解，其余 UTF-8），经内核的管道读到程序关上为止；程序中途退出就是它写了的那些。`writeClipboard(text)` 的文本以这五种
 类型提供，程序要时由合成器写进它给的管道（读的一方走了或 5 秒不读就放手）。
 
+**带类型的数据**（浏览器能力第四批）：`writeClipboard({ 'image/png': bytes, … })` 只以给的这些类型提供（`Uint8Array`；`Blob` 在程序 `receive`
+时才按 1 MiB 一块读进管道，不整份读进内存；文本按 UTF-8），文本的 `writeClipboard(text)` 不变。`readClipboard('image/png')` 读选区的这个类型：
+宿主自己的就给那份字节，程序的照它提供的写法（大小写不论）经管道读，至多 64 MiB（`EFBIG`），没有这个类型是 `null`。列出类型的接口没加：
+嵌入方要什么类型就读什么类型（程序给图片多用 `image/png`）。
+
 **页面上**（`attach` 的 `clipboard`，默认开）：
 
 - **系统 → 盒里**：焦点在屏幕上时按粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert），浏览器随之发 `paste`（发到屏幕元素或文档，
   各家不同），页面在里面同步读 `clipboardData` 的文本（不要权限，没有弹窗），先把它设成盒里的选区，再送留着的那个键，所以程序看到 Ctrl+V 时选区已经是
   它。系统剪贴板的文本与页面上次看到（或写进去）的相同时不覆盖盒里的选区：盒里复制的文本没能进系统剪贴板（见下）时，盒里的粘贴仍得到它。
+- **粘贴图片**：`paste` 的 `clipboardData.files` 里有 `image/*` 的文件（截图、从别的程序复制的图；Chromium 给 `image/png`）时，选区多提供
+  它的类型，字节就是那个文件（不转码：浏览器给什么类型就提供什么类型），程序 `receive` 时才读；粘贴里也有文字时文本类型在前、图片在后（照
+  “先给的先挑”的程序拿到的仍是文字），只有图片时不提供文本类型。图片每次都算新的（不与上次比）。超过 64 MiB（`MAX_DATA`）的不提供，
+  日志说一句（`display: a pasted image of N bytes is not offered to programs: more than 64 MiB`），文字照常。粘贴不要权限，三家一样；
+  frame 里也一样（不要新的 `allow`）。实测：Chromium 的粘贴把剪贴板里的图重新编成 PNG（写进 120 字节、读到 116 字节），像素相同；
+  Firefox 155、WebKit 26.6 的无头剪贴板经粘贴给不出图片（`clipboard.write` 成功，按粘贴键来的 `paste` 里什么也没有），所以这两家只用页面里
+  造的 `paste` 核对了页面的处理（见“拖入”之后的实测表）。
 - **盒里 → 系统**：有键盘的程序设了带文本的选区，合成器读出文本交给页面；页面在屏幕有键盘焦点、人的手势还算数时
   （`navigator.userActivation.isActive`）写进系统剪贴板：先 `document.execCommand('copy')`，在它同步发的 `copy` 事件里放进文本；没成（没触发 `copy`）再用 `navigator.clipboard.
   writeText`。手势过了就不写（文本只是盒里的选区）。程序是在人按键、点击之后复制的（Ctrl+C、菜单），从按下到写入是几个往返（几毫秒到几十
@@ -373,6 +392,118 @@ commit 不上传。
   （与网页一样）。没有手势、后台的程序只改得了盒里的
   选区；焦点在页面别处时也一样（浏览器的手势按整个页面算：人在嵌入页面自己的输入框里打字时，盒里的程序改不了系统剪贴板，有一步测试）。iframe 的权限策略不用放宽。嵌入方关掉：`attach(container, { clipboard: false })`（不读 `paste`、粘贴的键照旧 `preventDefault`、
   不写系统剪贴板；盒里程序之间、`readClipboard()`/`writeClipboard()` 照旧）。
+- **盒里的图片 → 系统**不做：盒里程序设的图片选区只在盒里的程序之间、经 `readClipboard(type)` 给嵌入方；写进系统剪贴板要
+  `navigator.clipboard.write` 与 `ClipboardItem`（Chromium 的 frame 里要 `clipboard-write`，还要在手势里先把程序的图整份读出来），不在这一批的
+  范围里，见“以后”。
+
+## 拖入
+
+浏览器能力第四批（2026-11-23；调研见 [browser-capabilities.md](browser-capabilities.md) 的 H）。系统里的文件、文字（文件管理器的文件与文件夹、
+别的页面或程序里选中的字）拖到屏幕上，落到指针下的窗口：合成器照 Wayland 的拖放告诉那个程序（`wl_data_device` 的 `enter`、`motion`、
+`leave`、`drop`，`wl_data_offer` 的类型与第 3 版的 action 协商），SDL3、GTK、Qt 这类程序不改就收得到。盒里程序之间的拖放、从盒里拖出到系统
+不做（见“以后”）。
+
+**合成器**（`src/display/dnd.ts`；无头与页面同一份）：
+
+- 拖着的东西是文件或文字（页面在 `dragenter` 时只知道类型，不知道内容）。到了一个表面上，它的程序（它的第一个数据设备）收到新的
+  `wl_data_offer`：文件只提供 `text/uri-list`，文字提供五种文本类型（同剪贴板）；`source_actions` 只有 copy（系统里的东西只能复制进盒）；
+  然后 `enter`（表面上的位置）。同一表面上移动是 `motion`，换了表面先给原来的 `leave` 再给新的 `enter`，离开窗口（窗口框、空处、出了屏幕）是
+  `leave`。拖着时指针不归任何客户（先收到 `wl_pointer.leave`），完了按位置重新 `enter`。
+- 程序 `accept` 一个类型、`set_actions` 里有 copy（第 2 版及更旧的设备没有 action，收下类型就算 copy）才算接受；这时页面的 `dropEffect` 是
+  `copy`，不然是 `none`（浏览器就不放下）。放下时仍要接受，不然只给 `leave`。接受的：文件先进盒（下一条），再发 `drop`；程序随后 `receive`
+  到 `file://` 地址的列表（RFC 8089，路径的每一段 `encodeURIComponent`，每行以 CRLF 结尾，只列最上一层的文件与文件夹）或文字，读完 `finish`。
+  `drop` 之前的 `receive` 没有数据（文件还没进盒、文字还不知道），给一个当即关上的管道。
+- 文件与文字一起拖来时只提供文件：SDL3（3.4.20 的 `data_device_handle_enter`）同时看见 `text/uri-list` 与文本类型时，收的是文本、却按地址
+  解析它，这样就丢了文件。
+- 错误照规范：`set_actions` 的位不在三种之内 `invalid_action_mask`，`preferred` 不是其中一位或不在给的里面 `invalid_action`；没放下、或没
+  接受时 `finish` 是 `invalid_finish`。
+- 不用时零开销：没有拖放时不发任何消息、不留任何数据。
+
+**文件放在哪里、放多久**：
+
+- 每次放下的文件是一个只读的 Blob 挂载（`fs/blobs.ts`，与 `box.mount(path, { type: 'files' })` 同一个驱动）：`/run/user/0/drop/N/`（N 从 1
+  起逐次加 1），文件名照原样（同名的第二个起改成 `名 (2).扩展名`，页面一侧做），文件夹连同它下面的一切（`webkitGetAsEntry` 读出，空目录也在）。
+  文件按需读：程序读到哪一段才从 Blob 取哪一段（1 MiB 一块，整个挂载缓存 16 块），不整份读进内存，也不计入盒的文件字节上限。只读：写是
+  `EROFS`。`/proc/mounts` 里是 `blobs /run/user/0/drop/N blobfs ro,…`。
+- `/run` 不进快照（`VOLATILE_PATHS`），克隆的 box 里没有这些文件。
+- 只留最近 16 次（`KEEP`）的：第 17 次放下时收掉最早的那次，有进程正在用（打开着、工作目录在里面）就留着，下一次放下再试。
+- 一次至多 4096 项（文件与目录，`MAX_DROP`），名字一段至多 255 字节、不能是 `.`、`..`、空的，同一路径两次：整次不收（页面拖来的记日志
+  `display: what was dropped is not taken: …`，`input()` 是 `EINVAL`）。没有大小上限（不复制）。读不出来的文件夹（文件在磁盘上变了）整次不收，
+  日志说原因。
+- 只有盒里读得到：文件在盒的挂载里，页面与 frame 都不把它们给别人。盒里以 root 跑的程序都读得到（同 `/run/user/0` 里别的东西）。
+
+**页面上**（`src/display/page-drop.ts`；`attach` 的 `drop`，默认开，与 `clipboard` 同一个约定）：
+
+- 屏幕元素上的 `dragenter`、`dragover`、`dragleave`、`drop`：带 `Files` 或 `text/plain` 的拖动由屏幕接管（`preventDefault`，浏览器不会打开放下的
+  文件、离开页面），别的（只有 `text/html` 之类）照旧归页面。每到一个新位置把输出的像素位置交给合成器，`dropEffect` 用合成器最近一次的答复
+  （浏览器要在 `dragover` 里同步定，所以比程序的答复晚一个 `dragover`，几十到几百毫秒）。进出屏幕里的子元素不算离开（按 enter、leave 计数）。
+- 放下时同步取 `dataTransfer.files` 与各项的 `webkitGetAsEntry()`（只在事件里有效），之后读文件夹的条目；文件是 File（就是 Blob，经
+  MessagePort 交给内核 Worker 不复制内容）。没有文件时取 `text/plain`。
+- `attach(container, { drop: false })`：屏幕不听拖动，拖放归嵌入页（嵌入页自己不拦时，浏览器照常会打开放下的文件）。
+- frame 模式：事件在 frame 的文档里，不要新的 `allow`（拖放与 `drop` 事件不要权限）。
+
+**无头的拖入**（`box.display.input()`，嵌入方、测试与 agent 用）：
+
+```ts
+await box.display.input([{ type: 'drop', x: 50, y: 40, files: [file] }]);                 // File：用它的名字
+await box.display.input([{ type: 'drop', x: 50, y: 40, files: [{ path: 'dir/a.txt', blob }, { path: 'dir/empty', blob: null }] }]);
+await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
+```
+
+- 在 (x, y)（输出的像素）进入、等那个程序答复（它对这次 `enter` 发了 `accept` 或 `set_actions`，或者 1 秒到了，`DECIDE_MS`），接受就放下，不接受就
+  `leave`。`input()` 在把这一条交给合成器时就返回，放下在其后完成；嵌入方从程序的反应（窗口、输出）看结果。拒绝的程序（如 SDL 的
+  `accept(null)` 与 `set_actions(0, 0)`）当即就 `leave`（Node 里 21 ms），不等那 1 秒。
+- Node 下文件可以是 `fs.openAsBlob()` 给的 Blob：从磁盘按需读（集成测试 96 MiB 的文件就这样）。
+
+**真实的程序**：SDL3 默认收拖放（`SDL_EVENT_DROP_FILE`、`SDL_EVENT_DROP_TEXT` 默认开），`sdl3-demo` 打印 `drop begin`、`drop position X Y`、
+`drop file 路径 大小 CRC-32`（把文件读一遍）、`drop text …`、`drop complete`。它在 `drop` 之后只等 14 ms 读地址（`Wayland_data_offer_receive`
+不带 extended timeout），所以合成器在发 `drop` 之前就把文件挂好、地址备好，`receive` 时同一个任务里写进管道。SDL 按行拆文字，每行一个
+`SDL_EVENT_DROP_TEXT`。foot 没在这一批试（它收 `text/uri-list` 与文字，贴进终端）。
+
+## 常亮
+
+浏览器能力第四批（调研见 [browser-capabilities.md](browser-capabilities.md) 的 J）。程序用 Wayland 的 `zwp_idle_inhibit_manager_v1`（wayland-protocols
+1.45 的 `idle-inhibit-unstable-v1.xml`）表达“别熄屏”，页面上落到 Screen Wake Lock。
+
+- **合成器**：`create_inhibitor(表面)` 建的抑制器在，且那个表面是一个显示着的窗口的（窗口自己的表面、子表面、弹出都算，最小化的不算；
+  被盖住的仍算，合成器不算遮挡），`windows()` 里这个窗口带 `inhibitsIdle: true`，`onWindows()` 随之告诉（没有时不带这个字段，原来的
+  `windows()` 不变）。抑制器销毁、表面没了、程序退出就没了。没有抑制器时 `windowList()` 只多一次 `size > 0` 的判断。
+- **无头与嵌入方**：看 `windows()`/`onWindows()` 的 `inhibitsIdle`，没有页面的宿主自己决定怎么办（例如它自己的保活）。
+- **页面上**（`src/display/wake.ts`）：布局消息里有 `inhibitsIdle` 的窗口、页面可见时 `navigator.wakeLock.request('screen')`，没有了就
+  `release()`；页面隐藏时浏览器自己放（哨兵的 `release` 事件），再可见时若还有抑制器就再要一次。请求还没回来时不再要，回来时已经没有程序要了
+  就当即放。没有程序要时不碰 Wake Lock。
+- **拿不到时如实**：记进合成器的日志（同指针锁，同一种错误一个页面一次）。frame 的权限策略没有 `screen-wake-lock`（Chromium 按
+  `document.featurePolicy` 判断；别的浏览器在 frame 里的 `NotAllowedError` 都当作这个）：`display: the browser did not keep the screen on for a
+  program that asked (NotAllowedError: …): a box in a frame needs boot({ frame: { url, allow: ['screen-wake-lock'] } })`，此后不再要；浏览器没有
+  `navigator.wakeLock`：`… this browser cannot keep the screen on`，不再要；别的拒绝（权限、无头）：`… asked again when the page is shown again, or a
+  program asks again`，到下一次变化（程序又要、页面又可见）再要。程序收不到任何回音（协议里没有）。
+- **SDL3 的默认**（核实，SDL 3.4.20 源码）：`SDL_HINT_VIDEO_ALLOW_SCREENSAVER`（环境变量 `SDL_VIDEO_ALLOW_SCREENSAVER`）默认 `0`，`SDL_VideoInit`
+  于是调 `SDL_DisableScreenSaver()`，Wayland 驱动（`Wayland_SuspendScreenSaver`）给每个窗口（弹出也是）建一个抑制器；`SDL_EnableScreenSaver()`
+  或环境变量设成 `1` 才没有。所以“开着一个 SDL 程序屏幕就不熄”是 SDL 的本意（播放器、游戏），也是这里的预期：`sdl3-demo`、`sdl3-gl-demo`、
+  `imgui-demo` 打开着时页面都会要 Wake Lock；不想要就给程序设 `SDL_VIDEO_ALLOW_SCREENSAVER=1`。`sdl3-demo` 按 F3 在两者间切换（`screensaver 1|0`）。
+  GLFW（raylib 的）在 Wayland 上只在全屏时建抑制器（推断，没读它的源码核对）；foot、LVGL 的示例不建。
+- 不用时零开销：没有抑制器时不发任何消息、不调浏览器。
+
+**实测**（浏览器步骤 `99-display-drop.mjs`；Playwright 的无头浏览器，Linux。Chromium 的拖入是 CDP 的 `Input.dispatchDragEvent`，带磁盘上的文件
+（浏览器自己的拖动，可信；文件名非 ASCII 时无头的 Chromium 给不出文件，所以步骤只用 ASCII 的名字，中文名由页面里造的拖入与集成测试核对），
+粘贴是 `navigator.clipboard.write` 之后真按粘贴键（浏览器自己的粘贴）；Firefox、WebKit 的拖入是页面里造的 `DragEvent`（DataTransfer 里放文件
+输入框选的磁盘文件或内存里的 File，不可信，核对的是页面的处理），粘贴也是页面里造的；页面隐藏是页面里造的 `visibilitychange`，哨兵照浏览器
+那样放掉）：
+
+| | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
+| --- | --- | --- | --- |
+| 页面：小文件、64 MiB 的文件、文件夹（含空目录）进盒，sha256 一致；接受的客户 `dropEffect` 是 copy、拒绝的是 none 且浏览器不放下；文字 | 过（可信的拖动） | 过（造的；中文名的文件） | 见回归记录 |
+| 跨源 frame（没有新的 `allow`）：同上 | 过 | Playwright 够不着跨源 frame，没测 | 见回归记录 |
+| `drop: false`：拖动归页面 | 过 | 过 | 见回归记录 |
+| 粘贴 PNG（页面、frame）：客户按 `image/png` 读到同样像素的 PNG | 过（重新编码，120 → 116 字节） | 页面过（造的，逐字节相同）；frame 没测 | 见回归记录 |
+| 常亮：有抑制器要、没了放、隐藏再可见重新要 | 无头的 Chromium 一律拒（`Wake Lock permission request denied`，`Browser.grantPermissions` 的 `wakeLockScreen` 也不行；完整版 Chromium 的新无头授权之后能拿到，原型核实），日志如实；状态机用页面里的哨兵核对 | 过（真的哨兵） | 见回归记录 |
+| frame 不开 `screen-wake-lock`：日志说怎么开；开了：Chromium 报权限，别的拿到 | 过 | 日志一条过（frame 里拿没拿到够不着看） | 见回归记录 |
+| `sdl3-demo`（程序包 apps-g11）：拖入成 SDL 的 drop 事件、CRC 对得上；它默认的抑制器让页面要 Wake Lock | 过 | 过（造的拖入） | 见回归记录 |
+
+**要人测**：从桌面（Windows 资源管理器、macOS Finder、Linux 文件管理器）拖文件、多个文件、文件夹（含很大的文件与很多小文件）进 `sdl3-demo`
+与 Python 客户的窗口，看 `dropEffect` 的光标（接受的窗口上是复制、空处与拒绝的窗口上是禁止）与放下后的内容；从别的页面拖选中的字、拖一张
+图片；三家粘贴截图（Windows 的 Win+Shift+S、macOS 的 Cmd+Ctrl+Shift+4）进 `sdl3-demo`（Ctrl+V 打印 `paste image/png …`）；开着 `sdl3-demo`、
+不动鼠标键盘超过系统的熄屏时间，看屏幕是否不熄，按 F3 之后是否照常熄（三家桌面版，页面与开了 `screen-wake-lock` 的 frame）。
 
 ## 键盘
 
@@ -607,18 +738,19 @@ iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 | `xdg_positioner`、`xdg_popup` | 3 | `create_positioner` 的各条规则（`invalid_input`）、`get_popup`、`grab`、`reposition` → `repositioned`、`set_reactive`、`popup_done`，见“弹出窗口” |
 | `wp_viewporter`、`wp_viewport` | 1 | `set_source`、`set_destination`，五种错误，见“分数缩放” |
 | `wp_fractional_scale_manager_v1`、`wp_fractional_scale_v1` | 1 | `preferred_scale`（`fractional_scale_exists`），见“分数缩放” |
-| `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；拖放不做（`start_drag` 的源立刻 `cancelled`） |
+| `wl_data_device_manager`、`wl_data_device`、`wl_data_source`、`wl_data_offer` | 3 | 选区（剪贴板）：`set_selection`、`offer`、`receive` → `send`、`cancelled`，见“剪贴板”；从盒外拖进来：`enter`、`motion`、`leave`、`drop`，offer 的 `source_actions`、`action`，`accept`、`set_actions`（`invalid_action_mask`、`invalid_action`）、`receive`、`finish`（`invalid_finish`），见“拖入”；程序自己的拖放不做（`start_drag` 的源立刻 `cancelled`） |
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 | `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
 | `h5box_gpu_v1`、`h5box_gpu_surface_v1`（自己的） | 1 | `get_surface`（`surface_exists`、`no_gpu`）、`create_buffer`（`invalid_size`），只在有 GPU Worker 的宿主（页面）上通告，见“OpenGL ES 的窗口” |
 | `zwp_relative_pointer_manager_v1`、`zwp_relative_pointer_v1` | 1 | `get_relative_pointer`、`relative_motion`，见“指针锁、全屏与键盘锁” |
 | `zwp_pointer_constraints_v1`、`zwp_locked_pointer_v1`、`zwp_confined_pointer_v1` | 1 | `lock_pointer` → `locked`、`unlocked`（oneshot、persistent），`set_region`；`confine_pointer` 建得成、永不生效；`already_constrained`，见“指针锁、全屏与键盘锁” |
+| `zwp_idle_inhibit_manager_v1`、`zwp_idle_inhibitor_v1` | 1 | `create_inhibitor`、`destroy`：显示着的窗口有抑制器时 `WindowInfo.inhibitsIdle`，页面上要 Wake Lock，见“常亮” |
 | `zwp_text_input_manager_v3`、`zwp_text_input_v3` | 1 | `enter`、`leave` 随键盘；`enable`、`disable`、`commit`（一个座位启用一个），`set_content_type`、`set_cursor_rectangle` 用，`set_surrounding_text`、`set_text_change_cause` 收下不用；`preedit_string`、`commit_string`、`done`，不发 `delete_surrounding_text`，见“输入法” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
 `show_window_menu`；`set_fullscreen` 指定的输出（只有一个）；`xdg_positioner` 的 `set_parent_size`、`set_parent_configure`；
-`wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
+选区 offer 上的 `wl_data_offer.accept`；`xdg_wm_base.pong`（不发 `ping`）。
 
 **不做的，客户用到时**：
 
@@ -626,14 +758,15 @@ iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
 | --- | --- |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
 | 主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation`、旧版的输入法协议（`zwp_text_input_v1`/`v2`、`zwp_input_method_v2`） | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
-| 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
+| 程序自己的拖放（`wl_data_device.start_drag`：盒里程序之间、从盒里拖到系统），选区 offer 上的 `finish`、`set_actions` | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
 协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
 `unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml`、
 `staging/fractional-scale/fractional-scale-v1.xml`、`unstable/relative-pointer/relative-pointer-unstable-v1.xml`、
-`unstable/pointer-constraints/pointer-constraints-unstable-v1.xml` 与 `unstable/text-input/text-input-unstable-v3.xml` 手写，只含用到的接口与上表的
-版本，保留九份文件的版权与许可声明：前八份是 MIT，`text-input-unstable-v3.xml` 是它自己的那段（“Permission to use, copy, modify, distribute,
+`unstable/pointer-constraints/pointer-constraints-unstable-v1.xml`、`unstable/text-input/text-input-unstable-v3.xml` 与
+`unstable/idle-inhibit/idle-inhibit-unstable-v1.xml` 手写，只含用到的接口与上表的版本，保留十份文件的版权与许可声明：除
+`text-input-unstable-v3.xml` 的九份是 MIT（`idle-inhibit-unstable-v1.xml` 是 Samsung Electronics 2015 的），`text-input-unstable-v3.xml` 是它自己的那段（“Permission to use, copy, modify, distribute,
 and sell…”，HPND-sell-variant 式，宽松），一并照录在 `protocol.ts` 开头。
 `h5box_gpu_v1` 是自己的，协议文件在 `tools/toolchain/gles/h5box-gpu-v1.xml`（Apache-2.0 OR MIT，libEGL 用 wayland-scanner 从它生成代码）。
 
@@ -642,13 +775,13 @@ and sell…”，HPND-sell-variant 式，宽松），一并照录在 `protocol.t
 第 2 步起，真实的客户端库在 box 里连得上。怎样编见 [toolchain.md](toolchain.md) 的“Wayland 客户端栈”（`tools/toolchain/build-wayland.sh`，
 镜像 `h5box-toolchain:g2`）：libwayland-client 1.24.0（MIT）、libxkbcommon 1.13.2（MIT 与几种 X11 式的许可）、SDL3 3.4.20（Zlib）编成静态库，程序把它们静态
 链进去，经 prepare-wasm 放进 `demo/apps/`（程序包 `apps-g2.tgz`；第 3 步之二加了下表的选项与按键，重编进 `apps-g4.tgz`；一期收尾给
-`sdl3-demo` 加了菜单、工具提示与 `--hidpi`，进 `apps-g6.tgz`，见“数字”）。两个程序
+`sdl3-demo` 加了菜单、工具提示与 `--hidpi`，进 `apps-g6.tgz`；浏览器能力第四批给它加了拖放、PNG 粘贴与 F3，进 `apps-g11.tgz`，见“数字”）。两个程序
 进了回归：
 
 | 程序 | 是什么 | 用到的 |
 | --- | --- | --- |
 | `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers`；`--resize` 按 configure 的大小重画，`--maximize` 映射后要最大化，`--copy TEXT`、`--paste` 经剪贴板写、读，`--text-input` 收输入法的组字与提交（见“输入法”） | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1、`wl_data_device_manager` 3、`zwp_text_input_manager_v3` 1；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
-| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板；右键在按下处开一个三项的菜单、指针停 0.5 秒出工具提示（`SDL_CreatePopupWindow`）；`--hidpi` 按显示的缩放画（`SDL_WINDOW_HIGH_PIXEL_DENSITY`） | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板、`xdg_popup`、分数缩放 |
+| `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板；右键在按下处开一个三项的菜单、指针停 0.5 秒出工具提示（`SDL_CreatePopupWindow`）；`--hidpi` 按显示的缩放画（`SDL_WINDOW_HIGH_PIXEL_DENSITY`）；拖到窗口上的文件与文字打印成 `drop …`（文件读一遍，报大小与 CRC-32），Ctrl+V 先读 `image/png`（`paste image/png 大小 CRC-32`），F3 在 `SDL_EnableScreenSaver`/`SDL_DisableScreenSaver` 之间切换（见“拖入”“常亮”） | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板（带类型）、拖放、`xdg_popup`、分数缩放、空闲抑制 |
 
 - **怎样连**：`enable()` 之后由嵌入方起的进程环境里有 `XDG_RUNTIME_DIR` 与 `WAYLAND_DISPLAY`，`wl_display_connect(NULL)` 照常找到套接字；
   SDL 只编了 Wayland 一个视频驱动（与 dummy），不用设 `SDL_VIDEO_DRIVER`。
@@ -664,7 +797,7 @@ and sell…”，HPND-sell-variant 式，宽松），一并照录在 `protocol.t
   一期收尾之后它绑定十个全局：多了 `wp_cursor_shape_manager_v1`（光标用形状）、`wp_viewporter` 与 `wp_fractional_scale_manager_v1`（每个
   窗口与弹出一个 viewport、一个分数缩放对象；不带 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 时 destination 是窗口的大小、按 1 倍画），`xdg_wm_base`
   绑第 3 版，弹出用 `create_positioner`、`get_popup`（不 `grab`，见“弹出窗口”）。它找而我们不通告的：`zwp_primary_selection_device_manager_v1`、
-  `xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等；`zwp_text_input_manager_v3` 自浏览器能力第二批起通告，
+  `xdg_activation_v1`、`wp_fifo_manager_v1` 等；`zwp_idle_inhibit_manager_v1` 自浏览器能力第四批起通告，SDL 默认给每个窗口建抑制器（见“常亮”）；`zwp_text_input_manager_v3` 自浏览器能力第二批起通告，
   `sdl3-demo` 调了 `SDL_StartTextInput`，拿到键盘就启用（输入法提交的文字成 `SDL_EVENT_TEXT_INPUT`，按键出的字照旧由 libxkbcommon 翻，见“输入法”）；`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1` 自浏览器能力第一批起通告（SDL 在相对鼠标模式下才用，示例不用；
   它的集成测试与浏览器步骤照旧过）。
 - **键盘**：SDL 从合成器给的键表建 libxkbcommon 的状态，`modifiers` 交给它；集成测试核对 `KeyA` 得 “a”、`ShiftLeft` 加 `KeyA` 得 “A”、加
@@ -966,6 +1099,15 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   笔画且不同，都不读字体目录、不写缓存。`rootfs.test.ts` 核对字体层只在点名时进镜像。浏览器 `tests/e2e/steps/99-display-ime.mjs`：见“输入法”的实测。
   丢字的八种情形（先按键或先 `preedit`，隔 0、2、5、20 ms 再 `text`，一次接一次）：foot 各 100 次，cat 收到的字一个不少、不重、不乱序（原样的
   foot 上这条必败，见“输入法”的 foot 一条）；Python 客户、`wl-client`、`sdl3-demo` 各 25 次，收到的提交与送的逐字相同（每段恰好一次）。
+- 拖入、带类型的剪贴板与常亮（浏览器能力第四批），单元 `display.test.ts`：抑制器与 `inhibitsIdle`（最小化、子表面、没有窗口的表面、客户断开，
+  `watch` 与页面的布局）、页面报的三种拒绝的日志；嵌入方按类型的字节给程序与读回、`Blob` 分块写进管道、程序的图片选区、页面粘贴的图片
+  （文本在前、只有图片、过 64 MiB 不提供并记日志）、坏参数；拖入：嵌入方的文件（挂载、地址、`finish`、指针回来）与文字、拒绝当即 `leave` 且
+  不挂、没有数据设备、页面的拖动换窗口与 `dropEffect`、第 2 版设备、读不出的文件夹、三种协议错误、八种坏的拖入、只留 16 次（用着的不收）。
+  `display-page.test.ts`（假的文档）：`ScreenWake` 的要与放、隐藏再可见、请求途中不要了、三种拒绝；`listenDrops` 的位置与 `dropEffect`、进出子元素
+  不算离开、别的拖动归页面、文件夹与空目录、重名、文字、读不出的文件夹。集成 `display-drop.test.ts`（Node，Python 客户与 `sdl3-demo`）：拖入的
+  文件在盒里的 sha256 相同（中文与空格的名字、`fs.openAsBlob` 的 96 MiB 文件，宿主的数组缓冲回收后不多占）、`/proc/mounts`、文件夹与空目录、
+  只读、文字、拒绝时什么也不挂；图片选区两个方向；`--inhibit` 与 `onWindows`；`sdl3-demo` 的拖放、PNG 粘贴、默认的抑制器与 F3；内核日志没有
+  警告。浏览器 `tests/e2e/steps/99-display-drop.mjs`：见“常亮”之后的实测表。
 - 浏览器步骤 90–97 的点击都经 `tests/e2e/frame-focus.mjs` 的 `clickIn()`：点的位置在跨源 frame 的 iframe 里时，等顶层文档的焦点到了那个 iframe
   再往下（按键）。Chromium 的这种 frame 在自己的进程里，键按浏览器进程记的焦点 frame 送，点击改焦点是异步的：工作站上负载下点完立刻按键
   120 次丢 7 次（键到了顶层页面，它的 blur 在其后），等焦点到了再按 120 次不丢。人按键在点击之后几十毫秒，不是产品的问题。
@@ -1209,6 +1351,30 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 | foot 的内存 | 起动后都是 7.3 MiB；画了中文之后不挂 7.3 MiB、挂了 15.6 MiB（多的 8.3 MiB 是读进来的字体） |
 | 提交到 shell | Node 里 `input()` 的 `text` 加回车到文件写好 11–22 ms |
 
+**浏览器能力第四批（常亮、带类型的剪贴板、拖入）的体积**（同上的口径；之前是 22bb4df）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js` | 93 873 / 34 246 | 93 876 / 34 247 | +3 / +1（`readClipboard` 把类型传下去） |
+| `kernel.worker.js` | 467 890 / 159 889 | 468 249 / 160 015 | +359 / +126（显示的宿主挂、收拖入的文件，`readClipboard` 的类型） |
+| `process.worker.js`、`display.worker.js`、`shell.js`、`frame.js` | | | 0（逐字节不变） |
+| `display.js`（按需） | 79 450 / 27 272 | 87 724 / 29 938 | +8 274 / +2 666：常亮 +1 028 / +269，带类型的剪贴板 +1 681 / +479，拖入 +5 565 / +1 918 |
+| `screen.js`（按需） | 15 654 / 6 142 | 18 947 / 7 368 | +3 293 / +1 226：常亮 +1 176 / +405，粘贴图片 +92 / +54，拖入 +2 025 / +767 |
+| `lite.js` | 25 577 / 9 740 | 25 580 / 9 736 | +3 / −4（同 `h5box.js`） |
+
+程序包里的 `sdl3-demo.wasm`（`apps-g11.tgz`）：预处理后 1,961,306 字节（gzip `-9` 581,773），之前 1,958,736（+2,570）；链接产物 1,595,828。
+
+**拖入的数字**：
+
+| 项 | 数字 |
+| --- | --- |
+| 放下一个 96 MiB 的文件（Node，`fs.openAsBlob`），Python 客户读一遍算 sha256 | 835–1 125 ms；宿主进程的数组缓冲最多多 50–52 MiB（读过的块等着回收），回收之后多 0（客户关上文件，挂载缓存的块随之放掉）；整份是 96 MiB |
+| 浏览器里 64 MiB 的文件（本机 Chromium，可信的拖动），读完比小文件晚 | 页面 583–670 ms，frame 607–670 ms |
+| 拒绝的程序到 `leave`（Node，`input()` 的 `drop`） | 21 ms（不等 1 秒的时限） |
+
+浏览器里页面与内核 Worker 多占的内存没量成：`performance.measureUserAgentSpecificMemory()` 在无头的 Chromium 里是 `SecurityError`。按做法推断与 Node
+相同：挂载的缓存至多 16 块 × 1 MiB，读过的块等垃圾回收；File 经 MessagePort 交给内核 Worker 不复制内容。
+
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
@@ -1218,7 +1384,7 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
   元素里），要的话给弹出单独的层。
 - 外壳与窗口管理以后可加的：窗口菜单（`show_window_menu`）、键盘切换窗口（浏览器拦不住 Alt+Tab，要另选组合键）、xdg-shell 更高版本的
   `configure_bounds`、`wm_capabilities`、`suspended`（最小化时告诉客户）、贴边平铺；自画外壳要把框交错在窗口之间时，给它一层可放元素的
-  钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）、拖放、文本以外的类型（图片）。
+  钩子与合成器的框尺寸（现在只有默认外壳有）。剪贴板：主选区（中键粘贴）。
 - 可写共享映射的 memfd 在内核里的两份（文件内容与写回比较用的副本）：wl_shm 的池子只有客户一个映射者，可以不留比较副本、
   文件内容按需才分配；量过之后再做。
 - 行过滤（Up/Sub）能把渐变类的 PNG 压小，代价是每像素一次减法；截图慢了再说。
@@ -1234,3 +1400,9 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
   现在不发）；`sdl3-demo` 打印 `SDL_EVENT_TEXT_EDITING`（组字串、起点、长度）并调 `SDL_SetTextInputArea` 报光标（SDL3 的重编归声音那一批，合到一起后
   再改）；旧的 `zwp_text_input_v1`/`v2`（GTK3 的老版本、Qt5 用）有程序要时再说。字体：韩文（Noto Sans KR）与日文专用字形（Noto Sans JP）各做一层，
   字体只读用到的块（镜像现在整份读入一个打开的文件），foot 开 HarfBuzz 塑形（toolchain.md“foot”量过：多 1.3 MB）。
+- 拖入、剪贴板与常亮以后可加的：盒里程序之间的拖放（`start_drag`：合成器当源与目标之间的中间人，图标表面、指针的隐式抓取）；从盒里拖出到系统
+  （浏览器没有跨浏览器的办法，Chromium 的 `DownloadURL` 只在它自己）；盒里的图片选区写进系统剪贴板（`navigator.clipboard.write` 与
+  `ClipboardItem`，要在人的手势里，Chromium 的 frame 里要 `clipboard-write`；三家里 Firefox、WebKit 的无头读不回图片，测不全）；粘贴的非 PNG
+  图片转成 PNG 再多提供一个类型（现在原样给）；列出选区类型的嵌入方接口；拖动中的 `receive`（现在 `drop` 前没有数据）；拖入的文件改由程序
+  `finish` 或断开之后限时收掉（现在留到 16 次之后）；Chromium 的 `getAsFileSystemHandle` 拖进来的目录可写挂载（要嵌入方另授权）。常亮：合成器
+  按遮挡算（现在被盖住的窗口仍算），`suspended` 的窗口不算。

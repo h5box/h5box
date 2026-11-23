@@ -578,9 +578,9 @@ object-src 'none'; base-uri 'none'; form-action 'none'
   | --- | --- | --- |
   | `'pointer-lock'` | `sandbox` 加 `allow-pointer-lock` | 显示：程序锁指针时 frame 的文档锁浏览器的指针（[display.md](display.md)“指针锁、全屏与键盘锁”）；不开时程序拿不到锁，内核日志说怎么开 |
   | `'fullscreen'` | `allow` 加 `fullscreen` | 显示：程序要全屏时 frame 的文档进浏览器的全屏（frame 的 iframe 随之占满显示器）；不开时只在容器里全屏，日志说怎么开 |
-  | `'screen-wake-lock'` | `allow` 加 `screen-wake-lock` | 以后：程序抑制空闲（`zwp_idle_inhibit_manager_v1`）时请求屏幕常亮 |
+  | `'screen-wake-lock'` | `allow` 加 `screen-wake-lock` | 显示：程序抑制空闲（`zwp_idle_inhibit_manager_v1`）、它的窗口显示着时 frame 的文档要 Screen Wake Lock（[display.md](display.md)“常亮”）；不开时拿不到，日志说怎么开 |
   | `'autoplay'` | `allow` 加 `autoplay` | 以后：声音，没有人在 frame 里点过时也能出声 |
-  | `'clipboard-write'` | `allow` 加 `clipboard-write` | 以后：把图片写进系统剪贴板（文本不靠它，见 display.md“剪贴板”） |
+  | `'clipboard-write'` | `allow` 加 `clipboard-write` | 显示：盒里复制的文本写进系统剪贴板时 `execCommand('copy')` 没成的退路（`navigator.clipboard.writeText`，Chromium 的 frame 里要它；`execCommand` 不要）；把图片写进系统剪贴板没做（display.md“剪贴板”）。粘贴与拖入不要权限 |
 
   这些都只是让 frame 的文档能向浏览器要，要不要、什么时候要由 box 的代码定（指针锁、全屏只在人的手势里）；嵌入页面自己的
   Permissions-Policy 不许的，委派也给不了。安全上多出来的是：开了 `pointer-lock` 后 box 里的程序能在人点击屏幕之后藏起光标、拿相对移动

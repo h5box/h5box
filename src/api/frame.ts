@@ -39,9 +39,10 @@ export interface FrameOptions {
    * What the frame may ask the browser for besides its scripts, its origin and cross-origin isolation: none by
    * default (docs/architecture.md, 隔离的源). 'pointer-lock' (the iframe's sandbox gets allow-pointer-lock): the
    * display locks the pointer for a program that asks (games, 3D views); 'fullscreen': the display goes fullscreen
-   * for a program that asks in a user's gesture; 'screen-wake-lock', 'autoplay' (sound without a click in the frame),
-   * 'clipboard-write' (images to the system's clipboard): for what later versions do with them. Each but the first
-   * goes into the iframe's allow attribute. An unknown name fails boot() with EINVAL.
+   * for a program that asks in a user's gesture; 'screen-wake-lock': the display keeps the screen on while a program
+   * asks (an idle inhibitor); 'autoplay' (sound without a click in the frame); 'clipboard-write': the fallback of a copy
+   * to the system's clipboard (writeText, where execCommand('copy') did not take). Each but the first goes into the
+   * iframe's allow attribute. An unknown name fails boot() with EINVAL.
    */
   allow?: FrameCapability[];
 }

@@ -331,6 +331,19 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 - 上传到工作站的源码包是 e254ce4 的 `tools/toolchain`（`git archive`）；预处理同前（为 fork 过 Asyncify，5,139 个循环加信号检查）；`fc-cache.wasm`
   与之前逐字节相同。没有新的第三方组件、没有新的许可文件；`NOTICE` 里 foot 一段写明只有 foot 打了这个补丁。
 
+拖入、粘贴图片与常亮（[display.md](display.md)“拖入”“剪贴板”“常亮”）：重编的 `sdl3-demo.wasm` 在工作站的程序包 `w10/apps-g11.tgz` 里
+（108,262,920 字节，sha256 `7f8b71a3aa0ee6da9a82e6d21c8320677489405760c757e97fc65b9ecb56e528`；= `apps-g10b.tgz` 只换 `sdl3-demo.wasm`，别的 89 个
+逐字节相同，逐个核对过）。在镜像 `h5box-toolchain:g5` 上用 `build-wayland.sh` 编（[toolchain.md](toolchain.md)“Wayland 客户端栈”）：
+
+| 文件 | 改了什么 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `sdl3-demo.wasm`（1,961,306 字节，sha256 `3a1eaf310616352a4b0dd46f04d4db513d7baecb73872d34bd16b28d1304b874`；换掉的） | 程序打印 SDL 的拖放事件（拖来的文件读一遍报大小与 CRC-32）、Ctrl+V 先读 `image/png`、F3 切换屏保；库、补丁与开关不变 | 不变 | 0cb8de5 |
+
+- 库没变的凭据：同一次构建里把改之前的 `sdl3-demo.c` 链上新编的库、照样预处理，与 `apps-g10b.tgz` 里的 `sdl3-demo.wasm` 逐字节相同（sha256
+  `2912222365f081b010327bff0678a9a92d73395a4697433cf354fa1f03f64a33`）。预处理同前（为 fork 过 Asyncify，2,971 个循环加信号检查）。没有新的第三方
+  组件、没有新的许可文件。合成器的协议表多了 wayland-protocols 1.45 的 `idle-inhibit-unstable-v1.xml`（MIT，Samsung Electronics 2015），在
+  `dist/display.js` 里，不在程序包里；`NOTICE` 里协议表那一段要加上这份文件（由维护者加）。
+
 ## 出附件：`tools/release/`
 
 ```sh
