@@ -4,9 +4,10 @@
 // three (one makes the objects, another uses them at once, a third that puts no command waits for the futures; new
 // threads every round), and a wait that ends when the GPU worker gives another thread's ring up; Dear ImGui's own
 // SDL3 + WebGPU example (imgui-wgpu-demo) on the page and in a frame on another origin: its frames on the page and in
-// box.display.screenshot(), a click on "Demo Window" closes the demo's window, closed it exits. Then the numbers of
-// the same window on OpenGL ES (imgui-demo) and on WebGPU, in one Chromium: each frame's CPU in the process and in the
-// GPU worker, its commands and bytes, start to the first frame, the programs' sizes.
+// box.display.screenshot(), a click on "Demo Window" closes the demo's window, closed it exits; wgpu-windows, two windows
+// of one process, a surface and a thread each, presented at their own frame callbacks, one closed while the other
+// draws on. Then the numbers of the same window on OpenGL ES (imgui-demo) and on WebGPU, in one Chromium: each frame's
+// CPU in the process and in the GPU worker, its commands and bytes, start to the first frame, the programs' sizes.
 //
 // As 99-display-webgpu.mjs: headless Chromium has an adapter only with switches, which only the step's own Chromium
 // gets; in the run's browser the programs must get requestAdapter's failure (checked), and the rest is skipped there.
@@ -70,21 +71,24 @@ const near = (got, want, d = 6) => got.slice(0, 3).every((v, i) => Math.abs(v - 
 /** imgui-wgpu-demo: its window's title; as imgui-demo's (96-display-gl-apps): the clear colour, the "Demo Window" checkbox, a point of the demo's window. */
 const IG = { title: 'Dear ImGui SDL3+WebGPU example', clear: [115, 140, 153], checkbox: [77, 113], demo: [900, 400] };
 const HOLD = 60;
+/** wgpu-windows' clear colours: (0.8, 0.2, 0.2), (0.2, 0.6, 0.25). */
+const WINDOWS = { red: [204, 51, 51], green: [51, 153, 64] };
 
 export default async function ({ page, step, skip, assert, root, browserName }) {
   const apps = path.join(root, 'demo/apps');
   const have = (f) => fs.existsSync(path.join(apps, f));
   const compute = have('wgpu-compute.wasm');
   const imgui = have('imgui-wgpu-demo.wasm');
-  if (!have('busybox.wasm') || (!compute && !imgui)) {
-    skip('webgpu.h\'s programs', 'demo/apps has neither wgpu-compute.wasm nor imgui-wgpu-demo.wasm (build-webgpu.sh, build-imgui.sh; the program package apps-g13)');
+  const windows = have('wgpu-windows.wasm');
+  if (!have('busybox.wasm') || (!compute && !imgui && !windows)) {
+    skip('webgpu.h\'s programs', 'demo/apps has none of wgpu-compute.wasm, wgpu-windows.wasm, imgui-wgpu-demo.wasm (build-webgpu.sh, build-imgui.sh; the program package apps-g13)');
     return;
   }
   const gl = have('imgui-demo.wasm');
   const IMAGE = `demo/e2e-webgpu-apps-${randomBytes(4).toString('hex')}.h5img`;
   const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
   const { writeImage } = await import('../../../tools/mkimage.mjs');
-  const programs = ['busybox', ...(compute ? ['wgpu-compute'] : []), ...(imgui ? ['imgui-wgpu-demo'] : []), ...(imgui && gl ? ['imgui-demo'] : [])];
+  const programs = ['busybox', ...(compute ? ['wgpu-compute'] : []), ...(windows ? ['wgpu-windows'] : []), ...(imgui ? ['imgui-wgpu-demo'] : []), ...(imgui && gl ? ['imgui-demo'] : [])];
   writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs }) });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
@@ -196,6 +200,42 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           assert.equal(await exited(p, 'l', 30000), 5, await out(p, 'l'));
           assert.match(await out(p, 'l'), /^wait-error 3$/m);
           console.log(`  ${where}: ${text.match(/^times .*$/m)[0]}; ${threads.match(/^threads .*$/m)[0]} (a round's ms)`);
+          await p.evaluate(() => window.box.shutdown());
+        });
+      if (windows)
+        await step(`two windows of one process (${where}): each its own surface and thread, presented at its own frames, on the page and in screenshot(); one closed, the other draws on`, async () => {
+          const p = await open(browser);
+          await start(p, frame);
+          await p.evaluate(() => window.g.run('w', '/usr/bin/wgpu-windows', ['--frames', '30']));
+          const ws = [await windowOf(p, 'wgpu-window-1', 'w'), await windowOf(p, 'wgpu-window-2', 'w')];
+          for (const w of ws) assert.deepEqual([w.width, w.height], [320, 240]);
+          // A point of each that the other does not cover.
+          const inside = (w, x, y) => x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height;
+          const spot = (a, b) => [[10, 10], [300, 10], [10, 220], [300, 220], [160, 120]].map(([dx, dy]) => [a.x + dx, a.y + dy]).find(([x, y]) => !inside(b, x, y));
+          const points = [spot(ws[0], ws[1]), spot(ws[1], ws[0])];
+          const colours = [WINDOWS.red, WINDOWS.green];
+          await until(p, 'w', /^window 1 frames 30 /);
+          await until(p, 'w', /^window 2 frames 30 /);
+          for (const i of [0, 1]) await seen(p, [points[i]], colours[i], `window ${i + 1} on the page`);
+          const pic = await p.evaluate(async (pts) => window.g.pixels(await window.box.display.screenshot(), pts), points);
+          pic.forEach((c, i) => assert.ok(near(c, colours[i]), `screenshot(): window ${i + 1}: ${c}`));
+          // Each at the page's pace (Fifo: its own frame callbacks).
+          const firsts = [];
+          for (const n of [1, 2]) {
+            const line = (await out(p, 'w')).match(new RegExp(`^window ${n} frames 30 mean ([\\d.]+) median [\\d.]+$`, 'm'));
+            assert.ok(Number(line[1]) > 12 && Number(line[1]) < 40, line[0]);
+            firsts.push(line[0]);
+          }
+          console.log(`  ${where}: ${firsts.join('; ')} (ms between its presents)`);
+          // Window 1 closed: its surface goes, window 2 draws on (another 60 frames of it).
+          await p.evaluate((id) => window.box.display.close(id), ws[0].id);
+          await until(p, 'w', /^window 1 closed$/);
+          const before = ((await out(p, 'w')).match(/^window 2 frames \d+/gm) ?? []).length;
+          await p.waitForFunction(([n]) => (window.g.outs.w.text.match(/^window 2 frames \d+/gm) ?? []).length >= n + 2, [before], { timeout: 30000 });
+          assert.ok(!(await p.evaluate(() => window.box.display.windows())).some((x) => x.title === 'wgpu-window-1'), 'window 1 is gone');
+          await seen(p, [points[1]], colours[1], 'window 2 after window 1 closed');
+          await p.evaluate((id) => window.box.display.close(id), ws[1].id);
+          assert.equal(await exited(p, 'w'), 0, await out(p, 'w'));
           await p.evaluate(() => window.box.shutdown());
         });
       if (imgui)

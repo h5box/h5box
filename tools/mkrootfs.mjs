@@ -69,7 +69,7 @@ export const NEEDS = {
  * display (docs/display.md, docs/gui.md), or to the browser tests. fonts-noto-sans-sc is the CJK font layer
  * (tools/toolchain/fonts-cjk.mjs, docs/images.md): 8 MB that only an embedder who wants those characters drawn takes.
  */
-export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm', 'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'imgui-wgpu-demo.wasm', 'fonts-noto-sans-sc.tar.gz']);
+export const NAMED_ONLY = new Set(['foot.wasm', 'foot-data.tar.gz', 'lvgl-demo.wasm', 'gles2-demo.wasm', 'gles3-check.wasm', 'es2gears.wasm', 'sdl3-gl-demo.wasm', 'raylib-demo.wasm', 'imgui-demo.wasm', 'wgpu-triangle.wasm', 'wgpu-compute.wasm', 'wgpu-windows.wasm', 'imgui-wgpu-demo.wasm', 'fonts-noto-sans-sc.tar.gz']);
 
 /** Files without which a part of a program does not work: the image has the program all the same. */
 export const WANTS = {

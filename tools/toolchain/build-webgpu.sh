@@ -6,7 +6,7 @@
 #
 #   H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g12 tools/toolchain/run.sh sh -c \
 #     'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-webgpu.sh out/webgpu'
-#   for p in wgpu-triangle wgpu-compute; do node tools/prepare-wasm.mjs out/webgpu/$p.wasm demo/apps/$p.wasm -O; done
+#   for p in wgpu-triangle wgpu-compute wgpu-windows; do node tools/prepare-wasm.mjs out/webgpu/$p.wasm demo/apps/$p.wasm -O; done
 #
 # The library puts each call into the thread's command ring for the process's GPU worker (ring.c of
 # tools/toolchain/gles, the same ring as OpenGL ES's); wgpu-gen.h is written by tools/gen-webgpu.mjs from
@@ -15,8 +15,9 @@
 # none links no Wayland). wgpuGetProcAddress's table (procs.c) is written here from what the library defines. Every
 # function webgpu.h declares is defined: a program never fails to link for want of one.
 #
-# out-dir (default: out/webgpu) receives the examples, wgpu-triangle.wasm (a window) and wgpu-compute.wasm (compute,
-# across threads too), licenses/, versions.txt (versions, licences, sources, sha256, sizes) and the build log.
+# out-dir (default: out/webgpu) receives the examples, wgpu-triangle.wasm (a window), wgpu-compute.wasm (compute, across
+# threads too) and wgpu-windows.wasm (two windows, a thread each), licenses/, versions.txt (versions, licences, sources,
+# sha256, sizes) and the build log.
 set -eu
 
 protocols_version=${WAYLAND_PROTOCOLS_VERSION:-1.45}
@@ -112,6 +113,10 @@ step wgpu-triangle wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -I"$build" -o 
 # shellcheck disable=SC2046
 step wgpu-compute wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -o "$out/wgpu-compute.wasm" "$here/webgpu/wgpu-compute.c" \
   $($host pkg-config --cflags --libs --static webgpu)
+# wgpu-windows: two windows, a surface and a thread each.
+# shellcheck disable=SC2046
+step wgpu-windows wali-cc -O2 -Wall -Werror -Wl,--fatal-warnings -I"$build" -o "$out/wgpu-windows.wasm" "$here/webgpu/wgpu-windows.c" \
+  "$build/xdg-shell-protocol.c" $($host pkg-config --cflags --libs --static webgpu wayland-client)
 
 cp /opt/wali/sysroot/share/licenses/webgpu-headers/LICENSE "$out/licenses/webgpu-headers.txt"
 {

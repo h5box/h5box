@@ -1,9 +1,10 @@
 # WebGPU：webgpu.h 到浏览器的 WebGPU
 
-> 状态：图形界面三期第 1 步（2026-11-23，[gui.md](gui.md) 4.2 的选型与一条最小通路）。盒里的 C 程序照上游 webgpu.h 写（webgpu-headers 的
+> 状态：图形界面三期第 1 步（2026-11-23，[gui.md](gui.md) 4.2 的选型与一条最小通路），第 2 步（2026-11-24：几个线程、计算、一个进程几个
+> 窗口、Dear ImGui 的 WebGPU 后端）。盒里的 C 程序照上游 webgpu.h 写（webgpu-headers 的
 > 核心 API），链 h5box 的 `libwebgpu`，在 Wayland 窗口里画；调用经进程的 GPU Worker（二期的那一个）落到浏览器的 WebGPU。选的是**自己
 > 按 webgpu.yml 生成序列化、走 GLES 的命令环**（下文“选型”），不用 Dawn wire。只在有 WebGPU adapter 的浏览器上能画（取舍 7）；没有时程序
-> 得到 webgpu.h 规定的失败。wgpu 的自定义后端、Dawn 的 C++ 示例、Dear ImGui 的 WebGPU 后端、多窗口与计算管线的全面覆盖是三期后面的批次。
+> 得到 webgpu.h 规定的失败。wgpu 的自定义后端（Rust）、Dawn 写的 C++ 示例是三期的下一步。
 
 ## 用法
 
@@ -25,7 +26,7 @@ WGPUSurface surface = wgpuInstanceCreateSurface(instance, &(WGPUSurfaceDescripto
 - 页面上：程序在 `box.display` 的窗口里画（[display.md](display.md)“OpenGL ES 的窗口”，WebGPU 的表面同样经 `h5box_gpu_v1`）；截图
   `box.display.screenshot()` 有它下一次 present 的那一帧。frame 模式一样（GPU Worker 在 frame 的文档里）。
 - 示例 `wgpu-compute`（`tools/toolchain/webgpu/wgpu-compute.c`，同样只在镜像点名时进）：计算管线，不建窗口、不链 Wayland，见下文“几个线程”
-  与“计算”。
+  与“计算”；`wgpu-windows`：一个进程两个窗口，见“一个进程几个窗口”；`imgui-wgpu-demo`：Dear ImGui 自己的示例，见“现成的程序”。
 - 示例 `wgpu-triangle`（`tools/toolchain/webgpu/wgpu-triangle.c`，程序包里，镜像点名才进）：蓝底上一个橙色三角形，顶点缓冲、绑定组里的
   uniform、WGSL；`--frames N` 画 N 帧后读回最后一帧（`mapAsync`）打出中间与角上的像素、销毁设备（打出 `device-lost destroyed`）后退出；
   `--bench N` 量命令的开销与往返；`--immediate` 不等页面的帧；画之前打出 `wait-timeout`（WaitAny 等不会发生的设备丢失：超时 0 与 50 ms）。
@@ -147,6 +148,16 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   Worker 自己的 canvas，日志里说一句）。
 - 截图：`screenshot()` 请 Worker 在下一次 present 时把那一帧拷进缓冲、`mapAsync` 读回（RGBA，bgra 换通道）。
 
+### 一个进程几个窗口
+
+- 每个 `wl_surface` 一个 `WGPUSurface`，各自 configure、getCurrentTexture、present；Fifo 的 present 等的是**这个表面**上一帧的帧回调
+  （`surface.c` 每个表面一个事件队列与节流），GPU Worker 里每个表面一块 canvas、一张自己的纹理，截图里各是自己下一次 present 的那一帧。
+- 示例 `wgpu-windows`（`tools/toolchain/webgpu/wgpu-windows.c`，只在镜像点名时进）：两个 320×240 的窗口、一个设备，每个窗口一个线程画
+  （各自的环，先后按上文“几个线程”排），主线程管窗口的事件。每个线程只等自己表面的帧回调，所以一个窗口的帧慢下来不拖另一个；一个线程
+  依次 present 几个 Fifo 的表面也行，但那样其中一个不出帧时整个循环跟着停（原生 Wayland 上的 Fifo 同样）。关掉一个窗口：它的线程放掉
+  表面（Worker 解除它的 canvas 的配置、忘掉它），主线程再销毁 xdg 与 `wl_surface`，另一个照画；两个都关掉时退出 0。
+- 不用改库：表面、帧节奏与截图本来就按表面分。
+
 ### 没有 adapter 时
 
 | 哪里 | 程序看到的 |
@@ -247,7 +258,7 @@ Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs`
 ## 以后
 
 - `mapSync()`（Chromium 145 起在 Worker 里试验）若进了标准，`mapAsync` 在 Worker 里可以少一次异步。
-- wgpu 的自定义后端（Rust）、Dawn 写的 C++ 示例、Dear ImGui 的 `imgui_impl_wgpu`、计算管线与多窗口的覆盖（三期后面的批次）。
+- wgpu 的自定义后端（Rust）、Dawn 写的 C++ 示例（三期的下一步）。
 - 热路径若还要快：由生成器写一个 switch（同 GLES 的 `dispatch.ts`）代替事先建好的调用。
 
 ## 怎样量的
