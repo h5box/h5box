@@ -1343,11 +1343,15 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
     发现，见“隔离的源”的“frame 没了”）。原因在浏览器：登记一个引用别的 `Blob` 的新 `Blob`（`slice()`）时，浏览器要被引用者回答的
     UUID 在它的 Blob 登记表里，不在就当作恶意的渲染进程结束它；IndexedDB 给出的 `Blob` 由 IndexedDB 自己的读取器回答 UUID，它在
     登记表里的那一份是另外异步登记的、没人引用时又撤掉，回答的 UUID 不一定在表里。卷的内核读层（读回刚写的层、读文件）都 `slice()`
-    存放处给的 `Blob`，frame 模式下那是嵌入方从 IndexedDB 取出、经端口交给 frame 的。绕法：存放处的服务一端（`serveStore`）把 `get`
-    给的 `Blob` 在页面里另做一个（`new Blob([blob])`，按引用、不复制）再交出，内核只切页面登记过的 `Blob`；页面自己引用 IndexedDB 的
-    `Blob` 就是不用 frame 时内核所在的情形，那边没出过。复现与对照数字见 [testing.md](testing.md)；上游问题没有上报。
-    只改了卷的存放处：嵌入方经 API 交给 frame 里内核的别的 `Blob`（`boot()` 的快照、`mountImage()`、`files` 挂载）要是从 IndexedDB 取的，
-    内核切它们时同样可能出这事，没有改，也没有测。
+    存放处给的 `Blob`，frame 模式下那是嵌入方从 IndexedDB 取出、经端口交给 frame 的。绕法（`src/shared/handoff.ts`）：嵌入方给的
+    `Blob` 一律由交出它的页面另做一个（`new Blob([b])`，`File` 另做成同名、同时间的 `File`；按引用、不复制，内容与类型不变）再交给内核，
+    内核只切页面登记过的 `Blob`。经过它的入口：卷的存放处的 `get`（`serveStore`）、页面代做的目录的读文件（`serveAccess` 的 `file`：
+    frame 模式、精简 box、嵌入方自己写的句柄，句柄给什么 `Blob` 都可能）、`mountImage()`（`boot()` 的 `rootfs`、`snapshot` 与
+    `clone()` 也走它）、`mount()` 的 `files`、`box.display.input()` 放下的文件、`box.display.writeClipboard()` 的 `Blob`。用不用 frame
+    都这样做（不用 frame 时没出过，也说不清不会出）。代价（Chromium 153，本机）：另做一个约 0.14 ms（`File` 约 0.11 ms），之后切片读
+    64 KiB 与切原来的一样（各约 0.6–0.9 ms）。不经过它的：浏览器自己给 frame 或页面的 `Blob`（粘贴的图片、从系统拖进来的文件、页面代做
+    之外由内核自己 `getFile()` 的目录句柄）在内核所在的进程里拿到，不是 IndexedDB 的；内核自己做的（导出的快照、卷的层）是它自己登记的。
+    复现与对照数字见 [testing.md](testing.md)；上游问题没有上报。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（旧基线上另一台机器 6 遍里 3 遍、工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 

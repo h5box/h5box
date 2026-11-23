@@ -47,7 +47,7 @@ await box.unmount('/mnt/project'); // 有进程在用时 EBUSY；返回时 box �
                                        └─────────────────────────────────────────────┘
 ```
 
-- `src/shared/dir-access.ts`：`DirAccess` 把目录句柄变成按路径（名字数组）的异步操作：`list`（`entries()` 加每个文件的 `getFile()`，句柄有 `getMetadata()`（嵌入方自己的句柄，不读内容就给大小和时间）时用它；滤掉 Chromium 写入时的 `*.crswap` 交换文件）、`stat`（同）、`file`（`getFile()` 快照）、`create`（先查不存在再建，`getFileHandle({ create })` 本身会打开已有的）、`remove`、`move`（`FileSystemFileHandle.move()`，引擎不支持时复制再删）、`writer`（`createWritable()`）、`foldsCase`（用已有的名字判断大小写，不建任何文件）、`watch`（`FileSystemObserver`）。DOMException 到 errno 的表也在这里（OPFS 驱动共用，见“句柄报的错”）。`serveAccess`/`portAccess` 把同一接口搬过 MessagePort（frame 模式、精简 box、嵌入方自己写的句柄）。
+- `src/shared/dir-access.ts`：`DirAccess` 把目录句柄变成按路径（名字数组）的异步操作：`list`（`entries()` 加每个文件的 `getFile()`，句柄有 `getMetadata()`（嵌入方自己的句柄，不读内容就给大小和时间）时用它；滤掉 Chromium 写入时的 `*.crswap` 交换文件）、`stat`（同）、`file`（`getFile()` 快照）、`create`（先查不存在再建，`getFileHandle({ create })` 本身会打开已有的）、`remove`、`move`（`FileSystemFileHandle.move()`，引擎不支持时复制再删）、`writer`（`createWritable()`）、`foldsCase`（用已有的名字判断大小写，不建任何文件）、`watch`（`FileSystemObserver`）。DOMException 到 errno 的表也在这里（OPFS 驱动共用，见“句柄报的错”）。`serveAccess`/`portAccess` 把同一接口搬过 MessagePort（frame 模式、精简 box、嵌入方自己写的句柄）；页面代做的 `file` 交给内核的是页面另做的 `File`（`src/shared/handoff.ts`，原因见 [architecture.md](architecture.md)“浏览器差异”缺口 18）。
 - `src/kernel/fs/localdir.ts`：驱动与写回句柄（见“写入”）。
 - `src/kernel/fs/extfs.ts`：驱动声明 `shared` 后，树按需读、过期后访问时核对（见“缓存与外部修改”）；`foldsCase`、`fileMode`、`LocalDirs`、覆盖层（`seed`、`ExtLink`，见“覆盖层”）也在这里。服务调用 `overlay` 设覆盖层，外面改了文件时发 `outside-change` 事件。
 - `src/api/git-overlay.ts`：从 git 索引算出覆盖层（API 层，`H5Box.readGitIndex`）。
