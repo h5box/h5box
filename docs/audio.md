@@ -67,7 +67,7 @@ ioctl（编号是 Linux 的，`src/shared/oss.ts` 的表；参数按值进出内
 SDL3 与 FFmpeg 用的八个（GETFMTS、SETFMT、CHANNELS、STEREO、SPEED、SETFRAGMENT、GETOSPACE、GETISPACE；核实：两者的源码，SDL 只在录音时
 用 GETISPACE，FFmpeg 的 oss 输出只用前五个里的 GETFMTS、SETFMT、STEREO、SPEED）都在，PortAudio 另要的七个（GETBLKSIZE、SETDUPLEX、
 SETTRIGGER、GETOPTR、GETIPTR、GETODELAY、POST）里录音那两个与 SETDUPLEX 以 `EINVAL` 拒绝；PortAudio 只放不录时调不调它们，没有读它的
-源码核实（取它的那次下载被拦，见报告），也没有编 PortAudio 试。
+源码核实，也没有编 PortAudio 试。
 开头不设的话是 OSS 的默认：8 位无符号、单声道、8000 Hz（`cat x.raw > /dev/dsp` 能放）。流开始之后再改格式、声道、采样率或片段：
 没放完的丢掉，下一次 `write` 按新设置开始（自己定；Linux 的 OSS 模拟这时怎样，未核实）。各种拒绝用的 errno 也是自己定的，未与 Linux
 的 `sound/core/oss/pcm_oss.c` 逐条核对。
