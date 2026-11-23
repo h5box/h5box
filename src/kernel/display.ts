@@ -195,7 +195,7 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
         d.watch(args[0] ? tell : null);
         return d.windowList();
       case 'readClipboard':
-        return await d.readClipboard();
+        return await d.readClipboard(args[0] as string | undefined);
       case 'writeClipboard':
         d.writeClipboard(args[0] as string);
         return undefined;

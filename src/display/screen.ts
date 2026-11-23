@@ -138,8 +138,11 @@ export type ToPage =
 export type FromPage =
   /** Input from the page's events, as box.display.input() takes it. */
   | { type: 'input'; events: InputEvent[] }
-  /** The user pasted `text` (with the clipboard on): the selection from now on, for the keys that follow. */
-  | { type: 'paste'; text: string }
+  /**
+   * The user pasted `text` (with the clipboard on), and `image` if the paste had one (a File of the clipboard's, read
+   * only when a program asks for it): the selection from now on, for the keys that follow.
+   */
+  | { type: 'paste'; text: string; image?: Blob }
   /** The pointer left the windows (for the page's own things, or the page): no surface is under it until it moves. */
   | { type: 'leave' }
   /** The output is now `width` × `height` pixels at `scale` (the container resized, devicePixelRatio changed). */

@@ -413,11 +413,14 @@ class PageScreen implements Screen {
       if (!this.focused()) return;
       ev.preventDefault();
       const text = ev.clipboardData?.getData('text/plain') ?? '';
+      // An image on the system's clipboard comes as a file of the paste (image/png in the three browsers); the
+      // display reads it only when a program asks for it.
+      const image = [...(ev.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
       // Only what is new on the system's clipboard: unchanged since this page saw it or put it there, a copy in
-      // the box that could not reach it (no gesture) stays the selection.
-      if (text !== this.systemText) {
+      // the box that could not reach it (no gesture) stays the selection. An image is always taken (not compared).
+      if (image || text !== this.systemText) {
         this.systemText = text;
-        this.send({ type: 'paste', text });
+        this.send({ type: 'paste', text, ...(image && { image }) });
       }
       this.flushHeld();
     };

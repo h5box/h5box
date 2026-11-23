@@ -134,15 +134,22 @@ export class BoxDisplay {
 
   /**
    * The text of the box's clipboard (the selection a program set, or writeClipboard()'s): null if there is none or
-   * it has no text. A program's is read from it: ETIMEDOUT if it writes nothing for 5 s, EFBIG past 16 MiB.
+   * it has no text. A program's is read from it: ETIMEDOUT if it writes nothing for 5 s, EFBIG past 16 MiB. With a
+   * `type` (a MIME type: 'image/png'), its bytes as that type: null if it offers none (EFBIG past 64 MiB).
    */
-  readClipboard(): Promise<string | null> {
-    return this.call('readClipboard');
+  readClipboard(): Promise<string | null>;
+  readClipboard(type: string): Promise<Uint8Array | null>;
+  readClipboard(type?: string): Promise<string | Uint8Array | null> {
+    return this.call('readClipboard', type);
   }
 
-  /** Makes `text` the box's clipboard, which the program with the keyboard is offered (and others as they get it). */
-  writeClipboard(text: string): Promise<void> {
-    return this.call('writeClipboard', text);
+  /**
+   * Makes `data` the box's clipboard, which the program with the keyboard is offered (and others as they get it):
+   * text, offered as the text types; or bytes by type ({ 'image/png': bytes }: a Uint8Array, a Blob, or text as UTF-8),
+   * offered as those types alone. EINVAL for anything else.
+   */
+  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): Promise<void> {
+    return this.call('writeClipboard', data);
   }
 
   /**

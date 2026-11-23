@@ -26,7 +26,7 @@
 // activated; a press anywhere but on its client's surfaces dismisses the grabbing popups, and goes to no one.
 
 import { Client, type ClientHost, type Resource } from './client.ts';
-import { Clipboard } from './clipboard.ts';
+import { Clipboard, type HostData, hostData, MAX_DATA, textData } from './clipboard.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
 import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
@@ -2304,7 +2304,7 @@ export class Display implements ClientHost {
         this.away = true;
         this.updatePointer();
       } else if (m.type === 'paste') {
-        if (screen.clipboard && typeof m.text === 'string') this.clipboard.write(m.text);
+        if (screen.clipboard && typeof m.text === 'string') this.paste(m.text, m.image);
       } else if (m.type === 'output') {
         const { width, height, scale } = settings({ width: m.width, height: m.height, scale: m.scale });
         this.setOutput(width, height, scale);
@@ -2774,15 +2774,31 @@ export class Display implements ClientHost {
     this.constrain();
   }
 
-  /** The selection's text: null if there is none or it has none (Clipboard.read). */
-  readClipboard(): Promise<string | null> {
-    return this.clipboard.read();
+  /**
+   * The selection's text: null if there is none or it has none (Clipboard.read); with a `type`, its bytes as that type,
+   * null if it offers none (Clipboard.readData).
+   */
+  readClipboard(type?: string): Promise<string | Uint8Array | null> {
+    if (type === undefined) return this.clipboard.read();
+    if (typeof type !== 'string' || !type) throw new DisplayError(EINVAL, 'readClipboard: the type is not a string');
+    return this.clipboard.readData(type);
   }
 
-  /** `text` as the selection, offered to the client with the keyboard. */
-  writeClipboard(text: string): void {
-    if (typeof text !== 'string') throw new DisplayError(EINVAL, 'writeClipboard: the text is not a string');
-    this.clipboard.write(text);
+  /** `data` as the selection, offered to the client with the keyboard: text, or bytes by type (hostData()). */
+  writeClipboard(data: string | Record<string, Uint8Array | Blob | string>): void {
+    this.clipboard.write(hostData(data));
+  }
+
+  /**
+   * The page's paste (with the clipboard on): its text, as the text types where there is some or no image, and its
+   * image as its type unless it is larger than MAX_DATA (then the log says so).
+   */
+  private paste(text: string, image: unknown): void {
+    const taken = image instanceof Blob && image.type.startsWith('image/') && image.size <= MAX_DATA ? image : null;
+    if (image instanceof Blob && image.size > MAX_DATA) this.log_(`display: a pasted image of ${image.size} bytes is not offered to programs: more than ${MAX_DATA >> 20} MiB`);
+    const data: HostData = text || !taken ? textData(text) : new Map();
+    if (taken) data.set(taken.type, taken);
+    this.clipboard.write(data);
   }
 
   /** The client with the keyboard copied text: on a page with the clipboard, the page gets it. */

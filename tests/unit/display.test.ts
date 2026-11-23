@@ -3003,3 +3003,131 @@ describe('display: idle inhibitors (zwp_idle_inhibit_manager_v1)', () => {
     }
   });
 });
+
+describe('display: the clipboard with types (images)', () => {
+  const UTF8 = 'text/plain;charset=utf-8';
+  const TEXTS = [UTF8, 'UTF8_STRING', 'text/plain', 'TEXT', 'STRING'];
+  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  /** A client with a keyboard, a data device and a window; selection(): the offer and types it was offered last. */
+  async function typedClient(host: FakeHost, pid: number) {
+    const c = await connect(host, pid);
+    const ids = await c.setup();
+    c.request(ids.seat, 'get_keyboard', [c.id('wl_keyboard')]);
+    const manager = bindGlobal(c, ids, 'wl_data_device_manager', 3);
+    const device = c.id('wl_data_device');
+    c.request(manager, 'get_data_device', [device, ids.seat]);
+    await c.window(host, ids, 20, 20, solid(20, 20, RED));
+    const offers = new Map<number, string[]>();
+    let last: { offer: number; mimes: string[] } | null = null;
+    const selection = () => {
+      for (const e of c.events()) {
+        if (e.id === device && e.name === 'data_offer') offers.set(e.args[0] as number, []);
+        if (e.iface === 'wl_data_offer' && e.name === 'offer') offers.get(e.id)?.push(e.args[0] as string);
+        if (e.id === device && e.name === 'selection') last = e.args[0] ? { offer: e.args[0] as number, mimes: offers.get(e.args[0] as number)! } : null;
+      }
+      return last;
+    };
+    return { c, ids, manager, device, selection };
+  }
+
+  /** What a client reads from a pipe end until the writers are gone, as bytes; then its close of it. */
+  async function drainBytes(host: FakeHost, h: FileHandle): Promise<Uint8Array> {
+    const parts: Uint8Array[] = [];
+    for (;;) {
+      const b = await host.readSome(h, 1 << 20, 2000);
+      assert.ok(b, 'written and closed in time');
+      if (!b.byteLength) break;
+      parts.push(b);
+    }
+    host.release(h);
+    const out = new Uint8Array(parts.reduce((n, b) => n + b.byteLength, 0));
+    parts.reduce((at, b) => (out.set(b, at), at + b.byteLength), 0);
+    return out;
+  }
+
+  /** The client receives offer `offer` as `mime`: the bytes. */
+  function receive(host: FakeHost, c: TestClient, offer: number, mime: string): Promise<Uint8Array> {
+    const { read, write } = host.pipe();
+    c.request(offer, 'receive', [mime, write], [write]);
+    return drainBytes(host, read);
+  }
+
+  it("takes the embedder's bytes by type and gives them to a client; reads a type of the selection; refuses what is not data", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typedClient(host, 1);
+    display.writeClipboard({ 'image/png': PNG, 'text/html': '<b>é</b>' });
+    await tick();
+    const sel = a.selection()!;
+    assert.deepEqual(sel.mimes, ['image/png', 'text/html'], 'those types alone');
+    assert.deepEqual(await receive(host, a.c, sel.offer, 'image/png'), PNG);
+    assert.equal(new TextDecoder().decode(await receive(host, a.c, sel.offer, 'text/html')), '<b>é</b>');
+    assert.equal((await receive(host, a.c, sel.offer, 'image/jpeg')).byteLength, 0, 'a type it does not have: nothing');
+    assert.equal(await display.readClipboard(), null, 'no text type');
+    assert.deepEqual(await display.readClipboard('image/png'), PNG);
+    assert.equal(await display.readClipboard('image/jpeg'), null);
+    // A Blob goes into the pipe a piece at a time, all of it.
+    const big = Uint8Array.from({ length: 3 * (1 << 20) + 5 }, (_, i) => i % 251);
+    display.writeClipboard({ 'application/octet-stream': new Blob([big]) });
+    await tick();
+    assert.deepEqual(await receive(host, a.c, a.selection()!.offer, 'application/octet-stream'), big);
+    assert.deepEqual(await display.readClipboard('application/octet-stream'), big);
+    // Text as before: the five text types.
+    display.writeClipboard('plain');
+    await tick();
+    assert.deepEqual(a.selection()!.mimes, TEXTS);
+    assert.equal(await display.readClipboard(), 'plain');
+    for (const bad of [5, null, [], {}, { '': PNG }, { 'image/png': 5 }, { 'a\nb': PNG }, Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`t/${i}`, 'x']))]) {
+      assert.throws(() => display.writeClipboard(bad as never), { errno: 22 }, JSON.stringify(bad));
+    }
+    assert.throws(() => display.readClipboard('' as never), { errno: 22 });
+  });
+
+  it("reads a client's selection as a type it offers", async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typedClient(host, 1);
+    const src = a.c.id('wl_data_source');
+    a.c.request(a.manager, 'create_data_source', [src]);
+    a.c.request(src, 'offer', ['image/png']);
+    a.c.request(a.device, 'set_selection', [src, 0]);
+    await tick();
+    assert.equal(await display.readClipboard('image/jpeg'), null);
+    const read = display.readClipboard('IMAGE/PNG');
+    let send: Event | undefined;
+    for (let i = 0; i < 50 && !send; i++) {
+      await tick();
+      send = a.c.events().find((e) => e.id === src && e.name === 'send');
+    }
+    assert.equal(send?.args[0], 'image/png', 'asked as the source offers it');
+    void host.writeAll(send!.args[1] as number, PNG);
+    host.release(send!.args[1] as number);
+    assert.deepEqual(await read, PNG);
+  });
+
+  it("on a page: a paste's image is offered as its type, after the text types where there is text; one past 64 MiB is not, and the log says so", async () => {
+    const { host, display, logs } = start({ width: 200, height: 200 });
+    const a = await typedClient(host, 1);
+    const p = attachPage(display, { width: 200, height: 200, scale: 1 }, true, null, true);
+    try {
+      const image = new Blob([PNG], { type: 'image/png' });
+      p.fromPage({ type: 'paste', text: 'caption', image });
+      await until(() => a.selection()?.mimes.length === 6, 'the selection');
+      assert.deepEqual(a.selection()!.mimes, [...TEXTS, 'image/png']);
+      assert.deepEqual(await receive(host, a.c, a.selection()!.offer, 'image/png'), PNG);
+      assert.equal(await display.readClipboard(), 'caption');
+      p.fromPage({ type: 'paste', text: '', image });
+      await until(() => a.selection()?.mimes.length === 1, 'the image alone');
+      assert.deepEqual(a.selection()!.mimes, ['image/png']);
+      assert.equal(await display.readClipboard(), null);
+      // Too large: not offered (the text types alone, here the empty text).
+      const huge = new Blob([new Uint8Array((64 << 20) + 1)], { type: 'image/png' });
+      p.fromPage({ type: 'paste', text: '', image: huge });
+      await until(() => a.selection()?.mimes.length === 5, 'the text types');
+      assert.equal(await display.readClipboard(), '');
+      assert.deepEqual(logs, [`display: a pasted image of ${(64 << 20) + 1} bytes is not offered to programs: more than 64 MiB`]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+});
