@@ -257,6 +257,7 @@ describe('webgpu: commands carried out on WebGPU', () => {
     h.call('command_encoder.begin_render_pass', 10, [13], [{ color_attachments: [{ view: 12, depth_slice: 0xffffffff, load_op: 'clear', store_op: 'store', clear_value: { r: 0, g: 0.25, b: 0.5, a: 1 } }] }]);
     h.call('device.create_bind_group', 4, [14], [{ layout: 0, entries: [{ binding: 0, buffer: 11, offset: 0, size: 0xffffffffffffffffn }] }]);
     h.call('render_pass_encoder.set_bind_group', 13, [], [0, 14, [256, 512]]);
+    h.call('render_pass_encoder.set_bind_group', 13, [], [1, 14, []]);
     h.call('render_pass_encoder.draw', 13, [], [3, 1, 0, 0]);
     h.call('render_pass_encoder.end', 13, []);
     h.run();
@@ -266,7 +267,9 @@ describe('webgpu: commands carried out on WebGPU', () => {
     assert.match(c, /beginRenderPass\(\{"label":"","colorAttachments":\[\{"view":"<view\d+>","loadOp":"clear","storeOp":"store","clearValue":\{"r":0,"g":0.25,"b":0.5,"a":1\}\}\]\}\)/);
     // A bind group's buffer: WebGPU's resource; the whole size: not given.
     assert.match(c, /createBindGroup\(\{"label":"","entries":\[\{"binding":0,"resource":\{"buffer":"<texture\d+>","offset":0\}\}\]\}\)/);
-    assert.match(c, /renderpass\d+\.setBindGroup\(0,"<bindgroup\d+>","bytes:256,512"\)/);
+    // The offsets from a copy of the worker's own (start, length); none: two arguments only.
+    assert.match(c, /renderpass\d+\.setBindGroup\(0,"<bindgroup\d+>","bytes:256,512(,0)*",0,2\)/);
+    assert.match(c, /renderpass\d+\.setBindGroup\(1,"<bindgroup\d+>"\)\n/);
     assert.match(c, /renderpass\d+\.draw\(3,1,0,0\)/);
     assert.match(c, /renderpass\d+\.end\(\)/);
   });

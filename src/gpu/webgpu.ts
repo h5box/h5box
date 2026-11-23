@@ -210,7 +210,7 @@ export class WebGpuSession {
         direct,
         args: decs,
         returns: ret?.startsWith('o.') ? ret.slice(2) : null,
-        fast: direct && !made && !callback && !OWN_JS[key] && m !== 'set_label' ? invoker(camel(m), decs) : null,
+        fast: m === 'set_bind_group' ? (t, w) => this.setBindGroup(t as GPUBindingCommandsMixin, w) : direct && !made && !callback && !OWN_JS[key] && m !== 'set_label' ? invoker(camel(m), decs) : null,
       };
     }
   }
@@ -411,7 +411,22 @@ export class WebGpuSession {
     return false;
   }
 
-  /** setBindGroup's dynamic offsets: none, or a non-shared copy and its length. */
+  /**
+   * setBindGroup: without dynamic offsets, with two arguments (Chromium 153 throws "cannot be converted to a sequence"
+   * for an undefined third one from here: a minimal prototype, though not when called in a test's own worker); with
+   * them, from a non-shared copy (WebGPU takes no views of shared memory there), no array made.
+   */
+  private setBindGroup(t: GPUBindingCommandsMixin, w: Words): void {
+    const index = w.u32();
+    const group = this.object(w.u32()) as GPUBindGroup | null;
+    const n = w.count(1);
+    if (!n) return t.setBindGroup(index, group);
+    if (n > this.offsets.length) throw new RingError(`${n} dynamic offsets`);
+    for (let i = 0; i < n; i++) this.offsets[i] = w.u32();
+    t.setBindGroup(index, group, this.offsets, 0, n);
+  }
+
+  /** setBindGroup's dynamic offsets (in a stream): none, or a non-shared copy. */
   private dynamicOffsets(w: Words): unknown {
     const n = w.count(1);
     if (!n) return undefined;
