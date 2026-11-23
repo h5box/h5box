@@ -357,6 +357,10 @@ describe('the frame in the embedding page (openFrame)', () => {
       message: 'EINVAL: frame.allow: unknown capability "geolocation": one of pointer-lock, fullscreen, screen-wake-lock, autoplay, clipboard-write',
     });
     assert.throws(() => frameAttributes('fullscreen' as unknown as FrameCapability[]), { code: 'EINVAL', message: 'EINVAL: frame.allow: not a list of capabilities' });
+    // A hole or an undefined in the list is no capability either.
+    for (const bad of [[undefined], ['fullscreen', undefined], [null], [, 'fullscreen']]) {
+      assert.throws(() => frameAttributes(bad as FrameCapability[]), { code: 'EINVAL', message: /^EINVAL: frame\.allow: unknown capability (undefined|null): / });
+    }
   });
 
   it('goes into the body by default; refuses a parent outside the document; removes a frame that does not start', async () => {

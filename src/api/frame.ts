@@ -53,8 +53,9 @@ export type FrameCapability = (typeof FRAME_CAPABILITIES)[number];
 /** The iframe's sandbox and allow attributes with `capabilities` (FrameOptions.allow); EINVAL for one not in FRAME_CAPABILITIES. */
 export function frameAttributes(capabilities: readonly FrameCapability[] = []): { sandbox: string; allow: string } {
   if (!Array.isArray(capabilities)) throw new H5BoxError('EINVAL: frame.allow: not a list of capabilities', E.INVAL);
-  const bad = capabilities.find((c) => !FRAME_CAPABILITIES.includes(c));
-  if (bad !== undefined) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${JSON.stringify(bad)}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
+  // By place, not value: an undefined (or a hole) is found too.
+  const bad = capabilities.findIndex((c) => !FRAME_CAPABILITIES.includes(c));
+  if (bad >= 0) throw new H5BoxError(`EINVAL: frame.allow: unknown capability ${String(JSON.stringify(capabilities[bad]))}: one of ${FRAME_CAPABILITIES.join(', ')}`, E.INVAL);
   const given = FRAME_CAPABILITIES.filter((c) => capabilities.includes(c));
   return {
     sandbox: given[0] === 'pointer-lock' ? 'allow-scripts allow-same-origin allow-pointer-lock' : 'allow-scripts allow-same-origin',
