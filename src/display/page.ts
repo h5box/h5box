@@ -9,6 +9,8 @@
 // on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
 // user's gesture lasts.
 
+import { agentMark, noticeText, type AgentMark } from './agent-mark.ts';
+import type { Operator } from './arbiter.ts';
 import type { Desktop, DesktopOptions } from './desktop.ts';
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
@@ -28,6 +30,13 @@ export interface ScreenOptions {
   drop?: boolean;
   /** The default shell's desktop mode (docs/desktop.md): launchers on the desktop, a taskbar with a launcher and a clock; false by default. */
   desktop?: boolean | DesktopOptions;
+  /**
+   * An agent's input and the user's (input() with source 'agent', docs/display.md 输入的来源与仲裁): how long an agent's
+   * input waits after the user's (`quietMs`, 2000 by default) and counts as operating after its last (`idleMs`, 5000),
+   * whole ms up to 60000; the notice shown meanwhile over the screen with the agent's pointer: its text (by default
+   * Chinese or English, as the browser's language), or false: none (onOperator() to show one's own).
+   */
+  agent?: { quietMs?: number; idleMs?: number; notice?: string | false };
 }
 
 /**
@@ -105,7 +114,7 @@ export async function attachScreen(container: Element, call: DisplayCall, painte
   if (desktop !== null && (typeof desktop !== 'object' || options.shell === false)) {
     throw failure(EINVAL, `EINVAL: desktop: ${options.shell === false ? "it is the default shell's, which shell: false leaves out" : 'not true, false or an object'}`);
   }
-  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false);
+  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false, options.agent);
   try {
     if (options.shell !== false) await screen.withShell();
     if (desktop) await screen.withDesktop(desktop);
@@ -179,11 +188,15 @@ class PageScreen implements Screen {
   /** Drags onto the screen (page-drop.ts), unless the embedder keeps them. */
   private readonly dropping: boolean;
   private drops: PageDrops | null = null;
+  /** An agent's options (attach()'s), and its mark and notice, made on the display's first word of an agent. */
+  private readonly agent: ScreenOptions['agent'];
+  private mark: AgentMark | null = null;
   private readonly off: (() => void)[] = [];
   private gone = false;
 
-  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean) {
+  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean, agent: ScreenOptions['agent']) {
     this.call = call;
+    this.agent = agent;
     this.fixedScale = scale;
     this.clipboard = clipboard;
     this.dropping = drop;
@@ -245,11 +258,21 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'field') this.field(ev.data.field);
       else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
       else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed') this.desktop?.message(ev.data);
+      else if (ev.data.type === 'operator') this.operator(ev.data.operator);
     };
     this.output = this.measure();
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true }) };
+    const { quietMs, idleMs } = this.agent ?? {};
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true }), agent: { quietMs, idleMs } };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
+  }
+
+  /** Who operates the seat: while an agent does, its mark and notice (unless the embedder turned them off). */
+  private operator(o: Operator): void {
+    const notice = this.agent?.notice;
+    if (notice === false || (!this.mark && o.who !== 'agent')) return;
+    this.mark ??= agentMark(this.shadow, typeof notice === 'string' ? notice : noticeText());
+    this.mark.show(o, this.output.scale);
   }
 
   /** The output for the element's size now. */
