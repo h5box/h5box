@@ -282,8 +282,9 @@ export class Audio {
 
   state(): AudioState {
     if (!this.request) return 'unavailable';
-    // A stream counts once its host has said whether it plays (until then, no flash of 'playing' before 'waiting').
-    const live = [...this.streams].filter((s) => !s.ended && s.error === null && s.running !== null);
+    // A stream counts once its host has said whether it plays (until then, no flash of 'playing' before 'waiting'),
+    // and until the host has let go of it: one that was closed plays out what it had.
+    const live = [...this.streams].filter((s) => s.error === null && s.running !== null);
     if (live.some((s) => !s.running)) return 'waiting';
     return live.length ? 'playing' : 'idle';
   }

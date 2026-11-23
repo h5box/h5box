@@ -19,7 +19,6 @@ interface Stream {
   ring: Ring;
   rate: number;
   gain: number;
-  ending: boolean;
   closed: boolean;
 }
 
@@ -82,7 +81,7 @@ export function createPlayer(workletUrl: string): Player {
       return null;
     }
     const ring = new Ring(m.ring);
-    const s: Stream = { ctx, node: null, port, ring, rate: m.rate, gain: m.gain, ending: false, closed: false };
+    const s: Stream = { ctx, node: null, port, ring, rate: m.rate, gain: m.gain, closed: false };
     streams.add(s);
     let measured = false;
     ctx.onstatechange = () => {
@@ -127,13 +126,20 @@ export function createPlayer(workletUrl: string): Player {
           return;
         }
         void stream?.then((s) => {
-          if (!s || s.closed) return;
+          if (!s) {
+            // No context could be made (the kernel took the samples off): let go of the port.
+            if (m.type === 'end') {
+              port.postMessage({ type: 'ended' } satisfies FromSink);
+              port.close();
+            }
+            return;
+          }
+          if (s.closed) return;
           if (m.type === 'gain') {
             s.gain = m.gain;
             s.node?.parameters.get('gain')!.setTargetAtTime(m.gain, s.ctx.currentTime, 0.015);
           } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
           else if (m.type === 'end') {
-            s.ending = true;
             // Playing: the worklet says when it is done; held or not started, nothing more will sound.
             if (!s.node || s.ctx.state !== 'running') return close(s);
             const left = (s.ring.queued() / (s.ring.frameBytes * s.rate)) * 1000;

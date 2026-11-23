@@ -228,6 +228,22 @@ describe('/dev/dsp', () => {
     }
   });
 
+  it('still says it plays after close, while what was written plays out', async () => {
+    const sink = createSink();
+    const { kernel, exec } = withSink(sink);
+    try {
+      assert.equal((await exec(['tone', '48000', '2', '16', '1000', '600'])).code, 0);
+      // About 200 ms of the tone are still in the ring when the program has closed it and exited.
+      assert.equal(sink.streams[0].ended, false);
+      assert.equal(kernel.audio.state(), 'playing');
+      await until(() => sink.streams[0].ended, 'the tail to play');
+      await until(() => kernel.audio.state() === 'idle', 'idle once the host let go');
+    } finally {
+      sink.close();
+      kernel.stop();
+    }
+  });
+
   it('stops at once when its process is killed, and plays out after close', async () => {
     const sink = createSink();
     const { kernel } = withSink(sink);
