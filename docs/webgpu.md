@@ -26,7 +26,9 @@ WGPUSurface surface = wgpuInstanceCreateSurface(instance, &(WGPUSurfaceDescripto
   `box.display.screenshot()` 有它下一次 present 的那一帧。frame 模式一样（GPU Worker 在 frame 的文档里）。
 - 示例 `wgpu-triangle`（`tools/toolchain/webgpu/wgpu-triangle.c`，程序包里，镜像点名才进）：蓝底上一个橙色三角形，顶点缓冲、绑定组里的
   uniform、WGSL；`--frames N` 画 N 帧后读回最后一帧（`mapAsync`）打出中间与角上的像素、销毁设备（打出 `device-lost destroyed`）后退出；
-  `--bench N` 量命令的开销；`--immediate` 不等页面的帧。没有 adapter 时打出 `no-adapter 状态 原因`、退出码 3。
+  `--bench N` 量命令的开销与往返；`--immediate` 不等页面的帧；画之前打出 `wait-timeout`（WaitAny 等不会发生的设备丢失：超时 0 与 50 ms）。
+  没有 adapter 时打出 `no-adapter 状态 原因`、退出码 3；等待因 Worker 走了而结束不了时打出 `wait-error`、退出码 5（测试用的 `--lose-ring`
+  故意放一条 Worker 不认识的命令，走的就是这条）。
 - 嵌入方不用做什么：没有程序用 WebGPU 时什么都不载入；用到时 GPU Worker 从它的脚本旁边载入 `gpu.webgpu.js`。
 
 ## 选型：Dawn wire 与自己生成的序列化
@@ -36,23 +38,25 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 
 | | A：Dawn wire | B：生成的序列化（选的） |
 | --- | --- | --- |
-| 盒内库，链进一个程序（全部函数；`-O2`，strip 后 / gzip -9） | wire 客户端 591,560 / 152,334 字节（`client.wasm` 605,315 / 158,458 减空程序 13,755 / 6,124；不含 Wayland） | 121,560 / 38,644（`all.wasm` 135,315 / 44,761 减空程序；**含** libwayland-client 与表面） |
+| 盒内库，链进一个程序（全部函数；`-O2`，strip 后 / gzip -9） | wire 客户端 592,356 / 152,630 字节（`client.wasm` 606,111 / 158,754 减空程序 13,755 / 6,124；不含 Wayland） | 121,560 / 38,644（`all.wasm` 135,315 / 44,761 减空程序；**含** libwayland-client 与表面；1582cf9 的库，此后 `libwebgpu.a` 只多 298 字节） |
 | 只用核心的一小部分时 | 同上：经 proc 表取函数，表把整个客户端都链进来 | 31,452 / 13,069（建、放一个 instance：`core.wasm` 45,207 / 19,186 减空程序） |
-| GPU Worker 一侧 | wire 服务端 462,654 / 112,301（`server.wasm` 476,409 / 118,425 减空程序；还没算 emdawnwebgpu 的 `webgpu.cpp` 与 `library_webgpu.js`） | `gpu.webgpu.js` 63,010 / 17,492（按需载入） |
-| 生产方每条（setBindGroup + draw，1 万对放得下） | 没量成：bench 里服务端回答 requestDevice 之后建对象时 abort（见下），只量了大小 | 45–50 ns（本机）；writeBuffer 16 字节 50–73 ns |
-| 端到端每条（10 万对，环装不下：Worker 的速度） | 同上 | 350 ns（本机；直接调同样的 WebGPU 加 end、finish 是 195–285 ns） |
+| GPU Worker 一侧 | wire 服务端 462,654 / 112,301（`server.wasm` 476,409 / 118,425 减空程序；还没算 emdawnwebgpu 的 `webgpu.cpp` 与 `library_webgpu.js`） | `gpu.webgpu.js` 63,335 / 17,505（按需载入） |
+| 生产方每条（setBindGroup + draw） | 只序列化：59–72 ns（本机 Node 里的 box，20 万对，4 次里另有一次离群 203 ns）；writeBuffer 16 字节 63–104 ns；每条 32 字节 | 25–73 ns（浏览器里的 box，1 万对放得下；工作站 25–54、本机 47–73）；writeBuffer 16 字节 26–89 ns |
+| Worker 一侧每条 | 服务端在 wasm 里解码、查对象、调一张什么都不做的 proc 表：每条多 30–40 ns（客户端加服务端 94–134 ns）；**不含**之后 emdawnwebgpu 从 wasm 调到 JS、再调 WebGPU 的那段（没量） | 在 JS 里解码再调 WebGPU：每条比直接调多 50–90 ns（执行端 97–194 ns，直接调 50–106 ns，见“数字”） |
+| 端到端每条（10 万对，环装不下：Worker 的速度） | 没量（要 emdawnwebgpu，见下） | 173–411 ns（工作站 173–181、本机 255–411；含 WebGPU 自己的调用） |
 | 带超时的 WaitAny | 客户端支持（要 `TimedWaitAny`），但它等的是嵌入方喂进来的回程命令：进程阻塞时得另有一个线程读回程、调 `HandleCommands`（多一个 Worker），或改它的 EventManager | futex 等在事件环的门铃上，不多开线程 |
 | 头文件 | Dawn 自己的 `webgpu.h`（dawn.json 生成，带 Dawn 的扩展与它的枚举值） | 上游 webgpu-headers 的，原样（sysroot 里） |
 | 格式稳定性 | wire 格式只在同一个 Dawn 提交的两端之间成立（Chromium 里两端一起编）：程序静态链客户端、随程序包发，dist 一换就对不上 | op 由生成器保持（给过的不变），描述符的流按 webgpu.yml 的成员；库与 Worker 握手时核对版本，不同就 `requestAdapter` 失败并说原因 |
 | 能否脱离 Dawn 的整套构建 | 不能干净地：Dawn 浅克隆 550 MB 加 4 个依赖（jinja2、markupsafe、abseil 29 MB、partition_alloc 6 MB）；生成器要 Python 与 Jinja2；C++20；客户端链 Tint 的 WGSL 特性表（`tint/lang/wgsl/enums.cc`、`feature_status.cc`）与 abseil 的哈希表、`str_format`；Dawn 在 wasm 上假定 Emscripten（`force_crash.h` 用 `EM_ASM`，要宏顶替）；逐个编 59 个文件串行 93 s，链接时又补了 16 个（utils、Tint、abseil） | 只要仓库里已有的：Node 跑生成器（`node tools/gen-webgpu.mjs`，从 webgpu.json），wali-cc 编 4 个 C 文件，`build-webgpu.sh` 2 s |
-| 预处理 | 只链客户端就引出 `SYS_fork`、`SYS_execve`（Dawn common 与它用的库里有）：整个程序要过 Asyncify（`client.wasm` 970,029 → 944,425 字节，gzip 246,216，预处理 28 s；bench 51 s） | 不 fork：只加信号检查（wgpu-triangle 158,334 → 147,905 字节，gzip 56,905，整个程序含 Wayland 与示例本身） |
+| 预处理 | 只链客户端就引出 `SYS_fork`、`SYS_execve`（Dawn common 与它用的库里有）：整个程序要过 Asyncify（`client.wasm` 970,472 → 945,101 字节，gzip 246,421，`-O` 预处理 30 s；不带 `-O` 的 bench 1,304,246 → 1,372,482，15 s） | 不 fork：只加信号检查（wgpu-triangle 159,965 → 149,444 字节，gzip 56,886，整个程序含 Wayland 与示例本身） |
 | 维护 | 跟 Dawn 的版本走：两端要同时换，Worker 一侧还要 Emscripten 编 | 跟 webgpu.yml 走：重跑生成器（新方法、新成员自动有），特例在 `webgpu-ops.ts` 与 `webgpu.ts` 的几张表里 |
 
-**定 B**：盒内库小一个数量级（同口径 121 KB 对 592 KB，gzip 39 KB 对 152 KB，且 B 的含 Wayland），Worker 一侧 17 KB（gzip）对至少 112 KB；
+**定 B**：盒内库小一个数量级（同口径 121 KB 对 592 KB，gzip 39 KB 对 153 KB，且 B 的含 Wayland），Worker 一侧 17 KB（gzip）对至少 112 KB；
 不用 Dawn 的构建、不用 Emscripten、不用 Asyncify；头文件是上游的；带超时的等待不多开线程；格式由本项目两端一起定。代价是自己维护
-序列化与“webgpu.h → JS 字典”的对应（生成器管通用的部分，手写的只是特例，见下）。A 的端到端没量成：它的服务端要一张 proc 表，在本项目里
-只能是 emdawnwebgpu（要 Emscripten 编）或自己再写一层，正是 B 本身要写的那一层——即使量成，Worker 一侧也是“反序列化 + 再调一层”，
-不会比 B 少。
+序列化与“webgpu.h → JS 字典”的对应（生成器管通用的部分，手写的只是特例，见下）。每条的开销 A 不占优：生产方两者同一量级（A 在 Node
+的 box 里量、B 在浏览器的 box 里量，环境不同，不比高低）；A 的服务端在 wasm 里解码比 B 在 JS 里快（每条 30–40 ns 对 50–90 ns），但它之后还要经 emdawnwebgpu 调到 JS（每条一次 wasm 到 JS 的调用
+加它的对象表），在本项目里那一层只能是 emdawnwebgpu（要 Emscripten 编）或自己再写，正是 B 本身写的那一层；这段没量，A 的端到端
+因此没有数。按 1 万条一帧算，两边每条差几十 ns 是一帧 0.3–0.9 ms，抵不过体积与构建上的差别。
 
 ## 怎样做的
 
@@ -70,11 +74,14 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
   由库自己答（建时记下，或 requestAdapter/requestDevice 的回答里带回）。最后一个引用放掉时库发 `release`，Worker 忘掉它（设备则 `destroy()`
   不做：别的对象还可能引用它，由回收或进程结束时收）。
 - **Worker 一侧**（`src/gpu/webgpu.ts`，`gpu.webgpu.js`）：按表解码出 WebGPU 的 JS 字典再调；定长参数的方法走事先建好的调用（不建数组、
-  不展开参数）；`writeBuffer` 直接把环里的那段（共享内存上的视图）交给 WebGPU，不拷贝；`setBindGroup` 没有动态偏移时只传两个参数
-  （Chromium 153 在最小原型里对第三个是 `undefined` 的调用抛“cannot be converted to a sequence”），有时从 Worker 自己的副本传。
+  不展开参数）；`writeBuffer` 直接把环里的那段（共享内存上的视图）交给 WebGPU，不拷贝；末尾没给值的参数（webgpu.h 的 undefined）不传：
+  Chromium 153 对调热了的 `setBindGroup(i, g, undefined)` 抛“cannot be converted to a sequence”（冷调用不抛；单独的 Worker 里 10 万次从第
+  78,273 次起抛，经执行端每次都抛；`setVertexBuffer`、`setIndexBuffer` 末尾的 undefined 10 万次不抛）。`setBindGroup` 有动态偏移时从
+  Worker 自己的副本传（起点与长度），不每次建子数组。
   webgpu.h 与 JS 不一样的几处在 `FIX` 表里：绑定组的 `resource`、没用的绑定类型、缓冲拷贝的 layout 摊平、颜色附件的空洞、管线的 `'auto'`、
   常量数组变成记录、WebGPU 不认的上限（requestDevice 时去掉并记一句日志）。
-- **不信任**：没有的对象 id、越出命令的参数、不认识的 sType、指针越出内存，这个环作废（`RingError`，同 GLES）；WebGPU 抛的（类型不对）
+- **不信任**：没有的对象 id、越出命令的参数、不认识的 sType、指针越出内存，这个环作废（`RingError`，同 GLES；`gpu.webgpu.js` 是单独的包、
+  带一份自己的类，Worker 按名字认它，`isRingError`），程序在这个线程上的等待返回 `WaitStatus_Error`；WebGPU 抛的（类型不对）
   当作这个对象所在设备的 uncaptured 错误报给程序。
 
 ### Future 与等待
@@ -83,7 +90,7 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 | --- | --- |
 | `wgpuInstanceRequestAdapter`、`RequestDevice`、`BufferMapAsync`、`DevicePopErrorScope`、`QueueOnSubmittedWorkDone`、`CreateRender/ComputePipelineAsync`、`ShaderModuleGetCompilationInfo`、设备丢失 | 命令带 Future 的 id；Worker 等浏览器的 Promise，兑现后把结果写进进程的**事件环**（库建的 64 KiB 环，同一种布局，方向相反），按一下它的门铃 |
 | `wgpuInstanceWaitAny`，超时 0 | 读事件环，看那几个 Future 好了没有，好了的就地调回调 |
-| `wgpuInstanceWaitAny`，超时 > 0 | 先记下门铃的值再读，没好就 futex 等在门铃上（WALI 的 `SYS_futex`，按单调时钟、每段至多 100 ms 看一次），醒来再读；要创建 instance 时要了 `TimedWaitAny`，否则是 `WaitStatus_Error`（上游的规定）；一次至多 64 个 |
+| `wgpuInstanceWaitAny`，超时 > 0 | 先记下门铃的值再读，没好就先看门铃一小会（同 GLES 的 `h5_wait`：醒着的 Worker 几微秒就答，从睡眠里醒要几十微秒），再 futex 等在门铃上（WALI 的 `SYS_futex`，按单调时钟、每段至多 100 ms 看一次），醒来再读；要创建 instance 时要了 `TimedWaitAny`，否则是 `WaitStatus_Error`（上游的规定）；一次至多 64 个。这个线程的环作废了（Worker 走了，或因坏命令放弃了它）就返回 `WaitStatus_Error`，不再等 |
 | `wgpuInstanceProcessEvents` | 读事件环，调 `AllowProcessEvents` 与 `AllowSpontaneous` 的回调 |
 | `AllowSpontaneous` | 在 ProcessEvents、WaitAny 里，以及 `wgpuQueueSubmit`、`wgpuSurfacePresent` 时（事件环里有东西才读）调 |
 | uncaptured 错误 | Worker 的 `device.onuncapturederror`（`preventDefault()`，不再上浏览器的控制台）写一条事件，库在上面这些地方读到时调设备的回调 |
@@ -115,8 +122,8 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 | 哪里 | 程序看到的 |
 | --- | --- |
 | Node（没有 `/dev/gpu`） | `requestAdapter` 的回调：`Unavailable`，消息 “no GPU here (/dev/gpu: No such file or directory): WebGPU needs a browser page with WebGPU in workers”；stderr 同样一句，只说一次 |
-| 浏览器的 Worker 里没有 `navigator.gpu`（WebKit 26.6 的 Linux 构建；Firefox 不开 `dom.webgpu.enabled`） | GPU Worker 启动时就答 unsupported（不载入 `gpu.webgpu.js`），内核记下、以后的进程立刻得 `ENODEV`，内核日志说一次原因；程序同上，`/dev/gpu: No such device` |
-| 有 `navigator.gpu` 但浏览器不给 adapter（没开 WebGPU、GPU 被拉黑；Chromium 无头不加开关） | `Unavailable`，消息 “the browser gave no WebGPU adapter (WebGPU is turned off here, or the GPU is blocked)” |
+| 浏览器的 Worker 里没有 `navigator.gpu`（工作站的 Firefox 155、WebKit 26.6 实测走这一条） | GPU Worker 启动时就答 unsupported（不载入 `gpu.webgpu.js`），内核记下、以后的进程立刻得 `ENODEV`，内核日志说一次原因；程序同上，`/dev/gpu: No such device` |
+| 有 `navigator.gpu` 但浏览器不给 adapter（没开 WebGPU、GPU 被拉黑；Chromium 153 无头不加开关，实测走这一条） | `Unavailable`，消息 “the browser gave no WebGPU adapter (WebGPU is turned off here, or the GPU is blocked)” |
 | 程序的 libwebgpu 与 Worker 的版本不同 | `Unavailable`，消息说两边的版本 |
 
 都不挂住：没有 GPU 的路在本地就完成 Future，有 GPU 的路由 Worker 答。`/dev/gpu` 连接时说明要哪种 API（`GPU_IOC_CONNECT` 的参数），
@@ -129,30 +136,40 @@ Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不�
   `--enable-unsafe-webgpu` 时 Worker 里有 SwiftShader 的 adapter，但 `mapAsync` 失败；加全
   `--enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=swiftshader`
   才全通（工作站与本机 Chromium 153 都实测）。**开关只在测试里**：浏览器步骤 `tests/e2e/steps/99-display-webgpu.mjs` 自己另起一个带开关的
-  Chromium，跑这一个文件的步骤；回归里其余步骤用的浏览器一个开关也没加，现有的 GL 步骤不受影响。产品代码不认任何开关。
-- **Firefox 155、WebKit 26.6**（工作站，没有 GPU 的 Linux）：拿不到 adapter（[gui.md](gui.md) 2.3）。步骤核对程序得到的是 `no-adapter`
-  （退出码 3），其余带原因跳过。
+  Chromium，跑这一个文件的画图、等待与数字几步；回归里其余步骤用的浏览器一个开关也没加，现有的 GL 步骤不受影响。产品代码不认任何开关：
+  同一个文件先在运行用的 Chromium（不带开关）里跑 `wgpu-triangle`，核对它得到“浏览器没给 adapter”（下表第三行）、退出码 3。
+- **Firefox 155、WebKit 26.6**（工作站，没有 GPU 的 Linux）：Worker 里没有 `navigator.gpu`（[gui.md](gui.md) 2.3）。步骤核对程序得到的是
+  `no-adapter 3 no GPU here (/dev/gpu: No such device)`（退出码 3），其余带原因跳过；WebKit 是只记录的一轮。
 - 真的 GPU 上的 Chromium、Firefox（Windows、macOS 上默认开）、Safari 26：没测，见“要人测的”。
 
 ## 数字
 
-本机（4 核，Chromium 153 无头加上面的开关，SwiftShader；`99-display-webgpu.mjs` 打出的）；工作站的在下表之后补。
+Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs` 打出的；本机 4 核（同时还有别的程序在跑），工作站是回归里的
+（16 线程，432cb6b、64e140e、ce92428 三轮；只经环的往返是后两轮）。box 里的计时（`clock_gettime`）粒度约 5 µs。
 
-| 项 | 数 |
-| --- | --- |
-| `requestAdapter`、`requestDevice`（程序里从调用到回调） | 5.2–7.7 ms、3.5–4.8 ms（浏览器自己在一个普通 Worker 里 2.8–3.4 ms、1.0–1.5 ms，浏览器起来后的第一个页面 22.6、31.3 ms） |
-| 生产方每条（C，1 万对 setBindGroup + draw，环放得下） | 45–50 ns；writeBuffer（16 字节）50–73 ns |
-| 端到端每条（10 万对，环装不下：Worker 的速度，含 end、finish 与一次往返） | 350 ns；同样的调用在 Worker 里直接调（加 end、finish）195–285 ns |
-| Worker 一侧每条（执行端在普通 Worker 里、喂 JS 写的命令，不在 box 里） | setBindGroup + draw 149–186 ns（直接调 50–106 ns）；writeBuffer 320–373 ns（直接调 193–270 ns） |
-| 往返（onSubmittedWorkDone，没有新的提交） | 中位 0.84–0.88 ms，p90 约 1.0 ms（浏览器自己的 Promise 在 Worker 里 40–200 µs） |
-| 帧间隔 | Fifo：平均 16.5–16.6 ms、中位 16.6 ms；Immediate：平均 0.10–0.12 ms（页面至多 60 帧） |
-| 从 submit 到上屏（帧回调） | 中位 32.7–33.0 ms、p95 34.7–35.1 ms（两帧：提交的这一帧下一次上屏，帧回调在其后一帧） |
-| 从进程起动到第一帧 | 263–305 ms（含 adapter、device、着色器与管线） |
-| 体积 | `gpu.webgpu.js` 63,010 字节（gzip -9 17,492），按需载入；`gpu.worker.js` 56,786 → 58,300（16,358 → 16,945）；`kernel.worker.js` 468,278 → 468,467（160,027 → 160,084）；`h5box.js`、`process.worker.js` 不变；wgpu-triangle.wasm 158,334（链接）→ 147,905（预处理后，gzip 56,905） |
+| 项 | 本机 | 工作站 |
+| --- | --- | --- |
+| `requestAdapter`、`requestDevice`（程序里从调用到回调） | 5.5–9.6 ms、3.0–4.8 ms（浏览器自己在一个普通 Worker 里 2.8–3.4 ms、1.0–1.5 ms） | 4.3–12.4 ms、2.5–2.8 ms |
+| 带超时的 WaitAny，等不会发生的（超时 50 ms） | 50.2–50.3 ms 后 `TimedOut` | 50.1 ms 后 `TimedOut` |
+| 生产方每条（C，1 万对 setBindGroup + draw，环放得下） | 47–73 ns（一次 93 ns）；writeBuffer（16 字节）50–89 ns | 25–54 ns；26–35 ns |
+| 端到端每条（10 万对，环装不下：Worker 的速度，含 end、finish 与一次往返） | 255–411 ns | 173–181 ns |
+| Worker 一侧每条（执行端在普通 Worker 里、喂 JS 写的命令，不在 box 里） | setBindGroup + draw 97–194 ns（直接调 50–106 ns）；writeBuffer 189–373 ns（直接调 190–270 ns） | 没量 |
+| 往返：只经环（requestAdapter 要 Vulkan，Worker 当即回答；201 次连着） | 中位 10–35 µs、p90 15–180 µs（9 次；睡前不看门铃的构建只量过 1 次：25–30 µs、60–65 µs，在这个范围里） | 中位 10–15 µs、p90 30–85 µs |
+| 往返：onSubmittedWorkDone（没有新的提交，浏览器的 Promise） | 中位 0.79–1.00 ms、p90 0.92–1.34 ms | 中位 0.77–0.84 ms、p90 0.81–0.99 ms |
+| 帧间隔 | Fifo：平均 16.4–16.6 ms、中位 16.6–16.7 ms；Immediate：平均 0.09–0.32 ms（页面至多 60 帧） | 16.4–16.6、16.6–16.7 ms；0.03–0.09 ms |
+| 从 submit 到上屏（帧回调） | 中位 32.9–33.1 ms、p95 34.5–34.9 ms（两帧：提交的这一帧下一次上屏，帧回调在其后一帧） | 32.9–33.0、34.9–35.7 ms |
+| 从进程起动到第一帧（含 adapter、device、着色器与管线） | 296–373 ms | 231–313 ms |
+
+体积（gzip 都是命令行的 `gzip -9`）：`gpu.webgpu.js` 63,335 字节（17,505），按需载入；`gpu.worker.js` 56,786 → 58,332（16,358 → 16,885）；
+`kernel.worker.js` 468,278 → 468,467（160,027 → 160,084）；`frame.js` 16,070 → 16,075（6,814 → 6,818）；`h5box.js`、`process.worker.js`、
+`display.js` 不变；wgpu-triangle.wasm 159,965（链接）→ 149,444（预处理后，56,886）。
 
 - **主脚本的增量**：`kernel.worker.js` +189 字节（gzip +57）：`/dev/gpu` 的连接要带 API、按 API 记“没有”、给环找会话（`Gpu.session`），以及
-  没有时日志里说一次原因。`gpu.worker.js` +1,514（gzip +587）：启动按 API 查、载入 WebGPU 的部分、按 op 与表面号转给它。
-- 本机 4 个核上 box 的线程与 SwiftShader 争核，端到端与往返偏大；GLES 一侧同样的量本机也比工作站大一倍上下（[gui.md](gui.md)“二期第 1 步”）。
+  没有时日志里说一次原因。`gpu.worker.js` +1,546（gzip +527）：启动按 API 查、载入 WebGPU 的部分、按 op 与表面号转给它、按名字认环
+  错误。`frame.js` +5：把 GPU Worker 的脚本地址随端口交给页面。
+- 经环的往返比 GLES 的 `glFinish`（工作站中位 4.9 µs，[gui.md](gui.md)“二期第 1 步”）多一段：回答经事件环、库读完再调回调。WaitAny
+  睡前先看一会门铃照 GLES 的做法留着；本机噪声大，有没有它的差别没量出来。
+- 本机 4 个核上 box 的线程与 SwiftShader 争核，端到端偏大；GLES 一侧同样的量本机也比工作站大一倍上下。
 
 ## 限制
 
@@ -161,6 +178,7 @@ Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不�
   （要了就 `wgpuCreateInstance` 返回 NULL）。`set_immediates` 只在浏览器有 `setImmediates` 时才行，否则是 uncaptured 错误。
 - **几个线程同时用 WebGPU**：每线程一个环，Worker 按环各自读，环与环之间没有先后。单线程（或一个线程建、只在它上面用）的程序照常；
   一个线程建的对象另一个线程马上用，可能 Worker 先读到用它的那条（`no object`，那个环作废）。以后在换线程时同步一次（EGL 换线程的做法）。
+  WaitAny 看的是调用它的线程自己的环作废没有：一个从没放过命令的线程等别的线程的 Future，Worker 走了它也看不出，超时无限时一直等。
 - 一个进程的 WebGPU 与 GLES 共用一个 GPU Worker：进程先连 WebGPU、后用 GL 时，WebGL 2 没有探测，没有时到 `eglMakeCurrent` 才失败
   （`EGL_BAD_ALLOC`），而不是 `eglInitialize`。
 - 设备放掉（最后一个引用）时 Worker 只忘掉它，GPU 内存等回收或进程结束（`destroy()` 照常立即释放）。
@@ -184,7 +202,9 @@ Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不�
 脚本不入库。A：Dawn 8f149350（2026-11-23 的 main），它的 DEPS 钉的 jinja2、markupsafe、abseil-cpp、partition_alloc；Dawn 的生成器出 wire 的
 代码，`wali-c++ -std=c++20 -O2 -fno-exceptions -fno-rtti` 逐个编客户端、服务端与它们要的 common、utils、Tint、abseil 的文件（镜像 g5），链三个
 程序：只有客户端（经 `GetProcs()`，全部函数）、只有服务端（proc 表是一张什么都不做的表）、两者在一个进程里的 bench；与一个空的 C++ 程序
-比大小（`llvm-strip` 后、gzip -9）。bench 在 box 里跑到 requestDevice 之后建对象时 abort（服务端的空 proc 表不够真实），没有再追。B：同样
+比大小（`llvm-strip` 后、gzip -9）。bench：客户端与服务端在同一个 box 进程里（本机 `node bin/h5box.mjs --add`），客户端序列化进内存里
+的一段缓冲，先只序列化、再交给服务端的 `HandleCommands`；服务端的 proc 表什么都不做（建对象返回假的句柄，requestAdapter、requestDevice
+立即回答），量的是 wire 本身。各 20 万对 setBindGroup + draw、20 万次 writeBuffer，跑 4 次。B：同样
 的口径链 `all.c`（`wgpuGetProcAddress` 的表：整个库）与 `core.c`（只建、放一个 instance）。Worker 一侧的每条：`src/gpu/webgpu.ts` 用 esbuild 打进
 一个普通 Worker，由 `RingWriter` 写命令、在 Chromium 的真 WebGPU 上执行，与直接调同样的方法比。纹理过不过任务边界：一个 Worker 里取 canvas
 的当前纹理，同一个任务里画并提交、隔一个任务再提交、提交后隔 50 ms 再提交，三种各 6 帧，看校验错误与页面上的像素。

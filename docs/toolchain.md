@@ -56,9 +56,10 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 ### 现在的镜像：`h5box-toolchain:g12`
 
 工作站上的标签是 `h5box-toolchain:g12`（id `sha256:58818d244449…`，1.7 GB）。它在 g5（下一节）上只加了最后一层：webgpu-headers 的 `webgpu.h`
-（提交 `a1dc7740…e123e909`，sha256 `0314dc40…5e4e9d43`）放进 sysroot 的 `include/webgpu/`，它的 `LICENSE`（BSD-3-Clause，sha256 `17420d36…4c152d22`）
+（提交 `a1dc7740…e123e909`，sha256 `0314dc40…45e9b4ed`）放进 sysroot 的 `include/webgpu/`，它的 `LICENSE`（BSD-3-Clause，sha256 `17420d36…4c152d22`）
 放进 `share/licenses/webgpu-headers/`，都按 Dockerfile 里的 sha256 核对；给 `build-webgpu.sh`（下文“WebGPU”）。前面各阶段都命中 g5 那次的缓存，
-整个构建 3 秒。只给 libwebgpu 与链它的程序用；别的程序照旧在 g5 上编，产物不变（这一层只多两个文件）。
+整个构建 3 秒。只给 libwebgpu 与链它的程序用；别的程序照旧在 g5 上编，产物不变。核对过：`/opt` 下 g5 的 3,302 个普通文件（`find -type f`）按 sha256
+逐个相同，g12 只多这两个；`dpkg` 的清单相同；镜像大 340,047 字节（这一层 303 kB）。
 
 ### `h5box-toolchain:g5`
 
@@ -1230,10 +1231,10 @@ node tools/gen-webgpu.mjs --from webgpu.json --commit <webgpu-headers 的提交>
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `wgpu-triangle.wasm` | 158,334 | 147,905 | 56,905 | `364a709c…a86354d6` |
+| `wgpu-triangle.wasm` | 159,965 | 149,444 | 56,886 | `65f73837…8b9debaf` |
 
-`libwebgpu.a` 111,312 字节（目标文件：wgpu 66,864、surface 3,556、procs 26,319、ring 5,872、协议 1,369）。链进程序的部分（`-O2`，strip 后，
-减去空程序 13,755 / gzip 6,117）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
+`libwebgpu.a` 111,610 字节（目标文件：wgpu 66,962、surface 3,556、procs 26,319、ring 6,046、协议 1,369）。链进程序的部分（`-O2`，strip 后，
+减去空程序 13,755 / gzip 6,117；1582cf9 的库）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
 
 ## raylib 与 Dear ImGui
 

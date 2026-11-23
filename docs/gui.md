@@ -544,7 +544,7 @@ CPU 一侧：WebGL 自身的校验与浏览器的 GPU 进程通信是大头（�
   盒内链它的客户端一侧、GPU Worker 里放“wire 服务端 + emdawnwebgpu”的 Wasm，可以少写一整层序列化；体积与能否脱离 Dawn 的构建单独编，
   **待实测**。另一条是按 `webgpu.yml` 自己生成序列化（与 GLES 一侧同一套生成器）。三期开头用一周比较两者。
 - **比较过了（三期第 1 步，2026-11-23，[webgpu.md](webgpu.md)“选型”）**：定为自己生成序列化。wire 客户端链进程序 strip 后约 592 KB（gzip
-  152 KB），还引出 `SYS_fork`、要整个程序过 Asyncify；生成的 `libwebgpu` 连同 libwayland-client 约 122 KB（gzip 39 KB）。wire 的格式只在同一个
+  153 KB），还引出 `SYS_fork`、要整个程序过 Asyncify；生成的 `libwebgpu` 连同 libwayland-client 约 122 KB（gzip 39 KB）。wire 的格式只在同一个
   Dawn 提交的两端之间成立、头文件是 Dawn 自己的、带超时的 WaitAny 要另一个线程读回程；Dawn 的构建要 550 MB 源码、Python 与 Jinja2、
   Tint 与 abseil，在 wasm 上假定 Emscripten。emdawnwebgpu 没有引入：Worker 一侧的对应（webgpu.h 的结构 → WebGPU 的 JS 字典）由生成的表
   做，特例几条手写。
@@ -662,7 +662,7 @@ Firefox 155、WebKit 26.6 与对照的 Chromium 153（2026-11-22）在工作站�
 - WebGPU 在 Firefox、WebKit 上一项也没测成（没有 GPU 的 Linux 上都没有 adapter）。
 - 有 GPU 的机器上：命令环与直接调的差、整体比原生慢多少（3.4 的“1.5–3 倍”是估计；二期第 1 步的数字都是软件 GL 上的）、ImageBitmap
   跨进程送回嵌入页的每帧代价。
-- 体积的估计：GPU Worker 的脚本与盒内 `libGLESv2`/`libEGL` 已量（“二期第 1 步”），显示 Worker 的见 [display.md](display.md)“数字”；Dawn wire 客户端编成 WALI 的大小已量（[webgpu.md](webgpu.md)“选型”），它的端到端没量成；
+- 体积的估计：GPU Worker 的脚本与盒内 `libGLESv2`/`libEGL` 已量（“二期第 1 步”），显示 Worker 的见 [display.md](display.md)“数字”；Dawn wire 编成 WALI 的大小、生产方每条与服务端解码已量（[webgpu.md](webgpu.md)“选型”），它经 emdawnwebgpu 的端到端没量；
   Dear ImGui 没有官方的网页示例可量（库本身四个源文件，估计几百 KB）；LVGL 只有它自己报的“典型界面 200–300 kB 闪存”。
 - 工具包在本项目工具链下的实际依赖（GTK 对 D-Bus/dconf、Qt 的 Wayland 插件、SDL3 的 libdecor）没逐个编过。
 - 完整 Chromium 里跨站转 OffscreenCanvas 崩溃是否已有上游的问题单、是否只在 SwiftShader 下出现，没查。
