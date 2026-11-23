@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { runClaudeTools } from '../../src/agent/claude.ts';
 import { createMcpServer } from '../../src/agent/mcp.ts';
+import { runOpenAIToolCalls } from '../../src/agent/openai.ts';
 import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
 import { DESKTOP_TOOLS, genericTools, runTool } from '../../src/agent/generic.ts';
 import { AgentToolkit, type Toolkit, type ToolOutput } from '../../src/agent/toolkit.ts';
@@ -144,6 +146,34 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     assert.match((await closing).content, new RegExp(`^Window ${two} closed \\(after [\\d.]+ s\\)\\.`));
     assert.equal((await manage(kit, { action: 'write_clipboard', text: 'copied' })).content, 'The clipboard holds that text now (6 characters): paste it with ctrl+v (in a terminal such as foot, ctrl+shift+v).');
     assert.equal((await look(kit, { action: 'read_clipboard' })).content, "The clipboard's text (6 characters):\ncopied");
+  });
+
+  it('types Chinese where the program takes an input method\'s text; Claude\'s and OpenAI\'s computer tools reach a real client', async () => {
+    const r = await manage(kit, { action: 'run', command: 'python3 /tmp/wl.py ime org.test.ime 120 80 00ffff --text-input' });
+    const id = Number(/New: window (\d+) "ime"/.exec(r.content)?.[1]);
+    assert.ok(id, r.content);
+    const job = Number(/job (\d+)/.exec(r.content)![1]);
+    const seen = { text: '' };
+    await printed(kit, job, /ti enter/, seen);
+    const typed = await input(kit, { actions: [{ type: 'type', text: '中文' }] });
+    assert.equal(typed.content, 'Done: typed 2 character(s).\nNo window changed.');
+    await printed(kit, job, /commit "中文"/, seen);
+    // Claude's toolset: a screenshot and a click in one turn, at the window's corner.
+    const w = (await box.display.windows()).find((x) => x.id === id)!;
+    const claude = await runClaudeTools(kit, [
+      { type: 'tool_use', id: 'c1', name: 'screenshot', input: {}, toolset_name: 'computer' },
+      { type: 'tool_use', id: 'c2', name: 'left_click', input: { coordinate: [w.x + 10, w.y + 10] }, toolset_name: 'computer' },
+    ] as never);
+    assert.deepEqual(claude.results.map((x) => [x.toolset_name, x.is_error ?? false]), [['computer', false], ['computer', false]]);
+    await printed(kit, job, /pointer (motion|enter) 10\.5 10\.5\nbutton 272 1\nbutton 272 0/, seen);
+    // OpenAI's computer tool: a keypress, answered with a screenshot.
+    const openai = await runOpenAIToolCalls(kit, [{ type: 'computer_call', call_id: 'o1', actions: [{ type: 'keypress', keys: ['B'] }] }] as never);
+    const out = openai.items[0] as { type: string; output: { type: string } };
+    assert.deepEqual([out.type, out.output.type], ['computer_call_output', 'computer_screenshot']);
+    assert.match(openai.notes![0].text, /^Done: pressed B\./);
+    await printed(kit, job, /key 48 1\nkey 48 0/, seen);
+    await manage(kit, { action: 'close', window: id });
+    await look(kit, { action: 'wait', until: 'closes', window: id, timeout_ms: 20000 });
   });
 
   it('records each call in the audit record, as the other tools', async () => {

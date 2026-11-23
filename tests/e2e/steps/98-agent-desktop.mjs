@@ -3,7 +3,9 @@
 // origin. An output of 1600 x 1000 is more than a screenshot gives (1356 x 847): the agent clicks the C client's
 // window (wl-client) where the scaled picture shows it, and the click lands there. Playwright's real mouse held: the
 // agent's input is refused; let go, it waits out the quiet time, then goes on; the agent holding a button when the
-// user moves: the button goes up first, and the agent's next call is told the user took over. The notice is in the
+// user moves: the button goes up first, and the agent's next call is told the user took over; a click on the shell's
+// panel counts as the user's too. The container resized under the agent's picture: its click is refused, and lands
+// after a new screenshot. The notice is in the
 // screen's shadow root while the agent operates, its mark at the agent's pointer, and goes after the idle time. With
 // H5BOX_SHOTS=<directory>, a picture of the page with the notice is kept there. Playwright's Firefox sends no mouse
 // events into a cross-origin iframe: there, the steps with the real mouse are skipped in the frame, with the reason.
@@ -86,15 +88,15 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     const [x, y] = [Math.floor((w.x + 100) * k), Math.floor((w.y + 60) * k)];
     const click = await tool(p, 'desktop_input', { actions: [{ type: 'click', x, y }] });
     assert.match(click.content, /^Done: clicked at /, click.content);
-    // The client hears it at its own place of that pixel's middle: within a pixel of its middle.
-    const heard = await until(p, job, /pointer (?:motion|enter) [\d.]+ [\d.]+\nbutton 272 1\nbutton 272 0/m);
-    const [, hx, hy] = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/m.exec(heard);
-    assert.ok(Math.abs(Number(hx) - 100) <= 1.5 && Math.abs(Number(hy) - 60) <= 1.5, `${where}: the click is at ${hx}, ${hy} of the window, not its middle (100, 60)`);
-    // The notice: shown, in Chinese (the browser's language), its mark at the agent's pointer.
+    // The notice, at once (the idle time runs from the click): shown, in Chinese (the browser's language), its mark at the agent's pointer.
     const n1 = await docOf(p).evaluate(notice);
     assert.deepEqual([n1.made, n1.shown, n1.text], [true, true, 'Agent 正在操作'], `${where}: the notice`);
     assert.match(n1.mark ?? '', /^translate\(\d+(\.\d+)?px, \d+(\.\d+)?px\)$/);
     if (process.env.H5BOX_SHOTS) await p.screenshot({ path: `${process.env.H5BOX_SHOTS}/agent-notice-${where}-${browserName}.png` });
+    // The client hears it at its own place of that pixel's middle: within a pixel of its middle.
+    const heard = await until(p, job, /pointer (?:motion|enter) [\d.]+ [\d.]+\nbutton 272 1\nbutton 272 0/m);
+    const [, hx, hy] = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/m.exec(heard);
+    assert.ok(Math.abs(Number(hx) - 100) <= 1.5 && Math.abs(Number(hy) - 60) <= 1.5, `${where}: the click is at ${hx}, ${hy} of the window, not its middle (100, 60)`);
     for (const end = Date.now() + idleMs + 3000; (await docOf(p).evaluate(notice)).shown && Date.now() < end; ) await p.waitForTimeout(50);
     assert.equal((await docOf(p).evaluate(notice)).shown, false, `${where}: the notice goes after the idle time`);
     if (!realMouse) return;
@@ -123,10 +125,11 @@ export default async function ({ page, step, assert, has, root, browserName }) {
     await p.mouse.move(cx + 10, cy + 10);
     const order = await until(p, job, /button 272 1\nbutton 272 0\npointer motion 30\.0 30\.0/);
     assert.ok(order, `${where}: released before the user's move`);
+    assert.equal((await p.evaluate(() => window.box.display.operator())).who, 'user', `${where}: the user operates`);
     const told = await tool(p, 'desktop_input', { actions: [{ type: 'mouse_up' }] });
     assert.match(told.content, /The user took over the desktop while you held keys or buttons down: they were released for you/, told.content);
-    const operator = await p.evaluate(() => window.box.display.operator());
-    assert.equal(operator.who, 'user');
+    await p.waitForTimeout(quietMs + 100);
+    return { job, w };
   };
 
   try {
@@ -138,7 +141,30 @@ export default async function ({ page, step, assert, has, root, browserName }) {
         await window.box.display.attach(window.g.container(1600, 1000), { agent: { quietMs, idleMs } });
         window.kit = new window.agent.AgentToolkit(window.box, { desktop: true });
       }, [quietMs, idleMs]);
-      await desktop(p, 'page', true);
+      const { job } = await desktop(p, 'page', true);
+      // The shell's buttons are the user's too: a click on the panel starts the quiet time.
+      await p.locator('.panel button').first().click();
+      const panel = await tool(p, 'desktop_input', { actions: [{ type: 'key', keys: 'a' }] });
+      assert.match(panel.content, /used it just now/, 'after the panel\'s button');
+      await p.waitForTimeout(quietMs + 100);
+      // The output changes under the agent's picture (the container is resized): its click is refused, not made elsewhere.
+      await p.evaluate(() => window.g.container(1500, 1000));
+      for (const end = Date.now() + 10000; (await p.evaluate(() => window.box.display.info())).width !== 1500 && Date.now() < end; ) await p.waitForTimeout(50);
+      const stale = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: 100, y: 100 }] });
+      assert.match(stale.content, /^The screen changed since you last looked \(its size or scale\)/, stale.content);
+      assert.equal(stale.isError, true);
+      const again = await tool(p, 'desktop_look', { action: 'screenshot' });
+      assert.deepEqual([again.images[0].width, again.images[0].height], [1313, 875], 'the 1500 x 1000 output scaled to fit');
+      const w2 = (await p.evaluate(() => window.box.display.windows()))[0];
+      const k2 = 1313 / 1500;
+      const before = (await p.evaluate((j) => window.g.printed(j), job)).length;
+      const hit = await tool(p, 'desktop_input', { actions: [{ type: 'click', x: Math.floor((w2.x + 50) * k2), y: Math.floor((w2.y + 30) * k2) }] });
+      assert.equal(hit.isError, false, hit.content);
+      const click = /pointer (?:motion|enter) ([\d.]+) ([\d.]+)\nbutton 272 1\nbutton 272 0/;
+      let late = '';
+      for (const end = Date.now() + 30000; !click.test(late) && Date.now() < end; await p.waitForTimeout(25)) late = (await p.evaluate((j) => window.g.printed(j), job)).slice(before);
+      const [, lx, ly] = click.exec(late) ?? [late, NaN, NaN];
+      assert.ok(Math.abs(Number(lx) - 50) <= 1.5 && Math.abs(Number(ly) - 30) <= 1.5, `after a new screenshot the click is at ${lx}, ${ly}, not 50, 30`);
       // Turned off: no notice made, the rules as before.
       await p.evaluate(async () => {
         await window.box.display.detach();
