@@ -342,6 +342,41 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await c.exit;
   });
 
+  it('text input (zwp_text_input_v3): enter with the keyboard, preedit and commit from input(), done with its commits; leave; keys for a client with none', async () => {
+    const c = await client(box, ['typist', 'org.example.typist', '200', '100', 'ffff00', '--text-input']);
+    await c.until(/^mapped$/m);
+    await c.until(/^ti enter$/m);
+    let from = c.out.length;
+    // The client enabled it at enter (its first commit): composing, then committing (a surrogate pair among them).
+    await box.display.input([{ type: 'preedit', text: 'ni', cursor: 1 }, { type: 'preedit', text: '你𠮷', cursor: 1, cursorEnd: 3 }, { type: 'text', text: '你好𠮷' }]);
+    await c.until(/^commit "你好𠮷"\ndone 1$/m);
+    assert.match(c.out.slice(from), /^preedit "ni" 1 1\ndone 1\npreedit "你𠮷" 3 7\ndone 1\ncommit "你好𠮷"\ndone 1\n/m);
+    // It sent its cursor again after that done (its second commit): the next done counts it.
+    await new Promise((r) => setTimeout(r, 50));
+    await box.display.input([{ type: 'text', text: 'ok' }]);
+    await c.until(/^commit "ok"\ndone 2$/m);
+    // Another client takes the keyboard: leave; text for it, which has no text input, is typed with keys.
+    const other = await client(box, ['keys', 'org.example.keys', '50', '50', '00ffff']);
+    await other.until(/^keyboard enter$/m);
+    await c.until(/^ti leave$/m);
+    await box.display.input([{ type: 'text', text: 'hI' }]);
+    await other.until(/^key 42 0$/m);
+    assert.match(other.out, /^key 35 1\nkey 35 0\nkey 42 1\nkey 23 1\nkey 23 0\nkey 42 0$/m);
+    await assert.rejects(box.display.input([{ type: 'text', text: '中' }]), { code: 'EINVAL' });
+    await assert.rejects(box.display.input([{ type: 'preedit', text: 'x' }]), { code: 'EINVAL' });
+    await other.kill();
+    await other.exit;
+    // The keyboard back: enter again, enabled again.
+    from = c.out.length;
+    await c.until(/^ti enter$/m);
+    for (let i = 0; i < 100 && !/^ti enter$/m.test(c.out.slice(from)); i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 50));
+    await box.display.input([{ type: 'text', text: '好' }]);
+    await c.until(/^commit "好"$/m);
+    await c.kill();
+    await c.exit;
+  });
+
   // Real client libraries (tools/toolchain/build-wayland.sh): libwayland-client, and SDL3 with libxkbcommon.
   const key = (name: string, pressed: boolean): DisplayInput => ({ type: 'key', key: name, pressed });
   const gone = async (pid: number): Promise<void> => {
@@ -419,6 +454,29 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     assert.match(c.out, /quit\n$/);
     await gone(c.pid);
     console.log(`  sdl3-demo: first frame ${firstFrame} ms after start`);
+  });
+
+  it('an SDL3 program enables text input (SDL_StartTextInput: zwp_text_input_v3): text an input method commits is its text', { skip: hasApp('sdl3-demo') ? false : 'needs sdl3-demo in demo/apps' }, async () => {
+    const c = await program(box, '/usr/bin/sdl3-demo', ['160', '120', 'ff8000']);
+    await c.until(/^presented 160 120$/m);
+    let w: WindowInfo | undefined;
+    for (const end = performance.now() + 30000; !(w = (await box.display.windows()).find((x) => x.pid === c.pid && x.focused)); await new Promise((r) => setTimeout(r, 20))) {
+      if (performance.now() > end) throw new Error(`no window of sdl3-demo with the keyboard; it printed:\n${c.out}`);
+    }
+    // SDL enables its text input once its window has the keyboard: until then the text has no text input to go to.
+    for (let i = 0; i < 100; i++) {
+      try {
+        await box.display.input([{ type: 'preedit', text: 'ni' }]);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+    await box.display.input([{ type: 'text', text: '你好𠮷' }]);
+    await c.until(/^text 你好𠮷$/m);
+    await box.display.close(w.id);
+    assert.equal(await c.exit, 0);
+    await gone(c.pid);
   });
 
   // What the program package has of the clients' resize, maximize and clipboard (apps-g4 on): the test of each needs it.

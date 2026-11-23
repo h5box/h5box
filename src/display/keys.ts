@@ -24,3 +24,15 @@ export const KEY_CODES: Record<string, number> = (() => {
 })();
 
 export const BUTTON_CODES: Record<string, number> = { left: 0x110, right: 0x111, middle: 0x112, side: 0x113, extra: 0x114 };
+
+const PLAIN: Record<string, string> = { ' ': 'Space', '\n': 'Enter', '\t': 'Tab', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', ',': 'Comma', '.': 'Period', '/': 'Slash' };
+const SHIFTED: Record<string, string> = { _: 'Minus', '+': 'Equal', '{': 'BracketLeft', '}': 'BracketRight', '|': 'Backslash', ':': 'Semicolon', '"': 'Quote', '~': 'Backquote', '<': 'Comma', '>': 'Period', '?': 'Slash', '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', $: 'Digit4', '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0' };
+
+/** The key (KeyboardEvent.code) that types character `ch` on the display's US keymap, and whether with Shift; null: none does. */
+export function keyFor(ch: string): { code: string; shift: boolean } | null {
+  if (/^[a-z]$/.test(ch)) return { code: `Key${ch.toUpperCase()}`, shift: false };
+  if (/^[A-Z]$/.test(ch)) return { code: `Key${ch}`, shift: true };
+  if (/^[0-9]$/.test(ch)) return { code: `Digit${ch}`, shift: false };
+  if (Object.hasOwn(PLAIN, ch)) return { code: PLAIN[ch], shift: false };
+  return Object.hasOwn(SHIFTED, ch) ? { code: SHIFTED[ch], shift: true } : null;
+}

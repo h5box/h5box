@@ -43,7 +43,28 @@
 //
 //   (h5box_gpu_v1 and h5box_gpu_surface_v1 are h5box's own: tools/toolchain/gles/h5box-gpu-v1.xml.)
 //
-//   All eight carry the same permission:
+//   text-input-unstable-v3.xml of wayland-protocols 1.45 (zwp_text_input_*v3), whose notice follows, with its own
+//   permission:
+//
+//     Copyright © 2012, 2013 Intel Corporation
+//     Copyright © 2015, 2016 Jan Arne Petersen
+//     Copyright © 2017, 2018 Red Hat, Inc.
+//     Copyright © 2018       Purism SPC
+//
+//     Permission to use, copy, modify, distribute, and sell this software and its documentation for any purpose is
+//     hereby granted without fee, provided that the above copyright notice appear in all copies and that both that
+//     copyright notice and this permission notice appear in supporting documentation, and that the name of the
+//     copyright holders not be used in advertising or publicity pertaining to distribution of the software without
+//     specific, written prior permission.  The copyright holders make no representations about the suitability of
+//     this software for any purpose.  It is provided "as is" without express or implied warranty.
+//
+//     THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF
+//     MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+//     CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+//     ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+//     PERFORMANCE OF THIS SOFTWARE.
+//
+//   The other eight carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -281,6 +302,24 @@ zwp_confined_pointer_v1 1
 > set_region ?o:wl_region
 < confined
 < unconfined
+zwp_text_input_manager_v3 1
+> destroy
+> get_text_input n:zwp_text_input_v3 o:wl_seat
+zwp_text_input_v3 1
+> destroy
+> enable
+> disable
+> set_surrounding_text s i i
+> set_text_change_cause u
+> set_content_type u u
+> set_cursor_rectangle i i i i
+> commit
+< enter o
+< leave o
+< preedit_string ?s i i
+< commit_string ?s
+< delete_surrounding_text u u
+< done u
 h5box_gpu_v1 1
 > destroy
 > get_surface n:h5box_gpu_surface_v1 o:wl_surface u
@@ -306,6 +345,7 @@ export const GLOBALS: [string, number][] = [
   ['h5box_gpu_v1', 1],
   ['zwp_relative_pointer_manager_v1', 1],
   ['zwp_pointer_constraints_v1', 1],
+  ['zwp_text_input_manager_v3', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */

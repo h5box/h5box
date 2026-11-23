@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
+import { keyFor } from '../../src/display/keys.ts';
 
 /**
  * python3 /tmp/wl.py TITLE APP_ID WIDTH HEIGHT RRGGBB [--frames N [--redraw]] [--bad] [--scale N] [--resize]
@@ -29,10 +30,13 @@ import { inflateSync } from 'node:zlib';
  * configure (relative to its parent), "popup_done N" when the display dismisses it (the client destroys it then).
  * --lock: once mapped, asks for a persistent pointer lock on its surface (zwp_pointer_constraints_v1) and hears relative
  * motion (zwp_relative_pointer_v1): "locked", "unlocked", "relative DX DY". --fullscreen: each press of F asks for
- * fullscreen, or out of it where the last configure had it ("ask fullscreen", "ask normal").
+ * fullscreen, or out of it where the last configure had it ("ask fullscreen", "ask normal"). --text-input: a text
+ * input (zwp_text_input_v3), enabled at each enter with the content type terminal and a cursor rectangle of 2 × 18 at
+ * (X, 20), X 10 at first and 10 more for each character committed (sent again after the done that answers its
+ * commit, as the protocol asks): "ti enter", "ti leave", "preedit JSON BEGIN END", "commit JSON", "done SERIAL".
  */
 export const WAYLAND_CLIENT_PY = String.raw`
-import mmap, os, socket, struct, sys, time
+import json, mmap, os, socket, struct, sys, time
 
 title, app_id, W, H, rgb = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 opts = sys.argv[6:]
@@ -261,6 +265,26 @@ def handle(obj, op, p):
         out('relative', *[v / 256 for v in struct.unpack_from('<ii', p, 8)])
     elif k == 'locked':
         out('locked' if op == 0 else 'unlocked')
+    elif k == 'text_input':
+        if op == 0:
+            out('ti enter')
+            send(ti, 1)
+            send(ti, 5, u(0) + u(13))
+            ti_commit()
+        elif op == 1:
+            out('ti leave')
+        elif op == 2:
+            n = struct.unpack_from('<I', p)[0]
+            out('preedit', json.dumps(string_at(p, 0), ensure_ascii=False), *struct.unpack_from('<ii', p, 4 + ((n + 3) & ~3)))
+        elif op == 3:
+            text = string_at(p, 0)
+            out('commit', json.dumps(text, ensure_ascii=False))
+            ti_at[1] += 10 * len(text)
+        elif op == 5:
+            serial = struct.unpack_from('<I', p)[0]
+            out('done', serial)
+            if serial == ti_at[2] and ti_at[1] != ti_at[0]:
+                ti_commit()
 
     elif k == 'device' and op == 0:
         offer = struct.unpack_from('<I', p)[0]
@@ -323,6 +347,17 @@ if '--lock' in opts:
     relative = new()
     kind[relative] = 'relative'
     send(bind('zwp_relative_pointer_manager_v1', 1, 'relative manager'), 1, u(relative) + u(pointer))
+# The text input's cursor x as last sent, as it is now, and its commits.
+ti_at = [None, 10, 0]
+def ti_commit():
+    send(ti, 6, i(ti_at[1]) + i(20) + i(2) + i(18))
+    send(ti, 7)
+    ti_at[0] = ti_at[1]
+    ti_at[2] += 1
+if '--text-input' in opts:
+    ti = new()
+    kind[ti] = 'text_input'
+    send(bind('zwp_text_input_manager_v3', 1, 'text input manager'), 1, u(ti) + u(seat))
 
 surface, xdg_surface, toplevel = new(), new(), new()
 kind[surface], kind[xdg_surface], kind[toplevel] = 'surface', 'xdg_surface', 'toplevel'
@@ -402,17 +437,13 @@ while True:
 
 /** Key presses and releases (input()'s) that type `text` on the display's US keymap: Shift for capitals and shifted symbols; "\n" is Enter. */
 export function keysFor(text: string): { type: 'key'; key: string; pressed: boolean }[] {
-  const plain: Record<string, string> = { ' ': 'Space', '\n': 'Enter', '\t': 'Tab', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', ',': 'Comma', '.': 'Period', '/': 'Slash' };
-  const shifted: Record<string, string> = { _: 'Minus', '+': 'Equal', '{': 'BracketLeft', '}': 'BracketRight', '|': 'Backslash', ':': 'Semicolon', '"': 'Quote', '~': 'Backquote', '<': 'Comma', '>': 'Period', '?': 'Slash', '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', $: 'Digit4', '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0' };
   const out: { type: 'key'; key: string; pressed: boolean }[] = [];
   for (const ch of text) {
-    const upper = /[A-Z]/.test(ch);
-    const code = /[a-zA-Z]/.test(ch) ? `Key${ch.toUpperCase()}` : /[0-9]/.test(ch) ? `Digit${ch}` : (plain[ch] ?? shifted[ch]);
-    if (!code) throw new Error(`keysFor: no key types ${JSON.stringify(ch)}`);
-    const shift = upper || (!plain[ch] && ch in shifted);
-    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
-    out.push({ type: 'key', key: code, pressed: true }, { type: 'key', key: code, pressed: false });
-    if (shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
+    const k = keyFor(ch);
+    if (!k) throw new Error(`keysFor: no key types ${JSON.stringify(ch)}`);
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: true });
+    out.push({ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false });
+    if (k.shift) out.push({ type: 'key', key: 'ShiftLeft', pressed: false });
   }
   return out;
 }

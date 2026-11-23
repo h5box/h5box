@@ -29,12 +29,13 @@ import { Client, type ClientHost, type Resource } from './client.ts';
 import { Clipboard } from './clipboard.ts';
 import type { DisplayHost, FileHandle, GpuLink } from './host.ts';
 import { keymapText, Modifiers } from './keymap.ts';
-import { BUTTON_CODES, KEY_CODES } from './keys.ts';
+import { BUTTON_CODES, KEY_CODES, keyFor } from './keys.ts';
 import { encodePng } from './png.ts';
 import { convert } from './pixels.ts';
 import { ADJUST_BITS, complete, MAX_ANCHOR, newRules, place as placePopup, type Rect, type Rules } from './positioner.ts';
 import { CURSOR_SHAPES, ERR, GLOBALS } from './protocol.ts';
-import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { ARGB8888, BOTTOM, framePart, LEFT, RIGHT, SCALE_STEPS, scaleOf, span, TITLE, toPixels, TOP, XRGB8888, type FromPage, type FromPainter, type ScreenCursor, type ScreenField, type ScreenFrame, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPainter } from './screen.ts';
+import { MAX_PIECE, TextInputs, utf8Length } from './textinput.ts';
 import { INTERFACES } from './wire.ts';
 
 export interface DisplayOptions {
@@ -110,7 +111,19 @@ export type InputEvent =
   /** Wheel steps, down and right positive. */
   | { type: 'scroll'; dx?: number; dy?: number }
   /** A KeyboardEvent.code ("KeyA", "Enter") or a Linux key code. */
-  | { type: 'key'; key: string | number; pressed: boolean };
+  | { type: 'key'; key: string | number; pressed: boolean }
+  /**
+   * Text an input method commits, to the program with the keyboard: as text (zwp_text_input_v3.commit_string) where it
+   * has text input enabled, ending any composing text; else typed with the keymap's keys, which only ASCII has
+   * (EINVAL for text with other characters then).
+   */
+  | { type: 'text'; text: string }
+  /**
+   * The text an input method is composing (preedit), shown by the program with the keyboard where it has text input
+   * enabled (EINVAL where none has): its cursor from UTF-16 index `cursor` (the end by default) to `cursorEnd`
+   * (`cursor` by default; past it: a selection); '' ends it.
+   */
+  | { type: 'preedit'; text: string; cursor?: number; cursorEnd?: number };
 
 /** A failure of the embedder's call, with its errno. */
 export class DisplayError extends Error {
@@ -505,6 +518,8 @@ interface Screen {
   /** What the page was last told programs want of the browser (ToPage lock, fullscreen). */
   lockWanted: boolean;
   fullscreenWanted: boolean;
+  /** The text field the page was last told of (ToPage field), as JSON: 'null' for none. */
+  field: string;
 }
 
 /** A move or resize the display makes of a window as the pointer goes, until the buttons are up: by its frame, or as its client asked. */
@@ -622,6 +637,8 @@ export class Display implements ClientHost {
   private keymapSize = 0;
   private readonly log_: (message: string) => void;
   private readonly clipboard: Clipboard;
+  /** zwp_text_input_v3: what input methods compose and commit, for the client with the keyboard. */
+  private readonly textInputs = new TextInputs(() => this.refresh());
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -776,6 +793,9 @@ export class Display implements ClientHost {
         break;
       case 'wl_data_device_manager':
         this.clipboard.bind(res);
+        break;
+      case 'zwp_text_input_manager_v3':
+        this.textInputs.bind(res);
         break;
       case 'wp_viewporter':
         res.impl = {
@@ -2014,6 +2034,8 @@ export class Display implements ClientHost {
     this.keyboardOn = s;
     if (old && !old.res.destroyed) for (const k of this.seats.get(old.client)?.keyboards ?? []) k.post('leave', ++this.serial, old.res.id);
     if (s) for (const k of this.seats.get(s.client)?.keyboards ?? []) this.enterKeyboard(k, s);
+    // Text-input focus follows the keyboard.
+    this.textInputs.focus(s?.res ?? null);
   }
 
   /** The pointer's position on surface `s`, in its units. */
@@ -2209,7 +2231,7 @@ export class Display implements ClientHost {
     if (this.screen) throw new DisplayError(EBUSY, 'the display is attached to a page already');
     const { width, height, scale } = settings({ width: init.width, height: init.height, scale: init.scale });
     const shell = init.shell ? { title: metric(init.shell.title), border: metric(init.shell.border), panel: metric(init.shell.panel) } : null;
-    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false };
+    const screen: Screen = { page: init.page, painter: init.painter, visible: init.visible, ticking: false, layout: '', drawing: new Map(), cursor: 'default', copies: false, shell, clipboard: init.clipboard === true, lockWanted: false, fullscreenWanted: false, field: 'null' };
     this.screen = screen;
     // A lock on a page waits for the browser's.
     this.pageLock = false;
@@ -2253,7 +2275,7 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
-      if (m.type === 'input') this.input(m.events);
+      if (m.type === 'input') this.feed(m.events, true);
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
@@ -2342,6 +2364,12 @@ export class Display implements ClientHost {
       if (!screen) return;
       const fullscreen = this.windows.some((w) => w.top.ownFullscreen && !w.top.minimized);
       if (fullscreen !== screen.fullscreenWanted) screen.page.postMessage({ type: 'fullscreen', on: (screen.fullscreenWanted = fullscreen) });
+      const field = this.field();
+      const json = JSON.stringify(field);
+      if (json !== screen.field) {
+        screen.field = json;
+        screen.page.postMessage({ type: 'field', field });
+      }
       const windows: ScreenWindow[] = this.windows.map((w, i) => {
         const o = this.origin(w);
         const s = w.top.xdg.surface;
@@ -2356,6 +2384,20 @@ export class Display implements ClientHost {
       screen.layout = layout;
       screen.page.postMessage({ type: 'layout', windows });
     });
+  }
+
+  /**
+   * The text field of the enabled text input, as the page puts its textarea there: its cursor rectangle on the output
+   * (units; the surface's corner, of no size, where its client gave none) and its content type. Null: none enabled, or
+   * its surface not shown.
+   */
+  private field(): ScreenField | null {
+    const t = this.textInputs.enabled();
+    const s = t && this.surfaces.get(t.surface);
+    const o = s && this.shown(s) && this.originOf(s);
+    if (!o) return null;
+    const r = t.rect ?? { x: 0, y: 0, width: 0, height: 0 };
+    return { x: o.x + r.x, y: o.y + r.y, width: r.width, height: r.height, hint: t.hint, purpose: t.purpose };
   }
 
   /** Reactive popups (version 3) whose place would change (their parent moved, the output changed) are configured again. */
@@ -2516,13 +2558,18 @@ export class Display implements ClientHost {
 
   /** Feeds input, in order, as a page's would come. */
   input(events: InputEvent[]): void {
+    this.feed(events, false);
+  }
+
+  /** Input from the embedder, or from the page (`page`: its text where no text input is enabled any more is dropped). */
+  private feed(events: InputEvent[], page: boolean): void {
     if (!Array.isArray(events)) throw new DisplayError(EINVAL, 'input: not a list of events');
-    const checked = events.map((e) => this.check(e));
+    const checked = events.map((e) => this.check(e, page));
     for (const e of checked) e();
   }
 
   /** What one event does, once all are known to be good. */
-  private check(e: InputEvent): () => void {
+  private check(e: InputEvent, page = false): () => void {
     const time = now32;
     const num = (v: unknown, name: string): number => {
       if (v === undefined) return 0;
@@ -2634,6 +2681,37 @@ export class Display implements ClientHost {
             if (changed) this.postModifiers(k);
           }
         };
+      }
+      case 'text': {
+        const { text } = e;
+        if (typeof text !== 'string') throw new DisplayError(EINVAL, 'input: text is not a string');
+        // Where no text input is enabled, typed with the keymap's keys: decided now, so that a batch is all or nothing.
+        const keyless = page || this.textInputs.enabled() ? undefined : [...text].find((ch) => !keyFor(ch));
+        if (keyless !== undefined) throw new DisplayError(EINVAL, `input: the program with the keyboard has no text input enabled (zwp_text_input_v3), and no key types ${JSON.stringify(keyless)}`);
+        return () => {
+          if (this.textInputs.commit(text) || page) return;
+          for (const ch of text) {
+            const k = keyFor(ch);
+            if (!k) continue;
+            const keys: InputEvent[] = [{ type: 'key', key: k.code, pressed: true }, { type: 'key', key: k.code, pressed: false }];
+            const shift: InputEvent[] = k.shift ? [{ type: 'key', key: 'ShiftLeft', pressed: true }] : [];
+            for (const key of [...shift, ...keys, ...shift.map((s) => ({ ...s, pressed: false }))]) this.check(key)();
+          }
+        };
+      }
+      case 'preedit': {
+        const { text } = e;
+        if (typeof text !== 'string' || utf8Length(text) > MAX_PIECE) throw new DisplayError(EINVAL, `input: preedit text is not a string of at most ${MAX_PIECE} UTF-8 bytes`);
+        const at = (v: unknown, fallback: number, name: string): number => {
+          if (v === undefined) return fallback;
+          if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > text.length) throw new DisplayError(EINVAL, `input: ${name} is not an index into the preedit text`);
+          return v as number;
+        };
+        const cursor = at(e.cursor, text.length, 'cursor');
+        const end = at(e.cursorEnd, cursor, 'cursorEnd');
+        if (end < cursor) throw new DisplayError(EINVAL, 'input: cursorEnd is before cursor');
+        if (!page && !this.textInputs.enabled()) throw new DisplayError(EINVAL, 'input: the program with the keyboard has no text input enabled (zwp_text_input_v3): there is nothing to compose into');
+        return () => void this.textInputs.preedit(text, cursor, end);
       }
       default:
         throw new DisplayError(EINVAL, `input: unknown event type ${String((e as { type?: unknown })?.type)}`);

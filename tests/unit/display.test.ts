@@ -13,6 +13,7 @@ import { encodePng } from '../../src/display/png.ts';
 import { ADJUST, newRules, place, type Rules } from '../../src/display/positioner.ts';
 import { GLOBALS } from '../../src/display/protocol.ts';
 import type { FromPage, FromPainter, ScreenCursor, ToPage, ToPainter } from '../../src/display/screen.ts';
+import { utf8Length, utf8Pieces } from '../../src/display/textinput.ts';
 import { decodeArgs, encodeMessage, INTERFACES, MAX_MESSAGE, ProtocolError, type Value } from '../../src/display/wire.ts';
 import { decodePng } from '../integration/display-cases.ts';
 
@@ -366,6 +367,14 @@ describe('display: wire format', () => {
     assert.deepEqual([...new Int32Array(bytes.slice().buffer)], [9, (32 << 16) | 0, 1, 0x80000001 | 0, 640, -64, 640, -64]);
     const lock = INTERFACES.get('zwp_pointer_constraints_v1')!.requests[1];
     assert.deepEqual(lock.args.map((a) => `${a.nullable ? '?' : ''}${a.type}:${a.iface}`), ['n:zwp_locked_pointer_v1', 'o:wl_surface', 'o:wl_pointer', '?o:wl_region', 'u:null']);
+    // text-input-unstable-v3.xml, in the order there.
+    const names = (iface: string, kind: 'requests' | 'events'): string[] => INTERFACES.get(iface)![kind].map((m) => m.name);
+    assert.deepEqual(names('zwp_text_input_manager_v3', 'requests'), ['destroy', 'get_text_input']);
+    assert.deepEqual(names('zwp_text_input_v3', 'requests'), ['destroy', 'enable', 'disable', 'set_surrounding_text', 'set_text_change_cause', 'set_content_type', 'set_cursor_rectangle', 'commit']);
+    assert.deepEqual(names('zwp_text_input_v3', 'events'), ['enter', 'leave', 'preedit_string', 'commit_string', 'delete_surrounding_text', 'done']);
+    const preedit = INTERFACES.get('zwp_text_input_v3')!.events[2];
+    const pre = encodeMessage(9, 2, preedit, ['中a', 3, 4], []);
+    assert.deepEqual([...pre.subarray(8)], [5, 0, 0, 0, 0xe4, 0xb8, 0xad, 0x61, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
   });
 });
 
@@ -375,7 +384,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1', 'zwp_text_input_manager_v3']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -2710,6 +2719,187 @@ describe('display: pointer lock and relative motion (zwp_pointer_constraints_v1,
       c.request(w.top, 'unset_fullscreen');
       await until(() => fulls().length === 4, 'not wanted');
       assert.deepEqual(fulls(), [true, false, true, false]);
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+});
+
+describe('display: text input (zwp_text_input_v3)', () => {
+  it('counts UTF-8 bytes of UTF-16 indexes: a surrogate pair is four, an index inside it counts it all; combining marks are code points of their own', () => {
+    const s = 'a中😀é́';
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((i) => utf8Length(s, i)), [0, 1, 4, 8, 8, 10, 12]);
+    assert.equal(utf8Length(s), new TextEncoder().encode(s).byteLength);
+    // A lone surrogate is as TextEncoder writes it, U+FFFD.
+    assert.equal(utf8Length('\ud800x'), 4);
+    assert.equal(utf8Length('𠮷'), 4);
+  });
+
+  it('cuts long text into pieces between code points, a surrogate pair at the limit going whole into the next', () => {
+    const text = `${'a'.repeat(1998)}😀${'中'.repeat(700)}`;
+    const pieces = utf8Pieces(text);
+    assert.deepEqual(pieces.map((p) => utf8Length(p)), [1998, 1999, 105]);
+    assert.equal(pieces[1].slice(0, 2), '😀');
+    assert.equal(pieces.join(''), text);
+    assert.deepEqual(utf8Pieces(''), []);
+  });
+
+  /** A client with a text input (and a keyboard), its window of 40 × 30 units mapped (it has the keyboard then). */
+  async function typing(host: FakeHost, pid = 7, inputs = 1) {
+    const c = await connect(host, pid);
+    const ids = await c.setup();
+    const manager = bindGlobal(c, ids, 'zwp_text_input_manager_v3');
+    const keyboard = c.id('wl_keyboard');
+    c.request(ids.seat, 'get_keyboard', [keyboard]);
+    const tis = Array.from({ length: inputs }, () => {
+      const ti = c.id('zwp_text_input_v3');
+      c.request(manager, 'get_text_input', [ti, ids.seat]);
+      return ti;
+    });
+    const w = await c.window(host, ids, 40, 30, solid(40, 30, RED));
+    /** The text inputs' events and the keys since the last call: name(args), done's serial with it. */
+    const seen = async (): Promise<string[]> => {
+      await tick();
+      return c.events().flatMap((e) => {
+        const n = tis.indexOf(e.id);
+        if (n >= 0) return [`${inputs > 1 ? `${n}:` : ''}${e.name}(${e.args.map((v) => (v === w.surface && (e.name === 'enter' || e.name === 'leave') ? 'surface' : String(v))).join(',')})`];
+        if (e.id === keyboard && e.name === 'key') return [`key(${e.args[2]},${e.args[3]})`];
+        return [];
+      });
+    };
+    const enable = async (ti = tis[0], rect = [10, 20, 2, 18], content = [0, 13]): Promise<void> => {
+      c.request(ti, 'enable');
+      c.request(ti, 'set_content_type', content);
+      c.request(ti, 'set_cursor_rectangle', rect);
+      c.request(ti, 'commit');
+      await tick();
+    };
+    return { c, ids, w, tis, ti: tis[0], seen, enable };
+  }
+
+  it('follows the keyboard: enter and leave; preedit and commit to the one enabled, with done serials that count its commits', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typing(host);
+    assert.deepEqual(await a.seen(), ['enter(surface)']);
+    // Not enabled: nothing to compose into; text only where keys type it.
+    assert.throws(() => display.input([{ type: 'preedit', text: 'ni' }]), { errno: 22 });
+    assert.throws(() => display.input([{ type: 'text', text: 'x中' }]), { errno: 22, message: /no key types "中"/ });
+    await a.enable();
+    display.input([{ type: 'preedit', text: 'ni', cursor: 1 }, { type: 'preedit', text: '你𠮷', cursor: 0, cursorEnd: 1 }, { type: 'text', text: '你好𠮷' }]);
+    assert.deepEqual(await a.seen(), ['preedit_string(ni,1,1)', 'done(1)', 'preedit_string(你𠮷,0,3)', 'done(1)', 'commit_string(你好𠮷)', 'done(1)']);
+    // Its next commit counts.
+    a.c.request(a.ti, 'set_cursor_rectangle', [11, 20, 2, 18]);
+    a.c.request(a.ti, 'commit');
+    await tick();
+    display.input([{ type: 'text', text: '' }, { type: 'text', text: 'ok' }]);
+    // Nothing committed: done alone (it ends any composing text). Text of ASCII goes as text too (no keys).
+    assert.deepEqual(await a.seen(), ['done(2)', 'commit_string(ok)', 'done(2)']);
+    // Another window takes the keyboard: leave; its client has no text input, so text is typed with keys.
+    const b = await connect(host, 8);
+    const bIds = await b.setup();
+    const bKeyboard = b.id('wl_keyboard');
+    b.request(bIds.seat, 'get_keyboard', [bKeyboard]);
+    await b.window(host, bIds, 10, 10, solid(10, 10, GREEN));
+    assert.deepEqual(await a.seen(), ['leave(surface)']);
+    b.events();
+    display.input([{ type: 'text', text: 'hI' }]);
+    await tick();
+    assert.deepEqual(b.events().filter((e) => e.name === 'key').map((e) => `${e.args[2]},${e.args[3]}`), ['35,1', '35,0', '42,1', '23,1', '23,0', '42,0']);
+    assert.throws(() => display.input([{ type: 'preedit', text: '中' }]), { errno: 22 });
+    // Back: enter, and not enabled until it enables again (an enter resets it); requests before do nothing.
+    display.update(1, { focused: true });
+    assert.deepEqual(await a.seen(), ['enter(surface)']);
+    assert.throws(() => display.input([{ type: 'preedit', text: 'x' }]), { errno: 22 });
+    await a.enable();
+    display.input([{ type: 'text', text: '中' }]);
+    assert.deepEqual(await a.seen(), ['commit_string(中)', 'done(3)']);
+    // Bad events: refused whole, nothing done.
+    for (const bad of [{ type: 'text' }, { type: 'preedit', text: 'ab', cursor: 3 }, { type: 'preedit', text: 'ab', cursor: 2, cursorEnd: 1 }, { type: 'preedit', text: '中'.repeat(700) }]) {
+      assert.throws(() => display.input([{ type: 'text', text: 'z' }, bad as never]), { errno: 22 }, JSON.stringify(bad).slice(0, 60));
+    }
+    assert.deepEqual(await a.seen(), []);
+  });
+
+  it('enables one text input on the seat; requests after a leave do nothing but count; disable, destroy', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typing(host, 7, 2);
+    assert.deepEqual(await a.seen(), ['0:enter(surface)', '1:enter(surface)']);
+    await a.enable(a.tis[0]);
+    // The second's enable while the first is enabled is ignored.
+    await a.enable(a.tis[1]);
+    display.input([{ type: 'text', text: '一' }]);
+    assert.deepEqual(await a.seen(), ['0:commit_string(一)', '0:done(1)']);
+    a.c.request(a.tis[0], 'disable');
+    a.c.request(a.tis[0], 'commit');
+    await tick();
+    assert.throws(() => display.input([{ type: 'preedit', text: 'x' }]), { errno: 22 });
+    await a.enable(a.tis[1]);
+    display.input([{ type: 'text', text: '二' }]);
+    assert.deepEqual(await a.seen(), ['1:commit_string(二)', '1:done(2)']);
+    // Left (the window minimized): enable and commit do nothing, but count.
+    display.update(1, { state: 'minimized' });
+    assert.deepEqual(await a.seen(), ['0:leave(surface)', '1:leave(surface)']);
+    await a.enable(a.tis[0]);
+    display.update(1, { focused: true });
+    await a.enable(a.tis[0]);
+    display.input([{ type: 'text', text: '三' }]);
+    assert.deepEqual(await a.seen(), ['0:enter(surface)', '1:enter(surface)', '0:commit_string(三)', '0:done(4)']);
+    // Destroyed while enabled: none is.
+    a.c.request(a.tis[0], 'destroy');
+    await tick();
+    assert.throws(() => display.input([{ type: 'preedit', text: 'x' }]), { errno: 22 });
+    // A text input made while its client has the keyboard enters at once.
+    const late = a.c.id('zwp_text_input_v3');
+    a.c.request(bindGlobal(a.c, a.ids, 'zwp_text_input_manager_v3'), 'get_text_input', [late, a.ids.seat]);
+    await tick();
+    assert.deepEqual(a.c.events().filter((e) => e.id === late).map((e) => e.name), ['enter']);
+  });
+
+  it('commits long text in pieces of at most 2000 bytes, each with a done', async () => {
+    const { host, display } = start({ width: 200, height: 200 });
+    const a = await typing(host);
+    await a.enable();
+    await a.seen();
+    const text = '中'.repeat(1500);
+    display.input([{ type: 'text', text }]);
+    const got = await a.seen();
+    assert.deepEqual(got.map((e) => e.replace(/\(.*\)/, '')), ['commit_string', 'done', 'commit_string', 'done', 'commit_string', 'done']);
+    assert.equal(got.filter((e) => e.startsWith('commit_string')).map((e) => e.slice(14, -1)).join(''), text);
+  });
+
+  it('on a page: the field of the text input enabled, where its cursor is on the output (units), its content type; none, and nothing is sent', async () => {
+    const { host, display, logs } = start({ width: 400, height: 400, scale: 2 });
+    const p = attachPage(display, { width: 400, height: 400, scale: 2 });
+    try {
+      const a = await typing(host);
+      const fields = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'field' }> => m.type === 'field').map((m) => m.field);
+      await until(() => p.toPage.some((m) => m.type === 'layout'), 'the layout');
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([fields(), await a.seen()], [[], ['enter(surface)']], 'no text input enabled: no field');
+      // The page's text with none enabled is dropped, not typed and not refused.
+      p.fromPage({ type: 'input', events: [{ type: 'text', text: 'x中' }, { type: 'preedit', text: 'y' }] });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([await a.seen(), logs], [[], []]);
+      await a.enable(a.ti, [10, 20, 2, 18], [0x4 | 0x200, 13]);
+      await until(() => fields().length === 1, 'a field');
+      const at = display.windowList()[0];
+      // The window's place in units (pixels over the scale 2) plus the rectangle, in units.
+      assert.deepEqual(fields()[0], { x: at.x / 2 + 10, y: at.y / 2 + 20, width: 2, height: 18, hint: 0x204, purpose: 13 });
+      // The window moves: the field with it.
+      display.update(1, { x: 100, y: 60 });
+      await until(() => fields().length === 2, 'the field moved');
+      assert.deepEqual(fields()[1], { x: 60, y: 50, width: 2, height: 18, hint: 0x204, purpose: 13 });
+      // The page's composition and text.
+      p.fromPage({ type: 'input', events: [{ type: 'preedit', text: 'zhong', cursor: 5 }] });
+      p.fromPage({ type: 'input', events: [{ type: 'text', text: '中' }] });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(await a.seen(), ['preedit_string(zhong,5,5)', 'done(1)', 'commit_string(中)', 'done(1)']);
+      // Disabled: no field.
+      a.c.request(a.ti, 'disable');
+      a.c.request(a.ti, 'commit');
+      await until(() => fields().length === 3, 'no field');
+      assert.equal(fields()[2], null);
     } finally {
       p.close();
       display.detach();

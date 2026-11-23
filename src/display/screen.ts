@@ -100,8 +100,23 @@ export interface ScreenSurface {
  */
 export type ScreenCursor = string | { rgba: Uint8ClampedArray; width: number; height: number; x: number; y: number; scale: number };
 
+/**
+ * The text field of the text input enabled on the seat (zwp_text_input_v3): its cursor rectangle on the output, in units,
+ * where the page puts its textarea, so that the browser's candidate window goes there; its content type (hint, purpose).
+ */
+export interface ScreenField {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hint: number;
+  purpose: number;
+}
+
 export type ToPage =
   | { type: 'layout'; windows: ScreenWindow[] }
+  /** A text input is enabled, or its field moved or changed (null: none is): the page has its textarea there, or none. */
+  | { type: 'field'; field: ScreenField | null }
   /** The client with the keyboard set the selection, whose text this is (with the clipboard on): the page's to put on the system's clipboard, in a user's gesture. */
   | { type: 'copy'; text: string }
   /** The cursor over the windows changed (the client under the pointer set one, or the pointer went to another's). */
