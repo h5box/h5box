@@ -132,8 +132,9 @@ const MAX_DEPTH = 3;
 const MAX_TEXT = 256;
 /** How long a launch waits for its first window (the page shows it starting meanwhile). */
 export const LAUNCH_MS = 30_000;
-/** How long changes settle before the registry is read again. */
+/** How long changes are to be quiet before the registry is read again, and how long it waits at most while they go on. */
 const SETTLE_MS = 100;
+const MAX_SETTLE_MS = 1000;
 
 interface Entry {
   id: string;
@@ -173,6 +174,8 @@ export class Apps {
   private readonly watchers = new Set<string>();
   private unwatch: (() => void) | null = null;
   private settling: ReturnType<typeof setTimeout> | null = null;
+  /** When the first of the changes not read yet came (performance.now()). */
+  private since = 0;
   /** Launched processes, alive, by pid: their application; those still waiting for their first window. */
   private readonly byPid = new Map<number, string>();
   private readonly pending = new Map<number, { app: string; timer: ReturnType<typeof setTimeout> }>();
@@ -207,9 +210,11 @@ export class Apps {
     }
   }
 
-  /** Reads again (once changes settle: `settle`), watches what it read, and says so if what it found changed. */
+  /**
+   * Reads again (`settle`: once changes have been quiet for SETTLE_MS, or MAX_SETTLE_MS after the first of them), watches
+   * what it read, and says so if what it found changed.
+   */
   private reread(settle: boolean): void {
-    if (this.settling) return;
     const go = (): void => {
       this.settling = null;
       const before = this.last?.sig;
@@ -221,8 +226,11 @@ export class Apps {
         if (settle && s.sig !== before) this.events.changed();
       });
     };
-    if (settle) this.settling = setTimeout(go, SETTLE_MS);
-    else go();
+    if (!settle) return go();
+    const now = performance.now();
+    if (this.settling) clearTimeout(this.settling);
+    else this.since = now;
+    this.settling = setTimeout(go, Math.max(0, Math.min(SETTLE_MS, this.since + MAX_SETTLE_MS - now)));
   }
 
   /** The applications now: the watched scan, or a new one. */

@@ -417,4 +417,29 @@ describe('the registry', () => {
     // Unwatched, a list reads anew.
     assert.equal((await apps.list()).length, 3);
   });
+
+  it('reads again once changes have been quiet for 100 ms, or a second after the first while they go on', async () => {
+    const f = new Files();
+    f.put('/usr/share/applications/a.desktop', entry({ Name: 'A', Exec: 'x' }));
+    const { apps, changed } = registry(f);
+    apps.watch('embedder', true);
+    await pause(20);
+    for (let i = 0; i < 6; i++) {
+      f.put(`/usr/share/applications/x${i}.desktop`, entry({ Name: 'X', Exec: 'x' }));
+      f.change();
+      await pause(20);
+    }
+    await pause(300);
+    assert.equal(changed(), 1, 'six changes close together, told once');
+    const t0 = performance.now();
+    let at = 0;
+    for (let i = 0; performance.now() - t0 < 1600; i++) {
+      f.put(`/usr/share/applications/y${i}.desktop`, entry({ Name: 'Y', Exec: 'x' }));
+      f.change();
+      await pause(30);
+      if (!at && changed() === 2) at = performance.now() - t0;
+    }
+    assert.ok(at > 900 && at < 1600, `told ${Math.round(at)} ms after the first of changes that went on`);
+    apps.watch('embedder', false);
+  });
 });
