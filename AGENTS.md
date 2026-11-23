@@ -19,7 +19,7 @@
   按主机的 `handler`、`allow` 白名单、`route.ts` 分流）；不许跨域的站点（git）经 `tools/cors-proxy.mjs`（用户自己部署）。
 - Portal（`src/portal/`）：SW 把 `/__portal__/<box>/<端口>/` 转进 box，前端路由不用配 base（`routing.ts`）；
   `enablePortals({ csp })` 追加 CSP（非边界）；`stopPortal` 停服务；`capturePortal` 截图（页面自绘）；`share` 走 `relay/`
-- 媒体：`/dev/webcodecs`（`src/kernel/webcodecs*.ts`）由浏览器的 WebCodecs 支撑，ffmpeg 的 `*_webcodecs` 经它。
+- 媒体：`/dev/webcodecs`（`kernel/webcodecs*.ts`，ffmpeg 经它）；声音 `/dev/dsp`（`kernel/dsp.ts`，只播放）。
 - 外部存储（`fs/extfs.ts`、`fs/localdir.ts`、`shared/dir-access.ts`）：`box.mount` 挂 Blob（只读）、OPFS、宿主目录、
   目录句柄，就地读写（执行位与链接来自 git 覆盖层）；`local` 子目录在内存，给 `localVolume` 落卷里；改后调 `box.invalidate`；重叠的成组。
 - 资源上限（`docs/limits.md`）：rlimit 生效；`boot({ limits })` 管 box 的内存、进程、任务、文件字节与节点数，命令的 `limits`
@@ -61,7 +61,7 @@ h5box/
 │   ├── kernel/       内核：进程、信号、内存、管道、tty、设备、加载器、IPC、上限与计量、快照、审计
 │   │                 禁：import Node 模块；浏览器专有的 API 出 *.web.ts
 │   │   ├── *.ts      kernel、service、workerpool（Worker 复用池）、mempool 与 mm（内存池、写过的范围）、
-│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits 与 acct、sigpoll、webcodecs、dl（装过的库）
+│   │   │             audit、hostcmd（/dev/hostcmd）、snapshot、limits、acct、sigpoll、webcodecs、dsp、dl（装库）
 │   │   ├── fs/       VFS、memfs、procfs、镜像与层（image、imagefs）、外部存储（extfs、blobs、localdir）、locks
 │   │   ├── sys/      系统调用实现（fs / process / signal / net / misc / spawn / psem / dl）
 │   │   └── net/      套接字、UDP、端口表、scm、出站网络（后端、Wisp、DNS、fetch 网络与证书、路由）
@@ -75,13 +75,14 @@ h5box/
 │   ├── frame/        frame 页面（专用源上）：启动内核、加 CSP、注册并回答 Portal 的 SW
 │   ├── display/      显示：合成器（窗口管理、剪贴板）、页面侧 screen.js、外壳 shell.js、画师。禁：import 内核（只经 host.ts）
 │   ├── gpu/          GPU Worker（→ gpu.worker.js）：命令环，GLES、EGL 落到 WebGL 2；C 侧在 toolchain/gles/
+│   ├── audio/        声音的页面一侧（→ audio.js、audio.worklet.js）：每条流一个 AudioContext，Worklet 读共享内存里的环
 │   ├── lite/         精简 box：LiteBox（→ lite.js）、Worker 的服务（→ lite.worker.js）、目录挂载与符号链接、just-bash 补丁
 │   │                 禁：just-bash 出 Worker 一侧、不走 just-bash/browser；改它不经 just-bash-patch.ts
 │   ├── nodejs/       Node.js 运行时（子项目，有 AGENTS.md）：Node 的 lib 之下的绑定
 │   └── node/         Node 宿主：worker_threads 平台、直连网络、宿主目录、目的地策略、guard
 │                     禁：别处另写接入检查与服务器命令行的公共参数（guard.ts，网关、中继、示例共用）
 ├── userland/         自带用户态：toolbox.c（shell + 37 个命令，另有宿主命令的桩 hostcmd）、wali.h、产物 bin/
-├── examples/         agent-remote：服务器示例、多用户 MCP 边车 sidecar.ts
+├── examples/、bin/   agent-remote（服务器示例、多用户 MCP 边车 sidecar.ts）；h5box.mjs（在本机终端里进入 box）
 ├── tests/
 │   ├── unit/         纯逻辑单元测试
 │   ├── integration/  在 Node 里启动真实内核，跑 C 测试程序、shell 和第三方程序
@@ -97,7 +98,6 @@ h5box/
 ├── demo/             演示页：xterm 终端、进程面板、Files 栏、Portal 预览与分享、活动面板（审计）；apps/ 放第三方产物，禁入库
 ├── gateway/          Wisp 网关（子项目，有 AGENTS.md）：出站网络的服务器端。禁：wisp-js（LGPL）出这里
 ├── relay/            公网 Portal 中继（子项目，有 AGENTS.md）
-├── bin/              h5box.mjs：在本机终端里进入 box
 ├── LICENSES/         MIT.txt：链接进第三方程序的自有源文件可另按 MIT（`Apache-2.0 OR MIT`；wali_rt.c 是 MIT）
 └── docs/             现状、架构、各专题手册、截图
 ```
@@ -126,7 +126,7 @@ flowchart TB
     ext["外部存储驱动：Blob、OPFS、宿主目录、本地目录（目录句柄 + git 覆盖层）"]
     net["NetBackend：Wisp / Node 直连 / fetch 网络（tlsproxy 辅助进程 + HttpBridge）"]
     proc["进程 Worker ×N：ProcessRuntime + WALI 适配"]
-    prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]
+    prog["用户程序 .wasm（C、Rust；共享内存由内核创建并持有）"]; snd["声音 audio.js（按需）：/dev/dsp 的环 → AudioWorklet"]
     js["JS 可执行文件 Node.js（默认关闭）→ 原生库：TLS、Brotli、zstd、nghttp2、SQLite"]
     idb[("卷的存放处：嵌入方给，如 IndexedDB")]; rootfs[("rootfs.h5img：Range 按需下载，Cache API 缓存")]
     disp["显示 display.js（按需进内核 Worker）：Wayland 子集、窗口管理、剪贴板、截图、输入；显示 Worker 画、外壳画框、GPU Worker 画 GL"]
@@ -169,7 +169,8 @@ flowchart TB
 - `docs/volumes.md`：持久卷（`box.mount` 的 `volume`、目录挂载的 `localVolume`）：用法、存放接口、语义、格式、落盘、合并、数字、分步。
 - `docs/gui.md`：图形界面与 GLES、WebGPU 两条桥的调研：形态比较、三种浏览器的实验、线程与命令环、分期、暂定的取舍。
 - `docs/display.md`：显示：`box.display` 的用法、窗口管理、页面上的屏幕、外壳、剪贴板、键盘、指针锁与全屏、协议、安全、数字。
-- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；第一批已做（指针锁、全屏与键盘锁、frame 的 `allow`、存储保留）
+- `docs/browser-capabilities.md`：浏览器轻量能力的核实、实测与取舍；已做：指针锁、全屏与键盘锁、frame 的 `allow`、存储保留、声音
+- `docs/audio.md`：声音（只播放）：`box.audio` 的用法、`/dev/dsp` 与 ioctl 表、采样率与缓冲、手势、frame、数字、要人测、以后。
 - `docs/audit.md`：审计记录：事件与字段、归属（含 HTTPS）、汇总、note 的来源、远程读取的开关、检查点与回滚、开销。
 - `docs/lite.md`：精简 box：何时回退、能做与不能做、给模型的说明、跑在哪里、限制、体积、依赖与许可、以后。
 - `docs/userland.md`：GNU 用户态与按需程序：清单与许可、构建、登记表、与 Debian 的不同、测试。
@@ -243,7 +244,7 @@ flowchart TB
 - 11-22 04:40 用户决定（存储）：做 box 自己的持久卷（`docs/volumes.md`），不给逐文件挂载合批；存放处由嵌入方给；
   同一个卷的第二个 box 拒绝（`EBUSY`）、不给只读视图。
 - 11-22 07:11 用户决定（图形界面）：两条桥都做、重性能与体积，gui.md 七项取舍按建议；11-23 07:44 二期后先做浏览器能力
-  （指针锁全屏（已合入）→ 输入法与字体 → 声音只播放 → 拖入、常亮）再三期，08:20 起两批并行、声音提前。
+  （指针锁全屏、声音只播放（都已合入）→ 输入法与字体 → 拖入、常亮）再三期，08:20 起两批并行。
 - 11-17 18:00 用户决定（方向）：AI agent 跑在 box 外、把 box 当执行沙箱；手机端与真机 Safari 以后再测。
 - 11-17 用户决定：21:47 已发布的 C 程序（BusyBox、bash、git、curl 等）暂不在 w10 工具链上重编，libc 的修复随下次重编带上；
   22:02 “网关解密注入”暂不做，优先考虑不部署网关的场景；22:38 上游的问题统一不上报（文档里只记“已知的上游问题与绕法”）；
@@ -268,7 +269,7 @@ flowchart TB
   合计最多 16 个核、容器可同时跑（11-19 用户放宽；是 0-15 号线程，即 8 个物理核）；WSL 的文件缓存不还给 Windows，临时目录和大文件
   用完即删。一切在 `~/h5box-toolchain/` 和 Docker 里（名字以 `h5box-` 开头），不改动宿主。演示 `demo-w8/`（容器 `h5box-demo`，回环
   8080/8090/8091）；回归入口 `w11-regress/regress.sh <源码包> <sha256> [参数]`（缓存 `cache/`、结果 `results/`），
-  产物包 `w10/apps-g8.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
+  产物包 `w10/apps-g9-au1.tgz`（换包 `H5BOX_APPS=`）。DNS 是 fake-IP，网关带 `--allow-net`。几批共用时一次只跑一个吃 CPU 的：
   `regress.sh` 自己排队，别的起容器的命令包在 `w11-regress/with-lock.mjs` 里（`--list` 看队列）；队列里只放多核的编译与回归。
 - 踩坑：云端会话容器装不了 LLVM ≥ 21（真实工具链只在工作站）；4 核 15 GB，几批并行时本机只跑定向测试；会被平台重启（文件在、
   后台进程没了，被打断的子代理发消息即续上）。出网的 TLS 被代理重签：盒内连真实互联网用直连后端加 `allowPrivate`、信任 `/root/.ccr/ca-bundle.crt`。

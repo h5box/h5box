@@ -293,6 +293,8 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 - 预处理同前（ffmpeg 只加信号检查，三个 SDL 程序为 fork 过 Asyncify）。产物是在 6db64f9 之前、从与它相同的源码编出的。
 - 没有新的第三方组件，许可文件与 NOTICE 不用加东西：多编进来的都是 SDL3（Zlib）与 FFmpeg（LGPL）自己的源文件。GPL 版 FFmpeg 没有重编，
   发版时要的话照同样的开关重编。
+- 上面两批合起来的程序包是 `w10/apps-g9-au1.tgz`（101,040,118 字节，sha256
+  `99300fc43677bbb800138dbfa9411d7fc6dcdec9992c818324be49499ba73742`；= `apps-g9.tgz` 换上这四个文件，87 个文件逐个核对过），回归默认用它。
 
 ## 出附件：`tools/release/`
 

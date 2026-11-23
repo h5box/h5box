@@ -290,6 +290,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | e3ca918（不带程序包时 `77-volumes` 用到 BusyBox 的三步跳过并补上它们留给后面的状态；改了的步骤文件也在不带程序包的一道跑；按改动） | 1 | 3：48/0 | — | 14：13/0 | 21：13/0 | — | 5：10/0 | 38 | 无（前一轮 fb7f182 不带程序包的一道败 4 步：三步整个跳过后，后面几步拿不到前三步留下的 box） |
 | dd9e71b（frame 的 `allow` 选项：iframe 按嵌入方列出的能力开放指针锁、全屏等，不列时属性与以前相同；按改动） | 1 | 15：229/0 | 745：1144/0 | 660：403/0 | 649：388/0 | — | — | 826 | 无 |
 | 87678bd（浏览器能力第一批：指针锁（相对指针与指针约束两个协议）、全屏与键盘锁、`box.persistStorage()`、frame 的 `allow` 认出 undefined；程序包 `apps-g9.tgz`；按改动，等于门槛的全部。第一轮跑在 ad1410d 上：Chromium 410/1（`90-display-page` 的 frame 一步丢键，查清是测试的竞争并改掉）、Firefox 393/2（`56-lite` 的两步，见下面 Firefox 内容进程崩溃一条）；这里记的是改掉之后的一轮；合入的树只比它多文档） | 1 | 12：483/0 | 702：1146/0 | 667：411/0 | 639：395/0 | — | 1：3/0 | 777 | 无 |
+| cc584c6（声音，只播放：盒里的 `/dev/dsp` 到页面上的 AudioWorklet、`box.audio`，SDL3 与 FFmpeg 重编出声；拣到浏览器能力第一批之上；程序包换成 `apps-g9-au1.tgz`；full） | 1 | 37：829/0 | 910：1162/0 | 624：415/0 | 837：399/0 | 826：394/1（已知的 `12-worker-reuse` 600 个进程 ENOMEM） | 234：167/0 | 974 | 无（带声音服务的浏览器镜像另跑 `98-audio`：Firefox 7/0、WebKit 7/0，43 s） |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -411,6 +412,12 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `GPU_CALLS=write` 重记、看过 diff 再提交。
 - 不带程序包的一道：`77-volumes` 的三步用到 BusyBox 的 find、stat，没有 demo/apps 时却不跳过，从加这些步骤的 185f780（11-21）起就败；
   按改动的门槛原来不跑这一道，所以一直没被看到。已修：没有 busybox.wasm 时这三步跳过，并在原地补上它们留给后面的状态（8e411ac、e3ca918）；改了的步骤文件本身现在也在这一道跑。
+- 浏览器步骤 `98-audio`：回归的浏览器镜像里没有声音服务，Firefox 的 AudioContext 跑不起来，出声的核对带原因跳过（只核对“听不到时程序不卡”）；
+  Firefox、WebKit 真出声要另跑一轮带 PulseAudio 空设备的镜像（工作站上 `h5box-playwright:1.63-all-au1`，Dockerfile 在 `au1/pw-image/`）：
+  `regress.sh … --plan-file <只含 98-audio 的计划> --browser-image h5box-playwright:1.63-all-au1`，约 45 s。无头 Chromium 不管自动播放的开关都放，
+  Playwright 给 Firefox 的配置也让它总放：两家自己的规则看不出来（[audio.md](audio.md) 的“要人测”）；容器里 Firefox 的上下文约 2 s 才跑起来；
+  关掉的上下文的 AnalyserNode 留着最后的数据（步骤按新流的采样率认）。`tests/e2e/audio-bench.mjs` 是量数用的，不在回归里。集成测试
+  `ffmpeg -f oss` 一条要程序包里的 ffmpeg 带 oss 输出（`apps-g9-au1` 起），旧程序包下失败；`sdl3-demo --beep` 一步在旧程序包下带原因跳过。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
@@ -425,6 +432,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
 - 回归脚本自己的（没修）：`regress:docker` 每轮把各道的用时抄进缓存的 `times/`，按改动跑的一轮只跑了几个文件，抄进去的就只有这几个的
   用时；下一轮整套拿不到别的文件的用时，集成一道按字母序排，最长的 `wheels.test.ts` 排到最后（11-21 的 976782b 一轮集成 861 s，
   各文件用时之和反而比上一轮少）。再跑一轮整套就恢复。比较集成一道的用时前先看上一轮是不是整套。
+- 没查清（Chromium）：`45-python` 的 “C extension modules” 一步超时 1 次（超过 300 s；11-23，声音一批合入前在它自己的树上的一轮，本机复跑 1.66 s 过，
+  之后三轮整道都过）。
 - 没查清（WebKit，只作记录）：`45-python` 的线程一步在整套里败 1 次（11-21，字体缓存一批的 976782b）：输出里是 `parallel False`，
   即线程池里四个各睡 0.5 s 的任务合起来用了 1.5 s 以上（测试自己的时限）；机器负载高，同一步在别的轮次与另两种浏览器都过。
 - 没查清（WebKit，只作记录）：`73-ffmpeg-webcodecs` 的 VP8、VP9、H.264 720p 三步在整套里各超过 300 s 1 次（11-20，动态装载第 2 步的 0551e21，
