@@ -509,7 +509,7 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
 
 工作站的回归（按改动的门槛，程序包 apps-g11）：92ae78f、59b1657、247cef2 三轮 Node、Chromium、Firefox 全过；加了面板那一处之后的 b03478d 一轮
 只有 Chromium 的 `76-localdir`“node_modules 落在卷里”一步的 frame 模式败了一次（frame 的页面与内核 Worker 10 秒没有回音，探活把它停了；这一步不开显示）。
-这是这一批之前就有的问题：只跑 75–77 的对照里这一批之前的树同样出现（[testing.md](testing.md) 的已知偶发）。合入的树 b0f136d（含拖动结束的判断）
+这一批之前的代码同样出现（只跑 75–77 的对照，两边都用 apps-g11）；程序包这一层还没排除（[testing.md](testing.md) 的已知偶发）。合入的树 b0f136d（含拖动结束的判断）
 一轮全过：单元 369、集成 1175、Chromium 431、Firefox 414。WebKit 26.6 只跑显示的步骤（89–97 与两个 99）的记录轮：247cef2 上 57 过 2 败、38 跳过，
 败的两条都是这一步“造的 DataTransfer 的 `dropEffect`”（上表）；改成先试设一次、设不上就不核对之后，只跑这个步骤文件的一轮 Firefox、WebKit 各 12 过
 0 败，b03478d 上的记录轮 60 过 0 败、38 跳过；b0f136d 上只跑 90、91 与两个 99 的记录轮 28 过 1 败（`91-display-shell` 的 frame 一步页面 30 s 没 load）。

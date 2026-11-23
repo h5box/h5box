@@ -494,13 +494,16 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   那一批没碰卷），同一页余下的 6 步跟着失败。这一片之前跑过 `55-frame` 里故意让 frame 的进程崩掉的一步，宿主内核日志里这一轮只有
   那一次崩溃（int3）。没能复现：单跑 `77-volumes` 2 遍、与 `55-frame` 同一页在两棵树上各 1 遍、整道 3 遍都过，合并后的门槛
   （9f243dd）也过。再出现时留下浏览器的崩溃转储与那一页的控制台输出，再定是浏览器的还是我们的。
-- 没查清（Chromium，产品里的）：`76-localdir` 的 “node_modules kept in a volume (localVolume)” 一步，frame 模式下 `npm ci` 写进卷之后的
-  `h5box.sync()` 不返回，10 s 后探活以 “neither its page nor the box's worker has answered” 停掉 box（这次提交没落盘）。box 在跨源 frame 里，
+- 没查清（Chromium）：`76-localdir` 的 “node_modules kept in a volume (localVolume)” 一步，frame 模式下 `npm ci` 写进卷之后的
+  `h5box.sync()` 不返回，10 s 后探活以 “neither its page nor the box's worker has answered” 停掉 box。box 在跨源 frame 里，
   目录句柄与卷的存放处（`indexedDbVolumeStore`）都在嵌入方的页面上；过的时候 frame 里这次 `sync()` 342–387 ms。首见于 11-23 拖入那一批合入前的
   b03478d 门槛；之后只跑 75–77 的 Chromium 计划（3 分片，每轮约 1 分钟）：那一批的树 13 轮 1 次，那一批之前的树（79f6050，代码同 main 的 22bb4df）
-  15 轮 1 次，所以不是那一批带来的；此前 39 次跑到这一步都过。同一分片后面的步骤（含 frame 模式的）照常过，宿主内核日志里没有新的崩溃：
-  活着却不答，不是崩溃（内核日志会滚掉旧行，只能看最近的几条）。再出现时要留下：停掉之前 frame 的文档还答不答 `evaluate`、浏览器的 stderr、
-  frame 页面与内核 Worker 各自最后一次回音的时刻与当时在等的存放处操作。
+  15 轮 1 次，所以不是那一批的代码带来的。但 3 次都在用程序包 `apps-g11` 的轮次里（这样的 25 轮，含那一批自己此前的三轮门槛），
+  用别的程序包的 44 轮（含同时段交替跑的 8 轮 `apps-g10b`）一次没有；`apps-g11` 只换了这一步用不到的 `sdl3-demo.wasm`，程序包这一层还没排除。
+  同一分片后面的步骤（含 frame 模式的）照常过；宿主内核日志里看不到这几次有新的崩溃记录（int3、segfault；它的时间戳对不上真实时间，
+  只能按先后与条数判断），frame 是活着不答还是被浏览器收掉，这次提交落没落盘，都没有查；是不是只在容器里的无头 Chromium 上，也没有查。
+  再出现时要留下：停掉之前 frame 的文档还答不答 `evaluate`、浏览器的 stderr、frame 页面与内核 Worker 各自最后一次回音的时刻与当时在等的
+  存放处操作、存放处里卷的清单。
 - 没查清（Chromium）：浏览器整个退出 1 次（11-23，上一条的对照里 79f6050 的一轮）：`76-localdir` 的 “npm ci with node_modules in the box,
   against on the directory” 一步 `Target page, context or browser has been closed`，同一分片后面 4 步跟着败；宿主内核日志里是浏览器进程
   `Chrome_IOThread` 的 `trap int3`（`55-frame` 故意崩掉的是 frame 的进程，记作 `Chrome_ChildIOT`；那一轮没跑 `55-frame`）。只这 1 次。
