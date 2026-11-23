@@ -1,11 +1,13 @@
 // wgpu, the Rust library, on a page (docs/webgpu.md "Rust"): wgpu-rs-triangle, a program on wgpu's public API and
 // winit's Wayland backend, draws an orange triangle over a blue background in a window, on an image of the step's own
 // (mkrootfs names it; no other image has it). Its gles backend goes through h5box's EGL and OpenGL ES to WebGL 2 in the
-// GPU worker, which Chromium's and Firefox's workers have: the triangle on the page and in box.display.screenshot(), the
+// GPU worker, which Chromium's and Firefox's workers have (headless Firefox on an X display of the step's own, as
+// 95-display-gl.mjs): the triangle on the page and in box.display.screenshot(), the
 // last frame read back, the GPU worker gone when it exits; then the numbers (start to the first frame, each frame's CPU
 // in the process and in the GPU worker, the program's size; in Chromium, in a Chromium of the step's own with the WebGPU
 // switches, in turn with wgpu-triangle, the same triangle in C on libwebgpu). WebKit's workers have no WebGL: there the
 // program gets EGL's failure and exits 3 (checked), the rest is skipped saying so.
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -56,6 +58,17 @@ async function setup(image) {
       return (Number(f[11]) + Number(f[12])) * 10;
     },
   };
+}
+
+/** A Firefox on an X server of the step's own (Xvfb), if the machine has one: headless, it has WebGL only so (95-display-gl.mjs). */
+async function firefoxWithDisplay() {
+  const xvfb = ['/usr/bin/Xvfb', '/usr/local/bin/Xvfb'].find((f) => fs.existsSync(f));
+  if (!xvfb) return null;
+  const display = `:${90 + Math.floor(Math.random() * 400)}`;
+  const server = spawn(xvfb, [display, '-screen', '0', '1280x1024x24', '-nolisten', 'tcp'], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 1000));
+  const browser = await createRequire(import.meta.url)('playwright').firefox.launch({ env: { ...process.env, DISPLAY: display } });
+  return { browser, close: async () => (await browser.close(), server.kill()) };
 }
 
 /** Chromium's switches for a WebGPU adapter without a GPU (99-display-webgpu.mjs): the step's own browser only. */
@@ -125,9 +138,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       },
       [w, h],
     );
-  /** Whether workers on the run's pages have WebGL 2 (WebKit's have none). */
-  const webgl = async () =>
-    (await open()).evaluate(
+  /** Whether workers on `browser`'s pages have WebGL 2 (WebKit's have none). */
+  const webgl = async (browser) =>
+    (await open(browser)).evaluate(
       () =>
         new Promise((resolve) => {
           const src = "postMessage(!!new OffscreenCanvas(1, 1).getContext('webgl2'))";
@@ -138,8 +151,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     );
 
   let own = null;
+  let display = null;
   try {
-    if (!(await webgl())) {
+    // Playwright's headless Firefox has WebGL only with an X display (as 95-display-gl.mjs).
+    let gl = page.context().browser();
+    if (!(await webgl(gl)) && browserName === 'firefox' && (display = await firefoxWithDisplay())) gl = display.browser;
+    if (!(await webgl(gl))) {
       await step(`wgpu's gles backend where workers have no WebGL 2 (${browserName}): EGL fails, the program says there is no adapter and exits 3`, async () => {
         const p = await open();
         await start(p);
@@ -153,7 +170,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
 
     await step('wgpu, gles backend: the triangle on the page and in screenshot(), the last frame read back, the GPU worker gone at exit', async () => {
-      const p = await open();
+      const p = await open(gl);
       await start(p);
       const worker = p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
       worker.catch(() => {});
@@ -192,7 +209,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const got = Object.fromEntries(progs.map((n) => [n, []]));
       for (const round of [0, 1]) {
         for (const prog of round ? [...progs].reverse() : progs) {
-          const p = await open(own ?? undefined);
+          const p = await open(own ?? gl);
           const worker = p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
           worker.catch(() => {});
           await start(p);
@@ -225,6 +242,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   } finally {
     for (const c of opened) await c.close();
     await own?.close();
+    await display?.close();
     await pages.close();
     fs.rmSync(path.join(root, IMAGE), { force: true });
   }
