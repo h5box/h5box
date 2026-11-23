@@ -4,7 +4,8 @@
 > libwayland-client、SDL3、foot 与 LVGL 的示例，第 4 步做了子表面、光标、弹出窗口与分数缩放（与原方案不同的地方见“第 2 步”
 > “第 3 步”“第 4 步之一”“一期收尾与上文不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”；二期第 1 步（GLES → WebGL 的最小通路：GPU Worker、命令环、EGL）已做，见下面的
-> “二期第 1 步”；第 2 步（ES 3.0 补齐、执行端提速、raylib 与 Dear ImGui）已做，见“二期第 2 步”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> “二期第 1 步”；第 2 步（ES 3.0 补齐、执行端提速、raylib 与 Dear ImGui）已做，见“二期第 2 步”。二期之后先做浏览器能力（用户 11-23 定），
+> 第一批（指针锁、全屏与键盘锁，frame 由嵌入方用 `allow` 开）已做，见 [display.md](display.md)“指针锁、全屏与键盘锁”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -613,7 +614,7 @@ Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展
 | 输入法 | 窗口获得焦点时在光标处放一个隐藏的 `<textarea>`（xterm.js 的办法），收 `composition*` 事件，经 `zwp_text_input_v3` 给客户（GTK、Qt、SDL3、winit 支持）；不支持它的程序只收得到按键 | 候选框位置要客户报（`set_cursor_rectangle`）；EditContext 只有 Chrome 121+ 有，暂不用 |
 | 剪贴板 | 页面 → 盒：在 `paste` 事件里同步读 `clipboardData`（不要权限），作为 `wl_data_offer` 给焦点客户；盒 → 页面：复制的按键在页面里是用户手势，显示 Worker 从客户的管道读到文本后 `navigator.clipboard.writeText` | Firefox、Safari 只认手势内的写；读剪贴板的 API 要权限或弹提示；跨源的 frame 要 `allow="clipboard-read; clipboard-write"` |
 | 高分屏与缩放 | canvas 的像素尺寸 = CSS 尺寸 × `devicePixelRatio`；整数倍走 `wl_output.scale`，分数走 `wp_fractional_scale_v1` + `wp_viewporter`；监听 DPR 变化（缩放、换屏）重发 configure | `devicePixelContentBoxSize` Safari 没有，那里按 DPR 取整，可能差一像素 |
-| 键鼠与触摸 | `KeyboardEvent.code` → evdev 键码 → `wl_keyboard.key`，键表是预先生成的 xkb 文本（每种布局约几十 KB，默认 us）；Pointer Events → `wl_pointer`/`wl_touch`；拖动用指针捕获；游戏要相对移动时 `requestPointerLock`（要用户手势）；光标形状直接映射 CSS `cursor`（`cursor-shape-v1` 的名字就是 CSS 的） | 用户的物理布局只有 Chrome 能读（`navigator.keyboard.getLayoutMap`），其余让用户选 |
+| 键鼠与触摸 | `KeyboardEvent.code` → evdev 键码 → `wl_keyboard.key`，键表是预先生成的 xkb 文本（每种布局约几十 KB，默认 us）；Pointer Events → `wl_pointer`/`wl_touch`；拖动用指针捕获；游戏要相对移动时 `requestPointerLock`（要用户手势；已做，经 `zwp_pointer_constraints_v1`，见 display.md）；光标形状直接映射 CSS `cursor`（`cursor-shape-v1` 的名字就是 CSS 的） | 用户的物理布局只有 Chrome 能读（`navigator.keyboard.getLayoutMap`），其余让用户选 |
 | 无障碍 | 外壳（DOM）自带；canvas 里的应用对读屏器不可见。Linux 应用的无障碍走 AT-SPI（D-Bus），桥到 DOM（像 Qt 的“影子元素”）工作量大，放四期，与“给 agent 的界面树”一起做 | 在那之前 GUI 程序对读屏器是黑盒 |
 | 窗口大小变化 | 外壳改窗口框 → `xdg_toplevel.configure` → 客户按新尺寸提交；GL 表面 `wl_egl_window_resize` 改 OffscreenCanvas 宽高（清空绘图缓冲） | 客户画好前显示旧帧拉伸或留边，与原生合成器一样 |
 | 截图与 agent 的操作 | 像素都在 box 手里，不像 Portal 截图那样重画 DOM：显示 Worker 按层叠把各窗口的最后一帧画进一块 OffscreenCanvas 出 PNG（GL 表面在交换时留一份 ImageBitmap，或建上下文时开 `preserveDrawingBuffer`）；`box.display.windows()` 给标题、`app_id`、位置；`box.display.input([...])` 从显示 Worker 注入事件，与真实输入同路，不要焦点与权限 | GL 表面留帧每帧多一次 GPU 拷贝，只在有人要截图时开 |

@@ -1143,7 +1143,11 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
   libGLESv2，`raylib/glfw-modules.c` 代替 `posix_module.c`，给出链进来的函数表（EGL 与 GLES 的经 `eglGetProcAddress`）；libdecor 不在，
   GLFW 就请合成器画框（xdg-decoration）。
 - raylib 不带音频、3D 模型、文件格式（示例不读文件，字体是 raylib 自己的）、压缩、截屏与 GIF：链进来的 `src/external` 只有 GLFW、
-  stb_image_resize2 与 rprand。示例是 `raylib/raylib-demo.c`。
+  stb_image_resize2 与 rprand。示例是 `raylib/raylib-demo.c`：按 L 是 `DisableCursor()`/`EnableCursor()`（GLFW 的 Wayland 后端用
+  `zwp_pointer_constraints_v1` 锁指针、`zwp_relative_pointer_v1` 读相对移动，它的 `deps/wayland/` 本来就带这两个协议文件），F 是
+  `ToggleFullscreen()`（`xdg_toplevel.set_fullscreen`），`--lock` 一开始就禁用光标（浏览器能力第一批，[display.md](display.md)“指针锁、全屏与键盘锁”）。
+  只改了示例时只重编它：在工作站上 `build-wayland.sh`、`build-gles.sh`、`build-raylib.sh` 连着跑（前两个只为装好根里的库，它们的程序不用），
+  16 个线程共约 50 秒。
 - **Dear ImGui 的示例原样编**：`-DIMGUI_IMPL_OPENGL_ES3`（GLSL `#version 300 es`、`GLES3/gl3.h`，不要加载器），链 `build-gles.sh` 的
   `libSDL3.a`；与 sdl3-gl-demo 一样经 Asyncify。
 - 链接都加 `-Wl,--fatal-warnings`，客户的 EGL 用 `pkg-config --cflags egl`（同“OpenGL ES”）。
@@ -1152,7 +1156,7 @@ libEGL、libGLESv2 与 Wayland 的库，用它的 wayland-scanner；imgui 链它
 
 | | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
 | --- | --: | --: | --: | --- |
-| `raylib-demo.wasm` | 870,957 | 814,396 | 274,064 | `60b6c2d5…e452b679` |
+| `raylib-demo.wasm` | 872,241 | 815,375 | 269,594 | `3725a8df…4ead4dfc` |
 | `imgui-demo.wasm` | 2,709,749 | 3,548,628 | 1,154,691 | `7d2a629a…44d1c1a9` |
 
 ## GNU 用户态与常用工具

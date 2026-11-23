@@ -1,6 +1,7 @@
 # 浏览器的轻量能力：核实与取舍
 
-> 状态：调研，没写代码（2026-11-22）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
+> 状态：调研（2026-11-22）；第一批已做（2026-11-23）：G 的指针锁与全屏、F 的全屏键盘锁、B 的 `box.persistStorage()`、frame 的
+> `FrameOptions.allow`（见各节与 [display.md](display.md)“指针锁、全屏与键盘锁”）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
 > 这里是逐条对照代码、一手来源与实测之后的结论。“核实”指看过来源或跑出了数，“推断”指没验证的判断，“未核实”指查不到或测不了。
 > 版本基准：当前稳定版 Chrome 158、Firefox 160、Safari 27.2（MDN browser-compat-data 8.1.10，2026-11-19；下称 BCD）。
 > 实测用的是 Playwright 1.63 带的 Chromium 153（无头时是 headless shell，不是完整浏览器）、Firefox 155、Linux 的 WebKit 26.6，
@@ -8,18 +9,19 @@
 
 ## 总表
 
-“覆盖”写 BCD 的桌面起始版本（C Chrome、F Firefox、S Safari），“—”是不支持。“frame”指 `boot({ frame })` 的 iframe，现在只有
-`sandbox="allow-scripts allow-same-origin"`、`allow="cross-origin-isolated"`（`src/api/frame.ts`）。
+“覆盖”写 BCD 的桌面起始版本（C Chrome、F Firefox、S Safari），“—”是不支持。“frame”指 `boot({ frame })` 的 iframe，默认只有
+`sandbox="allow-scripts allow-same-origin"`、`allow="cross-origin-isolated"`（`src/api/frame.ts`）；嵌入方用 `FrameOptions.allow` 加
+`pointer-lock`（进 sandbox）、`fullscreen`、`screen-wake-lock`、`autoplay`、`clipboard-write`（进 allow），2026-11-23 起。
 
 | 项 | 结论 | 一句理由 | 覆盖 | 权限、frame 要的 | 改哪里 | 量级 |
 | --- | --- | --- | --- | --- | --- | --- |
 | A 编译缓存 | 观望 | Chromium 编译阶段只占 42–62 ms；这里的无头环境连普通 fetch 也写不出代码缓存，命中后的耗时没量到；每个程序多占 19.8 MiB | C 据外部报告有，无头里没复现；F、WebKit 的 Cache Storage 路径实测无 | 无 | `kernel/loader.ts` 的 `compileImage` | 1–2 KB（推断） |
-| B 存储授权 | 小：只补说明 | OPFS 挂载的 `statfs` 早已用 `estimate()`；卷的存放处在嵌入方的源上，`persist()` 该由那个源调 | `persist`/`estimate` 三家 | F 弹窗；C、S 不弹 | 文档；可选 frame 源上的 `persist` | 0–0.3 KB |
+| B 存储授权 | 已做：`box.persistStorage()` | OPFS 挂载的 `statfs` 早已用 `estimate()`；`persist()` 在 box 的存储所在的文档里调（frame 模式在 frame 里），卷的由嵌入方在自己页面上调 | `persist`/`estimate` 三家 | F 弹窗；C、S 不弹 | `api/link.ts`、`frame/frame.ts` | `h5box.js` +0.8 KB（gzip 0.2） |
 | C 后台标签页 | 已有 | 卷早就 1 秒 / 5 秒落盘，转后台与 `pagehide` 立即落盘 | `freeze`、`wasDiscarded` 只有 C | 无 | — | 0 |
 | D 输入法 | 做（四期） | gui.md 已定隐藏 textarea 路线，三家可用；EditContext 只有 C | EditContext：C121 | 无 | 页面一侧 `display/page.ts`，合成器加 `text-input-v3` | 4–6 KB（推断） |
 | E 本机字体 | 不做 | 只有桌面 Chromium，要弹窗，指纹面大 | C103 | `allow="local-fonts"` | — | — |
-| F 键盘 | 全屏键盘锁随 G 做；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts`、键表 | <0.5 KB |
-| G 指针锁、全屏、手柄 | 指针锁与全屏做；手柄后做 | 三家桌面都有；frame 要加两处属性 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow-pointer-lock`、`allow="fullscreen"` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 2–3 KB（推断） |
+| F 键盘 | 全屏键盘锁已做（随 G）；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts` | 含在 G 里 |
+| G 指针锁、全屏、手柄 | 指针锁与全屏已做；手柄后做 | 三家桌面都有；frame 由嵌入方用 `allow` 开 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow: ['pointer-lock', 'fullscreen']` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 按需的 `display.js` +4.4 KB、`screen.js` +2.9 KB（gzip 1.2、0.9） |
 | H 拖放与剪贴板 | 拖入与图片粘贴做；拖出不做 | `drop` 与 `paste` 事件不要权限（图片走 `paste` 是推断）；拖出没有跨浏览器的路 | `webkitGetAsEntry` 三家；`ClipboardItem` C76 F127 S13.1 | 写图片进系统剪贴板在 frame 要 `clipboard-write` | 合成器拖放、只读 Blob 挂载 | 3–5 KB（推断） |
 | I 声音 | 做：先播放 | AudioWorklet 收共享内存三家实测都行；SDL3、FFmpeg 的 OSS 后端认 Linux 的头文件（我们 sysroot 里有没有未核实） | AudioWorklet C66 F76 S14.1 | 要手势；隐藏的 frame 起不了声 | 内核 `/dev/dsp`、页面 Worklet；SDL3、FFmpeg 重编 | 3–5 KB（推断） |
 | J 小件 | 常亮做（随显示）；通知观望；画中画不做 | 常亮走 Wayland 的 idle-inhibit，盒里程序本来就会用 | Wake Lock C84 F126 S16.4 | frame：`screen-wake-lock` | 合成器一个协议 | <0.5 KB |
@@ -34,10 +36,9 @@
 
 要用户定的事：
 
-1. G、F、I、J：frame 的 iframe 要不要默认加 `allow-pointer-lock` 与 `allow="fullscreen"`（以及 `screen-wake-lock`、声音要的
-   `autoplay`）。display.md 把“没有指针锁与全屏”写成了 frame 的安全性质；另一种做法是交给嵌入方用选项打开。
+1. （已定，11-23）G、F、I、J：frame 的这些权限默认不开，由嵌入方用 `FrameOptions.allow` 打开（已做）。
 2. I：先只做播放（不弹麦克风）可以吗；接受重编 SDL3（开 AUDIO、OSS）与 FFmpeg（开 OSS 输出）进程序包吗。
-3. B：要不要给一个在 frame 源上调 `persist()` 的接口（卷的存放处在嵌入方的源上，那边由嵌入方自己调）。
+3. （已定，11-23）B：加 `box.persistStorage()`（已做）。
 4. D：输入法要不要从四期提前。
 5. A：值不值得安排一次有界面的 Chrome 上的人测；不安排就一直观望。
 
@@ -63,6 +64,7 @@
 | 点击后写 PNG 进剪贴板：顶层 / frame | 拒（无头没授权）/ 权限策略拦 | 成 / 没测成 | 成 / 成 |
 | Wake Lock：顶层 / frame | 拒（无头没授权）/ 权限策略拦 | 成 / 没测成 | 成 / 权限策略拦 |
 | `navigator.serial`：页面 / 专用 Worker | 有 / 有 | 有 / 有 | 无 |
+| `storage.persist()`（11-23）：顶层 / frame | false / false | 3 秒没有答复（弹窗）/ false | false / false |
 | `documentPictureInPicture`、`requestMIDIAccess` | 有 | 有 | 无 |
 | `freeze` 事件、`wasDiscarded`、Storage Buckets | 有 | 无 | 无 |
 | `MediaStreamTrackProcessor`：页面 / 专用 Worker | 有 / 无 | 无 | 无 |
@@ -102,7 +104,7 @@ frame 一栏没测成，原因没查。
 - 要再判断：在有界面的 Chrome 上先用普通 `fetch` 确认 `Code Cache/wasm` 会长，再测 Cache Storage 这条路与上表的负载（见“要人测的”）。
   真要做时缓存键用镜像块已有的 SHA-256 而不是现算，只缓存钉了摘要的镜像里的程序。
 
-## B. 存储配额与持久授权（只补说明）
+## B. 存储配额与持久授权（已做：`box.persistStorage()`）
 
 - 核实（MDN 配额页，2026-11-22）：Chromium 每源 60% 磁盘、全局 80%；Firefox 尽力模式 10%（站点组 10 GiB），持久后 50%（上限
   8 TiB）；WebKit 浏览器 60%、全局 80%，跨源 frame 约为父页面的 1/10；Safari 七天没有交互的源，脚本写的数据会被清。`persist()`
@@ -111,8 +113,11 @@ frame 一栏没测成，原因没查。
   `size`（默认 4 GiB），不该换成源的配额；全仓库没有调 `persist()`。
 - 外部报告漏了的（核实）：卷的存放处由嵌入方给，IndexedDB 在嵌入方页面的源上；frame 模式下 OPFS 挂载与镜像缓存在 frame 的源上。
   所以 `persist()` 要分两处调：卷的由嵌入方在自己页面上调（不必经 h5box），frame 源上的只有 frame 文档能调。
-- 怎么接：文档写明上面这条；要不要给 `box.persistStorage()`（在 frame 文档里调、返回结果）由用户定（Firefox 在跨源 frame 里调
-  `persist()` 弹不弹窗未核实）。
+- 做了（2026-11-23）：`box.persistStorage(): Promise<boolean>` 在 box 的存储所在的文档里调 `navigator.storage.persist()`，返回浏览器的答复：
+  页面模式在页面上，frame 模式经控制端口由 frame 文档调（不设时限：Firefox 先问用户）；精简 box 同一套；Node 下为 true（宿主的文件与
+  内存没有谁会清）；没有 `navigator.storage`（不是安全上下文）时 `EOPNOTSUPP`。卷的存放处仍由嵌入方在自己页面上调。实测（无头，浏览器步骤
+  `97-display-lock.mjs` 与原型）：Chromium 顶层与跨源 frame 都答 false（无头没有使用记录），WebKit 也是 false，Firefox 顶层一直没有答复
+  （弹窗，Playwright 不答），跨源 frame 里当即答 false（不弹窗；Playwright 够不着那个文档，没核对它的 `persisted()`）。
 - 实测配额（无头的数，只看比例）：WebKit 顶层 0.98 GiB、跨源 frame 0.10 GiB，正是上面的 1/10；所以 frame 模式在 Safari 上 OPFS 与镜像
   缓存只有顶层的 1/10。status.md 里“WebKit 的 OPFS 配额约 1000 MB”与这次顶层量到的 0.98 GiB 一致。
 
@@ -142,24 +147,29 @@ frame 一栏没测成，原因没查。
 - 核实：`queryLocalFonts()` 只有桌面 Chromium 103+（BCD；实测 C 有，F、WebKit 没有），要用户手势与弹窗，跨源 frame 要 `local-fonts`。
   继续用按需下载的字体层。
 
-## F. 键盘（全屏键盘锁随 G 做；布局识别观望）
+## F. 键盘（全屏键盘锁已做，随 G；布局识别观望）
 
 - 外部报告有误（核实）：它说 Firefox 不支持键盘锁。Firefox 151 起 `requestFullscreen({ keyboardLock: 'browser' })` 可用（发布说明；
   实测 F155 读取了这个选项），Safari 26.4 起也有（WebKit 博客：Esc 要按住 1.5 秒才退出；Linux 的 WebKit 26.6 不读，实测）；
   Chromium 没有这个选项（实测 C153 不读），用 `navigator.keyboard.lock()`，规范规定只能在顶层调用，否则 `InvalidStateError`（WICG 草案 §2.2.1）。
-- 怎么接：程序请求全屏（`xdg_toplevel.set_fullscreen`）且有手势时，页面全屏并加键盘锁（C 用 `lock()`，F、S 用选项），Ctrl+W、Esc
-  这类就能送进盒里。frame 里 `lock()` 不行；选项在 iframe 里行不行未核实。
+- 做了（2026-11-23，display.md“指针锁、全屏与键盘锁”）：程序请求全屏（`xdg_toplevel.set_fullscreen`）且有手势时，页面全屏并加键盘锁
+  （C 用 `lock()`，F、S 用选项），退出全屏时解除。frame 里 `lock()` 不行（实测 `InvalidStateError`，记日志）；选项在 iframe 里行不行仍未核实
+  （Playwright 的 Firefox 不往跨源 iframe 送输入）。键盘锁下 Ctrl+W、Esc 是否进盒，无头的浏览器测不了，要人测。
 - 布局识别：`getLayoutMap()` 只有 Chromium（BCD；实测 C 有，F、WebKit 没有）；键表现在只有 US（display.md）。先加别的键表并让人选，再说识别。
 
-## G. 指针锁、全屏、手柄（前两项做，手柄后做）
+## G. 指针锁、全屏、手柄（前两项已做，手柄后做）
 
 - 核实：指针锁三家桌面都有；`unadjustedMovement` C88、F152、S18.4（BCD，外部报告说 Safari 没有，不对），但 BCD 注明 Chromium 在
   Linux 上不支持，实测三家在 Linux 的无头里都以 `NotSupportedError` 拒绝（只有 Chromium 有 BCD 的 Linux 注记，另两家可能出自
   无头），所以要先试带选项、失败再不带。全屏 C71、F64、S16.4（iPhone 没有）。
 - frame（核实，Chromium 与 WebKit 实测）：现在的属性下全屏被权限策略拦、指针锁被沙箱拦（display.md 也写了“没有指针锁与全屏”）；加
   `allow-pointer-lock` 与 `allow="fullscreen"` 后都成功。Firefox 的 frame 没测成（见实测）。
-- 怎么接：合成器加 `zwp_relative_pointer_manager_v1` 与 `zwp_pointer_constraints_v1`（SDL3 会找，display.md），页面在点击时锁指针、
-  把 `movementX/Y` 送成相对移动；全屏见 F。
+- 做了（2026-11-23，display.md“指针锁、全屏与键盘锁”）：合成器通告 `zwp_relative_pointer_manager_v1` 与 `zwp_pointer_constraints_v1`
+  （lock 做全；confine 如实不支持：浏览器限不住真指针），页面在人按下的手势里锁指针（先带 `unadjustedMovement`，失败再不带），把
+  `movementX/Y` 送成相对移动，锁上与放开都告诉客户；frame 里由嵌入方用 `allow` 开，没开时客户拿不到锁、日志说怎么开。raylib（GLFW）的
+  `DisableCursor()` 不改就用上。实测补充（2026-11-23 的原型 `g9/proto-1.log` 与浏览器步骤）：三家的 `requestPointerLock()` 都返回 promise，
+  不加速的那次失败时也发 `pointerlockerror`；Chromium 刚放开后约一秒里再要被拒（`NotAllowedError`）；Playwright 的 WebKit 这一回在顶层也
+  锁不住（`WrongDocumentError`：窗口没有焦点），与 11-22 的“成”不同，原因没查；无头里 Esc 不放开锁，锁着时真鼠标报的移动量不是鼠标的。
 - 手柄：内核还没有 `/dev/input/event*`，我们的 SDL3 关了 JOYSTICK（`build-wayland.sh`），SDL 的 evdev 要的 ioctl 比外部报告列的多；
   Firefox 没有震动。等有人要再做。Chromium 的 frame 默认就允许 `gamepad`（实测的 `featurePolicy`）。
 
@@ -242,7 +252,7 @@ frame 一栏没测成，原因没查。
 | --- | --- |
 | C 后台 | 三家桌面版开演示页、挂卷，切到别的标签页 10 分钟：看内核日志的时间戳断档、切回后 `volumeStatus()`；Chrome 开省电模式再测一次冻结 |
 | D 输入法 | 三家各用中文拼音、日文、韩文输入法在 foot 里打字（foot 要开输入法重编）：候选框跟不跟光标、Enter 确认时多不多一个回车 |
-| F、G | 三家桌面版：点“全屏”后按 Esc、Ctrl+W 看是否进盒；SDL 程序锁指针后看相对移动；Linux 之外的系统看 `unadjustedMovement` |
+| F、G | 三家桌面版，`raylib-demo`（程序包 apps-g9）：按 F 进全屏后按 Esc、Ctrl+W 看是否进程序（键盘锁）、按住 Esc 是否退出；按 L 后点一下锁住，用真鼠标看球跟着动（相对移动）、Esc 放开；Linux 之外的系统看 `unadjustedMovement` 是否当场成；frame 开了 `allow` 时 Firefox、Safari 的键盘锁 |
 | H | 从桌面拖文件与文件夹进窗口；在三家粘贴截图 |
 | I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |
 | A | 有界面的 Chrome：先确认普通 `fetch` 的 wasm 会写进 `Code Cache/wasm`；再用上文的原型比重开后第一次 `python3 -c pass` |

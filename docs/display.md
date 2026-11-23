@@ -12,7 +12,9 @@
 > `wp_viewporter`，缩放取 1–4 之间的 120 分之几，页面上逐设备像素）、**LVGL** 的小部件演示，见“弹出窗口”“分数缩放”“LVGL：小部件演示”。
 > 二期第 1 步：**OpenGL ES 的窗口**，EGL 的窗口表面由进程的 GPU Worker 直接画在页面的 canvas 上（自己的协议 `h5box_gpu_v1`），见
 > “OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 1 步”。二期第 2 步：OpenGL ES 3.0 补齐，**raylib** 与 **Dear ImGui** 的示例窗口在页面上
-> 能用，见“OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 2 步”。
+> 能用，见“OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 2 步”。浏览器能力第一批（2026-11-23）：**指针锁**（`zwp_relative_pointer_v1`、
+> `zwp_pointer_constraints_v1`，页面上是浏览器的指针锁）、**全屏与键盘锁**（程序的全屏带页面进浏览器的全屏），frame 模式下由嵌入方用
+> `FrameOptions.allow` 打开，见“指针锁、全屏与键盘锁”；`box.persistStorage()` 见 [architecture.md](architecture.md)“隔离的源”。
 
 ## 用法
 
@@ -269,7 +271,7 @@ commit 不上传。
   容器也照常送到按下的那个窗口（合成器的隐式抓取）；按下时元素取得焦点（`tabIndex = 0`），点中窗口照常给它键盘焦点。按钮：左、中、右、
   后退、前进，按着一个再按另一个（`pointermove` 带的 chord）也认。位置没变不重发 `pointer`。窗口框在屏幕元素里，框上的事件同样送到
   合成器（它按框的命中处理）；外壳的按钮自己处理按下，合成器听不到。没有按钮按着时指针离开屏幕元素（出了容器，或到了外壳的面板上），
-  告诉合成器指针走了（客户收到 `leave`）。
+  告诉合成器指针走了（客户收到 `leave`）。程序锁了指针时，浏览器的指针锁在屏幕元素上，送的是 `movementX/Y`（见“指针锁、全屏与键盘锁”）。
 - 滚轮：`preventDefault`（不滚页面）；按 `deltaMode` 折成格：像素 100 一格（Chromium 一格的量）、行 3 一格（Firefox）、页 1 一格，不满一格
   的攒着。触摸板的小量因此攒满一格才发，没有平滑滚动（以后用 `axis_source(finger)` 与不带 `axis_discrete` 的 `axis`）。
 - 键盘：`KeyboardEvent.code` 在键表里（keys.ts）的 `keydown`、`keyup` 才发，`repeat` 的不发（重复由客户做），输入法组字中
@@ -277,7 +279,7 @@ commit 不上传。
   Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
   Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
   Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
-  全屏时的键盘锁（Chromium 的 `navigator.keyboard.lock()`，Firefox 151、Safari 26.4 起的 `requestFullscreen({ keyboardLock })`，见 [browser-capabilities.md](browser-capabilities.md) 的 F）能拿到一部分，没做。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert）
+  程序要全屏、页面随之进了浏览器的全屏时加键盘锁，能拿到其中一部分（见“指针锁、全屏与键盘锁”）。开着剪贴板时粘贴的键（Ctrl+V、Cmd+V，带不带 Shift，Shift+Insert）
   不 `preventDefault`，按下先留着，等浏览器随之发的 `paste` 交了文本再送（见“剪贴板”）。焦点在外壳的按钮上时，键归按钮（Enter、空格
   按下它），不送到程序。
 - 右键的 `contextmenu` 被拦下（右键给程序）。
@@ -294,8 +296,8 @@ commit 不上传。
   给 `frame: { url, parent }`，`parent` 是容器或它里面的元素）才能 `attach`，否则 `EOPNOTSUPP`，消息里说怎么办。
 - canvas 只在 frame 的文档里建（Firefox 不让 OffscreenCanvas、ImageBitmap 跨源进出隔离的文档，gui.md），画面不出 frame。
 - 外壳也在 frame 的文档里（`shell.js` 从 frame 的源上取，`script-src 'self'`），frame 的 iframe 铺满容器，面板在它底部。
-- 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，没有指针锁与全屏）与 `allow`（只有
-  `cross-origin-isolated`，没有剪贴板等权限）不变（剪贴板不靠权限，见“剪贴板”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
+- 安全：iframe 的 `sandbox`（`allow-scripts allow-same-origin`：不能弹窗、导航顶层、提交表单，默认没有指针锁）与 `allow`（默认只有
+  `cross-origin-isolated`，没有全屏、剪贴板等权限）不变（剪贴板不靠权限，见“剪贴板”）；指针锁与全屏由嵌入方用 `FrameOptions.allow` 打开（见“指针锁、全屏与键盘锁”）；可见之后多出来的只是人在它上面点、按键，这些事件只进 frame 的文档，嵌入页读不到，
   frame 也读不到嵌入页的。嵌入页的 CSP 照旧要在 `frame-src` 里放行 frame 的源；frame 自己的 CSP（`framePolicy`）：`screen.js`
   走 `script-src 'self'`，画师走 `worker-src blob:`；只为客户画的光标多放行了 `data:` 的图（`img-src 'self' data:`，见“子表面与光标”）。点击劫持：能盖住 frame 的画面、诱人点击或打字的是嵌入它的页面，也就是 box 的主人
   自己；要防的是别的站点嵌入 frame.html（它会在 frame 的源上起自己的 box，碰到这个源的存储）与别的站点嵌入嵌入页：前者由部署方给
@@ -386,6 +388,81 @@ commit 不上传。
   小键盘 `Numpad0`–`Numpad9` 等、`NumLock`、`ScrollLock`、`PrintScreen`、`Pause`、`ContextMenu`），或 Linux 键码（不在键表里的键码照发，客户端
   翻不出字符）。字符由客户端按键表与修饰键自己翻：要打 “A” 就发 `ShiftLeft` 按下、`KeyA` 按下松开、`ShiftLeft` 松开。
 
+## 指针锁、全屏与键盘锁
+
+浏览器能力第一批（2026-11-23；调研与实测见 [browser-capabilities.md](browser-capabilities.md) 的 F、G）。落在 Wayland 的现成接口上：
+游戏、3D 视图这类程序（GLFW 的 `GLFW_CURSOR_DISABLED`、raylib 的 `DisableCursor()`、SDL3 的相对鼠标模式）在 Wayland 上用的就是这两个
+协议与 `xdg_toplevel.set_fullscreen`，不改就能用。
+
+**指针锁**（合成器，`src/display/display.ts`；无头与页面同一份）：
+
+- `zwp_relative_pointer_manager_v1.get_relative_pointer`：指针在客户的表面上移动时，随 `wl_pointer.motion` 发 `relative_motion`（同一个
+  `frame` 里；时间是微秒，加速与不加速的量相同，页面分不出）。进入表面的那一下不发（移动量不属于它）。
+- `zwp_pointer_constraints_v1.lock_pointer`：指针在那个表面上（输入区域里）、它的窗口有键盘、指针在锁的区域里（`null` 为整个表面）时
+  生效，发 `locked`；生效期间 `wl_pointer` 不发 `motion`，指针停在原处，`relative` 输入（与页面上的移动）只成为 `relative_motion`，按钮、
+  滚轮照常。键盘到了别的窗口、指针所在的表面变了（窗口挪开、上面盖了新窗口）、客户销毁它时失效，发 `unlocked`：`oneshot` 的从此作废，
+  `persistent` 的条件再满足时再生效。`set_region` 随表面的 `commit` 生效；`set_cursor_position_hint` 接受但不用（指针本来就停在原处）。
+- `confine_pointer` **如实不支持**：建得成、永不发 `confined`（协议允许）。浏览器只能锁指针、不能把真的指针限在一块区域里；用指针锁加
+  页面自己画的光标可以模拟，但系统光标随之隐藏、光标晚一帧（“子表面与光标”不选软件光标的理由相同），用到的程序（SDL3 的窗口抓鼠标、
+  GLFW 的 `GLFW_CURSOR_CAPTURED`）少，要时再做。
+- 错误：同一个表面上已有约束是 `already_constrained`；生命期不是 1、2 是 `wl_display.error.invalid_method`；表面没了约束作废（锁着的先
+  `unlocked`）。没有约束时合成器什么也不看，不多一次判断以外的开销。
+- 无头时条件满足即生效；`box.display.input()` 的 `{ type: 'relative', dx, dy }`（输出的像素）在锁着时只给锁的客户，没锁时像鼠标一样
+  挪动指针。
+
+**页面上的指针锁**（`src/display/page.ts`）：
+
+- 有程序的锁可以生效（条件同上，只差浏览器）时，合成器告诉页面；页面在人的手势里请求：在屏幕上按下按钮或键的那一刻（若此前 1 秒内
+  程序已经要了，就在那次按下里），或者程序是在一次按下之后 1 秒内要的，当场要（`GESTURE_MS`；程序收到按下、要锁、页面收到“要锁”是几个
+  往返，几毫秒）。GLFW 在指针进到窗口时才要锁，所以通常是进窗口之后的第一次点击锁住，与网页游戏“点一下开始”一样。
+- `requestPointerLock({ unadjustedMovement: true })` 先试，`NotSupportedError` 就不带再要（同一个手势里；实测三家在 Linux 的无头里都不
+  支持不加速的移动，Chromium、Firefox 第二次要都成；以后这个页面直接不带）；一次只要一个。锁在屏幕元素上，锁着时 `pointermove` 等事件的
+  `movementX/Y`（乘缩放）成为 `relative` 输入，不再送位置，`pointerleave` 不算离开，按下时不 `setPointerCapture`。
+- 浏览器放开（Esc、切到别的窗口或标签页、页面隐藏、程序的锁失效后页面调 `exitPointerLock()`）：`pointerlockchange`，客户收到
+  `unlocked`；persistent 的锁仍然要，下一次按下再锁（Chromium 在刚放开后的约一秒里拒绝新的请求：`NotAllowedError`，下次按下再要）。
+- 拿不到时如实：客户收不到 `locked`；浏览器的拒绝写进合成器的日志（内核日志，`dmesg`；同一种错误一个页面一次）。frame 的沙箱没有
+  `allow-pointer-lock`（`SecurityError`）时日志说怎么开（`a box in a frame needs boot({ frame: { url, allow: ['pointer-lock'] } })`），
+  这个页面此后不再请求；别的拒绝（频率限制、WebKit 的“窗口没有焦点”）下次按下再要。
+- 不用时零开销：`pointerlockchange`、`fullscreenchange` 的监听在程序第一次要锁或全屏时才加；按下与按键只多记一个时刻。
+
+**全屏与键盘锁**：
+
+- `xdg_toplevel.set_fullscreen`、`unset_fullscreen`：窗口铺满输出、没有框，`configure` 带 `fullscreen`（同“窗口管理”）。接在页面上时，
+  程序自己要的全屏还带页面进浏览器的全屏：屏幕元素 `requestFullscreen()`，时机与指针锁相同（同一次按键或点击里，或下一次按下），
+  屏幕占满显示器，输出随之变成显示器的大小，全屏的窗口随之 `configure` 到那么大。程序 `unset_fullscreen`（或窗口被关、最小化）时页面
+  退出浏览器的全屏；浏览器自己退出（Esc）时把程序也 `configure` 出全屏（还原原来的大小与位置）。嵌入方、外壳的 `update()` 改的状态
+  不带页面进出浏览器的全屏（那是嵌入方自己的事）。
+- 键盘锁：请求全屏时带 `{ navigationUI: 'hide', keyboardLock: 'browser' }`，Firefox 151、Safari 26.4 起读这个选项；Chromium 不读，全屏
+  之后另调 `navigator.keyboard.lock()`（锁全部键，规范规定只在顶层的页面里可用）；退出全屏时 `unlock()`。锁住时 Esc 要按住才退出
+  全屏、Ctrl+W 等进到程序（各浏览器的说法，无头的浏览器不执行这些快捷键，没有实测）。
+- 拿不到时如实：frame 的权限策略不许全屏（`document.fullscreenEnabled` 为 false）时程序只在容器里全屏，日志说要
+  `allow: ['fullscreen']`，不再请求；`keyboard.lock()` 在 frame 里的 `InvalidStateError` 记一次（`Chromium locks it in a top-level page
+  only, not in a frame`），全屏照常。
+
+**frame 模式**：iframe 默认没有 `allow-pointer-lock` 与 `fullscreen`，嵌入方用 `boot({ frame: { url, allow: ['pointer-lock', 'fullscreen'] } })`
+打开（[architecture.md](architecture.md)“隔离的源”）；屏幕在 frame 的文档里，锁与全屏都由那个文档向浏览器要，frame 的 iframe 随之进全屏。
+开了之后与页面上相同，只是 Chromium 的键盘锁在 frame 里拿不到（顶层才有；Firefox、Safari 的 `keyboardLock` 选项在 iframe 里行不行
+没测成：Playwright 的 Firefox 不往跨源 iframe 送输入，见“要人测”）。
+
+**实测**（浏览器步骤 `97-display-lock.mjs`；Playwright 的无头浏览器，Linux）：
+
+| | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
+| --- | --- | --- | --- |
+| 页面：点击后锁住（先试不加速的移动）、相对移动、放开后 `unlocked`、再点再锁、客户走了浏览器也放开 | 过 | 过 | 锁不住（原型：`WrongDocumentError`，无头的窗口没有焦点），跳过 |
+| 页面：F 进全屏（输出变成屏幕元素当时的大小，`configure` 带 `fullscreen`）、浏览器退出带程序出来、F 再进再出 | 过（视口 1000×700）；调了 `keyboard.lock()`、`unlock()` | 过（无头的屏幕 1366×768）；选项带 `keyboardLock`（原型：Firefox 读它） | 过 |
+| frame 不开：客户没有 `locked`、浏览器不全屏（程序只在容器里全屏）、两条日志 | 过 | Playwright 的 Firefox 够不着跨源 frame、不送输入，没测 | 全屏的一半过，锁跳过 |
+| frame 开：锁、相对移动、浏览器放开；全屏；`keyboard.lock()` 被拒的日志 | 过 | 同上，没测 | 全屏过，锁跳过 |
+| raylib-demo（GLFW）：`DisableCursor()` 后点击锁住、相对移动推球、`EnableCursor()` 放开、`ToggleFullscreen()` 进出 | 过 | 无头的 Worker 没有 WebGL（96 为此起 Xvfb，这里没起），跳过 | Worker 没有 WebGL，跳过 |
+| `persistStorage()`：页面 / frame 不开 / frame 开 | false / false / false（同那个文档的 `persisted()`） | 3 秒没有答复（弹窗，Playwright 不答）/ false / false | false / false / false |
+
+- 无头浏览器里测不了的照实绕开：Esc 不放开锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`，与浏览器放开走同一条
+  路）；锁着时真鼠标报的移动量不是鼠标的（Chromium 每次移动报一次去、一次回，原型与步骤都量到），相对移动由页面里派发的带
+  `movementX/Y` 的 `pointermove` 核对（页面一侧的换算），真鼠标的相对移动“要人测”。
+- **GLFW 的一处**：`DisableCursor()` 在指针进窗口之前调时，GLFW 的虚拟光标从 (0, 0) 起，锁住后的第一个相对移动在 raylib 看来是从那里跳过去
+  的（`GetMouseDelta()` 一帧大跳），之后都对；指针已在窗口里时（按 L）没有这一跳。是 GLFW 的，合成器发的移动量没错。
+- 程序：`raylib-demo`（程序包 `apps-g9.tgz`）按 L 是 `DisableCursor()`/`EnableCursor()`、F 是 `ToggleFullscreen()`，`--lock` 一开始就禁用光标
+  （[toolchain.md](toolchain.md)“raylib 与 Dear ImGui”）。SDL3 的相对鼠标模式也用这两个协议，我们的 `sdl3-demo` 不用它（SDL3 的重编不在这一批）。
+
 ## 支持的协议
 
 | 全局 | 版本 | 做了什么 |
@@ -404,6 +481,8 @@ commit 不上传。
 | `zxdg_decoration_manager_v1`、`zxdg_toplevel_decoration_v1` | 1 | `set_mode`、`unset_mode` → `configure`（默认服务端画框），见“窗口管理” |
 | `wp_cursor_shape_manager_v1`、`wp_cursor_shape_device_v1` | 1 | `get_pointer`、`set_shape`（34 个形状，`invalid_shape`），见“子表面与光标” |
 | `h5box_gpu_v1`、`h5box_gpu_surface_v1`（自己的） | 1 | `get_surface`（`surface_exists`、`no_gpu`）、`create_buffer`（`invalid_size`），只在有 GPU Worker 的宿主（页面）上通告，见“OpenGL ES 的窗口” |
+| `zwp_relative_pointer_manager_v1`、`zwp_relative_pointer_v1` | 1 | `get_relative_pointer`、`relative_motion`，见“指针锁、全屏与键盘锁” |
+| `zwp_pointer_constraints_v1`、`zwp_locked_pointer_v1`、`zwp_confined_pointer_v1` | 1 | `lock_pointer` → `locked`、`unlocked`（oneshot、persistent），`set_region`；`confine_pointer` 建得成、永不生效；`already_constrained`，见“指针锁、全屏与键盘锁” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
@@ -415,13 +494,14 @@ commit 不上传。
 | 什么 | 怎样 |
 | --- | --- |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
-| 输入法（`text-input`）、相对指针、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
+| 输入法（`text-input`）、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
 | 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
 协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
-`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml` 与
-`staging/fractional-scale/fractional-scale-v1.xml` 手写，只含用到的接口与上表的版本，保留六份文件的版权与许可声明（MIT）。
+`unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml`、
+`staging/fractional-scale/fractional-scale-v1.xml`、`unstable/relative-pointer/relative-pointer-unstable-v1.xml` 与
+`unstable/pointer-constraints/pointer-constraints-unstable-v1.xml` 手写，只含用到的接口与上表的版本，保留八份文件的版权与许可声明（MIT）。
 `h5box_gpu_v1` 是自己的，协议文件在 `tools/toolchain/gles/h5box-gpu-v1.xml`（Apache-2.0 OR MIT，libEGL 用 wayland-scanner 从它生成代码）。
 
 ## 真实的客户端
@@ -451,8 +531,9 @@ commit 不上传。
   一期收尾之后它绑定十个全局：多了 `wp_cursor_shape_manager_v1`（光标用形状）、`wp_viewporter` 与 `wp_fractional_scale_manager_v1`（每个
   窗口与弹出一个 viewport、一个分数缩放对象；不带 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 时 destination 是窗口的大小、按 1 倍画），`xdg_wm_base`
   绑第 3 版，弹出用 `create_positioner`、`get_popup`（不 `grab`，见“弹出窗口”）。它找而我们不通告的：`zwp_text_input_manager_v3`（文本改由
-  libxkbcommon 从键翻）、`zwp_primary_selection_device_manager_v1`、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`、
-  `xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等。
+  libxkbcommon 从键翻）、`zwp_primary_selection_device_manager_v1`、`xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1`
+  等；`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1` 自浏览器能力第一批起通告（SDL 在相对鼠标模式下才用，示例不用；
+  它的集成测试与浏览器步骤照旧过）。
 - **键盘**：SDL 从合成器给的键表建 libxkbcommon 的状态，`modifiers` 交给它；集成测试核对 `KeyA` 得 “a”、`ShiftLeft` 加 `KeyA` 得 “A”、加
   `Digit1` 得 “!”，修饰键位是 `SDL_KMOD_LSHIFT`。盒里没有 `/usr/share/X11/locale`，libxkbcommon 找不到组合键表，在 stderr 报一行
   “couldn't find a Compose file for locale”，没有死键组合（US 键表里也没有死键）。
@@ -734,6 +815,13 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   `frame.parent`；Playwright 的 Firefox 不往跨源 iframe 里送鼠标与键盘事件，那里只核对画面）；DPR 2 下 `--scale 2` 的缓冲逐像素（Playwright
   的 Firefox 的 `deviceScaleFactor` 不改 `devicePixelRatio`，那里跳过）；Python 客户 `--frames 120 --redraw` 整帧重画 1280×800，打印各段用时与接上后的
   首帧（见“数字”）。
+- 指针锁、全屏与键盘锁（浏览器能力第一批），单元 `display.test.ts`：两个协议的操作码与 `relative_motion` 的编码（64 位微秒拆两个字、四个
+  24.8 定点数）、注册表多了两个全局；随位置移动的相对移动（按单位）、锁住后只有相对移动而按钮照常、键盘走了解锁回来再锁（persistent）、
+  销毁后照常移动；oneshot 失效即作废、区域外不生效、`set_region` 等 commit；confine 不生效、`already_constrained`、坏的生命期、表面没了先
+  `unlocked`；页面上等浏览器的锁、页面听到“要不要锁”、浏览器放开后 `unlocked`、拒绝的四种日志；程序的全屏带页面消息、浏览器退出后程序出全屏、
+  `update()` 不带页面全屏。`frame.test.ts`：`frameAttributes()` 的映射、次序与不认识的名字（含 `undefined` 与空位）。集成 `display.test.ts`：Python
+  客户 `--lock --fullscreen` 在 Node 下：进窗口即锁、锁着只有相对移动与按钮、另一个窗口拿走键盘时解锁、回来再锁，F 进出全屏（configure 带
+  输出大小与 `fullscreen`）。浏览器 `tests/e2e/steps/97-display-lock.mjs`：见“指针锁、全屏与键盘锁”的实测表。
 
 ## 数字
 
@@ -933,6 +1021,19 @@ WebKit 只作记录；“上屏”同上，是放进 canvas 之后页面的下�
 
 WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INITIALIZED`），SDL3 退回软件”那一步，过；其余带原因跳过。
 
+**浏览器能力第一批（指针锁、全屏与键盘锁、frame 的 `allow`、`persistStorage()`）的体积**（同上的口径；之前是 9799e45）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js` | 91 319 / 33 325 | 92 705 / 33 775 | +1 386 / +450（frame 的 `allow` 映射与报错 +583 / +254，`persistStorage()` +803 / +196） |
+| `kernel.worker.js`、`process.worker.js`、`display.worker.js`、`shell.js` | | | 0（`display.worker.js` 的 gzip −1：只是压缩） |
+| `display.js`（按需） | 69 733 / 24 326 | 74 091 / 25 543 | +4 358 / +1 217（两个协议的表与接线、页面的锁与全屏消息、拒绝的日志） |
+| `screen.js`（按需） | 10 423 / 4 369 | 13 292 / 5 226 | +2 869 / +857（手势里的指针锁与全屏、键盘锁、拒绝） |
+| `frame.js` | 15 285 / 6 548 | 15 714 / 6 678 | +429 / +130（frame 文档的 `persist()`） |
+| `lite.js` | 24 545 / 9 351 | 24 844 / 9 449 | +299 / +98（`persistStorage()`） |
+
+程序包里的 `raylib-demo.wasm`（`apps-g9.tgz`；L、F、`--lock`）：预处理后 815 375 字节（gzip `-9` 269 594），之前 814 396。
+
 **OpenGL ES 二期第 2 步**（执行端提速前后每条命令的耗时、本地答的查询、raylib 与 Dear ImGui 的帧时间、起动到第一帧、键到帧、体积）：
 见 [gui.md](gui.md)“二期第 2 步”的表。WebKit 的 `96-display-gl-apps.mjs` 同样带原因跳过。
 
@@ -952,3 +1053,7 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
 - OpenGL ES 的窗口：一直不重画的 GL 窗口不在截图里，可以改成等不到交换时读 Worker 里那块默认帧缓冲（程序可能已在画下一帧，要权衡）；
   GL 的子表面与弹出（EGL 的表面现在只当顶层窗口测过）。快照之外的状态查询在 Worker 里仍是一次 `getParameter`（Chromium、Firefox 有的
   要 100 µs 上下）：要更快得由 Worker 自己记状态，那就要照 WebGL 的规则校验每个设置的参数，用到再做。
+- 指针锁、全屏与键盘锁以后可加的：`confine_pointer`（指针锁加页面自己画的光标，见上）；`set_cursor_position_hint`（放开时把系统光标
+  挪到程序画的光标处：浏览器不让页面挪光标，做不了）；frame 里的键盘锁（Chromium 只在顶层；嵌入方要的话在自己的页面上全屏、锁键盘）。
+  要人测：三家桌面版里 Esc、Ctrl+W 在键盘锁下是否进程序，真鼠标锁住后的相对移动，Linux 之外的 `unadjustedMovement`，Firefox、Safari 的
+  `keyboardLock` 选项在 frame 里行不行（[browser-capabilities.md](browser-capabilities.md)“要人测的”）。

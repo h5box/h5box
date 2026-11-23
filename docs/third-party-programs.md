@@ -269,6 +269,16 @@ sha256 `16f1abed95cbe0cbade4c188cf004ef857f107cebffeebcf24f628fdf6eff068`；= `a
   Copyright (c) 2004, 2005 Tristan Grimmer) and ProggyForever font (MIT licence; Copyright (c) 2026 Disco Hello, Copyright (c) 2019, 2023
   Tristan Grimmer), and links SDL3 3.4.20 (zlib licence) and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
 
+浏览器能力第一批（[display.md](display.md)“指针锁、全屏与键盘锁”）换掉的一个文件，在工作站的程序包 `w10/apps-g9.tgz` 里（100,976,215 字节，
+sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `apps-g8.tgz` 换掉 `raylib-demo.wasm`，别的 86 个逐字节相同）。
+在镜像 `h5box-toolchain:g5` 上编（[toolchain.md](toolchain.md)“raylib 与 Dear ImGui”），只在镜像点名时进去：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `raylib-demo.wasm`（815,375 字节，sha256 `3725a8dfc737eca19cd9f81638d4077eea2ba8c864c6eb54d4b416314ead4dfc`；换掉 `apps-g8.tgz` 的那一份） | 同上表的 `raylib-demo.wasm`，示例加了 L（`DisableCursor()`）、F（`ToggleFullscreen()`）与 `--lock`；库与部件不变（GLFW 带的 Wayland 协议文件里本来就有相对指针与指针约束两个，生成的代码这回被用上） | 同上表 | c06a00d |
+
+- 产物是在 c06a00d 之前、从与它相同的源码编出的；预处理同上表（只加信号检查）。许可文件与 NOTICE 要加的段落同上表，不用另加。
+
 ## 出附件：`tools/release/`
 
 ```sh

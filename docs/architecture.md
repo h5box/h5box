@@ -512,7 +512,7 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
 
 - **握手**：`boot()` 建一个 `<iframe allow="cross-origin-isolated" sandbox="allow-scripts allow-same-origin" hidden>`。`frame.js` 一运行就向父窗口发 hello（并开始下载 `kernel.worker.js` 和 `process.worker.js`）；嵌入方核对 `event.source` 是这个 iframe、`event.origin` 是 frame 的源，再以 frame 的源为 targetOrigin 发 `FrameStart`：启动参数和两个 MessagePort。`frame.js` 运行后先自查共享内存（见下面的“没有共享内存时”），没有就什么也不下载，收到 `FrameStart` 当即经内核端口回答，`boot()` 以 `EOPNOTSUPP` 拒绝。嵌入页面自己的 CSP 不放行 frame（`frame-src`，没有它时 `child-src`、`default-src`）：等待期间收到这个页面的 `securitypolicyviolation`（只算强制执行的策略，report-only 的不算；被拦的地址是 frame 的 URL 或它的源，各浏览器报的不同；事件是 composed 的，iframe 在 shadow root 里也收得到）就当即以 `EACCES` 拒绝，消息里是拦下它的那条指令连同取值（`EACCES: this page's Content-Security-Policy refuses the frame <URL>: its "frame-src 'self'" must allow <frame 的源>`），不必等 load。iframe 加载完 5 秒还没有 hello（错误页、被别的策略拦下、不是 `frame.html`）则 `boot()` 以 `ETIMEDOUT` 失败并说明需要的头；iframe 加进页面 20 秒既没有 `load` 也没有 hello（Firefox、WebKit 里被策略拦下的加载不触发 `load`，地址不通；浏览器没报上面的事件时）也以 `ETIMEDOUT` 失败，说明可能是哪些策略。iframe 都随之移除。
 - **内核端口**原样转交给内核 Worker（`BootMessage.port`）：调用、结果和事件直接在嵌入页面和内核 Worker 之间走，frame 的主线程不在数据通路上。`H5Box` 一行不改，只是 link 换成这个端口上的 `WorkerLink`。内核 Worker 在两个端口上都接受调用（frame 自己回答 SW 时也要调用），事件只发给嵌入方，启动结果两边都告诉。
-- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）和 `ping`（见下面的“frame 没了”；内核端口上也有 `ping`，由 box 的 Worker 回答）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”，最坏的结果只是拒绝服务。
+- **控制端口**上的请求：`portals`（为某个 box id 注册 SW 并回答它，可带它的 CSP）、`ping`（见下面的“frame 没了”；内核端口上也有 `ping`，由 box 的 Worker 回答）、`display`（[display.md](display.md)“页面上的屏幕”）和 `persist`（`box.persistStorage()`：frame 的文档调 `navigator.storage.persist()`，见下面的“存储的持久授权”）；frame 的回复只有成功与否和错误文本、`pong`，另有内核 Worker 报错时的 `failed`（同 Worker 的 `error` 事件）。嵌入方不信任 frame 发来的任何东西：box 的页面与 frame 同源，能篡改 frame 页面，所以 Portal URL 由嵌入方按 frame 的 URL 自己算，`pong` 只当“还活着”，最坏的结果只是拒绝服务。
 - **frame 没了**（`src/api/frame.ts` 的 `watchFrame`）：iframe 被摘出文档、被导航走或重新加载，frame 的渲染进程崩溃（box 里的 JS 程序吃光内存时会这样）。判定之后 box 被关掉、内存里的状态全丢，所以宁可晚几秒发现，也不误杀一个还能用的 box。嵌入方从握手起（启动期间也算）每秒看一眼（`WATCH_MS`）：
   - iframe 不在文档里（`isConnected`）当即判定；此后发出的调用不出门、当即失败，不必等下一眼。
   - 同源的页面又发 hello（重新加载、iframe 在 DOM 里被挪动）当即判定。
@@ -525,6 +525,13 @@ WebAssembly 程序只能调用内核给它的导入。有两样东西不受这�
   - 判定后与精简 box 卡死时一样：box 结束（iframe 移除、端口关闭），进行中的调用、运行中进程的 `exited` 和之后的每个调用都以同一个错误结束（`EIO: the box's frame stopped responding and was shut down (<原因>); boot a new one`，原因是 `its iframe was taken out of the document`、`its page was loaded again` 或 `neither its page nor the box's worker has answered for 10 s`），`box.shutdown()` 当即结束，`box.onFailure(listener)` 的监听者得知一次（`WorkerLink.stop`，见下面）。
   - 判定不靠 MessagePort 的关闭（Chromium 里被移除的 iframe 的端口不报告关闭）。部署时 frame 的源上 `dist/` 的文件要来自同一个版本。
 - **嵌入页面重新载入、离开**：iframe 连同内核与进程的 Worker 随页面卸载，box 结束（不在卷里的都没了；有卷时 `pagehide` 里开始提交，不等完），新页面重新 `boot()`。官方发布的 Firefox 155、160 实测（[testing.md](testing.md) 的“查清”一条）：重新载入（浏览器的、页面里的 `location.reload()`）、再载入同一地址、去 `about:blank`、跳到同站别的页面再回来（不进 bfcache）、`shutdown()`（约 0.3 s）后在同一页重新 `boot()` 都正常，新页面的 box 0.1–1.1 s 内起来。Playwright 的 Firefox 导航后跟丢这种页面（“浏览器差异”），浏览器步骤在那里关掉页面另开一页。
+
+**存储的持久授权**：`box.persistStorage(): Promise<boolean>` 在 box 的存储所在的文档里调 `navigator.storage.persist()` 并返回浏览器的答复，
+免得空间不够时浏览器清掉镜像缓存与 OPFS 挂载：不用 frame 时在嵌入页面上，用 frame 时由 frame 的文档调（经控制端口，不设时限：Firefox
+先问用户；frame 总会作答，没有 `navigator.storage` 时以 `EOPNOTSUPP` 答；比 `h5box.js` 旧的 `frame.js` 在 hello 里不声明这一项，直接
+`EOPNOTSUPP`）。卷的存放处在嵌入方的源上，那边由嵌入方自己在页面上调 `navigator.storage.persist()`。精简 box 一样（在 frame 里回退的也由
+frame 的文档调）；Node 下答 true（宿主的文件与内存没有谁会清）。实现是 `KernelLink.persist`：`openFrame` 挂在 frame 的 `WorkerLink` 上，
+Node 的 `LocalLink` 答 true，都没有时由本页 `persistHere()` 调。
 
 **谁运行什么**：
 
@@ -564,6 +571,19 @@ object-src 'none'; base-uri 'none'; form-action 'none'
 - `frame.html`：`Cross-Origin-Embedder-Policy: require-corp`、`Cross-Origin-Resource-Policy: cross-origin`（嵌入页面的 COEP 要求跨源嵌入的文档声明允许）、`Document-Isolation-Policy: isolate-and-require-corp`。DIP 的取值与 COEP 对应：`require-corp` 对 `isolate-and-require-corp`，`credentialless` 对 `isolate-and-credentialless`（两个都实测隔离）。只带 DIP 不带 COEP 的 frame 在不隔离的页面里也隔离，但隔离的页面（COEP）不加载它（实测无回音），所以 COEP 照发。建议再加 `Content-Security-Policy: frame-ancestors <嵌入方的源>`，限定谁能嵌入（只能用头，meta 不支持）。COOP 对 iframe 无效。
 - 嵌入页面：隔离（COOP + COEP）时两条路都通；不隔离时只有支持 DIP 的浏览器里通，别的浏览器里 `boot()` 当即以 `EOPNOTSUPP` 拒绝（嵌入方可以据此降级）。有 CSP 的话 `frame-src` 要放行 frame 的源（不放行时 `boot()` 当即以 `EACCES` 拒绝）；Permissions-Policy 禁 `cross-origin-isolated` 只挡得住第二条路。
 - iframe（`boot()` 自己建）：`allow="cross-origin-isolated"`：第二条路要它，这个权限默认只给同源的 frame，必须委派；第一条路不看它。`sandbox="allow-scripts allow-same-origin"`：frame 要它的源（存储、SW）和脚本，别的都不给（弹窗、导航顶层页面、表单、下载）。对跨源的 frame，这两个标志合用并不能让它摘掉沙箱。
+- **嵌入方按需开放的浏览器能力**：`boot({ frame: { url, allow: [...] } })`（`FrameOptions.allow`，类型 `FrameCapability[]`）。不给时 iframe 的两个属性与上一条逐字相同；给了时按下表加，次序固定（与给的次序无关，重复的只加一次）；不认识的名字（含 `undefined`、空位、不是数组）在建 iframe 之前以 `EINVAL` 拒绝，不默默忽略。映射是纯函数 `frameAttributes()`（`src/api/frame.ts`）。
+
+  | 能力 | 加在哪里 | 开了之后谁用 |
+  | --- | --- | --- |
+  | `'pointer-lock'` | `sandbox` 加 `allow-pointer-lock` | 显示：程序锁指针时 frame 的文档锁浏览器的指针（[display.md](display.md)“指针锁、全屏与键盘锁”）；不开时程序拿不到锁，内核日志说怎么开 |
+  | `'fullscreen'` | `allow` 加 `fullscreen` | 显示：程序要全屏时 frame 的文档进浏览器的全屏（frame 的 iframe 随之占满显示器）；不开时只在容器里全屏，日志说怎么开 |
+  | `'screen-wake-lock'` | `allow` 加 `screen-wake-lock` | 以后：程序抑制空闲（`zwp_idle_inhibit_manager_v1`）时请求屏幕常亮 |
+  | `'autoplay'` | `allow` 加 `autoplay` | 以后：声音，没有人在 frame 里点过时也能出声 |
+  | `'clipboard-write'` | `allow` 加 `clipboard-write` | 以后：把图片写进系统剪贴板（文本不靠它，见 display.md“剪贴板”） |
+
+  这些都只是让 frame 的文档能向浏览器要，要不要、什么时候要由 box 的代码定（指针锁、全屏只在人的手势里）；嵌入页面自己的
+  Permissions-Policy 不许的，委派也给不了。安全上多出来的是：开了 `pointer-lock` 后 box 里的程序能在人点击屏幕之后藏起光标、拿相对移动
+  （Esc 放开），开了 `fullscreen` 后能在人按键、点击之后让 frame 占满显示器（浏览器显示退出的提示）。
 - iframe 放在哪里：默认加进 `document.body`；`boot({ frame: { url, parent } })` 放进嵌入方给的节点（`Element` 或 `ShadowRoot`，Shadow DOM 里的也行），嵌入别人网站的浮窗可以只动自己的根节点。
   - 握手不看 iframe 在哪棵树里：核对的是 `event.source` 为 iframe 的 `contentWindow`、`event.origin` 为 frame 的源（Chromium 153 实测：closed shadow root 里的节点和 shadow root 本身都照常启动、调用）。
   - `boot()` 失败（`ETIMEDOUT`、`EOPNOTSUPP` 等）和 `shutdown()` 时 iframe 照常从这个节点里移除。
