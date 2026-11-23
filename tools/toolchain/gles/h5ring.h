@@ -24,6 +24,8 @@ const uint32_t *h5_wait(void);
 /* Rings the bell if anything was put in since it last rang: the worker gets on with it. 0 if the thread has no ring
  * or it was lost (the worker went, or gave it up): what was put in is not carried out. */
 int h5_flush(void);
+/* Whether the thread's ring was lost (the worker went, or gave it up): nothing it put in since will be answered. */
+int h5_lost(void);
 /* The thread's ring goes (h5CloseRing; the thread ends, or the process forked). */
 void h5_close_ring(void);
 /* Puts command `op`: `nargs` argument words from `args`, then `data` (`len` bytes; none if NULL) inline when short,

@@ -217,6 +217,11 @@ int h5_flush(void) {
   return r && !lost(r);
 }
 
+int h5_lost(void) {
+  struct ring *r = ring;
+  return r && lost(r);
+}
+
 void h5_close_ring(void) {
   struct ring *r = ring;
   if (!r) return;

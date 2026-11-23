@@ -779,6 +779,8 @@ WGPU_EXPORT WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t fut
       deliver(f);
     }
     if (any) return WGPUWaitStatus_Success;
+    /* The worker will answer nothing more of this thread's (it went, or gave the ring up). */
+    if (h5_lost()) return WGPUWaitStatus_Error;
     uint64_t now = now_ns();
     if (!timeoutNS || now >= end || !ev.h) return WGPUWaitStatus_TimedOut;
     /* A signal or the bell ends the sleep: look again. */
