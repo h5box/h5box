@@ -1102,7 +1102,7 @@ describe('OpenGL ES without a GPU (Node: no WebGL, no GPU worker)', { skip: hasA
   });
 });
 
-describe('WebGPU without a GPU (Node: no WebGPU, no GPU worker)', { skip: hasApp('wgpu-triangle') ? false : 'needs wgpu-triangle in demo/apps (tools/toolchain/build-webgpu.sh; the program package apps-g12)' }, () => {
+describe('WebGPU without a GPU (Node: no WebGPU, no GPU worker)', { skip: hasApp('wgpu-triangle') ? false : 'needs wgpu-triangle in demo/apps (tools/toolchain/build-webgpu.sh; the program package apps-g12d)' }, () => {
   it('requestAdapter\'s callback says unavailable, and why (no /dev/gpu), once; the program exits, nothing hangs', async () => {
     const { buildImage } = await import('../../tools/mkimage.mjs');
     const { rootfsEntries } = await import('../../tools/mkrootfs.mjs');

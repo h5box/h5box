@@ -2,8 +2,9 @@
 // orange triangle over a blue background in a window, through its GPU worker's WebGPU, on an image of the step's own
 // (mkrootfs names wgpu-triangle, which no other image has). On the page and in a frame on another origin: the window's
 // pixels on the page and in box.display.screenshot(), the last frame read back (mapAsync), an error scope's validation
-// error, the device lost when destroyed, the GPU worker gone when the program exits. Then the numbers: requestAdapter
-// and requestDevice, a command's cost and a round trip, frame times, submit to shown, the sizes.
+// error, a timed wait that times out, the device lost when destroyed, the GPU worker gone when the program exits (and
+// when it is killed while drawing, and at shutdown). Then the numbers: requestAdapter and requestDevice, a command's
+// cost and round trips, frame times, submit to shown, the sizes.
 //
 // Headless Chromium gives WebGPU an adapter only with switches (SwiftShader through Vulkan, docs/webgpu.md): the step
 // starts a Chromium of its own with them; the run's browser, and every other step, keeps none. In the run's browser
@@ -64,7 +65,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const apps = path.join(root, 'demo/apps');
   const missing = ['wgpu-triangle.wasm', 'busybox.wasm'].filter((f) => !fs.existsSync(path.join(apps, f)));
   if (missing.length) {
-    skip('WebGPU on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-webgpu.sh; the program package apps-g12)`);
+    skip('WebGPU on a page', `demo/apps has no ${missing.join(', ')} (tools/toolchain/build-webgpu.sh; the program package apps-g12d)`);
     return;
   }
   const IMAGE = `demo/e2e-webgpu-${randomBytes(4).toString('hex')}.h5img`;
@@ -168,6 +169,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         assert.match(text, /^adapter .*swiftshader/im);
         assert.match(text, /^error-scope validation \S/m);
         assert.doesNotMatch(text, /^uncaptured-error /m);
+        // wgpuInstanceWaitAny on what does not happen: TimedOut (2) at once with no time, and after 50 ms.
+        const [w0, w50, ms] = text.match(/^wait-timeout (\d+) (\d+) ([\d.]+)$/m).slice(1).map(Number);
+        assert.ok(w0 === 2 && w50 === 2 && ms >= 49 && ms < 1000, `wait-timeout ${w0} ${w50} ${ms}`);
         const w = await windowOf(p, 'wgpu-triangle');
         assert.deepEqual([w.width, w.height], [320, 240]);
         // A corner: the background; the middle: the triangle.
@@ -193,7 +197,25 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       });
     }
 
-    await step('WebGPU, numbers: requestAdapter and requestDevice, a command\'s cost and a round trip, frame times, submit to shown, sizes', async () => {
+    await step('WebGPU: the GPU worker goes when its program is killed while drawing, and when the box shuts down', async () => {
+      const p = await open(browser);
+      await start(p, false);
+      for (const how of ['kill', 'shutdown']) {
+        const worker = gpuWorker(p);
+        await p.evaluate(() => window.g.run('tri', '/usr/bin/wgpu-triangle', []));
+        await until(p, 'tri', /^first-frame /);
+        const gw = await worker;
+        const gone = new Promise((resolve) => gw.once('close', resolve));
+        if (how === 'kill') {
+          await p.evaluate(() => window.g.run('kill', '/bin/busybox', ['killall', '-9', 'wgpu-triangle']));
+          assert.equal(await exited(p, 'kill'), 0, await out(p, 'kill'));
+          assert.equal(await exited(p, 'tri'), 128 + 9);
+        } else await p.evaluate(() => window.box.shutdown());
+        await Promise.race([gone, p.waitForTimeout(10000).then(() => assert.fail(`${how}: the GPU worker is still there 10 s after`))]);
+      }
+    });
+
+    await step('WebGPU, numbers: requestAdapter and requestDevice, a command\'s cost and round trips, frame times, submit to shown, sizes', async () => {
       const p = await open(browser);
       await start(p, false);
       // 10000 setBindGroup + draw pairs fit in the ring (512 KiB): "put" is the program's side alone; 100000 do not: the worker's pace.
@@ -214,7 +236,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const size = (file) => fs.statSync(path.join(root, file)).size;
       const gz = (file) => gzipSync(fs.readFileSync(path.join(root, file)), { level: 9 }).length;
       console.log(`  gpu.webgpu.js ${size('dist/gpu.webgpu.js')} bytes (gzip -9 ${gz('dist/gpu.webgpu.js')}), gpu.worker.js ${size('dist/gpu.worker.js')} (${gz('dist/gpu.worker.js')}); wgpu-triangle.wasm ${size('demo/apps/wgpu-triangle.wasm')} (${gz('demo/apps/wgpu-triangle.wasm')})`);
-      console.log(`  wgpu-triangle: ${line('request-ms')}; ${line('bench')}; ${long}; ${line('first-frame')} ms; ${line('frames')} (Fifo); ${free} (Immediate); ${line('submit-to-shown')}`);
+      console.log(`  wgpu-triangle: ${line('request-ms')}; ${line('wait-timeout')}; ${line('bench')}; ${long}; ${line('first-frame')} ms; ${line('frames')} (Fifo); ${free} (Immediate); ${line('submit-to-shown')}`);
     });
   } finally {
     for (const c of opened) await c.close();

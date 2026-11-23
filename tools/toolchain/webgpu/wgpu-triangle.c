@@ -12,10 +12,13 @@
  * to the first present), "configure W H", and after N frames (default: until closed) "pixel center R G B A" and
  * "pixel corner R G B A" (the last frame read back: mapAsync), "frames N mean MS median MS p95 MS" (between
  * presents), "submit-to-shown median MS p95 MS" (from a frame's submit to its frame callback: on the page), then
- * destroys the device ("device-lost REASON") and exits 0; "close" and exit 0 when the window is closed. --bench N
- * first times N setBindGroup + draw pairs put into the ring and carried out, N writeBuffer calls, and a round trip
- * (onSubmittedWorkDone with nothing submitted): "bench N draw-put NS draw-end-to-end NS write-put NS round-trip US".
- * Without an adapter (no GPU worker, no WebGPU in the browser) it prints "no-adapter STATUS MESSAGE" and exits 3.
+ * destroys the device ("device-lost REASON") and exits 0; "close" and exit 0 when the window is closed. Before
+ * drawing, "wait-timeout STATUS STATUS MS": wgpuInstanceWaitAny on the device's lost future with no time and with
+ * 50 ms (WGPUWaitStatus: 2 is TimedOut). --bench N first times N setBindGroup + draw pairs put into the ring and
+ * carried out, N writeBuffer calls, and round trips (the ring's: requestAdapter for Vulkan, answered by the worker;
+ * onSubmittedWorkDone with nothing submitted): "bench N draw-put NS draw-end-to-end NS write-put NS round-trip US p90
+ * US work-done US p90 US". Without an adapter (no GPU worker, no WebGPU in the browser) it prints "no-adapter STATUS
+ * MESSAGE" and exits 3; "wait-error STATUS" and exit 5 when a wait cannot end (the GPU worker went).
  *
  * h5box's own (SPDX-License-Identifier: Apache-2.0 OR MIT).
  */
@@ -150,10 +153,15 @@ static void on_error(WGPUDevice const *d, WGPUErrorType type, WGPUStringView m, 
 
 static WGPUInstance instance;
 
-/* Waits for `f` (as long as it takes). */
+/* Waits for `f` (as long as it takes); "wait-error STATUS" and exit 5 if it never can be (the GPU worker went). */
 static void wait_for(WGPUFuture f) {
   WGPUFutureWaitInfo info = {f, 0};
-  while (wgpuInstanceWaitAny(instance, 1, &info, UINT64_MAX) != WGPUWaitStatus_Success);
+  WGPUWaitStatus s;
+  while ((s = wgpuInstanceWaitAny(instance, 1, &info, UINT64_MAX)) == WGPUWaitStatus_TimedOut);
+  if (s != WGPUWaitStatus_Success) {
+    printf("wait-error %u\n", s);
+    exit(5);
+  }
 }
 
 static int cmp(const void *a, const void *b) {
@@ -234,6 +242,13 @@ int main(int argc, char **argv) {
   printf("request-ms %.2f %.2f\n", t1 - t0, now_ms() - t1);
   WGPUQueue queue = wgpuDeviceGetQueue(dev);
 
+  /* Timed waits for what does not happen (the device lost): at once (0), and after 50 ms. */
+  WGPUFutureWaitInfo never = {wgpuDeviceGetLostFuture(dev), 0};
+  WGPUWaitStatus w0 = wgpuInstanceWaitAny(instance, 1, &never, 0);
+  double tw = now_ms();
+  WGPUWaitStatus w50 = wgpuInstanceWaitAny(instance, 1, &never, 50000000u);
+  printf("wait-timeout %u %u %.1f\n", w0, w50, now_ms() - tw);
+
   /* An error, as the browser's WebGPU reports it: a buffer of usages that do not go together. */
   struct answer scope = {0};
   wgpuDevicePushErrorScope(dev, WGPUErrorFilter_Validation);
@@ -306,17 +321,26 @@ int main(int argc, char **argv) {
     wgpuCommandEncoderRelease(enc);
     for (long i = 0; i < bench; i++) wgpuQueueWriteBuffer(queue, ub, 0, white, sizeof white);
     double b3 = now_ms();
-    /* A round trip: work done with nothing new submitted (the browser's promise, a few microseconds of ring). */
-    double *rt = calloc(201, sizeof *rt);
+    /* Round trips, 201 of each in a row: the ring alone (requestAdapter for a backend the browser has not: the worker
+     * answers it at once, through the event ring), and work done with nothing new submitted (the browser's promise too). */
+    double *rt = calloc(2 * 201, sizeof *rt), *wd = rt + 201;
+    for (int i = 0; i < 201; i++) {
+      double r0 = now_ms();
+      struct answer a = {0};
+      wait_for(wgpuInstanceRequestAdapter(instance, &(WGPURequestAdapterOptions){.backendType = WGPUBackendType_Vulkan},
+                                          (WGPURequestAdapterCallbackInfo){.mode = WGPUCallbackMode_WaitAnyOnly, .callback = on_adapter, .userdata1 = &a}));
+      rt[i] = now_ms() - r0;
+    }
     for (int i = 0; i < 201; i++) {
       double r0 = now_ms();
       struct answer w = {0};
       wait_for(wgpuQueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_WaitAnyOnly, .callback = on_done, .userdata1 = &w}));
-      rt[i] = now_ms() - r0;
+      wd[i] = now_ms() - r0;
     }
     qsort(rt, 201, sizeof *rt, cmp);
-    printf("bench %ld draw-put %.1f ns draw-end-to-end %.1f ns write-put %.1f ns round-trip %.1f us p90 %.1f us\n", bench, (b1 - b0) * 1e6 / (2 * bench),
-           (b2 - b0) * 1e6 / (2 * bench), (b3 - b2) * 1e6 / bench, rt[100] * 1e3, rt[180] * 1e3);
+    qsort(wd, 201, sizeof *wd, cmp);
+    printf("bench %ld draw-put %.1f ns draw-end-to-end %.1f ns write-put %.1f ns round-trip %.1f us p90 %.1f us work-done %.1f us p90 %.1f us\n", bench,
+           (b1 - b0) * 1e6 / (2 * bench), (b2 - b0) * 1e6 / (2 * bench), (b3 - b2) * 1e6 / bench, rt[100] * 1e3, rt[180] * 1e3, wd[100] * 1e3, wd[180] * 1e3);
     free(rt);
     wgpuTextureViewRelease(offv);
     wgpuTextureRelease(off);
