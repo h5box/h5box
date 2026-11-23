@@ -1337,21 +1337,25 @@ Node 里（同为 V8）同步编 1.1 MB 的 SQLite 只要 1.6–3 ms，函数到
 15. **WebKit：fetch 网络一组的一步偶发超时（没能定位）**。`^44-` 里 “headers the page adds never enter the box; a handler for every host, and one by host; an allowlist” 一步在 e7bce88 上 WebKit 跑了 2 遍、都超时（同组 7 步里只有它；Firefox 同组 5 步全过）。重建树之后把这一步按各种拆法跑了 18 遍，全过，没能定位；当时那棵树刚被 `^40-`、`^77-` 的多遍对照用过，记为偶发。整套回归 7ff9a5b、5cb8b92、54940d5 里 `^44-` 一组都全过；a182912 那轮这一步又卡满 300 秒超时（同组其它步骤都过），f678d45 那轮一次就过（1537 ms），5ad3112 那轮也过，仍记为偶发。
 16. **WebKit：宿主时钟在负载下回退（已修）**。82909c7 一轮 WebKit 的 `10-clock` 里 20 个盒有 1 个败在 `sysmisc.c:380`（同一个时钟连读 2,000 次、每次都要比上一次大）。`hostNow()` 原来每次都读 `performance.timeOrigin + performance.now()`；WebKit 的 `timeOrigin` 每读一次现算（上表），线程在它读单调时钟与读墙上时钟之间被换下时，这一次的和偏大、下一次就回退，回退 1 ms 以上的进程的 `clock_gettime` 当作时钟被调回、照实给出（缺口 14 只顶住 1 ms 以内的）。`CLOCK_MONOTONIC` 同样受影响（它也从 `hostNow()` 来）。改成 origin 每 100 ms 读两次取小的（`shared/channel.ts` 的 `hostClock`）：同样的负载下四轮各 8 秒，页面与 Worker 都是 0 次回退，同一时段原来的读法 43 次、最多 24.6 ms；Chromium、Firefox、Node 里 origin 是常数，读数与原来逐位相同，每次少读一个属性。单元测试用“每读一次现算、偶尔晚 20 ms”的假时钟守着（改之前回退 20 ms）。还在的：WebKit 的 origin 跟着宿主的墙上时钟走，宿主对时的时候盒里的时钟（连同 `CLOCK_MONOTONIC`）一起跳——工作站是 WSL，墙上时钟相对单调时钟约每 30 秒被前调 0.7–0.8 秒（40 秒里量到 690 与 802 ms 两次），WebKit 的探测里 origin 也这样前跳；Chromium、Firefox 的 origin 不变，盒里的单调时钟不跳，墙上时钟由内核跟着宿主的设（缺口 17）。
 17. **盒里的墙上时钟不跟宿主的走（已修）**。宿主时钟 `performance.timeOrigin + performance.now()` 在 Chromium、Firefox、Node 里从固定的 origin 起只管计数：宿主的墙上时钟被调、被对时、机器休眠之后，它都不知道，盒里的 `date`、文件时间从此落后（或超前）。工作站是 WSL，墙上时钟相对单调时钟约每 30 秒被前调 0.7–0.8 秒，Node 里的一个盒 15 秒后落后 911 ms、45 秒后 1794 ms；机器休眠时 `performance.now()` 停不停因浏览器与系统而异（没测），停的地方盒里的时间就落后休眠的那么久。现在内核拿 `Date.now()` 比着（`BoxRealtime.follow`）：它相对宿主时钟比上次又走开 100 ms 以上时，把盒里的时钟照样往前或往后设这么多，等于一次 `clock_settime`——各 Worker 立刻读到，`date -s` 设过的时钟与宿主保持原来的距离；`Date.now()` 只用来量走开了多少，不当时间用（它与宿主时钟差约 1 ms，上表）。比的时机：内核每次读自己的时钟时（给文件盖时间、`/proc` 等；页面一侧经 API 写的文件也在内），至多每秒一次；进程读时钟不经内核，所以有线程在跑时记账的滴答（`kernel/acct.ts`）也让它比。不另设定时器，空闲的盒不被叫醒；一个不发系统调用、只在进程里读时钟的循环至多晚一秒看到。`CLOCK_MONOTONIC`、uptime 与各种时限不动。100 ms 以内的偏差不跟（宿主慢慢对时的那种，积到 100 ms 才一次设过去；往回设时进程读到时钟回退，同 Linux 上被对时）。WebKit 的宿主时钟自己跟着墙上时钟走（缺口 16），内核比的时候现读 origin，两者不会叠加。改之后同样的量法（工作站，Node 里一个空闲的盒，每 5 秒读一次）：宿主时钟在第 25 秒落后到 687 ms，盒里的时钟 50 秒里与 `Date.now()` 始终相差不到 1 ms。
-18. **Chromium：切另一个渲染进程交来的 IndexedDB 的 `Blob`，偶尔整个进程被浏览器结束（已绕开）**。frame 模式下卷提交时（`sync()` 或
-    定时的），frame 的渲染进程连同内核与进程的 Worker 一起没了，浏览器的 stderr 是 `Terminating render process for bad Mojo message:
-    Received bad user message: Bad blob references in BlobRegistry::Register`（Chromium 153，工作站的容器里；嵌入方 10 s 后才由探活
-    发现，见“隔离的源”的“frame 没了”）。原因在浏览器：登记一个引用别的 `Blob` 的新 `Blob`（`slice()`）时，浏览器要被引用者回答的
-    UUID 在它的 Blob 登记表里，不在就当作恶意的渲染进程结束它；IndexedDB 给出的 `Blob` 由 IndexedDB 自己的读取器回答 UUID，它在
-    登记表里的那一份是另外异步登记的、没人引用时又撤掉，回答的 UUID 不一定在表里。卷的内核读层（读回刚写的层、读文件）都 `slice()`
-    存放处给的 `Blob`，frame 模式下那是嵌入方从 IndexedDB 取出、经端口交给 frame 的。绕法（`src/shared/handoff.ts`）：嵌入方给的
-    `Blob` 一律由交出它的页面另做一个（`new Blob([b])`，`File` 另做成同名、同时间的 `File`；按引用、不复制，内容与类型不变）再交给内核，
-    内核只切页面登记过的 `Blob`。经过它的入口：卷的存放处的 `get`（`serveStore`）、页面代做的目录的读文件（`serveAccess` 的 `file`：
-    frame 模式、精简 box、嵌入方自己写的句柄，句柄给什么 `Blob` 都可能）、`mountImage()`（`boot()` 的 `rootfs`、`snapshot` 与
-    `clone()` 也走它）、`mount()` 的 `files`、`box.display.input()` 放下的文件、`box.display.writeClipboard()` 的 `Blob`。用不用 frame
-    都这样做（不用 frame 时没出过，也说不清不会出）。代价（Chromium 153，本机）：另做一个约 0.14 ms（`File` 约 0.11 ms），之后切片读
-    64 KiB 与切原来的一样（各约 0.6–0.9 ms）。不经过它的：浏览器自己给 frame 或页面的 `Blob`（粘贴的图片、从系统拖进来的文件、页面代做
+18. **Chromium：frame 的渲染进程在卷提交时被浏览器结束（绕法已上，没证实已修）**。实测到的（Chromium 153，工作站的容器里，1 次）：frame 模式下
+    `sync()` 开始约 0.2 s 后，浏览器的 stderr 是 `Terminating render process for bad Mojo message: Received bad user message: Bad blob
+    references in BlobRegistry::Register`，同时 frame 的文档 `Target crashed`、它的 Worker 全部关闭、那个渲染进程从进程表里没了，
+    嵌入方页面照常；嵌入方 10 s 后才由探活发现（见“隔离的源”的“frame 没了”）。那时存放处里 `/root` 的卷多了一层、清单没换，
+    也就是提交在写完层之后、写清单之前断的：这一段里内核读回刚写的层并 `slice()` 它，那是嵌入方从 IndexedDB 取出、经端口交给
+    frame 的 `Blob`（不是内核自己做的）。推断的（读的 Chromium 是 main 分支的源码，不是 153 的；三个不用 h5box 的最小复现共跑了约
+    7 万轮都没复现）：浏览器登记一个引用别的 `Blob` 的新 `Blob` 时，要被引用者回答的 UUID 在 Blob 登记表里，不在就当作恶意的
+    渲染进程结束它；IndexedDB 给出的 `Blob` 由 IndexedDB 自己的读取器回答 UUID，它在登记表里的那一份是另外异步登记、没人引用时
+    撤掉的，回答的 UUID 不一定在表里。绕法（`src/shared/handoff.ts`）：嵌入方给的 `Blob` 一律由交出它的页面另做一个
+    （`new Blob([b])`，`File` 另做成同名、同时间的 `File`；按引用、不复制，内容与类型不变）再交给内核，内核只切页面登记过的 `Blob`。
+    经过它的入口：卷的存放处的 `get`（`serveStore`）、页面代做的目录的读文件（`serveAccess` 的 `file`：frame 模式、精简 box、
+    嵌入方自己写的句柄，句柄给什么 `Blob` 都可能）、`mountImage()`（`boot()` 的 `rootfs`、`snapshot` 与 `clone()` 也走它）、
+    `mount()` 的 `files`、`box.display.input()` 放下的文件、`box.display.writeClipboard()` 的 `Blob`。用不用 frame 都这样做
+    （不用 frame 时没出过，也说不清不会出）。代价（Chromium 153，本机）：另做一个约 0.14 ms（`File` 约 0.11 ms），之后切片读 64 KiB
+    与切原来的一样（各约 0.6–0.9 ms）。不经过它的：浏览器自己给 frame 或页面的 `Blob`（粘贴的图片、从系统拖进来的文件、页面代做
     之外由内核自己 `getFile()` 的目录句柄）在内核所在的进程里拿到，不是 IndexedDB 的；内核自己做的（导出的快照、卷的层）是它自己登记的。
-    复现与对照数字见 [testing.md](testing.md)；上游问题没有上报。
+    没定的：frame 模式下引用 IndexedDB 的 `Blob` 的那个新 `Blob` 现在由嵌入方页面登记，浏览器的那项检查要是在那里不过，结束的会是
+    嵌入方的页面；改后的对照里没见过（frame 的一半 89 遍），不用 frame 的证据也只是没出过。改前改后的数字低（改前 1/49 与 0/33），
+    与绕法相符、不足以证明，见 [testing.md](testing.md)；上游问题没有上报。
 
 上一轮记的两条已经不成立：Firefox 里 Node 的 worker_threads 起不来（合并前端工程一轮之后两遍都通过，那一轮改了线程间消息的路径；没有单独定位是哪一处改动修好的），WebKit 的 `alarm(1)` 晚到约 0.5 秒（`waitAsync` 的误判所致）。Chromium 的整轮测试曾偶发卡住（旧基线上另一台机器 6 遍里 3 遍、工作站上 1 遍；CPU 空闲，卡点都紧邻 Playwright 的请求拦截 `page.route`/`unroute` 或由它供给的请求），不再用请求拦截之后工作站 10 遍、本机 5 遍没有再出现，原因没有证实；再出现时运行器会报出卡住时的状态。
 

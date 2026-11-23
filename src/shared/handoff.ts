@@ -1,11 +1,12 @@
 // What the embedder gives the box as a Blob goes to the kernel as a Blob that the
 // handing page makes of it, never as the embedder's object: by reference, so no
 // bytes are copied; the same contents and type, and a File's name and time.
-// The kernel reads Blobs in slices (Blob.slice()), and Chromium now and then ends
-// a renderer that slices an IndexedDB Blob another renderer handed it (a box in a
-// frame); a Blob this page made is one the browser keeps registered while the
-// kernel holds it (docs/architecture.md, 浏览器差异 18). Every entry does it, with
-// a frame or without: it costs one more reference.
+// The kernel reads Blobs in slices (Blob.slice()); Chromium ended a frame's
+// renderer ("Bad blob references in BlobRegistry::Register") as the kernel there
+// read back an IndexedDB Blob the embedder had handed it. A Blob this page made is
+// one the browser keeps registered while the kernel holds it (docs/architecture.md,
+// 浏览器差异 18: what was seen, what is inferred). Every entry does it, with a frame
+// or without: it costs one more reference.
 
 /** `blob` as a Blob (a File as a File) of this page's own. */
 export function handedOver<T extends Blob>(blob: T): T {
