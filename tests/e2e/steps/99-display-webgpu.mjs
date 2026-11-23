@@ -6,9 +6,9 @@
 // and requestDevice, a command's cost and a round trip, frame times, submit to shown, the sizes.
 //
 // Headless Chromium gives WebGPU an adapter only with switches (SwiftShader through Vulkan, docs/webgpu.md): the step
-// starts a Chromium of its own with them; the run's browser, and every other step, keeps none. Firefox and WebKit have
-// no WebGPU adapter on a Linux without a GPU: there the program must get requestAdapter's failure and exit (checked),
-// and the rest is skipped, saying so.
+// starts a Chromium of its own with them; the run's browser, and every other step, keeps none. In the run's browser
+// (Chromium's too: the product needs no switch) workers have no WebGPU adapter on a Linux without a GPU: the program
+// must get requestAdapter's failure and exit (checked); in Firefox and WebKit the rest is skipped, saying so.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -73,11 +73,11 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'wgpu-triangle'] }) });
   const pages = await serveEmbedders(root);
   const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
-  // Chromium: a browser of the step's own, with the switches. Firefox, WebKit: the run's (they have no adapter here either way).
+  const run = page.context().browser();
+  // Chromium: a browser of the step's own too, with the switches. Firefox, WebKit: the run's alone.
   const own = browserName === 'chromium' ? await createRequire(import.meta.url)('playwright').chromium.launch({ args: WEBGPU_SWITCHES }) : null;
-  const browser = own ?? page.context().browser();
   const opened = [];
-  const open = async () => {
+  const open = async (browser) => {
     const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });
     opened.push(context);
     const p = await context.newPage();
@@ -122,9 +122,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   };
   const gpuWorker = (p) => p.waitForEvent('worker', { predicate: (x) => x.url().includes('gpu.worker.js'), timeout: 30000 });
 
-  try {
-    const probe = await open();
-    const adapter = await probe.evaluate(
+  /** Whether workers on `browser`'s pages get a WebGPU adapter. */
+  const adapterIn = async (browser) =>
+    (await open(browser)).evaluate(
       () =>
         new Promise((resolve) => {
           const src = 'navigator.gpu ? navigator.gpu.requestAdapter().then((a) => postMessage(!!a), () => postMessage(false)) : postMessage(false)';
@@ -133,9 +133,12 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
           w.onerror = () => resolve(false);
         }),
     );
-    if (!adapter) {
-      await step(`WebGPU where workers have no adapter (${browserName}): requestAdapter's callback says so, the program exits 3`, async () => {
-        const p = await open();
+
+  try {
+    const runHas = await adapterIn(run);
+    if (!runHas) {
+      await step(`WebGPU where workers have no adapter (${browserName}${own ? ' without the switches' : ''}): requestAdapter's callback says so, the program exits 3`, async () => {
+        const p = await open(run);
         await start(p, false);
         await p.evaluate(() => window.g.run('tri', '/usr/bin/wgpu-triangle', ['--frames', '3']));
         assert.equal(await exited(p, 'tri'), 3);
@@ -143,15 +146,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         // Unavailable (3): the browser has no WebGPU in a worker, or gives no adapter.
         assert.match(text, /^no-adapter 3 /m);
         assert.match(text, /no WebGPU|no GPU here|gave no WebGPU adapter/);
+        console.log(`  ${text.match(/^no-adapter .*$/m)[0]}`);
         await p.evaluate(() => window.box.shutdown());
       });
+    }
+    const browser = own ?? run;
+    if (!(own ? await adapterIn(own) : runHas)) {
       skip('WebGPU on a page and in a frame, WebGPU numbers', `${browserName}'s workers have no WebGPU adapter here (no GPU; docs/webgpu.md)`);
       return;
     }
 
     for (const where of ['page', 'frame']) {
       await step(`WebGPU (${where}): the triangle on the page and in screenshot(), read back, an error scope, the device lost, the GPU worker gone at exit`, async () => {
-        const p = await open();
+        const p = await open(browser);
         // In a frame every worker is started from a blob: URL: the page's is told by its script's name.
         const worker = where === 'page' ? gpuWorker(p) : null;
         await start(p, where === 'frame');
@@ -187,7 +194,7 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     }
 
     await step('WebGPU, numbers: requestAdapter and requestDevice, a command\'s cost and a round trip, frame times, submit to shown, sizes', async () => {
-      const p = await open();
+      const p = await open(browser);
       await start(p, false);
       // 10000 setBindGroup + draw pairs fit in the ring (512 KiB): "put" is the program's side alone; 100000 do not: the worker's pace.
       await p.evaluate(() => window.g.run('bench', '/usr/bin/wgpu-triangle', ['--bench', '10000', '--frames', '120']));
@@ -197,7 +204,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       const line = (k) => text.match(new RegExp(`^${k} .*$`, 'm'))[0];
       await p.evaluate(() => window.g.run('long', '/usr/bin/wgpu-triangle', ['--bench', '100000', '--frames', '1']));
       assert.equal(await exited(p, 'long', 120000), 0, await out(p, 'long'));
-      const long = (await out(p, 'long')).match(/^bench .*$/m)[0];
+      const longText = await out(p, 'long');
+      assert.doesNotMatch(longText, /^uncaptured-error /m, longText);
+      const long = longText.match(/^bench .*$/m)[0];
       await p.evaluate(() => window.g.run('free', '/usr/bin/wgpu-triangle', ['--frames', '120', '--immediate']));
       assert.equal(await exited(p, 'free', 120000), 0);
       const free = (await out(p, 'free')).match(/^frames .*$/m)[0];
