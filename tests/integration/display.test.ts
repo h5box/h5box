@@ -76,6 +76,29 @@ function showsWindow(img: ReturnType<typeof decodePng>, x: number, y: number, w:
   }
 }
 
+/**
+ * The cases foot 1.28.0 lost an input method's commits in: keys, then text; a preedit, then text; each with these gaps
+ * between the two (ms), one right after another. A commit right behind one of the client's own (foot's of its moved
+ * cursor) comes with the serial before it, which foot as released does not apply (docs/display.md 输入法).
+ */
+const COMMIT_CASES = (['keys', 'preedit'] as const).flatMap((how) => [0, 2, 5, 20].map((gap) => ({ how, gap })));
+
+/** `n` times: keys (or a preedit), `gap` ms, a text of one character of its own (U+4E00 + `first` on); the texts sent. */
+async function commitEach(box: H5Box, how: 'keys' | 'preedit', gap: number, n: number, first: number): Promise<string> {
+  let sent = '';
+  for (let i = 0; i < n; i++) {
+    await box.display.input(how === 'keys' ? keysFor('x') : [{ type: 'preedit', text: 'zh', cursor: 2 }]);
+    if (gap) await new Promise((r) => setTimeout(r, gap));
+    const text = String.fromCodePoint(0x4e00 + first + i);
+    await box.display.input([{ type: 'text', text }]);
+    sent += text;
+  }
+  return sent;
+}
+
+/** The texts of commitEach() in `s`, in order (its other characters dropped). */
+const committed = (s: string): string => [...s].filter((c) => c >= '一' && c <= '鿿').join('');
+
 describe('display', { skip: ready ? false : 'needs python3 and its library in demo/apps' }, () => {
   const logs: string[] = [];
   let box: H5Box;
@@ -505,6 +528,36 @@ describe('display', { skip: ready ? false : 'needs python3 and its library in de
     await gone(c.pid);
   });
 
+  it('each commit comes once, in order, to the Python client, wl-client and sdl3-demo: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms', async () => {
+    const n = 25;
+    const clients: [string, () => Promise<Client>][] = [['the Python client', () => client(box, ['each', 'org.example.each', '120', '80', 'ff0000', '--text-input'])]];
+    if (hasApp('wl-client') && readFileSync(join(APPS_DIR, 'wl-client.wasm')).includes('--text-input')) clients.push(['wl-client', () => program(box, '/usr/bin/wl-client', ['each', 'org.example.each', '120', '80', '808080', '--text-input'])]);
+    if (hasApp('sdl3-demo')) clients.push(['sdl3-demo', () => program(box, '/usr/bin/sdl3-demo', ['160', '120', 'ff8000'])]);
+    for (const [name, start] of clients) {
+      const c = await start();
+      // Its text input enabled (with the keyboard): until then a preedit has none to go to.
+      for (let i = 0; ; i++) {
+        try {
+          await box.display.input([{ type: 'preedit', text: 'zh', cursor: 2 }]);
+          break;
+        } catch (err) {
+          if (i === 300) throw new Error(`no text input of ${name} enabled: ${err}; it printed:\n${c.out}`);
+          await new Promise((r) => setTimeout(r, 30));
+        }
+      }
+      const from = c.out.length;
+      let sent = '';
+      for (const { how, gap } of COMMIT_CASES) sent += await commitEach(box, how, gap, n, sent.length);
+      for (const end = performance.now() + 10000; committed(c.out.slice(from)).length < sent.length && performance.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(committed(c.out.slice(from)), sent, name);
+      const w = (await box.display.windows()).find((x) => x.pid === c.pid)!;
+      await box.display.close(w.id);
+      await c.exit;
+      await gone(c.pid);
+    }
+  });
+
   // What the program package has of the clients' resize, maximize and clipboard (apps-g4 on): the test of each needs it.
   const wlNew = hasApp('wl-client') && readFileSync(join(APPS_DIR, 'wl-client.wasm')).includes('--maximize');
   const sdlNew = hasApp('sdl3-demo') && readFileSync(join(APPS_DIR, 'sdl3-demo.wasm')).includes('copied by sdl3-demo');
@@ -926,6 +979,38 @@ describe('foot with an input method, and the CJK font layer', { skip: footIme ? 
     // Without the layer: no glyph for either (the same box, or nothing); with it: two different characters, both drawn.
     assert.equal(results[0].same, true, `without the layer: ${JSON.stringify(results[0])}`);
     if (cjkLayer) assert.deepEqual(results[1], { name: 'with the layer', halves: [true, true], same: false });
+  });
+
+  it('every commit reaches the terminal once, in order: keys or a preedit, then text, at gaps of 0, 2, 5 and 20 ms, 100 times each', async () => {
+    const { box, foot, w } = await footBox(null);
+    for (const end = performance.now() + 30000; !(await cells(box, w, 0, 0, 2)).ink; await new Promise((r) => setTimeout(r, 50))) {
+      if (performance.now() > end) throw new Error(`no prompt; foot printed:\n${foot.out}`);
+    }
+    // cat writes each line it reads (the terminal echoes what is typed, so foot's cursor moves at each).
+    const n = 100;
+    const results: string[] = [];
+    let first = 0;
+    for (const { how, gap } of COMMIT_CASES) {
+      const file = `/tmp/commits-${how}-${gap}`;
+      await box.display.input(keysFor(`cat > ${file}\n`));
+      await new Promise((r) => setTimeout(r, 300));
+      const sent = await commitEach(box, how, gap, n, first);
+      first += n;
+      await box.display.input(keysFor('\n'));
+      let got = '';
+      for (const end = performance.now() + 10000; !got.endsWith('\n') && performance.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+        if (await box.exists(file)) got = await box.readFile(file, 'utf-8');
+      }
+      await box.display.input([{ type: 'key', key: 'ControlLeft', pressed: true }, ...keysFor('d'), { type: 'key', key: 'ControlLeft', pressed: false }]);
+      const arrived = committed(got);
+      const lost = [...sent].filter((c) => !arrived.includes(c)).join('');
+      const odd = arrived === [...sent].filter((c) => arrived.includes(c)).join('') ? '' : ', doubled or out of order';
+      results.push(`${how}, then text, gap ${gap} ms: ${arrived.length} of ${n}${lost && `, lost ${lost}`}${odd}`);
+    }
+    console.log(results.map((r) => `  foot: ${r}`).join('\n'));
+    assert.deepEqual(results.filter((r) => !r.endsWith(` ${n} of ${n}`)), []);
+    await box.display.close(w.id);
+    await foot.exit;
   });
 });
 
