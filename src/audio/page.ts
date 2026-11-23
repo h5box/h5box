@@ -11,6 +11,12 @@ import { KERNEL, OWNER, Ring } from './ring.ts';
 const GESTURES = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
 /** Past what is left to drain, how long a stream that ended may take to fade out before its context is closed anyway. */
 const END_GRACE_MS = 500;
+/**
+ * How long a new context that the browser lets play may take to start before it is said to wait for a gesture:
+ * Firefox's begins suspended and starts a moment later, which would otherwise show the embedder a 'waiting' it
+ * need not act on.
+ */
+const START_GRACE_MS = 500;
 
 interface Stream {
   ctx: AudioContext;
@@ -36,6 +42,8 @@ export interface Player {
 export function createPlayer(workletUrl: string): Player {
   const streams = new Set<Stream>();
   let listening = false;
+  /** The box is gone: a stream offered after that is let go at once. */
+  let gone = false;
 
   /** Held: suspended, or (WebKit) interrupted. */
   const held = (s: Stream): boolean => s.ctx.state !== 'running' && s.ctx.state !== 'closed';
@@ -111,15 +119,20 @@ export function createPlayer(workletUrl: string): Player {
       close(s);
       return s;
     }
+    // Where the browser lets it start without a gesture (it may allow autoplay), it does, before it is said to wait.
+    if (held(s)) await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, START_GRACE_MS))]);
+    if (s.closed) return s;
     report(s);
     watch();
-    // Where the browser lets it start without a gesture (it may allow autoplay), it does.
-    if (held(s)) ctx.resume().catch(() => {});
     return s;
   };
 
   return {
     play(port) {
+      if (gone) {
+        port.postMessage({ type: 'ended' } satisfies FromSink);
+        return port.close();
+      }
       let stream: Promise<Stream | null> | null = null;
       port.onmessage = (ev: MessageEvent<ToSink>) => {
         const m = ev.data;
@@ -157,6 +170,7 @@ export function createPlayer(workletUrl: string): Player {
     },
     resume,
     close() {
+      gone = true;
       for (const s of [...streams]) close(s);
     },
   };

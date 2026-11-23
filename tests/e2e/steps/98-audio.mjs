@@ -23,8 +23,10 @@ const DSP = '/opt/tests/dsp';
  */
 const FRAME = {
   chromium: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
-  firefox: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
-  webkit: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['playing', 'playing'] },
+  // Playwright's profile lets Firefox play without a gesture in a frame too: its rule for frames is not seen here.
+  firefox: { plain: ['playing', 'playing', 'playing'], autoplay: ['playing', 'playing'] },
+  // WebKit (Linux, headless) plays in a frame after a click there, but a hidden one with autoplay not at all.
+  webkit: { plain: ['waiting', 'waiting', 'playing'], autoplay: ['waiting', 'waiting'] },
 };
 
 /** In every document of the context: AudioContexts and taps on what goes to their destinations. */
