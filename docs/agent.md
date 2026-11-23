@@ -699,10 +699,10 @@ for (;;) {
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
 - 桌面工具：`tests/unit/agent-desktop.test.ts`（假的显示：只在开着且有显示时给出、模式是封闭的对象、`apps`/`launch` 不在枚举里；缩放后的
   清单与点击换回输出像素的中点并带 `output`、窗口截图的坐标；没看先点、输出变了 `ESTALE` 之后旧图作废；用户按着、安静期、拖动中被接手的文字；
-  键名；Claude 工具集的成员、`toolset_name`、别的工具集不接、一批里失败之后的停止文字；OpenAI 的 `computer_call` 与它的映射、`notes`、带安全检查的
-  不执行、函数工具的图带 `detail`）。`tests/integration/agent-desktop.test.ts`（Node，Python 客户）：不开时没有、没开显示时说明；早于显示的 shell
+  键名；Claude 工具集的成员（含 `zoom` 的区域换算、`hold_key` 的按住与被接手时提前松开、`wait`）、`toolset_name`、别的工具集不接、一批里失败之后的停止文字；OpenAI 的 `computer_call` 与它的映射、`notes`、带安全检查的
+  不执行、旧式的单个 `action`、`runComputerCall` 回带确认过的检查、函数工具的图带 `detail`）。`tests/integration/agent-desktop.test.ts`（Node，Python 客户）：不开时没有、没开显示时说明；早于显示的 shell
   里没有变量而 `run` 起的程序连得上；清单、整屏截图（像素核对）、点击打字组合键滚轮拖动按序到达且落在像素中点；出界、没看过的窗口、不认得的键、
-  窗口挪了照样点中、改了大小被拒、打不出的中文；带输入法的客户收到“中文”的提交；Claude 工具集的截图与点击、OpenAI 的 `computer_call` 打到真实客户；等出现、等不到、等关掉；剪贴板两个方向；审计里有记录；远程不放开时不给、放开后逐字相同；MCP 列出
+  窗口挪了照样点中、改了大小被拒、打不出的中文；带输入法的客户收到“中文”的提交；Claude 工具集的截图与点击、OpenAI 的 `computer_call` 打到真实客户；`onOperator()` 订阅时先给一次当时的状态、agent 点击后给一次它与指针的位置；等出现、等不到、等关掉；剪贴板两个方向；审计里有记录；远程不放开时不给、放开后逐字相同；MCP 列出
   三个、只读的标注、截图是图。浏览器 `tests/e2e/steps/98-agent-desktop.mjs`（页面与跨源 frame）：1600×1000 的输出截成 1356×847、按图点到窗口
   正中（程序收到的位置在一个像素内）；提示出现（浏览器语言中文时是中文）、圈在 agent 的指针处、空闲后消失、`notice: false` 不建；Playwright 的
   真鼠标按着时 agent 被拒、松开后安静期内仍被拒、过后照常；agent 按着按钮时用户一动，程序先收到松开再收到用户的移动，agent 被告知用户接手了；

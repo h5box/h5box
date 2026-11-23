@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { claudeTools, runClaudeTools, CLAUDE_COMPUTER_HALT, CLAUDE_COMPUTER_TOOLSET } from '../../src/agent/claude.ts';
 import { DESKTOP_MAX_PIXELS, DESKTOP_MAX_SIDE, keyCodes, type DisplayOps } from '../../src/agent/desktop.ts';
 import { DESKTOP_TOOLS, genericTools, runTool, toolDefinitions } from '../../src/agent/generic.ts';
-import { functionCallOutput, runOpenAIToolCalls } from '../../src/agent/openai.ts';
+import { functionCallOutput, runComputerCall, runOpenAIToolCalls } from '../../src/agent/openai.ts';
 import { Toolkit, type ToolkitOptions } from '../../src/agent/toolkit.ts';
 import { H5BoxError } from '../../src/api/link.ts';
 import type { InputEvent, InputOptions, WindowInfo } from '../../src/display/index.ts';
@@ -215,5 +215,40 @@ describe('agent: the desktop tools', () => {
     // The desktop tools as functions get their pictures with detail "original".
     const f = functionCallOutput('x', await runTool(kit, 'desktop_look', { action: 'screenshot' })) as { output: { type: string; detail?: string }[] };
     assert.equal(f.output[1].detail, 'original');
+    // An older call's single action; checks the user confirmed, echoed.
+    const older = await runComputerCall(kit, { type: 'computer_call', call_id: 'c4', action: { type: 'move', x: 7, y: 8 } }, { acknowledged: [{ id: 's1', code: 'malicious_instructions' }] });
+    assert.deepEqual(sent.at(-1)!.events, [{ type: 'pointer', x: 7.5, y: 8.5 }]);
+    assert.deepEqual(older.output.acknowledged_safety_checks, [{ id: 's1', code: 'malicious_instructions' }]);
+    assert.match(older.note, /^Done: moved the pointer at 7, 8\./);
+  });
+
+  it('runs the toolset\'s zoom, hold_key and wait: a closer look in the screen\'s positions, keys held and let go, a pause', async () => {
+    const { ops, sent } = fakeDisplay({ width: 3136, height: 1600, scale: 2 });
+    const captured: unknown[] = [];
+    const capture = ops.capture;
+    ops.capture = (o) => (captured.push(o.region), capture(o));
+    const kit = new FakeKit(ops);
+    const use = (id: string, name: string, input: object) => ({ type: 'tool_use', id, name, input, toolset_name: 'computer' });
+    const [vw, vh] = fitWithin(3136, 1600, DESKTOP_MAX_SIDE, DESKTOP_MAX_PIXELS);
+    const r = await runClaudeTools(kit, [use('a', 'screenshot', {}), use('b', 'zoom', { region: [100, 50, 400, 200] }), use('c', 'hold_key', { text: 'shift', duration: 0.02 }), use('d', 'wait', { duration: 0.01 })]);
+    // The region in output pixels: the picture's pixels over its scale.
+    assert.deepEqual(captured, [undefined, { x: Math.floor((100 * 3136) / vw), y: Math.floor((50 * 1600) / vh), width: Math.ceil((300 * 3136) / vw), height: Math.ceil((150 * 1600) / vh) }]);
+    const zoom = r.results[1].content as { type: string; text?: string }[];
+    assert.deepEqual([zoom[0].text?.startsWith(`A closer look at the region 100, 50, 400, 200 of the screen`), zoom[1].type], [true, 'image']);
+    assert.match(zoom[0].text!, new RegExp(`Positions stay those of the screen's screenshot \\(${vw}x${vh}\\)`));
+    assert.deepEqual([r.results[2].content, r.results[3].content], ['Held shift for 0.02 s.', 'Waited 0.01 s.']);
+    assert.deepEqual(sent.map((s) => s.events), [[{ type: 'key', key: 'ShiftLeft', pressed: true }], [{ type: 'key', key: 'ShiftLeft', pressed: false }]]);
+    // The user takes over while the key is held: released for the agent, said so.
+    let n = 0;
+    const input = ops.input;
+    ops.input = async (events, options) => {
+      if (++n === 2) throw new H5BoxError('released', 125);
+      return input(events, options);
+    };
+    const taken = await runClaudeTools(kit, [use('e', 'hold_key', { text: 'ctrl+a', duration: 0.01 }), use('f', 'key', { text: 'b' })]);
+    assert.deepEqual(taken.results.map((x) => [x.is_error, typeof x.content === 'string' ? x.content : '']), [
+      [true, 'The user took over the desktop while you held ctrl+a: it was released for you before the 0.01 s were up. Take a screenshot before you go on.'],
+      [true, CLAUDE_COMPUTER_HALT],
+    ]);
   });
 });

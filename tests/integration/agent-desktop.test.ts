@@ -13,7 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { runClaudeTools } from '../../src/agent/claude.ts';
 import { createMcpServer } from '../../src/agent/mcp.ts';
 import { runOpenAIToolCalls } from '../../src/agent/openai.ts';
-import { bootH5Box, mountImage, type H5Box } from '../../src/node/index.ts';
+import { bootH5Box, mountImage, type DisplayOperator, type H5Box } from '../../src/node/index.ts';
 import { DESKTOP_TOOLS, genericTools, runTool } from '../../src/agent/generic.ts';
 import { AgentToolkit, type Toolkit, type ToolOutput } from '../../src/agent/toolkit.ts';
 import { ToolkitHub } from '../../src/agent/remote/client.ts';
@@ -95,8 +95,20 @@ describe('agent: the desktop tools', { skip: !ready && 'needs python3 and python
     const img = decodePng(shot.images![0].data);
     assert.deepEqual([...img.rgba.subarray(0, 3)], [255, 0, 0], 'the window\'s red quadrant at the top left');
     assert.match(shot.content, /^A screenshot of the screen, 1280x800 pixels: x, y for desktop_input are pixels of it\. The windows' title bars are not in it\.\nWindows, bottom to top:\n- window 1 "one"/);
+    // Who operates, as the embedder hears of it: the state when the first subscribes, then the agent and its pointer.
+    const operators: DisplayOperator[] = [];
+    const off = box.display.onOperator((o) => operators.push(o));
+    const heard = async (what: string, ok: () => boolean) => {
+      for (const end = performance.now() + 10000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (performance.now() > end) throw new Error(`onOperator: ${what}: ${JSON.stringify(operators)}`);
+    };
+    await heard('the state at first', () => operators.length > 0);
+    assert.deepEqual(operators[0], { who: null, pointer: null, holding: false, wait: 0 });
     const click = await input(kit, { actions: [{ type: 'click', x: 150, y: 75 }, { type: 'type', text: 'hi' }, { type: 'key', keys: 'ctrl+a' }] });
     assert.equal(click.content, 'Done: clicked at 150, 75; typed 2 character(s); pressed ctrl+a.\nNo window changed.');
+    await heard('the agent', () => operators.some((o) => o.who === 'agent'));
+    assert.deepEqual(operators.slice(1), [{ who: 'agent', pointer: { x: 150.5, y: 75.5 }, holding: false, wait: 0 }], 'once: the keys after the click change none of it');
+    assert.deepEqual(await box.display.operator(), operators[1]);
+    off();
     await printed(kit, job, /button 272 1\nbutton 272 0[\s\S]*key 35 1\nkey 35 0\nkey 23 1\nkey 23 0\nkey 29 1\nkey 30 1\nkey 30 0\nkey 29 0/, out);
     assert.match(out.text, /pointer motion 150\.5 75\.5/, 'the middle of the pixel');
     const scrolled = await input(kit, { actions: [{ type: 'scroll', x: 10, y: 10, dy: 2 }, { type: 'wait', ms: 10 }, { type: 'drag', x: 20, y: 20, to_x: 60, to_y: 40 }] });
