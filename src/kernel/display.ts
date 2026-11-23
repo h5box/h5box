@@ -41,9 +41,9 @@ class KernelDisplayHost implements DisplayHost {
   async unmountFiles(path: string): Promise<boolean> {
     try {
       await this.storage.unmount(path);
-    } catch {
-      // In use (EBUSY): it stays.
-      return false;
+    } catch (err) {
+      // In use: it stays. Anything else (unmounted by the embedder already): gone.
+      if ((err as KError).errno === E.BUSY) return false;
     }
     try {
       this.k.vfs.rmdir(this.k.hostCtx, this.k.hostCred, this.k.vfs.root, path, null);
@@ -210,7 +210,7 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       case 'screenshot':
         return await d.screenshot((args[0] ?? {}) as { window?: number });
       case 'input':
-        d.input(args[0] as never);
+        await d.input(args[0] as never);
         return undefined;
       case 'close':
         d.close(args[0] as number);

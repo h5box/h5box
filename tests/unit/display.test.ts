@@ -3304,12 +3304,12 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
 
   it('refuses what the protocol does: bad actions, a finish before the drop; refuses a bad drop', async () => {
     const { host, display } = startDrops();
-    // Each client's window where the last one's was (that client gone with its error).
+    // Each client's window where the last one's was (that client gone with its error); entered.
     const drop = async (a: Awaited<ReturnType<typeof dropClient>>) => {
       display.update(display.windowList().at(-1)!.id, { x: 0, y: 0 });
-      display.input([{ type: 'drop', x: 10, y: 8, text: 't' }]);
-      await tick();
-      a.heard();
+      const from = a.all.length;
+      void display.input([{ type: 'drop', x: 10, y: 8, text: 't' }]);
+      await until(() => (a.heard(), a.all.slice(from).some((l) => l.startsWith('enter'))), 'enter');
     };
     for (const [args, code] of [[[8, 0], 1], [[3, 3], 2], [[1, 2], 2]] as const) {
       const a = await dropClient(host, display, 1);
@@ -3330,16 +3330,49 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.throws(() => display.input([{ type: 'drop', x: 1, y: 1 }]), { errno: 22 }, 'neither files nor text');
   });
 
+  it("drops of the embedder's one after another, each once the one before is done; a page's drag that never ended ends at its next input", async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    // A client that takes each drag as it enters (as SDL does).
+    const takes = setInterval(() => {
+      for (const l of a.heard()) if (l.startsWith('enter')) for (const [name, args] of [['accept', [0, URIS]], ['set_actions', [1, 1]]] as const) a.c.request(a.offer(), name, args as never);
+    }, 2);
+    try {
+      const first = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: 'one', blob: new Blob(['1']) }] }]);
+      const second = display.input([{ type: 'drop', x: 12, y: 9, files: [{ path: 'two', blob: new Blob(['2']) }] }]);
+      await first;
+      assert.ok(host.mounted.has('/run/user/0/drop/1'), 'the first is done when its input() resolves');
+      await second;
+      await until(() => (a.heard(), a.all.filter((l) => l === 'drop').length === 2), 'two drops');
+      assert.deepEqual([...host.mounted.keys()], ['/run/user/0/drop/1', '/run/user/0/drop/2']);
+      assert.deepEqual(a.all.filter((l) => l.startsWith('enter') || l === 'drop' || l === 'leave'), [`enter 10 8 ${URIS}`, 'drop', `enter 12 9 ${URIS}`, 'drop']);
+    } finally {
+      clearInterval(takes);
+    }
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 });
+    try {
+      p.fromPage({ type: 'drag', x: 10, y: 5, files: true });
+      await until(() => (a.heard(), a.all.filter((l) => l.startsWith('enter')).length === 3), 'enter');
+      // No dragleave, no drop: the pointer moves on the page again.
+      p.fromPage({ type: 'input', events: [{ type: 'pointer', x: 20, y: 6 }] });
+      await until(() => (a.heard(), a.all.at(-1) === 'pointer enter'), 'the pointer back');
+      assert.equal(a.all.at(-2), 'leave');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
   it(`keeps the last ${16} drops' files: an older one goes once it is not in use`, async () => {
     const { host, display } = startDrops();
     const a = await dropClient(host, display, 1);
     const dropOne = async (n: number) => {
-      display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
-      await tick();
-      a.heard();
+      const from = a.all.length;
+      const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
+      await until(() => (a.heard(), a.all.slice(from).some((l) => l.startsWith('enter'))), `enter ${n}`);
       a.c.request(a.offer(), 'accept', [0, URIS]);
       a.c.request(a.offer(), 'set_actions', [1, 1]);
-      const from = a.all.length;
+      await done;
       await until(() => (a.heard(), host.mounted.has(`/run/user/0/drop/${n}`) && a.all.slice(from).includes('drop')), `drop ${n}: ${a.all.slice(from)}`);
       a.c.request(a.offer(), 'destroy');
     };

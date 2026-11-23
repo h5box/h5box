@@ -655,8 +655,9 @@ export class Display implements ClientHost {
   private readonly textInputs = new TextInputs(() => this.refresh());
   /** zwp_idle_inhibitor_v1 objects, counted by the surface each is on (WindowInfo.inhibitsIdle). */
   private readonly inhibitors = new Map<Surface, number>();
-  /** Drags from outside the box (dnd.ts); the page hears what its dropEffect should be. */
+  /** Drags from outside the box (dnd.ts); the page hears what its dropEffect should be. The embedder's drops, one after another. */
   private readonly drags: Drags;
+  private dropping: Promise<void> = Promise.resolve();
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -2312,7 +2313,11 @@ export class Display implements ClientHost {
 
   private fromPage(screen: Screen, m: FromPage): void {
     try {
-      if (m.type === 'input') this.feed(m.events, true);
+      if (m.type === 'input') {
+        // Input again: a drag of the page's whose end never came (its element went from under it) is over.
+        this.drags.interrupt();
+        this.feed(m.events, true);
+      }
       else if (m.type === 'leave') {
         if (this.buttonsDown.size || this.moving) return;
         this.away = true;
@@ -2626,9 +2631,10 @@ export class Display implements ClientHost {
     this.window(id).top.res.post('close');
   }
 
-  /** Feeds input, in order, as a page's would come. */
-  input(events: InputEvent[]): void {
+  /** Feeds input, in order, as a page's would come; resolves once the drops among it (and before it) are done. */
+  input(events: InputEvent[]): Promise<void> {
     this.feed(events, false);
+    return this.dropping;
   }
 
   /** Input from the embedder, or from the page (`page`: its text where no text input is enabled any more is dropped). */
@@ -2787,7 +2793,8 @@ export class Display implements ClientHost {
         const x = num(e.x, 'x') / this.scale;
         const y = num(e.y, 'y') / this.scale;
         const data = dropData(e.files, e.text);
-        return () => void this.dropAt(x, y, data);
+        // One drop after another: a drop waits for its program's answer, the next one for it.
+        return () => void (this.dropping = this.dropping.then(() => this.dropAt(x, y, data)).catch((err) => this.log_(`display: a drop failed: ${(err as Error)?.message ?? err}`)));
       }
       default:
         throw new DisplayError(EINVAL, `input: unknown event type ${String((e as { type?: unknown })?.type)}`);

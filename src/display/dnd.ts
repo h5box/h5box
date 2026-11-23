@@ -148,6 +148,11 @@ export class Drags {
     this.update();
   }
 
+  /** A drag that is not being dropped ends (its end never came): leave. */
+  interrupt(): void {
+    if (this.kind) this.leave();
+  }
+
   /** The drag left the windows, or ended without a drop. */
   leave(): void {
     this.away();
@@ -159,12 +164,13 @@ export class Drags {
   decided(ms: number): Promise<void> {
     if (!this.target?.offer || this.target.answered) return Promise.resolve();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => this.waiting?.(), ms);
-      this.waiting = () => {
+      const done = (): void => {
         clearTimeout(timer);
-        this.waiting = null;
+        if (this.waiting === done) this.waiting = null;
         resolve();
       };
+      const timer = setTimeout(done, ms);
+      this.waiting = done;
     });
   }
 
@@ -227,8 +233,10 @@ export class Drags {
     if (offer.version < 3) t.action = COPY;
     const answered = (): void => {
       t.answered = true;
-      // The rest of what the client sent with it comes in the same task: the embedder's drop goes on after it.
-      if (this.target === t && this.waiting) setTimeout(() => this.waiting?.());
+      // The rest of what the client sent with it comes in the same task: the embedder's drop goes on after it (that
+      // drop's: a later one waits for its own answer).
+      const waiting = this.waiting;
+      if (this.target === t && waiting) setTimeout(waiting);
       if (this.target === t) this.update();
     };
     offer.impl = {
@@ -257,7 +265,10 @@ export class Drags {
     };
     offer.onDestroy = () => {
       if (t.offer === offer) t.offer = null;
-      if (this.target === t) this.update();
+      if (this.target !== t) return;
+      this.update();
+      // Gone (destroyed, or its client with it): a drop of the embedder's waits no longer.
+      this.waiting?.();
     };
     device.post('data_offer', offer.id);
     for (const type of this.kind === 'files' ? [URI_LIST] : TEXT_TYPES) offer.post('offer', type);
