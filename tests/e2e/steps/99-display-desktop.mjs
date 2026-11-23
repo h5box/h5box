@@ -144,10 +144,46 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
     if (shots) await p.screenshot({ path: path.join(shots, `${browserName}-${name}.png`) });
   };
   const numbers = [];
+  /** The page's pixels at `points` (CSS pixels), as R G B. */
+  const pixels = async (p, points) =>
+    p.evaluate(
+      async ([png, pts]) => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+        const g = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+        g.drawImage(bitmap, 0, 0);
+        return pts.map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3)));
+      },
+      [(await p.screenshot()).toString('base64'), points],
+    );
+  const far = (a, b) => a.reduce((d, v, i) => d + Math.abs(v - b[i]), 0) > 60;
+  /**
+   * The desktop in a frame the browser's automation cannot reach (Playwright's Firefox): drawn as the page shows it (the
+   * wallpaper, foot's icon where the first launcher goes, the taskbar), and box.display's own calls.
+   */
+  const unreachable = async (p, label) => {
+    // The first launcher's picture is 48 x 48 at (31, 16) of the desk (10 px padding, 90 px cells); the taskbar is the bottom 40 px.
+    const at = { wallpaper: [300, 120], icon: [55, 40], beside: [200, 40], taskbar: [450, 590] };
+    let px;
+    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(100)) {
+      const got = await pixels(p, Object.values(at));
+      px = Object.fromEntries(Object.keys(at).map((k, i) => [k, got[i]]));
+      if (far(px.wallpaper, [0x20, 0x20, 0x20]) && far(px.icon, px.beside) && far(px.taskbar, px.wallpaper)) break;
+    }
+    assert.ok(far(px.wallpaper, [0x20, 0x20, 0x20]) && far(px.icon, px.beside) && far(px.taskbar, px.wallpaper), `the desktop in the frame: ${JSON.stringify(px)}`);
+    const apps = await p.evaluate(() => window.box.display.apps({ lang: 'zh-CN' }));
+    assert.deepEqual(apps.filter((a) => a.desktop).map((a) => a.name).sort(), ['Foot', 'SDL3 演示']);
+    await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
+    const w = await windowOf(p, '/root/Desktop/foot.desktop', 'foot in the frame');
+    assert.equal(w.appId, 'foot');
+    skip(`desktop (${label}): its DOM, the launcher and the keys`, "Playwright's Firefox cannot reach into a cross-origin iframe (no evaluation, no input)");
+    await p.evaluate((id) => window.box.display.close(id), w.id);
+  };
 
   /** The desktop in `p` (in a frame on another origin: `frame`): icons, double click, taskbar, launcher, keyboard, failure. */
   const desktop = async (p, frame, label) => {
     const t0 = await start(p, frame, { desktop: { lang: 'zh-CN' } });
+    // Playwright's Firefox cannot reach into a cross-origin frame at all: there the page's pixels and box.display say it.
+    if (!screenOf(p, frame)) return unreachable(p, label);
     // Drawn: the two launchers of /etc/skel/Desktop, with their pictures, by name; nothing selected yet.
     let s = await until(p, frame, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
     assert.deepEqual(s.icons.map((i) => i.name), ['Foot', 'SDL3 演示']);
