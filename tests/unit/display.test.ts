@@ -3131,3 +3131,225 @@ describe('display: the clipboard with types (images)', () => {
     }
   });
 });
+
+/** A host that mounts dropped files (as the kernel's does): what is mounted where, and what is in use. */
+class DropHost extends FakeHost {
+  readonly mounted = new Map<string, { path: string; blob: Blob | null }[]>();
+  readonly busy = new Set<string>();
+  async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
+    assert.ok(!this.mounted.has(path), `${path} mounted twice`);
+    this.mounted.set(path, files);
+  }
+  async unmountFiles(path: string): Promise<boolean> {
+    if (this.busy.has(path)) return false;
+    return this.mounted.delete(path);
+  }
+}
+
+describe('display: drags into the box (wl_data_device enter, motion, leave, drop)', () => {
+  const URIS = 'text/uri-list';
+  const TEXTS = ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain', 'TEXT', 'STRING'];
+
+  function startDrops() {
+    const host = new DropHost();
+    const logs: string[] = [];
+    const display = new Display(host, { width: 200, height: 100 }, (m) => logs.push(m));
+    display.start();
+    return { host, display, logs };
+  }
+
+  /**
+   * A client with a pointer, a data device of `version` (none: 0) and a 40 × 20 window at `x`: what it hears of drags
+   * as lines, and the offer it was last entered with.
+   */
+  async function dropClient(host: FakeHost, display: Display, pid: number, version = 3) {
+    const c = await connect(host, pid);
+    const ids = await c.setup();
+    c.request(ids.seat, 'get_pointer', [c.id('wl_pointer')]);
+    let device = 0;
+    if (version) {
+      const manager = bindGlobal(c, ids, 'wl_data_device_manager', version);
+      device = c.id('wl_data_device');
+      c.request(manager, 'get_data_device', [device, ids.seat]);
+    }
+    const win = await c.window(host, ids, 40, 20, solid(40, 20, RED));
+    const types = new Map<number, string[]>();
+    let offer = 0;
+    /** Every line so far. */
+    const all: string[] = [];
+    const heard = (): string[] => {
+      const out: string[] = [];
+      for (const e of c.events()) {
+        if (e.id === device && e.name === 'data_offer') types.set(e.args[0] as number, []);
+        else if (e.iface === 'wl_data_offer' && e.name === 'offer') types.get(e.id)?.push(e.args[0] as string);
+        else if (e.iface === 'wl_data_offer') out.push(`${e.name} ${e.args.join(' ')}`);
+        else if (e.id === device && e.name === 'enter') {
+          offer = e.args[4] as number;
+          out.push(`enter ${e.args[2]} ${e.args[3]} ${types.get(offer)!.join(',')}`);
+        } else if (e.id === device && e.name !== 'selection') out.push(`${e.name}${e.name === 'motion' ? ` ${e.args[1]} ${e.args[2]}` : ''}`);
+        else if (e.iface === 'wl_pointer' && (e.name === 'enter' || e.name === 'leave')) out.push(`pointer ${e.name}`);
+      }
+      all.push(...out);
+      return out;
+    };
+    return { c, ids, device, win, heard, all, offer: () => offer };
+  }
+
+  it('drops files of the embedder\'s on a window that takes them: mounted, URIs to receive, finish; the pointer comes back', async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    display.input([{ type: 'pointer', x: 5, y: 5 }]);
+    await tick();
+    a.heard();
+    const files = [
+      { path: 'a b.txt', blob: new Blob(['hello']) },
+      { path: '中文 dir/x.bin', blob: new Blob([new Uint8Array([1, 2, 3])]) },
+      { path: '中文 dir/empty', blob: null },
+    ];
+    display.input([{ type: 'drop', x: 10, y: 8, files }]);
+    await tick();
+    assert.deepEqual(a.heard(), ['pointer leave', 'source_actions 1', `enter 10 8 ${URIS}`], 'the pointer is the drag\'s');
+    assert.equal(host.mounted.size, 0, 'nothing in the box before the client takes it');
+    const offer = a.offer();
+    a.c.request(offer, 'accept', [0, URIS]);
+    a.c.request(offer, 'set_actions', [1, 1]);
+    await until(() => host.mounted.size === 1, 'mounted');
+    await until(() => a.heard().includes('drop'), 'the drop');
+    assert.deepEqual(host.mounted.get('/run/user/0/drop/1'), files);
+    const { read, write } = host.pipe();
+    a.c.request(offer, 'receive', [URIS, write], [write]);
+    assert.equal(await host.drain(read), 'file:///run/user/0/drop/1/a%20b.txt\r\nfile:///run/user/0/drop/1/%E4%B8%AD%E6%96%87%20dir\r\n');
+    a.c.request(offer, 'finish');
+    a.c.request(offer, 'destroy');
+    await until(() => (a.heard(), a.all.lastIndexOf('pointer enter') > a.all.indexOf('drop')), 'the pointer back on the window');
+  });
+
+  it("drops the embedder's text; a client that refuses gets leave at once and nothing is mounted; one without a data device, nothing", async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    display.input([{ type: 'drop', x: 10, y: 8, text: 'some text\nand more' }]);
+    await tick();
+    assert.deepEqual(a.heard().filter((l) => !l.startsWith('pointer')), ['source_actions 1', `enter 10 8 ${TEXTS.join(',')}`]);
+    a.c.request(a.offer(), 'accept', [0, TEXTS[0]]);
+    a.c.request(a.offer(), 'set_actions', [1, 1]);
+    await until(() => a.heard().includes('drop'), 'the drop');
+    const { read, write } = host.pipe();
+    a.c.request(a.offer(), 'receive', [TEXTS[0], write], [write]);
+    assert.equal(await host.drain(read), 'some text\nand more');
+    a.c.request(a.offer(), 'destroy');
+    // Refused (SDL's way: no type, no action): leave, not after DECIDE_MS.
+    const t0 = performance.now();
+    display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: 'f', blob: new Blob(['x']) }] }]);
+    await tick();
+    a.heard();
+    a.c.request(a.offer(), 'accept', [0, null]);
+    a.c.request(a.offer(), 'set_actions', [0, 0]);
+    await until(() => a.heard().includes('leave'), 'leave');
+    assert.ok(performance.now() - t0 < 500, 'at once');
+    assert.equal(host.mounted.size, 0);
+    // No data device: the drop goes to no one, and is done at once.
+    const b = await dropClient(host, display, 2, 0);
+    display.update(2, { x: 100, y: 0 });
+    display.input([{ type: 'drop', x: 110, y: 8, files: [{ path: 'f', blob: new Blob(['x']) }] }]);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(b.heard().filter((l) => !l.startsWith('pointer')), []);
+    assert.equal(host.mounted.size, 0);
+  });
+
+  it('follows a drag of the page\'s from window to window, tells the page its dropEffect, leaves; a version 2 device takes without actions', async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    const b = await dropClient(host, display, 2, 2);
+    display.update(2, { x: 100, y: 0 });
+    const p = attachPage(display, { width: 200, height: 100, scale: 1 });
+    const effects = () => p.toPage.filter((m) => m.type === 'drag').map((m) => (m as { effect: string }).effect);
+    try {
+      p.fromPage({ type: 'drag', x: 10, y: 5, files: true });
+      await until(() => a.heard().some((l) => l.startsWith('enter')), 'enter a');
+      p.fromPage({ type: 'drag', x: 12, y: 6, files: true });
+      await until(() => a.heard().includes('motion 12 6'), 'motion');
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1 | 2, 1]);
+      await until(() => effects().join() === 'copy', 'copy');
+      assert.ok(a.heard().includes('action 1'), 'the action: copy, all the source does');
+      // To b's window: a hears leave, b enter (version 2: no actions; its accept is enough).
+      p.fromPage({ type: 'drag', x: 110, y: 5, files: true });
+      await until(() => effects().join() === 'copy,none', 'none on b at first');
+      assert.ok(a.heard().includes('leave'));
+      await until(() => b.heard().some((l) => l.startsWith('enter 10 5')), 'enter b');
+      b.c.request(b.offer(), 'accept', [0, URIS]);
+      await until(() => effects().join() === 'copy,none,copy', 'copy on b');
+      // Off the windows: none; back and out of the screen: leave.
+      p.fromPage({ type: 'drag', x: 80, y: 90, files: true });
+      await until(() => effects().join() === 'copy,none,copy,none', 'none off the windows');
+      assert.ok(b.heard().includes('leave'));
+      p.fromPage({ type: 'dragleave' });
+      // The page's drop.
+      p.fromPage({ type: 'drag', x: 110, y: 5, files: true });
+      await until(() => b.heard().some((l) => l.startsWith('enter')), 'enter b again');
+      b.c.request(b.offer(), 'accept', [0, URIS]);
+      await until(() => effects().at(-1) === 'copy', 'copy');
+      p.fromPage({ type: 'drop', x: 110, y: 5, files: [{ path: 'p.txt', blob: new Blob(['page']) }], text: null });
+      await until(() => b.heard().includes('drop'), 'the drop');
+      assert.deepEqual([...host.mounted.keys()], ['/run/user/0/drop/1']);
+      // What the page could not read: not taken, logged.
+      p.fromPage({ type: 'drag', x: 10, y: 5, files: true });
+      p.fromPage({ type: 'drop', x: 10, y: 5, files: [], text: null, error: 'NotFoundError: gone' });
+      await until(() => a.heard().includes('leave'), 'leave');
+    } finally {
+      p.close();
+      display.detach();
+    }
+  });
+
+  it('refuses what the protocol does: bad actions, a finish before the drop; refuses a bad drop', async () => {
+    const { host, display } = startDrops();
+    // Each client's window where the last one's was (that client gone with its error).
+    const drop = async (a: Awaited<ReturnType<typeof dropClient>>) => {
+      display.update(display.windowList().at(-1)!.id, { x: 0, y: 0 });
+      display.input([{ type: 'drop', x: 10, y: 8, text: 't' }]);
+      await tick();
+      a.heard();
+    };
+    for (const [args, code] of [[[8, 0], 1], [[3, 3], 2], [[1, 2], 2]] as const) {
+      const a = await dropClient(host, display, 1);
+      await drop(a);
+      a.c.request(a.offer(), 'set_actions', args as never);
+      await tick();
+      assert.deepEqual(a.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [a.offer(), code], JSON.stringify(args));
+    }
+    const a = await dropClient(host, display, 1);
+    await drop(a);
+    a.c.request(a.offer(), 'finish');
+    await tick();
+    assert.deepEqual(a.c.events().find((e) => e.name === 'error')?.args.slice(0, 2), [a.offer(), 0]);
+    const blob = new Blob(['x']);
+    for (const files of [[{ path: '', blob }], [{ path: 'a/../b', blob }], [{ path: '/a', blob }], [{ path: 'a', blob }, { path: 'a', blob }], [{ path: 'a', blob: 'x' }], [{ path: 'x'.repeat(256), blob }], Array.from({ length: 4097 }, (_, i) => ({ path: `f${i}`, blob })), 'a']) {
+      assert.throws(() => display.input([{ type: 'drop', x: 1, y: 1, files: files as never }]), { errno: 22 }, JSON.stringify(files).slice(0, 60));
+    }
+    assert.throws(() => display.input([{ type: 'drop', x: 1, y: 1 }]), { errno: 22 }, 'neither files nor text');
+  });
+
+  it(`keeps the last ${16} drops' files: an older one goes once it is not in use`, async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    const dropOne = async (n: number) => {
+      display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
+      await tick();
+      a.heard();
+      a.c.request(a.offer(), 'accept', [0, URIS]);
+      a.c.request(a.offer(), 'set_actions', [1, 1]);
+      const from = a.all.length;
+      await until(() => (a.heard(), host.mounted.has(`/run/user/0/drop/${n}`) && a.all.slice(from).includes('drop')), `drop ${n}: ${a.all.slice(from)}`);
+      a.c.request(a.offer(), 'destroy');
+    };
+    for (let n = 1; n <= 16; n++) await dropOne(n);
+    host.busy.add('/run/user/0/drop/1');
+    await dropOne(17);
+    assert.equal(host.mounted.size, 17, 'the oldest is in use: it stays');
+    host.busy.clear();
+    await dropOne(18);
+    assert.deepEqual([...host.mounted.keys()].slice(0, 2), ['/run/user/0/drop/3', '/run/user/0/drop/4']);
+    assert.equal(host.mounted.size, 16);
+  });
+});

@@ -7,10 +7,10 @@
 import { E, KError } from '../../shared/errno.ts';
 import type { ExtDriver, ExtEntry, ExtHandle } from './extfs.ts';
 
-/** A file of a Blob mount: its path below the mount point ("a/b.txt") and contents. */
+/** A file of a Blob mount: its path below the mount point ("a/b.txt") and contents; null: a directory (an empty one dropped). */
 export interface BlobFile {
   path: string;
-  blob: Blob;
+  blob: Blob | null;
 }
 
 /** Bytes a chunk holds, and chunks the cache keeps for all the mount's files. */
@@ -44,12 +44,13 @@ export function blobDriver(files: BlobFile[]): ExtDriver {
   for (const f of files) {
     const path = names(f.path);
     let dir = root;
-    for (const name of path.slice(0, -1)) {
+    for (const name of f.blob ? path.slice(0, -1) : path) {
       if (dir.files.has(name)) throw new KError(E.NOTDIR, f.path);
       let next = dir.dirs.get(name);
       if (!next) dir.dirs.set(name, (next = { dirs: new Map(), files: new Map() }));
       dir = next;
     }
+    if (!f.blob) continue;
     const name = path[path.length - 1];
     if (dir.dirs.has(name)) throw new KError(E.ISDIR, f.path);
     total += f.blob.size - (dir.files.get(name)?.size ?? 0);

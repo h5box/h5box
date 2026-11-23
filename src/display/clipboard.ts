@@ -3,7 +3,8 @@
 // client asks), or the host sets to data of its own: text (box.display.writeClipboard(), a paste on the page), bytes
 // of other types (an image pasted on the page). The client with the keyboard is offered it (a wl_data_offer of each
 // data device) when it gets the keyboard and when it changes. The host reads it as text (readClipboard(), a copy to
-// the page), or as a type's bytes. Drag and drop is not done: a drag's source is cancelled at once.
+// the page), or as a type's bytes. A drag of a client's own is not done: its source is cancelled at once (drags from
+// outside the box: dnd.ts).
 
 import type { Client, Resource } from './client.ts';
 import type { DisplayHost, FileHandle } from './host.ts';
@@ -249,6 +250,11 @@ export class Clipboard {
   /** The host's data as the selection (offered as its types: textData() for text). */
   write(data: HostData): void {
     this.set({ data });
+  }
+
+  /** The first data device of `client`, which drags are offered to (dnd.ts); none if it has none. */
+  deviceOf(client: Client): Resource | undefined {
+    return this.devices.get(client)?.values().next().value;
   }
 }
 

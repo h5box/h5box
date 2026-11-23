@@ -377,7 +377,7 @@ export const ERR = {
   toplevel: { invalidResizeEdge: 0, invalidSize: 2 },
   popup: { invalidGrab: 0 },
   decoration: { unconfiguredBuffer: 0, alreadyConstructed: 1, invalidMode: 3 },
-  dataOffer: { invalidFinish: 0, invalidOffer: 3 },
+  dataOffer: { invalidFinish: 0, invalidActionMask: 1, invalidAction: 2, invalidOffer: 3 },
   dataSource: { invalidActionMask: 0, invalidSource: 1 },
   dataDevice: { usedSource: 1 },
   subcompositor: { badSurface: 0, badParent: 1 },

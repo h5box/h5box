@@ -16,14 +16,41 @@ import { HostUnixListener } from './net/unix-host.ts';
 import { PIPE_BUF, Pipe, PipeEnd } from './pipe.ts';
 import { sleepOn } from './wait.ts';
 
+/** Dropped files into the box and out again, as external storage (service.ts: a read-only Blob mount). */
+export interface DropStorage {
+  mount(path: string, files: { path: string; blob: Blob | null }[]): Promise<unknown>;
+  unmount(path: string): Promise<void>;
+}
+
 class KernelDisplayHost implements DisplayHost {
   private readonly k: Kernel;
+  private readonly storage: DropStorage;
   private listener: HostUnixListener | null = null;
   private readonly files = new Map<FileHandle, File>();
   private next = 1;
 
-  constructor(k: Kernel) {
+  constructor(k: Kernel, storage: DropStorage) {
     this.k = k;
+    this.storage = storage;
+  }
+
+  async mountFiles(path: string, files: { path: string; blob: Blob | null }[]): Promise<void> {
+    await this.storage.mount(path, files);
+  }
+
+  async unmountFiles(path: string): Promise<boolean> {
+    try {
+      await this.storage.unmount(path);
+    } catch {
+      // In use (EBUSY): it stays.
+      return false;
+    }
+    try {
+      this.k.vfs.rmdir(this.k.hostCtx, this.k.hostCred, this.k.vfs.root, path, null);
+    } catch {
+      // Something was put there meanwhile: it stays.
+    }
+    return true;
   }
 
   private handle(file: File): FileHandle {
@@ -132,8 +159,8 @@ class KernelDisplayHost implements DisplayHost {
 /** With GPU workers (a page's kernel): the display hands them their windows' canvases and asks them for pictures. */
 class GpuDisplayHost extends KernelDisplayHost {
   private readonly sessions: Gpu;
-  constructor(k: Kernel, sessions: Gpu) {
-    super(k);
+  constructor(k: Kernel, storage: DropStorage, sessions: Gpu) {
+    super(k, storage);
     this.sessions = sessions;
   }
   gpu(pid: number): GpuLink | null {
@@ -151,9 +178,9 @@ function kernelError(err: unknown): unknown {
 
 /**
  * KernelService.display(): `op` is enable, windows, screenshot, input, close, update, watch, attach or detach
- * (H5Box.display); `tell` sends the windows while the embedder watches them.
+ * (H5Box.display); `tell` sends the windows while the embedder watches them; `storage` takes dropped files in.
  */
-export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (windows: WindowInfo[]) => void): Promise<unknown> {
+export async function displayCall(k: Kernel, op: string, args: unknown[], tell: (windows: WindowInfo[]) => void, storage: DropStorage): Promise<unknown> {
   try {
     let display = displays.get(k);
     if (op === 'enable') {
@@ -166,7 +193,7 @@ export async function displayCall(k: Kernel, op: string, args: unknown[], tell: 
       const load = k.platform.loadDisplay;
       if (!load) throw new KError(E.OPNOTSUPP, 'this host has no display');
       display = load().then((m) => {
-        const host = k.gpu ? new GpuDisplayHost(k, k.gpu) : new KernelDisplayHost(k);
+        const host = k.gpu ? new GpuDisplayHost(k, storage, k.gpu) : new KernelDisplayHost(k, storage);
         const d = new m.Display(host, options as object, (message) => k.platform.log('warn', message));
         d.start();
         return d;

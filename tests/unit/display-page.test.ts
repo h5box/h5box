@@ -1,8 +1,10 @@
 // The page's side of the display's browser capabilities, with a document of the test's own: the screen kept on
-// (wake.ts: Screen Wake Lock while a program asks).
+// (wake.ts: Screen Wake Lock while a program asks), drags onto the screen (page-drop.ts).
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { listenDrops } from '../../src/display/page-drop.ts';
+import type { FromPage } from '../../src/display/screen.ts';
 import { ScreenWake } from '../../src/display/wake.ts';
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -114,5 +116,91 @@ describe('display on a page: the screen kept on (ScreenWake)', () => {
     w.want(true);
     w.shown();
     assert.deepEqual(got, ['NotSupportedError true']);
+  });
+});
+
+/** A file system entry as webkitGetAsEntry() gives one: a file, or a directory of entries (`fail`: its reader fails). */
+type FakeEntry = { name: string; isFile: boolean; isDirectory: boolean; file?(ok: (f: File) => void): void; createReader?(): { readEntries(ok: (e: FakeEntry[]) => void, bad: (e: Error) => void): void } };
+const fileEntry = (f: File): FakeEntry => ({ name: f.name, isFile: true, isDirectory: false, file: (ok) => ok(f) });
+function dirEntry(name: string, children: FakeEntry[], fail = false): FakeEntry {
+  return {
+    name,
+    isFile: false,
+    isDirectory: true,
+    createReader() {
+      // Two batches, then none, as readEntries gives them.
+      const batches = [children.slice(0, 1), children.slice(1), []];
+      return { readEntries: (ok, bad) => (fail ? bad(Object.assign(new Error('gone'), { name: 'NotFoundError' })) : ok(batches.shift() ?? [])) };
+    },
+  };
+}
+
+/** A drag event of the page's: its DataTransfer of `types`, files and their entries, text; where it is. */
+function dragEvent(type: string, data: { types: string[]; files?: File[]; entries?: (FakeEntry | null)[]; text?: string }, x = 10, y = 20) {
+  const dataTransfer = {
+    types: data.types,
+    files: data.files ?? [],
+    items: (data.files ?? []).map((_, i) => ({ kind: 'file', webkitGetAsEntry: () => data.entries?.[i] ?? null })),
+    dropEffect: 'unset',
+    getData: (t: string) => (t === 'text/plain' ? (data.text ?? '') : ''),
+  };
+  return Object.assign(new Event(type, { cancelable: true }), { dataTransfer, clientX: x, clientY: y });
+}
+
+describe('display on a page: drags onto the screen (listenDrops)', () => {
+  function screen() {
+    const root = new EventTarget() as unknown as HTMLElement;
+    const sent: FromPage[] = [];
+    const drops = listenDrops(root, (ev) => ({ x: ev.clientX * 2, y: ev.clientY * 2 }), (m) => sent.push(m));
+    const fire = (ev: Event) => (root.dispatchEvent(ev), ev);
+    return { drops, sent, fire };
+  }
+  const FILES = { types: ['Files'] };
+
+  it('tells the display where a drag of files or text is, once a place; its dropEffect is the display\'s answer; leaves once out of every element', () => {
+    const { drops, sent, fire } = screen();
+    const enter = fire(dragEvent('dragenter', FILES));
+    assert.equal(enter.defaultPrevented, true);
+    assert.equal((enter as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect, 'none', 'none until the program takes it');
+    drops.effect = 'copy';
+    const over = fire(dragEvent('dragover', FILES));
+    assert.equal((over as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect, 'copy');
+    fire(dragEvent('dragover', FILES, 11, 20));
+    // Into a canvas of the screen and out of the one before: still over the screen.
+    fire(dragEvent('dragenter', FILES, 11, 20));
+    fire(dragEvent('dragleave', FILES, 11, 20));
+    assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 20, y: 40, files: true }, { type: 'drag', x: 22, y: 40, files: true }]);
+    fire(dragEvent('dragleave', FILES));
+    assert.deepEqual(sent.splice(0), [{ type: 'dragleave' }]);
+    assert.equal(drops.effect, 'none');
+    fire(dragEvent('dragenter', { types: ['text/plain', 'text/html'] }));
+    assert.deepEqual(sent.splice(0), [{ type: 'drag', x: 20, y: 40, files: false }]);
+    // Neither files nor text: the page's.
+    const other = fire(dragEvent('dragover', { types: ['text/html'] }));
+    assert.equal(other.defaultPrevented, false);
+    drops.off();
+    fire(dragEvent('dragenter', FILES));
+    assert.deepEqual(sent.splice(0), [], 'nothing once off');
+  });
+
+  it("drops files under unique names, a folder with what is in it (an empty directory too), or the text; a folder that cannot be read says so", async () => {
+    const { sent, fire } = screen();
+    const a = new File(['a'], 'a.txt');
+    const a2 = new File(['A'], 'a.txt');
+    const x = new File(['x'], 'x.txt');
+    const folder = new File([], 'dir');
+    const drop = fire(dragEvent('drop', { types: ['Files'], files: [a, folder, a2], entries: [fileEntry(a), dirEntry('dir', [fileEntry(x), dirEntry('e', [])]), null] }, 5, 6));
+    assert.equal(drop.defaultPrevented, true, 'never the browser\'s to open');
+    await new Promise((r) => setTimeout(r, 10));
+    const m = sent.splice(0)[0] as Extract<FromPage, { type: 'drop' }>;
+    assert.deepEqual([m.x, m.y, m.text, m.error], [10, 12, null, undefined]);
+    assert.deepEqual(m.files.map((f) => [f.path, f.blob === null ? null : (f.blob as File).name]), [['a.txt', 'a.txt'], ['dir', null], ['dir/x.txt', 'x.txt'], ['dir/e', null], ['a (2).txt', 'a.txt']]);
+    assert.equal(m.files[4].blob, a2);
+    fire(dragEvent('drop', { types: ['text/plain'], text: 'dropped words' }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(sent.splice(0), [{ type: 'drop', x: 20, y: 40, files: [], text: 'dropped words' }]);
+    fire(dragEvent('drop', { types: ['Files'], files: [folder], entries: [dirEntry('dir', [], true)] }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(sent.splice(0), [{ type: 'drop', x: 20, y: 40, files: [], text: null, error: 'NotFoundError: gone' }]);
   });
 });

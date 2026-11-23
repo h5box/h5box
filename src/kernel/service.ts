@@ -1119,7 +1119,11 @@ export class KernelService {
 
   /** The display (docs/display.md): `op` is one of H5Box.display's calls; its windows come as ServiceEvent 'windows' while watched. */
   display(op: string, ...args: unknown[]): Promise<unknown> {
-    return displayCall(this.kernel, op, args, (windows) => this.emit({ type: 'windows', windows }));
+    const k = this.kernel;
+    return displayCall(k, op, args, (windows) => this.emit({ type: 'windows', windows }), {
+      mount: (path, files) => mountStorage(k, path, { type: 'blobs', files }, true),
+      unmount: (path) => unmountStorage(k, path),
+    });
   }
 
   // --- sound (begin) ---

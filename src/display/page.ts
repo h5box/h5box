@@ -11,6 +11,7 @@
 
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
+import { listenDrops, type PageDrops } from './page-drop.ts';
 import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenField, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
 import { ScreenWake } from './wake.ts';
@@ -22,6 +23,8 @@ export interface ScreenOptions {
   shell?: boolean;
   /** Text between the box's clipboard and the system's, in the user's gestures: true by default; false: none. */
   clipboard?: boolean;
+  /** Files and text dragged onto the screen go to the window under them, the files into the box (read-only): true by default; false: drags are the page's. */
+  drop?: boolean;
 }
 
 /** The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, and the window operations of the shell. */
@@ -92,7 +95,7 @@ const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev
 export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}): Promise<Screen> {
   const scale = options.scale === undefined ? undefined : scaleOf(options.scale);
   if (scale === null) throw failure(EINVAL, `EINVAL: scale: not a number from 1 to 4 in 120ths: ${String(options.scale)}`);
-  const screen = new PageScreen(container, call, scale, options.clipboard !== false);
+  const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false);
   try {
     if (options.shell !== false) await screen.withShell();
     await screen.start(await painter());
@@ -160,13 +163,17 @@ class PageScreen implements Screen {
   private ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number } | null = null;
   /** The screen kept on while a window's program asks (WindowInfo.inhibitsIdle). */
   private readonly wake = new ScreenWake(document, (err, blocked) => this.refuse('wake-lock', err, blocked));
+  /** Drags onto the screen (page-drop.ts), unless the embedder keeps them. */
+  private readonly dropping: boolean;
+  private drops: PageDrops | null = null;
   private readonly off: (() => void)[] = [];
   private gone = false;
 
-  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean) {
+  constructor(container: Element, call: DisplayCall, scale: number | undefined, clipboard: boolean, drop: boolean) {
     this.call = call;
     this.fixedScale = scale;
     this.clipboard = clipboard;
+    this.dropping = drop;
     this.host = document.createElement('div');
     this.shadow = this.host.attachShadow({ mode: 'open' });
     const sheet = new CSSStyleSheet();
@@ -215,6 +222,7 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'lock') this.want('pointer-lock', ev.data.on);
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
+      else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
     };
     this.output = this.measure();
     const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
@@ -254,12 +262,16 @@ class PageScreen implements Screen {
     return ev.movementX || ev.movementY ? [{ type: 'relative', dx: ev.movementX * k, dy: ev.movementY * k }] : [];
   }
 
-  /** The pointer's move to where an event is, in output pixels: none if it is where it was. */
-  private at(ev: { clientX: number; clientY: number }): InputEvent[] {
+  /** Where an event is, in output pixels. */
+  private where(ev: { clientX: number; clientY: number }): { x: number; y: number } {
     const r = this.root.getBoundingClientRect();
     const k = this.output.scale;
-    const x = ((ev.clientX - r.left) * this.root.clientWidth * k) / (r.width || 1);
-    const y = ((ev.clientY - r.top) * this.root.clientHeight * k) / (r.height || 1);
+    return { x: ((ev.clientX - r.left) * this.root.clientWidth * k) / (r.width || 1), y: ((ev.clientY - r.top) * this.root.clientHeight * k) / (r.height || 1) };
+  }
+
+  /** The pointer's move to where an event is, in output pixels: none if it is where it was. */
+  private at(ev: { clientX: number; clientY: number }): InputEvent[] {
+    const { x, y } = this.where(ev);
     if (x === this.pointer.x && y === this.pointer.y) return [];
     this.pointer = { x, y };
     return [{ type: 'pointer', x, y }];
@@ -407,6 +419,10 @@ class PageScreen implements Screen {
     // Focus gone (elsewhere on the page, another window): what is down would never come up. Not when it goes between
     // the screen's element and the input method's textarea.
     this.on('focusout', (ev) => this.mine(ev.target) && !this.mine(ev.relatedTarget) && this.releaseAll());
+    if (this.dropping) {
+      const drops = (this.drops = listenDrops(root, (ev) => this.where(ev), (m) => this.send(m)));
+      this.off.push(() => drops.off());
+    }
     if (!this.clipboard) return;
     // Firefox and WebKit fire paste at the document (the screen is not editable), Chromium at the screen.
     const onPaste = (ev: ClipboardEvent): void => {

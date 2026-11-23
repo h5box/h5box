@@ -45,6 +45,13 @@ export interface DisplayHost {
   /** Lets go of a handle. */
   release(file: FileHandle): void;
   /**
+   * Puts dropped files into the box at `path` (made), read-only and read in place from their Blobs (a Blob mount);
+   * `path` of each is below it, a directory's Blob is null. A host without it takes no dropped files (dnd.ts).
+   */
+  mountFiles?(path: string, files: { path: string; blob: Blob | null }[]): Promise<void>;
+  /** Takes what mountFiles() put at `path` out of the box (and the directory made for it): false while something uses it. */
+  unmountFiles?(path: string): Promise<boolean>;
+  /**
    * The GPU worker of process `pid` (src/gpu), if it has one; a host that has none at all (Node) leaves this out,
    * and the display offers no h5box_gpu_v1.
    */
