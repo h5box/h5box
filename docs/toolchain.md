@@ -53,7 +53,14 @@ clang 这时怎样编没有试，要异常就给 `-fwasm-exceptions`。带异常
 相同，sysroot 里只有 `bits/alltypes.h` 的 C++ 分支不同；`wali-cc` 新加的 `-fno-builtin-lrint…`（见“坑”）只改变调用这几个
 函数的程序，它们以前链接出的是会陷入的桩。所以已有程序不必重编。
 
-### 现在的镜像：`h5box-toolchain:g5`
+### 现在的镜像：`h5box-toolchain:g12`
+
+工作站上的标签是 `h5box-toolchain:g12`（id `sha256:58818d244449…`，1.7 GB）。它在 g5（下一节）上只加了最后一层：webgpu-headers 的 `webgpu.h`
+（提交 `a1dc7740…e123e909`，sha256 `0314dc40…5e4e9d43`）放进 sysroot 的 `include/webgpu/`，它的 `LICENSE`（BSD-3-Clause，sha256 `17420d36…4c152d22`）
+放进 `share/licenses/webgpu-headers/`，都按 Dockerfile 里的 sha256 核对；给 `build-webgpu.sh`（下文“WebGPU”）。前面各阶段都命中 g5 那次的缓存，
+整个构建 3 秒。只给 libwebgpu 与链它的程序用；别的程序照旧在 g5 上编，产物不变（这一层只多两个文件）。
+
+### `h5box-toolchain:g5`
 
 工作站上的标签是 `h5box-toolchain:g5`（id `sha256:8d70da0ba1f6…`，1.7 GB）。它在 g2（下一节）上只改了最后一层：apt 多装 gperf 3.1（fontconfig
 用它生成对象名的哈希表，给 `build-foot.sh`，下文“foot”）。前面各阶段都命中 g2 那次的 BuildKit 缓存，整个构建约 20 秒（apt 那层 14 秒）。
@@ -1191,6 +1198,42 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 
 `libEGL.a` 51,694、`libGLESv2.a` 60,256（第 1 步 43,338、38,822）；第 1 步时链进程序的部分按名字段量：gles2-demo 里 64 个函数 13.4 KiB
 代码，sdl3-gl-demo 里 249 个 32.4 KiB（SDL 经 `eglGetProcAddress` 取，整张表都链进去）。
+
+## WebGPU：libwebgpu 与 wgpu-triangle
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain:g12 tools/toolchain/run.sh sh -c \
+  'tools/toolchain/build-wayland.sh out/wayland && tools/toolchain/build-webgpu.sh out/webgpu'   # build-webgpu.sh 本身 2 秒
+node tools/prepare-wasm.mjs out/webgpu/wgpu-triangle.wasm demo/apps/wgpu-triangle.wasm -O
+node tools/gen-webgpu.mjs                       # 改了 src/gpu/webgpu-api.ts 或 webgpu-ops.ts 之后：重写 webgpu/wgpu-gen.h
+node tools/gen-webgpu.mjs --from webgpu.json --commit <webgpu-headers 的提交>   # 换 webgpu.h 时：重写 webgpu-api.ts（op 保持）
+```
+
+三期第 1 步（[webgpu.md](webgpu.md)）。要镜像 g12（`webgpu.h` 在 sysroot 里，上文“现在的镜像”）与同一个 `$WAYLAND_SRC` 里先跑过的
+`build-wayland.sh`（链它的 libwayland-client，用它的 wayland-scanner 与下载的 wayland-protocols）。`libwebgpu.a` 与 `webgpu.pc`
+（`Requires.private: wayland-client`）装进它的根，之后在那里编的程序可以 `pkg-config webgpu`。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| webgpu-headers 的 `webgpu.h` | `a1dc77409bb2b8bd80540cbf4b8db219e123e909`（2026-09-28） | BSD-3-Clause | GitHub 的原始文件，`0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed`（镜像里核对）；`LICENSE` `17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22` |
+| webgpu-headers 的 `webgpu.json`（webgpu.yml 的 JSON 形式，只给生成器） | 同上 | BSD-3-Clause | `5f576cc34ae066e32e2d0fcbe8f5af11a0de8cf01a52c745e7e2d17e8c86641f`；生成的 `src/gpu/webgpu-api.ts` 带它的声明与许可全文 |
+
+**怎样编的**：
+
+- `tools/toolchain/webgpu/`：`wgpu.c`（对象、流、Future 与事件环、instance、adapter、device、缓冲的映射、查询的回答）、`surface.c`（Wayland
+  表面，单独一个目标文件：不建表面的程序不链 Wayland）、`h5wgpu.h`；`wgpu-gen.h` 由 `node tools/gen-webgpu.mjs` 生成（`--check` 只核对，单元测试
+  也核对）；命令环用 GLES 的 `gles/ring.c`（`h5ring.h`），一个程序两个库都链时只链进一份。`-Wall -Wextra -Werror` 编。`procs.c`
+  （`wgpuGetProcAddress` 的表：库定义的每个 `wgpu*`，`llvm-nm` 列出）同 EGL 的做法。
+- **webgpu.h 声明的每个函数都在**：脚本拿 `webgpu.h` 的 `WGPU_EXPORT` 与 `llvm-nm` 列出的比，少一个就失败（202 个）。结构的大小在
+  `wgpu-gen.h` 里 `_Static_assert` 核对（webgpu-api.ts 按 wasm32 算的，对不上就是头文件与表不是同一版）。
+- 不 fork、不 setjmp：预处理只加信号检查。示例链接时加 `-Wl,--fatal-warnings`。
+
+| | 链接产物 | 预处理后 | gzip（预处理后） | sha256（预处理后） |
+| --- | --: | --: | --: | --- |
+| `wgpu-triangle.wasm` | 158,334 | 147,905 | 56,905 | `364a709c…a86354d6` |
+
+`libwebgpu.a` 111,312 字节（目标文件：wgpu 66,864、surface 3,556、procs 26,319、ring 5,872、协议 1,369）。链进程序的部分（`-O2`，strip 后，
+减去空程序 13,755 / gzip 6,117）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
 
 ## raylib 与 Dear ImGui
 

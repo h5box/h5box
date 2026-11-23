@@ -5,7 +5,8 @@
 > “第 3 步”“第 4 步之一”“一期收尾与上文不同的地方”），见
 > [display.md](display.md)与下面的“一期的分步”；二期第 1 步（GLES → WebGL 的最小通路：GPU Worker、命令环、EGL）已做，见下面的
 > “二期第 1 步”；第 2 步（ES 3.0 补齐、执行端提速、raylib 与 Dear ImGui）已做，见“二期第 2 步”。二期之后先做浏览器能力（用户 11-23 定），
-> 第一批（指针锁、全屏与键盘锁，frame 由嵌入方用 `allow` 开）已做，见 [display.md](display.md)“指针锁、全屏与键盘锁”。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
+> 第一批（指针锁、全屏与键盘锁，frame 由嵌入方用 `allow` 开）已做，见 [display.md](display.md)“指针锁、全屏与键盘锁”。三期第 1 步（4.2 的选型
+> 与 webgpu.h → WebGPU 的最小通路）已做，见 [webgpu.md](webgpu.md)。用来拍板“操作系统 UI”做成什么样、OpenGL ES → WebGL 与 webgpu.h → WebGPU
 > 两条桥怎么接、分几期。实测：本机 Playwright 1.63 的 Chromium 153（无头、SwiftShader 软件渲染、4 核容器）；Firefox 155、
 > WebKit 26.6（Linux 构建）与同环境的 Chromium 在工作站的容器里（没有 GPU，Mesa 的软件 GL，2026-11-22，见 2.3）。
 > GPU 一侧的性能在这两处都量不出来；真的 Safari 与移动版没测。
@@ -49,7 +50,7 @@
 | --- | --- | --- | --- |
 | 一 显示底座 + Wayland 最小集（只有 `wl_shm`） | 页面里出窗口：foot 终端、SDL3 软件渲染的小游戏、LVGL 示例；能拖动、缩放、键鼠、文本剪贴板；`box.display` 给 agent 截图、列窗口、注入输入 | 4–6 | 内核要补 `memfd_create`、宿主一侧的 AF_UNIX 端点、按映射读客户进程的内存；工具包对 D-Bus、udev 的依赖；xkb 键盘布局 |
 | 二 GLES → WebGL | GPU Worker 与命令环；EGL（Wayland、surfaceless、pbuffer）；SDL3 的 GL 渲染器、raylib、Dear ImGui、glmark2-es2-wayland 在窗口里跑 | 5–8 | WebGL 与 GLES 的差（第 3 节）；WebKit 的上传入口不收共享内存（多一次拷贝）；每个 Worker 4 个上下文 |
-| 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端 | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
+| 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端（第 1 步已做，2026-11-23，[webgpu.md](webgpu.md)：选型定为按 webgpu.yml 自己生成序列化、走 GLES 的命令环；上游核心 webgpu.h 的盒内库 `libwebgpu`、按需载入的 `gpu.webgpu.js`、Wayland 表面、Future 与带超时的 WaitAny，示例 `wgpu-triangle` 在 Chromium 上画出三角形） | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
 | 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`，浏览器一侧见 [browser-capabilities.md](browser-capabilities.md) 的 D；已做，2026-11-23，[display.md](display.md)“输入法”）、分数缩放、CJK 字体层（已做，同日，[images.md](images.md)“字体”）、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
 
 **Firefox、WebKit 实测之后（2026-11-22，2.3）**，与上面的推荐有冲突的两处：
@@ -542,6 +543,11 @@ CPU 一侧：WebGL 自身的校验与浏览器的 GPU 进程通信是大头（�
 - **Dawn wire**（`dawn_wire`，BSD-3）：Chromium 渲染进程与 GPU 进程之间就是用它把 webgpu.h 序列化成命令流，含对象 id、Future 回传。
   盒内链它的客户端一侧、GPU Worker 里放“wire 服务端 + emdawnwebgpu”的 Wasm，可以少写一整层序列化；体积与能否脱离 Dawn 的构建单独编，
   **待实测**。另一条是按 `webgpu.yml` 自己生成序列化（与 GLES 一侧同一套生成器）。三期开头用一周比较两者。
+- **比较过了（三期第 1 步，2026-11-23，[webgpu.md](webgpu.md)“选型”）**：定为自己生成序列化。wire 客户端链进程序 strip 后约 592 KB（gzip
+  152 KB），还引出 `SYS_fork`、要整个程序过 Asyncify；生成的 `libwebgpu` 连同 libwayland-client 约 122 KB（gzip 39 KB）。wire 的格式只在同一个
+  Dawn 提交的两端之间成立、头文件是 Dawn 自己的、带超时的 WaitAny 要另一个线程读回程；Dawn 的构建要 550 MB 源码、Python 与 Jinja2、
+  Tint 与 abseil，在 wasm 上假定 Emscripten。emdawnwebgpu 没有引入：Worker 一侧的对应（webgpu.h 的结构 → WebGPU 的 JS 字典）由生成的表
+  做，特例几条手写。
 
 ### 4.3 等待语义在阻塞的进程里怎么落地
 
@@ -557,6 +563,11 @@ CPU 一侧：WebGL 自身的校验与浏览器的 GPU 进程通信是大头（�
 
 实测的等待本身（E3，SwiftShader）：提交 + `mapAsync` 在 GPU Worker 里 204–449 µs，经命令环再加一次往返（4–30 µs）。Chromium 在试的
 Worker 专用 `mapSync()` 若进了标准，GPU Worker 里可以省掉一些异步链，但对进程一侧没有影响。
+
+已照上表落地（三期第 1 步，[webgpu.md](webgpu.md)“Future 与等待”），与上表不同的地方：完成队列是进程里的一个**事件环**（与命令环同一种
+布局、方向相反），超时 > 0 时进程 futex 等在它的门铃上；`AllowSpontaneous` 的回调也在 `wgpuQueueSubmit`、`wgpuSurfacePresent` 时调；
+present 不直接呈现 `getCurrentTexture()` 的那张：帧画进 GPU Worker 自己的纹理，present 时拷进 canvas 的当前纹理（canvas 的纹理过不了任务
+边界，Worker 会在一帧中间结束任务）。
 
 ### 4.4 Rust 与各工具包
 
@@ -581,6 +592,10 @@ Worker 专用 `mapSync()` 若进了标准，GPU Worker 里可以省掉一些异�
 | 帧节奏 | `wl_surface.frame`、交换间隔、`WGPUPresentMode_Fifo` 都挂在显示 Worker 的帧时钟（页面 rAF）上 |
 | 输入、截图 | 与 API 无关，全在显示 Worker |
 
+三期第 1 步之后（[webgpu.md](webgpu.md)）：命令环、门铃与 `ring.c` 两个库共用（GLES 的 op 在 1024 以下，webgpu.h 的从 `0x1000` 起）；GPU Worker
+同一个，WebGPU 的部分（`gpu.webgpu.js`）在进程第一次用时才载入，`/dev/gpu` 连接时说明要哪种 API；表面都经 `h5box_gpu_v1`（WebGPU 的表面号带
+最高位），显示与内核没有改；Fifo 等的是同一个帧回调；截图同样请 GPU Worker 读回下一帧。
+
 **一块 canvas 只能取一种上下文**（`getContext` 取过 `webgl2` 就取不到 `webgpu`、`2d`）：显示 Worker 按表面的内容类型分配——
 `wl_shm` 的表面由它自己用 2D 上下文画（不占 WebGL 名额）；第一次有 EGL 或 WebGPU 表面建在某个 `wl_surface` 上时，换一块新的 canvas
 放在同一个位置，OffscreenCanvas 交给该进程的 GPU Worker；客户换回 shm 或换 API 时再换一块。子表面各是一块 canvas，所以一个窗口里
@@ -591,7 +606,8 @@ GPU 默认开、Firefox 仍在 Nightly，这里只能靠 SwiftShader 开关测�
 
 **最小可用范围**：GLES 是 ES 2.0 全部 + ES 3.0 里 WebGL2 有的部分、EGL 1.5 子集（上节）、客户端顶点数组、只写映射、扩展映射；
 先不做 ES 3.1+、程序二进制、EGLImage、共享上下文。webgpu.h 是上游稳定的核心 API、Future 的三种模式与带超时的 `WaitAny`、
-Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展。
+Wayland 表面、错误作用域、设备丢失；不做各实现的私有扩展。webgpu.h 的这些三期第 1 步都有了（202 个函数都定义，按核心 API 的全部方法生成；
+在浏览器里核对过的是示例用到的那部分，[webgpu.md](webgpu.md)“限制”）。
 
 ## 6. 显示 Worker 与内核要补的
 
@@ -646,7 +662,7 @@ Firefox 155、WebKit 26.6 与对照的 Chromium 153（2026-11-22）在工作站�
 - WebGPU 在 Firefox、WebKit 上一项也没测成（没有 GPU 的 Linux 上都没有 adapter）。
 - 有 GPU 的机器上：命令环与直接调的差、整体比原生慢多少（3.4 的“1.5–3 倍”是估计；二期第 1 步的数字都是软件 GL 上的）、ImageBitmap
   跨进程送回嵌入页的每帧代价。
-- 体积的估计：GPU Worker 的脚本与盒内 `libGLESv2`/`libEGL` 已量（“二期第 1 步”），显示 Worker 的见 [display.md](display.md)“数字”；Dawn wire 客户端编成 WALI 的大小没量；
+- 体积的估计：GPU Worker 的脚本与盒内 `libGLESv2`/`libEGL` 已量（“二期第 1 步”），显示 Worker 的见 [display.md](display.md)“数字”；Dawn wire 客户端编成 WALI 的大小已量（[webgpu.md](webgpu.md)“选型”），它的端到端没量成；
   Dear ImGui 没有官方的网页示例可量（库本身四个源文件，估计几百 KB）；LVGL 只有它自己报的“典型界面 200–300 kB 闪存”。
 - 工具包在本项目工具链下的实际依赖（GTK 对 D-Bus/dconf、Qt 的 Wayland 插件、SDL3 的 libdecor）没逐个编过。
 - 完整 Chromium 里跨站转 OffscreenCanvas 崩溃是否已有上游的问题单、是否只在 SwiftShader 下出现，没查。

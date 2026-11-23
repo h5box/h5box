@@ -344,6 +344,24 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   组件、没有新的许可文件。合成器的协议表多了 wayland-protocols 1.45 的 `idle-inhibit-unstable-v1.xml`（MIT，Samsung Electronics 2015），在
   `dist/display.js` 里，不在程序包里；`NOTICE` 里协议表那一段要加上这份文件（由维护者加）。
 
+图形界面三期第 1 步（[webgpu.md](webgpu.md)）的示例，在工作站的程序包 `w10/apps-g12.tgz` 里（108,308,498 字节，sha256
+`7a7d7eadbaa5a55c97f15ad6ffc95444b58407df6763a4ea5d0d660fd4f74a42`；= `apps-g11.tgz` 加这一个文件，别的 88 个逐字节相同，逐个核对过）。用
+`tools/toolchain/build-webgpu.sh`（在 `build-wayland.sh` 之后）在镜像 `h5box-toolchain:g12` 上编（[toolchain.md](toolchain.md)“WebGPU”）；只在镜像
+点名时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `wgpu-triangle.wasm`（147,905 字节，sha256 `364a709cfa9ef035b483c313bd9b253d7ca4657703dd0b05dc1dcda1a86354d6`；新） | h5box 的 WebGPU 示例；静态链 h5box 的 libwebgpu（用 webgpu-headers a1dc7740 的 `webgpu.h` 编，其中由 webgpu.yml 生成的表与编码器）、Wayland 1.24.0 的 libwayland-client（`wayland-no-ffi.patch`），与由 wayland-protocols 1.45 的 `xdg-shell.xml`、h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；webgpu-headers 是 BSD-3-Clause；Wayland、wayland-protocols 是 MIT | 1582cf9 |
+
+- 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查，327 个循环）。产物是在 1582cf9 之前、
+  从与它相同的 C 源码编出的（`tools/toolchain` 与 `src/gpu` 上传到工作站编）。
+- 许可文件：webgpu-headers 的 `LICENSE`（`build-webgpu.sh` 收在输出的 `licenses/webgpu-headers.txt`）；Wayland、wayland-protocols 的同上。都是
+  宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“WebGPU”的表）。没有 copyleft 的部件。
+- NOTICE 要加的英文句子（发版时由维护者加）：“libwebgpu in wgpu-triangle.wasm is built with webgpu.h from webgpu-headers
+  (https://github.com/webgpu-native/webgpu-headers, commit a1dc77409bb2b8bd80540cbf4b8db219e123e909), and src/gpu/webgpu-api.ts and
+  tools/toolchain/webgpu/wgpu-gen.h are generated from its webgpu.yml (webgpu.json), Copyright (c) 2019, "WebGPU native" developers, under the
+  BSD 3-Clause License.”
+
 ## 出附件：`tools/release/`
 
 ```sh

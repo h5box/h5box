@@ -946,6 +946,10 @@ box.run('/usr/bin/lvgl-demo', []);                 // 800×480 的窗口；lvgl-
   移球，点击把球放到那里并换色，空格换背景）与 `imgui-demo`（Dear ImGui 1.93.0 自己的 SDL3 + OpenGL3 示例，1280×800）。GLFW 不带
   `libdecor`，请合成器画框（xdg-decoration）；它起动时说找不到组合键表、平台不给窗口位置，都只是警告。raylib 每帧读一次键与按钮的
   状态，同一帧里按下又松开它看不到；ImGui 点过之后要先按方向键，空格才作用到导航到的那一项（它们自己的做法）。
+- **WebGPU 的窗口**（三期第 1 步，[webgpu.md](webgpu.md)“表面”）：h5box 的 libwebgpu 为 `WGPUSurfaceSourceWaylandSurface` 走同一个
+  `h5box_gpu_v1`：`get_surface` 的 key 带最高位（与 EGL 的表面号分开），每次 `wgpuSurfacePresent` 照样 attach、damage、commit，Fifo 等前一帧的
+  帧回调。合成器、页面与内核这一侧没有改：canvas 照样经内核交给那个进程的 GPU Worker，它在上面取 `webgpu` 上下文；截图请它在下一次 present
+  时读回那一帧。
 
 ## 内核里的部分
 
