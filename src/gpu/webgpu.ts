@@ -129,26 +129,63 @@ interface Method {
   fast: ((t: unknown, w: Words) => void) | null;
 }
 
-/** Calls method `js` of its object with arguments `d` decoded in turn: a function for each count (no array, no spread). */
+/**
+ * Calls method `js` of its object with arguments `d` decoded in turn: a function for each count (no array, no spread).
+ * A last argument with no value (webgpu.h's "undefined") is not passed: Chromium 153 throws "cannot be converted to a
+ * sequence" for setBindGroup(i, group, undefined) once the call is hot (the first error after 78,273 calls in a minimal
+ * prototype; every call from the worker), as it does not for the same call cold.
+ */
 function invoker(js: string, d: Dec[]): (t: unknown, w: Words) => void {
   type T = Record<string, (...a: unknown[]) => unknown>;
-  const [a, b, c, e, f, g] = d;
+  const [a, b, c, e, f] = d;
   switch (d.length) {
     case 0:
       return (t) => (t as T)[js]();
     case 1:
-      return (t, w) => (t as T)[js](a(w));
+      return (t, w) => {
+        const x = a(w);
+        return x === undefined ? (t as T)[js]() : (t as T)[js](x);
+      };
     case 2:
-      return (t, w) => (t as T)[js](a(w), b(w));
+      return (t, w) => {
+        const x = a(w);
+        const y = b(w);
+        return y === undefined ? (t as T)[js](x) : (t as T)[js](x, y);
+      };
     case 3:
-      return (t, w) => (t as T)[js](a(w), b(w), c(w));
+      return (t, w) => {
+        const x = a(w);
+        const y = b(w);
+        const z = c(w);
+        return z === undefined ? (t as T)[js](x, y) : (t as T)[js](x, y, z);
+      };
     case 4:
-      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w));
+      return (t, w) => {
+        const x = a(w);
+        const y = b(w);
+        const z = c(w);
+        const u = e(w);
+        return u === undefined ? (t as T)[js](x, y, z) : (t as T)[js](x, y, z, u);
+      };
     case 5:
-      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w), f(w));
+      return (t, w) => {
+        const x = a(w);
+        const y = b(w);
+        const z = c(w);
+        const u = e(w);
+        const v = f(w);
+        return v === undefined ? (t as T)[js](x, y, z, u) : (t as T)[js](x, y, z, u, v);
+      };
     default:
-      return (t, w) => (t as T)[js](a(w), b(w), c(w), e(w), f(w), g(w), ...d.slice(6).map((x) => x(w)));
+      return (t, w) => (t as T)[js](...given(d.map((x) => x(w))));
   }
+}
+
+/** `args` without the last ones of no value (see invoker). */
+function given(args: unknown[]): unknown[] {
+  let n = args.length;
+  while (n && args[n - 1] === undefined) n--;
+  return n === args.length ? args : args.slice(0, n);
 }
 
 /** A surface (wgpuInstanceCreateSurface on a wl_surface) as the worker has it. */
@@ -412,9 +449,8 @@ export class WebGpuSession {
   }
 
   /**
-   * setBindGroup: without dynamic offsets, with two arguments (Chromium 153 throws "cannot be converted to a sequence"
-   * for an undefined third one from here: a minimal prototype, though not when called in a test's own worker); with
-   * them, from a non-shared copy (WebGPU takes no views of shared memory there), no array made.
+   * setBindGroup: without dynamic offsets, with two arguments (see invoker for an undefined third one); with them,
+   * from a non-shared copy (WebGPU takes no views of shared memory there), no array made.
    */
   private setBindGroup(t: GPUBindingCommandsMixin, w: Words): void {
     const index = w.u32();
@@ -445,7 +481,7 @@ export class WebGpuSession {
         return;
       }
       const t = target as Record<string, (...a: unknown[]) => unknown>;
-      const v = t[m.js](...args);
+      const v = t[m.js](...given(args));
       if (m.returns) this.made(made[0], v, target);
     } catch (err) {
       if (err instanceof RingError) throw err;

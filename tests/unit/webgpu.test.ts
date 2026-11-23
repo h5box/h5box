@@ -258,6 +258,7 @@ describe('webgpu: commands carried out on WebGPU', () => {
     h.call('device.create_bind_group', 4, [14], [{ layout: 0, entries: [{ binding: 0, buffer: 11, offset: 0, size: 0xffffffffffffffffn }] }]);
     h.call('render_pass_encoder.set_bind_group', 13, [], [0, 14, [256, 512]]);
     h.call('render_pass_encoder.set_bind_group', 13, [], [1, 14, []]);
+    h.call('render_pass_encoder.set_vertex_buffer', 13, [], [0, 11, 0, 0xffffffffffffffffn]);
     h.call('render_pass_encoder.draw', 13, [], [3, 1, 0, 0]);
     h.call('render_pass_encoder.end', 13, []);
     h.run();
@@ -270,6 +271,8 @@ describe('webgpu: commands carried out on WebGPU', () => {
     // The offsets from a copy of the worker's own (start, length); none: two arguments only.
     assert.match(c, /renderpass\d+\.setBindGroup\(0,"<bindgroup\d+>","bytes:256,512(,0)*",0,2\)/);
     assert.match(c, /renderpass\d+\.setBindGroup\(1,"<bindgroup\d+>"\)\n/);
+    // The whole size (webgpu.h's undefined, the last argument): not passed at all.
+    assert.match(c, /renderpass\d+\.setVertexBuffer\(0,"<texture\d+>",0\)\n/);
     assert.match(c, /renderpass\d+\.draw\(3,1,0,0\)/);
     assert.match(c, /renderpass\d+\.end\(\)/);
   });
