@@ -102,7 +102,8 @@ function spy() {
 /**
  * In the screen's document: a drag made in the page (untrusted) at (x, y) of the screen: the files of the file input
  * and `made` (in memory: [name, text]), or `text`; dragover `overs` times 100 ms apart, then drop unless `drop` is false.
- * The dropEffect the screen left at the last dragover.
+ * The dropEffect the screen left at the last dragover, or null where a DataTransfer of the page's keeps none that is set
+ * (WebKit: its dropEffect stays 'none'; only a drag of the browser's has one to set).
  */
 async function madeDrag({ x, y, made = [], inputs = false, text = null, overs = 4, drop = true }) {
   const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
@@ -117,7 +118,9 @@ async function madeDrag({ x, y, made = [], inputs = false, text = null, overs = 
     fire('dragover');
     await new Promise((r) => setTimeout(r, 100));
   }
-  const effect = dt.dropEffect;
+  const probe = new DataTransfer();
+  probe.dropEffect = 'copy';
+  const effect = probe.dropEffect === 'copy' ? dt.dropEffect : null;
   fire(drop ? 'drop' : 'dragleave');
   return effect;
 }
@@ -294,7 +297,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           // Drags made in the page: files of the file input (read from the disk), one made in memory under a CJK name.
           await doc.setInputFiles('#pick', [small, big]);
           const effect = await doc.evaluate(madeDrag, { x: 30, y: 20, inputs: true, made: [['中文 名.txt', '中文内容']] });
-          assert.equal(effect, 'copy', 'the dropEffect once the client took it');
+          if (effect === null) console.log(`  ${browserName}: a DataTransfer made in the page keeps no dropEffect: the dropEffect not read`);
+          else assert.equal(effect, 'copy', 'the dropEffect once the client took it');
           const [, size, digest] = await dropped(p, 'taker', 'a b.txt');
           assert.deepEqual([Number(size), digest], [fs.statSync(small).size, sha(fs.readFileSync(small))]);
           const [, bigSize, bigDigest] = await dropped(p, 'taker', 'big.bin');
@@ -302,7 +306,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           const [, , cjk] = await dropped(p, 'taker', '中文 名.txt');
           assert.equal(cjk, sha(Buffer.from('中文内容')));
           const refused = await doc.evaluate(madeDrag, { x: 330, y: 20, made: [['x.txt', 'x']] });
-          assert.equal(refused, 'none');
+          if (refused !== null) assert.equal(refused, 'none');
           await until(p, 'refuser', /^drag leave$/);
           assert.doesNotMatch(await out(p, 'refuser'), /^drop$/m);
           await doc.evaluate(madeDrag, { x: 30, y: 20, text: 'dragged 文字' });
