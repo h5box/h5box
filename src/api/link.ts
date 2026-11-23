@@ -202,7 +202,11 @@ export type FromKernelWorker =
    * To the document that started the kernel's worker (the page, or a frame's document): start a GPU worker for a
    * process (gpu.worker.js, src/gpu) and give it `port`, the kernel's way to it (kernel/gpu.ts).
    */
-  | { type: 'gpu'; port: MessagePort };
+  | { type: 'gpu'; port: MessagePort }
+  // --- sound (begin) ---
+  /** To the same document: play a stream of /dev/dsp, the kernel's end of which is `port` (kernel/dsp.ts, audio/page.ts). */
+  | { type: 'audio'; port: MessagePort };
+// --- sound (end) ---
 
 /** What a WorkerLink talks over: the kernel's worker, or a port to it (a box in a frame). */
 export interface KernelPort {
@@ -258,6 +262,10 @@ export class WorkerLink implements KernelLink {
   onGpu: ((port: MessagePort) => void) | null = null;
   /** KernelLink.persist: set for a box in a frame (api/frame.ts). */
   persist?: () => Promise<boolean>;
+  // --- sound (begin) ---
+  /** Plays a stream of /dev/dsp (FromKernelWorker 'audio'; api/audio.ts); without one, the kernel takes its samples off unheard. */
+  onAudio: ((port: MessagePort) => void) | null = null;
+  // --- sound (end) ---
 
   /**
    * `boot` may still be on its way (see boot()); the port's handler is
@@ -296,6 +304,11 @@ export class WorkerLink implements KernelLink {
           case 'gpu':
             this.onGpu?.(msg.port);
             break;
+          // --- sound (begin) ---
+          case 'audio':
+            this.onAudio?.(msg.port);
+            break;
+          // --- sound (end) ---
         }
       };
     });

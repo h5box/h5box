@@ -50,7 +50,8 @@ function targets(outdir, entry) {
     // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back;
     // screen.js: the page's side of the display (src/display/page.ts), which box.display.attach() loads, and
     // shell.js: the default shell (src/display/shell.ts), which screen.js loads unless attach() is told not to.
-    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts' }, outdir, format: 'esm' },
+    // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
+    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', audio: 'src/audio/page.ts' }, outdir, format: 'esm' },
     {
       ...common,
       entryPoints: {
@@ -64,6 +65,8 @@ function targets(outdir, entry) {
         'display.worker': 'src/display/painter.ts',
         // A process's GPU worker (src/gpu), which the page (or the frame's document) starts when the kernel asks.
         'gpu.worker': 'src/gpu/worker.ts',
+        // A stream's AudioWorklet (src/audio/worklet.ts), which audio.js adds to each stream's context.
+        'audio.worklet': 'src/audio/worklet.ts',
       },
       outdir,
       format: 'iife',

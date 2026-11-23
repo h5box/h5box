@@ -21,6 +21,9 @@ import { isVolumeStore, localVolumeError, portStore, type LocalVolume, type Volu
 import type { Audit, AuditBatch, AuditEvent, NoteSource } from './audit.ts';
 import { displayCall } from './display.ts';
 import type { WindowInfo } from '../display/index.ts';
+// --- sound (begin) ---
+import type { AudioInfo, AudioState } from './dsp.ts';
+// --- sound (end) ---
 import type { Kernel } from './kernel.ts';
 import type { BoxUsage, Grant, GroupLimits, LimitEvent, LimitHit } from './limits.ts';
 import { HostConnection, HttpExchange, READ_SIZE, type HttpHead, type HttpRequest } from './net/http.ts';
@@ -375,6 +378,10 @@ export type ServiceEvent =
   | { type: 'outside-change'; path: string }
   /** The display's windows changed, while the embedder watches them (box.display.onWindows). */
   | { type: 'windows'; windows: WindowInfo[] }
+  // --- sound (begin) ---
+  /** The box's sound changed state (box.audio, docs/audio.md). */
+  | { type: 'audio'; state: AudioState }
+  // --- sound (end) ---
   | FetchEvent
   // --- host commands (begin) ---
   | HostCommandEvent
@@ -413,6 +420,9 @@ export class KernelService {
     // --- host commands (begin) ---
     this.hostCommands = new HostCommands(kernel, emit);
     // --- host commands (end) ---
+    // --- sound (begin) ---
+    kernel.audio.onChange = (state) => emit({ type: 'audio', state });
+    // --- sound (end) ---
   }
 
   // --- host commands (begin) ---
@@ -1111,6 +1121,17 @@ export class KernelService {
   display(op: string, ...args: unknown[]): Promise<unknown> {
     return displayCall(this.kernel, op, args, (windows) => this.emit({ type: 'windows', windows }));
   }
+
+  // --- sound (begin) ---
+  /** box.audio (docs/audio.md): 'info'; 'resume'; 'gain' with the volume (0 to 1) and whether muted. */
+  audio(op: string, ...args: unknown[]): AudioInfo {
+    const audio = this.kernel.audio;
+    if (op === 'resume') audio.resume();
+    else if (op === 'gain') audio.setGain(Number(args[0]), args[1] === true);
+    else if (op !== 'info') throw new KError(E.INVAL, `audio: no ${op}`);
+    return audio.info();
+  }
+  // --- sound (end) ---
 
   /** Stops the box, once the volumes have committed what is left. */
   async shutdown(): Promise<void> {

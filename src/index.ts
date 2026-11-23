@@ -8,6 +8,7 @@
 import { openFrame, type FrameOptions } from './api/frame.ts';
 import { H5Box, type PortalHost } from './api/h5box.ts';
 import { pageScreens, type ScreenHost } from './api/display.ts';
+import { playAudio } from './api/audio.ts'; // sound
 import { servePageFetch, type FetchHandlers } from './api/fetchnet.ts';
 import { noSharedMemory, sharedMemoryMissing } from './api/isolation.ts';
 import { liteWorker } from './api/lite-worker.ts';
@@ -50,6 +51,7 @@ export type { BoxLimits, BoxUsage, GroupUsage, LimitEvent, LimitHit, LimitKind, 
 export type { AuditBatch, AuditEvent, AuditOptions, FileOp, NoteEvent } from './kernel/audit.ts';
 export type { BoxAudit } from './api/audit.ts';
 export type { AttachOptions, BoxDisplay, DisplayInfo, DisplayInput, DisplayOptions, WindowChange, WindowInfo, WindowState } from './api/display.ts';
+export type { AudioInfo, AudioState, AudioStreamInfo, BoxAudio } from './api/audio.ts'; // sound
 // --- host commands (begin) ---
 export type {
   HostCommand,
@@ -401,6 +403,7 @@ async function start(options: BootOptions, images: BootImage[]): Promise<H5Box |
     link = new WorkerLink(worker, bootMessage(new URL('process.worker.js', base), network, options), () => worker.terminate());
     worker.onerror = (ev: ErrorEvent) => link.fail(ev.message);
     screens = pageScreens(link, base);
+    playAudio(link, base); // sound
   }
   const onRequest = options.network?.onRequest;
   if (onRequest) link.onEvent((event) => event.type === 'net' && onRequest(event.record));

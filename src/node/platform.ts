@@ -16,6 +16,11 @@ export interface NodePlatformOptions {
    * instead of taking this process's memory. 0: V8's default. Default 2048.
    */
   memoryLimitMb?: number;
+  /**
+   * Plays /dev/dsp's streams (docs/audio.md): called with a port for each, which speaks audio/protocol.ts; the
+   * samples are in the ring it is sent. Node has no sound of its own: without this, /dev/dsp fails with ENODEV.
+   */
+  audio?: (port: MessagePort) => void;
 }
 
 export const DEFAULT_MEMORY_LIMIT_MB = 2048;
@@ -82,6 +87,7 @@ export function createNodePlatform(opts: NodePlatformOptions = {}): LimitingPlat
       return hostDirDriver(location, readOnly);
     },
     loadDisplay: () => import('../display/index.ts'),
+    requestAudio: opts.audio,
     // zlib's own threads (libuv's pool), not this one.
     packChunk: (raw) =>
       new Promise((resolve, reject) =>

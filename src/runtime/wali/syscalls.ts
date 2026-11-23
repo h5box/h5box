@@ -18,6 +18,9 @@ import { createSocketSyscalls } from './sockets.ts';
 // --- webcodecs (begin) ---
 import { createWebCodecsIoctl } from './webcodecs.ts';
 // --- webcodecs (end) ---
+// --- sound (begin) ---
+import { createOssAdapter } from './oss.ts';
+// --- sound (end) ---
 import * as S from './structs.ts';
 
 /** What the syscall layer needs from the process runtime. */
@@ -112,10 +115,17 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
     return done;
   };
 
+  // --- sound (begin) ---
+  const oss = createOssAdapter(mem, call);
+  // --- sound (end) ---
   const write = (fd: number, buf: number, count: number): number => {
     buf >>>= 0;
     count >>>= 0;
     if (count === 0) return n(K.write, fd, mem.bytes(buf, 0));
+    // --- sound (begin) ---
+    const played = oss.write(fd, buf, count);
+    if (played !== null) return played;
+    // --- sound (end) ---
     let done = 0;
     while (done < count) {
       const want = Math.min(count - done, MAX_IO_BYTES);
@@ -441,7 +451,7 @@ export function createWaliSyscalls(host: WaliHost): Record<string, WaliImpl> {
       case A.FIONBIO:
         return n(K.ioctl, fd, req, mem.i32at(argp));
       default:
-        return webcodecsIoctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
+        return webcodecsIoctl(fd, req, argp) ?? oss.ioctl(fd, req, argp) ?? n(K.ioctl, fd, req, argp);
     }
   };
 

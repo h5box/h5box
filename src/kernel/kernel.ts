@@ -89,6 +89,9 @@ import { installCopyFileRangeSyscall } from './sys/sendfile.ts';
 import { installWebCodecs } from './webcodecs.ts';
 // --- webcodecs (end) ---
 import { installGpu, type Gpu } from './gpu.ts';
+// --- sound (begin) ---
+import { installDsp, type Audio } from './dsp.ts';
+// --- sound (end) ---
 // --- limits (begin) ---
 import { CpuAccounting } from './acct.ts';
 import { Limits, type BoxLimits, type Grant, type GroupLimits, type ResourceGroup } from './limits.ts';
@@ -314,6 +317,10 @@ export class Kernel implements FsHost, TtyHost, NetHost {
   readonly audit: Audit | null = null;
   /** Processes' GPU workers (gpu.ts), where the host has them. */
   readonly gpu: Gpu | null;
+  // --- sound (begin) ---
+  /** /dev/dsp's streams (dsp.ts). */
+  readonly audio: Audio;
+  // --- sound (end) ---
   // --- limits (begin) ---
   readonly limits: Limits;
   /** CPU time (acct.ts). */
@@ -394,6 +401,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     installWebCodecs(this);
     // --- webcodecs (end) ---
     this.gpu = installGpu(this);
+    // --- sound (begin) ---
+    this.audio = installDsp(this);
+    // --- sound (end) ---
     // --- dynamic loading (begin) ---
     this.forkHooks.push((parent, child) => this.libraries.fork(parent.proc, child.proc));
     this.exitHooks.push((proc) => this.libraries.release(proc));
@@ -653,6 +663,9 @@ export class Kernel implements FsHost, TtyHost, NetHost {
     this.running = false;
     this.acct.stop();
     this.workers.stop();
+    // --- sound (begin) ---
+    this.audio.stop();
+    // --- sound (end) ---
     Atomics.add(this.doorbell, 0, 1);
     Atomics.notify(this.doorbell, 0);
     for (const proc of [...this.procs.values()]) this.exitProcess(proc, A.wstatusSignaled(A.SIG.KILL));

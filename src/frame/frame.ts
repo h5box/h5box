@@ -32,6 +32,7 @@ import { E } from '../shared/errno.ts';
 import { workerScriptUrl } from '../shared/worker-script.ts';
 import type { Screen } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
+import { playAudio } from '../api/audio.ts'; // sound
 import { FRAME_HELLO, fetchSources, framePolicy, type FrameBoot, type FrameReply, type FrameRequest, type FrameStart } from './protocol.ts';
 
 const kernelUrl = new URL('kernel.worker.js', location.href).href;
@@ -127,6 +128,8 @@ async function start(boot: FrameBoot, port: MessagePort, control: MessagePort): 
       (source) => startWorker(gpuUrl, source, 'h5box-gpu').postMessage({ type: 'gpu-port', port } satisfies GpuStart, [port]),
       (err) => console.error(`[h5box] the GPU worker (gpu.worker.js) could not be loaded: ${err}`),
     );
+  // Sound plays in this document (audio.js, audio.worklet.js next to this page): the embedder's gestures do not reach it.
+  playAudio(link, new URL('.', location.href)); // sound
   const tell = (reply: FrameReply): void => control.postMessage(reply);
   worker.onerror = (ev: ErrorEvent) => {
     link.fail(ev.message);

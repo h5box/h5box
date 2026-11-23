@@ -1,0 +1,150 @@
+// The document's side of a box's sound (audio.js, docs/audio.md): loaded the first time a program plays, in the
+// page, or in the frame's document for a box in a frame. Each stream of /dev/dsp gets an AudioContext at its own
+// rate (the browser resamples to the device, natively) with the worklet (worklet.ts) reading its ring, and is
+// closed when the stream ends. While a context waits for a user's gesture, a press or a key anywhere on the
+// document resumes it: the listeners are there only then.
+
+import { PROCESSOR, type FromSink, type ToSink } from './protocol.ts';
+import { KERNEL, OWNER, Ring } from './ring.ts';
+
+/** What counts as a user's gesture for the browser (activation-triggering), and is listened for while sound waits. */
+const GESTURES = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
+/** Past what is left to drain, how long a stream that ended may take to fade out before its context is closed anyway. */
+const END_GRACE_MS = 500;
+
+interface Stream {
+  ctx: AudioContext;
+  node: AudioWorkletNode | null;
+  port: MessagePort;
+  ring: Ring;
+  rate: number;
+  gain: number;
+  ending: boolean;
+  closed: boolean;
+}
+
+/** A box's streams on this document. */
+export interface Player {
+  /** Plays the stream the kernel offers on `port` (audio/protocol.ts). */
+  play(port: MessagePort): void;
+  /** Resumes every context that waits: call it in a user's gesture. */
+  resume(): void;
+  /** The box is gone: every stream stops, every context is closed. */
+  close(): void;
+}
+
+/** A player whose worklet is loaded from `workletUrl` (audio.worklet.js). */
+export function createPlayer(workletUrl: string): Player {
+  const streams = new Set<Stream>();
+  let listening = false;
+
+  const resume = (): void => {
+    for (const s of streams) if (s.ctx.state === 'suspended') s.ctx.resume().catch(() => {});
+  };
+  /** Listens for gestures while a context waits for one, and only then. */
+  const watch = (): void => {
+    const want = [...streams].some((s) => s.ctx.state === 'suspended');
+    if (want === listening) return;
+    listening = want;
+    for (const type of GESTURES) {
+      if (want) addEventListener(type, resume, true);
+      else removeEventListener(type, resume, true);
+    }
+  };
+  const post = (s: Stream, m: FromSink): void => {
+    if (!s.closed) s.port.postMessage(m);
+  };
+  const report = (s: Stream): void =>
+    post(s, { type: 'state', running: s.ctx.state === 'running', latency: (s.ctx.baseLatency || 0) + (s.ctx.outputLatency || 0) });
+
+  const close = (s: Stream): void => {
+    if (s.closed) return;
+    post(s, { type: 'ended' });
+    s.closed = true;
+    streams.delete(s);
+    if (s.node) {
+      s.node.port.onmessage = null;
+      s.node.disconnect();
+    }
+    s.ctx.onstatechange = null;
+    s.ctx.close().catch(() => {});
+    s.port.onmessage = null;
+    s.port.close();
+    watch();
+  };
+
+  const start = async (port: MessagePort, m: Extract<ToSink, { type: 'start' }>): Promise<Stream | null> => {
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioContext({ sampleRate: m.rate, latencyHint: 'interactive' });
+    } catch (err) {
+      port.postMessage({ type: 'state', running: false, latency: 0, error: String(err) } satisfies FromSink);
+      return null;
+    }
+    const ring = new Ring(m.ring);
+    const s: Stream = { ctx, node: null, port, ring, rate: m.rate, gain: m.gain, ending: false, closed: false };
+    streams.add(s);
+    let measured = false;
+    ctx.onstatechange = () => {
+      // Not rendering: the kernel takes the samples off at their rate meanwhile.
+      if (ctx.state === 'suspended') Atomics.store(ring.h, OWNER, KERNEL);
+      report(s);
+      watch();
+      // outputLatency is known once it has played a little.
+      if (ctx.state === 'running' && !measured) {
+        measured = true;
+        setTimeout(() => report(s), 1000);
+      }
+    };
+    try {
+      await ctx.audioWorklet.addModule(workletUrl);
+      if (s.closed) return s;
+      const node = new AudioWorkletNode(ctx, PROCESSOR, { numberOfInputs: 0, outputChannelCount: [ring.channels], processorOptions: { ring: m.ring } });
+      node.parameters.get('gain')!.value = s.gain;
+      // It ended (drained, or stopped and faded out).
+      node.port.onmessage = () => close(s);
+      node.connect(ctx.destination);
+      s.node = node;
+    } catch (err) {
+      post(s, { type: 'state', running: false, latency: 0, error: String(err) });
+      close(s);
+      return s;
+    }
+    report(s);
+    watch();
+    // Where the browser lets it start without a gesture (it may allow autoplay), it does.
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return s;
+  };
+
+  return {
+    play(port) {
+      let stream: Promise<Stream | null> | null = null;
+      port.onmessage = (ev: MessageEvent<ToSink>) => {
+        const m = ev.data;
+        if (m.type === 'start') {
+          stream = start(port, m);
+          return;
+        }
+        void stream?.then((s) => {
+          if (!s || s.closed) return;
+          if (m.type === 'gain') {
+            s.gain = m.gain;
+            s.node?.parameters.get('gain')!.setTargetAtTime(m.gain, s.ctx.currentTime, 0.015);
+          } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
+          else if (m.type === 'end') {
+            s.ending = true;
+            // Playing: the worklet says when it is done; held or not started, nothing more will sound.
+            if (!s.node || s.ctx.state !== 'running') return close(s);
+            const left = (s.ring.queued() / (s.ring.frameBytes * s.rate)) * 1000;
+            setTimeout(() => close(s), left + END_GRACE_MS);
+          }
+        });
+      };
+    },
+    resume,
+    close() {
+      for (const s of [...streams]) close(s);
+    },
+  };
+}

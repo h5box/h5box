@@ -14,6 +14,7 @@ import { DEFAULT_MAX_OUTPUT, type ExecOptions, type ExecResult } from '../api/ex
 import type { CommandLimits, FileEntry, FileStat, H5Box, MountInfo, StorageSource } from '../api/h5box.ts';
 import { BoxAudit } from '../api/audit.ts';
 import { BoxDisplay } from '../api/display.ts';
+import { boxAudio } from '../api/audio.ts'; // sound
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from '../api/hostcmd.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from '../api/link.ts';
 import { persistHere } from '../api/link.ts';
@@ -253,6 +254,10 @@ export class LiteBox {
   readonly audit: BoxAudit;
   /** A lite box has no display: every call fails with EOPNOTSUPP. */
   readonly display = new BoxDisplay(null, () => this.env);
+  // --- sound (begin) ---
+  /** A lite box has no sound: its state is 'unavailable', resume() changes nothing. */
+  readonly audio = boxAudio(null).audio;
+  // --- sound (end) ---
   /** A lite box has no portals. */
   readonly portalUrl: null = null;
   /** Default environment of command lines; merged under the caller's variables. */

@@ -12,6 +12,9 @@ import { H5BoxError, isH5BoxError, type KernelLink } from './link.ts';
 import { persistHere } from './link.ts';
 import { BoxAudit } from './audit.ts';
 import { BoxDisplay, type ScreenHost } from './display.ts';
+// --- sound (begin) ---
+import { boxAudio, type AudioControl, type BoxAudio } from './audio.ts';
+// --- sound (end) ---
 // --- host commands (begin) ---
 import { HostCommandHost, type HostCommand, type HostCommandHandler, type HostCommandInfo } from './hostcmd.ts';
 // --- host commands (end) ---
@@ -514,6 +517,11 @@ export class H5Box {
   readonly audit: BoxAudit;
   /** Windows of graphical programs: headless, or shown on a page (docs/display.md). */
   readonly display: BoxDisplay;
+  // --- sound (begin) ---
+  /** The sound programs play through /dev/dsp: whether it waits for a gesture, resume(), volume (docs/audio.md). */
+  readonly audio: BoxAudio;
+  private readonly sound: AudioControl;
+  // --- sound (end) ---
   private logListeners: ((level: string, message: string) => void)[] = [];
   /** Maps a listening port to the URL it can be reached at (set by the embedder). */
   portalUrl: ((port: number) => string) | null = null;
@@ -550,6 +558,10 @@ export class H5Box {
     this.portalHost = portals ?? pagePortals(link);
     this.audit = new BoxAudit(link, audit);
     this.display = new BoxDisplay(link, () => this.env, screens);
+    // --- sound (begin) ---
+    this.sound = boxAudio(link);
+    this.audio = this.sound.audio;
+    // --- sound (end) ---
     // --- host commands (begin) ---
     this.hostCommands = new HostCommandHost(link, this);
     // --- host commands (end) ---
@@ -561,6 +573,7 @@ export class H5Box {
       this.shares?.close(); // relay
       this.hostCommands.close();
       this.display.remove();
+      this.sound.remove(); // sound
       for (const end of this.served) end();
     });
   }
@@ -640,6 +653,11 @@ export class H5Box {
       case 'windows':
         this.display.deliver(event.windows);
         break;
+      // --- sound (begin) ---
+      case 'audio':
+        this.sound.deliver(event.state);
+        break;
+      // --- sound (end) ---
       case 'outside-change': {
         // The index changed outside (a branch switched on the host): read it again, once things settle.
         const mount = event.path.endsWith('/.git/index') ? event.path.slice(0, -'/.git/index'.length) : null;
@@ -1359,6 +1377,7 @@ export class H5Box {
     this.shares?.close(); // relay
     this.hostCommands.close();
     this.display.remove();
+    this.sound.remove(); // sound
     // The directories this page serves, once the kernel is gone: it writes back what its processes leave open as they end.
     return this.link.close(this.volumes.size > 0).finally(() => {
       for (const end of this.served) end();

@@ -66,6 +66,11 @@ export interface Platform {
    * the kernel's way to it (kernel/gpu.ts, src/gpu); hosts without WebGL leave it out (no /dev/gpu).
    */
   requestGpu?(port: MessagePort): void;
+  /**
+   * Plays a stream of /dev/dsp (kernel/dsp.ts): hands `port`, the kernel's way to it, to what plays it (the page's
+   * or the frame document's audio.js; a sink the host was given under Node). Without it, /dev/dsp fails with ENODEV.
+   */
+  requestAudio?(port: MessagePort): void;
 }
 
 /** Atomics.waitAsync(view, index, value) through the platform's, if it has one. */

@@ -44,6 +44,7 @@ export const USES: Record<string, { bundles: string[]; source: RegExp }> = {
   portal: { bundles: ['portal.sw.js', 'portal.capture.js'], source: /portal/i },
   agent: { bundles: ['agent.js'], source: /\bagent\.js\b/ },
   display: { bundles: ['display.js', 'screen.js', 'display.worker.js', 'shell.js', 'gpu.worker.js'], source: /\.display\.\w|\bdisplay\.js\b/ },
+  audio: { bundles: ['audio.js', 'audio.worklet.js'], source: /\.audio\.\w|\baudio\.js\b|\/dev\/dsp\b/ },
 };
 
 /** Where a rule sends a path: lanes as a whole, the tests that read it through a module, or browser steps. */

@@ -193,6 +193,10 @@ function boot(msg: BootMessage): void {
     };
     // GPU workers come from the document that started this worker (a nested worker has no requestAnimationFrame in Chromium).
     platform.requestGpu = (port) => self.postMessage({ type: 'gpu', port } satisfies FromKernelWorker, [port]);
+    // --- sound (begin) ---
+    // Sound plays in the same document (an AudioContext needs one): audio/page.ts.
+    platform.requestAudio = (port) => self.postMessage({ type: 'audio', port } satisfies FromKernelWorker, [port]);
+    // --- sound (end) ---
     const pageFetch = new PageFetch((event) => post({ type: 'event', event }));
     const kernel = new Kernel({
       platform,
