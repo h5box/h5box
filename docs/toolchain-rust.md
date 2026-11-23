@@ -26,6 +26,9 @@
 docker build --build-arg BASE=h5box-toolchain:w12 -t h5box-toolchain-rust:w12 tools/toolchain/rust
 ```
 
+`h5box-toolchain-rust:g14` 是以 `h5box-toolchain:g12`（sysroot 里有 webgpu.h）为底、用同一个 Dockerfile 打的（`--build-arg BASE=h5box-toolchain:g12`），
+给 wgpu 的程序（下文“wgpu 与 winit”）：它们链 `build-gles.sh`、`build-webgpu.sh` 编的库，这两个脚本要 g12。Dockerfile 没有改。
+
 `BASE` 是 C 工具链镜像的标签（默认 `h5box-toolchain:w12`），必须与编 C 程序的那个镜像一致：Rust 程序链接它的 `libc.a`，
 C 镜像换了 wali-musl 的补丁，Rust 镜像就要以新标签重建、程序重编（`__main_void.o` 等都在每个程序里，校验值随之改变）。
 在已有的 C 镜像上约 1 分钟（大头是下载 140 MB 的发布包；w12 在工作站上 42 秒），镜像多约 0.9 GB。工作站上 `w10` 的
@@ -186,6 +189,34 @@ box 里 rg 比 BusyBox grep 快三倍多，但多线程反而慢：每个文件�
 `close` 各一次，有匹配的文件再加一次 `getcwd`、约 3 次失败的 `readlink`、一次 `write`，原生 glibc 下 strace 数出来的
 一样；musl 的 `open` 另加一次 `fcntl(F_SETFD)`），全部经单线程的内核 Worker，线程多了只是排队，还要多起几个 Worker。
 只列文件（`rg --files`）每个文件 0.2 次。Chromium 里（本机）rg、fd 首次启动约 0.2 秒（含下载），之后约 20 ms。
+
+## wgpu 与 winit
+
+```sh
+H5BOX_TOOLCHAIN_IMAGE=h5box-toolchain-rust:g14 tools/toolchain/run.sh sh -c 'tools/toolchain/build-wayland.sh out/wayland &&
+  tools/toolchain/build-gles.sh out/gles && tools/toolchain/rust/build-wgpu-rs.sh out/wgpu-rs'
+node tools/prepare-wasm.mjs out/wgpu-rs/wgpu-rs-triangle.wasm demo/apps/wgpu-rs-triangle.wasm -O
+```
+
+`wgpu-rs-triangle/`（[webgpu.md](webgpu.md)“Rust：wgpu”）只用 wgpu 30.0.2 的公开 API 与 winit 0.31.0-beta.4 的 Wayland 后端，依赖钉在它的
+`Cargo.lock`。`build-wgpu-rs.sh` 把它拷进 `$WAYLAND_SRC/wgpu-rs-build/` 再编（cargo 的产物在 `$WAYLAND_SRC/wgpu-rs-target/`，下次增量），要同一个
+`WAYLAND_SRC` 里先跑过 `build-wayland.sh` 与 `build-gles.sh`（链它们装进根里的静态库）。三件事：
+
+1. **条件编译**：`patch-wasm-linux.sh`（在 `patch-rustix.sh` 之前跑，用法同它：拷出 crate、改、写 `.cargo/wali-wasm.toml` 给 `--config`）。wgpu、
+   wgpu-core、wgpu-hal、wgpu-types、glow、winit、winit-core、winit-common、winit-wayland 把一切 wasm32 当网页（选 web-sys、WebGL、winit-web），
+   脚本把它们 `Cargo.toml`、构建脚本与源码里的 `target_arch = "wasm32"`、`target_family = "wasm"` 一律换成“且不是 Linux”。另改 winit 一处：它只为
+   `gettid()` 要 rustix 的 `thread`（winit-wayland 还要 `system`），rustix 的 libc 后端在这个目标上编不出这两块（用 linux-raw-sys，`patch-rustix.sh`
+   把它清空了），改用 `syscall(SYS_gettid)`（wali-musl 没有 `gettid()`）。脚本先 `cargo fetch` 所有平台的 crate：改之前按这个目标取，取不到 wgpu-core、
+   Wayland 那些 crate。calloop、polling、sctk、wayland-backend 用 rustix 1.1，照旧由 `patch-rustix.sh` 改。
+2. **dlopen 的库静态链进来**：khronos-egl、wayland-sys、xkbcommon-dl 用 libloading `dlopen` libEGL、libwayland-client、libwayland-egl、libxkbcommon。
+   脚本从这几个静态库定义、头文件也声明的符号写一张表（`static-dl-libraries.c`，含 `static-dl.c`），程序链接时加
+   `--wrap=dlopen,dlsym,dlclose,dlerror` 与这几个库，表里的库名由表答，别的仍走 libc 的 `dlopen`。选这条的量与理由见 webgpu.md“EGL 等库”。
+   libloading 要链 `-ldl`：wali-musl 的 `dlopen` 在 libc 里，脚本给一个空的 `libdl.a`（musl 也这样）。
+3. **Asyncify**：std 的 futex（`Mutex` 等）与 parking_lot 经 libc 的 `syscall()` 进内核，wali-musl 的 `syscall()` 按号分派到每个系统调用的导入，
+   其中有 `SYS_fork`，prepare-wasm 就给整个程序做 Asyncify（wgpu-rs-triangle 5,432,803 → 6,620,067 字节，本机 190 秒）。不只用了
+   `Command` 的程序（上文）：一个只有 std、4 个线程抢一把 `Mutex` 的程序也导入 `SYS_fork`（工作站上编的，`llvm-nm` 看得到 `syscall_vargs`）。
+   要省掉得让 `syscall()` 不带 fork（libc 的改动，没做）。
+4. **坑**：wali-musl 没有 `gettid()`（链得上，调用是陷阱：弱的未定义符号）；`cargo fetch --target` 在改条件之前取不全（见 1）。
 
 ## 第三方 crate
 

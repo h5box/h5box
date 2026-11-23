@@ -385,6 +385,22 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   and WebGPU backends and its SDL3 + WebGPU example, with the fonts imgui-demo.wasm has, and links libwebgpu, SDL3 3.4.20 (zlib licence), libEGL
   and libGLESv2, Wayland 1.24.0, libxkbcommon 1.13.2 and LLVM's libc++ and libc++abi (Apache License 2.0 with LLVM exception).”
 
+图形界面三期第 3 步（[webgpu.md](webgpu.md)“Rust：wgpu”）的程序，在工作站的程序包 `w10/apps-g14.tgz` 里（= `apps-g13b.tgz` 加这一个文件，别的逐字节相同）。
+在镜像 `h5box-toolchain-rust:g14` 上用 `build-wayland.sh`、`build-gles.sh`、`rust/build-wgpu-rs.sh` 编（[toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”）；
+只在镜像点名时进去（mkrootfs 的 `NAMED_ONLY`），不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `wgpu-rs-triangle.wasm`（6,620,067 字节，sha256 `29d72375a9cfb4151ece1788e257cded9a206859036d10a540c7517dc2435608`；新） | h5box 的 Rust 示例（`tools/toolchain/rust/wgpu-rs-triangle/`）；链 wgpu 30.0.2（连同 wgpu-core、wgpu-hal、wgpu-types、naga 30.0.2、glow 0.17.0）、winit 0.31.0-beta.4（winit-core、winit-common、winit-wayland）、smithay-client-toolkit 0.21.1、wayland-rs 的 crate（wayland-client 0.31.15、wayland-backend 0.3.17、wayland-protocols 0.32.13 等）、calloop 0.14.5、khronos-egl 6.0.0、xkbcommon-dl 0.4.2、rustix 1.1.6 与它们依赖的 crate（全表在 `build-wgpu-rs.sh` 输出的 `crates.txt`），Rust 的 std；静态链 h5box 的 libEGL、libGLESv2、Wayland 1.24.0 的 libwayland-client 与 -egl（`wayland-no-ffi.patch`）、libxkbcommon 1.13.2。crate 的改动只在构建时（`patch-wasm-linux.sh`、`patch-rustix.sh`：条件编译与 winit 的一处） | Apache-2.0 OR MIT（h5box 的部分）；wgpu 一系、naga、glow、khronos-egl 是 MIT OR Apache-2.0（glow 另可 Zlib）；winit 一系是 Apache-2.0；sctk、wayland-rs、calloop、xkbcommon-dl 是 MIT；rustix 是 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT；libloading 是 ISC；其余 crate 是 MIT、Apache-2.0、Zlib、BSD-2-Clause、Unlicense 的宽松组合，unicode-ident 另有 Unicode-3.0；Rust 的 std 是 MIT OR Apache-2.0；Wayland 是 MIT，libxkbcommon 同上表；Khronos 的头文件（只在编译时）是 Apache-2.0 与 MIT | 94cdc83 |
+
+- 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（std 与 parking_lot 的锁经 libc 的 `syscall()`，带进 `SYS_fork`，所以过
+  Asyncify，加信号检查）。crate 来自 crates.io，按 `Cargo.lock` 的 checksum；都是宽松许可：源码附件不放它们的源码，清单给 crate 的名字、版本与许可（`crates.txt`）。
+- NOTICE 要加的英文句子（发版时由维护者加）：“wgpu-rs-triangle.wasm is h5box's example of wgpu (https://github.com/gfx-rs/wgpu; MIT or Apache License
+  2.0) with winit (https://github.com/rust-windowing/winit; Apache License 2.0); it contains wgpu 30.0.2, naga 30.0.2, glow 0.17.0, winit 0.31.0-beta.4,
+  smithay-client-toolkit 0.21.1, the wayland-rs crates, calloop 0.14.5, khronos-egl 6.0.0, xkbcommon-dl 0.4.2, rustix 1.1.6, libloading 0.8.9 (ISC licence)
+  and the other Rust crates listed in its crates.txt, all under permissive licences (MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, Unlicense, Unicode-3.0),
+  and links h5box's libEGL and libGLESv2, Wayland 1.24.0 and libxkbcommon 1.13.2.”
+
 ## 出附件：`tools/release/`
 
 ```sh

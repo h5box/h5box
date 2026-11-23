@@ -1185,6 +1185,8 @@ libwayland-client、-egl、-cursor 与 libxkbcommon，用它的 wayland-scanner�
 - **ES 3.0 齐不齐由脚本核对**（第 2 步）：`GLES3/gl3.h` 声明的每个 `gl*` 都要在 `llvm-nm` 列出的 `gles2.o` 里，少一个就失败。
   `gles/gles3-check.c` 是测试程序（不进演示镜像）：在真实的 WebGL 上逐类核对 ES 3.0（采样器、3D 纹理、像素缓冲、映射、栅栏、查询、变换
   反馈、统一块、整数、本地答的查询、顶点数组、程序二进制），打出 `checks 12 failed 0`。
+- **Rust 的程序**（wgpu 的 gles 后端，三期第 3 步）链这两个库与 Wayland、libxkbcommon 的静态库，crate 原本 `dlopen` 它们：做法见
+  [toolchain-rust.md](toolchain-rust.md)“wgpu 与 winit”（`--wrap` 的 dlopen 与符号表，`GLintptr`、`GLsizeiptr` 按 Rust 宽度的垫片）。
 - **SDL3 带手柄子系统**（第 2 步）：Dear ImGui 的示例 `SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)`，没有它起不来；开的是它的 Linux 驱动
   （盒里没有 `/dev/input`，找不到设备），HIDAPI 仍关。sdl3-gl-demo 因此大 11%。
 
