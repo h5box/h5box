@@ -517,6 +517,9 @@ await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                   
 - `preedit`：只给启用了文本输入的程序，没有就 `EINVAL`；文字至多 2000 字节，`cursor`、`cursorEnd` 是 0 到长度的整数、后者不小于前者，
   别的 `EINVAL`；`''` 结束组字。
 - 页面送来的这两种事件在没有启用的文本输入时（停用与组字结束在路上错过了）丢掉，不打键、不报错。
+- 给 foot 打字时把前后的按键与 `text` 放进**同一次** `input()`（如 `[...keysFor('echo '), { type: 'text', text: '中文' }, ...keysFor('\n')]`）：
+  foot 只认序号对的 `done`（见下面“真实的程序”），分开、紧挨着调用时它偶尔丢掉这段字。本机 Node 里量过：先按键或先组字、隔 0–60 ms 再
+  `text`，七种间隔各 20 次，280 次里丢了 5 次（2 ms、20 ms 各一次在按键之后，0 ms 两次、2 ms 一次在组字之后）；同一次调用里的 6 次都没丢。
 
 **页面上**（`src/display/page.ts`）：
 
@@ -578,8 +581,8 @@ WebKit 的 `insertText` 是不经组字放进来的文字（可信）；Firefox�
 | `sdl3-demo`：提交成 SDL 的文本 | 过 | 过 | 过 |
 | foot（程序包 apps-g10，挂字体层）：textarea 在提示符后、随光标每字一格；组字画在光标处；中文进 bash，同一任务的组字也不丢；“中”“文”画成不同的字 | 过 | 过 | 过 |
 
-工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮；数字见 testing.md。第一次跑时 Firefox 的 foot 一步丢过“中文”（上面 foot 一条说的
-原因），改了页面之后同一处过；WebKit 的 `insertText`、Chromium 的 CDP 组字在跨源 frame 里照常。
+工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮。第一次跑（61644d3）时 Firefox 的 foot 一步丢过“中文”（上面 foot
+一条说的原因），改了页面之后同一处过；WebKit 的 `insertText`、Chromium 的 CDP 组字在跨源 frame 里照常。
 
 **要人测**：三家桌面版各用中文拼音、日文、韩文输入法在 foot 与 `sdl3-demo` 里打一段：候选框是否在光标下面、跟着光标走；选词时的 Enter、空格、
 数字键是否只确认、不多送一个键（尤其 Safari）；组字中点一下屏幕、切到别的窗口再回来；表情面板与听写（Windows 的 Win+.、macOS 的 Ctrl+Cmd+空格）；

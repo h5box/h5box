@@ -308,7 +308,9 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 | `wl-client.wasm`（111,722 字节，sha256 `bc0e05c439262841a7e74ea04c17d1be2b1569d3008f1cdb0ec6ffdb911da9e5`；换掉 `apps-g4.tgz` 起的那一份） | 同上表的 `wl-client.wasm`，加 `--text-input`：多链进由 `text-input-unstable-v3.xml` 生成的代码 | 同上表；生成的代码同 foot 这一行 | a29ef89 |
 | `fonts-noto-sans-sc.tar.gz`（7,209,006 字节，sha256 `68bec6393153fdbe87fda26dbf400ce53605dfd5beccd5110c3da46b4807dbe1`；新） | Noto Sans SC 2.004 的常规体 `NotoSansSC-Regular.otf`（noto-cjk Sans2.004 的发布附件 `18_NotoSansSC.zip`，sha256 `4d107c09ada479d3e48b6e78c83835773cbd9214bf6e12cdb7b60f8e068292ec`；字体 `faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9`）与它的 `LICENSE`；h5box 的 `65-noto-sans-sc.conf`；fontconfig 2.18.4 的 fc-cache 做的缓存 | 字体是 SIL OFL 1.1（© 2014-2021 Adobe，字体的 name 表；原样再分发，没有改动）；`65-noto-sans-sc.conf` 是 h5box 的 Apache-2.0 OR MIT | 61644d3 |
 
-- `foot.wasm`、`wl-client.wasm` 的预处理同上表（foot 为 fork 过 Asyncify；wl-client 只加信号检查）。字体文件原样，没有子集化或改动。
+- 产物是在表里的提交之前、从与它们相同的源码编出的：上传到工作站编 foot 与 wl-client 的源码包与 231b0bb 的 `tools/toolchain` 逐文件相同；
+  `foot-data.tar.gz`、`fonts-noto-sans-sc.tar.gz` 在本机用同样的脚本与配置做的。`foot.wasm`、`wl-client.wasm` 的预处理同上表（foot 为 fork 过
+  Asyncify；wl-client 只加信号检查）。字体文件原样，没有子集化或改动。
 - 许可文件：OFL 1.1 的全文在数据包里（`/usr/share/fonts/noto-sans-sc/LICENSE`）；`text-input-unstable-v3.xml` 的声明随 wayland-protocols 的源码
   （同上表，源码附件不放宽松许可组件的源码，清单给地址、版本与 sha256）。OFL 要求字体随软件分发时附上版权声明与许可：数据包里有许可，版权
   声明在字体文件的 name 表里。

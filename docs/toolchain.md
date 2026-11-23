@@ -1069,7 +1069,7 @@ node tools/toolchain/fonts-cjk.mjs out/foot demo/apps [--zip 18_NotoSansSC.zip] 
 
 - 选它而不选别的：同一字形的地区子集里 SC 那份 7.95 MiB，汉字是 GB 18030 的（CJK 统一汉字基本区 20,976 个、扩展 A 6,582 个）外加假名，中文与日文假名都
   画得出；Noto Sans Mono CJK SC 只有全地区的版本（含韩文，发布附件 `13_NotoSansMonoCJKsc.zip` 两个字重 27,750,553 字节）。终端里拉丁字母仍由
-  DejaVu Sans Mono 画，汉字本来就是两格宽，不必等宽版。只带常规体：粗体由 fontconfig 加粗（配置里的 `embolden`），省 8.5 MB。许可 OFL 允许随软件再分发（不能单独卖字体）。
+  DejaVu Sans Mono 画，汉字本来就是两格宽，不必等宽版。只带常规体：粗体由 fontconfig 加粗（配置里的 `embolden`；foot 里 `\e[1m` 的中文截图看得出加粗），省 8.5 MB。许可 OFL 允许随软件再分发（不能单独卖字体）。
 - 配置 `tools/toolchain/fonts/65-noto-sans-sc.conf`：自己的目录 `/usr/share/fonts/noto-sans-sc`（单独列出：foot-data 的 `/usr/share/fonts` 缓存
   按日期 0 不再比较，不会发现新的子目录），三个通用族在先前的之后回落到它，粗体加粗。
 - 同样的输入两次出的数据包与镜像逐字节相同（数据包 sha256 `68bec639…a46b4807dbe1`，镜像的摘要 `b619c84d…6733bde267`）。

@@ -323,7 +323,7 @@ const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildIm
 **CJK 字体层**（浏览器能力第二批，[display.md](display.md)“输入法”）：中日文字要的字体不在默认的镜像里，做成一个按需的层
 `fonts-noto-sans-sc`：Noto Sans SC 2.004 的常规体（`NotoSansSC-Regular.otf`，8,331,336 字节；GB 18030 的汉字与假名，没有韩文）与它的许可
 （SIL OFL 1.1），`/etc/fonts/conf.d/65-noto-sans-sc.conf`（它的目录；`monospace`、`sans-serif`、`serif` 在 DejaVu Sans Mono 之后回落到它；粗体
-由常规加粗），以及 fontconfig 给它的目录做好的缓存（目录日期 0，foot 起动时不读字体目录、不写缓存）。`tools/toolchain/fonts-cjk.mjs` 从
+由常规加粗，foot 的截图核对过），以及 fontconfig 给它的目录做好的缓存（目录日期 0，foot 起动时不读字体目录、不写缓存）。`tools/toolchain/fonts-cjk.mjs` 从
 noto-cjk 的发布包（`18_NotoSansSC.zip`，钉住 sha256，取出的两个文件也逐个核对）做出数据包 `fonts-noto-sans-sc.tar.gz`（7,209,006 字节，放程序包），
 `--image` 再出同样内容的镜像（7,244,782 字节）；同样的输入两次逐字节相同。两种用法：
 
