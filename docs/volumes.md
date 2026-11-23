@@ -66,7 +66,9 @@ interface VolumeStore {
 **存放处怎样到内核**（`shared/volume-store.ts` 的 `serveStore`、`portStore`）：浏览器里内核在 Worker，存放处留在页面：
 `box.mount` 开一个 MessageChannel，页面一端由 `serveStore` 接内核的调用（`list`、`get`、`put`、`delete` 四种请求，各带编号，
 应答是结果或存放处抛的错的 `name` 与 `message`），另一端随挂载调用交给内核，内核一侧是实现 `VolumeStore` 的端口客户端。
-`Blob` 原样结构化克隆（按引用，不转成字节）。页面不信任来的请求：名字要是字符串，数据要是 `Blob`，否则那次调用以 `TypeError`
+`Blob` 原样结构化克隆（按引用，不转成字节）；`get` 给内核的是页面用存放处给的 `Blob` 另做的一个（`new Blob([blob])`，同样按引用），
+内核从不拿存放处自己的那个对象：frame 模式下内核切（`slice()`）嵌入方从 IndexedDB 取出的 `Blob` 时，Chromium 偶尔把 frame 的
+渲染进程当作发了坏消息结束掉（[architecture.md](architecture.md)“浏览器差异”缺口 18）。页面不信任来的请求：名字要是字符串，数据要是 `Blob`，否则那次调用以 `TypeError`
 失败；`get` 给的东西克隆不了时那次调用以 `DataCloneError` 失败，不会挂着。存放处的错到了内核仍是那个名字与消息，状态和
 `sync()` 的错误里写成 `commit failed: QuotaExceededError: …`。frame 模式下端口直接交给 frame 里的内核 Worker（不经 frame 页面），
 存放处仍在嵌入方的页面与源上（IndexedDB 是嵌入方源的）；Web Lock 在内核所在的源（frame 的源）上：几个站点共用一个 frame 源时，
