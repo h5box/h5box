@@ -234,13 +234,14 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 **用时**（“attach 到桌面画出来”：调 `attach()` 到桌面上每个图标的图都解码好之后的那一帧；“双击到窗口”：Playwright 双击 foot 的图标到 `windows()`
 里有它的窗口）：
 
-| 项 | 本机 Chromium 153（4 核） |
-| --- | --- |
-| `attach()` 到桌面画出来（两个启动器）：页面 / frame | 55–68 ms / 57–95 ms（其中列出程序 40–45 / 38–51 ms） |
-| 双击 foot 到它的窗口：页面 / frame | 376–477 ms / 354–405 ms |
-| Node（集成测试，本机）：演示镜像里第一次 `apps()`（7 个程序，含复制 `/etc/skel/Desktop`） | 14.6 ms |
-| Node：`launch('foot.desktop')` 到窗口 | 363 ms |
+| 项 | 本机 Chromium 153（4 核，六轮） | 工作站 Chromium 153（门槛，各道同时跑，两轮） | 工作站 Firefox 155（同上） |
+| --- | --- | --- | --- |
+| `attach()` 到桌面画出来（两个启动器）：页面 / frame | 52–73 / 57–95 ms（其中列出程序 37–48 / 38–51 ms） | 47、73 / 53、63 ms | 51、98 ms / 够不着 frame，没量 |
+| 双击 foot 到它的窗口：页面 / frame | 340–439 / 354–458 ms | 301、372 / 264、581 ms | 308、359 ms / — |
+| Node（集成测试）：演示镜像里第一次 `apps()`（7 个程序，含复制 `/etc/skel/Desktop`） | 14.6、18.8 ms | 6.6、21.2 ms（集成那一道） | |
+| Node：`launch('foot.desktop')` 到窗口 | 363、464 ms | 399、748 ms | |
 
+WebKit 26.6 的记录轮（工作站，八个步骤文件同时跑）：`attach()` 到桌面画出来 299 / 487 ms，双击到 foot 的窗口 1 223 / 1 379 ms（页面 / frame）。
 桌面出现不靠盒里起进程：列出与图标都是内核一侧读文件。双击到窗口的时间几乎都是 foot 自己起动（同 display.md“foot 的用时”）。
 
 **关着时逐像素相同**：同一个嵌入页、同样的两个窗口（先后映射），b249512 的 `dist/` 与这一版的各截一张整页的图，Chromium 153 页面 DPR 1、DPR 2、
@@ -263,7 +264,13 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 - 浏览器 `tests/e2e/steps/99-display-desktop.mjs`（点名 busybox、bash、foot、sdl3-demo 的镜像，跑完即删；程序包里没有 foot 的条目时带原因跳过）：
   关着时不载入 `desktop.js`、没有桌面的东西、面板同以前；页面与 frame 里两个启动器带图标与名字、双击 foot 出窗口与带图标的任务栏按钮、出窗口之前有
   “正在启动”、窗口框的按钮是中文；启动器点开、Esc、上下键、Enter 起 `sdl3-demo`；Shift+Tab 回到桌面、方向键、Enter；没出窗口的提示；四种坏选项
-  `EINVAL`；DPR 2 下桌面图标取 96 像素（foot 是 SVG）。Playwright 的 Firefox 不往跨源 frame 送输入，frame 里那几步改用嵌入方的 `launch()`、键盘的部分跳过。
+  `EINVAL`；嵌入方的选项（启动器只列 `apps` 里的、照它的次序，`strings` 换字，`--h5box-taskbar-height: 48px` 量成面板，最大化的窗口让出它）；
+  DPR 2 下桌面图标取 96 像素（foot 是 SVG）。Playwright 的 Firefox 对跨源 frame 既不能执行也不送输入：那里核对页面截图里的壁纸、第一个启动器的图、
+  任务栏，与 `apps()`、`launch()` 出的窗口带 `app`，其余带原因跳过。
+- 工作站的门槛（按改动，程序包 apps-dk1）：bd5ccc3 一轮全过：类型检查、单元 407、集成 1186（跳过 2）、Chromium 452、Firefox 423（跳过 18）、
+  无程序包的 Chromium 3（这一步带原因跳过）。之前的 b67bd26 一轮只有 Firefox 的 frame 一步败（够不着 frame 的文档），改成看像素之后过。
+  WebKit 26.6 只跑显示的 15 个步骤文件的记录轮（bd5ccc3，15 个分片 8 个同时跑）：69 过、0 败、41 跳过（都是已有的原因：Worker 没有 WebGL 2 与
+  WebGPU、无头的窗口没有焦点锁不住指针）；这一步四步都过（页面与 frame 的 DOM、键盘、DPR 2 都核对了）。
 
 ## 分步与以后
 
