@@ -156,7 +156,7 @@ export type FromPage =
    * The browser refused what a program wanted of it (its error, once each): the display's log says so; `blocked`: the
    * document may never have it (a frame's sandbox or permissions policy, or not top-level), it is not asked for again.
    */
-  | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock'; why: string; blocked: boolean };
+  | { type: 'refused'; what: 'pointer-lock' | 'fullscreen' | 'keyboard-lock' | 'wake-lock'; why: string; blocked: boolean };
 
 export type ToPainter =
   /**

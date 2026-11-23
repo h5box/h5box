@@ -384,7 +384,7 @@ describe('display: clients', () => {
     assert.equal(host.path, '/run/user/0/wayland-0');
     const c = await connect(host);
     const ids = await c.setup();
-    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1', 'zwp_text_input_manager_v3']);
+    assert.deepEqual([...c.globals.keys()], ['wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'zxdg_decoration_manager_v1', 'wl_data_device_manager', 'wl_subcompositor', 'wp_cursor_shape_manager_v1', 'wp_viewporter', 'wp_fractional_scale_manager_v1', 'zwp_relative_pointer_manager_v1', 'zwp_pointer_constraints_v1', 'zwp_text_input_manager_v3', 'zwp_idle_inhibit_manager_v1']);
     const bound = c.events().map((e) => `${e.iface}.${e.name}`);
     assert.deepEqual(bound, ['wl_shm.format', 'wl_shm.format', 'wl_seat.capabilities', 'wl_seat.name', 'wl_output.geometry', 'wl_output.mode', 'wl_output.scale', 'wl_output.done']);
     const w = await c.window(host, ids, 10, 6, solid(10, 6, [0, 0, 255, 255]));
@@ -2917,5 +2917,89 @@ describe('display: PNG', () => {
     const view = new DataView(png.buffer);
     assert.equal(view.getUint32(8 + 8 + 13), crc32(png.subarray(12, 12 + 4 + 13)));
     assert.deepEqual(decodePng(png).rgba, rgba);
+  });
+});
+
+describe('display: idle inhibitors (zwp_idle_inhibit_manager_v1)', () => {
+  it('marks the window whose surface (or sub-surface) has an inhibitor, while it is shown; the watcher and the page hear of it', async () => {
+    const { host, display } = start({ width: 64, height: 48 });
+    assert.ok(GLOBALS.some(([name, version]) => name === 'zwp_idle_inhibit_manager_v1' && version === 1));
+    const c = await connect(host);
+    const ids = await c.setup();
+    const idle = bindGlobal(c, ids, 'zwp_idle_inhibit_manager_v1');
+    const sc = bindGlobal(c, ids, 'wl_subcompositor');
+    const w = await c.window(host, ids, 10, 6, solid(10, 6, BLUE));
+    const p = attachPage(display, { width: 64, height: 48, scale: 1 });
+    const seen: (true | undefined)[] = [];
+    display.watch((list) => seen.push(list[0]?.inhibitsIdle));
+    const layouts = () => p.toPage.filter((m): m is Extract<ToPage, { type: 'layout' }> => m.type === 'layout');
+    try {
+      assert.equal('inhibitsIdle' in display.windowList()[0], false, 'none: the field is left out');
+      const inhibitor = c.id('zwp_idle_inhibitor_v1');
+      c.request(idle, 'create_inhibitor', [inhibitor, w.surface]);
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, true);
+      await until(() => layouts().at(-1)?.windows[0].info.inhibitsIdle === true, 'the page hears of it');
+      // Minimized: not shown, not honoured; shown again: honoured again.
+      display.update(1, { state: 'minimized' });
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, undefined);
+      display.update(1, { focused: true });
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, true);
+      c.request(inhibitor, 'destroy');
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, undefined);
+      // On a sub-surface of the window: the window's; the sub-surface gone, no more.
+      const child = surfaceWith(c, host, ids, 4, 2, RED);
+      const sub = c.id('wl_subsurface');
+      c.request(sc, 'get_subsurface', [sub, child.surface, w.surface]);
+      c.request(child.surface, 'commit');
+      const second = c.id('zwp_idle_inhibitor_v1');
+      c.request(idle, 'create_inhibitor', [second, child.surface]);
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, undefined, 'not before its parent commits it');
+      c.request(w.surface, 'commit');
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, true);
+      c.request(sub, 'destroy');
+      c.request(w.surface, 'commit');
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, undefined);
+      // On a surface of no window: none; the client gone, its inhibitors with it.
+      const lone = c.id('wl_surface');
+      c.request(ids.compositor, 'create_surface', [lone]);
+      c.request(idle, 'create_inhibitor', [c.id('zwp_idle_inhibitor_v1'), lone]);
+      c.request(idle, 'create_inhibitor', [c.id('zwp_idle_inhibitor_v1'), w.surface]);
+      await tick();
+      assert.equal(display.windowList()[0].inhibitsIdle, true);
+      c.conn.close();
+      await tick();
+      assert.deepEqual(display.windowList(), []);
+      assert.deepEqual(seen, [true, undefined, true, undefined, true, undefined, true, undefined]);
+    } finally {
+      display.watch(null);
+      p.close();
+      display.detach();
+    }
+  });
+
+  it("logs the page's refusals of the wake lock, saying how to have it", async () => {
+    const { display, logs } = start({ width: 64, height: 48 });
+    const p = attachPage(display, { width: 64, height: 48, scale: 1 });
+    try {
+      p.fromPage({ type: 'refused', what: 'wake-lock', why: "NotAllowedError: Access to Screen Wake Lock features is disallowed by permissions policy", blocked: true });
+      p.fromPage({ type: 'refused', what: 'wake-lock', why: 'NotAllowedError: Wake Lock permission request denied', blocked: false });
+      p.fromPage({ type: 'refused', what: 'wake-lock', why: 'NotSupportedError: this browser has no navigator.wakeLock', blocked: true });
+      await until(() => logs.length === 3, 'three lines');
+      assert.deepEqual(logs, [
+        "display: the browser did not keep the screen on for a program that asked (NotAllowedError: Access to Screen Wake Lock features is disallowed by permissions policy): a box in a frame needs boot({ frame: { url, allow: ['screen-wake-lock'] } })",
+        'display: the browser did not keep the screen on for a program that asked (NotAllowedError: Wake Lock permission request denied): asked again when the page is shown again, or a program asks again',
+        'display: the browser did not keep the screen on for a program that asked (NotSupportedError: this browser has no navigator.wakeLock): this browser cannot keep the screen on',
+      ]);
+    } finally {
+      p.close();
+      display.detach();
+    }
   });
 });

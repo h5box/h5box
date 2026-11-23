@@ -41,6 +41,11 @@
 //     Copyright © 2014      Jonas Ådahl
 //     Copyright © 2015      Red Hat Inc.
 //
+//   idle-inhibit-unstable-v1.xml of wayland-protocols 1.45 (zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1),
+//   whose notice follows:
+//
+//     Copyright © 2015 Samsung Electronics Co., Ltd
+//
 //   (h5box_gpu_v1 and h5box_gpu_surface_v1 are h5box's own: tools/toolchain/gles/h5box-gpu-v1.xml.)
 //
 //   text-input-unstable-v3.xml of wayland-protocols 1.45 (zwp_text_input_*v3), whose notice follows, with its own
@@ -64,7 +69,7 @@
 //     ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 //     PERFORMANCE OF THIS SOFTWARE.
 //
-//   The other eight carry the same permission:
+//   The other nine carry the same permission:
 //
 //     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 //     associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -326,6 +331,11 @@ h5box_gpu_v1 1
 h5box_gpu_surface_v1 1
 > destroy
 > create_buffer n:wl_buffer i i
+zwp_idle_inhibit_manager_v1 1
+> destroy
+> create_inhibitor n:zwp_idle_inhibitor_v1 o:wl_surface
+zwp_idle_inhibitor_v1 1
+> destroy
 `;
 
 /** The globals the display offers, by interface and version (what wl_registry announces). */
@@ -346,6 +356,7 @@ export const GLOBALS: [string, number][] = [
   ['zwp_relative_pointer_manager_v1', 1],
   ['zwp_pointer_constraints_v1', 1],
   ['zwp_text_input_manager_v3', 1],
+  ['zwp_idle_inhibit_manager_v1', 1],
 ];
 
 /** wp_cursor_shape_device_v1's shapes (1 to 34 at version 1) are CSS's cursors, by name: the shape's value is its place here. */

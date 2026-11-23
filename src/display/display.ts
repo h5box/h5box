@@ -82,6 +82,11 @@ export interface WindowInfo {
   decorated: boolean;
   /** Its client lets its size change (its minimum and maximum size are not the same). */
   resizable: boolean;
+  /**
+   * Its program asks for the screen to stay on (zwp_idle_inhibitor_v1 on a surface of the window shown: not minimized);
+   * left out otherwise. On a page, the page keeps the screen on meanwhile (Screen Wake Lock).
+   */
+  inhibitsIdle?: true;
 }
 
 export type WindowState = 'normal' | 'maximized' | 'fullscreen' | 'minimized';
@@ -639,6 +644,8 @@ export class Display implements ClientHost {
   private readonly clipboard: Clipboard;
   /** zwp_text_input_v3: what input methods compose and commit, for the client with the keyboard. */
   private readonly textInputs = new TextInputs(() => this.refresh());
+  /** zwp_idle_inhibitor_v1 objects, counted by the surface each is on (WindowInfo.inhibitsIdle). */
+  private readonly inhibitors = new Map<Surface, number>();
 
   constructor(host: DisplayHost, options: DisplayOptions = {}, log: (message: string) => void = () => {}) {
     this.host = host;
@@ -847,6 +854,22 @@ export class Display implements ClientHost {
         res.impl = { destroy: () => res.destroy(), lock_pointer: constrain(true), confine_pointer: constrain(false) };
         break;
       }
+      case 'zwp_idle_inhibit_manager_v1':
+        res.impl = {
+          destroy: () => res.destroy(),
+          create_inhibitor: (i: Resource, surface: Resource) => {
+            const s = this.surfaces.get(surface)!;
+            const count = (n: number): void => void (n ? this.inhibitors.set(s, n) : this.inhibitors.delete(s));
+            count((this.inhibitors.get(s) ?? 0) + 1);
+            i.impl.destroy = () => i.destroy();
+            i.onDestroy = () => {
+              count(this.inhibitors.get(s)! - 1);
+              this.refresh();
+            };
+            this.refresh();
+          },
+        };
+        break;
     }
   }
 
@@ -2299,6 +2322,13 @@ export class Display implements ClientHost {
         if (this.pageLock && !this.locked) screen.page.postMessage({ type: 'lock', on: (screen.lockWanted = false) });
       } else if (m.type === 'fullscreen') {
         for (const w of this.windows) if (w.top.ownFullscreen) this.fullscreen(w.top, false);
+      } else if (m.type === 'refused' && m.what === 'wake-lock') {
+        const how = !m.blocked
+          ? 'asked again when the page is shown again, or a program asks again'
+          : String(m.why).startsWith('NotSupportedError')
+            ? 'this browser cannot keep the screen on'
+            : "a box in a frame needs boot({ frame: { url, allow: ['screen-wake-lock'] } })";
+        this.log_(`display: the browser did not keep the screen on for a program that asked (${String(m.why)}): ${how}`);
       } else if (m.type === 'refused') {
         const lock = m.what === 'keyboard-lock';
         const how = lock
@@ -2494,6 +2524,7 @@ export class Display implements ClientHost {
         state: t.minimized ? 'minimized' : t.applied.fullscreen ? 'fullscreen' : t.applied.maximized ? 'maximized' : 'normal',
         decorated: this.decorated(t),
         resizable: this.resizable(t),
+        ...(this.inhibitors.size > 0 && !t.minimized && this.layers(w).some((p) => this.inhibitors.has(p.s)) && { inhibitsIdle: true as const }),
       };
     });
   }

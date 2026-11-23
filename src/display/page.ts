@@ -13,6 +13,7 @@ import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
 import { SCALE_STEPS, scaleOf, span, toPixels, type FromPage, type ScreenCursor, type ScreenField, type ScreenInit, type ScreenWindow, type ShellMetrics, type ToPage, type ToPainterFromPage } from './screen.ts';
 import type { Shell, WindowOps } from './shell.ts';
+import { ScreenWake } from './wake.ts';
 
 export interface ScreenOptions {
   /** Pixels per CSS pixel, 1 to 4 in 120ths: devicePixelRatio (in 120ths) by default, and following it. */
@@ -157,6 +158,8 @@ class PageScreen implements Screen {
    * cursor, and of a composition under way the part of the textarea's text before and after it (`base`, `tail`).
    */
   private ime: { ta: HTMLTextAreaElement; composing: boolean; base: number; tail: number } | null = null;
+  /** The screen kept on while a window's program asks (WindowInfo.inhibitsIdle). */
+  private readonly wake = new ScreenWake(document, (err, blocked) => this.refuse('wake-lock', err, blocked));
   private readonly off: (() => void)[] = [];
   private gone = false;
 
@@ -301,7 +304,10 @@ class PageScreen implements Screen {
     };
     onRatio();
     this.off.push(() => ratio?.removeEventListener('change', onRatio));
-    const onVisibility = (): void => this.send({ type: 'visible', visible: !document.hidden });
+    const onVisibility = (): void => {
+      this.send({ type: 'visible', visible: !document.hidden });
+      if (!document.hidden) this.wake.shown();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     this.off.push(() => document.removeEventListener('visibilitychange', onVisibility));
 
@@ -542,9 +548,9 @@ class PageScreen implements Screen {
   }
 
   /** What the browser refused, to the display's log (once for each error); `blocked`: this document may never have it. */
-  private refuse(what: Want | 'keyboard-lock', err: unknown, blocked: boolean): void {
+  private refuse(what: Want | 'keyboard-lock' | 'wake-lock', err: unknown, blocked: boolean): void {
     const { name, message } = (err ?? {}) as Error;
-    if (blocked && what !== 'keyboard-lock') this.blocked.add(what);
+    if (blocked && (what === 'pointer-lock' || what === 'fullscreen')) this.blocked.add(what);
     if (this.told.has(`${what} ${name}`)) return;
     this.told.add(`${what} ${name}`);
     this.send({ type: 'refused', what, why: `${name}: ${message}`, blocked });
@@ -723,7 +729,8 @@ class PageScreen implements Screen {
     }
     for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
     this.shell?.layout(windows);
-    const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
+    this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
+    const timings =((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
   }
 
@@ -771,6 +778,7 @@ class PageScreen implements Screen {
 
   remove(): void {
     this.gone = true;
+    this.wake.want(false);
     if (this.locked) this.root.ownerDocument.exitPointerLock();
     if (this.fullscreen) this.leaveFullscreen();
     for (const off of this.off.splice(0)) off();
