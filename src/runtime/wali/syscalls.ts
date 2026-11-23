@@ -31,9 +31,15 @@ type Rusage = {
   maxrss: number;
 };
 
+/**
+ * What the syscall layer uses of the thread's syscall client: not the channel under it, which a caller may not have
+ * (the Node.js runtime's native library: nodejs/bindings/native.ts).
+ */
+export type WaliSys = Pick<SyscallClient, 'call' | 'realtime' | 'signalPending' | 'sleep' | 'enterWait' | 'leaveWait'>;
+
 export interface WaliHost {
   readonly mem: Mem;
-  readonly sys: SyscallClient;
+  readonly sys: WaliSys;
   readonly pid: number;
   readonly tid: number;
   readonly argv: string[];

@@ -20,7 +20,6 @@
 // "env" are callbacks into a binding (nghttp2's h2cb_*, SQLite's sqcb_*),
 // which the binding registers with setCallbacks().
 
-import type { SyscallClient } from '../../shared/channel.ts';
 import { K } from '../../shared/kcalls.ts';
 import { Mem } from '../../runtime/mem.ts';
 import { createWaliSyscalls, type WaliImpl } from '../../runtime/wali/syscalls.ts';
@@ -123,7 +122,8 @@ function kernelCalls(rt: Runtime, mem: () => WebAssembly.Memory): Record<string,
       view = new Mem(mem());
       impl = createWaliSyscalls({
         mem: view,
-        sys: { call: sys.call.bind(sys), realtime: sys.realtime, signalPending: () => sys.signalPending() } as unknown as SyscallClient,
+        // The file calls of SQLite's VFS (KERNEL_CALLS) neither sleep nor wait in the process.
+        sys: { call: sys.call.bind(sys), realtime: sys.realtime, signalPending: () => sys.signalPending(), sleep: no, enterWait: no, leaveWait: no },
         pid: rt.ctx.pid,
         tid: rt.ctx.tid,
         argv: [],
