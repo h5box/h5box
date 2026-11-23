@@ -890,7 +890,7 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 | 部件 | 版本 | 许可 | 来源 |
 | --- | --- | --- | --- |
 | Wayland（libwayland-client、-cursor、-egl，另有不用的 -server；wayland-scanner 编给构建机） | 1.24.0 | MIT | gitlab.freedesktop.org 的发布包，sha256 `82892487…1a5d0536` |
-| wayland-protocols（只取 `xdg-shell.xml`，给 wl-client 生成代码） | 1.45 | MIT | 同上，sha256 `4d2b2a9e…7cd41ef0`（与合成器手写接口表依据的是同一版） |
+| wayland-protocols（只取 `xdg-shell.xml` 与 `text-input-unstable-v3.xml`，给 wl-client 生成代码） | 1.45 | MIT（`text-input-unstable-v3.xml` 是它自己的 HPND-sell-variant 式声明） | 同上，sha256 `4d2b2a9e…7cd41ef0`（与合成器手写接口表依据的是同一版） |
 | libxkbcommon（不带 X11、注册表、工具） | 1.13.2 | MIT AND MIT-open-group AND HPND AND HPND-sell-variant AND DEC 的许可（`LICENSE` 的软件部分） | GitHub 的 tag 源码包（1.8 起不再有 xkbcommon.org 的发布包），sha256 `acc4d5f7…73385528` |
 | SDL3（Wayland 视频驱动、软件渲染器，别的子系统都关） | 3.4.20 | Zlib | GitHub 的发布包，sha256 `f3bb06f5…3ef8581f` |
 | Meson（构建工具，不进产物） | 1.12.1 | Apache-2.0 | GitHub 的发布包，sha256 `ab0a6ca0…07dba743`；libxkbcommon 1.13 要 Meson ≥ 1.4，镜像里的是 1.3.2 |
@@ -937,6 +937,11 @@ for p in wl-client sdl3-demo; do node tools/prepare-wasm.mjs out/wayland/$p.wasm
 一期收尾给 `sdl3-demo` 加了菜单、工具提示与 `--hidpi`（[display.md](display.md)“真实的客户端”），在镜像 `h5box-toolchain:g5` 上用同一个
 脚本重编（库没变）：链接产物 1,519,687 字节（sha256 `01de2474…a5271a`），预处理后 1,854,547（gzip 549,374，sha256 `ab880a89…13e48`；
 Asyncify 与 2,778 个循环的信号检查，本机 38 秒），进 `apps-g6.tgz`。`wl-client.wasm` 没改，程序包里仍是 `apps-g4.tgz` 的那一份。
+
+浏览器能力第二批给 `wl-client` 加了 `--text-input`（[display.md](display.md)“输入法”）：脚本多生成 `text-input-unstable-v3.xml` 的客户端代码、
+链进 wl-client（SDL3 的部分不变）。在 `h5box-toolchain:g5` 上重编：链接产物 120,709 字节，预处理后 111,722（gzip 45,344，sha256
+`bc0e05c439262841a7e74ea04c17d1be2b1569d3008f1cdb0ec6ffdb911da9e5`；256 个循环的信号检查），进 `apps-g10.tgz`；同一次编出的 `sdl3-demo.wasm`
+与 apps-g6 的链接产物逐字节相同（`01de2474…a5271a`），没换。
 
 ### 声音（OSS）
 
@@ -1004,7 +1009,7 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
 **怎样编的**：
 
 - foot、fcft、tllist、wayland-protocols 用 foot 自己的 Meson 构建，后三个作子项目（它们的目录放进 `subprojects/`，`--force-fallback-for`，
-  `--wrap-mode=nodownload`，不联网）。foot 关掉输入法（盒里没有 `text-input-v3`）、主题、文档、测试、utmp；fcft 关掉 SVG 字形与 HarfBuzz 的
+  `--wrap-mode=nodownload`，不联网）。foot 打开输入法（`-Dime=true`，浏览器能力第二批起；之前盒里没有 `text-input-v3`，关着），关掉主题、文档、测试、utmp；fcft 关掉 SVG 字形与 HarfBuzz 的
   塑形。别的库照常用 Meson（pixman、FreeType、fontconfig）或 CMake（Expat、utf8proc）编成静态库。pixman 不带任何 CPU 的 SIMD，FreeType 不带
   zlib、bzip2、libpng、Brotli、HarfBuzz（读不了 gzip 压缩的、彩色位图的、WOFF2 的字体，这里用不着），fontconfig 不带 iconv 与 NLS、用 Expat 读配置。
 - **构建类型**：Meson 只给 `-Doptimization=2 -Ddebug=false` 时构建类型仍是默认的 `debug`，foot 据此定义 `_DEBUG`：每次启动跑它自己的单元
@@ -1028,11 +1033,16 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
 | `foot.wasm` | 2,603,962 | 3,377,916 | 1,132,361 |
 | `fc-cache.wasm`（只给 foot-data.mjs 做缓存，不进程序包） | 1,216,492 | — | — |
 
+打开输入法（浏览器能力第二批，`apps-g10.tgz`）：`foot.wasm` 链接产物 2,611,737 字节、预处理后 3,390,241（gzip 1,135,581，sha256
+`174398190c1f1568c2ca50962366e62a38ce2ab14f417d9b8fbf8792fa5d0a85`），比关着时大 7,775、12,325；预处理 Asyncify 与 5,139 个循环的信号检查，
+本机 76 秒；`fc-cache.wasm` 与之前逐字节相同；Meson 的摘要里 `IME: YES`。
+
 静态库：`libpixman-1.a` 519,916，`libfreetype.a` 876,180（含 sjlj.o），`libexpat.a` 198,908，`libfontconfig.a` 527,132（`FOOT_SHAPING=1` 时另有
 `libharfbuzz.a` 3,144,204、`libutf8proc.a` 355,474）。预处理：Asyncify（因为 fork）与 5,118 个循环的信号检查，本机 4 核 82 秒。16 个线程编完
 `build-wayland.sh` 与 `build-foot.sh` 共 43–44 秒（下载的包已在时；`FOOT_SHAPING=1` 时 foot 那段 51–54 秒）。
 
-**foot-data.tar.gz**（`foot-data.mjs`，410,083 字节，解开 692,866 字节，sha256 `8e275f22…44f58b75`）：
+**foot-data.tar.gz**（`foot-data.mjs`，410,083 字节，解开 692,866 字节，sha256 `8e275f22…44f58b75`；apps-g10 起 410,229 字节、解开 693,122，
+sha256 `03d4e9d4…1ee74fe7d`，只有 `fonts.conf` 变了：最后读 `/etc/fonts/conf.d`，给字体层用，两份缓存逐字节相同）：
 
 - 字体：DejaVu Sans Mono 2.35 的常规与粗体（340,240、331,536 字节）与它的 `LICENSE`，取自程序包里 matplotlib 3.11.2 的 wheel（`mpl-data/fonts/ttf/`），
   与 DejaVu 2.35 的发布包 `dejavu-fonts-ttf-2.35.tar.bz2`（sha256 `f6d79655…6c194d88`）里的逐字节相同，脚本按 sha256 核对。斜体不带（两个斜体
@@ -1040,8 +1050,29 @@ pkg-config 只在那里找（同 build-wayland.sh 的做法）。全部静态，
 - `fonts.conf`、`foot.ini`：`tools/toolchain/foot/` 里的两份，说明在 [display.md](display.md)“foot”。
 - terminfo：foot 的 `foot`、`foot-direct`（构建时用镜像里 ncurses 6.4 的 `tic -x` 编的）。
 - 字体缓存：`/usr/share/fonts` 与 `/usr/share/fonts/dejavu` 各一个（`<md5>-le32d8.cache-12`），`foot-data.mjs` 在 Node 的盒里用 fontconfig 自己的
-  fc-cache 对这些文件（目录日期为 0，同默认的镜像）做的；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
+  fc-cache 对这些文件（目录日期为 0，同默认的镜像）做的（`font-caches.mjs`，字体层也用它）；fontconfig 还写三个指向它的旧版本名的符号链接，盒里没有旧版本的读者，不带。
 - 同样的输入，两次做出的包逐字节相同（成员按名字排、属主 0、日期 0）。
+
+## CJK 字体层
+
+```sh
+node tools/toolchain/fonts-cjk.mjs out/foot demo/apps [--zip 18_NotoSansSC.zip] [--image fonts-noto-sans-sc.h5img]   # 本机 Node，约 5 秒（zip 已在时）
+```
+
+中日文字的字体，按需的一层（[images.md](images.md)“字体”）：`demo/apps/fonts-noto-sans-sc.tar.gz`（数据包，`mkrootfs --programs` 点名才并进镜像），
+`--image` 再出同样内容的 `.h5img` 给 `box.mountImage()`。要 `build-foot.sh` 的输出目录（它的 `fc-cache.wasm` 在 Node 的盒里给字体目录做缓存，
+`font-caches.mjs`）；发布包不给时下载到那个目录。不进工具链镜像，没有要编的东西。
+
+| 部件 | 版本 | 许可 | 来源（sha256） |
+| --- | --- | --- | --- |
+| Noto Sans SC 的常规体 `NotoSansSC-Regular.otf`（地区子集的 OTF：GB 18030 的汉字、假名、全角形，没有韩文） | 2.004（noto-cjk 的 Sans2.004，2022-01-27 发布） | SIL OFL 1.1（发布包里的 `LICENSE`，字体的 name 表：© 2014-2021 Adobe） | github.com/notofonts/noto-cjk 的发布附件 `18_NotoSansSC.zip`，`4d107c09…e068292ec`（50,077,940 字节，七种字重）；取出的 `NotoSansSC-Regular.otf` `faa6c9df…706d5ea9`（8,331,336 字节）、`LICENSE` `6a73f954…53efe2bf2`（4,301） |
+
+- 选它而不选别的：同一字形的地区子集里 SC 那份 7.95 MiB，汉字是 GB 18030 的（CJK 统一汉字基本区 20,976 个、扩展 A 6,582 个）外加假名，中文与日文假名都
+  画得出；Noto Sans Mono CJK SC 只有全地区的版本（含韩文，发布附件 `13_NotoSansMonoCJKsc.zip` 两个字重 27,750,553 字节）。终端里拉丁字母仍由
+  DejaVu Sans Mono 画，汉字本来就是两格宽，不必等宽版。只带常规体：粗体由 fontconfig 加粗（配置里的 `embolden`），省 8.5 MB。许可 OFL 允许随软件再分发（不能单独卖字体）。
+- 配置 `tools/toolchain/fonts/65-noto-sans-sc.conf`：自己的目录 `/usr/share/fonts/noto-sans-sc`（单独列出：foot-data 的 `/usr/share/fonts` 缓存
+  按日期 0 不再比较，不会发现新的子目录），三个通用族在先前的之后回落到它，粗体加粗。
+- 同样的输入两次出的数据包与镜像逐字节相同（数据包 sha256 `68bec639…a46b4807dbe1`，镜像的摘要 `b619c84d…6733bde267`）。
 
 ## LVGL：小部件演示
 

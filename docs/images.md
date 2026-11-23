@@ -320,6 +320,30 @@ const r = writeImage('box.h5img', { entries, mtime }); // 只要字节：buildIm
   放 `/usr/lib/node_modules` 就只能 `require`，并且跑 node 的环境要带 `NODE_PATH`（`box.exec` 的 `env`，或登录 shell 读的
   `/etc/profile.d/*.sh`，它也可以用 `--extra` 放进去）。
 
+**CJK 字体层**（浏览器能力第二批，[display.md](display.md)“输入法”）：中日文字要的字体不在默认的镜像里，做成一个按需的层
+`fonts-noto-sans-sc`：Noto Sans SC 2.004 的常规体（`NotoSansSC-Regular.otf`，8,331,336 字节；GB 18030 的汉字与假名，没有韩文）与它的许可
+（SIL OFL 1.1），`/etc/fonts/conf.d/65-noto-sans-sc.conf`（它的目录；`monospace`、`sans-serif`、`serif` 在 DejaVu Sans Mono 之后回落到它；粗体
+由常规加粗），以及 fontconfig 给它的目录做好的缓存（目录日期 0，foot 起动时不读字体目录、不写缓存）。`tools/toolchain/fonts-cjk.mjs` 从
+noto-cjk 的发布包（`18_NotoSansSC.zip`，钉住 sha256，取出的两个文件也逐个核对）做出数据包 `fonts-noto-sans-sc.tar.gz`（7,209,006 字节，放程序包），
+`--image` 再出同样内容的镜像（7,244,782 字节）；同样的输入两次逐字节相同。两种用法：
+
+```sh
+node tools/mkrootfs.mjs box.h5img --apps h5box-apps --programs busybox,bash,foot,fonts-noto-sans-sc   # 打镜像时并进去（点名才带）
+mkdir layer && tar -xzf h5box-apps/fonts-noto-sans-sc.tar.gz -C layer && node tools/mkimage.mjs fonts.h5img layer --mtime 0
+```
+
+```js
+await box.mountImage('https://example.com/fonts.h5img', { sha256: '<mkimage 打印的摘要>' });   // 已起的 box 上挂；之后起的 foot 就有中文
+```
+
+- 挂上只读头与索引（Chromium 本机 6–10 ms）；字体在第一次要画中文时整份读入（一个请求，约 6.9 MB），之前不下载。数字见 display.md“数字”。
+- 要 apps-g10 起的 `foot-data.tar.gz`（它的 `fonts.conf` 读 `conf.d`）；更早的 foot 数据包不读这份配置，foot 找不到这个字体。
+- 层的目录日期要是 0（上面的 `--mtime 0`，或镜像的 `SOURCE_DATE_EPOCH` 不设）：fontconfig 认日期为 0 的缓存不比较；日期不是 0 时它照
+  foot-data 的说明重读那个目录、往 `/var/cache/fontconfig` 写缓存（没量）。
+- matplotlib：打镜像时并进去的（`--programs …,fonts-noto-sans-sc --wheels matplotlib`），`mkrootfs` 做的字体缓存里就有它（下面的“字体”）：
+  `rcParams['font.family'] = ['Noto Sans SC', 'DejaVu Sans']` 画中文标题不警告、画出的是字（Node 里的盒，看过 PNG；只用 DejaVu Sans 时四个
+  “Glyph … missing” 的警告、画成方框）。运行中挂上的不在镜像的缓存里，用前 `fontManager.addfont('/usr/share/fonts/noto-sans-sc/NotoSansSC-Regular.otf')`（这条没验证）。
+
 **字体**：`--extra fonts:/usr/share/fonts/truetype/<名字>`（Debian 的布局）。镜像里没有 fontconfig（没有 `fc-list`、`fc-cache`），
 用字体的程序按路径读，例如把路径或读出的字节交给生成文档的库。matplotlib 只自带 DejaVu、STIX 等西文字体，中日韩的字画成方框并警告
 `Glyph … missing from font(s) DejaVu Sans`。它的字体缓存记着 `/usr/share/fonts/` 及其子目录、`~/.fonts`、`~/.local/share/fonts` 里的字体；

@@ -50,7 +50,7 @@
 | 一 显示底座 + Wayland 最小集（只有 `wl_shm`） | 页面里出窗口：foot 终端、SDL3 软件渲染的小游戏、LVGL 示例；能拖动、缩放、键鼠、文本剪贴板；`box.display` 给 agent 截图、列窗口、注入输入 | 4–6 | 内核要补 `memfd_create`、宿主一侧的 AF_UNIX 端点、按映射读客户进程的内存；工具包对 D-Bus、udev 的依赖；xkb 键盘布局 |
 | 二 GLES → WebGL | GPU Worker 与命令环；EGL（Wayland、surfaceless、pbuffer）；SDL3 的 GL 渲染器、raylib、Dear ImGui、glmark2-es2-wayland 在窗口里跑 | 5–8 | WebGL 与 GLES 的差（第 3 节）；WebKit 的上传入口不收共享内存（多一次拷贝）；每个 Worker 4 个上下文 |
 | 三 webgpu.h → WebGPU | 同一 GPU Worker 加 WebGPU；Dawn 的 C++ 示例、wgpu（自定义后端）的 Rust 示例、ImGui 的 WebGPU 后端 | 4–6 | Linux 上浏览器支持有限（Chrome 只对部分 GPU 默认开，Firefox Linux 仍在 Nightly）；webgpu.h 的扩展部分不稳定 |
-| 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`，浏览器一侧见 [browser-capabilities.md](browser-capabilities.md) 的 D）、分数缩放、CJK 字体层、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
+| 四 兼容与打磨（按需挑） | 输入法（`text-input-v3`，浏览器一侧见 [browser-capabilities.md](browser-capabilities.md) 的 D；已做，2026-11-23，[display.md](display.md)“输入法”）、分数缩放、CJK 字体层（已做，同日，[images.md](images.md)“字体”）、Xwayland、给 agent 的界面树、GTK4/Qt6 大程序 | 每项 1–4 | 各项独立，可延后 |
 
 **Firefox、WebKit 实测之后（2026-11-22，2.3）**，与上面的推荐有冲突的两处：
 
@@ -75,7 +75,8 @@
 3. box 带一个默认外壳，可换，按需载入。
 4. frame 模式下屏幕放在 frame 的文档里（让 frame 的 iframe 本身可见），不走每帧把 ImageBitmap 送回嵌入页。
 5. 体积：文档只推荐轻量工具包（SDL、raylib、Dear ImGui、LVGL、foot）；GTK/Qt 能跑，但不作目标。
-6. 字体：CJK 做成按需的镜像层（单区域的 Noto Sans SC 7.9 MiB），默认不带。
+6. 字体：CJK 做成按需的镜像层（单区域的 Noto Sans SC 7.9 MiB），默认不带。已做（2026-11-23）：程序包里的 `fonts-noto-sans-sc.tar.gz`，
+   打镜像时点名并进去，或做成镜像用 `box.mountImage()` 挂上（[images.md](images.md)“字体”）。
 7. 三期的 WebGPU 接受“只在部分平台可用”；JSPI 留作以后可选的直调快路，不作必需。
 
 **一期的分步**：

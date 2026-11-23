@@ -1,7 +1,8 @@
 # 浏览器的轻量能力：核实与取舍
 
 > 状态：调研（2026-11-22）；第一批已做（2026-11-23）：G 的指针锁与全屏、F 的全屏键盘锁、B 的 `box.persistStorage()`、frame 的
-> `FrameOptions.allow`（见各节与 [display.md](display.md)“指针锁、全屏与键盘锁”）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
+> `FrameOptions.allow`（见各节与 [display.md](display.md)“指针锁、全屏与键盘锁”）；第二批已做（2026-11-23）：D 的输入法与按需的 CJK 字体层
+> （[display.md](display.md)“输入法”、[images.md](images.md)“字体”）。外部调研报告（2026-11-22，A–L 十二项加开放题 M）看不到本仓库、也没在真浏览器上跑过；
 > 这里是逐条对照代码、一手来源与实测之后的结论。“核实”指看过来源或跑出了数，“推断”指没验证的判断，“未核实”指查不到或测不了。
 > 版本基准：当前稳定版 Chrome 158、Firefox 160、Safari 27.2（MDN browser-compat-data 8.1.10，2026-11-19；下称 BCD）。
 > 实测用的是 Playwright 1.63 带的 Chromium 153（无头时是 headless shell，不是完整浏览器）、Firefox 155、Linux 的 WebKit 26.6，
@@ -18,7 +19,7 @@
 | A 编译缓存 | 观望 | Chromium 编译阶段只占 42–62 ms；这里的无头环境连普通 fetch 也写不出代码缓存，命中后的耗时没量到；每个程序多占 19.8 MiB | C 据外部报告有，无头里没复现；F、WebKit 的 Cache Storage 路径实测无 | 无 | `kernel/loader.ts` 的 `compileImage` | 1–2 KB（推断） |
 | B 存储授权 | 已做：`box.persistStorage()` | OPFS 挂载的 `statfs` 早已用 `estimate()`；`persist()` 在 box 的存储所在的文档里调（frame 模式在 frame 里），卷的由嵌入方在自己页面上调 | `persist`/`estimate` 三家 | F 弹窗；C、S 不弹 | `api/link.ts`、`frame/frame.ts` | `h5box.js` +0.8 KB（gzip 0.2） |
 | C 后台标签页 | 已有 | 卷早就 1 秒 / 5 秒落盘，转后台与 `pagehide` 立即落盘 | `freeze`、`wasDiscarded` 只有 C | 无 | — | 0 |
-| D 输入法 | 做（四期） | gui.md 已定隐藏 textarea 路线，三家可用；EditContext 只有 C | EditContext：C121 | 无 | 页面一侧 `display/page.ts`，合成器加 `text-input-v3` | 4–6 KB（推断） |
+| D 输入法 | 已做：`zwp_text_input_v3`、光标处的隐藏 textarea；CJK 字体层按需 | 三家用同一条路；焦点在屏幕内算有键盘（原型核实）；EditContext 只有 C，以后再说 | textarea 与 `composition*` 三家都有；EditContext：C121 | 无（frame 里照常，不要新的 `allow`） | 合成器 `display/textinput.ts`，页面 `display/page.ts`；foot 重编；`tools/toolchain/fonts-cjk.mjs` | 按需的 `display.js` +5.4 KB、`screen.js` +2.2 KB（gzip 1.7、0.9）；字体层 7.2 MB 不进默认镜像 |
 | E 本机字体 | 不做 | 只有桌面 Chromium，要弹窗，指纹面大 | C103 | `allow="local-fonts"` | — | — |
 | F 键盘 | 全屏键盘锁已做（随 G）；布局识别观望 | `requestFullscreen({ keyboardLock })` F151、S26.4 有，C 用 `keyboard.lock()`；`getLayoutMap` 只有 C | 见正文 | `keyboard.lock()` 只在顶层 | `display/page.ts` | 含在 G 里 |
 | G 指针锁、全屏、手柄 | 指针锁与全屏已做；手柄后做 | 三家桌面都有；frame 由嵌入方用 `allow` 开 | 指针锁三家；全屏 C71 F64 S16.4 | frame：`allow: ['pointer-lock', 'fullscreen']` | 合成器两个协议、`display/page.ts`、`api/frame.ts` | 按需的 `display.js` +4.4 KB、`screen.js` +3.0 KB（gzip 1.2、0.9） |
@@ -39,7 +40,7 @@
 1. （已定，11-23）G、F、I、J：frame 的这些权限默认不开，由嵌入方用 `FrameOptions.allow` 打开（已做）。
 2. I：先只做播放（不弹麦克风）可以吗；接受重编 SDL3（开 AUDIO、OSS）与 FFmpeg（开 OSS 输出）进程序包吗。
 3. （已定，11-23）B：加 `box.persistStorage()`（已做）。
-4. D：输入法要不要从四期提前。
+4. （已定，11-23）D：输入法提前到浏览器能力第二批（已做）。
 5. A：值不值得安排一次有界面的 Chrome 上的人测；不安排就一直观望。
 
 ## 实测
@@ -131,16 +132,26 @@ frame 一栏没测成，原因没查。
   隐式保活（不放无声音频、不为此持锁）。
 - 要人测：真浏览器里切到后台 10 分钟，看内核 Worker 的节拍与卷的落盘（无头的浏览器不节流后台，测不出）。
 
-## D. 输入法（做，四期）
+## D. 输入法（已做，浏览器能力第二批）
 
 - 核实：EditContext 只有 Chromium 121+（BCD；实测 C 有，F、WebKit 没有）。gui.md 已定的路线是在光标处放隐藏的 `<textarea>` 收
   `composition*`，经 `zwp_text_input_v3` 给客户（SDL3 会找它，display.md）。外部报告建议 Chromium 走 EditContext 的双路径，
   可作后续增强，不是必要。
-- 要解决的（核实，display.md“剪贴板”）：焦点交给隐藏的 textarea 时屏幕元素失焦，按下的键与按钮全被松开。接法：textarea 放在屏幕
-  自己的 shadow root 里，把“焦点在屏幕内”而不是“屏幕元素本身有焦点”当作有键盘（推断，要原型）。
-- 程序一侧：foot 编时关了输入法（toolchain.md），要重编；`text-input-v3` 的偏移是 UTF-8 字节、浏览器是 UTF-16，要换算。
-- 要人测：中文拼音、日文、韩文输入法在三家各打一段，看候选框位置与 Enter 确认时是否多送一个回车（外部报告说 Safari 的
-  `compositionend` 早于 `keydown`，WebKit bug 165004，未核实）。
+- 做了（2026-11-23，display.md“输入法”）：合成器实现 `zwp_text_input_manager_v3` 与 `zwp_text_input_v3`（随键盘 enter、leave，一个座位启用
+  一个，preedit、commit、done；不发 `delete_surrounding_text`）；有客户启用时页面在屏幕的 shadow root 里、它的光标矩形处放一个看不见的
+  textarea，组字成 preedit、结束成提交，没有时收掉；无头时 `box.display.input()` 的 `text`、`preedit` 事件；foot 重编打开输入法；CJK 字体
+  （Noto Sans SC）做成按需的层（images.md“字体”）。frame 里照常，不要新的 `allow`。
+- 焦点（原型核实，工作站上 Playwright 的三种浏览器，页面与跨源 frame）：焦点从屏幕元素移到同一 shadow root 里的 textarea 时，屏幕元素
+  照样收到 `blur` 与 `focusout`，`relatedTarget` 是 textarea。所以接法是听 `focusout`，去处是屏幕元素或 textarea 都不算失焦；原来的推断
+  （“焦点在屏幕内”算有键盘）成立，但不能再按屏幕元素的 `blur` 松开按键。textarea 有焦点时粘贴的三种键三家都来 `paste`、指针锁与全屏照常
+  （WebKit 无头本来就锁不住指针）。
+- 按键与文字不重复：组字中的键与开始组字的键（`keyCode` 229）不发给程序；别的键照旧经 `wl_keyboard`，且 `preventDefault`，不进 textarea。
+  Firefox 在 `compositionend` 之后还有一个 `insertCompositionText` 的 `input`（Playwright 的 `insertText` 在 Firefox 里就是一次组字，实测），
+  不算新的字。
+- 程序一侧：`text-input-v3` 的偏移是 UTF-8 字节、浏览器是 UTF-16，换算只在合成器的 `textinput.ts`，有单元测试（代理对、组合字符）。
+- 未核实：Safari 的 `compositionend` 早于 `keydown`（外部报告，WebKit bug 165004）：Linux 的 WebKit 无头里没有输入法，测不了；那时的
+  Enter 是 `keyCode` 229，按上一条不发（推断），浏览器步骤只用页面里造的事件核对了页面的处理。
+- 要人测：中文拼音、日文、韩文输入法在三家各打一段，看候选框位置与 Enter 确认时是否多送一个回车；表情面板、听写、手机软键盘（见“要人测的”）。
 
 ## E. 本机字体（不做）
 
@@ -257,7 +268,7 @@ frame 一栏没测成，原因没查。
 | 项 | 怎么测 |
 | --- | --- |
 | C 后台 | 三家桌面版开演示页、挂卷，切到别的标签页 10 分钟：看内核日志的时间戳断档、切回后 `volumeStatus()`；Chrome 开省电模式再测一次冻结 |
-| D 输入法 | 三家各用中文拼音、日文、韩文输入法在 foot 里打字（foot 要开输入法重编）：候选框跟不跟光标、Enter 确认时多不多一个回车 |
+| D 输入法 | 三家桌面版各用中文拼音、日文、韩文输入法在 foot（程序包 apps-g10，镜像点名 foot 与 `fonts-noto-sans-sc`）与 `sdl3-demo` 里打字：候选框在不在光标下、跟不跟光标；选词的 Enter、空格、数字键有没有多送一个键（尤其 Safari）；组字中点一下屏幕、切走再回来；表情面板与听写；iOS、Android 的软键盘（整词、退格、`inputmode`）；frame 模式下同样一遍 |
 | F、G | 三家桌面版，`raylib-demo`（程序包 apps-g9）：按 F 进全屏后按 Esc、Ctrl+W 看是否进程序（键盘锁）、按住 Esc 是否退出；按 L 后点一下锁住，用真鼠标看球跟着动（相对移动）、Esc 放开；Linux 之外的系统看 `unadjustedMovement` 是否当场成；frame 开了 `allow` 时 Firefox、Safari 的键盘锁 |
 | H | 从桌面拖文件与文件夹进窗口；在三家粘贴截图 |
 | I | 三家桌面版（有声卡）：页面与 frame 各点一下后放一段 WAV，量从 `write` 到出声的延迟与卡顿；隐藏的 frame 加 `autoplay` 能否起声 |

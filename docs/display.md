@@ -15,6 +15,8 @@
 > 能用，见“OpenGL ES 的窗口”与 [gui.md](gui.md)“二期第 2 步”。浏览器能力第一批（2026-11-23）：**指针锁**（`zwp_relative_pointer_v1`、
 > `zwp_pointer_constraints_v1`，页面上是浏览器的指针锁）、**全屏与键盘锁**（程序的全屏带页面进浏览器的全屏），frame 模式下由嵌入方用
 > `FrameOptions.allow` 打开，见“指针锁、全屏与键盘锁”；`box.persistStorage()` 见 [architecture.md](architecture.md)“隔离的源”。
+> 浏览器能力第二批（2026-11-23）：**输入法**（`zwp_text_input_v3`，页面上在程序光标处放隐藏的 textarea 收组字；无头时 `input()` 的
+> `text`、`preedit` 事件），foot 打开输入法；**CJK 字体层**（Noto Sans SC，按需挂上），见“输入法”与 [images.md](images.md)“字体”。
 
 ## 用法
 
@@ -35,6 +37,8 @@ await box.display.input([
   { type: 'relative', dx: 5, dy: -2 },               // 相对移动（输出的像素）：程序锁了指针时只给它，没锁时像鼠标一样挪动指针
   { type: 'key', key: 'KeyA', pressed: true },       // KeyboardEvent.code，或 Linux 键码
   { type: 'key', key: 'KeyA', pressed: false },
+  { type: 'preedit', text: 'zhong', cursor: 5 },     // 输入法的组字串（光标是 UTF-16 下标），见“输入法”
+  { type: 'text', text: '中文' },                    // 输入法提交的文字；程序没启用文本输入时按键表逐键打（只有 ASCII）
 ]);
 await box.display.close(1);                          // 请程序关窗（xdg_toplevel.close）
 await box.display.update(1, { x: 300, y: 200 });     // 移动；{ width, height } 要程序换大小；{ state: 'maximized' }；{ focused: true }
@@ -275,8 +279,8 @@ commit 不上传。
   告诉合成器指针走了（客户收到 `leave`）。程序锁了指针时，浏览器的指针锁在屏幕元素上，送的是 `movementX/Y`（见“指针锁、全屏与键盘锁”）。
 - 滚轮：`preventDefault`（不滚页面）；按 `deltaMode` 折成格：像素 100 一格（Chromium 一格的量）、行 3 一格（Firefox）、页 1 一格，不满一格
   的攒着。触摸板的小量因此攒满一格才发，没有平滑滚动（以后用 `axis_source(finger)` 与不带 `axis_discrete` 的 `axis`）。
-- 键盘：`KeyboardEvent.code` 在键表里（keys.ts）的 `keydown`、`keyup` 才发，`repeat` 的不发（重复由客户做），输入法组字中
-  （`isComposing`）的不发；发了的都 `preventDefault`，所以元素有焦点时 Tab、退格、空格、方向键、F1–F12、Ctrl+字母（Ctrl+S、Ctrl+F、
+- 键盘：`KeyboardEvent.code` 在键表里（keys.ts）的 `keydown`、`keyup` 才发，`repeat` 的不发（重复由客户做），输入法的键（组字中的
+  `isComposing`，与开始组字的 `keyCode` 229）不发，见“输入法”；发了的都 `preventDefault`，所以元素有焦点时 Tab、退格、空格、方向键、F1–F12、Ctrl+字母（Ctrl+S、Ctrl+F、
   Ctrl+P 等）不再触发浏览器的动作。拦不住的：浏览器保留的快捷键（Chromium、Firefox 的 Ctrl+N、Ctrl+T、Ctrl+W 及其加 Shift 的、
   Ctrl+Tab、Ctrl+Shift+Tab、Linux 上的 Ctrl+Q，F11；Safari 的 Cmd+N、Cmd+T、Cmd+W、Cmd+Q）与系统的组合键（Alt+Tab、Super、Alt+F4、
   Ctrl+Alt+Del 等）——它们或者不到页面，或者 `preventDefault` 无效。这一条按各浏览器的文档，**没有实测**：测试用的无头浏览器不执行这些快捷键。
@@ -284,7 +288,8 @@ commit 不上传。
   不 `preventDefault`，按下先留着，等浏览器随之发的 `paste` 交了文本再送（见“剪贴板”）。焦点在外壳的按钮上时，键归按钮（Enter、空格
   按下它），不送到程序。
 - 右键的 `contextmenu` 被拦下（右键给程序）。
-- 元素失焦（点了页面别处、切到别的窗口或标签页）时，这个元素按下而没松开的键与按钮都松开，修饰键也是；Caps Lock 等的锁定状态不动。
+- 屏幕失焦（点了页面别处、切到别的窗口或标签页）时，它按下而没松开的键与按钮都松开，修饰键也是；Caps Lock 等的锁定状态不动。焦点在
+  屏幕元素与输入法的 textarea 之间移动不算失焦（`focusout` 看 `relatedTarget`，见“输入法”）。
 - 嵌入方 `box.display.input()` 照旧可用；与真实输入交错时由嵌入方保证成对。
 
 **frame 模式**（gui.md 取舍 4：屏幕在 frame 的文档里）：
@@ -474,6 +479,112 @@ commit 不上传。
 - 程序：`raylib-demo`（程序包 `apps-g9.tgz`）按 L 是 `DisableCursor()`/`EnableCursor()`、F 是 `ToggleFullscreen()`，`--lock` 一开始就禁用光标
   （[toolchain.md](toolchain.md)“raylib 与 Dear ImGui”）。SDL3 的相对鼠标模式也用这两个协议，我们的 `sdl3-demo` 不用它（SDL3 的重编不在这一批）。
 
+## 输入法
+
+浏览器能力第二批（2026-11-23；调研见 [browser-capabilities.md](browser-capabilities.md) 的 D）。落在 Wayland 现成的 `zwp_text_input_v3`
+（wayland-protocols 1.45 的 `text-input-unstable-v3.xml`）上：foot、SDL3（`SDL_StartTextInput`）、GTK、Qt 用它，不改就能用。浏览器一侧是
+gui.md 取舍里定的隐藏 textarea（xterm.js 的办法）；Chromium 的 EditContext 只作以后的增强。
+
+**合成器**（`src/display/textinput.ts`；无头与页面同一份）：
+
+- 文本输入随键盘：有键盘的客户的每个文本输入收到 `enter`（那个表面），键盘走了收到 `leave`；新建的文本输入若它的客户此时有键盘，当即
+  `enter`。`leave` 之后到下一个 `enter` 之前它的请求不起作用（`commit` 照样计数），并且算停用。
+- `enable` + `commit` 启用并重置状态；一个座位同时只有一个启用的，别的 `enable` 不理（同协议）；`disable` + `commit`、销毁、`leave` 都停用。
+- 用到的状态：`set_content_type`（页面的软键盘属性）与 `set_cursor_rectangle`（textarea 与候选框的位置）。`set_surrounding_text` 收下不用，
+  `set_text_change_cause` 不理，**从不发 `delete_surrounding_text`**：页面的组字在它自己的 textarea 里、只含组字串，不碰程序的文字，删除
+  走按键（退格经 `wl_keyboard`）。把周围文字放进 textarea 能让输入法联想得更准，但浏览器的输入法随之会改它（自动更正换掉前一个词），那就要发
+  `delete_surrounding_text` 并让两边一直一致，放到“以后”（与 EditContext 一起）。
+- 发的：`preedit_string` + `done`；`commit_string` + `done`（提交即结束组字串：`done` 时没收到新的 `preedit_string` 就是空的）。`done` 的
+  序号是那个文本输入至今的 `commit` 次数（同协议）。超过 2000 字节的提交分段发（字符串参数至多半条消息，`wire.ts`），每段一个 `done`；
+  空提交只发 `done`（取消组字）。
+- 偏移：协议里是 UTF-8 字节，页面与 `input()` 给的是 UTF-16 下标：换算只在 `textinput.ts` 一处（`utf8Length`：代理对算 4 字节，落在代理对
+  中间的下标算整对；孤立的代理按 TextEncoder 的 U+FFFD 算），分段只在码点之间。
+- 零开销：没有客户启用时合成器不给页面发任何消息（`field`），也不多做事；用了时每次启用、停用、光标矩形或窗口位置变了，在任务末尾比较一次
+  （同布局），变了才发。
+
+**无头的文本事件**（`box.display.input()`，嵌入方、测试与 agent 用；页面的组字也走它）：
+
+```ts
+await box.display.input([{ type: 'preedit', text: 'zhong', cursor: 5 }]);          // 组字串，光标在 5（UTF-16 下标，默认在末尾）
+await box.display.input([{ type: 'preedit', text: '中文', cursor: 0, cursorEnd: 1 }]); // cursorEnd 大于 cursor：选中的一段（候选）
+await box.display.input([{ type: 'text', text: '中文' }]);                          // 提交，组字串随之结束
+await box.display.input([{ type: 'text', text: 'ls -l\n' }]);                       // 没启用文本输入的程序：按键表逐键打
+```
+
+- `text`：有键盘的程序启用了文本输入，就是 `commit_string`；没启用，用 US 键表逐键打（字母、数字、符号、`\n`、`\t`，大写与上档符号带
+  Shift，同 `keysFor`），键表打不出的字（中文、é）整批以 `EINVAL` 拒绝，说是哪个字（不打一半）。走哪条在调用时按那时有键盘的程序定；同一批里
+  前面的事件把键盘换给了别的程序时，按到达时的走，打不出的字跳过。
+- `preedit`：只给启用了文本输入的程序，没有就 `EINVAL`；文字至多 2000 字节，`cursor`、`cursorEnd` 是 0 到长度的整数、后者不小于前者，
+  别的 `EINVAL`；`''` 结束组字。
+- 页面送来的这两种事件在没有启用的文本输入时（停用与组字结束在路上错过了）丢掉，不打键、不报错。
+
+**页面上**（`src/display/page.ts`）：
+
+- 有客户启用文本输入时合成器发 `field`：光标矩形在输出上的位置与大小（单位，也就是 CSS 像素；缩放不影响），客户没给矩形时是那个表面的左
+  上角，还有内容类型。页面在屏幕的 shadow root 里放一个 textarea（`opacity: 0`、不接指针、不进 Tab 次序、`aria-hidden`），左上角在矩形处，
+  高与字号是矩形的高（没有时 16）：浏览器的候选框随之在程序的光标下面。没有启用的文本输入时拿掉（它有焦点时先把焦点还给屏幕元素）。
+- 屏幕有键盘时由 textarea 拿焦点：它出现时若屏幕元素有焦点就交给它；在屏幕上按下、外壳的面板激活窗口时都给它。
+- **焦点的做法**（原型，工作站上 Playwright 的三种浏览器，页面与跨源 frame 各一，`g10/proto-ime.log`）：焦点从屏幕元素移到同一 shadow root 里的
+  textarea 时，屏幕元素照样收到 `blur` 与 `focusout`，`relatedTarget` 是 textarea（三家一样）。原来“屏幕元素 `blur` 就松开全部按键”会在这时
+  误松开，所以改为听 `focusout`：离开的是屏幕元素或 textarea、去的不是这两者之一，才算失焦（去页面上的按钮时 `relatedTarget` 是那个按钮，
+  frame 里去 frame 外时是 null，都算）。D 节的推断（“焦点在屏幕内”算有键盘）就此核实。其余原型的结果：textarea 上的 `keydown` 冒泡到屏幕元素
+  的监听；被 `preventDefault` 的键不往 textarea 里放字；拿掉 textarea 前先把焦点给屏幕元素，`focusout` 的 `relatedTarget` 是屏幕元素。
+- **按键与文字不重复**：没有组字时普通的键照旧经 `wl_keyboard`（程序自己按键表出字），而且照旧 `preventDefault`，于是不再进 textarea、
+  没有 `input`；输入法的键不发给程序也不 `preventDefault`：组字中的（`isComposing`）与开始组字的那个（`keyCode` 229，它在 `compositionstart`
+  之前、还不是 `isComposing`）。所以一个字要么是按键、要么是 `commit_string`，不会两样都到。组字：每个 `input` 事件（组字中，或 `inputType`
+  为 `insertCompositionText`）读 textarea 里的组字串与选区，成 `preedit`，等这个任务做完再发、只发最后一次；`compositionend` 的 `data` 成 `text`，
+  然后清空 textarea，同一个任务里还没发的更新不发了（Chromium 的提交就是同一任务里的“最后一次更新 + 结束”；为什么见下面 foot 一条）。不经组字放
+  进来的文字（`inputType` 为 `insertText`：表情面板、听写、软键盘的整词）成 `text`。Firefox 在 `compositionend` 之后还来一个 `input`
+  （`insertCompositionText`，不是组字中；Playwright 的 `insertText` 在 Firefox 里就是这样，可信事件），它不是新的字，不发。别的 `inputType`
+  （替换、删除、拖放）不发；粘贴被拦下，走剪贴板。
+- **Enter 确认候选**：Chromium 里确认组字的 Enter 是 `isComposing` 的 `keydown`（CDP 驱动核对），不发。D 节记的“Safari 的 `compositionend`
+  早于 `keydown`”在 Linux 的 WebKit 无头里没有输入法，**没法核实**；那时的 `keydown` 是 `keyCode` 229（输入法处理过的键），按上一条也不发——
+  这是推断，列在“要人测”。浏览器步骤用页面里造的事件核对了这个次序（`compositionend` 之后来 `keyCode` 229 的 Enter：只有一次提交、没有按键）。
+- 软键盘：内容类型对应 textarea 的属性：`purpose` 为 digits、pin 时 `inputmode=numeric`，number `decimal`，phone `tel`，url、email 同名，其余
+  `text`；hint 的 uppercase、titlecase、auto_capitalization 对应 `autocapitalize` 的 characters、words、sentences（都没有是 off）；spellcheck
+  对应 `spellcheck` 与 `autocorrect`；multiline 或 purpose 为 terminal 时 `enterkeyhint=enter`。没在真手机上试过（“以后”）。
+- 粘贴、指针锁、全屏照常：粘贴的三种键在 textarea 上三家都来 `paste`（原型；屏幕元素那样临时可编辑就不必了），拦下、交给盒里的剪贴板，
+  textarea 里什么也没进；指针锁锁在屏幕元素上，textarea 一直有焦点（Chromium、Firefox；WebKit 无头本来就锁不住）；全屏照常（原型）。
+- **frame 模式**：屏幕在 frame 的文档里，textarea 也在那里，**不要新的 frame 权限**：浏览器步骤在跨源 frame 里收到组字与文字（Chromium 的 CDP、
+  WebKit 的 `insertText`；Playwright 的 Firefox 不往跨源 frame 送输入，没测成）。
+- 不用时零开销：没有 textarea、没有组字的监听、不多发消息；只多了按键监听里一个 `keyCode` 的判断，`blur` 换成 `focusout`。
+
+**真实的程序**：
+
+- foot（`build-foot.sh` 改为 `-Dime=true`，[toolchain.md](toolchain.md)“foot”）：拿到键盘就 `enable`，内容类型 `(0, terminal)`，光标矩形是光标
+  那一格（`set_cursor_rectangle(18, 0, 9, 18)`：缩放 1 时一格 9 × 18），每次光标移动重报；组字时矩形移到组字串里的光标处（宽 1）。组字串画在
+  光标处、带下划线，提交的文字写给 shell（`WAYLAND_DEBUG` 与截图核对）。中文要 CJK 字体层才画得出字（[images.md](images.md)“字体”），没有时
+  组字与提交照常、字画不出来（集成测试核对：两个字的格子一模一样）。**foot 只认序号对的 `done`**：序号不等于它自己的 `commit` 次数就整个不处理
+  （它的 `ime.c`；协议说序号不对也要照样应用组字与提交、只是不改状态），而组字串一移动它的光标它就 `commit` 一次新的矩形。所以紧跟在一次组字
+  更新后面的提交，若 `done` 在 foot 那次 `commit` 到达合成器之前发出，带的是旧序号，foot 就丢了这段字——工作站回归里 Firefox 的那一步（页面里
+  一口气造的“更新 + 结束”）就这样丢过“中文”。页面因此把同一任务里的更新与结束合成一次提交（上面“按键与文字不重复”）；更新与提交分在两个任务
+  里、又在 foot 一来一回之内（几毫秒）的，仍可能丢，人打字赶不上这么快，没有另加等待。上游的问题，照惯例不报，记在这里。
+- SDL3 3.4.20：`SDL_StartTextInput` 之后拿到键盘时 `enable`，内容类型 `(519, normal)`（completion、spellcheck、auto_capitalization、multiline），
+  不报光标矩形（程序没调 `SDL_SetTextInputArea`），textarea 在窗口的左上角。提交成 `SDL_EVENT_TEXT_INPUT`：`sdl3-demo` 打印 `text 你好𠮷`
+  （集成测试与浏览器步骤）；组字是 `SDL_EVENT_TEXT_EDITING`，`sdl3-demo` 不打印它，没核对（要加什么见“以后”）。SDL 从按键出的字照旧来自
+  libxkbcommon，与提交的不重复（合成器不把同一个键既发按键又发提交）。
+- 测试客户：Python 客户与 `wl-client` 的 `--text-input`（enter 时启用，内容类型 terminal，每提交一个字光标矩形右移 10，对上序号的 `done` 后再报）。
+- GTK、Qt 没在盒里，没试。
+
+**实测**（浏览器步骤 `99-display-ime.mjs`；Playwright 的无头浏览器，没有真的输入法。Chromium 用 CDP 的 `Input.imeSetComposition`、
+`Input.insertText`，是浏览器自己的组字（可信事件）；Firefox 用 `keyboard.insertText`，是一次立即提交的组字（可信，没有中间的组字串）；
+WebKit 的 `insertText` 是不经组字放进来的文字（可信）；Firefox、WebKit 的组字更新、两种结束次序、Safari 那样的 Enter 是页面里造的事件）：
+
+| | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
+| --- | --- | --- | --- |
+| 页面：没有文本输入的客户没有 textarea；有了，textarea 在它的光标处、点击后拿到焦点；没有组字时的键是按键、textarea 里不进字；提交一次（带代理对）、textarea 随光标右移；组字的 preedit、组字中的 Enter 不给程序（自己的组字与造的各一遍）；Firefox 的次序与 Safari 的 Enter（造的）只一次提交、没有按键；同一任务的两次更新加结束只到一次提交；粘贴进盒里的剪贴板、textarea 里没有；客户走了 textarea 收掉、屏幕仍有焦点 | 过 | 过 | 过 |
+| 指针锁加输入法：点击锁住，textarea 仍有焦点，提交照常 | 过 | 过 | 跳过（无头的窗口没有焦点，锁不住） |
+| 跨源 frame（没有新的 `allow`）：textarea 在 frame 的文档里，拿焦点、提交、收掉 | 过 | 跳过（Playwright 的 Firefox 不往跨源 frame 送输入） | 过 |
+| `sdl3-demo`：提交成 SDL 的文本 | 过 | 过 | 过 |
+| foot（程序包 apps-g10，挂字体层）：textarea 在提示符后、随光标每字一格；组字画在光标处；中文进 bash，同一任务的组字也不丢；“中”“文”画成不同的字 | 过 | 过 | 过 |
+
+工作站的回归（按改动的门槛，各道同时跑）与只跑显示步骤的 WebKit 记录轮；数字见 testing.md。第一次跑时 Firefox 的 foot 一步丢过“中文”（上面 foot 一条说的
+原因），改了页面之后同一处过；WebKit 的 `insertText`、Chromium 的 CDP 组字在跨源 frame 里照常。
+
+**要人测**：三家桌面版各用中文拼音、日文、韩文输入法在 foot 与 `sdl3-demo` 里打一段：候选框是否在光标下面、跟着光标走；选词时的 Enter、空格、
+数字键是否只确认、不多送一个键（尤其 Safari）；组字中点一下屏幕、切到别的窗口再回来；表情面板与听写（Windows 的 Win+.、macOS 的 Ctrl+Cmd+空格）；
+iOS、Android 的软键盘（整词提交、退格、`inputmode`）。
+
 ## 支持的协议
 
 | 全局 | 版本 | 做了什么 |
@@ -494,6 +605,7 @@ commit 不上传。
 | `h5box_gpu_v1`、`h5box_gpu_surface_v1`（自己的） | 1 | `get_surface`（`surface_exists`、`no_gpu`）、`create_buffer`（`invalid_size`），只在有 GPU Worker 的宿主（页面）上通告，见“OpenGL ES 的窗口” |
 | `zwp_relative_pointer_manager_v1`、`zwp_relative_pointer_v1` | 1 | `get_relative_pointer`、`relative_motion`，见“指针锁、全屏与键盘锁” |
 | `zwp_pointer_constraints_v1`、`zwp_locked_pointer_v1`、`zwp_confined_pointer_v1` | 1 | `lock_pointer` → `locked`、`unlocked`（oneshot、persistent），`set_region`；`confine_pointer` 建得成、永不生效；`already_constrained`，见“指针锁、全屏与键盘锁” |
+| `zwp_text_input_manager_v3`、`zwp_text_input_v3` | 1 | `enter`、`leave` 随键盘；`enable`、`disable`、`commit`（一个座位启用一个），`set_content_type`、`set_cursor_rectangle` 用，`set_surrounding_text`、`set_text_change_cause` 收下不用；`preedit_string`、`commit_string`、`done`，不发 `delete_surrounding_text`，见“输入法” |
 
 **接受但不起作用的请求**：`wl_surface` 的 `set_opaque_region`、`set_buffer_transform`（0–7 之外是 `invalid_transform`，之内照常
 显示不旋转）、`attach` 的偏移（光标表面的除外：它挪热点）；`wp_cursor_shape_manager_v1.get_tablet_tool_v2`；`xdg_toplevel` 的 `set_parent`、
@@ -505,14 +617,16 @@ commit 不上传。
 | 什么 | 怎样 |
 | --- | --- |
 | 触摸（`wl_seat.get_touch`） | 能力里没有触摸；仍要就 `wl_seat.error.missing_capability` |
-| 输入法（`text-input`）、主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation` | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
+| 主选区（中键粘贴）、`xdg_activation_v1`、`xdg-toplevel-icon`、`wp_presentation`、旧版的输入法协议（`zwp_text_input_v1`/`v2`、`zwp_input_method_v2`） | 不通告：客户在注册表里找不到，按它自己的退路走（多数 SDL/GTK 程序照样能开；foot 的见“foot：终端”） |
 | 拖放（`wl_data_device.start_drag`，选区 offer 上的 `finish`、`set_actions`） | 源立刻 `cancelled`；选区 offer 上的两个请求是协议错误（`invalid_finish`、`invalid_offer`） |
 | 其他像素格式 | 只通告两种；用别的建缓冲是 `wl_shm.error.invalid_format` |
 
 协议的接口表在 `src/display/protocol.ts`：照 Wayland 1.24.0 的 `wayland.xml`、wayland-protocols 1.45 的 `xdg-shell.xml`、
 `unstable/xdg-decoration/xdg-decoration-unstable-v1.xml`、`staging/cursor-shape/cursor-shape-v1.xml`、`stable/viewporter/viewporter.xml`、
-`staging/fractional-scale/fractional-scale-v1.xml`、`unstable/relative-pointer/relative-pointer-unstable-v1.xml` 与
-`unstable/pointer-constraints/pointer-constraints-unstable-v1.xml` 手写，只含用到的接口与上表的版本，保留八份文件的版权与许可声明（MIT）。
+`staging/fractional-scale/fractional-scale-v1.xml`、`unstable/relative-pointer/relative-pointer-unstable-v1.xml`、
+`unstable/pointer-constraints/pointer-constraints-unstable-v1.xml` 与 `unstable/text-input/text-input-unstable-v3.xml` 手写，只含用到的接口与上表的
+版本，保留九份文件的版权与许可声明：前八份是 MIT，`text-input-unstable-v3.xml` 是它自己的那段（“Permission to use, copy, modify, distribute,
+and sell…”，HPND-sell-variant 式，宽松），一并照录在 `protocol.ts` 开头。
 `h5box_gpu_v1` 是自己的，协议文件在 `tools/toolchain/gles/h5box-gpu-v1.xml`（Apache-2.0 OR MIT，libEGL 用 wayland-scanner 从它生成代码）。
 
 ## 真实的客户端
@@ -525,7 +639,7 @@ commit 不上传。
 
 | 程序 | 是什么 | 用到的 |
 | --- | --- | --- |
-| `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers`；`--resize` 按 configure 的大小重画，`--maximize` 映射后要最大化，`--copy TEXT`、`--paste` 经剪贴板写、读 | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1、`wl_data_device_manager` 3；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
+| `wl-client` | `tools/toolchain/wayland/wl-client.c`：只用 libwayland-client 的测试客户端，与集成测试里的 Python 客户端做同样的事（同样的参数与输出），另打印键表、`repeat_info`、`modifiers`；`--resize` 按 configure 的大小重画，`--maximize` 映射后要最大化，`--copy TEXT`、`--paste` 经剪贴板写、读，`--text-input` 收输入法的组字与提交（见“输入法”） | `wl_compositor` 4、`wl_shm` 1、`wl_seat` 5、`wl_output` 3、`xdg_wm_base` 1、`wl_data_device_manager` 3、`zwp_text_input_manager_v3` 1；`--bad` 时请求缓冲缩放 0，收到 `invalid_scale` 后照 libwayland 的样子报出来 |
 | `sdl3-demo` | `tools/toolchain/wayland/sdl3-demo.c`：SDL3 的可缩放窗口，SDL 的软件渲染器画四个色块（每个大小重画），把鼠标、键、文本、最大化与还原、剪贴板的事件打印出来；F2 最大化或还原，Ctrl+C、Ctrl+V 写、读剪贴板；右键在按下处开一个三项的菜单、指针停 0.5 秒出工具提示（`SDL_CreatePopupWindow`）；`--hidpi` 按显示的缩放画（`SDL_WINDOW_HIGH_PIXEL_DENSITY`） | SDL 的 Wayland 驱动、软件渲染器（经补上的 `wl_shm` 帧缓冲）、libxkbcommon 翻键码与文本、xdg-decoration 与剪贴板、`xdg_popup`、分数缩放 |
 
 - **怎样连**：`enable()` 之后由嵌入方起的进程环境里有 `XDG_RUNTIME_DIR` 与 `WAYLAND_DISPLAY`，`wl_display_connect(NULL)` 照常找到套接字；
@@ -541,9 +655,9 @@ commit 不上传。
   `wl_data_offer.receive` 与 `destroy`；没有协议错误，没有缺的接口（它的客户端框只在有 libdecor 时画，所以不用 `move`、`resize`）。
   一期收尾之后它绑定十个全局：多了 `wp_cursor_shape_manager_v1`（光标用形状）、`wp_viewporter` 与 `wp_fractional_scale_manager_v1`（每个
   窗口与弹出一个 viewport、一个分数缩放对象；不带 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 时 destination 是窗口的大小、按 1 倍画），`xdg_wm_base`
-  绑第 3 版，弹出用 `create_positioner`、`get_popup`（不 `grab`，见“弹出窗口”）。它找而我们不通告的：`zwp_text_input_manager_v3`（文本改由
-  libxkbcommon 从键翻）、`zwp_primary_selection_device_manager_v1`、`xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1`
-  等；`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1` 自浏览器能力第一批起通告（SDL 在相对鼠标模式下才用，示例不用；
+  绑第 3 版，弹出用 `create_positioner`、`get_popup`（不 `grab`，见“弹出窗口”）。它找而我们不通告的：`zwp_primary_selection_device_manager_v1`、
+  `xdg_activation_v1`、`zwp_idle_inhibit_manager_v1`、`wp_fifo_manager_v1` 等；`zwp_text_input_manager_v3` 自浏览器能力第二批起通告，
+  `sdl3-demo` 调了 `SDL_StartTextInput`，拿到键盘就启用（输入法提交的文字成 `SDL_EVENT_TEXT_INPUT`，按键出的字照旧由 libxkbcommon 翻，见“输入法”）；`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1` 自浏览器能力第一批起通告（SDL 在相对鼠标模式下才用，示例不用；
   它的集成测试与浏览器步骤照旧过）。
 - **键盘**：SDL 从合成器给的键表建 libxkbcommon 的状态，`modifiers` 交给它；集成测试核对 `KeyA` 得 “a”、`ShiftLeft` 加 `KeyA` 得 “A”、加
   `Digit1` 得 “!”，修饰键位是 `SDL_KMOD_LSHIFT`。盒里没有 `/usr/share/X11/locale`，libxkbcommon 找不到组合键表，在 stderr 报一行
@@ -582,12 +696,12 @@ box.run('/usr/bin/foot', ['bash']);   // 不给命令时跑 $SHELL（没有就�
 窗口 80×24 格，DejaVu Sans Mono 11 磅（缩放 1 时一格 9×18 像素，窗口 720×432）；缩放 2 时 foot 交 2 倍的缓冲（1440×840），1.5 时按
 1.5 画（一格 13×27 像素，缓冲 1040×648，viewport 说 693×432 个单位，见“分数缩放”），字都不由浏览器缩放。
 
-**数据包里的文件**（`foot-data.tar.gz`，410,083 字节，解开 692,866 字节；怎样做的见 toolchain.md）：
+**数据包里的文件**（`foot-data.tar.gz`，410,229 字节，解开 693,122 字节，apps-g10 起；之前 410,083、692,866，只差 `fonts.conf`；怎样做的见 toolchain.md）：
 
 | 路径 | 是什么 |
 | --- | --- |
 | `/usr/share/fonts/dejavu/` | DejaVu Sans Mono 2.35 的常规、粗体（340,240、331,536 字节）与 `LICENSE`：取自程序包里 matplotlib 的 wheel，与 DejaVu 的发布包逐字节相同。斜体不带，由 fontconfig 把正体斜切 |
-| `/etc/fonts/fonts.conf` | 字体目录（`/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`）、缓存目录，`monospace`、`sans-serif`、`serif` 都是 DejaVu Sans Mono，灰度抗锯齿、轻微 hinting |
+| `/etc/fonts/fonts.conf` | 字体目录（`/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`）、缓存目录，`monospace`、`sans-serif`、`serif` 都是 DejaVu Sans Mono，灰度抗锯齿、轻微 hinting；最后读 `/etc/fonts/conf.d`（有的话），字体层在那里加自己的目录与回落 |
 | `/var/cache/fontconfig/` | `/usr/share/fonts` 与它下面 `dejavu/` 的缓存（128 与 4,832 字节），按目录日期 0 做的：默认的镜像里 foot 起动时不读字体目录、不写缓存（集成测试核对）。镜像的日期不是 0 时缓存对不上，fontconfig 重读这两个字体、写新的缓存，本机量过起动用时的差别在噪声以内，mkrootfs 不为它特殊处理 |
 | `/usr/share/terminfo/f/foot`、`foot-direct` | foot 自己的 terminfo |
 | `/etc/xdg/foot/foot.ini` | 只写与 foot 默认不同的（有 `~/.config/foot/foot.ini` 时读它）：`font=monospace:size=11`、`initial-window-size-chars=80x24`、`workers=0`、`selection-target=clipboard`，复制另认 Ctrl+Insert、粘贴另认 Shift+Insert，`primary-paste=none` |
@@ -617,7 +731,8 @@ HUP trap——原生 Linux 上同样（用同样的步骤核对过），所以�
 - 没有 `xdg-toplevel-icon`，不影响。
 - 分数缩放下起动多一次载入字体：foot 先按 `wl_output.scale`（缩放四舍五入，1.5 时是 2）载入字体，处理到 `preferred_scale` 后按 1.5 再载一遍
   （`WAYLAND_DEBUG` 的时刻看出来的，没读 foot 的源码核对）；Node 里起 foot 到窗口映射，缩放 1、2 是 418–494 ms，1.5 是 640–753 ms。
-- 输入法：编时关掉了（盒里没有 `text-input-v3`），中日韩文字打不进去；CJK 字体也没有（gui.md 取舍 6）。
+- 中日韩文字：输入法自浏览器能力第二批起打开（见“输入法”）；字体要另挂 CJK 字体层（[images.md](images.md)“字体”），没挂时提交的文字照样
+  进 shell、只是画不出字（格子空着）。韩文的字形 Noto Sans SC 里没有。
 - 页面上 foot 有时报 “compositor is not releasing buffers immediately”：页面上要等画师画完才放回缓冲（“页面上的屏幕”），foot 因此多开
   一块；帧率见“数字”。
 - 浏览器拦下的组合键到不了 foot：Chromium、Firefox 的 Ctrl+W（bash 里删前一个词、vim 的窗口命令）、Ctrl+N、Ctrl+T 等（见“页面上的屏幕”的
@@ -833,6 +948,14 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   `update()` 不带页面全屏。`frame.test.ts`：`frameAttributes()` 的映射、次序与不认识的名字（含 `undefined` 与空位）。集成 `display.test.ts`：Python
   客户 `--lock --fullscreen` 在 Node 下：进窗口即锁、锁着只有相对移动与按钮、另一个窗口拿走键盘时解锁、回来再锁，F 进出全屏（configure 带
   输出大小与 `fullscreen`）。浏览器 `tests/e2e/steps/97-display-lock.mjs`：见“指针锁、全屏与键盘锁”的实测表。
+- 输入法与字体层（浏览器能力第二批），单元 `display.test.ts`：两个接口的操作码与 `preedit_string` 的编码、注册表多了一个全局；UTF-8 与 UTF-16
+  的换算（代理对、落在代理对中间的下标、组合字符、孤立的代理）与按码点分段（代理对正好跨过 2000 字节）；随键盘 enter、leave，preedit 与
+  commit 的 `done` 序号随 commit 计数，`leave` 之后的请求只计数，座位上只启用一个，停用、销毁，客户有键盘时新建的当即 enter；没启用时 `text`
+  逐键打、打不出的整批 `EINVAL`，`preedit` `EINVAL`，五种坏事件；长提交分段；页面上：没有启用时一条 `field` 也不发，启用时光标矩形在输出上的
+  单位（缩放 2）、随窗口移动、停用时 null，页面的文本事件在没有启用时丢掉。集成 `display.test.ts`：Python 客户 `--text-input`（preedit、带代理对
+  的提交、序号随它的 commit，另一个客户拿键盘时 `leave`、`text` 成按键、中文 `EINVAL`，回来再 enter）；`wl-client --text-input`（apps-g10 的）；
+  `sdl3-demo` 收到提交的文字；foot（带 IME 的）两个盒，一个挂字体层：组字画在光标处，中文提交进 bash，不挂时“中”“文”两格一模一样、挂了都有
+  笔画且不同，都不读字体目录、不写缓存。`rootfs.test.ts` 核对字体层只在点名时进镜像。浏览器 `tests/e2e/steps/99-display-ime.mjs`：见“输入法”的实测。
 - 浏览器步骤 90–97 的点击都经 `tests/e2e/frame-focus.mjs` 的 `clickIn()`：点的位置在跨源 frame 的 iframe 里时，等顶层文档的焦点到了那个 iframe
   再往下（按键）。Chromium 的这种 frame 在自己的进程里，键按浏览器进程记的焦点 frame 送，点击改焦点是异步的：工作站上负载下点完立刻按键
   120 次丢 7 次（键到了顶层页面，它的 blur 在其后），等焦点到了再按 120 次不丢。人按键在点击之后几十毫秒，不是产品的问题。
@@ -1051,6 +1174,29 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
 **OpenGL ES 二期第 2 步**（执行端提速前后每条命令的耗时、本地答的查询、raylib 与 Dear ImGui 的帧时间、起动到第一帧、键到帧、体积）：
 见 [gui.md](gui.md)“二期第 2 步”的表。WebKit 的 `96-display-gl-apps.mjs` 同样带原因跳过。
 
+**浏览器能力第二批（输入法、CJK 字体层）的体积**（同上的口径；之前是 b39b9cf）：
+
+| 文件 | 之前 | 之后 | 增量 |
+| --- | --: | --: | --: |
+| `h5box.js`、`kernel.worker.js`、`process.worker.js`、`frame.js`、`lite.js` | | | 0（逐字节不变） |
+| `display.js`（按需） | 74 091 / 25 543 | 79 450 / 27 272 | +5 359 / +1 729（`textinput.ts`、两个接口的表、`text` 与 `preedit` 事件、给页面的 `field`、`keyFor`） |
+| `screen.js`（按需） | 13 463 / 5 273 | 15 707 / 6 165 | +2 244 / +892（textarea、组字与焦点、软键盘属性） |
+| `display.worker.js`、`shell.js`（按需） | | | 0（gzip +1、−1：只是压缩时局部变量换了名） |
+
+程序包里的（`apps-g10.tgz`，用到才下载；gzip 是 `-9`）：`foot.wasm` 3,390,241 字节（gzip 1,135,581），之前 3,377,916（同样量 1,132,352），
++12,325；`foot-data.tar.gz` 410,229（之前 410,083）；`wl-client.wasm` 111,722（之前 110,233）；`fonts-noto-sans-sc.tar.gz`（新）7,209,006。
+
+**CJK 字体层的数字**（本机 4 核；层的做法见 [images.md](images.md)“字体”）：
+
+| 项 | 数字 |
+| --- | --- |
+| 层的大小 | 数据包 7,209,006 字节（解开 8,343,264：字体 8,331,336、缓存 6,248、配置 1,379、许可 4,301）；同样内容的 `.h5img` 7,244,782 字节，14 项 |
+| 挂上（`box.mountImage()`） | Node 里给字节 1.2–2.0 ms；本机 Chromium 从地址挂 5.9–10.2 ms（三轮）。之后到画第一个中文字之前只取了它 2 个请求、324,701 字节（头、索引与缓存所在的块） |
+| 第一个中文字 | FreeType 打开回落字体时整份读入（镜像的文件第一次打开整份读，gui.md）：Chromium 里 1 个请求、6,920,081 字节，在提交后 24–39 ms 内到齐 |
+| foot 起动 | Node 里起 foot 到窗口映射：不挂 400–482 ms，挂了 390–434 ms，没有可量的差（回落字体到要画中文时才打开） |
+| foot 的内存 | 起动后都是 7.3 MiB；画了中文之后不挂 7.3 MiB、挂了 15.6 MiB（多的 8.3 MiB 是读进来的字体） |
+| 提交到 shell | Node 里 `input()` 的 `text` 加回车到文件写好 11–22 ms |
+
 ## 以后
 
 - 第 2 步之后可加的：别的布局（键表现在只有 US）、组合键表（`/usr/share/X11/locale`）、光标主题，用到时再加；foot 要塑形
@@ -1071,3 +1217,8 @@ WebKit 26.6 的 Worker 里没有 WebGL 2：只跑“EGL 起不来（`EGL_NOT_INI
   挪到程序画的光标处：浏览器不让页面挪光标，做不了）；frame 里的键盘锁（Chromium 只在顶层；嵌入方要的话在自己的页面上全屏、锁键盘）。
   要人测：三家桌面版里 Esc、Ctrl+W 在键盘锁下是否进程序，真鼠标锁住后的相对移动，Linux 之外的 `unadjustedMovement`，Firefox、Safari 的
   `keyboardLock` 选项在 frame 里行不行（[browser-capabilities.md](browser-capabilities.md)“要人测的”）。
+- 输入法以后可加的：Chromium 的 EditContext（不用 textarea，组字与周围文字直接对上程序的文字）；把 `set_surrounding_text` 放进 textarea 当
+  输入法的上下文，并发 `delete_surrounding_text`（自动更正、重新转换）；软键盘的退格与整词替换（`deleteContentBackward`、`insertReplacementText`，
+  现在不发）；`sdl3-demo` 打印 `SDL_EVENT_TEXT_EDITING`（组字串、起点、长度）并调 `SDL_SetTextInputArea` 报光标（SDL3 的重编归声音那一批，合到一起后
+  再改）；旧的 `zwp_text_input_v1`/`v2`（GTK3 的老版本、Qt5 用）有程序要时再说。字体：韩文（Noto Sans KR）与日文专用字形（Noto Sans JP）各做一层，
+  字体只读用到的块（镜像现在整份读入一个打开的文件），foot 开 HarfBuzz 塑形（toolchain.md“foot”量过：多 1.3 MB）。

@@ -296,6 +296,28 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 - 上面两批合起来的程序包是 `w10/apps-g9-au1.tgz`（101,040,118 字节，sha256
   `99300fc43677bbb800138dbfa9411d7fc6dcdec9992c818324be49499ba73742`；= `apps-g9.tgz` 换上这四个文件，87 个文件逐个核对过），回归默认用它。
 
+浏览器能力第二批（[display.md](display.md)“输入法”，[images.md](images.md)“字体”）换掉的三个文件与新加的一个，在工作站的程序包
+`w10/apps-g10.tgz` 里（108,194,030 字节，sha256 `d244049425d4a6b62eb2ad96af5c4018a2cbbb58357444538b1d5daf0392aa38`；= `apps-g9.tgz` 换掉
+`foot.wasm`、`foot-data.tar.gz`、`wl-client.wasm`，加 `fonts-noto-sans-sc.tar.gz`，别的 84 个逐字节相同）。在镜像 `h5box-toolchain:g5` 上编
+（[toolchain.md](toolchain.md)“foot”“Wayland 客户端栈”“CJK 字体层”）；`fonts-noto-sans-sc.tar.gz` 与 foot 一样只在镜像点名时进去，不进演示镜像：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `foot.wasm`（3,390,241 字节，sha256 `174398190c1f1568c2ca50962366e62a38ce2ab14f417d9b8fbf8792fa5d0a85`；换掉 `apps-g5.tgz` 起的那一份） | 同上表的 `foot.wasm`，编时打开输入法（`-Dime=true`：多链进由 wayland-protocols 1.45 的 `text-input-unstable-v3.xml` 生成的代码）；库与部件不变 | 同上表；`text-input-unstable-v3.xml` 生成的代码随该文件的声明（HPND-sell-variant 式，宽松） | 4791633 |
+| `foot-data.tar.gz`（410,229 字节，sha256 `03d4e9d43621db46368a0c18939221a2e1e79a0cc130085524fed5f1ee74fe7d`；换掉的） | 同上表，`fonts.conf` 最后读 `conf.d`；字体、缓存、terminfo 逐字节同前 | 同上表 | 4791633 |
+| `wl-client.wasm`（111,722 字节，sha256 `bc0e05c439262841a7e74ea04c17d1be2b1569d3008f1cdb0ec6ffdb911da9e5`；换掉 `apps-g4.tgz` 起的那一份） | 同上表的 `wl-client.wasm`，加 `--text-input`：多链进由 `text-input-unstable-v3.xml` 生成的代码 | 同上表；生成的代码同 foot 这一行 | a29ef89 |
+| `fonts-noto-sans-sc.tar.gz`（7,209,006 字节，sha256 `68bec6393153fdbe87fda26dbf400ce53605dfd5beccd5110c3da46b4807dbe1`；新） | Noto Sans SC 2.004 的常规体 `NotoSansSC-Regular.otf`（noto-cjk Sans2.004 的发布附件 `18_NotoSansSC.zip`，sha256 `4d107c09ada479d3e48b6e78c83835773cbd9214bf6e12cdb7b60f8e068292ec`；字体 `faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9`）与它的 `LICENSE`；h5box 的 `65-noto-sans-sc.conf`；fontconfig 2.18.4 的 fc-cache 做的缓存 | 字体是 SIL OFL 1.1（© 2014-2021 Adobe，字体的 name 表；原样再分发，没有改动）；`65-noto-sans-sc.conf` 是 h5box 的 Apache-2.0 OR MIT | 61644d3 |
+
+- `foot.wasm`、`wl-client.wasm` 的预处理同上表（foot 为 fork 过 Asyncify；wl-client 只加信号检查）。字体文件原样，没有子集化或改动。
+- 许可文件：OFL 1.1 的全文在数据包里（`/usr/share/fonts/noto-sans-sc/LICENSE`）；`text-input-unstable-v3.xml` 的声明随 wayland-protocols 的源码
+  （同上表，源码附件不放宽松许可组件的源码，清单给地址、版本与 sha256）。OFL 要求字体随软件分发时附上版权声明与许可：数据包里有许可，版权
+  声明在字体文件的 name 表里。
+- NOTICE 要加的英文句子（发版时由维护者加）：“fonts-noto-sans-sc.tar.gz (made by tools/toolchain/fonts-cjk.mjs; in an image only where it is
+  named) contains Noto Sans SC 2.004, regular (https://github.com/notofonts/noto-cjk, release Sans2.004), Copyright 2014-2021 Adobe
+  (http://www.adobe.com/), licensed under the SIL Open Font License, Version 1.1, whose text is in that package. foot.wasm and wl-client.wasm
+  contain code generated from text-input-unstable-v3.xml of wayland-protocols 1.45, Copyright 2012, 2013 Intel Corporation, Copyright 2015, 2016
+  Jan Arne Petersen, Copyright 2017, 2018 Red Hat, Inc., Copyright 2018 Purism SPC, under the permission notice in that file.”
+
 ## 出附件：`tools/release/`
 
 ```sh
