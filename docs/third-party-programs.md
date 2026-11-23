@@ -351,9 +351,9 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
 
 | 文件 | 组件与版本 | 许可 | 构建时的提交 |
 | --- | --- | --- | --- |
-| `wgpu-triangle.wasm`（149,444 字节，sha256 `65f73837b888e2faf7854cd3a7d9e76845f72931116a2bee5f69a9a48b9debaf`；新） | h5box 的 WebGPU 示例；静态链 h5box 的 libwebgpu（用 webgpu-headers a1dc7740 的 `webgpu.h` 编，其中由 webgpu.yml 生成的表与编码器）、Wayland 1.24.0 的 libwayland-client（`wayland-no-ffi.patch`），与由 wayland-protocols 1.45 的 `xdg-shell.xml`、h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；webgpu-headers 是 BSD-3-Clause；Wayland、wayland-protocols 是 MIT | ce92428 |
+| `wgpu-triangle.wasm`（149,444 字节，sha256 `65f73837b888e2faf7854cd3a7d9e76845f72931116a2bee5f69a9a48b9debaf`；新） | h5box 的 WebGPU 示例；静态链 h5box 的 libwebgpu（用 webgpu-headers a1dc7740 的 `webgpu.h` 编，其中由 webgpu.yml 生成的表与编码器）、Wayland 1.24.0 的 libwayland-client（`wayland-no-ffi.patch`），与由 wayland-protocols 1.45 的 `xdg-shell.xml`、h5box 的 `h5box-gpu-v1.xml` 生成的代码 | Apache-2.0 OR MIT（h5box 的部分）；webgpu-headers 是 BSD-3-Clause；Wayland、wayland-protocols 是 MIT | cf514f1 |
 
-- 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查，331 个循环）。产物是在 ce92428 之前、
+- 静态链接 wali-musl 与 compiler-rt builtins（同上），经 `tools/prepare-wasm.mjs` 预处理（只加信号检查，331 个循环）。产物是在 cf514f1 之前、
   从与它相同的 C 源码编出的（`tools/toolchain` 上传到工作站编，与提交后的逐个核对过相同）。
 - 许可文件：webgpu-headers 的 `LICENSE`（`build-webgpu.sh` 收在输出的 `licenses/webgpu-headers.txt`）；Wayland、wayland-protocols 的同上。都是
   宽松许可：源码附件不放它们的源码，清单给上游地址、版本与 sha256（toolchain.md“WebGPU”的表）。没有 copyleft 的部件。

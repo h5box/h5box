@@ -1234,7 +1234,7 @@ node tools/gen-webgpu.mjs --from webgpu.json --commit <webgpu-headers 的提交>
 | `wgpu-triangle.wasm` | 159,965 | 149,444 | 56,886 | `65f73837…8b9debaf` |
 
 `libwebgpu.a` 111,610 字节（目标文件：wgpu 66,962、surface 3,556、procs 26,319、ring 6,046、协议 1,369）。链进程序的部分（`-O2`，strip 后，
-减去空程序 13,755 / gzip 6,117；1582cf9 的库）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
+减去空程序 13,755 / gzip 6,117；6c6ba84 的库）：整个库连同 libwayland-client 121,560（gzip 38,644）；只建、放一个 instance 31,452（13,069）。
 
 ## raylib 与 Dear ImGui
 

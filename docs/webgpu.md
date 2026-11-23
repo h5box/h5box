@@ -145,7 +145,7 @@ Worker 只查那一种：要 WebGPU 时不再建 WebGL 的探测上下文（不�
 ## 数字
 
 Chromium 153 无头加上面的开关（SwiftShader），`99-display-webgpu.mjs` 打出的；本机 4 核（同时还有别的程序在跑），工作站是回归里的
-（16 线程，432cb6b、64e140e、ce92428 三轮；只经环的往返是后两轮）。box 里的计时（`clock_gettime`）粒度约 5 µs。
+（16 线程，ca70276、0721afc、cf514f1 三轮；只经环的往返是后两轮）。box 里的计时（`clock_gettime`）粒度约 5 µs。
 
 | 项 | 本机 | 工作站 |
 | --- | --- | --- |

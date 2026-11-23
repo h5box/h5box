@@ -294,6 +294,7 @@ relay；新线程把别的线程的广播当成起动消息；`docs/architecture
 | 198fe8b（输入法与 CJK 字体层：合成器的 `zwp_text_input_v3`、页面上收组字的 textarea、`input()` 的 `text` 与 `preedit`、foot 打开输入法、Noto Sans SC 做成按需的字体层；拣到声音那一批之上；程序包换成 `apps-g10-au1.tgz`；full） | 1 | 49：835/0 | 870：1167/0 | 608：420/0 | 768：403/0 | 962：396/3（已知的 12-worker-reuse 600 个进程 ENOMEM；`43-curl-h2` 的两步各超过 300 s，见“没查清”） | 231：167/0 | 1063 | 无 |
 | 5bf85c0（修 foot 丢输入法提交的字：foot 打补丁，序号落后的 `done` 照协议应用；页面不再把同一任务的组字更新合到任务末尾；程序包换成 `apps-g10b.tgz`（只换 `foot.wasm`）；按改动；跑在拣入之前内容相同的树上） | 1 | 3.5：48/0 | 67：62/0 | 101：76/0 | 75：61/0 | 只跑显示与输入法的步骤：36/0 | 1.2：3/0 | 131 | 无（同一份源码换回 `apps-g10-au1.tgz` 只跑显示的集成测试：35 过 1 败，败的就是丢字那条，800 次丢 6 个） |
 | b0f136d（浏览器能力第四批：拖入文件、文件夹与文字，带类型的剪贴板与粘贴图片，屏幕常亮；合入时修了页面的输入打断正在放下的拖入；程序包换成 `apps-g11.tgz`（只换 `sdl3-demo.wasm`）；按改动） | 1 | 18：369/0 | 837：1175/0 | 604：431/0 | 732：414/0 | 只跑 90、91 与两个 99：28/1（只作记录，`91-display-shell` 的 frame 一步页面 30 s 没 load） | 1.7：3/0 | 939 | 无 |
+| cf514f1（图形界面三期第 1 步：webgpu.h 经命令环到浏览器的 WebGPU，`gpu.webgpu.js` 按需载入，示例 `wgpu-triangle`；程序包换成 `apps-g12e.tgz`（只多 `wgpu-triangle.wasm`）；按改动；跑在拣入之前代码相同的树上，合入的树只多文档） | 1 | 12：229/0 | 718：1176/0 | 690：437/0 | 605：415/0 | 55：62/0（只跑 89–97 与 99 的显示步骤，含 `99-display-webgpu`；只作记录） | 1.2：3/0 | 806 | 无 |
 
 Firefox 里本地目录的 1000 个文件（`76-localdir`，11-22，修在回归的容器上）：持久卷第 1 步的门槛（7cd4087，按改动）里这一步超过
 300 s 的时限，下一步因为它留下的循环还在写而多出一个目录；合入之前的树（07cdd6a）用同一份计划、同样的分核再跑，败在同一处，
@@ -435,6 +436,12 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `Input.dispatchDragEvent` 带磁盘上的文件，无头版里非 ASCII 的路径给不出文件）。WebKit 里造的 `DataTransfer` 的 `dropEffect` 设不上：先试设一次，
   设不上就不核对它。“一直没等到结束的拖动”一步只造 `dragenter`、`dragover`，再让真鼠标在屏幕上动。`sdl3-demo` 一步要会打印拖放事件的
   sdl3-demo（`apps-g11` 起），旧程序包下带原因跳过；常亮在无头的 Chromium 里一律被拒，Wake Lock 用页面里的哨兵核对。
+- 浏览器步骤 `99-display-webgpu`：每种浏览器先在运行用的那个里核对“没有 adapter”（程序拿到 `requestAdapter` 的失败、退出 3；不带开关的
+  无头 Chromium、没有 GPU 的 Firefox 与 WebKit 都走这条）。Chromium 再由这一步自己起一个带开关的浏览器（`--enable-unsafe-webgpu
+  --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=swiftshader`，开关只在这一步）画三角形：
+  截图取像素核对颜色与位置、读回、错误作用域、设备丢失、带超时的等待、环作废时等待报错、杀掉与关机后 GPU Worker 10 s 内收掉，页面与 frame
+  两种；运行用的浏览器与别的步骤不加开关。要程序包里的 `wgpu-triangle.wasm`（`apps-g12e` 起），旧程序包下带原因跳过。页面模式里
+  `--lose-ring` 之后紧接着杀进程，理论上可能要等上一个 GPU Worker 关掉（没出现过）。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
