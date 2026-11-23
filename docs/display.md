@@ -66,7 +66,7 @@ await box.display.detach();                                   // 取下来，回
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
 | `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段 |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
-| `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），它后面的事件不等它（见“拖入”） |
+| `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”） |
 | `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
 | `update(id, change): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL` |
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
@@ -400,7 +400,7 @@ commit 不上传。
 
 浏览器能力第四批（2026-11-23；调研见 [browser-capabilities.md](browser-capabilities.md) 的 H）。系统里的文件、文字（文件管理器的文件与文件夹、
 别的页面或程序里选中的字）拖到屏幕上，落到指针下的窗口：合成器照 Wayland 的拖放告诉那个程序（`wl_data_device` 的 `enter`、`motion`、
-`leave`、`drop`，`wl_data_offer` 的类型与第 3 版的 action 协商），SDL3、GTK、Qt 这类程序不改就收得到。盒里程序之间的拖放、从盒里拖出到系统
+`leave`、`drop`，`wl_data_offer` 的类型与第 3 版的 action 协商），SDL3 不改就收得到（GTK、Qt 照协议也该如此，推断：没在盒里试）。盒里程序之间的拖放、从盒里拖出到系统
 不做（见“以后”）。
 
 **合成器**（`src/display/dnd.ts`；无头与页面同一份）：
@@ -425,7 +425,7 @@ commit 不上传。
   起逐次加 1），文件名照原样（同名的第二个起改成 `名 (2).扩展名`，页面一侧做），文件夹连同它下面的一切（`webkitGetAsEntry` 读出，空目录也在）。
   文件按需读：程序读到哪一段才从 Blob 取哪一段（1 MiB 一块，整个挂载缓存 16 块），不整份读进内存，也不计入盒的文件字节上限。只读：写是
   `EROFS`。`/proc/mounts` 里是 `blobs /run/user/0/drop/N blobfs ro,…`。
-- `/run` 不进快照（`VOLATILE_PATHS`），克隆的 box 里没有这些文件。
+- `/run` 不进快照（`VOLATILE_PATHS`）：回滚到检查点之后挂载还在、文件照读；导出的快照与克隆的 box 里没有这些文件（Node 里核对过）。
 - 只留最近 16 次（`KEEP`）的：第 17 次放下时收掉最早的那次，有进程正在用（打开着、工作目录在里面）就留着，下一次放下再试。
 - 一次至多 4096 项（文件与目录，`MAX_DROP`），名字一段至多 255 字节、不能是 `.`、`..`、空的，同一路径两次：整次不收（页面拖来的记日志
   `display: what was dropped is not taken: …`，`input()` 是 `EINVAL`）。没有大小上限（不复制）。读不出来的文件夹（文件在磁盘上变了）整次不收，
@@ -450,15 +450,17 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, files: [{ path: 'dir/a.tx
 await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
 ```
 
-- 在 (x, y)（输出的像素）进入、等那个程序答复（它对这次 `enter` 发了 `accept` 或 `set_actions`，或者 1 秒到了，`DECIDE_MS`），接受就放下，不接受就
-  `leave`。`input()` 在把这一条交给合成器时就返回，放下在其后完成；嵌入方从程序的反应（窗口、输出）看结果。拒绝的程序（如 SDL 的
-  `accept(null)` 与 `set_actions(0, 0)`）当即就 `leave`（Node 里 21 ms），不等那 1 秒。
+- 在 (x, y)（输出的像素）进入、等那个程序答复（它对这次 `enter` 发了 `accept` 或 `set_actions`、它的 offer 没了，或者 1 秒到了，`DECIDE_MS`），
+  接受就放下，不接受就 `leave`。几个 `drop` 一个接一个（前一个做完下一个才进入）；`input()` 的 promise 在它们做完时才成（文件已挂好、`drop`
+  已发给程序），嵌入方从程序的反应（窗口、输出）看它拿到之后做了什么。拒绝的程序（如 SDL 的 `accept(null)` 与 `set_actions(0, 0)`）当即就
+  `leave`（Node 里 21 ms），不等那 1 秒。页面的拖动一直没等到结束（它下面的元素没了，`dragleave` 到不了）时，页面再来输入就当它结束。
 - Node 下文件可以是 `fs.openAsBlob()` 给的 Blob：从磁盘按需读（集成测试 96 MiB 的文件就这样）。
 
 **真实的程序**：SDL3 默认收拖放（`SDL_EVENT_DROP_FILE`、`SDL_EVENT_DROP_TEXT` 默认开），`sdl3-demo` 打印 `drop begin`、`drop position X Y`、
 `drop file 路径 大小 CRC-32`（把文件读一遍）、`drop text …`、`drop complete`。它在 `drop` 之后只等 14 ms 读地址（`Wayland_data_offer_receive`
 不带 extended timeout），所以合成器在发 `drop` 之前就把文件挂好、地址备好，`receive` 时同一个任务里写进管道。SDL 按行拆文字，每行一个
-`SDL_EVENT_DROP_TEXT`。foot 没在这一批试（它收 `text/uri-list` 与文字，贴进终端）。
+`SDL_EVENT_DROP_TEXT`。这 14 ms 在负载下也够：Node 里对 `sdl3-demo` 一个接一个放 300 次（本机 4 核，另开 0、4、8 个空转的进程），300 次都读到了
+  文件。foot 没在这一批试（它收 `text/uri-list` 与文字，贴进终端，推断）。
 
 ## 常亮
 
@@ -481,7 +483,8 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
   于是调 `SDL_DisableScreenSaver()`，Wayland 驱动（`Wayland_SuspendScreenSaver`）给每个窗口（弹出也是）建一个抑制器；`SDL_EnableScreenSaver()`
   或环境变量设成 `1` 才没有。所以“开着一个 SDL 程序屏幕就不熄”是 SDL 的本意（播放器、游戏），也是这里的预期：`sdl3-demo`、`sdl3-gl-demo`、
   `imgui-demo` 打开着时页面都会要 Wake Lock；不想要就给程序设 `SDL_VIDEO_ALLOW_SCREENSAVER=1`。`sdl3-demo` 按 F3 在两者间切换（`screensaver 1|0`）。
-  GLFW（raylib 的）在 Wayland 上只在全屏时建抑制器（推断，没读它的源码核对）；foot、LVGL 的示例不建。
+  `raylib-demo`（GLFW）里有这个接口的名字，GLFW 在 Wayland 上只在全屏时建抑制器（推断，没读它的源码核对）；`foot.wasm`、`lvgl-demo.wasm`
+  里没有这个接口的名字，不会建（核实）。
 - 不用时零开销：没有抑制器时不发任何消息、不调浏览器。
 
 **实测**（浏览器步骤 `99-display-drop.mjs`；Playwright 的无头浏览器，Linux。Chromium 的拖入是 CDP 的 `Input.dispatchDragEvent`，带磁盘上的文件
@@ -492,13 +495,17 @@ await box.display.input([{ type: 'drop', x: 50, y: 40, text: '一段文字' }]);
 
 | | Chromium 153 | Firefox 155 | WebKit 26.6（只作记录） |
 | --- | --- | --- | --- |
-| 页面：小文件、64 MiB 的文件、文件夹（含空目录）进盒，sha256 一致；接受的客户 `dropEffect` 是 copy、拒绝的是 none 且浏览器不放下；文字 | 过（可信的拖动） | 过（造的；中文名的文件） | 见回归记录 |
-| 跨源 frame（没有新的 `allow`）：同上 | 过 | Playwright 够不着跨源 frame，没测 | 见回归记录 |
-| `drop: false`：拖动归页面 | 过 | 过 | 见回归记录 |
-| 粘贴 PNG（页面、frame）：客户按 `image/png` 读到同样像素的 PNG | 过（重新编码，120 → 116 字节） | 页面过（造的，逐字节相同）；frame 没测 | 见回归记录 |
-| 常亮：有抑制器要、没了放、隐藏再可见重新要 | 无头的 Chromium 一律拒（`Wake Lock permission request denied`，`Browser.grantPermissions` 的 `wakeLockScreen` 也不行；完整版 Chromium 的新无头授权之后能拿到，原型核实），日志如实；状态机用页面里的哨兵核对 | 过（真的哨兵） | 见回归记录 |
-| frame 不开 `screen-wake-lock`：日志说怎么开；开了：Chromium 报权限，别的拿到 | 过 | 日志一条过（frame 里拿没拿到够不着看） | 见回归记录 |
-| `sdl3-demo`（程序包 apps-g11）：拖入成 SDL 的 drop 事件、CRC 对得上；它默认的抑制器让页面要 Wake Lock | 过 | 过（造的拖入） | 见回归记录 |
+| 页面：小文件、64 MiB 的文件、文件夹（含空目录）进盒，sha256 一致；接受的客户 `dropEffect` 是 copy、拒绝的是 none 且浏览器不放下；文字 | 过（可信的拖动） | 过（造的；中文名的文件；没有文件夹：造的 DataTransfer 放不进目录） | 过（同 Firefox；造的 DataTransfer 设不上 `dropEffect`，读回总是 none，这一项没核对） |
+| 跨源 frame（没有新的 `allow`）：同上 | 过 | Playwright 够不着跨源 frame，没测 | 过（同上） |
+| `drop: false`：拖动归页面 | 过 | 过 | 过 |
+| 粘贴 PNG（页面、frame）：客户按 `image/png` 读到同样像素的 PNG | 过（重新编码，120 → 116 字节） | 页面过（造的，逐字节相同）；frame 没测 | 过（造的，逐字节相同） |
+| 常亮：有抑制器要、没了放、隐藏再可见重新要 | 无头的 Chromium 一律拒（`Wake Lock permission request denied`，`Browser.grantPermissions` 的 `wakeLockScreen` 也不行；完整版 Chromium 的新无头授权之后能拿到，原型核实），日志如实；状态机用页面里的哨兵核对 | 过（真的哨兵） | 过（真的哨兵） |
+| frame 不开 `screen-wake-lock`：日志说怎么开；开了：Chromium 报权限，别的拿到 | 过 | 日志一条过（frame 里拿没拿到够不着看） | 过（开了拿到） |
+| `sdl3-demo`（程序包 apps-g11）：拖入成 SDL 的 drop 事件、CRC 对得上；它默认的抑制器让页面要 Wake Lock | 过 | 过（造的拖入） | 过（造的拖入） |
+
+工作站的回归（按改动的门槛，程序包 apps-g11，三轮：2538007、430ddb0、731a508）：Node、Chromium、Firefox 全过。WebKit 26.6 只跑显示的步骤（89–97 与两个 99）的
+记录轮（731a508）：57 过 2 败、38 跳过，败的两条都是这一步“造的 DataTransfer 的 `dropEffect`”（上表）；改成先试设一次、设不上就不核对之后，只跑这个步骤
+文件的一轮 Firefox、WebKit 各 12 过 0 败。
 
 **要人测**：从桌面（Windows 资源管理器、macOS Finder、Linux 文件管理器）拖文件、多个文件、文件夹（含很大的文件与很多小文件）进 `sdl3-demo`
 与 Python 客户的窗口，看 `dropEffect` 的光标（接受的窗口上是复制、空处与拒绝的窗口上是禁止）与放下后的内容；从别的页面拖选中的字、拖一张
@@ -1356,9 +1363,9 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 | 文件 | 之前 | 之后 | 增量 |
 | --- | --: | --: | --: |
 | `h5box.js` | 93 873 / 34 246 | 93 876 / 34 247 | +3 / +1（`readClipboard` 把类型传下去） |
-| `kernel.worker.js` | 467 890 / 159 889 | 468 249 / 160 015 | +359 / +126（显示的宿主挂、收拖入的文件，`readClipboard` 的类型） |
+| `kernel.worker.js` | 467 890 / 159 889 | 468 278 / 160 027 | +388 / +138（显示的宿主挂、收拖入的文件，`readClipboard` 的类型，`input()` 等拖入做完） |
 | `process.worker.js`、`display.worker.js`、`shell.js`、`frame.js` | | | 0（逐字节不变） |
-| `display.js`（按需） | 79 450 / 27 272 | 87 724 / 29 938 | +8 274 / +2 666：常亮 +1 028 / +269，带类型的剪贴板 +1 681 / +479，拖入 +5 565 / +1 918 |
+| `display.js`（按需） | 79 450 / 27 272 | 87 977 / 30 015 | +8 527 / +2 743：常亮 +1 028 / +269，带类型的剪贴板 +1 681 / +479，拖入 +5 818 / +1 995 |
 | `screen.js`（按需） | 15 654 / 6 142 | 18 947 / 7 368 | +3 293 / +1 226：常亮 +1 176 / +405，粘贴图片 +92 / +54，拖入 +2 025 / +767 |
 | `lite.js` | 25 577 / 9 740 | 25 580 / 9 736 | +3 / −4（同 `h5box.js`） |
 
@@ -1368,9 +1375,10 @@ foot 打了补丁、页面不再合并组字更新之后（`apps-g10b.tgz`，与
 
 | 项 | 数字 |
 | --- | --- |
-| 放下一个 96 MiB 的文件（Node，`fs.openAsBlob`），Python 客户读一遍算 sha256 | 835–1 125 ms；宿主进程的数组缓冲最多多 50–52 MiB（读过的块等着回收），回收之后多 0（客户关上文件，挂载缓存的块随之放掉）；整份是 96 MiB |
-| 浏览器里 64 MiB 的文件（本机 Chromium，可信的拖动），读完比小文件晚 | 页面 583–670 ms，frame 607–670 ms |
-| 拒绝的程序到 `leave`（Node，`input()` 的 `drop`） | 21 ms（不等 1 秒的时限） |
+| 放下一个 96 MiB 的文件（Node，`fs.openAsBlob`），Python 客户读一遍算 sha256 | 本机 835–1 125 ms，工作站的回归里 664 ms；宿主进程的数组缓冲最多多 42–52 MiB（读过的块等着回收），回收之后多 0（客户关上文件，挂载缓存的块随之放掉）；整份是 96 MiB |
+| 浏览器里 64 MiB 的文件（Chromium，可信的拖动），读完比小文件晚 | 本机：页面 583–670 ms，frame 607–670 ms；工作站的回归（各道同时跑，两轮）：页面 357、411 ms，frame 425、548 ms |
+| 拒绝的程序到 `leave`（Node，`input()` 的 `drop`） | 本机 21 ms，工作站的回归里 32 ms（不等 1 秒的时限） |
+| 对 `sdl3-demo` 一个接一个放（Node，本机 4 核，等每次 `input()`），另开 0、4、8 个空转的进程 | 50、50、200 次都读到了文件（SDL 只等 14 ms），每次 12.9、15.6、11.3 ms |
 
 浏览器里页面与内核 Worker 多占的内存没量成：`performance.measureUserAgentSpecificMemory()` 在无头的 Chromium 里是 `SecurityError`。按做法推断与 Node
 相同：挂载的缓存至多 16 块 × 1 MiB，读过的块等垃圾回收；File 经 MessagePort 交给内核 Worker 不复制内容。
