@@ -318,11 +318,7 @@ sha256 `6eaa13175dfafc99ed23567d0e8db1219b56b3ce65ca877c1e3c61a3f3a3df6b`；= `a
 - 与声音那一批合起来的程序包是 `w10/apps-g10-au1.tgz`（108,260,988 字节，sha256
   `e56de5e6c26e2a763db62f8fb5019bc10144033999f6febed6d53763d5c595c4`；= `apps-g9-au1.tgz` 换上这三个文件、加字体层，88 个文件逐个核对过），
   回归默认用它。
-- NOTICE 里已有的英文句子（字体层一段，foot 与 wl-client 两段各一句）：“fonts-noto-sans-sc.tar.gz (made by tools/toolchain/fonts-cjk.mjs; in an image only where it is
-  named) contains Noto Sans SC 2.004, regular (https://github.com/notofonts/noto-cjk, release Sans2.004), Copyright 2014-2021 Adobe
-  (http://www.adobe.com/), licensed under the SIL Open Font License, Version 1.1, whose text is in that package. foot.wasm and wl-client.wasm
-  contain code generated from text-input-unstable-v3.xml of wayland-protocols 1.45, Copyright 2012, 2013 Intel Corporation, Copyright 2015, 2016
-  Jan Arne Petersen, Copyright 2017, 2018 Red Hat, Inc., Copyright 2018 Purism SPC, under the permission notice in that file.”
+- `NOTICE` 里已加：字体层一段（Noto Sans SC 与它的 OFL 1.1），foot 与 wl-client 两段各一句（由 `text-input-unstable-v3.xml` 生成的代码）。
 
 ## 出附件：`tools/release/`
 

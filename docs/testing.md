@@ -426,7 +426,8 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   `wl-client --text-input` 一条同样：旧程序包下都带原因跳过，所以换程序包之后要看这几条是“过”而不是“跳过”。
 - 已知限制（foot 丢提交的字，没修）：foot 1.28.0 只认序号等于它自己 commit 次数的 done，提交紧跟在它的一次 commit 之后到达时这段字丢。
   本机 Node 用真 foot，每种间隔 20 次、共 280 次丢 5 次：先按键再 `text`，间隔 2 ms、20 ms 各 1 次；先 `preedit` 再 `text`，间隔 0 ms 2 次、2 ms 1 次，
-  5 ms 及以上不丢。回归里的步骤等程序收到上一段再送下一段，不碰这个竞争；碰上了是这个限制，不是新问题。
+  5 ms 及以上不丢。回归里 foot 的两处（集成测试里 foot 输入法一组、`99-display-ime` 的 foot 一步）在按键之后只隔一次截图就送组字，仍可能碰上：
+  表现为组字没画在光标处，或提交的字没进文件。修好之前这样的失败按这一条归类、可单独复跑那一道；修好之后删掉这一条。
 - 浏览器步骤 `97-display-lock`：无头浏览器里 Esc 不放开指针锁与全屏（步骤在屏幕的文档里调 `exitPointerLock()`、`exitFullscreen()`），锁着时真鼠标的
   移动量不可信（在页面里派发带 `movementX/Y` 的 `pointermove`）；Playwright 的 WebKit 没有窗口焦点、锁不了指针，Firefox 够不着跨源 frame 的文档、
   也不往里送输入，这几处带原因跳过；raylib 一步在两次 F 之间等 300 ms（松开与下一次按下落在它的同一帧里就看不到），程序包里的 raylib-demo 没有
@@ -445,7 +446,7 @@ unzip 换进程序包（`w10/apps-w13.tgz`，别的同 `apps-w11.tgz`）后跑�
   之后三轮整道都过）。
 - 没查清（WebKit，只作记录）：`43-curl-h2` 的 “git clone, push and fetch through a Wisp gateway” 与 “timings of 20 small requests and 32 MiB
   downloads” 两步在整套里各超过 300 s 1 次（11-23，输入法一批的 198fe8b；同一分片里前一步 curl 经 Wisp 的 HTTP/2 用例 17 s 过）；这两步那一批没改，
-  此前各轮都过，没有单独复跑。
+  这份清单里此前没有它们的记录，没有单独复跑。
 - 没查清（WebKit，只作记录）：`90-display-page` 败 1 次（11-23，输入法一批合入前的一轮，对应 main 上的 fe73872）：`waitForFunction` 之后读
   `windows()` 找不到 sdl3-demo；这一步那一批没改，同一批前后两轮都过。
 - 没查清（WebKit，只作记录）：`45-python` 的线程一步在整套里败 1 次（11-21，字体缓存一批的 976782b）：输出里是 `parallel False`，
