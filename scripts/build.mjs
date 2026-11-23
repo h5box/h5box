@@ -2,7 +2,7 @@
 // Builds h5box.
 //
 //   dist/                the library: h5box.js (+ agent.js) + kernel.worker.js + process.worker.js (+ display.js,
-//                        and screen.js + display.worker.js + shell.js, which show the display on a page,
+//                        and screen.js + display.worker.js + shell.js + desktop.js, which show the display on a page,
 //                        and gpu.worker.js, a process's OpenGL ES on WebGL, with gpu.webgpu.js, its webgpu.h on WebGPU),
 //                        portal.sw.js with portal.capture.js (what a portal document loads to
 //                        draw itself, box.capturePortal()), and frame.html + frame.js (a box on
@@ -49,9 +49,10 @@ function targets(outdir, entry) {
   return [
     // lite.js: the page's side of a lite box (src/lite, docs/lite.md), which boot() loads only when it falls back;
     // screen.js: the page's side of the display (src/display/page.ts), which box.display.attach() loads, and
-    // shell.js: the default shell (src/display/shell.ts), which screen.js loads unless attach() is told not to.
+    // shell.js: the default shell (src/display/shell.ts), which screen.js loads unless attach() is told not to;
+    // desktop.js: its desktop mode (src/display/desktop.ts), which screen.js loads when attach() asks for it.
     // audio.js: the document's side of the sound (src/audio/page.ts, docs/audio.md), loaded when a program first plays.
-    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', audio: 'src/audio/page.ts' }, outdir, format: 'esm' },
+    { ...common, entryPoints: { ...entry, lite: 'src/lite/box.ts', screen: 'src/display/page.ts', shell: 'src/display/shell.ts', desktop: 'src/display/desktop.ts', audio: 'src/audio/page.ts' }, outdir, format: 'esm' },
     {
       ...common,
       entryPoints: {

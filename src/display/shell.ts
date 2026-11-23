@@ -12,6 +12,9 @@ import { BOTTOM, framePart, LEFT, RIGHT, TITLE, TOP, type ScreenFrame, type Scre
 /** The frame's title bar, its border, the panel: CSS pixels. */
 export const METRICS: ShellMetrics = { title: 30, border: 5, panel: 36 };
 
+/** The words of the shell's buttons by default. */
+export const LABELS: ShellLabels = { minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close', windows: 'Windows' };
+
 /** The window operations the shell uses, as box.display has them. */
 export interface WindowOps {
   update(window: number, change: WindowChange): Promise<void>;
@@ -35,9 +38,25 @@ export interface ShellHost {
 export interface Shell {
   /** Its styles, for the shadow root. */
   readonly sheet: CSSStyleSheet;
+  /** The panel, and the part of it with the windows' buttons (a desktop puts its own things beside it). */
+  readonly panel: HTMLElement;
+  readonly tasks: HTMLElement;
+  /** The words of its buttons, read as they are made (a desktop gives its language's before the first layout). */
+  labels: ShellLabels;
+  /** Draws a window's button in the panel (a desktop: its application's icon and name); null: the window's title. */
+  decorate: ((button: HTMLButtonElement, w: ScreenWindow) => void) | null;
   /** The windows changed (the screen's layout): bottom to top. */
   layout(windows: ScreenWindow[]): void;
   remove(): void;
+}
+
+/** The words of the shell's buttons, and of its panel. */
+export interface ShellLabels {
+  minimize: string;
+  maximize: string;
+  restore: string;
+  close: string;
+  windows: string;
 }
 
 const STYLE = `
@@ -58,6 +77,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .panel { position: absolute; left: 0; right: 0; bottom: 0; height: var(--p); box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 4px 6px;
   background: rgb(22 22 22 / 94%); border-top: 1px solid #000; z-index: 1; font: 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
 .panel[hidden] { display: none; }
+.tasks { display: contents; }
 .panel button { flex: 0 1 200px; min-width: 40px; height: 100%; padding: 0 10px; justify-content: start; background: #2e2e2e; color: #ccc; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; line-height: calc(var(--p) - 10px); }
 .panel button:hover { background: #3a3a3a; }
 .panel button[aria-pressed="true"] { background: #464c57; color: #fff; }
@@ -109,7 +129,10 @@ class Frame {
   private frame: ScreenFrame | null = null;
   private info: WindowInfo | null = null;
 
-  constructor(host: ShellHost, id: number) {
+  private readonly labels: ShellLabels;
+
+  constructor(host: ShellHost, id: number, labels: ShellLabels) {
+    this.labels = labels;
     this.el.className = 'frame';
     this.el.setAttribute('role', 'group');
     const edge = document.createElement('div');
@@ -127,14 +150,14 @@ class Frame {
       b.addEventListener('click', act);
       return b;
     };
-    const min = button('minimize', 'Minimize', () => void host.ops.update(id, { state: 'minimized' }).catch(() => {}));
+    const min = button('minimize', labels.minimize, () => void host.ops.update(id, { state: 'minimized' }).catch(() => {}));
     min.append(icon('minimize'));
     const max = this.max;
     max.className = 'maximize';
     max.type = 'button';
     ownPress(max);
     max.addEventListener('click', () => void host.ops.update(id, { state: this.info?.state === 'maximized' ? 'normal' : 'maximized' }).catch(() => {}));
-    const close = button('close', 'Close', () => void host.ops.close(id).catch(() => {}));
+    const close = button('close', labels.close, () => void host.ops.close(id).catch(() => {}));
     close.append(icon('close'));
     bar.append(this.title, min, max, close);
     this.el.append(edge, bar);
@@ -160,7 +183,7 @@ class Frame {
     this.el.setAttribute('aria-label', nameOf(info));
     if (this.title.textContent !== nameOf(info)) this.title.textContent = nameOf(info);
     const maximized = info.state === 'maximized';
-    const label = maximized ? 'Restore' : 'Maximize';
+    const label = maximized ? this.labels.restore : this.labels.maximize;
     if (this.max.getAttribute('aria-label') !== label) {
       this.max.setAttribute('aria-label', label);
       this.max.title = label;
@@ -178,12 +201,20 @@ export function createShell(host: ShellHost): Shell {
   const panel = document.createElement('div');
   panel.className = 'panel';
   panel.setAttribute('role', 'toolbar');
-  panel.setAttribute('aria-label', 'Windows');
+  panel.setAttribute('aria-label', LABELS.windows);
   panel.style.setProperty('--p', `${METRICS.panel}px`);
+  // The windows' buttons; of no box of its own (the panel lays them out) unless a desktop gives it one.
+  const tasks = document.createElement('div');
+  tasks.className = 'tasks';
+  panel.append(tasks);
   host.root.append(panel);
   const buttons = new Map<number, HTMLButtonElement>();
-  return {
+  const shell: Shell = {
     sheet,
+    panel,
+    tasks,
+    labels: LABELS,
+    decorate: null,
     layout(windows) {
       const seen = new Set<number>();
       windows.forEach((w, i) => {
@@ -191,7 +222,7 @@ export function createShell(host: ShellHost): Shell {
         let f = frames.get(w.id);
         if (w.frame) {
           if (!f) {
-            frames.set(w.id, (f = new Frame(host, w.id)));
+            frames.set(w.id, (f = new Frame(host, w.id, shell.labels)));
             host.screen.append(f.el);
           }
           f.show(w, 2 * i + 1);
@@ -210,16 +241,19 @@ export function createShell(host: ShellHost): Shell {
           });
           buttons.set(w.id, b);
         }
-        const name = nameOf(w.info);
-        if (b.textContent !== name) b.textContent = name;
-        b.title = name;
+        if (shell.decorate) shell.decorate(b, w);
+        else {
+          const name = nameOf(w.info);
+          if (b.textContent !== name) b.textContent = name;
+          b.title = name;
+        }
         b.setAttribute('aria-pressed', String(w.info.focused));
         b.classList.toggle('minimized', w.hidden);
       });
       // The panel in the order the windows came (their stacking changes as they are raised).
       [...buttons.keys()].filter((id) => seen.has(id)).sort((a, b) => a - b).forEach((id, i) => {
         const b = buttons.get(id)!;
-        if (panel.children[i] !== b) panel.insertBefore(b, panel.children[i] ?? null);
+        if (tasks.children[i] !== b) tasks.insertBefore(b, tasks.children[i] ?? null);
       });
       for (const [id, f] of frames) if (!seen.has(id)) (f.el.remove(), frames.delete(id));
       for (const [id, b] of buttons) if (!seen.has(id)) (b.remove(), buttons.delete(id));
@@ -231,4 +265,5 @@ export function createShell(host: ShellHost): Shell {
       panel.remove();
     },
   };
+  return shell;
 }

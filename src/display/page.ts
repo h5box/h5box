@@ -9,7 +9,7 @@
 // on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
 // user's gesture lasts.
 
-import type { DesktopOptions } from './desktop.ts';
+import type { Desktop, DesktopOptions } from './desktop.ts';
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
 import { listenDrops, type PageDrops } from './page-drop.ts';
@@ -30,8 +30,11 @@ export interface ScreenOptions {
   desktop?: boolean | DesktopOptions;
 }
 
-/** The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, and the window operations of the shell. */
-export type DisplayCall = (op: 'attach' | 'detach' | 'update' | 'close', ...args: unknown[]) => Promise<unknown>;
+/**
+ * The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, the window operations of
+ * the shell, and the applications' calls of a desktop (box.display's apps, icon, launch).
+ */
+export type DisplayCall = (op: 'attach' | 'detach' | 'update' | 'close' | 'apps' | 'icon' | 'launch', ...args: unknown[]) => Promise<unknown>;
 
 export interface Screen {
   /** The output as it was when attached. */
@@ -98,9 +101,14 @@ const pastes = (ev: KeyboardEvent): boolean => ((ev.ctrlKey || ev.metaKey) && ev
 export async function attachScreen(container: Element, call: DisplayCall, painter: () => Worker | Promise<Worker>, options: ScreenOptions = {}): Promise<Screen> {
   const scale = options.scale === undefined ? undefined : scaleOf(options.scale);
   if (scale === null) throw failure(EINVAL, `EINVAL: scale: not a number from 1 to 4 in 120ths: ${String(options.scale)}`);
+  const desktop = options.desktop === true ? {} : options.desktop || null;
+  if (desktop !== null && (typeof desktop !== 'object' || options.shell === false)) {
+    throw failure(EINVAL, `EINVAL: desktop: ${options.shell === false ? "it is the default shell's, which shell: false leaves out" : 'not true, false or an object'}`);
+  }
   const screen = new PageScreen(container, call, scale, options.clipboard !== false, options.drop !== false);
   try {
     if (options.shell !== false) await screen.withShell();
+    if (desktop) await screen.withDesktop(desktop);
     await screen.start(await painter());
   } catch (err) {
     screen.remove();
@@ -119,6 +127,8 @@ class PageScreen implements Screen {
   private readonly clipboard: boolean;
   private shell: Shell | null = null;
   private metrics: ShellMetrics | null = null;
+  /** The shell's desktop mode (desktop.ts, dist/desktop.js), when asked for. */
+  private desktop: Desktop | null = null;
   private worker: Worker | null = null;
   private readonly page = new MessageChannel();
   /** Each window's element (by window) and each surface's canvas in it (by canvas number, ScreenSurface). */
@@ -199,6 +209,14 @@ class PageScreen implements Screen {
     this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, this.shell.sheet];
   }
 
+  /** Loads the desktop (desktop.js, next to this script) into the shell; its taskbar's height is the panel's. */
+  async withDesktop(options: DesktopOptions): Promise<void> {
+    const { createDesktop } = (await import(/* @vite-ignore */ new URL('desktop.js', import.meta.url).href)) as typeof import('./desktop.ts');
+    const desktop = (this.desktop = createDesktop({ host: this.host, root: this.shadow, screen: this.root, shell: this.shell!, call: this.call, focus: () => this.keyTarget().focus({ preventScroll: true }), options }));
+    this.shadow.adoptedStyleSheets = [...this.shadow.adoptedStyleSheets, desktop.sheet];
+    this.metrics = { ...this.metrics!, panel: desktop.panel() };
+  }
+
   async start(worker: Worker): Promise<void> {
     this.worker = worker;
     const painter = new MessageChannel();
@@ -226,9 +244,10 @@ class PageScreen implements Screen {
       else if (ev.data.type === 'fullscreen') this.want('fullscreen', ev.data.on);
       else if (ev.data.type === 'field') this.field(ev.data.field);
       else if (ev.data.type === 'drag' && this.drops) this.drops.effect = ev.data.effect;
+      else if (ev.data.type === 'apps' || ev.data.type === 'launches' || ev.data.type === 'failed') this.desktop?.message(ev.data);
     };
     this.output = this.measure();
-    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard };
+    const init: ScreenInit = { page: this.page.port2, painter: painter.port2, ...this.output, visible: !document.hidden, shell: this.metrics, clipboard: this.clipboard, ...(this.desktop && { desktop: true }) };
     this.info = (await this.call('attach', init)) as DisplayInfo;
     this.listen();
   }
@@ -753,6 +772,7 @@ class PageScreen implements Screen {
     }
     for (const [id, box] of this.boxes) if (!boxes.has(id)) (box.remove(), this.boxes.delete(id));
     this.shell?.layout(windows);
+    this.desktop?.layout(windows);
     this.wake.want(windows.some((w) => w.info.inhibitsIdle === true));
     const timings = ((this.host as { h5boxLayouts?: { at: number; ms: number }[] }).h5boxLayouts ??= []);
     if (timings.push({ at: t0, ms: performance.now() - t0 }) > TIMINGS) timings.shift();
@@ -806,6 +826,7 @@ class PageScreen implements Screen {
     if (this.locked) this.root.ownerDocument.exitPointerLock();
     if (this.fullscreen) this.leaveFullscreen();
     for (const off of this.off.splice(0)) off();
+    this.desktop?.remove();
     this.shell?.remove();
     this.host.remove();
     this.worker?.terminate();

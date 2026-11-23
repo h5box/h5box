@@ -1,0 +1,274 @@
+// The desktop (docs/desktop.md): box.display.attach(el, { desktop }) in an empty embedding page (../embedders.mjs), with
+// an image of its own (foot and sdl3-demo with their desktop entries, from the program package apps-dk1 on; a launcher
+// that quits at once): the launchers of ~/Desktop (from /etc/skel) drawn with their icons and localized names; a double
+// click on foot starts it, a taskbar button with its icon comes for its window, "starting" shows meanwhile; the
+// launcher opens by click and by keyboard and starts sdl3-demo; the desktop's icons by keyboard; a launch that quits
+// says so; buttons with roles and names; at devicePixelRatio 2 the icons are drawn at twice the pixels. Without
+// desktop, attach() is as before: no desktop.js, the panel as it was. In a frame on another origin the same, the
+// desktop in the frame's document (Playwright's Firefox delivers no input into a cross-origin iframe: there the
+// embedder's launch() stands in for the double click). Then the numbers: attach() to the desktop drawn, double click to
+// foot's window. With H5BOX_DESKTOP_SHOTS=<dir>, the page's screenshots go there (the desktop, the launcher open, foot).
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { serveEmbedders } from '../embedders.mjs';
+import { clickIn } from '../frame-focus.mjs';
+
+const PROGRAMS = ['busybox', 'bash', 'foot', 'sdl3-demo'];
+const NEEDS = ['foot.wasm', 'foot-data.tar.gz', 'foot.desktop', 'foot.svg', 'foot.png', 'sdl3-demo.desktop', 'busybox.wasm', 'bash.wasm', 'sdl3-demo.wasm'];
+
+/** In the page: boot() with the step's image, a fixed container. */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  window.g = {
+    boot: (options = {}) => boot({ rootfs: `/${image}`, ...options }),
+    container(w, h) {
+      let d = document.getElementById('screen');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'screen';
+        document.body.append(d);
+      }
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      return d;
+    },
+  };
+}
+
+/**
+ * In the document the screen is in (the page's, or the frame's): what the desktop shows. `q` finds in the screen's
+ * shadow root.
+ */
+function look() {
+  const host = document.querySelector('#screen > div') ?? document.body.lastElementChild;
+  const root = host?.shadowRoot;
+  if (!root) return null;
+  const icons = [...root.querySelectorAll('.desk .icon')].map((b) => {
+    const img = b.querySelector('img');
+    const r = b.getBoundingClientRect();
+    return { name: b.textContent, label: b.getAttribute('aria-current'), tab: b.tabIndex, starting: b.classList.contains('starting'), src: img.src.slice(0, 22), natural: img.naturalWidth, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  const tasks = [...root.querySelectorAll('.panel .tasks button')].map((b) => ({ text: b.textContent, src: b.querySelector('img')?.src.slice(0, 22) ?? null, pressed: b.getAttribute('aria-pressed') }));
+  const launcher = root.querySelector('.launcher');
+  const lr = launcher?.getBoundingClientRect();
+  const menu = root.querySelector('.menu');
+  const active = root.activeElement;
+  return {
+    icons,
+    tasks,
+    desk: root.querySelector('.desk')?.getAttribute('aria-label') ?? null,
+    panel: { label: root.querySelector('.panel')?.getAttribute('aria-label'), height: root.querySelector('.panel')?.getBoundingClientRect().height },
+    launcher: launcher && { label: launcher.getAttribute('aria-label'), popup: launcher.getAttribute('aria-haspopup'), expanded: launcher.getAttribute('aria-expanded'), x: lr.left + lr.width / 2, y: lr.top + lr.height / 2 },
+    menu: menu && { hidden: menu.hidden, role: menu.getAttribute('role'), items: [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent) },
+    clock: root.querySelector('.clock')?.textContent ?? null,
+    launching: [...root.querySelectorAll('.launching')].map((d) => d.textContent),
+    toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
+    focus: active ? `${active.tagName.toLowerCase()}.${active.className}:${active.getAttribute('role') ?? ''}:${active.textContent}` : null,
+    frameLabels: [...root.querySelectorAll('.frame button')].map((b) => b.getAttribute('aria-label')),
+    timings: host.h5boxDesktop ?? null,
+    scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(desktop|shell|screen)\.js$/.test(n)),
+  };
+}
+
+/** Watches the screen's shadow root for a "starting" placeholder in the taskbar, from now on (window.seenLaunching). */
+function watchLaunching() {
+  const root = (document.querySelector('#screen > div') ?? document.body.lastElementChild).shadowRoot;
+  window.seenLaunching = [];
+  new MutationObserver(() => {
+    for (const d of root.querySelectorAll('.launching')) if (!window.seenLaunching.includes(d.textContent)) window.seenLaunching.push(d.textContent);
+  }).observe(root, { subtree: true, childList: true });
+}
+
+export default async function ({ page, step, skip, assert, root, browserName }) {
+  const apps = path.join(root, 'demo/apps');
+  const missing = NEEDS.filter((f) => !fs.existsSync(path.join(apps, f)));
+  if (missing.length) {
+    skip('the desktop', `demo/apps has no ${missing.join(', ')} (the program package apps-dk1 on)`);
+    return;
+  }
+  const IMAGE = `demo/e2e-desktop-${randomBytes(4).toString('hex')}.h5img`;
+  const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
+  const { writeImage } = await import('../../../tools/mkimage.mjs');
+  const entries = await rootfsEntries({ appsDir: apps, programs: PROGRAMS });
+  entries.push({ path: '/usr/share/applications/quits.desktop', data: '[Desktop Entry]\nType=Application\nName=Quits\nName[zh_CN]=马上退出\nExec=sh -c "echo bad things >&2; exit 3"\n', mode: 0o644 });
+  writeImage(path.join(root, IMAGE), { entries });
+  const shots = process.env.H5BOX_DESKTOP_SHOTS;
+  const browser = page.context().browser();
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const opened = [];
+  const open = async (options) => {
+    const context = await browser.newContext(options);
+    opened.push(context);
+    const p = await context.newPage();
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup, IMAGE);
+    return p;
+  };
+  /** The document the screen is in: the page, or its frame on another origin. */
+  const screenOf = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  const state = (p, frame) => screenOf(p, frame).evaluate(look);
+  const until = async (p, frame, test, what, ms = 30000) => {
+    let s;
+    for (const end = Date.now() + ms; Date.now() < end; await p.waitForTimeout(30)) {
+      s = await state(p, frame);
+      if (s && test(s)) return s;
+    }
+    throw new Error(`${what}: ${JSON.stringify(s)}`);
+  };
+  const windowOf = async (p, app, what) => {
+    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+      const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.app === app);
+      if (w) return w;
+    }
+    throw new Error(`${what}: no window of ${app}`);
+  };
+  /** boot(), enable(), attach() with `options`: in this page, or in a frame on another origin; when attach() was called. */
+  const start = async (p, frame, options, w = 900, h = 600) => {
+    const movable = await p.evaluate(() => typeof Element.prototype.moveBefore === 'function');
+    return p.evaluate(
+      async ([url, movable, w, h, options, image]) => {
+        const container = window.g.container(w, h);
+        const frame = url && (movable ? url : { url, parent: container });
+        window.box = await window.g.boot(frame ? { frame, rootfs: new URL(`/${image}`, url).href } : {});
+        await window.box.display.enable();
+        const t0 = performance.timeOrigin + performance.now();
+        await window.box.display.attach(container, options);
+        return t0;
+      },
+      [frame ? frameUrl : null, movable, w, h, options, IMAGE],
+    );
+  };
+  const shot = async (p, name) => {
+    if (shots) await p.screenshot({ path: path.join(shots, `${browserName}-${name}.png`) });
+  };
+  const numbers = [];
+
+  /** The desktop in `p` (in a frame on another origin: `frame`): icons, double click, taskbar, launcher, keyboard, failure. */
+  const desktop = async (p, frame, label) => {
+    const t0 = await start(p, frame, { desktop: { lang: 'zh-CN' } });
+    // Drawn: the two launchers of /etc/skel/Desktop, with their pictures, by name; nothing selected yet.
+    let s = await until(p, frame, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
+    assert.deepEqual(s.icons.map((i) => i.name), ['Foot', 'SDL3 演示']);
+    assert.deepEqual(s.icons.map((i) => i.src), ['data:image/png;base64,', 'data:image/svg+xml;bas']);
+    assert.deepEqual(s.icons.map((i) => i.tab), [0, -1]);
+    assert.equal(s.desk, '桌面');
+    assert.deepEqual(s.panel.label, '任务栏');
+    assert.equal(s.panel.height, 40);
+    assert.deepEqual(s.launcher && [s.launcher.label, s.launcher.popup, s.launcher.expanded], ['程序', 'menu', 'false']);
+    assert.match(s.clock, /\d{1,2}:\d{2}/);
+    assert.ok(s.scripts.includes('desktop.js'), JSON.stringify(s.scripts));
+    numbers.push(`${label}: attach() to the desktop drawn ${Math.round(s.timings.drawn - t0)} ms (listed ${Math.round(s.timings.listed - t0)} ms)`);
+    await shot(p, `${label}-desktop`);
+    // Input into a cross-origin frame: Playwright's Firefox delivers none; the embedder's launch() stands in there.
+    const input = !(frame && browserName === 'firefox');
+    if (frame) await screenOf(p, frame).evaluate(watchLaunching);
+    else await p.evaluate(watchLaunching);
+    const t1 = Date.now();
+    if (input) await p.mouse.dblclick(s.icons[0].x, s.icons[0].y);
+    else await p.evaluate(() => window.box.display.launch('/root/Desktop/foot.desktop'));
+    const foot = await windowOf(p, '/root/Desktop/foot.desktop', 'foot from the desktop');
+    numbers.push(`${label}: ${input ? 'double click' : 'launch()'} to foot's window ${Date.now() - t1} ms`);
+    s = await until(p, frame, (x) => x.tasks.length === 1 && x.tasks[0].src && x.launching.length === 0, "foot's taskbar button");
+    // 20 pixels: no PNG of the size, foot's SVG.
+    assert.deepEqual(s.tasks[0], { text: 'Foot', src: 'data:image/svg+xml;bas', pressed: 'true' });
+    assert.deepEqual(s.frameLabels, ['最小化', '最大化', '关闭']);
+    assert.deepEqual(await screenOf(p, frame).evaluate(() => window.seenLaunching), ['正在启动 Foot…']);
+    await shot(p, `${label}-foot`);
+    // The launcher: its menu (registered applications, not NoDisplay, by name), by keyboard: Enter starts SDL3 演示.
+    if (input) {
+      await clickIn(p, s.launcher.x, s.launcher.y);
+      s = await until(p, frame, (x) => x.menu && !x.menu.hidden, 'the launcher open');
+      // By name, as the language sorts them.
+      const order = await p.evaluate(() => ['Foot', 'SDL3 演示', '马上退出'].sort(new Intl.Collator('zh-CN').compare));
+      assert.deepEqual([s.menu.role, s.menu.items, s.launcher.expanded], ['menu', order, 'true']);
+      assert.equal(s.focus, `button.:menuitem:${order[0]}`);
+      await shot(p, `${label}-launcher`);
+      await p.keyboard.press('Escape');
+      s = await until(p, frame, (x) => x.menu.hidden, 'the launcher closed by Escape');
+      assert.match(s.focus, /^button\.launcher:/);
+      await p.keyboard.press('ArrowUp');
+      s = await until(p, frame, (x) => !x.menu.hidden && x.focus === `button.:menuitem:${order[2]}`, 'opened at its last item');
+      await p.keyboard.press('Escape');
+      await p.keyboard.press('ArrowDown');
+      s = await until(p, frame, (x) => !x.menu.hidden && x.focus === `button.:menuitem:${order[0]}`, 'opened at its first item');
+      for (let i = 0; i < 3 && !/SDL3 演示$/.test((await state(p, frame)).focus); i++) await p.keyboard.press('ArrowDown');
+      await until(p, frame, (x) => /SDL3 演示$/.test(x.focus), 'down to SDL3 演示');
+      await p.keyboard.press('Enter');
+      const sdl = await windowOf(p, 'sdl3-demo.desktop', 'sdl3-demo from the launcher');
+      assert.equal(sdl.appId, 'org.h5box.sdl3-demo');
+      s = await until(p, frame, (x) => x.menu.hidden && x.tasks.length === 2 && x.tasks.every((t) => t.src), 'two taskbar buttons');
+      assert.deepEqual(s.tasks.map((t) => t.text), ['Foot', 'SDL3 演示']);
+      // The desktop by keyboard: from the launcher back (Shift+Tab) past the windows' frames to the selected icon.
+      await p.evaluate(() => window.box.display.windows().then((ws) => Promise.all(ws.map((w) => window.box.display.update(w.id, { state: 'minimized' })))));
+      await clickIn(p, s.launcher.x, s.launcher.y);
+      await p.keyboard.press('Escape');
+      for (let i = 0; i < 12 && !/^button\.icon/.test((await state(p, frame)).focus ?? ''); i++) await p.keyboard.press('Shift+Tab');
+      s = await state(p, frame);
+      assert.match(s.focus, /^button\.icon( selected)?::Foot$/);
+      await p.keyboard.press('ArrowDown');
+      s = await until(p, frame, (x) => x.icons[1].label === 'true' && /SDL3 演示$/.test(x.focus), 'the next icon selected');
+      assert.deepEqual(s.icons.map((i) => i.tab), [-1, 0]);
+      await p.keyboard.press('Enter');
+      await windowOf(p, '/root/Desktop/sdl3-demo.desktop', 'sdl3-demo from the keyboard');
+    } else skip(`desktop (${label}): the launcher and the keys`, "Playwright's Firefox delivers no input into a cross-origin iframe");
+    // A launch that quits before its window: the desktop says so.
+    await p.evaluate(() => window.box.display.launch('quits.desktop'));
+    s = await until(p, frame, (x) => x.toast, 'the word that it quit');
+    assert.equal(s.toast, '马上退出 没有打开窗口就退出了（3）bad things');
+    for (const w of await p.evaluate(() => window.box.display.windows())) await p.evaluate((id) => window.box.display.close(id), w.id);
+  };
+
+  try {
+    await step('desktop off: attach() as before (no desktop.js, the panel as it was)', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 } });
+      await start(p, false, {});
+      const s = await until(p, false, (x) => x.panel.label, 'the shell');
+      assert.deepEqual([s.desk, s.launcher, s.menu, s.clock, s.panel.label, s.panel.height], [null, null, null, null, 'Windows', 36]);
+      assert.deepEqual(s.scripts.sort(), ['screen.js', 'shell.js']);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop: launchers drawn, double click starts foot with a taskbar button; the launcher and the keys; a failed launch', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 } });
+      await desktop(p, false, 'page');
+      // Options a frame cannot take, and the desktop without the shell: EINVAL.
+      const errors = await p.evaluate(async () => {
+        const out = [];
+        await window.box.display.detach();
+        for (const o of [{ desktop: true, shell: false }, { desktop: { style: { color: 'red' } } }, { desktop: { apps: 'foot' } }, { desktop: 3 }]) {
+          out.push(await window.box.display.attach(window.g.container(900, 600), o).then(() => 'attached', (e) => e.code));
+        }
+        return out;
+      });
+      assert.deepEqual(errors, ['EINVAL', 'EINVAL', 'EINVAL', 'EINVAL']);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop: at devicePixelRatio 2 the icons have twice the pixels (SVG, or a PNG of the size)', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2 });
+      if ((await p.evaluate(() => devicePixelRatio)) !== 2) return skip('desktop at DPR 2', `devicePixelRatio is ${await p.evaluate(() => devicePixelRatio)} in this browser's page`);
+      await start(p, false, { desktop: { lang: 'en' } });
+      const s = await until(p, false, (x) => x.icons.length === 2 && x.icons.every((i) => i.natural > 0) && x.timings?.drawn, 'the desktop drawn');
+      // foot has a 48x48 PNG and an SVG: 96 pixels asked for, the SVG.
+      assert.deepEqual(s.icons.map((i) => [i.name, i.src]), [['Foot', 'data:image/svg+xml;bas'], ['SDL3 Demo', 'data:image/svg+xml;bas']]);
+      assert.deepEqual([s.launcher.label, s.desk], ['Applications', 'Desktop']);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop in a frame on another origin: the same, in the frame\'s document', async () => {
+      const p = await open({ viewport: { width: 1000, height: 700 } });
+      await desktop(p, true, 'frame');
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step('desktop: the numbers', async () => {
+      for (const n of numbers) console.log(`    ${n}`);
+    });
+  } finally {
+    for (const c of opened) await c.close().catch(() => {});
+    await pages.close();
+    fs.rmSync(path.join(root, IMAGE), { force: true });
+  }
+}
