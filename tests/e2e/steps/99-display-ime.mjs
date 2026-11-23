@@ -207,14 +207,15 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
     if (full) {
       // A composition: preedit at each update, its end the text; Enter (and any key) while composing is the input
       // method's, not the client's. Chromium's own (CDP), then one made in the page in every browser, each update in a
-      // task of its own (updates and an end in one task are one commit, below).
+      // task of its own.
       const compose = async (how) => {
         from = (await out(p, 'ti')).length;
         await how();
         await since(p, 'ti', from, /^commit "你"\ndone \d+$/);
         await p.waitForTimeout(300);
         const got = (await out(p, 'ti')).slice(from);
-        assert.match(got, /^preedit "ni" 2 2\ndone \d+\npreedit "你" 0 3\ndone \d+\ncommit "你"/m);
+        // Chromium's commit is its last update (the text, its caret at the end) and the end: that update first.
+        assert.match(got, /^preedit "ni" 2 2\ndone \d+\npreedit "你" 0 3\ndone \d+\n(preedit "你" 3 3\ndone \d+\n)?commit "你"/m);
         assert.doesNotMatch(got, /^key 28 /m, 'Enter ending the composition is not the client\'s');
       };
       if (cdp)
@@ -226,7 +227,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
           await since(p, 'ti', from, /^preedit "你" 0 3$/);
           await c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Process', code: 'Enter', windowsVirtualKeyCode: 229 });
           await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-          // The commit: Chromium's last update (the text, its caret at the end) and the end in one task: one commit.
+          // The commit: Chromium's last update and the end, in one task: one commit.
           await c.send('Input.insertText', { text: '你' });
           await c.detach();
         });
@@ -247,9 +248,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       got = (await out(p, 'ti')).slice(from);
       assert.equal(got.match(/^commit /gm).length, 1, `one commit: ${got}`);
       assert.doesNotMatch(got, /^key /m, `no key: ${got}`);
-      // A composition's last update and its end in one task (Chromium's commit): only the text goes, no preedit just before
-      // it (a client that moves its cursor for the preedit sends a commit meanwhile, and foot ignores a done of another
-      // serial). Updates in tasks of their own go each.
+      // Updates and the end in one task (Chromium's commit is its last update and the end): each update as it comes, then
+      // the text, once.
       from = (await out(p, 'ti')).length;
       await doc.evaluate(synth, [['start'], ['update', 'pin', 3, 3]]);
       await since(p, 'ti', from, /^preedit "pin" 3 3$/);
@@ -257,7 +257,8 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await since(p, 'ti', from, /^commit "拼音"\ndone \d+$/);
       await p.waitForTimeout(300);
       got = (await out(p, 'ti')).slice(from);
-      assert.match(got, /^preedit "pin" 3 3\ndone \d+\ncommit "拼音"\ndone \d+\n/m, `the last updates not sent before the end: ${got}`);
+      assert.match(got, /^preedit "pin" 3 3\ndone \d+\npreedit "拼" 3 3\ndone \d+\npreedit "拼音" 6 6\ndone \d+\ncommit "拼音"\ndone \d+\n/m, `each update, then the text: ${got}`);
+      assert.equal(got.match(/^commit /gm).length, 1, `one commit: ${got}`);
       // A paste with the textarea focused: the system's clipboard becomes the box's, nothing goes into the textarea.
       await p.fill('#text', 'pasted while composing');
       await p.focus('#text');
@@ -388,9 +389,9 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             await c.send('Input.insertText', { text: '中文' });
             await c.detach();
           } else await doc.evaluate(synth, [['update', '中文', 2, 2], ['end', '中文']]);
-          // A composition whose last update and end come in one task (as a commit does in Chromium): in every browser, made in
-          // the page. foot ignores a done whose serial is not its count of commits, and sends a commit of its own when an
-          // update moves its cursor: the text must not be lost to that.
+          // A composition whose last update and end come in one task (as a commit does in Chromium), made in the page in
+          // every browser: the update moves foot's cursor (it commits a cursor rectangle meanwhile), and the text still
+          // reaches bash (tools/toolchain/patches/foot-ime-done-serial.patch).
           await doc.evaluate(synth, [['start'], ['update', 'pin', 3, 3]]);
           await p.waitForTimeout(300);
           await doc.evaluate(synth, [['update', '拼音', 2, 2], ['end', '拼音']]);
