@@ -14,7 +14,7 @@ export const OPENAI_SHELL_TOOL = { type: 'shell', environment: { type: 'local' }
 export const OPENAI_APPLY_PATCH_TOOL = { type: 'apply_patch' } as const;
 /**
  * OpenAI's computer tool (Responses API; docs/agent.md 桌面工具; developers.openai.com, tools-computer-use and its
- * integration recipes, read 2026-11-23): a computer_call's actions run on the desktop tools, its output is the screen's
+ * integration recipes, read 2026-11-24, UTC+8): a computer_call's actions run on the desktop tools, its output is the screen's
  * screenshot after them (detail "original"), within the limits it takes as it is.
  */
 export const OPENAI_COMPUTER_TOOL = { type: 'computer' } as const;

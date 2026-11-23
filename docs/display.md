@@ -20,6 +20,9 @@
 > 浏览器能力第四批（2026-11-23）：**拖入**（系统里的文件、文字拖到窗口上，Wayland 的拖放，文件经只读的 Blob 挂载进盒；无头时 `input()` 的
 > `drop`）、**带类型的剪贴板**（粘贴的图片进盒里，`readClipboard(type)`、`writeClipboard({ 类型: 字节 })`）、**常亮**（`zwp_idle_inhibit_manager_v1`，
 > 页面上是 Screen Wake Lock；`WindowInfo.inhibitsIdle`），见“拖入”“剪贴板”“常亮”。
+> 桌面给 agent（2026-11-24）：**输入的来源与仲裁**（`input()`、`update()`、`close()` 的 `source: 'agent'`，用户优先，坐标所对的
+> `output` 过期即 `ESTALE`；`operator()`、`onOperator()`）、页面上的**操作提示**（agent 的指针与“正在操作”）、`capture()`（缩小的图连同
+> 那一刻的输出与窗口）与 `info()`，见“输入的来源与仲裁”“操作提示”；给模型的工具见 [agent.md](agent.md)“桌面工具”。
 
 ## 用法
 
@@ -52,30 +55,40 @@ await box.display.readClipboard();                   // 盒里的剪贴板的文
 await box.display.writeClipboard({ 'image/png': png }); // 按类型给字节（Uint8Array、Blob 或文本），只提供这些类型
 await box.display.readClipboard('image/png');        // 选区按这个类型的字节（Uint8Array），没有这个类型就是 null
 
+await box.display.info();                            // 现在的输出（接着页面时跟着容器走），样子同 enable() 的回答
+const shot = await box.display.capture({ maxSide: 1568, maxPixels: 1_150_000 }); // 缩小的 PNG，连同那一刻的 output 与 windows
+await box.display.input(events, { source: 'agent', output: shot.output }); // agent 的输入：用户优先；输出已不是 shot.output 时 ESTALE
+const off = box.display.onOperator((o) => {});       // 谁在操作：{ who: 'user' | 'agent' | null, pointer, holding, wait }
+
 await box.display.attach(document.querySelector('#screen'));  // 显示铺满这个元素：每个窗口一块 canvas，默认外壳、剪贴板
 await box.display.attach(el, { shell: false, clipboard: false }); // 不要默认外壳、不与系统剪贴板来往
 await box.display.attach(el, { drop: false });                // 拖到屏幕上的东西不进盒（归页面自己处理）
 await box.display.attach(el, { desktop: { lang: 'zh-CN' } }); // 外壳的桌面模式：桌面图标、任务栏（desktop.md）
+await box.display.attach(el, { agent: { quietMs: 2000, idleMs: 5000, notice: 'AI 正在操作' } }); // 见“输入的来源与仲裁”“操作提示”
 await box.display.detach();                                   // 取下来，回到无头
 
 await box.display.apps({ lang: 'zh-CN' });           // 盒里的程序（.desktop 的登记）；icon()、launch()、onApps() 见 desktop.md
 ```
 
 签名（`src/api/display.ts`，类型从 `h5box` 与 `h5box/node` 导出：`BoxDisplay`、`DisplayOptions`、`DisplayInfo`、`WindowInfo`、`DisplayInput`、
-`WindowChange`、`WindowState`；`AttachOptions` 只从 `h5box`；程序的类型见 [desktop.md](desktop.md)）：
+`DisplayInputOptions`、`DisplayCapture`、`DisplayOperator`、`WindowChange`、`WindowState`；`AttachOptions` 只从 `h5box`；程序的类型见 [desktop.md](desktop.md)）：
 
 | 方法 | 说明 |
 | --- | --- |
 | `enable({ width?, height?, scale?, frameRate? }): Promise<DisplayInfo>` | 输出 1280×800 像素、缩放 1、帧回调每秒 10 次（0 < x ≤ 240）是默认；边长 1–8192；缩放是 1–4 之间的 120 分之几（1.25、1.5、1.1 可以，1.3333 是 `EINVAL`），见“分数缩放”。再调一次：选项相同（或不给）返回同一份，不同则 `EBUSY` |
 | `windows(): Promise<WindowInfo[]>` | 已映射的顶层窗口，自下而上：编号、标题、`app_id`、窗口几何（`set_window_geometry`，没有就是整个表面）在输出上的位置与大小、是否有键盘焦点、建它的进程号；`state`（`normal`、`maximized`、`fullscreen`、`minimized`）、`decorated`（框由外壳画）、`resizable`（最小与最大尺寸不同）；`inhibitsIdle: true`：它的程序要求别熄屏（见“常亮”），没有时不带这个字段；`app`：它属于哪个登记的程序（`launch()` 起的按进程号，别的按 app_id；登记读过之后才有，对不上不带，见 [desktop.md](desktop.md)） |
 | `screenshot({ window? }): Promise<Uint8Array>` | PNG（8 位 RGBA）：整个输出（底色 #202020，不透明），或一个窗口的几何范围（保留它自己的透明度）。窗口还没有内容时 `EBUSY` |
-| `input(events): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”） |
-| `close(id): Promise<void>` | 没有这个窗口时 `ENOENT` |
-| `update(id, change): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL` |
+| `info(): Promise<DisplayInfo>` | 显示现在的样子：同 `enable()` 的回答，宽高与缩放是此刻的输出（接着页面时是页面的） |
+| `capture({ window?, region?, maxSide?, maxPixels? }): Promise<DisplayCapture>` | 同 `screenshot()` 的图，或输出上的一块（`region`：输出像素的 `{ x, y, width, height }`，裁到输出里；与 `window` 只能给一个），长边超过 `maxSide`、像素超过 `maxPixels` 时由合成器按方块平均缩小（不放大）；回答 `{ png, width, height, area, output, windows }`：图的大小、它画的是输出上哪一块（输出像素）、那一刻的输出与窗口清单（与画图在同一个任务里取）。坐标依它换算 |
+| `input(events, options?): Promise<void>` | 依次注入；有一条不认得就整批不做（`EINVAL`）。`drop` 在程序答复之后才放下（至多 1 秒），一次接一次；返回的 promise 在这一批（和之前）的 `drop` 做完时才成，同一批里它后面的别的事件不等它（见“拖入”）。`options`（`DisplayInputOptions`）：`source: 'agent'` 是 agent 的输入，可能被拒（`EBUSY`、`ECANCELED`，见“输入的来源与仲裁”）；`output: { width, height, scale }` 是这批坐标所依据的输出，不是现在的输出就 `ESTALE`、什么也不做。不给选项的与以前一样 |
+| `close(id, options?): Promise<void>` | 没有这个窗口时 `ENOENT`；`options` 同 `input()` 的 |
+| `update(id, change, options?): Promise<void>` | 像外壳那样改一个窗口（`WindowChange`，输出的像素）：`focused: true` 提到最上、给键盘（最小化的先显示）；`state`；`x`、`y` 立即移动（最大化、全屏时是还原后的位置）；`width`、`height` 经 configure 要程序换大小，程序按它提交后才换，同给的位置随之生效。见“窗口管理”。没有这个窗口 `ENOENT`，不认得的值 `EINVAL`；`options` 同 `input()` 的 |
 | `onWindows(listener): () => void` | 窗口有变化（来、去、移动、换大小、焦点、标题、状态）时，以 `windows()` 的样子调 `listener`，一个任务里的变化合成一次；返回的函数停止。订阅时不先调一次 |
+| `operator(): Promise<DisplayOperator>` | 谁在用这个座位：`who`（`'user'`：用户按着键或按钮、或在安静期内；`'agent'`：agent 的输入在空闲时长内来过、且在用户的之后；`null`）、`pointer`（`who` 是 `'agent'` 时它最后放指针的地方，输出像素）、`holding`（用户按着）、`wait`（agent 的输入还要等几毫秒） |
+| `onOperator(listener): () => void` | `who`、`pointer`、`holding` 变了时调 `listener`（安静期、空闲时长到点时也会变）；返回的函数停止。订阅时不先调一次 |
 | `readClipboard(type?): Promise<string \| Uint8Array \| null>` | 盒里剪贴板（选区）的文本：没有、或没有文本类型时 `null`；程序的选区经管道读到它关上为止，5 秒没写入 `ETIMEDOUT`，过 16 MiB `EFBIG`。给了 `type`（MIME 类型，如 `'image/png'`，大小写不论）：选区按这个类型的字节，没有这个类型 `null`，过 64 MiB `EFBIG`；空串 `EINVAL` |
 | `writeClipboard(data): Promise<void>` | `data` 成为盒里的剪贴板，有键盘的程序当即得到它（别的程序在拿到键盘时）：文本（以五种文本类型提供），或 `{ 类型: 字节 }`（`Uint8Array`、`Blob`（程序要时才读）或文本按 UTF-8，1–64 个类型，只提供这些）；别的 `EINVAL` |
-| `attach(container, { scale?, shell?, clipboard?, drop?, desktop? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
+| `attach(container, { scale?, shell?, clipboard?, drop?, desktop?, agent? }): Promise<DisplayInfo>` | 显示接到页面上，铺满 `container`（一个元素，要有大小），输出跟它走；`scale` 同 `enable()` 的，不给就按 `devicePixelRatio` 取到 120 分之几（限在 1–4）并跟着变；`shell: false` 不要默认外壳；`clipboard: false` 不与系统剪贴板来往（见“剪贴板”）；`drop: false` 拖到屏幕上的东西不进盒（见“拖入”）；`desktop: true` 或选项：外壳的桌面模式（默认关，见 [desktop.md](desktop.md)；与 `shell: false` 一起、选项不对是 `EINVAL`）；`agent: { quietMs?, idleMs?, notice? }`：用户输入后 agent 等多久、agent 停下多久算不在操作（整毫秒，0–60000，别的值用默认），提示的文字或 `false`（见“输入的来源与仲裁”“操作提示”；都是纯数据，frame 模式照样传）。回答接上时的输出。已接着 `EBUSY`，不是元素 `EINVAL` |
 | `apps({ lang? })`、`icon(名字或 id, { size? })`、`launch(id, { files?, uris?, env? })`、`onApps(listener, { lang? })` | 盒里的程序（freedesktop 的 `.desktop` 与图标）：列出、取图标、启动（回进程号）、听变化，见 [desktop.md](desktop.md) |
 | `detach(): Promise<void>` | 取下来：页面上的东西全拿走，输出回到 `enable()` 给的；没接着时什么也不做 |
 
@@ -301,7 +314,7 @@ commit 不上传。
 - 右键的 `contextmenu` 被拦下（右键给程序）。
 - 屏幕失焦（点了页面别处、切到别的窗口或标签页）时，它按下而没松开的键与按钮都松开，修饰键也是；Caps Lock 等的锁定状态不动。焦点在
   屏幕元素与输入法的 textarea 之间移动不算失焦（`focusout` 看 `relatedTarget`，见“输入法”）。
-- 嵌入方 `box.display.input()` 照旧可用；与真实输入交错时由嵌入方保证成对。
+- 嵌入方 `box.display.input()` 照旧可用；与真实输入交错时由嵌入方保证成对。agent 的输入（`source: 'agent'`）由合成器按“输入的来源与仲裁”让用户优先。
 
 **frame 模式**（gui.md 取舍 4：屏幕在 frame 的文档里）：
 
@@ -348,6 +361,63 @@ commit 不上传。
 - **自己画外壳**（不用 frame 时）：`shell: false`，然后用 `windows()`/`onWindows()` 与 `update()`、`close()` 做。合成器这时不给窗口框命中
   （没有外壳尺寸），拖动缩放由自己的界面调 `update()` 做；屏幕元素自成层叠上下文，自己的元素放在容器里、盖在屏幕上面或旁边（交错在
   窗口之间的框做不到，这一版不提供）。浏览器步骤用一个只有 `update()` 与 `onWindows()` 的“外壳”核对这条路走得通。
+
+## 输入的来源与仲裁
+
+一套键鼠两个人用：用户在页面上的真实输入，与 agent 经 `input()`、`update()`、`close()` 带 `{ source: 'agent' }` 注入的（[agent.md](agent.md)
+“桌面工具”都这样带，远程通道上服务器的输入一律当 agent 的）。不带来源的调用是嵌入方自己的：不仲裁、不计入，与以前一样。状态机在合成器里
+（`src/display/arbiter.ts`，单调时钟），无头与页面同一份，`display.ts` 只在输入的入口接它。
+
+**规则**（先写成文字再实现，每条都有先拒后过的单元测试 `tests/unit/display-arbiter.test.ts`）：
+
+1. 没接页面（无头、Node）时没有用户，不仲裁，agent 的输入照常进。
+2. 用户按着键或按钮时，agent 的调用整个被拒：`EBUSY`（“the user holds a key or button on the screen …”），什么也不做。
+3. 用户的任何输入之后的安静期里，agent 的调用整个被拒：`EBUSY`，消息里有还要等多少毫秒。用户的输入：页面送来的指针、按钮、滚轮、键、
+   输入法的文字，与拖到屏幕上、粘贴；指针离开屏幕不算。安静期默认 2000 ms，`attach(el, { agent: { quietMs } })` 可改（0–60000）。
+4. agent 按着键或按钮没放时用户有输入：先替 agent 松开（后按的先松，程序照常收到松开），再处理用户的；agent 的下一次调用被拒一次：
+   `ECANCELED`（“… they were released, and the rest of the agent's action is not done”），之后照 2、3。
+5. agent 动过指针之后，用户这一批里先到的按钮或滚轮落在用户的指针处：页面不重发没变的位置，合成器替它补上用户上次的位置。
+6. 调用带 `output` 时（坐标所依据的输出，`capture()` 的 `output`），与现在的输出不同就 `ESTALE`，什么也不做（容器改了大小、
+   `devicePixelRatio` 变了、接上或取下）。检查与注入在同一个任务里，两者之间输出不会变。顺序：先 4 的告知，再 2、3，再 6。
+
+取舍：
+
+- 规则 4 的另一种做法是合成器拒掉“agent 这一次动作余下的部分”。没这样做：合成器不知道 agent 的一次动作有几批，所以定为“下一次调用被拒
+  一次”；工具一侧一个动作的各批依次发（拖动是按下、中途、松开几批），被拒即停，余下的不发，效果相同，也不会因为合成器猜错了动作的边界而
+  拒掉 agent 的下一个动作。
+- 窗口操作（`update()`、`close()`）也照 2–4：用户正拖着窗口时，agent 不能把它最大化或关掉。剪贴板（`readClipboard`、`writeClipboard`）
+  不争键鼠，不仲裁。默认外壳的按钮（标题栏的最小化、最大化、关闭，面板）不经合成器的输入：页面在调它们的 `update()`、`close()` 之前先告诉
+  合成器一次用户的输入（空的一批），所以它们同样开始安静期、替 agent 松开。
+- 被拒的是整批：一批里的事件在同一个任务里进合成器，中间插不进用户的输入，所以一批要么全做要么全不做，结果是确定的。
+
+**单独给 agent 一个 seat，不做**。依据：
+
+- 工具包：SDL3（`SDL_waylandevents.c`，读的是 release-3.4.0 的源码，盒里是 3.4.20）认多个 seat，但键盘与鼠标的焦点是 SDL 全局的一个（`SDL_SetKeyboardFocus`、
+  `SDL_SetMouseFocus`）：两个 seat 的焦点在不同窗口时，后到的 `enter` 抢走程序眼里的焦点。LVGL（`lv_wayland.c`，看的是 9.2.2 的源码，盒里的
+  9.6.0 没取到）只有一个 `struct seat`；测试客户 `wl-client.c` 遇到几个 `wl_seat` 只留最后一个，Python 客户只绑一个。foot 1.28（`wayland.c`）
+  每个 seat 各有焦点，是例外。
+- 合成器：键盘焦点、修饰键、隐式抓取、弹出窗口的 grab、文本输入（输入法按 seat 启用）、剪贴板的选区（`wl_data_device` 按 seat）都按一个 seat
+  做：第二个 seat 要把这些全拆成两份，而 agent 在自己的 seat 上复制的东西，用户的 seat 上粘贴不到。
+- 页面：浏览器只画一个系统光标；第二个指针只能靠页面自己画。
+- 一个 seat 加上面的规则，用户看到的、程序收到的都是一个人在用，冲突时用户优先，代价最小。
+
+**状态对外可见**：`box.display.operator()` 与 `onOperator(listener)`（见“用法”的表）；页面上合成器发 `operator` 消息给屏幕（下一节的提示用它）。
+agent 第一次调用之前（且没人订阅时）合成器不发这类消息、不起定时器；之后在安静期、空闲时长到点时各起一个定时器再算一次（Node 下 `unref`）。
+“agent 在操作”是它的输入在空闲时长（默认 5000 ms，`attach` 的 `agent.idleMs`）内来过、且在用户的输入之后。
+
+## 操作提示
+
+agent 在操作时（`operator().who` 是 `'agent'`），屏幕上有它指针的位置（一个橙色的圈，中心一点，黑边，与系统光标分得清）和顶部居中的
+“Agent 正在操作”（英文 “An agent is operating”；`role="status"`）。agent 停下空闲时长之后、或用户一动，就藏起来。
+
+- 单独的文件 `src/display/agent-mark.ts`：屏幕的 shadow root 里一层（盖在窗口与外壳的面板之上，`pointer-events: none`，样式是它自己的
+  构造样式表），页面收到合成器第一条说 agent 在操作的消息时才建；`page.ts` 只在收消息处接一行，外壳（`shell.ts`）不改。
+- 文字：默认按浏览器的语言（`navigator.language` 是 `zh` 开头的用中文，否则英文）；`attach(el, { agent: { notice: '…' } })` 换成自己的，
+  `notice: false` 不建这一层（嵌入方用 `onOperator()` 自己画）。规则照旧。
+- `shell: false` 时照样显示：提示不属于外壳，自己画外壳的嵌入方要它就留着，不要就 `notice: false`。
+- frame 模式：屏幕在 frame 的文档里，提示也在那里；`attach` 的选项是纯数据，照样传过去（浏览器步骤核对）。
+- 体积：`screen.js` 19300 → 21515 字节（gzip -9：7455 → 8259），含这一层、收消息的一行与外壳的按钮先告知用户输入的一行；`display.js` 88364 → 95245（30142 → 32594），
+  含仲裁、`capture()` 的裁剪与缩小。
 
 ## 剪贴板
 
@@ -1021,7 +1091,8 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
 
 - **快照**：`/run` 本来就不进快照、回滚不动它（`snapshot.ts` 的 `VOLATILE_PATHS`），套接字节点因此在回滚后
   还在；显示的状态（窗口、焦点）不在快照里。回滚默认结束全部进程，客户随之断开、窗口消失，显示本身保持开着。
-- **审计**：不记显示的事件；客户进程的启动、退出照常记（`exec`、`exit`），UNIX 套接字上的连接与输入注入不记。
+- **审计**：不记显示的事件；客户进程的启动、退出照常记（`exec`、`exit`），UNIX 套接字上的连接与输入注入不记。agent 的桌面工具调用由
+  agent 层照别的工具记（`tool`/`tool-end`，[audit.md](audit.md)），合成器不另记。
 - **资源上限**：客户的缓冲在它自己的线性内存里，计入它的内存；它建的 memfd 计入 box 的文件字节与节点。注意现在一块可写共享
   映射的 memfd 在内核里还有两份（文件本身，和映射写回时用来比较的副本，`mm.ts`），见“以后”。
 
@@ -1141,6 +1212,12 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
 - 浏览器步骤 90–97 的点击都经 `tests/e2e/frame-focus.mjs` 的 `clickIn()`：点的位置在跨源 frame 的 iframe 里时，等顶层文档的焦点到了那个 iframe
   再往下（按键）。Chromium 的这种 frame 在自己的进程里，键按浏览器进程记的焦点 frame 送，点击改焦点是异步的：工作站上负载下点完立刻按键
   120 次丢 7 次（键到了顶层页面，它的 blur 在其后），等焦点到了再按 120 次不丢。人按键在点击之后几十毫秒，不是产品的问题。
+- 输入的来源与仲裁、操作提示、`capture()`：单元 `tests/unit/display-arbiter.test.ts`（步进的时钟：无页面不仲裁、规则 2–5 各先拒后过、`who`
+  与空闲时长、取下后忘掉用户）；`display.test.ts` 的两组（页面上用户按着时 agent 的 `input`、`update`、`close` 都 `EBUSY` 而不带来源的照常，
+  安静期后照常；agent 按着时用户一动，客户先收到 Shift 与按钮的松开再收到移动，agent 下一次 `ECANCELED` 一次；`ESTALE`；没有 agent 时一条
+  `operator` 消息也不发，agent 来过后发、空闲后再发一次；`capture()` 的平均缩小、`maxPixels`、区域的裁剪、窗口与三种 `EINVAL`）；
+  `display-agent-mark.test.ts`（提示建好时藏着、agent 操作时出现且指针按缩放折成 CSS 像素、不操作时藏起，中英文的选取）。浏览器
+  `tests/e2e/steps/98-agent-desktop.mjs`（页面与跨源 frame）：见 [agent.md](agent.md)“桌面工具”的测试。
 
 ## 数字
 

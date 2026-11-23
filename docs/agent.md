@@ -5,7 +5,7 @@ agent 的模型循环跑在 box 外面（嵌入方的应用或后端），box �
 分两层：
 
 - **公共 API 的补充**（`h5box`、`h5box/node`）：`box.exec()`、进程的标准输入流、`box.kill()`/`box.terminate()`。
-- **agent 模块**（`h5box/agent`，即 `dist/agent.js`，源码在 `src/agent/`，只依赖公共 API）：跨调用保持状态的 shell 会话、后台进程、文件工具，以及对接 Claude、OpenAI 和通用函数工具的适配层。
+- **agent 模块**（`h5box/agent`，即 `dist/agent.js`，源码在 `src/agent/`，只依赖公共 API）：跨调用保持状态的 shell 会话、后台进程、文件工具、桌面工具（默认关），以及对接 Claude、OpenAI 和通用函数工具的适配层。
 
 本文讲模型循环和 box 在同一个页面或同一个 Node 进程里的情形。模型循环在所有者的后端、box 在最终用户的浏览器里，或者要用 MCP 接入，见 [agent-remote.md](agent-remote.md)。
 
@@ -417,6 +417,109 @@ const system = await withAgentNotes(kit, 'You work in a Linux sandbox.'); // 列
 - bash 工具的超时、中止结束这条命令时，处理函数的 `ctx.signal` 触发；`ctx.cmd` 与审计事件的 `cmd`、这次工具调用的 `tool-end` 里的 `cmds` 相同，可以把一次调用和工具调用对上。
 - 参数、stdin、环境变量来自模型写的命令，是不可信输入：有副作用的处理函数要自己确认、鉴权、限流。
 
+### 桌面工具（默认关）
+
+box 开了显示（[display.md](display.md)）时，模型可以像人一样用桌面：列窗口、截图、键鼠、窗口操作、剪贴板、等窗口。外壳的窗口框、面板是
+页面的 DOM，不在截图里、也点不到，所以模型不“点图标”，而是经窗口与程序做（列程序、按名字启动等桌面的程序登记合入后再接，见下）。实现在
+`src/agent/desktop.ts`。
+
+```ts
+const kit = new AgentToolkit(box, { desktop: true });   // 或 { desktop: { maxSide: 1568, maxPixels: 1_150_000 } }
+await box.display.enable();                              // 显示由嵌入方打开；工具不替它开
+kit.offersDesktop;                                       // true：options.desktop 开着，而且有显示可用（精简 box 没有）
+```
+
+**三个工具**（`DESKTOP_TOOLS`，分成三个的理由：只看不动的 `desktop_look` 在 MCP 里标只读，客户可以免确认；键鼠一个工具、动作成列表，
+一次调用做完一串；管理窗口与程序的放一起，参数各自简单）：
+
+| 工具 | `action` / 参数 | 做什么 |
+|---|---|---|
+| `desktop_look` | `windows` | 窗口清单：编号、标题、`app_id`、位置大小（截图的像素）、状态、哪个有键盘。不截图，几十个 token |
+| | `screenshot`（`window` 可选） | 整个屏幕或一个窗口的图，随图给窗口清单（截图里没有窗口框） |
+| | `wait`（`until`：`appears`、`closes`、`changes`；`window`、`title`（包含，不分大小写）、`app_id`；`timeout_ms` 默认 10000、至多 60000） | 等窗口出现、关掉、变化，用 `onWindows()`，不反复截图 |
+| | `read_clipboard` | 剪贴板的文本 |
+| `desktop_input` | `actions`：`move`、`click`、`double_click`、`triple_click`、`mouse_down`、`mouse_up`、`drag`（`x, y` 到 `to_x, to_y`）、`scroll`（`dx`、`dy` 格数）、`key`（`keys`：`"ctrl+s"`、`"Return"`；`repeat`）、`type`（`text`，任何文字：程序启用了输入法就走 `text` 事件，否则只能 ASCII）、`wait`（`ms`）；`button`；`keys` 在 click、drag、scroll 上是按着的修饰键。`window`：坐标是那个窗口截图的像素；`screenshot: true`：做完再给一张图 | 依次做，一个动作是一批或几批（拖动：按下、四步、松开，间隔 15 ms） |
+| `desktop_manage` | `run`（`command`）、`activate`、`close`、`maximize`、`minimize`、`restore`、`fullscreen`、`move`（`x, y`）、`resize`（`width, height`）、`write_clipboard`（`text`） | 起图形程序、窗口操作、写剪贴板 |
+
+留给以后的名字：`desktop_manage` 的 `apps`（列出有哪些程序）与 `launch`（按名字启动），等 box 能报出它的程序（桌面的程序登记）再接；现在
+不在给模型的枚举里。
+
+**坐标只有一种说法**：模型看到的那张图的像素。整屏截图与窗口清单是同一套（没截过图也能按清单里的位置点）；带 `window` 的坐标是那个窗口
+截图的像素（窗口挪了照样对，以它现在的位置为准）。工具把它换成输出像素（取像素的中点），**绑定出图那一刻的输出**：
+
+- 换算随 `input()` 带上那一刻的 `output`，合成器在同一个任务里核对：输出变了（容器改了大小、`devicePixelRatio` 变了、接上或取下）就
+  `ESTALE`，什么也不做，模型被告知 `The screen changed since you last looked (its size or scale): your positions no longer fit it. … Take a new screenshot, or list the windows, and work the positions out again.`，
+  之后带坐标的动作要它先再看一次。
+- 窗口截图之后那个窗口改了大小：`window 3 changed size since your screenshot of it: take a new one.`
+- 没看过就给坐标：`look first: …`；出了图的范围：`… is off the screen, which is 1280x800 pixels as you see it`。
+
+**图的大小**：默认缩到长边至多 1568、像素至多 115 万（`DESKTOP_MAX_SIDE`、`DESKTOP_MAX_PIXELS`），由合成器按方块平均缩小
+（`box.display.capture()`，Node 里也行，不靠画布）。依据：Claude 的视觉文档（platform.claude.com，vision，2026-11-24 读，东八时间）标准档的长边
+1568、视觉 token 至多 1568（`⌈宽/28⌉×⌈高/28⌉`），高分辨率档 2576、4784；computer use 的工具结果里超限的图被拒而不是缩小，普通的图超了会被
+API 再缩一次、坐标就对不上；1568 与 115 万像素在两档里都原样收。OpenAI 的视觉文档（developers.openai.com，images-vision，同日读）：32 像素的块，
+`high` 至多 2500 块、长边 2048，computer use 建议 `detail: "original"`。桌面的图带 `detail: 'original'`（`ToolImage.detail`），OpenAI 的两个适配
+照它写；这个尺寸在 `high` 下也不会被缩。字节超过 `images.maxBytes` 时同读图片：页面里转 JPEG，Node 里要 `resize`。`images: false` 时不给图，
+截图被拒并说明，清单照常。
+
+**省 token**：
+
+| | Claude（视觉 token） | OpenAI（块） |
+|---|--:|--:|
+| 一张 1280×800 的整屏（无头的默认输出，原样） | 1334 | 1000 |
+| 1600×1000 的页面输出 → 1356×847 | 1519 | 1161 |
+| 3840×2160（DPR 2 的大容器）→ 1430×804 | 1508 | 1170 |
+| 三个工具的定义（`toolDefinitions('anthropic', DESKTOP_TOOLS)`） | 5155 个字符，约 1300 token（按 4 字符一 token 估，没有用分词器量） | 同 |
+| 一次典型操作的结果（`Done: clicked at 150, 75; typed 2 character(s).` 加 `No window changed.`） | 约 70 个字符，约 20 token | 同 |
+
+所以动作之后默认不回图：一张图是一次文字结果的六七十倍。结果里说做了什么、0.3 秒内窗口有什么变化（新窗口、关掉的、改了的、键盘到了哪个），
+模型要看时自己加 `screenshot: true` 或单独截图。等窗口用 `wait`，起程序用 `run`（它等新窗口出现），都不用截图。
+
+**用户优先**（[display.md](display.md)“输入的来源与仲裁”）：输入与窗口操作都带 `source: 'agent'`。被让掉时，模型得到能据此行动的文字，
+`isError: true`，没做的不会悄悄丢：
+
+- 用户按着键或按钮：`The user is using the desktop (they are holding a key or button): what they do comes first. Actions 2 to 3 were not done. Wait, then take a screenshot (things may have changed) before you try again; if they keep using it, ask them.`
+- 安静期里：`… (they used it just now; wait at least 1.3 s) …`。
+- agent 按着时用户接手：`The user took over the desktop while you held keys or buttons down (during drag): they were released for you. Action 2 was not done. Take a screenshot before you go on.`
+- 已做的照样列出（`Done: …`），从被拒的那个起不做。
+
+**起图形程序**：`desktop_manage` 的 `run` 经后台任务起（`kit.jobs`，环境带 `box.display.info()` 的两个变量），等新窗口出现（至多
+`timeout_ms`）或程序退出，回答新窗口或它的退出码与输出。会话的 shell 早于 `enable()` 起来时没有这两个变量（`box.env` 只影响此后起的进程），
+`run` 不受影响；工具的说明也叫模型用 `run` 而不是 bash。
+
+**各适配怎样开**：
+
+- 通用函数工具：`genericTools(kit)` 多出三个，`runTool` 认它们；图片同读图片（Chat Completions 用 `toolImagesMessage()`，带 `detail`）。
+- MCP：`createMcpServer(kit)` 在 `kit.offersDesktop` 时列出（或 `{ desktop: true }`）；`desktop_look` 标 `readOnlyHint`。
+- Claude：`claudeTools({ desktop: kit })` 把三个作为自定义工具加上。`claudeTools({ desktop: kit, computer: true })` 换用 Claude 自带的
+  computer use 工具集 `computer_toolset_20260801`（`CLAUDE_COMPUTER_TOOLSET`，`desktop_input` 不再给，`desktop_look`、`desktop_manage` 留着：
+  清单、等待、窗口操作、起程序、剪贴板不在工具集里）。依据：platform.claude.com 的 computer-use-tool 文档（2026-11-24 读，东八时间）。`runClaudeTool(s)`
+  只认 `toolset_name: 'computer'` 的块（同名的别的工具不会被当成它），回答都带回 `toolset_name`；17 个成员全做：`screenshot`、`zoom`（区域按
+  整屏图的坐标给，图是那一块，坐标仍是整屏的）、`left_click`、`right_click`、`middle_click`、`double_click`、`triple_click`（`text` 是按着的修饰键）、
+  `left_click_drag`、`mouse_move`、`left_mouse_down`、`left_mouse_up`、`cursor_position`（`X=…, Y=…`）、`scroll`（方向与格数）、`type`、`key`（含
+  `repeat`）、`hold_key`（至多 300 秒，用户接手时提前松开并说明）、`wait`。同一批里一个失败（含被用户让掉）之后的成员不做，回文档规定的
+  `Not executed: an earlier computer action in this turn failed.`（`CLAUDE_COMPUTER_HALT`）。旧的 `computer_20251124`（带 `display_width_px`）没做：
+  文档说新模型在 Claude API 上只收工具集。
+- OpenAI（Responses）：`tools` 里加 `OPENAI_COMPUTER_TOOL`（`{ type: 'computer' }`）。`runOpenAIToolCalls` 在 `kit.offersDesktop` 时执行
+  `computer_call`：`actions`（旧的单个 `action` 也认）依次映射成上面的动作（`click` 的 `button` 中 `wheel`→中键、`back`/`forward`→侧键；`keys`
+  数组按 `+` 连起来；`scroll` 的 `scroll_x`/`scroll_y` 按 100 像素一格；`drag` 的 `path`；`wait` 一秒；`screenshot` 不另做），做完截整屏，
+  回 `computer_call_output`，`output` 是 `{ type: 'computer_screenshot', image_url, detail: 'original' }`。依据：developers.openai.com 的
+  tools-computer-use、tools-computer-use-integration、Responses 的 create 参考（2026-11-24 读，东八时间）。参考里 `computer_call_output` 只有截图、
+  `acknowledged_safety_checks` 与 `status`，没有放文字的地方：被拒或参数不对时动作停下，截图照回，工具的那段文字放在结果的
+  `notes: [{ call_id, text }]` 里，由嵌入方决定要不要另发一条消息（没有自己编一条消息塞进 `input`）。带 `pending_safety_checks` 的
+  `computer_call` 不执行，进 `unhandled`：问过用户后用 `runComputerCall(kit, call, { acknowledged })` 执行，回答带上 `acknowledged_safety_checks`。
+- 远程：页面要在 `allow.tools` 里列出 `display`（默认没有），见 [agent-remote.md](agent-remote.md)；本地与远程的结果逐字相同。
+
+**审计**：每个调用照别的工具记 `tool`/`tool-end`（Claude 工具集的成员记作 `computer.left_click` 这样的名字，OpenAI 的记作 `computer`）；
+参数摘要里有模型打的字（`type` 的 `text`），与 bash 的命令一样。
+
+**不用时的开销与体积**：不开 `desktop` 时工具集里没有它们，`AgentToolkit` 只多一个不调用的 `display` 对象；合成器在 agent 第一次调用之前不发
+`operator` 消息、不起定时器，页面不建提示。`dist/agent.js` 141902 → 179730 字节（gzip -9：50366 → 63287，多出的主要是给模型的说明与文字）；
+核心脚本：`h5box.js` 94425 → 95166（34422 → 34587）、`kernel.worker.js` 468468 → 468706（160090 → 160148）、`process.worker.js` 不变；按需载入的
+`display.js`、`screen.js` 见 [display.md](display.md)“操作提示”。
+
+**限制**：动作之后看 0.3 秒的窗口变化，每次调用多这么久；`run` 等窗口时轮询后台任务的状态（每 100 ms）；`cursor_position` 报的是 agent
+自己最后放指针的地方，用户动过之后不准；拖动是直线上的四步（`path` 给了就按它）；在 Node 里屏幕字节超过 `maxBytes` 时要 `resize`。
+
 ## 接到 Claude
 
 Claude 的 bash 工具和文本编辑工具是 Anthropic 定义的工具：请求里只写类型和名字，不带 schema。
@@ -594,5 +697,16 @@ for (;;) {
   `tests/unit/lite.test.ts` 的精简 box 一条，`tests/e2e/steps/83-agent-images.mjs`（页面里缩图、透明 PNG 变白底 JPEG、动图、`toolImage()` 用画布缩一张不是文件的图，不用 frame 与 frame 模式各一遍）。
 - `tests/e2e/agent-bench.mjs`（手动运行）：宿主侧 grep/glob 与 box 里的命令在页面模式和 frame 模式下的耗时、主线程停顿和内核调用延迟。
 - `tests/e2e/steps/80-agent.mjs`：在页面里用 `dist/agent.js`，把写死的 Claude 与 OpenAI 工具调用交给演示的 box 执行，核对结果。
+- 桌面工具：`tests/unit/agent-desktop.test.ts`（假的显示：只在开着且有显示时给出、模式是封闭的对象、`apps`/`launch` 不在枚举里；缩放后的
+  清单与点击换回输出像素的中点并带 `output`、窗口截图的坐标；没看先点、输出变了 `ESTALE` 之后旧图作废；用户按着、安静期、拖动中被接手的文字；
+  键名；Claude 工具集的成员、`toolset_name`、别的工具集不接、一批里失败之后的停止文字；OpenAI 的 `computer_call` 与它的映射、`notes`、带安全检查的
+  不执行、函数工具的图带 `detail`）。`tests/integration/agent-desktop.test.ts`（Node，Python 客户）：不开时没有、没开显示时说明；早于显示的 shell
+  里没有变量而 `run` 起的程序连得上；清单、整屏截图（像素核对）、点击打字组合键滚轮拖动按序到达且落在像素中点；出界、没看过的窗口、不认得的键、
+  窗口挪了照样点中、改了大小被拒、打不出的中文；带输入法的客户收到“中文”的提交；Claude 工具集的截图与点击、OpenAI 的 `computer_call` 打到真实客户；等出现、等不到、等关掉；剪贴板两个方向；审计里有记录；远程不放开时不给、放开后逐字相同；MCP 列出
+  三个、只读的标注、截图是图。浏览器 `tests/e2e/steps/98-agent-desktop.mjs`（页面与跨源 frame）：1600×1000 的输出截成 1356×847、按图点到窗口
+  正中（程序收到的位置在一个像素内）；提示出现（浏览器语言中文时是中文）、圈在 agent 的指针处、空闲后消失、`notice: false` 不建；Playwright 的
+  真鼠标按着时 agent 被拒、松开后安静期内仍被拒、过后照常；agent 按着按钮时用户一动，程序先收到松开再收到用户的移动，agent 被告知用户接手了；
+  用户点面板的按钮也开始安静期；改了容器大小之后旧图上的点击 `ESTALE`，重截一张（1313×875）后点中。
+  Playwright 的 Firefox 不往跨源 iframe 送鼠标事件，frame 里真鼠标那几步跳过。
 - 宿主命令的测试（含 agent 的 bash 工具调用它、给模型的说明）列在 [host-commands.md](host-commands.md) 的“测试”一节。
 - 跨连接的工具与 MCP 的测试（`tests/unit/agent-remote.test.ts`、`tests/integration/agent-remote.test.ts`、`tests/e2e/steps/81-agent-remote.mjs`）列在 [agent-remote.md](agent-remote.md) 的“测试”一节。

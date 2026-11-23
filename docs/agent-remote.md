@@ -63,7 +63,7 @@ await server.ready;                                          // 第一次被接�
 |---|---|
 | `name` | box 在连接上的名字，默认 `box` |
 | `credential` | 字符串，或每次连接时调用的函数。原样放进 hello 交给服务器校验，这里不保存、不记日志 |
-| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`、`snapshot`（检查点，[snapshots.md](snapshots.md)）、`audit`（读审计流，[audit.md](audit.md)）；默认除 `audit` 外全部（`DEFAULT_TOOL_GROUPS`） |
+| `allow.tools` | 允许的操作分组：`exec`、`shell`、`jobs`、`read`、`write`、`search`、`snapshot`（检查点，[snapshots.md](snapshots.md)）、`audit`（读审计流，[audit.md](audit.md)）、`display`（桌面：截图、键鼠、窗口、剪贴板，[agent.md](agent.md)“桌面工具”）；默认除 `audit`、`display` 外全部（`DEFAULT_TOOL_GROUPS`） |
 | `allow.read`、`allow.write` | 文件工具可读（含搜索）、可改的目录，默认 `/`（整个 box） |
 | `limits` | 本侧接受的帧、消息大小和额度（见“协议”） |
 | `maxCalls` | 同时在跑的调用数，默认 256，超出回 `busy` |
@@ -491,6 +491,12 @@ async def run_in_box(run_id: str, command: str) -> str:
 | `snapshot.restore` | snapshot | `id`（整数，须是服务器自己建的），`processes`（`"kill"` 默认，先结束全部进程；`"keep"`）。不受路径限制：整个根文件系统 |
 | `snapshot.drop` | snapshot | `id`（须是服务器自己建的） |
 | `notes` | — | （无）：环境说明，不受路径限制 |
+| `display.info`、`display.windows`、`display.operator` | display（默认不允许） | （无）：`box.display.info()`、`windows()`、`operator()` 的结果 |
+| `display.capture` | display | `window`、`region`、`maxSide`、`maxBytes`、`maxPixels`（正整数）：页面截图、按上限缩小（字节超了在页面里转 JPEG），图的字节走 DATA 帧（同 `files.read` 的图），结果 `{ image: { mimeType, width, height, bytes }, area, output, windows }`；服务器一侧从字节核对类型与大小。页面不给图时回 `tool` 类错误 |
+| `display.input` | display | `events`（`box.display.input()` 的事件），`output`（可无）：一律当 agent 的输入（`source: 'agent'`，服务器说什么都一样），用户优先；被拒是 `box` 类错误 `EBUSY`、`ECANCELED`、`ESTALE` |
+| `display.update`、`display.close` | display | `window`，`change`（`update`），`output`（可无）：同上，当 agent 的窗口操作 |
+| `display.readClipboard`、`display.writeClipboard` | display | （无）；`text`：剪贴板的文本 |
+| `display.wait` | display | `until`（`appears`、`closes`、`changes`），`match`（`{ id, title, appId, except }`），`timeoutMs`（至多 60000）：可取消，取消时以当时的窗口回答 |
 | `audit.read` | audit（默认不允许） | `since`，`limit`（默认 1000，最多 5000），`waitMs`（没有事件时最多等多久，上限 30000；每条连接同时只有一个在等）：结果 `{ events, last, dropped }` |
 | `audit.note` | — | `event`（`{ type, … }`，不能是内核的类型，至多 8 KiB）：结果 `{ seq }`；box 没开审计时 `seq` 为 0 |
 | `close` | — | （无）：结束默认会话（下次用时重开）、`shell.open` 开的会话和后台进程 |
@@ -579,6 +585,7 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
 - **页面只连向嵌入方写定的地址。** 在公网上用 `wss:`，对端的身份由 TLS 保证。服务器在 WebSocket 升级时应检查 `Origin`，只接受自己应用的源（示例里是这样做的）；`maxPayload` 设成比 `frame` 略大即可。
 - **页面决定服务器能做什么。** `allow.tools` 关掉的分组一律拒绝，并以 `ToolError` 告诉模型原因。
 - **审计流默认不给服务器读。** 它可能含命令行参数、URL 和工具参数；要读须页面显式允许 `audit`。服务器写的 `audit.note` 标为 `source: 'remote'`，是它的自述（[audit.md](audit.md)）。
+- **桌面默认不给服务器用。** 它是用户看着、可能也在用的屏幕：截图里有用户看到的东西，键鼠与剪贴板直接作用于用户眼前的程序；要用须页面显式允许 `display`（与 `audit` 同一个惯例：默认的分组只碰 box 的文件与命令）。允许了，服务器的输入也一律是 agent 的（`source: 'agent'`），用户的输入优先（[display.md](display.md)“输入的来源与仲裁”），页面上有“正在操作”的提示。
 - **路径限制只约束文件工具。** `allow.read`、`allow.write` 管的是 `files.*`、`download`、`upload`、`glob`、`grep` 用到的路径：
   - 先规范化 `..`。
   - 允许的目录之下不许经过符号链接。
@@ -611,6 +618,8 @@ P→S {"t":"result","id":3,"value":{"stdout":"","stderr":"","exitCode":null,"sig
   - 边车（`examples/agent-remote/sidecar.ts`）：两个用户的三个 box 经同一个边车服务，Streamable HTTP 上的 MCP 请求按 `/mcp/<身份>/<box>` 各到各的 box，可以同时进行；只读的 box 只列出读和搜索的工具；没有页面时告诉模型；没带密钥回 401；令牌只能用一次，过期的、签名不对的都被拒绝；不在列表里的 Origin 回 403。
   - 断线时模型看到“结局未知”，box 丢了时看到“环境已重置”（单元测试里也有）。
   - 审计（`tests/integration/audit.test.ts`）：默认读被拒、note 可写；允许后可读、长轮询、每连接一个在等；限速。
+  - 桌面（`tests/integration/agent-desktop.test.ts`）：默认不给（`BoxInfo.tools` 里没有 `display`，`offersDesktop` 为假）；页面列出后清单、截图、
+    剪贴板、输入、等待、出界的报错与本地逐字相同（图比类型与大小）；MCP 列出三个工具、截图是图。
 - `tests/e2e/steps/81-agent-remote.mjs`（Chromium）：
   - 页面用 `dist/agent.js` 连到测试起的 WebSocket 服务器；服务器在 box 里执行命令、上传并读回文件、取消命令。
   - 页面停掉之后，服务器得知 box 不在了。

@@ -100,7 +100,9 @@ Node 里是 `bootH5Box({ audit: true })`，也可以直接用 `kernel.audit`（`
 
 agent 工具层（[agent.md](agent.md)）的适配器（Claude、OpenAI、通用工具、MCP）在 box 开着审计时，为每个模型发来的工具调用记两条：
 
-- `tool`：`call`（这个 toolkit 内唯一的编号），`name`，`args`（参数的 JSON，截到 1 KiB）。
+- `tool`：`call`（这个 toolkit 内唯一的编号），`name`，`args`（参数的 JSON，截到 1 KiB）。桌面工具（[agent.md](agent.md)“桌面工具”）同样记：
+  `desktop_look`、`desktop_input`、`desktop_manage`，Claude 的 computer use 工具集的成员记作 `computer.<成员>`（`computer.left_click`），
+  OpenAI 的 `computer_call` 记作 `computer`；`args` 里有模型打的字与坐标，截图的字节不记（结果摘要只有文字）。键鼠本身合成器不另记。
 - `tool-end`：`call`，`ms`，`ok`，`result`（结果摘要，截到 1 KiB），`cmds`（这次调用跑过的命令的 `cmd`，可以据此找到这些命令的进程和文件改动）。
 
 页面上的 `AgentToolkit` 直接写，`source` 为 `'page'`。服务器上的 `RemoteToolkit` 经 `audit.note` 写，`source` 为 `'remote'`。后者是远程一方的自述：页面只能确认它来自哪条连接，不能保证内容属实。命令和文件事件仍由内核记录，不依赖这份自述。

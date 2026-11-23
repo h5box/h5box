@@ -13,7 +13,7 @@ import { ToolError, numberLines } from './text.ts';
 export const CLAUDE_BASH_TOOL = { type: 'bash_20250124', name: 'bash' } as const;
 
 /**
- * Claude's computer use toolset (docs/agent.md 桌面工具; platform.claude.com, computer-use-tool, read 2026-11-23): its
+ * Claude's computer use toolset (docs/agent.md 桌面工具; platform.claude.com, computer-use-tool, read 2026-11-24, UTC+8): its
  * member calls (`toolset_name: 'computer'`) run on the desktop tools, whose screenshots are within the limits it takes
  * as they are. All 17 members are implemented, zoom too.
  */
