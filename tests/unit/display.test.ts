@@ -3259,6 +3259,27 @@ describe('display: drags into the box (wl_data_device enter, motion, leave, drop
     assert.equal(host.mounted.size, 0);
   });
 
+  it("waits for both parts of the answer when a client sends them in two writes: accept, then set_actions a while later, or the other way round", async () => {
+    const { host, display } = startDrops();
+    const a = await dropClient(host, display, 1);
+    const args = { accept: [0, URIS], set_actions: [1, 1] };
+    for (const [n, order] of [[1, ['accept', 'set_actions']], [2, ['set_actions', 'accept']]] as const) {
+      const done = display.input([{ type: 'drop', x: 10, y: 8, files: [{ path: `f${n}`, blob: new Blob([String(n)]) }] }]);
+      await until(() => (a.heard(), a.all.filter((l) => l.startsWith('enter')).length === n), 'enter');
+      a.c.request(a.offer(), order[0], args[order[0]]);
+      // The second write in a task of its own, well within the second the embedder's drop waits (a busy machine).
+      await new Promise((r) => setTimeout(r, 30));
+      a.c.request(a.offer(), order[1], args[order[1]]);
+      await done;
+      await tick();
+      a.heard();
+      assert.ok(!a.all.includes('leave'), `drop ${n} not refused: ${a.all.join('; ')}`);
+      await until(() => (a.heard(), a.all.filter((l) => l === 'drop').length === n), `drop ${n}`);
+      assert.ok(host.mounted.has(`/run/user/0/drop/${n}`));
+      a.c.request(a.offer(), 'destroy');
+    }
+  });
+
   it('follows a drag of the page\'s from window to window, tells the page its dropEffect, leaves; a version 2 device takes without actions', async () => {
     const { host, display } = startDrops();
     const a = await dropClient(host, display, 1);

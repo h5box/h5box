@@ -56,7 +56,10 @@ interface Target {
   offer: Resource | null;
   accepted: string | null;
   action: number;
-  /** It answered this enter (accept, set_actions): a drop of the embedder's need not wait longer. */
+  /** What of its answer to this enter has come: accept, set_actions (a version 2 offer has no actions). */
+  sawAccept: boolean;
+  sawActions: boolean;
+  /** It answered this enter (both): a drop of the embedder's need not wait longer. */
   answered: boolean;
   dropped: { uris: Uint8Array; text: Uint8Array } | null;
 }
@@ -222,25 +225,27 @@ export class Drags {
   /** A new offer of the drag to the client of `at`'s surface, at its data device, and enter. */
   private enter(at: DragAt): void {
     const device = this.deviceOf(at.surface.client) ?? null;
-    const t: Target = { surface: at.surface, device, offer: null, accepted: null, action: 0, answered: false, dropped: null };
+    const t: Target = { surface: at.surface, device, offer: null, accepted: null, action: 0, sawAccept: false, sawActions: false, answered: false, dropped: null };
     this.target = t;
     if (!device) return;
     const offer = at.surface.client.createServer(INTERFACES.get('wl_data_offer')!, device.version);
     t.offer = offer;
     // Version 2 and older know no actions: a copy.
-    if (offer.version < 3) t.action = COPY;
+    if (offer.version < 3) [t.action, t.sawActions] = [COPY, true];
     const answered = (): void => {
+      if (this.target === t) this.update();
+      // A client may send accept and set_actions in two writes, which come here in tasks of their own: the embedder's
+      // drop goes on only once both are in (in the task after the second: the rest of that write first).
+      if (!t.sawAccept || !t.sawActions) return;
       t.answered = true;
-      // The rest of what the client sent with it comes in the same task: the embedder's drop goes on after it (that
-      // drop's: a later one waits for its own answer).
       const waiting = this.waiting;
       if (this.target === t && waiting) setTimeout(waiting);
-      if (this.target === t) this.update();
     };
     offer.impl = {
       accept: (_serial: number, type: string | null) => {
         if (t.dropped || this.target !== t) return;
         t.accepted = type;
+        t.sawAccept = true;
         answered();
       },
       set_actions: (actions: number, preferred: number) => {
@@ -250,6 +255,7 @@ export class Drags {
         // The source (the system's files and text) copies, nothing else.
         const action = actions & COPY;
         if (action !== t.action) offer.post('action', (t.action = action));
+        t.sawActions = true;
         answered();
       },
       receive: (type: string, fd: FileHandle) => {
