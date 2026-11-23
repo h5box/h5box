@@ -15,7 +15,7 @@
 
 import { DATA_INLINE, DATA_NONE, DATA_POINTER } from './commands.ts';
 import type { ProcessMemory } from './gles.ts';
-import { isRingError, RingError, RingWriter, type Command, type RingReader } from './ring.ts';
+import { isRingError, loseRing, RingError, RingWriter, type Command, type RingReader } from './ring.ts';
 import { ENUMS, METHODS, STRUCTS } from './webgpu-api.ts';
 import { EVENT, EVENT_RING_BYTES, isDirect, MADE, MAX_DYNAMIC_OFFSETS, METHOD_OP, OWN, OWN_ENCODING, SURFACE_KEY, WEBGPU_VERSION } from './webgpu-ops.ts';
 
@@ -937,8 +937,17 @@ export class WebGpuSession {
 
   // --- the end -----------------------------------------------------------------------------------------------------
 
+  /**
+   * Nothing more will be answered (a ring with webgpu.h's commands was given up: what it held after the bad command is
+   * never read; or the session ends): the event ring is lost, and every thread's wait on it ends (WaitAny's error).
+   */
+  lose(): void {
+    if (this.events) loseRing(this.events.i32.buffer, this.events.base);
+  }
+
   /** Lets go of everything: devices destroyed (their memory goes at once), canvases unconfigured. */
   close(): void {
+    this.lose();
     this.closed = true;
     if (this.retry) clearTimeout(this.retry);
     for (const s of this.surfaces.values()) {

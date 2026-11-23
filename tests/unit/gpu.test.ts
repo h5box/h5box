@@ -1016,7 +1016,7 @@ describe('gpu: the WebGL calls each command makes', () => {
     const base = 65536;
     const w = new RingWriter(buffer, base, 1 << 16);
     const s = new GpuSession(host, mem);
-    const rg = s.addRing(new RingReader(buffer, base));
+    const rg = s.addRing(new RingReader(buffer, base))!;
     // A context on a pbuffer; program 7 with shader 8, linked and in use; uniform location 1 is u_tint.
     const setup: [number, number[], Uint8Array?][] = [
       [OPS.h5CreateContext, [1, 3, CONTEXT_ALPHA | 2 | 4, 0]],
@@ -1089,7 +1089,7 @@ function session() {
   };
   const { buffer, mem, w, r } = ring();
   const s = new GpuSession(host, mem);
-  const rg = s.addRing(r);
+  const rg = s.addRing(r)!;
   return { s, w, rg, calls, own, captured, logs, buffer, advance: (ms: number) => (now += ms) };
 }
 
@@ -1202,7 +1202,7 @@ describe('gpu: EGL in the worker', () => {
     const t = session();
     const { buffer } = t;
     const other = new RingWriter(buffer, 8192, RING);
-    const rg2 = t.s.addRing(new RingReader(buffer, 8192));
+    const rg2 = t.s.addRing(new RingReader(buffer, 8192))!;
     t.w.put(OPS.h5CreateContext, [1, 2, 0, 0]);
     t.w.put(OPS.h5MakeCurrent, [1, 0, 0]);
     t.s.serve(t.rg);
@@ -1258,6 +1258,29 @@ describe('gpu: EGL in the worker', () => {
     assert.equal(s.serve(rg), true);
     assert.equal(s.swaps, 2);
     assert.equal(rg.reader.pending(), 0);
+  });
+
+  it('h5CloseRing (its thread ends): the ring is forgotten, and its writer told that all of it was read (it frees the ring then)', () => {
+    const { s, w, rg, buffer } = session();
+    w.put(OPS.h5Sync);
+    w.put(OPS.h5CloseRing);
+    assert.equal(s.serve(rg), true);
+    assert.equal(s.rings.size, 0);
+    const i32 = new Int32Array(buffer);
+    assert.equal(Atomics.load(i32, (1024 >> 2) + TAIL), Atomics.load(i32, (1024 >> 2) + HEAD), 'the writer sees it all read');
+  });
+
+  it('a ring where a closed one was (a later thread\'s, its memory freed and had again) is read anew; one being read is not read twice', () => {
+    const { s, w, rg, buffer } = session();
+    w.put(OPS.h5CloseRing);
+    s.serve(rg);
+    const again = new RingWriter(buffer, 1024, RING);
+    const rg2 = s.addRing(new RingReader(buffer, 1024));
+    assert.ok(rg2 && rg2 !== rg);
+    assert.ok(s.addRing(new RingReader(buffer, 1024)) === null, 'the same ring again: no second reader');
+    again.put(OPS.h5Sync);
+    s.serve(rg2);
+    assert.ok(again.wait(1), 'answered');
   });
 
   it('a ring the process made after its memory grew is read on the memory as it is now', () => {
@@ -1365,16 +1388,17 @@ describe('gpu: the kernel\'s sessions (/dev/gpu)', () => {
     }
   });
 
-  it('takes a ring that lies in the memory, once; refuses one that is not there or not a ring', async () => {
+  it('takes a ring that lies in the memory, again where one was (the worker reads a ring once); refuses one that is not there or not a ring', async () => {
     const t = kernelGpu();
     try {
       const p = t.proc(40);
       const s = await t.gpu.connect(p);
       header(p.memory, 4096);
       s.ring(4096);
+      // A later thread's ring where an ended thread's was (freed, then had again): the worker hears of it again.
       s.ring(4096);
       await settle();
-      assert.deepEqual(t.workers[0].heard.filter((m) => m.type === 'ring'), [{ type: 'ring', base: 4096 }]);
+      assert.deepEqual(t.workers[0].heard.filter((m) => m.type === 'ring'), [{ type: 'ring', base: 4096 }, { type: 'ring', base: 4096 }]);
       const fails = (base: number, errno: number) => assert.throws(() => s.ring(base), (e: KError) => e.errno === errno);
       fails(4100, E.FAULT);
       fails(8192, E.INVAL);

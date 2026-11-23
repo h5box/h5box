@@ -108,9 +108,11 @@ export class GpuSession {
     const size = i32[h + SIZE] >>> 0;
     if (i32[h + MAGIC] !== RING_MAGIC || i32[h + VERSION] !== RING_VERSION) throw new KError(E.INVAL, `gpu: the ring at ${base} is not one of version ${RING_VERSION}`);
     if (!validSize(size) || base + HEADER_BYTES + size > buffer.byteLength) throw new KError(E.FAULT, `gpu: the ring at ${base} of ${size} bytes is not in the memory`);
-    if (this.rings.includes(base)) return;
-    if (this.rings.length >= MAX_RINGS) throw new KError(E.NOSPC, `gpu: more than ${MAX_RINGS} rings`);
-    this.rings.push(base);
+    if (!this.rings.includes(base)) {
+      if (this.rings.length >= MAX_RINGS) throw new KError(E.NOSPC, `gpu: more than ${MAX_RINGS} rings`);
+      this.rings.push(base);
+    }
+    // Again where one was: a later thread's ring where an ended thread's was (the worker reads a ring it has once).
     this.post({ type: 'ring', base });
   }
 

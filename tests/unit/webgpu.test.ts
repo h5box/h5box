@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { generateC, OUT } from '../../tools/gen-webgpu.mjs';
 import { DATA_INLINE, DATA_POINTER } from '../../src/gpu/commands.ts';
 import { GPU_API_GLES, GPU_API_WEBGPU, type ToGpu } from '../../src/gpu/protocol.ts';
-import { BELL, RESULT, RingError, RingReader, RingWriter } from '../../src/gpu/ring.ts';
+import { BELL, RESULT, RingError, RingReader, RingWriter, STATE, STATE_LOST, STATE_OK } from '../../src/gpu/ring.ts';
 import { GpuSession, type SessionHost } from '../../src/gpu/session.ts';
 import { WebGpuSession, type WebGpuHost } from '../../src/gpu/webgpu.ts';
 import { ENUMS, METHODS, STRUCTS } from '../../src/gpu/webgpu-api.ts';
@@ -420,16 +420,55 @@ describe('webgpu: in the GPU worker\'s session', () => {
     const u8 = new Uint8Array(buffer);
     const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
     const errors: string[] = [];
-    const webgpu = { mustWait: () => null, run: () => { throw new other.RingError('no WebGPU command of op 6399'); }, close() {} } as unknown as WebGpuSession;
+    const webgpu = { mustWait: () => null, run: () => { throw new other.RingError('no WebGPU command of op 6399'); }, lose() {}, close() {} } as unknown as WebGpuSession;
     const host: SessionHost = { canvas: () => ({}) as OffscreenCanvas, captured() {}, ringError: (_base, m) => void errors.push(m), log() {}, now: () => 0, webgpu: () => webgpu };
     const s = new GpuSession(host, mem);
     const w = new RingWriter(buffer, 1024, 16384);
-    const rg = s.addRing(new RingReader(buffer, 1024));
+    const rg = s.addRing(new RingReader(buffer, 1024))!;
     w.put(0x18ff, []);
     w.ring();
     assert.equal(s.serve(rg), true);
     assert.deepEqual(errors, ['no WebGPU command of op 6399']);
     assert.equal(w.lost, true);
+  });
+
+  it('a ring that carried WebGPU\'s commands given up, or the session closed: the event ring is lost too, its bell rung (any thread\'s wait ends)', () => {
+    const buffer = new SharedArrayBuffer(1 << 20);
+    const u8 = new Uint8Array(buffer);
+    const i32 = new Int32Array(buffer);
+    const mem = { bytes: (p: number, n: number) => (p >= 0 && n >= 0 && p + n <= u8.length ? u8.subarray(p, p + n) : null), buffer: () => buffer };
+    const wgpuHost: WebGpuHost = { gpu: undefined, canvas: () => ({}) as OffscreenCanvas, captured() {}, log() {}, now: () => 0 };
+    const host: SessionHost = { canvas: () => ({}) as OffscreenCanvas, captured() {}, ringError() {}, log() {}, now: () => 0, webgpu: () => new WebGpuSession(wgpuHost, mem) };
+    const s = new GpuSession(host, mem);
+    const events = (65536 >> 2);
+    // A thread's ring with WebGPU's commands (the instance: the event ring), another's with OpenGL ES's only.
+    const w = new RingWriter(buffer, 1024, 16384);
+    const rg = s.addRing(new RingReader(buffer, 1024))!;
+    const gl = new RingWriter(buffer, 32768, 16384);
+    const rgl = s.addRing(new RingReader(buffer, 32768))!;
+    w.put(OWN.instance, [1, WEBGPU_VERSION, 65536]);
+    s.serve(rg);
+    assert.equal(Atomics.load(i32, events + STATE), STATE_OK);
+    const bell = Atomics.load(i32, events + BELL);
+    // The OpenGL ES ring given up: WebGPU's waits go on.
+    gl.put(60000, []);
+    s.serve(rgl);
+    assert.equal(gl.lost, true);
+    assert.equal(Atomics.load(i32, events + STATE), STATE_OK);
+    // WebGPU's: what was put after the bad command is never answered, whichever thread waits for it.
+    w.put(0x18ff, []);
+    s.serve(rg);
+    assert.equal(Atomics.load(i32, events + STATE), STATE_LOST);
+    assert.notEqual(Atomics.load(i32, events + BELL), bell, 'the bell rang: a wait sleeping on it wakes');
+    // Closed (exec, exit, the worker going): the same.
+    const s2 = new GpuSession(host, mem);
+    const w2 = new RingWriter(buffer, 1024, 16384);
+    const rg2 = s2.addRing(new RingReader(buffer, 1024))!;
+    w2.put(OWN.instance, [1, WEBGPU_VERSION, 65536]);
+    s2.serve(rg2);
+    assert.equal(Atomics.load(i32, events + STATE), STATE_OK);
+    s2.close();
+    assert.equal(Atomics.load(i32, events + STATE), STATE_LOST);
   });
 });
 

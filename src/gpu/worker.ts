@@ -56,7 +56,7 @@ function loop(ring: Ring): void {
   const s = session;
   const started = performance.now();
   for (;;) {
-    if (!s || !s.rings.has(ring.reader.base)) return;
+    if (!s || s.rings.get(ring.reader.base) !== ring) return;
     const bell = ring.reader.bell();
     const { swaps, yields } = s;
     if (!s.serve(ring)) {
@@ -64,7 +64,7 @@ function loop(ring: Ring): void {
       setTimeout(resume, CANVAS_WAIT_MS + 10);
       return;
     }
-    if (!s.rings.has(ring.reader.base)) return;
+    if (s.rings.get(ring.reader.base) !== ring) return;
     counts.swaps = s.swaps;
     counts.snapshots = stats.snapshots;
     // A frame swapped, a fence or query that is ready only after the browser's turn, or a long turn: the browser goes first.
@@ -172,7 +172,8 @@ function fromKernel(m: ToGpu): void {
       try {
         counts.rings++;
         // On the memory as it is now: the ring may be where it grew since the start.
-        loop(session.addRing(new RingReader(memory.buffer(), m.base)));
+        const ring = session.addRing(new RingReader(memory.buffer(), m.base));
+        if (ring) loop(ring);
       } catch (err) {
         if (!isRingError(err)) throw err;
         send({ type: 'ring-error', base: m.base, message: err.message });

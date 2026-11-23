@@ -77,12 +77,16 @@ interface Surface {
   captures: number[];
 }
 
-/** A thread's ring: what is current on it, and the window it waits for the canvas of (since when). */
+/**
+ * A thread's ring: what is current on it, the window it waits for the canvas of (since when), and whether it carried
+ * webgpu.h's commands (given up, the futures put after the bad command are never answered: WebGpuSession.lose()).
+ */
 export interface Ring {
   reader: RingReader;
   context: Context | null;
   draw: Surface | null;
   waiting: { surface: number; since: number } | null;
+  webgpu: boolean;
 }
 
 export class GpuSession {
@@ -105,8 +109,10 @@ export class GpuSession {
     this.mem = mem;
   }
 
-  addRing(reader: RingReader): Ring {
-    const ring: Ring = { reader, context: null, draw: null, waiting: null };
+  /** A thread's ring, to be read; null if the ring there is read already (a ring where a closed one was is another). */
+  addRing(reader: RingReader): Ring | null {
+    if (this.rings.has(reader.base)) return null;
+    const ring: Ring = { reader, context: null, draw: null, waiting: null, webgpu: false };
     this.rings.set(reader.base, ring);
     return ring;
   }
@@ -142,6 +148,7 @@ export class GpuSession {
     this.rings.delete(ring.reader.base);
     if (ring.context?.ring === ring) ring.context.ring = null;
     ring.reader.lose();
+    if (ring.webgpu) this.wgpu?.lose();
     this.host.ringError(ring.reader.base, why);
   }
 
@@ -237,6 +244,7 @@ export class GpuSession {
   private run(ring: Ring, c: Command): boolean {
     const r = ring.reader;
     if (isWebGpu(c.op)) {
+      ring.webgpu = true;
       const presented = this.webgpu().run(r, c);
       if (presented) this.swaps++;
       return presented;
@@ -298,6 +306,8 @@ export class GpuSession {
       case OPS.h5Swap:
         return this.swap(ring, w(0));
       case OPS.h5CloseRing:
+        // The thread frees the ring once it sees all of it read: then it is not read again.
+        r.done();
         this.rings.delete(r.base);
         if (ring.context?.ring === ring) ring.context.ring = null;
         return;

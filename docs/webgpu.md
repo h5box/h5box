@@ -91,7 +91,7 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 | --- | --- |
 | `wgpuInstanceRequestAdapter`、`RequestDevice`、`BufferMapAsync`、`DevicePopErrorScope`、`QueueOnSubmittedWorkDone`、`CreateRender/ComputePipelineAsync`、`ShaderModuleGetCompilationInfo`、设备丢失 | 命令带 Future 的 id；Worker 等浏览器的 Promise，兑现后把结果写进进程的**事件环**（库建的 64 KiB 环，同一种布局，方向相反），按一下它的门铃 |
 | `wgpuInstanceWaitAny`，超时 0 | 读事件环，看那几个 Future 好了没有，好了的就地调回调 |
-| `wgpuInstanceWaitAny`，超时 > 0 | 先记下门铃的值再读，没好就先看门铃一小会（同 GLES 的 `h5_wait`：醒着的 Worker 几微秒就答，从睡眠里醒要几十微秒），再 futex 等在门铃上（WALI 的 `SYS_futex`，按单调时钟、每段至多 100 ms 看一次），醒来再读；要创建 instance 时要了 `TimedWaitAny`，否则是 `WaitStatus_Error`（上游的规定）；一次至多 64 个。这个线程的环作废了（Worker 走了，或因坏命令放弃了它）就返回 `WaitStatus_Error`，不再等 |
+| `wgpuInstanceWaitAny`，超时 > 0 | 先记下门铃的值再读，没好就先看门铃一小会（同 GLES 的 `h5_wait`：醒着的 Worker 几微秒就答，从睡眠里醒要几十微秒），再 futex 等在门铃上（WALI 的 `SYS_futex`，按单调时钟、每段至多 100 ms 看一次），醒来再读；要创建 instance 时要了 `TimedWaitAny`，否则是 `WaitStatus_Error`（上游的规定）；一次至多 64 个。这个线程的环作废了，或事件环作废了（任一个放过 webgpu.h 命令的环因坏命令被放弃——它在坏命令之后放的 Future 永远不会有回答；会话结束、Worker 走了），就返回 `WaitStatus_Error`，不再等：一个从没放过命令的线程等别的线程的 Future 也看得出（loseRing 同时改事件环的门铃，睡着的等待醒来） |
 | `wgpuInstanceProcessEvents` | 读事件环，调 `AllowProcessEvents` 与 `AllowSpontaneous` 的回调 |
 | `AllowSpontaneous` | 在 ProcessEvents、WaitAny 里，以及 `wgpuQueueSubmit`、`wgpuSurfacePresent` 时（事件环里有东西才读）调 |
 | uncaptured 错误 | Worker 的 `device.onuncapturederror`（`preventDefault()`，不再上浏览器的控制台）写一条事件，库在上面这些地方读到时调设备的回调 |

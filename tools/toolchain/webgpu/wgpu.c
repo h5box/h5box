@@ -779,8 +779,9 @@ WGPU_EXPORT WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t fut
       deliver(f);
     }
     if (any) return WGPUWaitStatus_Success;
-    /* The worker will answer nothing more of this thread's (it went, or gave the ring up). */
-    if (h5_lost()) return WGPUWaitStatus_Error;
+    /* The worker will answer nothing more: this thread's ring was given up, or any ring with WebGPU's commands (whichever
+     * thread's: what it held after the bad command is never read), or the worker went (the event ring is lost then). */
+    if (h5_lost() || (ev.h && load(&ev.h[H5_W_STATE]) != H5_RING_STATE_OK)) return WGPUWaitStatus_Error;
     uint64_t now = now_ns();
     if (!timeoutNS || now >= end || !ev.h) return WGPUWaitStatus_TimedOut;
     if (h5_spin_on(&ev.h[H5_W_BELL], bell)) continue;

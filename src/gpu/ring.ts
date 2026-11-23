@@ -180,8 +180,9 @@ export function loseRing(buffer: ArrayBufferLike, base: number): void {
   const h = base >>> 2;
   if (base < 0 || base + HEADER_BYTES > buffer.byteLength) return;
   Atomics.store(i32, h + STATE, STATE_LOST);
-  // A changed value wakes a waiter whose futex compares it; notify alone may come between its load and its wait.
-  for (const w of [REPLY, TAIL]) {
+  // A changed value wakes a waiter whose futex compares it; notify alone may come between its load and its wait. BELL:
+  // a process's wait on its event ring (webgpu.h's WaitAny) sleeps on it.
+  for (const w of [REPLY, TAIL, BELL]) {
     Atomics.xor(i32, h + w, 0x40000000);
     Atomics.notify(i32, h + w);
   }
