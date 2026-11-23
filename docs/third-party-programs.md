@@ -401,6 +401,17 @@ foot 不再丢输入法提交的字（[display.md](display.md)“输入法”的
   and the other Rust crates listed in its crates.txt, all under permissive licences (MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, Unlicense, Unicode-3.0),
   and links h5box's libEGL and libGLESv2, Wayland 1.24.0 and libxkbcommon 1.13.2.”
 
+gles3-check 的 vertex-arrays 改了判定（[gui.md](gui.md)“二期第 2 步”），在工作站的程序包 `w10/apps-flk2.tgz` 里（109,575,423 字节，sha256
+`d60518845b8ed6c2977fa633358203e2b5010ec6379cbe306b2c0a7f140bffa1`；= `apps-g13b.tgz` 只换这一个文件，别的 91 个逐字节相同，逐个核对过）。在镜像
+`h5box-toolchain:g12` 上用 `build-wayland.sh`、`build-gles.sh` 编；只在镜像点名时进去：
+
+| 文件 | 组件与版本 | 许可 | 构建时的提交 |
+| --- | --- | --- | --- |
+| `gles3-check.wasm`（112,703 字节，sha256 `c3b05c5b07820d1010e3ac6bd19db110d2f686fc735beb0acf4f10c645781bbf`；换掉的） | 同上表；只改了程序自己的一项，库没变：同一次构建的 `gles2-demo.wasm` 与 `apps-g13b` 的逐字节相同 | 不变 | 66c0061 |
+
+- 预处理同上表（只加信号检查，273 个循环）。产物是在 66c0061 之前、从与它相同的 `tools/toolchain` 编出的。没有新的第三方部件、许可文件与
+  NOTICE 句子。
+
 ## 出附件：`tools/release/`
 
 ```sh
