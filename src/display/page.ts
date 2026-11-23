@@ -487,6 +487,9 @@ class PageScreen implements Screen {
       this.fullscreen = false;
       return this.refuse('fullscreen', err, false);
     }
+    // The program left fullscreen while the browser was going there (want() found nothing to leave yet): out again.
+    if (!this.wants.fullscreen) return this.leaveFullscreen();
+    this.fullscreen = true;
     const keyboard = (navigator as { keyboard?: { lock?(): Promise<void> } }).keyboard;
     // InvalidStateError in a frame (Chromium: top-level pages only).
     keyboard?.lock?.().catch((err: unknown) => this.refuse('keyboard-lock', err, (err as Error)?.name === 'InvalidStateError'));

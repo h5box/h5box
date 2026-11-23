@@ -2657,6 +2657,11 @@ describe('display: pointer lock and relative motion (zwp_pointer_constraints_v1,
       a.c.request(locked, 'destroy');
       await until(() => locks().length === 2, 'no lock wanted');
       assert.deepEqual(locks(), [true, false]);
+      // The browser's lock comes after the program gave its own up (the page's request was under way): let it go.
+      p.fromPage({ type: 'lock', on: true });
+      await until(() => locks().length === 3, 'told to let it go');
+      assert.deepEqual([locks(), await a.seen()], [[true, false, false], []]);
+      p.fromPage({ type: 'lock', on: false });
       // The page's refusals, to the log: one this document may never have says how a frame gets it; others not.
       p.fromPage({ type: 'refused', what: 'pointer-lock', why: "SecurityError: Blocked pointer lock on an element because the element's frame is sandboxed", blocked: true });
       p.fromPage({ type: 'refused', what: 'pointer-lock', why: 'NotAllowedError: Too many pointer lock requests in a short window of time.', blocked: false });

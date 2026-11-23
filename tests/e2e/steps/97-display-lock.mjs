@@ -77,6 +77,17 @@ function spy() {
   };
 }
 
+/**
+ * In the screen's document: Element.prototype[name] carried out `ms` later than called (still within the user's
+ * activation), so that what the screen does meanwhile happens while the browser's request is under way.
+ */
+function late([name, ms]) {
+  const f = Element.prototype[name];
+  Element.prototype[name] = function (...args) {
+    return new Promise((r) => setTimeout(r, ms)).then(() => f.apply(this, args));
+  };
+}
+
 /** In the screen's document: pointermove events with this movement, as the browser sends them under a lock. */
 function nudge(moves) {
   const { root } = window.h5screen();
@@ -172,6 +183,39 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
   };
   /** The browser lets the pointer or fullscreen go in the screen's document, as on Escape. */
   const letGo = (doc, what) => doc.evaluate((what) => (what === 'lock' ? document.exitPointerLock() : document.exitFullscreen()), what);
+  /**
+   * Fullscreen asked for and withdrawn while the browser's request is under way (requestFullscreen carried out 800 ms
+   * late): F, the client fullscreen in the container, F again before the browser's answer. Then the screen is not left
+   * fullscreen, the client's last configure is without it, the keyboard is let go (Chromium); F, F work as before.
+   */
+  const withdrawnFullscreen = async (p, doc, name) => {
+    /** Waits for the client's output since now to match. */
+    const since = async () => {
+      const from = (await out(p, name)).length;
+      return (re) => p.waitForFunction(([n, f, s]) => new RegExp(s, 'm').test(window.g.outs[n].text.slice(f)), [name, from, re.source], { timeout: 10000 }).catch(async (err) => {
+        throw new Error(`${err.message}: ${re}\n${name} printed since:\n${(await out(p, name)).slice(from)}`);
+      });
+    };
+    await doc.evaluate(late, ['requestFullscreen', 800]);
+    await doc.evaluate(() => window.h5calls.splice(0));
+    let next = await since();
+    await p.keyboard.press('KeyF');
+    await next(/^ask fullscreen\n(.*\n)*configure 640 400 fullscreen,activated$/);
+    next = await since();
+    await p.keyboard.press('KeyF');
+    await next(/^ask normal$/);
+    await p.waitForTimeout(2000);
+    const { fullscreen, calls } = await state(doc);
+    const configures = (await out(p, name)).match(/^configure .*$/gm);
+    assert.equal(fullscreen, false, `the browser's fullscreen after the program left it (${calls.join(', ')})`);
+    assert.doesNotMatch(configures.at(-1), /fullscreen/);
+    if (browserName === 'chromium') assert.ok(calls.lastIndexOf('keyboard.unlock null') > calls.lastIndexOf('keyboard.lock null'), `the keyboard let go: ${calls.join(', ')}`);
+    next = await since();
+    await p.keyboard.press('KeyF');
+    await next(await fullConfigure(doc));
+    await p.keyboard.press('KeyF');
+    await waitState(doc, 'fullscreen', false, 'F out, after the race');
+  };
   const python = (p, name, args) => p.evaluate(([n, a]) => window.g.run(n, '/usr/bin/python3', ['/tmp/wl.py', ...a]), [name, args]);
   /** persistStorage() as the screen's document answers persisted() after it; 'pending' after 3 s (a question to the user). */
   const persist = async (p, doc) => {
@@ -272,6 +316,39 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       await p.evaluate(() => window.box.shutdown());
     });
 
+    await step("fullscreen withdrawn while the browser's request is under way: the page leaves it at once and lets the keyboard go", async () => {
+      const p = await open();
+      const doc = await start(p, null);
+      await python(p, 'rc', ['rc', 'org.example.race', '200', '100', 'ffff00', '--fullscreen']);
+      await until(p, 'rc', /^mapped$/);
+      await p.mouse.click(30, 20);
+      await withdrawnFullscreen(p, doc, 'rc');
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    if (lockWorks)
+      await step("pointer lock withdrawn while the browser's request is under way: the browser's lock is let go once it comes", async () => {
+        const p = await open();
+        const doc = await start(p, null);
+        await doc.evaluate(late, ['requestPointerLock', 800]);
+        await doc.evaluate(() => {
+          window.h5lockSeen = 0;
+          document.addEventListener('pointerlockchange', () => document.pointerLockElement && window.h5lockSeen++);
+        });
+        await python(p, 'rl', ['rl', 'org.example.racelock', '200', '100', '00ffff', '--lock']);
+        await until(p, 'rl', /^mapped$/);
+        await p.mouse.move(30, 20);
+        await p.mouse.click(30, 20);
+        // The program goes, its lock with it, before the browser's lock comes.
+        await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
+        await until(p, 'rl', /^close$/);
+        assert.doesNotMatch(await out(p, 'rl'), /^locked$/m);
+        await p.waitForFunction(() => window.h5lockSeen > 0, null, { timeout: 10000 }).catch(() => {});
+        assert.ok(await doc.evaluate(() => window.h5lockSeen > 0), "the browser's lock came after the program had gone");
+        await waitState(doc, 'locked', false, "the browser's lock that came too late");
+        await p.evaluate(() => window.box.shutdown());
+      });
+
     for (const allow of [null, ['pointer-lock', 'fullscreen']]) {
       const where = allow ? "in a frame with allow: ['pointer-lock', 'fullscreen']" : 'in a frame without allow';
       await step(`pointer lock and fullscreen ${where}`, async () => {
@@ -316,6 +393,7 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
             }
             await letGo(doc, 'fullscreen');
             await until(p, 'fr', /^configure 200 100 activated$/);
+            await withdrawnFullscreen(p, doc, 'fr');
           }
         }
         await checkPersist(p, doc, where);
