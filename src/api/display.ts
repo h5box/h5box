@@ -110,7 +110,11 @@ export class BoxDisplay {
     return this.call('screenshot', options);
   }
 
-  /** Pointer, button, wheel and key events, in order, as a page's input would come. */
+  /**
+   * Pointer, button, wheel and key events, in order, as a page's input would come; and an input method's `text` and
+   * `preedit`, for the program with the keyboard's enabled text input (zwp_text_input_v3; without one, `text` is typed
+   * key by key and `preedit` is EINVAL).
+   */
   input(events: InputEvent[]): Promise<void> {
     return this.call('input', events);
   }
