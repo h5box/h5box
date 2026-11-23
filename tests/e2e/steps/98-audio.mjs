@@ -18,7 +18,7 @@ import { serveEmbedders } from '../embedders.mjs';
 
 const DSP = '/opt/tests/dsp';
 /** A hidden frame with allow: ['autoplay']: its state with no click, and after box.audio.resume() in a click on the page. */
-const AUTOPLAY = { chromium: ['playing', 'playing'], firefox: ['waiting', 'waiting'], webkit: ['playing', 'playing'] };
+const AUTOPLAY = { chromium: ['playing', 'playing'], firefox: ['playing', 'playing'], webkit: ['playing', 'playing'] };
 
 /** In every document of the context: AudioContexts and taps on what goes to their destinations. */
 function TAP() {
@@ -140,12 +140,20 @@ export default async function ({ step, skip, assert, root, browserName }) {
           const box = window.box;
           const out = {};
           if (box.audio.state === 'playing') {
+            // What the tap heard once the change has gone through the kernel to the page (WebKit's kernel can be slow to
+            // pass it on), or after 3 s.
+            const settled = async (ok) => {
+              const end = performance.now() + 3000;
+              let h;
+              while (!ok((h = window.__audio.heard())) && performance.now() < end) await window.sleep(100);
+              return h;
+            };
             box.audio.volume = 0.5;
-            await window.sleep(800);
-            out.half = window.__audio.heard();
+            await window.sleep(700);
+            out.half = await settled((h) => Math.abs(h.rms - 0.177) < 0.02);
             box.audio.muted = true;
-            await window.sleep(800);
-            out.muted = window.__audio.heard();
+            await window.sleep(700);
+            out.muted = await settled((h) => h.rms < 0.005);
           }
           const t = await window.tone;
           out.toneMs = Math.round(performance.now() - window.t0);

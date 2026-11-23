@@ -37,12 +37,14 @@ export function createPlayer(workletUrl: string): Player {
   const streams = new Set<Stream>();
   let listening = false;
 
+  /** Held: suspended, or (WebKit) interrupted. */
+  const held = (s: Stream): boolean => s.ctx.state !== 'running' && s.ctx.state !== 'closed';
   const resume = (): void => {
-    for (const s of streams) if (s.ctx.state === 'suspended') s.ctx.resume().catch(() => {});
+    for (const s of streams) if (held(s)) s.ctx.resume().catch(() => {});
   };
   /** Listens for gestures while a context waits for one, and only then. */
   const watch = (): void => {
-    const want = [...streams].some((s) => s.ctx.state === 'suspended');
+    const want = [...streams].some(held);
     if (want === listening) return;
     listening = want;
     for (const type of GESTURES) {
@@ -86,7 +88,7 @@ export function createPlayer(workletUrl: string): Player {
     let measured = false;
     ctx.onstatechange = () => {
       // Not rendering: the kernel takes the samples off at their rate meanwhile.
-      if (ctx.state === 'suspended') Atomics.store(ring.h, OWNER, KERNEL);
+      if (held(s)) Atomics.store(ring.h, OWNER, KERNEL);
       report(s);
       watch();
       // outputLatency is known once it has played a little.
@@ -112,7 +114,7 @@ export function createPlayer(workletUrl: string): Player {
     report(s);
     watch();
     // Where the browser lets it start without a gesture (it may allow autoplay), it does.
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (held(s)) ctx.resume().catch(() => {});
     return s;
   };
 
@@ -137,7 +139,12 @@ export function createPlayer(workletUrl: string): Player {
           if (s.closed) return;
           if (m.type === 'gain') {
             s.gain = m.gain;
-            s.node?.parameters.get('gain')!.setTargetAtTime(m.gain, s.ctx.currentTime, 0.015);
+            // A 20 ms ramp from the value it has now: no click.
+            const gain = s.node?.parameters.get('gain');
+            const t = s.ctx.currentTime;
+            gain?.cancelScheduledValues(t);
+            gain?.setValueAtTime(gain.value, t);
+            gain?.linearRampToValueAtTime(m.gain, t + 0.02);
           } else if (m.type === 'resume') s.ctx.resume().catch(() => {});
           else if (m.type === 'end') {
             // Playing: the worklet says when it is done; held or not started, nothing more will sound.
