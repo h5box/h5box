@@ -1,5 +1,7 @@
 // The box's display as the embedder drives it (docs/display.md): box.display.
 
+import type { AppIcon, AppInfo, AppsOptions, IconOptions, LaunchOptions } from '../display/apps.ts';
+import type { DesktopOptions, DesktopStrings } from '../display/desktop.ts';
 import type { DisplayInfo, DisplayOptions, InputEvent, WindowChange, WindowInfo, WindowState } from '../display/index.ts';
 import type { Screen, ScreenOptions } from '../display/page.ts';
 import type { GpuStart } from '../gpu/protocol.ts';
@@ -8,6 +10,7 @@ import { handedIfBlob } from '../shared/handoff.ts';
 import { H5BoxError, type KernelLink, type WorkerLink } from './link.ts';
 
 export type { DisplayInfo, DisplayOptions, InputEvent as DisplayInput, ScreenOptions as AttachOptions, WindowChange, WindowInfo, WindowState };
+export type { AppIcon, AppInfo, AppsOptions, DesktopOptions, DesktopStrings, IconOptions, LaunchOptions };
 
 /** Where the display goes on a page: this page (pageScreens), or the box's frame (api/frame.ts). */
 export interface ScreenHost {
@@ -78,6 +81,8 @@ export class BoxDisplay {
   private readonly screens: ScreenHost | null;
   /** Who hears of the windows as they change (onWindows). */
   private listeners: ((windows: WindowInfo[]) => void)[] = [];
+  /** Who hears of the applications as they change (onApps), with the language each wants them in. */
+  private appListeners: { listener: (apps: AppInfo[]) => void; options: AppsOptions }[] = [];
 
   constructor(link: KernelLink | null, env: () => Record<string, string>, screens: ScreenHost | null = null) {
     this.link = link;
@@ -98,6 +103,7 @@ export class BoxDisplay {
     const info = await this.call<DisplayInfo>('enable', options);
     Object.assign(this.env(), info.env);
     if (this.listeners.length) this.watch(true);
+    if (this.appListeners.length) this.watchApps(true);
     return info;
   }
 
@@ -182,6 +188,61 @@ export class BoxDisplay {
   /** @internal The windows changed (ServiceEvent 'windows'). */
   deliver(windows: WindowInfo[]): void {
     for (const l of this.listeners) l(windows);
+  }
+
+  /**
+   * The applications of the box (docs/desktop.md): the desktop entries in the applications directories
+   * (~/.local/share, /usr/local/share, /usr/share; the first of an id wins) and the launchers in ~/Desktop, by id.
+   * Names in `lang` where the entries have them.
+   */
+  apps(options: AppsOptions = {}): Promise<AppInfo[]> {
+    return this.call('apps', options);
+  }
+
+  /**
+   * The picture of an icon (a name in the icon theme, an absolute path, or an application's id for its Icon), at
+   * about `size` pixels: PNG or SVG, to be shown as an image; null if there is none.
+   */
+  icon(name: string, options: IconOptions = {}): Promise<AppIcon | null> {
+    return this.call('icon', name, options);
+  }
+
+  /**
+   * Starts application `id` (its Exec, not through a shell; in foot where Terminal=true), with `files` or `uris` for
+   * its field codes: resolves with the process id once it has started. ENOENT for no such application or program.
+   */
+  launch(id: string, options: LaunchOptions = {}): Promise<number> {
+    return this.call('launch', id, options);
+  }
+
+  /**
+   * Calls `listener` with the applications, as apps(options) gives them, each time they change (an entry or a
+   * launcher added, changed or removed; a mount): changes close together come as one. Returns what stops it.
+   */
+  onApps(listener: (apps: AppInfo[]) => void, options: AppsOptions = {}): () => void {
+    const entry = { listener, options: { ...options } };
+    this.appListeners.push(entry);
+    if (this.appListeners.length === 1) this.watchApps(true);
+    return () => {
+      const n = this.appListeners.length;
+      this.appListeners = this.appListeners.filter((e) => e !== entry);
+      if (n && !this.appListeners.length) this.watchApps(false);
+    };
+  }
+
+  /** Asks the display to say when its applications change, or to stop (before enable(): from enable() on). */
+  private watchApps(on: boolean): void {
+    if (this.link) this.link.call('display', 'watchApps', on).catch(() => {});
+  }
+
+  /** @internal The applications changed (ServiceEvent 'apps'): each listener gets them in its language. */
+  deliverApps(): void {
+    const byLang = new Map<string | undefined, Promise<AppInfo[]>>();
+    for (const { listener, options } of this.appListeners) {
+      let list = byLang.get(options.lang);
+      if (!list) byLang.set(options.lang, (list = this.apps(options)));
+      list.then(listener, () => {});
+    }
   }
 
   /**

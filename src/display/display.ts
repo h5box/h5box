@@ -88,6 +88,11 @@ export interface WindowInfo {
    * left out otherwise. On a page, the page keeps the screen on meanwhile (Screen Wake Lock).
    */
   inhibitsIdle?: true;
+  /**
+   * The application it belongs to (AppInfo.id, docs/desktop.md): the one launch() started its process as, or the one
+   * its app_id names (a desktop file ID, or StartupWMClass); left out where none is known.
+   */
+  app?: string;
 }
 
 export type WindowState = 'normal' | 'maximized' | 'fullscreen' | 'minimized';

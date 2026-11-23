@@ -9,6 +9,7 @@
 // on, a paste there becomes the box's selection, and a copy in the box goes to the system's clipboard while the
 // user's gesture lasts.
 
+import type { DesktopOptions } from './desktop.ts';
 import type { DisplayInfo, InputEvent } from './display.ts';
 import { KEY_CODES } from './keys.ts';
 import { listenDrops, type PageDrops } from './page-drop.ts';
@@ -25,6 +26,8 @@ export interface ScreenOptions {
   clipboard?: boolean;
   /** Files and text dragged onto the screen go to the window under them, the files into the box (read-only): true by default; false: drags are the page's. */
   drop?: boolean;
+  /** The default shell's desktop mode (docs/desktop.md): launchers on the desktop, a taskbar with a launcher and a clock; false by default. */
+  desktop?: boolean | DesktopOptions;
 }
 
 /** The kernel's calls of the display that the screen makes: attach (with a ScreenInit), detach, and the window operations of the shell. */

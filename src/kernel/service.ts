@@ -378,6 +378,8 @@ export type ServiceEvent =
   | { type: 'outside-change'; path: string }
   /** The display's windows changed, while the embedder watches them (box.display.onWindows). */
   | { type: 'windows'; windows: WindowInfo[] }
+  /** The display's applications may have changed, while the embedder watches them (box.display.onApps). */
+  | { type: 'apps' }
   // --- sound (begin) ---
   /** The box's sound changed state (box.audio, docs/audio.md). */
   | { type: 'audio'; state: AudioState }
