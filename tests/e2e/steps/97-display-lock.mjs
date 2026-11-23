@@ -1,0 +1,368 @@
+// Pointer lock, fullscreen and the keyboard lock (docs/display.md, 指针锁、全屏与键盘锁) and box.persistStorage(), in
+// empty embedding pages (../embedders.mjs). The Python client of display-cases.ts asks for a persistent pointer lock
+// (--lock) and for fullscreen at F (--fullscreen). On a page: the lock waits for a click, which locks the browser's
+// pointer to the screen (unadjusted movement first), then the client hears relative motion alone; the browser letting
+// go unlocks it, the next click locks again. F makes the client fullscreen and, in that key's gesture, the page:
+// the browser's fullscreen with the keyboard lock (Chromium's keyboard.lock(), the others' keyboardLock option);
+// leaving it in the browser takes the client out. persistStorage() answers as navigator.storage there does. In a frame
+// on another origin without FrameOptions.allow: no lock, no browser fullscreen, the display's log says how to have
+// them; with allow: as on a page, but Chromium locks no keyboard in a frame. Then a real program: raylib-demo's
+// DisableCursor() (GLFW: the same two protocols) and ToggleFullscreen(), on an image of the step's own.
+//
+// What headless browsers cannot show (docs/display.md): Escape does not leave a lock or fullscreen there (the steps
+// call exitPointerLock() and exitFullscreen() in the screen's document instead, as the browser does); the movement
+// a real mouse reports under a lock is not the mouse's (Chromium sends each move and its way back), so relative motion
+// is checked with pointermove events made in the page (the page's handling of movementX/Y). Playwright's WebKit on
+// Linux has no window focus: its pointer lock fails (WrongDocumentError) and those steps are skipped there; its
+// Firefox sends no input into a cross-origin iframe: the frame's input is not tried there. Chromium answers
+// persist() false (headless), Firefox asks the user (no answer comes): a pending answer is allowed there alone.
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { WAYLAND_CLIENT_PY } from '../../integration/display-cases.ts';
+import { serveEmbedders } from '../embedders.mjs';
+
+/** In the page: boot() (`image` the root filesystem), a fixed container, programs whose output is kept. */
+async function setup(image) {
+  const { boot } = await import('/dist/h5box.js');
+  document.body.style.margin = '0';
+  const dec = new TextDecoder();
+  window.g = {
+    boot: (options = {}) => boot({ rootfs: `/${image}`, ...options }),
+    outs: {},
+    container(w, h) {
+      let d = document.getElementById('screen');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'screen';
+        document.body.append(d);
+      }
+      d.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px`;
+      return d;
+    },
+    run(name, path, args) {
+      const o = (this.outs[name] = { text: '', code: null });
+      window.box.run(path, args, { onStdout: (d) => (o.text += dec.decode(d)), onStderr: (d) => (o.text += dec.decode(d)) }).then(
+        (c) => (o.code = c),
+        (e) => (o.code = String(e)),
+      );
+    },
+    code: (p) => p.then(() => 'ok', (e) => `${e.code}: ${e.message}`),
+  };
+}
+
+/**
+ * In the document the screen is in (the page, or the frame's): records what the screen asks of the browser
+ * (window.h5calls: requestPointerLock and requestFullscreen with their options, keyboard.lock and unlock), and
+ * window.h5screen(): the screen's element and its shadow root's, and the lock and fullscreen as the browser has them.
+ */
+function spy() {
+  const calls = (window.h5calls = []);
+  const wrap = (obj, name, label) => {
+    const f = obj?.[name];
+    if (typeof f !== 'function') return;
+    obj[name] = function (...args) {
+      calls.push(`${label} ${JSON.stringify(args[0] ?? null)}`);
+      return f.apply(this, args);
+    };
+  };
+  wrap(Element.prototype, 'requestPointerLock', 'requestPointerLock');
+  wrap(Element.prototype, 'requestFullscreen', 'requestFullscreen');
+  wrap(navigator.keyboard, 'lock', 'keyboard.lock');
+  wrap(navigator.keyboard, 'unlock', 'keyboard.unlock');
+  window.h5screen = () => {
+    const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
+    const root = host?.shadowRoot.querySelector('.screen');
+    return { host, root, locked: !!root && host.shadowRoot.pointerLockElement === root, fullscreen: !!host && document.fullscreenElement === host };
+  };
+}
+
+/** In the screen's document: pointermove events with this movement, as the browser sends them under a lock. */
+function nudge(moves) {
+  const { root } = window.h5screen();
+  for (const [dx, dy] of moves) root.dispatchEvent(new PointerEvent('pointermove', { movementX: dx, movementY: dy, isPrimary: true, pointerType: 'mouse', bubbles: true, composed: true }));
+}
+
+/** raylib reads keys once a frame: a press must last one (96-display-gl-apps.mjs). */
+const HOLD = 60;
+
+export default async function ({ page, step, skip, assert, has, root, browserName }) {
+  if (!(await has('/usr/bin/python3'))) return skip('pointer lock, fullscreen, persistStorage()', 'the demo image has no python3 (demo/apps)');
+  const browser = page.context().browser();
+  const pages = await serveEmbedders(root);
+  const frameUrl = `http://localhost:${pages.port}/dist/frame.html`;
+  const apps = path.join(root, 'demo/apps');
+  const have = (f) => fs.existsSync(path.join(apps, f));
+  // apps-g9's raylib-demo has --lock (its usage line is in the program).
+  const raylib = have('busybox.wasm') && have('raylib-demo.wasm') && fs.readFileSync(path.join(apps, 'raylib-demo.wasm')).includes('[--lock]');
+  const IMAGE = `demo/e2e-lock-${randomBytes(4).toString('hex')}.h5img`;
+  const opened = [];
+  const open = async (image = 'demo/rootfs.h5img') => {
+    for (const c of opened.splice(0)) await c.close();
+    const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+    opened.push(context);
+    const p = await context.newPage();
+    await p.goto(pages.pageAt());
+    await p.evaluate(setup, image);
+    return p;
+  };
+  const until = (p, name, pattern, ms = 30000) =>
+    p.waitForFunction(([n, s]) => new RegExp(s, 'm').test(window.g.outs[n]?.text ?? ''), [name, pattern.source], { timeout: ms }).catch(async (err) => {
+      throw new Error(`${err.message}\n${name} printed:\n${await p.evaluate((n) => window.g.outs[n]?.text, name)}`);
+    });
+  const out = (p, name) => p.evaluate((n) => window.g.outs[n].text, name);
+  /** The screen's document: the page's, or the frame's. */
+  const screenDoc = (p, frame) => (frame ? p.frames().find((f) => f.url().startsWith(frameUrl)) : p);
+  const state = (doc) => doc.evaluate(() => {
+    const { locked, fullscreen } = window.h5screen();
+    return { locked, fullscreen, calls: window.h5calls.splice(0) };
+  });
+  const waitState = async (doc, key, want, what) => {
+    for (const end = Date.now() + 10000; Date.now() < end; await new Promise((r) => setTimeout(r, 30))) {
+      if ((await doc.evaluate(() => window.h5screen()))[key] === want) return;
+    }
+    assert.fail(`${what}: the browser's ${key} is not ${want} after 10 s`);
+  };
+  /** The kernel's log (the display writes there what the browser refused). */
+  const dmesg = (p) => p.evaluate(async () => {
+    let text = '';
+    await window.box.run('/bin/busybox', ['dmesg'], { onStdout: (d) => (text += new TextDecoder().decode(d)) });
+    return text;
+  });
+  const windowOf = async (p, title) => {
+    for (const end = Date.now() + 30000; Date.now() < end; await p.waitForTimeout(30)) {
+      const w = (await p.evaluate(() => window.box.display.windows())).find((x) => x.title === title);
+      if (w) return w;
+    }
+    throw new Error(`no window ${title}`);
+  };
+  const stateOf = async (p, id, want) => {
+    let s;
+    for (const end = Date.now() + 10000; Date.now() < end; await p.waitForTimeout(30)) if ((s = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id)?.state) === want) return;
+    assert.fail(`window ${id} is ${s}, not ${want}`);
+  };
+  /** Boots a box (in a frame with `allow`, or none: on the page), its display on a 640 x 400 container, the spy where the screen is. */
+  const start = async (p, frame, image = 'demo/rootfs.h5img') => {
+    await p.evaluate(
+      async ([url, allow, image, client]) => {
+        const frame = url && { url, parent: window.g.container(640, 400), ...(allow ? { allow } : {}) };
+        window.box = await window.g.boot(frame ? { frame, rootfs: new URL(`/${image}`, url).href } : {});
+        await window.box.writeFile('/tmp/wl.py', client);
+        await window.box.display.enable();
+        await window.box.display.attach(window.g.container(640, 400), { shell: false });
+      },
+      [frame ? frameUrl : null, frame?.allow ?? null, image, WAYLAND_CLIENT_PY],
+    );
+    const doc = screenDoc(p, frame);
+    await doc.evaluate(spy);
+    return doc;
+  };
+  /** The browser lets the pointer or fullscreen go in the screen's document, as on Escape. */
+  const letGo = (doc, what) => doc.evaluate((what) => (what === 'lock' ? document.exitPointerLock() : document.exitFullscreen()), what);
+  const python = (p, name, args) => p.evaluate(([n, a]) => window.g.run(n, '/usr/bin/python3', ['/tmp/wl.py', ...a]), [name, args]);
+  /** persistStorage() as the screen's document answers persisted() after it; 'pending' after 3 s (a question to the user). */
+  const persist = async (p, doc) => {
+    const got = await p.evaluate(() => Promise.race([window.box.persistStorage().then((v) => v, (e) => `${e.code}: ${e.message}`), new Promise((r) => setTimeout(() => r('pending'), 3000))]));
+    const persisted = await doc.evaluate(() => navigator.storage.persisted());
+    return { got, persisted };
+  };
+  const checkPersist = async (p, doc, where) => {
+    const { got, persisted } = await persist(p, doc);
+    console.log(`  persistStorage() ${where}: ${got} (navigator.storage.persisted() there: ${persisted})`);
+    if (got === 'pending') assert.equal(browserName, 'firefox', `persistStorage() ${where} gave no answer in 3 s`);
+    else assert.equal(got, persisted, `persistStorage() ${where} is the browser's answer`);
+  };
+  const lockWorks = browserName !== 'webkit';
+
+  try {
+    if (!lockWorks) skip('pointer lock on a page and in a frame with allow', "Playwright's WebKit on Linux has no window focus: its requestPointerLock() fails (WrongDocumentError)");
+    else
+      await step('pointer lock on a page: a click locks the browser\'s pointer (unadjusted movement tried first), relative motion alone, the browser letting go unlocks, a click locks again', async () => {
+        const p = await open();
+        const doc = await start(p, null);
+        await python(p, 'lk', ['lk', 'org.example.lock', '200', '100', 'ff00ff', '--lock']);
+        await until(p, 'lk', /^mapped$/);
+        // On the window, before a click: wanted, not locked (the browser's lock needs the user's gesture).
+        await p.mouse.move(30, 20);
+        await until(p, 'lk', /^pointer (enter|motion) 30\.0 20\.0$/);
+        await p.waitForTimeout(200);
+        assert.doesNotMatch(await out(p, 'lk'), /^locked$/m);
+        await p.mouse.click(30, 20);
+        await until(p, 'lk', /^locked$/);
+        await waitState(doc, 'locked', true, 'after the click');
+        const { calls } = await state(doc);
+        assert.deepEqual(calls.slice(0, 1), ['requestPointerLock {"unadjustedMovement":true}']);
+        console.log(`  requestPointerLock calls: ${calls.join(', ')}`);
+        // Locked: movement is relative motion alone.
+        let from = (await out(p, 'lk')).length;
+        await doc.evaluate(nudge, [[7, -3], [-2, 5]]);
+        await until(p, 'lk', /^relative 7\.0 -3\.0\nrelative -2\.0 5\.0$/);
+        await p.mouse.move(60, 50);
+        await p.waitForTimeout(200);
+        const got = (await out(p, 'lk')).slice(from);
+        assert.doesNotMatch(got, /^pointer (motion|leave)/m);
+        console.log(`  a real mouse move under the lock (headless, not the mouse's): ${got.trim().split('\n').slice(-2).join('; ')}`);
+        // The browser lets go: unlocked; the lock stays wanted (persistent), the next click locks again (Chromium
+        // refuses a new lock too soon after the last one: NotAllowedError).
+        await letGo(doc, 'lock');
+        await until(p, 'lk', /^unlocked$/);
+        await p.waitForTimeout(1500);
+        from = (await out(p, 'lk')).length;
+        await p.mouse.click(60, 50);
+        await p.waitForFunction(([n, f]) => /^locked$/m.test(window.g.outs[n].text.slice(f)), ['lk', from], { timeout: 10000 });
+        await waitState(doc, 'locked', true, 'the second click');
+        // The client gone: its lock with it, the browser's let go.
+        await p.evaluate(async () => window.box.display.close((await window.box.display.windows())[0].id));
+        await until(p, 'lk', /^close$/);
+        await waitState(doc, 'locked', false, 'the client gone');
+        assert.doesNotMatch(await dmesg(p), /display: the browser did not/);
+        await p.evaluate(() => window.box.shutdown());
+      });
+
+    await step('fullscreen and the keyboard lock on a page: F makes the client fullscreen and the page with it, in that key\'s gesture; the browser leaving takes the client out; F again in and out', async () => {
+      const p = await open();
+      const doc = await start(p, null);
+      await python(p, 'fs', ['fs', 'org.example.full', '200', '100', 'ffff00', '--fullscreen']);
+      await until(p, 'fs', /^mapped$/);
+      const w = await windowOf(p, 'fs');
+      await p.mouse.click(30, 20);
+      await p.keyboard.press('KeyF');
+      await until(p, 'fs', /^ask fullscreen$/);
+      await waitState(doc, 'fullscreen', true, 'after F');
+      // The page fullscreen: the output is the viewport, the client configured to it with the state.
+      await until(p, 'fs', /^configure 1000 700 fullscreen,activated$/);
+      await stateOf(p, w.id, 'fullscreen');
+      let { calls } = await state(doc);
+      assert.deepEqual(calls.filter((c) => c.startsWith('requestFullscreen')), ['requestFullscreen {"navigationUI":"hide","keyboardLock":"browser"}']);
+      // Chromium locks the keyboard with keyboard.lock() (in a top-level page); the others read the option.
+      assert.deepEqual(calls.filter((c) => c.startsWith('keyboard')), browserName === 'chromium' ? ['keyboard.lock null'] : []);
+      // The browser leaves fullscreen (Escape): the client is configured out of it, the keyboard let go.
+      await letGo(doc, 'fullscreen');
+      await until(p, 'fs', /^configure 200 100 activated$/);
+      await stateOf(p, w.id, 'normal');
+      ({ calls } = await state(doc));
+      assert.deepEqual(calls, browserName === 'chromium' ? ['keyboard.unlock null'] : []);
+      // F again: in; F: the client out, and the page with it.
+      await p.keyboard.press('KeyF');
+      await waitState(doc, 'fullscreen', true, 'F again');
+      await until(p, 'fs', /configure 1000 700 fullscreen,activated\n(.*\n)*$/);
+      await p.keyboard.press('KeyF');
+      await until(p, 'fs', /^ask normal$/);
+      await waitState(doc, 'fullscreen', false, 'F out');
+      await stateOf(p, w.id, 'normal');
+      assert.doesNotMatch(await dmesg(p), /display: the browser did not/);
+      await checkPersist(p, doc, 'on a page');
+      await p.evaluate((id) => window.box.display.close(id), w.id);
+      await until(p, 'fs', /^close$/);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    for (const allow of [null, ['pointer-lock', 'fullscreen']]) {
+      const where = allow ? "in a frame with allow: ['pointer-lock', 'fullscreen']" : 'in a frame without allow';
+      await step(`pointer lock and fullscreen ${where}`, async () => {
+        const p = await open();
+        const doc = await start(p, { allow });
+        await python(p, 'fr', ['fr', 'org.example.frame', '200', '100', '00ffff', '--lock', '--fullscreen']);
+        await until(p, 'fr', /^mapped$/);
+        const w = await windowOf(p, 'fr');
+        if (browserName === 'firefox') console.log("  input in the frame not tried: Playwright's Firefox sends no mouse or key events into a cross-origin iframe");
+        else {
+          if (lockWorks) {
+            await p.mouse.move(30, 20);
+            await p.mouse.click(30, 20);
+            if (!allow) {
+              // The frame's sandbox keeps the lock out: the client is not locked, the log says how to have it.
+              await p.waitForTimeout(1000);
+              assert.doesNotMatch(await out(p, 'fr'), /^locked$/m);
+              assert.match(await dmesg(p), /display: the browser did not lock the pointer for a program that asked \(SecurityError: .*\): a box in a frame needs boot\(\{ frame: \{ url, allow: \['pointer-lock'\] \} \}\)/);
+            } else {
+              await until(p, 'fr', /^locked$/);
+              await waitState(doc, 'locked', true, 'the click in the frame');
+              await doc.evaluate(nudge, [[4, 6]]);
+              await until(p, 'fr', /^relative 4\.0 6\.0$/);
+              await letGo(doc, 'lock');
+              await until(p, 'fr', /^unlocked$/);
+            }
+          } else await p.mouse.click(30, 20);
+          await p.keyboard.press('KeyF');
+          await until(p, 'fr', /^ask fullscreen$/);
+          if (!allow) {
+            // Fullscreen in the container only: the frame's permissions policy keeps the browser's out.
+            await until(p, 'fr', /^configure 640 400 fullscreen,activated$/);
+            await p.waitForTimeout(500);
+            assert.equal((await state(doc)).fullscreen, false);
+            assert.match(await dmesg(p), /display: the browser did not go fullscreen for a program that asked \(TypeError: .*\): a box in a frame needs boot\(\{ frame: \{ url, allow: \['fullscreen'\] \} \}\)/);
+          } else {
+            await waitState(doc, 'fullscreen', true, 'F in the frame');
+            await until(p, 'fr', /^configure 1000 700 fullscreen,activated$/);
+            if (browserName === 'chromium') {
+              // keyboard.lock() is for top-level pages: the log says so (once).
+              for (const end = Date.now() + 5000; !/did not lock the keyboard/.test(await dmesg(p)) && Date.now() < end; ) await p.waitForTimeout(100);
+              assert.match(await dmesg(p), /display: the browser did not lock the keyboard for a program that asked \(InvalidStateError: .*\): Chromium locks it in a top-level page only, not in a frame/);
+            }
+            await letGo(doc, 'fullscreen');
+            await until(p, 'fr', /^configure 200 100 activated$/);
+          }
+        }
+        await checkPersist(p, doc, where);
+        await p.evaluate((id) => window.box.display.close(id), w.id);
+        await until(p, 'fr', /^close$/);
+        await p.evaluate(() => window.box.shutdown());
+      });
+    }
+
+    // A real program: raylib-demo on GLFW (the image of the step's own: mkrootfs names it).
+    if (!raylib) skip('raylib-demo: DisableCursor() and ToggleFullscreen()', "demo/apps has no raylib-demo.wasm with --lock (the program package apps-g9's)");
+    else if (!lockWorks) skip('raylib-demo: DisableCursor() and ToggleFullscreen()', "Playwright's WebKit: no pointer lock (see above), and its workers have no WebGL 2");
+    else {
+      const { rootfsEntries } = await import('../../../tools/mkrootfs.mjs');
+      const { writeImage } = await import('../../../tools/mkimage.mjs');
+      writeImage(path.join(root, IMAGE), { entries: await rootfsEntries({ appsDir: apps, programs: ['busybox', 'raylib-demo'] }) });
+      const p = await open(IMAGE);
+      const webgl = await p.evaluate(() => typeof OffscreenCanvas === 'function' && new Promise((resolve) => {
+        const w = new Worker(URL.createObjectURL(new Blob(["postMessage(!!new OffscreenCanvas(1, 1).getContext('webgl2'))"], { type: 'text/javascript' })));
+        w.onmessage = (e) => (resolve(e.data), w.terminate());
+        w.onerror = () => resolve(false);
+      }));
+      if (!webgl) skip('raylib-demo: DisableCursor() and ToggleFullscreen()', `${browserName}'s workers have no WebGL 2 here (96-display-gl-apps starts an X server for Firefox; not done again here)`);
+      else
+        await step('raylib-demo: DisableCursor() locks the pointer (GLFW: zwp_pointer_constraints_v1) at a click, relative motion moves its ball; EnableCursor() lets the browser\'s go; ToggleFullscreen() in and out with the page', async () => {
+          const doc = await start(p, null, IMAGE);
+          await p.evaluate(() => window.g.run('rl', '/usr/bin/raylib-demo', ['--lock']));
+          await until(p, 'rl', /^first-frame /);
+          assert.match(await out(p, 'rl'), /^cursor disabled$/m);
+          const w = await windowOf(p, 'raylib-demo');
+          await p.mouse.move(w.x + 100, w.y + 100);
+          await p.mouse.click(w.x + 100, w.y + 100, { delay: HOLD });
+          await waitState(doc, 'locked', true, "raylib's DisableCursor() and a click");
+          // GLFW's first relative motion after a DisableCursor() from before the pointer came is from (0, 0), its
+          // virtual cursor's start (docs/display.md): the next are the movement.
+          const first = (await out(p, 'rl')).length;
+          await doc.evaluate(nudge, [[7, -3]]);
+          await p.waitForFunction(([n, f]) => /^delta /m.test(window.g.outs[n].text.slice(f)), ['rl', first], { timeout: 10000 });
+          await doc.evaluate(nudge, [[5, 4]]);
+          await until(p, 'rl', /^delta 5 4$/);
+          // L: EnableCursor(): GLFW destroys its lock, the page lets the browser's go.
+          await p.keyboard.press('KeyL', { delay: HOLD });
+          await until(p, 'rl', /^cursor enabled$/);
+          await waitState(doc, 'locked', false, "raylib's EnableCursor()");
+          // F: ToggleFullscreen(): GLFW's set_fullscreen, the page fullscreen in the key's gesture; F again: out.
+          await p.keyboard.press('KeyF', { delay: HOLD });
+          await until(p, 'rl', /^fullscreen 1$/);
+          await waitState(doc, 'fullscreen', true, "raylib's ToggleFullscreen()");
+          await stateOf(p, w.id, 'fullscreen');
+          await p.keyboard.press('KeyF', { delay: HOLD });
+          await until(p, 'rl', /^fullscreen 0$/);
+          await waitState(doc, 'fullscreen', false, "raylib's ToggleFullscreen() again");
+          await p.evaluate((id) => window.box.display.close(id), w.id);
+          await until(p, 'rl', /^close$/);
+          console.log(`  raylib-demo printed: ${(await out(p, 'rl')).trim().split('\n').filter((l) => !/^(key|first|delta)/.test(l)).join('; ')}`);
+          await p.evaluate(() => window.box.shutdown());
+        });
+    }
+  } finally {
+    for (const c of opened) await c.close();
+    await pages.close();
+    fs.rmSync(path.join(root, IMAGE), { force: true });
+  }
+}
