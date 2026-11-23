@@ -66,6 +66,8 @@ function look() {
     toast: root.querySelector('.toast:not([hidden])')?.textContent ?? null,
     focus: active ? `${active.tagName.toLowerCase()}.${active.className}:${active.getAttribute('role') ?? ''}:${active.textContent}` : null,
     frameLabels: [...root.querySelectorAll('.frame button')].map((b) => b.getAttribute('aria-label')),
+    // What markup.desktop's name would make, were it taken as markup.
+    markup: root.querySelectorAll('b, img[src="x"]').length,
     timings: host.h5boxDesktop ?? null,
     scripts: performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /^(desktop|shell|screen)\.js$/.test(n)),
   };
@@ -92,6 +94,9 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
   const { writeImage } = await import('../../../tools/mkimage.mjs');
   const entries = await rootfsEntries({ appsDir: apps, programs: PROGRAMS });
   entries.push({ path: '/usr/share/applications/quits.desktop', data: '[Desktop Entry]\nType=Application\nName=Quits\nName[zh_CN]=马上退出\nExec=sh -c "echo bad things >&2; exit 3"\n', mode: 0o644 });
+  // A name that is markup (not in the default launcher: NoDisplay): the desktop shows it as text.
+  const MARKUP = '<b>bold</b><img src=x onerror=alert(1)>';
+  entries.push({ path: '/usr/share/applications/markup.desktop', data: `[Desktop Entry]\nType=Application\nName=${MARKUP}\nExec=sh -c "echo '<i>err</i>' >&2; exit 4"\nNoDisplay=true\n`, mode: 0o644 });
   writeImage(path.join(root, IMAGE), { entries });
   const shots = process.env.H5BOX_DESKTOP_SHOTS;
   const browser = page.context().browser();
@@ -280,14 +285,19 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
       });
       assert.deepEqual(errors, ['EINVAL', 'EINVAL', 'EINVAL', 'EINVAL']);
       // The embedder's options: the launcher's programs and their order, a word, a taller taskbar (the display leaves it free).
-      const options = { desktop: { lang: 'en', apps: ['quits.desktop', 'nothing.desktop', 'foot.desktop'], strings: { launcher: 'Programs' }, style: { '--h5box-taskbar-height': '48px', '--h5box-accent': '#ff8800' } } };
+      const options = { desktop: { lang: 'en', apps: ['quits.desktop', 'nothing.desktop', 'markup.desktop', 'foot.desktop'], strings: { launcher: 'Programs' }, style: { '--h5box-taskbar-height': '48px', '--h5box-accent': '#ff8800' } } };
       await p.evaluate((o) => window.box.display.attach(window.g.container(900, 600), o), options);
       let s = await until(p, false, (x) => x.launcher?.label === 'Programs' && x.icons.length === 2, 'the desktop with options');
       assert.equal(s.panel.height, 48);
       await clickIn(p, s.launcher.x, s.launcher.y);
       s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
-      assert.deepEqual(s.menu.items, ['Quits', 'Foot']);
+      // Listed though NoDisplay (the embedder named it); its name as text, no element of it.
+      assert.deepEqual([s.menu.items, s.markup], [['Quits', MARKUP, 'Foot'], 0]);
       await p.keyboard.press('Escape');
+      // And so in the word that it quit, with its stderr.
+      await p.evaluate(() => window.box.display.launch('markup.desktop'));
+      s = await until(p, false, (x) => x.toast, 'the word that markup.desktop quit');
+      assert.deepEqual([s.toast, s.markup], [`${MARKUP} quit without opening a window (4)<i>err</i>`, 0]);
       const id = (await p.evaluate(() => window.box.display.launch('foot.desktop')), (await windowOf(p, 'foot.desktop', 'foot')).id);
       await p.evaluate((id) => window.box.display.update(id, { state: 'maximized' }), id);
       let max;

@@ -212,14 +212,14 @@ interface DesktopOptions {          // 经 postMessage 进 frame：只能是数�
 
 ## 数字
 
-**体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9`，字节；之前是 b249512）：
+**体积**（`node scripts/build.mjs`，minify；gzip 是 `gzip -9`，字节；之前是 b249512，之后是 c2f1730 起的树）：
 
 | 文件 | 之前 | 之后 | 增量 |
 | --- | --: | --: | --: |
 | `h5box.js` | 94 425 / 34 422 | 95 153 / 34 617 | +728 / +195（四个方法、`onApps` 按语言再取） |
 | `kernel.worker.js` | 468 468 / 160 090 | 470 445 / 160 653 | +1 977 / +563（盒里文件的窄接口：列目录、stat、读、复制、inotify 看目录；`spawn`；挂载表变化的钩子；四个调用） |
 | `process.worker.js`、`display.worker.js`、`frame.js`、`agent.js` | | | 0（逐字节不变） |
-| `display.js`（按需） | 88 248 / 30 092 | 101 611 / 35 288 | +13 363 / +5 196（登记、解析、图标、启动与等窗口） |
+| `display.js`（按需） | 88 248 / 30 092 | 101 730 / 35 338 | +13 482 / +5 246（登记、解析、图标、启动与等窗口） |
 | `screen.js`（按需） | 19 300 / 7 455 | 20 126 / 7 692 | +826 / +237（载入桌面、转消息） |
 | `shell.js`（按需） | 6 283 / 2 520 | 6 618 / 2 642 | +335 / +122（`labels`、`tasks`、`decorate` 三个口子） |
 | `desktop.js`（新，按需，只在要桌面时） | — | 14 009 / 5 470 | |
