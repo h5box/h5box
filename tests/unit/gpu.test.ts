@@ -51,6 +51,8 @@ describe('gpu: the command ring', () => {
     assert.equal(new TextDecoder().decode(r.u8.subarray((c.at + 3) * 4, (c.at + 3) * 4 + 5)), 'hello');
     r.advance(c);
     assert.equal(r.next(), null);
+    // What the GPU worker counts: commands and bytes read (headers included).
+    assert.deepEqual([r.commands, r.read], [3, (5 + 3 + 6) * 4]);
   });
 
   it('takes a batch far longer than the ring, the writer waiting for room, and wraps with a pad', () => {

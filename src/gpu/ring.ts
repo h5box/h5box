@@ -83,6 +83,8 @@ export class RingReader {
   private told: number;
   /** What next() gives: the same object each time (a command a second is not allocated for). */
   private readonly command: Command = { op: 0, at: 0, words: 0 };
+  /** Commands read, ever (the GPU worker's numbers). */
+  commands = 0;
 
   constructor(buffer: ArrayBufferLike, base: number) {
     if (!Number.isInteger(base) || base < 0 || base % HEADER_BYTES !== 0 || base + HEADER_BYTES > buffer.byteLength) throw new RingError(`no ring at ${base}: not a 64-byte boundary within the memory`);
@@ -140,6 +142,12 @@ export class RingReader {
   /** Past command `c` (its words may be written over from now on, once done() says so). */
   advance(c: Command): void {
     this.tail = (this.tail + (c.words + 1) * 4) >>> 0;
+    this.commands++;
+  }
+
+  /** Bytes read, ever (mod 2^32: the GPU worker's numbers). */
+  get read(): number {
+    return this.tail;
   }
 
   /** The writer may use the room of what was read; wakes it if it waits for room. */

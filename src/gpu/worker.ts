@@ -20,9 +20,10 @@ const SPIN_MS = 0.5;
 
 /**
  * What it did, for measurements and tests (as the painter's self.h5boxPainter): rings, wake-ups, frames, captures,
- * and the snapshots the library asked for (gles.ts, stats).
+ * the snapshots the library asked for (gles.ts, stats); the commands and bytes read, the ms spent on them (busy) and
+ * looking for more before it waits (spin).
  */
-const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0, snapshots: 0 };
+const counts = { rings: 0, wakes: 0, turns: 0, swaps: 0, captures: 0, snapshots: 0, commands: 0, bytes: 0, busy: 0, spin: 0 };
 Object.assign(self, { h5boxGpu: counts });
 
 let port: MessagePort | null = null;
@@ -59,7 +60,13 @@ function loop(ring: Ring): void {
     if (!s || s.rings.get(ring.reader.base) !== ring) return;
     const bell = ring.reader.bell();
     const { swaps, yields } = s;
-    if (!s.serve(ring)) {
+    const { commands, read } = ring.reader;
+    const t0 = performance.now();
+    const served = s.serve(ring);
+    counts.busy += performance.now() - t0;
+    counts.commands += ring.reader.commands - commands;
+    counts.bytes += (ring.reader.read - read) >>> 0;
+    if (!served) {
       // It waits for a window's canvas: the display's message, or the time it waits at most, serves it again.
       setTimeout(resume, CANVAS_WAIT_MS + 10);
       return;
@@ -73,7 +80,9 @@ function loop(ring: Ring): void {
       return soon(() => loop(ring));
     }
     let more = false;
-    for (const end = performance.now() + SPIN_MS; !more && performance.now() < end; ) more = ring.reader.bell() !== bell || ring.reader.pending() > 0;
+    const s0 = performance.now();
+    for (const end = s0 + SPIN_MS; !more && performance.now() < end; ) more = ring.reader.bell() !== bell || ring.reader.pending() > 0;
+    counts.spin += performance.now() - s0;
     if (more) continue;
     const w = waitAsync!(ring.reader.i32, ring.reader.bellIndex, bell);
     const woken = (): void => {
