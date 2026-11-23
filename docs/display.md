@@ -833,6 +833,9 @@ URL 起，嵌入页的 CSP 要像对 `kernel.worker.js` 一样放行；frame 模
   `update()` 不带页面全屏。`frame.test.ts`：`frameAttributes()` 的映射、次序与不认识的名字（含 `undefined` 与空位）。集成 `display.test.ts`：Python
   客户 `--lock --fullscreen` 在 Node 下：进窗口即锁、锁着只有相对移动与按钮、另一个窗口拿走键盘时解锁、回来再锁，F 进出全屏（configure 带
   输出大小与 `fullscreen`）。浏览器 `tests/e2e/steps/97-display-lock.mjs`：见“指针锁、全屏与键盘锁”的实测表。
+- 浏览器步骤 90–97 的点击都经 `tests/e2e/frame-focus.mjs` 的 `clickIn()`：点的位置在跨源 frame 的 iframe 里时，等顶层文档的焦点到了那个 iframe
+  再往下（按键）。Chromium 的这种 frame 在自己的进程里，键按浏览器进程记的焦点 frame 送，点击改焦点是异步的：工作站上负载下点完立刻按键
+  120 次丢 7 次（键到了顶层页面，它的 blur 在其后），等焦点到了再按 120 次不丢。人按键在点击之后几十毫秒，不是产品的问题。
 
 ## 数字
 
