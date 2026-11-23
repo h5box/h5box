@@ -38,7 +38,7 @@ WebGPU”的一层（emdawnwebgpu）。B：按 `webgpu.yml` 自己生成序列�
 
 | | A：Dawn wire | B：生成的序列化（选的） |
 | --- | --- | --- |
-| 盒内库，链进一个程序（全部函数；`-O2`，strip 后 / gzip -9） | wire 客户端 592,356 / 152,630 字节（`client.wasm` 606,111 / 158,754 减空程序 13,755 / 6,124；不含 Wayland） | 121,560 / 38,644（`all.wasm` 135,315 / 44,761 减空程序；**含** libwayland-client 与表面；1582cf9 的库，此后 `libwebgpu.a` 只多 298 字节） |
+| 盒内库，链进一个程序（全部函数；`-O2`，strip 后 / gzip -9） | wire 客户端 592,356 / 152,630 字节（`client.wasm` 606,111 / 158,754 减空程序 13,755 / 6,124；不含 Wayland） | 121,560 / 38,644（`all.wasm` 135,315 / 44,761 减空程序；**含** libwayland-client 与表面；6c6ba84 的库，此后 `libwebgpu.a` 只多 298 字节） |
 | 只用核心的一小部分时 | 同上：经 proc 表取函数，表把整个客户端都链进来 | 31,452 / 13,069（建、放一个 instance：`core.wasm` 45,207 / 19,186 减空程序） |
 | GPU Worker 一侧 | wire 服务端 462,654 / 112,301（`server.wasm` 476,409 / 118,425 减空程序；还没算 emdawnwebgpu 的 `webgpu.cpp` 与 `library_webgpu.js`） | `gpu.webgpu.js` 63,335 / 17,505（按需载入） |
 | 生产方每条（setBindGroup + draw） | 只序列化：59–72 ns（本机 Node 里的 box，20 万对，4 次里另有一次离群 203 ns）；writeBuffer 16 字节 63–104 ns；每条 32 字节 | 25–73 ns（浏览器里的 box，1 万对放得下；工作站 25–54、本机 47–73）；writeBuffer 16 字节 26–89 ns |
