@@ -243,6 +243,24 @@ export default async function ({ page, step, skip, assert, root, browserName }) 
         return out;
       });
       assert.deepEqual(errors, ['EINVAL', 'EINVAL', 'EINVAL', 'EINVAL']);
+      // The embedder's options: the launcher's programs and their order, a word, a taller taskbar (the display leaves it free).
+      const options = { desktop: { lang: 'en', apps: ['quits.desktop', 'nothing.desktop', 'foot.desktop'], strings: { launcher: 'Programs' }, style: { '--h5box-taskbar-height': '48px', '--h5box-accent': '#ff8800' } } };
+      await p.evaluate((o) => window.box.display.attach(window.g.container(900, 600), o), options);
+      let s = await until(p, false, (x) => x.launcher?.label === 'Programs' && x.icons.length === 2, 'the desktop with options');
+      assert.equal(s.panel.height, 48);
+      await clickIn(p, s.launcher.x, s.launcher.y);
+      s = await until(p, false, (x) => x.menu && !x.menu.hidden, 'the launcher open');
+      assert.deepEqual(s.menu.items, ['Quits', 'Foot']);
+      await p.keyboard.press('Escape');
+      const id = (await p.evaluate(() => window.box.display.launch('foot.desktop')), (await windowOf(p, 'foot.desktop', 'foot')).id);
+      await p.evaluate((id) => window.box.display.update(id, { state: 'maximized' }), id);
+      let max;
+      for (const end = Date.now() + 20000; !(max = (await p.evaluate(() => window.box.display.windows())).find((x) => x.id === id && x.state === 'maximized')); await p.waitForTimeout(30)) {
+        if (Date.now() > end) throw new Error('foot not maximized');
+      }
+      // Maximized: the output less the taskbar (48) and the title bar (30).
+      assert.equal(max.y + max.height <= 600 - 48, true, JSON.stringify(max));
+      numbers.push(`page, with options: the taskbar ${s.panel.height} px, a maximized window ${max.height} px high from ${max.y}`);
       await p.evaluate(() => window.box.shutdown());
     });
 
