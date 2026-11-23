@@ -83,8 +83,12 @@ function nudge(moves) {
   for (const [dx, dy] of moves) root.dispatchEvent(new PointerEvent('pointermove', { movementX: dx, movementY: dy, isPrimary: true, pointerType: 'mouse', bubbles: true, composed: true }));
 }
 
-/** raylib reads keys once a frame: a press must last one (96-display-gl-apps.mjs). */
-const HOLD = 60;
+/**
+ * raylib reads keys once a frame: a press must last one (96-display-gl-apps.mjs holds 60 ms). On the workstation a
+ * 60 ms F was missed once raylib was fullscreen (frames as large as the page, drawn without a GPU: longer than 60 ms,
+ * presumably), so 300.
+ */
+const HOLD = 300;
 
 export default async function ({ page, step, skip, assert, has, root, browserName }) {
   if (!(await has('/usr/bin/python3'))) return skip('pointer lock, fullscreen, persistStorage()', 'the demo image has no python3 (demo/apps)');
