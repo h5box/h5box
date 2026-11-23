@@ -150,15 +150,19 @@ function dragEvent(type: string, data: { types: string[]; files?: File[]; entrie
 describe('display on a page: drags onto the screen (listenDrops)', () => {
   function screen() {
     const root = new EventTarget() as unknown as HTMLElement;
+    // The shadow root the screen is in (the shell's panel is there, beside the screen's element).
+    const around = new EventTarget();
     const sent: FromPage[] = [];
-    const drops = listenDrops(root, (ev) => ({ x: ev.clientX * 2, y: ev.clientY * 2 }), (m) => sent.push(m));
+    const drops = listenDrops(root, around, (ev) => ({ x: ev.clientX * 2, y: ev.clientY * 2 }), (m) => sent.push(m));
     const fire = (ev: Event) => (root.dispatchEvent(ev), ev);
-    return { drops, sent, fire };
+    const fireAround = (ev: Event) => (around.dispatchEvent(ev), ev);
+    return { drops, sent, fire, fireAround };
   }
   const FILES = { types: ['Files'] };
 
   it('tells the display where a drag of files or text is, once a place; its dropEffect is the display\'s answer; leaves once out of every element', () => {
-    const { drops, sent, fire } = screen();
+    const s = screen();
+    const { drops, sent, fire } = s;
     const enter = fire(dragEvent('dragenter', FILES));
     assert.equal(enter.defaultPrevented, true);
     assert.equal((enter as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect, 'none', 'none until the program takes it');
@@ -178,6 +182,14 @@ describe('display on a page: drags onto the screen (listenDrops)', () => {
     // Neither files nor text: the page's.
     const other = fire(dragEvent('dragover', { types: ['text/html'] }));
     assert.equal(other.defaultPrevented, false);
+    // Over the shell's panel (beside the screen's element): refused, not the browser's to open, the display not told.
+    const { fireAround } = s;
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      const ev = fireAround(dragEvent(type, FILES)) as unknown as { defaultPrevented: boolean; dataTransfer: DataTransfer };
+      assert.deepEqual([ev.defaultPrevented, ev.dataTransfer.dropEffect], [true, 'none'], type);
+    }
+    assert.equal(fireAround(dragEvent('dragover', { types: ['text/html'] })).defaultPrevented, false);
+    assert.deepEqual(sent.splice(0), []);
     drops.off();
     fire(dragEvent('dragenter', FILES));
     assert.deepEqual(sent.splice(0), [], 'nothing once off');

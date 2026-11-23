@@ -67,10 +67,10 @@ async function filesOf(files: File[], entries: (FileSystemEntry | null)[]): Prom
 }
 
 /**
- * Listens for drags on the screen's element `root`; `place` turns an event's place into the output's pixels, `send`
- * tells the display.
+ * Listens for drags on the screen's element `root`, and on `around` (the shadow root it is in, with the shell's panel
+ * beside it); `place` turns an event's place into the output's pixels, `send` tells the display.
  */
-export function listenDrops(root: HTMLElement, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void): PageDrops {
+export function listenDrops(root: HTMLElement, around: EventTarget, place: (ev: DragEvent) => { x: number; y: number }, send: (m: FromPage) => void): PageDrops {
   let depth = 0;
   let last = '';
   const drops: PageDrops = { effect: 'none', off: () => {} };
@@ -128,9 +128,18 @@ export function listenDrops(root: HTMLElement, place: (ev: DragEvent) => { x: nu
       },
     ],
   ];
+  // Over the screen's own things outside the windows' element (the shell's panel): nothing is dropped there, and
+  // nothing is left to the browser to open.
+  const guard = (ev: DragEvent): void => {
+    if (!carried(ev.dataTransfer) || ev.composedPath().includes(root)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+  };
   for (const [type, h] of handlers) root.addEventListener(type, h as EventListener);
+  for (const type of ['dragenter', 'dragover', 'drop']) around.addEventListener(type, guard as EventListener);
   drops.off = () => {
     for (const [type, h] of handlers) root.removeEventListener(type, h as EventListener);
+    for (const type of ['dragenter', 'dragover', 'drop']) around.removeEventListener(type, guard as EventListener);
   };
   return drops;
 }

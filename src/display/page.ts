@@ -420,7 +420,7 @@ class PageScreen implements Screen {
     // the screen's element and the input method's textarea.
     this.on('focusout', (ev) => this.mine(ev.target) && !this.mine(ev.relatedTarget) && this.releaseAll());
     if (this.dropping) {
-      const drops = (this.drops = listenDrops(root, (ev) => this.where(ev), (m) => this.send(m)));
+      const drops = (this.drops = listenDrops(root, this.shadow, (ev) => this.where(ev), (m) => this.send(m)));
       this.off.push(() => drops.off());
     }
     if (!this.clipboard) return;

@@ -3,7 +3,8 @@
 // and their sha256 printed), refuses it (--drop-refuse), reads the selection as image/png (--paste-type) and holds an
 // idle inhibitor (--inhibit, I toggles it). On a page and in a frame on another origin: a drop's files reach the client
 // as file:// URIs with the same bytes (a large one too, a folder); the dropEffect is copy over a client that takes it,
-// none over one that refuses (the browser then drops nothing); text; drop: false leaves drags to the page; a pasted PNG
+// none over one that refuses (the browser then drops nothing); text; drop: false leaves drags to the page; over the
+// default shell's panel a drag is refused and the browser opens nothing; a pasted PNG
 // is the client's to read, a PNG of the same pixels; an inhibitor makes the screen ask for a wake lock, lets it go without one,
 // asks again once the page is shown again; a frame without screen-wake-lock says how to have it. Then sdl3-demo (the
 // program package's that prints SDL's drop events): a drop and SDL's own inhibitor.
@@ -332,6 +333,36 @@ export default async function ({ page, step, skip, assert, has, root, browserNam
       assert.equal(prevented, false);
       await p.waitForTimeout(300);
       assert.doesNotMatch(await out(p, 'ignored'), /^drag enter/m);
+      await p.evaluate(() => window.box.shutdown());
+    });
+
+    await step("the default shell: a drag over its panel is refused, and not left to the browser to open", async () => {
+      const p = await open();
+      const doc = await start(p, null, { shell: true });
+      await python(p, 'under', ['--drop']);
+      // Made in the page, at the panel (in the screen's shadow root, beside the windows' element).
+      const made = await doc.evaluate(() => {
+        const host = [...document.querySelectorAll('div')].find((d) => d.shadowRoot?.querySelector('.screen'));
+        const panel = host.shadowRoot.querySelector('.panel');
+        const r = panel.getBoundingClientRect();
+        const dt = new DataTransfer();
+        dt.items.add(new File(['x'], 'x.txt'));
+        const fire = (type) => {
+          const ev = new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true, clientX: r.left + 5, clientY: r.top + 5 });
+          panel.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        };
+        return { top: r.top, over: fire('dragover'), drop: fire('drop') };
+      });
+      assert.deepEqual([made.over, made.drop], [true, true], 'prevented over the panel');
+      if (chromium) {
+        // The browser's own drag of a file dropped on the panel: the page stays, nothing reaches the client.
+        const url = p.url();
+        await cdpDrag(p, 30, Math.round(made.top) + 10, files(small));
+        await p.waitForTimeout(500);
+        assert.equal(p.url(), url, 'the page did not go to the file');
+      }
+      assert.doesNotMatch(await out(p, 'under'), /^drag enter/m);
       await p.evaluate(() => window.box.shutdown());
     });
 
