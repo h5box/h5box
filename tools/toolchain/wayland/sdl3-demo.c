@@ -10,7 +10,12 @@
  * "mouse enter", "mouse leave", "motion X Y", "button B 1|0 X Y", "wheel X Y", "key down|up SCANCODE-NAME KEY-NAME
  * MODS" (MODS: the SDL_Keymod bits in hex), "text UTF-8", "maximized", "restored", "clipboard update", "quit" (the
  * window was asked to close: exit 0). Keys it acts on: F2 maximizes the window, or restores it if it is;
- * Ctrl+C sets the clipboard to "copied by sdl3-demo" ("copy"); Ctrl+V reads it ("paste TEXT").
+ * Ctrl+C sets the clipboard to "copied by sdl3-demo" ("copy"); Ctrl+V reads it ("paste TEXT"), and first its PNG image
+ * if it has one ("paste image/png SIZE CRC32", the CRC in hex); F3 lets the screen blank or keeps it on again
+ * (SDL_EnableScreenSaver, SDL_DisableScreenSaver: "screensaver 1|0"; SDL keeps it on by default).
+ *
+ * What is dragged onto the window and dropped there (SDL's drop events, on by default): "drop begin", "drop position X
+ * Y", "drop file PATH SIZE CRC32" (the file read through), "drop text UTF-8", "drop complete".
  *
  * A press of the right button opens a menu there (SDL_CreatePopupWindow, SDL_WINDOW_POPUP_MENU: "menu X Y"): three
  * items of 120 × 24, light red, green and blue; a press of the left button on one chooses it ("menu item N"), and the
@@ -128,6 +133,21 @@ static void beep(SDL_AudioStream *s) {
   }
   SDL_PutAudioStreamData(s, tone, sizeof tone);
   printf("beep\n");
+}
+
+/** A dropped file: its size and CRC-32, read through in pieces (a large one is not held whole). */
+static void print_drop_file(const char *path) {
+  SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+  if (!io) {
+    printf("drop file %s unreadable: %s\n", path, SDL_GetError());
+    return;
+  }
+  static Uint8 piece[1 << 16];
+  Uint64 size = 0;
+  Uint32 crc = 0;
+  for (size_t n; (n = SDL_ReadIO(io, piece, sizeof piece)) > 0; size += n) crc = SDL_crc32(crc, piece, n);
+  SDL_CloseIO(io);
+  printf("drop file %s %llu %08x\n", path, (unsigned long long)size, crc);
 }
 
 int main(int argc, char **argv) {
@@ -254,6 +274,21 @@ int main(int argc, char **argv) {
     case SDL_EVENT_CLIPBOARD_UPDATE:
       printf("clipboard update\n");
       break;
+    case SDL_EVENT_DROP_BEGIN:
+      printf("drop begin\n");
+      break;
+    case SDL_EVENT_DROP_POSITION:
+      printf("drop position %.1f %.1f\n", e.drop.x, e.drop.y);
+      break;
+    case SDL_EVENT_DROP_FILE:
+      print_drop_file(e.drop.data);
+      break;
+    case SDL_EVENT_DROP_TEXT:
+      printf("drop text %s\n", e.drop.data);
+      break;
+    case SDL_EVENT_DROP_COMPLETE:
+      printf("drop complete\n");
+      break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
       if (e.key.repeat) break;
@@ -264,10 +299,21 @@ int main(int argc, char **argv) {
       if (e.key.scancode == SDL_SCANCODE_F2) {
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window);
         else SDL_MaximizeWindow(window);
+      } else if (e.key.scancode == SDL_SCANCODE_F3) {
+        const bool allowed = !SDL_ScreenSaverEnabled();
+        if (allowed) SDL_EnableScreenSaver();
+        else SDL_DisableScreenSaver();
+        printf("screensaver %d\n", allowed);
       } else if (e.key.scancode == SDL_SCANCODE_C && (e.key.mod & SDL_KMOD_CTRL)) {
         SDL_SetClipboardText("copied by sdl3-demo");
         printf("copy\n");
       } else if (e.key.scancode == SDL_SCANCODE_V && (e.key.mod & SDL_KMOD_CTRL)) {
+        if (SDL_HasClipboardData("image/png")) {
+          size_t size = 0;
+          void *png = SDL_GetClipboardData("image/png", &size);
+          printf("paste image/png %zu %08x\n", size, png ? SDL_crc32(0, png, size) : 0);
+          SDL_free(png);
+        }
         char *text = SDL_GetClipboardText();
         printf("paste %s\n", text);
         SDL_free(text);

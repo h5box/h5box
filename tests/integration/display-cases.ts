@@ -34,9 +34,18 @@ import { keyFor } from '../../src/display/keys.ts';
  * input (zwp_text_input_v3), enabled at each enter with the content type terminal and a cursor rectangle of 2 × 18 at
  * (X, 20), X 10 at first and 10 more for each character committed (sent again after the done that answers its
  * commit, as the protocol asks): "ti enter", "ti leave", "preedit JSON BEGIN END", "commit JSON", "done SERIAL".
+ * --drop: takes what is dragged onto it (wl_data_device's drag and drop): text/uri-list, else the UTF-8 text type, and
+ * the copy; "drag enter X Y TYPES" (comma-separated), "drag motion X Y", "drag leave", "action N"; at the drop, "drop",
+ * then for each URI "dropped PATH SIZE SHA256" (the file read through) or "dropped PATH dir N" (N files in it, all
+ * levels), or "dropped text JSON"; then finish. --drop-refuse: takes nothing (no type, no action). --paste-type MIME:
+ * reads each selection it is offered with MIME as that ("paste-data MIME SIZE SHA256"). --copy-file MIME PATH: once it
+ * has the keyboard, sets the selection to a source of MIME alone that writes the file's bytes ("sent MIME"). --inhibit:
+ * once mapped, an idle inhibitor on its surface (zwp_idle_inhibit_manager_v1: "inhibit on"); each press of I destroys
+ * it or makes a new one ("inhibit off", "inhibit on").
  */
 export const WAYLAND_CLIENT_PY = String.raw`
 import json, mmap, os, socket, struct, sys, time
+import hashlib, urllib.parse
 
 title, app_id, W, H, rgb = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 opts = sys.argv[6:]
@@ -177,6 +186,91 @@ def paste(offer):
     os.close(r)
     text = data.decode()
     out('paste', text[:40] + (' +%d' % (len(text) - 40) if len(text) > 40 else ''))
+paste_type = opts[opts.index('--paste-type') + 1] if '--paste-type' in opts else None
+copy_file = opts[opts.index('--copy-file') + 1:opts.index('--copy-file') + 3] if '--copy-file' in opts else None
+def receive_all(offer, mime, chunk):
+    # What the offer gives as mime, a piece at a time to chunk(); its size.
+    r, w = os.pipe()
+    send(offer, 1, s(mime), [w])
+    os.close(w)
+    n = 0
+    while True:
+        b = os.read(r, 1 << 16)
+        if not b:
+            break
+        chunk(b)
+        n += len(b)
+    os.close(r)
+    return n
+def paste_data(offer):
+    h = hashlib.sha256()
+    out('paste-data', paste_type, receive_all(offer, paste_type, h.update), h.hexdigest())
+def set_selection_as(serial, mime, data):
+    selected[0] = data
+    source = new()
+    kind[source] = 'source'
+    send(manager, 0, u(source))
+    send(source, 0, s(mime))
+    send(device, 1, u(source) + u(serial))
+def file_sha(path):
+    h = hashlib.sha256()
+    n = 0
+    with open(path, 'rb') as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+            n += len(b)
+    return n, h.hexdigest()
+dragged = {'offer': None, 'type': None}
+def drag_event(op, p):
+    if op == 1:
+        serial, _surface, x, y, offer = struct.unpack_from('<IIiiI', p)
+        types = offers.get(offer, [])
+        out('drag enter', x / 256, y / 256, ','.join(types))
+        want = None if '--drop-refuse' in opts else 'text/uri-list' if 'text/uri-list' in types else TEXT if TEXT in types else None
+        dragged.update(offer=offer, type=want)
+        send(offer, 0, u(serial) + (s(want) if want else u(0)))
+        send(offer, 4, u(1 if want else 0) + u(1 if want else 0))
+    elif op == 2:
+        out('drag leave')
+        if dragged['offer']:
+            send(dragged['offer'], 2)
+        dragged['offer'] = None
+    elif op == 3:
+        out('drag motion', *[v / 256 for v in struct.unpack_from('<ii', p, 4)])
+    elif op == 4:
+        out('drop')
+        offer, want = dragged['offer'], dragged['type']
+        data = []
+        receive_all(offer, want, data.append)
+        data = b''.join(data).decode()
+        if want == 'text/uri-list':
+            for line in data.split('\r\n'):
+                if not line:
+                    continue
+                path = urllib.parse.unquote(line[len('file://'):])
+                if os.path.isdir(path):
+                    out('dropped', path, 'dir', sum(len(f) for _, _, f in os.walk(path)))
+                else:
+                    out('dropped', path, *file_sha(path))
+        else:
+            out('dropped text', json.dumps(data, ensure_ascii=False))
+        send(offer, 3)
+        send(offer, 2)
+        dragged['offer'] = None
+inhibitor = [None]
+def inhibit():
+    if inhibitor[0]:
+        send(inhibitor[0], 0)
+        inhibitor[0] = None
+        out('inhibit off')
+    else:
+        inhibitor[0] = new()
+        kind[inhibitor[0]] = 'inhibitor'
+        send(idle_manager, 1, u(inhibitor[0]) + u(surface))
+        out('inhibit on')
 def handle(obj, op, p):
     k = kind.get(obj)
     if k == 'display' and op == 0:
@@ -251,6 +345,10 @@ def handle(obj, op, p):
             if copy is not None and not copied[0]:
                 copied[0] = True
                 set_selection(struct.unpack_from('<I', p)[0], copy)
+            if copy_file and not copied[0]:
+                copied[0] = True
+                with open(copy_file[1], 'rb') as f:
+                    set_selection_as(struct.unpack_from('<I', p)[0], copy_file[0], f.read())
         elif op == 2:
             out('keyboard leave')
         elif op == 3:
@@ -261,6 +359,8 @@ def handle(obj, op, p):
             if '--fullscreen' in opts and struct.unpack_from('<II', p, 8) == (33, 1):
                 send(toplevel, 12) if full[0] else send(toplevel, 11, u(0))
                 out('ask', 'normal' if full[0] else 'fullscreen')
+            if '--inhibit' in opts and struct.unpack_from('<II', p, 8) == (23, 1):
+                inhibit()
     elif k == 'relative':
         out('relative', *[v / 256 for v in struct.unpack_from('<ii', p, 8)])
     elif k == 'locked':
@@ -292,6 +392,12 @@ def handle(obj, op, p):
         offers[offer] = []
     elif k == 'offer' and op == 0:
         offers[obj].append(string_at(p, 0))
+    elif k == 'offer' and op == 2:
+        out('action', struct.unpack_from('<I', p)[0])
+    elif k == 'device' and op in (1, 2, 3, 4):
+        drag_event(op, p)
+    elif k == 'device' and op == 5 and paste_type and paste_type in offers.get(struct.unpack_from('<I', p)[0], []):
+        paste_data(struct.unpack_from('<I', p)[0])
     elif k == 'device' and op == 5:
         offer = struct.unpack_from('<I', p)[0]
         if not offer:
@@ -336,7 +442,7 @@ pointer, keyboard = new(), new()
 kind[pointer], kind[keyboard] = 'pointer', 'keyboard'
 send(seat, 0, u(pointer))
 send(seat, 1, u(keyboard))
-if copy is not None or copy_key or '--paste' in opts:
+if copy is not None or copy_key or '--paste' in opts or '--drop' in opts or '--drop-refuse' in opts or paste_type or copy_file:
     manager = bind('wl_data_device_manager', 3, 'manager')
     device = new()
     kind[device] = 'device'
@@ -404,6 +510,9 @@ out('mapped')
 
 if '--bad' in opts:
     send(9999, 0)
+if '--inhibit' in opts:
+    idle_manager = bind('zwp_idle_inhibit_manager_v1', 1, 'idle manager')
+    inhibit()
 if '--lock' in opts:
     lock = new()
     kind[lock] = 'locked'
